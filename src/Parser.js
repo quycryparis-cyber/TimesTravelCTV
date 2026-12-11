@@ -17,6 +17,11 @@ const TimesSheet = (() => {
   const txt = (rows,r,c) => rows[r]?.[c]?.text ?? '';
   const detectedProgram = (head, row) => {
     if (/^COMMIT\s*\/\s*TOP ACCOUNT$/.test(head) && row.filter(c=>c.text.trim()).length === 1) return 'placeholder';
+    if (/^(?:CHINH SACH|BAO GOM|GIA BAO GOM|QUYEN LOI|PHU THU|DIEU KIEN|GHI CHU|GIA NGOAI QUY)\b/.test(head)) return null;
+    const special=[['voucher',/\bVOUCHER\b/],['commit',/\bCOMMIT(?:MENT)?\b/],['top_account',/\bTOP[ -]*ACC(?:OUNT)?\b/]].filter(([,p])=>p.test(head));
+    if(special.length&&/^(?:TOP[ -]*ACC(?:OUNT)?|VOUCHER|COMMIT(?:MENT)?|HOP DONG|CHUONG TRINH|BANG GIA|GIA)\b/.test(head)&&
+       !/^(?:VOUCHER (?:SPA|F\s*&\s*B|AN UONG)|GIA NGOAI QUY)\b/.test(head))
+      return special.length!==1||/\b(?:PROMO|PROMOTION)\b/.test(head)?'untyped':special[0][0];
     if (/^(?:PROMO\b|PROMOTION RATES\b|OPENING OFFER\b|SPECIAL OFFER\b)/.test(head)) return 'promo';
     if (/^(?:HOP DONG\b|CONTRACT RATES\b|CHUONG TRINH BANG GIA 20\d\d\b)/.test(head)) return 'contract';
     if (/^COMMIT(?:MENT)?\b/.test(head)) return 'commit';
@@ -61,17 +66,18 @@ const TimesSheet = (() => {
       programs.push(p); current=p; section=null; matrix=null; return p;
     };
     const push=(k,r)=>{ if(current) current.slots[k].rows.push({row:r+1, cells:rows[r].filter(c=>c.text.trim()||c.number!==null)}); };
-    for(let r=10;r<rows.length;r++) {
+    const form04=/^DANH MUC KHACH SAN/.test(first(txt(rows,0,0)))&&/WEBSITE\s*:/.test(norm(txt(rows,4,1)));
+    for(let r=form04?11:10;r<rows.length;r++) {
       const row=rows[r], text=txt(rows,r,0), h=first(text), pr=detectedProgram(h,row);
       if (!row.some(c=>c.text.trim()||c.number!==null)) {section=null;matrix=null;continue;}
       if(pr==='placeholder'){placeholders.push({kind:'commit',row:r+1,label:text});section=null;matrix=null;continue;}
-      if(pr){ addProgram(pr,r+1,text); if(['contract','promo','commit','package'].includes(pr))push(pr,r);continue; }
+      if(pr){ addProgram(pr,r+1,text); if(['contract','promo','commit','package','voucher','top_account'].includes(pr))push(pr==='top_account'?'commit':pr,r);continue; }
       if (/^(?:HANG PHONG|LOAI PHONG|ROOM (?:TYPE|CATEGORY))$/.test(h)) {
         if(!current)addProgram('untyped',r+1,'Bảng giá trước tiêu đề chương trình');
         matrix={headerRows:[r+1],columns:[],rows:[]}; current.prices.push(matrix); section=null; push('rooms',r); continue;
       }
       if(!current) { addProgram('untyped',r+1,'Cụm nguồn chưa nhận diện tên chương trình'); warnings.push('Có cụm trước tiêu đề chương trình: dòng '+(r+1)); }
-      const k=classify(h);
+      const k=section==='includes'&&/^VOUCHER (?:SPA|F\s*&\s*B|AN UONG)\b/.test(h)?null:classify(h);
       if (matrix && !k) {
         const pc=row.slice(1).filter(c=>Number.isSafeInteger(c.number)&&c.number>=100000&&c.number<=100000000);
         if(text.trim() && pc.length){

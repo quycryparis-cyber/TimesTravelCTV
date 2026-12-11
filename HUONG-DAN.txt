@@ -1,4 +1,4 @@
-TIMESTRAVELCTV v0.2 | BẢN THỬ NỘI BỘ
+TIMESTRAVELCTV v0.3 | BẢN THỬ NỘI BỘ
 ===================================
 1. XEM GIAO DIỆN: Giải nén và mở Index.html. Nếu chỉ mở bằng trình duyệt,
    trang hiển thị dữ liệu minh họa, không gọi File Chuẩn.
@@ -7,9 +7,8 @@ TIMESTRAVELCTV v0.2 | BẢN THỬ NỘI BỘ
    tạo một tệp HTML tên Index và dán toàn bộ Index.html vào.
    Không dán đè dự án AI Product đang chạy. Hai tệp này đã đủ,
    không dán các tệp trong src/ vào Apps Script.
-3. Code.js có CTV_QA_BOOK và CTV_QA_TABS được khóa theo bản thử Prince.
-   Với bản sao mới, đặt hai hằng này thành đúng ID workbook thử và gid
-   các tab thử tương ứng. Tên workbook thử bắt đầu bằng TEST RC1 -.
+3. Code.js để trống CTV_QA_BOOK và CTV_QA_TABS có chủ ý.
+   Điền đúng ID workbook thử và gid các tab thử tương ứng. Tên workbook thử bắt đầu bằng TEST RC1 -.
    Không trỏ bộ thử vào File Chuẩn. Có thể dùng manifest appsscript.json
    nếu muốn cấu hình quyền hiện tại tường minh trong dự án thử.
 4. Lưu, tải lại Google Sheets, chọn TimesTravelCTV · Bản thử > Mở màn hình
@@ -29,3 +28,25 @@ Chuẩn đầu ra: không có logo lặp trên tab khách sạn; vị trí cũ d
 khách sạn. Giữ nguyên ảnh/QR chức năng, link album, công thức, ô gộp và giá.
 Quy tắc này dành cho bước xuất tab của AI Product khi tích hợp; bộ thử này
 không tự chỉnh hoặc xóa nội dung trên Sheets. Không gộp phụ thu khác chương trình.
+
+THAY ĐỔI v0.3
+- Tab Voucher / Commit; có bộ lọc Voucher, Commit và Top Account.
+- Bộ chọn tab xếp Miền Bắc, Miền Trung, Miền Nam; mã vùng không đủ căn cứ
+  để ở Chưa phân vùng. Khi tích hợp thật, ưu tiên vùng/điểm đến đã duyệt
+  trong Danh mục KS, sau đó mới dùng quy tắc dự phòng.
+- Đọc bố cục cũ và Mẫu 04 (nhận diện liên kết Danh mục + Website riêng).
+  Mục hỗn hợp/không rõ được giữ để đối chiếu, không đưa tự động vào loại ưu đãi.
+- src/StrategicCentral2027.json giữ 25 tên và thứ tự để IT gộp vào danh mục
+  chung theo điểm đến, không lập trang riêng. Tệp không chứa giá hay quỹ.
+- src/VoucherDirectory.js xuất danh sách duyệt nội bộ, không xuất giá hay link.
+  Khi nối repo, đối chiếu Quỹ và File Chuẩn bằng khóa khách sạn đã xác minh.
+  Không gộp chỉ vì tên giống; file quỹ không phải nguồn giá bán hay xác nhận
+  tồn phòng. Không xuất NET, ghi chú nội bộ, tab ẩn hay link nguồn cho CTV.
+  Chỉ hiện giá từ File Chuẩn đã duyệt, theo đúng chương trình/điều kiện.
+- Tự đọc lại trong cửa sổ thử, không có trigger chạy nền. Chưa cài Google
+  Apps Script thật, chưa nối repo hoặc thay đổi website đang chạy.
+
+Kiểm v0.3:
+  node --test tests/test.cjs
+  node tests/already-open.cjs
+  node tests/special-ui.cjs

@@ -1,0 +1,13 @@
+{
+  "classification": "placement_only_no_prices_no_inventory",
+  "area": "Miền Trung",
+  "year": 2027,
+  "destinations": {
+    "Quảng Bình": ["voco Quảng Bình Resort (IHG)"],
+    "Huế": ["Angsana Lăng Cô", "Banyan Tree Lăng Cô", "Silk Path Grand Huế"],
+    "Đà Nẵng": ["Shilla Monogram Đà Nẵng", "Radisson RED Đà Nẵng", "Danang Marriott Resort & Spa", "Danang Marriott Resort & Spa, Non Nuoc Beach Villas", "InterContinental Danang Sun Peninsula Resort", "KOI Resort & Residence Da Nang", "Sheraton Grand Đà Nẵng", "Prince Hotel Đà Nẵng"],
+    "Hội An": ["Namia River Retreat Hội An", "Moire Hội An", "Hội An Marriott Resort & Spa", "New World Hoiana Beach Resort", "Hoiana Residences", "New World Hoiana Hotel", "Wyndham Royal Beach Villas", "NHAAN Resort & Spa", "Bliss Hội An"],
+    "Quy Nhơn": ["Grand Hyams", "Anya Premier Beachfront Hotel Quy Nhơn"],
+    "Nha Trang": ["The Empyrean Nha Trang", "InterContinental Nha Trang"]
+  }
+}

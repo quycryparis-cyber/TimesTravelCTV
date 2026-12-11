@@ -1,6 +1,6 @@
 /** @OnlyCurrentDoc */
-const CTV_QA_BOOK = '12SXcLP76aF3IdgEJyqzVkyIk_7GgSfgzKRS4bHsblaI';
-const CTV_QA_TABS = Object.freeze([1975807301,1975807297]);
+const CTV_QA_BOOK = ''; // IT: điền ID bản sao thử, không dùng File Chuẩn.
+const CTV_QA_TABS = Object.freeze([]); // IT: điền các gid đã cho phép thử.
 const CTV_EXCLUDED = Object.freeze([424309547,1000840973]);
 
 function onOpen() {
@@ -19,7 +19,7 @@ function timesBook_() {
 }
 function timesList() {
   return timesBook_().getSheets().filter(s=>!s.isSheetHidden()&&CTV_QA_TABS.includes(s.getSheetId())&&!CTV_EXCLUDED.includes(s.getSheetId()))
-    .map(s=>({gid:s.getSheetId(),title:s.getName()}));
+    .map(s=>({gid:s.getSheetId(),title:s.getName(),area:TimesRegions.areaOf(s.getName())}));
 }
 function timesPreview(gid, currentRevision) {
   if(!Number.isInteger(gid)||!CTV_QA_TABS.includes(gid)||CTV_EXCLUDED.includes(gid))throw Error('Tab không nằm trong phạm vi thử.');
@@ -59,6 +59,7 @@ function timesCheck(gid, knownRevision, knownCatalog) {
   return out;
 }
 
+
 /* Pure parser. Reuse this module on the server when the TimesTravelCTV repo arrives. */
 const TimesSheet = (() => {
   const schemaVersion = 'times-ctv.sheet-preview/v1';
@@ -78,6 +79,11 @@ const TimesSheet = (() => {
   const txt = (rows,r,c) => rows[r]?.[c]?.text ?? '';
   const detectedProgram = (head, row) => {
     if (/^COMMIT\s*\/\s*TOP ACCOUNT$/.test(head) && row.filter(c=>c.text.trim()).length === 1) return 'placeholder';
+    if (/^(?:CHINH SACH|BAO GOM|GIA BAO GOM|QUYEN LOI|PHU THU|DIEU KIEN|GHI CHU|GIA NGOAI QUY)\b/.test(head)) return null;
+    const special=[['voucher',/\bVOUCHER\b/],['commit',/\bCOMMIT(?:MENT)?\b/],['top_account',/\bTOP[ -]*ACC(?:OUNT)?\b/]].filter(([,p])=>p.test(head));
+    if(special.length&&/^(?:TOP[ -]*ACC(?:OUNT)?|VOUCHER|COMMIT(?:MENT)?|HOP DONG|CHUONG TRINH|BANG GIA|GIA)\b/.test(head)&&
+       !/^(?:VOUCHER (?:SPA|F\s*&\s*B|AN UONG)|GIA NGOAI QUY)\b/.test(head))
+      return special.length!==1||/\b(?:PROMO|PROMOTION)\b/.test(head)?'untyped':special[0][0];
     if (/^(?:PROMO\b|PROMOTION RATES\b|OPENING OFFER\b|SPECIAL OFFER\b)/.test(head)) return 'promo';
     if (/^(?:HOP DONG\b|CONTRACT RATES\b|CHUONG TRINH BANG GIA 20\d\d\b)/.test(head)) return 'contract';
     if (/^COMMIT(?:MENT)?\b/.test(head)) return 'commit';
@@ -122,17 +128,18 @@ const TimesSheet = (() => {
       programs.push(p); current=p; section=null; matrix=null; return p;
     };
     const push=(k,r)=>{ if(current) current.slots[k].rows.push({row:r+1, cells:rows[r].filter(c=>c.text.trim()||c.number!==null)}); };
-    for(let r=10;r<rows.length;r++) {
+    const form04=/^DANH MUC KHACH SAN/.test(first(txt(rows,0,0)))&&/WEBSITE\s*:/.test(norm(txt(rows,4,1)));
+    for(let r=form04?11:10;r<rows.length;r++) {
       const row=rows[r], text=txt(rows,r,0), h=first(text), pr=detectedProgram(h,row);
       if (!row.some(c=>c.text.trim()||c.number!==null)) {section=null;matrix=null;continue;}
       if(pr==='placeholder'){placeholders.push({kind:'commit',row:r+1,label:text});section=null;matrix=null;continue;}
-      if(pr){ addProgram(pr,r+1,text); if(['contract','promo','commit','package'].includes(pr))push(pr,r);continue; }
+      if(pr){ addProgram(pr,r+1,text); if(['contract','promo','commit','package','voucher','top_account'].includes(pr))push(pr==='top_account'?'commit':pr,r);continue; }
       if (/^(?:HANG PHONG|LOAI PHONG|ROOM (?:TYPE|CATEGORY))$/.test(h)) {
         if(!current)addProgram('untyped',r+1,'Bảng giá trước tiêu đề chương trình');
         matrix={headerRows:[r+1],columns:[],rows:[]}; current.prices.push(matrix); section=null; push('rooms',r); continue;
       }
       if(!current) { addProgram('untyped',r+1,'Cụm nguồn chưa nhận diện tên chương trình'); warnings.push('Có cụm trước tiêu đề chương trình: dòng '+(r+1)); }
-      const k=classify(h);
+      const k=section==='includes'&&/^VOUCHER (?:SPA|F\s*&\s*B|AN UONG)\b/.test(h)?null:classify(h);
       if (matrix && !k) {
         const pc=row.slice(1).filter(c=>Number.isSafeInteger(c.number)&&c.number>=100000&&c.number<=100000000);
         if(text.trim() && pc.length){
@@ -173,3 +180,30 @@ const TimesSheet = (() => {
   }
   return Object.freeze({parse,defs,schemaVersion});
 })();
+if (typeof module !== 'undefined' && module.exports) module.exports = TimesSheet;
+
+/* Review only. No rates, stock, hidden tabs or private hyperlinks are exported by this projection. */
+const TimesRegions=(()=>{
+ const areaOrder=Object.freeze(['Miền Bắc','Miền Trung','Miền Nam','Chưa phân vùng']);
+ const normal=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[đĐ]/g,'D').toUpperCase().trim();
+ const prefixGroups=['HN HL QNI HP VP PT PHU THO SP YB HB NB MC TQ','QB HUE DN HA QNH PY NT TH','CD PQ SG HCM TPVT VT BD LD DL TP. HO CHI MINH'];
+ function areaOf(name) {
+   const t=normal(name), k=t.split('_')[0].trim();
+   if(k==='PT')return /MUI NE|PHAN THIET|CENTARA MIRAGE|THE ANAM|THE CLIFF/.test(t)?'Miền Nam':/PHU THO|THANH THUY|VIET TRI|VUON VUA/.test(t)?'Miền Bắc':'Chưa phân vùng';
+   if(k==='TP. HO CHI MINH')return 'Miền Nam';
+   const i=prefixGroups.findIndex((group,j)=>j===0&&k==='PHU THO'||group.split(' ').includes(k));
+   return i<0?areaOrder[3]:areaOrder[i];
+ }
+ function makeIndex(items){
+   const seen=new Set();
+   return items.filter(it=>it&&!it.hidden&&Number.isSafeInteger(it.gid)&&it.gid>0).map(it=>{
+     if(seen.has(it.gid))throw Error('Danh mục trùng gid.');seen.add(it.gid);
+     const area=areaOrder.includes(it.area)?it.area:areaOf(it.title);
+     const labels=[...new Set((it.model?.programs??[]).filter(p=>['voucher','commit','top_account'].includes(p.kind)).map(p=>p.kind))];
+     const city=String(it.city??'').trim();
+     return {gid:it.gid,title:String(it.title??''),area,city,types:labels,publication:'private_review'};
+   }).sort((a,b)=>areaOrder.indexOf(a.area)-areaOrder.indexOf(b.area)||a.city.localeCompare(b.city,'vi')||a.title.localeCompare(b.title,'vi'));
+ }
+ return {areaOrder,areaOf,makeIndex};
+})();
+if(typeof module!=='undefined'&&module.exports)module.exports=TimesRegions;
