@@ -1,0 +1,31 @@
+TIMESTRAVELCTV v0.2 | BẢN THỬ NỘI BỘ
+===================================
+1. XEM GIAO DIỆN: Giải nén và mở Index.html. Nếu chỉ mở bằng trình duyệt,
+   trang hiển thị dữ liệu minh họa, không gọi File Chuẩn.
+2. CÀI THỬ: Trong một file Google Sheets thử, mở Tiện ích > Apps Script.
+   Dán nội dung Code.js vào một tệp mã Apps Script (Code.gs/Mã.gs);
+   tạo một tệp HTML tên Index và dán toàn bộ Index.html vào.
+   Không dán đè dự án AI Product đang chạy. Hai tệp này đã đủ,
+   không dán các tệp trong src/ vào Apps Script.
+3. Code.js có CTV_QA_BOOK và CTV_QA_TABS được khóa theo bản thử Prince.
+   Với bản sao mới, đặt hai hằng này thành đúng ID workbook thử và gid
+   các tab thử tương ứng. Tên workbook thử bắt đầu bằng TEST RC1 -.
+   Không trỏ bộ thử vào File Chuẩn. Có thể dùng manifest appsscript.json
+   nếu muốn cấu hình quyền hiện tại tường minh trong dự án thử.
+4. Lưu, tải lại Google Sheets, chọn TimesTravelCTV · Bản thử > Mở màn hình
+   kiểm thử. Chủ tài khoản tự xem thông báo quyền của đúng bản thử.
+   Không cần triển khai Web App công khai hoặc cài thêm trigger.
+5. Nút Danh mục khách sạn đưa người dùng về bộ chọn khách sạn.
+   Đọc giá mới kiểm danh sách và tab đang chọn; khi cửa sổ đang hiện,
+   bản thử kiểm lại khoảng 30 giây/lượt. Không tự báo tổng kỳ nghỉ.
+   Chưa nối web thật, chưa cấu hình quyền Sales/CTV hay lịch server.
+
+src/Client.js: mã giao diện tách riêng cho repo sau; đã nhúng trong Index.html.
+src/Parser.js: bộ đọc dùng lại ở repo; đã gộp trong Code.js để tiện cài.
+src/RepoRefresh.cjs / RepoDiscover.cjs: đầu nối server, chưa có thông tin xác thực.
+tests/: kiểm cục bộ bằng node --test tests/test.cjs và node tests/already-open.cjs.
+
+Chuẩn đầu ra: không có logo lặp trên tab khách sạn; vị trí cũ dùng Danh mục
+khách sạn. Giữ nguyên ảnh/QR chức năng, link album, công thức, ô gộp và giá.
+Quy tắc này dành cho bước xuất tab của AI Product khi tích hợp; bộ thử này
+không tự chỉnh hoặc xóa nội dung trên Sheets. Không gộp phụ thu khác chương trình.
