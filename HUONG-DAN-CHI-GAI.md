@@ -1,4 +1,4 @@
-# Hướng dẫn cho chị: cập nhật web TimesTravelCTV bằng agent
+﻿# Hướng dẫn cho chị: cập nhật web TimesTravelCTV bằng agent
 
 Web: https://quycryparis-cyber.github.io/TimesTravelCTV/
 Repo: https://github.com/quycryparis-cyber/TimesTravelCTV
@@ -15,21 +15,22 @@ Repo: https://github.com/quycryparis-cyber/TimesTravelCTV
 
 ## B. Việc chị làm trên máy mới
 
-| # | Cần có | Cách cài | Ghi chú |
+| # | Cần có | Link tải / cài | Ghi chú |
 |---|---|---|---|
-| 1 | Windows 10/11 có **winget** | Có sẵn; nếu thiếu: Microsoft Store → cập nhật "App Installer" | |
-| 2 | **Antigravity** (ứng dụng agent) và đăng nhập tài khoản Google | Tải từ trang chính thức của Antigravity | Đây là chỗ chị nhờ agent làm việc; không cài tự động được |
-| 3 | **Git** | `SetupMay.ps1` tự cài | |
-| 4 | **VS Code** (tuỳ chọn, để xem file) | `SetupMay.ps1` tự cài | |
-| 5 | **Node.js LTS** (để chạy test trước khi đưa lên) | `SetupMay.ps1` tự cài | Không bắt buộc |
-| 6 | **Đăng nhập GitHub** | Lần đầu sẽ bật cửa sổ trình duyệt, chị đăng nhập tài khoản đã được thêm ở bước A2 | Windows tự nhớ, các lần sau không hỏi |
-| 7 | Có Internet | | |
-
+| 1 | Windows 10/11 có **winget** (App Installer) | https://apps.microsoft.com/detail/9nblggh4nns1 | Thường có sẵn; chỉ cần nếu máy báo thiếu `winget` |
+| 2 | **GPT Codex** (agent của chị) | App ChatGPT/Codex: https://chatgpt.com/download · Codex CLI: https://chatgpt.com/codex/install.ps1 · Trang giới thiệu: https://developers.openai.com/codex | Đăng nhập tài khoản ChatGPT của chị. Cài tay, script không cài hộ |
+| 3 | **Tài khoản GitHub** | https://github.com/signup | Miễn phí |
+| 4 | **Git for Windows** | https://git-scm.com/download/win | `SetupMay.ps1` tự cài (`winget install Git.Git`) |
+| 5 | **VS Code** (tuỳ chọn, để xem file) | https://code.visualstudio.com/download | `SetupMay.ps1` tự cài (`winget install Microsoft.VisualStudioCode`) |
+| 6 | **Node.js LTS** (chạy test trước khi đưa lên, không bắt buộc) | https://nodejs.org/en/download | `SetupMay.ps1` tự cài (`winget install OpenJS.NodeJS.LTS`) |
+| 7 | **Script cài đặt** | https://raw.githubusercontent.com/quycryparis-cyber/TimesTravelCTV/main/scripts/SetupMay.ps1 | Chạy trong Prompt 1 |
+| 8 | **Đăng nhập GitHub** | https://github.com/login | Lần đầu cửa sổ trình duyệt tự mở khi push; đăng nhập tài khoản đã được thêm ở bước A2. Windows nhớ cho các lần sau |
+| 9 | Chấp nhận lời mời Collaborator | https://github.com/quycryparis-cyber/TimesTravelCTV/invitations | Sau khi em gửi lời mời |
 Quyền Windows: **không cần Admin** trong hầu hết trường hợp; nếu hiện hộp thoại UAC khi cài Git thì bấm **Yes**.
 
 ## C. Prompt 1 – Cài đặt máy (chỉ làm 1 lần)
 
-Mở Antigravity, dán nguyên văn (thay 2 chỗ trong ngoặc):
+Mở GPT Codex, dán nguyên văn (thay 2 chỗ trong ngoặc):
 
 ```text
 Hãy cài đặt giúp tôi toàn bộ môi trường để cập nhật website TimesTravelCTV, làm từ A đến Z, tự chạy lệnh, chỉ hỏi tôi khi cần tôi đăng nhập hoặc bấm chấp nhận.
@@ -48,7 +49,7 @@ Không tự đổi quyền, không xoá file nào của tôi.
 
 ## D. Prompt 2 – Action UpdateWeb (dùng mỗi lần cập nhật)
 
-Mở thư mục `Documents\TimesTravelCTV` trong Antigravity, rồi dán:
+Mở thư mục `Documents\TimesTravelCTV` trong GPT Codex (chọn thư mục này làm project), rồi dán:
 
 ```text
 UpdateWeb
@@ -89,3 +90,4 @@ Thêm `-DryRun` để chỉ xem trước, không đẩy lên.
 | Muốn quay lại bản cũ | Nhờ agent: "khôi phục nhánh main về nhánh backup-truoc-khi-cap-nhat-..." hoặc báo em. |
 
 > Không bao giờ để mật khẩu, token hay khoá API trong thư mục repo: repo này công khai.
+

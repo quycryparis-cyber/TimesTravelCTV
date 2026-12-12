@@ -1,0 +1,22 @@
+# Hướng dẫn cho agent (GPT Codex, Antigravity, ...)
+
+Repo web tĩnh TimesTravelCTV, phục vụ bằng GitHub Pages tại https://quycryparis-cyber.github.io/TimesTravelCTV/ (nhánh `main`, thư mục gốc).
+
+## Action `UpdateWeb`
+
+Khi người dùng nói "UpdateWeb", "cập nhật web", "đưa bản mới lên web", "push lên GitHub": làm theo `.agents/skills/UpdateWeb/SKILL.md`.
+Tóm tắt: chạy
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\UpdateWeb.ps1 -Source "<thư mục bản mới>" -Message "Cap nhat vX.Y"
+```
+
+(bỏ `-Source` nếu file đã được sửa trực tiếp trong repo; thêm `-DryRun` để xem trước). Script tự chép bản mới, chạy test, commit, push force lên `main`, đợi web cập nhật và đối chiếu. Báo kết quả bằng tiếng Việt.
+
+## Máy mới
+Nếu thiếu Git/VS Code/Node.js: xem `HUONG-DAN-CHI-GAI.md` và chạy `scripts\SetupMay.ps1`.
+
+## Quy tắc
+- Không đưa mật khẩu, token, khóa API vào repo (repo công khai).
+- Không tự lách lỗi quyền/đăng nhập GitHub; báo người dùng cần làm gì.
+- `index.html` phải viết thường (GitHub Pages phân biệt hoa/thường).
