@@ -1,0 +1,104 @@
+/* TimesTravelCTV: Offline public shell only. Pricing requests and config always go to network. */
+'use strict';
+const CACHE_PREFIX='timestravel-ctv-shell-';
+const CACHE_REV=CACHE_PREFIX+'p6-rc1-1';
+const SCOPE=new URL(self.registration.scope);
+const URLS=['./','./index.html','./catalog.html','./manifest.webmanifest','./assets/pwa.js','./assets/pwa.css',
+  './assets/portal.css','./assets/prompt4.css','./assets/prompt4.js','./assets/company-footer.js',
+  './assets/pilot5.js','./src/RequestClient.js','./src/views/DashboardCommon.js','./src/views/CtvDashboard.js','./src/views/SalesDashboard.js','./src/views/AdminDashboard.js','./src/views/Chatbot.js','./src/PushManager.js','./src/PortalData.js','./src/PortalDemo.js','./src/PricingEngine.js','./src/TableImageExporter.js',
+  './icons/icon-192.png','./icons/icon-512.png','./icons/maskable-512.png'];
+const ALLOW=new Set(URLS.map(p=>new URL(p,SCOPE).href));
+const HTML=new Set(['./','./index.html','./catalog.html'].map(p=>new URL(p,SCOPE).href));
+const VERSIONS=new Set(['p4-rc1','p6-rc1']);
+function scopeAsset(request) {
+  if(request.method!=='GET'||request.headers.has('authorization')||request.headers.has('range'))return null;
+  const url=new URL(request.url);
+  if(url.origin!==SCOPE.origin||!url.pathname.startsWith(SCOPE.pathname))return null;
+  if([...url.searchParams.keys()].some(k=>k!=='v')||url.searchParams.getAll('v').length>1||
+      (url.searchParams.has('v')&&!VERSIONS.has(url.searchParams.get('v'))))return null;
+  url.search='';url.hash='';
+  return ALLOW.has(url.href)?url.href:null;
+}
+function safeResponse(response,key) {
+  if(!response?.ok||response.redirected||response.type==='opaque'||
+     /(?:^|[,\s])(?:private|no-store)(?:$|[,\s=])/i.test(response.headers.get('cache-control')||'')||
+     /(?:^|,)\s*(?:\*|authorization|cookie)\s*(?:,|$)/i.test(response.headers.get('vary')||''))return false;
+  const url=new URL(response.url||key);
+  url.search='';url.hash='';
+  return url.href===key;
+}
+async function update(cache, request, key) {
+  const response=await fetch(request);
+  if(safeResponse(response,key))try{await cache.put(key,response.clone());}catch(_){/* Quota does not block online usage. */}
+  return response;
+}
+self.addEventListener('install',event=>{
+  event.waitUntil((async()=>{
+    const cache=await caches.open(CACHE_REV);
+    // Same-origin, explicit URLs only; a failed pre-cache never replaces a previously working shell.
+    await Promise.all(URLS.map(async path=>{
+      const key=new URL(path,SCOPE).href;
+      const response=await update(cache,new Request(key,{cache:'reload',credentials:'omit'}),key);
+      if(!safeResponse(response,key))throw Error('PWA shell incomplete');
+    }));
+    await self.skipWaiting();
+  })());
+});
+self.addEventListener('activate',event=>{
+  event.waitUntil((async()=>{
+    const revisions=await caches.keys();
+    await Promise.all(revisions.filter(k=>k.startsWith(CACHE_PREFIX)&&k!==CACHE_REV).map(k=>caches.delete(k)));
+    await self.clients.claim();
+  })());
+});
+self.addEventListener('fetch',event=>{
+  const key=scopeAsset(event.request);
+  if(!key)return; // API, POST, configuration and any undisclosed paths: native network only.
+  const cachePromise=caches.open(CACHE_REV);
+  const network=cachePromise.then(cache=>update(cache,event.request,key));
+  if(event.request.mode==='navigate'||HTML.has(key)){
+    event.respondWith(cachePromise.then(async cache=>{
+      try {
+        const live=await network;
+        if(live.status<500)return live;
+        return await cache.match(key)||live;
+      } catch(e) {
+        return await cache.match(key)||new Response('Không có kết nối. Mở lại khi có mạng.',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});
+      }
+    }));
+  } else {
+    event.waitUntil(network.catch(()=>null));
+    event.respondWith(cachePromise.then(async cache=>await cache.match(key)||await network));
+  }
+});
+// Standard Push event (FCM data-only) in the existing worker; no secondary worker competes for this scope.
+const NOTICE='Times Travel có cập nhật';
+const BODY='Mở ứng dụng và đăng nhập để kiểm tra.';
+const isRequestId=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id);
+const isNoticeId=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
+self.addEventListener('push',event=>{
+  let p;try{p=event.data?.json();}catch(_){return;}
+  const d=p?.data??p;
+  if(d?.ttPush!=='1'||d.ttView!=='vouchers'&&!isRequestId(d.requestId)||!isNoticeId(d.noticeId))return;
+  event.waitUntil(self.registration.showNotification(NOTICE,{body:BODY,
+    tag:d.noticeId,renotify:false,icon:new URL('icons/icon-192.png',SCOPE).href,
+    data:d.ttView==='vouchers'?{ttView:'vouchers',noticeId:d.noticeId}:{requestId:d.requestId,noticeId:d.noticeId}}));
+});
+self.addEventListener('notificationclick',event=>{
+  event.notification?.close();
+  const d=event.notification?.data;
+  if(!isNoticeId(d?.noticeId)||d.ttView!=='vouchers'&&!isRequestId(d?.requestId))return;
+  const url=new URL('./',SCOPE);
+  url.searchParams.set('view',d.ttView==='vouchers'?'vouchers':'request');
+  if(d.ttView!=='vouchers')url.searchParams.set('id',d.requestId);
+  event.waitUntil((async()=>{
+    const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+    const current=clients.find(c=>{
+      try{const u=new URL(c.url);return u.origin===SCOPE.origin&&u.pathname.startsWith(SCOPE.pathname);}catch(_){return false;}
+    });
+    if(current?.navigate){
+      try{const next=await current.navigate(url.href);if(next?.focus){await next.focus();return;}}catch(_){}
+    }
+    if(self.clients.openWindow)await self.clients.openWindow(url.href);
+  })());
+});

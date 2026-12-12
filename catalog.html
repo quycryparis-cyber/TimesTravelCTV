@@ -1,8 +1,85 @@
-<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><meta name="times-release" content="v0.4-pages-v77">
-<title>Bảng giá đầy đủ · Times Travel</title></head><body>
-<main><p role="status">Đang mở bảng giá minh họa…</p><a href="./">Trang chủ</a></main>
-<noscript>Cần bật JavaScript để mở bảng giá minh họa.</noscript>
-<script type="module" src="./assets/catalog-page.js?v=04-pages-77"></script>
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><meta name="times-release" content="p6-rc1">
+<meta name="theme-color" content="#123246"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Times CTV">
+<link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
+<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css"><link rel="stylesheet" href="./assets/prompt4.css"><link rel="stylesheet" href="./assets/pwa.css">
+</head><body class="prompt4" data-entry="catalog">
+<div id="demo-banner" class="pages-release" hidden>Dữ liệu minh họa. Không dùng để báo khách.</div>
+<header class="mast"><div class="wrap"><div class="brand"><span class="brand-lockup"><strong class="brand-fallback">TIMES TRAVEL</strong></span><span class="brand-name">Cổng CTV</span></div><span class="private" id="site-mode">Đang kiểm tra nguồn</span><button class="action soft" id="p5-account-open" type="button" hidden>Tài khoản</button></div></header>
+<main class="wrap">
+ <div id="p4-status" class="p4state"><p id="p4-message" role="status">Đang tải…</p><button class="action soft" id="p4-refresh" type="button" hidden>Làm mới</button><button class="action soft" id="p4-lock" type="button" hidden>Đăng xuất</button></div>
+ <form class="p4block p4auth" id="access-form" hidden><h1>Mã truy cập CTV</h1><p>Nhập mã chị đã nhận để xem giá. Không cần đăng ký tài khoản.</p><label for="access-code">Mã truy cập CTV</label><input type="password" id="access-code" minlength="24" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" required><div class="p4controls"><button type="submit" class="action p4primary">Xem giá</button></div></form>
+ <nav id="p4nav" class="p4nav" aria-label="Tra cứu" hidden>
+  <a class="action soft" href="./#catalog" data-route="catalog">Danh mục khách sạn</a>
+  <a class="action soft" href="./#stay" data-route="stay">Tra theo kỳ nghỉ</a>
+  <a class="action soft" href="./#voucher" data-route="voucher">Voucher / Commit</a>
+ <button class="action soft" type="button" id="p6-chat-open" hidden>Trợ lý tra cứu</button></nav>
+ <section id="p4-filters" class="catalog p4block p4route" hidden><h1>Danh mục khách sạn</h1><div class="p4filters">
+  <label>Tên, địa chỉ hoặc điểm đến<input id="filter-q" type="search" maxlength="160" placeholder="Ví dụ: Shilla, Phú Quốc"></label>
+  <label>Miền<select id="filter-area" aria-label="Miền"></select></label>
+  <label>Tỉnh / điểm đến<select id="filter-region" aria-label="Tỉnh / điểm đến"></select></label>
+  <label>Hạng sao<select id="filter-stars" aria-label="Hạng sao"></select></label></div>
+  <div id="p4-special" hidden><label>Loại chương trình <select id="filter-kind"><option value="">Tất cả</option><option value="voucher">Voucher</option><option value="commit">Commit</option><option value="top_account">Top Account</option></select></label><p>Chỉ đối chiếu. Có bảng giá không đồng nghĩa còn quỹ.</p></div>
+  <p role="status" id="p4-count" class="p4note"></p><div id="p4-results" class="catalog-grid"></div>
+ </section>
+ <section id="p4-quote" class="p4route" hidden><header class="entry-home"><h1>Tra theo kỳ nghỉ</h1></header><p id="p4-selected" class="p4note"></p>
+  <div class="search search-body"><form id="form" class="fields p4input">
+<div class="field city search-location"><label for="query">Khách sạn hoặc điểm đến</label><div class="location-control"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="6.2"/><path d="m15.3 15.3 4.5 4.5"/></svg><input id="query" type="search" placeholder="Ví dụ: Đà Nẵng, Shilla, Phú Quốc" maxlength="80" autocomplete="off" ></div>
+</div>
+<label class="field date">Nhận phòng<span class="date-control"><input id="ci" type="date" required value="2027-01-03"><span id="ci-vn" class="date-vn" aria-hidden="true"></span></span></label>
+<label class="field date">Trả phòng<span class="date-control"><input id="co" type="date" required value="2027-01-05"><span id="co-vn" class="date-vn" aria-hidden="true"></span></span></label>
+<details class="guest-choice" id="guest-choice"><summary class="guest-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="7" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg><span class="guest-label">Khách &amp; phòng</span><span class="guest-summary" id="guest-summary">1 phòng · 2 người lớn</span></summary><div class="guest-tools"><fieldset class="advanced-pax"><label class="field pax">Phòng / căn<select id="units"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+<label class="field pax">Người lớn<select id="adults"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
+<label class="field pax">Trẻ em<select id="kids"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+<label class="field pax">Thị trường<select id="market"><option value="domestic">Nội địa</option><option value="inbound">Inbound</option></select></label><label class="field pax">FIT / GIT<select id="segment"><option value="FIT">FIT</option><option value="GIT">GIT</option></select></label>
+<label class="field pax">Cộng lãi khách lẻ (đ)<input id="margin" type="number" min="0" max="100000000" step="1" value="0" inputmode="numeric"></label>
+<label class="field pax">Đơn vị lãi<select id="margin-type"><option value="night">Phòng/đêm</option><option value="total">Tổng đơn</option></select></label></fieldset><div id="age-fields" class="age-fields" hidden></div></div></details>
+<button class="action" type="submit" id="quote-submit">Tính giá</button>
+</form></div><div id="p4-quotes" aria-live="polite"></div>
+ </section>
+ <section id="p4-detail" class="hotel-detail p4route" hidden>
+  <nav class="child-nav" aria-label="Điều hướng khách sạn"><a class="back-hotels" id="p4-back" href="#catalog">← Danh mục khách sạn</a></nav>
+  <div class="property-cover"><div><p class="property-place" id="p4-place"></p><h1 tabindex="-1" id="p4-name">Khách sạn</h1><p id="p4-updated"></p></div></div>
+  <div class="p4controls"><button class="action soft" id="p4-to-stay" type="button">Tra theo kỳ nghỉ</button><button class="action soft" id="p4-original" type="button" hidden>Xem bảng gốc</button></div>
+  <div id="p4-programs"></div>
+ </section>
+ <dialog id="p4-manual" class="compare-dialog" aria-labelledby="manual-title"><header class="dialog-head"><h2 id="manual-title">Sao chép thủ công</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body"><label for="p4-clipboard">Nội dung sao chép</label><textarea id="p4-clipboard" readonly></textarea><button id="p4-select-all" class="action soft" type="button">Chọn toàn bộ</button></div></dialog>
+ <dialog id="p4-request" class="compare-dialog" aria-labelledby="request-title"><header class="dialog-head"><h2 id="request-title">Soạn yêu cầu kiểm tra phòng</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body"><p>Chỉ tạo bản nháp. Web không gửi yêu cầu và không giữ phòng.</p><label for="p4-request-text">Nội dung gửi Sales</label><textarea id="p4-request-text"></textarea><button id="p4-copy-request" class="action soft" type="button">Sao chép yêu cầu</button><form id="p5-send-form" class="p4input" hidden>
+ <div class="p4grid"><label>Tên liên hệ<input name="name" autocomplete="name" maxlength="80" required></label><label>SĐT / Zalo liên hệ<input name="phone" type="tel" autocomplete="tel" maxlength="24" required></label><label>Zalo riêng (nếu có)<input name="zalo" type="tel" maxlength="24"></label><label>Email (nếu có)<input name="email" type="email" maxlength="254"></label></div>
+ <button type="submit" class="action p4primary">Gửi yêu cầu kiểm tra</button><p id="p5-send-status" role="status"></p>
+ <p id="p5-invite" hidden><button id="p5-account-invite" class="action soft" type="button">Đăng ký tự nguyện để theo dõi yêu cầu sau</button></p>
+</form></div></dialog>
+ <dialog id="p4-raw" class="compare-dialog" aria-labelledby="raw-title"><header class="dialog-head"><h2 id="raw-title">Bảng đối chiếu nguồn</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="p4-raw-body"></div></dialog>
+ <dialog id="p5-account" class="compare-dialog" aria-labelledby="p5-title">
+ <header class="dialog-head"><h2 id="p5-title">Tài khoản CTV / Sales</h2><form method="dialog"><button class="action soft">Đóng</button></form></header>
+ <div class="compare-body p4input"><p id="p5-account-status" role="status"></p>
+ <form id="p5-auth-form"><p>Tài khoản là tùy chọn. Chị vẫn có thể xem giá bằng mã truy cập.</p><div class="p4grid"><label>Email<input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+ <label>Mật khẩu<input name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required></label></div>
+ <div class="p4controls"><button type="submit" class="action p4primary" value="signin">Đăng nhập</button><button type="submit" class="action soft" value="create">Đăng ký tự nguyện</button></div></form>
+ <div id="p5-signed" hidden><p id="p5-role"></p><div class="p4controls"><button type="button" id="p5-list" class="action soft" hidden>Yêu cầu của tôi</button><button type="button" id="p5-push" class="action soft" hidden>Bật thông báo trực tiếp trên điện thoại</button><button type="button" id="p5-signout" class="action soft">Đăng xuất tài khoản</button></div></div>
+ <form id="p5-enroll" hidden><div class="p4grid"><label>Họ tên<input name="fullName" maxlength="80" required></label><label>Số điện thoại<input name="phone" type="tel" maxlength="24" required></label><label>Zalo (không bắt buộc)<input name="zalo" type="tel" maxlength="24"></label><label>Khu vực / đơn vị<input name="area" maxlength="80"></label></div><button type="submit" class="action p4primary">Hoàn tất hồ sơ sau xác minh email</button></form>
+ <div id="p5-order-data" aria-live="polite"></div>
+ </div>
+</dialog>
+ <dialog id="p6-admin" class="compare-dialog"><header class="dialog-head"><h2>Quản trị thử</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body p4input">
+ <form id="p6-code-form"><p>Phạm vi dưới đây chỉ là quyền gửi Request. Mã xem giá Apps Script cần đồng bộ thủ công theo hai danh sách đã xác minh.</p><div class="p4grid"><label>ID khách sạn đã duyệt<input name="hotels" maxlength="1200"></label><label>Số ngày hiệu lực<input name="days" type="number" min="1" max="30" value="7"></label><label>Loại mã<select name="type"><option value="group">Mã nhóm</option><option value="personal">Mã cá nhân</option></select></label><label>Mã cần thu hồi<input name="code" type="password" autocomplete="off" maxlength="160"></label></div>
+ <div class="p4controls"><button class="action" type="submit" value="issue">Tạo quyền gửi</button><button class="action soft" type="submit" value="revoke">Thu hồi quyền gửi</button></div></form>
+ <form id="p6-assign-form" hidden><div class="p4grid"><label>UID của CTV<input name="ctvUid" required maxlength="128"></label><label>UID của Sales<input name="salesUid" required maxlength="128"></label><label>Lý do<input name="reason" minlength="3" maxlength="180" required></label></div><button class="action" type="submit">Cập nhật Sales phụ trách</button></form><textarea aria-label="Mã xem một lần" id="p6-admin-code" readonly hidden></textarea><p id="p6-admin-status" role="status"></p></div></dialog>
+ <dialog id="p6-chat" class="compare-dialog"><header class="dialog-head"><h2>Trợ lý tra cứu bảng giá</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="p6-chat-body"></div></dialog>
+ <dialog id="p6-support" class="compare-dialog"><header class="dialog-head"><h2>Gửi yêu cầu hỗ trợ</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><form class="compare-body p4input" id="p6-support-form"><label>Chủ đề<input name="topic" maxlength="90" required></label><label>Nội dung<textarea name="description" maxlength="650" required></textarea></label><label>Mức độ<select name="priority"><option value="NORMAL">Thông thường</option><option value="URGENT">Khẩn cấp</option></select></label><button class="action p4primary" type="submit">Ghi nhận phản ánh</button><p id="p6-support-status" role="status"></p></form></dialog>
+ <div class="live" id="p4-live" role="status"></div>
+ <footer class="company-footer">
+<h2>Thông tin công ty</h2>
+<p class="company-name">Times Travel - Du lịch nâng tầm trải nghiệm</p>
+<address><p><strong>Văn Phòng Hà Nội:</strong> 415 Nguyễn Khang, Cầu Giấy, Hà Nội</p>
+<p><strong>Văn Phòng Phú Thọ:</strong> LA18 Khu đô thị Thương Mại Việt Trì, Phường Việt Trì, Phú Thọ</p>
+<p><strong>Văn Phòng Đà Nẵng:</strong> 485 Trần Hưng Đạo, Phường An Hải, Đà Nẵng</p>
+<p><strong>Hotline:</strong> <a href="tel:0969024222">0969.024.222</a></p>
+<p><strong>Email:</strong> <a href="mailto:info@timestravel.vn">info@timestravel.vn</a></p></address>
+</footer>
+</main>
+<noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
+<script type="module" src="./assets/prompt4.js"></script><script type="module" src="./assets/pwa.js"></script>
 </body></html>

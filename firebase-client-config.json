@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "workflow": false,
+  "requestApiUrl": "",
+  "app": null,
+  "vapidKey": ""
+}

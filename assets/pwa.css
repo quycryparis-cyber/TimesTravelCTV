@@ -1,0 +1,7 @@
+.ctv-install-card{box-sizing:border-box;max-width:72rem;width:calc(100% - 2rem);margin:.8rem auto;padding:.65rem .8rem;border:1px solid #ccdfdf;border-radius:.7rem;background:#fff;color:#123246;font:normal .93rem/1.35 system-ui,sans-serif}
+.ctv-install-heading,.ctv-install-actions{display:flex;align-items:center;justify-content:space-between;gap:.45rem;flex-wrap:wrap}
+.ctv-install-card p{margin:.18rem 0 0}.ctv-install-actions button{appearance:none;cursor:pointer;border:1px solid #116c69;border-radius:.45rem;background:#116c69;color:#fff;padding:.35rem .65rem;min-height:44px;font:inherit;font-weight:700}
+.ctv-install-actions .ctv-install-dismiss{background:#fff;color:#123246;border-color:#ccdfdf}
+.ctv-install-card .ctv-install-tip{margin-top:.48rem;color:#264c59}
+.ctv-install-card [hidden]{display:none!important}
+@media(display-mode:standalone){.ctv-install-card{display:none!important}}
