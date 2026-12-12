@@ -52,29 +52,3 @@ test('mục lục: phát hiện tab mới/đổi tên theo gid, không tự xóa
   assert.throws(()=>planDiscovery([],{stable:true,products:[row(1,'a'),row(1,'b')]}),/trùng/);
   assert.throws(()=>planDiscovery([],{stable:false,products:[]}),/ổn định/);
 });
-test('Mẫu 04 tách voucher, commit, top account; không biến quyền lợi F&B thành giá',()=>{
- const rows=Array.from({length:36},()=>Array.from({length:5},()=>({text:'',number:null,links:[]})));
- const set=(r,c,v)=>rows[r-1][c-1]={text:String(v),number:typeof v==='number'?v:null,links:[]};
- set(1,1,'← Danh mục khách sạn');set(1,2,'Khách sạn kiểm thử');
- set(5,2,'🌐 Website: https://example.test');set(11,1,'Đối tượng áp dụng');set(11,2,'Khách nội địa');
- for(const [r,label,v] of [[12,'CHƯƠNG TRÌNH GIÁ VOUCHER 2027',2400000],[19,'HỢP ĐỒNG COMMIT 2027',1400000],[26,'HỢP ĐỒNG TOP ACC 2027',1900000]]){
-   set(r,1,label);set(r+1,1,'HẠNG PHÒNG');set(r+1,3,'01/01/2027 – 31/03/2027');set(r+2,1,'Superior');set(r+2,3,v);
- }
- set(15,1,'BAO GỒM');set(16,1,'Voucher F&B tặng kèm');set(16,3,200000);
- set(31,1,'HỢP ĐỒNG 2027');set(32,1,'HẠNG PHÒNG');set(32,3,'Ngày thường');set(33,1,'Superior');set(33,3,3100000);
- const m=parse({gid:99,title:'ĐN_KIỂM THỬ',rows,merges:[]});
- assert.deepEqual(m.programs.map(p=>p.kind),['voucher','commit','top_account','contract']);
- assert.deepEqual(m.programs.map(p=>p.prices[0].rows.flatMap(r=>r.cells.map(x=>x.amount))),[[2400000],[1400000],[1900000],[3100000]]);
- assert.equal(m.programs[0].slots.includes.rows[1].cells[0].text,'Voucher F&B tặng kèm');
- assert.equal(m.publishAllowed,false);
-});
-test('mục lục dùng thứ tự Bắc/Trung/Nam, loại tab ẩn, không xuất giá hay link',()=>{
- const {makeIndex,areaOf}=require('../src/VoucherDirectory.js');
- const a=makeIndex([
-  {gid:1,title:'PQ_MẪU'}, {gid:2,title:'ĐN_MẪU',model:{programs:[{kind:'top_account',prices:[{internal:'example'}]}]}},
-  {gid:3,title:'HN_MẪU'}, {gid:4,title:'QN_MẪU',hidden:true},
- ]);
- assert.deepEqual(a.map(x=>x.gid),[3,2,1]);assert.deepEqual(a[1].types,['top_account']);
- assert.doesNotMatch(JSON.stringify(a),/internal|prices/);assert(a.every(x=>x.publication==='private_review'));
- assert.equal(areaOf('PT_TÊN MƠ HỒ'),'Chưa phân vùng');assert.equal(areaOf('PT_LYNN TIMES THANH THỦY'),'Miền Bắc');
-});
