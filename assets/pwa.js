@@ -137,7 +137,22 @@ const onReady=()=>{wireInstallUi();showBanner();};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',onReady,{once:true});
 else onReady();
 if('serviceWorker' in navigator&&window.isSecureContext){
-  navigator.serviceWorker.register(new URL('sw.js',APP_ROOT),{scope:APP_ROOT.pathname}).catch(()=>{
+  const hadController=Boolean(navigator.serviceWorker.controller);
+  let swReloaded=false;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    if(!hadController||swReloaded)return;
+    swReloaded=true;
+    location.reload();
+  });
+  let lastSwCheck=Date.now();
+  navigator.serviceWorker.register(new URL('sw.js',APP_ROOT),{scope:APP_ROOT.pathname}).then(reg=>{
+    document.addEventListener('visibilitychange',()=>{
+      if(document.visibilityState==='visible'&&Date.now()-lastSwCheck>300000){
+        lastSwCheck=Date.now();
+        reg.update().catch(()=>{});
+      }
+    });
+  }).catch(()=>{
     // Browsing on old browsers or blocked PWA storage remains possible.
   });
 }

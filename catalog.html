@@ -1,6 +1,6 @@
 ﻿<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><meta name="times-release" content="v3.2-pro">
+<meta name="robots" content="noindex"><meta name="times-release" content="v3.3-pro">
 <meta name="theme-color" content="#D63376"><meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Times CTV">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://lh3.googleusercontent.com" crossorigin>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v3.2"><link rel="stylesheet" href="./assets/prompt4.css?v=v3.2"><link rel="stylesheet" href="./assets/pwa.css?v=v3.2">
+<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v3.3"><link rel="stylesheet" href="./assets/prompt4.css?v=v3.3"><link rel="stylesheet" href="./assets/pwa.css?v=v3.3">
 </head><body class="prompt4 auth-locked" data-entry="catalog">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
@@ -131,6 +131,7 @@
   </a>
   <div class="mast-right">
    <span class="private" id="site-mode" hidden>Bảng giá CTV</span>
+   <button class="action soft tt-home-btn" id="mast-home-btn" type="button">Trang chủ</button>
    <button class="action soft tt-contacts-btn" id="tt-contacts-open" type="button">Danh sách liên hệ</button>
    <button class="action soft tt-mast-install" id="mast-install-btn" type="button">Cài ứng dụng</button>
    <button class="action soft" id="mast-refresh-btn" type="button" hidden>Làm mới</button>
@@ -171,6 +172,7 @@
  </form>
  <nav id="p4nav" class="p4nav tt-single-nav" aria-label="Tra cứu" hidden>
   <button class="action soft tt-nav-pill active" type="button" data-hub-tab="hotels"><span>Khách sạn</span><b class="tt-nav-cnt" id="nav-cnt-hotels">0</b></button>
+  <a class="action soft" href="./#catalog" data-route="catalog">Danh mục KS</a>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="inventory"><span>Quỹ phòng</span><b class="tt-nav-cnt" id="nav-cnt-inv">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="voucher"><span>Commit / Voucher</span><b class="tt-nav-cnt" id="nav-cnt-voucher">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="landtours"><span>Landtour &amp; Tour trọn gói</span><b class="tt-nav-cnt" id="nav-cnt-lt">0</b></button>
@@ -227,6 +229,7 @@
    <label>Hạng sao<select id="filter-stars" aria-label="Hạng sao"></select></label>
   </div>
   <div id="p4-special" hidden><label>Loại chương trình <select id="filter-kind"><option value="">Tất cả</option><option value="commit">Commit</option><option value="voucher">Voucher</option></select></label></div>
+  <div id="tt-matrix-region-pills" class="tt-matrix-region-pills" hidden></div>
   <p role="status" id="p4-count" class="p4note"></p><div id="p4-results" class="catalog-grid"></div>
  </section>
  <section id="p4-quote" class="p4route" hidden>
@@ -382,5 +385,5 @@
  </footer>
 </main>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v3.2"></script><script type="module" src="./assets/pwa.js?v=v3.2"></script>
+<script type="module" src="./assets/prompt4.js?v=v3.3"></script><script type="module" src="./assets/pwa.js?v=v3.3"></script>
 </body></html>
