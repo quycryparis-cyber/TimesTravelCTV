@@ -192,23 +192,31 @@ body.prompt4{
   padding:.5rem .95rem;
 }
 .p4nav .action:hover{background:var(--tt-pink-soft);color:var(--tt-rose-deep)}
-.prompt4 .p4nav .active,.prompt4 .p4primary{
-  background:var(--tt-gradient);
-  color:#fff;
-  border-color:transparent;
-  box-shadow:0 4px 14px rgba(214,51,118,.24);
-}
-.prompt4 .p4nav .active:hover,.prompt4 .p4primary:hover{
-  background:linear-gradient(135deg,#EE7E88 0%,#DC3E84 55%,#B3225F 100%);
-  color:#fff;
-}
 .prompt4 .action.soft{
   background:#fff;
   color:var(--tt-rose-deep);
   border:1px solid var(--tt-border-strong);
 }
 .prompt4 .action.soft:hover{background:var(--tt-pink-soft);border-color:var(--tt-rose)}
+.prompt4 .p4nav .action.active,.prompt4 .p4primary{
+  background:var(--tt-gradient);
+  color:#fff;
+  border-color:transparent;
+  box-shadow:0 4px 14px rgba(214,51,118,.24);
+}
+.prompt4 .p4nav .action.active:hover,.prompt4 .p4primary:hover{
+  background:linear-gradient(135deg,#EE7E88 0%,#DC3E84 55%,#B3225F 100%);
+  color:#fff;
+}
 .prompt4 .action:active:not(:disabled){transform:translateY(1px)}
+.tt-sub-nav{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.5rem;
+  margin:0 0 .85rem;
+}
+.tt-sub-nav .action{min-height:40px;padding:.4rem .85rem;font-size:.88rem;font-weight:750}
 
 /* Status bar */
 .p4state{
@@ -803,11 +811,35 @@ body.prompt4{
 }
 .prompt4 .catalog-card h3{color:var(--tt-ink)}
 
-/* Property Detail Cover */
+/* Property Detail Cover - crisp white card with rose accent border */
 .prompt4 .tt-property-cover{
-  background:var(--tt-hero-grad);
-  border-radius:1.15rem;
-  box-shadow:0 10px 26px rgba(140,24,74,.18);
+  background:#fff;
+  color:var(--tt-ink);
+  border:1.5px solid var(--tt-border-strong);
+  border-left:5px solid var(--tt-rose);
+  border-radius:1.1rem;
+  padding:1.15rem 1.35rem;
+  margin-bottom:.85rem;
+  box-shadow:var(--tt-shadow-sm);
+}
+.prompt4 .tt-property-cover .property-place{
+  color:var(--tt-rose-deep);
+  font-size:.84rem;
+  font-weight:800;
+  letter-spacing:.05em;
+  margin:0 0 .3rem;
+}
+.prompt4 .tt-property-cover h1{
+  color:var(--tt-ink);
+  font-size:clamp(1.45rem,3.4vw,2.15rem);
+  line-height:1.16;
+  font-weight:850;
+  margin:0;
+}
+.prompt4 .tt-property-cover #p4-updated{
+  color:var(--tt-muted);
+  font-size:.84rem;
+  margin:.35rem 0 0;
 }
 .prompt4 .back-hotels{color:var(--tt-rose-deep)}
 
@@ -965,12 +997,12 @@ body.prompt4.auth-locked > main{display:none!important}
              #FFF7FA;
 }
 .tt-gate-card{
-  width:min(520px,100%);
+  width:min(680px,100%);
   background:#fff;
   border:1px solid var(--tt-border);
   border-top:5px solid var(--tt-rose);
   border-radius:1.35rem;
-  padding:clamp(1.15rem,4vw,1.75rem);
+  padding:clamp(1.15rem,4vw,1.85rem);
   box-shadow:0 20px 54px rgba(140,24,74,.14);
 }
 .tt-gate-head{text-align:center;margin-bottom:1rem}
@@ -980,7 +1012,7 @@ body.prompt4.auth-locked > main{display:none!important}
 .tt-gate-tabs{
   display:grid;
   grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:.35rem;
+  gap:.3rem;
   padding:.3rem;
   background:var(--tt-pink-tint);
   border:1px solid var(--tt-border);
@@ -988,7 +1020,30 @@ body.prompt4.auth-locked > main{display:none!important}
   margin-bottom:.95rem;
 }
 .tt-gate-tabs-4{grid-template-columns:repeat(4,minmax(0,1fr))}
-@media(max-width:480px){.tt-gate-tabs-4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){
+  .tt-gate-tabs-4{gap:.2rem;padding:.24rem}
+  .tt-gate-tabs-4 button{font-size:.76rem;padding:.38rem .2rem}
+}
+.tt-admin-perm-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));
+  gap:.4rem .8rem;
+  padding:.75rem .85rem;
+  background:var(--tt-pink-tint);
+  border:1px solid var(--tt-border);
+  border-radius:.85rem;
+  margin:.55rem 0;
+}
+.tt-admin-perm-grid .tt-check-row{margin:.15rem 0}
+.tt-admin-card{
+  background:#fff;
+  border:1px solid var(--tt-border);
+  border-radius:.95rem;
+  padding:.9rem 1rem;
+  margin-bottom:.75rem;
+  box-shadow:var(--tt-shadow-sm);
+}
+.tt-admin-card.super{border-left:4px solid var(--tt-rose);background:var(--tt-pink-tint)}
 .tt-code-box{
   width:100%;font-family:ui-monospace,Consolas,monospace;font-size:.8rem;
   background:#FFF9FB;border:1px solid var(--tt-border-strong);border-radius:.65rem;
@@ -1001,8 +1056,9 @@ body.prompt4.auth-locked > main{display:none!important}
   background:transparent;
   color:var(--tt-muted);
   font-weight:750;
-  font-size:.86rem;
-  padding:.4rem .35rem;
+  font-size:.88rem;
+  padding:.42rem .45rem;
+  white-space:nowrap;
 }
 .tt-gate-tabs button[aria-selected=true]{
   background:var(--tt-gradient);

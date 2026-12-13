@@ -135,7 +135,7 @@ test('RC5: PortalSource localStorage cache hydrates immediately and batchDetail 
 test('RC5: HTML shells have no overlapping magnifying glass SVG, have autocomplete, loading, and install app guide', () => {
   for (const file of ['index.html', 'catalog.html']) {
     const html = fs.readFileSync(path.join(ROOT, file), 'utf8');
-    assert.match(html, /meta name="times-release" content="(?:p6-rc5|v2\.0-rc6|v2\.1-pro)"/, file + ' must have release tag');
+    assert.match(html, /meta name="times-release" content="(?:p6-rc5|v2\.0-rc6|v2\.1-pro|v2\.2-pro)"/, file + ' must have release tag');
     assert.doesNotMatch(html, /class="location-control"><svg/, file + ' must not have magnifying glass SVG in location-control');
     assert.match(html, /id="query-suggestions"/, file + ' must have autocomplete dropdown');
     assert.match(html, /id="tt-loading"/, file + ' must have loading overlay');

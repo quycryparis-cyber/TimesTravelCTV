@@ -1,7 +1,6 @@
-/* TimesTravelCTV v2.1 | Thiết kế giao diện (Ảnh động, Video, Banner, Khuyến mãi, Ảnh KS, Quỹ phòng, Vé đoàn)
- * & Trung tâm Kết nối mọi AI (ChatGPT, Gemini, Claude, OpenRouter, DeepSeek, Custom API + Webhook) & Quét Gmail.
- * Chuẩn giao diện chữ thuần chuyên nghiệp — 0 icon emoji. */
-import { normalizeMediaUrl } from '../FirestoreCatalog.js';
+/* TimesTravelCTV v2.2 | Thiết kế giao diện, Kết nối mọi AI & Email, và Phân quyền Quản trị viên tổng (book.timestravel@gmail.com).
+ * Chuẩn giao diện chữ thuần — 0 icon emoji. */
+import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, ADMIN_PERMISSIONS, defaultAdminPermissions } from '../FirestoreCatalog.js';
 
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -122,13 +121,28 @@ export function buildUniversalOpenApiSchema(webhookUrl) {
 
 export function renderDesignStudio(container, ctx) {
   container.replaceChildren();
+  const isSuper = Boolean(ctx.isSuperAdmin);
+  const perms = isSuper ? defaultAdminPermissions() : (ctx.permissions || {});
+  const can = (k) => isSuper || Boolean(perms[k]);
+
+  const allTabs = [
+    ['banners', 'Ảnh động & Banner', can('design_media')],
+    ['deals', 'Khuyến mãi & Stop Sales', can('deals_stopsales')],
+    ['hotels', 'Ảnh & Video Khách sạn', can('design_media')],
+    ['supply', 'Quỹ phòng & Vé đoàn', can('inventory_flights')],
+    ['mail', 'Kết nối AI & Email', can('ai_email_connect')],
+    ['admins', 'Phân quyền Quản trị', isSuper]
+  ];
+  const tabs = allTabs.filter(t => t[2]).map(([k, label]) => [k, label]);
   const state = {
-    tab: ctx.initialTab || 'banners',
+    tab: tabs.some(t => t[0] === ctx.initialTab) ? ctx.initialTab : (tabs[0]?.[0] || 'banners'),
     design: structuredClone(ctx.siteContent.design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual', endpoint: '', model: '' } }),
     deals: structuredClone(ctx.siteContent.deals || []),
     inventory: structuredClone(ctx.siteContent.inventory || []),
     flights: structuredClone(ctx.siteContent.flights || []),
     mailInbox: [],
+    adminsList: null,
+    adminsLoading: false,
     selectedHotelId: ctx.hotels?.[0]?.id || '',
     hotelQuery: '',
     status: ''
@@ -142,52 +156,22 @@ export function renderDesignStudio(container, ctx) {
   const setStatus = (msg) => { state.status = msg; statusBar.textContent = msg; };
 
   const persistAll = async (which) => {
-    setStatus('Đang lưu thay đổi lên hệ thống…');
+    setStatus('Đang lưu thay đổi…');
     try {
       const token = await ctx.getAdminToken();
-      const adminCode = ctx.getAdminCode ? ctx.getAdminCode() : null;
-      const saveVia = async (docId, obj) => {
-        if (token) {
-          if (docId === 'design') await ctx.firestore.saveDesign(obj, token);
-          else if (docId === 'deals_index') await ctx.firestore.saveDeals(obj, token);
-          else if (docId === 'inventory_index') await ctx.firestore.saveInventory(obj, token);
-          else if (docId === 'flights_index') await ctx.firestore.saveFlights(obj, token);
-          return true;
-        }
-        if (adminCode && ctx.webhookUrl) {
-          const res = await fetch(ctx.webhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-            mode: 'cors',
-            body: JSON.stringify({ action: 'adminSavePublic', adminCode, docId, json: JSON.stringify(obj) })
-          });
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok || d?.ok !== true) throw Error('Cần cập nhật bản Apps Script v2.1 trên Sheet 3 hoặc đăng nhập bằng Email Quản trị viên để lưu trực tiếp.');
-          return true;
-        }
-        throw Error('Vui lòng đăng nhập tài khoản Quản trị viên (book.timestravel@gmail.com) để lưu thay đổi.');
-      };
-
-      if (which === 'design' || which === 'all') await saveVia('design', state.design);
-      if (which === 'deals' || which === 'all') await saveVia('deals_index', state.deals);
-      if (which === 'inventory' || which === 'all') await saveVia('inventory_index', state.inventory);
-      if (which === 'flights' || which === 'all') await saveVia('flights_index', state.flights);
+      if (!token) throw Error('Vui lòng đăng nhập bằng Email Quản trị viên đã xác minh để lưu thay đổi.');
+      if (which === 'design' || which === 'all') await ctx.firestore.saveDesign(state.design, token);
+      if (which === 'deals' || which === 'all') await ctx.firestore.saveDeals(state.deals, token);
+      if (which === 'inventory' || which === 'all') await ctx.firestore.saveInventory(state.inventory, token);
+      if (which === 'flights' || which === 'all') await ctx.firestore.saveFlights(state.flights, token);
       ctx.onUpdated({ design: state.design, deals: state.deals, inventory: state.inventory, flights: state.flights });
-      setStatus('Đã lưu thành công. Giao diện mới đã áp dụng ngay cho toàn bộ CTV.');
+      setStatus('Đã lưu thành công.');
       return true;
     } catch (e) {
-      setStatus('Chưa lưu được: ' + (e?.status === 403 ? 'Tài khoản hiện tại không có quyền Quản trị viên.' : (e?.message || 'Lỗi kết nối.')));
+      setStatus('Chưa lưu được: ' + (e?.status === 403 ? 'Tài khoản chưa được cấp quyền cho mục này hoặc chưa xác minh email.' : (e?.message || 'Lỗi kết nối.')));
       return false;
     }
   };
-
-  const tabs = [
-    ['banners', 'Ảnh động & Banner'],
-    ['deals', 'Khuyến mãi & Stop Sales'],
-    ['hotels', 'Ảnh & Video Khách sạn'],
-    ['supply', 'Quỹ phòng & Vé đoàn'],
-    ['mail', 'Kết nối AI & Email']
-  ];
 
   const tabBar = el('div', undefined, 'p4controls ds-tabs');
   const body = el('div', undefined, 'ds-body');
@@ -749,6 +733,171 @@ export function renderDesignStudio(container, ctx) {
     return box;
   }
 
+  /* TAB 6: PHÂN QUYỀN QUẢN TRỊ VIÊN (DUY NHẤT QUẢN TRỊ VIÊN TỔNG book.timestravel@gmail.com) */
+  function renderAdminsTab() {
+    const box = el('div', undefined, 'p4input ds-section');
+    if (!isSuper) {
+      box.append(el('p', 'Chỉ Quản trị viên tổng mới có quyền thêm hoặc xóa Quản trị viên.', 'p4note'));
+      return box;
+    }
+    const head = el('div', undefined, 'ds-sec-head');
+    head.append(
+      el('h2', 'Phân quyền Quản trị viên'),
+      btn('Tải lại danh sách', async () => {
+        state.adminsList = null;
+        draw();
+      })
+    );
+    box.append(head);
+
+    // Pinned Super Admin card (immutable)
+    const superCard = el('div', undefined, 'tt-admin-card super');
+    superCard.append(
+      el('strong', `Quản trị viên tổng (duy nhất): ${SUPER_ADMIN_EMAIL}`),
+      el('p', 'Toàn quyền hệ thống · Toàn quyền thêm, chỉnh quyền và xóa quản trị viên cấp dưới · Không thể bị xóa.', 'p4note')
+    );
+    box.append(superCard);
+
+    // Add New Delegated Admin form (all 8 permissions checked by default)
+    const addBox = el('form', undefined, 'tt-admin-card');
+    addBox.append(el('h3', 'Thêm Quản trị viên mới bằng Email'));
+    const g = el('div', undefined, 'p4grid');
+    const lMail = el('label', 'Email được cấp quyền');
+    const iMail = el('input'); iMail.type = 'email'; iMail.required = true; iMail.placeholder = 'nhanvien@gmail.com';
+    lMail.append(iMail);
+    const lName = el('label', 'Tên hiển thị');
+    const iName = el('input'); iName.type = 'text'; iName.placeholder = 'Ví dụ: Sale Minh Anh';
+    lName.append(iName);
+    g.append(lMail, lName);
+    addBox.append(g);
+
+    addBox.append(el('strong', 'Danh sách quyền được cấp (mặc định đã chọn tất cả):'));
+    const permGrid = el('div', undefined, 'tt-admin-perm-grid');
+    const newPerms = defaultAdminPermissions();
+    for (const p of ADMIN_PERMISSIONS) {
+      const row = el('label', undefined, 'tt-check-row');
+      const cb = el('input'); cb.type = 'checkbox'; cb.checked = true;
+      cb.onchange = () => { newPerms[p.key] = cb.checked; };
+      row.append(cb, el('span', p.label));
+      permGrid.append(row);
+    }
+    addBox.append(permGrid);
+
+    const addControls = el('div', undefined, 'p4controls');
+    const addBtn = el('button', 'Thêm Quản trị viên', 'action p4primary');
+    addBtn.type = 'submit';
+    addControls.append(addBtn);
+    addBox.append(addControls);
+
+    addBox.onsubmit = async (e) => {
+      e.preventDefault();
+      const targetEmail = iMail.value.trim().toLowerCase();
+      if (!targetEmail || targetEmail === SUPER_ADMIN_EMAIL) {
+        setStatus('Email không hợp lệ hoặc trùng Quản trị viên tổng.');
+        return;
+      }
+      addBtn.disabled = true;
+      setStatus('Đang lưu Quản trị viên ' + targetEmail + '…');
+      try {
+        const tok = await ctx.getAdminToken();
+        const saved = await ctx.firestore.saveAdminRecord({
+          email: targetEmail,
+          name: iName.value.trim(),
+          active: true,
+          permissions: { ...newPerms }
+        }, tok);
+        state.adminsList = [...(state.adminsList || []).filter(x => x.email !== saved.email), saved].sort((a, b) => a.email.localeCompare(b.email));
+        iMail.value = ''; iName.value = '';
+        setStatus('Đã cấp quyền Quản trị viên cho ' + saved.email + '. Người này cần đăng ký/đăng nhập đúng email trên và xác minh hộp thư Firebase.');
+        draw();
+      } catch (err) {
+        setStatus('Chưa thêm được: ' + (err?.message || 'Lỗi kết nối.'));
+      } finally {
+        addBtn.disabled = false;
+      }
+    };
+    box.append(addBox);
+
+    // List existing delegated admins
+    const listWrap = el('div');
+    if (state.adminsList === null && !state.adminsLoading) {
+      state.adminsLoading = true;
+      listWrap.append(el('p', 'Đang tải danh sách Quản trị viên…', 'p4note'));
+      (async () => {
+        try {
+          const tok = await ctx.getAdminToken();
+          state.adminsList = await ctx.firestore.listAdmins(tok);
+        } catch (err) {
+          state.adminsList = [];
+          setStatus('Chưa tải được danh sách Quản trị viên: ' + (err?.message || ''));
+        } finally {
+          state.adminsLoading = false;
+          if (state.tab === 'admins') draw();
+        }
+      })();
+    } else if (!state.adminsList || !state.adminsList.length) {
+      listWrap.append(el('p', 'Chưa có Quản trị viên cấp dưới nào.', 'p4note'));
+    } else {
+      listWrap.append(el('h3', `Quản trị viên cấp dưới (${state.adminsList.length})`));
+      for (const adm of state.adminsList) {
+        const card = el('div', undefined, 'tt-admin-card');
+        const cHead = el('div', undefined, 'ds-sec-head');
+        cHead.append(el('strong', `${adm.name || adm.email} (${adm.email})`));
+        const act = el('div', undefined, 'p4controls');
+        const portalUrl = location.origin + location.pathname;
+        const inviteText = `Bạn đã được cấp quyền Quản trị viên Cổng CTV Times Travel (${portalUrl}). Hãy vào tab "Đăng ký CTV" (nếu chưa có tài khoản) hoặc tab "Quản trị viên" bằng đúng email ${adm.email}, sau đó bấm liên kết xác minh Firebase trong hộp thư để kích hoạt quyền.`;
+        act.append(
+          btn('Gửi email mời', () => {
+            const sub = encodeURIComponent('Mời kích hoạt quyền Quản trị viên Times Travel CTV');
+            const bd = encodeURIComponent(inviteText);
+            window.open(`mailto:${encodeURIComponent(adm.email)}?subject=${sub}&body=${bd}`, '_blank');
+          }),
+          btn('Sao chép lời mời', () => { ctx.onCopy?.(inviteText); setStatus('Đã sao chép hướng dẫn gửi cho ' + adm.email + '.'); })
+        );
+        cHead.append(act);
+        card.append(cHead);
+
+        const editPerms = { ...adm.permissions };
+        const pg = el('div', undefined, 'tt-admin-perm-grid');
+        for (const p of ADMIN_PERMISSIONS) {
+          const row = el('label', undefined, 'tt-check-row');
+          const cb = el('input'); cb.type = 'checkbox'; cb.checked = Boolean(editPerms[p.key]);
+          cb.onchange = () => { editPerms[p.key] = cb.checked; };
+          row.append(cb, el('span', p.label));
+          pg.append(row);
+        }
+        card.append(pg);
+
+        const rowAct = el('div', undefined, 'p4controls');
+        rowAct.append(
+          btn('Lưu quyền', async () => {
+            setStatus('Đang cập nhật quyền cho ' + adm.email + '…');
+            try {
+              const tok = await ctx.getAdminToken();
+              const updated = await ctx.firestore.saveAdminRecord({ email: adm.email, name: adm.name, active: true, permissions: editPerms }, tok);
+              adm.permissions = updated.permissions;
+              setStatus('Đã cập nhật quyền cho ' + adm.email + '.');
+            } catch (err) { setStatus('Lỗi cập nhật: ' + (err?.message || '')); }
+          }, 'action p4primary'),
+          btn('Xóa Quản trị viên', async () => {
+            setStatus('Đang xóa quyền Quản trị viên của ' + adm.email + '…');
+            try {
+              const tok = await ctx.getAdminToken();
+              await ctx.firestore.deleteAdminRecord(adm.email, tok);
+              state.adminsList = state.adminsList.filter(x => x.email !== adm.email);
+              setStatus('Đã thu hồi và xóa Quản trị viên ' + adm.email + '.');
+              draw();
+            } catch (err) { setStatus('Lỗi xóa: ' + (err?.message || '')); }
+          })
+        );
+        card.append(rowAct);
+        listWrap.append(card);
+      }
+    }
+    box.append(listWrap);
+    return box;
+  }
+
   function draw() {
     drawTabs();
     body.replaceChildren(
@@ -756,6 +905,7 @@ export function renderDesignStudio(container, ctx) {
         : state.tab === 'deals' ? renderDealsTab()
         : state.tab === 'hotels' ? renderHotelMediaTab()
         : state.tab === 'supply' ? renderSupplyTab()
+        : state.tab === 'admins' ? renderAdminsTab()
         : renderMailTab()
     );
   }

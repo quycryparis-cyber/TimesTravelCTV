@@ -162,7 +162,18 @@ export function quoteStay(hotel, job={}, options={}){
      const periodMatches=rates.map(r=>[r,covers(stamp(date),r.period)]), match=periodMatches.filter(x=>x[1]===true);
      if(!allowReference&&periodMatches.some(x=>x[1]===null))return {date,code:'PERIOD_INVALID'};
      if(match.length!==1){
-      if(match.length>1)return {date,code:'OVERLAPPING_RATES'};
+      if(match.length>1){
+       if(allowReference){
+        const validMatch=match.map(x=>x[0]).filter(r=>integer(r.amount,0,limit)&&r.stopSell!==true&&r.cellStatus!=='STOP_SELL');
+        if(validMatch.length){
+         validMatch.sort((a,b)=>a.amount-b.amount);
+         const best=validMatch[0];
+         const resolvedUnit=best.unit||(!specialProduct?defaultUnit:'');
+         if(nightlyUnit(resolvedUnit)||packageUnit(resolvedUnit))return {date,r:best,unit:resolvedUnit};
+        }
+       }
+       return {date,code:'OVERLAPPING_RATES'};
+      }
       return {date,code:periodMatches.some(x=>x[1]===null)?'PERIOD_INVALID':'MISSING_NIGHT'};
      }
      const r=match[0][0];

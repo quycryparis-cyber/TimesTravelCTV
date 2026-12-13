@@ -1,6 +1,7 @@
 import {RequestClient,requestConfig,requestIdOk} from '../src/RequestClient.js';
 import {DemoWorkflowClient} from '../src/DemoWorkflowAdapter.js';
 import {enablePush} from '../src/PushManager.js';
+import {FirestoreCatalog,SUPER_ADMIN_EMAIL,defaultAdminPermissions} from '../src/FirestoreCatalog.js';
 import {renderCtvDashboard} from '../src/views/CtvDashboard.js';
 import {renderSalesDashboard} from '../src/views/SalesDashboard.js';
 import {renderAdminDashboard} from '../src/views/AdminDashboard.js';
@@ -18,12 +19,35 @@ const allowedActions=['Mới nhận','Đang xử lý','Đã báo giá','Đã xá
 const ROLE_LABELS={ctv:'CTV',sales:'Sales',cskh:'CSKH',team_lead:'Trưởng nhóm',admin:'Founder / Admin'};
 const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ hoặc đã thu hồi.':e?.message==='REQUEST_NETWORK'?'Chưa kết nối được. Bấm thử lại, hệ thống giữ mã chống gửi trùng.':'Chưa xử lý được. Vui lòng kiểm tra thông tin hoặc hỏi Times.';
 let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false;
-const FOUNDER_EMAILS=new Set(['book.timestravel@gmail.com']);
+const fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
+const FOUNDER_EMAILS=new Set([SUPER_ADMIN_EMAIL]);
+let adminAccess={isSuperAdmin:false,isAdmin:false,pendingVerify:false,permissions:{},email:''};
+async function resolveAdminAccess({forceRefresh=false}={}){
+ const u=client?.auth?.currentUser;
+ if(!u){adminAccess={isSuperAdmin:false,isAdmin:false,pendingVerify:false,permissions:{},email:''};return adminAccess;}
+ const email=String(u.email||'').trim().toLowerCase();
+ if(email===SUPER_ADMIN_EMAIL){
+  adminAccess={isSuperAdmin:true,isAdmin:true,pendingVerify:false,permissions:defaultAdminPermissions(),email};
+  return adminAccess;
+ }
+ try{
+  if(forceRefresh&&typeof u.reload==='function')await u.reload();
+  const tok=await u.getIdToken(Boolean(forceRefresh));
+  const rec=tok?await fsAdminClient.getAdminRecord(email,tok):null;
+  if(rec&&rec.active){
+   const verified=client.isDemo||u.emailVerified===true;
+   adminAccess={isSuperAdmin:false,isAdmin:verified,pendingVerify:!verified,permissions:verified?rec.permissions:{},email};
+   return adminAccess;
+  }
+ }catch(_){}
+ adminAccess={isSuperAdmin:false,isAdmin:false,pendingVerify:false,permissions:{},email};
+ return adminAccess;
+}
 function sparkFallbackProfile(user){
  if(!user)return null;
  const email=String(user.email||'').toLowerCase();
- const role=FOUNDER_EMAILS.has(email)?'admin':email.startsWith('sales')?'sales':email.startsWith('cskh')?'cskh':email.startsWith('lead')?'team_lead':'ctv';
- return {uid:user.uid,email:user.email,fullName:user.displayName||(role==='admin'?'Founder / Admin (Times Travel)':email.split('@')[0]),role,sparkLocal:true};
+ const role=(FOUNDER_EMAILS.has(email)||adminAccess.isAdmin)?'admin':email.startsWith('sales')?'sales':email.startsWith('cskh')?'cskh':email.startsWith('lead')?'team_lead':'ctv';
+ return {uid:user.uid,email:user.email,fullName:user.displayName||(email===SUPER_ADMIN_EMAIL?'Quản trị viên tổng (Times Travel)':role==='admin'?'Quản trị viên (Times Travel)':email.split('@')[0]),role,sparkLocal:true};
 }
 async function activeRpc(action,body={},options={}){
  if(!client.isDemo&&!client.config.sparkAuthOnly){
@@ -45,7 +69,7 @@ function savedAccessCode(){
  for(const box of [localStorage,sessionStorage]){
   try{
    if(!box)continue;
-   if(box.getItem('ctv_access_code')||box.getItem('tt-ctv-admin-code'))return true;
+   if(box.getItem('ctv_access_code'))return true;
    for(let i=0;i<box.length;i++)if(String(box.key(i)||'').startsWith('tt-ctv-session-v4:')&&box.getItem(box.key(i)))return true;
   }catch{}
  }
@@ -54,7 +78,7 @@ function savedAccessCode(){
 function syncGate(){
  const gate=$('tt-auth-gate');
  if(!gate)return;
- const unlocked=Boolean(client?.auth?.currentUser)||codeUnlocked||savedAccessCode();
+ const unlocked=(Boolean(client?.auth?.currentUser)&&!adminAccess.pendingVerify)||codeUnlocked||savedAccessCode();
  gate.hidden=unlocked;
  document.body.classList.toggle('auth-locked',!unlocked);
  if($('gate-demo-roles'))$('gate-demo-roles').hidden=!client?.isDemo;
@@ -133,7 +157,11 @@ function state(){
  syncGate();
  document.dispatchEvent(new CustomEvent('times-firebase-user',{detail:{
   logged,
-  isAdmin:profile?.role==='admin'||FOUNDER_EMAILS.has(String(client.auth?.currentUser?.email||'').toLowerCase()),
+  isSuperAdmin:Boolean(adminAccess.isSuperAdmin),
+  isAdmin:Boolean(adminAccess.isSuperAdmin||adminAccess.isAdmin),
+  pendingAdminVerify:Boolean(adminAccess.pendingVerify),
+  permissions:adminAccess.permissions||{},
+  email:adminAccess.email||String(client.auth?.currentUser?.email||'').toLowerCase(),
   user:client.auth?.currentUser||null,
   profile,
   getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}
@@ -293,7 +321,7 @@ export async function initP5(opts={}){
  client=raw?new RequestClient(raw,readGuest):new DemoWorkflowClient();
 
  // Auto-restore persisted session on page load (browserLocalPersistence or demo localStorage)
- try{await client.boot();if(client.auth?.currentUser)await currentProfile();}catch{}
+ try{await client.boot();if(client.auth?.currentUser){await resolveAdminAccess();await currentProfile();}}catch{}
  codeUnlocked=savedAccessCode();
  state();
 
@@ -331,6 +359,7 @@ export async function initP5(opts={}){
   setGateLoading(true,'Đang xác thực tài khoản…');
   try{
    await client.signIn(email,pw,{remember});
+   await resolveAdminAccess({forceRefresh:true});
    await currentProfile();
    say('tt-gate-status','');
    state();
@@ -370,15 +399,66 @@ export async function initP5(opts={}){
    else say('tt-gate-status','Mã truy cập không hợp lệ hoặc chưa kết nối được.');
   }}}));
  };
+ const gateAdminPwToggle=$('gate-admin-toggle-pw'), gateAdminPwInput=$('gate-admin-password');
+ if(gateAdminPwToggle&&gateAdminPwInput){
+  gateAdminPwToggle.onclick=()=>{
+   const show=gateAdminPwInput.type==='password';
+   gateAdminPwInput.type=show?'text':'password';
+   gateAdminPwToggle.textContent=show?'Ẩn':'Hiện';
+  };
+ }
+ if($('gate-admin-forgot-btn'))$('gate-admin-forgot-btn').onclick=async()=>{
+  const email=text($('tt-gate-admin'),'email');
+  if(!email){say('tt-gate-status','Nhập email Quản trị viên trước khi bấm Quên mật khẩu.');return;}
+  say('tt-gate-status','Đang gửi email đặt lại mật khẩu…');
+  try{
+   await client.resetPassword(email);
+   say('tt-gate-status','Đã gửi email đặt lại mật khẩu tới '+email+'.');
+  }catch(err){say('tt-gate-status',authError(err));}
+ };
+ if($('gate-admin-resend-verify'))$('gate-admin-resend-verify').onclick=async()=>{
+  try{await client.resend();say('gate-admin-verify-msg','Đã gửi lại liên kết xác minh tới hộp thư của bạn. Hãy bấm liên kết trong email rồi quay lại.');}
+  catch{say('gate-admin-verify-msg','Chưa gửi lại được email xác minh. Đợi ít phút rồi thử lại.');}
+ };
+ if($('gate-admin-check-verify'))$('gate-admin-check-verify').onclick=async()=>{
+  say('gate-admin-verify-msg','Đang kiểm tra trạng thái xác minh…');
+  const acc=await resolveAdminAccess({forceRefresh:true});
+  if(acc.isSuperAdmin||acc.isAdmin){
+   if($('gate-admin-verify-box'))$('gate-admin-verify-box').hidden=true;
+   await currentProfile();
+   say('tt-gate-status','');
+   state();
+  }else{
+   say('gate-admin-verify-msg','Email vẫn chưa được xác minh. Mở email Firebase trong hộp thư đến hoặc Spam rồi bấm lại.');
+  }
+ };
  if($('tt-gate-admin'))$('tt-gate-admin').onsubmit=async e=>{
   e.preventDefault();
-  const f=e.currentTarget, adminCode=text(f,'adminCode'), remember=$('gate-admin-remember')?.checked!==false;
-  if(!/^[A-Za-z0-9_-]{16,160}$/.test(adminCode)){say('tt-gate-status','Mã quản trị viên không đúng định dạng.');return;}
-  say('tt-gate-status','Đang xác thực mã Quản trị viên…');
-  document.dispatchEvent(new CustomEvent('times-admin-code',{detail:{adminCode,remember,done:ok=>{
-   if(ok){codeUnlocked=true;set(f,'adminCode','');say('tt-gate-status','');state();}
-   else say('tt-gate-status','Mã quản trị viên không hợp lệ.');
-  }}}));
+  const f=e.currentTarget, email=text(f,'email').toLowerCase(), pw=text(f,'password'), remember=$('gate-admin-remember')?.checked!==false;
+  if($('gate-admin-verify-box'))$('gate-admin-verify-box').hidden=true;
+  say('tt-gate-status','Đang xác thực quyền Quản trị viên…');
+  setGateLoading(true,'Đang xác thực Quản trị viên…');
+  try{
+   await client.signIn(email,pw,{remember});
+   const acc=await resolveAdminAccess({forceRefresh:true});
+   if(acc.isSuperAdmin||acc.isAdmin){
+    await currentProfile();
+    say('tt-gate-status','');
+    state();
+   }else if(acc.pendingVerify){
+    try{await client.resend();}catch(_){}
+    if($('gate-admin-verify-box'))$('gate-admin-verify-box').hidden=false;
+    say('gate-admin-verify-msg','Email '+email+' đã được Quản trị viên tổng duyệt. Vui lòng mở hộp thư bấm liên kết xác minh của Firebase rồi bấm nút bên dưới.');
+    say('tt-gate-status','Cần xác minh email để kích hoạt quyền Quản trị viên.');
+    state();
+   }else{
+    await client.logout();
+    adminAccess={isSuperAdmin:false,isAdmin:false,pendingVerify:false,permissions:{},email:''};
+    say('tt-gate-status','Email này chưa được Quản trị viên tổng ('+SUPER_ADMIN_EMAIL+') cấp quyền quản trị.');
+    state();
+   }
+  }catch(err){say('tt-gate-status',authError(err));}
+  finally{set(f,'password','');setGateLoading(false);}
  };
  document.addEventListener('times-access-changed',e=>{
   codeUnlocked=Boolean(e.detail?.unlocked);
@@ -478,7 +558,7 @@ export async function initP5(opts={}){
   }catch(err){say('p5-account-status',errorText(err));}
  };
 
- $('p5-signout').onclick=async()=>{await client.logout();tabSeq++;profile=null;if($('p5-account').open)$('p5-account').close();state();say('p5-account-status','Đã đăng xuất tài khoản.');say('tt-gate-status','Đã đăng xuất. Vui lòng đăng nhập lại để tiếp tục.');};
+ $('p5-signout').onclick=async()=>{await client.logout();tabSeq++;profile=null;adminAccess={isSuperAdmin:false,isAdmin:false,pendingVerify:false,permissions:{},email:''};if($('p5-account').open)$('p5-account').close();state();say('p5-account-status','Đã đăng xuất tài khoản.');say('tt-gate-status','Đã đăng xuất.');};
 
  $('p5-list').onclick=async()=>{
   if(client.config.workflow){$('p5-account').close();await dashboard({range:'today'});return;}
