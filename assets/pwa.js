@@ -13,6 +13,73 @@ function element(name, text, className) {
   if(className)el.className=className;
   return el;
 }
+async function triggerNativeInstall(){
+  const eligible=deferredPrompt;
+  if(!eligible)return false;
+  deferredPrompt=null;
+  try{
+    await eligible.prompt();
+    const res=await eligible.userChoice;
+    if(res?.outcome==='accepted'){
+      installed=true;
+      banner?.remove();banner=null;
+      syncInstallButtons();
+      const dlg=document.getElementById('tt-install-guide');
+      if(dlg?.open)dlg.close();
+      return true;
+    }
+  }catch(_){}
+  syncInstallButtons();
+  return false;
+}
+function syncInstallButtons(){
+  const nativeBtn=document.getElementById('tt-guide-native-install');
+  if(nativeBtn)nativeBtn.hidden=!deferredPrompt||installed;
+  const gateBtn=document.getElementById('gate-install-btn');
+  if(gateBtn&&installed){
+    const title=gateBtn.querySelector('strong');
+    if(title)title.textContent='Đã cài App Times Travel trên thiết bị';
+  }
+}
+function openInstallGuide(){
+  const dlg=document.getElementById('tt-install-guide');
+  if(!dlg)return;
+  const linkEl=document.getElementById('tt-app-link-text');
+  if(linkEl&&/^https?:/i.test(location.origin))linkEl.textContent=APP_ROOT.href;
+  syncInstallButtons();
+  if(!dlg.open)dlg.showModal();
+}
+function wireInstallUi(){
+  const gateBtn=document.getElementById('gate-install-btn');
+  const mastBtn=document.getElementById('mast-install-btn');
+  const nativeBtn=document.getElementById('tt-guide-native-install');
+  const copyBtn=document.getElementById('tt-copy-app-link');
+  const copyStatus=document.getElementById('tt-copy-link-status');
+  const handleInstallClick=async()=>{
+    if(deferredPrompt&&!ios){
+      const ok=await triggerNativeInstall();
+      if(ok)return;
+    }
+    openInstallGuide();
+  };
+  if(gateBtn)gateBtn.addEventListener('click',handleInstallClick);
+  if(mastBtn)mastBtn.addEventListener('click',handleInstallClick);
+  if(nativeBtn)nativeBtn.addEventListener('click',async()=>{
+    nativeBtn.disabled=true;
+    await triggerNativeInstall();
+    nativeBtn.disabled=false;
+  });
+  if(copyBtn)copyBtn.addEventListener('click',async()=>{
+    const url=document.getElementById('tt-app-link-text')?.textContent?.trim()||APP_ROOT.href;
+    try{
+      await navigator.clipboard.writeText(url);
+      if(copyStatus)copyStatus.textContent='Đã sao chép link App! Mở Safari (iPhone) hoặc Chrome (Android) và dán để cài.';
+    }catch(_){
+      if(copyStatus)copyStatus.textContent='Hãy bôi đen link phía trên và sao chép: '+url;
+    }
+  });
+  syncInstallButtons();
+}
 function showBanner() {
   if(dismissed||installed||(!ios&&!android&&!deferredPrompt)||!document.body)return;
   if(banner) {
@@ -41,18 +108,14 @@ function showBanner() {
     try{localStorage.setItem(dismissedKey,'yes');}catch{}
   });
   install.addEventListener('click',async ()=>{
-    const eligible=deferredPrompt;
-    if(eligible) {
-      deferredPrompt=null;
+    if(deferredPrompt){
       install.disabled=true;
-      try {
-        await eligible.prompt();
-        if((await eligible.userChoice)?.outcome==='accepted'){installed=true;banner?.remove();banner=null;return;}
-      } catch(_) {/* Show device instructions when native prompt is unavailable. */}
-      if(!banner)return;
+      const ok=await triggerNativeInstall();
+      if(ok||!banner)return;
       install.disabled=false;
       install.textContent='Cách cài';
     }
+    if(document.getElementById('tt-install-guide')){openInstallGuide();return;}
     tip.textContent=ios?'1. Trong Safari, bấm nút Chia sẻ. 2. Chọn “Thêm vào MH chính”, rồi bấm “Thêm”.':
       'Trong Chrome, mở menu ⋮ và chọn “Cài đặt ứng dụng” hoặc “Thêm vào màn hình chính”.';
     tip.hidden=!tip.hidden;
@@ -62,14 +125,17 @@ function showBanner() {
 window.addEventListener('beforeinstallprompt',event=>{
   event.preventDefault();
   deferredPrompt=event;
+  syncInstallButtons();
   showBanner();
 });
 window.addEventListener('appinstalled',()=>{
   installed=true;deferredPrompt=null;
   banner?.remove();banner=null;
+  syncInstallButtons();
 });
-if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',showBanner,{once:true});
-else showBanner();
+const onReady=()=>{wireInstallUi();showBanner();};
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',onReady,{once:true});
+else onReady();
 if('serviceWorker' in navigator&&window.isSecureContext){
   navigator.serviceWorker.register(new URL('sw.js',APP_ROOT),{scope:APP_ROOT.pathname}).catch(()=>{
     // Browsing on old browsers or blocked PWA storage remains possible.

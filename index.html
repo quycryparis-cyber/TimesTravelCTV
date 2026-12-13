@@ -1,11 +1,18 @@
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><meta name="times-release" content="p6-rc4">
+<meta name="robots" content="noindex"><meta name="times-release" content="p6-rc5">
 <meta name="theme-color" content="#D63376"><meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Times CTV">
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
 <title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css"><link rel="stylesheet" href="./assets/prompt4.css"><link rel="stylesheet" href="./assets/pwa.css">
 </head><body class="prompt4 auth-locked" data-entry="stay">
+<div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
+ <div class="tt-loading-box">
+  <img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-loading-logo">
+  <div class="tt-spinner" aria-hidden="true"></div>
+  <p id="tt-loading-text">Đang tải Cổng CTV Times Travel…</p>
+ </div>
+</div>
 <section id="tt-auth-gate" class="tt-auth-gate" aria-label="Cổng đăng nhập Times Travel">
  <div class="tt-gate-card p4input">
   <header class="tt-gate-head">
@@ -57,9 +64,61 @@
    <label class="tt-check-row"><input type="checkbox" id="gate-code-remember" name="remember" checked><span>Ghi nhớ mã trên thiết bị này cho lần sau</span></label>
    <button type="submit" class="action p4primary">Vào xem bảng giá</button>
   </form>
+  <div class="tt-gate-install">
+   <button type="button" id="gate-install-btn" class="tt-install-cta">
+    <span class="tt-install-cta-icon" aria-hidden="true">📲</span>
+    <span class="tt-install-cta-copy"><strong>Cài App Times Travel lên màn hình chính</strong><small>Tạo lối tắt vào thẳng bảng giá 1 chạm (iPhone &amp; Android)</small></span>
+   </button>
+  </div>
   <footer class="tt-gate-foot">Times Travel Việt Nam · Hotline <a href="tel:0969024222">0969.024.222</a></footer>
  </div>
 </section>
+<dialog id="tt-install-guide" class="compare-dialog tt-install-dialog" aria-labelledby="tt-install-title">
+ <header class="dialog-head">
+  <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="tt-install-title">Cài App Bảng Giá CTV · Times Travel</h2></div>
+  <form method="dialog"><button class="action soft">Đóng</button></form>
+ </header>
+ <div class="compare-body tt-guide-body">
+  <div class="tt-guide-link-box">
+   <span class="tt-guide-link-label">LINK CÀI APP (sao chép &amp; mở bằng Safari / Chrome)</span>
+   <div class="tt-guide-link-row">
+    <code id="tt-app-link-text">https://quycryparis-cyber.github.io/TimesTravelCTV/</code>
+    <button type="button" class="action p4primary" id="tt-copy-app-link">Sao chép link</button>
+   </div>
+   <p id="tt-copy-link-status" class="p4note" role="status"></p>
+   <button type="button" class="action p4primary tt-native-install-btn" id="tt-guide-native-install" hidden>📲 Cài đặt App ngay trên thiết bị này</button>
+  </div>
+  <div class="tt-guide-grid">
+   <section class="tt-guide-card">
+    <h3>🍎 iPhone (dùng trình duyệt Safari)</h3>
+    <ol class="tt-guide-steps">
+     <li><strong>Sao chép link</strong> phía trên hoặc mở trực tiếp link bằng <strong>Safari</strong>.</li>
+     <li>Chạm thanh địa chỉ → chọn <strong>Dán và đi</strong>.</li>
+     <li>Bấm nút <strong>Chia sẻ</strong> (ô vuông có mũi tên hướng lên ở dưới màn hình).</li>
+     <li>Kéo xuống chọn <strong>“Thêm vào MH chính”</strong> (Add to Home Screen).</li>
+     <li>Bấm <strong>“Thêm”</strong> ở góc trên bên phải → biểu tượng <strong>Times Travel</strong> hiện ra màn hình chính.</li>
+    </ol>
+   </section>
+   <section class="tt-guide-card">
+    <h3>🤖 Android (dùng trình duyệt Chrome)</h3>
+    <ol class="tt-guide-steps">
+     <li><strong>Sao chép link</strong> phía trên và mở bằng trình duyệt <strong>Chrome</strong>.</li>
+     <li>Bấm thanh <strong>“Cài ứng dụng”</strong> ở cuối màn hình (hoặc bấm dấu <strong>⋮</strong> góc trên phải → <strong>Cài đặt ứng dụng</strong> / <strong>Thêm vào màn hình chính</strong>).</li>
+     <li>Bấm <strong>“Cài đặt”</strong> → xong! Mở app ngay như ứng dụng điện thoại.</li>
+    </ol>
+   </section>
+  </div>
+  <div class="tt-guide-onboard">
+   <h3>🔑 Nhập mã / Đăng nhập 1 lần dùng mãi</h3>
+   <div class="tt-onboard-steps">
+    <div><span>1</span><p>Mở App <strong>Times CTV</strong> trên màn hình chính.</p></div>
+    <div><span>2</span><p>Đăng nhập tài khoản hoặc chọn tab <strong>Mã truy cập</strong> và dán mã Times Travel cấp.</p></div>
+    <div><span>3</span><p>Giữ dấu tích <strong>Ghi nhớ</strong> — lần sau mở app là vào thẳng bảng giá!</p></div>
+   </div>
+  </div>
+  <p class="tt-guide-foot">Cần hỗ trợ cài App hoặc cấp mã CTV? Liên hệ Hotline <a href="tel:0969024222">0969.024.222</a>.</p>
+ </div>
+</dialog>
 <div id="demo-banner" class="pages-release" hidden>Dữ liệu minh họa. Không dùng để báo khách.</div>
 <header class="mast">
  <div class="wrap mast-inner">
@@ -72,6 +131,7 @@
   </a>
   <div class="mast-right">
    <span class="private" id="site-mode">Đang kiểm tra nguồn</span>
+   <button class="action soft tt-mast-install" id="mast-install-btn" type="button" title="Cài App Times Travel lên màn hình chính">📲 Cài App</button>
    <button class="action soft p5-user-btn" id="p5-account-open" type="button">Đăng nhập</button>
   </div>
  </div>
@@ -134,9 +194,9 @@
   </header>
   <p id="p4-selected" class="p4note"></p>
   <div class="search search-body"><form id="form" class="fields p4input">
-   <div class="field city search-location"><label for="query">Khách sạn hoặc điểm đến</label><div class="location-control"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="6.2"/><path d="m15.3 15.3 4.5 4.5"/></svg><input id="query" type="search" placeholder="Ví dụ: Đà Nẵng, Shilla, Phú Quốc" maxlength="80" autocomplete="off"></div></div>
-   <label class="field date">Nhận phòng<span class="date-control"><input id="ci" type="date" required value="2027-01-03"><span id="ci-vn" class="date-vn" aria-hidden="true"></span></span></label>
-   <label class="field date">Trả phòng<span class="date-control"><input id="co" type="date" required value="2027-01-05"><span id="co-vn" class="date-vn" aria-hidden="true"></span></span></label>
+   <div class="field city search-location"><label for="query">Khách sạn hoặc điểm đến</label><div class="location-control"><input id="query" type="search" placeholder="Gõ tên khách sạn hoặc tỉnh (vd: D, Đà Nẵng, Hạ Long, Shilla…)" maxlength="80" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="query-suggestions"><div id="query-suggestions" class="tt-suggestions" hidden role="listbox" aria-label="Gợi ý khách sạn và điểm đến"></div></div></div>
+   <label class="field date">Nhận phòng<span class="date-control"><input id="ci" type="date" required value="2026-12-14"><span id="ci-vn" class="date-vn" aria-hidden="true"></span></span></label>
+   <label class="field date">Trả phòng<span class="date-control"><input id="co" type="date" required value="2026-12-15"><span id="co-vn" class="date-vn" aria-hidden="true"></span></span></label>
    <details class="guest-choice" id="guest-choice"><summary class="guest-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="7" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg><span class="guest-label">Khách &amp; phòng</span><span class="guest-summary" id="guest-summary">1 phòng · 2 người lớn</span></summary><div class="guest-tools"><fieldset class="advanced-pax"><label class="field pax">Phòng / căn<select id="units"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
    <label class="field pax">Người lớn<select id="adults"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
    <label class="field pax">Trẻ em<select id="kids"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>

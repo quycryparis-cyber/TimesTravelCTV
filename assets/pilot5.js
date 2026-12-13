@@ -8,6 +8,11 @@ import {renderRequestDetailActions} from '../src/views/RequestDetailActions.js';
 import {renderChatbot} from '../src/views/Chatbot.js';
 
 const $=id=>document.getElementById(id);
+const setGateLoading=(on,msg)=>{
+ const el=$('tt-loading');if(!el)return;
+ if(msg&&$('tt-loading-text'))$('tt-loading-text').textContent=msg;
+ el.hidden=!on;
+};
 const make=(tag,s,cls)=>{const n=document.createElement(tag);if(s!==undefined)n.textContent=s;if(cls)n.className=cls;return n;};
 const allowedActions=['Mới nhận','Đang xử lý','Đã báo giá','Đã xác nhận','Hoàn tất','Hủy'];
 const ROLE_LABELS={ctv:'CTV',sales:'Sales',cskh:'CSKH',team_lead:'Trưởng nhóm',admin:'Founder / Admin'};
@@ -329,6 +334,7 @@ export async function initP5(opts={}){
   e.preventDefault();
   const f=e.currentTarget, email=text(f,'email'), pw=text(f,'password'), remember=$('gate-remember')?.checked!==false;
   say('tt-gate-status','Đang xác thực đăng nhập…');
+  setGateLoading(true,'Đang xác thực tài khoản Firebase…');
   try{
    await client.signIn(email,pw,{remember});
    await currentProfile();
@@ -336,13 +342,14 @@ export async function initP5(opts={}){
    state();
    if(profile&&client.config.workflow)await dashboard({range:'today'});
   }catch(err){say('tt-gate-status',authError(err));}
-  finally{set(f,'password','');}
+  finally{set(f,'password','');setGateLoading(false);}
  };
  if($('tt-gate-signup'))$('tt-gate-signup').onsubmit=async e=>{
   e.preventDefault();
   const f=e.currentTarget, email=text(f,'email'), pw=text(f,'password'), remember=$('gate-signup-remember')?.checked!==false;
   const fullName=text(f,'fullName'), phone=text(f,'phone'), area=text(f,'area');
   say('tt-gate-status','Đang tạo tài khoản CTV…');
+  setGateLoading(true,'Đang tạo tài khoản CTV trên Firebase…');
   try{
    await client.signUp(email,pw,{remember});
    if(client.isDemo||client.config.sparkAuthOnly){
@@ -357,7 +364,7 @@ export async function initP5(opts={}){
     state();
    }
   }catch(err){say('tt-gate-status',authError(err));}
-  finally{set(f,'password','');}
+  finally{set(f,'password','');setGateLoading(false);}
  };
  if($('tt-gate-code'))$('tt-gate-code').onsubmit=async e=>{
   e.preventDefault();

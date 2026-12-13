@@ -13,6 +13,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\UpdateWeb.ps1 -Sourc
 
 (bỏ `-Source` nếu file đã được sửa trực tiếp trong repo; thêm `-DryRun` để xem trước). Script tự chép bản mới, chạy test, commit, push force lên `main`, đợi web cập nhật và đối chiếu. Báo kết quả bằng tiếng Việt.
 
+## Action `DuyetThongMinh`
+
+Khi cần chốt phương án kỹ thuật, bổ sung tính năng hoặc thiếu quyền/công cụ/tài khoản: làm theo `.agents/skills/DuyetThongMinh/SKILL.md` — khảo sát số liệu thật trước, hỏi bằng `ask_question` (trắc nghiệm có `(Recommended)` + tự luận) và liệt kê bảng Checklist Quyền/Link cần người dùng duyệt trước khi chạy tiếp.
+
 ## Máy mới
 Nếu thiếu Git/VS Code/Node.js: xem `HUONG-DAN-CHI-GAI.md` và chạy `scripts\SetupMay.ps1`.
 
