@@ -56,7 +56,7 @@ function wireInstallUi(){
   const copyBtn=document.getElementById('tt-copy-app-link');
   const copyStatus=document.getElementById('tt-copy-link-status');
   const handleInstallClick=async()=>{
-    if(deferredPrompt&&!ios){
+    if(deferredPrompt){
       const ok=await triggerNativeInstall();
       if(ok)return;
     }

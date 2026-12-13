@@ -2,8 +2,15 @@ import {AREAS,catalogView,suggestCatalog,publicId,validConfig,PortalSource,publi
 import {DemoSource} from '../src/PortalDemo.js';
 import * as pricing from '../src/PricingEngine.js';
 import {bindTableImageButton} from '../src/TableImageExporter.js';
+import {FirestoreCatalog} from '../src/FirestoreCatalog.js';
+import {createBenchmarkHub} from '../src/views/BenchmarkHub.js';
+import {renderDesignStudio} from '../src/views/DesignStudio.js';
 
 const $=id=>document.getElementById(id);
+const fsClient=new FirestoreCatalog({projectId:'timestravelctv'});
+let siteContent={design:{heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{},aiMailConfig:{enabled:false,provider:'manual'}},deals:[],inventory:[],flights:[]};
+let fbUserState={logged:false,isAdmin:false,getToken:async()=>null};
+let benchmarkHub=null;
 const setLoading=(on,text)=>{
  const el=$('tt-loading');if(!el)return;
  if(text&&$('tt-loading-text'))$('tt-loading-text').textContent=text;
@@ -18,9 +25,24 @@ function syncDateLabels(){
  if($('ci-vn'))$('ci-vn').textContent=viDate($('ci')?.value)||'Chọn ngày nhận';
  if($('co-vn'))$('co-vn').textContent=viDate($('co')?.value)||'Chọn ngày trả';
 }
+function applyDesignHeader(){
+ const d=siteContent?.design||{};
+ if($('tt-brand-title')&&d.brandTitle)$('tt-brand-title').textContent=d.brandTitle;
+ if($('tt-brand-sub')&&list.length){
+  const provCount=new Set(list.map(x=>x.province).filter(Boolean)).size;
+  $('tt-brand-sub').textContent=`${list.length} khách sạn · ${provCount} điểm đến · cập nhật siêu tốc`;
+ }
+}
+async function loadSiteContentNow(){
+ try{
+  siteContent=await fsClient.fetchPublicContent();
+  applyDesignHeader();
+  if(benchmarkHub)benchmarkHub.setData({hotels:list,siteContent});
+ }catch(_){}
+}
 const node=(tag,value,cls)=>{const x=document.createElement(tag);if(value!==undefined)x.textContent=String(value);if(cls)x.className=cls;return x;};
 const button=(label,handler,cls='action soft')=>{const b=node('button',label,cls);b.type='button';b.onclick=handler??null;return b;};
-const routes=['catalog','stay','voucher','hotel'];
+const routes=['hub','catalog','stay','voucher','hotel'];
 const names={promo:'Promotion',promotion:'Promotion',contract:'Hợp đồng',commit:'Commit',voucher:'Voucher',top_account:'Top Account',package:'Combo'};
 const stamp=new Intl.DateTimeFormat('vi-VN',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Ho_Chi_Minh'});
 const fmtTime=x=>Number.isFinite(Date.parse(x))?stamp.format(new Date(x)):'';
@@ -45,8 +67,10 @@ function status(kind,text){
  $('p4-lock').hidden=mode!=='live'||!source?.code;
 }
 function show(name) {
- const ws=$('p5-workspace'),wsb=$('p5-workspace-open');
+ const ws=$('p5-workspace'),wsb=$('p5-workspace-open'),ds=$('tt-design-studio'),dsb=$('tt-design-open'),hub=$('tt-benchmark-hub');
  if(ws)ws.hidden=true;if(wsb)wsb.classList.remove('active');
+ if(ds)ds.hidden=true;if(dsb)dsb.classList.remove('active');
+ if(hub)hub.hidden=name!=='hub';
  $('p4-filters').hidden=!['catalog','voucher'].includes(name);
  $('p4-special').hidden=name!=='voucher';
  $('p4-detail').hidden=name!=='hotel';
@@ -127,21 +151,70 @@ $('access-form').onsubmit=async e=>{
 function applyMode(which,endpoint){
  mode=which;$('site-mode').textContent=which==='demo'?'Bản minh họa':'Dữ liệu đã duyệt';
  $('demo-banner').hidden=which!=='demo';
- source=which==='demo'?new DemoSource():new PortalSource({endpoint,storage:readSession(endpoint)});
+ source=which==='demo'?new DemoSource():new PortalSource({endpoint,storage:readSession(endpoint),firestore:fsClient});
  list=[];data=null;quoteView=null;stale=false;lastCheck=null;
- if(mode==='live'&&!source.code){$('access-form').hidden=false;show(null);status('','Nhập mã truy cập do Times Travel cấp.');return;}
+ loadSiteContentNow();
+ if(mode==='live'&&!source.code&&!source.vaultKey){
+  if(fbUserState.logged){unlockViaFirebaseUser();return;}
+  $('access-form').hidden=false;show(null);status('','Nhập mã truy cập hoặc đăng nhập tài khoản Times Travel.');return;
+ }
  $('access-form').hidden=true;
  if(mode==='live'&&typeof source.hydrateFromCache==='function'&&source.hydrateFromCache()){
   list=source.items;
-  status('loading','Hiển thị nhanh từ bộ nhớ đệm ('+list.length+' KS) · Đang kiểm tra cập nhật mới từ Sheet…');
+  applyDesignHeader();
+  status('ok','Hiển thị tức thì từ bộ nhớ đệm ('+list.length+' KS) · Đang đối chiếu bản mới…');
   document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'live'}}));
   renderRoute();
   refresh(false,{auth:true});
   return;
  }
- if(mode==='live')setLoading(true,'Đang đồng bộ danh mục khách sạn từ Times Travel…');
+ if(mode==='live')setLoading(true,'Đang tải danh mục 302 khách sạn siêu tốc…');
  refresh(true,{auth:mode==='live'}).finally(()=>setLoading(false));
 }
+async function unlockViaFirebaseUser(){
+ if(!source||mode!=='live'||!fbUserState.logged||source.vaultKey)return;
+ try{
+  const tok=await fbUserState.getToken();
+  if(!tok)return;
+  const meta=await fsClient.getVaultKeyForUser(tok);
+  if(meta?.vaultKey){
+   source.setVaultKey(meta.vaultKey);
+   $('access-form').hidden=true;
+   await refresh(true,{auth:true});
+  }
+ }catch(_){}
+}
+document.addEventListener('times-firebase-user',e=>{
+ fbUserState=e.detail||{logged:false,isAdmin:false,getToken:async()=>null};
+ const dsBtn=$('tt-design-open');
+ if(dsBtn)dsBtn.hidden=!fbUserState.isAdmin;
+ if(fbUserState.logged&&mode==='live'&&source&&!source.code&&!source.vaultKey)unlockViaFirebaseUser();
+});
+if($('tt-design-open'))$('tt-design-open').onclick=()=>{
+ const ds=$('tt-design-studio');if(!ds)return;
+ for(const id of ['tt-benchmark-hub','p5-workspace','p4-filters','p4-quote','p4-detail']){const s=$(id);if(s)s.hidden=true;}
+ for(const a of $('p4nav').querySelectorAll('a')){a.classList.remove('active');a.removeAttribute('aria-current');}
+ if($('p5-workspace-open'))$('p5-workspace-open').classList.remove('active');
+ $('tt-design-open').classList.add('active');
+ ds.hidden=false;
+ renderDesignStudio($('tt-design-body'),{
+  hotels:list,
+  siteContent,
+  firestore:fsClient,
+  getAdminToken:fbUserState.getToken,
+  onUpdated:next=>{
+   siteContent=next;
+   applyDesignHeader();
+   if(benchmarkHub)benchmarkHub.setData({hotels:list,siteContent});
+  }
+ });
+ window.scrollTo(0,0);
+};
+if($('tt-design-back'))$('tt-design-back').onclick=()=>{
+ if($('tt-design-studio'))$('tt-design-studio').hidden=true;
+ if($('tt-design-open'))$('tt-design-open').classList.remove('active');
+ go('hub');
+};
 async function start(){
  try{
   const response=await fetch('./config.json',{cache:'no-store',credentials:'same-origin'});
@@ -154,7 +227,7 @@ async function start(){
  }
 }
 async function refresh(manual=false,{auth=false}={}){
- if(busy||!source||mode==='live'&&!source.code)return;
+ if(busy||!source||mode==='live'&&!source.code&&!source.vaultKey)return;
  busy=true;const token=++startToken, oldRev=source.rev, oldScroll=window.scrollY, open=rules();
  if(manual)status('loading','Đang đọc dữ liệu…');
  try{
@@ -170,10 +243,11 @@ async function refresh(manual=false,{auth=false}={}){
   if(token!==startToken)return;
   const rerender=changed||stale;
   const revChanged=oldRev!==null&&oldRev!==source.rev;
-  if(revChanged)quoteView=null;
+  if(revChanged){quoteView=null;benchmarkHub?.clearCache();}
   stale=false;lastCheck=Date.now();$('access-form').hidden=true;
-  status('ok',mode==='demo'?'Dữ liệu dùng để kiểm thử.':'Đã đồng bộ tức thời từ Sheet lúc '+stamp.format(lastCheck)+' ('+list.length+' khách sạn).');
-  if(mode==='live'&&source?.code)document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'live'}}));
+  applyDesignHeader();
+  status('ok',mode==='demo'?'Dữ liệu dùng để kiểm thử.':(source.fastMode?'⚡ Đã tải tức thì từ máy chủ đám mây lúc ':'Đã đồng bộ từ Sheet lúc ')+stamp.format(lastCheck)+' ('+list.length+' khách sạn).');
+  if(mode==='live'&&(source?.code||source?.vaultKey))document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'live'}}));
   if(rerender)await renderRoute({restore:{scroll:oldScroll,details:open}});
  }catch(e){
   if(token!==startToken)return;
@@ -296,6 +370,11 @@ function showDetail(h, restore={}){
  const raw=h.rawFallback?.available===true&&Array.isArray(h.rawFallback.tables)&&h.rawFallback.tables.length;
  $('p4-original').hidden=!raw&&!h.demo;
  $('p4-original').onclick=()=>showRaw(h);
+ if(Array.isArray(h.stayInfo)&&h.stayInfo.length){
+  const si=node('div',undefined,'tt-stayinfo-bar');
+  si.append(node('strong','🕒 Thông tin lưu trú: '),node('span',h.stayInfo.join(' · ')));
+  box.append(si);
+ }
  const p=(h.programs||[]).filter(x=>x&&publicText(x.title)&&x.expired!==true).map((x,i)=>({x,i})).sort((a,b)=>Number(a.x.kind==='contract')-Number(b.x.kind==='contract')||a.i-b.i);
  if(!p.length)box.append(node('p','Chưa có bảng giá đã duyệt cho khách sạn này.','p4block'));
  const fromVoucher=history.state?.from==='voucher';
@@ -342,9 +421,21 @@ function showRaw(h){
 function scrollRestore(s){if(!Number.isFinite(s))return;requestAnimationFrame(()=>requestAnimationFrame(()=>window.scrollTo(0,s)));}
 async function renderRoute({restore}={}){
  const seq=++renderSeq;
- if(!source||mode==='live'&&!source.code){show(null);return;}
+ if(!source||mode==='live'&&!source.code&&!source.vaultKey){show(null);return;}
  const r=routeFrom();show(r.view);
  if(r.view!=='hotel')while(detachImages.length)detachImages.pop()();
+ if(r.view==='hub'){
+  if(!benchmarkHub&&$('tt-benchmark-hub')){
+   benchmarkHub=createBenchmarkHub($('tt-benchmark-hub'),{
+    loadDetail:id=>source.detail(id),
+    onCopy:text=>copy(text),
+    onAskSales:h=>showRequest(h,jobFrom(),null,[]),
+    onGoStay:id=>go('stay',id)
+   });
+  }
+  benchmarkHub?.setData({hotels:list,siteContent});
+  if(r.id)benchmarkHub?.openHotel(r.id);
+ }
  if(r.view==='catalog'||r.view==='voucher')renderDirectory(r.view==='voucher');
  if(r.view==='stay'){
   const h=list.find(x=>x.id===r.id);

@@ -141,15 +141,23 @@ function state(){
  if(!logged){
   $('p5-order-data').replaceChildren();
   const ws=$('p5-workspace');
-  if(ws&&!ws.hidden){ws.hidden=true;document.querySelector('[data-route=stay]')?.click();}
+  if(ws&&!ws.hidden){ws.hidden=true;document.querySelector('[data-route=hub], [data-route=stay]')?.click();}
  }
  updateHeaderAndNav();
  syncGate();
+ document.dispatchEvent(new CustomEvent('times-firebase-user',{detail:{
+  logged,
+  isAdmin:profile?.role==='admin'||FOUNDER_EMAILS.has(String(client.auth?.currentUser?.email||'').toLowerCase()),
+  user:client.auth?.currentUser||null,
+  profile,
+  getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}
+ }}));
 }
 
 function openWorkspace(){
  const ws=$('p5-workspace');if(!ws)return;
- for(const id of ['p4-filters','p4-quote','p4-detail']){const s=$(id);if(s)s.hidden=true;}
+ for(const id of ['tt-benchmark-hub','tt-design-studio','p4-filters','p4-quote','p4-detail']){const s=$(id);if(s)s.hidden=true;}
+ if($('tt-design-open'))$('tt-design-open').classList.remove('active');
  for(const a of $('p4nav').querySelectorAll('a')){a.classList.remove('active');a.removeAttribute('aria-current');}
  ws.hidden=false;
  if($('p5-workspace-open'))$('p5-workspace-open').classList.add('active');

@@ -1,3 +1,4 @@
+import {sha256Hex} from './FirestoreCatalog.js';
 /* Prompt 4 data boundary. The unauthenticated static shell never contains account data. */
 export const normalize=s=>String(s??'').normalize('NFD').replace(/\p{M}/gu,'').replace(/[đĐ]/g,'d').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 export const AREAS=['Miền Bắc','Miền Trung','Miền Nam','Chưa phân vùng'];
@@ -62,16 +63,38 @@ export function validConfig(raw){
  return {url,gate:Boolean(url),mode:url?'live':'demo'};
 }
 export class PortalSource {
- constructor({endpoint,fetcher=(...args)=>globalThis.fetch(...args),storage,cacheStorage,signalMs=25000}){
+ constructor({endpoint,fetcher=(...args)=>globalThis.fetch(...args),storage,cacheStorage,firestore=null,signalMs=25000}){
   if(!endpointValid(endpoint))throw Error('CONFIG_INVALID');
   this.url=endpoint;this.fetcher=fetcher;this.storage=storage;this.signalMs=signalMs;this.key='tt-ctv-session-v4:'+endpoint;
   this.cacheKey='tt-ctv-cache-v5:'+endpoint;
   this.detailPrefix='tt-ctv-d5:';
+  this.firestore=firestore;
+  this.vaultKey=null;
   this.cacheStorage=cacheStorage!==undefined?cacheStorage:(()=>{try{return globalThis.localStorage||null;}catch{return null;}})();
   this.code=null;try{this.code=storage?.getItem(this.key)||null;}catch{}
   this.reset();
  }
  reset(){this.rev=null;this.items=null;this.cache=new Map();this.epoch=(this.epoch||0)+1;}
+ setVaultKey(v){this.vaultKey=v||null;}
+ async _resolveVaultKey(){
+  if(this.vaultKey)return this.vaultKey;
+  if(this.code&&this.firestore&&globalThis.crypto?.subtle){
+   this.vaultKey=await sha256Hex(this.code);
+   return this.vaultKey;
+  }
+  return null;
+ }
+ _normalizeCatalogItems(rawItems){
+  return rawItems.flatMap(x=>{
+   const id=x?.publicId??x?.id,hotelName=publicText(x?.hotelName);
+   if(!publicId(id)||!hotelName||!['PUBLISHED','PAUSED_ERROR'].includes(x.status))return [];
+   return [{id,hotelName,area:AREAS.includes(x.area)?x.area:AREAS[3],province:publicText(x.province),address:publicText(x.address),
+     stars:Number.isInteger(x.stars)&&x.stars>=1&&x.stars<=6?x.stars:null,strategicRank:Number.isInteger(x.strategicRank)?x.strategicRank:null,
+     status:x.status,pricingStatus:x.pricingStatus||'READY',minPrice:Number.isSafeInteger(x.minPrice)?x.minPrice:null,
+     updatedAt:x.updatedAt||null,specialTypes:(Array.isArray(x.specialTypes)?x.specialTypes:[]).filter(specialKind),
+     programBadges:Array.isArray(x.programBadges)?x.programBadges:[],hasVerifiedInventory:x.hasVerifiedInventory===true}];
+  });
+ }
  clearPersistentCache(){
   try{
    this.cacheStorage?.removeItem(this.cacheKey);
@@ -127,7 +150,7 @@ export class PortalSource {
   }catch{}
  }
  setCode(code){
-  this.reset();this.code=code?.trim()||null;
+  this.reset();this.vaultKey=null;this.code=code?.trim()||null;
   if(!this.code)this.clearPersistentCache();
   try{if(this.code)this.storage?.setItem(this.key,this.code);else this.storage?.removeItem(this.key);}catch{}
  }
@@ -143,18 +166,31 @@ export class PortalSource {
   return data;
  }
  async catalog(){
+  if(this.firestore){
+   const vk=await this._resolveVaultKey();
+   if(vk){
+    try{
+     const fsRes=await this.firestore.fetchIndex(vk);
+     if(fsRes&&Array.isArray(fsRes.items)){
+      if(this.rev!==fsRes.revision){this.cache.clear();this._purgeOldDetailCaches(fsRes.revision);}
+      this.rev=fsRes.revision;
+      this.items=this._normalizeCatalogItems(fsRes.items);
+      this._saveCatalogCache();
+      this.fastMode=true;
+      return this.items;
+     }
+    }catch(e){
+     if(!this.code)throw e;
+    }
+   }
+  }
+  this.fastMode=false;
   const d=await this.rpc('catalog',this.items&&this.rev?{rev:this.rev}:{});
   if(d.unchanged===true&&this.items&&d.revision===this.rev)return this.items;
   if(typeof d.revision!=='string'||!Array.isArray(d.items))throw Error('CATALOG_INVALID');
   if(this.rev!==d.revision){this.cache.clear();this._purgeOldDetailCaches(d.revision);}
   this.rev=d.revision;
-  this.items=d.items.flatMap(x=>{
-   const id=x?.publicId??x?.id,hotelName=publicText(x?.hotelName);
-   if(!publicId(id)||!hotelName||!['PUBLISHED','PAUSED_ERROR'].includes(x.status))return [];
-   return [{id,hotelName,area:AREAS.includes(x.area)?x.area:AREAS[3],province:publicText(x.province),address:publicText(x.address),
-     stars:Number.isInteger(x.stars)&&x.stars>=1&&x.stars<=6?x.stars:null,strategicRank:Number.isInteger(x.strategicRank)?x.strategicRank:null,
-     status:x.status,pricingStatus:x.pricingStatus||'READY',updatedAt:x.updatedAt||null,specialTypes:(Array.isArray(x.specialTypes)?x.specialTypes:[]).filter(specialKind),hasVerifiedInventory:x.hasVerifiedInventory===true}];
-  });
+  this.items=this._normalizeCatalogItems(d.items);
   this._saveCatalogCache();
   return this.items;
  }
@@ -165,6 +201,17 @@ export class PortalSource {
   if(!fresh){
    const saved=this._readDetailCache(id);
    if(saved){this.cache.set(id,saved);return saved;}
+  }
+  if(this.firestore&&this.vaultKey){
+   try{
+    const fsDet=await this.firestore.fetchHotel(this.vaultKey,id);
+    if(fsDet&&fsDet.product&&Array.isArray(fsDet.product.programs)){
+     const product={...fsDet.product,...base,address:publicText(fsDet.product.address)||base.address,updatedAt:fsDet.product.updatedAt||base.updatedAt};
+     this.cache.set(id,product);
+     this._writeDetailCache(id,product);
+     return product;
+    }
+   }catch(_){if(!this.code)throw Object.assign(Error('NOT_FOUND'),{status:404});}
   }
   const d=await this.rpc('detail',{publicId:id});
   if(d.revision!==this.rev)throw Error('REV_CHANGED');
@@ -184,6 +231,13 @@ export class PortalSource {
    missing.push(id);
   }
   if(!missing.length)return out;
+  if(this.firestore&&this.vaultKey){
+   const fetched=await Promise.all(missing.map(async id=>{
+    try{return [id,await this.detail(id)];}catch{return [id,null];}
+   }));
+   for(const [id,p] of fetched)if(p)out.set(id,p);
+   return out;
+  }
   try{
    for(let i=0;i<missing.length;i+=15){
     const slice=missing.slice(i,i+15);
@@ -202,7 +256,6 @@ export class PortalSource {
    return out;
   }catch(err){
    if(err?.status===401||err?.message==='REV_CHANGED')throw err;
-   // Graceful fallback to individual detail() when backend has not deployed RC5 batchDetail yet
    for(let i=0;i<missing.length;i+=4){
     const settled=await Promise.all(missing.slice(i,i+4).map(async id=>{
      try{return [id,await this.detail(id)];}catch(e){if(e?.status===401)throw e;return [id,null];}
@@ -213,6 +266,12 @@ export class PortalSource {
   }
  }
  async changed(){
+  if(this.firestore&&this.vaultKey){
+   try{
+    const fsRes=await this.firestore.fetchIndex(this.vaultKey);
+    if(fsRes)return fsRes.revision!==this.rev;
+   }catch(_){if(!this.code)return false;}
+  }
   const d=await this.rpc('ping');if(typeof d.activeCatalogRevision!=='string')throw Error('PING_INVALID');
   return d.activeCatalogRevision!==this.rev;
  }
