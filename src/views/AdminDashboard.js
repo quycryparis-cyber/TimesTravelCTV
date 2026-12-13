@@ -1,3 +1,4 @@
+import {makeDutyEditor} from './DutyEditor.js';
 import {el,action,tabs,control,select,date,empty,fillList,requestCard,asyncButton,outLabel,count,pct} from './DashboardCommon.js';
 import {renderSalesDashboard} from './SalesDashboard.js';
 const who=['admin','team_lead'];
@@ -62,12 +63,7 @@ function reminders(host,data,actions){
   return {enabled,from,to,extra};
  });found.append(dayGrid);
  const exceptions=el('details');exceptions.append(el('summary','Ngày lễ / ngày có lịch khác / Sales trực thay'));
- const holidayArea=el('textarea');holidayArea.rows=2;holidayArea.value=(current.holidays||[]).join('\n');
- const special=el('textarea');special.rows=4;special.value=JSON.stringify(current.dateOverrides??{},null,2);
- const duty=el('textarea');duty.rows=4;duty.value=JSON.stringify(current.duty??{},null,2);
- exceptions.append(control('Ngày nghỉ, mỗi dòng YYYY-MM-DD',holidayArea),
-  control('Giờ theo ngày (ví dụ {"2027-01-01":[["08:00","12:00"]]})',special),
-  control('Ca trực theo ngày/nhóm (mã tài khoản Sales và khung giờ)',duty));found.append(exceptions);
+ const readDuty=makeDutyEditor(exceptions,current);found.append(exceptions);
  const note=outLabel(), cmd=asyncButton('Lưu lịch nhắc',actions.saveReminders?()=>{
   if(timing.some(t=>t.value===''))return 'Điền đầy đủ các mốc nhắc.';
   const minutes=timing.map(x=>Number(x.value));
@@ -78,11 +74,9 @@ function reminders(host,data,actions){
    if(!c.from.value||!c.to.value||c.from.value>=c.to.value)return 'Giờ kết thúc phải sau giờ bắt đầu.';
    weekly[i]=[[c.from.value,c.to.value],...c.extra];
   }
-  let dateOverrides,dutyPlan;
-  try{dateOverrides=JSON.parse(special.value||'{}');dutyPlan=JSON.parse(duty.value||'{}');}
-  catch{return 'Lịch ngày hoặc ca trực chưa đúng định dạng.';}
-  const holidays=holidayArea.value.split(/\n/).map(x=>x.trim()).filter(Boolean);
-  return actions.saveReminders({enabled:enabled.checked,timezone:'Asia/Ho_Chi_Minh',milestones:minutes,weekly,holidays,dateOverrides,duty:dutyPlan});
+  let exceptions;
+  try{exceptions=readDuty();}catch(e){return e.message;}
+  return actions.saveReminders({enabled:enabled.checked,timezone:'Asia/Ho_Chi_Minh',milestones:minutes,weekly,...exceptions});
  }:null,note,true);
  found.append(cmd,note);
 }
@@ -91,7 +85,25 @@ function adminPanel(host,data,actions){
  reminders(host,data,actions);
  const p=el('section',undefined,'p4block');p.append(el('h3','Vận hành hệ thống'));
  const inspect=outLabel();
- p.append(asyncButton('Kiểm tra trạng thái đồng bộ _WEB_DB',actions.checkWebDb,inspect),asyncButton('Xuất sao lưu riêng tư',actions.exportBackup,inspect),inspect);
+ if(actions.checkWebDb)p.append(asyncButton('Kiểm tra kết nối giá phiên này',actions.checkWebDb,inspect));
+ if(actions.exportBackup)p.append(asyncButton('Xem lần sao lưu gần nhất',actions.exportBackup,inspect));
+ p.append(inspect);
+ if(actions.saveSalesAvailability){
+  const d=el('details');d.append(el('summary','Cập nhật Sales nghỉ và người thay thế'));
+  const t=el('input'),b=el('input'),on=el('input'),until=el('input');
+  t.maxLength=b.maxLength=128;on.type='checkbox';until.type='datetime-local';
+  d.append(control('Mã tài khoản Sales',t),control('Đang nghỉ',on),
+    control('Nghỉ đến (giờ Việt Nam, có thể để trống)',until),control('Mã Sales thay thế cùng nhóm',b));
+  const output=outLabel();
+  d.append(asyncButton('Lưu lịch nghỉ Sales',()=>{
+   const salesUid=t.value.trim(),backupSalesUid=b.value.trim()||null;
+   if(!/^[A-Za-z0-9_-]{1,128}$/.test(salesUid)||backupSalesUid&&!/^[A-Za-z0-9_-]{1,128}$/.test(backupSalesUid)||salesUid===backupSalesUid)return 'Kiểm tra mã Sales và người thay thế.';
+   if(!on.checked&&until.value)return 'Bật Đang nghỉ nếu có ngày giờ kết thúc.';
+   const point=until.value?new Date(until.value+'+07:00'):null;
+   if(point&&!Number.isFinite(point.getTime()))return 'Kiểm tra ngày giờ kết thúc.';
+   return actions.saveSalesAvailability({salesUid,backupSalesUid,onLeave:on.checked,leaveUntil:point?.toISOString()??null});
+  },output,true),output,el('p','Đơn đang xử lý phải bàn giao riêng. Không chuyển ngầm toàn bộ đơn cũ.','p4note'));p.append(d);
+ }
  if(actions.manageAccessCodes)p.append(action('Cấp / thu hồi mã truy cập CTV', actions.manageAccessCodes));
  if(actions.manageSales)p.append(action('Gán Sales cho CTV',actions.manageSales));
  if(actions.revokeStaff){

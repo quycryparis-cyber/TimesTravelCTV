@@ -27,6 +27,7 @@ export function renderCtvDashboard(host,{data,actions={}}={}){
  const list=Array.isArray(data.requests)?data.requests:[],grants=Array.isArray(data.vouchers)?data.vouchers:[];
  tabs(host,[
   ['Đơn của tôi',p=>fillList(p,list,r=>ctvRequest(r,actions),'Chưa có yêu cầu trong tài khoản này.')],
+  ['Gửi yêu cầu',p=>{p.append(el('p','Chọn khách sạn, kỳ ở và hạng phòng trước khi gửi. Xem giá bằng mã vẫn không cần đăng ký.'),action('Chọn khách sạn để gửi yêu cầu',actions.openPrices,true));}],
   ['Voucher & ưu đãi',p=>fillList(p,grants,voucher,'Chưa thấy ưu đãi đã cấp trong tài khoản này.')],
   ['Tra cứu giá & quỹ',p=>{p.append(el('p','Tra cứu theo phạm vi được Times cấp; không xác nhận còn phòng nếu chưa có nguồn quỹ.'),action('Mở tra cứu giá',actions.openPrices,true));}],
   ['Liên hệ Sales',p=>{

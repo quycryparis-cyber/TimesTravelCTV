@@ -41,7 +41,7 @@ export class RequestClient {
   const headers={'Content-Type':'application/json'};
   const u=this.auth?.currentUser;
   if(u&&!options.guest)headers.Authorization='Bearer '+await u.getIdToken(options.refresh===true);
-  const accessCode=(!u||options.guest)&&options.guest!==false?this.readGuest?.():undefined;
+  const accessCode=(options.includePriceCode===true||(!u||options.guest)&&options.guest!==false)?this.readGuest?.():undefined;
   let response;
   try{response=await this.transport(this.config.url,{method:'POST',headers,credentials:'omit',cache:'no-store',body:JSON.stringify({action,...body,...(accessCode?{accessCode}:{})}),signal:AbortSignal.timeout(13000)});}
   catch{throw Error('REQUEST_NETWORK');}
@@ -54,7 +54,7 @@ export class RequestClient {
   if(!this.pending||this.pending.intent!==intent)this.pending={intent,key:globalThis.crypto.randomUUID()};
   const slot=this.pending;
   if(slot.inflight)return slot.inflight;
-  slot.inflight=this.rpc('createRequest',{request,idempotencyKey:slot.key}).finally(()=>{slot.inflight=null;});
+  slot.inflight=this.rpc('createRequest',{request,idempotencyKey:slot.key},{includePriceCode:true}).finally(()=>{slot.inflight=null;});
   return slot.inflight;
  }
 }

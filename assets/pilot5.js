@@ -6,6 +6,7 @@ const make=(tag,s)=>{const n=document.createElement(tag);if(s!==undefined)n.text
 import {renderCtvDashboard} from '../src/views/CtvDashboard.js';
 import {renderSalesDashboard} from '../src/views/SalesDashboard.js';
 import {renderAdminDashboard} from '../src/views/AdminDashboard.js';
+import {renderRequestDetailActions} from '../src/views/RequestDetailActions.js';
 import {renderChatbot} from '../src/views/Chatbot.js';
 const allowedActions=['Mới nhận','Đang xử lý','Đã báo giá','Đã xác nhận','Hoàn tất','Hủy'];
 const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ hoặc đã thu hồi.':e?.message==='REQUEST_NETWORK'?'Chưa kết nối được. Bấm thử lại, hệ thống giữ mã chống gửi trùng.':'Chưa xử lý được. Vui lòng kiểm tra thông tin hoặc hỏi Times.';
@@ -53,6 +54,15 @@ async function openOrder(id,change=false){
   if(Number.isSafeInteger(row.quotedEstimate)&&row.quotedEstimate>0)box.append(make('p','Báo giá: '+new Intl.NumberFormat('vi-VN').format(row.quotedEstimate)+' ₫'));
   if(row.quoteNote)box.append(make('p',row.quoteNote));
   if(row.checkIn&&row.checkOut)box.append(make('p','Nhận '+row.checkIn+' · trả '+row.checkOut));
+  const mutate=async(action,input)=>{
+   try{await client.rpc(action,{requestId:id,...input},{guest:false,includePriceCode:action==='editRequest'});await openOrder(id);}
+   catch(e){throw Error(errorText(e));}
+  };
+  renderRequestDetailActions(box,row,{role:profile.role,
+   edit:request=>mutate('editRequest',{request}),
+   cancel:()=>mutate('updateRequest',{status:'Hủy'}),
+   confirm:input=>mutate('updateRequest',{status:'Đã xác nhận',...input}),
+   complete:()=>mutate('updateRequest',{status:'Hoàn tất'})});
   if(profile.role==='sales'&&row.status==='Mới nhận'){
    const b=make('button','Tiếp nhận xử lý');b.type='button';b.className='action';
    b.onclick=async()=>{b.disabled=true;try{await client.rpc('acknowledgeRequest',{requestId:id},{guest:false});await openOrder(id);}catch(e){say('p5-account-status',errorText(e));b.disabled=false;}};
@@ -88,6 +98,8 @@ async function dashboard(input={range:'today'}){
   };
   if(data.role==='admin')Object.assign(actions,{
    saveReminders:settings=>update('saveReminders',{settings}),
+   saveSalesAvailability:x=>update('saveSalesAvailability',x),
+   checkWebDb:async()=>opts.priceStatus?.()??'Chưa đọc được trạng thái nguồn giá.',
    revokeStaff:x=>update('revokeStaffAccess',x),
    manageAccessCodes:()=>openAdminConfig('codes'),
    manageSales:()=>openAdminConfig('assign'),
@@ -197,7 +209,7 @@ export async function initP5(opts={}){
     const r=await client.rpc('manageAccessCode',q,{guest:false});set(ca,'code','');
     const box=$('p6-admin-code');box.hidden=!r.accessCode;box.value=r.accessCode??'';
     if(r.accessCode){box.focus();box.select();}
-    say('p6-admin-status',(r.revoked?'Đã thu hồi quyền gửi yêu cầu.':'Mã xem một lần.')+' Bảng quyền xem giá Apps Script cần cập nhật riêng.');
+    say('p6-admin-status',(r.revoked?'Đã thu hồi quyền gửi yêu cầu.':'Mã gửi yêu cầu chỉ hiện một lần.')+' Bảng quyền xem giá Apps Script cần cập nhật riêng.');
    }catch(e){say('p6-admin-status',errorText(e));}
    finally{submit.disabled=false;}
   };
