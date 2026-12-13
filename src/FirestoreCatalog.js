@@ -1,20 +1,48 @@
-/* TimesTravelCTV v2.2 | Ultra-fast Firestore REST client (~100ms in Singapore) + Email-Verified Super Admin & Delegated Admin RBAC. */
+/* TimesTravelCTV v3.0 | Ultra-fast Firestore REST client + 5-Role / 10-Permission RBAC + CTV Approval + Orders + Landtours + 2-Way Sheet Sync. */
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+
+export const STAFF_ROLES = Object.freeze([
+  { key: 'admin', label: 'Quản trị viên cấp dưới' },
+  { key: 'product_staff', label: 'Nhân viên Phòng Sản phẩm' },
+  { key: 'sales', label: 'Nhân viên Kinh doanh (Sales)' }
+]);
+
+export const STAFF_ROLE_LABELS = Object.freeze({
+  super_admin: 'Quản trị viên tối cao',
+  admin: 'Quản trị viên',
+  product_staff: 'Phòng Sản phẩm',
+  sales: 'Sales Kinh doanh',
+  ctv: 'Cộng tác viên'
+});
 
 export const ADMIN_PERMISSIONS = Object.freeze([
   { key: 'design_media', label: 'Thiết kế giao diện & Ảnh/Video' },
   { key: 'deals_stopsales', label: 'Khuyến mãi nổi bật & Stop Sales' },
-  { key: 'inventory_flights', label: 'Quỹ phòng sẵn & Vé đoàn / Combo' },
+  { key: 'inventory_flights', label: 'Quỹ phòng sẵn & Landtour / Tour' },
+  { key: 'write_content', label: 'Viết & sửa bài Landtour / Tour trọn gói' },
+  { key: 'edit_hotel_sync', label: 'Sửa giá/thông tin KS trực tiếp & ánh xạ Sheet' },
+  { key: 'approve_ctv', label: 'Duyệt tài khoản CTV mới & phân Sales phụ trách' },
   { key: 'ai_email_connect', label: 'Kết nối AI & Quét Gmail tự động' },
-  { key: 'manage_requests', label: 'Điều phối yêu cầu & Booking' },
+  { key: 'manage_requests', label: 'Nhận đơn, điều phối yêu cầu & CSKH' },
   { key: 'manage_sales_duty', label: 'Lịch trực & Người thay thế Sales' },
-  { key: 'manage_ctv_vouchers', label: 'Quản lý CTV & Cấp Voucher' },
-  { key: 'view_reports', label: 'Xem báo cáo & Hiệu suất' }
+  { key: 'manage_ctv_vouchers', label: 'Quản lý CTV, Cấp Voucher & Xem báo cáo' }
 ]);
 
 export function defaultAdminPermissions() {
   return Object.fromEntries(ADMIN_PERMISSIONS.map(p => [p.key, true]));
+}
+
+export function defaultPermsForRole(role) {
+  const r = String(role || 'admin');
+  if (r === 'super_admin' || r === 'admin') return defaultAdminPermissions();
+  const base = Object.fromEntries(ADMIN_PERMISSIONS.map(p => [p.key, false]));
+  if (r === 'product_staff') {
+    for (const k of ['design_media', 'deals_stopsales', 'inventory_flights', 'write_content', 'edit_hotel_sync', 'ai_email_connect', 'manage_ctv_vouchers']) base[k] = true;
+  } else if (r === 'sales') {
+    base.manage_requests = true;
+  }
+  return base;
 }
 
 export function normalizeAdminPermissions(raw) {
@@ -81,13 +109,14 @@ export class FirestoreCatalog {
     return parseDocFields(await res.json());
   }
 
-  async _patchDoc(docPath, obj, idToken) {
-    if (!idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+  async _patchDoc(docPath, obj, idToken = null) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (idToken) headers.Authorization = 'Bearer ' + idToken;
     const fields = {};
     for (const [k, v] of Object.entries(obj)) fields[k] = encodeFsValue(v);
     const res = await this.fetcher(`${this.base}/${docPath}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + idToken },
+      headers,
       mode: 'cors',
       cache: 'no-store',
       body: JSON.stringify({ fields }),
@@ -121,13 +150,15 @@ export class FirestoreCatalog {
     const norm = String(email || '').trim().toLowerCase();
     if (!norm || !idToken) return null;
     if (norm === SUPER_ADMIN_EMAIL) {
-      return { email: norm, name: 'Quản trị viên tổng', isSuperAdmin: true, active: true, permissions: defaultAdminPermissions() };
+      return { email: norm, name: 'Quản trị viên tối cao', staffRole: 'super_admin', isSuperAdmin: true, active: true, permissions: defaultAdminPermissions() };
     }
     const doc = await this._getDoc(`portal_admins/${encodeURIComponent(norm)}`, idToken);
     if (!doc || doc.active !== true) return null;
+    const staffRole = ['admin', 'product_staff', 'sales'].includes(doc.staffRole) ? doc.staffRole : 'admin';
     return {
       email: norm,
       name: String(doc.name || norm),
+      staffRole,
       isSuperAdmin: false,
       active: true,
       addedBy: doc.addedBy || SUPER_ADMIN_EMAIL,
@@ -139,7 +170,7 @@ export class FirestoreCatalog {
 
   async listAdmins(idToken) {
     if (!idToken) return [];
-    const res = await this.fetcher(`${this.base}/portal_admins?pageSize=100`, {
+    const res = await this.fetcher(`${this.base}/portal_admins?pageSize=120`, {
       method: 'GET',
       headers: { Authorization: 'Bearer ' + idToken },
       mode: 'cors',
@@ -153,9 +184,11 @@ export class FirestoreCatalog {
     return (data.documents || []).map(d => {
       const f = parseDocFields(d);
       const email = String(f.email || String(d.name || '').split('/').pop() || '').trim().toLowerCase();
+      const staffRole = ['admin', 'product_staff', 'sales'].includes(f.staffRole) ? f.staffRole : 'admin';
       return {
         email,
         name: String(f.name || email),
+        staffRole,
         active: f.active !== false,
         addedBy: f.addedBy || SUPER_ADMIN_EMAIL,
         addedAt: f.addedAt || null,
@@ -165,22 +198,24 @@ export class FirestoreCatalog {
     }).filter(x => x.email && x.email !== SUPER_ADMIN_EMAIL).sort((a, b) => a.email.localeCompare(b.email));
   }
 
-  async saveAdminRecord({ email, name = '', active = true, permissions = defaultAdminPermissions() }, idToken) {
+  async saveAdminRecord({ email, name = '', staffRole = 'admin', active = true, permissions = defaultAdminPermissions() }, idToken) {
     const norm = String(email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(norm)) throw Error('INVALID_EMAIL');
     if (norm === SUPER_ADMIN_EMAIL) throw Error('SUPER_ADMIN_IMMUTABLE');
     const now = new Date().toISOString();
+    const cleanRole = ['admin', 'product_staff', 'sales'].includes(staffRole) ? staffRole : 'admin';
     const cleanPerms = normalizeAdminPermissions(permissions);
     const payload = {
       email: norm,
       name: String(name || '').trim() || norm.split('@')[0],
+      staffRole: cleanRole,
       active: active !== false,
       addedBy: SUPER_ADMIN_EMAIL,
       updatedAt: now
     };
     for (const p of ADMIN_PERMISSIONS) payload['perm_' + p.key] = Boolean(cleanPerms[p.key]);
     await this._patchDoc(`portal_admins/${encodeURIComponent(norm)}`, payload, idToken);
-    return { email: norm, name: payload.name, active: payload.active, updatedAt: now, permissions: cleanPerms };
+    return { email: norm, name: payload.name, staffRole: cleanRole, active: payload.active, updatedAt: now, permissions: cleanPerms };
   }
 
   async deleteAdminRecord(email, idToken) {
@@ -190,6 +225,124 @@ export class FirestoreCatalog {
     return this._deleteDoc(`portal_admins/${encodeURIComponent(norm)}`, idToken);
   }
 
+  /* ===== CTV Type 2 Accounts (Self-register -> PENDING_APPROVAL -> Assigned to Sales) ===== */
+  async createCtvAccount(uid, { email, fullName, phone, area = '' }, idToken) {
+    if (!uid || !idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+    const now = new Date().toISOString();
+    const payload = {
+      uid: String(uid),
+      email: String(email || '').trim().toLowerCase(),
+      fullName: String(fullName || '').trim(),
+      phone: String(phone || '').trim(),
+      area: String(area || '').trim(),
+      approvalStatus: 'PENDING_APPROVAL',
+      assignedSalesEmail: '',
+      assignedSalesName: '',
+      createdAt: now,
+      updatedAt: now
+    };
+    await this._patchDoc(`portal_ctv_accounts/${encodeURIComponent(uid)}`, payload, idToken);
+    return payload;
+  }
+
+  async getCtvAccount(uid, idToken) {
+    if (!uid || !idToken) return null;
+    try {
+      return await this._getDoc(`portal_ctv_accounts/${encodeURIComponent(uid)}`, idToken);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async listCtvAccounts(idToken) {
+    if (!idToken) return [];
+    const res = await this.fetcher(`${this.base}/portal_ctv_accounts?pageSize=150`, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + idToken },
+      mode: 'cors',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(this.signalMs)
+    });
+    if (res.status === 404) return [];
+    if (res.status === 401 || res.status === 403) throw Object.assign(Error('FORBIDDEN'), { status: res.status });
+    if (!res.ok) throw Object.assign(Error('FIRESTORE_ERROR'), { status: res.status });
+    const data = await res.json();
+    return (data.documents || []).map(d => {
+      const f = parseDocFields(d);
+      return {
+        uid: String(f.uid || String(d.name || '').split('/').pop() || ''),
+        email: String(f.email || ''),
+        fullName: String(f.fullName || ''),
+        phone: String(f.phone || ''),
+        area: String(f.area || ''),
+        approvalStatus: String(f.approvalStatus || 'PENDING_APPROVAL'),
+        assignedSalesEmail: String(f.assignedSalesEmail || ''),
+        assignedSalesName: String(f.assignedSalesName || ''),
+        createdAt: String(f.createdAt || ''),
+        updatedAt: String(f.updatedAt || '')
+      };
+    }).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  async updateCtvAccount(uid, patch, idToken) {
+    if (!uid || !idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+    const cur = await this.getCtvAccount(uid, idToken) || { uid };
+    const next = { ...cur, ...patch, uid: String(uid), updatedAt: new Date().toISOString() };
+    await this._patchDoc(`portal_ctv_accounts/${encodeURIComponent(uid)}`, next, idToken);
+    return next;
+  }
+
+  /* ===== Portal Orders with Sales / Super Admin Routing ===== */
+  async createPortalOrder(order, idToken = null) {
+    const id = order.orderId || ('ord_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
+    const now = new Date().toISOString();
+    const assignedSalesEmail = String(order.assignedSalesEmail || SUPER_ADMIN_EMAIL).trim().toLowerCase() || SUPER_ADMIN_EMAIL;
+    const doc = {
+      orderId: id,
+      orderCode: order.orderCode || ('TT-' + String(Date.now()).slice(-6)),
+      ctvType: order.ctvType || (order.ctvUid ? 'REGISTERED' : 'ACCESS_CODE'),
+      ctvUid: String(order.ctvUid || ''),
+      ctvEmail: String(order.ctvEmail || ''),
+      ctvName: String(order.ctvName || ''),
+      ctvPhone: String(order.ctvPhone || ''),
+      assignedSalesEmail,
+      assignedSalesName: String(order.assignedSalesName || (assignedSalesEmail === SUPER_ADMIN_EMAIL ? 'Quản trị viên tối cao' : assignedSalesEmail)),
+      hotelId: String(order.hotelId || ''),
+      hotelName: String(order.hotelName || ''),
+      summary: String(order.summary || '').slice(0, 2000),
+      status: 'Mới nhận',
+      createdAt: now,
+      updatedAt: now
+    };
+    await this._patchDoc(`portal_orders/${encodeURIComponent(id)}`, doc, idToken);
+    return doc;
+  }
+
+  async listPortalOrders(idToken) {
+    if (!idToken) return [];
+    const res = await this.fetcher(`${this.base}/portal_orders?pageSize=120`, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + idToken },
+      mode: 'cors',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(this.signalMs)
+    });
+    if (res.status === 404) return [];
+    if (res.status === 401 || res.status === 403) throw Object.assign(Error('FORBIDDEN'), { status: res.status });
+    if (!res.ok) throw Object.assign(Error('FIRESTORE_ERROR'), { status: res.status });
+    const data = await res.json();
+    return (data.documents || []).map(parseDocFields).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  async updatePortalOrder(orderId, patch, idToken) {
+    if (!orderId || !idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+    const cur = await this._getDoc(`portal_orders/${encodeURIComponent(orderId)}`, idToken) || { orderId };
+    const next = { ...cur, ...patch, orderId: String(orderId), updatedAt: new Date().toISOString() };
+    await this._patchDoc(`portal_orders/${encodeURIComponent(orderId)}`, next, idToken);
+    return next;
+  }
+
+  /* ===== Vault Catalog & Direct Hotel Edit ===== */
   async fetchIndex(vaultKey) {
     const doc = await this._getDoc(`portal_vault/${vaultKey}/meta/index`);
     if (!doc || typeof doc.itemsJson !== 'string') return null;
@@ -205,6 +358,39 @@ export class FirestoreCatalog {
     return { revision: String(doc.revision || doc.updatedAt || 'fs-1'), product };
   }
 
+  async saveHotelDirect(vaultKey, product, idToken) {
+    if (!vaultKey || !product?.id || !idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+    const now = new Date().toISOString();
+    const rev = 'web-' + Date.now();
+    const stamped = { ...product, updatedAt: now };
+    await this._patchDoc(`portal_vault/${vaultKey}/hotels/${encodeURIComponent(product.id)}`, {
+      revision: rev,
+      updatedAt: now,
+      productJson: JSON.stringify(stamped)
+    }, idToken);
+    try {
+      const idx = await this.fetchIndex(vaultKey);
+      if (idx && Array.isArray(idx.items)) {
+        let minP = 0;
+        for (const p of (stamped.programs || [])) {
+          for (const rt of (p.rates || [])) {
+            const v = Number(rt.baseAmount || 0);
+            if (v > 0 && (!minP || v < minP)) minP = v;
+          }
+        }
+        const nextItems = idx.items.map(it => it.id === stamped.id ? { ...it, minPrice: minP || it.minPrice || 0, updatedAt: now } : it);
+        await this._patchDoc(`portal_vault/${vaultKey}/meta/index`, {
+          revision: rev,
+          updatedAt: now,
+          count: nextItems.length,
+          itemsJson: JSON.stringify(nextItems)
+        }, idToken);
+      }
+    } catch (_) {}
+    return { revision: rev, product: stamped };
+  }
+
+  /* ===== Public Content: Design, Deals, Inventory, Landtours ===== */
   async fetchPublicContent() {
     const parseJsonDoc = async (docId, fallback) => {
       try {
@@ -213,17 +399,18 @@ export class FirestoreCatalog {
       } catch (_) {}
       return fallback;
     };
-    const [design, deals, inventory, flights] = await Promise.all([
+    const [design, deals, inventory, landtours] = await Promise.all([
       parseJsonDoc('design', null),
       parseJsonDoc('deals_index', []),
       parseJsonDoc('inventory_index', []),
-      parseJsonDoc('flights_index', [])
+      parseJsonDoc('landtours_index', [])
     ]);
     return {
       design: design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } },
       deals: Array.isArray(deals) ? deals : [],
       inventory: Array.isArray(inventory) ? inventory : [],
-      flights: Array.isArray(flights) ? flights : []
+      landtours: Array.isArray(landtours) ? landtours : [],
+      flights: Array.isArray(landtours) ? landtours : []
     };
   }
 
@@ -245,10 +432,32 @@ export class FirestoreCatalog {
     return inventory;
   }
 
-  async saveFlights(flights, idToken) {
+  async saveLandtours(landtours, idToken) {
     const now = new Date().toISOString();
-    await this._patchDoc('portal_public/flights_index', { updatedAt: now, json: JSON.stringify(flights) }, idToken);
-    return flights;
+    await this._patchDoc('portal_public/landtours_index', { updatedAt: now, json: JSON.stringify(landtours) }, idToken);
+    return landtours;
+  }
+
+  async saveFlights(items, idToken) {
+    return this.saveLandtours(items, idToken);
+  }
+
+  async syncBackToSheet(webhookUrl, payload) {
+    if (!webhookUrl) return { ok: false, skipped: true, error: 'NO_WEBHOOK' };
+    try {
+      const res = await this.fetcher(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        mode: 'cors',
+        cache: 'no-store',
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000)
+      });
+      const data = await res.json().catch(() => null);
+      return data || { ok: res.ok };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'SYNC_BACK_FAILED' };
+    }
   }
 
   async listMailInbox(idToken) {
@@ -279,7 +488,6 @@ export function normalizeMediaUrl(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
   if (s.startsWith('data:image/')) return s;
-  // Auto-convert Google Drive share links to direct image preview URLs
   const gd = /drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/.exec(s) || /drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/.exec(s);
   if (gd) return `https://lh3.googleusercontent.com/d/${gd[1]}=w1200`;
   return /^https?:\/\//i.test(s) ? s : '';

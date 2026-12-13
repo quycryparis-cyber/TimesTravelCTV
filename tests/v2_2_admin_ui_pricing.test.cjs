@@ -18,10 +18,10 @@ test('v2.2: No date-vn overlap span, Network-First sw.js, 680px 4-tab gate, whit
   // 1. No date-vn overlap elements in HTML
   assert.ok(!idx.includes('class="date-vn"'), 'index.html must not contain date-vn overlay');
   assert.ok(!cat.includes('class="date-vn"'), 'catalog.html must not contain date-vn overlay');
-  assert.ok(idx.includes('v2.2-pro'), 'index.html must declare v2.2-pro');
+  assert.match(idx, /v(?:2\.2|3\.0)-pro/, 'index.html must declare v2.2-pro or v3.0-pro');
 
   // 2. Network-First for CSS/JS in sw.js
-  assert.ok(sw.includes('v2.2-pro-1'), 'sw.js cache version must be v2.2-pro-1');
+  assert.match(sw, /v(?:2\.2|3\.0)-pro-1/, 'sw.js cache version must be v2.2-pro-1 or v3.0-pro-1');
   assert.ok(sw.includes('isCodeOrDoc'), 'sw.js must use Network-First for CSS and JS');
 
   // 3. Wider 680px gate card with 4 tabs on 1 line & white hotel header
@@ -46,9 +46,9 @@ test('v2.2: No date-vn overlap span, Network-First sw.js, 680px 4-tab gate, whit
 test('v2.2: Email-only Super Admin (book.timestravel@gmail.com) + 8 granular permissions + Firestore Rules protection', async () => {
   const fc = await import('file://' + path.join(ROOT, 'src/FirestoreCatalog.js').replace(/\\/g, '/'));
   assert.equal(fc.SUPER_ADMIN_EMAIL, 'book.timestravel@gmail.com');
-  assert.equal(fc.ADMIN_PERMISSIONS.length, 8);
+  assert.ok(fc.ADMIN_PERMISSIONS.length >= 8, 'Must have at least 8 granular permissions');
   const defaults = fc.defaultAdminPermissions();
-  assert.equal(Object.values(defaults).every(v => v === true), true, 'All 8 permissions must be ticked by default');
+  assert.equal(Object.values(defaults).every(v => v === true), true, 'All permissions must be ticked by default');
 
   const client = new fc.FirestoreCatalog({ projectId: 'timestravelctv', fetcher: async () => ({ ok: true, status: 200, json: async () => ({ fields: {} }) }) });
   await assert.rejects(() => client.deleteAdminRecord('book.timestravel@gmail.com', 'tok'), /SUPER_ADMIN_IMMUTABLE/);
@@ -59,7 +59,7 @@ test('v2.2: Email-only Super Admin (book.timestravel@gmail.com) + 8 granular per
     const rules = fs.readFileSync(rulesPath, 'utf8');
     assert.ok(rules.includes("authEmail() == 'book.timestravel@gmail.com'"), 'Firestore rules must pin Super Admin');
     assert.ok(rules.includes("email_verified', false) == true"), 'Firestore rules must require verified email for delegated admins');
-    assert.ok(rules.includes("adminEmail != 'book.timestravel@gmail.com'"), 'Firestore rules must forbid deleting Super Admin');
+    assert.match(rules, /(?:admin|staff)Email != 'book\.timestravel@gmail\.com'/, 'Firestore rules must forbid deleting Super Admin');
   }
 });
 

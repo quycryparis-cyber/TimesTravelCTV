@@ -8,17 +8,24 @@ import {renderDesignStudio} from '../src/views/DesignStudio.js';
 
 const $=id=>document.getElementById(id);
 const fsClient=new FirestoreCatalog({projectId:'timestravelctv'});
-let siteContent={design:{heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{},aiMailConfig:{enabled:false,provider:'manual'}},deals:[],inventory:[],flights:[]};
-let fbUserState={logged:false,isSuperAdmin:false,isAdmin:false,permissions:{},email:'',getToken:async()=>null};
+let siteContent={design:{heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{},aiMailConfig:{enabled:false,provider:'manual'}},deals:[],inventory:[],landtours:[],flights:[]};
+let fbUserState={logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
 let benchmarkHub=null;
 const canAccessDesign=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.design_media||fbUserState.permissions?.deals_stopsales||fbUserState.permissions?.inventory_flights)));
 const canAccessAiMail=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.ai_email_connect));
+const canWriteContent=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.write_content));
+const canEditHotel=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.edit_hotel_sync));
+const canCtvOrders=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.approve_ctv||fbUserState.permissions?.manage_requests||fbUserState.staffRole==='sales')));
 function syncAdminNavButtons(){
  const unlocked=Boolean(source&&(source.code||source.vaultKey||mode==='demo'));
+ if($('tt-landtour-write-open'))$('tt-landtour-write-open').hidden=!canWriteContent();
+ if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').hidden=!canCtvOrders();
  if($('tt-design-open'))$('tt-design-open').hidden=!canAccessDesign();
  if($('tt-ai-connect-open'))$('tt-ai-connect-open').hidden=!canAccessAiMail();
  if($('tt-admins-open'))$('tt-admins-open').hidden=!fbUserState.isSuperAdmin;
+ if($('p4-edit-hotel'))$('p4-edit-hotel').hidden=!canEditHotel();
  if($('mast-refresh-btn'))$('mast-refresh-btn').hidden=!unlocked;
+ if($('mast-logout-btn'))$('mast-logout-btn').hidden=!unlocked&&!fbUserState.logged;
 }
 const setLoading=(on,text)=>{
  const el=$('tt-loading');if(!el)return;
@@ -76,9 +83,10 @@ function status(kind,text){
  syncAdminNavButtons();
 }
 function show(name) {
- const ws=$('p5-workspace'),wsb=$('p5-workspace-open'),ds=$('tt-design-studio'),dsb=$('tt-design-open'),aib=$('tt-ai-connect-open'),adb=$('tt-admins-open'),hub=$('tt-benchmark-hub');
+ const ws=$('p5-workspace'),wsb=$('p5-workspace-open'),ds=$('tt-design-studio'),hub=$('tt-benchmark-hub');
  if(ws)ws.hidden=true;if(wsb)wsb.classList.remove('active');
- if(ds)ds.hidden=true;if(dsb)dsb.classList.remove('active');if(aib)aib.classList.remove('active');if(adb)adb.classList.remove('active');
+ if(ds)ds.hidden=true;
+ for(const id of ['tt-design-open','tt-ai-connect-open','tt-admins-open','tt-landtour-write-open','tt-ctv-approve-open'])if($(id))$(id).classList.remove('active');
  if(hub)hub.hidden=name!=='hub';
  $('p4-filters').hidden=!['catalog','voucher'].includes(name);
  $('p4-special').hidden=name!=='voucher';
@@ -124,9 +132,17 @@ if($('mast-refresh-btn'))$('mast-refresh-btn').onclick=()=>refresh(true);
 $('p4-lock').onclick=()=>{
  const key=source?.key;
  source?.setCode(null);
+ if(source&&typeof source.setVaultKey==='function')source.setVaultKey(null);
  try{if(key){localStorage.removeItem(key);sessionStorage.removeItem(key);}localStorage.removeItem('ctv_access_code');sessionStorage.removeItem('ctv_access_code');localStorage.removeItem('tt-ctv-admin-code');sessionStorage.removeItem('tt-ctv-admin-code');}catch{}
  list=[];data=null;quoteView=null;startToken++;renderSeq++;clearView();status('', '');show(null);$('access-form').hidden=false;document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:false}}));
 };
+document.addEventListener('times-request-logout-code',()=>{
+ const key=source?.key;
+ source?.setCode(null);
+ if(source&&typeof source.setVaultKey==='function')source.setVaultKey(null);
+ try{if(key){localStorage.removeItem(key);sessionStorage.removeItem(key);}localStorage.removeItem('ctv_access_code');sessionStorage.removeItem('ctv_access_code');}catch{}
+ list=[];data=null;quoteView=null;startToken++;renderSeq++;clearView();status('','');show(null);
+});
 function closeSensitive(){for(const id of ['p4-raw','p4-manual','p4-request'])if($(id).open)$(id).close();$('p4-clipboard').value='';$('p4-request-text').value='';$('p4-raw-body').replaceChildren();}
 function clearView(){
  while(detachImages.length)detachImages.pop()();
@@ -165,26 +181,33 @@ $('access-form').onsubmit=async e=>{
  const remember=$('access-code-remember')?.checked!==false;
  await submitAccessCode(raw,remember);
 };
-function openDesignStudio(initialTab='banners'){
+function openDesignStudio(initialTab='banners', extraOpts={}){
  const ds=$('tt-design-studio');if(!ds)return;
  if(initialTab==='admins'&&!fbUserState.isSuperAdmin)return;
  if(initialTab==='mail'&&!canAccessAiMail())return;
- if(initialTab!=='admins'&&initialTab!=='mail'&&!canAccessDesign())return;
+ if(initialTab==='landtours'&&!canWriteContent())return;
+ if(initialTab==='ctv_orders'&&!canCtvOrders())return;
+ if(!['admins','mail','landtours','ctv_orders'].includes(initialTab)&&!canAccessDesign())return;
  for(const id of ['tt-benchmark-hub','p5-workspace','p4-filters','p4-quote','p4-detail']){const s=$(id);if(s)s.hidden=true;}
  for(const a of $('p4nav').querySelectorAll('a')){a.classList.remove('active');a.removeAttribute('aria-current');}
  if($('p5-workspace-open'))$('p5-workspace-open').classList.remove('active');
- if($('tt-design-open'))$('tt-design-open').classList.toggle('active',initialTab!=='mail'&&initialTab!=='admins');
+ if($('tt-landtour-write-open'))$('tt-landtour-write-open').classList.toggle('active',initialTab==='landtours');
+ if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').classList.toggle('active',initialTab==='ctv_orders');
+ if($('tt-design-open'))$('tt-design-open').classList.toggle('active',!['mail','admins','landtours','ctv_orders'].includes(initialTab));
  if($('tt-ai-connect-open'))$('tt-ai-connect-open').classList.toggle('active',initialTab==='mail');
  if($('tt-admins-open'))$('tt-admins-open').classList.toggle('active',initialTab==='admins');
- if($('tt-design-heading'))$('tt-design-heading').textContent=initialTab==='admins'?'Phân quyền Quản trị':initialTab==='mail'?'Kết nối AI & Email':'Thiết kế giao diện';
+ const headings={admins:'Phân quyền Nhân sự',mail:'Kết nối AI & Email',landtours:'Viết bài Landtour & Tour trọn gói',ctv_orders:'Duyệt CTV & Đơn hàng'};
+ if($('tt-design-heading'))$('tt-design-heading').textContent=headings[initialTab]||'Thiết kế giao diện';
  ds.hidden=false;
  renderDesignStudio($('tt-design-body'),{
   initialTab,
+  editTourId:extraOpts.editTourId||null,
   hotels:list,
   siteContent,
   firestore:fsClient,
   webhookUrl:source?.url||'',
   isSuperAdmin:Boolean(fbUserState.isSuperAdmin),
+  staffRole:fbUserState.staffRole||'ctv',
   permissions:fbUserState.permissions||{},
   adminEmail:fbUserState.email||'',
   onCopy:text=>copy(text),
@@ -196,6 +219,109 @@ function openDesignStudio(initialTab='banners'){
   }
  });
  window.scrollTo(0,0);
+}
+
+async function openHotelEditDialog(hotelInput){
+ if(!canEditHotel())return;
+ const dlg=$('tt-hotel-edit-dialog'), body=$('tt-hotel-edit-body');
+ if(!dlg||!body)return;
+ body.replaceChildren(node('p','Đang tải dữ liệu khách sạn…','p4note'));
+ if(!dlg.open)dlg.showModal();
+ let full=hotelInput;
+ if(!Array.isArray(full?.programs)||!full.programs.length){
+  try{full=await source.detail(hotelInput.id);}catch(_){}
+ }
+ if(!full){body.replaceChildren(node('p','Chưa đọc được chi tiết khách sạn.','p4note'));return;}
+ const draft=structuredClone(full);
+ body.replaceChildren();
+ const stat=node('p','','p4note');stat.setAttribute('role','status');
+ body.append(node('h3',draft.hotelName+(draft.province?' · '+draft.province:'')),stat);
+
+ const changes=[];
+ const progs=(draft.programs||[]).filter(p=>p&&Array.isArray(p.prices)&&p.prices.length);
+ if(!progs.length){
+  body.append(node('p','Khách sạn này chưa có bảng giá số tự động. Chị vẫn có thể bổ sung ghi chú lưu trú bên dưới.','p4note'));
+ }else{
+  for(const p of progs.slice(0,3)){
+   body.append(node('strong',cleanUi(p.title||'Chương trình')));
+   const w=node('div',undefined,'p4scroll');
+   const tbl=node('table',undefined,'p4table');
+   const th=node('thead'),hr=node('tr');
+   for(const c of ['Hạng phòng','Kỳ giá','Giá hiện tại (VNĐ)','Giá mới (VNĐ)']){const x=node('th',c);hr.append(x);}
+   th.append(hr);tbl.append(th);
+   const tb=node('tbody');
+   for(const tblObj of (p.prices||[])){
+    for(const row of (tblObj.rows||[])){
+     for(const r of (row.rates||[])){
+      if(!Number.isSafeInteger(r.amount))continue;
+      const tr=node('tr');
+      const oldAmt=r.amount;
+      const inp=node('input');inp.type='number';inp.min='0';inp.step='1000';inp.value=String(oldAmt);inp.style.minWidth='120px';
+      inp.oninput=()=>{
+       const nv=Math.max(0,Math.round(Number(inp.value||0)));
+       r.amount=nv;
+       const key=p.title+'|'+row.room+'|'+colHeaderLabel(r);
+       const ex=changes.find(x=>x._key===key);
+       if(ex){ex.newAmount=nv;}
+       else if(nv!==oldAmt){changes.push({_key:key,room:row.room,colLabel:colHeaderLabel(r),oldAmount:oldAmt,newAmount:nv});}
+      };
+      const tdIn=node('td');tdIn.append(inp);
+      tr.append(node('th',cleanUi(row.room)),node('td',cleanUi(r.colLabel||periodLabel(r))),node('td',formatPrice(oldAmt)),tdIn);
+      tb.append(tr);
+     }
+    }
+   }
+   tbl.append(tb);w.append(tbl);body.append(w);
+  }
+ }
+ const lNote=node('label','Ghi chú bổ sung (hiển thị ngay trên web và ghi ngược về Sheet)');
+ const iNote=node('textarea');iNote.rows=2;iNote.placeholder='Ví dụ: Cập nhật phụ thu cuối tuần hoặc ưu đãi mới…';
+ lNote.append(iNote);
+ body.append(lNote);
+
+ const saveBtn=button('Lưu & Ánh xạ ngược về Sheet',async()=>{
+  saveBtn.disabled=true;
+  stat.textContent='Đang lưu lên web và ánh xạ ngược về Google Sheet…';
+  try{
+   const tok=await fbUserState.getToken();
+   if(!tok)throw Error('Vui lòng đăng nhập lại tài khoản được cấp quyền.');
+   const noteTxt=iNote.value.trim();
+   if(noteTxt){
+    if(draft.programs?.[0]){
+     draft.programs[0].notes=Array.isArray(draft.programs[0].notes)?draft.programs[0].notes:[];
+     draft.programs[0].notes.push({text:noteTxt});
+    }else{
+     draft.stayInfo=Array.isArray(draft.stayInfo)?draft.stayInfo:[];
+     draft.stayInfo.push(noteTxt);
+    }
+   }
+   const vk=source?.vaultKey;
+   if(vk){
+    await fsClient.saveHotelDirect(vk,draft,tok);
+    if(source.cache)source.cache.set(draft.id,draft);
+    if(data?.id===draft.id){data=draft;showDetail(draft);}
+    benchmarkHub?.clearCache();
+    benchmarkHub?.redraw();
+   }
+   let sheetNote='';
+   if(source?.url){
+    const res=await fsClient.syncBackToSheet(source.url,{
+     action:'webSyncBackHotel',
+     idToken:tok,
+     hotelId:draft.id,
+     tabName:draft.tabName||draft.hotelName,
+     edits:changes.map(({room,oldAmount,newAmount})=>({room,oldAmount,newAmount})),
+     appendNote:noteTxt
+    });
+    sheetNote=res?.ok?' Đã ánh xạ ngược về Google Sheet ('+(res.updatedCells||0)+' ô giá).':' (Đã cập nhật trực tuyến lên web; cập nhật Apps Script v3.0 trên Sheet để bật ghi ngược tự động.)';
+   }
+   stat.textContent='Đã lưu thành công.'+sheetNote;
+  }catch(err){
+   stat.textContent='Chưa lưu được: '+(err?.status===403?'Tài khoản chưa có quyền sửa giá (edit_hotel_sync).':(err?.message||'Lỗi kết nối.'));
+  }finally{saveBtn.disabled=false;}
+ },'action p4primary');
+ body.append(node('div',undefined,'p4controls'));
+ body.lastChild.append(saveBtn);
 }
 function applyMode(which,endpoint){
  mode=which;$('site-mode').textContent=which==='demo'?'Bản minh họa':'Bảng giá CTV';
@@ -234,18 +360,19 @@ async function unlockViaFirebaseUser(){
  }catch(_){}
 }
 document.addEventListener('times-firebase-user',e=>{
- fbUserState=e.detail||{logged:false,isSuperAdmin:false,isAdmin:false,permissions:{},email:'',getToken:async()=>null};
+ fbUserState=e.detail||{logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
  syncAdminNavButtons();
+ if(benchmarkHub)benchmarkHub.redraw();
  if(fbUserState.logged&&mode==='live'&&source&&!source.code&&!source.vaultKey)unlockViaFirebaseUser();
 });
+if($('tt-landtour-write-open'))$('tt-landtour-write-open').onclick=()=>openDesignStudio('landtours');
+if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').onclick=()=>openDesignStudio('ctv_orders');
 if($('tt-design-open'))$('tt-design-open').onclick=()=>openDesignStudio('banners');
 if($('tt-ai-connect-open'))$('tt-ai-connect-open').onclick=()=>openDesignStudio('mail');
 if($('tt-admins-open'))$('tt-admins-open').onclick=()=>openDesignStudio('admins');
 if($('tt-design-back'))$('tt-design-back').onclick=()=>{
  if($('tt-design-studio'))$('tt-design-studio').hidden=true;
- if($('tt-design-open'))$('tt-design-open').classList.remove('active');
- if($('tt-ai-connect-open'))$('tt-ai-connect-open').classList.remove('active');
- if($('tt-admins-open'))$('tt-admins-open').classList.remove('active');
+ for(const id of ['tt-design-open','tt-ai-connect-open','tt-admins-open','tt-landtour-write-open','tt-ctv-approve-open'])if($(id))$(id).classList.remove('active');
  go('hub');
 };
 async function start(){
@@ -411,6 +538,10 @@ function showDetail(h, restore={}){
  const raw=h.rawFallback?.available===true&&Array.isArray(h.rawFallback.tables)&&h.rawFallback.tables.length;
  $('p4-original').hidden=!raw&&!h.demo;
  $('p4-original').onclick=()=>showRaw(h);
+ if($('p4-edit-hotel')){
+  $('p4-edit-hotel').hidden=!canEditHotel();
+  $('p4-edit-hotel').onclick=()=>openHotelEditDialog(h);
+ }
  if(Array.isArray(h.stayInfo)&&h.stayInfo.length){
   const si=node('div',undefined,'tt-stayinfo-bar');
   si.append(node('strong','Thông tin lưu trú: '),node('span',h.stayInfo.join(' · ')));
@@ -471,7 +602,11 @@ async function renderRoute({restore}={}){
     loadDetail:id=>source.detail(id),
     onCopy:text=>copy(text),
     onAskSales:h=>showRequest(h,jobFrom(),null,[]),
-    onGoStay:id=>go('stay',id)
+    onGoStay:id=>go('stay',id),
+    canWriteContent:()=>canWriteContent(),
+    canEditHotel:()=>canEditHotel(),
+    onOpenLandtourEditor:tourId=>openDesignStudio('landtours',{editTourId:tourId}),
+    onEditHotel:h=>openHotelEditDialog(h)
    });
   }
   benchmarkHub?.setData({hotels:list,siteContent});
@@ -680,14 +815,22 @@ const offerMargin=o=>o?.markupTotal??o?.marginTotal??o?.markup??o?.margin??0;
 const offerNights=o=>o?.nights??o?.nightly??[];
 const conditions=(o,h)=>o.program??h.programs?.find(p=>p.id===o.programId)??(Number.isInteger(o.programIndex)?h.programs?.[o.programIndex]:null);
 const textOf=x=>typeof x==='string'?x:x?.message||x?.date&&('Đêm '+viDate(x.date)+' cần kiểm tra')||x?.code||'Cần xác nhận điều kiện giá.';
+function offerUnitInfo(o){
+ const u=String(o?.unit||offerNights(o)?.[0]?.unit||'VND/room/night');
+ if(u==='VND/villa/night')return {col:'Đơn giá / villa / đêm',short:'villa',suffix:'/villa/đêm'};
+ if(u==='VND/person/night')return {col:'Đơn giá / khách / đêm',short:'khách',suffix:'/khách/đêm'};
+ return {col:'Đơn giá / phòng / đêm',short:'phòng',suffix:'/phòng/đêm'};
+}
 function offerText(h,o,job){
- const p=conditions(o,h);const arr=[h.demo?'BẢN THỬ · KHÔNG GỬI KHÁCH':'',h.hotelName,(o.room??o.roomName??'Hạng phòng')+' · '+job.rooms+' phòng/căn',
+ const p=conditions(o,h);const ui=offerUnitInfo(o);const nights=offerNights(o);
+ const arr=[h.demo?'BẢN THỬ · KHÔNG GỬI KHÁCH':'',h.hotelName,(o.room??o.roomName??'Hạng phòng')+' · '+job.rooms+' '+ui.short,
   `Nhận ${viDate(job.from)} · trả ${viDate(job.to)} · ${job.dates.length} đêm`].filter(Boolean);
- for(const n of offerNights(o)){
-  const amount=n.customer??n.guestTotal??n.guestPrice??n.totalWithMargin??n.customerPrice;
-  if(Number.isSafeInteger(amount))arr.push(viDate(n.date)+': '+formatPrice(amount));
+ for(const n of nights){
+  const unitAmt=n.perUnitCustomer??n.customer??n.guestTotal??n.guestPrice??n.totalWithMargin??n.customerPrice;
+  if(Number.isSafeInteger(unitAmt))arr.push(viDate(n.date)+': '+formatPrice(unitAmt)+ui.suffix);
  }
- arr.push((o.surchargeUnconfirmed?'Tổng tiền phòng cơ bản: ':'Tổng giá báo khách: ')+formatPrice(offerTotal(o)));
+ const multLabel=job.rooms>1?` (${job.rooms} ${ui.short} × ${nights.length||job.dates.length} đêm)`:` (${nights.length||job.dates.length} đêm)`;
+ arr.push((o.surchargeUnconfirmed?'Tổng tiền phòng cơ bản':'Tổng giá báo khách')+multLabel+': '+formatPrice(offerTotal(o)));
  if(o.surchargeUnconfirmed)arr.push('Lưu ý: Chưa gồm phụ thu cần xác nhận.');
  const include=o.includes??(p?.includes||[]).filter(x=>!x?.scope||x.scope==='COMMON');
  const extra=o.appliedPolicy??o.surchargeNotes??[...(o.children??[]),...(o.surcharges??[])];
@@ -728,22 +871,28 @@ function renderQuotes(view){
   const opts=(out.offers??out.candidates??out.results??[]).filter(x=>x&&x.ok!==false&&x.eligible!==false&&Number.isSafeInteger(offerTotal(x)));
   const issues=(out.issues??out.reasons??out.blocked??[]).map(textOf).filter(Boolean);
   const active=stale||hotel.status==='PAUSED_ERROR'?[]:opts;
-  const d=node('section',undefined,'p4block');d.append(node('h2',hotel.hotelName));
+  const d=node('section',undefined,'p4block');
+  const headRow=node('div',undefined,'tt-quote-head');
+  headRow.append(node('h2',hotel.hotelName),button('Xem toàn bộ bảng giá',()=>go('hotel',hotel.id,null,{from:'stay'}),'action soft'));
+  d.append(headRow);
   const valid=active.sort((a,b)=>offerTotal(a)-offerTotal(b));
   if(valid.length){
    const top=valid[0];
-   d.append(node('p',(top.room??top.roomName??'Phòng phù hợp')+' · '+formatPrice(offerTotal(top))+' / '+(top.packageNights?'gói ':'')+job.dates.length+' đêm','p4total'));
+   const topUi=offerUnitInfo(top);
+   const topQty=job.rooms>1?`${job.rooms} ${topUi.short} × ${job.dates.length} đêm`:`${job.dates.length} đêm`;
+   d.append(node('p',(top.room??top.roomName??'Phòng phù hợp')+' · '+formatPrice(offerTotal(top))+' / '+(top.packageNights?'gói ':'')+topQty,'p4total'));
    const details=node('details');details.open=view.expanded.has(hotel.id);
    const sum=node('summary','Xem hạng và từng đêm ('+valid.length+' lựa chọn)');details.append(sum);
    details.ontoggle=()=>{if(details.open)view.expanded.add(hotel.id);else view.expanded.delete(hotel.id);};
    for(const [i,o] of valid.entries()){
-    const p=conditions(o,hotel), room=o.room??o.roomName??'Hạng phòng';
+    const p=conditions(o,hotel), room=o.room??o.roomName??'Hạng phòng', ui=offerUnitInfo(o);
     const box=node('article',undefined,'p4block');box.append(node('h3',room+' · '+cleanUi(p?.title??o.programTitle??'Chương trình')));
     const nights=offerNights(o);
     if(o.packageNights)box.append(node('p','Gói trọn kỳ '+o.packageNights+' đêm','p4note'));
-    if(nights.length)appendTable(box,['Đêm lưu trú','Giá báo khách'],nights.map(n=>[viDate(n.date),n.customer??n.guestTotal??n.guestPrice??n.totalWithMargin??n.customerPrice??n.amount??n.price??null]));
+    if(nights.length)appendTable(box,['Đêm lưu trú',ui.col],nights.map(n=>[viDate(n.date),n.perUnitCustomer??n.customer??n.guestTotal??n.guestPrice??n.totalWithMargin??n.customerPrice??n.amount??n.price??null]));
     if(Number(offerMargin(o))>0){box.append(node('p','Giá CTV: '+formatPrice(offerBase(o))),node('p','Lãi cộng thêm: '+formatPrice(offerMargin(o))));}
-    box.append(node('p',(o.surchargeUnconfirmed?'Tổng tiền phòng cơ bản: ':'Tổng giá báo khách: ')+formatPrice(offerTotal(o)),'p4total'));
+    const totalLbl=job.rooms>1?` (${job.rooms} ${ui.short} × ${nights.length||job.dates.length} đêm)`:` (${nights.length||job.dates.length} đêm)`;
+    box.append(node('p',(o.surchargeUnconfirmed?'Tổng tiền phòng cơ bản':'Tổng giá báo khách')+totalLbl+': '+formatPrice(offerTotal(o)),'p4total'));
     if(o.surchargeUnconfirmed)box.append(node('p','Chưa gồm phụ thu cần xác nhận. Vui lòng gửi Sales kiểm tra phụ thu trẻ em/thêm người.','p4note'));
     if(Array.isArray(o.appliedPolicy)&&o.appliedPolicy.length){
      for(const note of o.appliedPolicy)box.append(node('p',note,'p4note'));
@@ -761,7 +910,7 @@ function renderQuotes(view){
     for(const po of partials.slice(0,4)){
      const box=node('article',undefined,'p4block');
      box.append(node('h3',(po.room||'Hạng phòng')+' · '+(po.programTitle||'Chương trình')));
-     appendTable(box,['Đêm lưu trú','Giá phòng cơ bản'],po.nights.map(n=>[viDate(n.date),n.needsCheck?'Cần kiểm tra giá':n.customerPrice]));
+     appendTable(box,['Đêm lưu trú','Đơn giá / phòng / đêm'],po.nights.map(n=>[viDate(n.date),n.needsCheck?'Cần kiểm tra giá':(n.perUnitCustomer??n.customerPrice)]));
      box.append(button('Soạn yêu cầu kiểm tra phòng',()=>showRequest(hotel,job,po.room,['Một số đêm cần kiểm tra giá'],po.programId||'')));
      d.append(box);
     }
@@ -781,7 +930,7 @@ function renderQuotes(view){
 if(!location.hash)history.replaceState({ctv:true,filters:{...filters},scroll:0},'', '#'+document.body.dataset.entry);
 else if(history.state?.filters)Object.assign(filters,history.state.filters);
 start();
-import('./pilot5.js').then(m=>m.initP5({readGuest:()=>mode==='live'&&!stale?source?.code:null,priceStatus:()=>mode==='live'&&!stale?'Đang đọc được nguồn giá đã duyệt trong phiên này. Đây không phải kiểm tra toàn bộ Sheet.':'Không có nguồn giá đã xác minh cho phiên này. Kiểm URL, quyền truy cập và thời điểm đồng bộ.',onDraft:async d=>{
+import('./pilot5.js?v=v3.0').then(m=>m.initP5({readGuest:()=>mode==='live'&&!stale?source?.code:null,priceStatus:()=>mode==='live'&&!stale?'Đang đọc được nguồn giá đã duyệt trong phiên này. Đây không phải kiểm tra toàn bộ Sheet.':'Không có nguồn giá đã xác minh cho phiên này. Kiểm URL, quyền truy cập và thời điểm đồng bộ.',onDraft:async d=>{
  if(d.hotelPublicId&&list.some(x=>x.id===d.hotelPublicId))go('stay',d.hotelPublicId);
  else go('stay');
  if(!d.tentativeDates){if(d.checkIn)$('ci').value=d.checkIn;if(d.checkOut)$('co').value=d.checkOut;}

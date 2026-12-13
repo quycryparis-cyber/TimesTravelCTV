@@ -1,6 +1,7 @@
-/* TimesTravelCTV v2.2 | Thiết kế giao diện, Kết nối mọi AI & Email, và Phân quyền Quản trị viên tổng (book.timestravel@gmail.com).
+/* TimesTravelCTV v3.0 | Thiết kế giao diện, Soạn bài Landtour/Tour, Duyệt CTV & Đơn hàng, Kết nối mọi AI & Email, và Phân quyền Nhân sự (5 vai trò / 10 quyền).
  * Chuẩn giao diện chữ thuần — 0 icon emoji. */
-import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, ADMIN_PERMISSIONS, defaultAdminPermissions } from '../FirestoreCatalog.js';
+import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, STAFF_ROLES, STAFF_ROLE_LABELS, ADMIN_PERMISSIONS, defaultAdminPermissions, defaultPermsForRole } from '../FirestoreCatalog.js';
+import { renderLandtourEditor } from './LandtourEditor.js';
 
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -126,12 +127,14 @@ export function renderDesignStudio(container, ctx) {
   const can = (k) => isSuper || Boolean(perms[k]);
 
   const allTabs = [
+    ['landtours', 'Viết bài Landtour / Tour', can('write_content')],
+    ['ctv_orders', 'Duyệt CTV & Đơn hàng', can('approve_ctv') || can('manage_requests') || ctx.staffRole === 'sales'],
     ['banners', 'Ảnh động & Banner', can('design_media')],
     ['deals', 'Khuyến mãi & Stop Sales', can('deals_stopsales')],
     ['hotels', 'Ảnh & Video Khách sạn', can('design_media')],
-    ['supply', 'Quỹ phòng & Vé đoàn', can('inventory_flights')],
+    ['supply', 'Quỹ phòng sẵn', can('inventory_flights')],
     ['mail', 'Kết nối AI & Email', can('ai_email_connect')],
-    ['admins', 'Phân quyền Quản trị', isSuper]
+    ['admins', 'Phân quyền Nhân sự', isSuper]
   ];
   const tabs = allTabs.filter(t => t[2]).map(([k, label]) => [k, label]);
   const state = {
@@ -139,10 +142,14 @@ export function renderDesignStudio(container, ctx) {
     design: structuredClone(ctx.siteContent.design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual', endpoint: '', model: '' } }),
     deals: structuredClone(ctx.siteContent.deals || []),
     inventory: structuredClone(ctx.siteContent.inventory || []),
-    flights: structuredClone(ctx.siteContent.flights || []),
+    landtours: structuredClone(ctx.siteContent.landtours || []),
+    flights: structuredClone(ctx.siteContent.landtours || []),
     mailInbox: [],
     adminsList: null,
     adminsLoading: false,
+    ctvAccounts: null,
+    portalOrders: null,
+    ctvOrdersLoading: false,
     selectedHotelId: ctx.hotels?.[0]?.id || '',
     hotelQuery: '',
     status: ''
@@ -163,8 +170,8 @@ export function renderDesignStudio(container, ctx) {
       if (which === 'design' || which === 'all') await ctx.firestore.saveDesign(state.design, token);
       if (which === 'deals' || which === 'all') await ctx.firestore.saveDeals(state.deals, token);
       if (which === 'inventory' || which === 'all') await ctx.firestore.saveInventory(state.inventory, token);
-      if (which === 'flights' || which === 'all') await ctx.firestore.saveFlights(state.flights, token);
-      ctx.onUpdated({ design: state.design, deals: state.deals, inventory: state.inventory, flights: state.flights });
+      if (which === 'landtours' || which === 'flights' || which === 'all') await ctx.firestore.saveLandtours(state.landtours, token);
+      ctx.onUpdated({ design: state.design, deals: state.deals, inventory: state.inventory, landtours: state.landtours, flights: state.landtours });
       setStatus('Đã lưu thành công.');
       return true;
     } catch (e) {
@@ -753,14 +760,14 @@ export function renderDesignStudio(container, ctx) {
     // Pinned Super Admin card (immutable)
     const superCard = el('div', undefined, 'tt-admin-card super');
     superCard.append(
-      el('strong', `Quản trị viên tổng (duy nhất): ${SUPER_ADMIN_EMAIL}`),
-      el('p', 'Toàn quyền hệ thống · Toàn quyền thêm, chỉnh quyền và xóa quản trị viên cấp dưới · Không thể bị xóa.', 'p4note')
+      el('strong', `Quản trị viên tối cao (duy nhất): ${SUPER_ADMIN_EMAIL}`),
+      el('p', 'Toàn quyền hệ thống · Quản lý phân quyền 5 vai trò & 10 quyền · Nhận đơn từ CTV chưa có Sales phụ trách · Không thể bị xóa.', 'p4note')
     );
     box.append(superCard);
 
-    // Add New Delegated Admin form (all 8 permissions checked by default)
+    // Add New Staff / Admin form (Role selector + all 10 tickable permissions)
     const addBox = el('form', undefined, 'tt-admin-card');
-    addBox.append(el('h3', 'Thêm Quản trị viên mới bằng Email'));
+    addBox.append(el('h3', 'Thêm Quản trị viên / Nhân viên bằng Email'));
     const g = el('div', undefined, 'p4grid');
     const lMail = el('label', 'Email được cấp quyền');
     const iMail = el('input'); iMail.type = 'email'; iMail.required = true; iMail.placeholder = 'nhanvien@gmail.com';
@@ -768,23 +775,37 @@ export function renderDesignStudio(container, ctx) {
     const lName = el('label', 'Tên hiển thị');
     const iName = el('input'); iName.type = 'text'; iName.placeholder = 'Ví dụ: Sale Minh Anh';
     lName.append(iName);
-    g.append(lMail, lName);
+    const lRole = el('label', 'Vai trò nhân sự');
+    const sRole = el('select');
+    for (const r of STAFF_ROLES) { const o = el('option', r.label); o.value = r.key; sRole.append(o); }
+    sRole.value = 'admin';
+    lRole.append(sRole);
+    g.append(lMail, lName, lRole);
     addBox.append(g);
 
-    addBox.append(el('strong', 'Danh sách quyền được cấp (mặc định đã chọn tất cả):'));
+    addBox.append(el('strong', 'Danh sách 10 quyền (tự chọn theo vai trò, chị có thể tick/bỏ tick tùy ý):'));
     const permGrid = el('div', undefined, 'tt-admin-perm-grid');
-    const newPerms = defaultAdminPermissions();
+    const newPerms = defaultPermsForRole('admin');
+    const permCheckboxes = new Map();
     for (const p of ADMIN_PERMISSIONS) {
       const row = el('label', undefined, 'tt-check-row');
-      const cb = el('input'); cb.type = 'checkbox'; cb.checked = true;
+      const cb = el('input'); cb.type = 'checkbox'; cb.checked = Boolean(newPerms[p.key]);
       cb.onchange = () => { newPerms[p.key] = cb.checked; };
+      permCheckboxes.set(p.key, cb);
       row.append(cb, el('span', p.label));
       permGrid.append(row);
     }
+    sRole.onchange = () => {
+      const preset = defaultPermsForRole(sRole.value);
+      for (const [k, cb] of permCheckboxes.entries()) {
+        newPerms[k] = Boolean(preset[k]);
+        cb.checked = newPerms[k];
+      }
+    };
     addBox.append(permGrid);
 
     const addControls = el('div', undefined, 'p4controls');
-    const addBtn = el('button', 'Thêm Quản trị viên', 'action p4primary');
+    const addBtn = el('button', 'Thêm Nhân sự / Quản trị viên', 'action p4primary');
     addBtn.type = 'submit';
     addControls.append(addBtn);
     addBox.append(addControls);
@@ -793,22 +814,23 @@ export function renderDesignStudio(container, ctx) {
       e.preventDefault();
       const targetEmail = iMail.value.trim().toLowerCase();
       if (!targetEmail || targetEmail === SUPER_ADMIN_EMAIL) {
-        setStatus('Email không hợp lệ hoặc trùng Quản trị viên tổng.');
+        setStatus('Email không hợp lệ hoặc trùng Quản trị viên tối cao.');
         return;
       }
       addBtn.disabled = true;
-      setStatus('Đang lưu Quản trị viên ' + targetEmail + '…');
+      setStatus('Đang lưu tài khoản ' + targetEmail + '…');
       try {
         const tok = await ctx.getAdminToken();
         const saved = await ctx.firestore.saveAdminRecord({
           email: targetEmail,
           name: iName.value.trim(),
+          staffRole: sRole.value,
           active: true,
           permissions: { ...newPerms }
         }, tok);
         state.adminsList = [...(state.adminsList || []).filter(x => x.email !== saved.email), saved].sort((a, b) => a.email.localeCompare(b.email));
         iMail.value = ''; iName.value = '';
-        setStatus('Đã cấp quyền Quản trị viên cho ' + saved.email + '. Người này cần đăng ký/đăng nhập đúng email trên và xác minh hộp thư Firebase.');
+        setStatus('Đã cấp quyền ' + (STAFF_ROLE_LABELS[saved.staffRole] || saved.staffRole) + ' cho ' + saved.email + '. Người này đăng nhập bằng đúng email trên và xác minh hộp thư Firebase.');
         draw();
       } catch (err) {
         setStatus('Chưa thêm được: ' + (err?.message || 'Lỗi kết nối.'));
@@ -818,54 +840,73 @@ export function renderDesignStudio(container, ctx) {
     };
     box.append(addBox);
 
-    // List existing delegated admins
+    // List existing staff/admins
     const listWrap = el('div');
     if (state.adminsList === null && !state.adminsLoading) {
       state.adminsLoading = true;
-      listWrap.append(el('p', 'Đang tải danh sách Quản trị viên…', 'p4note'));
+      listWrap.append(el('p', 'Đang tải danh sách nhân sự…', 'p4note'));
       (async () => {
         try {
           const tok = await ctx.getAdminToken();
           state.adminsList = await ctx.firestore.listAdmins(tok);
         } catch (err) {
           state.adminsList = [];
-          setStatus('Chưa tải được danh sách Quản trị viên: ' + (err?.message || ''));
+          setStatus('Chưa tải được danh sách nhân sự: ' + (err?.message || ''));
         } finally {
           state.adminsLoading = false;
           if (state.tab === 'admins') draw();
         }
       })();
     } else if (!state.adminsList || !state.adminsList.length) {
-      listWrap.append(el('p', 'Chưa có Quản trị viên cấp dưới nào.', 'p4note'));
+      listWrap.append(el('p', 'Chưa có nhân sự / quản trị viên cấp dưới nào.', 'p4note'));
     } else {
-      listWrap.append(el('h3', `Quản trị viên cấp dưới (${state.adminsList.length})`));
+      listWrap.append(el('h3', `Nhân sự & Quản trị viên đã cấp quyền (${state.adminsList.length})`));
       for (const adm of state.adminsList) {
         const card = el('div', undefined, 'tt-admin-card');
         const cHead = el('div', undefined, 'ds-sec-head');
-        cHead.append(el('strong', `${adm.name || adm.email} (${adm.email})`));
+        const titleBox = el('div');
+        titleBox.append(
+          el('span', STAFF_ROLE_LABELS[adm.staffRole] || 'Quản trị viên', 'tt-role-pill'),
+          el('strong', ` ${adm.name || adm.email} (${adm.email})`)
+        );
         const act = el('div', undefined, 'p4controls');
         const portalUrl = location.origin + location.pathname;
-        const inviteText = `Bạn đã được cấp quyền Quản trị viên Cổng CTV Times Travel (${portalUrl}). Hãy vào tab "Đăng ký CTV" (nếu chưa có tài khoản) hoặc tab "Quản trị viên" bằng đúng email ${adm.email}, sau đó bấm liên kết xác minh Firebase trong hộp thư để kích hoạt quyền.`;
+        const inviteText = `Bạn đã được cấp quyền ${STAFF_ROLE_LABELS[adm.staffRole] || 'Nhân sự'} trên Cổng CTV Times Travel (${portalUrl}). Hãy vào tab "Đăng ký CTV" (nếu chưa có tài khoản) hoặc tab "Quản trị viên" bằng đúng email ${adm.email}, sau đó bấm liên kết xác minh Firebase trong hộp thư để kích hoạt quyền.`;
         act.append(
           btn('Gửi email mời', () => {
-            const sub = encodeURIComponent('Mời kích hoạt quyền Quản trị viên Times Travel CTV');
+            const sub = encodeURIComponent('Mời kích hoạt tài khoản Times Travel CTV');
             const bd = encodeURIComponent(inviteText);
             window.open(`mailto:${encodeURIComponent(adm.email)}?subject=${sub}&body=${bd}`, '_blank');
           }),
           btn('Sao chép lời mời', () => { ctx.onCopy?.(inviteText); setStatus('Đã sao chép hướng dẫn gửi cho ' + adm.email + '.'); })
         );
-        cHead.append(act);
+        cHead.append(titleBox, act);
         card.append(cHead);
 
+        let editRole = adm.staffRole || 'admin';
         const editPerms = { ...adm.permissions };
+        const roleRow = el('label', 'Vai trò nhân sự');
+        const roleSel = el('select');
+        for (const r of STAFF_ROLES) { const o = el('option', r.label); o.value = r.key; roleSel.append(o); }
+        roleSel.value = editRole;
+        roleRow.append(roleSel);
+        card.append(roleRow);
+
         const pg = el('div', undefined, 'tt-admin-perm-grid');
+        const cardCbs = new Map();
         for (const p of ADMIN_PERMISSIONS) {
           const row = el('label', undefined, 'tt-check-row');
           const cb = el('input'); cb.type = 'checkbox'; cb.checked = Boolean(editPerms[p.key]);
           cb.onchange = () => { editPerms[p.key] = cb.checked; };
+          cardCbs.set(p.key, cb);
           row.append(cb, el('span', p.label));
           pg.append(row);
         }
+        roleSel.onchange = () => {
+          editRole = roleSel.value;
+          const preset = defaultPermsForRole(editRole);
+          for (const [k, cb] of cardCbs.entries()) { editPerms[k] = Boolean(preset[k]); cb.checked = editPerms[k]; }
+        };
         card.append(pg);
 
         const rowAct = el('div', undefined, 'p4controls');
@@ -874,18 +915,20 @@ export function renderDesignStudio(container, ctx) {
             setStatus('Đang cập nhật quyền cho ' + adm.email + '…');
             try {
               const tok = await ctx.getAdminToken();
-              const updated = await ctx.firestore.saveAdminRecord({ email: adm.email, name: adm.name, active: true, permissions: editPerms }, tok);
+              const updated = await ctx.firestore.saveAdminRecord({ email: adm.email, name: adm.name, staffRole: editRole, active: true, permissions: editPerms }, tok);
+              adm.staffRole = updated.staffRole;
               adm.permissions = updated.permissions;
               setStatus('Đã cập nhật quyền cho ' + adm.email + '.');
+              draw();
             } catch (err) { setStatus('Lỗi cập nhật: ' + (err?.message || '')); }
           }, 'action p4primary'),
-          btn('Xóa Quản trị viên', async () => {
-            setStatus('Đang xóa quyền Quản trị viên của ' + adm.email + '…');
+          btn('Xóa nhân sự', async () => {
+            setStatus('Đang xóa quyền của ' + adm.email + '…');
             try {
               const tok = await ctx.getAdminToken();
               await ctx.firestore.deleteAdminRecord(adm.email, tok);
               state.adminsList = state.adminsList.filter(x => x.email !== adm.email);
-              setStatus('Đã thu hồi và xóa Quản trị viên ' + adm.email + '.');
+              setStatus('Đã thu hồi quyền của ' + adm.email + '.');
               draw();
             } catch (err) { setStatus('Lỗi xóa: ' + (err?.message || '')); }
           })
@@ -898,10 +941,177 @@ export function renderDesignStudio(container, ctx) {
     return box;
   }
 
+  /* TAB: LANDTOUR & TOUR TRỌN GÓI WORD EDITOR */
+  function renderLandtoursTab() {
+    const wrap = el('div');
+    renderLandtourEditor(wrap, {
+      landtours: state.landtours,
+      editTourId: ctx.editTourId || null,
+      firestore: ctx.firestore,
+      webhookUrl: ctx.webhookUrl,
+      getAdminToken: ctx.getAdminToken,
+      onUpdatedLandtours: (nextList) => {
+        state.landtours = nextList;
+        state.flights = nextList;
+        ctx.onUpdated({ design: state.design, deals: state.deals, inventory: state.inventory, landtours: nextList, flights: nextList });
+      }
+    });
+    return wrap;
+  }
+
+  /* TAB: DUYỆT CTV LOẠI 2 & ĐƠN HÀNG ĐỊNH TUYẾN THEO SALES / QUẢN TRỊ TỐI CAO */
+  function renderCtvOrdersTab() {
+    const box = el('div', undefined, 'p4input ds-section');
+    const head = el('div', undefined, 'ds-sec-head');
+    head.append(
+      el('h2', 'Duyệt tài khoản CTV & Đơn hàng kiểm tra phòng'),
+      btn('Tải lại danh sách', () => { state.ctvAccounts = null; state.portalOrders = null; draw(); })
+    );
+    box.append(head);
+
+    if ((state.ctvAccounts === null || state.portalOrders === null) && !state.ctvOrdersLoading) {
+      state.ctvOrdersLoading = true;
+      box.append(el('p', 'Đang tải danh sách CTV & đơn hàng…', 'p4note'));
+      (async () => {
+        try {
+          const tok = await ctx.getAdminToken();
+          const [ctvs, ords, staff] = await Promise.all([
+            can('approve_ctv') ? ctx.firestore.listCtvAccounts(tok).catch(() => []) : Promise.resolve([]),
+            ctx.firestore.listPortalOrders(tok).catch(() => []),
+            state.adminsList === null && isSuper ? ctx.firestore.listAdmins(tok).catch(() => []) : Promise.resolve(state.adminsList || [])
+          ]);
+          state.ctvAccounts = ctvs;
+          state.portalOrders = ords;
+          if (state.adminsList === null && isSuper) state.adminsList = staff;
+        } finally {
+          state.ctvOrdersLoading = false;
+          if (state.tab === 'ctv_orders') draw();
+        }
+      })();
+      return box;
+    }
+
+    // Section 1: CTV Approval & Sales Assignment
+    if (can('approve_ctv')) {
+      const ctvList = state.ctvAccounts || [];
+      box.append(el('h3', `Tài khoản CTV đăng ký (${ctvList.length})`));
+      if (!ctvList.length) {
+        box.append(el('p', 'Chưa có CTV đăng ký tài khoản mới.', 'p4note'));
+      } else {
+        const salesChoices = [
+          { email: SUPER_ADMIN_EMAIL, name: 'Quản trị viên tối cao (' + SUPER_ADMIN_EMAIL + ')' },
+          ...(state.adminsList || []).map(a => ({ email: a.email, name: `${a.name || a.email} · ${STAFF_ROLE_LABELS[a.staffRole] || 'Sales'}` }))
+        ];
+        for (const ctv of ctvList) {
+          const card = el('div', undefined, 'tt-admin-card');
+          const stClass = ctv.approvalStatus === 'APPROVED' ? 'tt-status-approved' : ctv.approvalStatus === 'REJECTED' ? 'tt-status-rejected' : 'tt-status-pending';
+          const stLabel = ctv.approvalStatus === 'APPROVED' ? 'Đã duyệt' : ctv.approvalStatus === 'REJECTED' ? 'Từ chối' : 'Chờ duyệt';
+          const h = el('div', undefined, 'ds-sec-head');
+          const titleWrap = el('div');
+          titleWrap.append(el('span', stLabel, 'tt-role-pill ' + stClass), el('strong', ` ${ctv.fullName || ctv.email} (${ctv.email})`));
+          h.append(titleWrap);
+          card.append(h);
+          card.append(el('p', [ctv.phone ? 'SĐT/Zalo: ' + ctv.phone : '', ctv.area ? 'Khu vực: ' + ctv.area : '', ctv.assignedSalesEmail ? 'Sales phụ trách: ' + ctv.assignedSalesEmail : 'Chưa phân Sales (đơn về Quản trị tối cao)'].filter(Boolean).join(' · '), 'p4note'));
+
+          const row = el('div', undefined, 'p4grid');
+          const lSales = el('label', 'Phân Sales phụ trách');
+          const sSales = el('select');
+          const emptyOpt = el('option', '— Chưa phân (về Quản trị tối cao) —'); emptyOpt.value = ''; sSales.append(emptyOpt);
+          for (const sc of salesChoices) {
+            const o = el('option', sc.name); o.value = sc.email; sSales.append(o);
+          }
+          sSales.value = ctv.assignedSalesEmail || '';
+          lSales.append(sSales);
+          const lCustom = el('label', 'Hoặc nhập Email Sales khác');
+          const iCustom = el('input'); iCustom.type = 'email'; iCustom.placeholder = 'sales@timestravel.vn';
+          lCustom.append(iCustom);
+          row.append(lSales, lCustom);
+          card.append(row);
+
+          const acts = el('div', undefined, 'p4controls');
+          acts.append(
+            btn('Duyệt & Lưu phân công', async () => {
+              const targetEmail = (iCustom.value.trim() || sSales.value || '').toLowerCase();
+              const match = salesChoices.find(x => x.email === targetEmail);
+              setStatus('Đang duyệt CTV ' + ctv.email + '…');
+              try {
+                const tok = await ctx.getAdminToken();
+                const updated = await ctx.firestore.updateCtvAccount(ctv.uid, {
+                  approvalStatus: 'APPROVED',
+                  assignedSalesEmail: targetEmail,
+                  assignedSalesName: match ? match.name : targetEmail
+                }, tok);
+                Object.assign(ctv, updated);
+                setStatus('Đã duyệt CTV ' + ctv.email + (targetEmail ? ' và giao cho ' + targetEmail : ' (đơn về Quản trị tối cao)') + '.');
+                draw();
+              } catch (err) { setStatus('Lỗi duyệt CTV: ' + (err?.message || '')); }
+            }, 'action p4primary'),
+            btn('Từ chối', async () => {
+              setStatus('Đang cập nhật…');
+              try {
+                const tok = await ctx.getAdminToken();
+                const updated = await ctx.firestore.updateCtvAccount(ctv.uid, { approvalStatus: 'REJECTED' }, tok);
+                Object.assign(ctv, updated);
+                setStatus('Đã cập nhật trạng thái từ chối cho ' + ctv.email + '.');
+                draw();
+              } catch (err) { setStatus('Lỗi cập nhật: ' + (err?.message || '')); }
+            })
+          );
+          card.append(acts);
+          box.append(card);
+        }
+      }
+    }
+
+    // Section 2: Routed Orders Inbox
+    const myEmail = String(ctx.adminEmail || '').toLowerCase();
+    const allOrders = state.portalOrders || [];
+    const myOrders = (isSuper || can('approve_ctv')) ? allOrders : allOrders.filter(o => String(o.assignedSalesEmail || '').toLowerCase() === myEmail);
+    box.append(el('h3', `Đơn hàng & Yêu cầu kiểm tra phòng (${myOrders.length})`));
+    if (!myOrders.length) {
+      box.append(el('p', 'Chưa có đơn hàng nào gửi vào hộp thư phụ trách.', 'p4note'));
+    } else {
+      for (const ord of myOrders) {
+        const card = el('div', undefined, 'tt-admin-card');
+        const h = el('div', undefined, 'ds-sec-head');
+        const t = el('div');
+        t.append(
+          el('span', ord.status || 'Mới nhận', 'tt-role-pill'),
+          el('strong', ` ${ord.orderCode || ord.orderId} · ${ord.hotelName || 'Yêu cầu báo giá'}`)
+        );
+        h.append(t, el('span', ord.ctvType === 'ACCESS_CODE' ? 'CTV Mã truy cập' : 'CTV Tài khoản', 'p4note'));
+        card.append(h);
+        card.append(el('p', [
+          ord.ctvName ? 'CTV: ' + ord.ctvName : '',
+          ord.ctvPhone ? 'SĐT/Zalo: ' + ord.ctvPhone : '',
+          'Phụ trách: ' + (ord.assignedSalesEmail || SUPER_ADMIN_EMAIL)
+        ].filter(Boolean).join(' · '), 'p4note'));
+        if (ord.summary) card.append(el('p', ord.summary, 'p4text'));
+        const acts = el('div', undefined, 'p4controls');
+        for (const st of ['Đang xử lý', 'Đã báo giá', 'Đã xác nhận', 'Hoàn tất', 'Hủy']) {
+          acts.append(btn(st, async () => {
+            try {
+              const tok = await ctx.getAdminToken();
+              await ctx.firestore.updatePortalOrder(ord.orderId, { status: st }, tok);
+              ord.status = st;
+              setStatus('Đã cập nhật đơn ' + (ord.orderCode || ord.orderId) + ' -> ' + st + '.');
+              draw();
+            } catch (err) { setStatus('Lỗi cập nhật đơn: ' + (err?.message || '')); }
+          }, ord.status === st ? 'action p4primary' : 'action soft'));
+        }
+        card.append(acts);
+        box.append(card);
+      }
+    }
+    return box;
+  }
+
   function draw() {
     drawTabs();
     body.replaceChildren(
-      state.tab === 'banners' ? renderBannersTab()
+      state.tab === 'landtours' ? renderLandtoursTab()
+        : state.tab === 'ctv_orders' ? renderCtvOrdersTab()
+        : state.tab === 'banners' ? renderBannersTab()
         : state.tab === 'deals' ? renderDealsTab()
         : state.tab === 'hotels' ? renderHotelMediaTab()
         : state.tab === 'supply' ? renderSupplyTab()

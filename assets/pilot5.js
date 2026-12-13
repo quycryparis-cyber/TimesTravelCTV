@@ -1,7 +1,7 @@
 import {RequestClient,requestConfig,requestIdOk} from '../src/RequestClient.js';
 import {DemoWorkflowClient} from '../src/DemoWorkflowAdapter.js';
 import {enablePush} from '../src/PushManager.js';
-import {FirestoreCatalog,SUPER_ADMIN_EMAIL,defaultAdminPermissions} from '../src/FirestoreCatalog.js';
+import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,defaultAdminPermissions} from '../src/FirestoreCatalog.js';
 import {renderCtvDashboard} from '../src/views/CtvDashboard.js';
 import {renderSalesDashboard} from '../src/views/SalesDashboard.js';
 import {renderAdminDashboard} from '../src/views/AdminDashboard.js';
@@ -16,18 +16,18 @@ const setGateLoading=(on,msg)=>{
 };
 const make=(tag,s,cls)=>{const n=document.createElement(tag);if(s!==undefined)n.textContent=s;if(cls)n.className=cls;return n;};
 const allowedActions=['Mới nhận','Đang xử lý','Đã báo giá','Đã xác nhận','Hoàn tất','Hủy'];
-const ROLE_LABELS={ctv:'CTV',sales:'Sales',cskh:'CSKH',team_lead:'Trưởng nhóm',admin:'Founder / Admin'};
+const ROLE_LABELS={ctv:'CTV',sales:'Sales',product_staff:'Phòng Sản phẩm',cskh:'CSKH',team_lead:'Trưởng nhóm',admin:'Quản trị viên',super_admin:'Quản trị viên tối cao'};
 const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ hoặc đã thu hồi.':e?.message==='REQUEST_NETWORK'?'Chưa kết nối được. Bấm thử lại, hệ thống giữ mã chống gửi trùng.':'Chưa xử lý được. Vui lòng kiểm tra thông tin hoặc hỏi Times.';
 let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false;
 const fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
 const FOUNDER_EMAILS=new Set([SUPER_ADMIN_EMAIL]);
-let adminAccess={isSuperAdmin:false,isAdmin:false,pendingVerify:false,permissions:{},email:''};
+let adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
 async function resolveAdminAccess({forceRefresh=false}={}){
  const u=client?.auth?.currentUser;
- if(!u){adminAccess={isSuperAdmin:false,isAdmin:false,pendingVerify:false,permissions:{},email:''};return adminAccess;}
+ if(!u){adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};return adminAccess;}
  const email=String(u.email||'').trim().toLowerCase();
  if(email===SUPER_ADMIN_EMAIL){
-  adminAccess={isSuperAdmin:true,isAdmin:true,pendingVerify:false,permissions:defaultAdminPermissions(),email};
+  adminAccess={isSuperAdmin:true,isAdmin:true,staffRole:'super_admin',pendingVerify:false,permissions:defaultAdminPermissions(),email,ctvAccount:null};
   return adminAccess;
  }
  try{
@@ -36,18 +36,24 @@ async function resolveAdminAccess({forceRefresh=false}={}){
   const rec=tok?await fsAdminClient.getAdminRecord(email,tok):null;
   if(rec&&rec.active){
    const verified=client.isDemo||u.emailVerified===true;
-   adminAccess={isSuperAdmin:false,isAdmin:verified,pendingVerify:!verified,permissions:verified?rec.permissions:{},email};
+   const staffRole=rec.staffRole||'admin';
+   adminAccess={isSuperAdmin:false,isAdmin:verified,staffRole:verified?staffRole:'ctv',pendingVerify:!verified,permissions:verified?rec.permissions:{},email,ctvAccount:null};
    return adminAccess;
   }
+  const ctvAcc=tok&&u.uid?await fsAdminClient.getCtvAccount(u.uid,tok):null;
+  adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:ctvAcc||null};
+  return adminAccess;
  }catch(_){}
- adminAccess={isSuperAdmin:false,isAdmin:false,pendingVerify:false,permissions:{},email};
+ adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:null};
  return adminAccess;
 }
 function sparkFallbackProfile(user){
  if(!user)return null;
  const email=String(user.email||'').toLowerCase();
- const role=(FOUNDER_EMAILS.has(email)||adminAccess.isAdmin)?'admin':email.startsWith('sales')?'sales':email.startsWith('cskh')?'cskh':email.startsWith('lead')?'team_lead':'ctv';
- return {uid:user.uid,email:user.email,fullName:user.displayName||(email===SUPER_ADMIN_EMAIL?'Quản trị viên tổng (Times Travel)':role==='admin'?'Quản trị viên (Times Travel)':email.split('@')[0]),role,sparkLocal:true};
+ const sr=adminAccess.staffRole;
+ const role=FOUNDER_EMAILS.has(email)||sr==='admin'||sr==='super_admin'?'admin':sr==='product_staff'?'product_staff':sr==='sales'?'sales':email.startsWith('sales')?'sales':email.startsWith('cskh')?'cskh':email.startsWith('lead')?'team_lead':'ctv';
+ const defaultName=email===SUPER_ADMIN_EMAIL?'Quản trị viên tối cao (Times Travel)':STAFF_ROLE_LABELS[sr]||email.split('@')[0];
+ return {uid:user.uid,email:user.email,fullName:adminAccess.ctvAccount?.fullName||user.displayName||defaultName,phone:adminAccess.ctvAccount?.phone||'',role,staffRole:sr,sparkLocal:true};
 }
 async function activeRpc(action,body={},options={}){
  if(!client.isDemo&&!client.config.sparkAuthOnly){
@@ -112,19 +118,25 @@ async function currentProfile(){
 
 function updateHeaderAndNav(){
  const logged=Boolean(client.auth?.currentUser);
- const btn=$('p5-account-open'), wsBtn=$('p5-workspace-open'), welcome=$('tt-welcome-cta');
+ const unlocked=logged||codeUnlocked||savedAccessCode();
+ const btn=$('p5-account-open'), wsBtn=$('p5-workspace-open'), welcome=$('tt-welcome-cta'), logoutBtn=$('mast-logout-btn');
  if(btn){
   btn.hidden=false;
   btn.classList.toggle('signed',logged);
-  if(profile?.role){
+  if(adminAccess.isSuperAdmin){
+   btn.textContent='Quản trị tối cao';
+  } else if(adminAccess.isAdmin&&adminAccess.staffRole){
+   btn.textContent=STAFF_ROLE_LABELS[adminAccess.staffRole]||'Quản trị viên';
+  } else if(profile?.role){
    const roleText=ROLE_LABELS[profile.role]||profile.role;
    btn.textContent=roleText+(client.isDemo?' (mẫu)':'');
   } else if(logged){
-   btn.textContent='Hoàn tất hồ sơ';
+   btn.textContent='Tài khoản CTV';
   } else {
    btn.textContent='Đăng nhập';
   }
  }
+ if(logoutBtn)logoutBtn.hidden=!unlocked;
  if(wsBtn)wsBtn.hidden=!profile?.role||!client.config.workflow;
  if(welcome)welcome.hidden=logged;
  const wsPush=$('p5-ws-push');
@@ -159,6 +171,8 @@ function state(){
   logged,
   isSuperAdmin:Boolean(adminAccess.isSuperAdmin),
   isAdmin:Boolean(adminAccess.isSuperAdmin||adminAccess.isAdmin),
+  staffRole:adminAccess.staffRole||'ctv',
+  ctvAccount:adminAccess.ctvAccount||null,
   pendingAdminVerify:Boolean(adminAccess.pendingVerify),
   permissions:adminAccess.permissions||{},
   email:adminAccess.email||String(client.auth?.currentUser?.email||'').toLowerCase(),
@@ -316,6 +330,34 @@ async function triggerPush(statusId){
 
 export async function initP5(opts={}){
  initOpts=opts;readGuest=opts.readGuest??(()=>null);
+
+ // CRITICAL v3.0 FIX: Bind 4-Tab Auth Gate & password toggles SYNCHRONOUSLY BEFORE any await/Firebase CDN load
+ // so Messenger/Zalo/mobile in-app browsers respond immediately to taps on all 4 tabs!
+ const gateTabs=[...document.querySelectorAll('[data-gate-tab]')];
+ const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code'),admin:$('tt-gate-admin')};
+ const showGateTab=tab=>{
+  for(const b of gateTabs)b.setAttribute('aria-selected',String(b.dataset.gateTab===tab));
+  for(const [k,p] of Object.entries(gatePanels))if(p)p.hidden=k!==tab;
+  say('tt-gate-status','');
+ };
+ for(const b of gateTabs)b.onclick=()=>showGateTab(b.dataset.gateTab);
+ const gatePwToggle=$('gate-toggle-pw'), gatePwInput=$('gate-password');
+ if(gatePwToggle&&gatePwInput){
+  gatePwToggle.onclick=()=>{
+   const show=gatePwInput.type==='password';
+   gatePwInput.type=show?'text':'password';
+   gatePwToggle.textContent=show?'Ẩn':'Hiện';
+  };
+ }
+ const gateAdminPwToggle=$('gate-admin-toggle-pw'), gateAdminPwInput=$('gate-admin-password');
+ if(gateAdminPwToggle&&gateAdminPwInput){
+  gateAdminPwToggle.onclick=()=>{
+   const show=gateAdminPwInput.type==='password';
+   gateAdminPwInput.type=show?'text':'password';
+   gateAdminPwToggle.textContent=show?'Ẩn':'Hiện';
+  };
+ }
+
  let raw=null;
  try{const res=await fetch('./firebase-client-config.json',{cache:'no-store'});if(res.ok)raw=requestConfig(await res.json());}catch{raw=null;}
  client=raw?new RequestClient(raw,readGuest):new DemoWorkflowClient();
@@ -325,24 +367,27 @@ export async function initP5(opts={}){
  codeUnlocked=savedAccessCode();
  state();
 
- // Wire Mandatory 4-Tab Auth Gate (#tt-auth-gate)
- const gateTabs=[...document.querySelectorAll('[data-gate-tab]')];
- const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code'),admin:$('tt-gate-admin')};
- const showGateTab=tab=>{
-  for(const b of gateTabs)b.setAttribute('aria-selected',String(b.dataset.gateTab===tab));
-  for(const [k,p] of Object.entries(gatePanels))if(p)p.hidden=k!==tab;
-  say('tt-gate-status','');
+ const performFullLogout=async()=>{
+  try{await client.logout();}catch(_){}
+  tabSeq++;profile=null;codeUnlocked=false;
+  adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
+  for(const box of [localStorage,sessionStorage]){
+   try{
+    if(!box)continue;
+    box.removeItem('ctv_access_code');
+    const rm=[];
+    for(let i=0;i<box.length;i++)if(String(box.key(i)||'').startsWith('tt-ctv-session-v4:'))rm.push(box.key(i));
+    for(const k of rm)box.removeItem(k);
+   }catch(_){}
+  }
+  document.dispatchEvent(new CustomEvent('times-request-logout-code'));
+  if($('p5-account')?.open)$('p5-account').close();
+  state();
+  say('p5-account-status','Đã đăng xuất.');
+  say('tt-gate-status','Đã đăng xuất khỏi hệ thống.');
  };
- for(const b of gateTabs)b.onclick=()=>showGateTab(b.dataset.gateTab);
+ if($('mast-logout-btn'))$('mast-logout-btn').onclick=performFullLogout;
 
- const gatePwToggle=$('gate-toggle-pw'), gatePwInput=$('gate-password');
- if(gatePwToggle&&gatePwInput){
-  gatePwToggle.onclick=()=>{
-   const show=gatePwInput.type==='password';
-   gatePwInput.type=show?'text':'password';
-   gatePwToggle.textContent=show?'Ẩn':'Hiện';
-  };
- }
  if($('gate-forgot-btn'))$('gate-forgot-btn').onclick=async()=>{
   const email=text($('tt-gate-signin'),'email');
   if(!email){say('tt-gate-status','Nhập email đăng nhập trước khi bấm Quên mật khẩu.');return;}
@@ -375,15 +420,20 @@ export async function initP5(opts={}){
   setGateLoading(true,'Đang tạo tài khoản CTV…');
   try{
    await client.signUp(email,pw,{remember});
+   try{
+    const u=client.auth?.currentUser;
+    const tok=u?await u.getIdToken():null;
+    if(u&&tok)await fsAdminClient.createCtvAccount(u.uid,{email,fullName,phone,area},tok);
+   }catch(_){}
+   await resolveAdminAccess({forceRefresh:true});
    if(client.isDemo||client.config.sparkAuthOnly){
     await activeRpc('registerCtv',{profile:{fullName,phone,area,email}},{guest:false});
     await currentProfile();
-    say('tt-gate-status','Đăng ký thành công! Đã gửi email xác minh tới '+email+'.');
+    say('tt-gate-status','Đăng ký thành công! Hồ sơ CTV đang chờ Quản trị viên duyệt & phân Sales phụ trách.');
     state();
-    await dashboard({range:'today'});
    }else{
     try{sessionStorage.setItem('tt_pending_enroll',JSON.stringify({fullName,phone,area}));}catch{}
-    say('tt-gate-status','Đã gửi email xác minh tới '+email+'. Vui lòng xác minh email rồi đăng nhập để hoàn tất hồ sơ & nhận voucher chào mừng.');
+    say('tt-gate-status','Đăng ký thành công! Tài khoản đang chờ duyệt & phân Sales phụ trách.');
     state();
    }
   }catch(err){say('tt-gate-status',authError(err));}
@@ -399,14 +449,6 @@ export async function initP5(opts={}){
    else say('tt-gate-status','Mã truy cập không hợp lệ hoặc chưa kết nối được.');
   }}}));
  };
- const gateAdminPwToggle=$('gate-admin-toggle-pw'), gateAdminPwInput=$('gate-admin-password');
- if(gateAdminPwToggle&&gateAdminPwInput){
-  gateAdminPwToggle.onclick=()=>{
-   const show=gateAdminPwInput.type==='password';
-   gateAdminPwInput.type=show?'text':'password';
-   gateAdminPwToggle.textContent=show?'Ẩn':'Hiện';
-  };
- }
  if($('gate-admin-forgot-btn'))$('gate-admin-forgot-btn').onclick=async()=>{
   const email=text($('tt-gate-admin'),'email');
   if(!email){say('tt-gate-status','Nhập email Quản trị viên trước khi bấm Quên mật khẩu.');return;}
@@ -558,7 +600,7 @@ export async function initP5(opts={}){
   }catch(err){say('p5-account-status',errorText(err));}
  };
 
- $('p5-signout').onclick=async()=>{await client.logout();tabSeq++;profile=null;adminAccess={isSuperAdmin:false,isAdmin:false,pendingVerify:false,permissions:{},email:''};if($('p5-account').open)$('p5-account').close();state();say('p5-account-status','Đã đăng xuất tài khoản.');say('tt-gate-status','Đã đăng xuất.');};
+ $('p5-signout').onclick=performFullLogout;
 
  $('p5-list').onclick=async()=>{
   if(client.config.workflow){$('p5-account').close();await dashboard({range:'today'});return;}
@@ -587,9 +629,26 @@ export async function initP5(opts={}){
   try{
    const req={...context,contactInfo:{name:text(f,'name'),phone:text(f,'phone'),zalo:text(f,'zalo'),email:text(f,'email')}};
    delete req.demo;
+   const u=client.auth?.currentUser;
+   const tok=u?await u.getIdToken().catch(()=>null):null;
+   const assignedEmail=adminAccess.ctvAccount?.assignedSalesEmail||SUPER_ADMIN_EMAIL;
+   const assignedName=adminAccess.ctvAccount?.assignedSalesName||(assignedEmail===SUPER_ADMIN_EMAIL?'Quản trị viên tối cao':'Sales phụ trách');
+   const orderPromise=fsAdminClient.createPortalOrder({
+    ctvType:u?'REGISTERED':'ACCESS_CODE',
+    ctvUid:u?.uid||'',
+    ctvEmail:u?.email||req.contactInfo.email||'',
+    ctvName:req.contactInfo.name||adminAccess.ctvAccount?.fullName||'',
+    ctvPhone:req.contactInfo.phone||adminAccess.ctvAccount?.phone||'',
+    assignedSalesEmail:assignedEmail,
+    assignedSalesName:assignedName,
+    hotelId:context.hotelPublicId||'',
+    hotelName:context.hotelName||'',
+    summary:$('p4-request-text')?.value||''
+   },tok).catch(()=>null);
    const r=client.config.sparkAuthOnly&&!client.isDemo?(fallbackClient||(fallbackClient=new DemoWorkflowClient())).create(req):client.create(req);
-   const out=await r;
-   say('p5-send-status',out.message??'Times Travel đã nhận yêu cầu '+out.requestCode+', Sales phụ trách sẽ kiểm tra và phản hồi sớm.');
+   const [out,ord]=await Promise.all([r,orderPromise]);
+   const targetMsg=assignedEmail===SUPER_ADMIN_EMAIL?'Quản trị viên tối cao ('+SUPER_ADMIN_EMAIL+')':assignedName+' ('+assignedEmail+')';
+   say('p5-send-status','Đã gửi đơn '+(ord?.orderCode||out?.requestCode||'')+' trực tiếp tới '+targetMsg+'.');
    $('p5-invite').hidden=Boolean(profile);
    return;
   }catch(error){say('p5-send-status',errorText(error));}

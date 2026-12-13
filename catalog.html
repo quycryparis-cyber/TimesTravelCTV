@@ -1,10 +1,10 @@
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><meta name="times-release" content="v2.2-pro">
+<meta name="robots" content="noindex"><meta name="times-release" content="v3.0-pro">
 <meta name="theme-color" content="#D63376"><meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Times CTV">
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v2.2"><link rel="stylesheet" href="./assets/prompt4.css?v=v2.2"><link rel="stylesheet" href="./assets/pwa.css?v=v2.2">
+<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v3.0"><link rel="stylesheet" href="./assets/prompt4.css?v=v3.0"><link rel="stylesheet" href="./assets/pwa.css?v=v3.0">
 </head><body class="prompt4 auth-locked" data-entry="catalog">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
@@ -126,6 +126,7 @@
    <button class="action soft tt-mast-install" id="mast-install-btn" type="button">Cài ứng dụng</button>
    <button class="action soft" id="mast-refresh-btn" type="button" hidden>Làm mới</button>
    <button class="action soft p5-user-btn" id="p5-account-open" type="button">Đăng nhập</button>
+   <button class="action soft" id="mast-logout-btn" type="button" hidden>Đăng xuất</button>
   </div>
  </div>
 </header>
@@ -143,9 +144,11 @@
   <a class="action soft" href="./#stay" data-route="stay">Tra theo kỳ nghỉ</a>
   <a class="action soft" href="./#catalog" data-route="catalog">Danh mục</a>
   <a class="action soft" href="./#voucher" data-route="voucher">Voucher / Commit</a>
+  <button class="action soft" type="button" id="tt-landtour-write-open" hidden>Viết bài Landtour / Tour</button>
+  <button class="action soft" type="button" id="tt-ctv-approve-open" hidden>Duyệt CTV &amp; Đơn hàng</button>
   <button class="action soft" type="button" id="tt-design-open" hidden>Thiết kế giao diện</button>
   <button class="action soft" type="button" id="tt-ai-connect-open" hidden>Kết nối AI &amp; Email</button>
-  <button class="action soft" type="button" id="tt-admins-open" hidden>Phân quyền Quản trị</button>
+  <button class="action soft" type="button" id="tt-admins-open" hidden>Phân quyền Nhân sự</button>
   <button class="action soft" type="button" id="p5-workspace-open" hidden>Quản lý</button>
   <button class="action soft" type="button" id="p6-chat-open" hidden>Trợ lý AI</button>
  </nav>
@@ -228,7 +231,7 @@
    <button class="action soft tt-go-home" type="button">Trang chủ</button>
   </div>
   <div class="property-cover tt-property-cover"><div><p class="property-place" id="p4-place"></p><h1 tabindex="-1" id="p4-name">Khách sạn</h1><p id="p4-updated"></p></div></div>
-  <div class="p4controls"><button class="action p4primary" id="p4-to-stay" type="button">Tra theo kỳ nghỉ</button><button class="action soft" id="p4-original" type="button" hidden>Xem bảng gốc</button></div>
+  <div class="p4controls"><button class="action p4primary" id="p4-to-stay" type="button">Tra theo kỳ nghỉ</button><button class="action soft" id="p4-original" type="button" hidden>Xem bảng gốc</button><button class="action soft" id="p4-edit-hotel" type="button" hidden>Sửa giá / Thông tin</button></div>
   <div id="p4-programs"></div>
  </section>
  <dialog id="p4-manual" class="compare-dialog" aria-labelledby="manual-title"><header class="dialog-head"><h2 id="manual-title">Sao chép thủ công</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body"><label for="p4-clipboard">Nội dung sao chép</label><textarea id="p4-clipboard" readonly></textarea><button id="p4-select-all" class="action soft" type="button">Chọn toàn bộ</button></div></dialog>
@@ -242,6 +245,7 @@
  <dialog id="p4-raw" class="compare-dialog" aria-labelledby="raw-title"><header class="dialog-head"><h2 id="raw-title">Bảng đối chiếu nguồn</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="p4-raw-body"></div></dialog>
  <dialog id="tt-post-modal" class="compare-dialog" aria-labelledby="tt-post-title"><header class="dialog-head"><h2 id="tt-post-title">Tạo bài gửi khách</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body p4input"><textarea id="tt-post-text" rows="11"></textarea><div class="p4controls"><button type="button" class="action p4primary" id="tt-post-copy">Sao chép bài gửi khách</button></div></div></dialog>
  <dialog id="tt-lightbox" class="compare-dialog tt-lightbox-dialog" aria-labelledby="tt-lb-title"><header class="dialog-head"><h2 id="tt-lb-title">Thư viện ảnh &amp; video khách sạn</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="tt-lightbox-body"></div></dialog>
+ <dialog id="tt-hotel-edit-dialog" class="compare-dialog tt-auth-dialog" aria-labelledby="tt-he-title"><header class="dialog-head"><h2 id="tt-he-title">Sửa giá &amp; thông tin khách sạn (ánh xạ ngược về Sheet)</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body p4input" id="tt-hotel-edit-body"></div></dialog>
  <dialog id="p5-account" class="compare-dialog tt-auth-dialog" aria-labelledby="p5-title">
   <header class="dialog-head">
    <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="p5-title">Tài khoản Times Travel</h2></div>
@@ -329,5 +333,5 @@
  </footer>
 </main>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v2.2"></script><script type="module" src="./assets/pwa.js?v=v2.2"></script>
+<script type="module" src="./assets/prompt4.js?v=v3.0"></script><script type="module" src="./assets/pwa.js?v=v3.0"></script>
 </body></html>
