@@ -24,7 +24,7 @@ export function validConfig(raw){
  return {url,gate:Boolean(url),mode:url?'live':'demo'};
 }
 export class PortalSource {
- constructor({endpoint,fetcher=(...args)=>globalThis.fetch(...args),storage,signalMs=10000}){
+ constructor({endpoint,fetcher=(...args)=>globalThis.fetch(...args),storage,signalMs=25000}){
   if(!endpointValid(endpoint))throw Error('CONFIG_INVALID');
   this.url=endpoint;this.fetcher=fetcher;this.storage=storage;this.signalMs=signalMs;this.key='tt-ctv-session-v4:'+endpoint;
   this.code=null;try{this.code=storage?.getItem(this.key)||null;}catch{}

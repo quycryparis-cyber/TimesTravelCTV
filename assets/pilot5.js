@@ -12,7 +12,55 @@ const make=(tag,s,cls)=>{const n=document.createElement(tag);if(s!==undefined)n.
 const allowedActions=['Mới nhận','Đang xử lý','Đã báo giá','Đã xác nhận','Hoàn tất','Hủy'];
 const ROLE_LABELS={ctv:'CTV',sales:'Sales',cskh:'CSKH',team_lead:'Trưởng nhóm',admin:'Founder / Admin'};
 const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ hoặc đã thu hồi.':e?.message==='REQUEST_NETWORK'?'Chưa kết nối được. Bấm thử lại, hệ thống giữ mã chống gửi trùng.':'Chưa xử lý được. Vui lòng kiểm tra thông tin hoặc hỏi Times.';
-let client,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={};
+let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false;
+const FOUNDER_EMAILS=new Set(['book.timestravel@gmail.com']);
+function sparkFallbackProfile(user){
+ if(!user)return null;
+ const email=String(user.email||'').toLowerCase();
+ const role=FOUNDER_EMAILS.has(email)?'admin':email.startsWith('sales')?'sales':email.startsWith('cskh')?'cskh':email.startsWith('lead')?'team_lead':'ctv';
+ return {uid:user.uid,email:user.email,fullName:user.displayName||(role==='admin'?'Founder / Admin (Times Travel)':email.split('@')[0]),role,sparkLocal:true};
+}
+async function activeRpc(action,body={},options={}){
+ if(!client.isDemo&&!client.config.sparkAuthOnly){
+  return client.rpc(action,body,options);
+ }
+ if(!client.isDemo&&client.config.sparkAuthOnly){
+  if(!fallbackClient)fallbackClient=new DemoWorkflowClient();
+  const u=client.auth?.currentUser;
+  if(u){
+   const p=sparkFallbackProfile(u);
+   fallbackClient._session={...p,assignedSales:{uid:'demo-sales-001',name:'Sales phụ trách Times Travel',phone:'0969024222'}};
+   fallbackClient.auth.currentUser=u;
+  }
+  return fallbackClient.rpc(action,body,options);
+ }
+ return client.rpc(action,body,options);
+}
+function savedAccessCode(){
+ for(const box of [localStorage,sessionStorage]){
+  try{
+   if(!box)continue;
+   if(box.getItem('ctv_access_code'))return true;
+   for(let i=0;i<box.length;i++)if(String(box.key(i)||'').startsWith('tt-ctv-session-v4:')&&box.getItem(box.key(i)))return true;
+  }catch{}
+ }
+ return false;
+}
+function syncGate(){
+ const gate=$('tt-auth-gate');
+ if(!gate)return;
+ const unlocked=Boolean(client?.auth?.currentUser)||codeUnlocked||savedAccessCode();
+ gate.hidden=unlocked;
+ document.body.classList.toggle('auth-locked',!unlocked);
+ const modeEl=$('tt-gate-mode');
+ if(modeEl){
+  modeEl.hidden=false;
+  modeEl.textContent=client?.isDemo
+   ?'Chế độ trải nghiệm giao diện · Chưa nối Firebase thật'
+   :'Firebase Authentication ('+client.config.app.projectId+') · Tự lưu phiên đăng nhập';
+ }
+ if($('gate-demo-roles'))$('gate-demo-roles').hidden=!client?.isDemo;
+}
 function publicField(form,key){return form.elements.namedItem(key);}
 const text=(form,key)=>String(publicField(form,key)?.value??'').trim();
 const set=(form,key,v)=>{const el=publicField(form,key);if(el)el.value=v??'';};
@@ -28,10 +76,16 @@ function authError(e){
 
 async function currentProfile(){
  try{
-  const result=await client.rpc('selfProfile',{},{guest:false});
+  const result=await activeRpc('selfProfile',{},{guest:false});
   profile={...payload(result),role:result.role??payload(result)?.role};
   return Boolean(profile?.role);
- }catch{profile=null;return false;}
+ }catch{
+  if(!client.isDemo&&client.auth?.currentUser){
+   profile=sparkFallbackProfile(client.auth.currentUser);
+   return Boolean(profile?.role);
+  }
+  profile=null;return false;
+ }
 }
 
 function updateHeaderAndNav(){
@@ -85,6 +139,7 @@ function state(){
   if(ws&&!ws.hidden){ws.hidden=true;document.querySelector('[data-route=stay]')?.click();}
  }
  updateHeaderAndNav();
+ syncGate();
 }
 
 function openWorkspace(){
@@ -116,7 +171,7 @@ async function openOrder(id,change=false){
  if(!$('p5-account').open)$('p5-account').showModal();
  const box=$('p5-order-data'),tick=++tabSeq;box.replaceChildren(make('p','Đang đọc yêu cầu…','p4note'));
  try{
-  const response=await client.rpc('getRequest',{requestId:id},{guest:false});
+  const response=await activeRpc('getRequest',{requestId:id},{guest:false});
   if(tick!==tabSeq)return;
   const row=response.request??response.item??response.data;if(!row)throw Error('REQUEST_DENIED');
   box.replaceChildren(
@@ -137,7 +192,7 @@ async function openOrder(id,change=false){
   }
   const mutate=async(action,input)=>{
    try{
-    await client.rpc(action,{requestId:id,...input},{guest:false,includePriceCode:action==='editRequest'});
+    await activeRpc(action,{requestId:id,...input},{guest:false,includePriceCode:action==='editRequest'});
     await openOrder(id);
     if($('p5-workspace')&&!$('p5-workspace').hidden)await dashboard({range:'today'});
    }catch(e){throw Error(errorText(e));}
@@ -149,7 +204,7 @@ async function openOrder(id,change=false){
    complete:()=>mutate('updateRequest',{status:'Hoàn tất'})});
   if(profile.role==='sales'&&row.status==='Mới nhận'){
    const b=make('button','Tiếp nhận xử lý','action p4primary');b.type='button';
-   b.onclick=async()=>{b.disabled=true;try{await client.rpc('acknowledgeRequest',{requestId:id},{guest:false});await openOrder(id);}catch(e){say('p5-account-status',errorText(e));b.disabled=false;}};
+   b.onclick=async()=>{b.disabled=true;try{await activeRpc('acknowledgeRequest',{requestId:id},{guest:false});await openOrder(id);}catch(e){say('p5-account-status',errorText(e));b.disabled=false;}};
    box.append(b);
   }
  }catch(e){if(tick===tabSeq)box.replaceChildren(make('p',errorText(e)));}
@@ -167,10 +222,10 @@ async function dashboard(input={range:'today'}){
  const tick=++tabSeq,host=$('p5-workspace-body')||$('p5-order-data');
  host.replaceChildren(make('p','Đang đọc mục quản lý…','p4note'));
  try{
-  const data=await client.rpc('dashboard',input,{guest:false});
+  const data=await activeRpc('dashboard',input,{guest:false});
   if(tick!==tabSeq)return;
   const inputRange=input;
-  const update=(a,body)=>client.rpc(a,body,{guest:false}).then(async r=>{await dashboard(inputRange);return r;}).catch(e=>{throw Error(errorText(e));});
+  const update=(a,body)=>activeRpc(a,body,{guest:false}).then(async r=>{await dashboard(inputRange);return r;}).catch(e=>{throw Error(errorText(e));});
   const actions={
    openRequest:id=>openOrder(id,true),
    openPrices:()=>{if($('p5-account').open)$('p5-account').close();document.querySelector('[data-route=catalog]')?.click();},
@@ -179,7 +234,7 @@ async function dashboard(input={range:'today'}){
    sendQuote:(id,v)=>update('updateRequest',{requestId:id,status:'Đã báo giá',...v}),
    assign:(id,v)=>update('assignRequest',{requestId:id,salesUid:v.assignedSalesUid,reason:v.reason}),
    saveTourkit:async(id,code)=>{
-    const {request}=await client.rpc('getRequest',{requestId:id},{guest:false});
+    const {request}=await activeRpc('getRequest',{requestId:id},{guest:false});
     return update('recordTourkit',{requestId:id,code,status:'PENDING_REVIEW',source:'MANUAL_STAFF',evidenceAt:new Date().toISOString(),
      evidenceRef:'manual:'+id.slice(0,32),checkIn:request.checkIn,checkOut:request.checkOut});
    },
@@ -196,7 +251,7 @@ async function dashboard(input={range:'today'}){
    manageAccessCodes:()=>openAdminConfig('codes'),
    manageSales:()=>openAdminConfig('assign'),
    manageVouchers:()=>openVoucherConfig(),
-   exportBackup:async()=>{const r=await client.rpc('backupStatus',{},{guest:false});say('p5-ws-status',r.backupAcceptedAt?'Drive đã nhận bản mã hóa gần nhất: '+r.backupAcceptedAt:'Chưa có bản sao lưu Drive được kiểm chứng.');}
+   exportBackup:async()=>{const r=await activeRpc('backupStatus',{},{guest:false});say('p5-ws-status',r.backupAcceptedAt?'Drive đã nhận bản mã hóa gần nhất: '+r.backupAcceptedAt:'Chưa có bản sao lưu Drive được kiểm chứng.');}
   });
   if(data.role==='ctv')renderCtvDashboard(host,{data,actions});
   else if(['sales','cskh'].includes(data.role))renderSalesDashboard(host,{data,actions});
@@ -240,7 +295,85 @@ export async function initP5(opts={}){
 
  // Auto-restore persisted session on page load (browserLocalPersistence or demo localStorage)
  try{await client.boot();if(client.auth?.currentUser)await currentProfile();}catch{}
+ codeUnlocked=savedAccessCode();
  state();
+
+ // Wire Mandatory 3-Tab Auth Gate (#tt-auth-gate)
+ const gateTabs=[...document.querySelectorAll('[data-gate-tab]')];
+ const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code')};
+ const showGateTab=tab=>{
+  for(const b of gateTabs)b.setAttribute('aria-selected',String(b.dataset.gateTab===tab));
+  for(const [k,p] of Object.entries(gatePanels))if(p)p.hidden=k!==tab;
+  say('tt-gate-status','');
+ };
+ for(const b of gateTabs)b.onclick=()=>showGateTab(b.dataset.gateTab);
+
+ const gatePwToggle=$('gate-toggle-pw'), gatePwInput=$('gate-password');
+ if(gatePwToggle&&gatePwInput){
+  gatePwToggle.onclick=()=>{
+   const show=gatePwInput.type==='password';
+   gatePwInput.type=show?'text':'password';
+   gatePwToggle.textContent=show?'Ẩn':'Hiện';
+  };
+ }
+ if($('gate-forgot-btn'))$('gate-forgot-btn').onclick=async()=>{
+  const email=text($('tt-gate-signin'),'email');
+  if(!email){say('tt-gate-status','Nhập email đăng nhập trước khi bấm Quên mật khẩu.');return;}
+  say('tt-gate-status','Đang gửi email đặt lại mật khẩu…');
+  try{
+   await client.resetPassword(email);
+   say('tt-gate-status',client.isDemo?'[Chế độ mẫu] Đã mô phỏng gửi email đặt lại mật khẩu tới '+email+'.':'Đã gửi email đặt lại mật khẩu tới '+email+'. Kiểm tra hộp thư đến hoặc Spam.');
+  }catch(err){say('tt-gate-status',authError(err));}
+ };
+ if($('tt-gate-signin'))$('tt-gate-signin').onsubmit=async e=>{
+  e.preventDefault();
+  const f=e.currentTarget, email=text(f,'email'), pw=text(f,'password'), remember=$('gate-remember')?.checked!==false;
+  say('tt-gate-status','Đang xác thực đăng nhập…');
+  try{
+   await client.signIn(email,pw,{remember});
+   await currentProfile();
+   say('tt-gate-status','');
+   state();
+   if(profile&&client.config.workflow)await dashboard({range:'today'});
+  }catch(err){say('tt-gate-status',authError(err));}
+  finally{set(f,'password','');}
+ };
+ if($('tt-gate-signup'))$('tt-gate-signup').onsubmit=async e=>{
+  e.preventDefault();
+  const f=e.currentTarget, email=text(f,'email'), pw=text(f,'password'), remember=$('gate-signup-remember')?.checked!==false;
+  const fullName=text(f,'fullName'), phone=text(f,'phone'), area=text(f,'area');
+  say('tt-gate-status','Đang tạo tài khoản CTV…');
+  try{
+   await client.signUp(email,pw,{remember});
+   if(client.isDemo||client.config.sparkAuthOnly){
+    await activeRpc('registerCtv',{profile:{fullName,phone,area,email}},{guest:false});
+    await currentProfile();
+    say('tt-gate-status','Đăng ký thành công! Đã gửi email xác minh tới '+email+'.');
+    state();
+    await dashboard({range:'today'});
+   }else{
+    try{sessionStorage.setItem('tt_pending_enroll',JSON.stringify({fullName,phone,area}));}catch{}
+    say('tt-gate-status','Đã gửi email xác minh tới '+email+'. Vui lòng xác minh email rồi đăng nhập để hoàn tất hồ sơ & nhận voucher chào mừng.');
+    state();
+   }
+  }catch(err){say('tt-gate-status',authError(err));}
+  finally{set(f,'password','');}
+ };
+ if($('tt-gate-code'))$('tt-gate-code').onsubmit=async e=>{
+  e.preventDefault();
+  const f=e.currentTarget, code=text(f,'accessCode'), remember=$('gate-code-remember')?.checked!==false;
+  if(!/^[A-Za-z0-9_-]{24,160}$/.test(code)){say('tt-gate-status','Mã truy cập cần dài từ 24 đến 160 ký tự (chữ, số, -, _).');return;}
+  say('tt-gate-status','Đang kiểm tra mã truy cập…');
+  document.dispatchEvent(new CustomEvent('times-access-code',{detail:{code,remember,done:ok=>{
+   if(ok){codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');state();}
+   else say('tt-gate-status','Mã truy cập không hợp lệ hoặc chưa kết nối được máy chủ.');
+  }}}));
+ };
+ document.addEventListener('times-access-changed',e=>{
+  codeUnlocked=Boolean(e.detail?.unlocked);
+  if(!codeUnlocked&&e.detail?.reason==='expired')say('tt-gate-status','Mã truy cập đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.');
+  state();
+ });
 
  // Welcome CTA & header button
  if($('tt-welcome-btn'))$('tt-welcome-btn').onclick=()=>$('p5-account-open').click();
@@ -291,12 +424,13 @@ export async function initP5(opts={}){
  for(const btn of document.querySelectorAll('[data-demo-role]')){
   btn.onclick=async()=>{
    if(!client.isDemo)return;
-   const remember=$('p5-auth-remember')?.checked!==false;
+   const fromGate=Boolean(btn.closest('#tt-auth-gate'));
+   const remember=(fromGate?$('gate-remember'):$('p5-auth-remember'))?.checked!==false;
    await client.signInAsRole(btn.dataset.demoRole,{remember});
    await currentProfile();
    say('p5-account-status','Đã vào chế độ xem thử vai trò '+ROLE_LABELS[profile.role]+(remember?' (tự nhớ sau khi tải lại trang).':'.'));
    state();
-   $('p5-account').close();
+   if($('p5-account').open)$('p5-account').close();
    await dashboard({range:'today'});
   };
  }
@@ -333,7 +467,7 @@ export async function initP5(opts={}){
   }catch(err){say('p5-account-status',errorText(err));}
  };
 
- $('p5-signout').onclick=async()=>{await client.logout();tabSeq++;profile=null;state();say('p5-account-status','Đã đăng xuất tài khoản.');};
+ $('p5-signout').onclick=async()=>{await client.logout();tabSeq++;profile=null;if($('p5-account').open)$('p5-account').close();state();say('p5-account-status','Đã đăng xuất tài khoản.');say('tt-gate-status','Đã đăng xuất. Vui lòng đăng nhập lại để tiếp tục.');};
 
  $('p5-list').onclick=async()=>{
   if(client.config.workflow){$('p5-account').close();await dashboard({range:'today'});return;}
@@ -348,20 +482,23 @@ export async function initP5(opts={}){
 
  document.addEventListener('times-request-draft',e=>{
   context=e.detail;const form=$('p5-send-form');
-  const canSend=Boolean(context)&&(!context.demo||client.isDemo)&&(Boolean(readGuest())||Boolean(profile?.role)||client.isDemo);
+  const sparkOrDemo=client.isDemo||client.config.sparkAuthOnly;
+  const canSend=Boolean(context)&&(!context.demo||sparkOrDemo)&&(Boolean(readGuest())||Boolean(profile?.role)||sparkOrDemo);
   form.hidden=!canSend;
   if(!form.hidden){pref(form,profile);say('p5-send-status','');}
  });
 
  $('p5-send-form').onsubmit=async e=>{
   e.preventDefault();const f=e.currentTarget,b=f.querySelector('button[type=submit]');
-  if(!context||(!client.isDemo&&context.demo)||!context.hotelPublicId||b.disabled)return;
+  const sparkOrDemo=client.isDemo||client.config.sparkAuthOnly;
+  if(!context||(!sparkOrDemo&&context.demo)||!context.hotelPublicId||b.disabled)return;
   b.disabled=true;say('p5-send-status','Đang lưu yêu cầu…');
   try{
    const req={...context,contactInfo:{name:text(f,'name'),phone:text(f,'phone'),zalo:text(f,'zalo'),email:text(f,'email')}};
    delete req.demo;
-   const r=await client.create(req);
-   say('p5-send-status',r.message??'Times Travel đã nhận yêu cầu '+r.requestCode+', Sales phụ trách sẽ kiểm tra và phản hồi sớm.');
+   const r=client.config.sparkAuthOnly&&!client.isDemo?(fallbackClient||(fallbackClient=new DemoWorkflowClient())).create(req):client.create(req);
+   const out=await r;
+   say('p5-send-status',out.message??'Times Travel đã nhận yêu cầu '+out.requestCode+', Sales phụ trách sẽ kiểm tra và phản hồi sớm.');
    $('p5-invite').hidden=Boolean(profile);
    return;
   }catch(error){say('p5-send-status',errorText(error));}
@@ -374,11 +511,11 @@ export async function initP5(opts={}){
   const b=$('p6-chat-open');b.hidden=false;
   let dispose;
   b.onclick=()=>{
-   if(!client.isDemo&&!readGuest()){say('p4-live','Nhập mã xem giá hợp lệ trước khi tra với trợ lý.');return;}
+   if(!client.isDemo&&!client.config.sparkAuthOnly&&!readGuest()){say('p4-live','Nhập mã xem giá hợp lệ trước khi tra với trợ lý.');return;}
    const d=$('p6-chat');
    if(dispose)dispose();
    dispose=renderChatbot($('p6-chat-body'),{
-    ask:input=>client.rpc('chatbot',{...input,accessCode:readGuest()},{guest:false}),
+    ask:input=>activeRpc('chatbot',{...input,accessCode:readGuest()},{guest:false}),
     onDraft:async draft=>{d.close();await opts.onDraft?.(draft);}
    });
    d.showModal();
@@ -389,7 +526,7 @@ export async function initP5(opts={}){
    const q=submit.value==='revoke'?{operation:'revoke',accessCode:text(ca,'code')}:
     {operation:'issue',hotelPublicIds:text(ca,'hotels').split(/[,\s]+/).filter(Boolean),validDays:Number(text(ca,'days')),type:text(ca,'type')};
    try{
-    const r=await client.rpc('manageAccessCode',q,{guest:false});set(ca,'code','');
+    const r=await activeRpc('manageAccessCode',q,{guest:false});set(ca,'code','');
     const box=$('p6-admin-code');box.hidden=!r.accessCode;box.value=r.accessCode??'';
     if(r.accessCode){box.focus();box.select();}
     say('p6-admin-status',(r.revoked?'Đã thu hồi quyền gửi yêu cầu.':'Mã gửi yêu cầu chỉ hiện một lần.')+' Bảng quyền xem giá Apps Script cần cập nhật riêng.');
@@ -398,7 +535,7 @@ export async function initP5(opts={}){
   };
   af.onsubmit=async e=>{
    e.preventDefault();const submit=e.submitter;submit.disabled=true;
-   try{await client.rpc('assignCtv',{ctvUid:text(af,'ctvUid'),salesUid:text(af,'salesUid'),reason:text(af,'reason')},{guest:false});
+   try{await activeRpc('assignCtv',{ctvUid:text(af,'ctvUid'),salesUid:text(af,'salesUid'),reason:text(af,'reason')},{guest:false});
     say('p6-admin-status','Đã thay Sales cho hồ sơ CTV; các đơn cũ giữ nguyên trừ khi bàn giao từng đơn.');}
    catch(e){say('p6-admin-status',errorText(e));}
    finally{submit.disabled=false;}
@@ -418,7 +555,7 @@ export async function initP5(opts={}){
       productIds:text(vf,'productIds').split(/[,\s]+/).filter(Boolean),terms:text(vf,'terms'),
       active:Boolean(publicField(vf,'active')?.checked),stackable:Boolean(publicField(vf,'stackable')?.checked)
      };
-     await client.rpc('setVoucherCampaign',body,{guest:false});
+     await activeRpc('setVoucherCampaign',body,{guest:false});
      say('p6-voucher-status','Đã lưu chiến dịch ưu đãi '+body.campaignId+'.');
     }catch(err){say('p6-voucher-status',errorText(err));}
     finally{btn.disabled=false;}
@@ -432,7 +569,7 @@ export async function initP5(opts={}){
    const input={requestId:f.dataset.requestId,topic:text(f,'topic'),description:text(f,'description'),priority:text(f,'priority'),idempotencyKey:
     f.dataset.key||(f.dataset.key=crypto.randomUUID())};
    say('p6-support-status','Đang ghi nhận…');
-   try{await client.rpc('createSupportTicket',input,{guest:false});say('p6-support-status','Đã ghi nhận phản ánh để Sales/CSKH tiếp nhận.');}
+   try{await activeRpc('createSupportTicket',input,{guest:false});say('p6-support-status','Đã ghi nhận phản ánh để Sales/CSKH tiếp nhận.');}
    catch(e){say('p6-support-status',errorText(e));submit.disabled=false;}
   };
  }

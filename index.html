@@ -1,11 +1,65 @@
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><meta name="times-release" content="p6-rc3">
+<meta name="robots" content="noindex"><meta name="times-release" content="p6-rc4">
 <meta name="theme-color" content="#D63376"><meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Times CTV">
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
 <title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css"><link rel="stylesheet" href="./assets/prompt4.css"><link rel="stylesheet" href="./assets/pwa.css">
-</head><body class="prompt4" data-entry="stay">
+</head><body class="prompt4 auth-locked" data-entry="stay">
+<section id="tt-auth-gate" class="tt-auth-gate" aria-label="Cổng đăng nhập Times Travel">
+ <div class="tt-gate-card p4input">
+  <header class="tt-gate-head">
+   <img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-gate-logo">
+   <h1>Cổng CTV &amp; Quản lý Times Travel</h1>
+   <p>Vui lòng đăng nhập tài khoản hoặc nhập mã truy cập trước khi sử dụng hệ thống.</p>
+  </header>
+  <p id="tt-gate-mode" class="tt-mode-pill" hidden></p>
+  <div class="tt-gate-tabs" role="tablist" aria-label="Phương thức vào hệ thống">
+   <button type="button" role="tab" id="gate-tab-signin" data-gate-tab="signin" aria-selected="true">Đăng nhập</button>
+   <button type="button" role="tab" id="gate-tab-signup" data-gate-tab="signup" aria-selected="false">Đăng ký CTV</button>
+   <button type="button" role="tab" id="gate-tab-code" data-gate-tab="code" aria-selected="false">Mã truy cập</button>
+  </div>
+  <p id="tt-gate-status" class="p4note" role="status"></p>
+  <form id="tt-gate-signin" class="tt-gate-panel">
+   <label>Email đăng nhập<input name="email" type="email" autocomplete="username" maxlength="254" placeholder="book.timestravel@gmail.com" required></label>
+   <label>Mật khẩu
+    <span class="pw-wrap"><input name="password" id="gate-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="Nhập mật khẩu" required><button type="button" class="pw-toggle" id="gate-toggle-pw" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button></span>
+   </label>
+   <label class="tt-check-row"><input type="checkbox" id="gate-remember" name="remember" checked><span>Ghi nhớ đăng nhập lần sau (không cần nhập lại)</span></label>
+   <button type="submit" class="action p4primary">Đăng nhập hệ thống</button>
+   <div class="p4controls"><button type="button" class="action soft" id="gate-forgot-btn">Quên mật khẩu</button></div>
+   <div id="gate-demo-roles" class="tt-demo-roles" hidden>
+    <h3>Trải nghiệm nhanh 5 vai trò (Chế độ mẫu · Chưa nối Firebase thật)</h3>
+    <div class="tt-role-grid">
+     <button type="button" class="action soft" data-demo-role="ctv">CTV</button>
+     <button type="button" class="action soft" data-demo-role="sales">Sales</button>
+     <button type="button" class="action soft" data-demo-role="cskh">CSKH</button>
+     <button type="button" class="action soft" data-demo-role="team_lead">Trưởng nhóm</button>
+     <button type="button" class="action p4primary" data-demo-role="admin">Founder / Admin</button>
+    </div>
+   </div>
+  </form>
+  <form id="tt-gate-signup" class="tt-gate-panel" hidden>
+   <p class="p4note">Đăng ký tài khoản CTV tự nguyện để nhận <strong>voucher chào mừng</strong>, gửi request tự về đúng Sales phụ trách và theo dõi booking.</p>
+   <label>Email đăng ký<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+   <label>Mật khẩu (tối thiểu 8 ký tự)<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+   <div class="p4grid">
+    <label>Họ và tên<input name="fullName" maxlength="80" required></label>
+    <label>SĐT / Zalo<input name="phone" type="tel" maxlength="24" required></label>
+   </div>
+   <label>Khu vực / văn phòng<input name="area" maxlength="80" placeholder="Ví dụ: Hà Nội, Đà Nẵng"></label>
+   <label class="tt-check-row"><input type="checkbox" id="gate-signup-remember" name="remember" checked><span>Ghi nhớ đăng nhập trên thiết bị này</span></label>
+   <button type="submit" class="action p4primary">Đăng ký tài khoản CTV</button>
+  </form>
+  <form id="tt-gate-code" class="tt-gate-panel" hidden>
+   <p class="p4note">Dành cho CTV đã nhận mã truy cập từ Times Travel để xem bảng giá ngay mà không cần tạo tài khoản.</p>
+   <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="24" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập do Times Travel cấp" required></label>
+   <label class="tt-check-row"><input type="checkbox" id="gate-code-remember" name="remember" checked><span>Ghi nhớ mã trên thiết bị này cho lần sau</span></label>
+   <button type="submit" class="action p4primary">Vào xem bảng giá</button>
+  </form>
+  <footer class="tt-gate-foot">Times Travel Việt Nam · Hotline <a href="tel:0969024222">0969.024.222</a></footer>
+ </div>
+</section>
 <div id="demo-banner" class="pages-release" hidden>Dữ liệu minh họa. Không dùng để báo khách.</div>
 <header class="mast">
  <div class="wrap mast-inner">
@@ -29,6 +83,7 @@
   <p>Nhập mã chị đã nhận để xem giá được cấp quyền. Không cần đăng ký tài khoản ở bước xem giá.</p>
   <label for="access-code">Mã truy cập CTV</label>
   <input type="password" id="access-code" minlength="24" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" required>
+  <label class="tt-check-row"><input type="checkbox" id="access-code-remember" checked><span>Ghi nhớ mã trên thiết bị này cho lần sau</span></label>
   <div class="p4controls"><button type="submit" class="action p4primary">Xem giá</button></div>
  </form>
  <nav id="p4nav" class="p4nav" aria-label="Tra cứu" hidden>

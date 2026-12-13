@@ -486,6 +486,60 @@ body.prompt4{
 /* Progress bar styling */
 .prompt4 progress{accent-color:var(--tt-rose);height:8px;width:100%}
 
+/* Full-Screen Mandatory 3-Tab Auth Gate */
+body.prompt4.auth-locked .mast,
+body.prompt4.auth-locked > main{display:none!important}
+.tt-auth-gate{
+  min-height:100dvh;
+  display:grid;
+  place-items:center;
+  padding:clamp(1rem,4vw,2rem);
+  background:radial-gradient(circle at 85% 10%,rgba(246,151,159,.28),transparent 46%),
+             radial-gradient(circle at 12% 88%,rgba(214,51,118,.18),transparent 42%),
+             #FFF7FA;
+}
+.tt-gate-card{
+  width:min(520px,100%);
+  background:#fff;
+  border:1px solid var(--tt-border);
+  border-top:5px solid var(--tt-rose);
+  border-radius:1.35rem;
+  padding:clamp(1.15rem,4vw,1.75rem);
+  box-shadow:0 20px 54px rgba(140,24,74,.14);
+}
+.tt-gate-head{text-align:center;margin-bottom:1rem}
+.tt-gate-logo{height:68px;width:auto;max-width:190px;object-fit:contain;margin:0 auto .45rem;display:block}
+.tt-gate-head h1{margin:0;font-size:1.45rem;color:var(--tt-rose-deep);letter-spacing:-.02em}
+.tt-gate-head p{margin:.3rem 0 0;color:var(--tt-muted);font-size:.9rem}
+.tt-gate-tabs{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:.35rem;
+  padding:.3rem;
+  background:var(--tt-pink-tint);
+  border:1px solid var(--tt-border);
+  border-radius:.9rem;
+  margin-bottom:.95rem;
+}
+.tt-gate-tabs button{
+  min-height:42px;
+  border:0;
+  border-radius:.68rem;
+  background:transparent;
+  color:var(--tt-muted);
+  font-weight:750;
+  font-size:.86rem;
+  padding:.4rem .35rem;
+}
+.tt-gate-tabs button[aria-selected=true]{
+  background:var(--tt-gradient);
+  color:#fff;
+  box-shadow:0 3px 10px rgba(214,51,118,.24);
+}
+.tt-gate-panel{display:grid;gap:.65rem}
+.tt-gate-panel .p4primary{width:100%;min-height:46px;font-size:.98rem}
+.tt-gate-foot{margin-top:.85rem;padding-top:.75rem;border-top:1px solid var(--tt-border);text-align:center;font-size:.82rem;color:var(--tt-muted)}
+
 @media(max-width:760px){
   .tt-hero-banner{grid-template-columns:1fr}
   .prompt4 .brand-sub{display:none}

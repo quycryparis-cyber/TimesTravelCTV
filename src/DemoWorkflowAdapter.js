@@ -88,7 +88,7 @@ function writeSaved(session,remember){
 
 function roleFromEmail(email){
  const s=String(email||'').toLowerCase();
- if(s.startsWith('admin')||s.startsWith('founder'))return 'admin';
+ if(s==='book.timestravel@gmail.com'||s.startsWith('admin')||s.startsWith('founder'))return 'admin';
  if(s.startsWith('lead')||s.startsWith('truongnhom'))return 'team_lead';
  if(s.startsWith('cskh'))return 'cskh';
  if(s.startsWith('sales')||s.startsWith('sale'))return 'sales';

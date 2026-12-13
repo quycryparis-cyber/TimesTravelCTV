@@ -19,7 +19,11 @@ const routeFrom=()=>{
  return {view:routes.includes(view)?view:document.body.dataset.entry,id:publicId(id)?id:null,index:/^\d+$/.test(index||'')?Number(index):null};
 };
 function decodeHash(){try{return location.hash.slice(1).split('/').map(decodeURIComponent);}catch{return [];}}
-const readSession=()=>{try{return sessionStorage;}catch{return null;}};
+const readSession=endpoint=>{
+ const k=endpoint?'tt-ctv-session-v4:'+endpoint:null;
+ try{if(k&&localStorage.getItem(k))return localStorage;}catch{}
+ try{return sessionStorage;}catch{return null;}
+};
 function status(kind,text){
  $('p4-status').dataset.kind=kind;$('p4-message').textContent=text;
  $('p4-refresh').hidden=!source||mode==='live'&&!source.code;
@@ -62,7 +66,12 @@ $('p4-back').onclick=e=>{
 };
 $('p4-to-stay').onclick=()=>{const id=routeFrom().id;if(id)go('stay',id);};
 $('p4-refresh').onclick=()=>refresh(true);
-$('p4-lock').onclick=()=>{source?.setCode(null);list=[];data=null;quoteView=null;startToken++;renderSeq++;clearView();status('', 'Đã đăng xuất.');show(null);$('access-form').hidden=false;};
+$('p4-lock').onclick=()=>{
+ const key=source?.key;
+ source?.setCode(null);
+ try{if(key){localStorage.removeItem(key);sessionStorage.removeItem(key);}localStorage.removeItem('ctv_access_code');sessionStorage.removeItem('ctv_access_code');}catch{}
+ list=[];data=null;quoteView=null;startToken++;renderSeq++;clearView();status('', 'Đã đăng xuất mã.');show(null);$('access-form').hidden=false;document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:false}}));
+};
 function closeSensitive(){for(const id of ['p4-raw','p4-manual','p4-request'])if($(id).open)$(id).close();$('p4-clipboard').value='';$('p4-request-text').value='';$('p4-raw-body').replaceChildren();}
 function clearView(){
  while(detachImages.length)detachImages.pop()();
@@ -70,20 +79,40 @@ function clearView(){
  closeSensitive();
 }
 function expire(){
- source?.setCode(null);list=[];data=null;quoteView=null;renderSeq++;clearView();show(null);$('access-form').hidden=false;
+ const key=source?.key;
+ source?.setCode(null);try{if(key){localStorage.removeItem(key);sessionStorage.removeItem(key);}localStorage.removeItem('ctv_access_code');sessionStorage.removeItem('ctv_access_code');}catch{}list=[];data=null;quoteView=null;renderSeq++;clearView();show(null);$('access-form').hidden=false;
  status('error','Mã truy cập không còn hiệu lực. Vui lòng nhập mã hợp lệ.');
+ document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:false,reason:'expired'}}));
 }
+async function submitAccessCode(raw,remember=false){
+ if(!/^[A-Za-z0-9_-]{24,160}$/.test(raw)){status('error','Mã truy cập không đúng định dạng.');return false;}
+ if(busy)return false;
+ if(mode!=='live'){
+  try{(remember?localStorage:sessionStorage).setItem('ctv_access_code',raw);}catch{}
+  document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'demo'}}));
+  return true;
+ }
+ try{
+  if(source?.key){localStorage.removeItem(source.key);sessionStorage.removeItem(source.key);}
+ }catch{}
+ source.storage=remember?localStorage:sessionStorage;
+ source.setCode(raw);await refresh(true,{auth:true});
+ return Boolean(!stale&&list.length);
+}
+document.addEventListener('times-access-code',async e=>{
+ const ok=await submitAccessCode(String(e.detail?.code||'').trim(),Boolean(e.detail?.remember));
+ e.detail?.done?.(ok);
+});
 $('access-form').onsubmit=async e=>{
  e.preventDefault();
  const raw=$('access-code').value.trim();$('access-code').value='';
- if(!/^[A-Za-z0-9_-]{24,160}$/.test(raw)){status('error','Mã truy cập không đúng định dạng.');return;}
- if(busy)return;
- source.setCode(raw);await refresh(true,{auth:true});
+ const remember=$('access-code-remember')?.checked!==false;
+ await submitAccessCode(raw,remember);
 };
 function applyMode(which,endpoint){
  mode=which;$('site-mode').textContent=which==='demo'?'Bản minh họa':'Dữ liệu đã duyệt';
  $('demo-banner').hidden=which!=='demo';
- source=which==='demo'?new DemoSource():new PortalSource({endpoint,storage:readSession()});
+ source=which==='demo'?new DemoSource():new PortalSource({endpoint,storage:readSession(endpoint)});
  list=[];data=null;quoteView=null;stale=false;lastCheck=null;
  if(mode==='live'&&!source.code){$('access-form').hidden=false;show(null);status('','Nhập mã truy cập do Times Travel cấp.');return;}
  $('access-form').hidden=true;refresh(true,{auth:mode==='live'});
@@ -118,7 +147,8 @@ async function refresh(manual=false,{auth=false}={}){
   const revChanged=oldRev!==null&&oldRev!==source.rev;
   if(revChanged)quoteView=null;
   stale=false;lastCheck=Date.now();$('access-form').hidden=true;
-  status('ok',mode==='demo'?'Dữ liệu dùng để kiểm thử.':'Đã đối chiếu nguồn lúc '+stamp.format(lastCheck)+'.');
+  status('ok',mode==='demo'?'Dữ liệu dùng để kiểm thử.':'Đã đồng bộ tức thời từ Sheet lúc '+stamp.format(lastCheck)+' ('+list.length+' khách sạn).');
+  if(mode==='live'&&source?.code)document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'live'}}));
   if(rerender)await renderRoute({restore:{scroll:oldScroll,details:open}});
  }catch(e){
   if(token!==startToken)return;
@@ -131,7 +161,7 @@ async function refresh(manual=false,{auth=false}={}){
   else await renderRoute({restore:{scroll:oldScroll,details:open}});
  }finally{busy=false;}
 }
-setInterval(()=>{if(document.visibilityState==='visible')refresh();},60000);
+setInterval(()=>{if(document.visibilityState==='visible')refresh();},20000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh();});
 window.addEventListener('online',()=>refresh(true));
 window.addEventListener('offline',()=>{if(mode!=='live')return;stale=true;status('error','Đang ngoại tuyến. Giữ bảng đã đọc; khóa sao chép và lưu ảnh.');renderRoute({restore:{scroll:window.scrollY,details:rules()}});});

@@ -12,7 +12,7 @@ export function requestConfig(value){
  const url=new URL(value.requestApiUrl);
  if(url.origin!=='https://asia-southeast1-'+project+'.cloudfunctions.net'||url.pathname!=='/requestApi'||url.search||url.hash||url.username||url.password)throw Error('PILOT_CONFIG');
  if(value.vapidKey&&(!/^[A-Za-z0-9_-]{60,160}$/.test(value.vapidKey)))throw Error('PILOT_CONFIG');
- return {app,url:url.href,vapidKey:value.vapidKey||'',workflow:value.workflow===true};
+ return {app,url:url.href,vapidKey:value.vapidKey||'',workflow:value.workflow===true,sparkAuthOnly:value.sparkAuthOnly===true};
 }
 export const requestIdOk=value=>typeof value==='string'&&idPattern.test(value);
 export class RequestClient {

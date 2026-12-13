@@ -1,7 +1,16 @@
 {
-  "enabled": false,
-  "workflow": false,
-  "requestApiUrl": "",
-  "app": null,
+  "enabled": true,
+  "workflow": true,
+  "sparkAuthOnly": true,
+  "requestApiUrl": "https://asia-southeast1-timestravelctv.cloudfunctions.net/requestApi",
+  "app": {
+    "apiKey": "AIzaSyDyUkXoHue9bEw_HV6vJGfCaiHhQVnFemg",
+    "authDomain": "timestravelctv.firebaseapp.com",
+    "projectId": "timestravelctv",
+    "storageBucket": "timestravelctv.firebasestorage.app",
+    "messagingSenderId": "288201427748",
+    "appId": "1:288201427748:web:8c1d1f392ce6ec8ff941b1",
+    "measurementId": "G-GKLE2FE5KZ"
+  },
   "vapidKey": ""
 }
