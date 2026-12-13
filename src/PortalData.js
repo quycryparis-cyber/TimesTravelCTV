@@ -8,25 +8,27 @@ export const publicId=s=>typeof s==='string'&&/^[a-z0-9_-]{1,80}$/i.test(s);
 const endpointValid=s=>typeof s==='string'&&/^https:\/\/script\.google\.com\/macros\/s\/[a-z0-9_-]{32,}\/exec$/i.test(s);
 const privatePattern=/(?:\bnett?\b|giá\s*(?:vốn|nhập)|chứng từ|nội bộ|hoa hồng|số tài khoản|https?:|www\.|\S+@\S+)/iu;
 export const publicText=s=>typeof s==='string'&&!privatePattern.test(s)?s:'';
+const PROVINCE_ALIASES={pq:'phu quoc',dn:'da nang',dng:'da nang',hl:'ha long',qni:'quang ninh',hn:'ha noi',hp:'hai phong',cb:'cat ba',nb:'ninh binh',sp:'sa pa',pt:'phan thiet|phu tho',vp:'vinh phuc',hb:'hoa binh',mc:'moc chau|mai chau',yb:'yen bai',tq:'tuyen quang',th:'thanh hoa',qb:'quang binh',hue:'hue',ha:'hoi an',qnh:'quy nhon',py:'phu yen',nt:'nha trang',dl:'da lat',ld:'lam dong',cd:'con dao',vt:'vung tau|ho tram',ks:'vung tau|ho tram',sg:'ho chi minh',hcm:'ho chi minh'};
+const expandPhrases=q=>{const k=normalize(q);return PROVINCE_ALIASES[k]?PROVINCE_ALIASES[k].split('|'):[k];};
 export function catalogView(items, {q='',area='',region='',stars='',kind='',special=false}={}){
  const rank=a=>AREAS.includes(a)?AREAS.indexOf(a):3;
- const key=normalize(q);
+ const key=normalize(q), phrases=expandPhrases(q);
  return items.filter(x=>publicId(x.id)&&['PUBLISHED','PAUSED_ERROR'].includes(x.status)&&
   (!area||x.area===area)&&(!region||x.province===region)&&(!stars||String(x.stars)===String(stars))&&
   (!special||(Array.isArray(x.specialTypes)&&x.specialTypes.some(k=>specialKind(k)&&(!kind||k===kind))))&&
-  (!key||normalize([x.hotelName,x.province,x.address].filter(Boolean).join(' ')).includes(key)))
+  (!key||(()=>{const hay=normalize([x.hotelName,x.province,x.address].filter(Boolean).join(' '));return hay.includes(key)||phrases.some(p=>p&&hay.includes(p));})()))
   .sort((a,b)=>rank(a.area)-rank(b.area)||cmp(a.province??'',b.province??'')||(a.strategicRank??999)-(b.strategicRank??999)||cmp(a.hotelName,b.hotelName));
 }
-export function suggestCatalog(items, query='', {maxProvinces=4, maxHotels=10}={}){
- const key=normalize(query);
+export function suggestCatalog(items, query='', {maxProvinces=50, maxHotels=40}={}){
+ const key=normalize(query), phrases=expandPhrases(query);
  const valid=Array.isArray(items)?items.filter(x=>publicId(x?.id)&&['PUBLISHED','PAUSED_ERROR'].includes(x.status)):[];
  const scoreText=(raw)=>{
   if(!key)return 10;
   const n=normalize(raw);
   if(!n)return 0;
-  if(n.startsWith(key))return 300;
-  if((' '+n).includes(' '+key))return 200;
-  if(n.includes(key))return 100;
+  if(n.startsWith(key)||phrases.some(p=>p!==key&&n.startsWith(p)))return 300;
+  if((' '+n).includes(' '+key)||phrases.some(p=>p!==key&&(' '+n).includes(' '+p)))return 200;
+  if(n.includes(key)||phrases.some(p=>p!==key&&n.includes(p)))return 100;
   return 0;
  };
  const provCounts=new Map();

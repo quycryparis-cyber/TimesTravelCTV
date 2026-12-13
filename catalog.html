@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><meta name="times-release" content="v2.0-rc6">
+<meta name="robots" content="noindex"><meta name="times-release" content="v2.1-pro">
 <meta name="theme-color" content="#D63376"><meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Times CTV">
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
@@ -20,11 +20,11 @@
    <h1>Cổng CTV &amp; Quản lý Times Travel</h1>
    <p>Vui lòng đăng nhập tài khoản hoặc nhập mã truy cập trước khi sử dụng hệ thống.</p>
   </header>
-  <p id="tt-gate-mode" class="tt-mode-pill" hidden></p>
-  <div class="tt-gate-tabs" role="tablist" aria-label="Phương thức vào hệ thống">
+  <div class="tt-gate-tabs tt-gate-tabs-4" role="tablist" aria-label="Phương thức vào hệ thống">
    <button type="button" role="tab" id="gate-tab-signin" data-gate-tab="signin" aria-selected="true">Đăng nhập</button>
    <button type="button" role="tab" id="gate-tab-signup" data-gate-tab="signup" aria-selected="false">Đăng ký CTV</button>
    <button type="button" role="tab" id="gate-tab-code" data-gate-tab="code" aria-selected="false">Mã truy cập</button>
+   <button type="button" role="tab" id="gate-tab-admin" data-gate-tab="admin" aria-selected="false">Quản trị viên</button>
   </div>
   <p id="tt-gate-status" class="p4note" role="status"></p>
   <form id="tt-gate-signin" class="tt-gate-panel">
@@ -64,10 +64,16 @@
    <label class="tt-check-row"><input type="checkbox" id="gate-code-remember" name="remember" checked><span>Ghi nhớ mã trên thiết bị này cho lần sau</span></label>
    <button type="submit" class="action p4primary">Vào xem bảng giá</button>
   </form>
+  <form id="tt-gate-admin" class="tt-gate-panel" hidden>
+   <p class="p4note">Dành cho Quản trị viên (Founder / Admin) để chỉnh sửa <strong>Thiết kế giao diện</strong> (ảnh động, video, banner) và <strong>Kết nối AI &amp; Email</strong>.</p>
+   <label>Mã quản trị viên QTV<input name="adminCode" id="gate-admin-code" type="password" minlength="16" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã quản trị viên QTV" required></label>
+   <label class="tt-check-row"><input type="checkbox" id="gate-admin-remember" name="remember" checked><span>Ghi nhớ phiên quản trị trên thiết bị này</span></label>
+   <button type="submit" class="action p4primary">Vào trang Quản trị viên</button>
+   <p class="p4note">Hoặc chuyển sang tab <strong>Đăng nhập</strong> để vào bằng Email &amp; Mật khẩu Quản trị viên.</p>
+  </form>
   <div class="tt-gate-install">
    <button type="button" id="gate-install-btn" class="tt-install-cta">
-    <span class="tt-install-cta-icon" aria-hidden="true">📲</span>
-    <span class="tt-install-cta-copy"><strong>Cài App Times Travel lên màn hình chính</strong><small>Tạo lối tắt vào thẳng bảng giá 1 chạm (iPhone &amp; Android)</small></span>
+    <span class="tt-install-cta-copy"><strong>Cài ứng dụng Times Travel lên màn hình chính</strong><small>Tạo lối tắt vào thẳng bảng giá chỉ với 1 chạm (iPhone &amp; Android)</small></span>
    </button>
   </div>
   <footer class="tt-gate-foot">Times Travel Việt Nam · Hotline <a href="tel:0969024222">0969.024.222</a></footer>
@@ -75,28 +81,28 @@
 </section>
 <dialog id="tt-install-guide" class="compare-dialog tt-install-dialog" aria-labelledby="tt-install-title">
  <header class="dialog-head">
-  <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="tt-install-title">Thêm App Times Travel ra màn hình chính</h2></div>
+  <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="tt-install-title">Thêm ứng dụng Times Travel ra màn hình chính</h2></div>
   <form method="dialog"><button class="action soft">Đóng</button></form>
  </header>
  <div class="compare-body tt-guide-body">
-  <button type="button" class="action p4primary tt-native-install-btn" id="tt-guide-native-install" hidden>📲 Cài đặt lối tắt ngay trên máy này (1 chạm)</button>
+  <button type="button" class="action p4primary tt-native-install-btn" id="tt-guide-native-install" hidden>Cài đặt lối tắt ngay trên máy này</button>
   <div class="tt-guide-grid">
    <section class="tt-guide-card">
-    <h3>🍎 Trên iPhone (Safari)</h3>
+    <h3>Trên iPhone (Safari)</h3>
     <ol class="tt-guide-steps">
-     <li>Bấm nút <strong>Chia sẻ</strong> (ô vuông có mũi tên ⬆ ở cạnh dưới màn hình).</li>
-     <li>Chọn <strong>“Thêm vào MH chính”</strong> → bấm <strong>“Thêm”</strong> là xong!</li>
+     <li>Bấm nút <strong>Chia sẻ</strong> (ô vuông có mũi tên hướng lên ở cạnh dưới màn hình).</li>
+     <li>Chọn <strong>“Thêm vào MH chính”</strong> rồi bấm <strong>“Thêm”</strong> là xong.</li>
     </ol>
    </section>
    <section class="tt-guide-card">
-    <h3>🤖 Trên Android / Máy tính (Chrome, Edge)</h3>
+    <h3>Trên Android / Máy tính (Chrome, Edge)</h3>
     <ol class="tt-guide-steps">
-     <li>Bấm nút <strong>⋮</strong> ở góc trên bên phải trình duyệt.</li>
-     <li>Chọn <strong>“Cài đặt ứng dụng”</strong> hoặc <strong>“Thêm vào màn hình chính”</strong> → <strong>Cài đặt</strong>.</li>
+     <li>Bấm nút ba chấm ở góc trên bên phải trình duyệt.</li>
+     <li>Chọn <strong>“Cài đặt ứng dụng”</strong> hoặc <strong>“Thêm vào màn hình chính”</strong> rồi bấm <strong>Cài đặt</strong>.</li>
     </ol>
    </section>
   </div>
-  <p class="tt-guide-foot">Sau khi cài, bấm biểu tượng <strong>Times Travel</strong> ngoài màn hình chính là vào thẳng bảng giá (tự nhớ đăng nhập). Hotline: <a href="tel:0969024222">0969.024.222</a>.</p>
+  <p class="tt-guide-foot">Sau khi cài, bấm biểu tượng <strong>Times Travel</strong> ngoài màn hình chính là vào thẳng bảng giá. Hotline: <a href="tel:0969024222">0969.024.222</a>.</p>
  </div>
 </dialog>
 <div id="demo-banner" class="pages-release" hidden>Dữ liệu minh họa. Không dùng để báo khách.</div>
@@ -110,14 +116,15 @@
    <span class="brand-meta"><span class="brand-name" id="tt-brand-title">BẢNG GIÁ CTV TIMES TRAVEL</span><small class="brand-sub" id="tt-brand-sub">Tra giá tức thì · Quỹ phòng · Voucher · Vé đoàn</small></span>
   </a>
   <div class="mast-right">
-   <span class="private" id="site-mode">Đang kiểm tra nguồn</span>
-   <button class="action soft tt-mast-install" id="mast-install-btn" type="button" title="Cài App Times Travel lên màn hình chính">📲 Cài App</button>
+   <span class="private" id="site-mode" hidden>Bảng giá CTV</span>
+   <button class="action soft tt-mast-install" id="mast-install-btn" type="button">Cài ứng dụng</button>
+   <button class="action soft" id="mast-refresh-btn" type="button" hidden>Làm mới</button>
    <button class="action soft p5-user-btn" id="p5-account-open" type="button">Đăng nhập</button>
   </div>
  </div>
 </header>
 <main class="wrap">
- <div id="p4-status" class="p4state"><p id="p4-message" role="status">Đang tải…</p><button class="action soft" id="p4-refresh" type="button" hidden>Làm mới</button><button class="action soft" id="p4-lock" type="button" hidden>Đăng xuất mã</button></div>
+ <div id="p4-status" class="p4state" hidden><p id="p4-message" role="status"></p><button class="action soft" id="p4-refresh" type="button" hidden>Làm mới</button><button class="action soft" id="p4-lock" type="button" hidden>Đăng xuất mã</button></div>
  <form class="p4block p4auth" id="access-form" hidden>
   <h1>Mã truy cập CTV</h1>
   <p>Nhập mã chị đã nhận để xem giá được cấp quyền. Không cần đăng ký tài khoản ở bước xem giá.</p>
@@ -127,23 +134,24 @@
   <div class="p4controls"><button type="submit" class="action p4primary">Xem giá</button></div>
  </form>
  <nav id="p4nav" class="p4nav" aria-label="Tra cứu" hidden>
-  <a class="action soft" href="./#hub" data-route="hub">⚡ Bảng giá nhanh</a>
-  <a class="action soft" href="./#stay" data-route="stay">🧮 Tra theo kỳ nghỉ</a>
-  <a class="action soft" href="./#catalog" data-route="catalog">🏨 Danh mục</a>
-  <a class="action soft" href="./#voucher" data-route="voucher">🎟️ Voucher / Commit</a>
-  <button class="action soft" type="button" id="tt-design-open" hidden>🎨 Design Studio</button>
-  <button class="action soft" type="button" id="p5-workspace-open" hidden>⚙️ Quản lý</button>
-  <button class="action soft" type="button" id="p6-chat-open" hidden>🤖 Trợ lý AI</button>
+  <a class="action soft" href="./#hub" data-route="hub">Bảng giá nhanh</a>
+  <a class="action soft" href="./#stay" data-route="stay">Tra theo kỳ nghỉ</a>
+  <a class="action soft" href="./#catalog" data-route="catalog">Danh mục</a>
+  <a class="action soft" href="./#voucher" data-route="voucher">Voucher / Commit</a>
+  <button class="action soft" type="button" id="tt-design-open" hidden>Thiết kế giao diện</button>
+  <button class="action soft" type="button" id="tt-ai-connect-open" hidden>Kết nối AI &amp; Email</button>
+  <button class="action soft" type="button" id="tt-admin-unlock-open" hidden>Quyền quản trị</button>
+  <button class="action soft" type="button" id="p5-workspace-open" hidden>Quản lý</button>
+  <button class="action soft" type="button" id="p6-chat-open" hidden>Trợ lý AI</button>
  </nav>
  <section id="tt-benchmark-hub" class="tt-benchmark-hub p4route" hidden aria-label="Bảng giá nhanh Times Travel"></section>
- <section id="tt-design-studio" class="p4block p5-workspace" hidden aria-label="Màn hình Design Studio">
+ <section id="tt-design-studio" class="p4block p5-workspace" hidden aria-label="Thiết kế giao diện và Kết nối AI">
   <div class="p5-ws-head">
    <div>
-    <p class="p5-ws-badge">ADMIN DESIGN STUDIO · LƯU TRỰC TIẾP FIRESTORE</p>
-    <h1>Thiết kế giao diện, Ảnh/Video &amp; Duyệt Ưu đãi Gmail</h1>
+    <h1 id="tt-design-heading">Thiết kế giao diện</h1>
    </div>
    <div class="p4controls">
-    <button class="action soft" type="button" id="tt-design-back">← Quay lại bảng giá</button>
+    <button class="action soft" type="button" id="tt-design-back">Quay lại bảng giá</button>
    </div>
   </div>
   <div id="tt-design-body"></div>
@@ -216,7 +224,8 @@
   <p id="p5-invite" hidden><button id="p5-account-invite" class="action soft" type="button">Đăng ký tự nguyện để nhận voucher chào mừng &amp; theo dõi đơn</button></p>
  </form></div></dialog>
  <dialog id="p4-raw" class="compare-dialog" aria-labelledby="raw-title"><header class="dialog-head"><h2 id="raw-title">Bảng đối chiếu nguồn</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="p4-raw-body"></div></dialog>
- <dialog id="tt-post-modal" class="compare-dialog" aria-labelledby="tt-post-title"><header class="dialog-head"><h2 id="tt-post-title">Tạo bài gửi khách</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body p4input"><p class="p4note">Nội dung đã tự cộng sẵn phí CTV bạn chọn và đính kèm câu chốt tiêu chuẩn. Có thể chỉnh sửa nhanh rồi bấm sao chép.</p><textarea id="tt-post-text" rows="11"></textarea><div class="p4controls"><button type="button" class="action p4primary" id="tt-post-copy">📋 Sao chép bài gửi khách</button></div></div></dialog>
+ <dialog id="tt-post-modal" class="compare-dialog" aria-labelledby="tt-post-title"><header class="dialog-head"><h2 id="tt-post-title">Tạo bài gửi khách</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body p4input"><p class="p4note">Nội dung đã tự cộng sẵn phí CTV bạn chọn và đính kèm câu chốt tiêu chuẩn. Có thể chỉnh sửa nhanh rồi bấm sao chép.</p><textarea id="tt-post-text" rows="11"></textarea><div class="p4controls"><button type="button" class="action p4primary" id="tt-post-copy">Sao chép bài gửi khách</button></div></div></dialog>
+ <dialog id="tt-admin-modal" class="compare-dialog" aria-labelledby="tt-admin-modal-title"><header class="dialog-head"><h2 id="tt-admin-modal-title">Mở khóa quyền Quản trị viên</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><form id="tt-admin-unlock-form" class="compare-body p4input"><p class="p4note">Nhập Mã quản trị viên QTV để mở khu vực <strong>Thiết kế giao diện</strong> (chèn ảnh, ảnh động, video) và <strong>Kết nối AI &amp; Email</strong>.</p><label>Mã quản trị viên QTV<input name="adminCode" type="password" minlength="16" maxlength="160" autocomplete="off" required></label><div class="p4controls"><button type="submit" class="action p4primary">Xác nhận quyền Quản trị</button></div><p id="tt-admin-unlock-status" class="p4note" role="status"></p></form></dialog>
  <dialog id="tt-lightbox" class="compare-dialog tt-lightbox-dialog" aria-labelledby="tt-lb-title"><header class="dialog-head"><h2 id="tt-lb-title">Thư viện ảnh &amp; video khách sạn</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="tt-lightbox-body"></div></dialog>
  <dialog id="p5-account" class="compare-dialog tt-auth-dialog" aria-labelledby="p5-title">
   <header class="dialog-head">
@@ -224,7 +233,6 @@
    <form method="dialog"><button class="action soft">Đóng</button></form>
   </header>
   <div class="compare-body p4input">
-   <p id="p5-auth-mode-badge" class="tt-mode-pill" hidden></p>
    <p id="p5-account-status" class="p4note" role="status"></p>
    <form id="p5-auth-form" class="tt-auth-card">
     <p class="p4note">Tài khoản là tùy chọn. Chị vẫn có thể xem giá bằng mã truy cập mà không cần đăng ký. Đăng ký tài khoản để lưu lịch sử request, theo dõi booking và nhận ưu đãi.</p>

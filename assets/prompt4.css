@@ -987,6 +987,13 @@ body.prompt4.auth-locked > main{display:none!important}
   border-radius:.9rem;
   margin-bottom:.95rem;
 }
+.tt-gate-tabs-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:480px){.tt-gate-tabs-4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.tt-code-box{
+  width:100%;font-family:ui-monospace,Consolas,monospace;font-size:.8rem;
+  background:#FFF9FB;border:1px solid var(--tt-border-strong);border-radius:.65rem;
+  padding:.65rem;white-space:pre-wrap;overflow:auto;max-height:240px;color:var(--tt-ink);
+}
 .tt-gate-tabs button{
   min-height:42px;
   border:0;

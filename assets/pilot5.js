@@ -45,7 +45,7 @@ function savedAccessCode(){
  for(const box of [localStorage,sessionStorage]){
   try{
    if(!box)continue;
-   if(box.getItem('ctv_access_code'))return true;
+   if(box.getItem('ctv_access_code')||box.getItem('tt-ctv-admin-code'))return true;
    for(let i=0;i<box.length;i++)if(String(box.key(i)||'').startsWith('tt-ctv-session-v4:')&&box.getItem(box.key(i)))return true;
   }catch{}
  }
@@ -57,13 +57,6 @@ function syncGate(){
  const unlocked=Boolean(client?.auth?.currentUser)||codeUnlocked||savedAccessCode();
  gate.hidden=unlocked;
  document.body.classList.toggle('auth-locked',!unlocked);
- const modeEl=$('tt-gate-mode');
- if(modeEl){
-  modeEl.hidden=false;
-  modeEl.textContent=client?.isDemo
-   ?'Chế độ trải nghiệm giao diện · Chưa nối Firebase thật'
-   :'Firebase Authentication ('+client.config.app.projectId+') · Tự lưu phiên đăng nhập';
- }
  if($('gate-demo-roles'))$('gate-demo-roles').hidden=!client?.isDemo;
 }
 function publicField(form,key){return form.elements.namedItem(key);}
@@ -124,13 +117,6 @@ function state(){
  $('p5-list').hidden=!profile?.role;
  $('p5-push').hidden=!profile?.role||!client.config.vapidKey||profile.role==='guest_code';
  if($('p5-resend-verify'))$('p5-resend-verify').hidden=!unverified;
- const modeBadge=$('p5-auth-mode-badge');
- if(modeBadge){
-  modeBadge.hidden=false;
-  modeBadge.textContent=client.isDemo
-   ?'Chế độ trải nghiệm giao diện · Dữ liệu mẫu (chưa kết nối Firebase thật)'
-   :'Firebase Authentication · Đã kết nối máy chủ xác thực';
- }
  if(profile?.role){
   const label=ROLE_LABELS[profile.role]||profile.role;
   const who=profile.fullName||profile.email||'Tài khoản Times Travel';
@@ -311,9 +297,9 @@ export async function initP5(opts={}){
  codeUnlocked=savedAccessCode();
  state();
 
- // Wire Mandatory 3-Tab Auth Gate (#tt-auth-gate)
+ // Wire Mandatory 4-Tab Auth Gate (#tt-auth-gate)
  const gateTabs=[...document.querySelectorAll('[data-gate-tab]')];
- const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code')};
+ const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code'),admin:$('tt-gate-admin')};
  const showGateTab=tab=>{
   for(const b of gateTabs)b.setAttribute('aria-selected',String(b.dataset.gateTab===tab));
   for(const [k,p] of Object.entries(gatePanels))if(p)p.hidden=k!==tab;
@@ -342,7 +328,7 @@ export async function initP5(opts={}){
   e.preventDefault();
   const f=e.currentTarget, email=text(f,'email'), pw=text(f,'password'), remember=$('gate-remember')?.checked!==false;
   say('tt-gate-status','Đang xác thực đăng nhập…');
-  setGateLoading(true,'Đang xác thực tài khoản Firebase…');
+  setGateLoading(true,'Đang xác thực tài khoản…');
   try{
    await client.signIn(email,pw,{remember});
    await currentProfile();
@@ -357,7 +343,7 @@ export async function initP5(opts={}){
   const f=e.currentTarget, email=text(f,'email'), pw=text(f,'password'), remember=$('gate-signup-remember')?.checked!==false;
   const fullName=text(f,'fullName'), phone=text(f,'phone'), area=text(f,'area');
   say('tt-gate-status','Đang tạo tài khoản CTV…');
-  setGateLoading(true,'Đang tạo tài khoản CTV trên Firebase…');
+  setGateLoading(true,'Đang tạo tài khoản CTV…');
   try{
    await client.signUp(email,pw,{remember});
    if(client.isDemo||client.config.sparkAuthOnly){
@@ -381,7 +367,17 @@ export async function initP5(opts={}){
   say('tt-gate-status','Đang kiểm tra mã truy cập…');
   document.dispatchEvent(new CustomEvent('times-access-code',{detail:{code,remember,done:ok=>{
    if(ok){codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');state();}
-   else say('tt-gate-status','Mã truy cập không hợp lệ hoặc chưa kết nối được máy chủ.');
+   else say('tt-gate-status','Mã truy cập không hợp lệ hoặc chưa kết nối được.');
+  }}}));
+ };
+ if($('tt-gate-admin'))$('tt-gate-admin').onsubmit=async e=>{
+  e.preventDefault();
+  const f=e.currentTarget, adminCode=text(f,'adminCode'), remember=$('gate-admin-remember')?.checked!==false;
+  if(!/^[A-Za-z0-9_-]{16,160}$/.test(adminCode)){say('tt-gate-status','Mã quản trị viên không đúng định dạng.');return;}
+  say('tt-gate-status','Đang xác thực mã Quản trị viên…');
+  document.dispatchEvent(new CustomEvent('times-admin-code',{detail:{adminCode,remember,done:ok=>{
+   if(ok){codeUnlocked=true;set(f,'adminCode','');say('tt-gate-status','');state();}
+   else say('tt-gate-status','Mã quản trị viên không hợp lệ.');
   }}}));
  };
  document.addEventListener('times-access-changed',e=>{

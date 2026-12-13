@@ -90,6 +90,15 @@ export class FirestoreCatalog {
     return { vaultKey: doc.vaultKey, revision: doc.revision || null, updatedAt: doc.updatedAt || null };
   }
 
+  async verifyAdminCode(adminCode) {
+    const raw = String(adminCode || '').trim();
+    if (!/^[A-Za-z0-9_-]{16,160}$/.test(raw)) return null;
+    const hash = await sha256Hex(raw);
+    const doc = await this._getDoc(`portal_vault/${hash}/meta/admin`);
+    if (!doc || doc.ok !== true || !/^[a-f0-9]{64}$/i.test(String(doc.vaultKey || ''))) return null;
+    return { ok: true, role: 'admin', vaultKey: doc.vaultKey };
+  }
+
   async fetchIndex(vaultKey) {
     const doc = await this._getDoc(`portal_vault/${vaultKey}/meta/index`);
     if (!doc || typeof doc.itemsJson !== 'string') return null;
