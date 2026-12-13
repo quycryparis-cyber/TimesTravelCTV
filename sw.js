@@ -1,15 +1,15 @@
 /* TimesTravelCTV: Offline public shell only. Pricing requests and config always go to network. */
 'use strict';
 const CACHE_PREFIX='timestravel-ctv-shell-';
-const CACHE_REV=CACHE_PREFIX+'p6-rc2-1';
+const CACHE_REV=CACHE_PREFIX+'p6-rc3-1';
 const SCOPE=new URL(self.registration.scope);
 const URLS=['./','./index.html','./catalog.html','./manifest.webmanifest','./assets/pwa.js','./assets/pwa.css',
-  './assets/portal.css','./assets/prompt4.css','./assets/prompt4.js','./assets/company-footer.js',
-  './assets/pilot5.js','./src/RequestClient.js','./src/views/DashboardCommon.js','./src/views/CtvDashboard.js','./src/views/SalesDashboard.js','./src/views/AdminDashboard.js','./src/views/Chatbot.js','./src/views/RequestDetailActions.js','./src/views/DutyEditor.js','./src/PushManager.js','./src/PortalData.js','./src/PortalDemo.js','./src/PricingEngine.js','./src/TableImageExporter.js',
+  './assets/portal.css','./assets/prompt4.css','./assets/prompt4.js','./assets/company-footer.js','./assets/logo-timestravel.png',
+  './assets/pilot5.js','./src/RequestClient.js','./src/DemoWorkflowAdapter.js','./src/views/DashboardCommon.js','./src/views/CtvDashboard.js','./src/views/SalesDashboard.js','./src/views/AdminDashboard.js','./src/views/Chatbot.js','./src/views/RequestDetailActions.js','./src/views/DutyEditor.js','./src/PushManager.js','./src/PortalData.js','./src/PortalDemo.js','./src/PricingEngine.js','./src/TableImageExporter.js',
   './icons/icon-192.png','./icons/icon-512.png','./icons/maskable-512.png'];
 const ALLOW=new Set(URLS.map(p=>new URL(p,SCOPE).href));
 const HTML=new Set(['./','./index.html','./catalog.html'].map(p=>new URL(p,SCOPE).href));
-const VERSIONS=new Set(['p4-rc1','p6-rc1','p6-rc2','04-pages-77']);
+const VERSIONS=new Set(['p4-rc1','p6-rc1','p6-rc2','p6-rc3','04-pages-77']);
 function scopeAsset(request) {
   if(request.method!=='GET'||request.headers.has('authorization')||request.headers.has('range'))return null;
   const url=new URL(request.url);

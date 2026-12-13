@@ -4,21 +4,37 @@ const validId=x=>typeof x==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(x);
 const safeDate=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x);
 const band={promo:'Promotion',promotion:'Promotion',contract:'Hợp đồng',top_account:'Top Account',voucher:'Voucher',commit:'Commit',package:'Combo'};
 const format=new Intl.NumberFormat('vi-VN');
+const QUICK_PROMPTS=[
+ '2 đêm ở Đà Nẵng, 2 người lớn và 1 bé 7 tuổi',
+ 'Giá Prince Đà Nẵng ngày 03–05/01/2027',
+ 'Voucher Phú Quốc 2 đêm có bao gồm ăn sáng không?',
+ 'Chính sách trẻ em của Shilla Đà Nẵng'
+];
 export function renderChatbot(host,{ask,onDraft}={}){
  if(!host||typeof ask!=='function'||typeof onDraft!=='function')throw Error('CHAT_UI_NOT_CONFIGURED');
  const d=host.ownerDocument, area=html(d,'section',undefined,'p4block'), label=html(d,'h2','Trợ lý tra cứu đã duyệt');
+ const chips=html(d,'div',undefined,'tt-chat-chips');
  const form=html(d,'form'), input=html(d,'textarea');input.maxLength=650;input.minLength=4;input.required=true;input.rows=3;
  input.placeholder='Ví dụ: 2 đêm ở Đà Nẵng, 2 người lớn và 1 bé 7 tuổi';
  const l=html(d,'label','Câu hỏi');l.append(input);
  const submit=html(d,'button','Tra cứu','action p4primary');submit.type='submit';
  const status=html(d,'p','Chỉ tra dữ liệu được phép xem. Không tự gửi hoặc giữ phòng.','p4note');status.setAttribute('role','status');
- const box=html(d,'div');box.setAttribute('aria-live','polite');form.append(l,submit);area.append(label,status,form,box);host.replaceChildren(area);
+ const box=html(d,'div',undefined,'tt-chat-feed');box.setAttribute('aria-live','polite');
+ for(const prompt of QUICK_PROMPTS){
+  const c=html(d,'button',prompt,'action soft');c.type='button';
+  c.onclick=()=>{input.value=prompt;search(prompt);};
+  chips.append(c);
+ }
+ form.append(l,submit);area.append(label,status,chips,form,box);host.replaceChildren(area);
  let running=false,closed=false,seq=0;
- function button(text,fn){const b=html(d,'button',text,'action soft');b.type='button';b.onclick=fn;return b;}
+ function button(text,fn,primary=false){const b=html(d,'button',text,primary?'action p4primary':'action soft');b.type='button';b.onclick=fn;return b;}
  function present(r,q){
   box.replaceChildren();
-  if(!r||r.ok!==true){status.textContent='Chưa tra được nguồn đã duyệt.';return;}
+  box.append(html(d,'div',q,'tt-chat-bubble user'));
+  const bot=html(d,'div',undefined,'tt-chat-bubble bot');
+  if(!r||r.ok!==true){status.textContent='Chưa tra được nguồn đã duyệt.';bot.append(html(d,'p','Chưa tìm thấy thông tin phù hợp trong nguồn đã duyệt. Chị có thể gửi bản nháp để Sales kiểm tra trực tiếp.'));box.append(bot);return;}
   status.textContent=String(r.message??'Chỉ dùng để đối chiếu, chưa xác nhận phòng.');
+  bot.append(html(d,'p',status.textContent,'p4note'));
   for(const h of Array.isArray(r.hotels)?r.hotels.slice(0,4):[]){
    if(!validId(h.publicId))continue;
    const panel=html(d,'article',undefined,'p4block');
@@ -39,11 +55,11 @@ export function renderChatbot(host,{ask,onDraft}={}){
     panel.append(detail);
    }
    if(!r.draft&&r.hotels.length>1)panel.append(button('Chọn khách sạn này',()=>search(q,h.publicId)));
-   box.append(panel);
+   bot.append(panel);
   }
   const f=r.draft;
   if(f&&validId(f.hotelPublicId)){
-   box.append(button('Điền bản nháp vào form tra / gửi yêu cầu',()=>{
+   bot.append(button('Điền bản nháp vào form tra / gửi yêu cầu',()=>{
     if(closed)return;
     const draft={hotelPublicId:f.hotelPublicId,checkIn:safeDate(f.checkIn)?f.checkIn:null,checkOut:safeDate(f.checkOut)?f.checkOut:null,
      roomCount:Number.isInteger(f.roomCount)&&f.roomCount>=1&&f.roomCount<=30?f.roomCount:1,adults:Number.isInteger(f.adults)&&f.adults>=1&&f.adults<=99?f.adults:null,
@@ -51,8 +67,9 @@ export function renderChatbot(host,{ask,onDraft}={}){
      market:['domestic','inbound'].includes(f.market)?f.market:null,segment:['FIT','GIT'].includes(f.segment)?f.segment:null,
      tentativeDates:f.tentativeDates===true,notes:typeof f.notes==='string'?f.notes.slice(0,180):''};
     onDraft(draft);status.textContent='Đã điền bản nháp. Kiểm tra lại ngày và số khách trước khi tự gửi.';
-   }));
+   },true));
   }
+  box.append(bot);
  }
  async function search(question,hotelPublicId){
   if(running||closed)return;

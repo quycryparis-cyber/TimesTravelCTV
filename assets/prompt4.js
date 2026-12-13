@@ -27,6 +27,8 @@ function status(kind,text){
  $('p4-lock').hidden=mode!=='live'||!source?.code;
 }
 function show(name) {
+ const ws=$('p5-workspace'),wsb=$('p5-workspace-open');
+ if(ws)ws.hidden=true;if(wsb)wsb.classList.remove('active');
  $('p4-filters').hidden=!['catalog','voucher'].includes(name);
  $('p4-special').hidden=name!=='voucher';
  $('p4-detail').hidden=name!=='hotel';

@@ -71,20 +71,21 @@ export async function createTableImageFiles(model,{document:doc=globalThis.docum
   const c=canvasFor(doc);c.width=p.width*2;c.height=p.height*2;const ctx=c.getContext('2d');ctx.scale(2,2);
   function box(color,x,y,w,h){ctx.fillStyle=color;ctx.fillRect(x,y,w,h);}
   function draw(ls,x,y,size,weight,color,step){ctx.fillStyle=color;ctx.font=weight+' '+size+'px system-ui, sans-serif';ctx.textBaseline='top';ls.forEach((l,j)=>ctx.fillText(l,x,y+j*step));}
-  box('#fff',0,0,p.width,p.height);box('#123246',0,0,p.width,p.heroH);
-  draw([p.stamp],16,12,17,750,'#aee8db',21);
+  box('#fff',0,0,p.width,p.height);box('#8F1D4E',0,0,p.width,p.heroH);
+  box('#F0629E',0,0,p.width,5);
+  draw([p.stamp],16,12,17,750,'#FFD4E5',21);
   let y=38;
   p.hero.forEach((ls,i)=>{draw(ls,16,y,i===0?20:17,700,'#fff',24);y+=ls.length*24;});
   y=p.heroH;
   function row(ls,h,head,odd){
    let x=16;
-   ls.forEach((lines,i)=>{box(head?'#dceeea':odd?'#f4f7fa':'#fff',x,y,p.widths[i],h);
-    box('#d4e0e5',x,y+h-1,p.widths[i],1);box('#d4e0e5',x+p.widths[i]-1,y,1,h);
-    draw(lines,x+9,y+8,head?16:17,head?700:500,'#183041',21);x+=p.widths[i];});
+   ls.forEach((lines,i)=>{box(head?'#FCE7F0':odd?'#FFF7FA':'#fff',x,y,p.widths[i],h);
+    box('#ECCBD9',x,y+h-1,p.widths[i],1);box('#ECCBD9',x+p.widths[i]-1,y,1,h);
+    draw(lines,x+9,y+8,head?16:17,head?700:500,'#2D1B28',21);x+=p.widths[i];});
    y+=h;
   }
   row(p.hdr,p.headerH,true,false);p.rows.forEach((r,i)=>row(r.values,r.height,false,i%2===0));
-  draw(['Phần '+p.part+'/'+p.total],16,y+8,15,650,'#12625f',20);
+  draw(['Phần '+p.part+'/'+p.total],16,y+8,15,650,'#B82361',20);
   try{
    const blob=await new Promise((resolve,reject)=>c.toBlob(v=>v?resolve(v):reject(Error('png')),'image/png'));
    if(blob.type!=='image/png')throw Error('png');

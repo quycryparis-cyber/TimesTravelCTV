@@ -2,7 +2,7 @@ export function el(type,text,cls){
  const d=document.createElement(type);if(text!==undefined)d.textContent=String(text);if(cls)d.className=cls;return d;
 }
 export const action=(text,fn,primary=false)=>{
- const b=el('button',text,primary?'action':'action soft');b.type='button';
+ const b=el('button',text,primary?'action p4primary':'action soft');b.type='button';
  if(typeof fn==='function')b.onclick=fn;else b.disabled=true;
  return b;
 };
@@ -16,9 +16,17 @@ export function select(options,onChange){
 export function tabs(host,items,initial=0){
  const nav=el('div',undefined,'p4controls'),content=el('section');
  nav.setAttribute('role','group');nav.setAttribute('aria-label','Các mục quản lý');
- const buttons=items.map(([label],i)=>action(label,()=>open(i)));
+ const buttons=items.map(([label,_fn,badge,urgent],i)=>{
+  const b=action(label,()=>open(i));
+  if(Number.isInteger(badge)&&badge>0){
+   const sp=el('span',String(badge),'tt-tab-badge'+(urgent?' urgent':''));
+   sp.setAttribute('aria-hidden','true');
+   b.append(' ',sp);
+  }
+  return b;
+ });
  const open=i=>{
-  for(let j=0;j<buttons.length;j++){buttons[j].setAttribute('aria-pressed',String(i===j));buttons[j].classList.toggle('p4primary',i===j);}
+  for(let j=0;j<buttons.length;j++){buttons[j].setAttribute('aria-pressed',String(i===j));buttons[j].classList.toggle('p4primary',i===j);buttons[j].classList.toggle('soft',i!==j);}
   content.replaceChildren();items[i][1](content);
  };
  nav.append(...buttons);host.append(nav,content);open(initial);
@@ -34,7 +42,7 @@ export function asyncButton(text,invoke,output,primary=false){
  const b=action(text,valid?async()=>{
   b.disabled=true;if(output)output.textContent='Đang thực hiện…';
   try{const result=await invoke();if(output)output.textContent=typeof result==='string'?result:'Đã ghi nhận.';}
-  catch{if(output)output.textContent='Chưa thực hiện được. Kiểm tra kết nối và quyền truy cập.';}
+  catch(err){if(output)output.textContent=err?.message&&!/^Error/.test(err.message)?err.message:'Chưa thực hiện được. Kiểm tra kết nối và quyền truy cập.';}
   finally{b.disabled=false;}
  }:null,primary);return b;
 }

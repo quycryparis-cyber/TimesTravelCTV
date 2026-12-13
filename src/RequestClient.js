@@ -1,4 +1,4 @@
-/* Prompt 5 browser adapter. Firebase web config is public; never put private credentials here. */
+/* Prompt 5/RC3 browser adapter. Firebase web config is public; never put private credentials here. */
 export const SDK='https://www.gstatic.com/firebasejs/11.10.0/';
 const appId=/^[a-z0-9][a-z0-9-]{3,62}$/;
 const idPattern=/^[a-zA-Z0-9_-]{12,100}$/;
@@ -16,23 +16,51 @@ export function requestConfig(value){
 }
 export const requestIdOk=value=>typeof value==='string'&&idPattern.test(value);
 export class RequestClient {
- constructor(config,readGuest,transport=(...args)=>globalThis.fetch(...args)){
+ constructor(config,readGuest,transport=(...args)=>globalThis.fetch(...args),{sdkLoader}={}){
   this.config=config;this.readGuest=readGuest;this.transport=transport;this.pending=null;
+  this.remember=true;this._boot=null;this._sdkLoader=sdkLoader??(name=>import(SDK+name));
  }
- async boot(){
-  if(this.auth)return;
-  const [core,mod]=await Promise.all([import(SDK+'firebase-app.js'),import(SDK+'firebase-auth.js')]);
-  this.app=core.initializeApp(this.config.app,'TimesTravelCTV-Pilot');this.mod=mod;
-  this.auth=mod.getAuth(this.app);
-  await mod.setPersistence(this.auth,mod.browserSessionPersistence);
-  await this.auth.authStateReady();
+ async _applyPersistence(remember){
+  if(!this.auth||!this.mod?.setPersistence)return;
+  const target=remember?this.mod.browserLocalPersistence:this.mod.browserSessionPersistence;
+  try{await this.mod.setPersistence(this.auth,target);}
+  catch{if(remember&&this.mod.browserSessionPersistence)await this.mod.setPersistence(this.auth,this.mod.browserSessionPersistence);}
  }
- async signIn(email,password){await this.boot();return (await this.mod.signInWithEmailAndPassword(this.auth,email,password)).user;}
- async signUp(email,password){
-  await this.boot();
+ async setRemember(remember){
+  this.remember=remember!==false;
+  await this._applyPersistence(this.remember);
+ }
+ async boot({remember}={}){
+  if(remember!==undefined)this.remember=remember!==false;
+  if(this.auth){if(remember!==undefined)await this._applyPersistence(this.remember);return;}
+  if(this._boot)return this._boot;
+  this._boot=(async()=>{
+   const [core,mod]=await Promise.all([this._sdkLoader('firebase-app.js'),this._sdkLoader('firebase-auth.js')]);
+   this.app=core.initializeApp(this.config.app,'TimesTravelCTV-Pilot');this.mod=mod;
+   this.auth=mod.getAuth(this.app);
+   await this._applyPersistence(this.remember);
+   if(typeof this.auth.authStateReady==='function')await this.auth.authStateReady();
+  })().catch(err=>{this._boot=null;throw err;});
+  return this._boot;
+ }
+ onAuthChange(listener){
+  if(!this.auth||typeof this.mod?.onAuthStateChanged!=='function')return ()=>{};
+  return this.mod.onAuthStateChanged(this.auth,listener);
+ }
+ async signIn(email,password,{remember}={}){
+  await this.boot({remember});
+  return (await this.mod.signInWithEmailAndPassword(this.auth,email,password)).user;
+ }
+ async signUp(email,password,{remember}={}){
+  await this.boot({remember});
   const {user}=await this.mod.createUserWithEmailAndPassword(this.auth,email,password);
   await this.mod.sendEmailVerification(user);
   return user;
+ }
+ async resetPassword(email){
+  await this.boot();
+  if(typeof this.mod.sendPasswordResetEmail!=='function')throw Error('RESET_UNSUPPORTED');
+  return this.mod.sendPasswordResetEmail(this.auth,email);
  }
  async resend(){if(this.auth?.currentUser&&!this.auth.currentUser.emailVerified)return this.mod.sendEmailVerification(this.auth.currentUser);}
  async verify(){const u=this.auth?.currentUser;if(!u)return false;await this.mod.reload(u);if(!u.emailVerified)return false;await u.getIdToken(true);return true;}

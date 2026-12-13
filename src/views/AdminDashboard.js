@@ -18,8 +18,9 @@ function filters(host,data,actions){
  },st);
  const p=el('div',undefined,'p4controls');p.append(control('Khoảng thời gian',opt),a,b,run);host.append(p,st);
 }
-function stat(label,value){
- const a=el('article',undefined,'catalog-card');a.append(el('h3',label),el('p',value,'p4total'));return a;
+function stat(label,value,tone){
+ const a=el('article',undefined,'catalog-card tt-kpi-card'+(tone?' '+tone:''));
+ a.append(el('h3',label),el('p',value,'p4total'));return a;
 }
 function bars(host,label,rows){
  if(!Array.isArray(rows)||!rows.length)return;
@@ -42,7 +43,9 @@ function reminders(host,data,actions){
  const current=data.settings;
  if(!current){empty(host,'Chưa đọc được thiết lập nhắc việc.');return;}
  const name=current.source==='saved'?'Cấu hình đã lưu':current.source==='invalid'?'Lịch cũ không hợp lệ; đang tắt nhắc':'Giá trị mặc định tham khảo, chưa lưu';
- const found=el('section',undefined,'p4block');host.append(found);found.append(el('h3','Mốc nhắc và lịch trực'),el('p',name,'p4note'));
+ const found=el('section',undefined,'p4block');host.append(found);
+ found.append(el('h3','Mốc nhắc và lịch trực'),el('p',name,'p4note'),
+  el('p','Nguyên tắc: Founder chỉ nhận cảnh báo bất thường hoặc quá hạn mốc cuối (60 phút), không nhận thông báo của toàn bộ đơn hàng.','tt-founder-note'));
  const enabled=el('input');enabled.type='checkbox';enabled.checked=current.enabled===true;const timing=[];
  for(const [i,desc] of milestones.entries()){
   const field=el('input');field.type='number';field.min='0';field.max='1440';field.step='1';field.value=current.milestones?.[i];field.readOnly=i===0;
@@ -83,11 +86,14 @@ function reminders(host,data,actions){
 function adminPanel(host,data,actions){
  if(data.role!=='admin'){empty(host,'Các cài đặt hệ thống cần tài khoản Founder / Admin.');return;}
  reminders(host,data,actions);
- const p=el('section',undefined,'p4block');p.append(el('h3','Vận hành hệ thống'));
- const inspect=outLabel();
- if(actions.checkWebDb)p.append(asyncButton('Kiểm tra kết nối giá phiên này',actions.checkWebDb,inspect));
- if(actions.exportBackup)p.append(asyncButton('Xem lần sao lưu gần nhất',actions.exportBackup,inspect));
- p.append(inspect);
+ const p=el('section',undefined,'p4block');p.append(el('h3','Vận hành hệ thống & Phân quyền'));
+ const inspect=outLabel(), ops=el('div',undefined,'p4controls');
+ if(actions.checkWebDb)ops.append(asyncButton('Kiểm tra kết nối giá phiên này',actions.checkWebDb,inspect));
+ if(actions.exportBackup)ops.append(asyncButton('Xem lần sao lưu gần nhất',actions.exportBackup,inspect));
+ if(actions.manageAccessCodes)ops.append(action('Cấp / thu hồi mã truy cập CTV', actions.manageAccessCodes));
+ if(actions.manageSales)ops.append(action('Gán Sales cho CTV',actions.manageSales));
+ if(actions.manageVouchers)ops.append(action('Quản lý chiến dịch Voucher',actions.manageVouchers,true));
+ p.append(ops,inspect);
  if(actions.saveSalesAvailability){
   const d=el('details');d.append(el('summary','Cập nhật Sales nghỉ và người thay thế'));
   const t=el('input'),b=el('input'),on=el('input'),until=el('input');
@@ -104,8 +110,6 @@ function adminPanel(host,data,actions){
    return actions.saveSalesAvailability({salesUid,backupSalesUid,onLeave:on.checked,leaveUntil:point?.toISOString()??null});
   },output,true),output,el('p','Đơn đang xử lý phải bàn giao riêng. Không chuyển ngầm toàn bộ đơn cũ.','p4note'));p.append(d);
  }
- if(actions.manageAccessCodes)p.append(action('Cấp / thu hồi mã truy cập CTV', actions.manageAccessCodes));
- if(actions.manageSales)p.append(action('Gán Sales cho CTV',actions.manageSales));
  if(actions.revokeStaff){
   const section=el('details');section.append(el('summary','Thu hồi quyền nhân sự nghỉ việc'));
   const employee=el('input'),replacement=el('input'),verify=el('input');
@@ -124,25 +128,45 @@ export function renderAdminDashboard(host,{data,actions={}}={}){
  host.replaceChildren();
  if(!who.includes(data?.role))return empty(host,'Cần tài khoản quản lý được cấp quyền.');
  host.append(el('h2',data.role==='admin'?'Trang Founder / Admin':'Trang Trưởng nhóm'));
+ if(data.role==='admin')host.append(el('p','Chế độ cảnh báo Founder: chỉ nhận cảnh báo bất thường hoặc đơn quá hạn mốc cuối (60 phút), không gửi thông báo toàn bộ đơn hàng.','tt-founder-note'));
  filters(host,data,actions);
  const m=data.metrics;
+ const overdueRows=(data.requests||[]).filter(r=>r.overdue);
+ const tickets=data.tickets||[];
+ const openTickets=tickets.filter(t=>(t.state||t.status)!=='RESOLVED');
  tabs(host,[
   ['Kết quả',p=>{
    if(!m)return empty(p,'Chưa đọc được chỉ số trong phạm vi này.');
    if(data.range)p.append(el('p',date(data.range.from)+' đến '+date(data.range.to),'p4note'));
    if(!m.requestPeriodComplete)p.append(el('p','Khoảng này vượt số hồ sơ mỗi lượt. Kết quả nhóm là mẫu đã đọc; chọn khoảng ngắn hơn để lấy tỷ lệ toàn kỳ.','quote-alert'));
    const grid=el('div',undefined,'catalog-grid');
-   grid.append(stat('Yêu cầu',count(m.requests)),stat('Booking đã xác nhận / hoàn tất',count(m.bookings)),stat('Tỷ lệ chốt',pct(m.conversion)),
+   grid.append(stat('Yêu cầu',count(m.requests)),stat('Booking đã xác nhận / hoàn tất',count(m.bookings),'ok'),stat('Tỷ lệ chốt',pct(m.conversion),'ok'),
     stat('Phản hồi TB',Number.isFinite(m.responseAverageMinutes)?m.responseAverageMinutes+' phút':'Chưa đủ dữ liệu'),
     stat('CTV đăng ký mới',count(m.ctvNew)),stat('CTV đã gửi yêu cầu',count(m.ctvActive)),
     stat('Ưu đãi đã cấp',count(m.vouchersGranted)),stat('Ưu đãi đã đổi',count(m.vouchersRedeemed)),
-    stat('Phản ánh đang mở',count(m.openSupport)),stat('Quá hạn trong hồ sơ đã đọc',count(m.overdueInRecent)));p.append(grid);
+    stat('Phản ánh đang mở',count(m.openSupport),m.openSupport>0?'warn':undefined),stat('Quá hạn trong hồ sơ đã đọc',count(m.overdueInRecent),m.overdueInRecent>0?'warn':undefined));p.append(grid);
    if(data.coverage?.activityIsRequestOnly)p.append(el('p','CTV hoạt động tính theo yêu cầu đã gửi. Chưa đo lượt tra cứu. Không suy doanh thu.','p4note'));
    bars(p,'Theo kênh',m.byChannel);bars(p,'Theo Sales',m.bySales);bars(p,'Theo văn phòng',m.byOffice);
   }],
-  ['Điều phối đơn',p=>renderSalesDashboard(p,{data,actions})],
-  ['Việc quá hạn',p=>fillList(p,(data.requests||[]).filter(r=>r.overdue),r=>requestCard(r,actions),'Chưa thấy việc quá hạn trong các hồ sơ đã kiểm.')],
-  ['CSKH',p=>fillList(p,data.tickets||[],t=>{const a=el('article',undefined,'catalog-card');a.append(el('h3',t.title||'Phản ánh'),el('p',[t.status,t.priority].filter(Boolean).join(' · ')));if(Number.isInteger(t.rating))a.append(el('p','Đánh giá: '+t.rating));if(actions.openRequest&&t.requestId)a.append(action('Mở yêu cầu',()=>actions.openRequest(t.requestId)));return a;},'Chưa có phản ánh trong phạm vi này.')],
+  ['Điều phối đơn',p=>renderSalesDashboard(p,{data,actions}),(data.requests||[]).length],
+  ['Việc quá hạn',p=>fillList(p,overdueRows,r=>requestCard(r,actions),'Chưa thấy việc quá hạn trong các hồ sơ đã kiểm.'),overdueRows.length,true],
+  ['CSKH',p=>fillList(p,tickets,t=>{
+   const a=el('article',undefined,'catalog-card'), stVal=t.state||t.status||'OPEN';
+   a.append(el('h3',t.title||t.topic||'Phản ánh'),el('p',[stVal,t.priority].filter(Boolean).join(' · '),t.priority==='URGENT'?'quote-alert':'p4note'));
+   if(t.description)a.append(el('p',t.description,'p4text'));
+   if(Number.isInteger(t.rating))a.append(el('p','Đánh giá: '+t.rating));
+   const bar=el('div',undefined,'p4controls');
+   if(actions.openRequest&&t.requestId)bar.append(action('Mở yêu cầu',()=>actions.openRequest(t.requestId)));
+   if(actions.updateTicket&&t.id&&stVal!=='RESOLVED'){
+    const msg=outLabel();
+    if(stVal==='OPEN')bar.append(asyncButton('Nhận xử lý',()=>actions.updateTicket(t.id,'IN_PROGRESS'),msg));
+    bar.append(asyncButton('Đã giải quyết',()=>actions.updateTicket(t.id,'RESOLVED'),msg,true));
+    a.append(bar,msg);
+    return a;
+   }
+   if(bar.childNodes.length)a.append(bar);
+   return a;
+  },'Chưa có phản ánh trong phạm vi này.'),openTickets.length,openTickets.some(t=>t.priority==='URGENT')],
   ...(data.role==='admin'?[['Quản trị',p=>adminPanel(p,data,actions)]]:[])
  ]);
 }
