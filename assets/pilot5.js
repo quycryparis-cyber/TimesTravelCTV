@@ -96,11 +96,15 @@ const say=(id,value)=>{const n=$(id);if(n)n.textContent=value;};
 const payload=(result)=>result?.profile??result?.user??result?.data??result;
 function authError(e){
  if(e?.code==='auth/wrong-password'||e?.code==='auth/invalid-credential')return 'Email hoặc mật khẩu không đúng.';
- if(e?.code==='auth/email-already-in-use')return 'Email đã có tài khoản. Chọn Đăng nhập.';
+ if(e?.code==='auth/email-already-in-use')return 'Email đã có tài khoản. Chọn Đăng nhập hoặc Đăng nhập bằng Google.';
  if(e?.code==='auth/user-not-found')return 'Không tìm thấy tài khoản với email này.';
  if(e?.code==='auth/too-many-requests')return 'Thử quá nhiều lần. Vui lòng đợi ít phút rồi thử lại.';
- return 'Chưa xác thực được tài khoản. Kiểm tra kết nối.';
+ if(e?.code==='auth/operation-not-allowed')return 'Chưa bật Đăng nhập Google trên Firebase Console. Vào Authentication → Sign-in method → bật Google rồi thử lại.';
+ if(e?.code==='auth/popup-closed-by-user'||e?.code==='auth/cancelled-popup-request')return 'Bạn đã đóng cửa sổ chọn tài khoản Google.';
+ if(e?.code==='auth/unauthorized-domain')return 'Tên miền chưa được thêm vào Authorized Domains trên Firebase.';
+ return 'Chưa xác thực được tài khoản. Kiểm tra kết nối hoặc mở bằng Chrome/Safari.';
 }
+const isEmbeddedWebView=()=>/FBAN|FBAV|Messenger|Zalo|Line\/|Instagram|MicroMessenger/i.test(navigator.userAgent||'');
 
 async function currentProfile(){
  try{
@@ -362,10 +366,67 @@ export async function initP5(opts={}){
  try{const res=await fetch('./firebase-client-config.json',{cache:'no-store'});if(res.ok)raw=requestConfig(await res.json());}catch{raw=null;}
  client=raw?new RequestClient(raw,readGuest):new DemoWorkflowClient();
 
- // Auto-restore persisted session on page load (browserLocalPersistence or demo localStorage)
- try{await client.boot();if(client.auth?.currentUser){await resolveAdminAccess();await currentProfile();}}catch{}
+ // Auto-restore persisted session on page load (browserLocalPersistence or Google redirect result)
+ try{
+  await client.boot();
+  const redir=await client.finishGoogleRedirect?.();
+  if(redir?.error)say('tt-gate-status',authError(redir.error));
+  if(client.auth?.currentUser){
+   const pendingMode=sessionStorage.getItem('tt_google_mode')||'';
+   try{sessionStorage.removeItem('tt_google_mode');}catch(_){}
+   const acc=await resolveAdminAccess({forceRefresh:Boolean(redir&&!redir.error)});
+   if(pendingMode==='admin'&&!acc.isSuperAdmin&&!acc.isAdmin){
+    await client.logout();
+    adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
+    say('tt-gate-status','Email '+(acc.email||'này')+' chưa được Quản trị viên tối cao ('+SUPER_ADMIN_EMAIL+') cấp quyền quản trị.');
+   }else{
+    await currentProfile();
+   }
+  }
+ }catch{}
  codeUnlocked=savedAccessCode();
  state();
+
+ const handleGoogleSignIn=async({adminOnly=false,remember=true,statusId='tt-gate-status'}={})=>{
+  if(isEmbeddedWebView()){
+   say(statusId,'Trình duyệt trong Messenger/Zalo không hỗ trợ cửa sổ Google. Hãy bấm dấu 3 chấm góc trên phải → "Mở bằng trình duyệt" (Chrome/Safari) để đăng nhập bằng Gmail, hoặc nhập mật khẩu web bên dưới.');
+   return;
+  }
+  say(statusId,'Đang mở cửa sổ chọn tài khoản Google (Gmail)…');
+  setGateLoading(true,'Đang đăng nhập bằng Google (Gmail)…');
+  try{
+   try{sessionStorage.setItem('tt_google_mode',adminOnly?'admin':'any');}catch(_){}
+   const user=await client.signInWithGoogle({remember,role:adminOnly?'admin':'ctv'});
+   if(!user)return; // Redirecting to Google
+   try{sessionStorage.removeItem('tt_google_mode');}catch(_){}
+   const acc=await resolveAdminAccess({forceRefresh:true});
+   if(adminOnly&&!acc.isSuperAdmin&&!acc.isAdmin){
+    await client.logout();
+    adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
+    say(statusId,'Email '+(user.email||'')+' chưa được Quản trị viên tối cao ('+SUPER_ADMIN_EMAIL+') cấp quyền quản trị.');
+    state();
+    return;
+   }
+   if(!acc.isSuperAdmin&&!acc.isAdmin&&!acc.ctvAccount&&user.uid){
+    try{
+     const tok=await user.getIdToken();
+     if(tok)await fsAdminClient.createCtvAccount(user.uid,{email:user.email||'',fullName:user.displayName||(user.email||'').split('@')[0],phone:'',area:''},tok);
+     await resolveAdminAccess({forceRefresh:false});
+    }catch(_){}
+   }
+   await currentProfile();
+   say(statusId,'');
+   if($('p5-account')?.open)$('p5-account').close();
+   state();
+  }catch(err){
+   say(statusId,authError(err));
+  }finally{
+   setGateLoading(false);
+  }
+ };
+ if($('gate-admin-google-btn'))$('gate-admin-google-btn').onclick=()=>handleGoogleSignIn({adminOnly:true,remember:$('gate-admin-remember')?.checked!==false,statusId:'tt-gate-status'});
+ if($('gate-signin-google-btn'))$('gate-signin-google-btn').onclick=()=>handleGoogleSignIn({adminOnly:false,remember:$('gate-remember')?.checked!==false,statusId:'tt-gate-status'});
+ if($('p5-google-btn'))$('p5-google-btn').onclick=()=>handleGoogleSignIn({adminOnly:false,remember:$('p5-auth-remember')?.checked!==false,statusId:'p5-account-status'});
 
  const performFullLogout=async()=>{
   try{await client.logout();}catch(_){}

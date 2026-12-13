@@ -57,6 +57,35 @@ export class RequestClient {
   await this.mod.sendEmailVerification(user);
   return user;
  }
+ async signInWithGoogle({remember=true,preferRedirect=false}={}){
+  await this.boot({remember});
+  if(typeof this.mod?.GoogleAuthProvider!=='function')throw Error('GOOGLE_UNSUPPORTED');
+  const provider=new this.mod.GoogleAuthProvider();
+  provider.setCustomParameters({prompt:'select_account'});
+  if(preferRedirect&&typeof this.mod.signInWithRedirect==='function'){
+   await this.mod.signInWithRedirect(this.auth,provider);
+   return null;
+  }
+  try{
+   const res=await this.mod.signInWithPopup(this.auth,provider);
+   return res?.user||null;
+  }catch(err){
+   if((err?.code==='auth/popup-blocked'||err?.code==='auth/operation-not-supported-in-this-environment')&&typeof this.mod.signInWithRedirect==='function'){
+    await this.mod.signInWithRedirect(this.auth,provider);
+    return null;
+   }
+   throw err;
+  }
+ }
+ async finishGoogleRedirect(){
+  if(!this.auth||typeof this.mod?.getRedirectResult!=='function')return null;
+  try{
+   const res=await this.mod.getRedirectResult(this.auth);
+   return res?.user||null;
+  }catch(err){
+   return {error:err};
+  }
+ }
  async resetPassword(email){
   await this.boot();
   if(typeof this.mod.sendPasswordResetEmail!=='function')throw Error('RESET_UNSUPPORTED');

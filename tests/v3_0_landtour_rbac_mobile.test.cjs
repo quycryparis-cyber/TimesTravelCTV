@@ -106,9 +106,20 @@ test('v3.0: 5 roles, 10 granular permissions, CTV approval & LandtourEditor XSS 
   }
 });
 
+test('v3.1: Direct Google (Gmail) Sign-In buttons, OAuth provider adapter, WebView guard & zero emojis', () => {
+  const idx = read('index.html');
+  const cat = read('catalog.html');
+  const rc = read('src/RequestClient.js');
+  const p5 = read('assets/pilot5.js');
+  assert.ok(idx.includes('id="gate-admin-google-btn"') && idx.includes('id="gate-signin-google-btn"') && idx.includes('id="p5-google-btn"'), 'index.html must include Google (Gmail) sign-in buttons');
+  assert.ok(cat.includes('id="gate-admin-google-btn"'), 'catalog.html must include Google (Gmail) sign-in button');
+  assert.ok(rc.includes('GoogleAuthProvider') && rc.includes('signInWithPopup') && rc.includes('signInWithRedirect') && rc.includes('getRedirectResult'), 'RequestClient must implement Firebase GoogleAuthProvider with popup + redirect fallback');
+  assert.ok(p5.includes('handleGoogleSignIn') && p5.includes('isEmbeddedWebView') && p5.includes('finishGoogleRedirect'), 'pilot5.js must wire Google sign-in with Messenger/Zalo WebView guard');
+});
+
 test('v3.0: Zero emoji icons across ALL public HTML and JS files including LandtourEditor.js', () => {
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}]/gu;
-  const files = ['index.html', 'catalog.html', 'assets/prompt4.js', 'assets/pilot5.js', 'src/views/BenchmarkHub.js', 'src/views/DesignStudio.js', 'src/views/LandtourEditor.js', 'src/FirestoreCatalog.js', 'src/PricingEngine.js'];
+  const files = ['index.html', 'catalog.html', 'assets/prompt4.js', 'assets/pilot5.js', 'src/RequestClient.js', 'src/views/BenchmarkHub.js', 'src/views/DesignStudio.js', 'src/views/LandtourEditor.js', 'src/FirestoreCatalog.js', 'src/PricingEngine.js'];
   for (const rel of files) {
     const txt = read(rel);
     const hits = txt.match(emojiRe) || [];

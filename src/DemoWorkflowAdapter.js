@@ -131,6 +131,10 @@ export class DemoWorkflowClient {
  async signUp(email,_password,{remember}={}){
   return this.signInAsRole('ctv',{remember:remember??this.remember,email});
  }
+ async signInWithGoogle({remember=true,role='admin'}={}){
+  return this.signInAsRole(role,{remember});
+ }
+ async finishGoogleRedirect(){return null;}
  async resetPassword(email){return {ok:true,email};}
  async resend(){return {ok:true};}
  async verify(){return Boolean(this.auth.currentUser);}

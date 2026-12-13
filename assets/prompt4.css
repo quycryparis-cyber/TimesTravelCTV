@@ -1132,6 +1132,25 @@ body.prompt4.auth-locked > main{display:none!important}
 .tt-status-pending{background:#FEF3C7;color:#92400E}
 .tt-status-approved{background:#D1FAE5;color:#065F46}
 .tt-status-rejected{background:#FEE2E2;color:#991B1B}
+.tt-google-btn{
+  width:100%;min-height:46px;padding:.58rem 1rem;
+  border-radius:.78rem;border:1.5px solid #D63376;
+  background:#fff;color:#8C184A;font-weight:800;font-size:.96rem;
+  cursor:pointer;display:flex;align-items:center;justify-content:center;gap:.5rem;
+  box-shadow:0 3px 12px rgba(214,51,118,.12);
+  transition:background .15s ease,transform .1s ease,box-shadow .15s ease;
+}
+.tt-google-btn:hover{background:#FFF0F5;box-shadow:0 5px 16px rgba(214,51,118,.2)}
+.tt-google-btn.primary-google{
+  background:var(--tt-gradient);color:#fff;border-color:transparent;
+  box-shadow:0 6px 18px rgba(214,51,118,.28);
+}
+.tt-google-btn.primary-google:hover{background:linear-gradient(135deg,#EE7E88 0%,#DC3E84 55%,#B3225F 100%);color:#fff}
+.tt-or-divider{
+  display:flex;align-items:center;gap:.65rem;margin:.35rem 0;
+  color:var(--tt-muted);font-size:.82rem;font-weight:650;
+}
+.tt-or-divider::before,.tt-or-divider::after{content:'';flex:1;height:1px;background:var(--tt-border)}
 .tt-gate-panel{display:grid;gap:.65rem}
 .tt-gate-panel .p4primary{width:100%;min-height:46px;font-size:.98rem}
 .tt-gate-foot{margin-top:.85rem;padding-top:.75rem;border-top:1px solid var(--tt-border);text-align:center;font-size:.82rem;color:var(--tt-muted)}

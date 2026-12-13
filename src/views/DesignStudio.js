@@ -871,7 +871,7 @@ export function renderDesignStudio(container, ctx) {
         );
         const act = el('div', undefined, 'p4controls');
         const portalUrl = location.origin + location.pathname;
-        const inviteText = `Bạn đã được cấp quyền ${STAFF_ROLE_LABELS[adm.staffRole] || 'Nhân sự'} trên Cổng CTV Times Travel (${portalUrl}). Hãy vào tab "Đăng ký CTV" (nếu chưa có tài khoản) hoặc tab "Quản trị viên" bằng đúng email ${adm.email}, sau đó bấm liên kết xác minh Firebase trong hộp thư để kích hoạt quyền.`;
+        const inviteText = `Bạn đã được cấp quyền ${STAFF_ROLE_LABELS[adm.staffRole] || 'Nhân sự'} trên Cổng CTV Times Travel (${portalUrl}). Hãy mở link bằng Chrome/Safari, chọn tab "Quản trị viên" rồi bấm "Đăng nhập bằng tài khoản Google (Gmail)" bằng đúng email ${adm.email} để vào làm việc ngay.`;
         act.append(
           btn('Gửi email mời', () => {
             const sub = encodeURIComponent('Mời kích hoạt tài khoản Times Travel CTV');

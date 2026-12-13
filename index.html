@@ -1,10 +1,10 @@
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><meta name="times-release" content="v3.0-pro">
+<meta name="robots" content="noindex"><meta name="times-release" content="v3.1-pro">
 <meta name="theme-color" content="#D63376"><meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Times CTV">
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v3.0"><link rel="stylesheet" href="./assets/prompt4.css?v=v3.0"><link rel="stylesheet" href="./assets/pwa.css?v=v3.0">
+<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v3.1"><link rel="stylesheet" href="./assets/prompt4.css?v=v3.1"><link rel="stylesheet" href="./assets/pwa.css?v=v3.1">
 </head><body class="prompt4 auth-locked" data-entry="hub">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
@@ -27,6 +27,8 @@
   </div>
   <p id="tt-gate-status" class="p4note" role="status"></p>
   <form id="tt-gate-signin" class="tt-gate-panel">
+   <button type="button" class="tt-google-btn primary-google" id="gate-signin-google-btn">Đăng nhập nhanh bằng Google (Gmail)</button>
+   <div class="tt-or-divider"><span>hoặc đăng nhập bằng email &amp; mật khẩu web</span></div>
    <label>Email đăng nhập<input name="email" type="email" autocomplete="username" maxlength="254" placeholder="book.timestravel@gmail.com" required></label>
    <label>Mật khẩu
     <span class="pw-wrap"><input name="password" id="gate-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="Nhập mật khẩu" required><button type="button" class="pw-toggle" id="gate-toggle-pw" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button></span>
@@ -62,6 +64,8 @@
    <button type="submit" class="action p4primary">Vào xem bảng giá</button>
   </form>
   <form id="tt-gate-admin" class="tt-gate-panel" hidden>
+   <button type="button" class="tt-google-btn primary-google" id="gate-admin-google-btn">Đăng nhập bằng tài khoản Google (Gmail)</button>
+   <div class="tt-or-divider"><span>hoặc dùng mật khẩu riêng trên web</span></div>
    <label>Email Quản trị viên<input name="email" id="gate-admin-email" type="email" autocomplete="username" maxlength="254" placeholder="book.timestravel@gmail.com" required></label>
    <label>Mật khẩu
     <span class="pw-wrap"><input name="password" id="gate-admin-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="Nhập mật khẩu" required><button type="button" class="pw-toggle" id="gate-admin-toggle-pw" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button></span>
@@ -254,6 +258,8 @@
   <div class="compare-body p4input">
    <p id="p5-account-status" class="p4note" role="status"></p>
    <form id="p5-auth-form" class="tt-auth-card">
+    <button type="button" class="tt-google-btn primary-google" id="p5-google-btn">Đăng nhập bằng Google (Gmail)</button>
+    <div class="tt-or-divider"><span>hoặc dùng email &amp; mật khẩu web</span></div>
     <div class="p4grid">
      <label>Email đăng nhập<input name="email" type="email" autocomplete="username" maxlength="254" placeholder="ten@timestravel.vn" required></label>
      <label>Mật khẩu
@@ -333,5 +339,5 @@
  </footer>
 </main>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v3.0"></script><script type="module" src="./assets/pwa.js?v=v3.0"></script>
+<script type="module" src="./assets/prompt4.js?v=v3.1"></script><script type="module" src="./assets/pwa.js?v=v3.1"></script>
 </body></html>

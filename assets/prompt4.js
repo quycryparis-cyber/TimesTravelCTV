@@ -930,7 +930,7 @@ function renderQuotes(view){
 if(!location.hash)history.replaceState({ctv:true,filters:{...filters},scroll:0},'', '#'+document.body.dataset.entry);
 else if(history.state?.filters)Object.assign(filters,history.state.filters);
 start();
-import('./pilot5.js?v=v3.0').then(m=>m.initP5({readGuest:()=>mode==='live'&&!stale?source?.code:null,priceStatus:()=>mode==='live'&&!stale?'Đang đọc được nguồn giá đã duyệt trong phiên này. Đây không phải kiểm tra toàn bộ Sheet.':'Không có nguồn giá đã xác minh cho phiên này. Kiểm URL, quyền truy cập và thời điểm đồng bộ.',onDraft:async d=>{
+import('./pilot5.js?v=v3.1').then(m=>m.initP5({readGuest:()=>mode==='live'&&!stale?source?.code:null,priceStatus:()=>mode==='live'&&!stale?'Đang đọc được nguồn giá đã duyệt trong phiên này. Đây không phải kiểm tra toàn bộ Sheet.':'Không có nguồn giá đã xác minh cho phiên này. Kiểm URL, quyền truy cập và thời điểm đồng bộ.',onDraft:async d=>{
  if(d.hotelPublicId&&list.some(x=>x.id===d.hotelPublicId))go('stay',d.hotelPublicId);
  else go('stay');
  if(!d.tentativeDates){if(d.checkIn)$('ci').value=d.checkIn;if(d.checkOut)$('co').value=d.checkOut;}
