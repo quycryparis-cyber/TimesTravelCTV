@@ -212,7 +212,6 @@ export function renderDesignStudio(container, ctx) {
       btn('Lưu cấu hình Banner', () => persistAll('design'), 'action p4primary')
     );
     box.append(head);
-    box.append(el('p', 'Thêm nhiều khung ảnh hoặc video ở đây. Hệ thống sẽ tự động trình chiếu chuyển động ngay trên trang chủ bảng giá.', 'p4note'));
 
     const cfgGrid = el('div', undefined, 'p4grid');
     const lTitle = el('label', 'Tiêu đề thanh trên');
@@ -606,9 +605,9 @@ export function renderDesignStudio(container, ctx) {
         iEp.oninput = () => { state.design.aiMailConfig.endpoint = iEp.value.trim(); };
         lEp.append(iEp); aiCard.append(lEp);
       }
-      aiCard.append(el('p', 'Để bảo mật tuyệt đối, khóa API Key không lưu trên trình duyệt. Mở Sheet 3 → Menu "Times Travel • Cổng CTV" → "Cài đặt Quét Gmail" và dán API Key một lần duy nhất.', 'p4note'));
+      aiCard.append(el('p', 'Cài API Key tại Sheet 3 → Menu "Times Travel • Cổng CTV" → "Cài đặt Quét Gmail".', 'p4note'));
     } else {
-      aiCard.append(el('p', 'Chế độ Thủ công miễn phí: hệ thống tự lọc thư khuyến mãi / Stop Sales từ Gmail mỗi 15 phút (tự loại bỏ thư rác) rồi đưa vào hàng chờ bên dưới để duyệt 1 chạm.', 'p4note'));
+      aiCard.append(el('p', 'Quét Gmail tự động mỗi 15 phút.', 'p4note'));
     }
     aiCard.append(btn('Lưu cài đặt chế độ AI', () => persistAll('design'), 'action soft'));
     box.append(aiCard);
@@ -620,8 +619,7 @@ export function renderDesignStudio(container, ctx) {
     const curlSample = `curl -X POST "${webhookUrl}" \\\n  -H "Content-Type: text/plain;charset=UTF-8" \\\n  -d '{"action":"aiPublishDeal","webhookKey":"KHOA_WEBHOOK_CUA_BAN","kind":"HOT_DEAL","badge":"GIÁ HOT","hotelName":"SHILLA MONOGRAM ĐÀ NẴNG 5*","title":"Ưu đãi đặt sớm giảm 15%","summary":"Áp dụng khách nội địa FIT đến 31/01/2027","validUntil":"31/01/2027","source":"my-ai"}'`;
 
     hookCard.append(
-      el('h3', 'Kênh 2 — Kết nối trực tiếp từ mọi Trợ lý AI (ChatGPT Pro, Gemini, Claude, Make, n8n, API)'),
-      el('p', 'Bất kỳ trợ lý AI nào có hỗ trợ Actions / Tool Calling / HTTP Webhook đều có thể đẩy trực tiếp Ưu đãi mới & Cảnh báo Stop Sales lên web Times Travel theo 3 bước:', 'p4note'),
+      el('h3', 'Kênh 2 — Kết nối trực tiếp từ Trợ lý AI (ChatGPT, Gemini, Claude, n8n, Make)'),
       (() => {
         const ol = el('ol', undefined, 'tt-guide-steps');
         for (const step of [
@@ -653,8 +651,7 @@ export function renderDesignStudio(container, ctx) {
     // 3. Quick Paste from any AI or Email
     const quickCard = el('article', undefined, 'p4block');
     quickCard.append(
-      el('h3', 'Kênh 3 — Dán nhanh nội dung từ AI hoặc Email (Đăng ngay 1 chạm)'),
-      el('p', 'Dán đoạn thông báo khuyến mãi hoặc Stop Sales do trợ lý AI của bạn tổng hợp — hệ thống tự nhận diện khách sạn, phân loại Stop Sales hay Ưu đãi và đăng ngay lên web.', 'p4note')
+      el('h3', 'Kênh 3 — Dán nhanh ưu đãi / Stop Sales')
     );
     const qTa = el('textarea'); qTa.rows = 3; qTa.placeholder = 'Ví dụ: STOP SALES Citadines Marina Hạ Long ngày 24/12 - 02/01 hạng Deluxe Ocean…';
     quickCard.append(qTa, btn('Bóc tách & Đăng ngay lên web', async () => {

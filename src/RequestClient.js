@@ -18,13 +18,14 @@ export const requestIdOk=value=>typeof value==='string'&&idPattern.test(value);
 export class RequestClient {
  constructor(config,readGuest,transport=(...args)=>globalThis.fetch(...args),{sdkLoader}={}){
   this.config=config;this.readGuest=readGuest;this.transport=transport;this.pending=null;
-  this.remember=true;this._boot=null;this._sdkLoader=sdkLoader??(name=>import(SDK+name));
+  this.remember=true;this._appliedRemember=null;this._boot=null;this._sdkLoader=sdkLoader??(name=>import(SDK+name));
  }
  async _applyPersistence(remember){
   if(!this.auth||!this.mod?.setPersistence)return;
+  if(this._appliedRemember===remember)return;
   const target=remember?this.mod.browserLocalPersistence:this.mod.browserSessionPersistence;
-  try{await this.mod.setPersistence(this.auth,target);}
-  catch{if(remember&&this.mod.browserSessionPersistence)await this.mod.setPersistence(this.auth,this.mod.browserSessionPersistence);}
+  try{await this.mod.setPersistence(this.auth,target);this._appliedRemember=remember;}
+  catch{if(remember&&this.mod.browserSessionPersistence){await this.mod.setPersistence(this.auth,this.mod.browserSessionPersistence);this._appliedRemember=false;}}
  }
  async setRemember(remember){
   this.remember=remember!==false;

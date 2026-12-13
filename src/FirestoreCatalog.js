@@ -1,5 +1,47 @@
 /* TimesTravelCTV v3.0 | Ultra-fast Firestore REST client + 5-Role / 10-Permission RBAC + CTV Approval + Orders + Landtours + 2-Way Sheet Sync. */
 
+export const DEFAULT_COMPANY_DIRECTORY = Object.freeze({
+  companyName: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM',
+  slogan: 'Times Travel – Giá tốt nhất, hỗ trợ nhanh, cập nhật sản phẩm liên tục',
+  hotline: '0969.024.222',
+  website: 'https://www.timestravel.vn',
+  flightWeb: 'http://combovere.net/',
+  facebook: 'https://www.facebook.com/timestravel.com.vn',
+  zaloGroup: 'https://zalo.me/g/hhqzzj354',
+  offices: [
+    { city: 'Hà Nội', address: '415 Nguyễn Khang, Cầu Giấy, Hà Nội' },
+    { city: 'Phú Thọ', address: 'LA18 Khu đô thị Thương Mại Việt Trì, Phú Thọ' },
+    { city: 'Đà Nẵng', address: '465 Trần Hưng Đạo, Phường An Hải, Đà Nẵng' }
+  ],
+  quickDesk: [
+    { label: 'Phản ánh chất lượng dịch vụ', contact: 'Ms. Linh', phone: '0969.024.222' },
+    { label: 'Đặt vé máy bay', contact: 'Ms. Hoa (Sales & Ticketing)', phone: '0356.529.628' },
+    { label: 'Đặt vé cáp treo Fansipan, Bà Nà Hills', contact: 'Mr. Phùng Đức Toàn', phone: '0348.191.188' }
+  ],
+  staff: [
+    { stt: 1, name: 'Mai Khánh Linh', role: 'Founder & DOS', phone: '0969.024.222', zaloPhone: '0969024222', email: 'founder@timestravel.vn', facebook: 'https://www.facebook.com/linhparis.timestravel' },
+    { stt: 2, name: 'Phạm Quang Huy', role: 'CEO', phone: '0342.333.999', zaloPhone: '0342333999', email: 'ceo@timestravel.vn', facebook: 'https://www.facebook.com/jame.huy.7' },
+    { stt: 3, name: 'Kiều Phương Thảo', role: 'Sales Manager', phone: '0365.671.555', zaloPhone: '0365671555', email: 'smpt@timestravel.vn', facebook: 'https://www.facebook.com/kieu.thao.16' },
+    { stt: 4, name: 'Phùng Đức Toàn', role: 'Sales Executive', phone: '0348.191.188', zaloPhone: '0348191188', email: 'sales06@timestravel.vn', facebook: 'https://www.facebook.com/ttom29' },
+    { stt: 5, name: 'Nguyễn Thị Lan Anh', role: 'Accountant', phone: '0964.909.379', zaloPhone: '0964909379', email: 'dieuhanh.timestravel@gmail.com', facebook: '' },
+    { stt: 6, name: 'Đỗ Thị Bích Thơm', role: 'Accountant', phone: '0373.120.836', zaloPhone: '0373120836', email: 'timestravelvietnam@gmail.com', facebook: '' },
+    { stt: 7, name: 'Nguyễn Thị Phương Linh', role: 'AGM', phone: '0398.424.077', zaloPhone: '0398424077', email: 'ados@timestravel.vn', facebook: '' },
+    { stt: 8, name: 'Nguyễn Thị Hồng Hoa', role: 'Sales Executive & Ticketing', phone: '0356.529.628', zaloPhone: '0356529628', email: 'sales08@timestravel.vn', facebook: 'https://www.facebook.com/profile.php?id=100042038764589' },
+    { stt: 9, name: 'Nguyễn Thị Ngọc Bích', role: 'OP', phone: '0389.172.439', zaloPhone: '0389172439', email: 'op@timestravel.vn', facebook: '' },
+    { stt: 10, name: 'Đỗ Khánh Huyền', role: 'Sales Executive', phone: '0917.826.148', zaloPhone: '0917826148', email: 'sales17@timestravel.vn', facebook: 'https://www.facebook.com/khanhueyn/?locale=vi_VN' },
+    { stt: 11, name: 'Lê Ngọc Trúc Quỳnh', role: 'Tour Operator', phone: '0905.523.135', zaloPhone: '0905523135', email: 'touroperators@timestravel.vn', facebook: 'https://www.facebook.com/quynh.le.94849' },
+    { stt: 12, name: 'Nguyễn Minh Thắng', role: 'Sales Executive', phone: '0705.234.229', zaloPhone: '0705234229', email: 'sales10@timestravel.vn', facebook: 'https://www.facebook.com/profile.php?id=100044780026307' },
+    { stt: 13, name: 'Nguyễn Thị Kiều Giang', role: 'Sales Manager', phone: '0333.203.123', zaloPhone: '0333203123', email: 'smdn@timestravel.vn', facebook: 'https://www.facebook.com/giang.kieu.97' },
+    { stt: 14, name: 'Nguyễn Thị Lệ Trinh', role: 'Sales Executive', phone: '0912.162.048', zaloPhone: '0912162048', email: 'sales12@timestravel.vn', facebook: 'https://www.facebook.com/letrinh.nguyen.1000' },
+    { stt: 15, name: 'Võ Tấn Hà Tiên', role: 'Sales Executive', phone: '0935.005.423', zaloPhone: '0935005423', email: 'sales20@timestravel.vn', facebook: '' },
+    { stt: 16, name: 'Vũ Thị Minh Anh', role: 'Sales Executive', phone: '0386.511.156', zaloPhone: '0386511156', email: 'sales23@timestravel.vn', facebook: '' },
+    { stt: 17, name: 'Bùi Thị Thúy Chinh', role: 'Director of Sales', phone: '0975.992.111', zaloPhone: '0975992111', email: 'ceohn@timestravel.vn', facebook: 'https://www.facebook.com/chinh.thuy.9' },
+    { stt: 18, name: 'Hoa Hồng Trang', role: 'Sales Manager', phone: '0979.492.695', zaloPhone: '0979492695', email: 'smhn@timestravel.vn', facebook: '' },
+    { stt: 19, name: 'Nguyễn Ngọc Linh', role: 'Sales Executive', phone: '0985.315.946', zaloPhone: '0985315946', email: 'sales1timestravelhn@gmail.com', facebook: '' },
+    { stt: 20, name: 'Đặng Thị Xuân', role: 'Sales Executive', phone: '0911.822.333', zaloPhone: '0911822333', email: 'ddomicehn@timestravel.vn', facebook: '' }
+  ]
+});
+
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 
 export const STAFF_ROLES = Object.freeze([
@@ -399,19 +441,27 @@ export class FirestoreCatalog {
       } catch (_) {}
       return fallback;
     };
-    const [design, deals, inventory, landtours] = await Promise.all([
+    const [design, deals, inventory, landtours, directory] = await Promise.all([
       parseJsonDoc('design', null),
       parseJsonDoc('deals_index', []),
       parseJsonDoc('inventory_index', []),
-      parseJsonDoc('landtours_index', [])
+      parseJsonDoc('landtours_index', []),
+      parseJsonDoc('directory', null)
     ]);
     return {
       design: design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } },
       deals: Array.isArray(deals) ? deals : [],
       inventory: Array.isArray(inventory) ? inventory : [],
       landtours: Array.isArray(landtours) ? landtours : [],
-      flights: Array.isArray(landtours) ? landtours : []
+      flights: Array.isArray(landtours) ? landtours : [],
+      directory: (directory && Array.isArray(directory.staff) && directory.staff.length) ? directory : DEFAULT_COMPANY_DIRECTORY
     };
+  }
+
+  async saveDirectory(directory, idToken) {
+    const now = new Date().toISOString();
+    await this._patchDoc('portal_public/directory', { updatedAt: now, json: JSON.stringify(directory) }, idToken);
+    return directory;
   }
 
   async saveDesign(design, idToken) {

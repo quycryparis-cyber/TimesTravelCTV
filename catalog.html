@@ -1,10 +1,14 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><meta name="times-release" content="v3.1-pro">
+<meta name="robots" content="noindex"><meta name="times-release" content="v3.2-pro">
 <meta name="theme-color" content="#D63376"><meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Times CTV">
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://lh3.googleusercontent.com" crossorigin>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v3.1"><link rel="stylesheet" href="./assets/prompt4.css?v=v3.1"><link rel="stylesheet" href="./assets/pwa.css?v=v3.1">
+<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v3.2"><link rel="stylesheet" href="./assets/prompt4.css?v=v3.2"><link rel="stylesheet" href="./assets/pwa.css?v=v3.2">
 </head><body class="prompt4 auth-locked" data-entry="catalog">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
@@ -127,13 +131,35 @@
   </a>
   <div class="mast-right">
    <span class="private" id="site-mode" hidden>Bảng giá CTV</span>
+   <button class="action soft tt-contacts-btn" id="tt-contacts-open" type="button">Danh sách liên hệ</button>
    <button class="action soft tt-mast-install" id="mast-install-btn" type="button">Cài ứng dụng</button>
    <button class="action soft" id="mast-refresh-btn" type="button" hidden>Làm mới</button>
    <button class="action soft p5-user-btn" id="p5-account-open" type="button">Đăng nhập</button>
    <button class="action soft" id="mast-logout-btn" type="button" hidden>Đăng xuất</button>
   </div>
  </div>
+ <div class="tt-company-strip" id="tt-company-strip" aria-label="Thông tin liên hệ Times Travel">
+  <div class="wrap tt-company-strip-inner">
+   <span class="tt-cs-item"><strong>Hotline:</strong> <a id="tt-cs-hotline" href="tel:0969024222">0969.024.222</a></span>
+   <span class="tt-cs-sep" aria-hidden="true">·</span>
+   <span class="tt-cs-item"><strong>Website:</strong> <a id="tt-cs-web" href="https://www.timestravel.vn" target="_blank" rel="noopener">timestravel.vn</a></span>
+   <span class="tt-cs-sep" aria-hidden="true">·</span>
+   <span class="tt-cs-item"><strong>VP:</strong> <span id="tt-cs-offices">Hà Nội · Phú Thọ · Đà Nẵng</span></span>
+   <span class="tt-cs-sep" aria-hidden="true">·</span>
+   <a class="tt-cs-link" id="tt-cs-flight" href="http://combovere.net/" target="_blank" rel="noopener">Web vé máy bay</a>
+   <span class="tt-cs-sep" aria-hidden="true">·</span>
+   <a class="tt-cs-link" id="tt-cs-zalo" href="https://zalo.me/g/hhqzzj354" target="_blank" rel="noopener">Nhóm Zalo CTV</a>
+   <button type="button" class="tt-cs-dir-btn" id="tt-cs-dir-open">Danh sách liên hệ (20)</button>
+  </div>
+ </div>
 </header>
+<div id="tt-sticky-backbar" class="tt-sticky-backbar" hidden>
+ <div class="wrap tt-sticky-backbar-inner">
+  <button type="button" class="action soft" id="tt-sticky-back">Quay lại</button>
+  <button type="button" class="action soft" id="tt-sticky-home">Trang chủ</button>
+  <span class="tt-sticky-title" id="tt-sticky-title"></span>
+ </div>
+</div>
 <main class="wrap">
  <div id="p4-status" class="p4state" hidden><p id="p4-message" role="status"></p><button class="action soft" id="p4-refresh" type="button" hidden>Làm mới</button><button class="action soft" id="p4-lock" type="button" hidden>Đăng xuất mã</button></div>
  <form class="p4block p4auth" id="access-form" hidden>
@@ -143,18 +169,19 @@
   <label class="tt-check-row"><input type="checkbox" id="access-code-remember" checked><span>Ghi nhớ mã trên thiết bị này</span></label>
   <div class="p4controls"><button type="submit" class="action p4primary">Xem giá</button></div>
  </form>
- <nav id="p4nav" class="p4nav" aria-label="Tra cứu" hidden>
-  <a class="action soft" href="./#hub" data-route="hub">Bảng giá nhanh</a>
+ <nav id="p4nav" class="p4nav tt-single-nav" aria-label="Tra cứu" hidden>
+  <button class="action soft tt-nav-pill active" type="button" data-hub-tab="hotels"><span>Khách sạn</span><b class="tt-nav-cnt" id="nav-cnt-hotels">0</b></button>
+  <button class="action soft tt-nav-pill" type="button" data-hub-tab="inventory"><span>Quỹ phòng</span><b class="tt-nav-cnt" id="nav-cnt-inv">0</b></button>
+  <button class="action soft tt-nav-pill" type="button" data-hub-tab="voucher"><span>Commit / Voucher</span><b class="tt-nav-cnt" id="nav-cnt-voucher">0</b></button>
+  <button class="action soft tt-nav-pill" type="button" data-hub-tab="landtours"><span>Landtour &amp; Tour trọn gói</span><b class="tt-nav-cnt" id="nav-cnt-lt">0</b></button>
   <a class="action soft" href="./#stay" data-route="stay">Tra theo kỳ nghỉ</a>
-  <a class="action soft" href="./#catalog" data-route="catalog">Danh mục</a>
-  <a class="action soft" href="./#voucher" data-route="voucher">Voucher / Commit</a>
+  <button class="action soft" type="button" id="p6-chat-open" hidden>Trợ lý AI</button>
   <button class="action soft" type="button" id="tt-landtour-write-open" hidden>Viết bài Landtour / Tour</button>
   <button class="action soft" type="button" id="tt-ctv-approve-open" hidden>Duyệt CTV &amp; Đơn hàng</button>
   <button class="action soft" type="button" id="tt-design-open" hidden>Thiết kế giao diện</button>
   <button class="action soft" type="button" id="tt-ai-connect-open" hidden>Kết nối AI &amp; Email</button>
   <button class="action soft" type="button" id="tt-admins-open" hidden>Phân quyền Nhân sự</button>
   <button class="action soft" type="button" id="p5-workspace-open" hidden>Quản lý</button>
-  <button class="action soft" type="button" id="p6-chat-open" hidden>Trợ lý AI</button>
  </nav>
  <section id="tt-benchmark-hub" class="tt-benchmark-hub p4route" hidden aria-label="Bảng giá nhanh Times Travel"></section>
  <section id="tt-design-studio" class="p4block p5-workspace" hidden aria-label="Thiết kế giao diện và Quản trị">
@@ -199,7 +226,7 @@
    <label>Tỉnh / điểm đến<select id="filter-region" aria-label="Tỉnh / điểm đến"></select></label>
    <label>Hạng sao<select id="filter-stars" aria-label="Hạng sao"></select></label>
   </div>
-  <div id="p4-special" hidden><label>Loại chương trình <select id="filter-kind"><option value="">Tất cả</option><option value="voucher">Voucher</option><option value="commit">Commit</option><option value="top_account">Top Account</option></select></label></div>
+  <div id="p4-special" hidden><label>Loại chương trình <select id="filter-kind"><option value="">Tất cả</option><option value="commit">Commit</option><option value="voucher">Voucher</option></select></label></div>
   <p role="status" id="p4-count" class="p4note"></p><div id="p4-results" class="catalog-grid"></div>
  </section>
  <section id="p4-quote" class="p4route" hidden>
@@ -248,7 +275,25 @@
  </form></div></dialog>
  <dialog id="p4-raw" class="compare-dialog" aria-labelledby="raw-title"><header class="dialog-head"><h2 id="raw-title">Bảng đối chiếu nguồn</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="p4-raw-body"></div></dialog>
  <dialog id="tt-post-modal" class="compare-dialog" aria-labelledby="tt-post-title"><header class="dialog-head"><h2 id="tt-post-title">Tạo bài gửi khách</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body p4input"><textarea id="tt-post-text" rows="11"></textarea><div class="p4controls"><button type="button" class="action p4primary" id="tt-post-copy">Sao chép bài gửi khách</button></div></div></dialog>
- <dialog id="tt-lightbox" class="compare-dialog tt-lightbox-dialog" aria-labelledby="tt-lb-title"><header class="dialog-head"><h2 id="tt-lb-title">Thư viện ảnh &amp; video khách sạn</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="tt-lightbox-body"></div></dialog>
+ <dialog id="tt-lightbox" class="compare-dialog tt-lightbox-dialog" aria-labelledby="tt-lb-title"><header class="dialog-head"><h2 id="tt-lb-title">Thư viện ảnh khách sạn</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="tt-lightbox-body"></div></dialog>
+ <dialog id="tt-contact-modal" class="compare-dialog tt-contact-dialog" aria-labelledby="tt-contact-title">
+  <header class="dialog-head">
+   <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="tt-contact-title">Hỏi phòng với Sale · Liên hệ Times Travel</h2></div>
+   <form method="dialog"><button class="action soft">Đóng</button></form>
+  </header>
+  <div class="compare-body p4input" id="tt-contact-body">
+   <div id="tt-contact-msg-wrap" class="tt-contact-msg-wrap">
+    <textarea id="tt-contact-msg" rows="6" aria-label="Tin nhắn gửi Sale"></textarea>
+    <div class="p4controls">
+     <button type="button" class="action soft" id="tt-contact-copy-msg">Sao chép tin nhắn</button>
+     <button type="button" class="action p4primary" id="tt-contact-send-system" hidden>Gửi yêu cầu trên hệ thống</button>
+    </div>
+   </div>
+   <div class="tt-contact-company" id="tt-contact-company"></div>
+   <div class="tt-contact-search-wrap"><input type="search" id="tt-contact-search" placeholder="Tìm tên nhân viên, chức danh hoặc SĐT…"></div>
+   <div class="tt-contact-list" id="tt-contact-list"></div>
+  </div>
+ </dialog>
  <dialog id="tt-hotel-edit-dialog" class="compare-dialog tt-auth-dialog" aria-labelledby="tt-he-title"><header class="dialog-head"><h2 id="tt-he-title">Sửa giá &amp; thông tin khách sạn (ánh xạ ngược về Sheet)</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body p4input" id="tt-hotel-edit-body"></div></dialog>
  <dialog id="p5-account" class="compare-dialog tt-auth-dialog" aria-labelledby="p5-title">
   <header class="dialog-head">
@@ -274,8 +319,7 @@
     </div>
    </form>
    <div id="p5-demo-roles" class="tt-demo-roles" hidden>
-    <h3>Trải nghiệm nhanh 5 vai trò (Chế độ mẫu · Chưa nối Firebase thật)</h3>
-    <p class="p4note">Dùng để kiểm thử giao diện, phân quyền và toàn bộ nút. Phiên thử vẫn tự nhớ sau khi tải lại trang cho đến khi bấm Đăng xuất.</p>
+    <h3>Chọn nhanh vai trò xem thử</h3>
     <div class="tt-role-grid">
      <button type="button" class="action soft" data-demo-role="ctv">Vào vai CTV</button>
      <button type="button" class="action soft" data-demo-role="sales">Vào vai Sales</button>
@@ -306,7 +350,6 @@
   <div class="p4controls"><button class="action p4primary" type="submit" value="issue">Tạo quyền gửi</button><button class="action soft" type="submit" value="revoke">Thu hồi quyền gửi</button></div></form>
   <form id="p6-assign-form" hidden><div class="p4grid"><label>UID của CTV<input name="ctvUid" required maxlength="128"></label><label>UID của Sales<input name="salesUid" required maxlength="128"></label><label>Lý do<input name="reason" minlength="3" maxlength="180" required></label></div><button class="action p4primary" type="submit">Cập nhật Sales phụ trách</button></form><textarea aria-label="Mã xem một lần" id="p6-admin-code" readonly hidden></textarea><p id="p6-admin-status" role="status"></p></div></dialog>
  <dialog id="p6-voucher-dialog" class="compare-dialog"><header class="dialog-head"><h2>Chiến dịch Voucher &amp; Ưu đãi</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><form class="compare-body p4input" id="p6-voucher-form">
-  <p class="p4note">Thiết lập voucher chào mừng CTV mới hoặc ưu đãi tự động khi đơn hoàn tất đủ điều kiện Tourkit.</p>
   <div class="p4grid">
    <label>Mã chiến dịch<input name="campaignId" maxlength="64" placeholder="welcome-2027" required></label>
    <label>Loại ưu đãi<select name="kind"><option value="WELCOME">Voucher chào mừng đăng ký</option><option value="REWARD">Thưởng đơn hoàn tất</option></select></label>
@@ -339,5 +382,5 @@
  </footer>
 </main>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v3.1"></script><script type="module" src="./assets/pwa.js?v=v3.1"></script>
+<script type="module" src="./assets/prompt4.js?v=v3.2"></script><script type="module" src="./assets/pwa.js?v=v3.2"></script>
 </body></html>

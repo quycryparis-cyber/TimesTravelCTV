@@ -22,26 +22,53 @@ let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>
 const fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
 const FOUNDER_EMAILS=new Set([SUPER_ADMIN_EMAIL]);
 let adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
+const SESSION_HINT_KEY='tt_fb_session_hint_v1';
+function readSessionHint(){
+ try{
+  const raw=localStorage.getItem(SESSION_HINT_KEY);
+  if(!raw)return null;
+  const parsed=JSON.parse(raw);
+  if(!parsed||!parsed.email||!Number.isFinite(parsed.ts)||Date.now()-parsed.ts>30*86400000)return null;
+  return parsed;
+ }catch{return null;}
+}
+function writeSessionHint(acc){
+ try{
+  if(!acc||!acc.email||!client?.remember){localStorage.removeItem(SESSION_HINT_KEY);return;}
+  localStorage.setItem(SESSION_HINT_KEY,JSON.stringify({
+   email:acc.email,isSuperAdmin:Boolean(acc.isSuperAdmin),isAdmin:Boolean(acc.isAdmin),
+   staffRole:acc.staffRole||'ctv',permissions:acc.permissions||{},ts:Date.now()
+  }));
+ }catch{}
+}
+function clearSessionHint(){try{localStorage.removeItem(SESSION_HINT_KEY);}catch{}}
 async function resolveAdminAccess({forceRefresh=false}={}){
  const u=client?.auth?.currentUser;
  if(!u){adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};return adminAccess;}
  const email=String(u.email||'').trim().toLowerCase();
  if(email===SUPER_ADMIN_EMAIL){
   adminAccess={isSuperAdmin:true,isAdmin:true,staffRole:'super_admin',pendingVerify:false,permissions:defaultAdminPermissions(),email,ctvAccount:null};
+  writeSessionHint(adminAccess);
   return adminAccess;
  }
  try{
   if(forceRefresh&&typeof u.reload==='function')await u.reload();
   const tok=await u.getIdToken(Boolean(forceRefresh));
-  const rec=tok?await fsAdminClient.getAdminRecord(email,tok):null;
+  if(!tok)return {isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:null};
+  // Parallel lookup: cut 2 sequential Firestore round-trips into 1!
+  const [rec,ctvAcc]=await Promise.all([
+   fsAdminClient.getAdminRecord(email,tok).catch(()=>null),
+   u.uid?fsAdminClient.getCtvAccount(u.uid,tok).catch(()=>null):Promise.resolve(null)
+  ]);
   if(rec&&rec.active){
    const verified=client.isDemo||u.emailVerified===true;
    const staffRole=rec.staffRole||'admin';
    adminAccess={isSuperAdmin:false,isAdmin:verified,staffRole:verified?staffRole:'ctv',pendingVerify:!verified,permissions:verified?rec.permissions:{},email,ctvAccount:null};
+   if(verified)writeSessionHint(adminAccess);
    return adminAccess;
   }
-  const ctvAcc=tok&&u.uid?await fsAdminClient.getCtvAccount(u.uid,tok):null;
   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:ctvAcc||null};
+  writeSessionHint(adminAccess);
   return adminAccess;
  }catch(_){}
  adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:null};
@@ -193,6 +220,7 @@ function openWorkspace(){
  for(const a of $('p4nav').querySelectorAll('a')){a.classList.remove('active');a.removeAttribute('aria-current');}
  ws.hidden=false;
  if($('p5-workspace-open'))$('p5-workspace-open').classList.add('active');
+ const sticky=$('tt-sticky-backbar');if(sticky){sticky.hidden=false;if($('tt-sticky-title'))$('tt-sticky-title').textContent='Không gian quản lý';}
  const roleLabel=ROLE_LABELS[profile?.role]||'Quản lý';
  say('p5-ws-badge',client.isDemo?'Chế độ trải nghiệm mẫu · '+roleLabel:'Không gian làm việc · '+roleLabel);
  say('p5-ws-title',profile?.fullName||roleLabel);
@@ -362,26 +390,42 @@ export async function initP5(opts={}){
   };
  }
 
+ // Optimistic instant session unlock for remembered devices (<0.15s) while Firebase verifies in background
+ const hint=readSessionHint();
+ if(hint||savedAccessCode()){
+  const gate=$('tt-auth-gate');
+  if(gate){gate.hidden=true;document.body.classList.remove('auth-locked');}
+  if(hint){
+   adminAccess={isSuperAdmin:hint.isSuperAdmin,isAdmin:hint.isAdmin,staffRole:hint.staffRole,pendingVerify:false,permissions:hint.permissions,email:hint.email,ctvAccount:null};
+  }
+ }
+
  let raw=null;
- try{const res=await fetch('./firebase-client-config.json',{cache:'no-store'});if(res.ok)raw=requestConfig(await res.json());}catch{raw=null;}
+ try{const res=await fetch('./firebase-client-config.json',{cache:'default'});if(res.ok)raw=requestConfig(await res.json());}catch{raw=null;}
  client=raw?new RequestClient(raw,readGuest):new DemoWorkflowClient();
 
  // Auto-restore persisted session on page load (browserLocalPersistence or Google redirect result)
  try{
   await client.boot();
-  const redir=await client.finishGoogleRedirect?.();
+  const hasRedirectPending=Boolean(sessionStorage.getItem('tt_google_mode'));
+  const redir=hasRedirectPending?await client.finishGoogleRedirect?.():null;
   if(redir?.error)say('tt-gate-status',authError(redir.error));
   if(client.auth?.currentUser){
    const pendingMode=sessionStorage.getItem('tt_google_mode')||'';
    try{sessionStorage.removeItem('tt_google_mode');}catch(_){}
-   const acc=await resolveAdminAccess({forceRefresh:Boolean(redir&&!redir.error)});
+   const acc=await resolveAdminAccess({forceRefresh:false});
    if(pendingMode==='admin'&&!acc.isSuperAdmin&&!acc.isAdmin){
     await client.logout();
+    clearSessionHint();
     adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
     say('tt-gate-status','Email '+(acc.email||'này')+' chưa được Quản trị viên tối cao ('+SUPER_ADMIN_EMAIL+') cấp quyền quản trị.');
    }else{
     await currentProfile();
    }
+  }else if(hint){
+   // Session expired or signed out elsewhere -> immediately re-lock gate!
+   clearSessionHint();
+   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
   }
  }catch{}
  codeUnlocked=savedAccessCode();
@@ -399,7 +443,7 @@ export async function initP5(opts={}){
    const user=await client.signInWithGoogle({remember,role:adminOnly?'admin':'ctv'});
    if(!user)return; // Redirecting to Google
    try{sessionStorage.removeItem('tt_google_mode');}catch(_){}
-   const acc=await resolveAdminAccess({forceRefresh:true});
+   const acc=await resolveAdminAccess({forceRefresh:false});
    if(adminOnly&&!acc.isSuperAdmin&&!acc.isAdmin){
     await client.logout();
     adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
@@ -429,6 +473,7 @@ export async function initP5(opts={}){
  if($('p5-google-btn'))$('p5-google-btn').onclick=()=>handleGoogleSignIn({adminOnly:false,remember:$('p5-auth-remember')?.checked!==false,statusId:'p5-account-status'});
 
  const performFullLogout=async()=>{
+  clearSessionHint();
   try{await client.logout();}catch(_){}
   tabSeq++;profile=null;codeUnlocked=false;
   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
@@ -465,7 +510,7 @@ export async function initP5(opts={}){
   setGateLoading(true,'Đang xác thực tài khoản…');
   try{
    await client.signIn(email,pw,{remember});
-   await resolveAdminAccess({forceRefresh:true});
+   await resolveAdminAccess({forceRefresh:false});
    await currentProfile();
    say('tt-gate-status','');
    state();
@@ -486,7 +531,7 @@ export async function initP5(opts={}){
     const tok=u?await u.getIdToken():null;
     if(u&&tok)await fsAdminClient.createCtvAccount(u.uid,{email,fullName,phone,area},tok);
    }catch(_){}
-   await resolveAdminAccess({forceRefresh:true});
+   await resolveAdminAccess({forceRefresh:false});
    if(client.isDemo||client.config.sparkAuthOnly){
     await activeRpc('registerCtv',{profile:{fullName,phone,area,email}},{guest:false});
     await currentProfile();
@@ -543,7 +588,7 @@ export async function initP5(opts={}){
   setGateLoading(true,'Đang xác thực Quản trị viên…');
   try{
    await client.signIn(email,pw,{remember});
-   const acc=await resolveAdminAccess({forceRefresh:true});
+   const acc=await resolveAdminAccess({forceRefresh:false});
    if(acc.isSuperAdmin||acc.isAdmin){
     await currentProfile();
     say('tt-gate-status','');

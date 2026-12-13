@@ -92,8 +92,9 @@ test('v3.0: 5 roles, 10 granular permissions, CTV approval & LandtourEditor XSS 
   assert.ok(!clean.includes('onerror='), 'Must strip event handlers');
   assert.ok(clean.includes('<table>') && clean.includes('<b>Bà Nà</b>'), 'Must keep tables and formatting');
 
-  // BenchmarkHub replaces Vé đoàn with Landtour & Tour trọn gói
-  assert.ok(bh.includes('Landtour & Tour trọn gói'), 'BenchmarkHub must have Landtour & Tour trọn gói tab');
+  // Single-row navigation in index.html + BenchmarkHub replace Vé đoàn with Landtour & Tour trọn gói
+  const idxHtml = fs.readFileSync('d:/TimesTravelCTV/index.html', 'utf8');
+  assert.ok(bh.includes('Landtour & Tour trọn gói') || idxHtml.includes('Landtour &amp; Tour trọn gói'), 'Portal must have Landtour & Tour trọn gói tab');
   assert.ok(!bh.includes('Vé đoàn / Combo'), 'BenchmarkHub must replace Vé đoàn / Combo');
   assert.ok(ds.includes('renderLandtourEditor') && ds.includes('renderCtvOrdersTab'), 'DesignStudio must include LandtourEditor and CTV/Orders tabs');
 
