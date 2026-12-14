@@ -33,8 +33,8 @@
 }
 
 body.prompt4{
-  background:radial-gradient(circle at 92% -4%,rgba(246,151,159,.18),transparent 42%),
-             radial-gradient(circle at 6% 12%,rgba(236,87,153,.10),transparent 36%),
+  background:radial-gradient(circle at 92% -4%,rgba(19,60,49,.07),transparent 42%),
+             radial-gradient(circle at 6% 12%,rgba(196,123,91,.07),transparent 36%),
              var(--tt-paper);
   color:var(--tt-ink);
   min-height:100dvh;
@@ -992,9 +992,9 @@ body.prompt4.auth-locked > main{display:none!important}
   display:grid;
   place-items:center;
   padding:clamp(1rem,4vw,2rem);
-  background:radial-gradient(circle at 85% 10%,rgba(246,151,159,.28),transparent 46%),
-             radial-gradient(circle at 12% 88%,rgba(214,51,118,.18),transparent 42%),
-             #FFF7FA;
+  background:radial-gradient(circle at 85% 10%,rgba(19,60,49,.09),transparent 46%),
+             radial-gradient(circle at 12% 88%,rgba(196,123,91,.10),transparent 42%),
+             #F6F4EF;
 }
 .tt-gate-card{
   width:min(680px,100%);
@@ -1891,8 +1891,20 @@ body.tt-quiet-luxury .tt-gate-tabs button[aria-selected="true"]{
 }
 body.tt-quiet-luxury .tt-install-cta{
   background:var(--tt-banner-bg)!important;
-  color:#F8F7F3!important;
+  color:#FFFFFF!important;
   border-color:var(--tt-banner-bg)!important;
+  justify-content:center;
+  text-align:center;
+}
+body.tt-quiet-luxury .tt-install-cta:hover{
+  background:#0E2E26!important;
+  color:#FFFFFF!important;
+}
+body.tt-quiet-luxury .tt-install-cta strong,
+body.tt-quiet-luxury .tt-install-cta .tt-install-cta-copy,
+body.tt-quiet-luxury .tt-install-cta .tt-install-cta-copy strong,
+body.tt-quiet-luxury .tt-install-cta .tt-install-cta-copy small{
+  color:#FFFFFF!important;
 }
 
 /* Harmonize Ville De Mont Sheet Table with Quiet Luxury Emerald & Copper */
@@ -2212,14 +2224,15 @@ body.auth-locked #demo-banner{
   background:#EDF4F0 !important;
   color:#0E2E26 !important;
 }
-.tt-quiet-luxury .tt-install-cta{
-  background:#F2F6F3 !important;
-  color:#133C31 !important;
-  border:1.5px solid #B7C9BF !important;
+body.tt-quiet-luxury .tt-install-cta{
+  background:#133C31 !important;
+  color:#FFFFFF !important;
+  border:1.5px solid #133C31 !important;
 }
-.tt-quiet-luxury .tt-install-cta:hover{
-  background:#E4EFE8 !important;
-  border-color:#133C31 !important;
+body.tt-quiet-luxury .tt-install-cta:hover{
+  background:#0E2E26 !important;
+  color:#FFFFFF !important;
+  border-color:#0E2E26 !important;
 }
 .tt-quiet-luxury .p4primary,
 .tt-quiet-luxury .p4nav .action.active{
