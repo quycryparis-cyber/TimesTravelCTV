@@ -1139,6 +1139,27 @@ async function renderRoute({restore}={}){
     canEditHotel:()=>canEditHotel(),
     canManagePhotos:()=>canManagePhotos(),
     canViewPilotAllotment:()=>canManagePhotos(),
+    canManageAllotmentVisibility:()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.inventory_flights)),
+    loadAllotmentHub:async()=>{
+     const isStaff=canManagePhotos();
+     const [syncStatus,visibility]=await Promise.all([
+      fsClient.fetchAllotmentSyncStatus(),
+      fsClient.fetchAllotmentVisibilityMap()
+     ]);
+     let funds=[];
+     if(isStaff&&fbUserState.logged){
+      const tok=await fbUserState.getToken();
+      if(tok)funds=await fsClient.fetchStaffAllotmentFunds(tok).catch(()=>[]);
+     }else{
+      funds=await fsClient.fetchCtvVisibleAllotmentFunds().catch(()=>[]);
+     }
+     return {syncStatus,visibility,funds};
+    },
+    onToggleAllotmentCtvVisibility:async(fundDoc,nextVisible,ctvSafeDoc)=>{
+     const tok=await fbUserState.getToken();
+     if(!tok)throw Error('Cần đăng nhập Quản trị viên.');
+     return fsClient.setAllotmentCtvVisibility(fundDoc,nextVisible,ctvSafeDoc,tok,fbUserState.email||'');
+    },
     loadPilotAllotment:async id=>{
      if(!fbUserState.logged)return null;
      const tok=await fbUserState.getToken();

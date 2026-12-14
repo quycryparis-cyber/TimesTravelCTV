@@ -169,9 +169,19 @@ export function listStayDates(fromDate, toDate) {
  * Multi-night strict stay check:
  * Confirms AVAILABLE ONLY IF every single night has verified sellable pool >= roomsNeeded for exact roomType.
  */
-export function evaluateMultiNightStay(allotmentDoc, { roomType, fromDate, toDate, roomsNeeded = 1 } = {}) {
+export function evaluateMultiNightStay(allotmentDoc, { roomType, fromDate, toDate, roomsNeeded = 1, syncStatus = null } = {}) {
   const nightsNeeded = listStayDates(fromDate, toDate);
   if (!nightsNeeded.length) return { status: 'NEED_SALES_CHECK', label: 'Chọn ngày hợp lệ', minAvailable: null, nights: [] };
+  // FAIL-CLOSED RULE: If sync errored or is explicitly unhealthy, NEVER confirm room availability!
+  if ((syncStatus && syncStatus.ok === false) || allotmentDoc?.syncHealthy === false) {
+    return {
+      status: 'NEED_SALES_CHECK',
+      syncError: true,
+      label: 'Dữ liệu quỹ chưa cập nhật — Cần Sales kiểm quỹ trực tiếp (không xác nhận còn phòng)',
+      minAvailable: null,
+      nights: nightsNeeded.map(dt => ({ date: dt, status: 'NEED_SALES_CHECK', available: null, pools: [], note: 'Chưa cập nhật mới nhất' }))
+    };
+  }
   const targetRoom = normKey(roomType);
   const rows = Array.isArray(allotmentDoc?.nights) ? allotmentDoc.nights : [];
 
@@ -232,6 +242,28 @@ export function evaluateMultiNightStay(allotmentDoc, { roomType, fromDate, toDat
 /**
  * Defense-in-depth sanitizer ensuring zero NET / Tourkit / deposit / guest fields ever leave the server.
  */
+export function sanitizeCtvAllotmentExport(doc) {
+  return {
+    fundId: String(doc?.fundId || doc?.hotelCode || ''),
+    fundName: String(doc?.fundName || doc?.hotelName || ''),
+    fundType: doc?.fundType === 'lock_pool' ? 'lock_pool' : 'allotment',
+    hotelCode: String(doc?.hotelCode || ''),
+    hotelId: String(doc?.hotelId || ''),
+    hotelName: String(doc?.hotelName || doc?.fundName || ''),
+    reconciledAt: doc?.reconciledAt || null,
+    updatedAt: doc?.updatedAt || new Date().toISOString(),
+    roomTypes: Array.isArray(doc?.roomTypes) ? [...new Set(doc.roomTypes.map(String))] : [],
+    nights: (Array.isArray(doc?.nights) ? doc.nights : []).map(n => ({
+      date: String(n.date || '').slice(0, 10),
+      roomType: String(n.roomType || ''),
+      poolKind: n.poolKind === 'lock' ? 'lock' : 'contract',
+      available: Number.isInteger(n.available) ? n.available : null,
+      status: ['AVAILABLE', 'SOLD_OUT', 'NEED_SALES_CHECK'].includes(n.status) ? n.status : 'NEED_SALES_CHECK',
+      releaseDate: n.releaseDate ? String(n.releaseDate).slice(0, 10) : null
+    }))
+  };
+}
+
 export function sanitizeAllotmentExport(doc) {
   return {
     hotelCode: String(doc?.hotelCode || ''),

@@ -556,6 +556,97 @@ export class FirestoreCatalog {
     return null;
   }
 
+  async fetchAllotmentSyncStatus() {
+    try {
+      const doc = await this._getDoc('portal_public/allotment_sync_status');
+      if (!doc) return { ok: null, lastSuccessAt: '', lastAttemptAt: '', fundCount: 0, lastError: '' };
+      return {
+        ok: doc.ok === true ? true : (doc.ok === false ? false : null),
+        lastSuccessAt: String(doc.lastSuccessAt || ''),
+        lastAttemptAt: String(doc.lastAttemptAt || ''),
+        fundCount: Number(doc.fundCount || 0),
+        lastError: String(doc.lastError || '')
+      };
+    } catch (_) {
+      return { ok: false, lastSuccessAt: '', lastAttemptAt: '', fundCount: 0, lastError: 'NETWORK_ERROR' };
+    }
+  }
+
+  async fetchAllotmentVisibilityMap() {
+    try {
+      const res = await this.fetcher(`${this.base}/portal_allotment_visibility?pageSize=100`, {
+        method: 'GET', mode: 'cors', cache: 'no-store', signal: AbortSignal.timeout(this.signalMs)
+      });
+      if (!res.ok) return {};
+      const data = await res.json();
+      const map = {};
+      for (const d of (data.documents || [])) {
+        const parsed = parseDocFields(d);
+        const fid = parsed.fundId || String(d.name || '').split('/').pop();
+        if (fid) map[fid] = { ctvVisible: parsed.ctvVisible === true, updatedBy: parsed.updatedBy || '', updatedAt: parsed.updatedAt || '' };
+      }
+      return map;
+    } catch (_) { return {}; }
+  }
+
+  async fetchStaffAllotmentFunds(idToken) {
+    if (!idToken) return [];
+    const res = await this.fetcher(`${this.base}/portal_allotment_staff?pageSize=100`, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + idToken },
+      mode: 'cors', cache: 'no-store', signal: AbortSignal.timeout(this.signalMs)
+    });
+    if (res.status === 404) return [];
+    if (!res.ok) throw Object.assign(Error('ALLOTMENT_STAFF_DENIED'), { status: res.status });
+    const data = await res.json();
+    const out = [];
+    for (const d of (data.documents || [])) {
+      const parsed = parseDocFields(d);
+      if (!parsed.json) continue;
+      try { out.push(JSON.parse(parsed.json)); } catch (_) {}
+    }
+    return out.sort((a, b) => String(a.fundName || a.hotelName || '').localeCompare(String(b.fundName || b.hotelName || ''), 'vi'));
+  }
+
+  async fetchCtvVisibleAllotmentFunds() {
+    const vis = await this.fetchAllotmentVisibilityMap();
+    const allowedIds = Object.entries(vis).filter(([, v]) => v.ctvVisible === true).map(([k]) => k);
+    if (!allowedIds.length) return [];
+    const fetched = await Promise.all(allowedIds.map(async fid => {
+      try {
+        const doc = await this._getDoc(`portal_allotment_ctv/${encodeURIComponent(fid)}`);
+        return doc && typeof doc.json === 'string' ? JSON.parse(doc.json) : null;
+      } catch (_) { return null; }
+    }));
+    return fetched.filter(Boolean).sort((a, b) => String(a.fundName || a.hotelName || '').localeCompare(String(b.fundName || b.hotelName || ''), 'vi'));
+  }
+
+  async setAllotmentCtvVisibility(fundDoc, ctvVisible, ctvSafeDoc, idToken, actorEmail = '') {
+    if (!fundDoc?.fundId || !idToken) throw Error('MISSING_AUTH_OR_FUND');
+    const fid = encodeURIComponent(fundDoc.fundId);
+    const now = new Date().toISOString();
+    await this._patchDoc(`portal_allotment_visibility/${fid}`, {
+      fundId: String(fundDoc.fundId),
+      fundName: String(fundDoc.fundName || fundDoc.hotelName || fundDoc.fundId),
+      ctvVisible: Boolean(ctvVisible),
+      updatedBy: String(actorEmail || ''),
+      updatedAt: now
+    }, idToken);
+    if (ctvVisible && ctvSafeDoc) {
+      await this._patchDoc(`portal_allotment_ctv/${fid}`, {
+        fundId: String(fundDoc.fundId),
+        fundName: String(ctvSafeDoc.fundName || ctvSafeDoc.hotelName || fundDoc.fundId),
+        hotelId: String(ctvSafeDoc.hotelId || ''),
+        ctvVisible: true,
+        updatedAt: now,
+        json: JSON.stringify(ctvSafeDoc)
+      }, idToken);
+    } else {
+      await this._deleteDoc(`portal_allotment_ctv/${fid}`, idToken);
+    }
+    return { fundId: fundDoc.fundId, ctvVisible: Boolean(ctvVisible), updatedAt: now };
+  }
+
   async fetchCtvProfile(uid, idToken) {
     if (!uid || !idToken) return null;
     try {

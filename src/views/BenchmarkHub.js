@@ -8,7 +8,7 @@ import { bindTableImageButton } from '../TableImageExporter.js';
 import { sanitizeRichHtml, buildLandtourPostText } from './LandtourEditor.js';
 import { matchingProductBonuses, openIncentiveDetailModal } from './CtvTools.js';
 import { renderSupportHomeBlock } from './SupportIntake.js';
-import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay } from '../AllotmentEngine.js';
+import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay, sanitizeCtvAllotmentExport } from '../AllotmentEngine.js';
 
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -600,6 +600,180 @@ export function createBenchmarkHub(host, opts) {
       btn('Trang chủ', () => { state.selectedId = null; state.tab = 'hotels'; state.q = ''; state.province = ''; state.markup = 0; state.customMarkup = ''; draw(); }, 'action soft')
     );
     return nav;
+  }
+
+  function formatViTimestamp(iso) {
+    if (!iso) return 'Chưa có dữ liệu';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' }).format(d);
+  }
+
+  let allotmentHubCache = null;
+  let allotmentFilter = { kind: 'all', from: '', to: '', rooms: 1 };
+
+  function renderAllotmentHubPane(rightPane) {
+    rightPane.replaceChildren();
+    const isStaff = Boolean(opts.canViewPilotAllotment?.());
+    const canToggleCtv = Boolean(opts.canManageAllotmentVisibility?.());
+    const sec = el('section', undefined, 'tt-hot-section tt-allotment-hub');
+    const head = el('div', undefined, 'ds-sec-head');
+    head.append(
+      el('h2', isStaff ? 'Quỹ phòng Ôm & Allotment (Toàn hệ thống)' : 'Quỹ phòng đang mở'),
+      btn('Làm mới quỹ', () => { allotmentHubCache = null; renderAllotmentHubPane(rightPane); }, 'action soft')
+    );
+    sec.append(head);
+
+    const statusBar = el('div', undefined, 'tt-allot-sync-bar');
+    const body = el('div', undefined, 'tt-allot-hub-body');
+    body.append(el('p', 'Đang tải dữ liệu quỹ phòng…', 'p4note'));
+    sec.append(statusBar, body);
+    rightPane.append(sec);
+
+    const drawFunds = (bundle) => {
+      const syncStatus = bundle?.syncStatus || { ok: null, lastSuccessAt: '', lastError: '' };
+      const funds = Array.isArray(bundle?.funds) ? bundle.funds : [];
+      const visMap = bundle?.visibility || {};
+
+      statusBar.replaceChildren();
+      if (syncStatus.ok === false) {
+        statusBar.className = 'tt-allot-sync-bar warn';
+        statusBar.append(
+          el('strong', 'Dữ liệu quỹ chưa cập nhật mới nhất — không xác nhận còn phòng.'),
+          el('span', syncStatus.lastSuccessAt ? 'Đồng bộ thành công gần nhất: ' + formatViTimestamp(syncStatus.lastSuccessAt) : 'Chưa đồng bộ thành công lần nào.')
+        );
+      } else {
+        statusBar.className = 'tt-allot-sync-bar ok';
+        statusBar.append(
+          el('strong', 'Đồng bộ quỹ gần nhất: ' + formatViTimestamp(syncStatus.lastSuccessAt || funds[0]?.updatedAt || '')),
+          el('span', `${funds.length} quỹ đang hiển thị`)
+        );
+      }
+
+      body.replaceChildren();
+      if (!funds.length) {
+        body.append(
+          el('p', isStaff ? 'Chưa có dữ liệu quỹ đồng bộ từ Sheet QUỸ ÔM TIMES TRAVEL.' : 'Hiện chưa có quỹ phòng mở trực tiếp cho CTV.', 'p4note'),
+          btn('Hỏi phòng Sale', () => opts.onAskSales({ id: 'allotment', hotelName: 'Kiểm quỹ phòng Times Travel', province: '' }), 'action p4primary')
+        );
+        return;
+      }
+
+      const defFrom = allotmentFilter.from || new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+      const defTo = allotmentFilter.to || new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+      allotmentFilter.from = defFrom;
+      allotmentFilter.to = defTo;
+
+      const ctrl = el('div', undefined, 'tt-allotment-ctrl tt-allot-hub-ctrl');
+      const selKind = el('select');
+      for (const [k, l] of [['all', 'Tất cả quỹ (' + funds.length + ')'], ['allotment', 'Quỹ Allotment'], ['lock_pool', 'Quỹ Ôm / Lock']]) {
+        const o = el('option', l); o.value = k; if (allotmentFilter.kind === k) o.selected = true; selKind.append(o);
+      }
+      const iFrom = el('input'); iFrom.type = 'date'; iFrom.value = defFrom; iFrom.setAttribute('aria-label', 'Ngày nhận phòng');
+      const iTo = el('input'); iTo.type = 'date'; iTo.value = defTo; iTo.setAttribute('aria-label', 'Ngày trả phòng');
+      const iRooms = el('input'); iRooms.type = 'number'; iRooms.min = '1'; iRooms.max = '30'; iRooms.value = String(allotmentFilter.rooms || 1); iRooms.setAttribute('aria-label', 'Số phòng');
+      ctrl.append(selKind, iFrom, iTo, iRooms);
+      body.append(ctrl);
+
+      const listWrap = el('div', undefined, 'tt-allot-cards');
+      body.append(listWrap);
+
+      const renderCards = () => {
+        listWrap.replaceChildren();
+        const qk = normalize(state.q);
+        const shown = funds.filter(f => {
+          if (allotmentFilter.kind !== 'all' && f.fundType !== allotmentFilter.kind) return false;
+          if (qk && !normalize([f.fundName, f.hotelName, f.hotelCode, f.sourceTab].filter(Boolean).join(' ')).includes(qk)) return false;
+          return true;
+        });
+        if (!shown.length) {
+          listWrap.append(el('p', 'Không có quỹ khớp bộ lọc.', 'p4note'));
+          return;
+        }
+        for (const fund of shown) {
+          const card = el('article', undefined, 'p4block tt-allot-fund-card');
+          const cHead = el('div', undefined, 'ds-sec-head');
+          const titleBox = el('div');
+          titleBox.append(
+            el('span', fund.fundType === 'lock_pool' ? 'Quỹ Ôm / Lock' : 'Allotment', 'tt-role-pill'),
+            el('strong', ' ' + (fund.fundName || fund.hotelName || fund.fundId))
+          );
+          const headActs = el('div', undefined, 'p4controls');
+          if (canToggleCtv) {
+            const isCtvOn = Boolean(visMap[fund.fundId]?.ctvVisible);
+            const tBtn = btn(isCtvOn ? 'Cho CTV xem: Đang BẬT' : 'Cho CTV xem: Đang TẮT', async () => {
+              tBtn.disabled = true;
+              const nextVal = !Boolean(visMap[fund.fundId]?.ctvVisible);
+              try {
+                const res = await opts.onToggleAllotmentCtvVisibility?.(fund, nextVal, sanitizeCtvAllotmentExport(fund));
+                if (res) {
+                  visMap[fund.fundId] = { ctvVisible: nextVal, updatedAt: res.updatedAt };
+                  tBtn.textContent = nextVal ? 'Cho CTV xem: Đang BẬT' : 'Cho CTV xem: Đang TẮT';
+                  tBtn.className = nextVal ? 'action p4primary' : 'action soft';
+                }
+              } catch (_) {
+                tBtn.textContent = 'Lỗi cập nhật quyền';
+              } finally {
+                tBtn.disabled = false;
+              }
+            }, isCtvOn ? 'action p4primary' : 'action soft');
+            headActs.append(tBtn);
+          }
+          if (fund.hotelId && state.hotels.some(h => h.id === fund.hotelId)) {
+            headActs.append(btn('Mở bảng giá KS', () => selectHotel(fund.hotelId), 'action soft'));
+          }
+          cHead.append(titleBox, headActs);
+          card.append(cHead);
+
+          const rooms = Array.isArray(fund.roomTypes) && fund.roomTypes.length ? fund.roomTypes : [];
+          if (!rooms.length) {
+            card.append(el('p', 'Cần Sales kiểm quỹ', 'tt-al-badge warn'));
+          } else {
+            const w = el('div', undefined, 'p4scroll');
+            const tbl = el('table', undefined, 'p4table tt-allot-tbl');
+            const th = el('thead'), hr = el('tr');
+            for (const h of ['Hạng phòng', 'Tình trạng kỳ ở', 'Chi tiết từng đêm']) hr.append(el('th', h));
+            th.append(hr); tbl.append(th);
+            const tb = el('tbody');
+            for (const rt of rooms) {
+              const ev = evaluateMultiNightStay(fund, {
+                roomType: rt,
+                fromDate: allotmentFilter.from,
+                toDate: allotmentFilter.to,
+                roomsNeeded: Math.max(1, Number(allotmentFilter.rooms || 1)),
+                syncStatus
+              });
+              const tr = el('tr');
+              const cls = ev.status === 'AVAILABLE' ? 'tt-al-badge ok' : (ev.status === 'SOLD_OUT' ? 'tt-al-badge out' : 'tt-al-badge warn');
+              const tdStat = el('td');
+              tdStat.append(el('span', ev.label, cls));
+              const nightSummary = ev.nights.map(n => `${viDate(n.date).slice(0, 5)}: ${n.note}`).join(' · ');
+              tr.append(el('th', rt), tdStat, el('td', nightSummary));
+              tb.append(tr);
+            }
+            tbl.append(tb); w.append(tbl); card.append(w);
+          }
+          listWrap.append(card);
+        }
+      };
+
+      selKind.onchange = () => { allotmentFilter.kind = selKind.value; renderCards(); };
+      iFrom.onchange = () => { allotmentFilter.from = iFrom.value; renderCards(); };
+      iTo.onchange = () => { allotmentFilter.to = iTo.value; renderCards(); };
+      iRooms.oninput = () => { allotmentFilter.rooms = Math.max(1, Number(iRooms.value || 1)); renderCards(); };
+      renderCards();
+    };
+
+    if (allotmentHubCache) {
+      drawFunds(allotmentHubCache);
+      return;
+    }
+    Promise.resolve(opts.loadAllotmentHub?.()).then(bundle => {
+      allotmentHubCache = bundle || { syncStatus: { ok: false }, funds: [], visibility: {} };
+      drawFunds(allotmentHubCache);
+    }).catch(() => {
+      drawFunds({ syncStatus: { ok: false, lastError: 'LOAD_ERROR' }, funds: [], visibility: {} });
+    });
   }
 
   function renderInventoryDetail(rightPane, inv) {
@@ -1368,7 +1542,7 @@ export function createBenchmarkHub(host, opts) {
       const hotels = getFilteredHotels();
       if (state.tab !== 'landtours' && state.tab !== 'inventory') left.append(el('p', `${hotels.length} khách sạn${state.province ? ' · ' + state.province : ''}`, 'tt-list-meta'));
       if (state.tab === 'inventory' && !(state.siteContent.inventory || []).length) {
-        left.append(el('p', 'Chưa có quỹ phòng sẵn nào. Quản trị viên có thể cập nhật trong mục Quỹ phòng sẵn.', 'p4note'));
+        left.append(el('p', 'Xem bảng Quỹ phòng Ôm & Allotment ở khung bên phải.', 'p4note'));
       }
       let curProv = null;
       for (const h of hotels) {
@@ -1439,6 +1613,8 @@ export function createBenchmarkHub(host, opts) {
     } else if (state.selectedId) {
       const h = state.hotels.find(x => x.id === state.selectedId);
       if (h) renderHotelDetail(right, h); else renderHomeRight(right);
+    } else if (state.tab === 'inventory') {
+      renderAllotmentHubPane(right);
     } else if (state.tab === 'landtours') {
       renderLandtoursGrid(right);
     } else if (state.tab === 'tickets') {

@@ -2579,3 +2579,30 @@ body.tt-header-collapsed .tt-company-strip{
   .tt-gate-panel{padding:.3rem .9rem .7rem !important}
   .tt-gate-install{padding:0 .9rem .7rem !important}
 }
+
+/* Dedicated Allotment & Quỹ Ôm Hub (v4.3) */
+.tt-allot-sync-bar{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:.45rem;
+  padding:.58rem .85rem;
+  border-radius:.72rem;
+  margin-bottom:.75rem;
+  font-size:.86rem;
+}
+.tt-allot-sync-bar.ok{
+  background:#ECFDF5;
+  color:#065F46;
+  border:1px solid #A7F3D0;
+}
+.tt-allot-sync-bar.warn{
+  background:#FEF2F2;
+  color:#991B1B;
+  border:1.5px solid #FCA5A5;
+}
+.tt-allot-hub-ctrl{margin-bottom:.75rem}
+.tt-allot-cards{display:grid;gap:.85rem}
+.tt-allot-fund-card{margin:0}
+.tt-allot-tbl th{text-align:left;font-weight:700}
