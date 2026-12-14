@@ -8,6 +8,7 @@ import { bindTableImageButton } from '../TableImageExporter.js';
 import { sanitizeRichHtml, buildLandtourPostText } from './LandtourEditor.js';
 import { matchingProductBonuses, openIncentiveDetailModal } from './CtvTools.js';
 import { renderSupportHomeBlock } from './SupportIntake.js';
+import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay } from '../AllotmentEngine.js';
 
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -861,6 +862,72 @@ export function createBenchmarkHub(host, opts) {
         }, 'action p4primary')
       );
       detailBody.append(photoAlert);
+    }
+
+    // Sales-Only Pilot Allotment Panel (Prince Đà Nẵng & Marriott Non Nước — HIDDEN 100% for regular CTVs!)
+    const pilotDef = Object.entries(PILOT_HOTEL_MAP).find(([, v]) => v.hotelId === hotel.id);
+    if (pilotDef && opts.canViewPilotAllotment?.() && typeof opts.loadPilotAllotment === 'function') {
+      const pilotBox = el('section', undefined, 'tt-allotment-pilot-box');
+      pilotBox.append(
+        el('div', `Kiểm quỹ phòng nội bộ (Thí điểm Sales · ${pilotDef[0]})`, 'tt-allotment-pilot-head'),
+        el('p', 'Đang tải dữ liệu quỹ phòng đối chiếu…', 'p4note')
+      );
+      detailBody.append(pilotBox);
+      opts.loadPilotAllotment(hotel.id).then(alDoc => {
+        if (mySeq !== detailRenderSeq || state.selectedId !== hotel.id) return;
+        pilotBox.replaceChildren(el('div', `Kiểm quỹ phòng nội bộ (Thí điểm Sales · ${pilotDef[0]})`, 'tt-allotment-pilot-head'));
+        if (!alDoc || !Array.isArray(alDoc.nights) || !alDoc.nights.length) {
+          pilotBox.append(el('p', 'Chưa đồng bộ quỹ phòng thí điểm cho khách sạn này. Quản trị viên có thể chạy menu "Đồng bộ Quỹ phòng Thí điểm (Prince & Marriott)" trên Sheet 3.', 'p4note'));
+          return;
+        }
+        const recTxt = alDoc.reconciledAt ? `Đối chiếu lúc: ${String(alDoc.reconciledAt).slice(0, 16).replace('T', ' ')} · ` : '';
+        pilotBox.append(el('p', `${recTxt}Chỉ hiển thị cho tài khoản Sales / Quản trị (ẩn với CTV). Không lộ giá NET, tiền cọc hay mã booking khách.`, 'p4note'));
+
+        const ctrl = el('div', undefined, 'tt-allotment-ctrl p4input');
+        const selRoom = el('select');
+        for (const rt of (alDoc.roomTypes || [])) { const o = el('option', rt); o.value = rt; selRoom.append(o); }
+        const firstDate = alDoc.nights.find(n => n.status === 'AVAILABLE')?.date || alDoc.nights[0]?.date || '2027-01-01';
+        const nextIso = iso => new Date(Date.parse(iso + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+        const iFrom = el('input'); iFrom.type = 'date'; iFrom.value = firstDate;
+        const iTo = el('input'); iTo.type = 'date'; iTo.value = nextIso(nextIso(firstDate));
+        const iRooms = el('input'); iRooms.type = 'number'; iRooms.min = '1'; iRooms.max = '20'; iRooms.value = '1'; iRooms.style.maxWidth = '76px';
+        ctrl.append(selRoom, iFrom, iTo, iRooms);
+        const resultHost = el('div', undefined, 'tt-allotment-res');
+        const evalNow = () => {
+          const ev = evaluateMultiNightStay(alDoc, {
+            roomType: selRoom.value,
+            fromDate: iFrom.value,
+            toDate: iTo.value,
+            roomsNeeded: Math.max(1, Number(iRooms.value) || 1)
+          });
+          resultHost.replaceChildren();
+          const badgeCls = ev.status === 'AVAILABLE' ? 'tt-al-badge ok' : (ev.status === 'SOLD_OUT' ? 'tt-al-badge out' : 'tt-al-badge warn');
+          resultHost.append(el('p', ev.label, badgeCls));
+          if (ev.nights.length) {
+            const w = el('div', undefined, 'p4scroll');
+            const tbl = el('table', undefined, 'p4table tt-sheet-rate-table');
+            const th = el('thead'), hr = el('tr');
+            for (const c of ['Đêm ở', 'Trạng thái', 'Còn bán', 'Mã quỹ / Loại']) hr.append(el('th', c));
+            th.append(hr); tbl.append(th);
+            const tb = el('tbody');
+            for (const n of ev.nights) {
+              const tr = el('tr');
+              const poolStr = (n.pools || []).map(p => `${p.poolCode} (${p.poolKind === 'lock' ? 'Lock' : 'HĐ'}${p.releaseDate ? ', nhả ' + viDate(p.releaseDate) : ''})`).join('; ') || '—';
+              tr.append(
+                el('td', viDate(n.date)),
+                el('td', ALLOTMENT_STATUS_LABELS[n.status] || n.status),
+                el('td', Number.isInteger(n.available) ? String(n.available) : '—'),
+                el('td', poolStr)
+              );
+              tb.append(tr);
+            }
+            tbl.append(tb); w.append(tbl); resultHost.append(w);
+          }
+        };
+        selRoom.onchange = evalNow; iFrom.onchange = evalNow; iTo.onchange = evalNow; iRooms.oninput = evalNow;
+        pilotBox.append(ctrl, resultHost);
+        evalNow();
+      }).catch(() => {});
     }
 
     // ALBUM TAB VIEW

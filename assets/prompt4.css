@@ -2129,3 +2129,27 @@ body.tt-quiet-luxury .tt-sheet-sec-bar{
   .tt-mqb-price small{font-size:.72rem;color:var(--tt-muted-ql)}
   .tt-mqb-price strong{font-size:.94rem;color:var(--tt-banner-bg)}
 }
+
+/* Sales-Only Pilot Allotment Box (v4.1 — Prince & Marriott Non Nước) */
+.tt-allotment-pilot-box{
+  border:1.5px solid #B7C9BF;
+  background:#F4F8F5;
+  border-radius:.72rem;
+  padding:.75rem .9rem;
+  margin-bottom:.75rem;
+  display:grid;
+  gap:.5rem;
+}
+.tt-allotment-pilot-head{
+  font-weight:850;
+  font-size:.9rem;
+  color:var(--tt-banner-bg);
+  text-transform:uppercase;
+  letter-spacing:.02em;
+}
+.tt-allotment-ctrl{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}
+.tt-allotment-ctrl select,.tt-allotment-ctrl input{flex:1 1 135px;min-height:36px}
+.tt-al-badge{margin:.15rem 0 .45rem;padding:.38rem .72rem;border-radius:.55rem;font-weight:800;font-size:.88rem;display:inline-block}
+.tt-al-badge.ok{background:#DCFCE7;color:#14532D}
+.tt-al-badge.out{background:#FEE2E2;color:#991B1B}
+.tt-al-badge.warn{background:#FEF3C7;color:#92400E}

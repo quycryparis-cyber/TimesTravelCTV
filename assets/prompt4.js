@@ -1043,6 +1043,12 @@ async function renderRoute({restore}={}){
     canWriteContent:()=>canWriteContent(),
     canEditHotel:()=>canEditHotel(),
     canManagePhotos:()=>canManagePhotos(),
+    canViewPilotAllotment:()=>canManagePhotos(),
+    loadPilotAllotment:async id=>{
+     if(!fbUserState.logged)return null;
+     const tok=await fbUserState.getToken();
+     return tok?fsClient.fetchPilotAllotment(id,tok):null;
+    },
     onOpenAiPhotoHelper:({hotel,currentCount,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl),
     onOpenLandtourEditor:tourId=>openDesignStudio('landtours',{editTourId:tourId}),
     onEditHotel:h=>openHotelEditDialog(h),

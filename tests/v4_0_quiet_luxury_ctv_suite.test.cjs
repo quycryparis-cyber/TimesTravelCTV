@@ -12,7 +12,7 @@ test('v4.0 Quiet Luxury Brand & QTV Theme Customizer: #133C31 emerald, #C47B5B c
   const ds = read('d:/TimesTravelCTV/src/views/DesignStudio.js');
   const p4 = read('d:/TimesTravelCTV/assets/prompt4.js');
 
-  assert.match(html, /meta name="times-release" content="v4\.0-pro"/);
+  assert.match(html, /meta name="times-release" content="v4\.\d+-pro"/);
   assert.match(html, /meta name="theme-color" content="#133C31"/);
   assert.match(html, /Playfair\+Display/);
   assert.match(html, /Be\+Vietnam\+Pro/);
@@ -42,14 +42,14 @@ test('v4.0 Forced Version Sync (PWA) & iPhone Detail Hang Fix: uncloseable 1-but
   const pd = read('d:/TimesTravelCTV/src/PortalData.js');
   const bh = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
 
-  assert.equal(ver.version, '4.0.0');
-  assert.match(pwa, /const APP_VERSION='4\.0\.0'/);
+  assert.match(ver.version, /^4\.\d+\.\d+$/);
+  assert.match(pwa, /const APP_VERSION='4\.\d+\.\d+'/);
   assert.match(pwa, /tt-force-update-overlay/);
   assert.match(pwa, /Cập nhật ngay/);
   assert.match(pwa, /ev\.key==='Escape'/);
   assert.match(pwa, /cache:'no-store'/);
   assert.match(sw, /version\.json/);
-  assert.match(sw, /v4\.0-pro-1/);
+  assert.match(sw, /v4\.\d+-pro-1/);
 
   // iPhone hang fix: resolve vaultKey before skipping Firestore + detailRenderSeq race guard
   assert.match(pd, /const vk=this\.vaultKey\|\|await this\._resolveVaultKey\(\)/);
@@ -168,7 +168,7 @@ test('v4.0 Tickets, Flights, 5 Sheet Metadata Rows, MergedCode v4.0 & Zero Emoji
   const merged = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs');
 
   new vm.Script(merged, { filename: 'MergedCode.gs' });
-  assert.match(merged, /const version='v4\.0-pro-331'/);
+  assert.match(merged, /const version='v4\.\d+-pro-331'/);
   assert.match(merged, /bookingPeriod/);
   assert.match(merged, /stayPeriod/);
   assert.match(merged, /sheetUpdatedDate/);

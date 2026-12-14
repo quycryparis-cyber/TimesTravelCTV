@@ -547,6 +547,15 @@ export class FirestoreCatalog {
     return incentives;
   }
 
+  async fetchPilotAllotment(hotelId, idToken) {
+    if (!hotelId || !idToken) return null;
+    try {
+      const doc = await this._getDoc(`portal_allotment_pilot/${encodeURIComponent(hotelId)}`, idToken);
+      if (doc && typeof doc.json === 'string') return JSON.parse(doc.json);
+    } catch (_) {}
+    return null;
+  }
+
   async fetchCtvProfile(uid, idToken) {
     if (!uid || !idToken) return null;
     try {
