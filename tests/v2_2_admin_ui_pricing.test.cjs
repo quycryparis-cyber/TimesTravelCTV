@@ -18,10 +18,10 @@ test('v2.2: No date-vn overlap span, Network-First sw.js, 680px 4-tab gate, whit
   // 1. No date-vn overlap elements in HTML
   assert.ok(!idx.includes('class="date-vn"'), 'index.html must not contain date-vn overlay');
   assert.ok(!cat.includes('class="date-vn"'), 'catalog.html must not contain date-vn overlay');
-  assert.match(idx, /v(?:2\.2|3\.0|3\.1|3\.2|3\.3)-pro/, 'index.html must declare release tag');
+  assert.match(idx, /v\d+\.\d+-pro/, 'index.html must declare release tag');
 
   // 2. Network-First for CSS/JS in sw.js
-  assert.match(sw, /v(?:2\.2|3\.0|3\.1|3\.2|3\.3)-pro-1/, 'sw.js cache version must be updated');
+  assert.match(sw, /v\d+\.\d+-pro-\d+/, 'sw.js cache version must be updated');
   assert.ok(sw.includes('isCodeOrDoc'), 'sw.js must use Network-First for CSS and JS');
 
   // 3. Wider 680px gate card with 4 tabs on 1 line & white hotel header

@@ -44,6 +44,30 @@ export const DEFAULT_COMPANY_DIRECTORY = Object.freeze({
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 
+export function classifyStaffGroup(member) {
+  const role = String(member?.role || '').toLowerCase();
+  const isBackOffice = /\b(?:accountant|ke\s*toan|kế\s*toán|back\s*office|admin|hành\s*chính|hanh\s*chinh|nhân\s*sự|nhan\s*su|agm|op|tour\s*operator|điều\s*hành|dieu\s*hanh)\b/i.test(role);
+  if (isBackOffice) return { rank: 3, key: 'backoffice', label: 'Điều hành, Kế toán & Back Office' };
+  const isSales = /\b(?:sales|kinh\s*doanh|ticketing|booking)\b/i.test(role);
+  if (isSales) {
+    const subRank = /director\s*of\s*sales/i.test(role) ? 1 : (/sales\s*manager/i.test(role) ? 2 : 3);
+    return { rank: 1, subRank, key: 'sales', label: 'Đội ngũ Sales (Hỏi phòng & Báo giá)' };
+  }
+  const isLeadership = /\b(?:founder|ceo|dos|giám\s*đốc|giam\s*doc)\b/i.test(role);
+  if (isLeadership) return { rank: 2, subRank: 1, key: 'leadership', label: 'Ban Giám đốc' };
+  return { rank: 3, subRank: 2, key: 'backoffice', label: 'Điều hành, Kế toán & Back Office' };
+}
+
+export function sortStaffDirectory(staff = []) {
+  return [...(Array.isArray(staff) ? staff : [])].sort((a, b) => {
+    const ga = classifyStaffGroup(a);
+    const gb = classifyStaffGroup(b);
+    if (ga.rank !== gb.rank) return ga.rank - gb.rank;
+    if ((ga.subRank || 9) !== (gb.subRank || 9)) return (ga.subRank || 9) - (gb.subRank || 9);
+    return (Number(a?.stt) || 999) - (Number(b?.stt) || 999);
+  });
+}
+
 export const STAFF_ROLES = Object.freeze([
   { key: 'admin', label: 'Quản trị viên cấp dưới' },
   { key: 'product_staff', label: 'Nhân viên Phòng Sản phẩm' },

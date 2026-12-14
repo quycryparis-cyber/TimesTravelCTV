@@ -2,9 +2,10 @@ import {AREAS,catalogView,suggestCatalog,publicId,validConfig,PortalSource,publi
 import {DemoSource} from '../src/PortalDemo.js';
 import * as pricing from '../src/PricingEngine.js';
 import {bindTableImageButton} from '../src/TableImageExporter.js';
-import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY} from '../src/FirestoreCatalog.js';
+import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY,classifyStaffGroup,sortStaffDirectory,normalizeMediaUrl} from '../src/FirestoreCatalog.js';
 import {createBenchmarkHub} from '../src/views/BenchmarkHub.js';
 import {renderDesignStudio} from '../src/views/DesignStudio.js';
+import {openAiPhotoModal} from '../src/views/AiPhotoHelper.js';
 
 const $=id=>document.getElementById(id);
 const fsClient=new FirestoreCatalog({projectId:'timestravelctv'});
@@ -16,6 +17,7 @@ const canAccessAiMail=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin
 const canWriteContent=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.write_content));
 const canEditHotel=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.edit_hotel_sync));
 const canCtvOrders=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.approve_ctv||fbUserState.permissions?.manage_requests||fbUserState.staffRole==='sales')));
+const canManagePhotos=()=>Boolean(fbUserState.isSuperAdmin||fbUserState.isAdmin||fbUserState.staffRole==='sales'||fbUserState.staffRole==='product_staff');
 function syncAdminNavButtons(){
  const unlocked=Boolean(source&&(source.code||source.vaultKey||mode==='demo'));
  if($('tt-landtour-write-open'))$('tt-landtour-write-open').hidden=!canWriteContent();
@@ -80,10 +82,16 @@ function renderContactList(filter=''){
  const box=$('tt-contact-list');if(!box)return;
  const dir=siteContent?.directory||DEFAULT_COMPANY_DIRECTORY;
  const q=normalize(filter);
- const staff=(dir.staff||[]).filter(s=>!q||normalize([s.name,s.role,s.phone,s.email].filter(Boolean).join(' ')).includes(q));
+ const staff=sortStaffDirectory(dir.staff||[]).filter(s=>!q||normalize([s.name,s.role,s.phone,s.email].filter(Boolean).join(' ')).includes(q));
  box.replaceChildren();
  if(!staff.length){box.append(node('p','Không tìm thấy nhân sự phù hợp.','p4note'));return;}
+ let lastGroupKey='';
  for(const s of staff){
+  const grp=classifyStaffGroup(s);
+  if(grp.key!==lastGroupKey){
+   lastGroupKey=grp.key;
+   box.append(node('div',grp.label,'tt-contact-group-title'+(grp.key==='backoffice'?' backoffice':'')));
+  }
   const row=node('div',undefined,'tt-contact-row');
   const info=node('div',undefined,'tt-contact-info');
   info.append(node('strong',s.name+(s.role?' – '+s.role:'')),node('small',[s.phone,s.email].filter(Boolean).join(' · ')));
@@ -371,6 +379,7 @@ function openDesignStudio(initialTab='banners', extraOpts={}){
   permissions:fbUserState.permissions||{},
   adminEmail:fbUserState.email||'',
   onCopy:text=>copy(text),
+  onOpenAiPhotoHelper:({hotel,currentCount,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl),
   getAdminToken:fbUserState.getToken,
   onUpdated:next=>{
    siteContent=next;
@@ -379,6 +388,63 @@ function openDesignStudio(initialTab='banners', extraOpts={}){
   }
  });
  window.scrollTo(0,0);
+}
+
+function openAiPhotoHelperForHotel(hotel, currentCount = 0, existingAlbumUrl = ''){
+ if(!canManagePhotos()||!hotel)return;
+ openAiPhotoModal({
+  hotel,
+  currentCount,
+  existingAlbumUrl,
+  onCopy:text=>copy(text),
+  onSavePhotos:async({hotel:h,driveUrl,photoUrls})=>{
+   const tok=await fbUserState.getToken();
+   if(!tok)throw Error('Vui lòng đăng nhập lại bằng tài khoản quản trị hoặc nhân viên.');
+   let savedParts=[];
+   if(Array.isArray(photoUrls)&&photoUrls.length){
+    siteContent.design ||= {heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{}};
+    siteContent.design.hotelMedia ||= {};
+    const hm=siteContent.design.hotelMedia[h.id] ||= {thumbnail:'',gallery:[],videoUrl:'',bestSeller:false,isNew:false,stopNote:''};
+    hm.gallery=Array.isArray(hm.gallery)?hm.gallery:[];
+    for(const u of photoUrls){
+     const nu=normalizeMediaUrl(u)||u;
+     if(nu&&!hm.gallery.includes(nu))hm.gallery.push(nu);
+    }
+    if(!hm.thumbnail&&hm.gallery.length)hm.thumbnail=hm.gallery[0];
+    await fsClient.saveDesign(siteContent.design,tok);
+    savedParts.push(`${photoUrls.length} ảnh trực tiếp lên Web`);
+   }
+   if(driveUrl){
+    const vk=source?.vaultKey;
+    if(vk){
+     try{
+      const existing=await source.detail(h.id);
+      if(existing){
+       existing.albumUrl=driveUrl;
+       await fsClient.saveHotelDirect(vk,existing,tok);
+       if(source.cache)source.cache.set(h.id,existing);
+      }
+     }catch(_){}
+    }
+    if(source?.url){
+     const res=await fsClient.syncBackToSheet(source.url,{
+      action:'webSyncBackHotel',
+      idToken:tok,
+      hotelId:h.id,
+      hotelName:h.hotelName,
+      albumUrl:driveUrl,
+      changes:[]
+     });
+     savedParts.push(res?.ok?'link Album Drive đã ghi về Sheet 3 & đang trích xuất ảnh':'link Album Drive đã lưu Web');
+    }else{
+     savedParts.push('link Album Drive đã lưu Web');
+    }
+   }
+   benchmarkHub?.clearCache();
+   benchmarkHub?.setData({hotels:list,siteContent});
+   return {ok:true,message:'Đã lưu thành công: '+savedParts.join(' · ')};
+  }
+ });
 }
 
 async function openHotelEditDialog(hotelInput){
@@ -833,6 +899,8 @@ async function renderRoute({restore}={}){
     onGoStay:id=>go('stay',id),
     canWriteContent:()=>canWriteContent(),
     canEditHotel:()=>canEditHotel(),
+    canManagePhotos:()=>canManagePhotos(),
+    onOpenAiPhotoHelper:({hotel,currentCount,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl),
     onOpenLandtourEditor:tourId=>openDesignStudio('landtours',{editTourId:tourId}),
     onEditHotel:h=>openHotelEditDialog(h),
     onStateChange:({tab,selectedId,selectedTitle,counts})=>{

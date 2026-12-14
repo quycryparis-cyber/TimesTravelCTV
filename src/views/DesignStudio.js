@@ -391,14 +391,34 @@ export function renderDesignStudio(container, ctx) {
     const iQ = el('input'); iQ.placeholder = 'Gõ tên khách sạn hoặc tỉnh thành…'; iQ.value = state.hotelQuery;
     fSearch.append(iQ);
 
+    const missingCount = (ctx.hotels || []).filter(h => {
+      const hm = state.design.hotelMedia[h.id] || {};
+      const cnt = (Number(h.albumCount) || 0) + (Array.isArray(hm.gallery) ? hm.gallery.length : 0);
+      return cnt < 3;
+    }).length;
+    const fMissWrap = el('label', undefined, 'tt-check-row');
+    const cbMiss = el('input'); cbMiss.type = 'checkbox'; cbMiss.checked = Boolean(state.onlyMissingPhotos);
+    cbMiss.onchange = () => { state.onlyMissingPhotos = cbMiss.checked; fillSelect(); drawEditor(); };
+    fMissWrap.append(cbMiss, el('span', `Chỉ hiện KS thiếu ảnh (<3 ảnh · ${missingCount} KS)`));
+    box.append(fMissWrap);
+
     const sel = el('select');
     const fillSelect = () => {
       sel.replaceChildren();
       const q = (state.hotelQuery || '').toLowerCase();
-      const matched = (ctx.hotels || []).filter(h => !q || `${h.hotelName} ${h.province}`.toLowerCase().includes(q));
+      const matched = (ctx.hotels || []).filter(h => {
+        if (q && !`${h.hotelName} ${h.province}`.toLowerCase().includes(q)) return false;
+        if (state.onlyMissingPhotos) {
+          const hm = state.design.hotelMedia[h.id] || {};
+          const cnt = (Number(h.albumCount) || 0) + (Array.isArray(hm.gallery) ? hm.gallery.length : 0);
+          if (cnt >= 3) return false;
+        }
+        return true;
+      });
       for (const h of matched) {
-        const hasM = Boolean(state.design.hotelMedia[h.id]?.thumbnail || state.design.hotelMedia[h.id]?.gallery?.length);
-        const o = el('option', `${h.hotelName} · ${h.province || ''}${hasM ? ' (Đã có ảnh)' : ''}`);
+        const hm = state.design.hotelMedia[h.id] || {};
+        const totalImg = (Number(h.albumCount) || 0) + (Array.isArray(hm.gallery) ? hm.gallery.length : 0);
+        const o = el('option', `${h.hotelName} · ${h.province || ''}${totalImg ? ` (${totalImg} ảnh)` : ' (Chưa có ảnh)'}`);
         o.value = h.id; sel.append(o);
       }
       if (matched.length && !matched.some(x => x.id === state.selectedHotelId)) state.selectedHotelId = matched[0].id;
@@ -425,7 +445,13 @@ export function renderDesignStudio(container, ctx) {
       hm.gallery ||= [];
 
       const card = el('article', undefined, 'p4block');
-      card.append(el('h3', `${hotel.hotelName} (${hotel.province || hotel.area || ''})`));
+      const cardHead = el('div', undefined, 'ds-sec-head');
+      cardHead.append(el('h3', `${hotel.hotelName} (${hotel.province || hotel.area || ''})`));
+      if (typeof ctx.onOpenAiPhotoHelper === 'function') {
+        const curCnt = (Number(hotel.albumCount) || 0) + (Array.isArray(hm.gallery) ? hm.gallery.length : 0);
+        cardHead.append(btn('Tìm ảnh bằng AI (0đ)', () => ctx.onOpenAiPhotoHelper({ hotel, currentCount: curCnt, existingAlbumUrl: '' }), 'action p4primary'));
+      }
+      card.append(cardHead);
 
       const badgesRow = el('div', undefined, 'p4controls');
       const mkCheck = (label, key) => {

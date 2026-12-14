@@ -26,7 +26,7 @@ test('v3.2 UI: single-row nav, Quỹ phòng without /Commit, Commit/Voucher with
   assert.match(hub, /VNĐ\/phòng\/đêm/);
   assert.match(hub, /Album ảnh \(/);
   assert.match(hub, /tt-policy-list/);
-  assert.match(hub, /det\.open = true/);
+  assert.match(hub, /tt-sheet-sec-bar|det\.open = true/);
 
   // Company strip + sticky backbar + contact modal
   assert.match(html, /id="tt-company-strip"/);

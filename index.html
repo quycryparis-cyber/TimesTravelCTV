@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://lh3.googleusercontent.com" crossorigin>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v3.3"><link rel="stylesheet" href="./assets/prompt4.css?v=v3.3"><link rel="stylesheet" href="./assets/pwa.css?v=v3.3">
+<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v3.5"><link rel="stylesheet" href="./assets/prompt4.css?v=v3.5"><link rel="stylesheet" href="./assets/pwa.css?v=v3.5">
 </head><body class="prompt4 auth-locked" data-entry="hub">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
@@ -298,6 +298,13 @@
   </div>
  </dialog>
  <dialog id="tt-hotel-edit-dialog" class="compare-dialog tt-auth-dialog" aria-labelledby="tt-he-title"><header class="dialog-head"><h2 id="tt-he-title">Sửa giá &amp; thông tin khách sạn (ánh xạ ngược về Sheet)</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body p4input" id="tt-hotel-edit-body"></div></dialog>
+ <dialog id="tt-ai-photo-modal" class="compare-dialog tt-auth-dialog tt-ai-photo-dialog" aria-labelledby="tt-ai-photo-title">
+  <header class="dialog-head">
+   <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="tt-ai-photo-title">Bổ sung ảnh khách sạn bằng AI (0đ)</h2></div>
+   <form method="dialog"><button class="action soft">Đóng</button></form>
+  </header>
+  <div class="compare-body p4input" id="tt-ai-photo-body"></div>
+ </dialog>
  <dialog id="p5-account" class="compare-dialog tt-auth-dialog" aria-labelledby="p5-title">
   <header class="dialog-head">
    <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="p5-title">Tài khoản Times Travel</h2></div>
@@ -385,5 +392,5 @@
  </footer>
 </main>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v3.3"></script><script type="module" src="./assets/pwa.js?v=v3.3"></script>
+<script type="module" src="./assets/prompt4.js?v=v3.5"></script><script type="module" src="./assets/pwa.js?v=v3.5"></script>
 </body></html>
