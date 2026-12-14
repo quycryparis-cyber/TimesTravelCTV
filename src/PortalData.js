@@ -93,6 +93,7 @@ export class PortalSource {
    return [{id,hotelName,area:AREAS.includes(x.area)?x.area:AREAS[3],province:publicText(x.province),address:publicText(x.address),
      stars:Number.isInteger(x.stars)&&x.stars>=1&&x.stars<=6?x.stars:null,strategicRank:Number.isInteger(x.strategicRank)?x.strategicRank:null,
      status:x.status,pricingStatus:x.pricingStatus||'READY',minPrice:Number.isSafeInteger(x.minPrice)?x.minPrice:null,
+     thumbnail:typeof x.thumbnail==='string'?x.thumbnail:null,albumCount:Number.isInteger(x.albumCount)?x.albumCount:0,hasAlbum:x.hasAlbum===true,
      updatedAt:x.updatedAt||null,specialTypes:(Array.isArray(x.specialTypes)?x.specialTypes:[]).filter(specialKind),
      programBadges:Array.isArray(x.programBadges)?x.programBadges:[],hasVerifiedInventory:x.hasVerifiedInventory===true}];
   });
@@ -111,7 +112,7 @@ export class PortalSource {
   }catch{}
  }
  hydrateFromCache(){
-  if(!this.code||!this.cacheStorage)return false;
+  if((!this.code&&!this.vaultKey)||!this.cacheStorage)return false;
   try{
    const raw=this.cacheStorage.getItem(this.cacheKey);
    if(!raw)return false;
@@ -119,13 +120,14 @@ export class PortalSource {
    if(!parsed||typeof parsed.rev!=='string'||!Array.isArray(parsed.items)||!parsed.items.length)return false;
    this.rev=parsed.rev;
    this.items=parsed.items;
+   if(!this.vaultKey&&typeof parsed.vaultKey==='string'&&/^[a-f0-9]{64}$/i.test(parsed.vaultKey))this.vaultKey=parsed.vaultKey;
    this.hydratedAt=parsed.savedAt||null;
    return true;
   }catch{return false;}
  }
  _saveCatalogCache(){
   if(!this.cacheStorage||!this.rev||!Array.isArray(this.items))return;
-  try{this.cacheStorage.setItem(this.cacheKey,JSON.stringify({rev:this.rev,items:this.items,savedAt:Date.now()}));}catch{}
+  try{this.cacheStorage.setItem(this.cacheKey,JSON.stringify({rev:this.rev,vaultKey:this.vaultKey||null,items:this.items,savedAt:Date.now()}));}catch{}
  }
  _readDetailCache(id){
   if(!this.cacheStorage||!this.rev)return null;
@@ -204,16 +206,19 @@ export class PortalSource {
    const saved=this._readDetailCache(id);
    if(saved){this.cache.set(id,saved);return saved;}
   }
-  if(this.firestore&&this.vaultKey){
-   try{
-    const fsDet=await this.firestore.fetchHotel(this.vaultKey,id);
-    if(fsDet&&fsDet.product&&Array.isArray(fsDet.product.programs)){
-     const product={...fsDet.product,...base,address:publicText(fsDet.product.address)||base.address,updatedAt:fsDet.product.updatedAt||base.updatedAt};
-     this.cache.set(id,product);
-     this._writeDetailCache(id,product);
-     return product;
-    }
-   }catch(_){if(!this.code)throw Object.assign(Error('NOT_FOUND'),{status:404});}
+  if(this.firestore){
+   const vk=this.vaultKey||await this._resolveVaultKey();
+   if(vk){
+    try{
+     const fsDet=await this.firestore.fetchHotel(vk,id);
+     if(fsDet&&fsDet.product&&Array.isArray(fsDet.product.programs)){
+      const product={...fsDet.product,...base,address:publicText(fsDet.product.address)||base.address,updatedAt:fsDet.product.updatedAt||base.updatedAt};
+      this.cache.set(id,product);
+      this._writeDetailCache(id,product);
+      return product;
+     }
+    }catch(_){if(!this.code)throw Object.assign(Error('NOT_FOUND'),{status:404});}
+   }
   }
   const d=await this.rpc('detail',{publicId:id});
   if(d.revision!==this.rev)throw Error('REV_CHANGED');

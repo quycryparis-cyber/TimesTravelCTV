@@ -6,6 +6,8 @@ import { normalize, publicText, formatPrice, viDate, CLOSING, specialKind } from
 import { normalizeMediaUrl, youtubeEmbedUrl } from '../FirestoreCatalog.js';
 import { bindTableImageButton } from '../TableImageExporter.js';
 import { sanitizeRichHtml, buildLandtourPostText } from './LandtourEditor.js';
+import { matchingProductBonuses, openIncentiveDetailModal } from './CtvTools.js';
+import { renderSupportHomeBlock } from './SupportIntake.js';
 
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -133,7 +135,7 @@ function buildRateTables(part) {
 
 export function createBenchmarkHub(host, opts) {
   let state = {
-    tab: 'hotels', // hotels | inventory | voucher | landtours
+    tab: 'hotels', // hotels | inventory | voucher | landtours | tickets | flights_link
     landtourFilter: 'all', // all | landtour | package
     q: '',
     province: '',
@@ -144,11 +146,12 @@ export function createBenchmarkHub(host, opts) {
     customMarkup: '',
     slideIndex: 0,
     hotels: [],
-    siteContent: { design: { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {} }, deals: [], inventory: [], landtours: [], flights: [] },
+    siteContent: { design: { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {} }, deals: [], inventory: [], landtours: [], tickets: [], incentives: {}, flights: [] },
     detailCache: new Map(),
     detailLoading: false
   };
   let slideTimer = null;
+  let detailRenderSeq = 0;
   const detachImg = [];
 
   const clearImgDetachers = () => { while (detachImg.length) detachImg.pop()(); };
@@ -164,8 +167,8 @@ export function createBenchmarkHub(host, opts) {
   function getFilteredHotels() {
     const qk = normalize(state.q);
     return state.hotels.filter(h => {
-      if (state.tab === 'voucher' && !(h.specialTypes || []).some(k => ['commit', 'voucher'].includes(k))) return false;
-      if (state.tab === 'inventory' || state.tab === 'landtours') return false;
+      if (state.tab === 'voucher' && !(h.specialTypes || []).some(k => ['commit', 'voucher', 'top_account'].includes(k))) return false;
+      if (['inventory', 'landtours', 'tickets', 'flights_link'].includes(state.tab)) return false;
       if (state.province && h.province !== state.province) return false;
       if (qk && !normalize([h.hotelName, h.province, h.address].filter(Boolean).join(' ')).includes(qk)) return false;
       return true;
@@ -321,6 +324,35 @@ export function createBenchmarkHub(host, opts) {
 
   function renderHomeRight(rightPane) {
     rightPane.replaceChildren();
+
+    // 0. Favorite Hotels & Watched-Destination Quick Strip (PDF 2.1 + Image 5)
+    const favIds = opts.ctvStore?.favoriteIds?.() || [];
+    if (favIds.length) {
+      const favHotels = favIds.map(id => state.hotels.find(h => h.id === id)).filter(Boolean).slice(0, 6);
+      if (favHotels.length) {
+        const fSec = el('section', undefined, 'tt-home-fav-strip');
+        const fHead = el('div', undefined, 'ds-sec-head');
+        fHead.append(
+          el('h2', `Khách sạn yêu thích của bạn (${favIds.length})`),
+          btn('Mở Góc CTV', () => opts.onOpenCtvHub?.('favorites'), 'action soft')
+        );
+        fSec.append(fHead);
+        const fRow = el('div', undefined, 'tt-home-fav-row');
+        for (const fh of favHotels) {
+          const unread = opts.ctvStore?.hasUnreadUpdate?.(fh.id);
+          const chip = btn('', () => { opts.ctvStore?.markHotelRead?.(fh); selectHotel(fh.id); }, 'tt-home-fav-chip');
+          chip.append(
+            el('strong', fh.hotelName),
+            el('small', [fh.province, Number.isSafeInteger(fh.minPrice) ? 'từ ' + shortMoney(fh.minPrice) + 'đ' : null].filter(Boolean).join(' · '))
+          );
+          if (unread) chip.append(el('span', 'Có cập nhật mới', 'tt-update-pill'));
+          fRow.append(chip);
+        }
+        fSec.append(fRow);
+        rightPane.append(fSec);
+      }
+    }
+
     const slider = renderHeroSlider();
     if (slider) rightPane.append(slider);
 
@@ -343,6 +375,26 @@ export function createBenchmarkHub(host, opts) {
       rightPane.append(alertBox);
     }
 
+    // Active product push bonuses strip (Incentive Engine)
+    const activeBonuses = (state.siteContent.incentives?.pushBonuses || []).filter(b => b && b.active !== false);
+    if (activeBonuses.length) {
+      const bSec = el('section', undefined, 'tt-bonus-strip');
+      bSec.append(el('h3', `Sản phẩm đang có thưởng thêm cho CTV (${activeBonuses.length})`));
+      const bGrid = el('div', undefined, 'tt-bonus-grid');
+      for (const b of activeBonuses.slice(0, 6)) {
+        const c = el('article', undefined, 'tt-bonus-card');
+        c.append(
+          el('span', 'Có thưởng thêm', 'tt-bonus-pill'),
+          el('strong', b.title || b.hotelName || 'Chương trình đẩy bán'),
+          el('p', b.reward || b.conditions || '', 'p4note')
+        );
+        if (b.hotelId) c.append(btn('Xem bảng giá', () => selectHotel(b.hotelId), 'action soft'));
+        bGrid.append(c);
+      }
+      bSec.append(bGrid);
+      rightPane.append(bSec);
+    }
+
     const sec = el('section', undefined, 'tt-hot-section');
     sec.append(el('h2', 'Khuyến mãi nổi bật & Ưu đãi đang bán'));
     const grid = el('div', undefined, 'tt-deals-grid');
@@ -356,7 +408,7 @@ export function createBenchmarkHub(host, opts) {
         media.append(im);
       } else {
         media.classList.add('placeholder');
-        media.append(el('span', 'TIMES TRAVEL', 'tt-deal-wm'));
+        media.append(el('span', 'times travel.', 'tt-deal-wm'));
       }
       media.append(el('span', d.badge || 'GIÁ HOT', 'tt-deal-badge'));
       const copy = el('div', undefined, 'tt-deal-body');
@@ -372,6 +424,117 @@ export function createBenchmarkHub(host, opts) {
       grid.append(el('p', 'Chọn khách sạn ở danh sách bên trái để xem bảng giá.', 'p4note'));
     }
     sec.append(grid);
+    rightPane.append(sec);
+
+    // Compact "Muốn Times làm gì cho bạn?" block right on Home (PDF 3.1)
+    if (typeof opts.onOpenSupport === 'function') {
+      rightPane.append(renderSupportHomeBlock(opts.onOpenSupport));
+    }
+  }
+
+  function renderTicketsPane(rightPane) {
+    rightPane.replaceChildren();
+    const sec = el('section', undefined, 'tt-hot-section');
+    const head = el('div', undefined, 'ds-sec-head');
+    head.append(el('h2', 'Vé vui chơi & Cáp treo (Fansipan · Bà Nà Hills · Khu vui chơi)'));
+    if (opts.canWriteContent?.()) {
+      head.append(btn('Thêm / Sửa Vé vui chơi', () => opts.onOpenTicketsEditor?.(), 'action p4primary'));
+    }
+    sec.append(head);
+
+    const contactBar = el('div', undefined, 'tt-desk-callout');
+    contactBar.append(
+      el('div', 'Đầu mối đặt vé vui chơi & cáp treo nhanh: Mr. Phùng Đức Toàn — 0348.191.188', 'tt-desk-callout-text'),
+      (() => { const a = el('a', 'Chat Zalo Mr. Toàn', 'action p4primary'); a.href = 'https://zalo.me/0348191188'; a.target = '_blank'; a.rel = 'noopener'; return a; })(),
+      (() => { const a = el('a', 'Gọi 0348.191.188', 'action soft'); a.href = 'tel:0348191188'; return a; })()
+    );
+    sec.append(contactBar);
+
+    const qk = normalize(state.q);
+    const items = (state.siteContent.tickets || []).filter(t => t && t.active !== false && (!qk || normalize([t.title, t.destination, t.shortDesc].filter(Boolean).join(' ')).includes(qk)));
+    const grid = el('div', undefined, 'tt-lt-grid');
+    for (const tk of items) {
+      const card = el('article', undefined, 'tt-lt-card tt-ticket-card');
+      const body = el('div', undefined, 'tt-lt-body');
+      body.append(
+        el('span', tk.destination || 'Vé vui chơi', 'tt-lt-kind'),
+        el('h3', tk.title || 'Dịch vụ vé vui chơi')
+      );
+      if (tk.shortDesc) body.append(el('p', tk.shortDesc, 'tt-lt-desc'));
+      if (Array.isArray(tk.prices) && tk.prices.length) {
+        const ul = el('ul', undefined, 'tt-policy-list');
+        for (const pr of tk.prices) {
+          ul.append(el('li', `${pr.label || 'Giá vé'}: Đại lý ${pr.agencyPrice ? formatPrice(pr.agencyPrice) : 'Liên hệ'}${pr.retailPrice ? ' (Khách lẻ: ' + formatPrice(pr.retailPrice) + ')' : ''}`));
+        }
+        body.append(ul);
+      }
+      const acts = el('div', undefined, 'p4controls');
+      acts.append(
+        btn('Sao chép báo khách', () => opts.onCopy?.(`${tk.title} (${tk.destination || ''})\n${tk.shortDesc || ''}\nĐặt vé nhanh: ${tk.contactName || 'Mr. Phùng Đức Toàn'} (${tk.contactPhone || '0348.191.188'})`), 'action p4primary'),
+        btn('Hỏi vé Sale', () => opts.onAskSales({ id: tk.id, hotelName: '[Vé vui chơi] ' + tk.title, province: tk.destination || '' }), 'action soft')
+      );
+      body.append(acts);
+      card.append(body);
+      grid.append(card);
+    }
+    if (!items.length) grid.append(el('p', 'Chưa có sản phẩm vé vui chơi khớp bộ lọc.', 'p4note'));
+    sec.append(grid);
+    rightPane.append(sec);
+  }
+
+  function renderFlightsPane(rightPane) {
+    rightPane.replaceChildren();
+    const sec = el('section', undefined, 'tt-hot-section tt-flight-card-wrap');
+    sec.append(
+      el('p', 'HỆ THỐNG ĐẶT VÉ MÁY BAY TIMES TRAVEL', 'tt-eyebrow-dark'),
+      el('h2', 'Tra cứu & Đặt Vé Máy Bay trực tuyến tại combovere.net'),
+      el('p', 'Hệ thống đặt vé máy bay riêng của Times Travel hỗ trợ kiểm tra hành trình, giữ chỗ và xuất vé nhanh cho CTV & Đại lý.', 'p4note')
+    );
+    const acts = el('div', undefined, 'p4controls');
+    const openWeb = el('a', 'Mở hệ thống combovere.net', 'action p4primary');
+    openWeb.href = 'https://combovere.net'; openWeb.target = '_blank'; openWeb.rel = 'noopener';
+    const zaloHoa = el('a', 'Chat Zalo Ms. Hoa (Ticketing)', 'action soft');
+    zaloHoa.href = 'https://zalo.me/0356529628'; zaloHoa.target = '_blank'; zaloHoa.rel = 'noopener';
+    const callHoa = el('a', 'Gọi Ms. Hoa · 0356.529.628', 'action soft');
+    callHoa.href = 'tel:0356529628';
+    acts.append(openWeb, zaloHoa, callHoa);
+    sec.append(acts);
+    rightPane.append(sec);
+  }
+
+  function renderVoucherSummaryPane(rightPane) {
+    rightPane.replaceChildren();
+    const list = getFilteredHotels();
+    const sec = el('section', undefined, 'tt-hot-section');
+    sec.append(
+      el('h2', `Danh mục Voucher / Commit (${list.length} khách sạn)`),
+      el('p', 'Có bảng giá không đồng nghĩa còn quỹ. Bấm vào tên khách sạn để mở bảng giá chi tiết hoặc hỏi phòng Sales.', 'p4note')
+    );
+    const areas = ['Miền Bắc', 'Miền Trung', 'Miền Nam'];
+    const wrap = el('div', undefined, 'tt-voucher-regions');
+    for (const area of areas) {
+      const sub = list.filter(h => (h.area || '') === area);
+      if (!sub.length) continue;
+      const box = el('div', undefined, 'p4block tt-vc-region-box');
+      box.append(el('h3', `${area.toUpperCase()} (${sub.length})`, 'tt-vc-region-head'));
+      for (const h of sub) {
+        const row = el('button', undefined, 'tt-vc-row');
+        row.type = 'button';
+        const leftBox = el('div', undefined, 'tt-vc-left');
+        const typesLabel = (h.specialTypes || []).map(t => t === 'commit' ? 'Commit' : (t === 'voucher' ? 'Voucher' : 'Ưu đãi riêng')).join(' · ') || 'Commit / Voucher';
+        leftBox.append(el('strong', h.hotelName), el('small', [h.province, typesLabel].filter(Boolean).join(' · ')));
+        const statusLbl = h.pricingStatus === 'CONTACT_SALES' ? 'Chưa hiện bảng giá' : (h.status === 'PAUSED_ERROR' ? 'Tạm dừng báo giá' : 'Có bảng giá');
+        const statusCls = h.pricingStatus === 'CONTACT_SALES' ? 'tt-vc-stat muted' : (h.status === 'PAUSED_ERROR' ? 'tt-vc-stat warn' : 'tt-vc-stat ok');
+        row.append(leftBox, el('span', statusLbl, statusCls));
+        row.onclick = () => selectHotel(h.id);
+        box.append(row);
+      }
+      wrap.append(box);
+    }
+    if (!wrap.childElementCount) {
+      wrap.append(el('p', 'Không có khách sạn Voucher / Commit khớp bộ lọc hiện tại.', 'p4note'));
+    }
+    sec.append(wrap);
     rightPane.append(sec);
   }
 
@@ -550,19 +713,34 @@ export function createBenchmarkHub(host, opts) {
   }
 
   async function renderHotelDetail(rightPane, hotel) {
+    const mySeq = ++detailRenderSeq;
     clearImgDetachers();
     rightPane.replaceChildren();
+    opts.ctvStore?.markHotelRead?.(hotel);
     const hm = state.siteContent.design?.hotelMedia?.[hotel.id] || {};
     const stopNote = stopAlertForHotel(hotel.id);
     const manualImgs = [...new Set([hm.thumbnail, ...(hm.gallery || [])].map(normalizeMediaUrl).filter(Boolean))];
+    const hotelBonuses = matchingProductBonuses(state.siteContent.incentives, hotel.id);
+    const isLiked = Boolean(opts.ctvStore?.isFavorite?.(hotel.id));
 
     const card = el('article', undefined, 'p4block tt-detail-card');
     card.append(renderSubNav());
 
     const header = el('div', undefined, 'tt-hd-top');
     header.append(el('p', [hotel.province || hotel.area, hotel.stars ? '★'.repeat(Math.min(5, hotel.stars)) : null].filter(Boolean).join(' · '), 'tt-eyebrow-dark'));
-    header.append(el('h1', hotel.hotelName));
+    const titleRow = el('div', undefined, 'tt-hd-title-row');
+    titleRow.append(el('h1', hotel.hotelName));
+    const favBtn = btn(isLiked ? 'Đã yêu thích' : 'Yêu thích', () => {
+      opts.onToggleFavorite?.(hotel);
+    }, isLiked ? 'tt-fav-btn liked' : 'tt-fav-btn');
+    favBtn.setAttribute('aria-pressed', String(isLiked));
+    titleRow.append(favBtn);
+    header.append(titleRow);
+
     const badgeStrip = el('div', undefined, 'tt-hd-badges');
+    if (hotelBonuses.length) {
+      badgeStrip.append(btn('Có thưởng thêm', () => openIncentiveDetailModal(hotel, hotelBonuses), 'tt-bonus-pill-btn'));
+    }
     if (hm.bestSeller) badgeStrip.append(el('span', 'BEST SELLER', 'tt-pill-gold'));
     if (hm.isNew) badgeStrip.append(el('span', 'Mới cập nhật', 'tt-pill-green'));
     if (stopNote) badgeStrip.append(el('span', stopNote, 'tt-pill-red'));
@@ -578,10 +756,15 @@ export function createBenchmarkHub(host, opts) {
 
     // Quick Action Buttons (pure clean Vietnamese text, 0 emojis)
     const actionsRow = el('div', undefined, 'tt-quick-actions');
-    const btnPost = btn('Tạo bài gửi khách', () => {
-      openPostModal('Bài gửi khách · ' + hotel.hotelName, buildCustomerPostText(hotel, state.detailCache.get(hotel.id), state.markup));
+    const btnClientQuote = btn('Tạo báo giá gửi khách', () => {
+      opts.onOpenClientQuote?.({ hotel, detail: state.detailCache.get(hotel.id), markup: state.markup });
     }, 'action p4primary');
-    const btnShot = btn('Chụp ảnh bảng giá', null, 'action p4primary');
+    const btnFb = btn('Đăng bài Facebook', () => {
+      const det = state.detailCache.get(hotel.id);
+      const photos = [...(det?.albumPhotos || []), ...manualImgs.map(u => ({ url: u, thumb: u }))];
+      opts.onOpenFbPost?.({ hotel, detail: det, photos, markup: state.markup });
+    }, 'action p4primary');
+    const btnShot = btn('Chụp ảnh bảng giá', null, 'action soft');
     const shotStat = el('span', '', 'p4note');
     const btnAsk = btn('Hỏi phòng Sale', () => opts.onAskSales(hotel), 'action p4primary');
     const btnCond = btn('Điều kiện & phụ thu', () => {
@@ -595,7 +778,8 @@ export function createBenchmarkHub(host, opts) {
       opts.onCopy(u.href);
     }, 'action soft');
     const btnStayCalc = btn('Tính tổng theo ngày', () => opts.onGoStay(hotel.id), 'action soft');
-    actionsRow.append(btnPost, btnShot, btnAsk, btnCond, btnLink, btnStayCalc);
+    const btnSupport = btn('Muốn Times làm gì cho bạn?', () => opts.onOpenSupport?.({ typeId: 'better_price', hotel }), 'action soft');
+    actionsRow.append(btnClientQuote, btnFb, btnAsk, btnShot, btnStayCalc, btnCond, btnLink, btnSupport);
     if (opts.canEditHotel?.()) {
       actionsRow.append(btn('Sửa giá / Thông tin', () => opts.onEditHotel?.(state.detailCache.get(hotel.id) || hotel), 'action soft'));
     }
@@ -607,6 +791,16 @@ export function createBenchmarkHub(host, opts) {
 
     const detailBody = el('div', undefined, 'tt-detail-programs');
     card.append(detailBody);
+
+    // Sticky mobile bottom action bar (Image 4: Price + "Báo giá & thao tác")
+    const mobBar = el('div', undefined, 'tt-mobile-quote-bar');
+    const mobLeft = el('div', undefined, 'tt-mqb-price');
+    mobLeft.append(el('small', 'Giá CTV từ'), el('strong', startPrice));
+    mobBar.append(
+      mobLeft,
+      btn('Báo giá & thao tác', () => opts.onOpenClientQuote?.({ hotel, detail: state.detailCache.get(hotel.id), markup: state.markup }), 'action p4primary')
+    );
+    card.append(mobBar);
     rightPane.append(card);
 
     let full = cachedDetail;
@@ -616,11 +810,17 @@ export function createBenchmarkHub(host, opts) {
         full = await opts.loadDetail(hotel.id);
         if (full) state.detailCache.set(hotel.id, full);
       } catch (e) {
-        detailBody.replaceChildren(el('p', 'Chưa tải được bảng giá chi tiết. Bấm "Hỏi phòng Sale" hoặc thử lại.', 'p4note'));
+        if (mySeq !== detailRenderSeq || state.selectedId !== hotel.id) return;
+        const errBox = el('div', undefined, 'p4block');
+        errBox.append(
+          el('p', 'Chưa tải được bảng giá chi tiết. Kiểm tra mạng hoặc bấm Thử lại.', 'p4note'),
+          btn('Thử lại', () => renderHotelDetail(rightPane, hotel), 'action p4primary')
+        );
+        detailBody.replaceChildren(errBox);
         btnShot.disabled = true;
         return;
       }
-      if (state.selectedId !== hotel.id) return;
+      if (mySeq !== detailRenderSeq || state.selectedId !== hotel.id) return;
     }
 
     // Build unified photo album list (extracted Google Drive photos + manual Design Studio / AI photos)
@@ -753,7 +953,7 @@ export function createBenchmarkHub(host, opts) {
     // 3. Google Sheet Mẫu 04 Frame (exact Ville De Mont style from Địa chỉ/Hotline downwards!)
     const sheetFrame = el('div', undefined, 'tt-sheet-frame');
 
-    // 3a. Top 2-column Metadata Sheet Grid (Địa chỉ, Hotline, Website, Album ảnh, Lưu trú, Cập nhật)
+    // 3a. Top 2-column Metadata Sheet Grid (Địa chỉ, Hotline, Website, Album ảnh + FULL 5 Sheet metadata rows from Image 8!)
     const metaRows = [];
     if (full.address || hotel.address) metaRows.push({ lbl: 'Địa chỉ', val: full.address || hotel.address });
     if (full.hotline) metaRows.push({ lbl: 'Hotline KS', val: full.hotline, href: 'tel:' + full.hotline.replace(/[^\d+]/g, '') });
@@ -765,11 +965,13 @@ export function createBenchmarkHub(host, opts) {
         onClick: () => { state.detailView = 'album'; renderHotelDetail(rightPane, hotel); }
       });
     }
+    if (full.bookingPeriod) metaRows.push({ lbl: 'Thời gian đặt', val: full.bookingPeriod });
+    if (full.stayPeriod) metaRows.push({ lbl: 'Thời gian lưu trú', val: full.stayPeriod });
+    const updDisplay = full.sheetUpdatedDate || (full.updatedAt ? (/^\d{4}-\d{2}-\d{2}/.test(String(full.updatedAt)) ? viDate(String(full.updatedAt).slice(0, 10)) : String(full.updatedAt)) : '');
+    if (updDisplay) metaRows.push({ lbl: 'Ngày cập nhật', val: updDisplay });
+    if (full.picName) metaRows.push({ lbl: 'Người phụ trách', val: full.picName });
+    if (full.targetAudience) metaRows.push({ lbl: 'Đối tượng áp dụng', val: full.targetAudience });
     if (Array.isArray(full.stayInfo) && full.stayInfo.length) metaRows.push({ lbl: 'Thông tin lưu trú', val: full.stayInfo.join(' · ') });
-    if (full.updatedAt) {
-      const upd = String(full.updatedAt).slice(0, 10);
-      metaRows.push({ lbl: 'Ngày cập nhật', val: /^\d{4}-\d{2}-\d{2}$/.test(upd) ? viDate(upd) : upd });
-    }
     if (metaRows.length) {
       const metaTbl = el('table', undefined, 'tt-sheet-meta-table');
       const mtb = el('tbody');
@@ -911,9 +1113,10 @@ export function createBenchmarkHub(host, opts) {
     stopSlider();
     host.replaceChildren();
 
-    const voucherCount = state.hotels.filter(h => (h.specialTypes || []).some(k => ['commit', 'voucher'].includes(k))).length;
+    const voucherCount = state.hotels.filter(h => (h.specialTypes || []).some(k => ['commit', 'voucher', 'top_account'].includes(k))).length;
     const invCount = (state.siteContent.inventory || []).length;
     const ltCount = (state.siteContent.landtours || []).filter(x => x && x.active !== false).length;
+    const ticketCount = (state.siteContent.tickets || []).filter(x => x && x.active !== false).length;
 
     let selectedTitle = '';
     if (state.selectedId) {
@@ -925,7 +1128,7 @@ export function createBenchmarkHub(host, opts) {
       tab: state.tab,
       selectedId: state.selectedId,
       selectedTitle,
-      counts: { hotels: state.hotels.length, inventory: invCount, voucher: voucherCount, landtours: ltCount }
+      counts: { hotels: state.hotels.length, inventory: invCount, voucher: voucherCount, landtours: ltCount, tickets: ticketCount }
     });
 
     // 1. Unified Search + Destination Dropdown Bar (Single top navigation lives in #p4nav!)
@@ -1046,6 +1249,9 @@ export function createBenchmarkHub(host, opts) {
         const sub = [h.province, h.stars ? h.stars + '★' : null].filter(Boolean).join(' · ');
         info.append(el('small', sub));
         const tags = el('div', undefined, 'tt-lc-tags');
+        const hBonuses = matchingProductBonuses(state.siteContent.incentives, h.id);
+        if (hBonuses.length) tags.append(el('span', 'Có thưởng thêm', 'tt-mini-bonus'));
+        if (opts.ctvStore?.hasUnreadUpdate?.(h.id)) tags.append(el('span', 'Có cập nhật mới', 'tt-mini-green'));
         if (hm.bestSeller) tags.append(el('span', 'BEST SELLER', 'tt-mini-gold'));
         if (hm.isNew) tags.append(el('span', 'Mới', 'tt-mini-green'));
         if (hasStop) tags.append(el('span', 'STOP SALES', 'tt-mini-red'));
@@ -1057,6 +1263,12 @@ export function createBenchmarkHub(host, opts) {
         } else {
           priceCol.append(el('small', 'Liên hệ'));
         }
+        const likedCard = Boolean(opts.ctvStore?.isFavorite?.(h.id));
+        const heartMini = el('span', likedCard ? 'Đã thích' : 'Thích', likedCard ? 'tt-card-fav liked' : 'tt-card-fav');
+        heartMini.setAttribute('role', 'button');
+        heartMini.setAttribute('aria-label', likedCard ? 'Bỏ yêu thích' : 'Yêu thích khách sạn');
+        heartMini.onclick = (ev) => { ev.stopPropagation(); opts.onToggleFavorite?.(h); };
+        priceCol.append(heartMini);
 
         card.append(thumb, info, priceCol);
         card.onclick = () => selectHotel(h.id);
@@ -1081,6 +1293,12 @@ export function createBenchmarkHub(host, opts) {
       if (h) renderHotelDetail(right, h); else renderHomeRight(right);
     } else if (state.tab === 'landtours') {
       renderLandtoursGrid(right);
+    } else if (state.tab === 'tickets') {
+      renderTicketsPane(right);
+    } else if (state.tab === 'flights_link') {
+      renderFlightsPane(right);
+    } else if (state.tab === 'voucher') {
+      renderVoucherSummaryPane(right);
     } else {
       renderHomeRight(right);
     }

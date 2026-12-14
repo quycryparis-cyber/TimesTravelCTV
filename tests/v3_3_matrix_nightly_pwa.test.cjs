@@ -85,5 +85,5 @@ test('v3.3 PWA Auto-Update: controllerchange reload & visibility update check + 
   const sw = read('d:/TimesTravelCTV/sw.js');
   assert.match(pwa, /addEventListener\('controllerchange'/);
   assert.match(pwa, /reg\.update\(\)/);
-  assert.match(sw, /v3\.\d+-pro-\d+/);
+  assert.match(sw, /v\d+\.\d+-pro-\d+/);
 });

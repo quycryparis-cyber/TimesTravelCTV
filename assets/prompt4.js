@@ -2,14 +2,18 @@ import {AREAS,catalogView,suggestCatalog,publicId,validConfig,PortalSource,publi
 import {DemoSource} from '../src/PortalDemo.js';
 import * as pricing from '../src/PricingEngine.js';
 import {bindTableImageButton} from '../src/TableImageExporter.js';
-import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY,classifyStaffGroup,sortStaffDirectory,normalizeMediaUrl} from '../src/FirestoreCatalog.js';
+import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY,DEFAULT_THEME,DEFAULT_TICKETS,DEFAULT_INCENTIVES,classifyStaffGroup,sortStaffDirectory,normalizeMediaUrl} from '../src/FirestoreCatalog.js';
 import {createBenchmarkHub} from '../src/views/BenchmarkHub.js';
 import {renderDesignStudio} from '../src/views/DesignStudio.js';
 import {openAiPhotoModal} from '../src/views/AiPhotoHelper.js';
+import {openClientQuoteModal,openFbPostModal} from '../src/views/CtvTools.js';
+import {createCtvStore,renderCtvCorner} from '../src/views/CtvHub.js';
+import {openSupportModal} from '../src/views/SupportIntake.js';
 
 const $=id=>document.getElementById(id);
 const fsClient=new FirestoreCatalog({projectId:'timestravelctv'});
-let siteContent={design:{heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{},aiMailConfig:{enabled:false,provider:'manual'}},deals:[],inventory:[],landtours:[],flights:[],directory:DEFAULT_COMPANY_DIRECTORY};
+const ctvStore=createCtvStore();
+let siteContent={design:{heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{},aiMailConfig:{enabled:false,provider:'manual'},theme:{...DEFAULT_THEME}},deals:[],inventory:[],landtours:[],tickets:[...DEFAULT_TICKETS],incentives:{...DEFAULT_INCENTIVES},flights:[],directory:DEFAULT_COMPANY_DIRECTORY};
 let fbUserState={logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
 let benchmarkHub=null;
 const canAccessDesign=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.design_media||fbUserState.permissions?.deals_stopsales||fbUserState.permissions?.inventory_flights)));
@@ -42,7 +46,28 @@ const localIsoDate=(offsetDays=0)=>{
 function syncDateLabels(){}
 function applyDesignHeader(){
  const d=siteContent?.design||{};
+ const th={...DEFAULT_THEME,...(d.theme||{})};
  const dir=siteContent?.directory||DEFAULT_COMPANY_DIRECTORY;
+ const rootStyle=document.documentElement.style;
+ if(/^#[0-9a-f]{6}$/i.test(th.bannerBg||''))rootStyle.setProperty('--tt-banner-bg',th.bannerBg);
+ if(/^#[0-9a-f]{6}$/i.test(th.copperAccent||''))rootStyle.setProperty('--tt-copper',th.copperAccent);
+ if(/^#[0-9a-f]{6}$/i.test(th.ctaBg||''))rootStyle.setProperty('--tt-cta',th.ctaBg);
+ const metaTheme=document.querySelector('meta[name="theme-color"]');
+ if(metaTheme&&/^#[0-9a-f]{6}$/i.test(th.bannerBg||''))metaTheme.setAttribute('content',th.bannerBg);
+ const wm=$('tt-brand-wordmark');
+ if(wm&&th.brandWordmark){
+  const clean=String(th.brandWordmark).trim();
+  const hasDot=clean.endsWith('.');
+  wm.replaceChildren(document.createTextNode(hasDot?clean.slice(0,-1):clean));
+  if(hasDot){const sp=document.createElement('span');sp.textContent='.';wm.append(sp);}
+ }
+ if($('tt-brand-slogan')&&th.brandSlogan)$('tt-brand-slogan').textContent=th.brandSlogan;
+ const customLogo=$('tt-custom-logo'), wmWrap=$('tt-wordmark-wrap');
+ const logoUrl=normalizeMediaUrl(th.customLogoUrl);
+ if(customLogo&&wmWrap){
+  if(th.showLogoImage&&logoUrl){customLogo.src=logoUrl;customLogo.hidden=false;wmWrap.hidden=true;}
+  else{customLogo.hidden=true;wmWrap.hidden=false;}
+ }
  if($('tt-brand-title')&&d.brandTitle)$('tt-brand-title').textContent=d.brandTitle;
  if($('tt-brand-sub')&&list.length){
   const provCount=new Set(list.map(x=>x.province).filter(Boolean)).size;
@@ -54,6 +79,8 @@ function applyDesignHeader(){
  if($('tt-cs-zalo')&&dir.zaloGroup)$('tt-cs-zalo').href=dir.zaloGroup;
  if($('tt-cs-offices')&&Array.isArray(dir.offices)&&dir.offices.length)$('tt-cs-offices').textContent=dir.offices.map(o=>o.city).join(' · ');
  if($('tt-cs-dir-open')&&Array.isArray(dir.staff))$('tt-cs-dir-open').textContent=`Danh sách liên hệ (${dir.staff.length})`;
+ const favCnt=ctvStore.favoriteIds().length, unrd=ctvStore.unreadCount();
+ if($('tt-ctv-hub-open'))$('tt-ctv-hub-open').textContent=unrd?`Góc CTV (${unrd} mới)`:(favCnt?`Góc CTV (${favCnt})`:'Góc CTV');
 }
 let currentContactHotel=null;
 function buildZaloSaleMessage(hotel){
@@ -164,6 +191,7 @@ function syncHubNavPills(activeTab,counts){
   if($('nav-cnt-inv'))$('nav-cnt-inv').textContent=String(counts.inventory??0);
   if($('nav-cnt-voucher'))$('nav-cnt-voucher').textContent=String(counts.voucher??0);
   if($('nav-cnt-lt'))$('nav-cnt-lt').textContent=String(counts.landtours??0);
+  if($('nav-cnt-tickets'))$('nav-cnt-tickets').textContent=String(counts.tickets??0);
  }
  for(const b of document.querySelectorAll('#p4nav [data-hub-tab]')){
   b.classList.toggle('active',Boolean(activeTab&&b.dataset.hubTab===activeTab));
@@ -206,10 +234,11 @@ function status(kind,text){
  syncAdminNavButtons();
 }
 function show(name) {
- const ws=$('p5-workspace'),wsb=$('p5-workspace-open'),ds=$('tt-design-studio'),hub=$('tt-benchmark-hub');
+ const ws=$('p5-workspace'),wsb=$('p5-workspace-open'),ds=$('tt-design-studio'),hub=$('tt-benchmark-hub'),ctv=$('tt-ctv-hub');
  if(ws)ws.hidden=true;if(wsb)wsb.classList.remove('active');
  if(ds)ds.hidden=true;
- for(const id of ['tt-design-open','tt-ai-connect-open','tt-admins-open','tt-landtour-write-open','tt-ctv-approve-open'])if($(id))$(id).classList.remove('active');
+ if(ctv)ctv.hidden=true;
+ for(const id of ['tt-design-open','tt-ai-connect-open','tt-admins-open','tt-landtour-write-open','tt-ctv-approve-open','tt-ctv-hub-open'])if($(id))$(id).classList.remove('active');
  if(hub)hub.hidden=name!=='hub';
  $('p4-filters').hidden=!['catalog','voucher'].includes(name);
  $('p4-special').hidden=name!=='voucher';
@@ -252,11 +281,93 @@ for(const a of $('p4nav').querySelectorAll('a'))a.addEventListener('click',e=>{i
 for(const b of document.querySelectorAll('#p4nav [data-hub-tab]'))b.addEventListener('click',()=>{
  const tab=b.dataset.hubTab;
  if($('tt-design-studio'))$('tt-design-studio').hidden=true;
+ if($('tt-ctv-hub'))$('tt-ctv-hub').hidden=true;
  if($('p5-workspace'))$('p5-workspace').hidden=true;
  go('hub');
  if(benchmarkHub)benchmarkHub.setTab(tab);
  syncHubNavPills(tab);
 });
+async function syncCtvProfileCloud(){
+ if(!fbUserState.logged||!fbUserState.email)return;
+ try{
+  const tok=await fbUserState.getToken();
+  if(tok)await fsClient.saveCtvProfile(fbUserState.uid||fbUserState.email,ctvStore.getState(),tok);
+ }catch(_){}
+}
+function openSupportFlow(opts={}){
+ openSupportModal({
+  initialType:opts.typeId||'add_price',
+  showExtra:Boolean(opts.showExtra),
+  hotel:opts.hotel||null,
+  quoteSummary:opts.quoteSummary||'',
+  user:fbUserState,
+  onCheckRoomBridge:h=>openContactModal(h),
+  onSubmit:async payload=>{
+   ctvStore.addSupportRequest(payload);
+   try{
+    const tok=fbUserState.logged?await fbUserState.getToken():null;
+    await fsClient.createSupportRequest(payload,tok);
+   }catch(_){}
+   syncCtvProfileCloud();
+   return payload;
+  }
+ });
+}
+async function openCtvHub(initialTab='favorites'){
+ const sec=$('tt-ctv-hub'), body=$('tt-ctv-hub-body');
+ if(!sec||!body)return;
+ for(const id of ['tt-benchmark-hub','tt-design-studio','p5-workspace','p4-filters','p4-quote','p4-detail']){const s=$(id);if(s)s.hidden=true;}
+ for(const a of $('p4nav').querySelectorAll('a'))a.classList.remove('active');
+ syncHubNavPills(null);
+ if($('tt-ctv-hub-open'))$('tt-ctv-hub-open').classList.add('active');
+ sec.hidden=false;
+ syncStickyBackbar({visible:true,title:'Góc làm việc của CTV'});
+ let remoteRequests=[], bookings=[];
+ if(fbUserState.logged){
+  try{
+   const tok=await fbUserState.getToken();
+   if(tok){
+    const [reqs, ords]=await Promise.all([
+     fsClient.listSupportRequests(tok),
+     fsClient.listPortalOrders(tok).catch(()=>[])
+    ]);
+    const myEmail=String(fbUserState.email||'').toLowerCase();
+    remoteRequests=reqs.filter(r=>String(r.senderEmail||'').toLowerCase()===myEmail);
+    bookings=ords.filter(o=>String(o.ctvEmail||'').toLowerCase()===myEmail);
+   }
+  }catch(_){}
+ }
+ renderCtvCorner(body,{
+  store:ctvStore,
+  hotels:list,
+  incentives:siteContent.incentives||DEFAULT_INCENTIVES,
+  bookings,
+  remoteRequests,
+  user:fbUserState,
+  initialTab,
+  onOpenHotel:id=>{sec.hidden=true;go('hub',id);},
+  onEditQuote:async q=>{
+   const h=list.find(x=>x.id===q.hotelId);
+   if(!h)return;
+   let det=null;
+   try{det=await source.detail(h.id);}catch(_){}
+   openClientQuoteModal({
+    hotel:h,detail:det,initial:q,
+    onCopy:text=>copy(text),
+    onSaveQuote:nq=>{ctvStore.addSavedQuote(nq);syncCtvProfileCloud();openCtvHub('quotes');},
+    onAskSales:hh=>openContactModal(hh)
+   });
+  },
+  onCopy:text=>copy(text),
+  onOpenSupport:o=>openSupportFlow(o),
+  onEnablePush:()=>{$('p5-push')?.click();},
+  onSyncProfile:()=>{applyDesignHeader();syncCtvProfileCloud();}
+ });
+ window.scrollTo(0,0);
+}
+if($('tt-ctv-hub-open'))$('tt-ctv-hub-open').onclick=()=>openCtvHub('favorites');
+if($('tt-ctv-hub-back'))$('tt-ctv-hub-back').onclick=()=>{if($('tt-ctv-hub'))$('tt-ctv-hub').hidden=true;go('hub');};
+if($('tt-support-open'))$('tt-support-open').onclick=()=>openSupportFlow({typeId:'add_price'});
 const openContactsHandler=()=>openContactModal(null);
 if($('tt-contacts-open'))$('tt-contacts-open').onclick=openContactsHandler;
 if($('tt-cs-dir-open'))$('tt-cs-dir-open').onclick=openContactsHandler;
@@ -268,6 +379,7 @@ if($('tt-contact-send-system'))$('tt-contact-send-system').onclick=()=>{
 };
 const handleUniversalBack=()=>{
  if($('tt-design-studio')&&!$('tt-design-studio').hidden){$('tt-design-studio').hidden=true;go('hub');return;}
+ if($('tt-ctv-hub')&&!$('tt-ctv-hub').hidden){$('tt-ctv-hub').hidden=true;go('hub');return;}
  if($('p5-workspace')&&!$('p5-workspace').hidden){$('p5-workspace').hidden=true;go('hub');return;}
  if(routeFrom().view==='hub'&&history.state?.from==='catalog'){go('catalog');return;}
  if(routeFrom().view==='hub'&&benchmarkHub?.getState?.().selectedId){benchmarkHub.goBack();return;}
@@ -275,6 +387,7 @@ const handleUniversalBack=()=>{
 };
 const handleUniversalHome=()=>{
  if($('tt-design-studio'))$('tt-design-studio').hidden=true;
+ if($('tt-ctv-hub'))$('tt-ctv-hub').hidden=true;
  if($('p5-workspace'))$('p5-workspace').hidden=true;
  go('hub');
  benchmarkHub?.goHome?.();
@@ -585,8 +698,19 @@ async function unlockViaFirebaseUser(){
   }
  }catch(_){}
 }
-document.addEventListener('times-firebase-user',e=>{
+document.addEventListener('times-firebase-user',async e=>{
  fbUserState=e.detail||{logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
+ ctvStore.setScope(fbUserState.logged?(fbUserState.uid||fbUserState.email):null);
+ if(fbUserState.logged){
+  try{
+   const tok=await fbUserState.getToken();
+   if(tok){
+    const remoteProf=await fsClient.fetchCtvProfile(fbUserState.uid||fbUserState.email,tok);
+    if(remoteProf)ctvStore.hydrateRemote(remoteProf);
+   }
+  }catch(_){}
+ }
+ applyDesignHeader();
  syncAdminNavButtons();
  if(benchmarkHub)benchmarkHub.redraw();
  if(fbUserState.logged&&mode==='live'&&source&&!source.code&&!source.vaultKey)unlockViaFirebaseUser();
@@ -631,6 +755,7 @@ async function refresh(manual=false,{auth=false}={}){
   const revChanged=oldRev!==null&&oldRev!==source.rev;
   if(revChanged){quoteView=null;benchmarkHub?.clearCache();}
   stale=false;lastCheck=Date.now();$('access-form').hidden=true;
+  if(Array.isArray(list)&&list.length)ctvStore.reconcileHotels(list);
   applyDesignHeader();
   status('ok','');
   if(mode==='live'&&(source?.code||source?.vaultKey))document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'live'}}));
@@ -894,9 +1019,27 @@ async function renderRoute({restore}={}){
   if(!benchmarkHub&&$('tt-benchmark-hub')){
    benchmarkHub=createBenchmarkHub($('tt-benchmark-hub'),{
     loadDetail:id=>source.detail(id),
+    ctvStore,
     onCopy:text=>copy(text),
     onAskSales:h=>openContactModal(h),
     onGoStay:id=>go('stay',id),
+    onToggleFavorite:h=>{
+     const res=ctvStore.toggleFavorite(h);
+     applyDesignHeader();
+     syncCtvProfileCloud();
+     if(res?.message)$('p4-live').textContent=res.message;
+     benchmarkHub?.redraw();
+    },
+    onOpenCtvHub:tab=>openCtvHub(tab||'favorites'),
+    onOpenClientQuote:({hotel,detail,markup})=>openClientQuoteModal({
+     hotel,detail,initial:{markupPerNight:markup||0},
+     onCopy:text=>copy(text),
+     onSaveQuote:q=>{ctvStore.addSavedQuote(q);applyDesignHeader();syncCtvProfileCloud();},
+     onAskSales:hh=>openContactModal(hh)
+    }),
+    onOpenFbPost:({hotel,detail,photos,markup})=>openFbPostModal({hotel,detail,photos,markup,onCopy:text=>copy(text)}),
+    onOpenSupport:o=>openSupportFlow(o),
+    onOpenTicketsEditor:()=>openDesignStudio('tickets'),
     canWriteContent:()=>canWriteContent(),
     canEditHotel:()=>canEditHotel(),
     canManagePhotos:()=>canManagePhotos(),

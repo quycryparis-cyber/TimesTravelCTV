@@ -1,26 +1,30 @@
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><meta name="times-release" content="v3.3-pro">
-<meta name="theme-color" content="#D63376"><meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Times CTV">
+<meta name="robots" content="noindex"><meta name="times-release" content="v4.0-pro">
+<meta name="theme-color" content="#133C31"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Times CTV">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&display=swap" rel="stylesheet">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://lh3.googleusercontent.com" crossorigin>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v3.5"><link rel="stylesheet" href="./assets/prompt4.css?v=v3.5"><link rel="stylesheet" href="./assets/pwa.css?v=v3.5">
-</head><body class="prompt4 auth-locked" data-entry="hub">
+<title>times travel. · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v4.0"><link rel="stylesheet" href="./assets/prompt4.css?v=v4.0"><link rel="stylesheet" href="./assets/pwa.css?v=v4.0">
+</head><body class="prompt4 auth-locked tt-quiet-luxury" data-entry="hub">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
-  <img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-loading-logo">
+  <div class="tt-wordmark tt-wordmark-dark">times travel<span>.</span></div>
   <div class="tt-spinner" aria-hidden="true"></div>
   <p id="tt-loading-text">Đang tải Cổng CTV Times Travel…</p>
  </div>
 </div>
 <section id="tt-auth-gate" class="tt-auth-gate" aria-label="Cổng đăng nhập Times Travel">
  <div class="tt-gate-card p4input">
-  <header class="tt-gate-head">
-   <img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-gate-logo">
+  <header class="tt-gate-head tt-gate-head-ql">
+   <div class="tt-wordmark tt-wordmark-light">times travel<span>.</span></div>
+   <p class="tt-wordmark-slogan">DU LỊCH NÂNG TẦM TRẢI NGHIỆM</p>
    <h1>Cổng CTV &amp; Quản lý Times Travel</h1>
   </header>
   <div class="tt-gate-tabs tt-gate-tabs-4" role="tablist" aria-label="Phương thức vào hệ thống">
@@ -95,7 +99,7 @@
 </section>
 <dialog id="tt-install-guide" class="compare-dialog tt-install-dialog" aria-labelledby="tt-install-title">
  <header class="dialog-head">
-  <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="tt-install-title">Thêm ứng dụng Times Travel ra màn hình chính</h2></div>
+  <div class="tt-dialog-brand"><span class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></span><h2 id="tt-install-title">Thêm ứng dụng Times Travel ra màn hình chính</h2></div>
   <form method="dialog"><button class="action soft">Đóng</button></form>
  </header>
  <div class="compare-body tt-guide-body">
@@ -120,14 +124,15 @@
  </div>
 </dialog>
 <div id="demo-banner" class="pages-release" hidden>Dữ liệu minh họa. Không dùng để báo khách.</div>
-<header class="mast">
+<header class="mast tt-mast-ql">
  <div class="wrap mast-inner">
-  <a class="brand brand-home" href="./#hub" aria-label="Times Travel Cổng CTV - Trang chủ">
-   <span class="brand-lockup logo-ready">
-    <img src="./assets/logo-timestravel.png" alt="Times Travel" class="brand-logo" width="110" height="60">
-    <strong class="brand-fallback">TIMES TRAVEL</strong>
+  <a class="brand brand-home" href="./#hub" aria-label="times travel. Cổng CTV - Trang chủ">
+   <img id="tt-custom-logo" src="" alt="Times Travel" class="brand-custom-logo" hidden>
+   <span class="tt-wordmark-wrap" id="tt-wordmark-wrap">
+    <span class="tt-wordmark tt-wordmark-light" id="tt-brand-wordmark">times travel<span>.</span></span>
+    <small class="tt-wordmark-slogan" id="tt-brand-slogan">DU LỊCH NÂNG TẦM TRẢI NGHIỆM</small>
    </span>
-   <span class="brand-meta"><span class="brand-name" id="tt-brand-title">BẢNG GIÁ CTV TIMES TRAVEL</span><small class="brand-sub" id="tt-brand-sub"></small></span>
+   <span class="brand-meta tt-brand-meta-ql"><span class="brand-name" id="tt-brand-title">GIÁ CTV TIMES TRAVEL</span><small class="brand-sub" id="tt-brand-sub"></small></span>
   </a>
   <div class="mast-right">
    <span class="private" id="site-mode" hidden>Bảng giá CTV</span>
@@ -176,7 +181,11 @@
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="inventory"><span>Quỹ phòng</span><b class="tt-nav-cnt" id="nav-cnt-inv">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="voucher"><span>Commit / Voucher</span><b class="tt-nav-cnt" id="nav-cnt-voucher">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="landtours"><span>Landtour &amp; Tour trọn gói</span><b class="tt-nav-cnt" id="nav-cnt-lt">0</b></button>
+  <button class="action soft tt-nav-pill" type="button" data-hub-tab="tickets"><span>Vé vui chơi</span><b class="tt-nav-cnt" id="nav-cnt-tickets">0</b></button>
+  <button class="action soft tt-nav-pill" type="button" data-hub-tab="flights_link"><span>Vé máy bay</span></button>
   <a class="action soft" href="./#stay" data-route="stay">Tra theo kỳ nghỉ</a>
+  <button class="action soft" type="button" id="tt-ctv-hub-open">Góc CTV</button>
+  <button class="action soft" type="button" id="tt-support-open">Muốn Times làm gì cho bạn?</button>
   <button class="action soft" type="button" id="p6-chat-open" hidden>Trợ lý AI</button>
   <button class="action soft" type="button" id="tt-landtour-write-open" hidden>Viết bài Landtour / Tour</button>
   <button class="action soft" type="button" id="tt-ctv-approve-open" hidden>Duyệt CTV &amp; Đơn hàng</button>
@@ -186,6 +195,13 @@
   <button class="action soft" type="button" id="p5-workspace-open" hidden>Quản lý</button>
  </nav>
  <section id="tt-benchmark-hub" class="tt-benchmark-hub p4route" hidden aria-label="Bảng giá nhanh Times Travel"></section>
+ <section id="tt-ctv-hub" class="p4block p5-workspace" hidden aria-label="Góc làm việc của CTV">
+  <div class="tt-sub-nav">
+   <button class="action soft" type="button" id="tt-ctv-hub-back">Quay lại</button>
+   <button class="action soft tt-go-home" type="button">Trang chủ</button>
+  </div>
+  <div id="tt-ctv-hub-body"></div>
+ </section>
  <section id="tt-design-studio" class="p4block p5-workspace" hidden aria-label="Thiết kế giao diện và Quản trị">
   <div class="tt-sub-nav">
    <button class="action soft" type="button" id="tt-design-back">Quay lại</button>
@@ -281,7 +297,7 @@
  <dialog id="tt-lightbox" class="compare-dialog tt-lightbox-dialog" aria-labelledby="tt-lb-title"><header class="dialog-head"><h2 id="tt-lb-title">Thư viện ảnh khách sạn</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="tt-lightbox-body"></div></dialog>
  <dialog id="tt-contact-modal" class="compare-dialog tt-contact-dialog" aria-labelledby="tt-contact-title">
   <header class="dialog-head">
-   <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="tt-contact-title">Hỏi phòng với Sale · Liên hệ Times Travel</h2></div>
+   <div class="tt-dialog-brand"><span class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></span><h2 id="tt-contact-title">Hỏi phòng với Sale · Liên hệ Times Travel</h2></div>
    <form method="dialog"><button class="action soft">Đóng</button></form>
   </header>
   <div class="compare-body p4input" id="tt-contact-body">
@@ -300,14 +316,42 @@
  <dialog id="tt-hotel-edit-dialog" class="compare-dialog tt-auth-dialog" aria-labelledby="tt-he-title"><header class="dialog-head"><h2 id="tt-he-title">Sửa giá &amp; thông tin khách sạn (ánh xạ ngược về Sheet)</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body p4input" id="tt-hotel-edit-body"></div></dialog>
  <dialog id="tt-ai-photo-modal" class="compare-dialog tt-auth-dialog tt-ai-photo-dialog" aria-labelledby="tt-ai-photo-title">
   <header class="dialog-head">
-   <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="tt-ai-photo-title">Bổ sung ảnh khách sạn bằng AI (0đ)</h2></div>
+   <div class="tt-dialog-brand"><span class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></span><h2 id="tt-ai-photo-title">Bổ sung ảnh khách sạn bằng AI (0đ)</h2></div>
    <form method="dialog"><button class="action soft">Đóng</button></form>
   </header>
   <div class="compare-body p4input" id="tt-ai-photo-body"></div>
  </dialog>
+ <dialog id="tt-quote-builder-modal" class="compare-dialog tt-auth-dialog" aria-labelledby="tt-quote-builder-title">
+  <header class="dialog-head">
+   <div class="tt-dialog-brand"><span class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></span><h2 id="tt-quote-builder-title">Tạo báo giá gửi khách</h2></div>
+   <form method="dialog"><button class="action soft">Đóng</button></form>
+  </header>
+  <div class="compare-body p4input" id="tt-quote-builder-body"></div>
+ </dialog>
+ <dialog id="tt-fb-post-modal" class="compare-dialog tt-auth-dialog" aria-labelledby="tt-fb-post-title">
+  <header class="dialog-head">
+   <div class="tt-dialog-brand"><span class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></span><h2 id="tt-fb-post-title">Tạo bài đăng Facebook</h2></div>
+   <form method="dialog"><button class="action soft">Đóng</button></form>
+  </header>
+  <div class="compare-body p4input" id="tt-fb-post-body"></div>
+ </dialog>
+ <dialog id="tt-incentive-modal" class="compare-dialog tt-auth-dialog" aria-labelledby="tt-incentive-title">
+  <header class="dialog-head">
+   <div class="tt-dialog-brand"><span class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></span><h2 id="tt-incentive-title">Chương trình thưởng thêm</h2></div>
+   <form method="dialog"><button class="action soft">Đóng</button></form>
+  </header>
+  <div class="compare-body p4input" id="tt-incentive-body"></div>
+ </dialog>
+ <dialog id="tt-support-modal" class="compare-dialog tt-auth-dialog" aria-labelledby="tt-support-title">
+  <header class="dialog-head">
+   <div class="tt-dialog-brand"><span class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></span><h2 id="tt-support-title">Muốn Times làm gì cho bạn?</h2></div>
+   <form method="dialog"><button class="action soft">Đóng</button></form>
+  </header>
+  <div class="compare-body p4input" id="tt-support-body"></div>
+ </dialog>
  <dialog id="p5-account" class="compare-dialog tt-auth-dialog" aria-labelledby="p5-title">
   <header class="dialog-head">
-   <div class="tt-dialog-brand"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-dialog-logo"><h2 id="p5-title">Tài khoản Times Travel</h2></div>
+   <div class="tt-dialog-brand"><span class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></span><h2 id="p5-title">Tài khoản Times Travel</h2></div>
    <form method="dialog"><button class="action soft">Đóng</button></form>
   </header>
   <div class="compare-body p4input">
@@ -383,7 +427,7 @@
  <dialog id="p6-support" class="compare-dialog"><header class="dialog-head"><h2>Gửi yêu cầu hỗ trợ / Phản ánh CSKH</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><form class="compare-body p4input" id="p6-support-form"><label>Chủ đề<input name="topic" maxlength="90" required></label><label>Nội dung<textarea name="description" maxlength="650" required></textarea></label><label>Mức độ<select name="priority"><option value="NORMAL">Thông thường</option><option value="URGENT">Khẩn cấp (báo Sales &amp; CSKH ngay)</option></select></label><button class="action p4primary" type="submit">Ghi nhận phản ánh</button><p id="p6-support-status" role="status"></p></form></dialog>
  <div class="live" id="p4-live" role="status"></div>
  <footer class="company-footer">
-  <div class="tt-footer-head"><img src="./assets/logo-timestravel.png" alt="Times Travel" class="tt-footer-logo"><div><h2>Thông tin công ty</h2><p class="company-name">Times Travel - Du lịch nâng tầm trải nghiệm</p></div></div>
+  <div class="tt-footer-head"><span class="tt-wordmark tt-wordmark-dark">times travel<span>.</span></span><div><h2>Thông tin công ty</h2><p class="company-name">Times Travel - Du lịch nâng tầm trải nghiệm</p></div></div>
   <address><p><strong>Văn Phòng Hà Nội:</strong> 415 Nguyễn Khang, Cầu Giấy, Hà Nội</p>
   <p><strong>Văn Phòng Phú Thọ:</strong> LA18 Khu đô thị Thương Mại Việt Trì, Phường Việt Trì, Phú Thọ</p>
   <p><strong>Văn Phòng Đà Nẵng:</strong> 485 Trần Hưng Đạo, Phường An Hải, Đà Nẵng</p>
@@ -392,5 +436,5 @@
  </footer>
 </main>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v3.5"></script><script type="module" src="./assets/pwa.js?v=v3.5"></script>
+<script type="module" src="./assets/prompt4.js?v=v4.0"></script><script type="module" src="./assets/pwa.js?v=v4.0"></script>
 </body></html>

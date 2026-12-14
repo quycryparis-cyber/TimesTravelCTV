@@ -41,7 +41,7 @@ test('v3.4 appsscript.json: includes drive.readonly and gmail.readonly scopes fo
 test('v3.4 MergedCode.gs: syntax-clean, v3.4 version, 15-min FULL_COPY DIRTY sweep, and all 4 edit hooks wired', () => {
   const src = fs.readFileSync(gasDir + '/MergedCode.gs', 'utf8');
   new vm.Script(src, { filename: 'MergedCode.gs' });
-  assert.match(src, /const version='v3\.\d+-pro-331'/);
+  assert.match(src, /const version='v\d+\.\d+-pro-331'/);
   assert.match(src, /everyMinutes\(15\)/);
   assert.match(src, /function timesQuarterHourSync_\(\)/);
   assert.match(src, /const dirtyPrefix=CTV\.key\(cfg,'DIRTY_'\)/);

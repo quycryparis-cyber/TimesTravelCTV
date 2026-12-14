@@ -42,6 +42,53 @@ export const DEFAULT_COMPANY_DIRECTORY = Object.freeze({
   ]
 });
 
+export const DEFAULT_THEME = Object.freeze({
+  bannerBg: '#133C31',
+  bannerText: '#F8F7F3',
+  copperAccent: '#C47B5B',
+  ctaBg: '#A65E42',
+  pageBg: '#F9F8F5',
+  brandWordmark: 'times travel.',
+  brandSlogan: 'DU LỊCH NÂNG TẦM TRẢI NGHIỆM',
+  showLogoImage: false,
+  customLogoUrl: ''
+});
+
+export const DEFAULT_TICKETS = Object.freeze([
+  {
+    id: 'tk-fansipan',
+    title: 'Vé Cáp treo Fansipan Legend (Sa Pa)',
+    destination: 'Sa Pa',
+    contactName: 'Mr. Phùng Đức Toàn',
+    contactPhone: '0348.191.188',
+    shortDesc: 'Vé cáp treo khứ hồi Fansipan, tàu hỏa leo núi Mường Hoa và combo buffet trưa Vân Sam.',
+    prices: [{ label: 'Cáp treo khứ hồi người lớn', retailPrice: 850000, agencyPrice: 800000, unit: 'vé' }],
+    active: true
+  },
+  {
+    id: 'tk-banahills',
+    title: 'Vé Cáp treo Sun World Bà Nà Hills (Đà Nẵng)',
+    destination: 'Đà Nẵng',
+    contactName: 'Mr. Phùng Đức Toàn',
+    contactPhone: '0348.191.188',
+    shortDesc: 'Vé cáp treo Cầu Vàng, Fantasy Park và combo buffet trưa tại Bà Nà Hills xuất QR nhanh.',
+    prices: [{ label: 'Vé cáp treo người lớn (ngoại tỉnh)', retailPrice: 950000, agencyPrice: 900000, unit: 'vé' }],
+    active: true
+  }
+]);
+
+export const DEFAULT_INCENTIVES = Object.freeze({
+  pushBonuses: [],
+  milestone: {
+    title: 'Chương trình thưởng mốc đêm phòng Times Travel',
+    period: 'Áp dụng cộng dồn theo tài khoản CTV',
+    tiers: [
+      { nights: 10, reward: 'Mức 1 — Khoản thưởng bán hàng hoặc mã hỗ trợ cho đơn tiếp theo' },
+      { nights: 20, reward: 'Mức 2 — Khoản thưởng cao hơn & ưu tiên suất trải nghiệm sản phẩm' }
+    ]
+  }
+});
+
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 
 export function classifyStaffGroup(member) {
@@ -465,21 +512,103 @@ export class FirestoreCatalog {
       } catch (_) {}
       return fallback;
     };
-    const [design, deals, inventory, landtours, directory] = await Promise.all([
+    const [design, deals, inventory, landtours, tickets, incentives, directory] = await Promise.all([
       parseJsonDoc('design', null),
       parseJsonDoc('deals_index', []),
       parseJsonDoc('inventory_index', []),
       parseJsonDoc('landtours_index', []),
+      parseJsonDoc('tickets_index', null),
+      parseJsonDoc('incentives_index', null),
       parseJsonDoc('directory', null)
     ]);
+    const baseDesign = design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
+    baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
     return {
-      design: design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } },
+      design: baseDesign,
       deals: Array.isArray(deals) ? deals : [],
       inventory: Array.isArray(inventory) ? inventory : [],
       landtours: Array.isArray(landtours) ? landtours : [],
+      tickets: Array.isArray(tickets) && tickets.length ? tickets : [...DEFAULT_TICKETS],
+      incentives: incentives && typeof incentives === 'object' ? { ...DEFAULT_INCENTIVES, ...incentives } : { ...DEFAULT_INCENTIVES },
       flights: Array.isArray(landtours) ? landtours : [],
       directory: (directory && Array.isArray(directory.staff) && directory.staff.length) ? directory : DEFAULT_COMPANY_DIRECTORY
     };
+  }
+
+  async saveTickets(tickets, idToken) {
+    const now = new Date().toISOString();
+    await this._patchDoc('portal_public/tickets_index', { updatedAt: now, json: JSON.stringify(tickets) }, idToken);
+    return tickets;
+  }
+
+  async saveIncentives(incentives, idToken) {
+    const now = new Date().toISOString();
+    await this._patchDoc('portal_public/incentives_index', { updatedAt: now, json: JSON.stringify(incentives) }, idToken);
+    return incentives;
+  }
+
+  async fetchCtvProfile(uid, idToken) {
+    if (!uid || !idToken) return null;
+    try {
+      const doc = await this._getDoc(`portal_ctv_profiles/${encodeURIComponent(uid)}`, idToken);
+      if (doc && typeof doc.json === 'string') return JSON.parse(doc.json);
+    } catch (_) {}
+    return null;
+  }
+
+  async saveCtvProfile(uid, profile, idToken) {
+    if (!uid || !idToken) return null;
+    const now = new Date().toISOString();
+    await this._patchDoc(`portal_ctv_profiles/${encodeURIComponent(uid)}`, { updatedAt: now, json: JSON.stringify(profile) }, idToken);
+    return profile;
+  }
+
+  async createSupportRequest(payload, idToken = null) {
+    const key = String(payload?.idempotencyKey || ('sup_' + Date.now()));
+    const now = new Date().toISOString();
+    const doc = {
+      id: key,
+      idempotencyKey: key,
+      requestCode: payload.requestCode || ('TT-' + key.slice(-6).toUpperCase()),
+      typeId: String(payload.typeId || 'other_support'),
+      typeLabel: String(payload.typeLabel || ''),
+      hotelId: String(payload.hotelId || ''),
+      hotelName: String(payload.hotelName || ''),
+      stayDates: String(payload.stayDates || ''),
+      paxInfo: String(payload.paxInfo || ''),
+      budgetAmount: payload.budgetAmount ?? 0,
+      budgetUnit: String(payload.budgetUnit || ''),
+      content: String(payload.content || '').slice(0, 2000),
+      senderUid: String(payload.senderUid || ''),
+      senderEmail: String(payload.senderEmail || ''),
+      contactInfo: String(payload.contactInfo || ''),
+      ownerTeam: String(payload.ownerTeam || 'cskh'),
+      ownerEmail: String(payload.ownerEmail || ''),
+      salesOwnerEmail: String(payload.salesOwnerEmail || ''),
+      ownerLabel: String(payload.ownerLabel || ''),
+      status: String(payload.status || 'RECEIVED'),
+      replyText: String(payload.replyText || ''),
+      createdAt: payload.createdAt || now,
+      updatedAt: now
+    };
+    await this._patchDoc(`portal_support_requests/${encodeURIComponent(key)}`, doc, idToken);
+    return doc;
+  }
+
+  async listSupportRequests(idToken) {
+    if (!idToken) return [];
+    try {
+      const res = await this.fetcher(`${this.base}/portal_support_requests?pageSize=80`, {
+        method: 'GET',
+        headers: { Authorization: 'Bearer ' + idToken },
+        mode: 'cors',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(this.signalMs)
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return (data.documents || []).map(parseDocFields).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    } catch (_) { return []; }
   }
 
   async saveDirectory(directory, idToken) {

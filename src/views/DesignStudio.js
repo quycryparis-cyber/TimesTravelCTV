@@ -1,6 +1,6 @@
 /* TimesTravelCTV v3.0 | Thiết kế giao diện, Soạn bài Landtour/Tour, Duyệt CTV & Đơn hàng, Kết nối mọi AI & Email, và Phân quyền Nhân sự (5 vai trò / 10 quyền).
  * Chuẩn giao diện chữ thuần — 0 icon emoji. */
-import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, STAFF_ROLES, STAFF_ROLE_LABELS, ADMIN_PERMISSIONS, defaultAdminPermissions, defaultPermsForRole } from '../FirestoreCatalog.js';
+import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, STAFF_ROLES, STAFF_ROLE_LABELS, ADMIN_PERMISSIONS, DEFAULT_THEME, DEFAULT_INCENTIVES, defaultAdminPermissions, defaultPermsForRole } from '../FirestoreCatalog.js';
 import { renderLandtourEditor } from './LandtourEditor.js';
 
 const el = (tag, text, cls) => {
@@ -128,8 +128,10 @@ export function renderDesignStudio(container, ctx) {
 
   const allTabs = [
     ['landtours', 'Viết bài Landtour / Tour', can('write_content')],
+    ['tickets', 'Vé vui chơi', can('write_content') || can('inventory_flights')],
+    ['incentives', 'Thưởng CTV & Mốc đêm', can('deals_stopsales') || can('manage_ctv_vouchers')],
     ['ctv_orders', 'Duyệt CTV & Đơn hàng', can('approve_ctv') || can('manage_requests') || ctx.staffRole === 'sales'],
-    ['banners', 'Ảnh động & Banner', can('design_media')],
+    ['banners', 'Giao diện, Màu sắc & Banner', can('design_media')],
     ['deals', 'Khuyến mãi & Stop Sales', can('deals_stopsales')],
     ['hotels', 'Ảnh & Video Khách sạn', can('design_media')],
     ['supply', 'Quỹ phòng sẵn', can('inventory_flights')],
@@ -139,10 +141,12 @@ export function renderDesignStudio(container, ctx) {
   const tabs = allTabs.filter(t => t[2]).map(([k, label]) => [k, label]);
   const state = {
     tab: tabs.some(t => t[0] === ctx.initialTab) ? ctx.initialTab : (tabs[0]?.[0] || 'banners'),
-    design: structuredClone(ctx.siteContent.design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual', endpoint: '', model: '' } }),
+    design: structuredClone(ctx.siteContent.design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual', endpoint: '', model: '' }, theme: { ...DEFAULT_THEME } }),
     deals: structuredClone(ctx.siteContent.deals || []),
     inventory: structuredClone(ctx.siteContent.inventory || []),
     landtours: structuredClone(ctx.siteContent.landtours || []),
+    tickets: structuredClone(ctx.siteContent.tickets || []),
+    incentives: structuredClone(ctx.siteContent.incentives || DEFAULT_INCENTIVES),
     flights: structuredClone(ctx.siteContent.landtours || []),
     mailInbox: [],
     adminsList: null,
@@ -157,6 +161,10 @@ export function renderDesignStudio(container, ctx) {
   state.design.heroSlides ||= [];
   state.design.hotelMedia ||= {};
   state.design.aiMailConfig ||= { enabled: false, provider: 'manual', endpoint: '', model: '' };
+  state.design.theme = { ...DEFAULT_THEME, ...(state.design.theme || {}) };
+  state.incentives.pushBonuses ||= [];
+  state.incentives.milestone ||= { ...DEFAULT_INCENTIVES.milestone };
+  state.incentives.milestone.tiers ||= [...DEFAULT_INCENTIVES.milestone.tiers];
 
   const statusBar = el('p', '', 'p4note ds-status');
   statusBar.setAttribute('role', 'status');
@@ -171,7 +179,13 @@ export function renderDesignStudio(container, ctx) {
       if (which === 'deals' || which === 'all') await ctx.firestore.saveDeals(state.deals, token);
       if (which === 'inventory' || which === 'all') await ctx.firestore.saveInventory(state.inventory, token);
       if (which === 'landtours' || which === 'flights' || which === 'all') await ctx.firestore.saveLandtours(state.landtours, token);
-      ctx.onUpdated({ design: state.design, deals: state.deals, inventory: state.inventory, landtours: state.landtours, flights: state.landtours });
+      if (which === 'tickets' || which === 'all') await ctx.firestore.saveTickets(state.tickets, token);
+      if (which === 'incentives' || which === 'all') await ctx.firestore.saveIncentives(state.incentives, token);
+      ctx.onUpdated({
+        ...ctx.siteContent,
+        design: state.design, deals: state.deals, inventory: state.inventory,
+        landtours: state.landtours, tickets: state.tickets, incentives: state.incentives, flights: state.landtours
+      });
       setStatus('Đã lưu thành công.');
       return true;
     } catch (e) {
@@ -208,10 +222,61 @@ export function renderDesignStudio(container, ctx) {
     const box = el('div', undefined, 'p4input ds-section');
     const head = el('div', undefined, 'ds-sec-head');
     head.append(
-      el('h2', 'Khung Ảnh động, Banner & Video đầu trang'),
-      btn('Lưu cấu hình Banner', () => persistAll('design'), 'action p4primary')
+      el('h2', 'Màu sắc Thương hiệu, Logo & Banner đầu trang'),
+      btn('Lưu giao diện & Banner', () => persistAll('design'), 'action p4primary')
     );
     box.append(head);
+
+    // Quiet Luxury Brand Theme & Banner Color Customizer (QTV can change banner color & logo without IT!)
+    const th = state.design.theme ||= { ...DEFAULT_THEME };
+    const themeCard = el('article', undefined, 'p4block ds-theme-card');
+    themeCard.append(el('h3', 'Tùy chỉnh màu Banner, Nút chính & Logo thương hiệu'));
+    const presetRow = el('div', undefined, 'p4controls');
+    const presets = [
+      ['Xanh Lục Bảo (Mặc định)', { bannerBg: '#133C31', copperAccent: '#C47B5B', ctaBg: '#A65E42' }],
+      ['Xanh Navy Sang Trọng', { bannerBg: '#14284B', copperAccent: '#C89B5B', ctaBg: '#9B5A3A' }],
+      ['Rêu Trầm Cổ Điển', { bannerBg: '#1F3A32', copperAccent: '#C48A5A', ctaBg: '#8E4B32' }],
+      ['Đỏ Đô Thượng Lưu', { bannerBg: '#5C1B2E', copperAccent: '#D2A16E', ctaBg: '#9B3D47' }]
+    ];
+    for (const [label, colors] of presets) {
+      presetRow.append(btn(label, () => { Object.assign(th, colors); draw(); }, 'action soft'));
+    }
+    themeCard.append(presetRow);
+
+    const tGrid = el('div', undefined, 'p4grid');
+    const mkColor = (label, key) => {
+      const l = el('label', label);
+      const i = el('input'); i.type = 'color'; i.value = th[key] || DEFAULT_THEME[key];
+      i.oninput = () => { th[key] = i.value; };
+      l.append(i); return l;
+    };
+    const lWord = el('label', 'Tên thương hiệu (chữ Serif)');
+    const iWord = el('input'); iWord.value = th.brandWordmark || 'times travel.';
+    iWord.oninput = () => { th.brandWordmark = iWord.value; };
+    lWord.append(iWord);
+
+    const lSlo = el('label', 'Khẩu hiệu thương hiệu');
+    const iSlo = el('input'); iSlo.value = th.brandSlogan || 'DU LỊCH NÂNG TẦM TRẢI NGHIỆM';
+    iSlo.oninput = () => { th.brandSlogan = iSlo.value; };
+    lSlo.append(iSlo);
+
+    tGrid.append(
+      mkColor('Màu nền Banner đầu trang', 'bannerBg'),
+      mkColor('Màu điểm nhấn (Đồng ánh kim)', 'copperAccent'),
+      mkColor('Màu nút hành động chính (Đất nung)', 'ctaBg'),
+      lWord, lSlo
+    );
+    themeCard.append(tGrid);
+
+    const showLogoChk = el('label', undefined, 'tt-check-row');
+    const cbLogo = el('input'); cbLogo.type = 'checkbox'; cbLogo.checked = Boolean(th.showLogoImage);
+    cbLogo.onchange = () => { th.showLogoImage = cbLogo.checked; };
+    showLogoChk.append(cbLogo, el('span', 'Hiển thị ảnh Logo mới thay cho chữ thương hiệu'));
+    themeCard.append(showLogoChk);
+
+    const logoPicker = makeMediaPicker('Logo mới của Times Travel (tải ảnh từ máy hoặc dán link PNG/WebP nền trong suốt)', th.customLogoUrl || '', val => { th.customLogoUrl = val; });
+    themeCard.append(logoPicker.wrap);
+    box.append(themeCard);
 
     const cfgGrid = el('div', undefined, 'p4grid');
     const lTitle = el('label', 'Tiêu đề thanh trên');
@@ -1129,10 +1194,126 @@ export function renderDesignStudio(container, ctx) {
     return box;
   }
 
+  /* TAB: VÉ VUI CHƠI (Mr. Toàn) */
+  function renderTicketsTab() {
+    const box = el('div', undefined, 'p4input ds-section');
+    const head = el('div', undefined, 'ds-sec-head');
+    head.append(
+      el('h2', `Quản lý Vé vui chơi & Cáp treo (${state.tickets.length} dịch vụ)`),
+      (() => {
+        const g = el('div', undefined, 'p4controls');
+        g.append(
+          btn('Thêm vé vui chơi mới', () => {
+            state.tickets.unshift({
+              id: 'tk-' + Date.now(),
+              title: 'Vé khu vui chơi / Cáp treo mới',
+              destination: 'Đà Nẵng',
+              contactName: 'Mr. Phùng Đức Toàn',
+              contactPhone: '0348.191.188',
+              shortDesc: '',
+              prices: [{ label: 'Vé người lớn', retailPrice: 0, agencyPrice: 0, unit: 'vé' }],
+              active: true
+            });
+            draw();
+          }, 'action soft'),
+          btn('Lưu Vé vui chơi', () => persistAll('tickets'), 'action p4primary')
+        );
+        return g;
+      })()
+    );
+    box.append(head);
+    for (const [idx, tk] of state.tickets.entries()) {
+      const card = el('article', undefined, 'p4block');
+      const top = el('div', undefined, 'ds-sec-head');
+      top.append(el('h3', `#${idx + 1} · ${tk.title || 'Vé vui chơi'}`), btn('Xóa', () => { state.tickets.splice(idx, 1); draw(); }));
+      card.append(top);
+      const g = el('div', undefined, 'p4grid');
+      const fT = el('label', 'Tên vé / dịch vụ'); const iT = el('input'); iT.value = tk.title || ''; iT.oninput = () => { tk.title = iT.value; }; fT.append(iT);
+      const fD = el('label', 'Điểm đến'); const iD = el('input'); iD.value = tk.destination || ''; iD.oninput = () => { tk.destination = iD.value; }; fD.append(iD);
+      const p0 = (tk.prices ||= [{ label: 'Vé người lớn', retailPrice: 0, agencyPrice: 0, unit: 'vé' }])[0];
+      const fR = el('label', 'Giá khách lẻ (VNĐ)'); const iR = el('input'); iR.type = 'number'; iR.value = String(p0.retailPrice || 0); iR.oninput = () => { p0.retailPrice = Number(iR.value || 0); }; fR.append(iR);
+      const fA = el('label', 'Giá Đại lý / CTV (VNĐ)'); const iA = el('input'); iA.type = 'number'; iA.value = String(p0.agencyPrice || 0); iA.oninput = () => { p0.agencyPrice = Number(iA.value || 0); }; fA.append(iA);
+      g.append(fT, fD, fR, fA);
+      card.append(g);
+      const fS = el('label', 'Mô tả ngắn / Quyền lợi'); const tS = el('textarea'); tS.rows = 2; tS.value = tk.shortDesc || ''; tS.oninput = () => { tk.shortDesc = tS.value; }; fS.append(tS);
+      card.append(fS);
+      box.append(card);
+    }
+    return box;
+  }
+
+  /* TAB: THƯỞNG CTV & MỐC ĐÊM PHÒNG */
+  function renderIncentivesTab() {
+    const box = el('div', undefined, 'p4input ds-section');
+    const head = el('div', undefined, 'ds-sec-head');
+    head.append(
+      el('h2', 'Chương trình Thưởng thêm sản phẩm đẩy bán & Mốc đêm phòng'),
+      btn('Lưu chương trình Thưởng', () => persistAll('incentives'), 'action p4primary')
+    );
+    box.append(head);
+
+    const pbHead = el('div', undefined, 'ds-sec-head');
+    pbHead.append(
+      el('h3', `Sản phẩm đẩy bán gắn nhãn "Có thưởng thêm" (${state.incentives.pushBonuses.length})`),
+      btn('Thêm đợt đẩy bán', () => {
+        state.incentives.pushBonuses.unshift({
+          id: 'pb-' + Date.now(),
+          hotelId: '',
+          title: 'Đợt đẩy bán tuần này',
+          roomScope: 'Tất cả hạng phòng trong quỹ',
+          stayDates: 'Trong tuần (CN – T5)',
+          minNights: 1,
+          reward: 'Thưởng thêm 100.000đ / đêm phòng hoàn tất',
+          conditions: 'Áp dụng cho booking thanh toán và hoàn tất lưu trú theo quy định.',
+          active: true
+        });
+        draw();
+      }, 'action soft')
+    );
+    box.append(pbHead);
+
+    for (const [idx, pb] of state.incentives.pushBonuses.entries()) {
+      const card = el('article', undefined, 'p4block');
+      const top = el('div', undefined, 'ds-sec-head');
+      top.append(el('h4', `#${idx + 1} · ${pb.title || 'Đợt thưởng thêm'}`), btn('Xóa', () => { state.incentives.pushBonuses.splice(idx, 1); draw(); }));
+      card.append(top);
+      const g = el('div', undefined, 'p4grid');
+      const fH = el('label', 'Chọn khách sạn áp dụng'); fH.append(hotelSelect(pb.hotelId, v => { pb.hotelId = v; }));
+      const fT = el('label', 'Tên đợt thưởng'); const iT = el('input'); iT.value = pb.title || ''; iT.oninput = () => { pb.title = iT.value; }; fT.append(iT);
+      const fR = el('label', 'Hạng phòng áp dụng'); const iR = el('input'); iR.value = pb.roomScope || ''; iR.oninput = () => { pb.roomScope = iR.value; }; fR.append(iR);
+      const fD = el('label', 'Ngày ở cần tăng bán'); const iD = el('input'); iD.value = pb.stayDates || ''; iD.oninput = () => { pb.stayDates = iD.value; }; fD.append(iD);
+      const fW = el('label', 'Mức thưởng / Quyền lợi CTV'); const iW = el('input'); iW.value = pb.reward || ''; iW.oninput = () => { pb.reward = iW.value; }; fW.append(iW);
+      const fN = el('label', 'Số đêm tối thiểu'); const iN = el('input'); iN.type = 'number'; iN.min = '1'; iN.value = String(pb.minNights || 1); iN.oninput = () => { pb.minNights = Math.max(1, Number(iN.value || 1)); }; fN.append(iN);
+      g.append(fH, fT, fR, fD, fW, fN);
+      card.append(g);
+      const fC = el('label', 'Điều kiện áp dụng'); const tC = el('textarea'); tC.rows = 2; tC.value = pb.conditions || ''; tC.oninput = () => { pb.conditions = tC.value; }; fC.append(tC);
+      card.append(fC);
+      box.append(card);
+    }
+
+    const ms = state.incentives.milestone;
+    const msCard = el('article', undefined, 'p4block');
+    msCard.append(el('h3', 'Chương trình thưởng theo Mốc đêm phòng (cộng dồn theo tài khoản CTV)'));
+    const fMt = el('label', 'Tên chương trình mốc đêm'); const iMt = el('input'); iMt.value = ms.title || ''; iMt.oninput = () => { ms.title = iMt.value; }; fMt.append(iMt);
+    msCard.append(fMt);
+    for (const [idx, tier] of ms.tiers.entries()) {
+      const g = el('div', undefined, 'p4grid');
+      const lN = el('label', `Mốc #${idx + 1} (số đêm phòng)`); const iN = el('input'); iN.type = 'number'; iN.min = '1'; iN.value = String(tier.nights || 10); iN.oninput = () => { tier.nights = Math.max(1, Number(iN.value || 1)); }; lN.append(iN);
+      const lRw = el('label', `Quyền lợi mốc #${idx + 1}`); const iRw = el('input'); iRw.value = tier.reward || ''; iRw.oninput = () => { tier.reward = iRw.value; }; lRw.append(iRw);
+      g.append(lN, lRw);
+      msCard.append(g);
+    }
+    msCard.append(btn('Thêm mốc đêm mới', () => { ms.tiers.push({ nights: 30, reward: 'Mức thưởng mới' }); draw(); }, 'action soft'));
+    box.append(msCard);
+    return box;
+  }
+
   function draw() {
     drawTabs();
     body.replaceChildren(
       state.tab === 'landtours' ? renderLandtoursTab()
+        : state.tab === 'tickets' ? renderTicketsTab()
+        : state.tab === 'incentives' ? renderIncentivesTab()
         : state.tab === 'ctv_orders' ? renderCtvOrdersTab()
         : state.tab === 'banners' ? renderBannersTab()
         : state.tab === 'deals' ? renderDealsTab()

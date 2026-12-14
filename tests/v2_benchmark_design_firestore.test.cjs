@@ -111,7 +111,7 @@ test('v2.0: HTML & CSS fix iOS double date overlap, include Benchmark Hub, Desig
 
   for (const file of ['index.html', 'catalog.html']) {
     const html = fs.readFileSync(path.join(ROOT, file), 'utf8');
-    assert.match(html, /meta name="times-release" content="(?:v2\.0-rc6|v2\.1-pro|v2\.2-pro|v3\.0-pro|v3\.1-pro|v3\.2-pro|v3\.3-pro)"/);
+    assert.match(html, /meta name="times-release" content="v\d+\.\d+-(?:rc\d+|pro)"/);
     assert.match(html, /id="tt-benchmark-hub"/);
     assert.match(html, /id="tt-design-studio"/);
     assert.match(html, /id="tt-post-modal"/);

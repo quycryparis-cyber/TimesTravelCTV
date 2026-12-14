@@ -1707,3 +1707,425 @@ body.prompt4.auth-locked > main{display:none!important}
   .tt-sheet-meta-table th{width:108px;min-width:98px;font-size:.8rem}
   .tt-sheet-meta-table td{font-size:.82rem}
 }
+
+/* =====================================================================
+ * v4.0 QUIET LUXURY THEME ("times travel.") + FORCED UPDATE + CTV SUITE
+ * Palette: Emerald #133C31 · Copper #C47B5B · Terracotta #A65E42 · Cream #F9F8F5
+ * Fonts: Playfair Display (Serif headings) + Be Vietnam Pro (Sans-serif UI/rates)
+ * Dynamic CSS Variables controlled by QTV in Design Studio!
+ * ===================================================================== */
+:root{
+  --tt-banner-bg:#133C31;
+  --tt-banner-deep:#0D2B23;
+  --tt-copper:#C47B5B;
+  --tt-cta:#A65E42;
+  --tt-cta-hover:#8D4D34;
+  --tt-page-bg:#F9F8F5;
+  --tt-surface:#FFFFFF;
+  --tt-ink-ql:#1C2B26;
+  --tt-muted-ql:#556660;
+  --tt-line-ql:#E3DFD7;
+  --tt-sage-soft:#EEF3EF;
+  --tt-serif:'Playfair Display',Georgia,'Times New Roman',serif;
+  --tt-sans:'Be Vietnam Pro',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+}
+
+body.tt-quiet-luxury{
+  --tt-rose:var(--tt-cta);
+  --tt-rose-deep:var(--tt-banner-bg);
+  --tt-rose-dark:var(--tt-banner-bg);
+  --tt-pink-soft:var(--tt-sage-soft);
+  --tt-border:var(--tt-line-ql);
+  --tt-border-strong:#D5CFC4;
+  --tt-ink:var(--tt-ink-ql);
+  --tt-muted:var(--tt-muted-ql);
+  background:var(--tt-page-bg)!important;
+  color:var(--tt-ink-ql);
+  font-family:var(--tt-sans);
+}
+body.tt-quiet-luxury h1,
+body.tt-quiet-luxury h2,
+body.tt-quiet-luxury .tt-hd-top h1,
+body.tt-quiet-luxury .tt-hot-section h2,
+body.tt-quiet-luxury .tt-support-home-copy h2{
+  font-family:var(--tt-serif);
+  color:var(--tt-banner-bg);
+  letter-spacing:-.01em;
+}
+body.tt-quiet-luxury table,
+body.tt-quiet-luxury input,
+body.tt-quiet-luxury select,
+body.tt-quiet-luxury textarea,
+body.tt-quiet-luxury button{
+  font-family:var(--tt-sans);
+}
+
+/* Wordmark "times travel." */
+.tt-wordmark{
+  font-family:var(--tt-serif);
+  font-weight:700;
+  font-size:1.72rem;
+  line-height:1.05;
+  letter-spacing:-.02em;
+  display:inline-flex;
+  align-items:baseline;
+}
+.tt-wordmark span{color:var(--tt-copper)}
+.tt-wordmark-light{color:#F8F7F3}
+.tt-wordmark-dark{color:var(--tt-banner-bg)}
+.tt-wordmark-sm{font-size:1.25rem;color:var(--tt-banner-bg);margin-right:.45rem}
+.tt-wordmark-wrap{display:flex;flex-direction:column;gap:.14rem}
+.tt-wordmark-slogan{
+  font-family:var(--tt-sans);
+  font-size:.62rem;
+  font-weight:700;
+  letter-spacing:.14em;
+  color:rgba(248,247,243,.78);
+  text-transform:uppercase;
+}
+.brand-custom-logo{max-height:46px;max-width:150px;object-fit:contain;display:block}
+
+/* Emerald Top Banner (.mast) — matches Image 2 & Image 3 */
+body.tt-quiet-luxury .mast.tt-mast-ql{
+  background:var(--tt-banner-bg)!important;
+  border-bottom:1px solid rgba(196,123,91,.35)!important;
+  color:#F8F7F3;
+}
+body.tt-quiet-luxury .mast.tt-mast-ql .brand{color:#F8F7F3;gap:.85rem}
+body.tt-quiet-luxury .tt-brand-meta-ql{
+  border-left:1px solid rgba(248,247,243,.22);
+  padding-left:.75rem;
+}
+body.tt-quiet-luxury .mast.tt-mast-ql .brand-name{color:#F8F7F3!important;font-size:.82rem;letter-spacing:.04em}
+body.tt-quiet-luxury .mast.tt-mast-ql .brand-sub{color:rgba(248,247,243,.76)!important;font-size:.76rem}
+body.tt-quiet-luxury .mast.tt-mast-ql .mast-right .action.soft{
+  background:rgba(255,255,255,.1)!important;
+  border:1px solid rgba(248,247,243,.26)!important;
+  color:#F8F7F3!important;
+}
+body.tt-quiet-luxury .mast.tt-mast-ql .mast-right .action.soft:hover{
+  background:rgba(255,255,255,.18)!important;
+}
+body.tt-quiet-luxury .mast.tt-mast-ql .p5-user-btn{
+  background:#F8F7F3!important;
+  color:var(--tt-banner-bg)!important;
+  border-color:#F8F7F3!important;
+  font-weight:750;
+}
+body.tt-quiet-luxury .tt-company-strip{
+  background:#F3F1EC!important;
+  border-top:1px solid var(--tt-line-ql)!important;
+  color:var(--tt-ink-ql);
+}
+body.tt-quiet-luxury .tt-company-strip a{color:var(--tt-banner-bg)}
+body.tt-quiet-luxury .tt-cs-dir-btn{
+  background:var(--tt-cta)!important;
+  color:#FFFFFF!important;
+  border-color:var(--tt-cta)!important;
+}
+
+/* Primary Buttons (Terracotta #A65E42) & Navigation Pills */
+body.tt-quiet-luxury .action.p4primary,
+body.tt-quiet-luxury button.p4primary{
+  background:var(--tt-cta)!important;
+  border-color:var(--tt-cta)!important;
+  color:#FFFFFF!important;
+}
+body.tt-quiet-luxury .action.p4primary:hover,
+body.tt-quiet-luxury button.p4primary:hover{
+  background:var(--tt-cta-hover)!important;
+  border-color:var(--tt-cta-hover)!important;
+}
+body.tt-quiet-luxury .p4nav .action.active,
+body.tt-quiet-luxury .p4nav .tt-nav-pill.active{
+  background:var(--tt-sage-soft)!important;
+  color:var(--tt-banner-bg)!important;
+  border-color:var(--tt-banner-bg)!important;
+  font-weight:800;
+}
+body.tt-quiet-luxury .p4nav .tt-nav-cnt{
+  background:rgba(19,60,49,.1);
+  color:var(--tt-banner-bg);
+}
+body.tt-quiet-luxury .tt-mpill.active,
+body.tt-quiet-luxury .tt-dtab.active{
+  background:var(--tt-banner-bg)!important;
+  border-color:var(--tt-banner-bg)!important;
+  color:#FFFFFF!important;
+}
+body.tt-quiet-luxury .tt-left-card.active{
+  border-color:var(--tt-banner-bg)!important;
+  background:var(--tt-sage-soft)!important;
+}
+body.tt-quiet-luxury .tt-lc-thumb.monogram{
+  background:var(--tt-banner-bg)!important;
+  color:#F8F7F3!important;
+}
+body.tt-quiet-luxury .tt-lc-price strong,
+body.tt-quiet-luxury .tt-hd-start,
+body.tt-quiet-luxury .tt-price-cell{
+  color:var(--tt-cta)!important;
+}
+
+/* Quiet Luxury Auth Gate Header */
+.tt-gate-head-ql{
+  background:var(--tt-banner-bg);
+  color:#F8F7F3;
+  margin:-1.25rem -1.25rem 1rem;
+  padding:1.35rem 1.25rem 1.15rem;
+  border-radius:1rem 1rem 0 0;
+  text-align:center;
+}
+.tt-gate-head-ql h1{
+  color:#F8F7F3!important;
+  font-family:var(--tt-sans)!important;
+  font-size:.95rem!important;
+  font-weight:600;
+  margin:.45rem 0 0!important;
+  opacity:.92;
+}
+body.tt-quiet-luxury .tt-gate-tabs button[aria-selected="true"]{
+  background:var(--tt-banner-bg)!important;
+  color:#FFFFFF!important;
+  border-color:var(--tt-banner-bg)!important;
+}
+body.tt-quiet-luxury .tt-install-cta{
+  background:var(--tt-banner-bg)!important;
+  color:#F8F7F3!important;
+  border-color:var(--tt-banner-bg)!important;
+}
+
+/* Harmonize Ville De Mont Sheet Table with Quiet Luxury Emerald & Copper */
+body.tt-quiet-luxury .tt-sheet-prog-banner{
+  background:#F6ECE4;
+  border-bottom:1px solid #E4D4C6;
+}
+body.tt-quiet-luxury .tt-sheet-rate-table thead th.tt-sheet-col-room{
+  background:var(--tt-banner-bg)!important;
+  color:#F8F7F3!important;
+}
+body.tt-quiet-luxury .tt-sheet-rate-table thead th.tt-sheet-col-pax{
+  background:#EEF3EF!important;
+  color:var(--tt-banner-bg)!important;
+}
+body.tt-quiet-luxury .tt-sheet-rate-table thead th.tt-sheet-col-rate{
+  background:#F8F4EE!important;
+  color:var(--tt-ink-ql)!important;
+}
+body.tt-quiet-luxury .tt-sheet-rate-table tbody td.tt-sheet-num{
+  color:#8F472D!important;
+}
+body.tt-quiet-luxury .tt-sheet-sec-bar{
+  background:#E4EFE7;
+  color:#153628;
+  border-color:#C9DEC9;
+}
+
+/* ===== FORCED VERSION SYNC OVERLAY (Ultra-Minimal, 0 Icons, 1 Button, Uncloseable) ===== */
+.tt-force-update-overlay{
+  position:fixed;
+  inset:0;
+  z-index:999999;
+  background:rgba(13,43,35,.86);
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:1.25rem;
+}
+.tt-force-update-box{
+  width:min(340px,100%);
+  background:#FFFFFF;
+  border-radius:.95rem;
+  padding:1.6rem 1.4rem;
+  text-align:center;
+  box-shadow:0 20px 50px rgba(0,0,0,.35);
+  display:grid;
+  gap:1.05rem;
+}
+.tt-force-update-title{
+  margin:0;
+  font-family:var(--tt-sans);
+  font-size:1.08rem;
+  font-weight:750;
+  color:#133C31;
+}
+.tt-force-update-btn{
+  border:0;
+  border-radius:.65rem;
+  padding:.82rem 1.2rem;
+  font-family:var(--tt-sans);
+  font-size:.96rem;
+  font-weight:750;
+  background:#133C31;
+  color:#FFFFFF;
+  cursor:pointer;
+}
+.tt-force-update-btn:disabled{opacity:.7;cursor:wait}
+
+/* ===== FAVORITES, CTV CORNER, CLIENT QUOTE, FB POST, INCENTIVES, SUPPORT, TICKETS ===== */
+.tt-hd-title-row{display:flex;align-items:flex-start;justify-content:space-between;gap:.65rem;flex-wrap:wrap}
+.tt-fav-btn{
+  border:1.5px solid var(--tt-line-ql);
+  background:#FFFFFF;
+  color:var(--tt-banner-bg);
+  border-radius:999px;
+  padding:.42rem .9rem;
+  font-weight:750;
+  font-size:.84rem;
+  cursor:pointer;
+  white-space:nowrap;
+}
+.tt-fav-btn.liked{
+  background:var(--tt-cta);
+  border-color:var(--tt-cta);
+  color:#FFFFFF;
+}
+.tt-card-fav{
+  display:inline-block;
+  margin-top:.28rem;
+  padding:.14rem .45rem;
+  border-radius:999px;
+  border:1px solid var(--tt-line-ql);
+  font-size:.7rem;
+  font-weight:700;
+  color:var(--tt-muted-ql);
+  background:#FFFFFF;
+  cursor:pointer;
+}
+.tt-card-fav.liked{background:var(--tt-cta);border-color:var(--tt-cta);color:#FFFFFF}
+.tt-bonus-pill,.tt-bonus-pill-btn,.tt-mini-bonus{
+  display:inline-block;
+  background:#FBF2EA;
+  color:#9A4B2E;
+  border:1px solid #E5B99E;
+  border-radius:999px;
+  padding:.22rem .68rem;
+  font-size:.76rem;
+  font-weight:800;
+  cursor:pointer;
+}
+.tt-mini-bonus{padding:.08rem .38rem;font-size:.68rem}
+.tt-update-pill{
+  display:inline-block;
+  background:#E4EFE7;
+  color:#133C31;
+  border-radius:999px;
+  padding:.14rem .55rem;
+  font-size:.72rem;
+  font-weight:800;
+}
+
+.tt-home-fav-strip,.tt-bonus-strip,.tt-support-home-card{
+  background:#FFFFFF;
+  border:1px solid var(--tt-line-ql);
+  border-radius:.88rem;
+  padding:.95rem 1.05rem;
+  margin-bottom:.95rem;
+}
+.tt-home-fav-row{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.55rem}
+.tt-home-fav-chip{
+  border:1px solid var(--tt-line-ql);
+  background:#FAF9F6;
+  border-radius:.7rem;
+  padding:.52rem .78rem;
+  text-align:left;
+  display:flex;
+  flex-direction:column;
+  gap:.18rem;
+  cursor:pointer;
+  min-width:170px;
+}
+.tt-home-fav-chip:hover{border-color:var(--tt-banner-bg)}
+.tt-home-fav-chip strong{font-size:.86rem;color:var(--tt-banner-bg)}
+.tt-home-fav-chip small{font-size:.76rem;color:var(--tt-muted-ql)}
+.tt-bonus-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.65rem;margin-top:.55rem}
+.tt-bonus-card{border:1px solid #E5C8B5;background:#FDF9F6;border-radius:.72rem;padding:.75rem;display:grid;gap:.35rem}
+
+.tt-support-home-card{background:linear-gradient(135deg,#F6F9F7 0%,#FBF8F4 100%);border-color:#D3DDD7}
+.tt-support-home-copy h2{margin:0 0 .25rem;font-size:1.18rem}
+.tt-support-home-copy p{margin:0 0 .65rem;color:var(--tt-muted-ql);font-size:.9rem}
+.tt-support-home-chips{display:flex;flex-wrap:wrap;gap:.45rem}
+.tt-support-lead{margin:0 0 .6rem;color:var(--tt-muted-ql);font-size:.92rem}
+.tt-support-choices{display:flex;flex-wrap:wrap;gap:.45rem;margin-bottom:.6rem}
+.tt-support-more-btn{margin-bottom:.55rem;display:inline-block}
+.tt-support-status{margin-top:.55rem;font-weight:700;white-space:pre-line;font-size:.88rem}
+.tt-support-status.ok{color:#155E3D}
+.tt-support-status.err{color:#991B1B}
+
+.tt-ctv-private-price{
+  background:#F6F8F7;
+  border:1px dashed #B7C7BF;
+  border-radius:.72rem;
+  padding:.75rem .85rem;
+  margin:.65rem 0;
+  display:grid;
+  gap:.5rem;
+}
+.tt-ctv-cost-line{margin:0;font-size:.85rem;font-weight:700;color:var(--tt-banner-bg)}
+.tt-fb-photo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:.45rem;margin:.45rem 0 .7rem}
+.tt-fb-photo-tile{display:block;border-radius:.5rem;overflow:hidden;aspect-ratio:4/3;border:1px solid var(--tt-line-ql)}
+.tt-fb-photo-tile img{width:100%;height:100%;object-fit:cover;display:block}
+
+.tt-ctv-corner-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.65rem;margin-bottom:.75rem}
+.tt-ctv-corner-head h2{margin:0}
+.tt-fav-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:.75rem;margin-top:.65rem}
+.tt-fav-top{display:flex;align-items:center;justify-content:space-between;gap:.45rem;flex-wrap:wrap}
+.tt-push-invite{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;background:#F3F8F5;border:1px solid #C5D9CE;border-radius:.72rem;padding:.65rem .85rem;margin:.5rem 0}
+.tt-noti-row{display:flex;align-items:center;justify-content:space-between;gap:.55rem;padding:.5rem .65rem;border-bottom:1px solid var(--tt-line-ql)}
+.tt-noti-row.unread{background:#F4F9F6;font-weight:700}
+.tt-status-chip{background:#EEF3EF;color:var(--tt-banner-bg);padding:.18rem .58rem;border-radius:999px;font-size:.76rem;font-weight:800}
+.tt-req-reply{margin-top:.45rem;padding:.55rem .7rem;border-left:3px solid var(--tt-banner-bg);background:#F4F8F6;font-size:.88rem}
+.tt-milestone-headline{font-size:1.05rem;font-weight:800;color:var(--tt-banner-bg);margin:.25rem 0 .45rem}
+.tt-progress-track{height:12px;background:#E8E4DC;border-radius:999px;overflow:hidden;margin:.45rem 0 .65rem}
+.tt-progress-fill{height:100%;background:linear-gradient(90deg,var(--tt-banner-bg),var(--tt-copper));border-radius:999px;transition:width .3s ease}
+.tt-prov-watch-chips{display:flex;flex-wrap:wrap;gap:.4rem;margin:.55rem 0 .85rem}
+
+.tt-desk-callout{
+  display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;
+  background:#F3F8F5;border:1px solid #C8DDD1;border-radius:.75rem;
+  padding:.68rem .9rem;margin-bottom:.85rem;
+}
+.tt-desk-callout-text{font-weight:750;color:var(--tt-banner-bg);flex:1 1 240px}
+.tt-flight-card-wrap{
+  background:#FFFFFF;border:1px solid var(--tt-line-ql);border-radius:.9rem;padding:1.25rem;
+}
+.tt-voucher-regions{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:.8rem;margin-top:.7rem}
+.tt-vc-region-head{margin:0 0 .5rem;font-size:.88rem;color:var(--tt-banner-bg);letter-spacing:.04em}
+.tt-vc-row{
+  width:100%;display:flex;align-items:center;justify-content:space-between;gap:.5rem;
+  border:0;border-bottom:1px solid var(--tt-line-ql);background:transparent;
+  padding:.52rem .25rem;text-align:left;cursor:pointer;
+}
+.tt-vc-row:hover{background:#F7FAF8}
+.tt-vc-left{display:flex;flex-direction:column;gap:.12rem}
+.tt-vc-left strong{font-size:.86rem;color:var(--tt-ink-ql)}
+.tt-vc-left small{font-size:.75rem;color:var(--tt-muted-ql)}
+.tt-vc-stat{font-size:.72rem;font-weight:750;padding:.18rem .52rem;border-radius:999px;white-space:nowrap}
+.tt-vc-stat.ok{background:#E4EFE7;color:#14532D}
+.tt-vc-stat.muted{background:#F1F5F9;color:#475569}
+.tt-vc-stat.warn{background:#FEF2F2;color:#991B1B}
+
+/* Sticky Mobile Bottom Bar on Hotel Detail (Image 4) */
+.tt-mobile-quote-bar{display:none}
+@media(max-width:760px){
+  .tt-brand-meta-ql{display:none}
+  .tt-mobile-quote-bar{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:.65rem;
+    position:sticky;
+    bottom:0;
+    left:0;
+    right:0;
+    z-index:25;
+    background:#FFFFFF;
+    border-top:1.5px solid var(--tt-line-ql);
+    padding:.62rem .8rem;
+    margin:.85rem -.85rem -.85rem;
+    box-shadow:0 -4px 16px rgba(19,60,49,.08);
+  }
+  .tt-mqb-price{display:flex;flex-direction:column}
+  .tt-mqb-price small{font-size:.72rem;color:var(--tt-muted-ql)}
+  .tt-mqb-price strong{font-size:.94rem;color:var(--tt-banner-bg)}
+}

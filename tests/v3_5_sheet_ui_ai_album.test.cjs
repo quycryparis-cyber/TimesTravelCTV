@@ -89,7 +89,7 @@ test('v3.5 AI Photo Helper (0đ): Prompt frame, 5 multi-AI targets, URL parser, 
 test('v3.5 MergedCode.gs, sw.js & Zero Emojis: syntax-clean, Sheet AI Photo Helper, albumUrl write-back, sw.js v3.5-pro-1', () => {
   const merged = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs');
   new vm.Script(merged, { filename: 'MergedCode.gs' });
-  assert.match(merged, /const version='v3\.5-pro-331'/);
+  assert.match(merged, /const version='v\d+\.\d+-pro-331'/);
   assert.match(merged, /function menuAiPhotoHelper_\(\)/);
   assert.match(merged, /function saveAlbumUrlFromAiModal_\(/);
   assert.match(merged, /Tìm ảnh bằng AI \(0đ\) cho khách sạn đang mở/);
@@ -97,7 +97,7 @@ test('v3.5 MergedCode.gs, sw.js & Zero Emojis: syntax-clean, Sheet AI Photo Help
   assert.match(merged, /breakApart\(\)\.clearContent\(\)/);
 
   const sw = read('d:/TimesTravelCTV/sw.js');
-  assert.match(sw, /v3\.5-pro-1/);
+  assert.match(sw, /v\d+\.\d+-pro-1/);
   assert.match(sw, /\.\/src\/views\/AiPhotoHelper\.js/);
 
   // Zero emoji check across new/modified public files
