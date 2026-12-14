@@ -195,14 +195,23 @@ export function renderDesignStudio(container, ctx) {
   };
 
   const tabBar = el('div', undefined, 'p4controls ds-tabs');
+  const mobileTabWrap = el('label', 'Mục quản trị', 'ds-tabs-mobile-wrap');
+  const mobileTabSel = el('select', undefined, 'ds-tabs-mobile-select');
   const body = el('div', undefined, 'ds-body');
 
   const drawTabs = () => {
     tabBar.replaceChildren();
+    mobileTabSel.replaceChildren();
     for (const [k, label] of tabs) {
       tabBar.append(btn(label, () => { state.tab = k; draw(); }, state.tab === k ? 'action p4primary' : 'action soft'));
+      const opt = el('option', label);
+      opt.value = k;
+      if (state.tab === k) opt.selected = true;
+      mobileTabSel.append(opt);
     }
   };
+  mobileTabSel.onchange = () => { state.tab = mobileTabSel.value; draw(); };
+  mobileTabWrap.append(mobileTabSel);
 
   const hotelSelect = (selectedId, onChange) => {
     const sel = el('select');
@@ -1041,7 +1050,7 @@ export function renderDesignStudio(container, ctx) {
       onUpdatedLandtours: (nextList) => {
         state.landtours = nextList;
         state.flights = nextList;
-        ctx.onUpdated({ design: state.design, deals: state.deals, inventory: state.inventory, landtours: nextList, flights: nextList });
+        ctx.onUpdated({ ...ctx.siteContent, design: state.design, deals: state.deals, inventory: state.inventory, landtours: nextList, tickets: state.tickets, incentives: state.incentives, flights: nextList });
       }
     });
     return wrap;
@@ -1235,6 +1244,13 @@ export function renderDesignStudio(container, ctx) {
       const fA = el('label', 'Giá Đại lý / CTV (VNĐ)'); const iA = el('input'); iA.type = 'number'; iA.value = String(p0.agencyPrice || 0); iA.oninput = () => { p0.agencyPrice = Number(iA.value || 0); }; fA.append(iA);
       g.append(fT, fD, fR, fA);
       card.append(g);
+      const tkThumb = makeMediaPicker('Ảnh bìa vé vui chơi (Thumbnail)', tk.thumbnail || '', val => { tk.thumbnail = val; draw(); });
+      card.append(tkThumb.wrap);
+      if (tk.thumbnail) {
+        const tim = el('img', undefined, 'ds-thumb-preview');
+        tim.src = normalizeMediaUrl(tk.thumbnail) || tk.thumbnail;
+        card.append(tim);
+      }
       const fS = el('label', 'Mô tả ngắn / Quyền lợi'); const tS = el('textarea'); tS.rows = 2; tS.value = tk.shortDesc || ''; tS.oninput = () => { tk.shortDesc = tS.value; }; fS.append(tS);
       card.append(fS);
       box.append(card);
@@ -1324,6 +1340,6 @@ export function renderDesignStudio(container, ctx) {
     );
   }
 
-  container.append(tabBar, statusBar, body);
+  container.append(mobileTabWrap, tabBar, statusBar, body);
   draw();
 }

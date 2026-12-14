@@ -32,12 +32,79 @@ function syncAdminNavButtons(){
  if($('p4-edit-hotel'))$('p4-edit-hotel').hidden=!canEditHotel();
  if($('mast-refresh-btn'))$('mast-refresh-btn').hidden=!unlocked;
  if($('mast-logout-btn'))$('mast-logout-btn').hidden=!unlocked&&!fbUserState.logged;
+ const admGrp=$('tt-drawer-admin-group');
+ if(admGrp){
+  const anyAdm=canWriteContent()||canCtvOrders()||canAccessDesign()||canAccessAiMail()||fbUserState.isSuperAdmin||($('p5-workspace-open')&&!$('p5-workspace-open').hidden);
+  admGrp.hidden=!anyAdm;
+ }
+ const uLbl=$('tt-drawer-user-label');
+ if(uLbl){
+  uLbl.textContent=fbUserState.email||(unlocked?'CTV (Mã truy cập)':'Cổng CTV Times Travel');
+ }
 }
 const setLoading=(on,text)=>{
  const el=$('tt-loading');if(!el)return;
  if(text&&$('tt-loading-text'))$('tt-loading-text').textContent=text;
  el.hidden=!on;
 };
+let loaderDepth=0;
+async function runWithLoader(taskFn,text='Đang tải…'){
+ loaderDepth++;
+ let shown=false;
+ const timer=setTimeout(()=>{shown=true;setLoading(true,text);},120);
+ const safety=setTimeout(()=>{if(shown)setLoading(false);},15000);
+ try{
+  return await taskFn();
+ }finally{
+  clearTimeout(timer);
+  clearTimeout(safety);
+  loaderDepth=Math.max(0,loaderDepth-1);
+  if(shown&&loaderDepth===0)setLoading(false);
+ }
+}
+function setBannerCollapsed(collapsed,{save=false}={}){
+ document.body.classList.toggle('tt-header-collapsed',Boolean(collapsed));
+ const tb=$('tt-banner-toggle');
+ if(tb)tb.setAttribute('aria-expanded',String(!collapsed));
+ if(save){try{localStorage.setItem('tt_banner_collapsed_v42',collapsed?'1':'0');}catch(_){}}
+}
+function openSideDrawer(){
+ const d=$('tt-side-drawer'), b=$('tt-drawer-backdrop'), trig=$('tt-drawer-open');
+ if(!d)return;
+ d.classList.add('open');
+ d.setAttribute('aria-hidden','false');
+ if(b)b.hidden=false;
+ if(trig)trig.setAttribute('aria-expanded','true');
+ document.body.classList.add('tt-drawer-open');
+}
+function closeSideDrawer(){
+ const d=$('tt-side-drawer'), b=$('tt-drawer-backdrop'), trig=$('tt-drawer-open');
+ if(!d)return;
+ d.classList.remove('open');
+ d.setAttribute('aria-hidden','true');
+ if(b)b.hidden=true;
+ if(trig)trig.setAttribute('aria-expanded','false');
+ document.body.classList.remove('tt-drawer-open');
+}
+if($('tt-banner-toggle')){
+ const savedColl=(()=>{try{return localStorage.getItem('tt_banner_collapsed_v42');}catch{return null;}})();
+ if(savedColl==='1'||(savedColl===null&&window.innerWidth<=768))setBannerCollapsed(true);
+ $('tt-banner-toggle').onclick=()=>setBannerCollapsed(!document.body.classList.contains('tt-header-collapsed'),{save:true});
+}
+if($('tt-drawer-open'))$('tt-drawer-open').onclick=openSideDrawer;
+if($('tt-drawer-close'))$('tt-drawer-close').onclick=closeSideDrawer;
+if($('tt-drawer-backdrop'))$('tt-drawer-backdrop').onclick=closeSideDrawer;
+if($('tt-side-drawer'))$('tt-side-drawer').addEventListener('click',e=>{
+ if(e.target?.closest?.('.tt-drawer-item'))closeSideDrawer();
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSideDrawer();});
+if($('tt-catalog-filter-toggle')&&$('tt-catalog-filters')){
+ const ft=$('tt-catalog-filter-toggle'), fb=$('tt-catalog-filters');
+ ft.onclick=()=>{
+  const open=fb.classList.toggle('open');
+  ft.setAttribute('aria-expanded',String(open));
+ };
+}
 const localIsoDate=(offsetDays=0)=>{
  const d=new Date(Date.now()+offsetDays*86400000);
  const y=d.getFullYear(), m=String(d.getMonth()+1).padStart(2,'0'), day=String(d.getDate()).padStart(2,'0');
@@ -577,6 +644,24 @@ async function openHotelEditDialog(hotelInput){
  body.append(node('h3',draft.hotelName+(draft.province?' · '+draft.province:'')),stat);
 
  const changes=[];
+ const metaGrid=node('div',undefined,'p4grid');
+ const metaFields=[
+  ['bookingPeriod','Thời gian đặt phòng','Ví dụ: Nay – 31/12/2026'],
+  ['stayPeriod','Thời gian lưu trú','Ví dụ: 01/08/2026 – 31/12/2026'],
+  ['sheetUpdatedDate','Ngày cập nhật','Ví dụ: 14/12/2026'],
+  ['picName','Người phụ trách','Ví dụ: Ms. Hoa'],
+  ['targetAudience','Đối tượng áp dụng','Ví dụ: Khách lẻ (FIT), Nội địa & Quốc tế']
+ ];
+ const metaInputs={};
+ for(const [key,lbl,ph] of metaFields){
+  const l=node('label',lbl);
+  const inp=node('input');inp.value=String(draft[key]||'');inp.placeholder=ph;
+  inp.oninput=()=>{draft[key]=inp.value.trim();};
+  metaInputs[key]=inp;
+  l.append(inp);
+  metaGrid.append(l);
+ }
+ body.append(metaGrid);
  const progs=(draft.programs||[]).filter(p=>p&&Array.isArray(p.prices)&&p.prices.length);
  if(!progs.length){
   body.append(node('p','Khách sạn này chưa có bảng giá số tự động. Chị vẫn có thể bổ sung ghi chú lưu trú bên dưới.','p4note'));
@@ -644,15 +729,24 @@ async function openHotelEditDialog(hotelInput){
    }
    let sheetNote='';
    if(source?.url){
+    const metaEdits={};
+    for(const [k,inp] of Object.entries(metaInputs)){
+     const v=inp.value.trim();
+     if(v&&v!==String(full[k]||''))metaEdits[k]=v;
+    }
     const res=await fsClient.syncBackToSheet(source.url,{
      action:'webSyncBackHotel',
      idToken:tok,
      hotelId:draft.id,
+     hotelName:draft.hotelName,
      tabName:draft.tabName||draft.hotelName,
-     edits:changes.map(({room,oldAmount,newAmount})=>({room,oldAmount,newAmount})),
+     priceEdits:changes.map(({room,oldAmount,newAmount})=>({room,oldAmount,newAmount})),
+     metaEdits,
      appendNote:noteTxt
     });
-    sheetNote=res?.ok?' Đã ánh xạ ngược về Google Sheet ('+(res.updatedCells||0)+' ô giá).':' (Đã cập nhật trực tuyến lên web; cập nhật Apps Script v3.0 trên Sheet để bật ghi ngược tự động.)';
+    const uc=res?.result?.updatedCells??res?.updatedCells??0;
+    const um=res?.result?.metaUpdated??res?.metaUpdated??0;
+    sheetNote=res?.ok?' Đã ánh xạ ngược về Google Sheet ('+uc+' ô giá, '+um+' dòng thông tin).':' (Đã cập nhật trực tuyến lên web; kiểm tra kết nối Web App Sheet Gốc.)';
    }
    stat.textContent='Đã lưu thành công.'+sheetNote;
   }catch(err){
@@ -1019,6 +1113,7 @@ async function renderRoute({restore}={}){
   if(!benchmarkHub&&$('tt-benchmark-hub')){
    benchmarkHub=createBenchmarkHub($('tt-benchmark-hub'),{
     loadDetail:id=>source.detail(id),
+    runWithLoader,
     ctvStore,
     onCopy:text=>copy(text),
     onAskSales:h=>openContactModal(h),
@@ -1056,6 +1151,7 @@ async function renderRoute({restore}={}){
      syncHubNavPills(tab,counts);
      if(routeFrom().view==='hub'){
       syncStickyBackbar({visible:Boolean(selectedId),title:selectedTitle||''});
+      if(selectedId&&window.innerWidth<=768)setBannerCollapsed(true);
      }
     }
    });

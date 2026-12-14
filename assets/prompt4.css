@@ -2153,3 +2153,429 @@ body.tt-quiet-luxury .tt-sheet-sec-bar{
 .tt-al-badge.ok{background:#DCFCE7;color:#14532D}
 .tt-al-badge.out{background:#FEE2E2;color:#991B1B}
 .tt-al-badge.warn{background:#FEF3C7;color:#92400E}
+
+/* Text benefit / promo column inside Google Sheet rate tables (v4.2) */
+.tt-sheet-benefit-cell{
+  text-align:left !important;
+  white-space:normal !important;
+  font-weight:500 !important;
+  color:#1E293B !important;
+  line-height:1.42;
+  min-width:175px;
+  max-width:290px;
+}
+
+/* ============================================================================
+   v4.2 WCAG AA CONTRAST + STRICT AUTH GATE + COMPACT HEADER + RIGHT DRAWER
+   ============================================================================ */
+
+/* 1. Strict Login Gate Shield: NOTHING behind gate can ever be seen or tapped */
+body.auth-locked .mast,
+body.auth-locked main,
+body.auth-locked footer,
+body.auth-locked #tt-sticky-backbar,
+body.auth-locked #tt-side-drawer,
+body.auth-locked #tt-drawer-backdrop,
+body.auth-locked #demo-banner{
+  display:none !important;
+  pointer-events:none !important;
+}
+
+/* 2. Quiet Luxury WCAG AA Contrast Overhaul (0 pink/magenta remnants anywhere!) */
+.tt-quiet-luxury .tt-gate-tabs{
+  background:#EEF3F0 !important;
+  border:1px solid #D3DDD7 !important;
+}
+.tt-quiet-luxury .tt-gate-tabs button{
+  color:#133C31 !important;
+  background:transparent !important;
+}
+.tt-quiet-luxury .tt-gate-tabs button[aria-selected="true"]{
+  background:var(--tt-banner-bg,#133C31) !important;
+  color:#FFFFFF !important;
+  box-shadow:0 2px 8px rgba(19,60,49,.22) !important;
+}
+.tt-quiet-luxury .tt-wordmark-slogan{
+  color:#DDE9E2 !important;
+  opacity:1 !important;
+}
+.tt-quiet-luxury .tt-google-btn,
+.tt-quiet-luxury .tt-google-btn.primary-google{
+  background:#FFFFFF !important;
+  color:#133C31 !important;
+  border:1.8px solid #133C31 !important;
+  box-shadow:0 2px 8px rgba(19,60,49,.08) !important;
+  font-weight:750 !important;
+}
+.tt-quiet-luxury .tt-google-btn:hover,
+.tt-quiet-luxury .tt-google-btn.primary-google:hover{
+  background:#EDF4F0 !important;
+  color:#0E2E26 !important;
+}
+.tt-quiet-luxury .tt-install-cta{
+  background:#F2F6F3 !important;
+  color:#133C31 !important;
+  border:1.5px solid #B7C9BF !important;
+}
+.tt-quiet-luxury .tt-install-cta:hover{
+  background:#E4EFE8 !important;
+  border-color:#133C31 !important;
+}
+.tt-quiet-luxury .p4primary,
+.tt-quiet-luxury .p4nav .action.active{
+  background:var(--tt-cta,#A65E42) !important;
+  color:#FFFFFF !important;
+  border-color:transparent !important;
+}
+.tt-quiet-luxury .p4primary:hover,
+.tt-quiet-luxury .p4nav .action.active:hover{
+  background:#8B4C33 !important;
+  color:#FFFFFF !important;
+}
+.tt-quiet-luxury .action.soft{
+  background:#FFFFFF !important;
+  color:#133C31 !important;
+  border:1.25px solid #CBD5D0 !important;
+}
+.tt-quiet-luxury .action.soft:hover{
+  background:#EDF4F0 !important;
+  color:#0E2E26 !important;
+  border-color:#133C31 !important;
+}
+.tt-quiet-luxury .tt-pill-gold{
+  background:#FEF3C7 !important;
+  color:#78350F !important;
+  border:1px solid #F59E0B !important;
+}
+.tt-quiet-luxury .tt-slider{
+  background:var(--tt-banner-bg,#133C31) !important;
+}
+.tt-quiet-luxury .tt-stayinfo-bar{
+  background:#EDF4F0 !important;
+  border-color:#C7D6CE !important;
+  color:#133C31 !important;
+}
+.tt-quiet-luxury .tt-hd-start,
+.tt-quiet-luxury .tt-lc-price strong,
+.tt-quiet-luxury .p4block summary{
+  color:#133C31 !important;
+}
+
+/* 3. Ultra-Compact Single-Row Mast Header (~50px) + Collapsible Banner Arrow */
+.tt-mast-ql .wrap.mast-inner{
+  min-height:52px !important;
+  padding-top:.32rem !important;
+  padding-bottom:.32rem !important;
+  flex-wrap:nowrap !important;
+  gap:.5rem !important;
+}
+.tt-mast-compact{
+  display:flex !important;
+  align-items:center !important;
+  gap:.4rem !important;
+  flex-wrap:nowrap !important;
+  margin-left:auto !important;
+}
+.tt-icon-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:.34rem;
+  min-height:36px;
+  padding:.32rem .68rem;
+  border-radius:.62rem;
+  border:1.2px solid rgba(255,255,255,.36);
+  background:rgba(255,255,255,.14);
+  color:#FFFFFF !important;
+  font:inherit;
+  font-size:.82rem;
+  font-weight:700;
+  cursor:pointer;
+  white-space:nowrap;
+  transition:background .15s ease,border-color .15s ease;
+}
+.tt-icon-btn:hover{
+  background:rgba(255,255,255,.24);
+  border-color:rgba(255,255,255,.65);
+}
+.tt-chevron-svg{
+  transition:transform .2s ease;
+}
+body.tt-header-collapsed .tt-chevron-svg{
+  transform:rotate(180deg);
+}
+body.tt-header-collapsed .tt-company-strip{
+  display:none !important;
+}
+
+/* 4. Smooth Slide-Out Right Drawer (#tt-side-drawer) */
+.tt-drawer-backdrop{
+  position:fixed;
+  inset:0;
+  z-index:89;
+  background:rgba(15,32,26,.48);
+  backdrop-filter:blur(2px);
+}
+.tt-side-drawer{
+  position:fixed;
+  top:0;
+  right:0;
+  bottom:0;
+  width:min(320px,86vw);
+  z-index:90;
+  background:#FFFFFF;
+  color:#1E293B;
+  box-shadow:-12px 0 36px rgba(15,32,26,.22);
+  display:flex;
+  flex-direction:column;
+  transform:translateX(105%);
+  transition:transform .22s cubic-bezier(.22,1,.36,1);
+  pointer-events:none;
+}
+.tt-side-drawer.open{
+  transform:translateX(0);
+  pointer-events:auto;
+}
+.tt-drawer-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:.6rem;
+  padding:.85rem 1rem;
+  background:var(--tt-banner-bg,#133C31);
+  color:#FFFFFF;
+  border-bottom:1px solid rgba(255,255,255,.16);
+}
+.tt-drawer-head .tt-wordmark{color:#FFFFFF !important}
+.tt-drawer-head .p4note{color:#DDE9E2 !important;margin:.1rem 0 0;font-size:.78rem}
+.tt-drawer-head .action.soft{
+  background:rgba(255,255,255,.16) !important;
+  color:#FFFFFF !important;
+  border-color:rgba(255,255,255,.35) !important;
+  min-height:34px;
+  padding:.25rem .65rem;
+}
+.tt-drawer-body{
+  flex:1;
+  overflow-y:auto;
+  padding:.75rem .9rem 1.4rem;
+  display:grid;
+  gap:.85rem;
+  align-content:start;
+}
+.tt-drawer-group{
+  display:grid;
+  gap:.34rem;
+}
+.tt-drawer-group-title{
+  margin:0 0 .15rem;
+  font-size:.72rem;
+  font-weight:800;
+  text-transform:uppercase;
+  letter-spacing:.06em;
+  color:#64748B;
+}
+.tt-drawer-item{
+  width:100%;
+  text-align:left;
+  min-height:42px;
+  padding:.52rem .78rem;
+  border-radius:.68rem;
+  border:1px solid #E2E8F0;
+  background:#F8FAF9;
+  color:#133C31;
+  font:inherit;
+  font-size:.9rem;
+  font-weight:700;
+  cursor:pointer;
+  transition:background .14s ease,border-color .14s ease;
+}
+.tt-drawer-item:hover{
+  background:#E7F1EC;
+  border-color:#133C31;
+}
+.tt-drawer-item.tt-drawer-danger{
+  background:#FEF2F2;
+  color:#991B1B;
+  border-color:#FECACA;
+}
+.tt-drawer-item.tt-drawer-danger:hover{
+  background:#FEE2E2;
+  border-color:#DC2626;
+}
+
+/* 5. Single-Row Horizontal Scrollable Primary Nav (Zero 6-row wrapping on mobile!) */
+.prompt4 .p4nav.tt-single-nav{
+  display:flex !important;
+  flex-wrap:nowrap !important;
+  overflow-x:auto !important;
+  -webkit-overflow-scrolling:touch;
+  scrollbar-width:none;
+  gap:.38rem !important;
+  margin:.45rem 0 .65rem !important;
+  padding:.32rem !important;
+}
+.prompt4 .p4nav.tt-single-nav::-webkit-scrollbar{display:none}
+.prompt4 .p4nav.tt-single-nav .action{
+  flex:0 0 auto !important;
+  white-space:nowrap !important;
+  min-height:36px !important;
+  padding:.32rem .68rem !important;
+  font-size:.84rem !important;
+}
+.tt-nav-cnt{
+  background:#E6EFEA;
+  color:#133C31;
+  border-radius:999px;
+  padding:.05rem .42rem;
+  font-size:.74rem;
+  margin-left:.28rem;
+}
+.prompt4 .p4nav .action.active .tt-nav-cnt{
+  background:rgba(255,255,255,.26);
+  color:#FFFFFF;
+}
+
+/* 6. Compact Hotel Detail Action Bar + "Thao tác khác" Dropdown + 1-Line Markup Select */
+.tt-quick-compact{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.42rem;
+  margin:.45rem 0 .65rem;
+}
+.tt-quick-compact > .action,
+.tt-quick-compact .tt-more-sum{
+  min-height:38px !important;
+  padding:.38rem .74rem !important;
+  font-size:.84rem !important;
+}
+.tt-more-actions{
+  position:relative;
+}
+.tt-more-actions summary{
+  list-style:none;
+  cursor:pointer;
+}
+.tt-more-actions summary::-webkit-details-marker{display:none}
+.tt-more-sum::after{
+  content:'';
+  display:inline-block;
+  width:7px;
+  height:7px;
+  margin-left:.45rem;
+  border-right:2px solid currentColor;
+  border-bottom:2px solid currentColor;
+  transform:rotate(45deg) translateY(-2px);
+}
+.tt-more-actions[open] .tt-more-sum::after{
+  transform:rotate(-135deg) translateY(-1px);
+}
+.tt-more-menu{
+  position:absolute;
+  right:0;
+  top:calc(100% + 6px);
+  z-index:35;
+  min-width:225px;
+  background:#FFFFFF;
+  border:1.25px solid #CBD5D0;
+  border-radius:.78rem;
+  box-shadow:0 12px 30px rgba(15,32,26,.18);
+  padding:.38rem;
+  display:grid;
+  gap:.24rem;
+}
+.tt-more-item{
+  width:100%;
+  text-align:left;
+  min-height:38px;
+  padding:.42rem .68rem;
+  border:0;
+  border-radius:.55rem;
+  background:transparent;
+  color:#133C31;
+  font:inherit;
+  font-size:.86rem;
+  font-weight:650;
+  cursor:pointer;
+}
+.tt-more-item:hover{
+  background:#EDF4F0;
+}
+.tt-markup-compact{
+  padding:.38rem .65rem !important;
+  margin:.35rem 0 .6rem !important;
+}
+.tt-markup-compact .tt-markup-row{
+  display:flex;
+  align-items:center;
+  gap:.45rem;
+  flex-wrap:nowrap;
+}
+.tt-markup-select{
+  min-height:36px;
+  padding:.25rem .65rem;
+  border-radius:.58rem;
+  border:1.25px solid #CBD5D0;
+  background:#FFFFFF;
+  color:#133C31;
+  font:inherit;
+  font-size:.85rem;
+  font-weight:700;
+}
+
+/* 7. Mobile Dropdown for 10 Admin Tabs & Collapsible Danh mục KS Filters + Tickets Table */
+.ds-tabs-mobile-wrap{display:none}
+.tt-cat-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem}
+.tt-filter-toggle{display:none !important}
+.tt-ticket-tbl th{font-weight:650;text-align:left}
+.tt-tour-open-policies{margin-top:.85rem}
+.tt-lt-filters{
+  display:flex;
+  flex-wrap:nowrap;
+  overflow-x:auto;
+  scrollbar-width:none;
+  gap:.4rem;
+  padding-bottom:.25rem;
+}
+.tt-lt-filters::-webkit-scrollbar{display:none}
+.tt-lt-filters .action{flex:0 0 auto;white-space:nowrap}
+
+@media (max-width:768px){
+  .tt-brand-meta-ql{display:none !important}
+  .tt-wordmark-light{font-size:1.35rem !important}
+  .tt-wordmark-slogan{font-size:.58rem !important;letter-spacing:.09em !important}
+  .tt-bt-label{display:none}
+  .tt-icon-btn{padding:.3rem .56rem;min-height:34px}
+  .tt-sticky-backbar{top:52px !important}
+  .tt-quick-compact > .action{flex:1 1 auto;text-align:center}
+  .tt-more-menu{left:0;right:auto}
+  .ds-tabs{display:none !important}
+  .ds-tabs-mobile-wrap{
+    display:grid;
+    gap:.3rem;
+    margin-bottom:.65rem;
+    font-size:.82rem;
+    font-weight:750;
+    color:#133C31;
+  }
+  .ds-tabs-mobile-select{
+    width:100%;
+    min-height:42px;
+    padding:.45rem .75rem;
+    border-radius:.68rem;
+    border:1.5px solid #133C31;
+    background:#FFFFFF;
+    color:#133C31;
+    font:inherit;
+    font-size:.92rem;
+    font-weight:750;
+  }
+  .tt-filter-toggle{display:inline-flex !important}
+  .tt-filters-collapsible{display:none !important}
+  .tt-filters-collapsible.open{display:grid !important;margin-top:.5rem}
+  .tt-gate-card{padding:0 !important}
+  .tt-gate-head{padding:.9rem 1rem !important}
+  .tt-gate-tabs{margin:.6rem .9rem .3rem !important}
+  .tt-gate-panel{padding:.3rem .9rem .7rem !important}
+  .tt-gate-install{padding:0 .9rem .7rem !important}
+}

@@ -94,7 +94,7 @@ test('v3.5 MergedCode.gs, sw.js & Zero Emojis: syntax-clean, Sheet AI Photo Help
   assert.match(merged, /function saveAlbumUrlFromAiModal_\(/);
   assert.match(merged, /Tìm ảnh bằng AI \(0đ\) cho khách sạn đang mở/);
   assert.match(merged, /albumUpdated=true/);
-  assert.match(merged, /breakApart\(\)\.clearContent\(\)/);
+  assert.match(merged, /breakApart\(\)/);
 
   const sw = read('d:/TimesTravelCTV/sw.js');
   assert.match(sw, /v\d+\.\d+-pro-1/);

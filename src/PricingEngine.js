@@ -154,7 +154,7 @@ export function quoteStay(hotel, job={}, options={}){
     const defaultUnit=(p.kind==='voucher'||p.kind==='package')?'VND/package':(villa?'VND/villa/night':'VND/room/night');
     // Rule 3A: Chưa ghi đối tượng áp dụng -> mặc định Nội địa / FIT; có ghi riêng giữ nguyên điều kiện riêng
     const rates=(row.rates??[]).filter(r=>{
-     if(!r||r.internal===true||r.isSupplement===true)return false;
+     if(!r||r.internal===true||r.isSupplement===true||r.cellStatus==='TEXT_BENEFIT')return false;
      const rm=r.market??p.market, rs=r.segment??p.segment;
      const effMarket=allowReference?(rm||'domestic'):rm;
      const effSegment=allowReference?(rs||'FIT'):rs;

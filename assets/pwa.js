@@ -1,5 +1,5 @@
 const APP_ROOT=new URL('../',import.meta.url);
-const APP_VERSION='4.1.0';
+const APP_VERSION='4.2.0';
 const dismissedKey='ctv-pwa-install-hint-hidden';
 const ios=/iPad|iPhone|iPod/i.test(navigator.userAgent)||(/Mac/i.test(navigator.platform||'')&&navigator.maxTouchPoints>1);
 const android=/Android/i.test(navigator.userAgent);

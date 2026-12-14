@@ -94,7 +94,7 @@ test('v4.1 MergedCode.gs & Sales-Only Web Gate: AllotmentSync wired, Dream Drago
   const p4 = read('d:/TimesTravelCTV/assets/prompt4.js');
 
   new vm.Script(merged, { filename: 'MergedCode.gs' });
-  assert.match(merged, /const version='v4\.1-pro-331'/);
+  assert.match(merged, /const version='v4\.[1-9]-pro-331'/);
   assert.match(merged, /const CTVAllotment =/);
   assert.match(merged, /DANG CHO KS\|DANG GIU/);
   assert.match(merged, /DOI CHIEU \(\?:NGAY\|LUC\)/);

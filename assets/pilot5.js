@@ -18,7 +18,7 @@ const make=(tag,s,cls)=>{const n=document.createElement(tag);if(s!==undefined)n.
 const allowedActions=['Mới nhận','Đang xử lý','Đã báo giá','Đã xác nhận','Hoàn tất','Hủy'];
 const ROLE_LABELS={ctv:'CTV',sales:'Sales',product_staff:'Phòng Sản phẩm',cskh:'CSKH',team_lead:'Trưởng nhóm',admin:'Quản trị viên',super_admin:'Quản trị viên tối cao'};
 const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ hoặc đã thu hồi.':e?.message==='REQUEST_NETWORK'?'Chưa kết nối được. Bấm thử lại, hệ thống giữ mã chống gửi trùng.':'Chưa xử lý được. Vui lòng kiểm tra thông tin hoặc hỏi Times.';
-let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false;
+let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false,gateUserInteracting=false;
 const fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
 const FOUNDER_EMAILS=new Set([SUPER_ADMIN_EMAIL]);
 let adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
@@ -111,7 +111,9 @@ function savedAccessCode(){
 function syncGate(){
  const gate=$('tt-auth-gate');
  if(!gate)return;
- const unlocked=(Boolean(client?.auth?.currentUser)&&!adminAccess.pendingVerify)||codeUnlocked||savedAccessCode();
+ // STRICT v4.2 GATE LOCK: Never unlock while user is actively interacting with gate tabs/inputs,
+ // and NEVER unlock from unverified localStorage strings alone!
+ const unlocked=!gateUserInteracting&&((Boolean(client?.auth?.currentUser)&&!adminAccess.pendingVerify)||codeUnlocked);
  gate.hidden=unlocked;
  document.body.classList.toggle('auth-locked',!unlocked);
  if($('gate-demo-roles'))$('gate-demo-roles').hidden=!client?.isDemo;
@@ -149,7 +151,7 @@ async function currentProfile(){
 
 function updateHeaderAndNav(){
  const logged=Boolean(client.auth?.currentUser);
- const unlocked=logged||codeUnlocked||savedAccessCode();
+ const unlocked=logged||codeUnlocked;
  const btn=$('p5-account-open'), wsBtn=$('p5-workspace-open'), welcome=$('tt-welcome-cta'), logoutBtn=$('mast-logout-btn');
  if(btn){
   btn.hidden=false;
@@ -368,11 +370,17 @@ export async function initP5(opts={}){
  const gateTabs=[...document.querySelectorAll('[data-gate-tab]')];
  const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code'),admin:$('tt-gate-admin')};
  const showGateTab=tab=>{
+  gateUserInteracting=true;
   for(const b of gateTabs)b.setAttribute('aria-selected',String(b.dataset.gateTab===tab));
   for(const [k,p] of Object.entries(gatePanels))if(p)p.hidden=k!==tab;
   say('tt-gate-status','');
  };
- for(const b of gateTabs)b.onclick=()=>showGateTab(b.dataset.gateTab);
+ for(const b of gateTabs)b.onclick=e=>{e.preventDefault();e.stopPropagation();showGateTab(b.dataset.gateTab);};
+ const gateRoot=$('tt-auth-gate');
+ if(gateRoot){
+  gateRoot.addEventListener('focusin',()=>{gateUserInteracting=true;});
+  gateRoot.addEventListener('pointerdown',e=>{if(e.target?.closest?.('input,select,textarea,[data-gate-tab]'))gateUserInteracting=true;});
+ }
  const gatePwToggle=$('gate-toggle-pw'), gatePwInput=$('gate-password');
  if(gatePwToggle&&gatePwInput){
   gatePwToggle.onclick=()=>{
@@ -390,14 +398,12 @@ export async function initP5(opts={}){
   };
  }
 
- // Optimistic instant session unlock for remembered devices (<0.15s) while Firebase verifies in background
+ // Optimistic instant session unlock ONLY if a valid remembered Firebase hint exists AND user has not touched the gate
  const hint=readSessionHint();
- if(hint||savedAccessCode()){
+ if(hint&&!gateUserInteracting){
   const gate=$('tt-auth-gate');
   if(gate){gate.hidden=true;document.body.classList.remove('auth-locked');}
-  if(hint){
-   adminAccess={isSuperAdmin:hint.isSuperAdmin,isAdmin:hint.isAdmin,staffRole:hint.staffRole,pendingVerify:false,permissions:hint.permissions,email:hint.email,ctvAccount:null};
-  }
+  adminAccess={isSuperAdmin:hint.isSuperAdmin,isAdmin:hint.isAdmin,staffRole:hint.staffRole,pendingVerify:false,permissions:hint.permissions,email:hint.email,ctvAccount:null};
  }
 
  let raw=null;
@@ -428,7 +434,7 @@ export async function initP5(opts={}){
    adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
   }
  }catch{}
- codeUnlocked=savedAccessCode();
+ // Never auto-unlock from unverified localStorage access code — wait for prompt4.js 'times-access-changed' verification!
  state();
 
  const handleGoogleSignIn=async({adminOnly=false,remember=true,statusId='tt-gate-status'}={})=>{
@@ -459,6 +465,7 @@ export async function initP5(opts={}){
     }catch(_){}
    }
    await currentProfile();
+   gateUserInteracting=false;
    say(statusId,'');
    if($('p5-account')?.open)$('p5-account').close();
    state();
@@ -512,6 +519,7 @@ export async function initP5(opts={}){
    await client.signIn(email,pw,{remember});
    await resolveAdminAccess({forceRefresh:false});
    await currentProfile();
+   gateUserInteracting=false;
    say('tt-gate-status','');
    state();
    if(profile&&client.config.workflow)await dashboard({range:'today'});
@@ -535,10 +543,12 @@ export async function initP5(opts={}){
    if(client.isDemo||client.config.sparkAuthOnly){
     await activeRpc('registerCtv',{profile:{fullName,phone,area,email}},{guest:false});
     await currentProfile();
+    gateUserInteracting=false;
     say('tt-gate-status','Đăng ký thành công! Hồ sơ CTV đang chờ Quản trị viên duyệt & phân Sales phụ trách.');
     state();
    }else{
     try{sessionStorage.setItem('tt_pending_enroll',JSON.stringify({fullName,phone,area}));}catch{}
+    gateUserInteracting=false;
     say('tt-gate-status','Đăng ký thành công! Tài khoản đang chờ duyệt & phân Sales phụ trách.');
     state();
    }
@@ -551,7 +561,7 @@ export async function initP5(opts={}){
   if(!/^[A-Za-z0-9_-]{24,160}$/.test(code)){say('tt-gate-status','Mã truy cập cần dài từ 24 đến 160 ký tự (chữ, số, -, _).');return;}
   say('tt-gate-status','Đang kiểm tra mã truy cập…');
   document.dispatchEvent(new CustomEvent('times-access-code',{detail:{code,remember,done:ok=>{
-   if(ok){codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');state();}
+   if(ok){gateUserInteracting=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');state();}
    else say('tt-gate-status','Mã truy cập không hợp lệ hoặc chưa kết nối được.');
   }}}));
  };
@@ -574,6 +584,7 @@ export async function initP5(opts={}){
   if(acc.isSuperAdmin||acc.isAdmin){
    if($('gate-admin-verify-box'))$('gate-admin-verify-box').hidden=true;
    await currentProfile();
+   gateUserInteracting=false;
    say('tt-gate-status','');
    state();
   }else{
@@ -591,6 +602,7 @@ export async function initP5(opts={}){
    const acc=await resolveAdminAccess({forceRefresh:false});
    if(acc.isSuperAdmin||acc.isAdmin){
     await currentProfile();
+    gateUserInteracting=false;
     say('tt-gate-status','');
     state();
    }else if(acc.pendingVerify){

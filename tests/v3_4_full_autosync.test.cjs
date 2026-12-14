@@ -33,7 +33,7 @@ function mockSheet(name, gid, grid) {
 test('v3.4 appsscript.json: includes drive.readonly and gmail.readonly scopes for Album & Gmail auto-sync', () => {
   const manifest = JSON.parse(fs.readFileSync(gasDir + '/appsscript.json', 'utf8'));
   assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/spreadsheets'));
-  assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/drive.readonly'));
+  assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/drive') || manifest.oauthScopes.includes('https://www.googleapis.com/auth/drive.readonly'));
   assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/gmail.readonly'));
   assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/script.external_request'));
 });

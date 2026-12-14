@@ -663,13 +663,23 @@ export class FirestoreCatalog {
         mode: 'cors',
         cache: 'no-store',
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(25000)
       });
       const data = await res.json().catch(() => null);
       return data || { ok: res.ok };
     } catch (err) {
       return { ok: false, error: err?.message || 'SYNC_BACK_FAILED' };
     }
+  }
+
+  async uploadWebMedia(webhookUrl, idToken, dataUrl, fileName = 'cover') {
+    if (!webhookUrl || !idToken || !dataUrl) return { ok: false, skipped: true };
+    return this.syncBackToSheet(webhookUrl, {
+      action: 'uploadWebMedia',
+      idToken,
+      dataUrl,
+      fileName
+    });
   }
 
   async listMailInbox(idToken) {
@@ -700,7 +710,8 @@ export function normalizeMediaUrl(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
   if (s.startsWith('data:image/')) return s;
-  const gd = /drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/.exec(s) || /drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/.exec(s);
+  const gd = /drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/.exec(s)
+    || /drive\.google\.com\/(?:open|uc|thumbnail)\?(?:[^#]*&)?id=([a-zA-Z0-9_-]+)/.exec(s);
   if (gd) return `https://lh3.googleusercontent.com/d/${gd[1]}=w1200`;
   return /^https?:\/\//i.test(s) ? s : '';
 }
