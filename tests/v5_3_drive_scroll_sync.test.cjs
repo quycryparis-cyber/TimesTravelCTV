@@ -132,18 +132,22 @@ test('v5.3 Drive Auto-Scan & Weighted Sync Progress: Drive lastUpdated invalidat
   // Suppose 10 equal-weight jobs = total 10 -> complete 3 -> exactly 30%
   const initRem = {};
   for (let i = 1; i <= 10; i++) initRem[`g${i}`] = 10;
-  sandbox.saveAndPushSyncProgress_(cfg, { active: true, doneWeight: 0, remaining: initRem });
-  let prog = sandbox.applyBatchToProgress_(cfg, ['g1', 'g2', 'g3']);
+  let prog = sandbox.saveAndPushSyncProgress_(cfg, { active: true, doneWeight: 0, remaining: initRem, startedAtMs: Date.now() - 30000, lastBatchAtMs: Date.now() - 30000, emaSecPerWeight: 0 });
+  assert.equal(prog.estimatedFinishAt, '', 'Must NOT fabricate ETA when doneWeight === 0');
+  prog = sandbox.applyBatchToProgress_(cfg, ['g1', 'g2', 'g3']);
   assert.equal(prog.active, true);
   assert.equal(prog.percent, 30);
+  assert.ok(prog.secPerWeight > 0 && prog.estimatedFinishAt, 'Must compute real server-measured ETA after batch 1');
+  const finishBeforeExtra = Date.parse(prog.estimatedFinishAt);
 
-  // Dynamically insert job X with weight 20 while at 30% -> 30 / (30 + 70 + 20) = 25%
+  // Dynamically insert job X with weight 20 while at 30% -> 30 / (30 + 70 + 20) = 25% & ETA extends accurately!
   const st = sandbox.readSyncProgressState_(cfg);
   st.remaining['g_extra'] = 20;
   prog = sandbox.saveAndPushSyncProgress_(cfg, st);
   assert.equal(prog.totalWeight, 120);
   assert.equal(prog.percent, 25);
   assert.equal(lastFsProgress.percent, 25);
+  assert.ok(Date.parse(prog.estimatedFinishAt) > finishBeforeExtra, 'ETA must extend when extra job X is added');
 
   // Finish remaining -> 100% & active = false
   prog = sandbox.applyBatchToProgress_(cfg, ['g4', 'g5', 'g6', 'g7', 'g8', 'g9', 'g10', 'g_extra']);
@@ -183,6 +187,9 @@ test('v5.3 SessionState, BenchmarkHub, WebAppApi & Zero Emojis: sessionStorage r
   assert.match(html, /id="tt-sp-expand"/);
   assert.match(html, /id="tt-sp-eta"/);
   assert.match(p4, /function formatEtaVi/);
+  assert.match(p4, /Đang đo tốc độ đồng bộ/);
+  assert.match(p4, /Đang chờ lượt đồng bộ tiếp theo/);
+  assert.doesNotMatch(p4, /1\.35/, 'Must not hardcode fabricated 1.35 secPerWeight');
   assert.match(css, /\.tt-photo-mgr-dialog/);
   assert.match(css, /\.tt-sync-progress\.collapsed/);
 

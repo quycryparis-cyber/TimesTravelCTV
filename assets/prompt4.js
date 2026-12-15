@@ -967,8 +967,8 @@ let wasSyncActive=false;
 let syncPollTimer=null;
 let syncEtaTimer=null;
 let syncCollapsed=false;
-let syncEtaSec=0;
-let syncLastSample=null; // { doneWeight, totalWeight, atMs, secPerWeight }
+let syncTargetFinishMs=0;
+let syncEtaStatusText='';
 function formatEtaVi(sec){
  const s=Math.max(0,Math.round(Number(sec)||0));
  const hh=String(Math.floor(s/3600)).padStart(2,'0');
@@ -986,12 +986,19 @@ if($('tt-sp-collapse'))$('tt-sp-collapse').onclick=()=>applySyncCollapsed(true);
 if($('tt-sp-expand'))$('tt-sp-expand').onclick=()=>applySyncCollapsed(false);
 function renderSyncEta(){
  const etaEl=$('tt-sp-eta');
- if(etaEl)etaEl.textContent=formatEtaVi(syncEtaSec);
+ if(!etaEl)return;
+ if(syncEtaStatusText){etaEl.textContent=syncEtaStatusText;return;}
+ if(syncTargetFinishMs>0){
+  const remSec=Math.max(0,Math.round((syncTargetFinishMs-Date.now())/1000));
+  etaEl.textContent=remSec>0?formatEtaVi(remSec):'Đang hoàn tất lô dữ liệu…';
+  return;
+ }
+ etaEl.textContent='Đang đo tốc độ đồng bộ…';
 }
 function ensureEtaTicker(running){
  if(running&&!syncEtaTimer){
   syncEtaTimer=setInterval(()=>{
-   if(wasSyncActive&&syncEtaSec>1){syncEtaSec--;renderSyncEta();}
+   if(wasSyncActive&&!syncEtaStatusText&&syncTargetFinishMs>0)renderSyncEta();
   },1000);
  }else if(!running&&syncEtaTimer){
   clearInterval(syncEtaTimer);syncEtaTimer=null;
@@ -1011,18 +1018,18 @@ async function pollSyncProgress(){
   const prog=await fsClient.fetchSyncProgress();
   if(prog&&prog.active&&prog.percent<100){
    const now=Date.now();
-   const remWeight=Math.max(0,(prog.totalWeight||0)-(prog.doneWeight||0));
-   let secPerW=syncLastSample?.secPerWeight||1.35;
-   if(syncLastSample&&prog.doneWeight>syncLastSample.doneWeight){
-    const dtSec=Math.max(1,(now-syncLastSample.atMs)/1000);
-    const dw=prog.doneWeight-syncLastSample.doneWeight;
-    const obs=Math.max(0.25,Math.min(45,dtSec/dw));
-    secPerW=syncLastSample.secPerWeight?(syncLastSample.secPerWeight*0.45+obs*0.55):obs;
-    syncEtaSec=Math.max(1,Math.round(remWeight*secPerW));
-    syncLastSample={doneWeight:prog.doneWeight,totalWeight:prog.totalWeight,atMs:now,secPerWeight:secPerW};
-   }else if(!syncLastSample||prog.totalWeight!==syncLastSample.totalWeight){
-    syncEtaSec=Math.max(1,Math.round(remWeight*secPerW));
-    syncLastSample={doneWeight:prog.doneWeight,totalWeight:prog.totalWeight,atMs:now,secPerWeight:secPerW};
+   const updMs=Date.parse(prog.updatedAt||'');
+   const isStalled=Number.isFinite(updMs)&&(now-updMs>240000);
+   const serverFinishMs=Date.parse(prog.estimatedFinishAt||'');
+   if(isStalled){
+    syncTargetFinishMs=0;
+    syncEtaStatusText='Đang chờ lượt đồng bộ tiếp theo…';
+   }else if(Number.isFinite(serverFinishMs)&&prog.doneWeight>0){
+    syncTargetFinishMs=serverFinishMs;
+    syncEtaStatusText='';
+   }else{
+    syncTargetFinishMs=0;
+    syncEtaStatusText='Đang đo tốc độ đồng bộ…';
    }
    wasSyncActive=true;
    box.hidden=false;
@@ -1031,14 +1038,14 @@ async function pollSyncProgress(){
    if(miniPct)miniPct.textContent=`${prog.percent}%`;
    if(fill)fill.style.width=`${prog.percent}%`;
    renderSyncEta();
-   ensureEtaTicker(true);
+   ensureEtaTicker(!isStalled&&syncTargetFinishMs>0);
    syncPollTimer=setTimeout(pollSyncProgress,5000);
    return;
   }
   if(wasSyncActive){
    wasSyncActive=false;
-   syncEtaSec=0;
-   syncLastSample=null;
+   syncTargetFinishMs=0;
+   syncEtaStatusText=formatEtaVi(0);
    ensureEtaTicker(false);
    if(lbl)lbl.textContent='Đang đồng bộ dữ liệu (100%)';
    if(miniPct)miniPct.textContent='100%';
@@ -1047,7 +1054,8 @@ async function pollSyncProgress(){
    setTimeout(()=>{if(box)box.hidden=true;},1200);
    if(document.visibilityState==='visible')refresh(false,{background:true});
   }else{
-   syncLastSample=null;
+   syncTargetFinishMs=0;
+   syncEtaStatusText='';
    ensureEtaTicker(false);
    box.hidden=true;
   }
