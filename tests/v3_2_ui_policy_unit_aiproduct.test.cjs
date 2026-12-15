@@ -109,7 +109,7 @@ test('v3.2 Parser.gs: joins multi-column policy rows into single bullets, auto-d
   const parsed = TS.parse({ gid: 12345, title: 'HN_SHILLA TEST 5*', fileId: 'copy', merges: [], rows });
   assert.equal(parsed.metadata.albumUrl, 'https://drive.google.com/drive/folders/10vUoDoJmljGaqHOC5xk2-glpd1_jOtsl');
   assert.equal(parsed.programs[0].children.length, 2);
-  assert.match(parsed.programs[0].children[0].text, /Trẻ em thứ 1 \(dưới 6 tuổi\) — Tất cả hạng phòng: Miễn phí — Ở chung giường với bố mẹ/);
+  assert.match(parsed.programs[0].children[0].text, /Trẻ em thứ 1 \(dưới 6 tuổi\) — (?:Hạng phòng: )?Tất cả hạng phòng(?::| ·) (?:Phụ thu: )?Miễn phí (?:—|·) (?:Ghi chú: )?Ở chung giường với bố mẹ/);
   assert.equal(parsed.programs[0].prices[0].rows[0].rateCells[0].unit, 'VND/room/night');
   assert.equal(parsed.programs[0].prices[0].rows[1].rateCells[0].unit, 'VND/villa/night');
 });

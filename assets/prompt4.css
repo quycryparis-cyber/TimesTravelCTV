@@ -2594,6 +2594,9 @@ body.tt-header-collapsed .tt-company-strip{
 }
 
 /* Dedicated Allotment & Quỹ Ôm Hub (v4.3) */
+.tt-pkg-groups{padding:.35rem 0 .2rem}
+.tt-pkg-group-lbl{margin:.55rem .85rem .18rem;font-size:.82rem;font-weight:800;letter-spacing:.03em;text-transform:uppercase;color:#133C31}
+.tt-sheet-offer-bar{background:#F6ECE4 !important;color:#5B2E1E !important;border-top:1px solid #E4D4C6;border-bottom:1px solid #E4D4C6}
 .tt-allot-sync-bar{
   display:flex;
   flex-wrap:wrap;

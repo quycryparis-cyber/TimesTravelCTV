@@ -269,6 +269,17 @@ async function loadSiteContentNow(){
   siteContent=await fsClient.fetchPublicContent();
   applyDesignHeader();
   if(benchmarkHub)benchmarkHub.setData({hotels:list,siteContent});
+  try{
+   const [alSync,alVis]=await Promise.all([
+    fsClient.fetchAllotmentSyncStatus().catch(()=>null),
+    fsClient.fetchAllotmentVisibilityMap().catch(()=>({}))
+   ]);
+   const isStaff=canManagePhotos();
+   const liveAllotCount=isStaff
+    ? Math.max(0,Number(alSync?.fundCount||0))
+    : Object.values(alVis||{}).filter(v=>v&&v.ctvVisible===true).length;
+   if(benchmarkHub&&typeof benchmarkHub.setAllotmentCount==='function')benchmarkHub.setAllotmentCount(liveAllotCount);
+  }catch(_){}
  }catch(_){}
 }
 const node=(tag,value,cls)=>{const x=document.createElement(tag);if(value!==undefined)x.textContent=String(value);if(cls)x.className=cls;return x;};

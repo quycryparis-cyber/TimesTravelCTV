@@ -22,7 +22,7 @@ test('v3.5 UI: Google Sheet Mẫu 04 layout (Ville De Mont), 5-photo Bento strip
   // No old boilerplate or duplicate "đ VNĐ" in starting price
   assert.ok(!bh.includes('Chương trình đối chiếu (chưa có bảng giá số tự động)'), 'Must remove AI/boilerplate filler');
   assert.ok(!bh.includes('formatPrice(hotel.minPrice + state.markup)} ${startUnit}'), 'Must not duplicate đ + VNĐ/phòng/đêm');
-  assert.match(bh, /shortMoney\(hotel\.minPrice \+ state\.markup\)\} \$\{startUnit\}/);
+  assert.match(bh, /shortMoney\((?:hotel\.minPrice|val) \+ state\.markup\)\} \$\{startUnit\}/);
 
   // CSS rules match Ville De Mont aesthetic (#D9EAD3 green bars, #C2185B header, #FDE5D4 peach banner)
   assert.match(css, /\.tt-sheet-sec-bar\{[\s\S]*?#D9EAD3/i);

@@ -23,6 +23,49 @@ function covers(t,p){
  const hit=a=>t>=a[0]&&t<=a[1];
  return pa.some(hit)&&!ba.some(hit)&&(!w.length||w.includes(new Date(t).getUTCDay()));
 }
+const normFold=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[đĐ]/g,'D').toUpperCase().trim();
+export function isNonRoomProgram(p){
+ if(!p||typeof p!=='object')return false;
+ if(p.kind==='addon_service')return true;
+ const t=normFold(p.title??p.label);
+ if(!t)return false;
+ return /\b(?:DICH VU AN UONG|AN UONG DAT THEM|BANG GIA BUA AN|BUA AN DAT THEM|GALA DINNER|PHU THU|GIUONG PHU|EXTRA BED|CHINH SACH TRE EM|BANG PHU THU|XE DUA DON|DICH VU SPA|VE VUI CHOI|DICH VU BO SUNG|DICH VU DAT THEM)\b/.test(t)
+  && !/\b(?:GIA PHONG|BANG GIA PHONG|HOP DONG|PROMOTION|COMMIT|VOUCHER PHONG|COMBO PHONG|FAMILY PACKAGE)\b/.test(t);
+}
+export function isSurchargeColumn(colLabel,rate){
+ if(rate&&(rate.internal===true||rate.isSupplement===true||rate.cellStatus==='TEXT_BENEFIT'||rate.cellStatus==='FREE'||rate.cellStatus==='EXPLICIT_ZERO'))return true;
+ if(rate&&rate.unit==='VND/person/meal')return true;
+ const t=normFold(colLabel??rate?.colLabel);
+ if(!t)return false;
+ return /\b(?:PHU THU|SURCHARGE|GIUONG PHU|EXTRA BED|GALA|BUA AN|AN SANG DAT THEM|TRE EM|NGUOI THU 3|TIN DUNG|CREDIT|GIAM TRUC TIEP|PHI DICH VU|NET)\b/.test(t)
+  && !/(?:GOI PHONG|PACKAGE|N\d+D|GIAI DOAN PHU THU|BAO GOM PHU THU)/.test(t);
+}
+export function isNonRoomRowName(room){
+ const t=normFold(room);
+ if(!t)return true;
+ return /^(?:AN SANG|AN TRUA|AN TOI|BUA SANG|BUA TRUA|BUA TOI|BUFFET|PHU THU|GIUONG PHU|EXTRA BED|TRE EM|NGUOI LON THEM|NGUOI THU 3|GALA|XE DUA DON|DON TIEN|SPA|MASSAGE|VE VUI CHOI|PHI DICH VU)\b/.test(t);
+}
+export function computeSafeMinRoomPrice(hotel){
+ if(!hotel||typeof hotel!=='object')return null;
+ const progs=Array.isArray(hotel.programs)?hotel.programs:[];
+ if(progs.length){
+  let min=Infinity;
+  for(const p of progs){
+   if(!p||p.expired===true||p.status==='PAUSED_ERROR'||isNonRoomProgram(p))continue;
+   for(const tbl of (p.prices||[])){
+    for(const row of (tbl.rows||[])){
+     if(isNonRoomRowName(row?.room))continue;
+     for(const r of (row?.rates||[])){
+      if(!r||isSurchargeColumn(r.colLabel,r))continue;
+      if(integer(r.amount,300000,limit)&&r.amount<min)min=r.amount;
+     }
+    }
+   }
+  }
+  return Number.isFinite(min)?min:null;
+ }
+ return integer(hotel.minPrice,300000,limit)?hotel.minPrice:null;
+}
 const nightlyUnit=u=>u==='VND/room/night'||u==='VND/villa/night'||u==='VND/person/night';
 const packageUnit=u=>u==='VND/package'||u==='VND/room/package'||u==='VND/villa/package';
 const isVillaRoom=s=>/\b(?:villa|biệt\s*thự|biet\s*thu|căn\s*\d|pool\s*villa)\b/iu.test(String(s||''));
@@ -126,6 +169,7 @@ export function quoteStay(hotel, job={}, options={}){
  for(const [programIndex,p] of (hotel.programs??[]).entries()){
   const programId=p.id??'p-'+programIndex,programTitle=clean(p.title??p.label,220)||'Chương trình';
   const program={programId,programTitle};
+  if(isNonRoomProgram(p))continue;
   const isReference=p.quoteMode!=='verified';
   if((isReference&&!allowReference)||p.status==='PAUSED_ERROR'||!clean(p.title??p.label,220)){issue('REFERENCE_ONLY',program);continue;}
   if(p.market&&p.market!==params.market||p.segment&&p.segment!==params.segment)continue;
@@ -136,7 +180,7 @@ export function quoteStay(hotel, job={}, options={}){
   // Each independent rate table remains independent. Never fill a short table from another table or package.
   for(const [tableIndex,t] of (p.prices??[]).entries()){
    for(const [roomIndex,row] of (t.rows??[]).entries()){
-    const room=clean(row.room,160);if(!room)continue;
+    const room=clean(row.room,160);if(!room||isNonRoomRowName(room))continue;
     const context={...program,room};
     const villa=isVillaRoom(room), specialProduct=isCruiseOrCombo(hotel,p,room);
     const hasExplicitOcc=(typeof row.occupancy==='object'&&row.occupancy!==null&&integer(row.occupancy.maxAdults,1,30))||(typeof row.occupancy==='string'&&/\d/.test(row.occupancy));
@@ -154,7 +198,7 @@ export function quoteStay(hotel, job={}, options={}){
     const defaultUnit=(p.kind==='voucher'||p.kind==='package')?'VND/package':(villa?'VND/villa/night':'VND/room/night');
     // Rule 3A: Chưa ghi đối tượng áp dụng -> mặc định Nội địa / FIT; có ghi riêng giữ nguyên điều kiện riêng
     const rates=(row.rates??[]).filter(r=>{
-     if(!r||r.internal===true||r.isSupplement===true||r.cellStatus==='TEXT_BENEFIT')return false;
+     if(!r||r.internal===true||r.isSupplement===true||r.cellStatus==='TEXT_BENEFIT'||isSurchargeColumn(r.colLabel,r))return false;
      const rm=r.market??p.market, rs=r.segment??p.segment;
      const effMarket=allowReference?(rm||'domestic'):rm;
      const effSegment=allowReference?(rs||'FIT'):rs;
