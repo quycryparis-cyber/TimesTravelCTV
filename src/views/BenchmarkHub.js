@@ -6,7 +6,7 @@ import { normalize, publicText, formatPrice, viDate, CLOSING, specialKind } from
 import { normalizeMediaUrl, youtubeEmbedUrl } from '../FirestoreCatalog.js';
 import { bindTableImageButton } from '../TableImageExporter.js';
 import { sanitizeRichHtml, buildLandtourPostText } from './LandtourEditor.js';
-import { matchingProductBonuses, openIncentiveDetailModal } from './CtvTools.js';
+import { matchingProductBonuses, openIncentiveDetailModal, formatHotelTitleOnce } from './CtvTools.js';
 import { renderSupportHomeBlock } from './SupportIntake.js';
 import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay, sanitizeCtvAllotmentExport } from '../AllotmentEngine.js';
 import { computeSafeMinRoomPrice } from '../PricingEngine.js';
@@ -153,7 +153,7 @@ function periodLabel(r) {
 export function buildCustomerPostText(hotel, detail, markupPerNight = 0) {
   const lines = [];
   if (hotel.demo) lines.push('BẢN THỬ · KHÔNG GỬI KHÁCH');
-  lines.push(`${hotel.hotelName}${hotel.stars ? ' ' + hotel.stars + ' sao' : ''}`);
+  lines.push(formatHotelTitleOnce(hotel.hotelName, hotel.stars));
   if (hotel.province || hotel.address) lines.push(`Địa chỉ: ${[hotel.province, hotel.address].filter(Boolean).join(' · ')}`);
   lines.push('');
   const progs = (detail?.programs || []).filter(p => p && Array.isArray(p.prices) && p.prices.length);
@@ -221,26 +221,86 @@ const colHeaderLabel = r => {
 };
 const fmtCellMoney = v => typeof v === 'number' ? formatPrice(v) : v;
 
+export function shortenPeriodHeader(rawHeader, fallbackIdx = 0) {
+  const full = String(rawHeader || '').replace(/\s+/g, ' ').trim();
+  if (!full) return `Kỳ ${fallbackIdx + 1}`;
+  // Strip trailing unit line for concise table header (full unit is shown clearly below table)
+  let base = full.replace(/\s*(?:VNĐ|VND)\s*\/\s*(?:phòng|villa|khách|gói|trẻ)\s*(?:\/\s*(?:đêm|bữa))?/gi, '').trim();
+  const n = normalize(base);
+  // Keep concise semantic labels when full header is long (> 26 chars)
+  if (base.length <= 26) return base;
+  // Extract core title before first date range (e.g. "MÙA THƯỜNG 01/10/2026 - 14/05/2027..." -> "Mùa thường")
+  const beforeDate = base.split(/\s*(?:\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?|từ\s+\d|tháng\s+\d)/i)[0]
+    .replace(/^(?:COMMIT\s+NỘI\s+ĐỊA\s+INBOUND\s*\+[\d.,]+\s*(?:VNĐ\/P\/Đ)?\s*·?\s*|HỢP\s+ĐỒNG\s+20\d{2}\s*·?\s*)/i, '')
+    .replace(/[\s·\-–—:(]+$/, '')
+    .trim();
+  if (beforeDate && beforeDate.length >= 3 && beforeDate.length <= 32) {
+    // Distinguish e.g. "MÙA HÈ (TRONG TUẦN)" vs "MÙA HÈ (THỨ BẢY)"
+    if (/HÈ|HE/.test(n) && /THỨ\s*BẢY|THU\s*BAY|T7/i.test(base) && !/THỨ\s*BẢY|T7/i.test(beforeDate)) return `${beforeDate} · T7`;
+    if (/HÈ|HE/.test(n) && /TRONG\s*TUẦN|CN\s*[-–]\s*T6/i.test(base) && !/TRONG\s*TUẦN/i.test(beforeDate)) return `${beforeDate} · Trong tuần`;
+    return beforeDate;
+  }
+  if (/FLASH\s*SALE.*2\s*DEM|TU\s*2\s*DEM/.test(n)) return 'Từ 2 đêm · Quyền lợi';
+  if (/FLASH\s*SALE/.test(n)) return 'Flash Sales';
+  if (/LE\s*\/?\s*TET|NGAY\s*LE|HOLIDAY/.test(n)) return 'Lễ / Tết';
+  if (/CUOI\s*TUAN|WEEKEND/.test(n)) return 'Cuối tuần';
+  if (/TRONG\s*TUAN|NGAY\s*THUONG|WEEKDAY/.test(n)) return 'Trong tuần';
+  if (/CAO\s*DIEM|PEAK/.test(n)) return 'Cao điểm';
+  if (/THAP\s*DIEM|LOW/.test(n)) return 'Thấp điểm';
+  return base.slice(0, 28).trim() + '…';
+}
+
+export function splitRoomAndDescription(rawRoom, rawOccupancy) {
+  const room = cleanUi(publicText(rawRoom));
+  const occ = cleanUi(publicText(rawOccupancy));
+  // If occupancy cell contains both guest count & room specs (or if room string has trailing specs), present cleanly under room name
+  const subParts = [];
+  if (occ) subParts.push(occ);
+  return { room, sub: subParts.join(' · ') };
+}
+
 export function buildRateTables(part) {
   return (part.prices || []).flatMap(t => {
-    const columns = [], m = new Map(), colIsTextOnly = [];
+    const columns = [], m = new Map(), colIsTextOnly = [], colUnits = [];
     for (const row of t.rows || []) for (const q of row.rates || []) {
       const k = colHeaderLabel(q);
       if (!m.has(k)) {
         m.set(k, columns.length);
         columns.push(k);
         colIsTextOnly.push(q.cellStatus === 'TEXT_BENEFIT');
+        colUnits.push(q.cellStatus === 'TEXT_BENEFIT' ? '' : unitLabel(q.unit));
       } else {
         const idx = m.get(k);
         if (q.cellStatus !== 'TEXT_BENEFIT') colIsTextOnly[idx] = false;
       }
     }
     if (!columns.length) return [];
+    // Ensure short column labels remain unique (never merge two distinct columns even if short labels match!)
+    const usedShort = new Map();
+    const shortRateCols = columns.map((fullCol, idx) => {
+      let sh = shortenPeriodHeader(fullCol, idx);
+      const key = sh.toLowerCase();
+      if (usedShort.has(key)) {
+        // Append first date token to disambiguate identical short titles (e.g. "Mùa thường (01/01)")
+        const dm = fullCol.match(/\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?/);
+        sh = dm ? `${sh} (${dm[0]})` : `${sh} (${idx + 1})`;
+      }
+      usedShort.set(sh.toLowerCase(), true);
+      return sh;
+    });
+    const fullFootnotes = columns.map((fullCol, idx) => ({
+      short: shortRateCols[idx],
+      full: fullCol.replace(/\n+/g, ' · ').trim(),
+      isText: colIsTextOnly[idx],
+      unit: colUnits[idx]
+    }));
     return [{
       title: cleanUi(part.title),
       market: [...new Set(t.rows.flatMap(x => x.rates || []).map(x => x.market === 'domestic' ? 'Nội địa' : x.market === 'inbound' ? 'Inbound' : '').filter(Boolean))].join(' / '),
       unit: [...new Set(t.rows.flatMap(x => x.rates || []).filter(x => x.cellStatus !== 'TEXT_BENEFIT').map(x => unitLabel(x.unit)).filter(Boolean))].join(' / '),
       columns: ['Hạng phòng', 'Số khách', ...columns],
+      shortColumns: ['Hạng phòng', ...shortRateCols],
+      footnotes: fullFootnotes,
       textColumns: [false, false, ...colIsTextOnly],
       rows: t.rows.map(row => {
         const amounts = Array(columns.length).fill(null);
@@ -1125,9 +1185,9 @@ export function createBenchmarkHub(host, opts) {
 
     const cachedDetail = state.detailCache.get(hotel.id) || null;
 
-    // Quick Action Buttons (v4.2 Decluttered: 3 primary buttons + "Thao tác khác" dropdown)
+    // Quick Action Buttons (v4.6 Mục 6: "Tra theo kỳ nghỉ" + "Tạo báo giá gửi khách" + "Hỏi phòng Sale" + "Thao tác khác")
     const actionsRow = el('div', undefined, 'tt-quick-actions tt-quick-compact');
-    const btnStayCalc = btn('Thời gian đặt phòng', () => opts.onGoStay(hotel.id), 'action p4primary');
+    const btnStayCalc = btn('Tra theo kỳ nghỉ', () => opts.onGoStay(hotel.id), 'action p4primary');
     const btnClientQuote = btn('Tạo báo giá gửi khách', () => {
       opts.onOpenClientQuote?.({ hotel, detail: state.detailCache.get(hotel.id), markup: state.markup });
     }, 'action p4primary');
@@ -1439,6 +1499,14 @@ export function createBenchmarkHub(host, opts) {
           const more = el('span', `+${albumPhotos.length - 5} ảnh · Xem tất cả`, 'tt-bento-more');
           tile.append(more);
           tile.onclick = () => { state.detailView = 'album'; renderHotelDetail(rightPane, hotel); };
+        } else if (idx === 2 && albumPhotos.length > 3) {
+          // On mobile (<=720px), tiles 4-5 hide so tile #3 gets a mobile-only "+X ảnh · Xem tất cả" badge (Mục 4!)
+          const mobMore = el('span', `+${albumPhotos.length - 3} ảnh · Xem tất cả`, 'tt-bento-more tt-bento-more-mob');
+          tile.append(mobMore);
+          tile.onclick = () => {
+            if (window.innerWidth <= 720) { state.detailView = 'album'; renderHotelDetail(rightPane, hotel); }
+            else openLightbox(allUrls, hm.videoUrl || '', idx);
+          };
         } else {
           tile.onclick = () => openLightbox(allUrls, hm.videoUrl || '', idx);
         }
@@ -1450,24 +1518,19 @@ export function createBenchmarkHub(host, opts) {
     // 3. Google Sheet Mẫu 04 Frame (exact Ville De Mont style from Địa chỉ/Hotline downwards!)
     const sheetFrame = el('div', undefined, 'tt-sheet-frame');
 
-    // 3a. Top 2-column Metadata Sheet Grid (cleanly splits Hotline vs Website — Mục 13)
+    // 3a. Top 2-column Metadata Sheet Grid
+    // Mục 7: Remove "Người phụ trách" from CTV portal (still kept in Sheet & QTV Quick Edit dialog!)
+    // Mục 8: Remove duplicate "Album ảnh" row (keep single "Album ảnh (số ảnh)" tab button + Bento strip!)
+    // Mục 13: Cleanly split Hotline vs Website
     const metaRows = [];
     const { hotline: cleanHotline, website: cleanWebsite } = splitHotlineAndWebsite(full.hotline, full.website);
     if (full.address || hotel.address) metaRows.push({ lbl: 'Địa chỉ', val: full.address || hotel.address });
     if (cleanHotline) metaRows.push({ lbl: 'Hotline KS', val: cleanHotline, href: 'tel:' + cleanHotline.replace(/[^\d+]/g, '') });
     if (cleanWebsite && /^https?:\/\//i.test(cleanWebsite)) metaRows.push({ lbl: 'Website', val: cleanWebsite, href: cleanWebsite, ext: true });
-    if (hasAlbum) {
-      metaRows.push({
-        lbl: 'Album ảnh',
-        val: albumPhotos.length ? `Mở album ảnh (${albumPhotos.length} ảnh)` : 'Mở album ảnh Google Drive',
-        onClick: () => { state.detailView = 'album'; renderHotelDetail(rightPane, hotel); }
-      });
-    }
     if (full.bookingPeriod) metaRows.push({ lbl: 'Thời gian đặt', val: full.bookingPeriod });
     if (full.stayPeriod) metaRows.push({ lbl: 'Thời gian lưu trú', val: full.stayPeriod });
     const updDisplay = full.sheetUpdatedDate || (full.updatedAt ? (/^\d{4}-\d{2}-\d{2}/.test(String(full.updatedAt)) ? viDate(String(full.updatedAt).slice(0, 10)) : String(full.updatedAt)) : '');
     if (updDisplay) metaRows.push({ lbl: 'Ngày cập nhật', val: updDisplay });
-    if (full.picName) metaRows.push({ lbl: 'Người phụ trách', val: full.picName });
     if (full.targetAudience) metaRows.push({ lbl: 'Đối tượng áp dụng', val: full.targetAudience });
     if (Array.isArray(full.stayInfo) && full.stayInfo.length) metaRows.push({ lbl: 'Thông tin lưu trú', val: full.stayInfo.join(' · ') });
     if (metaRows.length) {
@@ -1501,8 +1564,166 @@ export function createBenchmarkHub(host, opts) {
       sheetFrame.append(emptyRow);
     }
 
+    // Mục 3 & 9: Program jump bar — shows ONLY program types this hotel has; clicking smoothly jumps to that section WITHOUT hiding other tables!
+    const progKindLabels = {
+      promo: 'Khuyến mãi',
+      promotion: 'Khuyến mãi',
+      commit: 'Commit',
+      contract: 'Hợp đồng',
+      voucher: 'Voucher',
+      top_account: 'Commit / Voucher',
+      package: 'Gói / Combo',
+      addon_service: 'Dịch vụ thêm',
+      other: 'Bảng giá'
+    };
+    const progAnchors = [];
+    const jumpBar = el('div', undefined, 'tt-prog-jump-bar');
+    sheetFrame.append(jumpBar);
+
+    const buildMergedRateTableEl = (t, isFullscreen = false) => {
+      const rateColCount = Math.max(1, (t.shortColumns ? t.shortColumns.length - 1 : t.columns.length - 2));
+      const tbl = el('table', undefined, `p4table tt-sheet-rate-table tt-merged-room-table${rateColCount >= 5 ? ' tt-many-cols' : ''}${isFullscreen ? ' tt-ft-table' : ''}`);
+      const th = el('thead'), hr = el('tr');
+      const hdrCols = t.shortColumns && t.shortColumns.length ? t.shortColumns : ['Hạng phòng', ...t.columns.slice(2)];
+      hdrCols.forEach((c, cIdx) => {
+        const fullTitle = cIdx === 0 ? 'Hạng phòng & Số khách' : (t.footnotes?.[cIdx - 1]?.full || c);
+        const x = el('th', c, cIdx === 0 ? 'tt-sheet-col-room' : 'tt-sheet-col-rate');
+        x.scope = 'col';
+        if (fullTitle) x.title = fullTitle;
+        hr.append(x);
+      });
+      th.append(hr); tbl.append(th);
+      const tb = el('tbody');
+      for (const rr of t.rows) {
+        const tr = el('tr');
+        // Col 0: Room Name + Occupancy / Description stacked cleanly underneath (A1: both Desktop & Mobile!)
+        const roomCell = el('th', undefined, 'tt-sheet-room-cell');
+        roomCell.scope = 'row';
+        const { room: roomTitle, sub: roomSub } = splitRoomAndDescription(rr[0], rr[1]);
+        roomCell.append(el('span', roomTitle || '—', 'tt-room-name'));
+        if (roomSub) roomCell.append(el('small', roomSub, 'tt-room-sub'));
+        tr.append(roomCell);
+        // Rate columns (from index 2 onwards in rr)
+        for (let i = 2; i < rr.length; i++) {
+          const cell = rr[i];
+          const isNum = typeof cell === 'number';
+          const isTextCol = Boolean(t.textColumns?.[i]) || (typeof cell === 'string' && cell !== '—' && cell.length > 10);
+          const text = isNum ? shortMoney(cell) : (cell ?? '—');
+          const cls = isTextCol ? 'tt-sheet-benefit-cell' : 'tt-price-cell tt-sheet-num';
+          tr.append(el('td', text, cls));
+        }
+        tb.append(tr);
+      }
+      tbl.append(tb);
+      return tbl;
+    };
+
+    const buildTableFootnoteEl = (t) => {
+      const fns = Array.isArray(t.footnotes) ? t.footnotes : [];
+      if (!fns.length && !t.unit) return null;
+      const box = el('div', undefined, 'tt-table-footnote');
+      if (t.unit) box.append(el('p', `Đơn vị tính: ${t.unit}${t.market ? ' · Thị trường: ' + t.market : ''}`, 'tt-tf-unit'));
+      const detailed = fns.filter(f => f && f.full && normalize(f.full) !== normalize(f.short));
+      if (detailed.length) {
+        const ul = el('ul', undefined, 'tt-tf-list');
+        for (const f of detailed) {
+          ul.append(el('li', `${f.short}: ${f.full}`));
+        }
+        box.append(ul);
+      }
+      return box;
+    };
+
+    // Mục 11: Mobile-only in-web Fullscreen Zoomable Rate Sheet Viewer (fit-to-width default + 2-finger pinch + sticky headers/col1 + exact scroll restore)
+    const openFullTableModal = (t, progTitle) => {
+      const savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+      const overlay = el('div', undefined, 'tt-fulltable-overlay');
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-label', `Toàn bảng giá · ${progTitle}`);
+
+      let scale = 1;
+      let autoScale = 1;
+      const bar = el('div', undefined, 'tt-ft-bar');
+      const titleWrap = el('div', undefined, 'tt-ft-title');
+      titleWrap.append(el('strong', progTitle), el('small', hotel.hotelName || ''));
+      const ctrls = el('div', undefined, 'tt-ft-ctrls');
+      const zoomLbl = el('span', '100%', 'tt-ft-zoom-lbl');
+      const vp = el('div', undefined, 'tt-ft-viewport');
+      const canvas = el('div', undefined, 'tt-ft-canvas');
+      const inner = el('div', undefined, 'tt-ft-inner');
+      const ftTbl = buildMergedRateTableEl(t, true);
+      const ftFoot = buildTableFootnoteEl(t);
+      inner.append(ftTbl);
+      if (ftFoot) inner.append(ftFoot);
+      canvas.append(inner);
+      vp.append(canvas);
+
+      const applyScale = (next) => {
+        scale = Math.max(0.42, Math.min(2.2, Math.round(next * 100) / 100));
+        inner.style.transform = `scale(${scale})`;
+        const natW = inner.scrollWidth || ftTbl.scrollWidth || 640;
+        const natH = inner.scrollHeight || 400;
+        canvas.style.width = Math.ceil(natW * scale) + 'px';
+        canvas.style.height = Math.ceil(natH * scale) + 'px';
+        zoomLbl.textContent = Math.round(scale * 100) + '%';
+      };
+
+      const closeModal = () => {
+        document.removeEventListener('keydown', onKey);
+        overlay.remove();
+        document.body.classList.remove('tt-fulltable-open');
+        window.scrollTo(0, savedScrollY);
+      };
+      const onKey = (ev) => { if (ev.key === 'Escape') closeModal(); };
+      document.addEventListener('keydown', onKey);
+
+      ctrls.append(
+        btn('−', () => applyScale(scale - 0.15), 'tt-ft-btn'),
+        btn('Vừa ngang', () => applyScale(autoScale), 'tt-ft-btn'),
+        btn('100%', () => applyScale(1), 'tt-ft-btn'),
+        btn('+', () => applyScale(scale + 0.15), 'tt-ft-btn'),
+        zoomLbl,
+        btn('Đóng', closeModal, 'tt-ft-btn tt-ft-close')
+      );
+      bar.append(titleWrap, ctrls);
+      overlay.append(bar, vp);
+      document.body.classList.add('tt-fulltable-open');
+      document.body.append(overlay);
+
+      // Pinch-to-zoom (2 fingers) support for iPhone & Android
+      let pinchStartDist = 0;
+      let pinchStartScale = 1;
+      vp.addEventListener('touchstart', (ev) => {
+        if (ev.touches.length === 2) {
+          pinchStartDist = Math.hypot(
+            ev.touches[0].clientX - ev.touches[1].clientX,
+            ev.touches[0].clientY - ev.touches[1].clientY
+          );
+          pinchStartScale = scale;
+        }
+      }, { passive: true });
+      vp.addEventListener('touchmove', (ev) => {
+        if (ev.touches.length === 2 && pinchStartDist > 10) {
+          ev.preventDefault();
+          const curDist = Math.hypot(
+            ev.touches[0].clientX - ev.touches[1].clientX,
+            ev.touches[0].clientY - ev.touches[1].clientY
+          );
+          applyScale(pinchStartScale * (curDist / pinchStartDist));
+        }
+      }, { passive: false });
+
+      requestAnimationFrame(() => {
+        const vpW = Math.max(300, vp.clientWidth - 16);
+        const natW = Math.max(300, ftTbl.scrollWidth || inner.scrollWidth || vpW);
+        autoScale = Math.max(0.45, Math.min(1, vpW / natW));
+        applyScale(autoScale);
+      });
+    };
+
     let firstPolicyAnchorSet = false;
-    for (const p of progs) {
+    for (const [progIdx, p] of progs.entries()) {
       const tables = applyMarkupToTables(buildRateTables(p), state.markup);
       allExportTables.push(...tables);
       const { packages: incPackages, commonOffers } = extractStructuredIncludesAndOffers(p);
@@ -1515,6 +1736,13 @@ export function createBenchmarkHub(host, opts) {
       if (!tables.length && !hasAnyPolicy) continue;
 
       const sec = el('section', undefined, 'tt-sheet-prog-sec');
+      const secId = `tt-prog-${hotel.id.slice(0, 8)}-${progIdx}`;
+      sec.id = secId;
+      if (tables.length) {
+        const kindKey = String(p.kind || 'other').toLowerCase();
+        const shortLbl = progKindLabels[kindKey] || 'Bảng giá';
+        progAnchors.push({ sec, secId, kindKey, label: shortLbl, title: cleanUi(p.title) });
+      }
 
       if (tables.length) {
         const banner = el('div', undefined, 'tt-sheet-prog-banner');
@@ -1526,30 +1754,17 @@ export function createBenchmarkHub(host, opts) {
       }
 
       for (const t of tables) {
+        // Mobile-only "Xem toàn bảng giá" button positioned right above the table (hidden on Desktop via CSS — Mục 11!)
+        const mobBarRow = el('div', undefined, 'tt-fulltable-bar-row');
+        mobBarRow.append(btn('Xem toàn bảng giá', () => openFullTableModal(t, cleanUi(p.title)), 'tt-fulltable-trigger'));
+        sec.append(mobBarRow);
+
         const w = el('div', undefined, 'p4scroll tt-sheet-table-wrap');
-        const tbl = el('table', undefined, 'p4table tt-sheet-rate-table');
-        const th = el('thead'), hr = el('tr');
-        t.columns.forEach((c, cIdx) => {
-          const x = el('th', c, cIdx === 0 ? 'tt-sheet-col-room' : (cIdx === 1 ? 'tt-sheet-col-pax' : 'tt-sheet-col-rate'));
-          x.scope = 'col';
-          hr.append(x);
-        });
-        th.append(hr); tbl.append(th);
-        const tb = el('tbody');
-        for (const rr of t.rows) {
-          const tr = el('tr');
-          rr.forEach((cell, i) => {
-            const isNum = typeof cell === 'number';
-            const isTextCol = Boolean(t.textColumns?.[i]) || (i >= 2 && typeof cell === 'string' && cell !== '—' && cell.length > 10);
-            const text = isNum ? shortMoney(cell) : (cell ?? '—');
-            const cls = i === 0 ? 'tt-sheet-room-cell' : (i === 1 ? 'tt-sheet-pax-cell' : (isTextCol ? 'tt-sheet-benefit-cell' : 'tt-price-cell tt-sheet-num'));
-            const td = el(i ? 'td' : 'th', text, cls);
-            if (!i) td.scope = 'row';
-            tr.append(td);
-          });
-          tb.append(tr);
-        }
-        tbl.append(tb); w.append(tbl); sec.append(w);
+        w.append(buildMergedRateTableEl(t, false));
+        sec.append(w);
+
+        const fnEl = buildTableFootnoteEl(t);
+        if (fnEl) sec.append(fnEl);
       }
 
       if (hasAnyPolicy) {
@@ -1600,6 +1815,24 @@ export function createBenchmarkHub(host, opts) {
         sec.append(polWrap);
       }
       sheetFrame.append(sec);
+    }
+
+    if (progAnchors.length >= 2) {
+      const seenLabels = new Map();
+      for (const a of progAnchors) {
+        const cnt = (seenLabels.get(a.label) || 0) + 1;
+        seenLabels.set(a.label, cnt);
+        const btnText = cnt > 1 ? `${a.label} (${cnt})` : a.label;
+        const jb = btn(btnText, () => {
+          jumpBar.querySelectorAll('.tt-prog-jump-btn').forEach(b => b.classList.remove('active'));
+          jb.classList.add('active');
+          a.sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 'tt-prog-jump-btn');
+        jb.title = a.title;
+        jumpBar.append(jb);
+      }
+    } else {
+      jumpBar.remove();
     }
 
     // Bottom Stay Info block (matching Ville De Mont bottom section)

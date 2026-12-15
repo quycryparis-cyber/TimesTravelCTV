@@ -1,0 +1,100 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+
+test('v5.0 Đợt 2 — Mục 14: Client Quote fixes duplicate 5* 5 sao, Quy mô -> Số lượng, room area only, and double bullets', async () => {
+  const { buildClientQuoteText, formatHotelTitleOnce, cleanRoomNameForQuote } = await import('../src/views/CtvTools.js');
+
+  assert.equal(formatHotelTitleOnce('RADISSONBLU HẠ LONG 5*', 5), 'RADISSONBLU HẠ LONG 5*');
+  assert.equal(formatHotelTitleOnce('MELIA BA VI', 5), 'MELIA BA VI 5 sao');
+
+  assert.equal(cleanRoomNameForQuote('Deluxe Room Lake View (41 m² - 159 phòng; 102 TWN/57 DBL)'), 'Deluxe Room Lake View (41 m²)');
+  assert.equal(cleanRoomNameForQuote('Superior (120 phòng; 60 TWN/60 DBL)'), 'Superior');
+  assert.equal(cleanRoomNameForQuote('Executive Suite (63 m²)'), 'Executive Suite (63 m²)');
+
+  const text = buildClientQuoteText({
+    hotel: { hotelName: 'RADISSONBLU HẠ LONG 5*', stars: 5, province: 'Hạ Long' },
+    detail: {
+      programs: [{
+        includes: [{ text: '- Các giá trên đã bao gồm 5% phí phục vụ và VAT' }, { text: '• Bữa ăn sáng theo số lượng khách' }],
+        children: [{ text: '• Tiêu chuẩn miễn phí: 02 người lớn & 01 trẻ em dưới 12 tuổi' }],
+        conditions: [{ text: '• Giờ nhận phòng: Sau 15:00.' }]
+      }]
+    },
+    roomName: 'Deluxe Room Lake View (41 m² - 159 phòng; 102 TWN/57 DBL)',
+    fromDate: '2026-12-15',
+    toDate: '2026-12-17',
+    rooms: 1,
+    adults: 2,
+    sellingPerNight: 2050000
+  });
+
+  assert.ok(text.includes('BÁO GIÁ NGHỈ DƯỠNG · RADISSONBLU HẠ LONG 5*\n'), 'Must not repeat 5* 5 sao');
+  assert.ok(!text.includes('5* 5 sao'), 'Zero duplicate star rating');
+  assert.ok(text.includes('Hạng phòng: Deluxe Room Lake View (41 m²)'), 'Must keep room area only');
+  assert.ok(!text.includes('159 phòng'), 'Must strip internal inventory count');
+  assert.ok(text.includes('Số lượng: 1 phòng · 2 người lớn'), 'Must replace Quy mô with Số lượng');
+  assert.ok(!text.includes('Quy mô:'), 'Must not output Quy mô');
+  assert.ok(!/- [-•]/.test(text), `Must not output double bullets (- - or - •), got:\n${text}`);
+});
+
+test('v5.0 Đợt 2 — Mục 3, 9, 11: Short period headers, merged Room+Pax column, desktop full-width & mobile fullscreen sheet viewer', async () => {
+  const { buildRateTables, shortenPeriodHeader } = await import('../src/views/BenchmarkHub.js');
+
+  const short1 = shortenPeriodHeader('MÙA THƯỜNG 01/10/2026 - 14/05/2027 05/09/2027 - 31/10/2027 (Trừ Lễ Tết)\nVNĐ/phòng/đêm');
+  assert.ok(short1.length <= 32, `Short header too long: ${short1}`);
+  assert.match(short1, /MÙA THƯỜNG/i);
+
+  const tables = buildRateTables({
+    title: 'GIÁ HỢP ĐỒNG 2026-2027',
+    prices: [{
+      rows: [{
+        room: 'Deluxe Bay View',
+        occupancy: '2 NL · 29 m² · King/Twin',
+        rates: [
+          { amount: 2250000, unit: 'VND/room/night', colLabel: 'MÙA THƯỜNG 01/10/2026 - 14/05/2027', cellStatus: 'PRICE' },
+          { amount: 2550000, unit: 'VND/room/night', colLabel: 'MÙA HÈ TRONG TUẦN 15/05 - 04/09/2027', cellStatus: 'PRICE' },
+          { amount: 2950000, unit: 'VND/room/night', colLabel: 'MÙA HÈ THỨ BẢY 15/05 - 04/09/2027', cellStatus: 'PRICE' },
+          { amount: 3450000, unit: 'VND/room/night', colLabel: 'LỄ / TẾT 2027', cellStatus: 'PRICE' }
+        ]
+      }]
+    }]
+  });
+  assert.equal(tables.length, 1);
+  assert.equal(tables[0].shortColumns.length, 5, '1 merged room col + 4 distinct period cols (never merge 2 periods!)');
+  assert.equal(tables[0].footnotes.length, 4, 'Full date footnotes preserved for every period');
+});
+
+test('v5.0 Đợt 2 — Mục 4, 5, 6, 7, 8, 12 + Badge 307 contrast checks in HTML/JS/CSS', () => {
+  const bh = read('src/views/BenchmarkHub.js');
+  const p4 = read('assets/prompt4.js');
+  const css = read('assets/prompt4.css');
+
+  // Mục 6: Button renamed to "Tra theo kỳ nghỉ" while preserving "Thời gian đặt" in meta table
+  assert.ok(bh.includes("btn('Tra theo kỳ nghỉ'"), 'Detail button must be renamed to Tra theo kỳ nghỉ');
+  assert.ok(bh.includes("lbl: 'Thời gian đặt'"), 'Meta table row Thời gian đặt must be preserved');
+
+  // Mục 7 & 8: Remove "Người phụ trách" & duplicate "Album ảnh" from metaRows in detail table
+  assert.ok(!bh.includes("lbl: 'Người phụ trách'"), 'Must hide Người phụ trách from CTV info table');
+  assert.ok(!bh.includes("lbl: 'Album ảnh'"), 'Must remove duplicate Album ảnh row from info table');
+
+  // Mục 12: Keep "Giá gốc CTV"
+  assert.ok(bh.includes('Giá gốc CTV'), 'Must preserve Giá gốc CTV label');
+
+  // Mục 3, 9, 11: Jump bar + mobile-only fullscreen viewer + Desktop full-column CSS
+  assert.ok(bh.includes('tt-prog-jump-bar'), 'Must include non-hiding program jump bar');
+  assert.ok(bh.includes('Xem toàn bảng giá'), 'Must include mobile-only Xem toàn bảng giá button');
+  assert.ok(bh.includes('tt-fulltable-overlay'), 'Must include in-web fullscreen sheet viewer');
+  assert.match(css, /@media\(min-width:769px\)[\s\S]*?\.tt-fulltable-bar-row\{display:none !important\}/);
+
+  // Mục 5: Collection toast with exact copy & "Xem bộ sưu tập" button
+  assert.ok(p4.includes('vào Bộ sưu tập của bạn. Times sẽ báo ngay khi KS có giá mới, ưu đãi mới hoặc thay đổi quỹ phòng nhé!'));
+  assert.ok(p4.includes("button('Xem bộ sưu tập'"));
+
+  // Contrast fix for active tab count badge ("Khách sạn 307")
+  assert.match(css, /\.prompt4 \.p4nav \.action\.active \.tt-nav-cnt\{[\s\S]*?background:#133C31 !important;[\s\S]*?color:#FFFFFF !important;/);
+});

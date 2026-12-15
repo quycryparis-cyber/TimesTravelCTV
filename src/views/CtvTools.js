@@ -33,6 +33,34 @@ export function calcNights(fromIso, toIso) {
  * Build customer-facing Zalo quote text.
  * SECURITY/BUSINESS RULE: NEVER exposes CTV base price or markup; shows ONLY final customer selling price!
  */
+const stripLeadingBullets = (s) => String(s || '')
+  .replace(/^(?:\s*(?:[\u2022\u25AA\u25AB\u25CF\u25E6\u25C6\u25C7\u25A0\u25A1\u2713\u2714\u27A4\u27A2\u25B8\u25BA*]+|[-–—]+)\s*)+/g, '')
+  .trim();
+
+export function formatHotelTitleOnce(hotelName, stars) {
+  const name = String(hotelName || 'Khách sạn').trim();
+  if (!stars) return name;
+  // Never duplicate star rating if name already contains "5*", "5 sao", or "★"
+  if (/(?:\b[1-5]\s*(?:\*|sao|star)|\u2605)/i.test(name)) return name;
+  return `${name} ${stars} sao`;
+}
+
+export function cleanRoomNameForQuote(rawRoom) {
+  const s = String(rawRoom || '').trim();
+  if (!s) return '';
+  return s.replace(/\(([^()]*)\)/g, (_, inner) => {
+    const areaMatch = String(inner).match(/(\d+(?:[.,]\d+)?(?:\s*[-–—]\s*\d+(?:[.,]\d+)?)?\s*(?:m²|m2|sqm))/i);
+    if (areaMatch) {
+      return `(${areaMatch[1].replace(/\bm2\b/i, 'm²').replace(/\s+/g, ' ').trim()})`;
+    }
+    // Strip internal room inventory notes (e.g. "159 phòng; 102 TWN/57 DBL") when no area exists
+    if (/(?:\b\d+\s*(?:phòng|p\b|rms?|twn|dbl|king|twin|giường|căn)\b|\/)/i.test(inner)) {
+      return '';
+    }
+    return `(${inner.trim()})`;
+  }).replace(/\s{2,}/g, ' ').trim();
+}
+
 export function buildClientQuoteText({
   hotel,
   detail,
@@ -57,31 +85,32 @@ export function buildClientQuoteText({
     : (total > 0 ? Math.round(total / (rooms * nights)) : 0);
 
   const lines = [
-    `BÁO GIÁ NGHỈ DƯỠNG · ${hotel?.hotelName || 'Khách sạn'}${hotel?.stars ? ' ' + hotel.stars + ' sao' : ''}`
+    `BÁO GIÁ NGHỈ DƯỠNG · ${formatHotelTitleOnce(hotel?.hotelName, hotel?.stars)}`
   ];
   if (hotel?.province || detail?.address) {
     lines.push(`Địa chỉ: ${[detail?.address || hotel?.address, hotel?.province].filter(Boolean).join(' · ')}`);
   }
   lines.push('');
-  if (roomName) lines.push(`Hạng phòng: ${roomName}`);
+  const cleanRoom = cleanRoomNameForQuote(roomName);
+  if (cleanRoom) lines.push(`Hạng phòng: ${cleanRoom}`);
   lines.push(`Ngày ở: ${viDate(fromDate)} – ${viDate(toDate)} (${nights} đêm)`);
   const ageStr = childAges.length ? ` (tuổi: ${childAges.join(', ')})` : '';
-  lines.push(`Quy mô: ${rooms} ${isVilla ? 'villa' : 'phòng'} · ${adults} người lớn${children > 0 ? ` · ${children} trẻ em${ageStr}` : ''}`);
+  lines.push(`Số lượng: ${rooms} ${isVilla ? 'villa' : 'phòng'} · ${adults} người lớn${children > 0 ? ` · ${children} trẻ em${ageStr}` : ''}`);
   if (perNightShow > 0) lines.push(`Đơn giá: ${money(perNightShow)}/${unit}`);
   lines.push(`Tổng tiền trọn gói: ${total > 0 ? money(total) : 'Liên hệ kiểm quỹ & xác nhận'}`);
 
   const prog = (detail?.programs || []).find(p => p && ((p.includes?.length || 0) + (p.surcharges?.length || 0) + (p.conditions?.length || 0) > 0)) || detail?.programs?.[0];
-  const incs = (prog?.includes || []).map(lineText).filter(Boolean).slice(0, 5);
+  const incs = (prog?.includes || []).map(lineText).map(stripLeadingBullets).filter(Boolean).slice(0, 5);
   if (incs.length) {
     lines.push('', 'Giá đã bao gồm:');
     for (const s of incs) lines.push('- ' + s);
   }
-  const surs = [...(prog?.children || []), ...(prog?.surcharges || [])].map(lineText).filter(Boolean).slice(0, 4);
+  const surs = [...(prog?.children || []), ...(prog?.surcharges || [])].map(lineText).map(stripLeadingBullets).filter(Boolean).slice(0, 4);
   if (surs.length) {
     lines.push('', 'Chính sách trẻ em & phụ thu cần lưu ý:');
     for (const s of surs) lines.push('- ' + s);
   }
-  const conds = (prog?.conditions || []).map(lineText).filter(Boolean).slice(0, 3);
+  const conds = (prog?.conditions || []).map(lineText).map(stripLeadingBullets).filter(Boolean).slice(0, 3);
   if (conds.length) {
     lines.push('', 'Điều kiện áp dụng:');
     for (const s of conds) lines.push('- ' + s);

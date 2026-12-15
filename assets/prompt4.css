@@ -2444,8 +2444,9 @@ body.tt-header-collapsed .tt-company-strip{
   margin-left:.28rem;
 }
 .prompt4 .p4nav .action.active .tt-nav-cnt{
-  background:rgba(255,255,255,.26);
-  color:#FFFFFF;
+  background:#133C31 !important;
+  color:#FFFFFF !important;
+  font-weight:800;
 }
 
 /* 6. Compact Hotel Detail Action Bar + "Thao tác khác" Dropdown + 1-Line Markup Select */
@@ -2597,6 +2598,265 @@ body.tt-header-collapsed .tt-company-strip{
 .tt-pkg-groups{padding:.35rem 0 .2rem}
 .tt-pkg-group-lbl{margin:.55rem .85rem .18rem;font-size:.82rem;font-weight:800;letter-spacing:.03em;text-transform:uppercase;color:#133C31}
 .tt-sheet-offer-bar{background:#F6ECE4 !important;color:#5B2E1E !important;border-top:1px solid #E4D4C6;border-bottom:1px solid #E4D4C6}
+
+/* =====================================================================
+ * v4.6 (Đợt 2): Full-Column Desktop Rate Tables, Mobile Fullscreen Sheet Viewer,
+ * Program Jump Bar, Mobile Bento Badge & Collection Toast
+ * ===================================================================== */
+.tt-bento-more-mob{display:none}
+@media(max-width:720px){
+  .tt-bento-more-mob{display:flex !important}
+}
+
+.tt-prog-jump-bar{
+  display:flex;
+  flex-wrap:wrap;
+  gap:.38rem;
+  padding:.55rem .72rem;
+  background:#F6F4EF;
+  border-bottom:1px solid #D9E2DD;
+}
+.tt-prog-jump-btn{
+  padding:.36rem .72rem;
+  border-radius:999px;
+  border:1px solid #B7C9BF;
+  background:#FFFFFF;
+  color:#133C31;
+  font-size:.81rem;
+  font-weight:700;
+  cursor:pointer;
+}
+.tt-prog-jump-btn:hover,
+.tt-prog-jump-btn.active{
+  background:#133C31;
+  color:#FFFFFF;
+  border-color:#133C31;
+}
+
+/* Merged Room + Occupancy/Desc column 1 (both Desktop & Mobile) */
+.tt-merged-room-table{
+  width:100% !important;
+  table-layout:auto !important;
+  border-collapse:collapse;
+}
+.tt-merged-room-table thead th{
+  white-space:normal !important;
+  word-break:break-word;
+  overflow-wrap:anywhere;
+  line-height:1.25;
+  vertical-align:middle;
+  padding:.52rem .45rem !important;
+  font-size:.79rem !important;
+}
+.tt-merged-room-table tbody th.tt-sheet-room-cell{
+  min-width:138px;
+  max-width:210px;
+  text-align:left;
+  vertical-align:top;
+  padding:.5rem .55rem !important;
+  background:#FFFFFF;
+}
+.tt-room-name{
+  display:block;
+  font-weight:750;
+  color:#13241F;
+  line-height:1.28;
+  font-size:.86rem;
+}
+.tt-room-sub{
+  display:block;
+  margin-top:.16rem;
+  font-size:.75rem;
+  font-weight:500;
+  color:#4B5E57;
+  line-height:1.28;
+}
+.tt-merged-room-table tbody td.tt-sheet-num{
+  white-space:nowrap;
+  text-align:right;
+  padding:.5rem .45rem !important;
+  font-size:.86rem;
+  font-weight:750;
+  font-variant-numeric:tabular-nums;
+}
+/* Desktop >= 769px: fit ALL columns cleanly with ZERO right clipping and ZERO horizontal scrollbar */
+@media(min-width:769px){
+  .tt-fulltable-bar-row{display:none !important}
+  .tt-sheet-table-wrap{overflow-x:visible !important}
+  .tt-merged-room-table.tt-many-cols thead th{font-size:.74rem !important;padding:.45rem .32rem !important}
+  .tt-merged-room-table.tt-many-cols tbody th.tt-sheet-room-cell{min-width:120px;max-width:175px;padding:.42rem .4rem !important}
+  .tt-merged-room-table.tt-many-cols tbody td.tt-sheet-num{font-size:.8rem !important;padding:.42rem .3rem !important}
+  .tt-merged-room-table.tt-many-cols .tt-room-name{font-size:.81rem}
+  .tt-merged-room-table.tt-many-cols .tt-room-sub{font-size:.71rem}
+}
+
+/* Footnotes under each table (exact dates + unit) */
+.tt-table-footnote{
+  padding:.48rem .78rem .58rem;
+  background:#FAF9F6;
+  border-top:1px solid #E5EAE7;
+  font-size:.78rem;
+  color:#3E514A;
+}
+.tt-tf-unit{
+  margin:0 0 .25rem;
+  font-weight:750;
+  color:#133C31;
+}
+.tt-tf-list{
+  margin:0;
+  padding-left:1.05rem;
+  display:grid;
+  gap:.14rem;
+  line-height:1.38;
+}
+
+/* Mobile-only "Xem toàn bảng giá" trigger button (directly above table, hidden on Desktop) */
+.tt-fulltable-bar-row{
+  display:none;
+  justify-content:flex-end;
+  padding:.42rem .65rem;
+  background:#F6F4EF;
+  border-bottom:1px solid #E2E8E5;
+}
+.tt-fulltable-trigger{
+  padding:.38rem .78rem;
+  border-radius:.55rem;
+  border:1.5px solid #133C31;
+  background:#FFFFFF;
+  color:#133C31;
+  font-size:.82rem;
+  font-weight:750;
+  cursor:pointer;
+}
+.tt-fulltable-trigger:hover{background:#EDF4F0}
+@media(max-width:768px){
+  .tt-fulltable-bar-row{display:flex !important}
+  .tt-merged-room-table tbody th.tt-sheet-room-cell{
+    position:sticky;
+    left:0;
+    z-index:2;
+    min-width:124px;
+    max-width:155px;
+    box-shadow:2px 0 6px rgba(19,60,49,.07);
+  }
+  .tt-merged-room-table thead th.tt-sheet-col-room{
+    position:sticky;
+    left:0;
+    z-index:3;
+  }
+}
+
+/* In-web Fullscreen Zoomable Rate Sheet Viewer (Mục 11) */
+body.tt-fulltable-open{overflow:hidden !important}
+.tt-fulltable-overlay{
+  position:fixed;
+  inset:0;
+  z-index:10050;
+  background:#F9F8F5;
+  display:flex;
+  flex-direction:column;
+}
+.tt-ft-bar{
+  flex:0 0 auto;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:.45rem;
+  padding:.55rem .72rem;
+  background:#133C31;
+  color:#FFFFFF;
+  box-shadow:0 2px 10px rgba(0,0,0,.16);
+}
+.tt-ft-title{display:flex;flex-direction:column;min-width:0;max-width:52%}
+.tt-ft-title strong{font-size:.88rem;color:#FFFFFF;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tt-ft-title small{font-size:.73rem;color:#D8E8E1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tt-ft-ctrls{display:flex;align-items:center;gap:.3rem;flex-wrap:wrap}
+.tt-ft-btn{
+  padding:.32rem .58rem;
+  border-radius:.45rem;
+  border:1px solid rgba(255,255,255,.35);
+  background:rgba(255,255,255,.14);
+  color:#FFFFFF;
+  font-size:.79rem;
+  font-weight:750;
+  cursor:pointer;
+}
+.tt-ft-btn:hover{background:rgba(255,255,255,.26)}
+.tt-ft-btn.tt-ft-close{
+  background:#A65E42;
+  border-color:#A65E42;
+  color:#FFFFFF;
+}
+.tt-ft-zoom-lbl{font-size:.76rem;font-weight:700;color:#E8F2ED;min-width:38px;text-align:center}
+.tt-ft-viewport{
+  flex:1 1 auto;
+  overflow:auto;
+  -webkit-overflow-scrolling:touch;
+  padding:8px;
+  touch-action:pan-x pan-y;
+  background:#FFFFFF;
+}
+.tt-ft-canvas{position:relative}
+.tt-ft-inner{transform-origin:0 0;width:max-content;min-width:100%}
+.tt-ft-table thead th{
+  position:sticky;
+  top:0;
+  z-index:4;
+}
+.tt-ft-table thead th.tt-sheet-col-room{
+  left:0;
+  z-index:6;
+}
+.tt-ft-table tbody th.tt-sheet-room-cell{
+  position:sticky;
+  left:0;
+  z-index:3;
+  background:#FFFFFF;
+  box-shadow:2px 0 6px rgba(19,60,49,.1);
+}
+
+/* Floating Favorite Collection Toast (Mục 5) */
+.tt-fav-toast{
+  position:fixed;
+  left:50%;
+  bottom:76px;
+  transform:translateX(-50%);
+  z-index:9950;
+  width:min(520px,calc(100vw - 24px));
+  background:#133C31;
+  color:#FFFFFF;
+  border-radius:.85rem;
+  padding:.8rem .95rem;
+  box-shadow:0 12px 32px rgba(19,60,49,.32);
+  display:flex;
+  flex-direction:column;
+  gap:.5rem;
+  border:1px solid rgba(255,255,255,.18);
+}
+.tt-fav-toast p{margin:0;font-size:.86rem;line-height:1.42;color:#FFFFFF}
+.tt-fav-toast-acts{display:flex;gap:.5rem;justify-content:flex-end}
+.tt-fav-toast-btn{
+  padding:.36rem .78rem;
+  border-radius:.5rem;
+  border:0;
+  background:#A65E42;
+  color:#FFFFFF;
+  font-size:.82rem;
+  font-weight:750;
+  cursor:pointer;
+}
+.tt-fav-toast-close{
+  padding:.36rem .65rem;
+  border-radius:.5rem;
+  border:1px solid rgba(255,255,255,.35);
+  background:transparent;
+  color:#FFFFFF;
+  font-size:.8rem;
+  font-weight:650;
+  cursor:pointer;
+}
 .tt-allot-sync-bar{
   display:flex;
   flex-wrap:wrap;

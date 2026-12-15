@@ -391,6 +391,29 @@ function openSupportFlow(opts={}){
   }
  });
 }
+let favToastTimer=null;
+function showFavoriteToast(hotel,liked){
+ const prev=document.getElementById('tt-fav-toast');
+ if(prev)prev.remove();
+ if(favToastTimer){clearTimeout(favToastTimer);favToastTimer=null;}
+ const name=String(hotel?.hotelName||'khách sạn').trim();
+ const box=node('div',undefined,'tt-fav-toast');
+ box.id='tt-fav-toast';
+ box.setAttribute('role','status');
+ box.setAttribute('aria-live','polite');
+ const msg=liked
+  ? `Đã thêm ${name} vào Bộ sưu tập của bạn. Times sẽ báo ngay khi KS có giá mới, ưu đãi mới hoặc thay đổi quỹ phòng nhé!`
+  : `Đã bỏ lưu ${name} khỏi Bộ sưu tập và ngừng nhận cập nhật về khách sạn này.`;
+ box.append(node('p',msg));
+ const acts=node('div',undefined,'tt-fav-toast-acts');
+ if(liked){
+  acts.append(button('Xem bộ sưu tập',()=>{box.remove();openCtvHub('favorites');},'tt-fav-toast-btn'));
+ }
+ acts.append(button('Đóng',()=>box.remove(),'tt-fav-toast-close'));
+ box.append(acts);
+ document.body.append(box);
+ favToastTimer=setTimeout(()=>{try{box.remove();}catch(_){}},liked?7500:3500);
+}
 async function openCtvHub(initialTab='favorites'){
  const sec=$('tt-ctv-hub'), body=$('tt-ctv-hub-body');
  if(!sec||!body)return;
@@ -1134,6 +1157,7 @@ async function renderRoute({restore}={}){
      applyDesignHeader();
      syncCtvProfileCloud();
      if(res?.message)$('p4-live').textContent=res.message;
+     showFavoriteToast(h,Boolean(res?.liked));
      benchmarkHub?.redraw();
     },
     onOpenCtvHub:tab=>openCtvHub(tab||'favorites'),
