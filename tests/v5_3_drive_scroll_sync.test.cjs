@@ -175,9 +175,24 @@ test('v5.3 SessionState, BenchmarkHub, WebAppApi & Zero Emojis: sessionStorage r
   assert.match(bh, /openHotelPhotoEditorModal/);
 
   assert.match(p4, /pollSyncProgress/);
-  assert.match(p4, /Đang đồng bộ dữ liệu \(\$\{prog\.percent\}%\)/);
+  assert.match(p4, /Đang đồng bộ dữ liệu \(\$\{prog\.percent\}%/);
   assert.match(p4, /onManageHotelPhoto/);
   assert.match(p4, /onDetailSettled/);
+
+  // v5.4 sync engine overhaul checks: parallel fetchAll, compact _WEB_SYNC_INDEX, trigger BEFORE batch 1, batchCtx cache
+  const fsSync = read('_work/RC6/SOURCE-PRIVATE/gas/FirestoreSync.gs');
+  const syncGs = read('_work/RC6/SOURCE-PRIVATE/gas/SyncEngine.gs');
+  const menuGs = read('_work/RC6/SOURCE-PRIVATE/gas/MenuAndTriggers.gs');
+  assert.match(fsSync, /function patchDocsParallel/);
+  assert.match(fsSync, /UrlFetchApp\.fetchAll/);
+  assert.match(fsSync, /function getHotelsBatch/);
+  assert.match(syncGs, /const syncIndexStage = '_WEB_SYNC_INDEX'/);
+  assert.match(syncGs, /function buildBatchContext_/);
+  assert.match(syncGs, /timeLimitMs\)\|\|60000/);
+  assert.match(menuGs, /function STOP_AND_RESET_SYNC_V54/);
+  const trigPos = menuGs.indexOf("ScriptApp.newTrigger('timesContinueBatch_')");
+  const firstBatchPos = menuGs.indexOf('first = syncAllTabsBatch({ offset: 0');
+  assert.ok(trigPos > 0 && firstBatchPos > trigPos, 'timesContinueBatch_ trigger MUST be created BEFORE running batch 1 to prevent 0% deadlock');
 
   assert.match(api, /action==='webManageHotelPhotos'/);
   assert.match(api, /setTrashed\(true\)/);

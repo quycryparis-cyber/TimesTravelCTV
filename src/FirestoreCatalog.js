@@ -559,20 +559,23 @@ export class FirestoreCatalog {
   async fetchSyncProgress() {
     try {
       const doc = await this._getDoc('portal_public/sync_progress');
-      if (!doc) return { active: false, percent: 100, doneWeight: 0, totalWeight: 0, pendingCount: 0, startedAtMs: 0, secPerWeight: 0, estimatedFinishAt: '', updatedAt: '' };
+      if (!doc) return { active: false, percent: 100, doneWeight: 0, totalWeight: 0, doneCount: 0, totalCount: 0, pendingCount: 0, startedAtMs: 0, secPerWeight: 0, estimatedFinishAt: '', lastError: '', updatedAt: '' };
       return {
         active: doc.active === true,
         percent: Math.min(100, Math.max(0, Math.round(Number(doc.percent ?? 100)))),
         doneWeight: Number(doc.doneWeight || 0),
         totalWeight: Number(doc.totalWeight || 0),
+        doneCount: Number(doc.doneCount || 0),
+        totalCount: Number(doc.totalCount || 0),
         pendingCount: Number(doc.pendingCount || 0),
         startedAtMs: Number(doc.startedAtMs || 0),
         secPerWeight: Number(doc.secPerWeight || 0),
         estimatedFinishAt: String(doc.estimatedFinishAt || ''),
+        lastError: String(doc.lastError || ''),
         updatedAt: String(doc.updatedAt || '')
       };
     } catch (_) {
-      return { active: false, percent: 100, doneWeight: 0, totalWeight: 0, pendingCount: 0, startedAtMs: 0, secPerWeight: 0, estimatedFinishAt: '', updatedAt: '' };
+      return { active: false, percent: 100, doneWeight: 0, totalWeight: 0, doneCount: 0, totalCount: 0, pendingCount: 0, startedAtMs: 0, secPerWeight: 0, estimatedFinishAt: '', lastError: '', updatedAt: '' };
     }
   }
 

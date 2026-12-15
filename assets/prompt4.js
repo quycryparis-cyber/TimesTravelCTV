@@ -1034,7 +1034,8 @@ async function pollSyncProgress(){
    wasSyncActive=true;
    box.hidden=false;
    applySyncCollapsed(syncCollapsed);
-   if(lbl)lbl.textContent=`Đang đồng bộ dữ liệu (${prog.percent}%)`;
+   const countTag=(prog.totalCount>0&&prog.doneCount>=0)?` · ${prog.doneCount}/${prog.totalCount} KS`:'';
+   if(lbl)lbl.textContent=`Đang đồng bộ dữ liệu (${prog.percent}%${countTag})`;
    if(miniPct)miniPct.textContent=`${prog.percent}%`;
    if(fill)fill.style.width=`${prog.percent}%`;
    renderSyncEta();
