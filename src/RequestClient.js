@@ -18,22 +18,22 @@ export const requestIdOk=value=>typeof value==='string'&&idPattern.test(value);
 export class RequestClient {
  constructor(config,readGuest,transport=(...args)=>globalThis.fetch(...args),{sdkLoader}={}){
   this.config=config;this.readGuest=readGuest;this.transport=transport;this.pending=null;
-  this.remember=true;this._appliedRemember=null;this._boot=null;this._sdkLoader=sdkLoader??(name=>import(SDK+name));
+  this.remember=false;this._appliedRemember=null;this._boot=null;this._sdkLoader=sdkLoader??(name=>import(SDK+name));
  }
  async _applyPersistence(remember){
   if(!this.auth||!this.mod?.setPersistence)return;
-  if(this._appliedRemember===remember)return;
-  const target=remember?this.mod.browserLocalPersistence:this.mod.browserSessionPersistence;
-  try{await this.mod.setPersistence(this.auth,target);this._appliedRemember=remember;}
-  catch{if(remember&&this.mod.browserSessionPersistence){await this.mod.setPersistence(this.auth,this.mod.browserSessionPersistence);this._appliedRemember=false;}}
+  // v4.10: Strict session persistence — stays logged in across app/tab switching, forces fresh login when tab/Web App is closed!
+  const target=this.mod.browserSessionPersistence||this.mod.inMemoryPersistence;
+  if(!target||this._appliedRemember===false)return;
+  try{await this.mod.setPersistence(this.auth,target);this._appliedRemember=false;}catch{}
  }
  async setRemember(remember){
-  this.remember=remember!==false;
-  await this._applyPersistence(this.remember);
+  this.remember=false;
+  await this._applyPersistence(false);
  }
  async boot({remember}={}){
-  if(remember!==undefined)this.remember=remember!==false;
-  if(this.auth){if(remember!==undefined)await this._applyPersistence(this.remember);return;}
+  this.remember=false;
+  if(this.auth){await this._applyPersistence(false);return;}
   if(this._boot)return this._boot;
   this._boot=(async()=>{
    const [core,mod]=await Promise.all([this._sdkLoader('firebase-app.js'),this._sdkLoader('firebase-auth.js')]);

@@ -26,23 +26,26 @@ let adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:
 const SESSION_HINT_KEY='tt_fb_session_hint_v1';
 function readSessionHint(){
  try{
-  const raw=localStorage.getItem(SESSION_HINT_KEY);
+  // v4.10: Chỉ lưu gợi ý phiên trong sessionStorage (xóa bản localStorage cũ để đóng tab/app là bắt buộc đăng nhập lại)
+  try{localStorage.removeItem(SESSION_HINT_KEY);}catch{}
+  const raw=sessionStorage.getItem(SESSION_HINT_KEY);
   if(!raw)return null;
   const parsed=JSON.parse(raw);
-  if(!parsed||!parsed.email||!Number.isFinite(parsed.ts)||Date.now()-parsed.ts>30*86400000)return null;
+  if(!parsed||!parsed.email||!Number.isFinite(parsed.ts)||Date.now()-parsed.ts>24*3600000)return null;
   return parsed;
  }catch{return null;}
 }
 function writeSessionHint(acc){
  try{
-  if(!acc||!acc.email||!client?.remember){localStorage.removeItem(SESSION_HINT_KEY);return;}
-  localStorage.setItem(SESSION_HINT_KEY,JSON.stringify({
+  try{localStorage.removeItem(SESSION_HINT_KEY);}catch{}
+  if(!acc||!acc.email){sessionStorage.removeItem(SESSION_HINT_KEY);return;}
+  sessionStorage.setItem(SESSION_HINT_KEY,JSON.stringify({
    email:acc.email,isSuperAdmin:Boolean(acc.isSuperAdmin),isAdmin:Boolean(acc.isAdmin),
    staffRole:acc.staffRole||'ctv',permissions:acc.permissions||{},ts:Date.now()
   }));
  }catch{}
 }
-function clearSessionHint(){try{localStorage.removeItem(SESSION_HINT_KEY);}catch{}}
+function clearSessionHint(){try{localStorage.removeItem(SESSION_HINT_KEY);sessionStorage.removeItem(SESSION_HINT_KEY);}catch{}}
 async function resolveAdminAccess({forceRefresh=false}={}){
  const u=client?.auth?.currentUser;
  if(!u){adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};return adminAccess;}
@@ -438,7 +441,7 @@ export async function initP5(opts={}){
  // Never auto-unlock from unverified localStorage access code — wait for prompt4.js 'times-access-changed' verification!
  state();
 
- const handleGoogleSignIn=async({adminOnly=false,remember=true,statusId='tt-gate-status'}={})=>{
+ const handleGoogleSignIn=async({adminOnly=false,remember=false,statusId='tt-gate-status'}={})=>{
   if(isEmbeddedWebView()){
    say(statusId,'Trình duyệt trong Messenger/Zalo không hỗ trợ cửa sổ Google. Hãy bấm dấu 3 chấm góc trên phải → "Mở bằng trình duyệt" (Chrome/Safari) để đăng nhập bằng Gmail, hoặc nhập mật khẩu web bên dưới.');
    return;

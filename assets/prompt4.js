@@ -341,8 +341,9 @@ const routeFrom=()=>{
 };
 function decodeHash(){try{return location.hash.slice(1).split('/').map(decodeURIComponent);}catch{return [];}}
 const readSession=endpoint=>{
+ // v4.10: Luôn dùng sessionStorage để giữ phiên khi chuyển app/tab và tự khóa đăng nhập khi đóng hẳn tab/Web App!
  const k=endpoint?'tt-ctv-session-v4:'+endpoint:null;
- try{if(k&&localStorage.getItem(k))return localStorage;}catch{}
+ try{if(k)localStorage.removeItem(k);localStorage.removeItem('ctv_access_code');localStorage.removeItem('tt-ctv-admin-code');}catch{}
  try{return sessionStorage;}catch{return null;}
 };
 function status(kind,text){
@@ -582,14 +583,15 @@ async function submitAccessCode(raw,remember=false){
  if(!/^[A-Za-z0-9_-]{24,160}$/.test(raw)){status('error','Mã truy cập không đúng định dạng.');return false;}
  if(busy)return false;
  if(mode!=='live'){
-  try{(remember?localStorage:sessionStorage).setItem('ctv_access_code',raw);}catch{}
+  try{localStorage.removeItem('ctv_access_code');sessionStorage.setItem('ctv_access_code',raw);}catch{}
   document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'demo'}}));
   return true;
  }
  setLoading(true,'Đang xác thực mã truy cập và tải danh mục khách sạn…');
  try{
-  try{if(source?.key){localStorage.removeItem(source.key);sessionStorage.removeItem(source.key);}}catch{}
-  source.storage=remember?localStorage:sessionStorage;
+  try{if(source?.key){localStorage.removeItem(source.key);sessionStorage.removeItem(source.key);}localStorage.removeItem('ctv_access_code');}catch{}
+  // v4.10: Session-scoped login — đóng hẳn tab/app sẽ tự đăng xuất về màn hình đăng nhập
+  source.storage=sessionStorage;
   source.setCode(raw);await refresh(true,{auth:true});
   return Boolean(!stale&&list.length);
  }finally{setLoading(false);}
@@ -907,13 +909,24 @@ async function start(){
   $('p4-message').append(' ',retry,' ',demo);
  }
 }
-async function refresh(manual=false,{auth=false}={}){
+async function refresh(manual=false,{auth=false,background=false}={}){
  if(busy||!source||mode==='live'&&!source.code&&!source.vaultKey)return;
  busy=true;const token=++startToken, oldRev=source.rev, oldScroll=window.scrollY, open=rules();
  if(manual)status('loading','Đang đọc dữ liệu…');
  try{
   const changed=manual||!source.rev||await source.changed();
   if(token!==startToken)return;
+  if(background&&!manual&&!stale){
+   // v4.10: Kiểm tra nền tuyệt đối KHÔNG tự xóa DOM / nhảy lên đầu trang khi người dùng đang xem hoặc vừa chuyển app/tab!
+   if(changed){
+    list=await source.catalog();
+    if(token!==startToken)return;
+    if(Array.isArray(list)&&list.length)ctvStore.reconcileHotels(list);
+    status('info','Có dữ liệu bảng giá mới — bấm Làm mới khi bạn muốn cập nhật trang đang xem.');
+   }
+   lastCheck=Date.now();
+   return;
+  }
   // Recover against the server even if the revision has not changed since a transient connection failure.
   if(changed||stale)list=await source.catalog();
   if(token!==startToken)return;
@@ -939,12 +952,12 @@ async function refresh(manual=false,{auth=false}={}){
   status('error',auth&&!list.length?'Không kết nối được để kiểm tra mã. Chị có thể thử lại.':
     'Lỗi kết nối. '+(list.length?'Đang giữ dữ liệu lần trước; đã khóa sao chép và lưu ảnh.':'Chưa có dữ liệu để hiển thị.'));
   if(!list.length){show(null);$('access-form').hidden=mode!=='live';}
-  else await renderRoute({restore:{scroll:oldScroll,details:open}});
+  else if(!background)await renderRoute({restore:{scroll:oldScroll,details:open}});
  }finally{busy=false;}
 }
-setInterval(()=>{if(document.visibilityState==='visible')refresh();},20000);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh();});
-window.addEventListener('online',()=>refresh(true));
+// v4.10: Tuyệt đối KHÔNG gọi refresh() gây vẽ lại DOM khi chuyển app/tab (visibilitychange); chỉ kiểm tra nền nhẹ mỗi 3 phút
+setInterval(()=>{if(document.visibilityState==='visible')refresh(false,{background:true});},180000);
+window.addEventListener('online',()=>{if(stale)refresh(true);});
 window.addEventListener('offline',()=>{if(mode!=='live')return;stale=true;status('error','Đang ngoại tuyến. Giữ bảng đã đọc; khóa sao chép và lưu ảnh.');renderRoute({restore:{scroll:window.scrollY,details:rules()}});});
 function options(select,items,selection,first='Tất cả'){
  select.replaceChildren(node('option',first));

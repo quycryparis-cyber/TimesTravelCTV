@@ -83,7 +83,8 @@ test('v3.3 Nightly Quote: per-1-room-per-night rate on every night row and multi
 test('v3.3 PWA Auto-Update: controllerchange reload & visibility update check + sw.js v3.3-pro-1', () => {
   const pwa = read('d:/TimesTravelCTV/assets/pwa.js');
   const sw = read('d:/TimesTravelCTV/sw.js');
-  assert.match(pwa, /addEventListener\('controllerchange'/);
+  // v4.10: controllerchange auto-reload removed to prevent mid-session reloads; updates use mandatory 1-button version.json popup + reg.update()
+  assert.match(pwa, /showForceUpdateModal/);
   assert.match(pwa, /reg\.update\(\)/);
   assert.match(sw, /v\d+\.\d+-pro-\d+/);
 });

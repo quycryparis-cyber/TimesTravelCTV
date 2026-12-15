@@ -1,5 +1,5 @@
 const APP_ROOT=new URL('../',import.meta.url);
-const APP_VERSION='4.9.0';
+const APP_VERSION='4.10.0';
 const dismissedKey='ctv-pwa-install-hint-hidden';
 const ios=/iPad|iPhone|iPod/i.test(navigator.userAgent)||(/Mac/i.test(navigator.platform||'')&&navigator.maxTouchPoints>1);
 const android=/Android/i.test(navigator.userAgent);
@@ -211,17 +211,12 @@ window.addEventListener('online',()=>{checkAppVersion();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')checkAppVersion();});
 setInterval(()=>{if(document.visibilityState==='visible')checkAppVersion();},180000);
 if('serviceWorker' in navigator&&window.isSecureContext){
-  const hadController=Boolean(navigator.serviceWorker.controller);
-  let swReloaded=false;
-  navigator.serviceWorker.addEventListener('controllerchange',()=>{
-    if(!hadController||swReloaded||forceUpdateShown)return;
-    swReloaded=true;
-    location.reload();
-  });
+  // v4.10: Never auto-reload mid-session on controllerchange when user switches apps/tabs;
+  // version updates are handled strictly via the 1-button "Cập nhật ngay" modal from version.json!
   let lastSwCheck=Date.now();
   navigator.serviceWorker.register(new URL('sw.js',APP_ROOT),{scope:APP_ROOT.pathname}).then(reg=>{
     document.addEventListener('visibilitychange',()=>{
-      if(document.visibilityState==='visible'&&Date.now()-lastSwCheck>180000){
+      if(document.visibilityState==='visible'&&Date.now()-lastSwCheck>300000){
         lastSwCheck=Date.now();
         reg.update().catch(()=>{});
       }

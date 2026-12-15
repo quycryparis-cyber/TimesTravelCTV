@@ -130,9 +130,9 @@ test('v4.2 Tour/Ticket thumbnails, uploadWebMedia & 2-way hotel metadata sync wi
   assert.ok(ds.includes('Ảnh bìa vé vui chơi (Thumbnail)'), 'Tickets tab must support thumbnail upload');
 
   const ver = JSON.parse(fs.readFileSync('d:/TimesTravelCTV/version.json', 'utf8'));
-  assert.match(ver.version, /^4\.[2-9]\.0$/);
+  assert.match(ver.version, /^(?:4\.(?:[2-9]|\d{2,})|5\.\d+)\.0$/);
   const sw = fs.readFileSync('d:/TimesTravelCTV/sw.js', 'utf8');
-  assert.match(sw, /v4\.[2-9]-pro-1/);
+  assert.match(sw, /v(?:4\.(?:[2-9]|\d{2,})|5\.\d+)-pro-1/);
 });
 
 test('v4.2 Mobile Declutter, WCAG Contrast, Strict Auth Gate Lock, Open Tours & SunWorld/VinWonders Parser', () => {

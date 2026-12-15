@@ -226,8 +226,41 @@ export function quoteStay(hotel, job={}, options={}){
      const effSegment=allowReference?(rs||'FIT'):rs;
      return effMarket===params.market&&effSegment===params.segment;
     });
+    const validIsoStr=(d,mo,y)=>{const u=new Date(Date.UTC(y,mo-1,d));return y>=2000&&y<=2100&&u.getUTCFullYear()===y&&u.getUTCMonth()===mo-1&&u.getUTCDate()===d?u.toISOString().slice(0,10):null;};
+    const progYears=[...String(programTitle||'').matchAll(/\b(202[5-9])\b/g)].map(x=>Number(x[1]));
+    const fallbackProgYear=progYears.length===1?progYears[0]:(progYears.length>1&&new Set(progYears).size===1?progYears[0]:null);
+    const resolveRatePeriod=(rate)=>{
+     const base=rate?.period&&typeof rate.period==='object'?rate.period:{periods:[],blackouts:[],days:'',weekdayCodes:[]};
+     if(Array.isArray(base.periods)&&base.periods.length)return base;
+     const lbl=String(rate?.colLabel||'').replace(/[–—−]/g,'-');
+     const colY=[...lbl.matchAll(/\b(202[5-9])\b/g)].map(x=>Number(x[1]));
+     const defY=colY.length===1?colY[0]:fallbackProgYear;
+     if(!defY||!lbl)return base;
+     const inferred=[];
+     const rx=/(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
+     let mm;
+     while((mm=rx.exec(lbl))){
+      const d1=+mm[1],m1=+mm[2],d2=+mm[3],m2=+mm[4];
+      const yEnd=(m2<m1||(m2===m1&&d2<d1))?defY+1:defY;
+      const from=validIsoStr(d1,m1,defY),to=validIsoStr(d2,m2,yEnd);
+      if(from&&to)inferred.push({from,to,conflict:false});
+     }
+     return inferred.length?{...base,periods:inferred}:base;
+    };
+    // Detect sibling TEXT_BENEFIT holiday/surcharge columns (e.g. Angel Beach "LỄ TẾT 24/12: Phụ thu 250,000/đêm/phòng")
+    const textAddonNotes=[];
+    for(const r of (row.rates??[])){
+     if(r?.cellStatus==='TEXT_BENEFIT'&&r.displayText&&/PHU THU|SURCHARGE|\d{3}/.test(normFold(r.displayText))){
+      const tp=resolveRatePeriod(r);
+      const hitNight=nights.find(dt=>covers(stamp(dt),tp)===true);
+      if(hitNight){
+       surchargeUnconfirmed=true;
+       textAddonNotes.push(`${clean(r.colLabel,90)||hitNight}: ${clean(r.displayText,180)}`);
+      }
+     }
+    }
     const rateDates=nights.map(date=>{
-     const periodMatches=rates.map(r=>[r,covers(stamp(date),r.period)]), match=periodMatches.filter(x=>x[1]===true);
+     const periodMatches=rates.map(r=>[r,covers(stamp(date),resolveRatePeriod(r))]), match=periodMatches.filter(x=>x[1]===true);
      if(!allowReference&&periodMatches.some(x=>x[1]===null))return {date,code:'PERIOD_INVALID'};
      if(match.length!==1){
       if(match.length>1){
@@ -257,7 +290,7 @@ export function quoteStay(hotel, job={}, options={}){
     if(rateDates.some(x=>x.code)){
      // Rule 4A: Nếu có ít nhất 1 đêm hợp lệ -> vẫn hiện giá từng đêm hợp lệ, đêm thiếu ghi "Cần kiểm tra giá", CHƯA cộng tổng cả chuyến!
      if(allowReference&&validNights.length>0){
-      const includes=textLines(p.includes), conditions=textLines(p.conditions), children=textLines(p.children), surcharges=textLines(p.surcharges);
+      const includes=textLines(p.includes), conditions=textLines(p.conditions), children=textLines(p.children), surcharges=[...textLines(p.surcharges), ...textAddonNotes];
       partialOffers.push({
        ...context,programIndex,tableIndex,roomIndex,programKind:p.kind,unit:validNights[0].unit,isReference,partial:true,hasTotal:false,
        customerTotal:null,ctvTotal:null,surchargeUnconfirmed:true,includes,conditions,children,surcharges,
@@ -268,7 +301,7 @@ export function quoteStay(hotel, job={}, options={}){
     }
     const unit=rateDates[0].unit;
     if(!rateDates.every(x=>x.unit===unit)){issue('PRICE_INVALID',context);continue;}
-    const includes=textLines(p.includes), conditions=textLines(p.conditions), children=textLines(p.children), surcharges=textLines(p.surcharges);
+    const includes=textLines(p.includes), conditions=textLines(p.conditions), children=textLines(p.children), surcharges=[...textLines(p.surcharges), ...textAddonNotes];
     const base={...context,programIndex,tableIndex,roomIndex,programKind:p.kind,unit,isReference,includes,conditions,children,surcharges};
     if(packageUnit(unit)){
      const r=rateDates[0].r, duration=r.packageNights??row.packageNights??p.packageNights;
@@ -289,6 +322,7 @@ export function quoteStay(hotel, job={}, options={}){
     const applied=new Set(), lineItems=[];
     if(guestCheck==='EXTRA_CHECK')applied.add('Giá phòng cơ bản cho 2 người lớn/phòng · Chưa gồm phụ thu thêm người hoặc giường phụ cần xác nhận.');
     if(allowReference&&villa&&!hasExplicitOcc)applied.add('Hạng Villa chưa ghi số khách tiêu chuẩn · Chưa gồm phụ thu thêm người cần xác nhận với Sales.');
+    for(const note of textAddonNotes)applied.add(note);
     let fail=false;
     for(const [i,{date,r}] of rateDates.entries()){
      let supplement=0;

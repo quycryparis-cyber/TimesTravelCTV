@@ -1478,6 +1478,37 @@ export function createBenchmarkHub(host, opts) {
       detailBody.append(bento);
     }
 
+    // 2b. Thanh Ảnh & Liên kết Album chuẩn cổng lữ hành chuyên nghiệp (hiện rõ link mở Album gốc + Sao chép link gửi khách)
+    if (albumPhotos.length > 0 || (full.albumUrl && /^https?:\/\//i.test(full.albumUrl))) {
+      const albBar = el('div', undefined, 'tt-album-link-bar');
+      const albInfo = el('div', undefined, 'tt-alb-info');
+      const albTitle = albumPhotos.length > 0
+        ? `Thư viện ảnh khách sạn (${albumPhotos.length} ảnh)`
+        : 'Thư viện ảnh gốc khách sạn';
+      albInfo.append(el('strong', albTitle));
+      if (full.albumUrl && /^https?:\/\//i.test(full.albumUrl)) {
+        const hostLbl = (() => { try { return new URL(full.albumUrl).hostname.replace(/^www\./, ''); } catch { return ''; } })();
+        if (hostLbl) albInfo.append(el('small', hostLbl));
+      }
+      const albActs = el('div', undefined, 'tt-alb-acts');
+      if (albumPhotos.length > 0) {
+        albActs.append(btn(`Xem bộ ảnh (${albumPhotos.length})`, () => {
+          state.detailView = 'album';
+          renderHotelDetail(rightPane, hotel);
+        }, 'action soft'));
+      }
+      if (full.albumUrl && /^https?:\/\//i.test(full.albumUrl)) {
+        const openOrig = el('a', 'Mở Album gốc', 'action p4primary');
+        openOrig.href = full.albumUrl;
+        openOrig.target = '_blank';
+        openOrig.rel = 'noopener noreferrer';
+        const copyOrig = btn('Sao chép link ảnh', () => opts.onCopy(full.albumUrl), 'action soft');
+        albActs.append(openOrig, copyOrig);
+      }
+      albBar.append(albInfo, albActs);
+      detailBody.append(albBar);
+    }
+
     // 3. Google Sheet Mẫu 04 Frame (exact Ville De Mont style from Địa chỉ/Hotline downwards!)
     const sheetFrame = el('div', undefined, 'tt-sheet-frame');
 
@@ -1624,14 +1655,27 @@ export function createBenchmarkHub(host, opts) {
       canvas.append(inner);
       vp.append(canvas);
 
-      const applyScale = (next) => {
-        scale = Math.max(0.28, Math.min(2.2, Math.round(next * 100) / 100));
+      const applyScale = (next, focalClientX = null, focalClientY = null) => {
+        const prevScale = scale;
+        const clamped = Math.max(0.28, Math.min(2.5, Math.round(next * 100) / 100));
+        const rect = vp.getBoundingClientRect();
+        const fx = focalClientX !== null ? (focalClientX - rect.left) : (vp.clientWidth / 2);
+        const fy = focalClientY !== null ? (focalClientY - rect.top) : (vp.clientHeight / 2);
+        const contentX = (vp.scrollLeft + fx) / (prevScale || 1);
+        const contentY = (vp.scrollTop + fy) / (prevScale || 1);
+
+        scale = clamped;
         inner.style.transform = `scale(${scale})`;
-        const natW = inner.scrollWidth || ftTbl.scrollWidth || 640;
-        const natH = inner.scrollHeight || 400;
+        const natW = Math.max(280, inner.offsetWidth || ftTbl.scrollWidth || 640);
+        const natH = Math.max(160, inner.offsetHeight || ftTbl.scrollHeight || 400);
         canvas.style.width = Math.ceil(natW * scale) + 'px';
         canvas.style.height = Math.ceil(natH * scale) + 'px';
         zoomLbl.textContent = Math.round(scale * 100) + '%';
+
+        if (prevScale !== scale) {
+          vp.scrollLeft = Math.max(0, Math.round(contentX * scale - fx));
+          vp.scrollTop = Math.max(0, Math.round(contentY * scale - fy));
+        }
       };
 
       const closeModal = () => {
@@ -1645,7 +1689,7 @@ export function createBenchmarkHub(host, opts) {
 
       ctrls.append(
         btn('−', () => applyScale(scale - 0.15), 'tt-ft-btn'),
-        btn('Vừa ngang', () => applyScale(autoScale), 'tt-ft-btn'),
+        btn('Vừa ngang', () => { applyScale(autoScale); vp.scrollLeft = 0; vp.scrollTop = 0; }, 'tt-ft-btn'),
         btn('100%', () => applyScale(1), 'tt-ft-btn'),
         btn('+', () => applyScale(scale + 0.15), 'tt-ft-btn'),
         zoomLbl,
@@ -1656,7 +1700,7 @@ export function createBenchmarkHub(host, opts) {
       document.body.classList.add('tt-fulltable-open');
       document.body.append(overlay);
 
-      // Pinch-to-zoom (2 fingers) support for iPhone & Android
+      // Pinch-to-zoom (2 fingers) anchored strictly at finger midpoint — smooth 4-way pan with zero column-1 sticky lock!
       let pinchStartDist = 0;
       let pinchStartScale = 1;
       vp.addEventListener('touchstart', (ev) => {
@@ -1675,15 +1719,19 @@ export function createBenchmarkHub(host, opts) {
             ev.touches[0].clientX - ev.touches[1].clientX,
             ev.touches[0].clientY - ev.touches[1].clientY
           );
-          applyScale(pinchStartScale * (curDist / pinchStartDist));
+          const midX = (ev.touches[0].clientX + ev.touches[1].clientX) / 2;
+          const midY = (ev.touches[0].clientY + ev.touches[1].clientY) / 2;
+          applyScale(pinchStartScale * (curDist / pinchStartDist), midX, midY);
         }
       }, { passive: false });
 
       requestAnimationFrame(() => {
         const vpW = Math.max(280, vp.clientWidth - 16);
-        const natW = Math.max(280, ftTbl.scrollWidth || inner.scrollWidth || vpW);
+        const natW = Math.max(280, inner.offsetWidth || ftTbl.scrollWidth || vpW);
         autoScale = Math.max(0.28, Math.min(1, vpW / natW));
         applyScale(autoScale);
+        vp.scrollLeft = 0;
+        vp.scrollTop = 0;
       });
     };
 
@@ -2010,7 +2058,7 @@ export function createBenchmarkHub(host, opts) {
     searchIn.value = state.q;
     searchIn.oninput = () => {
       state.q = searchIn.value;
-      renderLeftList();
+      if (!hideHotelSearch) renderLeftList();
       if (state.tab === 'landtours' && !state.selectedId) renderLandtoursGrid(right);
       opts.onFilterChange?.({ q: state.q, province: state.province });
     };
@@ -2029,15 +2077,20 @@ export function createBenchmarkHub(host, opts) {
     provSel.value = state.province;
     provSel.onchange = () => {
       state.province = provSel.value;
-      renderLeftList();
+      if (!hideHotelSearch) renderLeftList();
       opts.onFilterChange?.({ q: state.q, province: state.province });
     };
-    bar.append(searchIn, provSel);
-    host.append(bar);
+    // v4.10: Ẩn hoàn toàn khung tìm kiếm khách sạn & cột trái "0 khách sạn" khi mở tab Vé máy bay hoặc Vé vui chơi!
+    const hideHotelSearch = state.tab === 'tickets' || state.tab === 'flights_link';
+    if (!hideHotelSearch) {
+      bar.append(searchIn, provSel);
+      host.append(bar);
+    }
 
     // 3. 2-Column Split Master-Detail Body
-    const split = el('div', undefined, 'tt-split' + (state.selectedId ? ' has-selection' : ''));
+    const split = el('div', undefined, 'tt-split' + (state.selectedId ? ' has-selection' : '') + (hideHotelSearch ? ' tt-split-full' : ''));
     const left = el('aside', undefined, 'tt-split-left');
+    if (hideHotelSearch) left.hidden = true;
     const right = el('section', undefined, 'tt-split-right');
     split.append(left, right);
     host.append(split);
@@ -2151,7 +2204,7 @@ export function createBenchmarkHub(host, opts) {
       }
     }
 
-    renderLeftList();
+    if (!hideHotelSearch) renderLeftList();
 
     // Render Right Pane
     if (state.selectedId && state.selectedItemKind === 'inv') {

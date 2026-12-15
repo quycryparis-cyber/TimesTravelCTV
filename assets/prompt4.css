@@ -2819,33 +2819,49 @@ body.tt-fulltable-open{overflow:hidden !important}
   flex:1 1 auto;
   overflow:auto;
   -webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain;
   padding:8px;
   touch-action:pan-x pan-y;
   background:#FFFFFF;
 }
-.tt-ft-canvas{position:relative}
-.tt-ft-inner{transform-origin:0 0;width:max-content;min-width:100%}
-.tt-ft-table thead th{
-  position:sticky;
-  top:0;
-  z-index:4;
-}
-.tt-ft-table thead th.tt-sheet-col-room{
-  left:0;
-  z-index:6;
-}
+.tt-ft-canvas{position:relative;min-width:100%;min-height:100%}
+.tt-ft-inner{transform-origin:0 0;position:absolute;top:0;left:0;width:max-content}
+/* v4.10: Gỡ hoàn toàn position:sticky trong modal phóng to để không bị khóa cột HẠNG PHÒNG khi zoom 160%-250% trên Brave/Chrome Mobile */
+.tt-ft-table thead th,
+.tt-ft-table thead th.tt-sheet-col-room,
 .tt-ft-table tbody th.tt-sheet-room-cell{
-  position:sticky;
-  left:0;
-  z-index:3;
-  background:#FFFFFF;
-  box-shadow:2px 0 6px rgba(19,60,49,.1);
+  position:static !important;
+  left:auto !important;
+  top:auto !important;
+  z-index:auto !important;
+  box-shadow:none !important;
 }
 .tt-ft-table tbody td.tt-sheet-benefit-cell{
   max-width:210px;
   white-space:normal !important;
   word-break:break-word;
 }
+/* v4.10: Full-width layout khi ẩn khung tìm KS ở Vé máy bay / Vé vui chơi */
+.tt-split.tt-split-full{grid-template-columns:1fr !important}
+.tt-split.tt-split-full .tt-split-left{display:none !important}
+/* v4.10: Thanh Ảnh & Liên kết Album chuẩn web lữ hành chuyên nghiệp */
+.tt-album-link-bar{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:.65rem;
+  padding:.62rem .85rem;
+  margin-bottom:.75rem;
+  background:#F4F8F6;
+  border:1px solid #C8DDD4;
+  border-radius:.75rem;
+}
+.tt-alb-info{display:flex;flex-direction:column;gap:.12rem;min-width:0}
+.tt-alb-info strong{font-size:.9rem;color:#133C31}
+.tt-alb-info small{font-size:.76rem;color:#475569;word-break:break-all}
+.tt-alb-acts{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem}
+.tt-alb-acts .action{text-decoration:none;display:inline-flex;align-items:center}
 
 /* Floating Favorite Collection Toast (Mục 5) */
 .tt-fav-toast{
