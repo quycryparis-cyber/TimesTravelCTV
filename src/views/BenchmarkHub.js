@@ -1660,7 +1660,7 @@ export function createBenchmarkHub(host, opts) {
       vp.append(canvas);
 
       const applyScale = (next) => {
-        scale = Math.max(0.42, Math.min(2.2, Math.round(next * 100) / 100));
+        scale = Math.max(0.28, Math.min(2.2, Math.round(next * 100) / 100));
         inner.style.transform = `scale(${scale})`;
         const natW = inner.scrollWidth || ftTbl.scrollWidth || 640;
         const natH = inner.scrollHeight || 400;
@@ -1715,9 +1715,9 @@ export function createBenchmarkHub(host, opts) {
       }, { passive: false });
 
       requestAnimationFrame(() => {
-        const vpW = Math.max(300, vp.clientWidth - 16);
-        const natW = Math.max(300, ftTbl.scrollWidth || inner.scrollWidth || vpW);
-        autoScale = Math.max(0.45, Math.min(1, vpW / natW));
+        const vpW = Math.max(280, vp.clientWidth - 16);
+        const natW = Math.max(280, ftTbl.scrollWidth || inner.scrollWidth || vpW);
+        autoScale = Math.max(0.28, Math.min(1, vpW / natW));
         applyScale(autoScale);
       });
     };

@@ -2682,12 +2682,37 @@ body.tt-header-collapsed .tt-company-strip{
 /* Desktop >= 769px: fit ALL columns cleanly with ZERO right clipping and ZERO horizontal scrollbar */
 @media(min-width:769px){
   .tt-fulltable-bar-row{display:none !important}
-  .tt-sheet-table-wrap{overflow-x:visible !important}
-  .tt-merged-room-table.tt-many-cols thead th{font-size:.74rem !important;padding:.45rem .32rem !important}
-  .tt-merged-room-table.tt-many-cols tbody th.tt-sheet-room-cell{min-width:120px;max-width:175px;padding:.42rem .4rem !important}
-  .tt-merged-room-table.tt-many-cols tbody td.tt-sheet-num{font-size:.8rem !important;padding:.42rem .3rem !important}
-  .tt-merged-room-table.tt-many-cols .tt-room-name{font-size:.81rem}
-  .tt-merged-room-table.tt-many-cols .tt-room-sub{font-size:.71rem}
+  .tt-sheet-table-wrap{overflow-x:hidden !important}
+  .tt-merged-room-table{
+    table-layout:fixed !important;
+    width:100% !important;
+    max-width:100% !important;
+  }
+  .tt-merged-room-table thead th.tt-sheet-col-room,
+  .tt-merged-room-table tbody th.tt-sheet-room-cell{
+    width:24% !important;
+    min-width:0 !important;
+    max-width:none !important;
+    white-space:normal !important;
+    word-break:break-word !important;
+    overflow-wrap:anywhere !important;
+  }
+  .tt-merged-room-table thead th.tt-sheet-col-rate,
+  .tt-merged-room-table tbody td.tt-sheet-num,
+  .tt-merged-room-table tbody td.tt-sheet-benefit-cell{
+    min-width:0 !important;
+    white-space:normal !important;
+    word-break:break-word !important;
+    overflow-wrap:anywhere !important;
+    padding:.44rem .34rem !important;
+  }
+  .tt-merged-room-table.tt-many-cols thead th.tt-sheet-col-room,
+  .tt-merged-room-table.tt-many-cols tbody th.tt-sheet-room-cell{width:20% !important;padding:.38rem .32rem !important}
+  .tt-merged-room-table.tt-many-cols thead th{font-size:.72rem !important;padding:.4rem .24rem !important}
+  .tt-merged-room-table.tt-many-cols tbody td.tt-sheet-num{font-size:.78rem !important;padding:.38rem .24rem !important}
+  .tt-merged-room-table.tt-many-cols tbody td.tt-sheet-benefit-cell{font-size:.74rem !important;padding:.38rem .26rem !important}
+  .tt-merged-room-table.tt-many-cols .tt-room-name{font-size:.79rem}
+  .tt-merged-room-table.tt-many-cols .tt-room-sub{font-size:.69rem}
 }
 
 /* Footnotes under each table (exact dates + unit) */
@@ -2815,6 +2840,11 @@ body.tt-fulltable-open{overflow:hidden !important}
   z-index:3;
   background:#FFFFFF;
   box-shadow:2px 0 6px rgba(19,60,49,.1);
+}
+.tt-ft-table tbody td.tt-sheet-benefit-cell{
+  max-width:210px;
+  white-space:normal !important;
+  word-break:break-word;
 }
 
 /* Floating Favorite Collection Toast (Mục 5) */
