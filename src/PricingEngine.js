@@ -55,7 +55,21 @@ export function computeSafeMinRoomPrice(hotel){
   let min=Infinity;
   for(const p of progs){
    if(!p||p.expired===true||p.status==='PAUSED_ERROR'||isNonRoomProgram(p))continue;
+   let progMax=0;
    for(const tbl of (p.prices||[])){
+    for(const row of (tbl.rows||[])){
+     if(isNonRoomRowName(row?.room))continue;
+     for(const r of (row?.rates||[])){
+      if(r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,250000,limit)&&r.amount>progMax)progMax=r.amount;
+     }
+    }
+   }
+   for(const tbl of (p.prices||[])){
+    const tblRates=(tbl.rows||[]).filter(row=>!isNonRoomRowName(row?.room)).flatMap(row=>(row?.rates||[]).filter(r=>r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,250000,limit)));
+    if(!tblRates.length)continue;
+    const tblMax=tblRates.reduce((m,r)=>Math.max(m,r.amount),0);
+    const allColsWkndHol=tblRates.every(r=>r.period?.days==='weekend'||/\b(?:CUOI TUAN|WEEKEND|NGAY LE|HOLIDAY|LE TET|PHU THU|SURCHARGE|T6|T7|THU 6|THU 7)\b/.test(normFold(r.colLabel)));
+    if(progMax>=1500000&&allColsWkndHol&&tblMax<=progMax*0.45)continue;
     for(const row of (tbl.rows||[])){
      if(isNonRoomRowName(row?.room))continue;
      const validRowRates=(row?.rates||[]).filter(r=>r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,250000,limit));
@@ -64,7 +78,7 @@ export function computeSafeMinRoomPrice(hotel){
       // Row-relative guard: a <700k weekend/holiday/low-ratio column next to >=1.1M room rates is an add-on surcharge, NOT a room night rate!
       const colN=normFold(r.colLabel);
       const isWkndOrHol=r.period?.days==='weekend'||/\b(?:CUOI TUAN|WEEKEND|NGAY LE|HOLIDAY|LE TET|PHU THU|SURCHARGE|T6|T7|THU 6|THU 7)\b/.test(colN);
-      if(r.amount<700000&&maxRowAmt>=1100000&&(isWkndOrHol||r.amount<maxRowAmt*0.55))continue;
+      if(r.amount<700000&&Math.max(maxRowAmt,progMax)>=1100000&&(isWkndOrHol||r.amount<maxRowAmt*0.55))continue;
       if(r.amount<min)min=r.amount;
      }
     }

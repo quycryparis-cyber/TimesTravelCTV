@@ -63,19 +63,29 @@ test('v4.8 Mục #21: All 7 reported hotels compute true room minPrice (never su
     }]
   }), 2530000);
 
-  // 2. Sonasea Vân Đồn: Weekend surcharge 450k ignored -> Room 1.650.000
+  // 2. Sonasea Vân Đồn: Separate 2nd surcharge table (450k/550k weekend, 800k holiday) ignored -> Room 2.500.000
   assert.equal(computeSafeMinRoomPrice({
     programs: [{
       title: 'GIÁ HỢP ĐỒNG 2026',
-      prices: [{ rows: [{
-        room: 'Premium King/ Twin Sea View',
-        rates: [
-          { amount: 1650000, unit: 'VND/room/night', colLabel: 'Trong tuần', cellStatus: 'PRICE' },
-          { amount: 450000, unit: 'VND/room/night', colLabel: 'T7', period: { days: 'weekend' }, cellStatus: 'PRICE' }
-        ]
-      }] }]
+      prices: [
+        { rows: [{
+          room: 'Premium King/Twin Sea View',
+          rates: [
+            { amount: 2650000, unit: 'VND/room/night', colLabel: 'MÙA CAO ĐIỂM', cellStatus: 'PRICE' },
+            { amount: 2500000, unit: 'VND/room/night', colLabel: 'MÙA THẤP ĐIỂM', cellStatus: 'PRICE' }
+          ]
+        }] },
+        { rows: [{
+          room: 'Premium King/ Twin Sea View',
+          rates: [
+            { amount: 550000, unit: 'VND/room/night', colLabel: 'CUỐI TUẦN CAO ĐIỂM', period: { days: 'weekend' }, cellStatus: 'PRICE' },
+            { amount: 450000, unit: 'VND/room/night', colLabel: 'CUỐI TUẦN (THỨ BẢY)', period: { days: 'weekend' }, cellStatus: 'PRICE' },
+            { amount: 800000, unit: 'VND/room/night', colLabel: 'LỄ TẾT 01.01.2026', cellStatus: 'PRICE' }
+          ]
+        }] }
+      ]
     }]
-  }), 1650000);
+  }), 2500000);
 
   // 3. Pavilion Đà Nẵng: Holiday surcharge 300k & extra bed 400k ignored -> Deluxe Twin 1.240.000
   assert.equal(computeSafeMinRoomPrice({
