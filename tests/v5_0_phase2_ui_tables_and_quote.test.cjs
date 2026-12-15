@@ -45,8 +45,11 @@ test('v5.0 Đợt 2 — Mục 14: Client Quote fixes duplicate 5* 5 sao, Quy mô
 test('v5.0 Đợt 2 — Mục 3, 9, 11: Short period headers, merged Room+Pax column, desktop full-width & mobile fullscreen sheet viewer', async () => {
   const { buildRateTables, shortenPeriodHeader } = await import('../src/views/BenchmarkHub.js');
 
+  // v4.8 Mục #17 & #19: Full date/month/holiday headers preserved (no destructive truncation to GIÁ (01/12) or LỄ TẾT 29+30+)
   const short1 = shortenPeriodHeader('MÙA THƯỜNG 01/10/2026 - 14/05/2027 05/09/2027 - 31/10/2027 (Trừ Lễ Tết)\nVNĐ/phòng/đêm');
-  assert.ok(short1.length <= 32, `Short header too long: ${short1}`);
+  assert.match(short1, /01\/10\/2026/);
+  assert.match(short1, /05\/09\/2027/);
+  assert.doesNotMatch(short1, /VNĐ\/phòng\/đêm/i);
   assert.match(short1, /MÙA THƯỜNG/i);
 
   const tables = buildRateTables({

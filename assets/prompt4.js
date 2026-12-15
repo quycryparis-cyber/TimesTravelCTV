@@ -1021,7 +1021,6 @@ function renderDirectory(special,direct=false){
      const tdName=node('td',undefined,'tt-matrix-name');
      const linkBtn=button(h.hotelName,()=>go('hub',h.id,null,{from:'catalog'}),'tt-matrix-hotel-btn');
      tdName.append(linkBtn);
-     if(h.albumCount>0)tdName.append(node('span',`${h.albumCount} ảnh`,'tt-matrix-tag'));
      tr.append(tdName);
      tbody.append(tr);
     }

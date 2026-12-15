@@ -213,9 +213,8 @@ const cleanUi = s => String(s ?? '').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{26
 const colHeaderLabel = r => {
   const raw = cleanUi(r.colLabel || '');
   if (raw) {
-    if (r.cellStatus === 'TEXT_BENEFIT' || !r.unit) return raw;
-    const u = unitLabel(r.unit);
-    return u && !raw.toLowerCase().includes(u.toLowerCase()) ? raw + '\n' + u : raw;
+    // Strip trailing unit so Rooms (VNĐ/phòng/đêm) & Villas (VNĐ/villa/đêm) in the SAME table NEVER split 1 column into 2!
+    return raw.replace(/\s*(?:VNĐ|VND)\s*\/\s*(?:phòng|villa|khách|gói|trẻ)\s*(?:\/\s*(?:đêm|bữa))?/gi, '').trim() || raw;
   }
   return periodLabel(r) || 'Kỳ giá';
 };
@@ -224,30 +223,8 @@ const fmtCellMoney = v => typeof v === 'number' ? formatPrice(v) : v;
 export function shortenPeriodHeader(rawHeader, fallbackIdx = 0) {
   const full = String(rawHeader || '').replace(/\s+/g, ' ').trim();
   if (!full) return `Kỳ ${fallbackIdx + 1}`;
-  // Strip trailing unit line for concise table header (full unit is shown clearly below table)
-  let base = full.replace(/\s*(?:VNĐ|VND)\s*\/\s*(?:phòng|villa|khách|gói|trẻ)\s*(?:\/\s*(?:đêm|bữa))?/gi, '').trim();
-  const n = normalize(base);
-  // Keep concise semantic labels when full header is long (> 26 chars)
-  if (base.length <= 26) return base;
-  // Extract core title before first date range (e.g. "MÙA THƯỜNG 01/10/2026 - 14/05/2027..." -> "Mùa thường")
-  const beforeDate = base.split(/\s*(?:\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?|từ\s+\d|tháng\s+\d)/i)[0]
-    .replace(/^(?:COMMIT\s+NỘI\s+ĐỊA\s+INBOUND\s*\+[\d.,]+\s*(?:VNĐ\/P\/Đ)?\s*·?\s*|HỢP\s+ĐỒNG\s+20\d{2}\s*·?\s*)/i, '')
-    .replace(/[\s·\-–—:(]+$/, '')
-    .trim();
-  if (beforeDate && beforeDate.length >= 3 && beforeDate.length <= 32) {
-    // Distinguish e.g. "MÙA HÈ (TRONG TUẦN)" vs "MÙA HÈ (THỨ BẢY)"
-    if (/HÈ|HE/.test(n) && /THỨ\s*BẢY|THU\s*BAY|T7/i.test(base) && !/THỨ\s*BẢY|T7/i.test(beforeDate)) return `${beforeDate} · T7`;
-    if (/HÈ|HE/.test(n) && /TRONG\s*TUẦN|CN\s*[-–]\s*T6/i.test(base) && !/TRONG\s*TUẦN/i.test(beforeDate)) return `${beforeDate} · Trong tuần`;
-    return beforeDate;
-  }
-  if (/FLASH\s*SALE.*2\s*DEM|TU\s*2\s*DEM/.test(n)) return 'Từ 2 đêm · Quyền lợi';
-  if (/FLASH\s*SALE/.test(n)) return 'Flash Sales';
-  if (/LE\s*\/?\s*TET|NGAY\s*LE|HOLIDAY/.test(n)) return 'Lễ / Tết';
-  if (/CUOI\s*TUAN|WEEKEND/.test(n)) return 'Cuối tuần';
-  if (/TRONG\s*TUAN|NGAY\s*THUONG|WEEKDAY/.test(n)) return 'Trong tuần';
-  if (/CAO\s*DIEM|PEAK/.test(n)) return 'Cao điểm';
-  if (/THAP\s*DIEM|LOW/.test(n)) return 'Thấp điểm';
-  return base.slice(0, 28).trim() + '…';
+  // Mục #17 & #19: Giữ ĐẦY ĐỦ ngày/tháng và ngày Lễ/Tết đúng nguyên văn cột trên Sheet, chỉ lược đơn vị lặp cuối
+  return full.replace(/\s*(?:VNĐ|VND)\s*\/\s*(?:phòng|villa|khách|gói|trẻ)\s*(?:\/\s*(?:đêm|bữa))?/gi, '').trim() || full;
 }
 
 export function splitRoomAndDescription(rawRoom, rawOccupancy) {
@@ -1174,16 +1151,20 @@ export function createBenchmarkHub(host, opts) {
 
     const isVillaHotel = /\b(?:villa|biệt\s*thự)\b/i.test(hotel.hotelName || '');
     const startUnit = isVillaHotel ? 'VNĐ/villa/đêm' : 'VNĐ/phòng/đêm';
-    const initialSafeMin = computeSafeMinRoomPrice(state.detailCache.get(hotel.id) || hotel);
-    const formatStartLabel = (val) => Number.isSafeInteger(val)
-      ? `Giá CTV từ ${shortMoney(val + state.markup)} ${startUnit}${state.markup > 0 ? ' (đã cộng ' + shortMoney(state.markup) + 'đ)' : ''}`
-      : 'Liên hệ Sales kiểm giá';
-    const formatShortStart = (val) => Number.isSafeInteger(val) ? `${shortMoney(val + state.markup)} ${startUnit}` : 'Liên hệ Sales kiểm giá';
+    const cachedDetail = state.detailCache.get(hotel.id) || null;
+    // Mục #21: Khi chưa tải xong chi tiết thì KHÔNG hiện số Giá CTV từ (tránh nháy số chưa xác minh)
+    const initialSafeMin = cachedDetail ? computeSafeMinRoomPrice(cachedDetail) : undefined;
+    const formatStartLabel = (val) => val === undefined
+      ? 'Đang kiểm tra giá…'
+      : Number.isSafeInteger(val)
+        ? `Giá CTV từ ${shortMoney(val + state.markup)} ${startUnit}${state.markup > 0 ? ' (đã cộng ' + shortMoney(state.markup) + 'đ)' : ''}`
+        : 'Liên hệ Sales kiểm giá';
+    const formatShortStart = (val) => val === undefined
+      ? 'Đang kiểm tra…'
+      : Number.isSafeInteger(val) ? `${shortMoney(val + state.markup)} ${startUnit}` : 'Liên hệ Sales kiểm giá';
     const hdStartEl = el('p', formatStartLabel(initialSafeMin), 'tt-hd-start');
     header.append(hdStartEl);
     card.append(header);
-
-    const cachedDetail = state.detailCache.get(hotel.id) || null;
 
     // Quick Action Buttons (v4.6 Mục 6: "Tra theo kỳ nghỉ" + "Tạo báo giá gửi khách" + "Hỏi phòng Sale" + "Thao tác khác")
     const actionsRow = el('div', undefined, 'tt-quick-actions tt-quick-compact');
@@ -1298,25 +1279,7 @@ export function createBenchmarkHub(host, opts) {
 
     detailBody.replaceChildren();
 
-    // Internal-only (<3 photos) AI Photo Sourcing prompt bar (HIDDEN for regular CTVs!)
-    const canManagePhotos = Boolean(opts.canManagePhotos?.());
-    if (canManagePhotos && albumPhotos.length < 3) {
-      const photoAlert = el('div', undefined, 'tt-ai-photo-banner');
-      const msgText = albumPhotos.length === 0
-        ? `Khách sạn ${hotel.hotelName} hiện chưa có ảnh. Bạn có muốn bổ sung ảnh vào album không?`
-        : `Khách sạn ${hotel.hotelName} hiện mới có ${albumPhotos.length}/3 ảnh. Bạn có muốn bổ sung thêm ảnh vào album không?`;
-      photoAlert.append(
-        el('span', msgText, 'tt-ai-photo-banner-text'),
-        btn('Có — Tìm ảnh bằng AI (0đ)', () => {
-          opts.onOpenAiPhotoHelper?.({
-            hotel: { ...hotel, website: full.website || hotel.website || '', address: full.address || hotel.address || '' },
-            currentCount: albumPhotos.length,
-            existingAlbumUrl: full.albumUrl || ''
-          });
-        }, 'action p4primary')
-      );
-      detailBody.append(photoAlert);
-    }
+    // Mục #21: Đã gỡ bỏ hoàn toàn khung "Bạn có muốn bổ sung ảnh... Tìm ảnh bằng AI (0đ)" khỏi trang chi tiết khách sạn.
 
     // Live Sheet 4 Allotment & Quỹ Ôm Panel (Matches ALL funds for Staff; CTV sees only Admin-enabled funds; fail-closed -> "Cần Sales kiểm quỹ")
     const isStaffViewer = Boolean(opts.canViewPilotAllotment?.());
@@ -1532,7 +1495,9 @@ export function createBenchmarkHub(host, opts) {
     const updDisplay = full.sheetUpdatedDate || (full.updatedAt ? (/^\d{4}-\d{2}-\d{2}/.test(String(full.updatedAt)) ? viDate(String(full.updatedAt).slice(0, 10)) : String(full.updatedAt)) : '');
     if (updDisplay) metaRows.push({ lbl: 'Ngày cập nhật', val: updDisplay });
     if (full.targetAudience) metaRows.push({ lbl: 'Đối tượng áp dụng', val: full.targetAudience });
-    if (Array.isArray(full.stayInfo) && full.stayInfo.length) metaRows.push({ lbl: 'Thông tin lưu trú', val: full.stayInfo.join(' · ') });
+    if (!(Array.isArray(full.sheetMirror) && full.sheetMirror.length) && Array.isArray(full.stayInfo) && full.stayInfo.length) {
+      metaRows.push({ lbl: 'Thông tin lưu trú', val: full.stayInfo.join(' · ') });
+    }
     if (metaRows.length) {
       const metaTbl = el('table', undefined, 'tt-sheet-meta-table');
       const mtb = el('tbody');
@@ -1634,8 +1599,8 @@ export function createBenchmarkHub(host, opts) {
       return box;
     };
 
-    // Mục 11: Mobile-only in-web Fullscreen Zoomable Rate Sheet Viewer (fit-to-width default + 2-finger pinch + sticky headers/col1 + exact scroll restore)
-    const openFullTableModal = (t, progTitle) => {
+    // Mục 11: Mobile-only in-web Fullscreen Zoomable Rate Sheet Viewer (hỗ trợ cả bảng chuẩn lẫn bảng sheetMirror 1:1)
+    const openFullTableModal = (tOrBuilder, progTitle) => {
       const savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
       const overlay = el('div', undefined, 'tt-fulltable-overlay');
       overlay.setAttribute('role', 'dialog');
@@ -1652,8 +1617,8 @@ export function createBenchmarkHub(host, opts) {
       const vp = el('div', undefined, 'tt-ft-viewport');
       const canvas = el('div', undefined, 'tt-ft-canvas');
       const inner = el('div', undefined, 'tt-ft-inner');
-      const ftTbl = buildMergedRateTableEl(t, true);
-      const ftFoot = buildTableFootnoteEl(t);
+      const ftTbl = typeof tOrBuilder === 'function' ? tOrBuilder() : buildMergedRateTableEl(tOrBuilder, true);
+      const ftFoot = typeof tOrBuilder === 'function' ? null : buildTableFootnoteEl(tOrBuilder);
       inner.append(ftTbl);
       if (ftFoot) inner.append(ftFoot);
       canvas.append(inner);
@@ -1722,99 +1687,235 @@ export function createBenchmarkHub(host, opts) {
       });
     };
 
-    let firstPolicyAnchorSet = false;
-    for (const [progIdx, p] of progs.entries()) {
-      const tables = applyMarkupToTables(buildRateTables(p), state.markup);
-      allExportTables.push(...tables);
-      const { packages: incPackages, commonOffers } = extractStructuredIncludesAndOffers(p);
-      const childrenVals = (Array.isArray(p.children) ? p.children : []).map(lineText).map(formatChildPolicyLine).filter(Boolean);
-      const surchargeVals = (Array.isArray(p.surcharges) ? p.surcharges : []).map(lineText).map(stripLeadingBullet).filter(Boolean);
-      const condVals = (Array.isArray(p.conditions) ? p.conditions : []).map(lineText).map(stripLeadingBullet).filter(Boolean);
-      const noteVals = (Array.isArray(p.notes) ? p.notes : []).map(lineText).map(stripLeadingBullet).filter(Boolean);
-      const hasAnyPolicy = incPackages.length || commonOffers.length || childrenVals.length || surchargeVals.length || condVals.length || noteVals.length;
+    // Build sheetMirror 1:1 table DOM (preserves exact Sheet colspan/rowspan, full date/month/holiday headers & live CTV markup!)
+    const buildMirrorTableEl = (blk, isFullscreen = false) => {
+      const rows = Array.isArray(blk?.rows) ? blk.rows : [];
+      const hdrCount = Math.max(1, Math.min(Number(blk?.headerRows || 1), rows.length));
+      const maxCols = rows.reduce((m, r) => Math.max(m, (r || []).reduce((s, c) => s + (Number(c?.cs) || 1), 0)), 1);
+      const tbl = el('table', undefined, `p4table tt-sheet-rate-table tt-mirror-table${maxCols >= 5 ? ' tt-many-cols' : ''}${blk.isRoomRateTable ? ' tt-mirror-room-tbl' : ' tt-mirror-sub-tbl'}${isFullscreen ? ' tt-ft-table' : ''}`);
+      const thead = el('thead');
+      const tbody = el('tbody');
+      rows.forEach((row, ri) => {
+        const isHdr = ri < hdrCount;
+        const tr = el('tr', undefined, isHdr ? 'tt-mirror-hdr-row' : undefined);
+        (row || []).forEach((cell, ci) => {
+          const isTh = isHdr || (ci === 0 && (row.length > 1));
+          const td = el(isTh ? 'th' : 'td');
+          if (isHdr) td.scope = 'col';
+          else if (ci === 0 && row.length > 1) td.scope = 'row';
+          if (Number(cell?.rs) > 1) td.rowSpan = Number(cell.rs);
+          if (Number(cell?.cs) > 1) td.colSpan = Number(cell.cs);
+          if (isHdr && ci === 0) td.className = 'tt-sheet-col-room';
+          else if (isHdr) td.className = 'tt-sheet-col-rate tt-mirror-full-hdr';
+          else if (ci === 0 && row.length > 1) td.className = 'tt-sheet-room-cell';
+          else if (cell?.m === 1 && Number.isSafeInteger(cell?.n)) td.className = 'tt-price-cell tt-sheet-num';
+          else if (/^\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnd|vnđ))?$/i.test(String(cell?.t || '').trim())) td.className = 'tt-price-cell tt-sheet-num';
+          else td.className = 'tt-mirror-cell';
 
-      if (!tables.length && !hasAnyPolicy) continue;
-
-      const sec = el('section', undefined, 'tt-sheet-prog-sec');
-      const secId = `tt-prog-${hotel.id.slice(0, 8)}-${progIdx}`;
-      sec.id = secId;
-      if (tables.length) {
-        const kindKey = String(p.kind || 'other').toLowerCase();
-        const shortLbl = progKindLabels[kindKey] || 'Bảng giá';
-        progAnchors.push({ sec, secId, kindKey, label: shortLbl, title: cleanUi(p.title) });
-      }
-
-      if (tables.length) {
-        const banner = el('div', undefined, 'tt-sheet-prog-banner');
-        banner.append(el('h2', cleanUi(p.title)));
-        sec.append(banner);
-      } else {
-        const bar = el('div', cleanUi(p.title).toUpperCase(), 'tt-sheet-sec-bar tt-sheet-prog-policy-bar');
-        sec.append(bar);
-      }
-
-      for (const t of tables) {
-        // Mobile-only "Xem toàn bảng giá" button positioned right above the table (hidden on Desktop via CSS — Mục 11!)
-        const mobBarRow = el('div', undefined, 'tt-fulltable-bar-row');
-        mobBarRow.append(btn('Xem toàn bảng giá', () => openFullTableModal(t, cleanUi(p.title)), 'tt-fulltable-trigger'));
-        sec.append(mobBarRow);
-
-        const w = el('div', undefined, 'p4scroll tt-sheet-table-wrap');
-        w.append(buildMergedRateTableEl(t, false));
-        sec.append(w);
-
-        const fnEl = buildTableFootnoteEl(t);
-        if (fnEl) sec.append(fnEl);
-      }
-
-      if (hasAnyPolicy) {
-        const polWrap = el('div', undefined, !firstPolicyAnchorSet ? 'tt-policies-anchor tt-sheet-policies' : 'tt-sheet-policies');
-        firstPolicyAnchorSet = true;
-        if (incPackages.length) {
-          for (const pkg of incPackages) {
-            const pkgBarTitle = pkg.pkgName ? `GIÁ BAO GỒM · ${pkg.pkgName}` : 'GIÁ BAO GỒM';
-            if (pkg.groups.length) {
-              polWrap.append(el('div', pkgBarTitle, 'tt-sheet-sec-bar'));
-              const bodyDiv = el('div', undefined, 'tt-pkg-groups');
-              const showGroupHead = pkg.groups.length > 1 || Boolean(pkg.pkgName);
-              for (const g of pkg.groups) {
-                if (showGroupHead) bodyDiv.append(el('p', g.label, 'tt-pkg-group-lbl'));
-                const ul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
-                for (const v of g.items) ul.append(el('li', v));
-                bodyDiv.append(ul);
-              }
-              polWrap.append(bodyDiv);
-            }
-            if (pkg.offers.length) {
-              polWrap.append(el('div', pkg.pkgName ? `ƯU ĐÃI · ${pkg.pkgName}` : 'ƯU ĐÃI', 'tt-sheet-sec-bar tt-sheet-offer-bar'));
-              const ul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
-              for (const v of pkg.offers) ul.append(el('li', v));
-              polWrap.append(ul);
+          if (cell?.b && !isHdr) td.classList.add('tt-mirror-bold');
+          if (cell?.m === 1 && Number.isSafeInteger(cell?.n)) {
+            td.textContent = shortMoney(cell.n + state.markup);
+            if (cell.u) td.title = `${shortMoney(cell.n + state.markup)} ${unitLabel(cell.u)}`;
+          } else {
+            const txt = String(cell?.t || '');
+            if (txt.includes('\n')) {
+              const parts = txt.split('\n');
+              parts.forEach((line, li) => {
+                if (li > 0) td.append(document.createElement('br'));
+                td.append(document.createTextNode(line));
+              });
+            } else {
+              td.textContent = txt || (isHdr ? '' : '—');
             }
           }
-        }
-        if (commonOffers.length) {
-          polWrap.append(el('div', 'ƯU ĐÃI', 'tt-sheet-sec-bar tt-sheet-offer-bar'));
-          const ul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
-          for (const v of commonOffers) ul.append(el('li', v));
-          polWrap.append(ul);
-        }
-        const tailBlocks = [
-          ['CHÍNH SÁCH TRẺ EM', childrenVals],
-          ['PHỤ THU / PHỤ PHÍ NGOÀI GÓI', surchargeVals],
-          ['ĐIỀU KIỆN ÁP DỤNG & LƯU TRÚ', condVals],
-          ['LƯU Ý / GHI CHÚ', noteVals]
-        ];
-        for (const [label, vals] of tailBlocks) {
-          if (!vals.length) continue;
-          polWrap.append(el('div', label, 'tt-sheet-sec-bar'));
-          const ul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
-          for (const v of vals) ul.append(el('li', v));
-          polWrap.append(ul);
-        }
-        sec.append(polWrap);
+          tr.append(td);
+        });
+        if (isHdr) thead.append(tr);
+        else tbody.append(tr);
+      });
+      if (thead.childElementCount) tbl.append(thead);
+      if (tbody.childElementCount) tbl.append(tbody);
+      return tbl;
+    };
+
+    const hasSheetMirror = Array.isArray(full.sheetMirror) && full.sheetMirror.length > 0;
+    let firstPolicyAnchorSet = false;
+
+    if (hasSheetMirror) {
+      // Still collect export tables from structured programs for PNG screenshot button
+      for (const p of progs) {
+        allExportTables.push(...applyMarkupToTables(buildRateTables(p), state.markup));
       }
-      sheetFrame.append(sec);
+      const mirrorWrap = el('div', undefined, 'tt-sheet-mirror-wrap');
+      let curTitle = hotel.hotelName || 'Bảng giá';
+      let mirrorAnchorIdx = 0;
+
+      for (const blk of full.sheetMirror) {
+        if (!blk || !blk.type) continue;
+        if (blk.type === 'program_banner') {
+          const banner = el('div', undefined, 'tt-sheet-prog-banner tt-mirror-prog-banner');
+          const secId = `tt-mirror-prog-${hotel.id.slice(0, 8)}-${mirrorAnchorIdx++}`;
+          banner.id = secId;
+          banner.append(el('h2', cleanUi(blk.text)));
+          mirrorWrap.append(banner);
+          curTitle = cleanUi(blk.text) || curTitle;
+          const shortLbl = curTitle.length > 26 ? curTitle.slice(0, 26).trim() + '…' : curTitle;
+          progAnchors.push({ sec: banner, secId, kindKey: 'mirror', label: shortLbl, title: curTitle });
+        } else if (blk.type === 'section_header') {
+          const barCls = !firstPolicyAnchorSet ? 'tt-policies-anchor tt-sheet-sec-bar tt-mirror-sec-bar' : 'tt-sheet-sec-bar tt-mirror-sec-bar';
+          firstPolicyAnchorSet = true;
+          const hdrTxt = cleanUi(blk.text);
+          const bar = el('div', hdrTxt, barCls);
+          if (/\b(?:ƯU ĐÃI|UU DAI|OFFER|LONG STAY|EARLY BIRD)\b/i.test(hdrTxt)) bar.classList.add('tt-sheet-offer-bar');
+          mirrorWrap.append(bar);
+          curTitle = hdrTxt || curTitle;
+        } else if (blk.type === 'table') {
+          const tblTitle = curTitle;
+          const maxCols = (blk.rows || []).reduce((m, r) => Math.max(m, (r || []).reduce((s, c) => s + (Number(c?.cs) || 1), 0)), 1);
+          if (maxCols >= 3) {
+            const mobBarRow = el('div', undefined, 'tt-fulltable-bar-row');
+            mobBarRow.append(btn('Xem toàn bảng giá', () => openFullTableModal(() => buildMirrorTableEl(blk, true), tblTitle), 'tt-fulltable-trigger'));
+            mirrorWrap.append(mobBarRow);
+          }
+          const w = el('div', undefined, 'p4scroll tt-sheet-table-wrap');
+          w.append(buildMirrorTableEl(blk, false));
+          mirrorWrap.append(w);
+          if (blk.isRoomRateTable) {
+            const units = [...new Set((blk.rows || []).flatMap(r => (r || []).map(c => c?.u ? unitLabel(c.u) : '')).filter(Boolean))];
+            if (units.length) {
+              const fnBox = el('div', undefined, 'tt-table-footnote');
+              fnBox.append(el('p', `Đơn vị tính: ${units.join(' / ')}${state.markup > 0 ? ' · Đã cộng ' + shortMoney(state.markup) + 'đ/đêm' : ''}`, 'tt-tf-unit'));
+              mirrorWrap.append(fnBox);
+            }
+          }
+        } else if (blk.type === 'text_block' && Array.isArray(blk.lines) && blk.lines.length) {
+          const tbBox = el('div', undefined, !firstPolicyAnchorSet ? 'tt-policies-anchor tt-mirror-text-block' : 'tt-mirror-text-block');
+          firstPolicyAnchorSet = true;
+          for (const ln of blk.lines) {
+            const rawLines = String(ln?.t || '').split('\n');
+            for (const sub of rawLines) {
+              const trimmed = sub.trim();
+              if (!trimmed) continue;
+              const isSubPlus = /^\+\s/.test(trimmed);
+              const isDash = /^[-•*]\s/.test(trimmed);
+              const pEl = el('p', trimmed, isSubPlus ? 'tt-mt-line tt-mt-sub' : (isDash ? 'tt-mt-line tt-mt-bullet' : 'tt-mt-line'));
+              if (ln?.b) pEl.classList.add('tt-mt-bold');
+              tbBox.append(pEl);
+            }
+          }
+          mirrorWrap.append(tbBox);
+        }
+      }
+      sheetFrame.append(mirrorWrap);
+    } else {
+      for (const [progIdx, p] of progs.entries()) {
+        const tables = applyMarkupToTables(buildRateTables(p), state.markup);
+        allExportTables.push(...tables);
+        const { packages: incPackages, commonOffers } = extractStructuredIncludesAndOffers(p);
+        const childrenVals = (Array.isArray(p.children) ? p.children : []).map(lineText).map(formatChildPolicyLine).filter(Boolean);
+        const surchargeVals = (Array.isArray(p.surcharges) ? p.surcharges : []).map(lineText).map(stripLeadingBullet).filter(Boolean);
+        const condSeen = new Set();
+        const condVals = (Array.isArray(p.conditions) ? p.conditions : []).map(lineText).map(stripLeadingBullet).filter(v => {
+          if (!v) return false;
+          const k = normalize(v);
+          if (condSeen.has(k)) return false;
+          condSeen.add(k);
+          return true;
+        });
+        const noteVals = (Array.isArray(p.notes) ? p.notes : []).map(lineText).map(stripLeadingBullet).filter(Boolean);
+        const hasAnyPolicy = incPackages.length || commonOffers.length || childrenVals.length || surchargeVals.length || condVals.length || noteVals.length;
+
+        if (!tables.length && !hasAnyPolicy) continue;
+
+        const sec = el('section', undefined, 'tt-sheet-prog-sec');
+        const secId = `tt-prog-${hotel.id.slice(0, 8)}-${progIdx}`;
+        sec.id = secId;
+        if (tables.length) {
+          const kindKey = String(p.kind || 'other').toLowerCase();
+          const shortLbl = progKindLabels[kindKey] || 'Bảng giá';
+          progAnchors.push({ sec, secId, kindKey, label: shortLbl, title: cleanUi(p.title) });
+        }
+
+        if (tables.length) {
+          const banner = el('div', undefined, 'tt-sheet-prog-banner');
+          banner.append(el('h2', cleanUi(p.title)));
+          sec.append(banner);
+        } else {
+          const bar = el('div', cleanUi(p.title).toUpperCase(), 'tt-sheet-sec-bar tt-sheet-prog-policy-bar');
+          sec.append(bar);
+        }
+
+        for (const t of tables) {
+          const mobBarRow = el('div', undefined, 'tt-fulltable-bar-row');
+          mobBarRow.append(btn('Xem toàn bảng giá', () => openFullTableModal(t, cleanUi(p.title)), 'tt-fulltable-trigger'));
+          sec.append(mobBarRow);
+
+          const w = el('div', undefined, 'p4scroll tt-sheet-table-wrap');
+          w.append(buildMergedRateTableEl(t, false));
+          sec.append(w);
+
+          const fnEl = buildTableFootnoteEl(t);
+          if (fnEl) sec.append(fnEl);
+        }
+
+        if (hasAnyPolicy) {
+          const polWrap = el('div', undefined, !firstPolicyAnchorSet ? 'tt-policies-anchor tt-sheet-policies' : 'tt-sheet-policies');
+          firstPolicyAnchorSet = true;
+          if (incPackages.length) {
+            for (const pkg of incPackages) {
+              const pkgBarTitle = pkg.pkgName ? `GIÁ BAO GỒM · ${pkg.pkgName}` : 'GIÁ BAO GỒM';
+              const rawIncLines = pkg.groups.flatMap(g => g.items || []);
+              // Keep Regency Club / Lounge privileges cleanly separated from general Giá bao gồm!
+              const baseInc = [], clubInc = [];
+              let inClub = false;
+              for (const ln of rawIncLines) {
+                if (/^(?:ĐẶC QUYỀN|QUYỀN LỢI).*?(?:REGENCY CLUB|CLUB LOUNGE|EXECUTIVE LOUNGE)/i.test(ln)) { inClub = true; continue; }
+                if (inClub) clubInc.push(ln);
+                else baseInc.push(ln);
+              }
+              if (baseInc.length) {
+                polWrap.append(el('div', pkgBarTitle, 'tt-sheet-sec-bar'));
+                const ul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
+                for (const v of baseInc) ul.append(el('li', v));
+                polWrap.append(ul);
+              }
+              if (clubInc.length) {
+                polWrap.append(el('div', 'ĐẶC QUYỀN SỬ DỤNG REGENCY CLUB / LOUNGE', 'tt-sheet-sec-bar'));
+                const ul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
+                for (const v of clubInc) ul.append(el('li', v));
+                polWrap.append(ul);
+              }
+              if (pkg.offers.length) {
+                polWrap.append(el('div', pkg.pkgName ? `ƯU ĐÃI · ${pkg.pkgName}` : 'ƯU ĐÃI', 'tt-sheet-sec-bar tt-sheet-offer-bar'));
+                const ul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
+                for (const v of pkg.offers) ul.append(el('li', v));
+                polWrap.append(ul);
+              }
+            }
+          }
+          if (commonOffers.length) {
+            polWrap.append(el('div', 'ƯU ĐÃI', 'tt-sheet-sec-bar tt-sheet-offer-bar'));
+            const ul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
+            for (const v of commonOffers) ul.append(el('li', v));
+            polWrap.append(ul);
+          }
+          const tailBlocks = [
+            ['CHÍNH SÁCH TRẺ EM', childrenVals],
+            ['PHỤ THU / PHỤ PHÍ NGOÀI GÓI', surchargeVals],
+            ['ĐIỀU KIỆN ÁP DỤNG & LƯU TRÚ', condVals],
+            ['LƯU Ý / GHI CHÚ', noteVals]
+          ];
+          for (const [label, vals] of tailBlocks) {
+            if (!vals.length) continue;
+            polWrap.append(el('div', label, 'tt-sheet-sec-bar'));
+            const ul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
+            for (const v of vals) ul.append(el('li', v));
+            polWrap.append(ul);
+          }
+          sec.append(polWrap);
+        }
+        sheetFrame.append(sec);
+      }
     }
 
     if (progAnchors.length >= 2) {
@@ -1835,8 +1936,8 @@ export function createBenchmarkHub(host, opts) {
       jumpBar.remove();
     }
 
-    // Bottom Stay Info block (matching Ville De Mont bottom section)
-    if (Array.isArray(full.stayInfo) && full.stayInfo.length) {
+    // Bottom Stay Info block (chỉ hiện ở fallback nếu chưa có sheetMirror và chưa trùng với Thông tin lưu trú ở metadata trên)
+    if (!hasSheetMirror && Array.isArray(full.stayInfo) && full.stayInfo.length && !metaRows.some(m => m.lbl === 'Thông tin lưu trú')) {
       const staySec = el('div', undefined, 'tt-sheet-policies');
       staySec.append(el('div', 'THÔNG TIN LƯU TRÚ', 'tt-sheet-sec-bar'));
       const sul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');

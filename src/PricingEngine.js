@@ -44,7 +44,9 @@ export function isSurchargeColumn(colLabel,rate){
 export function isNonRoomRowName(room){
  const t=normFold(room);
  if(!t)return true;
- return /^(?:AN SANG|AN TRUA|AN TOI|BUA SANG|BUA TRUA|BUA TOI|BUFFET|PHU THU|GIUONG PHU|EXTRA BED|BUNKBED|BUNK BED|SURCHARGES?\b|TRE EM|NGUOI LON THEM|NGUOI THU 3|GALA|XE DUA DON|DON TIEN|SPA|MASSAGE|VE VUI CHOI|PHI DICH VU)\b/.test(t);
+ if(/^(?:MO TA|GHI CHU|CHU THICH|DIEU KIEN|LUU Y|STT|HANG PHONG|LOAI PHONG)\b/.test(t))return true;
+ if(/\b(?:EXTRABED|EXTRA[\s-]*BED|GIUONG PHU|SOFA BED|BUNKBED|BUNK BED|DEM NOEL|NOEL|GIANG SINH|NAM MOI|NEW YEAR|DEM NGUOC|COUNTDOWN|GALA DINNER|TIEC TOI|TIEC BUFFET|HALF[\s-]*BOARD|FULL[\s-]*BOARD|PHU THU|SURCHARGE)\b/.test(t))return true;
+ return /^(?:AN SANG|AN TRUA|AN TOI|BUA SANG|BUA TRUA|BUA TOI|BUFFET|TRE EM|NGUOI LON\s*\/?\s*TRE EM|NGUOI LON THEM|NGUOI THU 3|GALA|XE DUA DON|DON TIEN|SPA|MASSAGE|VE VUI CHOI|PHI DICH VU)\b/.test(t);
 }
 export function computeSafeMinRoomPrice(hotel){
  if(!hotel||typeof hotel!=='object')return null;
@@ -56,12 +58,13 @@ export function computeSafeMinRoomPrice(hotel){
    for(const tbl of (p.prices||[])){
     for(const row of (tbl.rows||[])){
      if(isNonRoomRowName(row?.room))continue;
-     const validRowRates=(row?.rates||[]).filter(r=>r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,300000,limit));
+     const validRowRates=(row?.rates||[]).filter(r=>r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,250000,limit));
      const maxRowAmt=validRowRates.reduce((m,r)=>Math.max(m,r.amount),0);
      for(const r of validRowRates){
-      // Row-relative guard: a <650k weekend/holiday column next to >=1.1M room rates is an add-on surcharge, NOT a room night rate!
+      // Row-relative guard: a <700k weekend/holiday/low-ratio column next to >=1.1M room rates is an add-on surcharge, NOT a room night rate!
       const colN=normFold(r.colLabel);
-      if(r.amount<650000&&maxRowAmt>=1100000&&/\b(?:CUOI TUAN|WEEKEND|NGAY LE|HOLIDAY|LE TET|PHU THU|SURCHARGE)\b/.test(colN))continue;
+      const isWkndOrHol=r.period?.days==='weekend'||/\b(?:CUOI TUAN|WEEKEND|NGAY LE|HOLIDAY|LE TET|PHU THU|SURCHARGE|T6|T7|THU 6|THU 7)\b/.test(colN);
+      if(r.amount<700000&&maxRowAmt>=1100000&&(isWkndOrHol||r.amount<maxRowAmt*0.55))continue;
       if(r.amount<min)min=r.amount;
      }
     }
@@ -69,7 +72,7 @@ export function computeSafeMinRoomPrice(hotel){
   }
   return Number.isFinite(min)?min:null;
  }
- return integer(hotel.minPrice,300000,limit)?hotel.minPrice:null;
+ return integer(hotel.minPrice,250000,limit)?hotel.minPrice:null;
 }
 const nightlyUnit=u=>u==='VND/room/night'||u==='VND/villa/night'||u==='VND/person/night';
 const packageUnit=u=>u==='VND/package'||u==='VND/room/package'||u==='VND/villa/package';

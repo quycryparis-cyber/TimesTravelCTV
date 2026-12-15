@@ -80,7 +80,8 @@ test('v3.5 AI Photo Helper (0đ): Prompt frame, 5 multi-AI targets, URL parser, 
   const p4 = read('d:/TimesTravelCTV/assets/prompt4.js');
   const ds = read('d:/TimesTravelCTV/src/views/DesignStudio.js');
   const html = read('d:/TimesTravelCTV/index.html');
-  assert.match(bh, /canManagePhotos && albumPhotos\.length < 3/);
+  // v4.8 Mục #21: AI photo prompt banner removed from hotel detail page; AI helper stays in DesignStudio/Admin only
+  assert.doesNotMatch(bh, /Bạn có muốn bổ sung ảnh vào album không/);
   assert.match(p4, /canManagePhotos=\(\)=>Boolean\(fbUserState\.isSuperAdmin\|\|fbUserState\.isAdmin\|\|fbUserState\.staffRole==='sales'\|\|fbUserState\.staffRole==='product_staff'\)/);
   assert.match(ds, /Chỉ hiện KS thiếu ảnh \(<3 ảnh/);
   assert.match(html, /id="tt-ai-photo-modal"/);
