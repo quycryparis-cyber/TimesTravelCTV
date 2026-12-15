@@ -15,7 +15,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\UpdateWeb.ps1 -Sourc
 
 ## Action `DuyetThongMinh`
 
-Khi cần chốt phương án kỹ thuật, bổ sung tính năng hoặc thiếu quyền/công cụ/tài khoản: làm theo `.agents/skills/DuyetThongMinh/SKILL.md` — khảo sát số liệu thật trước, hỏi bằng `ask_question` (trắc nghiệm có `(Recommended)` + tự luận) và liệt kê bảng Checklist Quyền/Link cần người dùng duyệt trước khi chạy tiếp.
+Khi cần chốt phương án kỹ thuật, bổ sung tính năng hoặc thiếu quyền/công cụ/tài khoản: làm theo `.agents/skills/DuyetThongMinh/SKILL.md` — khảo sát số liệu thật trước, hỏi bằng `ask_question` (trắc nghiệm có `(Recommended)` + tự luận), liệt kê bảng Checklist Quyền/Link cần người dùng duyệt trước khi chạy tiếp, và sau khi triển khai xong **tự động nâng đồng bộ phiên bản PWA (`version.json`, `sw.js`, `assets/pwa.js`, `?v=`), chạy test, commit & push force qua `scripts\UpdateWeb.ps1`, đối chiếu `version.json` live để Web App trên điện thoại luôn bật pop-up cập nhật đồng bộ theo Web**.
 
 ## Máy mới
 Nếu thiếu Git/VS Code/Node.js: xem `HUONG-DAN-CHI-GAI.md` và chạy `scripts\SetupMay.ps1`.

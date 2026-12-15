@@ -9,6 +9,49 @@ import {openAiPhotoModal} from '../src/views/AiPhotoHelper.js';
 import {openClientQuoteModal,openFbPostModal} from '../src/views/CtvTools.js';
 import {createCtvStore,renderCtvCorner} from '../src/views/CtvHub.js';
 import {openSupportModal} from '../src/views/SupportIntake.js';
+import {readAppState,patchAppState,clearAppState,shouldRestoreSavedState} from '../src/SessionState.js';
+
+let appStateRestoredOnce=false;
+let scrollSaveTimer=null;
+function captureStayInputs(){
+ return {
+  hotelId:routeFrom().view==='stay'?(routeFrom().id||''):'',
+  from:$('p4-from')?.value||'',
+  to:$('p4-to')?.value||'',
+  rooms:Number($('p4-rooms')?.value)||1,
+  adults:Number($('p4-adults')?.value)||2,
+  ages:$('p4-ages')?.value||'',
+  market:$('p4-market')?.value||'domestic',
+  segment:$('p4-segment')?.value||'FIT'
+ };
+}
+function persistCurrentViewState(extra={}){
+ try{
+  const r=routeFrom();
+  const hs=benchmarkHub?.getState?.()||{};
+  patchAppState({
+   route:r.view||'hub',
+   routeArg:r.id||'',
+   hubTab:hs.tab||'hotels',
+   selectedId:hs.selectedId||null,
+   selectedItemKind:hs.selectedItemKind||null,
+   detailView:hs.detailView||'rates',
+   q:hs.q||'',
+   province:hs.province||'',
+   stay:captureStayInputs(),
+   scrollY:window.scrollY||document.documentElement.scrollTop||0,
+   ...extra
+  });
+ }catch(_){}
+}
+function scheduleScrollSave(){
+ if(scrollSaveTimer)clearTimeout(scrollSaveTimer);
+ scrollSaveTimer=setTimeout(()=>persistCurrentViewState(),250);
+}
+window.addEventListener('scroll',scheduleScrollSave,{passive:true});
+window.addEventListener('pagehide',()=>persistCurrentViewState());
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')persistCurrentViewState();});
+document.addEventListener('times-request-logout-code',()=>{appStateRestoredOnce=false;clearAppState();});
 
 const $=id=>document.getElementById(id);
 const fsClient=new FirestoreCatalog({projectId:'timestravelctv'});
@@ -1203,17 +1246,46 @@ async function renderRoute({restore}={}){
     onOpenAiPhotoHelper:({hotel,currentCount,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl),
     onOpenLandtourEditor:tourId=>openDesignStudio('landtours',{editTourId:tourId}),
     onEditHotel:h=>openHotelEditDialog(h),
-    onStateChange:({tab,selectedId,selectedTitle,counts})=>{
+    onFilterChange:({q,province})=>persistCurrentViewState({q,province}),
+    onStateChange:({tab,selectedId,selectedItemKind,detailView,q,province,selectedTitle,counts})=>{
      syncHubNavPills(tab,counts);
      if(routeFrom().view==='hub'){
       syncStickyBackbar({visible:Boolean(selectedId),title:selectedTitle||''});
       if(selectedId&&window.innerWidth<=768)setBannerCollapsed(true);
      }
+     if(appStateRestoredOnce){
+      persistCurrentViewState({hubTab:tab,selectedId,selectedItemKind,detailView,q,province});
+     }
     }
    });
   }
   benchmarkHub?.setData({hotels:list,siteContent});
+  if(!appStateRestoredOnce&&list.length>0){
+   appStateRestoredOnce=true;
+   const savedSnap=shouldRestoreSavedState(location.hash)?readAppState():null;
+   if(savedSnap){
+    if(savedSnap.stay){
+     if(savedSnap.stay.from&&$('p4-from'))$('p4-from').value=savedSnap.stay.from;
+     if(savedSnap.stay.to&&$('p4-to'))$('p4-to').value=savedSnap.stay.to;
+     if(savedSnap.stay.rooms&&$('p4-rooms'))$('p4-rooms').value=String(savedSnap.stay.rooms);
+     if(savedSnap.stay.adults&&$('p4-adults'))$('p4-adults').value=String(savedSnap.stay.adults);
+     if(typeof savedSnap.stay.ages==='string'&&$('p4-ages'))$('p4-ages').value=savedSnap.stay.ages;
+     if(savedSnap.stay.market&&$('p4-market'))$('p4-market').value=savedSnap.stay.market;
+     if(savedSnap.stay.segment&&$('p4-segment'))$('p4-segment').value=savedSnap.stay.segment;
+    }
+    if(savedSnap.route&&savedSnap.route!=='hub'&&routes.includes(savedSnap.route)){
+     go(savedSnap.route,savedSnap.routeArg||undefined,undefined,{replace:true});
+     if(savedSnap.scrollY>0)scrollRestore(savedSnap.scrollY);
+     return;
+    }
+    benchmarkHub?.restoreSnapshot(savedSnap);
+    if(savedSnap.scrollY>0)setTimeout(()=>scrollRestore(savedSnap.scrollY),260);
+   }
+  }
   if(r.id)benchmarkHub?.openHotel(r.id);
+ }
+ if(r.view!=='hub'&&appStateRestoredOnce){
+  persistCurrentViewState({route:r.view,routeArg:r.id||''});
  }
  if(r.view==='catalog'||r.view==='voucher')renderDirectory(r.view==='voucher');
  if(r.view==='stay'){

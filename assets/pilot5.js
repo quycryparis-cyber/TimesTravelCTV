@@ -7,6 +7,7 @@ import {renderSalesDashboard} from '../src/views/SalesDashboard.js';
 import {renderAdminDashboard} from '../src/views/AdminDashboard.js';
 import {renderRequestDetailActions} from '../src/views/RequestDetailActions.js';
 import {renderChatbot} from '../src/views/Chatbot.js';
+import {clearAppState} from '../src/SessionState.js';
 
 const $=id=>document.getElementById(id);
 const setGateLoading=(on,msg)=>{
@@ -481,6 +482,7 @@ export async function initP5(opts={}){
 
  const performFullLogout=async()=>{
   clearSessionHint();
+  clearAppState();
   try{await client.logout();}catch(_){}
   tabSeq++;profile=null;codeUnlocked=false;
   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};

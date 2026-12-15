@@ -1889,6 +1889,10 @@ export function createBenchmarkHub(host, opts) {
     opts.onStateChange?.({
       tab: state.tab,
       selectedId: state.selectedId,
+      selectedItemKind: state.selectedItemKind,
+      detailView: state.detailView,
+      q: state.q,
+      province: state.province,
       selectedTitle,
       counts: { hotels: state.hotels.length, inventory: invCount, voucher: voucherCount, landtours: ltCount, tickets: ticketCount }
     });
@@ -1907,6 +1911,7 @@ export function createBenchmarkHub(host, opts) {
       state.q = searchIn.value;
       renderLeftList();
       if (state.tab === 'landtours' && !state.selectedId) renderLandtoursGrid(right);
+      opts.onFilterChange?.({ q: state.q, province: state.province });
     };
 
     const provSel = el('select', undefined, 'tt-bm-prov');
@@ -1921,7 +1926,11 @@ export function createBenchmarkHub(host, opts) {
       const o = el('option', `${p} (${c})`); o.value = p; provSel.append(o);
     }
     provSel.value = state.province;
-    provSel.onchange = () => { state.province = provSel.value; renderLeftList(); };
+    provSel.onchange = () => {
+      state.province = provSel.value;
+      renderLeftList();
+      opts.onFilterChange?.({ q: state.q, province: state.province });
+    };
     bar.append(searchIn, provSel);
     host.append(bar);
 
@@ -2097,7 +2106,29 @@ export function createBenchmarkHub(host, opts) {
     setTab(tab) { state.tab = tab; state.selectedId = null; state.detailView = 'rates'; draw(); },
     goBack() { state.selectedId = null; state.markup = 0; state.customMarkup = ''; state.detailView = 'rates'; draw(); },
     goHome() { state.selectedId = null; state.tab = 'hotels'; state.q = ''; state.province = ''; state.markup = 0; state.customMarkup = ''; state.detailView = 'rates'; draw(); },
-    getState() { return { tab: state.tab, selectedId: state.selectedId }; },
+    restoreSnapshot(snap) {
+      if (!snap || typeof snap !== 'object') return false;
+      const validTabs = ['hotels', 'inventory', 'voucher', 'landtours', 'tickets', 'flights_link'];
+      if (snap.hubTab && validTabs.includes(snap.hubTab)) state.tab = snap.hubTab;
+      if (typeof snap.q === 'string') state.q = snap.q;
+      if (typeof snap.province === 'string') state.province = snap.province;
+      if (snap.detailView === 'album' || snap.detailView === 'rates') state.detailView = snap.detailView;
+      if (snap.selectedId) {
+        if (snap.selectedItemKind === 'landtour' && (state.siteContent.landtours || []).some(x => x.id === snap.selectedId)) {
+          state.selectedId = snap.selectedId;
+          state.selectedItemKind = 'landtour';
+        } else if (snap.selectedItemKind === 'inv' && (state.siteContent.inventory || []).some(x => x.id === snap.selectedId)) {
+          state.selectedId = snap.selectedId;
+          state.selectedItemKind = 'inv';
+        } else if (state.hotels.some(x => x.id === snap.selectedId)) {
+          state.selectedId = snap.selectedId;
+          state.selectedItemKind = 'hotel';
+        }
+      }
+      draw();
+      return true;
+    },
+    getState() { return { tab: state.tab, selectedId: state.selectedId, selectedItemKind: state.selectedItemKind, detailView: state.detailView, q: state.q, province: state.province }; },
     clearCache() { state.detailCache.clear(); },
     redraw: draw
   };
