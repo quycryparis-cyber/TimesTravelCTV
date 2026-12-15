@@ -179,8 +179,12 @@ test('v5.3 SessionState, BenchmarkHub, WebAppApi & Zero Emojis: sessionStorage r
   assert.match(api, /setTrashed\(true\)/);
 
   assert.match(html, /id="tt-sync-progress"/);
+  assert.match(html, /id="tt-sp-collapse"/);
+  assert.match(html, /id="tt-sp-expand"/);
+  assert.match(html, /id="tt-sp-eta"/);
+  assert.match(p4, /function formatEtaVi/);
   assert.match(css, /\.tt-photo-mgr-dialog/);
-  assert.match(css, /\.tt-sync-progress/);
+  assert.match(css, /\.tt-sync-progress\.collapsed/);
 
   const emojiRx = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}]/u;
   assert.equal(emojiRx.test(bh), false, 'Zero emojis in BenchmarkHub.js');

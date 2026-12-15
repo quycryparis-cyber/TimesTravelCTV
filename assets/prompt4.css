@@ -2979,14 +2979,43 @@ body.tt-fulltable-open{overflow:hidden !important}
 .tt-dtab-util + .tt-dtab-util,.tt-dtab-util + .tt-dtab-edit-photo{margin-left:.35rem}
 .tt-sync-progress{
   position:fixed;right:14px;bottom:14px;z-index:85;
-  width:min(280px,calc(100vw - 28px));
-  background:#FFFFFF;border:1px solid #B7D4C8;border-radius:12px;
-  box-shadow:0 8px 24px rgba(15,23,42,.14);
-  padding:.58rem .78rem;
+  display:flex;flex-direction:column;align-items:flex-end;pointer-events:none;
 }
-.tt-sp-row{font-size:.8rem;font-weight:750;color:#114B3C;margin-bottom:.34rem}
+.tt-sp-card{
+  pointer-events:auto;
+  width:min(300px,calc(100vw - 28px));
+  background:#FFFFFF;border:1px solid #B7D4C8;border-radius:14px;
+  box-shadow:0 8px 24px rgba(15,23,42,.14);
+  padding:.58rem .78rem .52rem;
+  transform-origin:bottom right;
+  transition:transform .24s cubic-bezier(.2,.8,.2,1),opacity .22s ease;
+}
+.tt-sync-progress.collapsed .tt-sp-card{
+  transform:translateY(20px) scale(.92);
+  opacity:0;
+  pointer-events:none;
+  position:absolute;bottom:0;right:0;
+}
+.tt-sp-row{display:flex;align-items:center;justify-content:space-between;gap:.45rem;font-size:.82rem;font-weight:750;color:#114B3C;margin-bottom:.34rem}
+.tt-sp-toggle{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:26px;height:26px;min-height:26px;padding:0;border-radius:8px;
+  border:1px solid #D1E3DB;background:#F3FAF7;color:#114B3C;cursor:pointer;flex-shrink:0;
+}
+.tt-sp-toggle:hover{background:#E2F1EA}
 .tt-sp-track{height:6px;background:#E2ECE8;border-radius:999px;overflow:hidden}
 .tt-sp-fill{height:100%;width:0%;background:#114B3C;border-radius:999px;transition:width .35s ease}
+.tt-sp-eta{margin-top:.32rem;font-size:.74rem;font-weight:600;color:#475569;font-variant-numeric:tabular-nums}
+.tt-sp-mini-pill{
+  pointer-events:auto;
+  display:inline-flex;align-items:center;gap:.32rem;
+  min-height:34px;padding:.34rem .72rem;border-radius:999px;
+  background:#114B3C;color:#FFFFFF;border:1px solid #0C382D;
+  box-shadow:0 6px 18px rgba(17,75,60,.28);
+  font-size:.78rem;font-weight:750;cursor:pointer;
+  transition:transform .2s ease,opacity .2s ease;
+}
+.tt-sp-mini-pill:hover{background:#185E4C;transform:translateY(-1px)}
 .tt-photo-mgr-dialog{width:min(760px,calc(100vw - 24px));max-height:88vh}
 .tt-photo-mgr-body{display:flex;flex-direction:column;gap:.75rem}
 .tt-pm-topbar{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}

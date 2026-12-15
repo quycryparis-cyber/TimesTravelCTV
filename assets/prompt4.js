@@ -965,35 +965,94 @@ async function refresh(manual=false,{auth=false,background=false}={}){
 setInterval(()=>{if(document.visibilityState==='visible')refresh(false,{background:true});},180000);
 let wasSyncActive=false;
 let syncPollTimer=null;
+let syncEtaTimer=null;
+let syncCollapsed=false;
+let syncEtaSec=0;
+let syncLastSample=null; // { doneWeight, totalWeight, atMs, secPerWeight }
+function formatEtaVi(sec){
+ const s=Math.max(0,Math.round(Number(sec)||0));
+ const hh=String(Math.floor(s/3600)).padStart(2,'0');
+ const mm=String(Math.floor((s%3600)/60)).padStart(2,'0');
+ const ss=String(s%60).padStart(2,'0');
+ return `Còn lại: ${hh} giờ ${mm} phút ${ss} giây`;
+}
+function applySyncCollapsed(next){
+ syncCollapsed=Boolean(next);
+ const box=$('tt-sync-progress'), exp=$('tt-sp-expand');
+ if(box)box.classList.toggle('collapsed',syncCollapsed);
+ if(exp)exp.hidden=!syncCollapsed;
+}
+if($('tt-sp-collapse'))$('tt-sp-collapse').onclick=()=>applySyncCollapsed(true);
+if($('tt-sp-expand'))$('tt-sp-expand').onclick=()=>applySyncCollapsed(false);
+function renderSyncEta(){
+ const etaEl=$('tt-sp-eta');
+ if(etaEl)etaEl.textContent=formatEtaVi(syncEtaSec);
+}
+function ensureEtaTicker(running){
+ if(running&&!syncEtaTimer){
+  syncEtaTimer=setInterval(()=>{
+   if(wasSyncActive&&syncEtaSec>1){syncEtaSec--;renderSyncEta();}
+  },1000);
+ }else if(!running&&syncEtaTimer){
+  clearInterval(syncEtaTimer);syncEtaTimer=null;
+ }
+}
 async function pollSyncProgress(){
  if(syncPollTimer){clearTimeout(syncPollTimer);syncPollTimer=null;}
- const box=$('tt-sync-progress'), lbl=$('tt-sp-label'), fill=$('tt-sp-fill');
+ const box=$('tt-sync-progress'), lbl=$('tt-sp-label'), fill=$('tt-sp-fill'), miniPct=$('tt-sp-mini-pct');
  const unlocked=Boolean(fbUserState.logged||(source&&(source.code||source.vaultKey||mode==='demo')));
  if(!box||!unlocked){
   if(box)box.hidden=true;
+  ensureEtaTicker(false);
   syncPollTimer=setTimeout(pollSyncProgress,15000);
   return;
  }
  try{
   const prog=await fsClient.fetchSyncProgress();
   if(prog&&prog.active&&prog.percent<100){
+   const now=Date.now();
+   const remWeight=Math.max(0,(prog.totalWeight||0)-(prog.doneWeight||0));
+   let secPerW=syncLastSample?.secPerWeight||1.35;
+   if(syncLastSample&&prog.doneWeight>syncLastSample.doneWeight){
+    const dtSec=Math.max(1,(now-syncLastSample.atMs)/1000);
+    const dw=prog.doneWeight-syncLastSample.doneWeight;
+    const obs=Math.max(0.25,Math.min(45,dtSec/dw));
+    secPerW=syncLastSample.secPerWeight?(syncLastSample.secPerWeight*0.45+obs*0.55):obs;
+    syncEtaSec=Math.max(1,Math.round(remWeight*secPerW));
+    syncLastSample={doneWeight:prog.doneWeight,totalWeight:prog.totalWeight,atMs:now,secPerWeight:secPerW};
+   }else if(!syncLastSample||prog.totalWeight!==syncLastSample.totalWeight){
+    syncEtaSec=Math.max(1,Math.round(remWeight*secPerW));
+    syncLastSample={doneWeight:prog.doneWeight,totalWeight:prog.totalWeight,atMs:now,secPerWeight:secPerW};
+   }
    wasSyncActive=true;
    box.hidden=false;
+   applySyncCollapsed(syncCollapsed);
    if(lbl)lbl.textContent=`Đang đồng bộ dữ liệu (${prog.percent}%)`;
+   if(miniPct)miniPct.textContent=`${prog.percent}%`;
    if(fill)fill.style.width=`${prog.percent}%`;
+   renderSyncEta();
+   ensureEtaTicker(true);
    syncPollTimer=setTimeout(pollSyncProgress,5000);
    return;
   }
   if(wasSyncActive){
    wasSyncActive=false;
+   syncEtaSec=0;
+   syncLastSample=null;
+   ensureEtaTicker(false);
    if(lbl)lbl.textContent='Đang đồng bộ dữ liệu (100%)';
+   if(miniPct)miniPct.textContent='100%';
    if(fill)fill.style.width='100%';
+   renderSyncEta();
    setTimeout(()=>{if(box)box.hidden=true;},1200);
    if(document.visibilityState==='visible')refresh(false,{background:true});
   }else{
+   syncLastSample=null;
+   ensureEtaTicker(false);
    box.hidden=true;
   }
  }catch(_){
+  ensureEtaTicker(false);
   if(box)box.hidden=true;
  }
  syncPollTimer=setTimeout(pollSyncProgress,document.visibilityState==='visible'?25000:45000);
