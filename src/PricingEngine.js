@@ -29,7 +29,7 @@ export function isNonRoomProgram(p){
  if(p.kind==='addon_service')return true;
  const t=normFold(p.title??p.label);
  if(!t)return false;
- return /\b(?:DICH VU AN UONG|AN UONG DAT THEM|BANG GIA BUA AN|BUA AN DAT THEM|GALA DINNER|PHU THU|GIUONG PHU|EXTRA BED|CHINH SACH TRE EM|BANG PHU THU|XE DUA DON|DICH VU SPA|VE VUI CHOI|DICH VU BO SUNG|DICH VU DAT THEM)\b/.test(t)
+ return /\b(?:DICH VU AN UONG|AN UONG DAT THEM|BANG GIA BUA AN|BUA AN DAT THEM|GALA DINNER|PHU THU|GIUONG PHU|EXTRA BED|CHINH SACH TRE EM|BANG PHU THU|XE DUA DON|DICH VU SPA|VE VUI CHOI|DICH VU BO SUNG|DICH VU DAT THEM|FB CREDIT|F\s*&\s*B CREDIT|TIN DUNG AM THUC)\b/.test(t)
   && !/\b(?:GIA PHONG|BANG GIA PHONG|HOP DONG|PROMOTION|COMMIT|VOUCHER PHONG|COMBO PHONG|FAMILY PACKAGE)\b/.test(t);
 }
 export function isSurchargeColumn(colLabel,rate){
@@ -37,13 +37,14 @@ export function isSurchargeColumn(colLabel,rate){
  if(rate&&rate.unit==='VND/person/meal')return true;
  const t=normFold(colLabel??rate?.colLabel);
  if(!t)return false;
+ if(/\b(?:GIAI DOAN PHU THU|MUC UU DAI|SOFA BED|SO LUONG|TRE DUOI \d+|NGUOI LON\s*\(TU \d+ TUOI)\b/.test(t))return true;
  return /\b(?:PHU THU|SURCHARGE|GIUONG PHU|EXTRA BED|GALA|BUA AN|AN SANG DAT THEM|TRE EM|NGUOI THU 3|TIN DUNG|CREDIT|GIAM TRUC TIEP|PHI DICH VU|NET)\b/.test(t)
-  && !/(?:GOI PHONG|PACKAGE|N\d+D|GIAI DOAN PHU THU|BAO GOM PHU THU)/.test(t);
+  && !/(?:GOI PHONG|PACKAGE|N\d+D|BAO GOM PHU THU)/.test(t);
 }
 export function isNonRoomRowName(room){
  const t=normFold(room);
  if(!t)return true;
- return /^(?:AN SANG|AN TRUA|AN TOI|BUA SANG|BUA TRUA|BUA TOI|BUFFET|PHU THU|GIUONG PHU|EXTRA BED|TRE EM|NGUOI LON THEM|NGUOI THU 3|GALA|XE DUA DON|DON TIEN|SPA|MASSAGE|VE VUI CHOI|PHI DICH VU)\b/.test(t);
+ return /^(?:AN SANG|AN TRUA|AN TOI|BUA SANG|BUA TRUA|BUA TOI|BUFFET|PHU THU|GIUONG PHU|EXTRA BED|BUNKBED|BUNK BED|SURCHARGES?\b|TRE EM|NGUOI LON THEM|NGUOI THU 3|GALA|XE DUA DON|DON TIEN|SPA|MASSAGE|VE VUI CHOI|PHI DICH VU)\b/.test(t);
 }
 export function computeSafeMinRoomPrice(hotel){
  if(!hotel||typeof hotel!=='object')return null;
@@ -55,9 +56,13 @@ export function computeSafeMinRoomPrice(hotel){
    for(const tbl of (p.prices||[])){
     for(const row of (tbl.rows||[])){
      if(isNonRoomRowName(row?.room))continue;
-     for(const r of (row?.rates||[])){
-      if(!r||isSurchargeColumn(r.colLabel,r))continue;
-      if(integer(r.amount,300000,limit)&&r.amount<min)min=r.amount;
+     const validRowRates=(row?.rates||[]).filter(r=>r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,300000,limit));
+     const maxRowAmt=validRowRates.reduce((m,r)=>Math.max(m,r.amount),0);
+     for(const r of validRowRates){
+      // Row-relative guard: a <650k weekend/holiday column next to >=1.1M room rates is an add-on surcharge, NOT a room night rate!
+      const colN=normFold(r.colLabel);
+      if(r.amount<650000&&maxRowAmt>=1100000&&/\b(?:CUOI TUAN|WEEKEND|NGAY LE|HOLIDAY|LE TET|PHU THU|SURCHARGE)\b/.test(colN))continue;
+      if(r.amount<min)min=r.amount;
      }
     }
    }
