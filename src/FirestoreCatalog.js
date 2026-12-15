@@ -556,6 +556,43 @@ export class FirestoreCatalog {
     return null;
   }
 
+  async fetchSyncProgress() {
+    try {
+      const doc = await this._getDoc('portal_public/sync_progress');
+      if (!doc) return { active: false, percent: 100, doneWeight: 0, totalWeight: 0, pendingCount: 0, updatedAt: '' };
+      return {
+        active: doc.active === true,
+        percent: Math.min(100, Math.max(0, Math.round(Number(doc.percent ?? 100)))),
+        doneWeight: Number(doc.doneWeight || 0),
+        totalWeight: Number(doc.totalWeight || 0),
+        pendingCount: Number(doc.pendingCount || 0),
+        updatedAt: String(doc.updatedAt || '')
+      };
+    } catch (_) {
+      return { active: false, percent: 100, doneWeight: 0, totalWeight: 0, pendingCount: 0, updatedAt: '' };
+    }
+  }
+
+  async manageHotelPhotosRemote(appsScriptUrl, payload) {
+    if (!appsScriptUrl || !payload?.idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+    const res = await this.fetcher(appsScriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      mode: 'cors',
+      credentials: 'omit',
+      cache: 'no-store',
+      body: JSON.stringify({ ...payload, action: 'webManageHotelPhotos' }),
+      signal: AbortSignal.timeout(45000)
+    });
+    const text = await res.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch (_) {}
+    if (!res.ok || parsed?.ok === false) {
+      throw Object.assign(Error(parsed?.error || 'PHOTO_MANAGE_FAILED'), { status: parsed?.status || res.status });
+    }
+    return parsed || { ok: true };
+  }
+
   async fetchAllotmentSyncStatus() {
     try {
       const doc = await this._getDoc('portal_public/allotment_sync_status');

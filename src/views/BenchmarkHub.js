@@ -319,6 +319,7 @@ export function createBenchmarkHub(host, opts) {
   };
   let slideTimer = null;
   let detailRenderSeq = 0;
+  let lastLeftScrollTop = 0;
   const detachImg = [];
 
   const clearImgDetachers = () => { while (detachImg.length) detachImg.pop()(); };
@@ -1259,22 +1260,239 @@ export function createBenchmarkHub(host, opts) {
     mobPriceStrong.textContent = formatShortStart(verifiedMin);
     if (mobLeft.firstChild) mobLeft.firstChild.textContent = Number.isSafeInteger(verifiedMin) ? 'Giá CTV từ' : 'Giá phòng';
 
-    // Build unified photo album list (extracted Google Drive photos + manual Design Studio / AI photos)
+    const readAndCompressImage = (file) => new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onerror = () => reject(Error('READ_FAIL'));
+      fr.onload = () => {
+        const rawUrl = String(fr.result || '');
+        if (!file.type.startsWith('image/') || rawUrl.length <= 1400000) { resolve(rawUrl); return; }
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1600;
+          const sc = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const cv = document.createElement('canvas');
+          cv.width = Math.max(1, Math.round(img.width * sc));
+          cv.height = Math.max(1, Math.round(img.height * sc));
+          cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+          resolve(cv.toDataURL('image/jpeg', 0.86));
+        };
+        img.onerror = () => resolve(rawUrl);
+        img.src = rawUrl;
+      };
+      fr.readAsDataURL(file);
+    });
+
+    const openHotelPhotoEditorModal = (hotelObj, fullObj, currentList) => {
+      const prevDlg = document.getElementById('tt-photo-mgr-dialog');
+      if (prevDlg) prevDlg.remove();
+      const dlg = el('dialog', undefined, 'compare-dialog tt-photo-mgr-dialog');
+      dlg.id = 'tt-photo-mgr-dialog';
+      const hd = el('header', undefined, 'dialog-head');
+      hd.append(el('h2', `Sửa ảnh khách sạn — ${hotelObj.hotelName}`));
+      const closeBtn = btn('Đóng', () => dlg.close(), 'action soft');
+      hd.append(closeBtn);
+      dlg.append(hd);
+
+      const body = el('div', undefined, 'compare-body tt-photo-mgr-body');
+      let working = currentList.map(p => ({ ...p }));
+      const stat = el('p', '', 'p4note');
+      stat.setAttribute('role', 'status');
+
+      const topBar = el('div', undefined, 'tt-pm-topbar');
+      const fileIn = el('input');
+      fileIn.type = 'file';
+      fileIn.accept = 'image/jpeg,image/png,image/webp';
+      fileIn.multiple = true;
+      fileIn.hidden = true;
+      const uploadBtn = btn('Thêm ảnh từ máy', () => fileIn.click(), 'action p4primary');
+      const aiBtn = btn('Tìm ảnh AI (0đ)', () => {
+        dlg.close();
+        opts.onOpenAiPhotoHelper?.({
+          hotel: { ...hotelObj, website: fullObj.website || hotelObj.website || '', address: fullObj.address || hotelObj.address || '' },
+          currentCount: working.length,
+          existingAlbumUrl: fullObj.albumUrl || ''
+        });
+      }, 'action soft');
+      const saveOrderBtn = btn('Lưu thứ tự ảnh', async () => {
+        if (typeof opts.onSaveHotelPhotoOrder !== 'function') return;
+        saveOrderBtn.disabled = true;
+        stat.textContent = 'Đang lưu thứ tự ảnh lên Web…';
+        try {
+          await opts.onSaveHotelPhotoOrder(hotelObj.id, working.map(x => x.url));
+          stat.textContent = 'Đã lưu thứ tự ảnh.';
+          renderHotelDetail(rightPane, hotelObj);
+          dlg.close();
+        } catch (err) {
+          stat.textContent = 'Chưa lưu được thứ tự ảnh: ' + (err?.message || 'Lỗi kết nối.');
+        } finally {
+          saveOrderBtn.disabled = false;
+        }
+      }, 'action p4primary');
+      topBar.append(fileIn, uploadBtn, aiBtn, saveOrderBtn);
+
+      const grid = el('div', undefined, 'tt-pm-grid');
+      const drawGrid = () => {
+        grid.replaceChildren();
+        if (!working.length) {
+          grid.append(el('p', 'Khách sạn chưa có ảnh nào. Bấm "Thêm ảnh từ máy" để tải ảnh lên.', 'p4note'));
+          return;
+        }
+        working.forEach((p, idx) => {
+          const item = el('div', undefined, 'tt-pm-card' + (idx === 0 ? ' cover' : ''));
+          const thumb = el('img', undefined, 'tt-pm-img');
+          thumb.src = p.thumb || p.url;
+          thumb.alt = p.name || `Ảnh ${idx + 1}`;
+          const meta = el('div', undefined, 'tt-pm-meta');
+          meta.append(
+            el('strong', idx === 0 ? 'Ảnh bìa (#1)' : `Ảnh #${idx + 1}`),
+            el('small', p.group || 'Album khách sạn')
+          );
+          const acts = el('div', undefined, 'tt-pm-acts');
+          if (idx > 0) {
+            acts.append(
+              btn('Đặt bìa', () => {
+                const picked = working.splice(idx, 1)[0];
+                working.unshift(picked);
+                drawGrid();
+              }, 'action soft'),
+              btn('Lên', () => {
+                const tmp = working[idx - 1];
+                working[idx - 1] = working[idx];
+                working[idx] = tmp;
+                drawGrid();
+              }, 'action soft')
+            );
+          }
+          if (idx < working.length - 1) {
+            acts.append(btn('Xuống', () => {
+              const tmp = working[idx + 1];
+              working[idx + 1] = working[idx];
+              working[idx] = tmp;
+              drawGrid();
+            }, 'action soft'));
+          }
+          const delBtn = btn('Xóa', async () => {
+            if (!window.confirm('Xóa ảnh này khỏi Web và chuyển file trên Google Drive (nếu có) vào Thùng rác?')) return;
+            delBtn.disabled = true;
+            stat.textContent = 'Đang xóa ảnh trên Web & Google Drive…';
+            try {
+              const isDriveOrUrl = Boolean(p.id || p.url);
+              if (isDriveOrUrl && typeof opts.onManageHotelPhoto === 'function') {
+                const res = await opts.onManageHotelPhoto({
+                  hotelId: hotelObj.id,
+                  mode: 'delete',
+                  fileId: p.id || '',
+                  photoUrl: p.url || ''
+                });
+                if (Array.isArray(res?.albumPhotos)) {
+                  fullObj.albumPhotos = res.albumPhotos;
+                  fullObj.thumbnail = res.thumbnail || res.albumPhotos[0]?.thumb || null;
+                }
+              }
+              working = working.filter((_, wi) => wi !== idx);
+              const hmCur = state.siteContent.design?.hotelMedia?.[hotelObj.id];
+              if (hmCur && Array.isArray(hmCur.gallery)) {
+                hmCur.gallery = hmCur.gallery.filter(u => u !== p.url);
+              }
+              if (typeof opts.onSaveHotelPhotoOrder === 'function') {
+                await opts.onSaveHotelPhotoOrder(hotelObj.id, working.map(x => x.url));
+              }
+              stat.textContent = 'Đã xóa ảnh (file Drive đã chuyển vào Thùng rác 30 ngày).';
+              drawGrid();
+              renderHotelDetail(rightPane, hotelObj);
+            } catch (err) {
+              delBtn.disabled = false;
+              stat.textContent = 'Không xóa được ảnh: ' + (err?.message || 'Kiểm tra quyền hoặc kết nối.');
+            }
+          }, 'action tt-pm-del');
+          acts.append(delBtn);
+          item.append(thumb, meta, acts);
+          grid.append(item);
+        });
+      };
+
+      fileIn.onchange = async () => {
+        const files = [...(fileIn.files || [])].slice(0, 10);
+        if (!files.length) return;
+        uploadBtn.disabled = true;
+        saveOrderBtn.disabled = true;
+        try {
+          for (let fi = 0; fi < files.length; fi++) {
+            stat.textContent = `Đang tải ảnh ${fi + 1}/${files.length} lên Google Drive & Web…`;
+            const dataUrl = await readAndCompressImage(files[fi]);
+            const out = await opts.onManageHotelPhoto?.({
+              hotelId: hotelObj.id,
+              mode: 'upload',
+              dataUrl,
+              fileName: files[fi].name || hotelObj.hotelName,
+              albumUrl: fullObj.albumUrl || ''
+            });
+            if (out?.uploadedFile?.url) {
+              working.unshift(out.uploadedFile);
+              fullObj.albumPhotos = [out.uploadedFile, ...(Array.isArray(fullObj.albumPhotos) ? fullObj.albumPhotos.filter(x => x.id !== out.uploadedFile.id) : [])];
+            }
+          }
+          if (typeof opts.onSaveHotelPhotoOrder === 'function') {
+            await opts.onSaveHotelPhotoOrder(hotelObj.id, working.map(x => x.url));
+          }
+          stat.textContent = `Đã tải xong ${files.length} ảnh mới vào Album.`;
+          drawGrid();
+          renderHotelDetail(rightPane, hotelObj);
+        } catch (err) {
+          stat.textContent = 'Chưa tải được ảnh: ' + (err?.message || 'Kiểm tra quyền Quản trị viên.');
+        } finally {
+          fileIn.value = '';
+          uploadBtn.disabled = false;
+          saveOrderBtn.disabled = false;
+        }
+      };
+
+      body.append(topBar, stat, grid);
+      dlg.append(body);
+      document.body.append(dlg);
+      dlg.addEventListener('close', () => dlg.remove());
+      drawGrid();
+      dlg.showModal();
+    };
+
+    // Build unified photo album list (extracted Google Drive photos + manual Design Studio / AI photos + Admin custom order)
     const drivePhotos = Array.isArray(full.albumPhotos) ? full.albumPhotos.filter(p => p && p.url) : [];
-    const albumPhotos = [...drivePhotos];
-    const seenUrls = new Set(albumPhotos.map(p => p.url));
+    const baseAlbumPhotos = [...drivePhotos];
+    const seenUrls = new Set(baseAlbumPhotos.map(p => p.url));
     for (const u of manualImgs) {
-      if (!seenUrls.has(u)) { seenUrls.add(u); albumPhotos.push({ id: u, url: u, thumb: u, name: hotel.hotelName, group: 'Ảnh nổi bật' }); }
+      if (!seenUrls.has(u)) { seenUrls.add(u); baseAlbumPhotos.push({ id: u, url: u, thumb: u, name: hotel.hotelName, group: 'Ảnh nổi bật' }); }
+    }
+    let albumPhotos = baseAlbumPhotos;
+    if (Array.isArray(hm.orderedUrls) && hm.orderedUrls.length) {
+      const rankMap = new Map(hm.orderedUrls.map((u, idx) => [u, idx]));
+      albumPhotos = [...baseAlbumPhotos].sort((a, b) => {
+        const ra = rankMap.has(a.url) ? rankMap.get(a.url) : 9999;
+        const rb = rankMap.has(b.url) ? rankMap.get(b.url) : 9999;
+        return ra - rb;
+      });
     }
     const hasAlbum = albumPhotos.length > 0 || Boolean(full.albumUrl);
     if (!hasAlbum) state.detailView = 'rates';
 
-    if (hasAlbum) {
+    if (hasAlbum || canManagePhotos) {
       innerTabBar.hidden = false;
-      innerTabBar.replaceChildren(
-        btn('Bảng giá & Chính sách', () => { state.detailView = 'rates'; renderHotelDetail(rightPane, hotel); }, state.detailView === 'rates' ? 'tt-dtab active' : 'tt-dtab'),
-        btn(albumPhotos.length ? `Album ảnh (${albumPhotos.length})` : 'Album ảnh', () => { state.detailView = 'album'; renderHotelDetail(rightPane, hotel); }, state.detailView === 'album' ? 'tt-dtab active' : 'tt-dtab')
-      );
+      const tabEls = [];
+      tabEls.push(btn('Bảng giá & Chính sách', () => { state.detailView = 'rates'; renderHotelDetail(rightPane, hotel); }, state.detailView === 'rates' ? 'tt-dtab active' : 'tt-dtab'));
+      if (hasAlbum) {
+        tabEls.push(btn(albumPhotos.length ? `Album ảnh (${albumPhotos.length})` : 'Album ảnh', () => { state.detailView = 'album'; renderHotelDetail(rightPane, hotel); }, state.detailView === 'album' ? 'tt-dtab active' : 'tt-dtab'));
+      }
+      if (full.albumUrl && /^https?:\/\//i.test(full.albumUrl)) {
+        const openOrig = el('a', 'Mở Album gốc', 'action soft tt-dtab-util');
+        openOrig.href = full.albumUrl;
+        openOrig.target = '_blank';
+        openOrig.rel = 'noopener noreferrer';
+        const copyOrig = btn('Sao chép link ảnh', () => opts.onCopy(full.albumUrl), 'action soft tt-dtab-util');
+        tabEls.push(openOrig, copyOrig);
+      }
+      if (canManagePhotos) {
+        tabEls.push(btn('Sửa ảnh khách sạn', () => openHotelPhotoEditorModal(hotel, full, albumPhotos), 'action p4primary tt-dtab-edit-photo'));
+      }
+      innerTabBar.replaceChildren(...tabEls);
     }
 
     detailBody.replaceChildren();
@@ -1438,6 +1656,7 @@ export function createBenchmarkHub(host, opts) {
       }
       detailBody.append(albumSec);
       btnShot.disabled = true;
+      opts.onDetailSettled?.();
       return;
     }
 
@@ -1476,37 +1695,6 @@ export function createBenchmarkHub(host, opts) {
         bento.append(tile);
       });
       detailBody.append(bento);
-    }
-
-    // 2b. Thanh Ảnh & Liên kết Album chuẩn cổng lữ hành chuyên nghiệp (hiện rõ link mở Album gốc + Sao chép link gửi khách)
-    if (albumPhotos.length > 0 || (full.albumUrl && /^https?:\/\//i.test(full.albumUrl))) {
-      const albBar = el('div', undefined, 'tt-album-link-bar');
-      const albInfo = el('div', undefined, 'tt-alb-info');
-      const albTitle = albumPhotos.length > 0
-        ? `Thư viện ảnh khách sạn (${albumPhotos.length} ảnh)`
-        : 'Thư viện ảnh gốc khách sạn';
-      albInfo.append(el('strong', albTitle));
-      if (full.albumUrl && /^https?:\/\//i.test(full.albumUrl)) {
-        const hostLbl = (() => { try { return new URL(full.albumUrl).hostname.replace(/^www\./, ''); } catch { return ''; } })();
-        if (hostLbl) albInfo.append(el('small', hostLbl));
-      }
-      const albActs = el('div', undefined, 'tt-alb-acts');
-      if (albumPhotos.length > 0) {
-        albActs.append(btn(`Xem bộ ảnh (${albumPhotos.length})`, () => {
-          state.detailView = 'album';
-          renderHotelDetail(rightPane, hotel);
-        }, 'action soft'));
-      }
-      if (full.albumUrl && /^https?:\/\//i.test(full.albumUrl)) {
-        const openOrig = el('a', 'Mở Album gốc', 'action p4primary');
-        openOrig.href = full.albumUrl;
-        openOrig.target = '_blank';
-        openOrig.rel = 'noopener noreferrer';
-        const copyOrig = btn('Sao chép link ảnh', () => opts.onCopy(full.albumUrl), 'action soft');
-        albActs.append(openOrig, copyOrig);
-      }
-      albBar.append(albInfo, albActs);
-      detailBody.append(albBar);
     }
 
     // 3. Google Sheet Mẫu 04 Frame (exact Ville De Mont style from Địa chỉ/Hotline downwards!)
@@ -2009,6 +2197,7 @@ export function createBenchmarkHub(host, opts) {
     } else {
       btnShot.disabled = true;
     }
+    opts.onDetailSettled?.();
   }
 
   function selectHotel(hotelId) {
@@ -2017,11 +2206,40 @@ export function createBenchmarkHub(host, opts) {
     if (state.selectedId !== hotelId) { state.markup = 0; state.customMarkup = ''; state.detailView = 'rates'; }
     state.selectedId = hotelId;
     state.selectedItemKind = 'hotel';
+    const existingLeft = host.querySelector('.tt-split-left');
+    const existingRight = host.querySelector('.tt-split-right');
+    const existingSplit = host.querySelector('.tt-split');
+    if (existingLeft && !existingLeft.hidden && existingRight && existingSplit) {
+      lastLeftScrollTop = existingLeft.scrollTop;
+      existingSplit.classList.add('has-selection');
+      existingLeft.querySelectorAll('.tt-left-card').forEach(c => {
+        c.classList.toggle('active', c.dataset.itemId === hotelId);
+      });
+      const voucherCount = state.hotels.filter(x => (x.specialTypes || []).some(k => ['commit', 'voucher', 'top_account'].includes(k))).length;
+      const invCount = (state.siteContent.inventory || []).length + allotmentFundCount;
+      const ltCount = (state.siteContent.landtours || []).filter(x => x && x.active !== false).length;
+      const ticketCount = (state.siteContent.tickets || []).filter(x => x && x.active !== false).length;
+      opts.onStateChange?.({
+        tab: state.tab,
+        selectedId: state.selectedId,
+        selectedItemKind: state.selectedItemKind,
+        detailView: state.detailView,
+        q: state.q,
+        province: state.province,
+        selectedTitle: h.hotelName,
+        counts: { hotels: state.hotels.length, inventory: invCount, voucher: voucherCount, landtours: ltCount, tickets: ticketCount }
+      });
+      renderHotelDetail(existingRight, h);
+      existingLeft.scrollTop = lastLeftScrollTop;
+      return;
+    }
     draw();
   }
 
   function draw() {
     stopSlider();
+    const prevLeft = host.querySelector('.tt-split-left');
+    if (prevLeft) lastLeftScrollTop = prevLeft.scrollTop;
     host.replaceChildren();
 
     const voucherCount = state.hotels.filter(h => (h.specialTypes || []).some(k => ['commit', 'voucher', 'top_account'].includes(k))).length;
@@ -2058,7 +2276,13 @@ export function createBenchmarkHub(host, opts) {
     searchIn.value = state.q;
     searchIn.oninput = () => {
       state.q = searchIn.value;
-      if (!hideHotelSearch) renderLeftList();
+      if (!hideHotelSearch) {
+      renderLeftList();
+      if (lastLeftScrollTop > 0) {
+        left.scrollTop = lastLeftScrollTop;
+        requestAnimationFrame(() => { left.scrollTop = lastLeftScrollTop; });
+      }
+    }
       if (state.tab === 'landtours' && !state.selectedId) renderLandtoursGrid(right);
       opts.onFilterChange?.({ q: state.q, province: state.province });
     };
@@ -2077,7 +2301,13 @@ export function createBenchmarkHub(host, opts) {
     provSel.value = state.province;
     provSel.onchange = () => {
       state.province = provSel.value;
-      if (!hideHotelSearch) renderLeftList();
+      if (!hideHotelSearch) {
+      renderLeftList();
+      if (lastLeftScrollTop > 0) {
+        left.scrollTop = lastLeftScrollTop;
+        requestAnimationFrame(() => { left.scrollTop = lastLeftScrollTop; });
+      }
+    }
       opts.onFilterChange?.({ q: state.q, province: state.province });
     };
     // v4.10: Ẩn hoàn toàn khung tìm kiếm khách sạn & cột trái "0 khách sạn" khi mở tab Vé máy bay hoặc Vé vui chơi!
@@ -2107,6 +2337,7 @@ export function createBenchmarkHub(host, opts) {
           const minP = prices.length ? Math.min(...prices) : null;
           const item = el('button', undefined, 'tt-left-card' + (state.selectedItemKind === 'landtour' && state.selectedId === lt.id ? ' active' : ''));
           item.type = 'button';
+          item.dataset.itemId = lt.id;
           const thumb = el('div', undefined, 'tt-lc-thumb');
           const imgUrl = normalizeMediaUrl(lt.thumbnail);
           if (imgUrl) { const im = el('img'); im.src = imgUrl; im.alt = lt.title || ''; im.loading = 'lazy'; thumb.append(im); }
@@ -2131,6 +2362,7 @@ export function createBenchmarkHub(host, opts) {
             const minP = prices.length ? Math.min(...prices) : null;
             const item = el('button', undefined, 'tt-left-card' + (state.selectedItemKind === 'inv' && state.selectedId === inv.id ? ' active' : ''));
             item.type = 'button';
+            item.dataset.itemId = inv.id;
             const info = el('div', undefined, 'tt-lc-info');
             info.append(el('strong', inv.title), el('small', [inv.province, inv.roomType].filter(Boolean).join(' · ')));
             const pr = el('div', undefined, 'tt-lc-price');
@@ -2159,6 +2391,7 @@ export function createBenchmarkHub(host, opts) {
 
         const card = el('button', undefined, 'tt-left-card' + (state.selectedItemKind === 'hotel' && state.selectedId === h.id ? ' active' : ''));
         card.type = 'button';
+        card.dataset.itemId = h.id;
 
         const thumb = el('div', undefined, 'tt-lc-thumb');
         if (thumbUrl) {
@@ -2204,7 +2437,13 @@ export function createBenchmarkHub(host, opts) {
       }
     }
 
-    if (!hideHotelSearch) renderLeftList();
+    if (!hideHotelSearch) {
+      renderLeftList();
+      if (lastLeftScrollTop > 0) {
+        left.scrollTop = lastLeftScrollTop;
+        requestAnimationFrame(() => { left.scrollTop = lastLeftScrollTop; });
+      }
+    }
 
     // Render Right Pane
     if (state.selectedId && state.selectedItemKind === 'inv') {
@@ -2257,9 +2496,9 @@ export function createBenchmarkHub(host, opts) {
       if (id) selectHotel(id);
       else { state.selectedId = null; draw(); }
     },
-    setTab(tab) { state.tab = tab; state.selectedId = null; state.detailView = 'rates'; draw(); },
+    setTab(tab) { lastLeftScrollTop = 0; state.tab = tab; state.selectedId = null; state.detailView = 'rates'; draw(); },
     goBack() { state.selectedId = null; state.markup = 0; state.customMarkup = ''; state.detailView = 'rates'; draw(); },
-    goHome() { state.selectedId = null; state.tab = 'hotels'; state.q = ''; state.province = ''; state.markup = 0; state.customMarkup = ''; state.detailView = 'rates'; draw(); },
+    goHome() { lastLeftScrollTop = 0; state.selectedId = null; state.tab = 'hotels'; state.q = ''; state.province = ''; state.markup = 0; state.customMarkup = ''; state.detailView = 'rates'; draw(); },
     restoreSnapshot(snap) {
       if (!snap || typeof snap !== 'object') return false;
       const validTabs = ['hotels', 'inventory', 'voucher', 'landtours', 'tickets', 'flights_link'];

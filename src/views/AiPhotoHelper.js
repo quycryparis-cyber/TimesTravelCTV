@@ -11,22 +11,20 @@ export function buildAiPhotoPrompt(hotel = {}) {
   const place = String(hotel.province || hotel.area || hotel.address || 'Việt Nam').trim();
   const stars = hotel.stars ? `${hotel.stars} sao` : 'Khách sạn / Resort';
   const website = hotel.website ? String(hotel.website).trim() : '';
+  const existingAlbum = hotel.albumUrl ? String(hotel.albumUrl).trim() : '';
   return [
-    'Tôi đang bổ sung album ảnh thực tế cho khách sạn trên cổng đại lý du lịch Times Travel:',
-    `- Tên khách sạn: ${name}`,
+    'QUY TẮC CHO AI CHỌN ẢNH HIỂN THỊ TRÊN WEB CTV TIMES TRAVEL:',
+    `- Sản phẩm: ${name}`,
     `- Khu vực / Tỉnh thành: ${place}`,
     `- Hạng sao: ${stars}`,
     website ? `- Website chính thức tham khảo: ${website}` : null,
+    existingAlbum ? `- Album đã gắn: ${existingAlbum}` : null,
     '',
-    'Yêu cầu:',
-    '1. Tìm giúp tôi TỐI THIỂU 5–8 ẢNH THẬT độ phân giải cao của chính khách sạn này (không dùng ảnh vẽ AI, không dùng ảnh khách sạn khác), ưu tiên đủ các góc:',
-    '   - Toàn cảnh khách sạn / mặt tiền / kiến trúc nổi bật',
-    '   - Hồ bơi / bãi biển / cảnh quan check-in đẹp',
-    '   - 2–3 hạng phòng ngủ hoặc villa tiêu biểu',
-    '   - Sảnh / nhà hàng / tiện ích nổi bật',
-    '2. Cách trả kết quả (để tôi dán thẳng vào hệ thống):',
-    '   - Nếu bạn tìm được ảnh trực tiếp: trả về danh sách LINK ẢNH TRỰC TIẾP (đuôi .jpg/.png/.webp hoặc link ảnh gốc rõ nét), mỗi link 1 dòng kèm chú thích góc chụp.',
-    '   - Nếu bạn không trích xuất được link ảnh trực tiếp: trả về link trang thư viện ảnh chính thức của khách sạn hoặc các nguồn ảnh thực tế uy tín (Website khách sạn, Agoda, Booking, Google Maps) kèm tên góc ảnh để tôi lưu nhanh.'
+    '1. Chọn đúng nguồn. Chỉ lấy ảnh thật từ album đã gắn với sản phẩm (hoặc nguồn chính thức của khách sạn nếu chưa có album). Bỏ ảnh mờ, vỡ nét, quá tối, chỉnh màu gắt.',
+    '2. Chọn ảnh bìa bằng cách so ở kích thước điện thoại. Ưu tiên ảnh ngang, vừa nhìn đã biết điểm đẹp nhất của sản phẩm nằm ở đâu. Với khách sạn, chọn góc có nét riêng như hồ bơi nhìn ra biển, kiến trúc nổi bật hoặc phòng có tầm nhìn đẹp. Với tour, chọn khung cảnh hoặc trải nghiệm đặc trưng nhất trong lịch trình. Giữa hai ảnh cùng cảnh, chọn ảnh có ánh sáng tự nhiên, bố cục thoáng, ít chi tiết rối và chủ thể vẫn nguyên vẹn khi cắt khung. Ví dụ: ảnh hồ bơi thấy cả mặt nước, hàng cọ và biển phía sau đẹp hơn ảnh chụp sát vài chiếc ghế bên hồ.',
+    '3. Chọn 4 ảnh phụ để kể tiếp câu chuyện. Mỗi ảnh cho khách thấy một góc khác: khách sạn ưu tiên phòng, hồ bơi/cảnh quan, sảnh khách sạn, nhà hàng và một tiện ích đáng chú ý; tour ưu tiên các điểm dừng và trải nghiệm khác nhau. Với ảnh phòng, chọn góc thấy rõ giường, không gian và cửa sổ nếu có; có bồn tắm càng tốt. Xếp ảnh đẹp thứ hai ngay sau ảnh bìa, chọn bộ có màu sắc tự nhiên và đồng đều, không lặp góc.',
+    '',
+    'Trả về theo đúng thứ tự: 1 Ảnh Bìa + 4 Ảnh Phụ (tối thiểu 5 ảnh thật rõ nét, kèm link ảnh gốc mỗi dòng một link để tôi lưu vào Web).'
   ].filter(line => line !== null).join('\n');
 }
 

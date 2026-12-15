@@ -13,6 +13,10 @@ import {readAppState,patchAppState,clearAppState,shouldRestoreSavedState} from '
 
 let appStateRestoredOnce=false;
 let scrollSaveTimer=null;
+let pendingRestoreScroll=null;
+function captureLeftScroll(){
+ try{return Math.max(0,Math.round(document.querySelector('#tt-benchmark-hub .tt-split-left')?.scrollTop||0));}catch{return 0;}
+}
 function captureStayInputs(){
  return {
   hotelId:routeFrom().view==='stay'?(routeFrom().id||''):'',
@@ -39,6 +43,7 @@ function persistCurrentViewState(extra={}){
    q:hs.q||'',
    province:hs.province||'',
    stay:captureStayInputs(),
+   leftScrollTop:captureLeftScroll(),
    scrollY:window.scrollY||document.documentElement.scrollTop||0,
    ...extra
   });
@@ -46,12 +51,13 @@ function persistCurrentViewState(extra={}){
 }
 function scheduleScrollSave(){
  if(scrollSaveTimer)clearTimeout(scrollSaveTimer);
- scrollSaveTimer=setTimeout(()=>persistCurrentViewState(),250);
+ scrollSaveTimer=setTimeout(()=>persistCurrentViewState(),220);
 }
 window.addEventListener('scroll',scheduleScrollSave,{passive:true});
+document.addEventListener('scroll',e=>{if(e.target&&e.target.classList&&e.target.classList.contains('tt-split-left'))scheduleScrollSave();},{passive:true,capture:true});
 window.addEventListener('pagehide',()=>persistCurrentViewState());
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')persistCurrentViewState();});
-document.addEventListener('times-request-logout-code',()=>{appStateRestoredOnce=false;clearAppState();});
+document.addEventListener('times-request-logout-code',()=>{appStateRestoredOnce=false;pendingRestoreScroll=null;clearAppState();});
 
 const $=id=>document.getElementById(id);
 const fsClient=new FirestoreCatalog({projectId:'timestravelctv'});
@@ -955,8 +961,44 @@ async function refresh(manual=false,{auth=false,background=false}={}){
   else if(!background)await renderRoute({restore:{scroll:oldScroll,details:open}});
  }finally{busy=false;}
 }
-// v4.10: Tuyệt đối KHÔNG gọi refresh() gây vẽ lại DOM khi chuyển app/tab (visibilitychange); chỉ kiểm tra nền nhẹ mỗi 3 phút
+// v4.11: Tuyệt đối KHÔNG gọi refresh() gây vẽ lại DOM khi chuyển app/tab (visibilitychange); chỉ kiểm tra nền nhẹ mỗi 3 phút
 setInterval(()=>{if(document.visibilityState==='visible')refresh(false,{background:true});},180000);
+let wasSyncActive=false;
+let syncPollTimer=null;
+async function pollSyncProgress(){
+ if(syncPollTimer){clearTimeout(syncPollTimer);syncPollTimer=null;}
+ const box=$('tt-sync-progress'), lbl=$('tt-sp-label'), fill=$('tt-sp-fill');
+ const unlocked=Boolean(fbUserState.logged||(source&&(source.code||source.vaultKey||mode==='demo')));
+ if(!box||!unlocked){
+  if(box)box.hidden=true;
+  syncPollTimer=setTimeout(pollSyncProgress,15000);
+  return;
+ }
+ try{
+  const prog=await fsClient.fetchSyncProgress();
+  if(prog&&prog.active&&prog.percent<100){
+   wasSyncActive=true;
+   box.hidden=false;
+   if(lbl)lbl.textContent=`Đang đồng bộ dữ liệu (${prog.percent}%)`;
+   if(fill)fill.style.width=`${prog.percent}%`;
+   syncPollTimer=setTimeout(pollSyncProgress,5000);
+   return;
+  }
+  if(wasSyncActive){
+   wasSyncActive=false;
+   if(lbl)lbl.textContent='Đang đồng bộ dữ liệu (100%)';
+   if(fill)fill.style.width='100%';
+   setTimeout(()=>{if(box)box.hidden=true;},1200);
+   if(document.visibilityState==='visible')refresh(false,{background:true});
+  }else{
+   box.hidden=true;
+  }
+ }catch(_){
+  if(box)box.hidden=true;
+ }
+ syncPollTimer=setTimeout(pollSyncProgress,document.visibilityState==='visible'?25000:45000);
+}
+setTimeout(pollSyncProgress,1800);
 window.addEventListener('online',()=>{if(stale)refresh(true);});
 window.addEventListener('offline',()=>{if(mode!=='live')return;stale=true;status('error','Đang ngoại tuyến. Giữ bảng đã đọc; khóa sao chép và lưu ảnh.');renderRoute({restore:{scroll:window.scrollY,details:rules()}});});
 function options(select,items,selection,first='Tất cả'){
@@ -1256,6 +1298,51 @@ async function renderRoute({restore}={}){
      return tok?fsClient.fetchPilotAllotment(id,tok):null;
     },
     onOpenAiPhotoHelper:({hotel,currentCount,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl),
+    onManageHotelPhoto:async payload=>{
+     const tok=await fbUserState.getToken();
+     if(!tok)throw Error('Vui lòng đăng nhập lại bằng tài khoản quản trị hoặc nhân sự được cấp quyền.');
+     if(!source?.url)throw Error('Chưa cấu hình URL Web App đồng bộ Google Sheet.');
+     const out=await fsClient.manageHotelPhotosRemote(source.url,{...payload,idToken:tok});
+     if(payload?.hotelId){
+      const cached=source?.cache?.get?.(payload.hotelId);
+      if(cached&&Array.isArray(out.albumPhotos)){
+       cached.albumPhotos=out.albumPhotos;
+       cached.thumbnail=out.thumbnail||out.albumPhotos[0]?.thumb||null;
+      }
+      const listHit=list.find(x=>x.id===payload.hotelId);
+      if(listHit&&Array.isArray(out.albumPhotos)){
+       listHit.thumbnail=out.thumbnail||out.albumPhotos[0]?.thumb||null;
+       listHit.albumCount=out.albumPhotos.length;
+       listHit.hasAlbum=out.albumPhotos.length>0||Boolean(cached?.albumUrl);
+      }
+     }
+     return out;
+    },
+    onSaveHotelPhotoOrder:async(hotelId,orderedUrls)=>{
+     const tok=await fbUserState.getToken();
+     if(!tok)throw Error('Vui lòng đăng nhập lại bằng tài khoản quản trị hoặc nhân sự được cấp quyền.');
+     siteContent.design ||= {heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{}};
+     siteContent.design.hotelMedia ||= {};
+     const hm=siteContent.design.hotelMedia[hotelId] ||= {thumbnail:'',gallery:[],videoUrl:'',bestSeller:false,isNew:false,stopNote:''};
+     hm.orderedUrls=Array.isArray(orderedUrls)?orderedUrls:[];
+     hm.thumbnail=hm.orderedUrls[0]||'';
+     await fsClient.saveDesign(siteContent.design,tok);
+     const listHit=list.find(x=>x.id===hotelId);
+     if(listHit&&hm.thumbnail)listHit.thumbnail=hm.thumbnail;
+     return hm;
+    },
+    onDetailSettled:()=>{
+     if(pendingRestoreScroll){
+      const y=pendingRestoreScroll.scrollY||0;
+      const ly=pendingRestoreScroll.leftScrollTop||0;
+      pendingRestoreScroll=null;
+      if(ly>0){
+       const leftEl=document.querySelector('#tt-benchmark-hub .tt-split-left');
+       if(leftEl)leftEl.scrollTop=ly;
+      }
+      if(y>0)scrollRestore(y);
+     }
+    },
     onOpenLandtourEditor:tourId=>openDesignStudio('landtours',{editTourId:tourId}),
     onEditHotel:h=>openHotelEditDialog(h),
     onFilterChange:({q,province})=>persistCurrentViewState({q,province}),
@@ -1271,6 +1358,7 @@ async function renderRoute({restore}={}){
     }
    });
   }
+  const prevWinY=window.scrollY||0;
   benchmarkHub?.setData({hotels:list,siteContent});
   if(!appStateRestoredOnce&&list.length>0){
    appStateRestoredOnce=true;
@@ -1287,12 +1375,29 @@ async function renderRoute({restore}={}){
     }
     if(savedSnap.route&&savedSnap.route!=='hub'&&routes.includes(savedSnap.route)){
      go(savedSnap.route,savedSnap.routeArg||undefined,undefined,{replace:true});
-     if(savedSnap.scrollY>0)scrollRestore(savedSnap.scrollY);
+     if(savedSnap.scrollY>0)setTimeout(()=>scrollRestore(savedSnap.scrollY),280);
      return;
     }
+    pendingRestoreScroll={scrollY:savedSnap.scrollY||0,leftScrollTop:savedSnap.leftScrollTop||0};
     benchmarkHub?.restoreSnapshot(savedSnap);
-    if(savedSnap.scrollY>0)setTimeout(()=>scrollRestore(savedSnap.scrollY),260);
+    if(savedSnap.leftScrollTop>0){
+     requestAnimationFrame(()=>{
+      const leftEl=document.querySelector('#tt-benchmark-hub .tt-split-left');
+      if(leftEl)leftEl.scrollTop=savedSnap.leftScrollTop;
+     });
+    }
+    if(savedSnap.scrollY>0&&!savedSnap.selectedId){
+     setTimeout(()=>{
+      const y=pendingRestoreScroll?.scrollY||0;
+      pendingRestoreScroll=null;
+      if(y>0)scrollRestore(y);
+     },180);
+    }
    }
+  }else if(Number.isFinite(restore?.scroll)&&restore.scroll>0){
+   scrollRestore(restore.scroll);
+  }else if(prevWinY>0){
+   scrollRestore(prevWinY);
   }
   if(r.id)benchmarkHub?.openHotel(r.id);
  }

@@ -61,8 +61,10 @@ test('v3.5 AI Photo Helper (0đ): Prompt frame, 5 multi-AI targets, URL parser, 
   assert.match(prompt, /Sa Pa/);
   assert.match(prompt, /5 sao/);
   assert.match(prompt, /https:\/\/villedemont\.com/);
-  assert.match(prompt, /TỐI THIỂU 5–8 ẢNH THẬT/);
-  assert.match(prompt, /LINK ẢNH TRỰC TIẾP/);
+  assert.match(prompt, /QUY TẮC CHO AI CHỌN ẢNH HIỂN THỊ TRÊN WEB CTV/);
+  assert.match(prompt, /1\. Chọn đúng nguồn/);
+  assert.match(prompt, /2\. Chọn ảnh bìa bằng cách so ở kích thước điện thoại/);
+  assert.match(prompt, /3\. Chọn 4 ảnh phụ để kể tiếp câu chuyện/);
 
   const ids = AI_PHOTO_TARGETS.map(t => t.id);
   assert.deepEqual(ids, ['gemini', 'chatgpt', 'claude', 'perplexity', 'google_images']);

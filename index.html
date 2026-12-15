@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://lh3.googleusercontent.com" crossorigin>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>times travel. · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v4.10"><link rel="stylesheet" href="./assets/prompt4.css?v=v4.10"><link rel="stylesheet" href="./assets/pwa.css?v=v4.10">
+<title>times travel. · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v4.11"><link rel="stylesheet" href="./assets/prompt4.css?v=v4.11"><link rel="stylesheet" href="./assets/pwa.css?v=v4.11">
 </head><body class="prompt4 auth-locked tt-quiet-luxury" data-entry="hub">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
@@ -453,6 +453,10 @@
  </form></dialog>
  <dialog id="p6-chat" class="compare-dialog"><header class="dialog-head"><h2>Trợ lý AI tra cứu bảng giá</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body" id="p6-chat-body"></div></dialog>
  <dialog id="p6-support" class="compare-dialog"><header class="dialog-head"><h2>Gửi yêu cầu hỗ trợ / Phản ánh CSKH</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><form class="compare-body p4input" id="p6-support-form"><label>Chủ đề<input name="topic" maxlength="90" required></label><label>Nội dung<textarea name="description" maxlength="650" required></textarea></label><label>Mức độ<select name="priority"><option value="NORMAL">Thông thường</option><option value="URGENT">Khẩn cấp (báo Sales &amp; CSKH ngay)</option></select></label><button class="action p4primary" type="submit">Ghi nhận phản ánh</button><p id="p6-support-status" role="status"></p></form></dialog>
+ <div id="tt-sync-progress" class="tt-sync-progress" hidden role="status" aria-live="polite">
+  <div class="tt-sp-row"><span id="tt-sp-label">Đang đồng bộ dữ liệu (0%)</span></div>
+  <div class="tt-sp-track"><div id="tt-sp-fill" class="tt-sp-fill"></div></div>
+ </div>
  <div class="live" id="p4-live" role="status"></div>
  <footer class="company-footer">
   <div class="tt-footer-head"><span class="tt-wordmark tt-wordmark-dark">times travel<span>.</span></span><div><h2>Thông tin công ty</h2><p class="company-name">Times Travel - Du lịch nâng tầm trải nghiệm</p></div></div>
@@ -464,5 +468,5 @@
  </footer>
 </main>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v4.10"></script><script type="module" src="./assets/pwa.js?v=v4.10"></script>
+<script type="module" src="./assets/prompt4.js?v=v4.11"></script><script type="module" src="./assets/pwa.js?v=v4.11"></script>
 </body></html>

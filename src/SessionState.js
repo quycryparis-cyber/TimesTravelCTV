@@ -1,12 +1,17 @@
-/* TimesTravelCTV v4.7 | Persistent JSON Session & Route State
- * Giữ trọn bộ vị trí người dùng đang đứng (tab, khách sạn/tour, tìm kiếm/điểm đến, bộ lọc ngày, vị trí cuộn)
- * dưới dạng JSON trong localStorage. Chỉ xóa sạch khi người dùng bấm Đăng xuất. */
+/* TimesTravelCTV v4.11 | Session-Scoped JSON Route & Scroll State
+ * Giữ trọn bộ vị trí người dùng đang đứng (tab, khách sạn/tour, tìm kiếm/điểm đến, bộ lọc ngày,
+ * vị trí cuộn trang + cuộn danh sách cột trái) trong sessionStorage:
+ * - F5 / Reload hoặc chuyển qua tab/ứng dụng khác rồi quay lại -> giữ nguyên 100% vị trí & phiên.
+ * - Đóng hẳn tab hoặc đóng hẳn Web App (hoặc bấm Đăng xuất) -> tự xóa trắng và quay lại màn hình đăng nhập. */
 
 export const SESSION_STATE_KEY = 'timestravel.appState.v1';
 
 function getStorage(storageArg) {
   if (storageArg) return storageArg;
-  try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch (_) { return null; }
+  try {
+    try { if (typeof localStorage !== 'undefined') localStorage.removeItem(SESSION_STATE_KEY); } catch (_) {}
+    return typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+  } catch (_) { return null; }
 }
 
 export function shouldRestoreSavedState(rawHash) {
@@ -55,6 +60,8 @@ export function saveAppState(stateObj, storageArg) {
         segment: String(stateObj.stay.segment || 'FIT')
       } : null,
       scrollY: Math.max(0, Math.round(Number(stateObj.scrollY) || 0)),
+      leftScrollTop: Math.max(0, Math.round(Number(stateObj.leftScrollTop) || 0)),
+      detailScrollTop: Math.max(0, Math.round(Number(stateObj.detailScrollTop) || 0)),
       savedAt: new Date().toISOString()
     };
     st.setItem(SESSION_STATE_KEY, JSON.stringify(clean));
