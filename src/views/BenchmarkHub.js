@@ -11,6 +11,8 @@ import { renderSupportHomeBlock } from './SupportIntake.js';
 import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay, sanitizeCtvAllotmentExport } from '../AllotmentEngine.js';
 import { computeSafeMinRoomPrice } from '../PricingEngine.js';
 import { compressImageFile, packImageBatches } from '../utils/ImageCompressor.js';
+import { analyzeTableSchema, transformMobilePeriodTable, applyAutoFitColgroup, injectSafeWbr, enhanceDomTableAutoFit, isPriceValueText } from '../utils/tableAutoFit.js';
+import { mountLandtourDocViewer } from './LandtourDocViewer.js';
 
 export function splitHotlineAndWebsite(rawHotline, rawWebsite) {
   const normSite = (val) => {
@@ -673,6 +675,7 @@ export function createBenchmarkHub(host, opts) {
             tb.append(tr);
           }
           tbl.append(tb); w.append(tbl); body.append(w);
+          enhanceDomTableAutoFit(tbl);
         } else {
           const ul = el('ul', undefined, 'tt-policy-list');
           for (const pr of tk.prices) {
@@ -908,6 +911,7 @@ export function createBenchmarkHub(host, opts) {
               tb.append(tr);
             }
             tbl.append(tb); w.append(tbl); card.append(w);
+            enhanceDomTableAutoFit(tbl);
           }
           listWrap.append(card);
         }
@@ -974,6 +978,7 @@ export function createBenchmarkHub(host, opts) {
       tb.append(tr);
     });
     tbl.append(tb); w.append(tbl); card.append(w);
+    enhanceDomTableAutoFit(tbl);
     rightPane.append(card);
   }
 
@@ -1095,7 +1100,13 @@ export function createBenchmarkHub(host, opts) {
         tb.append(tr);
       }
       tbl.append(tb); w.append(tbl); card.append(w);
+      enhanceDomTableAutoFit(tbl);
     }
+
+    // Embedded 1:1 Google Doc Program Viewer (PA5+ Zero-PAT) immediately below Landtour title & rate table
+    const docHost = el('div', undefined, 'tt-lt-doc-host');
+    card.append(docHost);
+    mountLandtourDocViewer(docHost, lt, { gasExecUrl: opts.gasExecUrl || '' });
 
     if (lt.contentHtml) {
       const rich = el('div', undefined, 'tt-lt-richtext');
@@ -1687,6 +1698,7 @@ export function createBenchmarkHub(host, opts) {
               tb.append(tr);
             }
             tbl.append(tb); w.append(tbl); resultHost.append(w);
+            enhanceDomTableAutoFit(tbl);
           }
         };
         selRoom.onchange = evalNow; iFrom.onchange = evalNow; iTo.onchange = evalNow; iRooms.oninput = evalNow;
@@ -1920,6 +1932,11 @@ export function createBenchmarkHub(host, opts) {
         tb.append(tr);
       }
       tbl.append(tb);
+      const vpMode = isFullscreen ? 'fullscreen' : ((globalThis.innerWidth || 1024) <= 720 ? 'mobile' : 'desktop');
+      const boxW = isFullscreen
+        ? Math.max(760, (globalThis.innerWidth || 1280) - 48)
+        : Math.max(320, detailPaneWidth());
+      enhanceDomTableAutoFit(tbl, { viewportMode: vpMode, containerWidth: boxW });
       return tbl;
     };
 
@@ -2044,54 +2061,120 @@ export function createBenchmarkHub(host, opts) {
       });
     };
 
-    // Build sheetMirror 1:1 table DOM (preserves exact Sheet colspan/rowspan, full date/month/holiday headers & live CTV markup!)
-    const buildMirrorTableEl = (blk, isFullscreen = false) => {
+    const detailPaneWidth = () => {
+      const w = rightPane?.clientWidth || 0;
+      if (w >= 280) return Math.max(280, w - 36);
+      const vw = globalThis.innerWidth || 1024;
+      return vw <= 720 ? Math.max(320, vw - 28) : Math.max(680, Math.min(920, vw - 440));
+    };
+
+    // Build sheetMirror 1:1 table DOM (Auto-Fit Proportional Engine v5.1.0 + Mobile Period-Group Flattening, 0 emoji)
+    const buildMirrorTableEl = (blk, isFullscreen = false, explicitWidth = null) => {
       const rows = Array.isArray(blk?.rows) ? blk.rows : [];
       const hdrCount = Math.max(1, Math.min(Number(blk?.headerRows || 1), rows.length));
-      const maxCols = rows.reduce((m, r) => Math.max(m, (r || []).reduce((s, c) => s + (Number(c?.cs) || 1), 0)), 1);
-      const tbl = el('table', undefined, `p4table tt-sheet-rate-table tt-mirror-table${maxCols >= 5 ? ' tt-many-cols' : ''}${blk.isRoomRateTable ? ' tt-mirror-room-tbl' : ' tt-mirror-sub-tbl'}${isFullscreen ? ' tt-ft-table' : ''}`);
+      const rawThead = rows.slice(0, hdrCount).map((row) => (row || []).map((cell) => ({
+        ...cell,
+        text: String(cell?.t || ''),
+        rowSpan: Math.max(1, Number(cell?.rs || 1) || 1),
+        colSpan: Math.max(1, Number(cell?.cs || 1) || 1),
+        isNumeric: false
+      })));
+      const rawTbody = rows.slice(hdrCount).map((row) => (row || []).map((cell) => {
+        const isNum = cell?.m === 1 && Number.isSafeInteger(cell?.n);
+        const displayText = isNum ? shortMoney(cell.n + state.markup) : String(cell?.t || '');
+        return {
+          ...cell,
+          text: displayText,
+          t: displayText,
+          rowSpan: Math.max(1, Number(cell?.rs || 1) || 1),
+          colSpan: Math.max(1, Number(cell?.cs || 1) || 1),
+          isNumeric: isNum || isPriceValueText(displayText)
+        };
+      }));
+
+      const vpMode = isFullscreen ? 'fullscreen' : ((globalThis.innerWidth || 1024) <= 720 ? 'mobile' : 'desktop');
+      const boxW = Number(explicitWidth) || (isFullscreen
+        ? Math.max(760, (globalThis.innerWidth || 1280) - 48)
+        : detailPaneWidth());
+
+      const rawModel = { theadRows: rawThead, tbodyRows: rawTbody };
+      const initialSchema = analyzeTableSchema(rawModel, { viewportMode: vpMode, containerWidth: boxW });
+      const activeModel = initialSchema.shouldFlattenPeriodOnMobile
+        ? transformMobilePeriodTable(rawModel, initialSchema)
+        : { flattened: false, colCount: initialSchema.colCount, theadRows: rawThead, tbodyRows: rawTbody };
+      const schema = activeModel.flattened
+        ? analyzeTableSchema(activeModel, { viewportMode: vpMode, containerWidth: boxW })
+        : initialSchema;
+
+      const tbl = el('table', undefined, `p4table tt-sheet-rate-table tt-mirror-table${schema.colCount >= 5 ? ' tt-many-cols' : ''}${blk.isRoomRateTable ? ' tt-mirror-room-tbl' : ' tt-mirror-sub-tbl'}${isFullscreen ? ' tt-ft-table' : ''}`);
       const thead = el('thead');
       const tbody = el('tbody');
-      rows.forEach((row, ri) => {
-        const isHdr = ri < hdrCount;
-        const tr = el('tr', undefined, isHdr ? 'tt-mirror-hdr-row' : undefined);
-        (row || []).forEach((cell, ci) => {
-          const isTh = isHdr || (ci === 0 && (row.length > 1));
-          const td = el(isTh ? 'th' : 'td');
-          if (isHdr) td.scope = 'col';
-          else if (ci === 0 && row.length > 1) td.scope = 'row';
-          if (Number(cell?.rs) > 1) td.rowSpan = Number(cell.rs);
-          if (Number(cell?.cs) > 1) td.colSpan = Number(cell.cs);
-          if (isHdr && ci === 0) td.className = 'tt-sheet-col-room';
-          else if (isHdr) td.className = 'tt-sheet-col-rate tt-mirror-full-hdr';
-          else if (ci === 0 && row.length > 1) td.className = 'tt-sheet-room-cell';
-          else if (cell?.m === 1 && Number.isSafeInteger(cell?.n)) td.className = 'tt-price-cell tt-sheet-num';
-          else if (/^\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnd|vnđ))?$/i.test(String(cell?.t || '').trim())) td.className = 'tt-price-cell tt-sheet-num';
-          else td.className = 'tt-mirror-cell';
 
-          if (cell?.b && !isHdr) td.classList.add('tt-mirror-bold');
-          if (cell?.m === 1 && Number.isSafeInteger(cell?.n)) {
-            td.textContent = shortMoney(cell.n + state.markup);
-            if (cell.u) td.title = `${shortMoney(cell.n + state.markup)} ${unitLabel(cell.u)}`;
-          } else {
-            const txt = String(cell?.t || '');
-            if (txt.includes('\n')) {
-              const parts = txt.split('\n');
-              parts.forEach((line, li) => {
-                if (li > 0) td.append(document.createElement('br'));
-                td.append(document.createTextNode(line));
-              });
-            } else {
-              td.textContent = txt || (isHdr ? '' : '—');
-            }
+      const renderRows = (rowList, isHdr) => {
+        rowList.forEach((row) => {
+          if (!isHdr && row.length === 1 && row[0]?.isPeriodGroupRow) {
+            const tr = el('tr', undefined, 'tt-period-group-row');
+            const th = el('th', row[0].text || '');
+            th.scope = 'colgroup';
+            th.colSpan = Math.max(1, Number(row[0].colSpan || schema.colCount));
+            tr.append(th);
+            tbody.append(tr);
+            return;
           }
-          tr.append(td);
+          const tr = el('tr', undefined, isHdr ? 'tt-mirror-hdr-row' : undefined);
+          let physC = 0;
+          (row || []).forEach((cell, ci) => {
+            const cs = Math.max(1, Number(cell?.colSpan ?? cell?.cs ?? 1) || 1);
+            const rs = Math.max(1, Number(cell?.rowSpan ?? cell?.rs ?? 1) || 1);
+            const colInfo = schema.columns[Math.min(physC, schema.columns.length - 1)];
+            const colType = colInfo?.type || 'MIXED_GENERIC';
+            const isTh = isHdr || (ci === 0 && row.length > 1 && cs === 1);
+            const td = el(isTh ? 'th' : 'td');
+            if (isHdr) td.scope = 'col';
+            else if (isTh) td.scope = 'row';
+            if (rs > 1) td.rowSpan = rs;
+            if (cs > 1) td.colSpan = cs;
+
+            const isStrictNum = cell?.m === 1 && Number.isSafeInteger(cell?.n);
+            const txt = String(cell?.text ?? cell?.t ?? '');
+            const isPriceLike = isStrictNum || isPriceValueText(txt);
+
+            if (isHdr && ci === 0) td.className = 'tt-sheet-col-room';
+            else if (isHdr) td.className = 'tt-sheet-col-rate tt-mirror-full-hdr';
+            else if (isTh) td.className = 'tt-sheet-room-cell';
+            else if (colType === 'MONEY_PRICE' && isPriceLike) td.className = 'tt-price-cell tt-sheet-num';
+            else if (colType === 'MONEY_PRICE' && txt.trim().length > 12) td.className = 'tt-price-note';
+            else if (isPriceLike) td.className = 'tt-price-cell tt-sheet-num';
+            else td.className = 'tt-mirror-cell';
+
+            if (cell?.b && !isHdr) td.classList.add('tt-mirror-bold');
+            if (schema.stickyColIndex === physC && cs === 1 && rs === 1 && (activeModel.flattened || !colInfo?.hasRowSpanGt1)) {
+              td.setAttribute('data-sticky-col', '1');
+            }
+
+            if (isStrictNum) {
+              td.innerHTML = injectSafeWbr(txt, 'MONEY_PRICE');
+              if (cell.u) td.title = `${txt} ${unitLabel(cell.u)}`;
+            } else if (txt) {
+              td.innerHTML = injectSafeWbr(txt, isHdr ? 'MIXED_GENERIC' : colType);
+            } else {
+              td.textContent = isHdr ? '' : '—';
+            }
+            tr.append(td);
+            physC += cs;
+          });
+          if (isHdr) thead.append(tr);
+          else tbody.append(tr);
         });
-        if (isHdr) thead.append(tr);
-        else tbody.append(tr);
-      });
+      };
+
+      renderRows(activeModel.theadRows, true);
+      renderRows(activeModel.tbodyRows, false);
       if (thead.childElementCount) tbl.append(thead);
       if (tbody.childElementCount) tbl.append(tbody);
+      applyAutoFitColgroup(tbl, schema, boxW);
+      tbl._ttAutoFitModel = activeModel;
+      tbl._ttAutoFitVpMode = vpMode;
       return tbl;
     };
 
@@ -2134,9 +2217,16 @@ export function createBenchmarkHub(host, opts) {
             mobBarRow.append(btn('Xem toàn bảng giá', () => openFullTableModal(() => buildMirrorTableEl(blk, true), tblTitle), 'tt-fulltable-trigger'));
             mirrorWrap.append(mobBarRow);
           }
-          const w = el('div', undefined, 'p4scroll tt-sheet-table-wrap');
-          w.append(buildMirrorTableEl(blk, false));
+          const w = el('div', undefined, 'p4scroll tt-sheet-table-wrap tt-table-viewport');
+          const builtTbl = buildMirrorTableEl(blk, false);
+          w.append(builtTbl);
           mirrorWrap.append(w);
+          // Re-sync overflow hint now that builtTbl is mounted inside its viewport wrapper
+          if (builtTbl._ttAutoFitModel) {
+            const curW = w.clientWidth || detailPaneWidth();
+            const refreshed = analyzeTableSchema(builtTbl._ttAutoFitModel, { viewportMode: builtTbl._ttAutoFitVpMode || 'desktop', containerWidth: curW });
+            applyAutoFitColgroup(builtTbl, refreshed, curW);
+          }
           if (blk.isRoomRateTable) {
             const units = [...new Set((blk.rows || []).flatMap(r => (r || []).map(c => c?.u ? unitLabel(c.u) : '')).filter(Boolean))];
             if (units.length) {
@@ -2164,6 +2254,22 @@ export function createBenchmarkHub(host, opts) {
         }
       }
       sheetFrame.append(mirrorWrap);
+      if (typeof globalThis.ResizeObserver === 'function') {
+        let roTimer = null;
+        const ro = new globalThis.ResizeObserver(() => {
+          if (roTimer) clearTimeout(roTimer);
+          roTimer = setTimeout(() => {
+            const paneW = detailPaneWidth();
+            for (const tEl of mirrorWrap.querySelectorAll('table[data-autofit="1"]')) {
+              if (!tEl._ttAutoFitModel) continue;
+              const nextS = analyzeTableSchema(tEl._ttAutoFitModel, { viewportMode: tEl._ttAutoFitVpMode || 'desktop', containerWidth: paneW });
+              applyAutoFitColgroup(tEl, nextS, paneW);
+            }
+          }, 120);
+        });
+        ro.observe(mirrorWrap);
+        detachImg.push(() => { if (roTimer) clearTimeout(roTimer); ro.disconnect(); });
+      }
     } else {
       for (const [progIdx, p] of progs.entries()) {
         const tables = applyMarkupToTables(buildRateTables(p), state.markup);

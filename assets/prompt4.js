@@ -10,6 +10,7 @@ import {openClientQuoteModal,openFbPostModal} from '../src/views/CtvTools.js';
 import {createCtvStore,renderCtvCorner} from '../src/views/CtvHub.js';
 import {openSupportModal} from '../src/views/SupportIntake.js';
 import {readAppState,patchAppState,clearAppState,shouldRestoreSavedState} from '../src/SessionState.js';
+import {enhanceDomTableAutoFit} from '../src/utils/tableAutoFit.js';
 
 const RUNTIME_ERR_KEY='tt-runtime-errors-v1';
 function recordRuntimeError(sourceTag, err, extra={}){
@@ -1216,6 +1217,7 @@ function appendTable(parent,head,rows){
  const body=node('tbody');
  for(const rr of rows){const row=node('tr');for(const [i,c] of rr.entries()){const el=node(i?'td':'th',typeof c==='number'?formatPrice(c):c??'—');if(!i)el.scope='row';row.append(el);}body.append(row);}
  table.append(body);w.append(table);parent.append(w);
+ enhanceDomTableAutoFit(table);
 }
 function boundImage(part,hotel,tables){
  const stat=node('p','', 'p4note');stat.setAttribute('role','status');
@@ -1285,6 +1287,7 @@ function showRaw(h){
    table.append(tr);
   }
   w.append(table);host.append(w);
+  enhanceDomTableAutoFit(table);
  }
  $('p4-raw').showModal();
 }
