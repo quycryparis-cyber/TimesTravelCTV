@@ -169,30 +169,105 @@ function blocked(lock, nights, params, allowReference=false){
  return [{code}];
 }
 const validIsoStr=(d,mo,y)=>{const u=new Date(Date.UTC(y,mo-1,d));return y>=2000&&y<=2100&&u.getUTCFullYear()===y&&u.getUTCMonth()===mo-1&&u.getUTCDate()===d?u.toISOString().slice(0,10):null;};
-function resolveRatePeriodWithFallback(rate, fallbackProgYear){
+export function normalizeViDateText(raw){
+ let s=String(raw??'').replace(/[–—−]/g,'-');
+ // Convert "ngày 01 tháng 09 năm 2026" / "01 tháng 9/2026" / "01 tháng 09" -> "01/09/2026" or "01/09"
+ s=s.replace(/(?:\bngày\s+)?(\d{1,2})\s*tháng\s*(\d{1,2})(?:\s*(?:năm|[/.])\s*(20\d{2}))?(?!\d)/giu,(_,d,mo,y)=>y?`${d}/${mo}/${y}`:`${d}/${mo}`);
+ s=s.replace(/\bngày\s+(\d{1,2}[/.]\d{1,2})/giu,'$1');
+ return s;
+}
+function extractExplicitWindows(text){
+ const s=normalizeViDateText(text);
+ const out=[];
+ const fullRx=/(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2})(?!\d)/giu;
+ let mm;
+ while((mm=fullRx.exec(s))){
+  const y=+mm[6], end=validIsoStr(+mm[4],+mm[5],y), start=validIsoStr(+mm[1],+(mm[2]||mm[5]),mm[3]?+mm[3]:y);
+  if(start&&end&&start<=end)out.push({from:start,to:end});
+ }
+ const nowRx=/(?:từ\s+nay|nay|hiện\s*tại|now)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2})(?!\d)/giu;
+ while((mm=nowRx.exec(s))){
+  const y=+mm[3], end=validIsoStr(+mm[1],+mm[2],y), start=validIsoStr(1,1,Math.min(y,2026));
+  if(start&&end&&start<=end)out.push({from:start,to:end});
+ }
+ return out;
+}
+function fitYearlessToWindows(d1,m1,d2,m2,windows){
+ if(!Array.isArray(windows)||!windows.length)return null;
+ const years=new Set();
+ for(const w of windows){
+  if(!w?.from||!w?.to)continue;
+  const yA=Number(String(w.from).slice(0,4)), yB=Number(String(w.to).slice(0,4));
+  if(yA>=2000&&yB>=yA&&yB<=2100)for(let y=yA;y<=yB;y++)years.add(y);
+ }
+ const hits=[];
+ for(const y of [...years].sort((a,b)=>a-b)){
+  const yEnd=(m2<m1||(m2===m1&&d2<d1))?y+1:y;
+  const from=validIsoStr(d1,m1,y), to=validIsoStr(d2,m2,yEnd);
+  if(!from||!to)continue;
+  if(windows.some(w=>w?.from&&w?.to&&from>=w.from&&to<=w.to))hits.push({from,to,conflict:false});
+ }
+ return hits.length===1?hits[0]:null;
+}
+function resolveRatePeriodWithFallback(rate, fallbackProgYear, stayWindows=null){
  const base=rate?.period&&typeof rate.period==='object'?rate.period:{periods:[],blackouts:[],days:'',weekdayCodes:[]};
  if(Array.isArray(base.periods)&&base.periods.length)return base;
- const lbl=String(rate?.colLabel||'').replace(/[–—−]/g,'-');
- if(!lbl)return base;
+ const rawLbl=normalizeViDateText(rate?.colLabel||'');
+ if(!rawLbl)return base;
  const inferred=[];
- // Full dd/mm/yyyy - dd/mm/yyyy ranges in colLabel if parser left periods empty
- const fullRx=/(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2})(?!\d)/giu;
- const used=[];
- let mm;
- while((mm=fullRx.exec(lbl))){
-  const y=+mm[6], end=validIsoStr(+mm[4],+mm[5],y), start=validIsoStr(+mm[1],+(mm[2]||mm[5]),mm[3]?+mm[3]:y);
-  if(start&&end&&start<=end){inferred.push({from:start,to:end,conflict:false});used.push([mm.index,fullRx.lastIndex]);}
- }
- const colY=[...lbl.matchAll(/\b(202[5-9])\b/g)].map(x=>Number(x[1]));
- const defY=colY.length===1?colY[0]:fallbackProgYear;
- if(defY){
-  const rx=/(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
-  while((mm=rx.exec(lbl))){
+ const seq={lastYear:null,lastMonth:0};
+ for(const lbl of rawLbl.split(/\r?\n/)){
+  const used=[];
+  const lineY=[...lbl.matchAll(/\b(202[5-9])\b/g)].map(x=>Number(x[1]));
+  const defY=lineY.length===1?lineY[0]:(lineY.length>1&&new Set(lineY).size===1?lineY[0]:fallbackProgYear);
+
+  // 1. Explicit full ranges: dd/mm(/yyyy) - dd/mm/yyyy
+  const fullRx=/(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2})(?!\d)/giu;
+  let mm;
+  while((mm=fullRx.exec(lbl))){
+   const y=+mm[6], end=validIsoStr(+mm[4],+mm[5],y), start=validIsoStr(+mm[1],+(mm[2]||mm[5]),mm[3]?+mm[3]:y);
+   if(start&&end&&start<=end){inferred.push({from:start,to:end,conflict:false});seq.lastYear=y;seq.lastMonth=+mm[5];used.push([mm.index,fullRx.lastIndex]);}
+  }
+  // 2. Year-less ranges: 4-tier inference (stayWindow fit -> defY -> sequential rollover)
+  const shortRangeRx=/(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
+  while((mm=shortRangeRx.exec(lbl))){
    if(used.some(([l,u])=>mm.index>=l&&mm.index<u))continue;
    const d1=+mm[1],m1=+mm[2],d2=+mm[3],m2=+mm[4];
-   const yEnd=(m2<m1||(m2===m1&&d2<d1))?defY+1:defY;
-   const from=validIsoStr(d1,m1,defY),to=validIsoStr(d2,m2,yEnd);
-   if(from&&to)inferred.push({from,to,conflict:false});
+   let hit=fitYearlessToWindows(d1,m1,d2,m2,stayWindows);
+   if(!hit){
+    let yStart=defY;
+    if(!yStart&&seq.lastYear)yStart=(m1<seq.lastMonth)?seq.lastYear+1:seq.lastYear;
+    if(yStart){
+     const yEnd=(m2<m1||(m2===m1&&d2<d1))?yStart+1:yStart;
+     const from=validIsoStr(d1,m1,yStart),to=validIsoStr(d2,m2,yEnd);
+     if(from&&to)hit={from,to,conflict:false};
+    }
+   }
+   if(hit){inferred.push(hit);seq.lastYear=Number(hit.to.slice(0,4));seq.lastMonth=Number(hit.to.slice(5,7));used.push([mm.index,shortRangeRx.lastIndex]);}
+  }
+  // 3. Single explicit dates dd/mm/yyyy
+  const singleFullRx=/(?<!\d)(\d{1,2})[/.](\d{1,2})[/.](20\d{2})(?!\d)/g;
+  while((mm=singleFullRx.exec(lbl))){
+   if(used.some(([l,u])=>mm.index>=l&&mm.index<u))continue;
+   const dt=validIsoStr(+mm[1],+mm[2],+mm[3]);
+   if(dt){inferred.push({from:dt,to:dt,conflict:false});seq.lastYear=+mm[3];seq.lastMonth=+mm[2];used.push([mm.index,singleFullRx.lastIndex]);}
+  }
+  // 4. Standalone year-less single dates ("01 tháng 09", "01/09", "24/12") via stayWindow / defY / rollover
+  const singleShortRx=/(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)/g;
+  while((mm=singleShortRx.exec(lbl))){
+   if(used.some(([l,u])=>mm.index>=l&&mm.index<u))continue;
+   const d1=+mm[1],m1=+mm[2];
+   if(d1<1||d1>31||m1<1||m1>12)continue;
+   let hit=fitYearlessToWindows(d1,m1,d1,m1,stayWindows);
+   if(!hit){
+    let yStart=defY;
+    if(!yStart&&seq.lastYear)yStart=(m1<seq.lastMonth)?seq.lastYear+1:seq.lastYear;
+    if(yStart){
+     const dt=validIsoStr(d1,m1,yStart);
+     if(dt)hit={from:dt,to:dt,conflict:false};
+    }
+   }
+   if(hit){inferred.push(hit);seq.lastYear=Number(hit.to.slice(0,4));seq.lastMonth=Number(hit.to.slice(5,7));used.push([mm.index,singleShortRx.lastIndex]);}
   }
  }
  return inferred.length?{...base,periods:inferred}:base;
@@ -246,6 +321,8 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts={}){
  const len=(tStart!==null&&tEnd!==null)?Math.round((tEnd-tStart)/DAY):0;
  const nights=integer(len,1,31)?Array.from({length:len},(_,i)=>iso(tStart+DAY*i)):[];
  const programTitle=String(opts?.programTitle||'');
+ const stayPeriodText=String(opts?.stayPeriod||'');
+ const stayWindows=extractExplicitWindows(programTitle + '\n' + stayPeriodText);
  const isVilla=Boolean(opts?.isVilla);
  const progYears=[...programTitle.matchAll(/\b(202[5-9])\b/g)].map(x=>Number(x[1]));
  const fallbackProgYear=opts?.fallbackYear||(progYears.length===1?progYears[0]:(progYears.length>1&&new Set(progYears).size===1?progYears[0]:null));
@@ -260,7 +337,7 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts={}){
   if(r.amount<700000&&maxRowAmt>=1100000&&(isWkndOrHol||r.amount<maxRowAmt*0.55))return false;
   return true;
  });
- const prepared=validRates.map(r=>({r,period:resolveRatePeriodWithFallback(r,fallbackProgYear)}));
+ const prepared=validRates.map(r=>({r,period:resolveRatePeriodWithFallback(r,fallbackProgYear,stayWindows)}));
  const anyHasExplicitPeriods=prepared.some(x=>Array.isArray(x.period?.periods)&&x.period.periods.length>0);
  const isAllYearFlat=!anyHasExplicitPeriods&&prepared.length===1;
  const defaultUnit=isVilla?'VND/villa/night':'VND/room/night';
@@ -389,7 +466,8 @@ export function quoteStay(hotel, job={}, options={}){
     });
     const progYears=[...String(programTitle||'').matchAll(/\b(202[5-9])\b/g)].map(x=>Number(x[1]));
     const fallbackProgYear=progYears.length===1?progYears[0]:(progYears.length>1&&new Set(progYears).size===1?progYears[0]:null);
-    const resolveRatePeriod=(rate)=>resolveRatePeriodWithFallback(rate,fallbackProgYear);
+    const stayWindows=extractExplicitWindows(String(programTitle||'')+'\n'+String(hotel?.stayPeriod||''));
+    const resolveRatePeriod=(rate)=>resolveRatePeriodWithFallback(rate,fallbackProgYear,stayWindows);
     // Detect sibling TEXT_BENEFIT holiday/surcharge columns (e.g. Angel Beach "LỄ TẾT 24/12: Phụ thu 250,000/đêm/phòng")
     const textAddonNotes=[];
     for(const r of (row.rates??[])){

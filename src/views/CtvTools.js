@@ -269,7 +269,7 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
     const exactNamed = roomOptions.findIndex(r => r.room === initial.roomName);
     if (exactNamed >= 0) st.roomIdx = exactNamed;
   } else {
-    const firstPriced = roomOptions.findIndex(r => resolveRoomRatesForStay(r.rates, st.fromDate, st.toDate, { programTitle: r.program, isVilla: r.isVilla }).status === 'EXACT');
+    const firstPriced = roomOptions.findIndex(r => resolveRoomRatesForStay(r.rates, st.fromDate, st.toDate, { programTitle: r.program, stayPeriod: detail?.stayPeriod, isVilla: r.isVilla }).status === 'EXACT');
     if (firstPriced >= 0) st.roomIdx = firstPriced;
   }
 
@@ -281,7 +281,7 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
     const curVal = String(st.roomIdx);
     sRoom.replaceChildren();
     roomOptions.forEach((ro, idx) => {
-      const res = resolveRoomRatesForStay(ro.rates, st.fromDate, st.toDate, { programTitle: ro.program, isVilla: ro.isVilla });
+      const res = resolveRoomRatesForStay(ro.rates, st.fromDate, st.toDate, { programTitle: ro.program, stayPeriod: detail?.stayPeriod, isVilla: ro.isVilla });
       const progTag = (roomNameCounts.get(ro.room) || 0) > 1 && ro.program ? ` [${ro.program.slice(0, 24)}]` : '';
       let priceHint = ' (Chưa có giá ngày chọn)';
       if (res.status === 'EXACT') {
@@ -365,6 +365,7 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
     const nights = calcNights(st.fromDate, st.toDate);
     const stayEval = resolveRoomRatesForStay(ro.rates, st.fromDate, st.toDate, {
       programTitle: ro.program,
+      stayPeriod: detail?.stayPeriod,
       isVilla: ro.isVilla
     });
     const hasExactRate = stayEval.status === 'EXACT' && stayEval.baseTotalPerRoom > 0;
@@ -450,6 +451,7 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
       const nights = calcNights(st.fromDate, st.toDate);
       const stayEval = resolveRoomRatesForStay(ro.rates, st.fromDate, st.toDate, {
         programTitle: ro.program,
+        stayPeriod: detail?.stayPeriod,
         isVilla: ro.isVilla
       });
       const customNum = Number(st.customClientTotal || 0);

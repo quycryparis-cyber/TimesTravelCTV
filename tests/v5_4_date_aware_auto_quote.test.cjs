@@ -215,7 +215,66 @@ test('v5.4 [3/4]: Interactive openClientQuoteModal recalculates dates live, pres
   }
 });
 
-test('v5.4 [4/4]: PWA version alignment 5.4.0 across all 6 files', () => {
+test('v5.5 [4/5]: Vietnamese written dates ("01 tháng 09 đến 31 tháng 12 và 1 tháng 6 đến 31 tháng 8") + 4-tier year inference in PricingEngine & Parser.gs', async () => {
+  const { normalizeViDateText, resolveRoomRatesForStay } = await importEsm('src/PricingEngine.js');
+  const parser = require('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/Parser.gs');
+
+  assert.equal(
+    normalizeViDateText('01 tháng 09 đến 31 tháng 12 và 1 tháng 6 đến 31 tháng 8'),
+    '01/09 đến 31/12 và 1/6 đến 31/8'
+  );
+  assert.equal(normalizeViDateText('ngày 01 tháng 09 năm 2026'), '01/09/2026');
+
+  // 1. Multi-range written Vietnamese dates inside a single cell under HỢP ĐỒNG 2026
+  const multiRates = [{
+    amount: 2100000,
+    unit: 'VND/room/night',
+    cellStatus: 'PRICE',
+    colLabel: '01 tháng 09 đến 31 tháng 12 và 1 tháng 6 đến 31 tháng 8',
+    period: { periods: [], blackouts: [], days: '', weekdayCodes: [] }
+  }];
+  const hitSep = resolveRoomRatesForStay(multiRates, '2026-09-10', '2026-09-12', { programTitle: 'HỢP ĐỒNG 2026' });
+  assert.equal(hitSep.status, 'EXACT');
+  assert.equal(hitSep.baseTotalPerRoom, 4200000);
+  const hitJul = resolveRoomRatesForStay(multiRates, '2026-07-05', '2026-07-06', { programTitle: 'HỢP ĐỒNG 2026' });
+  assert.equal(hitJul.status, 'EXACT');
+  assert.equal(hitJul.baseTotalPerRoom, 2100000);
+
+  // 2. 12-month cross-year contract (01/10/2026 - 30/09/2027): bare "01 tháng 09" uniquely resolves to 2027-09-01!
+  const singleDateRates = [{
+    amount: 3500000,
+    unit: 'VND/room/night',
+    cellStatus: 'PRICE',
+    colLabel: 'Lễ 01 tháng 09',
+    period: { periods: [], blackouts: [], days: '', weekdayCodes: [] }
+  }];
+  const hitUnique2027 = resolveRoomRatesForStay(singleDateRates, '2027-09-01', '2027-09-02', {
+    programTitle: 'HỢP ĐỒNG 2026 - 2027',
+    stayPeriod: '01/10/2026 - 30/09/2027'
+  });
+  assert.equal(hitUnique2027.status, 'EXACT');
+  assert.equal(hitUnique2027.minNightRate, 3500000);
+  // 2026-09-01 is outside 01/10/2026 - 30/09/2027 -> must NOT match!
+  const miss2026 = resolveRoomRatesForStay(singleDateRates, '2026-09-01', '2026-09-02', {
+    programTitle: 'HỢP ĐỒNG 2026 - 2027',
+    stayPeriod: '01/10/2026 - 30/09/2027'
+  });
+  assert.equal(miss2026.status, 'NO_RATE_FOR_DATES');
+
+  // 3. Sequential rollover inside 1 cell: 01/12 - 22/12/2026 followed by 08/01 - 05/02 (auto-rolls to 2027!)
+  const spRoll = parser.structuredPeriod(['01/12 - 22/12/2026\n08 tháng 01 đến 05 tháng 02\n01 tháng 06 đến 31 tháng 08']);
+  assert.deepEqual(spRoll.periods, [
+    { from: '2026-12-01', to: '2026-12-22', conflict: false },
+    { from: '2027-01-08', to: '2027-02-05', conflict: false },
+    { from: '2027-06-01', to: '2027-08-31', conflict: false }
+  ]);
+
+  // 4. Ambiguous >12-month window (01/08/2026 - 31/10/2027 has TWO Sept 1s) -> refuses to guess randomly!
+  const spAmbig = parser.structuredPeriod(['01 tháng 09'], null, [{ from: '2026-08-01', to: '2027-10-31' }]);
+  assert.equal(spAmbig.periods.length, 0, 'Must not randomly guess year when >12-month contract contains two 01/09s');
+});
+
+test('v5.5 [5/5]: PWA version alignment 5.5.0 across all 6 files', () => {
   const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8')).version;
   const pwaJs = fs.readFileSync(path.join(ROOT, 'assets/pwa.js'), 'utf8');
   const swJs = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
@@ -223,10 +282,10 @@ test('v5.4 [4/4]: PWA version alignment 5.4.0 across all 6 files', () => {
   const catHtml = fs.readFileSync(path.join(ROOT, 'catalog.html'), 'utf8');
   const lazyVendor = fs.readFileSync(path.join(ROOT, 'src/utils/lazyVendor.js'), 'utf8');
 
-  assert.equal(pkgVer, '5.4.0');
-  assert.ok(pwaJs.includes("APP_VERSION='5.4.0'"));
-  assert.ok(swJs.includes('v5.4-pro-1') && swJs.includes('timestravel-ctv-vendor-v5.4.0'));
-  assert.ok(idxHtml.includes('prompt4.js?v=v5.4') && idxHtml.includes('pwa.js?v=v5.4'));
-  assert.ok(catHtml.includes('prompt4.js?v=v5.4') && catHtml.includes('pwa.js?v=v5.4'));
-  assert.ok(lazyVendor.includes("VENDOR_VER = '5.4.0'"));
+  assert.equal(pkgVer, '5.5.0');
+  assert.ok(pwaJs.includes("APP_VERSION='5.5.0'"));
+  assert.ok(swJs.includes('v5.5-pro-1') && swJs.includes('timestravel-ctv-vendor-v5.5.0'));
+  assert.ok(idxHtml.includes('prompt4.js?v=v5.5') && idxHtml.includes('pwa.js?v=v5.5'));
+  assert.ok(catHtml.includes('prompt4.js?v=v5.5') && catHtml.includes('pwa.js?v=v5.5'));
+  assert.ok(lazyVendor.includes("VENDOR_VER = '5.5.0'"));
 });
