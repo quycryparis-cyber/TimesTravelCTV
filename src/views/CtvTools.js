@@ -5,6 +5,7 @@
 
 import { formatPrice, publicText, viDate, CLOSING } from '../PortalData.js';
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
+import { resolveRoomRatesForStay, isNonRoomProgram, isNonRoomRowName } from '../PricingEngine.js';
 
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -61,10 +62,82 @@ export function cleanRoomNameForQuote(rawRoom) {
   }).replace(/\s{2,}/g, ' ').trim();
 }
 
+const scrubCustomerNetWord = (s) => {
+  const t = String(s || '').trim();
+  if (!t) return '';
+  // Block real internal/wholesale lines ("giá net nội bộ", "giá vốn", "hoa hồng", emails, spreadsheet links)
+  if (/(?:giá\s*(?:vốn|nhập|net\s*nội\s*bộ)|nội\s*bộ|hoa\s*hồng|chứng\s*từ|\/spreadsheets\/|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu.test(t)) return '';
+  // Scrub hotel tax-inclusive jargon "VNĐ net/trẻ/đêm" -> "VNĐ/trẻ/đêm" so child surcharge amounts are never censored!
+  return t.replace(/(\b(?:vnđ|vnd|đ))\s+net(?=\s*\/|\b)/giu, '$1').replace(/\s{2,}/g, ' ').trim();
+};
+
+function extractPoliciesForQuote(detail, preferredProgramTitle = '') {
+  const blocks = detail?.sheetMirror?.mv === 2
+    ? (Array.isArray(detail.sheetMirror.blocks) ? detail.sheetMirror.blocks : [])
+    : (Array.isArray(detail?.sheetMirror) ? detail.sheetMirror : []);
+
+  const mirrorInc = [], mirrorChildSur = [], mirrorCond = [];
+  if (blocks.length) {
+    let curBucket = '';
+    for (const blk of blocks) {
+      if (!blk) continue;
+      if (blk.type === 'section_header') {
+        const h = String(blk.text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'D').toUpperCase();
+        if (/\b(?:GIA BAO GOM|GIA PHONG BAO GOM|QUYEN LOI BAO GOM|INCLUSIONS)\b/.test(h)) curBucket = 'inc';
+        else if (/\b(?:CHINH SACH TRE EM|TRE EM|PHU THU|GIUONG PHU|EXTRA BED|TIEC TOI|GALA)\b/.test(h)) curBucket = 'child';
+        else if (/\b(?:DIEU KIEN|DIEU KHOAN|NHAN PHONG|TRA PHONG|THONG TIN LUU TRU|HUY PHONG|LUU Y)\b/.test(h)) curBucket = 'cond';
+        else curBucket = '';
+      } else if (blk.type === 'program_banner') {
+        curBucket = '';
+      } else if (blk.type === 'text_block' && curBucket && Array.isArray(blk.lines)) {
+        const target = curBucket === 'inc' ? mirrorInc : (curBucket === 'child' ? mirrorChildSur : mirrorCond);
+        for (const ln of blk.lines) {
+          const parts = String(ln?.t || '').split(/\r?\n/);
+          for (const raw of parts) {
+            const cleaned = stripLeadingBullets(scrubCustomerNetWord(raw));
+            if (cleaned) target.push(cleaned);
+          }
+        }
+      }
+    }
+  }
+
+  const progs = Array.isArray(detail?.programs) ? detail.programs : [];
+  const prog = (preferredProgramTitle && progs.find(p => p && publicText(p.title) === preferredProgramTitle))
+    || progs.find(p => p && ((p.includes?.length || 0) + (p.surcharges?.length || 0) + (p.children?.length || 0) + (p.conditions?.length || 0) > 0))
+    || progs[0];
+
+  const dedupe = (arr, limit) => {
+    const out = [];
+    const seen = new Set();
+    for (const s of arr) {
+      const k = s.toLowerCase();
+      if (!s || seen.has(k)) continue;
+      seen.add(k);
+      out.push(s);
+      if (out.length >= limit) break;
+    }
+    // Never leave a dangling heading ending in ":" as the last line!
+    while (out.length && out[out.length - 1].endsWith(':')) out.pop();
+    return out;
+  };
+
+  const progInc = (prog?.includes || []).map(lineText).map(stripLeadingBullets).filter(Boolean);
+  const progChildSur = [...(prog?.children || []), ...(prog?.surcharges || [])].map(lineText).map(stripLeadingBullets).filter(Boolean);
+  const progCond = (prog?.conditions || []).map(lineText).map(stripLeadingBullets).filter(Boolean);
+
+  return {
+    includes: dedupe(mirrorInc.length ? mirrorInc : progInc, 5),
+    childrenAndSurcharges: dedupe(mirrorChildSur.length ? mirrorChildSur : progChildSur, 7),
+    conditions: dedupe(mirrorCond.length ? mirrorCond : progCond, 3)
+  };
+}
+
 export function buildClientQuoteText({
   hotel,
   detail,
   roomName,
+  programTitle = '',
   fromDate,
   toDate,
   rooms = 1,
@@ -73,6 +146,8 @@ export function buildClientQuoteText({
   childAges = [],
   sellingTotal = 0,
   sellingPerNight = 0,
+  nightBreakdown = null,
+  rateStatus = 'EXACT',
   isVilla = false
 }) {
   const nights = calcNights(fromDate, toDate);
@@ -96,27 +171,45 @@ export function buildClientQuoteText({
   lines.push(`Ngày ở: ${viDate(fromDate)} – ${viDate(toDate)} (${nights} đêm)`);
   const ageStr = childAges.length ? ` (tuổi: ${childAges.join(', ')})` : '';
   lines.push(`Số lượng: ${rooms} ${isVilla ? 'villa' : 'phòng'} · ${adults} người lớn${children > 0 ? ` · ${children} trẻ em${ageStr}` : ''}`);
-  if (perNightShow > 0) lines.push(`Đơn giá: ${money(perNightShow)}/${unit}`);
-  lines.push(`Tổng tiền trọn gói: ${total > 0 ? money(total) : 'Liên hệ kiểm quỹ & xác nhận'}`);
 
-  const prog = (detail?.programs || []).find(p => p && ((p.includes?.length || 0) + (p.surcharges?.length || 0) + (p.conditions?.length || 0) > 0)) || detail?.programs?.[0];
-  const incs = (prog?.includes || []).map(lineText).map(stripLeadingBullets).filter(Boolean).slice(0, 5);
-  if (incs.length) {
+  const hasMultiTier = Array.isArray(nightBreakdown) && nightBreakdown.length > 1;
+  if (hasMultiTier && total > 0) {
+    lines.push('Chi tiết đơn giá theo ngày:');
+    for (const seg of nightBreakdown) {
+      const rangeStr = seg.from === seg.to ? viDate(seg.from) : `${viDate(seg.from)} – ${viDate(seg.to)}`;
+      const lblStr = seg.label ? ` · ${seg.label}` : '';
+      lines.push(`- ${rangeStr} (${seg.nights} đêm${lblStr}): ${money(seg.sellingPerNight)}/${unit}`);
+    }
+    lines.push(`Tổng tiền trọn gói: ${money(total)}`);
+  } else if (perNightShow > 0 && total > 0) {
+    lines.push(`Đơn giá: ${money(perNightShow)}/${unit}`);
+    lines.push(`Tổng tiền trọn gói: ${money(total)}`);
+  } else if (rateStatus === 'NO_RATE_FOR_DATES' || rateStatus === 'PARTIAL') {
+    lines.push('Tổng tiền trọn gói: Liên hệ kiểm quỹ & xác nhận theo giai đoạn chọn');
+  } else {
+    lines.push(`Tổng tiền trọn gói: ${total > 0 ? money(total) : 'Liên hệ kiểm quỹ & xác nhận'}`);
+  }
+
+  const pol = extractPoliciesForQuote(detail, programTitle);
+  if (pol.includes.length) {
     lines.push('', 'Giá đã bao gồm:');
-    for (const s of incs) lines.push('- ' + s);
+    for (const s of pol.includes) lines.push('- ' + s);
   }
-  const surs = [...(prog?.children || []), ...(prog?.surcharges || [])].map(lineText).map(stripLeadingBullets).filter(Boolean).slice(0, 4);
-  if (surs.length) {
+  if (pol.childrenAndSurcharges.length) {
     lines.push('', 'Chính sách trẻ em & phụ thu cần lưu ý:');
-    for (const s of surs) lines.push('- ' + s);
+    for (const s of pol.childrenAndSurcharges) lines.push('- ' + s);
   }
-  const conds = (prog?.conditions || []).map(lineText).map(stripLeadingBullets).filter(Boolean).slice(0, 3);
-  if (conds.length) {
+  if (pol.conditions.length) {
     lines.push('', 'Điều kiện áp dụng:');
-    for (const s of conds) lines.push('- ' + s);
+    for (const s of pol.conditions) lines.push('- ' + s);
   }
   lines.push('', CLOSING);
   return lines.join('\n');
+}
+
+function todayVnIso(offsetDays = 0) {
+  const vnNow = new Date(Date.now() + (7 * 3600000) + (offsetDays * 86400000));
+  return vnNow.toISOString().slice(0, 10);
 }
 
 export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSaveQuote, onAskSales }) {
@@ -129,14 +222,24 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
   body.replaceChildren();
 
   const roomOptions = [];
+  const roomNameCounts = new Map();
   for (const p of (detail?.programs || [])) {
+    if (!p || p.expired === true || isNonRoomProgram(p)) continue;
     for (const tbl of (p.prices || [])) {
       for (const r of (tbl.rows || [])) {
-        const nums = (r.rates || []).map(x => x.amount).filter(a => Number.isSafeInteger(a) && a > 0);
-        if (!nums.length) continue;
-        const minAmt = Math.min(...nums);
-        const isVilla = /\b(?:villa|biệt\s*thự|pool\s*villa)\b/i.test(r.room || '');
-        roomOptions.push({ room: publicText(r.room), program: publicText(p.title), baseRate: minAmt, isVilla });
+        if (isNonRoomRowName(r?.room)) continue;
+        const validRates = (r.rates || []).filter(x => x && Number.isSafeInteger(x.amount) && x.amount >= 250000);
+        if (!validRates.length) continue;
+        const rn = publicText(r.room);
+        const progTitle = publicText(p.title);
+        const isVilla = /\b(?:villa|biệt\s*thự|pool\s*villa)\b/i.test(rn);
+        roomNameCounts.set(rn, (roomNameCounts.get(rn) || 0) + 1);
+        roomOptions.push({
+          room: rn,
+          program: progTitle,
+          rates: r.rates || [],
+          isVilla
+        });
       }
     }
   }
@@ -144,16 +247,15 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
     roomOptions.push({
       room: initial.roomName || 'Hạng phòng tiêu chuẩn',
       program: 'Bảng giá tham khảo',
-      baseRate: Number.isSafeInteger(hotel.minPrice) ? hotel.minPrice : 0,
+      rates: [],
       isVilla: /\b(?:villa|biệt\s*thự)\b/i.test(hotel.hotelName || '')
     });
   }
 
-  const todayIso = (offset) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
   const st = {
-    roomIdx: Math.max(0, roomOptions.findIndex(r => r.room === initial.roomName)),
-    fromDate: initial.fromDate || todayIso(1),
-    toDate: initial.toDate || todayIso(3),
+    roomIdx: 0,
+    fromDate: initial.fromDate || todayVnIso(0),
+    toDate: initial.toDate || todayVnIso(2),
     rooms: Number(initial.rooms || 1),
     adults: Number(initial.adults || 2),
     children: Number(initial.children || 0),
@@ -162,16 +264,39 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
     customClientTotal: initial.customClientTotal ? String(initial.customClientTotal) : ''
   };
 
+  // Pick initial room: match initial.roomName if given, else prefer first room with an EXACT price on selected dates
+  if (initial.roomName) {
+    const exactNamed = roomOptions.findIndex(r => r.room === initial.roomName);
+    if (exactNamed >= 0) st.roomIdx = exactNamed;
+  } else {
+    const firstPriced = roomOptions.findIndex(r => resolveRoomRatesForStay(r.rates, st.fromDate, st.toDate, { programTitle: r.program, isVilla: r.isVilla }).status === 'EXACT');
+    if (firstPriced >= 0) st.roomIdx = firstPriced;
+  }
+
   const grid = el('div', undefined, 'p4grid');
 
   const lRoom = el('label', 'Hạng phòng');
   const sRoom = el('select');
-  roomOptions.forEach((ro, idx) => {
-    const o = el('option', `${ro.room}${ro.baseRate ? ' (CTV: ' + money(ro.baseRate) + '/đêm)' : ''}`);
-    o.value = String(idx);
-    sRoom.append(o);
-  });
-  sRoom.value = String(st.roomIdx);
+  const syncRoomDropdownLabels = () => {
+    const curVal = String(st.roomIdx);
+    sRoom.replaceChildren();
+    roomOptions.forEach((ro, idx) => {
+      const res = resolveRoomRatesForStay(ro.rates, st.fromDate, st.toDate, { programTitle: ro.program, isVilla: ro.isVilla });
+      const progTag = (roomNameCounts.get(ro.room) || 0) > 1 && ro.program ? ` [${ro.program.slice(0, 24)}]` : '';
+      let priceHint = ' (Chưa có giá ngày chọn)';
+      if (res.status === 'EXACT') {
+        priceHint = res.isUniformRate
+          ? ` (CTV: ${money(res.minNightRate)}/đêm)`
+          : ` (CTV: ${money(res.minNightRate)}–${money(res.maxNightRate)}/đêm)`;
+      } else if (res.status === 'PARTIAL') {
+        priceHint = ` (Thiếu giá ${res.missingDates.length}/${res.totalNights} đêm)`;
+      }
+      const o = el('option', `${ro.room}${progTag}${priceHint}`);
+      o.value = String(idx);
+      sRoom.append(o);
+    });
+    sRoom.value = curVal;
+  };
   lRoom.append(sRoom);
 
   const lFrom = el('label', 'Ngày nhận phòng');
@@ -234,26 +359,55 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
   const statLine = el('p', '', 'p4note');
   statLine.setAttribute('role', 'status');
 
-  const recalc = () => {
+  const recalc = (refreshDropdown = false) => {
+    if (refreshDropdown) syncRoomDropdownLabels();
     const ro = roomOptions[st.roomIdx] || roomOptions[0];
     const nights = calcNights(st.fromDate, st.toDate);
-    const ctvTotal = ro.baseRate > 0 ? ro.baseRate * st.rooms * nights : 0;
+    const stayEval = resolveRoomRatesForStay(ro.rates, st.fromDate, st.toDate, {
+      programTitle: ro.program,
+      isVilla: ro.isVilla
+    });
+    const hasExactRate = stayEval.status === 'EXACT' && stayEval.baseTotalPerRoom > 0;
+    const ctvTotal = hasExactRate ? stayEval.baseTotalPerRoom * st.rooms : 0;
     const customNum = Number(st.customClientTotal || 0);
+
+    const nightBreakdown = (hasExactRate && !stayEval.isUniformRate && customNum <= 0)
+      ? stayEval.segments.map(seg => ({
+          ...seg,
+          sellingPerNight: seg.amount + st.markupPerNight
+        }))
+      : null;
+
+    const sellingTotal = customNum > 0
+      ? Math.round(customNum)
+      : (hasExactRate ? (stayEval.baseTotalPerRoom + st.markupPerNight * nights) * st.rooms : 0);
     const sellingPerNight = customNum > 0
       ? Math.round(customNum / (st.rooms * nights))
-      : (ro.baseRate > 0 ? ro.baseRate + st.markupPerNight : 0);
-    const sellingTotal = customNum > 0 ? Math.round(customNum) : sellingPerNight * st.rooms * nights;
+      : (hasExactRate && stayEval.isUniformRate ? stayEval.minNightRate + st.markupPerNight : 0);
 
     pillBtns.forEach(pb => pb.classList.toggle('active', !st.customClientTotal && Number(pb.dataset.val) === st.markupPerNight));
-    ctvLine.textContent = ctvTotal > 0
-      ? `Khu vực làm việc của CTV (ẩn khi gửi khách): Giá CTV ${money(ro.baseRate)}/đêm × ${st.rooms} phòng × ${nights} đêm = ${money(ctvTotal)} · Lãi dự kiến: ${money(Math.max(0, sellingTotal - ctvTotal))}`
-      : 'Khách sạn chưa có giá số tự động — CTV có thể nhập trực tiếp tổng giá bán cho khách ở ô bên dưới.';
+    const unitShort = ro.isVilla ? 'villa' : 'phòng';
+    if (hasExactRate) {
+      if (stayEval.isUniformRate) {
+        const tierTag = stayEval.segments[0]?.label ? ` (${stayEval.segments[0].label})` : '';
+        ctvLine.textContent = `Khu vực làm việc của CTV (ẩn khi gửi khách): Giá CTV ${money(stayEval.minNightRate)}/đêm${tierTag} × ${st.rooms} ${unitShort} × ${nights} đêm = ${money(ctvTotal)} · Lãi dự kiến: ${money(Math.max(0, sellingTotal - ctvTotal))}`;
+      } else {
+        const segDesc = stayEval.segments.map(s => `${s.nights} đêm × ${money(s.amount)}`).join(' + ');
+        ctvLine.textContent = `Khu vực làm việc của CTV (ẩn khi gửi khách): Giá CTV theo từng đêm (${segDesc}) × ${st.rooms} ${unitShort} = ${money(ctvTotal)} · Lãi dự kiến: ${money(Math.max(0, sellingTotal - ctvTotal))}`;
+      }
+    } else if (stayEval.status === 'PARTIAL') {
+      const missTxt = stayEval.missingDates.slice(0, 4).map(viDate).join(', ');
+      ctvLine.textContent = `Kỳ nghỉ có ${stayEval.missingDates.length}/${nights} đêm chưa có giá trên bảng (${missTxt}). Vui lòng hỏi phòng Sales hoặc tự nhập tổng giá bán cho khách ở ô bên dưới.`;
+    } else {
+      ctvLine.textContent = `Chưa có giá áp dụng cho giai đoạn ${viDate(st.fromDate)} – ${viDate(st.toDate)} trên bảng giá hiện tại. Vui lòng hỏi phòng Sales hoặc tự nhập tổng giá bán cho khách ở ô bên dưới.`;
+    }
 
     const ages = st.childAges.split(/[,;\s]+/).map(x => Number(x)).filter(n => Number.isInteger(n) && n >= 0 && n <= 17);
     previewArea.value = buildClientQuoteText({
       hotel,
       detail,
       roomName: ro.room,
+      programTitle: ro.program,
       fromDate: st.fromDate,
       toDate: st.toDate,
       rooms: st.rooms,
@@ -262,18 +416,28 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
       childAges: ages,
       sellingTotal,
       sellingPerNight,
+      nightBreakdown,
+      rateStatus: stayEval.status,
       isVilla: ro.isVilla
     });
   };
 
-  sRoom.onchange = () => { st.roomIdx = Number(sRoom.value) || 0; recalc(); };
-  iFrom.onchange = () => { st.fromDate = iFrom.value; recalc(); };
-  iTo.onchange = () => { st.toDate = iTo.value; recalc(); };
-  iRooms.oninput = () => { st.rooms = Math.max(1, Number(iRooms.value) || 1); recalc(); };
-  iAdults.oninput = () => { st.adults = Math.max(1, Number(iAdults.value) || 1); recalc(); };
-  iKids.oninput = () => { st.children = Math.max(0, Number(iKids.value) || 0); recalc(); };
-  iAges.oninput = () => { st.childAges = iAges.value; recalc(); };
-  iClientPrice.oninput = () => { st.customClientTotal = iClientPrice.value.trim(); recalc(); };
+  sRoom.onchange = () => { st.roomIdx = Number(sRoom.value) || 0; recalc(false); };
+  iFrom.onchange = () => {
+    st.fromDate = iFrom.value;
+    if (st.fromDate && st.toDate && st.toDate <= st.fromDate) {
+      const nextDay = new Date(Date.parse(st.fromDate + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+      st.toDate = nextDay;
+      iTo.value = nextDay;
+    }
+    recalc(true);
+  };
+  iTo.onchange = () => { st.toDate = iTo.value; recalc(true); };
+  iRooms.oninput = () => { st.rooms = Math.max(1, Number(iRooms.value) || 1); recalc(false); };
+  iAdults.oninput = () => { st.adults = Math.max(1, Number(iAdults.value) || 1); recalc(false); };
+  iKids.oninput = () => { st.children = Math.max(0, Number(iKids.value) || 0); recalc(false); };
+  iAges.oninput = () => { st.childAges = iAges.value; recalc(false); };
+  iClientPrice.oninput = () => { st.customClientTotal = iClientPrice.value.trim(); recalc(false); };
 
   const actions = el('div', undefined, 'p4controls');
   actions.append(
@@ -284,8 +448,14 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
     btn('Lưu báo giá', () => {
       const ro = roomOptions[st.roomIdx] || roomOptions[0];
       const nights = calcNights(st.fromDate, st.toDate);
+      const stayEval = resolveRoomRatesForStay(ro.rates, st.fromDate, st.toDate, {
+        programTitle: ro.program,
+        isVilla: ro.isVilla
+      });
       const customNum = Number(st.customClientTotal || 0);
-      const sellingTotal = customNum > 0 ? Math.round(customNum) : (ro.baseRate > 0 ? (ro.baseRate + st.markupPerNight) * st.rooms * nights : 0);
+      const sellingTotal = customNum > 0
+        ? Math.round(customNum)
+        : (stayEval.status === 'EXACT' ? (stayEval.baseTotalPerRoom + st.markupPerNight * nights) * st.rooms : 0);
       onSaveQuote?.({
         id: 'q-' + Date.now(),
         hotelId: hotel.id,
@@ -313,7 +483,8 @@ export function openClientQuoteModal({ hotel, detail, initial = {}, onCopy, onSa
   );
 
   body.append(grid, priceBox, previewLabel, actions, statLine);
-  recalc();
+  syncRoomDropdownLabels();
+  recalc(false);
   if (!dlg.open) dlg.showModal();
 }
 

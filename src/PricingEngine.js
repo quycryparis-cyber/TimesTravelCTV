@@ -168,6 +168,167 @@ function blocked(lock, nights, params, allowReference=false){
  }
  return [{code}];
 }
+const validIsoStr=(d,mo,y)=>{const u=new Date(Date.UTC(y,mo-1,d));return y>=2000&&y<=2100&&u.getUTCFullYear()===y&&u.getUTCMonth()===mo-1&&u.getUTCDate()===d?u.toISOString().slice(0,10):null;};
+function resolveRatePeriodWithFallback(rate, fallbackProgYear){
+ const base=rate?.period&&typeof rate.period==='object'?rate.period:{periods:[],blackouts:[],days:'',weekdayCodes:[]};
+ if(Array.isArray(base.periods)&&base.periods.length)return base;
+ const lbl=String(rate?.colLabel||'').replace(/[–—−]/g,'-');
+ if(!lbl)return base;
+ const inferred=[];
+ // Full dd/mm/yyyy - dd/mm/yyyy ranges in colLabel if parser left periods empty
+ const fullRx=/(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2})(?!\d)/giu;
+ const used=[];
+ let mm;
+ while((mm=fullRx.exec(lbl))){
+  const y=+mm[6], end=validIsoStr(+mm[4],+mm[5],y), start=validIsoStr(+mm[1],+(mm[2]||mm[5]),mm[3]?+mm[3]:y);
+  if(start&&end&&start<=end){inferred.push({from:start,to:end,conflict:false});used.push([mm.index,fullRx.lastIndex]);}
+ }
+ const colY=[...lbl.matchAll(/\b(202[5-9])\b/g)].map(x=>Number(x[1]));
+ const defY=colY.length===1?colY[0]:fallbackProgYear;
+ if(defY){
+  const rx=/(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
+  while((mm=rx.exec(lbl))){
+   if(used.some(([l,u])=>mm.index>=l&&mm.index<u))continue;
+   const d1=+mm[1],m1=+mm[2],d2=+mm[3],m2=+mm[4];
+   const yEnd=(m2<m1||(m2===m1&&d2<d1))?defY+1:defY;
+   const from=validIsoStr(d1,m1,defY),to=validIsoStr(d2,m2,yEnd);
+   if(from&&to)inferred.push({from,to,conflict:false});
+  }
+ }
+ return inferred.length?{...base,periods:inferred}:base;
+}
+function coveringSpanLengthDays(t, p){
+ if(!p||!Array.isArray(p.periods)||!p.periods.length)return 99999;
+ let best=99999;
+ for(const sp of p.periods){
+  const ab=span(sp);
+  if(ab&&t>=ab[0]&&t<=ab[1]){
+   const days=Math.max(1,Math.round((ab[1]-ab[0])/DAY)+1);
+   if(days<best)best=days;
+  }
+ }
+ return best;
+}
+function pickMostSpecificMatchingRate(candidates, t){
+ // candidates: [{ r, period }]
+ if(!candidates.length)return null;
+ if(candidates.length===1)return candidates[0].r;
+ const ranked=candidates.map(({r,period})=>{
+  const wc=Array.isArray(period?.weekdayCodes)?period.weekdayCodes:[];
+  const hasWeekday=(wc.length>0&&wc.length<7)?1:0;
+  const spanDays=coveringSpanLengthDays(t,period);
+  const lblN=normFold(r?.colLabel||'');
+  const isPeakHol=/\b(?:LE\s*TET|NGAY\s*LE|DINH\s*DIEM|PEAK|FESTIVE|HOLIDAY|NOEL|GIAO\s*THUA|GIANG\s*SINH|CAO\s*DIEM)\b/.test(lblN)?1:0;
+  return {r,hasWeekday,spanDays,isPeakHol,amount:Number(r?.amount||0)};
+ });
+ ranked.sort((a,b)=>{
+  // 1. Specific weekday tier (e.g. Fri-Sat weekend) overrides generic all-week tier
+  if(b.hasWeekday!==a.hasWeekday)return b.hasWeekday-a.hasWeekday;
+  // 2. Shorter covering period span (e.g. 4-day 29/08-01/09 Holiday) strictly overrides 122-day Regular season!
+  if(a.spanDays!==b.spanDays)return a.spanDays-b.spanDays;
+  // 3. Holiday/Peak keyword overrides Regular when span lengths tie
+  if(b.isPeakHol!==a.isPeakHol)return b.isPeakHol-a.isPeakHol;
+  // 4. Same date scope (e.g. BB vs HB vs AI meal plans): pick lowest base tier
+  return a.amount-b.amount;
+ });
+ return ranked[0].r;
+}
+export function summarizeSeasonLabel(colLabel){
+ const raw=String(colLabel||'').replace(/\s+/g,' ').trim();
+ if(!raw)return '';
+ // Extract human-friendly season/tier name before raw date dump
+ const head=raw.split(/(?:\b\d{1,2}[/.]\d{1,2}(?:[/.]20\d{2})?|\b(?:0[1-9]|[12]\d|3[01])\/)/)[0].replace(/[\s·•:–—-]+$/,'').trim();
+ if(head&&head.length>=2&&head.length<=48)return head;
+ return raw.length<=42?raw:raw.slice(0,42).trim()+'…';
+}
+export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts={}){
+ const tStart=stamp(fromIso), tEnd=stamp(toIso);
+ const len=(tStart!==null&&tEnd!==null)?Math.round((tEnd-tStart)/DAY):0;
+ const nights=integer(len,1,31)?Array.from({length:len},(_,i)=>iso(tStart+DAY*i)):[];
+ const programTitle=String(opts?.programTitle||'');
+ const isVilla=Boolean(opts?.isVilla);
+ const progYears=[...programTitle.matchAll(/\b(202[5-9])\b/g)].map(x=>Number(x[1]));
+ const fallbackProgYear=opts?.fallbackYear||(progYears.length===1?progYears[0]:(progYears.length>1&&new Set(progYears).size===1?progYears[0]:null));
+ const rawValid=(Array.isArray(roomRates)?roomRates:[]).filter(r=>
+  r&&r.internal!==true&&r.isSupplement!==true&&r.stopSell!==true&&r.cellStatus!=='STOP_SELL'&&r.cellStatus!=='TEXT_BENEFIT'&&
+  !isSurchargeColumn(r.colLabel,r)&&integer(r.amount,250000,limit)
+ );
+ const maxRowAmt=rawValid.reduce((m,r)=>Math.max(m,r.amount),0);
+ const validRates=rawValid.filter(r=>{
+  const colN=normFold(r.colLabel);
+  const isWkndOrHol=r.period?.days==='weekend'||/\b(?:CUOI TUAN|WEEKEND|NGAY LE|HOLIDAY|LE TET|PHU THU|SURCHARGE|T6|T7|THU 6|THU 7)\b/.test(colN);
+  if(r.amount<700000&&maxRowAmt>=1100000&&(isWkndOrHol||r.amount<maxRowAmt*0.55))return false;
+  return true;
+ });
+ const prepared=validRates.map(r=>({r,period:resolveRatePeriodWithFallback(r,fallbackProgYear)}));
+ const anyHasExplicitPeriods=prepared.some(x=>Array.isArray(x.period?.periods)&&x.period.periods.length>0);
+ const isAllYearFlat=!anyHasExplicitPeriods&&prepared.length===1;
+ const defaultUnit=isVilla?'VND/villa/night':'VND/room/night';
+
+ const nightResults=[];
+ const missingDates=[];
+ for(const date of nights){
+  const t=stamp(date);
+  if(isAllYearFlat){
+   const r=prepared[0].r;
+   nightResults.push({date,matched:true,amount:r.amount,colLabel:r.colLabel||'',seasonLabel:summarizeSeasonLabel(r.colLabel),unit:r.unit||defaultUnit});
+   continue;
+  }
+  const hits=prepared.filter(x=>covers(t,x.period)===true);
+  if(!hits.length){
+   missingDates.push(date);
+   nightResults.push({date,matched:false,amount:null,colLabel:'',seasonLabel:'',unit:defaultUnit});
+   continue;
+  }
+  const best=pickMostSpecificMatchingRate(hits,t);
+  nightResults.push({
+   date,
+   matched:true,
+   amount:best.amount,
+   colLabel:best.colLabel||'',
+   seasonLabel:summarizeSeasonLabel(best.colLabel),
+   unit:best.unit||defaultUnit
+  });
+ }
+
+ const matchedNights=nightResults.filter(x=>x.matched);
+ const status=!nights.length?'NO_RATE_FOR_DATES'
+  :(matchedNights.length===nights.length?'EXACT'
+  :(matchedNights.length>0?'PARTIAL':'NO_RATE_FOR_DATES'));
+
+ const segments=[];
+ for(const n of matchedNights){
+  const prev=segments[segments.length-1];
+  if(prev&&prev.amount===n.amount&&prev.label===n.seasonLabel&&stamp(n.date)===stamp(prev.to)+DAY){
+   prev.to=n.date;
+   prev.nights+=1;
+  }else{
+   segments.push({from:n.date,to:n.date,nights:1,amount:n.amount,label:n.seasonLabel});
+  }
+ }
+
+ const baseTotalPerRoom=status==='EXACT'?matchedNights.reduce((s,n)=>s+n.amount,0):0;
+ const amounts=matchedNights.map(n=>n.amount);
+ const minNightRate=amounts.length?Math.min(...amounts):0;
+ const maxNightRate=amounts.length?Math.max(...amounts):0;
+ const isUniformRate=amounts.length>0&&minNightRate===maxNightRate;
+ const unit=matchedNights[0]?.unit||defaultUnit;
+
+ return {
+  status,
+  nights:nightResults,
+  matchedCount:matchedNights.length,
+  totalNights:nights.length,
+  missingDates,
+  baseTotalPerRoom,
+  minNightRate,
+  maxNightRate,
+  isUniformRate,
+  segments,
+  unit
+ };
+}
+
 export function quoteStay(hotel, job={}, options={}){
  const allowReference=Boolean(options?.allowReference??job?.allowReference);
  const before=stamp(job.from),end=stamp(job.to),len=before!==null&&end!==null?(end-before)/DAY:0;
@@ -226,27 +387,9 @@ export function quoteStay(hotel, job={}, options={}){
      const effSegment=allowReference?(rs||'FIT'):rs;
      return effMarket===params.market&&effSegment===params.segment;
     });
-    const validIsoStr=(d,mo,y)=>{const u=new Date(Date.UTC(y,mo-1,d));return y>=2000&&y<=2100&&u.getUTCFullYear()===y&&u.getUTCMonth()===mo-1&&u.getUTCDate()===d?u.toISOString().slice(0,10):null;};
     const progYears=[...String(programTitle||'').matchAll(/\b(202[5-9])\b/g)].map(x=>Number(x[1]));
     const fallbackProgYear=progYears.length===1?progYears[0]:(progYears.length>1&&new Set(progYears).size===1?progYears[0]:null);
-    const resolveRatePeriod=(rate)=>{
-     const base=rate?.period&&typeof rate.period==='object'?rate.period:{periods:[],blackouts:[],days:'',weekdayCodes:[]};
-     if(Array.isArray(base.periods)&&base.periods.length)return base;
-     const lbl=String(rate?.colLabel||'').replace(/[–—−]/g,'-');
-     const colY=[...lbl.matchAll(/\b(202[5-9])\b/g)].map(x=>Number(x[1]));
-     const defY=colY.length===1?colY[0]:fallbackProgYear;
-     if(!defY||!lbl)return base;
-     const inferred=[];
-     const rx=/(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
-     let mm;
-     while((mm=rx.exec(lbl))){
-      const d1=+mm[1],m1=+mm[2],d2=+mm[3],m2=+mm[4];
-      const yEnd=(m2<m1||(m2===m1&&d2<d1))?defY+1:defY;
-      const from=validIsoStr(d1,m1,defY),to=validIsoStr(d2,m2,yEnd);
-      if(from&&to)inferred.push({from,to,conflict:false});
-     }
-     return inferred.length?{...base,periods:inferred}:base;
-    };
+    const resolveRatePeriod=(rate)=>resolveRatePeriodWithFallback(rate,fallbackProgYear);
     // Detect sibling TEXT_BENEFIT holiday/surcharge columns (e.g. Angel Beach "LỄ TẾT 24/12: Phụ thu 250,000/đêm/phòng")
     const textAddonNotes=[];
     for(const r of (row.rates??[])){
@@ -260,15 +403,14 @@ export function quoteStay(hotel, job={}, options={}){
      }
     }
     const rateDates=nights.map(date=>{
-     const periodMatches=rates.map(r=>[r,covers(stamp(date),resolveRatePeriod(r))]), match=periodMatches.filter(x=>x[1]===true);
+     const periodMatches=rates.map(r=>{const rp=resolveRatePeriod(r);return [r,covers(stamp(date),rp),rp];}), match=periodMatches.filter(x=>x[1]===true);
      if(!allowReference&&periodMatches.some(x=>x[1]===null))return {date,code:'PERIOD_INVALID'};
      if(match.length!==1){
       if(match.length>1){
        if(allowReference){
-        const validMatch=match.map(x=>x[0]).filter(r=>integer(r.amount,0,limit)&&r.stopSell!==true&&r.cellStatus!=='STOP_SELL');
+        const validMatch=match.filter(x=>integer(x[0].amount,0,limit)&&x[0].stopSell!==true&&x[0].cellStatus!=='STOP_SELL').map(x=>({r:x[0],period:x[2]}));
         if(validMatch.length){
-         validMatch.sort((a,b)=>a.amount-b.amount);
-         const best=validMatch[0];
+         const best=pickMostSpecificMatchingRate(validMatch,stamp(date));
          const resolvedUnit=best.unit||(!specialProduct?defaultUnit:'');
          if(nightlyUnit(resolvedUnit)||packageUnit(resolvedUnit))return {date,r:best,unit:resolvedUnit};
         }

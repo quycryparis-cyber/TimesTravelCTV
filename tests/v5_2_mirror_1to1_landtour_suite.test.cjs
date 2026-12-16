@@ -346,20 +346,21 @@ test('v5.2 [10/11]: LandtourDocViewer uses isolated DB times_ctv_pdf_v1, survive
   }
 });
 
-test('v5.2 [11/12]: PWA version alignment (5.3.0 across all 6 files) & happy-dom mv:1 backward adapter smoke test', async () => {
+test('v5.2 [11/12]: PWA version alignment across all 6 files & happy-dom mv:1 backward adapter smoke test', async () => {
   const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8')).version;
+  const minorTag = 'v' + pkgVer.split('.').slice(0, 2).join('.');
   const pwaJs = fs.readFileSync(path.join(ROOT, 'assets/pwa.js'), 'utf8');
   const swJs = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const catHtml = fs.readFileSync(path.join(ROOT, 'catalog.html'), 'utf8');
   const lazyVendor = fs.readFileSync(path.join(ROOT, 'src/utils/lazyVendor.js'), 'utf8');
 
-  assert.equal(pkgVer, '5.3.0');
-  assert.ok(pwaJs.includes("APP_VERSION='5.3.0'"));
-  assert.ok(swJs.includes("v5.3-pro-1") && swJs.includes("'./src/utils/sheetMirrorRenderer.js'") && swJs.includes("'./src/utils/exitGuard.js'") && swJs.includes("timestravel-ctv-vendor-v5.3.0"));
-  assert.ok(idxHtml.includes('prompt4.css?v=v5.3') && idxHtml.includes('prompt4.js?v=v5.3') && idxHtml.includes('pwa.js?v=v5.3'));
-  assert.ok(catHtml.includes('prompt4.css?v=v5.3') && catHtml.includes('prompt4.js?v=v5.3') && catHtml.includes('pwa.js?v=v5.3'));
-  assert.ok(lazyVendor.includes("VENDOR_VER = '5.3.0'"));
+  assert.match(pkgVer, /^5\.\d+\.\d+$/);
+  assert.ok(pwaJs.includes(`APP_VERSION='${pkgVer}'`));
+  assert.ok(swJs.includes(`${minorTag}-pro-1`) && swJs.includes("'./src/utils/sheetMirrorRenderer.js'") && swJs.includes("'./src/utils/exitGuard.js'") && swJs.includes(`timestravel-ctv-vendor-v${pkgVer}`));
+  assert.ok(idxHtml.includes(`prompt4.css?v=${minorTag}`) && idxHtml.includes(`prompt4.js?v=${minorTag}`) && idxHtml.includes(`pwa.js?v=${minorTag}`));
+  assert.ok(catHtml.includes(`prompt4.css?v=${minorTag}`) && catHtml.includes(`prompt4.js?v=${minorTag}`) && catHtml.includes(`pwa.js?v=${minorTag}`));
+  assert.ok(lazyVendor.includes(`VENDOR_VER = '${pkgVer}'`));
 
   // Backward compatibility: legacy mv:1 array renders cleanly via normalizeSheetMirrorPayload
   const { normalizeSheetMirrorPayload, renderSheetMirrorTable } = await importEsm('src/utils/sheetMirrorRenderer.js');
