@@ -11,6 +11,154 @@
  */
 
 const PRICE_LIKE_RE = /^[\s~<>±+-]*\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnđ|vnd|k))?$/i;
+const DATE_TOKEN_RE = /(?:\d{1,2}\+)*\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g;
+const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/gu;
+
+export function cleanSingleLine(s) {
+  return String(s ?? '').replace(EMOJI_RE, '').replace(/\s+/g, ' ').trim();
+}
+
+export function cleanMultiline(s) {
+  return String(s ?? '')
+    .replace(EMOJI_RE, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Fixed-point HTML5 invariant: rowSpan > 1 MUST NEVER cross the <thead>/<tbody> boundary!
+ * Fixes all 127 tables across 91 hotels (InterContinental, Sunset Sanato, Centara...).
+ */
+export function lockHeaderRowSpan(rows, initialHr) {
+  const list = Array.isArray(rows) ? rows : [];
+  let hr = Math.max(0, Math.min(Number(initialHr) || 0, list.length));
+  let changed = true;
+  while (changed && hr > 0 && hr < list.length) {
+    changed = false;
+    for (let r = 0; r < hr; r++) {
+      for (const cell of (list[r] || [])) {
+        const rs = Math.max(1, Number(cell?.rs ?? cell?.rowSpan ?? 1) || 1);
+        if (rs > 1 && r + rs > hr) {
+          hr = Math.min(list.length, r + rs);
+          changed = true;
+        }
+      }
+    }
+  }
+  if (hr >= list.length) {
+    return { hr: 0, markAllHeaderInBody: list.length > 0 };
+  }
+  return { hr, markAllHeaderInBody: false };
+}
+
+/**
+ * Zero-Active-RowSpan Slicer for modern-screenshot PNG export:
+ * Never slices mid-rowSpan (protects Wyndham rs=7 and Angsana 42-row sub-headers).
+ */
+export function buildSafeExportPages(rows, hr = 0, { maxBodyPx = 2600, rowHeightsPx = null } = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const totalRows = list.length;
+  const safeHr = Math.max(0, Math.min(Number(hr) || 0, totalRows));
+  if (totalRows <= safeHr) {
+    return totalRows ? [{ headerRange: null, bodyStart: 0, bodyEnd: totalRows }] : [];
+  }
+
+  const activeSpans = new Int32Array(totalRows + 1);
+  for (let r = 0; r < totalRows; r++) {
+    for (const cell of (list[r] || [])) {
+      const rs = Math.max(1, Number(cell?.rs ?? cell?.rowSpan ?? 1) || 1);
+      if (rs > 1) {
+        const end = Math.min(totalRows, r + rs);
+        for (let k = r + 1; k < end; k++) activeSpans[k]++;
+      }
+    }
+  }
+
+  const cleanCuts = [];
+  for (let r = safeHr; r <= totalRows; r++) {
+    if (activeSpans[r] === 0) cleanCuts.push(r);
+  }
+  if (cleanCuts[0] !== safeHr) cleanCuts.unshift(safeHr);
+  if (cleanCuts[cleanCuts.length - 1] !== totalRows) cleanCuts.push(totalRows);
+
+  const isRepeatedSubHeader = (r) => {
+    const rw = list[r] || [];
+    if (rw.length < 2) return false;
+    const joined = rw.map((c) => String(c?.t || '').toUpperCase()).join(' ');
+    const hasPrice = rw.some((c) => c?.m === 1 || isPriceLikeText(c?.t));
+    return !hasPrice && /(?:HẠNG PHÒNG|LOẠI PHÒNG|ROOM TYPE|SỐ KHÁCH|NGÀY Ở)/.test(joined);
+  };
+
+  const pages = [];
+  let curStart = safeHr;
+  let curHeight = 0;
+  let activeHdr = safeHr > 0 ? [0, safeHr] : null;
+
+  for (let i = 0; i < cleanCuts.length - 1; i++) {
+    const segStart = cleanCuts[i];
+    const segEnd = cleanCuts[i + 1];
+    let segHeight = 0;
+    for (let r = segStart; r < segEnd; r++) {
+      segHeight += (Array.isArray(rowHeightsPx) && rowHeightsPx[r]) ? rowHeightsPx[r] : 44;
+    }
+
+    const startsSub = segStart > safeHr && isRepeatedSubHeader(segStart);
+    if (startsSub && curStart < segStart && curHeight > 600) {
+      pages.push({ headerRange: activeHdr, bodyStart: curStart, bodyEnd: segStart });
+      curStart = segStart;
+      curHeight = 0;
+    }
+    if (curHeight > 0 && curHeight + segHeight > maxBodyPx) {
+      pages.push({ headerRange: activeHdr, bodyStart: curStart, bodyEnd: segStart });
+      curStart = segStart;
+      curHeight = 0;
+    }
+    if (startsSub) {
+      let subLen = 1;
+      for (const c of (list[segStart] || [])) {
+        subLen = Math.max(subLen, Number(c?.rs || 1));
+      }
+      activeHdr = [segStart, Math.min(segEnd, segStart + subLen)];
+    }
+    curHeight += segHeight;
+  }
+
+  if (curStart < totalRows) {
+    pages.push({ headerRange: activeHdr, bodyStart: curStart, bodyEnd: totalRows });
+  }
+  return pages;
+}
+
+/**
+ * Pure DOM text renderer (zero .innerHTML): preserves \n via <br> and wraps date tokens in nowrap spans.
+ */
+export function appendProtectedDateNodes(doc, container, rawText) {
+  const txt = cleanMultiline(rawText);
+  if (!txt) return;
+  const lines = txt.split('\n');
+  lines.forEach((line, li) => {
+    if (li > 0) container.appendChild(doc.createElement('br'));
+    let last = 0;
+    DATE_TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = DATE_TOKEN_RE.exec(line)) !== null) {
+      if (m.index > last) {
+        container.appendChild(doc.createTextNode(line.slice(last, m.index)));
+      }
+      const sp = doc.createElement('span');
+      sp.className = 'tt-date-token';
+      sp.textContent = m[0];
+      container.appendChild(sp);
+      last = m.index + m[0].length;
+    }
+    if (last < line.length) {
+      container.appendChild(doc.createTextNode(line.slice(last)));
+    }
+  });
+}
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -544,16 +692,28 @@ export function normalizeSheetMirrorPayload(sheetMirror) {
   return { mv: 1, sp: palette, blocks };
 }
 
-function applyCellStyle(td, styleObj, resolvedFg) {
+function applyCellStyle(td, styleObj, resolvedFg, cellCtx = {}) {
   const st = styleObj || {};
   const bg = st.bg && st.bg.toLowerCase() !== '#ffffff' ? st.bg : '#ffffff';
   td.style.backgroundColor = bg;
   td.style.color = resolvedFg;
   if (st.b) td.style.fontWeight = '700';
   if (st.i) td.style.fontStyle = 'italic';
+
+  // v6.0 4-state alignment contract ('l'|'c'|'r'|'' DEFAULT):
+  // Respect explicit Sheet alignment; for DEFAULT (''), center headers, prices & short dates/values <= 22 chars; left-align col 0 rooms & long text!
   if (st.a === 'c') td.style.textAlign = 'center';
   else if (st.a === 'r') td.style.textAlign = 'right';
-  else td.style.textAlign = 'left';
+  else if (st.a === 'l') td.style.textAlign = 'left';
+  else {
+    const txt = String(cellCtx.text || '').trim();
+    const isHdr = Boolean(cellCtx.isHeader);
+    const isPrice = Boolean(cellCtx.isPrice);
+    const isCol0Body = !isHdr && Number(cellCtx.colIdx || 0) === 0;
+    const isShortMeta = !isCol0Body && txt.length > 0 && txt.length <= 22;
+    if (isHdr || isPrice || isShortMeta) td.style.textAlign = 'center';
+    else td.style.textAlign = 'left';
+  }
 
   if (st.v === 't') td.style.verticalAlign = 'top';
   else if (st.v === 'b') td.style.verticalAlign = 'bottom';
@@ -593,11 +753,13 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
     return { ...s, _resolvedFg: resolveReadableFg(bg, rawFg) };
   });
 
-  // Ensure rows are phantom-normalized and have exact column indices `c`
+  // Ensure rows are phantom-normalized and enforce HTML5 rowSpan-thead invariant defensively!
   const norm = normalizePhantomColumns(block.rows || [], block.cw || null);
   const rows = norm.rows;
   const rawCw = norm.colWidths;
-  const hr = Math.max(0, Math.min(Number(block.hr ?? block.headerRows ?? 0) || 0, rows.length));
+  const locked = lockHeaderRowSpan(rows, block.hr ?? block.headerRows ?? 0);
+  const hr = locked.hr;
+  const allHeaderInBody = Boolean(block.allHeader || locked.markAllHeaderInBody);
 
   const frame = doc.createElement('div');
   frame.className = 'tt-sheet-tbl-frame tt-sheet-frame';
@@ -616,7 +778,9 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
 
   rows.forEach((row, ri) => {
     const isHdr = ri < hr;
+    const isHeaderStyleRow = isHdr || allHeaderInBody;
     const tr = doc.createElement('tr');
+    if (allHeaderInBody) tr.className = 'tt-header-row';
     // IMPORTANT: Keep empty <tr></tr> for rows 100% covered by rowSpan > 1 from above!
     for (const cell of (row || [])) {
       const isTh = isHdr;
@@ -625,26 +789,25 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
       if ((cell.rs || 1) > 1) td.rowSpan = cell.rs;
       if ((cell.cs || 1) > 1) td.colSpan = cell.cs;
 
+      const isNumericPrice = cell.m === 1 && Number.isSafeInteger(cell.n);
+      const rawTxt = String(cell.t ?? '');
       const st = resolvedPalette[cell.s || 0] || resolvedPalette[0] || { _resolvedFg: '#111827' };
-      applyCellStyle(td, st, st._resolvedFg);
+      applyCellStyle(td, st, st._resolvedFg, {
+        isHeader: isHeaderStyleRow,
+        isPrice: isNumericPrice || isPriceLikeText(rawTxt),
+        colIdx: cell.c || 0,
+        text: rawTxt
+      });
 
-      if (cell.m === 1 && Number.isSafeInteger(cell.n)) {
+      if (isNumericPrice) {
         td.classList.add('tt-m1-price');
         td.setAttribute('data-base-price', String(cell.n));
+        if (cell.pt) td.setAttribute('data-price-type', String(cell.pt));
         if (cell.sf) td.setAttribute('data-price-suffix', String(cell.sf));
         td.textContent = formatVndDot(cell.n + markup) + (cell.sf || '');
       } else {
-        const txt = String(cell.t ?? '');
-        if (txt.includes('\n')) {
-          const lines = txt.split('\n');
-          lines.forEach((ln, li) => {
-            if (li > 0) td.appendChild(doc.createElement('br'));
-            td.appendChild(doc.createTextNode(ln));
-          });
-        } else {
-          td.textContent = txt;
-        }
-        if (isPriceLikeText(txt)) td.classList.add('tt-m1-price');
+        appendProtectedDateNodes(doc, td, rawTxt);
+        if (isPriceLikeText(rawTxt)) td.classList.add('tt-m1-price');
       }
       tr.appendChild(td);
     }

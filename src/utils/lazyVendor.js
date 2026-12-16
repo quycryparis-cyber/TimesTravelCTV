@@ -3,16 +3,20 @@
  * Uses runtime dynamic URL strings so esbuild --bundle leaves them external & ESLint no-undef stays 100% green.
  */
 
-export const VENDOR_VER = '5.5.0';
+export const VENDOR_VER = '6.0.0';
 
 let pdfJsPromise = null;
 let pdfLibPromise = null;
+let domPurifyPromise = null;
+let modernScreenshotPromise = null;
 let testOverrides = null;
 
 export function setVendorLoadersForTest(overrides) {
   testOverrides = overrides || null;
   pdfJsPromise = null;
   pdfLibPromise = null;
+  domPurifyPromise = null;
+  modernScreenshotPromise = null;
 }
 
 function resolveBaseHref() {
@@ -20,7 +24,7 @@ function resolveBaseHref() {
   if (loc && typeof loc.href === 'string' && /^https?:/i.test(loc.href)) {
     return loc.href;
   }
-  return 'https://quycryparis-cyber.github.io/TimesTravelCTV/';
+  return 'https://ctv.timestravel.vn/';
 }
 
 export function buildVendorUrl(relPath) {
@@ -87,4 +91,27 @@ export async function loadPdfLib() {
     });
   }
   return pdfLibPromise;
+}
+
+export async function loadDomPurify() {
+  if (testOverrides && typeof testOverrides.loadDomPurify === 'function') {
+    return testOverrides.loadDomPurify();
+  }
+  if (!domPurifyPromise) {
+    domPurifyPromise = import(buildVendorUrl('assets/vendor/dompurify.esm.js'))
+      .then((mod) => mod?.default || mod)
+      .catch((err) => { domPurifyPromise = null; throw err; });
+  }
+  return domPurifyPromise;
+}
+
+export async function loadModernScreenshot() {
+  if (testOverrides && typeof testOverrides.loadModernScreenshot === 'function') {
+    return testOverrides.loadModernScreenshot();
+  }
+  if (!modernScreenshotPromise) {
+    modernScreenshotPromise = import(buildVendorUrl('assets/vendor/modern-screenshot.esm.js'))
+      .catch((err) => { modernScreenshotPromise = null; throw err; });
+  }
+  return modernScreenshotPromise;
 }

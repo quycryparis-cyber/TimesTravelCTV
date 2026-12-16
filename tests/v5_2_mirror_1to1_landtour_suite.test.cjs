@@ -355,7 +355,7 @@ test('v5.2 [11/12]: PWA version alignment across all 6 files & happy-dom mv:1 ba
   const catHtml = fs.readFileSync(path.join(ROOT, 'catalog.html'), 'utf8');
   const lazyVendor = fs.readFileSync(path.join(ROOT, 'src/utils/lazyVendor.js'), 'utf8');
 
-  assert.match(pkgVer, /^5\.\d+\.\d+$/);
+  assert.match(pkgVer, /^[56]\.\d+\.\d+$/);
   assert.ok(pwaJs.includes(`APP_VERSION='${pkgVer}'`));
   assert.ok(swJs.includes(`${minorTag}-pro-1`) && swJs.includes("'./src/utils/sheetMirrorRenderer.js'") && swJs.includes("'./src/utils/exitGuard.js'") && swJs.includes(`timestravel-ctv-vendor-v${pkgVer}`));
   assert.ok(idxHtml.includes(`prompt4.css?v=${minorTag}`) && idxHtml.includes(`prompt4.js?v=${minorTag}`) && idxHtml.includes(`pwa.js?v=${minorTag}`));

@@ -53,7 +53,7 @@ test('v3.2 Fast Login: parallel Firestore lookup, optimistic session hint & no r
   const rc = read('d:/TimesTravelCTV/src/RequestClient.js');
   assert.match(p5, /SESSION_HINT_KEY='tt_fb_session_hint_v1'/);
   assert.match(p5, /Promise\.all\(\[\s*fsAdminClient\.getAdminRecord/);
-  assert.match(rc, /if\(!target\|\|this\._appliedRemember===false\)return;/);
+  assert.match(rc, /if\(!target\|\|this\._appliedRemember===wantLocal\)return;/);
 });
 
 test('v3.2 Directory: 20 staff members synced in DEFAULT_COMPANY_DIRECTORY', async () => {

@@ -630,6 +630,21 @@ export class FirestoreCatalog {
     return tickets;
   }
 
+  async fetchTicketMirror(mirrorDocId) {
+    if (!mirrorDocId || typeof mirrorDocId !== 'string') return null;
+    if (!this._ticketMirrorCache) this._ticketMirrorCache = new Map();
+    if (this._ticketMirrorCache.has(mirrorDocId)) return this._ticketMirrorCache.get(mirrorDocId);
+    try {
+      const doc = await this._getDoc(`portal_public/${encodeURIComponent(mirrorDocId)}`);
+      if (!doc || typeof doc.json !== 'string') return null;
+      const parsed = JSON.parse(doc.json);
+      this._ticketMirrorCache.set(mirrorDocId, parsed);
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async saveIncentives(incentives, idToken) {
     const now = new Date().toISOString();
     await this._patchDoc('portal_public/incentives_index', { updatedAt: now, json: JSON.stringify(incentives) }, idToken);

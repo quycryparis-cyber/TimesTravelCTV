@@ -29,9 +29,9 @@ test('v2.2: No date-vn overlap span, Network-First sw.js, 680px 4-tab gate, whit
   assert.ok(css.includes('border-left:5px solid var(--tt-rose)'), 'Hotel cover must use crisp white card with rose border');
   assert.ok(css.indexOf('.prompt4 .p4nav .action.active') > css.indexOf('.prompt4 .action.soft'), 'Active nav tab must override .action.soft');
 
-  // 4. Back & Home navigation buttons present
+  // 4. Back & Home navigation buttons present (v6.0 uses single compact #tt-sticky-backbar icon buttons)
   assert.ok(idx.includes('tt-go-home') && idx.includes('Quay lại') && idx.includes('Trang chủ'), 'Back and Home buttons must exist');
-  assert.ok(bh.includes('renderSubNav'), 'BenchmarkHub must render Back and Home buttons');
+  assert.ok(idx.includes('tt-sticky-back') && idx.includes('tt-sticky-home'), 'Sticky Back and Home buttons must exist');
 
   // 5. No AI-sounding copy or Admin Code modal
   for (const banned of ['Hiện giá từng đêm trước, tổng sau', 'Giá tham khảo tự tính từ Sheet', 'Chọn số tiền cộng thêm:', 'tt-admin-modal', 'Mã quản trị viên QTV']) {

@@ -2,6 +2,15 @@
  * Chuẩn giao diện chữ thuần — 0 icon emoji. */
 import { formatPrice, CLOSING } from '../PortalData.js';
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
+import { loadDomPurify } from '../utils/lazyVendor.js';
+
+let _domPurify = null;
+if (typeof window !== 'undefined') {
+  loadDomPurify().then(dp => {
+    const inst = dp?.default || dp;
+    if (inst && typeof inst.sanitize === 'function') _domPurify = inst;
+  }).catch(() => {});
+}
 
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -17,11 +26,33 @@ const btn = (label, onClick, cls = 'action soft') => {
 };
 
 const ALLOWED_TAGS = new Set(['P', 'BR', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'H3', 'H4', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'IMG', 'HR', 'SPAN', 'DIV']);
+const DOMPURIFY_TAGS = [...ALLOWED_TAGS].map(t => t.toLowerCase());
+const DOMPURIFY_ATTR = ['src', 'alt', 'colspan', 'rowspan'];
 
-/** Strict allowlist sanitizer preventing XSS/script injection in rich articles */
+/** Strict allowlist sanitizer (DOMPurify + DOMParser fallback) preventing XSS/script injection in rich articles */
 export function sanitizeRichHtml(rawHtml) {
   const src = String(rawHtml || '');
   if (!src.trim()) return '';
+  if (_domPurify && typeof _domPurify.sanitize === 'function') {
+    const cleaned = _domPurify.sanitize(src, {
+      ALLOWED_TAGS: DOMPURIFY_TAGS,
+      ALLOWED_ATTR: DOMPURIFY_ATTR,
+      ALLOW_DATA_ATTR: false,
+      FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'link', 'meta']
+    });
+    if (typeof DOMParser === 'undefined') return cleaned;
+    const checkDoc = new DOMParser().parseFromString('<div>' + cleaned + '</div>', 'text/html');
+    const checkRoot = checkDoc.body.firstElementChild;
+    if (checkRoot) {
+      for (const img of checkRoot.querySelectorAll('img')) {
+        const safeUrl = normalizeMediaUrl(img.getAttribute('src') || '');
+        if (!safeUrl) img.removeAttribute('src');
+        else img.setAttribute('src', safeUrl);
+      }
+      return checkRoot.innerHTML;
+    }
+    return cleaned;
+  }
   if (typeof DOMParser === 'undefined') {
     // Node/test fallback sanitizer
     return src

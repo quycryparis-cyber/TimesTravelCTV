@@ -1,18 +1,22 @@
-.ctv-install-card{
-  box-sizing:border-box;max-width:72rem;width:calc(100% - 2rem);
-  margin:.75rem auto;padding:.72rem .95rem;
-  border:1px solid #F1D5E1;border-left:4px solid #D63376;border-radius:.9rem;
-  background:#fff;color:#2D1B28;font:normal .93rem/1.4 system-ui,sans-serif;
-  box-shadow:0 4px 14px rgba(179,34,95,.07);
+/* v6.0 Compact 32px bottom-right PWA Install Pill (auto-hidden in standalone mode) */
+.ctv-install-pill{
+  position:fixed;right:14px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:92;
+  display:inline-flex;align-items:center;gap:2px;height:32px;padding:0 4px 0 11px;
+  border-radius:999px;background:#114B3C;color:#fff;
+  box-shadow:0 6px 18px rgba(17,75,60,.28);border:1px solid rgba(255,255,255,.18);
+  font:600 12.5px/1 "Be Vietnam Pro",system-ui,sans-serif;
 }
-.ctv-install-heading,.ctv-install-actions{display:flex;align-items:center;justify-content:space-between;gap:.45rem;flex-wrap:wrap}
-.ctv-install-card p{margin:.18rem 0 0;color:#6B5363}
-.ctv-install-actions button{
-  appearance:none;cursor:pointer;border:1px solid transparent;border-radius:.6rem;
-  background:linear-gradient(135deg,#F6979F 0%,#EC5799 55%,#D63376 100%);
-  color:#fff;padding:.4rem .82rem;min-height:44px;font:inherit;font-weight:750;
+.ctv-install-pill-btn{
+  appearance:none;border:0;background:transparent;color:#fff;cursor:pointer;
+  padding:0 6px 0 0;height:32px;font:inherit;letter-spacing:.01em;
 }
-.ctv-install-actions .ctv-install-dismiss{background:#fff;color:#8C184A;border-color:#E5B7CB}
-.ctv-install-card .ctv-install-tip{margin-top:.52rem;color:#6B5363}
-.ctv-install-card [hidden]{display:none!important}
-@media(display-mode:standalone){.ctv-install-card{display:none!important}}
+.ctv-install-pill-close{
+  appearance:none;border:0;background:rgba(255,255,255,.16);color:#fff;cursor:pointer;
+  width:24px;height:24px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;
+  font-size:15px;line-height:1;padding:0;
+}
+.ctv-install-pill-close:hover{background:rgba(255,255,255,.28)}
+@media(max-width:720px){
+  .ctv-install-pill{bottom:calc(68px + env(safe-area-inset-bottom,0px));right:10px;}
+}
+@media(display-mode:standalone){.ctv-install-pill,.ctv-install-card{display:none!important}}

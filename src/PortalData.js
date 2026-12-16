@@ -17,7 +17,7 @@ export function catalogView(items, {q='',area='',region='',stars='',kind='',spec
  return items.filter(x=>publicId(x.id)&&['PUBLISHED','PAUSED_ERROR'].includes(x.status)&&
   (!area||x.area===area)&&(!region||x.province===region)&&(!stars||String(x.stars)===String(stars))&&
   (!special||(Array.isArray(x.specialTypes)&&x.specialTypes.some(k=>specialKind(k)&&(!kind||k===kind))))&&
-  (!key||(()=>{const hay=normalize([x.hotelName,x.province,x.address].filter(Boolean).join(' '));return hay.includes(key)||phrases.some(p=>p&&hay.includes(p));})()))
+  (!key||(()=>{const hay=normalize([x.hotelName,x.fullHotelName,x.province,x.address].filter(Boolean).join(' '));return hay.includes(key)||phrases.some(p=>p&&hay.includes(p));})()))
   .sort((a,b)=>rank(a.area)-rank(b.area)||cmp(a.province??'',b.province??'')||(a.strategicRank??999)-(b.strategicRank??999)||cmp(a.hotelName,b.hotelName));
 }
 export function suggestCatalog(items, query='', {maxProvinces=50, maxHotels=40}={}){
@@ -47,7 +47,7 @@ export function suggestCatalog(items, query='', {maxProvinces=50, maxHotels=40}=
   .sort((a,b)=>b.score-a.score||b.count-a.count||cmp(a.name,b.name))
   .slice(0,maxProvinces);
  const hotels=valid.map(h=>{
-  const sName=scoreText(h.hotelName);
+  const sName=Math.max(scoreText(h.hotelName),scoreText(h.fullHotelName));
   const sProv=scoreText(h.province);
   const sAddr=scoreText(h.address);
   const score=Math.max(sName*2,sProv,sAddr);
@@ -96,9 +96,11 @@ export class PortalSource {
    if(!publicId(id)||!hotelName||!['PUBLISHED','PAUSED_ERROR'].includes(x.status))return [];
    const albumCount=Number.isInteger(x.ac)?x.ac:(Number.isInteger(x.albumCount)?x.albumCount:0);
    const updatedAt=x.updatedAt||(Number.isFinite(x.u)&&x.u>0?new Date(x.u*1000).toISOString():null);
-   return [{id,gid:x.gid?String(x.gid):'',hotelName,area:AREAS.includes(x.area)?x.area:AREAS[3],province:publicText(x.province),address:publicText(x.address),
+   const fullHotelName=publicText(x?.fullHotelName)||hotelName;
+   const pw=Array.isArray(x.pw)?x.pw.filter(w=>w&&Number.isSafeInteger(w.p)&&w.p>0).map(w=>({p:w.p,f:typeof w.f==='string'?w.f:'',t:typeof w.t==='string'?w.t:''})):[];
+   return [{id,gid:x.gid?String(x.gid):'',hotelName,fullHotelName,area:AREAS.includes(x.area)?x.area:AREAS[3],province:publicText(x.province),address:publicText(x.address),
      stars:Number.isInteger(x.stars)&&x.stars>=1&&x.stars<=6?x.stars:null,strategicRank:Number.isInteger(x.strategicRank)?x.strategicRank:null,
-     status:x.status,pricingStatus:x.pricingStatus||'READY',minPrice:Number.isSafeInteger(x.minPrice)?x.minPrice:null,
+     status:x.status,pricingStatus:x.pricingStatus||'READY',minPrice:Number.isSafeInteger(x.minPrice)?x.minPrice:null,pw,
      thumbnail:typeof x.thumbnail==='string'?x.thumbnail:null,albumCount,ac:albumCount,hasAlbum:x.hasAlbum===true||albumCount>0,
      h:typeof x.h==='string'?x.h:'',mh:typeof x.mh==='string'?x.mh:'',ms:typeof x.ms==='string'?x.ms:'',u:Number(x.u||0),
      updatedAt,specialTypes:(Array.isArray(x.specialTypes)?x.specialTypes:[]).filter(specialKind),

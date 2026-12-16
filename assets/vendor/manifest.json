@@ -1,0 +1,17 @@
+{
+  "generatedAt": "2026-12-16T12:12:36.384Z",
+  "files": {
+    "assets/vendor/dompurify.esm.js": {
+      "bytes": 32647,
+      "sha256": "c2a59264320119d363aee07c05dc1eb7f55a73acb71c13c865f58288b64c19a8"
+    },
+    "assets/vendor/modern-screenshot.esm.js": {
+      "bytes": 26008,
+      "sha256": "85400554e58efeefbedad18a68ce0864bd719c1a3fdf332a28210639dc5cf7b7"
+    },
+    "assets/icons/sprite.svg": {
+      "bytes": 4227,
+      "sha256": "499fdbdfd3784b3d1ba8b128c91d0a82bd0f4efa7bd4c3acf9476dfdd10960d1"
+    }
+  }
+}

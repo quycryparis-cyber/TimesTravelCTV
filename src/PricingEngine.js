@@ -29,7 +29,7 @@ export function isNonRoomProgram(p){
  if(p.kind==='addon_service')return true;
  const t=normFold(p.title??p.label);
  if(!t)return false;
- return /\b(?:DICH VU AN UONG|AN UONG DAT THEM|BANG GIA BUA AN|BUA AN DAT THEM|GALA DINNER|PHU THU|GIUONG PHU|EXTRA BED|CHINH SACH TRE EM|BANG PHU THU|XE DUA DON|DICH VU SPA|VE VUI CHOI|DICH VU BO SUNG|DICH VU DAT THEM|FB CREDIT|F\s*&\s*B CREDIT|TIN DUNG AM THUC)\b/.test(t)
+ return /\b(?:DICH VU AN UONG|AN UONG DAT THEM|AN UONG|BANG GIA BUA AN|BUA AN DAT THEM|BUA AN|GALA DINNER|TIEC TOI|BUFFET|PHU THU|GIUONG PHU|EXTRA BED|EX+E*TRA BED|CHINH SACH TRE EM|BANG PHU THU|XE DUA DON|DICH VU SPA|VE VUI CHOI|DICH VU BO SUNG|DICH VU DAT THEM|FB CREDIT|F\s*&\s*B CREDIT|RESORT CREDIT|CREDIT|TIN DUNG AM THUC|SINH NHAT|TRANG MAT|KY NIEM)\b/.test(t)
   && !/\b(?:GIA PHONG|BANG GIA PHONG|HOP DONG|PROMOTION|COMMIT|VOUCHER PHONG|COMBO PHONG|FAMILY PACKAGE)\b/.test(t);
 }
 export function isSurchargeColumn(colLabel,rate){
@@ -37,22 +37,38 @@ export function isSurchargeColumn(colLabel,rate){
  if(rate&&rate.unit==='VND/person/meal')return true;
  const t=normFold(colLabel??rate?.colLabel);
  if(!t)return false;
- if(/\b(?:GIAI DOAN PHU THU|MUC UU DAI|SOFA BED|SO LUONG|TRE DUOI \d+|NGUOI LON\s*\(TU \d+ TUOI)\b/.test(t))return true;
- return /\b(?:PHU THU|SURCHARGE|GIUONG PHU|EXTRA BED|GALA|BUA AN|AN SANG DAT THEM|TRE EM|NGUOI THU 3|TIN DUNG|CREDIT|GIAM TRUC TIEP|PHI DICH VU|NET)\b/.test(t)
+ if(/\b(?:CUT[\s-]*OFF|RELEASE DAY|HAN BAO|HAN CHOT|THOI HAN HUY|GIAI DOAN PHU THU|MUC UU DAI|SOFA BED|SO LUONG|SO KHACH|SO DEM|SUC CHUA|DIEN TICH|MIN STAY|TRE DUOI \d+|NGUOI LON\s*\(TU \d+ TUOI|MOI NGUOI)\b|\/\s*(?:NGUOI|PAX|KHACH|TRE|BE)\b/.test(t))return true;
+ return /\b(?:PHU THU|SURCHARGE|GIUONG PHU|EXTRA BED|EX+E*TRA BED|GALA|BUA AN|AN SANG DAT THEM|MEAL|TRE EM|CHILD|NGUOI THU 3|TIN DUNG|CREDIT|F&?B CREDIT|GIAM TRUC TIEP|PHI DICH VU|NET)\b/.test(t)
   && !/(?:GOI PHONG|PACKAGE|N\d+D|BAO GOM PHU THU)/.test(t);
 }
 export function isNonRoomRowName(room){
  const t=normFold(room);
  if(!t)return true;
  if(/^(?:MO TA|GHI CHU|CHU THICH|DIEU KIEN|LUU Y|STT|HANG PHONG|LOAI PHONG)\b/.test(t))return true;
- if(/\b(?:EXTRABED|EXTRA[\s-]*BED|GIUONG PHU|SOFA BED|BUNKBED|BUNK BED|DEM NOEL|NOEL|GIANG SINH|NAM MOI|NEW YEAR|DEM NGUOC|COUNTDOWN|GALA DINNER|TIEC TOI|TIEC BUFFET|HALF[\s-]*BOARD|FULL[\s-]*BOARD|PHU THU|SURCHARGE)\b/.test(t))return true;
- return /^(?:AN SANG|AN TRUA|AN TOI|BUA SANG|BUA TRUA|BUA TOI|BUFFET|TRE EM|NGUOI LON\s*\/?\s*TRE EM|NGUOI LON THEM|NGUOI THU 3|GALA|XE DUA DON|DON TIEN|SPA|MASSAGE|VE VUI CHOI|PHI DICH VU)\b/.test(t);
+ if(/\b(?:EX+E*TRABED|EX+E*TRA[\s-]*BED|GIUONG PHU|NEM PHU|SOFA BED|BUNKBED|BUNK BED|CUI|BABY COT|DEM NOEL|NOEL|GIANG SINH|GIAO THUA|TAT NIEN|TUY CHON|NAM MOI|NEW YEAR|DEM NGUOC|COUNTDOWN|GALA DINNER|TIEC TOI|TIEC BUFFET|HALF[\s-]*BOARD|FULL[\s-]*BOARD|PHU THU|SURCHARGE|NANG HANG|UPGRADE|EARLY CHECK|LATE CHECK|FB CREDIT|F\s*&\s*B CREDIT|RESORT CREDIT|TIN DUNG AM THUC|CREDIT)\b/.test(t))return true;
+ return /^(?:AN\s*\d*\s*BUOI|AN SANG|AN TRUA|AN TOI|BUA SANG|BUA TRUA|BUA TOI|BUFFET|TRE EM|NGUOI LON\s*\/?\s*TRE EM|NGUOI LON THEM|NGUOI LON THU 3|NGUOI THU 3|GALA|XE DUA DON|DON TIEN|SPA|MASSAGE|VE VUI CHOI|PHI DICH VU)\b/.test(t);
 }
-export function computeSafeMinRoomPrice(hotel){
- if(!hotel||typeof hotel!=='object')return null;
+export function normalizeRoomKey(name){
+ return normFold(name)
+  .replace(/\([^)]*\)/g,' ')
+  .replace(/\b1\s*BR\b/g,'ONE BEDROOM')
+  .replace(/\b2\s*BR\b/g,'TWO BEDROOM')
+  .replace(/\b3\s*BR\b/g,'THREE BEDROOM')
+  .replace(/\bDLX\b/g,'DELUXE')
+  .replace(/\bSTD\b/g,'STANDARD')
+  .replace(/\bSUP\b/g,'SUPERIOR')
+  .replace(/\bOV\b/g,'OCEAN VIEW')
+  .replace(/\bGV\b/g,'GARDEN VIEW')
+  .replace(/\bPV\b/g,'POOL VIEW')
+  .replace(/[^A-Z0-9]+/g,' ')
+  .trim();
+}
+export function computeActiveMinRoomPrice(hotel, todayIsoArg){
+ if(!hotel||typeof hotel!=='object')return {price:null,amount:null,status:'CONTACT',kind:null};
+ const todayIso=todayIsoArg||new Date().toISOString().slice(0,10);
  const progs=Array.isArray(hotel.programs)?hotel.programs:[];
  if(progs.length){
-  let min=Infinity;
+  const activeWin=[], expiredWin=[];
   for(const p of progs){
    if(!p||p.expired===true||p.status==='PAUSED_ERROR'||isNonRoomProgram(p))continue;
    let progMax=0;
@@ -60,33 +76,66 @@ export function computeSafeMinRoomPrice(hotel){
     for(const row of (tbl.rows||[])){
      if(isNonRoomRowName(row?.room))continue;
      for(const r of (row?.rates||[])){
-      if(r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,250000,limit)&&r.amount>progMax)progMax=r.amount;
+      if(r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,150000,limit)&&r.amount>progMax)progMax=r.amount;
      }
     }
    }
    for(const tbl of (p.prices||[])){
-    const tblRates=(tbl.rows||[]).filter(row=>!isNonRoomRowName(row?.room)).flatMap(row=>(row?.rates||[]).filter(r=>r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,250000,limit)));
+    const tblRates=(tbl.rows||[]).filter(row=>!isNonRoomRowName(row?.room)).flatMap(row=>(row?.rates||[]).filter(r=>r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,150000,limit)));
     if(!tblRates.length)continue;
     const tblMax=tblRates.reduce((m,r)=>Math.max(m,r.amount),0);
     const allColsWkndHol=tblRates.every(r=>r.period?.days==='weekend'||/\b(?:CUOI TUAN|WEEKEND|NGAY LE|HOLIDAY|LE TET|PHU THU|SURCHARGE|T6|T7|THU 6|THU 7)\b/.test(normFold(r.colLabel)));
     if(progMax>=1500000&&allColsWkndHol&&tblMax<=progMax*0.45)continue;
     for(const row of (tbl.rows||[])){
      if(isNonRoomRowName(row?.room))continue;
-     const validRowRates=(row?.rates||[]).filter(r=>r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,250000,limit));
+     const validRowRates=(row?.rates||[]).filter(r=>r&&!isSurchargeColumn(r.colLabel,r)&&integer(r.amount,150000,limit));
      const maxRowAmt=validRowRates.reduce((m,r)=>Math.max(m,r.amount),0);
      for(const r of validRowRates){
-      // Row-relative guard: a <700k weekend/holiday/low-ratio column next to >=1.1M room rates is an add-on surcharge, NOT a room night rate!
       const colN=normFold(r.colLabel);
       const isWkndOrHol=r.period?.days==='weekend'||/\b(?:CUOI TUAN|WEEKEND|NGAY LE|HOLIDAY|LE TET|PHU THU|SURCHARGE|T6|T7|THU 6|THU 7)\b/.test(colN);
       if(r.amount<700000&&Math.max(maxRowAmt,progMax)>=1100000&&(isWkndOrHol||r.amount<maxRowAmt*0.55))continue;
-      if(r.amount<min)min=r.amount;
+      const periods=Array.isArray(r.period?.periods)?r.period.periods.filter(sp=>sp&&sp.to):[];
+      if(!periods.length){
+       activeWin.push({p:r.amount,f:null,t:null,k:p.kind||'contract'});
+      }else{
+       const validSp=periods.filter(sp=>sp.to>=todayIso);
+       if(validSp.length){
+        const curSp=validSp.find(sp=>!sp.from||sp.from<=todayIso)||validSp[0];
+        activeWin.push({p:r.amount,f:curSp.from||null,t:curSp.to,k:p.kind||'contract'});
+       }else{
+        expiredWin.push({p:r.amount,k:p.kind||'contract'});
+       }
+      }
      }
     }
    }
   }
-  return Number.isFinite(min)?min:null;
+  if(activeWin.length){
+   const current=activeWin.filter(w=>!w.f||w.f<=todayIso);
+   const pool=current.length?current:activeWin;
+   const best=pool.reduce((a,b)=>(a.p<=b.p?a:b));
+   return {price:best.p,amount:best.p,status:'ACTIVE',kind:best.k};
+  }
+  if(expiredWin.length)return {price:null,amount:null,status:'EXPIRED',kind:null};
+  return {price:null,amount:null,status:'CONTACT',kind:null};
  }
- return integer(hotel.minPrice,250000,limit)?hotel.minPrice:null;
+ const windows=Array.isArray(hotel.pw)?hotel.pw:[];
+ if(windows.length){
+  const active=windows.filter(w=>w&&integer(w.p,150000,limit)&&(!w.t||w.t>=todayIso));
+  if(active.length){
+   const current=active.filter(w=>!w.f||w.f<=todayIso);
+   const pool=current.length?current:active;
+   const best=pool.reduce((a,b)=>(a.p<=b.p?a:b));
+   return {price:best.p,amount:best.p,status:'ACTIVE',kind:best.k||'contract'};
+  }
+  return {price:null,amount:null,status:'EXPIRED',kind:null};
+ }
+ if(integer(hotel.minPrice,150000,limit))return {price:hotel.minPrice,amount:hotel.minPrice,status:'ACTIVE',kind:'contract'};
+ return {price:null,amount:null,status:'CONTACT',kind:null};
+}
+export function computeSafeMinRoomPrice(hotel, todayIsoArg){
+ const res=computeActiveMinRoomPrice(hotel,todayIsoArg);
+ return res.price;
 }
 const nightlyUnit=u=>u==='VND/room/night'||u==='VND/villa/night'||u==='VND/person/night';
 const packageUnit=u=>u==='VND/package'||u==='VND/room/package'||u==='VND/villa/package';

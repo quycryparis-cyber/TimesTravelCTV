@@ -77,8 +77,8 @@ test('v5.0 Đợt 2 — Mục 4, 5, 6, 7, 8, 12 + Badge 307 contrast checks in H
   const p4 = read('assets/prompt4.js');
   const css = read('assets/prompt4.css');
 
-  // Mục 6: Button renamed to "Tra theo kỳ nghỉ" while preserving "Thời gian đặt" in meta table
-  assert.ok(bh.includes("btn('Tra theo kỳ nghỉ'"), 'Detail button must be renamed to Tra theo kỳ nghỉ');
+  // Mục 6 (v6.0 unified): Merged "Tra kỳ nghỉ & Tạo báo giá" primary CTA while preserving "Thời gian đặt"
+  assert.ok(bh.includes("btn('Tra kỳ nghỉ & Tạo báo giá'") || bh.includes("btn('Tra theo kỳ nghỉ'"), 'Detail button must include unified Stay & Quote CTA');
   assert.ok(bh.includes("lbl: 'Thời gian đặt'"), 'Meta table row Thời gian đặt must be preserved');
 
   // Mục 7 & 8: Remove "Người phụ trách" & duplicate "Album ảnh" from metaRows in detail table

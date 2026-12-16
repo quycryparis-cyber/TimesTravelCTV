@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://lh3.googleusercontent.com" crossorigin>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>times travel. · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v5.5"><link rel="stylesheet" href="./assets/prompt4.css?v=v5.5"><link rel="stylesheet" href="./assets/pwa.css?v=v5.5">
+<title>times travel. · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v6.0"><link rel="stylesheet" href="./assets/prompt4.css?v=v6.0"><link rel="stylesheet" href="./assets/pwa.css?v=v6.0">
 </head><body class="prompt4 auth-locked tt-quiet-luxury" data-entry="hub">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
@@ -164,42 +164,73 @@
  <header class="tt-drawer-head">
   <div>
    <div class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></div>
-   <small class="p4note" id="tt-drawer-user-label">Cổng CTV Times Travel</small>
+   <small class="p4note">Cổng CTV Times Travel</small>
   </div>
-  <button type="button" class="action soft" id="tt-drawer-close">Đóng</button>
+  <button type="button" class="action soft" id="tt-drawer-close" aria-label="Đóng menu">Đóng</button>
  </header>
  <div class="tt-drawer-body">
-  <div class="tt-drawer-group">
-   <p class="tt-drawer-group-title">Tiện ích &amp; Hỗ trợ</p>
-   <button class="tt-drawer-item tt-home-btn" id="mast-home-btn" type="button">Trang chủ</button>
-   <button class="tt-drawer-item" id="tt-ctv-hub-open" type="button">Góc CTV (Yêu thích &amp; Báo giá)</button>
-   <button class="tt-drawer-item" id="tt-support-open" type="button">Muốn Times làm gì cho bạn?</button>
-   <button class="tt-drawer-item tt-contacts-btn" id="tt-contacts-open" type="button">Danh sách liên hệ (20)</button>
-   <a class="tt-drawer-item" id="tt-cs-flight" href="https://combovere.net" target="_blank" rel="noopener">Web vé máy bay (combovere.net)</a>
-   <button class="tt-drawer-item" id="p6-chat-open" type="button" hidden>Trợ lý AI</button>
-  </div>
-  <div class="tt-drawer-group" id="tt-drawer-admin-group" hidden>
-   <p class="tt-drawer-group-title">Quản trị &amp; Phòng Sản phẩm</p>
-   <button class="tt-drawer-item" id="tt-landtour-write-open" type="button" hidden>Viết bài Landtour / Tour</button>
-   <button class="tt-drawer-item" id="tt-ctv-approve-open" type="button" hidden>Duyệt CTV &amp; Đơn hàng</button>
-   <button class="tt-drawer-item" id="tt-design-open" type="button" hidden>Thiết kế giao diện &amp; Banner</button>
-   <button class="tt-drawer-item" id="tt-ai-connect-open" type="button" hidden>Kết nối AI &amp; Email</button>
-   <button class="tt-drawer-item" id="tt-admins-open" type="button" hidden>Phân quyền Nhân sự</button>
-   <button class="tt-drawer-item" id="p5-workspace-open" type="button" hidden>Không gian Quản lý</button>
-  </div>
-  <div class="tt-drawer-group">
-   <p class="tt-drawer-group-title">Hệ thống &amp; Tài khoản</p>
-   <button class="tt-drawer-item tt-mast-install" id="mast-install-btn" type="button">Cài ứng dụng lên màn hình chính</button>
-   <button class="tt-drawer-item" id="mast-refresh-btn" type="button" hidden>Làm mới dữ liệu</button>
-   <button class="tt-drawer-item p5-user-btn" id="p5-account-open" type="button">Đăng nhập</button>
+  <button class="tt-drawer-item tt-drawer-cta" id="tt-visual-editor-open" type="button" hidden>
+   <svg width="16" height="16" aria-hidden="true"><use href="./assets/icons/sprite.svg#icon-edit"/></svg>
+   <span>Chỉnh sửa trang web trực quan</span>
+  </button>
+  <details class="tt-drawer-acc" open>
+   <summary class="tt-drawer-acc-head">Sản phẩm &amp; Báo giá</summary>
+   <div class="tt-drawer-acc-list">
+    <button class="tt-drawer-item tt-home-btn" id="mast-home-btn" type="button">Trang chủ</button>
+    <button class="tt-drawer-item" type="button" data-drawer-hub-tab="hotels">Bảng giá Khách sạn</button>
+    <button class="tt-drawer-item" type="button" data-drawer-hub-tab="inventory">Quỹ phòng sẵn</button>
+    <button class="tt-drawer-item" type="button" data-drawer-hub-tab="voucher">Commit / Voucher</button>
+    <button class="tt-drawer-item" type="button" data-drawer-hub-tab="landtours">Landtour &amp; Tour trọn gói</button>
+    <button class="tt-drawer-item" type="button" data-drawer-hub-tab="tickets">Vé vui chơi (1:1)</button>
+    <a class="tt-drawer-item" id="tt-cs-flight" href="https://combovere.net" target="_blank" rel="noopener">Web vé máy bay (combovere.net)</a>
+    <button class="tt-drawer-item" type="button" data-drawer-route="stay">So sánh nhiều khách sạn theo ngày</button>
+   </div>
+  </details>
+  <details class="tt-drawer-acc">
+   <summary class="tt-drawer-acc-head">Tác nghiệp CTV</summary>
+   <div class="tt-drawer-acc-list">
+    <button class="tt-drawer-item" id="tt-ctv-hub-open" type="button">Góc CTV (Yêu thích &amp; Báo giá)</button>
+    <button class="tt-drawer-item" id="tt-support-open" type="button">Muốn Times làm gì cho bạn?</button>
+    <button class="tt-drawer-item tt-contacts-btn" id="tt-contacts-open" type="button">Danh sách liên hệ (20)</button>
+    <button class="tt-drawer-item" id="p6-chat-open" type="button" hidden>Trợ lý AI</button>
+    <button class="tt-drawer-item tt-mast-install" id="mast-install-btn" type="button">Cài ứng dụng lên màn hình chính</button>
+    <button class="tt-drawer-item" id="mast-refresh-btn" type="button" hidden>Làm mới dữ liệu</button>
+   </div>
+  </details>
+  <details class="tt-drawer-acc" id="tt-drawer-admin-group" hidden>
+   <summary class="tt-drawer-acc-head">Quản trị &amp; Vận hành</summary>
+   <div class="tt-drawer-acc-list">
+    <button class="tt-drawer-item" id="tt-landtour-write-open" type="button" hidden>Viết bài Landtour / Tour</button>
+    <button class="tt-drawer-item" id="tt-ctv-approve-open" type="button" hidden>Duyệt CTV &amp; Đơn hàng</button>
+    <button class="tt-drawer-item" id="tt-design-open" type="button" hidden>Thiết kế giao diện &amp; Banner</button>
+    <button class="tt-drawer-item" id="tt-ai-connect-open" type="button" hidden>Kết nối AI &amp; Email</button>
+    <button class="tt-drawer-item" id="tt-admins-open" type="button" hidden>Phân quyền Nhân sự</button>
+    <button class="tt-drawer-item" id="p5-workspace-open" type="button" hidden>Không gian Quản lý</button>
+   </div>
+  </details>
+ </div>
+ <footer class="tt-drawer-footer">
+  <button type="button" class="tt-drawer-profile-btn" id="tt-role-perms-open" aria-label="Xem vai trò và quyền hạn của bạn">
+   <span class="tt-drawer-avatar" id="tt-drawer-avatar">TT</span>
+   <span class="tt-drawer-profile-meta">
+    <strong id="tt-drawer-user-label">Cổng CTV Times Travel</strong>
+    <small id="tt-drawer-role-badge">Cộng tác viên · Xem chi tiết quyền ›</small>
+   </span>
+  </button>
+  <div class="tt-drawer-footer-acts">
+   <button class="tt-drawer-item p5-user-btn" id="p5-account-open" type="button">Tài khoản</button>
    <button class="tt-drawer-item tt-drawer-danger" id="mast-logout-btn" type="button" hidden>Đăng xuất</button>
   </div>
- </div>
+ </footer>
 </aside>
 <div id="tt-sticky-backbar" class="tt-sticky-backbar" hidden>
  <div class="wrap tt-sticky-backbar-inner">
-  <button type="button" class="action soft" id="tt-sticky-back">Quay lại</button>
-  <button type="button" class="action soft" id="tt-sticky-home">Trang chủ</button>
+  <button type="button" class="action soft tt-sticky-icon-btn" id="tt-sticky-back" aria-label="Quay lại" title="Quay lại">
+   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+  </button>
+  <button type="button" class="action soft tt-sticky-icon-btn" id="tt-sticky-home" aria-label="Trang chủ" title="Trang chủ">
+   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9 20v-6h6v6"/></svg>
+  </button>
   <span class="tt-sticky-title" id="tt-sticky-title"></span>
  </div>
 </div>
@@ -377,6 +408,13 @@
   </header>
   <div class="compare-body p4input" id="tt-support-body"></div>
  </dialog>
+ <dialog id="tt-role-perms-modal" class="compare-dialog tt-auth-dialog" aria-labelledby="tt-role-perms-title">
+  <header class="dialog-head">
+   <div class="tt-dialog-brand"><span class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></span><h2 id="tt-role-perms-title">Vai trò &amp; Quyền hạn tài khoản</h2></div>
+   <form method="dialog"><button class="action soft">Đóng</button></form>
+  </header>
+  <div class="compare-body" id="tt-role-perms-body"></div>
+ </dialog>
  <dialog id="p5-account" class="compare-dialog tt-auth-dialog" aria-labelledby="p5-title">
   <header class="dialog-head">
    <div class="tt-dialog-brand"><span class="tt-wordmark tt-wordmark-sm">times travel<span>.</span></span><h2 id="p5-title">Tài khoản Times Travel</h2></div>
@@ -475,5 +513,5 @@
  </footer>
 </main>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v5.5"></script><script type="module" src="./assets/pwa.js?v=v5.5"></script>
+<script type="module" src="./assets/prompt4.js?v=v6.0"></script><script type="module" src="./assets/pwa.js?v=v6.0"></script>
 </body></html>

@@ -274,18 +274,19 @@ test('v5.5 [4/5]: Vietnamese written dates ("01 tháng 09 đến 31 tháng 12 v�
   assert.equal(spAmbig.periods.length, 0, 'Must not randomly guess year when >12-month contract contains two 01/09s');
 });
 
-test('v5.5 [5/5]: PWA version alignment 5.5.0 across all 6 files', () => {
+test('v5.5->v6.0 [5/5]: PWA version alignment across all 6 files', () => {
   const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8')).version;
+  const minor = pkgVer.split('.').slice(0, 2).join('.');
   const pwaJs = fs.readFileSync(path.join(ROOT, 'assets/pwa.js'), 'utf8');
   const swJs = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const catHtml = fs.readFileSync(path.join(ROOT, 'catalog.html'), 'utf8');
   const lazyVendor = fs.readFileSync(path.join(ROOT, 'src/utils/lazyVendor.js'), 'utf8');
 
-  assert.equal(pkgVer, '5.5.0');
-  assert.ok(pwaJs.includes("APP_VERSION='5.5.0'"));
-  assert.ok(swJs.includes('v5.5-pro-1') && swJs.includes('timestravel-ctv-vendor-v5.5.0'));
-  assert.ok(idxHtml.includes('prompt4.js?v=v5.5') && idxHtml.includes('pwa.js?v=v5.5'));
-  assert.ok(catHtml.includes('prompt4.js?v=v5.5') && catHtml.includes('pwa.js?v=v5.5'));
-  assert.ok(lazyVendor.includes("VENDOR_VER = '5.5.0'"));
+  assert.match(pkgVer, /^\d+\.\d+\.\d+$/);
+  assert.ok(pwaJs.includes(`APP_VERSION='${pkgVer}'`));
+  assert.ok(swJs.includes(`v${minor}-pro-1`) && swJs.includes(`timestravel-ctv-vendor-v${pkgVer}`));
+  assert.ok(idxHtml.includes(`prompt4.js?v=v${minor}`) && idxHtml.includes(`pwa.js?v=v${minor}`));
+  assert.ok(catHtml.includes(`prompt4.js?v=v${minor}`) && catHtml.includes(`pwa.js?v=v${minor}`));
+  assert.ok(lazyVendor.includes(`VENDOR_VER = '${pkgVer}'`));
 });

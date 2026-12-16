@@ -2,7 +2,7 @@ import {AREAS,catalogView,suggestCatalog,publicId,validConfig,PortalSource,publi
 import {DemoSource} from '../src/PortalDemo.js';
 import * as pricing from '../src/PricingEngine.js';
 import {bindTableImageButton} from '../src/TableImageExporter.js';
-import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY,DEFAULT_THEME,DEFAULT_TICKETS,DEFAULT_INCENTIVES,classifyStaffGroup,sortStaffDirectory,normalizeMediaUrl} from '../src/FirestoreCatalog.js';
+import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY,DEFAULT_THEME,DEFAULT_TICKETS,DEFAULT_INCENTIVES,ADMIN_PERMISSIONS,STAFF_ROLE_LABELS,classifyStaffGroup,sortStaffDirectory,normalizeMediaUrl} from '../src/FirestoreCatalog.js';
 import {createBenchmarkHub} from '../src/views/BenchmarkHub.js';
 import {renderDesignStudio} from '../src/views/DesignStudio.js';
 import {openAiPhotoModal} from '../src/views/AiPhotoHelper.js';
@@ -97,6 +97,7 @@ function syncAdminNavButtons(){
  if($('tt-landtour-write-open'))$('tt-landtour-write-open').hidden=!canWriteContent();
  if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').hidden=!canCtvOrders();
  if($('tt-design-open'))$('tt-design-open').hidden=!canAccessDesign();
+ if($('tt-visual-editor-open'))$('tt-visual-editor-open').hidden=!canAccessDesign();
  if($('tt-ai-connect-open'))$('tt-ai-connect-open').hidden=!canAccessAiMail();
  if($('tt-admins-open'))$('tt-admins-open').hidden=!fbUserState.isSuperAdmin;
  if($('p4-edit-hotel'))$('p4-edit-hotel').hidden=!canEditHotel();
@@ -108,9 +109,67 @@ function syncAdminNavButtons(){
   admGrp.hidden=!anyAdm;
  }
  const uLbl=$('tt-drawer-user-label');
- if(uLbl){
-  uLbl.textContent=fbUserState.email||(unlocked?'CTV (Mã truy cập)':'Cổng CTV Times Travel');
+ const emailOrLabel=fbUserState.email||(unlocked?'CTV (Mã truy cập)':'Cổng CTV Times Travel');
+ if(uLbl)uLbl.textContent=emailOrLabel;
+ const avEl=$('tt-drawer-avatar');
+ if(avEl){
+  const init=String(fbUserState.email||'TT').replace(/@.*$/,'').slice(0,2).toUpperCase();
+  avEl.textContent=init||'TT';
  }
+ const roleBadge=$('tt-drawer-role-badge');
+ if(roleBadge){
+  const rKey=fbUserState.isSuperAdmin?'super_admin':(fbUserState.isAdmin?(fbUserState.staffRole||'admin'):(fbUserState.staffRole||'ctv'));
+  const rLabel=STAFF_ROLE_LABELS[rKey]||'Cộng tác viên';
+  roleBadge.textContent=`${rLabel} · Xem chi tiết quyền ›`;
+ }
+}
+function openRolePermissionsModal(){
+ const dlg=$('tt-role-perms-modal'), body=$('tt-role-perms-body');
+ if(!dlg||!body)return;
+ body.replaceChildren();
+ const rKey=fbUserState.isSuperAdmin?'super_admin':(fbUserState.isAdmin?(fbUserState.staffRole||'admin'):(fbUserState.staffRole||'ctv'));
+ const rLabel=STAFF_ROLE_LABELS[rKey]||'Cộng tác viên';
+ const top=node('div',undefined,'tt-rp-summary');
+ top.append(
+  node('p',fbUserState.email||'Phiên Cộng tác viên (Mã truy cập)','tt-rp-email'),
+  node('span',rLabel,'tt-role-pill')
+ );
+ body.append(top);
+ const granted=[], locked=[];
+ for(const p of ADMIN_PERMISSIONS){
+  const has=Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.[p.key]));
+  if(has)granted.push(p);
+  else locked.push(p);
+ }
+ const renderGroup=(title,items,cls)=>{
+  const sec=node('section',undefined,'tt-rp-group '+cls);
+  sec.append(node('h3',`${title} (${items.length})`));
+  if(!items.length){
+   sec.append(node('p','Không có mục nào.','p4note'));
+  }else{
+   const ul=node('ul',undefined,'tt-rp-list');
+   for(const it of items)ul.append(node('li',it.label));
+   sec.append(ul);
+  }
+  body.append(sec);
+ };
+ if(fbUserState.isSuperAdmin||fbUserState.isAdmin){
+  renderGroup('Quyền bạn đang sở hữu',granted,'granted');
+  renderGroup('Quyền chưa được cấp',locked,'locked');
+ }else{
+  const ctvSec=node('section',undefined,'tt-rp-group granted');
+  ctvSec.append(node('h3','Quyền lợi Cộng tác viên'));
+  const ul=node('ul',undefined,'tt-rp-list');
+  for(const lbl of [
+   'Tra cứu toàn bộ bảng giá CTV khách sạn 1:1, Landtour, Vé vui chơi & Quỹ phòng mở bán',
+   'Cộng lãi bán nhanh (+100k..+500k), tạo báo giá Zalo & chụp ảnh PNG gửi khách',
+   'Lưu danh sách khách sạn yêu thích & gửi yêu cầu kiểm quỹ trực tiếp cho Sales'
+  ])ul.append(node('li',lbl));
+  ctvSec.append(ul);
+  body.append(ctvSec);
+  renderGroup('Quyền quản trị (dành cho nhân sự nội bộ Times Travel)',locked,'locked');
+ }
+ if(!dlg.open)dlg.showModal();
 }
 const setLoading=(on,text)=>{
  const el=$('tt-loading');if(!el)return;
@@ -165,8 +224,23 @@ if($('tt-drawer-open'))$('tt-drawer-open').onclick=openSideDrawer;
 if($('tt-drawer-close'))$('tt-drawer-close').onclick=closeSideDrawer;
 if($('tt-drawer-backdrop'))$('tt-drawer-backdrop').onclick=closeSideDrawer;
 if($('tt-side-drawer'))$('tt-side-drawer').addEventListener('click',e=>{
+ const tabBtn=e.target?.closest?.('[data-drawer-hub-tab]');
+ if(tabBtn){
+  closeSideDrawer();
+  go('hub');
+  benchmarkHub?.setTab(tabBtn.dataset.drawerHubTab);
+  return;
+ }
+ const routeBtn=e.target?.closest?.('[data-drawer-route]');
+ if(routeBtn){
+  closeSideDrawer();
+  go(routeBtn.dataset.drawerRoute);
+  return;
+ }
  if(e.target?.closest?.('.tt-drawer-item'))closeSideDrawer();
 });
+if($('tt-role-perms-open'))$('tt-role-perms-open').onclick=()=>{closeSideDrawer();openRolePermissionsModal();};
+if($('tt-visual-editor-open'))$('tt-visual-editor-open').onclick=()=>openDesignStudio('banners');
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSideDrawer();});
 if($('tt-catalog-filter-toggle')&&$('tt-catalog-filters')){
  const ft=$('tt-catalog-filter-toggle'), fb=$('tt-catalog-filters');
@@ -224,12 +298,16 @@ function buildZaloSaleMessage(hotel){
  if(hotel&&hotel.hotelName){
   const u=new URL(location.href);
   u.hash='#hotel/'+encodeURIComponent(hotel.id||'');
+  const pre=hotel.prefillStay||null;
+  const dateLine=pre&&pre.fromDate&&pre.toDate?`${viDate(pre.fromDate)} – ${viDate(pre.toDate)}`:'';
+  const roomLine=pre?[pre.roomName,pre.rooms?`${pre.rooms} phòng`:''].filter(Boolean).join(' · '):'';
+  const paxLine=pre?`${pre.adults||2} người lớn${pre.children?` · ${pre.children} trẻ em`:''}`:'';
   return [
    'Chào Times Travel, em là CTV nhờ anh/chị kiểm tra quỹ phòng giúp em ạ:',
    'Khách sạn: '+hotel.hotelName+(hotel.province?' ('+hotel.province+')':''),
-   'Ngày nhận – trả phòng: ',
-   'Hạng phòng / số phòng: ',
-   'Số khách (người lớn / trẻ em + tuổi): ',
+   'Ngày nhận – trả phòng: '+dateLine,
+   'Hạng phòng / số phòng: '+roomLine,
+   'Số khách (người lớn / trẻ em + tuổi): '+paxLine,
    'Link bảng giá: '+u.href,
    'Tên CTV / SĐT: '
   ].join('\n');
@@ -368,9 +446,8 @@ const routeFrom=()=>{
 };
 function decodeHash(){try{return location.hash.slice(1).split('/').map(decodeURIComponent);}catch{return [];}}
 const readSession=endpoint=>{
- // v4.10: Luôn dùng sessionStorage để giữ phiên khi chuyển app/tab và tự khóa đăng nhập khi đóng hẳn tab/Web App!
- const k=endpoint?'tt-ctv-session-v4:'+endpoint:null;
- try{if(k)localStorage.removeItem(k);localStorage.removeItem('ctv_access_code');localStorage.removeItem('tt-ctv-admin-code');}catch{}
+ // v6.0 (Decision A4): Ghi nhớ đăng nhập lâu dài qua localStorage (browserLocalPersistence); chỉ đăng xuất khi bấm Đăng xuất!
+ try{if(globalThis.localStorage)return globalThis.localStorage;}catch{}
  try{return sessionStorage;}catch{return null;}
 };
 function status(kind,text){
@@ -1326,6 +1403,7 @@ async function renderRoute({restore}={}){
    benchmarkHub=createBenchmarkHub($('tt-benchmark-hub'),{
     loadDetail:id=>source.detail(id),
     loadMedia:id=>(typeof source?.media==='function'?source.media(id):null),
+    loadTicketMirror:id=>(typeof fsClient?.fetchTicketMirror==='function'?fsClient.fetchTicketMirror(id):null),
     runWithLoader,
     ctvStore,
     onCopy:text=>copy(text),

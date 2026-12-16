@@ -3421,3 +3421,103 @@ table[data-autofit="1"] tbody tr.tt-period-group-row th{
 }
 
 .tt-pm-del{background:#FFF1F2!important;color:#9F1239!important;border:1px solid #FECDD3!important}
+
+/* ===== v6.0 WAVE 1: 1:1 SHEET MIRROR, DATE TOKENS, 3-TIER ACCORDION DRAWER, COMPACT STICKY BAR, PNG MODAL ===== */
+.tt-date-token{white-space:nowrap;display:inline-block}
+.tt-sheet-prog-banner h2,.tt-sheet-sec-bar{white-space:pre-line}
+.tt-lc-expired{color:#B45309;font-weight:700;font-size:.72rem}
+
+/* Compact 36x36px SVG icon buttons in #tt-sticky-backbar so hotel name gets full room on mobile */
+.tt-sticky-icon-btn{
+  width:36px!important;height:36px!important;min-width:36px!important;min-height:36px!important;
+  padding:0!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  border-radius:10px!important;flex-shrink:0;
+}
+.tt-sticky-backbar-inner{gap:.42rem!important}
+.tt-sticky-title{font-size:.9rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0}
+
+/* 3-Tier Accordion Side Drawer + Sticky Profile Footer */
+.tt-side-drawer{display:flex;flex-direction:column}
+.tt-drawer-body{flex:1 1 auto;overflow-y:auto;padding:.65rem .75rem 1rem}
+.tt-drawer-cta{
+  width:100%;display:flex;align-items:center;gap:.5rem;justify-content:center;
+  background:#114B3C!important;color:#FFFFFF!important;border:1px solid #0B352A!important;
+  border-radius:10px;padding:.62rem .85rem;font-weight:700;margin-bottom:.65rem;
+}
+.tt-drawer-cta:hover{background:#0D3A2E!important}
+.tt-drawer-acc{border:1px solid #E2E8F0;border-radius:10px;margin-bottom:.55rem;background:#FFFFFF;overflow:hidden}
+.tt-drawer-acc-head{
+  list-style:none;cursor:pointer;padding:.58rem .78rem;font-size:.82rem;font-weight:800;
+  color:#114B3C;background:#F4F8F6;text-transform:uppercase;letter-spacing:.03em;
+  display:flex;align-items:center;justify-content:space-between;
+}
+.tt-drawer-acc-head::-webkit-details-marker{display:none}
+.tt-drawer-acc-head::after{content:"▸";font-size:.85rem;color:#64748B;transition:transform .16s ease}
+.tt-drawer-acc[open] .tt-drawer-acc-head::after{transform:rotate(90deg)}
+.tt-drawer-acc-list{display:grid;gap:2px;padding:.32rem .38rem .42rem}
+.tt-drawer-footer{
+  flex-shrink:0;border-top:1px solid #E2E8F0;background:#F8FAFC;padding:.65rem .75rem calc(.65rem + env(safe-area-inset-bottom,0px));
+  display:grid;gap:.5rem;
+}
+.tt-drawer-profile-btn{
+  width:100%;display:flex;align-items:center;gap:.6rem;text-align:left;cursor:pointer;
+  background:#FFFFFF;border:1px solid #D1E3DB;border-radius:10px;padding:.5rem .62rem;color:#0F172A;
+}
+.tt-drawer-profile-btn:hover{border-color:#114B3C;background:#F4F8F6}
+.tt-drawer-avatar{
+  width:34px;height:34px;border-radius:999px;background:#114B3C;color:#FFFFFF;
+  display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:.82rem;flex-shrink:0;
+}
+.tt-drawer-profile-meta{display:grid;min-width:0;flex:1}
+.tt-drawer-profile-meta strong{font-size:.84rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tt-drawer-profile-meta small{font-size:.74rem;color:#114B3C;font-weight:600}
+.tt-drawer-footer-acts{display:flex;gap:.45rem}
+.tt-drawer-footer-acts .tt-drawer-item{flex:1;justify-content:center;text-align:center}
+
+/* Role & 10-Permission Modal */
+.tt-rp-summary{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;padding:.55rem .75rem;background:#F4F8F6;border:1px solid #D1E3DB;border-radius:10px;margin-bottom:.75rem}
+.tt-rp-email{margin:0;font-weight:700;font-size:.9rem;color:#0F172A}
+.tt-rp-group{margin-bottom:.85rem}
+.tt-rp-group h3{margin:0 0 .4rem;font-size:.86rem;font-weight:800;text-transform:uppercase;letter-spacing:.02em}
+.tt-rp-group.granted h3{color:#114B3C}
+.tt-rp-group.locked h3{color:#64748B}
+.tt-rp-list{list-style:none;margin:0;padding:0;display:grid;gap:.32rem}
+.tt-rp-list li{padding:.4rem .62rem;border-radius:8px;font-size:.84rem;line-height:1.4}
+.tt-rp-group.granted .tt-rp-list li{background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46}
+.tt-rp-group.locked .tt-rp-list li{background:#F8FAFC;border:1px solid #E2E8F0;color:#64748B}
+
+/* Unified Quote Builder: Program Filter Chips & Multi-room compare */
+.tt-qb-prog-chips{display:flex;flex-wrap:wrap;gap:.35rem;margin-bottom:.65rem}
+.tt-qb-multi-wrap{margin:.45rem 0 .65rem;padding:.55rem .7rem;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px}
+.tt-qb-multi-list{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.35rem}
+.tt-qb-multi-chip{display:inline-flex;align-items:center;gap:.35rem;font-size:.8rem;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:8px;padding:.3rem .55rem;cursor:pointer}
+.tt-qb-multi-chip input{margin:0}
+
+/* 5-Column Quỹ Ôm Table & 1:1 Ticket Detail */
+.tt-allot-5col .tt-al-qty.ok{color:#065F46;font-weight:750;white-space:nowrap}
+.tt-allot-5col .tt-date-cell{white-space:nowrap}
+.tt-allot-foot-acts{margin-top:.6rem}
+.tt-ticket-detail-card .tt-ticket-mirror-box{margin-top:.75rem}
+.tt-dtab-ext{text-decoration:none;display:inline-flex;align-items:center}
+
+/* Zalo WebView / iOS Long-Press PNG Preview Modal */
+.tt-png-preview-modal{
+  position:fixed;inset:0;z-index:999995;background:rgba(15,23,42,.74);
+  display:flex;align-items:center;justify-content:center;padding:12px;
+}
+.tt-png-preview-box{
+  width:min(820px,100%);max-height:92vh;background:#FFFFFF;border-radius:14px;
+  display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.35);
+}
+.tt-png-preview-head{
+  display:flex;align-items:center;justify-content:space-between;gap:.6rem;
+  padding:.75rem 1rem;background:#114B3C;color:#FFFFFF;font-size:.9rem;
+}
+.tt-png-preview-close{
+  appearance:none;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.12);
+  color:#FFFFFF;border-radius:8px;padding:.32rem .75rem;cursor:pointer;font-weight:700;
+}
+.tt-png-preview-body{overflow-y:auto;padding:12px;display:grid;gap:14px;background:#F1F5F9}
+.tt-png-preview-fig{margin:0;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:10px;padding:8px;text-align:center}
+.tt-png-preview-fig img{width:100%;height:auto;display:block;border-radius:6px}
+.tt-png-preview-fig figcaption{margin-top:6px;font-size:.8rem;color:#475569;font-weight:600}

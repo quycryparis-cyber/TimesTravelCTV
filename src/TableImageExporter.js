@@ -1,4 +1,6 @@
-// Prompt 4: PNG only, browser-local. Never consume the source spreadsheet grid.
+// Prompt 4 + v6.0: PNG only, browser-local. Supports both structured model & 1:1 sheetMirror via modern-screenshot + Zero-Active-RowSpan Slicer.
+import { loadModernScreenshot } from './utils/lazyVendor.js';
+import { buildSafeExportPages, renderSheetMirrorTable, normalizeSheetMirrorPayload } from './utils/sheetMirrorRenderer.js';
 export const STAMP='GIÁ CTV TIMES TRAVEL';
 const restricted=/(?:\bnett?\b|giá\s+(?:vốn|nhập)|nội bộ|hoa hồng|chứng từ|số tài khoản|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu;
 const cellOk=x=>x==null||Number.isSafeInteger(x)&&x>=0||typeof x==='string'&&x.length<=500&&!restricted.test(x);
@@ -156,4 +158,276 @@ export function bindTableImageButton(button,model,{statusNode,document:doc=globa
  for(const type of ['focus','pointerenter','pointerdown'])button.addEventListener(type,prepare,{passive:true});
  if(prime&&good)prepare();
  return ()=>{closed=true;good=false;button.textContent=original;button.removeEventListener('click',click);for(const type of ['focus','pointerenter','pointerdown'])button.removeEventListener(type,prepare);for(const url of urls)URL.revokeObjectURL(url);urls.clear();};
+}
+
+export function isZaloWebView(nav=globalThis.navigator){
+ return /Zalo/i.test(nav?.userAgent??'');
+}
+
+export function canExportMirror(mirrorPayload){
+ const norm=normalizeSheetMirrorPayload(mirrorPayload);
+ return Array.isArray(norm?.blocks)&&norm.blocks.some(b=>b?.type==='table'&&Array.isArray(b.rows)&&b.rows.length>0);
+}
+
+function makeSlug(name){
+ return String(name||'bang-gia').normalize('NFD').replace(/\p{M}/gu,'').replace(/[đĐ]/g,'d')
+  .toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,48);
+}
+
+function openZaloLongPressModal(files,doc,makeUrl){
+ const existing=doc.querySelector('.tt-png-preview-modal');
+ if(existing)existing.remove();
+ const overlay=doc.createElement('div');
+ overlay.className='tt-png-preview-modal';
+ overlay.setAttribute('role','dialog');
+ overlay.setAttribute('aria-modal','true');
+ const box=doc.createElement('div');
+ box.className='tt-png-preview-box';
+ const head=doc.createElement('div');
+ head.className='tt-png-preview-head';
+ const title=doc.createElement('strong');
+ title.textContent=`Ảnh bảng giá (${files.length} trang) — Nhấn giữ vào ảnh để Lưu`;
+ const closeBtn=doc.createElement('button');
+ closeBtn.type='button';
+ closeBtn.className='tt-png-preview-close';
+ closeBtn.textContent='Đóng';
+ closeBtn.addEventListener('click',()=>overlay.remove());
+ head.append(title,closeBtn);
+ const body=doc.createElement('div');
+ body.className='tt-png-preview-body';
+ files.forEach((f,idx)=>{
+  const fig=doc.createElement('figure');
+  fig.className='tt-png-preview-fig';
+  const img=doc.createElement('img');
+  img.src=makeUrl(f);
+  img.alt=`Bảng giá trang ${idx+1}`;
+  const cap=doc.createElement('figcaption');
+  cap.textContent=`Trang ${idx+1}/${files.length} — Nhấn giữ ảnh để lưu về máy`;
+  fig.append(img,cap);
+  body.append(fig);
+ });
+ box.append(head,body);
+ overlay.append(box);
+ overlay.addEventListener('click',e=>{if(e.target===overlay)overlay.remove();});
+ doc.body.append(overlay);
+}
+
+/**
+ * v6.0 True 1:1 PNG Exporter using modern-screenshot + Zero-Active-RowSpan Slicer.
+ * Safe for Wyndham Grand (rs=7), Angsana (42 rows), and iOS WebKit canvas ceiling (12M px).
+ */
+export async function exportMirrorTablesAsPng({
+ mirrorPayload,
+ hotelName='Bảng giá Times Travel',
+ updatedAt='',
+ markup=0,
+ maxRowsPerPage=16,
+ exportWidth=920,
+ document:doc=globalThis.document,
+ FileClass=globalThis.File
+}={}){
+ const norm=normalizeSheetMirrorPayload(mirrorPayload);
+ if(!norm||!Array.isArray(norm.blocks)||!norm.blocks.length)return [];
+ const sp=norm.sp||[];
+ const ms=await loadModernScreenshot();
+ const domToBlob=ms?.domToBlob||ms?.default?.domToBlob;
+ if(typeof domToBlob!=='function')throw Error('modern-screenshot-unavailable');
+
+ const pageSpecs=[];
+ let currentBanner='';
+ for(const blk of norm.blocks){
+  if(blk.type==='program_banner'&&blk.text){currentBanner=String(blk.text).trim();continue;}
+  if(blk.type!=='table'||!Array.isArray(blk.rows)||!blk.rows.length)continue;
+  const slices=buildSafeExportPages(blk.rows,blk.hr||0,{maxBodyPx:Math.max(400,maxRowsPerPage*44)});
+  for(const sl of slices){
+   const hdrRows=Array.isArray(sl.headerRange)?blk.rows.slice(sl.headerRange[0],sl.headerRange[1]):[];
+   const bodyRows=blk.rows.slice(sl.bodyStart,sl.bodyEnd);
+   const sliceRows=sl.bodyStart<(sl.headerRange?.[1]||0)?bodyRows:[...hdrRows,...bodyRows];
+   const sliceHr=sl.bodyStart<(sl.headerRange?.[1]||0)?(blk.hr||0):hdrRows.length;
+   pageSpecs.push({banner:currentBanner,block:{...blk,rows:sliceRows,hr:sliceHr}});
+  }
+ }
+ if(!pageSpecs.length)return [];
+
+ const host=doc.createElement('div');
+ host.style.cssText='position:fixed;left:-10000px;top:0;width:'+exportWidth+'px;pointer-events:none;z-index:-1;background:#ffffff;';
+ doc.body.append(host);
+
+ const slug=makeSlug(hotelName);
+ const results=[];
+ const total=pageSpecs.length;
+ const mkNum=Number(markup)||0;
+ try{
+  for(let i=0;i<pageSpecs.length;i++){
+   const spec=pageSpecs[i];
+   const stage=doc.createElement('div');
+   stage.className='tt-export-stage';
+   stage.style.cssText=`width:${exportWidth}px;padding:18px 20px 14px;background:#ffffff;color:#111827;font-family:"Be Vietnam Pro",system-ui,-apple-system,sans-serif;box-sizing:border-box;`;
+
+   const hdr=doc.createElement('div');
+   hdr.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#114B3C;color:#ffffff;border-radius:10px 10px 0 0;border-bottom:3px solid #C89B54;';
+   const left=doc.createElement('div');
+   const brand=doc.createElement('div');
+   brand.style.cssText='font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#F3DFC1;';
+   brand.textContent=STAMP;
+   const hTitle=doc.createElement('div');
+   hTitle.style.cssText='font-size:18px;font-weight:700;line-height:1.25;margin-top:2px;color:#ffffff;';
+   hTitle.textContent=String(hotelName);
+   left.append(brand,hTitle);
+   if(spec.banner){
+    const bSub=doc.createElement('div');
+    bSub.style.cssText='font-size:12px;font-weight:500;color:#E6F2EE;margin-top:4px;white-space:pre-line;';
+    bSub.textContent=spec.banner;
+    left.append(bSub);
+   }
+   const right=doc.createElement('div');
+   right.style.cssText='text-align:right;font-size:11px;color:#E6F2EE;flex-shrink:0;';
+   const metaLines=[];
+   if(mkNum>0)metaLines.push(`Giá bán (+${money.format(mkNum)}đ)`);
+   if(updatedAt)metaLines.push(`Cập nhật: ${String(updatedAt).slice(0,10)}`);
+   metaLines.push(`Trang ${i+1}/${total}`);
+   right.style.whiteSpace='pre-line';
+   right.textContent=metaLines.join('\n');
+   hdr.append(left,right);
+   stage.append(hdr);
+
+   const tblWrap=doc.createElement('div');
+   tblWrap.style.cssText='margin-top:10px;';
+   const tblDom=renderSheetMirrorTable(spec.block,sp,{
+    markup:mkNum,
+    document:doc,
+    containerWidth:exportWidth-40,
+    disableResizeObserver:true
+   });
+   tblWrap.append(tblDom);
+   stage.append(tblWrap);
+
+   const foot=doc.createElement('div');
+   foot.style.cssText='display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #E5E7EB;font-size:11px;color:#6B7280;';
+   const fL=doc.createElement('span');
+   fL.textContent='Times Travel · Giá tham khảo tại thời điểm báo giá, vui lòng kiểm tra tình trạng phòng trước khi chốt.';
+   const fR=doc.createElement('strong');
+   fR.style.color='#114B3C';
+   fR.textContent=`Trang ${i+1}/${total}`;
+   foot.append(fL,fR);
+   stage.append(foot);
+
+   host.replaceChildren(stage);
+   const rectH=Math.max(240,Math.ceil(stage.scrollHeight||stage.getBoundingClientRect().height||600));
+   const maxScale=Math.sqrt(11_500_000/Math.max(1,exportWidth*rectH));
+   const scale=Math.max(1,Math.min(2,Number.isFinite(maxScale)?maxScale:2));
+
+   const blob=await domToBlob(stage,{type:'image/png',scale,backgroundColor:'#ffffff',width:exportWidth,height:rectH});
+   if(!blob)throw Error('png-blob-empty');
+   const name=`TimesTravel-${slug}-${String(i+1).padStart(2,'0')}.png`;
+   results.push(typeof FileClass==='function'?new FileClass([blob],name,{type:'image/png'}):Object.assign(blob,{name,type:'image/png'}));
+  }
+ }finally{
+  host.remove();
+ }
+ return results;
+}
+
+/**
+ * v6.0 unified button binder: prefers 1:1 sheetMirror PNG capture via modern-screenshot,
+ * falls back to legacy structured canvas only when mirror is absent.
+ */
+export function bindMirrorTableImageButton(button,model,mirrorPayload,{
+ statusNode,
+ getMarkup=()=>0,
+ hotelName='',
+ updatedAt='',
+ document:doc=globalThis.document,
+ navigator:nav=globalThis.navigator,
+ window:win=globalThis.window
+}={}){
+ const hasMirror=canExportMirror(mirrorPayload);
+ const hasLegacy=canExportTable(model);
+ if(!hasMirror&&hasLegacy){
+  return bindTableImageButton(button,model,{statusNode,document:doc,navigator:nav,window:win});
+ }
+ const status=statusNode??doc.createElement('span');
+ if(!statusNode){status.className='price-image-inline';status.setAttribute('role','status');button.after(status);}
+ const original=button.textContent;
+ let closed=false,busy=false;
+ const urls=new Set();
+ const show=s=>{if(!closed)status.textContent=s;};
+ const makeUrl=f=>{const url=URL.createObjectURL(f);urls.add(url);setTimeout(()=>{URL.revokeObjectURL(url);urls.delete(url);},300000);return url;};
+ const apple=isAppleMobile(nav);
+ const zalo=isZaloWebView(nav);
+
+ const saveFiles=fs=>{
+  if(closed||!fs.length)return;
+  if(zalo){
+   show(`Đã tạo ${fs.length} ảnh. Nhấn giữ ảnh trong khung để lưu.`);
+   openZaloLongPressModal(fs,doc,makeUrl);
+   return;
+  }
+  const mode=deliverTableImages(fs,{
+   navigator:nav,
+   apple,
+   downloadFiles:items=>{
+    show(`Đã tạo ${items.length} ảnh bảng giá.`);
+    for(const [i,f] of items.entries()){
+     const a=doc.createElement('a');
+     a.href=makeUrl(f);
+     a.download=f.name;
+     a.textContent='Ảnh '+(i+1);
+     a.target='_blank';
+     a.rel='noopener noreferrer';
+     status.append(doc.createTextNode(' '),a);
+     a.click();
+    }
+   },
+   openImage:items=>{
+    show(`Đã tạo ${items.length} ảnh. Nhấn giữ từng ảnh để lưu vào máy.`);
+    openZaloLongPressModal(items,doc,makeUrl);
+   }
+  });
+  if(mode==='share')show('Đã mở menu chia sẻ — chọn Lưu hình ảnh.');
+ };
+
+ const onClick=async()=>{
+  if(closed||busy||!hasMirror)return;
+  busy=true;
+  button.disabled=true;
+  show('Đang chụp ảnh bảng giá 1:1…');
+  try{
+   const mk=Number(getMarkup?.()??0)||0;
+   const fs=await exportMirrorTablesAsPng({
+    mirrorPayload,
+    hotelName:hotelName||model?.hotel||'Bảng giá Times Travel',
+    updatedAt:updatedAt||model?.updatedAt||'',
+    markup:mk,
+    document:doc
+   });
+   if(!fs.length){
+    show('Chưa có bảng giá để lưu ảnh.');
+   }else{
+    saveFiles(fs);
+   }
+  }catch(err){
+   if(hasLegacy){
+    try{
+     const fs=await createTableImageFiles(model,{document:doc});
+     if(fs.length){saveFiles(fs);return;}
+    }catch(_){}
+   }
+   show('Chưa tạo được ảnh. Bấm để thử lại.');
+  }finally{
+   busy=false;
+   if(!closed)button.disabled=!hasMirror&&!hasLegacy;
+  }
+ };
+
+ button.disabled=!hasMirror&&!hasLegacy;
+ if(!hasMirror&&!hasLegacy)show('Chưa có bảng giá để lưu ảnh.');
+ button.addEventListener('click',onClick);
+ return ()=>{
+  closed=true;
+  button.textContent=original;
+  button.removeEventListener('click',onClick);
+  for(const url of urls)URL.revokeObjectURL(url);
+  urls.clear();
+ };
 }

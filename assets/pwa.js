@@ -1,12 +1,16 @@
 const APP_ROOT=new URL('../',import.meta.url);
-const APP_VERSION='5.5.0';
-const dismissedKey='ctv-pwa-install-hint-hidden';
+const APP_VERSION='6.0.0';
+const dismissedKey='ctv-pwa-install-pill-dismissed-until';
+const DISMISS_TTL_MS=14*24*3600*1000;
 const ios=/iPad|iPhone|iPod/i.test(navigator.userAgent)||(/Mac/i.test(navigator.platform||'')&&navigator.maxTouchPoints>1);
 const android=/Android/i.test(navigator.userAgent);
 let standalone=false;
 try{standalone=Boolean(window.matchMedia?.('(display-mode: standalone)').matches||navigator.standalone===true);}catch{}
 let dismissed=false, installed=standalone, deferredPrompt=null, banner=null, tip=null, install=null;
-try{dismissed=localStorage.getItem(dismissedKey)==='yes';}catch{}
+try{
+  const until=Number(localStorage.getItem(dismissedKey)||0);
+  dismissed=Number.isFinite(until)&&until>Date.now();
+}catch{}
 
 function element(name, text, className) {
   const el=document.createElement(name);
@@ -84,29 +88,22 @@ function wireInstallUi(){
 function showBanner() {
   if(dismissed||installed||(!ios&&!android&&!deferredPrompt)||!document.body)return;
   if(banner) {
-    if(deferredPrompt)install.textContent='Cài ứng dụng';
+    if(deferredPrompt&&install)install.textContent='Cài App';
     return;
   }
-  banner=element('aside',null,'ctv-install-card');
+  banner=element('aside',null,'ctv-install-pill');
   banner.setAttribute('aria-label','Cài ứng dụng Times CTV');
-  const heading=element('div',null,'ctv-install-heading');
-  const copy=element('div');
-  copy.append(element('strong','Cài Times CTV'),element('p','Mở nhanh từ màn hình chính.'));
-  const actions=element('div',null,'ctv-install-actions');
-  install=element('button',deferredPrompt?'Cài ứng dụng':'Cách cài','ctv-install-button');
+  install=element('button','Cài App','ctv-install-pill-btn');
   install.type='button';
-  install.setAttribute('aria-controls','ctv-install-tip');
-  install.setAttribute('aria-expanded','false');
-  const close=element('button','Ẩn','ctv-install-dismiss');close.type='button';
-  tip=element('p',null,'ctv-install-tip');
-  tip.id='ctv-install-tip';tip.hidden=true;tip.setAttribute('role','status');
-  actions.append(install,close);heading.append(copy,actions);banner.append(heading,tip);
-  const main=document.querySelector('main');
-  if(main)main.before(banner);else document.body.prepend(banner);
+  const close=element('button','×','ctv-install-pill-close');
+  close.type='button';
+  close.setAttribute('aria-label','Ẩn gợi ý cài ứng dụng 14 ngày');
+  banner.append(install,close);
+  document.body.append(banner);
   close.addEventListener('click',()=>{
     dismissed=true;
     banner.remove();banner=null;
-    try{localStorage.setItem(dismissedKey,'yes');}catch{}
+    try{localStorage.setItem(dismissedKey,String(Date.now()+DISMISS_TTL_MS));}catch{}
   });
   install.addEventListener('click',async ()=>{
     if(deferredPrompt){
@@ -114,13 +111,8 @@ function showBanner() {
       const ok=await triggerNativeInstall();
       if(ok||!banner)return;
       install.disabled=false;
-      install.textContent='Cách cài';
     }
-    if(document.getElementById('tt-install-guide')){openInstallGuide();return;}
-    tip.textContent=ios?'1. Trong Safari, bấm nút Chia sẻ. 2. Chọn “Thêm vào MH chính”, rồi bấm “Thêm”.':
-      'Trong Chrome, mở menu ⋮ và chọn “Cài đặt ứng dụng” hoặc “Thêm vào màn hình chính”.';
-    tip.hidden=!tip.hidden;
-    install.setAttribute('aria-expanded',String(!tip.hidden));
+    openInstallGuide();
   });
 }
 window.addEventListener('beforeinstallprompt',event=>{

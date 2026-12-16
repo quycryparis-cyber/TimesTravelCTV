@@ -5,7 +5,8 @@ const idPattern=/^[a-zA-Z0-9_-]{12,100}$/;
 export function requestConfig(value){
  if(value?.enabled!==true)return null;
  const app=value?.app, project=app?.projectId;
- if(!appId.test(project||'')||app.authDomain!==project+'.firebaseapp.com'||
+ const allowedDomains=[project+'.firebaseapp.com','ctv.timestravel.vn'];
+ if(!appId.test(project||'')||!allowedDomains.includes(app.authDomain)||
   typeof app.apiKey!=='string'||!app.apiKey||typeof app.appId!=='string'||!app.appId||
   typeof app.messagingSenderId!=='string'||!/^\d{5,20}$/.test(app.messagingSenderId))throw Error('PILOT_CONFIG');
  for(const key of Object.keys(app))if(!['apiKey','authDomain','projectId','appId','messagingSenderId','storageBucket','measurementId'].includes(key))throw Error('PILOT_CONFIG');
@@ -18,22 +19,25 @@ export const requestIdOk=value=>typeof value==='string'&&idPattern.test(value);
 export class RequestClient {
  constructor(config,readGuest,transport=(...args)=>globalThis.fetch(...args),{sdkLoader}={}){
   this.config=config;this.readGuest=readGuest;this.transport=transport;this.pending=null;
-  this.remember=false;this._appliedRemember=null;this._boot=null;this._sdkLoader=sdkLoader??(name=>import(SDK+name));
+  this.remember=true;this._appliedRemember=null;this._boot=null;this._sdkLoader=sdkLoader??(name=>import(SDK+name));
  }
  async _applyPersistence(remember){
   if(!this.auth||!this.mod?.setPersistence)return;
-  // v4.10: Strict session persistence — stays logged in across app/tab switching, forces fresh login when tab/Web App is closed!
-  const target=this.mod.browserSessionPersistence||this.mod.inMemoryPersistence;
-  if(!target||this._appliedRemember===false)return;
-  try{await this.mod.setPersistence(this.auth,target);this._appliedRemember=false;}catch{}
+  // v6.0 (Decision A4): Honor persistent login (browserLocalPersistence) by default; only use session persistence if remember === false.
+  const wantLocal=remember!==false;
+  const target=wantLocal
+   ? (this.mod.browserLocalPersistence||this.mod.browserSessionPersistence||this.mod.inMemoryPersistence)
+   : (this.mod.browserSessionPersistence||this.mod.inMemoryPersistence);
+  if(!target||this._appliedRemember===wantLocal)return;
+  try{await this.mod.setPersistence(this.auth,target);this._appliedRemember=wantLocal;}catch{}
  }
- async setRemember(remember){
-  this.remember=false;
-  await this._applyPersistence(false);
+ async setRemember(remember=true){
+  this.remember=remember!==false;
+  await this._applyPersistence(this.remember);
  }
- async boot({remember}={}){
-  this.remember=false;
-  if(this.auth){await this._applyPersistence(false);return;}
+ async boot({remember=true}={}){
+  this.remember=remember!==false;
+  if(this.auth){await this._applyPersistence(this.remember);return;}
   if(this._boot)return this._boot;
   this._boot=(async()=>{
    const [core,mod]=await Promise.all([this._sdkLoader('firebase-app.js'),this._sdkLoader('firebase-auth.js')]);
