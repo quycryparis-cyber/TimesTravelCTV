@@ -11,6 +11,7 @@ import {createCtvStore,renderCtvCorner} from '../src/views/CtvHub.js';
 import {openSupportModal} from '../src/views/SupportIntake.js';
 import {readAppState,patchAppState,clearAppState,shouldRestoreSavedState} from '../src/SessionState.js';
 import {enhanceDomTableAutoFit} from '../src/utils/tableAutoFit.js';
+import {createExitGuard} from '../src/utils/exitGuard.js';
 
 const RUNTIME_ERR_KEY='tt-runtime-errors-v1';
 function recordRuntimeError(sourceTag, err, extra={}){
@@ -417,7 +418,33 @@ function go(view,id,index,{from,replace=false,keep=false}={}){
  if(!keep&&view==='stay')quoteView=null;
  window.scrollTo(0,0);renderRoute();
 }
-function restoreLocation(){
+function tryStepBackInApp(){
+ if($('tt-design-studio')&&!$('tt-design-studio').hidden){$('tt-design-studio').hidden=true;go('hub',null,null,{replace:true});return true;}
+ if($('tt-ctv-hub')&&!$('tt-ctv-hub').hidden){$('tt-ctv-hub').hidden=true;go('hub',null,null,{replace:true});return true;}
+ if($('p5-workspace')&&!$('p5-workspace').hidden){$('p5-workspace').hidden=true;go('hub',null,null,{replace:true});return true;}
+ const curView=routeFrom().view;
+ if(curView==='hub'&&history.state?.from==='catalog'){go('catalog',null,null,{replace:true});return true;}
+ if(curView&&curView!=='hub'){go('hub',null,null,{replace:true});return true;}
+ const hubSt=benchmarkHub?.getState?.();
+ if(hubSt?.selectedId){benchmarkHub.goBack();return true;}
+ if(hubSt?.tab&&hubSt.tab!=='hotels'){benchmarkHub.setTab('hotels');syncHubNavPills('hotels');return true;}
+ return false;
+}
+const exitGuard=createExitGuard({
+ window,
+ document,
+ autoBind:false,
+ isUnlocked:()=>!document.body.classList.contains('auth-locked'),
+ tryStepBackInApp
+});
+document.addEventListener('times-access-changed',ev=>{
+ if(ev?.detail?.unlocked)exitGuard.arm();
+});
+window.addEventListener('pointerdown',()=>{
+ if(!document.body.classList.contains('auth-locked')&&!exitGuard.isArmed())exitGuard.arm();
+},{passive:true});
+function restoreLocation(ev){
+ if(exitGuard.handlePopState(ev))return;
  const saved=history.state;
  if(saved?.filters)Object.assign(filters,saved.filters);
  quoteView=null;
@@ -549,12 +576,8 @@ if($('tt-contact-send-system'))$('tt-contact-send-system').onclick=()=>{
  if(currentContactHotel)showRequest(currentContactHotel,jobFrom(),null,[]);
 };
 const handleUniversalBack=()=>{
- if($('tt-design-studio')&&!$('tt-design-studio').hidden){$('tt-design-studio').hidden=true;go('hub');return;}
- if($('tt-ctv-hub')&&!$('tt-ctv-hub').hidden){$('tt-ctv-hub').hidden=true;go('hub');return;}
- if($('p5-workspace')&&!$('p5-workspace').hidden){$('p5-workspace').hidden=true;go('hub');return;}
- if(routeFrom().view==='hub'&&history.state?.from==='catalog'){go('catalog');return;}
- if(routeFrom().view==='hub'&&benchmarkHub?.getState?.().selectedId){benchmarkHub.goBack();return;}
- if(history.length>1)history.back();else go('hub');
+ if(tryStepBackInApp())return;
+ exitGuard.requestExitConfirm();
 };
 const handleUniversalHome=()=>{
  if($('tt-design-studio'))$('tt-design-studio').hidden=true;
@@ -568,7 +591,8 @@ if($('tt-sticky-back'))$('tt-sticky-back').onclick=handleUniversalBack;
 if($('tt-sticky-home'))$('tt-sticky-home').onclick=handleUniversalHome;
 $('p4-back').onclick=e=>{
  e.preventDefault();const back=history.state?.from;
- if(back&&back!=='hotel')history.back();else go('hub',null,null,{replace:true});
+ if(back&&back!=='hotel'&&['hub','stay','catalog','voucher'].includes(back))go(back,null,null,{replace:true});
+ else go('hub',null,null,{replace:true});
 };
 for(const b of document.querySelectorAll('.tt-go-back'))b.onclick=handleUniversalBack;
 for(const b of document.querySelectorAll('.tt-go-home'))b.onclick=handleUniversalHome;
@@ -1409,6 +1433,10 @@ async function renderRoute({restore}={}){
      if(routeFrom().view==='hub'){
       syncStickyBackbar({visible:Boolean(selectedId),title:selectedTitle||''});
       if(selectedId&&window.innerWidth<=768)setBannerCollapsed(true);
+     }
+     if(selectedId&&exitGuard.isArmed()){
+      const prevSub=history.state?.ttSubView||'';
+      if(prevSub!==('detail:'+selectedId))exitGuard.pushViewState('detail:'+selectedId);
      }
      if(appStateRestoredOnce){
       persistCurrentViewState({hubTab:tab,selectedId,selectedItemKind,detailView,q,province});

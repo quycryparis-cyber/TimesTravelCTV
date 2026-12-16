@@ -3376,4 +3376,48 @@ table[data-autofit="1"] tbody tr.tt-period-group-row th{
   color:#0F172A;
 }
 
+/* ===== SAFE EXIT CONFIRMATION MODAL (v5.2.1, 0 emojis) ===== */
+.tt-leave-overlay{
+  position:fixed;
+  inset:0;
+  z-index:999990;
+  background:rgba(13,43,35,.68);
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:1rem;
+}
+.tt-leave-box{
+  width:min(360px,100%);
+  background:#FFFFFF;
+  border:1px solid #D1E3DB;
+  border-radius:16px;
+  padding:1.25rem 1.2rem 1.1rem;
+  box-shadow:0 16px 40px rgba(15,23,42,.24);
+  text-align:center;
+}
+.tt-leave-box h3{
+  margin:0 0 .45rem;
+  font-size:1.02rem;
+  font-weight:750;
+  color:#114B3C;
+}
+.tt-leave-msg{
+  margin:0 0 1.05rem;
+  font-size:.9rem;
+  line-height:1.45;
+  color:#334155;
+}
+.tt-leave-actions{
+  display:flex;
+  gap:.55rem;
+  justify-content:center;
+}
+.tt-leave-actions .action{
+  flex:1 1 0;
+  min-height:40px;
+  border-radius:10px;
+  font-weight:700;
+}
+
 .tt-pm-del{background:#FFF1F2!important;color:#9F1239!important;border:1px solid #FECDD3!important}

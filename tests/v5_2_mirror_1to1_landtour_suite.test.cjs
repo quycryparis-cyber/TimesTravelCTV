@@ -346,7 +346,7 @@ test('v5.2 [10/11]: LandtourDocViewer uses isolated DB times_ctv_pdf_v1, survive
   }
 });
 
-test('v5.2 [11/11]: PWA version alignment (5.2.0 across all 6 files) & happy-dom mv:1 backward adapter smoke test', async () => {
+test('v5.2 [11/12]: PWA version alignment (5.3.0 across all 6 files) & happy-dom mv:1 backward adapter smoke test', async () => {
   const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8')).version;
   const pwaJs = fs.readFileSync(path.join(ROOT, 'assets/pwa.js'), 'utf8');
   const swJs = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
@@ -354,12 +354,12 @@ test('v5.2 [11/11]: PWA version alignment (5.2.0 across all 6 files) & happy-dom
   const catHtml = fs.readFileSync(path.join(ROOT, 'catalog.html'), 'utf8');
   const lazyVendor = fs.readFileSync(path.join(ROOT, 'src/utils/lazyVendor.js'), 'utf8');
 
-  assert.equal(pkgVer, '5.2.0');
-  assert.ok(pwaJs.includes("APP_VERSION='5.2.0'"));
-  assert.ok(swJs.includes("v5.2-pro-1") && swJs.includes("'./src/utils/sheetMirrorRenderer.js'") && swJs.includes("timestravel-ctv-vendor-v5.2.0"));
-  assert.ok(idxHtml.includes('prompt4.css?v=v5.2') && idxHtml.includes('prompt4.js?v=v5.2') && idxHtml.includes('pwa.js?v=v5.2'));
-  assert.ok(catHtml.includes('prompt4.css?v=v5.2') && catHtml.includes('prompt4.js?v=v5.2') && catHtml.includes('pwa.js?v=v5.2'));
-  assert.ok(lazyVendor.includes("VENDOR_VER = '5.2.0'"));
+  assert.equal(pkgVer, '5.3.0');
+  assert.ok(pwaJs.includes("APP_VERSION='5.3.0'"));
+  assert.ok(swJs.includes("v5.3-pro-1") && swJs.includes("'./src/utils/sheetMirrorRenderer.js'") && swJs.includes("'./src/utils/exitGuard.js'") && swJs.includes("timestravel-ctv-vendor-v5.3.0"));
+  assert.ok(idxHtml.includes('prompt4.css?v=v5.3') && idxHtml.includes('prompt4.js?v=v5.3') && idxHtml.includes('pwa.js?v=v5.3'));
+  assert.ok(catHtml.includes('prompt4.css?v=v5.3') && catHtml.includes('prompt4.js?v=v5.3') && catHtml.includes('pwa.js?v=v5.3'));
+  assert.ok(lazyVendor.includes("VENDOR_VER = '5.3.0'"));
 
   // Backward compatibility: legacy mv:1 array renders cleanly via normalizeSheetMirrorPayload
   const { normalizeSheetMirrorPayload, renderSheetMirrorTable } = await importEsm('src/utils/sheetMirrorRenderer.js');
@@ -381,5 +381,51 @@ test('v5.2 [11/11]: PWA version alignment (5.2.0 across all 6 files) & happy-dom
   const rendered = renderSheetMirrorTable(payload.blocks[1], payload.sp, { document: win.document, containerWidth: 375, markup: 100000 });
   assert.equal(rendered.table.querySelector('td[data-base-price="2200000"]')?.textContent, '2.300.000');
   rendered.destroy();
+  win.close();
+});
+
+test('v5.2 [12/12]: Safe Exit Guard blocks accidental Back/Swipe exit with confirmation modal & removes blind history.back() in prompt4.js', async () => {
+  const prompt4Src = fs.readFileSync(path.join(ROOT, 'assets/prompt4.js'), 'utf8');
+  assert.ok(!prompt4Src.includes('history.back()'), 'prompt4.js must NEVER call blind history.back() that can kick user out of portal');
+  assert.ok(prompt4Src.includes('createExitGuard'));
+
+  const { createExitGuard } = await importEsm('src/utils/exitGuard.js');
+  const win = new Window({ url: 'https://quycryparis-cyber.github.io/TimesTravelCTV/' });
+  let inSubScreen = true;
+  let confirmedExited = false;
+  const guard = createExitGuard({
+    window: win,
+    document: win.document,
+    autoBind: false,
+    isUnlocked: () => true,
+    tryStepBackInApp: () => {
+      if (inSubScreen) { inSubScreen = false; return true; }
+      return false;
+    },
+    onConfirmedExit: () => { confirmedExited = true; }
+  });
+  assert.equal(guard.arm(), true);
+
+  // 1st Back from sub-screen -> steps back inside SPA without showing leave modal
+  assert.equal(guard.handlePopState({ state: { ttExitSentinel: true } }), true);
+  assert.equal(inSubScreen, false);
+  assert.equal(win.document.getElementById('tt-leave-dialog'), null);
+
+  // 2nd Back at root Home -> intercepts exit & shows "Bạn có muốn rời khỏi Cổng CTV Times Travel không?"
+  assert.equal(guard.handlePopState({ state: { ttExitBase: true } }), true);
+  const dlg = win.document.getElementById('tt-leave-dialog');
+  assert.ok(dlg, 'Must show in-app confirmation modal on root Back/Swipe');
+  assert.ok(dlg.textContent.includes('Bạn có muốn rời khỏi Cổng CTV Times Travel không?'));
+
+  // Clicking "Ở lại trang" keeps user safely inside
+  dlg.querySelector('.tt-leave-stay').click();
+  assert.equal(win.document.getElementById('tt-leave-dialog'), null);
+  assert.equal(confirmedExited, false);
+
+  // Clicking "Rời trang" confirms exit cleanly
+  guard.handlePopState({ state: { ttExitBase: true } });
+  win.document.getElementById('tt-leave-dialog').querySelector('.tt-leave-confirm').click();
+  assert.equal(confirmedExited, true);
+  guard.destroy();
   win.close();
 });
