@@ -24,25 +24,25 @@ const fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
 const FOUNDER_EMAILS=new Set([SUPER_ADMIN_EMAIL]);
 let adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
 const SESSION_HINT_KEY='tt_fb_session_hint_v1';
+const isEdgeOrigin=()=>/(?:^|\.)timestravel\.vn$|pages\.dev$/i.test(globalThis.location?.hostname||'');
 function readSessionHint(){
  try{
-  // v4.10: Chỉ lưu gợi ý phiên trong sessionStorage (xóa bản localStorage cũ để đóng tab/app là bắt buộc đăng nhập lại)
-  try{localStorage.removeItem(SESSION_HINT_KEY);}catch{}
-  const raw=sessionStorage.getItem(SESSION_HINT_KEY);
+  const raw=localStorage.getItem(SESSION_HINT_KEY)||sessionStorage.getItem(SESSION_HINT_KEY);
   if(!raw)return null;
   const parsed=JSON.parse(raw);
-  if(!parsed||!parsed.email||!Number.isFinite(parsed.ts)||Date.now()-parsed.ts>24*3600000)return null;
+  if(!parsed||!parsed.email||!Number.isFinite(parsed.ts)||Date.now()-parsed.ts>7*24*3600000)return null;
   return parsed;
  }catch{return null;}
 }
 function writeSessionHint(acc){
  try{
-  try{localStorage.removeItem(SESSION_HINT_KEY);}catch{}
-  if(!acc||!acc.email){sessionStorage.removeItem(SESSION_HINT_KEY);return;}
-  sessionStorage.setItem(SESSION_HINT_KEY,JSON.stringify({
+  if(!acc||!acc.email){localStorage.removeItem(SESSION_HINT_KEY);sessionStorage.removeItem(SESSION_HINT_KEY);return;}
+  const payload=JSON.stringify({
    email:acc.email,isSuperAdmin:Boolean(acc.isSuperAdmin),isAdmin:Boolean(acc.isAdmin),
    staffRole:acc.staffRole||'ctv',permissions:acc.permissions||{},ts:Date.now()
-  }));
+  });
+  localStorage.setItem(SESSION_HINT_KEY,payload);
+  sessionStorage.setItem(SESSION_HINT_KEY,payload);
  }catch{}
 }
 function clearSessionHint(){try{localStorage.removeItem(SESSION_HINT_KEY);sessionStorage.removeItem(SESSION_HINT_KEY);}catch{}}
@@ -68,7 +68,10 @@ async function resolveAdminAccess({forceRefresh=false}={}){
    const verified=client.isDemo||u.emailVerified===true;
    const staffRole=rec.staffRole||'admin';
    adminAccess={isSuperAdmin:false,isAdmin:verified,staffRole:verified?staffRole:'ctv',pendingVerify:!verified,permissions:verified?rec.permissions:{},email,ctvAccount:null};
-   if(verified)writeSessionHint(adminAccess);
+   if(verified){
+    writeSessionHint(adminAccess);
+    if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().catch(()=>{});
+   }
    return adminAccess;
   }
   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:ctvAcc||null};
@@ -498,6 +501,7 @@ export async function initP5(opts={}){
     for(const k of rm)box.removeItem(k);
    }catch(_){}
   }
+  if(isEdgeOrigin()){try{fetch('/api/ctv-refresh',{method:'DELETE',credentials:'include'}).catch(()=>{});}catch(_){}}
   document.dispatchEvent(new CustomEvent('times-request-logout-code'));
   if($('p5-account')?.open)$('p5-account').close();
   state();
@@ -563,7 +567,22 @@ export async function initP5(opts={}){
  if($('tt-gate-code'))$('tt-gate-code').onsubmit=async e=>{
   e.preventDefault();
   const f=e.currentTarget, code=text(f,'accessCode'), remember=$('gate-code-remember')?.checked!==false;
-  if(!/^[A-Za-z0-9_-]{24,160}$/.test(code)){say('tt-gate-status','Mã truy cập cần dài từ 24 đến 160 ký tự (chữ, số, -, _).');return;}
+  if(isEdgeOrigin()&&/^[A-Za-z0-9_-]{4,64}$/.test(code)){
+   say('tt-gate-status','Đang xác thực mã truy cập qua tường lửa bảo mật…');
+   setGateLoading(true,'Đang xác thực mã truy cập…');
+   try{
+    const tsInput=f.querySelector('input[name="cf-turnstile-response"]');
+    const turnstileToken=tsInput?.value||'';
+    const res=await client.loginShortCodeEdge({code,turnstileToken});
+    gateUserInteracting=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');
+    document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:res.vaultKey||'',group:res.group||'general'}}));
+    state();
+   }catch(err){
+    say('tt-gate-status',err?.status===429?'Bạn đã nhập sai quá 5 lần. Vui lòng thử lại sau 30 phút.':'Mã truy cập chưa đúng hoặc chưa vượt xác minh bảo mật.');
+   }finally{setGateLoading(false);}
+   return;
+  }
+  if(!/^[A-Za-z0-9_-]{24,160}$/.test(code)){say('tt-gate-status','Mã truy cập cần dài từ 24 đến 160 ký tự (trên tên miền ctv.timestravel.vn hỗ trợ mã ngắn từ 4 ký tự).');return;}
   say('tt-gate-status','Đang kiểm tra mã truy cập…');
   document.dispatchEvent(new CustomEvent('times-access-code',{detail:{code,remember,done:ok=>{
    if(ok){gateUserInteracting=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');state();}

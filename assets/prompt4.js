@@ -414,7 +414,8 @@ function syncHubNavPills(activeTab,counts){
 }
 async function loadSiteContentNow(){
  try{
-  siteContent=await fsClient.fetchPublicContent();
+  const tok=fbUserState.logged?await fbUserState.getToken().catch(()=>null):null;
+  siteContent=await fsClient.fetchPublicContent({idbCache:source?.idbCache||null,idToken:tok});
   applyDesignHeader();
   if(benchmarkHub)benchmarkHub.setData({hotels:list,siteContent});
   try{
@@ -1015,6 +1016,14 @@ async function unlockViaFirebaseUser(){
   }
  }catch(_){}
 }
+document.addEventListener('times-edge-vault-unlocked',async e=>{
+ const vk=String(e.detail?.vaultKey||'').trim();
+ if(!source||mode!=='live')return;
+ if(vk)source.setVaultKey(vk);
+ $('access-form').hidden=true;
+ await loadSiteContentNow();
+ await refresh(true,{auth:true});
+});
 document.addEventListener('times-firebase-user',async e=>{
  fbUserState=e.detail||{logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
  ctvStore.setScope(fbUserState.logged?(fbUserState.uid||fbUserState.email):null);

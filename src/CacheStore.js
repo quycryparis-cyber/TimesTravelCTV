@@ -1,14 +1,14 @@
 /* TimesTravelCTV v6.0 | Persistent IndexedDB CacheStore (times_ctv_db_v1) with Incognito RAM fallback & LRU eviction. */
-export const CACHE_SCHEMA_VERSION = 7;
+export const CACHE_SCHEMA_VERSION = 8;
 const DB_NAME = 'times_ctv_db_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const MAX_HOTEL_RECORDS = 400;
 const LRU_PRUNE_COUNT = 50;
 
 export class MemoryCacheStore {
   constructor() {
     this.isMemoryFallback = true;
-    this.stores = { meta: new Map(), hotels: new Map(), media: new Map() };
+    this.stores = { meta: new Map(), hotels: new Map(), media: new Map(), public: new Map() };
   }
   async get(storeName, key) {
     const rec = this.stores[storeName]?.get(String(key)) || null;
@@ -85,6 +85,9 @@ export class IndexedDbCacheStore {
           if (!db.objectStoreNames.contains('media')) {
             const ms = db.createObjectStore('media', { keyPath: 'id' });
             ms.createIndex('by_accessed', 'lastAccessedAt', { unique: false });
+          }
+          if (!db.objectStoreNames.contains('public')) {
+            db.createObjectStore('public', { keyPath: 'key' });
           }
         };
         req.onsuccess = () => {

@@ -233,7 +233,7 @@ test('v5.2 [8/11]: UI Cleanup removes 100% of "Xem toàn bảng giá", "Mở Alb
 
 test('v5.2 [9/11]: CacheStore v7 evicts both missing schemaVersion (legacy) and schemaVersion < 7', async () => {
   const { CACHE_SCHEMA_VERSION, MemoryCacheStore, IndexedDbCacheStore } = await importEsm('src/CacheStore.js');
-  assert.equal(CACHE_SCHEMA_VERSION, 7, 'CACHE_SCHEMA_VERSION must be bumped to 7 for mv:2 rollout');
+  assert.ok(CACHE_SCHEMA_VERSION >= 7, 'CACHE_SCHEMA_VERSION must be >= 7 for mv:2+ rollout');
 
   // MemoryCacheStore test
   const mem = new MemoryCacheStore();
@@ -245,7 +245,7 @@ test('v5.2 [9/11]: CacheStore v7 evicts both missing schemaVersion (legacy) and 
   assert.equal(await mem.get('hotels', 'old_v6'), null, 'Record with schemaVersion=6 must be evicted');
   const fresh = await mem.get('hotels', 'fresh_v7');
   assert.equal(fresh?.data?.ok, 7);
-  assert.equal(fresh?.schemaVersion, 7);
+  assert.equal(fresh?.schemaVersion, CACHE_SCHEMA_VERSION);
 
   // IndexedDbCacheStore with MockIndexedDBHarness
   const prevIdb = globalThis.indexedDB;

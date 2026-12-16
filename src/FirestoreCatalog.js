@@ -592,27 +592,62 @@ export class FirestoreCatalog {
     return { revision: rev, product: stamped };
   }
 
-  /* ===== Public Content: Design, Deals, Inventory, Landtours ===== */
-  async fetchPublicContent() {
-    const parseJsonDoc = async (docId, fallback) => {
+  /* ===== Public Content: Design, Deals, Inventory, Landtours (v6.1: 1-read portal_public/stamp cache) ===== */
+  async fetchPublicStamp() {
+    try {
+      const doc = await this._getDoc('portal_public/stamp');
+      if (!doc) return null;
+      return {
+        publicHash: String(doc.publicHash || doc.updatedAt || ''),
+        updatedAt: String(doc.updatedAt || '')
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async bumpPublicStamp(idToken, scope = 'all') {
+    if (!idToken) return;
+    try {
+      const now = new Date().toISOString();
+      const publicHash = `${scope}-${Date.now()}`;
+      await this._patchDoc('portal_public/stamp', { publicHash, updatedAt: now, scope }, idToken);
+    } catch (_) {}
+  }
+
+  async fetchPublicContent({ idbCache = null, idToken = null, force = false } = {}) {
+    let stamp = null;
+    if (idbCache && !force) {
       try {
-        const doc = await this._getDoc(`portal_public/${docId}`);
+        const [cached, remoteStamp] = await Promise.all([
+          idbCache.get('public', 'bundle'),
+          this.fetchPublicStamp()
+        ]);
+        stamp = remoteStamp;
+        if (cached && cached.payload && remoteStamp?.publicHash && cached.hash === remoteStamp.publicHash) {
+          return cached.payload;
+        }
+      } catch (_) {}
+    }
+    const parseJsonDoc = async (docPath, fallback, tok = null) => {
+      try {
+        const doc = await this._getDoc(docPath, tok);
         if (doc && typeof doc.json === 'string') return JSON.parse(doc.json);
       } catch (_) {}
       return fallback;
     };
     const [design, deals, inventory, landtours, tickets, incentives, directory] = await Promise.all([
-      parseJsonDoc('design', null),
-      parseJsonDoc('deals_index', []),
-      parseJsonDoc('inventory_index', []),
-      parseJsonDoc('landtours_index', []),
-      parseJsonDoc('tickets_index', null),
-      parseJsonDoc('incentives_index', null),
-      parseJsonDoc('directory', null)
+      parseJsonDoc('portal_public/design', null),
+      parseJsonDoc('portal_public/deals_index', []),
+      parseJsonDoc('portal_public/inventory_index', []),
+      parseJsonDoc('portal_public/landtours_index', []),
+      parseJsonDoc('portal_public/tickets_index', null),
+      parseJsonDoc('portal_public/incentives_index', null),
+      parseJsonDoc(idToken ? 'portal_private/directory' : 'portal_public/directory', null, idToken)
     ]);
     const baseDesign = design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
     baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
-    return {
+    const bundle = {
       design: baseDesign,
       deals: Array.isArray(deals) ? deals : [],
       inventory: Array.isArray(inventory) ? inventory : [],
@@ -622,6 +657,10 @@ export class FirestoreCatalog {
       flights: Array.isArray(landtours) ? landtours : [],
       directory: (directory && Array.isArray(directory.staff) && directory.staff.length) ? directory : DEFAULT_COMPANY_DIRECTORY
     };
+    if (idbCache && stamp?.publicHash) {
+      idbCache.put('public', { key: 'bundle', hash: stamp.publicHash, payload: bundle }).catch(() => {});
+    }
+    return bundle;
   }
 
   async saveTickets(tickets, idToken) {

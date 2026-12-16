@@ -1,0 +1,56 @@
+/**
+ * (1) Global Cloudflare Edge Firewall Middleware (functions/_middleware.js)
+ * - 301 canonical redirect from main *.pages.dev host to https://ctv.timestravel.vn (allows preview hash subdomains)
+ * - Strict CORS origin whitelist for /api/*
+ * - Request size ceiling guard (<= 16 KB for standard API, <= 2.2 MB for /api/media-upload)
+ */
+import { PROD_ORIGIN, isAllowedOrigin, jsonResponse } from './_lib/edgeAuth.js';
+
+export async function onRequest(context) {
+  const { request, env, next } = context;
+  const url = new URL(request.url);
+
+  // 1. Canonical 301 redirect from bare pages.dev production host -> ctv.timestravel.vn
+  if (url.hostname === 'timestravel-ctv.pages.dev') {
+    const prodBase = String(env?.PUBLIC_ORIGIN || PROD_ORIGIN).replace(/\/$/, '');
+    return Response.redirect(`${prodBase}${url.pathname}${url.search}`, 301);
+  }
+
+  // 2. Skip CORS/API checks for static assets
+  if (!url.pathname.startsWith('/api/')) {
+    return next();
+  }
+
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isAllowedOrigin(origin, env)) {
+    return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
+  }
+
+  const corsHeaders = origin
+    ? {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Credentials': 'true',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        Vary: 'Origin'
+      }
+    : {};
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  // 3. Enforce hard Content-Length ceiling before handler parses body
+  const cl = Number(request.headers.get('Content-Length') || 0);
+  const maxBytes = url.pathname === '/api/media-upload' ? 2_200_000 : 16_384;
+  if (cl > maxBytes) {
+    return jsonResponse({ ok: false, error: 'PAYLOAD_TOO_LARGE', maxBytes }, 413, corsHeaders);
+  }
+
+  const response = await next();
+  if (!origin) return response;
+
+  const patched = new Response(response.body, response);
+  for (const [k, v] of Object.entries(corsHeaders)) patched.headers.set(k, v);
+  return patched;
+}

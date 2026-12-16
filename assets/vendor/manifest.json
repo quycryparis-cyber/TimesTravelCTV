@@ -12,6 +12,11 @@
     "assets/icons/sprite.svg": {
       "bytes": 4227,
       "sha256": "499fdbdfd3784b3d1ba8b128c91d0a82bd0f4efa7bd4c3acf9476dfdd10960d1"
+    },
+    "firebase-auth.esm.js": {
+      "bytes": 145876,
+      "sha256": "314d0a3a9453e4219748a9425c4ce677a6a816afc46075039af82fa028eabab0"
     }
-  }
+  },
+  "version": "6.1.0"
 }

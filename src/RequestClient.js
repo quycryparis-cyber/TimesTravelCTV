@@ -1,4 +1,5 @@
-/* Prompt 5/RC3 browser adapter. Firebase web config is public; never put private credentials here. */
+/* Prompt 5/RC3 + v6.1 Wave 2 browser adapter. Self-hosted Firebase Auth (0 gstatic.com script loads) + Edge Short-Code Custom Token Auth. */
+import { loadFirebaseAuth } from './utils/lazyVendor.js';
 export const SDK='https://www.gstatic.com/firebasejs/11.10.0/';
 const appId=/^[a-z0-9][a-z0-9-]{3,62}$/;
 const idPattern=/^[a-zA-Z0-9_-]{12,100}$/;
@@ -19,7 +20,8 @@ export const requestIdOk=value=>typeof value==='string'&&idPattern.test(value);
 export class RequestClient {
  constructor(config,readGuest,transport=(...args)=>globalThis.fetch(...args),{sdkLoader}={}){
   this.config=config;this.readGuest=readGuest;this.transport=transport;this.pending=null;
-  this.remember=true;this._appliedRemember=null;this._boot=null;this._sdkLoader=sdkLoader??(name=>import(SDK+name));
+  this.remember=true;this._appliedRemember=null;this._boot=null;
+  this._sdkLoader=sdkLoader??(()=>loadFirebaseAuth());
  }
  async _applyPersistence(remember){
   if(!this.auth||!this.mod?.setPersistence)return;
@@ -55,6 +57,56 @@ export class RequestClient {
  async signIn(email,password,{remember}={}){
   await this.boot({remember});
   return (await this.mod.signInWithEmailAndPassword(this.auth,email,password)).user;
+ }
+ async signInWithCustomToken(customToken,{remember=true}={}){
+  await this.boot({remember});
+  if(typeof this.mod?.signInWithCustomToken!=='function')throw Error('CUSTOM_TOKEN_UNSUPPORTED');
+  return (await this.mod.signInWithCustomToken(this.auth,customToken)).user;
+ }
+ async loginShortCodeEdge({code,turnstileToken=''}={}){
+  const res=await this.transport('/api/ctv-login',{
+   method:'POST',
+   headers:{'Content-Type':'application/json'},
+   credentials:'include',
+   cache:'no-store',
+   body:JSON.stringify({code:String(code||'').trim(),turnstileToken})
+  });
+  const data=await res.json().catch(()=>null);
+  if(!res.ok||!data?.ok){
+   throw Object.assign(Error(data?.error||'AUTH_DENIED'),{status:res.status,retryAfterSec:data?.retryAfterSec||0,remaining:data?.remaining});
+  }
+  if(data.customToken)await this.signInWithCustomToken(data.customToken,{remember:true});
+  return data;
+ }
+ async refreshEdgeSession(){
+  try{
+   const res=await this.transport('/api/ctv-refresh',{method:'POST',credentials:'include',cache:'no-store'});
+   if(!res.ok)return null;
+   const data=await res.json().catch(()=>null);
+   if(data?.ok&&data.customToken){
+    await this.signInWithCustomToken(data.customToken,{remember:true});
+    return data;
+   }
+  }catch(_){}
+  return null;
+ }
+ async syncAdminClaimsEdge(){
+  const u=this.auth?.currentUser;
+  if(!u)return null;
+  try{
+   const tok=await u.getIdToken();
+   const res=await this.transport('/api/sync-claims',{
+    method:'POST',
+    headers:{Authorization:'Bearer '+tok,'Content-Type':'application/json'},
+    credentials:'include',
+    cache:'no-store'
+   });
+   const data=await res.json().catch(()=>null);
+   if(res.ok&&data?.ok&&data.updated){
+    await u.getIdToken(true);
+   }
+   return data;
+  }catch(_){return null;}
  }
  async signUp(email,password,{remember}={}){
   await this.boot({remember});

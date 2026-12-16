@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://lh3.googleusercontent.com" crossorigin>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>times travel. · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v6.0"><link rel="stylesheet" href="./assets/prompt4.css?v=v6.0"><link rel="stylesheet" href="./assets/pwa.css?v=v6.0">
+<title>times travel. · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v6.1"><link rel="stylesheet" href="./assets/prompt4.css?v=v6.1"><link rel="stylesheet" href="./assets/pwa.css?v=v6.1">
 </head><body class="prompt4 auth-locked tt-quiet-luxury" data-entry="hub">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
@@ -67,7 +67,8 @@
    <button type="submit" class="action p4primary">Đăng ký tài khoản CTV</button>
   </form>
   <form id="tt-gate-code" class="tt-gate-panel" hidden>
-   <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="24" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập" required></label>
+   <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập (VD: TT2026)" required></label>
+   <div id="tt-turnstile-box" class="tt-turnstile-box"></div>
    <label class="tt-check-row"><input type="checkbox" id="gate-code-remember" name="remember" checked><span>Ghi nhớ mã trên thiết bị này</span></label>
    <button type="submit" class="action p4primary">Vào xem bảng giá</button>
   </form>
@@ -239,7 +240,7 @@
  <form class="p4block p4auth" id="access-form" hidden>
   <h1>Mã truy cập CTV</h1>
   <label for="access-code">Mã truy cập CTV</label>
-  <input type="password" id="access-code" minlength="24" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" required>
+  <input type="password" id="access-code" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" required>
   <label class="tt-check-row"><input type="checkbox" id="access-code-remember" checked><span>Ghi nhớ mã trên thiết bị này</span></label>
   <div class="p4controls"><button type="submit" class="action p4primary">Xem giá</button></div>
  </form>
@@ -513,5 +514,5 @@
  </footer>
 </main>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v6.0"></script><script type="module" src="./assets/pwa.js?v=v6.0"></script>
+<script type="module" src="./assets/prompt4.js?v=v6.1"></script><script type="module" src="./assets/pwa.js?v=v6.1"></script>
 </body></html>

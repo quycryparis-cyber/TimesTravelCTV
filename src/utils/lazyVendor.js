@@ -3,12 +3,13 @@
  * Uses runtime dynamic URL strings so esbuild --bundle leaves them external & ESLint no-undef stays 100% green.
  */
 
-export const VENDOR_VER = '6.0.0';
+export const VENDOR_VER = '6.1.0';
 
 let pdfJsPromise = null;
 let pdfLibPromise = null;
 let domPurifyPromise = null;
 let modernScreenshotPromise = null;
+let firebaseAuthPromise = null;
 let testOverrides = null;
 
 export function setVendorLoadersForTest(overrides) {
@@ -17,6 +18,7 @@ export function setVendorLoadersForTest(overrides) {
   pdfLibPromise = null;
   domPurifyPromise = null;
   modernScreenshotPromise = null;
+  firebaseAuthPromise = null;
 }
 
 function resolveBaseHref() {
@@ -114,4 +116,15 @@ export async function loadModernScreenshot() {
       .catch((err) => { modernScreenshotPromise = null; throw err; });
   }
   return modernScreenshotPromise;
+}
+
+export async function loadFirebaseAuth() {
+  if (testOverrides && typeof testOverrides.loadFirebaseAuth === 'function') {
+    return testOverrides.loadFirebaseAuth();
+  }
+  if (!firebaseAuthPromise) {
+    firebaseAuthPromise = import(buildVendorUrl('assets/vendor/firebase-auth.esm.js'))
+      .catch((err) => { firebaseAuthPromise = null; throw err; });
+  }
+  return firebaseAuthPromise;
 }

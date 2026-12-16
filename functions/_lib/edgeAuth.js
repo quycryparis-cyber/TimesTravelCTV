@@ -1,0 +1,335 @@
+/**
+ * Times Travel CTV v6.1 — Zero-Dependency Cloudflare Edge Crypto, Firebase Auth & KV Guard Library.
+ * Uses Web Crypto API (RS256 & HMAC-SHA256) natively on Cloudflare Workers / Pages Functions & Node 20+.
+ */
+
+export const PROD_ORIGIN = 'https://ctv.timestravel.vn';
+export const SESSION_COOKIE_NAME = 'tt_ctv_sess';
+export const SESSION_TTL_SEC = 90 * 24 * 3600; // 90 days (Safari ITP safe via server HttpOnly cookie)
+
+export const ADMIN_PERMISSION_KEYS = Object.freeze([
+  'design_media',
+  'deals_stopsales',
+  'inventory_flights',
+  'write_content',
+  'edit_hotel_sync',
+  'approve_ctv',
+  'ai_email_connect',
+  'manage_requests',
+  'manage_sales_duty',
+  'manage_ctv_vouchers'
+]);
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+export function b64uEncodeBytes(bytes) {
+  let bin = '';
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function b64uEncodeJson(obj) {
+  return b64uEncodeBytes(enc.encode(JSON.stringify(obj)));
+}
+
+export function b64uDecodeBytes(str) {
+  const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+  const b64 = String(str).replace(/-/g, '+').replace(/_/g, '/') + pad;
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export function b64uDecodeJson(str) {
+  return JSON.parse(dec.decode(b64uDecodeBytes(str)));
+}
+
+export function timingSafeEqualStr(a, b) {
+  const sa = enc.encode(String(a || ''));
+  const sb = enc.encode(String(b || ''));
+  const maxLen = Math.max(sa.length, sb.length);
+  let diff = sa.length ^ sb.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (sa[i] || 0) ^ (sb[i] || 0);
+  }
+  return diff === 0;
+}
+
+export async function sha256HexEdge(text) {
+  const buf = await crypto.subtle.digest('SHA-256', enc.encode(String(text || '')));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function pemToArrayBuffer(pem) {
+  const cleaned = String(pem || '')
+    .replace(/\\n/g, '\n')
+    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  return b64uDecodeBytes(cleaned.replace(/\+/g, '-').replace(/\//g, '_')).buffer;
+}
+
+export async function signRs256Jwt(payload, privateKeyPem, extraHeader = {}) {
+  const header = { alg: 'RS256', typ: 'JWT', ...extraHeader };
+  const signingInput = `${b64uEncodeJson(header)}.${b64uEncodeJson(payload)}`;
+  const key = await crypto.subtle.importKey(
+    'pkcs8',
+    pemToArrayBuffer(privateKeyPem),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, enc.encode(signingInput));
+  return `${signingInput}.${b64uEncodeBytes(new Uint8Array(sig))}`;
+}
+
+export async function signHmacToken(payload, secret) {
+  const body = b64uEncodeJson(payload);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(secret || '')),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(body));
+  return `${body}.${b64uEncodeBytes(new Uint8Array(sig))}`;
+}
+
+export async function verifyHmacToken(token, secret) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(secret || '')),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const expectedSig = b64uEncodeBytes(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(body))));
+  if (!timingSafeEqualStr(sig, expectedSig)) return null;
+  try {
+    const payload = b64uDecodeJson(body);
+    if (payload.exp && Math.floor(Date.now() / 1000) > Number(payload.exp)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mint a real Firebase Custom Token (signed RS256 by Service Account).
+ * Firebase Auth Web SDK accepts this via signInWithCustomToken(auth, token).
+ */
+export async function mintFirebaseCustomToken(env, uid, claims = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const saEmail = env.FB_SA_CLIENT_EMAIL;
+  const saKey = env.FB_SA_PRIVATE_KEY;
+  if (!saEmail || !saKey) throw new Error('MISSING_FB_SA_SECRETS');
+  return signRs256Jwt(
+    {
+      iss: saEmail,
+      sub: saEmail,
+      aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
+      iat: now,
+      exp: now + 3600,
+      uid: String(uid).slice(0, 128),
+      claims
+    },
+    saKey
+  );
+}
+
+/**
+ * Mint a Google OAuth2 Access Token for Service Account (Firestore & IdentityToolkit Admin APIs).
+ */
+export async function getGoogleSaAccessToken(env, scope, fetcher = fetch) {
+  const now = Math.floor(Date.now() / 1000);
+  const assertion = await signRs256Jwt(
+    {
+      iss: env.FB_SA_CLIENT_EMAIL,
+      scope,
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: now,
+      exp: now + 3600
+    },
+    env.FB_SA_PRIVATE_KEY
+  );
+  const res = await fetcher('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion
+    })
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.access_token) throw new Error('GOOGLE_OAUTH_FAILED');
+  return data.access_token;
+}
+
+export function parseCtvCodesConfig(rawJson) {
+  try {
+    const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+    if (!parsed || typeof parsed !== 'object' || !parsed.codes || typeof parsed.codes !== 'object') {
+      return { epoch: 1, codes: {} };
+    }
+    return { epoch: Number(parsed.epoch || 1), codes: parsed.codes };
+  } catch {
+    return { epoch: 1, codes: {} };
+  }
+}
+
+export function matchShortAccessCode(inputCode, config, nowMs = Date.now()) {
+  const normalized = String(inputCode || '').trim().toUpperCase();
+  if (normalized.length < 4 || normalized.length > 64) return null;
+  for (const [codeKey, meta] of Object.entries(config.codes || {})) {
+    const candidate = String(codeKey || '').trim().toUpperCase();
+    if (!candidate || !timingSafeEqualStr(normalized, candidate)) continue;
+    const status = String(meta?.status || 'active').toLowerCase();
+    if (status === 'revoked' || status === 'disabled') return null;
+    if (meta?.expiresAt) {
+      const expMs = Date.parse(String(meta.expiresAt));
+      if (Number.isFinite(expMs) && nowMs > expMs) return null;
+    }
+    return {
+      code: candidate,
+      group: String(meta?.group || 'general').replace(/[^a-z0-9_-]/gi, '').slice(0, 32) || 'general',
+      status,
+      epoch: Number(config.epoch || 1)
+    };
+  }
+  return null;
+}
+
+export async function verifyTurnstile(token, ip, secretKey, fetcher = fetch) {
+  if (!secretKey) return { ok: true, skipped: true }; // Local dev without secret
+  if (!token || typeof token !== 'string' || token.length < 10) return { ok: false, reason: 'MISSING_TURNSTILE' };
+  const res = await fetcher('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      secret: secretKey,
+      response: token,
+      remoteip: ip || ''
+    })
+  });
+  const data = await res.json().catch(() => null);
+  return { ok: Boolean(data?.success), reason: data?.['error-codes']?.[0] || '' };
+}
+
+/**
+ * KV Sliding/Fixed Window Rate Limiter.
+ * Example: maxAttempts=5, windowSec=1800 -> blocks on 5th failed attempt for 30 minutes (HTTP 429).
+ */
+export async function checkRateLimit(kv, key, { maxAttempts = 5, windowSec = 1800 } = {}) {
+  if (!kv) return { allowed: true, count: 0, remaining: maxAttempts };
+  const raw = await kv.get(key);
+  const count = Number(raw || 0);
+  if (count >= maxAttempts) {
+    return { allowed: false, count, remaining: 0, retryAfterSec: windowSec };
+  }
+  return { allowed: true, count, remaining: Math.max(0, maxAttempts - count) };
+}
+
+export async function recordRateLimitHit(kv, key, { windowSec = 1800 } = {}) {
+  if (!kv) return 1;
+  const next = Number((await kv.get(key)) || 0) + 1;
+  await kv.put(key, String(next), { expirationTtl: windowSec });
+  return next;
+}
+
+export async function resetRateLimit(kv, key) {
+  if (!kv) return;
+  try { await kv.delete(key); } catch {}
+}
+
+export function getClientIp(request) {
+  return request.headers.get('CF-Connecting-IP')
+    || request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim()
+    || '0.0.0.0';
+}
+
+export function parseCookies(cookieHeader) {
+  const out = {};
+  if (!cookieHeader) return out;
+  for (const part of String(cookieHeader).split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
+export function buildSessionCookieHeader(token, { clear = false } = {}) {
+  if (clear) {
+    return `${SESSION_COOKIE_NAME}=; Path=/api/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+  }
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/api/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SEC}`;
+}
+
+export function jsonResponse(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...extraHeaders
+    }
+  });
+}
+
+export function isAllowedOrigin(origin, env = {}) {
+  if (!origin) return true; // Same-origin navigations or non-CORS requests
+  const prod = String(env.PUBLIC_ORIGIN || PROD_ORIGIN).replace(/\/$/, '');
+  if (origin === prod) return true;
+  if (/^https:\/\/[a-z0-9-]+\.timestravel-ctv\.pages\.dev$/i.test(origin)) return true;
+  if (/^http:\/\/localhost(?::\d+)?$/i.test(origin) || /^http:\/\/127\.0\.0\.1(?::\d+)?$/i.test(origin)) return true;
+  return false;
+}
+
+export function parseFirestoreValue(v) {
+  if (!v || typeof v !== 'object') return null;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('nullValue' in v) return null;
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(parseFirestoreValue);
+  if ('mapValue' in v) {
+    const obj = {};
+    for (const [k, val] of Object.entries(v.mapValue.fields || {})) obj[k] = parseFirestoreValue(val);
+    return obj;
+  }
+  return null;
+}
+
+export function parseFirestoreDoc(doc) {
+  if (!doc || !doc.fields) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(doc.fields)) out[k] = parseFirestoreValue(v);
+  return out;
+}
+
+export function toFirestoreValue(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (typeof v === 'string') return { stringValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(toFirestoreValue) } };
+  if (typeof v === 'object') {
+    const fields = {};
+    for (const [k, val] of Object.entries(v)) {
+      if (val !== undefined) fields[k] = toFirestoreValue(val);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(v) };
+}
