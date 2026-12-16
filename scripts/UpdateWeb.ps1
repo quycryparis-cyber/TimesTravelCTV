@@ -79,14 +79,48 @@ if ($cap) {
 if (-not (Test-Path (Join-Path $RepoDir 'index.html'))) { Fail "Thieu index.html - web se khong hien thi." }
 if (-not (Test-Path (Join-Path $RepoDir '.nojekyll')))  { New-Item (Join-Path $RepoDir '.nojekyll') -ItemType File | Out-Null }
 
-# ---------- 4. Chay test ----------
-if (-not $SkipTests -and (Test-Path 'tests\test.cjs') -and (Get-Command node -ErrorAction SilentlyContinue)) {
-  Step "Chay test"
-  & node --test tests/test.cjs
-  if ($LASTEXITCODE -ne 0) { Fail "Test khong dat. Khong dua len web. (Dung -SkipTests neu van muon bo qua.)" }
-  Ok "Test dat"
+# ---------- 4. Chay 4 cong chan QA (ESLint, esbuild, Unit Tests, DOM Smoke Test) ----------
+if (-not $SkipTests -and (Get-Command node -ErrorAction SilentlyContinue)) {
+  $ToolsModules = Join-Path $RepoDir '_work\tools\node_modules'
+
+  # Cong 1: ESLint static check (no-undef, no-redeclare, no-unreachable)
+  $EslintBin = Join-Path $ToolsModules 'eslint\bin\eslint.js'
+  if (Test-Path $EslintBin) {
+    Step "QA Cong 1/4: ESLint static check (no-undef)"
+    & node $EslintBin --config (Join-Path $RepoDir 'eslint.config.mjs') src assets/prompt4.js assets/pwa.js assets/pilot5.js assets/company-footer.js
+    if ($LASTEXITCODE -ne 0) { Fail "Cong 1/4 ESLint that bai (co bien chua khai bao / loi tinh). Da huy commit/push!" }
+    Ok "Cong 1/4 ESLint dat"
+  }
+
+  # Cong 2: esbuild ESM bundle check (zero disk output)
+  $EsbuildEntry = Join-Path $ToolsModules 'esbuild\lib\main.js'
+  if (Test-Path $EsbuildEntry) {
+    Step "QA Cong 2/4: esbuild ESM bundle check"
+    $esbuildCode = "const esbuild = require(process.argv[1]); esbuild.build({ entryPoints: ['assets/prompt4.js','assets/pwa.js','assets/pilot5.js'], bundle: true, format: 'esm', platform: 'browser', write: false, outdir: 'out' }).then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });"
+    & node -e $esbuildCode $EsbuildEntry
+    if ($LASTEXITCODE -ne 0) { Fail "Cong 2/4 esbuild that bai (loi import/export ESM). Da huy commit/push!" }
+    Ok "Cong 2/4 esbuild dat"
+  }
+
+  # Cong 3: Toan bo Unit Tests (*.test.cjs tru dom_smoke)
+  $UnitTests = Get-ChildItem -Path (Join-Path $RepoDir 'tests') -Filter '*.test.cjs' | Where-Object { $_.Name -ne 'dom_smoke.test.cjs' } | Sort-Object Name | ForEach-Object { $_.FullName }
+  if ($UnitTests.Count -gt 0) {
+    Step ("QA Cong 3/4: Unit Tests (" + $UnitTests.Count + " suites)")
+    & node --test @UnitTests
+    if ($LASTEXITCODE -ne 0) { Fail "Cong 3/4 Unit Tests khong dat. Khong dua len web!" }
+    Ok "Cong 3/4 Unit Tests dat"
+  }
+
+  # Cong 4: DOM Smoke Test (happy-dom: 3 KS mau x 2 vai tro + Error Boundary)
+  $DomSmoke = Join-Path $RepoDir 'tests\dom_smoke.test.cjs'
+  if (Test-Path $DomSmoke) {
+    Step "QA Cong 4/4: DOM Smoke Test (happy-dom: 3 KS x 2 roles + Error Boundary)"
+    & node --test $DomSmoke
+    if ($LASTEXITCODE -ne 0) { Fail "Cong 4/4 DOM Smoke Test khong dat. Khong dua len web!" }
+    Ok "Cong 4/4 DOM Smoke Test dat"
+  }
 } else {
-  Step "Bo qua test (khong co Node.js, khong co tests, hoac dung -SkipTests)"
+  Step "Bo qua test (khong co Node.js hoac dung -SkipTests)"
 }
 
 # ---------- 5. Commit ----------

@@ -11,6 +11,25 @@ import {createCtvStore,renderCtvCorner} from '../src/views/CtvHub.js';
 import {openSupportModal} from '../src/views/SupportIntake.js';
 import {readAppState,patchAppState,clearAppState,shouldRestoreSavedState} from '../src/SessionState.js';
 
+const RUNTIME_ERR_KEY='tt-runtime-errors-v1';
+function recordRuntimeError(sourceTag, err, extra={}){
+ try{
+  const list=JSON.parse(sessionStorage.getItem(RUNTIME_ERR_KEY)||'[]');
+  const arr=Array.isArray(list)?list:[];
+  arr.push({
+   at:new Date().toISOString(),
+   source:String(sourceTag||'runtime'),
+   message:String(err?.message||err||'Unknown error').slice(0,240),
+   stack:String(err?.stack||'').slice(0,500),
+   ...extra
+  });
+  sessionStorage.setItem(RUNTIME_ERR_KEY,JSON.stringify(arr.slice(-20)));
+ }catch(_){}
+}
+window.__ttRecordRuntimeError=recordRuntimeError;
+window.addEventListener('error',ev=>{recordRuntimeError('window.error',ev?.error||ev?.message,{file:ev?.filename||'',line:ev?.lineno||0});});
+window.addEventListener('unhandledrejection',ev=>{recordRuntimeError('unhandledrejection',ev?.reason||'Promise rejected');});
+
 let appStateRestoredOnce=false;
 let scrollSaveTimer=null;
 let pendingRestoreScroll=null;
@@ -1006,65 +1025,15 @@ function ensureEtaTicker(running){
 }
 async function pollSyncProgress(){
  if(syncPollTimer){clearTimeout(syncPollTimer);syncPollTimer=null;}
- const box=$('tt-sync-progress'), lbl=$('tt-sp-label'), fill=$('tt-sp-fill'), miniPct=$('tt-sp-mini-pct');
- const unlocked=Boolean(fbUserState.logged||(source&&(source.code||source.vaultKey||mode==='demo')));
- if(!box||!unlocked){
-  if(box)box.hidden=true;
-  ensureEtaTicker(false);
-  syncPollTimer=setTimeout(pollSyncProgress,15000);
-  return;
- }
- try{
-  const prog=await fsClient.fetchSyncProgress();
-  if(prog&&prog.active&&prog.percent<100){
-   const now=Date.now();
-   const updMs=Date.parse(prog.updatedAt||'');
-   const isStalled=Number.isFinite(updMs)&&(now-updMs>240000);
-   const serverFinishMs=Date.parse(prog.estimatedFinishAt||'');
-   if(isStalled){
-    syncTargetFinishMs=0;
-    syncEtaStatusText='Đang chờ lượt đồng bộ tiếp theo…';
-   }else if(Number.isFinite(serverFinishMs)&&prog.doneWeight>0){
-    syncTargetFinishMs=serverFinishMs;
-    syncEtaStatusText='';
-   }else{
-    syncTargetFinishMs=0;
-    syncEtaStatusText='Đang đo tốc độ đồng bộ…';
-   }
-   wasSyncActive=true;
-   box.hidden=false;
-   applySyncCollapsed(syncCollapsed);
-   const countTag=(prog.totalCount>0&&prog.doneCount>=0)?` · ${prog.doneCount}/${prog.totalCount} KS`:'';
-   if(lbl)lbl.textContent=`Đang đồng bộ dữ liệu (${prog.percent}%${countTag})`;
-   if(miniPct)miniPct.textContent=`${prog.percent}%`;
-   if(fill)fill.style.width=`${prog.percent}%`;
-   renderSyncEta();
-   ensureEtaTicker(!isStalled&&syncTargetFinishMs>0);
-   syncPollTimer=setTimeout(pollSyncProgress,5000);
-   return;
-  }
-  if(wasSyncActive){
-   wasSyncActive=false;
-   syncTargetFinishMs=0;
-   syncEtaStatusText=formatEtaVi(0);
-   ensureEtaTicker(false);
-   if(lbl)lbl.textContent='Đang đồng bộ dữ liệu (100%)';
-   if(miniPct)miniPct.textContent='100%';
-   if(fill)fill.style.width='100%';
-   renderSyncEta();
-   setTimeout(()=>{if(box)box.hidden=true;},1200);
-   if(document.visibilityState==='visible')refresh(false,{background:true});
-  }else{
-   syncTargetFinishMs=0;
-   syncEtaStatusText='';
-   ensureEtaTicker(false);
-   box.hidden=true;
-  }
- }catch(_){
-  ensureEtaTicker(false);
-  if(box)box.hidden=true;
- }
- syncPollTimer=setTimeout(pollSyncProgress,document.visibilityState==='visible'?25000:45000);
+ const box=$('tt-sync-progress'), exp=$('tt-sp-expand');
+ // v4.15 (Pha 0): Khai tử hoàn toàn pop-up % zombie trên giao diện CTV;
+ // chỉ hiển thị thời gian "Cập nhật: dd/mm • HH:mm" trung thực ngay dưới tên từng khách sạn.
+ ensureEtaTicker(false);
+ wasSyncActive=false;
+ syncTargetFinishMs=0;
+ syncEtaStatusText='';
+ if(box)box.hidden=true;
+ if(exp)exp.hidden=true;
 }
 setTimeout(pollSyncProgress,1800);
 window.addEventListener('online',()=>{if(stale)refresh(true);});

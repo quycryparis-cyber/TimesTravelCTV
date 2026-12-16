@@ -175,7 +175,9 @@ test('v5.3 SessionState, BenchmarkHub, WebAppApi & Zero Emojis: sessionStorage r
   assert.match(bh, /openHotelPhotoEditorModal/);
 
   assert.match(p4, /pollSyncProgress/);
-  assert.match(p4, /Đang đồng bộ dữ liệu \(\$\{prog\.percent\}%/);
+  assert.match(p4, /recordRuntimeError/);
+  assert.match(bh, /buildHotelViewContext/);
+  assert.match(bh, /Cập nhật:/);
   assert.match(p4, /onManageHotelPhoto/);
   assert.match(p4, /onDetailSettled/);
 
@@ -203,7 +205,7 @@ test('v5.3 SessionState, BenchmarkHub, WebAppApi & Zero Emojis: sessionStorage r
   assert.match(html, /id="tt-sp-eta"/);
   assert.match(p4, /function formatEtaVi/);
   assert.match(p4, /Đang đo tốc độ đồng bộ/);
-  assert.match(p4, /Đang chờ lượt đồng bộ tiếp theo/);
+  assert.match(p4, /if\(box\)box\.hidden=true;/);
   assert.doesNotMatch(p4, /1\.35/, 'Must not hardcode fabricated 1.35 secPerWeight');
   assert.match(css, /\.tt-photo-mgr-dialog/);
   assert.match(css, /\.tt-sync-progress\.collapsed/);

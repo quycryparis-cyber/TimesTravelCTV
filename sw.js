@@ -1,7 +1,7 @@
 /* TimesTravelCTV: Offline public shell only. Pricing requests and config always go to network. */
 'use strict';
 const CACHE_PREFIX='timestravel-ctv-shell-';
-const CACHE_REV=CACHE_PREFIX+'v4.14-pro-1';
+const CACHE_REV=CACHE_PREFIX+'v4.15-pro-1';
 const SCOPE=new URL(self.registration.scope);
 const URLS=['./','./index.html','./catalog.html','./manifest.webmanifest','./assets/pwa.js','./assets/pwa.css',
   './assets/portal.css','./assets/prompt4.css','./assets/prompt4.js','./assets/company-footer.js','./assets/logo-timestravel.png',
@@ -9,7 +9,7 @@ const URLS=['./','./index.html','./catalog.html','./manifest.webmanifest','./ass
   './icons/icon-192.png','./icons/icon-512.png','./icons/maskable-512.png'];
 const ALLOW=new Set(URLS.map(p=>new URL(p,SCOPE).href));
 const HTML=new Set(['./','./index.html','./catalog.html'].map(p=>new URL(p,SCOPE).href));
-const VERSIONS=new Set(['p4-rc1','p6-rc1','p6-rc2','p6-rc3','p6-rc4','p6-rc5','v2.0-rc6','v2.1-pro','v2.2','v2.2-pro','v3.0','v3.0-pro','v3.1','v3.1-pro','v3.2','v3.2-pro','v3.3','v3.3-pro','v3.4','v3.5','v3.5-pro','v4.0','v4.0-pro','v4.0.0','v4.1','v4.1-pro','v4.1.0','v4.2','v4.2-pro','v4.2.0','v4.3','v4.3-pro','v4.3.0','v4.4','v4.4-pro','v4.4.0','v4.5','v4.5-pro','v4.5.0','v4.6','v4.6-pro','v4.6.0','v4.7','v4.7-pro','v4.7.0','v4.8','v4.8-pro','v4.8.0','v4.9','v4.9-pro','v4.9.0','v4.10','v4.10-pro','v4.10.0','v4.11','v4.11-pro','v4.11.0','v4.12','v4.12-pro','v4.12.0','v4.13','v4.13-pro','v4.13.0','v4.14','v4.14-pro','v4.14.0','04-pages-77']);
+const VERSIONS=new Set(['p4-rc1','p6-rc1','p6-rc2','p6-rc3','p6-rc4','p6-rc5','v2.0-rc6','v2.1-pro','v2.2','v2.2-pro','v3.0','v3.0-pro','v3.1','v3.1-pro','v3.2','v3.2-pro','v3.3','v3.3-pro','v3.4','v3.5','v3.5-pro','v4.0','v4.0-pro','v4.0.0','v4.1','v4.1-pro','v4.1.0','v4.2','v4.2-pro','v4.2.0','v4.3','v4.3-pro','v4.3.0','v4.4','v4.4-pro','v4.4.0','v4.5','v4.5-pro','v4.5.0','v4.6','v4.6-pro','v4.6.0','v4.7','v4.7-pro','v4.7.0','v4.8','v4.8-pro','v4.8.0','v4.9','v4.9-pro','v4.9.0','v4.10','v4.10-pro','v4.10.0','v4.11','v4.11-pro','v4.11.0','v4.12','v4.12-pro','v4.12.0','v4.13','v4.13-pro','v4.13.0','v4.14','v4.14-pro','v4.14.0','v4.15','v4.15-pro','v4.15.0','04-pages-77']);
 function scopeAsset(request) {
   if(request.method!=='GET'||request.headers.has('authorization')||request.headers.has('range'))return null;
   const url=new URL(request.url);
