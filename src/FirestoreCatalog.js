@@ -181,6 +181,12 @@ function readFsValue(v) {
   if ('doubleValue' in v) return Number(v.doubleValue);
   if ('booleanValue' in v) return Boolean(v.booleanValue);
   if ('nullValue' in v) return null;
+  if (v.arrayValue && Array.isArray(v.arrayValue.values)) return v.arrayValue.values.map(readFsValue);
+  if (v.mapValue && v.mapValue.fields) {
+    const o = {};
+    for (const [mk, mv] of Object.entries(v.mapValue.fields)) o[mk] = readFsValue(mv);
+    return o;
+  }
   return null;
 }
 
@@ -455,13 +461,38 @@ export class FirestoreCatalog {
     return next;
   }
 
-  /* ===== Vault Catalog & Direct Hotel Edit ===== */
+  /* ===== Vault Catalog, Stamp, Shadow Media & Ops Health ===== */
+  async fetchMetaStamp(vaultKey) {
+    try {
+      const doc = await this._getDoc(`portal_vault/${vaultKey}/meta/stamp`);
+      if (!doc) return null;
+      return {
+        schemaVersion: Number(doc.schemaVersion || 0),
+        indexHash: String(doc.indexHash || ''),
+        metaUpdatedAt: Number(doc.metaUpdatedAt || 0),
+        hotelCount: Number(doc.hotelCount || 0),
+        directoryUpdatedAt: Number(doc.directoryUpdatedAt || 0),
+        ticketsUpdatedAt: Number(doc.ticketsUpdatedAt || 0),
+        landtoursUpdatedAt: Number(doc.landtoursUpdatedAt || 0),
+        updatedAt: doc.updatedAt || null
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
   async fetchIndex(vaultKey) {
     const doc = await this._getDoc(`portal_vault/${vaultKey}/meta/index`);
     if (!doc || typeof doc.itemsJson !== 'string') return null;
     const items = JSON.parse(doc.itemsJson);
     if (!Array.isArray(items)) return null;
-    return { revision: String(doc.revision || doc.updatedAt || 'fs-1'), updatedAt: doc.updatedAt || null, items };
+    return {
+      revision: String(doc.revision || doc.updatedAt || 'fs-1'),
+      indexHash: String(doc.indexHash || doc.revision || doc.updatedAt || ''),
+      schemaVersion: Number(doc.schemaVersion || 0),
+      updatedAt: doc.updatedAt || null,
+      items
+    };
   }
 
   async fetchHotel(vaultKey, hotelId) {
@@ -469,6 +500,64 @@ export class FirestoreCatalog {
     if (!doc || typeof doc.productJson !== 'string') return null;
     const product = JSON.parse(doc.productJson);
     return { revision: String(doc.revision || doc.updatedAt || 'fs-1'), product };
+  }
+
+  async fetchMedia(hotelId) {
+    if (!hotelId) return null;
+    try {
+      const doc = await this._getDoc(`portal_media/${encodeURIComponent(hotelId)}`);
+      if (!doc) return null;
+      return {
+        hotelId: String(doc.hotelId || hotelId),
+        gid: String(doc.gid || ''),
+        tabName: String(doc.tabName || ''),
+        mediaHash: String(doc.mediaHash || ''),
+        mediaStatus: String(doc.mediaStatus || 'NO_LINK'),
+        sourceType: String(doc.sourceType || 'NONE'),
+        sourceUrl: String(doc.sourceUrl || ''),
+        lastScanAt: Number(doc.lastScanAt || 0),
+        lastScanHttp: Number(doc.lastScanHttp || 0),
+        drivePhotos: Array.isArray(doc.drivePhotos) ? doc.drivePhotos : [],
+        customUploads: Array.isArray(doc.customUploads) ? doc.customUploads : [],
+        hiddenIds: Array.isArray(doc.hiddenIds) ? doc.hiddenIds : [],
+        pinnedOrder: Array.isArray(doc.pinnedOrder) ? doc.pinnedOrder : [],
+        coverId: String(doc.coverId || '')
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async fetchOpsHealthAll(idToken) {
+    if (!idToken) return [];
+    const domains = ['hotels', 'media', 'landtours', 'tickets_directory', 'allotment'];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const list = await Promise.all(domains.map(async (domain) => {
+      try {
+        const doc = await this._getDoc(`portal_ops/health_${domain}`, idToken);
+        if (!doc) return { domain, status: 'UNKNOWN', consecutiveFailures: 0, lastError: '' };
+        const rawStatus = String(doc.status || 'IDLE');
+        const leaseExp = Number(doc.leaseExpiresAt || 0);
+        const effectiveStatus = (rawStatus === 'RUNNING' && leaseExp > 0 && nowSec > leaseExp) ? 'STALE_INTERRUPTED' : rawStatus;
+        return {
+          domain,
+          status: effectiveStatus,
+          runId: String(doc.runId || ''),
+          startedAt: Number(doc.startedAt || 0),
+          heartbeatAt: Number(doc.heartbeatAt || 0),
+          leaseExpiresAt: leaseExp,
+          lastSuccessAt: Number(doc.lastSuccessAt || 0),
+          durationMs: Number(doc.durationMs || 0),
+          processedCount: Number(doc.processedCount || 0),
+          changedCount: Number(doc.changedCount || 0),
+          consecutiveFailures: Number(doc.consecutiveFailures || 0),
+          lastError: String(doc.lastError || '')
+        };
+      } catch (_) {
+        return { domain, status: 'UNKNOWN', consecutiveFailures: 0, lastError: '' };
+      }
+    }));
+    return list;
   }
 
   async saveHotelDirect(vaultKey, product, idToken) {
@@ -800,6 +889,9 @@ export class FirestoreCatalog {
         signal: AbortSignal.timeout(25000)
       });
       const data = await res.json().catch(() => null);
+      if (data && (data.status === 409 || data.error === 'CONFLICT')) {
+        return { ok: false, conflict: true, status: 409, error: 'CONFLICT', currentSheetHash: data.currentSheetHash || '', serverUpdatedAt: data.serverUpdatedAt || '' };
+      }
       return data || { ok: res.ok };
     } catch (err) {
       return { ok: false, error: err?.message || 'SYNC_BACK_FAILED' };

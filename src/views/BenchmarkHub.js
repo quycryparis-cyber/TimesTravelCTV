@@ -10,6 +10,7 @@ import { matchingProductBonuses, openIncentiveDetailModal, formatHotelTitleOnce 
 import { renderSupportHomeBlock } from './SupportIntake.js';
 import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay, sanitizeCtvAllotmentExport } from '../AllotmentEngine.js';
 import { computeSafeMinRoomPrice } from '../PricingEngine.js';
+import { compressImageFile, packImageBatches } from '../utils/ImageCompressor.js';
 
 export function splitHotlineAndWebsite(rawHotline, rawWebsite) {
   const normSite = (val) => {
@@ -1266,18 +1267,29 @@ export function createBenchmarkHub(host, opts) {
       container.replaceChildren(errBox);
     };
 
-    const buildHotelViewContext = (hotelObj, fullObj) => {
+    const buildHotelViewContext = (hotelObj, fullObj, mediaDoc = null) => {
       const canManagePhotos = Boolean(opts.canManagePhotos?.());
       const canEditDirect = Boolean(opts.canEditHotel?.());
       const isStaffViewer = Boolean(opts.canViewPilotAllotment?.());
-      const drivePhotos = Array.isArray(fullObj?.albumPhotos) ? fullObj.albumPhotos.filter(p => p && p.url) : [];
-      const baseAlbumPhotos = [...drivePhotos];
+      const hiddenSet = new Set(Array.isArray(mediaDoc?.hiddenIds) ? mediaDoc.hiddenIds.map(String) : []);
+      const shadowCustom = Array.isArray(mediaDoc?.customUploads) ? mediaDoc.customUploads.filter(p => p && p.url) : [];
+      const shadowDrive = Array.isArray(mediaDoc?.drivePhotos) ? mediaDoc.drivePhotos.filter(p => p && p.url && !hiddenSet.has(String(p.id || ''))) : [];
+      const legacyDrive = Array.isArray(fullObj?.albumPhotos) ? fullObj.albumPhotos.filter(p => p && p.url && !hiddenSet.has(String(p.id || ''))) : [];
+      const baseAlbumPhotos = shadowCustom.length || shadowDrive.length ? [...shadowCustom, ...shadowDrive] : [...legacyDrive];
       const seenUrls = new Set(baseAlbumPhotos.map(p => p.url));
       for (const u of manualImgs) {
         if (!seenUrls.has(u)) { seenUrls.add(u); baseAlbumPhotos.push({ id: u, url: u, thumb: u, name: hotelObj.hotelName, group: 'Ảnh nổi bật' }); }
       }
       let albumPhotos = baseAlbumPhotos;
-      if (Array.isArray(hm.orderedUrls) && hm.orderedUrls.length) {
+      const pinned = Array.isArray(mediaDoc?.pinnedOrder) && mediaDoc.pinnedOrder.length ? mediaDoc.pinnedOrder : null;
+      if (pinned) {
+        const rankMap = new Map(pinned.map((idOrUrl, idx) => [String(idOrUrl), idx]));
+        albumPhotos = [...baseAlbumPhotos].sort((a, b) => {
+          const ra = rankMap.has(String(a.id)) ? rankMap.get(String(a.id)) : (rankMap.has(a.url) ? rankMap.get(a.url) : 9999);
+          const rb = rankMap.has(String(b.id)) ? rankMap.get(String(b.id)) : (rankMap.has(b.url) ? rankMap.get(b.url) : 9999);
+          return ra - rb;
+        });
+      } else if (Array.isArray(hm.orderedUrls) && hm.orderedUrls.length) {
         const rankMap = new Map(hm.orderedUrls.map((u, idx) => [u, idx]));
         albumPhotos = [...baseAlbumPhotos].sort((a, b) => {
           const ra = rankMap.has(a.url) ? rankMap.get(a.url) : 9999;
@@ -1285,11 +1297,30 @@ export function createBenchmarkHub(host, opts) {
           return ra - rb;
         });
       }
-      const hasAlbum = albumPhotos.length > 0 || Boolean(fullObj?.albumUrl);
+      if (mediaDoc?.coverId) {
+        const cIdx = albumPhotos.findIndex(p => String(p.id) === String(mediaDoc.coverId) || p.url === mediaDoc.coverId);
+        if (cIdx > 0) {
+          const [picked] = albumPhotos.splice(cIdx, 1);
+          albumPhotos.unshift(picked);
+        }
+      }
+      const effectiveAlbumUrl = String(mediaDoc?.sourceUrl || fullObj?.albumUrl || '').trim();
+      let mediaStatus = String(mediaDoc?.mediaStatus || hotelObj?.ms || '').trim();
+      if (!mediaStatus) {
+        if (albumPhotos.length > 0) mediaStatus = 'READY';
+        else if (effectiveAlbumUrl && !/drive\.google\.com/i.test(effectiveAlbumUrl)) mediaStatus = 'EXTERNAL_WEB';
+        else if (effectiveAlbumUrl) mediaStatus = 'DRIVE_EMPTY';
+        else mediaStatus = 'NO_LINK';
+      }
+      if (albumPhotos.length > 0) mediaStatus = 'READY';
+      const hasAlbum = albumPhotos.length > 0 || (mediaStatus === 'EXTERNAL_WEB' && Boolean(effectiveAlbumUrl)) || (canManagePhotos && Boolean(effectiveAlbumUrl));
       const updatedStamp = formatUpdatedStamp(fullObj?.updatedAt || hotelObj?.updatedAt);
       return {
         hotel: hotelObj,
         full: fullObj,
+        mediaDoc,
+        mediaStatus,
+        effectiveAlbumUrl,
         canManagePhotos,
         canEditDirect,
         isStaffViewer,
@@ -1301,19 +1332,27 @@ export function createBenchmarkHub(host, opts) {
 
     detailBody.setAttribute('aria-busy', 'true');
     let full = cachedDetail;
+    let mediaDoc = null;
     try {
+      const mediaPromise = typeof opts.loadMedia === 'function'
+        ? Promise.resolve(opts.loadMedia(hotel.id)).catch(() => null)
+        : Promise.resolve(null);
       if (!full) {
         detailBody.append(el('p', 'Đang tải…', 'p4note'));
-        full = opts.runWithLoader
-          ? await opts.runWithLoader(() => opts.loadDetail(hotel.id), 'Đang tải bảng giá…')
-          : await opts.loadDetail(hotel.id);
+        const detailPromise = opts.runWithLoader
+          ? opts.runWithLoader(() => opts.loadDetail(hotel.id), 'Đang tải bảng giá…')
+          : opts.loadDetail(hotel.id);
+        [full, mediaDoc] = await Promise.all([detailPromise, mediaPromise]);
         if (full) state.detailCache.set(hotel.id, full);
+        if (mySeq !== detailRenderSeq || state.selectedId !== hotel.id) return;
+      } else {
+        mediaDoc = await mediaPromise;
         if (mySeq !== detailRenderSeq || state.selectedId !== hotel.id) return;
       }
       if (!full || typeof full !== 'object') throw Error('EMPTY_HOTEL_DETAIL');
 
-      const viewCtx = buildHotelViewContext(hotel, full);
-      const { canManagePhotos, isStaffViewer, albumPhotos, hasAlbum, updatedStamp } = viewCtx;
+      const viewCtx = buildHotelViewContext(hotel, full, mediaDoc);
+      const { canManagePhotos, isStaffViewer, albumPhotos, hasAlbum, mediaStatus, effectiveAlbumUrl, updatedStamp } = viewCtx;
 
       const verifiedMin = computeSafeMinRoomPrice(full);
       if (verifiedMin !== hotel.minPrice) hotel.minPrice = verifiedMin;
@@ -1477,30 +1516,48 @@ export function createBenchmarkHub(host, opts) {
       };
 
       fileIn.onchange = async () => {
-        const files = [...(fileIn.files || [])].slice(0, 10);
+        const files = [...(fileIn.files || [])].slice(0, 12);
         if (!files.length) return;
         uploadBtn.disabled = true;
         saveOrderBtn.disabled = true;
         try {
+          stat.textContent = `Đang nén ${files.length} ảnh sang WebP (<=1600px)…`;
+          const compressed = [];
           for (let fi = 0; fi < files.length; fi++) {
-            stat.textContent = `Đang tải ảnh ${fi + 1}/${files.length} lên Google Drive & Web…`;
-            const dataUrl = await readAndCompressImage(files[fi]);
+            stat.textContent = `Đang nén ảnh ${fi + 1}/${files.length}…`;
+            try {
+              compressed.push(await compressImageFile(files[fi], { maxDim: 1600, quality: 0.82 }));
+            } catch (_) {
+              const fallbackUrl = await readAndCompressImage(files[fi]);
+              compressed.push({ fileName: files[fi].name || hotelObj.hotelName, dataUrl: fallbackUrl, byteSize: Math.round((fallbackUrl.length * 3) / 4) });
+            }
+          }
+          const batches = packImageBatches(compressed, { maxPerBatch: 3, maxRawBytes: 800 * 1024 });
+          let uploadedTotal = 0;
+          for (let bi = 0; bi < batches.length; bi++) {
+            const batch = batches[bi];
+            stat.textContent = `Đang tải lô ${bi + 1}/${batches.length} (${batch.length} ảnh) vào kho TimesTravel_Web_Media…`;
             const out = await opts.onManageHotelPhoto?.({
               hotelId: hotelObj.id,
-              mode: 'upload',
-              dataUrl,
-              fileName: files[fi].name || hotelObj.hotelName,
+              mode: 'upload_batch',
+              files: batch.map(b => ({ dataUrl: b.dataUrl, fileName: b.fileName })),
               albumUrl: fullObj.albumUrl || ''
             });
-            if (out?.uploadedFile?.url) {
-              working.unshift(out.uploadedFile);
-              fullObj.albumPhotos = [out.uploadedFile, ...(Array.isArray(fullObj.albumPhotos) ? fullObj.albumPhotos.filter(x => x.id !== out.uploadedFile.id) : [])];
+            const addedList = Array.isArray(out?.albumPhotos) && out.albumPhotos.length
+              ? out.albumPhotos.filter(p => p && !working.some(w => w.id === p.id))
+              : (out?.uploadedFile?.url ? [out.uploadedFile] : []);
+            for (const added of addedList) {
+              working.unshift(added);
+              uploadedTotal++;
+            }
+            if (Array.isArray(out?.albumPhotos)) {
+              fullObj.albumPhotos = out.albumPhotos;
             }
           }
           if (typeof opts.onSaveHotelPhotoOrder === 'function') {
             await opts.onSaveHotelPhotoOrder(hotelObj.id, working.map(x => x.url));
           }
-          stat.textContent = `Đã tải xong ${files.length} ảnh mới vào Album.`;
+          stat.textContent = `Đã tải xong ${uploadedTotal || compressed.length} ảnh WebP vào Album.`;
           drawGrid();
           renderHotelDetail(rightPane, hotelObj);
         } catch (err) {
@@ -1748,6 +1805,14 @@ export function createBenchmarkHub(host, opts) {
           bento.append(tile);
         });
         frag.append(bento);
+      } else if (mediaStatus === 'EXTERNAL_WEB' && effectiveAlbumUrl && /^https?:\/\//i.test(effectiveAlbumUrl)) {
+        const extCard = el('div', undefined, 'p4block tt-ext-media-card');
+        const extLink = el('a', 'Xem thư viện ảnh Website khách sạn', 'action soft');
+        extLink.href = effectiveAlbumUrl;
+        extLink.target = '_blank';
+        extLink.rel = 'noopener noreferrer';
+        extCard.append(el('span', 'Thư viện ảnh chính thức từ Khách sạn', 'p4note'), extLink);
+        frag.append(extCard);
       }
     } catch (_) {
       frag.append(el('p', 'Tạm ẩn thư viện ảnh.', 'p4note'));

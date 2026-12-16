@@ -42,14 +42,14 @@ test('v4.0 Forced Version Sync (PWA) & iPhone Detail Hang Fix: uncloseable 1-but
   const pd = read('d:/TimesTravelCTV/src/PortalData.js');
   const bh = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
 
-  assert.match(ver.version, /^4\.\d+\.\d+$/);
-  assert.match(pwa, /const APP_VERSION='4\.\d+\.\d+'/);
+  assert.match(ver.version, /^[45]\.\d+\.\d+$/);
+  assert.match(pwa, /const APP_VERSION='[45]\.\d+\.\d+'/);
   assert.match(pwa, /tt-force-update-overlay/);
   assert.match(pwa, /Cập nhật ngay/);
   assert.match(pwa, /ev\.key==='Escape'/);
   assert.match(pwa, /cache:'no-store'/);
   assert.match(sw, /version\.json/);
-  assert.match(sw, /v4\.\d+-pro-1/);
+  assert.match(sw, /v[45]\.\d+-pro-1/);
 
   // iPhone hang fix: resolve vaultKey before skipping Firestore + detailRenderSeq race guard
   assert.match(pd, /const vk=this\.vaultKey\|\|await this\._resolveVaultKey\(\)/);

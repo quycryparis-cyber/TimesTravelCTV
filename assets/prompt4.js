@@ -838,19 +838,36 @@ async function openHotelEditDialog(hotelInput){
      const v=inp.value.trim();
      if(v&&v!==String(full[k]||''))metaEdits[k]=v;
     }
-    const res=await fsClient.syncBackToSheet(source.url,{
+    const submitSyncBack=async(forceOverwrite=false)=>fsClient.syncBackToSheet(source.url,{
      action:'webSyncBackHotel',
      idToken:tok,
      hotelId:draft.id,
      hotelName:draft.hotelName,
      tabName:draft.tabName||draft.hotelName,
+     baseContentHash:String(full?.contentHash||''),
+     forceOverwrite,
      priceEdits:changes.map(({room,oldAmount,newAmount})=>({room,oldAmount,newAmount})),
      metaEdits,
      appendNote:noteTxt
     });
+    let res=await submitSyncBack(false);
+    if(res&&res.conflict){
+     const overwrite=window.confirm('Dữ liệu khách sạn này vừa được cập nhật trên Google Sheet gần đây (HTTP 409).\n\nBấm OK để GHI ĐÈ CƯỠNG BỨC bằng bản trên Web, hoặc bấm Hủy để tải lại bản mới nhất từ Sheet.');
+     if(overwrite){
+      res=await submitSyncBack(true);
+     }else{
+      stat.textContent='Đã hủy ghi đè do có bản mới trên Google Sheet. Đang tải lại bản mới nhất…';
+      if(source?.cache)source.cache.delete(draft.id);
+      benchmarkHub?.clearCache();
+      benchmarkHub?.redraw();
+      return;
+     }
+    }
     const uc=res?.result?.updatedCells??res?.updatedCells??0;
     const um=res?.result?.metaUpdated??res?.metaUpdated??0;
-    sheetNote=res?.ok?' Đã ánh xạ ngược về Google Sheet ('+uc+' ô giá, '+um+' dòng thông tin).':' (Đã cập nhật trực tuyến lên web; kiểm tra kết nối Web App Sheet Gốc.)';
+    const skippedF=Array.isArray(res?.result?.skippedFormulaCells)?res.result.skippedFormulaCells:[];
+    const fNote=skippedF.length?(' (Đã giữ nguyên '+skippedF.length+' ô công thức: '+skippedF.join(', ')+')'):'';
+    sheetNote=res?.ok?' Đã ánh xạ ngược về Google Sheet ('+uc+' ô giá, '+um+' dòng thông tin).'+fNote:' (Đã cập nhật trực tuyến lên web; kiểm tra kết nối Web App Sheet Gốc.)';
    }
    stat.textContent='Đã lưu thành công.'+sheetNote;
   }catch(err){
@@ -1281,6 +1298,7 @@ async function renderRoute({restore}={}){
   if(!benchmarkHub&&$('tt-benchmark-hub')){
    benchmarkHub=createBenchmarkHub($('tt-benchmark-hub'),{
     loadDetail:id=>source.detail(id),
+    loadMedia:id=>(typeof source?.media==='function'?source.media(id):null),
     runWithLoader,
     ctvStore,
     onCopy:text=>copy(text),

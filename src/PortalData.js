@@ -1,4 +1,5 @@
 import {sha256Hex} from './FirestoreCatalog.js';
+import {createCacheStore,CACHE_SCHEMA_VERSION} from './CacheStore.js';
 /* Prompt 4 data boundary. The unauthenticated static shell never contains account data. */
 export const normalize=s=>String(s??'').normalize('NFD').replace(/\p{M}/gu,'').replace(/[đĐ]/g,'d').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 export const AREAS=['Miền Bắc','Miền Trung','Miền Nam','Chưa phân vùng'];
@@ -65,18 +66,21 @@ export function validConfig(raw){
  return {url,gate:Boolean(url),mode:url?'live':'demo'};
 }
 export class PortalSource {
- constructor({endpoint,fetcher=(...args)=>globalThis.fetch(...args),storage,cacheStorage,firestore=null,signalMs=25000}){
+ constructor({endpoint,fetcher=(...args)=>globalThis.fetch(...args),storage,cacheStorage,idbCache=null,firestore=null,signalMs=25000}){
   if(!endpointValid(endpoint))throw Error('CONFIG_INVALID');
   this.url=endpoint;this.fetcher=fetcher;this.storage=storage;this.signalMs=signalMs;this.key='tt-ctv-session-v4:'+endpoint;
   this.cacheKey='tt-ctv-cache-v5:'+endpoint;
   this.detailPrefix='tt-ctv-d5:';
   this.firestore=firestore;
   this.vaultKey=null;
+  this.indexHash=null;
+  this.mediaCache=new Map();
+  this.idbCache=idbCache||createCacheStore();
   this.cacheStorage=cacheStorage!==undefined?cacheStorage:(()=>{try{return globalThis.localStorage||null;}catch{return null;}})();
   this.code=null;try{this.code=storage?.getItem(this.key)||null;}catch{}
   this.reset();
  }
- reset(){this.rev=null;this.items=null;this.cache=new Map();this.epoch=(this.epoch||0)+1;}
+ reset(){this.rev=null;this.indexHash=null;this.items=null;this.cache=new Map();this.mediaCache=new Map();this.epoch=(this.epoch||0)+1;}
  setVaultKey(v){this.vaultKey=v||null;}
  async _resolveVaultKey(){
   if(this.vaultKey)return this.vaultKey;
@@ -90,11 +94,14 @@ export class PortalSource {
   return rawItems.flatMap(x=>{
    const id=x?.publicId??x?.id,hotelName=publicText(x?.hotelName);
    if(!publicId(id)||!hotelName||!['PUBLISHED','PAUSED_ERROR'].includes(x.status))return [];
-   return [{id,hotelName,area:AREAS.includes(x.area)?x.area:AREAS[3],province:publicText(x.province),address:publicText(x.address),
+   const albumCount=Number.isInteger(x.ac)?x.ac:(Number.isInteger(x.albumCount)?x.albumCount:0);
+   const updatedAt=x.updatedAt||(Number.isFinite(x.u)&&x.u>0?new Date(x.u*1000).toISOString():null);
+   return [{id,gid:x.gid?String(x.gid):'',hotelName,area:AREAS.includes(x.area)?x.area:AREAS[3],province:publicText(x.province),address:publicText(x.address),
      stars:Number.isInteger(x.stars)&&x.stars>=1&&x.stars<=6?x.stars:null,strategicRank:Number.isInteger(x.strategicRank)?x.strategicRank:null,
      status:x.status,pricingStatus:x.pricingStatus||'READY',minPrice:Number.isSafeInteger(x.minPrice)?x.minPrice:null,
-     thumbnail:typeof x.thumbnail==='string'?x.thumbnail:null,albumCount:Number.isInteger(x.albumCount)?x.albumCount:0,hasAlbum:x.hasAlbum===true,
-     updatedAt:x.updatedAt||null,specialTypes:(Array.isArray(x.specialTypes)?x.specialTypes:[]).filter(specialKind),
+     thumbnail:typeof x.thumbnail==='string'?x.thumbnail:null,albumCount,ac:albumCount,hasAlbum:x.hasAlbum===true||albumCount>0,
+     h:typeof x.h==='string'?x.h:'',mh:typeof x.mh==='string'?x.mh:'',ms:typeof x.ms==='string'?x.ms:'',u:Number(x.u||0),
+     updatedAt,specialTypes:(Array.isArray(x.specialTypes)?x.specialTypes:[]).filter(specialKind),
      programBadges:Array.isArray(x.programBadges)?x.programBadges:[],hasVerifiedInventory:x.hasVerifiedInventory===true}];
   });
  }
@@ -174,12 +181,31 @@ export class PortalSource {
    const vk=await this._resolveVaultKey();
    if(vk){
     try{
+     const idbIdx=await this.idbCache.get('meta','index:'+vk);
+     if(idbIdx&&idbIdx.hash&&Array.isArray(idbIdx.payload)&&idbIdx.payload.length&&typeof this.firestore.fetchMetaStamp==='function'){
+      const stamp=await this.firestore.fetchMetaStamp(vk);
+      if(stamp&&stamp.indexHash&&idbIdx.hash===stamp.indexHash){
+       this.rev=idbIdx.rev||stamp.indexHash;
+       this.indexHash=stamp.indexHash;
+       this.items=this._normalizeCatalogItems(idbIdx.payload);
+       this.fastMode=true;
+       return this.items;
+      }
+     }
      const fsRes=await this.firestore.fetchIndex(vk);
      if(fsRes&&Array.isArray(fsRes.items)){
-      if(this.rev!==fsRes.revision){this.cache.clear();this._purgeOldDetailCaches(fsRes.revision);}
+      const prevById=new Map((this.items||[]).map(it=>[it.id,it]));
+      const nextItems=this._normalizeCatalogItems(fsRes.items);
+      for(const it of nextItems){
+       const prev=prevById.get(it.id);
+       if(prev&&it.h&&prev.h&&it.h!==prev.h)this.cache.delete(it.id);
+       if(prev&&it.mh&&prev.mh&&it.mh!==prev.mh)this.mediaCache.delete(it.id);
+      }
       this.rev=fsRes.revision;
-      this.items=this._normalizeCatalogItems(fsRes.items);
+      this.indexHash=fsRes.indexHash||fsRes.revision;
+      this.items=nextItems;
       this._saveCatalogCache();
+      this.idbCache.put('meta',{key:'index:'+vk,hash:this.indexHash,rev:this.rev,schemaVersion:CACHE_SCHEMA_VERSION,payload:fsRes.items}).catch(()=>{});
       this.fastMode=true;
       return this.items;
      }
@@ -198,13 +224,48 @@ export class PortalSource {
   this._saveCatalogCache();
   return this.items;
  }
+ async media(id,{fresh=false}={}){
+  const base=this.items?.find(h=>h.id===id);
+  if(!base||!this.firestore||typeof this.firestore.fetchMedia!=='function')return null;
+  const wantMh=base.mh||'';
+  if(!fresh&&this.mediaCache.has(id)){
+   const c=this.mediaCache.get(id);
+   if(!wantMh||c?.mediaHash===wantMh)return c;
+  }
+  if(!fresh){
+   const saved=await this.idbCache.get('media',id);
+   if(saved&&saved.payload&&(!wantMh||saved.mh===wantMh)){
+    this.mediaCache.set(id,saved.payload);
+    return saved.payload;
+   }
+  }
+  const remote=await this.firestore.fetchMedia(id);
+  if(remote){
+   this.mediaCache.set(id,remote);
+   this.idbCache.put('media',{id,mh:remote.mediaHash||wantMh,schemaVersion:CACHE_SCHEMA_VERSION,payload:remote}).catch(()=>{});
+  }
+  return remote;
+ }
  async detail(id,{fresh=false}={}){
   const base=this.items?.find(h=>h.id===id);
   if(!base)throw Object.assign(Error('NOT_FOUND'),{status:404});
-  if(this.cache.has(id)&&!fresh)return this.cache.get(id);
+  const wantH=base.h||'';
+  if(!fresh&&this.cache.has(id)){
+   const mem=this.cache.get(id);
+   const memH=mem?.h||String(mem?.contentHash||'').slice(0,8);
+   if(!wantH||!memH||memH===wantH)return mem;
+  }
   if(!fresh){
+   const idbRec=await this.idbCache.get('hotels',id);
+   if(idbRec&&idbRec.payload&&Array.isArray(idbRec.payload.programs)){
+    const hashMatch=wantH?(idbRec.h===wantH):(!this.rev||idbRec.rev===this.rev);
+    if(hashMatch){
+     this.cache.set(id,idbRec.payload);
+     return idbRec.payload;
+    }
+   }
    const saved=this._readDetailCache(id);
-   if(saved){this.cache.set(id,saved);return saved;}
+   if(saved&&(!wantH||!saved.h||saved.h===wantH)){this.cache.set(id,saved);return saved;}
   }
   if(this.firestore){
    const vk=this.vaultKey||await this._resolveVaultKey();
@@ -212,9 +273,10 @@ export class PortalSource {
     try{
      const fsDet=await this.firestore.fetchHotel(vk,id);
      if(fsDet&&fsDet.product&&Array.isArray(fsDet.product.programs)){
-      const product={...fsDet.product,...base,address:publicText(fsDet.product.address)||base.address,updatedAt:fsDet.product.updatedAt||base.updatedAt};
+      const prodH=wantH||String(fsDet.product.contentHash||'').slice(0,8);
+      const product={...fsDet.product,...base,h:prodH,address:publicText(fsDet.product.address)||base.address,updatedAt:fsDet.product.updatedAt||base.updatedAt};
       this.cache.set(id,product);
-      this._writeDetailCache(id,product);
+      this.idbCache.put('hotels',{id,h:prodH,rev:this.rev||'',schemaVersion:CACHE_SCHEMA_VERSION,payload:product}).catch(()=>{});
       return product;
      }
     }catch(_){if(!this.code)throw Object.assign(Error('NOT_FOUND'),{status:404});}
@@ -225,17 +287,39 @@ export class PortalSource {
   if(d.product?.id!==id||!Array.isArray(d.product.programs))throw Error('DETAIL_INVALID');
   const product={...d.product,...base,address:publicText(d.product.address)||base.address,updatedAt:d.product.updatedAt||base.updatedAt};
   this.cache.set(id,product);
+  this.idbCache.put('hotels',{id,h:wantH,rev:this.rev||'',schemaVersion:CACHE_SCHEMA_VERSION,payload:product}).catch(()=>{});
   this._writeDetailCache(id,product);
   return product;
  }
  async batchDetail(ids){
   const listIds=[...new Set((ids||[]).filter(id=>this.items?.some(h=>h.id===id)))];
-  const out=new Map(), missing=[];
+  const out=new Map(), needIdb=[];
   for(const id of listIds){
-   if(this.cache.has(id)){out.set(id,this.cache.get(id));continue;}
-   const saved=this._readDetailCache(id);
-   if(saved){this.cache.set(id,saved);out.set(id,saved);continue;}
-   missing.push(id);
+   const base=this.items.find(h=>h.id===id);
+   const wantH=base?.h||'';
+   if(this.cache.has(id)){
+    const mem=this.cache.get(id);
+    const memH=mem?.h||String(mem?.contentHash||'').slice(0,8);
+    if(!wantH||!memH||memH===wantH){out.set(id,mem);continue;}
+   }
+   needIdb.push(id);
+  }
+  const missing=[];
+  if(needIdb.length){
+   const idbMap=await this.idbCache.getMany('hotels',needIdb);
+   for(const id of needIdb){
+    const base=this.items.find(h=>h.id===id);
+    const wantH=base?.h||'';
+    const rec=idbMap.get(id);
+    if(rec&&rec.payload&&Array.isArray(rec.payload.programs)&&(wantH?(rec.h===wantH):(!this.rev||rec.rev===this.rev))){
+     this.cache.set(id,rec.payload);
+     out.set(id,rec.payload);
+     continue;
+    }
+    const saved=this._readDetailCache(id);
+    if(saved&&(!wantH||!saved.h||saved.h===wantH)){this.cache.set(id,saved);out.set(id,saved);continue;}
+    missing.push(id);
+   }
   }
   if(!missing.length)return out;
   if(this.firestore&&this.vaultKey){
