@@ -11,7 +11,8 @@ import { renderSupportHomeBlock } from './SupportIntake.js';
 import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay, sanitizeCtvAllotmentExport } from '../AllotmentEngine.js';
 import { computeSafeMinRoomPrice } from '../PricingEngine.js';
 import { compressImageFile, packImageBatches } from '../utils/ImageCompressor.js';
-import { analyzeTableSchema, transformMobilePeriodTable, applyAutoFitColgroup, injectSafeWbr, enhanceDomTableAutoFit, isPriceValueText } from '../utils/tableAutoFit.js';
+import { enhanceDomTableAutoFit } from '../utils/tableAutoFit.js';
+import { normalizeSheetMirrorPayload, renderSheetMirrorTable, applyMarkupToMirrorContainer } from '../utils/sheetMirrorRenderer.js';
 import { mountLandtourDocViewer } from './LandtourDocViewer.js';
 
 export function splitHotlineAndWebsite(rawHotline, rawWebsite) {
@@ -402,40 +403,48 @@ export function createBenchmarkHub(host, opts) {
     const bar = el('div', undefined, 'tt-markup-bar tt-markup-compact');
     const row = el('div', undefined, 'tt-markup-row');
     row.append(el('strong', 'Cộng lãi:', 'tt-markup-lbl'));
-    const sel = el('select', undefined, 'tt-markup-select');
-    sel.setAttribute('aria-label', 'Chọn mức cộng lãi CTV');
-    const presets = [[0, 'Giá gốc CTV'], [100000, '+100.000đ'], [200000, '+200.000đ'], [300000, '+300.000đ'], [500000, '+500.000đ'], [-1, 'Tự nhập…']];
-    const isCustom = Boolean(state.customMarkup) || (state.markup > 0 && ![100000, 200000, 300000, 500000].includes(state.markup));
-    for (const [val, lbl] of presets) {
-      const o = el('option', lbl);
-      o.value = String(val);
-      if ((val === -1 && isCustom) || (!isCustom && val === state.markup)) o.selected = true;
-      sel.append(o);
-    }
+    const presets = [[0, 'Giá gốc'], [100000, '+100k'], [200000, '+200k'], [300000, '+300k'], [500000, '+500k']];
+    const pillsWrap = el('div', undefined, 'tt-markup-pills');
+    pillsWrap.setAttribute('role', 'group');
+    pillsWrap.setAttribute('aria-label', 'Chọn mức cộng lãi CTV');
+    const pillEls = [];
     const custom = el('input', undefined, 'tt-markup-custom');
-    custom.type = 'number'; custom.min = '0'; custom.max = '50000'; custom.placeholder = 'Nhập (nghìn đ)';
-    custom.value = state.customMarkup || (isCustom && state.markup > 0 ? String(Math.round(state.markup / 1000)) : '');
-    custom.hidden = !isCustom;
-    sel.onchange = () => {
-      const v = Number(sel.value);
-      if (v === -1) {
-        custom.hidden = false;
-        custom.focus();
-      } else {
-        custom.hidden = true;
-        state.customMarkup = '';
-        state.markup = v;
-        onChange();
+    custom.type = 'number'; custom.min = '0'; custom.max = '50000'; custom.placeholder = 'Khác (k)';
+    custom.setAttribute('aria-label', 'Tự nhập mức cộng lãi theo nghìn đồng');
+    const isCustomInit = Boolean(state.customMarkup) || (state.markup > 0 && ![100000, 200000, 300000, 500000].includes(state.markup));
+    custom.value = state.customMarkup || (isCustomInit && state.markup > 0 ? String(Math.round(state.markup / 1000)) : '');
+
+    const syncPillStates = () => {
+      const hasCustom = Boolean(state.customMarkup) || (state.markup > 0 && ![100000, 200000, 300000, 500000].includes(state.markup));
+      for (const { val, b } of pillEls) {
+        const active = !hasCustom && state.markup === val;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
       }
     };
+
+    for (const [val, lbl] of presets) {
+      const b = btn(lbl, () => {
+        state.customMarkup = '';
+        state.markup = val;
+        custom.value = '';
+        syncPillStates();
+        onChange();
+      }, 'tt-mpill tt-markup-pill');
+      pillEls.push({ val, b });
+      pillsWrap.append(b);
+    }
+    syncPillStates();
+
     custom.onchange = () => {
       const k = Math.max(0, Math.round(Number(custom.value || 0)));
       state.customMarkup = k ? String(k) : '';
       state.markup = k * 1000;
+      syncPillStates();
       onChange();
     };
     const shortSuffix = unitSuffix === '/phòng/đêm' ? '/đêm' : unitSuffix;
-    row.append(sel, custom, el('span', shortSuffix, 'tt-markup-unit'));
+    row.append(pillsWrap, custom, el('span', shortSuffix, 'tt-markup-unit'));
     bar.append(row);
     return bar;
   }
@@ -1082,7 +1091,7 @@ export function createBenchmarkHub(host, opts) {
 
     if (Array.isArray(lt.prices) && lt.prices.length) {
       const w = el('div', undefined, 'p4scroll');
-      const tbl = el('table', undefined, 'p4table');
+      const tbl = el('table', undefined, 'p4table tt-lt-price-table');
       const thead = el('thead'), hr = el('tr');
       for (const h of ['Đối tượng / Tùy chọn', 'Giá khách lẻ', 'Giá Đại lý / CTV', 'Đơn vị']) { const th = el('th', h); th.scope = 'col'; hr.append(th); }
       thead.append(hr); tbl.append(thead);
@@ -1095,7 +1104,7 @@ export function createBenchmarkHub(host, opts) {
           el('th', r.label || 'Tiêu chuẩn'),
           el('td', retail > 0 ? formatPrice(retail) : 'Liên hệ'),
           el('td', agency > 0 ? formatPrice(agency + state.markup) : 'Liên hệ', 'tt-price-cell'),
-          el('td', r.unit || 'khách')
+          el('td', r.unit || 'khách', 'tt-lt-unit-cell')
         );
         tb.append(tr);
       }
@@ -1598,14 +1607,6 @@ export function createBenchmarkHub(host, opts) {
       if (hasAlbum) {
         tabEls.push(btn(albumPhotos.length ? `Album ảnh (${albumPhotos.length})` : 'Album ảnh', () => { state.detailView = 'album'; renderHotelDetail(rightPane, hotel); }, state.detailView === 'album' ? 'tt-dtab active' : 'tt-dtab'));
       }
-      if (full.albumUrl && /^https?:\/\//i.test(full.albumUrl)) {
-        const openOrig = el('a', 'Mở Album gốc', 'action soft tt-dtab-util');
-        openOrig.href = full.albumUrl;
-        openOrig.target = '_blank';
-        openOrig.rel = 'noopener noreferrer';
-        const copyOrig = btn('Sao chép link ảnh', () => opts.onCopy(full.albumUrl), 'action soft tt-dtab-util');
-        tabEls.push(openOrig, copyOrig);
-      }
       if (canManagePhotos) {
         tabEls.push(btn('Sửa ảnh khách sạn', () => openHotelPhotoEditorModal(hotel, full, albumPhotos), 'action p4primary tt-dtab-edit-photo'));
       }
@@ -1783,8 +1784,15 @@ export function createBenchmarkHub(host, opts) {
     }
 
     // RATES & POLICIES TAB VIEW
-    // 1. Compact CTV Markup Bar (live recalculates every table cell below!)
-    frag.append(renderMarkupBar('/đêm', () => renderHotelDetail(rightPane, hotel)));
+    // 1. Compact CTV Markup Bar (live recalculates every table cell below in <2ms for Mirror 1:1!)
+    let onMarkupFastUpdate = null;
+    frag.append(renderMarkupBar('/đêm', () => {
+      if (typeof onMarkupFastUpdate === 'function') {
+        onMarkupFastUpdate();
+      } else {
+        renderHotelDetail(rightPane, hotel);
+      }
+    }));
 
     // 2. 5-Photo Bento Gallery Strip (isolated try/catch so broken media never blocks rate tables!)
     try {
@@ -1956,111 +1964,6 @@ export function createBenchmarkHub(host, opts) {
       return box;
     };
 
-    // Mục 11: Mobile-only in-web Fullscreen Zoomable Rate Sheet Viewer (hỗ trợ cả bảng chuẩn lẫn bảng sheetMirror 1:1)
-    const openFullTableModal = (tOrBuilder, progTitle) => {
-      const savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
-      const overlay = el('div', undefined, 'tt-fulltable-overlay');
-      overlay.setAttribute('role', 'dialog');
-      overlay.setAttribute('aria-modal', 'true');
-      overlay.setAttribute('aria-label', `Toàn bảng giá · ${progTitle}`);
-
-      let scale = 1;
-      let autoScale = 1;
-      const bar = el('div', undefined, 'tt-ft-bar');
-      const titleWrap = el('div', undefined, 'tt-ft-title');
-      titleWrap.append(el('strong', progTitle), el('small', hotel.hotelName || ''));
-      const ctrls = el('div', undefined, 'tt-ft-ctrls');
-      const zoomLbl = el('span', '100%', 'tt-ft-zoom-lbl');
-      const vp = el('div', undefined, 'tt-ft-viewport');
-      const canvas = el('div', undefined, 'tt-ft-canvas');
-      const inner = el('div', undefined, 'tt-ft-inner');
-      const ftTbl = typeof tOrBuilder === 'function' ? tOrBuilder() : buildMergedRateTableEl(tOrBuilder, true);
-      const ftFoot = typeof tOrBuilder === 'function' ? null : buildTableFootnoteEl(tOrBuilder);
-      inner.append(ftTbl);
-      if (ftFoot) inner.append(ftFoot);
-      canvas.append(inner);
-      vp.append(canvas);
-
-      const applyScale = (next, focalClientX = null, focalClientY = null) => {
-        const prevScale = scale;
-        const clamped = Math.max(0.28, Math.min(2.5, Math.round(next * 100) / 100));
-        const rect = vp.getBoundingClientRect();
-        const fx = focalClientX !== null ? (focalClientX - rect.left) : (vp.clientWidth / 2);
-        const fy = focalClientY !== null ? (focalClientY - rect.top) : (vp.clientHeight / 2);
-        const contentX = (vp.scrollLeft + fx) / (prevScale || 1);
-        const contentY = (vp.scrollTop + fy) / (prevScale || 1);
-
-        scale = clamped;
-        inner.style.transform = `scale(${scale})`;
-        const natW = Math.max(280, inner.offsetWidth || ftTbl.scrollWidth || 640);
-        const natH = Math.max(160, inner.offsetHeight || ftTbl.scrollHeight || 400);
-        canvas.style.width = Math.ceil(natW * scale) + 'px';
-        canvas.style.height = Math.ceil(natH * scale) + 'px';
-        zoomLbl.textContent = Math.round(scale * 100) + '%';
-
-        if (prevScale !== scale) {
-          vp.scrollLeft = Math.max(0, Math.round(contentX * scale - fx));
-          vp.scrollTop = Math.max(0, Math.round(contentY * scale - fy));
-        }
-      };
-
-      const closeModal = () => {
-        document.removeEventListener('keydown', onKey);
-        overlay.remove();
-        document.body.classList.remove('tt-fulltable-open');
-        window.scrollTo(0, savedScrollY);
-      };
-      const onKey = (ev) => { if (ev.key === 'Escape') closeModal(); };
-      document.addEventListener('keydown', onKey);
-
-      ctrls.append(
-        btn('−', () => applyScale(scale - 0.15), 'tt-ft-btn'),
-        btn('Vừa ngang', () => { applyScale(autoScale); vp.scrollLeft = 0; vp.scrollTop = 0; }, 'tt-ft-btn'),
-        btn('100%', () => applyScale(1), 'tt-ft-btn'),
-        btn('+', () => applyScale(scale + 0.15), 'tt-ft-btn'),
-        zoomLbl,
-        btn('Đóng', closeModal, 'tt-ft-btn tt-ft-close')
-      );
-      bar.append(titleWrap, ctrls);
-      overlay.append(bar, vp);
-      document.body.classList.add('tt-fulltable-open');
-      document.body.append(overlay);
-
-      // Pinch-to-zoom (2 fingers) anchored strictly at finger midpoint — smooth 4-way pan with zero column-1 sticky lock!
-      let pinchStartDist = 0;
-      let pinchStartScale = 1;
-      vp.addEventListener('touchstart', (ev) => {
-        if (ev.touches.length === 2) {
-          pinchStartDist = Math.hypot(
-            ev.touches[0].clientX - ev.touches[1].clientX,
-            ev.touches[0].clientY - ev.touches[1].clientY
-          );
-          pinchStartScale = scale;
-        }
-      }, { passive: true });
-      vp.addEventListener('touchmove', (ev) => {
-        if (ev.touches.length === 2 && pinchStartDist > 10) {
-          ev.preventDefault();
-          const curDist = Math.hypot(
-            ev.touches[0].clientX - ev.touches[1].clientX,
-            ev.touches[0].clientY - ev.touches[1].clientY
-          );
-          const midX = (ev.touches[0].clientX + ev.touches[1].clientX) / 2;
-          const midY = (ev.touches[0].clientY + ev.touches[1].clientY) / 2;
-          applyScale(pinchStartScale * (curDist / pinchStartDist), midX, midY);
-        }
-      }, { passive: false });
-
-      requestAnimationFrame(() => {
-        const vpW = Math.max(280, vp.clientWidth - 16);
-        const natW = Math.max(280, inner.offsetWidth || ftTbl.scrollWidth || vpW);
-        autoScale = Math.max(0.28, Math.min(1, vpW / natW));
-        applyScale(autoScale);
-        vp.scrollLeft = 0;
-        vp.scrollTop = 0;
-      });
-    };
-
     const detailPaneWidth = () => {
       const w = rightPane?.clientWidth || 0;
       if (w >= 280) return Math.max(280, w - 36);
@@ -2068,117 +1971,8 @@ export function createBenchmarkHub(host, opts) {
       return vw <= 720 ? Math.max(320, vw - 28) : Math.max(680, Math.min(920, vw - 440));
     };
 
-    // Build sheetMirror 1:1 table DOM (Auto-Fit Proportional Engine v5.1.0 + Mobile Period-Group Flattening, 0 emoji)
-    const buildMirrorTableEl = (blk, isFullscreen = false, explicitWidth = null) => {
-      const rows = Array.isArray(blk?.rows) ? blk.rows : [];
-      const hdrCount = Math.max(1, Math.min(Number(blk?.headerRows || 1), rows.length));
-      const rawThead = rows.slice(0, hdrCount).map((row) => (row || []).map((cell) => ({
-        ...cell,
-        text: String(cell?.t || ''),
-        rowSpan: Math.max(1, Number(cell?.rs || 1) || 1),
-        colSpan: Math.max(1, Number(cell?.cs || 1) || 1),
-        isNumeric: false
-      })));
-      const rawTbody = rows.slice(hdrCount).map((row) => (row || []).map((cell) => {
-        const isNum = cell?.m === 1 && Number.isSafeInteger(cell?.n);
-        const displayText = isNum ? shortMoney(cell.n + state.markup) : String(cell?.t || '');
-        return {
-          ...cell,
-          text: displayText,
-          t: displayText,
-          rowSpan: Math.max(1, Number(cell?.rs || 1) || 1),
-          colSpan: Math.max(1, Number(cell?.cs || 1) || 1),
-          isNumeric: isNum || isPriceValueText(displayText)
-        };
-      }));
-
-      const vpMode = isFullscreen ? 'fullscreen' : ((globalThis.innerWidth || 1024) <= 720 ? 'mobile' : 'desktop');
-      const boxW = Number(explicitWidth) || (isFullscreen
-        ? Math.max(760, (globalThis.innerWidth || 1280) - 48)
-        : detailPaneWidth());
-
-      const rawModel = { theadRows: rawThead, tbodyRows: rawTbody };
-      const initialSchema = analyzeTableSchema(rawModel, { viewportMode: vpMode, containerWidth: boxW });
-      const activeModel = initialSchema.shouldFlattenPeriodOnMobile
-        ? transformMobilePeriodTable(rawModel, initialSchema)
-        : { flattened: false, colCount: initialSchema.colCount, theadRows: rawThead, tbodyRows: rawTbody };
-      const schema = activeModel.flattened
-        ? analyzeTableSchema(activeModel, { viewportMode: vpMode, containerWidth: boxW })
-        : initialSchema;
-
-      const tbl = el('table', undefined, `p4table tt-sheet-rate-table tt-mirror-table${schema.colCount >= 5 ? ' tt-many-cols' : ''}${blk.isRoomRateTable ? ' tt-mirror-room-tbl' : ' tt-mirror-sub-tbl'}${isFullscreen ? ' tt-ft-table' : ''}`);
-      const thead = el('thead');
-      const tbody = el('tbody');
-
-      const renderRows = (rowList, isHdr) => {
-        rowList.forEach((row) => {
-          if (!isHdr && row.length === 1 && row[0]?.isPeriodGroupRow) {
-            const tr = el('tr', undefined, 'tt-period-group-row');
-            const th = el('th', row[0].text || '');
-            th.scope = 'colgroup';
-            th.colSpan = Math.max(1, Number(row[0].colSpan || schema.colCount));
-            tr.append(th);
-            tbody.append(tr);
-            return;
-          }
-          const tr = el('tr', undefined, isHdr ? 'tt-mirror-hdr-row' : undefined);
-          let physC = 0;
-          (row || []).forEach((cell, ci) => {
-            const cs = Math.max(1, Number(cell?.colSpan ?? cell?.cs ?? 1) || 1);
-            const rs = Math.max(1, Number(cell?.rowSpan ?? cell?.rs ?? 1) || 1);
-            const colInfo = schema.columns[Math.min(physC, schema.columns.length - 1)];
-            const colType = colInfo?.type || 'MIXED_GENERIC';
-            const isTh = isHdr || (ci === 0 && row.length > 1 && cs === 1);
-            const td = el(isTh ? 'th' : 'td');
-            if (isHdr) td.scope = 'col';
-            else if (isTh) td.scope = 'row';
-            if (rs > 1) td.rowSpan = rs;
-            if (cs > 1) td.colSpan = cs;
-
-            const isStrictNum = cell?.m === 1 && Number.isSafeInteger(cell?.n);
-            const txt = String(cell?.text ?? cell?.t ?? '');
-            const isPriceLike = isStrictNum || isPriceValueText(txt);
-
-            if (isHdr && ci === 0) td.className = 'tt-sheet-col-room';
-            else if (isHdr) td.className = 'tt-sheet-col-rate tt-mirror-full-hdr';
-            else if (isTh) td.className = 'tt-sheet-room-cell';
-            else if (colType === 'MONEY_PRICE' && isPriceLike) td.className = 'tt-price-cell tt-sheet-num';
-            else if (colType === 'MONEY_PRICE' && txt.trim().length > 12) td.className = 'tt-price-note';
-            else if (isPriceLike) td.className = 'tt-price-cell tt-sheet-num';
-            else td.className = 'tt-mirror-cell';
-
-            if (cell?.b && !isHdr) td.classList.add('tt-mirror-bold');
-            if (schema.stickyColIndex === physC && cs === 1 && rs === 1 && (activeModel.flattened || !colInfo?.hasRowSpanGt1)) {
-              td.setAttribute('data-sticky-col', '1');
-            }
-
-            if (isStrictNum) {
-              td.innerHTML = injectSafeWbr(txt, 'MONEY_PRICE');
-              if (cell.u) td.title = `${txt} ${unitLabel(cell.u)}`;
-            } else if (txt) {
-              td.innerHTML = injectSafeWbr(txt, isHdr ? 'MIXED_GENERIC' : colType);
-            } else {
-              td.textContent = isHdr ? '' : '—';
-            }
-            tr.append(td);
-            physC += cs;
-          });
-          if (isHdr) thead.append(tr);
-          else tbody.append(tr);
-        });
-      };
-
-      renderRows(activeModel.theadRows, true);
-      renderRows(activeModel.tbodyRows, false);
-      if (thead.childElementCount) tbl.append(thead);
-      if (tbody.childElementCount) tbl.append(tbody);
-      applyAutoFitColgroup(tbl, schema, boxW);
-      tbl._ttAutoFitModel = activeModel;
-      tbl._ttAutoFitVpMode = vpMode;
-      return tbl;
-    };
-
-    const hasSheetMirror = Array.isArray(full.sheetMirror) && full.sheetMirror.length > 0;
+    const mirrorPayload = normalizeSheetMirrorPayload(full.sheetMirror);
+    const hasSheetMirror = mirrorPayload.blocks.length > 0;
     let firstPolicyAnchorSet = false;
 
     if (hasSheetMirror) {
@@ -2190,7 +1984,7 @@ export function createBenchmarkHub(host, opts) {
       let curTitle = hotel.hotelName || 'Bảng giá';
       let mirrorAnchorIdx = 0;
 
-      for (const blk of full.sheetMirror) {
+      for (const blk of mirrorPayload.blocks) {
         if (!blk || !blk.type) continue;
         if (blk.type === 'program_banner') {
           const banner = el('div', undefined, 'tt-sheet-prog-banner tt-mirror-prog-banner');
@@ -2210,28 +2004,20 @@ export function createBenchmarkHub(host, opts) {
           mirrorWrap.append(bar);
           curTitle = hdrTxt || curTitle;
         } else if (blk.type === 'table') {
-          const tblTitle = curTitle;
-          const maxCols = (blk.rows || []).reduce((m, r) => Math.max(m, (r || []).reduce((s, c) => s + (Number(c?.cs) || 1), 0)), 1);
-          if (maxCols >= 3) {
-            const mobBarRow = el('div', undefined, 'tt-fulltable-bar-row');
-            mobBarRow.append(btn('Xem toàn bảng giá', () => openFullTableModal(() => buildMirrorTableEl(blk, true), tblTitle), 'tt-fulltable-trigger'));
-            mirrorWrap.append(mobBarRow);
-          }
-          const w = el('div', undefined, 'p4scroll tt-sheet-table-wrap tt-table-viewport');
-          const builtTbl = buildMirrorTableEl(blk, false);
-          w.append(builtTbl);
-          mirrorWrap.append(w);
-          // Re-sync overflow hint now that builtTbl is mounted inside its viewport wrapper
-          if (builtTbl._ttAutoFitModel) {
-            const curW = w.clientWidth || detailPaneWidth();
-            const refreshed = analyzeTableSchema(builtTbl._ttAutoFitModel, { viewportMode: builtTbl._ttAutoFitVpMode || 'desktop', containerWidth: curW });
-            applyAutoFitColgroup(builtTbl, refreshed, curW);
-          }
+          const rendered = renderSheetMirrorTable(blk, mirrorPayload.sp, {
+            markup: state.markup,
+            containerWidth: detailPaneWidth()
+          });
+          mirrorWrap.append(rendered.frame);
+          detachImg.push(rendered.destroy);
           if (blk.isRoomRateTable) {
             const units = [...new Set((blk.rows || []).flatMap(r => (r || []).map(c => c?.u ? unitLabel(c.u) : '')).filter(Boolean))];
             if (units.length) {
               const fnBox = el('div', undefined, 'tt-table-footnote');
-              fnBox.append(el('p', `Đơn vị tính: ${units.join(' / ')}${state.markup > 0 ? ' · Đã cộng ' + shortMoney(state.markup) + 'đ/đêm' : ''}`, 'tt-tf-unit'));
+              const baseUnitTxt = `Đơn vị tính: ${units.join(' / ')}`;
+              const pUnit = el('p', state.markup > 0 ? `${baseUnitTxt} · Đã cộng ${shortMoney(state.markup)}đ/đêm` : baseUnitTxt, 'tt-tf-unit');
+              pUnit.setAttribute('data-unit-base', baseUnitTxt);
+              fnBox.append(pUnit);
               mirrorWrap.append(fnBox);
             }
           }
@@ -2254,22 +2040,19 @@ export function createBenchmarkHub(host, opts) {
         }
       }
       sheetFrame.append(mirrorWrap);
-      if (typeof globalThis.ResizeObserver === 'function') {
-        let roTimer = null;
-        const ro = new globalThis.ResizeObserver(() => {
-          if (roTimer) clearTimeout(roTimer);
-          roTimer = setTimeout(() => {
-            const paneW = detailPaneWidth();
-            for (const tEl of mirrorWrap.querySelectorAll('table[data-autofit="1"]')) {
-              if (!tEl._ttAutoFitModel) continue;
-              const nextS = analyzeTableSchema(tEl._ttAutoFitModel, { viewportMode: tEl._ttAutoFitVpMode || 'desktop', containerWidth: paneW });
-              applyAutoFitColgroup(tEl, nextS, paneW);
-            }
-          }, 120);
-        });
-        ro.observe(mirrorWrap);
-        detachImg.push(() => { if (roTimer) clearTimeout(roTimer); ro.disconnect(); });
-      }
+      onMarkupFastUpdate = () => {
+        applyMarkupToMirrorContainer(mirrorWrap, state.markup);
+        for (const fnEl of mirrorWrap.querySelectorAll('.tt-tf-unit[data-unit-base]')) {
+          const baseTxt = fnEl.getAttribute('data-unit-base') || '';
+          fnEl.textContent = state.markup > 0
+            ? `${baseTxt} · Đã cộng ${shortMoney(state.markup)}đ/đêm`
+            : baseTxt;
+        }
+        allExportTables.length = 0;
+        for (const p of progs) {
+          allExportTables.push(...applyMarkupToTables(buildRateTables(p), state.markup));
+        }
+      };
     } else {
       for (const [progIdx, p] of progs.entries()) {
         const tables = applyMarkupToTables(buildRateTables(p), state.markup);
@@ -2309,10 +2092,6 @@ export function createBenchmarkHub(host, opts) {
         }
 
         for (const t of tables) {
-          const mobBarRow = el('div', undefined, 'tt-fulltable-bar-row');
-          mobBarRow.append(btn('Xem toàn bảng giá', () => openFullTableModal(t, cleanUi(p.title)), 'tt-fulltable-trigger'));
-          sec.append(mobBarRow);
-
           const w = el('div', undefined, 'p4scroll tt-sheet-table-wrap');
           w.append(buildMergedRateTableEl(t, false));
           sec.append(w);

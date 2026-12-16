@@ -9,14 +9,29 @@
 
 import { loadPdfJs, loadPdfLib } from '../utils/lazyVendor.js';
 
-const IDB_NAME = 'times_ctv_db_v1';
+export const PDF_DB_NAME = 'times_ctv_pdf_v1';
+export const PDF_DB_VERSION = 1;
 const IDB_STORE = 'landtour_pdfs';
 const IDB_MAX_BYTES = 25 * 1024 * 1024;
-const RAM_LRU_MAX = 5;
-const FETCH_TIMEOUT_MS = 8000;
-const RETRY_DELAY_MS = 1200;
+const IDB_TIMEOUT_MS = 600;
+const RAM_LRU_MAX = 3;
+const RAM_MAX_BYTES = 15 * 1024 * 1024;
+const FETCH_TIMEOUT_MS = 6500;
+const WATCHDOG_TIMEOUT_MS = 7000;
+const RETRY_DELAY_MS = 600;
 const BOUNDARY_TOP_RATIO = 0.82;
 const HEAD_PAD_PT = 22;
+
+let activeViewerSessionSeq = 0;
+
+export function hasPdfMagicBytes(bytes) {
+  if (!bytes || bytes.byteLength < 5) return false;
+  return bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2D;
+}
+
+export function clearRamPdfCacheForTest() {
+  ramPdfCache.clear();
+}
 
 // Known Phase-A transitional Master Doc ID for the 5 linked Đà Nẵng tours before GAS v6.1 writes docSource
 const MASTER_DN_DOC_ID = '1_uk4Ce6_X--EIvvJOzI9FOU7HIgYe8pwZLkcmHwih5w';
@@ -317,98 +332,146 @@ export function resolveTourDocSource(lt) {
   return { status: 'NO_LINK', docSource: null, sectionHint: null };
 }
 
-// ===== 2-Tier Cache: RAM LRU Map + IndexedDB (Soft fallback for Zalo WKWebView & Private Safari) =====
+// ===== 2-Tier Cache: RAM LRU Map (max 3 / 15MB) + Isolated IndexedDB `times_ctv_pdf_v1` (600ms hard guard) =====
 function putRamCache(key, entry) {
   if (ramPdfCache.has(key)) ramPdfCache.delete(key);
   ramPdfCache.set(key, entry);
-  while (ramPdfCache.size > RAM_LRU_MAX) {
-    const oldest = ramPdfCache.keys().next().value;
-    ramPdfCache.delete(oldest);
+  let totalBytes = 0;
+  for (const v of ramPdfCache.values()) totalBytes += (v?.bytes?.byteLength || 0);
+  while ((ramPdfCache.size > RAM_LRU_MAX || totalBytes > RAM_MAX_BYTES) && ramPdfCache.size > 1) {
+    const oldestKey = ramPdfCache.keys().next().value;
+    const oldVal = ramPdfCache.get(oldestKey);
+    totalBytes -= (oldVal?.bytes?.byteLength || 0);
+    ramPdfCache.delete(oldestKey);
   }
 }
 
-function openPdfIdb() {
-  return new Promise((resolve, reject) => {
+export function openPdfDbWithGuard(timeoutMs = IDB_TIMEOUT_MS) {
+  return new Promise((resolve) => {
     const idb = globalThis.indexedDB;
-    if (!idb) {
-      reject(new Error('IndexedDB unavailable'));
+    if (!idb || typeof idb.open !== 'function') {
+      resolve(null);
       return;
     }
+    let settled = false;
+    const finish = (db) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(db);
+    };
+    const timer = setTimeout(() => finish(null), Math.max(50, Number(timeoutMs) || IDB_TIMEOUT_MS));
     let req;
     try {
-      req = idb.open(IDB_NAME, 2);
-    } catch (e) {
-      reject(e);
+      req = idb.open(PDF_DB_NAME, PDF_DB_VERSION);
+    } catch (_) {
+      finish(null);
       return;
     }
     req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE, { keyPath: 'key' });
-      }
+      try {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: 'key' });
+        }
+      } catch (_) {}
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('IDB open error'));
+    req.onsuccess = () => {
+      const db = req.result;
+      if (db) {
+        db.onversionchange = () => {
+          try { db.close(); } catch (_) {}
+        };
+      }
+      if (settled) {
+        try { db?.close?.(); } catch (_) {}
+        return;
+      }
+      finish(db);
+    };
+    req.onerror = () => finish(null);
+    req.onblocked = () => finish(null);
   });
 }
 
-async function readPdfCache(key) {
+async function readPdfCache(key, idbTimeoutMs = IDB_TIMEOUT_MS) {
   if (ramPdfCache.has(key)) {
     const hit = ramPdfCache.get(key);
     putRamCache(key, hit);
     return hit;
   }
+  let db = null;
   try {
-    const db = await openPdfIdb();
-    const rec = await new Promise((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const r = tx.objectStore(IDB_STORE).get(key);
-      r.onsuccess = () => resolve(r.result || null);
-      r.onerror = () => reject(r.error);
+    db = await openPdfDbWithGuard(idbTimeoutMs);
+    if (!db) return null;
+    const rec = await new Promise((resolve) => {
+      let done = false;
+      const t = setTimeout(() => { if (!done) { done = true; resolve(null); } }, idbTimeoutMs);
+      try {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const r = tx.objectStore(IDB_STORE).get(key);
+        r.onsuccess = () => { if (!done) { done = true; clearTimeout(t); resolve(r.result || null); } };
+        r.onerror = () => { if (!done) { done = true; clearTimeout(t); resolve(null); } };
+      } catch (_) {
+        if (!done) { done = true; clearTimeout(t); resolve(null); }
+      }
     });
-    db.close();
     if (rec && rec.bytes) {
-      const entry = {
-        bytes: rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes),
-        sectionMap: rec.sectionMap || null
-      };
-      putRamCache(key, entry);
-      return entry;
+      const u8 = rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes);
+      if (hasPdfMagicBytes(u8)) {
+        const entry = { bytes: u8, sectionMap: rec.sectionMap || null };
+        putRamCache(key, entry);
+        return entry;
+      }
     }
   } catch (_) {
-    // Zalo WKWebView / Private Mode: silently fall back to RAM LRU
+    // Zalo WKWebView / Private Mode / Brave: silently fall back to RAM LRU
+  } finally {
+    try { db?.close?.(); } catch (_) {}
   }
   return null;
 }
 
-async function writePdfCache(key, bytes, sectionMap = null) {
+async function writePdfCache(key, bytes, sectionMap = null, idbTimeoutMs = IDB_TIMEOUT_MS) {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (!hasPdfMagicBytes(u8)) return;
   const entry = { bytes: u8, sectionMap };
   putRamCache(key, entry);
+  let db = null;
   try {
-    const db = await openPdfIdb();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      const store = tx.objectStore(IDB_STORE);
-      store.put({ key, bytes: u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength), size: u8.byteLength, ts: Date.now(), sectionMap });
-      const allReq = store.getAll();
-      allReq.onsuccess = () => {
-        const list = (allReq.result || []).sort((a, b) => (a.ts || 0) - (b.ts || 0));
-        let total = list.reduce((s, it) => s + (it.size || 0), 0);
-        while (total > IDB_MAX_BYTES && list.length > 1) {
-          const victim = list.shift();
-          if (victim.key !== key) {
-            store.delete(victim.key);
-            total -= (victim.size || 0);
-          }
+    db = await openPdfDbWithGuard(idbTimeoutMs);
+    if (!db) return;
+    await new Promise((resolve) => {
+      let done = false;
+      const t = setTimeout(() => { if (!done) { done = true; resolve(); } }, idbTimeoutMs);
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_STORE);
+        store.put({ key, bytes: u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength), size: u8.byteLength, ts: Date.now(), sectionMap });
+        if (typeof store.getAll === 'function') {
+          const allReq = store.getAll();
+          allReq.onsuccess = () => {
+            const list = (allReq.result || []).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+            let total = list.reduce((s, it) => s + (it.size || 0), 0);
+            while (total > IDB_MAX_BYTES && list.length > 1) {
+              const victim = list.shift();
+              if (victim.key !== key) {
+                store.delete(victim.key);
+                total -= (victim.size || 0);
+              }
+            }
+          };
         }
-      };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+        tx.oncomplete = () => { if (!done) { done = true; clearTimeout(t); resolve(); } };
+        tx.onerror = () => { if (!done) { done = true; clearTimeout(t); resolve(); } };
+      } catch (_) {
+        if (!done) { done = true; clearTimeout(t); resolve(); }
+      }
     });
-    db.close();
   } catch (_) {
     // Soft ignore quota/security errors
+  } finally {
+    try { db?.close?.(); } catch (_) {}
   }
 }
 
@@ -419,10 +482,15 @@ function decodeBase64ToUint8(b64) {
   return out;
 }
 
-async function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
+async function fetchWithTimeout(fetchImpl, url, init, timeoutMs, externalSignal = null) {
   const AC = globalThis.AbortController;
   const ctrl = typeof AC === 'function' ? new AC() : null;
   let timer = null;
+  const onExtAbort = () => { try { ctrl?.abort(); } catch (_) {} };
+  if (externalSignal) {
+    if (externalSignal.aborted) throw new Error('ABORTED');
+    externalSignal.addEventListener?.('abort', onExtAbort, { once: true });
+  }
   try {
     const fetchPromise = fetchImpl(url, ctrl ? { ...init, signal: ctrl.signal } : init);
     if (!timeoutMs) return await fetchPromise;
@@ -437,21 +505,24 @@ async function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
     ]);
   } finally {
     if (timer) clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener?.('abort', onExtAbort);
   }
 }
 
 /**
- * Fetches PDF bytes via Simple CORS GET (credentials: 'omit', NO Range header) with 1 retry + Zero-Blank-Screen fallback.
+ * Fetches PDF bytes via Simple CORS GET (credentials: 'omit', NO Range header) with %PDF- magic-byte validation + Zero-Blank-Screen fallback.
  */
 export async function fetchPdfBytesWithFallback(docSource, opts = {}) {
   const fetchImpl = opts.fetchImpl || globalThis.fetch?.bind(globalThis);
   const timeoutMs = Number(opts.timeoutMs || FETCH_TIMEOUT_MS);
   const retryDelayMs = Number(opts.retryDelayMs ?? RETRY_DELAY_MS);
+  const idbTimeoutMs = Number(opts.idbTimeoutMs ?? IDB_TIMEOUT_MS);
+  const externalSignal = opts.signal || null;
   const cacheKey = `${docSource.mirrorDocId || docSource.pdfDriveId || docSource.originDocId}::${docSource.docModifiedTime || 'v1'}`;
 
   if (!opts.bypassCache) {
-    const cached = await readPdfCache(cacheKey);
-    if (cached && cached.bytes && cached.bytes.byteLength > 100) {
+    const cached = await readPdfCache(cacheKey, idbTimeoutMs);
+    if (cached && cached.bytes && hasPdfMagicBytes(cached.bytes)) {
       return { ok: true, bytes: cached.bytes, sectionMap: cached.sectionMap, cacheKey, fromCache: true };
     }
   }
@@ -461,6 +532,9 @@ export async function fetchPdfBytesWithFallback(docSource, opts = {}) {
 
   for (const src of sources) {
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (externalSignal?.aborted) {
+        return { ok: false, fallback: true, reason: 'ABORTED', previewUrl: docSource.fallbackPreviewUrl || '', downloadUrl: docSource.directDownloadUrl || docSource.fallbackPreviewUrl || '' };
+      }
       if (attempt > 0 && retryDelayMs > 0) {
         await new Promise((r) => setTimeout(r, retryDelayMs));
       }
@@ -470,12 +544,13 @@ export async function fetchPdfBytesWithFallback(docSource, opts = {}) {
           const execBase = opts.gasExecUrl || docSource.gasExecUrl || '';
           if (!execBase) throw new Error('GAS_EXEC_URL_MISSING');
           const u = `${execBase}${execBase.includes('?') ? '&' : '?'}action=getLandtourPdf&id=${encodeURIComponent(src.pdfDriveId || docSource.pdfDriveId || '')}`;
-          const res = await fetchWithTimeout(fetchImpl, u, { method: 'GET', mode: 'cors', credentials: 'omit', redirect: 'follow' }, timeoutMs);
+          const res = await fetchWithTimeout(fetchImpl, u, { method: 'GET', mode: 'cors', credentials: 'omit', redirect: 'follow' }, timeoutMs, externalSignal);
           if (!res.ok) throw new Error(`HTTP_${res.status}`);
           const payload = await res.json();
           if (!payload || !payload.ok || !payload.base64) throw new Error(payload?.error || 'GAS_B64_FAILED');
           const bytes = decodeBase64ToUint8(payload.base64);
-          await writePdfCache(cacheKey, bytes, null);
+          if (!hasPdfMagicBytes(bytes)) { lastErr = 'INVALID_PDF_MAGIC'; break; }
+          await writePdfCache(cacheKey, bytes, null, idbTimeoutMs);
           return { ok: true, bytes, sectionMap: null, cacheKey, fromCache: false };
         }
 
@@ -485,7 +560,7 @@ export async function fetchPdfBytesWithFallback(docSource, opts = {}) {
           mode: 'cors',
           credentials: 'omit',
           redirect: 'follow'
-        }, timeoutMs);
+        }, timeoutMs, externalSignal);
         if (res.status === 429) {
           lastErr = 'HTTP_429';
           continue;
@@ -494,18 +569,14 @@ export async function fetchPdfBytesWithFallback(docSource, opts = {}) {
           lastErr = `HTTP_${res.status}`;
           break;
         }
-        const ct = String(res.headers?.get?.('content-type') || '').toLowerCase();
-        if (ct && !ct.includes('pdf') && !ct.includes('octet-stream')) {
-          lastErr = 'NON_PDF_CONTENT_TYPE';
-          break;
-        }
         const buf = await res.arrayBuffer();
         const bytes = new Uint8Array(buf);
-        if (bytes.byteLength < 100) {
-          lastErr = 'EMPTY_PDF';
+        // Strictly validate %PDF- magic bytes (catches HTML sign-in / Brave Shields redirect immediately!)
+        if (!hasPdfMagicBytes(bytes)) {
+          lastErr = 'INVALID_PDF_MAGIC';
           break;
         }
-        await writePdfCache(cacheKey, bytes, null);
+        await writePdfCache(cacheKey, bytes, null, idbTimeoutMs);
         return { ok: true, bytes, sectionMap: null, cacheKey, fromCache: false };
       } catch (err) {
         lastErr = String(err?.message || err || 'FETCH_ERROR');
@@ -613,7 +684,7 @@ function renderFallbackPreview(root, { previewUrl, downloadUrl, title }) {
   left.append(el('span', title || 'Chương trình tour', 'tt-lt-doc-title'));
   const right = el('div', undefined, 'tt-lt-doc-tb-group');
   if (downloadUrl) {
-    const openBtn = el('a', 'Mở PDF trực tiếp', 'tt-lt-doc-btn tt-lt-doc-btn-primary');
+    const openBtn = el('a', 'Mở tài liệu gốc', 'tt-lt-doc-btn tt-lt-doc-btn-primary');
     openBtn.href = downloadUrl;
     openBtn.target = '_blank';
     openBtn.rel = 'noopener noreferrer';
@@ -659,13 +730,36 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
   root.append(el('div', 'Đang tải chương trình tour...', 'tt-lt-doc-status'));
   container.append(root);
 
+  const mySessionId = ++activeViewerSessionSeq;
+  const sessionAbort = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
   let destroyed = false;
+  let settledState = false;
+  let watchdogTimer = null;
   let io = null;
   let pdfDoc = null;
   let rawBytes = null;
 
+  const isStale = () => destroyed || settledState || mySessionId !== activeViewerSessionSeq;
+  const clearWatchdog = () => { if (watchdogTimer) { clearTimeout(watchdogTimer); watchdogTimer = null; } };
+
+  const triggerFallback = () => {
+    if (destroyed || mySessionId !== activeViewerSessionSeq) return;
+    settledState = true;
+    clearWatchdog();
+    try { sessionAbort?.abort(); } catch (_) {}
+    try { pdfDoc?.destroy?.(); } catch (_) {}
+    pdfDoc = null;
+    renderFallbackPreview(root, {
+      previewUrl: resolved.docSource.fallbackPreviewUrl,
+      downloadUrl: resolved.docSource.directDownloadUrl || resolved.docSource.fallbackPreviewUrl,
+      title: lt?.title || lt?.name
+    });
+  };
+
   const destroy = () => {
     destroyed = true;
+    clearWatchdog();
+    try { sessionAbort?.abort(); } catch (_) {}
     try { io?.disconnect(); } catch (_) { /* noop */ }
     try { pdfDoc?.destroy?.(); } catch (_) { /* noop */ }
     root.remove();
@@ -684,7 +778,7 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
   if (opts.autoLoad === false || (!hasRealCanvas && !opts.forceLoadInTest)) {
     const idleBox = el('div', undefined, 'tt-lt-doc-toolbar');
     idleBox.append(el('span', lt?.title || lt?.name || 'Chương trình tour', 'tt-lt-doc-title'));
-    const openLink = el('a', 'Mở PDF trực tiếp', 'tt-lt-doc-btn tt-lt-doc-btn-primary');
+    const openLink = el('a', 'Mở tài liệu gốc', 'tt-lt-doc-btn tt-lt-doc-btn-primary');
     openLink.href = resolved.docSource.directDownloadUrl || resolved.docSource.fallbackPreviewUrl || '#';
     openLink.target = '_blank';
     openLink.rel = 'noopener noreferrer';
@@ -694,17 +788,19 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
     return { status: 'READY_IDLE', root, destroy };
   }
 
-  // Start async load pipeline
-  (async () => {
-    const res = await fetchPdfBytesWithFallback(resolved.docSource, opts);
-    if (destroyed) return;
+  // Global 7,000 ms Watchdog Timer: guarantees viewer NEVER hangs on "Đang tải chương trình tour..."
+  const watchdogMs = Number(opts.watchdogMs || WATCHDOG_TIMEOUT_MS);
+  watchdogTimer = setTimeout(() => {
+    if (!isStale()) triggerFallback();
+  }, watchdogMs);
+
+  // Start async FSM load pipeline
+  const loadPromise = (async () => {
+    const res = await fetchPdfBytesWithFallback(resolved.docSource, { ...opts, signal: sessionAbort?.signal });
+    if (isStale()) return;
 
     if (!res.ok || res.fallback) {
-      renderFallbackPreview(root, {
-        previewUrl: res.previewUrl || resolved.docSource.fallbackPreviewUrl,
-        downloadUrl: res.downloadUrl || resolved.docSource.directDownloadUrl,
-        title: lt?.title || lt?.name
-      });
+      triggerFallback();
       return;
     }
 
@@ -713,31 +809,24 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
     try {
       pdfjsLib = await loadPdfJs();
     } catch (_) {
-      if (!destroyed) {
-        renderFallbackPreview(root, {
-          previewUrl: resolved.docSource.fallbackPreviewUrl,
-          downloadUrl: resolved.docSource.directDownloadUrl,
-          title: lt?.title || lt?.name
-        });
-      }
+      triggerFallback();
       return;
     }
-    if (destroyed) return;
+    if (isStale()) return;
 
     try {
       // Slice buffer because PDF.js transfers ownership to its Web Worker
       pdfDoc = await pdfjsLib.getDocument({ data: rawBytes.slice(0), verbosity: 0 }).promise;
     } catch (_) {
-      if (!destroyed) {
-        renderFallbackPreview(root, {
-          previewUrl: resolved.docSource.fallbackPreviewUrl,
-          downloadUrl: resolved.docSource.directDownloadUrl,
-          title: lt?.title || lt?.name
-        });
+      // Brave Shields Aggressive / Worker blocked -> retry once with disableWorker: true!
+      try {
+        pdfDoc = await pdfjsLib.getDocument({ data: rawBytes.slice(0), disableWorker: true, verbosity: 0 }).promise;
+      } catch (__) {
+        triggerFallback();
+        return;
       }
-      return;
     }
-    if (destroyed) return;
+    if (isStale()) return;
 
     const totalPages = pdfDoc.numPages || 1;
     const hint = resolved.sectionHint;
@@ -1081,7 +1170,13 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
     }, { passive: true });
 
     await renderPageSlots();
-  })();
+    if (!isStale()) {
+      settledState = true;
+      clearWatchdog();
+    }
+  })().catch(() => {
+    triggerFallback();
+  });
 
-  return { status: 'LOADING', root, destroy };
+  return { status: 'LOADING', root, destroy, loadPromise, abortController: sessionAbort };
 }

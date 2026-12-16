@@ -2522,19 +2522,40 @@ body.tt-header-collapsed .tt-company-strip{
 .tt-markup-compact .tt-markup-row{
   display:flex;
   align-items:center;
-  gap:.45rem;
-  flex-wrap:nowrap;
+  gap:.38rem;
+  flex-wrap:wrap;
 }
-.tt-markup-select{
-  min-height:36px;
-  padding:.25rem .65rem;
-  border-radius:.58rem;
+.tt-markup-pills{
+  display:inline-flex;
+  align-items:center;
+  flex-wrap:nowrap;
+  overflow-x:auto;
+  scrollbar-width:none;
+  gap:.3rem;
+  max-width:100%;
+}
+.tt-markup-pills::-webkit-scrollbar{display:none}
+.tt-markup-pill{
+  flex:0 0 auto;
+  white-space:nowrap;
+  min-height:32px;
+  padding:.24rem .62rem;
+  border-radius:999px;
   border:1.25px solid #CBD5D0;
   background:#FFFFFF;
   color:#133C31;
   font:inherit;
-  font-size:.85rem;
+  font-size:.8rem;
   font-weight:700;
+  cursor:pointer;
+  transition:background .15s ease,color .15s ease,border-color .15s ease;
+}
+.tt-markup-pill:hover{background:#EEF5F2;border-color:#93B7AA}
+.tt-markup-pill.active{
+  background:#114B3C !important;
+  color:#FFFFFF !important;
+  border-color:#114B3C !important;
+  box-shadow:0 2px 8px rgba(17,75,60,.22);
 }
 
 /* 7. Mobile Dropdown for 10 Admin Tabs & Collapsible Danh mục KS Filters + Tickets Table */
@@ -3269,4 +3290,90 @@ table[data-autofit="1"] tbody tr.tt-period-group-row th{
 .tt-pm-meta small{color:#475569;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tt-pm-acts{display:flex;flex-wrap:wrap;gap:.28rem}
 .tt-pm-acts button{padding:.26rem .46rem;min-height:28px;font-size:.75rem}
+/* Landtour Price Table Contrast Fix & Unit No-Wrap (v5.2.0) */
+.tt-lt-article .tt-lt-price-table thead th,
+.tt-lt-article .tt-lt-price-table thead th:first-child,
+.tt-lt-article .tt-lt-price-table thead [data-sticky-col="1"]{
+  background:#F4F7F5 !important;
+  color:#114B3C !important;
+  font-weight:750;
+}
+.tt-lt-article .tt-lt-price-table .tt-lt-unit-cell,
+.tt-lt-article .tt-lt-price-table td:last-child,
+.tt-lt-article .tt-lt-price-table th:last-child{
+  white-space:nowrap;
+  min-width:58px;
+}
+
+/* ===== TRUE 1:1 GOOGLE SHEET VISUAL MIRROR ENGINE (v5.2.0) ===== */
+.tt-sheet-tbl-frame{
+  position:relative;
+  width:100%;
+  margin:0;
+  border:0;
+  border-radius:0;
+  box-shadow:none;
+  border-bottom:1px solid #E2E8F0;
+  background:#FFFFFF;
+  overflow:visible;
+}
+.tt-sheet-tbl-frame.has-scroll-right::after{
+  content:"";
+  position:absolute;
+  top:0;
+  right:0;
+  bottom:0;
+  width:14px;
+  pointer-events:none;
+  background:linear-gradient(to left,rgba(15,23,42,.18),rgba(15,23,42,0));
+}
+.tt-sheet-scroll{
+  width:100%;
+  overflow-x:auto;
+  overflow-y:hidden;
+  -webkit-overflow-scrolling:touch;
+  -webkit-text-size-adjust:100%;
+}
+.tt-sheet-sizer{
+  position:relative;
+  overflow:hidden;
+  min-height:28px;
+}
+.tt-sheet-table{
+  position:absolute;
+  top:0;
+  left:0;
+  border-collapse:collapse;
+  table-layout:fixed;
+  transform-origin:top left;
+  background:#FFFFFF;
+  color:#111827;
+  font-family:var(--tt-sans,'Be Vietnam Pro',system-ui,sans-serif);
+  font-size:11px;
+  line-height:1.35;
+  -webkit-text-size-adjust:100%;
+}
+.tt-sheet-table td,
+.tt-sheet-table th{
+  padding:4px 5px;
+  border:1px solid #D8DFE6;
+  vertical-align:middle;
+  text-align:left;
+  font-weight:400;
+  word-break:normal;
+  overflow-wrap:break-word;
+  hyphens:none;
+  background:transparent;
+  color:inherit;
+}
+.tt-sheet-table .tt-m1-price{
+  white-space:nowrap;
+  font-variant-numeric:tabular-nums;
+}
+.tt-sheet-table .tt-mirror-def-hdr{
+  background:#F8FAFC;
+  font-weight:700;
+  color:#0F172A;
+}
+
 .tt-pm-del{background:#FFF1F2!important;color:#9F1239!important;border:1px solid #FECDD3!important}

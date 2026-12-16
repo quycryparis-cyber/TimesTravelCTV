@@ -85,14 +85,13 @@ test('v5.0 Đợt 2 — Mục 4, 5, 6, 7, 8, 12 + Badge 307 contrast checks in H
   assert.ok(!bh.includes("lbl: 'Người phụ trách'"), 'Must hide Người phụ trách from CTV info table');
   assert.ok(!bh.includes("lbl: 'Album ảnh'"), 'Must remove duplicate Album ảnh row from info table');
 
-  // Mục 12: Keep "Giá gốc CTV"
-  assert.ok(bh.includes('Giá gốc CTV'), 'Must preserve Giá gốc CTV label');
+  // Mục 12 (v5.2.0): Inline 5-pill markup bar starting with "Giá gốc"
+  assert.ok(bh.includes("'Giá gốc'") && bh.includes("'+100k'") && bh.includes("'+500k'"), 'Must preserve inline markup pills');
 
-  // Mục 3, 9, 11: Jump bar + mobile-only fullscreen viewer + Desktop full-column CSS
+  // Mục 3, 9 (v5.2.0): Jump bar + inline True 1:1 Sheet Mirror Engine (no Xem toàn bảng giá)
   assert.ok(bh.includes('tt-prog-jump-bar'), 'Must include non-hiding program jump bar');
-  assert.ok(bh.includes('Xem toàn bảng giá'), 'Must include mobile-only Xem toàn bảng giá button');
-  assert.ok(bh.includes('tt-fulltable-overlay'), 'Must include in-web fullscreen sheet viewer');
-  assert.match(css, /@media\(min-width:769px\)[\s\S]*?\.tt-fulltable-bar-row\{display:none !important\}/);
+  assert.ok(!bh.includes('Xem toàn bảng giá'), 'v5.2.0 removes Xem toàn bảng giá buttons');
+  assert.ok(bh.includes('renderSheetMirrorTable'), 'v5.2.0 uses True 1:1 Sheet Mirror renderer');
 
   // Mục 5: Collection toast with exact copy & "Xem bộ sưu tập" button
   assert.ok(p4.includes('vào Bộ sưu tập của bạn. Times sẽ báo ngay khi KS có giá mới, ưu đãi mới hoặc thay đổi quỹ phòng nhé!'));

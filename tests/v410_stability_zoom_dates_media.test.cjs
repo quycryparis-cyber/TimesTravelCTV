@@ -28,22 +28,21 @@ test('v4.10 Stability & Session-Only Login: no visibilitychange refresh/reload, 
   assert.match(p5, /sessionStorage\.setItem\(SESSION_HINT_KEY/);
 });
 
-test('v4.10 Fullscreen Zoom, Ticket/Flight Search Hide & Professional Album Link Bar', () => {
+test('v4.10->v5.2 Ticket/Flight Search Hide, Native 1:1 Mirror & Clean 2-Tab Bar', () => {
   const css = read('d:/TimesTravelCTV/assets/prompt4.css');
   const bh = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
 
-  // Column 1 sticky lock completely removed inside .tt-ft-table zoom modal
-  assert.match(css, /\.tt-ft-table tbody th\.tt-sheet-room-cell\{[\s\S]*?position:static !important/);
-  assert.match(bh, /const midX = \(ev\.touches\[0\]\.clientX \+ ev\.touches\[1\]\.clientX\) \/ 2/);
+  // v5.2.0: Fullscreen modal & Xem toàn bảng giá removed in favor of inline True 1:1 Mirror Engine
+  assert.match(bh, /renderSheetMirrorTable/);
+  assert.doesNotMatch(bh, /Xem toàn bảng giá/);
 
   // Hotel search bar & "0 khách sạn" hidden on Vé máy bay & Vé vui chơi
   assert.match(bh, /const hideHotelSearch = state\.tab === 'tickets' \|\| state\.tab === 'flights_link'/);
   assert.match(css, /\.tt-split\.tt-split-full \.tt-split-left\{display:none !important\}/);
 
-  // Professional Album Link Bar with Mở Album gốc + Sao chép link ảnh
-  assert.match(bh, /Mở Album gốc/);
-  assert.match(bh, /Sao chép link ảnh/);
-  assert.match(css, /\.tt-album-link-bar\{/);
+  // v5.2.0: Detail tab bar simplified to Bảng giá & Chính sách + Album ảnh (N)
+  assert.doesNotMatch(bh, /Mở Album gốc/);
+  assert.doesNotMatch(bh, /Sao chép link ảnh/);
 });
 
 test('v4.10 Angel Beach (01/09 - 31/12 under HỢP ĐỒNG 2026) & =HYPERLINK() album extraction in Parser.gs + PricingEngine.js + SyncEngine.gs', async () => {

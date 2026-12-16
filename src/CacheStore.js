@@ -1,5 +1,5 @@
 /* TimesTravelCTV v6.0 | Persistent IndexedDB CacheStore (times_ctv_db_v1) with Incognito RAM fallback & LRU eviction. */
-export const CACHE_SCHEMA_VERSION = 6;
+export const CACHE_SCHEMA_VERSION = 7;
 const DB_NAME = 'times_ctv_db_v1';
 const DB_VERSION = 1;
 const MAX_HOTEL_RECORDS = 400;
@@ -13,7 +13,7 @@ export class MemoryCacheStore {
   async get(storeName, key) {
     const rec = this.stores[storeName]?.get(String(key)) || null;
     if (!rec) return null;
-    if (rec.schemaVersion && rec.schemaVersion < CACHE_SCHEMA_VERSION) {
+    if (!rec.schemaVersion || rec.schemaVersion < CACHE_SCHEMA_VERSION) {
       this.stores[storeName].delete(String(key));
       return null;
     }
@@ -87,7 +87,16 @@ export class IndexedDbCacheStore {
             ms.createIndex('by_accessed', 'lastAccessedAt', { unique: false });
           }
         };
-        req.onsuccess = () => done(req.result);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (db) {
+            db.onversionchange = () => {
+              try { db.close(); } catch (_) {}
+              this._dbPromise = null;
+            };
+          }
+          done(db);
+        };
         req.onerror = () => done(null);
         req.onblocked = () => done(null);
       } catch (_) {
@@ -108,7 +117,7 @@ export class IndexedDbCacheStore {
         req.onerror = () => reject(req.error);
       });
       if (!rec) return null;
-      if (rec.schemaVersion && rec.schemaVersion < CACHE_SCHEMA_VERSION) {
+      if (!rec.schemaVersion || rec.schemaVersion < CACHE_SCHEMA_VERSION) {
         this.del(storeName, key).catch(() => {});
         return null;
       }
@@ -128,16 +137,22 @@ export class IndexedDbCacheStore {
       await new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, 'readonly');
         const st = tx.objectStore(storeName);
+        const staleKeys = [];
         for (const k of list) {
           const req = st.get(k);
           req.onsuccess = () => {
             const rec = req.result;
-            if (rec && (!rec.schemaVersion || rec.schemaVersion >= CACHE_SCHEMA_VERSION)) {
+            if (rec && rec.schemaVersion >= CACHE_SCHEMA_VERSION) {
               out.set(k, rec);
+            } else if (rec) {
+              staleKeys.push(k);
             }
           };
         }
-        tx.oncomplete = () => resolve();
+        tx.oncomplete = () => {
+          for (const sk of staleKeys) this.del(storeName, sk).catch(() => {});
+          resolve();
+        };
         tx.onerror = () => reject(tx.error);
       });
       return out;

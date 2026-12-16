@@ -14,8 +14,9 @@ Mục tiêu: tránh vá lỗi chắp vá khi gặp bài toán kiến trúc phứ
 
 ## Nguyên tắc bắt buộc
 1. **KHÔNG sửa mã nguồn sản phẩm trong suốt 3 vòng phản biện** (chỉ đọc mã nguồn, đo số liệu thực tế và viết tài liệu ngữ cảnh/prompt).
-2. **Mọi Prompt gửi Gemini ở Vòng 1, 2, 3 đều bắt buộc yêu cầu câu trả lời chuyên sâu 2.000+ từ**, có cấu trúc rõ ràng, có phân tích đánh đổi (trade-offs), có tình huống hỏng (failure modes) và tuyệt đối không viết lý thuyết chung chung.
-3. **Trung thực tuyệt đối với dữ liệu thật:** không giấu lỗi cũ, không che giấu giới hạn kỹ thuật (quota Google Apps Script 6 phút/20 trigger/9KB property, Firestore Spark Plan miễn phí, GitHub Pages tĩnh, cold start Web App `/exec`).
+2. **Mọi Prompt gửi Gemini ở Vòng 1, 2, 3 đều bắt buộc ghi rõ yêu cầu câu trả lời chuyên sâu tối thiểu 2.000+ từ bằng tiếng Việt**, có cấu trúc đánh số rõ ràng, có bảng ma trận đánh đổi (trade-offs), có tình huống hỏng (failure modes), **chủ động đặt 4–6 câu hỏi kỹ thuật phản biện sắc bén ngược lại cho Antigravity đo kiểm trên dữ liệu thật ở vòng kế tiếp**, và tuyệt đối không viết lý thuyết chung chung.
+3. **Định dạng tối ưu cho quy trình copy-paste thủ công của người dùng:** Mỗi vòng luôn xuất 1 tệp artifact markdown sạch (`prompt_gemini_vong_1_*.md`, `prompt_gemini_vong_2_*.md`, `prompt_gemini_vong_3_*.md`) có hướng dẫn ngắn 1 dòng ở đầu và toàn bộ nội dung prompt đặt trong 1 khối duy nhất dễ sao chép 1 chạm; khi cần gửi ngữ cảnh lớn ở Vòng 1 thì xuất kèm tệp `ho_so_ngu_canh_*.md` để người dùng đính kèm thẳng sang Gemini.
+4. **Trung thực tuyệt đối với dữ liệu thật:** không giấu lỗi cũ, không che giấu giới hạn kỹ thuật (quota Google Apps Script 6 phút/20 trigger/9KB property, Firestore Spark Plan miễn phí, GitHub Pages tĩnh, cold start Web App `/exec`, hành vi thực tế của iOS Safari/Zalo WebView).
 
 ## Quy trình 5 bước
 

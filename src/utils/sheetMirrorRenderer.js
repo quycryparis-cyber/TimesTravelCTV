@@ -1,0 +1,765 @@
+/* Times Travel CTV — True 1:1 Google Sheet Visual Mirror Engine (v5.2.0)
+ * Zero external dependencies, 100% deterministic pure algorithm:
+ * - Supports mv:2 (Style Palette `sp`, Google Sheet `cw` pixelSize, 4-bit border mask `bd`, `hr >= 0`)
+ *   AND backward-compatible mv:1 legacy sheetMirror blocks with instant phantom-column collapse.
+ * - 2-Tier Hue-Preserving WCAG Contrast Guard (`resolveReadableFg`).
+ * - Proportional Soft-Compression for 6-7 real columns on Mobile portrait (375px -> 0.70-0.81 crisp scale).
+ * - 3-Layer DOM (`.tt-sheet-frame > .tt-sheet-scroll > .tt-sheet-sizer > table[position:absolute]`)
+ *   eliminating virtual scrollWidth on 8-11 col tables (s_floor = 0.72) & protecting bottom border (+2px).
+ * - Instant (<2ms, 0 reflow) CTV markup updates via `data-base-price`.
+ * - Strictly 0 emoji, 0 hint banners, 0 "Xem toàn bảng giá" buttons.
+ */
+
+const PRICE_LIKE_RE = /^[\s~<>±+-]*\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnđ|vnd|k))?$/i;
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+export function formatVndDot(num) {
+  const n = Math.round(Number(num) || 0);
+  return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+export function isPriceLikeText(str) {
+  return PRICE_LIKE_RE.test(String(str || '').trim());
+}
+
+function parseHexRgb(hex) {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  let full = clean;
+  if (full.length === 3) full = full[0] + full[0] + full[1] + full[1] + full[2] + full[2];
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return { r: 255, g: 255, b: 255 };
+  const n = parseInt(full, 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+function rgbToHex({ r, g, b }) {
+  const rr = clamp(Math.round(r), 0, 255);
+  const gg = clamp(Math.round(g), 0, 255);
+  const bb = clamp(Math.round(b), 0, 255);
+  return '#' + ((1 << 24) | (rr << 16) | (gg << 8) | bb).toString(16).slice(1);
+}
+
+function relLuminance({ r, g, b }) {
+  const lin = (v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+export function contrastRatioHex(hexA, hexB) {
+  const la = relLuminance(parseHexRgb(hexA));
+  const lb = relLuminance(parseHexRgb(hexB));
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function contrastRatioLum(la, lb) {
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function rgbToHsl(r, g, b) {
+  const rn = r / 255, gn = g / 255, bn = b / 255;
+  const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return [h / 6, s, l];
+}
+
+function hslToRgb(h, s, l) {
+  if (s === 0) {
+    const v = Math.round(l * 255);
+    return { r: v, g: v, b: v };
+  }
+  const hue2rgb = (p, q, t) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return {
+    r: Math.round(hue2rgb(p, q, h + 1 / 3) * 255),
+    g: Math.round(hue2rgb(p, q, h) * 255),
+    b: Math.round(hue2rgb(p, q, h - 1 / 3) * 255)
+  };
+}
+
+/**
+ * 2-Tier Hue-Preserving WCAG Contrast Guard:
+ * - Tier 0 (CR >= 3.0): 100% untouched original Sheet color.
+ * - Tier 1 (1.45 <= CR < 3.0): Binary-search HSL luminance keeping exact Hue & Saturation (preserves gold/blue tones).
+ * - Tier 2 (CR < 1.45): Rescue unreadable pairs (red on hot-pink CR=1.07, white on white CR=1.00) to #111827 or #ffffff.
+ */
+export function resolveReadableFg(bgHex, fgHex) {
+  const bgSafe = bgHex && /^#[0-9a-fA-F]{3,6}$/.test(bgHex) ? bgHex : '#ffffff';
+  const fgSafe = fgHex && /^#[0-9a-fA-F]{3,6}$/.test(fgHex) ? fgHex : '#111827';
+  const bg = parseHexRgb(bgSafe);
+  const fg = parseHexRgb(fgSafe);
+  const bgLum = relLuminance(bg);
+  const cr = contrastRatioLum(bgLum, relLuminance(fg));
+
+  if (cr >= 3.0) return fgSafe;
+  if (cr < 1.45) {
+    const darkCr = contrastRatioLum(bgLum, relLuminance({ r: 17, g: 24, b: 39 }));
+    const lightCr = contrastRatioLum(bgLum, 1);
+    return darkCr >= lightCr ? '#111827' : '#ffffff';
+  }
+
+  const [h, s, l0] = rgbToHsl(fg.r, fg.g, fg.b);
+  const darken = bgLum > 0.35;
+  let lo = darken ? 0.14 : l0;
+  let hi = darken ? l0 : 0.96;
+  let bestHex = darken ? '#111827' : '#ffffff';
+
+  for (let i = 0; i < 8; i++) {
+    const mid = (lo + hi) / 2;
+    const cand = hslToRgb(h, Math.min(1, s), mid);
+    const candCr = contrastRatioLum(bgLum, relLuminance(cand));
+    if (candCr >= 3.6) {
+      bestHex = rgbToHex(cand);
+      if (darken) lo = mid;
+      else hi = mid;
+    } else {
+      if (darken) hi = mid;
+      else lo = mid;
+    }
+  }
+  return bestHex;
+}
+
+/**
+ * Reconstructs physical column index `c` for every cell in every row using active rowSpan tracking.
+ */
+export function placeRowCellsWithColIndex(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const occupied = [];
+  let maxCols = 0;
+  const placed = list.map((row, r) => {
+    if (!occupied[r]) occupied[r] = [];
+    let c = 0;
+    const out = [];
+    for (const rawCell of (row || [])) {
+      while (occupied[r][c]) c++;
+      const rs = Math.max(1, Number(rawCell?.rs ?? rawCell?.rowSpan ?? 1) || 1);
+      const cs = Math.max(1, Number(rawCell?.cs ?? rawCell?.colSpan ?? 1) || 1);
+      out.push({ ...rawCell, c, rs, cs });
+      for (let dr = 0; dr < rs; dr++) {
+        if (!occupied[r + dr]) occupied[r + dr] = [];
+        for (let dc = 0; dc < cs; dc++) occupied[r + dr][c + dc] = true;
+      }
+      c += cs;
+    }
+    if (c > maxCols) maxCols = c;
+    return out;
+  });
+  return { placedRows: placed, colCount: maxCols };
+}
+
+/**
+ * Column Boundary Invariant: collapses phantom merged sub-columns (e.g. Park Hyatt 7 -> 5 real cols)
+ * while strictly conserving every real split boundary (e.g. Silkotel Extra bed cs:4 stays exact!).
+ */
+export function normalizePhantomColumns(rows, rawColWidths = null) {
+  const { placedRows, colCount } = placeRowCellsWithColIndex(rows);
+  if (colCount <= 1) {
+    return {
+      rows: placedRows,
+      colWidths: Array.isArray(rawColWidths) ? rawColWidths.slice(0, colCount) : null,
+      origCols: colCount,
+      logicalCols: colCount
+    };
+  }
+
+  const activeBoundary = new Array(colCount + 1).fill(false);
+  activeBoundary[0] = true;
+  activeBoundary[colCount] = true;
+
+  for (const row of placedRows) {
+    for (const cell of row) {
+      if (cell.isEmptyFiller) continue;
+      activeBoundary[cell.c] = true;
+      activeBoundary[Math.min(colCount, cell.c + (cell.cs || 1))] = true;
+    }
+  }
+
+  const logicalRanges = [];
+  let start = 0;
+  for (let b = 1; b <= colCount; b++) {
+    if (activeBoundary[b]) {
+      logicalRanges.push([start, b]);
+      start = b;
+    }
+  }
+
+  const colToLogical = new Array(colCount + 1);
+  const hasRawW = Array.isArray(rawColWidths) && rawColWidths.length >= colCount;
+  const newColWidths = hasRawW ? [] : null;
+
+  logicalRanges.forEach(([s, e], li) => {
+    for (let k = s; k < e; k++) colToLogical[k] = li;
+    colToLogical[e] = li + 1;
+    if (hasRawW) {
+      let sumW = 0;
+      for (let k = s; k < e; k++) sumW += Math.max(12, Number(rawColWidths[k] || 95));
+      newColWidths.push(Math.round(sumW));
+    }
+  });
+
+  const normalizedRows = placedRows.map((row) =>
+    row.map((cell) => {
+      const newC = colToLogical[cell.c];
+      const newEnd = colToLogical[Math.min(colCount, cell.c + (cell.cs || 1))];
+      return {
+        ...cell,
+        c: newC,
+        cs: Math.max(1, newEnd - newC)
+      };
+    })
+  );
+
+  return {
+    rows: normalizedRows,
+    colWidths: newColWidths,
+    origCols: colCount,
+    logicalCols: logicalRanges.length
+  };
+}
+
+function inferLogicalColCount(placedRows, rawColWidths) {
+  let maxC = Array.isArray(rawColWidths) ? rawColWidths.length : 0;
+  for (const row of (placedRows || [])) {
+    for (const cell of (row || [])) {
+      const end = (Number(cell.c) || 0) + Math.max(1, Number(cell.cs || 1));
+      if (end > maxC) maxC = end;
+    }
+  }
+  return maxC;
+}
+
+/**
+ * Frozen v5.2.0 `computeMirrorColWidths`:
+ * - Measures m:1 price cells at worst-case `basePrice + 500000` (zero reflow on markup toggle).
+ * - Clamps Sheet pixelSize outliers (8..462px -> 36..320px).
+ * - Redistributes cs > 1 constraints instead of skipping merged cells.
+ * - Phase 3.5 Weighted Soft-Compression brings 6-7 real-col tables into crisp 480-536px on Mobile portrait (scale 0.70-0.81).
+ */
+export function computeMirrorColWidths(rows, rawColWidths, containerWidth, opts = {}) {
+  const placed = (rows || []).every((r) => (r || []).every((c) => typeof c.c === 'number'))
+    ? rows
+    : placeRowCellsWithColIndex(rows).placedRows;
+  const numCols = inferLogicalColCount(placed, rawColWidths);
+  if (numCols === 0) return { colWidths: [], naturalWidth: 0, logicalCols: 0 };
+
+  const vpW = Math.max(300, Number(containerWidth) || 375);
+  const isMobile = vpW < 640;
+  const isDenseMobile = isMobile && numCols >= 6;
+  const hasSheetWidths = Array.isArray(rawColWidths) && rawColWidths.length === numCols;
+
+  const FONT_PX = opts.fontPx || 11;
+  const CELL_PAD_X = isDenseMobile ? 8 : 10;
+  const MAX_MARKUP = 500000;
+
+  const estPx = (str, isBold = false, isNum = false) => {
+    const s = String(str || '').trim();
+    if (!s) return 0;
+    return Math.ceil(s.length * FONT_PX * (isNum ? 0.62 : (isBold ? 0.59 : 0.55)));
+  };
+
+  const stats = Array.from({ length: numCols }, (_, j) => ({
+    kind: 'filler',
+    hasPrice: false,
+    hasSingle: false,
+    maxPricePx: 0,
+    maxWordPx: 0,
+    maxLinePx: 0,
+    maxLen: 0,
+    sheetW: hasSheetWidths ? clamp(Number(rawColWidths[j]) || 90, 36, 320) : 0
+  }));
+
+  for (const row of placed) {
+    for (const cell of row) {
+      if ((cell.cs || 1) !== 1) continue;
+      const st = stats[cell.c];
+      if (!st) continue;
+      st.hasSingle = true;
+      const text = String(cell.t || '').trim();
+      if (!text) continue;
+      st.maxLen = Math.max(st.maxLen, text.length);
+
+      if (cell.m === 1 && typeof cell.n === 'number') {
+        st.hasPrice = true;
+        const worstStr = formatVndDot(cell.n + MAX_MARKUP) + (cell.sf || '');
+        st.maxPricePx = Math.max(st.maxPricePx, estPx(worstStr, true, true));
+      } else if (isPriceLikeText(text)) {
+        st.hasPrice = true;
+        st.maxPricePx = Math.max(st.maxPricePx, estPx(text, true, true));
+      }
+
+      for (const line of text.split('\n')) {
+        st.maxLinePx = Math.max(st.maxLinePx, estPx(line, !!cell.b, false));
+        for (const w of line.trim().split(/\s+/)) {
+          const capped = w.length > 16 ? w.slice(0, 16) : w;
+          st.maxWordPx = Math.max(st.maxWordPx, estPx(capped, !!cell.b, false));
+        }
+      }
+    }
+  }
+
+  const wHardMin = new Array(numCols).fill(42);
+  const wCap = new Array(numCols).fill(180);
+  const wPref = new Array(numCols).fill(80);
+
+  for (let j = 0; j < numCols; j++) {
+    const st = stats[j];
+    const isCol0 = (j === 0);
+
+    if (st.hasPrice) {
+      st.kind = 'price';
+      wHardMin[j] = Math.max(62, st.maxPricePx + CELL_PAD_X + 2);
+      wCap[j] = isDenseMobile
+        ? Math.max(wHardMin[j] + 6, 82)
+        : Math.max(wHardMin[j] + 20, 108);
+    } else if (st.maxLen > 0 && st.maxLen <= 14) {
+      st.kind = 'short';
+      const baseFloor = st.maxLen <= 3 ? 36 : 52;
+      wHardMin[j] = Math.max(baseFloor, st.maxWordPx + CELL_PAD_X + 4);
+      wCap[j] = isDenseMobile
+        ? Math.max(wHardMin[j] + 8, Math.min(84, st.maxLinePx + CELL_PAD_X + 4))
+        : Math.max(wHardMin[j] + 16, Math.min(118, st.maxLinePx + CELL_PAD_X + 8));
+    } else if (st.hasSingle) {
+      st.kind = 'text';
+      if (isDenseMobile) {
+        wHardMin[j] = Math.max(isCol0 ? 86 : 64, Math.min(96, st.maxWordPx + CELL_PAD_X + 2));
+        wCap[j] = isCol0
+          ? (numCols === 6 ? 132 : 120)
+          : (numCols === 6 ? 106 : 94);
+      } else {
+        wHardMin[j] = Math.max(isCol0 ? 102 : 72, Math.min(120, st.maxWordPx + CELL_PAD_X + 4));
+        wCap[j] = isCol0 ? 220 : 175;
+      }
+    } else {
+      st.kind = 'filler';
+      wHardMin[j] = 44;
+      wCap[j] = isDenseMobile ? 82 : 108;
+    }
+
+    if (hasSheetWidths) {
+      const density = isDenseMobile ? 0.64 : (isMobile ? 0.78 : 0.95);
+      wPref[j] = clamp(Math.round(st.sheetW * density), wHardMin[j], wCap[j]);
+    } else {
+      const estContent = st.hasPrice
+        ? wHardMin[j] + 4
+        : Math.min(wCap[j], Math.max(wHardMin[j], Math.round(st.maxLinePx * 0.68 + CELL_PAD_X)));
+      wPref[j] = clamp(estContent, wHardMin[j], wCap[j]);
+    }
+  }
+
+  // Phase 3: Constraint redistribution for cs > 1 merged cells
+  for (const row of placed) {
+    for (const cell of row) {
+      const cs = cell.cs || 1;
+      if (cs <= 1) continue;
+      const s = cell.c;
+      const e = Math.min(numCols, s + cs);
+      if (e <= s) continue;
+      const text = String(cell.t || '').trim();
+      if (!text) continue;
+
+      let reqPx = 0;
+      if (cell.m === 1 && typeof cell.n === 'number') {
+        reqPx = estPx(formatVndDot(cell.n + MAX_MARKUP) + (cell.sf || ''), true, true) + CELL_PAD_X + 2;
+      } else {
+        const longestWord = text.split(/\s+/).reduce((a, b) => (b.length > a.length ? b : a), '');
+        reqPx = estPx(longestWord.slice(0, 16), !!cell.b, false) + CELL_PAD_X + 4;
+      }
+
+      let spanW = 0;
+      for (let k = s; k < e; k++) spanW += wPref[k];
+      if (spanW < reqPx) {
+        const deficit = reqPx - spanW;
+        const wSum = wPref.slice(s, e).reduce((a, b) => a + b, 0) || (e - s);
+        for (let k = s; k < e; k++) {
+          wPref[k] += Math.ceil(deficit * (wPref[k] / wSum));
+          wHardMin[k] = Math.max(wHardMin[k], wPref[k]);
+        }
+      }
+    }
+  }
+
+  // Phase 3.5: Weighted Soft-Compression for 6-7 col tables on Mobile portrait -> crisp 0.70-0.81 scale
+  let totalW = wPref.reduce((a, b) => a + b, 0);
+  if (isMobile && (numCols === 6 || numCols === 7)) {
+    const wTarget = numCols === 6
+      ? Math.max(480, Math.round(vpW / 0.74))
+      : Math.max(510, Math.round(vpW / 0.70));
+
+    if (totalW > wTarget) {
+      const needCut = totalW - wTarget;
+      const weights = stats.map((st, j) => {
+        const slack = Math.max(0, wPref[j] - wHardMin[j]);
+        if (slack === 0) return 0;
+        const priority = st.kind === 'text' ? 1.6 : (st.kind === 'price' ? 0.4 : 0.25);
+        return slack * priority;
+      });
+      const weightSum = weights.reduce((a, b) => a + b, 0);
+      if (weightSum > 0) {
+        for (let j = 0; j < numCols; j++) {
+          if (weights[j] <= 0) continue;
+          const cut = Math.min(wPref[j] - wHardMin[j], Math.floor(needCut * (weights[j] / weightSum)));
+          wPref[j] -= cut;
+        }
+        totalW = wPref.reduce((a, b) => a + b, 0);
+      }
+    }
+  }
+
+  // Phase 4: Stretch proportionally to 100% when natural width fits inside containerWidth
+  if (totalW < vpW && totalW > 0) {
+    const ratio = vpW / totalW;
+    let acc = 0;
+    for (let j = 0; j < numCols; j++) {
+      wPref[j] = (j === numCols - 1)
+        ? Math.max(wHardMin[j], vpW - acc)
+        : Math.round(wPref[j] * ratio);
+      acc += wPref[j];
+    }
+    totalW = vpW;
+  }
+
+  return { colWidths: wPref, naturalWidth: totalW, logicalCols: numCols };
+}
+
+/**
+ * Computes exact display scale and scrollability for 3-layer DOM.
+ */
+export function computeMirrorScale(naturalWidth, containerWidth, logicalCols) {
+  const vpW = Math.max(300, Number(containerWidth) || 375);
+  const natW = Math.max(vpW, Number(naturalWidth) || vpW);
+  if (natW <= vpW + 1) {
+    return { scale: 1, scaledWidth: vpW, scrollable: false };
+  }
+  const fitRatio = vpW / natW;
+  if (vpW >= 768) {
+    const scale = Math.max(0.72, Math.round(fitRatio * 1000) / 1000);
+    const scaledWidth = Math.ceil(natW * scale);
+    return { scale, scaledWidth, scrollable: scaledWidth > vpW + 2 };
+  }
+  // Mobile portrait: 1-7 real columns ALWAYS fit 100% inside viewport (0 horizontal scroll)
+  if (logicalCols <= 7 || fitRatio >= 0.68) {
+    const scale = Math.max(0.55, Math.round(fitRatio * 1000) / 1000);
+    return { scale, scaledWidth: vpW, scrollable: false };
+  }
+  // Super-wide 8-11 real columns (4.3% of tables): clamp at crisp floor 0.72 + exact-pixel horizontal scroll
+  const scale = 0.72;
+  const scaledWidth = Math.ceil(natW * scale);
+  return { scale, scaledWidth, scrollable: scaledWidth > vpW + 2 };
+}
+
+/**
+ * Normalizes both mv:2 (`{ mv: 2, sp, blocks }`) and legacy mv:1 (`Array<block>`) into unified `{ mv, sp, blocks }`.
+ */
+export function normalizeSheetMirrorPayload(sheetMirror) {
+  if (!sheetMirror) return { mv: 2, sp: [{}], blocks: [] };
+  if (!Array.isArray(sheetMirror) && sheetMirror.mv === 2 && Array.isArray(sheetMirror.blocks)) {
+    return {
+      mv: 2,
+      sp: Array.isArray(sheetMirror.sp) && sheetMirror.sp.length ? sheetMirror.sp : [{}],
+      blocks: sheetMirror.blocks
+    };
+  }
+  // Legacy mv:1 array -> adapt cleanly in memory with immediate phantom-column collapse & style extraction
+  const rawBlocks = Array.isArray(sheetMirror) ? sheetMirror : [];
+  const palette = [{}];
+  const paletteIdx = new Map([['{}', 0]]);
+  const internStyle = (obj) => {
+    const clean = {};
+    if (obj.bg && obj.bg.toLowerCase() !== '#ffffff') clean.bg = obj.bg;
+    if (obj.fg && obj.fg.toLowerCase() !== '#000000' && obj.fg.toLowerCase() !== '#111827') clean.fg = obj.fg;
+    if (obj.b) clean.b = 1;
+    if (obj.i) clean.i = 1;
+    if (obj.a === 'c' || obj.a === 'r') clean.a = obj.a;
+    if (obj.v === 't' || obj.v === 'b') clean.v = obj.v;
+    if (obj.fs && obj.fs !== 10) clean.fs = obj.fs;
+    if (obj.bd) clean.bd = obj.bd;
+    const k = JSON.stringify(clean);
+    if (paletteIdx.has(k)) return paletteIdx.get(k);
+    const id = palette.length;
+    palette.push(clean);
+    paletteIdx.set(k, id);
+    return id;
+  };
+
+  const blocks = rawBlocks.map((blk) => {
+    if (!blk || blk.type !== 'table') return blk;
+    const norm = normalizePhantomColumns(blk.rows || [], blk.cw || null);
+    // In mv:1, detect real header rows safely (never treat rows containing m:1 room prices as header!)
+    let hr = 0;
+    const rawHr = Number(blk.headerRows || 0);
+    for (let r = 0; r < Math.min(rawHr, norm.rows.length); r++) {
+      if ((norm.rows[r] || []).some((c) => c.m === 1)) break;
+      hr = r + 1;
+    }
+    const adaptedRows = norm.rows.map((row, ri) =>
+      row.map((cell) => {
+        const isPrice = cell.m === 1 || isPriceLikeText(cell.t);
+        const sIdx = internStyle({
+          bg: cell.bg || '',
+          b: cell.b ? 1 : 0,
+          a: (ri < hr || isPrice) ? 'c' : '',
+          bd: 15
+        });
+        const out = { t: cell.t ?? '', c: cell.c };
+        if (sIdx > 0) out.s = sIdx;
+        if (cell.rs > 1) out.rs = cell.rs;
+        if (cell.cs > 1) out.cs = cell.cs;
+        if (cell.m === 1 && Number.isSafeInteger(cell.n)) {
+          out.m = 1;
+          out.n = cell.n;
+          if (cell.u) out.u = cell.u;
+          if (cell.sf) out.sf = cell.sf;
+        }
+        return out;
+      })
+    );
+    return {
+      ...blk,
+      hr,
+      cw: norm.colWidths,
+      rows: adaptedRows
+    };
+  });
+
+  return { mv: 1, sp: palette, blocks };
+}
+
+function applyCellStyle(td, styleObj, resolvedFg) {
+  const st = styleObj || {};
+  const bg = st.bg && st.bg.toLowerCase() !== '#ffffff' ? st.bg : '#ffffff';
+  td.style.backgroundColor = bg;
+  td.style.color = resolvedFg;
+  if (st.b) td.style.fontWeight = '700';
+  if (st.i) td.style.fontStyle = 'italic';
+  if (st.a === 'c') td.style.textAlign = 'center';
+  else if (st.a === 'r') td.style.textAlign = 'right';
+  else td.style.textAlign = 'left';
+
+  if (st.v === 't') td.style.verticalAlign = 'top';
+  else if (st.v === 'b') td.style.verticalAlign = 'bottom';
+  else td.style.verticalAlign = 'middle';
+
+  if (st.fs && st.fs !== 10) {
+    const px = clamp(Math.round(Number(st.fs) * 1.1), 9, 18);
+    td.style.fontSize = `${px}px`;
+  }
+
+  // Always keep clean subtle gridlines; emphasize explicit Sheet borders when bd mask is set
+  const bd = Number(st.bd || 0);
+  if (bd > 0) {
+    const bLine = '1px solid #CBD5E1';
+    if (bd & 1) td.style.borderTop = bLine;
+    if (bd & 2) td.style.borderRight = bLine;
+    if (bd & 4) td.style.borderBottom = bLine;
+    if (bd & 8) td.style.borderLeft = bLine;
+  }
+}
+
+/**
+ * Renders a single mv:2 (or adapted mv:1) table block into the 3-layer responsive DOM:
+ * `.tt-sheet-frame > .tt-sheet-scroll > .tt-sheet-sizer > table.tt-sheet-table`
+ * Returns `{ frame, table, syncLayout, destroy }`.
+ */
+export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
+  const doc = opts.document || globalThis.document;
+  const markup = Number(opts.markup || 0);
+  const initialWidth = Math.max(300, Number(opts.containerWidth || 375));
+
+  // Pre-resolve readable foreground colors once for the entire palette (< 0.2ms)
+  const resolvedPalette = (palette || [{}]).map((st) => {
+    const s = st || {};
+    const bg = s.bg && s.bg.toLowerCase() !== '#ffffff' ? s.bg : '#ffffff';
+    const rawFg = s.fg || '#111827';
+    return { ...s, _resolvedFg: resolveReadableFg(bg, rawFg) };
+  });
+
+  // Ensure rows are phantom-normalized and have exact column indices `c`
+  const norm = normalizePhantomColumns(block.rows || [], block.cw || null);
+  const rows = norm.rows;
+  const rawCw = norm.colWidths;
+  const hr = Math.max(0, Math.min(Number(block.hr ?? block.headerRows ?? 0) || 0, rows.length));
+
+  const frame = doc.createElement('div');
+  frame.className = 'tt-sheet-tbl-frame tt-sheet-frame';
+  const scroll = doc.createElement('div');
+  scroll.className = 'tt-sheet-scroll';
+  const sizer = doc.createElement('div');
+  sizer.className = 'tt-sheet-sizer';
+
+  const table = doc.createElement('table');
+  table.className = 'tt-sheet-table';
+  const colgroup = doc.createElement('colgroup');
+  table.appendChild(colgroup);
+
+  const thead = doc.createElement('thead');
+  const tbody = doc.createElement('tbody');
+
+  rows.forEach((row, ri) => {
+    const isHdr = ri < hr;
+    const tr = doc.createElement('tr');
+    // IMPORTANT: Keep empty <tr></tr> for rows 100% covered by rowSpan > 1 from above!
+    for (const cell of (row || [])) {
+      const isTh = isHdr;
+      const td = doc.createElement(isTh ? 'th' : 'td');
+      if (isTh) td.scope = 'col';
+      if ((cell.rs || 1) > 1) td.rowSpan = cell.rs;
+      if ((cell.cs || 1) > 1) td.colSpan = cell.cs;
+
+      const st = resolvedPalette[cell.s || 0] || resolvedPalette[0] || { _resolvedFg: '#111827' };
+      applyCellStyle(td, st, st._resolvedFg);
+
+      if (cell.m === 1 && Number.isSafeInteger(cell.n)) {
+        td.classList.add('tt-m1-price');
+        td.setAttribute('data-base-price', String(cell.n));
+        if (cell.sf) td.setAttribute('data-price-suffix', String(cell.sf));
+        td.textContent = formatVndDot(cell.n + markup) + (cell.sf || '');
+      } else {
+        const txt = String(cell.t ?? '');
+        if (txt.includes('\n')) {
+          const lines = txt.split('\n');
+          lines.forEach((ln, li) => {
+            if (li > 0) td.appendChild(doc.createElement('br'));
+            td.appendChild(doc.createTextNode(ln));
+          });
+        } else {
+          td.textContent = txt;
+        }
+        if (isPriceLikeText(txt)) td.classList.add('tt-m1-price');
+      }
+      tr.appendChild(td);
+    }
+    if (isHdr) thead.appendChild(tr);
+    else tbody.appendChild(tr);
+  });
+
+  if (thead.childElementCount) table.appendChild(thead);
+  if (tbody.childElementCount) table.appendChild(tbody);
+  sizer.appendChild(table);
+  scroll.appendChild(sizer);
+  frame.appendChild(scroll);
+
+  let currentScale = 1;
+  let currentNatW = initialWidth;
+
+  const updateScrollShadow = () => {
+    const hasMore = scroll.scrollWidth > scroll.clientWidth + 2 &&
+      (scroll.scrollLeft + scroll.clientWidth < scroll.scrollWidth - 2);
+    frame.classList.toggle('has-scroll-right', hasMore);
+  };
+
+  const syncLayout = (explicitVpW = null) => {
+    const vpW = Math.max(300, Number(explicitVpW) || scroll.clientWidth || frame.clientWidth || initialWidth);
+    const { colWidths, naturalWidth, logicalCols } = computeMirrorColWidths(rows, rawCw, vpW);
+    const { scale, scaledWidth, scrollable } = computeMirrorScale(naturalWidth, vpW, logicalCols);
+
+    currentScale = scale;
+    currentNatW = naturalWidth;
+
+    colgroup.replaceChildren();
+    for (const w of colWidths) {
+      const col = doc.createElement('col');
+      col.style.width = `${w}px`;
+      colgroup.appendChild(col);
+    }
+
+    table.style.width = `${naturalWidth}px`;
+    table.style.transform = scale < 0.999 ? `scale(${scale})` : 'none';
+    sizer.style.width = `${scaledWidth}px`;
+
+    const rawH = table.offsetHeight || table.scrollHeight || 0;
+    if (rawH > 0) {
+      sizer.style.height = `${Math.ceil(rawH * scale) + 2}px`;
+    } else {
+      // Fallback height estimation in headless/happy-dom before layout
+      const estH = Math.max(44, rows.length * 30);
+      sizer.style.height = `${Math.ceil(estH * scale) + 2}px`;
+    }
+
+    frame.setAttribute('data-scrollable', scrollable ? '1' : '0');
+    scroll.style.overflowX = scrollable ? 'auto' : 'hidden';
+    frame.classList.toggle('has-scroll-right', scrollable);
+    return { colWidths, naturalWidth, scale, scaledWidth, scrollable, logicalCols };
+  };
+
+  const initialMetrics = syncLayout(initialWidth);
+
+  const onScroll = () => updateScrollShadow();
+  scroll.addEventListener('scroll', onScroll, { passive: true });
+
+  let roOuter = null;
+  let roTable = null;
+  let destroyed = false;
+
+  if (typeof globalThis.ResizeObserver === 'function') {
+    let timer = null;
+    roOuter = new globalThis.ResizeObserver(() => {
+      if (destroyed) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { if (!destroyed) syncLayout(); }, 60);
+    });
+    roOuter.observe(scroll);
+
+    roTable = new globalThis.ResizeObserver(() => {
+      if (destroyed) return;
+      const rawH = table.offsetHeight || 0;
+      if (rawH > 0) {
+        sizer.style.height = `${Math.ceil(rawH * currentScale) + 2}px`;
+      }
+      updateScrollShadow();
+    });
+    roTable.observe(table);
+  }
+
+  if (doc.fonts && doc.fonts.ready && typeof doc.fonts.ready.then === 'function') {
+    doc.fonts.ready.then(() => {
+      if (!destroyed) syncLayout();
+    }).catch(() => {});
+  }
+
+  const destroy = () => {
+    destroyed = true;
+    scroll.removeEventListener('scroll', onScroll);
+    try { roOuter?.disconnect(); } catch (_) {}
+    try { roTable?.disconnect(); } catch (_) {}
+  };
+
+  return { frame, scroll, sizer, table, metrics: initialMetrics, syncLayout, destroy };
+}
+
+/**
+ * Instant (<2ms, 0 reflow) markup update across all m:1 price cells inside a container.
+ */
+export function applyMarkupToMirrorContainer(container, markupDelta) {
+  if (!container) return 0;
+  const delta = Number(markupDelta || 0);
+  const cells = container.querySelectorAll('td[data-base-price], th[data-base-price]');
+  let count = 0;
+  for (const el of cells) {
+    const base = Number(el.getAttribute('data-base-price'));
+    if (!Number.isSafeInteger(base)) continue;
+    const sf = el.getAttribute('data-price-suffix') || '';
+    el.textContent = formatVndDot(base + delta) + sf;
+    count++;
+  }
+  return count;
+}

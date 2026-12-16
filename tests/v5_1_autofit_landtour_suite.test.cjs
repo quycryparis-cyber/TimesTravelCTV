@@ -286,7 +286,7 @@ test('10. landtour_viewer_happy_dom_smoke_no_network', async () => {
       shortDesc: 'NGŨ HÀNH SƠN 1.1.26'
     });
     assert.equal(hLinked.status, 'READY_IDLE');
-    assert.ok(host1.textContent.includes('Mở PDF trực tiếp'));
+    assert.ok(host1.textContent.includes('Mở tài liệu gốc') || host1.textContent.includes('Mở PDF trực tiếp'));
 
     const host2 = win.document.createElement('div');
     const hEmpty = mountLandtourDocViewer(host2, {

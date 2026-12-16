@@ -381,8 +381,8 @@ export function analyzeTableSchema(tableModel, options = {}) {
       minWidthPx = Math.max(Math.min(maxAtomicTokenPx, 148) + pxOverhead, 118);
       idealWidthPx = Math.max(minWidthPx, Math.min(Math.max(p90LinePx, maxHdrLinePx) + pxOverhead, 235));
     } else if (type === 'CODE_SHORT') {
-      minWidthPx = Math.max(Math.min(maxAtomicTokenPx, 82) + pxOverhead, 52);
-      idealWidthPx = Math.max(minWidthPx, Math.min(Math.max(maxLinePx, maxHdrLinePx) + pxOverhead, 94));
+      minWidthPx = Math.max(Math.min(maxAtomicTokenPx, 82) + pxOverhead, 56);
+      idealWidthPx = Math.max(minWidthPx, Math.min(Math.max(maxLinePx, maxHdrLinePx) + pxOverhead, 96));
     } else {
       minWidthPx = Math.max(Math.min(maxAtomicTokenPx, 140) + pxOverhead, 135);
       idealWidthPx = Math.max(minWidthPx, Math.min(Math.max(p85LinePx, maxHdrLinePx) + pxOverhead, 290));
@@ -641,18 +641,9 @@ export function applyAutoFitColgroup(tableEl, schema, containerWidth) {
   if (vp) {
     vp.classList.add('tt-table-viewport');
     vp.classList.toggle('has-overflow-right', overflows);
-    let hint = vp.nextElementSibling;
-    if (hint && !hint.classList?.contains('tt-table-scroll-hint')) hint = null;
-    if (overflows && schema.colCount >= 6) {
-      const hintText = `Bảng rộng ${schema.colCount} cột - vuốt ngang hoặc bấm Xem toàn bảng giá`;
-      if (!hint && vp.parentNode) {
-        hint = doc.createElement('div');
-        hint.className = 'tt-table-scroll-hint';
-        vp.parentNode.insertBefore(hint, vp.nextSibling);
-      }
-      if (hint) hint.textContent = hintText;
-    } else if (hint) {
-      hint.remove();
+    const staleHint = vp.nextElementSibling;
+    if (staleHint && staleHint.classList?.contains('tt-table-scroll-hint')) {
+      staleHint.remove();
     }
   }
 }

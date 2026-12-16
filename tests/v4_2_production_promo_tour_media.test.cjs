@@ -153,7 +153,7 @@ test('v4.2 Mobile Declutter, WCAG Contrast, Strict Auth Gate Lock, Open Tours & 
   assert.ok(html.includes('id="tt-side-drawer"'), 'Must have right slide-out drawer');
   assert.ok(html.includes('id="tt-catalog-filter-toggle"'), 'Danh mục KS must have collapsible mobile filter toggle');
   assert.ok(ds.includes('ds-tabs-mobile-select'), 'DesignStudio must collapse 10 admin tabs into mobile select');
-  assert.ok(bh.includes('tt-more-actions') && bh.includes('tt-markup-select'), 'Hotel detail must group secondary actions and compact markup bar');
+  assert.ok(bh.includes('tt-more-actions') && bh.includes('tt-markup-pills'), 'Hotel detail must group secondary actions and compact inline markup pills');
   assert.ok(bh.includes('tt-tour-open-policies'), 'Landtour detail must render all policy sections 100% open (no hidden <details>)');
 
   // WCAG AA contrast & zero pink remnants in v4.2 override block
