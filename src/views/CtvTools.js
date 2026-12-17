@@ -71,10 +71,13 @@ export function cleanRoomNameForQuote(rawRoom) {
 const scrubCustomerNetWord = (s) => {
   const t = String(s || '').trim();
   if (!t) return '';
-  // Block real internal/wholesale lines ("giá net nội bộ", "giá vốn", "hoa hồng", emails, spreadsheet links)
-  if (/(?:giá\s*(?:vốn|nhập|net\s*nội\s*bộ)|nội\s*bộ|hoa\s*hồng|chứng\s*từ|\/spreadsheets\/|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu.test(t)) return '';
-  // Scrub hotel tax-inclusive jargon "VNĐ net/trẻ/đêm" -> "VNĐ/trẻ/đêm" so child surcharge amounts are never censored!
-  return t.replace(/(\b(?:vnđ|vnd|đ))\s+net(?=\s*\/|\b)/giu, '$1').replace(/\s{2,}/g, ' ').trim();
+  // First normalize legitimate tax-inclusive jargon "VNĐ net/trẻ/đêm" -> "VNĐ/trẻ/đêm" so child surcharge amounts are preserved
+  const normalized = t.replace(/(\b(?:vnđ|vnd|đ))\s+net(?=\s*\/|\b)/giu, '$1').replace(/\s{2,}/g, ' ').trim();
+  // Then strictly block ANY remaining internal/wholesale/CTV/profit/email/link lines from reaching Zalo copy or PDF
+  if (/(?:\bnett?\b|\bctv\b|giá\s*(?:vốn|nhập|ctv|đại\s*lý|ta|sỉ|gốc)|lãi\s*(?:ctv|dự\s*kiến)|nội\s*bộ|hoa\s*hồng|chứng\s*từ|\/spreadsheets\/|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu.test(normalized)) {
+    return '';
+  }
+  return normalized;
 };
 
 export function extractPoliciesForQuote(detail, preferredProgramTitle = '') {

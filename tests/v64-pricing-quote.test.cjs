@@ -621,3 +621,63 @@ test('v6.4 [6/6]: Portal.js wired to PricingEngine ViewModel + Zero Emoji invari
   assert.equal(emojiRx.test(ctvTools), false, 'Emoji found in src/views/CtvTools.js');
   assert.equal(emojiRx.test(portalJs), false, 'Emoji found in assets/portal.js');
 });
+
+test('v6.4 Verifier Regression [7/8]: Saturday Holiday rate strictly overrides full-season Weekend rate while seasonal High-Season Weekend still beats High-Season All-Week', async () => {
+  const { resolveRoomRatesForStay } = await import('../src/PricingEngine.js');
+  // Case A: 2026-08-29 is Saturday inside Holiday 29/08-02/09 (4.200.000) vs full-season Weekend T6-T7 01/06-30/09 (2.500.000)
+  const holidayVsWeekend = resolveRoomRatesForStay([
+    { amount: 2500000, colLabel: 'Giá cuối tuần (T6-T7)', period: { periods: [{ from: '2026-06-01', to: '2026-09-30' }], blackouts: [], weekdayCodes: [5, 6] } },
+    { amount: 4200000, colLabel: 'Giá Ngày Lễ 02/09 (29/08-02/09)', period: { periods: [{ from: '2026-08-29', to: '2026-09-02' }], blackouts: [], weekdayCodes: [] } }
+  ], '2026-08-29', '2026-08-30', { programTitle: 'Hợp đồng 2026' });
+  assert.equal(holidayVsWeekend.status, 'EXACT');
+  assert.equal(holidayVsWeekend.baseTotalPerRoom, 4200000, 'Holiday Saturday MUST pick 4.200.000, NOT 2.500.000');
+
+  // Case B: Broad High-Season all-week (122 days, 2.000.000) vs High-Season Weekend T6-T7 (122 days, 2.600.000)
+  const seasonWknd = resolveRoomRatesForStay([
+    { amount: 2000000, colLabel: 'MÙA CAO ĐIỂM (01/06-30/09)', period: { periods: [{ from: '2026-06-01', to: '2026-09-30' }], blackouts: [], weekdayCodes: [] } },
+    { amount: 2600000, colLabel: 'MÙA CAO ĐIỂM CUỐI TUẦN T6-T7 (01/06-30/09)', period: { periods: [{ from: '2026-06-01', to: '2026-09-30' }], blackouts: [], weekdayCodes: [5, 6] } }
+  ], '2026-07-04', '2026-07-05', { programTitle: 'Hợp đồng 2026' });
+  assert.equal(seasonWknd.status, 'EXACT');
+  assert.equal(seasonWknd.baseTotalPerRoom, 2600000, 'High-season weekend MUST override high-season all-week');
+});
+
+test('v6.4 Verifier Regression [8/8]: extractPoliciesForQuote blocks "Giá NET cho CTV" while keeping legitimate child surcharge "350.000 VNĐ net/trẻ/đêm"', async () => {
+  const { extractPoliciesForQuote, renderClientQuoteText, buildClientQuoteModel } = await import('../src/views/CtvTools.js');
+  const detail = {
+    sheetMirror: {
+      mv: 2,
+      blocks: [
+        { type: 'section_header', text: 'CHÍNH SÁCH TRẺ EM & PHỤ THU' },
+        {
+          type: 'text_block',
+          lines: [
+            { t: 'Giá NET cho CTV: 1.500.000đ' },
+            { t: 'Giá đại lý: 1.450.000đ' },
+            { t: 'Trẻ từ 6 đến 11 tuổi: 350.000 VNĐ net/trẻ/đêm' }
+          ]
+        }
+      ]
+    },
+    programs: []
+  };
+  const pol = extractPoliciesForQuote(detail);
+  const joined = pol.childrenAndSurcharges.join('\n');
+  assert.doesNotMatch(joined, /Giá NET cho CTV|1\.500\.000|Giá đại lý/i);
+  assert.match(joined, /350\.000\s*VNĐ\/trẻ\/đêm/i);
+
+  const model = buildClientQuoteModel({
+    hotel: { hotelName: 'Shilla Monogram', province: 'Đà Nẵng', stars: 5 },
+    detail,
+    roomName: 'Superior',
+    fromDate: '2026-12-17',
+    toDate: '2026-12-19',
+    rooms: 1,
+    adults: 2,
+    children: 0,
+    sellingTotal: 6400000,
+    sellingPerNight: 3200000,
+    rateStatus: 'EXACT'
+  });
+  const zaloTxt = renderClientQuoteText(model, detail, '');
+  assert.doesNotMatch(zaloTxt, /Giá NET|cho CTV|Giá đại lý|1\.500\.000/i);
+});

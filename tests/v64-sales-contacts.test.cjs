@@ -138,3 +138,13 @@ test('Zero emoji icons in modified public JS files', () => {
     assert.equal(emojiRe.test(content), false, `Found disallowed emoji in ${rel}`);
   }
 });
+
+test('Mục 8 Verifier Regression: canEditDirectory in prompt4.js strictly restricts drag-drop to super_admin & admin (blocks product_staff/sales/ctv)', () => {
+  const prompt4Src = fs.readFileSync(path.join(ROOT, 'assets/prompt4.js'), 'utf8');
+  const m = prompt4Src.match(/const\s+canEditDirectory\s*=\s*\(\)\s*=>\s*([^;]+);/);
+  assert.ok(m, 'canEditDirectory definition must exist in assets/prompt4.js');
+  const expr = m[1];
+  assert.doesNotMatch(expr, /write_content|design_media|product_staff|sales/, 'canEditDirectory MUST NOT grant directory reorder to product_staff or sales permissions');
+  assert.match(expr, /isSuperAdmin/, 'super_admin must be allowed');
+  assert.match(expr, /staffRole\s*===\s*'admin'/, 'only staffRole === admin must be allowed');
+});

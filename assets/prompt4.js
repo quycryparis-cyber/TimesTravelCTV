@@ -95,7 +95,7 @@ const canEditVisual=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&
 const canAccessAiMail=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.ai_email_connect));
 const canWriteContent=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.write_content));
 const canEditHotel=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.edit_hotel_sync));
-const canEditDirectory=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.write_content||fbUserState.permissions?.design_media||fbUserState.staffRole==='admin')));
+const canEditDirectory=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.staffRole==='admin'));
 const canCtvOrders=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.approve_ctv||fbUserState.permissions?.manage_requests||fbUserState.staffRole==='sales')));
 const canManagePhotos=()=>Boolean(fbUserState.isSuperAdmin||fbUserState.isAdmin||fbUserState.staffRole==='sales'||fbUserState.staffRole==='product_staff');
 function syncAdminNavButtons(){

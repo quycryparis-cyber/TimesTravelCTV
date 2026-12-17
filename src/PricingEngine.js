@@ -343,16 +343,20 @@ function pickMostSpecificMatchingRate(candidates, t){
   const spanDays=coveringSpanLengthDays(t,period);
   const lblN=normFold(r?.colLabel||'');
   const isPeakHol=/\b(?:LE\s*TET|NGAY\s*LE|DINH\s*DIEM|PEAK|FESTIVE|HOLIDAY|NOEL|GIAO\s*THUA|GIANG\s*SINH|CAO\s*DIEM)\b/.test(lblN)?1:0;
-  return {r,hasWeekday,spanDays,isPeakHol,amount:Number(r?.amount||0)};
+  const isHolidayExact=/\b(?:LE\s*TET|NGAY\s*LE|DINH\s*DIEM|FESTIVE|HOLIDAY|NOEL|GIAO\s*THUA|GIANG\s*SINH)\b/.test(lblN)||(Boolean(isPeakHol)&&spanDays<=21);
+  const tier=isHolidayExact?3:(hasWeekday?2:1);
+  return {r,tier,hasWeekday,spanDays,isPeakHol,amount:Number(r?.amount||0)};
  });
  ranked.sort((a,b)=>{
-  // 1. Specific weekday tier (e.g. Fri-Sat weekend) overrides generic all-week tier
+  // 1. Holiday/short-peak exact tier (3) > specific weekday tier (2) > generic base range (1)
+  if(b.tier!==a.tier)return b.tier-a.tier;
+  // 2. Within same tier, specific weekday tier overrides all-week tier
   if(b.hasWeekday!==a.hasWeekday)return b.hasWeekday-a.hasWeekday;
-  // 2. Shorter covering period span (e.g. 4-day 29/08-01/09 Holiday) strictly overrides 122-day Regular season!
+  // 3. Shorter covering period span strictly overrides broader season
   if(a.spanDays!==b.spanDays)return a.spanDays-b.spanDays;
-  // 3. Holiday/Peak keyword overrides Regular when span lengths tie
+  // 4. Holiday/Peak keyword overrides Regular when span lengths tie
   if(b.isPeakHol!==a.isPeakHol)return b.isPeakHol-a.isPeakHol;
-  // 4. Same date scope (e.g. BB vs HB vs AI meal plans): pick lowest base tier
+  // 5. Same date scope (e.g. BB vs HB vs AI meal plans): pick lowest base tier
   return a.amount-b.amount;
  });
  return ranked[0].r;
@@ -543,11 +547,13 @@ function resolveNightRateWithConflictCheck(hits, t) {
   const spanDays = coveringSpanLengthDays(t, period);
   const lblN = normFold(r?.colLabel || '');
   const isPeakHol = /\b(?:LE\s*TET|NGAY\s*LE|DINH\s*DIEM|PEAK|FESTIVE|HOLIDAY|NOEL|GIAO\s*THUA|GIANG\s*SINH|CAO\s*DIEM)\b/.test(lblN) ? 1 : 0;
-  // 3 explicit specificity tiers: PEAK_EXACT (3) > DOW_SCOPED (2) > BASE_RANGE (1)
-  const tier = isPeakHol ? 3 : (hasWeekday ? 2 : 1);
+  // 3 explicit specificity tiers: PEAK_EXACT/Holiday (3) > DOW_SCOPED (2) > BASE_RANGE (1)
+  const isHolidayExact = /\b(?:LE\s*TET|NGAY\s*LE|DINH\s*DIEM|FESTIVE|HOLIDAY|NOEL|GIAO\s*THUA|GIANG\s*SINH)\b/.test(lblN) || (Boolean(isPeakHol) && spanDays <= 21);
+  const tier = isHolidayExact ? 3 : (hasWeekday ? 2 : 1);
   return { r, tier, hasWeekday, spanDays, isPeakHol, lblN, amount: Number(r?.amount || 0) };
  });
  ranked.sort((a, b) => {
+  if (b.tier !== a.tier) return b.tier - a.tier;
   if (b.hasWeekday !== a.hasWeekday) return b.hasWeekday - a.hasWeekday;
   if (a.spanDays !== b.spanDays) return a.spanDays - b.spanDays;
   if (b.isPeakHol !== a.isPeakHol) return b.isPeakHol - a.isPeakHol;
@@ -555,6 +561,7 @@ function resolveNightRateWithConflictCheck(hits, t) {
  });
  const top = ranked[0];
  const sameScope = ranked.filter(x =>
+  x.tier === top.tier &&
   x.hasWeekday === top.hasWeekday &&
   x.spanDays === top.spanDays &&
   x.isPeakHol === top.isPeakHol
