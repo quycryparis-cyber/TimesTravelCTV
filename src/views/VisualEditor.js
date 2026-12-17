@@ -274,15 +274,41 @@ function openImageCropModal(file, { defaultRatio = 16 / 10, onConfirm } = {}) {
     inp.type = 'range'; inp.min = String(min); inp.max = String(max); inp.step = String(step); inp.value = String(val);
     inp.oninput = () => { onVal(Number(inp.value)); redrawPreview(); };
     l.append(inp);
-    return l;
+    return { wrap: l, input: inp };
   };
 
+  const sZoom = mkSlider('Phóng to khung cắt', 1, 2.4, 0.05, 1, (v) => { zoom = v; });
+  const sOffX = mkSlider('Dịch ngang (Trái - Phải)', 0, 1, 0.02, 0.5, (v) => { offsetX = v; });
+  const sOffY = mkSlider('Dịch dọc (Trên - Dưới)', 0, 1, 0.02, 0.5, (v) => { offsetY = v; });
   const sliders = el('div', undefined, 'p4grid');
-  sliders.append(
-    mkSlider('Phóng to khung cắt', 1, 2.4, 0.05, 1, (v) => { zoom = v; }),
-    mkSlider('Dịch ngang (Trái ↔ Phải)', 0, 1, 0.02, 0.5, (v) => { offsetX = v; }),
-    mkSlider('Dịch dọc (Trên ↔ Dưới)', 0, 1, 0.02, 0.5, (v) => { offsetY = v; })
-  );
+  sliders.append(sZoom.wrap, sOffX.wrap, sOffY.wrap);
+
+  // Direct Canvas pointer drag-to-pan (mouse & touch)
+  let dragStart = null;
+  canvas.title = 'Kéo trực tiếp trên ảnh để căn góc cắt';
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (!loadedImg) return;
+    dragStart = { x: ev.clientX, y: ev.clientY, ox: offsetX, oy: offsetY };
+    canvas.classList.add('is-dragging');
+    try { canvas.setPointerCapture?.(ev.pointerId); } catch (_) {}
+  });
+  canvas.addEventListener('pointermove', (ev) => {
+    if (!dragStart || !loadedImg) return;
+    const rect = canvas.getBoundingClientRect();
+    const dx = (ev.clientX - dragStart.x) / Math.max(120, rect.width || 300);
+    const dy = (ev.clientY - dragStart.y) / Math.max(90, rect.height || 200);
+    offsetX = Math.max(0, Math.min(1, Number((dragStart.ox - dx).toFixed(3))));
+    offsetY = Math.max(0, Math.min(1, Number((dragStart.oy - dy).toFixed(3))));
+    sOffX.input.value = String(offsetX);
+    sOffY.input.value = String(offsetY);
+    redrawPreview();
+  });
+  const endDrag = () => {
+    dragStart = null;
+    canvas.classList.remove('is-dragging');
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
 
   const confirmBtn = btn('Cắt, Nén WebP & Tải lên ngay', async () => {
     confirmBtn.disabled = true;
@@ -527,11 +553,36 @@ export function mountVisualEditor(ctx) {
           saveZone();
         };
         rteEdit.onblur = syncRte;
+        // Strip Word/Zalo/Web garbage HTML immediately on paste via DOMPurify
+        rteEdit.addEventListener('paste', (ev) => {
+          ev.preventDefault();
+          const rawHtml = ev.clipboardData?.getData('text/html') || '';
+          const rawTxt = ev.clipboardData?.getData('text/plain') || '';
+          const safeChunk = rawHtml
+            ? sanitizeZoneHtml(rawHtml, domPurifyInst)
+            : sanitizeZoneHtml(rawTxt.split(/\r?\n/).map((line) => `<p>${line.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`).join(''), domPurifyInst);
+          try {
+            if (!document.execCommand('insertHTML', false, safeChunk)) {
+              rteEdit.innerHTML = sanitizeZoneHtml(rteEdit.innerHTML + safeChunk, domPurifyInst);
+            }
+          } catch (_) {
+            rteEdit.innerHTML = sanitizeZoneHtml(rteEdit.innerHTML + safeChunk, domPurifyInst);
+          }
+          syncRte();
+        });
         const execCmd = (cmd, val = null) => {
           rteEdit.focus();
           try { document.execCommand(cmd, false, val); } catch (_) {}
           syncRte();
         };
+        const colorRow = el('div', undefined, 'tt-ve-rte-colors');
+        for (const [hex, name] of [['#133C31', 'Xanh Times'], ['#A65E42', 'Đồng'], ['#0F172A', 'Đen'], ['#B91C1C', 'Đỏ lưu ý']]) {
+          const cb = btn('', () => execCmd('foreColor', hex), 'tt-ve-rte-color-dot');
+          cb.style.background = hex;
+          cb.title = 'Màu chữ: ' + name;
+          cb.setAttribute('aria-label', 'Màu chữ ' + name);
+          colorRow.append(cb);
+        }
         rteBar.append(
           btn('B', () => execCmd('bold'), ''),
           btn('I', () => execCmd('italic'), ''),
@@ -542,10 +593,11 @@ export function mountVisualEditor(ctx) {
           btn('Link', () => {
             const u = window.prompt('Nhập đường dẫn (https://... hoặc tel:...):', 'https://');
             if (u) execCmd('createLink', u);
-          }, '')
+          }, ''),
+          colorRow
         );
         const wrapRte = el('div');
-        wrapRte.append(el('p', 'Soạn thảo 7 nút (tự lọc sạch rác Word/Zalo qua DOMPurify):', 'p4note'), rteBar, rteEdit);
+        wrapRte.append(el('p', 'Soạn thảo 7 nút + Màu chữ (tự lọc sạch rác Word/Zalo khi dán qua DOMPurify):', 'p4note'), rteBar, rteEdit);
         bd.append(wrapRte);
       } else if (blk.type === 'image') {
         bd.append(makeEditorMediaRow('Ảnh hiển thị', blk.imageUrl, {
@@ -807,7 +859,99 @@ export function mountVisualEditor(ctx) {
       const iSlo = el('input'); iSlo.type = 'text'; iSlo.value = th.brandSlogan || '';
       iSlo.onchange = () => { th.brandSlogan = iSlo.value; commitChange('Đã đổi khẩu hiệu', { full: true }); };
       lSlo.append(iSlo);
-      bd.append(lWord, lSlo);
+
+      const showLogoLbl = el('label', undefined, 'tt-check-row');
+      const cbLogo = el('input'); cbLogo.type = 'checkbox'; cbLogo.checked = Boolean(th.showLogoImage);
+      cbLogo.onchange = () => { th.showLogoImage = cbLogo.checked; commitChange('Đã cập nhật hiển thị Logo', { full: true }); };
+      showLogoLbl.append(cbLogo, el('span', 'Dùng ảnh Logo tùy chỉnh thay cho chữ thương hiệu'));
+
+      const logoRow = makeEditorMediaRow('Ảnh Logo thương hiệu (PNG/WebP nền trong suốt)', th.customLogoUrl || '', {
+        preset: 'logo', defaultRatio: 0,
+        onUrl: (u) => { th.customLogoUrl = u; commitChange('Đã cập nhật ảnh Logo', { full: true }); }
+      });
+
+      const lSheetUrl = el('label', 'Link Google Sheet 1 gốc (tùy chọn — cho nút Mở Sheet trên Khóa cam)');
+      const iSheetUrl = el('input'); iSheetUrl.type = 'url'; iSheetUrl.placeholder = 'https://docs.google.com/spreadsheets/d/.../edit';
+      iSheetUrl.value = workingDesign.sheetBaseUrl || '';
+      iSheetUrl.onchange = () => { workingDesign.sheetBaseUrl = iSheetUrl.value.trim(); commitChange('Đã lưu link Google Sheet 1', { full: true }); };
+      lSheetUrl.append(iSheetUrl);
+
+      bd.append(lWord, lSlo, showLogoLbl, logoRow, lSheetUrl);
+    });
+  };
+
+  /* ----- Hero Slider Direct Editor Drawer ----- */
+  const openHeroSliderDrawer = () => {
+    workingDesign.heroSlides = Array.isArray(workingDesign.heroSlides) ? workingDesign.heroSlides : [];
+    openDrawer(`Sửa Hero Slider đầu trang (${workingDesign.heroSlides.length} khung)`, (bd) => {
+      const saveHero = (msg = 'Đã cập nhật Hero Slider') => commitChange(msg, { full: true });
+      const chk = el('label', undefined, 'tt-check-row');
+      const cb = el('input'); cb.type = 'checkbox'; cb.checked = workingDesign.heroEnabled !== false;
+      cb.onchange = () => { workingDesign.heroEnabled = cb.checked; saveHero(); };
+      chk.append(cb, el('span', 'Hiển thị Hero Slider đầu Trang chủ'));
+
+      const lEff = el('label', 'Hiệu ứng chuyển khung');
+      const sEff = el('select');
+      for (const [v, t] of [['slide', 'Trượt ngang (Slide)'], ['fade', 'Mờ dần (Fade)'], ['kenburns', 'Phóng chậm (Ken Burns)']]) {
+        const o = el('option', t); o.value = v; sEff.append(o);
+      }
+      sEff.value = workingDesign.heroEffect || 'slide';
+      sEff.onchange = () => { workingDesign.heroEffect = sEff.value; saveHero(); };
+      lEff.append(sEff);
+
+      const addRow = el('div', undefined, 'p4controls');
+      addRow.append(
+        btn('+ Thêm khung Ảnh', () => {
+          workingDesign.heroSlides.push({
+            id: 'slide-' + Date.now(), badge: 'ƯU ĐÃI MỚI', title: 'Chương trình nổi bật Times Travel',
+            subtitle: 'Mô tả ngắn gọn ưu đãi…', mediaType: 'image', mediaUrl: FALLBACK_BANNER_IMAGES.island,
+            ctaText: 'Xem bảng giá', hotelId: ''
+          });
+          saveHero('Đã thêm khung ảnh Hero Slider');
+          openHeroSliderDrawer();
+        }, 'action p4primary'),
+        btn('+ Thêm khung Video', () => {
+          workingDesign.heroSlides.push({
+            id: 'slide-' + Date.now(), badge: 'VIDEO', title: 'Video giới thiệu khách sạn',
+            subtitle: 'Dán link YouTube hoặc MP4', mediaType: 'video', mediaUrl: '', ctaText: 'Xem chi tiết', hotelId: ''
+          });
+          saveHero('Đã thêm khung video Hero Slider');
+          openHeroSliderDrawer();
+        }, 'action soft')
+      );
+      bd.append(chk, lEff, addRow);
+
+      workingDesign.heroSlides.forEach((sl, idx) => {
+        const card = el('div', undefined, 'p4block');
+        const headRow = el('div', undefined, 'p4controls');
+        headRow.append(el('strong', `Khung #${idx + 1} (${sl.mediaType === 'video' ? 'Video' : 'Ảnh'})`));
+        if (idx > 0) headRow.append(btn('Lên', () => { [workingDesign.heroSlides[idx - 1], workingDesign.heroSlides[idx]] = [sl, workingDesign.heroSlides[idx - 1]]; saveHero(); openHeroSliderDrawer(); }, 'action soft'));
+        if (idx < workingDesign.heroSlides.length - 1) headRow.append(btn('Xuống', () => { [workingDesign.heroSlides[idx + 1], workingDesign.heroSlides[idx]] = [sl, workingDesign.heroSlides[idx + 1]]; saveHero(); openHeroSliderDrawer(); }, 'action soft'));
+        headRow.append(btn('Xóa', () => { workingDesign.heroSlides.splice(idx, 1); saveHero('Đã xóa khung Hero Slider'); openHeroSliderDrawer(); }, 'action soft'));
+
+        const mkIn = (lbl, key) => {
+          const l = el('label', lbl);
+          const i = el('input'); i.type = 'text'; i.value = sl[key] || '';
+          i.onchange = () => { sl[key] = i.value; saveHero(); };
+          l.append(i); return l;
+        };
+        const lHotel = el('label', 'Liên kết khách sạn');
+        lHotel.append(makeHotelDropdown(sl.hotelId, (v) => { sl.hotelId = v; saveHero(); }));
+
+        card.append(
+          headRow,
+          mkIn('Nhãn nhỏ', 'badge'),
+          mkIn('Tiêu đề', 'title'),
+          mkIn('Mô tả ngắn', 'subtitle'),
+          mkIn('Chữ nút CTA', 'ctaText'),
+          lHotel,
+          makeEditorMediaRow(sl.mediaType === 'video' ? 'Link Video (YouTube / MP4)' : 'Ảnh Hero (16:9 / 16:10)', sl.mediaUrl, {
+            preset: 'banner', defaultRatio: 16 / 9,
+            onUrl: (u) => { sl.mediaUrl = u; saveHero(); }
+          })
+        );
+        bd.append(card);
+      });
     });
   };
 
@@ -996,24 +1140,38 @@ export function mountVisualEditor(ctx) {
     }
 
     // 2. Attach Orange Sheet Lock banner on synced Google Sheet rate tables
+    const effectiveSheetBase = String(workingDesign.sheetBaseUrl || ctx.sheetBaseUrl || '').trim();
     for (const lockedEl of document.querySelectorAll('[data-tt-sheet-locked]')) {
       const lockBar = el('div', undefined, 'tt-ve-sheet-lock-bar');
       lockBar.append(el('span', '[KHÓA BẢO VỆ] Bảng giá đồng bộ tự động từ Google Sheet 1 (không sửa đè tại đây để tránh mất dữ liệu khi đồng bộ lại).'));
+      const acts = el('div', undefined, 'p4controls');
       const gid = lockedEl.getAttribute('data-tt-sheet-gid');
-      if (gid && ctx.sheetBaseUrl) {
-        const a = el('a', 'Mở Google Sheet gốc ↗', 'action soft');
-        a.href = `${ctx.sheetBaseUrl}#gid=${encodeURIComponent(gid)}`;
+      const hid = lockedEl.getAttribute('data-tt-sheet-locked');
+      if (effectiveSheetBase) {
+        const a = el('a', 'Mở Google Sheet gốc ->', 'action soft');
+        a.href = gid ? `${effectiveSheetBase}#gid=${encodeURIComponent(gid)}` : effectiveSheetBase;
         a.target = '_blank'; a.rel = 'noopener noreferrer';
-        lockBar.append(a);
+        acts.append(a);
       }
+      if (hid && typeof ctx.onEditHotelSync === 'function') {
+        acts.append(btn('Sửa giá ánh xạ ngược Sheet', () => ctx.onEditHotelSync(hid), 'action p4primary'));
+      }
+      if (acts.childElementCount) lockBar.append(acts);
       lockedEl.prepend(lockBar);
     }
   };
 
-  /* ----- Delegated Click Interceptor in Edit Mode (Banners & Hotel Card Floating Chip) ----- */
+  /* ----- Delegated Click Interceptor in Edit Mode (Banners, Hero Slider & Hotel Card Floating Chip) ----- */
   const onDocClickCapture = (ev) => {
     if (!active || !editMode) return;
-    if (ev.target.closest('#tt-ve-dock, .tt-ve-drawer, .tt-ve-modal-backdrop, .tt-ve-chip-pop, .tt-ve-zone-bar, .tt-ve-block-bar')) {
+    if (ev.target.closest('#tt-ve-dock, .tt-ve-drawer, .tt-ve-modal-backdrop, .tt-ve-chip-pop, .tt-ve-zone-bar, .tt-ve-block-bar, .tt-ve-sheet-lock-bar')) {
+      return;
+    }
+    const sliderEl = ev.target.closest('.tt-slider');
+    if (sliderEl) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openHeroSliderDrawer();
       return;
     }
     const bannerEl = ev.target.closest('[data-tt-banner-slot]');
@@ -1090,6 +1248,7 @@ export function mountVisualEditor(ctx) {
   const btnUndo = btn('↩ Hoàn tác', handleUndo, 'tt-ve-btn');
   const btnRedo = btn('↪ Làm lại', handleRedo, 'tt-ve-btn');
   const btnTheme = btn('Màu & Logo', openThemeDrawer, 'tt-ve-btn');
+  const btnSlider = btn('Hero Slider', openHeroSliderDrawer, 'tt-ve-btn');
   const btnHist = btn('Lịch sử', openHistoryDrawer, 'tt-ve-btn');
   const btnDraft = btn('Lưu nháp', () => {
     try {
@@ -1119,7 +1278,7 @@ export function mountVisualEditor(ctx) {
   const gLeft = el('div', undefined, 'tt-ve-dock-group');
   gLeft.append(btnModeEdit, btnModeView, btnDesktop, btnMobile);
   const gMid = el('div', undefined, 'tt-ve-dock-group');
-  gMid.append(btnUndo, btnRedo, btnTheme, statusPill);
+  gMid.append(btnUndo, btnRedo, btnTheme, btnSlider, statusPill);
   const gRight = el('div', undefined, 'tt-ve-dock-group');
   gRight.append(btnHist, btnDraft, btnPub, btnExit);
   dock.append(gLeft, gMid, gRight);

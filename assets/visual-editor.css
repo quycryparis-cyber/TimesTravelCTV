@@ -79,8 +79,14 @@ body.tt-ve-editing .tt-zb.tt-zb-hidden-preview{opacity:.48;filter:grayscale(.5)}
 .tt-ve-sortable-ghost{opacity:.38;background:#FEF3C7;border-radius:12px}
 
 /* Direct Edit Badges on 6 Hybrid Banners, Hotel Cards & Sheet Lock */
-body.tt-ve-editing [data-tt-banner-slot]{
-  outline:2px dashed rgba(196,123,91,.75);outline-offset:2px;position:relative;
+body.tt-ve-editing [data-tt-banner-slot],
+body.tt-ve-editing .tt-slider{
+  outline:2px dashed rgba(196,123,91,.75);outline-offset:2px;position:relative;cursor:pointer;
+}
+body.tt-ve-editing .tt-slider::after{
+  content:"Bấm sửa Hero Slider";position:absolute;top:10px;right:10px;z-index:6;
+  background:#133C31;color:#FFFFFF;font-size:.7rem;font-weight:800;padding:.26rem .6rem;
+  border-radius:999px;box-shadow:0 3px 10px rgba(0,0,0,.28);pointer-events:none;
 }
 body.tt-ve-editing [data-tt-banner-slot]::after{
   content:"Bấm sửa Banner";position:absolute;bottom:8px;right:8px;z-index:5;
@@ -155,7 +161,10 @@ body.tt-ve-editing [data-tt-sheet-locked]{
   width:min(560px,100%);max-height:92vh;background:#FFFFFF;border-radius:14px;
   display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.38);
 }
-.tt-ve-crop-canvas{width:100%;max-height:300px;object-fit:contain;background:#0F172A;border-radius:8px;display:block}
+.tt-ve-crop-canvas{width:100%;max-height:300px;object-fit:contain;background:#0F172A;border-radius:8px;display:block;cursor:grab;touch-action:none}
+.tt-ve-crop-canvas.is-dragging{cursor:grabbing}
+.tt-ve-rte-colors{display:inline-flex;align-items:center;gap:4px;margin-left:auto}
+.tt-ve-rte-color-dot{width:20px;height:20px;border-radius:50%;padding:0 !important;border:2px solid #FFFFFF !important;box-shadow:0 0 0 1px #94A3B8}
 .tt-ve-preset-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}
 .tt-ve-preset-btn{
   display:flex;align-items:center;gap:.45rem;padding:.5rem .6rem;border:1px solid #CBD5E1;
