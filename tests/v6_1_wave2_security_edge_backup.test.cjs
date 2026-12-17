@@ -352,4 +352,11 @@ test('v6.1 Wave 2: Self-hosted Firebase Auth, strict CSP _headers, firestore.rul
     assert.ok(html.length < 4096, 'Redirect bridge must be under 4KB');
     assert.ok(html.includes('https://ctv.timestravel.vn/'));
   }
+
+  const initMod = await import('../functions/__/firebase/init.json.js');
+  const initRes = await initMod.onRequestGet({ env: {} });
+  assert.equal(initRes.status, 200);
+  const initJson = await initRes.json();
+  assert.equal(initJson.authDomain, 'ctv.timestravel.vn');
+  assert.equal(initJson.projectId, 'timestravelctv');
 });

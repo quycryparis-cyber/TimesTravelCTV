@@ -1,7 +1,7 @@
 /* TimesTravelCTV: Offline public shell only. Pricing requests and config always go to network. */
 'use strict';
 const CACHE_PREFIX='timestravel-ctv-shell-';
-const CACHE_REV=CACHE_PREFIX+'v6.1-pro-1c';
+const CACHE_REV=CACHE_PREFIX+'v6.1-pro-1d';
 const VENDOR_CACHE='timestravel-ctv-vendor-v6.1.0';
 const VENDOR_PREFIX='/assets/vendor/';
 const SCOPE=new URL(self.registration.scope);

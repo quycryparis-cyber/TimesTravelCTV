@@ -53,6 +53,7 @@ async function resolveAdminAccess({forceRefresh=false}={}){
  if(email===SUPER_ADMIN_EMAIL){
   adminAccess={isSuperAdmin:true,isAdmin:true,staffRole:'super_admin',pendingVerify:false,permissions:defaultAdminPermissions(),email,ctvAccount:null};
   writeSessionHint(adminAccess);
+  if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().catch(()=>{});
   return adminAccess;
  }
  try{
