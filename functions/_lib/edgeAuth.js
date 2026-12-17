@@ -333,3 +333,111 @@ export function toFirestoreValue(v) {
   }
   return { stringValue: String(v) };
 }
+
+/* ===== v6.2 High-Scale Edge Helpers (SA Token Isolate Cache + Firebase ID Token RS256 JWK Verify) ===== */
+const SA_TOKEN_CACHE = new Map();
+let GOOGLE_JWK_CACHE = { keys: null, expMs: 0 };
+
+export function clearEdgeAuthCachesForTest() {
+  SA_TOKEN_CACHE.clear();
+  GOOGLE_JWK_CACHE = { keys: null, expMs: 0 };
+}
+
+export async function getCachedGoogleSaAccessToken(env, scope, fetcher = fetch) {
+  const key = `${env?.FB_SA_CLIENT_EMAIL || ''}|${scope || ''}`;
+  const now = Date.now();
+  const hit = SA_TOKEN_CACHE.get(key);
+  if (hit && hit.token && hit.expMs > now + 60_000) {
+    return hit.token;
+  }
+  const token = await getGoogleSaAccessToken(env, scope, fetcher);
+  SA_TOKEN_CACHE.set(key, { token, expMs: now + 50 * 60 * 1000 });
+  return token;
+}
+
+async function fetchGoogleJwks(fetcher = fetch) {
+  const now = Date.now();
+  if (GOOGLE_JWK_CACHE.keys && GOOGLE_JWK_CACHE.expMs > now) {
+    return GOOGLE_JWK_CACHE.keys;
+  }
+  const res = await fetcher('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+  if (!res.ok) throw new Error('JWK_FETCH_FAILED');
+  const data = await res.json();
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  GOOGLE_JWK_CACHE = { keys, expMs: now + 6 * 3600 * 1000 };
+  return keys;
+}
+
+export async function verifyFirebaseIdTokenEdge(idToken, projectId = 'timestravelctv', fetcher = fetch) {
+  if (!idToken || typeof idToken !== 'string') return null;
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+  let header, payload;
+  try {
+    header = b64uDecodeJson(parts[0]);
+    payload = b64uDecodeJson(parts[1]);
+  } catch {
+    return null;
+  }
+  if (!header || header.alg !== 'RS256' || !header.kid) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload || payload.aud !== projectId) return null;
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+  if (!payload.sub || typeof payload.sub !== 'string') return null;
+  if (Number(payload.exp || 0) <= nowSec) return null;
+
+  try {
+    const keys = await fetchGoogleJwks(fetcher);
+    const jwk = keys.find((k) => k && k.kid === header.kid);
+    if (!jwk) return null;
+    const cryptoKey = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = b64uDecodeBytes(parts[2]);
+    const valid = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      cryptoKey,
+      sigBytes,
+      enc.encode(`${parts[0]}.${parts[1]}`)
+    );
+    if (!valid) return null;
+    return {
+      uid: payload.sub,
+      email: String(payload.email || '').toLowerCase(),
+      role: String(payload.role || 'ctv')
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function authenticateEdgeReader(request, env, fetcher = fetch) {
+  const cookies = parseCookies(request.headers.get('Cookie') || '');
+  const rawSess = cookies[SESSION_COOKIE_NAME];
+  if (rawSess) {
+    const secret = env?.SESSION_HMAC_SECRET || env?.FB_SA_PRIVATE_KEY;
+    if (secret) {
+      const sess = await verifyHmacToken(rawSess, secret);
+      if (sess && sess.uid && sess.group) {
+        const cfg = parseCtvCodesConfig(env?.CTV_CODES_JSON);
+        if (Number(sess.epoch || 0) >= Number(cfg.epoch || 1)) {
+          return { ok: true, mode: 'cookie', uid: sess.uid, group: sess.group, email: '' };
+        }
+      }
+    }
+  }
+  const authHdr = request.headers.get('Authorization') || '';
+  if (authHdr.startsWith('Bearer ')) {
+    const token = authHdr.slice(7).trim();
+    const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+    const verified = await verifyFirebaseIdTokenEdge(token, projectId, fetcher);
+    if (verified) {
+      return { ok: true, mode: 'bearer', uid: verified.uid, email: verified.email, group: verified.role };
+    }
+  }
+  return { ok: false, error: 'AUTH_REQUIRED' };
+}

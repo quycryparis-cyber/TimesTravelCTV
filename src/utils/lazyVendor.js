@@ -3,13 +3,16 @@
  * Uses runtime dynamic URL strings so esbuild --bundle leaves them external & ESLint no-undef stays 100% green.
  */
 
-export const VENDOR_VER = '6.1.0';
+export const VENDOR_VER = '6.2.0';
 
 let pdfJsPromise = null;
 let pdfLibPromise = null;
 let domPurifyPromise = null;
 let modernScreenshotPromise = null;
 let firebaseAuthPromise = null;
+let sortablePromise = null;
+let visualEditorPromise = null;
+let visualEditorCssLoaded = false;
 let testOverrides = null;
 
 export function setVendorLoadersForTest(overrides) {
@@ -19,6 +22,8 @@ export function setVendorLoadersForTest(overrides) {
   domPurifyPromise = null;
   modernScreenshotPromise = null;
   firebaseAuthPromise = null;
+  sortablePromise = null;
+  visualEditorPromise = null;
 }
 
 function resolveBaseHref() {
@@ -127,4 +132,44 @@ export async function loadFirebaseAuth() {
       .catch((err) => { firebaseAuthPromise = null; throw err; });
   }
   return firebaseAuthPromise;
+}
+
+export async function loadSortable() {
+  if (testOverrides && typeof testOverrides.loadSortable === 'function') {
+    return testOverrides.loadSortable();
+  }
+  if (!sortablePromise) {
+    sortablePromise = import(buildVendorUrl('assets/vendor/editor/sortable.esm.js'))
+      .then((mod) => mod?.default || mod?.Sortable || mod)
+      .catch((err) => { sortablePromise = null; throw err; });
+  }
+  return sortablePromise;
+}
+
+export function ensureVisualEditorCss() {
+  if (visualEditorCssLoaded) return;
+  const doc = globalThis.document;
+  if (!doc || !doc.head) return;
+  if (doc.querySelector('link[data-tt-ve-css]')) {
+    visualEditorCssLoaded = true;
+    return;
+  }
+  const link = doc.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = buildVendorUrl('assets/visual-editor.css');
+  link.setAttribute('data-tt-ve-css', '1');
+  doc.head.appendChild(link);
+  visualEditorCssLoaded = true;
+}
+
+export async function loadVisualEditor() {
+  if (testOverrides && typeof testOverrides.loadVisualEditor === 'function') {
+    return testOverrides.loadVisualEditor();
+  }
+  ensureVisualEditorCss();
+  if (!visualEditorPromise) {
+    visualEditorPromise = import(buildVendorUrl('src/views/VisualEditor.js'))
+      .catch((err) => { visualEditorPromise = null; throw err; });
+  }
+  return visualEditorPromise;
 }

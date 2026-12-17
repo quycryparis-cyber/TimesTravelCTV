@@ -68,8 +68,8 @@ export async function onRequestPost(context) {
     );
   }
 
-  // 4. Success -> reset KV strikes, mint Firebase Custom Token & 90-day HttpOnly cookie
-  await resetRateLimit(env.TT_SEC_KV, rlKey);
+  // 4. Success -> only clear KV strikes when prior failures existed (avoids 1,000 KV delete/day cap on clean logins!)
+  if (rl.count > 0) await resetRateLimit(env.TT_SEC_KV, rlKey);
   const nowSec = Math.floor(Date.now() / 1000);
   const uid = `ctv_code_${matched.group}`;
   const customToken = await mintFirebaseCustomToken(env, uid, {

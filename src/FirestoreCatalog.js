@@ -206,12 +206,61 @@ function encodeFsValue(v) {
 }
 
 export class FirestoreCatalog {
-  constructor({ projectId = 'timestravelctv', fetcher = (...a) => globalThis.fetch(...a), signalMs = 12000, authTokenProvider = null } = {}) {
+  constructor({ projectId = 'timestravelctv', fetcher = (...a) => globalThis.fetch(...a), signalMs = 12000, authTokenProvider = null, edgeBase = null } = {}) {
     this.projectId = projectId;
     this.fetcher = fetcher;
     this.signalMs = signalMs;
     this.authTokenProvider = typeof authTokenProvider === 'function' ? authTokenProvider : null;
     this.base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
+    const host = String(globalThis.location?.hostname || '');
+    const autoEdge = /(?:^|\.)timestravel\.vn$|pages\.dev$/i.test(host) ? '/api/catalog-edge' : '';
+    this.edgeBase = edgeBase !== null ? String(edgeBase || '') : autoEdge;
+    this._edgeUnavailable = false;
+    this._unifiedStampCache = null;
+  }
+
+  async _fetchEdgeJson(params, idToken = null) {
+    if (!this.edgeBase || this._edgeUnavailable) return null;
+    const tok = await this._resolveAuthToken(idToken);
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params || {})) {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+    }
+    const headers = tok ? { Authorization: 'Bearer ' + tok } : {};
+    try {
+      const res = await this.fetcher(`${this.edgeBase}?${qs.toString()}`, {
+        method: 'GET',
+        headers,
+        credentials: 'include',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(this.signalMs)
+      });
+      if (res.status === 404 || res.status === 503) {
+        if (res.status === 404) this._edgeUnavailable = true;
+        return null;
+      }
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      return data && data.ok === true ? data : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async fetchUnifiedStamp(idToken = null, { force = false } = {}) {
+    if (!this.edgeBase || this._edgeUnavailable) return null;
+    const now = Date.now();
+    if (!force && this._unifiedStampCache && now - this._unifiedStampCache.at < 15_000) {
+      return this._unifiedStampCache.data;
+    }
+    const data = await this._fetchEdgeJson({ type: 'stamp' }, idToken);
+    if (data) this._unifiedStampCache = { at: now, data };
+    return data;
+  }
+
+  async fetchHotelFullEdge(hotelId, { h = '', mh = '', idToken = null } = {}) {
+    if (!hotelId || !this.edgeBase || this._edgeUnavailable) return null;
+    return this._fetchEdgeJson({ type: 'hotel_full', id: hotelId, h, mh }, idToken);
   }
 
   setAuthTokenProvider(fn) {
@@ -481,6 +530,8 @@ export class FirestoreCatalog {
   /* ===== Vault Catalog, Stamp, Shadow Media & Ops Health ===== */
   async fetchMetaStamp(vaultKey) {
     try {
+      const uni = await this.fetchUnifiedStamp();
+      if (uni?.metaStamp) return uni.metaStamp;
       const doc = await this._getDoc(`portal_vault/${vaultKey}/meta/stamp`);
       if (!doc) return null;
       return {
@@ -498,7 +549,17 @@ export class FirestoreCatalog {
     }
   }
 
-  async fetchIndex(vaultKey) {
+  async fetchIndex(vaultKey, { rev = '' } = {}) {
+    const edgeIdx = await this._fetchEdgeJson({ type: 'index', rev });
+    if (edgeIdx && Array.isArray(edgeIdx.items)) {
+      return {
+        revision: String(edgeIdx.revision || edgeIdx.updatedAt || 'fs-1'),
+        indexHash: String(edgeIdx.indexHash || edgeIdx.revision || edgeIdx.updatedAt || ''),
+        schemaVersion: Number(edgeIdx.schemaVersion || 0),
+        updatedAt: edgeIdx.updatedAt || null,
+        items: edgeIdx.items
+      };
+    }
     const doc = await this._getDoc(`portal_vault/${vaultKey}/meta/index`);
     if (!doc || typeof doc.itemsJson !== 'string') return null;
     const items = JSON.parse(doc.itemsJson);
@@ -512,16 +573,22 @@ export class FirestoreCatalog {
     };
   }
 
-  async fetchHotel(vaultKey, hotelId) {
+  async fetchHotel(vaultKey, hotelId, { h = '' } = {}) {
+    const edgeH = await this._fetchEdgeJson({ type: 'hotel', id: hotelId, h });
+    if (edgeH && edgeH.product) {
+      return { revision: String(edgeH.revision || 'fs-1'), product: edgeH.product };
+    }
     const doc = await this._getDoc(`portal_vault/${vaultKey}/hotels/${encodeURIComponent(hotelId)}`);
     if (!doc || typeof doc.productJson !== 'string') return null;
     const product = JSON.parse(doc.productJson);
     return { revision: String(doc.revision || doc.updatedAt || 'fs-1'), product };
   }
 
-  async fetchMedia(hotelId) {
+  async fetchMedia(hotelId, { mh = '' } = {}) {
     if (!hotelId) return null;
     try {
+      const edgeM = await this._fetchEdgeJson({ type: 'media', id: hotelId, mh });
+      if (edgeM && edgeM.media) return edgeM.media;
       const doc = await this._getDoc(`portal_media/${encodeURIComponent(hotelId)}`);
       if (!doc) return null;
       return {
@@ -609,9 +676,11 @@ export class FirestoreCatalog {
     return { revision: rev, product: stamped };
   }
 
-  /* ===== Public Content: Design, Deals, Inventory, Landtours (v6.1: 1-read portal_public/stamp cache) ===== */
+  /* ===== Public Content: Design, Deals, Inventory, Landtours (v6.2: Edge Cache + 1-read stamp) ===== */
   async fetchPublicStamp() {
     try {
+      const uni = await this.fetchUnifiedStamp();
+      if (uni?.publicStamp) return uni.publicStamp;
       const doc = await this._getDoc('portal_public/stamp');
       if (!doc) return null;
       return {
@@ -626,6 +695,7 @@ export class FirestoreCatalog {
   async bumpPublicStamp(idToken, scope = 'all') {
     if (!idToken) return;
     try {
+      this._unifiedStampCache = null;
       const now = new Date().toISOString();
       const publicHash = `${scope}-${Date.now()}`;
       await this._patchDoc('portal_public/stamp', { publicHash, updatedAt: now, scope }, idToken);
@@ -635,18 +705,50 @@ export class FirestoreCatalog {
   async fetchPublicContent({ idbCache = null, idToken = null, force = false } = {}) {
     const tok = await this._resolveAuthToken(idToken);
     let stamp = null;
+    let uniStamp = null;
     if (idbCache && !force) {
       try {
-        const [cached, remoteStamp] = await Promise.all([
+        const [cached, uni] = await Promise.all([
           idbCache.get('public', 'bundle'),
-          this.fetchPublicStamp()
+          this.fetchUnifiedStamp(tok, { force })
         ]);
+        uniStamp = uni;
+        const remoteStamp = uni?.publicStamp || await this.fetchPublicStamp();
         stamp = remoteStamp;
         if (cached && cached.payload && remoteStamp?.publicHash && cached.hash === remoteStamp.publicHash && (!tok || cached.authed === true)) {
+          if (uni?.allotmentSync || uni?.allotmentVisibility) {
+            cached.payload._edgeAllotment = { sync: uni.allotmentSync || null, visibility: uni.allotmentVisibility || null };
+          }
           return cached.payload;
         }
       } catch (_) {}
     }
+
+    const edgeBundle = await this._fetchEdgeJson({ type: 'public_bundle', rev: stamp?.publicHash || '' }, tok);
+    if (edgeBundle) {
+      const baseDesign = edgeBundle.design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
+      baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
+      baseDesign.homeBanners = Array.isArray(baseDesign.homeBanners) ? baseDesign.homeBanners : [];
+      baseDesign.zones = (baseDesign.zones && typeof baseDesign.zones === 'object') ? baseDesign.zones : {};
+      baseDesign.history = Array.isArray(baseDesign.history) ? baseDesign.history : [];
+      baseDesign.designRev = Number(baseDesign.designRev || 1);
+      const bundle = {
+        design: baseDesign,
+        deals: Array.isArray(edgeBundle.deals) ? edgeBundle.deals : [],
+        inventory: Array.isArray(edgeBundle.inventory) ? edgeBundle.inventory : [],
+        landtours: Array.isArray(edgeBundle.landtours) ? edgeBundle.landtours : [],
+        tickets: Array.isArray(edgeBundle.tickets) && edgeBundle.tickets.length ? edgeBundle.tickets : [...DEFAULT_TICKETS],
+        incentives: edgeBundle.incentives && typeof edgeBundle.incentives === 'object' ? { ...DEFAULT_INCENTIVES, ...edgeBundle.incentives } : { ...DEFAULT_INCENTIVES },
+        flights: Array.isArray(edgeBundle.landtours) ? edgeBundle.landtours : [],
+        directory: (edgeBundle.directory && Array.isArray(edgeBundle.directory.staff) && edgeBundle.directory.staff.length) ? edgeBundle.directory : DEFAULT_COMPANY_DIRECTORY,
+        _edgeAllotment: { sync: edgeBundle.allotmentSync || uniStamp?.allotmentSync || null, visibility: edgeBundle.allotmentVisibility || uniStamp?.allotmentVisibility || null }
+      };
+      if (idbCache && stamp?.publicHash) {
+        idbCache.put('public', { key: 'bundle', hash: stamp.publicHash, authed: Boolean(tok || edgeBundle.authed), payload: bundle }).catch(() => {});
+      }
+      return bundle;
+    }
+
     const parseJsonDoc = async (docPath, fallback, tokArg = null) => {
       try {
         const doc = await this._getDoc(docPath, tokArg);
@@ -671,6 +773,10 @@ export class FirestoreCatalog {
     ]);
     const baseDesign = design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
     baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
+    baseDesign.homeBanners = Array.isArray(baseDesign.homeBanners) ? baseDesign.homeBanners : [];
+    baseDesign.zones = (baseDesign.zones && typeof baseDesign.zones === 'object') ? baseDesign.zones : {};
+    baseDesign.history = Array.isArray(baseDesign.history) ? baseDesign.history : [];
+    baseDesign.designRev = Number(baseDesign.designRev || 1);
     const bundle = {
       design: baseDesign,
       deals: Array.isArray(deals) ? deals : [],
@@ -932,14 +1038,20 @@ export class FirestoreCatalog {
   }
 
   async saveDesign(design, idToken) {
-    const stamped = { ...design, updatedAt: new Date().toISOString() };
+    const stamped = {
+      ...design,
+      designRev: Math.max(1, Number(design?.designRev || 0)),
+      updatedAt: new Date().toISOString()
+    };
     await this._patchDoc('portal_public/design', { updatedAt: stamped.updatedAt, json: JSON.stringify(stamped) }, idToken);
+    await this.bumpPublicStamp(idToken, 'design');
     return stamped;
   }
 
   async saveDeals(deals, idToken) {
     const now = new Date().toISOString();
     await this._patchDoc('portal_public/deals_index', { updatedAt: now, json: JSON.stringify(deals) }, idToken);
+    await this.bumpPublicStamp(idToken, 'deals');
     return deals;
   }
 

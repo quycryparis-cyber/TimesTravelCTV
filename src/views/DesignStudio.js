@@ -2,6 +2,7 @@
  * Chuẩn giao diện chữ thuần — 0 icon emoji. */
 import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, STAFF_ROLES, STAFF_ROLE_LABELS, ADMIN_PERMISSIONS, DEFAULT_THEME, DEFAULT_INCENTIVES, defaultAdminPermissions, defaultPermsForRole } from '../FirestoreCatalog.js';
 import { renderLandtourEditor } from './LandtourEditor.js';
+import { compressAndUploadMedia } from '../utils/MediaUploader.js';
 
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -16,29 +17,7 @@ const btn = (label, onClick, cls = 'action soft') => {
   return b;
 };
 
-async function compressImageFile(file, maxW = 1100, quality = 0.78) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(Error('Không đọc được ảnh.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(Error('Định dạng ảnh không hợp lệ.'));
-      img.onload = () => {
-        const scale = Math.min(1, maxW / Math.max(img.width || 1, 1));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w; canvas.height = h;
-        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-function makeMediaPicker(labelText, initialUrl, onChange) {
+function makeMediaPicker(labelText, initialUrl, onChange, uploadCtx = {}) {
   const wrap = el('div', undefined, 'ds-media-picker');
   const lbl = el('label', labelText);
   const row = el('div', undefined, 'ds-media-row');
@@ -52,19 +31,26 @@ function makeMediaPicker(labelText, initialUrl, onChange) {
   fileInput.type = 'file';
   fileInput.accept = 'image/*';
   fileInput.hidden = true;
-  const pickBtn = btn('Tải ảnh từ máy', () => fileInput.click(), 'action soft ds-upload-btn');
+  const pickBtn = btn('Tải ảnh WebP từ máy', () => fileInput.click(), 'action soft ds-upload-btn');
   fileInput.onchange = async () => {
     const f = fileInput.files?.[0];
     if (!f) return;
-    pickBtn.disabled = true; pickBtn.textContent = 'Đang xử lý ảnh…';
+    pickBtn.disabled = true; pickBtn.textContent = 'Đang nén WebP…';
     try {
-      const dataUrl = await compressImageFile(f, 960, 0.74);
-      urlInput.value = dataUrl;
-      onChange(dataUrl);
+      const uploaded = await compressAndUploadMedia(f, {
+        preset: uploadCtx.preset || 'banner',
+        getAdminToken: uploadCtx.getAdminToken,
+        webhookUrl: uploadCtx.webhookUrl || '',
+        firestore: uploadCtx.firestore || null,
+        allowTinyInlineFallback: true,
+        onProgress: (m) => { pickBtn.textContent = m; }
+      });
+      urlInput.value = uploaded.url;
+      onChange(uploaded.url);
     } catch (e) {
       alert(e.message || 'Không xử lý được ảnh.');
     } finally {
-      pickBtn.disabled = false; pickBtn.textContent = 'Tải ảnh từ máy';
+      pickBtn.disabled = false; pickBtn.textContent = 'Tải ảnh WebP từ máy';
       fileInput.value = '';
     }
   };
@@ -226,13 +212,25 @@ export function renderDesignStudio(container, ctx) {
     return sel;
   };
 
+  const uploadCtxFor = (preset = 'banner') => ({
+    preset,
+    getAdminToken: ctx.getAdminToken,
+    webhookUrl: ctx.webhookUrl || '',
+    firestore: ctx.firestore || null
+  });
+
   /* TAB 1: HERO BANNER & ANIMATED SLIDER */
   function renderBannersTab() {
     const box = el('div', undefined, 'p4input ds-section');
     const head = el('div', undefined, 'ds-sec-head');
+    const headActs = el('div', undefined, 'p4controls');
+    if (typeof ctx.onOpenVisualEditor === 'function') {
+      headActs.append(btn('Mở Trình chỉnh sửa trực quan (kéo-thả)', () => ctx.onOpenVisualEditor(), 'action soft'));
+    }
+    headActs.append(btn('Lưu giao diện & Banner', () => persistAll('design'), 'action p4primary'));
     head.append(
       el('h2', 'Màu sắc Thương hiệu, Logo & Banner đầu trang'),
-      btn('Lưu giao diện & Banner', () => persistAll('design'), 'action p4primary')
+      headActs
     );
     box.append(head);
 
@@ -283,7 +281,7 @@ export function renderDesignStudio(container, ctx) {
     showLogoChk.append(cbLogo, el('span', 'Hiển thị ảnh Logo mới thay cho chữ thương hiệu'));
     themeCard.append(showLogoChk);
 
-    const logoPicker = makeMediaPicker('Logo mới của Times Travel (tải ảnh từ máy hoặc dán link PNG/WebP nền trong suốt)', th.customLogoUrl || '', val => { th.customLogoUrl = val; });
+    const logoPicker = makeMediaPicker('Logo mới của Times Travel (tải ảnh từ máy hoặc dán link PNG/WebP nền trong suốt)', th.customLogoUrl || '', val => { th.customLogoUrl = val; }, uploadCtxFor('logo'));
     themeCard.append(logoPicker.wrap);
     box.append(themeCard);
 
@@ -374,7 +372,7 @@ export function renderDesignStudio(container, ctx) {
       g.append(fBadge, fTitle, fSub, fType, fHotel, fCta);
       card.append(g);
 
-      const picker = makeMediaPicker(sl.mediaType === 'video' ? 'Đường dẫn Video (YouTube / MP4)' : 'Ảnh minh họa (Tải từ máy hoặc dán link ảnh / Google Drive)', sl.mediaUrl, val => { sl.mediaUrl = val; });
+      const picker = makeMediaPicker(sl.mediaType === 'video' ? 'Đường dẫn Video (YouTube / MP4)' : 'Ảnh minh họa (Tải từ máy hoặc dán link ảnh / Google Drive)', sl.mediaUrl, val => { sl.mediaUrl = val; }, uploadCtxFor('banner'));
       card.append(picker.wrap);
       if (sl.mediaUrl && sl.mediaType !== 'video') {
         const prev = el('img', undefined, 'ds-thumb-preview');
@@ -444,7 +442,7 @@ export function renderDesignStudio(container, ctx) {
       const tSum = el('textarea'); tSum.rows = 2; tSum.value = d.summary || ''; tSum.oninput = () => { d.summary = tSum.value; };
       fSum.append(tSum); card.append(fSum);
 
-      const picker = makeMediaPicker('Ảnh minh họa thẻ', d.imageUrl, val => { d.imageUrl = val; });
+      const picker = makeMediaPicker('Ảnh minh họa thẻ', d.imageUrl, val => { d.imageUrl = val; }, uploadCtxFor('banner'));
       card.append(picker.wrap);
       box.append(card);
     }
@@ -542,7 +540,7 @@ export function renderDesignStudio(container, ctx) {
       iStop.oninput = () => { hm.stopNote = iStop.value; };
       fStop.append(iStop); card.append(fStop);
 
-      const thumbPicker = makeMediaPicker('Ảnh đại diện (hiển thị trên danh sách)', hm.thumbnail, val => { hm.thumbnail = val; drawEditor(); });
+      const thumbPicker = makeMediaPicker('Ảnh đại diện (hiển thị trên danh sách)', hm.thumbnail, val => { hm.thumbnail = val; drawEditor(); }, uploadCtxFor('hotel'));
       card.append(thumbPicker.wrap);
       if (hm.thumbnail) {
         const img = el('img', undefined, 'ds-thumb-preview'); img.src = normalizeMediaUrl(hm.thumbnail) || hm.thumbnail; card.append(img);
@@ -562,9 +560,9 @@ export function renderDesignStudio(container, ctx) {
         addMultiBtn.disabled = true; addMultiBtn.textContent = 'Đang xử lý ' + files.length + ' ảnh…';
         for (const f of files) {
           try {
-            const url = await compressImageFile(f, 840, 0.72);
-            hm.gallery.push(url);
-            if (!hm.thumbnail) hm.thumbnail = url;
+            const up = await compressAndUploadMedia(f, { ...uploadCtxFor('hotel'), allowTinyInlineFallback: true });
+            hm.gallery.push(up.url);
+            if (!hm.thumbnail) hm.thumbnail = up.url;
           } catch (_) {}
         }
         addMultiBtn.disabled = false; addMultiBtn.textContent = 'Tải nhiều ảnh từ máy';

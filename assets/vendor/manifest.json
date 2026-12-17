@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-16T12:12:36.384Z",
+  "generatedAt": "2026-12-17T03:55:22.701Z",
   "files": {
     "assets/vendor/dompurify.esm.js": {
       "bytes": 32647,
@@ -16,7 +16,11 @@
     "firebase-auth.esm.js": {
       "bytes": 145876,
       "sha256": "314d0a3a9453e4219748a9425c4ce677a6a816afc46075039af82fa028eabab0"
+    },
+    "assets/vendor/editor/sortable.esm.js": {
+      "bytes": 46354,
+      "sha256": "03ccffdb1c29b4232265a1e68a8efdd206ff54a009fbde9875fcaa3cc83e588f"
     }
   },
-  "version": "6.1.0"
+  "version": "6.2.0"
 }

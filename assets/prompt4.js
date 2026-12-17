@@ -12,6 +12,8 @@ import {openSupportModal} from '../src/views/SupportIntake.js';
 import {readAppState,patchAppState,clearAppState,shouldRestoreSavedState} from '../src/SessionState.js';
 import {enhanceDomTableAutoFit} from '../src/utils/tableAutoFit.js';
 import {createExitGuard} from '../src/utils/exitGuard.js';
+import {renderZoneInto} from '../src/utils/ZoneRenderer.js';
+import {loadVisualEditor} from '../src/utils/lazyVendor.js';
 
 const RUNTIME_ERR_KEY='tt-runtime-errors-v1';
 function recordRuntimeError(sourceTag, err, extra={}){
@@ -87,7 +89,9 @@ let siteContent={design:{heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000
 let fbUserState={logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
 fsClient.setAuthTokenProvider(async()=>{try{return (await fbUserState.getToken?.())||null;}catch(_){return null;}});
 let benchmarkHub=null;
+let visualEditorInst=null;
 const canAccessDesign=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.design_media||fbUserState.permissions?.deals_stopsales||fbUserState.permissions?.inventory_flights)));
+const canEditVisual=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.design_media));
 const canAccessAiMail=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.ai_email_connect));
 const canWriteContent=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.write_content));
 const canEditHotel=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.edit_hotel_sync));
@@ -98,7 +102,7 @@ function syncAdminNavButtons(){
  if($('tt-landtour-write-open'))$('tt-landtour-write-open').hidden=!canWriteContent();
  if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').hidden=!canCtvOrders();
  if($('tt-design-open'))$('tt-design-open').hidden=!canAccessDesign();
- if($('tt-visual-editor-open'))$('tt-visual-editor-open').hidden=!canAccessDesign();
+ if($('tt-visual-editor-open'))$('tt-visual-editor-open').hidden=!canEditVisual();
  if($('tt-ai-connect-open'))$('tt-ai-connect-open').hidden=!canAccessAiMail();
  if($('tt-admins-open'))$('tt-admins-open').hidden=!fbUserState.isSuperAdmin;
  if($('p4-edit-hotel'))$('p4-edit-hotel').hidden=!canEditHotel();
@@ -240,8 +244,65 @@ if($('tt-side-drawer'))$('tt-side-drawer').addEventListener('click',e=>{
  }
  if(e.target?.closest?.('.tt-drawer-item'))closeSideDrawer();
 });
+async function openVisualEditor(){
+ if(!canEditVisual())return;
+ closeSideDrawer();
+ if(visualEditorInst?.isActive?.()){
+  visualEditorInst.destroy();
+  visualEditorInst=null;
+  return;
+ }
+ if($('tt-design-studio'))$('tt-design-studio').hidden=true;
+ if($('tt-ctv-hub'))$('tt-ctv-hub').hidden=true;
+ if($('p5-workspace'))$('p5-workspace').hidden=true;
+ go('hub');
+ setLoading(true,'Đang mở Trình chỉnh sửa trang web trực quan…');
+ try{
+  const mod=await loadVisualEditor();
+  if(!mod||typeof mod.mountVisualEditor!=='function')throw Error('VISUAL_EDITOR_UNAVAILABLE');
+  const origDesignSnapshot=structuredClone(siteContent.design||{});
+  visualEditorInst=mod.mountVisualEditor({
+   getSiteContent:()=>siteContent,
+   getHotels:()=>list,
+   firestore:fsClient,
+   webhookUrl:source?.url||'',
+   adminEmail:fbUserState.email||'',
+   getAdminToken:fbUserState.getToken,
+   onSelectHotel:id=>benchmarkHub?.openHotel?.(id),
+   onSelectTab:tab=>benchmarkHub?.setTab?.(tab),
+   onViewportChange:()=>benchmarkHub?.redraw?.(),
+   onPreviewDesign:(nextDesign,{zoneId=null,refreshBanners=false,full=false}={})=>{
+    siteContent={...siteContent,design:nextDesign};
+    applyDesignHeader();
+    if(zoneId&&zoneId!=='footer_top'){
+     benchmarkHub?.renderZoneLocal?.(zoneId,nextDesign.zones);
+    }else if(refreshBanners&&!full){
+     benchmarkHub?.refreshHomeBannersLocal?.(siteContent);
+    }else if(full){
+     benchmarkHub?.setData?.({hotels:list,siteContent});
+    }
+   },
+   onPublished:savedDesign=>{
+    siteContent={...siteContent,design:savedDesign};
+    applyDesignHeader();
+    benchmarkHub?.setData?.({hotels:list,siteContent});
+   },
+   onExit:()=>{
+    visualEditorInst=null;
+    if(siteContent.design?.designRev===origDesignSnapshot.designRev){
+     applyDesignHeader();
+     benchmarkHub?.setData?.({hotels:list,siteContent});
+    }
+   }
+  });
+ }catch(err){
+  status('error','Chưa mở được trình chỉnh sửa trực quan: '+(err?.message||'Lỗi tải mô-đun.'));
+ }finally{
+  setLoading(false);
+ }
+}
 if($('tt-role-perms-open'))$('tt-role-perms-open').onclick=()=>{closeSideDrawer();openRolePermissionsModal();};
-if($('tt-visual-editor-open'))$('tt-visual-editor-open').onclick=()=>openDesignStudio('banners');
+if($('tt-visual-editor-open'))$('tt-visual-editor-open').onclick=()=>openVisualEditor();
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSideDrawer();});
 if($('tt-catalog-filter-toggle')&&$('tt-catalog-filters')){
  const ft=$('tt-catalog-filter-toggle'), fb=$('tt-catalog-filters');
@@ -293,6 +354,15 @@ function applyDesignHeader(){
  if($('tt-cs-dir-open')&&Array.isArray(dir.staff))$('tt-cs-dir-open').textContent=`Danh sách liên hệ (${dir.staff.length})`;
  const favCnt=ctvStore.favoriteIds().length, unrd=ctvStore.unreadCount();
  if($('tt-ctv-hub-open'))$('tt-ctv-hub-open').textContent=unrd?`Góc CTV (${unrd} mới)`:(favCnt?`Góc CTV (${favCnt})`:'Góc CTV');
+ const footerZone=$('tt-zone-footer-top');
+ if(footerZone){
+  renderZoneInto(footerZone,'footer_top',d.zones||{},{
+   editMode:Boolean(visualEditorInst?.isEditing?.()),
+   onSelectHotel:id=>{go('hub');benchmarkHub?.openHotel?.(id);},
+   onSelectTab:tab=>{go('hub');benchmarkHub?.setTab?.(tab);}
+  });
+  visualEditorInst?.refreshOverlays?.();
+ }
 }
 let currentContactHotel=null;
 function buildZaloSaleMessage(hotel){
@@ -413,24 +483,33 @@ function syncHubNavPills(activeTab,counts){
   b.classList.toggle('active',Boolean(activeTab&&b.dataset.hubTab===activeTab));
  }
 }
-async function loadSiteContentNow(){
- try{
-  const tok=fbUserState.logged?await fbUserState.getToken().catch(()=>null):null;
-  siteContent=await fsClient.fetchPublicContent({idbCache:source?.idbCache||null,idToken:tok});
-  applyDesignHeader();
-  if(benchmarkHub)benchmarkHub.setData({hotels:list,siteContent});
+let siteContentInFlight=null;
+async function loadSiteContentNow({force=false}={}){
+ if(!force&&siteContentInFlight)return siteContentInFlight;
+ const task=(async()=>{
   try{
-   const [alSync,alVis]=await Promise.all([
-    fsClient.fetchAllotmentSyncStatus().catch(()=>null),
-    fsClient.fetchAllotmentVisibilityMap().catch(()=>({}))
-   ]);
-   const isStaff=canManagePhotos();
-   const liveAllotCount=isStaff
-    ? Math.max(0,Number(alSync?.fundCount||0))
-    : Object.values(alVis||{}).filter(v=>v&&v.ctvVisible===true).length;
-   if(benchmarkHub&&typeof benchmarkHub.setAllotmentCount==='function')benchmarkHub.setAllotmentCount(liveAllotCount);
+   const tok=fbUserState.logged?await fbUserState.getToken().catch(()=>null):null;
+   siteContent=await fsClient.fetchPublicContent({idbCache:source?.idbCache||null,idToken:tok,force});
+   applyDesignHeader();
+   if(benchmarkHub)benchmarkHub.setData({hotels:list,siteContent});
+   try{
+    const edgeAl=siteContent?._edgeAllotment||null;
+    const [alSync,alVis]=edgeAl&&(edgeAl.sync||edgeAl.visibility)
+     ? [edgeAl.sync,edgeAl.visibility||{}]
+     : await Promise.all([
+        fsClient.fetchAllotmentSyncStatus().catch(()=>null),
+        fsClient.fetchAllotmentVisibilityMap().catch(()=>({}))
+       ]);
+    const isStaff=canManagePhotos();
+    const liveAllotCount=isStaff
+     ? Math.max(0,Number(alSync?.fundCount||0))
+     : Object.values(alVis||{}).filter(v=>v&&v.ctvVisible===true).length;
+    if(benchmarkHub&&typeof benchmarkHub.setAllotmentCount==='function')benchmarkHub.setAllotmentCount(liveAllotCount);
+   }catch(_){}
   }catch(_){}
- }catch(_){}
+ })();
+ siteContentInFlight=task;
+ try{return await task;}finally{if(siteContentInFlight===task)siteContentInFlight=null;}
 }
 const node=(tag,value,cls)=>{const x=document.createElement(tag);if(value!==undefined)x.textContent=String(value);if(cls)x.className=cls;return x;};
 const button=(label,handler,cls='action soft')=>{const b=node('button',label,cls);b.type='button';b.onclick=handler??null;return b;};
@@ -767,6 +846,7 @@ function openDesignStudio(initialTab='banners', extraOpts={}){
   permissions:fbUserState.permissions||{},
   adminEmail:fbUserState.email||'',
   onCopy:text=>copy(text),
+  onOpenVisualEditor:()=>openVisualEditor(),
   onOpenAiPhotoHelper:({hotel,currentCount,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl),
   getAdminToken:fbUserState.getToken,
   onUpdated:next=>{
@@ -1518,6 +1598,8 @@ async function renderRoute({restore}={}){
      }
     },
     onOpenLandtourEditor:tourId=>openDesignStudio('landtours',{editTourId:tourId}),
+    isVisualEditing:()=>Boolean(visualEditorInst?.isEditing?.()),
+    onRenderedZones:()=>{visualEditorInst?.refreshOverlays?.();},
     onEditHotel:h=>openHotelEditDialog(h),
     onFilterChange:({q,province})=>persistCurrentViewState({q,province}),
     onStateChange:({tab,selectedId,selectedItemKind,detailView,q,province,selectedTitle,counts})=>{

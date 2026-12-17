@@ -2,6 +2,7 @@
  * Chuẩn giao diện chữ thuần — 0 icon emoji. */
 import { formatPrice, CLOSING } from '../PortalData.js';
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
+import { compressAndUploadMedia } from '../utils/MediaUploader.js';
 import { loadDomPurify } from '../utils/lazyVendor.js';
 
 let _domPurify = null;
@@ -126,39 +127,6 @@ export function buildLandtourPostText(item, markup = 0) {
   if (item.notes) lines.push('', 'Lưu ý:', item.notes);
   lines.push('', CLOSING);
   return lines.join('\n');
-}
-
-async function compressImageFile(file, maxW = 900, quality = 0.76, maxBytes = 0) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(Error('Không đọc được ảnh.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(Error('Định dạng ảnh không hợp lệ (hãy dùng JPG, PNG hoặc WebP).'));
-      img.onload = () => {
-        const renderAt = (wLimit, q) => {
-          const scale = Math.min(1, wLimit / Math.max(img.width || 1, 1));
-          const w = Math.max(1, Math.round(img.width * scale));
-          const h = Math.max(1, Math.round(img.height * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = w; canvas.height = h;
-          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-          return canvas.toDataURL('image/jpeg', q);
-        };
-        let out = renderAt(maxW, quality);
-        if (maxBytes > 0) {
-          const steps = [[720, 0.68], [600, 0.62], [480, 0.56], [400, 0.5]];
-          for (const [wl, q] of steps) {
-            if (out.length <= maxBytes) break;
-            out = renderAt(wl, q);
-          }
-        }
-        resolve(out);
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
-  });
 }
 
 function makeEmptyTour() {
@@ -363,22 +331,19 @@ export function renderLandtourEditor(container, ctx) {
     const tClear = btn('Xóa ảnh bìa', () => { editing.thumbnail = ''; iThumb.value = ''; refreshThumb(); }, 'action soft');
     tFile.onchange = async () => {
       const f = tFile.files?.[0]; if (!f) return;
-      tBtn.disabled = true; tBtn.textContent = 'Đang tải ảnh bìa…';
+      tBtn.disabled = true; tBtn.textContent = 'Đang nén WebP…';
       try {
-        const hdDataUrl = await compressImageFile(f, 1100, 0.8);
-        let finalUrl = '';
-        if (ctx.webhookUrl && typeof ctx.firestore?.uploadWebMedia === 'function') {
-          const tok = await ctx.getAdminToken?.().catch(() => null);
-          if (tok) {
-            const up = await ctx.firestore.uploadWebMedia(ctx.webhookUrl, tok, hdDataUrl, 'tour_cover');
-            if (up?.ok && up.url) finalUrl = up.url;
-          }
-        }
-        if (!finalUrl) {
-          finalUrl = await compressImageFile(f, 640, 0.68, 36000);
-        }
+        const up = await compressAndUploadMedia(f, {
+          preset: 'tour',
+          getAdminToken: ctx.getAdminToken,
+          webhookUrl: ctx.webhookUrl || '',
+          firestore: ctx.firestore || null,
+          allowTinyInlineFallback: true,
+          onProgress: (m) => { tBtn.textContent = m; }
+        });
+        const finalUrl = up.url;
         editing.thumbnail = finalUrl; iThumb.value = finalUrl; refreshThumb();
-        setStatus(finalUrl.startsWith('http') ? 'Đã tải ảnh bìa HD lên Google Drive thành công. Bấm "Lưu & Đăng lên web" để hoàn tất.' : 'Đã nén ảnh bìa gọn nhẹ thành công. Bấm "Lưu & Đăng lên web" để hoàn tất.');
+        setStatus(`Đã tải ảnh bìa WebP (${Math.round((up.byteSize || 0) / 1024)} KB) thành công. Bấm "Lưu & Đăng lên web" để hoàn tất.`);
       } catch (e) { setStatus(e.message || 'Không đọc được ảnh.'); }
       finally { tBtn.disabled = false; tBtn.textContent = 'Tải ảnh từ máy'; tFile.value = ''; }
     };
@@ -458,20 +423,17 @@ export function renderLandtourEditor(container, ctx) {
     const inlineFile = el('input'); inlineFile.type = 'file'; inlineFile.accept = 'image/*'; inlineFile.hidden = true;
     inlineFile.onchange = async () => {
       const f = inlineFile.files?.[0]; if (!f) return;
-      setStatus('Đang tải ảnh minh họa vào bài…');
+      setStatus('Đang nén WebP & tải ảnh minh họa vào bài…');
       try {
-        const hdDataUrl = await compressImageFile(f, 1000, 0.78);
-        let finalUrl = '';
-        if (ctx.webhookUrl && typeof ctx.firestore?.uploadWebMedia === 'function') {
-          const tok = await ctx.getAdminToken?.().catch(() => null);
-          if (tok) {
-            const up = await ctx.firestore.uploadWebMedia(ctx.webhookUrl, tok, hdDataUrl, 'tour_body');
-            if (up?.ok && up.url) finalUrl = up.url;
-          }
-        }
-        if (!finalUrl) finalUrl = await compressImageFile(f, 600, 0.65, 34000);
-        exec('insertHTML', `<p><img src="${finalUrl}" alt="Ảnh minh họa"></p>`);
-        setStatus('Đã chèn ảnh vào bài viết.');
+        const up = await compressAndUploadMedia(f, {
+          preset: 'tour',
+          getAdminToken: ctx.getAdminToken,
+          webhookUrl: ctx.webhookUrl || '',
+          firestore: ctx.firestore || null,
+          allowTinyInlineFallback: true
+        });
+        exec('insertHTML', `<p><img src="${up.url}" alt="Ảnh minh họa"></p>`);
+        setStatus(`Đã chèn ảnh WebP (${Math.round((up.byteSize || 0) / 1024)} KB) vào bài viết.`);
       } catch (e) { setStatus(e.message || 'Không chèn được ảnh.'); }
       finally { inlineFile.value = ''; }
     };

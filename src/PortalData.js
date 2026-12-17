@@ -270,11 +270,26 @@ export class PortalSource {
    const saved=this._readDetailCache(id);
    if(saved&&(!wantH||!saved.h||saved.h===wantH)){this.cache.set(id,saved);return saved;}
   }
-  if(this.firestore){
+   if(this.firestore){
    const vk=this.vaultKey||await this._resolveVaultKey();
    if(vk){
     try{
-     const fsDet=await this.firestore.fetchHotel(vk,id);
+     const wantMh=base.mh||'';
+     const edgeFull=typeof this.firestore.fetchHotelFullEdge==='function'
+      ? await this.firestore.fetchHotelFullEdge(id,{h:wantH,mh:wantMh})
+      : null;
+     if(edgeFull&&edgeFull.product&&Array.isArray(edgeFull.product.programs)){
+      const prodH=wantH||String(edgeFull.product.contentHash||'').slice(0,8);
+      const product={...edgeFull.product,...base,h:prodH,address:publicText(edgeFull.product.address)||base.address,updatedAt:edgeFull.product.updatedAt||base.updatedAt};
+      this.cache.set(id,product);
+      this.idbCache.put('hotels',{id,h:prodH,rev:this.rev||'',schemaVersion:CACHE_SCHEMA_VERSION,payload:product}).catch(()=>{});
+      if(edgeFull.media){
+       this.mediaCache.set(id,edgeFull.media);
+       this.idbCache.put('media',{id,mh:edgeFull.media.mediaHash||wantMh,schemaVersion:CACHE_SCHEMA_VERSION,payload:edgeFull.media}).catch(()=>{});
+      }
+      return product;
+     }
+     const fsDet=await this.firestore.fetchHotel(vk,id,{h:wantH});
      if(fsDet&&fsDet.product&&Array.isArray(fsDet.product.programs)){
       const prodH=wantH||String(fsDet.product.contentHash||'').slice(0,8);
       const product={...fsDet.product,...base,h:prodH,address:publicText(fsDet.product.address)||base.address,updatedAt:fsDet.product.updatedAt||base.updatedAt};

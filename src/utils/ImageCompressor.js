@@ -1,4 +1,4 @@
-/* TimesTravelCTV v6.0 | Client-Side WebP Image Compressor (<=1600px, quality 0.82, JPEG fallback) + Batch Packer (<=3 images, <=800KB raw). */
+/* TimesTravelCTV v6.2 | Client-Side WebP Image Compressor (<=1600px, adaptive maxBytes <=280KB, Canvas 4-ratio Crop, JPEG fallback) + Batch Packer. */
 
 function blobToDataUrl(blob) {
   return new Promise((resolve, reject) => {
@@ -14,7 +14,7 @@ function loadBitmapOrImage(file) {
     return createImageBitmap(file).then(bmp => ({
       width: bmp.width,
       height: bmp.height,
-      draw: (ctx, w, h) => ctx.drawImage(bmp, 0, 0, w, h),
+      draw: (ctx, sx, sy, sw, sh, dx, dy, dw, dh) => ctx.drawImage(bmp, sx, sy, sw, sh, dx, dy, dw, dh),
       release: () => { try { bmp.close?.(); } catch (_) {} }
     })).catch(() => loadViaImageElement(file));
   }
@@ -30,7 +30,7 @@ function loadViaImageElement(file) {
       img.onload = () => resolve({
         width: img.naturalWidth || img.width || 1,
         height: img.naturalHeight || img.height || 1,
-        draw: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+        draw: (ctx, sx, sy, sw, sh, dx, dy, dw, dh) => ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh),
         release: () => {}
       });
       img.onerror = () => reject(Error('IMAGE_DECODE_FAILED'));
@@ -50,47 +50,97 @@ function canvasToBlob(canvas, mime, quality) {
   });
 }
 
-export async function compressImageFile(file, { maxDim = 1600, quality = 0.82 } = {}) {
+/**
+ * Computes centered crop rectangle for a target aspect ratio (e.g. 16/10, 4/3, 1, 16/9)
+ * or clamps an explicit normalized cropRect { x, y, w, h } in [0..1].
+ */
+export function computeCropRect(srcW, srcH, { aspectRatio = 0, cropRect = null } = {}) {
+  const sw0 = Math.max(1, Number(srcW) || 1);
+  const sh0 = Math.max(1, Number(srcH) || 1);
+  if (cropRect && typeof cropRect === 'object' && cropRect.w > 0 && cropRect.h > 0) {
+    const isNorm = cropRect.w <= 1.01 && cropRect.h <= 1.01 && cropRect.x <= 1 && cropRect.y <= 1;
+    const sx = Math.max(0, Math.min(sw0 - 1, Math.round(isNorm ? cropRect.x * sw0 : cropRect.x)));
+    const sy = Math.max(0, Math.min(sh0 - 1, Math.round(isNorm ? cropRect.y * sh0 : cropRect.y)));
+    const sw = Math.max(1, Math.min(sw0 - sx, Math.round(isNorm ? cropRect.w * sw0 : cropRect.w)));
+    const sh = Math.max(1, Math.min(sh0 - sy, Math.round(isNorm ? cropRect.h * sh0 : cropRect.h)));
+    return { sx, sy, sw, sh };
+  }
+  if (Number.isFinite(aspectRatio) && aspectRatio > 0) {
+    const curRatio = sw0 / sh0;
+    if (Math.abs(curRatio - aspectRatio) > 0.01) {
+      if (curRatio > aspectRatio) {
+        const sw = Math.max(1, Math.round(sh0 * aspectRatio));
+        const sx = Math.max(0, Math.round((sw0 - sw) / 2));
+        return { sx, sy: 0, sw, sh: sh0 };
+      }
+      const sh = Math.max(1, Math.round(sw0 / aspectRatio));
+      const sy = Math.max(0, Math.round((sh0 - sh) / 2));
+      return { sx: 0, sy, sw: sw0, sh };
+    }
+  }
+  return { sx: 0, sy: 0, sw: sw0, sh: sh0 };
+}
+
+async function encodeCanvasBest(canvas, quality) {
+  let blob = await canvasToBlob(canvas, 'image/webp', quality);
+  if (!blob || blob.type !== 'image/webp') {
+    blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+  }
+  if (blob) {
+    const dataUrl = await blobToDataUrl(blob);
+    return { dataUrl, byteSize: blob.size, mime: blob.type || 'image/jpeg' };
+  }
+  const dataUrl = canvas.toDataURL('image/jpeg', quality);
+  return { dataUrl, byteSize: Math.round((dataUrl.length * 3) / 4), mime: 'image/jpeg' };
+}
+
+export async function compressImageFile(file, { maxDim = 1600, quality = 0.82, maxBytes = 0, aspectRatio = 0, cropRect = null } = {}) {
   if (!file || !String(file.type || '').startsWith('image/')) {
     throw Error('NOT_AN_IMAGE');
   }
   const src = await loadBitmapOrImage(file);
   try {
-    const scale = Math.min(1, maxDim / Math.max(src.width || 1, src.height || 1));
-    const width = Math.max(1, Math.round((src.width || 1) * scale));
-    const height = Math.max(1, Math.round((src.height || 1) * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    // White fill prevents black background when transparent PNG converts to JPEG
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, width, height);
-    src.draw(ctx, width, height);
+    const crop = computeCropRect(src.width, src.height, { aspectRatio, cropRect });
+    let curMaxDim = Math.max(240, Number(maxDim) || 1600);
+    let curQuality = Math.min(0.95, Math.max(0.45, Number(quality) || 0.82));
+    let out = null;
+    let finalW = crop.sw;
+    let finalH = crop.sh;
 
-    let blob = await canvasToBlob(canvas, 'image/webp', quality);
-    if (!blob || blob.type !== 'image/webp') {
-      blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+    // Up to 5 adaptive passes when maxBytes budget (e.g. 280 KB for banners/editor) is requested
+    const maxAttempts = maxBytes > 0 ? 5 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const scale = Math.min(1, curMaxDim / Math.max(crop.sw || 1, crop.sh || 1));
+      finalW = Math.max(1, Math.round(crop.sw * scale));
+      finalH = Math.max(1, Math.round(crop.sh * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = finalW;
+      canvas.height = finalH;
+      const ctx = canvas.getContext('2d');
+      // White fill prevents black background when transparent PNG converts to JPEG
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, finalW, finalH);
+      src.draw(ctx, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, finalW, finalH);
+
+      out = await encodeCanvasBest(canvas, curQuality);
+      if (!maxBytes || out.byteSize <= maxBytes) break;
+      if (curQuality > 0.56) {
+        curQuality = Math.max(0.54, Number((curQuality - 0.1).toFixed(2)));
+      } else {
+        curMaxDim = Math.max(480, Math.round(curMaxDim * 0.78));
+      }
     }
-    let dataUrl = '';
-    let byteSize = 0;
-    let mime = 'image/webp';
-    if (blob) {
-      dataUrl = await blobToDataUrl(blob);
-      byteSize = blob.size;
-      mime = blob.type || 'image/jpeg';
-    } else {
-      dataUrl = canvas.toDataURL('image/jpeg', quality);
-      byteSize = Math.round((dataUrl.length * 3) / 4);
-      mime = 'image/jpeg';
-    }
+
+    const baseName = String(file.name || 'media').replace(/\.[^.]+$/, '');
+    const ext = out.mime === 'image/webp' ? 'webp' : 'jpg';
     return {
-      fileName: String(file.name || 'hotel.webp'),
-      dataUrl,
-      mime,
-      width,
-      height,
-      byteSize
+      fileName: `${baseName}.${ext}`,
+      dataUrl: out.dataUrl,
+      mime: out.mime,
+      width: finalW,
+      height: finalH,
+      byteSize: out.byteSize,
+      originalSize: Number(file.size || 0)
     };
   } finally {
     src.release();
