@@ -63,7 +63,8 @@
    <button type="submit" class="action p4primary">Đăng ký tài khoản CTV</button>
   </form>
   <form id="tt-gate-code" class="tt-gate-panel" hidden>
-   <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="24" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập" required></label>
+   <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập (VD: TT2026)" required></label>
+   <div id="tt-turnstile-box" class="tt-turnstile-box"></div>
    <label class="tt-check-row"><input type="checkbox" id="gate-code-remember" name="remember" checked><span>Ghi nhớ mã trên thiết bị này</span></label>
    <button type="submit" class="action p4primary">Vào xem bảng giá</button>
   </form>
@@ -76,7 +77,7 @@
    </label>
    <label class="tt-check-row"><input type="checkbox" id="gate-admin-remember" name="remember" checked><span>Ghi nhớ đăng nhập lần sau</span></label>
    <button type="submit" class="action p4primary">Đăng nhập Quản trị viên</button>
-   <div class="p4controls"><button type="button" class="action soft" id="gate-admin-forgot-btn">Quên mật khẩu</button></div>
+   <div class="p4controls"><button type="button" class="action soft" id="gate-admin-signup-btn">Đăng ký QTV mới</button><button type="button" class="action soft" id="gate-admin-forgot-btn">Quên mật khẩu</button></div>
    <div id="gate-admin-verify-box" class="tt-admin-card" hidden>
     <p id="gate-admin-verify-msg" class="p4note"></p>
     <div class="p4controls">

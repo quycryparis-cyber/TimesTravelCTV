@@ -43,7 +43,9 @@ export class RequestClient {
   if(this._boot)return this._boot;
   this._boot=(async()=>{
    const [core,mod]=await Promise.all([this._sdkLoader('firebase-app.js'),this._sdkLoader('firebase-auth.js')]);
-   this.app=core.initializeApp(this.config.app,'TimesTravelCTV-Pilot');this.mod=mod;
+   const host=String(globalThis.location?.hostname||'').toLowerCase();
+   const appCfg=host==='ctv.timestravel.vn'?{...this.config.app,authDomain:'ctv.timestravel.vn'}:this.config.app;
+   this.app=core.initializeApp(appCfg,'TimesTravelCTV-Pilot');this.mod=mod;
    this.auth=mod.getAuth(this.app);
    await this._applyPersistence(this.remember);
    if(typeof this.auth.authStateReady==='function')await this.auth.authStateReady();
@@ -127,7 +129,7 @@ export class RequestClient {
    const res=await this.mod.signInWithPopup(this.auth,provider);
    return res?.user||null;
   }catch(err){
-   if((err?.code==='auth/popup-blocked'||err?.code==='auth/operation-not-supported-in-this-environment')&&typeof this.mod.signInWithRedirect==='function'){
+   if((err?.code==='auth/popup-blocked'||err?.code==='auth/operation-not-supported-in-this-environment'||err?.code==='auth/internal-error')&&typeof this.mod.signInWithRedirect==='function'){
     await this.mod.signInWithRedirect(this.auth,provider);
     return null;
    }

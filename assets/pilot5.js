@@ -131,14 +131,16 @@ const set=(form,key,v)=>{const el=publicField(form,key);if(el)el.value=v??'';};
 const say=(id,value)=>{const n=$(id);if(n)n.textContent=value;};
 const payload=(result)=>result?.profile??result?.user??result?.data??result;
 function authError(e){
+ if(e?.code)console.warn('[TimesAuth]',e.code,e.message||'');
  if(e?.code==='auth/wrong-password'||e?.code==='auth/invalid-credential')return 'Email hoặc mật khẩu không đúng.';
  if(e?.code==='auth/email-already-in-use')return 'Email đã có tài khoản. Chọn Đăng nhập hoặc Đăng nhập bằng Google.';
  if(e?.code==='auth/user-not-found')return 'Không tìm thấy tài khoản với email này.';
  if(e?.code==='auth/too-many-requests')return 'Thử quá nhiều lần. Vui lòng đợi ít phút rồi thử lại.';
  if(e?.code==='auth/operation-not-allowed')return 'Chưa bật Đăng nhập Google trên Firebase Console. Vào Authentication → Sign-in method → bật Google rồi thử lại.';
  if(e?.code==='auth/popup-closed-by-user'||e?.code==='auth/cancelled-popup-request')return 'Bạn đã đóng cửa sổ chọn tài khoản Google.';
+ if(e?.code==='auth/popup-blocked')return 'Trình duyệt đang chặn cửa sổ bật lên (pop-up). Hãy cho phép pop-up hoặc thử lại.';
  if(e?.code==='auth/unauthorized-domain')return 'Tên miền chưa được thêm vào Authorized Domains trên Firebase.';
- return 'Chưa xác thực được tài khoản. Kiểm tra kết nối hoặc mở bằng Chrome/Safari.';
+ return 'Chưa xác thực được tài khoản'+(e?.code?' ('+e.code+')':'')+'. Kiểm tra kết nối hoặc mở bằng Chrome/Safari.';
 }
 const isEmbeddedWebView=()=>/FBAN|FBAV|Messenger|Zalo|Line\/|Instagram|MicroMessenger/i.test(navigator.userAgent||'');
 
@@ -633,6 +635,36 @@ export async function initP5(opts={}){
    await client.resetPassword(email);
    say('tt-gate-status','Đã gửi email đặt lại mật khẩu tới '+email+'.');
   }catch(err){say('tt-gate-status',authError(err));}
+ };
+ if($('gate-admin-signup-btn'))$('gate-admin-signup-btn').onclick=async()=>{
+  const f=$('tt-gate-admin');if(!f)return;
+  const email=text(f,'email').toLowerCase(), pw=text(f,'password'), remember=$('gate-admin-remember')?.checked!==false;
+  if(!email||!email.includes('@')){say('tt-gate-status','Nhập email Quản trị viên (đã được QTV tối cao duyệt) rồi bấm Đăng ký QTV mới.');$('gate-admin-email')?.focus();return;}
+  if(pw.length<8){say('tt-gate-status','Nhập mật khẩu mới tối thiểu 8 ký tự rồi bấm Đăng ký QTV mới.');$('gate-admin-password')?.focus();return;}
+  if($('gate-admin-verify-box'))$('gate-admin-verify-box').hidden=true;
+  say('tt-gate-status','Đang tạo tài khoản Quản trị viên…');
+  setGateLoading(true,'Đang tạo tài khoản Quản trị viên…');
+  try{
+   await client.signUp(email,pw,{remember});
+   const acc=await resolveAdminAccess({forceRefresh:false});
+   if(acc.isSuperAdmin||acc.isAdmin){
+    await currentProfile();
+    gateUserInteracting=false;
+    say('tt-gate-status','');
+    state();
+   }else if(acc.pendingVerify){
+    if($('gate-admin-verify-box'))$('gate-admin-verify-box').hidden=false;
+    say('gate-admin-verify-msg','Đã tạo tài khoản cho '+email+' (đã được QTV tối cao duyệt). Hãy mở hộp thư bấm liên kết xác minh của Firebase rồi bấm nút bên dưới.');
+    say('tt-gate-status','Cần xác minh email để kích hoạt quyền Quản trị viên.');
+    state();
+   }else{
+    await client.logout();
+    adminAccess={isSuperAdmin:false,isAdmin:false,pendingVerify:false,permissions:{},email:''};
+    say('tt-gate-status','Email '+email+' chưa có trong danh sách Phân quyền QTV của QTV tối cao ('+SUPER_ADMIN_EMAIL+'). Hãy nhờ QTV tối cao thêm email trước rồi đăng nhập lại.');
+    state();
+   }
+  }catch(err){say('tt-gate-status',authError(err));}
+  finally{set(f,'password','');setGateLoading(false);}
  };
  if($('gate-admin-resend-verify'))$('gate-admin-resend-verify').onclick=async()=>{
   try{await client.resend();say('gate-admin-verify-msg','Đã gửi lại liên kết xác minh tới hộp thư của bạn. Hãy bấm liên kết trong email rồi quay lại.');}
