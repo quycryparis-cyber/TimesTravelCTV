@@ -206,15 +206,32 @@ function encodeFsValue(v) {
 }
 
 export class FirestoreCatalog {
-  constructor({ projectId = 'timestravelctv', fetcher = (...a) => globalThis.fetch(...a), signalMs = 12000 } = {}) {
+  constructor({ projectId = 'timestravelctv', fetcher = (...a) => globalThis.fetch(...a), signalMs = 12000, authTokenProvider = null } = {}) {
     this.projectId = projectId;
     this.fetcher = fetcher;
     this.signalMs = signalMs;
+    this.authTokenProvider = typeof authTokenProvider === 'function' ? authTokenProvider : null;
     this.base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
   }
 
+  setAuthTokenProvider(fn) {
+    this.authTokenProvider = typeof fn === 'function' ? fn : null;
+  }
+
+  async _resolveAuthToken(explicitToken = null) {
+    if (explicitToken) return explicitToken;
+    if (typeof this.authTokenProvider === 'function') {
+      try {
+        const t = await this.authTokenProvider();
+        if (t) return t;
+      } catch (_) {}
+    }
+    return null;
+  }
+
   async _getDoc(docPath, idToken = null) {
-    const headers = idToken ? { Authorization: 'Bearer ' + idToken } : {};
+    const tok = await this._resolveAuthToken(idToken);
+    const headers = tok ? { Authorization: 'Bearer ' + tok } : {};
     const res = await this.fetcher(`${this.base}/${docPath}`, {
       method: 'GET',
       headers,
@@ -616,6 +633,7 @@ export class FirestoreCatalog {
   }
 
   async fetchPublicContent({ idbCache = null, idToken = null, force = false } = {}) {
+    const tok = await this._resolveAuthToken(idToken);
     let stamp = null;
     if (idbCache && !force) {
       try {
@@ -624,26 +642,32 @@ export class FirestoreCatalog {
           this.fetchPublicStamp()
         ]);
         stamp = remoteStamp;
-        if (cached && cached.payload && remoteStamp?.publicHash && cached.hash === remoteStamp.publicHash) {
+        if (cached && cached.payload && remoteStamp?.publicHash && cached.hash === remoteStamp.publicHash && (!tok || cached.authed === true)) {
           return cached.payload;
         }
       } catch (_) {}
     }
-    const parseJsonDoc = async (docPath, fallback, tok = null) => {
+    const parseJsonDoc = async (docPath, fallback, tokArg = null) => {
       try {
-        const doc = await this._getDoc(docPath, tok);
+        const doc = await this._getDoc(docPath, tokArg);
         if (doc && typeof doc.json === 'string') return JSON.parse(doc.json);
       } catch (_) {}
       return fallback;
     };
     const [design, deals, inventory, landtours, tickets, incentives, directory] = await Promise.all([
-      parseJsonDoc('portal_public/design', null),
-      parseJsonDoc('portal_public/deals_index', []),
-      parseJsonDoc('portal_public/inventory_index', []),
-      parseJsonDoc('portal_public/landtours_index', []),
-      parseJsonDoc('portal_public/tickets_index', null),
-      parseJsonDoc('portal_public/incentives_index', null),
-      parseJsonDoc(idToken ? 'portal_private/directory' : 'portal_public/directory', null, idToken)
+      parseJsonDoc('portal_public/design', null, tok),
+      parseJsonDoc('portal_public/deals_index', [], tok),
+      parseJsonDoc('portal_public/inventory_index', [], tok),
+      parseJsonDoc('portal_public/landtours_index', [], tok),
+      parseJsonDoc('portal_public/tickets_index', null, tok),
+      parseJsonDoc('portal_public/incentives_index', null, tok),
+      (async () => {
+        if (tok) {
+          const priv = await parseJsonDoc('portal_private/directory', null, tok);
+          if (priv && Array.isArray(priv.staff) && priv.staff.length) return priv;
+        }
+        return parseJsonDoc('portal_public/directory', null, tok);
+      })()
     ]);
     const baseDesign = design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
     baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
@@ -658,7 +682,7 @@ export class FirestoreCatalog {
       directory: (directory && Array.isArray(directory.staff) && directory.staff.length) ? directory : DEFAULT_COMPANY_DIRECTORY
     };
     if (idbCache && stamp?.publicHash) {
-      idbCache.put('public', { key: 'bundle', hash: stamp.publicHash, payload: bundle }).catch(() => {});
+      idbCache.put('public', { key: 'bundle', hash: stamp.publicHash, authed: Boolean(tok), payload: bundle }).catch(() => {});
     }
     return bundle;
   }
@@ -758,10 +782,12 @@ export class FirestoreCatalog {
     }
   }
 
-  async fetchAllotmentVisibilityMap() {
+  async fetchAllotmentVisibilityMap(idToken = null) {
     try {
+      const tok = await this._resolveAuthToken(idToken);
+      const headers = tok ? { Authorization: 'Bearer ' + tok } : {};
       const res = await this.fetcher(`${this.base}/portal_allotment_visibility?pageSize=100`, {
-        method: 'GET', mode: 'cors', cache: 'no-store', signal: AbortSignal.timeout(this.signalMs)
+        method: 'GET', headers, mode: 'cors', cache: 'no-store', signal: AbortSignal.timeout(this.signalMs)
       });
       if (!res.ok) return {};
       const data = await res.json();
@@ -776,10 +802,11 @@ export class FirestoreCatalog {
   }
 
   async fetchStaffAllotmentFunds(idToken) {
-    if (!idToken) return [];
+    const tok = await this._resolveAuthToken(idToken);
+    if (!tok) return [];
     const res = await this.fetcher(`${this.base}/portal_allotment_staff?pageSize=100`, {
       method: 'GET',
-      headers: { Authorization: 'Bearer ' + idToken },
+      headers: { Authorization: 'Bearer ' + tok },
       mode: 'cors', cache: 'no-store', signal: AbortSignal.timeout(this.signalMs)
     });
     if (res.status === 404) return [];
@@ -794,13 +821,14 @@ export class FirestoreCatalog {
     return out.sort((a, b) => String(a.fundName || a.hotelName || '').localeCompare(String(b.fundName || b.hotelName || ''), 'vi'));
   }
 
-  async fetchCtvVisibleAllotmentFunds() {
-    const vis = await this.fetchAllotmentVisibilityMap();
+  async fetchCtvVisibleAllotmentFunds(idToken = null) {
+    const tok = await this._resolveAuthToken(idToken);
+    const vis = await this.fetchAllotmentVisibilityMap(tok);
     const allowedIds = Object.entries(vis).filter(([, v]) => v.ctvVisible === true).map(([k]) => k);
     if (!allowedIds.length) return [];
     const fetched = await Promise.all(allowedIds.map(async fid => {
       try {
-        const doc = await this._getDoc(`portal_allotment_ctv/${encodeURIComponent(fid)}`);
+        const doc = await this._getDoc(`portal_allotment_ctv/${encodeURIComponent(fid)}`, tok);
         return doc && typeof doc.json === 'string' ? JSON.parse(doc.json) : null;
       } catch (_) { return null; }
     }));

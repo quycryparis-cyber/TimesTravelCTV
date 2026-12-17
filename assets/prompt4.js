@@ -85,6 +85,7 @@ const fsClient=new FirestoreCatalog({projectId:'timestravelctv'});
 const ctvStore=createCtvStore();
 let siteContent={design:{heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{},aiMailConfig:{enabled:false,provider:'manual'},theme:{...DEFAULT_THEME}},deals:[],inventory:[],landtours:[],tickets:[...DEFAULT_TICKETS],incentives:{...DEFAULT_INCENTIVES},flights:[],directory:DEFAULT_COMPANY_DIRECTORY};
 let fbUserState={logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
+fsClient.setAuthTokenProvider(async()=>{try{return (await fbUserState.getToken?.())||null;}catch(_){return null;}});
 let benchmarkHub=null;
 const canAccessDesign=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.design_media||fbUserState.permissions?.deals_stopsales||fbUserState.permissions?.inventory_flights)));
 const canAccessAiMail=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.ai_email_connect));
@@ -1018,6 +1019,9 @@ async function unlockViaFirebaseUser(){
 }
 document.addEventListener('times-edge-vault-unlocked',async e=>{
  const vk=String(e.detail?.vaultKey||'').trim();
+ if(typeof e.detail?.getToken==='function'){
+  fbUserState={...fbUserState,logged:true,getToken:e.detail.getToken};
+ }
  if(!source||mode!=='live')return;
  if(vk)source.setVaultKey(vk);
  $('access-form').hidden=true;
@@ -1035,6 +1039,7 @@ document.addEventListener('times-firebase-user',async e=>{
     if(remoteProf)ctvStore.hydrateRemote(remoteProf);
    }
   }catch(_){}
+  loadSiteContentNow();
  }
  applyDesignHeader();
  syncAdminNavButtons();

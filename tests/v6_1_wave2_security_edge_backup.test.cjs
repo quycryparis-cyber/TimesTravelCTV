@@ -292,6 +292,34 @@ test('v6.1 Wave 2: CacheStore v8 + portal_public/stamp cuts warm session public 
   fetchCalls = 0;
   await cat.fetchPublicContent({ idbCache: cache });
   assert.equal(fetchCalls, 1, 'Warm session with unchanged portal_public/stamp must make exactly 1 Firestore read');
+
+  // Authenticated upgrade & _getDoc authTokenProvider injection (required by firestore.rules v6.0)
+  const capturedAuth = [];
+  const authedFetcher = async (url, init) => {
+    capturedAuth.push({ url, auth: init?.headers?.Authorization || init?.headers?.authorization || null });
+    if (url.includes('/portal_public/stamp')) {
+      return new Response(JSON.stringify({ fields: { publicHash: { stringValue: 'pub-h1' } } }), { status: 200 });
+    }
+    if (url.includes('/portal_private/directory')) return new Response('{}', { status: 404 });
+    if (url.includes('/portal_public/directory')) {
+      return new Response(JSON.stringify({ fields: { json: { stringValue: JSON.stringify({ staff: [{ name: 'Sale A', phone: '0969024222' }] }) } } }), { status: 200 });
+    }
+    if (url.includes('/portal_allotment_visibility')) {
+      return new Response(JSON.stringify({ documents: [{ name: 'projects/x/databases/(default)/documents/portal_allotment_visibility/f1', fields: { fundId: { stringValue: 'f1' }, ctvVisible: { booleanValue: true } } }] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ fields: { json: { stringValue: '[]' }, itemsJson: { stringValue: '[]' } } }), { status: 200 });
+  };
+  const authedCat = new FirestoreCatalog({ projectId: 'timestravelctv', fetcher: authedFetcher });
+  authedCat.setAuthTokenProvider(async () => 'fb-id-tok-123');
+
+  const pub = await authedCat.fetchPublicContent({ idbCache: cache });
+  assert.equal(pub.directory.staff[0].name, 'Sale A', 'Authenticated boot must bypass unauth IDB entry and fallback to portal_public/directory');
+  await authedCat.fetchIndex('vk1');
+  await authedCat.fetchMedia('h1');
+  await authedCat.fetchCtvVisibleAllotmentFunds();
+  const protectedCalls = capturedAuth.filter((x) => !x.url.includes('/portal_public/stamp'));
+  assert.ok(protectedCalls.length >= 4);
+  assert.ok(protectedCalls.every((x) => x.auth === 'Bearer fb-id-tok-123'), 'Every protected Firestore REST read must carry Bearer idToken');
 });
 
 test('v6.1 Wave 2: Self-hosted Firebase Auth, strict CSP _headers, firestore.rules v6.0, Backup 3-2-1 Integrity Guard & 4KB Redirect Bridge', async () => {

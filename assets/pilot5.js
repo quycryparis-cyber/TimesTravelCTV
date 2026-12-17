@@ -455,7 +455,7 @@ export async function initP5(opts={}){
    const edgeRef=await client.refreshEdgeSession();
    if(edgeRef?.ok&&edgeRef.vaultKey){
     codeUnlocked=true;
-    document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:edgeRef.vaultKey,group:edgeRef.group||'general'}}));
+    document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:edgeRef.vaultKey,group:edgeRef.group||'general',getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
    }
   }
   if(client.auth?.currentUser){
@@ -610,7 +610,7 @@ export async function initP5(opts={}){
     const turnstileToken=tsInput?.value||'';
     const res=await client.loginShortCodeEdge({code,turnstileToken});
     gateUserInteracting=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');
-    document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:res.vaultKey||'',group:res.group||'general'}}));
+    document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:res.vaultKey||'',group:res.group||'general',getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
     state();
    }catch(err){
     if(tsWidgetId!==null&&typeof window.turnstile?.reset==='function'){try{window.turnstile.reset(tsWidgetId);}catch(_){}}
