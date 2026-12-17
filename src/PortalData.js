@@ -19,7 +19,7 @@ export function parseHotelStars(hotel) {
  }
  const m = String(raw ?? '').match(/\b([1-5])\b/);
  if (m) return Number(m[1]);
- const nameM = String(hotel?.hotelName || hotel?.fullHotelName || '').match(/\b([1-5])\s*(?:\*|sao|star)\b/i);
+ const nameM = String(hotel?.hotelName || hotel?.fullHotelName || '').match(/\b([1-5])\s*(?:\*|(?:sao|star)\b)/i);
  return nameM ? Number(nameM[1]) : 0;
 }
 

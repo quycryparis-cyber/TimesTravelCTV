@@ -1158,15 +1158,17 @@ export function renderMirrorTextBlock(doc, lines = [], opts = {}) {
     else if (isDash) cls.push('tt-mt-bullet');
     if (ln && typeof ln === 'object' && ln.b) cls.push('tt-mt-bold');
     p.className = cls.join(' ');
-    p.style.whiteSpace = 'pre-wrap';
-    p.style.overflowWrap = 'break-word';
-    p.style.wordBreak = 'normal';
-    if (ln && typeof ln === 'object') {
-      if (ln.i) p.style.fontStyle = 'italic';
-      const fsNum = Number(ln.fs);
-      if (Number.isFinite(fsNum) && fsNum > 0) p.style.fontSize = `${fsNum}pt`;
-      const mappedFont = resolveMirrorFontFamily(ln.ff || ln.fontFamily);
-      if (mappedFont) p.style.fontFamily = mappedFont;
+    if (p.style) {
+      p.style.whiteSpace = 'pre-wrap';
+      p.style.overflowWrap = 'break-word';
+      p.style.wordBreak = 'normal';
+      if (ln && typeof ln === 'object') {
+        if (ln.i) p.style.fontStyle = 'italic';
+        const fsNum = Number(ln.fs);
+        if (Number.isFinite(fsNum) && fsNum > 0) p.style.fontSize = `${fsNum}pt`;
+        const mappedFont = resolveMirrorFontFamily(ln.ff || ln.fontFamily);
+        if (mappedFont) p.style.fontFamily = mappedFont;
+      }
     }
     p.textContent = cleaned;
     tbBox.appendChild(p);
