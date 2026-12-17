@@ -13,19 +13,52 @@
 const PRICE_LIKE_RE = /^[\s~<>±+-]*\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnđ|vnd|k))?$/i;
 const DATE_TOKEN_RE = /(?:\d{1,2}\+)*\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g;
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/gu;
+const INVISIBLE_SPACE_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
+const SERIF_FONT_RE = /(?:times\s*new\s*roman|^times$|georgia|garamond|cambria|palatino|book\s*antiqua|merriweather|playfair|lora|spectral|baskerville|didot|bodoni|serif)/i;
+const MONO_FONT_RE = /(?:courier|consolas|monaco|menlo|inconsolata|fira\s*code|source\s*code|mono)/i;
+const CURSIVE_FONT_RE = /(?:comic\s*sans|pacifico|caveat|dancing\s*script|lobster|brush\s*script|cursive)/i;
 
 export function cleanSingleLine(s) {
-  return String(s ?? '').replace(EMOJI_RE, '').replace(/\s+/g, ' ').trim();
+  return String(s ?? '').replace(EMOJI_RE, '').replace(INVISIBLE_SPACE_RE, '').replace(/\s+/g, ' ').trim();
 }
 
 export function cleanMultiline(s) {
   return String(s ?? '')
     .replace(EMOJI_RE, '')
+    .replace(INVISIBLE_SPACE_RE, '')
     .replace(/\r\n?/g, '\n')
-    .replace(/[ \t]+/g, ' ')
+    .replace(/[ \t\u00A0]+/g, ' ')
     .replace(/ *\n */g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+/**
+ * Maps a Google Sheet fontFamily name to a Zero-CDN local font stack with the exact original font first.
+ */
+export function resolveMirrorFontFamily(rawFontFamily) {
+  const raw = String(rawFontFamily || '').trim();
+  if (!raw) return '';
+  const primary = raw.split(',')[0].replace(/["';{}<>\\]/g, '').trim();
+  if (!primary) return '';
+  const low = primary.toLowerCase();
+  if (low === 'sans-serif' || low === 'serif' || low === 'monospace' || low === 'cursive' || low === 'fantasy' || low === 'system-ui') {
+    return low;
+  }
+  const quoted = `'${primary}'`;
+  if (MONO_FONT_RE.test(primary)) {
+    return low === 'courier new' ? `${quoted}, monospace` : `${quoted}, 'Courier New', monospace`;
+  }
+  if (SERIF_FONT_RE.test(primary) && !/sans[\s-]*serif/i.test(primary)) {
+    return low === 'times new roman' ? `${quoted}, serif` : `${quoted}, 'Times New Roman', serif`;
+  }
+  if (CURSIVE_FONT_RE.test(primary)) {
+    return `${quoted}, cursive, sans-serif`;
+  }
+  if (low === 'arial') {
+    return `${quoted}, sans-serif`;
+  }
+  return `${quoted}, Arial, sans-serif`;
 }
 
 /**
@@ -385,6 +418,184 @@ export function normalizePhantomColumns(rows, rawColWidths = null) {
   };
 }
 
+function hasNonWhiteBg(bg) {
+  if (!bg || typeof bg !== 'string') return false;
+  const norm = bg.trim().toLowerCase();
+  if (!norm || norm === 'transparent' || norm === 'none') return false;
+  if (norm === '#fff' || norm === '#ffffff' || norm === 'white') return false;
+  if (/^rgba?\(\s*255\s*,\s*255\s*,\s*255(?:\s*,\s*1(?:\.0+)?)?\s*\)$/.test(norm)) return false;
+  if (/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0(?:\.0+)?\s*\)$/.test(norm)) return false;
+  return true;
+}
+
+/**
+ * Expands every cell (including rowSpan / colSpan) into a 2D occupancy matrix M[r][c]
+ * storing { originRow, originCol, isOrigin, cell }.
+ */
+export function buildOccupancyGrid(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const rowCount = list.length;
+  const grid = Array.from({ length: rowCount }, () => []);
+  let colCount = 0;
+
+  for (let r = 0; r < rowCount; r++) {
+    if (!grid[r]) grid[r] = [];
+    let c = 0;
+    for (const rawCell of (list[r] || [])) {
+      while (grid[r][c]) c++;
+      const rs = Math.max(1, Number(rawCell?.rs ?? rawCell?.rowSpan ?? 1) || 1);
+      const cs = Math.max(1, Number(rawCell?.cs ?? rawCell?.colSpan ?? 1) || 1);
+      if (typeof rawCell?.c === 'number' && Number.isInteger(rawCell.c) && rawCell.c > c) {
+        let canAdvance = true;
+        for (let probe = rawCell.c; probe < rawCell.c + cs; probe++) {
+          if (grid[r][probe]) {
+            canAdvance = false;
+            break;
+          }
+        }
+        if (canAdvance) c = rawCell.c;
+      }
+      const cell = { ...rawCell, c, rs, cs };
+      for (let dr = 0; dr < rs; dr++) {
+        if (!grid[r + dr]) grid[r + dr] = [];
+        for (let dc = 0; dc < cs; dc++) {
+          grid[r + dr][c + dc] = {
+            originRow: r,
+            originCol: c,
+            isOrigin: dr === 0 && dc === 0,
+            cell
+          };
+        }
+      }
+      c += cs;
+    }
+    if (c > colCount) colCount = c;
+    if (grid[r].length > colCount) colCount = grid[r].length;
+  }
+
+  for (let r = 0; r < grid.length; r++) {
+    if (grid[r].length > colCount) colCount = grid[r].length;
+  }
+
+  return { grid, rowCount, colCount };
+}
+
+/**
+ * Mục 11 (Thẻ 7): Prunes redundant empty columns via 2D occupancy matrix M[r][c].
+ * Keeps column c iff at least one row r has an origin cell at c (originCol === c) with:
+ * - non-empty visible text after stripping invisible whitespace (cleanMultiline(cell.t)), OR
+ * - numeric price flag cell.m === 1, OR
+ * - single-column origin cell (cs === 1) with a non-white background color.
+ * Horizontal span tails (originCol < c) NEVER keep column c; instead the origin cell shrinks cs
+ * to the intersection of [originCol, originCol + origCs) with kept columns K, and colWidths is sliced by K.
+ */
+export function pruneRedundantEmptyColumns(rows, colWidths = null, palette = null) {
+  const { grid, rowCount, colCount } = buildOccupancyGrid(rows);
+  if (colCount === 0 || rowCount === 0) {
+    return {
+      rows: Array.isArray(rows) ? rows : [],
+      colWidths: Array.isArray(colWidths) ? colWidths.slice(0, colCount) : null,
+      keptCols: [],
+      prunedCols: [],
+      origCols: colCount,
+      logicalCols: colCount
+    };
+  }
+
+  const keptCols = [];
+  const prunedCols = [];
+  const keptSet = new Set();
+
+  for (let c = 0; c < colCount; c++) {
+    let keep = false;
+    for (let r = 0; r < rowCount; r++) {
+      const slot = grid[r]?.[c];
+      if (!slot || slot.originCol !== c || slot.originRow !== r) continue;
+      const cell = slot.cell;
+      if (!cell || cell.isEmptyFiller) continue;
+      const hasText = cleanMultiline(cell.t ?? cell.text ?? '').length > 0;
+      const hasNumericPrice = cell.m === 1;
+      const cellBg = cell.bg || (Array.isArray(palette) ? palette[cell.s || 0]?.bg : '');
+      const hasSingleColBg = (cell.cs || 1) === 1 && hasNonWhiteBg(cellBg);
+      if (hasText || hasNumericPrice || hasSingleColBg) {
+        keep = true;
+        break;
+      }
+    }
+    if (keep) {
+      keptCols.push(c);
+      keptSet.add(c);
+    } else {
+      prunedCols.push(c);
+    }
+  }
+
+  // Safety guard: never collapse an entirely blank table to 0 columns
+  if (keptCols.length === 0) {
+    const allCols = Array.from({ length: colCount }, (_, i) => i);
+    const fallbackRows = [];
+    for (let r = 0; r < rowCount; r++) {
+      const outRow = [];
+      for (let c = 0; c < colCount; c++) {
+        const slot = grid[r]?.[c];
+        if (slot && slot.isOrigin) outRow.push({ ...slot.cell });
+      }
+      fallbackRows.push(outRow);
+    }
+    return {
+      rows: fallbackRows,
+      colWidths: Array.isArray(colWidths) ? colWidths.slice(0, colCount) : null,
+      keptCols: allCols,
+      prunedCols: [],
+      origCols: colCount,
+      logicalCols: colCount
+    };
+  }
+
+  const oldToNewCol = new Map();
+  keptCols.forEach((origC, newIdx) => oldToNewCol.set(origC, newIdx));
+
+  const prunedRows = [];
+  for (let r = 0; r < rowCount; r++) {
+    const outRow = [];
+    for (let c = 0; c < colCount; c++) {
+      const slot = grid[r]?.[c];
+      if (!slot || !slot.isOrigin) continue;
+      const cell = slot.cell;
+      const origCs = Math.max(1, Number(cell.cs || 1));
+      let firstKept = -1;
+      let newCs = 0;
+      for (let k = c; k < c + origCs; k++) {
+        if (keptSet.has(k)) {
+          if (firstKept === -1) firstKept = k;
+          newCs++;
+        }
+      }
+      if (newCs === 0) continue;
+      outRow.push({
+        ...cell,
+        c: oldToNewCol.get(firstKept),
+        cs: newCs
+      });
+    }
+    prunedRows.push(outRow);
+  }
+
+  let nextColWidths = null;
+  if (Array.isArray(colWidths) && colWidths.length > 0) {
+    nextColWidths = keptCols.map((origC) => (origC < colWidths.length ? colWidths[origC] : 95));
+  }
+
+  return {
+    rows: prunedRows,
+    colWidths: nextColWidths,
+    keptCols,
+    prunedCols,
+    origCols: colCount,
+    logicalCols: keptCols.length
+  };
+}
+
 function inferLogicalColCount(placedRows, rawColWidths) {
   let maxC = Array.isArray(rawColWidths) ? rawColWidths.length : 0;
   for (const row of (placedRows || [])) {
@@ -621,9 +832,12 @@ export function computeMirrorScale(naturalWidth, containerWidth, logicalCols) {
 export function normalizeSheetMirrorPayload(sheetMirror) {
   if (!sheetMirror) return { mv: 2, sp: [{}], blocks: [] };
   if (!Array.isArray(sheetMirror) && sheetMirror.mv === 2 && Array.isArray(sheetMirror.blocks)) {
+    const sp = Array.isArray(sheetMirror.sp) && sheetMirror.sp.length
+      ? sheetMirror.sp.map((st) => (st && typeof st === 'object' ? { ...st } : {}))
+      : [{}];
     return {
       mv: 2,
-      sp: Array.isArray(sheetMirror.sp) && sheetMirror.sp.length ? sheetMirror.sp : [{}],
+      sp,
       blocks: sheetMirror.blocks
     };
   }
@@ -637,9 +851,12 @@ export function normalizeSheetMirrorPayload(sheetMirror) {
     if (obj.fg && obj.fg.toLowerCase() !== '#000000' && obj.fg.toLowerCase() !== '#111827') clean.fg = obj.fg;
     if (obj.b) clean.b = 1;
     if (obj.i) clean.i = 1;
-    if (obj.a === 'c' || obj.a === 'r') clean.a = obj.a;
+    if (obj.a === 'l' || obj.a === 'c' || obj.a === 'r') clean.a = obj.a;
     if (obj.v === 't' || obj.v === 'b') clean.v = obj.v;
-    if (obj.fs && obj.fs !== 10) clean.fs = obj.fs;
+    const fsNum = Number(obj.fs);
+    if (Number.isFinite(fsNum) && fsNum > 0) clean.fs = fsNum;
+    const ffStr = String(obj.ff || obj.fontFamily || '').trim();
+    if (ffStr) clean.ff = ffStr;
     if (obj.bd) clean.bd = obj.bd;
     const k = JSON.stringify(clean);
     if (paletteIdx.has(k)) return paletteIdx.get(k);
@@ -664,9 +881,14 @@ export function normalizeSheetMirrorPayload(sheetMirror) {
         const isPrice = cell.m === 1 || isPriceLikeText(cell.t);
         const sIdx = internStyle({
           bg: cell.bg || '',
+          fg: cell.fg || '',
           b: cell.b ? 1 : 0,
-          a: (ri < hr || isPrice) ? 'c' : '',
-          bd: 15
+          i: cell.i ? 1 : 0,
+          a: cell.a || ((ri < hr || isPrice) ? 'c' : ''),
+          v: cell.v || '',
+          fs: cell.fs,
+          ff: cell.ff || cell.fontFamily || '',
+          bd: cell.bd ?? 15
         });
         const out = { t: cell.t ?? '', c: cell.c };
         if (sIdx > 0) out.s = sIdx;
@@ -719,9 +941,13 @@ function applyCellStyle(td, styleObj, resolvedFg, cellCtx = {}) {
   else if (st.v === 'b') td.style.verticalAlign = 'bottom';
   else td.style.verticalAlign = 'middle';
 
-  if (st.fs && st.fs !== 10) {
-    const px = clamp(Math.round(Number(st.fs) * 1.1), 9, 18);
-    td.style.fontSize = `${px}px`;
+  const fsNum = Number(st.fs);
+  if (Number.isFinite(fsNum) && fsNum > 0) {
+    td.style.fontSize = `${fsNum}pt`;
+  }
+  const mappedFont = resolveMirrorFontFamily(st.ff || st.fontFamily);
+  if (mappedFont) {
+    td.style.fontFamily = mappedFont;
   }
 
   // Always keep clean subtle gridlines; emphasize explicit Sheet borders when bd mask is set
@@ -753,10 +979,11 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
     return { ...s, _resolvedFg: resolveReadableFg(bg, rawFg) };
   });
 
-  // Ensure rows are phantom-normalized and enforce HTML5 rowSpan-thead invariant defensively!
+  // Ensure rows are phantom-normalized, prune redundant empty columns, and enforce HTML5 rowSpan-thead invariant!
   const norm = normalizePhantomColumns(block.rows || [], block.cw || null);
-  const rows = norm.rows;
-  const rawCw = norm.colWidths;
+  const pruned = pruneRedundantEmptyColumns(norm.rows, norm.colWidths, resolvedPalette);
+  const rows = pruned.rows;
+  const rawCw = pruned.colWidths;
   const locked = lockHeaderRowSpan(rows, block.hr ?? block.headerRows ?? 0);
   const hr = locked.hr;
   const allHeaderInBody = Boolean(block.allHeader || locked.markAllHeaderInBody);
@@ -770,6 +997,7 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
 
   const table = doc.createElement('table');
   table.className = 'tt-sheet-table';
+  table.setAttribute('data-tt-mirror-exact', '1');
   const colgroup = doc.createElement('colgroup');
   table.appendChild(colgroup);
 
@@ -911,16 +1139,35 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
 
 /**
  * Mục 9 (Thẻ 7): Shared text_block renderer preserving exact Sheet \n breaks without auto-splitting hyphens.
+ * Relies on white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; for clean Mobile wrapping.
  */
 export function renderMirrorTextBlock(doc, lines = [], opts = {}) {
   const d = doc || globalThis.document;
   const tbBox = d.createElement('div');
   tbBox.className = opts.className || 'tt-mirror-text-block';
   for (const ln of (Array.isArray(lines) ? lines : [])) {
-    const cleaned = cleanMultiline(ln?.t ?? '');
+    const rawText = typeof ln === 'string' ? ln : (ln?.t ?? '');
+    const cleaned = cleanMultiline(rawText);
     if (!cleaned) continue;
     const p = d.createElement('p');
-    p.className = ln?.b ? 'tt-mt-line tt-mt-bold' : 'tt-mt-line';
+    const isSingleLine = !cleaned.includes('\n');
+    const isSubPlus = isSingleLine && /^\+\s/.test(cleaned);
+    const isDash = isSingleLine && /^[-•*]\s/.test(cleaned);
+    const cls = ['tt-mt-line'];
+    if (isSubPlus) cls.push('tt-mt-sub');
+    else if (isDash) cls.push('tt-mt-bullet');
+    if (ln && typeof ln === 'object' && ln.b) cls.push('tt-mt-bold');
+    p.className = cls.join(' ');
+    p.style.whiteSpace = 'pre-wrap';
+    p.style.overflowWrap = 'break-word';
+    p.style.wordBreak = 'normal';
+    if (ln && typeof ln === 'object') {
+      if (ln.i) p.style.fontStyle = 'italic';
+      const fsNum = Number(ln.fs);
+      if (Number.isFinite(fsNum) && fsNum > 0) p.style.fontSize = `${fsNum}pt`;
+      const mappedFont = resolveMirrorFontFamily(ln.ff || ln.fontFamily);
+      if (mappedFont) p.style.fontFamily = mappedFont;
+    }
     p.textContent = cleaned;
     tbBox.appendChild(p);
   }

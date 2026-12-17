@@ -602,6 +602,7 @@ export function transformMobilePeriodTable(tableModel, schema) {
 
 export function applyAutoFitColgroup(tableEl, schema, containerWidth) {
   if (!tableEl || !schema) return;
+  if (tableEl.getAttribute?.('data-tt-mirror-exact') === '1') return;
   const doc = tableEl.ownerDocument || globalThis.document;
   const boxW = Math.max(280, Number(containerWidth || schema.tableWidthPx || 800) || 800);
 
@@ -654,6 +655,7 @@ export function applyAutoFitColgroup(tableEl, schema, containerWidth) {
  */
 export function enhanceDomTableAutoFit(tableEl, options = {}) {
   if (!tableEl) return null;
+  if (tableEl.getAttribute?.('data-tt-mirror-exact') === '1') return null;
   const viewportMode = options.viewportMode || (
     (globalThis.innerWidth || 1024) <= 720 ? 'mobile' : 'desktop'
   );
