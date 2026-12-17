@@ -1,4 +1,5 @@
 {
   "WEB_APP_URL": "https://script.google.com/macros/s/AKfycbwzbNY_dWIADXQhgiltgGljh3fHMJCKL8FoJ0_XiM3FFnKwA0PBHElRF5Xe7n46ei0/exec",
-  "ACCESS_GATE_ENABLED": true
+  "ACCESS_GATE_ENABLED": true,
+  "TURNSTILE_SITE_KEY": "0x4AAAAAAGzkZaO-p11mKAMo"
 }

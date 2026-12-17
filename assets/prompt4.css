@@ -3521,3 +3521,4 @@ table[data-autofit="1"] tbody tr.tt-period-group-row th{
 .tt-png-preview-fig{margin:0;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:10px;padding:8px;text-align:center}
 .tt-png-preview-fig img{width:100%;height:auto;display:block;border-radius:6px}
 .tt-png-preview-fig figcaption{margin-top:6px;font-size:.8rem;color:#475569;font-weight:600}
+.tt-turnstile-box{margin:8px 0 4px;min-height:0}

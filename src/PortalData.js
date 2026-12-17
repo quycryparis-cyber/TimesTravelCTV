@@ -63,7 +63,8 @@ export function validConfig(raw){
  const url=raw.WEB_APP_URL.trim();
  if(url&&!endpointValid(url))throw Error('CONFIG_INVALID');
  if(url&&!raw.ACCESS_GATE_ENABLED)throw Error('CONFIG_GATE_REQUIRED');
- return {url,gate:Boolean(url),mode:url?'live':'demo'};
+ const turnstileSiteKey=typeof raw.TURNSTILE_SITE_KEY==='string'?raw.TURNSTILE_SITE_KEY.trim():'';
+ return {url,gate:Boolean(url),mode:url?'live':'demo',turnstileSiteKey};
 }
 export class PortalSource {
  constructor({endpoint,fetcher=(...args)=>globalThis.fetch(...args),storage,cacheStorage,idbCache=null,firestore=null,signalMs=25000}){

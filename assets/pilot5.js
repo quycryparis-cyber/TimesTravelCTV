@@ -376,11 +376,39 @@ export async function initP5(opts={}){
  // so Messenger/Zalo/mobile in-app browsers respond immediately to taps on all 4 tabs!
  const gateTabs=[...document.querySelectorAll('[data-gate-tab]')];
  const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code'),admin:$('tt-gate-admin')};
+ let tsWidgetId=null, tsScriptLoaded=false, cachedTurnstileSiteKey='';
+ async function mountTurnstileIfNeeded(){
+  if(!isEdgeOrigin())return;
+  const box=$('tt-turnstile-box');
+  if(!box)return;
+  if(!cachedTurnstileSiteKey){
+   try{
+    const r=await fetch('./config.json',{cache:'default'});
+    if(r.ok){const c=await r.json();cachedTurnstileSiteKey=String(c?.TURNSTILE_SITE_KEY||'').trim();}
+   }catch(_){}
+  }
+  if(!cachedTurnstileSiteKey)return;
+  const renderWidget=()=>{
+   if(typeof window.turnstile?.render!=='function')return;
+   if(tsWidgetId!==null){try{window.turnstile.reset(tsWidgetId);}catch(_){}return;}
+   tsWidgetId=window.turnstile.render(box,{sitekey:cachedTurnstileSiteKey,theme:'light'});
+  };
+  if(typeof window.turnstile?.render==='function'){renderWidget();return;}
+  if(!tsScriptLoaded){
+   tsScriptLoaded=true;
+   const sc=document.createElement('script');
+   sc.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+   sc.async=true;sc.defer=true;
+   sc.onload=renderWidget;
+   document.head.appendChild(sc);
+  }
+ }
  const showGateTab=tab=>{
   gateUserInteracting=true;
   for(const b of gateTabs)b.setAttribute('aria-selected',String(b.dataset.gateTab===tab));
   for(const [k,p] of Object.entries(gatePanels))if(p)p.hidden=k!==tab;
   say('tt-gate-status','');
+  if(tab==='code')mountTurnstileIfNeeded();
  };
  for(const b of gateTabs)b.onclick=e=>{e.preventDefault();e.stopPropagation();showGateTab(b.dataset.gateTab);};
  const gateRoot=$('tt-auth-gate');
@@ -417,12 +445,19 @@ export async function initP5(opts={}){
  try{const res=await fetch('./firebase-client-config.json',{cache:'default'});if(res.ok)raw=requestConfig(await res.json());}catch{raw=null;}
  client=raw?new RequestClient(raw,readGuest):new DemoWorkflowClient();
 
- // Auto-restore persisted session on page load (browserLocalPersistence or Google redirect result)
+ // Auto-restore persisted session on page load (browserLocalPersistence, Google redirect, or 90-day HttpOnly Edge cookie)
  try{
   await client.boot();
   const hasRedirectPending=Boolean(sessionStorage.getItem('tt_google_mode'));
   const redir=hasRedirectPending?await client.finishGoogleRedirect?.():null;
   if(redir?.error)say('tt-gate-status',authError(redir.error));
+  if(!client.auth?.currentUser&&isEdgeOrigin()&&typeof client.refreshEdgeSession==='function'){
+   const edgeRef=await client.refreshEdgeSession();
+   if(edgeRef?.ok&&edgeRef.vaultKey){
+    codeUnlocked=true;
+    document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:edgeRef.vaultKey,group:edgeRef.group||'general'}}));
+   }
+  }
   if(client.auth?.currentUser){
    const pendingMode=sessionStorage.getItem('tt_google_mode')||'';
    try{sessionStorage.removeItem('tt_google_mode');}catch(_){}
@@ -578,6 +613,7 @@ export async function initP5(opts={}){
     document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:res.vaultKey||'',group:res.group||'general'}}));
     state();
    }catch(err){
+    if(tsWidgetId!==null&&typeof window.turnstile?.reset==='function'){try{window.turnstile.reset(tsWidgetId);}catch(_){}}
     say('tt-gate-status',err?.status===429?'Bạn đã nhập sai quá 5 lần. Vui lòng thử lại sau 30 phút.':'Mã truy cập chưa đúng hoặc chưa vượt xác minh bảo mật.');
    }finally{setGateLoading(false);}
    return;
