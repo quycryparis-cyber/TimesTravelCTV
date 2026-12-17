@@ -378,8 +378,8 @@ function dataUrlToBytes(input) {
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   }
-  if (typeof Buffer !== 'undefined') {
-    return new Uint8Array(Buffer.from(b64, 'base64'));
+  if (typeof globalThis.Buffer !== 'undefined') {
+    return new Uint8Array(globalThis.Buffer.from(b64, 'base64'));
   }
   throw new Error('Base64 decoder unavailable');
 }
