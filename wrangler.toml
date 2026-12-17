@@ -1,12 +1,12 @@
 # Times Travel CTV v6.1 — Cloudflare Pages & Functions Configuration (0-Card Default)
-name = "timestravel-ctv"
-compatibility_date = "2025-12-01"
+name = "timestravelctv-app"
+compatibility_date = "2026-12-16"
 pages_build_output_dir = "."
 
 # KV Namespace for Edge Rate-Limiting (5 strikes = 30 min lock) & Ticket Anti-Spam
 [[kv_namespaces]]
 binding = "TT_SEC_KV"
-id = "REPLACE_WITH_CLOUDFLARE_KV_NAMESPACE_ID"
+id = "699271a05fbe4b6682d141cb354be780"
 
 # Optional Dual-Storage R2 Binding (Decision A2/W2-A3: keep commented for 0-Card mode;
 # uncomment & set MEDIA_DRIVER="r2" or "dual" in Cloudflare Secrets whenever R2 10GB is activated)

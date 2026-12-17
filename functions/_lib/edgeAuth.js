@@ -290,7 +290,7 @@ export function isAllowedOrigin(origin, env = {}) {
   if (!origin) return true; // Same-origin navigations or non-CORS requests
   const prod = String(env.PUBLIC_ORIGIN || PROD_ORIGIN).replace(/\/$/, '');
   if (origin === prod) return true;
-  if (/^https:\/\/[a-z0-9-]+\.timestravel-ctv\.pages\.dev$/i.test(origin)) return true;
+  if (/^https:\/\/(?:[a-z0-9-]+\.)?(?:timestravelctv-app|timestravel-ctv)\.pages\.dev$/i.test(origin)) return true;
   if (/^http:\/\/localhost(?::\d+)?$/i.test(origin) || /^http:\/\/127\.0\.0\.1(?::\d+)?$/i.test(origin)) return true;
   return false;
 }

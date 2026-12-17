@@ -11,7 +11,7 @@ export async function onRequest(context) {
   const url = new URL(request.url);
 
   // 1. Canonical 301 redirect from bare pages.dev production host -> ctv.timestravel.vn
-  if (url.hostname === 'timestravel-ctv.pages.dev') {
+  if (url.hostname === 'timestravelctv-app.pages.dev' || url.hostname === 'timestravel-ctv.pages.dev') {
     const prodBase = String(env?.PUBLIC_ORIGIN || PROD_ORIGIN).replace(/\/$/, '');
     return Response.redirect(`${prodBase}${url.pathname}${url.search}`, 301);
   }
