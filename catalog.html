@@ -176,8 +176,8 @@
   <a class="action soft" href="./#catalog" data-route="catalog">Danh mục KS</a>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="inventory"><span>Quỹ phòng</span><b class="tt-nav-cnt" id="nav-cnt-inv">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="voucher"><span>Commit / Voucher</span><b class="tt-nav-cnt" id="nav-cnt-voucher">0</b></button>
+  <a class="action soft" href="./#stay" data-route="stay">Tra kỳ nghỉ</a>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="landtours"><span>Landtour &amp; Tour trọn gói</span><b class="tt-nav-cnt" id="nav-cnt-lt">0</b></button>
-  <a class="action soft" href="./#stay" data-route="stay">Tra theo kỳ nghỉ</a>
   <button class="action soft" type="button" id="p6-chat-open" hidden>Trợ lý AI</button>
   <button class="action soft" type="button" id="tt-landtour-write-open" hidden>Viết bài Landtour / Tour</button>
   <button class="action soft" type="button" id="tt-ctv-approve-open" hidden>Duyệt CTV &amp; Đơn hàng</button>
@@ -272,7 +272,18 @@
  <dialog id="p4-manual" class="compare-dialog" aria-labelledby="manual-title"><header class="dialog-head"><h2 id="manual-title">Sao chép thủ công</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body"><label for="p4-clipboard">Nội dung sao chép</label><textarea id="p4-clipboard" readonly></textarea><button id="p4-select-all" class="action soft" type="button">Chọn toàn bộ</button></div></dialog>
  <dialog id="p4-request" class="compare-dialog" aria-labelledby="request-title"><header class="dialog-head"><h2 id="request-title">Soạn &amp; gửi yêu cầu kiểm tra phòng</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body"><label for="p4-request-text">Nội dung gửi Sales</label><textarea id="p4-request-text"></textarea><div class="p4controls"><button id="p4-copy-request" class="action soft" type="button">Sao chép yêu cầu</button></div><form id="p5-send-form" class="p4input p5-send-box" hidden>
   <h3>Gửi trực tiếp về Sales phụ trách</h3>
-  <div class="p4grid"><label>Tên liên hệ<input name="name" autocomplete="name" maxlength="80" required></label><label>SĐT / Zalo liên hệ<input name="phone" type="tel" autocomplete="tel" maxlength="24" required></label><label>Zalo riêng (nếu có)<input name="zalo" type="tel" maxlength="24"></label><label>Email (nếu có)<input name="email" type="email" maxlength="254"></label></div>
+  <div id="p5-contact-summary" class="p5-contact-card" hidden>
+   <div class="p5-contact-card-info"><strong id="p5-contact-summary-name"></strong><small id="p5-contact-summary-meta"></small></div>
+   <button type="button" id="p5-contact-edit-btn" class="action soft">Sửa</button>
+  </div>
+  <div id="p5-contact-fields" class="p4grid">
+   <label>Tên liên hệ<input name="name" autocomplete="name" maxlength="80" required></label>
+   <label>SĐT / Zalo liên hệ<input name="phone" type="tel" autocomplete="tel" maxlength="24" required></label>
+   <label>Email (không bắt buộc)<input name="email" type="email" maxlength="254"></label>
+  </div>
+  <div id="p5-sales-override-wrap" class="p5-sales-override-row">
+   <label>Người nhận yêu cầu này (không đổi Sales phụ trách gốc)<select id="p5-sales-override" name="salesOverrideEmail"><option value="">Mặc định (Sales phụ trách / Chờ phân công)</option></select></label>
+  </div>
   <div class="p4controls"><button type="submit" class="action p4primary">Gửi yêu cầu kiểm tra</button></div>
   <p id="p5-send-status" role="status" class="p4note"></p>
   <p id="p5-invite" hidden><button id="p5-account-invite" class="action soft" type="button">Đăng ký tài khoản CTV</button></p>

@@ -910,6 +910,24 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
 }
 
 /**
+ * Mục 9 (Thẻ 7): Shared text_block renderer preserving exact Sheet \n breaks without auto-splitting hyphens.
+ */
+export function renderMirrorTextBlock(doc, lines = [], opts = {}) {
+  const d = doc || globalThis.document;
+  const tbBox = d.createElement('div');
+  tbBox.className = opts.className || 'tt-mirror-text-block';
+  for (const ln of (Array.isArray(lines) ? lines : [])) {
+    const cleaned = cleanMultiline(ln?.t ?? '');
+    if (!cleaned) continue;
+    const p = d.createElement('p');
+    p.className = ln?.b ? 'tt-mt-line tt-mt-bold' : 'tt-mt-line';
+    p.textContent = cleaned;
+    tbBox.appendChild(p);
+  }
+  return tbBox;
+}
+
+/**
  * Instant (<2ms, 0 reflow) markup update across all m:1 price cells inside a container.
  */
 export function applyMarkupToMirrorContainer(container, markupDelta) {

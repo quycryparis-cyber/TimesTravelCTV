@@ -97,7 +97,9 @@ export function classifyStaffGroup(member) {
   if (isBackOffice) return { rank: 3, key: 'backoffice', label: 'Điều hành, Kế toán & Back Office' };
   const isSales = /\b(?:sales|kinh\s*doanh|ticketing|booking)\b/i.test(role);
   if (isSales) {
-    const subRank = /director\s*of\s*sales/i.test(role) ? 1 : (/sales\s*manager/i.test(role) ? 2 : 3);
+    // Mục 8 (Thẻ 7): Đưa Bùi Thị Thúy Chinh (Director of Sales) xuống cuối mục Đội ngũ Sales mặc định
+    const isChinhOrDos = /director\s*of\s*sales/i.test(role) || /bùi\s*thị\s*th[úu]y\s*chinh/i.test(String(member?.name || ''));
+    const subRank = isChinhOrDos ? 99 : (/sales\s*manager/i.test(role) ? 1 : 2);
     return { rank: 1, subRank, key: 'sales', label: 'Đội ngũ Sales (Hỏi phòng & Báo giá)' };
   }
   const isLeadership = /\b(?:founder|ceo|dos|giám\s*đốc|giam\s*doc)\b/i.test(role);
@@ -110,6 +112,11 @@ export function sortStaffDirectory(staff = []) {
     const ga = classifyStaffGroup(a);
     const gb = classifyStaffGroup(b);
     if (ga.rank !== gb.rank) return ga.rank - gb.rank;
+    const hasOrdA = Number.isFinite(Number(a?.sortOrder)) && a?.sortOrder !== '' && a?.sortOrder !== null && a?.sortOrder !== undefined;
+    const hasOrdB = Number.isFinite(Number(b?.sortOrder)) && b?.sortOrder !== '' && b?.sortOrder !== null && b?.sortOrder !== undefined;
+    if (hasOrdA && hasOrdB && Number(a.sortOrder) !== Number(b.sortOrder)) {
+      return Number(a.sortOrder) - Number(b.sortOrder);
+    }
     if ((ga.subRank || 9) !== (gb.subRank || 9)) return (ga.subRank || 9) - (gb.subRank || 9);
     return (Number(a?.stt) || 999) - (Number(b?.stt) || 999);
   });
@@ -477,13 +484,21 @@ export class FirestoreCatalog {
     return next;
   }
 
-  /* ===== Portal Orders with Sales / Super Admin Routing ===== */
+  /* ===== Portal Orders with Sales / Unassigned Queue Routing (Mục 7 Thẻ 7) ===== */
   async createPortalOrder(order, idToken = null) {
-    const id = order.orderId || ('ord_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
+    const clientRequestId = String(order.clientRequestId || '').trim();
+    const id = clientRequestId || order.orderId || ('ord_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
     const now = new Date().toISOString();
-    const assignedSalesEmail = String(order.assignedSalesEmail || SUPER_ADMIN_EMAIL).trim().toLowerCase() || SUPER_ADMIN_EMAIL;
+    const rawEmail = String(order.assignedSalesEmail || '').trim().toLowerCase();
+    const assignmentStatus = order.assignmentStatus || (rawEmail ? 'ASSIGNED' : 'UNASSIGNED');
+    const assignedSalesEmail = assignmentStatus === 'UNASSIGNED' ? '' : rawEmail;
+    const assignedSalesName = assignmentStatus === 'UNASSIGNED'
+      ? 'Chờ phân công'
+      : String(order.assignedSalesName || (assignedSalesEmail === SUPER_ADMIN_EMAIL ? 'Quản trị viên tối cao' : assignedSalesEmail));
+    const salesOverrideMode = String(order.salesOverrideMode || (assignmentStatus === 'UNASSIGNED' ? 'UNASSIGNED' : 'ASSIGNED'));
     const doc = {
       orderId: id,
+      clientRequestId: clientRequestId || id,
       orderCode: order.orderCode || ('TT-' + String(Date.now()).slice(-6)),
       ctvType: order.ctvType || (order.ctvUid ? 'REGISTERED' : 'ACCESS_CODE'),
       ctvUid: String(order.ctvUid || ''),
@@ -491,7 +506,9 @@ export class FirestoreCatalog {
       ctvName: String(order.ctvName || ''),
       ctvPhone: String(order.ctvPhone || ''),
       assignedSalesEmail,
-      assignedSalesName: String(order.assignedSalesName || (assignedSalesEmail === SUPER_ADMIN_EMAIL ? 'Quản trị viên tối cao' : assignedSalesEmail)),
+      assignedSalesName,
+      assignmentStatus,
+      salesOverrideMode,
       hotelId: String(order.hotelId || ''),
       hotelName: String(order.hotelName || ''),
       summary: String(order.summary || '').slice(0, 2000),

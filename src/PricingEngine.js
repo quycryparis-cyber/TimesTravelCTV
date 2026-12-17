@@ -365,11 +365,386 @@ export function summarizeSeasonLabel(colLabel){
  if(head&&head.length>=2&&head.length<=48)return head;
  return raw.length<=42?raw:raw.slice(0,42).trim()+'…';
 }
+export function classifyProgramAllotmentNeed(programTitle = '', programKind = '') {
+ const k = String(programKind || '').trim().toLowerCase();
+ if (['commit', 'voucher', 'promotion', 'promo', 'ctkm', 'top_account'].includes(k)) return true;
+ const t = normFold(programTitle);
+ if (!t) return false;
+ return /\b(?:CTKM|PROMOTION|PROMO|KHUYEN\s*MAI|COMMIT(?:\s*202\d)?|VOUCHER|FLASH\s*SALE|UU\s*DAI\s*DAC\s*BIET)\b/.test(t);
+}
+
+const RAW_AGE_TOKEN_RE = /^\s*(\d{1,2})\s*$/;
+
+export function parseAndValidateChildAges(rawAgesInput, declaredChildrenCount = 0) {
+ const declared = Math.max(0, Number.isInteger(Number(declaredChildrenCount)) ? Number(declaredChildrenCount) : 0);
+ let rawTokens = [];
+ if (Array.isArray(rawAgesInput)) {
+  rawTokens = rawAgesInput.map(x => (x === null || x === undefined) ? '' : String(x));
+ } else if (typeof rawAgesInput === 'string') {
+  const trimmed = rawAgesInput.trim();
+  rawTokens = trimmed ? rawAgesInput.split(/[,;\n]+/) : [];
+ }
+
+ if (declared === 0) {
+  if (!rawTokens.length) return { status: 'NONE', ages: [], declaredCount: 0, invalidTokens: [] };
+  // If user typed ages while declared=0, respect declared=0 as no children unless caller passed ages directly
+  return { status: 'NONE', ages: [], declaredCount: 0, invalidTokens: [] };
+ }
+
+ const ages = [];
+ const invalidTokens = [];
+ for (const tok of rawTokens) {
+  const s = String(tok);
+  const m = RAW_AGE_TOKEN_RE.exec(s);
+  if (!m) {
+   invalidTokens.push(s);
+   continue;
+  }
+  const n = Number(m[1]);
+  if (!Number.isInteger(n) || n < 0 || n > 17) {
+   invalidTokens.push(s);
+   continue;
+  }
+  ages.push(n);
+ }
+
+ if (invalidTokens.length > 0 || ages.length !== declared) {
+  return { status: 'INCOMPLETE', ages, declaredCount: declared, invalidTokens };
+ }
+ return { status: 'COMPLETE', ages, declaredCount: declared, invalidTokens: [] };
+}
+
+const CHILD_POLICY_AMBIGUOUS_RE = /\b(?:GIUONG\s*PHU|EXTRA\s*BED|NGU\s*CHUNG|KHONG\s*GIUONG|BE\s*THU\s*2|TRE\s*THU\s*2|TUY\s*CHON|HOAC|CUOI\s*TUAN|LE\s*TET|CAO\s*DIEM|THAP\s*DIEM|AN\s*SANG\s*RIENG|PHU\s*THU\s*THEM|TIEC\s*TOI|GALA)\b/i;
+
+export function parseStrictChildPolicyBands(policyLines = []) {
+ const lines = Array.isArray(policyLines) ? policyLines.map(x => String(typeof x === 'string' ? x : (x?.text || '')).trim()).filter(Boolean) : [];
+ if (!lines.length) return null;
+
+ // Fail-Closed Gate: reject whole text parser if any child policy line contains ambiguous/multi-branch keywords
+ for (const ln of lines) {
+  const f = normFold(ln);
+  if (/(?:TRE\s*EM|BE|TUOI|CHILD)/.test(f) && CHILD_POLICY_AMBIGUOUS_RE.test(f)) {
+   return null;
+  }
+  // Reject price ranges like "300.000 - 500.000"
+  if (/(?:TRE\s*EM|BE|TUOI|CHILD)/.test(f) && /\d{2,3}[.,]\d{3}\s*[-–—]\s*\d{2,3}[.,]\d{3}/.test(ln)) {
+   return null;
+  }
+ }
+
+ const bands = [];
+ for (const ln of lines) {
+  const f = normFold(ln);
+  if (!/(?:TRE\s*EM|TRE|BE|TUOI|CHILD)/.test(f)) continue;
+
+  let minAge = null, maxAge = null;
+  const mUnder = /(?:DUOI|NHO\s*HON|<)\s*(\d{1,2})\s*TUOI/.exec(f);
+  const mRange = /(?:TU\s*)?(\d{1,2})\s*(?:[-–—]|DEN|TO)\s*(?:DUOI\s*)?(\d{1,2})\s*TUOI/.exec(f);
+  if (mUnder) {
+   const u = Number(mUnder[1]);
+   if (u >= 1 && u <= 18) { minAge = 0; maxAge = u - 1; }
+  } else if (mRange) {
+   const a = Number(mRange[1]), b = Number(mRange[2]);
+   const isExclusiveUpper = /DEN\s*DUOI\s*\d/.test(f);
+   const hi = isExclusiveUpper ? b - 1 : b;
+   if (a >= 0 && hi >= a && hi <= 17) { minAge = a; maxAge = hi; }
+  }
+  if (minAge === null || maxAge === null) continue;
+
+  const isFree = /\b(?:MIEN\s*PHI|FREE|0\s*(?:D|VND))\b/.test(f) && !/[1-9]\d{1,2}[.,]\d{3}/.test(ln);
+  if (isFree) {
+   bands.push({ minAge, maxAge, amount: 0, unit: 'VND/child/night', free: true });
+   continue;
+  }
+
+  // Must specify exact single numeric VND amount per child/night
+  const amtMatches = [...ln.matchAll(/(\d{1,3}(?:[.,]\d{3})+)\s*(?:đ|d|vnđ|vnd)?/gi)];
+  if (amtMatches.length !== 1) return null;
+  const amt = Number(amtMatches[0][1].replace(/[.,]/g, ''));
+  const hasPerNight = /(?:\/\s*(?:TRE|BE|NGUOI|KHACH|PAX)\s*\/\s*DEM|\/\s*DEM|\/\s*NIGHT)/i.test(f);
+  if (!hasPerNight || !integer(amt, 10000, limit)) return null;
+  bands.push({ minAge, maxAge, amount: amt, unit: 'VND/child/night', free: false });
+ }
+
+ if (!bands.length) return null;
+ // Validate zero overlap between bands
+ bands.sort((a, b) => a.minAge - b.minAge || a.maxAge - b.maxAge);
+ for (let i = 1; i < bands.length; i++) {
+  if (bands[i].minAge <= bands[i - 1].maxAge) return null;
+ }
+ return bands;
+}
+
+export function evaluateChildSurcharges({
+ declaredChildren = 0,
+ rawChildAges = [],
+ nights = 1,
+ structuredBands = null,
+ defaultChildUnit = 'VND/child/night',
+ policyLines = [],
+ allowTextParser = true
+} = {}) {
+ const nightCount = integer(nights, 1, 31) ? nights : 1;
+ const ageCheck = parseAndValidateChildAges(rawChildAges, declaredChildren);
+ if (ageCheck.status === 'NONE') {
+  return { status: 'NONE', ages: [], childSurchargeTotal: 0, perNightChildTotal: 0, allFree: false, breakdown: [], note: '', source: 'none' };
+ }
+ if (ageCheck.status !== 'COMPLETE') {
+  return { status: 'UNCONFIRMED', ages: ageCheck.ages, childSurchargeTotal: null, perNightChildTotal: null, allFree: false, breakdown: [], note: 'Chưa gồm phụ thu trẻ em, nếu có', reason: 'INCOMPLETE_AGES', source: 'none' };
+ }
+
+ const hasStructured = Array.isArray(structuredBands) && structuredBands.length > 0;
+ const bands = hasStructured ? structuredBands : (allowTextParser ? parseStrictChildPolicyBands(policyLines) : null);
+ const source = hasStructured ? 'structured' : (bands ? 'strict_text' : 'none');
+ if (!Array.isArray(bands) || !bands.length) {
+  return { status: 'UNCONFIRMED', ages: ageCheck.ages, childSurchargeTotal: null, perNightChildTotal: null, allFree: false, breakdown: [], note: 'Chưa gồm phụ thu trẻ em, nếu có', reason: 'NO_POLICY_BANDS', source };
+ }
+
+ const breakdown = [];
+ let perNightChildTotal = 0;
+ for (const age of ageCheck.ages) {
+  const matched = bands.filter(b =>
+   integer(b?.minAge, 0, 17) &&
+   integer(b?.maxAge, b.minAge, 17) &&
+   age >= b.minAge && age <= b.maxAge &&
+   integer(b?.amount, 0, limit) &&
+   (b.unit ?? defaultChildUnit) === 'VND/child/night'
+  );
+  if (matched.length !== 1) {
+   return { status: 'UNCONFIRMED', ages: ageCheck.ages, childSurchargeTotal: null, perNightChildTotal: null, allFree: false, breakdown: [], note: 'Chưa gồm phụ thu trẻ em, nếu có', reason: 'AGE_OUT_OF_BAND_OR_AMBIGUOUS', source };
+  }
+  const amt = matched[0].amount;
+  perNightChildTotal += amt;
+  breakdown.push({ age, perNight: amt, total: amt * nightCount, free: amt === 0 });
+ }
+
+ const childSurchargeTotal = perNightChildTotal * nightCount;
+ const allFree = childSurchargeTotal === 0;
+ return {
+  status: 'CONFIRMED',
+  ages: ageCheck.ages,
+  childSurchargeTotal,
+  perNightChildTotal,
+  allFree,
+  breakdown,
+  note: allFree ? '0 đ (Miễn phí theo chính sách)' : '',
+  source
+ };
+}
+
+function isMealPlanTierLabel(lblNorm) {
+ return /\b(?:RO|BB|HB|FB|AI|ROOM\s*ONLY|BED\s*&\s*BREAKFAST|HALF\s*BOARD|FULL\s*BOARD|ALL\s*INCLUSIVE|AN\s*SANG|AN\s*2\s*BUA|AN\s*3\s*BUA)\b/.test(lblNorm);
+}
+
+function resolveNightRateWithConflictCheck(hits, t) {
+ const ranked = hits.map(({ r, period }) => {
+  const wc = Array.isArray(period?.weekdayCodes) ? period.weekdayCodes : [];
+  const hasWeekday = (wc.length > 0 && wc.length < 7) ? 1 : 0;
+  const spanDays = coveringSpanLengthDays(t, period);
+  const lblN = normFold(r?.colLabel || '');
+  const isPeakHol = /\b(?:LE\s*TET|NGAY\s*LE|DINH\s*DIEM|PEAK|FESTIVE|HOLIDAY|NOEL|GIAO\s*THUA|GIANG\s*SINH|CAO\s*DIEM)\b/.test(lblN) ? 1 : 0;
+  // 3 explicit specificity tiers: PEAK_EXACT (3) > DOW_SCOPED (2) > BASE_RANGE (1)
+  const tier = isPeakHol ? 3 : (hasWeekday ? 2 : 1);
+  return { r, tier, hasWeekday, spanDays, isPeakHol, lblN, amount: Number(r?.amount || 0) };
+ });
+ ranked.sort((a, b) => {
+  if (b.hasWeekday !== a.hasWeekday) return b.hasWeekday - a.hasWeekday;
+  if (a.spanDays !== b.spanDays) return a.spanDays - b.spanDays;
+  if (b.isPeakHol !== a.isPeakHol) return b.isPeakHol - a.isPeakHol;
+  return a.amount - b.amount;
+ });
+ const top = ranked[0];
+ const sameScope = ranked.filter(x =>
+  x.hasWeekday === top.hasWeekday &&
+  x.spanDays === top.spanDays &&
+  x.isPeakHol === top.isPeakHol
+ );
+ const distinctAmounts = new Set(sameScope.map(x => x.amount));
+ if (distinctAmounts.size > 1) {
+  // Meal-plan tiers (BB vs HB vs AI) at the same date scope are intentional distinct packages, NOT conflicting errors
+  const allDistinctMealTiers = sameScope.every(x => isMealPlanTierLabel(x.lblN));
+  if (!allDistinctMealTiers) {
+   return { conflict: true, rate: null, conflictingRates: sameScope.map(x => x.r) };
+  }
+ }
+ return { conflict: false, rate: top.r, conflictingRates: [] };
+}
+
+export function buildPublicQuoteViewModel({
+ hotelName = '',
+ stars = null,
+ address = '',
+ province = '',
+ roomName = '',
+ programTitle = '',
+ programKind = '',
+ fromDate = '',
+ toDate = '',
+ nights = 1,
+ rooms = 1,
+ adults = 2,
+ declaredChildren = 0,
+ rawChildAges = [],
+ rateStatus = 'EXACT',
+ roomTotal = 0,
+ roomPerNight = 0,
+ nightBreakdown = null,
+ isVilla = false,
+ customClientTotal = 0,
+ structuredChildBands = null,
+ defaultChildUnit = 'VND/child/night',
+ childPolicyLines = [],
+ allowChildTextParser = true,
+ needsSalesAllotmentCheck = null,
+ missingDates = [],
+ conflictDates = []
+} = {}) {
+ // SECURITY BOUNDARY: ViewModel contains ZERO internal CTV/NET/markup fields!
+ const safeNights = integer(nights, 1, 31) ? nights : 1;
+ const safeRooms = integer(rooms, 1, 30) ? rooms : 1;
+ const safeAdults = integer(adults, 1, 200) ? adults : 2;
+ const safeDeclaredChildren = Math.max(0, Number.isInteger(Number(declaredChildren)) ? Number(declaredChildren) : 0);
+ const needSalesCheck = needsSalesAllotmentCheck !== null
+  ? Boolean(needsSalesAllotmentCheck)
+  : classifyProgramAllotmentNeed(programTitle, programKind);
+ const hasCustomTotal = Number.isSafeInteger(customClientTotal) && customClientTotal > 0;
+ const effectiveStatus = hasCustomTotal && rateStatus !== 'CONFLICT' ? 'EXACT' : String(rateStatus || 'NO_RATE_FOR_DATES');
+
+ const childEval = evaluateChildSurcharges({
+  declaredChildren: safeDeclaredChildren,
+  rawChildAges,
+  nights: safeNights,
+  structuredBands: structuredChildBands,
+  defaultChildUnit,
+  policyLines: childPolicyLines,
+  allowTextParser: allowChildTextParser
+ });
+
+ const validRoomTotal = effectiveStatus === 'EXACT'
+  ? (hasCustomTotal ? customClientTotal : (Number.isSafeInteger(roomTotal) && roomTotal > 0 ? roomTotal : 0))
+  : 0;
+ const validRoomPerNight = validRoomTotal > 0
+  ? (Number.isSafeInteger(roomPerNight) && roomPerNight > 0 ? roomPerNight : Math.round(validRoomTotal / (safeRooms * safeNights)))
+  : 0;
+
+ const unit = isVilla ? 'villa/đêm' : 'phòng/đêm';
+ const unitNoun = isVilla ? 'villa' : 'phòng';
+
+ const fmtMoney = n => Number.isSafeInteger(n) ? new Intl.NumberFormat('vi-VN').format(n) + ' đ' : '';
+ const pricingLines = [];
+ let showRoomTotal = false;
+ let showGrandTotal = false;
+ let grandTotal = null;
+ let childSurchargeTotal = null;
+ let statusNote = '';
+
+ if (effectiveStatus !== 'EXACT' || validRoomTotal <= 0) {
+  // Mục 13: thiếu dù 1 đêm, hết hạn hoặc dữ liệu mâu thuẫn -> KHÔNG hiện bất kỳ con số tổng nào!
+  showRoomTotal = false;
+  showGrandTotal = false;
+  grandTotal = null;
+  if (effectiveStatus === 'CONFLICT') {
+   statusNote = 'Dữ liệu giá có mâu thuẫn cho giai đoạn chọn — vui lòng liên hệ Sales kiểm tra.';
+  } else if (effectiveStatus === 'EXPIRED_PROGRAM') {
+   statusNote = 'Chương trình đã hết hiệu lực — vui lòng liên hệ Sales kiểm tra bảng giá mới.';
+  } else if (effectiveStatus === 'PARTIAL') {
+   statusNote = 'Thiếu giá cho một số đêm trong kỳ ở — vui lòng liên hệ Sales kiểm tra.';
+  } else {
+   statusNote = 'Chưa có giá áp dụng cho giai đoạn chọn — vui lòng liên hệ Sales kiểm tra.';
+  }
+  pricingLines.push(statusNote);
+  if (needSalesCheck) pricingLines.push('Liên hệ Sales kiểm quỹ');
+ } else {
+  showRoomTotal = true;
+  const hasMultiTier = Array.isArray(nightBreakdown) && nightBreakdown.length > 1 && !hasCustomTotal;
+  if (hasMultiTier) {
+   pricingLines.push('Chi tiết đơn giá theo ngày:');
+   for (const seg of nightBreakdown) {
+    const segRange = seg.from === seg.to ? seg.from : `${seg.from} – ${seg.to}`;
+    const lblStr = seg.label ? ` · ${seg.label}` : '';
+    pricingLines.push(`- ${seg.rangeDisplay || segRange} (${seg.nights} đêm${lblStr}): ${fmtMoney(seg.sellingPerNight)}/${unit}`);
+   }
+  } else if (validRoomPerNight > 0) {
+   pricingLines.push(`Đơn giá: ${fmtMoney(validRoomPerNight)}/${unit}`);
+  }
+
+  if (childEval.status === 'NONE') {
+   showGrandTotal = true;
+   grandTotal = validRoomTotal;
+   pricingLines.push(`Tiền phòng: ${fmtMoney(validRoomTotal)}`);
+   pricingLines.push(`Tổng tiền trọn gói: ${fmtMoney(grandTotal)}`);
+  } else if (childEval.status === 'CONFIRMED') {
+   childSurchargeTotal = childEval.childSurchargeTotal;
+   grandTotal = validRoomTotal + childSurchargeTotal;
+   showGrandTotal = true;
+   pricingLines.push(`Tiền phòng: ${fmtMoney(validRoomTotal)}`);
+   pricingLines.push(`Phụ thu trẻ em: ${childEval.allFree ? '0 đ (Miễn phí theo chính sách)' : fmtMoney(childSurchargeTotal)}`);
+   pricingLines.push(`Tổng tiền (đã gồm phụ thu trẻ em): ${fmtMoney(grandTotal)}`);
+  } else {
+   // Mục 12: Chưa đủ căn cứ tính phụ thu trẻ em -> CHỈ hiện Tiền phòng + Chưa gồm phụ thu trẻ em, nếu có; CẤM gọi là "Tổng tiền trọn gói"!
+   showGrandTotal = false;
+   grandTotal = null;
+   pricingLines.push(`Tiền phòng: ${fmtMoney(validRoomTotal)}`);
+   pricingLines.push('Chưa gồm phụ thu trẻ em, nếu có');
+  }
+
+  // Mục 13: Tách trực giao kiểm quỹ Sales cho CTKM / Commit 2027 / Commit 2026-Voucher
+  if (needSalesCheck) {
+   pricingLines.push('Liên hệ Sales kiểm quỹ');
+  }
+ }
+
+ return {
+  hotelName,
+  stars,
+  address,
+  province,
+  roomName,
+  programTitle,
+  programKind,
+  fromDate,
+  toDate,
+  nights: safeNights,
+  rooms: safeRooms,
+  adults: safeAdults,
+  declaredChildren: safeDeclaredChildren,
+  childAges: childEval.ages,
+  unit,
+  unitNoun,
+  rateStatus: effectiveStatus,
+  showRoomTotal,
+  roomTotal: showRoomTotal ? validRoomTotal : null,
+  roomPerNight: showRoomTotal ? validRoomPerNight : null,
+  childSurchargeStatus: childEval.status,
+  childSurchargeTotal,
+  childSurchargeAllFree: childEval.allFree,
+  childSurchargeBreakdown: childEval.breakdown,
+  childSurchargeNote: childEval.note,
+  showGrandTotal,
+  grandTotal,
+  needsSalesAllotmentCheck: needSalesCheck,
+  missingDates: Array.isArray(missingDates) ? [...missingDates] : [],
+  conflictDates: Array.isArray(conflictDates) ? [...conflictDates] : [],
+  statusNote,
+  pricingLines
+ };
+}
+
 export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts={}){
  const tStart=stamp(fromIso), tEnd=stamp(toIso);
  const len=(tStart!==null&&tEnd!==null)?Math.round((tEnd-tStart)/DAY):0;
  const nights=integer(len,1,31)?Array.from({length:len},(_,i)=>iso(tStart+DAY*i)):[];
  const programTitle=String(opts?.programTitle||'');
+ const programKind=String(opts?.programKind||'');
+ const needsSalesAllotmentCheck=classifyProgramAllotmentNeed(programTitle, programKind);
+ if(opts?.expired===true){
+  return {
+   status:'EXPIRED_PROGRAM',nights:[],matchedCount:0,totalNights:nights.length,
+   missingDates:nights,conflictDates:[],baseTotalPerRoom:0,minNightRate:0,maxNightRate:0,
+   isUniformRate:false,segments:[],unit:opts?.isVilla?'VND/villa/night':'VND/room/night',
+   needsSalesAllotmentCheck
+  };
+ }
  const stayPeriodText=String(opts?.stayPeriod||'');
  const stayWindows=extractExplicitWindows(programTitle + '\n' + stayPeriodText);
  const isVilla=Boolean(opts?.isVilla);
@@ -393,23 +768,31 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts={}){
 
  const nightResults=[];
  const missingDates=[];
+ const conflictDates=[];
  for(const date of nights){
   const t=stamp(date);
   if(isAllYearFlat){
    const r=prepared[0].r;
-   nightResults.push({date,matched:true,amount:r.amount,colLabel:r.colLabel||'',seasonLabel:summarizeSeasonLabel(r.colLabel),unit:r.unit||defaultUnit});
+   nightResults.push({date,matched:true,conflict:false,amount:r.amount,colLabel:r.colLabel||'',seasonLabel:summarizeSeasonLabel(r.colLabel),unit:r.unit||defaultUnit});
    continue;
   }
   const hits=prepared.filter(x=>covers(t,x.period)===true);
   if(!hits.length){
    missingDates.push(date);
-   nightResults.push({date,matched:false,amount:null,colLabel:'',seasonLabel:'',unit:defaultUnit});
+   nightResults.push({date,matched:false,conflict:false,amount:null,colLabel:'',seasonLabel:'',unit:defaultUnit});
    continue;
   }
-  const best=pickMostSpecificMatchingRate(hits,t);
+  const resolved=resolveNightRateWithConflictCheck(hits,t);
+  if(resolved.conflict){
+   conflictDates.push(date);
+   nightResults.push({date,matched:false,conflict:true,amount:null,colLabel:'',seasonLabel:'',unit:defaultUnit});
+   continue;
+  }
+  const best=resolved.rate;
   nightResults.push({
    date,
    matched:true,
+   conflict:false,
    amount:best.amount,
    colLabel:best.colLabel||'',
    seasonLabel:summarizeSeasonLabel(best.colLabel),
@@ -419,8 +802,9 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts={}){
 
  const matchedNights=nightResults.filter(x=>x.matched);
  const status=!nights.length?'NO_RATE_FOR_DATES'
+  :(conflictDates.length>0?'CONFLICT'
   :(matchedNights.length===nights.length?'EXACT'
-  :(matchedNights.length>0?'PARTIAL':'NO_RATE_FOR_DATES'));
+  :(matchedNights.length>0?'PARTIAL':'NO_RATE_FOR_DATES')));
 
  const segments=[];
  for(const n of matchedNights){
@@ -446,12 +830,14 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts={}){
   matchedCount:matchedNights.length,
   totalNights:nights.length,
   missingDates,
+  conflictDates,
   baseTotalPerRoom,
   minNightRate,
   maxNightRate,
   isUniformRate,
   segments,
-  unit
+  unit,
+  needsSalesAllotmentCheck
  };
 }
 

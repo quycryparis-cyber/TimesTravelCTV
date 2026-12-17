@@ -41,7 +41,9 @@ test('v3.5 Staff Directory: Sales ranked FIRST, Directors second, OP/Accountant/
   for (const s of first13) {
     assert.equal(classifyStaffGroup(s).key, 'sales', `Expected sales in top 13, got: ${s.name} — ${s.role}`);
   }
-  assert.match(first13[0].role, /Director of Sales/i);
+  // Mục 8 (Thẻ 7): Bùi Thị Thúy Chinh (Director of Sales) mặc định đứng cuối nhóm Đội ngũ Sales
+  assert.match(first13[first13.length - 1].role, /Director of Sales/i);
+  assert.match(first13[first13.length - 1].name, /Bùi Thị Thúy Chinh/i);
 
   // Accountants, OP, Tour Operator, AGM MUST all be in the bottom group (last 5 entries)
   const last5 = sorted.slice(-5);

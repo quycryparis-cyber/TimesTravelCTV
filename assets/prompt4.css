@@ -2121,6 +2121,7 @@ body.tt-quiet-luxury .tt-sheet-sec-bar{
 .tt-mobile-quote-bar{display:none}
 @media(max-width:760px){
   .tt-brand-meta-ql{display:none}
+  .tt-quick-actions .tt-desktop-quote-btn{display:none!important}
   .tt-mobile-quote-bar{
     display:flex;
     align-items:center;
@@ -2985,6 +2986,9 @@ body.tt-fulltable-open{overflow:hidden !important}
   line-height:1.5;
   color:#1E293B;
   border-bottom:1px solid #F1F5F9;
+  white-space:pre-wrap;
+  overflow-wrap:break-word;
+  word-break:normal;
 }
 .tt-mirror-text-block .tt-mt-line:last-child{border-bottom:0}
 .tt-mirror-text-block .tt-mt-bullet{padding-left:.45rem}
@@ -3352,6 +3356,92 @@ table[data-autofit="1"] tbody tr.tt-period-group-row th{
   font-size:11px;
   line-height:1.35;
   -webkit-text-size-adjust:100%;
+}
+/* Mục 10 (Thẻ 7): Giữ nguyên 1:1 font & cỡ chữ từ Sheet gốc khi gắn data-tt-mirror-exact="1" */
+.tt-sheet-table[data-tt-mirror-exact="1"]{
+  font-family:Arial,sans-serif;
+  font-size:10pt;
+}
+.tt-sheet-table[data-tt-mirror-exact="1"] td,
+.tt-sheet-table[data-tt-mirror-exact="1"] th{
+  white-space:pre-wrap;
+  overflow-wrap:break-word;
+  word-break:normal;
+}
+/* Mục 6, 7, 8 (Thẻ 7): Kéo thả cảm ứng (touch-action:none), menu dự phòng sửa ảnh, thẻ liên hệ & danh bạ Admin */
+.tt-drag-handle{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:30px;
+  min-height:30px;
+  padding:2px 6px;
+  border:1px solid #CBD5E1;
+  border-radius:8px;
+  background:#F8FAFC;
+  color:#475569;
+  cursor:grab;
+  touch-action:none;
+  user-select:none;
+  font-size:14px;
+  line-height:1;
+}
+.tt-drag-handle:active{cursor:grabbing;background:#E2E8F0}
+.tt-sortable-ghost{opacity:.42;outline:2px dashed #A65E42;border-radius:10px}
+.tt-sortable-chosen{box-shadow:0 8px 22px rgba(15,23,42,.18)}
+.tt-pm-more{position:relative;display:inline-block}
+.tt-pm-more summary{list-style:none;cursor:pointer}
+.tt-pm-more summary::-webkit-details-marker{display:none}
+.tt-pm-more-menu{
+  position:absolute;
+  right:0;
+  bottom:calc(100% + 4px);
+  z-index:20;
+  min-width:120px;
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  padding:6px;
+  background:#FFFFFF;
+  border:1px solid #CBD5E1;
+  border-radius:10px;
+  box-shadow:0 8px 20px rgba(15,23,42,.16);
+}
+.p5-contact-card{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:.75rem;
+  padding:.62rem .78rem;
+  margin-bottom:.65rem;
+  border:1px solid #CBD5E1;
+  border-radius:10px;
+  background:#F8FAFC;
+}
+.p5-contact-card-info{display:flex;flex-direction:column;gap:2px}
+.p5-contact-card-info small{color:#475569;font-size:.82rem}
+.p5-sales-override-row{margin:.5rem 0}
+.tt-contact-admin-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:.5rem;
+  padding:.55rem .72rem;
+  margin-bottom:.55rem;
+  border:1px dashed #A65E42;
+  border-radius:10px;
+  background:#FFF9F5;
+}
+.tt-contact-row.tt-admin-draggable{display:flex;align-items:center;gap:.55rem}
+.tt-unassigned-pill{
+  display:inline-block;
+  padding:2px 8px;
+  border-radius:999px;
+  background:#FEF3C7;
+  color:#92400E;
+  font-weight:700;
+  font-size:.76rem;
 }
 .tt-sheet-table td,
 .tt-sheet-table th{

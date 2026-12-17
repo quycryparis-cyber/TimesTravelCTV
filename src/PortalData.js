@@ -11,14 +11,43 @@ const privatePattern=/(?:\bnett?\b|giá\s*(?:vốn|nhập)|chứng từ|nội b�
 export const publicText=s=>typeof s==='string'&&!privatePattern.test(s)?s:'';
 const PROVINCE_ALIASES={pq:'phu quoc',dn:'da nang',dng:'da nang',hl:'ha long',qni:'quang ninh',hn:'ha noi',hp:'hai phong',cb:'cat ba',nb:'ninh binh',sp:'sa pa',pt:'phan thiet|phu tho',vp:'vinh phuc',hb:'hoa binh',mc:'moc chau|mai chau',yb:'yen bai',tq:'tuyen quang',th:'thanh hoa',qb:'quang binh',hue:'hue',ha:'hoi an',qnh:'quy nhon',py:'phu yen',nt:'nha trang',dl:'da lat',ld:'lam dong',cd:'con dao',vt:'vung tau|ho tram',ks:'vung tau|ho tram',sg:'ho chi minh',hcm:'ho chi minh'};
 const expandPhrases=q=>{const k=normalize(q);return PROVINCE_ALIASES[k]?PROVINCE_ALIASES[k].split('|'):[k];};
+export function parseHotelStars(hotel) {
+ const raw = hotel?.stars ?? hotel?.starRating ?? hotel?.star;
+ if (typeof raw === 'number' && Number.isFinite(raw)) {
+  const r = Math.round(raw);
+  return r >= 1 && r <= 5 ? r : 0;
+ }
+ const m = String(raw ?? '').match(/\b([1-5])\b/);
+ if (m) return Number(m[1]);
+ const nameM = String(hotel?.hotelName || hotel?.fullHotelName || '').match(/\b([1-5])\s*(?:\*|sao|star)\b/i);
+ return nameM ? Number(nameM[1]) : 0;
+}
+
+export function compareCommitVoucherHotels(a, b) {
+ const rank = area => AREAS.includes(area) ? AREAS.indexOf(area) : 3;
+ const areaDiff = rank(a?.area) - rank(b?.area);
+ if (areaDiff !== 0) return areaDiff;
+ const provA = String(a?.province || '').trim();
+ const provB = String(b?.province || '').trim();
+ if (Boolean(provA) !== Boolean(provB)) return provA ? -1 : 1;
+ const provDiff = cmp(provA, provB);
+ if (provDiff !== 0) return provDiff;
+ const starA = parseHotelStars(a);
+ const starB = parseHotelStars(b);
+ // Hạng sao cao -> thấp; chưa có sao (0) xếp cuối cùng
+ if (starA !== starB) return starB - starA;
+ return cmp(a?.hotelName ?? '', b?.hotelName ?? '');
+}
+
 export function catalogView(items, {q='',area='',region='',stars='',kind='',special=false}={}){
  const rank=a=>AREAS.includes(a)?AREAS.indexOf(a):3;
  const key=normalize(q), phrases=expandPhrases(q);
- return items.filter(x=>publicId(x.id)&&['PUBLISHED','PAUSED_ERROR'].includes(x.status)&&
+ const filtered=items.filter(x=>publicId(x.id)&&['PUBLISHED','PAUSED_ERROR'].includes(x.status)&&
   (!area||x.area===area)&&(!region||x.province===region)&&(!stars||String(x.stars)===String(stars))&&
   (!special||(Array.isArray(x.specialTypes)&&x.specialTypes.some(k=>specialKind(k)&&(!kind||k===kind))))&&
-  (!key||(()=>{const hay=normalize([x.hotelName,x.fullHotelName,x.province,x.address].filter(Boolean).join(' '));return hay.includes(key)||phrases.some(p=>p&&hay.includes(p));})()))
-  .sort((a,b)=>rank(a.area)-rank(b.area)||cmp(a.province??'',b.province??'')||(a.strategicRank??999)-(b.strategicRank??999)||cmp(a.hotelName,b.hotelName));
+  (!key||(()=>{const hay=normalize([x.hotelName,x.fullHotelName,x.province,x.address].filter(Boolean).join(' '));return hay.includes(key)||phrases.some(p=>p&&hay.includes(p));})()));
+ if(special)return filtered.sort(compareCommitVoucherHotels);
+ return filtered.sort((a,b)=>rank(a.area)-rank(b.area)||cmp(a.province??'',b.province??'')||(a.strategicRank??999)-(b.strategicRank??999)||cmp(a.hotelName,b.hotelName));
 }
 export function suggestCatalog(items, query='', {maxProvinces=50, maxHotels=40}={}){
  const key=normalize(query), phrases=expandPhrases(query);
