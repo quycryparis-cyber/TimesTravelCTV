@@ -511,3 +511,44 @@ body:has(#panel-hotel:not([hidden])) {background:white}
 
 
 .pages-release{padding:7px 12px;background:#fff0cb;color:#543808;text-align:center;font:600 13px system-ui}.pages-release a{color:inherit;text-decoration:underline}
+
+/* v6.4 Public quote summary, sales allotment check & off-modal PDF export sheet */
+.quote-sales-check{display:inline-block;margin:.25rem 0 0;padding:.18rem .52rem;border-radius:999px;background:#fff4e5;border:1px solid #e7c28e;color:#7a4408;font-size:.8rem;font-weight:700}
+.quote-child-note{display:inline-block;margin:.25rem .35rem 0 0;padding:.18rem .52rem;border-radius:999px;background:#fef2f2;border:1px solid #efb8bd;color:#8b1e2d;font-size:.8rem;font-weight:700}
+.tt-quote-public-summary{margin:.75rem 0;padding:.85rem 1rem;border:1px solid #d5e2dc;border-radius:.75rem;background:#f7faf8;color:#182420}
+.tt-qp-heading{font-size:.78rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#133C31;margin-bottom:.35rem}
+.tt-qp-meta{margin:0 0 .5rem;font-size:.88rem;color:#3d5049}
+.tt-qp-lines{display:grid;gap:.28rem}
+.tt-qp-line{margin:0;font-size:.92rem;line-height:1.45;color:#1e2b27}
+.tt-qp-room-total{font-weight:700;color:#133C31}
+.tt-qp-child{font-weight:650;color:#284a3e}
+.tt-qp-total{font-size:1rem;font-weight:800;color:#133C31;padding-top:.2rem;border-top:1px dashed #c8d8d0}
+.tt-qp-warn{font-weight:700;color:#8b2c1d;background:#fff5f3;border-left:3px solid #A65E42;padding:.28rem .55rem;border-radius:.3rem}
+.tt-qp-sales-check{font-weight:700;color:#7a4408;background:#fff8eb;border-left:3px solid #C47B5B;padding:.28rem .55rem;border-radius:.3rem}
+.tt-qp-alert{font-weight:700;color:#7b212e;background:#fff2f4;border-left:3px solid #a62b40;padding:.32rem .6rem;border-radius:.3rem}
+.tt-qp-extras{margin-top:.45rem;padding-top:.45rem;border-top:1px solid #dce6e0}
+.tt-qp-extra-head{margin:0 0 .25rem;font-size:.84rem;font-weight:700;color:#354a42}
+
+.tt-quote-pdf-stage{position:fixed;left:-10000px;top:0;width:794px;background:#fff;overflow:visible;z-index:-1;pointer-events:none}
+.tt-quote-pdf-sheet{width:794px;box-sizing:border-box;padding:32px 36px;background:#fff;color:#1b2522;font-family:'Be Vietnam Pro',system-ui,-apple-system,sans-serif;line-height:1.5;overflow:visible}
+.tt-quote-pdf-header{padding:18px 22px;border-radius:12px;background:#133C31;color:#fff;margin-bottom:18px}
+.tt-quote-pdf-kicker{font-size:11px;font-weight:700;letter-spacing:.14em;color:#e7c7b6;margin-bottom:6px}
+.tt-quote-pdf-title{margin:0;font-size:22px;line-height:1.25;font-weight:700;color:#fff}
+.tt-quote-pdf-loc{margin:6px 0 0;font-size:13px;color:#dce8e3}
+.tt-quote-pdf-meta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding:14px 16px;border:1px solid #dce5e0;border-radius:10px;background:#f8fbf9;margin-bottom:16px}
+.tt-quote-pdf-meta-item{display:grid;gap:3px}
+.tt-quote-pdf-meta-lbl{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#52665e;font-weight:700}
+.tt-quote-pdf-meta-val{font-size:13px;color:#14231e;font-weight:700}
+.tt-quote-pdf-pricing{padding:16px 18px;border:1px solid #c9dbd3;border-radius:10px;background:#f4f9f6;margin-bottom:16px;display:grid;gap:6px}
+.tt-quote-pdf-sec-title{margin:0 0 8px;font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:#133C31}
+.tt-quote-pdf-section{margin-bottom:14px}
+.tt-quote-pdf-list{margin:0;padding-left:18px;display:grid;gap:4px;font-size:13px;color:#26342f}
+.tt-quote-pdf-footer{margin-top:20px;padding-top:12px;border-top:1px solid #dce5e0;display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;color:#4a5d56}
+.tt-quote-pdf-closing{margin:0;font-style:italic}
+.tt-quote-pdf-brand{margin:0;font-weight:800;letter-spacing:.06em;color:#133C31;white-space:nowrap}
+.tt-quote-print-host{display:none}
+@media print{
+ body.tt-printing-quote>*:not(.tt-quote-print-host){display:none!important}
+ body.tt-printing-quote>.tt-quote-print-host{display:block!important;position:static;width:100%}
+ body.tt-printing-quote .tt-quote-pdf-sheet{width:100%;padding:0}
+}

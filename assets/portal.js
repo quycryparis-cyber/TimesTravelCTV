@@ -1,4 +1,13 @@
 import {siteFetch, demoHotelIndex, demoRecords} from './demo-api.js?v=04-pages-77';
+import {buildPublicQuoteViewModel, classifyProgramAllotmentNeed} from '../src/PricingEngine.js';
+
+function portalNeedsSalesCheck(rowOrTitle, kind=''){
+ if(typeof rowOrTitle==='string')return classifyProgramAllotmentNeed(rowOrTitle, kind);
+ if(!rowOrTitle||typeof rowOrTitle!=='object')return false;
+ const title=[rowOrTitle.programTitle,rowOrTitle.label,rowOrTitle.title].filter(Boolean).join(' ');
+ const inferredKind=kind||(rowOrTitle.rule?'promotion':(rowOrTitle.key?.startsWith('marriott-')||rowOrTitle.key?.startsWith('emp-')?'commit':''));
+ return classifyProgramAllotmentNeed(title, inferredKind);
+}
 
 const snapshot=[];
 const hotelIndex=demoHotelIndex;
@@ -440,11 +449,12 @@ function stockPill(text,level){
 function quoteRateHeadline(row,type,klass){
  if(!row||!Number.isFinite(row.total))return '';
  const nights=row.nightItems?.map(n=>n.price)||[];
- if(!nights.length||nights.some(n=>!Number.isFinite(n)||n<0)||nights.every(n=>n===0))return '<strong class="'+klass+'">'+money(row.total)+'</strong><span class="stay-subtotal">Tổng cả kỳ</span>';
+ const salesTag=portalNeedsSalesCheck(row)?'<span class="quote-sales-check">Liên hệ Sales kiểm quỹ</span>':'';
+ if(!nights.length||nights.some(n=>!Number.isFinite(n)||n<0)||nights.every(n=>n===0))return '<strong class="'+klass+'">'+money(row.total)+'</strong><span class="stay-subtotal">Tiền phòng cả kỳ</span>'+salesTag;
  const varied=new Set(nights).size>1;
  const display=Math.min(...nights.filter(n=>n>0));
  return '<strong class="'+klass+' nightly-headline">'+(varied?'Từ ':'')+money(display)+'<small>/'+type+'/đêm</small></strong>'+
-  '<span class="stay-subtotal">Tổng cả kỳ: '+money(row.total)+'</span>';
+  '<span class="stay-subtotal">Tiền phòng cả kỳ: '+money(row.total)+'</span>'+salesTag;
 }
 function resultCard(r,i,v){
  if(r.catalogBlocked)return '<article class="card"><h4>'+esc(r.customerRoom||r.room)+'</h4>'+reviewNotice(quoteGids[quoteGroup(r)])+roomRequestButton(i,'quoted',true)+'</article>';
@@ -1312,11 +1322,29 @@ async function copyQuote(b,item){
  const unitLines=[...rates].map(([price,dates])=>(rates.size>1?dates.join(', ')+': ':'')+amount(price)+'/'+unit+'/đêm');
  const roomPrices=unitLines.length===1?['* Giá phòng: '+unitLines[0]]:['* Giá phòng theo từng đêm:',...unitLines.map(line=>'  '+line)];
  const arrival=selected.ci.slice(0,4)===selected.co.slice(0,4)?fmt(selected.ci).slice(0,5):fmt(selected.ci);
+ const quoteVm=buildPublicQuoteViewModel({
+  hotelName:r.hotel,
+  roomName:r.customerRoom||r.room,
+  programTitle:r.programTitle||r.label||'',
+  programKind:r.rule?'promotion':(r.key?.startsWith('marriott-')||r.key?.startsWith('emp-')?'commit':''),
+  fromDate:selected.ci,
+  toDate:selected.co,
+  nights:r.nights,
+  rooms:selected.units,
+  adults:selected.adults,
+  declaredChildren:selected.kids,
+  rawChildAges:selected.ages,
+  rateStatus:r.total!=null?'EXACT':'NO_RATE_FOR_DATES',
+  roomTotal:r.total,
+  isVilla:Boolean(r.villa),
+  structuredChildBands:Number.isInteger(r.freeChildUnder)?[{minAge:0,maxAge:Math.max(0,r.freeChildUnder-1),amount:0,unit:'VND/child/night',free:true}]:null
+ });
+ const vmSummaryLines=quoteVm.pricingLines.filter(ln=>!/^(?:Đơn giá:|Chi tiết đơn giá theo ngày:|- )/.test(ln));
  const text=['Em gửi anh/chị báo giá tại '+r.hotel+' ạ.',
   '• '+(r.customerRoom||r.room)+', '+selected.units+' '+unit+' cho '+guests,
   '• Nhận phòng '+arrival+', trả phòng '+fmt(selected.co)+' ('+r.nights+' đêm)',
   ...roomPrices,
-  (r.rule?'• Tổng giá ưu đãi: ':'• Tổng giá: ')+amount(r.total),
+  ...vmSummaryLines.map(ln=>'• '+ln),
   ...(benefits?['Bao gồm: '+benefits]:[]),...terms,
   '', 'Giá báo thời điểm hiện tại, check lại trước khi chuyển khoản ạ.'
  ].join('\n');
@@ -1383,7 +1411,8 @@ function estimateMarkup(id,v,quoted=[]){
   const options=(r.options??[]).map(o=>'<article><h5>'+esc(o.title)+'</h5><p>Áp dụng cho kỳ đã chọn · Tổng ước tính '+money(o.total)+'</p><p>'+esc(o.conditions)+'</p>'+resultPolicyButton(data.record.name,r.room,g.title+' · '+o.title,null,null)+roomRequestButton(estimatedRooms.push({room:r.room,program:g.title+' · '+o.title})-1,'estimate')+'</article>').join('');
   const excluded=offers.filter(o=>o.kind==='long'&&r.nights.length!==o.stayNights).map(o=>'<p>Không áp dụng · '+esc(o.title)+' yêu cầu '+o.stayNights+' đêm.</p>').join('');
  const dated=r.nights.map(x=>'<tr><th scope="row"><time datetime="'+x.date+'">'+fmt(x.date)+'</time></th><td>'+money(x.price)+'</td></tr>').join('');
-  return '<article class="card estimate-card"><h4>'+esc(g.title)+'</h4><p class="estimate-total">'+money(r.total)+'<small> · '+v.units+' phòng/căn × '+r.nights.length+' đêm</small></p><div class="nightly-rates"><h5 class="nightly-title">Giá từng đêm<small>Cho 1 phòng/căn</small></h5><div class="nightly-scroll'+(r.nights.length>7?' long" tabindex="0" role="region" aria-label="Cuộn để xem đủ giá từng đêm':'')+'"><table><tbody>'+dated+'</tbody></table></div></div>'+options+excluded+resultPolicyButton(data.record.name,r.room,g.title,data.record,data.record.tables.find(t=>t.title===g.title))+roomRequestButton(roomIndex,'estimate')+'</article>';
+  const salesNote=portalNeedsSalesCheck(g.title)?'<p class="quote-sales-check">Liên hệ Sales kiểm quỹ</p>':'';
+  return '<article class="card estimate-card"><h4>'+esc(g.title)+'</h4><p class="estimate-total">'+money(r.total)+'<small> · '+v.units+' phòng/căn × '+r.nights.length+' đêm</small></p>'+salesNote+'<div class="nightly-rates"><h5 class="nightly-title">Giá từng đêm<small>Cho 1 phòng/căn</small></h5><div class="nightly-scroll'+(r.nights.length>7?' long" tabindex="0" role="region" aria-label="Cuộn để xem đủ giá từng đêm':'')+'"><table><tbody>'+dated+'</tbody></table></div></div>'+options+excluded+resultPolicyButton(data.record.name,r.room,g.title,data.record,data.record.tables.find(t=>t.title===g.title))+roomRequestButton(roomIndex,'estimate')+'</article>';
  }).join('')+'</div></section>').join('');
  return '<div class="estimate-result"><h3>Ước tính tiền phòng</h3>'+roomNotice+'<p class="season-tip">Cộng theo kỳ và từng chương trình từ file Chuẩn. Cần kiểm đủ điều kiện và phụ thu trước khi báo khách.</p>'+blocks+'<button type="button" class="action soft" data-detail-view="season">Đối chiếu bảng giá nguồn</button></div>';
 }
@@ -1965,8 +1994,27 @@ function drawStock(){
    return '<tr><th scope="row"><time datetime="'+night.date+'">'+fmt(night.date)+'</time></th><td class="'+(night.qty===null?'unknown':missing?'warn':'')+'">'+esc(qty)+'</td><td>'+rate+'</td></tr>';
   }).join('');
   const benefit=showPrice&&verifiedQuoteBenefit(quote.note||'');
-  const total=showPrice&&!shortage?'<p class="stock-total">Tổng tiền '+item.unit+' · '+n+' đêm × '+units+' '+item.unit+' <strong>'+money(quote.total)+'</strong></p>':'';
-  return '<article class="stock-room" data-stock-key="'+esc(item.key)+'"><header class="stock-room-head"><div><h3>'+esc(item.room)+'</h3><p class="caption">'+(hotel==='prince'?'Hợp đồng':'Commit 2027')+'</p></div>'+badge+'</header><table class="stock-night-table" aria-label="Quỹ và giá bán từng đêm của '+esc(item.room)+'"><thead><tr><th scope="col">Đêm</th><th scope="col">Số '+item.unit+'</th><th scope="col">Giá bán / '+item.unit+'</th></tr></thead><tbody>'+rows+'</tbody></table>'+total+(showPrice?'':'<p class="caption">'+esc(reason)+'</p>')+(benefit?'<p class="stock-benefit"><b>Quyền lợi</b> · '+esc(benefit)+'</p>':'')+'</article>';
+  const progLabel=hotel==='prince'?'Hợp đồng':'Commit 2027';
+  const stockVm=buildPublicQuoteViewModel({
+   hotelName:hotel,
+   roomName:item.room,
+   programTitle:progLabel,
+   programKind:hotel==='prince'?'contract':'commit',
+   fromDate:ci,
+   toDate:co,
+   nights:n,
+   rooms:units,
+   adults,
+   declaredChildren:kids,
+   rawChildAges:[],
+   rateStatus:showPrice&&!shortage?'EXACT':'NO_RATE_FOR_DATES',
+   roomTotal:showPrice&&!shortage?quote.total:0,
+   isVilla:item.unit==='căn'
+  });
+  const total=stockVm.showRoomTotal
+   ?'<p class="stock-total">Tiền '+item.unit+' · '+n+' đêm × '+units+' '+item.unit+' <strong>'+money(stockVm.roomTotal)+'</strong>'+(stockVm.childSurchargeStatus==='UNCONFIRMED'?' <span class="quote-child-note">Chưa gồm phụ thu trẻ em, nếu có</span>':'')+(stockVm.needsSalesAllotmentCheck?' <span class="quote-sales-check">Liên hệ Sales kiểm quỹ</span>':'')+'</p>'
+   :'';
+  return '<article class="stock-room" data-stock-key="'+esc(item.key)+'"><header class="stock-room-head"><div><h3>'+esc(item.room)+'</h3><p class="caption">'+progLabel+'</p></div>'+badge+'</header><table class="stock-night-table" aria-label="Quỹ và giá bán từng đêm của '+esc(item.room)+'"><thead><tr><th scope="col">Đêm</th><th scope="col">Số '+item.unit+'</th><th scope="col">Giá bán / '+item.unit+'</th></tr></thead><tbody>'+rows+'</tbody></table>'+total+(showPrice?'':'<p class="caption">'+esc(reason)+'</p>')+(benefit?'<p class="stock-benefit"><b>Quyền lợi</b> · '+esc(benefit)+'</p>':'')+'</article>';
  }).join('');
 }
 el('stock-form').addEventListener('change',drawStock);
