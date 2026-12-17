@@ -1,7 +1,7 @@
 import {RequestClient,requestConfig,requestIdOk} from '../src/RequestClient.js';
 import {DemoWorkflowClient} from '../src/DemoWorkflowAdapter.js';
 import {enablePush} from '../src/PushManager.js';
-import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,defaultAdminPermissions} from '../src/FirestoreCatalog.js';
+import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,defaultAdminPermissions,DEFAULT_COMPANY_DIRECTORY,classifyStaffGroup,sortStaffDirectory} from '../src/FirestoreCatalog.js';
 import {renderCtvDashboard} from '../src/views/CtvDashboard.js';
 import {renderSalesDashboard} from '../src/views/SalesDashboard.js';
 import {renderAdminDashboard} from '../src/views/AdminDashboard.js';
@@ -299,7 +299,12 @@ function signedLink(){
  const p=new URLSearchParams(location.search);return p.get('view')==='request'&&requestIdOk(p.get('id'))?p.get('id'):null;
 }
 function pref(form,p){
- for(const [k,v] of [['name',p?.fullName??p?.displayName],['phone',p?.phoneNormalized??p?.phone],['zalo',p?.zaloPhone],['email',p?.email]])set(form,k,v);
+ const ctv=adminAccess.ctvAccount;
+ const name=String(p?.fullName??p?.displayName??ctv?.fullName??'').trim();
+ const phone=String(p?.phoneNormalized??p?.phone??ctv?.phone??'').trim();
+ const email=String(p?.email??ctv?.email??client?.auth?.currentUser?.email??'').trim();
+ for(const [k,v] of [['name',name],['phone',phone],['email',email]])set(form,k,v);
+ return {name,phone,email};
 }
 
 async function dashboard(input={range:'today'}){
@@ -824,12 +829,94 @@ export async function initP5(opts={}){
 
  $('p5-push').onclick=async()=>{const b=$('p5-push');b.disabled=true;await triggerPush('p5-account-status');b.disabled=false;};
 
+ const ORDER_DRAFT_ID_PREFIX='tt_order_req_id_v1:';
+ const draftFingerprint=(hotelId,summary,contact)=>{
+  const raw=[
+   String(hotelId||'').trim(),
+   String(summary||'').trim(),
+   String(contact?.name||'').trim(),
+   String(contact?.phone||'').trim(),
+   String(contact?.email||'').trim().toLowerCase()
+  ].join('|');
+  let h=2166136261;
+  for(let i=0;i<raw.length;i++){
+   h^=raw.charCodeAt(i);
+   h=Math.imul(h,16777619);
+  }
+  return ORDER_DRAFT_ID_PREFIX+(h>>>0).toString(36);
+ };
+ const getOrCreateClientRequestId=(fpKey)=>{
+  try{
+   const existing=sessionStorage.getItem(fpKey);
+   if(existing)return existing;
+  }catch{}
+  const id='ord_'+(globalThis.crypto?.randomUUID?globalThis.crypto.randomUUID():(Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,10)));
+  try{sessionStorage.setItem(fpKey,id);}catch{}
+  return id;
+ };
+ const clearClientRequestId=(fpKey)=>{try{sessionStorage.removeItem(fpKey);}catch{}};
+ const getSalesDirectoryList=()=>{
+  const staff=context?.directory?.staff||DEFAULT_COMPANY_DIRECTORY.staff||[];
+  return sortStaffDirectory(staff).filter(s=>classifyStaffGroup(s).key==='sales'&&s.email);
+ };
+ const syncContactSummaryUi=(form,contact)=>{
+  const summaryCard=$('p5-contact-summary');
+  const fieldsBox=$('p5-contact-fields');
+  const nameEl=$('p5-contact-summary-name');
+  const metaEl=$('p5-contact-summary-meta');
+  const hasSaved=Boolean(contact?.name&&contact?.phone);
+  if(summaryCard&&fieldsBox){
+   if(hasSaved){
+    if(nameEl)nameEl.textContent=contact.name;
+    if(metaEl)metaEl.textContent=[contact.phone,contact.email].filter(Boolean).join(' · ');
+    summaryCard.hidden=false;
+    fieldsBox.hidden=true;
+   }else{
+    summaryCard.hidden=true;
+    fieldsBox.hidden=false;
+   }
+  }
+ };
+ const populateSalesOverrideSelect=()=>{
+  const sel=$('p5-sales-override');
+  if(!sel)return;
+  const assignedEmail=String(adminAccess.ctvAccount?.assignedSalesEmail||'').trim().toLowerCase();
+  const assignedName=adminAccess.ctvAccount?.assignedSalesName||assignedEmail;
+  const defaultLabel=assignedEmail
+   ?'Mặc định ('+(assignedName||assignedEmail)+')'
+   :'Mặc định (Chờ phân công)';
+  const opts=[make('option',defaultLabel)];
+  opts[0].value='';
+  for(const s of getSalesDirectoryList()){
+   const opt=make('option',s.name+(s.role?' — '+s.role:''));
+   opt.value=String(s.email).trim().toLowerCase();
+   opts.push(opt);
+  }
+  sel.replaceChildren(...opts);
+  sel.value='';
+ };
+ if($('p5-contact-edit-btn')){
+  $('p5-contact-edit-btn').onclick=()=>{
+   if($('p5-contact-summary'))$('p5-contact-summary').hidden=true;
+   if($('p5-contact-fields'))$('p5-contact-fields').hidden=false;
+   const form=$('p5-send-form');
+   publicField(form,'name')?.focus();
+  };
+ }
+
  document.addEventListener('times-request-draft',e=>{
   context=e.detail;const form=$('p5-send-form');
   const sparkOrDemo=client.isDemo||client.config.sparkAuthOnly;
   const canSend=Boolean(context)&&(!context.demo||sparkOrDemo)&&(Boolean(readGuest())||Boolean(profile?.role)||sparkOrDemo);
   form.hidden=!canSend;
-  if(!form.hidden){pref(form,profile);say('p5-send-status','');}
+  if(!form.hidden){
+   const contact=pref(form,profile);
+   syncContactSummaryUi(form,contact);
+   populateSalesOverrideSelect();
+   const submitBtn=form.querySelector('button[type=submit]');
+   if(submitBtn)submitBtn.disabled=false;
+   say('p5-send-status','');
+  }
  });
 
  $('p5-send-form').onsubmit=async e=>{
@@ -838,31 +925,60 @@ export async function initP5(opts={}){
   if(!context||(!sparkOrDemo&&context.demo)||!context.hotelPublicId||b.disabled)return;
   b.disabled=true;say('p5-send-status','Đang lưu yêu cầu…');
   try{
-   const req={...context,contactInfo:{name:text(f,'name'),phone:text(f,'phone'),zalo:text(f,'zalo'),email:text(f,'email')}};
+   const contactInfo={name:text(f,'name'),phone:text(f,'phone'),email:text(f,'email')};
+   const summaryText=String($('p4-request-text')?.value||'').trim();
+   const req={...context,contactInfo};
    delete req.demo;
    const u=client.auth?.currentUser;
    const tok=u?await u.getIdToken().catch(()=>null):null;
-   const assignedEmail=adminAccess.ctvAccount?.assignedSalesEmail||SUPER_ADMIN_EMAIL;
-   const assignedName=adminAccess.ctvAccount?.assignedSalesName||(assignedEmail===SUPER_ADMIN_EMAIL?'Quản trị viên tối cao':'Sales phụ trách');
-   const orderPromise=fsAdminClient.createPortalOrder({
+   const overrideEmail=String($('p5-sales-override')?.value||text(f,'salesOverrideEmail')||'').trim().toLowerCase();
+   const ctvAssignedEmail=String(adminAccess.ctvAccount?.assignedSalesEmail||'').trim().toLowerCase();
+   let assignedEmail='',assignedName='Chờ phân công',assignmentStatus='UNASSIGNED',salesOverrideMode='UNASSIGNED';
+   if(overrideEmail){
+    const hit=getSalesDirectoryList().find(s=>String(s.email||'').trim().toLowerCase()===overrideEmail);
+    assignedEmail=overrideEmail;
+    assignedName=hit?.name||overrideEmail;
+    assignmentStatus='ASSIGNED';
+    salesOverrideMode='ONE_OFF_OVERRIDE';
+   }else if(ctvAssignedEmail){
+    assignedEmail=ctvAssignedEmail;
+    assignedName=adminAccess.ctvAccount?.assignedSalesName||ctvAssignedEmail;
+    assignmentStatus='ASSIGNED';
+    salesOverrideMode='ASSIGNED';
+   }
+   const fpKey=draftFingerprint(context.hotelPublicId,summaryText,contactInfo);
+   const clientRequestId=getOrCreateClientRequestId(fpKey);
+   const ord=await fsAdminClient.createPortalOrder({
+    clientRequestId,
     ctvType:u?'REGISTERED':'ACCESS_CODE',
     ctvUid:u?.uid||'',
-    ctvEmail:u?.email||req.contactInfo.email||'',
-    ctvName:req.contactInfo.name||adminAccess.ctvAccount?.fullName||'',
-    ctvPhone:req.contactInfo.phone||adminAccess.ctvAccount?.phone||'',
+    ctvEmail:u?.email||contactInfo.email||'',
+    ctvName:contactInfo.name||adminAccess.ctvAccount?.fullName||'',
+    ctvPhone:contactInfo.phone||adminAccess.ctvAccount?.phone||'',
     assignedSalesEmail:assignedEmail,
     assignedSalesName:assignedName,
+    assignmentStatus,
+    salesOverrideMode,
     hotelId:context.hotelPublicId||'',
     hotelName:context.hotelName||'',
-    summary:$('p4-request-text')?.value||''
-   },tok).catch(()=>null);
-   const r=client.config.sparkAuthOnly&&!client.isDemo?(fallbackClient||(fallbackClient=new DemoWorkflowClient())).create(req):client.create(req);
-   const [out,ord]=await Promise.all([r,orderPromise]);
-   const targetMsg=assignedEmail===SUPER_ADMIN_EMAIL?'Quản trị viên tối cao ('+SUPER_ADMIN_EMAIL+')':assignedName+' ('+assignedEmail+')';
-   say('p5-send-status','Đã gửi đơn '+(ord?.orderCode||out?.requestCode||'')+' trực tiếp tới '+targetMsg+'.');
+    summary:summaryText
+   },tok);
+   clearClientRequestId(fpKey);
+   const secCall=client.config.sparkAuthOnly&&!client.isDemo?(fallbackClient||(fallbackClient=new DemoWorkflowClient())).create(req):client.create(req);
+   secCall.catch(()=>null);
+   const codeLabel=ord?.orderCode||ord?.orderId||'';
+   const targetMsg=assignmentStatus==='UNASSIGNED'
+    ?'hàng chờ Chờ phân công'
+    :assignedName+' ('+assignedEmail+')';
+   say('p5-send-status','Đã gửi yêu cầu '+codeLabel+' tới '+targetMsg+'.');
    $('p5-invite').hidden=Boolean(profile);
    return;
-  }catch(error){say('p5-send-status',errorText(error));}
+  }catch(error){
+   const msg=(error?.status===401||error?.status===403)
+    ?'Phiên đăng nhập hết hạn hoặc chưa đủ quyền. Dữ liệu trong form được giữ nguyên, vui lòng đăng nhập lại rồi bấm gửi lại.'
+    :'Lỗi gửi yêu cầu ('+(error?.message||'kết nối/máy chủ')+'). Dữ liệu trong form và nội dung đã được giữ nguyên — bấm gửi lại (hệ thống giữ mã chống gửi trùng).';
+   say('p5-send-status',msg);
+  }
   b.disabled=false;
  };
 

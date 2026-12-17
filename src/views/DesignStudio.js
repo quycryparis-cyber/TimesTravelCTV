@@ -1170,16 +1170,18 @@ export function renderDesignStudio(container, ctx) {
         const card = el('div', undefined, 'tt-admin-card');
         const h = el('div', undefined, 'ds-sec-head');
         const t = el('div');
-        t.append(
-          el('span', ord.status || 'Mới nhận', 'tt-role-pill'),
-          el('strong', ` ${ord.orderCode || ord.orderId} · ${ord.hotelName || 'Yêu cầu báo giá'}`)
-        );
+        const isUnassigned = ord.assignmentStatus === 'UNASSIGNED' || !ord.assignedSalesEmail;
+        t.append(el('span', ord.status || 'Mới nhận', 'tt-role-pill'));
+        if (isUnassigned) {
+          t.append(' ', el('span', 'Chờ phân công', 'tt-unassigned-pill'));
+        }
+        t.append(el('strong', ` ${ord.orderCode || ord.orderId} · ${ord.hotelName || 'Yêu cầu báo giá'}`));
         h.append(t, el('span', ord.ctvType === 'ACCESS_CODE' ? 'CTV Mã truy cập' : 'CTV Tài khoản', 'p4note'));
         card.append(h);
         card.append(el('p', [
           ord.ctvName ? 'CTV: ' + ord.ctvName : '',
           ord.ctvPhone ? 'SĐT/Zalo: ' + ord.ctvPhone : '',
-          'Phụ trách: ' + (ord.assignedSalesEmail || SUPER_ADMIN_EMAIL)
+          'Phụ trách: ' + (isUnassigned ? 'Chờ phân công' : ord.assignedSalesEmail)
         ].filter(Boolean).join(' · '), 'p4note'));
         if (ord.summary) card.append(el('p', ord.summary, 'p4text'));
         const acts = el('div', undefined, 'p4controls');

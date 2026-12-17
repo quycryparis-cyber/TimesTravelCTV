@@ -95,6 +95,7 @@ const canEditVisual=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&
 const canAccessAiMail=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.ai_email_connect));
 const canWriteContent=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.write_content));
 const canEditHotel=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.edit_hotel_sync));
+const canEditDirectory=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.write_content||fbUserState.permissions?.design_media||fbUserState.staffRole==='admin')));
 const canCtvOrders=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.approve_ctv||fbUserState.permissions?.manage_requests||fbUserState.staffRole==='sales')));
 const canManagePhotos=()=>Boolean(fbUserState.isSuperAdmin||fbUserState.isAdmin||fbUserState.staffRole==='sales'||fbUserState.staffRole==='product_staff');
 function syncAdminNavButtons(){
@@ -393,21 +394,73 @@ function buildZaloSaleMessage(hotel){
   'Tên CTV / SĐT: '
  ].join('\n');
 }
+let contactSortableInstances=[];
+const staffIdentityKey=s=>String(s?.email||s?.phone||s?.name||'').trim().toLowerCase();
+function destroyContactSortables(){
+ for(const inst of contactSortableInstances){try{inst?.destroy?.();}catch{}}
+ contactSortableInstances=[];
+}
 function renderContactList(filter=''){
  const box=$('tt-contact-list');if(!box)return;
+ destroyContactSortables();
  const dir=siteContent?.directory||DEFAULT_COMPANY_DIRECTORY;
  const q=normalize(filter);
+ const isAdminSortMode=canEditDirectory()&&!q;
  const staff=sortStaffDirectory(dir.staff||[]).filter(s=>!q||normalize([s.name,s.role,s.phone,s.email].filter(Boolean).join(' ')).includes(q));
  box.replaceChildren();
+ if(isAdminSortMode){
+  const adminBar=node('div',undefined,'tt-contact-admin-bar');
+  adminBar.append(node('span','Chế độ Admin: Kéo thả để sắp xếp & Lưu thứ tự'));
+  const statusEl=node('span','','p4note');
+  const saveOrderBtn=button('Lưu thứ tự danh bạ',async()=>{
+   saveOrderBtn.disabled=true;
+   statusEl.textContent='Đang lưu thứ tự…';
+   try{
+    const orderMap=new Map();
+    for(const grpEl of box.querySelectorAll('.tt-contact-group-list')){
+     const rows=[...grpEl.querySelectorAll('.tt-contact-row')];
+     rows.forEach((row,idx)=>{
+      const key=row.dataset.staffKey;
+      if(key)orderMap.set(key,idx+1);
+     });
+    }
+    const nextStaff=(dir.staff||[]).map(s=>{
+     const key=staffIdentityKey(s);
+     return orderMap.has(key)?{...s,sortOrder:orderMap.get(key)}:{...s};
+    });
+    const nextDirectory={...dir,staff:nextStaff};
+    const tok=await fbUserState.getToken();
+    await fsClient.saveDirectory(nextDirectory,tok);
+    siteContent={...siteContent,directory:nextDirectory};
+    statusEl.textContent='Đã lưu thứ tự danh bạ.';
+   }catch(err){
+    statusEl.textContent='Lỗi lưu thứ tự: '+(err?.message||'vui lòng thử lại');
+   }finally{
+    saveOrderBtn.disabled=false;
+   }
+  },'action p4primary');
+  adminBar.append(saveOrderBtn,statusEl);
+  box.append(adminBar);
+ }
  if(!staff.length){box.append(node('p','Không tìm thấy nhân sự phù hợp.','p4note'));return;}
- let lastGroupKey='';
+ let lastGroupKey='',curGroupBox=null;
  for(const s of staff){
   const grp=classifyStaffGroup(s);
   if(grp.key!==lastGroupKey){
    lastGroupKey=grp.key;
    box.append(node('div',grp.label,'tt-contact-group-title'+(grp.key==='backoffice'?' backoffice':'')));
+   curGroupBox=node('div',undefined,'tt-contact-group-list');
+   curGroupBox.dataset.groupKey=grp.key;
+   box.append(curGroupBox);
   }
   const row=node('div',undefined,'tt-contact-row');
+  row.dataset.staffKey=staffIdentityKey(s);
+  if(isAdminSortMode){
+   const handle=node('button','⋮⋮','tt-drag-handle');
+   handle.type='button';
+   handle.setAttribute('aria-label','Kéo để sắp xếp');
+   row.append(handle);
+  }
   const info=node('div',undefined,'tt-contact-info');
   info.append(node('strong',s.name+(s.role?' – '+s.role:'')),node('small',[s.phone,s.email].filter(Boolean).join(' · ')));
   const acts=node('div',undefined,'tt-contact-acts');
@@ -421,7 +474,22 @@ function renderContactList(filter=''){
   callLink.href='tel:'+zaloNum;
   acts.append(zaloBtn,callLink);
   row.append(info,acts);
-  box.append(row);
+  (curGroupBox||box).append(row);
+ }
+ if(isAdminSortMode){
+  import('./vendor/editor/sortable.esm.js').then(mod=>{
+   const SortableCls=mod?.Sortable||mod?.default;
+   if(!SortableCls)return;
+   for(const grpEl of box.querySelectorAll('.tt-contact-group-list')){
+    contactSortableInstances.push(SortableCls.create(grpEl,{
+     handle:'.tt-drag-handle',
+     animation:150,
+     fallbackOnBody:false,
+     ghostClass:'tt-sortable-ghost',
+     chosenClass:'tt-sortable-chosen'
+    }));
+   }
+  }).catch(()=>{});
  }
 }
 function openContactModal(hotel=null){
@@ -1896,7 +1964,7 @@ function showRequest(h,job,room,issues,programKey){
  const notes=draftRequest(h,job,room,issues);
  $('p4-request-text').value=notes;
  document.dispatchEvent(new CustomEvent('times-request-draft',{detail:{
-  demo:h.demo===true,hotelPublicId:h.id,programKey:programKey||'',roomName:room||'',roomCount:job.rooms,checkIn:job.from,checkOut:job.to,
+  demo:h.demo===true,hotelPublicId:h.id,hotelName:h.hotelName||'',directory:siteContent?.directory||DEFAULT_COMPANY_DIRECTORY,programKey:programKey||'',roomName:room||'',roomCount:job.rooms,checkIn:job.from,checkOut:job.to,
   adults:job.adults,childrenAges:job.ages||[],market:job.market,segment:job.segment,notes:issues.join('; ').slice(0,380)
  }}));
  $('p4-request').showModal();
