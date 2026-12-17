@@ -2,7 +2,7 @@
  * - 4 tab màu có số lượng: Khách sạn · Quỹ phòng/Commit · Voucher/Top Acc · Vé đoàn/Combo
  * - Cột trái: Tìm kiếm D/Đ + Dropdown Điểm đến (kèm số lượng) + Thẻ KS có ảnh & giá "từ Xđ"
  * - Cột phải: Slider Ảnh/Video (Slide/Fade/Ken Burns) + Khuyến mãi hot & Stop Sales | Chi tiết KS với 6 nút nhanh & Thanh Cộng phí CTV 1 chạm. */
-import { normalize, publicText, formatPrice, viDate, CLOSING, specialKind } from '../PortalData.js';
+import { normalize, publicText, formatPrice, viDate, CLOSING, specialKind, compareCommitVoucherHotels } from '../PortalData.js';
 import { normalizeMediaUrl, youtubeEmbedUrl } from '../FirestoreCatalog.js';
 import { bindTableImageButton, bindMirrorTableImageButton } from '../TableImageExporter.js';
 import { sanitizeRichHtml, buildLandtourPostText } from './LandtourEditor.js';
@@ -12,7 +12,8 @@ import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay, sanit
 import { computeSafeMinRoomPrice, computeActiveMinRoomPrice, normalizeRoomKey, resolveRoomRatesForStay } from '../PricingEngine.js';
 import { compressImageFile, packImageBatches } from '../utils/ImageCompressor.js';
 import { enhanceDomTableAutoFit } from '../utils/tableAutoFit.js';
-import { normalizeSheetMirrorPayload, renderSheetMirrorTable, applyMarkupToMirrorContainer, cleanMultiline } from '../utils/sheetMirrorRenderer.js';
+import { normalizeSheetMirrorPayload, renderSheetMirrorTable, applyMarkupToMirrorContainer, cleanMultiline, renderMirrorTextBlock } from '../utils/sheetMirrorRenderer.js';
+import { loadSortable } from '../utils/lazyVendor.js';
 import { mountLandtourDocViewer } from './LandtourDocViewer.js';
 import { renderHomeBannerGrid, resolveBannerImage4Tier, FALLBACK_BANNER_IMAGES } from './HomeBannerGrid.js';
 import { createZoneContainer, renderZoneInto } from '../utils/ZoneRenderer.js';
@@ -354,13 +355,17 @@ export function createBenchmarkHub(host, opts) {
 
   function getFilteredHotels() {
     const qk = normalize(state.q);
-    return state.hotels.filter(h => {
+    const out = state.hotels.filter(h => {
       if (state.tab === 'voucher' && !(h.specialTypes || []).some(k => ['commit', 'voucher', 'top_account'].includes(k))) return false;
       if (['inventory', 'landtours', 'tickets', 'flights_link'].includes(state.tab)) return false;
       if (state.province && h.province !== state.province) return false;
       if (qk && !normalize([h.hotelName, h.province, h.address].filter(Boolean).join(' ')).includes(qk)) return false;
       return true;
     });
+    if (state.tab === 'voucher') {
+      out.sort(compareCommitVoucherHotels);
+    }
+    return out;
   }
 
   function openLightbox(images, videoUrl = '', startIdx = 0) {
@@ -812,14 +817,7 @@ export function createBenchmarkHub(host, opts) {
                 mirrorBox.append(rendered.frame);
                 detachImg.push(rendered.destroy);
               } else if (blk.type === 'text_block' && Array.isArray(blk.lines)) {
-                const tbBox = el('div', undefined, 'tt-mirror-text-block');
-                for (const ln of blk.lines) {
-                  for (const sub of String(ln?.t || '').split('\n')) {
-                    const tr = sub.trim();
-                    if (tr) tbBox.append(el('p', tr, ln?.b ? 'tt-mt-line tt-mt-bold' : 'tt-mt-line'));
-                  }
-                }
-                mirrorBox.append(tbBox);
+                mirrorBox.append(renderMirrorTextBlock(document, blk.lines));
               }
             }
             detachImg.push(bindMirrorTableImageButton(btnShotTk, null, norm, {
@@ -1452,7 +1450,7 @@ export function createBenchmarkHub(host, opts) {
     const actionsRow = el('div', undefined, 'tt-quick-actions tt-quick-compact');
     const btnClientQuote = btn('Tra kỳ nghỉ & Tạo báo giá', () => {
       opts.onOpenClientQuote?.({ hotel: { ...hotel, fullHotelName: state.detailCache.get(hotel.id)?.fullHotelName || hotel.fullHotelName || hotel.hotelName }, detail: state.detailCache.get(hotel.id), markup: state.markup });
-    }, 'action p4primary');
+    }, 'action p4primary tt-desktop-quote-btn');
     const btnAsk = btn('Hỏi phòng Sale', () => opts.onAskSales({ ...hotel, hotelName: state.detailCache.get(hotel.id)?.fullHotelName || hotel.fullHotelName || hotel.hotelName }), 'action soft');
 
     const moreDet = el('details', undefined, 'tt-more-actions');
@@ -1512,7 +1510,7 @@ export function createBenchmarkHub(host, opts) {
     mobLeft.append(el('small', initialEval?.status === 'ACTIVE' ? 'Giá CTV từ' : 'Giá phòng'), mobPriceStrong);
     mobBar.append(
       mobLeft,
-      btn('Tra kỳ nghỉ & Báo giá', () => opts.onOpenClientQuote?.({ hotel: { ...hotel, fullHotelName: state.detailCache.get(hotel.id)?.fullHotelName || hotel.fullHotelName || hotel.hotelName }, detail: state.detailCache.get(hotel.id), markup: state.markup }), 'action p4primary')
+      btn('Tra kỳ nghỉ & Tạo báo giá', () => opts.onOpenClientQuote?.({ hotel: { ...hotel, fullHotelName: state.detailCache.get(hotel.id)?.fullHotelName || hotel.fullHotelName || hotel.hotelName }, detail: state.detailCache.get(hotel.id), markup: state.markup }), 'action p4primary')
     );
     card.append(mobBar);
     rightPane.append(card);
@@ -1699,7 +1697,16 @@ export function createBenchmarkHub(host, opts) {
       topBar.append(fileIn, uploadBtn, aiBtn, saveOrderBtn);
 
       const grid = el('div', undefined, 'tt-pm-grid');
+      let sortableInst = null;
+      let modalClosed = false;
+      const destroySortable = () => {
+        if (sortableInst && typeof sortableInst.destroy === 'function') {
+          try { sortableInst.destroy(); } catch (_) {}
+        }
+        sortableInst = null;
+      };
       const drawGrid = () => {
+        destroySortable();
         grid.replaceChildren();
         if (!working.length) {
           grid.append(el('p', 'Khách sạn chưa có ảnh nào. Bấm "Thêm ảnh từ máy" để tải ảnh lên.', 'p4note'));
@@ -1716,28 +1723,18 @@ export function createBenchmarkHub(host, opts) {
             el('small', p.group || 'Album khách sạn')
           );
           const acts = el('div', undefined, 'tt-pm-acts');
+          const dragHandle = el('button', '::', 'tt-drag-handle');
+          dragHandle.type = 'button';
+          dragHandle.setAttribute('aria-label', 'Kéo để sắp xếp ảnh');
+          acts.append(dragHandle);
           if (idx > 0) {
             acts.append(
               btn('Đặt bìa', () => {
                 const picked = working.splice(idx, 1)[0];
                 working.unshift(picked);
                 drawGrid();
-              }, 'action soft'),
-              btn('Lên', () => {
-                const tmp = working[idx - 1];
-                working[idx - 1] = working[idx];
-                working[idx] = tmp;
-                drawGrid();
               }, 'action soft')
             );
-          }
-          if (idx < working.length - 1) {
-            acts.append(btn('Xuống', () => {
-              const tmp = working[idx + 1];
-              working[idx + 1] = working[idx];
-              working[idx] = tmp;
-              drawGrid();
-            }, 'action soft'));
           }
           const delBtn = btn('Xóa', async () => {
             if (!window.confirm('Xóa ảnh này khỏi Web và chuyển file trên Google Drive (nếu có) vào Thùng rác?')) return;
@@ -1774,9 +1771,57 @@ export function createBenchmarkHub(host, opts) {
             }
           }, 'action tt-pm-del');
           acts.append(delBtn);
+          if (idx > 0 || idx < working.length - 1) {
+            const moreDet = el('details', undefined, 'tt-pm-more');
+            const moreSum = el('summary', '...', 'action soft');
+            moreSum.setAttribute('aria-label', 'Thao tác sắp xếp dự phòng');
+            const moreMenu = el('div', undefined, 'tt-pm-more-menu');
+            if (idx > 0) {
+              moreMenu.append(btn('Đưa lên', () => {
+                const tmp = working[idx - 1];
+                working[idx - 1] = working[idx];
+                working[idx] = tmp;
+                drawGrid();
+              }, 'action soft'));
+            }
+            if (idx < working.length - 1) {
+              moreMenu.append(btn('Đưa xuống', () => {
+                const tmp = working[idx + 1];
+                working[idx + 1] = working[idx];
+                working[idx] = tmp;
+                drawGrid();
+              }, 'action soft'));
+            }
+            moreDet.append(moreSum, moreMenu);
+            acts.append(moreDet);
+          }
           item.append(thumb, meta, acts);
           grid.append(item);
         });
+        if (working.length > 1) {
+          loadSortable().then((Sortable) => {
+            if (modalClosed || !Sortable || typeof Sortable.create !== 'function') return;
+            destroySortable();
+            sortableInst = Sortable.create(grid, {
+              handle: '.tt-drag-handle',
+              animation: 150,
+              delay: 80,
+              delayOnTouchOnly: true,
+              fallbackOnBody: false,
+              ghostClass: 'tt-sortable-ghost',
+              chosenClass: 'tt-sortable-chosen',
+              onEnd(evt) {
+                const oldIdx = evt?.oldIndex;
+                const newIdx = evt?.newIndex;
+                if (!Number.isInteger(oldIdx) || !Number.isInteger(newIdx) || oldIdx === newIdx) return;
+                if (oldIdx < 0 || oldIdx >= working.length || newIdx < 0 || newIdx >= working.length) return;
+                const [moved] = working.splice(oldIdx, 1);
+                working.splice(newIdx, 0, moved);
+                drawGrid();
+              }
+            });
+          }).catch(() => {});
+        }
       };
 
       fileIn.onchange = async () => {
@@ -1836,7 +1881,7 @@ export function createBenchmarkHub(host, opts) {
       body.append(topBar, stat, grid);
       dlg.append(body);
       document.body.append(dlg);
-      dlg.addEventListener('close', () => dlg.remove());
+      dlg.addEventListener('close', () => { modalClosed = true; destroySortable(); dlg.remove(); });
       drawGrid();
       dlg.showModal();
     };
@@ -2272,20 +2317,10 @@ export function createBenchmarkHub(host, opts) {
             }
           }
         } else if (blk.type === 'text_block' && Array.isArray(blk.lines) && blk.lines.length) {
-          const tbBox = el('div', undefined, !firstPolicyAnchorSet ? 'tt-policies-anchor tt-mirror-text-block' : 'tt-mirror-text-block');
+          const tbBox = renderMirrorTextBlock(document, blk.lines, {
+            className: !firstPolicyAnchorSet ? 'tt-policies-anchor tt-mirror-text-block' : 'tt-mirror-text-block'
+          });
           firstPolicyAnchorSet = true;
-          for (const ln of blk.lines) {
-            const rawLines = String(ln?.t || '').split('\n');
-            for (const sub of rawLines) {
-              const trimmed = sub.trim();
-              if (!trimmed) continue;
-              const isSubPlus = /^\+\s/.test(trimmed);
-              const isDash = /^[-•*]\s/.test(trimmed);
-              const pEl = el('p', trimmed, isSubPlus ? 'tt-mt-line tt-mt-sub' : (isDash ? 'tt-mt-line tt-mt-bullet' : 'tt-mt-line'));
-              if (ln?.b) pEl.classList.add('tt-mt-bold');
-              tbBox.append(pEl);
-            }
-          }
           mirrorWrap.append(tbBox);
         }
       }
