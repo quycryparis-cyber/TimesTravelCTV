@@ -15,6 +15,7 @@ import {
   probeVideoSource
 } from '../../utils/MediaZoneRuntime.js';
 import { FALLBACK_BANNER_IMAGES } from '../HomeBannerGrid.js';
+import { mountHotelSearchPicker } from '../../utils/HotelSearchPicker.js';
 
 export const MAX_ANIM_BYTES = 1_500_000;
 
@@ -133,20 +134,21 @@ export function buildActionPickerControl({
       l.append(sel);
       targetSlot.append(l);
     } else if (curType === 'hotel') {
-      const l = mk('label', 'Chọn Khách sạn');
-      const sel = mk('select');
-      const e0 = mk('option', '— Chọn khách sạn —');
-      e0.value = '';
-      sel.append(e0);
-      for (const h of (ctx.getHotels?.() || [])) {
-        const o = mk('option', `${h.hotelName}${h.province ? ' · ' + h.province : ''}`);
-        o.value = h.id;
-        sel.append(o);
-      }
-      sel.value = curTarget;
-      sel.onchange = () => { curTarget = sel.value; emit(); };
-      l.append(sel);
-      targetSlot.append(l);
+      const fieldBox = mk('div', null, 'tt-ve-field-block');
+      fieldBox.append(mk('span', 'Chọn Khách sạn', 'tt-ve-li-sublabel'));
+      const pickerHost = mk('div', null, 'tt-ve-hsp-host');
+      mountHotelSearchPicker(pickerHost, {
+        hotels: ctx.getHotels?.() || [],
+        value: curTarget,
+        emptyLabel: 'Không gắn khách sạn',
+        ariaLabel: 'Chọn khách sạn gắn liên kết',
+        onChange: (nextHotelId) => {
+          curTarget = String(nextHotelId || '');
+          emit();
+        }
+      });
+      fieldBox.append(pickerHost);
+      targetSlot.append(fieldBox);
     } else if (curType === 'ticket') {
       const l = mk('label', 'Chọn Vé vui chơi');
       const tickets = resolveTicketsList(ctx);

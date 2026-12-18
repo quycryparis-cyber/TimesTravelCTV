@@ -19,7 +19,9 @@ const SVG_ICONS = Object.freeze({
   slider: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="16" rx="2"/><path d="M2 7v10"/><path d="M22 7v10"/></svg>',
   banner: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h6"/><path d="M7 13h10"/></svg>',
   pause: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>',
-  resume: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
+  resume: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  collapse: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>',
+  expand: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>'
 });
 
 function readSavedPos() {
@@ -48,7 +50,8 @@ export function mountFloatingToolbox({
   painterArmed = false,
   onSelectTool = null,
   onQuickInsert = null,
-  onTogglePause = null
+  onTogglePause = null,
+  initialCollapsed = undefined
 } = {}) {
   const mk = (tag, cls) => {
     const n = doc.createElement(tag);
@@ -56,13 +59,18 @@ export function mountFloatingToolbox({
     return n;
   };
 
+  const isNarrowScreen = () => Number(win?.innerWidth || 1280) <= 768 || Boolean(doc.body?.classList?.contains('tt-ve-preview-mobile'));
+  let isCollapsed = initialCollapsed !== undefined ? Boolean(initialCollapsed) : isNarrowScreen();
+  let userToggledCollapse = initialCollapsed !== undefined;
+
   const box = mk('aside', 'tt-ve-toolbox');
   box.id = 'tt-ve-toolbox';
   box.setAttribute('data-tt-ve-chrome', '1');
   box.setAttribute('role', 'toolbar');
   box.setAttribute('aria-label', 'Công cụ sửa nhanh');
 
-  // Grip handle for free drag
+  // Header row: Grip handle + Collapse/Expand Pill Toggle
+  const topRow = mk('div', 'tt-ve-tb-head');
   const grip = mk('div', 'tt-ve-tb-grip');
   grip.title = 'Kéo để di chuyển hộp công cụ';
   const gripIcon = mk('span', 'tt-ve-tb-ico');
@@ -70,6 +78,14 @@ export function mountFloatingToolbox({
   const gripTxt = mk('span', 'tt-ve-tb-grip-lbl');
   gripTxt.textContent = 'Công cụ';
   grip.append(gripIcon, gripTxt);
+
+  const btnToggleCollapse = mk('button', 'tt-ve-tb-collapse-btn');
+  btnToggleCollapse.type = 'button';
+  btnToggleCollapse.setAttribute('data-ve-action', 'toggle-toolbox-collapse');
+  const colIco = mk('span', 'tt-ve-tb-ico');
+  const colLbl = mk('span', 'tt-ve-tb-collapse-lbl');
+  btnToggleCollapse.append(colIco, colLbl);
+  topRow.append(grip, btnToggleCollapse);
 
   const makeToolBtn = ({ icon, label, attrName, attrVal, title, onClick, extraCls = '' }) => {
     const b = mk('button', `tt-ve-tb-btn${extraCls ? ' ' + extraCls : ''}`);
@@ -169,7 +185,25 @@ export function mountFloatingToolbox({
   });
   secCtrl.append(btnPause.btn);
 
-  box.append(grip, secModes, sep1, secInsert, sep2, secCtrl);
+  const collapsibleBody = mk('div', 'tt-ve-tb-collapsible');
+  collapsibleBody.append(secModes, sep1, secInsert, sep2, secCtrl);
+  box.append(topRow, collapsibleBody);
+
+  const syncCollapseUi = () => {
+    box.classList.toggle('is-collapsed', isCollapsed);
+    btnToggleCollapse.setAttribute('aria-expanded', String(!isCollapsed));
+    btnToggleCollapse.title = isCollapsed ? 'Mở rộng hộp công cụ sửa nhanh' : 'Thu gọn hộp công cụ thành viên thuốc';
+    colIco.innerHTML = isCollapsed ? SVG_ICONS.expand : SVG_ICONS.collapse;
+    colLbl.textContent = isCollapsed ? 'Công cụ' : 'Thu gọn';
+  };
+
+  btnToggleCollapse.onclick = (ev) => {
+    ev.stopPropagation();
+    userToggledCollapse = true;
+    isCollapsed = !isCollapsed;
+    syncCollapseUi();
+    applyPos(false);
+  };
 
   // Position & Viewport Clamping
   const saved = readSavedPos();
@@ -236,10 +270,21 @@ export function mountFloatingToolbox({
   grip.addEventListener('pointerup', onPointerUp);
   grip.addEventListener('pointercancel', onPointerUp);
 
-  const onResize = () => applyPos(false);
+  const onResize = () => {
+    if (!userToggledCollapse && isNarrowScreen() && !isCollapsed) {
+      isCollapsed = true;
+      syncCollapseUi();
+    }
+    applyPos(false);
+  };
   win?.addEventListener?.('resize', onResize);
 
   const syncState = (next = {}) => {
+    if (next.collapsed !== undefined) {
+      isCollapsed = Boolean(next.collapsed);
+      userToggledCollapse = true;
+    }
+    syncCollapseUi();
     const tool = next.activeTool ?? activeTool;
     const editing = next.editMode ?? editMode;
     const armed = Boolean(next.painterArmed ?? painterArmed);
@@ -274,6 +319,20 @@ export function mountFloatingToolbox({
   return {
     el: box,
     syncState,
+    isCollapsed: () => isCollapsed,
+    setCollapsed: (nextBool) => {
+      userToggledCollapse = true;
+      isCollapsed = Boolean(nextBool);
+      syncCollapseUi();
+      applyPos(false);
+    },
+    toggleCollapse: () => {
+      userToggledCollapse = true;
+      isCollapsed = !isCollapsed;
+      syncCollapseUi();
+      applyPos(false);
+      return isCollapsed;
+    },
     clampToViewport: () => applyPos(false),
     destroy() {
       win?.removeEventListener?.('resize', onResize);

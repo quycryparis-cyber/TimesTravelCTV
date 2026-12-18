@@ -3624,10 +3624,13 @@ table[data-autofit="1"] tbody tr.tt-period-group-row th{
   padding:.95rem 1rem 1.05rem;box-shadow:0 4px 16px rgba(19,60,49,.05);
 }
 .tt-hb-head{
-  display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:.35rem .75rem;
-  margin-bottom:.75rem;
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:nowrap;gap:.35rem .65rem;
+  margin-bottom:.75rem;min-width:0;
 }
-.tt-hb-head h2{margin:0;font-size:1.05rem;font-weight:800;color:var(--tt-banner-bg,#133C31)}
+.tt-hb-head h2{
+  margin:0;font-size:clamp(0.96rem, 2.5vw, 1.45rem);font-weight:800;color:var(--tt-banner-bg,#133C31);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1 1 auto;
+}
 .tt-hb-sub{font-size:.76rem;color:#64748B;font-weight:600}
 
 .tt-hb-grid{
@@ -3856,3 +3859,61 @@ body.tt-modal-open .tt-ve-fab{
     font-size:.82rem;
   }
 }
+
+/* ===== v6.6 (Thẻ 8): Slide "Tri ân cuối năm" White & Metallic Gold, Mirror Condition Prefix & CTV Approval UI ===== */
+body.tt-quiet-luxury .tt-slide.tt-slide-tri-an h2,
+body.tt-quiet-luxury .tt-slide-tri-an h2,
+body.tt-quiet-luxury .tt-slide-tri-an .tt-tri-an-heading,
+body.tt-quiet-luxury [data-slide-slug="tri-an-cuoi-nam"] h2,
+body.tt-quiet-luxury [data-slide-slug="tri-an-cuoi-nam"] .tt-tri-an-heading,
+.tt-slide-tri-an h2,
+.tt-slide-tri-an .tt-tri-an-heading,
+[data-slide-slug="tri-an-cuoi-nam"] h2,
+[data-slide-slug="tri-an-cuoi-nam"] .tt-tri-an-heading{
+  color:#FFFFFF !important;
+  -webkit-text-fill-color:#FFFFFF !important;
+}
+body.tt-quiet-luxury .tt-slide.tt-slide-tri-an .tt-tri-an-gold-line,
+body.tt-quiet-luxury .tt-slide-tri-an .tt-tri-an-gold-line,
+body.tt-quiet-luxury [data-slide-slug="tri-an-cuoi-nam"] .tt-tri-an-gold-line,
+.tt-slide-tri-an .tt-tri-an-gold-line,
+[data-slide-slug="tri-an-cuoi-nam"] .tt-tri-an-gold-line,
+body.tt-quiet-luxury .tt-slide-tri-an .tt-slide-overlay > p,
+body.tt-quiet-luxury [data-slide-slug="tri-an-cuoi-nam"] .tt-slide-overlay > p,
+.tt-slide-tri-an .tt-slide-overlay > p,
+[data-slide-slug="tri-an-cuoi-nam"] .tt-slide-overlay > p{
+  color:#FFE082;
+  background:linear-gradient(135deg,#FFF3B0 0%,#FFD54F 38%,#FFF8DC 55%,#F5B041 85%,#FFE082 100%);
+  -webkit-background-clip:text;
+  background-clip:text;
+  -webkit-text-fill-color:transparent;
+  filter:drop-shadow(0 1px 2px rgba(92,45,12,0.45));
+  font-weight:700;
+}
+
+.tt-mirror-text-block .tt-mt-cond-title,
+.tt-mt-cond-title,
+.tt-mt-cond-prefix{
+  font-weight:600;
+  color:#0F172A;
+}
+.tt-mirror-text-block .tt-mt-cond-body,
+.tt-mt-cond-body{
+  font-weight:400 !important;
+}
+
+.ds-field-block{display:flex;flex-direction:column;gap:.28rem}
+.ds-field-label{font-size:.86rem;font-weight:700;color:var(--tt-ink,#1C2B26)}
+.ds-ctv-invite-box{margin-bottom:1rem;border-left:4px solid var(--tt-banner-bg,#133C31)}
+.ds-code-pill{
+  display:inline-block;padding:.18rem .52rem;border-radius:6px;
+  font-family:ui-monospace,Consolas,monospace;font-size:.8rem;font-weight:800;
+  background:#EEF3EF;color:#133C31;border:1px solid #C8DDD4;letter-spacing:.03em;
+}
+.ds-otp-badge{
+  display:inline-block;padding:.2rem .55rem;border-radius:999px;font-size:.76rem;font-weight:750;
+}
+.ds-otp-badge.ok{background:#DCFCE7;color:#166534;border:1px solid #86EFAC}
+.ds-otp-badge.manual{background:#FEF3C7;color:#92400E;border:1px solid #FCD34D}
+.ds-ctv-approval-table td,.ds-ctv-approval-table th{vertical-align:top;font-size:.84rem}
+.ds-ctv-sales-stack{display:flex;flex-direction:column;gap:.38rem;min-width:210px}
