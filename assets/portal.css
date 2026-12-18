@@ -547,8 +547,13 @@ body:has(#panel-hotel:not([hidden])) {background:white}
 .tt-quote-pdf-closing{margin:0;font-style:italic}
 .tt-quote-pdf-brand{margin:0;font-weight:800;letter-spacing:.06em;color:#133C31;white-space:nowrap}
 .tt-quote-print-host{display:none}
+.tt-pdf-a4-page{width:794px;min-height:1123px;box-sizing:border-box;background:#ffffff;color:#1a2b25}
+.tt-mode-switch-bar{display:inline-flex;gap:6px;padding:4px;border-radius:10px;background:#edf3f0;border:1px solid #d4e1db;margin:0 0 12px}
+.tt-mode-switch-btn{min-height:36px;padding:6px 14px;border:0;border-radius:7px;background:transparent;color:#354c44;font:inherit;font-size:.88rem;font-weight:700;cursor:pointer}
+.tt-mode-switch-btn.is-active{background:#163a32;color:#ffffff}
+.tt-inline-combo-host{margin:8px 0 18px}
 @media print{
  body.tt-printing-quote>*:not(.tt-quote-print-host){display:none!important}
  body.tt-printing-quote>.tt-quote-print-host{display:block!important;position:static;width:100%}
- body.tt-printing-quote .tt-quote-pdf-sheet{width:100%;padding:0}
+ body.tt-printing-quote .tt-quote-pdf-sheet,body.tt-printing-quote .tt-pdf-a4-page{width:100%;padding:0}
 }

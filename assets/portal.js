@@ -1,5 +1,7 @@
 import {siteFetch, demoHotelIndex, demoRecords} from './demo-api.js?v=04-pages-77';
 import {buildPublicQuoteViewModel, classifyProgramAllotmentNeed} from '../src/PricingEngine.js';
+import {exportStayQuotePdf, formatQuotePdfFilename} from '../src/views/QuotePdfBuilder.js';
+import {mountComboQuoteView} from '../src/views/ComboQuoteView.js';
 
 function portalNeedsSalesCheck(rowOrTitle, kind=''){
  if(typeof rowOrTitle==='string')return classifyProgramAllotmentNeed(rowOrTitle, kind);
@@ -441,7 +443,10 @@ function avanaMarketAction(row){
 }
 function quoteAction(row,index,quick=false){
  if(!row||!Number.isInteger(index)||index<0||quoteTier(row)!==0)return '';
- return '<button class="action copy'+(quick?' quick-copy':'')+'" data-copy="'+index+'" data-quote-key="'+esc(row.key)+'" type="button">Sao chép báo giá</button>';
+ const copyBtn='<button class="action copy'+(quick?' quick-copy':'')+'" data-copy="'+index+'" data-quote-key="'+esc(row.key)+'" type="button">Sao chép báo giá</button>';
+ if(quick)return copyBtn;
+ const pdfBtn='<button class="action soft" data-export-pdf="'+index+'" data-quote-key="'+esc(row.key)+'" type="button">Lưu báo giá PDF</button>';
+ return copyBtn+pdfBtn;
 }
 function stockPill(text,level){
  return text?'<span class="pill '+level+'">'+text+'</span>':'';
@@ -832,7 +837,9 @@ function render(v=selected){
  }
  const days=nDays(v.ci,v.co);
  if(!v.ci||!v.co||!(days>0&&days<=31)){
- el('quote-more-control').hidden=true;el('results').innerHTML='<div class="empty"><h3>Kiểm tra lại ngày ở</h3><p>Chọn kỳ ở từ 1 đến 31 đêm.</p></div>';shown=[];listCatalog(v);renderDetail();return;
+  const errTitle=(v.ci&&v.co&&days<=0)?'Ngày trả phòng phải sau ngày nhận phòng':'Kiểm tra lại ngày ở';
+  const errSub=(v.ci&&v.co&&days<=0)?'Vui lòng chọn ngày trả phòng sau ngày nhận phòng để tính giá và xuất báo giá.':'Chọn kỳ ở từ 1 đến 31 đêm.';
+  el('quote-more-control').hidden=true;el('results').innerHTML='<div class="empty"><h3>'+errTitle+'</h3><p>'+errSub+'</p></div>';shown=[];listCatalog(v);renderDetail();return;
  }
  const hotelNameKey=s=>norm(s).replace(/\s*[1-5]\s*(?:\*|sao)\s*$/,'').trim();
  const exactMatches=v.query.trim()?hotelIndex.filter(x=>hotelNameKey(x.name)===hotelNameKey(v.query)):[];
@@ -1165,6 +1172,7 @@ el('results').addEventListener('click',async e=>{
  if(b.hasAttribute('data-reset')){example();return;}
  if(b.hasAttribute('data-show-all')){el('only-stock').checked=false;render();return;}
  if(b.hasAttribute('data-room-request')){const item=shown[Number(b.dataset.roomRequest)];if(item)openQuotedRoomRequest(item);return;}
+ if(b.hasAttribute('data-export-pdf')){await exportPortalQuotePdf(b,shown[Number(b.dataset.exportPdf)]);return;}
  if(!b.hasAttribute('data-copy'))return;
  await copyQuote(b,shown[Number(b.dataset.copy)]);
 });
@@ -1579,6 +1587,7 @@ el('hotel-detail').addEventListener('click',async e=>{
   if(b.dataset.roomRequestKind==='general'){openRoomRequest(d.quotes[0]?.hotel??d.h.name,undefined,undefined,undefined,b.dataset.question);return;}
   const item=detailRows[n];if(item)openQuotedRoomRequest(item);return;
  }
+ if(b.hasAttribute('data-export-pdf')){await exportPortalQuotePdf(b,detailRows[Number(b.dataset.exportPdf)]);return;}
  if(b.hasAttribute('data-copy'))await copyQuote(b,detailRows[Number(b.dataset.copy)]);
 });
 el('detail-output').addEventListener('change',e=>{
@@ -2140,3 +2149,100 @@ setInterval(loadRates,5*60*1000);
 if(typeof document.addEventListener==='function')document.addEventListener('visibilitychange',()=>{if(!document.hidden){reflectRates();loadRates();}});
 loadInventory();
 setInterval(loadInventory,5*60*1000);
+
+async function exportPortalQuotePdf(button,item){
+ if(!item||nDays(selected.ci,selected.co)<=0)return;
+ const initial=Object.hasOwn(item,'total')?item:compute(item,selected);
+ if(!initial||initial.total==null||initial.stock?.missing?.length)return;
+ const quoteVm=buildPublicQuoteViewModel({
+  hotelName:initial.hotel,
+  roomName:initial.customerRoom||initial.room,
+  programTitle:initial.programTitle||initial.label||'',
+  programKind:initial.rule?'promotion':(initial.key?.startsWith('marriott-')||initial.key?.startsWith('emp-')?'commit':''),
+  fromDate:selected.ci,
+  toDate:selected.co,
+  nights:initial.nights,
+  rooms:selected.units,
+  adults:selected.adults,
+  declaredChildren:selected.kids,
+  rawChildAges:selected.ages,
+  rateStatus:'EXACT',
+  roomTotal:initial.total,
+  isVilla:Boolean(initial.villa),
+  structuredChildBands:Number.isInteger(initial.freeChildUnder)?[{minAge:0,maxAge:Math.max(0,initial.freeChildUnder-1),amount:0,unit:'VND/child/night',free:true}]:null
+ });
+ const benefit=verifiedQuoteBenefit(initial.note||'');
+ const policies={
+  includes:benefit?[benefit]:[],
+  childrenAndSurcharges:[],
+  conditions:initial.scoped&&initial.guestTerms?[initial.guestTerms]:[]
+ };
+ if(button)button.disabled=true;
+ try{
+  await exportStayQuotePdf({
+   vm:quoteVm,
+   policies,
+   filename:formatQuotePdfFilename(initial.hotel),
+   onStatus:msg=>{const live=el('copy-live');if(live)live.textContent=msg;}
+  });
+ }finally{
+  if(button)button.disabled=false;
+ }
+}
+
+(function mountPortalComboModeSwitcher(){
+ const home=el('hotel-home');
+ const searchSec=home?.querySelector?.('.search');
+ if(!home||!searchSec||home.querySelector('[data-portal-combo-bar="1"]'))return;
+ const bar=document.createElement('div');
+ bar.className='tt-mode-switch-bar';
+ bar.setAttribute('data-portal-combo-bar','1');
+ bar.setAttribute('role','tablist');
+ const stayBtn=document.createElement('button');
+ stayBtn.type='button';
+ stayBtn.className='tt-mode-switch-btn is-active';
+ stayBtn.textContent='Tra kỳ nghỉ';
+ const comboBtn=document.createElement('button');
+ comboBtn.type='button';
+ comboBtn.className='tt-mode-switch-btn';
+ comboBtn.textContent='Tính combo';
+ bar.append(stayBtn,comboBtn);
+ searchSec.parentNode.insertBefore(bar,searchSec);
+ const comboHost=document.createElement('div');
+ comboHost.className='tt-inline-combo-host';
+ comboHost.hidden=true;
+ searchSec.parentNode.insertBefore(comboHost,searchSec.nextSibling);
+ let comboInst=null;
+ const setMode=mode=>{
+  const isCombo=mode==='combo';
+  stayBtn.classList.toggle('is-active',!isCombo);
+  comboBtn.classList.toggle('is-active',isCombo);
+  searchSec.hidden=isCombo;
+  if(el('quote-results-section'))el('quote-results-section').hidden=isCombo||!searched;
+  comboHost.hidden=!isCombo;
+  if(isCombo&&!comboInst){
+   const cur=vals();
+   comboInst=mountComboQuoteView(comboHost,{
+    hotels:hotelIndex.map((h,idx)=>({id:'portal-h-'+idx,hotelName:h.name,province:h.region,area:h.area})),
+    initial:{
+     hotelName:cur.query,
+     fromDate:cur.ci,
+     toDate:cur.co,
+     roomCount:cur.units,
+     adults:cur.adults,
+     children:cur.kids,
+     childAges:(cur.ages||[]).filter(a=>a!==null)
+    },
+    onAskSales:payload=>{
+     if(el('room-request-text')&&el('room-request')){
+      el('room-request-text').value='[Mã yêu cầu: '+payload.clientRequestId+']\n'+payload.quoteText;
+      el('room-request').showModal();
+     }
+    },
+    onSwitchToStay:()=>setMode('stay')
+   });
+  }
+ };
+ stayBtn.addEventListener('click',()=>setMode('stay'));
+ comboBtn.addEventListener('click',()=>setMode('combo'));
+})();
