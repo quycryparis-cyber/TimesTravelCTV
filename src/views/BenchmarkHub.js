@@ -3,7 +3,7 @@
  * - Cột trái: Tìm kiếm D/Đ + Dropdown Điểm đến (kèm số lượng) + Thẻ KS có ảnh & giá "từ Xđ"
  * - Cột phải: Slider Ảnh/Video (Slide/Fade/Ken Burns) + Khuyến mãi hot & Stop Sales | Chi tiết KS với 6 nút nhanh & Thanh Cộng phí CTV 1 chạm. */
 import { normalize, publicText, formatPrice, viDate, CLOSING, specialKind, compareCommitVoucherHotels } from '../PortalData.js';
-import { normalizeMediaUrl, youtubeEmbedUrl } from '../FirestoreCatalog.js';
+import { FirestoreCatalog, normalizeMediaUrl, youtubeEmbedUrl } from '../FirestoreCatalog.js';
 import { bindTableImageButton, bindMirrorTableImageButton } from '../TableImageExporter.js';
 import { sanitizeRichHtml, buildLandtourPostText } from './LandtourEditor.js';
 import { matchingProductBonuses, openIncentiveDetailModal, formatHotelTitleOnce } from './CtvTools.js';
@@ -15,12 +15,129 @@ import { enhanceDomTableAutoFit } from '../utils/tableAutoFit.js';
 import { normalizeSheetMirrorPayload, renderSheetMirrorTable, applyMarkupToMirrorContainer, cleanMultiline, renderMirrorTextBlock } from '../utils/sheetMirrorRenderer.js';
 import { loadSortable } from '../utils/lazyVendor.js';
 import { mountLandtourDocViewer } from './LandtourDocViewer.js';
-import { renderHomeBannerGrid, resolveBannerImage4Tier, FALLBACK_BANNER_IMAGES } from './HomeBannerGrid.js';
+import { renderHomeBannerGrid, resolveBannerImage4Tier, FALLBACK_BANNER_IMAGES, canManageHomeBanners, ensureHomeBannerEditStyles } from './HomeBannerGrid.js';
+import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
 import { createZoneContainer, renderZoneInto } from '../utils/ZoneRenderer.js';
 import { applyStructuralOverrides } from '../utils/LayerOverrides.js';
 import { createDynamicAnchor, renderDynamicAnchorInto, preDisposeMediaInPane } from '../utils/MediaZoneRuntime.js';
 
 export const MOBILE_HOME_HOTEL_LIMIT = 5;
+
+const TRI_AN_SLIDE_RX = /tri\s*ân\s*cuối\s*năm/iu;
+const TANG_500K_LINE_RX = /^\s*tặng\s*500(?:\s*k|\.?000\s*(?:đ|vnd)?)\b/iu;
+
+let sharedFirebaseUserState = null;
+if (typeof globalThis.document !== 'undefined' && typeof globalThis.document.addEventListener === 'function') {
+  globalThis.document.addEventListener('times-firebase-user', (ev) => {
+    sharedFirebaseUserState = ev?.detail || null;
+  });
+}
+
+export function matchMobileVoucherPinIndex(hotel) {
+  if (!hotel || typeof hotel !== 'object') return -1;
+  const gid = String(hotel.gid || '').trim();
+  const normName = normalize([hotel.hotelName, hotel.fullHotelName, hotel.tabName].filter(Boolean).join(' '));
+  const normLoc = normalize([hotel.province, hotel.city, hotel.address].filter(Boolean).join(' '));
+  const normAll = `${normName} ${normLoc}`.trim();
+
+  // 1. Bliss Hội An Beach Resort & Wellness (gid=1112921349)
+  if (gid === '1112921349' || /\bbliss\s+hoi\s+an\b/.test(normAll)) return 0;
+
+  // 2. Radisson Blu Resort Phú Quốc (gid=959729455) — strictly exclude Radisson Blu Cam Ranh
+  if (gid === '959729455') return 1;
+  if (
+    !/\b(?:cam\s+ranh|nha\s+trang|khanh\s+hoa)\b/.test(normAll)
+    && /\bradisson\s+blu\b/.test(normName)
+    && /\bphu\s+quoc\b/.test(normAll)
+  ) {
+    return 1;
+  }
+
+  // 3. Wyndham Grand Phú Quốc
+  if (/\bwyndham\s+grand\b/.test(normName) && /\bphu\s+quoc\b/.test(normAll)) return 2;
+
+  // 4. M Village Premier Beach Town Đà Nẵng
+  if (
+    /\bm\s+village\b/.test(normName)
+    && /\bpremier\b/.test(normName)
+    && (/\bbeach\s*town\b/.test(normName) || /\bda\s+nang\b/.test(normAll))
+  ) {
+    return 3;
+  }
+
+  // 5. Sunset Sanato Resort & Villas, Phú Quốc
+  if (/\bsunset\s+sanato\b/.test(normName) && !/\b(?:cam\s+ranh|nha\s+trang|da\s+nang)\b/.test(normLoc)) {
+    return 4;
+  }
+
+  return -1;
+}
+
+function isEligibleForMobileVoucherPin(hotel, hasSpecialTypesInList, effToday) {
+  if (!hotel || typeof hotel !== 'object') return false;
+  if (hotel.ctvVisible === false || hotel.active === false || hotel.hidden === true || hotel.expired === true) {
+    return false;
+  }
+  const st = String(hotel.status || '').trim().toUpperCase();
+  if (st && ['PAUSED_ERROR', 'DRAFT', 'HIDDEN', 'ARCHIVED', 'DELETED', 'INACTIVE'].includes(st)) {
+    return false;
+  }
+  const exp = String(hotel.expiresAt || '').trim();
+  if (exp && /^\d{4}-\d{2}-\d{2}/.test(exp) && effToday && effToday > exp.slice(0, 10)) {
+    return false;
+  }
+  if (hasSpecialTypesInList) {
+    const types = Array.isArray(hotel.specialTypes) ? hotel.specialTypes : [];
+    if (!types.some((k) => ['commit', 'voucher', 'top_account'].includes(k))) return false;
+  }
+  const evalPrice = computeActiveMinRoomPrice(hotel, effToday || undefined);
+  if (evalPrice && evalPrice.status === 'EXPIRED') return false;
+  return true;
+}
+
+export function applyMobileVoucherPriority(list = [], { isMobile = false, todayIso = '' } = {}) {
+  const arr = Array.isArray(list) ? [...list] : [];
+  if (!isMobile || arr.length <= 1) return arr;
+  const effToday = todayIso || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+  const hasSpecialTypesInList = arr.some((x) => x && Array.isArray(x.specialTypes));
+
+  const pinnedBySlot = [null, null, null, null, null];
+  const pinnedRefSet = new Set();
+
+  for (const h of arr) {
+    if (!isEligibleForMobileVoucherPin(h, hasSpecialTypesInList, effToday)) continue;
+    const rank = matchMobileVoucherPinIndex(h);
+    if (rank >= 0 && rank < 5 && !pinnedBySlot[rank]) {
+      pinnedBySlot[rank] = h;
+      pinnedRefSet.add(h);
+    }
+  }
+
+  const pinned = pinnedBySlot.filter(Boolean);
+  if (!pinned.length) return arr;
+  const rest = arr.filter((h) => !pinnedRefSet.has(h));
+  return [...pinned, ...rest];
+}
+
+export function mergeEditedHotDeals(originalAllDeals = [], nextHotDeals = []) {
+  const preserved = (Array.isArray(originalAllDeals) ? originalAllDeals : []).filter(
+    (d) => d && (d.kind === 'STOP_SALES' || d.active === false)
+  );
+  const cleanedHot = (Array.isArray(nextHotDeals) ? nextHotDeals : []).map((d, idx) => ({
+    ...d,
+    id: String(d?.id || `deal_${Date.now()}_${idx}`),
+    kind: d?.kind && d.kind !== 'STOP_SALES' ? d.kind : 'HOT_DEAL',
+    active: d?.active === false ? false : true
+  }));
+  return [...cleanedHot, ...preserved];
+}
+
+export function classifyHeroSlideTriAn(slideObj) {
+  if (!slideObj || typeof slideObj !== 'object') return false;
+  if (String(slideObj.slug || '').trim().toLowerCase() === 'tri-an-cuoi-nam') return true;
+  const hay = [slideObj.badge, slideObj.title, slideObj.subtitle].filter(Boolean).join(' ');
+  return TRI_AN_SLIDE_RX.test(hay);
+}
 
 export function computeVisibleHotels(hotels = [], { isMobile = false, showAll = false, tab = 'hotels', q = '', province = '' } = {}) {
   const arr = Array.isArray(hotels) ? hotels : [];
@@ -412,6 +529,57 @@ export function createBenchmarkHub(host, opts) {
     return createDynamicAnchor(anchorId, state.siteContent?.design?.dynamicZones || {}, dynAnchorOpts());
   }
 
+  let fallbackFsCatalog = null;
+  const getHubCatalog = () => opts?.catalog || opts?.firestore || (fallbackFsCatalog ||= new FirestoreCatalog({ projectId: 'timestravelctv' }));
+  const getEffectiveUser = () => opts?.user || opts?.authState || sharedFirebaseUserState || null;
+  const getEffectiveToken = async () => {
+    if (typeof opts?.getAdminToken === 'function') return opts.getAdminToken();
+    const u = getEffectiveUser();
+    if (typeof u?.getToken === 'function') return u.getToken();
+    return null;
+  };
+  const canEditHomeCluster1 = () => {
+    if (typeof opts?.canEditHomeBanners === 'function') return Boolean(opts.canEditHomeBanners());
+    if (typeof opts?.canEditBanners === 'function') return Boolean(opts.canEditBanners());
+    if (typeof opts?.canEditHomeBanners === 'boolean') return opts.canEditHomeBanners;
+    return canManageHomeBanners(getEffectiveUser());
+  };
+  const canEditHomeCluster2 = () => {
+    if (typeof opts?.canEditDeals === 'function') return Boolean(opts.canEditDeals());
+    if (typeof opts?.canEditHomeBanners === 'function') return Boolean(opts.canEditHomeBanners());
+    if (typeof opts?.canEditBanners === 'function') return Boolean(opts.canEditBanners());
+    if (typeof opts?.canEditDeals === 'boolean') return opts.canEditDeals;
+    if (typeof opts?.canEditHomeBanners === 'boolean') return opts.canEditHomeBanners;
+    return canManageHomeBanners(getEffectiveUser());
+  };
+
+  function isHubMobileViewport() {
+    if (typeof opts?.isMobileViewport === 'function') {
+      return Boolean(opts.isMobileViewport());
+    }
+    if (typeof document !== 'undefined' && document.body?.classList?.contains('tt-ve-preview-mobile')) {
+      return true;
+    }
+    if (typeof window !== 'undefined') {
+      const w = Number(window.innerWidth);
+      if (Number.isFinite(w) && w > 0) {
+        if (w <= 768) return true;
+        if (w === 1024 && typeof window.matchMedia === 'function') {
+          try {
+            if (window.matchMedia('(max-width: 768px)')?.matches === true) return true;
+          } catch (_) {}
+        }
+        return false;
+      }
+      if (typeof window.matchMedia === 'function') {
+        try {
+          return Boolean(window.matchMedia('(max-width: 768px)')?.matches);
+        } catch (_) {}
+      }
+    }
+    return false;
+  }
+
   function annotateHomeBannerGridSlots(bannerSec) {
     if (!bannerSec || typeof bannerSec.querySelectorAll !== 'function') return bannerSec;
     tagSlot(bannerSec.querySelector('.tt-hb-head h2'), 'sec-title', 'home-banners-head');
@@ -427,6 +595,37 @@ export function createBenchmarkHub(host, opts) {
       tagSlot(card.querySelector('.tt-hb-cta'), 'banner-cta');
     }
     return bannerSec;
+  }
+
+  function buildHomeBannerGridProps() {
+    return {
+      hotels: state.hotels,
+      siteContent: state.siteContent,
+      canEdit: canEditHomeCluster1,
+      user: getEffectiveUser(),
+      catalog: getHubCatalog(),
+      getAdminToken: getEffectiveToken,
+      onSaveHomeBanners: async (patchPayload) => {
+        if (typeof opts?.onSaveHomeBanners === 'function') {
+          await opts.onSaveHomeBanners(patchPayload);
+        } else {
+          const tok = await getEffectiveToken();
+          await getHubCatalog().patchDesignSection(patchPayload, null, tok);
+        }
+        state.siteContent = {
+          ...state.siteContent,
+          design: {
+            ...(state.siteContent.design || {}),
+            ...patchPayload
+          }
+        };
+        opts?.onSiteContentUpdated?.(state.siteContent);
+      },
+      onAfterDomUpdate: (secNode) => annotateHomeBannerGridSlots(secNode),
+      onSelectHotel: (id) => selectHotel(id),
+      onSelectTab: (tab) => { state.tab = normalizeHubTab(tab); state.selectedId = null; draw(); },
+      onOpenCtvHub: (t) => opts.onOpenCtvHub?.(t)
+    };
   }
 
   const stopAlertForHotel = (hotelId) => {
@@ -447,6 +646,9 @@ export function createBenchmarkHub(host, opts) {
     });
     if (state.tab === 'voucher') {
       out.sort(compareCommitVoucherHotels);
+    }
+    if (state.tab === 'voucher' && isHubMobileViewport()) {
+      return applyMobileVoucherPriority(out, { isMobile: true, todayIso: todayVnIsoHub() });
     }
     return out;
   }
@@ -567,7 +769,13 @@ export function createBenchmarkHub(host, opts) {
       preparePaneClear(stage);
       stage.replaceChildren();
       const s = slides[state.slideIndex] || slides[0];
+      const isTriAn = classifyHeroSlideTriAn(s);
       const slide = tagSlot(el('div', undefined, 'tt-slide active'), 'hero-slide', s.id || ('slide_' + state.slideIndex));
+      if (isTriAn) {
+        slide.classList.add('tt-slide-tri-an');
+        slide.setAttribute('data-slide-slug', 'tri-an-cuoi-nam');
+        ensureHomeBannerEditStyles(document);
+      }
       const mediaUrl = normalizeMediaUrl(s.mediaUrl) || s.mediaUrl || '';
       if (s.mediaType === 'video' && mediaUrl) {
         const yt = youtubeEmbedUrl(mediaUrl);
@@ -584,10 +792,42 @@ export function createBenchmarkHub(host, opts) {
       } else {
         slide.style.background = s.accent || 'linear-gradient(125deg,#7D1643 0%,#B82463 52%,#EB669B 100%)';
       }
+      const applyTriAnTypographyHooks = (nodeEl, rawText, { defaultHeading = false } = {}) => {
+        if (!isTriAn || !nodeEl) return nodeEl;
+        const txt = String(rawText || '');
+        const lines = txt.split('\n');
+        if (lines.length <= 1) {
+          if (TANG_500K_LINE_RX.test(txt)) nodeEl.classList.add('tt-tri-an-gold-line');
+          else if (TRI_AN_SLIDE_RX.test(txt) || defaultHeading) nodeEl.classList.add('tt-tri-an-heading');
+          return nodeEl;
+        }
+        nodeEl.textContent = '';
+        if (nodeEl.style) nodeEl.style.whiteSpace = 'pre-line';
+        lines.forEach((ln, idx) => {
+          if (idx > 0) nodeEl.appendChild(document.createTextNode('\n'));
+          if (TANG_500K_LINE_RX.test(ln)) {
+            nodeEl.appendChild(el('span', ln, 'tt-tri-an-gold-line'));
+          } else if (TRI_AN_SLIDE_RX.test(ln)) {
+            nodeEl.appendChild(el('span', ln, 'tt-tri-an-heading'));
+          } else {
+            nodeEl.appendChild(document.createTextNode(ln));
+          }
+        });
+        return nodeEl;
+      };
       const overlay = el('div', undefined, 'tt-slide-overlay');
-      if (s.badge) overlay.append(tagSlot(el('span', s.badge, 'tt-slide-badge'), 'hero-badge'));
-      if (s.title) overlay.append(tagSlot(el('h2', s.title), 'hero-title'));
-      if (s.subtitle) overlay.append(tagSlot(el('p', s.subtitle), 'hero-desc'));
+      if (s.badge) {
+        const badgeEl = applyTriAnTypographyHooks(el('span', s.badge, 'tt-slide-badge'), s.badge);
+        overlay.append(tagSlot(badgeEl, 'hero-badge'));
+      }
+      if (s.title) {
+        const titleEl = applyTriAnTypographyHooks(el('h2', s.title), s.title, { defaultHeading: true });
+        overlay.append(tagSlot(titleEl, 'hero-title'));
+      }
+      if (s.subtitle) {
+        const subEl = applyTriAnTypographyHooks(el('p', s.subtitle), s.subtitle);
+        overlay.append(tagSlot(subEl, 'hero-desc'));
+      }
       if (s.hotelId) {
         overlay.append(tagSlot(btn((s.ctaText || 'Xem bảng giá') + ' →', () => selectHotel(s.hotelId), 'action p4primary tt-slide-cta'), 'hero-cta'));
       }
@@ -680,21 +920,14 @@ export function createBenchmarkHub(host, opts) {
     // Zone 2: home_after_hero + dynamic anchor home:after-hero
     rightPane.append(createZoneContainer('home_after_hero', zonesData, zOpts), makeDynAnchor('home:after-hero'));
 
-    // v6.2: 6 Fixed Hybrid Home Banners (2 New · 2 Commit · 1 Voucher · 1 Hot Deal) with 4-tier Image Auto-Fallback
-    rightPane.append(annotateHomeBannerGridSlots(renderHomeBannerGrid({
-      hotels: state.hotels,
-      siteContent: state.siteContent,
-      onSelectHotel: (id) => selectHotel(id),
-      onSelectTab: (tab) => { state.tab = normalizeHubTab(tab); state.selectedId = null; draw(); },
-      onOpenCtvHub: (t) => opts.onOpenCtvHub?.(t)
-    })));
+    // v6.2 + v6.6: 6 Fixed Hybrid Home Banners (Cluster 1) with 4-tier Image Auto-Fallback & Inline Draft Editor
+    rightPane.append(annotateHomeBannerGridSlots(renderHomeBannerGrid(buildHomeBannerGridProps())));
 
     // Zone 3: home_after_banners + dynamic anchor home:after-banners
     rightPane.append(createZoneContainer('home_after_banners', zonesData, zOpts), makeDynAnchor('home:after-banners'));
 
     const deals = (state.siteContent.deals || []).filter(d => d && d.active !== false);
     const stopAlerts = deals.filter(d => d.kind === 'STOP_SALES');
-    const hotDeals = deals.filter(d => d.kind !== 'STOP_SALES');
 
     if (stopAlerts.length) {
       const alertBox = tagSlot(el('section', undefined, 'tt-stop-strip'), 'stop-strip');
@@ -731,47 +964,7 @@ export function createBenchmarkHub(host, opts) {
       rightPane.append(bSec);
     }
 
-    const sec = tagSlot(el('section', undefined, 'tt-hot-section'), 'deals-section');
-    sec.append(tagSlot(el('h2', 'Khuyến mãi nổi bật & Ưu đãi đang bán'), 'sec-title', 'home-deals-head'));
-    const grid = el('div', undefined, 'tt-deals-grid');
-
-    for (const d of hotDeals) {
-      const card = tagSlot(el('article', undefined, 'tt-deal-card'), 'deal-card', d.id || d.hotelId || '');
-      const media = el('div', undefined, 'tt-deal-cover');
-      const linkedHotel = d.hotelId ? state.hotels.find(x => x.id === d.hotelId) : null;
-      const resolvedImg = resolveBannerImage4Tier({
-        explicitUrl: d.imageUrl,
-        hotel: linkedHotel,
-        hotels: state.hotels,
-        hotelMedia: state.siteContent.design?.hotelMedia || {},
-        provinceHint: linkedHotel?.province || d.title || '',
-        slotKind: 'hot_deal'
-      });
-      const im = tagSlot(el('img'), 'deal-thumb');
-      im.src = resolvedImg.url;
-      im.alt = d.title || 'Ưu đãi';
-      im.loading = 'lazy';
-      im.onerror = () => {
-        if (im.dataset.fbApplied) return;
-        im.dataset.fbApplied = '1';
-        im.src = resolvedImg.fallbackUrl || FALLBACK_BANNER_IMAGES.luxury;
-      };
-      media.append(im);
-      media.append(tagSlot(el('span', d.badge || 'GIÁ HOT', 'tt-deal-badge'), 'deal-badge'));
-      const copy = el('div', undefined, 'tt-deal-body');
-      copy.append(tagSlot(el('h3', d.title || 'Ưu đãi nổi bật'), 'deal-title'));
-      if (d.validUntil) copy.append(tagSlot(el('p', 'Hiệu lực: ' + d.validUntil, 'tt-deal-date'), 'deal-date'));
-      if (d.summary) copy.append(tagSlot(el('p', d.summary, 'tt-deal-desc'), 'deal-desc'));
-      if (d.hotelId) copy.append(tagSlot(btn('Xem bảng giá →', () => selectHotel(d.hotelId), 'tt-deal-link'), 'deal-cta'));
-      card.append(media, copy);
-      grid.append(card);
-    }
-
-    if (!hotDeals.length) {
-      grid.append(el('p', 'Chọn khách sạn ở danh sách bên trái để xem bảng giá.', 'p4note'));
-    }
-    sec.append(grid);
-    rightPane.append(sec);
+    rightPane.append(renderDealsClusterSection());
 
     // Compact "Muốn Times làm gì cho bạn?" block right on Home (PDF 3.1)
     if (typeof opts.onOpenSupport === 'function') {
@@ -787,6 +980,533 @@ export function createBenchmarkHub(host, opts) {
     // Zone 4: home_bottom + dynamic anchor home:bottom
     rightPane.append(createZoneContainer('home_bottom', zonesData, zOpts), makeDynAnchor('home:bottom'));
     hydratePaneOverrides(rightPane, 'home');
+  }
+
+  function renderDealsClusterSection() {
+    ensureHomeBannerEditStyles(document);
+    const allowEdit = canEditHomeCluster2();
+    const sec = tagSlot(el('section', undefined, 'tt-hot-section'), 'deals-section');
+    sec.setAttribute('data-tt-deals-cluster', '2');
+
+    const dealsState = {
+      isEditing: false,
+      saving: false,
+      statusMsg: '',
+      draftHotDeals: [],
+      editingDealId: null,
+      pendingFormValues: null,
+      confirmDeleteDealId: null
+    };
+
+    let activeSortable = null;
+    let activePicker = null;
+
+    const cleanupInteractive = () => {
+      if (activeSortable) {
+        try { activeSortable.destroy?.(); } catch (_) {}
+        activeSortable = null;
+      }
+      if (activePicker) {
+        try { activePicker.destroy?.(); } catch (_) {}
+        activePicker = null;
+      }
+    };
+    detachImg.push(cleanupInteractive);
+
+    const readCommittedHotDeals = () => (state.siteContent.deals || [])
+      .filter((d) => d && d.active !== false && d.kind !== 'STOP_SALES');
+
+    const flushOpenDealForm = () => {
+      if (!dealsState.editingDealId || !dealsState.pendingFormValues) return;
+      const targetId = dealsState.editingDealId;
+      const vals = dealsState.pendingFormValues;
+      dealsState.draftHotDeals = dealsState.draftHotDeals.map((item) => {
+        if (item.id !== targetId) return item;
+        return {
+          ...item,
+          title: String(vals.title || '').trim() || 'Ưu đãi nổi bật',
+          badge: String(vals.badge || '').trim() || 'GIÁ HOT',
+          summary: String(vals.summary || '').trim(),
+          validUntil: String(vals.validUntil || '').trim(),
+          imageUrl: String(vals.imageUrl || '').trim(),
+          hotelId: String(vals.hotelId || '').trim()
+        };
+      });
+    };
+
+    const enterDealsEdit = () => {
+      dealsState.isEditing = true;
+      dealsState.saving = false;
+      dealsState.statusMsg = '';
+      dealsState.draftHotDeals = structuredClone(
+        readCommittedHotDeals().map((d, idx) => ({
+          ...d,
+          id: String(d.id || `deal_${Date.now()}_${idx}`)
+        }))
+      );
+      dealsState.editingDealId = null;
+      dealsState.pendingFormValues = null;
+      dealsState.confirmDeleteDealId = null;
+      drawDealsContent();
+    };
+
+    const cancelDealsEdit = () => {
+      cleanupInteractive();
+      dealsState.isEditing = false;
+      dealsState.saving = false;
+      dealsState.statusMsg = '';
+      dealsState.draftHotDeals = [];
+      dealsState.editingDealId = null;
+      dealsState.pendingFormValues = null;
+      dealsState.confirmDeleteDealId = null;
+      drawDealsContent();
+    };
+
+    const saveDealsEdit = async () => {
+      if (dealsState.saving) return;
+      flushOpenDealForm();
+      dealsState.saving = true;
+      dealsState.statusMsg = 'Đang lưu ưu đãi...';
+      drawDealsContent();
+
+      const mergedAllDeals = mergeEditedHotDeals(state.siteContent.deals || [], dealsState.draftHotDeals);
+      try {
+        if (typeof opts?.onSaveDeals === 'function') {
+          await opts.onSaveDeals(mergedAllDeals);
+        } else {
+          const tok = await getEffectiveToken();
+          await getHubCatalog().saveDeals(mergedAllDeals, tok);
+        }
+        state.siteContent = {
+          ...state.siteContent,
+          deals: mergedAllDeals
+        };
+        opts?.onSiteContentUpdated?.(state.siteContent);
+        cleanupInteractive();
+        dealsState.isEditing = false;
+        dealsState.saving = false;
+        dealsState.statusMsg = '';
+        dealsState.editingDealId = null;
+        dealsState.pendingFormValues = null;
+        dealsState.confirmDeleteDealId = null;
+        drawDealsContent();
+      } catch (err) {
+        dealsState.saving = false;
+        dealsState.statusMsg = 'Chưa lưu được: ' + (err?.message || 'Vui lòng thử lại');
+        drawDealsContent();
+      }
+    };
+
+    const moveDealInDraft = (dealId, delta) => {
+      flushOpenDealForm();
+      const list = [...dealsState.draftHotDeals];
+      const curIdx = list.findIndex((x) => x.id === dealId);
+      if (curIdx < 0) return;
+      const nextIdx = curIdx + delta;
+      if (nextIdx < 0 || nextIdx >= list.length) return;
+      const [moved] = list.splice(curIdx, 1);
+      list.splice(nextIdx, 0, moved);
+      dealsState.draftHotDeals = list;
+      drawDealsContent();
+    };
+
+    const executeDeleteDeal = (dealId) => {
+      dealsState.draftHotDeals = dealsState.draftHotDeals.filter((x) => x.id !== dealId);
+      if (dealsState.editingDealId === dealId) {
+        dealsState.editingDealId = null;
+        dealsState.pendingFormValues = null;
+      }
+      dealsState.confirmDeleteDealId = null;
+      drawDealsContent();
+    };
+
+    const requestDeleteDeal = (dealItem) => {
+      const confirmMsg = `Xác nhận xóa thẻ ưu đãi "${dealItem.title || 'Ưu đãi nổi bật'}" khỏi cụm khuyến mãi?`;
+      if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        if (!window.confirm(confirmMsg)) return;
+        executeDeleteDeal(dealItem.id);
+        return;
+      }
+      dealsState.confirmDeleteDealId = dealItem.id;
+      drawDealsContent();
+    };
+
+    const addNewDealDraft = () => {
+      flushOpenDealForm();
+      const newId = `deal_${Date.now()}_${dealsState.draftHotDeals.length + 1}`;
+      const blankDeal = {
+        id: newId,
+        kind: 'HOT_DEAL',
+        active: true,
+        title: 'Ưu đãi mới',
+        badge: 'GIÁ HOT',
+        summary: '',
+        validUntil: '',
+        imageUrl: '',
+        hotelId: ''
+      };
+      dealsState.draftHotDeals = [...dealsState.draftHotDeals, blankDeal];
+      dealsState.editingDealId = newId;
+      dealsState.confirmDeleteDealId = null;
+      dealsState.pendingFormValues = {
+        title: blankDeal.title,
+        badge: blankDeal.badge,
+        summary: '',
+        validUntil: '',
+        imageUrl: '',
+        hotelId: ''
+      };
+      drawDealsContent();
+    };
+
+    const drawDealsContent = () => {
+      cleanupInteractive();
+      sec.replaceChildren();
+      sec.classList.toggle('is-banner-cluster-editing', dealsState.isEditing);
+
+      const head = el('div', undefined, 'tt-deals-sec-head');
+      head.append(tagSlot(el('h2', 'Khuyến mãi nổi bật & Ưu đãi đang bán'), 'sec-title', 'home-deals-head'));
+      if (allowEdit && !dealsState.isEditing) {
+        const editBtn = el('button', 'Chỉnh sửa', 'action soft tt-banner-edit-toggle');
+        editBtn.type = 'button';
+        editBtn.setAttribute('data-banner-ctrl', '1');
+        editBtn.setAttribute('data-banner-action', 'enter-edit');
+        editBtn.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          enterDealsEdit();
+        };
+        head.append(editBtn);
+      }
+      sec.append(head);
+
+      if (allowEdit && dealsState.isEditing) {
+        const draftBar = el('div', undefined, 'tt-banner-draft-bar');
+        draftBar.setAttribute('data-banner-ctrl', '1');
+        const hint = el('span', 'Chế độ chỉnh sửa cụm ưu đãi đang bán: Kéo thả đổi vị trí, Sửa hoặc Xóa thẻ (giữ nguyên Stop Sales khi bấm Lưu).');
+        const acts = el('div', undefined, 'tt-banner-draft-acts');
+
+        if (dealsState.statusMsg) {
+          acts.append(el('span', dealsState.statusMsg, 'tt-banner-draft-status'));
+        }
+
+        const addBtn = el('button', '+ Thêm ưu đãi', 'action soft');
+        addBtn.type = 'button';
+        addBtn.disabled = dealsState.saving;
+        addBtn.setAttribute('data-banner-ctrl', '1');
+        addBtn.setAttribute('data-banner-action', 'add-deal');
+        addBtn.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          addNewDealDraft();
+        };
+
+        const saveBtn = el('button', dealsState.saving ? 'Đang lưu...' : 'Lưu', 'action p4primary');
+        saveBtn.type = 'button';
+        saveBtn.disabled = dealsState.saving;
+        saveBtn.setAttribute('data-banner-ctrl', '1');
+        saveBtn.setAttribute('data-banner-action', 'save-draft');
+        saveBtn.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          saveDealsEdit();
+        };
+
+        const cancelBtn = el('button', 'Hủy', 'action soft');
+        cancelBtn.type = 'button';
+        cancelBtn.disabled = dealsState.saving;
+        cancelBtn.setAttribute('data-banner-ctrl', '1');
+        cancelBtn.setAttribute('data-banner-action', 'cancel-draft');
+        cancelBtn.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          cancelDealsEdit();
+        };
+
+        acts.append(addBtn, saveBtn, cancelBtn);
+        draftBar.append(hint, acts);
+        sec.append(draftBar);
+      }
+
+      const activeList = dealsState.isEditing ? dealsState.draftHotDeals : readCommittedHotDeals();
+      const grid = el('div', undefined, 'tt-deals-grid');
+
+      activeList.forEach((d, idx) => {
+        const draftId = String(d.id || d.hotelId || `deal_idx_${idx}`);
+        const isFormOpen = dealsState.isEditing && dealsState.editingDealId === draftId;
+        const cardCls = 'tt-deal-card'
+          + (dealsState.isEditing ? ' is-banner-editing' : '')
+          + (isFormOpen ? ' is-form-open' : '');
+        const card = tagSlot(el('article', undefined, cardCls), 'deal-card', d.id || d.hotelId || '');
+        card.setAttribute('data-deal-draft-id', draftId);
+
+        if (dealsState.isEditing) {
+          const ctrls = el('div', undefined, 'tt-banner-card-ctrls');
+          ctrls.setAttribute('data-banner-ctrl', '1');
+          ctrls.onclick = (ev) => ev.stopPropagation();
+
+          const leftCtrls = el('div', undefined, 'tt-banner-card-ctrls-left');
+          const dragBtn = el('button', '::', 'tt-drag-handle');
+          dragBtn.type = 'button';
+          dragBtn.setAttribute('data-banner-ctrl', '1');
+          dragBtn.setAttribute('aria-label', 'Kéo thả đổi vị trí ưu đãi');
+          dragBtn.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+
+          const prevBtn = el('button', 'Trước', 'tt-banner-ctrl-btn');
+          prevBtn.type = 'button';
+          prevBtn.disabled = idx === 0;
+          prevBtn.setAttribute('data-banner-ctrl', '1');
+          prevBtn.setAttribute('data-banner-action', 'move-prev');
+          prevBtn.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); moveDealInDraft(draftId, -1); };
+
+          const nextBtn = el('button', 'Sau', 'tt-banner-ctrl-btn');
+          nextBtn.type = 'button';
+          nextBtn.disabled = idx === activeList.length - 1;
+          nextBtn.setAttribute('data-banner-ctrl', '1');
+          nextBtn.setAttribute('data-banner-action', 'move-next');
+          nextBtn.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); moveDealInDraft(draftId, 1); };
+
+          leftCtrls.append(dragBtn, prevBtn, nextBtn);
+
+          const rightCtrls = el('div', undefined, 'tt-banner-card-ctrls-right');
+          const editCardBtn = el('button', 'Sửa', 'tt-banner-ctrl-btn is-edit');
+          editCardBtn.type = 'button';
+          editCardBtn.setAttribute('data-banner-ctrl', '1');
+          editCardBtn.setAttribute('data-banner-action', 'edit-card');
+          editCardBtn.onclick = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            flushOpenDealForm();
+            if (dealsState.editingDealId === draftId) {
+              dealsState.editingDealId = null;
+              dealsState.pendingFormValues = null;
+            } else {
+              dealsState.editingDealId = draftId;
+              dealsState.confirmDeleteDealId = null;
+              dealsState.pendingFormValues = {
+                title: d.title || '',
+                badge: d.badge || 'GIÁ HOT',
+                summary: d.summary || '',
+                validUntil: d.validUntil || '',
+                imageUrl: d.imageUrl || '',
+                hotelId: d.hotelId || ''
+              };
+            }
+            drawDealsContent();
+          };
+
+          const delCardBtn = el('button', 'Xóa', 'tt-banner-ctrl-btn is-delete');
+          delCardBtn.type = 'button';
+          delCardBtn.setAttribute('data-banner-ctrl', '1');
+          delCardBtn.setAttribute('data-banner-action', 'delete-card');
+          delCardBtn.onclick = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            requestDeleteDeal({ ...d, id: draftId });
+          };
+
+          rightCtrls.append(editCardBtn, delCardBtn);
+          ctrls.append(leftCtrls, rightCtrls);
+          card.append(ctrls);
+        }
+
+        const media = el('div', undefined, 'tt-deal-cover');
+        const linkedHotel = d.hotelId ? state.hotels.find(x => x.id === d.hotelId) : null;
+        const resolvedImg = resolveBannerImage4Tier({
+          explicitUrl: d.imageUrl,
+          hotel: linkedHotel,
+          hotels: state.hotels,
+          hotelMedia: state.siteContent.design?.hotelMedia || {},
+          provinceHint: linkedHotel?.province || d.title || '',
+          slotKind: 'hot_deal'
+        });
+        const im = tagSlot(el('img'), 'deal-thumb');
+        im.src = resolvedImg.url;
+        im.alt = d.title || 'Ưu đãi';
+        im.loading = 'lazy';
+        im.onerror = () => {
+          if (im.dataset.fbApplied) return;
+          im.dataset.fbApplied = '1';
+          im.src = resolvedImg.fallbackUrl || FALLBACK_BANNER_IMAGES.luxury;
+        };
+        media.append(im);
+        media.append(tagSlot(el('span', d.badge || 'GIÁ HOT', 'tt-deal-badge'), 'deal-badge'));
+        const copy = el('div', undefined, 'tt-deal-body');
+        copy.append(tagSlot(el('h3', d.title || 'Ưu đãi nổi bật'), 'deal-title'));
+        if (d.validUntil) copy.append(tagSlot(el('p', 'Hiệu lực: ' + d.validUntil, 'tt-deal-date'), 'deal-date'));
+        if (d.summary) copy.append(tagSlot(el('p', d.summary, 'tt-deal-desc'), 'deal-desc'));
+        if (d.hotelId) {
+          copy.append(tagSlot(btn('Xem bảng giá →', (ev) => {
+            if (dealsState.isEditing || ev?.target?.closest?.('[data-banner-ctrl]')) return;
+            selectHotel(d.hotelId);
+          }, 'tt-deal-link'), 'deal-cta'));
+        }
+        card.append(media, copy);
+
+        if (dealsState.isEditing && dealsState.confirmDeleteDealId === draftId) {
+          const confirmBox = el('div', undefined, 'tt-banner-inline-confirm');
+          confirmBox.setAttribute('data-banner-ctrl', '1');
+          confirmBox.setAttribute('data-banner-confirm', draftId);
+          confirmBox.onclick = (ev) => ev.stopPropagation();
+          confirmBox.append(el('span', `Xác nhận xóa thẻ ưu đãi "${d.title || 'Ưu đãi nổi bật'}"?`));
+          const cActs = el('div', undefined, 'tt-banner-inline-confirm-acts');
+          const yesBtn = el('button', 'Xác nhận xóa', 'action p4primary');
+          yesBtn.type = 'button';
+          yesBtn.setAttribute('data-banner-ctrl', '1');
+          yesBtn.setAttribute('data-banner-action', 'confirm-delete');
+          yesBtn.onclick = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            executeDeleteDeal(draftId);
+          };
+          const noBtn = el('button', 'Giữ lại', 'action soft');
+          noBtn.type = 'button';
+          noBtn.setAttribute('data-banner-ctrl', '1');
+          noBtn.setAttribute('data-banner-action', 'cancel-delete');
+          noBtn.onclick = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            dealsState.confirmDeleteDealId = null;
+            drawDealsContent();
+          };
+          cActs.append(yesBtn, noBtn);
+          confirmBox.append(cActs);
+          card.append(confirmBox);
+        }
+
+        if (isFormOpen && dealsState.pendingFormValues) {
+          const formBox = el('div', undefined, 'tt-banner-inline-editor');
+          formBox.setAttribute('data-banner-ctrl', '1');
+          formBox.setAttribute('data-editing-deal', draftId);
+          formBox.onclick = (ev) => ev.stopPropagation();
+
+          const mkField = (labelTxt, fieldKey, placeholder = '') => {
+            const wrap = el('label', undefined, 'tt-banner-field');
+            wrap.append(el('span', labelTxt));
+            const inp = document.createElement('input');
+            inp.type = 'text';
+            inp.name = fieldKey;
+            inp.setAttribute('data-banner-ctrl', '1');
+            inp.setAttribute('data-banner-field', fieldKey);
+            inp.placeholder = placeholder;
+            inp.value = String(dealsState.pendingFormValues[fieldKey] || '');
+            inp.addEventListener('input', () => {
+              if (dealsState.pendingFormValues) {
+                dealsState.pendingFormValues[fieldKey] = inp.value;
+              }
+            });
+            wrap.append(inp);
+            return { wrap, inp };
+          };
+
+          const fTitle = mkField('Tiêu đề ưu đãi', 'title', 'Nhập tiêu đề ưu đãi...');
+          const fBadge = mkField('Nhãn góc trên', 'badge', 'GIÁ HOT');
+          const fSummary = mkField('Mô tả ngắn', 'summary', 'Tóm tắt điều kiện hoặc giá ưu đãi...');
+          const fValid = mkField('Thời hạn hiệu lực (tùy chọn)', 'validUntil', 'Ví dụ: 31/12/2026');
+          const fImg = mkField('URL ảnh (tùy chọn)', 'imageUrl', 'https://... (để trống tự lấy ảnh khách sạn)');
+
+          const pickerField = el('div', undefined, 'tt-banner-field');
+          pickerField.append(el('span', 'Khách sạn gắn kết'));
+          const pickerHost = el('div', undefined, 'tt-banner-picker-host');
+          pickerHost.setAttribute('data-banner-ctrl', '1');
+          pickerField.append(pickerHost);
+
+          activePicker = mountHotelSearchPicker(pickerHost, {
+            hotels: state.hotels,
+            value: dealsState.pendingFormValues.hotelId || '',
+            emptyLabel: 'Không gắn khách sạn',
+            onChange: (nextHotelId, hotelObj) => {
+              if (!dealsState.pendingFormValues) return;
+              dealsState.pendingFormValues.hotelId = nextHotelId || '';
+              if (hotelObj && (!dealsState.pendingFormValues.title || dealsState.pendingFormValues.title === 'Ưu đãi mới')) {
+                dealsState.pendingFormValues.title = hotelObj.hotelName || '';
+                fTitle.inp.value = dealsState.pendingFormValues.title;
+              }
+            }
+          });
+
+          const fActs = el('div', undefined, 'tt-banner-editor-acts');
+          const applyBtn = el('button', 'Áp dụng vào nháp', 'action p4primary');
+          applyBtn.type = 'button';
+          applyBtn.setAttribute('data-banner-ctrl', '1');
+          applyBtn.setAttribute('data-banner-action', 'apply-card-edit');
+          applyBtn.onclick = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            flushOpenDealForm();
+            dealsState.editingDealId = null;
+            dealsState.pendingFormValues = null;
+            drawDealsContent();
+          };
+
+          const closeFormBtn = el('button', 'Đóng', 'action soft');
+          closeFormBtn.type = 'button';
+          closeFormBtn.setAttribute('data-banner-ctrl', '1');
+          closeFormBtn.setAttribute('data-banner-action', 'cancel-card-edit');
+          closeFormBtn.onclick = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            dealsState.editingDealId = null;
+            dealsState.pendingFormValues = null;
+            drawDealsContent();
+          };
+
+          fActs.append(applyBtn, closeFormBtn);
+          formBox.append(fTitle.wrap, fBadge.wrap, fSummary.wrap, fValid.wrap, fImg.wrap, pickerField, fActs);
+          card.append(formBox);
+        }
+
+        grid.append(card);
+      });
+
+      if (!activeList.length) {
+        grid.append(el('p', dealsState.isEditing ? 'Chưa có thẻ ưu đãi đang bán. Bấm "+ Thêm ưu đãi" để tạo mới.' : 'Chọn khách sạn ở danh sách bên trái để xem bảng giá.', 'p4note'));
+      }
+      sec.append(grid);
+
+      if (dealsState.isEditing) {
+        loadSortable().then((SortableMod) => {
+          if (!dealsState.isEditing || (!grid.isConnected && !sec.contains(grid))) return;
+          const SortableCls = SortableMod?.create ? SortableMod : (SortableMod?.Sortable || SortableMod?.default);
+          if (!SortableCls || typeof SortableCls.create !== 'function') return;
+          activeSortable = SortableCls.create(grid, {
+            handle: '.tt-drag-handle',
+            animation: 150,
+            delay: 80,
+            delayOnTouchOnly: true,
+            fallbackOnBody: false,
+            ghostClass: 'tt-sortable-ghost',
+            chosenClass: 'tt-sortable-chosen',
+            onEnd: (evt) => {
+              if (!dealsState.isEditing) return;
+              flushOpenDealForm();
+              const domIds = [...grid.querySelectorAll('[data-deal-draft-id]')]
+                .map((node) => node.getAttribute('data-deal-draft-id'))
+                .filter(Boolean);
+              const curList = [...dealsState.draftHotDeals];
+              const domChanged = domIds.length === curList.length && domIds.some((id, i) => id !== curList[i].id);
+              if (domChanged) {
+                const byId = new Map(curList.map((item) => [item.id, item]));
+                dealsState.draftHotDeals = domIds.map((id) => byId.get(id)).filter(Boolean);
+                drawDealsContent();
+                return;
+              }
+              if (Number.isInteger(evt?.oldIndex) && Number.isInteger(evt?.newIndex) && evt.oldIndex !== evt.newIndex) {
+                if (evt.oldIndex >= 0 && evt.oldIndex < curList.length && evt.newIndex >= 0 && evt.newIndex < curList.length) {
+                  const [moved] = curList.splice(evt.oldIndex, 1);
+                  curList.splice(evt.newIndex, 0, moved);
+                  dealsState.draftHotDeals = curList;
+                  drawDealsContent();
+                }
+              }
+            }
+          });
+        }).catch(() => {});
+      }
+    };
+
+    drawDealsContent();
+    return sec;
   }
 
   let ticketSelectedId = null;
@@ -996,35 +1716,55 @@ export function createBenchmarkHub(host, opts) {
     preparePaneClear(rightPane);
     rightPane.replaceChildren();
     const list = getFilteredHotels();
+    const isMobile = isHubMobileViewport();
     const sec = el('section', undefined, 'tt-hot-section');
     sec.setAttribute('data-tt-scope', 'voucher');
     sec.append(
       tagSlot(el('h2', `Danh mục Voucher / Commit (${list.length} khách sạn)`), 'sec-title'),
       makeDynAnchor('voucher:top')
     );
+    const buildVoucherRow = (h) => {
+      const row = el('button', undefined, 'tt-vc-row');
+      row.type = 'button';
+      row.setAttribute('data-tt-entity-id', String(h.id || ''));
+      row.setAttribute('data-tt-slot', 'card');
+      const leftBox = el('div', undefined, 'tt-vc-left');
+      const typesLabel = (h.specialTypes || []).map(t => t === 'commit' ? 'Commit' : (t === 'voucher' ? 'Voucher' : 'Ưu đãi riêng')).join(' · ') || 'Commit / Voucher';
+      leftBox.append(
+        tagSlot(el('strong', h.hotelName), 'card-title'),
+        tagSlot(el('small', [h.province, typesLabel].filter(Boolean).join(' · ')), 'card-desc')
+      );
+      const statusLbl = h.pricingStatus === 'CONTACT_SALES' ? 'Chưa hiện bảng giá' : (h.status === 'PAUSED_ERROR' ? 'Tạm dừng báo giá' : 'Có bảng giá');
+      const statusCls = h.pricingStatus === 'CONTACT_SALES' ? 'tt-vc-stat muted' : (h.status === 'PAUSED_ERROR' ? 'tt-vc-stat warn' : 'tt-vc-stat ok');
+      row.append(leftBox, tagSlot(el('span', statusLbl, statusCls), 'card-badge'));
+      row.onclick = () => selectHotel(h.id);
+      return row;
+    };
     const areas = ['Miền Bắc', 'Miền Trung', 'Miền Nam'];
     const wrap = el('div', undefined, 'tt-voucher-regions');
+    const pinnedOnMobile = [];
+    if (isMobile) {
+      for (const h of list.slice(0, 5)) {
+        if (matchMobileVoucherPinIndex(h) >= 0) pinnedOnMobile.push(h);
+        else break;
+      }
+    }
+    const pinnedIdSet = new Set(pinnedOnMobile.map((h) => h.id));
+    if (pinnedOnMobile.length) {
+      const pBox = tagSlot(el('div', undefined, 'p4block tt-vc-region-box tt-vc-priority-box'), 'region-box', 'region-mobile-priority');
+      pBox.append(tagSlot(el('h3', `ĐỀ XUẤT ƯU TIÊN (${pinnedOnMobile.length})`, 'tt-vc-region-head'), 'region-title'));
+      for (const h of pinnedOnMobile) {
+        pBox.append(buildVoucherRow(h));
+      }
+      wrap.append(pBox);
+    }
     for (const area of areas) {
-      const sub = list.filter(h => (h.area || '') === area);
+      const sub = list.filter(h => !pinnedIdSet.has(h.id) && (h.area || '') === area);
       if (!sub.length) continue;
       const box = tagSlot(el('div', undefined, 'p4block tt-vc-region-box'), 'region-box', 'region-' + normalize(area));
       box.append(tagSlot(el('h3', `${area.toUpperCase()} (${sub.length})`, 'tt-vc-region-head'), 'region-title'));
       for (const h of sub) {
-        const row = el('button', undefined, 'tt-vc-row');
-        row.type = 'button';
-        row.setAttribute('data-tt-entity-id', String(h.id || ''));
-        row.setAttribute('data-tt-slot', 'card');
-        const leftBox = el('div', undefined, 'tt-vc-left');
-        const typesLabel = (h.specialTypes || []).map(t => t === 'commit' ? 'Commit' : (t === 'voucher' ? 'Voucher' : 'Ưu đãi riêng')).join(' · ') || 'Commit / Voucher';
-        leftBox.append(
-          tagSlot(el('strong', h.hotelName), 'card-title'),
-          tagSlot(el('small', [h.province, typesLabel].filter(Boolean).join(' · ')), 'card-desc')
-        );
-        const statusLbl = h.pricingStatus === 'CONTACT_SALES' ? 'Chưa hiện bảng giá' : (h.status === 'PAUSED_ERROR' ? 'Tạm dừng báo giá' : 'Có bảng giá');
-        const statusCls = h.pricingStatus === 'CONTACT_SALES' ? 'tt-vc-stat muted' : (h.status === 'PAUSED_ERROR' ? 'tt-vc-stat warn' : 'tt-vc-stat ok');
-        row.append(leftBox, tagSlot(el('span', statusLbl, statusCls), 'card-badge'));
-        row.onclick = () => selectHotel(h.id);
-        box.append(row);
+        box.append(buildVoucherRow(h));
       }
       wrap.append(box);
     }
@@ -2855,10 +3595,7 @@ export function createBenchmarkHub(host, opts) {
       }
 
       const hotels = getFilteredHotels();
-      const isMobileViewport = Boolean(
-        document.body.classList.contains('tt-ve-preview-mobile')
-        || (typeof window !== 'undefined' && Number(window.innerWidth || 1024) <= 768)
-      );
+      const isMobileViewport = isHubMobileViewport();
       const { visible: displayHotels, capped: isMobileCapped, total: totalHotelsCount } = computeVisibleHotels(hotels, {
         isMobile: isMobileViewport,
         showAll: state.mobileShowAllHotels,
@@ -3067,13 +3804,7 @@ export function createBenchmarkHub(host, opts) {
       if (nextSiteContent) state.siteContent = nextSiteContent;
       const existing = host.querySelector('[data-tt-banner-grid="6"]');
       if (!existing) return false;
-      const nextGrid = annotateHomeBannerGridSlots(renderHomeBannerGrid({
-        hotels: state.hotels,
-        siteContent: state.siteContent,
-        onSelectHotel: (id) => selectHotel(id),
-        onSelectTab: (tab) => { state.tab = normalizeHubTab(tab); state.selectedId = null; draw(); },
-        onOpenCtvHub: (t) => opts.onOpenCtvHub?.(t)
-      }));
+      const nextGrid = annotateHomeBannerGridSlots(renderHomeBannerGrid(buildHomeBannerGridProps()));
       existing.replaceWith(nextGrid);
       applyStructuralOverrides(nextGrid, state.siteContent?.design?.layerOverrides || {}, { scope: 'home' });
       return true;

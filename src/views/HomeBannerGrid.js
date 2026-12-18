@@ -1,9 +1,15 @@
-/* TimesTravelCTV v6.2 | 6 Fixed Hybrid Home Banners (auto/manual + expiresAt) & 4-Tier Image Auto-Fallback (0% empty pink boxes).
- * Slots: 2 New Hotels · 2 Commit Hotels · 1 Voucher/Appreciation · 1 Featured Hot Deal
+/* TimesTravelCTV v6.6 | 6 Hybrid Home Banners (auto/manual + expiresAt + order + smart exclusion),
+ * 1-Line Heading, Inline Draft Editor with SortableJS + HotelSearchPicker, & 4-Tier Image Auto-Fallback.
+ * Zero-Emoji, Zero-CDN, Zero-KB CTV Isolation.
  */
 import { normalize, formatPrice } from '../PortalData.js';
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
 import { computeActiveMinRoomPrice } from '../PricingEngine.js';
+import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
+import { loadSortable } from '../utils/lazyVendor.js';
+
+export const HOME_BANNER_HEADING = 'Khách sạn và ưu đãi nổi bật hôm nay';
+export const HOME_BANNER_EDIT_STYLE_ID = 'tt-home-banner-edit-styles';
 
 export const FALLBACK_BANNER_IMAGES = Object.freeze({
   island: './assets/fallback-banners/island.webp',
@@ -23,8 +29,131 @@ export const DEFAULT_HOME_BANNER_SLOTS = Object.freeze([
   { id: 'hot_1', slotKind: 'hot_deal', label: 'Ưu đãi nổi bật', defaultBadge: 'ƯU ĐÃI NỔI BẬT', mode: 'auto', expiresAt: '', title: '', subtitle: '', badge: '', imageUrl: '', hotelId: '', linkUrl: '', ctaText: 'Xem ngay' }
 ]);
 
-const el = (tag, text, cls) => {
-  const n = document.createElement(tag);
+const CANONICAL_SLOT_IDS = DEFAULT_HOME_BANNER_SLOTS.map((s) => s.id);
+
+const HOME_BANNER_EDIT_CSS = `
+.tt-hb-head, .tt-deals-sec-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  flex-wrap: nowrap; margin-bottom: 10px;
+}
+.tt-hb-head h2 {
+  margin: 0; font-size: clamp(0.96rem, 2.4vw, 1.38rem); line-height: 1.28;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0;
+}
+.tt-deals-sec-head h2 { margin: 0; flex: 1; min-width: 0; }
+.tt-banner-edit-toggle {
+  flex-shrink: 0; min-height: 32px; padding: 5px 12px; font-size: 0.82rem;
+  border-radius: 999px; cursor: pointer; white-space: nowrap;
+}
+.tt-banner-draft-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  flex-wrap: wrap; padding: 10px 12px; margin-bottom: 12px; border-radius: 10px;
+  background: #f0fdf4; border: 1px solid #86efac; color: #064e3b; font-size: 0.84rem;
+}
+.tt-banner-draft-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tt-banner-draft-status { font-size: 0.8rem; color: #0f766e; font-weight: 600; }
+.tt-hb-card.is-banner-editing, .tt-deal-card.is-banner-editing {
+  position: relative; outline: 1.5px dashed #0f766e; outline-offset: -1px;
+}
+.tt-hb-card.is-form-open, .tt-deal-card.is-form-open {
+  grid-column: 1 / -1; overflow: visible !important; z-index: 35; outline: 2px solid #133c31;
+}
+.tt-banner-card-ctrls {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  padding: 6px 8px; background: rgba(15, 23, 42, 0.88); color: #ffffff;
+  font-size: 0.76rem; z-index: 12; flex-wrap: wrap;
+}
+.tt-banner-card-ctrls-left, .tt-banner-card-ctrls-right {
+  display: flex; align-items: center; gap: 4px;
+}
+.tt-banner-card-ctrls button {
+  appearance: none; border: 1px solid rgba(255,255,255,0.26); background: rgba(255,255,255,0.12);
+  color: #ffffff; border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 0.75rem;
+  cursor: pointer; min-height: 26px; line-height: 1.1;
+}
+.tt-banner-card-ctrls button:hover { background: rgba(255,255,255,0.24); }
+.tt-banner-card-ctrls button.is-edit { background: #0f766e; border-color: #14b8a6; }
+.tt-banner-card-ctrls button.is-delete { background: #991b1b; border-color: #f87171; }
+.tt-banner-card-ctrls .tt-drag-handle { cursor: grab; font-weight: 700; letter-spacing: 1px; }
+.tt-banner-inline-confirm {
+  padding: 10px 12px; background: #fef2f2; border-top: 1px solid #fecaca;
+  color: #7f1d1d; font-size: 0.82rem; display: flex; flex-direction: column; gap: 8px;
+}
+.tt-banner-inline-confirm-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.tt-banner-inline-editor {
+  padding: 12px; background: #f8fafc; border-top: 1px solid #cbd5e1;
+  display: flex; flex-direction: column; gap: 9px; color: #0f172a; font-size: 0.84rem;
+  cursor: default;
+}
+.tt-banner-field { display: flex; flex-direction: column; gap: 4px; }
+.tt-banner-field > span { font-weight: 600; font-size: 0.78rem; color: #334155; }
+.tt-banner-field input[type="text"], .tt-banner-field input[type="url"] {
+  width: 100%; min-height: 36px; padding: 6px 10px; border: 1px solid #cbd5e1;
+  border-radius: 8px; background: #ffffff; color: #0f172a; font: inherit; font-size: 0.86rem;
+  box-sizing: border-box;
+}
+.tt-banner-editor-acts { display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+.tt-slide-tri-an .tt-tri-an-heading,
+[data-slide-slug="tri-an-cuoi-nam"] .tt-tri-an-heading {
+  color: #FFFFFF !important;
+}
+.tt-slide-tri-an .tt-tri-an-gold-line,
+[data-slide-slug="tri-an-cuoi-nam"] .tt-tri-an-gold-line {
+  color: #FFE082;
+  background: linear-gradient(135deg, #FFF3B0 0%, #FFD54F 38%, #FFF8DC 55%, #F5B041 85%, #FFE082 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 1px 2px rgba(92, 45, 12, 0.45));
+  font-weight: 700;
+}
+`;
+
+export function ensureHomeBannerEditStyles(doc = globalThis.document) {
+  if (!doc || !doc.head || typeof doc.getElementById !== 'function') return;
+  if (doc.getElementById(HOME_BANNER_EDIT_STYLE_ID)) return;
+  const st = doc.createElement('style');
+  st.id = HOME_BANNER_EDIT_STYLE_ID;
+  st.textContent = HOME_BANNER_EDIT_CSS;
+  doc.head.appendChild(st);
+}
+
+export function canManageHomeBanners(userOrAuth = null) {
+  if (!userOrAuth || typeof userOrAuth !== 'object') return false;
+  if (userOrAuth.pendingVerify === true) return false;
+  if (userOrAuth.isSuperAdmin === true) return true;
+  const perms = userOrAuth.permissions;
+  if (perms && typeof perms === 'object') {
+    if (perms.design_media === true || perms.deals_stopsales === true) return true;
+    if (('design_media' in perms || 'deals_stopsales' in perms) && !perms.design_media && !perms.deals_stopsales) {
+      return userOrAuth.staffRole === 'admin' || userOrAuth.staffRole === 'super_admin';
+    }
+  }
+  if (userOrAuth.isAdmin === true) {
+    return userOrAuth.staffRole !== 'sales' && userOrAuth.staffRole !== 'ctv';
+  }
+  return userOrAuth.staffRole === 'super_admin' || userOrAuth.staffRole === 'admin';
+}
+
+export function normalizeHomeBannerOrder(rawOrder = []) {
+  if (!Array.isArray(rawOrder) || !rawOrder.length) return [...CANONICAL_SLOT_IDS];
+  const seen = new Set();
+  const out = [];
+  for (const id of rawOrder) {
+    const clean = String(id || '').trim();
+    if (CANONICAL_SLOT_IDS.includes(clean) && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  for (const defId of CANONICAL_SLOT_IDS) {
+    if (!seen.has(defId)) out.push(defId);
+  }
+  return out;
+}
+
+const makeEl = (doc, tag, text, cls) => {
+  const n = doc.createElement(tag);
   if (text !== undefined && text !== null) n.textContent = String(text);
   if (cls) n.className = cls;
   return n;
@@ -146,19 +275,131 @@ function buildAutoSubtitle(hotel, todayIso) {
   return parts.join(' · ') || 'Bảng giá CTV cập nhật mới nhất';
 }
 
+function resolveAutoDealKey(deal) {
+  if (!deal || typeof deal !== 'object') return '';
+  if (deal.id) return String(deal.id).trim();
+  if (deal.hotelId) return String(deal.hotelId).trim();
+  const normT = normalize(deal.title || '');
+  return normT ? `deal:${normT}` : '';
+}
+
+function resolveAutoBonusKey(bonus) {
+  if (!bonus || typeof bonus !== 'object') return '';
+  if (bonus.id) return String(bonus.id).trim();
+  if (bonus.hotelId) return String(bonus.hotelId).trim();
+  const normT = normalize(bonus.title || '');
+  return normT ? `bonus:${normT}` : '';
+}
+
+/**
+ * Smart deletion helper for Cluster 1 (6 Hybrid Home Banners):
+ * - Manual card -> reverts slot back to auto mode.
+ * - Auto card -> records the currently displayed entity ID into homeBannerExcludedIds so resolveHomeBanners
+ *   excludes it and automatically fills the next eligible hotel/program while keeping 6 cards.
+ */
+export function applySmartDeleteHomeBannerSlot({
+  slotId,
+  resolvedBanner = null,
+  draftHomeBanners = [],
+  draftExcludedIds = []
+} = {}) {
+  const merged = mergeBannerSlotConfigs(draftHomeBanners);
+  const nextExcluded = [...new Set((Array.isArray(draftExcludedIds) ? draftExcludedIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
+  const idx = merged.findIndex((s) => s.id === slotId);
+  if (idx < 0) {
+    return { homeBanners: merged, homeBannerExcludedIds: nextExcluded, action: 'noop' };
+  }
+  const slot = merged[idx];
+  const isManual = resolvedBanner ? resolvedBanner.effectiveMode === 'manual' : slot.mode === 'manual';
+  if (isManual) {
+    const def = DEFAULT_HOME_BANNER_SLOTS.find((d) => d.id === slotId) || slot;
+    merged[idx] = {
+      ...def,
+      mode: 'auto',
+      expiresAt: '',
+      title: '',
+      subtitle: '',
+      badge: '',
+      imageUrl: '',
+      hotelId: '',
+      linkUrl: ''
+    };
+    return { homeBanners: merged, homeBannerExcludedIds: nextExcluded, action: 'reverted_to_auto' };
+  }
+
+  const candidates = [
+    resolvedBanner?.autoEntityId,
+    resolvedBanner?.hotelId
+  ].map((x) => String(x || '').trim()).filter(Boolean);
+  for (const cid of candidates) {
+    if (!nextExcluded.includes(cid)) {
+      nextExcluded.push(cid);
+    }
+  }
+  return { homeBanners: merged, homeBannerExcludedIds: nextExcluded, action: 'excluded_auto' };
+}
+
 /**
  * Resolves all 6 Hybrid Banner Slots deterministically (pure function — unit-testable!).
+ * When homeBannerOrder / excludedAutoIds are omitted, preserves 100% default 6-slot order
+ * ['new_1', 'new_2', 'commit_1', 'commit_2', 'voucher_1', 'hot_1'].
  */
-export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = todayVnIso() } = {}) {
+export function resolveHomeBanners({
+  hotels = [],
+  siteContent = {},
+  todayIso = todayVnIso(),
+  homeBannerOrder = null,
+  excludedAutoIds = null
+} = {}) {
   const design = siteContent?.design || {};
   const hotelMedia = design.hotelMedia || {};
-  const deals = (siteContent?.deals || []).filter((d) => d && d.active !== false && d.kind !== 'STOP_SALES');
-  const pushBonuses = (siteContent?.incentives?.pushBonuses || []).filter((b) => b && b.active !== false);
-  const slotConfigs = mergeBannerSlotConfigs(design.homeBanners);
+
+  const rawOrder = Array.isArray(homeBannerOrder)
+    ? homeBannerOrder
+    : (Array.isArray(design.homeBannerOrder) ? design.homeBannerOrder : []);
+  const rawExcluded = Array.isArray(excludedAutoIds)
+    ? excludedAutoIds
+    : (Array.isArray(design.homeBannerExcludedIds)
+      ? design.homeBannerExcludedIds
+      : (Array.isArray(design.excludedAutoIds) ? design.excludedAutoIds : []));
+
+  const excludedSet = new Set(rawExcluded.map((x) => String(x || '').trim()).filter(Boolean));
+  const isExcluded = (rawId, prefix = '') => {
+    const id = String(rawId || '').trim();
+    if (!id) return false;
+    if (excludedSet.has(id)) return true;
+    if (prefix && excludedSet.has(`${prefix}:${id}`)) return true;
+    return false;
+  };
+
+  const baseConfigs = mergeBannerSlotConfigs(design.homeBanners);
+  const configById = new Map(baseConfigs.map((c) => [c.id, c]));
+  const orderedIds = rawOrder.length ? normalizeHomeBannerOrder(rawOrder) : CANONICAL_SLOT_IDS;
+  const slotConfigs = orderedIds.map((id) => configById.get(id)).filter(Boolean);
+
   const hotelById = new Map(hotels.map((h) => [h.id, h]));
+  const eligibleHotels = hotels.filter((h) => h && !isExcluded(h.id, 'hotel'));
+
+  const deals = (siteContent?.deals || []).filter((d) => {
+    if (!d || d.active === false || d.kind === 'STOP_SALES') return false;
+    const dKey = resolveAutoDealKey(d);
+    if (dKey && isExcluded(dKey, 'deal')) return false;
+    if (d.id && isExcluded(d.id, 'deal')) return false;
+    if (!d.id && d.hotelId && isExcluded(d.hotelId, 'hotel')) return false;
+    return true;
+  });
+
+  const pushBonuses = (siteContent?.incentives?.pushBonuses || []).filter((b) => {
+    if (!b || b.active === false) return false;
+    const bKey = resolveAutoBonusKey(b);
+    if (bKey && isExcluded(bKey, 'bonus')) return false;
+    if (b.id && isExcluded(b.id, 'bonus')) return false;
+    if (!b.id && b.hotelId && isExcluded(b.hotelId, 'hotel')) return false;
+    return true;
+  });
 
   // Pre-sorted auto pools (prioritize hotels with real images, then newest/special)
-  const newPool = [...hotels].sort((a, b) => {
+  const newPool = [...eligibleHotels].sort((a, b) => {
     const aNew = hotelMedia[a.id]?.isNew ? 1 : 0;
     const bNew = hotelMedia[b.id]?.isNew ? 1 : 0;
     if (bNew !== aNew) return bNew - aNew;
@@ -168,7 +409,7 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
     return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
   });
 
-  const commitPool = hotels
+  const commitPool = eligibleHotels
     .filter((h) => (h.specialTypes || []).includes('commit') || hotelMedia[h.id]?.bestSeller)
     .sort((a, b) => {
       const aC = (a.specialTypes || []).includes('commit') ? 1 : 0;
@@ -180,11 +421,18 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
       return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
     });
 
-  const voucherPool = hotels
+  const voucherPool = eligibleHotels
     .filter((h) => (h.specialTypes || []).some((k) => k === 'voucher' || k === 'top_account'))
     .sort((a, b) => (hasHotelRealImage(b, hotelMedia) ? 1 : 0) - (hasHotelRealImage(a, hotelMedia) ? 1 : 0));
 
   const usedHotelIds = new Set();
+  // Reserve manually pinned active hotels first so auto slots don't duplicate them
+  for (const cfg of slotConfigs) {
+    if (isSlotManualActive(cfg, todayIso) && cfg.hotelId && hotelById.has(cfg.hotelId)) {
+      usedHotelIds.add(cfg.hotelId);
+    }
+  }
+
   const pickNextFrom = (pool, fallbackPool = newPool) => {
     for (const h of pool) {
       if (h && !usedHotelIds.has(h.id)) {
@@ -198,7 +446,7 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
         return h;
       }
     }
-    return hotels[0] || null;
+    return eligibleHotels[0] || null;
   };
 
   return slotConfigs.map((cfg) => {
@@ -207,7 +455,6 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
 
     if (manualActive) {
       const linkedHotel = cfg.hotelId ? hotelById.get(cfg.hotelId) || null : null;
-      if (linkedHotel) usedHotelIds.add(linkedHotel.id);
       const img = resolveBannerImage4Tier({
         explicitUrl: cfg.imageUrl,
         hotel: linkedHotel,
@@ -228,7 +475,8 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
         title: cfg.title || linkedHotel?.hotelName || cfg.label,
         subtitle: cfg.subtitle || buildAutoSubtitle(linkedHotel, todayIso),
         ctaText: cfg.ctaText || 'Xem bảng giá',
-        hotelId: linkedHotel?.id || '',
+        hotelId: linkedHotel?.id || (cfg.hotelId ? String(cfg.hotelId) : ''),
+        autoEntityId: '',
         linkUrl: cfg.linkUrl || '',
         targetTab: '',
         imageUrl: img.url,
@@ -254,6 +502,7 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
         subtitle: buildAutoSubtitle(h, todayIso),
         ctaText: 'Xem bảng giá',
         hotelId: h?.id || '',
+        autoEntityId: h?.id || '',
         linkUrl: '',
         targetTab: h ? '' : 'hotels',
         imageUrl: img.url,
@@ -278,6 +527,7 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
         subtitle: buildAutoSubtitle(h, todayIso),
         ctaText: 'Xem quỹ giá',
         hotelId: h?.id || '',
+        autoEntityId: h?.id || '',
         linkUrl: '',
         targetTab: h ? '' : 'voucher',
         imageUrl: img.url,
@@ -288,7 +538,8 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
 
     if (cfg.slotKind === 'voucher') {
       const bonus = pushBonuses[0] || null;
-      const bonusHotel = bonus?.hotelId ? hotelById.get(bonus.hotelId) || null : null;
+      const bonusHotelCandidate = bonus?.hotelId ? hotelById.get(bonus.hotelId) || null : null;
+      const bonusHotel = bonusHotelCandidate && !isExcluded(bonusHotelCandidate.id, 'hotel') ? bonusHotelCandidate : null;
       const h = bonusHotel || pickNextFrom(voucherPool, commitPool);
       const img = resolveBannerImage4Tier({ hotel: h, hotels, hotelMedia, slotKind: 'voucher' });
       return {
@@ -304,6 +555,7 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
         subtitle: bonus?.reward || (h ? buildAutoSubtitle(h, todayIso) : 'Tích lũy mốc đêm nhận thưởng trực tiếp từ Times Travel'),
         ctaText: bonus || h ? 'Xem ưu đãi' : 'Mở Góc CTV',
         hotelId: h?.id || '',
+        autoEntityId: resolveAutoBonusKey(bonus) || h?.id || '',
         linkUrl: '',
         targetTab: h ? '' : 'voucher',
         imageUrl: img.url,
@@ -314,7 +566,9 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
 
     // hot_deal
     const deal = deals[0] || null;
-    const dealHotel = deal?.hotelId ? hotelById.get(deal.hotelId) || null : pickNextFrom(newPool);
+    const linkedDealHotel = deal?.hotelId ? hotelById.get(deal.hotelId) || null : null;
+    const validLinkedDealHotel = linkedDealHotel && !isExcluded(linkedDealHotel.id, 'hotel') ? linkedDealHotel : null;
+    const dealHotel = deal ? validLinkedDealHotel : pickNextFrom(newPool);
     const img = resolveBannerImage4Tier({
       explicitUrl: deal?.imageUrl || '',
       hotel: dealHotel,
@@ -336,6 +590,7 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
       subtitle: deal?.summary || buildAutoSubtitle(dealHotel, todayIso),
       ctaText: 'Xem ưu đãi',
       hotelId: dealHotel?.id || '',
+      autoEntityId: resolveAutoDealKey(deal) || dealHotel?.id || '',
       linkUrl: '',
       targetTab: dealHotel ? '' : 'hotels',
       imageUrl: img.url,
@@ -345,74 +600,575 @@ export function resolveHomeBanners({ hotels = [], siteContent = {}, todayIso = t
   });
 }
 
-export function renderHomeBannerGrid({ hotels = [], siteContent = {}, onSelectHotel, onSelectTab, onOpenCtvHub } = {}) {
-  const banners = resolveHomeBanners({ hotels, siteContent });
-  const sec = el('section', undefined, 'tt-hybrid-banners-sec');
+export function renderHomeBannerGrid({
+  hotels = [],
+  siteContent = {},
+  onSelectHotel,
+  onSelectTab,
+  onOpenCtvHub,
+  canEdit = null,
+  user = null,
+  catalog = null,
+  getAdminToken = null,
+  onSaveHomeBanners = null,
+  onAfterDomUpdate = null,
+  doc = null
+} = {}) {
+  const d = doc || globalThis.document;
+  ensureHomeBannerEditStyles(d);
+
+  const allowEdit = typeof canEdit === 'function'
+    ? Boolean(canEdit())
+    : (typeof canEdit === 'boolean' ? canEdit : canManageHomeBanners(user));
+
+  let committedDesign = siteContent?.design || {};
+  const editState = {
+    isEditing: false,
+    saving: false,
+    statusMsg: '',
+    draftHomeBanners: [],
+    draftOrder: [],
+    draftExcludedIds: [],
+    editingSlotId: null,
+    pendingFormValues: null,
+    confirmDeleteSlotId: null
+  };
+
+  let activeSortable = null;
+  let activePicker = null;
+
+  const cleanupInteractive = () => {
+    if (activeSortable) {
+      try { activeSortable.destroy?.(); } catch (_) {}
+      activeSortable = null;
+    }
+    if (activePicker) {
+      try { activePicker.destroy?.(); } catch (_) {}
+      activePicker = null;
+    }
+  };
+
+  const sec = makeEl(d, 'section', undefined, 'tt-hybrid-banners-sec');
   sec.setAttribute('data-tt-banner-grid', '6');
 
-  const head = el('div', undefined, 'tt-hb-head');
-  head.append(
-    el('h2', 'Nổi bật hôm nay · 6 Điểm nhấn CTV'),
-    el('span', '2 KS Mới · 2 Commit · 1 Voucher · 1 Ưu đãi', 'tt-hb-sub')
-  );
-  sec.append(head);
+  const flushOpenCardForm = () => {
+    if (!editState.editingSlotId || !editState.pendingFormValues) return;
+    const targetId = editState.editingSlotId;
+    const vals = editState.pendingFormValues;
+    editState.draftHomeBanners = mergeBannerSlotConfigs(editState.draftHomeBanners).map((slot) => {
+      if (slot.id !== targetId) return slot;
+      return {
+        ...slot,
+        mode: 'manual',
+        title: String(vals.title || '').trim(),
+        badge: String(vals.badge || '').trim(),
+        subtitle: String(vals.subtitle || '').trim(),
+        imageUrl: String(vals.imageUrl || '').trim(),
+        hotelId: String(vals.hotelId || '').trim()
+      };
+    });
+  };
 
-  const grid = el('div', undefined, 'tt-hb-grid');
-  for (const b of banners) {
-    const card = el('article', undefined, `tt-hb-card tt-hb-kind-${b.slotKind}`);
-    card.setAttribute('data-tt-banner-slot', b.id);
-    card.setAttribute('data-tt-banner-mode', b.effectiveMode);
+  const enterEditMode = () => {
+    editState.isEditing = true;
+    editState.saving = false;
+    editState.statusMsg = '';
+    editState.draftHomeBanners = structuredClone(mergeBannerSlotConfigs(committedDesign.homeBanners));
+    editState.draftOrder = [...normalizeHomeBannerOrder(committedDesign.homeBannerOrder)];
+    editState.draftExcludedIds = [
+      ...(Array.isArray(committedDesign.homeBannerExcludedIds) ? committedDesign.homeBannerExcludedIds : [])
+    ].map((x) => String(x || '').trim()).filter(Boolean);
+    editState.editingSlotId = null;
+    editState.pendingFormValues = null;
+    editState.confirmDeleteSlotId = null;
+    renderSectionContent();
+  };
 
-    const media = el('div', undefined, 'tt-hb-media');
-    const img = el('img', undefined, 'tt-hb-img');
-    img.src = b.imageUrl;
-    img.alt = b.title;
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    img.onerror = () => {
-      if (img.dataset.fbApplied) return;
-      img.dataset.fbApplied = '1';
-      img.src = b.fallbackUrl || FALLBACK_BANNER_IMAGES.luxury;
+  const cancelEditMode = () => {
+    cleanupInteractive();
+    editState.isEditing = false;
+    editState.saving = false;
+    editState.statusMsg = '';
+    editState.draftHomeBanners = [];
+    editState.draftOrder = [];
+    editState.draftExcludedIds = [];
+    editState.editingSlotId = null;
+    editState.pendingFormValues = null;
+    editState.confirmDeleteSlotId = null;
+    renderSectionContent();
+  };
+
+  const saveEditMode = async () => {
+    if (editState.saving) return;
+    flushOpenCardForm();
+    editState.saving = true;
+    editState.statusMsg = 'Đang lưu thay đổi...';
+    renderSectionContent();
+
+    const patchPayload = {
+      homeBanners: mergeBannerSlotConfigs(editState.draftHomeBanners),
+      homeBannerOrder: normalizeHomeBannerOrder(editState.draftOrder),
+      homeBannerExcludedIds: [...new Set(editState.draftExcludedIds.map((x) => String(x || '').trim()).filter(Boolean))]
     };
-    media.append(img);
 
-    const badgeRow = el('div', undefined, 'tt-hb-badges');
-    badgeRow.append(el('span', b.badge, 'tt-hb-badge'));
-    if (b.effectiveMode === 'manual') {
-      badgeRow.append(el('span', 'Ghim', 'tt-hb-pin-tag'));
+    try {
+      if (typeof onSaveHomeBanners === 'function') {
+        await onSaveHomeBanners(patchPayload);
+      } else if (catalog && typeof catalog.patchDesignSection === 'function') {
+        const tok = typeof getAdminToken === 'function' ? await getAdminToken() : null;
+        await catalog.patchDesignSection(patchPayload, null, tok);
+      }
+      committedDesign = {
+        ...committedDesign,
+        ...patchPayload
+      };
+      if (siteContent && typeof siteContent === 'object') {
+        siteContent.design = committedDesign;
+      }
+      cleanupInteractive();
+      editState.isEditing = false;
+      editState.saving = false;
+      editState.statusMsg = '';
+      editState.editingSlotId = null;
+      editState.pendingFormValues = null;
+      editState.confirmDeleteSlotId = null;
+      renderSectionContent();
+    } catch (err) {
+      editState.saving = false;
+      editState.statusMsg = 'Chưa lưu được: ' + (err?.message || 'Vui lòng thử lại');
+      renderSectionContent();
     }
-    media.append(badgeRow);
+  };
 
-    const body = el('div', undefined, 'tt-hb-body');
-    body.append(el('h3', b.title, 'tt-hb-title'));
-    if (b.subtitle) body.append(el('p', b.subtitle, 'tt-hb-desc'));
+  const moveSlotInDraft = (slotId, delta) => {
+    flushOpenCardForm();
+    const order = [...normalizeHomeBannerOrder(editState.draftOrder)];
+    const curIdx = order.indexOf(slotId);
+    if (curIdx < 0) return;
+    const nextIdx = curIdx + delta;
+    if (nextIdx < 0 || nextIdx >= order.length) return;
+    const [moved] = order.splice(curIdx, 1);
+    order.splice(nextIdx, 0, moved);
+    editState.draftOrder = order;
+    renderSectionContent();
+  };
 
-    const cta = el('span', `${b.ctaText} →`, 'tt-hb-cta');
-    body.append(cta);
+  const executeDeleteSlot = (banner) => {
+    const res = applySmartDeleteHomeBannerSlot({
+      slotId: banner.id,
+      resolvedBanner: banner,
+      draftHomeBanners: editState.draftHomeBanners,
+      draftExcludedIds: editState.draftExcludedIds
+    });
+    editState.draftHomeBanners = res.homeBanners;
+    editState.draftExcludedIds = res.homeBannerExcludedIds;
+    if (editState.editingSlotId === banner.id) {
+      editState.editingSlotId = null;
+      editState.pendingFormValues = null;
+    }
+    editState.confirmDeleteSlotId = null;
+    renderSectionContent();
+  };
 
-    card.append(media, body);
-    card.tabIndex = 0;
-    card.setAttribute('role', 'button');
-    const trigger = () => {
-      if (b.hotelId && typeof onSelectHotel === 'function') {
-        onSelectHotel(b.hotelId);
-      } else if (b.linkUrl && /^https?:\/\//i.test(b.linkUrl)) {
-        window.open(b.linkUrl, '_blank', 'noopener');
-      } else if (b.targetTab && typeof onSelectTab === 'function') {
-        onSelectTab(b.targetTab);
-      } else if (b.slotKind === 'voucher' && typeof onOpenCtvHub === 'function') {
-        onOpenCtvHub('favorites');
+  const requestDeleteSlot = (banner) => {
+    const win = d.defaultView || globalThis.window;
+    const confirmMsg = banner.effectiveMode === 'manual'
+      ? `Xóa nội dung ghim thủ công của thẻ "${banner.title}" và chuyển về tự động điền khách sạn kế tiếp?`
+      : `Xóa "${banner.title}" khỏi cụm 6 thẻ nổi bật và tự động điền khách sạn/ưu đãi kế tiếp?`;
+    if (win && typeof win.confirm === 'function') {
+      if (!win.confirm(confirmMsg)) return;
+      executeDeleteSlot(banner);
+      return;
+    }
+    editState.confirmDeleteSlotId = banner.id;
+    renderSectionContent();
+  };
+
+  const renderSectionContent = () => {
+    cleanupInteractive();
+    sec.replaceChildren();
+    sec.classList.toggle('is-banner-cluster-editing', editState.isEditing);
+
+    const effectiveSiteContent = editState.isEditing
+      ? {
+        ...siteContent,
+        design: {
+          ...committedDesign,
+          homeBanners: editState.draftHomeBanners,
+          homeBannerOrder: editState.draftOrder,
+          homeBannerExcludedIds: editState.draftExcludedIds
+        }
       }
-    };
-    card.onclick = trigger;
-    card.onkeydown = (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        trigger();
+      : { ...siteContent, design: committedDesign };
+
+    const banners = resolveHomeBanners({
+      hotels,
+      siteContent: effectiveSiteContent,
+      homeBannerOrder: editState.isEditing ? editState.draftOrder : committedDesign.homeBannerOrder,
+      excludedAutoIds: editState.isEditing ? editState.draftExcludedIds : committedDesign.homeBannerExcludedIds
+    });
+
+    const head = makeEl(d, 'div', undefined, 'tt-hb-head');
+    head.append(makeEl(d, 'h2', HOME_BANNER_HEADING));
+
+    if (allowEdit && !editState.isEditing) {
+      const editBtn = makeEl(d, 'button', 'Chỉnh sửa', 'action soft tt-banner-edit-toggle');
+      editBtn.type = 'button';
+      editBtn.setAttribute('data-banner-ctrl', '1');
+      editBtn.setAttribute('data-banner-action', 'enter-edit');
+      editBtn.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        enterEditMode();
+      };
+      head.append(editBtn);
+    }
+    sec.append(head);
+
+    if (allowEdit && editState.isEditing) {
+      const draftBar = makeEl(d, 'div', undefined, 'tt-banner-draft-bar');
+      draftBar.setAttribute('data-banner-ctrl', '1');
+      const hint = makeEl(d, 'span', 'Chế độ chỉnh sửa cụm 6 thẻ: Kéo thả đổi vị trí, Sửa hoặc Xóa thẻ (chỉ ghi lên hệ thống khi bấm Lưu).');
+      const acts = makeEl(d, 'div', undefined, 'tt-banner-draft-acts');
+
+      if (editState.statusMsg) {
+        acts.append(makeEl(d, 'span', editState.statusMsg, 'tt-banner-draft-status'));
       }
-    };
-    grid.append(card);
-  }
-  sec.append(grid);
+
+      const saveBtn = makeEl(d, 'button', editState.saving ? 'Đang lưu...' : 'Lưu', 'action p4primary');
+      saveBtn.type = 'button';
+      saveBtn.disabled = editState.saving;
+      saveBtn.setAttribute('data-banner-ctrl', '1');
+      saveBtn.setAttribute('data-banner-action', 'save-draft');
+      saveBtn.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        saveEditMode();
+      };
+
+      const cancelBtn = makeEl(d, 'button', 'Hủy', 'action soft');
+      cancelBtn.type = 'button';
+      cancelBtn.disabled = editState.saving;
+      cancelBtn.setAttribute('data-banner-ctrl', '1');
+      cancelBtn.setAttribute('data-banner-action', 'cancel-draft');
+      cancelBtn.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelEditMode();
+      };
+
+      acts.append(saveBtn, cancelBtn);
+      draftBar.append(hint, acts);
+      sec.append(draftBar);
+    }
+
+    const slotCfgMap = new Map(
+      mergeBannerSlotConfigs(editState.isEditing ? editState.draftHomeBanners : committedDesign.homeBanners).map((s) => [s.id, s])
+    );
+
+    const grid = makeEl(d, 'div', undefined, 'tt-hb-grid');
+    banners.forEach((b, idx) => {
+      const isFormOpen = editState.isEditing && editState.editingSlotId === b.id;
+      const cardCls = `tt-hb-card tt-hb-kind-${b.slotKind}`
+        + (editState.isEditing ? ' is-banner-editing' : '')
+        + (isFormOpen ? ' is-form-open' : '');
+      const card = makeEl(d, 'article', undefined, cardCls);
+      card.setAttribute('data-tt-banner-slot', b.id);
+      card.setAttribute('data-tt-banner-mode', b.effectiveMode);
+      if (b.hotelId) card.setAttribute('data-tt-banner-hotel', b.hotelId);
+
+      if (editState.isEditing) {
+        const ctrls = makeEl(d, 'div', undefined, 'tt-banner-card-ctrls');
+        ctrls.setAttribute('data-banner-ctrl', '1');
+        ctrls.onclick = (ev) => ev.stopPropagation();
+
+        const leftCtrls = makeEl(d, 'div', undefined, 'tt-banner-card-ctrls-left');
+        const dragBtn = makeEl(d, 'button', '::', 'tt-drag-handle');
+        dragBtn.type = 'button';
+        dragBtn.setAttribute('data-banner-ctrl', '1');
+        dragBtn.setAttribute('aria-label', 'Kéo thả đổi vị trí thẻ');
+        dragBtn.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+
+        const prevBtn = makeEl(d, 'button', 'Trước', 'tt-banner-ctrl-btn');
+        prevBtn.type = 'button';
+        prevBtn.disabled = idx === 0;
+        prevBtn.setAttribute('data-banner-ctrl', '1');
+        prevBtn.setAttribute('data-banner-action', 'move-prev');
+        prevBtn.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); moveSlotInDraft(b.id, -1); };
+
+        const nextBtn = makeEl(d, 'button', 'Sau', 'tt-banner-ctrl-btn');
+        nextBtn.type = 'button';
+        nextBtn.disabled = idx === banners.length - 1;
+        nextBtn.setAttribute('data-banner-ctrl', '1');
+        nextBtn.setAttribute('data-banner-action', 'move-next');
+        nextBtn.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); moveSlotInDraft(b.id, 1); };
+
+        leftCtrls.append(dragBtn, prevBtn, nextBtn);
+
+        const rightCtrls = makeEl(d, 'div', undefined, 'tt-banner-card-ctrls-right');
+        const editCardBtn = makeEl(d, 'button', 'Sửa', 'tt-banner-ctrl-btn is-edit');
+        editCardBtn.type = 'button';
+        editCardBtn.setAttribute('data-banner-ctrl', '1');
+        editCardBtn.setAttribute('data-banner-action', 'edit-card');
+        editCardBtn.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          flushOpenCardForm();
+          if (editState.editingSlotId === b.id) {
+            editState.editingSlotId = null;
+            editState.pendingFormValues = null;
+          } else {
+            const rawCfg = slotCfgMap.get(b.id) || {};
+            editState.editingSlotId = b.id;
+            editState.confirmDeleteSlotId = null;
+            editState.pendingFormValues = {
+              title: rawCfg.mode === 'manual' && rawCfg.title ? rawCfg.title : b.title,
+              badge: rawCfg.mode === 'manual' && rawCfg.badge ? rawCfg.badge : b.badge,
+              subtitle: rawCfg.mode === 'manual' && rawCfg.subtitle ? rawCfg.subtitle : b.subtitle,
+              imageUrl: rawCfg.mode === 'manual' && rawCfg.imageUrl ? rawCfg.imageUrl : '',
+              hotelId: rawCfg.mode === 'manual' ? (rawCfg.hotelId || '') : (b.hotelId || '')
+            };
+          }
+          renderSectionContent();
+        };
+
+        const delCardBtn = makeEl(d, 'button', 'Xóa', 'tt-banner-ctrl-btn is-delete');
+        delCardBtn.type = 'button';
+        delCardBtn.setAttribute('data-banner-ctrl', '1');
+        delCardBtn.setAttribute('data-banner-action', 'delete-card');
+        delCardBtn.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          requestDeleteSlot(b);
+        };
+
+        rightCtrls.append(editCardBtn, delCardBtn);
+        ctrls.append(leftCtrls, rightCtrls);
+        card.append(ctrls);
+      }
+
+      const media = makeEl(d, 'div', undefined, 'tt-hb-media');
+      const img = makeEl(d, 'img', undefined, 'tt-hb-img');
+      img.src = b.imageUrl;
+      img.alt = b.title;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.onerror = () => {
+        if (img.dataset.fbApplied) return;
+        img.dataset.fbApplied = '1';
+        img.src = b.fallbackUrl || FALLBACK_BANNER_IMAGES.luxury;
+      };
+      media.append(img);
+
+      const badgeRow = makeEl(d, 'div', undefined, 'tt-hb-badges');
+      badgeRow.append(makeEl(d, 'span', b.badge, 'tt-hb-badge'));
+      if (b.effectiveMode === 'manual') {
+        badgeRow.append(makeEl(d, 'span', 'Ghim', 'tt-hb-pin-tag'));
+      }
+      media.append(badgeRow);
+
+      const body = makeEl(d, 'div', undefined, 'tt-hb-body');
+      body.append(makeEl(d, 'h3', b.title, 'tt-hb-title'));
+      if (b.subtitle) body.append(makeEl(d, 'p', b.subtitle, 'tt-hb-desc'));
+
+      const cta = makeEl(d, 'span', `${b.ctaText} →`, 'tt-hb-cta');
+      body.append(cta);
+
+      card.append(media, body);
+
+      if (editState.isEditing && editState.confirmDeleteSlotId === b.id) {
+        const confirmBox = makeEl(d, 'div', undefined, 'tt-banner-inline-confirm');
+        confirmBox.setAttribute('data-banner-ctrl', '1');
+        confirmBox.setAttribute('data-banner-confirm', b.id);
+        confirmBox.onclick = (ev) => ev.stopPropagation();
+        confirmBox.append(makeEl(
+          d,
+          'span',
+          b.effectiveMode === 'manual'
+            ? `Xác nhận bỏ ghim thẻ "${b.title}" và chuyển về tự động?`
+            : `Xác nhận xóa "${b.title}" và tự động điền khách sạn/ưu đãi kế tiếp?`
+        ));
+        const cActs = makeEl(d, 'div', undefined, 'tt-banner-inline-confirm-acts');
+        const yesBtn = makeEl(d, 'button', 'Xác nhận xóa', 'action p4primary');
+        yesBtn.type = 'button';
+        yesBtn.setAttribute('data-banner-ctrl', '1');
+        yesBtn.setAttribute('data-banner-action', 'confirm-delete');
+        yesBtn.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          executeDeleteSlot(b);
+        };
+        const noBtn = makeEl(d, 'button', 'Giữ lại', 'action soft');
+        noBtn.type = 'button';
+        noBtn.setAttribute('data-banner-ctrl', '1');
+        noBtn.setAttribute('data-banner-action', 'cancel-delete');
+        noBtn.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          editState.confirmDeleteSlotId = null;
+          renderSectionContent();
+        };
+        cActs.append(yesBtn, noBtn);
+        confirmBox.append(cActs);
+        card.append(confirmBox);
+      }
+
+      if (isFormOpen && editState.pendingFormValues) {
+        const formBox = makeEl(d, 'div', undefined, 'tt-banner-inline-editor');
+        formBox.setAttribute('data-banner-ctrl', '1');
+        formBox.setAttribute('data-editing-slot', b.id);
+        formBox.onclick = (ev) => ev.stopPropagation();
+
+        const mkField = (labelTxt, fieldKey, placeholder = '') => {
+          const wrap = makeEl(d, 'label', undefined, 'tt-banner-field');
+          wrap.append(makeEl(d, 'span', labelTxt));
+          const inp = d.createElement('input');
+          inp.type = 'text';
+          inp.name = fieldKey;
+          inp.setAttribute('data-banner-ctrl', '1');
+          inp.setAttribute('data-banner-field', fieldKey);
+          inp.placeholder = placeholder;
+          inp.value = String(editState.pendingFormValues[fieldKey] || '');
+          inp.addEventListener('input', () => {
+            if (editState.pendingFormValues) {
+              editState.pendingFormValues[fieldKey] = inp.value;
+            }
+          });
+          wrap.append(inp);
+          return { wrap, inp };
+        };
+
+        const fTitle = mkField('Tiêu đề thẻ', 'title', 'Nhập tiêu đề hiển thị...');
+        const fBadge = mkField('Nhãn góc trên', 'badge', b.badge || 'KHÁCH SẠN MỚI');
+        const fSub = mkField('Mô tả ngắn', 'subtitle', 'Tỉnh thành · Hạng sao · Giá từ...');
+        const fImg = mkField('URL ảnh (tùy chọn)', 'imageUrl', 'https://... (để trống tự lấy ảnh khách sạn)');
+
+        const pickerField = makeEl(d, 'div', undefined, 'tt-banner-field');
+        pickerField.append(makeEl(d, 'span', 'Khách sạn gắn kết'));
+        const pickerHost = makeEl(d, 'div', undefined, 'tt-banner-picker-host');
+        pickerHost.setAttribute('data-banner-ctrl', '1');
+        pickerField.append(pickerHost);
+
+        activePicker = mountHotelSearchPicker(pickerHost, {
+          hotels,
+          value: editState.pendingFormValues.hotelId || '',
+          emptyLabel: 'Không gắn khách sạn',
+          onChange: (nextHotelId, hotelObj) => {
+            if (!editState.pendingFormValues) return;
+            editState.pendingFormValues.hotelId = nextHotelId || '';
+            if (hotelObj && !String(editState.pendingFormValues.title || '').trim()) {
+              editState.pendingFormValues.title = hotelObj.hotelName || '';
+              fTitle.inp.value = editState.pendingFormValues.title;
+            }
+          }
+        });
+
+        const fActs = makeEl(d, 'div', undefined, 'tt-banner-editor-acts');
+        const applyBtn = makeEl(d, 'button', 'Áp dụng vào nháp', 'action p4primary');
+        applyBtn.type = 'button';
+        applyBtn.setAttribute('data-banner-ctrl', '1');
+        applyBtn.setAttribute('data-banner-action', 'apply-card-edit');
+        applyBtn.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          flushOpenCardForm();
+          editState.editingSlotId = null;
+          editState.pendingFormValues = null;
+          renderSectionContent();
+        };
+
+        const closeFormBtn = makeEl(d, 'button', 'Đóng', 'action soft');
+        closeFormBtn.type = 'button';
+        closeFormBtn.setAttribute('data-banner-ctrl', '1');
+        closeFormBtn.setAttribute('data-banner-action', 'cancel-card-edit');
+        closeFormBtn.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          editState.editingSlotId = null;
+          editState.pendingFormValues = null;
+          renderSectionContent();
+        };
+
+        fActs.append(applyBtn, closeFormBtn);
+        formBox.append(fTitle.wrap, fBadge.wrap, fSub.wrap, fImg.wrap, pickerField, fActs);
+        card.append(formBox);
+      }
+
+      card.tabIndex = 0;
+      card.setAttribute('role', 'button');
+      const trigger = (ev) => {
+        if (editState.isEditing) return;
+        if (ev?.target?.closest?.('[data-banner-ctrl]')) return;
+        if (b.hotelId && typeof onSelectHotel === 'function') {
+          onSelectHotel(b.hotelId);
+        } else if (b.linkUrl && /^https?:\/\//i.test(b.linkUrl)) {
+          const win = d.defaultView || globalThis.window;
+          win?.open?.(b.linkUrl, '_blank', 'noopener');
+        } else if (b.targetTab && typeof onSelectTab === 'function') {
+          onSelectTab(b.targetTab);
+        } else if (b.slotKind === 'voucher' && typeof onOpenCtvHub === 'function') {
+          onOpenCtvHub('favorites');
+        }
+      };
+      card.onclick = (ev) => trigger(ev);
+      card.onkeydown = (e) => {
+        if (editState.isEditing) return;
+        if (e.target?.closest?.('[data-banner-ctrl]')) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          trigger(e);
+        }
+      };
+      grid.append(card);
+    });
+
+    sec.append(grid);
+
+    if (editState.isEditing) {
+      loadSortable().then((SortableMod) => {
+        if (!editState.isEditing || !grid.isConnected && !sec.contains(grid)) return;
+        const SortableCls = SortableMod?.create ? SortableMod : (SortableMod?.Sortable || SortableMod?.default);
+        if (!SortableCls || typeof SortableCls.create !== 'function') return;
+        activeSortable = SortableCls.create(grid, {
+          handle: '.tt-drag-handle',
+          animation: 150,
+          delay: 80,
+          delayOnTouchOnly: true,
+          fallbackOnBody: false,
+          ghostClass: 'tt-sortable-ghost',
+          chosenClass: 'tt-sortable-chosen',
+          onEnd: (evt) => {
+            if (!editState.isEditing) return;
+            flushOpenCardForm();
+            const domIds = [...grid.querySelectorAll('[data-tt-banner-slot]')]
+              .map((node) => node.getAttribute('data-tt-banner-slot'))
+              .filter(Boolean);
+            const prevIds = normalizeHomeBannerOrder(editState.draftOrder);
+            const domChanged = domIds.length === prevIds.length && domIds.some((id, i) => id !== prevIds[i]);
+            if (domChanged) {
+              editState.draftOrder = normalizeHomeBannerOrder(domIds);
+              renderSectionContent();
+              return;
+            }
+            if (Number.isInteger(evt?.oldIndex) && Number.isInteger(evt?.newIndex) && evt.oldIndex !== evt.newIndex) {
+              const nextOrder = [...prevIds];
+              if (evt.oldIndex >= 0 && evt.oldIndex < nextOrder.length && evt.newIndex >= 0 && evt.newIndex < nextOrder.length) {
+                const [moved] = nextOrder.splice(evt.oldIndex, 1);
+                nextOrder.splice(evt.newIndex, 0, moved);
+                editState.draftOrder = nextOrder;
+                renderSectionContent();
+              }
+            }
+          }
+        });
+      }).catch(() => {});
+    }
+
+    if (typeof onAfterDomUpdate === 'function') {
+      onAfterDomUpdate(sec);
+    }
+  };
+
+  renderSectionContent();
   return sec;
 }

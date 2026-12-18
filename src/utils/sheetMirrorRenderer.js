@@ -1137,14 +1137,33 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
   return { frame, scroll, sizer, table, metrics: initialMetrics, syncLayout, destroy };
 }
 
+const MIRROR_COND_HEADING_RX = /^((?:[-•*+]\s*)?điều\s*kiện\s*áp\s*dụng\s*[:：])([\s\S]*)$/iu;
+
 /**
- * Mục 9 (Thẻ 7): Shared text_block renderer preserving exact Sheet \n breaks without auto-splitting hyphens.
+ * Mục 9 (Thẻ 7) & Mục 4 (Thẻ 8): Shared text_block renderer preserving exact Sheet \n breaks without auto-splitting hyphens.
  * Relies on white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; for clean Mobile wrapping.
+ * For "Điều kiện áp dụng:" blocks/lines, applies semi-bold (600) only to the heading/prefix and normal weight (400) to condition items.
  */
 export function renderMirrorTextBlock(doc, lines = [], opts = {}) {
   const d = doc || globalThis.document;
   const tbBox = d.createElement('div');
   tbBox.className = opts.className || 'tt-mirror-text-block';
+  let inConditionBlock = false;
+
+  const applyInlineFontMeta = (pNode, lnObj) => {
+    if (!pNode.style) return;
+    pNode.style.whiteSpace = 'pre-wrap';
+    pNode.style.overflowWrap = 'break-word';
+    pNode.style.wordBreak = 'normal';
+    if (lnObj && typeof lnObj === 'object') {
+      if (lnObj.i) pNode.style.fontStyle = 'italic';
+      const fsNum = Number(lnObj.fs);
+      if (Number.isFinite(fsNum) && fsNum > 0) pNode.style.fontSize = `${fsNum}pt`;
+      const mappedFont = resolveMirrorFontFamily(lnObj.ff || lnObj.fontFamily);
+      if (mappedFont) pNode.style.fontFamily = mappedFont;
+    }
+  };
+
   for (const ln of (Array.isArray(lines) ? lines : [])) {
     const rawText = typeof ln === 'string' ? ln : (ln?.t ?? '');
     const cleaned = cleanMultiline(rawText);
@@ -1153,23 +1172,53 @@ export function renderMirrorTextBlock(doc, lines = [], opts = {}) {
     const isSingleLine = !cleaned.includes('\n');
     const isSubPlus = isSingleLine && /^\+\s/.test(cleaned);
     const isDash = isSingleLine && /^[-•*]\s/.test(cleaned);
+    const condMatch = MIRROR_COND_HEADING_RX.exec(cleaned);
     const cls = ['tt-mt-line'];
     if (isSubPlus) cls.push('tt-mt-sub');
     else if (isDash) cls.push('tt-mt-bullet');
+
+    if (condMatch) {
+      inConditionBlock = true;
+      const prefix = condMatch[1];
+      const rest = condMatch[2] || '';
+      const isTitleOnly = rest.trim() === '';
+      cls.push(isTitleOnly ? 'tt-mt-cond-title' : 'tt-mt-cond-inline');
+      p.className = cls.join(' ');
+      applyInlineFontMeta(p, ln);
+      if (p.style) {
+        p.style.fontWeight = isTitleOnly ? '600' : '400';
+      }
+      if (typeof d.createTextNode === 'function') {
+        const strong = d.createElement('strong');
+        strong.className = 'tt-mt-cond-prefix';
+        if (strong.style) strong.style.fontWeight = '600';
+        strong.textContent = isTitleOnly ? cleaned : prefix;
+        p.appendChild(strong);
+        if (!isTitleOnly && rest) {
+          p.appendChild(d.createTextNode(rest));
+        }
+      } else {
+        p.textContent = cleaned;
+      }
+      tbBox.appendChild(p);
+      continue;
+    }
+
+    if (inConditionBlock) {
+      cls.push('tt-mt-cond-item');
+      p.className = cls.join(' ');
+      applyInlineFontMeta(p, ln);
+      if (p.style) {
+        p.style.fontWeight = '400';
+      }
+      p.textContent = cleaned;
+      tbBox.appendChild(p);
+      continue;
+    }
+
     if (ln && typeof ln === 'object' && ln.b) cls.push('tt-mt-bold');
     p.className = cls.join(' ');
-    if (p.style) {
-      p.style.whiteSpace = 'pre-wrap';
-      p.style.overflowWrap = 'break-word';
-      p.style.wordBreak = 'normal';
-      if (ln && typeof ln === 'object') {
-        if (ln.i) p.style.fontStyle = 'italic';
-        const fsNum = Number(ln.fs);
-        if (Number.isFinite(fsNum) && fsNum > 0) p.style.fontSize = `${fsNum}pt`;
-        const mappedFont = resolveMirrorFontFamily(ln.ff || ln.fontFamily);
-        if (mappedFont) p.style.fontFamily = mappedFont;
-      }
-    }
+    applyInlineFontMeta(p, ln);
     p.textContent = cleaned;
     tbBox.appendChild(p);
   }
