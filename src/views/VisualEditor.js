@@ -1,20 +1,52 @@
-/* TimesTravelCTV v6.2 | Paint/Canva-Style No-Code Visual Web Editor (Lazy-Loaded: 0 KB on regular CTV devices!)
+/* TimesTravelCTV v6.5 | Pro 1-Click Visual Live Editor (Lazy-Loaded: 0 KB on regular CTV devices!)
  * Features:
- * - Top Dock 48px: Edit <-> Preview/Navigate toggle, 1:1 Desktop/Mobile 390px switch, Undo/Redo 50 steps
- * - 7 Anchor Zones (data-tt-zone) + 7 Responsive Block Templates + SortableJS drag-and-drop reorder
- * - Direct edit for 6 Hybrid Home Banners (auto/manual + expiresAt) & Hotel Card Floating Chip
+ * - Top Dock 48px (#tt-ve-dock) + Draggable Left Toolbox (#tt-ve-toolbox) + 3-State Lifecycle (EDIT_ACTIVE <-> PAUSED_BROWSE)
+ * - iLovePDF-Style 1-Click Auto Layer Scanner + 5-Tab Full Inspector (Chữ / Màu & Khung / Ảnh / Hiệu ứng / Liên kết)
+ * - Marquee Draw-to-Insert (.tt-ve-marquee-rect via 'Vẽ khung' or Alt+Drag) + Touch Drop-Rail (.tt-ve-drop-rail) for 8 Media Formats
+ * - 7 Legacy Anchor Zones (data-tt-zone) + 7 Responsive Block Templates + SortableJS drag-and-drop reorder
+ * - Direct edit for 6 Hybrid Home Banners (auto/manual + expiresAt), Hero Slider & Hotel Cards
  * - Orange Sheet Lock protection on synced Sheet 1 rate tables
- * - Canvas 4-Ratio Image Cropper (16:10 / 4:3 / 1:1 / 16:9 / Free) -> WebP < 280KB -> /api/media-upload
- * - 6 Quiet Luxury Theme Presets + Live WCAG 2.1 Contrast Checker
- * - Draft conflict check (draftRev), Atomic Publish to portal_public/design + 1-click History Restore (15 versions)
+ * - Canvas 4-Ratio Image Cropper (< 280KB WebP) + Animated GIF/WebP (<= 1.5MB) bypass upload
+ * - 400ms Autosave Journal (tt_ve_autosave_v65), Firestore Quota Guard, Key-Level 3-Way Rebase & 15-Version Cold History
  */
 import { DEFAULT_THEME, normalizeMediaUrl } from '../FirestoreCatalog.js';
 import { VISUAL_ZONES, BLOCK_TEMPLATES, createDefaultBlock, sanitizeZoneHtml, renderZoneInto } from '../utils/ZoneRenderer.js';
+import {
+  MEDIA_BLOCK_TEMPLATES,
+  MEDIA_TYPE_SET,
+  DYNAMIC_ANCHORS,
+  createDefaultMediaBlock,
+  renderDynamicAnchorInto,
+  ensureMediaRuntimeCss
+} from '../utils/MediaZoneRuntime.js';
+import {
+  normalizeDesignSchemaV65,
+  makeGroupKey,
+  makeItemKey,
+  mountCompiledLayerCss,
+  ensureLayerActionCaptureInstalled,
+  applyStructuralOverrides,
+  checkDesignPayloadBudget,
+  rebaseDesignKeyLevel3Way
+} from '../utils/LayerOverrides.js';
 import { mergeBannerSlotConfigs, FALLBACK_BANNER_IMAGES } from './HomeBannerGrid.js';
 import { compressAndUploadMedia } from '../utils/MediaUploader.js';
 import { loadSortable, loadDomPurify } from '../utils/lazyVendor.js';
+import { mountFloatingToolbox } from './ve/FloatingToolbox.js';
+import {
+  resolveInspectableLayer,
+  mountLayerHoverRing,
+  renderLayerInspectorDrawer,
+  extractPainterStyle
+} from './ve/LayerInspector.js';
+import {
+  mountMarqueeInserter,
+  decorateDynamicAnchors
+} from './ve/MarqueeInserter.js';
+import { openMediaBlockModal } from './ve/MediaBlockModal.js';
 
 export const LOCAL_DRAFT_KEY = 'tt_visual_editor_draft_v62';
+export const AUTOSAVE_JOURNAL_KEY = 'tt_ve_autosave_v65';
 export const MAX_UNDO_STEPS = 50;
 export const MAX_HISTORY_SNAPSHOTS = 15;
 
@@ -94,10 +126,18 @@ export function createEditorHistory(initialState, maxSteps = MAX_UNDO_STEPS) {
 }
 
 function compactDesignSnapshot(design) {
+  const lo = (design?.layerOverrides && typeof design.layerOverrides === 'object')
+    ? {
+        groups: structuredClone(design.layerOverrides.groups || {}),
+        items: structuredClone(design.layerOverrides.items || {})
+      }
+    : { groups: {}, items: {} };
   return {
     theme: structuredClone(design?.theme || DEFAULT_THEME),
     homeBanners: structuredClone(Array.isArray(design?.homeBanners) ? design.homeBanners : []),
     zones: structuredClone(design?.zones && typeof design.zones === 'object' ? design.zones : {}),
+    dynamicZones: structuredClone(design?.dynamicZones && typeof design.dynamicZones === 'object' ? design.dynamicZones : {}),
+    layerOverrides: lo,
     heroEnabled: design?.heroEnabled !== false,
     heroEffect: design?.heroEffect || 'slide',
     heroAutoplayMs: Number(design?.heroAutoplayMs ?? 5000),
@@ -167,11 +207,20 @@ export function restoreFromHistorySnapshot(currentDesign, historyEntry, actorEma
     ...existingHistory
   ].slice(0, MAX_HISTORY_SNAPSHOTS);
 
+  const restoredLo = (snap.layerOverrides && typeof snap.layerOverrides === 'object')
+    ? {
+        groups: snap.layerOverrides.groups && typeof snap.layerOverrides.groups === 'object' ? snap.layerOverrides.groups : {},
+        items: snap.layerOverrides.items && typeof snap.layerOverrides.items === 'object' ? snap.layerOverrides.items : {}
+      }
+    : { groups: {}, items: {} };
+
   return {
     ...structuredClone(currentDesign),
     theme: { ...DEFAULT_THEME, ...(snap.theme || {}) },
     homeBanners: Array.isArray(snap.homeBanners) ? snap.homeBanners : [],
     zones: snap.zones && typeof snap.zones === 'object' ? snap.zones : {},
+    dynamicZones: snap.dynamicZones && typeof snap.dynamicZones === 'object' ? snap.dynamicZones : {},
+    layerOverrides: restoredLo,
     heroEnabled: snap.heroEnabled !== false,
     heroEffect: snap.heroEffect || 'slide',
     heroAutoplayMs: Number(snap.heroAutoplayMs ?? 5000),
@@ -197,9 +246,15 @@ const btn = (label, onClick, cls = 'tt-ve-btn') => {
   b.onclick = onClick;
   return b;
 };
+const markChrome = (node) => {
+  if (node && typeof node.setAttribute === 'function') {
+    node.setAttribute('data-tt-ve-chrome', '1');
+  }
+  return node;
+};
 
 /* ===== Canvas 4-Ratio Interactive Cropper Modal ===== */
-function openImageCropModal(file, { defaultRatio = 16 / 10, onConfirm } = {}) {
+export function openImageCropModal(file, { defaultRatio = 16 / 10, onConfirm } = {}) {
   const ratios = [
     ['16:10 (Banner)', 16 / 10],
     ['4:3 (Thẻ)', 4 / 3],
@@ -212,7 +267,7 @@ function openImageCropModal(file, { defaultRatio = 16 / 10, onConfirm } = {}) {
   let offsetY = 0.5;
   let zoom = 1;
 
-  const backdrop = el('div', undefined, 'tt-ve-modal-backdrop');
+  const backdrop = markChrome(el('div', undefined, 'tt-ve-modal-backdrop'));
   const modal = el('div', undefined, 'tt-ve-modal');
   const head = el('div', undefined, 'tt-ve-drawer-head');
   head.append(el('h3', 'Cắt ảnh chuẩn & Nén WebP (< 280 KB)'), btn('Đóng', () => backdrop.remove(), 'tt-ve-btn'));
@@ -339,34 +394,41 @@ function openImageCropModal(file, { defaultRatio = 16 / 10, onConfirm } = {}) {
 }
 
 /* ===== Main Visual Web Editor Controller ===== */
-export function mountVisualEditor(ctx) {
+export function mountVisualEditor(ctx = {}) {
   let active = true;
-  let editMode = true; // true = Edit, false = Preview / Navigate
+  let editMode = true; // true = EDIT_ACTIVE, false = PAUSED_BROWSE
+  let activeTool = 'select'; // 'select' | 'marquee' | 'painter'
+  let painterClipboard = null; // copied visual style props for Format Painter
+  let lastInspectedLayer = null;
+  let lastInspectorTab = '';
   let mobilePreview = false;
   let dirty = false;
-  let selectedBlockRef = null; // { zoneId, blockId }
+  let selectedBlockRef = null; // { zoneId, anchorId, blockId }
   let activeChip = null;
   let activeDrawer = null;
+  let activeMediaModal = null;
   let sortableInstances = [];
   let SortableCtor = null;
   let domPurifyInst = null;
+  let autosaveTimer = null;
 
-  const baseDesign = structuredClone(ctx.getSiteContent?.()?.design || {});
+  const baseDesign = normalizeDesignSchemaV65(structuredClone(ctx.getSiteContent?.()?.design || {}));
   baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
   baseDesign.homeBanners = mergeBannerSlotConfigs(baseDesign.homeBanners);
-  baseDesign.zones = (baseDesign.zones && typeof baseDesign.zones === 'object') ? baseDesign.zones : {};
-  baseDesign.hotelMedia = (baseDesign.hotelMedia && typeof baseDesign.hotelMedia === 'object') ? baseDesign.hotelMedia : {};
-  const baseRev = Math.max(1, Number(baseDesign.designRev || 1));
+  let currentBaseRev = Math.max(1, Number(baseDesign.designRev || 1));
+  let initialBaseDesign = structuredClone(baseDesign);
 
-  // Check if an unsaved local draft exists
+  // Check if an unsaved local draft exists (v6.5 journal first, fallback to legacy v6.2 key)
   let workingDesign = structuredClone(baseDesign);
   try {
-    const savedRaw = localStorage.getItem(LOCAL_DRAFT_KEY);
+    const savedRaw = localStorage.getItem(AUTOSAVE_JOURNAL_KEY) || localStorage.getItem(LOCAL_DRAFT_KEY);
     if (savedRaw) {
       const parsed = JSON.parse(savedRaw);
-      if (parsed && parsed.design && Number(parsed.baseRev || 0) === baseRev) {
+      if (parsed && parsed.design && Number(parsed.baseRev || 0) === currentBaseRev) {
         if (window.confirm('Có bản nháp chỉnh sửa chưa xuất bản từ lần trước. Bạn muốn khôi phục bản nháp này không?')) {
-          workingDesign = parsed.design;
+          workingDesign = normalizeDesignSchemaV65(parsed.design);
+          workingDesign.theme = { ...DEFAULT_THEME, ...(workingDesign.theme || {}) };
+          workingDesign.homeBanners = mergeBannerSlotConfigs(workingDesign.homeBanners);
           dirty = true;
         }
       }
@@ -375,17 +437,116 @@ export function mountVisualEditor(ctx) {
 
   const historyStack = createEditorHistory(workingDesign, MAX_UNDO_STEPS);
 
+  const getStateMode = () => {
+    if (!active) return 'INACTIVE';
+    return editMode ? 'EDIT_ACTIVE' : 'PAUSED_BROWSE';
+  };
+
+  const emitModeChange = () => {
+    try {
+      const EvCtor = globalThis.CustomEvent || window?.CustomEvent;
+      if (typeof EvCtor === 'function') {
+        document.dispatchEvent(new EvCtor('tt-ve-mode-change', {
+          detail: {
+            active,
+            editMode: Boolean(active && editMode),
+            dirty,
+            stateMode: getStateMode()
+          }
+        }));
+      }
+    } catch (_) {}
+  };
+
+  const handleLayerActionNavigate = ({ type, target } = {}) => {
+    if (!type) return;
+    if (type === 'hotel' && target) ctx.onSelectHotel?.(target);
+    else if (type === 'tab' && target) ctx.onSelectTab?.(target);
+    else if (type === 'ticket') {
+      if (typeof ctx.onSelectTicket === 'function') ctx.onSelectTicket(target);
+      else ctx.onSelectTab?.('tickets');
+    } else if (type === 'landtour') {
+      if (typeof ctx.onSelectLandtour === 'function') ctx.onSelectLandtour(target);
+      else ctx.onSelectTab?.('landtours');
+    } else if (type === 'voucher') {
+      ctx.onSelectTab?.('voucher');
+    } else if (type === 'copy' && target) {
+      if (typeof ctx.onCopy === 'function') ctx.onCopy(target);
+      else try { navigator?.clipboard?.writeText?.(target); } catch (_) {}
+    }
+  };
+
+  ensureLayerActionCaptureInstalled({ doc: document, onNavigate: handleLayerActionNavigate });
+  ensureMediaRuntimeCss(document);
+
   // Lazy-load SortableJS & DOMPurify in background
-  loadSortable().then((S) => { SortableCtor = S; refreshOverlays(); }).catch(() => {});
+  loadSortable().then((S) => { SortableCtor = S; if (active) refreshOverlays(); }).catch(() => {});
   loadDomPurify().then((dp) => { domPurifyInst = dp; }).catch(() => {});
 
-  const dock = el('div', undefined, 'tt-ve-dock');
+  const dock = markChrome(el('div', undefined, 'tt-ve-dock'));
   dock.id = 'tt-ve-dock';
   const statusPill = el('span', 'Đang bật chế độ Sửa trực quan', 'tt-ve-status-pill');
   const setStatus = (msg) => { statusPill.textContent = String(msg || ''); };
 
-  const applyWorkingToLivePreview = ({ zoneId = null, refreshBanners = false, full = false } = {}) => {
-    ctx.onPreviewDesign?.(structuredClone(workingDesign), { zoneId, refreshBanners, full });
+  const writeDraftImmediate = () => {
+    if (!active) return false;
+    const record = JSON.stringify({
+      baseRev: currentBaseRev,
+      savedAt: new Date().toISOString(),
+      design: workingDesign
+    });
+    try {
+      localStorage.setItem(AUTOSAVE_JOURNAL_KEY, record);
+      localStorage.setItem(LOCAL_DRAFT_KEY, record);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const scheduleAutosave = () => {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = null;
+      if (active && dirty) writeDraftImmediate();
+    }, 400);
+  };
+
+  const clearSavedDrafts = () => {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+    try {
+      localStorage.removeItem(AUTOSAVE_JOURNAL_KEY);
+      localStorage.removeItem(LOCAL_DRAFT_KEY);
+    } catch (_) {}
+  };
+
+  const syncLayerEngineDom = () => {
+    mountCompiledLayerCss(workingDesign.layerOverrides, { doc: document });
+    applyStructuralOverrides(document.body, workingDesign.layerOverrides, { domPurify: domPurifyInst });
+  };
+
+  const renderAnchorNode = (anchorEl, anchorId) => {
+    renderDynamicAnchorInto(anchorEl, anchorId, workingDesign.dynamicZones, {
+      editMode,
+      doc: document,
+      onSelectHotel: ctx.onSelectHotel,
+      onSelectTab: ctx.onSelectTab,
+      onSelectTicket: ctx.onSelectTicket,
+      onSelectLandtour: ctx.onSelectLandtour,
+      onNavigateAction: handleLayerActionNavigate
+    });
+  };
+
+  const applyWorkingToLivePreview = ({
+    zoneId = null,
+    anchorId = null,
+    layerOnly = false,
+    refreshBanners = false,
+    full = false
+  } = {}) => {
+    ctx.onPreviewDesign?.(structuredClone(workingDesign), { zoneId, anchorId, layerOnly, refreshBanners, full });
+
     if (zoneId) {
       const hostEl = document.querySelector(`[data-tt-zone="${zoneId}"]`);
       if (hostEl) {
@@ -393,42 +554,75 @@ export function mountVisualEditor(ctx) {
           editMode,
           domPurify: domPurifyInst,
           onSelectHotel: ctx.onSelectHotel,
-          onSelectTab: ctx.onSelectTab
+          onSelectTab: ctx.onSelectTab,
+          onNavigateAction: handleLayerActionNavigate
         });
       }
     }
-    refreshOverlays();
+
+    if (anchorId) {
+      const anchorEl = document.querySelector(`[data-tt-anchor="${anchorId}"]`);
+      if (anchorEl) renderAnchorNode(anchorEl, anchorId);
+    } else if (full) {
+      for (const anchorEl of document.querySelectorAll('[data-tt-anchor]')) {
+        const aid = anchorEl.getAttribute('data-tt-anchor');
+        if (aid) renderAnchorNode(anchorEl, aid);
+      }
+    }
+
+    syncLayerEngineDom();
+    if (!layerOnly) {
+      refreshOverlays();
+    }
     syncDockButtons();
   };
 
-  const commitChange = (statusText, renderHints = {}) => {
+  const pushHistoryOnly = (statusText = '') => {
+    const wasDirty = dirty;
     dirty = true;
     historyStack.push(workingDesign);
-    try {
-      localStorage.setItem(LOCAL_DRAFT_KEY, JSON.stringify({ baseRev, savedAt: new Date().toISOString(), design: workingDesign }));
-    } catch (_) {}
+    scheduleAutosave();
+    if (statusText) setStatus(statusText);
+    syncDockButtons();
+    if (!wasDirty) emitModeChange();
+  };
+
+  const commitChange = (statusText, renderHints = {}) => {
+    const wasDirty = dirty;
+    dirty = true;
+    historyStack.push(workingDesign);
+    scheduleAutosave();
     if (statusText) setStatus(statusText);
     applyWorkingToLivePreview(renderHints);
+    if (!wasDirty) emitModeChange();
   };
 
   const closeDrawer = () => {
     if (activeDrawer) { activeDrawer.remove(); activeDrawer = null; }
+    document.querySelectorAll('[data-tt-ve-selected]').forEach((n) => n.removeAttribute('data-tt-ve-selected'));
   };
   const closeChip = () => {
     if (activeChip) { activeChip.remove(); activeChip = null; }
+  };
+  const closeMediaModal = () => {
+    if (activeMediaModal) {
+      try { activeMediaModal.close(); } catch (_) {}
+      activeMediaModal = null;
+    }
   };
 
   const openDrawer = (title, buildBodyFn) => {
     closeDrawer();
     closeChip();
-    const dr = el('aside', undefined, 'tt-ve-drawer');
+    const dr = markChrome(el('aside', undefined, 'tt-ve-drawer'));
     const hd = el('div', undefined, 'tt-ve-drawer-head');
     hd.append(el('h3', title), btn('Đóng', closeDrawer, 'tt-ve-btn'));
     const bd = el('div', undefined, 'tt-ve-drawer-body');
-    buildBodyFn(bd);
+    buildBodyFn(bd, dr);
     dr.append(hd, bd);
     document.body.appendChild(dr);
     activeDrawer = dr;
+    return dr;
   };
 
   /* ----- Upload + Crop Helper inside Editor ----- */
@@ -488,13 +682,113 @@ export function mountVisualEditor(ctx) {
     return sel;
   };
 
-  /* ----- Block Picker Modal (7 Templates) ----- */
+  /* ----- Media Block Modal Openers (for Dynamic Anchors & Legacy Zones) ----- */
+  const openMediaBlockEditorForAnchor = (anchorId, blockId) => {
+    const arr = Array.isArray(workingDesign.dynamicZones?.[anchorId]) ? workingDesign.dynamicZones[anchorId] : [];
+    const blk = arr.find((b) => b && b.id === blockId);
+    if (!blk) return;
+    selectedBlockRef = { anchorId, blockId };
+    closeDrawer();
+    activeMediaModal = openMediaBlockModal({
+      doc: document,
+      block: blk,
+      hostKind: 'anchor',
+      hostId: anchorId,
+      hostOptions: DYNAMIC_ANCHORS,
+      ctx,
+      openCropModal: openImageCropModal,
+      onStatus: setStatus,
+      onCommit: (msg) => commitChange(msg || 'Đã cập nhật khối Media', { anchorId }),
+      onMoveHost: (nextAnchorId) => {
+        workingDesign.dynamicZones[anchorId] = (workingDesign.dynamicZones[anchorId] || []).filter((x) => x.id !== blockId);
+        workingDesign.dynamicZones[nextAnchorId] = Array.isArray(workingDesign.dynamicZones[nextAnchorId])
+          ? workingDesign.dynamicZones[nextAnchorId]
+          : [];
+        workingDesign.dynamicZones[nextAnchorId].push(blk);
+        anchorId = nextAnchorId;
+        selectedBlockRef = { anchorId: nextAnchorId, blockId };
+        commitChange('Đã chuyển khối Media sang khe mới', { full: true });
+      },
+      onClose: () => { activeMediaModal = null; }
+    });
+  };
+
+  const openMediaBlockEditorForZone = (zoneId, blockId) => {
+    const arr = Array.isArray(workingDesign.zones?.[zoneId]) ? workingDesign.zones[zoneId] : [];
+    const blk = arr.find((b) => b && b.id === blockId);
+    if (!blk) return;
+    selectedBlockRef = { zoneId, blockId };
+    closeDrawer();
+    activeMediaModal = openMediaBlockModal({
+      doc: document,
+      block: blk,
+      hostKind: 'zone',
+      hostId: zoneId,
+      hostOptions: VISUAL_ZONES,
+      ctx,
+      openCropModal: openImageCropModal,
+      onStatus: setStatus,
+      onCommit: (msg) => commitChange(msg || 'Đã cập nhật khối Media', { zoneId }),
+      onMoveHost: (nextZoneId) => {
+        workingDesign.zones[zoneId] = (workingDesign.zones[zoneId] || []).filter((x) => x.id !== blockId);
+        workingDesign.zones[nextZoneId] = Array.isArray(workingDesign.zones[nextZoneId])
+          ? workingDesign.zones[nextZoneId]
+          : [];
+        workingDesign.zones[nextZoneId].push(blk);
+        zoneId = nextZoneId;
+        selectedBlockRef = { zoneId: nextZoneId, blockId };
+        commitChange('Đã chuyển khối Media sang vùng mới', { full: true });
+      },
+      onClose: () => { activeMediaModal = null; }
+    });
+  };
+
+  const handleInsertDynamicMediaBlock = ({ type, hostKind = 'anchor', hostId = '', widthPct = 100, aspectRatio = '16/9' } = {}) => {
+    if (!hostId) {
+      const fallbackHost = marqueeCtrl?.findNearestHost?.() || null;
+      if (fallbackHost) {
+        hostKind = fallbackHost.kind;
+        hostId = fallbackHost.id;
+      } else {
+        hostKind = 'zone';
+        hostId = 'home_top';
+      }
+    }
+    const blk = createDefaultMediaBlock(type, { widthPct, aspectRatio });
+    const tplName = MEDIA_BLOCK_TEMPLATES.find((t) => t.type === type)?.name || type;
+
+    if (activeTool === 'marquee') {
+      activeTool = 'select';
+      toolboxCtrl?.syncState({ activeTool, editMode, painterArmed: Boolean(painterClipboard) });
+    }
+
+    if (hostKind === 'anchor') {
+      workingDesign.dynamicZones[hostId] = Array.isArray(workingDesign.dynamicZones[hostId])
+        ? workingDesign.dynamicZones[hostId]
+        : [];
+      workingDesign.dynamicZones[hostId].push(blk);
+      selectedBlockRef = { anchorId: hostId, blockId: blk.id };
+      commitChange(`Đã chèn ${tplName}`, { anchorId: hostId });
+      openMediaBlockEditorForAnchor(hostId, blk.id);
+    } else {
+      workingDesign.zones[hostId] = Array.isArray(workingDesign.zones[hostId])
+        ? workingDesign.zones[hostId]
+        : [];
+      workingDesign.zones[hostId].push(blk);
+      selectedBlockRef = { zoneId: hostId, blockId: blk.id };
+      commitChange(`Đã chèn ${tplName}`, { zoneId: hostId });
+      openMediaBlockEditorForZone(hostId, blk.id);
+    }
+  };
+
+  /* ----- Block Picker Drawer (7 Basic .tt-ve-tpl-btn + 8 Media .tt-ve-media-tpl-btn) ----- */
   const openAddBlockDrawer = (zoneId) => {
     const zInfo = VISUAL_ZONES.find((z) => z.id === zoneId);
     openDrawer(`Chèn khối vào: ${zInfo?.label || zoneId}`, (bd) => {
-      bd.append(el('p', 'Chọn 1 trong 7 mẫu khối chuẩn Responsive (tự đẹp trên cả Điện thoại & Máy tính):', 'p4note'));
+      bd.append(el('p', '7 mẫu khối cơ bản chuẩn Responsive:', 'p4note'));
       const grid = el('div', undefined, 'tt-ve-tpl-grid');
       for (const tpl of BLOCK_TEMPLATES) {
+        // CRITICAL REGRESSION CONTRACT: .tt-ve-tpl-btn MUST have exact count === 7 for v6_3_wave4 test!
         const b = el('button', undefined, 'tt-ve-tpl-btn');
         b.type = 'button';
         b.append(el('strong', tpl.name), el('small', tpl.desc));
@@ -509,6 +803,20 @@ export function mountVisualEditor(ctx) {
         grid.append(b);
       }
       bd.append(grid);
+
+      bd.append(el('p', '8 mẫu Ảnh động / Video nền / Slider chạy ngang:', 'p4note'));
+      const mediaGrid = el('div', undefined, 'tt-ve-tpl-grid');
+      for (const mTpl of MEDIA_BLOCK_TEMPLATES) {
+        const mb = el('button', undefined, 'tt-ve-media-tpl-btn');
+        mb.type = 'button';
+        mb.setAttribute('data-media-tpl', mTpl.type);
+        mb.append(el('strong', mTpl.name), el('small', mTpl.desc));
+        mb.onclick = () => {
+          handleInsertDynamicMediaBlock({ type: mTpl.type, hostKind: 'zone', hostId: zoneId, widthPct: 100 });
+        };
+        mediaGrid.append(mb);
+      }
+      bd.append(mediaGrid);
     });
   };
 
@@ -517,13 +825,16 @@ export function mountVisualEditor(ctx) {
     const arr = Array.isArray(workingDesign.zones?.[zoneId]) ? workingDesign.zones[zoneId] : [];
     const blk = arr.find((b) => b && b.id === blockId);
     if (!blk) return;
+    if (MEDIA_TYPE_SET.has(blk.type)) {
+      openMediaBlockEditorForZone(zoneId, blockId);
+      return;
+    }
     selectedBlockRef = { zoneId, blockId };
 
     const tplInfo = BLOCK_TEMPLATES.find((t) => t.type === blk.type);
     openDrawer(`Sửa: ${tplInfo?.name || blk.type}`, (bd) => {
       const saveZone = () => commitChange('Đã cập nhật khối', { zoneId });
 
-      // Move to another zone selector (super easy on mobile!)
       const lMove = el('label', 'Vị trí vùng neo trên trang');
       const sMove = el('select');
       for (const z of VISUAL_ZONES) {
@@ -553,7 +864,6 @@ export function mountVisualEditor(ctx) {
           saveZone();
         };
         rteEdit.onblur = syncRte;
-        // Strip Word/Zalo/Web garbage HTML immediately on paste via DOMPurify
         rteEdit.addEventListener('paste', (ev) => {
           ev.preventDefault();
           const rawHtml = ev.clipboardData?.getData('text/html') || '';
@@ -791,7 +1101,7 @@ export function mountVisualEditor(ctx) {
           lExp,
           mk('Nhãn góc trái', 'badge', slot.defaultBadge),
           mk('Tiêu đề Banner', 'title', 'Nhập tiêu đề hấp dẫn…'),
-          mk('Mô tả ngắn', 'subtitle', 'VD: Đà Nẵng · 5★ · từ 2.450.000đ/đêm'),
+          mk('Mô tả ngắn', 'subtitle', 'VD: Đà Nẵng · 5 sao · từ 2.450.000đ/đêm'),
           mk('Chữ nút CTA', 'ctaText', 'Xem bảng giá'),
           lHotel,
           makeEditorMediaRow('Ảnh Banner (16:10 · để trống sẽ tự Fallback 4 tầng)', slot.imageUrl, {
@@ -981,70 +1291,212 @@ export function mountVisualEditor(ctx) {
     });
   };
 
-  /* ----- 15-Version History Drawer ----- */
+  /* ----- 1-Click 5-Tab Layer Inspector Opener ----- */
+  const armFormatPainterFromLayer = (styleObj, sourceLayerInfo = null) => {
+    if (!styleObj || Object.keys(styleObj).length === 0) {
+      setStatus('Hãy chỉnh màu / cỡ chữ / bo góc trên 1 mục trước rồi bấm Chép kiểu.');
+      return;
+    }
+    painterClipboard = structuredClone(styleObj);
+    activeTool = 'painter';
+    toolboxCtrl?.syncState({ activeTool, editMode, painterArmed: true });
+    setStatus(`Đã chép kiểu (${Object.keys(styleObj).length} thuộc tính) — bấm vào nút/thẻ khác để dán ngay${sourceLayerInfo ? '' : ''}`);
+  };
+
+  const openLayerInspectorFor = (layerInfo) => {
+    if (!layerInfo || !layerInfo.el) return;
+    lastInspectedLayer = layerInfo;
+    const title = `Tùy chỉnh ${layerInfo.kindLabel}: ${layerInfo.slot}`;
+    openDrawer(title, (bd, dr) => {
+      const ctrl = renderLayerInspectorDrawer({
+        doc: document,
+        win: window,
+        drawerEl: dr,
+        bodyEl: bd,
+        layerInfo,
+        workingDesign,
+        initialTab: layerInfo.el.tagName === 'IMG' ? 'media' : lastInspectorTab,
+        ctx,
+        computeWcagContrast,
+        openCropModal: openImageCropModal,
+        onArmFormatPainter: (styleObj) => armFormatPainterFromLayer(styleObj, layerInfo),
+        onOpenHotelQuickBadges: (hid) => openHotelCardQuickEditor(hid),
+        onLivePreview: () => {
+          lastInspectorTab = ctrl?.getActiveTab?.() || lastInspectorTab;
+          applyWorkingToLivePreview({ layerOnly: true });
+        },
+        onCommitHistory: (msg) => {
+          lastInspectorTab = ctrl?.getActiveTab?.() || lastInspectorTab;
+          pushHistoryOnly(msg);
+        },
+        onStatus: setStatus
+      });
+    });
+  };
+
+  /* ----- 15-Version History Drawer (Sync Inline + Async Cold design_history Merge) ----- */
+  const mergeHistoryEntries = (inlineArr = [], coldArr = []) => {
+    const map = new Map();
+    for (const item of [...(Array.isArray(inlineArr) ? inlineArr : []), ...(Array.isArray(coldArr) ? coldArr : [])]) {
+      if (!item || !item.snapshot) continue;
+      const key = item.rev != null ? `rev_${item.rev}` : `ts_${item.publishedAt || Math.random()}`;
+      if (!map.has(key)) map.set(key, item);
+    }
+    return [...map.values()]
+      .sort((a, b) => Number(b.rev || 0) - Number(a.rev || 0))
+      .slice(0, MAX_HISTORY_SNAPSHOTS);
+  };
+
   const openHistoryDrawer = () => {
-    const hist = Array.isArray(workingDesign.history) ? workingDesign.history : [];
-    openDrawer(`Lịch sử phiên bản (${hist.length}/${MAX_HISTORY_SNAPSHOTS})`, (bd) => {
-      if (!hist.length) {
-        bd.append(el('p', 'Chưa có phiên bản cũ nào được lưu. Từ lần xuất bản tiếp theo, hệ thống tự động lưu tối đa 15 bản lịch sử để khôi phục 1 chạm.', 'p4note'));
-        return;
-      }
-      for (const entry of hist) {
-        const c = el('div', undefined, 'p4block');
-        c.append(
-          el('strong', `Phiên bản #${entry.rev || '?'} · ${entry.note || 'Bản xuất bản'}`),
-          el('p', `${String(entry.publishedAt || '').slice(0, 16).replace('T', ' ')} · ${entry.publishedBy || 'Quản trị viên'}`, 'p4note'),
-          btn('Khôi phục bản này (1 chạm)', () => {
-            if (!window.confirm(`Khôi phục giao diện về phiên bản #${entry.rev}? Bạn vẫn có thể xem trước rồi bấm Xuất bản.`)) return;
-            const restored = restoreFromHistorySnapshot(workingDesign, entry, ctx.adminEmail);
-            if (restored) {
-              workingDesign = restored;
-              commitChange(`Đã khôi phục bản #${entry.rev} — bấm Xuất bản để đẩy live`, { full: true });
-              closeDrawer();
-            }
-          }, 'action p4primary')
-        );
-        bd.append(c);
+    const inlineHist = Array.isArray(workingDesign.history) ? workingDesign.history : [];
+    const dr = openDrawer(`Lịch sử phiên bản (${inlineHist.length}/${MAX_HISTORY_SNAPSHOTS})`, (bd) => {
+      const renderEntries = (entries, loadingCold = false) => {
+        bd.replaceChildren();
+        const h3 = activeDrawer?.querySelector('.tt-ve-drawer-head h3');
+        if (h3) h3.textContent = `Lịch sử phiên bản (${entries.length}/${MAX_HISTORY_SNAPSHOTS})`;
+
+        if (loadingCold) {
+          bd.append(el('small', 'Đang đồng bộ đủ 15 bản lịch sử từ kho lưu trữ…', 'tt-ve-field-hint'));
+        }
+        if (!entries.length) {
+          bd.append(el('p', 'Chưa có phiên bản cũ nào được lưu. Từ lần xuất bản tiếp theo, hệ thống tự động lưu tối đa 15 bản lịch sử để khôi phục 1 chạm.', 'p4note'));
+          return;
+        }
+        for (const entry of entries) {
+          const c = el('div', undefined, 'p4block');
+          c.append(
+            el('strong', `Phiên bản #${entry.rev || '?'} · ${entry.note || 'Bản xuất bản'}`),
+            el('p', `${String(entry.publishedAt || '').slice(0, 16).replace('T', ' ')} · ${entry.publishedBy || 'Quản trị viên'}`, 'p4note'),
+            btn('Khôi phục bản này (1 chạm)', () => {
+              if (!window.confirm(`Khôi phục giao diện về phiên bản #${entry.rev}? Bạn vẫn có thể xem trước rồi bấm Xuất bản.`)) return;
+              const restored = restoreFromHistorySnapshot(workingDesign, entry, ctx.adminEmail);
+              if (restored) {
+                workingDesign = normalizeDesignSchemaV65(restored);
+                commitChange(`Đã khôi phục bản #${entry.rev} — bấm Xuất bản để đẩy live`, { full: true });
+                closeDrawer();
+              }
+            }, 'action p4primary')
+          );
+          bd.append(c);
+        }
+      };
+
+      const hasColdFetcher = typeof ctx.firestore?.fetchDesignHistory === 'function';
+      renderEntries(inlineHist, hasColdFetcher);
+
+      if (hasColdFetcher) {
+        (async () => {
+          try {
+            const tok = await ctx.getAdminToken?.().catch(() => null);
+            const cold = await ctx.firestore.fetchDesignHistory(tok);
+            if (!active || activeDrawer !== dr) return;
+            const merged = mergeHistoryEntries(inlineHist, cold?.entries || []);
+            renderEntries(merged, false);
+          } catch (_) {
+            if (active && activeDrawer === dr) renderEntries(inlineHist, false);
+          }
+        })();
       }
     });
   };
 
-  /* ----- Atomic Publish with draftRev Conflict Guard ----- */
-  const publishNow = async (forceOverwrite = false) => {
-    setStatus('Đang kiểm tra phiên bản & xuất bản…');
+  /* ----- Atomic Publish: Quota Guard + Key-Level 3-Way Rebase + Cold History Split ----- */
+  const publishNow = async (forceOverwrite = false, preMergedDraft = null) => {
+    const candidateDraft = normalizeDesignSchemaV65(preMergedDraft || workingDesign);
+    const budget = checkDesignPayloadBudget(candidateDraft);
+    if (budget.blockedRed) {
+      setStatus(budget.message || 'Lỗi xuất bản: Dung lượng giao diện vượt giới hạn 750 KB.');
+      return;
+    }
+    if (budget.warnYellow && budget.message) {
+      setStatus(budget.message);
+    } else {
+      setStatus('Đang kiểm tra phiên bản & xuất bản…');
+    }
+
     try {
       const token = await ctx.getAdminToken?.();
       if (!token) throw new Error('Vui lòng đăng nhập Email Quản trị viên có quyền design_media.');
       const freshRemote = await ctx.firestore?.fetchPublicContent?.({ idToken: token, force: true }).catch(() => null);
       const serverDesign = freshRemote?.design || null;
+
+      let draftToPublish = candidateDraft;
+      let effectiveBaseRev = currentBaseRev;
+
+      // Key-Level 3-Way Rebase when another Admin published a newer revision cleanly
+      if (serverDesign && Number(serverDesign.designRev || 1) > currentBaseRev && !forceOverwrite) {
+        const rebased = rebaseDesignKeyLevel3Way(initialBaseDesign, candidateDraft, serverDesign);
+        if (rebased.conflictKeys.length === 0) {
+          draftToPublish = rebased.merged;
+          effectiveBaseRev = Number(serverDesign.designRev || 1);
+        } else {
+          const okForce = window.confirm(
+            `Phát hiện xung đột trực tiếp trên ${rebased.conflictKeys.length} mục (${rebased.conflictKeys.slice(0, 3).join(', ')}) giữa bản nháp (#${currentBaseRev}) và máy chủ (#${serverDesign.designRev} do ${serverDesign.publishedBy || 'QTV khác'} vừa xuất bản).\n\nBấm OK để GHI ĐÈ mục trùng bằng bản của bạn, hoặc Hủy để kiểm tra lại.`
+          );
+          if (okForce) return publishNow(true, rebased.merged);
+          setStatus('Đã hủy xuất bản để tránh ghi đè bản mới hơn.');
+          return;
+        }
+      }
+
+      // Hydrate full 15-entry history before computing next snapshot if Cold History is active
+      let serverForBuild = serverDesign ? structuredClone(serverDesign) : null;
+      const hasColdSave = typeof ctx.firestore?.saveDesignHistory === 'function';
+      if (hasColdSave && serverForBuild && typeof ctx.firestore?.fetchDesignHistory === 'function') {
+        const cold = await ctx.firestore.fetchDesignHistory(token).catch(() => null);
+        if (cold?.entries?.length) {
+          serverForBuild.history = mergeHistoryEntries(serverForBuild.history, cold.entries);
+        }
+      }
+
       const built = buildPublishedDesignPayload({
-        draftDesign: workingDesign,
-        baseRev,
-        serverDesign,
+        draftDesign: draftToPublish,
+        baseRev: effectiveBaseRev,
+        serverDesign: serverForBuild,
         actorEmail: ctx.adminEmail || '',
         note: `Cập nhật trực quan lúc ${new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`,
         forceOverwrite
       });
+
       if (built.conflict) {
         const okForce = window.confirm(
           `Phát hiện xung đột phiên bản (draftRev #${built.baseRev} < máy chủ #${built.serverRev} do ${built.serverUpdatedBy || 'QTV khác'} vừa xuất bản).\n\nBấm OK để GHI ĐÈ bằng bản của bạn, hoặc Hủy để kiểm tra lại.`
         );
-        if (okForce) return publishNow(true);
+        if (okForce) return publishNow(true, draftToPublish);
         setStatus('Đã hủy xuất bản để tránh ghi đè bản mới hơn.');
         return;
       }
+
+      // Offload 15 snapshots to portal_public/design_history & keep portal_public/design ultra-light (2 hot entries + historyIndex)
+      if (hasColdSave) {
+        const fullHistory = Array.isArray(built.payload.history) ? built.payload.history : [];
+        const coldRes = await ctx.firestore.saveDesignHistory(fullHistory, token).catch(() => ({ ok: false, fallbackInline: true }));
+        if (coldRes && coldRes.ok && !coldRes.fallbackInline) {
+          built.payload.historyIndex = fullHistory.map(({ rev, publishedAt, publishedBy, note }) => ({
+            rev,
+            publishedAt,
+            publishedBy,
+            note
+          }));
+          built.payload.history = fullHistory.slice(0, 2);
+        }
+      }
+
       const saved = await ctx.firestore.saveDesign(built.payload, token);
-      workingDesign = structuredClone(saved);
+      workingDesign = normalizeDesignSchemaV65(structuredClone(saved));
+      initialBaseDesign = structuredClone(workingDesign);
+      currentBaseRev = Math.max(1, Number(saved.designRev || 1));
       dirty = false;
-      try { localStorage.removeItem(LOCAL_DRAFT_KEY); } catch (_) {}
+      clearSavedDrafts();
       ctx.onPublished?.(structuredClone(saved));
+      emitModeChange();
       setStatus(`Đã xuất bản thành công phiên bản #${saved.designRev} (CTV thấy ngay)`);
     } catch (err) {
       setStatus('Lỗi xuất bản: ' + (err?.message || 'Kiểm tra quyền design_media'));
     }
   };
 
-  /* ----- Decorate All Zones, Blocks & Sheet Locks on DOM ----- */
+  /* ----- Decorate All Legacy Zones, Dynamic Media Anchors & Sheet Locks on DOM ----- */
   const destroySortables = () => {
     while (sortableInstances.length) {
       try { sortableInstances.pop().destroy(); } catch (_) {}
@@ -1055,16 +1507,22 @@ export function mountVisualEditor(ctx) {
     if (!active) return;
     destroySortables();
     document.body.classList.toggle('tt-ve-editing', editMode);
+    document.body.classList.toggle('tt-ve-paused', !editMode);
 
-    // Clear previous editor chrome
-    document.querySelectorAll('.tt-ve-zone-bar, .tt-ve-block-bar, .tt-ve-sheet-lock-bar').forEach((n) => n.remove());
-    if (!editMode) return;
+    // Clear previous editor chrome bars
+    document.querySelectorAll('.tt-ve-zone-bar, .tt-ve-block-bar, .tt-ve-sheet-lock-bar, .tt-ve-drop-rail').forEach((n) => n.remove());
+    if (!editMode) {
+      for (const anchorEl of document.querySelectorAll('[data-tt-anchor]')) {
+        anchorEl.classList.remove('is-editing');
+      }
+      return;
+    }
 
     // 1. Decorate all visible [data-tt-zone] containers
     for (const hostEl of document.querySelectorAll('[data-tt-zone]')) {
       const zoneId = hostEl.getAttribute('data-tt-zone');
       const zMeta = VISUAL_ZONES.find((z) => z.id === zoneId);
-      const bar = el('div', undefined, 'tt-ve-zone-bar');
+      const bar = markChrome(el('div', undefined, 'tt-ve-zone-bar'));
       bar.append(
         el('span', `Vùng: ${zMeta?.label || zoneId}`),
         btn('+ Thêm khối tại đây', () => openAddBlockDrawer(zoneId), 'tt-ve-add-btn')
@@ -1078,7 +1536,7 @@ export function mountVisualEditor(ctx) {
         const blk = blocks.find((x) => x && x.id === bid);
         if (!blk) return;
         bNode.classList.toggle('tt-ve-selected', selectedBlockRef?.blockId === bid);
-        const tb = el('div', undefined, 'tt-ve-block-bar');
+        const tb = markChrome(el('div', undefined, 'tt-ve-block-bar'));
         const grip = el('span', '⠿ Kéo', 'tt-ve-drag-handle');
         tb.append(
           grip,
@@ -1097,7 +1555,8 @@ export function mountVisualEditor(ctx) {
           }, ''),
           btn('Nhân bản', (e) => {
             e.stopPropagation();
-            const copy = { ...structuredClone(blk), id: 'blk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5) };
+            const prefix = MEDIA_TYPE_SET.has(blk.type) ? 'mzb_' : 'blk_';
+            const copy = { ...structuredClone(blk), id: prefix + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5) };
             blocks.splice(idx + 1, 0, copy);
             commitChange('Đã nhân bản khối', { zoneId });
           }, ''),
@@ -1109,14 +1568,13 @@ export function mountVisualEditor(ctx) {
           btn('Xóa', (e) => {
             e.stopPropagation();
             workingDesign.zones[zoneId] = blocks.filter((x) => x.id !== bid);
-            if (selectedBlockRef?.blockId === bid) { selectedBlockRef = null; closeDrawer(); }
+            if (selectedBlockRef?.blockId === bid) { selectedBlockRef = null; closeDrawer(); closeMediaModal(); }
             commitChange('Đã xóa khối', { zoneId });
           }, '')
         );
         bNode.prepend(tb);
       });
 
-      // Attach SortableJS drag-and-drop reorder using .tt-ve-drag-handle (safe on touch screens!)
       if (SortableCtor && blockNodes.length > 1) {
         try {
           const inst = SortableCtor.create(hostEl, {
@@ -1139,10 +1597,38 @@ export function mountVisualEditor(ctx) {
       }
     }
 
-    // 2. Attach Orange Sheet Lock banner on synced Google Sheet rate tables
+    // 2. Decorate all [data-tt-anchor] Dynamic Media Anchors with Touch Drop-Rail (.tt-ve-drop-rail)
+    decorateDynamicAnchors({
+      doc: document,
+      workingDesign,
+      selectedBlockId: selectedBlockRef?.blockId || '',
+      SortableCtor,
+      sortableInstances,
+      onOpenQuickPopForAnchor: ({ anchorId, label, x, y }) => {
+        marqueeCtrl?.openQuickPop?.({
+          x,
+          y,
+          hostKind: 'anchor',
+          hostId: anchorId,
+          hostLabel: label,
+          widthPct: 100,
+          snappedRatio: '16/9'
+        });
+      },
+      onEditMediaBlock: (anchorId, bid) => openMediaBlockEditorForAnchor(anchorId, bid),
+      onCommitAnchorChange: (anchorId, msg, deletedBid = '') => {
+        if (deletedBid && selectedBlockRef?.blockId === deletedBid) {
+          selectedBlockRef = null;
+          closeMediaModal();
+        }
+        commitChange(msg, { anchorId });
+      }
+    });
+
+    // 3. Attach Orange Sheet Lock banner on synced Google Sheet rate tables
     const effectiveSheetBase = String(workingDesign.sheetBaseUrl || ctx.sheetBaseUrl || '').trim();
     for (const lockedEl of document.querySelectorAll('[data-tt-sheet-locked]')) {
-      const lockBar = el('div', undefined, 'tt-ve-sheet-lock-bar');
+      const lockBar = markChrome(el('div', undefined, 'tt-ve-sheet-lock-bar'));
       lockBar.append(el('span', '[KHÓA BẢO VỆ] Bảng giá đồng bộ tự động từ Google Sheet 1 (không sửa đè tại đây để tránh mất dữ liệu khi đồng bộ lại).'));
       const acts = el('div', undefined, 'p4controls');
       const gid = lockedEl.getAttribute('data-tt-sheet-gid');
@@ -1161,10 +1647,115 @@ export function mountVisualEditor(ctx) {
     }
   };
 
-  /* ----- Delegated Click Interceptor in Edit Mode (Banners, Hero Slider & Hotel Card Floating Chip) ----- */
+  /* ----- Hover Ring, Marquee Draw-to-Insert & Floating Toolbox Controllers ----- */
+  const hoverRingCtrl = mountLayerHoverRing({
+    doc: document,
+    isEnabled: () => active && editMode && activeTool !== 'marquee',
+    isPainterArmed: () => Boolean(painterClipboard)
+  });
+
+  const marqueeCtrl = mountMarqueeInserter({
+    doc: document,
+    win: window,
+    isEnabled: () => active && editMode,
+    isMarqueeMode: () => activeTool === 'marquee',
+    onInsertMediaBlock: handleInsertDynamicMediaBlock
+  });
+
+  const setEditMode = (nextBool) => {
+    if (!active) return false;
+    const next = Boolean(nextBool);
+    if (editMode === next) return editMode;
+    editMode = next;
+    if (!editMode) {
+      closeDrawer();
+      closeChip();
+      closeMediaModal();
+      marqueeCtrl?.closeQuickPop?.();
+      hoverRingCtrl?.hide?.();
+      painterClipboard = null;
+      if (activeTool === 'painter') activeTool = 'select';
+      setStatus('Chế độ Xem thử / Di chuyển (bấm chuyển tab tự do · bản nháp vẫn giữ)');
+    } else {
+      setStatus('Chế độ Đang sửa (bấm nút/chữ/ảnh 1 chạm hoặc kéo vẽ khung)');
+    }
+    for (const anchorEl of document.querySelectorAll('[data-tt-anchor]')) {
+      const aid = anchorEl.getAttribute('data-tt-anchor');
+      if (aid) renderAnchorNode(anchorEl, aid);
+    }
+    syncLayerEngineDom();
+    refreshOverlays();
+    syncDockButtons();
+    toolboxCtrl?.syncState({ activeTool, editMode, painterArmed: Boolean(painterClipboard) });
+    emitModeChange();
+    return editMode;
+  };
+
+  const togglePauseBrowse = () => setEditMode(!editMode);
+
+  const toolboxCtrl = mountFloatingToolbox({
+    doc: document,
+    win: window,
+    activeTool,
+    editMode,
+    painterArmed: false,
+    onSelectTool: (tool) => {
+      if (!editMode) setEditMode(true);
+      if (tool === 'painter') {
+        if (painterClipboard) {
+          painterClipboard = null;
+          activeTool = 'select';
+          setStatus('Đã tắt chế độ Chép kiểu');
+        } else if (lastInspectedLayer) {
+          const { scope, slot, entityId } = lastInspectedLayer;
+          const gOv = workingDesign.layerOverrides?.groups?.[makeGroupKey(scope, slot)] || {};
+          const iOv = entityId ? (workingDesign.layerOverrides?.items?.[makeItemKey(scope, slot, entityId)] || {}) : {};
+          const merged = extractPainterStyle({ ...gOv, ...iOv });
+          if (Object.keys(merged).length > 0) {
+            armFormatPainterFromLayer(merged, lastInspectedLayer);
+            return;
+          }
+          setStatus('Hãy bấm chọn và chỉnh màu/kiểu cho 1 mục trước rồi bấm Chép kiểu.');
+          activeTool = 'select';
+        } else {
+          setStatus('Hãy bấm chọn 1 mục đã chỉnh kiểu rồi bấm Chép kiểu.');
+          activeTool = 'select';
+        }
+      } else {
+        painterClipboard = null;
+        activeTool = tool;
+        if (tool === 'marquee') {
+          hoverRingCtrl?.hide?.();
+          setStatus('Chế độ Vẽ khung: Kéo chuột vẽ ô nét đứt tại vị trí muốn chèn Ảnh / Video / Slider');
+        } else {
+          setStatus('Chế độ Chọn 1 chạm: Bấm vào bất kỳ nút, chữ, ảnh nào trên trang để sửa ngay');
+        }
+      }
+      toolboxCtrl.syncState({ activeTool, editMode, painterArmed: Boolean(painterClipboard) });
+    },
+    onQuickInsert: (mediaType) => {
+      if (!editMode) setEditMode(true);
+      const nearest = marqueeCtrl.findNearestHost(window.innerWidth / 2, Math.max(180, window.innerHeight * 0.35));
+      handleInsertDynamicMediaBlock({
+        type: mediaType,
+        hostKind: nearest?.kind || 'zone',
+        hostId: nearest?.id || 'home_top',
+        widthPct: 100,
+        aspectRatio: mediaType === 'promo_banner' || mediaType === 'ambient_video' ? '21/9' : '16/9'
+      });
+    },
+    onTogglePause: () => togglePauseBrowse()
+  });
+
+  /* ----- Delegated Click Interceptor in Edit Mode ----- */
   const onDocClickCapture = (ev) => {
     if (!active || !editMode) return;
-    if (ev.target.closest('#tt-ve-dock, .tt-ve-drawer, .tt-ve-modal-backdrop, .tt-ve-chip-pop, .tt-ve-zone-bar, .tt-ve-block-bar, .tt-ve-sheet-lock-bar')) {
+    if (ev.target?.closest?.('[data-tt-ve-chrome]')) {
+      return;
+    }
+    if (activeTool === 'marquee') {
+      ev.preventDefault();
+      ev.stopPropagation();
       return;
     }
     const sliderEl = ev.target.closest('.tt-slider');
@@ -1181,13 +1772,72 @@ export function mountVisualEditor(ctx) {
       openBannerInspector(bannerEl.getAttribute('data-tt-banner-slot'));
       return;
     }
+    const mzbNode = ev.target.closest('.tt-mzb[data-tt-block-id]');
+    if (mzbNode) {
+      const aHost = mzbNode.closest('[data-tt-anchor]');
+      const zHost = mzbNode.closest('[data-tt-zone]');
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (aHost) openMediaBlockEditorForAnchor(aHost.getAttribute('data-tt-anchor'), mzbNode.getAttribute('data-tt-block-id'));
+      else if (zHost) openMediaBlockEditorForZone(zHost.getAttribute('data-tt-zone'), mzbNode.getAttribute('data-tt-block-id'));
+      return;
+    }
+    const blkNode = ev.target.closest('.tt-zb[data-tt-block-id]');
+    if (blkNode) {
+      const zHost = blkNode.closest('[data-tt-zone]');
+      if (zHost) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openBlockInspector(zHost.getAttribute('data-tt-zone'), blkNode.getAttribute('data-tt-block-id'));
+        return;
+      }
+    }
+
+    // 1-Click Auto-Layer Discovery & Format Painter
+    const layerInfo = resolveInspectableLayer(ev.target, { assignIfMissing: true });
+    if (layerInfo) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (layerInfo.priceLocked) {
+        setStatus('Bảng giá Google Sheet 1 được khóa bảo vệ — dùng nút "Sửa giá ánh xạ ngược Sheet" trên thanh cam.');
+        return;
+      }
+      if (painterClipboard && Object.keys(painterClipboard).length > 0) {
+        workingDesign.layerOverrides ||= { groups: {}, items: {} };
+        if (layerInfo.entityId) {
+          const iKey = makeItemKey(layerInfo.scope, layerInfo.slot, layerInfo.entityId);
+          workingDesign.layerOverrides.items[iKey] = {
+            ...(workingDesign.layerOverrides.items[iKey] || {}),
+            ...structuredClone(painterClipboard)
+          };
+        } else {
+          const gKey = makeGroupKey(layerInfo.scope, layerInfo.slot);
+          workingDesign.layerOverrides.groups[gKey] = {
+            ...(workingDesign.layerOverrides.groups[gKey] || {}),
+            ...structuredClone(painterClipboard)
+          };
+        }
+        if (!ev.shiftKey) {
+          painterClipboard = null;
+          activeTool = 'select';
+          toolboxCtrl.syncState({ activeTool, editMode, painterArmed: false });
+        }
+        commitChange(`Đã dán kiểu vào ${layerInfo.kindLabel}`, { layerOnly: true });
+        openLayerInspectorFor(layerInfo);
+        return;
+      }
+      openLayerInspectorFor(layerInfo);
+      return;
+    }
+
+    // Legacy fallback if a [data-tt-hotel-card] lies outside standard containers
     const hotelCard = ev.target.closest('[data-tt-hotel-card]');
     if (hotelCard) {
       ev.preventDefault();
       ev.stopPropagation();
       const hid = hotelCard.getAttribute('data-tt-hotel-card');
       closeChip();
-      const chip = el('div', undefined, 'tt-ve-chip-pop');
+      const chip = markChrome(el('div', undefined, 'tt-ve-chip-pop'));
       const rect = hotelCard.getBoundingClientRect();
       chip.style.top = `${Math.max(58, Math.min(window.innerHeight - 80, rect.top + 8))}px`;
       chip.style.left = `${Math.max(12, Math.min(window.innerWidth - 360, rect.left + 8))}px`;
@@ -1198,28 +1848,26 @@ export function mountVisualEditor(ctx) {
       );
       document.body.appendChild(chip);
       activeChip = chip;
-      return;
-    }
-    const blkNode = ev.target.closest('.tt-zb[data-tt-block-id]');
-    if (blkNode) {
-      const zHost = blkNode.closest('[data-tt-zone]');
-      if (zHost) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        openBlockInspector(zHost.getAttribute('data-tt-zone'), blkNode.getAttribute('data-tt-block-id'));
-      }
     }
   };
 
   const onKeyDown = (ev) => {
     if (!active) return;
+    if (ev.key === 'Escape' && (activeTool === 'marquee' || painterClipboard)) {
+      painterClipboard = null;
+      activeTool = 'select';
+      marqueeCtrl?.closeQuickPop?.();
+      toolboxCtrl.syncState({ activeTool, editMode, painterArmed: false });
+      setStatus('Đã quay về công cụ Chọn 1 chạm');
+      return;
+    }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
-      if (ev.target.closest('input, textarea, [contenteditable="true"]')) return;
+      if (ev.target?.closest?.('input, textarea, [contenteditable="true"]')) return;
       ev.preventDefault();
       if (ev.shiftKey) handleRedo();
       else handleUndo();
     } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
-      if (ev.target.closest('input, textarea, [contenteditable="true"]')) return;
+      if (ev.target?.closest?.('input, textarea, [contenteditable="true"]')) return;
       ev.preventDefault();
       handleRedo();
     }
@@ -1228,33 +1876,57 @@ export function mountVisualEditor(ctx) {
   const handleUndo = () => {
     const prev = historyStack.undo();
     if (!prev) return;
-    workingDesign = prev;
+    workingDesign = normalizeDesignSchemaV65(prev);
+    scheduleAutosave();
     setStatus('Đã hoàn tác 1 bước');
     applyWorkingToLivePreview({ full: true });
   };
   const handleRedo = () => {
     const next = historyStack.redo();
     if (!next) return;
-    workingDesign = next;
+    workingDesign = normalizeDesignSchemaV65(next);
+    scheduleAutosave();
     setStatus('Đã làm lại 1 bước');
     applyWorkingToLivePreview({ full: true });
   };
 
+  const onRouteChanged = () => {
+    if (!active) return;
+    setTimeout(() => {
+      if (!active) return;
+      syncLayerEngineDom();
+      if (editMode) refreshOverlays();
+    }, 30);
+  };
+
   /* ----- Build Top Dock 48px ----- */
-  const btnModeEdit = btn('Đang sửa', () => { editMode = true; closeChip(); setStatus('Chế độ Đang sửa (chạm khối/banner để sửa)'); refreshOverlays(); syncDockButtons(); }, 'tt-ve-btn active');
-  const btnModeView = btn('Xem thử / Di chuyển', () => { editMode = false; closeDrawer(); closeChip(); setStatus('Chế độ Xem thử (bấm link & cuộn tự do)'); refreshOverlays(); syncDockButtons(); }, 'tt-ve-btn');
-  const btnDesktop = btn('Máy tính', () => { mobilePreview = false; document.body.classList.remove('tt-ve-preview-mobile'); ctx.onViewportChange?.(false); syncDockButtons(); }, 'tt-ve-btn active');
-  const btnMobile = btn('Mobile 390px', () => { mobilePreview = true; document.body.classList.add('tt-ve-preview-mobile'); ctx.onViewportChange?.(true); syncDockButtons(); }, 'tt-ve-btn');
+  const btnModeEdit = btn('Đang sửa', () => setEditMode(true), 'tt-ve-btn active');
+  const btnModeView = btn('Xem thử / Di chuyển', () => setEditMode(false), 'tt-ve-btn');
+  const btnDesktop = btn('Máy tính', () => {
+    mobilePreview = false;
+    document.body.classList.remove('tt-ve-preview-mobile');
+    ctx.onViewportChange?.(false);
+    toolboxCtrl.clampToViewport();
+    syncDockButtons();
+  }, 'tt-ve-btn active');
+  const btnMobile = btn('Mobile 390px', () => {
+    mobilePreview = true;
+    document.body.classList.add('tt-ve-preview-mobile');
+    ctx.onViewportChange?.(true);
+    toolboxCtrl.clampToViewport();
+    syncDockButtons();
+  }, 'tt-ve-btn');
   const btnUndo = btn('↩ Hoàn tác', handleUndo, 'tt-ve-btn');
   const btnRedo = btn('↪ Làm lại', handleRedo, 'tt-ve-btn');
   const btnTheme = btn('Màu & Logo', openThemeDrawer, 'tt-ve-btn');
   const btnSlider = btn('Hero Slider', openHeroSliderDrawer, 'tt-ve-btn');
   const btnHist = btn('Lịch sử', openHistoryDrawer, 'tt-ve-btn');
   const btnDraft = btn('Lưu nháp', () => {
-    try {
-      localStorage.setItem(LOCAL_DRAFT_KEY, JSON.stringify({ baseRev, savedAt: new Date().toISOString(), design: workingDesign }));
+    clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+    if (writeDraftImmediate()) {
       setStatus('Đã lưu nháp cục bộ (chưa phát ra CTV)');
-    } catch (_) {
+    } else {
       setStatus('Không thể lưu nháp cục bộ');
     }
   }, 'tt-ve-btn');
@@ -1264,7 +1936,7 @@ export function mountVisualEditor(ctx) {
     destroy();
   }, 'tt-ve-btn danger');
 
-  const syncDockButtons = () => {
+  function syncDockButtons() {
     const st = historyStack.status();
     btnModeEdit.classList.toggle('active', editMode);
     btnModeView.classList.toggle('active', !editMode);
@@ -1273,7 +1945,7 @@ export function mountVisualEditor(ctx) {
     btnUndo.disabled = !st.canUndo;
     btnRedo.disabled = !st.canRedo;
     btnUndo.textContent = st.index > 0 ? `↩ Hoàn tác (${st.index})` : '↩ Hoàn tác';
-  };
+  }
 
   const gLeft = el('div', undefined, 'tt-ve-dock-group');
   gLeft.append(btnModeEdit, btnModeView, btnDesktop, btnMobile);
@@ -1287,26 +1959,47 @@ export function mountVisualEditor(ctx) {
   document.body.prepend(dock);
   document.addEventListener('click', onDocClickCapture, true);
   document.addEventListener('keydown', onKeyDown);
+  window.addEventListener?.('hashchange', onRouteChanged);
+  window.addEventListener?.('popstate', onRouteChanged);
 
   applyWorkingToLivePreview({ full: true });
+  emitModeChange();
 
   function destroy() {
     if (!active) return;
+    if (autosaveTimer) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = null;
+      if (dirty) writeDraftImmediate();
+    }
     active = false;
     destroySortables();
     closeDrawer();
     closeChip();
+    closeMediaModal();
+    marqueeCtrl.destroy();
+    hoverRingCtrl.destroy();
+    toolboxCtrl.destroy();
     dock.remove();
-    document.querySelectorAll('.tt-ve-zone-bar, .tt-ve-block-bar, .tt-ve-sheet-lock-bar').forEach((n) => n.remove());
-    document.body.classList.remove('tt-ve-active', 'tt-ve-editing', 'tt-ve-preview-mobile');
+    document.querySelectorAll('.tt-ve-zone-bar, .tt-ve-block-bar, .tt-ve-sheet-lock-bar, .tt-ve-drop-rail').forEach((n) => n.remove());
+    for (const anchorEl of document.querySelectorAll('[data-tt-anchor]')) {
+      anchorEl.classList.remove('is-editing');
+    }
+    document.body.classList.remove('tt-ve-active', 'tt-ve-editing', 'tt-ve-paused', 'tt-ve-preview-mobile');
     document.removeEventListener('click', onDocClickCapture, true);
     document.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener?.('hashchange', onRouteChanged);
+    window.removeEventListener?.('popstate', onRouteChanged);
+    emitModeChange();
     ctx.onExit?.();
   }
 
   return {
     isActive: () => active,
     isEditing: () => active && editMode,
+    getStateMode,
+    setEditMode,
+    togglePauseBrowse,
     refreshOverlays,
     destroy
   };
