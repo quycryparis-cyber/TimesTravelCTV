@@ -9,7 +9,8 @@ export const MEDIA_PRESETS = Object.freeze({
   block: { maxDim: 1200, quality: 0.80, maxBytes: 280 * 1024, folder: 'blocks' },
   hotel: { maxDim: 1400, quality: 0.82, maxBytes: 380 * 1024, folder: 'hotels' },
   logo: { maxDim: 640, quality: 0.85, maxBytes: 140 * 1024, folder: 'brand' },
-  tour: { maxDim: 1100, quality: 0.80, maxBytes: 260 * 1024, folder: 'landtours' }
+  tour: { maxDim: 1100, quality: 0.80, maxBytes: 260 * 1024, folder: 'landtours' },
+  anim: { maxDim: 1600, quality: 0.9, maxBytes: 1500 * 1024, folder: 'anim' }
 });
 
 export function isEdgeUploadOrigin() {
@@ -49,6 +50,7 @@ export async function compressAndUploadMedia(file, {
     maxDim: targetMaxDim,
     quality: targetQuality,
     maxBytes: targetMaxBytes,
+    maxAnimBytes: 1_500_000,
     aspectRatio,
     cropRect
   });
@@ -57,7 +59,7 @@ export async function compressAndUploadMedia(file, {
 
   // 1. Primary path: Cloudflare Edge Dual-Driver Gateway (/api/media-upload -> R2 / GDrive / Dual)
   if (token && isEdgeUploadOrigin()) {
-    onProgress?.(`Đang tải ảnh WebP (${Math.round(compressed.byteSize / 1024)} KB) lên máy chủ…`);
+    onProgress?.(`Đang tải ảnh ${compressed.animated ? 'động' : 'WebP'} (${Math.round(compressed.byteSize / 1024)} KB) lên máy chủ…`);
     try {
       const res = await fetcher('/api/media-upload', {
         method: 'POST',
@@ -82,7 +84,8 @@ export async function compressAndUploadMedia(file, {
           byteSize: compressed.byteSize,
           width: compressed.width,
           height: compressed.height,
-          mime: compressed.mime
+          mime: compressed.mime,
+          animated: Boolean(compressed.animated)
         };
       }
       if (res.status === 401 || res.status === 403) {
@@ -96,7 +99,7 @@ export async function compressAndUploadMedia(file, {
 
   // 2. Fallback path: Direct GAS Web App uploadWebMedia (for GitHub Pages legacy mirror)
   if (token && webhookUrl && firestore && typeof firestore.uploadWebMedia === 'function') {
-    onProgress?.(`Đang tải ảnh WebP (${Math.round(compressed.byteSize / 1024)} KB) sang Google Drive…`);
+    onProgress?.(`Đang tải ảnh ${compressed.animated ? 'động' : 'WebP'} (${Math.round(compressed.byteSize / 1024)} KB) sang Google Drive…`);
     try {
       const up = await firestore.uploadWebMedia(webhookUrl, token, compressed.dataUrl, compressed.fileName);
       const rawUrl = up?.url || up?.result?.url || '';
@@ -108,7 +111,8 @@ export async function compressAndUploadMedia(file, {
           byteSize: compressed.byteSize,
           width: compressed.width,
           height: compressed.height,
-          mime: compressed.mime
+          mime: compressed.mime,
+          animated: Boolean(compressed.animated)
         };
       }
     } catch (_) {}
@@ -123,7 +127,8 @@ export async function compressAndUploadMedia(file, {
       byteSize: compressed.byteSize,
       width: compressed.width,
       height: compressed.height,
-      mime: compressed.mime
+      mime: compressed.mime,
+      animated: Boolean(compressed.animated)
     };
   }
 

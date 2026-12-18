@@ -94,9 +94,115 @@ async function encodeCanvasBest(canvas, quality) {
   return { dataUrl, byteSize: Math.round((dataUrl.length * 3) / 4), mime: 'image/jpeg' };
 }
 
-export async function compressImageFile(file, { maxDim = 1600, quality = 0.82, maxBytes = 0, aspectRatio = 0, cropRect = null } = {}) {
+function toUint8Array(buf) {
+  if (!buf) return null;
+  if (buf instanceof Uint8Array) return buf;
+  if (ArrayBuffer.isView(buf)) return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  if (buf instanceof ArrayBuffer || Object.prototype.toString.call(buf) === '[object ArrayBuffer]') {
+    return new Uint8Array(buf);
+  }
+  return null;
+}
+
+function matchAscii4(u8, offset, str) {
+  return (
+    offset + 4 <= u8.length &&
+    u8[offset] === str.charCodeAt(0) &&
+    u8[offset + 1] === str.charCodeAt(1) &&
+    u8[offset + 2] === str.charCodeAt(2) &&
+    u8[offset + 3] === str.charCodeAt(3)
+  );
+}
+
+function isGifHeader(u8) {
+  return (
+    u8.length >= 6 &&
+    u8[0] === 0x47 &&
+    u8[1] === 0x49 &&
+    u8[2] === 0x46 &&
+    u8[3] === 0x38 &&
+    (u8[4] === 0x37 || u8[4] === 0x39) &&
+    u8[5] === 0x61
+  );
+}
+
+function isWebpContainer(u8) {
+  return u8.length >= 12 && matchAscii4(u8, 0, 'RIFF') && matchAscii4(u8, 8, 'WEBP');
+}
+
+/**
+ * Pure binary header detector for animated GIF (GIF87a/GIF89a) and animated WebP (VP8X animation bit or ANIM/ANMF chunks).
+ */
+export function isAnimatedImageBuffer(buf) {
+  const u8 = toUint8Array(buf);
+  if (!u8 || u8.length < 6) return false;
+  if (isGifHeader(u8)) return true;
+  if (!isWebpContainer(u8)) return false;
+
+  if (u8.length > 20 && matchAscii4(u8, 12, 'VP8X') && (u8[20] & 0x02) !== 0) {
+    return true;
+  }
+
+  const limit = Math.min(u8.length, 65536);
+  let offset = 12;
+  while (offset + 8 <= limit) {
+    if (matchAscii4(u8, offset, 'ANIM') || matchAscii4(u8, offset, 'ANMF')) {
+      return true;
+    }
+    const chunkSize = (
+      u8[offset + 4] |
+      (u8[offset + 5] << 8) |
+      (u8[offset + 6] << 16) |
+      (u8[offset + 7] << 24)
+    ) >>> 0;
+    const paddedSize = chunkSize + (chunkSize & 1);
+    const nextOffset = offset + 8 + paddedSize;
+    if (nextOffset <= offset) break;
+    offset = nextOffset;
+  }
+  return false;
+}
+
+export async function compressImageFile(file, opts = {}) {
+  const { maxDim = 1600, quality = 0.82, maxBytes = 0, aspectRatio = 0, cropRect = null } = opts || {};
   if (!file || !String(file.type || '').startsWith('image/')) {
     throw Error('NOT_AN_IMAGE');
+  }
+
+  let buf = null;
+  let hasArrayBuffer = false;
+  if (typeof file.arrayBuffer === 'function') {
+    hasArrayBuffer = true;
+    try {
+      buf = await file.arrayBuffer();
+    } catch (_) {
+      buf = null;
+    }
+  }
+  const fileMime = String(file.type || '').toLowerCase();
+  const isAnimated = buf ? isAnimatedImageBuffer(buf) : (!hasArrayBuffer && fileMime === 'image/gif');
+  if (isAnimated) {
+    const maxAnimBytes = Number(opts?.maxAnimBytes) || 1_500_000;
+    const rawSize = Number(file.size || 0);
+    if (rawSize > maxAnimBytes) {
+      throw Error('Ảnh động GIF/WebP vượt quá 1.5 MB. Vui lòng chọn tệp nhẹ hơn hoặc dán link trực tiếp.');
+    }
+    const dataUrl = await blobToDataUrl(file);
+    const u8 = toUint8Array(buf);
+    const isGif = (u8 && isGifHeader(u8)) || fileMime === 'image/gif';
+    const mime = isGif ? 'image/gif' : 'image/webp';
+    const ext = isGif ? 'gif' : 'webp';
+    const baseName = String(file.name || 'media').replace(/\.[^.]+$/, '');
+    return {
+      fileName: `${baseName}.${ext}`,
+      dataUrl,
+      mime,
+      width: 0,
+      height: 0,
+      byteSize: rawSize,
+      originalSize: rawSize,
+      animated: true
+    };
   }
   const src = await loadBitmapOrImage(file);
   try {
