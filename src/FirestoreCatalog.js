@@ -747,7 +747,12 @@ export class FirestoreCatalog {
       baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
       baseDesign.homeBanners = Array.isArray(baseDesign.homeBanners) ? baseDesign.homeBanners : [];
       baseDesign.zones = (baseDesign.zones && typeof baseDesign.zones === 'object') ? baseDesign.zones : {};
+      baseDesign.dynamicZones = (baseDesign.dynamicZones && typeof baseDesign.dynamicZones === 'object') ? baseDesign.dynamicZones : {};
+      baseDesign.layerOverrides = (baseDesign.layerOverrides && typeof baseDesign.layerOverrides === 'object')
+        ? { groups: baseDesign.layerOverrides.groups || {}, items: baseDesign.layerOverrides.items || {} }
+        : { groups: {}, items: {} };
       baseDesign.history = Array.isArray(baseDesign.history) ? baseDesign.history : [];
+      baseDesign.historyIndex = Array.isArray(baseDesign.historyIndex) ? baseDesign.historyIndex : [];
       baseDesign.designRev = Number(baseDesign.designRev || 1);
       const bundle = {
         design: baseDesign,
@@ -792,7 +797,12 @@ export class FirestoreCatalog {
     baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
     baseDesign.homeBanners = Array.isArray(baseDesign.homeBanners) ? baseDesign.homeBanners : [];
     baseDesign.zones = (baseDesign.zones && typeof baseDesign.zones === 'object') ? baseDesign.zones : {};
+    baseDesign.dynamicZones = (baseDesign.dynamicZones && typeof baseDesign.dynamicZones === 'object') ? baseDesign.dynamicZones : {};
+    baseDesign.layerOverrides = (baseDesign.layerOverrides && typeof baseDesign.layerOverrides === 'object')
+      ? { groups: baseDesign.layerOverrides.groups || {}, items: baseDesign.layerOverrides.items || {} }
+      : { groups: {}, items: {} };
     baseDesign.history = Array.isArray(baseDesign.history) ? baseDesign.history : [];
+    baseDesign.historyIndex = Array.isArray(baseDesign.historyIndex) ? baseDesign.historyIndex : [];
     baseDesign.designRev = Number(baseDesign.designRev || 1);
     const bundle = {
       design: baseDesign,
@@ -1063,6 +1073,34 @@ export class FirestoreCatalog {
     await this._patchDoc('portal_public/design', { updatedAt: stamped.updatedAt, json: JSON.stringify(stamped) }, idToken);
     await this.bumpPublicStamp(idToken, 'design');
     return stamped;
+  }
+
+  async fetchDesignHistory(idToken = null) {
+    try {
+      const doc = await this._getDoc('portal_public/design_history', idToken);
+      if (doc && typeof doc.json === 'string') {
+        const parsed = JSON.parse(doc.json);
+        return { ok: true, entries: Array.isArray(parsed?.entries) ? parsed.entries : [] };
+      }
+    } catch (_) {}
+    return { ok: true, entries: [] };
+  }
+
+  async saveDesignHistory(entries, idToken) {
+    const safeEntries = (Array.isArray(entries) ? entries : []).slice(0, 15);
+    const updatedAt = new Date().toISOString();
+    try {
+      await this._patchDoc('portal_public/design_history', {
+        updatedAt,
+        json: JSON.stringify({ entries: safeEntries, updatedAt })
+      }, idToken);
+      return { ok: true, fallbackInline: false, count: safeEntries.length };
+    } catch (err) {
+      if (err?.status === 403 || err?.status === 401) {
+        return { ok: false, fallbackInline: true, status: err.status };
+      }
+      return { ok: false, fallbackInline: true, error: err?.message || 'DESIGN_HISTORY_WRITE_FAILED' };
+    }
   }
 
   async saveDeals(deals, idToken) {

@@ -3,6 +3,7 @@
  */
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
 import { FALLBACK_BANNER_IMAGES } from '../views/HomeBannerGrid.js';
+import { MEDIA_TYPE_SET, createDefaultMediaBlock, renderMediaBlockElement, preDisposeMediaInPane } from './MediaZoneRuntime.js';
 
 export const VISUAL_ZONES = Object.freeze([
   { id: 'home_top', label: 'Đầu Trang chủ', page: 'home', desc: 'Thông báo sự kiện, lịch nghỉ lễ hoặc banner chiến dịch trên cùng' },
@@ -83,7 +84,10 @@ export function sanitizeZoneHtml(rawHtml, domPurify = null) {
   return s;
 }
 
-export function createDefaultBlock(type = 'rich_text') {
+export function createDefaultBlock(type = 'rich_text', extraOpts = {}) {
+  if (MEDIA_TYPE_SET.has(type)) {
+    return createDefaultMediaBlock(type, extraOpts);
+  }
   const id = 'blk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
   switch (type) {
     case 'image':
@@ -176,6 +180,9 @@ function triggerBlockAction(actionType, value, opts = {}) {
 
 export function renderBlockElement(block, opts = {}) {
   if (!block || typeof block !== 'object') return null;
+  if (MEDIA_TYPE_SET.has(block.type)) {
+    return renderMediaBlockElement(block, opts);
+  }
   const editMode = Boolean(opts.editMode);
   if (block.hidden && !editMode) return null;
 
@@ -321,6 +328,7 @@ export function renderBlockElement(block, opts = {}) {
 export function renderZoneInto(containerEl, zoneId, zonesData = {}, opts = {}) {
   if (!containerEl) return containerEl;
   containerEl.setAttribute('data-tt-zone', zoneId);
+  preDisposeMediaInPane(containerEl);
   containerEl.replaceChildren();
   const blocks = Array.isArray(zonesData?.[zoneId]) ? zonesData[zoneId] : [];
   let visibleCount = 0;
