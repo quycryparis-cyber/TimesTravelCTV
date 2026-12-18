@@ -7,7 +7,7 @@
  */
 import { b64uDecodeBytes, jsonResponse } from '../_lib/edgeAuth.js';
 
-const ALLOWED_MIME = new Set(['image/webp', 'image/jpeg', 'image/png']);
+const ALLOWED_MIME = new Set(['image/webp', 'image/jpeg', 'image/png', 'image/gif']);
 
 export async function onRequestPost(context) {
   const { request, env } = context;
@@ -25,12 +25,12 @@ export async function onRequestPost(context) {
   }
 
   const dataUrl = String(body?.dataUrl || '');
-  const m = dataUrl.match(/^data:(image\/(?:webp|jpeg|png));base64,([A-Za-z0-9+/=]+)$/);
+  const m = dataUrl.match(/^data:(image\/(?:webp|jpeg|png|gif));base64,([A-Za-z0-9+/=]+)$/);
   if (!m || !ALLOWED_MIME.has(m[1])) {
     return jsonResponse({ ok: false, error: 'UNSUPPORTED_IMAGE_FORMAT' }, 400);
   }
   const mime = m[1];
-  const ext = mime === 'image/webp' ? 'webp' : (mime === 'image/png' ? 'png' : 'jpg');
+  const ext = mime === 'image/webp' ? 'webp' : (mime === 'image/png' ? 'png' : (mime === 'image/gif' ? 'gif' : 'jpg'));
   const rawBytes = b64uDecodeBytes(m[2].replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
   if (rawBytes.length > 1_600_000) {
     return jsonResponse({ ok: false, error: 'IMAGE_TOO_LARGE', maxBytes: 1_600_000 }, 413);
