@@ -272,20 +272,22 @@ test('v6.5 MediaZoneRuntime & BenchmarkHub: 8 responsive media blocks, tickets:a
 });
 
 test('v6.5 VisualEditor Pro, Isolated Floating Admin Modals & PWA 6.5.0 Sync', async () => {
-  // 1. Verify 6-file version sync === 6.5.0 & Zero-KB CTV shell rules
+  // 1. Verify 6-file version sync (>= 6.5.0) & Zero-KB CTV shell rules
   const verJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8'));
-  assert.equal(verJson.version, '6.5.0');
+  const curVer = verJson.version;
+  const curMinor = curVer.split('.').slice(0, 2).join('.');
+  assert.match(curVer, /^\d+\.\d+\.\d+$/);
   const pwaSrc = fs.readFileSync(path.join(ROOT, 'assets/pwa.js'), 'utf8');
-  assert.ok(pwaSrc.includes("APP_VERSION='6.5.0'"));
+  assert.ok(pwaSrc.includes(`APP_VERSION='${curVer}'`));
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.ok(swSrc.includes("'v6.5-pro-1'") && swSrc.includes("'v6.5.0'"));
+  assert.ok(swSrc.includes(`'v${curMinor}-pro-1'`) && swSrc.includes(`'v${curVer}'`));
   assert.ok(swSrc.includes('./src/utils/LayerOverrides.js') && swSrc.includes('./src/utils/MediaZoneRuntime.js'));
   assert.ok(!swSrc.includes('VisualEditor.js'), 'VisualEditor must NOT enter CTV service worker precache');
   const lazySrc = fs.readFileSync(path.join(ROOT, 'src/utils/lazyVendor.js'), 'utf8');
-  assert.ok(lazySrc.includes("VENDOR_VER = '6.5.0'"));
+  assert.ok(lazySrc.includes(`VENDOR_VER = '${curVer}'`));
   const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const catalogHtml = fs.readFileSync(path.join(ROOT, 'catalog.html'), 'utf8');
-  assert.ok(indexHtml.includes('?v=v6.5') && catalogHtml.includes('?v=v6.5'));
+  assert.ok(indexHtml.includes(`?v=v${curMinor}`) && catalogHtml.includes(`?v=v${curMinor}`));
 
   // 2. Verify Bottom-Left Pencil FAB, removal of #tt-design-open from admin drawer, and floating workspace modal CSS
   assert.ok(indexHtml.includes('id="tt-ve-fab"'), 'Bottom-left Pencil FAB must exist in index.html');

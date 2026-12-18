@@ -603,7 +603,7 @@ test('v6.6 Auth 4 (DOM E2E): HTML labels "Tra kỳ nghỉ/ Tính combo", TIMES16
   assert.match(indexHtml, /id="p4-to-stay"[^>]*>Tra kỳ nghỉ\/ Tính combo<\/button>/);
   assert.match(catalogHtml, /data-route="stay">Tra kỳ nghỉ\/ Tính combo<\/a>/);
   assert.match(catalogHtml, /id="p4-to-stay"[^>]*>Tra kỳ nghỉ\/ Tính combo<\/button>/);
-  assert.ok(indexHtml.includes('?v=v6.5') && catalogHtml.includes('?v=v6.5'), 'Must preserve ?v=v6.5 in Wave 1');
+  assert.ok(indexHtml.includes('?v=v6.6') && catalogHtml.includes('?v=v6.6'), 'Must align ?v=v6.6 across index.html & catalog.html');
   assert.doesNotMatch(pilot5Src, /VisualEditor\.js|views\/ve\//, 'pilot5.js must have 0 static VisualEditor imports');
   for (const [name, content] of [['index.html', indexHtml], ['catalog.html', catalogHtml], ['assets/pilot5.js', pilot5Src]]) {
     assert.equal(/\p{Extended_Pictographic}/u.test(content), false, `${name} must contain 0 emojis`);
