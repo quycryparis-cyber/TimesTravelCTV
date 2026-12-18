@@ -2,7 +2,7 @@ import {AREAS,catalogView,suggestCatalog,publicId,validConfig,PortalSource,publi
 import {DemoSource} from '../src/PortalDemo.js';
 import * as pricing from '../src/PricingEngine.js';
 import {bindTableImageButton} from '../src/TableImageExporter.js';
-import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY,DEFAULT_THEME,DEFAULT_TICKETS,DEFAULT_INCENTIVES,ADMIN_PERMISSIONS,STAFF_ROLE_LABELS,classifyStaffGroup,sortStaffDirectory,normalizeMediaUrl} from '../src/FirestoreCatalog.js';
+import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY,DEFAULT_THEME,DEFAULT_TICKETS,DEFAULT_INCENTIVES,ADMIN_PERMISSIONS,STAFF_ROLE_LABELS,classifyStaffGroup,sortStaffDirectory,normalizeMediaUrl,canUnlockCtvVault} from '../src/FirestoreCatalog.js';
 import {createBenchmarkHub} from '../src/views/BenchmarkHub.js';
 import {renderDesignStudio} from '../src/views/DesignStudio.js';
 import {openAiPhotoModal} from '../src/views/AiPhotoHelper.js';
@@ -732,7 +732,7 @@ function show(name) {
   const st=benchmarkHub?.getState?.();
   syncStickyBackbar({visible:Boolean(st?.selectedId),title:''});
  }else if(name){
-  const titles={stay:'Tra theo kỳ nghỉ',catalog:'Danh mục khách sạn',voucher:'Commit / Voucher',hotel:'Chi tiết khách sạn'};
+  const titles={stay:'Tra kỳ nghỉ/ Tính combo',catalog:'Danh mục khách sạn',voucher:'Commit / Voucher',hotel:'Chi tiết khách sạn'};
   syncStickyBackbar({visible:true,title:titles[name]||''});
  }else{
   syncStickyBackbar({visible:false});
@@ -927,6 +927,13 @@ $('p4-back').onclick=e=>{
 for(const b of document.querySelectorAll('.tt-go-back'))b.onclick=handleUniversalBack;
 for(const b of document.querySelectorAll('.tt-go-home'))b.onclick=handleUniversalHome;
 $('p4-to-stay').onclick=()=>{const id=routeFrom().id;if(id)go('stay',id);};
+function syncStayComboNavLabels(){
+ if($('p4-to-stay'))$('p4-to-stay').textContent='Tra kỳ nghỉ/ Tính combo';
+ for(const navEl of document.querySelectorAll('#p4nav [data-route="stay"], #tt-side-drawer [data-drawer-route="stay"]')){
+  if(!navEl.querySelector('svg'))navEl.textContent='Tra kỳ nghỉ/ Tính combo';
+ }
+}
+syncStayComboNavLabels();
 const triggerFullRefresh=()=>{
  try{navigator.serviceWorker?.getRegistration?.().then(r=>r?.update?.()).catch(()=>{});}catch(_){}
  refresh(true);
@@ -1255,7 +1262,7 @@ function applyMode(which,endpoint){
  list=[];data=null;quoteView=null;stale=false;lastCheck=null;
  loadSiteContentNow();
  if(mode==='live'&&!source.code&&!source.vaultKey){
-  if(fbUserState.logged){unlockViaFirebaseUser();return;}
+  if(fbUserState.logged&&!isUnapprovedAccountState(fbUserState)&&canUnlockCtvVault(fbUserState)){unlockViaFirebaseUser();return;}
   $('access-form').hidden=false;show(null);status('','');return;
  }
  $('access-form').hidden=true;
@@ -1271,20 +1278,72 @@ function applyMode(which,endpoint){
  if(mode==='live')setLoading(true,'Đang tải bảng giá khách sạn…');
  refresh(true,{auth:mode==='live'}).finally(()=>setLoading(false));
 }
+function isUnapprovedAccountState(st){
+ if(!st||typeof st!=='object')return false;
+ if(st.isSuperAdmin||st.isAdmin||st.isStaff)return false;
+ if(st.pendingVerify===true||st.ctvApproved===false||st.ctvAccess===false)return true;
+ const rawStatus=String(st.approvalStatus||st.accountDoc?.approvalStatus||'').trim().toUpperCase();
+ if(rawStatus==='PENDING_APPROVAL'||rawStatus==='REJECTED')return true;
+ if(st.logged&&!canUnlockCtvVault(st))return true;
+ return false;
+}
+function purgeUnapprovedVaultState(reason='pending_approval'){
+ const key=source?.key;
+ source?.setCode?.(null);
+ if(source&&typeof source.setVaultKey==='function')source.setVaultKey(null);
+ if(source?.cache&&typeof source.cache.clear==='function')source.cache.clear();
+ try{
+  if(key){localStorage.removeItem(key);sessionStorage.removeItem(key);}
+  for(const k of ['ctv_access_code','tt_p4_access_code','tt-ctv-admin-code','tt_vault_key','vaultKey']){
+   localStorage.removeItem(k);
+   sessionStorage.removeItem(k);
+  }
+ }catch(_){}
+ list=[];data=null;quoteView=null;startToken++;renderSeq++;
+ clearView();status('','');show(null);
+ document.body.classList.add('auth-locked');
+ if($('tt-auth-gate'))$('tt-auth-gate').hidden=false;
+ document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:false,reason}}));
+}
 async function unlockViaFirebaseUser(){
- if(!source||mode!=='live'||!fbUserState.logged||source.vaultKey)return;
+ if(!source||mode!=='live'||!fbUserState.logged)return false;
+ if(isUnapprovedAccountState(fbUserState)||!canUnlockCtvVault(fbUserState)){
+  purgeUnapprovedVaultState();
+  return false;
+ }
+ if(source.vaultKey)return true;
  try{
   const tok=await fbUserState.getToken();
-  if(!tok)return;
+  if(!tok)return false;
+  if(!fbUserState.isSuperAdmin&&!fbUserState.isAdmin&&!fbUserState.isStaff&&fbUserState.uid&&!fbUserState.approvalStatus){
+   const acct=await fsClient.getCtvAccount(fbUserState.uid,tok).catch(()=>null);
+   if(acct){
+    fbUserState={...fbUserState,accountDoc:acct,approvalStatus:acct.approvalStatus||''};
+    if(isUnapprovedAccountState(fbUserState)||!canUnlockCtvVault(fbUserState)){
+     purgeUnapprovedVaultState();
+     return false;
+    }
+   }
+  }
   const [meta]=await Promise.all([fsClient.getVaultKeyForUser(tok),loadSiteContentNow()]);
+  if(isUnapprovedAccountState(fbUserState)||!canUnlockCtvVault(fbUserState)){
+   purgeUnapprovedVaultState();
+   return false;
+  }
   if(meta?.vaultKey){
    source.setVaultKey(meta.vaultKey);
    $('access-form').hidden=true;
    await refresh(true,{auth:true});
+   return true;
   }
  }catch(_){}
+ return false;
 }
 document.addEventListener('times-edge-vault-unlocked',async e=>{
+ if(isUnapprovedAccountState(e.detail)||isUnapprovedAccountState(fbUserState)){
+  purgeUnapprovedVaultState();
+  return;
+ }
  const vk=String(e.detail?.vaultKey||'').trim();
  if(typeof e.detail?.getToken==='function'){
   fbUserState={...fbUserState,logged:true,getToken:e.detail.getToken};
@@ -1297,8 +1356,14 @@ document.addEventListener('times-edge-vault-unlocked',async e=>{
 });
 document.addEventListener('times-firebase-user',async e=>{
  fbUserState=e.detail||{logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
+ if(isUnapprovedAccountState(fbUserState)){
+  ctvStore.setScope(null);
+  purgeUnapprovedVaultState(String(fbUserState.approvalStatus||'pending_approval').toLowerCase());
+  syncAdminNavButtons();
+  return;
+ }
  ctvStore.setScope(fbUserState.logged?(fbUserState.uid||fbUserState.email):null);
- if(fbUserState.logged){
+ if(fbUserState.logged&&canUnlockCtvVault(fbUserState)){
   try{
    const tok=await fbUserState.getToken();
    if(tok){
@@ -1311,7 +1376,7 @@ document.addEventListener('times-firebase-user',async e=>{
  applyDesignHeader();
  syncAdminNavButtons();
  if(benchmarkHub)benchmarkHub.redraw();
- if(fbUserState.logged&&mode==='live'&&source&&!source.code&&!source.vaultKey)unlockViaFirebaseUser();
+ if(fbUserState.logged&&canUnlockCtvVault(fbUserState)&&mode==='live'&&source&&!source.code&&!source.vaultKey)unlockViaFirebaseUser();
 });
 if($('tt-landtour-write-open'))$('tt-landtour-write-open').onclick=()=>openDesignStudio('landtours',{singleTabMode:true});
 if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').onclick=()=>openDesignStudio('ctv_orders',{singleTabMode:true});

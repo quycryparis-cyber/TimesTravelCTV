@@ -8,6 +8,7 @@
  */
 import { normalizeMediaUrl } from '../../FirestoreCatalog.js';
 import { compressAndUploadMedia } from '../../utils/MediaUploader.js';
+import { mountHotelSearchPicker } from '../../utils/HotelSearchPicker.js';
 import {
   FONT_FAMILY_TOKENS,
   GRADIENT_PRESETS,
@@ -186,6 +187,7 @@ const AUTO_DISCOVERABLE_TAGS = new Set(['IMG', 'BUTTON', 'A', 'H1', 'H2', 'H3', 
 export function resolveInspectableLayer(rawTarget, { assignIfMissing = true } = {}) {
   if (!rawTarget || rawTarget.nodeType !== 1) return null;
   if (rawTarget.closest('[data-tt-ve-chrome]')) return null;
+  if (rawTarget.closest('[data-banner-ctrl]')) return null;
   if (rawTarget.closest('.tt-zb, .tt-mzb, .tt-slider, [data-tt-banner-slot]')) return null;
   if (!rawTarget.closest('main, header, footer, [data-tt-scope]')) return null;
 
@@ -612,6 +614,197 @@ export function renderLayerInspectorDrawer({
       bodyEl.append(hBar);
     }
 
+    // 0b. Sửa nhanh 1 chạm (1-Click Quick Inline Edit Bar right at top of drawer — Mục 9 & Mục 12 Thẻ 8)
+    if (!priceProtected) {
+      const curOv = readEffectiveOv();
+      const quickBox = mk('section', null, 'tt-ve-quick-1click');
+      quickBox.setAttribute('data-ve-quick-bar', '1');
+      const qHead = mk('div', null, 'tt-ve-q1c-head');
+      qHead.append(
+        mk('strong', 'Sửa nhanh 1 chạm'),
+        mk('span', layerInfo.kindLabel, 'tt-ve-q1c-badge')
+      );
+      quickBox.append(qHead);
+
+      if (!isImgTarget) {
+        const origPlainQuick = layerInfo.el._ttOrig?.hasHtml
+          ? (() => { const tmp = doc.createElement('div'); tmp.innerHTML = layerInfo.el._ttOrig.html; return tmp.textContent || ''; })()
+          : (layerInfo.el.textContent || '');
+        const qTxtWrap = mk('div', null, 'tt-ve-field-block');
+        qTxtWrap.append(mk('span', 'Chữ', 'tt-ve-li-sublabel'));
+        const qTxt = mk('input');
+        qTxt.type = 'text';
+        qTxt.setAttribute('data-quick-field', 'txt');
+        qTxt.placeholder = 'Nhập chữ hiển thị...';
+        qTxt.value = curOv.txt !== undefined ? String(curOv.txt) : origPlainQuick.trim();
+        qTxt.oninput = () => {
+          mutateProp('txt', qTxt.value, { immediateCommit: false, statusMsg: 'Đã sửa nhanh chữ' });
+          const tabTxt = bodyEl.querySelector('[data-li-field="txt"]');
+          if (tabTxt && tabTxt !== qTxt) tabTxt.value = qTxt.value;
+        };
+        qTxtWrap.append(qTxt);
+        quickBox.append(qTxtWrap);
+      }
+
+      const qStyleRow = mk('div', null, 'tt-ve-q1c-style-row');
+      // Quick Background color + 4 instant swatches
+      const qBgCell = mk('div', null, 'tt-ve-q1c-cell');
+      qBgCell.append(mk('span', 'Nền', 'tt-ve-li-sublabel'));
+      const qBgCtrl = mk('div', null, 'tt-ve-q1c-inline');
+      const qBgInp = mk('input', null, 'tt-ve-native-color');
+      qBgInp.type = 'color';
+      qBgInp.setAttribute('data-quick-field', 'bg');
+      qBgInp.value = /^#[0-9a-f]{6}$/i.test(curOv.bg || '') ? curOv.bg : '#133C31';
+      attachScrubPeek(qBgInp);
+      qBgInp.oninput = () => mutateProp('bg', qBgInp.value, { immediateCommit: false, statusMsg: 'Đã đổi màu nền' });
+      qBgCtrl.append(qBgInp);
+      for (const hex of ['#133C31', '#A65E42', '#EA580C', '#FFFFFF']) {
+        const dot = mk('button', '', `tt-ve-color-dot tt-ve-q1c-dot${String(curOv.bg || '').toUpperCase() === hex ? ' active' : ''}`);
+        dot.type = 'button';
+        dot.style.background = hex;
+        dot.title = hex;
+        dot.onclick = () => {
+          qBgInp.value = hex;
+          mutateProp('bg', hex, { immediateCommit: true, statusMsg: 'Đã đổi màu nền' });
+          renderAll();
+        };
+        qBgCtrl.append(dot);
+      }
+      qBgCtrl.append(btn('×', () => {
+        mutateProp('bg', undefined, { immediateCommit: true });
+        renderAll();
+      }, 'tt-ve-mini-clear'));
+      qBgCell.append(qBgCtrl);
+      qStyleRow.append(qBgCell);
+
+      if (!isImgTarget) {
+        const qColCell = mk('div', null, 'tt-ve-q1c-cell');
+        qColCell.append(mk('span', 'Màu chữ', 'tt-ve-li-sublabel'));
+        const qColCtrl = mk('div', null, 'tt-ve-q1c-inline');
+        const qColInp = mk('input', null, 'tt-ve-native-color');
+        qColInp.type = 'color';
+        qColInp.setAttribute('data-quick-field', 'col');
+        qColInp.value = /^#[0-9a-f]{6}$/i.test(curOv.col || '') ? curOv.col : '#0F172A';
+        attachScrubPeek(qColInp);
+        qColInp.oninput = () => mutateProp('col', qColInp.value, { immediateCommit: false, statusMsg: 'Đã đổi màu chữ' });
+        qColCtrl.append(qColInp, btn('×', () => {
+          mutateProp('col', undefined, { immediateCommit: true });
+          renderAll();
+        }, 'tt-ve-mini-clear'));
+        qColCell.append(qColCtrl);
+
+        const qFsCell = mk('div', null, 'tt-ve-q1c-cell');
+        qFsCell.append(mk('span', 'Cỡ chữ', 'tt-ve-li-sublabel'));
+        const qFsCtrl = mk('div', null, 'tt-ve-q1c-inline');
+        const qFsInp = mk('input', null, 'tt-ve-q1c-fs');
+        qFsInp.type = 'number';
+        qFsInp.min = '11';
+        qFsInp.max = '56';
+        qFsInp.step = '1';
+        qFsInp.setAttribute('data-quick-field', 'fsD');
+        qFsInp.placeholder = 'px';
+        qFsInp.value = curOv.fsD !== undefined && curOv.fsD !== null ? String(curOv.fsD) : '';
+        qFsInp.oninput = () => {
+          const n = Number(qFsInp.value);
+          if (Number.isFinite(n) && n >= 10 && n <= 64) {
+            mutateProp('fsD', n, { immediateCommit: false, statusMsg: 'Đã đổi cỡ chữ' });
+          }
+        };
+        qFsCtrl.append(qFsInp, btn('×', () => {
+          qFsInp.value = '';
+          mutateProp('fsD', undefined, { immediateCommit: true });
+        }, 'tt-ve-mini-clear'));
+        qFsCell.append(qFsCtrl);
+
+        qStyleRow.append(qColCell, qFsCell);
+      }
+      quickBox.append(qStyleRow);
+
+      // Quick Thumbnail / Image replacement when element is or contains <img>
+      if (targetImgEl) {
+        const qImgOv = readEffectiveOv(true);
+        const qImgRow = mk('div', null, 'tt-ve-field-block');
+        qImgRow.append(mk('span', 'Ảnh', 'tt-ve-li-sublabel'));
+        const qImgInline = mk('div', null, 'tt-ve-q1c-inline');
+        const qImgInp = mk('input');
+        qImgInp.type = 'text';
+        qImgInp.setAttribute('data-quick-field', 'src');
+        qImgInp.placeholder = 'Link ảnh hoặc tải WebP...';
+        qImgInp.value = qImgOv.src || targetImgEl.getAttribute('src') || '';
+        const applyQuickImg = (rawUrl) => {
+          const u = normalizeMediaUrl(rawUrl) || String(rawUrl || '').trim();
+          qImgInp.value = u;
+          if (isHotelEntity && entityId && targetKind === 'item' && u) {
+            workingDesign.hotelMedia ||= {};
+            workingDesign.hotelMedia[entityId] ||= { thumbnail: '', gallery: [], videoUrl: '', bestSeller: false, isNew: false, stopNote: '' };
+            workingDesign.hotelMedia[entityId].thumbnail = u;
+          }
+          mutateProp('src', u || undefined, { forImage: true, statusMsg: 'Đã cập nhật ảnh' });
+        };
+        qImgInp.onchange = () => applyQuickImg(qImgInp.value);
+
+        const qFile = mk('input');
+        qFile.type = 'file';
+        qFile.accept = 'image/*';
+        qFile.hidden = true;
+        qFile.onchange = () => {
+          const f = qFile.files?.[0];
+          qFile.value = '';
+          if (!f) return;
+          const runUp = async ({ cropRect = null, aspectRatio = 16 / 10 } = {}) => {
+            const uploaded = await compressAndUploadMedia(f, {
+              preset: isHotelEntity ? 'hotel' : 'block',
+              cropRect,
+              aspectRatio,
+              getAdminToken: ctx.getAdminToken,
+              webhookUrl: ctx.webhookUrl || '',
+              firestore: ctx.firestore || null,
+              allowTinyInlineFallback: true
+            });
+            applyQuickImg(uploaded.url);
+          };
+          if (typeof openCropModal === 'function') openCropModal(f, { defaultRatio: 16 / 10, onConfirm: runUp });
+          else runUp().catch(() => {});
+        };
+        qImgInline.append(qImgInp, btn('Tải WebP', () => qFile.click(), 'action soft tt-ve-q1c-upbtn'), qFile);
+        qImgRow.append(qImgInline);
+        quickBox.append(qImgRow);
+      }
+
+      // Quick Hotel Link Picker via reusable HotelSearchPicker (Mục 12)
+      const qHotelWrap = mk('div', null, 'tt-ve-field-block');
+      qHotelWrap.append(mk('span', 'Liên kết khách sạn', 'tt-ve-li-sublabel'));
+      const qHotelHost = mk('div', null, 'tt-ve-hsp-host');
+      qHotelHost.setAttribute('data-quick-field', 'hotel');
+      const curActQuick = (curOv.act && typeof curOv.act === 'object') ? curOv.act : null;
+      const curHotelVal = (curActQuick?.mode === 'override' && curActQuick?.type === 'hotel')
+        ? String(curActQuick.target || '')
+        : '';
+      mountHotelSearchPicker(qHotelHost, {
+        hotels: knownHotels,
+        value: curHotelVal,
+        emptyLabel: 'Không gắn khách sạn',
+        ariaLabel: 'Chọn khách sạn gắn vào mục đang sửa',
+        onChange: (nextHotelId) => {
+          const hid = String(nextHotelId || '');
+          if (hid) {
+            mutateProp('act', {
+              mode: 'override',
+              type: 'hotel',
+              target: hid,
+              blank: false
+            }, { statusMsg: 'Đã gắn liên kết khách sạn' });
+          } else if (readEffectiveOv().act?.type === 'hotel') {
+            mutateProp('act', undefined, { statusMsg: 'Đã gỡ liên kết khách sạn' });
+          }
+          if (activeTab === 'action') renderAll();
+        }
+      });
+      qHotelWrap.append(qHotelHost);
+      quickBox.append(qHotelWrap);
+      bodyEl.append(quickBox);
+    }
+
     // 1. Meta Bar: Scope Toggle ('Chỉ mục này' <-> 'Cả nhóm (N)') + Format Painter + Reset
     const metaBox = mk('div', null, 'tt-ve-li-meta');
     const scopeToggle = mk('div', null, 'tt-ve-scope-switch');
@@ -753,6 +946,8 @@ export function renderLayerInspectorDrawer({
         } else {
           iTxt.oninput = () => {
             mutateProp('txt', iTxt.value, { immediateCommit: false, statusMsg: 'Đã sửa nội dung chữ' });
+            const qTxt = bodyEl.querySelector('[data-quick-field="txt"]');
+            if (qTxt && qTxt !== iTxt) qTxt.value = iTxt.value;
           };
         }
         lTxt.append(iTxt);
