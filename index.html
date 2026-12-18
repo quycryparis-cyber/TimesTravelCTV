@@ -34,6 +34,15 @@
    <button type="button" role="tab" id="gate-tab-admin" data-gate-tab="admin" aria-selected="false">Quản trị viên</button>
   </div>
   <p id="tt-gate-status" class="p4note" role="status"></p>
+  <div id="tt-gate-pending-box" class="tt-gate-panel tt-admin-card" hidden role="region" aria-live="polite" aria-label="Trạng thái phê duyệt tài khoản CTV">
+   <h2 id="gate-pending-heading">Hồ sơ CTV đang chờ phê duyệt</h2>
+   <p id="gate-pending-msg">Tài khoản của bạn đã đăng ký thành công và đang chờ Quản trị viên (chị Linh) phê duyệt mở quyền xem bảng giá CTV</p>
+   <p id="gate-pending-meta" class="p4note"></p>
+   <div class="p4controls">
+    <button type="button" class="action p4primary" id="gate-pending-recheck-btn">Kiểm tra lại trạng thái duyệt</button>
+    <button type="button" class="action soft" id="gate-pending-logout-btn">Đăng xuất</button>
+   </div>
+  </div>
   <form id="tt-gate-signin" class="tt-gate-panel">
    <button type="button" class="tt-google-btn primary-google" id="gate-signin-google-btn">Đăng nhập nhanh bằng Google (Gmail)</button>
    <div class="tt-or-divider"><span>hoặc đăng nhập bằng email &amp; mật khẩu web</span></div>
@@ -56,15 +65,31 @@
    </div>
   </form>
   <form id="tt-gate-signup" class="tt-gate-panel" hidden>
-   <label>Email đăng ký<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
-   <label>Mật khẩu (tối thiểu 8 ký tự)<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+   <label>Mã đăng ký / Mã mời CTV<input name="inviteCode" id="gate-signup-invite" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Nhập mã đăng ký (VD: TIMES160120)" required></label>
    <div class="p4grid">
-    <label>Họ và tên<input name="fullName" maxlength="80" required></label>
-    <label>SĐT / Zalo<input name="phone" type="tel" maxlength="24" required></label>
+    <label>Họ và tên<input name="fullName" maxlength="80" autocomplete="name" required></label>
+    <label>Số điện thoại (SĐT / Zalo)<input name="phone" id="gate-signup-phone" type="tel" inputmode="tel" maxlength="24" autocomplete="tel" placeholder="VD: 0969024222" required></label>
    </div>
+   <label>Email đăng ký<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+   <label>Mật khẩu (tối thiểu 8 ký tự)
+    <span class="pw-wrap"><input name="password" id="gate-signup-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required><button type="button" class="pw-toggle" id="gate-signup-toggle-pw" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button></span>
+   </label>
    <label>Khu vực / văn phòng<input name="area" maxlength="80" placeholder="Ví dụ: Hà Nội, Đà Nẵng"></label>
+   <div id="gate-signup-otp-box" class="tt-admin-card">
+    <div class="p4controls" id="gate-otp-channel-row">
+     <label class="tt-check-row"><input type="radio" name="otpChannel" id="gate-otp-ch-email" value="email" checked><span>OTP Email</span></label>
+     <label class="tt-check-row" id="gate-otp-zalo-opt" hidden><input type="radio" name="otpChannel" id="gate-otp-ch-zalo" value="zalo"><span>OTP Zalo</span></label>
+     <button type="button" class="action soft" id="gate-send-otp-btn">Gửi mã OTP</button>
+    </div>
+    <div id="gate-otp-verify-row" class="p4controls" hidden>
+     <input name="otpCode" id="gate-signup-otp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="Nhập 6 chữ số OTP">
+     <button type="button" class="action soft" id="gate-verify-otp-btn">Xác nhận OTP</button>
+    </div>
+    <p id="gate-otp-status" class="p4note" role="status">Nhập Mã đăng ký, Họ tên, SĐT Việt Nam và Email rồi bấm Gửi mã OTP.</p>
+   </div>
+   <div id="tt-signup-turnstile-box" class="tt-turnstile-box"></div>
    <label class="tt-check-row"><input type="checkbox" id="gate-signup-remember" name="remember" checked><span>Ghi nhớ đăng nhập trên thiết bị này</span></label>
-   <button type="submit" class="action p4primary">Đăng ký tài khoản CTV</button>
+   <button type="submit" class="action p4primary" id="gate-signup-submit-btn">Đăng ký tài khoản CTV</button>
   </form>
   <form id="tt-gate-code" class="tt-gate-panel" hidden>
    <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập (VD: TT2026)" required></label>
@@ -181,7 +206,7 @@
     <button class="tt-drawer-item" type="button" data-drawer-hub-tab="hotels">Bảng giá Khách sạn</button>
     <button class="tt-drawer-item" type="button" data-drawer-hub-tab="inventory">Quỹ phòng sẵn</button>
     <button class="tt-drawer-item" type="button" data-drawer-hub-tab="voucher"><span>Commit / Voucher</span></button>
-    <button class="tt-drawer-item" type="button" data-drawer-route="stay">Tra kỳ nghỉ</button>
+    <button class="tt-drawer-item" type="button" data-drawer-route="stay">Tra kỳ nghỉ/ Tính combo</button>
     <button class="tt-drawer-item" type="button" data-drawer-hub-tab="landtours">Landtour &amp; Tour trọn gói</button>
     <button class="tt-drawer-item" type="button" data-drawer-hub-tab="tickets">Vé vui chơi (1:1)</button>
     <a class="tt-drawer-item" id="tt-cs-flight" href="https://combovere.net" target="_blank" rel="noopener">Web vé máy bay (combovere.net)</a>
@@ -250,7 +275,7 @@
   <a class="action soft" href="./#catalog" data-route="catalog">Danh mục KS</a>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="inventory"><span>Quỹ phòng</span><b class="tt-nav-cnt" id="nav-cnt-inv">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="voucher"><span>Commit / Voucher</span><b class="tt-nav-cnt" id="nav-cnt-voucher">0</b></button>
-  <a class="action soft" href="./#stay" data-route="stay">Tra kỳ nghỉ</a>
+  <a class="action soft" href="./#stay" data-route="stay">Tra kỳ nghỉ/ Tính combo</a>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="landtours"><span>Landtour &amp; Tour trọn gói</span><b class="tt-nav-cnt" id="nav-cnt-lt">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="tickets"><span>Vé vui chơi</span><b class="tt-nav-cnt" id="nav-cnt-tickets">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="flights_link"><span>Vé máy bay</span></button>
@@ -340,7 +365,7 @@
    <button class="action soft tt-go-home" type="button">Trang chủ</button>
   </div>
   <div class="property-cover tt-property-cover"><div><p class="property-place" id="p4-place"></p><h1 tabindex="-1" id="p4-name">Khách sạn</h1><p id="p4-updated"></p></div></div>
-  <div class="p4controls"><button class="action p4primary" id="p4-to-stay" type="button">Tra theo kỳ nghỉ</button><button class="action soft" id="p4-original" type="button" hidden>Xem bảng gốc</button><button class="action soft" id="p4-edit-hotel" type="button" hidden>Sửa giá / Thông tin</button></div>
+  <div class="p4controls"><button class="action p4primary" id="p4-to-stay" type="button">Tra kỳ nghỉ/ Tính combo</button><button class="action soft" id="p4-original" type="button" hidden>Xem bảng gốc</button><button class="action soft" id="p4-edit-hotel" type="button" hidden>Sửa giá / Thông tin</button></div>
   <div id="p4-programs"></div>
  </section>
  <dialog id="p4-manual" class="compare-dialog" aria-labelledby="manual-title"><header class="dialog-head"><h2 id="manual-title">Sao chép thủ công</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body"><label for="p4-clipboard">Nội dung sao chép</label><textarea id="p4-clipboard" readonly></textarea><button id="p4-select-all" class="action soft" type="button">Chọn toàn bộ</button></div></dialog>

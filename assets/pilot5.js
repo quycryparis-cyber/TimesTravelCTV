@@ -1,13 +1,28 @@
 import {RequestClient,requestConfig,requestIdOk} from '../src/RequestClient.js';
 import {DemoWorkflowClient} from '../src/DemoWorkflowAdapter.js';
 import {enablePush} from '../src/PushManager.js';
-import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,defaultAdminPermissions,DEFAULT_COMPANY_DIRECTORY,classifyStaffGroup,sortStaffDirectory} from '../src/FirestoreCatalog.js';
+import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,AUTH_APPROVAL_STATUS,DEFAULT_PUBLIC_SIGNUP_CODE,isCtvAccountApproved,canUnlockCtvVault,defaultAdminPermissions,DEFAULT_COMPANY_DIRECTORY,classifyStaffGroup,sortStaffDirectory} from '../src/FirestoreCatalog.js';
 import {renderCtvDashboard} from '../src/views/CtvDashboard.js';
 import {renderSalesDashboard} from '../src/views/SalesDashboard.js';
 import {renderAdminDashboard} from '../src/views/AdminDashboard.js';
 import {renderRequestDetailActions} from '../src/views/RequestDetailActions.js';
 import {renderChatbot} from '../src/views/Chatbot.js';
 import {clearAppState} from '../src/SessionState.js';
+import {createCacheStore} from '../src/CacheStore.js';
+
+export const PENDING_APPROVAL_MESSAGE='Tài khoản của bạn đã đăng ký thành công và đang chờ Quản trị viên (chị Linh) phê duyệt mở quyền xem bảng giá CTV';
+
+export function normalizeVnPhoneClient(raw){
+ const cleaned=String(raw||'').trim().replace(/[\s.()-]/g,'');
+ if(!cleaned)return '';
+ if(cleaned.startsWith('+84'))return '0'+cleaned.slice(3);
+ if(cleaned.startsWith('84')&&cleaned.length===11)return '0'+cleaned.slice(2);
+ return cleaned;
+}
+
+export function isValidVnPhoneClient(raw){
+ return /^0[35789]\d{8}$/.test(normalizeVnPhoneClient(raw));
+}
 
 const $=id=>document.getElementById(id);
 const setGateLoading=(on,msg)=>{
@@ -20,26 +35,144 @@ const allowedActions=['Mới nhận','Đang xử lý','Đã báo giá','Đã xá
 const ROLE_LABELS={ctv:'CTV',sales:'Sales',product_staff:'Phòng Sản phẩm',cskh:'CSKH',team_lead:'Trưởng nhóm',admin:'Quản trị viên',super_admin:'Quản trị viên tối cao'};
 const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ hoặc đã thu hồi.':e?.message==='REQUEST_NETWORK'?'Chưa kết nối được. Bấm thử lại, hệ thống giữ mã chống gửi trùng.':'Chưa xử lý được. Vui lòng kiểm tra thông tin hoặc hỏi Times.';
 let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false,gateUserInteracting=false;
-const fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
+let activeGateTab='signin',lastAuthenticatedUid='',wasLastStateUnlocked=false;
+let fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
+const sharedIdbCache=createCacheStore();
 const FOUNDER_EMAILS=new Set([SUPER_ADMIN_EMAIL]);
 let adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
 const SESSION_HINT_KEY='tt_fb_session_hint_v1';
-const isEdgeOrigin=()=>/(?:^|\.)timestravel\.vn$|pages\.dev$/i.test(globalThis.location?.hostname||'');
+const SESSION_HINT_TTL_MS=90*24*3600000;
+const isEdgeOrigin=()=>Boolean(initOpts?.isEdge)||/(?:^|\.)timestravel\.vn$|pages\.dev$/i.test(globalThis.location?.hostname||'');
+const getFetcher=()=>typeof initOpts?.fetcher==='function'?initOpts.fetcher:(...a)=>globalThis.fetch(...a);
+
+const SENSITIVE_STORAGE_EXACT_KEYS=[
+ 'vaultKey',
+ 'tt_vault_key',
+ 'ctv_vault_key',
+ 'tt_p4_access_code',
+ 'ctv_access_code',
+ 'tt-ctv-admin-code',
+ 'TimesTravelCache',
+ 'portal_hotels'
+];
+const SENSITIVE_STORAGE_PREFIXES=[
+ 'tt-ctv-session-v4:',
+ 'tt-ctv-cache-v5:',
+ 'tt-ctv-d5:',
+ 'tt_p4_',
+ 'TimesTravelCache:',
+ 'portal_hotels:'
+];
+
+function deleteIdbDatabaseSafe(idb,dbName,timeoutMs=350){
+ if(!idb||typeof idb.deleteDatabase!=='function')return Promise.resolve();
+ return new Promise(resolve=>{
+  let done=false;
+  const finish=()=>{if(!done){done=true;clearTimeout(timer);resolve();}};
+  const timer=setTimeout(finish,timeoutMs);
+  try{
+   const req=idb.deleteDatabase(dbName);
+   if(req){
+    req.onsuccess=finish;
+    req.onerror=finish;
+    req.onblocked=finish;
+   }else{
+    finish();
+   }
+  }catch{finish();}
+ });
+}
+
+export async function purgeSensitivePricingCache({deleteCookie=true,dispatchEvent=true,idbCache=null,idbFactory=null,fetcher=null,forceCookieDelete=false}={}){
+ for(const box of [globalThis.localStorage,globalThis.sessionStorage]){
+  try{
+   if(!box)continue;
+   for(const k of SENSITIVE_STORAGE_EXACT_KEYS)box.removeItem(k);
+   const rm=[];
+   for(let i=0;i<box.length;i++){
+    const k=String(box.key(i)||'');
+    if(SENSITIVE_STORAGE_PREFIXES.some(pfx=>k.startsWith(pfx)))rm.push(k);
+   }
+   for(const k of rm)box.removeItem(k);
+  }catch(_){}
+ }
+ try{await (idbCache||sharedIdbCache)?.clearAll?.();}catch(_){}
+ const idb=idbFactory||(typeof globalThis!=='undefined'?globalThis.indexedDB:null);
+ if(idb){
+  await Promise.all([
+   deleteIdbDatabaseSafe(idb,'TimesTravelCache'),
+   deleteIdbDatabaseSafe(idb,'portal_hotels'),
+   deleteIdbDatabaseSafe(idb,'times_ctv_db_v1')
+  ]);
+ }
+ const fnFetch=fetcher||getFetcher();
+ const canCallApi=forceCookieDelete||isEdgeOrigin()||/^https?:\/\/(?:localhost|127\.0\.0\.1)/i.test(globalThis.location?.origin||'');
+ if(deleteCookie&&canCallApi&&typeof fnFetch==='function'){
+  try{await fnFetch('/api/ctv-refresh',{method:'DELETE',credentials:'include'}).catch(()=>{});}catch(_){}
+ }
+ if(dispatchEvent&&typeof document!=='undefined'&&typeof document.dispatchEvent==='function'){
+  try{document.dispatchEvent(new CustomEvent('times-request-logout-code'));}catch(_){}
+ }
+}
+
+function computeApprovalState(){
+ const u=client?.auth?.currentUser||null;
+ const isStaff=Boolean(
+  adminAccess.isSuperAdmin
+  ||adminAccess.isAdmin
+  ||['super_admin','admin','product_staff','sales'].includes(String(adminAccess.staffRole||''))
+ );
+ if(!u){
+  if(codeUnlocked){
+   return {logged:false,isStaff:false,approvalStatus:AUTH_APPROVAL_STATUS.APPROVED,ctvApproved:true,isBlockedPendingOrRejected:false};
+  }
+  return {logged:false,isStaff:false,approvalStatus:'',ctvApproved:false,isBlockedPendingOrRejected:false};
+ }
+ if(adminAccess.pendingVerify){
+  return {logged:true,isStaff:false,approvalStatus:'PENDING_EMAIL_VERIFY',ctvApproved:false,isBlockedPendingOrRejected:false};
+ }
+ if(isStaff){
+  return {logged:true,isStaff:true,approvalStatus:AUTH_APPROVAL_STATUS.APPROVED,ctvApproved:true,isBlockedPendingOrRejected:false};
+ }
+ const rawDocStatus=String(adminAccess.ctvAccount?.approvalStatus||'').trim().toUpperCase();
+ const approved=isCtvAccountApproved(adminAccess.ctvAccount,{
+  isSuperAdmin:adminAccess.isSuperAdmin,
+  isAdmin:adminAccess.isAdmin,
+  isStaff,
+  staffRole:adminAccess.staffRole
+ });
+ const approvalStatus=approved
+  ?AUTH_APPROVAL_STATUS.APPROVED
+  :(rawDocStatus===AUTH_APPROVAL_STATUS.REJECTED?AUTH_APPROVAL_STATUS.REJECTED:AUTH_APPROVAL_STATUS.PENDING_APPROVAL);
+ return {
+  logged:true,
+  isStaff:false,
+  approvalStatus,
+  ctvApproved:approved,
+  isBlockedPendingOrRejected:!approved
+ };
+}
+
 function readSessionHint(){
  try{
   const raw=localStorage.getItem(SESSION_HINT_KEY)||sessionStorage.getItem(SESSION_HINT_KEY);
   if(!raw)return null;
   const parsed=JSON.parse(raw);
-  if(!parsed||!parsed.email||!Number.isFinite(parsed.ts)||Date.now()-parsed.ts>7*24*3600000)return null;
+  if(!parsed||!parsed.email||!Number.isFinite(parsed.ts)||Date.now()-parsed.ts>SESSION_HINT_TTL_MS)return null;
+  const st=String(parsed.approvalStatus||'').trim().toUpperCase();
+  if(parsed.ctvApproved===false||st===AUTH_APPROVAL_STATUS.PENDING_APPROVAL||st===AUTH_APPROVAL_STATUS.REJECTED)return null;
   return parsed;
  }catch{return null;}
 }
 function writeSessionHint(acc){
  try{
-  if(!acc||!acc.email){localStorage.removeItem(SESSION_HINT_KEY);sessionStorage.removeItem(SESSION_HINT_KEY);return;}
+  if(!acc||!acc.email){clearSessionHint();return;}
+  const approved=Boolean(acc.isSuperAdmin||acc.isAdmin||isCtvAccountApproved(acc.ctvAccount,acc));
+  if(!approved||acc.pendingVerify){clearSessionHint();return;}
   const payload=JSON.stringify({
    email:acc.email,isSuperAdmin:Boolean(acc.isSuperAdmin),isAdmin:Boolean(acc.isAdmin),
-   staffRole:acc.staffRole||'ctv',permissions:acc.permissions||{},ts:Date.now()
+   staffRole:acc.staffRole||'ctv',permissions:acc.permissions||{},
+   approvalStatus:AUTH_APPROVAL_STATUS.APPROVED,ctvApproved:true,ts:Date.now()
   });
   localStorage.setItem(SESSION_HINT_KEY,payload);
   sessionStorage.setItem(SESSION_HINT_KEY,payload);
@@ -75,11 +208,21 @@ async function resolveAdminAccess({forceRefresh=false}={}){
    }
    return adminAccess;
   }
-  adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:ctvAcc||null};
-  writeSessionHint(adminAccess);
+  const effectiveCtvAcc=ctvAcc||(adminAccess.ctvAccount?.uid===u.uid?adminAccess.ctvAccount:null);
+  adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:effectiveCtvAcc};
+  const ctvOk=isCtvAccountApproved(effectiveCtvAcc,adminAccess);
+  if(!ctvOk){
+   codeUnlocked=false;
+   clearSessionHint();
+   await purgeSensitivePricingCache({deleteCookie:true,dispatchEvent:true});
+   if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().catch(()=>{});
+  }else{
+   writeSessionHint(adminAccess);
+   if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().catch(()=>{});
+  }
   return adminAccess;
  }catch(_){}
- adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:null};
+ adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:adminAccess.ctvAccount?.uid===u.uid?adminAccess.ctvAccount:null};
  return adminAccess;
 }
 function sparkFallbackProfile(user){
@@ -119,9 +262,48 @@ function savedAccessCode(){
 function syncGate(){
  const gate=$('tt-auth-gate');
  if(!gate)return;
- // STRICT v4.2 GATE LOCK: Never unlock while user is actively interacting with gate tabs/inputs,
- // and NEVER unlock from unverified localStorage strings alone!
- const unlocked=!gateUserInteracting&&((Boolean(client?.auth?.currentUser)&&!adminAccess.pendingVerify)||codeUnlocked);
+ const ap=computeApprovalState();
+ const pendingBox=$('tt-gate-pending-box');
+ const tabStrip=gate.querySelector('[role="tablist"]');
+ const panelIds=['tt-gate-signin','tt-gate-signup','tt-gate-code','tt-gate-admin'];
+ if(ap.isBlockedPendingOrRejected){
+  codeUnlocked=false;
+  gate.hidden=false;
+  document.body.classList.add('auth-locked');
+  if(tabStrip)tabStrip.hidden=true;
+  for(const pid of panelIds){const p=$(pid);if(p)p.hidden=true;}
+  if(pendingBox){
+   pendingBox.hidden=false;
+   if(ap.approvalStatus===AUTH_APPROVAL_STATUS.REJECTED){
+    say('gate-pending-heading','Tài khoản CTV chưa được mở quyền');
+    say('gate-pending-msg','Tài khoản của bạn đã đăng ký nhưng hiện chưa được phê duyệt mở quyền xem bảng giá CTV. Vui lòng liên hệ Quản trị viên (chị Linh) qua Hotline 0969.024.222.');
+   }else{
+    say('gate-pending-heading','Hồ sơ CTV đang chờ phê duyệt');
+    say('gate-pending-msg',PENDING_APPROVAL_MESSAGE);
+   }
+   const ctv=adminAccess.ctvAccount;
+   const metaParts=[
+    ctv?.fullName||'',
+    adminAccess.email||client?.auth?.currentUser?.email||'',
+    ctv?.phone||'',
+    ctv?.otpFallbackManual?'Chờ đối chiếu SĐT/Zalo thủ công':''
+   ].filter(Boolean);
+   say('gate-pending-meta',metaParts.join(' · '));
+  }
+  if($('gate-demo-roles'))$('gate-demo-roles').hidden=!client?.isDemo;
+  return;
+ }
+ if(pendingBox&&!pendingBox.hidden){
+  pendingBox.hidden=true;
+  if(tabStrip)tabStrip.hidden=false;
+  const activePanel=$('tt-gate-'+(activeGateTab||'signin'))||$('tt-gate-signin');
+  for(const pid of panelIds){const p=$(pid);if(p)p.hidden=p!==activePanel;}
+ }else if(tabStrip){
+  tabStrip.hidden=false;
+ }
+ // STRICT v6.6 GATE LOCK: Never unlock while user is interacting with gate tabs/inputs,
+ // never unlock for PENDING_APPROVAL/REJECTED CTVs, and never unlock from unverified localStorage strings!
+ const unlocked=!gateUserInteracting&&((Boolean(client?.auth?.currentUser)&&!adminAccess.pendingVerify&&ap.ctvApproved)||codeUnlocked);
  gate.hidden=unlocked;
  document.body.classList.toggle('auth-locked',!unlocked);
  if($('gate-demo-roles'))$('gate-demo-roles').hidden=!client?.isDemo;
@@ -188,23 +370,44 @@ function updateHeaderAndNav(){
 
 function state(){
  const logged=Boolean(client.auth?.currentUser);
+ const currentUid=String(client.auth?.currentUser?.uid||'');
+ const ap=computeApprovalState();
+ const canUnlock=!ap.isBlockedPendingOrRejected&&canUnlockCtvVault({
+  uid:currentUid,
+  isSuperAdmin:Boolean(adminAccess.isSuperAdmin),
+  isAdmin:Boolean(adminAccess.isSuperAdmin||adminAccess.isAdmin),
+  isStaff:Boolean(ap.isStaff),
+  staffRole:adminAccess.staffRole||'ctv',
+  pendingVerify:Boolean(adminAccess.pendingVerify),
+  approvalStatus:ap.approvalStatus,
+  ctvApproved:Boolean(ap.ctvApproved),
+  accountDoc:adminAccess.ctvAccount||null,
+  hasValidAccessCode:Boolean(codeUnlocked)
+ });
+ if((lastAuthenticatedUid&&lastAuthenticatedUid!==currentUid)||(wasLastStateUnlocked&&!canUnlock)){
+  purgeSensitivePricingCache({deleteCookie:!canUnlock,dispatchEvent:!canUnlock}).catch(()=>{});
+ }
+ lastAuthenticatedUid=currentUid;
+ wasLastStateUnlocked=canUnlock;
  const unverified=logged&&!client.isDemo&&client.auth.currentUser?.emailVerified===false;
- $('p5-auth-form').hidden=logged;
+ if($('p5-auth-form'))$('p5-auth-form').hidden=logged;
  if($('p5-demo-roles'))$('p5-demo-roles').hidden=logged||!client.isDemo;
- $('p5-enroll').hidden=!logged||Boolean(profile?.role);
- $('p5-signed').hidden=!logged;
- $('p5-list').hidden=!profile?.role;
- $('p5-push').hidden=!profile?.role||!client.config.vapidKey||profile.role==='guest_code';
+ if($('p5-enroll'))$('p5-enroll').hidden=!logged||Boolean(profile?.role)||ap.isBlockedPendingOrRejected;
+ if($('p5-signed'))$('p5-signed').hidden=!logged;
+ if($('p5-list'))$('p5-list').hidden=!profile?.role||ap.isBlockedPendingOrRejected;
+ if($('p5-push'))$('p5-push').hidden=!profile?.role||!client.config.vapidKey||profile.role==='guest_code'||ap.isBlockedPendingOrRejected;
  if($('p5-resend-verify'))$('p5-resend-verify').hidden=!unverified;
- if(profile?.role){
+ if(ap.isBlockedPendingOrRejected){
+  say('p5-role',PENDING_APPROVAL_MESSAGE);
+ } else if(profile?.role){
   const label=ROLE_LABELS[profile.role]||profile.role;
   const who=profile.fullName||profile.email||'Tài khoản Times Travel';
   say('p5-role','Đã đăng nhập: '+who+' · Vai trò: '+label+(client.remember?' (đã ghi nhớ đăng nhập)':''));
  } else if(logged){
   say('p5-role','Xác minh email, sau đó hoàn tất hồ sơ CTV.');
  }
- if(!logged){
-  $('p5-order-data').replaceChildren();
+ if(!logged||ap.isBlockedPendingOrRejected){
+  if($('p5-order-data'))$('p5-order-data').replaceChildren();
   const ws=$('p5-workspace');
   if(ws&&!ws.hidden)closeWorkspace();
  }
@@ -212,13 +415,20 @@ function state(){
  syncGate();
  document.dispatchEvent(new CustomEvent('times-firebase-user',{detail:{
   logged,
+  uid:currentUid,
+  email:adminAccess.email||String(client.auth?.currentUser?.email||'').toLowerCase(),
   isSuperAdmin:Boolean(adminAccess.isSuperAdmin),
   isAdmin:Boolean(adminAccess.isSuperAdmin||adminAccess.isAdmin),
+  isStaff:Boolean(ap.isStaff),
   staffRole:adminAccess.staffRole||'ctv',
-  ctvAccount:adminAccess.ctvAccount||null,
+  approvalStatus:ap.approvalStatus,
+  ctvApproved:Boolean(ap.ctvApproved),
+  ctvAccess:Boolean(ap.ctvApproved),
+  pendingVerify:Boolean(adminAccess.pendingVerify),
   pendingAdminVerify:Boolean(adminAccess.pendingVerify),
+  accountDoc:adminAccess.ctvAccount||null,
+  ctvAccount:adminAccess.ctvAccount||null,
   permissions:adminAccess.permissions||{},
-  email:adminAccess.email||String(client.auth?.currentUser?.email||'').toLowerCase(),
   user:client.auth?.currentUser||null,
   profile,
   getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}
@@ -398,25 +608,50 @@ async function triggerPush(statusId){
 
 export async function initP5(opts={}){
  initOpts=opts;readGuest=opts.readGuest??(()=>null);
+ if(opts.fsClient)fsAdminClient=opts.fsClient;
 
  // CRITICAL v3.0 FIX: Bind 4-Tab Auth Gate & password toggles SYNCHRONOUSLY BEFORE any await/Firebase CDN load
  // so Messenger/Zalo/mobile in-app browsers respond immediately to taps on all 4 tabs!
  const gateTabs=[...document.querySelectorAll('[data-gate-tab]')];
  const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code'),admin:$('tt-gate-admin')};
- let tsWidgetId=null, tsScriptLoaded=false, cachedTurnstileSiteKey='';
- async function mountTurnstileIfNeeded(){
+ let tsWidgetId=null, tsSignupWidgetId=null, tsScriptLoaded=false, cachedTurnstileSiteKey='';
+ let otpCapabilitiesChecked=false, otpCooldownTimer=null;
+ const resetSignupOtpState=()=>({email:'',phone:'',inviteCode:'',channel:'email',challengeToken:'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false});
+ let signupOtpState=resetSignupOtpState();
+
+ async function detectOtpCapabilities(){
+  if(otpCapabilitiesChecked)return;
+  otpCapabilitiesChecked=true;
+  const zaloOpt=$('gate-otp-zalo-opt');
+  if(!zaloOpt)return;
+  try{
+   const res=await getFetcher()('/api/ctv-otp?action=capabilities',{method:'GET',cache:'no-store'});
+   if(res&&res.ok){
+    const data=await res.json().catch(()=>null);
+    zaloOpt.hidden=!data?.zalo;
+    if(!data?.zalo&&$('gate-otp-ch-email'))$('gate-otp-ch-email').checked=true;
+   }
+  }catch(_){}
+ }
+
+ async function mountTurnstileIfNeeded(targetBoxId='tt-turnstile-box'){
   if(!isEdgeOrigin())return;
-  const box=$('tt-turnstile-box');
+  const box=$(targetBoxId);
   if(!box)return;
   if(!cachedTurnstileSiteKey){
    try{
-    const r=await fetch('./config.json',{cache:'default'});
+    const r=await getFetcher()('./config.json',{cache:'default'});
     if(r.ok){const c=await r.json();cachedTurnstileSiteKey=String(c?.TURNSTILE_SITE_KEY||'').trim();}
    }catch(_){}
   }
   if(!cachedTurnstileSiteKey)return;
   const renderWidget=()=>{
    if(typeof window.turnstile?.render!=='function')return;
+   if(targetBoxId==='tt-signup-turnstile-box'){
+    if(tsSignupWidgetId!==null){try{window.turnstile.reset(tsSignupWidgetId);}catch(_){}return;}
+    tsSignupWidgetId=window.turnstile.render(box,{sitekey:cachedTurnstileSiteKey,theme:'light'});
+    return;
+   }
    if(tsWidgetId!==null){try{window.turnstile.reset(tsWidgetId);}catch(_){}return;}
    tsWidgetId=window.turnstile.render(box,{sitekey:cachedTurnstileSiteKey,theme:'light'});
   };
@@ -430,37 +665,217 @@ export async function initP5(opts={}){
    document.head.appendChild(sc);
   }
  }
- const showGateTab=tab=>{
+ const showGateTab=(tab,{prefillInvite='',preserveStatus=false}={})=>{
   gateUserInteracting=true;
+  activeGateTab=tab||'signin';
+  if($('tt-gate-pending-box'))$('tt-gate-pending-box').hidden=true;
+  const tabStrip=$('tt-auth-gate')?.querySelector?.('[role="tablist"]');
+  if(tabStrip)tabStrip.hidden=false;
   for(const b of gateTabs)b.setAttribute('aria-selected',String(b.dataset.gateTab===tab));
   for(const [k,p] of Object.entries(gatePanels))if(p)p.hidden=k!==tab;
-  say('tt-gate-status','');
-  if(tab==='code')mountTurnstileIfNeeded();
+  if(!preserveStatus)say('tt-gate-status','');
+  if(tab==='code')mountTurnstileIfNeeded('tt-turnstile-box');
+  if(tab==='signup'){
+   if(prefillInvite&&$('tt-gate-signup'))set($('tt-gate-signup'),'inviteCode',prefillInvite);
+   detectOtpCapabilities();
+   mountTurnstileIfNeeded('tt-signup-turnstile-box');
+  }
  };
  for(const b of gateTabs)b.onclick=e=>{e.preventDefault();e.stopPropagation();showGateTab(b.dataset.gateTab);};
  const gateRoot=$('tt-auth-gate');
  if(gateRoot){
-  gateRoot.addEventListener('focusin',()=>{gateUserInteracting=true;});
-  gateRoot.addEventListener('pointerdown',e=>{if(e.target?.closest?.('input,select,textarea,[data-gate-tab]'))gateUserInteracting=true;});
+  gateRoot.addEventListener('focusin',()=>{if(!computeApprovalState().isBlockedPendingOrRejected)gateUserInteracting=true;});
+  gateRoot.addEventListener('pointerdown',e=>{if(!computeApprovalState().isBlockedPendingOrRejected&&e.target?.closest?.('input,select,textarea,[data-gate-tab]'))gateUserInteracting=true;});
  }
- const gatePwToggle=$('gate-toggle-pw'), gatePwInput=$('gate-password');
- if(gatePwToggle&&gatePwInput){
-  gatePwToggle.onclick=()=>{
-   const show=gatePwInput.type==='password';
-   gatePwInput.type=show?'text':'password';
-   gatePwToggle.textContent=show?'Ẩn':'Hiện';
-  };
- }
- const gateAdminPwToggle=$('gate-admin-toggle-pw'), gateAdminPwInput=$('gate-admin-password');
- if(gateAdminPwToggle&&gateAdminPwInput){
-  gateAdminPwToggle.onclick=()=>{
-   const show=gateAdminPwInput.type==='password';
-   gateAdminPwInput.type=show?'text':'password';
-   gateAdminPwToggle.textContent=show?'Ẩn':'Hiện';
-  };
- }
+ const bindPwToggle=(btnId,inpId)=>{
+  const t=$(btnId), inp=$(inpId);
+  if(t&&inp){
+   t.onclick=()=>{
+    const show=inp.type==='password';
+    inp.type=show?'text':'password';
+    t.textContent=show?'Ẩn':'Hiện';
+   };
+  }
+ };
+ bindPwToggle('gate-toggle-pw','gate-password');
+ bindPwToggle('gate-signup-toggle-pw','gate-signup-password');
+ bindPwToggle('gate-admin-toggle-pw','gate-admin-password');
 
- // Optimistic instant session unlock ONLY if a valid remembered Firebase hint exists AND user has not touched the gate
+ const startOtpCooldownUi=(sec=60)=>{
+  const btn=$('gate-send-otp-btn');
+  if(!btn)return;
+  if(otpCooldownTimer){clearInterval(otpCooldownTimer);otpCooldownTimer=null;}
+  let rem=Math.max(0,Math.ceil(Number(sec)||0));
+  if(rem<=0){btn.disabled=false;btn.textContent='Gửi mã OTP';return;}
+  btn.disabled=true;
+  btn.textContent='Gửi lại OTP ('+rem+'s)';
+  otpCooldownTimer=setInterval(()=>{
+   rem--;
+   if(rem<=0){
+    clearInterval(otpCooldownTimer);otpCooldownTimer=null;
+    btn.disabled=false;btn.textContent='Gửi lại mã OTP';
+   }else{
+    btn.textContent='Gửi lại OTP ('+rem+'s)';
+   }
+  },1000);
+  if(typeof otpCooldownTimer?.unref==='function')otpCooldownTimer.unref();
+ };
+
+ const readSelectedOtpChannel=()=>{
+  if($('gate-otp-ch-zalo')?.checked&&!$('gate-otp-zalo-opt')?.hidden)return 'zalo';
+  return 'email';
+ };
+
+ const invalidateOtpIfFieldsChanged=(normEmail,normPhone,cleanInvite)=>{
+  if(
+   (signupOtpState.email&&signupOtpState.email!==normEmail)
+   ||(signupOtpState.phone&&signupOtpState.phone!==normPhone)
+   ||(signupOtpState.inviteCode&&signupOtpState.inviteCode!==cleanInvite)
+  ){
+   signupOtpState=resetSignupOtpState();
+   if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
+  }
+ };
+
+ const requestSignupOtp=async()=>{
+  const f=$('tt-gate-signup');
+  if(!f)return {ok:false};
+  const cleanInvite=text(f,'inviteCode').toUpperCase();
+  const fullName=text(f,'fullName');
+  const normPhone=normalizeVnPhoneClient(text(f,'phone'));
+  const normEmail=text(f,'email').toLowerCase();
+  const channel=readSelectedOtpChannel();
+  if(!cleanInvite){say('gate-otp-status','Vui lòng nhập Mã đăng ký CTV (VD: TIMES160120).');say('tt-gate-status','Vui lòng nhập Mã đăng ký CTV.');$('gate-signup-invite')?.focus();return {ok:false};}
+  if(!fullName){say('gate-otp-status','Vui lòng nhập Họ và tên.');$('tt-gate-signup')?.elements?.namedItem('fullName')?.focus();return {ok:false};}
+  if(!isValidVnPhoneClient(normPhone)){
+   const msg='Số điện thoại không hợp lệ. Vui lòng nhập SĐT di động Việt Nam 10 số (VD: 0969024222).';
+   say('gate-otp-status',msg);say('tt-gate-status',msg);$('gate-signup-phone')?.focus();
+   return {ok:false};
+  }
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)){
+   say('gate-otp-status','Vui lòng nhập Email đăng ký đúng định dạng.');
+   return {ok:false};
+  }
+  set(f,'phone',normPhone);
+  set(f,'inviteCode',cleanInvite);
+  const tsToken=f.querySelector('input[name="cf-turnstile-response"]')?.value||document.querySelector('input[name="cf-turnstile-response"]')?.value||'';
+  const sendBtn=$('gate-send-otp-btn');
+  if(sendBtn)sendBtn.disabled=true;
+  say('gate-otp-status','Đang kiểm tra mã mời và gửi mã OTP 6 chữ số…');
+  try{
+   const res=await getFetcher()('/api/ctv-otp',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    cache:'no-store',
+    body:JSON.stringify({action:'send',email:normEmail,phone:normPhone,fullName,inviteCode:cleanInvite,channel,turnstileToken:tsToken})
+   });
+   if(res.status===404||res.status===405){
+    // Non-Edge static host fallback: validate invite via FirestoreCatalog, then activate A2 manual verification fallback
+    const inv=await fsAdminClient.validateCtvInviteCode(cleanInvite);
+    if(!inv?.valid){
+     const msg='Mã đăng ký / mã mời CTV không hợp lệ hoặc đã hết hạn.';
+     say('gate-otp-status',msg);say('tt-gate-status',msg);
+     if(sendBtn)sendBtn.disabled=false;
+     return {ok:false};
+    }
+    const fbMsg='Hệ thống gửi mã tự động đang bận. Bạn có thể hoàn tất gửi hồ sơ để Quản trị viên đối chiếu SĐT/Zalo và duyệt mở quyền.';
+    signupOtpState={email:normEmail,phone:normPhone,inviteCode:cleanInvite,channel,challengeToken:'',proofToken:'',fallbackToken:'static-fallback',verified:false,fallbackManual:true};
+    if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
+    if($('gate-signup-otp'))$('gate-signup-otp').value='';
+    say('gate-otp-status',fbMsg);say('tt-gate-status',fbMsg);
+    if(sendBtn)sendBtn.disabled=false;
+    return {ok:true,deliveryStatus:'FALLBACK_MANUAL_VERIFY'};
+   }
+   const data=await res.json().catch(()=>null);
+   if(!res.ok||!data?.ok){
+    const msg=data?.message||'Không gửi được mã OTP. Vui lòng kiểm tra lại thông tin.';
+    say('gate-otp-status',msg);say('tt-gate-status',msg);
+    if(res.status===429&&data?.retryAfterSec)startOtpCooldownUi(Math.min(60,Number(data.retryAfterSec)));
+    else if(sendBtn)sendBtn.disabled=false;
+    return {ok:false};
+   }
+   if(data.deliveryStatus==='FALLBACK_MANUAL_VERIFY'){
+    signupOtpState={email:normEmail,phone:normPhone,inviteCode:cleanInvite,channel:data.channel||channel,challengeToken:'',proofToken:'',fallbackToken:data.fallbackToken||'fallback',verified:false,fallbackManual:true};
+    if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
+    if($('gate-signup-otp'))$('gate-signup-otp').value='';
+    say('gate-otp-status',data.message);
+    say('tt-gate-status',data.message);
+    if(sendBtn)sendBtn.disabled=false;
+    return {ok:true,deliveryStatus:'FALLBACK_MANUAL_VERIFY'};
+   }
+   signupOtpState={email:normEmail,phone:normPhone,inviteCode:cleanInvite,channel:data.channel||channel,challengeToken:data.otpChallengeToken||'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false};
+   if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=false;
+   say('gate-otp-status',data.message||'Đã gửi mã OTP 6 chữ số. Vui lòng nhập mã vào ô bên dưới.');
+   say('tt-gate-status','');
+   startOtpCooldownUi(data.cooldownSec||60);
+   $('gate-signup-otp')?.focus();
+   return {ok:true,deliveryStatus:'SENT'};
+  }catch(_){
+   const inv=await fsAdminClient.validateCtvInviteCode(cleanInvite).catch(()=>({valid:cleanInvite===DEFAULT_PUBLIC_SIGNUP_CODE}));
+   if(!inv?.valid){
+    const msg='Mã đăng ký / mã mời CTV không hợp lệ.';
+    say('gate-otp-status',msg);say('tt-gate-status',msg);
+    if(sendBtn)sendBtn.disabled=false;
+    return {ok:false};
+   }
+   const fbMsg='Hệ thống gửi mã tự động đang bận. Bạn có thể hoàn tất gửi hồ sơ để Quản trị viên đối chiếu SĐT/Zalo và duyệt mở quyền.';
+   signupOtpState={email:normEmail,phone:normPhone,inviteCode:cleanInvite,channel,challengeToken:'',proofToken:'',fallbackToken:'net-fallback',verified:false,fallbackManual:true};
+   if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
+   if($('gate-signup-otp'))$('gate-signup-otp').value='';
+   say('gate-otp-status',fbMsg);say('tt-gate-status',fbMsg);
+   if(sendBtn)sendBtn.disabled=false;
+   return {ok:true,deliveryStatus:'FALLBACK_MANUAL_VERIFY'};
+  }
+ };
+
+ const verifySignupOtp=async()=>{
+  const f=$('tt-gate-signup');
+  if(!f)return false;
+  const normEmail=text(f,'email').toLowerCase();
+  const normPhone=normalizeVnPhoneClient(text(f,'phone'));
+  const otpCode=String($('gate-signup-otp')?.value||text(f,'otpCode')||'').trim();
+  if(!/^\d{6}$/.test(otpCode)){
+   const msg='Vui lòng nhập đúng 6 chữ số OTP vừa nhận.';
+   say('gate-otp-status',msg);say('tt-gate-status',msg);$('gate-signup-otp')?.focus();
+   return false;
+  }
+  if(!signupOtpState.challengeToken){
+   say('gate-otp-status','Vui lòng bấm Gửi mã OTP trước.');
+   return false;
+  }
+  const vBtn=$('gate-verify-otp-btn');
+  if(vBtn)vBtn.disabled=true;
+  say('gate-otp-status','Đang kiểm tra mã OTP…');
+  try{
+   const res=await getFetcher()('/api/ctv-otp',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    cache:'no-store',
+    body:JSON.stringify({action:'verify',email:normEmail,phone:normPhone,otpCode,otpChallengeToken:signupOtpState.challengeToken})
+   });
+   const data=await res.json().catch(()=>null);
+   if(!res.ok||!data?.ok||!data?.verified){
+    const msg=data?.message||'Mã OTP chưa đúng hoặc đã hết hạn.';
+    say('gate-otp-status',msg);say('tt-gate-status',msg);
+    return false;
+   }
+   signupOtpState.verified=true;
+   signupOtpState.proofToken=data.otpProofToken||'verified';
+   say('gate-otp-status','Đã xác thực mã OTP thành công. Bấm Đăng ký tài khoản CTV để hoàn tất.');
+   say('tt-gate-status','');
+   return true;
+  }catch(_){
+   say('gate-otp-status','Không kết nối được cổng xác thực OTP. Vui lòng thử lại.');
+   return false;
+  }finally{
+   if(vBtn)vBtn.disabled=false;
+  }
+ };
+
+ if($('gate-send-otp-btn'))$('gate-send-otp-btn').onclick=()=>requestSignupOtp();
+ if($('gate-verify-otp-btn'))$('gate-verify-otp-btn').onclick=()=>verifySignupOtp();
+
+ // Optimistic instant session unlock ONLY if a valid APPROVED remembered Firebase hint exists AND user has not touched the gate
  const hint=readSessionHint();
  if(hint&&!gateUserInteracting){
   const gate=$('tt-auth-gate');
@@ -469,8 +884,10 @@ export async function initP5(opts={}){
  }
 
  let raw=null;
- try{const res=await fetch('./firebase-client-config.json',{cache:'default'});if(res.ok)raw=requestConfig(await res.json());}catch{raw=null;}
- client=raw?new RequestClient(raw,readGuest):new DemoWorkflowClient();
+ if(!opts.client){
+  try{const res=await getFetcher()('./firebase-client-config.json',{cache:'default'});if(res.ok)raw=requestConfig(await res.json());}catch{raw=null;}
+ }
+ client=opts.client||(raw?new RequestClient(raw,readGuest):new DemoWorkflowClient());
 
  // Auto-restore persisted session on page load (browserLocalPersistence, Google redirect, or 90-day HttpOnly Edge cookie)
  try{
@@ -480,9 +897,11 @@ export async function initP5(opts={}){
   if(redir?.error)say('tt-gate-status',authError(redir.error));
   if(!client.auth?.currentUser&&isEdgeOrigin()&&typeof client.refreshEdgeSession==='function'){
    const edgeRef=await client.refreshEdgeSession();
-   if(edgeRef?.ok&&edgeRef.vaultKey){
-    codeUnlocked=true;
-    document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:edgeRef.vaultKey,group:edgeRef.group||'general',getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
+   if(edgeRef?.ok){
+    if(edgeRef.kind!=='personal')codeUnlocked=true;
+    if(edgeRef.vaultKey){
+     document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:edgeRef.vaultKey,group:edgeRef.group||'general',getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
+    }
    }
   }
   if(client.auth?.currentUser){
@@ -494,7 +913,7 @@ export async function initP5(opts={}){
     clearSessionHint();
     adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
     say('tt-gate-status','Email '+(acc.email||'này')+' chưa được Quản trị viên tối cao ('+SUPER_ADMIN_EMAIL+') cấp quyền quản trị.');
-   }else{
+   }else if(isCtvAccountApproved(acc.ctvAccount,acc)){
     await currentProfile();
    }
   }else if(hint){
@@ -526,14 +945,18 @@ export async function initP5(opts={}){
     state();
     return;
    }
-   if(!acc.isSuperAdmin&&!acc.isAdmin&&!acc.ctvAccount&&user.uid){
+   const isFirstTimeGoogleUser=!user.metadata?.creationTime||!user.metadata?.lastSignInTime||user.metadata.creationTime===user.metadata.lastSignInTime;
+   if(!acc.isSuperAdmin&&!acc.isAdmin&&!acc.ctvAccount&&user.uid&&isFirstTimeGoogleUser){
     try{
      const tok=await user.getIdToken();
-     if(tok)await fsAdminClient.createCtvAccount(user.uid,{email:user.email||'',fullName:user.displayName||(user.email||'').split('@')[0],phone:'',area:''},tok);
+     const created=tok?await fsAdminClient.createCtvAccount(user.uid,{email:user.email||'',fullName:user.displayName||(user.email||'').split('@')[0],phone:'',area:''},tok):null;
+     if(created)adminAccess.ctvAccount=created;
      await resolveAdminAccess({forceRefresh:false});
     }catch(_){}
    }
-   await currentProfile();
+   if(isCtvAccountApproved(adminAccess.ctvAccount,adminAccess)){
+    await currentProfile();
+   }
    gateUserInteracting=false;
    say(statusId,'');
    if($('p5-account')?.open)$('p5-account').close();
@@ -549,28 +972,50 @@ export async function initP5(opts={}){
  if($('p5-google-btn'))$('p5-google-btn').onclick=()=>handleGoogleSignIn({adminOnly:false,remember:$('p5-auth-remember')?.checked!==false,statusId:'p5-account-status'});
 
  const performFullLogout=async()=>{
+  if(otpCooldownTimer){clearInterval(otpCooldownTimer);otpCooldownTimer=null;}
+  if($('gate-send-otp-btn')){$('gate-send-otp-btn').disabled=false;$('gate-send-otp-btn').textContent='Gửi mã OTP';}
   clearSessionHint();
   clearAppState();
+  signupOtpState=resetSignupOtpState();
   try{await client.logout();}catch(_){}
-  tabSeq++;profile=null;codeUnlocked=false;
+  tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;
+  lastAuthenticatedUid='';wasLastStateUnlocked=false;
   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
-  for(const box of [localStorage,sessionStorage]){
-   try{
-    if(!box)continue;
-    box.removeItem('ctv_access_code');
-    const rm=[];
-    for(let i=0;i<box.length;i++)if(String(box.key(i)||'').startsWith('tt-ctv-session-v4:'))rm.push(box.key(i));
-    for(const k of rm)box.removeItem(k);
-   }catch(_){}
-  }
-  if(isEdgeOrigin()){try{fetch('/api/ctv-refresh',{method:'DELETE',credentials:'include'}).catch(()=>{});}catch(_){}}
-  document.dispatchEvent(new CustomEvent('times-request-logout-code'));
+  await purgeSensitivePricingCache({deleteCookie:true,dispatchEvent:true});
   if($('p5-account')?.open)$('p5-account').close();
   state();
   say('p5-account-status','Đã đăng xuất.');
   say('tt-gate-status','Đã đăng xuất khỏi hệ thống.');
  };
  if($('mast-logout-btn'))$('mast-logout-btn').onclick=performFullLogout;
+ if($('gate-pending-logout-btn'))$('gate-pending-logout-btn').onclick=performFullLogout;
+ if($('gate-pending-recheck-btn'))$('gate-pending-recheck-btn').onclick=async()=>{
+  const btn=$('gate-pending-recheck-btn');
+  if(btn)btn.disabled=true;
+  say('tt-gate-status','Đang kiểm tra trạng thái phê duyệt…');
+  setGateLoading(true,'Đang kiểm tra trạng thái phê duyệt…');
+  try{
+   const acc=await resolveAdminAccess({forceRefresh:true});
+   if(isCtvAccountApproved(acc.ctvAccount,acc)){
+    if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function'){
+     const synced=await client.syncAdminClaimsEdge().catch(()=>null);
+     if(synced?.vaultKey){
+      document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:synced.vaultKey,group:'personal',getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
+     }
+    }
+    await currentProfile();
+    gateUserInteracting=false;
+    say('tt-gate-status','');
+    state();
+   }else{
+    say('tt-gate-status','Hồ sơ vẫn đang chờ Quản trị viên (chị Linh) phê duyệt. Vui lòng thử lại sau.');
+    state();
+   }
+  }finally{
+   if(btn)btn.disabled=false;
+   setGateLoading(false);
+  }
+ };
 
  if($('gate-forgot-btn'))$('gate-forgot-btn').onclick=async()=>{
   const email=text($('tt-gate-signin'),'email');
@@ -588,47 +1033,115 @@ export async function initP5(opts={}){
   setGateLoading(true,'Đang xác thực tài khoản…');
   try{
    await client.signIn(email,pw,{remember});
-   await resolveAdminAccess({forceRefresh:false});
-   await currentProfile();
+   const acc=await resolveAdminAccess({forceRefresh:false});
+   const approved=isCtvAccountApproved(acc.ctvAccount,acc);
+   if(approved)await currentProfile();
    gateUserInteracting=false;
    say('tt-gate-status','');
    state();
-   if(profile&&client.config.workflow)await dashboard({range:'today'});
+   if(approved&&profile&&client.config.workflow)await dashboard({range:'today'});
   }catch(err){say('tt-gate-status',authError(err));}
   finally{set(f,'password','');setGateLoading(false);}
  };
  if($('tt-gate-signup'))$('tt-gate-signup').onsubmit=async e=>{
   e.preventDefault();
-  const f=e.currentTarget, email=text(f,'email'), pw=text(f,'password'), remember=$('gate-signup-remember')?.checked!==false;
-  const fullName=text(f,'fullName'), phone=text(f,'phone'), area=text(f,'area');
-  say('tt-gate-status','Đang tạo tài khoản CTV…');
+  const f=e.currentTarget;
+  const cleanInvite=text(f,'inviteCode').toUpperCase();
+  const fullName=text(f,'fullName');
+  const normPhone=normalizeVnPhoneClient(text(f,'phone'));
+  const normEmail=text(f,'email').toLowerCase();
+  const pw=text(f,'password');
+  const area=text(f,'area');
+  const remember=$('gate-signup-remember')?.checked!==false;
+  if(!cleanInvite){say('tt-gate-status','Vui lòng nhập Mã đăng ký / Mã mời CTV (VD: TIMES160120).');$('gate-signup-invite')?.focus();return;}
+  if(!fullName){say('tt-gate-status','Vui lòng nhập Họ và tên.');return;}
+  if(!isValidVnPhoneClient(normPhone)){
+   const msg='Số điện thoại không hợp lệ. Vui lòng nhập SĐT di động Việt Nam 10 số (VD: 0969024222).';
+   say('tt-gate-status',msg);say('gate-otp-status',msg);$('gate-signup-phone')?.focus();
+   return;
+  }
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)){say('tt-gate-status','Vui lòng nhập Email đăng ký đúng định dạng.');return;}
+  if(pw.length<8){say('tt-gate-status','Mật khẩu cần tối thiểu 8 ký tự.');return;}
+  set(f,'phone',normPhone);
+  set(f,'inviteCode',cleanInvite);
+  invalidateOtpIfFieldsChanged(normEmail,normPhone,cleanInvite);
+
+  if(!signupOtpState.verified&&!signupOtpState.fallbackManual){
+   const otpDigits=String($('gate-signup-otp')?.value||text(f,'otpCode')||'').trim();
+   if(signupOtpState.challengeToken&&/^\d{6}$/.test(otpDigits)){
+    const okVerify=await verifySignupOtp();
+    if(!okVerify)return;
+   }else{
+    const sent=await requestSignupOtp();
+    if(!sent.ok)return;
+    if(sent.deliveryStatus!=='FALLBACK_MANUAL_VERIFY'){
+     say('tt-gate-status','Đã gửi mã OTP 6 chữ số. Vui lòng nhập mã OTP vừa nhận rồi bấm Đăng ký tài khoản CTV.');
+     return;
+    }
+   }
+  }
+
+  say('tt-gate-status','Đang tạo tài khoản CTV chờ phê duyệt…');
   setGateLoading(true,'Đang tạo tài khoản CTV…');
   try{
-   await client.signUp(email,pw,{remember});
+   await client.signUp(normEmail,pw,{remember});
+   const u=client.auth?.currentUser;
+   const localPendingDoc={
+    uid:String(u?.uid||'pending_ctv'),
+    email:normEmail,
+    fullName,
+    phone:normPhone,
+    area,
+    inviteCode:cleanInvite,
+    otpVerified:Boolean(signupOtpState.verified),
+    otpChannel:String(signupOtpState.channel||'email'),
+    otpFallbackManual:Boolean(signupOtpState.fallbackManual),
+    approvalStatus:AUTH_APPROVAL_STATUS.PENDING_APPROVAL
+   };
    try{
-    const u=client.auth?.currentUser;
     const tok=u?await u.getIdToken():null;
-    if(u&&tok)await fsAdminClient.createCtvAccount(u.uid,{email,fullName,phone,area},tok);
+    if(u&&tok){
+     const savedDoc=await fsAdminClient.createCtvAccount(u.uid,{
+      email:normEmail,
+      fullName,
+      phone:normPhone,
+      area,
+      inviteCode:cleanInvite,
+      otpVerified:Boolean(signupOtpState.verified),
+      otpChannel:String(signupOtpState.channel||'email'),
+      otpFallbackManual:Boolean(signupOtpState.fallbackManual)
+     },tok);
+     if(savedDoc)adminAccess.ctvAccount=savedDoc;
+    }
    }catch(_){}
-   await resolveAdminAccess({forceRefresh:false});
-   if(client.isDemo||client.config.sparkAuthOnly){
-    await activeRpc('registerCtv',{profile:{fullName,phone,area,email}},{guest:false});
-    await currentProfile();
-    gateUserInteracting=false;
-    say('tt-gate-status','Đăng ký thành công! Hồ sơ CTV đang chờ Quản trị viên duyệt & phân Sales phụ trách.');
-    state();
-   }else{
-    try{sessionStorage.setItem('tt_pending_enroll',JSON.stringify({fullName,phone,area}));}catch{}
-    gateUserInteracting=false;
-    say('tt-gate-status','Đăng ký thành công! Tài khoản đang chờ duyệt & phân Sales phụ trách.');
-    state();
+   if(!adminAccess.ctvAccount||adminAccess.ctvAccount.uid!==localPendingDoc.uid){
+    adminAccess.ctvAccount=localPendingDoc;
    }
+   await resolveAdminAccess({forceRefresh:false});
+   if(!adminAccess.ctvAccount){
+    adminAccess.ctvAccount=localPendingDoc;
+   }
+   codeUnlocked=false;
+   clearSessionHint();
+   await purgeSensitivePricingCache({deleteCookie:true,dispatchEvent:true});
+   signupOtpState=resetSignupOtpState();
+   gateUserInteracting=false;
+   say('tt-gate-status',PENDING_APPROVAL_MESSAGE);
+   state();
   }catch(err){say('tt-gate-status',authError(err));}
   finally{set(f,'password','');setGateLoading(false);}
+ };
+ const redirectSignupCodeToTab=(signupCode=DEFAULT_PUBLIC_SIGNUP_CODE,customMessage='')=>{
+  const msg=customMessage||'Mã TIMES160120 dùng để đăng ký tài khoản CTV cá nhân. Vui lòng đăng ký/đăng nhập tài khoản riêng kèm SĐT & OTP để chờ duyệt.';
+  if($('tt-gate-code'))set($('tt-gate-code'),'accessCode','');
+  showGateTab('signup',{prefillInvite:signupCode,preserveStatus:true});
+  say('tt-gate-status',msg);
+  $('tt-gate-signup')?.elements?.namedItem('fullName')?.focus();
  };
  if($('tt-gate-code'))$('tt-gate-code').onsubmit=async e=>{
   e.preventDefault();
   const f=e.currentTarget, code=text(f,'accessCode'), remember=$('gate-code-remember')?.checked!==false;
+  const upperCode=code.toUpperCase();
   if(isEdgeOrigin()&&/^[A-Za-z0-9_-]{4,64}$/.test(code)){
    say('tt-gate-status','Đang xác thực mã truy cập qua tường lửa bảo mật…');
    setGateLoading(true,'Đang xác thực mã truy cập…');
@@ -641,8 +1154,16 @@ export async function initP5(opts={}){
     state();
    }catch(err){
     if(tsWidgetId!==null&&typeof window.turnstile?.reset==='function'){try{window.turnstile.reset(tsWidgetId);}catch(_){}}
+    if(err?.message==='REGISTRATION_REQUIRED'||upperCode===DEFAULT_PUBLIC_SIGNUP_CODE){
+     redirectSignupCodeToTab(DEFAULT_PUBLIC_SIGNUP_CODE);
+     return;
+    }
     say('tt-gate-status',err?.status===429?'Bạn đã nhập sai quá 5 lần. Vui lòng thử lại sau 30 phút.':'Mã truy cập chưa đúng hoặc chưa vượt xác minh bảo mật.');
    }finally{setGateLoading(false);}
+   return;
+  }
+  if(upperCode===DEFAULT_PUBLIC_SIGNUP_CODE){
+   redirectSignupCodeToTab(DEFAULT_PUBLIC_SIGNUP_CODE);
    return;
   }
   if(!/^[A-Za-z0-9_-]{24,160}$/.test(code)){say('tt-gate-status','Mã truy cập cần dài từ 24 đến 160 ký tự (trên tên miền ctv.timestravel.vn hỗ trợ mã ngắn từ 4 ký tự).');return;}
@@ -808,21 +1329,30 @@ export async function initP5(opts={}){
   e.preventDefault();
   const f=e.currentTarget,isCreate=e.submitter?.value==='create',pw=text(f,'password'),email=text(f,'email');
   const remember=$('p5-auth-remember')?.checked!==false;
+  if(isCreate){
+   if($('p5-account')?.open)$('p5-account').close();
+   if($('tt-gate-signup')&&email)set($('tt-gate-signup'),'email',email);
+   showGateTab('signup',{preserveStatus:true});
+   syncGate();
+   say('tt-gate-status','Vui lòng nhập Mã đăng ký (VD: TIMES160120), SĐT Việt Nam và xác thực OTP để đăng ký tài khoản CTV.');
+   set(f,'password','');
+   return;
+  }
   say('p5-account-status','Đang xác thực…');
   try{
-   if(isCreate){
-    await client.signUp(email,pw,{remember});
-    if(client.isDemo){await currentProfile();say('p5-account-status','[Chế độ mẫu] Đã tạo tài khoản CTV thử nghiệm & tự ghi nhớ đăng nhập.');}
-    else say('p5-account-status','Đã yêu cầu email xác minh. Hãy mở email rồi quay lại hoàn tất hồ sơ.');
-   } else {
-    await client.signIn(email,pw,{remember});
+   await client.signIn(email,pw,{remember});
+   const acc=await resolveAdminAccess({forceRefresh:false});
+   const approved=isCtvAccountApproved(acc.ctvAccount,acc);
+   if(approved){
     await currentProfile();
     say('p5-account-status',remember?'Đăng nhập thành công. Phiên đã được lưu trên thiết bị này.':'Đăng nhập thành công (chỉ lưu trong phiên hiện tại).');
+   }else{
+    if($('p5-account')?.open)$('p5-account').close();
    }
    state();
    const id=signedLink();
-   if(profile&&id)openOrder(id);
-   else if(profile&&client.config.workflow){$('p5-account').close();await dashboard({range:'today'});}
+   if(approved&&profile&&id)openOrder(id);
+   else if(approved&&profile&&client.config.workflow){$('p5-account').close();await dashboard({range:'today'});}
   }catch(err){say('p5-account-status',authError(err));}
   finally{set(f,'password','');}
  };

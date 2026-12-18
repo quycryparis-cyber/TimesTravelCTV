@@ -10,12 +10,15 @@ import {
   verifyHmacToken,
   parseCtvCodesConfig,
   mintFirebaseCustomToken,
+  getCachedGoogleSaAccessToken,
+  parseFirestoreDoc,
   buildSessionCookieHeader,
   jsonResponse
 } from '../_lib/edgeAuth.js';
 
 export async function onRequestPost(context) {
   const { request, env } = context;
+  const fetcher = context.fetcher || fetch;
   const cookies = parseCookies(request.headers.get('Cookie') || '');
   const rawToken = cookies[SESSION_COOKIE_NAME];
   if (!rawToken) {
@@ -30,6 +33,18 @@ export async function onRequestPost(context) {
     });
   }
 
+  const sessStatus = String(session.approvalStatus || '').trim().toUpperCase();
+  if (
+    session.approved === false
+    || session.ctvAccess === false
+    || session.ctvApproved === false
+    || ['PENDING_APPROVAL', 'REJECTED'].includes(sessStatus)
+  ) {
+    return jsonResponse({ ok: false, error: 'ACCOUNT_PENDING_APPROVAL' }, 403, {
+      'Set-Cookie': buildSessionCookieHeader('', { clear: true })
+    });
+  }
+
   const cfg = parseCtvCodesConfig(env.CTV_CODES_JSON);
   if (Number(session.epoch || 0) < Number(cfg.epoch || 1)) {
     return jsonResponse({ ok: false, error: 'EPOCH_REVOKED' }, 401, {
@@ -37,11 +52,38 @@ export async function onRequestPost(context) {
     });
   }
 
+  // For personal CTV sessions (not group short-codes), re-verify Firestore approval status if SA + fetcher are configured
+  const isPersonal = session.kind === 'personal' || (!String(session.uid).startsWith('ctv_code_') && session.group === 'personal');
+  if (isPersonal && env.FB_SA_CLIENT_EMAIL && env.FB_SA_PRIVATE_KEY && (context.fetcher || env.FB_PROJECT_ID || env.FIREBASE_PROJECT_ID)) {
+    try {
+      const projectId = env.FB_PROJECT_ID || env.FIREBASE_PROJECT_ID || 'timestravelctv';
+      const saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+      const fsRes = await fetcher(
+        `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/portal_ctv_accounts/${encodeURIComponent(session.uid)}`,
+        { headers: { Authorization: `Bearer ${saToken}` } }
+      );
+      if (fsRes.ok) {
+        const ctvDoc = parseFirestoreDoc(await fsRes.json().catch(() => null));
+        const liveStatus = String(ctvDoc?.approvalStatus || '').trim().toUpperCase();
+        if (ctvDoc && liveStatus && liveStatus !== 'APPROVED') {
+          return jsonResponse({ ok: false, error: 'ACCOUNT_PENDING_APPROVAL', approvalStatus: liveStatus }, 403, {
+            'Set-Cookie': buildSessionCookieHeader('', { clear: true })
+          });
+        }
+      }
+    } catch {
+      // Transient Firestore/OAuth network hiccup -> keep valid signed 90-day session alive
+    }
+  }
+
   const customToken = await mintFirebaseCustomToken(env, session.uid, {
-    role: 'ctv',
+    role: String(session.role || 'ctv'),
     ctvAccess: true,
+    ctvApproved: true,
+    approvalStatus: 'APPROVED',
     group: session.group,
-    epoch: Number(cfg.epoch || 1)
+    epoch: Number(cfg.epoch || 1),
+    ...(session.email ? { email: String(session.email).toLowerCase() } : {})
   });
 
   return jsonResponse({
@@ -49,7 +91,8 @@ export async function onRequestPost(context) {
     customToken,
     vaultKey: env.CTV_VAULT_KEY || '',
     group: session.group,
-    epoch: Number(cfg.epoch || 1)
+    epoch: Number(cfg.epoch || 1),
+    ...(isPersonal ? { kind: 'personal', uid: session.uid, email: session.email || '' } : {})
   });
 }
 

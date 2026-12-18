@@ -138,6 +138,25 @@ function parseJsonField(doc, fallback) {
   }
 }
 
+const DANANG_CANONICAL_ADDRESS = '485 Trần Hưng Đạo, Phường An Hải, Đà Nẵng';
+
+function normalizeEdgeDirectory(dir) {
+  if (!dir || typeof dir !== 'object') return dir;
+  if (!Array.isArray(dir.offices)) return dir;
+  const offices = dir.offices.map((off) => {
+    if (!off || typeof off !== 'object') return off;
+    const city = String(off.city || '').trim();
+    const addr = String(off.address || '').trim();
+    const isDaNang = /đà\s*nẵng|da\s*nang/i.test(city) || /trần\s*hưng\s*đạo|tran\s*hung\s*dao/i.test(addr);
+    if (!isDaNang) return { ...off };
+    if (/^465\s+trần\s*hưng\s*đạo/i.test(addr) || /^465\s+tran\s*hung\s*dao/i.test(addr)) {
+      return { ...off, address: DANANG_CANONICAL_ADDRESS };
+    }
+    return { ...off };
+  });
+  return { ...dir, offices };
+}
+
 function cleanRev(raw) {
   return String(raw || '').replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 64);
 }
@@ -163,7 +182,11 @@ export async function onRequestGet(context) {
   const auth = await authenticateEdgeReader(request, env, fetcher);
   const requiresStrictAuth = ['index', 'hotel_full', 'hotel', 'media'].includes(type);
   if (requiresStrictAuth && !auth.ok) {
-    return jsonResponse({ ok: false, error: 'AUTH_REQUIRED' }, 401);
+    const isPending = auth.status === 403;
+    return jsonResponse(
+      { ok: false, error: isPending ? 'ACCOUNT_PENDING_APPROVAL' : 'AUTH_REQUIRED' },
+      isPending ? 403 : 401
+    );
   }
   if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
     return jsonResponse({ ok: false, error: 'EDGE_SA_NOT_CONFIGURED' }, 503);
@@ -257,7 +280,8 @@ export async function onRequestGet(context) {
           const [designDoc, dealsDoc, invDoc, ltDoc, tkDoc, incDoc, privDirDoc, pubDirDoc, alSyncDoc, alVisDocs] = await Promise.all(reads);
           const privDir = auth.ok ? parseJsonField(privDirDoc, null) : null;
           const pubDir = auth.ok ? parseJsonField(pubDirDoc, null) : null;
-          const directory = (privDir && Array.isArray(privDir.staff) && privDir.staff.length) ? privDir : pubDir;
+          const rawDirectory = (privDir && Array.isArray(privDir.staff) && privDir.staff.length) ? privDir : pubDir;
+          const directory = normalizeEdgeDirectory(rawDirectory);
           const alVisMap = {};
           for (const d of (alVisDocs || [])) {
             const fid = d.fields.fundId || d.id;
