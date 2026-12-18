@@ -11,7 +11,7 @@ export const DEFAULT_COMPANY_DIRECTORY = Object.freeze({
   offices: [
     { city: 'Hà Nội', address: '415 Nguyễn Khang, Cầu Giấy, Hà Nội' },
     { city: 'Phú Thọ', address: 'LA18 Khu đô thị Thương Mại Việt Trì, Phú Thọ' },
-    { city: 'Đà Nẵng', address: '465 Trần Hưng Đạo, Phường An Hải, Đà Nẵng' }
+    { city: 'Đà Nẵng', address: '485 Trần Hưng Đạo, Phường An Hải, Đà Nẵng' }
   ],
   quickDesk: [
     { label: 'Phản ánh chất lượng dịch vụ', contact: 'Ms. Linh', phone: '0969.024.222' },
@@ -90,6 +90,69 @@ export const DEFAULT_INCENTIVES = Object.freeze({
 });
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+export const DEFAULT_PUBLIC_SIGNUP_CODE = 'TIMES160120';
+
+export const QUOTE_STATUS = Object.freeze({
+  INVALID_DATE_RANGE: 'INVALID_DATE_RANGE',
+  BLACKOUT_DATES: 'BLACKOUT_DATES',
+  NO_RATE_FOR_DATES: 'NO_RATE_FOR_DATES',
+  CAPACITY_EXCEEDED: 'CAPACITY_EXCEEDED',
+  MANDATORY_SURCHARGE_UNCONFIRMED: 'MANDATORY_SURCHARGE_UNCONFIRMED',
+  CHILD_SURCHARGE_UNCONFIRMED: 'CHILD_SURCHARGE_UNCONFIRMED',
+  FULL_PACKAGE_READY: 'FULL_PACKAGE_READY'
+});
+
+export const AUTH_APPROVAL_STATUS = Object.freeze({
+  APPROVED: 'APPROVED',
+  PENDING_APPROVAL: 'PENDING_APPROVAL',
+  REJECTED: 'REJECTED'
+});
+
+const DANANG_CANONICAL_ADDRESS = '485 Trần Hưng Đạo, Phường An Hải, Đà Nẵng';
+
+export function sanitizeCompanyDirectory(dir) {
+  if (!dir || typeof dir !== 'object') return DEFAULT_COMPANY_DIRECTORY;
+  const rawOffices = Array.isArray(dir.offices) && dir.offices.length
+    ? dir.offices
+    : DEFAULT_COMPANY_DIRECTORY.offices;
+  const offices = rawOffices.map((off) => {
+    if (!off || typeof off !== 'object') return off;
+    const city = String(off.city || '').trim();
+    const addr = String(off.address || '').trim();
+    const isDaNang = /đà\s*nẵng|da\s*nang/i.test(city) || /trần\s*hưng\s*đạo|tran\s*hung\s*dao/i.test(addr);
+    if (!isDaNang) return { ...off };
+    if (/^465\s+trần\s*hưng\s*đạo/i.test(addr) || /^465\s+tran\s*hung\s*dao/i.test(addr)) {
+      return { ...off, address: DANANG_CANONICAL_ADDRESS };
+    }
+    return { ...off };
+  });
+  return { ...dir, offices };
+}
+
+export function isCtvAccountApproved(accountDoc, roleInfo = {}) {
+  if (roleInfo?.isSuperAdmin || roleInfo?.isAdmin || roleInfo?.isStaff) return true;
+  if (roleInfo?.staffRole && ['super_admin', 'admin', 'product_staff', 'sales'].includes(String(roleInfo.staffRole))) {
+    return true;
+  }
+  // Legacy Grace Rule: existing CTV accounts created prior to v6.6 without a portal_ctv_accounts doc or approvalStatus remain approved
+  if (!accountDoc || typeof accountDoc !== 'object') return true;
+  const rawStatus = String(accountDoc.approvalStatus || '').trim().toUpperCase();
+  if (!rawStatus) return true;
+  return rawStatus === AUTH_APPROVAL_STATUS.APPROVED;
+}
+
+export function canUnlockCtvVault(authState = {}) {
+  if (!authState || typeof authState !== 'object') return false;
+  if (authState.isSuperAdmin || authState.isAdmin || authState.isStaff) return true;
+  if (authState.pendingVerify === true) return false;
+  const status = String(authState.approvalStatus || authState.accountDoc?.approvalStatus || '').trim().toUpperCase();
+  if (status === AUTH_APPROVAL_STATUS.PENDING_APPROVAL || status === AUTH_APPROVAL_STATUS.REJECTED) {
+    return false;
+  }
+  if (authState.ctvAccess === false || authState.ctvApproved === false) return false;
+  if (authState.accountDoc) return isCtvAccountApproved(authState.accountDoc, authState);
+  return Boolean(authState.uid || authState.hasValidAccessCode);
+}
 
 export function classifyStaffGroup(member) {
   const role = String(member?.role || '').toLowerCase();
@@ -418,15 +481,29 @@ export class FirestoreCatalog {
   }
 
   /* ===== CTV Type 2 Accounts (Self-register -> PENDING_APPROVAL -> Assigned to Sales) ===== */
-  async createCtvAccount(uid, { email, fullName, phone, area = '' }, idToken) {
+  async createCtvAccount(uid, {
+    email,
+    fullName,
+    phone,
+    area = '',
+    inviteCode = '',
+    otpVerified = false,
+    otpChannel = '',
+    otpFallbackManual = false
+  }, idToken) {
     if (!uid || !idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
     const now = new Date().toISOString();
+    const cleanCode = String(inviteCode || '').trim().toUpperCase();
     const payload = {
       uid: String(uid),
       email: String(email || '').trim().toLowerCase(),
       fullName: String(fullName || '').trim(),
       phone: String(phone || '').trim(),
       area: String(area || '').trim(),
+      inviteCode: cleanCode,
+      otpVerified: Boolean(otpVerified),
+      otpChannel: String(otpChannel || '').trim(),
+      otpFallbackManual: Boolean(otpFallbackManual),
       approvalStatus: 'PENDING_APPROVAL',
       assignedSalesEmail: '',
       assignedSalesName: '',
@@ -467,13 +544,93 @@ export class FirestoreCatalog {
         fullName: String(f.fullName || ''),
         phone: String(f.phone || ''),
         area: String(f.area || ''),
+        inviteCode: String(f.inviteCode || ''),
+        otpVerified: Boolean(f.otpVerified),
+        otpChannel: String(f.otpChannel || ''),
+        otpFallbackManual: Boolean(f.otpFallbackManual),
         approvalStatus: String(f.approvalStatus || 'PENDING_APPROVAL'),
         assignedSalesEmail: String(f.assignedSalesEmail || ''),
         assignedSalesName: String(f.assignedSalesName || ''),
+        approvedBy: String(f.approvedBy || ''),
+        approvedAt: String(f.approvedAt || ''),
         createdAt: String(f.createdAt || ''),
         updatedAt: String(f.updatedAt || '')
       };
     }).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  async validateCtvInviteCode(rawCode, idToken = null) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!code) return { valid: false, reason: 'EMPTY_CODE' };
+    if (code === DEFAULT_PUBLIC_SIGNUP_CODE) {
+      return { valid: true, code, kind: 'SHARED_SIGNUP', label: 'Mã đăng ký CTV chung Times Travel' };
+    }
+    if (!/^[A-Z0-9_-]{4,32}$/.test(code)) {
+      return { valid: false, reason: 'INVALID_FORMAT' };
+    }
+    try {
+      const doc = await this._getDoc(`portal_ctv_invites/${encodeURIComponent(code)}`, idToken);
+      if (!doc) return { valid: false, reason: 'NOT_FOUND' };
+      if (doc.active === false || String(doc.status || 'ACTIVE').toUpperCase() === 'REVOKED') {
+        return { valid: false, reason: 'REVOKED' };
+      }
+      if (doc.expiresAt && Number.isFinite(Date.parse(String(doc.expiresAt))) && Date.now() > Date.parse(String(doc.expiresAt))) {
+        return { valid: false, reason: 'EXPIRED' };
+      }
+      const maxUses = Number(doc.maxUses || 0);
+      const usedCount = Number(doc.usedCount || 0);
+      if (maxUses > 0 && usedCount >= maxUses) {
+        return { valid: false, reason: 'MAX_USES_REACHED' };
+      }
+      return {
+        valid: true,
+        code,
+        kind: 'PERSONAL_INVITE',
+        assignedSalesEmail: String(doc.assignedSalesEmail || ''),
+        assignedSalesName: String(doc.assignedSalesName || ''),
+        note: String(doc.note || '')
+      };
+    } catch (_) {
+      return { valid: false, reason: 'LOOKUP_UNAVAILABLE' };
+    }
+  }
+
+  async saveCtvInviteCode({ code, note = '', assignedSalesEmail = '', assignedSalesName = '', maxUses = 0, expiresAt = '', active = true }, idToken) {
+    if (!idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+    const clean = String(code || '').trim().toUpperCase();
+    if (!/^[A-Z0-9_-]{4,32}$/.test(clean)) throw Error('INVALID_INVITE_CODE');
+    const now = new Date().toISOString();
+    const payload = {
+      code: clean,
+      note: String(note || '').trim(),
+      assignedSalesEmail: String(assignedSalesEmail || '').trim().toLowerCase(),
+      assignedSalesName: String(assignedSalesName || '').trim(),
+      maxUses: Math.max(0, Number(maxUses || 0)),
+      expiresAt: String(expiresAt || '').trim(),
+      active: active !== false,
+      status: active !== false ? 'ACTIVE' : 'REVOKED',
+      updatedAt: now
+    };
+    await this._patchDoc(`portal_ctv_invites/${encodeURIComponent(clean)}`, payload, idToken);
+    return payload;
+  }
+
+  async listCtvInviteCodes(idToken) {
+    if (!idToken) return [];
+    try {
+      const res = await this.fetcher(`${this.base}/portal_ctv_invites?pageSize=100`, {
+        method: 'GET',
+        headers: { Authorization: 'Bearer ' + idToken },
+        mode: 'cors',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(this.signalMs)
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return (data.documents || []).map(parseDocFields).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    } catch (_) {
+      return [];
+    }
   }
 
   async updateCtvAccount(uid, patch, idToken) {
@@ -733,6 +890,7 @@ export class FirestoreCatalog {
         const remoteStamp = uni?.publicStamp || await this.fetchPublicStamp();
         stamp = remoteStamp;
         if (cached && cached.payload && remoteStamp?.publicHash && cached.hash === remoteStamp.publicHash && (!tok || cached.authed === true)) {
+          cached.payload.directory = sanitizeCompanyDirectory(cached.payload.directory || DEFAULT_COMPANY_DIRECTORY);
           if (uni?.allotmentSync || uni?.allotmentVisibility) {
             cached.payload._edgeAllotment = { sync: uni.allotmentSync || null, visibility: uni.allotmentVisibility || null };
           }
@@ -762,7 +920,7 @@ export class FirestoreCatalog {
         tickets: Array.isArray(edgeBundle.tickets) && edgeBundle.tickets.length ? edgeBundle.tickets : [...DEFAULT_TICKETS],
         incentives: edgeBundle.incentives && typeof edgeBundle.incentives === 'object' ? { ...DEFAULT_INCENTIVES, ...edgeBundle.incentives } : { ...DEFAULT_INCENTIVES },
         flights: Array.isArray(edgeBundle.landtours) ? edgeBundle.landtours : [],
-        directory: (edgeBundle.directory && Array.isArray(edgeBundle.directory.staff) && edgeBundle.directory.staff.length) ? edgeBundle.directory : DEFAULT_COMPANY_DIRECTORY,
+        directory: sanitizeCompanyDirectory((edgeBundle.directory && Array.isArray(edgeBundle.directory.staff) && edgeBundle.directory.staff.length) ? edgeBundle.directory : DEFAULT_COMPANY_DIRECTORY),
         _edgeAllotment: { sync: edgeBundle.allotmentSync || uniStamp?.allotmentSync || null, visibility: edgeBundle.allotmentVisibility || uniStamp?.allotmentVisibility || null }
       };
       if (idbCache && stamp?.publicHash) {
@@ -812,7 +970,7 @@ export class FirestoreCatalog {
       tickets: Array.isArray(tickets) && tickets.length ? tickets : [...DEFAULT_TICKETS],
       incentives: incentives && typeof incentives === 'object' ? { ...DEFAULT_INCENTIVES, ...incentives } : { ...DEFAULT_INCENTIVES },
       flights: Array.isArray(landtours) ? landtours : [],
-      directory: (directory && Array.isArray(directory.staff) && directory.staff.length) ? directory : DEFAULT_COMPANY_DIRECTORY
+      directory: sanitizeCompanyDirectory((directory && Array.isArray(directory.staff) && directory.staff.length) ? directory : DEFAULT_COMPANY_DIRECTORY)
     };
     if (idbCache && stamp?.publicHash) {
       idbCache.put('public', { key: 'bundle', hash: stamp.publicHash, authed: Boolean(tok), payload: bundle }).catch(() => {});
@@ -1059,9 +1217,33 @@ export class FirestoreCatalog {
   }
 
   async saveDirectory(directory, idToken) {
+    const clean = sanitizeCompanyDirectory(directory);
     const now = new Date().toISOString();
-    await this._patchDoc('portal_public/directory', { updatedAt: now, json: JSON.stringify(directory) }, idToken);
-    return directory;
+    await this._patchDoc('portal_public/directory', { updatedAt: now, json: JSON.stringify(clean) }, idToken);
+    return clean;
+  }
+
+  async patchDesignSection(sectionKey, partialValue, idToken) {
+    if (!sectionKey || !idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+    let current = null;
+    try {
+      const doc = await this._getDoc('portal_public/design', idToken);
+      if (doc && typeof doc.json === 'string') current = JSON.parse(doc.json);
+    } catch (_) {}
+    const base = (current && typeof current === 'object')
+      ? current
+      : { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], homeBanners: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
+    const next = { ...base };
+    if (sectionKey && typeof sectionKey === 'object') {
+      Object.assign(next, sectionKey);
+    } else {
+      next[String(sectionKey)] = partialValue;
+    }
+    next.designRev = Math.max(1, Number(base.designRev || 0)) + 1;
+    next.updatedAt = new Date().toISOString();
+    await this._patchDoc('portal_public/design', { updatedAt: next.updatedAt, json: JSON.stringify(next) }, idToken);
+    await this.bumpPublicStamp(idToken, 'design');
+    return next;
   }
 
   async saveDesign(design, idToken) {

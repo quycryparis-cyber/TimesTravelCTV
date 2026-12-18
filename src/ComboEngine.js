@@ -1,0 +1,768 @@
+/* Times Travel CTV v6.6.0 — Pure JS Combo Pricing, Per-Person Allocation & Profit Isolation Engine (Mục 18 Thẻ 8)
+ * Zero-DOM, Zero-Emoji, Zero-CDN, 0-KB CTV bundle safe.
+ *
+ * Locked Architecture v2.0 Rules:
+ * 1. Exact-First Package Division: if T % N === 0 -> single exact integer quotient u = T / N.
+ *    If T % N !== 0 -> Euclidean split with step S = (T % 1000 === 0 ? 1000 : 1) so sum(count * unitPrice) === T.
+ * 2. Default bearer for Transfer & Package Services: 'adults' (with 1-tap toggle to 'adults_children').
+ * 3. Blank manual price on active flight/transfer/service -> MISSING_REQUIRED_INPUT (NEVER coerced to 0).
+ * 4. Infant (<2y) shows 'Miễn phí' ONLY when final selling price (after infant profit) === 0.
+ * 5. Sanitized Client Payload strips all base CTV costs and profit figures (0 profit/NET leakage).
+ */
+
+export const COMBO_QUOTE_STATUS = Object.freeze({
+  READY_CLIENT_QUOTE: 'READY_CLIENT_QUOTE',
+  NEEDS_ADULT_PROFIT: 'NEEDS_ADULT_PROFIT',
+  MISSING_REQUIRED_INPUT: 'MISSING_REQUIRED_INPUT',
+  STALE_MANUAL_INPUT_REVIEW: 'STALE_MANUAL_INPUT_REVIEW',
+  AGE_BRACKET_CROSSOVER_NEEDS_SALES: 'AGE_BRACKET_CROSSOVER_NEEDS_SALES',
+  ROOM_PRICE_INCOMPLETE: 'ROOM_PRICE_INCOMPLETE',
+  INVALID_PAX_STRUCTURE: 'INVALID_PAX_STRUCTURE'
+});
+
+/**
+ * Strictly parses VND integer strings such as "3.400.000", "3,400,000", "3 400 000 đ", 3400000.
+ * NEVER truncates trailing zeros! Empty / whitespace -> null (missing, NOT 0).
+ */
+export function parseVndInteger(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0) return null;
+    return Math.round(raw);
+  }
+  const str = String(raw).trim();
+  if (!str) return null;
+  // Reject negative values
+  if (/^-/.test(str)) return null;
+  const cleaned = str
+    .replace(/(?:vnđ|vnd|đ|dong|đồng)\s*$/i, '')
+    .trim();
+  if (!cleaned) return null;
+  // Allow digits separated by thousand separators (., or space)
+  if (!/^\d[\d.,\s]*$/.test(cleaned)) return null;
+  const digitsOnly = cleaned.replace(/[.,\s]/g, '');
+  if (!/^\d+$/.test(digitsOnly)) return null;
+  const val = Number(digitsOnly);
+  if (!Number.isSafeInteger(val) || val < 0) return null;
+  return val;
+}
+
+export function formatVndDisplay(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '';
+  return `${Math.round(n).toLocaleString('vi-VN').replace(/,/g, '.')}đ`;
+}
+
+/**
+ * Computes exact age in whole years on a given ISO date (YYYY-MM-DD),
+ * classifying into 'adult' (>=12), 'child' (2 to <12), or 'infant' (<2).
+ */
+export function computeAgeOnIsoDate(dobIso, refIso) {
+  const mDob = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dobIso || '').trim());
+  const mRef = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(refIso || '').trim());
+  if (!mDob || !mRef) return null;
+  const dy = Number(mDob[1]), dm = Number(mDob[2]), dd = Number(mDob[3]);
+  const ry = Number(mRef[1]), rm = Number(mRef[2]), rd = Number(mRef[3]);
+  let age = ry - dy;
+  if (rm < dm || (rm === dm && rd < dd)) age -= 1;
+  if (age < 0) return null;
+  return age;
+}
+
+export function classifyFlightAgeBand(ageYears) {
+  if (!Number.isFinite(ageYears) || ageYears < 0) return null;
+  if (ageYears < 2) return 'infant';
+  if (ageYears < 12) return 'child';
+  return 'adult';
+}
+
+/**
+ * Checks whether any passenger with a DOB crosses the 2-year or 12-year bracket
+ * between outboundDate and returnDate.
+ */
+export function detectFlightAgeBracketCrossovers(passengerDobs = [], outboundDate = '', returnDate = '') {
+  const warnings = [];
+  if (!outboundDate || !returnDate || !Array.isArray(passengerDobs)) return warnings;
+  passengerDobs.forEach((entry, idx) => {
+    const dob = typeof entry === 'string' ? entry : entry?.dob;
+    const label = (typeof entry === 'object' && entry?.label) ? entry.label : `Hành khách #${idx + 1}`;
+    const outAge = computeAgeOnIsoDate(dob, outboundDate);
+    const retAge = computeAgeOnIsoDate(dob, returnDate);
+    if (outAge === null || retAge === null) return;
+    const outBand = classifyFlightAgeBand(outAge);
+    const retBand = classifyFlightAgeBand(retAge);
+    if (outBand !== retBand) {
+      warnings.push({
+        index: idx,
+        label,
+        dob,
+        outboundAge: outAge,
+        returnAge: retAge,
+        outboundBand: outBand,
+        returnBand: retBand,
+        message: `${label} (${dob}) chuyển nhóm tuổi giữa chiều đi (${outAge} tuổi) và chiều về (${retAge} tuổi) — cần Sales xác minh quy định hãng bay trước khi chốt.`
+      });
+    }
+  });
+  return warnings;
+}
+
+/**
+ * Builds a deterministic signature of stay/flight/pax structural parameters
+ * so the UI/Engine can detect when manual flight/transfer quotes become stale.
+ */
+export function createComboInputSignature({
+  hotelId = '',
+  fromDate = '',
+  toDate = '',
+  rooms = [],
+  flight = null,
+  transfer = null
+} = {}) {
+  const roomSig = (Array.isArray(rooms) ? rooms : []).map((r) => [
+    String(r?.roomName || r?.roomId || ''),
+    Number(r?.adults || 0),
+    Array.isArray(r?.children) ? r.children.map((c) => `${c?.age ?? ''}:${c?.dob ?? ''}`).join(',') : Number(r?.childCount || 0),
+    Number(r?.infants || 0)
+  ].join('|')).join(';');
+  const flightSig = flight?.enabled
+    ? [
+      String(flight.route || ''),
+      String(flight.outboundDate || fromDate || ''),
+      String(flight.returnDate || toDate || ''),
+      String(flight.tripType || 'roundtrip')
+    ].join('|')
+    : 'no-flight';
+  const transferSig = transfer?.enabled
+    ? [String(transfer.direction || 'roundtrip'), String(transfer.route || '')].join('|')
+    : 'no-transfer';
+  return `${hotelId}::${fromDate}..${toDate}::[${roomSig}]::(${flightSig})::(${transferSig})`;
+}
+
+/**
+ * Exact-First + Euclidean Step Allocation across N individual bearers.
+ * Returns an array of length N with exact integer shares whose sum === totalAmount.
+ * - When totalAmount % N === 0: every bearer receives exact integer totalAmount / N.
+ * - When totalAmount % N !== 0: step S = (totalAmount % 1000 === 0 ? 1000 : 1);
+ *   first (N - rem) bearers receive base * S, last rem bearers receive (base + 1) * S.
+ */
+export function splitPackageExactShares(totalAmount, count) {
+  const T = Math.round(Number(totalAmount || 0));
+  const N = Math.floor(Number(count || 0));
+  if (N <= 0) return [];
+  if (T === 0) return new Array(N).fill(0);
+  if (T % N === 0) {
+    return new Array(N).fill(T / N);
+  }
+  const step = T % 1000 === 0 ? 1000 : 1;
+  const units = Math.round(T / step);
+  const baseUnits = Math.floor(units / N);
+  const rem = units % N;
+  const shares = [];
+  for (let i = 0; i < N - rem; i++) shares.push(baseUnits * step);
+  for (let i = 0; i < rem; i++) shares.push((baseUnits + 1) * step);
+  return shares;
+}
+
+/**
+ * Normalizes room list into individual passenger slots (`adult`, `child`, `infant`)
+ * while respecting per-room base costs and individual child surcharges.
+ *
+ * Each room object supports:
+ *   {
+ *     id, roomName,
+ *     adults: number,               // NOT defaulted to 2 if explicitly provided (e.g. 1 or 3)
+ *     roomCost: number|string,      // total CTV room cost for this room across stay
+ *     roomStatus: 'READY'|'MISSING',
+ *     children: [{ age, dob, roomSurcharge, chargedAsAdult }] (or childCount + childRoomSurchargeTotal),
+ *     infants: number | [{ dob, roomSurcharge }]
+ *   }
+ */
+function buildPassengerSlots(roomsInput = []) {
+  const rooms = Array.isArray(roomsInput) ? roomsInput : [];
+  const pax = [];
+  const missingFields = [];
+  let roomIncomplete = false;
+
+  rooms.forEach((rm, rIdx) => {
+    const roomIndex = rIdx + 1;
+    const roomLabel = String(rm?.roomName || `Phòng ${roomIndex}`).trim();
+    const adultsCount = Math.max(0, Math.floor(Number(rm?.adults ?? 0)));
+
+    // Normalize children list
+    let childEntries = [];
+    if (Array.isArray(rm?.children)) {
+      childEntries = rm.children.map((c, cIdx) => ({
+        label: c?.label || `Trẻ em ${cIdx + 1} (${roomLabel})`,
+        age: c?.age !== undefined && c?.age !== '' && c?.age !== null ? Number(c.age) : null,
+        dob: String(c?.dob || ''),
+        roomSurcharge: parseVndInteger(c?.roomSurcharge ?? 0),
+        surchargeUnconfirmed: Boolean(c?.surchargeUnconfirmed),
+        chargedAsAdult: Boolean(c?.chargedAsAdult)
+      }));
+    } else {
+      const cCount = Math.max(0, Math.floor(Number(rm?.childCount ?? 0)));
+      const totalChildSur = parseVndInteger(rm?.childRoomSurcharge ?? 0) ?? 0;
+      const perChildShares = cCount > 0 ? splitPackageExactShares(totalChildSur, cCount) : [];
+      for (let i = 0; i < cCount; i++) {
+        childEntries.push({
+          label: `Trẻ em ${i + 1} (${roomLabel})`,
+          age: 6,
+          dob: '',
+          roomSurcharge: perChildShares[i] || 0,
+          surchargeUnconfirmed: Boolean(rm?.childSurchargeUnconfirmed),
+          chargedAsAdult: false
+        });
+      }
+    }
+
+    // Normalize infants list
+    let infantEntries = [];
+    if (Array.isArray(rm?.infants)) {
+      infantEntries = rm.infants.map((inf, iIdx) => ({
+        label: inf?.label || `Em bé ${iIdx + 1} (${roomLabel})`,
+        dob: String(inf?.dob || ''),
+        roomSurcharge: parseVndInteger(inf?.roomSurcharge ?? 0) ?? 0
+      }));
+    } else {
+      const iCount = Math.max(0, Math.floor(Number(rm?.infants ?? rm?.infantCount ?? 0)));
+      const infSurTotal = parseVndInteger(rm?.infantRoomSurcharge ?? 0) ?? 0;
+      const infShares = iCount > 0 ? splitPackageExactShares(infSurTotal, iCount) : [];
+      for (let i = 0; i < iCount; i++) {
+        infantEntries.push({
+          label: `Em bé ${i + 1} (${roomLabel})`,
+          dob: '',
+          roomSurcharge: infShares[i] || 0
+        });
+      }
+    }
+
+    const hasRoom = Boolean(rm?.enabled !== false && (rm?.hasRoom !== false));
+    let parsedRoomCost = 0;
+    if (hasRoom) {
+      if (rm?.roomStatus && rm.roomStatus !== 'READY' && rm.roomStatus !== 'EXACT' && rm.roomStatus !== 'FULL_PACKAGE_READY') {
+        roomIncomplete = true;
+      }
+      const rc = parseVndInteger(rm?.roomCost);
+      if (rc === null) {
+        roomIncomplete = true;
+        missingFields.push({ code: `room_${roomIndex}_cost`, message: `${roomLabel}: Chưa có giá phòng hợp lệ cho toàn kỳ lưu trú.` });
+      } else {
+        parsedRoomCost = rc;
+      }
+    }
+
+    // Bearers of this room's base roomCost: adults + any child explicitly chargedAsAdult (or children occupying a child-only room)
+    const adultRoomBearers = adultsCount + childEntries.filter((c) => c.chargedAsAdult).length;
+    const effectiveBearers = adultRoomBearers > 0 ? adultRoomBearers : childEntries.length;
+    if (hasRoom && parsedRoomCost > 0 && effectiveBearers === 0) {
+      missingFields.push({ code: `room_${roomIndex}_bearers`, message: `${roomLabel}: Cần có khách chịu chi phí phòng.` });
+    }
+    const roomShares = effectiveBearers > 0 ? splitPackageExactShares(parsedRoomCost, effectiveBearers) : [];
+    let shareCursor = 0;
+
+    for (let a = 0; a < adultsCount; a++) {
+      const share = roomShares[shareCursor++] || 0;
+      const adjusted = roomShares.length > 1 && share !== roomShares[0];
+      pax.push({
+        group: 'adult',
+        roomIndex,
+        roomLabel,
+        dob: '',
+        baseCost: share,
+        hasPackageAdjustment: adjusted
+      });
+    }
+
+    for (const ch of childEntries) {
+      if (ch.surchargeUnconfirmed || ch.roomSurcharge === null) {
+        roomIncomplete = true;
+        missingFields.push({ code: `room_${roomIndex}_child_surcharge`, message: `${roomLabel}: Chưa xác định phụ thu phòng của trẻ em.` });
+      }
+      let base = ch.roomSurcharge || 0;
+      let adjusted = false;
+      if (ch.chargedAsAdult || adultRoomBearers === 0) {
+        const sh = roomShares[shareCursor++] || 0;
+        base += sh;
+        adjusted = roomShares.length > 1 && sh !== roomShares[0];
+      }
+      pax.push({
+        group: 'child',
+        roomIndex,
+        roomLabel,
+        age: ch.age,
+        dob: ch.dob,
+        baseCost: base,
+        hasPackageAdjustment: adjusted
+      });
+    }
+
+    for (const inf of infantEntries) {
+      pax.push({
+        group: 'infant',
+        roomIndex,
+        roomLabel,
+        age: 1,
+        dob: inf.dob,
+        baseCost: inf.roomSurcharge || 0,
+        hasPackageAdjustment: false
+      });
+    }
+  });
+
+  return { pax, missingFields, roomIncomplete };
+}
+
+/**
+ * Main Combo Calculation Entry Point.
+ */
+export function computeComboQuote(input = {}) {
+  const rooms = Array.isArray(input.rooms) ? input.rooms : [];
+  const { pax, missingFields, roomIncomplete } = buildPassengerSlots(rooms);
+
+  const adults = pax.filter((p) => p.group === 'adult');
+  const children = pax.filter((p) => p.group === 'child');
+  const infants = pax.filter((p) => p.group === 'infant');
+
+  if (pax.length === 0) {
+    return {
+      status: COMBO_QUOTE_STATUS.INVALID_PAX_STRUCTURE,
+      isCombo: false,
+      canFinalizeClientQuote: false,
+      counts: { adults: 0, children: 0, infants: 0, totalPax: 0 },
+      missingFields: [{ code: 'no_passengers', message: 'Vui lòng nhập ít nhất 1 hành khách.' }],
+      staleFields: [],
+      ageWarnings: [],
+      componentTotals: { room: 0, transfer: 0, flight: 0, services: 0, baseTotal: 0, profitTotal: 0 },
+      perPersonLines: [],
+      grandTotal: null,
+      provisionalHoldNotice: false
+    };
+  }
+
+  let activeAddonCount = 0;
+  const staleFields = [];
+  let hasUnverifiedManualInput = false;
+
+  // Check signature staleness if manual inputs carried a locked signature
+  const currentSignature = createComboInputSignature(input);
+  if (input.lastConfirmedSignature && input.lastConfirmedSignature !== currentSignature) {
+    if (input.transfer?.enabled && !input.transfer?.includedInRoom && !input.transfer?.staleAcknowledged) {
+      staleFields.push({ code: 'transfer_stale', message: 'Thông số lưu trú/khách vừa thay đổi — vui lòng kiểm tra lại tổng tiền Xe đưa đón.' });
+    }
+    if (input.flight?.enabled && !input.flight?.staleAcknowledged) {
+      staleFields.push({ code: 'flight_stale', message: 'Ngày đi/về, chặng bay hoặc cơ cấu khách vừa thay đổi — vui lòng kiểm tra lại giá Vé máy bay.' });
+    }
+  }
+
+  const roomBaseSum = pax.reduce((s, p) => s + p.baseCost, 0);
+
+  // 1. TRANSFER (Xe đưa đón: entered as 1 group total for selected direction, default bearer = 'adults')
+  let transferTotal = 0;
+  const transfer = input.transfer || null;
+  const includedItems = [];
+  if (transfer && transfer.enabled) {
+    activeAddonCount += 1;
+    if (transfer.stale && !transfer.staleAcknowledged) {
+      staleFields.push({ code: 'transfer_stale', message: 'Giá Xe đưa đón cần xác nhận lại sau khi đổi thông số.' });
+    }
+    if (transfer.includedInRoom || transfer.freeConfirmed) {
+      includedItems.push({
+        kind: 'transfer',
+        name: transfer.name || 'Xe đưa đón',
+        note: transfer.includedInRoom ? 'Đã bao gồm trong gói phòng' : 'Miễn phí'
+      });
+    } else {
+      hasUnverifiedManualInput = !transfer.salesVerified;
+      const tVal = parseVndInteger(transfer.totalAmount ?? transfer.amount);
+      if (tVal === null) {
+        missingFields.push({ code: 'transfer_amount', message: 'Xe đưa đón: Vui lòng nhập tổng chi phí xe (hoặc đánh dấu Đã bao gồm).' });
+      } else {
+        transferTotal = tVal;
+        const bearerMode = transfer.bearerMode === 'adults_children' ? 'adults_children' : 'adults';
+        const targets = bearerMode === 'adults_children'
+          ? pax.filter((p) => p.group === 'adult' || p.group === 'child')
+          : (adults.length > 0 ? adults : children);
+        if (targets.length === 0 && tVal > 0) {
+          missingFields.push({ code: 'transfer_bearers', message: 'Xe đưa đón: Không có hành khách thuộc nhóm chịu phí.' });
+        } else {
+          const shares = splitPackageExactShares(tVal, targets.length);
+          targets.forEach((p, idx) => {
+            p.baseCost += shares[idx];
+            if (shares.length > 1 && shares[idx] !== shares[0]) p.hasPackageAdjustment = true;
+          });
+        }
+      }
+    }
+  }
+
+  // 2. FLIGHT (Vé máy bay: per-person for full journey across 3 age bands; blank on active band -> MISSING!)
+  let flightTotal = 0;
+  const flight = input.flight || null;
+  let ageWarnings = [];
+  if (flight && flight.enabled) {
+    activeAddonCount += 1;
+    hasUnverifiedManualInput = hasUnverifiedManualInput || !flight.salesVerified;
+    if (flight.stale && !flight.staleAcknowledged) {
+      staleFields.push({ code: 'flight_stale', message: 'Giá Vé máy bay cần kiểm tra lại sau khi đổi thông số.' });
+    }
+    const dobsFromPax = pax.filter((p) => p.dob).map((p, idx) => ({ dob: p.dob, label: `Khách #${idx + 1}` }));
+    const allDobs = Array.isArray(flight.passengerDobs) && flight.passengerDobs.length ? flight.passengerDobs : dobsFromPax;
+    ageWarnings = detectFlightAgeBracketCrossovers(
+      allDobs,
+      flight.outboundDate || input.fromDate || '',
+      flight.returnDate || input.toDate || ''
+    );
+
+    const checkBand = (groupList, rawFare, freeFlag, code, label) => {
+      if (!groupList.length) return 0;
+      if (freeFlag === true) return 0;
+      const fare = parseVndInteger(rawFare);
+      if (fare === null) {
+        missingFields.push({ code, message: `Vé máy bay (${label}): Chưa nhập đơn giá/người (ô trống không được tính là 0đ).` });
+        return 0;
+      }
+      if (fare === 0 && !flight.allowZeroFareConfirmed && !freeFlag) {
+        // Explicit "0" typed by user is only accepted if confirmed free/included or explicit 0 allowed; Wait:
+        // Spec Part 2: "Bỏ trống là chưa có giá, không phải 0. Chỉ cho giá 0 khi xác nhận miễn phí hoặc đã bao gồm."
+        if (String(rawFare).trim() === '0' && !flight.zeroConfirmed) {
+          missingFields.push({ code: `${code}_zero_unconfirmed`, message: `Vé máy bay (${label}): Giá 0đ cần xác nhận Miễn phí / Đã bao gồm.` });
+          return 0;
+        }
+      }
+      groupList.forEach((p) => { p.baseCost += fare; });
+      return fare * groupList.length;
+    };
+
+    flightTotal += checkBand(adults, flight.adultFare, flight.adultFree, 'flight_adult', 'Người lớn >= 12 tuổi');
+    flightTotal += checkBand(children, flight.childFare, flight.childFree, 'flight_child', 'Trẻ em 2 - < 12 tuổi');
+    flightTotal += checkBand(infants, flight.infantFare, flight.infantFree, 'flight_infant', 'Em bé < 2 tuổi');
+  }
+
+  // 3. EXTRA SERVICES (+ Thêm dịch vụ: unlimited rows, toggleable enabled keeping draft numbers, package vs per_person)
+  let servicesTotal = 0;
+  const services = Array.isArray(input.services) ? input.services : [];
+  const activeServicesSummary = [];
+
+  services.forEach((srv, sIdx) => {
+    if (!srv || srv.enabled === false) return;
+    activeAddonCount += 1;
+    const sName = String(srv.name || `Dịch vụ #${sIdx + 1}`).trim();
+    if (srv.stale && !srv.staleAcknowledged) {
+      staleFields.push({ code: `service_${sIdx}_stale`, message: `${sName}: Cần kiểm tra lại giá sau khi đổi thông số.` });
+    }
+    if (srv.included || srv.includedInRoom) {
+      includedItems.push({ kind: 'service', name: sName, note: srv.note || 'Đã bao gồm' });
+      activeServicesSummary.push({ name: sName, mode: 'included', total: 0, note: srv.note || 'Đã bao gồm' });
+      return;
+    }
+
+    const mode = srv.pricingMode === 'package' ? 'package' : 'per_person';
+    const qty = Math.max(1, Math.floor(Number(srv.quantity || 1)));
+
+    if (mode === 'package') {
+      const pkgPrice = parseVndInteger(srv.packageAmount ?? srv.amount);
+      if (pkgPrice === null) {
+        missingFields.push({ code: `service_${sIdx}_amount`, message: `${sName}: Vui lòng nhập giá gói dịch vụ.` });
+        return;
+      }
+      const lineSum = pkgPrice * qty; // Never multiply by pax count!
+      const bearerMode = srv.bearerMode === 'adults_children' ? 'adults_children' : 'adults';
+      const targets = bearerMode === 'adults_children'
+        ? pax.filter((p) => p.group === 'adult' || p.group === 'child')
+        : (adults.length > 0 ? adults : children);
+      if (targets.length === 0 && lineSum > 0) {
+        missingFields.push({ code: `service_${sIdx}_bearers`, message: `${sName}: Không có khách thuộc nhóm chịu phí gói.` });
+        return;
+      }
+      const shares = splitPackageExactShares(lineSum, targets.length);
+      targets.forEach((p, idx) => {
+        p.baseCost += shares[idx];
+        if (shares.length > 1 && shares[idx] !== shares[0]) p.hasPackageAdjustment = true;
+      });
+      servicesTotal += lineSum;
+      activeServicesSummary.push({ name: sName, mode: 'package', total: lineSum, note: srv.note || '' });
+    } else {
+      // Per-person service: supports separate adultPrice / childPrice / infantPrice OR a shared unitPrice with group flags
+      const useAdult = srv.applyAdults !== false && adults.length > 0;
+      const useChild = Boolean(srv.applyChildren) && children.length > 0;
+      const useInfant = Boolean(srv.applyInfants) && infants.length > 0;
+      let srvSum = 0;
+
+      if (useAdult) {
+        if (!srv.adultFree) {
+          const ap = parseVndInteger(srv.adultPrice ?? srv.amount);
+          if (ap === null) {
+            missingFields.push({ code: `service_${sIdx}_adult`, message: `${sName}: Thiếu đơn giá Người lớn.` });
+          } else {
+            const perPax = ap * qty;
+            adults.forEach((p) => { p.baseCost += perPax; });
+            srvSum += perPax * adults.length;
+          }
+        }
+      }
+      if (useChild) {
+        if (!srv.childFree) {
+          const cp = parseVndInteger(srv.childPrice ?? srv.amount);
+          if (cp === null) {
+            missingFields.push({ code: `service_${sIdx}_child`, message: `${sName}: Thiếu đơn giá Trẻ em.` });
+          } else {
+            const perPax = cp * qty;
+            children.forEach((p) => { p.baseCost += perPax; });
+            srvSum += perPax * children.length;
+          }
+        }
+      }
+      if (useInfant) {
+        if (!srv.infantFree) {
+          const ip = parseVndInteger(srv.infantPrice ?? srv.amount);
+          if (ip === null) {
+            missingFields.push({ code: `service_${sIdx}_infant`, message: `${sName}: Thiếu đơn giá Em bé.` });
+          } else {
+            const perPax = ip * qty;
+            infants.forEach((p) => { p.baseCost += perPax; });
+            srvSum += perPax * infants.length;
+          }
+        }
+      }
+      servicesTotal += srvSum;
+      activeServicesSummary.push({ name: sName, mode: 'per_person', total: srvSum, note: srv.note || '' });
+    }
+  });
+
+  const hasAnyRoom = rooms.some((r) => r && r.enabled !== false && r.hasRoom !== false);
+  const isCombo = Boolean(hasAnyRoom && activeAddonCount > 0);
+
+  // 4. PROFIT ("Cộng lãi" — VND/person/whole trip, NEVER multiplied by nights/legs/services; NO 200k-300k default!)
+  const profitCfg = input.profit || {};
+  const rawProfitAdult = profitCfg.adult;
+  const rawProfitChild = profitCfg.child;
+  const rawProfitInfant = profitCfg.infant;
+
+  const profitAdultVal = parseVndInteger(rawProfitAdult);
+  const hasExplicitAdultProfit = profitAdultVal !== null;
+  const adultMargin = hasExplicitAdultProfit ? profitAdultVal : 0;
+  const childMargin = parseVndInteger(rawProfitChild) ?? 0; // blank = 0 if not entered, or separate child margin
+  const infantMargin = parseVndInteger(rawProfitInfant) ?? 0; // blank = 0
+
+  let profitTotal = 0;
+  pax.forEach((p) => {
+    if (p.group === 'adult') {
+      p.margin = adultMargin;
+    } else if (p.group === 'child') {
+      p.margin = childMargin;
+    } else {
+      p.margin = infantMargin;
+    }
+    p.finalUnitPrice = p.baseCost + p.margin;
+    profitTotal += p.margin;
+  });
+
+  // 5. GROUP PER-PERSON LINES (distinct unit prices in same group split into separate lines so count * unitPrice === lineTotal!)
+  const groupOrder = [
+    { key: 'adult', baseLabel: 'Người lớn', adjustedLabel: 'Người lớn (điều chỉnh chẵn gói)' },
+    { key: 'child', baseLabel: 'Trẻ em (2 - dưới 12 tuổi)', adjustedLabel: 'Trẻ em (điều chỉnh chẵn gói)' },
+    { key: 'infant', baseLabel: 'Em bé (dưới 2 tuổi)', adjustedLabel: 'Em bé (dưới 2 tuổi)' }
+  ];
+
+  const perPersonLines = [];
+  for (const grp of groupOrder) {
+    const members = pax.filter((p) => p.group === grp.key);
+    if (!members.length) continue;
+    const buckets = new Map();
+    for (const m of members) {
+      const bucketKey = `${m.finalUnitPrice}`;
+      if (!buckets.has(bucketKey)) {
+        buckets.set(bucketKey, {
+          group: grp.key,
+          unitPrice: m.finalUnitPrice,
+          count: 0,
+          hasAdjusted: false
+        });
+      }
+      const b = buckets.get(bucketKey);
+      b.count += 1;
+      if (m.hasPackageAdjustment) b.hasAdjusted = true;
+    }
+    const sortedBuckets = Array.from(buckets.values()).sort((a, b) => a.unitPrice - b.unitPrice);
+    sortedBuckets.forEach((b, idx) => {
+      const isFreeInfant = grp.key === 'infant' && b.unitPrice === 0;
+      const useAdjLabel = sortedBuckets.length > 1 && idx > 0 && b.hasAdjusted;
+      perPersonLines.push({
+        group: b.group,
+        label: useAdjLabel ? grp.adjustedLabel : grp.baseLabel,
+        count: b.count,
+        unitPrice: b.unitPrice,
+        lineTotal: b.count * b.unitPrice,
+        isFreeDisplay: isFreeInfant,
+        displayUnitPrice: isFreeInfant ? 'Miễn phí' : formatVndDisplay(b.unitPrice),
+        displayLineTotal: isFreeInfant ? 'Miễn phí' : formatVndDisplay(b.count * b.unitPrice)
+      });
+    });
+  }
+
+  const baseTotal = roomBaseSum + transferTotal + flightTotal + servicesTotal;
+  const computedGrandTotal = perPersonLines.reduce((s, l) => s + l.lineTotal, 0);
+
+  // Determine overall status precedence
+  let status = COMBO_QUOTE_STATUS.READY_CLIENT_QUOTE;
+  if (missingFields.length > 0) {
+    status = COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT;
+  } else if (roomIncomplete) {
+    status = COMBO_QUOTE_STATUS.ROOM_PRICE_INCOMPLETE;
+  } else if (ageWarnings.length > 0) {
+    status = COMBO_QUOTE_STATUS.AGE_BRACKET_CROSSOVER_NEEDS_SALES;
+  } else if (staleFields.length > 0) {
+    status = COMBO_QUOTE_STATUS.STALE_MANUAL_INPUT_REVIEW;
+  } else if (adults.length > 0 && !hasExplicitAdultProfit && input.requireAdultProfitForClientQuote !== false) {
+    status = COMBO_QUOTE_STATUS.NEEDS_ADULT_PROFIT;
+  }
+
+  const canFinalizeClientQuote = status === COMBO_QUOTE_STATUS.READY_CLIENT_QUOTE;
+  const provisionalHoldNotice = Boolean(
+    hasUnverifiedManualInput
+    || (flight && flight.enabled && !flight.salesVerified)
+    || (transfer && transfer.enabled && !transfer.includedInRoom && !transfer.salesVerified)
+  );
+
+  return {
+    status,
+    isCombo,
+    signature: currentSignature,
+    canFinalizeClientQuote,
+    hasExplicitAdultProfit,
+    provisionalHoldNotice,
+    provisionalLabel: provisionalHoldNotice ? 'Tạm tính, chưa giữ chỗ' : '',
+    counts: {
+      adults: adults.length,
+      children: children.length,
+      infants: infants.length,
+      totalPax: pax.length
+    },
+    missingFields,
+    staleFields,
+    ageWarnings,
+    includedItems,
+    activeServicesSummary,
+    componentTotals: {
+      room: roomBaseSum,
+      transfer: transferTotal,
+      flight: flightTotal,
+      services: servicesTotal,
+      baseTotal,
+      profitTotal
+    },
+    perPersonLines,
+    grandTotal: (status === COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT || status === COMBO_QUOTE_STATUS.ROOM_PRICE_INCOMPLETE)
+      ? null
+      : computedGrandTotal
+  };
+}
+
+/**
+ * Strips all internal CTV costs, raw component costs, and profit margins so
+ * client-facing Copy / Zalo / PDF payloads NEVER leak CTV base rates or profit!
+ */
+export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
+  const safeLines = (comboResult?.perPersonLines || []).map((l) => ({
+    group: l.group,
+    label: l.label,
+    count: l.count,
+    unitPrice: comboResult?.canFinalizeClientQuote ? l.unitPrice : null,
+    lineTotal: comboResult?.canFinalizeClientQuote ? l.lineTotal : null,
+    isFreeDisplay: Boolean(l.isFreeDisplay),
+    displayUnitPrice: comboResult?.canFinalizeClientQuote ? l.displayUnitPrice : 'Đang cập nhật',
+    displayLineTotal: comboResult?.canFinalizeClientQuote ? l.displayLineTotal : 'Đang cập nhật'
+  }));
+
+  const serviceLabels = [];
+  if (meta.roomSummary) serviceLabels.push(String(meta.roomSummary));
+  if (meta.flightSummary) serviceLabels.push(String(meta.flightSummary));
+  if (meta.transferSummary) serviceLabels.push(String(meta.transferSummary));
+  for (const srv of (comboResult?.activeServicesSummary || [])) {
+    serviceLabels.push(srv.mode === 'included' ? `${srv.name} (Đã bao gồm)` : srv.name);
+  }
+  for (const inc of (comboResult?.includedItems || [])) {
+    const lbl = `${inc.name} (${inc.note || 'Đã bao gồm'})`;
+    if (!serviceLabels.includes(lbl)) serviceLabels.push(lbl);
+  }
+
+  return Object.freeze({
+    quoteId: String(meta.quoteId || `TTQ-${Date.now()}`),
+    createdAtIso: String(meta.createdAtIso || new Date().toISOString()),
+    hotelName: String(meta.hotelName || ''),
+    fromDate: String(meta.fromDate || ''),
+    toDate: String(meta.toDate || ''),
+    nights: Number(meta.nights || 0),
+    roomsSummary: String(meta.roomsSummary || ''),
+    status: comboResult?.status || COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT,
+    isCombo: Boolean(comboResult?.isCombo),
+    canFinalizeClientQuote: Boolean(comboResult?.canFinalizeClientQuote),
+    provisionalHoldNotice: Boolean(comboResult?.provisionalHoldNotice),
+    provisionalLabel: String(comboResult?.provisionalLabel || ''),
+    counts: { ...(comboResult?.counts || { adults: 0, children: 0, infants: 0, totalPax: 0 }) },
+    includedScope: serviceLabels,
+    perPersonLines: safeLines,
+    grandTotal: comboResult?.canFinalizeClientQuote ? comboResult.grandTotal : null,
+    displayGrandTotal: (comboResult?.canFinalizeClientQuote && Number.isFinite(comboResult?.grandTotal))
+      ? formatVndDisplay(comboResult.grandTotal)
+      : '',
+    missingMessages: (comboResult?.missingFields || []).map((m) => m.message),
+    staleMessages: (comboResult?.staleFields || []).map((m) => m.message),
+    ageWarningMessages: (comboResult?.ageWarnings || []).map((w) => w.message),
+    conditions: Array.isArray(meta.conditions) ? [...meta.conditions] : [],
+    senderName: String(meta.senderName || '').trim(),
+    senderPhone: String(meta.senderPhone || '').trim()
+  });
+}
+
+/**
+ * Formats client-facing Zalo / clipboard text from a sanitized combo payload (0 NET / 0 profit leak).
+ */
+export function renderComboClientText(sanitizedPayload) {
+  const p = sanitizedPayload || {};
+  const lines = [];
+  const title = p.isCombo
+    ? `BÁO GIÁ COMBO DU LỊCH — ${p.hotelName || 'TIMES TRAVEL'}`
+    : `BÁO GIÁ NGHỈ DƯỠNG — ${p.hotelName || 'TIMES TRAVEL'}`;
+  lines.push(title);
+  if (p.fromDate && p.toDate) {
+    lines.push(`Thời gian: ${p.fromDate} đến ${p.toDate}${p.nights > 0 ? ` (${p.nights} đêm)` : ''}`);
+  }
+  if (p.roomsSummary) lines.push(`Hạng phòng: ${p.roomsSummary}`);
+  if (Array.isArray(p.includedScope) && p.includedScope.length) {
+    lines.push('Dịch vụ bao gồm:');
+    for (const item of p.includedScope) lines.push(`- ${item}`);
+  }
+
+  if (p.canFinalizeClientQuote && Number.isFinite(p.grandTotal)) {
+    lines.push('');
+    lines.push('CHI PHÍ THEO ĐẦU NGƯỜI (TRỌN CHUYẾN):');
+    for (const row of (p.perPersonLines || [])) {
+      if (row.isFreeDisplay) {
+        lines.push(`- ${row.label} (${row.count} khách): Miễn phí`);
+      } else {
+        lines.push(`- ${row.label}: ${row.count} khách x ${row.displayUnitPrice} = ${row.displayLineTotal}`);
+      }
+    }
+    lines.push(`TỔNG CỘNG CẢ ĐOÀN: ${p.displayGrandTotal}`);
+  } else {
+    lines.push('');
+    lines.push('Tình trạng báo giá: Chưa đủ dữ liệu để chốt giá trọn gói.');
+    for (const msg of (p.missingMessages || [])) lines.push(`- ${msg}`);
+    for (const msg of (p.ageWarningMessages || [])) lines.push(`- ${msg}`);
+    for (const msg of (p.staleMessages || [])) lines.push(`- ${msg}`);
+  }
+
+  if (p.provisionalHoldNotice) {
+    lines.push('Lưu ý: Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và vé/xe với Sales tại thời điểm đặt.');
+  } else {
+    lines.push('Lưu ý: Chưa giữ phòng, vui lòng xác nhận với Sales.');
+  }
+
+  if (p.senderName || p.senderPhone) {
+    const parts = [p.senderName, p.senderPhone].filter(Boolean);
+    lines.push(`Liên hệ tư vấn: ${parts.join(' - ')}`);
+  }
+  return lines.join('\n');
+}

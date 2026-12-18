@@ -1,4 +1,4 @@
-# REPO_MAP — Bản đồ Ngữ cảnh Kho mã nguồn `TimesTravelCTV` (v6.5.0)
+# REPO_MAP — Bản đồ Ngữ cảnh Kho mã nguồn `TimesTravelCTV` (v6.6.0 Wave 0)
 
 ## 1. Tổng quan Dự án
 - **Tên dự án:** `TimesTravelCTV` (Cổng Bảng giá & Tác nghiệp CTV Times Travel)
@@ -29,7 +29,13 @@
 - **Bảo vệ Bảng giá Sheet 1:** Không bao giờ sửa chữ hay ẩn (`vis: 'hidden'`) các phần tử trong `[data-tt-sheet-locked]` hoặc `.tt-price-cell`.
 - **Chuẩn UI:** Không dùng ký tự Emoji trong HTML/JS/CSS public (chỉ dùng SVG icon hoặc ký hiệu văn bản thuần); không dùng CDN ngoài.
 
-## 4. Lệnh Kiểm thử & Phát hành Chuẩn
+## 4. Hợp đồng Lõi Wave 0 (`v6.6.0`)
+- **`src/FirestoreCatalog.js`:** `DEFAULT_COMPANY_DIRECTORY` (`485 Trần Hưng Đạo`), `sanitizeCompanyDirectory(dir)`, `QUOTE_STATUS` (7 bậc), `AUTH_APPROVAL_STATUS`, `DEFAULT_PUBLIC_SIGNUP_CODE` (`'TIMES160120'`), `isCtvAccountApproved(accountDoc, roleInfo)` (có Legacy Grace Rule), `canUnlockCtvVault(authState)`, `catalog.patchDesignSection(sectionKey, partialValue, idToken)`, `catalog.validateCtvInviteCode(rawCode, idToken)`.
+- **`src/utils/HotelSearchPicker.js`:** `mountHotelSearchPicker(container, opts)`, `filterHotelsByQuery(hotels, query)`, `normalizeHotelSearchText(raw)`, `formatHotelOptionLabel(hotel)`.
+- **`src/ComboEngine.js`:** `parseVndInteger(raw)`, `computeComboQuote(input)`, `toSanitizedClientQuotePayload(comboResult, meta)`, `renderComboClientText(sanitizedPayload)`, `createComboInputSignature(input)`, `splitPackageExactShares(totalAmount, count)`.
+- **Sự kiện Auth `CustomEvent('times-firebase-user')`:** `detail` bắt buộc có `{ uid, email, isAdmin, isSuperAdmin, isStaff, staffRole, approvalStatus, ctvApproved, pendingVerify }` để `prompt4.js` kiểm qua `canUnlockCtvVault`.
+
+## 5. Lệnh Kiểm thử & Phát hành Chuẩn
 - **Chạy toàn bộ test:** `node --test tests/*.test.cjs`
 - **Kiểm tra riêng 1 file test:** `node --test tests/v6_3_wave4_visual_editor_e2e.test.cjs`
 - **Phát hành (chỉ Coordinator chạy ở Pha 7):** Đồng bộ 6 tệp version → test 0 fail → `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\UpdateWeb.ps1 -Message "..."`
