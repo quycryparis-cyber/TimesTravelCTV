@@ -15,6 +15,198 @@ const TimesSheet = (() => {
   function col(n) { let s=''; for(n++;n;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s; return s; }
   const safeLink = x => typeof x==='string' && /^https?:\/\/[^\s]+$/i.test(x) ? x : null;
   const txt = (rows,r,c) => rows[r]?.[c]?.text ?? '';
+
+  const validIso = (d, m, y) => {
+    const u = new Date(Date.UTC(y, m - 1, d));
+    return y >= 2000 && y <= 2100 && u.getUTCFullYear() === y && u.getUTCMonth() === m - 1 && u.getUTCDate() === d
+      ? u.toISOString().slice(0, 10)
+      : null;
+  };
+  const expandYear = (yRaw) => {
+    const n = Number(yRaw);
+    return n >= 20 && n <= 99 ? 2000 + n : n;
+  };
+  function normalizeViDateText(raw) {
+    let s = String(raw ?? '').replace(/[\u2010-\u2015\u2212]/g, '-');
+    s = s.replace(
+      /(?:\bngày\s+)?(\d{1,2})\s*tháng\s*(\d{1,2})(?:\s*(?:năm|[/.])\s*(20\d{2}|2\d|3\d))?(?!\d)/giu,
+      (_, d, mo, y) => (y ? `${d}/${mo}/${expandYear(y)}` : `${d}/${mo}`)
+    );
+    s = s.replace(/\bngày\s+(\d{1,2}[/.]\d{1,2})/giu, '$1');
+    return s;
+  }
+  function fitYearlessSpanToWindows(d1, m1, d2, m2, stayWindows) {
+    if (!Array.isArray(stayWindows) || !stayWindows.length) return null;
+    const years = new Set();
+    for (const w of stayWindows) {
+      if (!w || !w.from || !w.to) continue;
+      const yA = Number(String(w.from).slice(0, 4));
+      const yB = Number(String(w.to).slice(0, 4));
+      if (yA >= 2000 && yB >= yA && yB <= 2100) {
+        for (let y = yA; y <= yB; y++) years.add(y);
+      }
+    }
+    const hits = [];
+    for (const y of [...years].sort((a, b) => a - b)) {
+      const yEnd = (m2 < m1 || (m2 === m1 && d2 < d1)) ? y + 1 : y;
+      const start = validIso(d1, m1, y), end = validIso(d2, m2, yEnd);
+      if (!start || !end) continue;
+      if (stayWindows.some(w => w && w.from && w.to && start >= w.from && end <= w.to)) {
+        hits.push({ from: start, to: end, conflict: false });
+      }
+    }
+    return hits.length === 1 ? hits[0] : null;
+  }
+  function parseFlexibleDateSpans(source, defaultYear = null, stayWindows = null, seqState = null) {
+    const s = normalizeViDateText(source);
+    const spans = [];
+    const used = [];
+    const range = /(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
+    let m;
+    while ((m = range.exec(s))) {
+      const y = expandYear(m[6]), mEnd = +m[5], mStart = +(m[2] || mEnd);
+      const yStart = m[3] ? expandYear(m[3]) : (m[2] && mStart > mEnd ? y - 1 : y);
+      const end = validIso(+m[4], mEnd, y), start = validIso(+m[1], mStart, yStart);
+      if (start && end) {
+        spans.push({ from: start, to: end, conflict: start > end });
+        if (seqState) { seqState.lastYear = y; seqState.lastMonth = mEnd; }
+      }
+      used.push([m.index, range.lastIndex]);
+    }
+    const shortRange = /(?<![\d/.])(\d{1,2})(?:[/.](\d{1,2}))?(?![/.]\d)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})(?![/.]\d)/giu;
+    while ((m = shortRange.exec(s))) {
+      if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+      const d1 = +m[1], m2 = +m[4], m1 = m[2] ? +m[2] : m2, d2 = +m[3];
+      if (d1 < 1 || d1 > 31 || d2 < 1 || d2 > 31 || m1 < 1 || m1 > 12 || m2 < 1 || m2 > 12 || (!m[2] && d2 < d1)) continue;
+      let resolved = fitYearlessSpanToWindows(d1, m1, d2, m2, stayWindows);
+      if (!resolved) {
+        let yStart = defaultYear;
+        if (!yStart && seqState && seqState.lastYear) {
+          yStart = (m1 < seqState.lastMonth) ? seqState.lastYear + 1 : seqState.lastYear;
+        }
+        if (yStart) {
+          const yEnd = (m2 < m1 || (m2 === m1 && d2 < d1)) ? yStart + 1 : yStart;
+          const start = validIso(d1, m1, yStart), end = validIso(d2, m2, yEnd);
+          if (start && end) resolved = { from: start, to: end, conflict: false };
+        }
+      }
+      if (resolved) {
+        spans.push(resolved);
+        if (seqState) { seqState.lastYear = Number(resolved.to.slice(0, 4)); seqState.lastMonth = Number(resolved.to.slice(5, 7)); }
+        used.push([m.index, shortRange.lastIndex]);
+      }
+    }
+    const exact = /(?<!\d)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/g;
+    while ((m = exact.exec(s))) {
+      if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+      const yy = expandYear(m[3]);
+      const dt = validIso(+m[1], +m[2], yy);
+      if (dt) {
+        spans.push({ from: dt, to: dt, conflict: false });
+        if (seqState) { seqState.lastYear = yy; seqState.lastMonth = +m[2]; }
+        used.push([m.index, exact.lastIndex]);
+      }
+    }
+    const shortSingle = /(?<![\d/.])(\d{1,2})[/.](\d{1,2})(?![/.]\d)/g;
+    while ((m = shortSingle.exec(s))) {
+      if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+      const d1 = +m[1], m1 = +m[2];
+      if (d1 < 1 || d1 > 31 || m1 < 1 || m1 > 12) continue;
+      let resolved = fitYearlessSpanToWindows(d1, m1, d1, m1, stayWindows);
+      if (!resolved) {
+        let yStart = defaultYear;
+        if (!yStart && seqState && seqState.lastYear) {
+          yStart = (m1 < seqState.lastMonth) ? seqState.lastYear + 1 : seqState.lastYear;
+        }
+        if (yStart) {
+          const dt = validIso(d1, m1, yStart);
+          if (dt) resolved = { from: dt, to: dt, conflict: false };
+        }
+      }
+      if (resolved) {
+        spans.push(resolved);
+        if (seqState) { seqState.lastYear = Number(resolved.to.slice(0, 4)); seqState.lastMonth = Number(resolved.to.slice(5, 7)); }
+        used.push([m.index, shortSingle.lastIndex]);
+      }
+    }
+    const seen = new Set();
+    return spans.filter(sp => {
+      const k = sp.from + '..' + sp.to + ':' + sp.conflict;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
+  const BLACKOUT_MARKER_RE = /(?:không\s+áp\s+dụng(?:\s+cho)?(?:\s+trong)?(?:\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|đêm|dịp|kỳ|ngày|từ|lễ|tết))*|ngoại\s+trừ(?:\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|dịp|ngày))?|loại\s+trừ(?:\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|dịp|ngày))?|trừ\s+(?:giai\s+đoạn|các\s+đêm|các\s+ngày|dịp|ngày)|ngày\s+loại\s+trừ|giai\s+đoạn\s+loại\s+trừ|blackout(?:\s*dates?)?|stop[\s-]*sell|dừng\s+bán|ngưng\s+bán|except|excluding)\b/giu;
+  function extractSemanticBlackouts(text, opts = {}) {
+    const fallbackYear = typeof opts === 'number' ? opts : (opts?.fallbackYear ?? null);
+    const stayWindows = Array.isArray(opts) ? opts : (opts?.stayWindows ?? null);
+    const out = [];
+    const seen = new Set();
+    for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+      const line = normalizeViDateText(rawLine);
+      if (!line.trim()) continue;
+      BLACKOUT_MARKER_RE.lastIndex = 0;
+      const matches = [...line.matchAll(BLACKOUT_MARKER_RE)];
+      for (let i = 0; i < matches.length; i++) {
+        const idx = matches[i].index;
+        const nextIdx = i + 1 < matches.length ? matches[i + 1].index : line.length;
+        const leftPart = line.slice(0, idx);
+        let endIdx = nextIdx;
+        const subRight = line.slice(idx, nextIdx);
+        if (leftPart.lastIndexOf('(') > leftPart.lastIndexOf(')')) {
+          const closePos = subRight.indexOf(')');
+          if (closePos >= 0) endIdx = idx + closePos + 1;
+        }
+        const leftWins = parseFlexibleDateSpans(leftPart, fallbackYear, stayWindows);
+        const spans = parseFlexibleDateSpans(line.slice(idx, endIdx), fallbackYear, leftWins.length ? leftWins : stayWindows);
+        for (const sp of spans) {
+          if (!sp || sp.conflict) continue;
+          const k = sp.from + '..' + sp.to;
+          if (!seen.has(k)) { seen.add(k); out.push(sp); }
+        }
+      }
+    }
+    return out;
+  }
+  function parseRateColumnCondition(colLabel) {
+    const s = norm(normalizeViDateText(colLabel || '')).replace(/\s+/g, ' ');
+    if (!s) return { minRooms: null, maxRooms: null, minLeadDays: null, maxLeadDays: null, mode: 'AND', hasCondition: false };
+    let minRooms = null, maxRooms = null, minLeadDays = null, maxLeadDays = null;
+    const mRoomRange = /(?:TU\s*)?(\d{1,2})\s*(?:-|DEN|TO)\s*(\d{1,2})\s*(?:PHONG|ROOMS?)\b/.exec(s);
+    const mRoomUnder = /(?:DUOI|UNDER|<)\s*(\d{1,2})\s*(?:PHONG|ROOMS?)\b/.exec(s);
+    const mRoomMax = /(?:TOI\s*DA|<=)\s*(\d{1,2})\s*(?:PHONG|ROOMS?)\b|\b(\d{1,2})\s*(?:PHONG|ROOMS?)\s*TRO\s*XUONG\b/.exec(s);
+    const mRoomMin = /(?:TU|IT\s*NHAT|TOI\s*THIEU|AT\s*LEAST|>=)\s*(\d{1,2})\s*(?:PHONG|ROOMS?)(?!\s*TRO\s*XUONG)\b|\b(\d{1,2})\s*(?:PHONG|ROOMS?)\s*TRO\s*LEN\b/.exec(s);
+    if (mRoomRange) {
+      minRooms = Number(mRoomRange[1]);
+      maxRooms = Number(mRoomRange[2]);
+    } else {
+      if (mRoomUnder) maxRooms = Math.max(1, Number(mRoomUnder[1]) - 1);
+      else if (mRoomMax) maxRooms = Number(mRoomMax[1] || mRoomMax[2]);
+      if (mRoomMin) minRooms = Number(mRoomMin[1] || mRoomMin[2]);
+    }
+    const mLeadRange = /(?:DAT(?:\s*TU)?|TRONG\s*VONG|BOOK(?:ING)?)?\s*(\d{1,3})\s*(?:-|DEN|TO)\s*(\d{1,3})\s*(?:NGAY|DAYS?)\s*(?:TRUOC|BEFORE)\b|(?:DAT\s*TRUOC)\s*(\d{1,3})\s*(?:-|DEN|TO)\s*(\d{1,3})\s*(?:NGAY|DAYS?)\b/.exec(s);
+    if (mLeadRange) {
+      minLeadDays = Number(mLeadRange[1] ?? mLeadRange[3]);
+      maxLeadDays = Number(mLeadRange[2] ?? mLeadRange[4]);
+    } else {
+      const hasBookingCue = /\b(?:DAT|TRUOC|SOM|EARLY|ADVANCE|CHECK[\s-]*IN|NGAY\s*DEN|ARRIVAL)\b/.test(s);
+      const mLeadUnder = hasBookingCue ? /(?:DAT(?:\s*TRUOC)?\s*(?:DUOI|<)|(?:DUOI|<))\s*(\d{1,3})\s*(?:NGAY|DAYS?)\b/.exec(s) : null;
+      const mLeadMax = /(?:TRONG\s*VONG|TOI\s*DA|<=)\s*(\d{1,3})\s*(?:NGAY|DAYS?)\s*(?:TRUOC|BEFORE)\b/.exec(s);
+      const mLeadMin1 = /(?:DAT\s*(?:SOM\s*)?(?:DAT\s*)?TRUOC(?:\s*(?:IT\s*NHAT|TOI\s*THIEU|TU|>=))?|EARLY\s*BIRD(?:\s*TRUOC)?)\s*(\d{1,3})\s*(?:NGAY|DAYS?)\b/.exec(s);
+      const mLeadMin2 = /(?:IT\s*NHAT|TOI\s*THIEU|TU|AT\s*LEAST|>=)\s*(\d{1,3})\s*(?:NGAY|DAYS?)\s*(?:TRUOC|BEFORE)\b/.exec(s);
+      if (mLeadUnder) { minLeadDays = 0; maxLeadDays = Math.max(0, Number(mLeadUnder[1]) - 1); }
+      else if (mLeadMax) { minLeadDays = 0; maxLeadDays = Number(mLeadMax[1]); }
+      if (mLeadMin1) minLeadDays = Number(mLeadMin1[1]);
+      else if (mLeadMin2) minLeadDays = Number(mLeadMin2[1]);
+    }
+    const hasRoom = minRooms !== null || maxRooms !== null;
+    const hasLead = minLeadDays !== null || maxLeadDays !== null;
+    const hasCondition = hasRoom || hasLead;
+    const mode = /\b(?:HOAC|OR)\b/.test(s) ? 'OR' : 'AND';
+    return { minRooms, maxRooms, minLeadDays, maxLeadDays, mode, hasCondition };
+  }
+
   const detectedProgram = (head, row) => {
     if (/^COMMIT\s*\/\s*TOP ACCOUNT$/.test(head) && row.filter(c=>c.text.trim()).length === 1) return 'placeholder';
     if (/^(?:PROMO\b|PROMOTION RATES\b|OPENING OFFER\b|SPECIAL OFFER\b)/.test(head)) return 'promo';
@@ -57,7 +249,7 @@ const TimesSheet = (() => {
     let current=null, section=null, matrix=null;
     const programs=[], warnings=[], placeholders=[];
     const addProgram=(kind,row,label)=>{
-      const p={id:key+':'+row, kind, headerRow:row, label, prices:[], slots:Object.fromEntries(defs.map(([k,label])=>[k,{label,rows:[]}]))};
+      const p={id:key+':'+row, kind, headerRow:row, label, prices:[], slots:Object.fromEntries(defs.map(([k,lbl])=>[k,{label:lbl,rows:[]}]))};
       programs.push(p); current=p; section=null; matrix=null; return p;
     };
     const push=(k,r)=>{ if(current) current.slots[k].rows.push({row:r+1, cells:rows[r].filter(c=>c.text.trim()||c.number!==null)}); };
@@ -110,6 +302,14 @@ const TimesSheet = (() => {
       source:{rows:rows.length,columns:Math.max(0,...rows.map(r=>r.length)),merges},prelude,programs,placeholders,
       warnings:[...new Set(warnings)],priceMode:'reference_only',publishAllowed:false};
   }
-  return Object.freeze({parse,defs,schemaVersion});
+  return Object.freeze({
+    parse,
+    defs,
+    schemaVersion,
+    normalizeViDateText,
+    parseFlexibleDateSpans,
+    extractSemanticBlackouts,
+    parseRateColumnCondition
+  });
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = TimesSheet;
