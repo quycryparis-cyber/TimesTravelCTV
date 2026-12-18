@@ -317,7 +317,8 @@ export async function exportMirrorTablesAsPng({
    const maxScale=Math.sqrt(11_500_000/Math.max(1,exportWidth*rectH));
    const scale=Math.max(1,Math.min(2,Number.isFinite(maxScale)?maxScale:2));
 
-   const blob=await domToBlob(stage,{type:'image/png',scale,backgroundColor:'#ffffff',width:exportWidth,height:rectH});
+   const veFilter=(node)=>!(node?.hasAttribute?.('data-tt-ve-chrome')||node?.hasAttribute?.('data-tt-ve-ghost'));
+   const blob=await domToBlob(stage,{type:'image/png',scale,backgroundColor:'#ffffff',width:exportWidth,height:rectH,filter:veFilter});
    if(!blob)throw Error('png-blob-empty');
    const name=`TimesTravel-${slug}-${String(i+1).padStart(2,'0')}.png`;
    results.push(typeof FileClass==='function'?new FileClass([blob],name,{type:'image/png'}):Object.assign(blob,{name,type:'image/png'}));

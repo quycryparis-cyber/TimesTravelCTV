@@ -503,12 +503,13 @@ export async function exportClientQuotePdf({
     const screenshotLib = await loadModernScreenshot();
     const pdfLib = await loadPdfLib();
 
+    const veFilter = (node) => !(node?.hasAttribute?.('data-tt-ve-chrome') || node?.hasAttribute?.('data-tt-ve-ghost'));
     let pngBytes = null;
     if (typeof screenshotLib?.domToPng === 'function') {
-      const dataUrl = await screenshotLib.domToPng(sheet, { scale: 2, backgroundColor: '#ffffff' });
+      const dataUrl = await screenshotLib.domToPng(sheet, { scale: 2, backgroundColor: '#ffffff', filter: veFilter });
       pngBytes = dataUrlToBytes(dataUrl);
     } else if (typeof screenshotLib?.domToBlob === 'function') {
-      const blob = await screenshotLib.domToBlob(sheet, { scale: 2, backgroundColor: '#ffffff' });
+      const blob = await screenshotLib.domToBlob(sheet, { scale: 2, backgroundColor: '#ffffff', filter: veFilter });
       pngBytes = new Uint8Array(await blob.arrayBuffer());
     }
     if (!pngBytes || !pngBytes.length) {

@@ -89,7 +89,7 @@ export function cssEscapeIdent(raw) {
 }
 
 function escAttrVal(raw) {
-  return String(raw ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n\f]/g, '');
+  return String(raw ?? '').replace(/[^a-zA-Z0-9_.-]/g, (ch) => `\\${ch.codePointAt(0).toString(16)} `);
 }
 
 export function makeGroupKey(scope, slot) {
