@@ -240,13 +240,27 @@ function buildPassengerSlots(roomsInput = []) {
     const hasRoom = Boolean(rm?.enabled !== false && (rm?.hasRoom !== false));
     let parsedRoomCost = 0;
     if (hasRoom) {
-      if (rm?.roomStatus && rm.roomStatus !== 'READY' && rm.roomStatus !== 'EXACT' && rm.roomStatus !== 'FULL_PACKAGE_READY') {
+      const explicitNonReady = Boolean(
+        rm?.roomStatus && !['READY', 'EXACT', 'FULL_PACKAGE_READY'].includes(rm.roomStatus)
+      );
+      if (explicitNonReady) {
         roomIncomplete = true;
       }
       const rc = parseVndInteger(rm?.roomCost);
       if (rc === null) {
         roomIncomplete = true;
-        missingFields.push({ code: `room_${roomIndex}_cost`, message: `${roomLabel}: Chưa có giá phòng hợp lệ cho toàn kỳ lưu trú.` });
+        const statusMsg = rm?.roomStatus === 'BLACKOUT_DATES'
+          ? `${roomLabel}: Kỳ lưu trú có đêm nằm trong giai đoạn loại trừ (blackout) của chương trình.`
+          : rm?.roomStatus === 'CAPACITY_EXCEEDED'
+            ? `${roomLabel}: Vượt quá định mức sức chứa của hạng phòng.`
+            : rm?.roomStatus === 'UNCONFIRMED_MANDATORY'
+              ? `${roomLabel}: Còn khoản phụ thu Lễ/Tết bắt buộc cần Sales xác nhận.`
+              : `${roomLabel}: Chưa có giá phòng hợp lệ cho toàn kỳ lưu trú.`;
+        missingFields.push({
+          code: `room_${roomIndex}_cost`,
+          isRoomStatusBlock: explicitNonReady,
+          message: statusMsg
+        });
       } else {
         parsedRoomCost = rc;
       }
@@ -605,8 +619,9 @@ export function computeComboQuote(input = {}) {
   const computedGrandTotal = perPersonLines.reduce((s, l) => s + l.lineTotal, 0);
 
   // Determine overall status precedence
+  const hasManualMissing = missingFields.some((f) => !f.isRoomStatusBlock);
   let status = COMBO_QUOTE_STATUS.READY_CLIENT_QUOTE;
-  if (missingFields.length > 0) {
+  if (hasManualMissing) {
     status = COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT;
   } else if (roomIncomplete) {
     status = COMBO_QUOTE_STATUS.ROOM_PRICE_INCOMPLETE;

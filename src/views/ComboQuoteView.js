@@ -312,7 +312,10 @@ function extractRoomCatalogFromDetail(detail) {
     if (!p || p.expired === true || isNonRoomProg(p)) continue;
     const progTitle = publicText(p.title);
     for (const tbl of (p.prices || [])) {
-      for (const r of (tbl?.rows || [])) {
+      const mergedRows = typeof PricingMod.mergeSplitWeekdayRoomRows === 'function'
+        ? PricingMod.mergeSplitWeekdayRoomRows(tbl?.rows || [])
+        : (tbl?.rows || []);
+      for (const r of mergedRows) {
         const rn = publicText(r?.room);
         if (!rn || isNonRoomRow(rn)) continue;
         const validRates = (r.rates || []).filter((x) => x && Number.isSafeInteger(x.amount) && x.amount >= 250000);
@@ -336,7 +339,7 @@ function extractRoomCatalogFromDetail(detail) {
   return out;
 }
 
-function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail) {
+function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, totalRoomsCount = 1) {
   const nights = calcComboNights(fromDate, toDate);
   if (nights <= 0 || !roomCatalog.length) return null;
   const resolveStay = PricingMod.resolveRoomRatesForStay;
@@ -344,31 +347,67 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail) 
 
   const candidates = roomCatalog.filter((c) => c.roomName === roomEntry.roomName);
   const pool = candidates.length ? candidates : [roomCatalog[0]];
+  const effectiveGroupRooms = Math.max(1, Math.floor(Number(totalRoomsCount || 1)));
+  const childList = Array.isArray(roomEntry.children) ? roomEntry.children : [];
+  const rawChildAges = childList.map((c) => (c?.age !== undefined && c?.age !== null ? String(c.age) : ''));
+  let sawBlackout = null;
 
   for (const cand of pool) {
     const res = resolveStay(cand.rates, fromDate, toDate, {
+      program: cand.prog,
       programTitle: cand.programTitle,
       programKind: cand.programKind,
       expired: cand.expired,
       stayPeriod: detail?.stayPeriod,
       isVilla: cand.isVilla,
-      rooms: 1,
+      rooms: effectiveGroupRooms,
       adults: roomEntry.adults
     });
+    if (res && res.status === 'BLACKOUT_DATES') {
+      sawBlackout = { cost: null, status: 'BLACKOUT_DATES', blackoutNights: res.blackoutNights || [], matchedOption: cand };
+      continue;
+    }
     if (res && res.status === 'EXACT' && res.baseTotalPerRoom > 0) {
+      if (typeof PricingMod.evaluateOccupancyForStay === 'function') {
+        const occ = PricingMod.evaluateOccupancyForStay({
+          roomRow: cand.row,
+          roomName: cand.roomName,
+          program: cand.prog,
+          detail,
+          rooms: 1,
+          adults: roomEntry.adults,
+          children: childList.length
+        });
+        if (occ && occ.status === 'CAPACITY_EXCEEDED') {
+          return { cost: null, status: 'CAPACITY_EXCEEDED', message: occ.message, matchedOption: cand };
+        }
+      }
       let total = res.baseTotalPerRoom;
       if (typeof PricingMod.evaluateStaySurcharges === 'function') {
         try {
           const sur = PricingMod.evaluateStaySurcharges({
             program: cand.prog,
             detail,
+            roomRow: cand.row,
             roomName: cand.roomName,
+            programTitle: cand.programTitle,
             fromDate,
             toDate,
             rooms: 1,
             adults: roomEntry.adults,
-            children: Array.isArray(roomEntry.children) ? roomEntry.children.length : 0
+            children: childList.length,
+            rawChildAges
           });
+          if (
+            sur
+            && (sur.status === 'UNCONFIRMED_MANDATORY' || sur.hasUnconfirmedMandatory)
+          ) {
+            return {
+              cost: null,
+              status: 'UNCONFIRMED_MANDATORY',
+              matchedOption: cand
+            };
+          }
           if (sur && Number.isSafeInteger(sur.mandatoryTotal) && sur.mandatoryTotal > 0) {
             total += sur.mandatoryTotal;
           }
@@ -381,6 +420,7 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail) 
       };
     }
   }
+  if (sawBlackout) return sawBlackout;
   return { cost: null, status: 'MISSING', matchedOption: pool[0] || null };
 }
 
@@ -559,15 +599,16 @@ export function mountComboQuoteView(container, opts = {}) {
   const syncAutoRoomRates = () => {
     const nights = calcComboNights(state.fromDate, state.toDate);
     if (nights <= 0 || !roomCatalog.length) return;
+    const totalRoomsCount = Math.max(1, state.rooms.length);
     for (const rm of state.rooms) {
       if (!rm.manualRoomCost) {
-        const evaluated = autoEvaluateRoomCost(roomCatalog, rm, state.fromDate, state.toDate, currentDetail);
-        if (evaluated && Number.isSafeInteger(evaluated.cost)) {
+        const evaluated = autoEvaluateRoomCost(roomCatalog, rm, state.fromDate, state.toDate, currentDetail, totalRoomsCount);
+        if (evaluated && evaluated.status === 'READY' && Number.isSafeInteger(evaluated.cost)) {
           rm.roomCost = formatVndInputString(evaluated.cost);
           rm.roomStatus = 'READY';
         } else if (evaluated) {
           rm.roomCost = '';
-          rm.roomStatus = 'MISSING';
+          rm.roomStatus = evaluated.status || 'MISSING';
         }
 
         // Auto-fill child room surcharge from hotel bands if child surcharge wasn't manually edited

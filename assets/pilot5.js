@@ -186,7 +186,7 @@ async function resolveAdminAccess({forceRefresh=false}={}){
  if(email===SUPER_ADMIN_EMAIL){
   adminAccess={isSuperAdmin:true,isAdmin:true,staffRole:'super_admin',pendingVerify:false,permissions:defaultAdminPermissions(),email,ctvAccount:null};
   writeSessionHint(adminAccess);
-  if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().catch(()=>{});
+  if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().then(()=>{if(typeof u?.getIdToken==='function')return u.getIdToken(true);}).catch(()=>{});
   return adminAccess;
  }
  try{
@@ -204,7 +204,7 @@ async function resolveAdminAccess({forceRefresh=false}={}){
    adminAccess={isSuperAdmin:false,isAdmin:verified,staffRole:verified?staffRole:'ctv',pendingVerify:!verified,permissions:verified?rec.permissions:{},email,ctvAccount:null};
    if(verified){
     writeSessionHint(adminAccess);
-    if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().catch(()=>{});
+    if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().then(()=>{if(typeof u?.getIdToken==='function')return u.getIdToken(true);}).catch(()=>{});
    }
    return adminAccess;
   }
@@ -215,10 +215,10 @@ async function resolveAdminAccess({forceRefresh=false}={}){
    codeUnlocked=false;
    clearSessionHint();
    await purgeSensitivePricingCache({deleteCookie:true,dispatchEvent:true});
-   if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().catch(()=>{});
+   if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().then(()=>{if(typeof u?.getIdToken==='function')return u.getIdToken(true);}).catch(()=>{});
   }else{
    writeSessionHint(adminAccess);
-   if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().catch(()=>{});
+   if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().then(()=>{if(typeof u?.getIdToken==='function')return u.getIdToken(true);}).catch(()=>{});
   }
   return adminAccess;
  }catch(_){}

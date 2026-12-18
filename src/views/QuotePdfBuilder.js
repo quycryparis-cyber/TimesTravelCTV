@@ -731,16 +731,24 @@ export function buildStayQuotePdfDocument({
       });
     }
 
-    if (Array.isArray(vm?.mandatorySurchargeLines)) {
-      for (const sLine of vm.mandatorySurchargeLines) {
-        if (sLine && Number.isSafeInteger(sLine.total) && sLine.total > 0) {
-          costRows.push({
-            item: scrubPdfPublicText(sLine.label) || 'Phụ thu Lễ / Tết bắt buộc',
-            qty: sLine.qtyLabel || `${nightsVal} đêm`,
-            unitPrice: Number.isSafeInteger(sLine.unitPrice) ? money(sLine.unitPrice) : 'Theo quy định',
-            lineTotal: money(sLine.total)
-          });
-        }
+    const mandatoryRows = Array.isArray(vm?.mandatorySurchargeLines) && vm.mandatorySurchargeLines.length
+      ? vm.mandatorySurchargeLines
+      : (Array.isArray(vm?.mandatorySurchargeBreakdown) ? vm.mandatorySurchargeBreakdown : []);
+    for (const sLine of mandatoryRows) {
+      if (sLine && Number.isSafeInteger(sLine.total) && sLine.total > 0) {
+        const unitVal = Number.isSafeInteger(sLine.unitPrice)
+          ? sLine.unitPrice
+          : (Number.isSafeInteger(sLine.unitAmount) ? sLine.unitAmount : null);
+        const nCnt = Math.max(1, Number(sLine.nightsCount || nightsVal || 1));
+        const qPer = Math.max(1, Number(sLine.quantityPerNight || vm.rooms || 1));
+        const isPax = /person|guest|adult|child|pax|khach|nguoi/i.test(String(sLine.unit || ''));
+        const computedQty = sLine.qtyLabel || `${qPer} ${isPax ? 'khách' : (vm.unitNoun || 'phòng')} x ${nCnt} đêm`;
+        costRows.push({
+          item: scrubPdfPublicText(sLine.label) || 'Phụ thu Lễ / Tết bắt buộc',
+          qty: computedQty,
+          unitPrice: unitVal !== null ? money(unitVal) : 'Theo quy định',
+          lineTotal: money(sLine.total)
+        });
       }
     }
 
@@ -778,17 +786,41 @@ export function buildStayQuotePdfDocument({
       return alertBox;
     }
 
+    const roomOnlyVal = Number.isSafeInteger(vm?.baseRoomOnlyTotal) && vm.baseRoomOnlyTotal > 0
+      ? vm.baseRoomOnlyTotal
+      : vm.roomTotal;
+    const mandVal = Number.isSafeInteger(vm?.mandatorySurchargeTotal) && vm.mandatorySurchargeTotal > 0
+      ? vm.mandatorySurchargeTotal
+      : 0;
+    const optionalList = Array.isArray(vm?.optionalSurchargeNotes) && vm.optionalSurchargeNotes.length
+      ? vm.optionalSurchargeNotes
+      : (Array.isArray(vm?.optionalSurcharges)
+        ? vm.optionalSurcharges.map((o) => {
+            if (typeof o === 'string') return o;
+            const lbl = o?.label || '';
+            if (!lbl) return '';
+            const amt = Number.isSafeInteger(o?.unitAmount) ? `: ${money(o.unitAmount)}` : '';
+            return `${lbl}${amt}`;
+          }).filter(Boolean)
+        : []);
+
     if (vm?.showGrandTotal && Number.isSafeInteger(vm?.grandTotal)) {
       const box = mk('div', undefined, 'tt-pdf-total-box');
       const left = mk('div');
       left.append(mk('p', 'TỔNG TIỀN TRỌN GÓI', 'tt-pdf-total-lbl'));
       left.append(mk('p', 'Đã gồm thuế VAT và phí dịch vụ theo tiêu chuẩn chương trình', 'tt-pdf-total-sub'));
       const bd = mk('div', undefined, 'tt-pdf-total-breakdown');
-      bd.append(mk('span', `Tiền phòng: ${money(vm.roomTotal)}`));
+      bd.append(mk('span', `Tiền phòng: ${money(roomOnlyVal)}`));
+      if (mandVal > 0) {
+        bd.append(mk('span', `Phụ thu bắt buộc: ${money(mandVal)}`));
+      }
       if (vm.childSurchargeStatus === 'CONFIRMED') {
         const childTxt = vm.childSurchargeAllFree ? '0 đ (Miễn phí theo chính sách)' : money(vm.childSurchargeTotal);
         bd.append(mk('span', `Phụ thu trẻ em: ${childTxt}`));
         bd.append(mk('span', `Tổng tiền (đã gồm phụ thu trẻ em): ${money(vm.grandTotal)}`));
+      }
+      for (const optTxt of optionalList) {
+        bd.append(mk('span', `Tùy chọn (không cộng tự động): ${scrubPdfPublicText(optTxt)}`));
       }
       left.append(bd);
       box.append(left, mk('p', money(vm.grandTotal), 'tt-pdf-total-val'));
@@ -800,15 +832,26 @@ export function buildStayQuotePdfDocument({
     const left = mk('div');
     left.append(mk('p', 'TẠM TÍNH TIỀN PHÒNG', 'tt-pdf-total-lbl'));
     const bd = mk('div', undefined, 'tt-pdf-total-breakdown');
-    bd.append(mk('span', `Tiền phòng: ${money(vm.roomTotal)}`));
+    bd.append(mk('span', `Tiền phòng: ${money(roomOnlyVal)}`));
+    if (mandVal > 0) {
+      bd.append(mk('span', `Phụ thu bắt buộc đã xác định: ${money(mandVal)}`));
+    }
     if (vm?.unconfirmedMandatoryNote) {
       bd.append(mk('span', scrubPdfPublicText(vm.unconfirmedMandatoryNote)));
+    } else if (Array.isArray(vm?.unconfirmedMandatorySurcharges) && vm.unconfirmedMandatorySurcharges.length) {
+      const names = vm.unconfirmedMandatorySurcharges.map((x) => typeof x === 'string' ? x : x?.label).filter(Boolean);
+      if (names.length) {
+        bd.append(mk('span', scrubPdfPublicText(`Chưa gồm phụ thu bắt buộc cần Sales xác nhận: ${names.join('; ')}`)));
+      }
     }
     if (vm?.childSurchargeStatus === 'UNCONFIRMED') {
       bd.append(mk('span', 'Chưa gồm phụ thu trẻ em, nếu có'));
     }
+    for (const optTxt of optionalList) {
+      bd.append(mk('span', `Tùy chọn (không cộng tự động): ${scrubPdfPublicText(optTxt)}`));
+    }
     left.append(bd);
-    provBox.append(left, mk('p', money(vm.roomTotal), 'tt-pdf-total-val'));
+    provBox.append(left, mk('p', money(roomOnlyVal), 'tt-pdf-total-val'));
     return provBox;
   };
 

@@ -827,6 +827,7 @@ export function buildClientQuoteModel({
   let hasUnconfirmedMandatory = false;
   let unconfirmedMandatoryNote = '';
   let optionalSurchargeNotes = [];
+  let evaluatedStaySurcharges = null;
 
   if (effectiveRateStatus === 'EXACT' && effectiveCustomTotal <= 0 && meta.prog) {
     if (typeof PricingMod.evaluateStaySurcharges === 'function') {
@@ -834,27 +835,50 @@ export function buildClientQuoteModel({
         const surOut = PricingMod.evaluateStaySurcharges({
           program: meta.prog,
           detail,
+          roomRow: meta.row || null,
           roomName,
+          programTitle,
           fromDate,
           toDate,
           rooms: safeRooms,
           adults,
-          children: declaredKids
+          children: declaredKids,
+          rawChildAges: rawAgesInput
         });
         if (surOut) {
+          evaluatedStaySurcharges = surOut;
           if (Number.isSafeInteger(surOut.mandatoryTotal) && surOut.mandatoryTotal > 0) {
             mandatorySurchargeTotal = surOut.mandatoryTotal;
+          } else if (Number.isSafeInteger(surOut.knownMandatoryTotal) && surOut.knownMandatoryTotal > 0) {
+            mandatorySurchargeTotal = surOut.knownMandatoryTotal;
           }
           if (Array.isArray(surOut.mandatoryItems)) {
             mandatorySurchargeLines = surOut.mandatoryItems;
           }
-          if (surOut.hasUnconfirmedMandatory) {
+          if (
+            surOut.hasUnconfirmedMandatory
+            || surOut.status === 'UNCONFIRMED_MANDATORY'
+            || (Array.isArray(surOut.unconfirmedMandatoryItems) && surOut.unconfirmedMandatoryItems.length > 0)
+          ) {
             hasUnconfirmedMandatory = true;
+            const missingNames = (surOut.unconfirmedMandatoryItems || [])
+              .map((x) => typeof x === 'string' ? x : x?.label)
+              .filter(Boolean);
             unconfirmedMandatoryNote = surOut.unconfirmedNote
-              || 'Còn khoản phụ thu Lễ/Tết bắt buộc chưa đủ căn cứ tự tính — vui lòng liên hệ Sales xác nhận.';
+              || (missingNames.length
+                ? `Chưa gồm phụ thu bắt buộc cần Sales xác nhận: ${missingNames.join('; ')}`
+                : 'Còn khoản phụ thu Lễ/Tết bắt buộc chưa đủ căn cứ tự tính — vui lòng liên hệ Sales xác nhận.');
           }
           if (Array.isArray(surOut.optionalItems) && surOut.optionalItems.length) {
-            optionalSurchargeNotes = surOut.optionalItems.map((o) => typeof o === 'string' ? o : (o?.label || o?.text || '')).filter(Boolean);
+            optionalSurchargeNotes = surOut.optionalItems
+              .map((o) => {
+                if (typeof o === 'string') return o;
+                const lbl = o?.label || o?.text || '';
+                if (!lbl) return '';
+                const amt = Number.isSafeInteger(o?.unitAmount) ? `: ${money(o.unitAmount)}` : '';
+                return `${lbl}${amt}`;
+              })
+              .filter(Boolean);
           }
         }
       } catch (_) {}
@@ -866,7 +890,9 @@ export function buildClientQuoteModel({
     : (Number.isSafeInteger(sellingTotal) && sellingTotal > 0
       ? sellingTotal
       : (Number.isSafeInteger(sellingPerNight) && sellingPerNight > 0 ? sellingPerNight * safeRooms * nights : 0));
-  const baseRoomTotal = baseRoomOnlyTotal + mandatorySurchargeTotal;
+  const baseRoomTotal = hasUnconfirmedMandatory
+    ? baseRoomOnlyTotal
+    : (baseRoomOnlyTotal + mandatorySurchargeTotal);
   const baseRoomPerNight = Number.isSafeInteger(roomPerNight) && roomPerNight > 0
     ? roomPerNight
     : (Number.isSafeInteger(sellingPerNight) && sellingPerNight > 0 ? sellingPerNight : 0);
@@ -912,6 +938,10 @@ export function buildClientQuoteModel({
     defaultChildUnit: resolvedChildUnit,
     childPolicyLines: resolvedPolicyLines,
     allowChildTextParser,
+    staySurcharges: evaluatedStaySurcharges,
+    mandatorySurchargeStatus: hasUnconfirmedMandatory ? 'UNCONFIRMED_MANDATORY' : undefined,
+    mandatorySurchargeTotal: hasUnconfirmedMandatory ? null : mandatorySurchargeTotal,
+    roomTotalIncludesMandatorySurcharges: !hasUnconfirmedMandatory && mandatorySurchargeTotal > 0,
     needsSalesAllotmentCheck: resolvedSalesCheck,
     missingDates,
     conflictDates
@@ -920,7 +950,7 @@ export function buildClientQuoteModel({
   // Enrich VM for BLACKOUT_DATES, CAPACITY_EXCEEDED, and Mandatory Surcharges without breaking v6.4 contracts
   vm.baseRoomOnlyTotal = vm.showRoomTotal ? baseRoomOnlyTotal : null;
   vm.nightBreakdown = enrichedBreakdown;
-  vm.mandatorySurchargeTotal = mandatorySurchargeTotal;
+  vm.mandatorySurchargeTotal = hasUnconfirmedMandatory ? null : mandatorySurchargeTotal;
   vm.mandatorySurchargeLines = mandatorySurchargeLines;
   vm.optionalSurchargeNotes = optionalSurchargeNotes;
   vm.blackoutNights = Array.isArray(blackoutNights) ? [...blackoutNights] : [];
@@ -948,11 +978,14 @@ export function buildClientQuoteModel({
     // Mục 6: Missing mandatory holiday/gala fee -> "Tạm tính tiền phòng", forbid "Tổng tiền trọn gói"!
     vm.showGrandTotal = false;
     vm.grandTotal = null;
+    vm.provisionalRoomLabel = 'Tạm tính tiền phòng';
     vm.unconfirmedMandatoryNote = unconfirmedMandatoryNote;
     vm.pricingLines = vm.pricingLines
       .filter((ln) => !/^Tổng tiền/i.test(ln))
       .map((ln) => ln.replace(/^Tiền phòng:/, 'Tạm tính tiền phòng:'));
-    vm.pricingLines.push(unconfirmedMandatoryNote);
+    if (!vm.pricingLines.some((ln) => /Chưa gồm phụ thu.*bắt buộc|Còn khoản phụ thu/i.test(ln))) {
+      vm.pricingLines.push(unconfirmedMandatoryNote);
+    }
   } else if (vm.showRoomTotal && mandatorySurchargeTotal > 0) {
     // Show explicit mandatory surcharge breakdown line before grand total
     const surDesc = mandatorySurchargeLines.length
@@ -963,10 +996,22 @@ export function buildClientQuoteModel({
     if (roomLineIdx >= 0) {
       vm.pricingLines[roomLineIdx] = `Tiền phòng: ${money(baseRoomOnlyTotal)}`;
     }
-    if (idxTotal >= 0) {
-      vm.pricingLines.splice(idxTotal, 0, surDesc);
-    } else {
-      vm.pricingLines.push(surDesc);
+    if (!vm.pricingLines.some((ln) => ln.startsWith('Phụ thu bắt buộc') || ln === surDesc)) {
+      if (idxTotal >= 0) {
+        vm.pricingLines.splice(idxTotal, 0, surDesc);
+      } else {
+        vm.pricingLines.push(surDesc);
+      }
+    }
+  }
+  if (vm.showRoomTotal && optionalSurchargeNotes.length) {
+    for (const optNote of optionalSurchargeNotes) {
+      const optLine = `Tùy chọn (không cộng tự động): ${optNote}`;
+      if (!vm.pricingLines.some((ln) => ln.includes(optNote))) {
+        const salesIdx = vm.pricingLines.findIndex((ln) => /^Liên hệ Sales kiểm quỹ/i.test(ln));
+        if (salesIdx >= 0) vm.pricingLines.splice(salesIdx, 0, optLine);
+        else vm.pricingLines.push(optLine);
+      }
     }
   }
 

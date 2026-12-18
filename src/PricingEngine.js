@@ -1665,14 +1665,18 @@ export function evaluateStaySurcharges({
       });
       if (!freshNights.length) continue;
 
+      const isPerPersonUnit = /person|guest|adult|child|pax|khach|nguoi/i.test(String(effMoney.unit || ''));
+      const qtyNoun = isPerPersonUnit ? 'khách' : 'phòng';
       mandatoryItems.push({
         label: displayLbl,
         category: effCategory,
         dates: freshNights,
         nightsCount: freshNights.length,
         unitAmount: effMoney.amount,
+        unitPrice: effMoney.amount,
         unit: effMoney.unit,
         quantityPerNight: qtyPerNight,
+        qtyLabel: `${qtyPerNight} ${qtyNoun} x ${freshNights.length} đêm`,
         perNightTotal: perNightAmount,
         total: perNightAmount * freshNights.length
       });
@@ -1681,8 +1685,13 @@ export function evaluateStaySurcharges({
 
   const knownMandatorySum = mandatoryItems.reduce((s, it) => s + it.total, 0);
   if (unconfirmedMandatoryItems.length > 0) {
+    const missingNames = unconfirmedMandatoryItems.map(x => typeof x === 'string' ? x : x?.label).filter(Boolean);
     return {
       status: 'UNCONFIRMED_MANDATORY',
+      hasUnconfirmedMandatory: true,
+      unconfirmedNote: missingNames.length
+        ? `Chưa gồm phụ thu bắt buộc cần Sales xác nhận: ${missingNames.join('; ')}`
+        : 'Chưa gồm phụ thu Lễ/Tết bắt buộc cần Sales xác nhận',
       mandatoryTotal: null,
       knownMandatoryTotal: knownMandatorySum,
       mandatoryItems,
@@ -1693,6 +1702,8 @@ export function evaluateStaySurcharges({
 
   return {
     status: mandatoryItems.length > 0 ? 'CONFIRMED' : 'NONE',
+    hasUnconfirmedMandatory: false,
+    unconfirmedNote: '',
     mandatoryTotal: knownMandatorySum,
     knownMandatoryTotal: knownMandatorySum,
     mandatoryItems,

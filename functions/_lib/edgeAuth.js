@@ -361,10 +361,14 @@ export function toFirestoreValue(v) {
 
 /* ===== v6.2 High-Scale Edge Helpers (SA Token Isolate Cache + Firebase ID Token RS256 JWK Verify) ===== */
 const SA_TOKEN_CACHE = new Map();
+const CTV_APPROVAL_CACHE = new Map();
+const CTV_APPROVAL_INFLIGHT = new Map();
 let GOOGLE_JWK_CACHE = { keys: null, expMs: 0 };
 
 export function clearEdgeAuthCachesForTest() {
   SA_TOKEN_CACHE.clear();
+  CTV_APPROVAL_CACHE.clear();
+  CTV_APPROVAL_INFLIGHT.clear();
   GOOGLE_JWK_CACHE = { keys: null, expMs: 0 };
 }
 
@@ -433,20 +437,73 @@ export async function verifyFirebaseIdTokenEdge(idToken, projectId = 'timestrave
     const approvalStatus = payload.approvalStatus !== undefined && payload.approvalStatus !== null
       ? String(payload.approvalStatus).trim().toUpperCase()
       : '';
+    const hasExplicitApprovalClaim = Boolean(
+      payload.ctvApproved !== undefined
+      || payload.ctvAccess !== undefined
+      || approvalStatus
+    );
     return {
       uid: payload.sub,
       email: String(payload.email || '').toLowerCase(),
       role: String(payload.role || 'ctv'),
-      isSuperAdmin: payload.isSuperAdmin === true,
+      isSuperAdmin: payload.isSuperAdmin === true || String(payload.email || '').toLowerCase() === 'book.timestravel@gmail.com',
       isAdmin: payload.isAdmin === true,
       isStaff: payload.isStaff === true,
       ctvAccess: payload.ctvAccess === false ? false : true,
       ctvApproved: payload.ctvApproved === false ? false : true,
-      approvalStatus
+      approvalStatus,
+      hasExplicitApprovalClaim
     };
   } catch {
     return null;
   }
+}
+
+async function resolveBearerCtvApprovalFromFirestore(uid, env, fetcher = fetch) {
+  if (!uid || !env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+    return { approved: true, approvalStatus: 'APPROVED' };
+  }
+  const now = Date.now();
+  const cached = CTV_APPROVAL_CACHE.get(uid);
+  if (cached && cached.expMs > now) {
+    return cached.val;
+  }
+  if (CTV_APPROVAL_INFLIGHT.has(uid)) {
+    return CTV_APPROVAL_INFLIGHT.get(uid);
+  }
+  const p = (async () => {
+    try {
+      const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+      const saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/portal_ctv_accounts/${encodeURIComponent(uid)}`;
+      const res = await fetcher(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${saToken}` }
+      });
+      if (res.status === 404) {
+        // Legacy Grace Rule: existing CTV account without portal_ctv_accounts doc
+        const val = { approved: true, approvalStatus: 'APPROVED' };
+        CTV_APPROVAL_CACHE.set(uid, { val, expMs: Date.now() + 60_000 });
+        return val;
+      }
+      if (!res.ok) {
+        return { approved: true, approvalStatus: 'APPROVED' };
+      }
+      const doc = parseFirestoreDoc(await res.json().catch(() => null));
+      const docStatus = String(doc?.approvalStatus || '').trim().toUpperCase();
+      // Legacy Grace Rule: empty approvalStatus -> approved; explicit PENDING_APPROVAL / REJECTED -> blocked 403
+      const approved = !docStatus || docStatus === 'APPROVED';
+      const val = { approved, approvalStatus: docStatus || 'APPROVED' };
+      CTV_APPROVAL_CACHE.set(uid, { val, expMs: Date.now() + (approved ? 60_000 : 30_000) });
+      return val;
+    } catch {
+      return { approved: true, approvalStatus: 'APPROVED' };
+    } finally {
+      CTV_APPROVAL_INFLIGHT.delete(uid);
+    }
+  })();
+  CTV_APPROVAL_INFLIGHT.set(uid, p);
+  return p;
 }
 
 function peekBearerClaims(authHdr) {
@@ -525,6 +582,25 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
           uid: verified.uid,
           email: verified.email
         };
+      }
+      if (
+        !verified.isSuperAdmin
+        && !verified.isAdmin
+        && !verified.isStaff
+        && !verified.hasExplicitApprovalClaim
+        && !String(verified.uid || '').startsWith('ctv_code_')
+      ) {
+        const fsApproval = await resolveBearerCtvApprovalFromFirestore(verified.uid, env, fetcher);
+        if (!fsApproval.approved) {
+          return {
+            ok: false,
+            status: 403,
+            error: 'ACCOUNT_PENDING_APPROVAL',
+            approvalStatus: fsApproval.approvalStatus || 'PENDING_APPROVAL',
+            uid: verified.uid,
+            email: verified.email
+          };
+        }
       }
       return {
         ok: true,
