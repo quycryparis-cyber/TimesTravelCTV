@@ -3758,3 +3758,101 @@ body.tt-ve-active .tt-zone-host.is-empty{display:flex}
   .tt-zb-cards.cols-2{grid-template-columns:1fr}
   .tt-zb-banner-copy h3{font-size:1.02rem}
 }
+
+/* ===== v6.5: Floating Admin Modals & Bottom-Left Visual Editor FAB ===== */
+.ds-tabs[hidden],
+.ds-tabs-mobile-wrap[hidden]{display:none !important}
+
+.tt-floating-ws-backdrop{
+  position:fixed;
+  inset:0;
+  z-index:9980;
+  background:rgba(15,23,42,0.58);
+  backdrop-filter:blur(2px);
+}
+.tt-floating-ws-backdrop[hidden]{display:none !important}
+
+.tt-floating-ws-modal{
+  position:fixed;
+  inset:3.5vh 0 auto 0;
+  margin-inline:auto;
+  width:min(1100px,95vw);
+  max-height:92vh;
+  overflow-y:auto;
+  z-index:9985;
+  background:#FFFFFF;
+  border-radius:16px;
+  box-shadow:0 24px 64px rgba(15,23,42,0.36);
+  padding:1.15rem 1.25rem;
+  transform:none !important;
+  border:1px solid var(--tt-border);
+  border-top:4px solid var(--tt-rose);
+}
+.tt-floating-ws-modal[hidden]{display:none !important}
+.tt-floating-ws-head{
+  align-items:center;
+  position:sticky;
+  top:-1.15rem;
+  background:#FFFFFF;
+  z-index:3;
+  padding-top:.2rem;
+}
+.tt-floating-close-btn{
+  min-height:38px;
+  padding:.4rem .95rem;
+  font-weight:750;
+}
+body.tt-modal-open{overflow:hidden}
+
+.tt-ve-fab{
+  position:fixed;
+  left:16px;
+  bottom:18px;
+  z-index:9970;
+  display:inline-flex;
+  align-items:center;
+  gap:.45rem;
+  padding:.62rem .95rem;
+  border-radius:999px;
+  border:1px solid rgba(255,255,255,0.22);
+  background:var(--tt-banner-bg,#133C31);
+  color:#FFFFFF;
+  font:inherit;
+  font-size:.86rem;
+  font-weight:750;
+  cursor:pointer;
+  box-shadow:0 10px 28px rgba(15,23,42,0.28);
+  transition:transform .16s ease,background-color .16s ease,box-shadow .16s ease;
+}
+.tt-ve-fab[hidden],
+body.auth-locked .tt-ve-fab,
+body.tt-modal-open .tt-ve-fab{
+  display:none !important;
+}
+.tt-ve-fab:hover{
+  transform:translate3d(0,-2px,0);
+  box-shadow:0 14px 34px rgba(15,23,42,0.34);
+}
+.tt-ve-fab.is-editing{
+  background:#EA580C;
+  color:#FFFFFF;
+  box-shadow:0 10px 28px rgba(234,88,12,0.36);
+}
+.tt-ve-fab.is-paused{
+  background:#334155;
+  color:#F8FAFC;
+}
+@media (max-width:640px){
+  .tt-floating-ws-modal{
+    inset:2vh 0 auto 0;
+    max-height:95vh;
+    padding:.95rem .9rem;
+  }
+  .tt-floating-ws-head{top:-.95rem}
+  .tt-ve-fab{
+    left:12px;
+    bottom:14px;
+    padding:.55rem .82rem;
+    font-size:.82rem;
+  }
+}

@@ -206,7 +206,7 @@ function state(){
  if(!logged){
   $('p5-order-data').replaceChildren();
   const ws=$('p5-workspace');
-  if(ws&&!ws.hidden){ws.hidden=true;document.querySelector('[data-route=hub], [data-route=stay]')?.click();}
+  if(ws&&!ws.hidden)closeWorkspace();
  }
  updateHeaderAndNav();
  syncGate();
@@ -225,18 +225,37 @@ function state(){
  }}));
 }
 
+function closeWorkspace(){
+ const ws=$('p5-workspace');
+ if(ws)ws.hidden=true;
+ if($('p5-workspace-open'))$('p5-workspace-open').classList.remove('active');
+ const dsOpen=Boolean($('tt-design-studio')&&!$('tt-design-studio').hidden);
+ if(!dsOpen){
+  if($('tt-floating-ws-backdrop'))$('tt-floating-ws-backdrop').hidden=true;
+  document.body.classList.remove('tt-modal-open');
+ }
+ document.dispatchEvent(new CustomEvent('tt-floating-ws-change',{detail:{open:dsOpen,target:'p5-workspace'}}));
+}
+
 function openWorkspace(){
  const ws=$('p5-workspace');if(!ws)return;
- for(const id of ['tt-benchmark-hub','tt-design-studio','p4-filters','p4-quote','p4-detail']){const s=$(id);if(s)s.hidden=true;}
- if($('tt-design-open'))$('tt-design-open').classList.remove('active');
- for(const a of $('p4nav').querySelectorAll('a')){a.classList.remove('active');a.removeAttribute('aria-current');}
+ const dr=$('tt-side-drawer');
+ if(dr){dr.classList.remove('open');dr.setAttribute('aria-hidden','true');}
+ if($('tt-drawer-backdrop'))$('tt-drawer-backdrop').hidden=true;
+ if($('tt-drawer-open'))$('tt-drawer-open').setAttribute('aria-expanded','false');
+ document.body.classList.remove('tt-drawer-open');
+ if($('tt-design-studio'))$('tt-design-studio').hidden=true;
+ for(const id of ['tt-design-open','tt-ai-connect-open','tt-admins-open','tt-landtour-write-open','tt-ctv-approve-open','tt-deals-open','tt-incentives-open'])if($(id))$(id).classList.remove('active');
+ ws.classList.add('tt-floating-ws-modal');
  ws.hidden=false;
+ if($('tt-floating-ws-backdrop'))$('tt-floating-ws-backdrop').hidden=false;
+ document.body.classList.add('tt-modal-open');
+ if($('tt-ve-fab'))$('tt-ve-fab').hidden=true;
  if($('p5-workspace-open'))$('p5-workspace-open').classList.add('active');
- const sticky=$('tt-sticky-backbar');if(sticky){sticky.hidden=false;if($('tt-sticky-title'))$('tt-sticky-title').textContent='Không gian quản lý';}
  const roleLabel=ROLE_LABELS[profile?.role]||'Quản lý';
  say('p5-ws-badge',client.isDemo?'Chế độ trải nghiệm mẫu · '+roleLabel:'Không gian làm việc · '+roleLabel);
  say('p5-ws-title',profile?.fullName||roleLabel);
- window.scrollTo(0,0);
+ document.dispatchEvent(new CustomEvent('tt-floating-ws-change',{detail:{open:true,target:'p5-workspace'}}));
 }
 
 function card(row){
@@ -318,7 +337,7 @@ async function dashboard(input={range:'today'}){
   const update=(a,body)=>activeRpc(a,body,{guest:false}).then(async r=>{await dashboard(inputRange);return r;}).catch(e=>{throw Error(errorText(e));});
   const actions={
    openRequest:id=>openOrder(id,true),
-   openPrices:()=>{if($('p5-account').open)$('p5-account').close();document.querySelector('[data-route=catalog]')?.click();},
+   openPrices:()=>{if($('p5-account').open)$('p5-account').close();closeWorkspace();document.querySelector('[data-route=catalog]')?.click();},
    refresh:q=>dashboard(q),
    acknowledge:id=>update('acknowledgeRequest',{requestId:id}),
    sendQuote:(id,v)=>update('updateRequest',{requestId:id,status:'Đã báo giá',...v}),
@@ -738,7 +757,8 @@ export async function initP5(opts={}){
  };
 
  if($('p5-workspace-open'))$('p5-workspace-open').onclick=async()=>{if(profile)await dashboard({range:'today'});else $('p5-account-open').click();};
- if($('p5-ws-back'))$('p5-ws-back').onclick=()=>{const ws=$('p5-workspace');if(ws)ws.hidden=true;document.querySelector('[data-route=stay]')?.click();};
+ if($('p5-ws-close'))$('p5-ws-close').onclick=()=>closeWorkspace();
+ if($('p5-ws-back'))$('p5-ws-back').onclick=()=>closeWorkspace();
  if($('p5-ws-account'))$('p5-ws-account').onclick=()=>$('p5-account-open').click();
  if($('p5-ws-push'))$('p5-ws-push').onclick=async e=>{e.currentTarget.disabled=true;await triggerPush('p5-ws-status');e.currentTarget.disabled=false;};
 

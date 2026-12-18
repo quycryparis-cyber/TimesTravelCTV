@@ -125,38 +125,38 @@
  </div>
 </dialog>
 <div id="demo-banner" class="pages-release" hidden>Dữ liệu minh họa. Không dùng để báo khách.</div>
-<header class="mast tt-mast-ql">
+<header class="mast tt-mast-ql" data-tt-scope="header">
  <div class="wrap mast-inner">
-  <a class="brand brand-home" href="./#hub" aria-label="times travel. Cổng CTV - Trang chủ">
+  <a class="brand brand-home" href="./#hub" data-tt-slot="brand-link" aria-label="times travel. Cổng CTV - Trang chủ">
    <img id="tt-custom-logo" src="" alt="Times Travel" class="brand-custom-logo" hidden>
    <span class="tt-wordmark-wrap" id="tt-wordmark-wrap">
-    <span class="tt-wordmark tt-wordmark-light" id="tt-brand-wordmark">times travel<span>.</span></span>
-    <small class="tt-wordmark-slogan" id="tt-brand-slogan">DU LỊCH NÂNG TẦM TRẢI NGHIỆM</small>
+    <span class="tt-wordmark tt-wordmark-light" id="tt-brand-wordmark" data-tt-slot="brand-wordmark">times travel<span>.</span></span>
+    <small class="tt-wordmark-slogan" id="tt-brand-slogan" data-tt-slot="brand-slogan">DU LỊCH NÂNG TẦM TRẢI NGHIỆM</small>
    </span>
-   <span class="brand-meta tt-brand-meta-ql"><span class="brand-name" id="tt-brand-title">GIÁ CTV TIMES TRAVEL</span><small class="brand-sub" id="tt-brand-sub"></small></span>
+   <span class="brand-meta tt-brand-meta-ql"><span class="brand-name" id="tt-brand-title" data-tt-slot="brand-title">GIÁ CTV TIMES TRAVEL</span><small class="brand-sub" id="tt-brand-sub"></small></span>
   </a>
   <div class="mast-right tt-mast-compact">
    <span class="private" id="site-mode" hidden>Bảng giá CTV</span>
-   <button class="tt-icon-btn tt-banner-toggle" id="tt-banner-toggle" type="button" aria-expanded="true" aria-label="Ẩn hoặc hiện dải thông tin banner">
+   <button class="tt-icon-btn tt-banner-toggle" id="tt-banner-toggle" data-tt-slot="banner-toggle" type="button" aria-expanded="true" aria-label="Ẩn hoặc hiện dải thông tin banner">
     <span class="tt-bt-label">Banner</span>
     <svg class="tt-chevron-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>
    </button>
-   <button class="tt-icon-btn tt-drawer-trigger" id="tt-drawer-open" type="button" aria-expanded="false" aria-controls="tt-side-drawer" aria-label="Mở menu chức năng">
+   <button class="tt-icon-btn tt-drawer-trigger" id="tt-drawer-open" data-tt-slot="menu-toggle" type="button" aria-expanded="false" aria-controls="tt-side-drawer" aria-label="Mở menu chức năng">
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
     <span>Menu</span>
    </button>
   </div>
  </div>
- <div class="tt-company-strip" id="tt-company-strip" aria-label="Thông tin liên hệ Times Travel">
+ <div class="tt-company-strip" id="tt-company-strip" data-tt-slot="company-strip" aria-label="Thông tin liên hệ Times Travel">
   <div class="wrap tt-company-strip-inner">
-   <span class="tt-cs-item"><strong>Hotline:</strong> <a id="tt-cs-hotline" href="tel:0969024222">0969.024.222</a></span>
+   <span class="tt-cs-item"><strong>Hotline:</strong> <a id="tt-cs-hotline" data-tt-slot="strip-hotline" href="tel:0969024222">0969.024.222</a></span>
    <span class="tt-cs-sep" aria-hidden="true">·</span>
-   <span class="tt-cs-item"><strong>Website:</strong> <a id="tt-cs-web" href="https://www.timestravel.vn" target="_blank" rel="noopener">timestravel.vn</a></span>
+   <span class="tt-cs-item"><strong>Website:</strong> <a id="tt-cs-web" data-tt-slot="strip-web" href="https://www.timestravel.vn" target="_blank" rel="noopener">timestravel.vn</a></span>
    <span class="tt-cs-sep" aria-hidden="true">·</span>
    <span class="tt-cs-item"><strong>VP:</strong> <span id="tt-cs-offices">Hà Nội · Phú Thọ · Đà Nẵng</span></span>
    <span class="tt-cs-sep" aria-hidden="true">·</span>
-   <a class="tt-cs-link" id="tt-cs-zalo" href="https://zalo.me/g/hhqzzj354" target="_blank" rel="noopener">Nhóm Zalo CTV</a>
-   <button type="button" class="tt-cs-dir-btn" id="tt-cs-dir-open">Danh sách liên hệ (20)</button>
+   <a class="tt-cs-link" id="tt-cs-zalo" data-tt-slot="strip-zalo" href="https://zalo.me/g/hhqzzj354" target="_blank" rel="noopener">Nhóm Zalo CTV</a>
+   <button type="button" class="tt-cs-dir-btn" id="tt-cs-dir-open" data-tt-slot="strip-contacts">Danh sách liên hệ (20)</button>
   </div>
  </div>
 </header>
@@ -203,7 +203,8 @@
    <div class="tt-drawer-acc-list">
     <button class="tt-drawer-item" id="tt-landtour-write-open" type="button" hidden>Viết bài Landtour / Tour</button>
     <button class="tt-drawer-item" id="tt-ctv-approve-open" type="button" hidden>Duyệt CTV &amp; Đơn hàng</button>
-    <button class="tt-drawer-item" id="tt-design-open" type="button" hidden>Thiết kế giao diện &amp; Banner</button>
+    <button class="tt-drawer-item" id="tt-deals-open" type="button" hidden>Khuyến mãi &amp; Stop Sales</button>
+    <button class="tt-drawer-item" id="tt-incentives-open" type="button" hidden>Thưởng CTV &amp; Mốc đêm</button>
     <button class="tt-drawer-item" id="tt-ai-connect-open" type="button" hidden>Kết nối AI &amp; Email</button>
     <button class="tt-drawer-item" id="tt-admins-open" type="button" hidden>Phân quyền Nhân sự</button>
     <button class="tt-drawer-item" id="p5-workspace-open" type="button" hidden>Không gian Quản lý</button>
@@ -262,24 +263,20 @@
   </div>
   <div id="tt-ctv-hub-body"></div>
  </section>
- <section id="tt-design-studio" class="p4block p5-workspace" hidden aria-label="Thiết kế giao diện và Quản trị">
-  <div class="tt-sub-nav">
-   <button class="action soft" type="button" id="tt-design-back">Quay lại</button>
-   <button class="action soft tt-go-home" type="button">Trang chủ</button>
-  </div>
-  <div class="p5-ws-head">
+ <section id="tt-design-studio" class="p4block p5-workspace tt-floating-ws-modal" role="dialog" aria-modal="true" hidden aria-label="Quản trị và Vận hành">
+  <div class="p5-ws-head tt-floating-ws-head">
    <div>
-    <h1 id="tt-design-heading">Thiết kế giao diện</h1>
+    <p class="p5-ws-badge">Quản trị &amp; Vận hành</p>
+    <h1 id="tt-design-heading">Quản trị vận hành</h1>
+   </div>
+   <div class="p4controls">
+    <button class="action soft tt-floating-close-btn" type="button" id="tt-design-close" aria-label="Đóng cửa sổ quản trị">Đóng</button>
    </div>
   </div>
   <div id="tt-design-body"></div>
  </section>
- <section id="p5-workspace" class="p4block p5-workspace" hidden aria-label="Không gian quản lý">
-  <div class="tt-sub-nav">
-   <button class="action soft" type="button" id="p5-ws-back">Quay lại</button>
-   <button class="action soft tt-go-home" type="button">Trang chủ</button>
-  </div>
-  <div class="p5-ws-head">
+ <section id="p5-workspace" class="p4block p5-workspace tt-floating-ws-modal" role="dialog" aria-modal="true" hidden aria-label="Không gian quản lý">
+  <div class="p5-ws-head tt-floating-ws-head">
    <div>
     <p class="p5-ws-badge" id="p5-ws-badge"></p>
     <h1 id="p5-ws-title">Quản lý</h1>
@@ -287,6 +284,7 @@
    <div class="p4controls">
     <button class="action soft" type="button" id="p5-ws-push" hidden>Bật thông báo đẩy</button>
     <button class="action soft" type="button" id="p5-ws-account">Tài khoản</button>
+    <button class="action soft tt-floating-close-btn" type="button" id="p5-ws-close" aria-label="Đóng không gian quản lý">Đóng</button>
    </div>
   </div>
   <p id="p5-ws-status" class="p4note" role="status"></p>
@@ -312,6 +310,7 @@
   <p role="status" id="p4-count" class="p4note"></p><div id="p4-results" class="catalog-grid"></div>
  </section>
  <section id="p4-quote" class="p4route" hidden>
+  <div class="tt-dyn-anchor is-empty" data-tt-anchor="stay:top"></div>
   <div class="tt-sub-nav">
    <button class="action soft tt-go-back" type="button">Quay lại</button>
    <button class="action soft tt-go-home" type="button">Trang chủ</button>
@@ -516,15 +515,19 @@
  </div>
  <div class="live" id="p4-live" role="status"></div>
  <div id="tt-zone-footer-top" class="tt-zone-host" data-tt-zone="footer_top"></div>
- <footer class="company-footer">
-  <div class="tt-footer-head"><span class="tt-wordmark tt-wordmark-dark">times travel<span>.</span></span><div><h2>Thông tin công ty</h2><p class="company-name">Times Travel - Du lịch nâng tầm trải nghiệm</p></div></div>
+ <div id="tt-anchor-footer-top" class="tt-dyn-anchor is-empty" data-tt-anchor="footer:top"></div>
+ <footer class="company-footer" data-tt-scope="footer">
+  <div class="tt-footer-head"><span class="tt-wordmark tt-wordmark-dark" data-tt-slot="footer-wordmark">times travel<span>.</span></span><div><h2 data-tt-slot="footer-title">Thông tin công ty</h2><p class="company-name" data-tt-slot="footer-subtitle">Times Travel - Du lịch nâng tầm trải nghiệm</p></div></div>
   <address><p><strong>Văn Phòng Hà Nội:</strong> 415 Nguyễn Khang, Cầu Giấy, Hà Nội</p>
   <p><strong>Văn Phòng Phú Thọ:</strong> LA18 Khu đô thị Thương Mại Việt Trì, Phường Việt Trì, Phú Thọ</p>
   <p><strong>Văn Phòng Đà Nẵng:</strong> 485 Trần Hưng Đạo, Phường An Hải, Đà Nẵng</p>
-  <p><strong>Hotline:</strong> <a href="tel:0969024222">0969.024.222</a></p>
-  <p><strong>Email:</strong> <a href="mailto:info@timestravel.vn">info@timestravel.vn</a></p></address>
+  <p><strong>Hotline:</strong> <a data-tt-slot="footer-hotline" href="tel:0969024222">0969.024.222</a></p>
+  <p><strong>Email:</strong> <a data-tt-slot="footer-email" href="mailto:info@timestravel.vn">info@timestravel.vn</a></p></address>
  </footer>
 </main>
+<div id="tt-floating-ws-backdrop" class="tt-floating-ws-backdrop" hidden></div>
+<button type="button" id="tt-ve-fab" class="tt-ve-fab" data-tt-ve-chrome="1" hidden aria-label="Chỉnh sửa giao diện trực quan" title="Bật / Tạm tắt chỉnh sửa trực quan"><svg width="18" height="18" aria-hidden="true"><use href="./assets/icons/sprite.svg#icon-edit"></use></svg><span class="tt-ve-fab-label">Sửa web</span></button>
+<template id="tt-design-open" hidden></template>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
 <script type="module" src="./assets/prompt4.js?v=v6.4"></script><script type="module" src="./assets/pwa.js?v=v6.4"></script>
 </body></html>

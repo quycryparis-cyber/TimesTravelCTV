@@ -117,7 +117,6 @@ export function renderDesignStudio(container, ctx) {
     ['tickets', 'Vé vui chơi', can('write_content') || can('inventory_flights')],
     ['incentives', 'Thưởng CTV & Mốc đêm', can('deals_stopsales') || can('manage_ctv_vouchers')],
     ['ctv_orders', 'Duyệt CTV & Đơn hàng', can('approve_ctv') || can('manage_requests') || ctx.staffRole === 'sales'],
-    ['banners', 'Giao diện, Màu sắc & Banner', can('design_media')],
     ['deals', 'Khuyến mãi & Stop Sales', can('deals_stopsales')],
     ['hotels', 'Ảnh & Video Khách sạn', can('design_media')],
     ['supply', 'Quỹ phòng sẵn', can('inventory_flights')],
@@ -125,8 +124,9 @@ export function renderDesignStudio(container, ctx) {
     ['admins', 'Phân quyền Nhân sự', isSuper]
   ];
   const tabs = allTabs.filter(t => t[2]).map(([k, label]) => [k, label]);
+  const singleTab = Boolean(ctx.singleTabMode);
   const state = {
-    tab: tabs.some(t => t[0] === ctx.initialTab) ? ctx.initialTab : (tabs[0]?.[0] || 'banners'),
+    tab: tabs.some(t => t[0] === ctx.initialTab) ? ctx.initialTab : (tabs[0]?.[0] || 'landtours'),
     design: structuredClone(ctx.siteContent.design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual', endpoint: '', model: '' }, theme: { ...DEFAULT_THEME } }),
     deals: structuredClone(ctx.siteContent.deals || []),
     inventory: structuredClone(ctx.siteContent.inventory || []),
@@ -183,11 +183,16 @@ export function renderDesignStudio(container, ctx) {
   const tabBar = el('div', undefined, 'p4controls ds-tabs');
   const mobileTabWrap = el('label', 'Mục quản trị', 'ds-tabs-mobile-wrap');
   const mobileTabSel = el('select', undefined, 'ds-tabs-mobile-select');
+  tabBar.hidden = singleTab;
+  mobileTabWrap.hidden = singleTab;
   const body = el('div', undefined, 'ds-body');
 
   const drawTabs = () => {
+    tabBar.hidden = singleTab;
+    mobileTabWrap.hidden = singleTab;
     tabBar.replaceChildren();
     mobileTabSel.replaceChildren();
+    if (singleTab) return;
     for (const [k, label] of tabs) {
       tabBar.append(btn(label, () => { state.tab = k; draw(); }, state.tab === k ? 'action p4primary' : 'action soft'));
       const opt = el('option', label);
@@ -1331,7 +1336,6 @@ export function renderDesignStudio(container, ctx) {
         : state.tab === 'tickets' ? renderTicketsTab()
         : state.tab === 'incentives' ? renderIncentivesTab()
         : state.tab === 'ctv_orders' ? renderCtvOrdersTab()
-        : state.tab === 'banners' ? renderBannersTab()
         : state.tab === 'deals' ? renderDealsTab()
         : state.tab === 'hotels' ? renderHotelMediaTab()
         : state.tab === 'supply' ? renderSupplyTab()
