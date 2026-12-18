@@ -1,13 +1,18 @@
 /**
- * (4) Admin & Staff 10-Permission Custom Claims Sync (functions/api/sync-claims.js)
+ * (4) Admin, Staff & CTV Approval Custom Claims Sync (functions/api/sync-claims.js)
  * - Verifies caller's Firebase ID Token via IdentityToolkit accounts:lookup
- * - Reads portal_admins/{email} from Firestore via Service Account
- * - Writes exact 10 ADMIN_PERMISSIONS into Firebase Custom Claims (0 extra Firestore rule reads!)
+ * - Reads portal_admins/{email} (or portal_ctv_accounts/{uid} for CTVs) from Firestore via Service Account
+ * - Enforces v6.6 Server Lock for PENDING_APPROVAL / REJECTED CTVs + Legacy Grace Rule for pre-v6.6 CTVs
+ * - Mints 90-day HttpOnly tt_ctv_sess cookie for approved personal CTVs (iOS Safari ITP safe)
  */
 import {
   ADMIN_PERMISSION_KEYS,
+  SESSION_TTL_SEC,
   getGoogleSaAccessToken,
   parseFirestoreDoc,
+  parseCtvCodesConfig,
+  signHmacToken,
+  buildSessionCookieHeader,
   jsonResponse
 } from '../_lib/edgeAuth.js';
 
@@ -59,16 +64,40 @@ export async function onRequestPost(context) {
 
   const activeAdmin = isSuper || Boolean(adminRec && adminRec.active !== false);
   const staffRole = isSuper ? 'super_admin' : (activeAdmin ? String(adminRec?.staffRole || adminRec?.role || 'admin') : 'ctv');
+
+  // 3b. For non-admin CTV users, read portal_ctv_accounts/{user.localId} to enforce approvalStatus + Legacy Grace Rule
+  let ctvApproved = true;
+  let approvalStatus = 'APPROVED';
+  if (!isSuper && !activeAdmin) {
+    const ctvRes = await fetcher(
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/portal_ctv_accounts/${encodeURIComponent(user.localId)}`,
+      { headers: { Authorization: `Bearer ${saToken}` } }
+    );
+    if (ctvRes.ok) {
+      const ctvDoc = parseFirestoreDoc(await ctvRes.json().catch(() => null));
+      if (ctvDoc) {
+        const rawStatus = String(ctvDoc.approvalStatus || '').trim().toUpperCase();
+        // Legacy Grace Rule: if doc has no approvalStatus, treat as APPROVED; otherwise require 'APPROVED'
+        if (rawStatus && rawStatus !== 'APPROVED') {
+          ctvApproved = false;
+          approvalStatus = rawStatus;
+        }
+      }
+    }
+  }
+
   const claims = {
     role: staffRole,
-    ctvAccess: true,
+    ctvAccess: ctvApproved,
+    ctvApproved,
+    approvalStatus,
     isSuperAdmin: isSuper,
     isAdmin: activeAdmin,
     isStaff: activeAdmin || staffRole === 'sales' || staffRole === 'product_staff'
   };
 
   for (const key of ADMIN_PERMISSION_KEYS) {
-    const granted = isSuper || Boolean(activeAdmin && adminRec?.permissions?.[key] === true);
+    const granted = isSuper || Boolean(activeAdmin && (adminRec?.permissions?.[key] === true || adminRec?.[`perm_${key}`] === true));
     claims[`perm_${key}`] = granted;
   }
 
@@ -91,5 +120,53 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'CLAIMS_UPDATE_FAILED' }, 502);
   }
 
-  return jsonResponse({ ok: true, updated: true, email, role: staffRole, claims });
+  // 5. Manage 90-day tt_ctv_sess HttpOnly cookie for approved personal accounts (clear immediately if PENDING_APPROVAL/REJECTED)
+  const extraHeaders = {};
+  const secret = env.SESSION_HMAC_SECRET || env.FB_SA_PRIVATE_KEY;
+  if (!ctvApproved) {
+    extraHeaders['Set-Cookie'] = buildSessionCookieHeader('', { clear: true });
+    return jsonResponse(
+      { ok: true, updated: true, email, role: 'ctv', approvalStatus, ctvApproved: false, claims },
+      200,
+      extraHeaders
+    );
+  }
+
+  if (secret) {
+    const cfg = parseCtvCodesConfig(env.CTV_CODES_JSON);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const cookieToken = await signHmacToken(
+      {
+        uid: user.localId,
+        email,
+        role: staffRole,
+        group: activeAdmin ? staffRole : 'personal',
+        kind: 'personal',
+        approved: true,
+        ctvAccess: true,
+        ctvApproved: true,
+        approvalStatus: 'APPROVED',
+        epoch: Number(cfg.epoch || 1),
+        iat: nowSec,
+        exp: nowSec + SESSION_TTL_SEC
+      },
+      secret
+    );
+    extraHeaders['Set-Cookie'] = buildSessionCookieHeader(cookieToken);
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      updated: true,
+      email,
+      role: staffRole,
+      approvalStatus,
+      ctvApproved: true,
+      ...(env.CTV_VAULT_KEY ? { vaultKey: env.CTV_VAULT_KEY } : {}),
+      claims
+    },
+    200,
+    extraHeaders
+  );
 }

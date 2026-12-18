@@ -6,6 +6,19 @@
 export const PROD_ORIGIN = 'https://ctv.timestravel.vn';
 export const SESSION_COOKIE_NAME = 'tt_ctv_sess';
 export const SESSION_TTL_SEC = 90 * 24 * 3600; // 90 days (Safari ITP safe via server HttpOnly cookie)
+export const DEFAULT_PUBLIC_SIGNUP_CODE = 'TIMES160120';
+
+export function normalizeVnPhone(raw) {
+  const cleaned = String(raw || '').trim().replace(/[\s.()-]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('+84')) return '0' + cleaned.slice(3);
+  if (cleaned.startsWith('84') && cleaned.length === 11) return '0' + cleaned.slice(2);
+  return cleaned;
+}
+
+export function isValidVnPhone(raw) {
+  return /^0[35789]\d{8}$/.test(normalizeVnPhone(raw));
+}
 
 export const ADMIN_PERMISSION_KEYS = Object.freeze([
   'design_media',
@@ -63,6 +76,18 @@ export async function sha256HexEdge(text) {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export async function hmacSha256HexEdge(message, secret) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(secret || '')),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(String(message || '')));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function pemToArrayBuffer(pem) {
   const cleaned = String(pem || '')
     .replace(/\\n/g, '\n')
@@ -99,7 +124,7 @@ export async function signHmacToken(payload, secret) {
   return `${body}.${b64uEncodeBytes(new Uint8Array(sig))}`;
 }
 
-export async function verifyHmacToken(token, secret) {
+export async function verifyHmacToken(token, secret, nowSec = Math.floor(Date.now() / 1000)) {
   if (!token || typeof token !== 'string' || !token.includes('.')) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -115,7 +140,7 @@ export async function verifyHmacToken(token, secret) {
   if (!timingSafeEqualStr(sig, expectedSig)) return null;
   try {
     const payload = b64uDecodeJson(body);
-    if (payload.exp && Math.floor(Date.now() / 1000) > Number(payload.exp)) return null;
+    if (payload.exp && nowSec > Number(payload.exp)) return null;
     return payload;
   } catch {
     return null;
@@ -405,39 +430,115 @@ export async function verifyFirebaseIdTokenEdge(idToken, projectId = 'timestrave
       enc.encode(`${parts[0]}.${parts[1]}`)
     );
     if (!valid) return null;
+    const approvalStatus = payload.approvalStatus !== undefined && payload.approvalStatus !== null
+      ? String(payload.approvalStatus).trim().toUpperCase()
+      : '';
     return {
       uid: payload.sub,
       email: String(payload.email || '').toLowerCase(),
-      role: String(payload.role || 'ctv')
+      role: String(payload.role || 'ctv'),
+      isSuperAdmin: payload.isSuperAdmin === true,
+      isAdmin: payload.isAdmin === true,
+      isStaff: payload.isStaff === true,
+      ctvAccess: payload.ctvAccess === false ? false : true,
+      ctvApproved: payload.ctvApproved === false ? false : true,
+      approvalStatus
     };
   } catch {
     return null;
   }
 }
 
+function peekBearerClaims(authHdr) {
+  if (!authHdr || !authHdr.startsWith('Bearer ')) return null;
+  const parts = authHdr.slice(7).trim().split('.');
+  if (parts.length !== 3) return null;
+  try {
+    return b64uDecodeJson(parts[1]);
+  } catch {
+    return null;
+  }
+}
+
 export async function authenticateEdgeReader(request, env, fetcher = fetch) {
+  const authHdr = request.headers.get('Authorization') || '';
   const cookies = parseCookies(request.headers.get('Cookie') || '');
   const rawSess = cookies[SESSION_COOKIE_NAME];
+  let cookiePendingBlock = false;
   if (rawSess) {
     const secret = env?.SESSION_HMAC_SECRET || env?.FB_SA_PRIVATE_KEY;
     if (secret) {
       const sess = await verifyHmacToken(rawSess, secret);
       if (sess && sess.uid && sess.group) {
-        const cfg = parseCtvCodesConfig(env?.CTV_CODES_JSON);
-        if (Number(sess.epoch || 0) >= Number(cfg.epoch || 1)) {
-          return { ok: true, mode: 'cookie', uid: sess.uid, group: sess.group, email: '' };
+        const sessStatus = String(sess.approvalStatus || '').trim().toUpperCase();
+        if (
+          sess.approved === false
+          || sess.ctvAccess === false
+          || sess.ctvApproved === false
+          || ['PENDING_APPROVAL', 'REJECTED'].includes(sessStatus)
+        ) {
+          cookiePendingBlock = true;
+        } else {
+          const cfg = parseCtvCodesConfig(env?.CTV_CODES_JSON);
+          if (Number(sess.epoch || 0) >= Number(cfg.epoch || 1)) {
+            const peeked = peekBearerClaims(authHdr);
+            const bearerStatus = String(peeked?.approvalStatus || '').trim().toUpperCase();
+            const bearerConflictsCookie = Boolean(
+              peeked && (
+                (peeked.sub && String(peeked.sub) !== String(sess.uid))
+                || peeked.ctvAccess === false
+                || peeked.ctvApproved === false
+                || ['PENDING_APPROVAL', 'REJECTED'].includes(bearerStatus)
+              )
+            );
+            if (!bearerConflictsCookie) {
+              return {
+                ok: true,
+                mode: 'cookie',
+                uid: sess.uid,
+                group: sess.group,
+                email: String(sess.email || '').toLowerCase(),
+                approved: true,
+                approvalStatus: sessStatus || 'APPROVED'
+              };
+            }
+          }
         }
       }
     }
   }
-  const authHdr = request.headers.get('Authorization') || '';
   if (authHdr.startsWith('Bearer ')) {
     const token = authHdr.slice(7).trim();
     const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
     const verified = await verifyFirebaseIdTokenEdge(token, projectId, fetcher);
     if (verified) {
-      return { ok: true, mode: 'bearer', uid: verified.uid, email: verified.email, group: verified.role };
+      if (
+        verified.ctvAccess === false
+        || verified.ctvApproved === false
+        || ['PENDING_APPROVAL', 'REJECTED'].includes(verified.approvalStatus)
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'ACCOUNT_PENDING_APPROVAL',
+          approvalStatus: verified.approvalStatus || 'PENDING_APPROVAL',
+          uid: verified.uid,
+          email: verified.email
+        };
+      }
+      return {
+        ok: true,
+        mode: 'bearer',
+        uid: verified.uid,
+        email: verified.email,
+        group: verified.role,
+        approved: true,
+        approvalStatus: verified.approvalStatus || 'APPROVED'
+      };
     }
   }
-  return { ok: false, error: 'AUTH_REQUIRED' };
+  if (cookiePendingBlock) {
+    return { ok: false, status: 403, error: 'ACCOUNT_PENDING_APPROVAL' };
+  }
+  return { ok: false, status: 401, error: 'AUTH_REQUIRED' };
 }
