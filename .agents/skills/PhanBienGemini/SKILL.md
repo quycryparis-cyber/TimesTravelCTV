@@ -1,14 +1,14 @@
 ---
-name: PhanBienGemini
+name: PhanBienGemini-OCNH
 description: >-
-  Quy trình phản biện kiến trúc kỹ thuật 3 vòng giữa Antigravity (giữ mã nguồn & số liệu đo thật) và Gemini
+  [OCNH: Orchestrator / Carbon / Neon · High] Quy trình phản biện kiến trúc kỹ thuật 3 vòng giữa Antigravity (giữ mã nguồn & số liệu đo thật) và Gemini
   (chuyên gia phản biện độc lập qua copy-paste thủ công của người dùng): khảo sát toàn bộ hệ thống & xuất Hồ sơ
   Ngữ cảnh đầy đủ, soạn Prompt Vòng 1/2/3 yêu cầu Gemini trả lời chuyên sâu 2.000+ từ, đối chiếu số liệu thật
   giữa mỗi vòng để phản biện ngược và khóa phương án tối ưu khả thi nhất qua /plan + /DuyetThongMinh trước khi sửa code.
-  Dùng khi người dùng gọi "PhanBienGemini", "phản biện 3 vòng với Gemini", hoặc cần mổ xẻ bài toán kiến trúc hóc búa.
+  Dùng khi người dùng gọi "PhanBienGemini", "PhanBienGemini-OCNH", "phản biện 3 vòng với Gemini", hoặc cần mổ xẻ bài toán kiến trúc hóc búa.
 ---
 
-# PhanBienGemini — Phản biện Kiến trúc 3 Vòng Với Gemini
+# PhanBienGemini (OCNH) — Phản biện Kiến trúc 3 Vòng Với Gemini
 
 Mục tiêu: tránh vá lỗi chắp vá khi gặp bài toán kiến trúc phức tạp (đồng bộ đa nguồn, giới hạn hạ tầng 0đ, Google Apps Script/Drive/Firestore, tải tức thì On-Demand...). Kết hợp góc nhìn thực chứng từ mã nguồn/log live của Antigravity với góc nhìn phản biện độc lập từ Gemini qua **đúng 3 vòng đối đáp sâu**, rồi mới chốt 1 kế hoạch triển khai duy nhất với người dùng.
 

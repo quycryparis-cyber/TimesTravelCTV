@@ -1,15 +1,15 @@
 ---
-name: DuyetThongMinh
+name: DuyetThongMinh-ONHH
 description: >-
-  Quy trình hỏi duyệt thông minh trước khi triển khai tính năng, thay đổi kiến trúc hoặc thao tác cần cấp quyền:
+  [ONHH: Orchestrator / Neon / Hydrogen · High] Quy trình hỏi duyệt thông minh trước khi triển khai tính năng, thay đổi kiến trúc hoặc thao tác cần cấp quyền:
   hỏi bằng trắc nghiệm (ask_question) kèm lựa chọn khuyến nghị + cho phép bổ sung tự luận, liệt kê bảng
   Checklist Quyền / Công cụ / Thao tác người dùng cần chuẩn bị trước, và sau khi hoàn tất triển khai tự động
   đồng bộ phiên bản Web App PWA (version.json, sw.js, pwa.js), chạy test, commit + push force qua UpdateWeb.ps1
   để Web App trên điện thoại luôn bật pop-up cập nhật đồng bộ theo Web. Dùng khi người dùng gọi "DuyetThongMinh",
-  khi có quyết định thiết kế cần chốt, hoặc khi thiếu quyền truy cập / công cụ / thông số.
+  "DuyetThongMinh-ONHH", khi có quyết định thiết kế cần chốt, hoặc khi thiếu quyền truy cập / công cụ / thông số.
 ---
 
-# DuyetThongMinh
+# DuyetThongMinh (ONHH)
 
 Mục tiêu: giảm tối đa sự chờ đợi, không đoán mò khi có nhiều hướng kỹ thuật, gom toàn bộ câu hỏi + quyền cần cấp thành một lượt duyệt cực gọn cho người dùng, và **đảm bảo mọi bản cập nhật Web sau khi duyệt đều tự động đẩy lên GitHub Pages kèm đồng bộ Web App PWA (có pop-up bắt buộc cập nhật 1 nút)**.
 

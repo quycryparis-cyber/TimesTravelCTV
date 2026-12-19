@@ -1,12 +1,12 @@
 ---
-name: UpdateWeb
+name: UpdateWeb-ONHM
 description: >-
-  Action UpdateWeb - dua ban cap nhat moi cua web TimesTravelCTV len GitHub Pages:
+  [ONHM: Orchestrator / Neon / Hydrogen · Medium] Action UpdateWeb - dua ban cap nhat moi cua web TimesTravelCTV len GitHub Pages:
   chep ban moi (neu co), chay test, commit, push force len main, doi web cap nhat va doi chieu.
-  Dung khi nguoi dung noi "UpdateWeb", "cap nhat web", "dua ban moi len web", "push len GitHub".
+  Dung khi nguoi dung noi "UpdateWeb", "UpdateWeb-ONHM", "cap nhat web", "dua ban moi len web", "push len GitHub".
 ---
 
-# UpdateWeb
+# UpdateWeb (ONHM)
 
 Mục tiêu: đưa bản cập nhật mới nhất lên https://quycryparis-cyber.github.io/TimesTravelCTV/ hoàn toàn tự động.
 Repo: https://github.com/quycryparis-cyber/TimesTravelCTV (nhánh `main`, GitHub Pages phục vụ từ thư mục gốc).
