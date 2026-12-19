@@ -1,6 +1,18 @@
 # Hướng dẫn cho agent (GPT Codex, Antigravity, ...)
 
-Repo web tĩnh TimesTravelCTV, phục vụ bằng GitHub Pages tại https://quycryparis-cyber.github.io/TimesTravelCTV/ (nhánh `main`, thư mục gốc).
+Kho mã **TimesTravelCTV** (thư mục chuẩn trên máy: `D:\làm web\TimesTravelCTV`).
+
+## Cấu hình Triển khai Kép & Tên miền Chính thức (cho `SwarmPro` / `UpdateWeb`)
+
+- **Tên miền sản xuất chính thức (`WEB_URL`):** **`https://ctv.timestravel.vn`**
+- **Quy tắc truyền thông khách hàng (Bắt buộc):** Trong toàn bộ link chia sẻ sản phẩm, tin nhắn Zalo, payload hệ thống và Email gửi khách hàng, **CHỈ được dùng duy nhất `https://ctv.timestravel.vn`** — tuyệt đối KHÔNG ghi hay nhắc tên miền GitHub Pages cũ.
+- **Nhắc xóa lịch sử trình duyệt (`legacy_domain_migrated: true`):** Trong Email thông báo hoàn thành gửi khách hàng, chèn đúng 1 dòng lưu ý ngay dưới link `https://ctv.timestravel.vn` nhắc anh/chị xóa đường link cũ khỏi lịch sử tìm kiếm / trình duyệt để không bị nhầm.
+- **2 Remote Git triển khai bắt buộc đồng bộ (`commit + git push --force`):**
+  1. `private-app` (`https://github.com/quycryparis-cyber/TimesTravelCTV-App.git`) → Cloudflare Pages `timestravelctv-app` phục vụ tên miền chính + Edge Functions **`https://ctv.timestravel.vn/`**.
+  2. `origin` (`https://github.com/quycryparis-cyber/TimesTravelCTV.git`) → GitHub Pages phục vụ bản web tĩnh **`https://quycryparis-cyber.github.io/TimesTravelCTV/`**.
+- **Điều kiện hoàn tất phát hành:**
+  - `git status --porcelain` rỗng 100% và `HEAD === origin/main === private-app/main`.
+  - Poll kiểm chứng `version.json` live khớp phiên bản mới trên **CẢ HAI địa chỉ** (`https://ctv.timestravel.vn/version.json` VÀ `https://quycryparis-cyber.github.io/TimesTravelCTV/version.json`), sau đó chạy hậu kiểm `/browser` ngắn trên `https://ctv.timestravel.vn/` (kiểm nhãn phiên bản góc dưới bên trái & `0` lỗi JS console) trước khi gửi Email Hoàn thành.
 
 ## Action `UpdateWeb`
 
