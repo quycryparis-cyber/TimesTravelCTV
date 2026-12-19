@@ -19,10 +19,55 @@ import {
 const MEM_CACHE = new Map();
 const MAX_MEM_ENTRIES = 160;
 const IN_FLIGHT = new Map();
+const STAFF_FRESH_GROUPS = new Set(['super_admin', 'admin', 'product_staff', 'sales']);
+
+function buildSyntheticCacheRequest(cacheKey) {
+  return new Request(`https://tt-edge-cache.internal/v62/${encodeURIComponent(cacheKey)}`);
+}
 
 export function clearCatalogEdgeCacheForTest() {
   MEM_CACHE.clear();
   IN_FLIGHT.clear();
+}
+
+export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = '' } = {}) {
+  const vk8 = String(vaultKey || '').trim().slice(0, 8);
+  const stampAuthedKey = `stamp:authed:${vk8}`;
+  const stampAnonKey = 'stamp:anon';
+
+  MEM_CACHE.delete(stampAuthedKey);
+  MEM_CACHE.delete(stampAnonKey);
+  for (const key of Array.from(MEM_CACHE.keys())) {
+    if (key.startsWith('public_bundle:')) {
+      MEM_CACHE.delete(key);
+    }
+  }
+
+  let targetEdgeCache = edgeCache;
+  if (!targetEdgeCache) {
+    try {
+      if (typeof caches !== 'undefined' && caches && caches.default) {
+        targetEdgeCache = caches.default;
+      }
+    } catch {}
+  }
+
+  const syntheticKeys = [
+    stampAuthedKey,
+    stampAnonKey,
+    'public_bundle:authed:latest',
+    'public_bundle:anon:latest'
+  ];
+
+  if (targetEdgeCache && typeof targetEdgeCache.delete === 'function') {
+    await Promise.all(syntheticKeys.map(async (key) => {
+      try {
+        await targetEdgeCache.delete(buildSyntheticCacheRequest(key));
+      } catch {}
+    }));
+  }
+
+  return { clearedKeys: syntheticKeys };
 }
 
 function getMemCache(key) {
@@ -51,33 +96,36 @@ function getDefaultEdgeCache(context) {
   return null;
 }
 
-async function readWithEdgeCache({ cacheKey, ttlSec, swrSec = 120, edgeCache, loader }) {
-  // 1. L1 In-Isolate RAM Cache (0ms, works on both custom domain & preview)
-  const memHit = getMemCache(cacheKey);
-  if (memHit !== null) {
-    return { body: memHit, cacheState: 'HIT-MEM' };
+async function readWithEdgeCache({ cacheKey, ttlSec, swrSec = 120, edgeCache, loader, bypassRead = false }) {
+  const syntheticReq = buildSyntheticCacheRequest(cacheKey);
+
+  if (!bypassRead) {
+    // 1. L1 In-Isolate RAM Cache (0ms, works on both custom domain & preview)
+    const memHit = getMemCache(cacheKey);
+    if (memHit !== null) {
+      return { body: memHit, cacheState: 'HIT-MEM' };
+    }
+
+    // 2. L2 Cloudflare PoP caches.default (shared across isolates on custom domain ctv.timestravel.vn)
+    if (edgeCache) {
+      try {
+        const matched = await edgeCache.match(syntheticReq);
+        if (matched) {
+          const text = await matched.text();
+          setMemCache(cacheKey, text, Math.min(ttlSec, 60));
+          return { body: text, cacheState: 'HIT' };
+        }
+      } catch {}
+    }
+
+    // 3. Single-flight deduplication: if 200 concurrent requests miss at once, only 1 hits Firestore!
+    if (IN_FLIGHT.has(cacheKey)) {
+      const sharedBody = await IN_FLIGHT.get(cacheKey);
+      return { body: sharedBody, cacheState: 'HIT-COALESCED' };
+    }
   }
 
-  // 2. L2 Cloudflare PoP caches.default (shared across isolates on custom domain ctv.timestravel.vn)
-  const syntheticReq = new Request(`https://tt-edge-cache.internal/v62/${encodeURIComponent(cacheKey)}`);
-  if (edgeCache) {
-    try {
-      const matched = await edgeCache.match(syntheticReq);
-      if (matched) {
-        const text = await matched.text();
-        setMemCache(cacheKey, text, Math.min(ttlSec, 60));
-        return { body: text, cacheState: 'HIT' };
-      }
-    } catch {}
-  }
-
-  // 3. Single-flight deduplication: if 200 concurrent requests miss at once, only 1 hits Firestore!
-  if (IN_FLIGHT.has(cacheKey)) {
-    const sharedBody = await IN_FLIGHT.get(cacheKey);
-    return { body: sharedBody, cacheState: 'HIT-COALESCED' };
-  }
-
-  const p = (async () => {
+  const populate = async () => {
     const data = await loader();
     const body = JSON.stringify(data);
     setMemCache(cacheKey, body, Math.min(ttlSec, 90));
@@ -94,8 +142,14 @@ async function readWithEdgeCache({ cacheKey, ttlSec, swrSec = 120, edgeCache, lo
       } catch {}
     }
     return body;
-  })();
+  };
 
+  if (bypassRead) {
+    const body = await populate();
+    return { body, cacheState: 'BYPASS' };
+  }
+
+  const p = populate();
   IN_FLIGHT.set(cacheKey, p);
   try {
     const body = await p;
@@ -194,6 +248,9 @@ export async function onRequestGet(context) {
 
   const getSa = () => getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
   const rev = cleanRev(url.searchParams.get('rev'));
+  const allowFreshBypass = url.searchParams.get('fresh') === '1'
+    && auth.ok
+    && STAFF_FRESH_GROUPS.has(String(auth.group || ''));
 
   try {
     let result;
@@ -205,6 +262,7 @@ export async function onRequestGet(context) {
         ttlSec: 45,
         swrSec: 120,
         edgeCache,
+        bypassRead: allowFreshBypass,
         loader: async () => {
           const sa = await getSa();
           const tasks = [fsGetDoc(fsBase, 'portal_public/stamp', sa, fetcher)];
@@ -259,6 +317,7 @@ export async function onRequestGet(context) {
         ttlSec: rev ? 1800 : 120,
         swrSec: 300,
         edgeCache,
+        bypassRead: allowFreshBypass,
         loader: async () => {
           const sa = await getSa();
           const reads = [

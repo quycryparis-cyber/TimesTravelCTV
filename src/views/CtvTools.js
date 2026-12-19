@@ -5,6 +5,7 @@
 
 import { publicText, viDate, CLOSING } from '../PortalData.js';
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
+import { extractSafeCustomerAlbumUrl } from '../utils/AlbumLinkValidator.js';
 import * as PricingMod from '../PricingEngine.js';
 import {
   resolveRoomRatesForStay,
@@ -1018,7 +1019,16 @@ export function buildClientQuoteModel({
   return { vm, policies };
 }
 
-export function renderClientQuoteText({ vm, policies, extraRoomModels = [], closing = CLOSING }) {
+export function renderClientQuoteText({
+  vm,
+  policies,
+  extraRoomModels = [],
+  closing = CLOSING,
+  hotel = null,
+  detail = null,
+  mediaDoc = null,
+  albumUrl = ''
+}) {
   if (vm?.rateStatus === 'INVALID_DATES' || Number(vm?.nights) <= 0) {
     return 'Ngày trả phòng phải sau ngày nhận phòng';
   }
@@ -1062,7 +1072,18 @@ export function renderClientQuoteText({ vm, policies, extraRoomModels = [], clos
     lines.push('', 'Điều kiện áp dụng:');
     for (const s of pol.conditions) lines.push(`- ${s}`);
   }
-  lines.push('', closing || CLOSING);
+  const safeAlbumUrl = extractSafeCustomerAlbumUrl(
+    detail?.albumUrl,
+    hotel?.albumUrl,
+    mediaDoc?.sourceUrl,
+    mediaDoc?.albumUrl,
+    albumUrl
+  );
+  if (safeAlbumUrl) {
+    lines.push('', `Album ảnh khách sạn: ${safeAlbumUrl}`, closing || CLOSING);
+  } else {
+    lines.push('', closing || CLOSING);
+  }
   return lines.join('\n');
 }
 
@@ -1071,7 +1092,12 @@ export function buildClientQuoteText(opts = {}) {
   return renderClientQuoteText({
     vm,
     policies,
-    extraRoomModels: Array.isArray(opts.extraRoomModels) ? opts.extraRoomModels : []
+    extraRoomModels: Array.isArray(opts.extraRoomModels) ? opts.extraRoomModels : [],
+    closing: opts.closing,
+    hotel: opts.hotel || null,
+    detail: opts.detail || null,
+    mediaDoc: opts.mediaDoc || null,
+    albumUrl: opts.albumUrl || ''
   });
 }
 
@@ -1241,6 +1267,8 @@ if (typeof globalThis.document !== 'undefined' && globalThis.document?.getElemen
 export function openClientQuoteModal({
   hotel,
   detail,
+  mediaDoc = null,
+  loadMedia = null,
   hotels = [],
   loadDetail = null,
   authState = null,
@@ -1588,6 +1616,8 @@ export function openClientQuoteModal({
   switchComboBtn.setAttribute('data-tt-switch-to-combo', '1');
 
   let currentQuoteState = null;
+  let activeMediaDoc = mediaDoc || null;
+  let lastRenderedQuoteText = '';
 
   const renderPublicSummaryBox = ({ vm, extraRoomModels }) => {
     publicSummaryBox.replaceChildren();
@@ -1671,7 +1701,13 @@ export function openClientQuoteModal({
         extraRoomModels: []
       };
       renderPublicSummaryBox(currentQuoteState);
-      previewArea.value = renderClientQuoteText(currentQuoteState);
+      lastRenderedQuoteText = renderClientQuoteText({
+        ...currentQuoteState,
+        hotel,
+        detail,
+        mediaDoc: activeMediaDoc
+      });
+      previewArea.value = lastRenderedQuoteText;
       return;
     }
 
@@ -1821,11 +1857,15 @@ export function openClientQuoteModal({
     };
 
     renderPublicSummaryBox(currentQuoteState);
-    previewArea.value = renderClientQuoteText({
+    lastRenderedQuoteText = renderClientQuoteText({
       vm: mainModel.vm,
       policies: mainModel.policies,
-      extraRoomModels
+      extraRoomModels,
+      hotel,
+      detail,
+      mediaDoc: activeMediaDoc
     });
+    previewArea.value = lastRenderedQuoteText;
   };
 
   sRoom.onchange = () => {
@@ -1906,6 +1946,42 @@ export function openClientQuoteModal({
   stayPane.append(progChipBar, grid, multiRoomWrap, priceBox, publicSummaryBox, previewLabel, actions, statLine);
   syncRoomDropdownLabels();
   recalc(false);
+
+  const initialSafeAlbum = extractSafeCustomerAlbumUrl(
+    detail?.albumUrl,
+    hotel?.albumUrl,
+    activeMediaDoc?.sourceUrl,
+    activeMediaDoc?.albumUrl
+  );
+  if (!initialSafeAlbum && typeof loadMedia === 'function') {
+    Promise.resolve()
+      .then(() => loadMedia(hotel?.id))
+      .then((loadedMedia) => {
+        if (!loadedMedia || typeof loadedMedia !== 'object') return;
+        if (!body.contains(previewArea)) return;
+        activeMediaDoc = loadedMedia;
+        const resolvedAlbum = extractSafeCustomerAlbumUrl(
+          detail?.albumUrl,
+          hotel?.albumUrl,
+          activeMediaDoc?.sourceUrl,
+          activeMediaDoc?.albumUrl
+        );
+        if (!resolvedAlbum || !currentQuoteState?.vm) return;
+        const updatedText = renderClientQuoteText({
+          vm: currentQuoteState.vm,
+          policies: currentQuoteState.policies,
+          extraRoomModels: currentQuoteState.extraRoomModels,
+          hotel,
+          detail,
+          mediaDoc: activeMediaDoc
+        });
+        if (!previewArea.value || previewArea.value === lastRenderedQuoteText) {
+          previewArea.value = updatedText;
+          lastRenderedQuoteText = updatedText;
+        }
+      })
+      .catch(() => {});
+  }
 
   let comboInstance = null;
   function setModalMode(mode, inheritStay = false) {
