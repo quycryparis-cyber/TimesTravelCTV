@@ -7,19 +7,43 @@
  * - Includes ?safe_design=1 rescue bypass, 300KB/750KB Firestore Quota Guard, and Key-Level 3-Way Rebase.
  */
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
+import {
+  VN_FONT_CATALOG,
+  LEGACY_FONT_ALIASES,
+  resolveFontFamilyStack,
+  collectDesignFontTokens,
+  ensureFontsLoaded
+} from './FontRegistry.js';
 
 export const DESIGN_WARN_BYTES = 300 * 1024;
 export const DESIGN_MAX_BYTES = 750 * 1024;
 export const MAX_INLINE_DATA_URL_LEN = 42 * 1024;
 
-export const FONT_FAMILY_TOKENS = Object.freeze({
+const _vnFontTokenMap = {
   default: '',
-  sans: '"Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-  serif: '"Playfair Display", Georgia, "Times New Roman", serif',
-  mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-  rounded: 'ui-rounded, "Be Vietnam Pro", "Segoe UI", system-ui, sans-serif',
-  display: '"Playfair Display", "Be Vietnam Pro", Georgia, serif'
-});
+  sans: resolveFontFamilyStack('sans'),
+  serif: resolveFontFamilyStack('serif'),
+  mono: resolveFontFamilyStack('mono'),
+  rounded: resolveFontFamilyStack('rounded'),
+  display: resolveFontFamilyStack('display')
+};
+for (const f of VN_FONT_CATALOG) {
+  _vnFontTokenMap[f.id] = f.family;
+}
+export const FONT_FAMILY_TOKENS = Object.freeze(_vnFontTokenMap);
+
+export function resolveLayerFontToken(rawToken) {
+  const s = String(rawToken || '').trim().toLowerCase();
+  if (!s || s === 'default') return '';
+  if (Object.prototype.hasOwnProperty.call(LEGACY_FONT_ALIASES, s)) {
+    return LEGACY_FONT_ALIASES[s];
+  }
+  const snake = s.replace(/[\s-]+/g, '_');
+  if (Object.prototype.hasOwnProperty.call(FONT_FAMILY_TOKENS, snake) && snake !== 'default') {
+    return snake;
+  }
+  return '';
+}
 
 export const GRADIENT_PRESETS = Object.freeze({
   emerald_gold: 'linear-gradient(135deg, #133C31 0%, #1F5C4B 58%, #C47B5B 100%)',
@@ -141,11 +165,39 @@ export function normalizeDesignSchemaV65(rawDesign = {}) {
 }
 
 /* ===== Strict CSS Value Sanitizers (Zero CSS Injection) ===== */
-const HEX_OR_RGBA_RE = /^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|var\(--tt-[a-z0-9-]+\))$/;
+const HEX_OR_RGBA_RE = /^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|1\.0+|0?\.\d+))?\s*\)|var\(--tt-[a-z0-9-]+\))$/;
 
-function safeColor(val) {
+export function safeCssColor(val) {
   const s = String(val || '').trim();
   return HEX_OR_RGBA_RE.test(s) ? s : '';
+}
+
+function safeColor(val) {
+  return safeCssColor(val);
+}
+
+export function sanitizeFieldStyle(rawStyle = {}) {
+  if (!rawStyle || typeof rawStyle !== 'object') return {};
+  const out = {};
+  const col = safeCssColor(rawStyle.color || rawStyle.col);
+  if (col) out.color = col;
+  const bg = safeCssColor(rawStyle.backgroundColor || rawStyle.badgeBg || rawStyle.bg);
+  if (bg) out.backgroundColor = bg;
+  const ffRaw = String(rawStyle.fontFamily || rawStyle.ff || rawStyle.font || '').trim();
+  const ffNorm = resolveLayerFontToken(ffRaw);
+  if (ffNorm) out.fontFamily = ffNorm;
+  return out;
+}
+
+export function sanitizeFieldStyles(rawMap = {}) {
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(rawMap)) {
+    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(k)) continue;
+    const clean = sanitizeFieldStyle(v);
+    if (Object.keys(clean).length > 0) out[k] = clean;
+  }
+  return out;
 }
 
 function safeBg(val) {
@@ -173,8 +225,9 @@ function compileRuleProps(ov = {}) {
   }
 
   // Typography
-  if (ov.ff && FONT_FAMILY_TOKENS[ov.ff]) {
-    decl.push(`font-family:${FONT_FAMILY_TOKENS[ov.ff]} !important`);
+  const ffToken = String(ov.ff || ov.fontFamily || ov.font || '').trim();
+  if (ffToken && FONT_FAMILY_TOKENS[ffToken]) {
+    decl.push(`font-family:${FONT_FAMILY_TOKENS[ffToken]} !important`);
   }
   const fsD = clampNum(ov.fsD, 11, 56);
   const fsM = clampNum(ov.fsM, 11, 32);
@@ -209,13 +262,13 @@ function compileRuleProps(ov = {}) {
   else if (ov.ws === 'normal') decl.push('white-space:normal !important');
 
   // Colors, Gradient Text, Background & Borders
-  const col = safeColor(ov.col);
+  const col = safeColor(ov.col || ov.color);
   if (ov.gradTxt && GRADIENT_PRESETS[ov.gradTxt]) {
     decl.push(`background:${GRADIENT_PRESETS[ov.gradTxt]} !important`, '-webkit-background-clip:text !important', 'background-clip:text !important', 'color:transparent !important');
   } else if (col) {
     decl.push(`color:${col} !important`);
   }
-  const bg = safeBg(ov.bg);
+  const bg = safeBg(ov.bg || ov.backgroundColor || ov.badgeBg);
   if (bg && !ov.gradTxt) {
     decl.push(`background:${bg} !important`);
     if (!ov.bdCol) decl.push('border-color:transparent !important');
@@ -395,14 +448,100 @@ export function compileLayerOverridesCss(layerOverrides = {}) {
   return chunks.join('\n');
 }
 
-export function mountCompiledLayerCss(layerOverrides = {}, { doc = globalThis.document, forceDisable = false } = {}) {
+export function compileBannerFieldStylesCss(design = {}) {
+  if (!design || typeof design !== 'object') return '';
+  const chunks = [];
+  const pushFieldRule = (selector, rawStyle, fallbackBg = '') => {
+    const clean = sanitizeFieldStyle({
+      ...(rawStyle || {}),
+      backgroundColor: rawStyle?.backgroundColor || rawStyle?.badgeBg || fallbackBg
+    });
+    const decl = [];
+    if (clean.color) decl.push(`color:${clean.color} !important`);
+    if (clean.backgroundColor) {
+      decl.push(`background:${clean.backgroundColor} !important`, `background-color:${clean.backgroundColor} !important`, 'border-color:transparent !important');
+    }
+    if (clean.fontFamily && FONT_FAMILY_TOKENS[clean.fontFamily]) {
+      decl.push(`font-family:${FONT_FAMILY_TOKENS[clean.fontFamily]} !important`);
+    }
+    if (decl.length) chunks.push(`${selector}{${decl.join(';')}}`);
+  };
+
+  if (Array.isArray(design.homeBanners)) {
+    const fieldSelMap = {
+      title: '.tt-hb-title',
+      subtitle: '.tt-hb-desc',
+      badge: '.tt-hb-badge',
+      ctaText: '.tt-hb-cta'
+    };
+    for (const b of design.homeBanners) {
+      if (!b || !b.id) continue;
+      const bid = escAttrVal(b.id);
+      const fs = (b.fieldStyles && typeof b.fieldStyles === 'object') ? b.fieldStyles : {};
+      for (const [fk, subSel] of Object.entries(fieldSelMap)) {
+        const fbBg = fk === 'badge' ? (b.badgeBg || '') : '';
+        if (fs[fk] || fbBg) {
+          pushFieldRule(`[data-tt-banner-slot="${bid}"] ${subSel}`, fs[fk], fbBg);
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(design.heroSlides)) {
+    const slideSelMap = {
+      badge: '.tt-slide-badge',
+      title: 'h2',
+      subtitle: 'p',
+      ctaText: '.tt-slide-cta'
+    };
+    design.heroSlides.forEach((sl, idx) => {
+      if (!sl || typeof sl !== 'object') return;
+      const sid = escAttrVal(sl.id || `slide_${idx}`);
+      const fs = (sl.fieldStyles && typeof sl.fieldStyles === 'object') ? sl.fieldStyles : {};
+      for (const [fk, subSel] of Object.entries(slideSelMap)) {
+        const fbBg = fk === 'badge' ? (sl.badgeBg || '') : '';
+        if (fs[fk] || fbBg) {
+          pushFieldRule(`.tt-slide[data-tt-entity-id="${sid}"] ${subSel}`, fs[fk], fbBg);
+        }
+      }
+    });
+  }
+
+  return chunks.join('\n');
+}
+
+function collectLayerOverrideFontTokens(layerOverrides = {}, design = null) {
+  const tokens = new Set();
+  const scanMap = (m) => {
+    if (!m || typeof m !== 'object') return;
+    for (const ov of Object.values(m)) {
+      if (!ov || typeof ov !== 'object') continue;
+      const t = ov.ff || ov.fontFamily || ov.font || '';
+      if (t) tokens.add(t);
+    }
+  };
+  scanMap(layerOverrides?.groups);
+  scanMap(layerOverrides?.items);
+  if (design && typeof design === 'object') {
+    for (const t of collectDesignFontTokens(design)) tokens.add(t);
+  }
+  return Array.from(tokens);
+}
+
+export function mountCompiledLayerCss(layerOverrides = {}, { doc = globalThis.document, forceDisable = false, design = null } = {}) {
   if (!doc || !doc.head) return null;
   let styleEl = doc.getElementById('tt-ve-compiled-css');
   if (forceDisable || isSafeModeDesignRequested()) {
     if (styleEl) styleEl.textContent = '';
     return styleEl;
   }
-  const css = compileLayerOverridesCss(layerOverrides);
+  const fontTokens = collectLayerOverrideFontTokens(layerOverrides, design);
+  if (fontTokens.length) {
+    ensureFontsLoaded(fontTokens, doc);
+  }
+  const baseCss = compileLayerOverridesCss(layerOverrides);
+  const bannerCss = design ? compileBannerFieldStylesCss(design) : '';
+  const css = [baseCss, bannerCss].filter(Boolean).join('\n');
   if (!styleEl) {
     styleEl = doc.createElement('style');
     styleEl.id = 'tt-ve-compiled-css';
@@ -609,14 +748,20 @@ export function applyStructuralOverrides(rootEl, layerOverrides = {}, { scope = 
       if (merged.alt !== undefined) el.alt = String(merged.alt || '');
     }
 
-    // Corner badge text override if parent thumb has .tt-lt-kind or .tt-hb-badge
-    if (merged.badgeTxt !== undefined && !protectedNode) {
+    // Corner badge text & background override if parent thumb has .tt-lt-kind or .tt-hb-badge
+    if ((merged.badgeTxt !== undefined || merged.badgeBg !== undefined || merged.badgeCol !== undefined) && !protectedNode) {
       const hostThumb = el.tagName === 'IMG' ? el.parentElement : el;
-      const badgeNode = hostThumb?.querySelector?.('.tt-lt-kind, .tt-hb-badge');
-      if (badgeNode && String(merged.badgeTxt).trim()) {
-        badgeNode.textContent = String(merged.badgeTxt).trim().slice(0, 28);
-        const bCol = safeColor(merged.badgeCol);
-        if (bCol) badgeNode.style.background = bCol;
+      const badgeNode = hostThumb?.querySelector?.('.tt-lt-kind, .tt-hb-badge')
+        || (el.classList?.contains?.('tt-hb-badge') ? el : null);
+      if (badgeNode) {
+        if (merged.badgeTxt !== undefined && String(merged.badgeTxt).trim()) {
+          badgeNode.textContent = String(merged.badgeTxt).trim().slice(0, 28);
+        }
+        const bCol = safeColor(merged.badgeBg || merged.badgeCol);
+        if (bCol) {
+          badgeNode.style.background = bCol;
+          badgeNode.style.backgroundColor = bCol;
+        }
       }
     }
 
