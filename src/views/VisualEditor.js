@@ -23,12 +23,15 @@ import {
   normalizeDesignSchemaV65,
   makeGroupKey,
   makeItemKey,
+  safeCssColor,
+  resolveLayerFontToken,
   mountCompiledLayerCss,
   ensureLayerActionCaptureInstalled,
   applyStructuralOverrides,
   checkDesignPayloadBudget,
   rebaseDesignKeyLevel3Way
 } from '../utils/LayerOverrides.js';
+import { ensureFontsLoaded } from '../utils/FontRegistry.js';
 import { mergeBannerSlotConfigs, FALLBACK_BANNER_IMAGES } from './HomeBannerGrid.js';
 import { compressAndUploadMedia } from '../utils/MediaUploader.js';
 import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
@@ -38,7 +41,8 @@ import {
   resolveInspectableLayer,
   mountLayerHoverRing,
   renderLayerInspectorDrawer,
-  extractPainterStyle
+  extractPainterStyle,
+  createInlineStyledTextField
 } from './ve/LayerInspector.js';
 import {
   mountMarqueeInserter,
@@ -407,11 +411,14 @@ export function mountVisualEditor(ctx = {}) {
   let selectedBlockRef = null; // { zoneId, anchorId, blockId }
   let activeChip = null;
   let activeDrawer = null;
+  let activeDrawerReopener = null;
   let activeMediaModal = null;
   let sortableInstances = [];
   let SortableCtor = null;
   let domPurifyInst = null;
   let autosaveTimer = null;
+  let styleScrubTimer = null;
+  const handledKeyEvents = new WeakSet();
 
   const baseDesign = normalizeDesignSchemaV65(structuredClone(ctx.getSiteContent?.()?.design || {}));
   baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
@@ -523,7 +530,7 @@ export function mountVisualEditor(ctx = {}) {
   };
 
   const syncLayerEngineDom = () => {
-    mountCompiledLayerCss(workingDesign.layerOverrides, { doc: document });
+    mountCompiledLayerCss(workingDesign.layerOverrides, { doc: document, design: workingDesign });
     applyStructuralOverrides(document.body, workingDesign.layerOverrides, { domPurify: domPurifyInst });
   };
 
@@ -599,6 +606,7 @@ export function mountVisualEditor(ctx = {}) {
   };
 
   const closeDrawer = () => {
+    activeDrawerReopener = null;
     if (activeDrawer) { activeDrawer.remove(); activeDrawer = null; }
     document.querySelectorAll('[data-tt-ve-selected]').forEach((n) => n.removeAttribute('data-tt-ve-selected'));
   };
@@ -1066,6 +1074,112 @@ export function mountVisualEditor(ctx = {}) {
     });
   };
 
+  /* ----- Banner / Hero Slide Inline Field Style Sync (fieldStyles + badgeBg + layerOverrides) ----- */
+  const BANNER_FIELD_SLOT_MAP = Object.freeze({
+    title: 'banner-title',
+    subtitle: 'banner-desc',
+    badge: 'banner-badge',
+    ctaText: 'banner-cta'
+  });
+  const HERO_FIELD_SLOT_MAP = Object.freeze({
+    badge: 'hero-badge',
+    title: 'hero-title',
+    subtitle: 'hero-desc',
+    ctaText: 'hero-cta'
+  });
+
+  const applyEntityFieldStyleMutation = ({
+    entity,
+    entityId,
+    slotMap,
+    fieldKey,
+    patch = {},
+    immediate = true,
+    renderHints = { refreshBanners: true },
+    statusMsg = ''
+  }) => {
+    if (!entity || !fieldKey) return;
+    entity.fieldStyles = (entity.fieldStyles && typeof entity.fieldStyles === 'object') ? entity.fieldStyles : {};
+    const curFs = (entity.fieldStyles[fieldKey] && typeof entity.fieldStyles[fieldKey] === 'object')
+      ? { ...entity.fieldStyles[fieldKey] }
+      : {};
+
+    if (Object.prototype.hasOwnProperty.call(patch, 'color')) {
+      const cleanCol = safeCssColor(patch.color);
+      if (cleanCol) curFs.color = cleanCol;
+      else delete curFs.color;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'backgroundColor')) {
+      const cleanBg = safeCssColor(patch.backgroundColor);
+      if (cleanBg) curFs.backgroundColor = cleanBg;
+      else delete curFs.backgroundColor;
+      if (fieldKey === 'badge') {
+        if (cleanBg) entity.badgeBg = cleanBg;
+        else delete entity.badgeBg;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'fontFamily')) {
+      const cleanFf = resolveLayerFontToken(patch.fontFamily);
+      if (cleanFf) {
+        ensureFontsLoaded([cleanFf], document);
+        curFs.fontFamily = cleanFf;
+      } else {
+        delete curFs.fontFamily;
+      }
+    }
+
+    if (Object.keys(curFs).length > 0) {
+      entity.fieldStyles[fieldKey] = curFs;
+    } else {
+      delete entity.fieldStyles[fieldKey];
+    }
+    if (Object.keys(entity.fieldStyles).length === 0) {
+      delete entity.fieldStyles;
+    }
+
+    // Mirror into workingDesign.layerOverrides.items so CTV shell & live preview render seamlessly
+    const mappedSlot = slotMap?.[fieldKey];
+    if (mappedSlot && entityId) {
+      workingDesign.layerOverrides ||= { groups: {}, items: {} };
+      workingDesign.layerOverrides.items ||= {};
+      const itemKey = makeItemKey('home', mappedSlot, entityId);
+      const nextOv = { ...(workingDesign.layerOverrides.items[itemKey] || {}) };
+      if (Object.prototype.hasOwnProperty.call(patch, 'color')) {
+        if (curFs.color) nextOv.col = curFs.color;
+        else delete nextOv.col;
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'backgroundColor')) {
+        if (curFs.backgroundColor) {
+          nextOv.bg = curFs.backgroundColor;
+          nextOv.badgeBg = curFs.backgroundColor;
+        } else {
+          delete nextOv.bg;
+          delete nextOv.badgeBg;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'fontFamily')) {
+        if (curFs.fontFamily) nextOv.ff = curFs.fontFamily;
+        else delete nextOv.ff;
+      }
+      if (Object.keys(nextOv).length > 0) {
+        workingDesign.layerOverrides.items[itemKey] = nextOv;
+      } else {
+        delete workingDesign.layerOverrides.items[itemKey];
+      }
+    }
+
+    clearTimeout(styleScrubTimer);
+    if (immediate) {
+      commitChange(statusMsg || 'Đã cập nhật kiểu chữ Banner', renderHints);
+    } else {
+      applyWorkingToLivePreview(renderHints);
+      styleScrubTimer = setTimeout(() => {
+        styleScrubTimer = null;
+        if (active) pushHistoryOnly(statusMsg || 'Đã tinh chỉnh màu Banner');
+      }, 250);
+    }
+  };
+
   /* ----- 6 Hybrid Banner Inspector (1-Click Quick Edit + Auto-Pin on Edit) ----- */
   const openBannerInspector = (slotId) => {
     workingDesign.homeBanners = mergeBannerSlotConfigs(workingDesign.homeBanners);
@@ -1080,7 +1194,7 @@ export function mountVisualEditor(ctx = {}) {
     const slot = workingDesign.homeBanners.find((s) => s.id === slotId);
     if (!slot) return;
     openDrawer(`Sửa nhanh Banner: ${slot.label}`, (bd) => {
-      const saveBanners = () => commitChange(`Đã cập nhật ${slot.label}`, { refreshBanners: true });
+      const saveBanners = (msg) => commitChange(msg || `Đã cập nhật ${slot.label}`, { refreshBanners: true });
       const ensureManualOnQuickEdit = () => {
         if (slot.mode !== 'manual') {
           slot.mode = 'manual';
@@ -1107,11 +1221,66 @@ export function mountVisualEditor(ctx = {}) {
       modeHint.hidden = slot.mode === 'manual';
       bd.append(modeHint);
 
-      const mk = (lbl, key, ph = '') => {
-        const l = el('label', lbl);
-        const i = el('input'); i.type = 'text'; i.value = slot[key] || ''; i.placeholder = ph;
-        i.onchange = () => { ensureManualOnQuickEdit(); slot[key] = i.value; saveBanners(); };
-        l.append(i); return l;
+      const mkBannerField = (lbl, key, ph = '', { allowBg = false } = {}) => {
+        const fs = (slot.fieldStyles && slot.fieldStyles[key]) ? slot.fieldStyles[key] : {};
+        const fieldCtrl = createInlineStyledTextField({
+          doc: document,
+          label: lbl,
+          fieldKey: key,
+          value: slot[key] || '',
+          placeholder: ph,
+          inputAttrs: { 'data-banner-inspector-field': key },
+          color: fs.color || '',
+          fontFamily: fs.fontFamily || '',
+          allowBg,
+          bgColor: allowBg ? (fs.backgroundColor || slot.badgeBg || '') : '',
+          defaultColor: key === 'badge' ? '#FFFFFF' : '#0F172A',
+          defaultBg: '#133C31',
+          onChange: (nextVal) => {
+            ensureManualOnQuickEdit();
+            slot[key] = nextVal;
+            saveBanners();
+          },
+          onColorChange: (hex, { immediate = true } = {}) => {
+            applyEntityFieldStyleMutation({
+              entity: slot,
+              entityId: slot.id,
+              slotMap: BANNER_FIELD_SLOT_MAP,
+              fieldKey: key,
+              patch: { color: hex },
+              immediate,
+              renderHints: { refreshBanners: true },
+              statusMsg: `Đã đổi màu chữ ${lbl}`
+            });
+          },
+          onBgChange: allowBg
+            ? (hex, { immediate = true } = {}) => {
+                applyEntityFieldStyleMutation({
+                  entity: slot,
+                  entityId: slot.id,
+                  slotMap: BANNER_FIELD_SLOT_MAP,
+                  fieldKey: key,
+                  patch: { backgroundColor: hex },
+                  immediate,
+                  renderHints: { refreshBanners: true },
+                  statusMsg: `Đã đổi màu nền ${lbl}`
+                });
+              }
+            : null,
+          onFontChange: (fid) => {
+            applyEntityFieldStyleMutation({
+              entity: slot,
+              entityId: slot.id,
+              slotMap: BANNER_FIELD_SLOT_MAP,
+              fieldKey: key,
+              patch: { fontFamily: fid },
+              immediate: true,
+              renderHints: { refreshBanners: true },
+              statusMsg: `Đã đổi phông chữ ${lbl}`
+            });
+          }
+        });
+        return fieldCtrl.el;
       };
       const lHotel = makeHotelDropdown(slot.hotelId, (v) => {
         ensureManualOnQuickEdit();
@@ -1125,10 +1294,10 @@ export function mountVisualEditor(ctx = {}) {
       lExp.append(iExp);
 
       bd.append(
-        mk('Tiêu đề Banner', 'title', 'Nhập tiêu đề hấp dẫn…'),
-        mk('Mô tả ngắn', 'subtitle', 'VD: Đà Nẵng · 5 sao · từ 2.450.000đ/đêm'),
-        mk('Nhãn góc trái', 'badge', slot.defaultBadge),
-        mk('Chữ nút CTA', 'ctaText', 'Xem bảng giá'),
+        mkBannerField('Tiêu đề Banner', 'title', 'Nhập tiêu đề hấp dẫn…'),
+        mkBannerField('Mô tả ngắn', 'subtitle', 'VD: Đà Nẵng · 5 sao · từ 2.450.000đ/đêm'),
+        mkBannerField('Nhãn góc trái', 'badge', slot.defaultBadge, { allowBg: true }),
+        mkBannerField('Chữ nút CTA', 'ctaText', 'Xem bảng giá'),
         lHotel,
         makeEditorMediaRow('Ảnh Banner (16:10 · để trống tự Fallback 4 tầng)', slot.imageUrl, {
           preset: 'banner', defaultRatio: 16 / 10,
@@ -1137,6 +1306,7 @@ export function mountVisualEditor(ctx = {}) {
         lExp
       );
     });
+    activeDrawerReopener = () => openBannerInspector(slotId);
   };
 
   /* ----- Brand Theme & WCAG Palette Drawer ----- */
@@ -1267,20 +1437,74 @@ export function mountVisualEditor(ctx = {}) {
         if (idx < workingDesign.heroSlides.length - 1) headRow.append(btn('Xuống', () => { [workingDesign.heroSlides[idx + 1], workingDesign.heroSlides[idx]] = [sl, workingDesign.heroSlides[idx + 1]]; saveHero(); openHeroSliderDrawer(); }, 'action soft'));
         headRow.append(btn('Xóa', () => { workingDesign.heroSlides.splice(idx, 1); saveHero('Đã xóa khung Hero Slider'); openHeroSliderDrawer(); }, 'action soft'));
 
-        const mkIn = (lbl, key) => {
-          const l = el('label', lbl);
-          const i = el('input'); i.type = 'text'; i.value = sl[key] || '';
-          i.onchange = () => { sl[key] = i.value; saveHero(); };
-          l.append(i); return l;
+        const slideEntityId = String(sl.id || ('slide_' + idx));
+        const mkSlideField = (lbl, key, { allowBg = false } = {}) => {
+          const fs = (sl.fieldStyles && sl.fieldStyles[key]) ? sl.fieldStyles[key] : {};
+          const fCtrl = createInlineStyledTextField({
+            doc: document,
+            label: lbl,
+            fieldKey: key,
+            value: sl[key] || '',
+            inputAttrs: { 'data-hero-slide-field': key },
+            color: fs.color || '',
+            fontFamily: fs.fontFamily || '',
+            allowBg,
+            bgColor: allowBg ? (fs.backgroundColor || sl.badgeBg || '') : '',
+            defaultColor: '#FFFFFF',
+            defaultBg: '#133C31',
+            onChange: (nextVal) => {
+              sl[key] = nextVal;
+              saveHero();
+            },
+            onColorChange: (hex, { immediate = true } = {}) => {
+              applyEntityFieldStyleMutation({
+                entity: sl,
+                entityId: slideEntityId,
+                slotMap: HERO_FIELD_SLOT_MAP,
+                fieldKey: key,
+                patch: { color: hex },
+                immediate,
+                renderHints: { full: true },
+                statusMsg: `Đã đổi màu chữ ${lbl} Hero`
+              });
+            },
+            onBgChange: allowBg
+              ? (hex, { immediate = true } = {}) => {
+                  applyEntityFieldStyleMutation({
+                    entity: sl,
+                    entityId: slideEntityId,
+                    slotMap: HERO_FIELD_SLOT_MAP,
+                    fieldKey: key,
+                    patch: { backgroundColor: hex },
+                    immediate,
+                    renderHints: { full: true },
+                    statusMsg: `Đã đổi màu nền ${lbl} Hero`
+                  });
+                }
+              : null,
+            onFontChange: (fid) => {
+              applyEntityFieldStyleMutation({
+                entity: sl,
+                entityId: slideEntityId,
+                slotMap: HERO_FIELD_SLOT_MAP,
+                fieldKey: key,
+                patch: { fontFamily: fid },
+                immediate: true,
+                renderHints: { full: true },
+                statusMsg: `Đã đổi phông chữ ${lbl} Hero`
+              });
+            }
+          });
+          return fCtrl.el;
         };
         const lHotel = makeHotelDropdown(sl.hotelId, (v) => { sl.hotelId = v; saveHero(); }, 'Liên kết khách sạn');
 
         card.append(
           headRow,
-          mkIn('Nhãn nhỏ', 'badge'),
-          mkIn('Tiêu đề', 'title'),
-          mkIn('Mô tả ngắn', 'subtitle'),
-          mkIn('Chữ nút CTA', 'ctaText'),
+          mkSlideField('Nhãn nhỏ', 'badge', { allowBg: true }),
+          mkSlideField('Tiêu đề', 'title'),
+          mkSlideField('Mô tả ngắn', 'subtitle'),
+          mkSlideField('Chữ nút CTA', 'ctaText'),
           lHotel,
           makeEditorMediaRow(sl.mediaType === 'video' ? 'Link Video (YouTube / MP4)' : 'Ảnh Hero (16:9 / 16:10)', sl.mediaUrl, {
             preset: 'banner', defaultRatio: 16 / 9,
@@ -1316,6 +1540,7 @@ export function mountVisualEditor(ctx = {}) {
         } catch (_) {}
       }
     });
+    activeDrawerReopener = () => openHeroSliderDrawer();
   };
 
   /* ----- Hotel Card Quick Cover & Badges Inspector ----- */
@@ -1385,6 +1610,9 @@ export function mountVisualEditor(ctx = {}) {
         onStatus: setStatus
       });
     });
+    activeDrawerReopener = () => {
+      if (layerInfo?.el?.isConnected) openLayerInspectorFor(layerInfo);
+    };
   };
 
   /* ----- 15-Version History Drawer (Sync Inline + Async Cold design_history Merge) ----- */
@@ -1954,8 +2182,22 @@ export function mountVisualEditor(ctx = {}) {
     }
   };
 
+  const TEXT_TYPING_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', 'tel', 'password', 'number']);
+
+  const isTextTypingTarget = (target) => {
+    if (!target || target.nodeType !== 1) return false;
+    if (target.closest?.('textarea, [contenteditable="true"], [contenteditable=""]')) return true;
+    const inp = target.closest?.('input');
+    if (!inp) return false;
+    const rawType = String(inp.getAttribute?.('type') || inp.type || 'text').toLowerCase();
+    return TEXT_TYPING_INPUT_TYPES.has(rawType);
+  };
+
   const onKeyDown = (ev) => {
-    if (!active) return;
+    if (!active || !ev) return;
+    if (handledKeyEvents.has(ev)) return;
+    handledKeyEvents.add(ev);
+
     if (ev.key === 'Escape' && (activeTool === 'marquee' || painterClipboard)) {
       painterClipboard = null;
       activeTool = 'select';
@@ -1964,33 +2206,54 @@ export function mountVisualEditor(ctx = {}) {
       setStatus('Đã quay về công cụ Chọn 1 chạm');
       return;
     }
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
-      if (ev.target?.closest?.('input, textarea, [contenteditable="true"]')) return;
-      ev.preventDefault();
-      if (ev.shiftKey) handleRedo();
-      else handleUndo();
-    } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
-      if (ev.target?.closest?.('input, textarea, [contenteditable="true"]')) return;
-      ev.preventDefault();
+
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+    const keyLow = String(ev.key || '').toLowerCase();
+    const code = String(ev.code || '');
+    const isUndoCombo = keyLow === 'z' || code === 'KeyZ';
+    const isRedoYCombo = (keyLow === 'y' || code === 'KeyY') && !ev.shiftKey;
+    if (!isUndoCombo && !isRedoYCombo) return;
+
+    // Preserve native browser text Undo/Redo ONLY while actively typing in a text input/textarea/contenteditable.
+    // Color pickers, range sliders, selects, checkboxes, buttons, inspector panels and canvas ALWAYS use 50-step Editor History!
+    if (isTextTypingTarget(ev.target)) return;
+
+    ev.preventDefault();
+    if (isRedoYCombo || ev.shiftKey) {
       handleRedo();
+    } else {
+      handleUndo();
+    }
+  };
+
+  const refreshOpenDrawerAfterHistoryStep = () => {
+    if (activeDrawer && typeof activeDrawerReopener === 'function') {
+      const reopen = activeDrawerReopener;
+      reopen();
     }
   };
 
   const handleUndo = () => {
+    clearTimeout(styleScrubTimer);
+    styleScrubTimer = null;
     const prev = historyStack.undo();
     if (!prev) return;
     workingDesign = normalizeDesignSchemaV65(prev);
     scheduleAutosave();
     setStatus('Đã hoàn tác 1 bước');
-    applyWorkingToLivePreview({ full: true });
+    applyWorkingToLivePreview({ full: true, refreshBanners: true });
+    refreshOpenDrawerAfterHistoryStep();
   };
   const handleRedo = () => {
+    clearTimeout(styleScrubTimer);
+    styleScrubTimer = null;
     const next = historyStack.redo();
     if (!next) return;
     workingDesign = normalizeDesignSchemaV65(next);
     scheduleAutosave();
     setStatus('Đã làm lại 1 bước');
-    applyWorkingToLivePreview({ full: true });
+    applyWorkingToLivePreview({ full: true, refreshBanners: true });
+    refreshOpenDrawerAfterHistoryStep();
   };
 
   const onRouteChanged = () => {
@@ -2103,7 +2366,8 @@ export function mountVisualEditor(ctx = {}) {
   syncDockButtons();
   syncDockHeightVar();
   document.addEventListener('click', onDocClickCapture, true);
-  document.addEventListener('keydown', onKeyDown);
+  document.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener?.('keydown', onKeyDown, true);
   window.addEventListener?.('resize', onDockResize);
   window.addEventListener?.('hashchange', onRouteChanged);
   window.addEventListener?.('popstate', onRouteChanged);
@@ -2114,6 +2378,10 @@ export function mountVisualEditor(ctx = {}) {
 
   function destroy() {
     if (!active) return;
+    if (styleScrubTimer) {
+      clearTimeout(styleScrubTimer);
+      styleScrubTimer = null;
+    }
     if (autosaveTimer) {
       clearTimeout(autosaveTimer);
       autosaveTimer = null;
@@ -2135,7 +2403,8 @@ export function mountVisualEditor(ctx = {}) {
     }
     document.body.classList.remove('tt-ve-active', 'tt-ve-editing', 'tt-ve-paused', 'tt-ve-preview-mobile');
     document.removeEventListener('click', onDocClickCapture, true);
-    document.removeEventListener('keydown', onKeyDown);
+    document.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener?.('keydown', onKeyDown, true);
     window.removeEventListener?.('resize', onDockResize);
     window.removeEventListener?.('hashchange', onRouteChanged);
     window.removeEventListener?.('popstate', onRouteChanged);

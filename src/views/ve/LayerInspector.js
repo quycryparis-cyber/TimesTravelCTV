@@ -14,12 +14,19 @@ import {
   GRADIENT_PRESETS,
   SHADOW_PRESETS,
   TEXT_SHADOW_PRESETS,
+  resolveLayerFontToken,
+  safeCssColor,
   isPriceProtectedElement,
   makeGroupKey,
   makeItemKey,
   cssEscapeIdent,
   resetElementStructuralOriginal
 } from '../../utils/LayerOverrides.js';
+import {
+  VN_FONT_CATALOG,
+  resolveFontFamilyStack,
+  ensureFontsLoaded
+} from '../../utils/FontRegistry.js';
 import { buildActionPickerControl, uploadAnimatedMediaFile } from './MediaBlockModal.js';
 
 export const QUICK_SWATCH_8 = Object.freeze([
@@ -32,6 +39,379 @@ export const QUICK_SWATCH_8 = Object.freeze([
   ['#FFFFFF', 'Trắng'],
   ['#0F172A', 'Đen than']
 ]);
+
+export const BADGE_BG_SWATCH_8 = Object.freeze([
+  ['#133C31', 'Xanh Times'],
+  ['#15803D', 'Xanh lá nổi bật'],
+  ['#DC2626', 'Đỏ nổi bật'],
+  ['#EA580C', 'Cam nổi bật'],
+  ['#D97706', 'Vàng hổ phách'],
+  ['#14284B', 'Xanh Navy'],
+  ['#A65E42', 'Đồng'],
+  ['#0F172A', 'Đen than']
+]);
+
+/**
+ * Reusable inline text field with embedded compact tools inside the same field:
+ * - Button 1: Text Color (quick swatches + native color picker)
+ * - Optional Button (for Nhãn góc trái): Background Color (green/red/custom swatches + picker)
+ * - Button 2: 10 Vietnamese Fonts selector (self-hosted WOFF2 0-CDN via FontRegistry.ensureFontsLoaded)
+ */
+export function createInlineStyledTextField({
+  doc = globalThis.document,
+  label = '',
+  fieldKey = 'txt',
+  value = '',
+  placeholder = '',
+  disabled = false,
+  title = '',
+  inputAttrs = {},
+  color = '',
+  fontFamily = '',
+  allowBg = false,
+  bgColor = '',
+  defaultColor = '#0F172A',
+  defaultBg = '#133C31',
+  onInput = null,
+  onChange = null,
+  onColorChange = null,
+  onBgChange = null,
+  onFontChange = null,
+  attachScrubPeek = null
+} = {}) {
+  const mkNode = (tag, txt, cls) => {
+    const n = doc.createElement(tag);
+    if (txt !== undefined && txt !== null) n.textContent = String(txt);
+    if (cls) n.className = cls;
+    return n;
+  };
+
+  let curColor = safeCssColor(color);
+  let curBg = safeCssColor(bgColor);
+  let curFont = resolveLayerFontToken(fontFamily);
+
+  if (curFont) {
+    ensureFontsLoaded([curFont], doc);
+  }
+
+  const wrap = mkNode('div', null, 'tt-ve-field-block tt-ve-inline-field');
+  wrap.setAttribute('data-ve-styled-field', fieldKey);
+
+  if (label) {
+    wrap.append(mkNode('span', label, 'tt-ve-field-lbl'));
+  }
+
+  const shell = mkNode('div', null, 'tt-ve-inline-input-shell');
+  const inp = mkNode('input', null, 'tt-ve-inline-text-input');
+  inp.type = 'text';
+  inp.value = String(value ?? '');
+  if (placeholder) inp.placeholder = placeholder;
+  if (title) inp.title = title;
+  inp.disabled = Boolean(disabled);
+  inp.setAttribute('data-ve-field-input', fieldKey);
+  for (const [attrK, attrV] of Object.entries(inputAttrs || {})) {
+    if (attrV !== undefined && attrV !== null) inp.setAttribute(attrK, String(attrV));
+  }
+  if (curFont) {
+    inp.style.fontFamily = resolveFontFamilyStack(curFont);
+  }
+  if (typeof onInput === 'function') {
+    inp.oninput = () => onInput(inp.value, inp);
+  }
+  if (typeof onChange === 'function') {
+    inp.onchange = () => onChange(inp.value, inp);
+  }
+
+  const tools = mkNode('div', null, 'tt-ve-inline-tools');
+  tools.setAttribute('data-ve-inline-tools', fieldKey);
+
+  const popovers = {};
+  const toggleButtons = {};
+  const setOpenPopover = (kind) => {
+    for (const [k, pop] of Object.entries(popovers)) {
+      const open = k === kind && pop.hidden;
+      pop.hidden = !open;
+      toggleButtons[k]?.classList.toggle('active', open);
+      toggleButtons[k]?.setAttribute('aria-expanded', String(open));
+    }
+  };
+  const closeAllPopovers = () => {
+    for (const [k, pop] of Object.entries(popovers)) {
+      pop.hidden = true;
+      toggleButtons[k]?.classList.remove('active');
+      toggleButtons[k]?.setAttribute('aria-expanded', 'false');
+    }
+  };
+
+  // --- Button 1: Text Color ---
+  const colorBtn = mkNode('button', null, `tt-ve-inline-btn tt-ve-inline-btn-color${curColor ? ' has-value' : ''}`);
+  colorBtn.type = 'button';
+  colorBtn.disabled = Boolean(disabled);
+  colorBtn.setAttribute('data-ve-inline-action', 'color');
+  colorBtn.setAttribute('data-ve-inline-field', fieldKey);
+  colorBtn.setAttribute('aria-expanded', 'false');
+  colorBtn.setAttribute('aria-label', `Màu chữ ${label || fieldKey}`);
+  colorBtn.title = curColor ? `Màu chữ: ${curColor}` : 'Chỉnh màu chữ';
+  const colorA = mkNode('span', 'A', 'tt-ve-inline-a');
+  const colorBar = mkNode('span', '', 'tt-ve-inline-swatch-bar');
+  colorBar.style.background = curColor || defaultColor;
+  colorBtn.append(colorA, colorBar);
+  colorBtn.onclick = (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    setOpenPopover('color');
+    colorBtn.focus?.();
+  };
+  toggleButtons.color = colorBtn;
+  tools.append(colorBtn);
+
+  // --- Optional Button (Nhãn góc trái): Background Color ---
+  let bgBtn = null;
+  let bgDot = null;
+  if (allowBg) {
+    bgBtn = mkNode('button', null, `tt-ve-inline-btn tt-ve-inline-btn-bg${curBg ? ' has-value' : ''}`);
+    bgBtn.type = 'button';
+    bgBtn.disabled = Boolean(disabled);
+    bgBtn.setAttribute('data-ve-inline-action', 'bg');
+    bgBtn.setAttribute('data-ve-inline-field', fieldKey);
+    bgBtn.setAttribute('aria-expanded', 'false');
+    bgBtn.setAttribute('aria-label', `Màu nền ${label || fieldKey}`);
+    bgBtn.title = curBg ? `Màu nền: ${curBg}` : 'Chỉnh màu nền nhãn';
+    bgDot = mkNode('span', '', 'tt-ve-inline-bg-dot');
+    bgDot.style.background = curBg || defaultBg;
+    bgBtn.append(bgDot, mkNode('span', 'Nền', 'tt-ve-inline-btn-lbl'));
+    bgBtn.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      setOpenPopover('bg');
+      bgBtn.focus?.();
+    };
+    toggleButtons.bg = bgBtn;
+    tools.append(bgBtn);
+  }
+
+  // --- Button 2: 10 Vietnamese Fonts ---
+  const curFontEntry = VN_FONT_CATALOG.find((f) => f.id === curFont) || null;
+  const fontBtn = mkNode('button', null, `tt-ve-inline-btn tt-ve-inline-btn-font${curFont ? ' has-value' : ''}`);
+  fontBtn.type = 'button';
+  fontBtn.disabled = Boolean(disabled);
+  fontBtn.setAttribute('data-ve-inline-action', 'font');
+  fontBtn.setAttribute('data-ve-inline-field', fieldKey);
+  fontBtn.setAttribute('aria-expanded', 'false');
+  fontBtn.setAttribute('aria-label', `Chọn 10 Font tiếng Việt cho ${label || fieldKey}`);
+  fontBtn.title = curFontEntry ? `Phông chữ: ${curFontEntry.label}` : 'Chọn 10 Font tiếng Việt';
+  fontBtn.append(mkNode('span', 'Aa', 'tt-ve-inline-font-tag'));
+  fontBtn.onclick = (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    setOpenPopover('font');
+    fontBtn.focus?.();
+  };
+  toggleButtons.font = fontBtn;
+  tools.append(fontBtn);
+
+  shell.append(inp, tools);
+  wrap.append(shell);
+
+  // --- Popover 1: Text Color ---
+  const colorPop = mkNode('div', null, 'tt-ve-inline-popover');
+  colorPop.setAttribute('data-ve-inline-popover', 'color');
+  colorPop.hidden = true;
+  const cHead = mkNode('div', null, 'tt-ve-inline-pop-head');
+  cHead.append(mkNode('span', 'Màu chữ', 'tt-ve-li-sublabel'));
+  const cReset = mkNode('button', 'Mặc định', 'tt-ve-mini-clear');
+  cReset.type = 'button';
+  cHead.append(cReset);
+
+  const cRow = mkNode('div', null, 'tt-ve-swatch-strip');
+  const cPicker = mkNode('input', null, 'tt-ve-native-color');
+  cPicker.type = 'color';
+  cPicker.setAttribute('data-ve-color-picker', fieldKey);
+  cPicker.value = /^#[0-9a-f]{6}$/i.test(curColor) ? curColor : defaultColor;
+  cPicker.title = 'Chọn màu chữ tùy ý';
+  if (typeof attachScrubPeek === 'function') attachScrubPeek(cPicker);
+
+  const syncColorUi = (nextHex) => {
+    curColor = safeCssColor(nextHex);
+    colorBar.style.background = curColor || defaultColor;
+    colorBtn.classList.toggle('has-value', Boolean(curColor));
+    colorBtn.title = curColor ? `Màu chữ: ${curColor}` : 'Chỉnh màu chữ';
+    if (/^#[0-9a-f]{6}$/i.test(curColor)) cPicker.value = curColor;
+    cRow.querySelectorAll('.tt-ve-color-dot').forEach((d) => {
+      d.classList.toggle('active', d.getAttribute('data-swatch-hex')?.toUpperCase() === curColor.toUpperCase());
+    });
+  };
+
+  for (const [hex, name] of QUICK_SWATCH_8) {
+    const dot = mkNode('button', '', `tt-ve-color-dot${curColor.toUpperCase() === hex ? ' active' : ''}`);
+    dot.type = 'button';
+    dot.style.background = hex;
+    dot.title = `${name} (${hex})`;
+    dot.setAttribute('data-swatch-hex', hex);
+    dot.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      syncColorUi(hex);
+      onColorChange?.(hex, { immediate: true });
+      closeAllPopovers();
+      colorBtn.focus?.();
+    };
+    cRow.append(dot);
+  }
+  cPicker.oninput = () => {
+    syncColorUi(cPicker.value);
+    onColorChange?.(cPicker.value, { immediate: false });
+  };
+  cPicker.onchange = () => {
+    syncColorUi(cPicker.value);
+    onColorChange?.(cPicker.value, { immediate: true });
+  };
+  cReset.onclick = (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    syncColorUi('');
+    onColorChange?.('', { immediate: true });
+    closeAllPopovers();
+    colorBtn.focus?.();
+  };
+  cRow.append(cPicker);
+  colorPop.append(cHead, cRow);
+  popovers.color = colorPop;
+  wrap.append(colorPop);
+
+  // --- Popover 1b (Optional): Badge Background Color ---
+  if (allowBg && bgBtn && bgDot) {
+    const bgPop = mkNode('div', null, 'tt-ve-inline-popover');
+    bgPop.setAttribute('data-ve-inline-popover', 'bg');
+    bgPop.hidden = true;
+    const bHead = mkNode('div', null, 'tt-ve-inline-pop-head');
+    bHead.append(mkNode('span', 'Màu nền nhãn (Xanh / Đỏ / Tùy chọn)', 'tt-ve-li-sublabel'));
+    const bReset = mkNode('button', 'Mặc định', 'tt-ve-mini-clear');
+    bReset.type = 'button';
+    bHead.append(bReset);
+
+    const bRow = mkNode('div', null, 'tt-ve-swatch-strip');
+    const bPicker = mkNode('input', null, 'tt-ve-native-color');
+    bPicker.type = 'color';
+    bPicker.setAttribute('data-ve-bg-picker', fieldKey);
+    bPicker.value = /^#[0-9a-f]{6}$/i.test(curBg) ? curBg : defaultBg;
+    bPicker.title = 'Chọn màu nền tùy ý';
+    if (typeof attachScrubPeek === 'function') attachScrubPeek(bPicker);
+
+    const syncBgUi = (nextHex) => {
+      curBg = safeCssColor(nextHex);
+      bgDot.style.background = curBg || defaultBg;
+      bgBtn.classList.toggle('has-value', Boolean(curBg));
+      bgBtn.title = curBg ? `Màu nền: ${curBg}` : 'Chỉnh màu nền nhãn';
+      if (/^#[0-9a-f]{6}$/i.test(curBg)) bPicker.value = curBg;
+      bRow.querySelectorAll('.tt-ve-color-dot').forEach((d) => {
+        d.classList.toggle('active', d.getAttribute('data-bg-swatch-hex')?.toUpperCase() === curBg.toUpperCase());
+      });
+    };
+
+    for (const [hex, name] of BADGE_BG_SWATCH_8) {
+      const dot = mkNode('button', '', `tt-ve-color-dot${curBg.toUpperCase() === hex ? ' active' : ''}`);
+      dot.type = 'button';
+      dot.style.background = hex;
+      dot.title = `${name} (${hex})`;
+      dot.setAttribute('data-bg-swatch-hex', hex);
+      dot.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        syncBgUi(hex);
+        onBgChange?.(hex, { immediate: true });
+        closeAllPopovers();
+        bgBtn.focus?.();
+      };
+      bRow.append(dot);
+    }
+    bPicker.oninput = () => {
+      syncBgUi(bPicker.value);
+      onBgChange?.(bPicker.value, { immediate: false });
+    };
+    bPicker.onchange = () => {
+      syncBgUi(bPicker.value);
+      onBgChange?.(bPicker.value, { immediate: true });
+    };
+    bReset.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      syncBgUi('');
+      onBgChange?.('', { immediate: true });
+      closeAllPopovers();
+      bgBtn.focus?.();
+    };
+    bRow.append(bPicker);
+    bgPop.append(bHead, bRow);
+    popovers.bg = bgPop;
+    wrap.append(bgPop);
+  }
+
+  // --- Popover 2: 10 Vietnamese Fonts ---
+  const fontPop = mkNode('div', null, 'tt-ve-inline-popover tt-ve-inline-font-pop');
+  fontPop.setAttribute('data-ve-inline-popover', 'font');
+  fontPop.hidden = true;
+  const fHead = mkNode('div', null, 'tt-ve-inline-pop-head');
+  fHead.append(mkNode('span', '10 Font tiếng Việt (0-CDN)', 'tt-ve-li-sublabel'));
+  const fReset = mkNode('button', 'Mặc định', 'tt-ve-mini-clear');
+  fReset.type = 'button';
+  fHead.append(fReset);
+
+  const fGrid = mkNode('div', null, 'tt-ve-font-grid');
+  const syncFontUi = (nextFontId) => {
+    curFont = resolveLayerFontToken(nextFontId);
+    const entry = VN_FONT_CATALOG.find((f) => f.id === curFont) || null;
+    if (curFont) {
+      ensureFontsLoaded([curFont], doc);
+      inp.style.fontFamily = resolveFontFamilyStack(curFont);
+    } else {
+      inp.style.fontFamily = '';
+    }
+    fontBtn.classList.toggle('has-value', Boolean(curFont));
+    fontBtn.title = entry ? `Phông chữ: ${entry.label}` : 'Chọn 10 Font tiếng Việt';
+    fGrid.querySelectorAll('.tt-ve-font-opt').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-font-id') === curFont);
+    });
+  };
+
+  for (const f of VN_FONT_CATALOG) {
+    const fb = mkNode('button', f.label, `tt-ve-font-opt${curFont === f.id ? ' active' : ''}`);
+    fb.type = 'button';
+    fb.setAttribute('data-font-id', f.id);
+    fb.style.fontFamily = f.family;
+    fb.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      syncFontUi(f.id);
+      onFontChange?.(f.id);
+      closeAllPopovers();
+      fontBtn.focus?.();
+    };
+    fGrid.append(fb);
+  }
+  fReset.onclick = (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    syncFontUi('');
+    onFontChange?.('');
+    closeAllPopovers();
+    fontBtn.focus?.();
+  };
+  fontPop.append(fHead, fGrid);
+  popovers.font = fontPop;
+  wrap.append(fontPop);
+
+  return {
+    el: wrap,
+    input: inp,
+    colorBtn,
+    bgBtn,
+    fontBtn,
+    syncColorUi,
+    syncFontUi,
+    closeAllPopovers
+  };
+}
 
 const GRADIENT_LABELS = Object.freeze([
   ['emerald_gold', 'Xanh - Đồng'],
@@ -630,20 +1010,42 @@ export function renderLayerInspectorDrawer({
         const origPlainQuick = layerInfo.el._ttOrig?.hasHtml
           ? (() => { const tmp = doc.createElement('div'); tmp.innerHTML = layerInfo.el._ttOrig.html; return tmp.textContent || ''; })()
           : (layerInfo.el.textContent || '');
-        const qTxtWrap = mk('div', null, 'tt-ve-field-block');
-        qTxtWrap.append(mk('span', 'Chữ', 'tt-ve-li-sublabel'));
-        const qTxt = mk('input');
-        qTxt.type = 'text';
-        qTxt.setAttribute('data-quick-field', 'txt');
-        qTxt.placeholder = 'Nhập chữ hiển thị...';
-        qTxt.value = curOv.txt !== undefined ? String(curOv.txt) : origPlainQuick.trim();
-        qTxt.oninput = () => {
-          mutateProp('txt', qTxt.value, { immediateCommit: false, statusMsg: 'Đã sửa nhanh chữ' });
-          const tabTxt = bodyEl.querySelector('[data-li-field="txt"]');
-          if (tabTxt && tabTxt !== qTxt) tabTxt.value = qTxt.value;
-        };
-        qTxtWrap.append(qTxt);
-        quickBox.append(qTxtWrap);
+        const isBadgeLayer = /badge/i.test(slot)
+          || Boolean(layerInfo.el.classList?.contains?.('tt-hb-badge'))
+          || Boolean(layerInfo.el.classList?.contains?.('tt-lt-kind'));
+        const qField = createInlineStyledTextField({
+          doc,
+          label: 'Chữ',
+          fieldKey: 'txt',
+          value: curOv.txt !== undefined ? String(curOv.txt) : origPlainQuick.trim(),
+          placeholder: 'Nhập chữ hiển thị...',
+          inputAttrs: { 'data-quick-field': 'txt' },
+          color: curOv.col || '',
+          fontFamily: curOv.ff || curOv.fontFamily || '',
+          allowBg: isBadgeLayer,
+          bgColor: curOv.bg || curOv.badgeBg || '',
+          attachScrubPeek,
+          onInput: (nextVal) => {
+            mutateProp('txt', nextVal, { immediateCommit: false, statusMsg: 'Đã sửa nhanh chữ' });
+            const tabTxt = bodyEl.querySelector('[data-li-field="txt"]');
+            if (tabTxt && tabTxt !== qField.input) tabTxt.value = nextVal;
+          },
+          onColorChange: (hex, { immediate = true } = {}) => {
+            mutateProp('col', hex || undefined, { immediateCommit: immediate, statusMsg: 'Đã đổi màu chữ' });
+            const qColInpSync = bodyEl.querySelector('[data-quick-field="col"]');
+            if (qColInpSync && /^#[0-9a-f]{6}$/i.test(hex || '')) qColInpSync.value = hex;
+          },
+          onBgChange: (hex, { immediate = true } = {}) => {
+            mutateProp('bg', hex || undefined, { immediateCommit: immediate, statusMsg: 'Đã đổi màu nền nhãn' });
+          },
+          onFontChange: (fid) => {
+            if (fid) ensureFontsLoaded([fid], doc);
+            mutateProp('ff', fid || undefined, { immediateCommit: true, statusMsg: 'Đã đổi phông chữ' });
+            const tabFf = bodyEl.querySelector('[data-li-field="ff"]');
+            if (tabFf) tabFf.value = fid || 'default';
+          }
+        });
+        quickBox.append(qField.el);
       }
 
       const qStyleRow = mk('div', null, 'tt-ve-q1c-style-row');
@@ -931,44 +1333,78 @@ export function renderLayerInspectorDrawer({
 
     // ==================== TAB 1: CHỮ ====================
     if (activeTab === 'typo') {
+      const wcagBadge = mk('div', '', 'tt-ve-wcag-badge ok');
+      const refreshWcag = (fgHex) => {
+        if (typeof computeWcagContrast !== 'function') return;
+        const latestOv = readEffectiveOv();
+        const bgHex = /^#[0-9a-f]{6}$/i.test(latestOv.bg || '') ? latestOv.bg : '#FFFFFF';
+        const fg = /^#[0-9a-f]{6}$/i.test(fgHex || latestOv.col || '') ? (fgHex || latestOv.col) : '#0F172A';
+        const res = computeWcagContrast(bgHex, fg);
+        wcagBadge.textContent = `Tương phản: ${res.label}`;
+        wcagBadge.className = `tt-ve-wcag-badge ${res.passAA ? 'ok' : 'warn'}`;
+      };
+
+      const lFf = mk('label', 'Kiểu phông chữ (10 Font tiếng Việt)');
+      const sFf = mk('select');
+      sFf.setAttribute('data-li-field', 'ff');
+      const defOpt = mk('option', 'Mặc định hệ thống');
+      defOpt.value = 'default';
+      sFf.append(defOpt);
+      for (const f of VN_FONT_CATALOG) {
+        const o = mk('option', f.label);
+        o.value = f.id;
+        sFf.append(o);
+      }
+      const normCurFf = resolveLayerFontToken(ov.ff || ov.fontFamily || '');
+      sFf.value = normCurFf && FONT_FAMILY_TOKENS[normCurFf] ? normCurFf : 'default';
+
       if (!isImgTarget) {
-        const lTxt = mk('label', 'Nội dung chữ hiển thị');
-        const iTxt = mk('input');
-        iTxt.type = 'text';
-        iTxt.setAttribute('data-li-field', 'txt');
         const origPlain = layerInfo.el._ttOrig?.hasHtml
           ? (() => { const tmp = doc.createElement('div'); tmp.innerHTML = layerInfo.el._ttOrig.html; return tmp.textContent || ''; })()
           : (layerInfo.el.textContent || '');
-        iTxt.value = ov.txt !== undefined ? String(ov.txt) : origPlain.trim();
-        if (priceProtected) {
-          iTxt.disabled = true;
-          iTxt.title = 'Ô giá đồng bộ từ Google Sheet 1 được khóa bảo vệ';
-        } else {
-          iTxt.oninput = () => {
-            mutateProp('txt', iTxt.value, { immediateCommit: false, statusMsg: 'Đã sửa nội dung chữ' });
+        const isBadgeLayer = /badge/i.test(slot)
+          || Boolean(layerInfo.el.classList?.contains?.('tt-hb-badge'))
+          || Boolean(layerInfo.el.classList?.contains?.('tt-lt-kind'));
+        const tField = createInlineStyledTextField({
+          doc,
+          label: 'Nội dung chữ hiển thị',
+          fieldKey: 'txt',
+          value: ov.txt !== undefined ? String(ov.txt) : origPlain.trim(),
+          disabled: priceProtected,
+          title: priceProtected ? 'Ô giá đồng bộ từ Google Sheet 1 được khóa bảo vệ' : '',
+          inputAttrs: { 'data-li-field': 'txt' },
+          color: ov.col || '',
+          fontFamily: ov.ff || ov.fontFamily || '',
+          allowBg: isBadgeLayer,
+          bgColor: ov.bg || ov.badgeBg || '',
+          attachScrubPeek,
+          onInput: (nextVal) => {
+            mutateProp('txt', nextVal, { immediateCommit: false, statusMsg: 'Đã sửa nội dung chữ' });
             const qTxt = bodyEl.querySelector('[data-quick-field="txt"]');
-            if (qTxt && qTxt !== iTxt) qTxt.value = iTxt.value;
-          };
-        }
-        lTxt.append(iTxt);
-        pane.append(lTxt);
+            if (qTxt && qTxt !== tField.input) qTxt.value = nextVal;
+          },
+          onColorChange: (hex, { immediate = true } = {}) => {
+            mutateProp('col', hex || undefined, { immediateCommit: immediate, statusMsg: 'Đã đổi màu chữ' });
+            refreshWcag(hex);
+          },
+          onBgChange: (hex, { immediate = true } = {}) => {
+            mutateProp('bg', hex || undefined, { immediateCommit: immediate, statusMsg: 'Đã đổi màu nền nhãn' });
+          },
+          onFontChange: (fid) => {
+            if (fid) ensureFontsLoaded([fid], doc);
+            sFf.value = fid || 'default';
+            mutateProp('ff', fid || undefined, { immediateCommit: true, statusMsg: 'Đã đổi phông chữ' });
+          }
+        });
+        pane.append(tField.el);
       }
 
-      // Font family
-      const lFf = mk('label', 'Kiểu phông chữ');
-      const sFf = mk('select');
-      for (const [k, lbl] of [
-        ['default', 'Mặc định hệ thống'],
-        ['sans', 'Hiện đại (Be Vietnam Pro)'],
-        ['serif', 'Sang trọng (Playfair Serif)'],
-        ['display', 'Tiêu đề Display'],
-        ['rounded', 'Bo tròn thân thiện'],
-        ['mono', 'Số thẳng hàng (Mono)']
-      ]) {
-        const o = mk('option', lbl); o.value = k; sFf.append(o);
-      }
-      sFf.value = ov.ff && FONT_FAMILY_TOKENS[ov.ff] ? ov.ff : 'default';
-      sFf.onchange = () => mutateProp('ff', sFf.value === 'default' ? undefined : sFf.value);
+      // Font family dropdown (all 10 Vietnamese fonts + default)
+      sFf.onchange = () => {
+        const nextFf = sFf.value === 'default' ? undefined : sFf.value;
+        if (nextFf) ensureFontsLoaded([nextFf], doc);
+        mutateProp('ff', nextFf, { immediateCommit: true, statusMsg: 'Đã đổi phông chữ' });
+      };
       lFf.append(sFf);
       pane.append(lFf);
 
@@ -1017,15 +1453,6 @@ export function renderLayerInspectorDrawer({
       pane.append(toggleRow, alignRow);
 
       // Text color + live WCAG contrast checker
-      const wcagBadge = mk('div', '', 'tt-ve-wcag-badge ok');
-      const refreshWcag = (fgHex) => {
-        if (typeof computeWcagContrast !== 'function') return;
-        const bgHex = /^#[0-9a-f]{6}$/i.test(ov.bg || '') ? ov.bg : '#FFFFFF';
-        const fg = /^#[0-9a-f]{6}$/i.test(fgHex || ov.col || '') ? (fgHex || ov.col) : '#0F172A';
-        const res = computeWcagContrast(bgHex, fg);
-        wcagBadge.textContent = `Tương phản: ${res.label}`;
-        wcagBadge.className = `tt-ve-wcag-badge ${res.passAA ? 'ok' : 'warn'}`;
-      };
       refreshWcag(ov.col);
 
       pane.append(
