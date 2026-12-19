@@ -30,15 +30,19 @@ export function clearCatalogEdgeCacheForTest() {
   IN_FLIGHT.clear();
 }
 
-export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = '' } = {}) {
+export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = '', hotelId = '' } = {}) {
   const vk8 = String(vaultKey || '').trim().slice(0, 8);
   const stampAuthedKey = `stamp:authed:${vk8}`;
   const stampAnonKey = 'stamp:anon';
+  const cleanHotelId = cleanId(hotelId);
 
   MEM_CACHE.delete(stampAuthedKey);
   MEM_CACHE.delete(stampAnonKey);
   for (const key of Array.from(MEM_CACHE.keys())) {
-    if (key.startsWith('public_bundle:')) {
+    if (
+      key.startsWith('public_bundle:')
+      || (cleanHotelId && (key.startsWith(`hotel_full:${cleanHotelId}:`) || key.startsWith(`media:${cleanHotelId}:`)))
+    ) {
       MEM_CACHE.delete(key);
     }
   }
@@ -407,6 +411,7 @@ export async function onRequestGet(context) {
         ttlSec: (hHash || mhHash) ? 3600 : 180,
         swrSec: 600,
         edgeCache,
+        bypassRead: allowFreshBypass,
         loader: async () => {
           const sa = await getSa();
           const [hotelDoc, mediaDoc] = await Promise.all([
@@ -432,7 +437,13 @@ export async function onRequestGet(context) {
             customUploads: Array.isArray(mediaDoc.customUploads) ? mediaDoc.customUploads : [],
             hiddenIds: Array.isArray(mediaDoc.hiddenIds) ? mediaDoc.hiddenIds : [],
             pinnedOrder: Array.isArray(mediaDoc.pinnedOrder) ? mediaDoc.pinnedOrder : [],
-            coverId: String(mediaDoc.coverId || '')
+            coverId: String(mediaDoc.coverId || ''),
+            orderedUrls: Array.isArray(mediaDoc.orderedUrls) ? mediaDoc.orderedUrls : [],
+            photoMeta: (mediaDoc.photoMeta && typeof mediaDoc.photoMeta === 'object' && !Array.isArray(mediaDoc.photoMeta)) ? mediaDoc.photoMeta : {},
+            coverFit: String(mediaDoc.coverFit || ''),
+            coverPosition: String(mediaDoc.coverPosition || ''),
+            mediaRev: mediaDoc.mediaRev !== undefined && mediaDoc.mediaRev !== null ? String(mediaDoc.mediaRev) : '',
+            photoOrderUpdatedAt: String(mediaDoc.photoOrderUpdatedAt || '')
           } : null;
           return {
             ok: true,

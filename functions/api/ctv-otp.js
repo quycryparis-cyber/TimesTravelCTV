@@ -9,6 +9,9 @@
  */
 import {
   DEFAULT_PUBLIC_SIGNUP_CODE,
+  deriveStaffCodeFromEmail,
+  normalizeStaffCodeInput,
+  isValidStaffCodeFormat,
   normalizeVnPhone,
   isValidVnPhone,
   verifyTurnstile,
@@ -22,6 +25,33 @@ import {
   parseFirestoreDoc,
   jsonResponse
 } from '../_lib/edgeAuth.js';
+
+export const REVOKED_STAFF_CODES = new Set(['DDOMICE']);
+
+const DEPARTED_STAFF_EMAILS = new Set(['ddomicehn@timestravel.vn']);
+
+export const DEFAULT_ACTIVE_STAFF_CODES = Object.freeze({
+  BOOKTIM: Object.freeze({ code: 'BOOKTIM', email: 'book.timestravel@gmail.com', name: 'Mai Khánh Linh', role: 'Founder & DOS' }),
+  FOUNDER: Object.freeze({ code: 'FOUNDER', email: 'founder@timestravel.vn', name: 'Mai Khánh Linh', role: 'Founder & DOS' }),
+  CEO: Object.freeze({ code: 'CEO', email: 'ceo@timestravel.vn', name: 'Phạm Quang Huy', role: 'CEO' }),
+  SMPT: Object.freeze({ code: 'SMPT', email: 'smpt@timestravel.vn', name: 'Kiều Phương Thảo', role: 'Sales Manager' }),
+  SALES06: Object.freeze({ code: 'SALES06', email: 'sales06@timestravel.vn', name: 'Phùng Đức Toàn', role: 'Sales Executive' }),
+  DIEUHAN: Object.freeze({ code: 'DIEUHAN', email: 'dieuhanh.timestravel@gmail.com', name: 'Nguyễn Thị Lan Anh', role: 'Accountant' }),
+  TIMESTR: Object.freeze({ code: 'TIMESTR', email: 'timestravelvietnam@gmail.com', name: 'Đỗ Thị Bích Thơm', role: 'Accountant' }),
+  ADOS: Object.freeze({ code: 'ADOS', email: 'ados@timestravel.vn', name: 'Nguyễn Thị Phương Linh', role: 'AGM' }),
+  SALES08: Object.freeze({ code: 'SALES08', email: 'sales08@timestravel.vn', name: 'Nguyễn Thị Hồng Hoa (Ngọc Hoa)', role: 'Sales Executive & Ticketing' }),
+  OP: Object.freeze({ code: 'OP', email: 'op@timestravel.vn', name: 'Nguyễn Thị Ngọc Bích', role: 'OP' }),
+  SALES17: Object.freeze({ code: 'SALES17', email: 'sales17@timestravel.vn', name: 'Đỗ Khánh Huyền', role: 'Sales Executive' }),
+  TOUROPE: Object.freeze({ code: 'TOUROPE', email: 'touroperators@timestravel.vn', name: 'Lê Ngọc Trúc Quỳnh', role: 'Tour Operator' }),
+  SALES10: Object.freeze({ code: 'SALES10', email: 'sales10@timestravel.vn', name: 'Nguyễn Minh Thắng', role: 'Sales Executive' }),
+  SMDN: Object.freeze({ code: 'SMDN', email: 'smdn@timestravel.vn', name: 'Nguyễn Thị Kiều Giang', role: 'Sales Manager' }),
+  SALES12: Object.freeze({ code: 'SALES12', email: 'sales12@timestravel.vn', name: 'Nguyễn Thị Lệ Trinh', role: 'Sales Executive' }),
+  SALES20: Object.freeze({ code: 'SALES20', email: 'sales20@timestravel.vn', name: 'Võ Tấn Hà Tiên', role: 'Sales Executive' }),
+  SALES23: Object.freeze({ code: 'SALES23', email: 'sales23@timestravel.vn', name: 'Vũ Thị Minh Anh', role: 'Sales Executive' }),
+  CEOHN: Object.freeze({ code: 'CEOHN', email: 'ceohn@timestravel.vn', name: 'Bùi Thị Thúy Chinh', role: 'Director of Sales' }),
+  SMHN: Object.freeze({ code: 'SMHN', email: 'smhn@timestravel.vn', name: 'Hoa Hồng Trang', role: 'Sales Manager' }),
+  SALES1T: Object.freeze({ code: 'SALES1T', email: 'sales1timestravelhn@gmail.com', name: 'Nguyễn Ngọc Linh', role: 'Sales Executive' })
+});
 
 const DEFAULT_CONFIG_GAS_URL = 'https://script.google.com/macros/s/AKfycbwzbNY_dWIADXQhgiltgGljh3fHMJCKL8FoJ0_XiM3FFnKwA0PBHElRF5Xe7n46ei0/exec';
 const OTP_CHALLENGE_TTL_SEC = 600; // 10 minutes
@@ -151,55 +181,191 @@ async function writeOtpGate(kv, gateKey, state, nowMs) {
   await kv.put(gateKey, JSON.stringify(state), { expirationTtl: ttlSec });
 }
 
-async function validateInviteCodeEdge(rawCode, env, fetcher) {
-  const code = String(rawCode || '').trim().toUpperCase();
-  if (!code || !/^[A-Z0-9_-]{4,32}$/.test(code)) {
-    return { valid: false, error: 'INVALID_INVITE_CODE', message: 'Mã đăng ký CTV không hợp lệ.' };
+export async function lookupStaffCodeEdge(rawCode, env, fetcher = fetch, { allowSharedSignup = false } = {}) {
+  const code = normalizeStaffCodeInput(rawCode);
+  if (!code) {
+    return { valid: true, code: '', kind: 'NO_STAFF_CODE', staff: null };
   }
-  if (code === DEFAULT_PUBLIC_SIGNUP_CODE) {
-    return { valid: true, code, kind: 'SHARED_SIGNUP' };
+  if (allowSharedSignup && code === DEFAULT_PUBLIC_SIGNUP_CODE) {
+    return { valid: true, code, kind: 'SHARED_SIGNUP', staff: null };
   }
-  if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
-    return { valid: false, error: 'INVALID_INVITE_CODE', message: 'Mã mời riêng không tồn tại hoặc chưa cấu hình xác minh.' };
+  if (!isValidStaffCodeFormat(code)) {
+    return {
+      valid: false,
+      status: 400,
+      error: 'INVALID_STAFF_CODE',
+      reason: 'INVALID_FORMAT',
+      message: 'Mã nhân viên không đúng định dạng (2–32 ký tự chữ, số, gạch ngang hoặc gạch dưới).'
+    };
   }
-  try {
-    const projectId = String(env.FB_PROJECT_ID || env.FIREBASE_PROJECT_ID || 'timestravelctv');
-    const saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
-    const res = await fetcher(
-      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/portal_ctv_invites/${encodeURIComponent(code)}`,
-      { headers: { Authorization: `Bearer ${saToken}` } }
-    );
-    if (res.status === 404 || !res.ok) {
-      return { valid: false, error: 'INVALID_INVITE_CODE', message: 'Mã mời CTV không tồn tại.' };
-    }
-    const doc = parseFirestoreDoc(await res.json().catch(() => null));
-    if (!doc) {
-      return { valid: false, error: 'INVALID_INVITE_CODE', message: 'Mã mời CTV không tồn tại.' };
-    }
-    if (doc.active === false || String(doc.status || 'ACTIVE').toUpperCase() === 'REVOKED') {
-      return { valid: false, error: 'INVITE_REVOKED', message: 'Mã mời CTV này đã bị thu hồi.' };
-    }
-    if (doc.expiresAt) {
-      const expMs = Date.parse(String(doc.expiresAt));
-      if (Number.isFinite(expMs) && Date.now() > expMs) {
-        return { valid: false, error: 'INVITE_EXPIRED', message: 'Mã mời CTV này đã hết hạn.' };
+  if (REVOKED_STAFF_CODES.has(code)) {
+    return {
+      valid: false,
+      status: 400,
+      error: 'INVALID_STAFF_CODE',
+      reason: 'STAFF_DEPARTED',
+      message: 'Mã nhân viên này không còn hiệu lực (nhân sự đã nghỉ việc).'
+    };
+  }
+
+  const hasSa = Boolean(env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY);
+  if (hasSa) {
+    try {
+      const projectId = String(env.FB_PROJECT_ID || env.FIREBASE_PROJECT_ID || 'timestravelctv');
+      const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
+      const saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+
+      // 1. Direct lookup in portal_staff_codes/{CODE}
+      const scRes = await fetcher(`${fsBase}/portal_staff_codes/${encodeURIComponent(code)}`, {
+        headers: { Authorization: `Bearer ${saToken}` }
+      });
+      if (scRes.ok) {
+        const doc = parseFirestoreDoc(await scRes.json().catch(() => null));
+        if (doc) {
+          const docEmail = String(doc.email || doc.staffEmail || '').trim().toLowerCase();
+          const docStatus = String(doc.status || 'ACTIVE').trim().toUpperCase();
+          if (
+            doc.active === false
+            || doc.departed === true
+            || docStatus === 'REVOKED'
+            || docStatus === 'INACTIVE'
+            || DEPARTED_STAFF_EMAILS.has(docEmail)
+          ) {
+            return {
+              valid: false,
+              status: 400,
+              error: 'INVALID_STAFF_CODE',
+              reason: 'STAFF_DEPARTED',
+              message: 'Mã nhân viên này đã ngừng hoạt động hoặc nhân sự đã nghỉ việc.'
+            };
+          }
+          return {
+            valid: true,
+            code,
+            kind: 'STAFF_CODE',
+            staff: {
+              code,
+              email: docEmail,
+              name: String(doc.name || doc.staffName || docEmail || code).trim(),
+              role: String(doc.role || doc.staffRole || 'sales').trim()
+            }
+          };
+        }
       }
+
+      // 2. Lookup in portal_admins collection (matching explicit staffCode or derived 7-char email code)
+      const admRes = await fetcher(`${fsBase}/portal_admins?pageSize=120`, {
+        headers: { Authorization: `Bearer ${saToken}` }
+      });
+      if (admRes.ok) {
+        const admData = await admRes.json().catch(() => null);
+        const docs = Array.isArray(admData?.documents) ? admData.documents : [];
+        for (const rawDoc of docs) {
+          const doc = parseFirestoreDoc(rawDoc);
+          if (!doc) continue;
+          const docEmail = String(doc.email || String(rawDoc.name || '').split('/').pop() || '').trim().toLowerCase();
+          const explicitCode = normalizeStaffCodeInput(doc.staffCode || '');
+          const derivedCode = deriveStaffCodeFromEmail(docEmail);
+          if (explicitCode !== code && derivedCode !== code) continue;
+          if (doc.active === false || doc.departed === true || DEPARTED_STAFF_EMAILS.has(docEmail)) {
+            return {
+              valid: false,
+              status: 400,
+              error: 'INVALID_STAFF_CODE',
+              reason: 'STAFF_DEPARTED',
+              message: 'Mã nhân viên này đã ngừng hoạt động hoặc nhân sự đã nghỉ việc.'
+            };
+          }
+          return {
+            valid: true,
+            code,
+            kind: 'STAFF_CODE',
+            staff: {
+              code,
+              email: docEmail,
+              name: String(doc.name || docEmail || code).trim(),
+              role: String(doc.staffRole || doc.role || 'sales').trim()
+            }
+          };
+        }
+      }
+
+      // 3. Backward-compatible lookup in portal_ctv_invites/{CODE}
+      const invRes = await fetcher(`${fsBase}/portal_ctv_invites/${encodeURIComponent(code)}`, {
+        headers: { Authorization: `Bearer ${saToken}` }
+      });
+      if (invRes.ok) {
+        const doc = parseFirestoreDoc(await invRes.json().catch(() => null));
+        if (doc) {
+          if (doc.active === false || String(doc.status || 'ACTIVE').toUpperCase() === 'REVOKED') {
+            return {
+              valid: false,
+              status: 400,
+              error: 'INVALID_STAFF_CODE',
+              reason: 'INVITE_REVOKED',
+              message: 'Mã mời CTV này đã bị thu hồi.'
+            };
+          }
+          if (doc.expiresAt) {
+            const expMs = Date.parse(String(doc.expiresAt));
+            if (Number.isFinite(expMs) && Date.now() > expMs) {
+              return {
+                valid: false,
+                status: 400,
+                error: 'INVALID_STAFF_CODE',
+                reason: 'INVITE_EXPIRED',
+                message: 'Mã mời CTV này đã hết hạn.'
+              };
+            }
+          }
+          const maxUses = Number(doc.maxUses || 0);
+          const usedCount = Number(doc.usedCount || 0);
+          if (maxUses > 0 && usedCount >= maxUses) {
+            return {
+              valid: false,
+              status: 400,
+              error: 'INVALID_STAFF_CODE',
+              reason: 'INVITE_MAX_USES',
+              message: 'Mã mời CTV này đã hết lượt sử dụng.'
+            };
+          }
+          const assignedEmail = String(doc.assignedSalesEmail || '').trim().toLowerCase();
+          const assignedName = String(doc.assignedSalesName || '').trim();
+          return {
+            valid: true,
+            code,
+            kind: 'PERSONAL_INVITE',
+            assignedSalesEmail: assignedEmail,
+            assignedSalesName: assignedName,
+            staff: assignedEmail
+              ? { code, email: assignedEmail, name: assignedName || assignedEmail, role: 'sales' }
+              : null
+          };
+        }
+      }
+    } catch {
+      // Fall through to built-in active staff table if Firestore lookup had a transient issue
     }
-    const maxUses = Number(doc.maxUses || 0);
-    const usedCount = Number(doc.usedCount || 0);
-    if (maxUses > 0 && usedCount >= maxUses) {
-      return { valid: false, error: 'INVITE_MAX_USES', message: 'Mã mời CTV này đã hết lượt sử dụng.' };
-    }
+  }
+
+  // 4. Fallback built-in active staff directory (excludes departed DDOMICE/Đặng Thị Xuân)
+  const fallbackStaff = DEFAULT_ACTIVE_STAFF_CODES[code];
+  if (fallbackStaff) {
     return {
       valid: true,
-      code,
-      kind: 'PERSONAL_INVITE',
-      assignedSalesEmail: String(doc.assignedSalesEmail || ''),
-      assignedSalesName: String(doc.assignedSalesName || '')
+      code: fallbackStaff.code,
+      kind: 'STAFF_CODE',
+      staff: { ...fallbackStaff }
     };
-  } catch {
-    return { valid: false, error: 'INVITE_LOOKUP_FAILED', message: 'Chưa kiểm tra được mã mời riêng. Vui lòng thử lại.' };
   }
+
+  return {
+    valid: false,
+    status: 400,
+    error: 'INVALID_STAFF_CODE',
+    reason: 'NOT_FOUND',
+    message: 'Mã nhân viên không tồn tại hoặc không còn hiệu lực. Bạn có thể để trống ô này để đăng ký chờ duyệt.'
+  };
 }
 
 function resolveGasRelayUrl(env) {
@@ -337,10 +503,17 @@ export async function onRequestPost(context) {
     const fullName = String(body?.fullName || '').trim();
     const channel = String(body?.channel || 'email').trim().toLowerCase() === 'zalo' ? 'zalo' : 'email';
 
-    // 1. Validate invite code ('TIMES160120' or active portal_ctv_invites/{CODE})
-    const inv = await validateInviteCodeEdge(body?.inviteCode, env, fetcher);
+    // 1. Validate optional staffCode / inviteCode (empty -> NO_STAFF_CODE; invalid/departed -> 400 INVALID_STAFF_CODE)
+    const hasStaffCodeField = Object.prototype.hasOwnProperty.call(body || {}, 'staffCode');
+    const rawCode = hasStaffCodeField ? body.staffCode : body?.inviteCode;
+    const inv = await lookupStaffCodeEdge(rawCode, env, fetcher, {
+      allowSharedSignup: !hasStaffCodeField
+    });
     if (!inv.valid) {
-      return jsonResponse({ ok: false, error: inv.error, message: inv.message }, 403);
+      return jsonResponse(
+        { ok: false, error: inv.error, reason: inv.reason, message: inv.message },
+        inv.status || 400
+      );
     }
 
     // 2. Verify Turnstile bot shield (skipped when TURNSTILE_SECRET_KEY is unset)
@@ -396,6 +569,8 @@ export async function onRequestPost(context) {
         targetHash,
         otpHash,
         channel,
+        staffCode: inv.code,
+        staffCodeKind: inv.kind,
         inviteCode: inv.code,
         iat: nowSec,
         exp: nowSec + OTP_CHALLENGE_TTL_SEC
@@ -422,6 +597,8 @@ export async function onRequestPost(context) {
           email,
           phone,
           channel,
+          staffCode: inv.code,
+          staffCodeKind: inv.kind,
           inviteCode: inv.code,
           reason: delivery.reason || 'RELAY_BUSY',
           iat: nowSec,
@@ -434,7 +611,10 @@ export async function onRequestPost(context) {
         deliveryStatus: 'FALLBACK_MANUAL_VERIFY',
         fallbackToken,
         channel,
+        staffCode: inv.code,
+        staffCodeKind: inv.kind,
         inviteCode: inv.code,
+        staff: inv.staff || null,
         message: 'Hệ thống gửi mã tự động đang bận. Bạn có thể hoàn tất gửi hồ sơ để Quản trị viên đối chiếu SĐT/Zalo và duyệt mở quyền.'
       });
     }
@@ -451,7 +631,10 @@ export async function onRequestPost(context) {
       ok: true,
       deliveryStatus: 'SENT',
       channel,
+      staffCode: inv.code,
+      staffCodeKind: inv.kind,
       inviteCode: inv.code,
+      staff: inv.staff || null,
       expiresInSec: OTP_CHALLENGE_TTL_SEC,
       cooldownSec: 60,
       otpChallengeToken,
@@ -533,6 +716,8 @@ export async function onRequestPost(context) {
     await writeOtpGate(env?.TT_SEC_KV, gateKey, clearedState, nowMs);
   }
 
+  const resolvedCode = String(challenge.staffCode ?? challenge.inviteCode ?? '');
+  const resolvedKind = String(challenge.staffCodeKind || (resolvedCode ? 'STAFF_CODE' : 'NO_STAFF_CODE'));
   const otpProofToken = await signHmacToken(
     {
       typ: 'otp_proof',
@@ -541,7 +726,9 @@ export async function onRequestPost(context) {
       email,
       phone,
       channel: String(challenge.channel || 'email'),
-      inviteCode: String(challenge.inviteCode || DEFAULT_PUBLIC_SIGNUP_CODE),
+      staffCode: resolvedCode,
+      staffCodeKind: resolvedKind,
+      inviteCode: resolvedCode,
       iat: nowSec,
       exp: nowSec + OTP_PROOF_TTL_SEC
     },
@@ -552,7 +739,9 @@ export async function onRequestPost(context) {
     ok: true,
     verified: true,
     channel: String(challenge.channel || 'email'),
-    inviteCode: String(challenge.inviteCode || DEFAULT_PUBLIC_SIGNUP_CODE),
+    staffCode: resolvedCode,
+    staffCodeKind: resolvedKind,
+    inviteCode: resolvedCode,
     otpProofToken
   });
 }

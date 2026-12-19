@@ -6,6 +6,7 @@
  */
 import {
   SESSION_COOKIE_NAME,
+  normalizeStaffCodeInput,
   parseCookies,
   verifyHmacToken,
   parseCtvCodesConfig,
@@ -19,6 +20,9 @@ import {
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
+  if (request.headers.get('X-Roleplay-Tab') === '1') {
+    return jsonResponse({ ok: false, error: 'ROLEPLAY_REFRESH_BLOCKED' }, 403);
+  }
   const cookies = parseCookies(request.headers.get('Cookie') || '');
   const rawToken = cookies[SESSION_COOKIE_NAME];
   if (!rawToken) {
@@ -54,6 +58,7 @@ export async function onRequestPost(context) {
 
   // For personal CTV sessions (not group short-codes), re-verify Firestore approval status if SA + fetcher are configured
   const isPersonal = session.kind === 'personal' || (!String(session.uid).startsWith('ctv_code_') && session.group === 'personal');
+  let staffCode = normalizeStaffCodeInput(session.staffCode || '');
   if (isPersonal && env.FB_SA_CLIENT_EMAIL && env.FB_SA_PRIVATE_KEY && (context.fetcher || env.FB_PROJECT_ID || env.FIREBASE_PROJECT_ID)) {
     try {
       const projectId = env.FB_PROJECT_ID || env.FIREBASE_PROJECT_ID || 'timestravelctv';
@@ -70,6 +75,9 @@ export async function onRequestPost(context) {
             'Set-Cookie': buildSessionCookieHeader('', { clear: true })
           });
         }
+        if (ctvDoc) {
+          staffCode = normalizeStaffCodeInput(ctvDoc.staffCode || ctvDoc.referredBySalesCode || staffCode);
+        }
       }
     } catch {
       // Transient Firestore/OAuth network hiccup -> keep valid signed 90-day session alive
@@ -83,6 +91,8 @@ export async function onRequestPost(context) {
     approvalStatus: 'APPROVED',
     group: session.group,
     epoch: Number(cfg.epoch || 1),
+    ...(session.isQuickCode ? { isQuickCode: true } : {}),
+    ...(staffCode ? { staffCode } : {}),
     ...(session.email ? { email: String(session.email).toLowerCase() } : {})
   });
 
@@ -92,6 +102,7 @@ export async function onRequestPost(context) {
     vaultKey: env.CTV_VAULT_KEY || '',
     group: session.group,
     epoch: Number(cfg.epoch || 1),
+    ...(staffCode ? { staffCode } : {}),
     ...(isPersonal ? { kind: 'personal', uid: session.uid, email: session.email || '' } : {})
   });
 }

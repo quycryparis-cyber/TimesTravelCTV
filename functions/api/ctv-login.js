@@ -6,7 +6,6 @@
  */
 import {
   SESSION_TTL_SEC,
-  DEFAULT_PUBLIC_SIGNUP_CODE,
   parseCtvCodesConfig,
   matchShortAccessCode,
   verifyTurnstile,
@@ -46,30 +45,15 @@ export async function onRequestPost(context) {
     );
   }
 
-  // 2. Check if caller entered the shared personal registration code TIMES160120 (when not configured as an instant group unlock code)
-  const cfg = parseCtvCodesConfig(env.CTV_CODES_JSON);
-  const matched = matchShortAccessCode(body?.code, cfg);
-  const normalizedInput = String(body?.code || '').trim().toUpperCase();
-  if (!matched && normalizedInput === DEFAULT_PUBLIC_SIGNUP_CODE) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: 'REGISTRATION_REQUIRED',
-        requiresPersonalAccount: true,
-        signupCode: DEFAULT_PUBLIC_SIGNUP_CODE,
-        message: 'Mã TIMES160120 dùng để đăng ký tài khoản CTV cá nhân. Vui lòng đăng ký/đăng nhập tài khoản riêng kèm SĐT & OTP để chờ duyệt.'
-      },
-      403
-    );
-  }
-
-  // 3. Verify Cloudflare Turnstile bot shield
+  // 2. Verify Cloudflare Turnstile bot shield
   const ts = await verifyTurnstile(body?.turnstileToken, ip, env.TURNSTILE_SECRET_KEY, fetcher);
   if (!ts.ok) {
     return jsonResponse({ ok: false, error: 'TURNSTILE_FAILED', reason: ts.reason || 'BOT_CHECK_FAILED' }, 403);
   }
 
-  // 4. Timing-safe short access code verification against encrypted CTV_CODES_JSON
+  // 3. Timing-safe short access code verification (TIMES160120 instant quick code; MAIHAIDANG always revoked)
+  const cfg = parseCtvCodesConfig(env.CTV_CODES_JSON);
+  const matched = matchShortAccessCode(body?.code, cfg);
   if (!matched) {
     const strikes = await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 1800 });
     const remaining = Math.max(0, 5 - strikes);
@@ -88,13 +72,15 @@ export async function onRequestPost(context) {
   if (rl.count > 0) await resetRateLimit(env.TT_SEC_KV, rlKey);
   const nowSec = Math.floor(Date.now() / 1000);
   const uid = `ctv_code_${matched.group}`;
+  const isQuickCode = matched.isQuickCode === true;
   const customToken = await mintFirebaseCustomToken(env, uid, {
     role: 'ctv',
     ctvAccess: true,
     ctvApproved: true,
     approvalStatus: 'APPROVED',
     group: matched.group,
-    epoch: matched.epoch
+    epoch: matched.epoch,
+    ...(isQuickCode ? { isQuickCode: true } : {})
   });
 
   const cookiePayload = {
@@ -105,6 +91,7 @@ export async function onRequestPost(context) {
     ctvApproved: true,
     approvalStatus: 'APPROVED',
     epoch: matched.epoch,
+    ...(isQuickCode ? { isQuickCode: true } : {}),
     iat: nowSec,
     exp: nowSec + SESSION_TTL_SEC
   };
@@ -118,7 +105,8 @@ export async function onRequestPost(context) {
       vaultKey,
       group: matched.group,
       epoch: matched.epoch,
-      expiresAt: (nowSec + SESSION_TTL_SEC) * 1000
+      expiresAt: (nowSec + SESSION_TTL_SEC) * 1000,
+      ...(isQuickCode ? { uid, isQuickCode: true } : {})
     },
     200,
     { 'Set-Cookie': buildSessionCookieHeader(cookieToken) }
