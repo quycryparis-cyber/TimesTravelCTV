@@ -637,8 +637,10 @@ test('v6.8 Wave 0 [9/9]: firestore.rules security patches + sw.js 4 new URLs + Z
   ]) {
     assert.ok(swSrc.includes(`'${u}'`), `sw.js must include ${u}`);
   }
-  assert.ok(swSrc.includes("CACHE_PREFIX+'v6.7-pro-1'"));
-  assert.ok(swSrc.includes("VENDOR_CACHE='timestravel-ctv-vendor-v6.7.0'"));
+  const ver = JSON.parse(fs.readFileSync(__pRepo('version.json'), 'utf8')).version;
+  const mm = ver.split('.').slice(0, 2).join('.');
+  assert.ok(swSrc.includes(`CACHE_PREFIX+'v${mm}-pro-1'`));
+  assert.ok(swSrc.includes(`VENDOR_CACHE='timestravel-ctv-vendor-v${ver}'`));
 
   // Zero-Emoji check across Wave 0 JS files
   const emojiRx = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/u;

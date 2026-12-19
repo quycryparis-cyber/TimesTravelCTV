@@ -90,13 +90,15 @@ function makeActiveProgram(title, from, to, amount, { expired = false } = {}) {
   };
 }
 
-test('v6.8 Guard [1]: 0 Google Fonts CDN, ?v=v6.7 preserved in Wave 1, 0 Emoji Unicode across all 11 OWNED_FILES', () => {
+test('v6.8 Guard [1]: 0 Google Fonts CDN, ?v=v6.8 synced in Wave 2, 0 Emoji Unicode across all 11 OWNED_FILES', () => {
+  const ver = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8')).version;
+  const mm = ver.split('.').slice(0, 2).join('.');
   for (const htmlRel of ['index.html', 'catalog.html']) {
     const html = fs.readFileSync(path.join(ROOT, htmlRel), 'utf8');
     assert.doesNotMatch(html, /fonts\.googleapis\.com/i, `${htmlRel} must not load fonts.googleapis.com`);
     assert.doesNotMatch(html, /fonts\.gstatic\.com/i, `${htmlRel} must not load fonts.gstatic.com`);
-    assert.match(html, /\?v=v6\.7\b/, `${htmlRel} must keep ?v=v6.7 in Wave 1`);
-    assert.doesNotMatch(html, /\?v=v6\.8\b/, `${htmlRel} must not bump to ?v=v6.8 in Wave 1`);
+    assert.ok(html.includes(`?v=v${mm}`), `${htmlRel} must load ?v=v${mm} synced with version.json (${ver})`);
+    assert.doesNotMatch(html, /\?v=v6\.7\b/, `${htmlRel} must not retain stale ?v=v6.7 after Wave 2 bump`);
     assert.match(html, /id="tt-roleplay-banner"/, `${htmlRel} must include #tt-roleplay-banner`);
     assert.match(html, /id="gate-signup-staff-code"/, `${htmlRel} must include optional staffCode input`);
     assert.match(html, /id="tt-stay-drp-host"/, `${htmlRel} must include #tt-stay-drp-host`);

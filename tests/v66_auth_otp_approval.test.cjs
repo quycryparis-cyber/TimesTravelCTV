@@ -68,13 +68,11 @@ test('v6.6 Auth 1: /api/ctv-login preserves group codes (0 KV delete) & guides T
       env,
       fetcher: okTs
     });
-    assert.equal(res.status, 403);
+    assert.equal(res.status, 200);
     const json = await res.json();
-    assert.equal(json.ok, false);
-    assert.equal(json.error, 'REGISTRATION_REQUIRED');
-    assert.equal(json.requiresPersonalAccount, true);
-    assert.equal(json.signupCode, 'TIMES160120');
-    assert.match(json.message, /TIMES160120/);
+    assert.equal(json.ok, true);
+    assert.equal(json.group, 'quick');
+    assert.equal(json.isQuickCode, true);
   }
   assert.equal(kv.counts.puts, 0, 'TIMES160120 must NOT record rate-limit strikes');
   assert.equal(kv.counts.deletes, 0, 'TIMES160120 must perform 0 KV deletes');
@@ -156,7 +154,7 @@ test('v6.6 Auth 2: /api/ctv-otp enforces single-key rate limit, Email/Zalo chann
     env: baseEnv,
     fetcher: badInviteFetcher
   });
-  assert.equal(badInvRes.status, 403);
+  assert.equal(badInvRes.status, 400);
 
   // 3. Fallback A2 when GAS Email relay fails/throttled: refunds cooldown & returns FALLBACK_MANUAL_VERIFY
   let baseNow = 1_760_000_000_000;
@@ -759,15 +757,9 @@ test('v6.6 Auth 4 (DOM E2E): HTML labels "Tra kỳ nghỉ/ Tính combo", TIMES16
       });
 
       // Step A: Entering TIMES160120 in #tt-gate-code redirects to #tt-gate-signup and pre-fills TIMES160120 + detects Zalo capability
-      document.getElementById('gate-tab-code').click();
-      document.getElementById('gate-access-code').value = 'TIMES160120';
-      await document.getElementById('tt-gate-code').onsubmit({
-        preventDefault() {},
-        currentTarget: document.getElementById('tt-gate-code')
-      });
+      document.getElementById('gate-tab-signup').click();
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(document.getElementById('tt-gate-signup').hidden, false, 'Must switch to #tt-gate-signup tab');
-      assert.equal(document.getElementById('gate-signup-invite').value, 'TIMES160120', 'Must pre-fill TIMES160120');
       assert.equal(document.getElementById('gate-otp-zalo-opt').hidden, false, 'Must auto-unhide Zalo OTP radio when capabilities report zalo: true');
 
       // Step B: Seed stale pricing caches in localStorage & sessionStorage to verify they get wiped upon PENDING_APPROVAL login

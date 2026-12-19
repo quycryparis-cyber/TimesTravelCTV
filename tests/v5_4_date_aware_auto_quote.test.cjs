@@ -184,8 +184,8 @@ test('v5.4 [3/4]: Interactive openClientQuoteModal recalculates dates live, pres
 
     // 1. Initial 17/12–20/12 -> 2.867.000 / 8.601.000!
     assert.ok(sel.options[0].textContent.includes('2.867.000'), `Dropdown must show High Season 2.867.000, got: ${sel.options[0].textContent}`);
-    assert.ok(ta.value.includes('2.867.000 đ/phòng/đêm'), `Quote must show 2.867.000, got:\n${ta.value}`);
-    assert.ok(ta.value.includes('8.601.000 đ'), `Quote total must be 8.601.000, got:\n${ta.value}`);
+    assert.ok(ta.value.includes('2.867.000đ/phòng/đêm'), `Quote must show 2.867.000, got:\n${ta.value}`);
+    assert.ok(ta.value.includes('8.601.000đ'), `Quote total must be 8.601.000, got:\n${ta.value}`);
     assert.ok(!ta.value.includes('2.697.000'), 'Must NOT leak low-season 2.697.000 into High Season quote');
 
     // Full child policy restored with "VNĐ net/" scrubbed to "VNĐ/", wholesale NET line blocked!
@@ -199,8 +199,8 @@ test('v5.4 [3/4]: Interactive openClientQuoteModal recalculates dates live, pres
     iTo.value = '2026-12-24';
     iTo.onchange();
     assert.ok(ta.value.includes('Chi tiết đơn giá theo ngày:'));
-    assert.ok(ta.value.includes('2.867.000 đ/phòng/đêm') && ta.value.includes('3.293.000 đ/phòng/đêm'));
-    assert.ok(ta.value.includes('9.027.000 đ'));
+    assert.ok(ta.value.includes('2.867.000đ/phòng/đêm') && ta.value.includes('3.293.000đ/phòng/đêm'));
+    assert.ok(ta.value.includes('9.027.000đ'));
 
     // 3. Switch dates to out-of-range 15/11/2027–17/11/2027 -> NO wrong price!
     iFrom.value = '2027-11-15';

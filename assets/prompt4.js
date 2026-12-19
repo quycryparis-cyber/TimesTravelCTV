@@ -2786,7 +2786,8 @@ function addInventory(container,h,job,room){
 }
 function openStayHotelQuote(hotel,job,{initialTab='quote',markupPerNight=null}={}){
  const detail=source?.cache?.get?.(hotel.id)||hotel;
- openClientQuoteModal({
+ const launchStayQuote=openClientQuoteModal;
+ launchStayQuote({
   hotel,
   detail,
   initialTab,
@@ -2849,7 +2850,7 @@ function renderQuotes(view){
    infoBox.append(node('p',`${top.room??top.roomName??'Hạng phòng phù hợp'} · ${cleanUi(conditions(top,hotel)?.title??top.programTitle??'')}`.replace(/\s*·\s*$/,''),'tt-stay-room-pkg'));
    priceBox.append(
     node('strong',formatVndDot(totalAmt),'tt-stay-total-amt'),
-    node('span',`Tổng ${stayQty}`,'tt-stay-nights-badge')
+    node('span',`Tổng ${stayQty}`,'tt-stay-nights-badge tt-quote-headline-sub')
    );
   }else{
    priceBox.append(node('span','Chưa có giá kỳ này','tt-stay-no-rate-pill'));
@@ -2878,7 +2879,7 @@ function renderQuotes(view){
   const detailActions=node('div',undefined,'p4controls tt-stay-detail-acts');
   detailActions.append(
    button('Tính combo (giữ nguyên thông tin)',()=>openStayHotelQuote(hotel,job,{initialTab:'combo'}),'action soft'),
-   button('Xem bảng giá đầy đủ',()=>go('hotel',hotel.id,null,{from:'stay'}),'action soft')
+   button('Xem toàn bộ bảng giá',()=>go('hotel',hotel.id,null,{from:'stay'}),'action soft')
   );
   details.append(detailActions);
 

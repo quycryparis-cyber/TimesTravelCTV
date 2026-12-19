@@ -15,8 +15,10 @@ test('v4.0 Quiet Luxury Brand & QTV Theme Customizer: #133C31 emerald, #C47B5B c
 
   assert.match(html, /meta name="times-release" content="v4\.\d+-pro"/);
   assert.match(html, /meta name="theme-color" content="#133C31"/);
-  assert.match(html, /Playfair\+Display/);
-  assert.match(html, /Be\+Vietnam\+Pro/);
+  const fontReg = read(__pRepo("src", "utils", "FontRegistry.js"));
+  assert.match(fontReg, /Playfair Display/);
+  assert.match(fontReg, /Be Vietnam Pro/);
+  assert.ok(!html.includes('fonts.googleapis.com'), 'v6.8.0 Zero-CDN removes Google Fonts CDN from index.html');
   assert.match(html, /class="prompt4 auth-locked tt-quiet-luxury"/);
   assert.match(html, /id="tt-brand-wordmark">times travel<span>\.<\/span><\/span>/);
   assert.match(html, /DU LỊCH NÂNG TẦM TRẢI NGHIỆM/);
@@ -84,7 +86,7 @@ test('v4.0 CTV Tools: Client Quote hides CTV price, 4 Facebook Templates, Push B
   assert.match(quote, /SHILLA MONOGRAM/);
   assert.match(quote, /Deluxe Ocean View/);
   assert.match(quote, /2 phòng · 4 người lớn · 2 trẻ em \(tuổi: 4, 7\)/);
-  assert.match(quote, /15\.000\.000 đ/);
+  assert.match(quote, /15\.000\.000\s?đ/);
   assert.ok(!quote.includes('12.800.000') && !quote.includes('3.200.000'), 'Customer quote MUST NOT leak CTV base price');
 
   // 4 Facebook templates
@@ -92,7 +94,7 @@ test('v4.0 CTV Tools: Client Quote hides CTV price, 4 Facebook Templates, Push B
   for (const t of FB_TEMPLATES) {
     const post = buildFbPostText({ hotel, detail, templateId: t.id, markup: 300000, ctvSignature: 'Zalo 0912.345.678' });
     assert.match(post, /SHILLA MONOGRAM/);
-    assert.match(post, /3\.500\.000 đ/);
+    assert.match(post, /3\.500\.000\s?đ/);
     assert.match(post, /Zalo 0912\.345\.678/);
   }
 

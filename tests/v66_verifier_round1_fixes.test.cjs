@@ -245,10 +245,10 @@ test('v6.6 Verifier Fix #2 & #3: Unconfirmed mandatory Gala hides "Tổng tiền
     const pdfNode = buildClientQuotePdfNode({ vm: mNoel.vm, policies: mNoel.policies, doc: win.document });
     const pdfHtmlText = pdfNode.textContent;
     assert.match(pdfHtmlText, /1 phòng x 1 đêm/);
-    assert.match(pdfHtmlText, /500\.000 đ/);
-    assert.match(pdfHtmlText, /Tiền phòng:\s*5\.060\.000 đ/);
-    assert.match(pdfHtmlText, /Phụ thu bắt buộc:\s*500\.000 đ/);
-    assert.match(pdfHtmlText, /5\.560\.000 đ/);
+    assert.match(pdfHtmlText, /500\.000đ/);
+    assert.match(pdfHtmlText, /Tiền phòng:\s*5\.060\.000đ/);
+    assert.match(pdfHtmlText, /Phụ thu bắt buộc:\s*500\.000đ/);
+    assert.match(pdfHtmlText, /5\.560\.000đ/);
     assert.match(pdfHtmlText, /Tùy chọn \(không cộng tự động\)/);
   } finally {
     win.close();

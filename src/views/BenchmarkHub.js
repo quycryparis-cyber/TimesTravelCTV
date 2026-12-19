@@ -878,7 +878,7 @@ export function createBenchmarkHub(host, opts) {
         ensureHomeBannerEditStyles(document);
       } else if (isHyatt) {
         slide.classList.add('tt-slide-hyatt');
-        slide.setAttribute('data-slide-slug', 'hyatt-regency-ha-long-bay');
+        slide.setAttribute('data-hyatt-opening', '1');
         ensureHomeBannerEditStyles(document);
       }
       const mediaUrl = normalizeMediaUrl(s.mediaUrl) || s.mediaUrl || '';
