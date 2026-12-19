@@ -1,5 +1,28 @@
 import {sha256Hex} from './FirestoreCatalog.js';
 import {createCacheStore,CACHE_SCHEMA_VERSION} from './CacheStore.js';
+import {healHotelProgramsV68} from './PricingEngine.js';
+import {
+ normalizeTicketsCatalogV68,
+ pickTicketCardFromPrice,
+ stripDateTokensBeforePriceParse,
+ isDateMasqueradingAsPrice,
+ canonicalParkGroupKey,
+ countTicketsByDestination
+} from './utils/TicketCatalogNormalizer.js';
+export {
+ normalizeTicketsCatalogV68,
+ pickTicketCardFromPrice,
+ stripDateTokensBeforePriceParse,
+ isDateMasqueradingAsPrice,
+ canonicalParkGroupKey,
+ countTicketsByDestination
+};
+export function normalizeTicketsCatalog(rawTickets=[]){
+ return normalizeTicketsCatalogV68(rawTickets);
+}
+export function healHotelDetailV68(product){
+ return healHotelProgramsV68(product);
+}
 /* Prompt 4 data boundary. The unauthenticated static shell never contains account data. */
 export const normalize=s=>String(s??'').normalize('NFD').replace(/\p{M}/gu,'').replace(/[đĐ]/g,'d').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 export const AREAS=['Miền Bắc','Miền Trung','Miền Nam','Chưa phân vùng'];
@@ -127,10 +150,11 @@ export class PortalSource {
    const albumCount=Number.isInteger(x.ac)?x.ac:(Number.isInteger(x.albumCount)?x.albumCount:0);
    const updatedAt=x.updatedAt||(Number.isFinite(x.u)&&x.u>0?new Date(x.u*1000).toISOString():null);
    const fullHotelName=publicText(x?.fullHotelName)||hotelName;
-   const pw=Array.isArray(x.pw)?x.pw.filter(w=>w&&Number.isSafeInteger(w.p)&&w.p>0).map(w=>({p:w.p,f:typeof w.f==='string'?w.f:'',t:typeof w.t==='string'?w.t:''})):[];
+   const pw=Array.isArray(x.pw)?x.pw.filter(w=>w&&Number.isSafeInteger(w.p)&&w.p>0).map(w=>({p:w.p,f:typeof w.f==='string'?w.f:'',t:typeof w.t==='string'?w.t:'',...(typeof w.k==='string'&&w.k?{k:w.k}:{})})) :[];
    return [{id,gid:x.gid?String(x.gid):'',hotelName,fullHotelName,area:AREAS.includes(x.area)?x.area:AREAS[3],province:publicText(x.province),address:publicText(x.address),
      stars:Number.isInteger(x.stars)&&x.stars>=1&&x.stars<=6?x.stars:null,strategicRank:Number.isInteger(x.strategicRank)?x.strategicRank:null,
      status:x.status,pricingStatus:x.pricingStatus||'READY',minPrice:Number.isSafeInteger(x.minPrice)?x.minPrice:null,pw,
+     stayPeriod:publicText(x.stayPeriod)||null,
      thumbnail:typeof x.thumbnail==='string'?x.thumbnail:null,albumCount,ac:albumCount,hasAlbum:x.hasAlbum===true||albumCount>0,
      h:typeof x.h==='string'?x.h:'',mh:typeof x.mh==='string'?x.mh:'',ms:typeof x.ms==='string'?x.ms:'',u:Number(x.u||0),
      updatedAt,specialTypes:(Array.isArray(x.specialTypes)?x.specialTypes:[]).filter(specialKind),
@@ -278,26 +302,37 @@ export class PortalSource {
   }
   return remote;
  }
+ normalizeTickets(rawTickets){
+  return normalizeTicketsCatalogV68(rawTickets);
+ }
  async detail(id,{fresh=false}={}){
   const base=this.items?.find(h=>h.id===id);
   if(!base)throw Object.assign(Error('NOT_FOUND'),{status:404});
   const wantH=base.h||'';
   if(!fresh&&this.cache.has(id)){
-   const mem=this.cache.get(id);
+   const mem=healHotelProgramsV68(this.cache.get(id));
    const memH=mem?.h||String(mem?.contentHash||'').slice(0,8);
-   if(!wantH||!memH||memH===wantH)return mem;
+   if(!wantH||!memH||memH===wantH){
+    if(mem!==this.cache.get(id))this.cache.set(id,mem);
+    return mem;
+   }
   }
   if(!fresh){
    const idbRec=await this.idbCache.get('hotels',id);
    if(idbRec&&idbRec.payload&&Array.isArray(idbRec.payload.programs)){
     const hashMatch=wantH?(idbRec.h===wantH):(!this.rev||idbRec.rev===this.rev);
     if(hashMatch){
-     this.cache.set(id,idbRec.payload);
-     return idbRec.payload;
+     const healed=healHotelProgramsV68(idbRec.payload);
+     this.cache.set(id,healed);
+     return healed;
     }
    }
    const saved=this._readDetailCache(id);
-   if(saved&&(!wantH||!saved.h||saved.h===wantH)){this.cache.set(id,saved);return saved;}
+   if(saved&&(!wantH||!saved.h||saved.h===wantH)){
+    const healed=healHotelProgramsV68(saved);
+    this.cache.set(id,healed);
+    return healed;
+   }
   }
    if(this.firestore){
    const vk=this.vaultKey||await this._resolveVaultKey();
@@ -309,7 +344,7 @@ export class PortalSource {
       : null;
      if(edgeFull&&edgeFull.product&&Array.isArray(edgeFull.product.programs)){
       const prodH=wantH||String(edgeFull.product.contentHash||'').slice(0,8);
-      const product={...edgeFull.product,...base,h:prodH,address:publicText(edgeFull.product.address)||base.address,updatedAt:edgeFull.product.updatedAt||base.updatedAt};
+      const product=healHotelProgramsV68({...edgeFull.product,...base,h:prodH,address:publicText(edgeFull.product.address)||base.address,updatedAt:edgeFull.product.updatedAt||base.updatedAt});
       this.cache.set(id,product);
       this.idbCache.put('hotels',{id,h:prodH,rev:this.rev||'',schemaVersion:CACHE_SCHEMA_VERSION,payload:product}).catch(()=>{});
       if(edgeFull.media){
@@ -321,7 +356,7 @@ export class PortalSource {
      const fsDet=await this.firestore.fetchHotel(vk,id,{h:wantH});
      if(fsDet&&fsDet.product&&Array.isArray(fsDet.product.programs)){
       const prodH=wantH||String(fsDet.product.contentHash||'').slice(0,8);
-      const product={...fsDet.product,...base,h:prodH,address:publicText(fsDet.product.address)||base.address,updatedAt:fsDet.product.updatedAt||base.updatedAt};
+      const product=healHotelProgramsV68({...fsDet.product,...base,h:prodH,address:publicText(fsDet.product.address)||base.address,updatedAt:fsDet.product.updatedAt||base.updatedAt});
       this.cache.set(id,product);
       this.idbCache.put('hotels',{id,h:prodH,rev:this.rev||'',schemaVersion:CACHE_SCHEMA_VERSION,payload:product}).catch(()=>{});
       return product;
@@ -332,7 +367,7 @@ export class PortalSource {
   const d=await this.rpc('detail',{publicId:id});
   if(d.revision!==this.rev)throw Error('REV_CHANGED');
   if(d.product?.id!==id||!Array.isArray(d.product.programs))throw Error('DETAIL_INVALID');
-  const product={...d.product,...base,address:publicText(d.product.address)||base.address,updatedAt:d.product.updatedAt||base.updatedAt};
+  const product=healHotelProgramsV68({...d.product,...base,address:publicText(d.product.address)||base.address,updatedAt:d.product.updatedAt||base.updatedAt});
   this.cache.set(id,product);
   this.idbCache.put('hotels',{id,h:wantH,rev:this.rev||'',schemaVersion:CACHE_SCHEMA_VERSION,payload:product}).catch(()=>{});
   this._writeDetailCache(id,product);
@@ -385,7 +420,7 @@ export class PortalSource {
     for(const p of d.products){
      const base=this.items?.find(h=>h.id===p?.id);
      if(!base||!Array.isArray(p.programs))continue;
-     const product={...p,...base,address:publicText(p.address)||base.address,updatedAt:p.updatedAt||base.updatedAt};
+     const product=healHotelProgramsV68({...p,...base,address:publicText(p.address)||base.address,updatedAt:p.updatedAt||base.updatedAt});
      this.cache.set(product.id,product);
      this._writeDetailCache(product.id,product);
      out.set(product.id,product);

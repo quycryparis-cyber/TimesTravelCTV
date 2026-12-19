@@ -235,6 +235,17 @@ function extractYearsFromText(raw) {
   return [...new Set(ys)];
 }
 
+function filterStayWindowsForProgramYear(stayWindows, programYear) {
+  if (!Array.isArray(stayWindows) || !stayWindows.length) return [];
+  if (!programYear) return stayWindows;
+  return stayWindows.filter((w) => {
+    if (!w?.from || !w?.to) return false;
+    const yFrom = Number(String(w.from).slice(0, 4));
+    const yTo = Number(String(w.to).slice(0, 4));
+    return yFrom <= programYear && yTo >= programYear;
+  });
+}
+
 function fitYearlessToWindows(d1, m1, d2, m2, windows) {
   if (!Array.isArray(windows) || !windows.length) return null;
   const years = new Set();
@@ -265,6 +276,7 @@ export function parseFlexibleDateSpans(text, opts = {}) {
     const used = [];
     const lineY = extractYearsFromText(lbl);
     const defY = lineY.length === 1 ? lineY[0] : fallbackYear;
+    const effStayWindows = filterStayWindowsForProgramYear(stayWindows, defY);
 
     // 1. Explicit full ranges: dd[/mm[/yy|yyyy]] - dd/mm/(yy|yyyy) (supports dd.mm.yy & left shorthand 05-09/02/2027)
     const fullRx = /(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
@@ -287,7 +299,7 @@ export function parseFlexibleDateSpans(text, opts = {}) {
       if (used.some(([l, u]) => mm.index >= l && mm.index < u)) continue;
       const d1 = +mm[1], m2 = +mm[4], m1 = mm[2] ? +mm[2] : m2, d2 = +mm[3];
       if (d1 < 1 || d1 > 31 || d2 < 1 || d2 > 31 || m1 < 1 || m1 > 12 || m2 < 1 || m2 > 12 || (!mm[2] && d2 < d1)) continue;
-      let hit = fitYearlessToWindows(d1, m1, d2, m2, stayWindows);
+      let hit = fitYearlessToWindows(d1, m1, d2, m2, effStayWindows);
       if (!hit) {
         let yStart = defY;
         if (!yStart && seq.lastYear) yStart = (m1 < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
@@ -306,12 +318,27 @@ export function parseFlexibleDateSpans(text, opts = {}) {
     }
 
     // 3. "Từ nay / Hiện tại - dd/mm/(yy|yyyy)"
-    const nowRx = /(?:từ\s+nay|nay|hiện\s*tại|now)\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
+    const nowRx = /(?:từ\s+nay|nay|hiện\s*tại|now)\s*(?:-|đến|tới|to)\s*(?:hết\s*)?(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
     while ((mm = nowRx.exec(lbl))) {
       const y = expandYearToken(mm[3]), end = validIsoStr(+mm[1], +mm[2], y), start = validIsoStr(1, 1, Math.min(y, 2026));
       if (start && end && start <= end) {
         inferred.push({ from: start, to: end, conflict: false });
+        seq.lastYear = y;
+        seq.lastMonth = +mm[2];
         used.push([mm.index, nowRx.lastIndex]);
+      }
+    }
+
+    // 3b. Open-ended "đến [hết] dd/mm/(yy|yyyy)" / "hiệu lực đến dd/mm/yyyy" (e.g. Jardin de Pu Luong -> 28/02/2027)
+    const untilRx = /(?:hiệu\s*lực\s*(?:đến|tới)|áp\s*dụng\s*(?:đến|tới)|đến\s*(?:hết)?|tới\s*(?:hết)?|until|through)\s*(?:ngày\s*)?(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
+    while ((mm = untilRx.exec(lbl))) {
+      if (used.some(([l, u]) => mm.index >= l && mm.index < u)) continue;
+      const y = expandYearToken(mm[3]), end = validIsoStr(+mm[1], +mm[2], y), start = validIsoStr(1, 1, Math.min(y, 2026));
+      if (start && end && start <= end) {
+        inferred.push({ from: start, to: end, conflict: false });
+        seq.lastYear = y;
+        seq.lastMonth = +mm[2];
+        used.push([mm.index, untilRx.lastIndex]);
       }
     }
 
@@ -363,7 +390,7 @@ export function parseFlexibleDateSpans(text, opts = {}) {
       if (used.some(([l, u]) => mm.index >= l && mm.index < u)) continue;
       const d1 = +mm[1], m1 = +mm[2];
       if (d1 < 1 || d1 > 31 || m1 < 1 || m1 > 12) continue;
-      let hit = fitYearlessToWindows(d1, m1, d1, m1, stayWindows);
+      let hit = fitYearlessToWindows(d1, m1, d1, m1, effStayWindows);
       if (!hit) {
         let yStart = defY;
         if (!yStart && seq.lastYear) yStart = (m1 < seq.lastMonth) ? seq.lastYear + 1 : seq.lastYear;
@@ -610,8 +637,9 @@ function resolveRatePeriodWithFallback(rate, fallbackProgYear, stayWindows = nul
   const lblNorm = normFold(rawLbl);
   const isDedicatedHolidayCol = /\b(?:CAC\s*NGAY\s*LE|NGAY\s*LE|LE\s*TET)\b/.test(lblNorm) && !/\bTRU\s+(?:LE|NGAY\s*LE|LE\s*TET)\b/.test(lblNorm);
 
+  const effStayWindows = filterStayWindowsForProgramYear(stayWindows, fallbackProgYear);
   const { blackouts: colBlackouts, positiveText } = rawLbl
-    ? splitSemanticBlackoutsAndPositiveText(rawLbl, { fallbackYear: fallbackProgYear, stayWindows })
+    ? splitSemanticBlackoutsAndPositiveText(rawLbl, { fallbackYear: fallbackProgYear, stayWindows: effStayWindows })
     : { blackouts: [], positiveText: '' };
 
   const mergedBlackouts = [];
@@ -642,17 +670,36 @@ function resolveRatePeriodWithFallback(rate, fallbackProgYear, stayWindows = nul
   }
 
   const basePeriods = Array.isArray(base.periods) ? base.periods : [];
-  // Self-heal when base.periods is empty OR colLabel contains 2-digit year dates (dd.mm.yy) that legacy sync missed OR base.periods erroneously included a blackout span
+  // Self-heal when base.periods is empty OR colLabel contains 2-digit year dates (dd.mm.yy) that legacy sync missed
+  // OR base.periods erroneously included a blackout span OR 2026 prelude metadata clipped a 2027 rate/program
   const hasTwoDigitYearInLabel = /(?<!\d)\d{1,2}[/.]\d{1,2}[/.](?:2[4-9]|3\d)(?!\d)/.test(rawLbl);
   const basePollutedByBlackout = colBlackouts.length > 0 && basePeriods.some(bp => colBlackouts.some(bo => bp.from === bo.from && bp.to === bo.to));
+  const colExplicitYears = extractYearsFromText(positiveText);
+  const maxColYear = colExplicitYears.length ? Math.max(...colExplicitYears) : 0;
+  const hasFutureYearMissingInBase = maxColYear >= 2027 && (!basePeriods.length || !basePeriods.some(bp => bp?.to && Number(String(bp.to).slice(0, 4)) >= maxColYear));
+  const baseStuckInPriorYearForProg = Boolean(
+    fallbackProgYear && fallbackProgYear >= 2027
+    && basePeriods.length > 0
+    && basePeriods.every(bp => bp?.to && bp.to < `${fallbackProgYear}-01-01`)
+    && !colExplicitYears.some(y => y < fallbackProgYear)
+  );
+  const baseClippedBeforeStayWin = Boolean(
+    effStayWindows.length > 0
+    && basePeriods.length > 0
+    && !colExplicitYears.length
+    && !parseFlexibleDateSpans(positiveText, { fallbackYear: fallbackProgYear, stayWindows: effStayWindows }).length
+    && effStayWindows.some(w => w?.to && Number(String(w.to).slice(0, 4)) >= 2027 && basePeriods.every(bp => bp?.to && bp.to < w.to))
+  );
 
   let resolvedPeriods = basePeriods;
-  if (!basePeriods.length || hasTwoDigitYearInLabel || basePollutedByBlackout) {
-    const inferred = positiveText ? parseFlexibleDateSpans(positiveText, { fallbackYear: fallbackProgYear, stayWindows }) : [];
+  if (!basePeriods.length || hasTwoDigitYearInLabel || basePollutedByBlackout || hasFutureYearMissingInBase || baseStuckInPriorYearForProg || baseClippedBeforeStayWin) {
+    const inferred = positiveText ? parseFlexibleDateSpans(positiveText, { fallbackYear: fallbackProgYear, stayWindows: effStayWindows }) : [];
     if (inferred.length) {
       resolvedPeriods = inferred;
-    } else if (!basePeriods.length && Array.isArray(stayWindows) && stayWindows.length) {
-      resolvedPeriods = stayWindows.map(w => ({ from: w.from, to: w.to, conflict: false }));
+    } else if (effStayWindows.length) {
+      resolvedPeriods = effStayWindows.map(w => ({ from: w.from, to: w.to, conflict: false }));
+    } else if (baseStuckInPriorYearForProg && fallbackProgYear) {
+      resolvedPeriods = [{ from: `${fallbackProgYear}-01-01`, to: `${fallbackProgYear}-12-31`, conflict: false }];
     }
   }
 
@@ -673,21 +720,477 @@ export function classifyProgramAllotmentNeed(programTitle = '', programKind = ''
   return /\b(?:CTKM|PROMOTION|PROMO|KHUYEN\s*MAI|COMMIT(?:\s*202\d)?|VOUCHER|TOP[\s-]*(?:ACCOUNT|ACC)|FLASH\s*SALE|UU\s*DAI\s*DAC\s*BIET)\b/.test(t);
 }
 
+export const ANGSANA_PROGRAM_TITLE_2027 = 'Hợp đồng 2027 — Angsana Hồ Tràm';
+export const DHAWA_PROGRAM_TITLE_2027 = 'Hợp đồng 2027 — Dhawa Hồ Tràm';
+
+function isAngsanaDhawaHotel(hotel) {
+  if (!hotel || typeof hotel !== 'object') return false;
+  if (String(hotel.gid || '').trim() === '876259639') return true;
+  const hay = normFold([hotel.hotelName, hotel.fullHotelName, hotel.tabName, hotel.id].filter(Boolean).join(' '));
+  return /\bANGSANA\b/.test(hay) && /\bDHAWA\b/.test(hay);
+}
+
+function parseMirrorCellMoney(cell) {
+  if (!cell) return null;
+  if (Number.isSafeInteger(cell.n) && cell.n >= 150000 && cell.n <= limit) return cell.n;
+  const raw = String(cell.t ?? cell.text ?? '').trim();
+  if (!raw) return null;
+  // Reject date strings before parsing money
+  if (/^\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?$/.test(raw)) return null;
+  const cleanM = raw.replace(/\s*(?:vnđ|vnd|đ|d)\s*$/i, '').trim();
+  if (/^\d{1,3}(?:[.,]\d{3})+$/.test(cleanM) || /^\d{6,9}$/.test(cleanM)) {
+    const n = Number(cleanM.replace(/[.,]/g, ''));
+    if (Number.isSafeInteger(n) && n >= 150000 && n <= limit) return n;
+  }
+  return null;
+}
+
+function inferProgramKindFromTitle(title) {
+  const n = normFold(title);
+  if (/\bVOUCHER\b/.test(n)) return 'voucher';
+  if (/\bCOMMIT(?:MENT)?\b/.test(n)) return 'commit';
+  if (/\bTOP[\s-]*(?:ACC|ACCOUNT)\b/.test(n)) return 'top_account';
+  if (/\b(?:PROMO|PROMOTION|CTKM|UU DAI|KHUYEN MAI)\b/.test(n)) return 'promo';
+  if (/\b(?:COMBO|PACKAGE|GOI PHONG)\b/.test(n)) return 'package';
+  return 'contract';
+}
+
+function extractMirrorBlocks(hotel) {
+  if (hotel?.sheetMirror?.mv === 2 && Array.isArray(hotel.sheetMirror.blocks)) {
+    return hotel.sheetMirror.blocks;
+  }
+  if (Array.isArray(hotel?.sheetMirror)) return hotel.sheetMirror;
+  return [];
+}
+
+function buildProgramPriceTableFromMirrorTable(tblBlk, progTitle, fallbackYear, stayWindows) {
+  const rawRows = Array.isArray(tblBlk?.rows) ? tblBlk.rows : [];
+  if (rawRows.length < 2) return null;
+
+  // Build logical 2D grid resolving colspan & rowspan
+  const grid = [];
+  let maxCols = 0;
+  for (let r = 0; r < rawRows.length; r++) {
+    if (!grid[r]) grid[r] = [];
+    let colCursor = 0;
+    for (const cell of (rawRows[r] || [])) {
+      while (grid[r][colCursor]) colCursor++;
+      const cIdx = Number.isInteger(cell?.c) ? Math.max(colCursor, cell.c) : colCursor;
+      const rs = Math.max(1, Number(cell?.rs || cell?.rowspan || 1) || 1);
+      const cs = Math.max(1, Number(cell?.cs || cell?.colspan || 1) || 1);
+      for (let dr = 0; dr < rs; dr++) {
+        if (!grid[r + dr]) grid[r + dr] = [];
+        for (let dc = 0; dc < cs; dc++) {
+          grid[r + dr][cIdx + dc] = {
+            cell,
+            isOrigin: dr === 0 && dc === 0,
+            isVertCont: dr > 0 && dc === 0
+          };
+        }
+      }
+      colCursor = cIdx + cs;
+      if (colCursor > maxCols) maxCols = colCursor;
+    }
+  }
+  if (maxCols < 2) return null;
+
+  // Determine header rows (rows before first room-price row)
+  let hr = Math.max(0, Number(tblBlk.hr ?? tblBlk.headerRows ?? 0) || 0);
+  if (hr <= 0 || hr >= rawRows.length) {
+    hr = 0;
+    for (let r = 0; r < Math.min(4, grid.length); r++) {
+      const hasPrice = (grid[r] || []).slice(1).some(slot => slot && parseMirrorCellMoney(slot.cell) !== null);
+      if (hasPrice) break;
+      hr = r + 1;
+    }
+  }
+  if (hr <= 0 || hr >= grid.length) return null;
+
+  // Build per-column headers
+  const colHeaders = [];
+  for (let c = 0; c < maxCols; c++) {
+    const parts = [];
+    for (let r = 0; r < hr; r++) {
+      const txt = String(grid[r]?.[c]?.cell?.t ?? grid[r]?.[c]?.cell?.text ?? '').trim();
+      if (txt && !parts.includes(txt)) parts.push(txt);
+    }
+    colHeaders.push(parts.join(' · '));
+  }
+
+  let occCol = -1;
+  let dayCol = -1;
+  const rateCols = [];
+  for (let c = 1; c < maxCols; c++) {
+    const hNorm = normFold(colHeaders[c]);
+    if (!hNorm) continue;
+    if (/^(?:SO KHACH|SO NGUOI|SUC CHUA|GUESTS?)\b/.test(hNorm)) {
+      occCol = c;
+      continue;
+    }
+    if (/^(?:NGAY O|LOAI NGAY|DAY)\b/.test(hNorm)) {
+      dayCol = c;
+      continue;
+    }
+    if (/^(?:LOAI GIUONG|GIUONG|HUONG|VIEW|DIEN TICH|M2|GHI CHU|MO TA|DIEU KIEN)\b/.test(hNorm)) continue;
+    if (isSurchargeColumn(colHeaders[c], null)) continue;
+    rateCols.push({ c, label: colHeaders[c] });
+  }
+  if (!rateCols.length) return null;
+
+  const effStayWins = filterStayWindowsForProgramYear(stayWindows, fallbackYear);
+  const rawOutRows = [];
+  let lastRoomName = '';
+  for (let r = hr; r < grid.length; r++) {
+    const rowSlots = grid[r] || [];
+    const firstCell = rowSlots[0]?.cell;
+    if (firstCell?.isGroupRow === 1) continue;
+    const roomTxt = String(firstCell?.t ?? firstCell?.text ?? '').trim();
+    const effRoom = roomTxt || (rowSlots[0]?.isVertCont ? lastRoomName : '');
+    if (roomTxt) lastRoomName = roomTxt;
+    if (!effRoom || isNonRoomRowName(effRoom)) continue;
+
+    const occTxt = occCol >= 0 ? String(rowSlots[occCol]?.cell?.t ?? rowSlots[occCol]?.cell?.text ?? '').trim() : '';
+    const dayTxt = dayCol >= 0 ? String(rowSlots[dayCol]?.cell?.t ?? rowSlots[dayCol]?.cell?.text ?? '').trim() : '';
+    const dayTag = dayTxt ? classifyDayDescriptorTag(dayTxt) : null;
+    const villa = /\b(?:villa|biệt\s*thự|biet\s*thu|pool\s*villa)\b/iu.test(effRoom);
+    const unit = villa ? 'VND/villa/night' : 'VND/room/night';
+
+    const rates = [];
+    for (const rc of rateCols) {
+      const slot = rowSlots[rc.c];
+      if (!slot || (!slot.isOrigin && !slot.isVertCont)) continue;
+      const amt = parseMirrorCellMoney(slot.cell);
+      if (amt === null) continue;
+      const baseLbl = dayTag && dayTag.label && !normFold(rc.label).includes(normFold(dayTag.label))
+        ? `${rc.label} · ${dayTag.label}`
+        : rc.label;
+      const seedRate = {
+        amount: amt,
+        unit,
+        cellStatus: 'PRICE',
+        colLabel: baseLbl,
+        period: dayTag
+          ? { periods: [], blackouts: [], days: dayTag.kind, weekdayCodes: [...dayTag.codes] }
+          : { periods: [], blackouts: [], days: '', weekdayCodes: [] }
+      };
+      const resolvedP = resolveRatePeriodWithFallback(seedRate, fallbackYear, effStayWins, []);
+      if (!resolvedP.periods.length && fallbackYear) {
+        resolvedP.periods = [{ from: `${fallbackYear}-01-01`, to: `${fallbackYear}-12-31`, conflict: false }];
+      }
+      rates.push({ ...seedRate, period: resolvedP });
+    }
+    if (!rates.length) continue;
+    rawOutRows.push({
+      room: dayTag ? `${effRoom} · ${dayTag.label}` : effRoom,
+      occupancy: occTxt || (defaultBedroomCountFromRoomName(effRoom) ? `${defaultBedroomCountFromRoomName(effRoom) * 2} NL` : '2 NL'),
+      rates
+    });
+  }
+  if (!rawOutRows.length) return null;
+  const merged = mergeSplitWeekdayRoomRows(rawOutRows);
+  return { rows: merged };
+}
+
+function programHasPricedRows(prog) {
+  if (!prog || isNonRoomProgram(prog)) return false;
+  for (const tbl of (prog.prices || [])) {
+    for (const row of (tbl?.rows || [])) {
+      if (isNonRoomRowName(row?.room)) continue;
+      if ((row?.rates || []).some(r => r && !isSurchargeColumn(r.colLabel, r) && integer(r.amount, 150000, limit))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function classifyAngsanaDhawaTag(text, tables = []) {
+  const hay = normFold(text || '');
+  const hasAng = /\bANGSANA\b/.test(hay);
+  const hasDha = /\bDHAWA\b/.test(hay);
+  if (hasAng && !hasDha) return 'angsana';
+  if (hasDha && !hasAng) return 'dhawa';
+  const roomHay = normFold(
+    (tables || []).flatMap(t => (t?.rows || []).map(r => r?.room || '')).join(' ')
+  );
+  if (/\bDHAWA\b|\bSUPERIOR\b|\bDELUXE\b|\bCLASSIC\b|\bCHIC\b/.test(roomHay) && !/\b(?:SUITE|VILLA|RESIDENCE|ANGSANA)\b/.test(roomHay)) {
+    return 'dhawa';
+  }
+  if (/\b(?:ANGSANA|VILLA|SUITE|RESIDENCE)\b/.test(roomHay) && !/\bDHAWA\b/.test(roomHay)) {
+    return 'angsana';
+  }
+  return null;
+}
+
+function extractProgramsFromMirrorForRecovery(hotel, hotelStayWins) {
+  const blocks = extractMirrorBlocks(hotel);
+  if (!blocks.length) return [];
+  const recovered = [];
+  let currentHeading = '';
+  let currentTag = null;
+  const isAngDha = isAngsanaDhawaHotel(hotel);
+
+  for (const blk of blocks) {
+    if (!blk || typeof blk !== 'object') continue;
+    if (blk.type === 'program_banner' || blk.type === 'section_header') {
+      const txt = String(blk.text || '').trim();
+      const n = normFold(txt);
+      const isPolicy = /^(?:GIA BAO GOM|BAO GOM|QUYEN LOI|PHU THU|CHINH SACH|DIEU KIEN|DIEU KHOAN|HOAN HUY|LUU Y|GHI CHU|TIEC TOI|GALA|BUA AN)\b/.test(n);
+      if (!isPolicy && txt) {
+        currentHeading = txt;
+        if (isAngDha) {
+          const tag = classifyAngsanaDhawaTag(txt);
+          if (tag) currentTag = tag;
+        }
+      }
+      continue;
+    }
+    if (blk.type !== 'table') continue;
+    if (isNonRoomProgram({ title: currentHeading })) continue;
+    const headingYears = extractYearsFromText(currentHeading);
+    const tblTextSample = (blk.rows || []).slice(0, 4).flatMap(rw => (rw || []).map(c => c?.t || '')).join(' ');
+    const tblYears = extractYearsFromText(tblTextSample);
+    const allYears = [...new Set([...headingYears, ...tblYears])];
+    const has2027Plus = allYears.some(y => y >= 2027);
+    if (!has2027Plus && !isAngDha) continue;
+    const fallbackYear = headingYears.length === 1
+      ? headingYears[0]
+      : (tblYears.length === 1 ? tblYears[0] : (has2027Plus ? Math.max(...allYears) : 2027));
+    const titleWins = extractExplicitWindows(currentHeading);
+    const stayWins = titleWins.length ? titleWins : filterStayWindowsForProgramYear(hotelStayWins, fallbackYear);
+    const parsedTbl = buildProgramPriceTableFromMirrorTable(blk, currentHeading || `Hợp đồng ${fallbackYear}`, fallbackYear, stayWins);
+    if (!parsedTbl || !parsedTbl.rows.length) continue;
+
+    const blockTag = isAngDha ? (currentTag || classifyAngsanaDhawaTag(currentHeading, [parsedTbl])) : null;
+    const title = isAngDha && blockTag === 'angsana'
+      ? ANGSANA_PROGRAM_TITLE_2027
+      : (isAngDha && blockTag === 'dhawa'
+        ? DHAWA_PROGRAM_TITLE_2027
+        : (currentHeading || `Hợp đồng ${fallbackYear}`));
+
+    // Merge consecutive tables belonging to the exact same recovered title/tag
+    const existing = recovered.find(p => (blockTag && p._v68SplitTag === blockTag) || (!blockTag && normFold(p.title) === normFold(title)));
+    if (existing) {
+      existing.prices.push(parsedTbl);
+    } else {
+      recovered.push({
+        id: blockTag ? `v68-${blockTag}-ho-tram-2027` : `v68-recovered-${recovered.length + 1}-${fallbackYear}`,
+        title,
+        kind: isAngDha ? 'contract' : inferProgramKindFromTitle(title),
+        prices: [parsedTbl],
+        includes: [],
+        offers: [],
+        children: [],
+        surcharges: [],
+        conditions: [],
+        notes: [],
+        reviewLocks: [],
+        quoteMode: 'reference_only',
+        _v68Recovered: true,
+        ...(blockTag ? { _v68SplitTag: blockTag } : {})
+      });
+    }
+  }
+  return recovered;
+}
+
+export function healHotelProgramsV68(hotel) {
+  if (!hotel || typeof hotel !== 'object') return hotel;
+  const origProgs = Array.isArray(hotel.programs) ? hotel.programs : [];
+  const hotelStayWins = extractExplicitWindows(String(hotel.stayPeriod || '') + '\n' + String(hotel.bookingPeriod || ''));
+  const isAngDha = isAngsanaDhawaHotel(hotel);
+  const hasMirror = extractMirrorBlocks(hotel).length > 0;
+
+  // Quick bypass if neither Angsana/Dhawa nor sheetMirror recovery is applicable
+  if (!isAngDha && !hasMirror) return hotel;
+
+  const isPlaceholderProgram = (p) => !programHasPricedRows(p) && /HOI SALES|CONTACT/i.test(normFold(p?.title || p?.label || ''));
+
+  let nextProgs = origProgs.map(p => ({ ...p }));
+  let changed = false;
+
+  // 1. Angsana & Dhawa Hồ Tràm: guarantee 2 distinct canonical programs (strictly idempotent!)
+  if (isAngDha) {
+    const priced = nextProgs.filter(p => programHasPricedRows(p));
+    const nonPlaceholderOther = nextProgs.filter(p => !programHasPricedRows(p) && !isPlaceholderProgram(p));
+
+    const splitOut = [];
+    const seenTags = new Set();
+
+    const pushSplitProg = (tag, baseProg, tables) => {
+      if (!tables.length) return;
+      const canonTitle = tag === 'angsana' ? ANGSANA_PROGRAM_TITLE_2027 : DHAWA_PROGRAM_TITLE_2027;
+      if (seenTags.has(tag)) {
+        const target = splitOut.find(x => x._v68SplitTag === tag);
+        if (target) {
+          // Only append tables whose rooms are not already present (idempotency guard)
+          const existRoomKeys = new Set(target.prices.flatMap(t => (t?.rows || []).map(r => normalizeRoomKey(r?.room))));
+          for (const tbl of tables) {
+            const freshRows = (tbl?.rows || []).filter(r => !existRoomKeys.has(normalizeRoomKey(r?.room)));
+            if (freshRows.length) {
+              target.prices.push({ ...tbl, rows: freshRows });
+              for (const r of freshRows) existRoomKeys.add(normalizeRoomKey(r?.room));
+            }
+          }
+        }
+        return;
+      }
+      seenTags.add(tag);
+      if (baseProg.title !== canonTitle || baseProg._v68SplitTag !== tag) changed = true;
+      splitOut.push({
+        ...baseProg,
+        id: baseProg.id && !/^v68-/.test(String(baseProg.id)) ? `${baseProg.id}-${tag}` : `v68-${tag}-ho-tram-2027`,
+        title: canonTitle,
+        kind: baseProg.kind && baseProg.kind !== 'other' ? baseProg.kind : 'contract',
+        prices: tables,
+        _v68SplitTag: tag
+      });
+    };
+
+    for (const p of priced) {
+      const explicitTag = p._v68SplitTag || classifyAngsanaDhawaTag(p.title || p.label || '', p.prices || []);
+      if (explicitTag === 'angsana' || explicitTag === 'dhawa') {
+        // Check if this single program actually contains BOTH Angsana and Dhawa tables/rows
+        const tblTags = (p.prices || []).map(t => classifyAngsanaDhawaTag('', [t]));
+        const hasBothTbls = tblTags.includes('angsana') && tblTags.includes('dhawa');
+        if (!hasBothTbls) {
+          pushSplitProg(explicitTag, p, p.prices || []);
+          continue;
+        }
+      }
+      // Split combined program by table or row classification
+      const angTbls = [];
+      const dhaTbls = [];
+      for (const tbl of (p.prices || [])) {
+        const tTag = classifyAngsanaDhawaTag(tbl?.title || tbl?.label || '', [tbl]);
+        if (tTag === 'angsana') {
+          angTbls.push(tbl);
+        } else if (tTag === 'dhawa') {
+          dhaTbls.push(tbl);
+        } else {
+          const angRows = [];
+          const dhaRows = [];
+          for (const rw of (tbl?.rows || [])) {
+            const rTag = classifyAngsanaDhawaTag(rw?.room || '', [{ rows: [rw] }]);
+            if (rTag === 'dhawa') dhaRows.push(rw);
+            else angRows.push(rw);
+          }
+          if (angRows.length) angTbls.push({ ...tbl, rows: angRows });
+          if (dhaRows.length) dhaTbls.push({ ...tbl, rows: dhaRows });
+        }
+      }
+      if (angTbls.length && dhaTbls.length) {
+        changed = true;
+        pushSplitProg('angsana', p, angTbls);
+        pushSplitProg('dhawa', p, dhaTbls);
+      } else if (angTbls.length) {
+        pushSplitProg('angsana', p, angTbls);
+      } else if (dhaTbls.length) {
+        pushSplitProg('dhawa', p, dhaTbls);
+      } else {
+        splitOut.push(p);
+      }
+    }
+
+    // If Angsana or Dhawa is still missing, recover from sheetMirror!
+    if (hasMirror && (!seenTags.has('angsana') || !seenTags.has('dhawa'))) {
+      const mirrorProgs = extractProgramsFromMirrorForRecovery(hotel, hotelStayWins);
+      for (const mp of mirrorProgs) {
+        const mTag = mp._v68SplitTag || classifyAngsanaDhawaTag(mp.title, mp.prices);
+        if (mTag && !seenTags.has(mTag)) {
+          changed = true;
+          pushSplitProg(mTag, mp, mp.prices);
+        }
+      }
+    }
+
+    if (splitOut.length) {
+      // Order consistently: Angsana first, then Dhawa, then any non-placeholder extra programs
+      splitOut.sort((a, b) => {
+        const r = x => x._v68SplitTag === 'angsana' ? 0 : (x._v68SplitTag === 'dhawa' ? 1 : 2);
+        return r(a) - r(b);
+      });
+      nextProgs = [...splitOut, ...nonPlaceholderOther];
+    }
+  } else if (hasMirror) {
+    // 2. General 2027 SheetMirror Recovery Hook (e.g. Brics Boutique Đà Lạt rows 49-52 Hợp đồng 2027)
+    const mirrorProgs = extractProgramsFromMirrorForRecovery(hotel, hotelStayWins);
+    for (const mp of mirrorProgs) {
+      const mpTitleNorm = normFold(mp.title);
+      const mpYears = extractYearsFromText(mp.title);
+      const mpRoomSigs = new Set(
+        mp.prices.flatMap(t => (t?.rows || []).flatMap(r =>
+          (r?.rates || []).map(rt => `${normalizeRoomKey(r.room)}|${rt.amount}`)
+        ))
+      );
+      const alreadyExists = nextProgs.some((ep) => {
+        if (!programHasPricedRows(ep)) return false;
+        const epTitleNorm = normFold(ep.title || ep.label || '');
+        if (epTitleNorm === mpTitleNorm) return true;
+        const epYears = extractYearsFromText(ep.title || ep.label || '');
+        const sameYear = mpYears.length > 0 && mpYears.some(y => epYears.includes(y));
+        if (!sameYear) return false;
+        const epRoomSigs = new Set(
+          (ep.prices || []).flatMap(t => (t?.rows || []).flatMap(r =>
+            (r?.rates || []).map(rt => `${normalizeRoomKey(r.room)}|${rt.amount}`)
+          ))
+        );
+        for (const sig of mpRoomSigs) {
+          if (epRoomSigs.has(sig)) return true;
+        }
+        return false;
+      });
+      if (!alreadyExists) {
+        nextProgs = nextProgs.filter(p => !isPlaceholderProgram(p));
+        nextProgs.push(mp);
+        changed = true;
+      }
+    }
+  }
+
+  if (!changed) return hotel;
+  const hasAnyPriced = nextProgs.some(programHasPricedRows);
+  return {
+    ...hotel,
+    pricingStatus: hasAnyPriced ? 'READY' : hotel.pricingStatus,
+    programs: nextProgs
+  };
+}
+
+function extractProgramValidityWindows(program, fallbackYear) {
+  const texts = [];
+  if (program?.stayPeriod) texts.push(String(program.stayPeriod));
+  if (program?.bookingPeriod) texts.push(String(program.bookingPeriod));
+  const valRe = /(?:thời\s*gian\s*(?:lưu\s*trú|ở|áp\s*dụng|đặt)|hiệu\s*lực|áp\s*dụng\s*(?:từ|đến)|giai\s*đoạn\s*ở)/iu;
+  for (const list of [program?.conditions, program?.notes]) {
+    for (const item of (Array.isArray(list) ? list : [])) {
+      const t = typeof item === 'string' ? item : item?.text;
+      if (t && valRe.test(t)) texts.push(t);
+    }
+  }
+  if (!texts.length) return [];
+  const { positiveText } = splitSemanticBlackoutsAndPositiveText(texts.join('\n'), { fallbackYear, strictProgramScope: true });
+  return parseFlexibleDateSpans(positiveText, { fallbackYear }).map(sp => ({ from: sp.from, to: sp.to }));
+}
+
 export function computeActiveMinRoomPrice(hotel, todayIsoArg) {
   if (!hotel || typeof hotel !== 'object') return { price: null, amount: null, status: 'CONTACT', kind: null };
   const todayIso = todayIsoArg || getVietnamTodayIso();
-  const progs = Array.isArray(hotel.programs) ? hotel.programs : [];
+  const healedHotel = (Array.isArray(hotel.programs) || hotel.sheetMirror) ? healHotelProgramsV68(hotel) : hotel;
+  const progs = Array.isArray(healedHotel.programs) ? healedHotel.programs : [];
   if (progs.length) {
     const activeWin = [], expiredWin = [];
-    const hotelStayWins = extractExplicitWindows(String(hotel.stayPeriod || ''));
+    const hotelStayWins = extractExplicitWindows(String(healedHotel.stayPeriod || '') + '\n' + String(healedHotel.bookingPeriod || ''));
     for (const p of progs) {
       if (!p || p.expired === true || p.status === 'PAUSED_ERROR' || isNonRoomProgram(p)) continue;
       const pTitle = String(p.title ?? p.label ?? '');
       const pYears = extractYearsFromText(pTitle);
       const pFallbackYear = pYears.length === 1 ? pYears[0] : null;
-      const pWins = extractExplicitWindows(pTitle);
-      const stayWins = pWins.length ? pWins : hotelStayWins;
-      const progBo = extractProgramSemanticBlackouts(p, pTitle, String(hotel.stayPeriod || ''), '', pFallbackYear, stayWins);
+      const pTitleWins = extractExplicitWindows(pTitle);
+      const pCondWins = extractProgramValidityWindows(p, pFallbackYear);
+      const filteredHotelWins = filterStayWindowsForProgramYear(hotelStayWins, pFallbackYear);
+      const stayWins = pTitleWins.length ? pTitleWins : (pCondWins.length ? pCondWins : filteredHotelWins);
+      const progBo = extractProgramSemanticBlackouts(p, pTitle, String(healedHotel.stayPeriod || ''), '', pFallbackYear, stayWins);
       const healedTables = (p.prices || []).map(tbl => ({ ...tbl, rows: mergeSplitWeekdayRoomRows(tbl?.rows || []) }));
 
       let progMax = 0;
@@ -765,6 +1268,29 @@ export function computeActiveMinRoomPrice(hotel, todayIsoArg) {
         allotmentStatus: needAllot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
         allotmentLabel: needAllot ? 'Cần Sales kiểm' : ''
       };
+    }
+    // Defensive check: if cached pw[] was truncated to 2026 while card stayPeriod explicitly runs into >= todayIso (e.g. 2027)
+    if (hotel.expired !== true && hotel.stayPeriod) {
+      const spWins = extractExplicitWindows(String(hotel.stayPeriod)).filter(w => w?.to && w.to >= todayIso);
+      if (spWins.length) {
+        const pricedWins = windows.filter(w => w && integer(w.p, 150000, limit));
+        const bestPrice = integer(hotel.minPrice, 150000, limit)
+          ? hotel.minPrice
+          : (pricedWins.length ? pricedWins.reduce((m, w) => Math.min(m, w.p), Infinity) : null);
+        if (integer(bestPrice, 150000, limit)) {
+          const bestK = (pricedWins[0]?.k) || 'contract';
+          const needAllot = classifyProgramAllotmentNeed('', bestK);
+          return {
+            price: bestPrice,
+            amount: bestPrice,
+            status: 'ACTIVE',
+            kind: bestK,
+            needsSalesAllotmentCheck: needAllot,
+            allotmentStatus: needAllot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
+            allotmentLabel: needAllot ? 'Cần Sales kiểm' : ''
+          };
+        }
+      }
     }
     return { price: null, amount: null, status: 'EXPIRED', kind: null };
   }
@@ -2143,7 +2669,10 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts = {}) {
   const stayPeriodText = String(opts?.stayPeriod || '');
   const progYears = extractYearsFromText(programTitle);
   const fallbackProgYear = opts?.fallbackYear || (progYears.length === 1 ? progYears[0] : null);
-  const explicitStayWindows = extractExplicitWindows(programTitle + '\n' + stayPeriodText);
+  const progOwnWins = extractExplicitWindows(programTitle);
+  const progCondWins = opts?.program ? extractProgramValidityWindows(opts.program, fallbackProgYear) : [];
+  const hotelStayWins = filterStayWindowsForProgramYear(extractExplicitWindows(stayPeriodText), fallbackProgYear);
+  const explicitStayWindows = progOwnWins.length ? progOwnWins : (progCondWins.length ? progCondWins : hotelStayWins);
 
   const allInputRates = Array.isArray(roomRates) ? roomRates : [];
   const rawValid = allInputRates.filter(r =>
@@ -2370,7 +2899,10 @@ export function resolveBestRoomProgramForStay(detail, {
   rooms = 1,
   bookingDateIso = null
 } = {}) {
-  const progs = Array.isArray(detail?.programs) ? detail.programs : [];
+  const healedDetail = (detail && (Array.isArray(detail.programs) || detail.sheetMirror))
+    ? healHotelProgramsV68(detail)
+    : detail;
+  const progs = Array.isArray(healedDetail?.programs) ? healedDetail.programs : [];
   const targetRoomKey = normalizeRoomKey(roomName);
   const candidates = [];
 
@@ -2450,8 +2982,11 @@ export function quoteStay(hotel, job = {}, options = {}) {
     ? Math.max(0, Math.round(Number(job.leadDays)))
     : (bStamp !== null ? Math.max(0, Math.round((before - bStamp) / DAY)) : 0);
 
+  const healedHotel = (hotel && (Array.isArray(hotel.programs) || hotel.sheetMirror))
+    ? healHotelProgramsV68(hotel)
+    : hotel;
   const totalMode = ['total', 'per-stay', 'order'].includes(params.markupMode);
-  for (const [programIndex, p] of (hotel.programs ?? []).entries()) {
+  for (const [programIndex, p] of (healedHotel?.programs ?? []).entries()) {
     const programId = p.id ?? 'p-' + programIndex, programTitle = clean(p.title ?? p.label, 220) || 'Chương trình';
     const program = { programId, programTitle };
     if (isNonRoomProgram(p)) continue;
@@ -2491,8 +3026,11 @@ export function quoteStay(hotel, job = {}, options = {}) {
         });
         const progYears = extractYearsFromText(programTitle);
         const fallbackProgYear = progYears.length === 1 ? progYears[0] : null;
-        const stayWindows = extractExplicitWindows(String(programTitle || '') + '\n' + String(hotel?.stayPeriod || ''));
-        const progBo = extractProgramSemanticBlackouts(p, programTitle, String(hotel?.stayPeriod || ''), '', fallbackProgYear, stayWindows);
+        const progOwnWins = extractExplicitWindows(String(programTitle || ''));
+        const progCondWins = extractProgramValidityWindows(p, fallbackProgYear);
+        const filteredHotelWins = filterStayWindowsForProgramYear(extractExplicitWindows(String(healedHotel?.stayPeriod || '')), fallbackProgYear);
+        const stayWindows = progOwnWins.length ? progOwnWins : (progCondWins.length ? progCondWins : filteredHotelWins);
+        const progBo = extractProgramSemanticBlackouts(p, programTitle, String(healedHotel?.stayPeriod || ''), '', fallbackProgYear, stayWindows);
         const resolveRatePeriod = (rate) => resolveRatePeriodWithFallback(rate, fallbackProgYear, stayWindows, progBo);
 
         const textAddonNotes = [];

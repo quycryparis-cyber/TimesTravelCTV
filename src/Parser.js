@@ -35,6 +35,16 @@ const TimesSheet = (() => {
     s = s.replace(/\bngày\s+(\d{1,2}[/.]\d{1,2})/giu, '$1');
     return s;
   }
+  function filterStayWindowsForYear(stayWindows, defaultYear) {
+    if (!Array.isArray(stayWindows) || !stayWindows.length) return [];
+    if (!defaultYear) return stayWindows;
+    return stayWindows.filter(w => {
+      if (!w || !w.from || !w.to) return false;
+      const yA = Number(String(w.from).slice(0, 4));
+      const yB = Number(String(w.to).slice(0, 4));
+      return yA <= defaultYear && yB >= defaultYear;
+    });
+  }
   function fitYearlessSpanToWindows(d1, m1, d2, m2, stayWindows) {
     if (!Array.isArray(stayWindows) || !stayWindows.length) return null;
     const years = new Set();
@@ -61,6 +71,7 @@ const TimesSheet = (() => {
     const s = normalizeViDateText(source);
     const spans = [];
     const used = [];
+    const effStayWindows = filterStayWindowsForYear(stayWindows, defaultYear);
     const range = /(?<!\d)(\d{1,2})(?:[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?)?\s*(?:-|đến|tới|to)\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
     let m;
     while ((m = range.exec(s))) {
@@ -78,7 +89,7 @@ const TimesSheet = (() => {
       if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
       const d1 = +m[1], m2 = +m[4], m1 = m[2] ? +m[2] : m2, d2 = +m[3];
       if (d1 < 1 || d1 > 31 || d2 < 1 || d2 > 31 || m1 < 1 || m1 > 12 || m2 < 1 || m2 > 12 || (!m[2] && d2 < d1)) continue;
-      let resolved = fitYearlessSpanToWindows(d1, m1, d2, m2, stayWindows);
+      let resolved = fitYearlessSpanToWindows(d1, m1, d2, m2, effStayWindows);
       if (!resolved) {
         let yStart = defaultYear;
         if (!yStart && seqState && seqState.lastYear) {
@@ -94,6 +105,16 @@ const TimesSheet = (() => {
         spans.push(resolved);
         if (seqState) { seqState.lastYear = Number(resolved.to.slice(0, 4)); seqState.lastMonth = Number(resolved.to.slice(5, 7)); }
         used.push([m.index, shortRange.lastIndex]);
+      }
+    }
+    const nowOrUntil = /(?:(?:từ\s+nay|nay|hiện\s*tại|now)\s*(?:-|đến|tới|to)\s*(?:hết\s*)?|(?:hiệu\s*lực\s*(?:đến|tới)|áp\s*dụng\s*(?:đến|tới)|đến\s*(?:hết)?|tới\s*(?:hết)?|until|through)\s*(?:ngày\s*)?)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/giu;
+    while ((m = nowOrUntil.exec(s))) {
+      if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
+      const yy = expandYear(m[3]), end = validIso(+m[1], +m[2], yy), start = validIso(1, 1, Math.min(yy, 2026));
+      if (start && end && start <= end) {
+        spans.push({ from: start, to: end, conflict: false });
+        if (seqState) { seqState.lastYear = yy; seqState.lastMonth = +m[2]; }
+        used.push([m.index, nowOrUntil.lastIndex]);
       }
     }
     const exact = /(?<!\d)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/g;
@@ -112,7 +133,7 @@ const TimesSheet = (() => {
       if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
       const d1 = +m[1], m1 = +m[2];
       if (d1 < 1 || d1 > 31 || m1 < 1 || m1 > 12) continue;
-      let resolved = fitYearlessSpanToWindows(d1, m1, d1, m1, stayWindows);
+      let resolved = fitYearlessSpanToWindows(d1, m1, d1, m1, effStayWindows);
       if (!resolved) {
         let yStart = defaultYear;
         if (!yStart && seqState && seqState.lastYear) {
@@ -208,12 +229,14 @@ const TimesSheet = (() => {
   }
 
   const detectedProgram = (head, row) => {
-    if (/^COMMIT\s*\/\s*TOP ACCOUNT$/.test(head) && row.filter(c=>c.text.trim()).length === 1) return 'placeholder';
-    if (/^(?:PROMO\b|PROMOTION RATES\b|OPENING OFFER\b|SPECIAL OFFER\b)/.test(head)) return 'promo';
-    if (/^(?:HOP DONG\b|CONTRACT RATES\b|CHUONG TRINH BANG GIA 20\d\d\b)/.test(head)) return 'contract';
-    if (/^COMMIT(?:MENT)?\b/.test(head)) return 'commit';
-    if (/^(?:COMBO\b|PACKAGE\b|GOI PHONG\b)/.test(head)) return 'package';
-    if (/^BANG GIA 20\d\d\b/.test(head)) return 'untyped';
+    const cleanHead = String(head || '').replace(/^(?:(?:[IVX]+|\d+)[.)]\s*|PHAN\s+\d+\s*[:–—-]\s*)/, '').trim();
+    if (/^COMMIT\s*\/\s*TOP ACCOUNT$/.test(cleanHead) && row.filter(c=>c.text.trim()).length === 1) return 'placeholder';
+    if (/^(?:(?:BANG GIA\s+|GIA\s+)?(?:PROMO\b|PROMOTION RATES\b|OPENING OFFER\b|SPECIAL OFFER\b))/.test(cleanHead)) return 'promo';
+    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:HOP DONG\b|CONTRACT RATES\b)|CHUONG TRINH BANG GIA 20\d\d\b)/.test(cleanHead)) return 'contract';
+    if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+)?(?:HOP DONG|CONTRACT)\s*20\d\d\b/.test(cleanHead)) return 'contract';
+    if (/^(?:(?:BANG GIA\s+|GIA\s+)?COMMIT(?:MENT)?\b)/.test(cleanHead)) return 'commit';
+    if (/^(?:COMBO\b|PACKAGE\b|GOI PHONG\b)/.test(cleanHead)) return 'package';
+    if (/^BANG GIA 20\d\d\b/.test(cleanHead)) return 'untyped';
     return null;
   };
   function classify(s) {
@@ -258,7 +281,7 @@ const TimesSheet = (() => {
       if (!row.some(c=>c.text.trim()||c.number!==null)) {section=null;matrix=null;continue;}
       if(pr==='placeholder'){placeholders.push({kind:'commit',row:r+1,label:text});section=null;matrix=null;continue;}
       if(pr){ addProgram(pr,r+1,text); if(['contract','promo','commit','package'].includes(pr))push(pr,r);continue; }
-      if (/^(?:HANG PHONG|LOAI PHONG|ROOM (?:TYPE|CATEGORY))$/.test(h)) {
+      if (/^(?:HANG PHONG|LOAI PHONG|ROOM (?:TYPE|CATEGORY))(?:\s*(?:\/|\(|[-–—:])\s*[^0-9\n]{1,40}\)?)?(?:\s*[:–—-])?$/.test(h)) {
         if(!current)addProgram('untyped',r+1,'Bảng giá trước tiêu đề chương trình');
         matrix={headerRows:[r+1],columns:[],rows:[]}; current.prices.push(matrix); section=null; push('rooms',r); continue;
       }
