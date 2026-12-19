@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,9 +9,9 @@ const { pathToFileURL } = require('node:url');
 
 let Window;
 for (const candidate of [
-  path.join(__dirname, '..', '_work', 'tools', 'node_modules', 'happy-dom'),
+  __pWork('tools', 'node_modules', 'happy-dom'),
   'happy-dom',
-  'd:/TimesTravelCTV/_work/tools/node_modules/happy-dom'
+  __pWork("tools", "node_modules", "happy-dom")
 ]) {
   try {
     ({ Window } = require(candidate));

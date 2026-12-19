@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -49,20 +50,20 @@ test('v4.3 Fail-Closed Sync Health & CTV-Safe Sanitizer in AllotmentEngine', asy
 });
 
 test('v4.3 Server-Side Per-Fund CTV Visibility Rules & Sheet 4 Read-Only Standalone Trigger', () => {
-  const rules = fs.readFileSync('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/firebase/firestore.rules', 'utf8');
+  const rules = fs.readFileSync(__pWork("RC6", "SOURCE-PRIVATE", "firebase", "firestore.rules"), 'utf8');
   assert.ok(rules.includes('match /portal_allotment_visibility/{fundId}'), 'Must enforce portal_allotment_visibility');
   assert.ok(rules.includes('match /portal_allotment_staff/{fundId}'), 'Staff sees all funds from Sheet 4');
   assert.ok(rules.includes('match /portal_allotment_ctv/{fundId}'), 'CTV collection must exist');
   assert.ok(rules.includes("get('ctvVisible', false) == true"), 'Firestore server rule must verify ctvVisible == true');
   assert.ok(rules.includes('allow list: if false;'), 'CTV must NOT be able to list disabled funds');
 
-  const s4 = fs.readFileSync('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/Sheet4-QuyOm-Standalone.gs', 'utf8');
+  const s4 = fs.readFileSync(__pWork("RC6", "SOURCE-PRIVATE", "gas", "Sheet4-QuyOm-Standalone.gs"), 'utf8');
   new Function(s4);
   assert.ok(s4.includes('SETUP_SHEET4_ALLOTMENT_TRIGGERS'), 'Sheet 4 standalone script must include trigger installer');
   assert.ok(s4.includes('syncAllAllotmentsNow'), 'Must expose callable syncAllAllotmentsNow for API/script updates');
   assert.ok(!/\.setValue\(|\.setValues\(|\.insertSheet\(|\.deleteRow\(/.test(s4), 'Sheet 4 script must be strictly READ-ONLY on source Sheet 4');
 
-  const bh = fs.readFileSync('d:/TimesTravelCTV/src/views/BenchmarkHub.js', 'utf8');
+  const bh = fs.readFileSync(__pRepo("src", "views", "BenchmarkHub.js"), 'utf8');
   assert.ok(bh.includes('Cho CTV xem: Đang BẬT') && bh.includes('Cho CTV xem: Đang TẮT'), 'Admin must have per-fund Cho CTV xem toggle');
   assert.ok(bh.includes('Đồng bộ quỹ gần nhất:'), 'Web must show last successful sync timestamp');
   assert.ok(bh.includes('Dữ liệu quỹ chưa cập nhật mới nhất'), 'Web must show fail-closed sync error banner');

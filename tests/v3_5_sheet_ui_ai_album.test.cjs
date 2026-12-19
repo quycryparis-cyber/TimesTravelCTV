@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,8 +8,8 @@ const vm = require('node:vm');
 const read = p => fs.readFileSync(p, 'utf8');
 
 test('v3.5 UI: Google Sheet Mẫu 04 layout (Ville De Mont), 5-photo Bento strip, no duplicate đ VNĐ unit, no <details> arrows or boilerplate', () => {
-  const bh = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
-  const css = read('d:/TimesTravelCTV/assets/prompt4.css');
+  const bh = read(__pRepo("src", "views", "BenchmarkHub.js"));
+  const css = read(__pRepo("assets", "prompt4.css"));
 
   // Google Sheet frame, meta table, program banner, rate table, pastel green policy bars
   assert.match(bh, /tt-sheet-frame/);
@@ -32,7 +33,7 @@ test('v3.5 UI: Google Sheet Mẫu 04 layout (Ville De Mont), 5-photo Bento strip
 });
 
 test('v3.5 Staff Directory: Sales ranked FIRST, Directors second, OP/Accountant/Back Office pushed to bottom', async () => {
-  const { DEFAULT_COMPANY_DIRECTORY, sortStaffDirectory, classifyStaffGroup } = await import('file:///d:/TimesTravelCTV/src/FirestoreCatalog.js');
+  const { DEFAULT_COMPANY_DIRECTORY, sortStaffDirectory, classifyStaffGroup } = await import(__pUrl("src", "FirestoreCatalog.js"));
   const sorted = sortStaffDirectory(DEFAULT_COMPANY_DIRECTORY.staff);
   assert.equal(sorted.length, 20);
 
@@ -56,7 +57,7 @@ test('v3.5 Staff Directory: Sales ranked FIRST, Directors second, OP/Accountant/
 });
 
 test('v3.5 AI Photo Helper (0đ): Prompt frame, 5 multi-AI targets, URL parser, internal-only visibility & DesignStudio filter', async () => {
-  const { buildAiPhotoPrompt, AI_PHOTO_TARGETS, parsePhotoUrlLines, isDriveFolderUrl } = await import('file:///d:/TimesTravelCTV/src/views/AiPhotoHelper.js');
+  const { buildAiPhotoPrompt, AI_PHOTO_TARGETS, parsePhotoUrlLines, isDriveFolderUrl } = await import(__pUrl("src", "views", "AiPhotoHelper.js"));
   const prompt = buildAiPhotoPrompt({ hotelName: 'VILLE DE MONT MOUNTAIN RESORT 5*', province: 'Sa Pa', stars: 5, website: 'https://villedemont.com' });
 
   assert.match(prompt, /VILLE DE MONT MOUNTAIN RESORT 5\*/);
@@ -80,10 +81,10 @@ test('v3.5 AI Photo Helper (0đ): Prompt frame, 5 multi-AI targets, URL parser, 
   assert.equal(isDriveFolderUrl('https://drive.google.com/drive/folders/10vUoDoJmljGaqHOC5xk2-glpd1_jOtsl'), true);
 
   // Verify internal-only gate in BenchmarkHub & prompt4.js + DesignStudio missing filter
-  const bh = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
-  const p4 = read('d:/TimesTravelCTV/assets/prompt4.js');
-  const ds = read('d:/TimesTravelCTV/src/views/DesignStudio.js');
-  const html = read('d:/TimesTravelCTV/index.html');
+  const bh = read(__pRepo("src", "views", "BenchmarkHub.js"));
+  const p4 = read(__pRepo("assets", "prompt4.js"));
+  const ds = read(__pRepo("src", "views", "DesignStudio.js"));
+  const html = read(__pRepo("index.html"));
   // v4.8 Mục #21: AI photo prompt banner removed from hotel detail page; AI helper stays in DesignStudio/Admin only
   assert.doesNotMatch(bh, /Bạn có muốn bổ sung ảnh vào album không/);
   assert.match(p4, /canManagePhotos=\(\)=>Boolean\(fbUserState\.isSuperAdmin\|\|fbUserState\.isAdmin\|\|fbUserState\.staffRole==='sales'\|\|fbUserState\.staffRole==='product_staff'\)/);
@@ -92,7 +93,7 @@ test('v3.5 AI Photo Helper (0đ): Prompt frame, 5 multi-AI targets, URL parser, 
 });
 
 test('v3.5 MergedCode.gs, sw.js & Zero Emojis: syntax-clean, Sheet AI Photo Helper, albumUrl write-back, sw.js v3.5-pro-1', () => {
-  const merged = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs');
+  const merged = read(__pWork("RC6", "SOURCE-PRIVATE", "gas", "MergedCode.gs"));
   new vm.Script(merged, { filename: 'MergedCode.gs' });
   assert.match(merged, /const version='v\d+\.\d+-pro-331'/);
   assert.match(merged, /function menuAiPhotoHelper_\(\)/);
@@ -101,13 +102,13 @@ test('v3.5 MergedCode.gs, sw.js & Zero Emojis: syntax-clean, Sheet AI Photo Help
   assert.match(merged, /albumUpdated=true/);
   assert.match(merged, /breakApart\(\)/);
 
-  const sw = read('d:/TimesTravelCTV/sw.js');
+  const sw = read(__pRepo("sw.js"));
   assert.match(sw, /v\d+\.\d+-pro-1/);
   assert.match(sw, /\.\/src\/views\/AiPhotoHelper\.js/);
 
   // Zero emoji check across new/modified public files
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/u;
-  for (const f of ['d:/TimesTravelCTV/src/views/AiPhotoHelper.js', 'd:/TimesTravelCTV/src/views/BenchmarkHub.js', 'd:/TimesTravelCTV/src/views/DesignStudio.js', 'd:/TimesTravelCTV/assets/prompt4.js', 'd:/TimesTravelCTV/index.html']) {
+  for (const f of [__pRepo("src", "views", "AiPhotoHelper.js"), __pRepo("src", "views", "BenchmarkHub.js"), __pRepo("src", "views", "DesignStudio.js"), __pRepo("assets", "prompt4.js"), __pRepo("index.html")]) {
     const content = read(f);
     assert.equal(emojiRe.test(content), false, `Found disallowed emoji in ${f}`);
   }

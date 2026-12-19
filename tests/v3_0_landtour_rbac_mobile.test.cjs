@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -74,7 +75,7 @@ test('v3.0: 5 roles, 10 granular permissions, CTV approval & LandtourEditor XSS 
   const ds = read('src/views/DesignStudio.js');
 
   assert.equal(fc.STAFF_ROLES.length, 3, 'Must define admin, product_staff, sales staff roles alongside super_admin and ctv');
-  assert.equal(fc.ADMIN_PERMISSIONS.length, 10, 'Must have all 10 granular permissions');
+  assert.equal(fc.ADMIN_PERMISSIONS.length, 11, 'Must have all 11 granular permissions');
   const prodPerms = fc.defaultPermsForRole('product_staff');
   assert.equal(prodPerms.write_content, true);
   assert.equal(prodPerms.edit_hotel_sync, true);
@@ -93,13 +94,13 @@ test('v3.0: 5 roles, 10 granular permissions, CTV approval & LandtourEditor XSS 
   assert.ok(clean.includes('<table>') && clean.includes('<b>Bà Nà</b>'), 'Must keep tables and formatting');
 
   // Single-row navigation in index.html + BenchmarkHub replace Vé đoàn with Landtour & Tour trọn gói
-  const idxHtml = fs.readFileSync('d:/TimesTravelCTV/index.html', 'utf8');
+  const idxHtml = fs.readFileSync(__pRepo("index.html"), 'utf8');
   assert.ok(bh.includes('Landtour & Tour trọn gói') || idxHtml.includes('Landtour &amp; Tour trọn gói'), 'Portal must have Landtour & Tour trọn gói tab');
   assert.ok(!bh.includes('Vé đoàn / Combo'), 'BenchmarkHub must replace Vé đoàn / Combo');
   assert.ok(ds.includes('renderLandtourEditor') && ds.includes('renderCtvOrdersTab'), 'DesignStudio must include LandtourEditor and CTV/Orders tabs');
 
   // Apps Script v3.0 two-way sync
-  const mergedPath = path.join(ROOT, '_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs');
+  const mergedPath = __pWork("RC6", "SOURCE-PRIVATE", "gas", "MergedCode.gs");
   if (fs.existsSync(mergedPath)) {
     const gas = fs.readFileSync(mergedPath, 'utf8');
     assert.ok(gas.includes('webSyncBackTour') && gas.includes('webSyncBackHotel'), 'MergedCode.gs must support webSyncBackTour & webSyncBackHotel');

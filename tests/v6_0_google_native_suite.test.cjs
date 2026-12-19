@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 
-const gasDir = 'd:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas';
+const gasDir = __pWork("RC6", "SOURCE-PRIVATE", "gas");
 
 function loadGoogleNativeEngine(extraSandbox = {}) {
   const code = fs.readFileSync(gasDir + '/GoogleNativeEngine.gs', 'utf8');

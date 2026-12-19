@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +11,7 @@ const ROOT = path.resolve(__dirname, '..');
 
 let Window;
 try {
-  ({ Window } = require(path.join(ROOT, '_work', 'tools', 'node_modules', 'happy-dom')));
+  ({ Window } = require(__pWork('tools', 'node_modules', 'happy-dom')));
 } catch (_) {
   ({ Window } = require('happy-dom'));
 }
@@ -568,7 +569,7 @@ test('v6.6 Auth 3: Server 403 Lock on PENDING_APPROVAL/REJECTED + Legacy Grace R
   assert.equal(ptOffice.address, 'LA18 Khu đô thị Thương Mại Việt Trì, Phú Thọ');
 
   // 5. Verify active (non-comment) firestore.rules enforce isApprovedPortalViewer(), design_history & portal_ctv_invites
-  const rulesRaw = fs.readFileSync(path.join(ROOT, '_work/RC6/SOURCE-PRIVATE/firebase/firestore.rules'), 'utf8');
+  const rulesRaw = fs.readFileSync(__pWork("RC6", "SOURCE-PRIVATE", "firebase", "firestore.rules"), 'utf8');
   const activeRules = rulesRaw
     .split(/\r?\n/)
     .filter((line) => !line.trim().startsWith('//'))

@@ -1,4 +1,6 @@
-/* TimesTravelCTV v3.0 | Ultra-fast Firestore REST client + 5-Role / 10-Permission RBAC + CTV Approval + Orders + Landtours + 2-Way Sheet Sync. */
+/* TimesTravelCTV v6.7 | Ultra-fast Firestore REST client + 5-Role / 11-Permission RBAC + CTV Approval + Orders + Landtours + 2-Way Sheet Sync + Zero-Wipe Design Patch. */
+
+export const CANONICAL_PORTAL_ORIGIN = 'https://ctv.timestravel.vn';
 
 export const DEFAULT_COMPANY_DIRECTORY = Object.freeze({
   companyName: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM',
@@ -209,7 +211,8 @@ export const ADMIN_PERMISSIONS = Object.freeze([
   { key: 'ai_email_connect', label: 'Kết nối AI & Quét Gmail tự động' },
   { key: 'manage_requests', label: 'Nhận đơn, điều phối yêu cầu & CSKH' },
   { key: 'manage_sales_duty', label: 'Lịch trực & Người thay thế Sales' },
-  { key: 'manage_ctv_vouchers', label: 'Quản lý CTV, Cấp Voucher & Xem báo cáo' }
+  { key: 'manage_ctv_vouchers', label: 'Quản lý CTV, Cấp Voucher & Xem báo cáo' },
+  { key: 'manage_voucher_catalog', label: 'Chỉnh danh mục khách sạn Voucher/Commit hiển thị cho CTV' }
 ]);
 
 export function defaultAdminPermissions() {
@@ -218,7 +221,10 @@ export function defaultAdminPermissions() {
 
 export function defaultPermsForRole(role) {
   const r = String(role || 'admin');
-  if (r === 'super_admin' || r === 'admin') return defaultAdminPermissions();
+  if (r === 'super_admin') return defaultAdminPermissions();
+  if (r === 'admin') {
+    return { ...defaultAdminPermissions(), manage_voucher_catalog: false };
+  }
   const base = Object.fromEntries(ADMIN_PERMISSIONS.map(p => [p.key, false]));
   if (r === 'product_staff') {
     for (const k of ['design_media', 'deals_stopsales', 'inventory_flights', 'write_content', 'edit_hotel_sync', 'ai_email_connect', 'manage_ctv_vouchers']) base[k] = true;
@@ -226,6 +232,43 @@ export function defaultPermsForRole(role) {
     base.manage_requests = true;
   }
   return base;
+}
+
+const VOUCHER_PUBLIC_ID_RE = /^[a-z0-9_-]{1,80}$/i;
+
+export function canManageVoucherCatalog(authState) {
+  if (!authState || typeof authState !== 'object') return false;
+  const role = String(authState.staffRole || authState.role || '').trim();
+  if (authState.isSuperAdmin === true || role === 'super_admin') return true;
+  if (!['admin', 'product_staff'].includes(role)) return false;
+  const perms = authState.permissions || authState.adminPermissions || {};
+  return perms.manage_voucher_catalog === true;
+}
+
+export function normalizeVoucherCatalogConfig(raw) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const cleanList = (arr) => {
+    const out = [];
+    const seen = new Set();
+    for (const item of (Array.isArray(arr) ? arr : [])) {
+      const id = String(item || '').trim();
+      if (!id || !VOUCHER_PUBLIC_ID_RE.test(id)) continue;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (out.length >= 200) break;
+    }
+    return out;
+  };
+  const includedIds = cleanList(src.includedIds);
+  const incSet = new Set(includedIds);
+  const excludedIds = cleanList(src.excludedIds).filter((id) => !incSet.has(id));
+  return {
+    includedIds,
+    excludedIds,
+    updatedAt: String(src.updatedAt || '').trim(),
+    updatedBy: String(src.updatedBy || '').trim().toLowerCase()
+  };
 }
 
 export function normalizeAdminPermissions(raw) {
@@ -323,7 +366,8 @@ export class FirestoreCatalog {
     if (!force && this._unifiedStampCache && now - this._unifiedStampCache.at < 15_000) {
       return this._unifiedStampCache.data;
     }
-    const data = await this._fetchEdgeJson({ type: 'stamp' }, idToken);
+    const params = force ? { type: 'stamp', fresh: '1' } : { type: 'stamp' };
+    const data = await this._fetchEdgeJson(params, idToken);
     if (data) this._unifiedStampCache = { at: now, data };
     return data;
   }
@@ -891,6 +935,10 @@ export class FirestoreCatalog {
         stamp = remoteStamp;
         if (cached && cached.payload && remoteStamp?.publicHash && cached.hash === remoteStamp.publicHash && (!tok || cached.authed === true)) {
           cached.payload.directory = sanitizeCompanyDirectory(cached.payload.directory || DEFAULT_COMPANY_DIRECTORY);
+          if (cached.payload.design && typeof cached.payload.design === 'object') {
+            cached.payload.design.voucherCatalog = normalizeVoucherCatalogConfig(cached.payload.design.voucherCatalog);
+            cached.payload.design.hotelMedia = (cached.payload.design.hotelMedia && typeof cached.payload.design.hotelMedia === 'object') ? cached.payload.design.hotelMedia : {};
+          }
           if (uni?.allotmentSync || uni?.allotmentVisibility) {
             cached.payload._edgeAllotment = { sync: uni.allotmentSync || null, visibility: uni.allotmentVisibility || null };
           }
@@ -899,11 +947,16 @@ export class FirestoreCatalog {
       } catch (_) {}
     }
 
-    const edgeBundle = await this._fetchEdgeJson({ type: 'public_bundle', rev: stamp?.publicHash || '' }, tok);
+    const edgeParams = force
+      ? { type: 'public_bundle', fresh: '1' }
+      : { type: 'public_bundle', rev: stamp?.publicHash || '' };
+    const edgeBundle = await this._fetchEdgeJson(edgeParams, tok);
     if (edgeBundle) {
       const baseDesign = edgeBundle.design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
       baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
       baseDesign.homeBanners = Array.isArray(baseDesign.homeBanners) ? baseDesign.homeBanners : [];
+      baseDesign.hotelMedia = (baseDesign.hotelMedia && typeof baseDesign.hotelMedia === 'object') ? baseDesign.hotelMedia : {};
+      baseDesign.voucherCatalog = normalizeVoucherCatalogConfig(baseDesign.voucherCatalog);
       baseDesign.zones = (baseDesign.zones && typeof baseDesign.zones === 'object') ? baseDesign.zones : {};
       baseDesign.dynamicZones = (baseDesign.dynamicZones && typeof baseDesign.dynamicZones === 'object') ? baseDesign.dynamicZones : {};
       baseDesign.layerOverrides = (baseDesign.layerOverrides && typeof baseDesign.layerOverrides === 'object')
@@ -954,6 +1007,8 @@ export class FirestoreCatalog {
     const baseDesign = design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
     baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
     baseDesign.homeBanners = Array.isArray(baseDesign.homeBanners) ? baseDesign.homeBanners : [];
+    baseDesign.hotelMedia = (baseDesign.hotelMedia && typeof baseDesign.hotelMedia === 'object') ? baseDesign.hotelMedia : {};
+    baseDesign.voucherCatalog = normalizeVoucherCatalogConfig(baseDesign.voucherCatalog);
     baseDesign.zones = (baseDesign.zones && typeof baseDesign.zones === 'object') ? baseDesign.zones : {};
     baseDesign.dynamicZones = (baseDesign.dynamicZones && typeof baseDesign.dynamicZones === 'object') ? baseDesign.dynamicZones : {};
     baseDesign.layerOverrides = (baseDesign.layerOverrides && typeof baseDesign.layerOverrides === 'object')
@@ -1223,16 +1278,31 @@ export class FirestoreCatalog {
     return clean;
   }
 
+  async _readCurrentDesignSafe(idToken) {
+    // Zero-Wipe guard: only return default skeleton on genuine 404 (doc === null).
+    // Network/5xx/auth/corrupt JSON errors MUST abort immediately so existing live design is never wiped!
+    const doc = await this._getDoc('portal_public/design', idToken);
+    if (doc === null) {
+      return { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], homeBanners: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
+    }
+    if (typeof doc.json !== 'string' || !doc.json.trim()) {
+      throw Object.assign(Error('CORRUPT_DESIGN_DOC'), { status: 500 });
+    }
+    let parsed = null;
+    try {
+      parsed = JSON.parse(doc.json);
+    } catch (_) {
+      throw Object.assign(Error('CORRUPT_DESIGN_JSON'), { status: 500 });
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(Error('CORRUPT_DESIGN_JSON'), { status: 500 });
+    }
+    return parsed;
+  }
+
   async patchDesignSection(sectionKey, partialValue, idToken) {
     if (!sectionKey || !idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
-    let current = null;
-    try {
-      const doc = await this._getDoc('portal_public/design', idToken);
-      if (doc && typeof doc.json === 'string') current = JSON.parse(doc.json);
-    } catch (_) {}
-    const base = (current && typeof current === 'object')
-      ? current
-      : { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], homeBanners: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
+    const base = await this._readCurrentDesignSafe(idToken);
     const next = { ...base };
     if (sectionKey && typeof sectionKey === 'object') {
       Object.assign(next, sectionKey);
@@ -1244,6 +1314,59 @@ export class FirestoreCatalog {
     await this._patchDoc('portal_public/design', { updatedAt: next.updatedAt, json: JSON.stringify(next) }, idToken);
     await this.bumpPublicStamp(idToken, 'design');
     return next;
+  }
+
+  async patchHotelMediaEntry(hotelId, entryPatch, idToken) {
+    const cleanId = String(hotelId || '').trim();
+    if (!cleanId || !VOUCHER_PUBLIC_ID_RE.test(cleanId)) throw Object.assign(Error('INVALID_HOTEL_ID'), { status: 400 });
+    if (!idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+    const base = await this._readCurrentDesignSafe(idToken);
+    const prevMap = (base.hotelMedia && typeof base.hotelMedia === 'object') ? base.hotelMedia : {};
+    const prevEntry = (prevMap[cleanId] && typeof prevMap[cleanId] === 'object') ? prevMap[cleanId] : {};
+    const nextEntry = { ...prevEntry, ...(entryPatch && typeof entryPatch === 'object' ? entryPatch : {}) };
+    const next = {
+      ...base,
+      hotelMedia: {
+        ...prevMap,
+        [cleanId]: nextEntry
+      },
+      designRev: Math.max(1, Number(base.designRev || 0)) + 1,
+      updatedAt: new Date().toISOString()
+    };
+    await this._patchDoc('portal_public/design', { updatedAt: next.updatedAt, json: JSON.stringify(next) }, idToken);
+    await this.bumpPublicStamp(idToken, 'design');
+    return { design: next, entry: nextEntry };
+  }
+
+  async saveVoucherCatalog(voucherConfig, idToken, { endpoint = '/api/voucher-catalog' } = {}) {
+    const tok = await this._resolveAuthToken(idToken);
+    if (!tok) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+    const clean = normalizeVoucherCatalogConfig(voucherConfig);
+    const res = await this.fetcher(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + tok
+      },
+      credentials: 'include',
+      cache: 'no-store',
+      body: JSON.stringify({ includedIds: clean.includedIds, excludedIds: clean.excludedIds }),
+      signal: AbortSignal.timeout(this.signalMs)
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      throw Object.assign(Error(data?.error || `VOUCHER_CATALOG_SAVE_FAILED_${res.status}`), {
+        status: res.status,
+        code: data?.error || ''
+      });
+    }
+    this._unifiedStampCache = null;
+    return {
+      ok: true,
+      voucherCatalog: normalizeVoucherCatalogConfig(data.voucherCatalog || clean),
+      designRev: Number(data.designRev || 0),
+      publicHash: String(data.publicHash || '')
+    };
   }
 
   async saveDesign(design, idToken) {

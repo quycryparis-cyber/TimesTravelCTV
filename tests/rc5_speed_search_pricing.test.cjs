@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -146,7 +147,7 @@ test('RC5: HTML shells have no overlapping magnifying glass SVG, have autocomple
 });
 
 test('RC5: Apps Script FULL_COPY fast path skips getSheets() on cached reads and supports batchDetail', () => {
-  const gasRoot = path.join(ROOT, '_work/RC5/SOURCE-PRIVATE/gas');
+  const gasRoot = __pWork("RC5", "SOURCE-PRIVATE", "gas");
   if (!fs.existsSync(gasRoot)) return;
   const props = new Map([
     ['CTV_MODE', 'FULL_COPY'],

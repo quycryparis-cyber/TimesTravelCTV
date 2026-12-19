@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,7 +8,7 @@ const vm = require('node:vm');
 const read = p => fs.readFileSync(p, 'utf8');
 
 test('v4.8 Mục #16, #17, #19, #20: Park Hyatt Rooms+Villas do NOT split 3 columns into 6, and full dates/holidays are never truncated', async () => {
-  const { buildRateTables, shortenPeriodHeader } = await import('file:///d:/TimesTravelCTV/src/views/BenchmarkHub.js');
+  const { buildRateTables, shortenPeriodHeader } = await import(__pUrl("src", "views", "BenchmarkHub.js"));
 
   const h1 = shortenPeriodHeader('GIÁ TỪ 01/12-31/12/2026 · KHUYẾN MÃI Ở TỪ 2 ĐÊM · 2 đêm liên tiếp · VNĐ/phòng/đêm');
   assert.match(h1, /01\/12-31\/12\/2026/);
@@ -49,7 +50,7 @@ test('v4.8 Mục #16, #17, #19, #20: Park Hyatt Rooms+Villas do NOT split 3 colu
 });
 
 test('v4.8 Mục #21: All 7 reported hotels compute true room minPrice (never surcharge/extra-bed/Noel/gala/1đ)', async () => {
-  const { computeSafeMinRoomPrice } = await import('file:///d:/TimesTravelCTV/src/PricingEngine.js');
+  const { computeSafeMinRoomPrice } = await import(__pUrl("src", "PricingEngine.js"));
 
   // 1. Bliss Hội An: Đêm Noel 750k & Năm mới 850k ignored -> Deluxe 2.530.000
   assert.equal(computeSafeMinRoomPrice({
@@ -131,18 +132,18 @@ test('v4.8 Mục #21: All 7 reported hotels compute true room minPrice (never su
 });
 
 test('v4.8 Mục #16, #21, #22, #23: sheetMirror 1:1 preserves Grand Opening Offer, Long Stay, Meal Plan, Gala tables & redacts NET; CT -> Cần Thơ; no AI photo banner & no Danh mục KS photo count', () => {
-  const parser = require('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/Parser.gs');
+  const parser = require(__pWork("RC6", "SOURCE-PRIVATE", "gas", "Parser.gs"));
   assert.equal(parser.TimesRegions.provinceOf('CT_Legacy Mekong 5*'), 'Cần Thơ');
   assert.equal(parser.TimesRegions.areaOf('CT_Legacy Mekong 5*'), 'Miền Nam');
 
-  const merged = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs');
+  const merged = read(__pWork("RC6", "SOURCE-PRIVATE", "gas", "MergedCode.gs"));
   new vm.Script(merged, { filename: 'MergedCode.gs' });
   assert.match(merged, /function buildSheetMirror_\(/);
   assert.match(merged, /function SYNC_PRIORITY_V51_NOW\(\)/);
   assert.match(merged, /const CTVAllotment =/);
 
   // Test buildSheetMirror_ behavior directly via sandbox
-  const syncCode = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/SyncEngine.gs');
+  const syncCode = read(__pWork("RC6", "SOURCE-PRIVATE", "gas", "SyncEngine.gs"));
   const fnSrc = syncCode.slice(syncCode.indexOf('const normFold_='), syncCode.indexOf('function summaryOf('));
   const sandbox = {};
   vm.runInNewContext(fnSrc + '\nthis.buildSheetMirror_ = buildSheetMirror_;', sandbox);
@@ -179,8 +180,8 @@ test('v4.8 Mục #16, #21, #22, #23: sheetMirror 1:1 preserves Grand Opening Off
   assert.ok(!JSON.stringify(mirror).includes('1,900,000'), 'NET value must never appear in sheetMirror');
 
   // UI guards: No AI photo prompt banner, no (40 ảnh) tag in Danh mục KS, no flashing unverified price while loading
-  const bh = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
-  const p4 = read('d:/TimesTravelCTV/assets/prompt4.js');
+  const bh = read(__pRepo("src", "views", "BenchmarkHub.js"));
+  const p4 = read(__pRepo("assets", "prompt4.js"));
   assert.doesNotMatch(bh, /Bạn có muốn bổ sung ảnh vào album không/);
   assert.match(bh, /Đang kiểm tra giá…/);
   assert.match(bh, /tt-sheet-mirror-wrap/);

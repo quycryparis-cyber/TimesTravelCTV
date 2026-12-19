@@ -30,7 +30,8 @@ export const ADMIN_PERMISSION_KEYS = Object.freeze([
   'ai_email_connect',
   'manage_requests',
   'manage_sales_duty',
-  'manage_ctv_vouchers'
+  'manage_ctv_vouchers',
+  'manage_voucher_catalog'
 ]);
 
 const enc = new TextEncoder();

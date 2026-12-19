@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,7 +7,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const ROOT = path.resolve(__dirname, '..');
-const { Window } = require(path.join(ROOT, '_work', 'tools', 'node_modules', 'happy-dom'));
+const { Window } = require(__pWork('tools', 'node_modules', 'happy-dom'));
 
 async function loadTableAutoFit() {
   return import(pathToFileURL(path.join(ROOT, 'src', 'utils', 'tableAutoFit.js')).href);

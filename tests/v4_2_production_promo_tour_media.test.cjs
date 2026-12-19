@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,8 +10,8 @@ function cell(text, number = null) {
 }
 
 test('v4.2 Silk Path Grand Huế: TEXT_BENEFIT cells & vertical merges D21:D23 / D24:D25 preserve full Vietnamese text without VND/room/night', async () => {
-  const parserSrc = fs.readFileSync('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/Parser.gs', 'utf8');
-  const syncSrc = fs.readFileSync('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/SyncEngine.gs', 'utf8');
+  const parserSrc = fs.readFileSync(__pWork("RC6", "SOURCE-PRIVATE", "gas", "Parser.gs"), 'utf8');
+  const syncSrc = fs.readFileSync(__pWork("RC6", "SOURCE-PRIVATE", "gas", "SyncEngine.gs"), 'utf8');
   const mod = { exports: {} };
   const ctx = {
     module: mod,
@@ -115,32 +116,32 @@ test('v4.2 Tour/Ticket thumbnails, uploadWebMedia & 2-way hotel metadata sync wi
   assert.equal(normalizeMediaUrl('https://drive.google.com/uc?export=view&id=xyz789'), 'https://lh3.googleusercontent.com/d/xyz789=w1200');
   assert.equal(normalizeMediaUrl('https://drive.google.com/thumbnail?id=thumb999&sz=w1000'), 'https://lh3.googleusercontent.com/d/thumb999=w1200');
 
-  const merged = fs.readFileSync('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs', 'utf8');
+  const merged = fs.readFileSync(__pWork("RC6", "SOURCE-PRIVATE", "gas", "MergedCode.gs"), 'utf8');
   assert.ok(merged.includes("action==='uploadWebMedia'"), 'MergedCode must include uploadWebMedia Drive uploader');
   assert.ok(merged.includes('SETUP_PRODUCTION_SHEET_NOW'), 'MergedCode must include SETUP_PRODUCTION_SHEET_NOW');
   assert.ok(merged.includes('SUNWORLD'), 'parseTicketsFromSheet must scan VÉ SUNWORLD & VÉ VIN');
   assert.ok(merged.includes('metaEdits'), 'writeBackHotelToSheet_ must support 5 metadata edits');
   new Function(merged);
 
-  const p4 = fs.readFileSync('d:/TimesTravelCTV/assets/prompt4.js', 'utf8');
+  const p4 = fs.readFileSync(__pRepo("assets", "prompt4.js"), 'utf8');
   assert.ok(p4.includes('priceEdits:changes'), 'openHotelEditDialog must send priceEdits matching WebAppApi.gs');
   assert.ok(p4.includes('bookingPeriod'), 'openHotelEditDialog must edit bookingPeriod & stayPeriod');
 
-  const ds = fs.readFileSync('d:/TimesTravelCTV/src/views/DesignStudio.js', 'utf8');
+  const ds = fs.readFileSync(__pRepo("src", "views", "DesignStudio.js"), 'utf8');
   assert.ok(ds.includes('Ảnh bìa vé vui chơi (Thumbnail)'), 'Tickets tab must support thumbnail upload');
 
-  const ver = JSON.parse(fs.readFileSync('d:/TimesTravelCTV/version.json', 'utf8'));
+  const ver = JSON.parse(fs.readFileSync(__pRepo("version.json"), 'utf8'));
   assert.match(ver.version, /^(?:4\.(?:[2-9]|\d{2,})|[56]\.\d+)\.0$/);
-  const sw = fs.readFileSync('d:/TimesTravelCTV/sw.js', 'utf8');
+  const sw = fs.readFileSync(__pRepo("sw.js"), 'utf8');
   assert.match(sw, /v(?:4\.(?:[2-9]|\d{2,})|[56]\.\d+)-pro-1/);
 });
 
 test('v4.2 Mobile Declutter, WCAG Contrast, Strict Auth Gate Lock, Open Tours & SunWorld/VinWonders Parser', () => {
-  const html = fs.readFileSync('d:/TimesTravelCTV/index.html', 'utf8');
-  const css = fs.readFileSync('d:/TimesTravelCTV/assets/prompt4.css', 'utf8');
-  const p5 = fs.readFileSync('d:/TimesTravelCTV/assets/pilot5.js', 'utf8');
-  const bh = fs.readFileSync('d:/TimesTravelCTV/src/views/BenchmarkHub.js', 'utf8');
-  const ds = fs.readFileSync('d:/TimesTravelCTV/src/views/DesignStudio.js', 'utf8');
+  const html = fs.readFileSync(__pRepo("index.html"), 'utf8');
+  const css = fs.readFileSync(__pRepo("assets", "prompt4.css"), 'utf8');
+  const p5 = fs.readFileSync(__pRepo("assets", "pilot5.js"), 'utf8');
+  const bh = fs.readFileSync(__pRepo("src", "views", "BenchmarkHub.js"), 'utf8');
+  const ds = fs.readFileSync(__pRepo("src", "views", "DesignStudio.js"), 'utf8');
 
   // Strict Login Gate lock
   assert.ok(p5.includes('gateUserInteracting'), 'pilot5.js must lock gate when user interacts with tabs/inputs');

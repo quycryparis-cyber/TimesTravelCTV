@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,9 +7,9 @@ const fs = require('node:fs');
 const read = p => fs.readFileSync(p, 'utf8');
 
 test('v3.3 UI: 3-column regional hotel directory matrix (North/Central/South), header Home button & single-row Danh mục KS tab', () => {
-  const html = read('d:/TimesTravelCTV/index.html');
-  const p4 = read('d:/TimesTravelCTV/assets/prompt4.js');
-  const css = read('d:/TimesTravelCTV/assets/prompt4.css');
+  const html = read(__pRepo("index.html"));
+  const p4 = read(__pRepo("assets", "prompt4.js"));
+  const css = read(__pRepo("assets", "prompt4.css"));
 
   // Header always-visible Home button + single-row nav with Danh mục KS
   assert.match(html, /id="mast-home-btn"[^>]*>Trang chủ<\/button>/);
@@ -29,8 +30,8 @@ test('v3.3 UI: 3-column regional hotel directory matrix (North/Central/South), h
 });
 
 test('v3.3 Nightly Quote: per-1-room-per-night rate on every night row and multiplied total at bottom for 2 rooms x 3 nights', async () => {
-  const { quoteStay, quoteText } = await import('file:///d:/TimesTravelCTV/src/PricingEngine.js');
-  const p4 = read('d:/TimesTravelCTV/assets/prompt4.js');
+  const { quoteStay, quoteText } = await import(__pUrl("src", "PricingEngine.js"));
+  const p4 = read(__pRepo("assets", "prompt4.js"));
 
   assert.match(p4, /Đơn giá \/ 1 phòng \/ đêm/);
   assert.match(p4, /Đơn giá \/ 1 villa \/ đêm/);
@@ -81,8 +82,8 @@ test('v3.3 Nightly Quote: per-1-room-per-night rate on every night row and multi
 });
 
 test('v3.3 PWA Auto-Update: controllerchange reload & visibility update check + sw.js v3.3-pro-1', () => {
-  const pwa = read('d:/TimesTravelCTV/assets/pwa.js');
-  const sw = read('d:/TimesTravelCTV/sw.js');
+  const pwa = read(__pRepo("assets", "pwa.js"));
+  const sw = read(__pRepo("sw.js"));
   // v4.10: controllerchange auto-reload removed to prevent mid-session reloads; updates use mandatory 1-button version.json popup + reg.update()
   assert.match(pwa, /showForceUpdateModal/);
   assert.match(pwa, /reg\.update\(\)/);

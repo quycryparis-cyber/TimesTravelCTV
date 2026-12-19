@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -163,7 +164,7 @@ test('v5.0 Đợt 1 — Mục 10 & 13: Meliá Vinpearl HP separates Package 01 (
 });
 
 test('v5.0 Đợt 1 — MergedCode.gs syntax & targeted sync helper present', () => {
-  const gs = fs.readFileSync(path.join(__dirname, '..', '_work', 'RC6', 'SOURCE-PRIVATE', 'gas', 'MergedCode.gs'), 'utf8');
+  const gs = fs.readFileSync(__pWork('RC6', 'SOURCE-PRIVATE', 'gas', 'MergedCode.gs'), 'utf8');
   assert.doesNotThrow(() => new Function(gs), 'MergedCode.gs must pass V8 syntax validation');
   assert.ok(gs.includes('function SYNC_TARGETED_HOTELS_V5'), 'Targeted 45-hotel sync function must be present');
   assert.ok(gs.includes('explicitSurchargeCol'), 'Surcharge column guard must be present in MergedCode.gs');

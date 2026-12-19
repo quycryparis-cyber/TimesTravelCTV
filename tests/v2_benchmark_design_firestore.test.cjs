@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -74,7 +75,7 @@ test('v2.0: BenchmarkHub CTV markup (+100k..+500k) updates rate tables and custo
 });
 
 test('v2.0: GmailDealWatcher manual mode filters spam, catches Stop Sales & Hot Deals, redacts NET/emails', () => {
-  const gwPath = path.join(ROOT, '_work/RC6/SOURCE-PRIVATE/gas/GmailDealWatcher.gs');
+  const gwPath = __pWork("RC6", "SOURCE-PRIVATE", "gas", "GmailDealWatcher.gs");
   if (!fs.existsSync(gwPath)) return;
   const ctx = vm.createContext({ Date });
   vm.runInContext(fs.readFileSync(gwPath, 'utf8'), ctx);

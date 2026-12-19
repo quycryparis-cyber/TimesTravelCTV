@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,7 +9,7 @@ const { pathToFileURL } = require('node:url');
 
 let Window;
 try {
-  ({ Window } = require(path.join(__dirname, '..', '_work', 'tools', 'node_modules', 'happy-dom')));
+  ({ Window } = require(__pWork('tools', 'node_modules', 'happy-dom')));
 } catch (_) {
   ({ Window } = require('happy-dom'));
 }
@@ -217,7 +218,7 @@ test('v5.4 [3/4]: Interactive openClientQuoteModal recalculates dates live, pres
 
 test('v5.5 [4/5]: Vietnamese written dates ("01 tháng 09 đến 31 tháng 12 và 1 tháng 6 đến 31 tháng 8") + 4-tier year inference in PricingEngine & Parser.gs', async () => {
   const { normalizeViDateText, resolveRoomRatesForStay } = await importEsm('src/PricingEngine.js');
-  const parser = require('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/Parser.gs');
+  const parser = require(__pWork("RC6", "SOURCE-PRIVATE", "gas", "Parser.gs"));
 
   assert.equal(
     normalizeViDateText('01 tháng 09 đến 31 tháng 12 và 1 tháng 6 đến 31 tháng 8'),

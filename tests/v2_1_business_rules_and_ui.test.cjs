@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -121,7 +122,7 @@ test('v2.1: Search & suggestCatalog show ALL 27+ provinces (not capped at 4) and
 });
 
 test('v2.1: Universal AI Webhook (aiPublishDeal) rejects unauthorized key and accepts valid key', () => {
-  const gasDir = path.join(ROOT, '_work/RC6/SOURCE-PRIVATE/gas');
+  const gasDir = __pWork("RC6", "SOURCE-PRIVATE", "gas");
   if (!fs.existsSync(gasDir)) return;
   const secretKey = 'TTAI_valid_webhook_secret_key_12345678';
   const props = new Map([

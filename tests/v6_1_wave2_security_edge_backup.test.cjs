@@ -1,3 +1,4 @@
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -329,7 +330,7 @@ test('v6.1 Wave 2: Self-hosted Firebase Auth, strict CSP _headers, firestore.rul
   assert.ok(headers.includes('Cross-Origin-Opener-Policy: same-origin-allow-popups'));
   assert.ok(headers.includes('https://docs.google.com'));
 
-  const rulesPath = path.join(ROOT, '_work/RC6/SOURCE-PRIVATE/firebase/firestore.rules');
+  const rulesPath = __pWork("RC6", "SOURCE-PRIVATE", "firebase", "firestore.rules");
   if (fs.existsSync(rulesPath)) {
     const rules = fs.readFileSync(rulesPath, 'utf8');
     assert.ok(rules.includes('match /portal_private/{docId}'), 'SEC-3 private directory rule must exist');
@@ -338,7 +339,7 @@ test('v6.1 Wave 2: Self-hosted Firebase Auth, strict CSP _headers, firestore.rul
     assert.ok(rules.includes("allow get: if isSignedIn() && docId in ['index', 'stamp'];"), 'SEC-1 must require auth on portal_vault meta');
   }
 
-  const backupScript = path.join(ROOT, '_work/RC6/SOURCE-PRIVATE/backup/export_firestore_backup.mjs');
+  const backupScript = __pWork("RC6", "SOURCE-PRIVATE", "backup", "export_firestore_backup.mjs");
   if (fs.existsSync(backupScript)) {
     const { evaluateBackupIntegrity } = await import('file:///' + backupScript.replace(/\\/g, '/'));
     assert.equal(evaluateBackupIntegrity({ hotelCount: 320, prevHotelCount: 319 }).ok, true);
@@ -346,7 +347,7 @@ test('v6.1 Wave 2: Self-hosted Firebase Auth, strict CSP _headers, firestore.rul
     assert.equal(evaluateBackupIntegrity({ hotelCount: 305, prevHotelCount: 370 }).ok, false, 'Must abort if drop > 15%');
   }
 
-  const bridgePath = path.join(ROOT, '_work/RC6/SOURCE-PRIVATE/redirect-bridge/index.html');
+  const bridgePath = __pWork("RC6", "SOURCE-PRIVATE", "redirect-bridge", "index.html");
   if (fs.existsSync(bridgePath)) {
     const html = fs.readFileSync(bridgePath, 'utf8');
     assert.ok(html.length < 4096, 'Redirect bridge must be under 4KB');

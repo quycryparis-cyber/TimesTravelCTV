@@ -1,11 +1,12 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
 
-const gasDir = 'd:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas';
+const gasDir = __pWork("RC6", "SOURCE-PRIVATE", "gas");
 const sha256 = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 
 function mockSheet(name, gid, grid) {

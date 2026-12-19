@@ -1,3 +1,4 @@
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -155,7 +156,7 @@ test('v6.0 Wave 1: Pre-bundled Zero-CDN vendors, SVG sprite, 0 zoom buttons & 3-
 });
 
 test('v6.0 Wave 1: GAS v6.3 MergedCode.gs contains Batched Parallel Drive API, lockHeaderRowSpan, 4-Gate Merger, Ticket Mirror v2 & Dynamic Allotment Index', () => {
-  const mergedPath = path.join(ROOT, '_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs');
+  const mergedPath = __pWork("RC6", "SOURCE-PRIVATE", "gas", "MergedCode.gs");
   if (!fs.existsSync(mergedPath)) return;
   const gas = fs.readFileSync(mergedPath, 'utf8');
   assert.ok(gas.includes('fetchDriveBatchParallel_'), 'Parallel Drive API v3 BFS must be present');

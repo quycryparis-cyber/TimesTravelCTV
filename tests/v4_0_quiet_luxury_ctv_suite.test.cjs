@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,10 +8,10 @@ const vm = require('node:vm');
 const read = p => fs.readFileSync(p, 'utf8');
 
 test('v4.0 Quiet Luxury Brand & QTV Theme Customizer: #133C31 emerald, #C47B5B copper, #A65E42 terracotta, times travel. wordmark, no pink mast logo', () => {
-  const html = read('d:/TimesTravelCTV/index.html');
-  const css = read('d:/TimesTravelCTV/assets/prompt4.css');
-  const ds = read('d:/TimesTravelCTV/src/views/DesignStudio.js');
-  const p4 = read('d:/TimesTravelCTV/assets/prompt4.js');
+  const html = read(__pRepo("index.html"));
+  const css = read(__pRepo("assets", "prompt4.css"));
+  const ds = read(__pRepo("src", "views", "DesignStudio.js"));
+  const p4 = read(__pRepo("assets", "prompt4.js"));
 
   assert.match(html, /meta name="times-release" content="v4\.\d+-pro"/);
   assert.match(html, /meta name="theme-color" content="#133C31"/);
@@ -36,11 +37,11 @@ test('v4.0 Quiet Luxury Brand & QTV Theme Customizer: #133C31 emerald, #C47B5B c
 });
 
 test('v4.0 Forced Version Sync (PWA) & iPhone Detail Hang Fix: uncloseable 1-button popup + version.json uncached + vaultKey resolution', async () => {
-  const ver = JSON.parse(read('d:/TimesTravelCTV/version.json'));
-  const pwa = read('d:/TimesTravelCTV/assets/pwa.js');
-  const sw = read('d:/TimesTravelCTV/sw.js');
-  const pd = read('d:/TimesTravelCTV/src/PortalData.js');
-  const bh = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
+  const ver = JSON.parse(read(__pRepo("version.json")));
+  const pwa = read(__pRepo("assets", "pwa.js"));
+  const sw = read(__pRepo("sw.js"));
+  const pd = read(__pRepo("src", "PortalData.js"));
+  const bh = read(__pRepo("src", "views", "BenchmarkHub.js"));
 
   assert.match(ver.version, /^[456]\.\d+\.\d+$/);
   assert.match(pwa, /const APP_VERSION='[456]\.\d+\.\d+'/);
@@ -60,7 +61,7 @@ test('v4.0 Forced Version Sync (PWA) & iPhone Detail Hang Fix: uncloseable 1-but
 
 test('v4.0 CTV Tools: Client Quote hides CTV price, 4 Facebook Templates, Push Bonus & Milestone Progress (anti-split-booking)', async () => {
   const { buildClientQuoteText, FB_TEMPLATES, buildFbPostText, matchingProductBonuses, computeMilestoneProgress } =
-    await import('file:///d:/TimesTravelCTV/src/views/CtvTools.js');
+    await import(__pUrl("src", "views", "CtvTools.js"));
 
   const hotel = { id: 'h1', hotelName: 'SHILLA MONOGRAM QUANGNAM DANANG 5*', province: 'Đà Nẵng', stars: 5, minPrice: 3200000 };
   const detail = {
@@ -117,9 +118,9 @@ test('v4.0 CTV Tools: Client Quote hides CTV price, 4 Facebook Templates, Push B
 });
 
 test('v4.0 PDF 6-Page Spec: Favorites store (guest + account), change detection & "Muốn Times làm gì cho bạn?" routing/idempotency', async () => {
-  const { createCtvStore, FAVORITE_COPY } = await import('file:///d:/TimesTravelCTV/src/views/CtvHub.js');
+  const { createCtvStore, FAVORITE_COPY } = await import(__pUrl("src", "views", "CtvHub.js"));
   const { SUPPORT_PRIMARY_TYPES, SUPPORT_EXTRA_TYPES, routeSupportOwner, makeIdempotencyKey, buildSuccessMessage } =
-    await import('file:///d:/TimesTravelCTV/src/views/SupportIntake.js');
+    await import(__pUrl("src", "views", "SupportIntake.js"));
 
   // Exact copy from PDF 2.2
   assert.equal(FAVORITE_COPY.empty, 'Thả tim khách sạn bạn hay xem, Times sẽ giúp bạn theo dõi cập nhật nhé.');
@@ -163,9 +164,9 @@ test('v4.0 PDF 6-Page Spec: Favorites store (guest + account), change detection 
 });
 
 test('v4.0 Tickets, Flights, 5 Sheet Metadata Rows, MergedCode v4.0 & Zero Emojis', () => {
-  const html = read('d:/TimesTravelCTV/index.html');
-  const bh = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
-  const merged = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs');
+  const html = read(__pRepo("index.html"));
+  const bh = read(__pRepo("src", "views", "BenchmarkHub.js"));
+  const merged = read(__pWork("RC6", "SOURCE-PRIVATE", "gas", "MergedCode.gs"));
 
   new vm.Script(merged, { filename: 'MergedCode.gs' });
   assert.match(merged, /const version='v4\.\d+-pro-331'/);
@@ -191,14 +192,14 @@ test('v4.0 Tickets, Flights, 5 Sheet Metadata Rows, MergedCode v4.0 & Zero Emoji
   // Zero emojis across all new v4.0 public files
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/u;
   for (const f of [
-    'd:/TimesTravelCTV/index.html',
-    'd:/TimesTravelCTV/assets/pwa.js',
-    'd:/TimesTravelCTV/assets/prompt4.js',
-    'd:/TimesTravelCTV/src/views/BenchmarkHub.js',
-    'd:/TimesTravelCTV/src/views/DesignStudio.js',
-    'd:/TimesTravelCTV/src/views/CtvTools.js',
-    'd:/TimesTravelCTV/src/views/CtvHub.js',
-    'd:/TimesTravelCTV/src/views/SupportIntake.js'
+    __pRepo("index.html"),
+    __pRepo("assets", "pwa.js"),
+    __pRepo("assets", "prompt4.js"),
+    __pRepo("src", "views", "BenchmarkHub.js"),
+    __pRepo("src", "views", "DesignStudio.js"),
+    __pRepo("src", "views", "CtvTools.js"),
+    __pRepo("src", "views", "CtvHub.js"),
+    __pRepo("src", "views", "SupportIntake.js")
   ]) {
     assert.equal(emojiRe.test(read(f)), false, `Disallowed emoji found in ${f}`);
   }

@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -54,7 +55,7 @@ test('v2.2: Email-only Super Admin (book.timestravel@gmail.com) + 8 granular per
   await assert.rejects(() => client.deleteAdminRecord('book.timestravel@gmail.com', 'tok'), /SUPER_ADMIN_IMMUTABLE/);
   await assert.rejects(() => client.saveAdminRecord({ email: 'book.timestravel@gmail.com' }, 'tok'), /SUPER_ADMIN_IMMUTABLE/);
 
-  const rulesPath = path.join(ROOT, '_work/RC6/SOURCE-PRIVATE/firebase/firestore.rules');
+  const rulesPath = __pWork("RC6", "SOURCE-PRIVATE", "firebase", "firestore.rules");
   if (fs.existsSync(rulesPath)) {
     const rules = fs.readFileSync(rulesPath, 'utf8');
     assert.ok(rules.includes("authEmail() == 'book.timestravel@gmail.com'"), 'Firestore rules must pin Super Admin');

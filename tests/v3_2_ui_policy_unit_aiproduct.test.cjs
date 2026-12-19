@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,9 +8,9 @@ const vm = require('node:vm');
 const read = p => fs.readFileSync(p, 'utf8');
 
 test('v3.2 UI: single-row nav, Quỹ phòng without /Commit, Commit/Voucher without Top Account, Company Strip & Contact Modal', () => {
-  const html = read('d:/TimesTravelCTV/index.html');
-  const hub = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
-  const ds = read('d:/TimesTravelCTV/src/views/DesignStudio.js');
+  const html = read(__pRepo("index.html"));
+  const hub = read(__pRepo("src", "views", "BenchmarkHub.js"));
+  const ds = read(__pRepo("src", "views", "DesignStudio.js"));
 
   assert.match(html, /class="p4nav tt-single-nav"/);
   assert.match(html, /data-hub-tab="hotels"[^>]*><span>Khách sạn<\/span>/);
@@ -41,7 +42,7 @@ test('v3.2 UI: single-row nav, Quỹ phòng without /Commit, Commit/Voucher with
 });
 
 test('v3.2 CSS: 2-row desktop stay form & horizontal-only freeze pane on column 1', () => {
-  const css = read('d:/TimesTravelCTV/assets/prompt4.css');
+  const css = read(__pRepo("assets", "prompt4.css"));
   assert.match(css, /\.prompt4 \.search-body \.fields > \.guest-choice\{grid-column:1 \/ 3!important;grid-row:2!important/);
   assert.match(css, /\.prompt4 \.p4table th:first-child,\s*\.prompt4 \.p4table td:first-child\{[\s\S]*?position:sticky!important;\s*left:0!important;\s*top:auto!important;/);
   assert.match(css, /\.tt-sticky-backbar\{[\s\S]*?position:sticky;/);
@@ -49,22 +50,22 @@ test('v3.2 CSS: 2-row desktop stay form & horizontal-only freeze pane on column 
 });
 
 test('v3.2 Fast Login: parallel Firestore lookup, optimistic session hint & no redundant forceRefresh on signIn', () => {
-  const p5 = read('d:/TimesTravelCTV/assets/pilot5.js');
-  const rc = read('d:/TimesTravelCTV/src/RequestClient.js');
+  const p5 = read(__pRepo("assets", "pilot5.js"));
+  const rc = read(__pRepo("src", "RequestClient.js"));
   assert.match(p5, /SESSION_HINT_KEY='tt_fb_session_hint_v1'/);
   assert.match(p5, /Promise\.all\(\[\s*fsAdminClient\.getAdminRecord/);
   assert.match(rc, /if\(!target\|\|this\._appliedRemember===wantLocal\)return;/);
 });
 
 test('v3.2 Directory: 20 staff members synced in DEFAULT_COMPANY_DIRECTORY', async () => {
-  const mod = await import('file:///d:/TimesTravelCTV/src/FirestoreCatalog.js');
+  const mod = await import(__pUrl("src", "FirestoreCatalog.js"));
   assert.equal(mod.DEFAULT_COMPANY_DIRECTORY.hotline, '0969.024.222');
   assert.equal(mod.DEFAULT_COMPANY_DIRECTORY.staff.length, 20);
   assert.equal(mod.DEFAULT_COMPANY_DIRECTORY.staff[0].name, 'Mai Khánh Linh');
 });
 
 test('v3.2 Parser.gs: joins multi-column policy rows into single bullets, auto-detects Villa/Room units & smart default occupancy', () => {
-  const parserSrc = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/Parser.gs');
+  const parserSrc = read(__pWork("RC6", "SOURCE-PRIVATE", "gas", "Parser.gs"));
   const box = { console };
   vm.createContext(box);
   vm.runInContext(parserSrc, box, { filename: 'Parser.gs' });
@@ -115,13 +116,13 @@ test('v3.2 Parser.gs: joins multi-column policy rows into single bullets, auto-d
 });
 
 test('v3.2 MergedCode.gs & AI-Product-V2-Build54-Sync.md: syntax-clean, webhook endpoint present, zero leaked secrets', () => {
-  const merged = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs');
+  const merged = read(__pWork("RC6", "SOURCE-PRIVATE", "gas", "MergedCode.gs"));
   new vm.Script(merged, { filename: 'MergedCode.gs' });
   assert.match(merged, /action==='aiProductSyncTab'/);
   assert.match(merged, /extractDriveAlbumPhotos_/);
   assert.match(merged, /parseCompanyDirectory/);
 
-  const b54 = read('d:/TimesTravelCTV/_work/AI-Product-V2-Build54-Sync.md');
+  const b54 = read(__pWork("AI-Product-V2-Build54-Sync.md"));
   assert.match(b54, /getActiveNationalSpreadsheetId_/);
   assert.match(b54, /notifyPortalSyncAfterCommit_/);
   assert.match(b54, /ttInferStandardUnit_/);

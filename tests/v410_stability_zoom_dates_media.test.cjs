@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,10 +8,10 @@ const vm = require('node:vm');
 const read = p => fs.readFileSync(p, 'utf8');
 
 test('v4.10 Stability & Session-Only Login: no visibilitychange refresh/reload, sessionStorage & browserSessionPersistence enforced', () => {
-  const p4 = read('d:/TimesTravelCTV/assets/prompt4.js');
-  const pwa = read('d:/TimesTravelCTV/assets/pwa.js');
-  const p5 = read('d:/TimesTravelCTV/assets/pilot5.js');
-  const rc = read('d:/TimesTravelCTV/src/RequestClient.js');
+  const p4 = read(__pRepo("assets", "prompt4.js"));
+  const pwa = read(__pRepo("assets", "pwa.js"));
+  const p5 = read(__pRepo("assets", "pilot5.js"));
+  const rc = read(__pRepo("src", "RequestClient.js"));
 
   // Never trigger DOM-destroying refresh() on visibilitychange or 20s polling
   assert.doesNotMatch(p4, /visibilitychange',\(\)=>\{if\(document\.visibilityState==='visible'\)refresh\(\);\}\)/);
@@ -29,8 +30,8 @@ test('v4.10 Stability & Session-Only Login: no visibilitychange refresh/reload, 
 });
 
 test('v4.10->v5.2 Ticket/Flight Search Hide, Native 1:1 Mirror & Clean 2-Tab Bar', () => {
-  const css = read('d:/TimesTravelCTV/assets/prompt4.css');
-  const bh = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
+  const css = read(__pRepo("assets", "prompt4.css"));
+  const bh = read(__pRepo("src", "views", "BenchmarkHub.js"));
 
   // v5.2.0: Fullscreen modal & Xem toàn bảng giá removed in favor of inline True 1:1 Mirror Engine
   assert.match(bh, /renderSheetMirrorTable/);
@@ -47,7 +48,7 @@ test('v4.10->v5.2 Ticket/Flight Search Hide, Native 1:1 Mirror & Clean 2-Tab Bar
 
 test('v4.10 Angel Beach (01/09 - 31/12 under HỢP ĐỒNG 2026) & =HYPERLINK() album extraction in Parser.gs + PricingEngine.js + SyncEngine.gs', async () => {
   // 1. Parser.gs structuredPeriod inherits year 2026 / 2027 for year-less dd/mm - dd/mm
-  const parser = require('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/Parser.gs');
+  const parser = require(__pWork("RC6", "SOURCE-PRIVATE", "gas", "Parser.gs"));
   const sp2026 = parser.structuredPeriod(['01/09 – 31/12'], 2026);
   assert.deepEqual(sp2026.periods, [{ from: '2026-09-01', to: '2026-12-31', conflict: false }]);
 
@@ -58,7 +59,7 @@ test('v4.10 Angel Beach (01/09 - 31/12 under HỢP ĐỒNG 2026) & =HYPERLINK() 
   ]);
 
   // 2. PricingEngine.js quotes Angel Beach on 2026-12-24 even on legacy empty-period JSON + flags holiday surcharge note!
-  const { quoteStay } = await import('file:///d:/TimesTravelCTV/src/PricingEngine.js');
+  const { quoteStay } = await import(__pUrl("src", "PricingEngine.js"));
   const angelMock = {
     id: '548b4915dd309337799865478f436373',
     hotelName: 'ANGEL BEACH HOTEL 4*',
@@ -88,10 +89,10 @@ test('v4.10 Angel Beach (01/09 - 31/12 under HỢP ĐỒNG 2026) & =HYPERLINK() 
   assert.ok(q.offers[0].surcharges.some(s => /250,000/.test(s)), 'Holiday surcharge note must be attached');
 
   // 3. SyncEngine.gs reads =HYPERLINK() formulas for Album URLs & MergedCode.gs compiles cleanly
-  const syncSrc = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/SyncEngine.gs');
+  const syncSrc = read(__pWork("RC6", "SOURCE-PRIVATE", "gas", "SyncEngine.gs"));
   assert.ok(syncSrc.includes('HYPERLINK'), 'SyncEngine must parse =HYPERLINK() formulas');
   assert.match(syncSrc, /topRng\.getFormulas\(\)/);
-  const merged = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs');
+  const merged = read(__pWork("RC6", "SOURCE-PRIVATE", "gas", "MergedCode.gs"));
   new vm.Script(merged, { filename: 'MergedCode.gs' });
   assert.match(merged, /function SYNC_V52_SPOT_CHECK_NOW\(\)/);
 });

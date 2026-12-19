@@ -1,4 +1,5 @@
 'use strict';
+const { resolveRepo: __pRepo, resolveWork: __pWork, repoFileUrl: __pUrl, loadHappyDom: __pHappyDom } = require('./_portable.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,7 +14,7 @@ test('v4.1 AllotmentEngine: Prince contract, Marriott lock 1687733 anti-double-c
     mergeAllotmentAndLocks,
     evaluateMultiNightStay,
     sanitizeAllotmentExport
-  } = await import('file:///d:/TimesTravelCTV/src/AllotmentEngine.js');
+  } = await import(__pUrl("src", "AllotmentEngine.js"));
 
   assert.equal(PILOT_HOTEL_MAP.PRC.hotelId, 'c4ab9a9d2e6379ac459745aa02d9336e');
   assert.equal(PILOT_HOTEL_MAP.MNN.hotelId, 'e078b422134e7d3b2203b0c863137ff7');
@@ -89,9 +90,9 @@ test('v4.1 AllotmentEngine: Prince contract, Marriott lock 1687733 anti-double-c
 });
 
 test('v4.1 MergedCode.gs & Sales-Only Web Gate: AllotmentSync wired, Dream Dragon column aliases supported, hidden from CTVs', () => {
-  const merged = read('d:/TimesTravelCTV/_work/RC6/SOURCE-PRIVATE/gas/MergedCode.gs');
-  const bh = read('d:/TimesTravelCTV/src/views/BenchmarkHub.js');
-  const p4 = read('d:/TimesTravelCTV/assets/prompt4.js');
+  const merged = read(__pWork("RC6", "SOURCE-PRIVATE", "gas", "MergedCode.gs"));
+  const bh = read(__pRepo("src", "views", "BenchmarkHub.js"));
+  const p4 = read(__pRepo("assets", "prompt4.js"));
 
   new vm.Script(merged, { filename: 'MergedCode.gs' });
   assert.match(merged, /const version='v4\.[1-9]-pro-331'/);
