@@ -1,0 +1,452 @@
+/**
+ * Times Travel CTV v6.8 — Personal CTV Registration Gateway (functions/api/ctv-register.js)
+ * - Verifies caller Firebase ID Token (RS256) + OTP proof token (otpProofToken or fallbackToken)
+ * - 3 strict branches:
+ *   (a) Valid active staffCode -> APPROVED immediately, binds referredBySales* & assignedSales*,
+ *       initializes portal_ctv_rewards/{uid} (0 pts, SILVER), creates portal_sales_rewards/sales_act_{uid}
+ *       (amountVnd: 0, configured: false, status: 'PENDING_CONFIG'), syncs Custom Claims, sets 90-day tt_ctv_sess cookie
+ *   (b) Empty staffCode -> PENDING_APPROVAL, clears any stale tt_ctv_sess cookie with Max-Age=0
+ *   (c) Invalid or departed staffCode (e.g. DDOMICE) -> HTTP 400 INVALID_STAFF_CODE
+ * - Idempotent retry for "Half-Registered Orphan CTV": NEVER overwrites existing referredBy* or points!
+ */
+import {
+  SESSION_TTL_SEC,
+  normalizeVnPhone,
+  isValidVnPhone,
+  verifyFirebaseIdTokenEdge,
+  verifyHmacToken,
+  timingSafeEqualStr,
+  getCachedGoogleSaAccessToken,
+  parseFirestoreDoc,
+  toFirestoreValue,
+  parseCtvCodesConfig,
+  signHmacToken,
+  buildSessionCookieHeader,
+  isAllowedOrigin,
+  jsonResponse
+} from '../_lib/edgeAuth.js';
+import {
+  computeOtpTargetHash,
+  lookupStaffCodeEdge
+} from './ctv-otp.js';
+
+function getOtpSecret(env) {
+  return String(env?.OTP_HMAC_SECRET || env?.SESSION_HMAC_SECRET || env?.FB_SA_PRIVATE_KEY || '');
+}
+
+function buildUpdateMaskQuery(keys) {
+  return keys.map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+}
+
+function toFsDocBody(obj) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) fields[k] = toFirestoreValue(v);
+  }
+  return { fields };
+}
+
+export async function onRequestOptions(context) {
+  const { request, env } = context || {};
+  const origin = request?.headers?.get('Origin') || '';
+  if (origin && !isAllowedOrigin(origin, env)) {
+    return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
+  }
+  const headers = origin
+    ? {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Credentials': 'true',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        Vary: 'Origin'
+      }
+    : {};
+  return new Response(null, { status: 204, headers });
+}
+
+export async function onRequestPost(context) {
+  const { request, env } = context;
+  const fetcher = context.fetcher || fetch;
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
+  }
+
+  // 1. Verify Firebase ID Token (RS256)
+  const authHdr = request.headers.get('Authorization') || '';
+  const idToken = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+  if (!idToken) {
+    return jsonResponse({ ok: false, error: 'AUTH_REQUIRED' }, 401);
+  }
+
+  const projectId = String(env?.FB_PROJECT_ID || env?.FIREBASE_PROJECT_ID || 'timestravelctv');
+  const verified = await verifyFirebaseIdTokenEdge(idToken, projectId, fetcher);
+  if (!verified || !verified.uid || !verified.email) {
+    return jsonResponse({ ok: false, error: 'INVALID_ID_TOKEN' }, 401);
+  }
+
+  const uid = String(verified.uid).trim();
+  const email = String(verified.email).trim().toLowerCase();
+  if (body.email && String(body.email).trim().toLowerCase() !== email) {
+    return jsonResponse({ ok: false, error: 'EMAIL_MISMATCH', message: 'Email đăng ký không khớp tài khoản đăng nhập.' }, 403);
+  }
+
+  // 2. Verify OTP proof token or fallback token
+  const otpSecret = getOtpSecret(env);
+  if (!otpSecret) {
+    return jsonResponse({ ok: false, error: 'OTP_SECRET_NOT_CONFIGURED' }, 503);
+  }
+  const nowMs = Number(context.nowMs || Date.now());
+  const nowSec = Math.floor(nowMs / 1000);
+  const nowIso = new Date(nowMs).toISOString();
+
+  const rawProofToken = String(body.otpProofToken || body.fallbackToken || '').trim();
+  const proof = rawProofToken ? await verifyHmacToken(rawProofToken, otpSecret, nowSec) : null;
+  const isOtpProof = Boolean(proof && proof.typ === 'otp_proof' && proof.verified === true);
+  const isFallbackProof = Boolean(proof && proof.typ === 'otp_fallback' && proof.manualVerify === true);
+  if (!isOtpProof && !isFallbackProof) {
+    return jsonResponse(
+      { ok: false, error: 'OTP_PROOF_REQUIRED', message: 'Phiên xác thực OTP không hợp lệ hoặc đã hết hạn.' },
+      401
+    );
+  }
+
+  const phone = normalizeVnPhone(body.phone || proof.phone || '');
+  if (!isValidVnPhone(phone)) {
+    return jsonResponse({ ok: false, error: 'INVALID_PHONE', message: 'Số điện thoại Việt Nam không hợp lệ.' }, 400);
+  }
+
+  const expectedTargetHash = await computeOtpTargetHash(email, phone);
+  if (!timingSafeEqualStr(String(proof.targetHash || ''), expectedTargetHash)) {
+    return jsonResponse(
+      { ok: false, error: 'OTP_TARGET_MISMATCH', message: 'Email hoặc SĐT không khớp với mã OTP đã xác thực.' },
+      401
+    );
+  }
+
+  const fullName = String(body.fullName || '').trim() || email.split('@')[0];
+  const area = String(body.area || '').trim().slice(0, 120);
+
+  // 3. Validate optional staffCode (Branch c: non-empty invalid/departed -> 400 INVALID_STAFF_CODE)
+  const hasExplicitStaffCode = Object.prototype.hasOwnProperty.call(body, 'staffCode');
+  const rawStaffCode = hasExplicitStaffCode
+    ? body.staffCode
+    : (Object.prototype.hasOwnProperty.call(body, 'inviteCode') ? body.inviteCode : (proof.staffCode || ''));
+
+  const staffLookup = await lookupStaffCodeEdge(rawStaffCode, env, fetcher, { allowSharedSignup: false });
+  if (!staffLookup.valid) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: staffLookup.error || 'INVALID_STAFF_CODE',
+        reason: staffLookup.reason || 'INVALID_STAFF_CODE',
+        message: staffLookup.message || 'Mã nhân viên không hợp lệ.'
+      },
+      400
+    );
+  }
+
+  if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+    return jsonResponse({ ok: false, error: 'EDGE_SA_NOT_CONFIGURED' }, 503);
+  }
+
+  const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
+  let saToken;
+  try {
+    saToken = await getCachedGoogleSaAccessToken(
+      env,
+      'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/identitytoolkit',
+      fetcher
+    );
+  } catch {
+    return jsonResponse({ ok: false, error: 'UPSTREAM_AUTH_FAILED' }, 503);
+  }
+
+  // 4. Read existing portal_ctv_accounts/{uid} for idempotent Orphan CTV retry & immutable referredBy*
+  let existingAccount = null;
+  try {
+    const getAccRes = await fetcher(`${fsBase}/portal_ctv_accounts/${encodeURIComponent(uid)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${saToken}` }
+    });
+    if (getAccRes.ok) {
+      existingAccount = parseFirestoreDoc(await getAccRes.json().catch(() => null));
+    } else if (getAccRes.status !== 404) {
+      return jsonResponse({ ok: false, error: 'UPSTREAM_READ_FAILED', upstreamStatus: getAccRes.status }, 503);
+    }
+  } catch {
+    return jsonResponse({ ok: false, error: 'UPSTREAM_READ_FAILED' }, 503);
+  }
+
+  const isIdempotentRetry = Boolean(existingAccount);
+  const existingApproved = String(existingAccount?.approvalStatus || '').trim().toUpperCase() === 'APPROVED';
+  const matchedStaff = staffLookup.staff || null;
+  const hasValidStaff = Boolean(staffLookup.code && (staffLookup.kind === 'STAFF_CODE' || staffLookup.kind === 'PERSONAL_INVITE'));
+
+  // Never overwrite existing referredBy* fields of an existing CTV!
+  const existingRefCode = String(existingAccount?.referredBySalesCode || '').trim();
+  const existingRefEmail = String(existingAccount?.referredBySalesEmail || '').trim().toLowerCase();
+  const existingRefName = String(existingAccount?.referredBySalesName || '').trim();
+  const existingAssignedEmail = String(existingAccount?.assignedSalesEmail || '').trim().toLowerCase();
+  const existingAssignedName = String(existingAccount?.assignedSalesName || '').trim();
+  const existingAssignedCode = String(existingAccount?.assignedSalesCode || '').trim();
+
+  const resolvedRefCode = existingRefCode || (hasValidStaff ? staffLookup.code : '');
+  const resolvedRefEmail = existingRefEmail || (matchedStaff?.email ? String(matchedStaff.email).toLowerCase() : '');
+  const resolvedRefName = existingRefName || (matchedStaff?.name || '');
+  const resolvedAssignedCode = existingAssignedCode || resolvedRefCode;
+  const resolvedAssignedEmail = existingAssignedEmail || resolvedRefEmail;
+  const resolvedAssignedName = existingAssignedName || resolvedRefName;
+
+  const willApprove = existingApproved || hasValidStaff;
+  const approvalStatus = willApprove ? 'APPROVED' : 'PENDING_APPROVAL';
+  const ctvApproved = willApprove;
+  const effectiveStaffCode = String(existingAccount?.staffCode || resolvedRefCode || '');
+
+  const accountDoc = {
+    uid,
+    email,
+    fullName: existingAccount?.fullName || fullName,
+    phone: existingAccount?.phone || phone,
+    area: existingAccount?.area || area,
+    staffCode: effectiveStaffCode,
+    inviteCode: effectiveStaffCode,
+    approvalStatus,
+    ctvApproved,
+    autoApprovedByStaffCode: existingAccount?.autoApprovedByStaffCode === true || hasValidStaff,
+    referredBySalesCode: resolvedRefCode,
+    referredBySalesEmail: resolvedRefEmail,
+    referredBySalesName: resolvedRefName,
+    assignedSalesCode: resolvedAssignedCode,
+    assignedSalesEmail: resolvedAssignedEmail,
+    assignedSalesName: resolvedAssignedName,
+    otpVerified: Boolean(existingAccount?.otpVerified || isOtpProof),
+    otpChannel: String(existingAccount?.otpChannel || proof.channel || 'email'),
+    otpFallbackManual: Boolean(isFallbackProof && !isOtpProof),
+    approvedBy: willApprove ? String(existingAccount?.approvedBy || 'AUTO_STAFF_CODE') : '',
+    approvedAt: willApprove ? String(existingAccount?.approvedAt || nowIso) : '',
+    isTestCtvAdmin: existingAccount?.isTestCtvAdmin === true,
+    createdAt: String(existingAccount?.createdAt || nowIso),
+    updatedAt: nowIso
+  };
+
+  // 5. Write portal_ctv_accounts/{uid} with updateMask (Zero-Wipe)
+  const accMask = buildUpdateMaskQuery(Object.keys(accountDoc));
+  let accWriteRes;
+  try {
+    accWriteRes = await fetcher(`${fsBase}/portal_ctv_accounts/${encodeURIComponent(uid)}?${accMask}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${saToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(toFsDocBody(accountDoc))
+    });
+  } catch {
+    return jsonResponse({ ok: false, error: 'ACCOUNT_WRITE_FAILED' }, 503);
+  }
+  if (!accWriteRes.ok) {
+    return jsonResponse({ ok: false, error: 'ACCOUNT_WRITE_FAILED', upstreamStatus: accWriteRes.status }, 503);
+  }
+
+  let rewardsInitialized = false;
+  let salesActivationRewardId = '';
+
+  // 6. Branch (a): APPROVED -> initialize portal_ctv_rewards/{uid} + portal_sales_rewards/sales_act_{uid}
+  if (willApprove) {
+    // 6a. Initialize portal_ctv_rewards/{uid} ONLY if missing (never wipe existing points on retry!)
+    const rewardCheckRes = await fetcher(`${fsBase}/portal_ctv_rewards/${encodeURIComponent(uid)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${saToken}` }
+    }).catch(() => null);
+
+    if (rewardCheckRes && rewardCheckRes.status === 404) {
+      const initialRewards = {
+        uid,
+        email,
+        fullName: accountDoc.fullName,
+        usablePoints: 0,
+        tierPoints: 0,
+        pointDebt: 0,
+        lifetimeEarnedPoints: 0,
+        lifetimeReversedPoints: 0,
+        completedOrdersCount: 0,
+        totalRoomNights: 0,
+        tierKey: 'SILVER',
+        tierLabel: 'Hạng Bạc',
+        recentLedger: [],
+        recentNotifications: [
+          {
+            id: `ntf_welcome_${nowMs}`,
+            type: 'ACCOUNT_APPROVED',
+            title: 'Chào mừng gia nhập Times Travel CTV',
+            message: resolvedRefName
+              ? `Tài khoản của bạn đã được kích hoạt tự động qua mã ${resolvedRefCode} (${resolvedRefName}).`
+              : 'Tài khoản CTV của bạn đã được kích hoạt.',
+            createdAt: nowIso,
+            read: false
+          }
+        ],
+        notificationsReadBeforeIso: '',
+        isTestCtvAdmin: false,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      const rwRes = await fetcher(
+        `${fsBase}/portal_ctv_rewards/${encodeURIComponent(uid)}?currentDocument.exists=false`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${saToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(toFsDocBody(initialRewards))
+        }
+      ).catch(() => null);
+      if (rwRes && (rwRes.ok || rwRes.status === 409)) {
+        rewardsInitialized = true;
+      } else {
+        return jsonResponse({ ok: false, error: 'REWARDS_INIT_FAILED' }, 503);
+      }
+    } else if (rewardCheckRes && rewardCheckRes.ok) {
+      rewardsInitialized = true;
+    } else {
+      return jsonResponse({ ok: false, error: 'REWARDS_CHECK_FAILED' }, 503);
+    }
+
+    // 6b. Create portal_sales_rewards/sales_act_{uid} idempotently (default amountVnd: 0, configured: false, status: 'PENDING_CONFIG')
+    if (resolvedRefEmail) {
+      const actRewardId = `sales_act_${uid}`;
+      const actRewardDoc = {
+        rewardId: actRewardId,
+        milestone: 'ctv_activated',
+        ctvUid: uid,
+        ctvEmail: email,
+        ctvName: accountDoc.fullName,
+        referredBySalesCode: resolvedRefCode,
+        referredBySalesEmail: resolvedRefEmail,
+        referredBySalesName: resolvedRefName,
+        assignedSalesEmail: resolvedAssignedEmail,
+        assignedSalesName: resolvedAssignedName,
+        beneficiarySalesEmail: resolvedRefEmail,
+        beneficiarySalesName: resolvedRefName,
+        amountVnd: 0,
+        configured: false,
+        status: 'PENDING_CONFIG',
+        isTestCtvAdmin: false,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      const srRes = await fetcher(
+        `${fsBase}/portal_sales_rewards/${encodeURIComponent(actRewardId)}?currentDocument.exists=false`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${saToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(toFsDocBody(actRewardDoc))
+        }
+      ).catch(() => null);
+      if (srRes && (srRes.ok || srRes.status === 409)) {
+        salesActivationRewardId = actRewardId;
+      } else {
+        return jsonResponse({ ok: false, error: 'SALES_REWARD_INIT_FAILED' }, 503);
+      }
+    }
+  }
+
+  // 7. Update Firebase Auth Custom Claims
+  const claims = {
+    role: 'ctv',
+    ctvAccess: ctvApproved,
+    ctvApproved,
+    approvalStatus,
+    isSuperAdmin: false,
+    isAdmin: false,
+    isStaff: false,
+    ...(effectiveStaffCode ? { staffCode: effectiveStaffCode } : {})
+  };
+  let claimsRes;
+  try {
+    claimsRes = await fetcher(
+      `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:update`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${saToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          localId: uid,
+          customAttributes: JSON.stringify(claims)
+        })
+      }
+    );
+  } catch {
+    return jsonResponse({ ok: false, error: 'CLAIMS_UPDATE_FAILED' }, 503);
+  }
+  if (!claimsRes.ok) {
+    return jsonResponse({ ok: false, error: 'CLAIMS_UPDATE_FAILED', upstreamStatus: claimsRes.status }, 503);
+  }
+
+  // 8. Manage tt_ctv_sess cookie: APPROVED -> 90-day HttpOnly cookie; PENDING_APPROVAL -> clear old cookie (Max-Age=0)
+  const extraHeaders = {};
+  const sessSecret = env.SESSION_HMAC_SECRET || env.FB_SA_PRIVATE_KEY;
+  if (willApprove) {
+    if (sessSecret) {
+      const cfg = parseCtvCodesConfig(env.CTV_CODES_JSON);
+      const cookieToken = await signHmacToken(
+        {
+          uid,
+          email,
+          role: 'ctv',
+          group: 'personal',
+          kind: 'personal',
+          approved: true,
+          ctvAccess: true,
+          ctvApproved: true,
+          approvalStatus: 'APPROVED',
+          ...(effectiveStaffCode ? { staffCode: effectiveStaffCode } : {}),
+          epoch: Number(cfg.epoch || 1),
+          iat: nowSec,
+          exp: nowSec + SESSION_TTL_SEC
+        },
+        sessSecret
+      );
+      extraHeaders['Set-Cookie'] = buildSessionCookieHeader(cookieToken);
+    }
+  } else {
+    extraHeaders['Set-Cookie'] = buildSessionCookieHeader('', { clear: true });
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      uid,
+      email,
+      approvalStatus,
+      ctvApproved,
+      staffCode: effectiveStaffCode,
+      referredBySalesCode: resolvedRefCode,
+      referredBySalesEmail: resolvedRefEmail,
+      referredBySalesName: resolvedRefName,
+      assignedSalesEmail: resolvedAssignedEmail,
+      assignedSalesName: resolvedAssignedName,
+      rewardsInitialized,
+      salesActivationRewardId,
+      idempotentRetry: isIdempotentRetry,
+      claims,
+      account: accountDoc,
+      ...(willApprove && env.CTV_VAULT_KEY ? { vaultKey: env.CTV_VAULT_KEY } : {})
+    },
+    200,
+    extraHeaders
+  );
+}

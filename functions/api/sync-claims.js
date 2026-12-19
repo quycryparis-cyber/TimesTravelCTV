@@ -8,6 +8,8 @@
 import {
   ADMIN_PERMISSION_KEYS,
   SESSION_TTL_SEC,
+  deriveStaffCodeFromEmail,
+  normalizeStaffCodeInput,
   getGoogleSaAccessToken,
   parseFirestoreDoc,
   parseCtvCodesConfig,
@@ -17,6 +19,8 @@ import {
 } from '../_lib/edgeAuth.js';
 
 const SUPER_ADMINS = new Set(['book.timestravel@gmail.com']);
+const ROLEPLAY_CTV_UID = 'ctv_roleplay_admin';
+const ROLEPLAY_CTV_EMAIL = 'ctvadmin@timestravel.vn';
 
 export async function onRequestPost(context) {
   const { request, env } = context;
@@ -24,6 +28,15 @@ export async function onRequestPost(context) {
   const authHdr = request.headers.get('Authorization') || '';
   const idToken = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
   if (!idToken) return jsonResponse({ ok: false, error: 'AUTH_REQUIRED' }, 401);
+
+  let body = {};
+  try {
+    const rawBody = await request.text();
+    if (rawBody && rawBody.trim()) body = JSON.parse(rawBody);
+  } catch {
+    body = {};
+  }
+  const isRoleplayTab = request.headers.get('X-Roleplay-Tab') === '1' || body?.roleplay === true;
 
   const projectId = env.FB_PROJECT_ID || env.FIREBASE_PROJECT_ID || 'timestravelctv';
   const apiKey = env.FB_WEB_API_KEY || '';
@@ -68,13 +81,14 @@ export async function onRequestPost(context) {
   // 3b. For non-admin CTV users, read portal_ctv_accounts/{user.localId} to enforce approvalStatus + Legacy Grace Rule
   let ctvApproved = true;
   let approvalStatus = 'APPROVED';
+  let ctvDoc = null;
   if (!isSuper && !activeAdmin) {
     const ctvRes = await fetcher(
       `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/portal_ctv_accounts/${encodeURIComponent(user.localId)}`,
       { headers: { Authorization: `Bearer ${saToken}` } }
     );
     if (ctvRes.ok) {
-      const ctvDoc = parseFirestoreDoc(await ctvRes.json().catch(() => null));
+      ctvDoc = parseFirestoreDoc(await ctvRes.json().catch(() => null));
       if (ctvDoc) {
         const rawStatus = String(ctvDoc.approvalStatus || '').trim().toUpperCase();
         // Legacy Grace Rule: if doc has no approvalStatus, treat as APPROVED; otherwise require 'APPROVED'
@@ -86,6 +100,19 @@ export async function onRequestPost(context) {
     }
   }
 
+  const isTestCtvAdmin = Boolean(
+    ctvDoc?.isTestCtvAdmin === true
+    || user.localId === ROLEPLAY_CTV_UID
+    || email === ROLEPLAY_CTV_EMAIL
+  );
+  const resolvedStaffCode = normalizeStaffCodeInput(
+    isSuper
+      ? deriveStaffCodeFromEmail(email)
+      : (activeAdmin
+        ? (adminRec?.staffCode || deriveStaffCodeFromEmail(email))
+        : (ctvDoc?.staffCode || ctvDoc?.referredBySalesCode || ''))
+  );
+
   const claims = {
     role: staffRole,
     ctvAccess: ctvApproved,
@@ -93,7 +120,9 @@ export async function onRequestPost(context) {
     approvalStatus,
     isSuperAdmin: isSuper,
     isAdmin: activeAdmin,
-    isStaff: activeAdmin || staffRole === 'sales' || staffRole === 'product_staff'
+    isStaff: activeAdmin || staffRole === 'sales' || staffRole === 'product_staff',
+    ...(resolvedStaffCode ? { staffCode: resolvedStaffCode } : {}),
+    ...(isTestCtvAdmin ? { isTestCtvAdmin: true } : {})
   };
 
   for (const key of ADMIN_PERMISSION_KEYS) {
@@ -120,11 +149,14 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'CLAIMS_UPDATE_FAILED' }, 502);
   }
 
-  // 5. Manage 90-day tt_ctv_sess HttpOnly cookie for approved personal accounts (clear immediately if PENDING_APPROVAL/REJECTED)
+  // 5. Manage 90-day tt_ctv_sess HttpOnly cookie for approved personal accounts
+  // Roleplay Tab (CTVAdmin) MUST emit 0 Set-Cookie headers so Tab 1 SuperAdmin cookie is never touched!
   const extraHeaders = {};
   const secret = env.SESSION_HMAC_SECRET || env.FB_SA_PRIVATE_KEY;
   if (!ctvApproved) {
-    extraHeaders['Set-Cookie'] = buildSessionCookieHeader('', { clear: true });
+    if (!isRoleplayTab && !isTestCtvAdmin) {
+      extraHeaders['Set-Cookie'] = buildSessionCookieHeader('', { clear: true });
+    }
     return jsonResponse(
       { ok: true, updated: true, email, role: 'ctv', approvalStatus, ctvApproved: false, claims },
       200,
@@ -132,7 +164,7 @@ export async function onRequestPost(context) {
     );
   }
 
-  if (secret) {
+  if (secret && !isRoleplayTab && !isTestCtvAdmin) {
     const cfg = parseCtvCodesConfig(env.CTV_CODES_JSON);
     const nowSec = Math.floor(Date.now() / 1000);
     const cookieToken = await signHmacToken(
@@ -146,6 +178,7 @@ export async function onRequestPost(context) {
         ctvAccess: true,
         ctvApproved: true,
         approvalStatus: 'APPROVED',
+        ...(resolvedStaffCode ? { staffCode: resolvedStaffCode } : {}),
         epoch: Number(cfg.epoch || 1),
         iat: nowSec,
         exp: nowSec + SESSION_TTL_SEC
@@ -163,6 +196,7 @@ export async function onRequestPost(context) {
       role: staffRole,
       approvalStatus,
       ctvApproved: true,
+      ...(resolvedStaffCode ? { staffCode: resolvedStaffCode } : {}),
       ...(env.CTV_VAULT_KEY ? { vaultKey: env.CTV_VAULT_KEY } : {}),
       claims
     },
