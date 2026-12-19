@@ -35,8 +35,9 @@ export function filterOrdersForLoyaltyPanel(orders = [], { includeCtvAdmin = fal
 
 function downloadCsvFile(csvText, fileName = 'danh-sach-ctv-timestravel.csv') {
   try {
-    const bom = '\uFEFF';
-    const blob = new Blob([bom + String(csvText || '')], { type: 'text/csv;charset=utf-8;' });
+    const raw = String(csvText || '');
+    const payload = raw.startsWith('\uFEFF') ? raw : ('\uFEFF' + raw);
+    const blob = new Blob([payload], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -80,7 +81,9 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
     try {
       const tok = typeof ctx.getAdminToken === 'function' ? await ctx.getAdminToken() : null;
       if (tok && typeof ctx.firestore?.fetchLoyaltyAdminOverview === 'function') {
-        const res = await ctx.firestore.fetchLoyaltyAdminOverview(tok);
+        const res = await ctx.firestore.fetchLoyaltyAdminOverview(tok, {
+          includeRoleplayTest: Boolean(state.includeCtvAdmin)
+        });
         if (res?.config && typeof res.config === 'object') {
           state.config = {
             ...structuredClone(DEFAULT_LOYALTY_CONFIG),
@@ -186,7 +189,8 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
         try {
           const tok = await ctx.getAdminToken?.();
           const res = await ctx.firestore.exportCtvDirectoryEdge({ format: 'sheet' }, tok);
-          setStatus(`Đã đồng bộ ${res?.exportedCount ?? 0} CTV sang Google Sheet nội bộ riêng.`);
+          const cnt = res?.exportedCount ?? res?.exported ?? 0;
+          setStatus(`Đã đồng bộ ${cnt} CTV sang Google Sheet nội bộ riêng.`);
         } catch (err) {
           setStatus('Chưa đồng bộ được Sheet CTV: ' + (err?.message || 'Kiểm tra biến CTV_INTERNAL_SHEET_ID.'));
         } finally {
@@ -203,7 +207,8 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
           const res = await ctx.firestore.exportCtvDirectoryEdge({ format: 'csv' }, tok);
           if (res?.csv) {
             downloadCsvFile(res.csv, res.fileName || 'danh-sach-ctv-timestravel.csv');
-            setStatus(`Đã tải CSV an toàn (${res?.exportedCount ?? 0} CTV).`);
+            const cnt = res?.exportedCount ?? res?.exported ?? 0;
+            setStatus(`Đã tải CSV an toàn (${cnt} CTV).`);
           } else {
             setStatus('API không trả dữ liệu CSV.');
           }
@@ -315,6 +320,9 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
     incCb.onchange = () => {
       state.includeCtvAdmin = incCb.checked;
       draw();
+      if (state.loaded && typeof ctx.firestore?.fetchLoyaltyAdminOverview === 'function') {
+        loadOverview();
+      }
     };
     incChkLbl.append(incCb, el('span', 'Bao gồm CTVAdmin'));
     ordHead.append(incChkLbl);
@@ -344,7 +352,7 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
         );
         const tdCtv = el('td', [ord.ctvName, ord.ctvEmail].filter(Boolean).join(' · ') || 'CTV');
         const tdRn = el('td', `${rn} đêm phòng`);
-        const credited = ord.loyaltyCredited === true;
+        const credited = Boolean(ord.loyaltyCredited === true || ord.paymentReconciled === true || ord.loyaltyLedgerId);
         const reversed = ord.loyaltyReversed === true;
         const statusText = reversed
           ? 'Đã hoàn điểm (REVERSAL)'
@@ -417,18 +425,19 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
       for (const rw of state.salesRewards) {
         const row = el('div', undefined, 'tt-la-rw-row');
         row.append(
-          el('strong', `${rw.milestone || rw.id} · Sales: ${rw.salesEmail || ''}`),
+          el('strong', `${rw.milestone || rw.rewardId || rw.id} · Sales: ${rw.beneficiarySalesEmail || rw.salesEmail || rw.assignedSalesEmail || rw.referredBySalesEmail || ''}`),
           el('span', `${formatVndDot(rw.amountVnd || 0)} · ${rw.status || 'PENDING_CONFIG'}`, 'p4note')
         );
         if (rw.status !== 'APPROVED') {
+          const rewardKey = rw.rewardId || rw.id;
           const appBtn = btn('Duyệt chi thưởng', async () => {
             appBtn.disabled = true;
-            setStatus(`Đang duyệt thưởng ${rw.id}…`);
+            setStatus(`Đang duyệt thưởng ${rewardKey}…`);
             try {
               const tok = await ctx.getAdminToken?.();
-              await ctx.firestore.approveSalesRewardEdge({ rewardId: rw.id }, tok);
+              await ctx.firestore.approveSalesRewardEdge({ rewardId: rewardKey }, tok);
               rw.status = 'APPROVED';
-              setStatus(`Đã duyệt chi thưởng ${rw.id}.`);
+              setStatus(`Đã duyệt chi thưởng ${rewardKey}.`);
               draw();
             } catch (err) {
               setStatus('Chưa duyệt được thưởng: ' + (err?.message || 'Mốc thưởng chưa cấu hình số tiền > 0.'));

@@ -1065,8 +1065,8 @@ export class FirestoreCatalog {
     return this._postEdgeJson('/api/loyalty-ledger', { action: 'ctv_detail' }, idToken, { requireAuth: true });
   }
 
-  async fetchLoyaltyAdminOverview(idToken = null) {
-    return this._postEdgeJson('/api/loyalty-ledger', { action: 'admin_overview' }, idToken, { requireAuth: true });
+  async fetchLoyaltyAdminOverview(idToken = null, opts = {}) {
+    return this._postEdgeJson('/api/loyalty-ledger', { action: 'admin_overview', ...(opts || {}) }, idToken, { requireAuth: true });
   }
 
   async reconcileAndCreditOrderEdge(payload, idToken = null) {

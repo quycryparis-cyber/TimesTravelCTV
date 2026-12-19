@@ -334,6 +334,7 @@ export async function onRequestPost(context) {
         referredBySalesName: resolvedRefName,
         assignedSalesEmail: resolvedAssignedEmail,
         assignedSalesName: resolvedAssignedName,
+        salesEmail: resolvedRefEmail,
         beneficiarySalesEmail: resolvedRefEmail,
         beneficiarySalesName: resolvedRefName,
         amountVnd: 0,

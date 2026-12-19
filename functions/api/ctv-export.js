@@ -303,6 +303,7 @@ export async function onRequestPost(context) {
   return jsonResponse({
     ok: true,
     exported: dataRows.length,
+    exportedCount: dataRows.length,
     excludedTestCount,
     sheetConfigured: Boolean(targetSheetId),
     sheetSynced,

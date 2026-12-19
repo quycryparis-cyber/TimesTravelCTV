@@ -19,6 +19,7 @@ import {
   getCachedGoogleSaAccessToken,
   mintFirebaseCustomToken,
   signHmacToken,
+  verifyHmacToken,
   parseFirestoreDoc,
   toFirestoreValue,
   isAllowedOrigin,
@@ -465,6 +466,46 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'MISSING_ACTION' }, 400);
   }
 
+  // 0. Public one-time Roleplay Nonce Exchange (Tab 2 CTVAdmin isolation — NO Bearer token, 0 Set-Cookie)
+  if (rawAction === 'exchange_roleplay_nonce') {
+    const rpNonce = String(body.rpNonce || '').trim();
+    const rpSecret = String(env?.SESSION_HMAC_SECRET || env?.FB_SA_PRIVATE_KEY || '');
+    if (!rpNonce || !rpSecret) {
+      return jsonResponse({ ok: false, error: 'INVALID_ROLEPLAY_NONCE' }, 401);
+    }
+    const nowSec = Math.floor(Number(context.nowMs || Date.now()) / 1000);
+    const verifiedNonce = await verifyHmacToken(rpNonce, rpSecret, nowSec);
+    if (
+      !verifiedNonce
+      || verifiedNonce.typ !== 'roleplay_nonce'
+      || verifiedNonce.uid !== ROLEPLAY_CTV_UID
+      || verifiedNonce.isTestCtvAdmin !== true
+    ) {
+      return jsonResponse({ ok: false, error: 'INVALID_ROLEPLAY_NONCE' }, 401);
+    }
+    if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+      return jsonResponse({ ok: false, error: 'EDGE_SA_NOT_CONFIGURED' }, 503);
+    }
+    const roleplayClaims = {
+      role: 'ctv',
+      ctvAccess: true,
+      ctvApproved: true,
+      approvalStatus: 'APPROVED',
+      isTestCtvAdmin: true,
+      staffCode: 'BOOKTIM',
+      email: ROLEPLAY_CTV_EMAIL
+    };
+    const customToken = await mintFirebaseCustomToken(env, ROLEPLAY_CTV_UID, roleplayClaims);
+    return jsonResponse({
+      ok: true,
+      uid: ROLEPLAY_CTV_UID,
+      email: ROLEPLAY_CTV_EMAIL,
+      isTestCtvAdmin: true,
+      customToken,
+      ...(env?.CTV_VAULT_KEY ? { vaultKey: String(env.CTV_VAULT_KEY) } : {})
+    }, 200);
+  }
+
   // 1. Verify RS256 Bearer Firebase ID Token
   const authHdr = request.headers.get('Authorization') || '';
   const idToken = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
@@ -838,6 +879,7 @@ export async function onRequestPost(context) {
             referredBySalesName: preservedRefName,
             assignedSalesEmail: String(mergedAccount.assignedSalesEmail || '').toLowerCase(),
             assignedSalesName: String(mergedAccount.assignedSalesName || ''),
+            salesEmail: beneficiaryEmail,
             beneficiarySalesEmail: beneficiaryEmail,
             beneficiarySalesName: preservedRefName || String(mergedAccount.assignedSalesName || ''),
             amountVnd: actCfg.amountVnd,
@@ -1074,6 +1116,7 @@ export async function onRequestPost(context) {
               earnedPoints,
               debtOffset,
               usableDelta,
+              tierDelta: earnedPoints,
               pointDebtAfter: nextPointDebt,
               createdAt: nowIso
             },
@@ -1131,6 +1174,7 @@ export async function onRequestPost(context) {
           const orderPatch = {
             status: 'Hoàn tất',
             paymentReconciled: true,
+            loyaltyCredited: true,
             reconciledBy: actor.email,
             reconciledAt: nowIso,
             verifiedRoomNights,
@@ -1187,6 +1231,7 @@ export async function onRequestPost(context) {
               referredBySalesName: referredName,
               assignedSalesEmail: assignedEmail,
               assignedSalesName: assignedName,
+              salesEmail: firstBeneficiaryEmail,
               beneficiarySalesEmail: firstBeneficiaryEmail,
               beneficiarySalesName: referredEmail ? referredName : assignedName,
               amountVnd: firstCfg.amountVnd,
@@ -1218,6 +1263,7 @@ export async function onRequestPost(context) {
               referredBySalesName: referredName,
               assignedSalesEmail: assignedEmail,
               assignedSalesName: assignedName,
+              salesEmail: ordBeneficiaryEmail,
               beneficiarySalesEmail: ordBeneficiaryEmail,
               beneficiarySalesName: assignedEmail ? assignedName : referredName,
               amountVnd: ordCfg.amountVnd,
@@ -1375,6 +1421,8 @@ export async function onRequestPost(context) {
               orderCode,
               reversedPoints,
               shortfall,
+              usableDelta: -Math.max(0, reversedPoints - shortfall),
+              tierDelta: -reversedPoints,
               pointDebtAfter: nextPointDebt,
               createdAt: nowIso
             },

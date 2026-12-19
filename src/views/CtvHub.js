@@ -429,8 +429,12 @@ export function renderCtvCorner(host, {
         for (const entry of ledgerEntries.slice(0, 20)) {
           const tr = el('tr');
           const dt = entry.createdAt ? viDate(String(entry.createdAt).slice(0, 10)) : '—';
-          const deltaU = Number(entry.usableDelta ?? entry.points ?? 0);
-          const deltaT = Number(entry.tierDelta ?? entry.points ?? 0);
+          const isRev = String(entry.type || '').toUpperCase() === 'REVERSAL';
+          const fallbackDelta = isRev
+            ? -Math.abs(Number(entry.reversedPoints || entry.points || 0))
+            : Number(entry.earnedPoints ?? entry.points ?? 0);
+          const deltaU = Number(entry.usableDelta ?? fallbackDelta);
+          const deltaT = Number(entry.tierDelta ?? fallbackDelta);
           tr.append(
             el('td', dt),
             el('td', entry.note || entry.orderCode || entry.orderId || entry.type || 'Cập nhật điểm'),

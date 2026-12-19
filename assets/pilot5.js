@@ -1025,6 +1025,9 @@ export async function initP5(opts={}){
      });
      const exData=exRes?.ok?await exRes.json().catch(()=>null):null;
      if(exData?.customToken)rpToken=String(exData.customToken);
+     if(exData?.vaultKey){
+      try{window.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:String(exData.vaultKey),roleplay:true}}));}catch(_){}
+     }
      try{sessionStorage.removeItem(ROLEPLAY_NONCE_KEY);}catch(_){}
     }catch(_){}
    }
@@ -1261,7 +1264,7 @@ export async function initP5(opts={}){
    const u=client.auth?.currentUser;
    const tok=u?await u.getIdToken():null;
    const pendingProof=readPendingRegProof();
-   const effectiveProofToken=signupOtpState.proofToken||pendingProof?.otpProofToken||'';
+   const effectiveProofToken=signupOtpState.proofToken||pendingProof?.otpProofToken||signupOtpState.fallbackToken||'';
 
    let regResult=null;
    if(u&&tok&&typeof fsAdminClient?.registerCtvAccountEdge==='function'){
@@ -1273,6 +1276,7 @@ export async function initP5(opts={}){
       area,
       staffCode:cleanStaffCode,
       otpProofToken:effectiveProofToken,
+      fallbackToken:signupOtpState.fallbackToken||'',
       otpVerified:Boolean(signupOtpState.verified),
       otpChannel:String(signupOtpState.channel||'email'),
       otpFallbackManual:Boolean(signupOtpState.fallbackManual)

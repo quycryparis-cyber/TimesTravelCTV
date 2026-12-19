@@ -1240,3 +1240,165 @@ test('INV-5: POST /api/hotel-media Auto-Spillover Slimming (920 KB design, 3/10 
   });
   assert.deepEqual(resolvedPhotos.slice(0, 3).map((p) => p.url), targetOrderedUrls);
 });
+
+
+test('Cross-Wave Verifier Contract [5/5]: exchange_roleplay_nonce (0 Set-Cookie), loyaltyCredited, salesEmail, exportedCount & recentLedger usableDelta/tierDelta', async () => {
+  const edgeAuth = await import(__pUrl('functions', '_lib', 'edgeAuth.js'));
+  const loyaltyMod = await import(__pUrl('functions', 'api', 'loyalty-ledger.js'));
+  const exportMod = await import(__pUrl('functions', 'api', 'ctv-export.js'));
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  const { pem, pubJwk, kid } = makeTestRsaKeyPair();
+  const platform = createMockGooglePlatform({ edgeAuth, pubJwk });
+  const env = {
+    FIREBASE_PROJECT_ID: 'timestravelctv',
+    FB_SA_CLIENT_EMAIL: 'edge@timestravelctv.iam.gserviceaccount.com',
+    FB_SA_PRIVATE_KEY: pem,
+    SESSION_HMAC_SECRET: 'v68-cross-wave-hmac-secret',
+    CTV_VAULT_KEY: 'vault-key-roleplay-123'
+  };
+
+  const superTok = await mintSignedIdToken(edgeAuth, pem, kid, { uid: 'uid_super', email: 'book.timestravel@gmail.com', isSuperAdmin: true });
+
+  // 1. Provision CTVAdmin -> exchange rpNonce WITHOUT Bearer token -> returns customToken + vaultKey, 0 Set-Cookie
+  const provRes = await loyaltyMod.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/loyalty-ledger', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${superTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'provision_roleplay_ctvadmin' })
+    }),
+    env,
+    fetcher: platform.fetcher
+  });
+  assert.equal(provRes.status, 200);
+  const provJson = await provRes.json();
+  assert.ok(provJson.rpNonce, 'provision_roleplay_ctvadmin must return rpNonce');
+
+  const exRes = await loyaltyMod.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/loyalty-ledger', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'exchange_roleplay_nonce', rpNonce: provJson.rpNonce })
+    }),
+    env,
+    fetcher: platform.fetcher
+  });
+  assert.equal(exRes.status, 200);
+  assert.equal(exRes.headers.get('Set-Cookie'), null, 'exchange_roleplay_nonce MUST NOT emit Set-Cookie');
+  const exJson = await exRes.json();
+  assert.equal(exJson.ok, true);
+  assert.equal(exJson.uid, 'ctv_roleplay_admin');
+  assert.ok(exJson.customToken && exJson.customToken.split('.').length === 3);
+  assert.equal(exJson.vaultKey, 'vault-key-roleplay-123');
+
+  // Tampered nonce rejected 401
+  const badEx = await loyaltyMod.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/loyalty-ledger', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'exchange_roleplay_nonce', rpNonce: provJson.rpNonce + 'x' })
+    }),
+    env,
+    fetcher: platform.fetcher
+  });
+  assert.equal(badEx.status, 401);
+
+  // 2. Reconcile + Reverse on CTVAdmin -> verify loyaltyCredited, salesEmail, recentLedger usableDelta & tierDelta
+  platform.setDoc('portal_orders/ord_cw_1', {
+    orderId: 'ord_cw_1',
+    orderCode: 'CW-001',
+    ctvUid: 'ctv_roleplay_admin',
+    ctvEmail: 'ctvadmin@timestravel.vn',
+    ctvName: 'CTVAdmin',
+    hotelName: 'Lady Hill Sapa 5*',
+    roomsCount: 2,
+    nightsCount: 3,
+    quotedRoomNights: 6,
+    assignedSalesEmail: 'sales08@timestravel.vn',
+    assignedSalesName: 'Sales 08',
+    referredBySalesEmail: 'sales08@timestravel.vn',
+    referredBySalesName: 'Sales 08',
+    status: 'Mới nhận',
+    paymentReconciled: false,
+    isTestCtvAdmin: true
+  });
+
+  const credRes = await loyaltyMod.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/loyalty-ledger', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${superTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reconcile_and_credit', orderId: 'ord_cw_1', verifiedRoomNights: 6 })
+    }),
+    env,
+    fetcher: platform.fetcher
+  });
+  assert.equal(credRes.status, 200);
+  const ordAfter = platform.getDoc('portal_orders/ord_cw_1');
+  assert.equal(ordAfter.loyaltyCredited, true, 'orderPatch MUST set loyaltyCredited: true');
+  const rwAfterCredit = platform.getDoc('portal_ctv_rewards/ctv_roleplay_admin');
+  assert.equal(rwAfterCredit.recentLedger[0].usableDelta, 6);
+  assert.equal(rwAfterCredit.recentLedger[0].tierDelta, 6);
+  const salesRw = platform.getDoc('portal_sales_rewards/sales_ord_ord_cw_1');
+  assert.equal(salesRw.salesEmail, 'sales08@timestravel.vn');
+  assert.equal(salesRw.beneficiarySalesEmail, 'sales08@timestravel.vn');
+
+  const revRes = await loyaltyMod.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/loyalty-ledger', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${superTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reverse_order_loyalty', orderId: 'ord_cw_1', reason: 'Test reversal' })
+    }),
+    env,
+    fetcher: platform.fetcher
+  });
+  assert.equal(revRes.status, 200);
+  const rwAfterRev = platform.getDoc('portal_ctv_rewards/ctv_roleplay_admin');
+  assert.equal(rwAfterRev.recentLedger[0].type, 'REVERSAL');
+  assert.equal(rwAfterRev.recentLedger[0].usableDelta, -6);
+  assert.equal(rwAfterRev.recentLedger[0].tierDelta, -6);
+
+  // 3. admin_overview respects includeRoleplayTest flag
+  const ovHidden = await (await loyaltyMod.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/loyalty-ledger', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${superTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'admin_overview', includeRoleplayTest: false })
+    }),
+    env,
+    fetcher: platform.fetcher
+  })).json();
+  assert.equal(ovHidden.orders.some((o) => o.orderId === 'ord_cw_1'), false);
+
+  const ovShown = await (await loyaltyMod.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/loyalty-ledger', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${superTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'admin_overview', includeRoleplayTest: true })
+    }),
+    env,
+    fetcher: platform.fetcher
+  })).json();
+  assert.equal(ovShown.orders.some((o) => o.orderId === 'ord_cw_1' && o.loyaltyCredited === true), true);
+
+  // 4. ctv-export returns both exported and exportedCount
+  platform.setDoc('portal_ctv_accounts/ctv_real_cw', {
+    uid: 'ctv_real_cw',
+    email: 'real.ctv@example.com',
+    fullName: 'Real CTV',
+    phone: '0912345678',
+    approvalStatus: 'APPROVED',
+    isTestCtvAdmin: false
+  });
+  const expJson = await (await exportMod.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/ctv-export', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${superTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: 'csv' })
+    }),
+    env,
+    fetcher: platform.fetcher
+  })).json();
+  assert.equal(expJson.ok, true);
+  assert.equal(expJson.exported, 1);
+  assert.equal(expJson.exportedCount, 1);
+});
