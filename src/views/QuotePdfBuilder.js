@@ -1,14 +1,24 @@
-/* Times Travel CTV v6.6.0 — Bliss Hội An A4 Scoped PDF Builder (Mục 17 & Mục 18 Thẻ 8)
- * Zero-Emoji, Zero-CDN, Zero-NET/Profit Leakage, Multi-Page Table Header Repeat & Sequential Capture.
+/* Times Travel CTV v6.8.0 — 4-Type A4 Scoped PDF Builder & Custom CTV Branding Modal (Mục 8, 9, 11)
+ * Supports: Stay Quote, Combo Quote, Ticket Quote, Tour/Landtour Quote.
+ * Zero-Emoji, Zero-CDN (uses Wave 0 FontRegistry), Zero-NET/Profit Leakage,
+ * 100% Zero Times Travel Identity Leak in Custom Brand Mode, No "Điều kiện áp dụng" column.
  */
 
 import { viDate, CLOSING } from '../PortalData.js';
 import { loadModernScreenshot, loadPdfLib } from '../utils/lazyVendor.js';
+import { formatVndDot } from '../utils/CurrencyMarkupInput.js';
+import { ensureFontsLoaded } from '../utils/FontRegistry.js';
 
 const A4_WIDTH_PX = 794;
 const A4_HEIGHT_PX = 1123;
 const PDF_PT_W = 595.28;
 const PDF_PT_H = 841.89;
+const FONT_LOAD_TIMEOUT_MS = 2500;
+const LOGO_MAX_SIDE_PX = 400;
+const LOGO_MAX_BYTES = 120 * 1024;
+
+export const CUSTOM_PDF_BRANDING_STORAGE_KEY = 'tt_custom_pdf_branding_v1';
+const PDF_BRAND_MODAL_STYLE_ID = 'tt-pdf-brand-modal-styles';
 
 export const SCOPED_PDF_CSS = `
 .tt-pdf-doc {
@@ -48,6 +58,21 @@ export const SCOPED_PDF_CSS = `
   align-items: flex-start;
   gap: 16px;
 }
+.tt-pdf-top-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.tt-pdf-custom-logo {
+  display: block;
+  max-height: 46px;
+  max-width: 180px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  flex-shrink: 0;
+}
 .tt-pdf-brand-title {
   margin: 0;
   font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
@@ -65,6 +90,7 @@ export const SCOPED_PDF_CSS = `
 }
 .tt-pdf-top-right {
   text-align: right;
+  flex-shrink: 0;
 }
 .tt-pdf-doc-kind {
   margin: 0;
@@ -403,17 +429,295 @@ export const SCOPED_PDF_CSS = `
 }
 `;
 
-const money = (n) => Number.isSafeInteger(n)
-  ? `${new Intl.NumberFormat('vi-VN').format(n)} đ`
-  : '';
+const PDF_BRAND_MODAL_CSS = `
+.tt-pdf-brand-modal {
+  width: min(920px, 96vw);
+  max-height: 92vh;
+  border: 1px solid #D4E1DB;
+  border-radius: 16px;
+  padding: 0;
+  background: #FFFFFF;
+  color: #162621;
+  box-shadow: 0 20px 56px rgba(15, 36, 30, 0.24);
+  overflow: hidden;
+}
+.tt-pdf-brand-modal::backdrop {
+  background: rgba(16, 32, 27, 0.52);
+}
+.tt-pdf-brand-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: 92vh;
+}
+.tt-pdf-brand-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid #E1EAE5;
+  background: #F6FAF8;
+}
+.tt-pdf-brand-head h3 {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 750;
+  color: #163A32;
+}
+.tt-pdf-brand-body {
+  padding: 14px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tt-pdf-brand-switch {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #EDF3F0;
+  border: 1px solid #D4E1DB;
+  align-self: flex-start;
+}
+.tt-pdf-brand-tab {
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #354C44;
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tt-pdf-brand-tab.is-active {
+  background: #163A32;
+  color: #FFFFFF;
+}
+.tt-pdf-brand-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #F7FAF8;
+  border: 1px solid #DCE7E1;
+}
+.tt-pdf-brand-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #2B3F38;
+}
+.tt-pdf-brand-field input[type="text"],
+.tt-pdf-brand-field input[type="file"] {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid #C5D3CC;
+  border-radius: 8px;
+  background: #FFFFFF;
+  color: #14241F;
+  font: inherit;
+  font-size: 0.88rem;
+  box-sizing: border-box;
+}
+.tt-pdf-brand-logo-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.tt-pdf-brand-logo-thumb {
+  max-height: 46px;
+  max-width: 180px;
+  object-fit: contain;
+  border: 1px solid #D8E3DD;
+  border-radius: 6px;
+  padding: 3px;
+  background: #FFFFFF;
+}
+.tt-pdf-brand-preview-wrap {
+  background: #E9EFEC;
+  border: 1px solid #D4E1DB;
+  border-radius: 10px;
+  padding: 12px;
+  max-height: 46vh;
+  overflow: auto;
+  display: flex;
+  justify-content: center;
+}
+.tt-pdf-brand-preview-scale {
+  transform-origin: top center;
+  width: ${A4_WIDTH_PX}px;
+}
+.tt-pdf-brand-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  border-top: 1px solid #E1EAE5;
+  background: #FAFCFB;
+}
+.tt-pdf-brand-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 680px) {
+  .tt-pdf-brand-fields {
+    grid-template-columns: 1fr;
+  }
+}
+`;
+
+const money = (n) => Number.isSafeInteger(n) ? formatVndDot(n) : '';
+
+function normalizeMoneyDisplayText(raw) {
+  return String(raw ?? '')
+    .replace(/(\d)\s+đ(?=[\s/.,;:)\]-]|$)/giu, '$1đ');
+}
+
+function stripTimesTravelIdentity(raw) {
+  return String(raw ?? '')
+    .replace(/https?:\/\/(?:[\w-]+\.)*timestravel\.vn\S*/gi, '')
+    .replace(/\b(?:ctv\.)?timestravel\.vn\b/gi, '')
+    .replace(/times\s*travel/gi, '')
+    .replace(/du\s*lịch\s*nâng\s*tầm\s*trải\s*nghiệm/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s·\-–—|:,]+|[\s·\-–—|:,]+$/g, '')
+    .trim();
+}
+
+function sanitizeLogoDataUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)) return '';
+  return s;
+}
+
+export function normalizePdfBranding(raw = null) {
+  if (!raw || typeof raw !== 'object') {
+    return { mode: 'times', brandName: '', logoDataUrl: '', contactFooter: '' };
+  }
+  const mode = raw.mode === 'custom' ? 'custom' : 'times';
+  const brandName = String(raw.brandName || '').trim().slice(0, 120);
+  const logoDataUrl = sanitizeLogoDataUrl(raw.logoDataUrl);
+  const contactFooter = String(raw.contactFooter || '').trim().slice(0, 240);
+  return { mode, brandName, logoDataUrl, contactFooter };
+}
+
+export function readLocalPdfBranding() {
+  try {
+    const raw = globalThis.window?.localStorage?.getItem(CUSTOM_PDF_BRANDING_STORAGE_KEY)
+      || globalThis.localStorage?.getItem(CUSTOM_PDF_BRANDING_STORAGE_KEY);
+    if (!raw) return normalizePdfBranding(null);
+    return normalizePdfBranding(JSON.parse(raw));
+  } catch (_) {
+    return normalizePdfBranding(null);
+  }
+}
+
+export function writeLocalPdfBranding(branding) {
+  const clean = normalizePdfBranding(branding);
+  try {
+    const ls = globalThis.window?.localStorage || globalThis.localStorage;
+    ls?.setItem(CUSTOM_PDF_BRANDING_STORAGE_KEY, JSON.stringify({
+      ...clean,
+      updatedAt: new Date().toISOString()
+    }));
+  } catch (_) {}
+  return clean;
+}
+
+export async function compressLogoImageFile(file, { maxSide = LOGO_MAX_SIDE_PX, maxBytes = LOGO_MAX_BYTES } = {}) {
+  if (!file) return '';
+  const dataUrl = await new Promise((resolve, reject) => {
+    if (typeof FileReader === 'undefined') {
+      reject(new Error('FILE_READER_UNAVAILABLE'));
+      return;
+    }
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.onerror = () => reject(new Error('LOGO_READ_FAILED'));
+    fr.readAsDataURL(file);
+  });
+
+  const safeRaw = sanitizeLogoDataUrl(dataUrl);
+  if (!safeRaw) throw new Error('UNSUPPORTED_LOGO_FORMAT');
+
+  const doc = globalThis.document;
+  if (!doc || typeof Image === 'undefined') {
+    if (safeRaw.length > Math.ceil((maxBytes * 4) / 3) + 128) {
+      throw new Error('LOGO_TOO_LARGE');
+    }
+    return safeRaw;
+  }
+
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error('LOGO_IMAGE_DECODE_FAILED'));
+      im.src = safeRaw;
+    });
+    const natW = Math.max(1, Number(img.naturalWidth || img.width || maxSide));
+    const natH = Math.max(1, Number(img.naturalHeight || img.height || maxSide));
+    const ratio = Math.min(1, maxSide / Math.max(natW, natH));
+    const outW = Math.max(1, Math.round(natW * ratio));
+    const outH = Math.max(1, Math.round(natH * ratio));
+
+    const canvas = doc.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx2d = canvas.getContext?.('2d');
+    if (!ctx2d) return safeRaw;
+
+    ctx2d.clearRect(0, 0, outW, outH);
+    ctx2d.drawImage(img, 0, 0, outW, outH);
+
+    const isPng = /^data:image\/png;/i.test(safeRaw);
+    let candidate = isPng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.88);
+    const maxB64Chars = Math.floor((maxBytes * 4) / 3);
+    if (candidate.length > maxB64Chars) {
+      for (const q of [0.82, 0.72, 0.6, 0.48]) {
+        const webp = canvas.toDataURL('image/webp', q);
+        if (webp.startsWith('data:image/webp;') && webp.length <= maxB64Chars) {
+          candidate = webp;
+          break;
+        }
+        const jpg = canvas.toDataURL('image/jpeg', q);
+        if (jpg.length <= maxB64Chars) {
+          candidate = jpg;
+          break;
+        }
+        candidate = jpg;
+      }
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+    return sanitizeLogoDataUrl(candidate) || safeRaw;
+  } catch (_) {
+    return safeRaw;
+  }
+}
 
 export function scrubPdfPublicText(raw) {
   const t = String(raw ?? '').trim();
   if (!t) return '';
-  const normalized = t
-    .replace(/(\b(?:vnđ|vnd|đ))\s+net(?=\s*\/|\b)/giu, '$1')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  const normalized = normalizeMoneyDisplayText(
+    t
+      .replace(/(\b(?:vnđ|vnd|đ))\s+net(?=\s*\/|\b)/giu, '$1')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+  );
   if (/(?:\bnett?\b|\bctv\b|giá\s*(?:vốn|nhập|ctv|đại\s*lý|ta|sỉ|gốc)|lãi\s*(?:ctv|dự\s*kiến|người\s*lớn|trẻ\s*em|em\s*bé)|cộng\s*lãi|nội\s*bộ|hoa\s*hồng|chứng\s*từ|\/spreadsheets\/|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu.test(normalized)) {
     return '';
   }
@@ -453,11 +757,18 @@ export function sanitizeFilenameSegment(raw) {
 
 /**
  * Generates exact Vietnamese filename in Asia/Ho_Chi_Minh timezone:
- * "Báo giá Times Travel - [Tên khách sạn] - [DD-MM-YYYY].pdf"
+ * - Default ('times'): "Báo giá Times Travel - [Tên KS/DV] - [DD-MM-YYYY].pdf"
+ * - Custom ('custom'): "Báo giá [Thương hiệu] - [Tên KS/DV] - [DD-MM-YYYY].pdf"
  */
-export function formatQuotePdfFilename(hotelName, createdAt = new Date()) {
-  const cleanHotel = sanitizeFilenameSegment(hotelName) || 'Khách sạn';
+export function formatQuotePdfFilename(hotelName, createdAt = new Date(), branding = null) {
+  const b = normalizePdfBranding(branding);
+  const rawName = b.mode === 'custom' ? stripTimesTravelIdentity(hotelName) : String(hotelName || '');
+  const cleanHotel = sanitizeFilenameSegment(rawName) || 'Dịch vụ';
   const { dash } = formatVnDateParts(createdAt);
+  if (b.mode === 'custom') {
+    const cleanBrand = sanitizeFilenameSegment(stripTimesTravelIdentity(b.brandName)) || 'Thương hiệu';
+    return `Báo giá ${cleanBrand} - ${cleanHotel} - ${dash}.pdf`;
+  }
   return `Báo giá Times Travel - ${cleanHotel} - ${dash}.pdf`;
 }
 
@@ -579,51 +890,93 @@ function buildPageShell(doc, {
   compactHero = false,
   senderName = '',
   senderPhone = '',
+  branding = null,
   pageIndex = 1,
   totalPages = 1
 }) {
   const mk = createDomHelper(doc);
+  const b = normalizePdfBranding(branding);
+  const isCustom = b.mode === 'custom';
+
   const page = mk('section', undefined, 'tt-pdf-a4-page');
   page.setAttribute('data-tt-pdf-page', String(pageIndex));
+  page.setAttribute('data-tt-pdf-brand-mode', b.mode);
 
   const main = mk('div', undefined, 'tt-pdf-page-main');
 
   const top = mk('header', undefined, 'tt-pdf-top');
   const topLeft = mk('div', undefined, 'tt-pdf-top-left');
-  topLeft.append(
-    mk('p', 'TIMES TRAVEL', 'tt-pdf-brand-title'),
-    mk('p', 'Du lịch nâng tầm trải nghiệm', 'tt-pdf-brand-sub')
-  );
+  if (isCustom) {
+    if (b.logoDataUrl) {
+      const logoImg = mk('img', undefined, 'tt-pdf-custom-logo');
+      logoImg.src = b.logoDataUrl;
+      logoImg.alt = stripTimesTravelIdentity(b.brandName) || 'Logo thương hiệu';
+      logoImg.style.objectFit = 'contain';
+      logoImg.style.maxHeight = '46px';
+      logoImg.style.maxWidth = '180px';
+      topLeft.append(logoImg);
+    }
+    const textWrap = mk('div');
+    const safeBrandTitle = stripTimesTravelIdentity(b.brandName) || 'BÁO GIÁ DỊCH VỤ';
+    textWrap.append(mk('p', safeBrandTitle, 'tt-pdf-brand-title'));
+    topLeft.append(textWrap);
+  } else {
+    const textWrap = mk('div');
+    textWrap.append(
+      mk('p', 'TIMES TRAVEL', 'tt-pdf-brand-title'),
+      mk('p', 'Du lịch nâng tầm trải nghiệm', 'tt-pdf-brand-sub')
+    );
+    topLeft.append(textWrap);
+  }
+
   const topRight = mk('div', undefined, 'tt-pdf-top-right');
+  const safeDocKind = isCustom ? (stripTimesTravelIdentity(docKind) || 'BÁO GIÁ DỊCH VỤ') : docKind;
   topRight.append(
-    mk('p', docKind, 'tt-pdf-doc-kind'),
+    mk('p', safeDocKind, 'tt-pdf-doc-kind'),
     mk('p', `Ngày báo giá: ${reportDateSlash}`, 'tt-pdf-doc-date')
   );
   top.append(topLeft, topRight);
   main.append(top);
 
   const hero = mk('div', undefined, compactHero ? 'tt-pdf-hero tt-pdf-hero-compact' : 'tt-pdf-hero');
-  if (!compactHero && eyebrowText) {
+  const safeEyebrow = isCustom ? stripTimesTravelIdentity(eyebrowText) : eyebrowText;
+  if (!compactHero && safeEyebrow) {
     const eb = mk('p', undefined, 'tt-pdf-hero-eyebrow');
-    eb.append(mk('span', '', 'tt-pdf-hero-rule'), mk('span', eyebrowText));
+    eb.append(mk('span', '', 'tt-pdf-hero-rule'), mk('span', safeEyebrow));
     hero.append(eb);
   }
-  hero.append(mk('h1', hotelTitle || 'Times Travel Resort & Hotel', 'tt-pdf-hero-title'));
-  if (!compactHero && hotelAddress) {
-    hero.append(mk('p', hotelAddress, 'tt-pdf-hero-addr'));
+  const safeHeroTitle = isCustom
+    ? (stripTimesTravelIdentity(hotelTitle) || 'Dịch vụ nghỉ dưỡng')
+    : (hotelTitle || 'Times Travel Resort & Hotel');
+  hero.append(mk('h1', safeHeroTitle, 'tt-pdf-hero-title'));
+  const safeAddress = isCustom ? stripTimesTravelIdentity(hotelAddress) : hotelAddress;
+  if (!compactHero && safeAddress) {
+    hero.append(mk('p', safeAddress, 'tt-pdf-hero-addr'));
   }
   main.append(hero);
 
   const footer = mk('footer', undefined, 'tt-pdf-footer');
   const footLeft = mk('div', undefined, 'tt-pdf-footer-left');
-  footLeft.append(mk('p', 'Times Travel trân trọng kính gửi Quý khách.', 'tt-pdf-footer-thanks'));
-  const cleanSenderName = scrubPdfPublicText(senderName);
-  const cleanSenderPhone = scrubPdfPublicText(senderPhone);
-  const senderParts = [cleanSenderName, cleanSenderPhone].filter(Boolean);
-  const metaText = senderParts.length
-    ? `timestravel.vn · Liên hệ tư vấn: ${senderParts.join(' - ')}`
-    : 'timestravel.vn';
-  footLeft.append(mk('p', metaText, 'tt-pdf-footer-meta'));
+  if (isCustom) {
+    const safeBrand = stripTimesTravelIdentity(b.brandName);
+    const thanksLine = safeBrand
+      ? `${safeBrand} trân trọng kính gửi Quý khách.`
+      : 'Trân trọng kính gửi Quý khách.';
+    footLeft.append(mk('p', thanksLine, 'tt-pdf-footer-thanks'));
+    const customContact = stripTimesTravelIdentity(b.contactFooter);
+    if (customContact) {
+      footLeft.append(mk('p', customContact, 'tt-pdf-footer-meta'));
+    }
+  } else {
+    footLeft.append(mk('p', 'Times Travel trân trọng kính gửi Quý khách.', 'tt-pdf-footer-thanks'));
+    const cleanSenderName = scrubPdfPublicText(senderName);
+    const cleanSenderPhone = scrubPdfPublicText(senderPhone);
+    const senderParts = [cleanSenderName, cleanSenderPhone].filter(Boolean);
+    const metaText = senderParts.length
+      ? `timestravel.vn · Liên hệ tư vấn: ${senderParts.join(' - ')}`
+      : 'timestravel.vn';
+    footLeft.append(mk('p', metaText, 'tt-pdf-footer-meta'));
+  }
 
   const pageStr = `${String(pageIndex).padStart(2, '0')} / ${String(totalPages).padStart(2, '0')}`;
   const footRight = mk('p', pageStr, 'tt-pdf-footer-page');
@@ -644,7 +997,8 @@ function makeSection(doc, numStr, titleText) {
 }
 
 /**
- * Builds paginated A4 DOM container for Room Stay Quote (Mục 17 Bliss Hội An template).
+ * Builds paginated A4 DOM container for Room Stay Quote (Mục 8, 9, 11).
+ * Mục 11.3: Omits "ĐIỀU KIỆN ÁP DỤNG" column completely.
  */
 export function buildStayQuotePdfDocument({
   vm,
@@ -652,26 +1006,31 @@ export function buildStayQuotePdfDocument({
   extraRoomModels = [],
   senderName = '',
   senderPhone = '',
+  branding = null,
   createdAt = new Date(),
   doc = globalThis.document
 } = {}) {
   const mk = createDomHelper(doc);
+  const b = normalizePdfBranding(branding);
+  const isCustom = b.mode === 'custom';
+  const sanitizeCustom = (txt) => isCustom ? stripTimesTravelIdentity(txt) : String(txt ?? '');
+
   const { slash: reportDateSlash } = formatVnDateParts(createdAt);
   const fallbackSender = (!senderName && !senderPhone) ? readDefaultSenderInfo() : { senderName, senderPhone };
   const effSenderName = senderName || fallbackSender.senderName;
   const effSenderPhone = senderPhone || fallbackSender.senderPhone;
 
-  const rawHotelName = String(vm?.hotelName || 'Khách sạn nghỉ dưỡng').trim();
+  const rawHotelName = sanitizeCustom(vm?.hotelName || 'Khách sạn nghỉ dưỡng').trim();
   const displayHotelName = rawHotelName.replace(/\s+[1-5]\s*(?:\*|sao)\s*$/i, '').trim() || rawHotelName;
   const starNumber = vm?.stars || (/([1-5])\s*(?:\*|sao)/i.exec(rawHotelName)?.[1] ?? null);
   const eyebrowParts = [];
-  if (vm?.province) eyebrowParts.push(String(vm.province).toUpperCase());
+  if (vm?.province) eyebrowParts.push(sanitizeCustom(vm.province).toUpperCase());
   if (starNumber) {
     const isResort = /resort|wellness|villa/i.test(rawHotelName);
     eyebrowParts.push(`${isResort ? 'RESORT' : 'KHÁCH SẠN'} ${starNumber} SAO`);
   }
-  const eyebrowText = eyebrowParts.join(' / ') || 'NGHỈ DƯỠNG CAO CẤP';
-  const hotelAddress = [vm?.address, vm?.province].filter(Boolean).join(', ');
+  const eyebrowText = eyebrowParts.filter(Boolean).join(' / ') || 'NGHỈ DƯỠNG CAO CẤP';
+  const hotelAddress = [vm?.address, vm?.province].map(sanitizeCustom).filter(Boolean).join(', ');
 
   // Section 01: Thông tin lưu trú
   const sec01 = makeSection(doc, '01', 'Thông tin lưu trú');
@@ -692,7 +1051,7 @@ export function buildStayQuotePdfDocument({
       : '';
     guestQtyStr += `, ${vm.declaredChildren} trẻ em${ageNote}`;
   }
-  addStayCell('HẠNG PHÒNG', vm?.roomName || 'Tiêu chuẩn');
+  addStayCell('HẠNG PHÒNG', sanitizeCustom(vm?.roomName || 'Tiêu chuẩn'));
   addStayCell('NHẬN - TRẢ PHÒNG', dateRangeStr);
   addStayCell('THỜI GIAN', nightsVal > 0 ? `${nightsVal} đêm` : 'Chưa hợp lệ');
   addStayCell('SỐ LƯỢNG', guestQtyStr);
@@ -710,7 +1069,7 @@ export function buildStayQuotePdfDocument({
         const segUnit = Number(seg.sellingPerNight || 0);
         const segTotal = segUnit * (vm.rooms || 1) * segNights;
         costRows.push({
-          item: `Phòng ${vm.roomName || ''}${seg.rangeDisplay ? ` (${seg.rangeDisplay})` : ''}`.trim(),
+          item: sanitizeCustom(`Phòng ${vm.roomName || ''}${seg.rangeDisplay ? ` (${seg.rangeDisplay})` : ''}`).trim(),
           qty: `${vm.rooms || 1} ${vm.unitNoun || 'phòng'} x ${segNights} đêm`,
           unitPrice: money(segUnit),
           lineTotal: money(segTotal)
@@ -724,7 +1083,7 @@ export function buildStayQuotePdfDocument({
         ? vm.roomPerNight
         : Math.round(baseRoomOnly / Math.max(1, (vm.rooms || 1) * Math.max(1, nightsVal)));
       costRows.push({
-        item: `Phòng ${vm.roomName || 'Tiêu chuẩn'}`.trim(),
+        item: sanitizeCustom(`Phòng ${vm.roomName || 'Tiêu chuẩn'}`).trim(),
         qty: `${vm.rooms || 1} ${vm.unitNoun || 'phòng'} x ${nightsVal} đêm`,
         unitPrice: money(perNightDisplay),
         lineTotal: money(baseRoomOnly)
@@ -744,7 +1103,7 @@ export function buildStayQuotePdfDocument({
         const isPax = /person|guest|adult|child|pax|khach|nguoi/i.test(String(sLine.unit || ''));
         const computedQty = sLine.qtyLabel || `${qPer} ${isPax ? 'khách' : (vm.unitNoun || 'phòng')} x ${nCnt} đêm`;
         costRows.push({
-          item: scrubPdfPublicText(sLine.label) || 'Phụ thu Lễ / Tết bắt buộc',
+          item: sanitizeCustom(scrubPdfPublicText(sLine.label)) || 'Phụ thu Lễ / Tết bắt buộc',
           qty: computedQty,
           unitPrice: unitVal !== null ? money(unitVal) : 'Theo quy định',
           lineTotal: money(sLine.total)
@@ -754,7 +1113,7 @@ export function buildStayQuotePdfDocument({
 
     if (vm?.childSurchargeStatus === 'CONFIRMED') {
       const childTotalLabel = vm.childSurchargeAllFree
-        ? '0 đ (Miễn phí theo chính sách)'
+        ? '0đ (Miễn phí theo chính sách)'
         : money(vm.childSurchargeTotal);
       const perChildNight = (!vm.childSurchargeAllFree && vm.declaredChildren > 0 && nightsVal > 0)
         ? money(Math.round(vm.childSurchargeTotal / (vm.declaredChildren * nightsVal)))
@@ -768,11 +1127,9 @@ export function buildStayQuotePdfDocument({
     }
   }
 
-  // Extra room comparison rows (if CTV selected extra rooms)
   const validExtras = (Array.isArray(extraRoomModels) ? extraRoomModels : [])
     .filter((ex) => ex?.vm?.showRoomTotal && Number.isSafeInteger(ex.vm.roomTotal));
 
-  // Build Total / Provisional / Incomplete summary block
   const buildTotalOrStatusNode = () => {
     if (!vm?.showRoomTotal) {
       const alertBox = mk('div', undefined, 'tt-pdf-incomplete-box');
@@ -780,7 +1137,7 @@ export function buildStayQuotePdfDocument({
         ? vm.pricingLines
         : [vm?.statusNote || 'Chưa có giá áp dụng cho giai đoạn chọn — vui lòng liên hệ Sales kiểm tra.'];
       for (const ln of lines) {
-        const cleanLn = scrubPdfPublicText(ln);
+        const cleanLn = sanitizeCustom(scrubPdfPublicText(ln));
         if (cleanLn) alertBox.append(mk('p', cleanLn, 'tt-pdf-incomplete-line'));
       }
       return alertBox;
@@ -815,19 +1172,19 @@ export function buildStayQuotePdfDocument({
         bd.append(mk('span', `Phụ thu bắt buộc: ${money(mandVal)}`));
       }
       if (vm.childSurchargeStatus === 'CONFIRMED') {
-        const childTxt = vm.childSurchargeAllFree ? '0 đ (Miễn phí theo chính sách)' : money(vm.childSurchargeTotal);
+        const childTxt = vm.childSurchargeAllFree ? '0đ (Miễn phí theo chính sách)' : money(vm.childSurchargeTotal);
         bd.append(mk('span', `Phụ thu trẻ em: ${childTxt}`));
         bd.append(mk('span', `Tổng tiền (đã gồm phụ thu trẻ em): ${money(vm.grandTotal)}`));
       }
       for (const optTxt of optionalList) {
-        bd.append(mk('span', `Tùy chọn (không cộng tự động): ${scrubPdfPublicText(optTxt)}`));
+        const cleanOpt = sanitizeCustom(scrubPdfPublicText(optTxt));
+        if (cleanOpt) bd.append(mk('span', `Tùy chọn (không cộng tự động): ${cleanOpt}`));
       }
       left.append(bd);
       box.append(left, mk('p', money(vm.grandTotal), 'tt-pdf-total-val'));
       return box;
     }
 
-    // Provisional room-only total (unconfirmed child surcharge or missing mandatory surcharge)
     const provBox = mk('div', undefined, 'tt-pdf-total-box is-provisional');
     const left = mk('div');
     left.append(mk('p', 'TẠM TÍNH TIỀN PHÒNG', 'tt-pdf-total-lbl'));
@@ -837,58 +1194,47 @@ export function buildStayQuotePdfDocument({
       bd.append(mk('span', `Phụ thu bắt buộc đã xác định: ${money(mandVal)}`));
     }
     if (vm?.unconfirmedMandatoryNote) {
-      bd.append(mk('span', scrubPdfPublicText(vm.unconfirmedMandatoryNote)));
+      bd.append(mk('span', sanitizeCustom(scrubPdfPublicText(vm.unconfirmedMandatoryNote))));
     } else if (Array.isArray(vm?.unconfirmedMandatorySurcharges) && vm.unconfirmedMandatorySurcharges.length) {
       const names = vm.unconfirmedMandatorySurcharges.map((x) => typeof x === 'string' ? x : x?.label).filter(Boolean);
       if (names.length) {
-        bd.append(mk('span', scrubPdfPublicText(`Chưa gồm phụ thu bắt buộc cần Sales xác nhận: ${names.join('; ')}`)));
+        bd.append(mk('span', sanitizeCustom(scrubPdfPublicText(`Chưa gồm phụ thu bắt buộc cần Sales xác nhận: ${names.join('; ')}`))));
       }
     }
     if (vm?.childSurchargeStatus === 'UNCONFIRMED') {
       bd.append(mk('span', 'Chưa gồm phụ thu trẻ em, nếu có'));
     }
     for (const optTxt of optionalList) {
-      bd.append(mk('span', `Tùy chọn (không cộng tự động): ${scrubPdfPublicText(optTxt)}`));
+      const cleanOpt = sanitizeCustom(scrubPdfPublicText(optTxt));
+      if (cleanOpt) bd.append(mk('span', `Tùy chọn (không cộng tự động): ${cleanOpt}`));
     }
     left.append(bd);
     provBox.append(left, mk('p', money(roomOnlyVal), 'tt-pdf-total-val'));
     return provBox;
   };
 
-  // Section 03: Quyền lợi & ưu đãi
+  // Section 03: Quyền lợi & ưu đãi (Mục 11.3: OMIT "ĐIỀU KIỆN ÁP DỤNG" column completely!)
   const cleanIncludes = (Array.isArray(policies?.includes) ? policies.includes : [])
-    .map(scrubPdfPublicText)
-    .filter(Boolean);
-  const cleanConditions = (Array.isArray(policies?.conditions) ? policies.conditions : [])
-    .map(scrubPdfPublicText)
+    .map((ln) => sanitizeCustom(scrubPdfPublicText(ln)))
     .filter(Boolean);
 
   let sec03 = null;
-  if (cleanIncludes.length || cleanConditions.length) {
+  if (cleanIncludes.length) {
     sec03 = makeSection(doc, '03', 'Quyền lợi & ưu đãi');
-    const hasBoth = cleanIncludes.length > 0 && cleanConditions.length > 0;
-    const bGrid = mk('div', undefined, hasBoth ? 'tt-pdf-benefits-grid' : 'tt-pdf-benefits-grid is-single');
-    if (cleanIncludes.length) {
-      const col1 = mk('div', undefined, 'tt-pdf-benefits-col');
-      col1.append(mk('p', 'QUYỀN LỢI BAO GỒM', 'tt-pdf-subhead'));
-      const ul1 = mk('ul', undefined, 'tt-pdf-bullet-list');
-      for (const item of cleanIncludes) ul1.append(mk('li', item));
-      col1.append(ul1);
-      bGrid.append(col1);
-    }
-    if (cleanConditions.length) {
-      const col2 = mk('div', undefined, 'tt-pdf-benefits-col');
-      col2.append(mk('p', 'ĐIỀU KIỆN ÁP DỤNG', 'tt-pdf-subhead'));
-      const ul2 = mk('ul', undefined, 'tt-pdf-bullet-list');
-      for (const item of cleanConditions) ul2.append(mk('li', item));
-      col2.append(ul2);
-      bGrid.append(col2);
-    }
+    const bGrid = mk('div', undefined, 'tt-pdf-benefits-grid is-single');
+    const col1 = mk('div', undefined, 'tt-pdf-benefits-col');
+    col1.append(mk('p', 'QUYỀN LỢI BAO GỒM', 'tt-pdf-subhead'));
+    const ul1 = mk('ul', undefined, 'tt-pdf-bullet-list');
+    for (const item of cleanIncludes) ul1.append(mk('li', item));
+    col1.append(ul1);
+    bGrid.append(col1);
     sec03.append(bGrid);
   }
 
   // Section 04: Phụ thu trẻ em
-  const childColumns = parseChildPolicyColumnsForPdf(policies?.childrenAndSurcharges || []);
+  const childColumns = parseChildPolicyColumnsForPdf(
+    (policies?.childrenAndSurcharges || []).map((ln) => sanitizeCustom(ln))
+  );
   let sec04 = null;
   if (childColumns.length) {
     sec04 = makeSection(doc, '04', 'Phụ thu trẻ em');
@@ -904,7 +1250,6 @@ export function buildStayQuotePdfDocument({
     sec04.append(cGrid);
   }
 
-  // Extra rooms optional block
   let extraSec = null;
   if (validExtras.length) {
     extraSec = makeSection(doc, '', 'Các hạng phòng lựa chọn thêm cùng kỳ nghỉ');
@@ -914,14 +1259,13 @@ export function buildStayQuotePdfDocument({
       const totalPart = evm.showGrandTotal
         ? `Tổng ${money(evm.grandTotal)}`
         : `Tiền phòng ${money(evm.roomTotal)} (Chưa gồm phụ thu trẻ em, nếu có)`;
-      const ratePart = ex.nightRateLabel ? `${ex.nightRateLabel} · ` : '';
+      const ratePart = ex.nightRateLabel ? `${normalizeMoneyDisplayText(ex.nightRateLabel)} · ` : '';
       const salesPart = evm.needsSalesAllotmentCheck ? ' · Liên hệ Sales kiểm quỹ' : '';
-      ul.append(mk('li', `${evm.roomName}: ${ratePart}${totalPart}${salesPart}`));
+      ul.append(mk('li', sanitizeCustom(`${evm.roomName}: ${ratePart}${totalPart}${salesPart}`)));
     }
     extraSec.append(ul);
   }
 
-  // Hold / Sales Check Notice Box
   const holdBox = mk('div', undefined, 'tt-pdf-hold-box');
   holdBox.append(mk('p', 'XÁC NHẬN TRƯỚC KHI ĐẶT', 'tt-pdf-hold-title'));
   const holdMsgParts = ['Chưa giữ phòng, vui lòng xác nhận với Sales.'];
@@ -930,7 +1274,6 @@ export function buildStayQuotePdfDocument({
   }
   holdBox.append(mk('p', holdMsgParts.join(' '), 'tt-pdf-hold-text'));
 
-  // Paginate cleanly across .tt-pdf-a4-page nodes without cutting any table row in half
   const tableColumns = ['HẠNG MỤC', 'SỐ LƯỢNG', 'ĐƠN GIÁ', 'THÀNH TIỀN'];
   const MAX_ROWS_FIRST_PAGE = 7;
   const MAX_ROWS_NEXT_PAGE = 14;
@@ -969,10 +1312,9 @@ export function buildStayQuotePdfDocument({
     }
   }
 
-  // Distribute remaining sections (extraSec, sec03, sec04, holdBox) with page-budget guard
   const tailBlocks = [
     extraSec ? { node: extraSec, weight: 80 + validExtras.length * 24 } : null,
-    sec03 ? { node: sec03, weight: 90 + Math.max(cleanIncludes.length, cleanConditions.length) * 28 } : null,
+    sec03 ? { node: sec03, weight: 90 + cleanIncludes.length * 28 } : null,
     sec04 ? { node: sec04, weight: 85 + Math.ceil(childColumns.length / 3) * 65 } : null,
     { node: holdBox, weight: 72 }
   ].filter(Boolean);
@@ -994,6 +1336,8 @@ export function buildStayQuotePdfDocument({
 
   const wrapper = mk('div', undefined, 'tt-pdf-doc tt-quote-pdf-sheet');
   wrapper.setAttribute('data-tt-quote-pdf', '1');
+  wrapper.setAttribute('data-tt-pdf-kind', 'stay');
+  wrapper.setAttribute('data-tt-pdf-brand-mode', b.mode);
   const styleEl = mk('style', SCOPED_PDF_CSS, 'tt-pdf-scoped-css');
   wrapper.append(styleEl);
 
@@ -1008,10 +1352,11 @@ export function buildStayQuotePdfDocument({
       compactHero: idx > 0,
       senderName: effSenderName,
       senderPhone: effSenderPhone,
+      branding: b,
       pageIndex: idx + 1,
       totalPages
     });
-    for (const b of blocks) main.append(b);
+    for (const blk of blocks) main.append(blk);
     wrapper.append(page);
   });
 
@@ -1019,23 +1364,30 @@ export function buildStayQuotePdfDocument({
 }
 
 /**
- * Builds paginated A4 DOM container for Sanitized Combo Quote (Mục 18 — 0 NET/profit leakage).
+ * Builds paginated A4 DOM container for Sanitized Combo Quote (Mục 6, 8, 9 — 0 NET/profit leakage).
  */
 export function buildComboQuotePdfDocument({
   sanitizedPayload,
   policies = { includes: [], childrenAndSurcharges: [], conditions: [] },
+  branding = null,
   createdAt = null,
   doc = globalThis.document
 } = {}) {
   const mk = createDomHelper(doc);
   const p = sanitizedPayload || {};
+  const b = normalizePdfBranding(branding);
+  const isCustom = b.mode === 'custom';
+  const sanitizeCustom = (txt) => isCustom ? stripTimesTravelIdentity(txt) : String(txt ?? '');
+
   const effectiveDate = createdAt || (p.createdAtIso ? new Date(p.createdAtIso) : new Date());
   const { slash: reportDateSlash } = formatVnDateParts(effectiveDate);
   const fallbackSender = (!p.senderName && !p.senderPhone)
     ? readDefaultSenderInfo()
     : { senderName: p.senderName, senderPhone: p.senderPhone };
 
-  const hotelTitle = String(p.hotelName || 'Times Travel Combo').trim();
+  const hotelTitle = isCustom
+    ? (stripTimesTravelIdentity(p.hotelName) || 'Combo nghỉ dưỡng')
+    : String(p.hotelName || 'Times Travel Combo').trim();
   const docKind = p.isCombo ? 'BÁO GIÁ COMBO DU LỊCH' : 'BÁO GIÁ NGHỈ DƯỠNG';
 
   // Section 01: Thông tin hành trình & lưu trú
@@ -1051,7 +1403,7 @@ export function buildComboQuotePdfDocument({
   if (p.counts?.children) paxParts.push(`${p.counts.children} trẻ em`);
   if (p.counts?.infants) paxParts.push(`${p.counts.infants} em bé`);
 
-  addCell('HẠNG PHÒNG', p.roomsSummary || 'Theo gói combo');
+  addCell('HẠNG PHÒNG', sanitizeCustom(p.roomsSummary) || 'Theo gói combo');
   addCell('NGÀY ĐI - NGÀY VỀ', (p.fromDate && p.toDate) ? `${viDate(p.fromDate)} - ${viDate(p.toDate)}` : 'Đang cập nhật');
   addCell('THỜI GIAN', p.nights > 0 ? `${p.nights} đêm` : 'Theo lịch trình');
   addCell('SỐ LƯỢNG KHÁCH', paxParts.join(', ') || 'Chưa nhập khách');
@@ -1059,10 +1411,10 @@ export function buildComboQuotePdfDocument({
 
   // Section 02: Chi tiết chi phí theo đầu người
   const costRows = (Array.isArray(p.perPersonLines) ? p.perPersonLines : []).map((line) => ({
-    item: line.label || 'Hành khách',
+    item: sanitizeCustom(line.label) || 'Hành khách',
     qty: `${line.count} khách`,
-    unitPrice: line.isFreeDisplay ? 'Miễn phí' : (line.displayUnitPrice || 'Đang cập nhật'),
-    lineTotal: line.isFreeDisplay ? 'Miễn phí' : (line.displayLineTotal || 'Đang cập nhật')
+    unitPrice: line.isFreeDisplay ? 'Miễn phí' : normalizeMoneyDisplayText(line.displayUnitPrice || 'Đang cập nhật'),
+    lineTotal: line.isFreeDisplay ? 'Miễn phí' : normalizeMoneyDisplayText(line.displayLineTotal || 'Đang cập nhật')
   }));
 
   const tableColumns = ['NHÓM HÀNH KHÁCH', 'SỐ LƯỢNG', 'ĐƠN GIÁ / KHÁCH', 'THÀNH TIỀN'];
@@ -1078,11 +1430,15 @@ export function buildComboQuotePdfDocument({
 
   const buildComboTotalNode = () => {
     if (p.canFinalizeClientQuote && Number.isFinite(p.grandTotal)) {
-      const box = mk('div', undefined, 'tt-pdf-total-box');
+      const box = mk('div', undefined, p.flightSchedulePending ? 'tt-pdf-total-box is-provisional' : 'tt-pdf-total-box');
       const left = mk('div');
       left.append(mk('p', 'TỔNG TIỀN TRỌN GÓI', 'tt-pdf-total-lbl'));
-      left.append(mk('p', 'Tổng cộng cả đoàn theo cơ cấu khách đã chọn', 'tt-pdf-total-sub'));
-      box.append(left, mk('p', p.displayGrandTotal || money(p.grandTotal), 'tt-pdf-total-val'));
+      const subText = p.flightSchedulePending
+        ? 'Tạm tính – chưa chốt chuyến bay · Tổng cộng cả đoàn theo cơ cấu khách đã chọn'
+        : 'Tổng cộng cả đoàn theo cơ cấu khách đã chọn';
+      left.append(mk('p', subText, 'tt-pdf-total-sub'));
+      const displayTotal = p.displayGrandTotal ? normalizeMoneyDisplayText(p.displayGrandTotal) : money(p.grandTotal);
+      box.append(left, mk('p', displayTotal, 'tt-pdf-total-val'));
       return box;
     }
     const alertBox = mk('div', undefined, 'tt-pdf-incomplete-box');
@@ -1090,48 +1446,35 @@ export function buildComboQuotePdfDocument({
       ...(p.missingMessages || []),
       ...(p.ageWarningMessages || []),
       ...(p.staleMessages || [])
-    ].map(scrubPdfPublicText).filter(Boolean);
+    ].map((m) => sanitizeCustom(scrubPdfPublicText(m))).filter(Boolean);
     if (!msgs.length) msgs.push('Chưa đủ dữ liệu để chốt giá trọn gói — vui lòng kiểm tra với Sales.');
     for (const m of msgs) alertBox.append(mk('p', m, 'tt-pdf-incomplete-line'));
     return alertBox;
   };
 
-  // Section 03: Dịch vụ bao gồm & Quyền lợi
+  // Section 03: Dịch vụ bao gồm & Quyền lợi (Omit "ĐIỀU KIỆN ÁP DỤNG" column per Mục 11.3)
   const scopeList = [
     ...(Array.isArray(p.includedScope) ? p.includedScope : []),
     ...(Array.isArray(policies?.includes) ? policies.includes : [])
-  ].map(scrubPdfPublicText).filter(Boolean);
-  const condList = [
-    ...(Array.isArray(p.conditions) ? p.conditions : []),
-    ...(Array.isArray(policies?.conditions) ? policies.conditions : [])
-  ].map(scrubPdfPublicText).filter(Boolean);
+  ].map((it) => sanitizeCustom(scrubPdfPublicText(it))).filter(Boolean);
 
   let sec03 = null;
-  if (scopeList.length || condList.length) {
+  if (scopeList.length) {
     sec03 = makeSection(doc, '03', 'Quyền lợi & dịch vụ bao gồm');
-    const hasBoth = scopeList.length > 0 && condList.length > 0;
-    const grid = mk('div', undefined, hasBoth ? 'tt-pdf-benefits-grid' : 'tt-pdf-benefits-grid is-single');
-    if (scopeList.length) {
-      const c1 = mk('div', undefined, 'tt-pdf-benefits-col');
-      c1.append(mk('p', 'DỊCH VỤ TRONG GÓI', 'tt-pdf-subhead'));
-      const ul = mk('ul', undefined, 'tt-pdf-bullet-list');
-      for (const it of scopeList) ul.append(mk('li', it));
-      c1.append(ul);
-      grid.append(c1);
-    }
-    if (condList.length) {
-      const c2 = mk('div', undefined, 'tt-pdf-benefits-col');
-      c2.append(mk('p', 'ĐIỀU KIỆN ÁP DỤNG', 'tt-pdf-subhead'));
-      const ul = mk('ul', undefined, 'tt-pdf-bullet-list');
-      for (const it of condList) ul.append(mk('li', it));
-      c2.append(ul);
-      grid.append(c2);
-    }
+    const grid = mk('div', undefined, 'tt-pdf-benefits-grid is-single');
+    const c1 = mk('div', undefined, 'tt-pdf-benefits-col');
+    c1.append(mk('p', 'DỊCH VỤ TRONG GÓI', 'tt-pdf-subhead'));
+    const ul = mk('ul', undefined, 'tt-pdf-bullet-list');
+    for (const it of scopeList) ul.append(mk('li', it));
+    c1.append(ul);
+    grid.append(c1);
     sec03.append(grid);
   }
 
-  // Section 04: Phụ thu trẻ em (if hotel policies present)
-  const childColumns = parseChildPolicyColumnsForPdf(policies?.childrenAndSurcharges || []);
+  // Section 04: Phụ thu trẻ em
+  const childColumns = parseChildPolicyColumnsForPdf(
+    (policies?.childrenAndSurcharges || []).map((ln) => sanitizeCustom(ln))
+  );
   let sec04 = null;
   if (childColumns.length) {
     sec04 = makeSection(doc, '04', 'Phụ thu trẻ em');
@@ -1146,9 +1489,11 @@ export function buildComboQuotePdfDocument({
 
   const holdBox = mk('div', undefined, 'tt-pdf-hold-box');
   holdBox.append(mk('p', 'XÁC NHẬN TRƯỚC KHI ĐẶT', 'tt-pdf-hold-title'));
-  const holdText = p.provisionalHoldNotice
-    ? 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và vé/xe với Sales tại thời điểm đặt.'
-    : 'Chưa giữ phòng, vui lòng xác nhận với Sales.';
+  const holdText = p.flightSchedulePending
+    ? 'Tạm tính – chưa chốt chuyến bay. Vui lòng xác nhận tình trạng phòng và chuyến bay với Sales tại thời điểm đặt.'
+    : (p.provisionalHoldNotice
+      ? 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và vé/xe với Sales tại thời điểm đặt.'
+      : 'Chưa giữ phòng, vui lòng xác nhận với Sales.');
   holdBox.append(mk('p', holdText, 'tt-pdf-hold-text'));
 
   const pageBlocksList = [];
@@ -1175,6 +1520,8 @@ export function buildComboQuotePdfDocument({
 
   const wrapper = mk('div', undefined, 'tt-pdf-doc tt-quote-pdf-sheet');
   wrapper.setAttribute('data-tt-quote-pdf', '1');
+  wrapper.setAttribute('data-tt-pdf-kind', 'combo');
+  wrapper.setAttribute('data-tt-pdf-brand-mode', b.mode);
   wrapper.append(mk('style', SCOPED_PDF_CSS, 'tt-pdf-scoped-css'));
 
   const totalPages = pageBlocksList.length;
@@ -1188,10 +1535,180 @@ export function buildComboQuotePdfDocument({
       compactHero: idx > 0,
       senderName: fallbackSender.senderName,
       senderPhone: fallbackSender.senderPhone,
+      branding: b,
       pageIndex: idx + 1,
       totalPages
     });
-    for (const b of blocks) main.append(b);
+    for (const blk of blocks) main.append(blk);
+    wrapper.append(page);
+  });
+
+  return wrapper;
+}
+
+/**
+ * Builds paginated A4 DOM container for Generic Service Quotes (Vé vui chơi & Tour / Landtour — Mục 8).
+ */
+export function buildGenericServiceQuotePdfDocument({
+  kind = 'ticket',
+  title = '',
+  subtitle = '',
+  destination = '',
+  rows = [],
+  notes = [],
+  branding = null,
+  senderName = '',
+  senderPhone = '',
+  createdAt = new Date(),
+  doc = globalThis.document
+} = {}) {
+  const mk = createDomHelper(doc);
+  const b = normalizePdfBranding(branding);
+  const isCustom = b.mode === 'custom';
+  const sanitizeCustom = (txt) => isCustom ? stripTimesTravelIdentity(txt) : String(txt ?? '');
+
+  const { slash: reportDateSlash } = formatVnDateParts(createdAt);
+  const fallbackSender = (!senderName && !senderPhone) ? readDefaultSenderInfo() : { senderName, senderPhone };
+  const effSenderName = senderName || fallbackSender.senderName;
+  const effSenderPhone = senderPhone || fallbackSender.senderPhone;
+
+  const isTour = kind === 'tour' || kind === 'landtour';
+  const docKind = isTour ? 'BÁO GIÁ TOUR / LANDTOUR' : 'BÁO GIÁ VÉ VUI CHƠI';
+  const defaultTitle = isTour ? 'Chương trình Tour / Landtour' : 'Vé vui chơi & Cáp treo';
+  const serviceTitle = sanitizeCustom(title).trim() || defaultTitle;
+  const cleanDest = sanitizeCustom(destination).trim();
+  const cleanSubtitle = sanitizeCustom(subtitle).trim();
+
+  const eyebrowText = [
+    cleanDest ? cleanDest.toUpperCase() : '',
+    isTour ? 'TOUR & LANDTOUR' : 'VÉ VUI CHƠI & CÁP TREO'
+  ].filter(Boolean).join(' / ');
+
+  // Section 01: Thông tin dịch vụ
+  const sec01 = makeSection(doc, '01', isTour ? 'Thông tin chương trình tour' : 'Thông tin vé & khu vui chơi');
+  const infoGrid = mk('div', undefined, 'tt-pdf-stay-grid');
+  const addInfoCell = (lbl, val) => {
+    const cell = mk('div', undefined, 'tt-pdf-stay-cell');
+    cell.append(mk('span', lbl, 'tt-pdf-stay-lbl'), mk('strong', val || '—', 'tt-pdf-stay-val'));
+    infoGrid.append(cell);
+  };
+  addInfoCell('DỊCH VỤ', serviceTitle);
+  addInfoCell('ĐIỂM ĐẾN', cleanDest || 'Toàn quốc');
+  addInfoCell('LOẠI HÌNH', isTour ? 'Tour / Landtour' : 'Vé vui chơi');
+  addInfoCell('NGÀY BÁO GIÁ', reportDateSlash);
+  sec01.append(infoGrid);
+
+  // Normalize rows for Section 02
+  const formatCellMoney = (v) => {
+    if (typeof v === 'number' && Number.isFinite(v)) return v > 0 ? formatVndDot(v) : 'Liên hệ';
+    const clean = sanitizeCustom(scrubPdfPublicText(v));
+    return clean || '—';
+  };
+  const tableRows = (Array.isArray(rows) ? rows : []).map((r) => {
+    if (!r || typeof r !== 'object') {
+      return { item: sanitizeCustom(String(r || '')), qty: '—', unitPrice: '—', lineTotal: '—' };
+    }
+    if ('item' in r || 'lineTotal' in r) {
+      return {
+        item: sanitizeCustom(scrubPdfPublicText(r.item || r.name || 'Hạng mục')),
+        qty: sanitizeCustom(scrubPdfPublicText(r.qty || r.quantity || r.detail || '1')),
+        unitPrice: formatCellMoney(r.unitPrice ?? r.price),
+        lineTotal: formatCellMoney(r.lineTotal ?? r.total ?? r.unitPrice ?? r.price)
+      };
+    }
+    return {
+      item: sanitizeCustom(scrubPdfPublicText(r.name || r.label || r.ticketType || 'Hạng mục')),
+      qty: sanitizeCustom(scrubPdfPublicText(r.note || r.condition || r.duration || 'Tiêu chuẩn')),
+      unitPrice: formatCellMoney(r.adultPrice ?? r.price ?? r.amount),
+      lineTotal: formatCellMoney(r.childPrice ?? r.total ?? r.adultPrice ?? r.price ?? r.amount)
+    };
+  }).filter((r) => r.item);
+
+  const hasAdultChildCols = (Array.isArray(rows) ? rows : []).some((r) => r && typeof r === 'object' && ('adultPrice' in r || 'childPrice' in r) && !('lineTotal' in r));
+  const tableColumns = hasAdultChildCols
+    ? ['LOẠI VÉ / HẠNG MỤC', 'GHI CHÚ / ÁP DỤNG', 'NGƯỜI LỚN', 'TRẺ EM']
+    : ['HẠNG MỤC', 'CHI TIẾT / SỐ LƯỢNG', 'ĐƠN GIÁ', 'THÀNH TIỀN'];
+
+  const MAX_ROWS_FIRST = 9;
+  const MAX_ROWS_NEXT = 15;
+  const rowChunks = [];
+  if (tableRows.length > 0) {
+    rowChunks.push(tableRows.slice(0, MAX_ROWS_FIRST));
+    for (let i = MAX_ROWS_FIRST; i < tableRows.length; i += MAX_ROWS_NEXT) {
+      rowChunks.push(tableRows.slice(i, i + MAX_ROWS_NEXT));
+    }
+  }
+
+  const cleanNotes = (Array.isArray(notes) ? notes : [])
+    .map((n) => sanitizeCustom(scrubPdfPublicText(n)))
+    .filter(Boolean);
+
+  let sec03 = null;
+  if (cleanNotes.length) {
+    sec03 = makeSection(doc, '03', 'Thông tin & lưu ý quan trọng');
+    const ul = mk('ul', undefined, 'tt-pdf-bullet-list');
+    for (const item of cleanNotes) ul.append(mk('li', item));
+    sec03.append(ul);
+  }
+
+  const holdBox = mk('div', undefined, 'tt-pdf-hold-box');
+  holdBox.append(mk('p', 'XÁC NHẬN TRƯỚC KHI ĐẶT', 'tt-pdf-hold-title'));
+  holdBox.append(
+    mk(
+      'p',
+      isTour
+        ? 'Giá có thể thay đổi theo ngày khởi hành và số lượng khách thực tế. Vui lòng xác nhận trước khi thanh toán.'
+        : 'Giá vé áp dụng theo thời điểm báo giá. Vui lòng xác nhận lại tình trạng vé trước khi thanh toán.',
+      'tt-pdf-hold-text'
+    )
+  );
+
+  const pageBlocksList = [];
+  if (rowChunks.length <= 1) {
+    const sec02 = makeSection(doc, '02', 'Bảng giá chi tiết');
+    if (rowChunks.length === 1) {
+      sec02.append(buildCostTableNode(doc, tableColumns, rowChunks[0]));
+    } else {
+      sec02.append(mk('p', 'Liên hệ tư vấn để nhận báo giá chi tiết theo ngày đi.', 'tt-pdf-incomplete-line'));
+    }
+    pageBlocksList.push([sec01, sec02]);
+  } else {
+    const sec02First = makeSection(doc, '02', 'Bảng giá chi tiết');
+    sec02First.append(buildCostTableNode(doc, tableColumns, rowChunks[0]));
+    pageBlocksList.push([sec01, sec02First]);
+    for (let i = 1; i < rowChunks.length; i++) {
+      const sec02Cont = makeSection(doc, '02', 'Bảng giá chi tiết (tiếp)');
+      sec02Cont.append(buildCostTableNode(doc, tableColumns, rowChunks[i]));
+      pageBlocksList.push([sec02Cont]);
+    }
+  }
+
+  for (const extraNode of [sec03, holdBox].filter(Boolean)) {
+    pageBlocksList[pageBlocksList.length - 1].push(extraNode);
+  }
+
+  const wrapper = mk('div', undefined, 'tt-pdf-doc tt-quote-pdf-sheet');
+  wrapper.setAttribute('data-tt-quote-pdf', '1');
+  wrapper.setAttribute('data-tt-pdf-kind', isTour ? 'tour' : 'ticket');
+  wrapper.setAttribute('data-tt-pdf-brand-mode', b.mode);
+  wrapper.append(mk('style', SCOPED_PDF_CSS, 'tt-pdf-scoped-css'));
+
+  const totalPages = pageBlocksList.length;
+  pageBlocksList.forEach((blocks, idx) => {
+    const { page, main } = buildPageShell(doc, {
+      docKind,
+      reportDateSlash,
+      eyebrowText,
+      hotelTitle: serviceTitle,
+      hotelAddress: cleanSubtitle,
+      compactHero: idx > 0,
+      senderName: effSenderName,
+      senderPhone: effSenderPhone,
+      branding: b,
+      pageIndex: idx + 1,
+      totalPages
+    });
+    for (const blk of blocks) main.append(blk);
     wrapper.append(page);
   });
 
@@ -1226,14 +1743,47 @@ function releaseStageCanvases(root) {
   }
 }
 
+async function waitForPdfFonts(doc, timeoutMs = FONT_LOAD_TIMEOUT_MS) {
+  try {
+    ensureFontsLoaded(['be_vietnam_pro', 'playfair_display'], doc);
+  } catch (_) {}
+  const fontSet = doc?.fonts;
+  if (!fontSet) return;
+
+  const jobs = [];
+  if (typeof fontSet.load === 'function') {
+    jobs.push(
+      Promise.resolve().then(() => fontSet.load("400 14px 'Be Vietnam Pro'")).catch(() => {}),
+      Promise.resolve().then(() => fontSet.load("700 14px 'Be Vietnam Pro'")).catch(() => {}),
+      Promise.resolve().then(() => fontSet.load("700 22px 'Playfair Display'")).catch(() => {})
+    );
+  }
+  if (fontSet.ready && typeof fontSet.ready.then === 'function') {
+    jobs.push(fontSet.ready.catch(() => {}));
+  }
+  if (!jobs.length) return;
+
+  let timerId = null;
+  try {
+    await Promise.race([
+      Promise.allSettled(jobs),
+      new Promise((resolve) => {
+        timerId = setTimeout(resolve, timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
+
 /**
  * Renders pre-built `.tt-pdf-a4-page` nodes sequentially to an A4 PDF via modern-screenshot + pdf-lib.
- * Prefers `domToJpeg` (scale: 2, quality: 0.95, backgroundColor: '#FFFFFF') + `embedJpg`,
- * automatically falling back to `domToPng` + `embedPng` when running under PNG-only mocks.
+ * Waits for self-hosted fonts via `doc.fonts.load(...)` with 2500ms timeout (0 Google Fonts CDN).
  */
 export async function exportPdfDocumentNode({
   docNode,
   hotelName = 'Khách sạn',
+  branding = null,
   filename = '',
   createdAt = new Date(),
   onStatus = null,
@@ -1242,10 +1792,11 @@ export async function exportPdfDocumentNode({
   if (!doc || !doc.body) {
     throw new Error('DOM unavailable for PDF export');
   }
-  const outName = filename || formatQuotePdfFilename(hotelName, createdAt);
+  const outName = filename || formatQuotePdfFilename(hotelName, createdAt, branding);
   const pageNodes = Array.from(docNode.querySelectorAll('.tt-pdf-a4-page'));
   const targets = pageNodes.length ? pageNodes : [docNode];
   const sheetText = targets.map((p) => p.textContent || '').join('\n');
+  const sheetHtml = targets.map((p) => p.outerHTML || '').join('\n');
 
   const stage = doc.createElement('div');
   stage.className = 'tt-quote-pdf-stage';
@@ -1255,9 +1806,7 @@ export async function exportPdfDocumentNode({
 
   try {
     onStatus?.('Đang tạo file PDF báo giá chuẩn A4...');
-    if (doc.fonts?.ready) {
-      try { await doc.fonts.ready; } catch (_) {}
-    }
+    await waitForPdfFonts(doc, FONT_LOAD_TIMEOUT_MS);
 
     const screenshotLib = await loadModernScreenshot();
     const pdfLib = await loadPdfLib();
@@ -1354,7 +1903,8 @@ export async function exportPdfDocumentNode({
       bytes: pdfBytes,
       filename: outName,
       pageCount: targets.length,
-      sheetText
+      sheetText,
+      sheetHtml
     };
   } catch (err) {
     const win = globalThis.window;
@@ -1378,10 +1928,10 @@ export async function exportPdfDocumentNode({
         setTimeout(cleanup, 1200);
       }
       onStatus?.('Đã mở chế độ in / lưu PDF của trình duyệt (đã ẩn giá CTV và lãi).');
-      return { ok: true, mode: 'print', filename: outName, pageCount: targets.length, sheetText };
+      return { ok: true, mode: 'print', filename: outName, pageCount: targets.length, sheetText, sheetHtml };
     }
     onStatus?.('Không thể xuất PDF trên thiết bị này. Vui lòng dùng nút Sao chép báo giá gửi Zalo.');
-    return { ok: false, mode: 'unavailable', error: err, filename: outName, pageCount: targets.length, sheetText };
+    return { ok: false, mode: 'unavailable', error: err, filename: outName, pageCount: targets.length, sheetText, sheetHtml };
   } finally {
     releaseStageCanvases(stage);
     stage.remove();
@@ -1395,11 +1945,12 @@ export async function exportStayQuotePdf({
   closing = CLOSING,
   senderName = '',
   senderPhone = '',
+  branding = null,
   filename = '',
   createdAt = new Date(),
-  onStatus = null
+  onStatus = null,
+  doc = globalThis.document
 } = {}) {
-  const doc = globalThis.document;
   if (!doc || !doc.body) throw new Error('DOM unavailable for PDF export');
   const docNode = buildStayQuotePdfDocument({
     vm,
@@ -1408,12 +1959,14 @@ export async function exportStayQuotePdf({
     closing,
     senderName,
     senderPhone,
+    branding,
     createdAt,
     doc
   });
   return exportPdfDocumentNode({
     docNode,
     hotelName: vm?.hotelName || 'Khách sạn',
+    branding,
     filename,
     createdAt,
     onStatus,
@@ -1424,25 +1977,320 @@ export async function exportStayQuotePdf({
 export async function exportComboQuotePdf({
   sanitizedPayload,
   policies = { includes: [], childrenAndSurcharges: [], conditions: [] },
+  branding = null,
   filename = '',
   createdAt = null,
-  onStatus = null
+  onStatus = null,
+  doc = globalThis.document
 } = {}) {
-  const doc = globalThis.document;
   if (!doc || !doc.body) throw new Error('DOM unavailable for PDF export');
   const effDate = createdAt || (sanitizedPayload?.createdAtIso ? new Date(sanitizedPayload.createdAtIso) : new Date());
   const docNode = buildComboQuotePdfDocument({
     sanitizedPayload,
     policies,
+    branding,
     createdAt: effDate,
     doc
   });
   return exportPdfDocumentNode({
     docNode,
     hotelName: sanitizedPayload?.hotelName || 'Khách sạn',
+    branding,
     filename,
     createdAt: effDate,
     onStatus,
     doc
   });
+}
+
+/**
+ * Exports PDF for Vé vui chơi (`kind: 'ticket'`) or Tour / Landtour (`kind: 'tour' | 'landtour'`) — Mục 8.
+ */
+export async function exportGenericServiceQuotePdf({
+  kind = 'ticket',
+  title = '',
+  subtitle = '',
+  destination = '',
+  rows = [],
+  notes = [],
+  branding = null,
+  senderName = '',
+  senderPhone = '',
+  filename = '',
+  createdAt = new Date(),
+  onStatus = null,
+  doc = globalThis.document
+} = {}) {
+  if (!doc || !doc.body) throw new Error('DOM unavailable for PDF export');
+  const docNode = buildGenericServiceQuotePdfDocument({
+    kind,
+    title,
+    subtitle,
+    destination,
+    rows,
+    notes,
+    branding,
+    senderName,
+    senderPhone,
+    createdAt,
+    doc
+  });
+  return exportPdfDocumentNode({
+    docNode,
+    hotelName: title || (kind === 'tour' || kind === 'landtour' ? 'Tour' : 'Vé vui chơi'),
+    branding,
+    filename,
+    createdAt,
+    onStatus,
+    doc
+  });
+}
+
+function ensureBrandModalStyles(doc) {
+  if (!doc || !doc.head) return;
+  if (doc.getElementById(PDF_BRAND_MODAL_STYLE_ID)) return;
+  const st = doc.createElement('style');
+  st.id = PDF_BRAND_MODAL_STYLE_ID;
+  st.textContent = PDF_BRAND_MODAL_CSS;
+  doc.head.appendChild(st);
+}
+
+/**
+ * Unified PDF Brand Preview Modal for all 4 quote types (Stay, Combo, Ticket, Tour/Landtour) — Mục 8.
+ * Lets CTV toggle 1-tap "Times Travel" (default) vs "Thương hiệu của tôi" (Brand Name, Logo <= 400px / <= 120KB, Footer Contact).
+ */
+export function openPdfBrandPreviewModal({
+  title = 'Xem trước & Xuất PDF báo giá',
+  buildDocumentFn,
+  exportFn,
+  initialBranding = null,
+  onSaveBranding = null,
+  doc = globalThis.document
+} = {}) {
+  if (!doc || !doc.body) throw new Error('DOM unavailable for PDF brand preview modal');
+  ensureBrandModalStyles(doc);
+  const mk = createDomHelper(doc);
+
+  const existing = doc.querySelector('[data-tt-pdf-brand-modal="1"]');
+  if (existing) existing.remove();
+
+  const savedLocal = readLocalPdfBranding();
+  const state = normalizePdfBranding(initialBranding || savedLocal);
+
+  const modal = mk('dialog', undefined, 'tt-pdf-brand-modal');
+  modal.setAttribute('data-tt-pdf-brand-modal', '1');
+  modal.setAttribute('aria-label', title);
+
+  const shell = mk('div', undefined, 'tt-pdf-brand-shell');
+
+  const head = mk('div', undefined, 'tt-pdf-brand-head');
+  head.append(mk('h3', title));
+  const closeX = mk('button', 'Đóng', 'action soft');
+  closeX.type = 'button';
+  closeX.setAttribute('data-pdf-brand-close', '1');
+  head.append(closeX);
+
+  const body = mk('div', undefined, 'tt-pdf-brand-body');
+
+  const switchBar = mk('div', undefined, 'tt-pdf-brand-switch');
+  switchBar.setAttribute('role', 'tablist');
+
+  const btnTimes = mk('button', 'Times Travel', 'tt-pdf-brand-tab');
+  btnTimes.type = 'button';
+  btnTimes.setAttribute('role', 'tab');
+  btnTimes.setAttribute('data-pdf-brand-mode', 'times');
+
+  const btnCustom = mk('button', 'Thương hiệu của tôi', 'tt-pdf-brand-tab');
+  btnCustom.type = 'button';
+  btnCustom.setAttribute('role', 'tab');
+  btnCustom.setAttribute('data-pdf-brand-mode', 'custom');
+
+  switchBar.append(btnTimes, btnCustom);
+
+  const customFields = mk('div', undefined, 'tt-pdf-brand-fields');
+  customFields.setAttribute('data-pdf-brand-custom-fields', '1');
+
+  const lName = mk('label', undefined, 'tt-pdf-brand-field');
+  lName.append(mk('span', 'Tên thương hiệu hiển thị trên báo giá'));
+  const iName = mk('input');
+  iName.type = 'text';
+  iName.placeholder = 'VD: Minh Anh Travel';
+  iName.value = state.brandName;
+  iName.setAttribute('data-pdf-brand-name', '1');
+  lName.append(iName);
+
+  const lContact = mk('label', undefined, 'tt-pdf-brand-field');
+  lContact.append(mk('span', 'SĐT / Zalo chân trang (tùy chọn)'));
+  const iContact = mk('input');
+  iContact.type = 'text';
+  iContact.placeholder = 'VD: Hotline / Zalo: 0912.345.678';
+  iContact.value = state.contactFooter;
+  iContact.setAttribute('data-pdf-brand-contact', '1');
+  lContact.append(iContact);
+
+  const logoRow = mk('div', undefined, 'tt-pdf-brand-logo-row');
+  const lLogo = mk('label', undefined, 'tt-pdf-brand-field');
+  lLogo.append(mk('span', 'Logo thương hiệu (tự nén <= 400px, <= 120 KB, giữ nguyên tỷ lệ)'));
+  const iLogo = mk('input');
+  iLogo.type = 'file';
+  iLogo.accept = 'image/png,image/jpeg,image/webp';
+  iLogo.setAttribute('data-pdf-brand-logo-input', '1');
+  lLogo.append(iLogo);
+
+  const logoThumb = mk('img', undefined, 'tt-pdf-brand-logo-thumb');
+  logoThumb.alt = 'Logo xem trước';
+  logoThumb.setAttribute('data-pdf-brand-logo-thumb', '1');
+
+  const clearLogoBtn = mk('button', 'Xóa logo', 'action soft');
+  clearLogoBtn.type = 'button';
+  clearLogoBtn.setAttribute('data-pdf-brand-logo-clear', '1');
+
+  logoRow.append(lLogo, logoThumb, clearLogoBtn);
+  customFields.append(lName, lContact, logoRow);
+
+  const previewWrap = mk('div', undefined, 'tt-pdf-brand-preview-wrap');
+  const previewHost = mk('div', undefined, 'tt-pdf-brand-preview-scale');
+  previewHost.setAttribute('data-pdf-brand-preview-host', '1');
+  previewWrap.append(previewHost);
+
+  body.append(switchBar, customFields, previewWrap);
+
+  const foot = mk('div', undefined, 'tt-pdf-brand-foot');
+  const statusEl = mk('span', 'Chọn thương hiệu rồi bấm Tải PDF báo giá.', 'p4note');
+  statusEl.setAttribute('role', 'status');
+  statusEl.setAttribute('data-pdf-brand-status', '1');
+
+  const actions = mk('div', undefined, 'tt-pdf-brand-actions');
+  const exportBtn = mk('button', 'Tải PDF báo giá', 'action p4primary');
+  exportBtn.type = 'button';
+  exportBtn.setAttribute('data-pdf-brand-export', '1');
+
+  const cancelBtn = mk('button', 'Đóng', 'action soft');
+  cancelBtn.type = 'button';
+  actions.append(exportBtn, cancelBtn);
+  foot.append(statusEl, actions);
+
+  shell.append(head, body, foot);
+  modal.append(shell);
+  doc.body.append(modal);
+
+  function getBranding() {
+    return normalizePdfBranding(state);
+  }
+
+  function syncLogoUi() {
+    const hasLogo = Boolean(state.logoDataUrl);
+    logoThumb.hidden = !hasLogo;
+    clearLogoBtn.hidden = !hasLogo;
+    if (hasLogo) logoThumb.src = state.logoDataUrl;
+    else logoThumb.removeAttribute('src');
+  }
+
+  function refreshPreview() {
+    const isCustom = state.mode === 'custom';
+    btnTimes.classList.toggle('is-active', !isCustom);
+    btnTimes.setAttribute('aria-selected', String(!isCustom));
+    btnCustom.classList.toggle('is-active', isCustom);
+    btnCustom.setAttribute('aria-selected', String(isCustom));
+    customFields.hidden = !isCustom;
+    syncLogoUi();
+
+    previewHost.replaceChildren();
+    if (typeof buildDocumentFn === 'function') {
+      const docNode = buildDocumentFn(getBranding(), doc);
+      if (docNode) previewHost.append(docNode);
+    }
+  }
+
+  function setMode(nextMode) {
+    state.mode = nextMode === 'custom' ? 'custom' : 'times';
+    refreshPreview();
+  }
+
+  async function persistBranding() {
+    const clean = writeLocalPdfBranding(state);
+    if (typeof onSaveBranding === 'function') {
+      try {
+        await onSaveBranding(clean);
+      } catch (_) {}
+    }
+    return clean;
+  }
+
+  async function triggerExport() {
+    exportBtn.disabled = true;
+    statusEl.textContent = 'Đang lưu cấu hình thương hiệu và xuất PDF...';
+    try {
+      const clean = await persistBranding();
+      const res = typeof exportFn === 'function' ? await exportFn(clean) : null;
+      if (res?.filename) {
+        statusEl.textContent = `Đã lưu file PDF: ${res.filename}`;
+      } else {
+        statusEl.textContent = 'Đã xuất PDF báo giá.';
+      }
+      return res;
+    } finally {
+      exportBtn.disabled = false;
+    }
+  }
+
+  function close() {
+    try {
+      if (modal.open && typeof modal.close === 'function') modal.close();
+    } catch (_) {}
+    modal.remove();
+  }
+
+  btnTimes.onclick = () => setMode('times');
+  btnCustom.onclick = () => setMode('custom');
+
+  iName.oninput = () => {
+    state.brandName = iName.value;
+    refreshPreview();
+  };
+  iContact.oninput = () => {
+    state.contactFooter = iContact.value;
+    refreshPreview();
+  };
+  iLogo.onchange = async () => {
+    const file = iLogo.files?.[0];
+    if (!file) return;
+    statusEl.textContent = 'Đang xử lý và nén logo...';
+    try {
+      state.logoDataUrl = await compressLogoImageFile(file);
+      statusEl.textContent = 'Đã cập nhật logo thương hiệu.';
+      refreshPreview();
+    } catch (_) {
+      statusEl.textContent = 'Logo không hợp lệ hoặc vượt quá 120 KB. Vui lòng chọn ảnh PNG/JPG/WebP khác.';
+    }
+  };
+  clearLogoBtn.onclick = () => {
+    state.logoDataUrl = '';
+    iLogo.value = '';
+    refreshPreview();
+  };
+
+  exportBtn.onclick = () => triggerExport();
+  closeX.onclick = close;
+  cancelBtn.onclick = close;
+
+  refreshPreview();
+  if (typeof modal.showModal === 'function') {
+    try {
+      modal.showModal();
+    } catch (_) {
+      modal.setAttribute('open', '');
+    }
+  } else {
+    modal.setAttribute('open', '');
+  }
+
+  return {
+    modal,
+    getBranding,
+    setMode,
+    refreshPreview,
+    triggerExport,
+    close
+  };
 }

@@ -1,14 +1,18 @@
-/* Times Travel CTV v6.6.0 — Pure JS Combo Pricing, Per-Person Allocation & Profit Isolation Engine (Mục 18 Thẻ 8)
+/* Times Travel CTV v6.8.0 — Pure JS Combo Pricing, Per-Person Allocation & Profit Isolation Engine (Mục 6, 9)
  * Zero-DOM, Zero-Emoji, Zero-CDN, 0-KB CTV bundle safe.
  *
- * Locked Architecture v2.0 Rules:
+ * Locked Architecture Rules:
  * 1. Exact-First Package Division: if T % N === 0 -> single exact integer quotient u = T / N.
  *    If T % N !== 0 -> Euclidean split with step S = (T % 1000 === 0 ? 1000 : 1) so sum(count * unitPrice) === T.
  * 2. Default bearer for Transfer & Package Services: 'adults' (with 1-tap toggle to 'adults_children').
- * 3. Blank manual price on active flight/transfer/service -> MISSING_REQUIRED_INPUT (NEVER coerced to 0).
- * 4. Infant (<2y) shows 'Miễn phí' ONLY when final selling price (after infant profit) === 0.
- * 5. Sanitized Client Payload strips all base CTV costs and profit figures (0 profit/NET leakage).
+ * 3. Blank manual price on active flight/transfer/service -> MISSING_REQUIRED_INPUT ('Chưa nhập', NEVER coerced to 0đ).
+ * 4. Flight itinerary & local times (+1 ngày) are optional: priced flight without schedule allows copy with "Tạm tính – chưa chốt chuyến bay".
+ * 5. Single-room supplement is strictly manual (NEVER auto-added for odd guests / 1 adult).
+ * 6. Infant (<2y) shows 'Miễn phí' ONLY when final selling price (after infant profit) === 0.
+ * 7. Sanitized Client Payload strips all base CTV costs and profit figures (0 profit/NET leakage).
  */
+
+import { formatVndDot } from './utils/CurrencyMarkupInput.js';
 
 export const COMBO_QUOTE_STATUS = Object.freeze({
   READY_CLIENT_QUOTE: 'READY_CLIENT_QUOTE',
@@ -50,7 +54,52 @@ export function parseVndInteger(raw) {
 export function formatVndDisplay(amount) {
   const n = Number(amount);
   if (!Number.isFinite(n)) return '';
-  return `${Math.round(n).toLocaleString('vi-VN').replace(/,/g, '.')}đ`;
+  return formatVndDot(Math.round(n));
+}
+
+export function hasConfirmedFlightSchedule(flight) {
+  if (!flight || !flight.enabled) return true;
+  if (flight.scheduleConfirmed === true) return true;
+  const outDep = String(flight.outboundDepTime || '').trim();
+  const isOneWay = flight.tripType === 'oneway';
+  const retDep = String(flight.returnDepTime || '').trim();
+  if (!outDep) return false;
+  if (!isOneWay && !retDep) return false;
+  return true;
+}
+
+export function formatFlightItineraryLines(flight, fromDate = '', toDate = '') {
+  if (!flight || !flight.enabled) return [];
+  const lines = [];
+  const isOneWay = flight.tripType === 'oneway';
+  const route = String(flight.route || '').trim();
+  const airline = String(flight.airline || '').trim();
+  const outDate = String(flight.outboundDate || fromDate || '').trim();
+  const retDate = String(flight.returnDate || toDate || '').trim();
+  const outDep = String(flight.outboundDepTime || '').trim();
+  const outArr = String(flight.outboundArrTime || '').trim();
+  const retDep = String(flight.returnDepTime || '').trim();
+  const retArr = String(flight.returnArrTime || '').trim();
+
+  if (route || airline) {
+    const headerParts = [
+      `Vé máy bay (${isOneWay ? 'Một chiều' : 'Khứ hồi'})`,
+      airline,
+      route
+    ].filter(Boolean);
+    lines.push(headerParts.join(' · '));
+  }
+  if (outDep || outArr) {
+    const arrSuffix = flight.outboundNextDay ? ' (+1 ngày)' : '';
+    const timeStr = outDep && outArr ? `${outDep} → ${outArr}${arrSuffix}` : (outDep || `${outArr}${arrSuffix}`);
+    lines.push(`Chiều đi${outDate ? ` (${outDate})` : ''}: ${timeStr} (giờ địa phương)`);
+  }
+  if (!isOneWay && (retDep || retArr)) {
+    const arrSuffix = flight.returnNextDay ? ' (+1 ngày)' : '';
+    const timeStr = retDep && retArr ? `${retDep} → ${retArr}${arrSuffix}` : (retDep || `${retArr}${arrSuffix}`);
+    lines.push(`Chiều về${retDate ? ` (${retDate})` : ''}: ${timeStr} (giờ địa phương)`);
+  }
+  return lines;
 }
 
 /**
@@ -258,11 +307,25 @@ function buildPassengerSlots(roomsInput = []) {
               : `${roomLabel}: Chưa có giá phòng hợp lệ cho toàn kỳ lưu trú.`;
         missingFields.push({
           code: `room_${roomIndex}_cost`,
+          fieldStatus: 'Chưa nhập',
           isRoomStatusBlock: explicitNonReady,
           message: statusMsg
         });
       } else {
         parsedRoomCost = rc;
+      }
+      // Mục 6: Optional Single-Room Supplement (strictly manual, NEVER auto-added for 1 adult / odd pax)
+      if (rm?.singleSupplementEnabled === true) {
+        const supVal = parseVndInteger(rm?.singleSupplement);
+        if (supVal === null) {
+          missingFields.push({
+            code: `room_${roomIndex}_single_supplement`,
+            fieldStatus: 'Chưa nhập',
+            message: `${roomLabel}: Chưa nhập phụ thu phòng đơn.`
+          });
+        } else {
+          parsedRoomCost += supVal;
+        }
       }
     }
 
@@ -390,7 +453,7 @@ export function computeComboQuote(input = {}) {
       hasUnverifiedManualInput = !transfer.salesVerified;
       const tVal = parseVndInteger(transfer.totalAmount ?? transfer.amount);
       if (tVal === null) {
-        missingFields.push({ code: 'transfer_amount', message: 'Xe đưa đón: Vui lòng nhập tổng chi phí xe (hoặc đánh dấu Đã bao gồm).' });
+        missingFields.push({ code: 'transfer_amount', fieldStatus: 'Chưa nhập', message: 'Xe đưa đón: Chưa nhập tổng chi phí xe (hoặc đánh dấu Đã bao gồm).' });
       } else {
         transferTotal = tVal;
         const bearerMode = transfer.bearerMode === 'adults_children' ? 'adults_children' : 'adults';
@@ -433,7 +496,7 @@ export function computeComboQuote(input = {}) {
       if (freeFlag === true) return 0;
       const fare = parseVndInteger(rawFare);
       if (fare === null) {
-        missingFields.push({ code, message: `Vé máy bay (${label}): Chưa nhập đơn giá/người (ô trống không được tính là 0đ).` });
+        missingFields.push({ code, fieldStatus: 'Chưa nhập', message: `Vé máy bay (${label}): Chưa nhập đơn giá/người (ô trống không được tính là 0đ).` });
         return 0;
       }
       if (fare === 0 && !flight.allowZeroFareConfirmed && !freeFlag) {
@@ -477,7 +540,7 @@ export function computeComboQuote(input = {}) {
     if (mode === 'package') {
       const pkgPrice = parseVndInteger(srv.packageAmount ?? srv.amount);
       if (pkgPrice === null) {
-        missingFields.push({ code: `service_${sIdx}_amount`, message: `${sName}: Vui lòng nhập giá gói dịch vụ.` });
+        missingFields.push({ code: `service_${sIdx}_amount`, fieldStatus: 'Chưa nhập', message: `${sName}: Chưa nhập giá gói dịch vụ.` });
         return;
       }
       const lineSum = pkgPrice * qty; // Never multiply by pax count!
@@ -507,7 +570,7 @@ export function computeComboQuote(input = {}) {
         if (!srv.adultFree) {
           const ap = parseVndInteger(srv.adultPrice ?? srv.amount);
           if (ap === null) {
-            missingFields.push({ code: `service_${sIdx}_adult`, message: `${sName}: Thiếu đơn giá Người lớn.` });
+            missingFields.push({ code: `service_${sIdx}_adult`, fieldStatus: 'Chưa nhập', message: `${sName}: Chưa nhập đơn giá Người lớn.` });
           } else {
             const perPax = ap * qty;
             adults.forEach((p) => { p.baseCost += perPax; });
@@ -519,7 +582,7 @@ export function computeComboQuote(input = {}) {
         if (!srv.childFree) {
           const cp = parseVndInteger(srv.childPrice ?? srv.amount);
           if (cp === null) {
-            missingFields.push({ code: `service_${sIdx}_child`, message: `${sName}: Thiếu đơn giá Trẻ em.` });
+            missingFields.push({ code: `service_${sIdx}_child`, fieldStatus: 'Chưa nhập', message: `${sName}: Chưa nhập đơn giá Trẻ em.` });
           } else {
             const perPax = cp * qty;
             children.forEach((p) => { p.baseCost += perPax; });
@@ -531,7 +594,7 @@ export function computeComboQuote(input = {}) {
         if (!srv.infantFree) {
           const ip = parseVndInteger(srv.infantPrice ?? srv.amount);
           if (ip === null) {
-            missingFields.push({ code: `service_${sIdx}_infant`, message: `${sName}: Thiếu đơn giá Em bé.` });
+            missingFields.push({ code: `service_${sIdx}_infant`, fieldStatus: 'Chưa nhập', message: `${sName}: Chưa nhập đơn giá Em bé.` });
           } else {
             const perPax = ip * qty;
             infants.forEach((p) => { p.baseCost += perPax; });
@@ -634,11 +697,17 @@ export function computeComboQuote(input = {}) {
   }
 
   const canFinalizeClientQuote = status === COMBO_QUOTE_STATUS.READY_CLIENT_QUOTE;
+  const flightSchedulePending = Boolean(flight && flight.enabled && !hasConfirmedFlightSchedule(flight));
+  const flightItineraryLines = formatFlightItineraryLines(flight, input.fromDate, input.toDate);
   const provisionalHoldNotice = Boolean(
     hasUnverifiedManualInput
+    || flightSchedulePending
     || (flight && flight.enabled && !flight.salesVerified)
     || (transfer && transfer.enabled && !transfer.includedInRoom && !transfer.salesVerified)
   );
+  const provisionalLabel = flightSchedulePending
+    ? 'Tạm tính – chưa chốt chuyến bay'
+    : (provisionalHoldNotice ? 'Tạm tính, chưa giữ chỗ' : '');
 
   return {
     status,
@@ -646,8 +715,10 @@ export function computeComboQuote(input = {}) {
     signature: currentSignature,
     canFinalizeClientQuote,
     hasExplicitAdultProfit,
+    flightSchedulePending,
+    flightItineraryLines,
     provisionalHoldNotice,
-    provisionalLabel: provisionalHoldNotice ? 'Tạm tính, chưa giữ chỗ' : '',
+    provisionalLabel,
     counts: {
       adults: adults.length,
       children: children.length,
@@ -655,6 +726,7 @@ export function computeComboQuote(input = {}) {
       totalPax: pax.length
     },
     missingFields,
+    missingFieldCodes: missingFields.map((m) => m.code),
     staleFields,
     ageWarnings,
     includedItems,
@@ -713,6 +785,8 @@ export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
     status: comboResult?.status || COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT,
     isCombo: Boolean(comboResult?.isCombo),
     canFinalizeClientQuote: Boolean(comboResult?.canFinalizeClientQuote),
+    flightSchedulePending: Boolean(comboResult?.flightSchedulePending),
+    flightItineraryLines: Array.isArray(comboResult?.flightItineraryLines) ? [...comboResult.flightItineraryLines] : [],
     provisionalHoldNotice: Boolean(comboResult?.provisionalHoldNotice),
     provisionalLabel: String(comboResult?.provisionalLabel || ''),
     counts: { ...(comboResult?.counts || { adults: 0, children: 0, infants: 0, totalPax: 0 }) },
@@ -750,6 +824,14 @@ export function renderComboClientText(sanitizedPayload) {
     for (const item of p.includedScope) lines.push(`- ${item}`);
   }
 
+  if (Array.isArray(p.flightItineraryLines) && p.flightItineraryLines.length) {
+    lines.push('Hành trình bay (giờ địa phương):');
+    for (const fl of p.flightItineraryLines) lines.push(`- ${fl}`);
+  }
+  if (p.flightSchedulePending) {
+    lines.push('Trạng thái chuyến bay: Tạm tính – chưa chốt chuyến bay');
+  }
+
   if (p.canFinalizeClientQuote && Number.isFinite(p.grandTotal)) {
     lines.push('');
     lines.push('CHI PHÍ THEO ĐẦU NGƯỜI (TRỌN CHUYẾN):');
@@ -769,7 +851,9 @@ export function renderComboClientText(sanitizedPayload) {
     for (const msg of (p.staleMessages || [])) lines.push(`- ${msg}`);
   }
 
-  if (p.provisionalHoldNotice) {
+  if (p.flightSchedulePending) {
+    lines.push('Lưu ý: Tạm tính – chưa chốt chuyến bay, vui lòng xác nhận tình trạng phòng và giờ bay với Sales tại thời điểm đặt.');
+  } else if (p.provisionalHoldNotice) {
     lines.push('Lưu ý: Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và vé/xe với Sales tại thời điểm đặt.');
   } else {
     lines.push('Lưu ý: Chưa giữ phòng, vui lòng xác nhận với Sales.');
