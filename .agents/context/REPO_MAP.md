@@ -1,41 +1,57 @@
-# REPO_MAP — Bản đồ Ngữ cảnh Kho mã nguồn `TimesTravelCTV` (v6.6.0 Wave 0)
+# REPO_MAP — Bản đồ Ngữ cảnh Kho mã nguồn `TimesTravelCTV` (v6.8.0 Wave 0)
 
 ## 1. Tổng quan Dự án
 - **Tên dự án:** `TimesTravelCTV` (Cổng Bảng giá & Tác nghiệp CTV Times Travel)
 - **Công nghệ chính:** Zero-build, Zero-CDN, Static Vanilla ES Modules PWA + Cloudflare Pages Functions (`functions/`) + Firestore REST + Google Sheets/Apps Script (`Code.js`).
-- **Môi trường triển khai:** `https://ctv.timestravel.vn` & `https://quycryparis-cyber.github.io/TimesTravelCTV/` (GitHub Pages nhánh `main`).
+- **Môi trường triển khai:** `https://ctv.timestravel.vn` (tên miền khách hàng duy nhất) & `https://quycryparis-cyber.github.io/TimesTravelCTV/` (GitHub Pages nhánh `main`).
 
 ## 2. Cấu trúc Thư mục & Vai trò Tệp chính
 | Đường dẫn | Vai trò | Mức độ nhạy cảm |
 |---|---|---|
-| `index.html`, `catalog.html` | HTML entry points (viết thường `index.html`, query `?v=vX.Y`) | Shared / Shell (`W1-ShellModals`, `Wave 2`) |
-| `assets/prompt4.js`, `assets/prompt4.css` | Điều phối trung tâm, RBAC nav, `#tt-ve-fab`, mở Admin Modals & VisualEditor lazy-load | Shell (`W1-ShellModals`) |
-| `assets/pilot5.js` | Xác thực Firebase, Quản lý đơn hàng & `#p5-workspace` | Shell (`W1-ShellModals`) |
-| `src/FirestoreCatalog.js` | Firestore REST client, RBAC 5 vai trò / 10 quyền, `portal_public/design` & `design_history` | **Shared Core (`Wave 0`)** |
-| `src/utils/LayerOverrides.js` | Dual-Path 1-Click Layer Engine (Zero-FOUC CSS compiler + structural/action capture + 3-way rebase + quota guard) | **Shared Core (`Wave 0`)** |
-| `src/utils/MediaZoneRuntime.js` | Runtime dựng 8 dạng thức Media/Video/Slider động Responsive & `dynamicZones` anchors cho CTV | **Shared Core (`Wave 0`)** |
-| `src/utils/ZoneRenderer.js` | 7 `VISUAL_ZONES` + 7 `BLOCK_TEMPLATES` + XSS Sanitizer `sanitizeZoneHtml` | **Shared Core (`Wave 0`)** |
-| `src/utils/ImageCompressor.js`, `src/utils/MediaUploader.js` | Nén WebP `<= 280 KB`, nhận diện byte GIF/Animated WebP bypass `<canvas>`, upload `/api/media-upload` | Independent (`W1-MediaEdge`) |
-| `functions/api/media-upload.js`, `_headers` | Edge Dual-Driver Upload (`gdrive`/`r2`/`dual`) & CSP headers (`media-src`, `frame-src`) | Independent (`W1-MediaEdge`) |
-| `src/views/BenchmarkHub.js` | Hiển thị toàn bộ các tab (`hotels`, `inventory`, `voucher`, `landtours`, `tickets`, `flights`) & chi tiết KS | Independent (`W1-HubHooks`) |
-| `src/views/VisualEditor.js`, `assets/visual-editor.css`, `src/views/ve/*` | Visual Live Editor Pro (lazy-loaded: 0 KB trên máy CTV thường) | Independent (`W1-EditorUI`) |
-| `src/views/DesignStudio.js` | Nội dung Quản trị vận hành (hiển thị trong Pop-up khung nổi `.tt-admin-floating-modal`, `singleTabMode`) | Shell (`W1-ShellModals`) |
+| `index.html`, `catalog.html` | HTML entry points (viết thường `index.html`, 0 Google Fonts CDN, query `?v=vX.Y`) | Shell (`w1-hub-shell-ui`, `Wave 2`) |
+| `assets/prompt4.js`, `assets/prompt4.css` | Điều phối trung tâm, RBAC nav, `#tt-ve-fab`, mở Admin Modals & VisualEditor lazy-load | Shell (`w1-hub-shell-ui`) |
+| `assets/pilot5.js` | Xác thực Firebase, Roleplay `CTVAdmin` cô lập, Quản lý đơn hàng & `#p5-workspace` | Shell (`w1-hub-shell-ui`) |
+| `functions/_lib/edgeAuth.js` | Edge crypto, `REVOKED_ACCESS_CODES`, `DEFAULT_QUICK_ACCESS_CODE` (`TIMES160120`), `FORBIDDEN_PRICE_SHEET_ID`, mã NV 7 ký tự, OWASP Sheet sanitizer | **Shared Core (`Wave 0`)** |
+| `src/FirestoreCatalog.js` | Firestore REST client (`_patchDoc` merge/updateMask Zero-Wipe), danh bạ 7 nhóm v6.8, Loyalty pure helpers, Edge-First Adapters | **Shared Core (`Wave 0`)** |
+| `src/RequestClient.js` | Firebase Auth client hỗ trợ đa App (`appName`), `ephemeralSession` & `roleplay` cô lập Tab 2 (`browserSessionPersistence`, `credentials: 'omit'`) | **Shared Core (`Wave 0`)** |
+| `src/utils/HotelPhotoStandards.js` | Chuẩn 5 ảnh KS, khử trùng Drive ID, 4 mức ưu tiên `resolveOrderedHotelPhotos` (`mediaDoc.orderedUrls` theo `mediaRev` → `hm.orderedUrls` → `pinnedOrder` → base) | **Shared Core (`Wave 0`)** |
+| `src/utils/FontRegistry.js` | 10 họ Font VN (8 WOFF2 tự host trong `assets/vendor/fonts/` + 2 system font), `ensureFontsLoaded` tiêm `@font-face` lười vào `<style id="tt-lazy-fonts">` | **Shared Core (`Wave 0`)** |
+| `src/utils/DateRangePicker.js` | Lịch 1 ô chọn kỳ nghỉ nhận–trả phòng (giữ 2 proxy `<input type="date" class="sr-only">`, mobile dọc / desktop 2 tháng ngang, chặn `toDate <= fromDate`) | **Shared Core (`Wave 0`)** |
+| `src/utils/CurrencyMarkupInput.js` | Chuẩn tiền `1.000.000đ` (`formatVndDot`, `parseVndInput`), 1 ô Cộng lãi có dropdown bậc + `↑↓` dừng biên + giữ nguyên số tự gõ | **Shared Core (`Wave 0`)** |
+| `src/utils/TicketCatalogNormalizer.js` | Chuẩn hóa danh mục Vé vui chơi idempotent: chặn ngày thành giá (`5012026`/`15012026`), giữ giá tròn nghìn, gom 1 thẻ/khu vui chơi, Fansipan Cáp treo chính | **Shared Core (`Wave 0`)** |
+| `scripts/fetch_vn_fonts_vendor.mjs`, `assets/vendor/fonts/*` | Bộ tải & kiểm định 32 tệp `.woff2` (`wOF2` binary + `manifest.json` SHA-256, `<= 750 KB`) | **Shared Core (`Wave 0`)** |
+| `src/utils/LayerOverrides.js` | Dual-Path 1-Click Layer Engine (Zero-FOUC CSS compiler + 3-way rebase + quota guard) | `w1-visual-editor` |
+| `src/views/BenchmarkHub.js`, `src/views/HomeBannerGrid.js`, `src/views/CtvHub.js`, `src/views/DesignStudio.js`, `src/views/LoyaltyAdminPanel.js` | Giao diện CTV Hub, Trang chủ, Danh bạ 7 nhóm, Quản trị & Loyalty Admin (lazy import) | `w1-hub-shell-ui` |
+| `src/views/CtvTools.js`, `src/views/ComboQuoteView.js`, `src/ComboEngine.js`, `src/views/QuotePdfBuilder.js` | Báo giá lưu trú khung hồng, Combo 1 màn hình, PDF 4/4 loại `"Thương hiệu của tôi"` | `w1-quote-combo-pdf` |
+| `src/views/VisualEditor.js`, `assets/visual-editor.css`, `src/views/ve/*` | Visual Live Editor Pro (lazy-loaded: 0 KB trên máy CTV thường) | `w1-visual-editor` |
+| `functions/api/*` | Cloudflare Pages Functions (`ctv-login`, `ctv-otp`, `ctv-register`, `loyalty-ledger`, `hotel-media`, `ctv-export`, `catalog-edge`, `sync-claims`, `ctv-refresh`) | `w1-edge-loyalty` |
 | `version.json`, `sw.js`, `assets/pwa.js`, `src/utils/lazyVendor.js` | Đồng bộ phiên bản PWA & precache shell | Release (`Wave 2`) |
-| `tests/*.test.cjs` | Bộ kiểm thử tự động Node.js (`node:test` + `happy-dom`, baseline `151/151` PASS) | Verification (`Wave 2` / `Verifier`) |
+| `tests/*.test.cjs` | Bộ kiểm thử tự động Node.js (`node:test` + `happy-dom`) | Verification (`Wave 2` / `Verifier`) |
 
 ## 3. Hợp đồng Bất biến (Không Được Phá Vỡ)
-- **Zero-KB CTV Isolation:** Tuyệt đối KHÔNG `import` tĩnh `VisualEditor.js` hoặc `src/views/ve/*` từ `assets/prompt4.js` hay bất kỳ module CTV nào (chỉ nạp qua `loadVisualEditor()` trong `src/utils/lazyVendor.js`).
-- **Tương thích Test Cũ:** `VISUAL_ZONES.length === 7`, `BLOCK_TEMPLATES.length === 7` trong `ZoneRenderer.js`; giữ nguyên chữ ký 4 hàm pure export trong `VisualEditor.js` (`computeWcagContrast`, `createEditorHistory`, `buildPublishedDesignPayload`, `restoreFromHistorySnapshot`) và `#tt-ve-dock`.
-- **Bảo vệ Bảng giá Sheet 1:** Không bao giờ sửa chữ hay ẩn (`vis: 'hidden'`) các phần tử trong `[data-tt-sheet-locked]` hoặc `.tt-price-cell`.
-- **Chuẩn UI:** Không dùng ký tự Emoji trong HTML/JS/CSS public (chỉ dùng SVG icon hoặc ký hiệu văn bản thuần); không dùng CDN ngoài.
+- **Zero-KB CTV Isolation:** Tuyệt đối KHÔNG `import` tĩnh `VisualEditor.js`, `src/views/ve/*` hay `LoyaltyAdminPanel.js` từ bất kỳ module CTV nào (`prompt4.js`, `pilot5.js`, `DesignStudio.js`, `BenchmarkHub.js`...).
+- **Zero-CDN & Zero-Emoji:** 0 ký tự Emoji Unicode trong mọi tệp HTML/JS/CSS public; 0 Google Fonts CDN ngoài (chỉ dùng `assets/vendor/fonts/*` tự host).
+- **Bảo vệ Bảng giá Sheet 1:** Không bao giờ sửa chữ hay ẩn (`vis: 'hidden'`) các phần tử trong `[data-tt-sheet-locked]` hoặc `.tt-price-cell`; cấm ghi vào `FORBIDDEN_PRICE_SHEET_ID` (`BÁO GIÁ TOÀN QUỐC`).
+- **Tương thích Test Cũ:** Giữ nguyên `DEFAULT_COMPANY_DIRECTORY` (20 nhân sự), `VISUAL_ZONES.length === 7`, `BLOCK_TEMPLATES.length === 7`, proxy `<input type="date" class="sr-only">` và `data-combo-add-service="1"`.
 
-## 4. Hợp đồng Lõi Wave 0 (`v6.6.0`)
-- **`src/FirestoreCatalog.js`:** `DEFAULT_COMPANY_DIRECTORY` (`485 Trần Hưng Đạo`), `sanitizeCompanyDirectory(dir)`, `QUOTE_STATUS` (7 bậc), `AUTH_APPROVAL_STATUS`, `DEFAULT_PUBLIC_SIGNUP_CODE` (`'TIMES160120'`), `isCtvAccountApproved(accountDoc, roleInfo)` (có Legacy Grace Rule), `canUnlockCtvVault(authState)`, `catalog.patchDesignSection(sectionKey, partialValue, idToken)`, `catalog.validateCtvInviteCode(rawCode, idToken)`.
-- **`src/utils/HotelSearchPicker.js`:** `mountHotelSearchPicker(container, opts)`, `filterHotelsByQuery(hotels, query)`, `normalizeHotelSearchText(raw)`, `formatHotelOptionLabel(hotel)`.
-- **`src/ComboEngine.js`:** `parseVndInteger(raw)`, `computeComboQuote(input)`, `toSanitizedClientQuotePayload(comboResult, meta)`, `renderComboClientText(sanitizedPayload)`, `createComboInputSignature(input)`, `splitPackageExactShares(totalAmount, count)`.
-- **Sự kiện Auth `CustomEvent('times-firebase-user')`:** `detail` bắt buộc có `{ uid, email, isAdmin, isSuperAdmin, isStaff, staffRole, approvalStatus, ctvApproved, pendingVerify }` để `prompt4.js` kiểm qua `canUnlockCtvVault`.
+## 4. Hợp đồng Lõi Wave 0 (`v6.8.0` — Đóng băng 1:1 cho 5 nhánh Wave 1)
+- **`functions/_lib/edgeAuth.js`:** `REVOKED_ACCESS_CODES` (`['MAIHAIDANG']`), `DEFAULT_QUICK_ACCESS_CODE` (`'TIMES160120'`), `DEFAULT_PUBLIC_SIGNUP_CODE` (`'TIMES160120'`), `FORBIDDEN_PRICE_SHEET_ID`, `isForbiddenTargetSheetId(sheetId)`, `matchShortAccessCode(inputCode, config, nowMs)`, `deriveStaffCodeFromEmail(email)`, `normalizeStaffCodeInput(raw)`, `isValidStaffCodeFormat(raw)`, `sanitizeSpreadsheetCell(raw, opts)`, `maskPhoneForSheet(phone)`.
+- **`src/FirestoreCatalog.js`:** `_patchDoc(docPath, obj, idToken, { merge, updateMask })` (Zero-Wipe), `PORTAL_STAFF_GROUPS_V68`, `getPortalStaffDirectoryV68(rawList, opts)`, `sortStaffPortal7(list)`, `DEFAULT_LOYALTY_CONFIG`, `computeRoomNights(checkIn, checkOut, roomsCount)`, `resolveCtvTier(tierPoints, config)`, `saveHotelMediaOrder`, `patchHotelMediaEntry` (Edge-first `/api/hotel-media`), `registerCtvAccountEdge`, `updateCtvAccount` (Edge-first + merge fallback), `getCtvBrandingProfile` / `saveCtvBrandingProfile`, `fetchLoyaltyHeaderSummary`, `fetchLoyaltyCtvDetail`, `fetchLoyaltyAdminOverview`, `reconcileAndCreditOrderEdge`, `reverseOrderLoyaltyEdge`, `saveLoyaltyConfigEdge`, `approveSalesRewardEdge`, `markNotificationsReadEdge`, `provisionRoleplayCtvAdminEdge`, `exportCtvDirectoryEdge`, bảo toàn `mediaRev` trong `fetchPublicContent` & `fetchMedia`.
+- **`src/RequestClient.js`:** `new RequestClient(cfg, readGuest, transport, { sdkLoader, appName, ephemeralSession, roleplay })` dùng `getApps`/`initializeApp`/`getAuth`/`setPersistence` (`browserSessionPersistence` fallback `inMemoryPersistence`, cấm `initializeAuth`), khi `roleplay === true` ép `credentials: 'omit'` và bỏ qua `refreshEdgeSession()`.
+- **`src/utils/HotelPhotoStandards.js`:** `resolveOrderedHotelPhotos` khóa 4 mức ưu tiên (`mediaDoc.orderedUrls` theo `mediaRev` mới nhất → `hm.orderedUrls` → `mediaDoc.pinnedOrder` → base).
+- **`src/utils/FontRegistry.js`:** `VN_FONT_CATALOG` (10 họ), `LEGACY_FONT_ALIASES`, `resolveFontFamilyStack(token)`, `collectDesignFontTokens(design)`, `ensureFontsLoaded(tokens, doc)`.
+- **`src/utils/DateRangePicker.js`:** `diffCalendarNights(fromIso, toIso)`, `formatCompactRangeLabel(fromIso, toIso)`, `mountDateRangePicker(hostEl, opts)`.
+- **`src/utils/CurrencyMarkupInput.js`:** `formatVndDot(amount)`, `parseVndInput(raw, opts)`, `MARKUP_PRESETS_ROOM`, `MARKUP_PRESETS_TICKET`, `mountCurrencyMarkupInput(hostEl, opts)`.
+- **`src/utils/TicketCatalogNormalizer.js`:** `stripDateTokensBeforePriceParse(raw)`, `isDateMasqueradingAsPrice(n)`, `canonicalParkGroupKey(ticket)`, `pickTicketCardFromPrice(ticket)`, `normalizeTicketsCatalogV68(rawTickets)`, `countTicketsByDestination(tickets)`.
+- **Hợp đồng Cross-Wave (`CustomEvent` & Lazy Imports):**
+  - `CustomEvent('times-loyalty-updated')`: `{ summary, recentNotifications, unreadCount, source }`
+  - `CustomEvent('times-open-roleplay-ctvadmin')`: `{ customToken, rpNonce, staffCode }`
+  - `CustomEvent('times-request-draft')`: giữ trường cũ + `{ roomsCount, nightsCount, quotedRoomNights, orderIntent }`
+  - `src/views/QuotePdfBuilder.js`: `openPdfBrandPreviewModal(...)`, `exportGenericServiceQuotePdf(...)`, `exportStayQuotePdf` & `exportComboQuotePdf` nhận `{ branding: { mode: 'times'|'custom', brandName, logoDataUrl, contactFooter } }` (trong `BenchmarkHub.js` chỉ gọi qua `await import('./QuotePdfBuilder.js')`).
+  - `src/views/DesignStudio.js`: chỉ gọi `await import('./LoyaltyAdminPanel.js')` và giữ `ctx.firestore.updateCtvAccount(...)`.
 
 ## 5. Lệnh Kiểm thử & Phát hành Chuẩn
+- **Tải & kiểm định 32 font WOFF2:** `node scripts/fetch_vn_fonts_vendor.mjs`
+- **ESLint:** `node _work\tools\node_modules\eslint\bin\eslint.js --config eslint.config.mjs src assets/prompt4.js assets/pwa.js assets/pilot5.js assets/company-footer.js`
 - **Chạy toàn bộ test:** `node --test tests/*.test.cjs`
-- **Kiểm tra riêng 1 file test:** `node --test tests/v6_3_wave4_visual_editor_e2e.test.cjs`
 - **Phát hành (chỉ Coordinator chạy ở Pha 7):** Đồng bộ 6 tệp version → test 0 fail → `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\UpdateWeb.ps1 -Message "..."`

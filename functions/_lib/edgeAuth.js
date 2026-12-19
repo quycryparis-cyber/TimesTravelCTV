@@ -6,7 +6,63 @@
 export const PROD_ORIGIN = 'https://ctv.timestravel.vn';
 export const SESSION_COOKIE_NAME = 'tt_ctv_sess';
 export const SESSION_TTL_SEC = 90 * 24 * 3600; // 90 days (Safari ITP safe via server HttpOnly cookie)
+export const REVOKED_ACCESS_CODES = Object.freeze(['MAIHAIDANG']);
+export const DEFAULT_QUICK_ACCESS_CODE = 'TIMES160120';
 export const DEFAULT_PUBLIC_SIGNUP_CODE = 'TIMES160120';
+export const FORBIDDEN_PRICE_SHEET_ID = '1pTQ6C0h9Mu8ArtsCKVUXrcj1RSpCAEAiS4uOLeoHUHY';
+
+export async function isForbiddenTargetSheetId(sheetId) {
+  const raw = String(sheetId || '').trim();
+  if (!raw) return false;
+  const urlMatch = /\/spreadsheets\/d\/([a-zA-Z0-9_-]{15,})/i.exec(raw);
+  const candidate = urlMatch ? urlMatch[1] : raw;
+  if (timingSafeEqualStr(candidate, FORBIDDEN_PRICE_SHEET_ID)) return true;
+  const forbiddenHash = await sha256HexEdge(FORBIDDEN_PRICE_SHEET_ID);
+  if (timingSafeEqualStr(candidate.toLowerCase(), forbiddenHash)) return true;
+  const candidateHash = await sha256HexEdge(candidate);
+  return timingSafeEqualStr(candidateHash, forbiddenHash);
+}
+
+export function deriveStaffCodeFromEmail(email) {
+  const raw = String(email || '').trim();
+  const atIdx = raw.indexOf('@');
+  if (atIdx <= 0) return '';
+  const local = raw.slice(0, atIdx).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 7);
+  return local.length >= 2 ? local : '';
+}
+
+export function normalizeStaffCodeInput(raw) {
+  return String(raw || '').trim().toUpperCase();
+}
+
+export function isValidStaffCodeFormat(raw) {
+  return /^[A-Z0-9_-]{2,32}$/.test(normalizeStaffCodeInput(raw));
+}
+
+export function sanitizeSpreadsheetCell(raw, { maxLen = 240 } = {}) {
+  const str = String(raw ?? '');
+  const limit = Math.max(1, Number(maxLen) || 240);
+  const hadLeadingFormulaTrigger = /^\s*[=+\-@\t\r]/.test(str);
+  let cleaned = str.replace(/[\r\n\t\x00-\x1F]+/g, ' ').trim();
+  if (!cleaned) return '';
+  if (/^\s*[=+\-@]/.test(cleaned) || (hadLeadingFormulaTrigger && /^[=+\-@]/.test(cleaned))) {
+    cleaned = "'" + cleaned;
+  }
+  return cleaned.length > limit ? cleaned.slice(0, limit) : cleaned;
+}
+
+export function maskPhoneForSheet(phone) {
+  const norm = normalizeVnPhone(phone);
+  const digits = norm.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length >= 7) {
+    return `${digits.slice(0, 3)}***${digits.slice(-4)}`;
+  }
+  if (digits.length > 4) {
+    return `***${digits.slice(-4)}`;
+  }
+  return '***';
+}
 
 export function normalizeVnPhone(raw) {
   const cleaned = String(raw || '').trim().replace(/[\s.()-]/g, '');
@@ -214,7 +270,14 @@ export function parseCtvCodesConfig(rawJson) {
 export function matchShortAccessCode(inputCode, config, nowMs = Date.now()) {
   const normalized = String(inputCode || '').trim().toUpperCase();
   if (normalized.length < 4 || normalized.length > 64) return null;
-  for (const [codeKey, meta] of Object.entries(config.codes || {})) {
+  for (const revoked of REVOKED_ACCESS_CODES) {
+    if (timingSafeEqualStr(normalized, revoked)) return null;
+  }
+  const codes = (config && typeof config === 'object' && config.codes && typeof config.codes === 'object')
+    ? config.codes
+    : {};
+  const epoch = Number(config?.epoch || 1);
+  for (const [codeKey, meta] of Object.entries(codes)) {
     const candidate = String(codeKey || '').trim().toUpperCase();
     if (!candidate || !timingSafeEqualStr(normalized, candidate)) continue;
     const status = String(meta?.status || 'active').toLowerCase();
@@ -223,11 +286,22 @@ export function matchShortAccessCode(inputCode, config, nowMs = Date.now()) {
       const expMs = Date.parse(String(meta.expiresAt));
       if (Number.isFinite(expMs) && nowMs > expMs) return null;
     }
+    const isQuick = timingSafeEqualStr(candidate, DEFAULT_QUICK_ACCESS_CODE);
     return {
       code: candidate,
-      group: String(meta?.group || 'general').replace(/[^a-z0-9_-]/gi, '').slice(0, 32) || 'general',
+      group: String(meta?.group || (isQuick ? 'quick' : 'general')).replace(/[^a-z0-9_-]/gi, '').slice(0, 32) || (isQuick ? 'quick' : 'general'),
       status,
-      epoch: Number(config.epoch || 1)
+      epoch,
+      ...(isQuick ? { isQuickCode: true } : {})
+    };
+  }
+  if (timingSafeEqualStr(normalized, DEFAULT_QUICK_ACCESS_CODE)) {
+    return {
+      code: DEFAULT_QUICK_ACCESS_CODE,
+      group: 'quick',
+      status: 'active',
+      epoch,
+      isQuickCode: true
     };
   }
   return null;

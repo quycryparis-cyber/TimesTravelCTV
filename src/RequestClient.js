@@ -18,34 +18,48 @@ export function requestConfig(value){
 }
 export const requestIdOk=value=>typeof value==='string'&&idPattern.test(value);
 export class RequestClient {
- constructor(config,readGuest,transport=(...args)=>globalThis.fetch(...args),{sdkLoader}={}){
+ constructor(config,readGuest,transport=(...args)=>globalThis.fetch(...args),{sdkLoader,appName='TimesTravelCTV-Pilot',ephemeralSession=false,roleplay=false}={}){
   this.config=config;this.readGuest=readGuest;this.transport=transport;this.pending=null;
-  this.remember=true;this._appliedRemember=null;this._boot=null;
+  this.appName=String(appName||'TimesTravelCTV-Pilot');
+  this.roleplay=roleplay===true;
+  this.ephemeralSession=ephemeralSession===true||this.roleplay;
+  this.remember=!this.ephemeralSession;
+  this._appliedRemember=null;this._boot=null;
   this._sdkLoader=sdkLoader??(()=>loadFirebaseAuth());
  }
  async _applyPersistence(remember){
   if(!this.auth||!this.mod?.setPersistence)return;
-  // v6.0 (Decision A4): Honor persistent login (browserLocalPersistence) by default; only use session persistence if remember === false.
-  const wantLocal=remember!==false;
+  // v6.8: Roleplay & ephemeral tabs ALWAYS stay in browserSessionPersistence (fallback inMemoryPersistence) to isolate Tab 1.
+  const wantLocal=!this.ephemeralSession&&!this.roleplay&&remember!==false;
   const target=wantLocal
    ? (this.mod.browserLocalPersistence||this.mod.browserSessionPersistence||this.mod.inMemoryPersistence)
    : (this.mod.browserSessionPersistence||this.mod.inMemoryPersistence);
   if(!target||this._appliedRemember===wantLocal)return;
-  try{await this.mod.setPersistence(this.auth,target);this._appliedRemember=wantLocal;}catch{}
+  try{
+   await this.mod.setPersistence(this.auth,target);
+   this._appliedRemember=wantLocal;
+  }catch{
+   if(!wantLocal&&this.mod.inMemoryPersistence&&target!==this.mod.inMemoryPersistence){
+    try{await this.mod.setPersistence(this.auth,this.mod.inMemoryPersistence);this._appliedRemember=false;}catch{}
+   }
+  }
  }
  async setRemember(remember=true){
-  this.remember=remember!==false;
+  this.remember=(!this.ephemeralSession&&!this.roleplay)&&remember!==false;
   await this._applyPersistence(this.remember);
  }
  async boot({remember=true}={}){
-  this.remember=remember!==false;
+  this.remember=(!this.ephemeralSession&&!this.roleplay)&&remember!==false;
   if(this.auth){await this._applyPersistence(this.remember);return;}
   if(this._boot)return this._boot;
   this._boot=(async()=>{
    const [core,mod]=await Promise.all([this._sdkLoader('firebase-app.js'),this._sdkLoader('firebase-auth.js')]);
    const host=String(globalThis.location?.hostname||'').toLowerCase();
    const appCfg=host==='ctv.timestravel.vn'?{...this.config.app,authDomain:'ctv.timestravel.vn'}:this.config.app;
-   this.app=core.initializeApp(appCfg,'TimesTravelCTV-Pilot');this.mod=mod;
+   const existingApps=typeof core.getApps==='function'?core.getApps():[];
+   const matchedApp=Array.isArray(existingApps)?existingApps.find(a=>a&&a.name===this.appName):null;
+   this.app=matchedApp||core.initializeApp(appCfg,this.appName);
+   this.mod=mod;
    this.auth=mod.getAuth(this.app);
    await this._applyPersistence(this.remember);
    if(typeof this.auth.authStateReady==='function')await this.auth.authStateReady();
@@ -69,7 +83,7 @@ export class RequestClient {
   const res=await this.transport('/api/ctv-login',{
    method:'POST',
    headers:{'Content-Type':'application/json'},
-   credentials:'include',
+   credentials:this.roleplay?'omit':'include',
    cache:'no-store',
    body:JSON.stringify({code:String(code||'').trim(),turnstileToken})
   });
@@ -77,10 +91,11 @@ export class RequestClient {
   if(!res.ok||!data?.ok){
    throw Object.assign(Error(data?.error||'AUTH_DENIED'),{status:res.status,retryAfterSec:data?.retryAfterSec||0,remaining:data?.remaining});
   }
-  if(data.customToken)await this.signInWithCustomToken(data.customToken,{remember:true});
+  if(data.customToken)await this.signInWithCustomToken(data.customToken,{remember:!this.ephemeralSession&&!this.roleplay});
   return data;
  }
  async refreshEdgeSession(){
+  if(this.roleplay||this.ephemeralSession)return null;
   try{
    const res=await this.transport('/api/ctv-refresh',{method:'POST',credentials:'include',cache:'no-store'});
    if(!res.ok)return null;
@@ -100,7 +115,7 @@ export class RequestClient {
    const res=await this.transport('/api/sync-claims',{
     method:'POST',
     headers:{Authorization:'Bearer '+tok,'Content-Type':'application/json'},
-    credentials:'include',
+    credentials:this.roleplay?'omit':'include',
     cache:'no-store'
    });
    const data=await res.json().catch(()=>null);

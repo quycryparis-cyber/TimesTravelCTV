@@ -231,12 +231,25 @@ export function findPhotoMetaEntry(photoMeta, url) {
   };
 }
 
+function parseMediaFreshness(obj) {
+  if (!obj || typeof obj !== 'object') return 0;
+  const revNum = Number(obj.mediaRev);
+  if (Number.isFinite(revNum) && revNum > 0) return revNum;
+  if (typeof obj.mediaRev === 'string' && obj.mediaRev.trim()) {
+    const m = /(\d{10,})/.exec(obj.mediaRev);
+    if (m) return Number(m[1]);
+    return 1;
+  }
+  const ts = Date.parse(String(obj.photoOrderUpdatedAt || obj.updatedAt || ''));
+  return Number.isFinite(ts) && ts > 0 ? ts : 0;
+}
+
 /**
- * Resolves and orders hotel photos deterministically.
- * Precedence:
- *   1. hm.orderedUrls (STRICTLY WINS over mediaDoc.pinnedOrder and mediaDoc.coverId so F5 keeps staff order!)
- *   2. mediaDoc.pinnedOrder + mediaDoc.coverId (used ONLY when hm.orderedUrls is empty)
- *   3. Base source order (customUploads -> drivePhotos -> legacyAlbumPhotos -> manualImgs -> fallbackThumbnail)
+ * Resolves and orders hotel photos deterministically (v6.8 4-level precedence):
+ *   1. mediaDoc.orderedUrls (when present & latest by mediaRev, or when hm.orderedUrls is slimmed/empty)
+ *   2. hm.orderedUrls (STRICTLY WINS over mediaDoc.pinnedOrder and mediaDoc.coverId so v6.7 F5 keeps staff order!)
+ *   3. mediaDoc.pinnedOrder + mediaDoc.coverId (used ONLY when both orderedUrls sources are empty)
+ *   4. Base source order (customUploads -> drivePhotos -> legacyAlbumPhotos -> manualImgs -> fallbackThumbnail)
  */
 export function resolveOrderedHotelPhotos({
   hm = null,
@@ -311,9 +324,14 @@ export function resolveOrderedHotelPhotos({
   ].filter(Boolean);
   for (const u of combinedManual) upsertPhoto(u, 'Ảnh nổi bật');
 
+  const mediaOrdered = Array.isArray(safeMedia?.orderedUrls)
+    ? safeMedia.orderedUrls.map((u) => String(u || '').trim()).filter(Boolean)
+    : [];
   const hmOrdered = Array.isArray(safeHm.orderedUrls)
     ? safeHm.orderedUrls.map((u) => String(u || '').trim()).filter(Boolean)
     : [];
+
+  for (const u of mediaOrdered) upsertPhoto(u, 'Ảnh nổi bật');
   for (const u of hmOrdered) upsertPhoto(u, 'Ảnh nổi bật');
 
   if (!orderedList.length && fallbackThumbnail) {
@@ -322,10 +340,18 @@ export function resolveOrderedHotelPhotos({
 
   let result = [...orderedList];
 
-  if (hmOrdered.length > 0) {
-    // Priority 1: hm.orderedUrls STRICTLY WINS over mediaDoc.pinnedOrder & mediaDoc.coverId
+  const mediaFresh = parseMediaFreshness(safeMedia);
+  const hmFresh = parseMediaFreshness(safeHm);
+  const useMediaOrdered = mediaOrdered.length > 0 && (
+    hmOrdered.length === 0
+    || (mediaFresh > 0 && mediaFresh >= hmFresh)
+  );
+  const winningOrdered = useMediaOrdered ? mediaOrdered : (hmOrdered.length > 0 ? hmOrdered : []);
+
+  if (winningOrdered.length > 0) {
+    // Priority 1 (mediaDoc.orderedUrls latest) or Priority 2 (hm.orderedUrls)
     const rankByKey = new Map();
-    hmOrdered.forEach((u, idx) => {
+    winningOrdered.forEach((u, idx) => {
       const norm = normalizeMediaUrl(u) || u;
       const k = canonicalPhotoDedupeKey(norm);
       if (k && !rankByKey.has(k)) rankByKey.set(k, idx);
@@ -339,7 +365,7 @@ export function resolveOrderedHotelPhotos({
       .sort((a, b) => a.r - b.r)
       .map((x) => x.item);
   } else {
-    // Priority 2: mediaDoc.pinnedOrder + mediaDoc.coverId (only when hm.orderedUrls is empty)
+    // Priority 3: mediaDoc.pinnedOrder + mediaDoc.coverId (only when both orderedUrls are empty)
     const pinned = Array.isArray(safeMedia?.pinnedOrder) && safeMedia.pinnedOrder.length
       ? safeMedia.pinnedOrder
       : null;
@@ -381,10 +407,14 @@ export function resolveOrderedHotelPhotos({
     }
   }
 
+  const mergedPhotoMeta = useMediaOrdered
+    ? { ...(safeHm.photoMeta || {}), ...(safeMedia?.photoMeta || {}) }
+    : { ...(safeMedia?.photoMeta || {}), ...(safeHm.photoMeta || {}) };
+
   return result.map((p, idx) => ({
     ...p,
     dedupeKey: canonicalPhotoDedupeKey(p.url),
-    verifiedRoomLabel: getVerifiedRoomLabel(safeHm.photoMeta, p.url),
+    verifiedRoomLabel: getVerifiedRoomLabel(mergedPhotoMeta, p.url),
     slotStandard: getPhotoSlotStandard(idx)
   }));
 }
