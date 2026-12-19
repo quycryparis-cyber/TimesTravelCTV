@@ -5,6 +5,9 @@
  * - Đóng hẳn tab hoặc đóng hẳn Web App (hoặc bấm Đăng xuất) -> tự xóa trắng và quay lại màn hình đăng nhập. */
 
 export const SESSION_STATE_KEY = 'timestravel.appState.v1';
+export const PENDING_DEEP_LINK_KEY = 'tt.pendingDeepLink.v1';
+export const PENDING_DEEP_LINK_TTL_MS = 30 * 60 * 1000;
+const VALID_DEEP_LINK_KINDS = new Set(['hotel', 'tickets', 'landtours']);
 
 function getStorage(storageArg) {
   if (storageArg) return storageArg;
@@ -88,5 +91,82 @@ export function clearAppState(storageArg) {
     return true;
   } catch (_) {
     return false;
+  }
+}
+
+function getPendingStorage(storageArg) {
+  if (storageArg) return storageArg;
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export function savePendingDeepLink(parsed, storageArg, nowMs = Date.now()) {
+  const st = getPendingStorage(storageArg);
+  if (!st || !parsed || typeof parsed !== 'object') return false;
+  const kind = String(parsed.kind || '').trim().toLowerCase();
+  const id = String(parsed.id || '').trim();
+  if (!VALID_DEEP_LINK_KINDS.has(kind) || !id) return false;
+  const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const canonicalHash = String(parsed.canonicalHash || `#${kind}/${encodeURIComponent(id)}`).trim();
+  try {
+    st.setItem(PENDING_DEEP_LINK_KEY, JSON.stringify({
+      v: 1,
+      kind,
+      id,
+      canonicalHash,
+      savedAt: ts
+    }));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export function clearPendingDeepLink(storageArg) {
+  const st = getPendingStorage(storageArg);
+  if (!st) return false;
+  try {
+    st.removeItem(PENDING_DEEP_LINK_KEY);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export function readPendingDeepLink(storageArg, nowMs = Date.now()) {
+  const st = getPendingStorage(storageArg);
+  if (!st) return null;
+  try {
+    const raw = st.getItem(PENDING_DEEP_LINK_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== 'object' || obj.v !== 1) {
+      clearPendingDeepLink(st);
+      return null;
+    }
+    const kind = String(obj.kind || '').trim().toLowerCase();
+    const id = String(obj.id || '').trim();
+    const savedAt = Number(obj.savedAt);
+    const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    if (!VALID_DEEP_LINK_KINDS.has(kind) || !id || !Number.isFinite(savedAt)) {
+      clearPendingDeepLink(st);
+      return null;
+    }
+    if (now - savedAt > PENDING_DEEP_LINK_TTL_MS) {
+      clearPendingDeepLink(st);
+      return null;
+    }
+    return {
+      kind,
+      id,
+      canonicalHash: String(obj.canonicalHash || `#${kind}/${encodeURIComponent(id)}`).trim(),
+      savedAt
+    };
+  } catch (_) {
+    clearPendingDeepLink(st);
+    return null;
   }
 }
