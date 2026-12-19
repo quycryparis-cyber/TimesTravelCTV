@@ -1,6 +1,6 @@
-/* TimesTravelCTV v6.6.0 | Bộ công cụ Báo giá Nghỉ dưỡng, Xuất PDF A4 Bliss Hội An & Tính Combo:
- * 1. Tra kỳ nghỉ & Tạo Báo giá gửi khách (cô lập chính sách theo chương trình/năm/số đêm, Sheraton Auto-Rebind, chặn ngày <= 0 đêm)
- * 2. Xuất "Lưu báo giá PDF" A4 1 chạm theo mẫu Bliss Hội An (0 lộ giá NET/CTV/lãi) + Giao diện "Tính combo" (ComboQuoteView)
+/* TimesTravelCTV v6.8.0 | Bộ công cụ Báo giá Nghỉ dưỡng, Xuất PDF Thương hiệu CTV & Tính Combo:
+ * 1. Tra kỳ nghỉ & Tạo Báo giá gửi khách (lịch 1 ô, cộng lãi chuẩn dấu chấm, khung hồng 5 ảnh mẫu, nhóm hạng phòng + Xem thêm, tách Chốt đơn & gửi Sales)
+ * 2. Xuất "Lưu báo giá PDF" A4 qua hộp xem trước Times Travel / Thương hiệu của tôi (0 lộ giá NET/CTV/lãi, bỏ Điều kiện áp dụng ở Zalo & PDF)
  * 3. Tạo bài đăng Facebook (4 mẫu content) & Tính mốc đêm phòng CTV */
 
 import { publicText, viDate, CLOSING } from '../PortalData.js';
@@ -14,14 +14,160 @@ import {
   isNonRoomRowName
 } from '../PricingEngine.js';
 import { loadModernScreenshot, loadPdfLib } from '../utils/lazyVendor.js';
+import { mountDateRangePicker } from '../utils/DateRangePicker.js';
+import {
+  formatVndDot,
+  parseVndInput,
+  MARKUP_PRESETS_ROOM,
+  mountCurrencyMarkupInput
+} from '../utils/CurrencyMarkupInput.js';
 import {
   buildStayQuotePdfDocument,
   exportPdfDocumentNode,
+  exportStayQuotePdf,
+  openPdfBrandPreviewModal,
   formatQuotePdfFilename
 } from './QuotePdfBuilder.js';
 import { mountComboQuoteView, ensureComboViewStyles } from './ComboQuoteView.js';
 
 export { formatQuotePdfFilename };
+
+const QUOTE_MODAL_V68_STYLE_ID = 'tt-quote-modal-v68-styles';
+const EXTRA_ROOMS_DEFAULT_VISIBLE = 4;
+
+const QUOTE_MODAL_V68_CSS = `
+.tt-qb-pink-shell {
+  background: #FFF7F9;
+  border: 1px solid #F1CCD7;
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tt-qb-form-v68 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  align-items: start;
+}
+.tt-qb-field-v68 {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #2B3F38;
+  min-width: 0;
+}
+.tt-qb-field-v68.is-full {
+  grid-column: 1 / -1;
+}
+.tt-qb-room-prog-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #8C3B55;
+  background: #FDECEF;
+  border: 1px solid #F3C6D3;
+  border-radius: 8px;
+  padding: 4px 9px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.tt-qb-pax-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.tt-qb-extra-group {
+  background: #FFFFFF;
+  border: 1px solid #EBD6DD;
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.tt-qb-extra-group-title {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 750;
+  color: #7D2D48;
+  line-height: 1.35;
+}
+.tt-qb-extra-expand-btn {
+  align-self: flex-start;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid #DFB7C4;
+  border-radius: 999px;
+  background: #FFF4F7;
+  color: #7D2D48;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tt-qb-actions-v68 {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  align-items: stretch;
+}
+.tt-qb-actions-v68 button {
+  width: 100%;
+  justify-content: center;
+  text-align: center;
+}
+.tt-qb-confirm-btn {
+  background: #8E2C4D;
+  color: #FFFFFF;
+  border: 1px solid #76203E;
+}
+.tt-qb-confirm-panel {
+  background: #FFF9EB;
+  border: 1.5px solid #E4C076;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: #3E2C07;
+  font-size: 0.86rem;
+}
+.tt-qb-confirm-panel[hidden] {
+  display: none;
+}
+.tt-qb-confirm-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 767px) {
+  .tt-qb-form-v68 {
+    grid-template-columns: 1fr;
+  }
+  .tt-qb-actions-v68 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tt-qb-actions-v68 [data-tt-copy-quote-zalo="1"] {
+    grid-column: 1 / -1;
+  }
+}
+`;
+
+function ensureQuoteModalV68Styles(doc = globalThis.document) {
+  if (!doc || !doc.head) return;
+  if (doc.getElementById(QUOTE_MODAL_V68_STYLE_ID)) return;
+  const st = doc.createElement('style');
+  st.id = QUOTE_MODAL_V68_STYLE_ID;
+  st.textContent = QUOTE_MODAL_V68_CSS;
+  doc.head.appendChild(st);
+}
 
 // Reference lazyVendor loaders directly in CtvTools so v6.4 contract assertions remain 100% intact
 export const QUOTE_PDF_VENDOR_LOADERS = Object.freeze({
@@ -41,7 +187,8 @@ const btn = (label, onClick, cls = 'action soft') => {
   b.onclick = onClick;
   return b;
 };
-const money = (n) => Number.isSafeInteger(n) ? `${new Intl.NumberFormat('vi-VN').format(n)} đ` : 'Liên hệ';
+const money = (n) => Number.isSafeInteger(n) ? formatVndDot(n) : 'Liên hệ';
+const normalizeMoneyDisplay = (raw) => String(raw ?? '').replace(/(\d)\s+đ(?=[\s/.,;:)\]-]|$)/giu, '$1đ');
 const lineText = (x) => publicText(typeof x === 'string' ? x : x?.text);
 
 const normFold = (s) => String(s ?? '')
@@ -701,7 +848,7 @@ function formatExtraRoomLine(extra) {
   const nightStr = extra.nightRateLabel || (vm.roomPerNight > 0 ? `${money(vm.roomPerNight)}/${vm.unit}` : '');
   let totalStr = '';
   if (vm.childSurchargeStatus === 'CONFIRMED') {
-    const childStr = vm.childSurchargeAllFree ? '0 đ (Miễn phí theo chính sách)' : money(vm.childSurchargeTotal);
+    const childStr = vm.childSurchargeAllFree ? '0đ (Miễn phí theo chính sách)' : money(vm.childSurchargeTotal);
     totalStr = `Tiền phòng ${money(vm.roomTotal)} · Phụ thu trẻ em ${childStr} · Tổng ${money(vm.grandTotal)}`;
   } else if (vm.childSurchargeStatus === 'UNCONFIRMED') {
     totalStr = `Tiền phòng ${money(vm.roomTotal)} (Chưa gồm phụ thu trẻ em, nếu có)`;
@@ -1016,6 +1163,9 @@ export function buildClientQuoteModel({
     }
   }
 
+  if (Array.isArray(vm.pricingLines)) {
+    vm.pricingLines = vm.pricingLines.map(normalizeMoneyDisplay);
+  }
   return { vm, policies };
 }
 
@@ -1062,16 +1212,13 @@ export function renderClientQuoteText({
   const pol = policies || { includes: [], childrenAndSurcharges: [], conditions: [] };
   if (pol.includes?.length) {
     lines.push('', 'Giá đã bao gồm:');
-    for (const s of pol.includes) lines.push(`- ${s}`);
+    for (const s of pol.includes) lines.push(`- ${normalizeMoneyDisplay(s)}`);
   }
   if (pol.childrenAndSurcharges?.length) {
     lines.push('', 'Chính sách trẻ em & phụ thu cần lưu ý:');
-    for (const s of pol.childrenAndSurcharges) lines.push(`- ${s}`);
+    for (const s of pol.childrenAndSurcharges) lines.push(`- ${normalizeMoneyDisplay(s)}`);
   }
-  if (pol.conditions?.length) {
-    lines.push('', 'Điều kiện áp dụng:');
-    for (const s of pol.conditions) lines.push(`- ${s}`);
-  }
+  // Mục 11.3: Deliberately omit "Điều kiện áp dụng" block from Zalo client copy (source table remains untouched)
   const safeAlbumUrl = extractSafeCustomerAlbumUrl(
     detail?.albumUrl,
     hotel?.albumUrl,
@@ -1120,6 +1267,7 @@ export function buildClientQuotePdfNode({
   closing = CLOSING,
   senderName = '',
   senderPhone = '',
+  branding = null,
   createdAt = new Date(),
   doc = globalThis.document
 }) {
@@ -1130,6 +1278,7 @@ export function buildClientQuotePdfNode({
     closing,
     senderName,
     senderPhone,
+    branding,
     createdAt,
     doc
   });
@@ -1142,6 +1291,7 @@ export async function exportClientQuotePdf({
   closing = CLOSING,
   senderName = '',
   senderPhone = '',
+  branding = null,
   filename = '',
   createdAt = new Date(),
   onStatus
@@ -1150,7 +1300,7 @@ export async function exportClientQuotePdf({
   if (!doc || !doc.body) {
     throw new Error('DOM unavailable for PDF export');
   }
-  const outName = filename || formatQuotePdfFilename(vm?.hotelName || 'Khách sạn', createdAt);
+  const outName = filename || formatQuotePdfFilename(vm?.hotelName || 'Khách sạn', createdAt, branding);
   const docNode = buildClientQuotePdfNode({
     vm,
     policies,
@@ -1158,12 +1308,14 @@ export async function exportClientQuotePdf({
     closing,
     senderName,
     senderPhone,
+    branding,
     createdAt,
     doc
   });
   return exportPdfDocumentNode({
     docNode,
     hotelName: vm?.hotelName || 'Khách sạn',
+    branding,
     filename: outName,
     createdAt,
     onStatus,
@@ -1273,6 +1425,8 @@ export function openClientQuoteModal({
   loadDetail = null,
   authState = null,
   canManageProfit = undefined,
+  initialBranding = null,
+  onSaveBranding = null,
   initial = {},
   onCopy,
   onSaveQuote,
@@ -1284,11 +1438,15 @@ export function openClientQuoteModal({
   if (!dlg || !body || (!hotel && initial.mode !== 'combo')) return;
 
   ensureComboViewStyles(document);
+  ensureQuoteModalV68Styles(document);
   const hotelLabel = hotel ? (hotel.fullHotelName || hotel.hotelName || '') : '';
   if (titleEl) {
     titleEl.textContent = hotelLabel
-      ? `Tra kỳ nghỉ/ Tính combo · ${hotelLabel}`
-      : 'Tra kỳ nghỉ/ Tính combo';
+      ? `Tra kỳ nghỉ & Tạo báo giá · ${hotelLabel}`
+      : 'Tra kỳ nghỉ & Tạo báo giá';
+  }
+  if (typeof body._ttCleanupV68 === 'function') {
+    try { body._ttCleanupV68(); } catch (_) {}
   }
   body.replaceChildren();
 
@@ -1304,7 +1462,7 @@ export function openClientQuoteModal({
   comboTabBtn.setAttribute('role', 'tab');
   modeBar.append(stayTabBtn, comboTabBtn);
 
-  const stayPane = el('div', undefined, 'tt-qb-stay-pane');
+  const stayPane = el('div', undefined, 'tt-qb-stay-pane tt-qb-pink-shell');
   const comboPane = el('div', undefined, 'tt-qb-combo-pane');
   comboPane.hidden = true;
 
@@ -1377,6 +1535,7 @@ export function openClientQuoteModal({
     roomIdx: 0,
     programFilter: 'ALL',
     selectedIndices: new Set(),
+    expandedExtraGroups: new Set(),
     fromDate: initial.fromDate || todayVnIso(0),
     toDate: initial.toDate || todayVnIso(2),
     bookingDateIso: initial.bookingDateIso || todayVnIso(0),
@@ -1437,10 +1596,13 @@ export function openClientQuoteModal({
   };
   drawProgChips();
 
-  const grid = el('div', undefined, 'p4grid');
+  const grid = el('div', undefined, 'p4grid tt-qb-form-v68');
 
-  const lRoom = el('label', 'Hạng phòng chính');
+  const lRoom = el('label', undefined, 'tt-qb-field-v68');
+  lRoom.append(el('span', 'Hạng phòng chính'));
   const sRoom = el('select');
+  const roomProgSub = el('div', '', 'tt-qb-room-prog-sub');
+  roomProgSub.setAttribute('data-tt-quote-program-badge', '1');
   const multiRoomWrap = el('div', undefined, 'tt-qb-multi-wrap');
 
   const syncRoomDropdownLabels = () => {
@@ -1467,16 +1629,18 @@ export function openClientQuoteModal({
     const curVal = String(st.roomIdx);
     const mainRo = roomOptions[st.roomIdx] || roomOptions[0];
     const mainRoomKey = canonicalRoomKey(mainRo?.room || '');
+    roomProgSub.textContent = mainRo?.program ? `Chương trình: ${mainRo.program}` : '';
+    roomProgSub.hidden = !mainRo?.program;
 
     sRoom.replaceChildren();
     multiRoomWrap.replaceChildren();
-    const mHead = el('p', 'Chọn thêm hạng phòng khác (tùy chọn — gộp vào cùng 1 tin nhắn Zalo):', 'p4note');
-    const mList = el('div', undefined, 'tt-qb-multi-list');
     const seenExtraKeys = new Set();
+    const extraGroups = new Map();
 
     filtered.forEach(({ ro, idx }) => {
       const res = evalRoStay(ro);
-      const progTag = (roomNameCounts.get(ro.room) || 0) > 1 && ro.program ? ` [${ro.program.slice(0, 24)}]` : '';
+      // Keep full room name separated from program name (no truncation!)
+      const progNote = (roomNameCounts.get(ro.room) || 0) > 1 && ro.program ? ` — ${ro.program}` : '';
       let priceHint = ' (Chưa có giá ngày chọn)';
       if (res.status === 'EXACT') {
         priceHint = res.isUniformRate
@@ -1493,88 +1657,160 @@ export function openClientQuoteModal({
       } else if (res.status === 'INVALID_DATES') {
         priceHint = ' (Kiểm tra lại ngày nhận - trả)';
       }
-      const o = el('option', `${ro.room}${progTag}${priceHint}`);
+      const o = el('option', `${ro.room}${progNote}${priceHint}`);
       o.value = String(idx);
       sRoom.append(o);
 
-      // Mục 15: Strictly exclude the main room (by index AND canonical room name) from extra-room checkboxes!
+      // Mục 15 & Mục 11: Exclude main room (index + canonical name) and group extra rooms by program (1 program header/group)
       const roKey = canonicalRoomKey(ro.room);
       if (idx !== st.roomIdx && roKey !== mainRoomKey && res.status === 'EXACT' && !seenExtraKeys.has(`${roKey}::${ro.program}`)) {
         seenExtraKeys.add(`${roKey}::${ro.program}`);
-        const lbl = el('label', undefined, 'tt-qb-multi-chip');
-        const cb = el('input');
-        cb.type = 'checkbox';
-        cb.checked = st.selectedIndices.has(idx);
-        cb.onchange = () => {
-          if (cb.checked) st.selectedIndices.add(idx);
-          else st.selectedIndices.delete(idx);
-          recalc(false);
-        };
-        lbl.append(cb, el('span', `${cleanRoomNameForQuote(ro.room)}${progTag} · ${money(res.minNightRate + st.markupPerNight)}/đêm`));
-        mList.append(lbl);
+        const groupName = ro.program || 'Chương trình áp dụng';
+        if (!extraGroups.has(groupName)) extraGroups.set(groupName, []);
+        extraGroups.get(groupName).push({ ro, idx, res });
       }
     });
 
-    if (mList.childElementCount > 0) {
+    if (extraGroups.size > 0) {
       multiRoomWrap.hidden = false;
-      multiRoomWrap.append(mHead, mList);
+      const mHead = el('p', 'Chọn thêm hạng phòng khác (tùy chọn — nhóm theo chương trình):', 'p4note');
+      multiRoomWrap.append(mHead);
+
+      for (const [groupName, items] of extraGroups.entries()) {
+        const grpBox = el('div', undefined, 'tt-qb-extra-group');
+        grpBox.setAttribute('data-tt-extra-group', groupName);
+        grpBox.append(el('p', groupName, 'tt-qb-extra-group-title'));
+
+        const mList = el('div', undefined, 'tt-qb-multi-list');
+        const isExpanded = st.expandedExtraGroups.has(groupName);
+        const visibleCount = isExpanded ? items.length : Math.min(items.length, EXTRA_ROOMS_DEFAULT_VISIBLE);
+
+        items.forEach(({ ro, idx, res }, itemPos) => {
+          const lbl = el('label', undefined, 'tt-qb-multi-chip');
+          if (itemPos >= visibleCount) lbl.hidden = true;
+          const cb = el('input');
+          cb.type = 'checkbox';
+          cb.checked = st.selectedIndices.has(idx);
+          cb.onchange = () => {
+            if (cb.checked) st.selectedIndices.add(idx);
+            else st.selectedIndices.delete(idx);
+            recalc(false);
+          };
+          lbl.append(cb, el('span', `${cleanRoomNameForQuote(ro.room)} · ${money(res.minNightRate + st.markupPerNight)}/đêm`));
+          mList.append(lbl);
+        });
+        grpBox.append(mList);
+
+        if (items.length > EXTRA_ROOMS_DEFAULT_VISIBLE) {
+          const moreCount = items.length - EXTRA_ROOMS_DEFAULT_VISIBLE;
+          const expandBtn = btn(
+            isExpanded ? 'Thu gọn hạng phòng ↑' : `Xem thêm hạng phòng ↓ (${moreCount})`,
+            () => {
+              if (st.expandedExtraGroups.has(groupName)) st.expandedExtraGroups.delete(groupName);
+              else st.expandedExtraGroups.add(groupName);
+              syncRoomDropdownLabels();
+            },
+            'tt-qb-extra-expand-btn'
+          );
+          expandBtn.setAttribute('data-tt-extra-expand', '1');
+          grpBox.append(expandBtn);
+        }
+        multiRoomWrap.append(grpBox);
+      }
     } else {
       multiRoomWrap.hidden = true;
     }
     sRoom.value = curVal;
   };
-  lRoom.append(sRoom);
+  lRoom.append(sRoom, roomProgSub);
 
-  const lFrom = el('label', 'Ngày nhận phòng');
-  const iFrom = el('input'); iFrom.type = 'date'; iFrom.value = st.fromDate;
-  lFrom.append(iFrom);
+  // Unified 1-box DateRangePicker (Mục 1) keeping 2 sr-only proxy <input type="date"> for v6.6 compatibility
+  const lDates = el('div', undefined, 'tt-qb-field-v68');
+  lDates.setAttribute('data-tt-quote-date-box', '1');
+  lDates.append(el('span', 'Ngày nhận – trả phòng'));
+  const datePickerHost = el('div');
+  lDates.append(datePickerHost);
 
-  const lTo = el('label', 'Ngày trả phòng');
-  const iTo = el('input'); iTo.type = 'date'; iTo.value = st.toDate;
-  lTo.append(iTo);
+  const initNightsValid = calcNights(st.fromDate, st.toDate) > 0;
+  const datePicker = mountDateRangePicker(datePickerHost, {
+    fromDate: st.fromDate,
+    toDate: initNightsValid ? st.toDate : '',
+    fromInputAttrs: { 'data-tt-quote-from': '1' },
+    toInputAttrs: { 'data-tt-quote-to': '1' },
+    doc: document,
+    onChange: ({ fromDate, toDate }) => {
+      st.fromDate = fromDate;
+      st.toDate = toDate;
+      recalc(true);
+    }
+  });
+  const iFrom = datePicker.fromInput;
+  const iTo = datePicker.toInput;
+  if (!initNightsValid) {
+    iTo.value = st.toDate;
+  }
 
-  const lRooms = el('label', 'Số phòng / villa');
+  // Same-row 3-column pax bar (Số phòng/villa + Người lớn + Trẻ em)
+  const paxRow = el('div', undefined, 'tt-qb-pax-row');
+  const lRooms = el('label', undefined, 'tt-qb-field-v68');
+  lRooms.append(el('span', 'Số phòng / villa'));
   const iRooms = el('input'); iRooms.type = 'number'; iRooms.min = '1'; iRooms.max = '20'; iRooms.value = String(st.rooms);
   lRooms.append(iRooms);
 
-  const lAdults = el('label', 'Người lớn');
+  const lAdults = el('label', undefined, 'tt-qb-field-v68');
+  lAdults.append(el('span', 'Người lớn'));
   const iAdults = el('input'); iAdults.type = 'number'; iAdults.min = '1'; iAdults.max = '40'; iAdults.value = String(st.adults);
   lAdults.append(iAdults);
 
-  const lKids = el('label', 'Trẻ em');
+  const lKids = el('label', undefined, 'tt-qb-field-v68');
+  lKids.append(el('span', 'Trẻ em'));
   const iKids = el('input'); iKids.type = 'number'; iKids.min = '0'; iKids.max = '20'; iKids.value = String(st.children);
   lKids.append(iKids);
+  paxRow.append(lRooms, lAdults, lKids);
 
-  const lAges = el('label', 'Tuổi các bé (VD: 4, 8)');
-  const iAges = el('input'); iAges.placeholder = 'Bỏ trống nếu không có trẻ em'; iAges.value = st.childAges;
+  // Conditional Child Ages field (ONLY visible when children > 0; keeps placeholder matching "trẻ em")
+  const lAges = el('label', undefined, 'tt-qb-field-v68 is-full');
+  lAges.setAttribute('data-tt-quote-child-ages-wrap', '1');
+  lAges.append(el('span', 'Tuổi các bé (VD: 4, 8)'));
+  const iAges = el('input'); iAges.placeholder = 'Nhập tuổi trẻ em (VD: 4, 8)'; iAges.value = st.childAges;
   lAges.append(iAges);
+  lAges.hidden = st.children <= 0;
 
-  grid.append(lRoom, lFrom, lTo, lRooms, lAdults, lKids, lAges);
+  grid.append(lRoom, lDates, paxRow, lAges);
 
   const priceBox = el('div', undefined, 'tt-ctv-private-price');
   const ctvLine = el('p', '', 'tt-ctv-cost-line');
-  const quickRow = el('div', undefined, 'tt-markup-row');
-  quickRow.append(el('strong', 'Cộng lãi nhanh:', 'tt-markup-lbl'));
-  const pillBtns = [];
-  for (const [val, lbl] of [[0, 'Gốc'], [100000, '+100k'], [200000, '+200k'], [300000, '+300k'], [500000, '+500k']]) {
-    const pb = btn(lbl, () => {
-      st.markupPerNight = val;
+  const markupField = el('div', undefined, 'tt-qb-field-v68');
+  markupField.append(el('span', 'Cộng lãi / đêm phòng (gõ số tùy ý hoặc chọn bậc gợi ý)'));
+  const markupHost = el('div');
+  markupField.append(markupHost);
+
+  const markupInputCtrl = mountCurrencyMarkupInput(markupHost, {
+    value: st.markupPerNight,
+    presets: MARKUP_PRESETS_ROOM,
+    allowEmpty: false,
+    placeholder: '0đ',
+    ariaLabel: 'Cộng lãi mỗi đêm phòng',
+    inputAttrs: { 'data-tt-quote-markup': '1' },
+    doc: document,
+    onChange: (val) => {
+      st.markupPerNight = Number(val || 0);
       st.customClientTotal = '';
       iClientPrice.value = '';
+      syncRoomDropdownLabels();
       recalc(false);
-    }, 'tt-mpill');
-    pb.dataset.val = String(val);
-    pillBtns.push(pb);
-    quickRow.append(pb);
-  }
+    }
+  });
 
-  const lClient = el('label', 'Giá bán cho khách của tôi (VNĐ — tổng tiền phòng cả chuyến, bản gửi khách CHỈ hiện giá này)');
+  const lClient = el('label', undefined, 'tt-qb-field-v68');
+  lClient.append(el('span', 'Giá bán cho khách của tôi (VNĐ — tổng tiền phòng cả chuyến, bản gửi khách CHỈ hiện giá này)'));
   const iClientPrice = el('input');
-  iClientPrice.type = 'number'; iClientPrice.min = '0'; iClientPrice.step = '10000';
+  iClientPrice.type = 'text';
+  iClientPrice.inputMode = 'numeric';
   iClientPrice.placeholder = 'Để trống để tự tính theo giá CTV + lãi cộng thêm';
-  iClientPrice.value = st.customClientTotal;
+  iClientPrice.value = st.customClientTotal ? formatVndDot(parseVndInput(st.customClientTotal)) : '';
   lClient.append(iClientPrice);
-  priceBox.append(ctvLine, quickRow, lClient);
+  priceBox.append(ctvLine, markupField, lClient);
 
   const publicSummaryBox = el('section', undefined, 'tt-quote-public-summary');
   publicSummaryBox.setAttribute('data-tt-quote-public-summary', '1');
@@ -1587,33 +1823,180 @@ export function openClientQuoteModal({
   const statLine = el('p', '', 'p4note');
   statLine.setAttribute('role', 'status');
 
+  // Mục 20.1 B: Copy Zalo STRICTLY copies text ONLY (NEVER dispatches times-request-draft or sends any hidden order!)
   const copyBtn = btn('Sao chép báo giá gửi Zalo', async () => {
     if (copyBtn.disabled) return;
-    await onCopy?.(previewArea.value);
+    if (typeof onCopy === 'function') {
+      await onCopy(previewArea.value);
+    } else if (globalThis.navigator?.clipboard?.writeText) {
+      await globalThis.navigator.clipboard.writeText(previewArea.value);
+    }
     statLine.textContent = 'Đã sao chép báo giá gửi khách (đã ẩn giá CTV). Dán thẳng vào Zalo khách nhé.';
   }, 'action p4primary');
   copyBtn.setAttribute('data-tt-copy-quote-zalo', '1');
 
   const pdfBtn = btn('Lưu báo giá PDF', async () => {
     if (!currentQuoteState?.vm || pdfBtn.disabled) return;
-    pdfBtn.disabled = true;
-    try {
-      await exportClientQuotePdf({
+    openPdfBrandPreviewModal({
+      title: `Xem trước & Tải PDF · ${hotelLabel || 'Báo giá nghỉ dưỡng'}`,
+      initialBranding,
+      onSaveBranding,
+      doc: document,
+      buildDocumentFn: (branding, d) => buildStayQuotePdfDocument({
         vm: currentQuoteState.vm,
         policies: currentQuoteState.policies,
         extraRoomModels: currentQuoteState.extraRoomModels,
+        branding,
+        doc: d
+      }),
+      exportFn: (branding) => exportStayQuotePdf({
+        vm: currentQuoteState.vm,
+        policies: currentQuoteState.policies,
+        extraRoomModels: currentQuoteState.extraRoomModels,
+        branding,
+        doc: document,
         onStatus: (msg) => { statLine.textContent = msg; }
-      });
-    } finally {
-      pdfBtn.disabled = calcNights(st.fromDate, st.toDate) <= 0;
-    }
+      })
+    });
   }, 'action soft');
   pdfBtn.setAttribute('data-tt-export-quote-pdf', '1');
+
+  // Mục 20.1 B: Explicit "Chốt đơn & gửi Sales" confirmation flow with roomsCount, nightsCount, quotedRoomNights, orderIntent
+  const confirmPanel = el('div', undefined, 'tt-qb-confirm-panel');
+  confirmPanel.setAttribute('data-tt-confirm-booking-panel', '1');
+  confirmPanel.hidden = true;
+
+  const openConfirmBookingStep = () => {
+    const nightsCount = calcNights(st.fromDate, st.toDate);
+    if (nightsCount <= 0) {
+      statLine.textContent = 'Vui lòng chọn ngày trả phòng sau ngày nhận phòng trước khi chốt đơn.';
+      return;
+    }
+    const ro = currentQuoteState?.ro || roomOptions[st.roomIdx] || roomOptions[0];
+    const roomsCount = Math.max(1, Number(st.rooms) || 1);
+    const quotedRoomNights = roomsCount * nightsCount;
+    const vm = currentQuoteState?.vm;
+    const totalHint = vm?.showGrandTotal && Number.isSafeInteger(vm?.grandTotal)
+      ? money(vm.grandTotal)
+      : (vm?.showRoomTotal && Number.isSafeInteger(vm?.roomTotal) ? `${money(vm.roomTotal)} (tạm tính)` : 'Xác nhận với Sales');
+
+    confirmPanel.replaceChildren();
+    confirmPanel.append(
+      el('strong', 'Xác nhận chốt đơn & gửi yêu cầu về phòng Sales'),
+      el(
+        'div',
+        `${hotelLabel || 'Khách sạn'} · ${ro?.room || 'Hạng phòng'} · ${viDate(st.fromDate)} – ${viDate(st.toDate)} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) · Tổng dự kiến: ${totalHint}`
+      ),
+      el('div', 'Chỉ khi bạn bấm "Xác nhận chốt đơn & gửi Sales", đơn mới được tạo và gửi tới Sales phụ trách.', 'p4note')
+    );
+
+    const panelActs = el('div', undefined, 'tt-qb-confirm-panel-actions');
+    const submitConfirmBtn = btn('Xác nhận chốt đơn & gửi Sales', () => {
+      const parsedAges = String(st.childAges || '')
+        .split(/[,;\s]+/)
+        .map((x) => x.trim())
+        .filter((x) => x !== '' && Number.isFinite(Number(x)))
+        .map(Number);
+
+      const bookingDetail = {
+        demo: hotel?.demo === true,
+        hotelPublicId: hotel?.id || '',
+        hotelName: hotel?.fullHotelName || hotel?.hotelName || 'Times Travel',
+        productKind: 'hotel',
+        programKey: ro?.program || '',
+        roomName: ro?.room || '',
+        roomCount: roomsCount,
+        roomsCount,
+        nightsCount,
+        quotedRoomNights,
+        checkIn: st.fromDate,
+        checkOut: st.toDate,
+        adults: st.adults,
+        children: st.children,
+        childrenAges: parsedAges,
+        orderIntent: 'CONFIRM_BOOKING',
+        quoteText: previewArea.value
+      };
+
+      const CustomEvCtor = document?.defaultView?.CustomEvent || CustomEvent;
+      document.dispatchEvent(new CustomEvCtor('times-request-draft', { detail: bookingDetail }));
+
+      confirmPanel.hidden = true;
+      statLine.textContent = `Đã xác nhận chốt đơn (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) và chuyển sang Sales.`;
+
+      if (typeof onAskSales === 'function') {
+        if (dlg.open) dlg.close();
+        onAskSales({
+          ...(hotel || {}),
+          hotelName: bookingDetail.hotelName,
+          roomsCount,
+          nightsCount,
+          quotedRoomNights,
+          orderIntent: 'CONFIRM_BOOKING',
+          prefillStay: {
+            fromDate: st.fromDate,
+            toDate: st.toDate,
+            rooms: roomsCount,
+            nights: nightsCount,
+            quotedRoomNights,
+            adults: st.adults,
+            children: st.children,
+            roomName: ro?.room || ''
+          }
+        });
+      }
+    }, 'action tt-qb-confirm-btn');
+    submitConfirmBtn.setAttribute('data-tt-confirm-booking-submit', '1');
+
+    const cancelConfirmBtn = btn('Hủy', () => {
+      confirmPanel.hidden = true;
+    }, 'action soft');
+    cancelConfirmBtn.setAttribute('data-tt-confirm-booking-cancel', '1');
+
+    panelActs.append(submitConfirmBtn, cancelConfirmBtn);
+    confirmPanel.append(panelActs);
+    confirmPanel.hidden = false;
+  };
+
+  const confirmBookingBtn = btn('Chốt đơn & gửi Sales', openConfirmBookingStep, 'action tt-qb-confirm-btn');
+  confirmBookingBtn.setAttribute('data-tt-confirm-booking-sales', '1');
 
   const switchComboBtn = btn('Chuyển sang Tính combo', () => {
     setModalMode('combo', true);
   }, 'action soft');
   switchComboBtn.setAttribute('data-tt-switch-to-combo', '1');
+
+  const saveQuoteBtn = btn('Lưu báo giá', () => {
+    if (!hotel) return;
+    const ro = currentQuoteState?.ro || roomOptions[st.roomIdx] || roomOptions[0];
+    const vm = currentQuoteState?.vm;
+    const customNum = parseVndInput(st.customClientTotal, { allowEmpty: true }) || 0;
+    const sellingTotal = vm?.showGrandTotal
+      ? vm.grandTotal
+      : (vm?.showRoomTotal ? vm.roomTotal : 0);
+    onSaveQuote?.({
+      id: `q-${Date.now()}`,
+      hotelId: hotel.id,
+      hotelName: hotel.hotelName,
+      province: hotel.province || '',
+      roomName: ro.room,
+      fromDate: st.fromDate,
+      toDate: st.toDate,
+      rooms: st.rooms,
+      adults: st.adults,
+      children: st.children,
+      childAges: st.childAges,
+      markupPerNight: st.markupPerNight,
+      customClientTotal: customNum || 0,
+      sellingTotal,
+      rateStatus: vm?.rateStatus || 'NO_RATE_FOR_DATES',
+      childSurchargeStatus: vm?.childSurchargeStatus || 'NONE',
+      quoteText: previewArea.value,
+      savedAt: new Date().toISOString()
+    });
+    statLine.textContent = 'Đã lưu vào mục "Báo giá đã lưu" trong Góc CTV.';
+  }, 'action soft');
+  saveQuoteBtn.setAttribute('data-tt-save-quote', '1');
 
   let currentQuoteState = null;
   let activeMediaDoc = mediaDoc || null;
@@ -1673,6 +2056,9 @@ export function openClientQuoteModal({
     const invalidDates = nights <= 0;
     copyBtn.disabled = invalidDates;
     pdfBtn.disabled = invalidDates;
+    confirmBookingBtn.disabled = invalidDates;
+    roomProgSub.textContent = ro?.program ? `Chương trình: ${ro.program}` : '';
+    roomProgSub.hidden = !ro?.program;
 
     if (invalidDates) {
       const invalidModel = buildClientQuoteModel({
@@ -1714,8 +2100,8 @@ export function openClientQuoteModal({
     const stayEval = evalRoStay(ro);
     const hasExactRate = stayEval.status === 'EXACT' && stayEval.baseTotalPerRoom > 0;
     const ctvTotal = hasExactRate ? stayEval.baseTotalPerRoom * st.rooms : 0;
-    const rawCustom = Number(st.customClientTotal || 0);
-    const customNum = Number.isFinite(rawCustom) && rawCustom > 0 ? Math.round(rawCustom) : 0;
+    const parsedCustom = parseVndInput(st.customClientTotal, { allowEmpty: true });
+    const customNum = Number.isSafeInteger(parsedCustom) && parsedCustom > 0 ? parsedCustom : 0;
 
     const nightBreakdown = (hasExactRate && !stayEval.isUniformRate && customNum <= 0)
       ? stayEval.segments.map((seg) => ({
@@ -1771,7 +2157,9 @@ export function openClientQuoteModal({
     const vm = mainModel.vm;
     const displayRoomSelling = vm.showRoomTotal ? vm.roomTotal : 0;
 
-    pillBtns.forEach((pb) => pb.classList.toggle('active', !st.customClientTotal && Number(pb.dataset.val) === st.markupPerNight));
+    if (markupInputCtrl.getValue() !== st.markupPerNight) {
+      markupInputCtrl.setValue(st.markupPerNight, { silent: true });
+    }
     const unitShort = ro.isVilla ? 'villa' : 'phòng';
     if (vm.rateStatus === 'CAPACITY_EXCEEDED') {
       ctvLine.textContent = vm.statusNote;
@@ -1876,74 +2264,49 @@ export function openClientQuoteModal({
   };
   iFrom.onchange = () => {
     st.fromDate = iFrom.value;
+    if (calcNights(st.fromDate, st.toDate) > 0) {
+      datePicker.setRange(st.fromDate, st.toDate, { silent: true });
+    }
     recalc(true);
   };
   iTo.onchange = () => {
     st.toDate = iTo.value;
+    if (calcNights(st.fromDate, st.toDate) > 0) {
+      datePicker.setRange(st.fromDate, st.toDate, { silent: true });
+    }
     recalc(true);
   };
   iRooms.oninput = () => { st.rooms = Math.max(1, Number(iRooms.value) || 1); recalc(true); };
   iAdults.oninput = () => { st.adults = Math.max(1, Number(iAdults.value) || 1); recalc(false); };
-  iKids.oninput = () => { st.children = Math.max(0, Number(iKids.value) || 0); recalc(false); };
+  iKids.oninput = () => {
+    st.children = Math.max(0, Number(iKids.value) || 0);
+    lAges.hidden = st.children <= 0;
+    recalc(false);
+  };
   iKids.onchange = iKids.oninput;
   iAges.oninput = () => { st.childAges = iAges.value; recalc(false); };
   iAges.onchange = iAges.oninput;
   iClientPrice.oninput = () => { st.customClientTotal = iClientPrice.value.trim(); recalc(false); };
+  iClientPrice.onblur = () => {
+    const parsed = parseVndInput(iClientPrice.value, { allowEmpty: true });
+    if (parsed !== null && parsed > 0) {
+      st.customClientTotal = String(parsed);
+      iClientPrice.value = formatVndDot(parsed);
+    }
+  };
 
-  const actions = el('div', undefined, 'p4controls');
+  // Mục 11.4: Exactly 5 bottom buttons (Mobile 3 rows / Desktop 1 horizontal row)
+  const actions = el('div', undefined, 'p4controls tt-qb-actions-v68');
+  actions.setAttribute('data-tt-quote-actions', '1');
   actions.append(
     copyBtn,
     pdfBtn,
+    confirmBookingBtn,
     switchComboBtn,
-    btn('Lưu báo giá', () => {
-      if (!hotel) return;
-      const ro = currentQuoteState?.ro || roomOptions[st.roomIdx] || roomOptions[0];
-      const vm = currentQuoteState?.vm;
-      const customNum = Number(st.customClientTotal || 0);
-      const sellingTotal = vm?.showGrandTotal
-        ? vm.grandTotal
-        : (vm?.showRoomTotal ? vm.roomTotal : 0);
-      onSaveQuote?.({
-        id: `q-${Date.now()}`,
-        hotelId: hotel.id,
-        hotelName: hotel.hotelName,
-        province: hotel.province || '',
-        roomName: ro.room,
-        fromDate: st.fromDate,
-        toDate: st.toDate,
-        rooms: st.rooms,
-        adults: st.adults,
-        children: st.children,
-        childAges: st.childAges,
-        markupPerNight: st.markupPerNight,
-        customClientTotal: customNum || 0,
-        sellingTotal,
-        rateStatus: vm?.rateStatus || 'NO_RATE_FOR_DATES',
-        childSurchargeStatus: vm?.childSurchargeStatus || 'NONE',
-        quoteText: previewArea.value,
-        savedAt: new Date().toISOString()
-      });
-      statLine.textContent = 'Đã lưu vào mục "Báo giá đã lưu" trong Góc CTV.';
-    }, 'action soft'),
-    btn('Hỏi phòng Sales', () => {
-      const ro = roomOptions[st.roomIdx] || roomOptions[0];
-      if (dlg.open) dlg.close();
-      onAskSales?.({
-        ...(hotel || {}),
-        hotelName: hotel?.fullHotelName || hotel?.hotelName || 'Times Travel',
-        prefillStay: {
-          fromDate: st.fromDate,
-          toDate: st.toDate,
-          rooms: st.rooms,
-          adults: st.adults,
-          children: st.children,
-          roomName: ro?.room || ''
-        }
-      });
-    }, 'action soft')
+    saveQuoteBtn
   );
 
-  stayPane.append(progChipBar, grid, multiRoomWrap, priceBox, publicSummaryBox, previewLabel, actions, statLine);
+  stayPane.append(progChipBar, grid, multiRoomWrap, priceBox, publicSummaryBox, previewLabel, actions, confirmPanel, statLine);
   syncRoomDropdownLabels();
   recalc(false);
 
@@ -1984,6 +2347,11 @@ export function openClientQuoteModal({
   }
 
   let comboInstance = null;
+  body._ttCleanupV68 = () => {
+    try { datePicker?.destroy?.(); } catch (_) {}
+    try { markupInputCtrl?.destroy?.(); } catch (_) {}
+    try { comboInstance?.destroy?.(); } catch (_) {}
+  };
   function setModalMode(mode, inheritStay = false) {
     const isCombo = mode === 'combo';
     stayTabBtn.classList.toggle('is-active', !isCombo);
@@ -2008,6 +2376,8 @@ export function openClientQuoteModal({
         loadDetail,
         authState,
         canManageProfit,
+        initialBranding,
+        onSaveBranding,
         policies: currentQuoteState?.policies,
         initial: {
           ...(initial.comboInitial || {}),

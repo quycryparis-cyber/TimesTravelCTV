@@ -1,5 +1,6 @@
-/* Times Travel CTV v6.6.0 — Interactive "Tính combo" UI View (Mục 18 Thẻ 8)
- * Connects directly to `src/ComboEngine.js` & `src/views/QuotePdfBuilder.js`.
+/* Times Travel CTV v6.8.0 — Unified 1-Screen "Tính combo" UI View (Mục 1, 6, 8, 9)
+ * Connects to `src/ComboEngine.js`, `src/utils/DateRangePicker.js`,
+ * `src/utils/CurrencyMarkupInput.js` & `src/views/QuotePdfBuilder.js`.
  * Zero-Emoji, Zero-CDN, Zero-NET/Profit Leakage on Client Surfaces, Idempotent Sales Request.
  */
 
@@ -16,9 +17,29 @@ import {
   createComboInputSignature
 } from '../ComboEngine.js';
 import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
-import { exportComboQuotePdf, formatQuotePdfFilename } from './QuotePdfBuilder.js';
+import { mountDateRangePicker, diffCalendarNights } from '../utils/DateRangePicker.js';
+import {
+  mountCurrencyMarkupInput,
+  formatVndDot,
+  MARKUP_PRESETS_ROOM
+} from '../utils/CurrencyMarkupInput.js';
+import {
+  buildComboQuotePdfDocument,
+  exportComboQuotePdf,
+  openPdfBrandPreviewModal,
+  formatQuotePdfFilename
+} from './QuotePdfBuilder.js';
 
 const COMBO_STYLE_ID = 'tt-combo-view-styles';
+
+export const COMBO_SERVICE_PRESETS = Object.freeze([
+  Object.freeze({ id: 'flight', label: 'Vé máy bay', kind: 'flight' }),
+  Object.freeze({ id: 'transfer', label: 'Xe', kind: 'transfer' }),
+  Object.freeze({ id: 'extra_bed', label: 'Giường phụ', kind: 'service', defaultName: 'Giường phụ', pricingMode: 'per_person' }),
+  Object.freeze({ id: 'meal', label: 'Bữa ăn', kind: 'service', defaultName: 'Bữa ăn', pricingMode: 'per_person' }),
+  Object.freeze({ id: 'ticket', label: 'Vé tham quan', kind: 'service', defaultName: 'Vé tham quan', pricingMode: 'per_person' }),
+  Object.freeze({ id: 'other', label: 'Dịch vụ khác', kind: 'service', defaultName: '', pricingMode: 'per_person', isCompatAddService: true })
+]);
 
 const COMBO_VIEW_CSS = `
 .tt-mode-switch-bar {
@@ -49,14 +70,14 @@ const COMBO_VIEW_CSS = `
 .tt-combo-wrap {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   color: #162621;
 }
 .tt-combo-card {
   background: #FFFFFF;
   border: 1px solid #D8E3DD;
   border-radius: 12px;
-  padding: 14px 16px;
+  padding: 13px 15px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -71,7 +92,7 @@ const COMBO_VIEW_CSS = `
 .tt-combo-card-head h3,
 .tt-combo-card-head h4 {
   margin: 0;
-  font-size: 0.96rem;
+  font-size: 0.95rem;
   font-weight: 750;
   color: #163A32;
 }
@@ -85,6 +106,11 @@ const COMBO_VIEW_CSS = `
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
+.tt-combo-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
 .tt-combo-field {
   display: flex;
   flex-direction: column;
@@ -93,6 +119,12 @@ const COMBO_VIEW_CSS = `
   font-weight: 600;
   color: #2B3F38;
   min-width: 0;
+}
+.tt-combo-field-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
 }
 .tt-combo-field input:not([type="checkbox"]),
 .tt-combo-field select,
@@ -108,8 +140,24 @@ const COMBO_VIEW_CSS = `
   font-size: 0.9rem;
   box-sizing: border-box;
 }
+.tt-combo-field input.is-missing {
+  border-color: #C2402C;
+  background: #FFF7F5;
+}
+.tt-combo-missing-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #FCEAE7;
+  border: 1px solid #E8B5AC;
+  color: #9E2A1A;
+  font-size: 0.72rem;
+  font-weight: 750;
+  white-space: nowrap;
+}
 .tt-combo-textarea {
-  min-height: 150px;
+  min-height: 140px;
   line-height: 1.45;
   resize: vertical;
 }
@@ -122,15 +170,48 @@ const COMBO_VIEW_CSS = `
   color: #233831;
   cursor: pointer;
 }
+.tt-combo-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #F4F8F6;
+  border: 1px solid #DCE7E1;
+}
+.tt-combo-preset-btn {
+  min-height: 34px;
+  padding: 5px 12px;
+  border: 1px solid #C5D6CE;
+  border-radius: 999px;
+  background: #FFFFFF;
+  color: #163A32;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tt-combo-preset-btn.is-active {
+  background: #163A32;
+  border-color: #163A32;
+  color: #FFFFFF;
+}
+.tt-combo-quick-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
 .tt-combo-room-box,
-.tt-combo-srv-box {
+.tt-combo-srv-box,
+.tt-combo-addon-box {
   background: #F7FAF8;
   border: 1px solid #DCE7E1;
   border-radius: 10px;
-  padding: 12px;
+  padding: 11px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
 }
 .tt-combo-srv-box.is-disabled {
   opacity: 0.62;
@@ -197,10 +278,10 @@ const COMBO_VIEW_CSS = `
   background: #F4F8F6;
   border: 1.5px solid #BBD0C7;
   border-radius: 12px;
-  padding: 16px;
+  padding: 15px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
 }
 .tt-combo-hold-pill {
   display: inline-flex;
@@ -254,11 +335,26 @@ const COMBO_VIEW_CSS = `
 .tt-combo-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+  position: relative;
+}
+.tt-combo-more-menu {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #FFFFFF;
+  border: 1px solid #D4E1DB;
+}
+.tt-combo-more-menu[hidden] {
+  display: none;
 }
 @media (max-width: 680px) {
   .tt-combo-grid-2,
   .tt-combo-grid-3,
+  .tt-combo-grid-4,
   .tt-combo-child-row {
     grid-template-columns: 1fr;
   }
@@ -280,17 +376,13 @@ function todayVnIso(offsetDays = 0) {
 }
 
 function calcComboNights(fromIso, toIso) {
-  if (!fromIso || !toIso) return 0;
-  const a = Date.parse(`${fromIso}T00:00:00Z`);
-  const b = Date.parse(`${toIso}T00:00:00Z`);
-  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return 0;
-  return Math.min(31, Math.round((b - a) / 86400000));
+  return Math.min(31, diffCalendarNights(fromIso, toIso));
 }
 
 function formatVndInputString(raw) {
   const parsed = parseVndInteger(raw);
   if (parsed === null) return String(raw ?? '').trim();
-  return parsed.toLocaleString('vi-VN').replace(/,/g, '.');
+  return formatVndDot(parsed).replace(/đ$/, '');
 }
 
 export function createDeterministicClientRequestId(signature) {
@@ -432,6 +524,8 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
       adults: r.adults !== undefined ? Math.max(0, Math.floor(Number(r.adults))) : 2,
       roomCost: r.roomCost !== undefined && r.roomCost !== null ? formatVndInputString(r.roomCost) : '',
       manualRoomCost: Boolean(r.manualRoomCost || (r.roomCost !== undefined && !roomCatalog.length)),
+      singleSupplementEnabled: Boolean(r.singleSupplementEnabled),
+      singleSupplement: r.singleSupplement !== undefined && r.singleSupplement !== null ? formatVndInputString(r.singleSupplement) : '',
       children: Array.isArray(r.children)
         ? r.children.map((c) => ({
           age: c.age !== undefined && c.age !== null && c.age !== '' ? Number(c.age) : 6,
@@ -468,6 +562,8 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
       adults: shareAdults,
       roomCost: (i === 0 && roomCount === 1 && initial.roomCost) ? formatVndInputString(initial.roomCost) : '',
       manualRoomCost: Boolean(initial.manualRoomCost),
+      singleSupplementEnabled: false,
+      singleSupplement: '',
       children: [],
       infants: 0,
       infantDobs: []
@@ -550,9 +646,18 @@ export function mountComboQuoteView(container, opts = {}) {
     },
     flight: {
       enabled: Boolean(init.flight?.enabled),
+      tripType: init.flight?.tripType === 'oneway' ? 'oneway' : 'roundtrip',
+      airline: String(init.flight?.airline || ''),
       route: String(init.flight?.route || ''),
       outboundDate: String(init.flight?.outboundDate || ''),
       returnDate: String(init.flight?.returnDate || ''),
+      outboundDepTime: String(init.flight?.outboundDepTime || ''),
+      outboundArrTime: String(init.flight?.outboundArrTime || ''),
+      outboundNextDay: Boolean(init.flight?.outboundNextDay),
+      returnDepTime: String(init.flight?.returnDepTime || ''),
+      returnArrTime: String(init.flight?.returnArrTime || ''),
+      returnNextDay: Boolean(init.flight?.returnNextDay),
+      scheduleConfirmed: Boolean(init.flight?.scheduleConfirmed),
       adultFare: init.flight?.adultFare !== undefined ? formatVndInputString(init.flight.adultFare) : '',
       childFare: init.flight?.childFare !== undefined ? formatVndInputString(init.flight.childFare) : '',
       infantFare: init.flight?.infantFare !== undefined ? formatVndInputString(init.flight.infantFare) : '',
@@ -564,6 +669,7 @@ export function mountComboQuoteView(container, opts = {}) {
     services: Array.isArray(init.services)
       ? init.services.map((s, idx) => ({
         id: s.id || `srv-${Date.now()}-${idx}`,
+        preset: String(s.preset || 'other'),
         name: String(s.name || `Dịch vụ #${idx + 1}`),
         enabled: s.enabled !== false,
         quantity: Math.max(1, Math.floor(Number(s.quantity || 1))),
@@ -579,6 +685,8 @@ export function mountComboQuoteView(container, opts = {}) {
         infantPrice: s.infantPrice !== undefined ? formatVndInputString(s.infantPrice) : ''
       }))
       : [],
+    presetMenuOpen: false,
+    moreMenuOpen: false,
     profitOpen: Boolean(init.profitOpen),
     profit: {
       adult: init.profit?.adult !== undefined && init.profit?.adult !== '' ? formatVndInputString(init.profit.adult) : '',
@@ -593,8 +701,11 @@ export function mountComboQuoteView(container, opts = {}) {
   const submittedSalesIds = new Set();
   let salesSubmitting = false;
   let pickerInst = null;
+  let datePickerInst = null;
+  let profitCmiInsts = [];
   let latestComboResult = null;
   let latestSanitizedPayload = null;
+  let missingFieldCodeSet = new Set();
 
   const syncAutoRoomRates = () => {
     const nights = calcComboNights(state.fromDate, state.toDate);
@@ -611,7 +722,6 @@ export function mountComboQuoteView(container, opts = {}) {
           rm.roomStatus = evaluated.status || 'MISSING';
         }
 
-        // Auto-fill child room surcharge from hotel bands if child surcharge wasn't manually edited
         if (evaluated?.matchedOption && typeof PricingMod.evaluateChildSurcharges === 'function' && rm.children.length) {
           rm.children.forEach((ch) => {
             if (ch.manualSurcharge) return;
@@ -659,6 +769,8 @@ export function mountComboQuoteView(container, opts = {}) {
         adults: rm.adults,
         roomCost: rm.roomCost,
         roomStatus: rm.roomStatus || 'READY',
+        singleSupplementEnabled: Boolean(rm.singleSupplementEnabled),
+        singleSupplement: rm.singleSupplement,
         children: rm.children.map((ch) => ({
           age: ch.age,
           dob: ch.dob,
@@ -682,9 +794,18 @@ export function mountComboQuoteView(container, opts = {}) {
       },
       flight: {
         enabled: state.flight.enabled,
+        tripType: state.flight.tripType,
+        airline: state.flight.airline,
         route: state.flight.route,
         outboundDate: state.flight.outboundDate || state.fromDate,
         returnDate: state.flight.returnDate || state.toDate,
+        outboundDepTime: state.flight.outboundDepTime,
+        outboundArrTime: state.flight.outboundArrTime,
+        outboundNextDay: state.flight.outboundNextDay,
+        returnDepTime: state.flight.returnDepTime,
+        returnArrTime: state.flight.returnArrTime,
+        returnNextDay: state.flight.returnNextDay,
+        scheduleConfirmed: state.flight.scheduleConfirmed,
         adultFare: state.flight.adultFare,
         childFare: state.flight.childFare,
         infantFare: state.flight.infantFare,
@@ -716,24 +837,71 @@ export function mountComboQuoteView(container, opts = {}) {
     lockManualSignatureIfPresent();
   }
 
-  // Root DOM layout
-  const root = mk('div', undefined, 'tt-combo-wrap');
+  // Track input nodes by missing field code so we can badge missing inputs with "Chưa nhập" without losing focus
+  const missingIndicators = new Map();
+  const registerMissingTarget = (code, inputEl, badgeEl) => {
+    missingIndicators.set(code, { inputEl, badgeEl });
+  };
+  const syncMissingFieldBadges = () => {
+    for (const [code, { inputEl, badgeEl }] of missingIndicators.entries()) {
+      const isMissing = missingFieldCodeSet.has(code);
+      if (inputEl) inputEl.classList.toggle('is-missing', isMissing);
+      if (badgeEl) badgeEl.hidden = !isMissing;
+    }
+  };
+
+  const makeFieldLabelWithBadge = (labelText, missingCode) => {
+    const row = mk('span', undefined, 'tt-combo-field-label-row');
+    row.append(mk('span', labelText));
+    const badge = mk('span', 'Chưa nhập', 'tt-combo-missing-badge');
+    badge.setAttribute('data-combo-missing-badge', missingCode);
+    badge.hidden = !missingFieldCodeSet.has(missingCode);
+    row.append(badge);
+    return { row, badge };
+  };
+
+  // Root unified 1-screen layout
+  const root = mk('div', undefined, 'tt-combo-wrap tt-combo-unified-v68');
   root.setAttribute('data-tt-combo-view', '1');
 
-  // 1. Hotel & Dates Card
+  // A. Stay, Dates & Rooms Card
   const stayCard = mk('section', undefined, 'tt-combo-card');
   const stayHead = mk('div', undefined, 'tt-combo-card-head');
-  stayHead.append(mk('h3', '1. Khách sạn & Ngày lưu trú'));
+  stayHead.append(mk('h3', 'Tính combo — Lưu trú & Hành khách'));
+  const stayHeadBtns = mk('div', undefined, 'tt-combo-actions');
+  const addRoomBtn = mkBtn('+ Thêm phòng', () => {
+    state.rooms.push({
+      id: `rm-${Date.now()}-${state.rooms.length + 1}`,
+      roomName: roomCatalog[0]?.roomName || state.rooms[0]?.roomName || 'Deluxe',
+      adults: 2,
+      roomCost: '',
+      manualRoomCost: !roomCatalog.length,
+      singleSupplementEnabled: false,
+      singleSupplement: '',
+      children: [],
+      infants: 0,
+      infantDobs: []
+    });
+    state.flight.staleAcknowledged = false;
+    state.transfer.staleAcknowledged = false;
+    syncAutoRoomRates();
+    renderRoomsSection();
+    renderAddonsSection();
+    recalculate();
+  }, 'action soft');
+  addRoomBtn.setAttribute('data-combo-add-room', '1');
+  stayHeadBtns.append(addRoomBtn);
   if (typeof opts.onSwitchToStay === 'function') {
-    stayHead.append(mkBtn('Quay về Tra kỳ nghỉ', () => opts.onSwitchToStay(), 'action soft'));
+    stayHeadBtns.append(mkBtn('Quay về Tra kỳ nghỉ', () => opts.onSwitchToStay(), 'action soft'));
   }
+  stayHead.append(stayHeadBtns);
   stayCard.append(stayHead);
 
   const hotelGrid = mk('div', undefined, 'tt-combo-grid-2');
   const hotelsList = Array.isArray(opts.hotels) ? opts.hotels : [];
   if (hotelsList.length > 0) {
     const pickerField = mk('div', undefined, 'tt-combo-field');
-    pickerField.append(mk('span', 'Tìm nhanh khách sạn trên hệ thống'));
+    pickerField.append(mk('span', 'Chọn khách sạn trên hệ thống'));
     const pickerHost = mk('div');
     pickerField.append(pickerHost);
     pickerInst = mountHotelSearchPicker(pickerHost, {
@@ -779,181 +947,68 @@ export function mountComboQuoteView(container, opts = {}) {
   };
   lHotelName.append(iHotelName);
   hotelGrid.append(lHotelName);
-  stayCard.append(hotelGrid);
 
-  const dateGrid = mk('div', undefined, 'tt-combo-grid-2');
-  const lFrom = mk('label', undefined, 'tt-combo-field');
-  lFrom.append(mk('span', 'Ngày nhận phòng / Ngày đi'));
-  const iFrom = mk('input');
-  iFrom.type = 'date';
-  iFrom.value = state.fromDate;
-  iFrom.setAttribute('data-combo-from', '1');
-  iFrom.onchange = () => {
-    state.fromDate = iFrom.value;
+  // Unified 1-box DateRangePicker preserving proxy <input type="date" data-combo-from="1" / data-combo-to="1">
+  const dateField = mk('div', undefined, 'tt-combo-field');
+  dateField.append(mk('span', 'Ngày nhận – trả phòng'));
+  const dateHost = mk('div');
+  dateField.append(dateHost);
+
+  const onDatesChanged = (nextFrom, nextTo) => {
+    state.fromDate = nextFrom;
+    state.toDate = nextTo;
     state.flight.staleAcknowledged = false;
     state.transfer.staleAcknowledged = false;
     syncAutoRoomRates();
     renderRoomsSection();
     recalculate();
   };
-  lFrom.append(iFrom);
 
-  const lTo = mk('label', undefined, 'tt-combo-field');
-  lTo.append(mk('span', 'Ngày trả phòng / Ngày về'));
-  const iTo = mk('input');
-  iTo.type = 'date';
-  iTo.value = state.toDate;
-  iTo.setAttribute('data-combo-to', '1');
-  iTo.onchange = () => {
-    state.toDate = iTo.value;
-    state.flight.staleAcknowledged = false;
-    state.transfer.staleAcknowledged = false;
-    syncAutoRoomRates();
-    renderRoomsSection();
-    recalculate();
+  datePickerInst = mountDateRangePicker(dateHost, {
+    fromDate: state.fromDate,
+    toDate: calcComboNights(state.fromDate, state.toDate) > 0 ? state.toDate : '',
+    fromInputAttrs: { 'data-combo-from': '1' },
+    toInputAttrs: { 'data-combo-to': '1' },
+    doc,
+    onChange: ({ fromDate, toDate }) => {
+      onDatesChanged(fromDate, toDate);
+    }
+  });
+  if (calcComboNights(state.fromDate, state.toDate) <= 0) {
+    datePickerInst.toInput.value = state.toDate;
+  }
+  // Keep direct .onchange hooks on proxy inputs for v6.6 tests
+  datePickerInst.fromInput.onchange = () => {
+    const f = datePickerInst.fromInput.value;
+    const t = datePickerInst.toInput.value;
+    if (calcComboNights(f, t) > 0) {
+      datePickerInst.setRange(f, t, { silent: true });
+    }
+    onDatesChanged(f, t);
   };
-  lTo.append(iTo);
-  dateGrid.append(lFrom, lTo);
+  datePickerInst.toInput.onchange = () => {
+    const f = datePickerInst.fromInput.value;
+    const t = datePickerInst.toInput.value;
+    if (calcComboNights(f, t) > 0) {
+      datePickerInst.setRange(f, t, { silent: true });
+    }
+    onDatesChanged(f, t);
+  };
+
   const nightStatusNote = mk('p', '', 'p4note');
   nightStatusNote.setAttribute('data-combo-night-note', '1');
-  stayCard.append(dateGrid, nightStatusNote);
+  dateField.append(nightStatusNote);
+  hotelGrid.append(dateField);
 
-  // 2. Rooms & Passengers Card
-  const roomsCard = mk('section', undefined, 'tt-combo-card');
-  const roomsHead = mk('div', undefined, 'tt-combo-card-head');
-  roomsHead.append(mk('h3', '2. Cơ cấu Phòng & Hành khách'));
-  const addRoomBtn = mkBtn('+ Thêm phòng', () => {
-    state.rooms.push({
-      id: `rm-${Date.now()}-${state.rooms.length + 1}`,
-      roomName: roomCatalog[0]?.roomName || state.rooms[0]?.roomName || 'Deluxe',
-      adults: 2,
-      roomCost: '',
-      manualRoomCost: !roomCatalog.length,
-      children: [],
-      infants: 0,
-      infantDobs: []
-    });
-    state.flight.staleAcknowledged = false;
-    state.transfer.staleAcknowledged = false;
-    syncAutoRoomRates();
-    renderRoomsSection();
-    renderFlightSection();
-    recalculate();
-  }, 'action soft');
-  addRoomBtn.setAttribute('data-combo-add-room', '1');
-  roomsHead.append(addRoomBtn);
   const roomsListHost = mk('div', undefined, 'tt-combo-wrap');
-  roomsCard.append(roomsHead, roomsListHost);
+  stayCard.append(hotelGrid, roomsListHost);
 
-  // 3. Transfer Card (Xe đưa đón)
-  const transferCard = mk('section', undefined, 'tt-combo-card');
-  const transferBodyHost = mk('div');
-  const renderTransferSection = () => {
-    transferCard.replaceChildren();
-    const head = mk('div', undefined, 'tt-combo-card-head');
-    const toggleLbl = mk('label', undefined, 'tt-combo-check');
-    const cb = mk('input');
-    cb.type = 'checkbox';
-    cb.checked = state.transfer.enabled;
-    cb.setAttribute('data-combo-transfer-toggle', '1');
-    cb.onchange = () => {
-      state.transfer.enabled = cb.checked;
-      renderTransferSection();
-      recalculate();
-    };
-    toggleLbl.append(cb, mk('strong', '3. Xe đưa đón (tổng theo chiều / nhóm)'));
-    head.append(toggleLbl);
-
-    if (state.transfer.enabled) {
-      const bearerText = state.transfer.bearerMode === 'adults_children'
-        ? 'Đang chia: Người lớn + Trẻ em (bấm đổi)'
-        : 'Đang chia: Người lớn (bấm đổi)';
-      const bearerBtn = mkBtn(bearerText, () => {
-        state.transfer.bearerMode = state.transfer.bearerMode === 'adults' ? 'adults_children' : 'adults';
-        renderTransferSection();
-        recalculate();
-      }, 'tt-combo-bearer-btn');
-      bearerBtn.setAttribute('data-combo-transfer-bearer', '1');
-      head.append(bearerBtn);
-    }
-    transferCard.append(head);
-
-    if (!state.transfer.enabled) return;
-
-    transferBodyHost.replaceChildren();
-    const grid = mk('div', undefined, 'tt-combo-grid-3');
-
-    const lDir = mk('label', undefined, 'tt-combo-field');
-    lDir.append(mk('span', 'Chiều đưa đón'));
-    const sDir = mk('select');
-    sDir.setAttribute('data-combo-transfer-dir', '1');
-    for (const [val, txt] of [['roundtrip', 'Khứ hồi 2 chiều'], ['pickup', 'Một chiều đón'], ['dropoff', 'Một chiều tiễn']]) {
-      const opt = mk('option', txt);
-      opt.value = val;
-      sDir.append(opt);
-    }
-    sDir.value = state.transfer.direction;
-    sDir.onchange = () => {
-      state.transfer.direction = sDir.value;
-      recalculate();
-    };
-    lDir.append(sDir);
-
-    const lRoute = mk('label', undefined, 'tt-combo-field');
-    lRoute.append(mk('span', 'Lộ trình xe'));
-    const iRoute = mk('input');
-    iRoute.type = 'text';
-    iRoute.value = state.transfer.route;
-    iRoute.setAttribute('data-combo-transfer-route', '1');
-    iRoute.oninput = () => {
-      state.transfer.route = iRoute.value;
-      recalculate();
-    };
-    lRoute.append(iRoute);
-
-    const lAmt = mk('label', undefined, 'tt-combo-field');
-    lAmt.append(mk('span', 'Tổng tiền xe (VND)'));
-    const iAmt = mk('input');
-    iAmt.type = 'text';
-    iAmt.inputMode = 'numeric';
-    iAmt.placeholder = 'VD: 1.200.000';
-    iAmt.value = state.transfer.totalAmount;
-    iAmt.disabled = state.transfer.includedInRoom;
-    iAmt.setAttribute('data-combo-transfer-amount', '1');
-    iAmt.oninput = () => {
-      state.transfer.totalAmount = iAmt.value;
-      lockManualSignatureIfPresent();
-      recalculate();
-    };
-    iAmt.onblur = () => {
-      if (parseVndInteger(iAmt.value) !== null) {
-        state.transfer.totalAmount = formatVndInputString(iAmt.value);
-        iAmt.value = state.transfer.totalAmount;
-      }
-    };
-    lAmt.append(iAmt);
-    grid.append(lDir, lRoute, lAmt);
-
-    const incLbl = mk('label', undefined, 'tt-combo-check');
-    const incCb = mk('input');
-    incCb.type = 'checkbox';
-    incCb.checked = state.transfer.includedInRoom;
-    incCb.setAttribute('data-combo-transfer-included', '1');
-    incCb.onchange = () => {
-      state.transfer.includedInRoom = incCb.checked;
-      renderTransferSection();
-      recalculate();
-    };
-    incLbl.append(incCb, mk('span', 'Đã bao gồm trong gói phòng (0đ)'));
-
-    transferBodyHost.append(grid, incLbl);
-    transferCard.append(transferBodyHost);
-  };
-
-  // 4. Flight Card (Vé máy bay — dynamic age-band visibility)
-  const flightCard = mk('section', undefined, 'tt-combo-card');
+  // B. Unified Services & Add-ons Card ("+ Thêm dịch vụ" -> 6 presets)
+  const addonsCard = mk('section', undefined, 'tt-combo-card');
   const getPassengerCountsNow = () => {
-    let adults = 0, children = 0, infants = 0;
+    let adults = 0;
+    let children = 0;
+    let infants = 0;
     for (const rm of state.rooms) {
       adults += Math.max(0, Math.floor(Number(rm.adults || 0)));
       children += Array.isArray(rm.children) ? rm.children.length : 0;
@@ -962,147 +1017,401 @@ export function mountComboQuoteView(container, opts = {}) {
     return { adults, children, infants };
   };
 
-  const renderFlightSection = () => {
-    flightCard.replaceChildren();
+  const addServiceRow = (presetDef = null) => {
+    const idxNum = state.services.length + 1;
+    const defaultName = presetDef?.defaultName
+      ? presetDef.defaultName
+      : `Dịch vụ #${idxNum}`;
+    state.services.push({
+      id: `srv-${Date.now()}-${idxNum}`,
+      preset: presetDef?.id || 'other',
+      name: defaultName,
+      enabled: true,
+      quantity: 1,
+      pricingMode: presetDef?.pricingMode === 'package' ? 'package' : 'per_person',
+      included: false,
+      bearerMode: 'adults',
+      packageAmount: '',
+      applyAdults: true,
+      adultPrice: '',
+      applyChildren: false,
+      childPrice: '',
+      applyInfants: false,
+      infantPrice: ''
+    });
+    renderAddonsSection();
+    recalculate();
+  };
+
+  const renderAddonsSection = () => {
+    addonsCard.replaceChildren();
+    // Clear previous addon missing indicators (rooms will stay registered or re-register on room render)
+    for (const key of [...missingIndicators.keys()]) {
+      if (!key.startsWith('room_')) missingIndicators.delete(key);
+    }
+
     const head = mk('div', undefined, 'tt-combo-card-head');
-    const toggleLbl = mk('label', undefined, 'tt-combo-check');
-    const cb = mk('input');
-    cb.type = 'checkbox';
-    cb.checked = state.flight.enabled;
-    cb.setAttribute('data-combo-flight-toggle', '1');
-    cb.onchange = () => {
-      state.flight.enabled = cb.checked;
-      renderFlightSection();
+    head.append(mk('h3', 'Dịch vụ trong combo'));
+
+    const addMenuBtn = mkBtn('+ Thêm dịch vụ', () => {
+      state.presetMenuOpen = !state.presetMenuOpen;
+      presetBar.hidden = !state.presetMenuOpen;
+      addMenuBtn.setAttribute('aria-expanded', String(state.presetMenuOpen));
+    }, 'action soft');
+    addMenuBtn.setAttribute('data-combo-add-menu-toggle', '1');
+    addMenuBtn.setAttribute('aria-expanded', String(state.presetMenuOpen));
+    head.append(addMenuBtn);
+    addonsCard.append(head);
+
+    // 6-preset menu bar (kept in DOM with data-combo-add-service="1" on "Dịch vụ khác" for v6.6 test compatibility!)
+    const presetBar = mk('div', undefined, 'tt-combo-preset-bar');
+    presetBar.setAttribute('data-combo-preset-menu', '1');
+    presetBar.hidden = !state.presetMenuOpen;
+    for (const preset of COMBO_SERVICE_PRESETS) {
+      const isActive = (preset.kind === 'flight' && state.flight.enabled)
+        || (preset.kind === 'transfer' && state.transfer.enabled);
+      const pBtn = mkBtn(preset.label, () => {
+        if (preset.kind === 'flight') {
+          state.flight.enabled = true;
+          state.presetMenuOpen = false;
+          renderAddonsSection();
+          recalculate();
+        } else if (preset.kind === 'transfer') {
+          state.transfer.enabled = true;
+          state.presetMenuOpen = false;
+          renderAddonsSection();
+          recalculate();
+        } else {
+          state.presetMenuOpen = false;
+          addServiceRow(preset);
+        }
+      }, isActive ? 'tt-combo-preset-btn is-active' : 'tt-combo-preset-btn');
+      pBtn.setAttribute('data-combo-preset', preset.id);
+      if (preset.isCompatAddService) {
+        pBtn.setAttribute('data-combo-add-service', '1');
+      }
+      presetBar.append(pBtn);
+    }
+    addonsCard.append(presetBar);
+
+    // Compact quick-toggle checkboxes for Flight & Transfer (preserves data-combo-flight-toggle & data-combo-transfer-toggle hooks)
+    const quickBar = mk('div', undefined, 'tt-combo-quick-toggles');
+    const flLbl = mk('label', undefined, 'tt-combo-check');
+    const flCb = mk('input');
+    flCb.type = 'checkbox';
+    flCb.checked = state.flight.enabled;
+    flCb.setAttribute('data-combo-flight-toggle', '1');
+    flCb.onchange = () => {
+      state.flight.enabled = flCb.checked;
+      renderAddonsSection();
       recalculate();
     };
-    toggleLbl.append(cb, mk('strong', '4. Vé máy bay (đơn giá / khách cho cả hành trình)'));
-    head.append(toggleLbl);
-    flightCard.append(head);
+    flLbl.append(flCb, mk('span', 'Vé máy bay'));
 
-    if (!state.flight.enabled) return;
-
-    const routeGrid = mk('div', undefined, 'tt-combo-grid-3');
-    const lRoute = mk('label', undefined, 'tt-combo-field');
-    lRoute.append(mk('span', 'Chặng bay'));
-    const iRoute = mk('input');
-    iRoute.type = 'text';
-    iRoute.placeholder = 'VD: HAN - DAD - HAN';
-    iRoute.value = state.flight.route;
-    iRoute.setAttribute('data-combo-flight-route', '1');
-    iRoute.oninput = () => {
-      state.flight.route = iRoute.value;
-      state.flight.staleAcknowledged = false;
+    const trLbl = mk('label', undefined, 'tt-combo-check');
+    const trCb = mk('input');
+    trCb.type = 'checkbox';
+    trCb.checked = state.transfer.enabled;
+    trCb.setAttribute('data-combo-transfer-toggle', '1');
+    trCb.onchange = () => {
+      state.transfer.enabled = trCb.checked;
+      renderAddonsSection();
       recalculate();
     };
-    lRoute.append(iRoute);
+    trLbl.append(trCb, mk('span', 'Xe đưa đón'));
 
-    const lOut = mk('label', undefined, 'tt-combo-field');
-    lOut.append(mk('span', 'Ngày bay đi'));
-    const iOut = mk('input');
-    iOut.type = 'date';
-    iOut.value = state.flight.outboundDate || state.fromDate;
-    iOut.setAttribute('data-combo-flight-out', '1');
-    iOut.onchange = () => {
-      state.flight.outboundDate = iOut.value;
-      state.flight.staleAcknowledged = false;
-      recalculate();
-    };
-    lOut.append(iOut);
+    quickBar.append(flLbl, trLbl);
+    addonsCard.append(quickBar);
 
-    const lRet = mk('label', undefined, 'tt-combo-field');
-    lRet.append(mk('span', 'Ngày bay về'));
-    const iRet = mk('input');
-    iRet.type = 'date';
-    iRet.value = state.flight.returnDate || state.toDate;
-    iRet.setAttribute('data-combo-flight-ret', '1');
-    iRet.onchange = () => {
-      state.flight.returnDate = iRet.value;
-      state.flight.staleAcknowledged = false;
-      recalculate();
-    };
-    lRet.append(iRet);
-    routeGrid.append(lRoute, lOut, lRet);
-    flightCard.append(routeGrid);
+    // 1. Flight block (ONLY rendered when Vé máy bay is enabled; itinerary/times optional!)
+    if (state.flight.enabled) {
+      const flightBox = mk('div', undefined, 'tt-combo-addon-box');
+      flightBox.setAttribute('data-combo-flight-section', '1');
+      const fHead = mk('div', undefined, 'tt-combo-card-head');
+      fHead.append(mk('h4', 'Vé máy bay (Hành trình & giờ bay tùy chọn, đơn giá bắt buộc)'));
+      fHead.append(mkBtn('Ẩn vé máy bay', () => {
+        state.flight.enabled = false;
+        renderAddonsSection();
+        recalculate();
+      }, 'action soft'));
+      flightBox.append(fHead);
 
-    const counts = getPassengerCountsNow();
-    const bandGrid = mk('div', undefined, 'tt-combo-grid-3');
-    const addBandControl = (count, bandKey, freeKey, title, attrName) => {
-      if (count <= 0) return;
-      const box = mk('div', undefined, 'tt-combo-field');
-      box.append(mk('span', `${title} (${count} khách)`));
-      const inp = mk('input');
-      inp.type = 'text';
-      inp.inputMode = 'numeric';
-      inp.placeholder = 'Nhập đơn giá / người (bắt buộc)';
-      inp.value = state.flight[bandKey];
-      inp.disabled = state.flight[freeKey];
-      inp.setAttribute(attrName, '1');
-      inp.oninput = () => {
-        state.flight[bandKey] = inp.value;
+      // Optional itinerary & local times row
+      const itinGrid = mk('div', undefined, 'tt-combo-grid-3');
+      const lTripType = mk('label', undefined, 'tt-combo-field');
+      lTripType.append(mk('span', 'Loại chặng'));
+      const sTripType = mk('select');
+      sTripType.setAttribute('data-combo-flight-triptype', '1');
+      for (const [val, txt] of [['roundtrip', 'Khứ hồi'], ['oneway', 'Một chiều']]) {
+        const o = mk('option', txt);
+        o.value = val;
+        sTripType.append(o);
+      }
+      sTripType.value = state.flight.tripType;
+      sTripType.onchange = () => {
+        state.flight.tripType = sTripType.value === 'oneway' ? 'oneway' : 'roundtrip';
+        state.flight.staleAcknowledged = false;
+        renderAddonsSection();
+        recalculate();
+      };
+      lTripType.append(sTripType);
+
+      const lRoute = mk('label', undefined, 'tt-combo-field');
+      lRoute.append(mk('span', 'Chặng bay (tùy chọn)'));
+      const iRoute = mk('input');
+      iRoute.type = 'text';
+      iRoute.placeholder = 'VD: HAN - DAD - HAN';
+      iRoute.value = state.flight.route;
+      iRoute.setAttribute('data-combo-flight-route', '1');
+      iRoute.oninput = () => {
+        state.flight.route = iRoute.value;
+        state.flight.staleAcknowledged = false;
+        recalculate();
+      };
+      lRoute.append(iRoute);
+
+      const lAirline = mk('label', undefined, 'tt-combo-field');
+      lAirline.append(mk('span', 'Hãng bay (tùy chọn)'));
+      const iAirline = mk('input');
+      iAirline.type = 'text';
+      iAirline.placeholder = 'VD: Vietnam Airlines / Vietjet';
+      iAirline.value = state.flight.airline;
+      iAirline.setAttribute('data-combo-flight-airline', '1');
+      iAirline.oninput = () => {
+        state.flight.airline = iAirline.value;
+        recalculate();
+      };
+      lAirline.append(iAirline);
+      itinGrid.append(lTripType, lRoute, lAirline);
+      flightBox.append(itinGrid);
+
+      // Outbound schedule (optional, local time + +1 ngày)
+      const outGrid = mk('div', undefined, 'tt-combo-grid-4');
+      const lOutDate = mk('label', undefined, 'tt-combo-field');
+      lOutDate.append(mk('span', 'Ngày bay đi'));
+      const iOutDate = mk('input');
+      iOutDate.type = 'date';
+      iOutDate.value = state.flight.outboundDate || state.fromDate;
+      iOutDate.setAttribute('data-combo-flight-out', '1');
+      iOutDate.onchange = () => {
+        state.flight.outboundDate = iOutDate.value;
+        state.flight.staleAcknowledged = false;
+        recalculate();
+      };
+      lOutDate.append(iOutDate);
+
+      const lOutDep = mk('label', undefined, 'tt-combo-field');
+      lOutDep.append(mk('span', 'Giờ đi (địa phương)'));
+      const iOutDep = mk('input');
+      iOutDep.type = 'time';
+      iOutDep.value = state.flight.outboundDepTime;
+      iOutDep.setAttribute('data-combo-flight-out-dep', '1');
+      iOutDep.oninput = () => { state.flight.outboundDepTime = iOutDep.value; recalculate(); };
+      lOutDep.append(iOutDep);
+
+      const lOutArr = mk('label', undefined, 'tt-combo-field');
+      lOutArr.append(mk('span', 'Giờ đến (địa phương)'));
+      const iOutArr = mk('input');
+      iOutArr.type = 'time';
+      iOutArr.value = state.flight.outboundArrTime;
+      iOutArr.setAttribute('data-combo-flight-out-arr', '1');
+      iOutArr.oninput = () => { state.flight.outboundArrTime = iOutArr.value; recalculate(); };
+      lOutArr.append(iOutArr);
+
+      const lOutNext = mk('label', undefined, 'tt-combo-check');
+      const cbOutNext = mk('input');
+      cbOutNext.type = 'checkbox';
+      cbOutNext.checked = state.flight.outboundNextDay;
+      cbOutNext.setAttribute('data-combo-flight-out-nextday', '1');
+      cbOutNext.onchange = () => { state.flight.outboundNextDay = cbOutNext.checked; recalculate(); };
+      lOutNext.append(cbOutNext, mk('span', '+1 ngày'));
+      outGrid.append(lOutDate, lOutDep, lOutArr, lOutNext);
+      flightBox.append(outGrid);
+
+      if (state.flight.tripType !== 'oneway') {
+        const retGrid = mk('div', undefined, 'tt-combo-grid-4');
+        const lRetDate = mk('label', undefined, 'tt-combo-field');
+        lRetDate.append(mk('span', 'Ngày bay về'));
+        const iRetDate = mk('input');
+        iRetDate.type = 'date';
+        iRetDate.value = state.flight.returnDate || state.toDate;
+        iRetDate.setAttribute('data-combo-flight-ret', '1');
+        iRetDate.onchange = () => {
+          state.flight.returnDate = iRetDate.value;
+          state.flight.staleAcknowledged = false;
+          recalculate();
+        };
+        lRetDate.append(iRetDate);
+
+        const lRetDep = mk('label', undefined, 'tt-combo-field');
+        lRetDep.append(mk('span', 'Giờ về đi (địa phương)'));
+        const iRetDep = mk('input');
+        iRetDep.type = 'time';
+        iRetDep.value = state.flight.returnDepTime;
+        iRetDep.setAttribute('data-combo-flight-ret-dep', '1');
+        iRetDep.oninput = () => { state.flight.returnDepTime = iRetDep.value; recalculate(); };
+        lRetDep.append(iRetDep);
+
+        const lRetArr = mk('label', undefined, 'tt-combo-field');
+        lRetArr.append(mk('span', 'Giờ về đến (địa phương)'));
+        const iRetArr = mk('input');
+        iRetArr.type = 'time';
+        iRetArr.value = state.flight.returnArrTime;
+        iRetArr.setAttribute('data-combo-flight-ret-arr', '1');
+        iRetArr.oninput = () => { state.flight.returnArrTime = iRetArr.value; recalculate(); };
+        lRetArr.append(iRetArr);
+
+        const lRetNext = mk('label', undefined, 'tt-combo-check');
+        const cbRetNext = mk('input');
+        cbRetNext.type = 'checkbox';
+        cbRetNext.checked = state.flight.returnNextDay;
+        cbRetNext.setAttribute('data-combo-flight-ret-nextday', '1');
+        cbRetNext.onchange = () => { state.flight.returnNextDay = cbRetNext.checked; recalculate(); };
+        lRetNext.append(cbRetNext, mk('span', '+1 ngày'));
+        retGrid.append(lRetDate, lRetDep, lRetArr, lRetNext);
+        flightBox.append(retGrid);
+      }
+
+      // Dynamic fare inputs per active passenger bracket
+      const counts = getPassengerCountsNow();
+      const bandGrid = mk('div', undefined, 'tt-combo-grid-3');
+      const addBandControl = (count, bandKey, freeKey, title, attrName, missingCode) => {
+        if (count <= 0) return;
+        const box = mk('div', undefined, 'tt-combo-field');
+        const { row: lblRow, badge } = makeFieldLabelWithBadge(`${title} (${count} khách)`, missingCode);
+        box.append(lblRow);
+        const inp = mk('input');
+        inp.type = 'text';
+        inp.inputMode = 'numeric';
+        inp.placeholder = 'Nhập đơn giá / người';
+        inp.value = state.flight[bandKey];
+        inp.disabled = state.flight[freeKey];
+        inp.setAttribute(attrName, '1');
+        inp.oninput = () => {
+          state.flight[bandKey] = inp.value;
+          lockManualSignatureIfPresent();
+          recalculate();
+        };
+        inp.onblur = () => {
+          if (parseVndInteger(inp.value) !== null) {
+            state.flight[bandKey] = formatVndInputString(inp.value);
+            inp.value = state.flight[bandKey];
+          }
+        };
+        registerMissingTarget(missingCode, inp, badge);
+
+        const freeLbl = mk('label', undefined, 'tt-combo-check');
+        const freeCb = mk('input');
+        freeCb.type = 'checkbox';
+        freeCb.checked = state.flight[freeKey];
+        freeCb.setAttribute(`${attrName}-free`, '1');
+        freeCb.onchange = () => {
+          state.flight[freeKey] = freeCb.checked;
+          renderAddonsSection();
+          recalculate();
+        };
+        freeLbl.append(freeCb, mk('span', 'Miễn phí / Đã gồm'));
+        box.append(inp, freeLbl);
+        bandGrid.append(box);
+      };
+
+      addBandControl(counts.adults, 'adultFare', 'adultFree', 'Người lớn >= 12 tuổi', 'data-combo-flight-adult', 'flight_adult');
+      addBandControl(counts.children, 'childFare', 'childFree', 'Trẻ em 2 - < 12 tuổi', 'data-combo-flight-child', 'flight_child');
+      addBandControl(counts.infants, 'infantFare', 'infantFree', 'Em bé < 2 tuổi', 'data-combo-flight-infant', 'flight_infant');
+
+      flightBox.append(bandGrid);
+      addonsCard.append(flightBox);
+    }
+
+    // 2. Transfer block (ONLY rendered when Xe is enabled)
+    if (state.transfer.enabled) {
+      const trBox = mk('div', undefined, 'tt-combo-addon-box');
+      trBox.setAttribute('data-combo-transfer-section', '1');
+      const trHead = mk('div', undefined, 'tt-combo-card-head');
+      trHead.append(mk('h4', 'Xe đưa đón'));
+      const trRight = mk('div', undefined, 'tt-combo-actions');
+      const bearerText = state.transfer.bearerMode === 'adults_children'
+        ? 'Chia: Người lớn + Trẻ em (bấm đổi)'
+        : 'Chia: Người lớn (bấm đổi)';
+      const bearerBtn = mkBtn(bearerText, () => {
+        state.transfer.bearerMode = state.transfer.bearerMode === 'adults' ? 'adults_children' : 'adults';
+        renderAddonsSection();
+        recalculate();
+      }, 'tt-combo-bearer-btn');
+      bearerBtn.setAttribute('data-combo-transfer-bearer', '1');
+      trRight.append(bearerBtn, mkBtn('Ẩn xe', () => {
+        state.transfer.enabled = false;
+        renderAddonsSection();
+        recalculate();
+      }, 'action soft'));
+      trHead.append(trRight);
+      trBox.append(trHead);
+
+      const grid = mk('div', undefined, 'tt-combo-grid-3');
+      const lDir = mk('label', undefined, 'tt-combo-field');
+      lDir.append(mk('span', 'Chiều đưa đón'));
+      const sDir = mk('select');
+      sDir.setAttribute('data-combo-transfer-dir', '1');
+      for (const [val, txt] of [['roundtrip', 'Khứ hồi 2 chiều'], ['pickup', 'Một chiều đón'], ['dropoff', 'Một chiều tiễn']]) {
+        const opt = mk('option', txt);
+        opt.value = val;
+        sDir.append(opt);
+      }
+      sDir.value = state.transfer.direction;
+      sDir.onchange = () => { state.transfer.direction = sDir.value; recalculate(); };
+      lDir.append(sDir);
+
+      const lRoute = mk('label', undefined, 'tt-combo-field');
+      lRoute.append(mk('span', 'Lộ trình xe'));
+      const iRoute = mk('input');
+      iRoute.type = 'text';
+      iRoute.value = state.transfer.route;
+      iRoute.setAttribute('data-combo-transfer-route', '1');
+      iRoute.oninput = () => { state.transfer.route = iRoute.value; recalculate(); };
+      lRoute.append(iRoute);
+
+      const lAmt = mk('label', undefined, 'tt-combo-field');
+      const { row: amtLbl, badge: amtBadge } = makeFieldLabelWithBadge('Tổng tiền xe (VND)', 'transfer_amount');
+      lAmt.append(amtLbl);
+      const iAmt = mk('input');
+      iAmt.type = 'text';
+      iAmt.inputMode = 'numeric';
+      iAmt.placeholder = 'VD: 1.200.000';
+      iAmt.value = state.transfer.totalAmount;
+      iAmt.disabled = state.transfer.includedInRoom;
+      iAmt.setAttribute('data-combo-transfer-amount', '1');
+      iAmt.oninput = () => {
+        state.transfer.totalAmount = iAmt.value;
         lockManualSignatureIfPresent();
         recalculate();
       };
-      inp.onblur = () => {
-        if (parseVndInteger(inp.value) !== null) {
-          state.flight[bandKey] = formatVndInputString(inp.value);
-          inp.value = state.flight[bandKey];
+      iAmt.onblur = () => {
+        if (parseVndInteger(iAmt.value) !== null) {
+          state.transfer.totalAmount = formatVndInputString(iAmt.value);
+          iAmt.value = state.transfer.totalAmount;
         }
       };
-      const freeLbl = mk('label', undefined, 'tt-combo-check');
-      const freeCb = mk('input');
-      freeCb.type = 'checkbox';
-      freeCb.checked = state.flight[freeKey];
-      freeCb.setAttribute(`${attrName}-free`, '1');
-      freeCb.onchange = () => {
-        state.flight[freeKey] = freeCb.checked;
-        renderFlightSection();
+      registerMissingTarget('transfer_amount', iAmt, amtBadge);
+      lAmt.append(iAmt);
+      grid.append(lDir, lRoute, lAmt);
+
+      const incLbl = mk('label', undefined, 'tt-combo-check');
+      const incCb = mk('input');
+      incCb.type = 'checkbox';
+      incCb.checked = state.transfer.includedInRoom;
+      incCb.setAttribute('data-combo-transfer-included', '1');
+      incCb.onchange = () => {
+        state.transfer.includedInRoom = incCb.checked;
+        renderAddonsSection();
         recalculate();
       };
-      freeLbl.append(freeCb, mk('span', 'Xác nhận miễn phí / Đã gồm'));
-      box.append(inp, freeLbl);
-      bandGrid.append(box);
-    };
+      incLbl.append(incCb, mk('span', 'Đã bao gồm trong gói phòng (0đ)'));
 
-    // STRICT SPEC: Only render inputs for age brackets that actually have passengers!
-    addBandControl(counts.adults, 'adultFare', 'adultFree', 'Người lớn >= 12 tuổi', 'data-combo-flight-adult');
-    addBandControl(counts.children, 'childFare', 'childFree', 'Trẻ em 2 - < 12 tuổi', 'data-combo-flight-child');
-    addBandControl(counts.infants, 'infantFare', 'infantFree', 'Em bé < 2 tuổi', 'data-combo-flight-infant');
+      trBox.append(grid, incLbl);
+      addonsCard.append(trBox);
+    }
 
-    flightCard.append(bandGrid);
-  };
-
-  // 5. Extra Services Card (+ Thêm dịch vụ — unlimited rows)
-  const servicesCard = mk('section', undefined, 'tt-combo-card');
-  const servicesListHost = mk('div', undefined, 'tt-combo-wrap');
-  const renderServicesSection = () => {
-    servicesCard.replaceChildren();
-    const head = mk('div', undefined, 'tt-combo-card-head');
-    head.append(mk('h3', '5. Dịch vụ bổ sung (Vé vui chơi, Tour ngày, Ăn uống...)'));
-    const addSrvBtn = mkBtn('+ Thêm dịch vụ', () => {
-      state.services.push({
-        id: `srv-${Date.now()}-${state.services.length + 1}`,
-        name: `Dịch vụ #${state.services.length + 1}`,
-        enabled: true,
-        quantity: 1,
-        pricingMode: 'per_person',
-        included: false,
-        bearerMode: 'adults',
-        packageAmount: '',
-        applyAdults: true,
-        adultPrice: '',
-        applyChildren: false,
-        childPrice: '',
-        applyInfants: false,
-        infantPrice: ''
-      });
-      renderServicesSection();
-      recalculate();
-    }, 'action soft');
-    addSrvBtn.setAttribute('data-combo-add-service', '1');
-    head.append(addSrvBtn);
-    servicesCard.append(head);
-
-    servicesListHost.replaceChildren();
+    // 3. Extra Services rows (Giường phụ, Bữa ăn, Vé tham quan, Dịch vụ khác...)
     state.services.forEach((srv, sIdx) => {
       const box = mk('div', undefined, srv.enabled ? 'tt-combo-srv-box' : 'tt-combo-srv-box is-disabled');
       box.setAttribute('data-combo-service-idx', String(sIdx));
@@ -1115,14 +1424,14 @@ export function mountComboQuoteView(container, opts = {}) {
       enCb.setAttribute('data-combo-srv-enabled', '1');
       enCb.onchange = () => {
         srv.enabled = enCb.checked;
-        renderServicesSection();
+        renderAddonsSection();
         recalculate();
       };
-      enLbl.append(enCb, mk('strong', srv.enabled ? 'Đang tính vào combo' : 'Tạm tắt (vẫn giữ số nháp)'));
+      enLbl.append(enCb, mk('strong', srv.enabled ? 'Đang tính vào combo' : 'Tạm tắt (giữ số nháp)'));
 
       const delBtn = mkBtn('Xóa dòng', () => {
         state.services.splice(sIdx, 1);
-        renderServicesSection();
+        renderAddonsSection();
         recalculate();
       }, 'action soft');
       delBtn.setAttribute('data-combo-srv-remove', '1');
@@ -1162,7 +1471,7 @@ export function mountComboQuoteView(container, opts = {}) {
       sMode.value = srv.pricingMode;
       sMode.onchange = () => {
         srv.pricingMode = sMode.value;
-        renderServicesSection();
+        renderAddonsSection();
         recalculate();
       };
       lMode.append(sMode);
@@ -1176,7 +1485,7 @@ export function mountComboQuoteView(container, opts = {}) {
       incCb.setAttribute('data-combo-srv-included', '1');
       incCb.onchange = () => {
         srv.included = incCb.checked;
-        renderServicesSection();
+        renderAddonsSection();
         recalculate();
       };
       incLbl.append(incCb, mk('span', 'Đã bao gồm (0đ)'));
@@ -1186,7 +1495,9 @@ export function mountComboQuoteView(container, opts = {}) {
         if (srv.pricingMode === 'package') {
           const pkgRow = mk('div', undefined, 'tt-combo-grid-2');
           const lPkg = mk('label', undefined, 'tt-combo-field');
-          lPkg.append(mk('span', 'Đơn giá gói / lượt (VND)'));
+          const pkgCode = `service_${sIdx}_amount`;
+          const { row: pkgLbl, badge: pkgBadge } = makeFieldLabelWithBadge('Đơn giá gói / lượt (VND)', pkgCode);
+          lPkg.append(pkgLbl);
           const iPkg = mk('input');
           iPkg.type = 'text';
           iPkg.inputMode = 'numeric';
@@ -1200,6 +1511,7 @@ export function mountComboQuoteView(container, opts = {}) {
               iPkg.value = srv.packageAmount;
             }
           };
+          registerMissingTarget(pkgCode, iPkg, pkgBadge);
           lPkg.append(iPkg);
 
           const bWrap = mk('div', undefined, 'tt-combo-field');
@@ -1209,7 +1521,7 @@ export function mountComboQuoteView(container, opts = {}) {
             : 'Chia cho Người lớn (bấm đổi)';
           const bBtn = mkBtn(bTxt, () => {
             srv.bearerMode = srv.bearerMode === 'adults' ? 'adults_children' : 'adults';
-            renderServicesSection();
+            renderAddonsSection();
             recalculate();
           }, 'tt-combo-bearer-btn');
           bBtn.setAttribute('data-combo-srv-bearer', '1');
@@ -1218,13 +1530,20 @@ export function mountComboQuoteView(container, opts = {}) {
           box.append(pkgRow);
         } else {
           const ppGrid = mk('div', undefined, 'tt-combo-grid-3');
-          const makeGroupCell = (applyKey, priceKey, labelTxt, attrKey) => {
+          const makeGroupCell = (applyKey, priceKey, labelTxt, attrKey, missingCode) => {
             const cell = mk('div', undefined, 'tt-combo-field');
+            const headRow = mk('div', undefined, 'tt-combo-field-label-row');
             const chk = mk('label', undefined, 'tt-combo-check');
             const cbGrp = mk('input');
             cbGrp.type = 'checkbox';
             cbGrp.checked = Boolean(srv[applyKey]);
             cbGrp.setAttribute(`${attrKey}-apply`, '1');
+            chk.append(cbGrp, mk('span', labelTxt));
+            const missBadge = mk('span', 'Chưa nhập', 'tt-combo-missing-badge');
+            missBadge.setAttribute('data-combo-missing-badge', missingCode);
+            missBadge.hidden = !missingFieldCodeSet.has(missingCode);
+            headRow.append(chk, missBadge);
+
             const inp = mk('input');
             inp.type = 'text';
             inp.inputMode = 'numeric';
@@ -1245,40 +1564,44 @@ export function mountComboQuoteView(container, opts = {}) {
                 inp.value = srv[priceKey];
               }
             };
-            chk.append(cbGrp, mk('span', labelTxt));
-            cell.append(chk, inp);
+            registerMissingTarget(missingCode, inp, missBadge);
+            cell.append(headRow, inp);
             return cell;
           };
           ppGrid.append(
-            makeGroupCell('applyAdults', 'adultPrice', 'Người lớn', 'data-combo-srv-adult'),
-            makeGroupCell('applyChildren', 'childPrice', 'Trẻ em', 'data-combo-srv-child'),
-            makeGroupCell('applyInfants', 'infantPrice', 'Em bé', 'data-combo-srv-infant')
+            makeGroupCell('applyAdults', 'adultPrice', 'Người lớn', 'data-combo-srv-adult', `service_${sIdx}_adult`),
+            makeGroupCell('applyChildren', 'childPrice', 'Trẻ em', 'data-combo-srv-child', `service_${sIdx}_child`),
+            makeGroupCell('applyInfants', 'infantPrice', 'Em bé', 'data-combo-srv-infant', `service_${sIdx}_infant`)
           );
           box.append(ppGrid);
         }
       }
 
-      servicesListHost.append(box);
+      addonsCard.append(box);
     });
-    if (state.services.length) servicesCard.append(servicesListHost);
   };
 
-  // Render Rooms Section
+  // Render Rooms Section inside Stay card
   function renderRoomsSection() {
     roomsListHost.replaceChildren();
+    for (const key of [...missingIndicators.keys()]) {
+      if (key.startsWith('room_')) missingIndicators.delete(key);
+    }
+
     state.rooms.forEach((rm, rIdx) => {
+      const roomNum = rIdx + 1;
       const box = mk('div', undefined, 'tt-combo-room-box');
       box.setAttribute('data-combo-room-idx', String(rIdx));
 
       const rHead = mk('div', undefined, 'tt-combo-card-head');
-      rHead.append(mk('h4', `Phòng ${rIdx + 1}`));
+      rHead.append(mk('h4', `Phòng ${roomNum}`));
       if (state.rooms.length > 1) {
         const rmBtn = mkBtn('Xóa phòng', () => {
           state.rooms.splice(rIdx, 1);
           state.flight.staleAcknowledged = false;
           state.transfer.staleAcknowledged = false;
           renderRoomsSection();
-          renderFlightSection();
+          renderAddonsSection();
           recalculate();
         }, 'action soft');
         rmBtn.setAttribute('data-combo-remove-room', '1');
@@ -1322,7 +1645,9 @@ export function mountComboQuoteView(container, opts = {}) {
       }
 
       const lCost = mk('label', undefined, 'tt-combo-field');
-      lCost.append(mk('span', 'Tổng giá phòng CTV cả kỳ (VND — ẩn với khách)'));
+      const costCode = `room_${roomNum}_cost`;
+      const { row: costLbl, badge: costBadge } = makeFieldLabelWithBadge('Giá phòng CTV cả kỳ (VND — ẩn với khách)', costCode);
+      lCost.append(costLbl);
       const iCost = mk('input');
       iCost.type = 'text';
       iCost.inputMode = 'numeric';
@@ -1341,13 +1666,14 @@ export function mountComboQuoteView(container, opts = {}) {
           iCost.value = rm.roomCost;
         }
       };
+      registerMissingTarget(costCode, iCost, costBadge);
       lCost.append(iCost);
       rGrid.append(lRoomName, lCost);
       box.append(rGrid);
 
       const paxGrid = mk('div', undefined, 'tt-combo-grid-2');
       const lAdults = mk('label', undefined, 'tt-combo-field');
-      lAdults.append(mk('span', 'Số Người lớn (>= 12 tuổi)'));
+      lAdults.append(mk('span', 'Người lớn (>= 12 tuổi)'));
       const iAdults = mk('input');
       iAdults.type = 'number';
       iAdults.min = '0';
@@ -1361,14 +1687,14 @@ export function mountComboQuoteView(container, opts = {}) {
         state.transfer.staleAcknowledged = false;
         const nextCounts = getPassengerCountsNow();
         if ((prevCounts.adults > 0) !== (nextCounts.adults > 0) || state.flight.enabled) {
-          renderFlightSection();
+          renderAddonsSection();
         }
         recalculate();
       };
       lAdults.append(iAdults);
 
       const lInfants = mk('label', undefined, 'tt-combo-field');
-      lInfants.append(mk('span', 'Số Em bé (< 2 tuổi)'));
+      lInfants.append(mk('span', 'Em bé (< 2 tuổi)'));
       const iInfants = mk('input');
       iInfants.type = 'number';
       iInfants.min = '0';
@@ -1381,14 +1707,49 @@ export function mountComboQuoteView(container, opts = {}) {
         rm.infantDobs.length = rm.infants;
         state.flight.staleAcknowledged = false;
         renderRoomsSection();
-        renderFlightSection();
+        renderAddonsSection();
         recalculate();
       };
       lInfants.append(iInfants);
       paxGrid.append(lAdults, lInfants);
       box.append(paxGrid);
 
-      // Optional DOB fields for infants (to catch <2y -> >=2y flight bracket crossover)
+      // Optional manual Single-Room Supplement (NEVER auto-added for 1 adult / odd pax!)
+      const supWrap = mk('div', undefined, 'tt-combo-field');
+      const supToggleLbl = mk('label', undefined, 'tt-combo-check');
+      const supCb = mk('input');
+      supCb.type = 'checkbox';
+      supCb.checked = Boolean(rm.singleSupplementEnabled);
+      supCb.setAttribute('data-combo-room-single-toggle', '1');
+      supCb.onchange = () => {
+        rm.singleSupplementEnabled = supCb.checked;
+        renderRoomsSection();
+        recalculate();
+      };
+      supToggleLbl.append(supCb, mk('span', 'Phụ thu phòng đơn (chỉ nhập khi phát sinh thực tế)'));
+      supWrap.append(supToggleLbl);
+      if (rm.singleSupplementEnabled) {
+        const supCode = `room_${roomNum}_single_supplement`;
+        const { row: supRow, badge: supBadge } = makeFieldLabelWithBadge('Số tiền phụ thu phòng đơn (VND)', supCode);
+        supWrap.append(supRow);
+        const iSup = mk('input');
+        iSup.type = 'text';
+        iSup.inputMode = 'numeric';
+        iSup.placeholder = 'VD: 800.000';
+        iSup.value = rm.singleSupplement;
+        iSup.setAttribute('data-combo-room-single-sup', '1');
+        iSup.oninput = () => { rm.singleSupplement = iSup.value; recalculate(); };
+        iSup.onblur = () => {
+          if (parseVndInteger(iSup.value) !== null) {
+            rm.singleSupplement = formatVndInputString(iSup.value);
+            iSup.value = rm.singleSupplement;
+          }
+        };
+        registerMissingTarget(supCode, iSup, supBadge);
+        supWrap.append(iSup);
+      }
+      box.append(supWrap);
+
       if (rm.infants > 0) {
         const infDobGrid = mk('div', undefined, 'tt-combo-grid-2');
         for (let infIdx = 0; infIdx < rm.infants; infIdx++) {
@@ -1398,17 +1759,13 @@ export function mountComboQuoteView(container, opts = {}) {
           iDob.type = 'date';
           iDob.value = rm.infantDobs[infIdx] || '';
           iDob.setAttribute('data-combo-infant-dob', '1');
-          iDob.onchange = () => {
-            rm.infantDobs[infIdx] = iDob.value;
-            recalculate();
-          };
+          iDob.onchange = () => { rm.infantDobs[infIdx] = iDob.value; recalculate(); };
           lDob.append(iDob);
           infDobGrid.append(lDob);
         }
         box.append(infDobGrid);
       }
 
-      // Children list (2 - < 12 tuổi)
       const childWrap = mk('div', undefined, 'tt-combo-wrap');
       const childBar = mk('div', undefined, 'tt-combo-card-head');
       childBar.append(mk('span', `Trẻ em (2 - dưới 12 tuổi): ${rm.children.length} bé`, 'p4note'));
@@ -1424,7 +1781,7 @@ export function mountComboQuoteView(container, opts = {}) {
         state.transfer.staleAcknowledged = false;
         syncAutoRoomRates();
         renderRoomsSection();
-        renderFlightSection();
+        renderAddonsSection();
         recalculate();
       }, 'action soft');
       addChildBtn.setAttribute('data-combo-add-child', '1');
@@ -1491,7 +1848,7 @@ export function mountComboQuoteView(container, opts = {}) {
           rm.children.splice(cIdx, 1);
           state.flight.staleAcknowledged = false;
           renderRoomsSection();
-          renderFlightSection();
+          renderAddonsSection();
           recalculate();
         }, 'action soft');
         delChBtn.setAttribute('data-combo-remove-child', '1');
@@ -1505,9 +1862,17 @@ export function mountComboQuoteView(container, opts = {}) {
     });
   }
 
-  // 6. Role-Gated Profit Section ("Cộng lãi" — NEVER leaked to customer surfaces, NO 200k-300k defaults)
+  // C. Role-Gated Profit Section using 3 independent mountCurrencyMarkupInput controls (Adult / Child / Infant)
   const profitCard = mk('section', undefined, 'tt-combo-card');
+  const destroyProfitCmis = () => {
+    for (const inst of profitCmiInsts) {
+      try { inst.destroy(); } catch (_) {}
+    }
+    profitCmiInsts = [];
+  };
+
   const renderProfitSection = () => {
+    destroyProfitCmis();
     profitCard.replaceChildren();
     if (!resolveProfitPermission()) {
       profitCard.hidden = true;
@@ -1515,7 +1880,7 @@ export function mountComboQuoteView(container, opts = {}) {
     }
     profitCard.hidden = false;
     const head = mk('div', undefined, 'tt-combo-card-head');
-    head.append(mk('h3', '6. Thiết lập Lãi CTV & Thông tin người gửi (Ẩn tuyệt đối với khách)'));
+    head.append(mk('h3', 'Cộng lãi CTV (Ẩn tuyệt đối với khách)'));
     const toggleBtn = mkBtn(
       state.profitOpen ? 'Thu gọn Cộng lãi' : 'Cộng lãi',
       () => {
@@ -1534,7 +1899,7 @@ export function mountComboQuoteView(container, opts = {}) {
         'p',
         state.profit.adult !== ''
           ? 'Đã nhập mức lãi CTV (ẩn trong bản gửi khách). Bấm "Cộng lãi" để chỉnh sửa.'
-          : 'Bấm nút "Cộng lãi" để nhập Lãi người lớn / trẻ em / em bé trước khi xuất báo giá khách.',
+          : 'Bấm "Cộng lãi" để nhập Lãi người lớn / trẻ em / em bé (mặc định không cộng lãi em bé).',
         'p4note'
       );
       profitCard.append(hint);
@@ -1544,32 +1909,40 @@ export function mountComboQuoteView(container, opts = {}) {
     const panel = mk('div', undefined, 'tt-combo-profit-panel');
     panel.setAttribute('data-combo-profit-panel', '1');
     const pGrid = mk('div', undefined, 'tt-combo-grid-3');
+
     const makeProfitField = (key, labelTxt, attr) => {
-      const lbl = mk('label', undefined, 'tt-combo-field');
-      lbl.append(mk('span', labelTxt));
-      const inp = mk('input');
-      inp.type = 'text';
-      inp.inputMode = 'numeric';
-      inp.placeholder = 'VND / người / cả chuyến';
-      inp.value = state.profit[key];
-      inp.setAttribute(attr, '1');
-      inp.oninput = () => {
-        state.profit[key] = inp.value;
+      const box = mk('div', undefined, 'tt-combo-field');
+      box.append(mk('span', labelTxt));
+      const host = mk('div');
+      box.append(host);
+
+      const initialVal = state.profit[key] === '' ? null : parseVndInteger(state.profit[key]);
+      const cmi = mountCurrencyMarkupInput(host, {
+        value: initialVal,
+        presets: MARKUP_PRESETS_ROOM,
+        allowEmpty: true,
+        placeholder: key === 'infant' ? 'Mặc định không cộng lãi' : 'VND / người / cả chuyến',
+        ariaLabel: labelTxt,
+        inputAttrs: { [attr]: '1' },
+        doc,
+        onChange: (val) => {
+          state.profit[key] = val === null ? '' : formatVndDot(val);
+          recalculate();
+        }
+      });
+      // Keep direct .oninput() compatibility for v6.6 tests (pAdult.value = '200.000'; pAdult.oninput();)
+      cmi.input.oninput = () => {
+        state.profit[key] = cmi.input.value;
         recalculate();
       };
-      inp.onblur = () => {
-        if (parseVndInteger(inp.value) !== null) {
-          state.profit[key] = formatVndInputString(inp.value);
-          inp.value = state.profit[key];
-        }
-      };
-      lbl.append(inp);
-      return lbl;
+      profitCmiInsts.push(cmi);
+      return box;
     };
+
     pGrid.append(
       makeProfitField('adult', 'Lãi người lớn', 'data-combo-profit-adult'),
       makeProfitField('child', 'Lãi trẻ em', 'data-combo-profit-child'),
-      makeProfitField('infant', 'Lãi em bé', 'data-combo-profit-infant')
+      makeProfitField('infant', 'Lãi em bé (mặc định 0đ)', 'data-combo-profit-infant')
     );
 
     const sGrid = mk('div', undefined, 'tt-combo-grid-2');
@@ -1615,11 +1988,11 @@ export function mountComboQuoteView(container, opts = {}) {
   staleBanner.setAttribute('data-combo-stale-banner', '1');
   staleBanner.hidden = true;
 
-  // 7. Public Sanitized Result Card
+  // D. Public Sanitized Result Card — 1 primary button "Sao chép báo giá" + secondary "Thêm" menu
   const resultCard = mk('section', undefined, 'tt-combo-result-card');
   resultCard.setAttribute('data-combo-public-result', '1');
   const resultHead = mk('div', undefined, 'tt-combo-card-head');
-  resultHead.append(mk('h3', 'Kết quả báo giá gửi khách (Đã ẩn giá gốc CTV & tiền lãi)'));
+  resultHead.append(mk('h3', 'Kết quả báo giá gửi khách (Đã ẩn giá vốn & tiền lãi)'));
   const holdBadge = mk('span', 'Tạm tính, chưa giữ chỗ', 'tt-combo-hold-pill');
   holdBadge.setAttribute('data-combo-provisional-badge', '1');
   holdBadge.hidden = true;
@@ -1639,7 +2012,7 @@ export function mountComboQuoteView(container, opts = {}) {
   grandBar.append(grandLabel, grandVal);
 
   const previewField = mk('label', undefined, 'tt-combo-field');
-  previewField.append(mk('span', 'Nội dung gửi Zalo cho khách (khớp 100% Web & PDF)'));
+  previewField.append(mk('span', 'Nội dung báo giá gửi khách'));
   const previewArea = mk('textarea', undefined, 'tt-combo-textarea');
   previewArea.setAttribute('data-combo-zalo-preview', '1');
   previewField.append(previewArea);
@@ -1648,7 +2021,7 @@ export function mountComboQuoteView(container, opts = {}) {
   statusLine.setAttribute('role', 'status');
   statusLine.setAttribute('data-combo-status', '1');
 
-  const copyBtn = mkBtn('Sao chép gửi Zalo', async () => {
+  const copyBtn = mkBtn('Sao chép báo giá', async () => {
     if (!latestSanitizedPayload?.canFinalizeClientQuote) return;
     const text = previewArea.value;
     if (typeof opts.onCopy === 'function') {
@@ -1656,22 +2029,34 @@ export function mountComboQuoteView(container, opts = {}) {
     } else if (globalThis.navigator?.clipboard?.writeText) {
       await globalThis.navigator.clipboard.writeText(text);
     }
-    statusLine.textContent = 'Đã sao chép báo giá Combo gửi Zalo (0 lộ giá gốc / lãi).';
+    statusLine.textContent = latestSanitizedPayload.flightSchedulePending
+      ? 'Đã sao chép báo giá Combo (Tạm tính – chưa chốt chuyến bay, 0 lộ giá vốn / lãi).'
+      : 'Đã sao chép báo giá Combo gửi khách (0 lộ giá vốn / lãi).';
   }, 'action p4primary');
   copyBtn.setAttribute('data-combo-copy-zalo', '1');
 
   const pdfBtn = mkBtn('Lưu báo giá PDF', async () => {
     if (!latestSanitizedPayload?.canFinalizeClientQuote) return;
-    pdfBtn.disabled = true;
-    try {
-      await exportComboQuotePdf({
+    const policies = opts.policies || { includes: [], childrenAndSurcharges: [], conditions: [] };
+    openPdfBrandPreviewModal({
+      title: `Xuất PDF Combo · ${state.hotelName || 'Combo du lịch'}`,
+      initialBranding: opts.initialBranding || null,
+      onSaveBranding: opts.onSaveBranding || null,
+      doc,
+      buildDocumentFn: (branding, d) => buildComboQuotePdfDocument({
         sanitizedPayload: latestSanitizedPayload,
-        policies: opts.policies || { includes: [], childrenAndSurcharges: [], conditions: [] },
+        policies,
+        branding,
+        doc: d
+      }),
+      exportFn: (branding) => exportComboQuotePdf({
+        sanitizedPayload: latestSanitizedPayload,
+        policies,
+        branding,
+        doc,
         onStatus: (msg) => { statusLine.textContent = msg; }
-      });
-    } finally {
-      pdfBtn.disabled = !latestSanitizedPayload?.canFinalizeClientQuote;
-    }
+      })
+    });
   }, 'action soft');
   pdfBtn.setAttribute('data-combo-export-pdf', '1');
 
@@ -1707,8 +2092,21 @@ export function mountComboQuoteView(container, opts = {}) {
   }, 'action soft');
   salesBtn.setAttribute('data-combo-ask-sales', '1');
 
+  const moreMenu = mk('div', undefined, 'tt-combo-more-menu');
+  moreMenu.setAttribute('data-combo-more-menu', '1');
+  moreMenu.hidden = true;
+  moreMenu.append(pdfBtn, salesBtn);
+
+  const moreBtn = mkBtn('Thêm', () => {
+    state.moreMenuOpen = !state.moreMenuOpen;
+    moreMenu.hidden = !state.moreMenuOpen;
+    moreBtn.setAttribute('aria-expanded', String(state.moreMenuOpen));
+  }, 'action soft');
+  moreBtn.setAttribute('data-combo-more-toggle', '1');
+  moreBtn.setAttribute('aria-expanded', 'false');
+
   const actionsRow = mk('div', undefined, 'tt-combo-actions');
-  actionsRow.append(copyBtn, pdfBtn, salesBtn);
+  actionsRow.append(copyBtn, moreBtn, moreMenu);
   resultCard.append(resultHead, alertBox, ppList, grandBar, previewField, actionsRow, statusLine);
 
   function recalculate() {
@@ -1731,11 +2129,15 @@ export function mountComboQuoteView(container, opts = {}) {
         canFinalizeClientQuote: false,
         grandTotal: null,
         missingFields: [
-          { code: 'invalid_date_range', message: 'Ngày trả phòng phải sau ngày nhận phòng' },
+          { code: 'invalid_date_range', fieldStatus: 'Chưa nhập', message: 'Ngày trả phòng phải sau ngày nhận phòng' },
           ...rawComboResult.missingFields
-        ]
+        ],
+        missingFieldCodes: ['invalid_date_range', ...(rawComboResult.missingFieldCodes || [])]
       }
       : rawComboResult;
+
+    missingFieldCodeSet = new Set(latestComboResult.missingFieldCodes || []);
+    syncMissingFieldBadges();
 
     const roomsSummary = state.rooms
       .map((r, i) => `${state.rooms.length > 1 ? `P${i + 1}: ` : ''}${r.roomName || 'Phòng tiêu chuẩn'}`)
@@ -1760,7 +2162,6 @@ export function mountComboQuoteView(container, opts = {}) {
       senderPhone: state.senderPhone
     });
 
-    // Stale warning yellow banner
     if (latestComboResult.staleFields.length > 0) {
       staleBanner.hidden = false;
       staleBanner.replaceChildren();
@@ -1780,16 +2181,23 @@ export function mountComboQuoteView(container, opts = {}) {
       staleBanner.hidden = true;
     }
 
-    holdBadge.hidden = !latestSanitizedPayload.provisionalHoldNotice;
+    if (latestSanitizedPayload.flightSchedulePending) {
+      holdBadge.textContent = 'Tạm tính – chưa chốt chuyến bay';
+      holdBadge.hidden = false;
+    } else if (latestSanitizedPayload.provisionalHoldNotice) {
+      holdBadge.textContent = 'Tạm tính, chưa giữ chỗ';
+      holdBadge.hidden = false;
+    } else {
+      holdBadge.hidden = true;
+    }
 
-    // Alert box when quote cannot be finalized
     const allAlerts = [
       ...latestSanitizedPayload.missingMessages,
       ...latestSanitizedPayload.ageWarningMessages,
       ...latestSanitizedPayload.staleMessages
     ];
     if (latestComboResult.status === COMBO_QUOTE_STATUS.NEEDS_ADULT_PROFIT) {
-      allAlerts.push('Vui lòng bấm "Cộng lãi" và nhập Lãi người lớn (có thể nhập 0 nếu báo giá gốc) để mở khóa xuất báo giá khách.');
+      allAlerts.push('Vui lòng bấm "Cộng lãi" và nhập Lãi người lớn (có thể nhập 0đ nếu báo giá gốc) để mở khóa sao chép báo giá.');
     }
     if (!latestSanitizedPayload.canFinalizeClientQuote && allAlerts.length > 0) {
       alertBox.hidden = false;
@@ -1799,7 +2207,6 @@ export function mountComboQuoteView(container, opts = {}) {
       alertBox.hidden = true;
     }
 
-    // Per-person selling breakdown
     ppList.replaceChildren();
     if (latestSanitizedPayload.canFinalizeClientQuote) {
       for (const line of latestSanitizedPayload.perPersonLines) {
@@ -1827,7 +2234,6 @@ export function mountComboQuoteView(container, opts = {}) {
     copyBtn.disabled = !latestSanitizedPayload.canFinalizeClientQuote;
     pdfBtn.disabled = !latestSanitizedPayload.canFinalizeClientQuote;
 
-    // Re-arm Sales button whenever signature changes from an already-submitted request
     const sigPayload = `${latestComboResult.signature}::${JSON.stringify(state.services.filter((s) => s.enabled))}`;
     const currentReqId = createDeterministicClientRequestId(sigPayload);
     if (submittedSalesIds.has(currentReqId)) {
@@ -1842,12 +2248,10 @@ export function mountComboQuoteView(container, opts = {}) {
   }
 
   renderRoomsSection();
-  renderTransferSection();
-  renderFlightSection();
-  renderServicesSection();
+  renderAddonsSection();
   renderProfitSection();
 
-  root.append(stayCard, roomsCard, transferCard, flightCard, servicesCard, profitCard, staleBanner, resultCard);
+  root.append(stayCard, addonsCard, profitCard, staleBanner, resultCard);
   container.replaceChildren(root);
   recalculate();
 
@@ -1857,9 +2261,11 @@ export function mountComboQuoteView(container, opts = {}) {
     getState: () => structuredClone(state),
     getComboResult: () => latestComboResult,
     getSanitizedPayload: () => latestSanitizedPayload,
-    getExpectedPdfFilename: (dateArg = new Date()) => formatQuotePdfFilename(state.hotelName || 'Times Travel', dateArg),
+    getExpectedPdfFilename: (dateArg = new Date(), branding = null) => formatQuotePdfFilename(state.hotelName || 'Times Travel', dateArg, branding),
     destroy() {
       pickerInst?.destroy?.();
+      datePickerInst?.destroy?.();
+      destroyProfitCmis();
       container.replaceChildren();
     }
   };
