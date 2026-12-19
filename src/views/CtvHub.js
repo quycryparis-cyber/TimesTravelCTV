@@ -6,6 +6,8 @@
 import { viDate, formatPrice } from '../PortalData.js';
 import { computeMilestoneProgress } from './CtvTools.js';
 import { SUPPORT_STATUS_LABELS } from './SupportIntake.js';
+import { DEFAULT_LOYALTY_CONFIG, resolveCtvTier } from '../FirestoreCatalog.js';
+import { formatVndDot } from '../utils/CurrencyMarkupInput.js';
 
 export const FAVORITE_COPY = Object.freeze({
   empty: 'Thả tim khách sạn bạn hay xem, Times sẽ giúp bạn theo dõi cập nhật nhé.',
@@ -209,6 +211,7 @@ export function renderCtvCorner(host, {
   incentives = {},
   bookings = [],
   remoteRequests = [],
+  loyaltyDetail = null,
   user = {},
   initialTab = 'favorites',
   onOpenHotel,
@@ -235,9 +238,10 @@ export function renderCtvCorner(host, {
 
     const tabs = [
       ['favorites', `Khách sạn yêu thích (${Object.keys(st.favorites).length})`],
+      ['orders', `Đơn hàng của tôi (${(bookings || []).length})`],
       ['quotes', `Báo giá đã lưu (${st.savedQuotes.length})`],
       ['requests', `Yêu cầu của tôi (${Math.max(st.supportRequests.length, remoteRequests.length)})`],
-      ['rewards', 'Ưu đãi & Thưởng mốc đêm'],
+      ['rewards', 'Ví điểm & Hạng CTV'],
       ['matched', 'Sản phẩm phù hợp']
     ];
     const bar = el('div', undefined, 'p4controls tt-ctv-tabs');
@@ -355,7 +359,91 @@ export function renderCtvCorner(host, {
       return;
     }
 
+    if (activeTab === 'orders') {
+      const ordList = Array.isArray(bookings) ? bookings : [];
+      panel.append(el('h3', `Đơn hàng của tôi (${ordList.length})`));
+      if (!ordList.length) {
+        panel.append(el('p', 'Bạn chưa có đơn hàng nào gửi qua hệ thống. Bấm "Chốt đơn & gửi Sales" tại bảng giá khách sạn để tạo đơn và tích điểm (1 điểm/đêm phòng).', 'p4note'));
+        return;
+      }
+      for (const ord of ordList) {
+        const card = el('article', undefined, 'p4block tt-req-card');
+        const headRow = el('div', undefined, 'tt-fav-top');
+        headRow.append(
+          el('strong', `${ord.orderCode || ord.orderId || 'Đơn hàng'} · ${ord.hotelName || 'Dịch vụ lưu trú'}`),
+          el('span', ord.status || 'Mới nhận', 'tt-status-chip')
+        );
+        card.append(headRow);
+        const meta = [
+          ord.quotedRoomNights ? `${ord.quotedRoomNights} đêm phòng` : '',
+          ord.paymentReconciled ? 'Đã đối soát thu đủ' : '',
+          ord.assignedSalesName ? `Sales: ${ord.assignedSalesName}` : '',
+          ord.createdAt ? viDate(String(ord.createdAt).slice(0, 10)) : ''
+        ].filter(Boolean).join(' · ');
+        if (meta) card.append(el('p', meta, 'p4note'));
+        if (ord.summary) card.append(el('p', ord.summary));
+        panel.append(card);
+      }
+      return;
+    }
+
     if (activeTab === 'rewards') {
+      const summary = loyaltyDetail?.summary || loyaltyDetail?.rewards || loyaltyDetail || {};
+      const cfg = loyaltyDetail?.config || DEFAULT_LOYALTY_CONFIG;
+      const pointValue = Number(cfg.pointValueVnd || 1000);
+      const usablePoints = Math.max(0, Number(summary.usablePoints ?? 0));
+      const tierPoints = Math.max(0, Number(summary.tierPoints ?? usablePoints));
+      const pointDebt = Math.max(0, Number(summary.pointDebt ?? 0));
+      const tierInfo = summary.tierLabel
+        ? { key: String(summary.tier || 'SILVER'), label: String(summary.tierLabel) }
+        : resolveCtvTier(tierPoints, cfg);
+
+      const walletCard = el('article', undefined, 'p4block tt-loyalty-wallet');
+      walletCard.setAttribute('data-ctv-loyalty-wallet', '1');
+      walletCard.append(
+        el('div', `${tierInfo.label} · ${usablePoints} điểm khả dụng`, 'tt-loyalty-wallet-head'),
+        el('p', `Giá trị quy đổi: ${formatVndDot(usablePoints * pointValue)} (1 điểm = ${formatVndDot(pointValue)} · Tích 1 điểm / đêm phòng hoàn tất & đối soát thu đủ).`, 'p4note'),
+        el('p', `Điểm xét hạng: ${tierPoints} điểm (Bạc: 0 · Vàng: >= 100 · Kim cương: >= 500).`, 'p4note')
+      );
+      if (pointDebt > 0) {
+        const debtEl = el('p', `Công nợ điểm đang khấu trừ (pointDebt): ${pointDebt} điểm — sẽ tự động trừ dần ở các đơn hoàn tất kế tiếp.`, 'tt-loyalty-debt-note');
+        debtEl.setAttribute('data-ctv-point-debt', String(pointDebt));
+        walletCard.append(debtEl);
+      }
+      panel.append(walletCard);
+
+      const ledgerEntries = Array.isArray(loyaltyDetail?.recentLedger)
+        ? loyaltyDetail.recentLedger
+        : (Array.isArray(summary.recentLedger) ? summary.recentLedger : []);
+      panel.append(el('h3', `Lịch sử sổ cái điểm thưởng (${ledgerEntries.length})`));
+      if (!ledgerEntries.length) {
+        panel.append(el('p', 'Chưa có giao dịch cộng hoặc hoàn điểm nào.', 'p4note'));
+      } else {
+        const lWrap = el('div', undefined, 'p4scroll');
+        const tbl = el('table', undefined, 'p4table tt-loyalty-ledger-tbl');
+        const th = el('thead'), hr = el('tr');
+        for (const hTxt of ['Ngày', 'Đơn hàng / Diễn giải', 'Điểm khả dụng', 'Điểm xét hạng']) hr.append(el('th', hTxt));
+        th.append(hr);
+        tbl.append(th);
+        const tb = el('tbody');
+        for (const entry of ledgerEntries.slice(0, 20)) {
+          const tr = el('tr');
+          const dt = entry.createdAt ? viDate(String(entry.createdAt).slice(0, 10)) : '—';
+          const deltaU = Number(entry.usableDelta ?? entry.points ?? 0);
+          const deltaT = Number(entry.tierDelta ?? entry.points ?? 0);
+          tr.append(
+            el('td', dt),
+            el('td', entry.note || entry.orderCode || entry.orderId || entry.type || 'Cập nhật điểm'),
+            el('td', (deltaU >= 0 ? '+' : '') + String(deltaU)),
+            el('td', (deltaT >= 0 ? '+' : '') + String(deltaT))
+          );
+          tb.append(tr);
+        }
+        tbl.append(tb);
+        lWrap.append(tbl);
+        panel.append(lWrap);
+      }
+
       const prog = computeMilestoneProgress(incentives, bookings, user?.uid || '');
       const mCard = el('article', undefined, 'p4block tt-milestone-card');
       mCard.append(

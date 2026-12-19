@@ -61,7 +61,7 @@
    </div>
   </form>
   <form id="tt-gate-signup" class="tt-gate-panel" hidden>
-   <label>Mã đăng ký / Mã mời CTV<input name="inviteCode" id="gate-signup-invite" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Nhập mã đăng ký (VD: TIMES160120)" required></label>
+   <label>Mã nhân viên giới thiệu (không bắt buộc)<input name="staffCode" id="gate-signup-staff-code" maxlength="32" autocomplete="off" spellcheck="false" placeholder="VD: SALES08 (để trống nếu chưa có nhân viên giới thiệu)"></label>
    <div class="p4grid">
     <label>Họ và tên<input name="fullName" maxlength="80" autocomplete="name" required></label>
     <label>Số điện thoại (SĐT / Zalo)<input name="phone" id="gate-signup-phone" type="tel" inputmode="tel" maxlength="24" autocomplete="tel" placeholder="VD: 0969024222" required></label>
@@ -81,14 +81,14 @@
      <input name="otpCode" id="gate-signup-otp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="Nhập 6 chữ số OTP">
      <button type="button" class="action soft" id="gate-verify-otp-btn">Xác nhận OTP</button>
     </div>
-    <p id="gate-otp-status" class="p4note" role="status">Nhập Mã đăng ký, Họ tên, SĐT Việt Nam và Email rồi bấm Gửi mã OTP.</p>
+    <p id="gate-otp-status" class="p4note" role="status">Nhập Họ tên, SĐT Việt Nam và Email rồi bấm Gửi mã OTP (Mã nhân viên giới thiệu không bắt buộc).</p>
    </div>
    <div id="tt-signup-turnstile-box" class="tt-turnstile-box"></div>
    <label class="tt-check-row"><input type="checkbox" id="gate-signup-remember" name="remember" checked><span>Ghi nhớ đăng nhập trên thiết bị này</span></label>
    <button type="submit" class="action p4primary" id="gate-signup-submit-btn">Đăng ký tài khoản CTV</button>
   </form>
   <form id="tt-gate-code" class="tt-gate-panel" hidden>
-   <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập (VD: TT2026)" required></label>
+   <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập (VD: times160120)" required></label>
    <div id="tt-turnstile-box" class="tt-turnstile-box"></div>
    <label class="tt-check-row"><input type="checkbox" id="gate-code-remember" name="remember" checked><span>Ghi nhớ mã trên thiết bị này</span></label>
    <button type="submit" class="action p4primary">Vào xem bảng giá</button>
@@ -145,6 +145,10 @@
   <p class="tt-guide-foot">Sau khi cài, bấm biểu tượng <strong>Times Travel</strong> ngoài màn hình chính là vào thẳng bảng giá. Hotline: <a href="tel:0969024222">0969.024.222</a>.</p>
  </div>
 </dialog>
+<div id="tt-roleplay-banner" class="tt-roleplay-banner" hidden role="status" aria-live="polite">
+ <span id="tt-roleplay-banner-text">Đang đóng vai CTVAdmin (chế độ thử nghiệm tách biệt hoàn toàn)</span>
+ <button type="button" id="tt-roleplay-exit-btn" class="action soft">Thoát chế độ CTVAdmin</button>
+</div>
 <div id="demo-banner" class="pages-release" hidden>Dữ liệu minh họa. Không dùng để báo khách.</div>
 <header class="mast">
  <div class="wrap mast-inner">
@@ -274,8 +278,7 @@
   <p id="p4-selected" class="p4note"></p>
   <div class="search search-body"><form id="form" class="fields p4input">
    <div class="field city search-location"><label for="query">Khách sạn hoặc điểm đến</label><div class="location-control"><input id="query" type="search" placeholder="Nhập tên khách sạn hoặc tỉnh (vd: Phú Quốc, PQ, Đà Nẵng...)" maxlength="80" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="query-suggestions"><div id="query-suggestions" class="tt-suggestions" hidden role="listbox" aria-label="Gợi ý khách sạn và điểm đến"></div></div></div>
-   <label class="field date">Nhận phòng<span class="date-control"><input id="ci" type="date" required value="2026-12-14"></span></label>
-   <label class="field date">Trả phòng<span class="date-control"><input id="co" type="date" required value="2026-12-15"></span></label>
+   <div id="tt-stay-drp-host" class="field date tt-stay-drp-field"><span class="tt-stay-drp-lbl">Ngày nhận – trả phòng</span><div class="tt-stay-date-fallback"><label class="field date">Nhận phòng<span class="date-control"><input id="ci" type="date" required value="2026-12-14"></span></label><label class="field date">Trả phòng<span class="date-control"><input id="co" type="date" required value="2026-12-15"></span></label></div></div>
    <details class="guest-choice" id="guest-choice"><summary class="guest-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="7" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg><span class="guest-label">Khách &amp; phòng</span><span class="guest-summary" id="guest-summary">1 phòng · 2 người lớn</span></summary><div class="guest-tools"><fieldset class="advanced-pax"><label class="field pax">Phòng / căn<select id="units"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
    <label class="field pax">Người lớn<select id="adults"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
    <label class="field pax">Trẻ em<select id="kids"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>

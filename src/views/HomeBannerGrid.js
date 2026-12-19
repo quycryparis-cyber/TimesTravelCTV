@@ -7,6 +7,7 @@ import { normalizeMediaUrl } from '../FirestoreCatalog.js';
 import { computeActiveMinRoomPrice } from '../PricingEngine.js';
 import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
 import { loadSortable } from '../utils/lazyVendor.js';
+import { resolveFontFamilyStack, collectDesignFontTokens, ensureFontsLoaded } from '../utils/FontRegistry.js';
 
 export const HOME_BANNER_HEADING = 'Khách sạn và ưu đãi nổi bật hôm nay';
 export const HOME_BANNER_EDIT_STYLE_ID = 'tt-home-banner-edit-styles';
@@ -107,7 +108,135 @@ const HOME_BANNER_EDIT_CSS = `
   filter: drop-shadow(0 1px 2px rgba(92, 45, 12, 0.45));
   font-weight: 700;
 }
+.tt-slide-hyatt .tt-slide-overlay,
+[data-slide-slug="hyatt-regency-ha-long-bay"] .tt-slide-overlay {
+  padding-left: clamp(3.25rem, 6vw, 4.6rem) !important;
+}
+.tt-slide-hyatt h2,
+.tt-slide-hyatt .tt-hyatt-heading,
+[data-slide-slug="hyatt-regency-ha-long-bay"] h2,
+[data-slide-slug="hyatt-regency-ha-long-bay"] .tt-hyatt-heading {
+  color: #FFFFFF !important;
+  -webkit-text-fill-color: #FFFFFF !important;
+}
+.tt-slide-hyatt .tt-hyatt-gold-line,
+[data-slide-slug="hyatt-regency-ha-long-bay"] .tt-hyatt-gold-line {
+  color: #FFE082;
+  background: linear-gradient(135deg, #FFF3B0 0%, #FFD54F 38%, #FFF8DC 55%, #F5B041 85%, #FFE082 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 1px 2px rgba(92, 45, 12, 0.45));
+  font-weight: 700;
+}
 `;
+
+const HYATT_HALONG_SLIDE_RX = /hyatt\s+regency[\s\S]*h[ạa]\s*long|ưu\s*đãi\s*khai\s*trương[\s\S]*hyatt|hyatt[\s\S]*ưu\s*đãi\s*khai\s*trương/iu;
+
+export function classifyHeroSlideHyatt(slideObj) {
+  if (!slideObj || typeof slideObj !== 'object') return false;
+  const slug = String(slideObj.slug || '').trim().toLowerCase();
+  if (slug === 'hyatt-regency-ha-long-bay' || slug === 'uu-dai-khai-truong-hyatt') return true;
+  const hay = [slideObj.badge, slideObj.title, slideObj.subtitle].filter(Boolean).join(' ');
+  return HYATT_HALONG_SLIDE_RX.test(hay);
+}
+
+const SAFE_COLOR_RE = /^(?:#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([^)]{3,40}\))$/i;
+
+export function applyBannerFieldStyle(elNode, styleObj, { allowBg = false } = {}) {
+  if (!elNode || !elNode.style || !styleObj || typeof styleObj !== 'object') return elNode;
+  const color = String(styleObj.color || '').trim();
+  if (color && SAFE_COLOR_RE.test(color)) {
+    elNode.style.color = color;
+    elNode.style.webkitTextFillColor = color;
+  }
+  const fontTok = String(styleObj.fontFamily || styleObj.font || '').trim();
+  if (fontTok) {
+    elNode.style.fontFamily = resolveFontFamilyStack(fontTok);
+  }
+  if (allowBg) {
+    const bg = String(styleObj.bgColor || styleObj.backgroundColor || '').trim();
+    if (bg && SAFE_COLOR_RE.test(bg)) {
+      elNode.style.backgroundColor = bg;
+    }
+  }
+  return elNode;
+}
+
+export function extractVerifiedOpeningInfo(hotel, hotelMediaEntry = null) {
+  if (!hotel || typeof hotel !== 'object') return null;
+  const hm = hotelMediaEntry && typeof hotelMediaEntry === 'object' ? hotelMediaEntry : {};
+  const rawDate = String(hm.openingDate || hotel.openingDate || '').trim();
+  const rawYear = hm.openingYear ?? hotel.openingYear;
+
+  if (rawDate) {
+    const iso = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(rawDate);
+    if (iso) {
+      const year = Number(iso[1]);
+      if (year >= 2000 && year <= 2040) {
+        return {
+          year,
+          sortKey: `${iso[1]}-${iso[2]}-${iso[3] || '01'}`,
+          source: hm.openingDate ? 'admin_override' : 'catalog'
+        };
+      }
+    }
+    const dmy = /^(\d{1,2})[/.-](\d{1,2})[/.-](20\d{2})$/.exec(rawDate);
+    if (dmy) {
+      const year = Number(dmy[3]);
+      return {
+        year,
+        sortKey: `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`,
+        source: hm.openingDate ? 'admin_override' : 'catalog'
+      };
+    }
+  }
+
+  const yr = Number(rawYear);
+  if (Number.isInteger(yr) && yr >= 2000 && yr <= 2040) {
+    return {
+      year: yr,
+      sortKey: `${yr}-01-01`,
+      source: hm.openingYear !== undefined && hm.openingYear !== null && hm.openingYear !== '' ? 'admin_override' : 'catalog'
+    };
+  }
+  return null;
+}
+
+export function pickVerifiedNewHotelForSlot1({
+  hotels = [],
+  hotelMedia = {},
+  todayIso = todayVnIso(),
+  usedHotelIds = new Set()
+} = {}) {
+  const curYear = Number(String(todayIso || '').slice(0, 4)) || new Date().getUTCFullYear();
+  const prevYear = curYear - 1;
+  const candidates = [];
+
+  for (const h of (Array.isArray(hotels) ? hotels : [])) {
+    if (!h || !h.id || usedHotelIds.has(h.id)) continue;
+    const info = extractVerifiedOpeningInfo(h, hotelMedia?.[h.id]);
+    if (!info) continue;
+    if (info.year !== curYear && info.year !== prevYear) continue;
+    const priceEval = computeActiveMinRoomPrice(h, todayIso);
+    if (!priceEval || priceEval.status !== 'ACTIVE') continue;
+    candidates.push({
+      hotel: h,
+      yearTier: info.year === curYear ? 2 : 1,
+      sortKey: info.sortKey,
+      hasRealImg: hasHotelRealImage(h, hotelMedia) ? 1 : 0
+    });
+  }
+
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => {
+    if (b.yearTier !== a.yearTier) return b.yearTier - a.yearTier;
+    if (b.sortKey !== a.sortKey) return b.sortKey.localeCompare(a.sortKey);
+    if (b.hasRealImg !== a.hasRealImg) return b.hasRealImg - a.hasRealImg;
+    return String(a.hotel.hotelName || '').localeCompare(String(b.hotel.hotelName || ''), 'vi');
+  });
+  return candidates[0].hotel;
+}
 
 export function ensureHomeBannerEditStyles(doc = globalThis.document) {
   if (!doc || !doc.head || typeof doc.getElementById !== 'function') return;
@@ -481,13 +610,27 @@ export function resolveHomeBanners({
         targetTab: '',
         imageUrl: img.url,
         imageTier: img.tier,
-        fallbackUrl: img.fallbackUrl
+        fallbackUrl: img.fallbackUrl,
+        fieldStyles: cfg.fieldStyles && typeof cfg.fieldStyles === 'object' ? cfg.fieldStyles : null
       };
     }
 
     // Auto mode (or expired manual auto-reverted!)
     if (cfg.slotKind === 'new_hotel') {
-      const h = pickNextFrom(newPool);
+      let h = null;
+      if (cfg.id === 'new_1') {
+        const verifiedNew = pickVerifiedNewHotelForSlot1({
+          hotels: eligibleHotels,
+          hotelMedia,
+          todayIso,
+          usedHotelIds
+        });
+        if (verifiedNew) {
+          usedHotelIds.add(verifiedNew.id);
+          h = verifiedNew;
+        }
+      }
+      if (!h) h = pickNextFrom(newPool);
       const img = resolveBannerImage4Tier({ hotel: h, hotels, hotelMedia, slotKind: 'new_hotel' });
       return {
         id: cfg.id,
@@ -507,7 +650,8 @@ export function resolveHomeBanners({
         targetTab: h ? '' : 'hotels',
         imageUrl: img.url,
         imageTier: img.tier,
-        fallbackUrl: img.fallbackUrl
+        fallbackUrl: img.fallbackUrl,
+        fieldStyles: cfg.fieldStyles && typeof cfg.fieldStyles === 'object' ? cfg.fieldStyles : null
       };
     }
 
@@ -532,7 +676,8 @@ export function resolveHomeBanners({
         targetTab: h ? '' : 'voucher',
         imageUrl: img.url,
         imageTier: img.tier,
-        fallbackUrl: img.fallbackUrl
+        fallbackUrl: img.fallbackUrl,
+        fieldStyles: cfg.fieldStyles && typeof cfg.fieldStyles === 'object' ? cfg.fieldStyles : null
       };
     }
 
@@ -560,7 +705,8 @@ export function resolveHomeBanners({
         targetTab: h ? '' : 'voucher',
         imageUrl: img.url,
         imageTier: img.tier,
-        fallbackUrl: img.fallbackUrl
+        fallbackUrl: img.fallbackUrl,
+        fieldStyles: cfg.fieldStyles && typeof cfg.fieldStyles === 'object' ? cfg.fieldStyles : null
       };
     }
 
@@ -595,7 +741,8 @@ export function resolveHomeBanners({
       targetTab: dealHotel ? '' : 'hotels',
       imageUrl: img.url,
       imageTier: img.tier,
-      fallbackUrl: img.fallbackUrl
+      fallbackUrl: img.fallbackUrl,
+      fieldStyles: cfg.fieldStyles && typeof cfg.fieldStyles === 'object' ? cfg.fieldStyles : null
     };
   });
 }
@@ -801,6 +948,7 @@ export function renderHomeBannerGrid({
       }
       : { ...siteContent, design: committedDesign };
 
+    ensureFontsLoaded(collectDesignFontTokens(effectiveSiteContent.design), d);
     const banners = resolveHomeBanners({
       hotels,
       siteContent: effectiveSiteContent,
@@ -961,17 +1109,26 @@ export function renderHomeBannerGrid({
       media.append(img);
 
       const badgeRow = makeEl(d, 'div', undefined, 'tt-hb-badges');
-      badgeRow.append(makeEl(d, 'span', b.badge, 'tt-hb-badge'));
+      const badgeEl = makeEl(d, 'span', b.badge, 'tt-hb-badge');
+      applyBannerFieldStyle(badgeEl, b.fieldStyles?.badge, { allowBg: true });
+      badgeRow.append(badgeEl);
       if (b.effectiveMode === 'manual') {
         badgeRow.append(makeEl(d, 'span', 'Ghim', 'tt-hb-pin-tag'));
       }
       media.append(badgeRow);
 
       const body = makeEl(d, 'div', undefined, 'tt-hb-body');
-      body.append(makeEl(d, 'h3', b.title, 'tt-hb-title'));
-      if (b.subtitle) body.append(makeEl(d, 'p', b.subtitle, 'tt-hb-desc'));
+      const titleEl = makeEl(d, 'h3', b.title, 'tt-hb-title');
+      applyBannerFieldStyle(titleEl, b.fieldStyles?.title);
+      body.append(titleEl);
+      if (b.subtitle) {
+        const descEl = makeEl(d, 'p', b.subtitle, 'tt-hb-desc');
+        applyBannerFieldStyle(descEl, b.fieldStyles?.subtitle);
+        body.append(descEl);
+      }
 
       const cta = makeEl(d, 'span', `${b.ctaText} →`, 'tt-hb-cta');
+      applyBannerFieldStyle(cta, b.fieldStyles?.ctaText || b.fieldStyles?.cta);
       body.append(cta);
 
       card.append(media, body);
