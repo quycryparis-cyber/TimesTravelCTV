@@ -871,7 +871,7 @@ export function renderDesignStudio(container, ctx) {
     const superCard = el('div', undefined, 'tt-admin-card super');
     superCard.append(
       el('strong', `Quản trị viên tối cao (duy nhất): ${SUPER_ADMIN_EMAIL}`),
-      el('p', 'Toàn quyền hệ thống · Quản lý phân quyền 5 vai trò & 10 quyền · Nhận đơn từ CTV chưa có Sales phụ trách · Không thể bị xóa.', 'p4note')
+      el('p', 'Toàn quyền hệ thống · Quản lý phân quyền 5 vai trò & 11 quyền · Nhận đơn từ CTV chưa có Sales phụ trách · Không thể bị xóa.', 'p4note')
     );
     box.append(superCard);
 
@@ -893,7 +893,7 @@ export function renderDesignStudio(container, ctx) {
     g.append(lMail, lName, lRole);
     addBox.append(g);
 
-    addBox.append(el('strong', 'Danh sách 10 quyền (tự chọn theo vai trò, chị có thể tick/bỏ tick tùy ý):'));
+    addBox.append(el('strong', 'Danh sách 11 quyền (tự chọn theo vai trò, chị có thể tick/bỏ tick tùy ý):'));
     const permGrid = el('div', undefined, 'tt-admin-perm-grid');
     const newPerms = defaultPermsForRole('admin');
     const permCheckboxes = new Map();

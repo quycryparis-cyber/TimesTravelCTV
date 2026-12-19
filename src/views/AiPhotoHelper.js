@@ -1,10 +1,16 @@
-/* TimesTravelCTV v3.5 | Trợ lý Tìm & Bổ sung Ảnh Khách sạn bằng AI (0đ)
- * - Tự phát hiện khách sạn thiếu ảnh (< 3 ảnh)
- * - Tự động sao chép Prompt Khung đã điền sẵn tên KS, tỉnh/TP, hạng sao, website
+/* TimesTravelCTV v6.7.0 | Trợ lý Tìm & Bổ sung Ảnh Khách sạn bằng AI (0đ)
+ * - Quy chuẩn 5 ảnh đầu của Times Travel (#1 Toàn cảnh/Flycam cấm chữ, #2 Tiện ích nổi bật,
+ *   #3 Toàn cảnh phòng ngủ, #4 Bồn tắm/Khu thư giãn, #5 View ban công/cửa sổ, #6+ Mở rộng không trùng góc)
+ * - Giữ nguyên 4 câu tiêu đề neo cho bộ test v3.5
  * - Điều hướng 1 chạm tới Gemini (mặc định), ChatGPT, Claude, Perplexity, Google Ảnh
- * - Lưu nhanh danh sách link ảnh trực tiếp hoặc link thư mục Google Drive lên Web + Google Sheet */
+ * - Bước Staging xem trước & đối chiếu 5 ảnh AI đề xuất cạnh thứ tự hiện tại để nhân sự duyệt trước khi áp dụng */
 
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
+import {
+  HOTEL_PHOTO_SLOT_STANDARDS,
+  canonicalPhotoDedupeKey,
+  getPhotoSlotStandard
+} from '../utils/HotelPhotoStandards.js';
 
 export function buildAiPhotoPrompt(hotel = {}) {
   const name = String(hotel.hotelName || 'Khách sạn').trim();
@@ -20,11 +26,16 @@ export function buildAiPhotoPrompt(hotel = {}) {
     website ? `- Website chính thức tham khảo: ${website}` : null,
     existingAlbum ? `- Album đã gắn: ${existingAlbum}` : null,
     '',
-    '1. Chọn đúng nguồn. Chỉ lấy ảnh thật từ album đã gắn với sản phẩm (hoặc nguồn chính thức của khách sạn nếu chưa có album). Bỏ ảnh mờ, vỡ nét, quá tối, chỉnh màu gắt.',
-    '2. Chọn ảnh bìa bằng cách so ở kích thước điện thoại. Ưu tiên ảnh ngang, vừa nhìn đã biết điểm đẹp nhất của sản phẩm nằm ở đâu. Với khách sạn, chọn góc có nét riêng như hồ bơi nhìn ra biển, kiến trúc nổi bật hoặc phòng có tầm nhìn đẹp. Với tour, chọn khung cảnh hoặc trải nghiệm đặc trưng nhất trong lịch trình. Giữa hai ảnh cùng cảnh, chọn ảnh có ánh sáng tự nhiên, bố cục thoáng, ít chi tiết rối và chủ thể vẫn nguyên vẹn khi cắt khung. Ví dụ: ảnh hồ bơi thấy cả mặt nước, hàng cọ và biển phía sau đẹp hơn ảnh chụp sát vài chiếc ghế bên hồ.',
-    '3. Chọn 4 ảnh phụ để kể tiếp câu chuyện. Mỗi ảnh cho khách thấy một góc khác: khách sạn ưu tiên phòng, hồ bơi/cảnh quan, sảnh khách sạn, nhà hàng và một tiện ích đáng chú ý; tour ưu tiên các điểm dừng và trải nghiệm khác nhau. Với ảnh phòng, chọn góc thấy rõ giường, không gian và cửa sổ nếu có; có bồn tắm càng tốt. Xếp ảnh đẹp thứ hai ngay sau ảnh bìa, chọn bộ có màu sắc tự nhiên và đồng đều, không lặp góc.',
+    '1. Chọn đúng nguồn. Chỉ lấy ảnh thật từ album đã gắn với sản phẩm (hoặc nguồn chính thức của khách sạn nếu chưa có album). Bỏ ảnh mờ, vỡ nét, quá tối, chỉnh màu gắt, ảnh ghép khung hoặc có chữ quảng cáo/logo đè.',
+    '2. Chọn ảnh bìa bằng cách so ở kích thước điện thoại (#1 Toàn cảnh / Flycam — CẤM chữ quảng cáo). Ưu tiên ảnh ngang độ phân giải cao, nhìn một giây nhận ra ngay vị trí và nhận diện khu nghỉ (toàn cảnh kiến trúc, flycam resort, hồ bơi nhìn ra biển hoặc toàn cảnh tòa nhà). Ánh sáng tự nhiên, bố cục thoáng, chủ thể nguyên vẹn khi cắt khung 1:1 hoặc 16:9 trên điện thoại.',
+    '3. Chọn 4 ảnh phụ để kể tiếp câu chuyện theo đúng thứ tự #2 đến #5 (và #6+ mở rộng không trùng góc):',
+    '   - #2 Tiện ích nổi bật: hồ bơi vô cực, bãi biển riêng, nhà hàng, spa hoặc tiện ích đặc trưng nhất của khu nghỉ.',
+    '   - #3 Toàn cảnh phòng ngủ: góc rộng thấy rõ giường, bố cục không gian phòng và ánh sáng tự nhiên.',
+    '   - #4 Bồn tắm / Khu ngồi thư giãn: phòng tắm có bồn tắm đẹp hoặc góc sofa thư giãn trong phòng.',
+    '   - #5 Tầm nhìn ban công / cửa sổ thật: khung cảnh thực tế nhìn từ ban công hoặc cửa sổ phòng (biển, núi, vườn, hồ bơi, thành phố).',
+    '   - #6+ Mở rộng: các hạng phòng hoặc tiện ích bổ sung khác, tuyệt đối không lặp lại góc chụp của 5 ảnh đầu.',
     '',
-    'Trả về theo đúng thứ tự: 1 Ảnh Bìa + 4 Ảnh Phụ (tối thiểu 5 ảnh thật rõ nét, kèm link ảnh gốc mỗi dòng một link để tôi lưu vào Web).'
+    'Trả về theo đúng thứ tự: 1 Ảnh Bìa (#1) + 4 Ảnh Phụ (#2 đến #5) và ảnh mở rộng (#6+ nếu có), kèm link ảnh gốc mỗi dòng một link để tôi đối chiếu và duyệt trên Web.'
   ].filter(line => line !== null).join('\n');
 }
 
@@ -83,12 +94,51 @@ export function parsePhotoUrlLines(rawText) {
       const clean = raw.replace(/[.,;]+$/, '');
       if (isDriveFolderUrl(clean)) continue;
       const norm = normalizeMediaUrl(clean) || clean;
-      if (!/^https?:\/\//i.test(norm) || seen.has(norm)) continue;
-      seen.add(norm);
+      if (!/^https?:\/\//i.test(norm)) continue;
+      const key = canonicalPhotoDedupeKey(norm) || norm;
+      if (seen.has(key)) continue;
+      seen.add(key);
       urls.push(norm);
     }
   }
   return urls;
+}
+
+/**
+ * Builds a side-by-side staging comparison model for staff approval before applying AI-suggested photo order.
+ */
+export function buildAiPhotoStagingModel(currentPhotos = [], proposedUrls = []) {
+  const curList = (Array.isArray(currentPhotos) ? currentPhotos : [])
+    .map((item, idx) => {
+      const rawUrl = typeof item === 'string' ? item : (item?.thumb || item?.url || '');
+      const url = normalizeMediaUrl(rawUrl) || rawUrl;
+      if (!url) return null;
+      return {
+        index: idx,
+        url,
+        slotStandard: getPhotoSlotStandard(idx)
+      };
+    })
+    .filter(Boolean);
+
+  const propList = (Array.isArray(proposedUrls) ? proposedUrls : [])
+    .map((u, idx) => {
+      const url = normalizeMediaUrl(u) || String(u || '').trim();
+      if (!url) return null;
+      return {
+        index: idx,
+        url,
+        slotStandard: getPhotoSlotStandard(idx)
+      };
+    })
+    .filter(Boolean);
+
+  return {
+    currentTop5: curList.slice(0, 5),
+    proposedTop5: propList.slice(0, 5),
+    proposedAllUrls: propList.map((x) => x.url),
+    totalProposed: propList.length
+  };
 }
 
 const el = (tag, text, cls) => {
@@ -98,7 +148,14 @@ const el = (tag, text, cls) => {
   return n;
 };
 
-export async function openAiPhotoModal({ hotel, currentCount = 0, existingAlbumUrl = '', onCopy, onSavePhotos }) {
+export async function openAiPhotoModal({
+  hotel,
+  currentCount = 0,
+  currentPhotos = [],
+  existingAlbumUrl = '',
+  onCopy,
+  onSavePhotos
+}) {
   const dlg = document.getElementById('tt-ai-photo-modal');
   const body = document.getElementById('tt-ai-photo-body');
   const titleEl = document.getElementById('tt-ai-photo-title');
@@ -124,15 +181,21 @@ export async function openAiPhotoModal({ hotel, currentCount = 0, existingAlbumU
       try { await onCopy(val); copied = true; } catch (_) {}
     }
     statusLine.textContent = customMsg || (copied
-      ? 'Đã tự động sao chép câu lệnh tìm ảnh. Bấm chọn AI bên dưới rồi dán (Ctrl+V) và Enter.'
+      ? 'Đã tự động sao chép câu lệnh tìm ảnh theo quy chuẩn 5 ảnh đầu. Bấm chọn AI bên dưới rồi dán (Ctrl+V) và Enter.'
       : 'Chọn nút Sao chép câu lệnh bên dưới rồi dán sang AI bạn muốn dùng.');
   };
 
   const intro = el(
     'p',
-    `Khách sạn hiện có ${currentCount}/3 ảnh. Chọn AI bạn muốn dùng — câu lệnh đã tự động điền thông tin khách sạn và sao chép sẵn vào bộ nhớ tạm.`,
+    `Khách sạn hiện có ${currentCount}/5 ảnh chuẩn. Chọn AI bạn muốn dùng — câu lệnh đã tự động điền thông tin khách sạn và sao chép sẵn vào bộ nhớ tạm.`,
     'tt-ai-photo-intro'
   );
+
+  // Compact 5-slot standard summary strip
+  const stdStrip = el('div', undefined, 'tt-ai-std-strip');
+  for (const s of HOTEL_PHOTO_SLOT_STANDARDS.slice(0, 5)) {
+    stdStrip.append(el('span', `#${s.slot} ${s.shortLabel}`, 'tt-ai-std-chip'));
+  }
 
   // 1. AI launcher buttons (Gemini first + ChatGPT + Claude + Perplexity + Google Images)
   const aiGrid = el('div', undefined, 'tt-ai-launcher-grid');
@@ -148,9 +211,9 @@ export async function openAiPhotoModal({ hotel, currentCount = 0, existingAlbumU
   }
 
   // 2. Editable prompt box + manual re-copy button
-  const promptLabel = el('label', 'Câu lệnh tìm ảnh (tự điền theo khách sạn)');
+  const promptLabel = el('label', 'Câu lệnh tìm ảnh theo chuẩn 5 ảnh đầu (tự điền theo khách sạn)');
   const promptArea = el('textarea');
-  promptArea.rows = 8;
+  promptArea.rows = 9;
   promptArea.value = promptText;
   promptLabel.append(promptArea);
 
@@ -160,9 +223,9 @@ export async function openAiPhotoModal({ hotel, currentCount = 0, existingAlbumU
   btnRecopy.onclick = () => copyPromptNow('Đã sao chép lại câu lệnh tìm ảnh vào bộ nhớ tạm.');
   promptTools.append(btnRecopy);
 
-  // 3. Quick Save Box (Drive folder link OR direct image URLs returned by AI)
+  // 3. Quick Save Box + Staging Preview & Approval (Step 2 & Step 3)
   const saveBox = el('div', undefined, 'tt-ai-save-box');
-  saveBox.append(el('h3', 'Bước 2 — Dán kết quả từ AI để lưu vào Album khách sạn'));
+  saveBox.append(el('h3', 'Bước 2 — Dán kết quả từ AI để đối chiếu & duyệt trước khi lưu'));
 
   const driveLabel = el('label', 'Link thư mục Google Drive (nếu đã tạo album trên Drive — tự lưu về Sheet 3)');
   const driveInput = el('input');
@@ -171,18 +234,114 @@ export async function openAiPhotoModal({ hotel, currentCount = 0, existingAlbumU
   driveInput.value = existingAlbumUrl || '';
   driveLabel.append(driveInput);
 
-  const linksLabel = el('label', 'Hoặc dán danh sách link ảnh trực tiếp từ AI (mỗi dòng 1 link, khuyến nghị >= 5 ảnh)');
+  const linksLabel = el('label', 'Hoặc dán danh sách link ảnh trực tiếp từ AI (mỗi dòng 1 link theo thứ tự #1 → #5)');
   const linksArea = el('textarea');
   linksArea.rows = 4;
   linksArea.placeholder = 'https://...\nhttps://...\nhttps://...';
   linksLabel.append(linksArea);
 
+  const stagingPanel = el('div', undefined, 'tt-ai-staging-panel');
+  stagingPanel.setAttribute('data-tt-ai-staging', '1');
+  stagingPanel.hidden = true;
+
   const saveStat = el('p', '', 'p4note');
   saveStat.setAttribute('role', 'status');
 
-  const saveBtn = el('button', 'Lưu vào Album khách sạn', 'action p4primary');
-  saveBtn.type = 'button';
-  saveBtn.onclick = async () => {
+  let stagedPayload = null;
+
+  const executeSave = async (driveUrl, photoUrls, triggerBtn) => {
+    if (triggerBtn) triggerBtn.disabled = true;
+    saveStat.textContent = 'Đang lưu ảnh vào Album khách sạn…';
+    try {
+      const res = await onSavePhotos?.({ hotel, driveUrl, photoUrls });
+      saveStat.textContent = res?.message || `Đã lưu thành công ${photoUrls.length ? photoUrls.length + ' ảnh' : 'link Album Drive'} cho ${hotel.hotelName}.`;
+      stagingPanel.hidden = true;
+      stagedPayload = null;
+      setTimeout(() => { if (dlg.open) dlg.close(); }, 900);
+    } catch (e) {
+      saveStat.textContent = 'Chưa lưu được: ' + (e?.message || 'Vui lòng kiểm tra quyền tài khoản.');
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  };
+
+  const renderStagingPanel = (driveUrl, photoUrls) => {
+    stagedPayload = { driveUrl, photoUrls };
+    const model = buildAiPhotoStagingModel(currentPhotos, photoUrls);
+    stagingPanel.replaceChildren();
+    stagingPanel.hidden = false;
+
+    stagingPanel.append(
+      el('h4', `Bước 3 — Xem trước & Duyệt 5 ảnh đầu AI đề xuất (${model.totalProposed} ảnh)`),
+      el('p', 'Kiểm tra đối chiếu 5 ảnh AI đề xuất cạnh thứ tự hiện tại trước khi áp dụng lên Web.', 'p4note')
+    );
+
+    const cols = el('div', undefined, 'tt-ai-staging-cols');
+
+    const curCol = el('div', undefined, 'tt-ai-staging-col');
+    curCol.setAttribute('data-ai-staging-col', 'current');
+    curCol.append(el('strong', `Thứ tự hiện tại (${model.currentTop5.length} ảnh đầu)`));
+    if (model.currentTop5.length) {
+      const curGrid = el('div', undefined, 'tt-ai-staging-grid');
+      for (const item of model.currentTop5) {
+        const tile = el('div', undefined, 'tt-ai-staging-item');
+        const img = el('img');
+        img.src = item.url;
+        img.alt = item.slotStandard.title;
+        img.loading = 'lazy';
+        tile.append(img, el('span', `#${item.index + 1} ${item.slotStandard.shortLabel}`, 'tt-ai-staging-cap'));
+        curGrid.append(tile);
+      }
+      curCol.append(curGrid);
+    } else {
+      curCol.append(el('p', 'Khách sạn chưa có ảnh hiện tại.', 'p4note'));
+    }
+
+    const propCol = el('div', undefined, 'tt-ai-staging-col is-proposed');
+    propCol.setAttribute('data-ai-staging-col', 'proposed');
+    propCol.append(el('strong', `AI đề xuất mới (${model.proposedTop5.length} ảnh đầu)`));
+    const propGrid = el('div', undefined, 'tt-ai-staging-grid');
+    for (const item of model.proposedTop5) {
+      const tile = el('div', undefined, 'tt-ai-staging-item');
+      const img = el('img');
+      img.src = item.url;
+      img.alt = item.slotStandard.title;
+      img.loading = 'lazy';
+      tile.append(img, el('span', `#${item.index + 1} ${item.slotStandard.shortLabel}`, 'tt-ai-staging-cap'));
+      propGrid.append(tile);
+    }
+    propCol.append(propGrid);
+
+    cols.append(curCol, propCol);
+    stagingPanel.append(cols);
+
+    const stActs = el('div', undefined, 'p4controls tt-ai-staging-acts');
+    const applyBtn = el('button', 'Áp dụng thứ tự này', 'action p4primary tt-ai-stage-apply');
+    applyBtn.type = 'button';
+    applyBtn.setAttribute('data-ai-stage-action', 'apply');
+    applyBtn.onclick = async () => {
+      if (!stagedPayload) return;
+      await executeSave(stagedPayload.driveUrl, stagedPayload.photoUrls, applyBtn);
+    };
+
+    const cancelStageBtn = el('button', 'Hủy', 'action soft tt-ai-stage-cancel');
+    cancelStageBtn.type = 'button';
+    cancelStageBtn.setAttribute('data-ai-stage-action', 'cancel');
+    cancelStageBtn.onclick = () => {
+      stagedPayload = null;
+      stagingPanel.hidden = true;
+      stagingPanel.replaceChildren();
+      saveStat.textContent = 'Đã hủy xem trước AI — giữ nguyên thứ tự ảnh hiện tại.';
+    };
+
+    stActs.append(applyBtn, cancelStageBtn);
+    stagingPanel.append(stActs);
+  };
+
+  const previewBtn = el('button', 'Xem trước & Duyệt thứ tự', 'action p4primary tt-ai-preview-btn');
+  previewBtn.type = 'button';
+  previewBtn.setAttribute('data-ai-stage-action', 'preview');
+  previewBtn.onclick = async () => {
     const driveUrl = driveInput.value.trim();
     const photoUrls = parsePhotoUrlLines(linksArea.value);
     if (!driveUrl && !photoUrls.length) {
@@ -193,23 +352,20 @@ export async function openAiPhotoModal({ hotel, currentCount = 0, existingAlbumU
       saveStat.textContent = 'Link thư mục Google Drive chưa hợp lệ (phải bắt đầu bằng https://).';
       return;
     }
-    saveBtn.disabled = true;
-    saveStat.textContent = 'Đang lưu ảnh vào Album khách sạn…';
-    try {
-      const res = await onSavePhotos?.({ hotel, driveUrl, photoUrls });
-      saveStat.textContent = res?.message || `Đã lưu thành công ${photoUrls.length ? photoUrls.length + ' ảnh' : 'link Album Drive'} cho ${hotel.hotelName}.`;
-      setTimeout(() => { if (dlg.open) dlg.close(); }, 900);
-    } catch (e) {
-      saveStat.textContent = 'Chưa lưu được: ' + (e?.message || 'Vui lòng kiểm tra quyền tài khoản.');
-    } finally {
-      saveBtn.disabled = false;
+    if (photoUrls.length) {
+      saveStat.textContent = 'Đang hiển thị bản xem trước 5 ảnh đầu — bấm "Áp dụng thứ tự này" để xác nhận lưu.';
+      renderStagingPanel(driveUrl, photoUrls);
+      return;
     }
+    // Only Drive folder URL provided (no direct photo list to reorder): save folder URL directly
+    await executeSave(driveUrl, [], previewBtn);
   };
 
-  saveBox.append(driveLabel, linksLabel, el('div', undefined, 'p4controls'), saveStat);
-  saveBox.querySelector('.p4controls').append(saveBtn);
+  const ctrlBar = el('div', undefined, 'p4controls');
+  ctrlBar.append(previewBtn);
+  saveBox.append(driveLabel, linksLabel, ctrlBar, stagingPanel, saveStat);
 
-  body.append(intro, statusLine, aiGrid, promptLabel, promptTools, saveBox);
+  body.append(intro, stdStrip, statusLine, aiGrid, promptLabel, promptTools, saveBox);
   if (!dlg.open) dlg.showModal();
   await copyPromptNow();
 }
