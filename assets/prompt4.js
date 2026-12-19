@@ -17,6 +17,7 @@ import {mountCompiledLayerCss,ensureLayerActionCaptureInstalled,applyStructuralO
 import {renderDynamicAnchorInto} from '../src/utils/MediaZoneRuntime.js';
 import {loadVisualEditor} from '../src/utils/lazyVendor.js';
 import {buildCanonicalProductUrl,parseDeepLinkHash,extractTicketTypesFromProduct,ticketRequiresChildHeight,buildTicketInquiryMessage,buildTicketSystemDraft} from '../src/utils/ProductShareLinks.js';
+import {dedupePhotoUrls} from '../src/utils/HotelPhotoStandards.js';
 
 const __bootDeepLink=parseDeepLinkHash(location.hash);
 if(__bootDeepLink)savePendingDeepLink(__bootDeepLink);
@@ -1325,7 +1326,7 @@ function openDesignStudio(initialTab='landtours', extraOpts={}){
   adminEmail:fbUserState.email||'',
   onCopy:text=>copy(text),
   onOpenVisualEditor:()=>{closeAdminFloatingModals();openVisualEditor({preserveCurrentView:true});},
-  onOpenAiPhotoHelper:({hotel,currentCount,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl),
+  onOpenAiPhotoHelper:({hotel,currentCount,currentPhotos,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl,currentPhotos),
   getAdminToken:fbUserState.getToken,
   onUpdated:next=>{
    siteContent=next;
@@ -1335,11 +1336,13 @@ function openDesignStudio(initialTab='landtours', extraOpts={}){
  });
 }
 
-function openAiPhotoHelperForHotel(hotel, currentCount = 0, existingAlbumUrl = ''){
+function openAiPhotoHelperForHotel(hotel, currentCount = 0, existingAlbumUrl = '', currentPhotos = []){
  if(!canManagePhotos()||!hotel)return;
+ const normalizedCurrent=Array.isArray(currentPhotos)?currentPhotos.filter(Boolean):[];
  openAiPhotoModal({
   hotel,
   currentCount,
+  currentPhotos:normalizedCurrent,
   existingAlbumUrl,
   onCopy:text=>copy(text),
   onSavePhotos:async({hotel:h,driveUrl,photoUrls})=>{
@@ -1349,22 +1352,31 @@ function openAiPhotoHelperForHotel(hotel, currentCount = 0, existingAlbumUrl = '
    if(Array.isArray(photoUrls)&&photoUrls.length){
     siteContent.design ||= {heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{}};
     siteContent.design.hotelMedia ||= {};
-    const prevHm=siteContent.design.hotelMedia[h.id]||{thumbnail:'',gallery:[],videoUrl:'',bestSeller:false,isNew:false,stopNote:''};
-    const nextGallery=Array.isArray(prevHm.gallery)?[...prevHm.gallery]:[];
-    for(const u of photoUrls){
-     const nu=normalizeMediaUrl(u)||u;
-     if(nu&&!nextGallery.includes(nu))nextGallery.push(nu);
-    }
-    const nextThumb=prevHm.thumbnail||nextGallery[0]||'';
+    const prevHm=siteContent.design.hotelMedia[h.id]||{thumbnail:'',gallery:[],orderedUrls:[],videoUrl:'',bestSeller:false,isNew:false,stopNote:''};
+    const proposedUrls=dedupePhotoUrls(photoUrls.map(u=>normalizeMediaUrl(u)||u).filter(Boolean));
+    const prevOrdered=Array.isArray(prevHm.orderedUrls)?prevHm.orderedUrls:[];
+    const prevGallery=Array.isArray(prevHm.gallery)?prevHm.gallery:[];
+    const currentPhotoUrls=normalizedCurrent.map(x=>typeof x==='string'?x:(x?.url||x?.thumb||'')).map(u=>normalizeMediaUrl(u)||u).filter(Boolean);
+    const nextOrdered=dedupePhotoUrls([...proposedUrls,...prevOrdered,...currentPhotoUrls,...prevGallery]);
+    const nextGallery=dedupePhotoUrls([...prevGallery,...proposedUrls]);
+    const nextThumb=nextOrdered[0]||prevHm.thumbnail||nextGallery[0]||'';
+    const entryPatch={
+     orderedUrls:nextOrdered,
+     gallery:nextGallery,
+     thumbnail:nextThumb,
+     photoOrderUpdatedAt:new Date().toISOString()
+    };
     try{
-     const patched=await fsClient.patchHotelMediaEntry(h.id,{gallery:nextGallery,thumbnail:nextThumb},tok);
+     const patched=await fsClient.patchHotelMediaEntry(h.id,entryPatch,tok);
      if(patched?.design)siteContent={...siteContent,design:patched.design};
-     else siteContent.design.hotelMedia[h.id]={...prevHm,gallery:nextGallery,thumbnail:nextThumb};
+     else siteContent.design.hotelMedia[h.id]={...prevHm,...entryPatch};
     }catch(err){
      if(err?.status===403)throw Object.assign(Error('Tài khoản Sales chỉ được đề xuất ảnh; vui lòng liên hệ Phòng Sản phẩm hoặc Quản trị viên để lưu ảnh lên Web.'),{status:403});
      throw err;
     }
-    savedParts.push(`${photoUrls.length} ảnh trực tiếp lên Web`);
+    const listHit=list.find(x=>x.id===h.id);
+    if(listHit&&nextThumb)listHit.thumbnail=nextThumb;
+    savedParts.push(`${proposedUrls.length} ảnh trực tiếp lên Web (ưu tiên #1–#5)`);
    }
    if(driveUrl){
     const vk=source?.vaultKey;
@@ -1394,6 +1406,7 @@ function openAiPhotoHelperForHotel(hotel, currentCount = 0, existingAlbumUrl = '
    }
    benchmarkHub?.clearCache();
    benchmarkHub?.setData({hotels:list,siteContent});
+   try{await refresh({force:true});}catch(_){}
    return {ok:true,message:'Đã lưu thành công: '+savedParts.join(' · ')};
   }
  });
@@ -1932,7 +1945,7 @@ function renderDirectory(special,direct=false){
   if(kinds.length){
    for(const k of kinds)card.append(button(names[k]??k,()=>{go('hub',h.id,null,{from:'voucher'});}));
   }else{
-   card.append(button('Commit / Voucher',()=>{go('hub',h.id,null,{from:'voucher'});}));
+   card.append(button('Xem bảng giá',()=>{go('hub',h.id,null,{from:'voucher'});}));
   }
   box.append(card);
  }
@@ -2152,7 +2165,7 @@ function ensureBenchmarkHubInstance(){
    const tok=await fbUserState.getToken();
    return tok?fsClient.fetchPilotAllotment(id,tok):null;
   },
-  onOpenAiPhotoHelper:({hotel,currentCount,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl),
+  onOpenAiPhotoHelper:({hotel,currentCount,currentPhotos,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl,currentPhotos),
   onManageHotelPhoto:async payload=>{
    const tok=await fbUserState.getToken();
    if(!tok)throw Error('Vui lòng đăng nhập lại bằng tài khoản quản trị hoặc nhân sự được cấp quyền.');

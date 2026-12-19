@@ -1,5 +1,5 @@
 const APP_ROOT=new URL('../',import.meta.url);
-const APP_VERSION='6.6.0';
+const APP_VERSION='6.7.0';
 const dismissedKey='ctv-pwa-install-pill-dismissed-until';
 const DISMISS_TTL_MS=14*24*3600*1000;
 const ios=/iPad|iPhone|iPod/i.test(navigator.userAgent)||(/Mac/i.test(navigator.platform||'')&&navigator.maxTouchPoints>1);
@@ -195,7 +195,15 @@ async function checkAppVersion(){
   }catch(_){}
   finally{versionCheckInFlight=false;}
 }
-const onReady=()=>{wireInstallUi();showBanner();checkAppVersion();};
+function renderVersionBadge(){
+  if(!document.body||document.getElementById('tt-app-version-badge'))return;
+  const badge=element('div','v'+APP_VERSION,'tt-app-version-badge');
+  badge.id='tt-app-version-badge';
+  badge.setAttribute('data-app-version',APP_VERSION);
+  badge.setAttribute('aria-label','Phiên bản hệ thống v'+APP_VERSION);
+  document.body.append(badge);
+}
+const onReady=()=>{renderVersionBadge();wireInstallUi();showBanner();checkAppVersion();};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',onReady,{once:true});
 else onReady();
 window.addEventListener('pageshow',()=>{checkAppVersion();});

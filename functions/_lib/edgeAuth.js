@@ -608,7 +608,7 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
         mode: 'bearer',
         uid: verified.uid,
         email: verified.email,
-        group: verified.role,
+        group: verified.isSuperAdmin ? 'super_admin' : verified.role,
         approved: true,
         approvalStatus: verified.approvalStatus || 'APPROVED'
       };

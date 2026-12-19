@@ -145,7 +145,9 @@ export function dedupePhotoUrls(urls = []) {
   const out = [];
   const seen = new Set();
   for (const item of (Array.isArray(urls) ? urls : [])) {
-    const raw = String(item || '').trim();
+    const raw = typeof item === 'string'
+      ? item.trim()
+      : (item && typeof item === 'object' ? String(item.url || item.thumb || '').trim() : '');
     if (!raw) continue;
     const norm = normalizeMediaUrl(raw) || raw;
     const key = canonicalPhotoDedupeKey(norm);
