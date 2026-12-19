@@ -1,6 +1,6 @@
 /* TimesTravelCTV v3.0 | Thiết kế giao diện, Soạn bài Landtour/Tour, Duyệt CTV & Đơn hàng, Kết nối mọi AI & Email, và Phân quyền Nhân sự (5 vai trò / 10 quyền).
  * Chuẩn giao diện chữ thuần — 0 icon emoji. */
-import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, DEFAULT_PUBLIC_SIGNUP_CODE, STAFF_ROLES, STAFF_ROLE_LABELS, ADMIN_PERMISSIONS, DEFAULT_THEME, DEFAULT_INCENTIVES, defaultAdminPermissions, defaultPermsForRole } from '../FirestoreCatalog.js';
+import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, DEFAULT_PUBLIC_SIGNUP_CODE, STAFF_ROLES, STAFF_ROLE_LABELS, ADMIN_PERMISSIONS, DEFAULT_THEME, DEFAULT_INCENTIVES, defaultAdminPermissions, defaultPermsForRole, DEFAULT_COMPANY_DIRECTORY, getPortalStaffDirectoryV68 } from '../FirestoreCatalog.js';
 import { renderLandtourEditor } from './LandtourEditor.js';
 import { compressAndUploadMedia } from '../utils/MediaUploader.js';
 import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
@@ -117,6 +117,7 @@ export function renderDesignStudio(container, ctx) {
     ['landtours', 'Viết bài Landtour / Tour', can('write_content')],
     ['tickets', 'Vé vui chơi', can('write_content') || can('inventory_flights')],
     ['incentives', 'Thưởng CTV & Mốc đêm', can('deals_stopsales') || can('manage_ctv_vouchers')],
+    ['loyalty', 'Điểm thưởng, Sales & CTVAdmin', isSuper || can('manage_ctv_vouchers')],
     ['ctv_orders', 'Duyệt CTV & Đơn hàng', can('approve_ctv') || can('manage_requests') || ctx.staffRole === 'sales'],
     ['deals', 'Khuyến mãi & Stop Sales', can('deals_stopsales')],
     ['hotels', 'Ảnh & Video Khách sạn', can('design_media')],
@@ -1119,10 +1120,20 @@ export function renderDesignStudio(container, ctx) {
 
     // Section 1: CTV Invite Codes & CTV Account Approval (for approve_ctv / isSuperAdmin — Mục 1 Thẻ 8)
     if (can('approve_ctv')) {
-      const salesChoices = [
-        { email: SUPER_ADMIN_EMAIL, name: 'Quản trị viên tối cao (' + SUPER_ADMIN_EMAIL + ')' },
-        ...(state.adminsList || []).map(a => ({ email: a.email, name: `${a.name || a.email} · ${STAFF_ROLE_LABELS[a.staffRole] || 'Sales'}` }))
-      ];
+      const dir7 = getPortalStaffDirectoryV68(ctx.siteContent?.directory?.staff || DEFAULT_COMPANY_DIRECTORY.staff);
+      const salesChoicesMap = new Map();
+      salesChoicesMap.set(SUPER_ADMIN_EMAIL, { email: SUPER_ADMIN_EMAIL, name: 'Quản trị viên tối cao (' + SUPER_ADMIN_EMAIL + ')' });
+      for (const s of dir7) {
+        if (s.email && s.portalGroupKey === 'sales' && !salesChoicesMap.has(s.email)) {
+          salesChoicesMap.set(s.email, { email: s.email, name: `${s.name}${s.staffCode ? ' [' + s.staffCode + ']' : ''} · ${s.role || 'Sales'}` });
+        }
+      }
+      for (const a of (state.adminsList || [])) {
+        if (a.email && !salesChoicesMap.has(a.email)) {
+          salesChoicesMap.set(a.email, { email: a.email, name: `${a.name || a.email} · ${STAFF_ROLE_LABELS[a.staffRole] || 'Sales'}` });
+        }
+      }
+      const salesChoices = Array.from(salesChoicesMap.values());
 
       // 1A. Personal CTV Invite Code Manager (catalog.saveCtvInviteCode / catalog.listCtvInviteCodes)
       const inviteBox = el('article', undefined, 'tt-admin-card ds-ctv-invite-box');
@@ -1617,12 +1628,39 @@ export function renderDesignStudio(container, ctx) {
     return box;
   }
 
+  /* TAB: ĐIỂM THƯỞNG CTV, MỐC SALES & CTVADMIN (LAZY-LOADED 0 KB CHO CTV!) */
+  function renderLoyaltyTab() {
+    const host = el('div', undefined, 'ds-loyalty-host');
+    host.append(el('p', 'Đang tải bảng quản trị Điểm thưởng, Mốc Sales & CTVAdmin…', 'p4note'));
+    (async () => {
+      try {
+        const mod = await import('./LoyaltyAdminPanel.js');
+        if (state.tab !== 'loyalty') return;
+        if (typeof mod?.renderLoyaltyAdminPanel === 'function') {
+          mod.renderLoyaltyAdminPanel(host, {
+            ...ctx,
+            isSuperAdmin: isSuper,
+            permissions: perms
+          });
+        } else {
+          host.replaceChildren(el('p', 'Không tìm thấy mô-đun quản trị điểm thưởng.', 'p4note'));
+        }
+      } catch (err) {
+        if (state.tab === 'loyalty') {
+          host.replaceChildren(el('p', 'Chưa tải được bảng Điểm thưởng: ' + (err?.message || 'Lỗi kết nối.'), 'p4note'));
+        }
+      }
+    })();
+    return host;
+  }
+
   function draw() {
     drawTabs();
     body.replaceChildren(
       state.tab === 'landtours' ? renderLandtoursTab()
         : state.tab === 'tickets' ? renderTicketsTab()
         : state.tab === 'incentives' ? renderIncentivesTab()
+        : state.tab === 'loyalty' ? renderLoyaltyTab()
         : state.tab === 'ctv_orders' ? renderCtvOrdersTab()
         : state.tab === 'deals' ? renderDealsTab()
         : state.tab === 'hotels' ? renderHotelMediaTab()

@@ -4065,3 +4065,752 @@ body.tt-quiet-luxury [data-slide-slug="tri-an-cuoi-nam"] .tt-slide-overlay > p,
   .tt-pm-prev-grid{grid-template-columns:1fr}
   .tt-ai-staging-cols{grid-template-columns:1fr}
 }
+
+/* =====================================================================
+ * v6.8.0 (Wave 1D): Hyatt Banner, DateRangePicker, CurrencyMarkupInput,
+ * Tickets Catalog & High-Contrast Table, Compact Stay Cards, Mobile Meliá Ba Vì,
+ * CTV Header Bar, Roleplay Banner & Loyalty Wallet/Admin Panel (0 Emoji, 0 CDN)
+ * ===================================================================== */
+
+.sr-only{
+  position:absolute !important;
+  width:1px !important;
+  height:1px !important;
+  padding:0 !important;
+  margin:-1px !important;
+  overflow:hidden !important;
+  clip:rect(0,0,0,0) !important;
+  white-space:nowrap !important;
+  border:0 !important;
+}
+
+/* Mục 3: Hyatt Regency Hạ Long Bay — White Heading, Gold Shimmer Subline, Clear Left Arrow */
+body.tt-quiet-luxury .tt-slide.tt-slide-hyatt h2,
+body.tt-quiet-luxury .tt-slide-hyatt h2,
+body.tt-quiet-luxury .tt-slide-hyatt .tt-hyatt-heading,
+body.tt-quiet-luxury [data-slide-slug="hyatt-regency-ha-long-bay"] h2,
+body.tt-quiet-luxury [data-slide-slug="hyatt-regency-ha-long-bay"] .tt-hyatt-heading,
+.tt-slide-hyatt h2,
+.tt-slide-hyatt .tt-hyatt-heading,
+[data-slide-slug="hyatt-regency-ha-long-bay"] h2,
+[data-slide-slug="hyatt-regency-ha-long-bay"] .tt-hyatt-heading{
+  color:#FFFFFF !important;
+  -webkit-text-fill-color:#FFFFFF !important;
+  text-shadow:0 2px 10px rgba(0,0,0,0.42);
+}
+body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-hyatt-gold-line,
+body.tt-quiet-luxury .tt-slide-hyatt .tt-hyatt-gold-line,
+body.tt-quiet-luxury [data-slide-slug="hyatt-regency-ha-long-bay"] .tt-hyatt-gold-line,
+.tt-slide-hyatt .tt-hyatt-gold-line,
+[data-slide-slug="hyatt-regency-ha-long-bay"] .tt-hyatt-gold-line{
+  color:#FFE082;
+  background:linear-gradient(135deg,#FFF4BD 0%,#FFD54F 36%,#FFF8DC 54%,#F4B03E 84%,#FFE082 100%);
+  -webkit-background-clip:text;
+  background-clip:text;
+  -webkit-text-fill-color:transparent;
+  filter:drop-shadow(0 1px 2px rgba(92,45,12,0.5));
+  font-weight:750;
+}
+body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
+.tt-slide-hyatt .tt-slide-overlay,
+[data-slide-slug="hyatt-regency-ha-long-bay"] .tt-slide-overlay{
+  padding-left:clamp(3.35rem,6.5vw,4.85rem) !important;
+  padding-right:clamp(3.1rem,5.5vw,4.2rem) !important;
+}
+@media (max-width:640px){
+  body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
+  .tt-slide-hyatt .tt-slide-overlay,
+  [data-slide-slug="hyatt-regency-ha-long-bay"] .tt-slide-overlay{
+    padding-left:3.15rem !important;
+    padding-right:2.85rem !important;
+  }
+}
+
+/* Mục 1: Single-Box DateRangePicker (.tt-drp) */
+.tt-drp{position:relative;display:block;width:100%}
+.tt-drp-trigger{
+  width:100%;
+  min-height:42px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:.5rem;
+  padding:.52rem .78rem;
+  border:1.5px solid #CBD5E1;
+  border-radius:.68rem;
+  background:#FFFFFF;
+  color:#0F172A;
+  font:inherit;
+  font-size:.9rem;
+  font-weight:650;
+  text-align:left;
+  cursor:pointer;
+  transition:border-color .15s ease,box-shadow .15s ease;
+}
+.tt-drp-trigger:hover{border-color:#133C31}
+.tt-drp-trigger[aria-expanded="true"]{
+  border-color:#133C31;
+  box-shadow:0 0 0 3px rgba(19,60,49,0.14);
+}
+.tt-drp-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tt-drp-popover{
+  position:absolute;
+  top:calc(100% + 6px);
+  left:0;
+  z-index:1200;
+  width:min(620px,calc(100vw - 24px));
+  background:#FFFFFF;
+  border:1px solid #CBD5E1;
+  border-radius:14px;
+  box-shadow:0 18px 40px rgba(15,23,42,0.18);
+  padding:.72rem .8rem;
+  box-sizing:border-box;
+}
+.tt-drp-popover.is-mobile{
+  position:fixed;
+  inset:auto 8px 10px 8px;
+  width:auto;
+  max-height:78vh;
+  display:flex;
+  flex-direction:column;
+  z-index:9980;
+}
+.tt-drp-header{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:.5rem;
+  margin-bottom:.55rem;
+}
+.tt-drp-nav{
+  width:34px;
+  height:34px;
+  border-radius:8px;
+  border:1px solid #CBD5E1;
+  background:#F8FAFC;
+  color:#133C31;
+  font-size:1.15rem;
+  font-weight:750;
+  cursor:pointer;
+}
+.tt-drp-nav:hover{background:#EAF3EF}
+.tt-drp-hint{
+  flex:1;
+  text-align:center;
+  font-size:.82rem;
+  font-weight:700;
+  color:#133C31;
+}
+.tt-drp-months{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:.85rem;
+}
+.tt-drp-months.is-vertical{
+  grid-template-columns:1fr;
+  overflow-y:auto;
+  max-height:56vh;
+  padding-right:.2rem;
+}
+.tt-drp-month-title{
+  text-align:center;
+  font-size:.84rem;
+  font-weight:750;
+  color:#0F172A;
+  margin-bottom:.38rem;
+}
+.tt-drp-weekdays,
+.tt-drp-grid{
+  display:grid;
+  grid-template-columns:repeat(7,minmax(0,1fr));
+  gap:2px;
+}
+.tt-drp-weekdays span{
+  text-align:center;
+  font-size:.7rem;
+  font-weight:700;
+  color:#64748B;
+  padding:.18rem 0;
+}
+.tt-drp-day{
+  min-height:34px;
+  border:0;
+  border-radius:8px;
+  background:transparent;
+  color:#0F172A;
+  font:inherit;
+  font-size:.82rem;
+  font-weight:600;
+  cursor:pointer;
+}
+.tt-drp-day:hover:not(:disabled){background:#E7F2ED;color:#133C31}
+.tt-drp-day.is-disabled{color:#CBD5E1;cursor:not-allowed}
+.tt-drp-day.is-in-range{background:#DFEFE8;color:#133C31;border-radius:4px}
+.tt-drp-day.is-start,
+.tt-drp-day.is-end{background:#133C31;color:#FFFFFF;font-weight:750}
+.tt-drp-footer{
+  display:flex;
+  justify-content:flex-end;
+  margin-top:.55rem;
+  padding-top:.45rem;
+  border-top:1px solid #E2E8F0;
+}
+.tt-drp-cancel{
+  padding:.34rem .78rem;
+  border-radius:8px;
+  border:1px solid #CBD5E1;
+  background:#FFFFFF;
+  color:#334155;
+  font:inherit;
+  font-size:.8rem;
+  font-weight:700;
+  cursor:pointer;
+}
+
+/* Mục 9: Unified CurrencyMarkupInput (.tt-cmi) */
+.tt-cmi{position:relative;display:inline-block;width:100%;max-width:240px}
+.tt-cmi-field{
+  display:flex;
+  align-items:stretch;
+  border:1.5px solid #CBD5E1;
+  border-radius:.62rem;
+  background:#FFFFFF;
+  overflow:hidden;
+}
+.tt-cmi-field:focus-within{
+  border-color:#133C31;
+  box-shadow:0 0 0 3px rgba(19,60,49,0.12);
+}
+.tt-cmi-input{
+  flex:1;
+  min-width:0;
+  border:0 !important;
+  outline:0 !important;
+  box-shadow:none !important;
+  padding:.42rem .62rem;
+  font:inherit;
+  font-size:.88rem;
+  font-weight:750;
+  color:#133C31;
+  font-variant-numeric:tabular-nums;
+  background:transparent;
+}
+.tt-cmi-steppers{
+  display:flex;
+  flex-direction:column;
+  border-left:1px solid #DCE4E0;
+  background:#F8FAF9;
+  width:28px;
+  flex:none;
+}
+.tt-cmi-step{
+  flex:1;
+  border:0;
+  background:transparent;
+  color:#133C31;
+  font-size:.6rem;
+  line-height:1;
+  padding:0;
+  cursor:pointer;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+}
+.tt-cmi-step:first-child{border-bottom:1px solid #DCE4E0}
+.tt-cmi-step:hover:not(:disabled){background:#E5F0EB}
+.tt-cmi-step:disabled{opacity:.35;cursor:not-allowed}
+.tt-cmi-menu{
+  position:absolute;
+  top:calc(100% + 4px);
+  left:0;
+  right:0;
+  z-index:1100;
+  background:#FFFFFF;
+  border:1px solid #CBD5E1;
+  border-radius:10px;
+  box-shadow:0 12px 26px rgba(15,23,42,0.14);
+  padding:.25rem;
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+}
+.tt-cmi-option{
+  width:100%;
+  text-align:left;
+  border:0;
+  border-radius:7px;
+  padding:.36rem .58rem;
+  background:transparent;
+  color:#0F172A;
+  font:inherit;
+  font-size:.84rem;
+  font-weight:650;
+  font-variant-numeric:tabular-nums;
+  cursor:pointer;
+}
+.tt-cmi-option:hover{background:#EEF5F2}
+.tt-cmi-option.is-selected{background:#133C31;color:#FFFFFF}
+
+/* Mục 2, 5, 17: Tickets Catalog Toolbar, Non-Overlapping Badges & High-Contrast Table */
+.tt-ticket-toolbar{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.5rem;
+  margin-bottom:.75rem;
+}
+.tt-ticket-search-input{
+  flex:1 1 220px;
+  min-height:40px;
+  padding:.48rem .78rem;
+  border:1.5px solid #CBD5E1;
+  border-radius:.68rem;
+  background:#FFFFFF;
+  color:#0F172A;
+  font:inherit;
+  font-size:.88rem;
+}
+.tt-ticket-cat-wrap{position:relative;flex:none}
+.tt-ticket-cat-btn{
+  min-height:40px;
+  padding:.46rem .85rem;
+  white-space:nowrap;
+  font-weight:750;
+}
+.tt-ticket-cat-dropdown{
+  position:absolute;
+  top:calc(100% + 6px);
+  right:0;
+  z-index:1150;
+  width:min(320px,calc(100vw - 24px));
+  background:#FFFFFF;
+  border:1px solid #CBD5E1;
+  border-radius:12px;
+  box-shadow:0 16px 36px rgba(15,23,42,0.18);
+  padding:.6rem;
+  display:flex;
+  flex-direction:column;
+  gap:.45rem;
+}
+.tt-ticket-cat-sheet{
+  position:fixed;
+  inset:auto 0 0 0;
+  z-index:9980;
+  background:#FFFFFF;
+  border-radius:16px 16px 0 0;
+  box-shadow:0 -12px 36px rgba(15,23,42,0.28);
+  padding:.85rem .9rem 1.2rem;
+  max-height:76vh;
+  display:flex;
+  flex-direction:column;
+  gap:.55rem;
+}
+.tt-ticket-cat-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:.5rem;
+}
+.tt-ticket-cat-filter{
+  width:100%;
+  min-height:36px;
+  padding:.38rem .65rem;
+  border:1px solid #CBD5E1;
+  border-radius:8px;
+  font:inherit;
+  font-size:.84rem;
+  box-sizing:border-box;
+}
+.tt-ticket-cat-list{
+  display:flex;
+  flex-direction:column;
+  gap:.25rem;
+  overflow-y:auto;
+  max-height:46vh;
+}
+.tt-ticket-cat-item{
+  width:100%;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:.5rem;
+  padding:.48rem .65rem;
+  border:1px solid transparent;
+  border-radius:8px;
+  background:#F8FAFC;
+  color:#0F172A;
+  font:inherit;
+  font-size:.84rem;
+  font-weight:650;
+  cursor:pointer;
+  text-align:left;
+}
+.tt-ticket-cat-item:hover{background:#EAF3EF;border-color:#B7D4C8}
+.tt-ticket-cat-item.active{background:#133C31;color:#FFFFFF}
+.tt-ticket-cat-count{
+  font-size:.76rem;
+  font-weight:750;
+  padding:.12rem .45rem;
+  border-radius:999px;
+  background:rgba(15,23,42,0.08);
+}
+.tt-ticket-cat-item.active .tt-ticket-cat-count{background:rgba(255,255,255,0.22);color:#FFFFFF}
+.tt-ticket-badge-row{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.35rem;
+  margin-bottom:.38rem;
+}
+.tt-ticket-pill-dest,
+.tt-ticket-pill-brand{
+  position:static !important;
+  display:inline-flex;
+  align-items:center;
+  padding:.18rem .56rem;
+  border-radius:999px;
+  font-size:.74rem;
+  font-weight:750;
+  line-height:1.25;
+}
+.tt-ticket-pill-dest{background:#EDF4F0;color:#133C31;border:1px solid #C8DDD4}
+.tt-ticket-pill-brand{background:#FEF3C7;color:#92400E;border:1px solid #FDE68A}
+.tt-ticket-tbl-v68 thead th,
+.tt-ticket-tbl-v68 thead th.tt-ticket-col-type{
+  background:#EEF5F1 !important;
+  color:#133C31 !important;
+  border-bottom:2px solid #B7D4C8 !important;
+  font-weight:750 !important;
+  font-size:.82rem;
+}
+.tt-ticket-tbl-v68 tbody td{
+  color:#0F172A;
+  vertical-align:top;
+}
+.tt-ticket-cond-text{
+  display:block;
+  margin-top:.18rem;
+  font-size:.76rem;
+  color:#475569;
+  line-height:1.35;
+}
+.tt-ticket-notes-box{
+  margin-top:.65rem;
+  padding:.62rem .78rem;
+  border-radius:10px;
+  background:#F8FAF8;
+  border:1px solid #D8E2DC;
+  font-size:.82rem;
+  color:#1E293B;
+}
+.tt-ticket-notes-box ul{margin:.3rem 0 0;padding-left:1.15rem}
+
+/* Mục 7: Compact Stay Quote Cards (.tt-stay-card-v68) */
+.tt-stay-card-v68{
+  display:flex;
+  flex-direction:column;
+  gap:.55rem;
+  padding:.78rem .88rem;
+  border:1px solid #D8E2DC;
+  border-radius:14px;
+  background:#FFFFFF;
+  box-shadow:0 2px 10px rgba(15,23,42,0.04);
+}
+.tt-stay-card-top{
+  display:grid;
+  grid-template-columns:82px minmax(0,1fr) auto;
+  gap:.75rem;
+  align-items:center;
+}
+.tt-stay-thumb{
+  width:82px;
+  height:72px;
+  border-radius:10px;
+  object-fit:cover;
+  background:#E2E8F0;
+  display:block;
+}
+.tt-stay-main{min-width:0;display:flex;flex-direction:column;gap:.18rem}
+.tt-stay-title{margin:0;font-size:.96rem;font-weight:750;color:#0F172A;line-height:1.28}
+.tt-stay-meta{font-size:.79rem;color:#475569}
+.tt-stay-room{font-size:.82rem;font-weight:650;color:#133C31}
+.tt-stay-price-col{
+  display:flex;
+  flex-direction:column;
+  align-items:flex-end;
+  gap:.22rem;
+  min-width:155px;
+}
+.tt-stay-total-amt{
+  font-size:1.12rem;
+  font-weight:800;
+  color:#A95C42;
+  font-variant-numeric:tabular-nums;
+  line-height:1.15;
+}
+.tt-stay-nights-badge{
+  display:inline-block;
+  padding:.14rem .5rem;
+  border-radius:999px;
+  background:#EEF5F2;
+  color:#133C31;
+  font-size:.74rem;
+  font-weight:750;
+}
+.tt-stay-no-rate-pill{
+  display:inline-block;
+  padding:.26rem .62rem;
+  border-radius:8px;
+  background:#FEF3C7;
+  color:#92400E;
+  font-size:.8rem;
+  font-weight:750;
+}
+.tt-stay-card-actions{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:.5rem;
+  padding-top:.45rem;
+  border-top:1px solid #EEF2F0;
+}
+.tt-stay-details-v68{
+  margin-top:.35rem;
+  padding:.65rem .75rem;
+  border-radius:10px;
+  background:#F8FAF9;
+  border:1px solid #E2ECE7;
+  font-size:.83rem;
+}
+@media (max-width:768px){
+  .tt-stay-card-top{
+    grid-template-columns:68px minmax(0,1fr);
+    align-items:start;
+  }
+  .tt-stay-thumb{width:68px;height:62px}
+  .tt-stay-price-col{
+    grid-column:1 / -1;
+    flex-direction:row;
+    align-items:center;
+    justify-content:space-between;
+    width:100%;
+    min-width:0;
+    padding-top:.35rem;
+    border-top:1px dashed #E2E8F0;
+  }
+  .tt-stay-card-actions{flex-direction:column;align-items:stretch}
+  .tt-stay-card-actions .action{width:100%;justify-content:center}
+}
+
+/* Mục 10: Mobile Meliá Ba Vì Compact Action Bar & Right-Anchored More Menu */
+.tt-more-menu-right{
+  right:0 !important;
+  left:auto !important;
+  max-width:calc(100vw - 24px);
+  box-sizing:border-box;
+}
+@media (max-width:768px){
+  .tt-quick-compact{
+    display:flex !important;
+    flex-wrap:nowrap !important;
+    align-items:center !important;
+    gap:.42rem !important;
+  }
+  .tt-btn-ask-compact{
+    flex:0 1 auto !important;
+    width:auto !important;
+    min-height:42px;
+    padding:.44rem .72rem !important;
+    white-space:nowrap !important;
+    font-size:.84rem !important;
+  }
+  .tt-quick-compact .tt-more-wrap{
+    flex:1 1 auto;
+    min-width:0;
+    position:relative;
+  }
+  .tt-quick-compact .tt-more-sum{
+    width:100%;
+    min-height:42px;
+    padding:.44rem .72rem;
+    justify-content:center;
+    white-space:nowrap;
+  }
+  .tt-more-menu.tt-more-menu-right{
+    right:0 !important;
+    left:auto !important;
+    min-width:210px;
+    max-width:calc(100vw - 24px);
+  }
+}
+
+/* Mục 20: Roleplay Banner, CTV Header Bar (Đơn hàng | Chuông | X điểm · Hạng), Wallet & Admin Panel */
+.tt-roleplay-banner{
+  position:sticky;
+  top:0;
+  z-index:10100;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:.5rem;
+  padding:.48rem .9rem;
+  background:#7C2D12;
+  color:#FFFBEB;
+  border-bottom:2px solid #F59E0B;
+  font-size:.84rem;
+}
+.tt-roleplay-banner[hidden]{display:none !important}
+.tt-roleplay-exit-btn{
+  padding:.3rem .75rem;
+  border-radius:999px;
+  border:1px solid #FDE68A;
+  background:#FFFBEB;
+  color:#7C2D12;
+  font:inherit;
+  font-size:.8rem;
+  font-weight:750;
+  cursor:pointer;
+}
+.tt-ctv-header-bar{
+  display:inline-flex;
+  align-items:center;
+  gap:.38rem;
+  padding:.22rem .42rem;
+  border-radius:999px;
+  background:rgba(255,255,255,0.14);
+  border:1px solid rgba(255,255,255,0.28);
+  position:relative;
+}
+.tt-ctv-header-bar[hidden]{display:none !important}
+.tt-hdr-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:.28rem;
+  min-height:32px;
+  padding:.22rem .62rem;
+  border-radius:999px;
+  border:1px solid rgba(255,255,255,0.28);
+  background:rgba(255,255,255,0.12);
+  color:#FFFFFF;
+  font:inherit;
+  font-size:.78rem;
+  font-weight:700;
+  white-space:nowrap;
+  cursor:pointer;
+}
+.tt-hdr-chip:hover{background:rgba(255,255,255,0.24)}
+.tt-hdr-bell-wrap{position:relative;display:inline-flex;align-items:center}
+.tt-hdr-bell-btn{padding:.22rem .54rem}
+.tt-hdr-noti-badge{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:18px;
+  height:18px;
+  padding:0 5px;
+  border-radius:999px;
+  background:#DC2626;
+  color:#FFFFFF;
+  font-size:.68rem;
+  font-weight:800;
+}
+.tt-hdr-noti-badge[hidden]{display:none !important}
+.tt-hdr-noti-pop{
+  position:absolute;
+  top:calc(100% + 8px);
+  right:0;
+  z-index:1300;
+  width:min(340px,calc(100vw - 20px));
+  background:#FFFFFF;
+  color:#0F172A;
+  border:1px solid #CBD5E1;
+  border-radius:12px;
+  box-shadow:0 16px 38px rgba(15,23,42,0.22);
+  padding:.65rem .72rem;
+}
+.tt-hdr-noti-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:.5rem;
+  padding-bottom:.42rem;
+  border-bottom:1px solid #E2E8F0;
+  margin-bottom:.42rem;
+}
+.tt-hdr-noti-list{
+  display:flex;
+  flex-direction:column;
+  gap:.35rem;
+  max-height:280px;
+  overflow-y:auto;
+}
+.tt-hdr-noti-item{
+  padding:.42rem .52rem;
+  border-radius:8px;
+  background:#F8FAFC;
+  border:1px solid #E2E8F0;
+  font-size:.8rem;
+}
+.tt-hdr-noti-item.unread{background:#ECFDF5;border-color:#A7F3D0}
+@media (max-width:768px){
+  .tt-ctv-header-bar{
+    flex-wrap:wrap;
+    border-radius:12px;
+    padding:.22rem .32rem;
+    gap:.26rem;
+  }
+  .tt-hdr-chip{
+    font-size:.73rem;
+    padding:.2rem .48rem;
+    min-height:30px;
+  }
+}
+
+.tt-loyalty-wallet{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(175px,1fr));
+  gap:.65rem;
+  margin:.65rem 0;
+}
+.tt-loyalty-kpi{
+  padding:.72rem .82rem;
+  border-radius:12px;
+  border:1px solid #D8E2DC;
+  background:#F8FAF9;
+  display:flex;
+  flex-direction:column;
+  gap:.2rem;
+}
+.tt-loyalty-kpi strong{font-size:1.08rem;color:#133C31;font-variant-numeric:tabular-nums}
+.tt-loyalty-debt-note{
+  padding:.58rem .78rem;
+  border-radius:10px;
+  background:#FEF2F2;
+  border:1px solid #FECACA;
+  color:#991B1B;
+  font-size:.83rem;
+  font-weight:650;
+  margin:.5rem 0;
+}
+.tt-la-section{
+  border:1px solid #D8E2DC;
+  border-radius:12px;
+  padding:.82rem .92rem;
+  background:#FFFFFF;
+  margin-bottom:.85rem;
+}
+.tt-la-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+  gap:.65rem;
+}
+.tt-la-toolbar{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:.55rem;
+  margin-bottom:.65rem;
+}
