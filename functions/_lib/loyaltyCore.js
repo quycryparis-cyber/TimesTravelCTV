@@ -84,8 +84,10 @@ export async function creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
   let usablePoints = Math.max(0, Number(rewardData.usablePoints) || 0);
   let tierPoints = Math.max(0, Number(rewardData.tierPoints) || 0);
   let pointDebt = Math.max(0, Number(rewardData.pointDebt) || 0);
-  let verifiedNights = Math.max(0, Number(rewardData.verifiedNights) || 0);
+  let verifiedNights = Math.max(0, Number(rewardData.verifiedNights ?? rewardData.totalRoomNights) || 0);
   let completedOrdersCount = Math.max(0, Number(rewardData.completedOrdersCount) || 0);
+  let lifetimeEarnedPoints = Math.max(0, Number(rewardData.lifetimeEarnedPoints) || 0);
+  const lifetimeReversedPoints = Math.max(0, Number(rewardData.lifetimeReversedPoints) || 0);
 
   const nowIso = new Date().toISOString();
   const credited = [];
@@ -112,6 +114,7 @@ export async function creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
     }
     usablePoints += netUsableAdd;
     tierPoints += rawPts;
+    lifetimeEarnedPoints += rawPts;
     verifiedNights += nights;
     completedOrdersCount += 1;
 
@@ -134,12 +137,17 @@ export async function creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
   if (credited.length > 0) {
     const tier = resolveTierForPoints(tierPoints, tiers);
     tx.set('portal_ctv_rewards', uid, {
+      ...rewardData,
+      uid: rewardData.uid || uid,
       ctvUid: uid,
       usablePoints,
       tierPoints,
       pointDebt,
       verifiedNights,
+      totalRoomNights: verifiedNights,
       completedOrdersCount,
+      lifetimeEarnedPoints,
+      lifetimeReversedPoints,
       tierKey: tier.key,
       tierLabel: tier.label,
       updatedAt: nowIso
@@ -182,8 +190,10 @@ export async function reverseCtvLoyaltyInTx(tx, env, {
   let usablePoints = Math.max(0, Number(rewardData.usablePoints) || 0);
   let tierPoints = Math.max(0, Number(rewardData.tierPoints) || 0);
   let pointDebt = Math.max(0, Number(rewardData.pointDebt) || 0);
-  let verifiedNights = Math.max(0, Number(rewardData.verifiedNights) || 0);
+  let verifiedNights = Math.max(0, Number(rewardData.verifiedNights ?? rewardData.totalRoomNights) || 0);
   let completedOrdersCount = Math.max(0, Number(rewardData.completedOrdersCount) || 0);
+  const lifetimeEarnedPoints = Math.max(0, Number(rewardData.lifetimeEarnedPoints) || 0);
+  let lifetimeReversedPoints = Math.max(0, Number(rewardData.lifetimeReversedPoints) || 0);
 
   const pts = Math.max(0, Math.round(Number(pointsToReverse) || 0));
   if (usablePoints >= pts) {
@@ -193,6 +203,7 @@ export async function reverseCtvLoyaltyInTx(tx, env, {
     usablePoints = 0;
   }
   tierPoints = Math.max(0, tierPoints - pts);
+  lifetimeReversedPoints += pts;
   verifiedNights = Math.max(0, verifiedNights - Math.max(0, Math.floor(Number(roomNights) || 0)));
   completedOrdersCount = Math.max(0, completedOrdersCount - 1);
 
@@ -214,12 +225,17 @@ export async function reverseCtvLoyaltyInTx(tx, env, {
   });
 
   tx.set('portal_ctv_rewards', uid, {
+    ...rewardData,
+    uid: rewardData.uid || uid,
     ctvUid: uid,
     usablePoints,
     tierPoints,
     pointDebt,
     verifiedNights,
+    totalRoomNights: verifiedNights,
     completedOrdersCount,
+    lifetimeEarnedPoints,
+    lifetimeReversedPoints,
     tierKey: tier.key,
     tierLabel: tier.label,
     updatedAt: nowIso
@@ -263,8 +279,10 @@ export async function adjustCtvLoyaltyDeltaInTx(tx, env, {
   let usablePoints = Math.max(0, Number(rewardData.usablePoints) || 0);
   let tierPoints = Math.max(0, Number(rewardData.tierPoints) || 0);
   let pointDebt = Math.max(0, Number(rewardData.pointDebt) || 0);
-  let verifiedNights = Math.max(0, Number(rewardData.verifiedNights) || 0);
+  let verifiedNights = Math.max(0, Number(rewardData.verifiedNights ?? rewardData.totalRoomNights) || 0);
   const completedOrdersCount = Math.max(0, Number(rewardData.completedOrdersCount) || 0);
+  let lifetimeEarnedPoints = Math.max(0, Number(rewardData.lifetimeEarnedPoints) || 0);
+  let lifetimeReversedPoints = Math.max(0, Number(rewardData.lifetimeReversedPoints) || 0);
 
   const absPts = Math.round(Math.abs(delta) * (Number(pointsPerRoomNight) || 1));
   if (delta > 0) {
@@ -276,6 +294,7 @@ export async function adjustCtvLoyaltyDeltaInTx(tx, env, {
     }
     usablePoints += netAdd;
     tierPoints += absPts;
+    lifetimeEarnedPoints += absPts;
     verifiedNights += delta;
   } else {
     if (usablePoints >= absPts) {
@@ -285,6 +304,7 @@ export async function adjustCtvLoyaltyDeltaInTx(tx, env, {
       usablePoints = 0;
     }
     tierPoints = Math.max(0, tierPoints - absPts);
+    lifetimeReversedPoints += absPts;
     verifiedNights = Math.max(0, verifiedNights - Math.abs(delta));
   }
 
@@ -306,12 +326,17 @@ export async function adjustCtvLoyaltyDeltaInTx(tx, env, {
   });
 
   tx.set('portal_ctv_rewards', uid, {
+    ...rewardData,
+    uid: rewardData.uid || uid,
     ctvUid: uid,
     usablePoints,
     tierPoints,
     pointDebt,
     verifiedNights,
+    totalRoomNights: verifiedNights,
     completedOrdersCount,
+    lifetimeEarnedPoints,
+    lifetimeReversedPoints,
     tierKey: tier.key,
     tierLabel: tier.label,
     updatedAt: nowIso

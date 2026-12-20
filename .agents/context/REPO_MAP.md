@@ -58,6 +58,10 @@
   - `functions/_lib/loyaltyCore.js`: `buildCanonicalLoyaltyKey`, `creditCtvLoyaltyBatchForSingleCtvInTx`, `reverseCtvLoyaltyInTx`, `adjustCtvLoyaltyDeltaInTx`.
   - `src/utils/OpsClient.js`: `OPS_UI_CONTRACT_VER = '1.0'`, `OpsClient` (CHỈ lazy-import bên trong `src/views/ops/*`, 0 KB trên CTV).
   - `_work/RC6/SOURCE-PRIVATE/firebase/firestore.rules` & `firestore.indexes.json`: khóa cứng `allow read, write: if false;` cho toàn bộ bảng `ops_*` + khóa `linkedOpsOrderCode`/`opsSyncAt` trên `portal_orders`.
+- **Hợp đồng Lõi Wave 0 Đợt 2 (`v6.8.2` — Đóng băng 1:1 cho 5 nhánh Wave 1):**
+  - `functions/_lib/opsFinanceSchema.js`: `VOUCHER_TYPES`, `ACCOUNTING_IMPACTS`, `REVERSAL_MODES`, `UNRESOLVED_LOYALTY_STATES`, `computeThreeFinancialMetrics` (3 chỉ số tách bạch), `computeCommissionForOrder`, `aggregateHotelRoomNightsByMonth`, `evaluateGoLive7Gates`, `sanitizeExcelCellValue`.
+  - `src/utils/OpsXlsxBuilder.js`: `buildOpsWorkbookXlsx`, `filterColumnsByRole`, `sanitizeXlsxFormulaString`, `triggerXlsxDownload` (Lazy-only ZIP `STORE` + `inlineStr` + OWASP + XML control-char strip, 0 CDN).
+  - `src/utils/OpsClient.js`: mở rộng đầy đủ API Đợt 2 (`/api/ops-vouchers`, `/api/ops-reconcile`, `/api/ops-invoices`, `/api/ops-commissions`, `/api/ops-reports`, Go-Live 7 cổng).
 
 ## 5. Lệnh Kiểm thử & Phát hành Chuẩn
 - **Tải & kiểm định 32 font WOFF2:** `node scripts/fetch_vn_fonts_vendor.mjs`

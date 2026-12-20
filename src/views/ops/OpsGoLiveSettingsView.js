@@ -1,0 +1,905 @@
+/**
+ * Times Travel CTV v6.8.2 — Dynamic Finance Live Config, Counter Seeds & 7-Gate Go-Live Checklist View
+ * Export: renderOpsGoLiveSettingsView(hostEl, ctx, params = {})
+ * - Manages OPS_FINANCE_LIVE_CONFIG (PT/PC prefixes & template approval, bank accounts,
+ *   VAT & commission rules, lock approver emails, expense categories, MST lookup URL)
+ * - Counter seed locking (TIMESBK, TIMESDVL, TIMESTD, PT, PC) via updateCounterSeed
+ * - 7-Gate Go-Live checklist (getGoLiveStatus) showing ĐẠT / CHƯA ĐẠT + owner department,
+ *   "Chuyển sang Chạy Thật (Go-Live)" (promotePilotToLive) with 100% preservation of 328 NCC.
+ * Zero Emoji Unicode, Zero external CDN, strictly safe DOM construction.
+ */
+
+const COUNTER_SPECS = [
+  { prefix: 'TIMESBK', label: 'Booking Khách sạn (TIMESBK)', requiredForGate1: true },
+  { prefix: 'TIMESDVL', label: 'Dịch vụ lẻ (TIMESDVL)', requiredForGate1: true },
+  { prefix: 'TIMESTD', label: 'Tour đoàn (TIMESTD)', requiredForGate1: true },
+  { prefix: 'PT', label: 'Phiếu thu (PT)', requiredForGate1: false },
+  { prefix: 'PC', label: 'Phiếu chi (PC)', requiredForGate1: false }
+];
+
+function parseLinesOrComma(raw) {
+  return String(raw || '')
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function normalizeEmailList(raw) {
+  const seen = new Set();
+  const out = [];
+  for (const item of parseLinesOrComma(raw)) {
+    const email = item.toLowerCase();
+    if (!email.includes('@') || seen.has(email)) continue;
+    seen.add(email);
+    out.push(email);
+  }
+  return out;
+}
+
+function formatDateTimeVi(raw) {
+  if (!raw) return '—';
+  const d = new Date(raw);
+  if (!Number.isFinite(d.getTime())) return String(raw);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${mi}`;
+}
+
+function extractCounterMap(goLiveRes) {
+  const list = Array.isArray(goLiveRes?.counters)
+    ? goLiveRes.counters
+    : (Array.isArray(goLiveRes?.details?.counters) ? goLiveRes.details.counters : []);
+  const map = new Map();
+  for (const c of list) {
+    if (!c) continue;
+    const key = String(c.prefix || c.id || '').replace(/^live_/i, '').toUpperCase();
+    if (key) map.set(key, c);
+  }
+  return map;
+}
+
+export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
+  const doc = ctx.doc || document;
+  const actor = ctx.actor || {};
+  const canEdit = actor.isSuperAdmin === true || actor.isAccountant === true;
+
+  let destroyed = false;
+  let goLiveRes = null;
+  let allowPreviewOnlyOnGoLive = false;
+  let savingConfig = false;
+  let promoting = false;
+  let busyCounterPrefix = '';
+  let activeModalBackdrop = null;
+
+  // Editable form state synced from server config
+  let formState = null;
+
+  hostEl.innerHTML = '';
+  const root = doc.createElement('div');
+  root.className = 'ops-gl-page';
+  hostEl.appendChild(root);
+
+  function closeModal() {
+    if (activeModalBackdrop && activeModalBackdrop.parentNode) {
+      activeModalBackdrop.parentNode.removeChild(activeModalBackdrop);
+    }
+    activeModalBackdrop = null;
+  }
+
+  function onKeyDown(ev) {
+    if (ev.key === 'Escape' && activeModalBackdrop) closeModal();
+  }
+  doc.addEventListener('keydown', onKeyDown);
+
+  function hydrateFormState(cfg) {
+    const fin = cfg?.financeLiveConfig && typeof cfg.financeLiveConfig === 'object'
+      ? cfg.financeLiveConfig
+      : {};
+    const bankAccounts = Array.isArray(fin.bankAccounts)
+      ? fin.bankAccounts.map((b) => ({
+          id: b?.id || '',
+          bankName: String(b?.bankName || b?.name || ''),
+          accountNo: String(b?.accountNumber || b?.accountNo || ''),
+          accountName: String(b?.accountHolder || b?.accountName || b?.holderName || ''),
+          type: String(b?.type || 'bank')
+        }))
+      : [];
+    const vatRateDec = Number(fin.vatRate);
+    const vatRatePctStr = Number.isFinite(vatRateDec) && fin.vatRate !== '' && fin.vatRate !== null && fin.vatRate !== undefined
+      ? String(vatRateDec <= 1 ? Math.round(vatRateDec * 1000) / 10 : vatRateDec)
+      : '';
+    const salesRateVal = fin.salesCommissionRatePct !== undefined && fin.salesCommissionRatePct !== null && fin.salesCommissionRatePct !== ''
+      ? String(fin.salesCommissionRatePct)
+      : '';
+    const retainVal = fin.companyRetainPct !== undefined && fin.companyRetainPct !== null && fin.companyRetainPct !== ''
+      ? String(fin.companyRetainPct)
+      : '';
+
+    formState = {
+      voucherPrefixPt: String(fin.voucherPrefixPt || 'PT'),
+      voucherPrefixPc: String(fin.voucherPrefixPc || 'PC'),
+      voucherTemplateApproved: fin.voucherTemplateApproved === true,
+      bankAccounts,
+      vatRuleConfigured: fin.vatRuleConfigured === true,
+      vatMethod: String(fin.vatMethod || 'margin_included'),
+      vatRatePct: vatRatePctStr,
+      lockApproverEmailsText: Array.isArray(fin.lockApproverEmails) ? fin.lockApproverEmails.join('\n') : '',
+      commissionRuleConfigured: fin.commissionRuleConfigured === true,
+      salesCommissionRatePct: salesRateVal,
+      companyRetainPct: retainVal,
+      expenseCategoriesText: Array.isArray(fin.expenseCategories) ? fin.expenseCategories.join('\n') : '',
+      mstLookupUrl: String(fin.mstLookupUrl || '')
+    };
+  }
+
+  async function loadAll({ preserveForm = false } = {}) {
+    if (destroyed) return;
+    if (!goLiveRes) {
+      root.innerHTML = '<div class="ops-loading-box">Đang kiểm tra 7 cổng Go-Live & cấu hình tài chính...</div>';
+    }
+    try {
+      const [statusData, boot] = await Promise.all([
+        ctx.client.getGoLiveStatus({ allowPreviewOnlyOnGoLive }),
+        ctx.onRefreshBootstrap ? ctx.onRefreshBootstrap() : ctx.client.getBootstrap()
+      ]);
+      if (destroyed) return;
+      goLiveRes = statusData || {};
+      const cfg = boot?.config || ctx.bootstrap?.config || statusData?.config || {};
+      if (!preserveForm || !formState) {
+        hydrateFormState(cfg);
+      }
+      render();
+    } catch (err) {
+      if (destroyed) return;
+      root.innerHTML = '';
+      const errBox = doc.createElement('div');
+      errBox.className = 'ops-alert ops-alert-red';
+      errBox.textContent = `Không thể tải Cài đặt & Go-Live: ${err?.message || 'Lỗi kết nối máy chủ'}`;
+      const retry = doc.createElement('button');
+      retry.type = 'button';
+      retry.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      retry.textContent = 'Thử lại';
+      retry.addEventListener('click', () => loadAll());
+      root.append(errBox, retry);
+    }
+  }
+
+  async function handleSaveCounter(prefix, startNumVal, lockChecked) {
+    if (!canEdit || busyCounterPrefix) return;
+    const startNumber = Math.floor(Number(startNumVal));
+    if (!Number.isFinite(startNumber) || startNumber < 1) {
+      ctx.onToast?.(`Số bắt đầu của ${prefix} phải là số nguyên >= 1.`, 'error');
+      return;
+    }
+    busyCounterPrefix = prefix;
+    render();
+    try {
+      await ctx.client.updateCounterSeed({
+        prefix,
+        startNumber,
+        lockByAccountant: Boolean(lockChecked)
+      });
+      ctx.onToast?.(`Đã cập nhật bộ đếm ${prefix} (bắt đầu từ ${startNumber}${lockChecked ? ', đã khóa' : ''}).`, 'success');
+      busyCounterPrefix = '';
+      await loadAll({ preserveForm: true });
+    } catch (err) {
+      busyCounterPrefix = '';
+      ctx.onToast?.(`Không thể lưu bộ đếm ${prefix}: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+      render();
+    }
+  }
+
+  async function handleSaveFinanceConfig() {
+    if (!canEdit || savingConfig || !formState) return;
+    const vatPctNum = formState.vatRatePct.trim() === '' ? 0 : Number(formState.vatRatePct);
+    if (!Number.isFinite(vatPctNum) || vatPctNum < 0 || vatPctNum > 30) {
+      ctx.onToast?.('Thuế suất VAT phải nằm trong khoảng 0% đến 30%.', 'error');
+      return;
+    }
+    let salesRate = null;
+    let retainRate = null;
+    if (formState.salesCommissionRatePct.trim() !== '') {
+      salesRate = Number(formState.salesCommissionRatePct);
+      if (!Number.isFinite(salesRate) || salesRate < 0 || salesRate > 100) {
+        ctx.onToast?.('Tỷ lệ hoa hồng Sales phải nằm trong khoảng 0% đến 100%.', 'error');
+        return;
+      }
+      retainRate = formState.companyRetainPct.trim() !== ''
+        ? Number(formState.companyRetainPct)
+        : Math.max(0, 100 - salesRate);
+    }
+    if (formState.commissionRuleConfigured && salesRate === null) {
+      ctx.onToast?.('Khi đánh dấu đã chốt công thức Hoa hồng, vui lòng nhập tỷ lệ hoa hồng Sales (%).', 'error');
+      return;
+    }
+
+    const cleanBanks = formState.bankAccounts
+      .map((b, idx) => ({
+        id: b.id || `bank_${idx + 1}`,
+        bankName: String(b.bankName || '').trim(),
+        accountNumber: String(b.accountNo || '').trim(),
+        accountNo: String(b.accountNo || '').trim(),
+        accountHolder: String(b.accountName || '').trim(),
+        accountName: String(b.accountName || '').trim(),
+        type: b.type === 'cash' ? 'cash' : 'bank'
+      }))
+      .filter((b) => b.bankName || b.accountNo);
+
+    const payload = {
+      voucherPrefixPt: String(formState.voucherPrefixPt || 'PT').trim().toUpperCase() || 'PT',
+      voucherPrefixPc: String(formState.voucherPrefixPc || 'PC').trim().toUpperCase() || 'PC',
+      voucherTemplateApproved: Boolean(formState.voucherTemplateApproved),
+      bankAccounts: cleanBanks,
+      vatRuleConfigured: Boolean(formState.vatRuleConfigured),
+      vatMethod: formState.vatMethod || 'margin_included',
+      vatRate: Math.round((vatPctNum / 100) * 10000) / 10000,
+      lockApproverEmails: normalizeEmailList(formState.lockApproverEmailsText),
+      commissionRuleConfigured: Boolean(formState.commissionRuleConfigured),
+      salesCommissionRatePct: salesRate,
+      companyRetainPct: retainRate,
+      expenseCategories: parseLinesOrComma(formState.expenseCategoriesText),
+      mstLookupUrl: String(formState.mstLookupUrl || '').trim()
+    };
+
+    savingConfig = true;
+    render();
+    try {
+      await ctx.client.saveFinanceLiveConfig(payload);
+      ctx.onToast?.('Đã lưu cấu hình Tài chính Live (OPS_FINANCE_LIVE_CONFIG) và kiểm tra lại 7 cổng Go-Live.', 'success');
+      savingConfig = false;
+      await loadAll({ preserveForm: false });
+    } catch (err) {
+      savingConfig = false;
+      ctx.onToast?.(`Lưu cấu hình thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+      render();
+    }
+  }
+
+  function openPromoteConfirmModal(evalResult, suppliersCount) {
+    closeModal();
+    const mountTarget = ctx.rootEl || hostEl;
+    const backdrop = doc.createElement('div');
+    backdrop.className = 'ops-modal-backdrop';
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+
+    const modal = doc.createElement('div');
+    modal.className = 'ops-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-label', 'Xác nhận chuyển sang Chạy Thật Go-Live');
+
+    const head = doc.createElement('div');
+    head.className = 'ops-modal-head';
+    const title = doc.createElement('h3');
+    title.className = 'ops-modal-title';
+    title.textContent = 'Xác nhận Chuyển sang Chạy Thật (Go-Live)';
+    const xBtn = doc.createElement('button');
+    xBtn.type = 'button';
+    xBtn.className = 'ops-modal-close';
+    xBtn.textContent = '×';
+    xBtn.addEventListener('click', closeModal);
+    head.append(title, xBtn);
+
+    const summary = doc.createElement('div');
+    summary.className = 'ops-alert ops-alert-blue';
+    summary.textContent = `Đã đạt ${evalResult.passedCount}/${evalResult.totalGates} cổng Go-Live. Hệ thống sẽ chuyển activeDataEnv từ pilot sang live, khóa counterMode = live_locked và bảo toàn nguyên vẹn 100% ${suppliersCount || 328} Nhà cung cấp cùng email đã xác minh.`;
+
+    const modeNote = doc.createElement('p');
+    modeNote.className = 'ops-help';
+    modeNote.textContent = allowPreviewOnlyOnGoLive
+      ? 'Chế độ Email khi Go-Live: Giữ nguyên Xem trước (preview_only) cho tới khi hoàn tất OAuth @timestravel.vn.'
+      : 'Chế độ Email khi Go-Live: Sử dụng kết nối OAuth @timestravel.vn đã kích hoạt.';
+
+    const actions = doc.createElement('div');
+    actions.className = 'ops-fin-modal-actions';
+    const cancelBtn = doc.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'ops-btn ops-btn-neutral';
+    cancelBtn.textContent = 'Hủy';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const goBtn = doc.createElement('button');
+    goBtn.type = 'button';
+    goBtn.className = 'ops-btn ops-btn-primary';
+    goBtn.textContent = 'Xác nhận Chạy Thật (Go-Live)';
+    goBtn.addEventListener('click', async () => {
+      goBtn.disabled = true;
+      cancelBtn.disabled = true;
+      promoting = true;
+      goBtn.textContent = 'Đang chuyển sang Live...';
+      try {
+        await ctx.client.promotePilotToLive({
+          allowPreviewOnlyOnGoLive,
+          confirmPreserveSuppliers: true
+        });
+        closeModal();
+        promoting = false;
+        ctx.onToast?.('Chuyển sang Chạy Thật (Go-Live) thành công. Đã bảo toàn 100% danh mục NCC.', 'success');
+        await loadAll({ preserveForm: false });
+      } catch (err) {
+        promoting = false;
+        goBtn.disabled = false;
+        cancelBtn.disabled = false;
+        goBtn.textContent = 'Xác nhận Chạy Thật (Go-Live)';
+        ctx.onToast?.(`Chưa thể Go-Live: ${err?.message || 'Còn cổng chưa đạt'}`, 'error');
+      }
+    });
+
+    actions.append(cancelBtn, goBtn);
+    modal.append(head, summary, modeNote, actions);
+    backdrop.appendChild(modal);
+    mountTarget.appendChild(backdrop);
+    activeModalBackdrop = backdrop;
+  }
+
+  function render() {
+    if (destroyed) return;
+    root.innerHTML = '';
+
+    const cfg = ctx.bootstrap?.config || goLiveRes?.config || {};
+    const activeEnv = String(cfg.activeDataEnv || goLiveRes?.activeDataEnv || 'pilot').toLowerCase();
+    const isLive = activeEnv === 'live';
+
+    const evalResult = goLiveRes?.evaluation || goLiveRes?.gateResult || goLiveRes || {};
+    const gates = Array.isArray(evalResult.gates) ? evalResult.gates : [];
+    const totalGates = Number(evalResult.totalGates) || gates.length || 7;
+    const passedCount = Number(evalResult.passedCount) || gates.filter((g) => g.passed === true).length;
+    const allPassed = evalResult.allPassed === true || (gates.length > 0 && passedCount >= totalGates);
+
+    const metrics = goLiveRes?.metrics || goLiveRes?.stats || goLiveRes || {};
+    const suppliersCount = Number(metrics.suppliersCount) || 0;
+    const verifiedEmailsCount = Number(metrics.verifiedSupplierEmailsCount) || 0;
+    const activeMailboxesCount = Number(metrics.activeCompanyMailboxesCount) || 0;
+    const hasOauthMasterKey = Boolean(metrics.hasOauthMasterKey ?? cfg.hasOauthMasterKey);
+    const counterMap = extractCounterMap(goLiveRes);
+
+    // Header
+    const header = doc.createElement('div');
+    header.className = 'ops-fin-page-head';
+    const hLeft = doc.createElement('div');
+    const eyebrow = doc.createElement('p');
+    eyebrow.className = 'ops-eyebrow';
+    eyebrow.textContent = 'CÀI ĐẶT & GO-LIVE 7 CỔNG';
+    const h1 = doc.createElement('h1');
+    h1.className = 'ops-page-title';
+    h1.textContent = 'Cấu hình Tài chính & Chuyển sang Chạy Thật';
+    const sub = doc.createElement('p');
+    sub.className = 'ops-page-sub';
+    sub.textContent = 'Quản lý cấu hình động OPS_FINANCE_LIVE_CONFIG, khóa bộ đếm đầu kỳ và thẩm định 7 cổng Go-Live trước khi rời chế độ Pilot.';
+    hLeft.append(eyebrow, h1, sub);
+
+    const hRight = doc.createElement('div');
+    hRight.className = 'ops-fin-head-actions';
+    const envBadge = doc.createElement('span');
+    envBadge.className = `ops-fin-badge ${isLive ? 'is-green' : 'is-amber'}`;
+    envBadge.setAttribute('data-env-badge', activeEnv);
+    envBadge.textContent = isLive ? 'ĐANG CHẠY THẬT (LIVE)' : 'CHẾ ĐỘ THỬ NGHIỆM (PILOT)';
+    const refreshBtn = doc.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+    refreshBtn.textContent = 'Kiểm tra lại 7 cổng';
+    refreshBtn.addEventListener('click', () => loadAll({ preserveForm: true }));
+    hRight.append(envBadge, refreshBtn);
+    header.append(hLeft, hRight);
+    root.appendChild(header);
+
+    if (!canEdit) {
+      const ro = doc.createElement('div');
+      ro.className = 'ops-alert ops-alert-blue';
+      ro.textContent = 'Bạn đang xem ở chế độ chỉ đọc. Chỉ Kế toán hoặc Quản trị hệ thống mới có quyền lưu cấu hình, khóa bộ đếm và kích hoạt Go-Live.';
+      root.appendChild(ro);
+    }
+
+    // ==================== SECTION 1: 7-GATE GO-LIVE CHECKLIST ====================
+    const gateSec = doc.createElement('section');
+    gateSec.className = 'ops-card ops-gl-section';
+    gateSec.setAttribute('data-section', 'golive-7-gates');
+
+    const gateHead = doc.createElement('div');
+    gateHead.className = 'ops-gl-sec-head';
+    const gTitleWrap = doc.createElement('div');
+    const gTitle = doc.createElement('h2');
+    gTitle.className = 'ops-section-title';
+    gTitle.textContent = `Bảng Kiểm 7 Cổng Go-Live (${passedCount}/${totalGates} ĐẠT)`;
+    const gSub = doc.createElement('p');
+    gSub.className = 'ops-help';
+    gSub.textContent = cfg.goLiveVerifiedAt
+      ? `Đã xác thực Go-Live lúc ${formatDateTimeVi(cfg.goLiveVerifiedAt)}.`
+      : 'Phải đạt đủ 7/7 cổng để mở nút Chuyển sang Chạy Thật (Go-Live).';
+    gTitleWrap.append(gTitle, gSub);
+    gateHead.appendChild(gTitleWrap);
+
+    const progressTrack = doc.createElement('div');
+    progressTrack.className = 'ops-gl-progress-track';
+    const progressFill = doc.createElement('div');
+    progressFill.className = `ops-gl-progress-fill${allPassed ? ' is-full' : ''}`;
+    progressFill.style.width = `${Math.min(100, Math.round((passedCount / Math.max(1, totalGates)) * 100))}%`;
+    progressTrack.appendChild(progressFill);
+
+    // Zero-Wipe 328 NCC preservation callout
+    const preserveBox = doc.createElement('div');
+    preserveBox.className = 'ops-gl-preserve-box';
+    preserveBox.textContent = `Bảo toàn dữ liệu 100%: Chuyển sang Chạy Thật (Go-Live) giữ nguyên toàn bộ ${suppliersCount > 0 ? suppliersCount : 328} Nhà cung cấp (${verifiedEmailsCount} email NCC đã xác minh), ${activeMailboxesCount} hộp thư @timestravel.vn hoạt động, OPS_OAUTH_MASTER_KEY: ${hasOauthMasterKey ? 'Đã cấu hình' : 'Chưa cấu hình'}. Không xóa 328 NCC, điểm thưởng hay tài khoản CTV.`;
+
+    // 7 Gates Table/List
+    const gatesList = doc.createElement('div');
+    gatesList.className = 'ops-gl-gates-list';
+    for (const gate of gates) {
+      const row = doc.createElement('div');
+      row.className = `ops-gl-gate-row ${gate.passed ? 'is-pass' : 'is-fail'}`;
+      row.setAttribute('data-gate-id', gate.id || '');
+      row.setAttribute('data-gate-passed', gate.passed ? 'true' : 'false');
+
+      const left = doc.createElement('div');
+      left.className = 'ops-gl-gate-main';
+      const idEl = doc.createElement('span');
+      idEl.className = 'ops-gl-gate-code';
+      idEl.textContent = gate.id || 'GATE';
+      const lblEl = doc.createElement('div');
+      lblEl.className = 'ops-gl-gate-label';
+      lblEl.textContent = gate.label || '';
+      left.append(idEl, lblEl);
+
+      const right = doc.createElement('div');
+      right.className = 'ops-gl-gate-meta';
+      const ownerBadge = doc.createElement('span');
+      ownerBadge.className = 'ops-fin-badge is-neutral';
+      ownerBadge.textContent = gate.owner || 'Hệ thống';
+      const statusBadge = doc.createElement('span');
+      statusBadge.className = `ops-fin-badge ${gate.passed ? 'is-green' : 'is-red'}`;
+      statusBadge.textContent = gate.passed ? 'ĐẠT' : 'CHƯA ĐẠT';
+      right.append(ownerBadge, statusBadge);
+
+      row.append(left, right);
+      gatesList.appendChild(row);
+    }
+
+    // Go-Live promote footer
+    const promoteBar = doc.createElement('div');
+    promoteBar.className = 'ops-gl-promote-bar';
+
+    const previewAckLabel = doc.createElement('label');
+    previewAckLabel.className = 'ops-gl-checkbox-row';
+    const previewAckInput = doc.createElement('input');
+    previewAckInput.type = 'checkbox';
+    previewAckInput.checked = allowPreviewOnlyOnGoLive;
+    previewAckInput.disabled = isLive;
+    previewAckInput.addEventListener('change', () => {
+      allowPreviewOnlyOnGoLive = previewAckInput.checked;
+      loadAll({ preserveForm: true });
+    });
+    const previewAckText = doc.createElement('span');
+    previewAckText.textContent = 'Xác nhận giữ chế độ Xem trước Email (preview_only) khi Go-Live (đáp ứng Cổng G7 nếu IT chưa nối OAuth Gmail)';
+    previewAckLabel.append(previewAckInput, previewAckText);
+
+    const promoteBtn = doc.createElement('button');
+    promoteBtn.type = 'button';
+    promoteBtn.className = 'ops-btn ops-btn-primary';
+    promoteBtn.setAttribute('data-action', 'promote-golive');
+    if (isLive) {
+      promoteBtn.disabled = true;
+      promoteBtn.textContent = 'Đã chuyển sang Chạy Thật (LIVE)';
+    } else {
+      promoteBtn.disabled = !canEdit || !allPassed || promoting;
+      promoteBtn.textContent = promoting ? 'Đang chuyển sang Live...' : 'Chuyển sang Chạy Thật (Go-Live)';
+      promoteBtn.addEventListener('click', () => openPromoteConfirmModal(
+        { passedCount, totalGates, allPassed },
+        suppliersCount || 328
+      ));
+    }
+
+    promoteBar.append(previewAckLabel, promoteBtn);
+    gateSec.append(gateHead, progressTrack, preserveBox, gatesList, promoteBar);
+    root.appendChild(gateSec);
+
+    // ==================== SECTION 2: COUNTER SEEDS ====================
+    const counterSec = doc.createElement('section');
+    counterSec.className = 'ops-card ops-gl-section';
+    counterSec.setAttribute('data-section', 'counter-seeds');
+
+    const cTitle = doc.createElement('h2');
+    cTitle.className = 'ops-section-title';
+    cTitle.textContent = 'Khóa Bộ đếm đầu kỳ (Cổng G1 & Đánh số phiếu)';
+    const cSub = doc.createElement('p');
+    cSub.className = 'ops-help';
+    cSub.textContent = 'Kế toán chốt số thứ tự bắt đầu cho 3 dãy mã đơn (TIMESBK, TIMESDVL, TIMESTD) và phiếu thu/chi (PT, PC) trên môi trường Live.';
+
+    const counterGrid = doc.createElement('div');
+    counterGrid.className = 'ops-gl-counter-list';
+
+    for (const spec of COUNTER_SPECS) {
+      const existing = counterMap.get(spec.prefix) || {};
+      const row = doc.createElement('div');
+      row.className = 'ops-gl-counter-row';
+      row.setAttribute('data-counter-prefix', spec.prefix);
+
+      const info = doc.createElement('div');
+      info.className = 'ops-gl-counter-info';
+      const titleEl = doc.createElement('div');
+      titleEl.className = 'ops-gl-counter-name';
+      titleEl.textContent = spec.label;
+      const badgeEl = doc.createElement('span');
+      badgeEl.className = `ops-fin-badge ${existing.isLockedByAccountant ? 'is-green' : 'is-amber'}`;
+      badgeEl.textContent = existing.isLockedByAccountant ? 'Đã khóa (Kế toán)' : 'Chưa khóa';
+      info.append(titleEl, badgeEl);
+
+      const controls = doc.createElement('div');
+      controls.className = 'ops-gl-counter-controls';
+
+      const numInput = doc.createElement('input');
+      numInput.type = 'number';
+      numInput.min = '1';
+      numInput.step = '1';
+      numInput.className = 'ops-input ops-gl-counter-num';
+      numInput.placeholder = 'Số bắt đầu';
+      numInput.value = existing.startNumber !== undefined && existing.startNumber !== null ? String(existing.startNumber) : '1';
+      numInput.disabled = !canEdit;
+
+      const lockLbl = doc.createElement('label');
+      lockLbl.className = 'ops-gl-inline-check';
+      const lockCb = doc.createElement('input');
+      lockCb.type = 'checkbox';
+      lockCb.checked = existing.isLockedByAccountant === true;
+      lockCb.disabled = !canEdit;
+      const lockTxt = doc.createElement('span');
+      lockTxt.textContent = 'Khóa bộ đếm';
+      lockLbl.append(lockCb, lockTxt);
+
+      const saveBtn = doc.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      saveBtn.disabled = !canEdit || busyCounterPrefix === spec.prefix;
+      saveBtn.textContent = busyCounterPrefix === spec.prefix ? 'Đang lưu...' : 'Lưu bộ đếm';
+      saveBtn.addEventListener('click', () => handleSaveCounter(spec.prefix, numInput.value, lockCb.checked));
+
+      controls.append(numInput, lockLbl, saveBtn);
+      row.append(info, controls);
+      counterGrid.appendChild(row);
+    }
+
+    counterSec.append(cTitle, cSub, counterGrid);
+    root.appendChild(counterSec);
+
+    // ==================== SECTION 3: OPS_FINANCE_LIVE_CONFIG ====================
+    if (!formState) hydrateFormState(cfg);
+
+    const cfgSec = doc.createElement('section');
+    cfgSec.className = 'ops-card ops-gl-section';
+    cfgSec.setAttribute('data-section', 'finance-live-config');
+
+    const cfgHead = doc.createElement('div');
+    cfgHead.className = 'ops-gl-sec-head';
+    const cfgTitleWrap = doc.createElement('div');
+    const cfgTitle = doc.createElement('h2');
+    cfgTitle.className = 'ops-section-title';
+    cfgTitle.textContent = 'Cấu hình động Tài chính (OPS_FINANCE_LIVE_CONFIG)';
+    const cfgSub = doc.createElement('p');
+    cfgSub.className = 'ops-help';
+    cfgSub.textContent = 'Không hardcode tỷ lệ hoa hồng, thuế VAT hay mẫu phiếu. Mọi thay đổi được ghi nhật ký kiểm toán.';
+    cfgTitleWrap.append(cfgTitle, cfgSub);
+    cfgHead.appendChild(cfgTitleWrap);
+    cfgSec.appendChild(cfgHead);
+
+    const cfgBody = doc.createElement('div');
+    cfgBody.className = 'ops-gl-config-grid';
+
+    // Subsection A: PT / PC Vouchers (Gate 2)
+    const blockA = doc.createElement('div');
+    blockA.className = 'ops-gl-subblock';
+    const aTitle = doc.createElement('h3');
+    aTitle.className = 'ops-gl-sub-title';
+    aTitle.textContent = 'Cổng G2 · Tiền tố & Mẫu Phiếu thu (PT) / Phiếu chi (PC)';
+    const aRow = doc.createElement('div');
+    aRow.className = 'ops-grid-2';
+
+    const fPt = doc.createElement('div');
+    fPt.className = 'ops-field';
+    const lPt = doc.createElement('label');
+    lPt.className = 'ops-label';
+    lPt.textContent = 'Tiền tố Phiếu thu';
+    const iPt = doc.createElement('input');
+    iPt.type = 'text';
+    iPt.className = 'ops-input';
+    iPt.value = formState.voucherPrefixPt;
+    iPt.disabled = !canEdit;
+    iPt.addEventListener('input', () => { formState.voucherPrefixPt = iPt.value; });
+    fPt.append(lPt, iPt);
+
+    const fPc = doc.createElement('div');
+    fPc.className = 'ops-field';
+    const lPc = doc.createElement('label');
+    lPc.className = 'ops-label';
+    lPc.textContent = 'Tiền tố Phiếu chi';
+    const iPc = doc.createElement('input');
+    iPc.type = 'text';
+    iPc.className = 'ops-input';
+    iPc.value = formState.voucherPrefixPc;
+    iPc.disabled = !canEdit;
+    iPc.addEventListener('input', () => { formState.voucherPrefixPc = iPc.value; });
+    fPc.append(lPc, iPc);
+    aRow.append(fPt, fPc);
+
+    const aChkLbl = doc.createElement('label');
+    aChkLbl.className = 'ops-gl-checkbox-row';
+    const aChk = doc.createElement('input');
+    aChk.type = 'checkbox';
+    aChk.checked = formState.voucherTemplateApproved;
+    aChk.disabled = !canEdit;
+    aChk.addEventListener('change', () => { formState.voucherTemplateApproved = aChk.checked; });
+    const aChkTxt = doc.createElement('span');
+    aChkTxt.textContent = 'Kế toán xác nhận đã chốt mẫu in PT / PC và quy tắc đánh số phiếu';
+    aChkLbl.append(aChk, aChkTxt);
+    blockA.append(aTitle, aRow, aChkLbl);
+
+    // Subsection B: Bank Accounts (Gate 3)
+    const blockB = doc.createElement('div');
+    blockB.className = 'ops-gl-subblock';
+    const bHead = doc.createElement('div');
+    bHead.className = 'ops-gl-sub-head';
+    const bTitle = doc.createElement('h3');
+    bTitle.className = 'ops-gl-sub-title';
+    bTitle.textContent = 'Cổng G3 · Danh sách Tài khoản ngân hàng & Quỹ đối soát';
+    const addBankBtn = doc.createElement('button');
+    addBankBtn.type = 'button';
+    addBankBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+    addBankBtn.disabled = !canEdit;
+    addBankBtn.textContent = '+ Thêm tài khoản';
+    addBankBtn.addEventListener('click', () => {
+      formState.bankAccounts.push({ id: '', bankName: '', accountNo: '', accountName: '', type: 'bank' });
+      render();
+    });
+    bHead.append(bTitle, addBankBtn);
+    blockB.appendChild(bHead);
+
+    const bankList = doc.createElement('div');
+    bankList.className = 'ops-gl-bank-list';
+    if (formState.bankAccounts.length === 0) {
+      const emptyBank = doc.createElement('p');
+      emptyBank.className = 'ops-help';
+      emptyBank.textContent = 'Chưa có tài khoản ngân hàng nào. Bấm "+ Thêm tài khoản" để cấu hình cho Cổng G3.';
+      bankList.appendChild(emptyBank);
+    } else {
+      formState.bankAccounts.forEach((bk, idx) => {
+        const bRow = doc.createElement('div');
+        bRow.className = 'ops-gl-bank-row';
+
+        const iBank = doc.createElement('input');
+        iBank.type = 'text';
+        iBank.className = 'ops-input';
+        iBank.placeholder = 'Ngân hàng / Quỹ (VD: Vietcombank)';
+        iBank.value = bk.bankName;
+        iBank.disabled = !canEdit;
+        iBank.addEventListener('input', () => { bk.bankName = iBank.value; });
+
+        const iAccNo = doc.createElement('input');
+        iAccNo.type = 'text';
+        iAccNo.className = 'ops-input';
+        iAccNo.placeholder = 'Số tài khoản';
+        iAccNo.value = bk.accountNo;
+        iAccNo.disabled = !canEdit;
+        iAccNo.addEventListener('input', () => { bk.accountNo = iAccNo.value; });
+
+        const iAccName = doc.createElement('input');
+        iAccName.type = 'text';
+        iAccName.className = 'ops-input';
+        iAccName.placeholder = 'Chủ tài khoản';
+        iAccName.value = bk.accountName;
+        iAccName.disabled = !canEdit;
+        iAccName.addEventListener('input', () => { bk.accountName = iAccName.value; });
+
+        const delBtn = doc.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
+        delBtn.disabled = !canEdit;
+        delBtn.textContent = 'Xóa';
+        delBtn.addEventListener('click', () => {
+          formState.bankAccounts.splice(idx, 1);
+          render();
+        });
+
+        bRow.append(iBank, iAccNo, iAccName, delBtn);
+        bankList.appendChild(bRow);
+      });
+    }
+    blockB.appendChild(bankList);
+
+    // Subsection C: VAT Rule & Lock Approvers (Gate 4)
+    const blockC = doc.createElement('div');
+    blockC.className = 'ops-gl-subblock';
+    const cTitleSub = doc.createElement('h3');
+    cTitleSub.className = 'ops-gl-sub-title';
+    cTitleSub.textContent = 'Cổng G4 · Quy tắc VAT / Lãi gộp & Tài khoản được quyền Khóa/Mở đơn';
+
+    const vatChkLbl = doc.createElement('label');
+    vatChkLbl.className = 'ops-gl-checkbox-row';
+    const vatChk = doc.createElement('input');
+    vatChk.type = 'checkbox';
+    vatChk.checked = formState.vatRuleConfigured;
+    vatChk.disabled = !canEdit;
+    vatChk.addEventListener('change', () => { formState.vatRuleConfigured = vatChk.checked; });
+    const vatChkTxt = doc.createElement('span');
+    vatChkTxt.textContent = 'Kế toán đã xác nhận quy tắc VAT & Lãi gộp kế toán';
+    vatChkLbl.append(vatChk, vatChkTxt);
+
+    const vatRow = doc.createElement('div');
+    vatRow.className = 'ops-grid-2';
+
+    const fVatMethod = doc.createElement('div');
+    fVatMethod.className = 'ops-field';
+    const lVatMethod = doc.createElement('label');
+    lVatMethod.className = 'ops-label';
+    lVatMethod.textContent = 'Phương pháp tính VAT';
+    const sVatMethod = doc.createElement('select');
+    sVatMethod.className = 'ops-select';
+    sVatMethod.disabled = !canEdit;
+    [
+      { v: 'margin_included', t: 'VAT theo chênh lệch (Lữ hành)' },
+      { v: 'gross_included', t: 'Giá đã gồm VAT' },
+      { v: 'excluded', t: 'Chưa gồm / Không chịu VAT' }
+    ].forEach((opt) => {
+      const o = doc.createElement('option');
+      o.value = opt.v;
+      o.textContent = opt.t;
+      if (formState.vatMethod === opt.v) o.selected = true;
+      sVatMethod.appendChild(o);
+    });
+    sVatMethod.addEventListener('change', () => { formState.vatMethod = sVatMethod.value; });
+    fVatMethod.append(lVatMethod, sVatMethod);
+
+    const fVatRate = doc.createElement('div');
+    fVatRate.className = 'ops-field';
+    const lVatRate = doc.createElement('label');
+    lVatRate.className = 'ops-label';
+    lVatRate.textContent = 'Thuế suất VAT (%)';
+    const iVatRate = doc.createElement('input');
+    iVatRate.type = 'number';
+    iVatRate.min = '0';
+    iVatRate.max = '30';
+    iVatRate.step = '0.5';
+    iVatRate.className = 'ops-input';
+    iVatRate.placeholder = 'VD: 8 hoặc 10';
+    iVatRate.value = formState.vatRatePct;
+    iVatRate.disabled = !canEdit;
+    iVatRate.addEventListener('input', () => { formState.vatRatePct = iVatRate.value; });
+    fVatRate.append(lVatRate, iVatRate);
+    vatRow.append(fVatMethod, fVatRate);
+
+    const fApprovers = doc.createElement('div');
+    fApprovers.className = 'ops-field';
+    const lApprovers = doc.createElement('label');
+    lApprovers.className = 'ops-label';
+    lApprovers.textContent = 'Email được quyền Chốt hoa hồng / Khóa & Mở khóa đơn (mỗi dòng hoặc dấu phẩy)';
+    const taApprovers = doc.createElement('textarea');
+    taApprovers.className = 'ops-textarea';
+    taApprovers.rows = 3;
+    taApprovers.placeholder = 'ketoan@timestravel.vn';
+    taApprovers.value = formState.lockApproverEmailsText;
+    taApprovers.disabled = !canEdit;
+    taApprovers.addEventListener('input', () => { formState.lockApproverEmailsText = taApprovers.value; });
+    fApprovers.append(lApprovers, taApprovers);
+
+    blockC.append(cTitleSub, vatChkLbl, vatRow, fApprovers);
+
+    // Subsection D: Commission Rule (Gate 5)
+    const blockD = doc.createElement('div');
+    blockD.className = 'ops-gl-subblock';
+    const dTitle = doc.createElement('h3');
+    dTitle.className = 'ops-gl-sub-title';
+    dTitle.textContent = 'Cổng G5 · Công thức & Tỷ lệ Hoa hồng (không hardcode)';
+
+    const commChkLbl = doc.createElement('label');
+    commChkLbl.className = 'ops-gl-checkbox-row';
+    const commChk = doc.createElement('input');
+    commChk.type = 'checkbox';
+    commChk.checked = formState.commissionRuleConfigured;
+    commChk.disabled = !canEdit;
+    commChk.addEventListener('change', () => { formState.commissionRuleConfigured = commChk.checked; });
+    const commChkTxt = doc.createElement('span');
+    commChkTxt.textContent = 'Kế toán đã chốt công thức & tỷ lệ chia Hoa hồng';
+    commChkLbl.append(commChk, commChkTxt);
+
+    const commRow = doc.createElement('div');
+    commRow.className = 'ops-grid-2';
+
+    const fSalesPct = doc.createElement('div');
+    fSalesPct.className = 'ops-field';
+    const lSalesPct = doc.createElement('label');
+    lSalesPct.className = 'ops-label';
+    lSalesPct.textContent = 'Tỷ lệ hoa hồng Sales (%)';
+    const iSalesPct = doc.createElement('input');
+    iSalesPct.type = 'number';
+    iSalesPct.min = '0';
+    iSalesPct.max = '100';
+    iSalesPct.step = '0.5';
+    iSalesPct.className = 'ops-input';
+    iSalesPct.placeholder = 'Chưa chốt';
+    iSalesPct.value = formState.salesCommissionRatePct;
+    iSalesPct.disabled = !canEdit;
+    iSalesPct.addEventListener('input', () => { formState.salesCommissionRatePct = iSalesPct.value; });
+    fSalesPct.append(lSalesPct, iSalesPct);
+
+    const fRetainPct = doc.createElement('div');
+    fRetainPct.className = 'ops-field';
+    const lRetainPct = doc.createElement('label');
+    lRetainPct.className = 'ops-label';
+    lRetainPct.textContent = 'Tỷ lệ công ty giữ lại (%)';
+    const iRetainPct = doc.createElement('input');
+    iRetainPct.type = 'number';
+    iRetainPct.min = '0';
+    iRetainPct.max = '100';
+    iRetainPct.step = '0.5';
+    iRetainPct.className = 'ops-input';
+    iRetainPct.placeholder = 'Tự tính = 100 - Sales %';
+    iRetainPct.value = formState.companyRetainPct;
+    iRetainPct.disabled = !canEdit;
+    iRetainPct.addEventListener('input', () => { formState.companyRetainPct = iRetainPct.value; });
+    fRetainPct.append(lRetainPct, iRetainPct);
+    commRow.append(fSalesPct, fRetainPct);
+    blockD.append(dTitle, commChkLbl, commRow);
+
+    // Subsection E: Expense Categories & MST Lookup URL
+    const blockE = doc.createElement('div');
+    blockE.className = 'ops-gl-subblock';
+    const eTitle = doc.createElement('h3');
+    eTitle.className = 'ops-gl-sub-title';
+    eTitle.textContent = 'Danh mục Chi phí & Nguồn Tra cứu Mã số thuế (MST)';
+
+    const fExp = doc.createElement('div');
+    fExp.className = 'ops-field';
+    const lExp = doc.createElement('label');
+    lExp.className = 'ops-label';
+    lExp.textContent = 'Danh mục chi phí (mỗi dòng 1 danh mục)';
+    const taExp = doc.createElement('textarea');
+    taExp.className = 'ops-textarea';
+    taExp.rows = 3;
+    taExp.placeholder = 'Chi phí NCC\nHoàn hủy khách\nChi phí vận hành\nKhác';
+    taExp.value = formState.expenseCategoriesText;
+    taExp.disabled = !canEdit;
+    taExp.addEventListener('input', () => { formState.expenseCategoriesText = taExp.value; });
+    fExp.append(lExp, taExp);
+
+    const fMst = doc.createElement('div');
+    fMst.className = 'ops-field';
+    const lMst = doc.createElement('label');
+    lMst.className = 'ops-label';
+    lMst.textContent = 'URL Tra cứu MST doanh nghiệp (tùy chọn)';
+    const iMst = doc.createElement('input');
+    iMst.type = 'url';
+    iMst.className = 'ops-input';
+    iMst.placeholder = 'https://api.vietqr.io/v2/business/{taxCode}';
+    iMst.value = formState.mstLookupUrl;
+    iMst.disabled = !canEdit;
+    iMst.addEventListener('input', () => { formState.mstLookupUrl = iMst.value; });
+    fMst.append(lMst, iMst);
+    blockE.append(fExp, fMst);
+
+    cfgBody.append(blockA, blockB, blockC, blockD, blockE);
+    cfgSec.appendChild(cfgBody);
+
+    const cfgFooter = doc.createElement('div');
+    cfgFooter.className = 'ops-gl-save-bar';
+    const saveCfgBtn = doc.createElement('button');
+    saveCfgBtn.type = 'button';
+    saveCfgBtn.className = 'ops-btn ops-btn-primary';
+    saveCfgBtn.setAttribute('data-action', 'save-finance-config');
+    saveCfgBtn.disabled = !canEdit || savingConfig;
+    saveCfgBtn.textContent = savingConfig ? 'Đang lưu cấu hình...' : 'Lưu cấu hình Tài chính Live';
+    saveCfgBtn.addEventListener('click', () => handleSaveFinanceConfig());
+    cfgFooter.appendChild(saveCfgBtn);
+    cfgSec.appendChild(cfgFooter);
+
+    root.appendChild(cfgSec);
+  }
+
+  await loadAll();
+
+  return () => {
+    destroyed = true;
+    closeModal();
+    doc.removeEventListener('keydown', onKeyDown);
+  };
+}

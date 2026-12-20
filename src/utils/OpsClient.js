@@ -44,9 +44,21 @@ export class OpsClient {
     return data;
   }
 
-  // Config & Index
+  // Config & Index + Go-Live 7 Gates (v6.8.2)
   getBootstrap() { return this._request('/api/ops-config', { method: 'POST', body: { action: 'bootstrap' } }); }
   rebuildOrderIndex(opts = {}) { return this._request('/api/ops-config', { method: 'POST', body: { action: 'rebuild_order_index', ...opts } }); }
+  saveFinanceLiveConfig(financeLiveConfig) {
+    return this._request('/api/ops-config', { method: 'POST', body: { action: 'save_finance_live_config', financeLiveConfig } });
+  }
+  updateCounterSeed({ prefix, startNumber, lockByAccountant = false }) {
+    return this._request('/api/ops-config', { method: 'POST', body: { action: 'update_counter_seed', prefix, startNumber, lockByAccountant } });
+  }
+  getGoLiveStatus(opts = {}) {
+    return this._request('/api/ops-config', { method: 'POST', body: { action: 'golive_status', ...opts } });
+  }
+  promotePilotToLive(opts = {}) {
+    return this._request('/api/ops-config', { method: 'POST', body: { action: 'promote_pilot_to_live', ...opts } });
+  }
 
   // Suppliers & Facilities (328 NCC)
   listSuppliers(filter = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'list', ...filter } }); }
@@ -110,4 +122,38 @@ export class OpsClient {
     const blob = await res.blob();
     return URL.createObjectURL(blob);
   }
+
+  // Phase 2 (v6.8.2): Cash Vouchers (PT / PC / ADJ — PDF is 100% read-only)
+  listVouchers(filter = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'list', ...filter } }); }
+  createVoucher(voucher) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'create', voucher } }); }
+  createAdjustmentVoucher(adjustment) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'create_adjustment', adjustment } }); }
+  getVoucherPdfData(voucherNo) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'get_pdf_data', voucherNo } }); }
+
+  // Phase 2 (v6.8.2): Bank Statement Reconciliation & N-N Allocation + Loyalty Auto-Drain
+  listBankTransactions(filter = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'list_transactions', ...filter } }); }
+  importBankTransactions(transactions = []) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'import_transactions', transactions } }); }
+  allocatePayments({ txId, allocations = [] }) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'allocate', txId, allocations } }); }
+  drainPendingLoyalty(opts = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'drain_pending_loyalty', ...opts } }); }
+  reverseAllocation({ allocationId, reversalMode = 'KEEP_GRACE_24H', reason = '' }) {
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'reverse_allocation', allocationId, reversalMode, reason } });
+  }
+  resolveGraceOrder({ orderCode, decision = 'REVERSE_NOW', reason = '' }) {
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'resolve_grace_order', orderCode, decision, reason } });
+  }
+
+  // Phase 2 (v6.8.2): Invoice Requests & MST Lookup
+  listInvoiceRequests(filter = {}) { return this._request('/api/ops-invoices', { method: 'POST', body: { action: 'list', ...filter } }); }
+  requestInvoice(payload) { return this._request('/api/ops-invoices', { method: 'POST', body: { action: 'request', ...payload } }); }
+  lookupTaxCode(taxCode) { return this._request('/api/ops-invoices', { method: 'POST', body: { action: 'lookup_mst', taxCode } }); }
+  verifyOrIssueInvoice(reqId, patch) { return this._request('/api/ops-invoices', { method: 'POST', body: { action: 'verify_or_issue', reqId, ...patch } }); }
+
+  // Phase 2 (v6.8.2): Commissions & 1-Click Lock / Audited Unlock
+  getCommissionBoard(filter = {}) { return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'board', ...filter } }); }
+  lockCommissionAndOrder(orderCode, opts = {}) { return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'lock_commission_and_order', orderCode, ...opts } }); }
+  unlockOrder(orderCode, reason) { return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'unlock_order', orderCode, reason } }); }
+
+  // Phase 2 (v6.8.2): Finance BI Dashboard, Hotel Room-Night Monthly Split & RBAC Excel Data
+  getFinanceDashboard(filter = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'finance_dashboard', ...filter } }); }
+  getHotelRoomNightsReport(filter = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'hotel_room_nights', ...filter } }); }
+  getExcelExportData(filter = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'excel_export_data', ...filter } }); }
 }

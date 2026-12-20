@@ -1,0 +1,800 @@
+/**
+ * Times Travel CTV v6.8.2 — Read-Only Cash Voucher Print / PDF Builder (src/views/ops/OpsVoucherPdf.js)
+ * Renders A5/A4 formal Vietnamese accounting vouchers for PT (Phieu thu), PC (Phieu chi), ADJ (Phieu dieu chinh/dao).
+ * Strictly 100% READ-ONLY: zero fetch/API mutations, zero external CDN, zero Emoji Unicode.
+ */
+
+const DEFAULT_BRAND = Object.freeze({
+  companyName: 'CÔNG TY TNHH THƯƠNG MẠI VÀ DỊCH VỤ DU LỊCH TIMES TRAVEL',
+  shortName: 'TIMES TRAVEL',
+  address: 'Hệ thống điều hành Khu làm việc nội bộ · Times Travel',
+  taxCode: '',
+  hotline: '',
+  email: 'ketoan@timestravel.vn',
+  logoUrl: ''
+});
+
+const VOUCHER_META = Object.freeze({
+  PT: {
+    title: 'PHIẾU THU',
+    formCode: 'Mẫu số 01 - TT',
+    formNote: '(Ban hành theo Thông tư 200/2014/TT-BTC)',
+    counterpartyLabel: 'Họ và tên người nộp tiền',
+    reasonLabel: 'Lý do nộp',
+    amountLabel: 'Số tiền thu',
+    signer4Title: 'Người nộp tiền',
+    accent: '#047857'
+  },
+  PC: {
+    title: 'PHIẾU CHI',
+    formCode: 'Mẫu số 02 - TT',
+    formNote: '(Ban hành theo Thông tư 200/2014/TT-BTC)',
+    counterpartyLabel: 'Họ và tên người nhận tiền',
+    reasonLabel: 'Lý do chi',
+    amountLabel: 'Số tiền chi',
+    signer4Title: 'Người nhận tiền',
+    accent: '#A3164B'
+  },
+  ADJ: {
+    title: 'PHIẾU ĐIỀU CHỈNH / ĐẢO BÚT TOÁN',
+    formCode: 'Mẫu nội bộ ADJ - TT',
+    formNote: '(Chứng từ điều chỉnh sổ kế toán nội bộ)',
+    counterpartyLabel: 'Đối tượng liên quan',
+    reasonLabel: 'Lý do điều chỉnh / đảo',
+    amountLabel: 'Số tiền điều chỉnh',
+    signer4Title: 'Người xác nhận',
+    accent: '#B45309'
+  }
+});
+
+const IMPACT_LABELS = Object.freeze({
+  CASH_ONLY: 'Chỉ điều chỉnh tiền mặt / quỹ (CASH_ONLY)',
+  REVENUE_ADJUST: 'Điều chỉnh doanh thu (REVENUE_ADJUST)',
+  COST_ADJUST: 'Điều chỉnh chi phí / giá vốn (COST_ADJUST)'
+});
+
+const DIGITS = Object.freeze(['không', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín']);
+const SCALES = Object.freeze(['', 'nghìn', 'triệu', 'tỷ', 'nghìn tỷ', 'triệu tỷ']);
+
+function readThreeDigits(num, hasHigherGroup) {
+  const n = Math.floor(Math.abs(num)) % 1000;
+  const hundreds = Math.floor(n / 100);
+  const tens = Math.floor((n % 100) / 10);
+  const ones = n % 10;
+  const parts = [];
+
+  if (hundreds > 0 || hasHigherGroup) {
+    parts.push(`${DIGITS[hundreds]} trăm`);
+  }
+
+  if (tens === 0) {
+    if (ones > 0 && (hundreds > 0 || hasHigherGroup)) {
+      parts.push(`linh ${DIGITS[ones]}`);
+    } else if (ones > 0) {
+      parts.push(DIGITS[ones]);
+    }
+  } else if (tens === 1) {
+    if (ones === 0) {
+      parts.push('mười');
+    } else if (ones === 5) {
+      parts.push('mười lăm');
+    } else {
+      parts.push(`mười ${DIGITS[ones]}`);
+    }
+  } else {
+    parts.push(`${DIGITS[tens]} mươi`);
+    if (ones === 1) {
+      parts.push('mốt');
+    } else if (ones === 4) {
+      parts.push('tư');
+    } else if (ones === 5) {
+      parts.push('lăm');
+    } else if (ones > 0) {
+      parts.push(DIGITS[ones]);
+    }
+  }
+
+  return parts.join(' ').trim();
+}
+
+/**
+ * Convert an integer VND amount into formal Vietnamese currency words.
+ * Example: 1800000 -> "Một triệu tám trăm nghìn đồng chẵn."
+ */
+export function numberToVietnameseWords(amount) {
+  const numeric = Number(amount);
+  if (!Number.isFinite(numeric)) return 'Không đồng chẵn.';
+  const rounded = Math.round(numeric);
+  if (rounded === 0) return 'Không đồng chẵn.';
+
+  const isNegative = rounded < 0;
+  let remaining = Math.abs(rounded);
+  const groups = [];
+  while (remaining > 0) {
+    groups.push(remaining % 1000);
+    remaining = Math.floor(remaining / 1000);
+  }
+
+  const chunks = [];
+  for (let i = groups.length - 1; i >= 0; i -= 1) {
+    const val = groups[i];
+    if (val === 0) continue;
+    const hasHigher = i < groups.length - 1;
+    const text = readThreeDigits(val, hasHigher);
+    const scale = SCALES[i] || '';
+    if (text) {
+      chunks.push(scale ? `${text} ${scale}` : text);
+    }
+  }
+
+  const joined = chunks.join(' ').replace(/\s+/g, ' ').trim();
+  const prefixed = isNegative ? `âm ${joined}` : joined;
+  const capitalized = prefixed.charAt(0).toUpperCase() + prefixed.slice(1);
+  return `${capitalized} đồng chẵn.`;
+}
+
+function escapeHtml(raw) {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatVnd(amount, { showPlus = false } = {}) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '0đ';
+  const rounded = Math.round(n);
+  const sign = rounded < 0 ? '-' : (showPlus && rounded > 0 ? '+' : '');
+  const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${sign}${digits}đ`;
+}
+
+function parseVoucherDateParts(rawDate) {
+  const s = String(rawDate || '').trim();
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (isoMatch) {
+    return { year: isoMatch[1], month: isoMatch[2], day: isoMatch[3] };
+  }
+  const dmyMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/.exec(s);
+  if (dmyMatch) {
+    return {
+      day: dmyMatch[1].padStart(2, '0'),
+      month: dmyMatch[2].padStart(2, '0'),
+      year: dmyMatch[3]
+    };
+  }
+  const dt = s ? new Date(s) : new Date();
+  const safe = Number.isNaN(dt.getTime()) ? new Date() : dt;
+  return {
+    day: String(safe.getDate()).padStart(2, '0'),
+    month: String(safe.getMonth() + 1).padStart(2, '0'),
+    year: String(safe.getFullYear())
+  };
+}
+
+function normalizeVoucherInput(raw) {
+  const payload = raw && typeof raw === 'object' ? raw : {};
+  const v = payload.voucher && typeof payload.voucher === 'object' ? payload.voucher : payload;
+  const order = payload.order && typeof payload.order === 'object' ? payload.order : {};
+  const rawType = String(v.voucherType || v.type || 'PT').trim().toUpperCase();
+  const voucherType = rawType === 'PC' || rawType === 'PAYMENT'
+    ? 'PC'
+    : (rawType === 'ADJ' || rawType === 'ADJUSTMENT' ? 'ADJ' : 'PT');
+
+  const rawAmount = voucherType === 'ADJ'
+    ? Number(v.signedAmount ?? v.amount ?? 0)
+    : Number(v.amount ?? v.signedAmount ?? 0);
+  const amount = Number.isFinite(rawAmount) ? Math.round(rawAmount) : 0;
+
+  const counterpartyName = String(
+    v.partyName
+      || v.counterpartyName
+      || v.payerName
+      || v.receiverName
+      || v.payeeName
+      || (voucherType === 'PT' ? order.guestRepName : order.primaryServiceName)
+      || order.guestRepName
+      || ''
+  ).trim();
+
+  const counterpartyAddress = String(
+    v.counterpartyAddress || v.address || v.counterpartyPhone || order.guestPhone || ''
+  ).trim();
+
+  const reason = String(v.reason || v.description || v.note || '').trim();
+  const orderCode = String(v.orderCode || order.orderCode || '').trim();
+  const voucherNo = String(v.voucherNo || v.id || 'CHƯA CẤP SỐ').trim();
+  const voucherDate = v.voucherDate || v.issuedAt || v.createdAt || new Date().toISOString().slice(0, 10);
+  const paymentMethod = String(v.paymentMethod || v.fundName || '').trim();
+  const bankAccount = String(v.bankAccount || '').trim();
+  const refVoucherNo = String(v.refVoucherNo || v.txRef || v.attachedDocs || '').trim();
+  const accountingImpact = String(v.accountingImpact || 'CASH_ONLY').trim().toUpperCase();
+  const createdByName = String(v.createdByName || v.createdBy || '').trim();
+  const dataEnv = String(v.dataEnv || payload.dataEnv || '').trim().toLowerCase();
+
+  return {
+    voucherType,
+    voucherNo,
+    voucherDate,
+    orderCode,
+    amount,
+    counterpartyName,
+    counterpartyAddress,
+    reason,
+    paymentMethod,
+    bankAccount,
+    refVoucherNo,
+    accountingImpact,
+    createdByName,
+    dataEnv,
+    guestRepName: String(order.guestRepName || '').trim(),
+    primaryServiceName: String(order.primaryServiceName || '').trim()
+  };
+}
+
+/**
+ * Build standalone HTML document for printing or saving voucher as A5/A4 PDF.
+ * Pure function — 0 side effects, 0 external CDN.
+ */
+export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperSize = 'A5' } = {}) {
+  const v = normalizeVoucherInput(voucherData);
+  const meta = VOUCHER_META[v.voucherType] || VOUCHER_META.PT;
+  const apiProfile = voucherData?.companyProfile && typeof voucherData.companyProfile === 'object'
+    ? voucherData.companyProfile
+    : {};
+  const profileDefaults = {
+    ...(apiProfile.displayName || apiProfile.name ? { companyName: apiProfile.displayName || apiProfile.name } : {}),
+    ...(apiProfile.shortName ? { shortName: apiProfile.shortName } : {})
+  };
+  const brand = {
+    ...DEFAULT_BRAND,
+    ...profileDefaults,
+    ...(brandConfig && typeof brandConfig === 'object' ? brandConfig : {})
+  };
+  const dateParts = parseVoucherDateParts(v.voucherDate);
+  const amountWords = numberToVietnameseWords(v.amount);
+  const formattedAmount = formatVnd(v.amount, { showPlus: v.voucherType === 'ADJ' });
+  const initialSize = String(paperSize || 'A5').toUpperCase() === 'A4' ? 'A4' : 'A5';
+
+  const paymentDisplay = [v.paymentMethod, v.bankAccount].filter(Boolean).join(' · ') || 'Chuyển khoản / Tiền mặt';
+  const pilotWatermark = v.dataEnv === 'pilot'
+    ? '<div class="tt-vpdf-pilot-badge">BẢN THỬ NGHIỆM (PILOT)</div>'
+    : '';
+
+  const logoHtml = brand.logoUrl
+    ? `<img class="tt-vpdf-logo" src="${escapeHtml(brand.logoUrl)}" alt="${escapeHtml(brand.shortName)}">`
+    : `<div class="tt-vpdf-logo-mark">${escapeHtml(brand.shortName)}</div>`;
+
+  const impactRow = v.voucherType === 'ADJ'
+    ? `<div class="tt-vpdf-row">
+         <span class="tt-vpdf-k">Tác động sổ kế toán:</span>
+         <span class="tt-vpdf-v">${escapeHtml(IMPACT_LABELS[v.accountingImpact] || v.accountingImpact)}</span>
+       </div>`
+    : '';
+
+  const refRow = v.refVoucherNo
+    ? `<div class="tt-vpdf-row">
+         <span class="tt-vpdf-k">Kèm theo / Tham chiếu:</span>
+         <span class="tt-vpdf-v">${escapeHtml(v.refVoucherNo)}</span>
+       </div>`
+    : '';
+
+  const extraOrderRow = v.primaryServiceName
+    ? `<div class="tt-vpdf-row">
+         <span class="tt-vpdf-k">Dịch vụ / Đơn hàng:</span>
+         <span class="tt-vpdf-v">${escapeHtml(v.orderCode ? `${v.orderCode} · ${v.primaryServiceName}` : v.primaryServiceName)}</span>
+       </div>`
+    : `<div class="tt-vpdf-row">
+         <span class="tt-vpdf-k">Mã đơn nội bộ:</span>
+         <span class="tt-vpdf-v">${escapeHtml(v.orderCode || '—')}</span>
+       </div>`;
+
+  return `<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(meta.title)} - ${escapeHtml(v.voucherNo)}</title>
+  <style>
+    :root {
+      --vpdf-brand: #A3164B;
+      --vpdf-accent: ${meta.accent};
+      --vpdf-ink: #111827;
+      --vpdf-muted: #4B5563;
+      --vpdf-border: #D1D5DB;
+      --vpdf-soft: #F9FAFB;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 18px;
+      background: #E5E7EB;
+      color: var(--vpdf-ink);
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 13px;
+      line-height: 1.48;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .tt-vpdf-toolbar {
+      max-width: 210mm;
+      margin: 0 auto 14px;
+      background: #FFFFFF;
+      border: 1px solid var(--vpdf-border);
+      border-radius: 12px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      box-shadow: 0 2px 8px rgba(17, 24, 39, 0.08);
+    }
+    .tt-vpdf-tb-title {
+      font-weight: 800;
+      font-size: 13.5px;
+      color: var(--vpdf-ink);
+    }
+    .tt-vpdf-tb-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tt-vpdf-btn {
+      border: 1px solid var(--vpdf-border);
+      background: #FFFFFF;
+      color: var(--vpdf-ink);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .tt-vpdf-btn.is-primary {
+      background: var(--vpdf-brand);
+      border-color: var(--vpdf-brand);
+      color: #FFFFFF;
+    }
+    .tt-vpdf-btn.is-active {
+      background: #FFF1F5;
+      border-color: var(--vpdf-brand);
+      color: var(--vpdf-brand);
+    }
+    .tt-vpdf-sheet {
+      position: relative;
+      margin: 0 auto;
+      background: #FFFFFF;
+      border: 1px solid #D1D5DB;
+      border-radius: 6px;
+      padding: 18px 24px 16px;
+      box-shadow: 0 12px 30px rgba(17, 24, 39, 0.12);
+    }
+    .tt-vpdf-sheet.size-A5 {
+      width: 210mm;
+      min-height: 146mm;
+    }
+    .tt-vpdf-sheet.size-A4 {
+      width: 210mm;
+      min-height: 280mm;
+      padding: 26px 32px 24px;
+    }
+    .tt-vpdf-pilot-badge {
+      position: absolute;
+      top: 10px;
+      right: 16px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid #F59E0B;
+      background: #FEF3C7;
+      color: #92400E;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+    }
+    .tt-vpdf-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      border-bottom: 2px solid var(--vpdf-brand);
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+    }
+    .tt-vpdf-brand-col {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      max-width: 66%;
+    }
+    .tt-vpdf-logo {
+      max-height: 42px;
+      max-width: 110px;
+      object-fit: contain;
+    }
+    .tt-vpdf-logo-mark {
+      background: var(--vpdf-brand);
+      color: #FFFFFF;
+      font-weight: 900;
+      font-size: 12px;
+      letter-spacing: 0.06em;
+      padding: 7px 10px;
+      border-radius: 8px;
+      white-space: nowrap;
+    }
+    .tt-vpdf-company-name {
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--vpdf-ink);
+      text-transform: uppercase;
+      line-height: 1.3;
+    }
+    .tt-vpdf-company-sub {
+      font-size: 11px;
+      color: var(--vpdf-muted);
+      margin-top: 2px;
+    }
+    .tt-vpdf-form-col {
+      text-align: right;
+      font-size: 11px;
+      color: var(--vpdf-muted);
+      min-width: 170px;
+    }
+    .tt-vpdf-form-code {
+      font-weight: 800;
+      color: var(--vpdf-ink);
+      font-size: 11.5px;
+    }
+    .tt-vpdf-title-wrap {
+      text-align: center;
+      margin: 6px 0 12px;
+      position: relative;
+    }
+    .tt-vpdf-title {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 900;
+      letter-spacing: 0.04em;
+      color: var(--vpdf-accent);
+      text-transform: uppercase;
+    }
+    .tt-vpdf-date {
+      font-size: 12.5px;
+      font-style: italic;
+      color: var(--vpdf-muted);
+      margin-top: 2px;
+    }
+    .tt-vpdf-meta-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      background: var(--vpdf-soft);
+      border: 1px solid var(--vpdf-border);
+      border-radius: 8px;
+      padding: 7px 12px;
+      margin-bottom: 12px;
+      font-size: 12.5px;
+    }
+    .tt-vpdf-meta-item strong {
+      color: var(--vpdf-ink);
+    }
+    .tt-vpdf-body {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-bottom: 14px;
+    }
+    .tt-vpdf-row {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      border-bottom: 1px dotted #D1D5DB;
+      padding-bottom: 4px;
+    }
+    .tt-vpdf-k {
+      font-weight: 700;
+      color: var(--vpdf-muted);
+      white-space: nowrap;
+      min-width: 170px;
+    }
+    .tt-vpdf-v {
+      flex: 1;
+      color: var(--vpdf-ink);
+      font-weight: 600;
+      word-break: break-word;
+    }
+    .tt-vpdf-amount-box {
+      background: #FFF1F5;
+      border: 1px solid #FBCFE8;
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin: 6px 0 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .tt-vpdf-amount-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .tt-vpdf-amount-lbl {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--vpdf-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .tt-vpdf-amount-val {
+      font-size: 20px;
+      font-weight: 900;
+      color: var(--vpdf-accent);
+      font-variant-numeric: tabular-nums;
+    }
+    .tt-vpdf-amount-words {
+      font-size: 12.5px;
+      font-style: italic;
+      color: var(--vpdf-ink);
+    }
+    .tt-vpdf-sigs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 16px;
+      text-align: center;
+    }
+    .tt-vpdf-sig-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 92px;
+    }
+    .tt-vpdf-sig-role {
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--vpdf-ink);
+    }
+    .tt-vpdf-sig-hint {
+      font-size: 10.5px;
+      font-style: italic;
+      color: var(--vpdf-muted);
+      margin-top: 2px;
+    }
+    .tt-vpdf-sig-name {
+      margin-top: auto;
+      padding-top: 40px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--vpdf-ink);
+    }
+    .tt-vpdf-footer {
+      margin-top: 14px;
+      padding-top: 8px;
+      border-top: 1px solid var(--vpdf-border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 10.5px;
+      color: var(--vpdf-muted);
+    }
+    @page {
+      size: A5 landscape;
+      margin: 8mm;
+    }
+    @media print {
+      body { background: #FFFFFF; padding: 0; }
+      .tt-vpdf-toolbar { display: none !important; }
+      .tt-vpdf-sheet {
+        width: 100% !important;
+        min-height: auto !important;
+        border: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        padding: 4mm 6mm !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="tt-vpdf-toolbar">
+    <span class="tt-vpdf-tb-title">Xem trước bản in · ${escapeHtml(v.voucherNo)}</span>
+    <div class="tt-vpdf-tb-actions">
+      <button type="button" class="tt-vpdf-btn${initialSize === 'A5' ? ' is-active' : ''}" data-size="A5">Khổ A5 ngang</button>
+      <button type="button" class="tt-vpdf-btn${initialSize === 'A4' ? ' is-active' : ''}" data-size="A4">Khổ A4 dọc</button>
+      <button type="button" class="tt-vpdf-btn is-primary" id="tt-vpdf-print-btn">In / Lưu PDF</button>
+      <button type="button" class="tt-vpdf-btn" id="tt-vpdf-close-btn">Đóng</button>
+    </div>
+  </div>
+
+  <article class="tt-vpdf-sheet size-${initialSize}" id="tt-vpdf-sheet">
+    ${pilotWatermark}
+    <header class="tt-vpdf-head">
+      <div class="tt-vpdf-brand-col">
+        ${logoHtml}
+        <div>
+          <div class="tt-vpdf-company-name">${escapeHtml(brand.companyName)}</div>
+          <div class="tt-vpdf-company-sub">${escapeHtml(brand.address)}${brand.taxCode ? ` · MST: ${escapeHtml(brand.taxCode)}` : ''}</div>
+          ${brand.hotline || brand.email ? `<div class="tt-vpdf-company-sub">${[brand.hotline ? `Hotline: ${escapeHtml(brand.hotline)}` : '', brand.email ? `Email: ${escapeHtml(brand.email)}` : ''].filter(Boolean).join(' · ')}</div>` : ''}
+        </div>
+      </div>
+      <div class="tt-vpdf-form-col">
+        <div class="tt-vpdf-form-code">${escapeHtml(meta.formCode)}</div>
+        <div>${escapeHtml(meta.formNote)}</div>
+      </div>
+    </header>
+
+    <div class="tt-vpdf-title-wrap">
+      <h1 class="tt-vpdf-title">${escapeHtml(meta.title)}</h1>
+      <div class="tt-vpdf-date">Ngày ${escapeHtml(dateParts.day)} tháng ${escapeHtml(dateParts.month)} năm ${escapeHtml(dateParts.year)}</div>
+    </div>
+
+    <div class="tt-vpdf-meta-bar">
+      <span class="tt-vpdf-meta-item">Số phiếu: <strong>${escapeHtml(v.voucherNo)}</strong></span>
+      <span class="tt-vpdf-meta-item">Mã đơn nội bộ: <strong>${escapeHtml(v.orderCode || '—')}</strong></span>
+      <span class="tt-vpdf-meta-item">Hình thức / Quỹ: <strong>${escapeHtml(paymentDisplay)}</strong></span>
+    </div>
+
+    <section class="tt-vpdf-body">
+      <div class="tt-vpdf-row">
+        <span class="tt-vpdf-k">${escapeHtml(meta.counterpartyLabel)}:</span>
+        <span class="tt-vpdf-v">${escapeHtml(v.counterpartyName || '—')}</span>
+      </div>
+      <div class="tt-vpdf-row">
+        <span class="tt-vpdf-k">Địa chỉ / Liên hệ:</span>
+        <span class="tt-vpdf-v">${escapeHtml(v.counterpartyAddress || '—')}</span>
+      </div>
+      ${extraOrderRow}
+      <div class="tt-vpdf-row">
+        <span class="tt-vpdf-k">${escapeHtml(meta.reasonLabel)}:</span>
+        <span class="tt-vpdf-v">${escapeHtml(v.reason || '—')}</span>
+      </div>
+      ${impactRow}
+      ${refRow}
+      <div class="tt-vpdf-amount-box">
+        <div class="tt-vpdf-amount-top">
+          <span class="tt-vpdf-amount-lbl">${escapeHtml(meta.amountLabel)}</span>
+          <span class="tt-vpdf-amount-val">${escapeHtml(formattedAmount)}</span>
+        </div>
+        <div class="tt-vpdf-amount-words">Bằng chữ: <strong>${escapeHtml(amountWords)}</strong></div>
+      </div>
+    </section>
+
+    <section class="tt-vpdf-sigs">
+      <div class="tt-vpdf-sig-box">
+        <div class="tt-vpdf-sig-role">Giám đốc</div>
+        <div class="tt-vpdf-sig-hint">(Ký, họ tên, đóng dấu)</div>
+        <div class="tt-vpdf-sig-name"></div>
+      </div>
+      <div class="tt-vpdf-sig-box">
+        <div class="tt-vpdf-sig-role">Kế toán trưởng</div>
+        <div class="tt-vpdf-sig-hint">(Ký, họ tên)</div>
+        <div class="tt-vpdf-sig-name"></div>
+      </div>
+      <div class="tt-vpdf-sig-box">
+        <div class="tt-vpdf-sig-role">Người lập phiếu</div>
+        <div class="tt-vpdf-sig-hint">(Ký, họ tên)</div>
+        <div class="tt-vpdf-sig-name">${escapeHtml(v.createdByName)}</div>
+      </div>
+      <div class="tt-vpdf-sig-box">
+        <div class="tt-vpdf-sig-role">${escapeHtml(meta.signer4Title)}</div>
+        <div class="tt-vpdf-sig-hint">(Ký, họ tên)</div>
+        <div class="tt-vpdf-sig-name">${escapeHtml(v.counterpartyName)}</div>
+      </div>
+    </section>
+
+    <footer class="tt-vpdf-footer">
+      <span>Chứng từ xuất từ Khu làm việc Times Travel · Chỉ đọc</span>
+      <span>Xuất phiếu không thực hiện thu/chi tiền.</span>
+    </footer>
+  </article>
+
+  <script>
+    (function () {
+      var sheet = document.getElementById('tt-vpdf-sheet');
+      var sizeBtns = document.querySelectorAll('[data-size]');
+      var pageStyle = document.createElement('style');
+      document.head.appendChild(pageStyle);
+      function applySize(sz) {
+        if (!sheet) return;
+        sheet.classList.remove('size-A5', 'size-A4');
+        sheet.classList.add('size-' + sz);
+        pageStyle.textContent = sz === 'A4'
+          ? '@page { size: A4 portrait; margin: 10mm; }'
+          : '@page { size: A5 landscape; margin: 8mm; }';
+        for (var i = 0; i < sizeBtns.length; i++) {
+          sizeBtns[i].classList.toggle('is-active', sizeBtns[i].getAttribute('data-size') === sz);
+        }
+      }
+      for (var i = 0; i < sizeBtns.length; i++) {
+        sizeBtns[i].addEventListener('click', function () {
+          applySize(this.getAttribute('data-size') || 'A5');
+        });
+      }
+      var pBtn = document.getElementById('tt-vpdf-print-btn');
+      if (pBtn) pBtn.addEventListener('click', function () { window.print(); });
+      var cBtn = document.getElementById('tt-vpdf-close-btn');
+      if (cBtn) cBtn.addEventListener('click', function () { window.close(); });
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+/**
+ * Open clean print / PDF save window for a PT / PC / ADJ voucher.
+ * Strictly 100% READ-ONLY — never triggers any network or state mutation.
+ */
+export function exportOpsVoucherPdf(voucherData, { brandConfig = {}, doc = null, paperSize = 'A5', autoPrint = true } = {}) {
+  const html = buildOpsVoucherPrintHtml(voucherData, { brandConfig, paperSize });
+  const normalized = normalizeVoucherInput(voucherData);
+  const targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  const targetWin = targetDoc?.defaultView || (typeof window !== 'undefined' ? window : null);
+
+  if (targetWin && typeof targetWin.open === 'function') {
+    try {
+      const popup = targetWin.open('', '_blank', 'noopener=no,width=940,height=720');
+      if (popup && popup.document) {
+        popup.document.open();
+        popup.document.write(html);
+        popup.document.close();
+        if (typeof popup.focus === 'function') popup.focus();
+        if (autoPrint && typeof popup.print === 'function') {
+          setTimeout(() => {
+            try { popup.print(); } catch {}
+          }, 180);
+        }
+        return { ok: true, mode: 'window', voucherNo: normalized.voucherNo, html };
+      }
+    } catch {}
+  }
+
+  // Fallback when popups are blocked: hidden print iframe inside current document
+  if (targetDoc && targetDoc.body && typeof targetDoc.createElement === 'function') {
+    try {
+      const iframe = targetDoc.createElement('iframe');
+      iframe.setAttribute('aria-hidden', 'true');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '1px';
+      iframe.style.height = '1px';
+      iframe.style.border = '0';
+      iframe.style.opacity = '0';
+      targetDoc.body.appendChild(iframe);
+
+      const frameWin = iframe.contentWindow;
+      const frameDoc = iframe.contentDocument || frameWin?.document;
+      if (frameDoc) {
+        frameDoc.open();
+        frameDoc.write(html);
+        frameDoc.close();
+        if (autoPrint && frameWin && typeof frameWin.print === 'function') {
+          setTimeout(() => {
+            try {
+              frameWin.focus();
+              frameWin.print();
+            } catch {}
+            setTimeout(() => {
+              if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+            }, 1500);
+          }, 160);
+        } else {
+          setTimeout(() => {
+            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+          }, 1500);
+        }
+        return { ok: true, mode: 'iframe', voucherNo: normalized.voucherNo, html };
+      }
+      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+    } catch {}
+  }
+
+  return { ok: true, mode: 'html_only', voucherNo: normalized.voucherNo, html };
+}

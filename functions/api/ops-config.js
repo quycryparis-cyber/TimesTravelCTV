@@ -1,19 +1,26 @@
 /**
- * Times Travel CTV v6.8.1 — Ops System Config & Sharded Index Rebuild API (functions/api/ops-config.js)
+ * Times Travel CTV v6.8.2 — Ops System Config, Sharded Index Rebuild & Go-Live 7-Gate API (functions/api/ops-config.js)
  * Actions:
  *   - bootstrap: returns { ok: true, actor, config, indexStamp, allowedMailboxes }
  *   - rebuild_order_index: SuperAdmin/Manager paginated cursor rebuild of ops_order_index (<= 50 subrequests)
+ *   - save_finance_live_config: SuperAdmin/Accountant saves dynamic financeLiveConfig to ops_system_config/default
+ *   - update_counter_seed: SuperAdmin/Accountant sets startNumber & isLockedByAccountant for live counters
+ *   - golive_status: aggregates live counters, suppliers, mailboxes & config and evaluates Go-Live 7 Gates
+ *   - promote_pilot_to_live: enforces 7/7 gates (412 PRECONDITION_FAILED if any fails), promotes pilot -> live preserving 100% suppliers
  */
 import { isAllowedOrigin, jsonResponse } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
+  cleanOpsDocId,
   encodeOrderIndexEntry,
   hashOrderCode,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
+import { evaluateGoLive7Gates } from '../_lib/opsFinanceSchema.js';
 import {
+  SUPER_ADMIN_EMAIL,
   resolveOpsActor,
   loadOpsSystemConfig,
   fsGetDoc,
@@ -360,6 +367,500 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
   }, 200, corsHeaders);
 }
 
+function canManageFinanceConfig(actor) {
+  return Boolean(actor?.isSuperAdmin || actor?.isAccountant);
+}
+
+function sanitizePrefix(raw, fallback) {
+  const clean = sanitizeOpsText(raw || '', 16).toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  return clean || fallback;
+}
+
+function normalizeEmailList(raw) {
+  const arr = Array.isArray(raw) ? raw : String(raw || '').split(/[,;\n]/);
+  const out = [];
+  const seen = new Set();
+  for (const item of arr) {
+    const clean = String(item || '').trim().toLowerCase();
+    if (!clean || !clean.includes('@') || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function normalizeBankAccounts(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  raw.forEach((item, idx) => {
+    if (typeof item === 'string') {
+      const label = sanitizeOpsText(item, 160);
+      if (!label) return;
+      out.push({
+        id: cleanOpsDocId(`ba_${idx + 1}`, 48),
+        label,
+        bankName: label,
+        accountNumber: '',
+        accountHolder: '',
+        branch: '',
+        currency: 'VND',
+        active: true
+      });
+      return;
+    }
+    if (!item || typeof item !== 'object') return;
+    const bankName = sanitizeOpsText(item.bankName || item.label || item.name || '', 120);
+    const accountNumber = sanitizeOpsText(item.accountNumber || item.accountNo || '', 64);
+    const label = sanitizeOpsText(item.label || `${bankName}${accountNumber ? ` - ${accountNumber}` : ''}`, 180);
+    if (!label && !bankName && !accountNumber) return;
+    out.push({
+      id: cleanOpsDocId(item.id || `ba_${idx + 1}`, 48) || `ba_${idx + 1}`,
+      label,
+      bankName,
+      accountNumber,
+      accountHolder: sanitizeOpsText(item.accountHolder || item.ownerName || '', 120),
+      branch: sanitizeOpsText(item.branch || '', 80),
+      currency: sanitizeOpsText(item.currency || 'VND', 12).toUpperCase() || 'VND',
+      active: item.active !== false
+    });
+  });
+  return out;
+}
+
+function normalizeExpenseCategories(raw) {
+  const arr = Array.isArray(raw) ? raw : String(raw || '').split(/[,;\n]/);
+  const out = [];
+  const seen = new Set();
+  for (const item of arr) {
+    const label = sanitizeOpsText(item, 120);
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(label);
+  }
+  return out;
+}
+
+function normalizeFinanceLiveConfig(prevCfg = {}, patch = {}) {
+  const merged = { ...(prevCfg && typeof prevCfg === 'object' ? prevCfg : {}), ...(patch && typeof patch === 'object' ? patch : {}) };
+  const rawVat = Number(merged.vatRate);
+  let vatRate = 0;
+  if (Number.isFinite(rawVat) && rawVat > 0) {
+    vatRate = rawVat > 1 && rawVat <= 30
+      ? Math.round(rawVat * 100) / 10000
+      : Math.max(0, Math.min(0.3, rawVat));
+  }
+
+  const rawVatMethod = String(merged.vatMethod || 'margin_included').trim().toLowerCase();
+  const vatMethod = ['margin_included', 'gross_included', 'excluded'].includes(rawVatMethod)
+    ? rawVatMethod
+    : 'margin_included';
+
+  const rawSalesPct = merged.salesCommissionRatePct;
+  const salesCommissionRatePct = (rawSalesPct === null || rawSalesPct === undefined || rawSalesPct === '')
+    ? null
+    : (Number.isFinite(Number(rawSalesPct)) ? Math.max(0, Math.min(100, Number(rawSalesPct))) : null);
+
+  const rawRetainPct = merged.companyRetainPct;
+  let companyRetainPct = null;
+  if (rawRetainPct !== null && rawRetainPct !== undefined && rawRetainPct !== '' && Number.isFinite(Number(rawRetainPct))) {
+    companyRetainPct = Math.max(0, Math.min(100, Number(rawRetainPct)));
+  } else if (salesCommissionRatePct !== null) {
+    companyRetainPct = Math.round((100 - salesCommissionRatePct) * 100) / 100;
+  }
+
+  const approvers = normalizeEmailList(merged.lockApproverEmails);
+  if (!approvers.length) approvers.push(SUPER_ADMIN_EMAIL);
+
+  return {
+    voucherPrefixPt: sanitizePrefix(merged.voucherPrefixPt, 'PT'),
+    voucherPrefixPc: sanitizePrefix(merged.voucherPrefixPc, 'PC'),
+    voucherTemplateApproved: merged.voucherTemplateApproved === true,
+    bankAccounts: normalizeBankAccounts(merged.bankAccounts),
+    vatRuleConfigured: merged.vatRuleConfigured === true,
+    vatRate,
+    vatMethod,
+    commissionRuleConfigured: merged.commissionRuleConfigured === true,
+    salesCommissionRatePct,
+    companyRetainPct,
+    lockApproverEmails: approvers,
+    expenseCategories: normalizeExpenseCategories(merged.expenseCategories),
+    mstLookupUrl: sanitizeOpsText(merged.mstLookupUrl || '', 300),
+    allowPreviewOnlyOnGoLive: merged.allowPreviewOnlyOnGoLive === true
+  };
+}
+
+function validateAllowedMstLookupUrl(rawUrl, env = null) {
+  const raw = sanitizeOpsText(rawUrl || '', 300);
+  if (!raw) return { ok: true, value: '' };
+  if (raw.toLowerCase() === 'disabled' || raw.toLowerCase() === 'off') {
+    return { ok: true, value: raw.toLowerCase() };
+  }
+  const allowedHosts = new Set(['api.vietqr.io']);
+  const extra = String(env?.OPS_MST_ALLOWED_HOSTS || '').trim();
+  if (extra) {
+    for (const part of extra.split(',')) {
+      const h = part.trim().toLowerCase();
+      if (h && /^[a-z0-9.-]+$/.test(h) && !/^\d+\.\d+\.\d+\.\d+$/.test(h)) allowedHosts.add(h);
+    }
+  }
+  try {
+    const probe = raw.replace(/\{taxCode\}/g, '0100100100').replace(/\{mst\}/g, '0100100100');
+    const parsed = new URL(probe);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return { ok: false, value: '' };
+    if (parsed.port && parsed.port !== '443') return { ok: false, value: '' };
+    const host = parsed.hostname.toLowerCase();
+    if (/^\[.*\]$/.test(host) || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host === 'localhost') return { ok: false, value: '' };
+    if (!allowedHosts.has(host)) return { ok: false, value: '' };
+    return { ok: true, value: raw };
+  } catch {
+    return { ok: false, value: '' };
+  }
+}
+
+async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canManageFinanceConfig(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen cap nhat cau hinh tai chinh.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const patch = (body?.financeLiveConfig && typeof body.financeLiveConfig === 'object')
+    ? body.financeLiveConfig
+    : (body || {});
+  if (patch.mstLookupUrl !== undefined) {
+    const check = validateAllowedMstLookupUrl(patch.mstLookupUrl, env);
+    if (!check.ok) {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_MST_LOOKUP_URL', message: 'URL tra cuu MST chi cho phep HTTPS tren mien duoc phe duyet (mac dinh api.vietqr.io).' },
+        400,
+        corsHeaders
+      );
+    }
+  }
+  const nowIso = new Date().toISOString();
+
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const cfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default');
+    const snapMap = await tx.batchGet([cfgName]);
+    const existing = snapMap.get(cfgName)?.data || {};
+    const nextFinanceCfg = normalizeFinanceLiveConfig(existing.financeLiveConfig, patch);
+
+    tx.set(
+      OPS_COLLECTIONS.SYSTEM_CONFIG,
+      'default',
+      {
+        ...existing,
+        financeLiveConfig: nextFinanceCfg,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      }
+    );
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_finance_live_config',
+      entityType: 'system_config',
+      entityId: 'default',
+      dataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot',
+      detail: {
+        voucherPrefixPt: nextFinanceCfg.voucherPrefixPt,
+        voucherPrefixPc: nextFinanceCfg.voucherPrefixPc,
+        voucherTemplateApproved: nextFinanceCfg.voucherTemplateApproved,
+        bankAccountsCount: nextFinanceCfg.bankAccounts.length,
+        vatRuleConfigured: nextFinanceCfg.vatRuleConfigured,
+        commissionRuleConfigured: nextFinanceCfg.commissionRuleConfigured,
+        lockApproversCount: nextFinanceCfg.lockApproverEmails.length
+      }
+    });
+
+    return nextFinanceCfg;
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, financeLiveConfig: saved }, 200, corsHeaders);
+}
+
+async function handleUpdateCounterSeed(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canManageFinanceConfig(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen dat so bat dau bo dem.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const config = await loadOpsSystemConfig(env, saToken, fetcher);
+  const allowedPrefixes = new Set([
+    'TIMESBK',
+    'TIMESDVL',
+    'TIMESTD',
+    'PT',
+    'PC',
+    sanitizePrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT'),
+    sanitizePrefix(config.financeLiveConfig?.voucherPrefixPc, 'PC')
+  ]);
+
+  const prefix = sanitizePrefix(body?.prefix || '', '');
+  if (!prefix || !allowedPrefixes.has(prefix)) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_COUNTER_PREFIX', allowedPrefixes: Array.from(allowedPrefixes) },
+      400,
+      corsHeaders
+    );
+  }
+
+  const startNumber = Math.floor(Number(body?.startNumber) || 0);
+  if (!Number.isFinite(startNumber) || startNumber < 1) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_START_NUMBER', message: 'So bat dau bo dem phai la so nguyen >= 1.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'pilot' ? 'pilot' : 'live';
+  const lockFlag = body?.isLockedByAccountant !== undefined
+    ? Boolean(body.isLockedByAccountant)
+    : Boolean(body?.lockByAccountant);
+  const counterId = `${targetEnv}_${prefix}`;
+  const nowIso = new Date().toISOString();
+
+  const counterDoc = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+    const snapMap = await tx.batchGet([docName]);
+    const existing = snapMap.get(docName)?.data || {};
+    const prevSeq = Number(existing.currentSeq);
+
+    if (
+      targetEnv === 'live'
+      && existing.isLockedByAccountant === true
+      && Number.isFinite(prevSeq)
+      && prevSeq >= startNumber
+      && !actor.isSuperAdmin
+    ) {
+      throw Object.assign(
+        new Error('Bo dem live da khoa va da phat sinh so lon hon hoac bang startNumber.'),
+        { status: 409, code: 'COUNTER_ALREADY_ADVANCED' }
+      );
+    }
+
+    const nextDoc = {
+      counterId,
+      dataEnv: targetEnv,
+      prefix,
+      startNumber,
+      currentSeq: Number.isFinite(prevSeq) && prevSeq >= 0 ? prevSeq : 0,
+      isLockedByAccountant: lockFlag,
+      lockedBy: lockFlag ? actor.email : '',
+      lockedAt: lockFlag ? nowIso : '',
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.COUNTERS, counterId, nextDoc);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'update_counter_seed',
+      entityType: 'counter',
+      entityId: counterId,
+      dataEnv: targetEnv,
+      detail: { prefix, startNumber, isLockedByAccountant: lockFlag }
+    });
+
+    return nextDoc;
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, counterId, counter: counterDoc }, 200, corsHeaders);
+}
+
+async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoLive = false } = {}) {
+  const [config, counterList, supplierList, mailList] = await Promise.all([
+    loadOpsSystemConfig(env, saToken, fetcher),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.COUNTERS, { pageSize: 100 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 1000 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.MAIL_CREDENTIALS, { pageSize: 100 }, fetcher).catch(() => ({ docs: [] }))
+  ]);
+
+  const liveCounters = [];
+  for (const row of (counterList?.docs || [])) {
+    const d = row?.data || {};
+    const id = String(d.counterId || row.id || '');
+    const isLive = d.dataEnv === 'live' || id.startsWith('live_');
+    if (!isLive) continue;
+    const prefix = String(d.prefix || id.replace(/^live_/i, '')).toUpperCase();
+    liveCounters.push({
+      counterId: id,
+      dataEnv: 'live',
+      prefix,
+      startNumber: Number(d.startNumber) || 0,
+      currentSeq: Number(d.currentSeq) || 0,
+      isLockedByAccountant: d.isLockedByAccountant === true
+    });
+  }
+
+  const supplierDocs = Array.isArray(supplierList?.docs) ? supplierList.docs : [];
+  const suppliersCount = supplierDocs.length;
+  let verifiedSupplierEmailsCount = 0;
+  for (const row of supplierDocs) {
+    const s = row?.data || {};
+    if (s.emailVerified === true) {
+      verifiedSupplierEmailsCount += 1;
+    }
+  }
+
+  let activeCompanyMailboxesCount = 0;
+  for (const row of (mailList?.docs || [])) {
+    const m = row?.data || {};
+    const email = String(m.companyEmail || m.email || row.id || '').trim().toLowerCase();
+    const status = String(m.status || 'active').trim().toLowerCase();
+    if (
+      email.endsWith('@timestravel.vn')
+      && m.active !== false
+      && m.verified !== false
+      && status !== 'revoked'
+      && status !== 'disabled'
+      && status !== 'disconnected'
+    ) {
+      activeCompanyMailboxesCount += 1;
+    }
+  }
+
+  const effectiveAllowPreview = Boolean(
+    allowPreviewOnlyOnGoLive === true
+    || config.financeLiveConfig?.allowPreviewOnlyOnGoLive === true
+  );
+
+  const evaluation = evaluateGoLive7Gates({
+    counters: liveCounters,
+    financeLiveConfig: config.financeLiveConfig,
+    suppliersCount,
+    verifiedSupplierEmailsCount,
+    hasOauthMasterKey: config.hasOauthMasterKey,
+    activeCompanyMailboxesCount,
+    allowPreviewOnlyOnGoLive: effectiveAllowPreview
+  });
+
+  return {
+    config,
+    liveCounters,
+    metrics: {
+      suppliersCount,
+      verifiedSupplierEmailsCount,
+      hasOauthMasterKey: config.hasOauthMasterKey,
+      activeCompanyMailboxesCount,
+      allowPreviewOnlyOnGoLive: effectiveAllowPreview
+    },
+    evaluation
+  };
+}
+
+async function handleGoLiveStatus(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canManageFinanceConfig(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen xem bang kiem Go-Live.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const status = await gatherGoLiveStatus(env, saToken, fetcher, {
+    allowPreviewOnlyOnGoLive: body?.allowPreviewOnlyOnGoLive === true
+  });
+
+  return jsonResponse({
+    ok: true,
+    activeDataEnv: status.config.activeDataEnv,
+    counterMode: status.config.counterMode,
+    goLiveVerifiedAt: status.config.goLiveVerifiedAt,
+    metrics: status.metrics,
+    counters: status.liveCounters,
+    financeLiveConfig: status.config.financeLiveConfig,
+    evaluation: status.evaluation,
+    ...status.evaluation
+  }, 200, corsHeaders);
+}
+
+async function handlePromotePilotToLive(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canManageFinanceConfig(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen chuyen moi truong Go-Live.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const status = await gatherGoLiveStatus(env, saToken, fetcher, {
+    allowPreviewOnlyOnGoLive: body?.allowPreviewOnlyOnGoLive === true
+  });
+
+  if (!status.evaluation.allPassed) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'PRECONDITION_FAILED',
+        message: `Chua dat du ${status.evaluation.totalGates}/${status.evaluation.totalGates} cong Go-Live (${status.evaluation.passedCount}/${status.evaluation.totalGates}).`,
+        passedCount: status.evaluation.passedCount,
+        totalGates: status.evaluation.totalGates,
+        gates: status.evaluation.gates,
+        failedGates: status.evaluation.failedGates
+      },
+      412,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const canSendLiveMail = Boolean(status.metrics.hasOauthMasterKey && status.metrics.activeCompanyMailboxesCount >= 1);
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    const cfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default');
+    const snapMap = await tx.batchGet([cfgName]);
+    const existing = snapMap.get(cfgName)?.data || {};
+
+    // Strictly update ops_system_config/default ONLY — 100% of ops_suppliers (328 NCC + emailVerified) remain untouched!
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', {
+      ...existing,
+      activeDataEnv: 'live',
+      counterMode: 'live_locked',
+      gmailSendMode: canSendLiveMail ? (existing.gmailSendMode || 'preview_only') : 'preview_only',
+      goLiveVerifiedAt: nowIso,
+      goLivePromotedBy: actor.email,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'promote_pilot_to_live',
+      entityType: 'system_config',
+      entityId: 'default',
+      dataEnv: 'live',
+      detail: {
+        suppliersPreserved: status.metrics.suppliersCount,
+        verifiedSupplierEmailsCount: status.metrics.verifiedSupplierEmailsCount,
+        passedCount: status.evaluation.passedCount,
+        totalGates: status.evaluation.totalGates,
+        canSendLiveMail
+      }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    activeDataEnv: 'live',
+    counterMode: 'live_locked',
+    goLiveVerifiedAt: nowIso,
+    suppliersPreserved: status.metrics.suppliersCount,
+    verifiedSupplierEmailsCount: status.metrics.verifiedSupplierEmailsCount,
+    gates: status.evaluation.gates,
+    failedGates: []
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -388,6 +889,18 @@ export async function onRequestPost(context) {
     }
     if (action === 'rebuild_order_index') {
       return await handleRebuildOrderIndex(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'save_finance_live_config') {
+      return await handleSaveFinanceLiveConfig(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'update_counter_seed') {
+      return await handleUpdateCounterSeed(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'golive_status') {
+      return await handleGoLiveStatus(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'promote_pilot_to_live') {
+      return await handlePromotePilotToLive(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

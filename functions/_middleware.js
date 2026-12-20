@@ -45,8 +45,8 @@ export async function onRequest(context) {
   let maxBytes = 16_384;
   if (url.pathname === '/api/media-upload') maxBytes = 2_200_000;
   else if (url.pathname === '/api/ops-media') maxBytes = 6_000_000;
-  else if (url.pathname === '/api/ops-suppliers') maxBytes = 512_000;
-  else if (url.pathname === '/api/ops-orders' || url.pathname === '/api/ops-email') maxBytes = 131_072;
+  else if (url.pathname === '/api/ops-suppliers' || url.pathname === '/api/ops-reconcile') maxBytes = 512_000;
+  else if (url.pathname === '/api/ops-orders' || url.pathname === '/api/ops-email' || url.pathname === '/api/ops-reports') maxBytes = 131_072;
   if (cl > maxBytes) {
     return jsonResponse({ ok: false, error: 'PAYLOAD_TOO_LARGE', maxBytes }, 413, corsHeaders);
   }

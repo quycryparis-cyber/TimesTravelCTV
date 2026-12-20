@@ -1,0 +1,574 @@
+/**
+ * Times Travel CTV v6.8.2 — Commission Board, Atomic Lock & Controlled Unlock Edge API (functions/api/ops-commissions.js)
+ * Actions:
+ *   - board: staff-grouped commission board using computeCommissionForOrder (Sales own, Manager branch, Accountant/SuperAdmin all)
+ *   - lock_commission_and_order: single atomic button "Chot hoa hong & khoa don" (blocks 409 ORDER_LOCKED, 409 ORDER_NET_INCOMPLETE, 409 LOYALTY_GRACE_UNRESOLVED)
+ *   - unlock_order: designated Accountant/SuperAdmin unlocks order with mandatory reason (>= 5 chars), restores active index bucket & logs audit
+ */
+import { isAllowedOrigin, jsonResponse } from '../_lib/edgeAuth.js';
+import {
+  OPS_COLLECTIONS,
+  OPS_ITEM_STATUSES,
+  cleanOpsDocId,
+  sanitizeOpsText
+} from '../_lib/opsSchema.js';
+import {
+  resolveOpsActor,
+  loadOpsSystemConfig,
+  fsListCollection,
+  fsDocName,
+  runFirestoreTransaction,
+  syncOrderAndIndexInTx,
+  appendOpsAuditInTx
+} from '../_lib/opsFirestore.js';
+import {
+  UNRESOLVED_LOYALTY_STATES,
+  REVERSAL_MODES,
+  computeCommissionForOrder
+} from '../_lib/opsFinanceSchema.js';
+
+function buildCorsHeaders(origin) {
+  if (!origin) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    Vary: 'Origin'
+  };
+}
+
+export async function onRequestOptions(context) {
+  const { request, env } = context || {};
+  const origin = request?.headers?.get('Origin') || '';
+  if (origin && !isAllowedOrigin(origin, env)) {
+    return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
+  }
+  return new Response(null, { status: 204, headers: buildCorsHeaders(origin) });
+}
+
+function foldVi(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
+}
+
+function normalizeIsoDate(raw) {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(raw || '').trim());
+  return m ? m[1] : '';
+}
+
+function canActorLockOrder(actor, config) {
+  if (!actor) return false;
+  if (actor.isSuperAdmin === true) return true;
+  if (actor.canLockOrder === true) return true;
+  if (actor.permissions?.ops_commissions === true) return true;
+  const approvers = Array.isArray(config?.financeLiveConfig?.lockApproverEmails)
+    ? config.financeLiveConfig.lockApproverEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  if (actor.email && approvers.includes(actor.email.toLowerCase())) return true;
+  return false;
+}
+
+function resolveActorScope(actor) {
+  if (actor?.isSuperAdmin || actor?.isAccountant || actor?.canViewAllBranches) return 'company';
+  if (actor?.isManager) return 'branch';
+  return 'self';
+}
+
+function isOrderInCommissionScope(actor, order, scope) {
+  if (!actor || !order) return false;
+  if (scope === 'company') return true;
+  const orderSales = String(order.salesEmail || '').trim().toLowerCase();
+  const orderCreator = String(order.createdBy || '').trim().toLowerCase();
+  const isOwn = (orderSales && orderSales === actor.email) || (!orderSales && orderCreator === actor.email);
+  if (scope === 'self') return isOwn;
+  if (scope === 'branch') {
+    if (isOwn) return true;
+    const actorBranch = foldVi(actor.branch || '');
+    const orderBranch = foldVi(order.branch || '');
+    if (!actorBranch || !orderBranch) return true;
+    return actorBranch === orderBranch;
+  }
+  return false;
+}
+
+function isLoyaltyUnresolvedForLock(order) {
+  const state = String(order?.loyaltySyncState || '').trim().toUpperCase();
+  if (!state || state === 'NONE' || state === 'CREDITED') return false;
+  if (UNRESOLVED_LOYALTY_STATES.includes(state)) return true;
+  if (state === REVERSAL_MODES.KEEP_GRACE_24H) return true;
+  return false;
+}
+
+function generateCommissionId(orderCode) {
+  const ts = Date.now().toString(36).toUpperCase();
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return cleanOpsDocId(`COMM_${orderCode}_${ts}_${rand}`, 96);
+}
+
+async function listCollectionBounded(env, saToken, collection, fetcher, maxPages = 5, pageSize = 500) {
+  const all = [];
+  let pageToken = '';
+  for (let i = 0; i < maxPages; i++) {
+    const page = await fsListCollection(env, saToken, collection, { pageSize, pageToken }, fetcher);
+    const docs = Array.isArray(page?.docs) ? page.docs : [];
+    all.push(...docs);
+    pageToken = String(page?.nextPageToken || '').trim();
+    if (!pageToken) break;
+  }
+  return all;
+}
+
+/* ==================== ACTION HANDLERS ==================== */
+
+async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const scope = resolveActorScope(actor);
+  const finCfg = config.financeLiveConfig || {};
+
+  // Strictly clamp requested filters to RBAC scope
+  const reqSalesEmail = scope === 'self'
+    ? actor.email
+    : String(body?.salesEmail || '').trim().toLowerCase();
+  const reqBranchFold = scope === 'branch'
+    ? foldVi(actor.branch || '')
+    : foldVi(body?.branch || '');
+
+  const monthFilter = String(body?.month || '').trim(); // YYYY-MM
+  const yearFilter = String(body?.year || '').trim(); // YYYY
+  const dateFrom = normalizeIsoDate(body?.dateFrom || '');
+  const dateTo = normalizeIsoDate(body?.dateTo || '');
+  const lockFilter = String(body?.lockState || 'all').trim().toLowerCase(); // all | locked | unlocked
+  const includeCancelled = body?.includeCancelled === true;
+
+  const orderRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher);
+  const byStaff = new Map();
+  let totalOrders = 0;
+  let totalLockedOrders = 0;
+  let totalLockableOrders = 0;
+  let totalBlockedOrders = 0;
+  let totalBaseProfit = 0;
+  let totalSalesCommission = 0;
+  let totalCompanyRetained = 0;
+
+  for (const row of orderRows) {
+    const d = row?.data || {};
+    const orderCode = String(d.orderCode || row.id || '').trim().toUpperCase();
+    if (!orderCode) continue;
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    if (!includeCancelled && d.status === OPS_ITEM_STATUSES.CANCELLED) continue;
+
+    const order = { ...d, orderCode, dataEnv: recEnv };
+    if (!isOrderInCommissionScope(actor, order, scope)) continue;
+
+    const orderSales = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
+    if (reqSalesEmail && orderSales !== reqSalesEmail) continue;
+    if (reqBranchFold && foldVi(order.branch || '') && foldVi(order.branch || '') !== reqBranchFold) continue;
+
+    if (lockFilter === 'locked' && order.isLocked !== true) continue;
+    if (lockFilter === 'unlocked' && order.isLocked === true) continue;
+
+    const refDate = normalizeIsoDate(order.checkIn || order.createdAt || '');
+    if (monthFilter && refDate && !refDate.startsWith(monthFilter)) continue;
+    if (yearFilter && refDate && !refDate.startsWith(yearFilter)) continue;
+    if (dateFrom && refDate && refDate < dateFrom) continue;
+    if (dateTo && refDate && refDate > dateTo) continue;
+
+    const calc = computeCommissionForOrder(order, finCfg);
+    const staffKey = orderSales || 'unassigned';
+    if (!byStaff.has(staffKey)) {
+      byStaff.set(staffKey, {
+        salesEmail: orderSales,
+        salesName: sanitizeOpsText(order.salesName || orderSales || 'Chua phan cong', 80),
+        branch: sanitizeOpsText(order.branch || '', 40),
+        orderCount: 0,
+        lockedCount: 0,
+        lockableCount: 0,
+        blockedCount: 0,
+        totalReceivable: 0,
+        totalNet: 0,
+        totalBaseProfit: 0,
+        totalSalesCommission: 0,
+        totalCompanyRetained: 0,
+        orders: []
+      });
+    }
+
+    const staffRow = byStaff.get(staffKey);
+    staffRow.orderCount += 1;
+    totalOrders += 1;
+
+    const tr = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+    const tn = Math.max(0, Math.round(Number(order.totalNet) || 0));
+    staffRow.totalReceivable += tr;
+    staffRow.totalNet += tn;
+
+    if (order.isLocked === true) {
+      staffRow.lockedCount += 1;
+      totalLockedOrders += 1;
+    } else if (calc.canLock) {
+      staffRow.lockableCount += 1;
+      totalLockableOrders += 1;
+    } else {
+      staffRow.blockedCount += 1;
+      totalBlockedOrders += 1;
+    }
+
+    if (calc.baseProfit !== null) {
+      staffRow.totalBaseProfit += calc.baseProfit;
+      totalBaseProfit += calc.baseProfit;
+    }
+    if (calc.salesCommissionAmount !== null) {
+      staffRow.totalSalesCommission += calc.salesCommissionAmount;
+      totalSalesCommission += calc.salesCommissionAmount;
+    }
+    if (calc.companyRetainedAmount !== null) {
+      staffRow.totalCompanyRetained += calc.companyRetainedAmount;
+      totalCompanyRetained += calc.companyRetainedAmount;
+    }
+
+    staffRow.orders.push({
+      ...calc,
+      status: order.status || '',
+      guestRepName: order.guestRepName || '',
+      primaryServiceName: order.primaryServiceName || '',
+      checkIn: order.checkIn || '',
+      checkOut: order.checkOut || '',
+      totalReceivable: tr,
+      totalNet: tn,
+      netMissingCount: Number(order.netMissingCount || 0),
+      loyaltySyncState: order.loyaltySyncState || 'NONE',
+      isLocked: order.isLocked === true,
+      lockedBy: order.lockedBy || '',
+      lockedAt: order.lockedAt || '',
+      commissionId: order.commissionId || '',
+      unlockHistory: Array.isArray(order.unlockHistory) ? order.unlockHistory : []
+    });
+  }
+
+  const staffBoards = Array.from(byStaff.values()).map((s) => {
+    s.orders.sort((a, b) => String(b.checkIn || b.orderCode).localeCompare(String(a.checkIn || a.orderCode)));
+    return s;
+  }).sort((a, b) => b.totalBaseProfit - a.totalBaseProfit || a.salesEmail.localeCompare(b.salesEmail));
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    scope,
+    canLockOrder: canActorLockOrder(actor, config),
+    commissionRuleConfigured: finCfg.commissionRuleConfigured === true,
+    salesCommissionRatePct: Number.isFinite(Number(finCfg.salesCommissionRatePct))
+      ? Number(finCfg.salesCommissionRatePct)
+      : null,
+    staffBoards,
+    totalOrders,
+    summary: {
+      staffCount: staffBoards.length,
+      totalOrders,
+      totalLockedOrders,
+      totalLockableOrders,
+      totalBlockedOrders,
+      totalBaseProfit,
+      totalSalesCommission: finCfg.commissionRuleConfigured === true ? totalSalesCommission : null,
+      totalCompanyRetained: finCfg.commissionRuleConfigured === true ? totalCompanyRetained : null
+    }
+  }, 200, corsHeaders);
+}
+
+async function handleLockCommissionAndOrder(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  if (!canActorLockOrder(actor, config)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'LOCK_PERMISSION_DENIED',
+        message: 'Tai khoan khong nam trong danh sach duoc phep chot hoa hong & khoa don.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+
+  const note = sanitizeOpsText(body?.note || '', 500);
+  const nowIso = new Date().toISOString();
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderDocName]);
+    const orderSnap = snapMap.get(orderDocName);
+    if (!orderSnap?.exists || !orderSnap.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+
+    const order = { ...orderSnap.data, orderCode };
+
+    if (order.isLocked === true) {
+      throw Object.assign(
+        new Error('Don hang da duoc chot hoa hong va khoa so truoc do.'),
+        { status: 409, code: 'ORDER_LOCKED' }
+      );
+    }
+
+    if (Number(order.netMissingCount || 0) > 0 || order.orderProfit === null || order.orderProfit === undefined) {
+      throw Object.assign(
+        new Error('Don hang chua nhap du gia NET cho tat ca dich vu, khong the chot hoa hong va khoa don.'),
+        { status: 409, code: 'ORDER_NET_INCOMPLETE' }
+      );
+    }
+
+    if (isLoyaltyUnresolvedForLock(order)) {
+      throw Object.assign(
+        new Error('Don hang dang co trang thai diem Loyalty chua chot hoac dang trong thoi gian an han 24h, khong the khoa don.'),
+        { status: 409, code: 'LOYALTY_GRACE_UNRESOLVED' }
+      );
+    }
+
+    const comm = computeCommissionForOrder(order, config.financeLiveConfig || {});
+    const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
+    const commId = generateCommissionId(orderCode);
+
+    const commissionDoc = {
+      commissionId: commId,
+      dataEnv,
+      orderCode,
+      salesEmail: String(order.salesEmail || '').toLowerCase(),
+      salesName: sanitizeOpsText(order.salesName || '', 80),
+      branch: sanitizeOpsText(order.branch || '', 40),
+      orderStatusAtLock: order.status || '',
+      totalReceivable: Math.max(0, Math.round(Number(order.totalReceivable) || 0)),
+      totalNet: Math.max(0, Math.round(Number(order.totalNet) || 0)),
+      baseProfit: comm.baseProfit,
+      ruleConfigured: comm.ruleConfigured,
+      salesRatePct: comm.salesRatePct,
+      salesCommissionAmount: comm.salesCommissionAmount,
+      companyRetainedAmount: comm.companyRetainedAmount,
+      status: 'locked',
+      note,
+      lockedBy: actor.email,
+      lockedByName: actor.name,
+      lockedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.COMMISSIONS, commId, commissionDoc);
+
+    const nextOrder = {
+      ...order,
+      isLocked: true,
+      lockedBy: actor.email,
+      lockedByName: actor.name,
+      lockedAt: nowIso,
+      commissionId: commId,
+      commissionStatus: 'locked',
+      salesCommissionAmount: comm.salesCommissionAmount,
+      companyRetainedAmount: comm.companyRetainedAmount,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    const syncedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'lock_commission_and_order',
+      entityType: 'commission',
+      entityId: commId,
+      dataEnv,
+      detail: {
+        orderCode,
+        orderStatus: syncedOrder.status || '',
+        baseProfit: comm.baseProfit,
+        salesCommissionAmount: comm.salesCommissionAmount,
+        companyRetainedAmount: comm.companyRetainedAmount,
+        note
+      }
+    });
+
+    return { order: syncedOrder, commission: commissionDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    order: txResult.order,
+    commission: txResult.commission
+  }, 200, corsHeaders);
+}
+
+async function handleUnlockOrder(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  if (!canActorLockOrder(actor, config)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'LOCK_PERMISSION_DENIED',
+        message: 'Chi Ke toan duoc chi dinh hoac SuperAdmin moi co quyen mo khoa don.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+
+  const reason = sanitizeOpsText(body?.reason || '', 600);
+  if (reason.length < 5) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'UNLOCK_REASON_REQUIRED',
+        message: 'Bat buoc nhap ly do mo khoa don (toi thieu 5 ky tu).'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderDocName]);
+    const orderSnap = snapMap.get(orderDocName);
+    if (!orderSnap?.exists || !orderSnap.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+
+    const order = { ...orderSnap.data, orderCode };
+    if (order.isLocked !== true) {
+      throw Object.assign(
+        new Error('Don hang hien khong o trang thai khoa.'),
+        { status: 409, code: 'ORDER_NOT_LOCKED' }
+      );
+    }
+
+    const prevCommId = cleanOpsDocId(order.commissionId || '', 96);
+    let updatedCommission = null;
+    if (prevCommId) {
+      const commDocName = fsDocName(env, OPS_COLLECTIONS.COMMISSIONS, prevCommId);
+      const commMap = await tx.batchGet([commDocName]);
+      const commSnap = commMap.get(commDocName);
+      if (commSnap?.exists && commSnap.data) {
+        updatedCommission = {
+          ...commSnap.data,
+          commissionId: prevCommId,
+          status: 'unlocked',
+          unlockedBy: actor.email,
+          unlockedByName: actor.name,
+          unlockedAt: nowIso,
+          unlockReason: reason,
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.COMMISSIONS, prevCommId, updatedCommission);
+      }
+    }
+
+    const unlockHistory = Array.isArray(order.unlockHistory) ? [...order.unlockHistory] : [];
+    unlockHistory.push({
+      unlockedBy: actor.email,
+      unlockedByName: actor.name,
+      unlockedAt: nowIso,
+      reason,
+      previousCommissionId: prevCommId,
+      previousLockedBy: order.lockedBy || '',
+      previousLockedAt: order.lockedAt || ''
+    });
+
+    const nextOrder = {
+      ...order,
+      isLocked: false,
+      unlockedBy: actor.email,
+      unlockedByName: actor.name,
+      unlockedAt: nowIso,
+      lastUnlockReason: reason,
+      commissionStatus: 'unlocked',
+      unlockHistory,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    const syncedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'unlock_order',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv: syncedOrder.dataEnv === 'live' ? 'live' : 'pilot',
+      detail: {
+        orderCode,
+        reason,
+        previousCommissionId: prevCommId,
+        previousLockedBy: order.lockedBy || ''
+      }
+    });
+
+    return { order: syncedOrder, commission: updatedCommission };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    order: txResult.order,
+    commission: txResult.commission
+  }, 200, corsHeaders);
+}
+
+/* ==================== ENTRYPOINT ==================== */
+
+export async function onRequestPost(context) {
+  const { request, env } = context;
+  const fetcher = context.fetcher || fetch;
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isAllowedOrigin(origin, env)) {
+    return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
+  }
+  const corsHeaders = buildCorsHeaders(origin);
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
+  }
+
+  const auth = await resolveOpsActor(request, env, fetcher);
+  if (!auth.ok) {
+    return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+  }
+
+  const action = String(body?.action || '').trim().toLowerCase();
+  try {
+    const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+    if (action === 'board') {
+      return await handleBoard(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'lock_commission_and_order') {
+      return await handleLockCommissionAndOrder(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'unlock_order') {
+      return await handleUnlockOrder(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
+  } catch (err) {
+    const status = Number(err?.status) || 500;
+    return jsonResponse(
+      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
+      status >= 400 && status < 600 ? status : 500,
+      corsHeaders
+    );
+  }
+}

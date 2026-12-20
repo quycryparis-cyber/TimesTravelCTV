@@ -957,6 +957,23 @@ export async function onRequestPost(context) {
           }
           const order = orderSnap.data;
 
+          // Anti-double-credit guard (v6.8.2): orders linked to Khu lam viec MUST reconcile via /api/ops-reconcile
+          const linkedOpsOrderCode = String(order.linkedOpsOrderCode || '').trim();
+          if (linkedOpsOrderCode) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                {
+                  ok: false,
+                  error: 'MANAGED_BY_OPS_RECONCILE',
+                  linkedOpsOrderCode,
+                  message: `Đơn ${orderId} đã liên kết đơn nội bộ ${linkedOpsOrderCode}. Vui lòng đối soát qua /api/ops-reconcile để tránh cộng đúp điểm.`
+                },
+                409
+              )
+            };
+          }
+
           // Self-reconcile guard for non-SuperAdmin
           if (!actor.isSuperAdmin) {
             const ordAssigned = String(order.assignedSalesEmail || '').trim().toLowerCase();
