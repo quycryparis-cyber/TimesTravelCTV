@@ -37,7 +37,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
     Vary: 'Origin'
   };
 }
@@ -87,7 +87,7 @@ function isValidTaxCode(raw) {
 
 function canActorViewOrderOrRequest(actor, rec) {
   if (!actor || !rec) return false;
-  if (actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches) return true;
+  if (actor.isSuperAdmin || actor.isAccountant || actor.isFounderViewer || actor.canViewAllBranches) return true;
   const salesEmail = String(rec.salesEmail || '').trim().toLowerCase();
   const creatorEmail = String(rec.requestedBy || rec.createdBy || '').trim().toLowerCase();
   if (salesEmail && salesEmail === actor.email) return true;
@@ -179,12 +179,52 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
 
   matched.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
 
+  const pendingVatCount = summary.requested + summary.verified;
+
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
+    canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor),
     requests: matched.slice(0, limit),
     total: matched.length,
-    summary
+    pendingVatCount,
+    summary: {
+      ...summary,
+      pendingVatCount
+    }
+  }, 200, corsHeaders);
+}
+
+async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher);
+  const summary = {
+    requested: 0,
+    verified: 0,
+    issued: 0,
+    rejected: 0
+  };
+  for (const row of rows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    const st = String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase();
+    if (st === 'voided') continue;
+    if (!canActorViewOrderOrRequest(actor, d)) continue;
+    if (st in summary) summary[st] += 1;
+  }
+  const pendingVatCount = summary.requested + summary.verified;
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor),
+    pendingVatCount,
+    summary: {
+      ...summary,
+      pendingVatCount
+    }
   }, 200, corsHeaders);
 }
 
@@ -729,6 +769,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'verify_or_issue') {
       return await handleVerifyOrIssue(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'finance_hub_summary' || action === 'summary') {
+      return await handleInvoiceSummary(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

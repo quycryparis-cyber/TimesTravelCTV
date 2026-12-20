@@ -37,8 +37,15 @@ import {
   formatCanonicalBranchCode,
   buildVatDocId,
   buildCommissionDocId,
-  buildDeleteRequestDocId
+  buildDeleteRequestDocId,
+  buildCommentDocId,
+  getVnDateParts,
+  formatVndOps
 } from '../_lib/opsSchema.js';
+import {
+  ACCOUNT_GROUP_BITS,
+  normalizeAccountGroup
+} from '../_lib/opsFinanceSchema.js';
 import {
   resolveOpsActor,
   loadOpsSystemConfig,
@@ -51,6 +58,8 @@ import {
   allocateBookingOrderCodeInTx,
   canActorEditOrder,
   canActorDeleteOrder,
+  canActorSeeActualPaid,
+  stripActualPaidForActor,
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
   enforceOrderNotLocked,
@@ -64,7 +73,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
     Vary: 'Origin'
   };
 }
@@ -205,21 +214,47 @@ function hydrateOrderStaffFields(order, staffDirectory) {
   };
 }
 
-function collectMonthKeysInRange(dateFrom, dateTo, explicitMonth) {
+function shiftMonthKey(ym, deltaMonths) {
+  if (!/^\d{6}$/.test(String(ym || ''))) return '';
+  let y = Number(String(ym).slice(0, 4));
+  let m = Number(String(ym).slice(4, 6)) + Number(deltaMonths || 0);
+  while (m <= 0) {
+    m += 12;
+    y -= 1;
+  }
+  while (m > 12) {
+    m -= 12;
+    y += 1;
+  }
+  return `${y}${String(m).padStart(2, '0')}`;
+}
+
+function collectMonthKeysInRange(dateFrom, dateTo, explicitMonth, { lookbackMonths = 0 } = {}) {
   const out = new Set();
   if (explicitMonth) {
     const clean = String(explicitMonth).replace(/[^0-9]/g, '').slice(0, 6);
-    if (/^\d{6}$/.test(clean)) out.add(clean);
+    if (/^\d{6}$/.test(clean)) {
+      out.add(clean);
+      for (let i = 1; i <= lookbackMonths; i++) {
+        const prev = shiftMonthKey(clean, -i);
+        if (prev) out.add(prev);
+      }
+    }
   }
   const f = normalizeIsoDate(dateFrom);
   const t = normalizeIsoDate(dateTo);
   if (f && t && f <= t) {
+    const startYm = `${f.slice(0, 4)}${f.slice(5, 7)}`;
+    for (let i = 1; i <= lookbackMonths; i++) {
+      const prev = shiftMonthKey(startYm, -i);
+      if (prev) out.add(prev);
+    }
     let y = Number(f.slice(0, 4));
     let m = Number(f.slice(5, 7));
     const endY = Number(t.slice(0, 4));
     const endM = Number(t.slice(5, 7));
     let guard = 0;
-    while ((y < endY || (y === endY && m <= endM)) && guard < 12) {
+    while ((y < endY || (y === endY && m <= endM)) && guard < 18) {
       out.add(`${y}${String(m).padStart(2, '0')}`);
       m += 1;
       if (m > 12) {
@@ -228,8 +263,319 @@ function collectMonthKeysInRange(dateFrom, dateTo, explicitMonth) {
       }
       guard += 1;
     }
+  } else if (f) {
+    const ym = `${f.slice(0, 4)}${f.slice(5, 7)}`;
+    out.add(ym);
+    for (let i = 1; i <= lookbackMonths; i++) {
+      const prev = shiftMonthKey(ym, -i);
+      if (prev) out.add(prev);
+    }
+  } else if (t) {
+    const ym = `${t.slice(0, 4)}${t.slice(5, 7)}`;
+    out.add(ym);
+    for (let i = 1; i <= Math.max(1, lookbackMonths); i++) {
+      const prev = shiftMonthKey(ym, -i);
+      if (prev) out.add(prev);
+    }
   }
   return Array.from(out);
+}
+
+function normalizeRequestedAccountGroups(body = {}) {
+  const raw = body?.accountGroups ?? body?.accountGroup ?? '';
+  const list = Array.isArray(raw)
+    ? raw
+    : String(raw || '').split(/[,;]/);
+  const valid = new Set();
+  for (const item of list) {
+    const norm = normalizeAccountGroup(item);
+    if (norm && ACCOUNT_GROUP_BITS[norm]) {
+      valid.add(norm);
+    }
+  }
+  return Array.from(valid);
+}
+
+function extractHotelCheckInDatesFromItems(items = []) {
+  const activeSet = new Set();
+  const cancelledSet = new Set();
+  for (const it of (Array.isArray(items) ? items : [])) {
+    if (!it || String(it.serviceType || 'hotel').toLowerCase() !== 'hotel') continue;
+    const isCancelled = it.itemStatus === OPS_ITEM_STATUSES.CANCELLED;
+    const targetSet = isCancelled ? cancelledSet : activeSet;
+    const mainCi = normalizeIsoDate(it.checkIn);
+    if (mainCi) targetSet.add(mainCi);
+    if (Array.isArray(it.roomLines)) {
+      for (const rl of it.roomLines) {
+        const rlCi = normalizeIsoDate(rl?.checkIn);
+        if (rlCi) targetSet.add(rlCi);
+      }
+    }
+  }
+  return {
+    activeHotelCheckIns: Array.from(activeSet).sort(),
+    cancelledHotelCheckIns: Array.from(cancelledSet).sort()
+  };
+}
+
+function summarizeRoomLinesForDiff(roomLines = []) {
+  return (Array.isArray(roomLines) ? roomLines : []).map((ln) => {
+    const name = sanitizeOpsText(ln?.roomName || ln?.label || '', 60);
+    const qty = Math.max(0, Number(ln?.qty ?? ln?.rooms ?? 1) || 0);
+    const nights = Math.max(1, Number(ln?.nights) || 1);
+    const net = ln?.netStatus === 'missing' || ln?.unitNet === null || ln?.unitNet === undefined || ln?.unitNet === ''
+      ? 'Chờ NET'
+      : String(Math.round(Number(ln.unitNet) || 0));
+    return `${name}|${qty}|${nights}|${net}`;
+  }).join(';');
+}
+
+function summarizeSurchargesForDiff(surcharges = []) {
+  return (Array.isArray(surcharges) ? surcharges : []).map((sc) => {
+    const label = sanitizeOpsText(sc?.label || sc?.type || '', 60);
+    const qty = Math.max(0, Number(sc?.qty ?? 1) || 0);
+    const net = sc?.netStatus === 'missing' || sc?.unitNet === null || sc?.unitNet === undefined || sc?.unitNet === ''
+      ? 'Chờ NET'
+      : String(Math.round(Number(sc.unitNet) || 0));
+    return `${label}|${qty}|${net}`;
+  }).join(';');
+}
+
+function computeCanonicalOrderDiffs({ prevOrder = null, nextOrder = {}, prevItems = [], nextItems = [], affectedItemId = '', actionHint = '' } = {}) {
+  const diffs = [];
+  if (prevOrder && typeof prevOrder === 'object') {
+    const oldRec = Math.max(0, Math.round(Number(prevOrder.totalReceivable) || 0));
+    const newRec = Math.max(0, Math.round(Number(nextOrder.totalReceivable) || 0));
+    if (oldRec !== newRec) {
+      diffs.push(`Tổng thu: ${formatVndOps(oldRec)} -> ${formatVndOps(newRec)}`);
+    }
+    if (String(prevOrder.guestRepName || '') !== String(nextOrder.guestRepName || '')) {
+      diffs.push(`Tên khách: "${prevOrder.guestRepName || ''}" -> "${nextOrder.guestRepName || ''}"`);
+    }
+    if (String(prevOrder.guestPhone || '') !== String(nextOrder.guestPhone || '')) {
+      diffs.push(`SĐT khách: ${prevOrder.guestPhone || 'Trống'} -> ${nextOrder.guestPhone || 'Trống'}`);
+    }
+    if (String(prevOrder.ctvName || '') !== String(nextOrder.ctvName || '')) {
+      diffs.push(`CTV: ${prevOrder.ctvName || 'Trống'} -> ${nextOrder.ctvName || 'Trống'}`);
+    }
+    if (String(prevOrder.branchCode || prevOrder.branch || '') !== String(nextOrder.branchCode || nextOrder.branch || '')) {
+      diffs.push(`Chi nhánh: ${prevOrder.branchCode || prevOrder.branch || ''} -> ${nextOrder.branchCode || nextOrder.branch || ''}`);
+    }
+    if (String(prevOrder.salesEmail || '') !== String(nextOrder.salesEmail || '')) {
+      diffs.push(`NVPT: ${prevOrder.salesName || prevOrder.salesEmail || ''} -> ${nextOrder.salesName || nextOrder.salesEmail || ''}`);
+    }
+    if (String(prevOrder.internalNote || '') !== String(nextOrder.internalNote || '')) {
+      diffs.push('Cập nhật ghi chú nội bộ');
+    }
+  }
+
+  const prevMap = new Map((Array.isArray(prevItems) ? prevItems : []).map((it) => [it.itemId, it]));
+  const targetItems = affectedItemId
+    ? (Array.isArray(nextItems) ? nextItems : []).filter((it) => it.itemId === affectedItemId)
+    : (Array.isArray(nextItems) ? nextItems : []);
+
+  let serviceName = '';
+  for (const nextIt of targetItems) {
+    const prevIt = prevMap.get(nextIt.itemId) || null;
+    const svcLabel = sanitizeOpsText(nextIt.supplierName || nextIt.title || nextIt.itemId || 'Dịch vụ', 60);
+    if (!serviceName) serviceName = svcLabel;
+
+    if (!prevIt) {
+      const range = nextIt.checkIn ? ` (${nextIt.checkIn}${nextIt.checkOut ? ` - ${nextIt.checkOut}` : ''})` : '';
+      diffs.push(`Thêm dịch vụ ${svcLabel}${range}`);
+      continue;
+    }
+
+    if (prevIt.itemStatus !== OPS_ITEM_STATUSES.CANCELLED && nextIt.itemStatus === OPS_ITEM_STATUSES.CANCELLED) {
+      const feePart = Number(nextIt.cancelFeeVnd || 0) > 0 ? ` · Phí hủy ${formatVndOps(nextIt.cancelFeeVnd)}` : '';
+      diffs.push(`Hủy dịch vụ ${svcLabel}${feePart}`);
+      continue;
+    }
+
+    if (String(prevIt.supplierName || '') !== String(nextIt.supplierName || '')) {
+      diffs.push(`Dịch vụ: "${prevIt.supplierName || ''}" -> "${nextIt.supplierName || ''}"`);
+    }
+    if (String(prevIt.checkIn || '') !== String(nextIt.checkIn || '') || String(prevIt.checkOut || '') !== String(nextIt.checkOut || '')) {
+      diffs.push(`Ngày lưu trú (${svcLabel}): ${prevIt.checkIn || '?'}–${prevIt.checkOut || '?'} -> ${nextIt.checkIn || '?'}–${nextIt.checkOut || '?'}`);
+    }
+    if (String(prevIt.supplierCodeRef || '') !== String(nextIt.supplierCodeRef || '')) {
+      diffs.push(`Mã CODE (${svcLabel}): ${prevIt.supplierCodeRef || 'Trống'} -> ${nextIt.supplierCodeRef || 'Trống'}`);
+    }
+    const oldRoomsSig = summarizeRoomLinesForDiff(prevIt.roomLines);
+    const newRoomsSig = summarizeRoomLinesForDiff(nextIt.roomLines);
+    const oldNetLabel = Number(prevIt.netMissingCount || 0) > 0 ? 'Chờ NET' : formatVndOps(prevIt.itemNetTotal || 0);
+    const newNetLabel = Number(nextIt.netMissingCount || 0) > 0 ? 'Chờ NET' : formatVndOps(nextIt.itemNetTotal || 0);
+    if (oldRoomsSig !== newRoomsSig || oldNetLabel !== newNetLabel) {
+      diffs.push(`Hạng phòng / NET (${svcLabel}): ${oldNetLabel} -> ${newNetLabel}`);
+    }
+    const oldScSig = summarizeSurchargesForDiff(prevIt.surcharges);
+    const newScSig = summarizeSurchargesForDiff(nextIt.surcharges);
+    if (oldScSig !== newScSig) {
+      diffs.push(`Phụ thu (${svcLabel}) thay đổi`);
+    }
+    const oldPax = `${Number(prevIt.adults || 0)}NL/${Number(prevIt.children || 0)}TE/${Number(prevIt.infants || 0)}EB`;
+    const newPax = `${Number(nextIt.adults || 0)}NL/${Number(nextIt.children || 0)}TE/${Number(nextIt.infants || 0)}EB`;
+    if (oldPax !== newPax) {
+      diffs.push(`Số khách (${svcLabel}): ${oldPax} -> ${newPax}`);
+    }
+    if (String(prevIt.supplierNote || '') !== String(nextIt.supplierNote || '')) {
+      diffs.push(`Ghi chú NCC (${svcLabel}) thay đổi`);
+    }
+  }
+
+  if (diffs.length === 0 && actionHint === 'confirm_cancel' && prevOrder?.status !== nextOrder?.status) {
+    diffs.push(`Trạng thái đơn: ${prevOrder?.status || ''} -> ${nextOrder?.status || ''}`);
+  }
+
+  return { diffs, serviceName };
+}
+
+async function allocateNextOrderCommentIdInTx(tx, env, dataEnv, orderCode) {
+  const counterId = `${dataEnv}_CMT_${orderCode}`;
+  const counterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+  const cMap = await tx.batchGet([counterName]);
+  const existing = cMap.get(counterName);
+  const cur = existing?.exists ? existing.data : {};
+  const prevSeq = Math.max(0, Math.floor(Number(cur.currentSeq) || 0));
+  let candidateStart = prevSeq + 1;
+
+  let chosenSeq = null;
+  let chosenId = '';
+  for (let windowIdx = 0; windowIdx < 3 && !chosenId; windowIdx++) {
+    const seqs = [];
+    const ids = [];
+    const names = [];
+    for (let i = 0; i < 8; i++) {
+      const seq = candidateStart + i;
+      const cid = buildCommentDocId(orderCode, seq);
+      seqs.push(seq);
+      ids.push(cid);
+      names.push(fsDocName(env, OPS_COLLECTIONS.ORDER_COMMENTS, cid));
+    }
+    const snap = await tx.batchGet(names);
+    for (let i = 0; i < names.length; i++) {
+      const hit = snap.get(names[i]);
+      if (!hit || hit.exists !== true) {
+        chosenSeq = seqs[i];
+        chosenId = ids[i];
+        break;
+      }
+    }
+    candidateStart += 8;
+  }
+
+  if (!chosenId) {
+    chosenSeq = prevSeq + 1;
+    chosenId = buildCommentDocId(orderCode, chosenSeq);
+  }
+
+  const nowIso = new Date().toISOString();
+  tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+    counterId,
+    dataEnv,
+    prefix: `CMT-${orderCode}-`,
+    startNumber: 1,
+    currentSeq: chosenSeq,
+    updatedAt: nowIso
+  });
+
+  return { commentId: chosenId, seq: chosenSeq };
+}
+
+async function appendAutoDiffCommentInTx(tx, env, {
+  actor,
+  prevOrder,
+  nextOrder,
+  prevItems = [],
+  nextItems = [],
+  affectedItemId = '',
+  actionHint = '',
+  nowIso
+}) {
+  const { diffs, serviceName } = computeCanonicalOrderDiffs({
+    prevOrder,
+    nextOrder,
+    prevItems,
+    nextItems,
+    affectedItemId,
+    actionHint
+  });
+  if (!diffs.length) return null;
+
+  const orderCode = String(nextOrder.orderCode || '').toUpperCase();
+  const dataEnv = nextOrder.dataEnv === 'live' ? 'live' : 'pilot';
+  const { commentId } = await allocateNextOrderCommentIdInTx(tx, env, dataEnv, orderCode);
+  const summaryBody = `${actor?.name || actor?.email || 'Hệ thống'} đã cập nhật đơn: ${diffs.join(' · ')}`;
+
+  const commentDoc = {
+    commentId,
+    orderCode,
+    dataEnv,
+    commentType: 'system_diff',
+    body: sanitizeOpsText(summaryBody, 1200),
+    changedFields: diffs,
+    itemId: affectedItemId || '',
+    serviceName,
+    authorEmail: actor?.email || '',
+    authorName: actor?.name || '',
+    authorRole: actor?.staffRole || '',
+    readBy: actor?.email ? [actor.email] : [],
+    createdAt: nowIso
+  };
+  tx.set(OPS_COLLECTIONS.ORDER_COMMENTS, commentId, commentDoc);
+
+  // Web notifications only (0 emails)
+  const qOrder = encodeURIComponent(orderCode);
+  const qCmt = encodeURIComponent(commentId);
+  const linkUrl = `/KLV?order=${qOrder}&comment=${qCmt}`;
+  const salesEmail = String(nextOrder.salesEmail || '').trim().toLowerCase();
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+
+  if (salesEmail && salesEmail !== actorEmail) {
+    const nId = cleanOpsDocId(`ntf_${Date.now()}_${orderCode}_s_${Math.random().toString(36).slice(2, 6)}`, 96);
+    tx.set(OPS_COLLECTIONS.NOTIFICATIONS, nId, {
+      notificationId: nId,
+      dataEnv,
+      type: 'order_system_diff',
+      orderCode,
+      commentId,
+      title: `Cập nhật đơn · ${orderCode}`,
+      message: sanitizeOpsText(summaryBody, 240),
+      targetEmail: salesEmail,
+      targetRole: '',
+      branchCode: nextOrder.branchCode || '',
+      actorEmail,
+      actorName: actor?.name || actorEmail,
+      isRead: false,
+      readBy: [],
+      linkUrl,
+      createdAt: nowIso
+    });
+  }
+
+  if (!actor?.isStrictAccountant) {
+    const nId = cleanOpsDocId(`ntf_${Date.now()}_${orderCode}_a_${Math.random().toString(36).slice(2, 6)}`, 96);
+    tx.set(OPS_COLLECTIONS.NOTIFICATIONS, nId, {
+      notificationId: nId,
+      dataEnv,
+      type: 'order_system_diff',
+      orderCode,
+      commentId,
+      title: `Cập nhật đơn · ${orderCode}`,
+      message: sanitizeOpsText(summaryBody, 240),
+      targetEmail: '',
+      targetRole: 'accountant',
+      branchCode: nextOrder.branchCode || '',
+      actorEmail,
+      actorName: actor?.name || actorEmail,
+      isRead: false,
+      readBy: [],
+      linkUrl,
+      createdAt: nowIso
+    });
+  }
+
+  return commentDoc;
 }
 
 function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supplierLookup = null, nowIso }) {
@@ -315,6 +661,7 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
   const activeItems = items.filter((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
   const primaryItem = activeItems[0] || items[0] || null;
 
+  const { activeHotelCheckIns, cancelledHotelCheckIns } = extractHotelCheckInDatesFromItems(items);
   const checkIns = activeItems.map((it) => normalizeIsoDate(it.checkIn)).filter(Boolean).sort();
   const checkOuts = activeItems.map((it) => normalizeIsoDate(it.checkOut)).filter(Boolean).sort();
   const supplierCodes = activeItems
@@ -322,13 +669,24 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     .filter(Boolean);
 
   const status = deriveOrderStatusFromItems(
-    { ...orderBase, totalReceivable: fin.totalReceivable, actualReceived: fin.actualReceived },
+    {
+      ...orderBase,
+      totalReceivable: fin.totalReceivable,
+      actualReceived: fin.actualReceived,
+      customerRefundPaid: fin.customerRefundPaid
+    },
     items
   );
+
+  const bookedTs = Date.parse(orderBase.bookedAt || orderBase.createdAt || '');
+  const bookedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(orderBase.bookedDate || ''))
+    ? String(orderBase.bookedDate).slice(0, 10)
+    : getVnDateParts(Number.isFinite(bookedTs) ? bookedTs : Date.now()).isoDate;
 
   const mergedOrder = {
     ...orderBase,
     status,
+    bookedDate,
     itemIds: items.map((it) => it.itemId).filter(Boolean),
     itemCount: items.length,
     primaryServiceName: sanitizeOpsText(
@@ -336,10 +694,16 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
       120
     ),
     primarySupplierCodeRef: sanitizeOpsText(supplierCodes[0] || '', 24),
-    checkIn: checkIns[0] || normalizeIsoDate(orderBase.checkIn) || '',
+    checkIn: activeHotelCheckIns[0] || checkIns[0] || cancelledHotelCheckIns[0] || normalizeIsoDate(orderBase.checkIn) || '',
     checkOut: checkOuts[checkOuts.length - 1] || normalizeIsoDate(orderBase.checkOut) || '',
+    activeHotelCheckIns,
+    cancelledHotelCheckIns,
     totalReceivable: fin.totalReceivable,
     actualReceived: fin.actualReceived,
+    customerRefundPaid: fin.customerRefundPaid,
+    netCustomerReceived: fin.netCustomerReceived,
+    customerRefundRequired: fin.customerRefundRequired,
+    customerRefundRemaining: fin.customerRefundRemaining,
     remainingReceivable: fin.remainingReceivable,
     totalNet: fin.totalNet,
     totalPayable: fin.totalPayable,
@@ -386,8 +750,26 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
 
-  const monthKeys = collectMonthKeysInRange(body?.dateFrom, body?.dateTo, body?.month);
-  const useMonthShards = Boolean(body?.month || body?.includeArchived === true);
+  const bookedFrom = normalizeIsoDate(body?.bookedFrom || '');
+  const bookedTo = normalizeIsoDate(body?.bookedTo || '');
+  const checkInFrom = normalizeIsoDate(body?.checkInFrom || body?.dateFrom || '');
+  const checkInTo = normalizeIsoDate(body?.checkInTo || body?.dateTo || '');
+  const accountGroups = normalizeRequestedAccountGroups(body);
+  const statusList = Array.isArray(body?.status)
+    ? body.status.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
+    : (body?.status && String(body.status).toUpperCase() !== 'ALL' ? [String(body.status).trim().toLowerCase()] : []);
+
+  const hasHistoricalStatus = statusList.includes('cancelled') || statusList.includes('completed');
+  const useMonthShards = Boolean(
+    body?.month
+    || body?.includeArchived === true
+    || bookedFrom
+    || bookedTo
+    || checkInFrom
+    || checkInTo
+    || accountGroups.length > 0
+    || hasHistoricalStatus
+  );
 
   const staffDirectoryPromise = loadStaffDirectoryForHydration(env, saToken, fetcher);
   let indexDocNames = [];
@@ -400,8 +782,42 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
     const firstMap = await fsBatchGetDocs(env, saToken, [manifestName, ...activeNames], null, fetcher);
     const manifest = firstMap.get(manifestName)?.data || {};
     const monthParts = manifest.monthParts && typeof manifest.monthParts === 'object' ? manifest.monthParts : {};
+    const manifestMonths = Object.keys(monthParts).filter((k) => /^\d{6}$/.test(k)).sort();
 
-    const targetMonths = monthKeys.length ? monthKeys : Object.keys(monthParts).sort().slice(-3);
+    const targetMonthSet = new Set();
+    if (bookedFrom || bookedTo || body?.month) {
+      for (const ym of collectMonthKeysInRange(bookedFrom, bookedTo, body?.month, { lookbackMonths: 1 })) {
+        targetMonthSet.add(ym);
+      }
+      if (bookedFrom && !bookedTo) {
+        const startYm = shiftMonthKey(`${bookedFrom.slice(0, 4)}${bookedFrom.slice(5, 7)}`, -1);
+        for (const ym of manifestMonths) {
+          if (ym >= startYm) targetMonthSet.add(ym);
+        }
+      } else if (!bookedFrom && bookedTo) {
+        const endYm = `${bookedTo.slice(0, 4)}${bookedTo.slice(5, 7)}`;
+        for (const ym of manifestMonths) {
+          if (ym <= endYm) targetMonthSet.add(ym);
+        }
+      }
+    }
+    if (checkInFrom || checkInTo) {
+      for (const ym of collectMonthKeysInRange(checkInFrom, checkInTo, '', { lookbackMonths: 2 })) {
+        targetMonthSet.add(ym);
+      }
+      const endCiYm = checkInTo ? `${checkInTo.slice(0, 4)}${checkInTo.slice(5, 7)}` : '';
+      const candidateManifest = endCiYm ? manifestMonths.filter((ym) => ym <= endCiYm) : manifestMonths;
+      for (const ym of candidateManifest.slice(-12)) {
+        targetMonthSet.add(ym);
+      }
+    }
+    if (targetMonthSet.size === 0) {
+      for (const ym of manifestMonths.slice(-12)) {
+        targetMonthSet.add(ym);
+      }
+    }
+
+    const targetMonths = Array.from(targetMonthSet).sort();
     const shardNames = [];
     for (const ym of targetMonths) {
       const totalParts = Math.min(10, Math.max(1, Number(monthParts[ym]?.totalParts) || 1));
@@ -456,11 +872,29 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
   const statusList = Array.isArray(body?.status)
     ? body.status.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
     : (body?.status && String(body.status).toUpperCase() !== 'ALL' ? [String(body.status).trim().toLowerCase()] : []);
+  const isFilteringCancelled = statusList.includes('cancelled');
   const qRaw = String(body?.q || '').trim();
   const qFold = foldVi(qRaw);
   const qDigits = normalizeVnPhone(qRaw).replace(/\D/g, '');
-  const dateFrom = normalizeIsoDate(body?.dateFrom || '');
-  const dateTo = normalizeIsoDate(body?.dateTo || '');
+  const bookedFrom = normalizeIsoDate(body?.bookedFrom || '');
+  const bookedTo = normalizeIsoDate(body?.bookedTo || '');
+  const checkInFrom = normalizeIsoDate(body?.checkInFrom || body?.dateFrom || '');
+  const checkInTo = normalizeIsoDate(body?.checkInTo || body?.dateTo || '');
+  const accountGroups = normalizeRequestedAccountGroups(body);
+  const salesEmailFilter = (actor.isSuperAdmin || actor.isAccountant || actor.isManager || actor.canViewAllBranches)
+    ? normalizeEmail(body?.salesEmail || '')
+    : '';
+  const branchFilter = (actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches)
+    ? foldVi(String(body?.branch || '').replace(/^VP\s+/i, ''))
+    : '';
+
+  const canSeePaid = canActorSeeActualPaid(actor);
+  let requestedAccountMask = 0;
+  for (const grp of accountGroups) {
+    const bit = ACCOUNT_GROUP_BITS[grp] || 0;
+    if (!bit) continue;
+    requestedAccountMask |= canSeePaid ? (bit | (bit << 3)) : bit;
+  }
 
   let orders = Array.from(byCode.values())
     .map((o) => hydrateOrderStaffFields(o, staffDirectory))
@@ -469,14 +903,58 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
       if (!canActorViewOrder(actor, o)) return false;
       if (orderTypeFilter && o.orderType !== orderTypeFilter) return false;
       if (statusList.length > 0 && !statusList.includes(String(o.status || '').toLowerCase())) return false;
-      if (dateFrom) {
-        const refDate = o.checkIn || (o.updatedAtEpoch ? new Date(o.updatedAtEpoch * 1000).toISOString().slice(0, 10) : '');
-        if (refDate && refDate < dateFrom) return false;
+      if (salesEmailFilter && String(o.salesEmail || '').toLowerCase() !== salesEmailFilter) return false;
+      if (branchFilter) {
+        const ordBr = foldVi(String(o.branch || '').replace(/^VP\s+/i, ''));
+        const ordBrCode = foldVi(String(o.branchCode || ''));
+        const targetCode = foldVi(formatCanonicalBranchCode(body?.branch || ''));
+        if (ordBr !== branchFilter && (!targetCode || ordBrCode !== targetCode)) return false;
       }
-      if (dateTo) {
-        const refDate = o.checkIn || (o.updatedAtEpoch ? new Date(o.updatedAtEpoch * 1000).toISOString().slice(0, 10) : '');
-        if (refDate && refDate > dateTo) return false;
+
+      // Filter 1: Booked date (GMT+7 immutable creation date)
+      if (bookedFrom || bookedTo) {
+        const refBooked = o.bookedDate || (o.updatedAtEpoch ? getVnDateParts(o.updatedAtEpoch * 1000).isoDate : '');
+        if (!refBooked) return false;
+        if (bookedFrom && refBooked < bookedFrom) return false;
+        if (bookedTo && refBooked > bookedTo) return false;
       }
+
+      // Filter 2: Hotel check-in date (active hotels only; cancelled hotels ONLY when status === 'cancelled')
+      if (checkInFrom || checkInTo) {
+        if (o.orderType === OPS_ORDER_TYPES.RETAIL_SERVICE) return false;
+        let candidateDates = [];
+        if (o.status === 'cancelled') {
+          if (!isFilteringCancelled) return false;
+          candidateDates = Array.from(new Set([
+            ...(Array.isArray(o.cancelledHotelCheckIns) ? o.cancelledHotelCheckIns : []),
+            ...(o.checkIn ? [o.checkIn] : [])
+          ]));
+        } else {
+          candidateDates = Array.isArray(o.activeHotelCheckIns) && o.activeHotelCheckIns.length > 0
+            ? o.activeHotelCheckIns.slice()
+            : (o.checkIn ? [o.checkIn] : []);
+          if (isFilteringCancelled && Array.isArray(o.cancelledHotelCheckIns)) {
+            for (const cd of o.cancelledHotelCheckIns) {
+              if (cd && !candidateDates.includes(cd)) candidateDates.push(cd);
+            }
+          }
+        }
+        const hasMatch = candidateDates.some((d) => {
+          if (!d) return false;
+          if (checkInFrom && d < checkInFrom) return false;
+          if (checkInTo && d > checkInTo) return false;
+          return true;
+        });
+        if (!hasMatch) return false;
+      }
+
+      // Filter 3: Confirmed Account Group bitmask (Sales strictly restricted to Receipt bits 0..2: am & 7)
+      if (requestedAccountMask > 0) {
+        const rawMask = Math.max(0, Math.min(63, Number(o.confirmedAccountMask) || 0));
+        const effectiveMask = canSeePaid ? rawMask : (rawMask & 7);
+        if ((effectiveMask & requestedAccountMask) === 0) return false;
+      }
+
       if (qFold) {
         const hay = foldVi([
           o.orderCode,
@@ -496,7 +974,8 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
         if (!textHit && !phoneHit) return false;
       }
       return true;
-    });
+    })
+    .map((o) => stripActualPaidForActor(o, actor));
 
   orders.sort((a, b) => (b.updatedAtEpoch || 0) - (a.updatedAtEpoch || 0) || b.orderCode.localeCompare(a.orderCode));
 
@@ -535,7 +1014,7 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     loadOrderItemsFromSnap(env, saToken, rawOrder, fetcher, null),
     loadStaffDirectoryForHydration(env, saToken, fetcher)
   ]);
-  const order = hydrateOrderStaffFields(rawOrder, staffDirectory);
+  const order = stripActualPaidForActor(hydrateOrderStaffFields(rawOrder, staffDirectory), actor);
   const uncReminders = computeUncReminders(order, items);
 
   return jsonResponse({
@@ -746,7 +1225,11 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
     return { idempotent: false, orderCode, order: finalOrder, items: computedItems };
   }, { fetcher });
 
-  return jsonResponse({ ok: true, ...txOut }, txOut.idempotent ? 200 : 201, corsHeaders);
+  return jsonResponse({
+    ok: true,
+    ...txOut,
+    order: stripActualPaidForActor(txOut.order, actor)
+  }, txOut.idempotent ? 200 : 201, corsHeaders);
 }
 
 async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeaders) {
@@ -815,16 +1298,26 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
     const { order: computedOrder, items: computedItems } = buildOrderWithSummary(nextBase, items);
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
 
+    const autoDiffComment = await appendAutoDiffCommentInTx(tx, env, {
+      actor,
+      prevOrder: cur,
+      nextOrder: finalOrder,
+      prevItems: items,
+      nextItems: computedItems,
+      actionHint: 'update_header',
+      nowIso: new Date().toISOString()
+    });
+
     appendOpsAuditInTx(tx, {
       actor,
       action: 'update_order_header',
       entityType: 'order',
       entityId: orderCode,
       dataEnv: finalOrder.dataEnv,
-      detail: { changedKeys: Object.keys(patch) }
+      detail: { changedKeys: Object.keys(patch), autoDiffCommentId: autoDiffComment?.commentId || '' }
     });
 
-    return { order: finalOrder, items: computedItems };
+    return { order: stripActualPaidForActor(finalOrder, actor), items: computedItems, autoDiffComment };
   }, { fetcher });
 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
@@ -901,6 +1394,17 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
     tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, savedItem);
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
 
+    const autoDiffComment = await appendAutoDiffCommentInTx(tx, env, {
+      actor,
+      prevOrder: cur,
+      nextOrder: finalOrder,
+      prevItems: items,
+      nextItems: computedItems,
+      affectedItemId: itemId,
+      actionHint: 'upsert_item',
+      nowIso
+    });
+
     appendOpsAuditInTx(tx, {
       actor,
       action: existingIdx >= 0 ? 'update_order_item' : 'add_order_item',
@@ -912,11 +1416,12 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
         itemId,
         serviceType: savedItem.serviceType,
         itemNetTotal: savedItem.itemNetTotal,
-        netMissingCount: savedItem.netMissingCount
+        netMissingCount: savedItem.netMissingCount,
+        autoDiffCommentId: autoDiffComment?.commentId || ''
       }
     });
 
-    return { order: finalOrder, item: savedItem, items: computedItems };
+    return { order: stripActualPaidForActor(finalOrder, actor), item: savedItem, items: computedItems, autoDiffComment };
   }, { fetcher });
 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
@@ -1014,6 +1519,19 @@ async function handleSetSupplierCode(env, saToken, actor, body, fetcher, corsHea
     tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, savedItem);
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
 
+    const autoDiffComment = mode !== 'dismiss_suggestion'
+      ? await appendAutoDiffCommentInTx(tx, env, {
+          actor,
+          prevOrder: cur,
+          nextOrder: finalOrder,
+          prevItems: items,
+          nextItems: computedItems,
+          affectedItemId: itemId,
+          actionHint: 'set_supplier_code',
+          nowIso
+        })
+      : null;
+
     appendOpsAuditInTx(tx, {
       actor,
       action: 'set_supplier_code',
@@ -1025,11 +1543,12 @@ async function handleSetSupplierCode(env, saToken, actor, body, fetcher, corsHea
         itemId,
         mode,
         supplierCodeRef: savedItem.supplierCodeRef || '',
-        itemStatus: savedItem.itemStatus
+        itemStatus: savedItem.itemStatus,
+        autoDiffCommentId: autoDiffComment?.commentId || ''
       }
     });
 
-    return { order: finalOrder, item: savedItem, items: computedItems };
+    return { order: stripActualPaidForActor(finalOrder, actor), item: savedItem, items: computedItems, autoDiffComment };
   }, { fetcher });
 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
@@ -1117,7 +1636,7 @@ async function handleRequestCancel(env, saToken, actor, body, fetcher, corsHeade
       detail: { orderCode, itemId, tag: '#HUY', reason }
     });
 
-    return { order: finalOrder, item: updatedItem, items: computedItems, cancelRequest };
+    return { order: stripActualPaidForActor(finalOrder, actor), item: updatedItem, items: computedItems, cancelRequest };
   }, { fetcher });
 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
@@ -1182,6 +1701,7 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
         cancelledAt: nowIso,
         cancelledBy: actor.email,
         cancelFeeVnd,
+        supplierCancelFeeVnd: Math.max(0, Math.round(Number(body?.supplierCancelFeeVnd ?? cancelFeeVnd) || 0)),
         refundAmountVnd,
         refundNote,
         cancelHistory: [...(Array.isArray(it.cancelHistory) ? it.cancelHistory : []), confirmRecord],
@@ -1219,16 +1739,27 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
 
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
 
+    const autoDiffComment = await appendAutoDiffCommentInTx(tx, env, {
+      actor,
+      prevOrder: cur,
+      nextOrder: finalOrder,
+      prevItems: items,
+      nextItems: computedItems,
+      affectedItemId: itemId || '',
+      actionHint: 'confirm_cancel',
+      nowIso
+    });
+
     appendOpsAuditInTx(tx, {
       actor,
       action: 'confirm_cancel',
       entityType: itemId ? 'order_item' : 'order',
       entityId: itemId || orderCode,
       dataEnv: finalOrder.dataEnv,
-      detail: { orderCode, itemId, cancelFeeVnd, refundAmountVnd, refundNote, orderStatus: finalOrder.status }
+      detail: { orderCode, itemId, cancelFeeVnd, refundAmountVnd, refundNote, orderStatus: finalOrder.status, autoDiffCommentId: autoDiffComment?.commentId || '' }
     });
 
-    return { order: finalOrder, items: computedItems };
+    return { order: stripActualPaidForActor(finalOrder, actor), items: computedItems, autoDiffComment };
   }, { fetcher });
 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
@@ -1482,7 +2013,7 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       idempotent: false,
       dataEnv,
       pilotIsolated: dataEnv === 'pilot',
-      order: finalOrder,
+      order: stripActualPaidForActor(finalOrder, actor),
       items: computedItems
     };
   }, { fetcher });
@@ -1645,7 +2176,7 @@ async function handleRequestDeleteOrder(env, saToken, actor, body, fetcher, cors
       detail: { orderCode, deleteRequestId: delDocId, reason }
     });
 
-    return { order: finalOrder, deleteRequest: delRequest };
+    return { order: stripActualPaidForActor(finalOrder, actor), deleteRequest: delRequest };
   }, { fetcher });
 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
@@ -1713,7 +2244,7 @@ async function handleRejectDeleteOrder(env, saToken, actor, body, fetcher, corsH
       detail: { orderCode, deleteRequestId: delDocId, reason }
     });
 
-    return { order: finalOrder, deleteRequest: delRequest };
+    return { order: stripActualPaidForActor(finalOrder, actor), deleteRequest: delRequest };
   }, { fetcher });
 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);

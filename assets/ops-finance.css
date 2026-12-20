@@ -1994,3 +1994,861 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== v6.8.5 FINANCE 6 SCREENS (MẪU 1..MẪU 5, 320px-1440px) ==================== */
+#tt-ops-root .ops-fin-hub-page,
+#tt-ops-root .ops-fin-view,
+#tt-ops-root .ops-reconcile-view,
+#tt-ops-root .ops-invoice-view {
+  --fin-bg: #F8F7F4;
+  --fin-card: #FFFFFF;
+  --fin-border: #E7E4DE;
+  --fin-ink: #141D2E;
+  --fin-muted: #5C6575;
+  --fin-navy: #132238;
+  --fin-navy-soft: #1E314D;
+  --fin-terracotta: #9A3E1C;
+  --fin-terracotta-dark: #7D3115;
+  --fin-peach-bg: #FDF0E8;
+  --fin-peach-border: #F4D4C3;
+  --fin-emerald: #0F7653;
+  --fin-mint-bg: #EBF7F2;
+  --fin-mint-border: #C5E8DA;
+  --fin-purple: #5B3CC4;
+  --fin-lavender-bg: #F2EFFC;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Breadcrumb / Back bar when inside Finance sub-screens */
+#tt-ops-root .ops-fin-crumb-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #E7E4DE;
+}
+
+#tt-ops-root .ops-fin-crumb-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-fin-crumb-root {
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: #9A3E1C;
+  font-weight: 800;
+  font-size: 12.5px;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-fin-crumb-sep {
+  width: 14px;
+  height: 14px;
+  color: #8A93A2;
+}
+
+#tt-ops-root .ops-fin-crumb-cur {
+  color: #141D2E;
+  font-weight: 800;
+}
+
+#tt-ops-root .ops-fin-crumb-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid #E7E4DE;
+  background: #FFFFFF;
+  color: #141D2E;
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-fin-crumb-back:hover {
+  border-color: #9A3E1C;
+  color: #9A3E1C;
+}
+
+/* Header */
+#tt-ops-root .ops-fin-m1-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-fin-m1-eyebrow {
+  margin: 0 0 2px;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #9A3E1C;
+}
+
+#tt-ops-root .ops-fin-m1-title {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.18;
+  font-weight: 800;
+  color: #141D2E;
+}
+
+#tt-ops-root .ops-fin-m1-sub {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: #5C6575;
+}
+
+#tt-ops-root .ops-fin-m1-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Terracotta primary & outline buttons (Mockups 1-6) */
+#tt-ops-root .ops-fin-btn-terracotta {
+  background: #9A3E1C;
+  border: 1px solid #9A3E1C;
+  color: #FFFFFF;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-fin-btn-terracotta:hover:not(:disabled) {
+  background: #7D3115;
+  border-color: #7D3115;
+}
+
+#tt-ops-root .ops-fin-btn-outline-terracotta {
+  background: #FFFFFF;
+  border: 1px solid #9A3E1C;
+  color: #9A3E1C;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-fin-btn-outline-terracotta:hover:not(:disabled) {
+  background: #FDF0E8;
+}
+
+/* Read-only RBAC notice strip */
+#tt-ops-root .ops-fin-readonly-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #EFF6FF;
+  border: 1px solid #BFDBFE;
+  color: #1E3A8A;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-fin-readonly-strip svg {
+  flex-shrink: 0;
+}
+
+/* Mẫu 1 Dark Navy Hero Card: VIỆC CỦA TÔI */
+#tt-ops-root .ops-fin-m1-hero {
+  background: #132238;
+  color: #FFFFFF;
+  border-radius: 18px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 8px 20px rgba(19, 34, 56, 0.14);
+}
+
+#tt-ops-root .ops-fin-m1-hero-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+#tt-ops-root .ops-fin-m1-hero-kicker {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #B9C7DC;
+}
+
+#tt-ops-root .ops-fin-m1-hero-count {
+  margin-top: 4px;
+  font-size: 24px;
+  font-weight: 800;
+  color: #FFFFFF;
+  line-height: 1.2;
+}
+
+#tt-ops-root .ops-fin-m1-hero-cta {
+  border: 0;
+  background: rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
+  border-radius: 10px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-fin-m1-hero-cta:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+#tt-ops-root .ops-fin-m1-task-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  padding-top: 12px;
+}
+
+#tt-ops-root .ops-fin-m1-task-row {
+  width: 100%;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #FFFFFF;
+  border-radius: 11px;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-fin-m1-task-row:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+#tt-ops-root .ops-fin-m1-task-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-fin-m1-task-meta {
+  font-size: 12px;
+  color: #CBD5E1;
+  font-variant-numeric: tabular-nums;
+}
+
+#tt-ops-root .ops-fin-m1-task-badge {
+  min-width: 24px;
+  text-align: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.16);
+  color: #E2E8F0;
+}
+
+#tt-ops-root .ops-fin-m1-task-badge.is-active {
+  background: #C86D51;
+  color: #FFFFFF;
+}
+
+/* Mẫu 1 Section Label & 5 Approved Cards */
+#tt-ops-root .ops-fin-m1-sec-label {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #5C6575;
+  text-transform: uppercase;
+}
+
+#tt-ops-root .ops-fin-m1-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-fin-m1-card {
+  width: 100%;
+  border: 1px solid #E7E4DE;
+  background: #FFFFFF;
+  border-radius: 16px;
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+#tt-ops-root .ops-fin-m1-card:hover {
+  border-color: #9A3E1C;
+  box-shadow: 0 4px 14px rgba(154, 62, 28, 0.08);
+}
+
+#tt-ops-root .ops-fin-m1-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-fin-m1-icon.is-peach {
+  background: #FDF0E8;
+  color: #9A3E1C;
+}
+
+#tt-ops-root .ops-fin-m1-icon.is-mint {
+  background: #EBF7F2;
+  color: #0F7653;
+}
+
+#tt-ops-root .ops-fin-m1-icon.is-lavender {
+  background: #F2EFFC;
+  color: #5B3CC4;
+}
+
+#tt-ops-root .ops-fin-m1-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-fin-m1-card-title {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: #141D2E;
+}
+
+#tt-ops-root .ops-fin-m1-card-desc {
+  font-size: 12.5px;
+  color: #5C6575;
+}
+
+#tt-ops-root .ops-fin-m1-card-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: #8A93A2;
+}
+
+#tt-ops-root .ops-fin-m1-card-stat {
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-fin-m1-card-stat.is-terracotta {
+  color: #9A3E1C;
+}
+
+#tt-ops-root .ops-fin-m1-card-stat.is-emerald {
+  color: #0F7653;
+}
+
+#tt-ops-root .ops-fin-m1-card-stat.is-purple {
+  color: #5B3CC4;
+}
+
+/* Segmented Tabs (Mockups 2-5) */
+#tt-ops-root .ops-fin-seg-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  background: #FFFFFF;
+  border: 1px solid #E7E4DE;
+  border-radius: 14px;
+}
+
+#tt-ops-root .ops-fin-seg-tabs.is-2col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#tt-ops-root .ops-fin-seg-tabs.is-compact {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, auto));
+}
+
+#tt-ops-root .ops-fin-seg-btn {
+  border: 0;
+  background: transparent;
+  color: #5C6575;
+  border-radius: 10px;
+  padding: 9px 8px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#tt-ops-root .ops-fin-seg-btn.is-active {
+  background: #FDF0E8;
+  color: #9A3E1C;
+}
+
+/* 2-Column KPI Cards (Mockups 2-5) */
+#tt-ops-root .ops-fin-m-kpi-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#tt-ops-root .ops-fin-m-kpi-card {
+  border: 1px solid #E7E4DE;
+  background: #FFFFFF;
+  border-radius: 16px;
+  padding: 14px 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  min-width: 0;
+}
+
+#tt-ops-root button.ops-fin-m-kpi-card {
+  cursor: pointer;
+}
+
+#tt-ops-root button.ops-fin-m-kpi-card:hover {
+  border-color: #9A3E1C;
+}
+
+#tt-ops-root .ops-fin-m-kpi-lbl {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #5C6575;
+  text-transform: uppercase;
+}
+
+#tt-ops-root .ops-fin-m-kpi-val {
+  margin-top: 5px;
+  font-size: 19px;
+  font-weight: 800;
+  color: #141D2E;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+#tt-ops-root .ops-fin-m-kpi-val.is-terracotta {
+  color: #9A3E1C;
+}
+
+#tt-ops-root .ops-fin-m-kpi-val.is-purple {
+  color: #5B3CC4;
+}
+
+/* Secondary Tool Pills */
+#tt-ops-root .ops-fin-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-fin-pill-btn {
+  border: 1px solid #E7E4DE;
+  background: #FFFFFF;
+  color: #4B5563;
+  border-radius: 999px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-fin-pill-btn.is-active {
+  background: #132238;
+  border-color: #132238;
+  color: #FFFFFF;
+}
+
+/* Search + Filter Row (Mockups 2-5) */
+#tt-ops-root .ops-fin-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-fin-search-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #FFFFFF;
+  border: 1px solid #E7E4DE;
+  border-radius: 12px;
+  padding: 0 12px;
+  color: #8A93A2;
+}
+
+#tt-ops-root .ops-fin-search-input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 10px 0;
+  font-size: 13.5px;
+  color: #141D2E;
+  outline: none;
+}
+
+#tt-ops-root .ops-fin-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #E7E4DE;
+  background: #FFFFFF;
+  color: #141D2E;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-fin-filter-btn.is-active {
+  border-color: #9A3E1C;
+  background: #FDF0E8;
+  color: #9A3E1C;
+}
+
+/* Action Cards (Mockups 2-5) */
+#tt-ops-root .ops-fin-m-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-fin-m-card {
+  background: #FFFFFF;
+  border: 1px solid #E7E4DE;
+  border-radius: 16px;
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-fin-m-card.is-refund-highlight {
+  border-color: #D97706;
+  background: #FFFDF7;
+}
+
+#tt-ops-root .ops-fin-m-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-fin-pill-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+#tt-ops-root .ops-fin-pill-tag.is-peach {
+  background: #FDF0E8;
+  color: #9A3E1C;
+}
+
+#tt-ops-root .ops-fin-pill-tag.is-mint {
+  background: #EBF7F2;
+  color: #0F7653;
+}
+
+#tt-ops-root .ops-fin-pill-tag.is-lavender {
+  background: #F2EFFC;
+  color: #5B3CC4;
+}
+
+#tt-ops-root .ops-fin-m-amount {
+  font-size: 18px;
+  font-weight: 800;
+  color: #141D2E;
+  font-variant-numeric: tabular-nums;
+}
+
+#tt-ops-root .ops-fin-m-amount.is-terracotta {
+  color: #9A3E1C;
+}
+
+#tt-ops-root .ops-fin-m-amount.is-emerald {
+  color: #0F7653;
+}
+
+#tt-ops-root .ops-fin-m-code-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-fin-m-code,
+#tt-ops-root .ops-fin-m-code-btn {
+  font-size: 16px;
+  font-weight: 800;
+  color: #141D2E;
+}
+
+#tt-ops-root .ops-fin-m-code-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-fin-m-code-btn:hover {
+  color: #9A3E1C;
+  text-decoration: underline;
+}
+
+#tt-ops-root .ops-fin-m-subcode {
+  font-size: 13px;
+  color: #5C6575;
+}
+
+#tt-ops-root .ops-fin-m-meta {
+  font-size: 13px;
+  color: #5C6575;
+}
+
+#tt-ops-root .ops-fin-m-card-foot {
+  border-top: 1px solid #EFECE6;
+  padding-top: 10px;
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-fin-m-foot-note {
+  font-size: 12.5px;
+  color: #5C6575;
+}
+
+#tt-ops-root .ops-fin-dot-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-fin-dot-label.is-emerald {
+  color: #0F7653;
+}
+
+#tt-ops-root .ops-fin-dot-label.is-muted {
+  color: #5C6575;
+}
+
+#tt-ops-root .ops-fin-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-fin-dot.is-emerald {
+  background: #0F7653;
+}
+
+#tt-ops-root .ops-fin-refund-strip {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #FEF3C7;
+  border: 1px solid #F59E0B;
+  color: #92400E;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-fin-mint-note {
+  background: #EBF7F2;
+  border: 1px solid #C5E8DA;
+  border-radius: 14px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#tt-ops-root .ops-fin-mint-note.is-single {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-fin-mint-note-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #0F7653;
+}
+
+#tt-ops-root .ops-fin-mint-note-desc {
+  font-size: 12.5px;
+  color: #2B5947;
+}
+
+/* Shared inline helpers for Reconcile / Policy Config */
+#tt-ops-root .ops-fin-inline-flex {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-fin-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-fin-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+#tt-ops-root .ops-fin-compact-card {
+  background: #FFFFFF;
+  border: 1px solid #FECACA;
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+
+#tt-ops-root .ops-fin-chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+#tt-ops-root .ops-fin-alloc-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(110px, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #F3F4F6;
+}
+
+#tt-ops-root .ops-fin-ledger-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #F8F7F4;
+  border: 1px solid #EFECE6;
+}
+
+#tt-ops-root .ops-fin-ledger-entry .is-terracotta {
+  color: #9A3E1C;
+}
+
+#tt-ops-root .ops-fin-ledger-entry .is-emerald {
+  color: #0F7653;
+}
+
+#tt-ops-root .ops-fin-policy-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #F8F7F4;
+  border: 1px solid #E7E4DE;
+  margin-top: 8px;
+}
+
+@media (min-width: 768px) {
+  #tt-ops-root .ops-fin-m1-task-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #tt-ops-root .ops-fin-policy-row {
+    grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
+    align-items: center;
+  }
+}
+
+@media (max-width: 430px) {
+  #tt-ops-root .ops-fin-m1-title {
+    font-size: 22px;
+  }
+
+  #tt-ops-root .ops-fin-m1-hero {
+    padding: 15px;
+  }
+
+  #tt-ops-root .ops-fin-m1-hero-count {
+    font-size: 20px;
+  }
+
+  #tt-ops-root .ops-fin-m-kpi-val {
+    font-size: 16px;
+  }
+
+  #tt-ops-root .ops-fin-m-card {
+    padding: 13px;
+  }
+
+  #tt-ops-root .ops-fin-seg-btn {
+    font-size: 12px;
+    padding: 8px 4px;
+  }
+
+  #tt-ops-root .ops-fin-alloc-row {
+    grid-template-columns: 1fr;
+  }
+}

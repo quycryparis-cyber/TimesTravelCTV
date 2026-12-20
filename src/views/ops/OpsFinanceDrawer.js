@@ -1,25 +1,34 @@
 /**
- * Times Travel CTV v6.8.2 — Finance Drawer / Popover Sheet (src/views/ops/OpsFinanceDrawer.js)
- * Matches approved Image 07 (1:1):
+ * Times Travel CTV v6.8.5 — Finance Drawer / Popover Sheet (src/views/ops/OpsFinanceDrawer.js)
  *  - Header: "Tai chinh · <Ma noi bo>" + locked badge when isLocked === true
- *  - 5 exact rows: Tong phai thu, Thuc thu, Con phai thu, Tong phai chi, Thuc chi
- *  - 2 standard blocks: PHIEU THU (Lap them phieu thu / Xuat phieu thu) & PHIEU CHI (+ Lap phieu chi / Xuat phieu chi)
- *  - Additional "+ Phieu dieu chinh / dao (ADJ)" block for Accountant roles
- *  - Mandatory note: "Xuat phieu khong thuc hien thu/chi tien."
+ *  - RBAC hard-lock:
+ *      * Sales (!canSeeActualPaid): shows ONLY Tong phai thu, Thuc thu, Con phai thu, Tong phai chi,
+ *        Loi nhuan don ("Cho NET" if missing NET) — NEVER renders Thuc chi or PC/CQ vouchers.
+ *      * Non-Accountant (!canMutateFinanceVouchers — incl. Founder default): strictly read-only,
+ *        locks/hides create & adjust voucher buttons with explicit read-only banner.
+ *  - Mandatory note: "Xuất phiếu không thực hiện thu/chi tiền."
  *  - Locked orders: all create/edit buttons disabled; 100% read-only PDF export remains enabled
  *  - Zero Emoji Unicode, Zero external CDN
  */
 import { exportOpsVoucherPdf } from './OpsVoucherPdf.js';
 
-const FINANCE_EDITOR_ROLES = new Set([
-  'super_admin',
-  'founder',
-  'director',
-  'agm',
-  'accountant',
-  'ops_accountant',
-  'manager',
-  'ops_manager'
+const ACCOUNT_GROUP_OPTIONS = Object.freeze([
+  { value: 'COMPANY_ACCOUNT', label: 'Tài khoản công ty' },
+  { value: 'PERSONAL_ACCOUNT', label: 'Tài khoản cá nhân (thu hộ / ứng hộ)' },
+  { value: 'CASH', label: 'Tiền mặt tại quỹ' },
+  { value: 'SUPPLIER_FUND_OFFSET', label: 'Bù trừ Quỹ / Công nợ NCC' }
+]);
+
+const BUSINESS_CATEGORY_PT_OPTIONS = Object.freeze([
+  { value: 'ORDER_RECEIPT', label: 'Thu tiền booking theo đơn' },
+  { value: 'SUPPLIER_REFUND', label: 'NCC hoàn tiền' },
+  { value: 'OTHER_INCOME', label: 'Thu khác' }
+]);
+
+const BUSINESS_CATEGORY_PC_OPTIONS = Object.freeze([
+  { value: 'ORDER_SUPPLIER_PAYMENT', label: 'Trả tiền NCC theo đơn' },
+  { value: 'CUSTOMER_REFUND', label: 'Hoàn tiền khách hủy dịch vụ' },
+  { value: 'FUND_COMMIT_ADVANCE', label: 'Ứng quỹ / Commit NCC' }
 ]);
 
 const ADJ_IMPACT_OPTIONS = Object.freeze([
@@ -80,28 +89,41 @@ function formatShortDate(raw) {
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
-function canActorCreateVoucher(actor = {}) {
+function canActorMutateFinanceVouchers(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
-  if (
-    actor.isSuperAdmin === true
-    || actor.isAccountant === true
-    || actor.isManager === true
-    || actor.canManageFinance === true
-    || actor.canCreateVoucher === true
-  ) return true;
+  if (typeof actor.canMutateFinanceVouchers === 'boolean') return actor.canMutateFinanceVouchers;
+  if (actor.isStrictAccountant === true) return true;
+  if (actor.isFounderViewer === true || actor.isSuperAdmin === true) return false;
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  return FINANCE_EDITOR_ROLES.has(role);
+  return role === 'accountant' || role === 'ops_accountant';
 }
 
-function canActorCreateAdjustment(actor = {}) {
+function canActorSeeActualPaid(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
-  if (actor.isSuperAdmin === true || actor.isAccountant === true || actor.isManager === true || actor.canManageFinance === true) return true;
+  if (typeof actor.canSeeActualPaid === 'boolean') return actor.canSeeActualPaid;
+  if (
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isStrictAccountant === true
+    || actor.isAccountant === true
+    || actor.isManager === true
+  ) return true;
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   return ['super_admin', 'founder', 'director', 'agm', 'accountant', 'ops_accountant', 'manager', 'ops_manager'].includes(role);
 }
 
+function canActorCreateVoucher(actor = {}) {
+  return canActorMutateFinanceVouchers(actor);
+}
+
+function canActorCreateAdjustment(actor = {}) {
+  return canActorMutateFinanceVouchers(actor);
+}
+
 function normalizeVoucherType(v) {
   const u = String(v?.voucherType || v?.type || 'PT').trim().toUpperCase();
+  if (u === 'PTC' || u === 'PENDING_RECEIPT') return 'PTC';
+  if (u === 'CQ' || u === 'FUND_TRANSFER') return 'CQ';
   if (u === 'PC' || u === 'PAYMENT') return 'PC';
   if (u === 'ADJ' || u === 'ADJUSTMENT') return 'ADJ';
   return 'PT';
@@ -166,6 +188,7 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
 
   const canCreate = canActorCreateVoucher(ctx.actor);
   const canAdjust = canActorCreateAdjustment(ctx.actor);
+  const canSeeActualPaid = canActorSeeActualPaid(ctx.actor);
 
   const backdrop = el(doc, 'div', 'ops-modal-backdrop ops-finance-modal-backdrop');
   backdrop.setAttribute('data-order-code', orderCode);
@@ -236,13 +259,33 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
   function getOrderTotals() {
     const totalReceivable = Math.max(0, Math.round(Number(stateOrder.totalReceivable) || 0));
     const actualReceived = Math.max(0, Math.round(Number(stateOrder.actualReceived) || 0));
+    const customerRefundPaid = Math.max(0, Math.round(Number(stateOrder.customerRefundPaid) || 0));
+    const netCustomerReceived = Math.max(0, actualReceived - customerRefundPaid);
     const remainingReceivable = stateOrder.remainingReceivable !== undefined
       ? Math.max(0, Math.round(Number(stateOrder.remainingReceivable) || 0))
-      : Math.max(0, totalReceivable - actualReceived);
+      : Math.max(0, totalReceivable - netCustomerReceived);
+    const customerRefundRequired = stateOrder.customerRefundRequired !== undefined
+      ? Math.max(0, Math.round(Number(stateOrder.customerRefundRequired) || 0))
+      : Math.max(0, actualReceived - totalReceivable - customerRefundPaid);
     const totalPayable = Math.max(0, Math.round(Number(stateOrder.totalPayable ?? stateOrder.totalNet) || 0));
-    const actualPaid = Math.max(0, Math.round(Number(stateOrder.actualPaid) || 0));
+    const actualPaid = canSeeActualPaid ? Math.max(0, Math.round(Number(stateOrder.actualPaid) || 0)) : null;
+    const hasMissingNet = Number(stateOrder.netMissingCount || 0) > 0
+      || stateOrder.orderProfit === null
+      || stateOrder.orderProfit === undefined;
+    const orderProfit = hasMissingNet ? null : Math.round(Number(stateOrder.orderProfit) || 0);
     const isLocked = stateOrder.isLocked === true;
-    return { totalReceivable, actualReceived, remainingReceivable, totalPayable, actualPaid, isLocked };
+    return {
+      totalReceivable,
+      actualReceived,
+      customerRefundPaid,
+      customerRefundRequired,
+      remainingReceivable,
+      totalPayable,
+      actualPaid,
+      hasMissingNet,
+      orderProfit,
+      isLocked
+    };
   }
 
   async function handleExportPdf(voucher) {
@@ -429,6 +472,8 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     let refInput = null;
     let methodSelect = null;
     let accountSelect = null;
+    let categorySelect = null;
+    let accountGroupSelect = null;
 
     if (mode === 'ADJ') {
       const fImpact = el(doc, 'label', 'ops-field');
@@ -453,6 +498,36 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
 
       panel.append(fImpact, fRef);
     } else {
+      const gridCat = el(doc, 'div', 'ops-grid-2');
+
+      const fCat = el(doc, 'label', 'ops-field');
+      fCat.appendChild(el(doc, 'span', 'ops-label', 'Nhóm nghiệp vụ *'));
+      categorySelect = doc.createElement('select');
+      categorySelect.className = 'ops-select';
+      const catOpts = mode === 'PC' ? BUSINESS_CATEGORY_PC_OPTIONS : BUSINESS_CATEGORY_PT_OPTIONS;
+      for (const cOpt of catOpts) {
+        const o = doc.createElement('option');
+        o.value = cOpt.value;
+        o.textContent = cOpt.label;
+        categorySelect.appendChild(o);
+      }
+      fCat.appendChild(categorySelect);
+
+      const fAccGrp = el(doc, 'label', 'ops-field');
+      fAccGrp.appendChild(el(doc, 'span', 'ops-label', 'Nguồn / Đích tiền *'));
+      accountGroupSelect = doc.createElement('select');
+      accountGroupSelect.className = 'ops-select';
+      for (const agOpt of ACCOUNT_GROUP_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = agOpt.value;
+        o.textContent = agOpt.label;
+        accountGroupSelect.appendChild(o);
+      }
+      fAccGrp.appendChild(accountGroupSelect);
+
+      gridCat.append(fCat, fAccGrp);
+      panel.appendChild(gridCat);
+
       const gridPay = el(doc, 'div', 'ops-grid-2');
 
       const fMethod = el(doc, 'label', 'ops-field');
@@ -471,7 +546,7 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       fMethod.appendChild(methodSelect);
 
       const fAcc = el(doc, 'label', 'ops-field');
-      fAcc.appendChild(el(doc, 'span', 'ops-label', 'Tài khoản / Quỹ'));
+      fAcc.appendChild(el(doc, 'span', 'ops-label', 'Tài khoản / Quỹ chi tiết'));
       accountSelect = doc.createElement('select');
       accountSelect.className = 'ops-select';
       const defaultOpt = doc.createElement('option');
@@ -579,6 +654,8 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
             orderCode,
             voucherType: mode,
             voucherScope: 'order_payment',
+            businessCategory: categorySelect ? categorySelect.value : (mode === 'PC' ? 'ORDER_SUPPLIER_PAYMENT' : 'ORDER_RECEIPT'),
+            accountGroup: accountGroupSelect ? accountGroupSelect.value : 'COMPANY_ACCOUNT',
             amount,
             voucherDate,
             partyName: counterpartyName,
@@ -612,6 +689,18 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     const totals = getOrderTotals();
     lockPill.hidden = !totals.isLocked;
 
+    if (!canCreate) {
+      const roBanner = el(
+        doc,
+        'div',
+        'ops-alert ops-alert-blue',
+        'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu).'
+      );
+      roBanner.setAttribute('data-readonly-finance', 'true');
+      roBanner.style.marginBottom = '0';
+      bodySlot.appendChild(roBanner);
+    }
+
     if (totals.isLocked) {
       const lockBanner = el(
         doc,
@@ -623,25 +712,46 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       bodySlot.appendChild(lockBanner);
     }
 
-    // 5 exact finance rows matching Image 07
+    // Finance summary rows: HARD STRIP "Thực chi" when !canSeeActualPaid (Sales)
     const rowsWrap = el(doc, 'div', 'ops-fin-rows');
     const summaryRows = [
-      { label: 'Tổng phải thu', value: formatVnd(totals.totalReceivable), isDue: false },
-      { label: 'Thực thu', value: formatVnd(totals.actualReceived), isDue: false },
-      { label: 'Còn phải thu', value: formatVnd(totals.remainingReceivable), isDue: totals.remainingReceivable > 0 },
-      { label: 'Tổng phải chi', value: formatVnd(totals.totalPayable), isDue: false },
-      { label: 'Thực chi', value: formatVnd(totals.actualPaid), isDue: false }
+      { label: 'Tổng phải thu', value: formatVnd(totals.totalReceivable), isDue: false, key: 'totalReceivable' },
+      { label: 'Thực thu', value: formatVnd(totals.actualReceived), isDue: false, key: 'actualReceived' },
+      { label: 'Còn phải thu', value: formatVnd(totals.remainingReceivable), isDue: totals.remainingReceivable > 0, key: 'remainingReceivable' },
+      { label: 'Tổng phải chi', value: formatVnd(totals.totalPayable), isDue: false, key: 'totalPayable' }
     ];
+    if (canSeeActualPaid) {
+      summaryRows.push({ label: 'Thực chi', value: formatVnd(totals.actualPaid), isDue: false, key: 'actualPaid' });
+    }
+    summaryRows.push({
+      label: 'Lợi nhuận đơn',
+      value: totals.hasMissingNet ? 'Chờ NET' : formatVnd(totals.orderProfit),
+      isDue: totals.hasMissingNet,
+      key: 'orderProfit'
+    });
     for (const r of summaryRows) {
       const row = el(doc, 'div', 'ops-fin-row');
+      row.setAttribute('data-fin-row', r.key);
       row.appendChild(el(doc, 'span', 'ops-fin-row-lbl', r.label));
       row.appendChild(el(doc, 'span', `ops-fin-row-val${r.isDue ? ' is-due' : ''}`, r.value));
       rowsWrap.appendChild(row);
     }
     bodySlot.appendChild(rowsWrap);
 
+    if (totals.customerRefundRequired > 0 || totals.customerRefundPaid > 0) {
+      const refundStrip = el(
+        doc,
+        'div',
+        'ops-alert ops-alert-amber',
+        `Hoàn tiền khách: Đã thu ${formatVnd(totals.actualReceived)} \u00b7 Còn phải hoàn ${formatVnd(totals.customerRefundRequired)} \u00b7 Đã hoàn ${formatVnd(totals.customerRefundPaid)}`
+      );
+      refundStrip.setAttribute('data-customer-refund-strip', 'true');
+      refundStrip.style.marginBottom = '0';
+      bodySlot.appendChild(refundStrip);
+    }
+
     if (loading) {
-      const loadBox = el(doc, 'div', 'ops-help', 'Đang tải danh sách phiếu thu / phiếu chi...');
+      const loadBox = el(doc, 'div', 'ops-help', 'Đang tải danh sách phiếu thu / chứng từ...');
       bodySlot.appendChild(loadBox);
       return;
     }
@@ -657,9 +767,23 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       bodySlot.appendChild(errAlert);
     }
 
+    const ptcList = vouchers.filter((v) => normalizeVoucherType(v) === 'PTC');
     const ptList = vouchers.filter((v) => normalizeVoucherType(v) === 'PT');
-    const pcList = vouchers.filter((v) => normalizeVoucherType(v) === 'PC');
-    const adjList = vouchers.filter((v) => normalizeVoucherType(v) === 'ADJ');
+    const pcList = canSeeActualPaid ? vouchers.filter((v) => normalizeVoucherType(v) === 'PC') : [];
+    const adjList = vouchers.filter((v) => {
+      if (normalizeVoucherType(v) !== 'ADJ') return false;
+      if (!canSeeActualPaid && String(v?.accountingImpact || '').toUpperCase() === 'COST_ADJUST') return false;
+      return true;
+    });
+
+    if (ptcList.length > 0) {
+      const ptcSec = el(doc, 'section', 'ops-fin-section');
+      ptcSec.setAttribute('data-voucher-section', 'PTC');
+      ptcSec.appendChild(el(doc, 'div', 'ops-fin-section-title', `PHIẾU THU CHỜ (PTC) \u00b7 ${ptcList.length} phiếu (chưa cộng Thực thu)`));
+      const ptcListEl = buildVoucherCompactList(ptcList, false);
+      if (ptcListEl) ptcSec.appendChild(ptcListEl);
+      bodySlot.appendChild(ptcSec);
+    }
 
     // Block 1: PHIẾU THU (strictly matching Image 07)
     const ptSec = el(doc, 'section', 'ops-fin-section');
@@ -709,56 +833,58 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     }
     bodySlot.appendChild(ptSec);
 
-    // Block 2: PHIẾU CHI (strictly matching Image 07)
-    const pcSec = el(doc, 'section', 'ops-fin-section');
-    pcSec.setAttribute('data-voucher-section', 'PC');
-    const pcStatusText = pcList.length > 0 ? 'Đã có' : 'Chưa có';
-    pcSec.appendChild(el(doc, 'div', 'ops-fin-section-title', `PHIẾU CHI \u00b7 ${pcStatusText}`));
+    // Block 2: PHIẾU CHI — NEVER rendered for Sales (!canSeeActualPaid)
+    if (canSeeActualPaid) {
+      const pcSec = el(doc, 'section', 'ops-fin-section');
+      pcSec.setAttribute('data-voucher-section', 'PC');
+      const pcStatusText = pcList.length > 0 ? 'Đã có' : 'Chưa có';
+      pcSec.appendChild(el(doc, 'div', 'ops-fin-section-title', `PHIẾU CHI \u00b7 ${pcStatusText}`));
 
-    const pcActions = el(doc, 'div', 'ops-fin-voucher-actions');
-    pcActions.style.display = 'flex';
-    pcActions.style.alignItems = 'center';
-    pcActions.style.justifyContent = 'space-between';
-    pcActions.style.flexWrap = 'wrap';
-    pcActions.style.gap = '10px';
+      const pcActions = el(doc, 'div', 'ops-fin-voucher-actions');
+      pcActions.style.display = 'flex';
+      pcActions.style.alignItems = 'center';
+      pcActions.style.justifyContent = 'space-between';
+      pcActions.style.flexWrap = 'wrap';
+      pcActions.style.gap = '10px';
 
-    if (canCreate) {
-      const addPcLabel = pcList.length > 0 ? 'Lập thêm phiếu chi' : '+ Lập phiếu chi';
-      const addPcBtn = makeLinkButton(addPcLabel, {
-        disabled: totals.isLocked,
-        tone: 'blue',
-        onClick: () => {
-          if (totals.isLocked) return;
-          activeForm = activeForm === 'PC' ? null : 'PC';
-          renderBody();
-        }
-      });
-      addPcBtn.setAttribute('data-action', 'create-pc');
-      pcActions.appendChild(addPcBtn);
+      if (canCreate) {
+        const addPcLabel = pcList.length > 0 ? 'Lập thêm phiếu chi' : '+ Lập phiếu chi';
+        const addPcBtn = makeLinkButton(addPcLabel, {
+          disabled: totals.isLocked,
+          tone: 'blue',
+          onClick: () => {
+            if (totals.isLocked) return;
+            activeForm = activeForm === 'PC' ? null : 'PC';
+            renderBody();
+          }
+        });
+        addPcBtn.setAttribute('data-action', 'create-pc');
+        pcActions.appendChild(addPcBtn);
+      }
+
+      if (pcList.length > 0) {
+        const exportPcBtn = makeLinkButton('Xuất phiếu chi', {
+          disabled: false,
+          tone: 'blue',
+          onClick: () => handleExportPdf(pcList[0])
+        });
+        exportPcBtn.setAttribute('data-action', 'export-pc');
+        pcActions.appendChild(exportPcBtn);
+      } else if (!canCreate) {
+        pcActions.appendChild(el(doc, 'span', 'ops-help', 'Chưa có phiếu chi nào.'));
+      }
+
+      pcSec.appendChild(pcActions);
+      const pcListEl = buildVoucherCompactList(pcList, false);
+      if (pcListEl) pcSec.appendChild(pcListEl);
+      if (activeForm === 'PC' && canCreate && !totals.isLocked) {
+        pcSec.appendChild(buildCreateVoucherForm('PC'));
+      }
+      bodySlot.appendChild(pcSec);
     }
-
-    if (pcList.length > 0) {
-      const exportPcBtn = makeLinkButton('Xuất phiếu chi', {
-        disabled: false,
-        tone: 'blue',
-        onClick: () => handleExportPdf(pcList[0])
-      });
-      exportPcBtn.setAttribute('data-action', 'export-pc');
-      pcActions.appendChild(exportPcBtn);
-    } else if (!canCreate) {
-      pcActions.appendChild(el(doc, 'span', 'ops-help', 'Chưa có phiếu chi nào.'));
-    }
-
-    pcSec.appendChild(pcActions);
-    const pcListEl = buildVoucherCompactList(pcList, false);
-    if (pcListEl) pcSec.appendChild(pcListEl);
-    if (activeForm === 'PC' && canCreate && !totals.isLocked) {
-      pcSec.appendChild(buildCreateVoucherForm('PC'));
-    }
-    bodySlot.appendChild(pcSec);
 
     // Block 3: PHIẾU ĐIỀU CHỈNH / ĐẢO (ADJ) — for Accountant or when ADJ exists
-    if (canAdjust || adjList.length > 0) {
+    if (canAdjust || (canSeeActualPaid && adjList.length > 0)) {
       const adjSec = el(doc, 'section', 'ops-fin-section');
       adjSec.setAttribute('data-voucher-section', 'ADJ');
       const adjStatus = adjList.length > 0 ? `Đã có (${adjList.length})` : 'Chưa có';
@@ -851,7 +977,8 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
   const actor = ctx.actor || {};
   const toast = typeof ctx.onToast === 'function' ? ctx.onToast : () => {};
   const canCreate = canActorCreateVoucher(actor);
-  const canClosePeriod = Boolean(actor.isSuperAdmin || actor.isAccountant);
+  const canClosePeriod = canActorMutateFinanceVouchers(actor);
+  const canSeeActualPaid = canActorSeeActualPaid(actor);
 
   let destroyed = false;
   let busy = false;
@@ -971,7 +1098,19 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
     grid2.append(fDate, fParty);
     form.appendChild(grid2);
 
-    const grid3 = el(doc, 'div', 'ops-grid-2');
+    const grid3 = el(doc, 'div', 'ops-grid-3');
+    const fAccGrp = el(doc, 'label', 'ops-field');
+    fAccGrp.appendChild(el(doc, 'span', 'ops-label', 'Nguồn / Đích tiền *'));
+    const accGrpSel = doc.createElement('select');
+    accGrpSel.className = 'ops-select';
+    for (const ag of ACCOUNT_GROUP_OPTIONS) {
+      const o = doc.createElement('option');
+      o.value = ag.value;
+      o.textContent = ag.label;
+      accGrpSel.appendChild(o);
+    }
+    fAccGrp.appendChild(accGrpSel);
+
     const fMethod = el(doc, 'label', 'ops-field');
     fMethod.appendChild(el(doc, 'span', 'ops-label', 'Hình thức chi'));
     const methodSel = doc.createElement('select');
@@ -988,7 +1127,7 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
     fMethod.appendChild(methodSel);
 
     const fAcc = el(doc, 'label', 'ops-field');
-    fAcc.appendChild(el(doc, 'span', 'ops-label', 'Tài khoản / Quỹ'));
+    fAcc.appendChild(el(doc, 'span', 'ops-label', 'Tài khoản / Quỹ chi tiết'));
     const accSel = doc.createElement('select');
     accSel.className = 'ops-select';
     const defOpt = doc.createElement('option');
@@ -1002,7 +1141,7 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
       accSel.appendChild(o);
     }
     fAcc.appendChild(accSel);
-    grid3.append(fMethod, fAcc);
+    grid3.append(fAccGrp, fMethod, fAcc);
     form.appendChild(grid3);
 
     const fReason = el(doc, 'label', 'ops-field');
@@ -1049,7 +1188,9 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
         await ctx.client.createVoucher({
           voucherType: 'PC',
           voucherScope: 'operating_expense',
+          businessCategory: grpSel.value,
           opexGroup: grpSel.value,
+          accountGroup: accGrpSel.value,
           orderCode: '',
           amount,
           voucherDate: dateInp.value || todayIso(),
@@ -1217,6 +1358,13 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
     head.append(hLeft, hRight);
     root.appendChild(head);
 
+    if (!canCreate) {
+      const roBanner = el(doc, 'div', 'ops-alert ops-alert-blue', 'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu).');
+      roBanner.setAttribute('data-readonly-finance', 'true');
+      roBanner.style.marginBottom = '0';
+      root.appendChild(roBanner);
+    }
+
     if (loadError) {
       root.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', `Không thể tải chứng từ: ${loadError}`));
       return;
@@ -1261,8 +1409,10 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
     root.appendChild(scopeTabs);
 
     const visible = vouchers.filter((v) => {
+      const vt = normalizeVoucherType(v);
+      if (!canSeeActualPaid && (vt === 'PC' || vt === 'CQ')) return false;
       if (activeScopeTab === 'all') return true;
-      const isOpex = normalizeVoucherType(v) === 'PC' && v.voucherScope === 'operating_expense' && !v.orderCode;
+      const isOpex = vt === 'PC' && v.voucherScope === 'operating_expense' && !v.orderCode;
       if (activeScopeTab === 'operating_expense') return isOpex;
       return !isOpex;
     });

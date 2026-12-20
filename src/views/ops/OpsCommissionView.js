@@ -1,14 +1,24 @@
 /**
- * Times Travel CTV v6.8.2 — Commission Board & 1-Click Order Lock / Audited Unlock View
+ * Times Travel CTV v6.8.5 — Commission Board (Mẫu 5) & Versioned Policy / KPI / Mentorship Config
+ * File: src/views/ops/OpsCommissionView.js
  * Export: renderOpsCommissionView(hostEl, ctx, params = {})
- * - Per-staff commission breakdown (getCommissionBoard)
- * - Prominent alert when Accountant has not finalized formula (ruleConfigured: false)
- * - Authorized lock approver (canLockOrder): exactly 1 lock button per eligible order
- *   ("Chốt hoa hồng & khóa đơn") with clear blocker reasons (ORDER_NET_INCOMPLETE, LOYALTY_GRACE_UNRESOLVED)
- * - Locked orders show "Đã khóa" badge + "Mở khóa đơn" modal requiring mandatory reason (>= 5 chars)
- *   and render unlockHistory audit log.
- * Zero Emoji Unicode, Zero external CDN, strictly safe DOM construction.
+ * Features:
+ *   - Matches Mockup Image 05 on Mobile & Desktop:
+ *       * Segmented tabs: Chờ duyệt | Đã chốt | Đã chi (+ tab Cấu hình Chính sách HH / KPI / Người hướng dẫn)
+ *       * 2-col KPI strip: ĐÃ CHỐT, CHƯA CHI | CHỜ TÍNH SỐ TIỀN
+ *       * Search + Bộ lọc (Kỳ tháng, Chi nhánh, Trạng thái khóa)
+ *       * Carry-forward adjustment variance alert banner for closed operating periods
+ *       * 1-click approve/reject + audited unlock modal + unlockHistory log
+ *   - Policy Config panel calling opsClient.getCommissionPolicies() & opsClient.saveCommissionPolicy():
+ *       * Profit tiers + customer sources
+ *       * KPI bonus/penalty 5% toggle (can turn off penalty if handled via payroll)
+ *       * Mentorship pairs (mentorStaffId -> menteeStaffId, startDate, 10% year-1 / 6M threshold)
+ *         with mandatory label: "Chỉ lưu cấu hình, chưa tự tính tiền do chờ chốt 4 quy tắc ngưỡng"
+ *   - Strict RBAC lock when !actor.canMutateFinanceVouchers (Founder default = read-only)
+ *   - Zero Emoji/Dingbats Unicode, Zero external CDN.
  */
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const BLOCKER_MESSAGES = {
   ORDER_NET_INCOMPLETE: 'Thiếu giá NET (chưa thể tính lợi nhuận đơn)',
@@ -17,14 +27,12 @@ const BLOCKER_MESSAGES = {
   LOCK_PERMISSION_DENIED: 'Tài khoản không có quyền khóa/mở khóa đơn'
 };
 
-const STATUS_LABELS = {
-  draft_unsent: 'Chưa gửi',
-  waiting_supplier: 'Chờ NCC',
-  confirmed: 'Đã xác nhận',
-  completed: 'Đã hoàn thành',
-  send_error: 'Gửi lỗi',
-  cancelled: 'Đã hủy'
-};
+const CUSTOMER_SOURCE_OPTIONS = Object.freeze([
+  { value: 'all', label: 'Tất cả nguồn khách' },
+  { value: 'self_found', label: 'Khách Sales tự tìm' },
+  { value: 'company_lead', label: 'Khách công ty / Marketing' },
+  { value: 'ctv', label: 'Khách qua CTV' }
+]);
 
 function formatVnd(amount) {
   const n = Number(amount);
@@ -33,6 +41,11 @@ function formatVnd(amount) {
   const sign = rounded < 0 ? '-' : '';
   const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   return `${sign}${digits}đ`;
+}
+
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 function formatDateTimeVi(raw) {
@@ -47,29 +60,55 @@ function formatDateTimeVi(raw) {
   return `${dd}/${mm}/${yyyy} ${hh}:${mi}`;
 }
 
-const APPROVAL_STATUS_META = Object.freeze({
-  pending: { label: 'Chờ duyệt', cls: 'is-amber' },
-  approved: { label: 'Đã duyệt', cls: 'is-green' },
-  rejected: { label: 'Không duyệt', cls: 'is-red' }
-});
+function el(doc, tag, className = '', text = '') {
+  const node = doc.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null && text !== '') node.textContent = String(text);
+  return node;
+}
 
 function createCommSvgIcon(doc, kind) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = doc.createElementNS(ns, 'svg');
+  const svg = doc.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('width', '15');
+  svg.setAttribute('height', '15');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-width', '1.9');
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
-  svg.style.width = '13px';
-  svg.style.height = '13px';
-  svg.style.flexShrink = '0';
-  const p = doc.createElementNS(ns, 'path');
-  p.setAttribute('d', kind === 'check' ? 'M4.5 10.5l3.5 3.5 7.5-8' : 'M5.5 5.5l9 9M14.5 5.5l-9 9');
-  svg.appendChild(p);
+  const addPath = (d) => {
+    const p = doc.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  };
+  if (kind === 'check') {
+    addPath('M4.5 10.5l3.5 3.5 7.5-8');
+  } else if (kind === 'x') {
+    addPath('M5.5 5.5l9 9M14.5 5.5l-9 9');
+  } else if (kind === 'search') {
+    addPath('M14.5 14.5L17.5 17.5');
+    const c = doc.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', '9');
+    c.setAttribute('cy', '9');
+    c.setAttribute('r', '5.5');
+    svg.appendChild(c);
+  } else if (kind === 'filter') {
+    addPath('M3 5h14M5 10h10M8 15h4');
+  } else if (kind === 'lock') {
+    addPath('M6 9V6.5a4 4 0 0 1 8 0V9M5 9h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z');
+  }
   return svg;
+}
+
+function canActorMutateFinanceVouchers(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (typeof actor.canMutateFinanceVouchers === 'boolean') return actor.canMutateFinanceVouchers;
+  if (actor.isStrictAccountant === true) return true;
+  if (actor.isFounderViewer === true || actor.isSuperAdmin === true) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return role === 'accountant' || role === 'ops_accountant';
 }
 
 function describeBlocker(code) {
@@ -78,14 +117,22 @@ function describeBlocker(code) {
 }
 
 function resolveCanLockOrder(actor, config, boardRes) {
+  if (!canActorMutateFinanceVouchers(actor)) return false;
   if (boardRes && typeof boardRes.canLockOrder === 'boolean') return boardRes.canLockOrder;
-  if (actor?.isSuperAdmin === true || actor?.canLockOrder === true) return true;
+  if (actor?.canLockOrder === true || actor?.isStrictAccountant === true) return true;
   const email = String(actor?.email || '').trim().toLowerCase();
   if (!email) return false;
   const approvers = Array.isArray(config?.financeLiveConfig?.lockApproverEmails)
     ? config.financeLiveConfig.lockApproverEmails.map((x) => String(x || '').trim().toLowerCase())
     : [];
   return approvers.includes(email);
+}
+
+function resolveCanApproveCommission(actor, config, boardRes) {
+  if (!canActorMutateFinanceVouchers(actor)) return false;
+  if (boardRes && typeof boardRes.canApproveCommission === 'boolean') return boardRes.canApproveCommission;
+  if (actor?.canApproveCommission === true || actor?.isStrictAccountant === true) return true;
+  return resolveCanLockOrder(actor, config, boardRes);
 }
 
 function normalizeStaffGroups(boardRes) {
@@ -101,7 +148,6 @@ function normalizeStaffGroups(boardRes) {
       };
     });
   }
-
   const flat = Array.isArray(boardRes?.orders)
     ? boardRes.orders
     : (Array.isArray(boardRes?.items) ? boardRes.items : (Array.isArray(boardRes?.rows) ? boardRes.rows : []));
@@ -121,12 +167,6 @@ function normalizeStaffGroups(boardRes) {
     map.get(email).orders.push(row);
   }
   return Array.from(map.values()).sort((a, b) => a.salesName.localeCompare(b.salesName, 'vi'));
-}
-
-function resolveCanApproveCommission(actor, config, boardRes) {
-  if (boardRes && typeof boardRes.canApproveCommission === 'boolean') return boardRes.canApproveCommission;
-  if (actor?.isSuperAdmin === true || actor?.canApproveCommission === true || actor?.isAccountant === true) return true;
-  return resolveCanLockOrder(actor, config, boardRes);
 }
 
 function computeOrderViewModel(raw, ruleConfigured) {
@@ -160,7 +200,7 @@ function computeOrderViewModel(raw, ruleConfigured) {
     guestRepName: String(raw.guestRepName || ''),
     primaryServiceName: String(raw.primaryServiceName || ''),
     status: String(raw.status || ''),
-    branch: String(raw.branch || ''),
+    branch: String(raw.branch || raw.branchCode || ''),
     salesEmail: String(raw.salesEmail || ''),
     salesName: String(raw.salesName || ''),
     totalReceivable: Number(raw.totalReceivable) || 0,
@@ -184,16 +224,77 @@ function computeOrderViewModel(raw, ruleConfigured) {
   };
 }
 
+function createBlankPolicyDraft(existing = null) {
+  if (existing && typeof existing === 'object') {
+    return {
+      policyId: String(existing.policyId || existing.id || ''),
+      version: Math.max(1, Number(existing.version) || 1),
+      effectiveFrom: String(existing.effectiveFrom || todayIso()).slice(0, 10),
+      effectiveTo: existing.effectiveTo ? String(existing.effectiveTo).slice(0, 10) : '',
+      staffId: String(existing.staffId || 'ALL').toUpperCase(),
+      kpiBonusPct: Number(existing.kpiBonusPct ?? 5),
+      kpiPenaltyEnabled: existing.kpiPenaltyEnabled === true,
+      kpiPenaltyPct: Number(existing.kpiPenaltyPct ?? 5),
+      profitTiers: Array.isArray(existing.profitTiers) && existing.profitTiers.length
+        ? existing.profitTiers.map((t) => ({
+            label: String(t.label || ''),
+            customerSource: String(t.customerSource || 'all'),
+            minProfitVnd: String(t.minProfitVnd ?? 0),
+            maxProfitVnd: t.maxProfitVnd === null || t.maxProfitVnd === undefined ? '' : String(t.maxProfitVnd),
+            ratePct: String(t.ratePct ?? 0)
+          }))
+        : [{ label: 'Bậc chuẩn', customerSource: 'all', minProfitVnd: '0', maxProfitVnd: '', ratePct: '20' }],
+      mentorshipConfigs: Array.isArray(existing.mentorshipConfigs)
+        ? existing.mentorshipConfigs.map((m) => ({
+            mentorStaffId: String(m.mentorStaffId || '').toUpperCase(),
+            menteeStaffId: String(m.menteeStaffId || '').toUpperCase(),
+            startDate: String(m.startDate || todayIso()).slice(0, 10),
+            firstYearRatePct: String(m.firstYearRatePct ?? 10),
+            minMonthlyProfitVnd: String(m.minMonthlyProfitVnd ?? 6000000)
+          }))
+        : [],
+      notes: String(existing.notes || '')
+    };
+  }
+  return {
+    policyId: '',
+    version: 1,
+    effectiveFrom: todayIso(),
+    effectiveTo: '',
+    staffId: 'ALL',
+    kpiBonusPct: 5,
+    kpiPenaltyEnabled: false,
+    kpiPenaltyPct: 5,
+    profitTiers: [
+      { label: 'Bậc cơ bản', customerSource: 'all', minProfitVnd: '0', maxProfitVnd: '30000000', ratePct: '20' }
+    ],
+    mentorshipConfigs: [],
+    notes: ''
+  };
+}
+
 export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   const doc = ctx.doc || document;
   const actor = ctx.actor || {};
   const canViewAllBranches = actor.canViewAllBranches === true || actor.isSuperAdmin === true || actor.isAccountant === true;
-  const canOpenSettings = actor.isSuperAdmin === true || actor.isAccountant === true;
+  const canMutate = canActorMutateFinanceVouchers(actor);
 
   let destroyed = false;
   let activeModalBackdrop = null;
   let boardResponse = null;
   let busyOrderCode = '';
+
+  // Tabs matching Mockup Image 05 + Policy Config tab
+  const initTab = String(params?.tab || '').toLowerCase();
+  let activeTab = ['pending', 'approved', 'paid', 'policy'].includes(initTab) ? initTab : 'approved';
+  let filterOpen = false;
+
+  // Policy config state
+  let policiesLoaded = false;
+  let policiesLoading = false;
+  let savingPolicy = false;
+  let policiesList = [];
+  let policyDraft = createBlankPolicyDraft(null);
 
   const now = new Date();
   const defaultMonth = params.month !== undefined
@@ -209,8 +310,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   };
 
   hostEl.innerHTML = '';
-  const root = doc.createElement('div');
-  root.className = 'ops-comm-page';
+  const root = el(doc, 'div', 'ops-comm-page');
   hostEl.appendChild(root);
 
   function closeModal() {
@@ -221,75 +321,53 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   }
 
   function onKeyDown(ev) {
-    if (ev.key === 'Escape' && activeModalBackdrop) {
-      closeModal();
-    }
+    if (ev.key === 'Escape' && activeModalBackdrop) closeModal();
   }
   doc.addEventListener('keydown', onKeyDown);
 
   function openUnlockModal(orderVm) {
+    if (!canMutate) return;
     closeModal();
     const mountTarget = ctx.rootEl || hostEl;
-    const backdrop = doc.createElement('div');
-    backdrop.className = 'ops-modal-backdrop ops-comm-unlock-backdrop';
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop ops-comm-unlock-backdrop');
     backdrop.addEventListener('click', (ev) => {
       if (ev.target === backdrop) closeModal();
     });
 
-    const modal = doc.createElement('div');
-    modal.className = 'ops-modal';
+    const modal = el(doc, 'div', 'ops-modal');
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-label', `Mở khóa đơn ${orderVm.orderCode}`);
 
-    const head = doc.createElement('div');
-    head.className = 'ops-modal-head';
-    const title = doc.createElement('h3');
-    title.className = 'ops-modal-title';
-    title.textContent = `Mở khóa đơn · ${orderVm.orderCode}`;
-    const xBtn = doc.createElement('button');
+    const head = el(doc, 'div', 'ops-modal-head');
+    head.appendChild(el(doc, 'h3', 'ops-modal-title', `Mở khóa đơn · ${orderVm.orderCode}`));
+    const xBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
     xBtn.type = 'button';
-    xBtn.className = 'ops-modal-close';
     xBtn.setAttribute('aria-label', 'Đóng');
-    xBtn.textContent = '×';
     xBtn.addEventListener('click', closeModal);
-    head.append(title, xBtn);
+    head.appendChild(xBtn);
 
-    const warn = doc.createElement('div');
-    warn.className = 'ops-alert ops-alert-amber';
-    warn.textContent = 'Mở khóa đơn sẽ mở lại quyền chỉnh sửa chứng từ & hoa hồng, đồng thời ghi vết vĩnh viễn vào lịch sử mở khóa (unlockHistory) và nhật ký kiểm toán.';
-
-    const field = doc.createElement('div');
-    field.className = 'ops-field';
-    const lbl = doc.createElement('label');
-    lbl.className = 'ops-label';
+    const warn = el(doc, 'div', 'ops-alert ops-alert-amber', 'Mở khóa đơn sẽ ghi vết vĩnh viễn vào lịch sử mở khóa (unlockHistory) và nhật ký kiểm toán. Nếu kỳ kế toán đã chốt, thay đổi sẽ tạo bút toán chuyển kỳ.');
+    const field = el(doc, 'div', 'ops-field');
+    const lbl = el(doc, 'label', 'ops-label', 'Lý do mở khóa đơn (tối thiểu 5 ký tự) *');
     lbl.setAttribute('for', 'ops-unlock-reason-input');
-    const canApprove = resolveCanApproveCommission(actor, ctx.bootstrap?.config || {}, boardResponse);
-    lbl.textContent = canApprove ? 'Ghi chú mở khóa đơn (tùy chọn)' : 'Lý do mở khóa đơn (bắt buộc, tối thiểu 5 ký tự)';
     const ta = doc.createElement('textarea');
     ta.id = 'ops-unlock-reason-input';
     ta.className = 'ops-textarea';
-    ta.placeholder = 'Ví dụ: Cập nhật bổ sung phụ thu từ khách sạn theo xác nhận mới...';
+    ta.placeholder = 'Ví dụ: Cập nhật bổ sung phụ thu từ khách sạn...';
     ta.rows = 3;
-    const errText = doc.createElement('p');
-    errText.className = 'ops-fin-error-text';
+    const errText = el(doc, 'p', 'ops-fin-error-text');
     errText.hidden = true;
     field.append(lbl, ta, errText);
 
-    const actions = doc.createElement('div');
-    actions.className = 'ops-fin-modal-actions';
-    const cancelBtn = doc.createElement('button');
+    const actions = el(doc, 'div', 'ops-fin-modal-actions');
+    const cancelBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Hủy');
     cancelBtn.type = 'button';
-    cancelBtn.className = 'ops-btn ops-btn-neutral';
-    cancelBtn.textContent = 'Hủy';
     cancelBtn.addEventListener('click', closeModal);
-
-    const submitBtn = doc.createElement('button');
+    const submitBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Xác nhận mở khóa đơn');
     submitBtn.type = 'button';
-    submitBtn.className = 'ops-btn ops-btn-primary';
-    submitBtn.textContent = 'Xác nhận mở khóa đơn';
     submitBtn.addEventListener('click', async () => {
       const reason = String(ta.value || '').trim();
-      if (!canApprove && reason.length < 5) {
+      if (reason.length < 5) {
         errText.textContent = 'Vui lòng nhập lý do mở khóa tối thiểu 5 ký tự.';
         errText.hidden = false;
         ta.focus();
@@ -322,7 +400,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   }
 
   async function handleCommissionDecision(orderVm, decision) {
-    if (busyOrderCode || !orderVm.orderCode) return;
+    if (!canMutate || busyOrderCode || !orderVm.orderCode) return;
     busyOrderCode = orderVm.orderCode;
     render();
     try {
@@ -338,15 +416,90 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     } catch (err) {
       busyOrderCode = '';
       const code = String(err?.code || '').toUpperCase();
-      const msg = BLOCKER_MESSAGES[code] || err?.message || 'Không thể cập nhật quyết định hoa hồng.';
-      ctx.onToast?.(msg, 'error');
+      ctx.onToast?.(BLOCKER_MESSAGES[code] || err?.message || 'Không thể cập nhật quyết định hoa hồng.', 'error');
       render();
+    }
+  }
+
+  async function loadPolicies() {
+    if (!ctx.client || typeof ctx.client.getCommissionPolicies !== 'function') {
+      policiesLoaded = true;
+      return;
+    }
+    policiesLoading = true;
+    render();
+    try {
+      const res = await ctx.client.getCommissionPolicies({});
+      if (destroyed) return;
+      policiesList = Array.isArray(res?.policies) ? res.policies : (Array.isArray(res?.items) ? res.items : []);
+      if (policiesList.length > 0 && !policyDraft.policyId) {
+        policyDraft = createBlankPolicyDraft(policiesList[0]);
+      }
+      policiesLoaded = true;
+    } catch (err) {
+      if (destroyed) return;
+      ctx.onToast?.(`Chưa tải được cấu hình chính sách: ${err?.message || 'Lỗi máy chủ'}`, 'warn');
+      policiesLoaded = true;
+    } finally {
+      policiesLoading = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleSavePolicy() {
+    if (!canMutate || savingPolicy) return;
+    if (!ctx.client || typeof ctx.client.saveCommissionPolicy !== 'function') {
+      ctx.onToast?.('Chưa kết nối API lưu chính sách hoa hồng.', 'error');
+      return;
+    }
+    savingPolicy = true;
+    render();
+    try {
+      const payload = {
+        policyId: policyDraft.policyId || undefined,
+        version: Math.max(1, Number(policyDraft.version) || 1),
+        effectiveFrom: policyDraft.effectiveFrom || todayIso(),
+        effectiveTo: policyDraft.effectiveTo || '',
+        staffId: String(policyDraft.staffId || 'ALL').trim().toUpperCase() || 'ALL',
+        kpiBonusPct: Math.max(0, Math.min(50, Number(policyDraft.kpiBonusPct) || 0)),
+        kpiPenaltyEnabled: policyDraft.kpiPenaltyEnabled === true,
+        kpiPenaltyPct: Math.max(0, Math.min(50, Number(policyDraft.kpiPenaltyPct) || 0)),
+        profitTiers: (policyDraft.profitTiers || []).map((t) => ({
+          label: String(t.label || 'Bậc lợi nhuận').trim(),
+          customerSource: String(t.customerSource || 'all'),
+          minProfitVnd: Math.max(0, Math.round(Number(String(t.minProfitVnd || '0').replace(/\D/g, '')) || 0)),
+          maxProfitVnd: String(t.maxProfitVnd || '').trim() === ''
+            ? null
+            : Math.max(0, Math.round(Number(String(t.maxProfitVnd).replace(/\D/g, '')) || 0)),
+          ratePct: Math.max(0, Math.min(100, Number(t.ratePct) || 0))
+        })),
+        mentorshipConfigs: (policyDraft.mentorshipConfigs || [])
+          .filter((m) => String(m.mentorStaffId || '').trim() && String(m.menteeStaffId || '').trim())
+          .map((m) => ({
+            mentorStaffId: String(m.mentorStaffId).trim().toUpperCase(),
+            menteeStaffId: String(m.menteeStaffId).trim().toUpperCase(),
+            startDate: String(m.startDate || todayIso()).slice(0, 10),
+            firstYearRatePct: Math.max(0, Math.min(100, Number(m.firstYearRatePct ?? 10) || 10)),
+            minMonthlyProfitVnd: Math.max(0, Math.round(Number(String(m.minMonthlyProfitVnd ?? '6000000').replace(/\D/g, '')) || 6000000)),
+            calculationEnabled: false,
+            note: 'Chỉ lưu cấu hình, chưa tự tính tiền do chờ chốt 4 quy tắc ngưỡng'
+          })),
+        notes: String(policyDraft.notes || '').trim()
+      };
+      await ctx.client.saveCommissionPolicy(payload);
+      ctx.onToast?.('Đã lưu phiên bản cấu hình Chính sách Hoa hồng / KPI / Người hướng dẫn.', 'success');
+      await loadPolicies();
+    } catch (err) {
+      ctx.onToast?.(`Lưu chính sách thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+    } finally {
+      savingPolicy = false;
+      if (!destroyed) render();
     }
   }
 
   async function loadBoard() {
     if (destroyed) return;
-    root.innerHTML = '<div class="ops-loading-box">Đang tải bảng hoa hồng & trạng thái khóa đơn...</div>';
+    root.innerHTML = '<div class="ops-loading-box">Đang tải bảng hoa hồng & đối soát kỳ...</div>';
     try {
       const reqFilter = {};
       if (filters.month) reqFilter.month = filters.month;
@@ -358,16 +511,344 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     } catch (err) {
       if (destroyed) return;
       root.innerHTML = '';
-      const errBox = doc.createElement('div');
-      errBox.className = 'ops-alert ops-alert-red';
-      errBox.textContent = `Không thể tải bảng hoa hồng: ${err?.message || 'Lỗi kết nối máy chủ'}`;
-      const retryBtn = doc.createElement('button');
+      const errBox = el(doc, 'div', 'ops-alert ops-alert-red', `Không thể tải bảng hoa hồng: ${err?.message || 'Lỗi kết nối máy chủ'}`);
+      const retryBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Thử lại');
       retryBtn.type = 'button';
-      retryBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
-      retryBtn.textContent = 'Thử lại';
       retryBtn.addEventListener('click', () => loadBoard());
       root.append(errBox, retryBtn);
     }
+  }
+
+  function buildPolicyConfigPanel() {
+    const wrap = el(doc, 'div', 'ops-form-stack');
+    wrap.setAttribute('data-panel', 'commission-policy-config');
+
+    if (policiesLoading) {
+      wrap.appendChild(el(doc, 'div', 'ops-loading-box', 'Đang tải cấu hình Chính sách Hoa hồng / KPI / Người hướng dẫn...'));
+      return wrap;
+    }
+
+    // Saved policy versions selector
+    if (policiesList.length > 0) {
+      const verCard = el(doc, 'section', 'ops-card');
+      const vTop = el(doc, 'div', 'ops-fin-card-top');
+      vTop.appendChild(el(doc, 'h2', 'ops-section-title', `Phiên bản chính sách đã lưu (${policiesList.length})`));
+      if (canMutate) {
+        const newVerBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', '+ Tạo phiên bản mới');
+        newVerBtn.type = 'button';
+        newVerBtn.addEventListener('click', () => {
+          policyDraft = createBlankPolicyDraft(null);
+          policyDraft.version = policiesList.length + 1;
+          render();
+        });
+        vTop.appendChild(newVerBtn);
+      }
+      verCard.appendChild(vTop);
+
+      const pillRow = el(doc, 'div', 'ops-fin-pill-row');
+      pillRow.style.marginTop = '8px';
+      for (const p of policiesList) {
+        const pid = String(p.policyId || p.id || '');
+        const b = el(
+          doc,
+          'button',
+          `ops-fin-pill-btn${policyDraft.policyId === pid ? ' is-active' : ''}`,
+          `v${p.version || 1} · ${p.staffId || 'ALL'} · từ ${p.effectiveFrom || '—'}`
+        );
+        b.type = 'button';
+        b.addEventListener('click', () => {
+          policyDraft = createBlankPolicyDraft(p);
+          render();
+        });
+        pillRow.appendChild(b);
+      }
+      verCard.appendChild(pillRow);
+      wrap.appendChild(verCard);
+    }
+
+    // Main Policy Editor Card
+    const card = el(doc, 'section', 'ops-card ops-form-stack');
+    card.append(
+      el(doc, 'h2', 'ops-section-title', 'Cấu hình Chính sách Hoa hồng, KPI (+/-5%) & Người hướng dẫn'),
+      el(doc, 'p', 'ops-help', 'Lưu theo phiên bản hiệu lực (effectiveFrom / version) cho toàn công ty (ALL) hoặc riêng từng mã nhân viên (NV001...).')
+    );
+
+    const metaGrid = el(doc, 'div', 'ops-grid-3');
+    const fStaff = el(doc, 'label', 'ops-field');
+    fStaff.appendChild(el(doc, 'span', 'ops-label', 'Áp dụng cho Mã NV (hoặc ALL)'));
+    const iStaff = doc.createElement('input');
+    iStaff.type = 'text';
+    iStaff.className = 'ops-input';
+    iStaff.value = policyDraft.staffId;
+    iStaff.disabled = !canMutate;
+    iStaff.placeholder = 'ALL hoặc NV001';
+    iStaff.addEventListener('input', () => { policyDraft.staffId = iStaff.value.toUpperCase(); });
+    fStaff.appendChild(iStaff);
+
+    const fFrom = el(doc, 'label', 'ops-field');
+    fFrom.appendChild(el(doc, 'span', 'ops-label', 'Hiệu lực từ ngày'));
+    const iFrom = doc.createElement('input');
+    iFrom.type = 'date';
+    iFrom.className = 'ops-input';
+    iFrom.value = policyDraft.effectiveFrom;
+    iFrom.disabled = !canMutate;
+    iFrom.addEventListener('change', () => { policyDraft.effectiveFrom = iFrom.value; });
+    fFrom.appendChild(iFrom);
+
+    const fVer = el(doc, 'label', 'ops-field');
+    fVer.appendChild(el(doc, 'span', 'ops-label', 'Phiên bản'));
+    const iVer = doc.createElement('input');
+    iVer.type = 'number';
+    iVer.min = '1';
+    iVer.className = 'ops-input';
+    iVer.value = String(policyDraft.version || 1);
+    iVer.disabled = !canMutate;
+    iVer.addEventListener('input', () => { policyDraft.version = Math.max(1, Number(iVer.value) || 1); });
+    fVer.appendChild(iVer);
+    metaGrid.append(fStaff, fFrom, fVer);
+    card.appendChild(metaGrid);
+
+    // Block A: Profit Tiers & Customer Source
+    const tierBox = el(doc, 'div', 'ops-gl-subblock');
+    const tierHead = el(doc, 'div', 'ops-fin-card-top');
+    tierHead.appendChild(el(doc, 'h3', 'ops-gl-sub-title', '1. Bậc lợi nhuận & Nguồn khách'));
+    if (canMutate) {
+      const addTierBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', '+ Thêm bậc lợi nhuận');
+      addTierBtn.type = 'button';
+      addTierBtn.addEventListener('click', () => {
+        policyDraft.profitTiers.push({ label: `Bậc ${policyDraft.profitTiers.length + 1}`, customerSource: 'all', minProfitVnd: '0', maxProfitVnd: '', ratePct: '20' });
+        render();
+      });
+      tierHead.appendChild(addTierBtn);
+    }
+    tierBox.appendChild(tierHead);
+
+    policyDraft.profitTiers.forEach((tier, idx) => {
+      const row = el(doc, 'div', 'ops-fin-policy-row');
+      const iLbl = doc.createElement('input');
+      iLbl.type = 'text';
+      iLbl.className = 'ops-input';
+      iLbl.placeholder = 'Tên bậc';
+      iLbl.value = tier.label;
+      iLbl.disabled = !canMutate;
+      iLbl.addEventListener('input', () => { tier.label = iLbl.value; });
+
+      const sSrc = doc.createElement('select');
+      sSrc.className = 'ops-select';
+      sSrc.disabled = !canMutate;
+      for (const opt of CUSTOMER_SOURCE_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (tier.customerSource === opt.value) o.selected = true;
+        sSrc.appendChild(o);
+      }
+      sSrc.addEventListener('change', () => { tier.customerSource = sSrc.value; });
+
+      const iMin = doc.createElement('input');
+      iMin.type = 'number';
+      iMin.className = 'ops-input';
+      iMin.placeholder = 'LN từ (VND)';
+      iMin.value = tier.minProfitVnd;
+      iMin.disabled = !canMutate;
+      iMin.addEventListener('input', () => { tier.minProfitVnd = iMin.value; });
+
+      const iMax = doc.createElement('input');
+      iMax.type = 'number';
+      iMax.className = 'ops-input';
+      iMax.placeholder = 'LN đến (trống = không giới hạn)';
+      iMax.value = tier.maxProfitVnd;
+      iMax.disabled = !canMutate;
+      iMax.addEventListener('input', () => { tier.maxProfitVnd = iMax.value; });
+
+      const iRate = doc.createElement('input');
+      iRate.type = 'number';
+      iRate.min = '0';
+      iRate.max = '100';
+      iRate.step = '0.5';
+      iRate.className = 'ops-input';
+      iRate.placeholder = 'Tỷ lệ %';
+      iRate.value = tier.ratePct;
+      iRate.disabled = !canMutate;
+      iRate.addEventListener('input', () => { tier.ratePct = iRate.value; });
+
+      row.append(iLbl, sSrc, iMin, iMax, iRate);
+      if (canMutate && policyDraft.profitTiers.length > 1) {
+        const delBtn = el(doc, 'button', 'ops-btn ops-btn-danger-soft ops-btn-sm', 'Xóa');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => {
+          policyDraft.profitTiers.splice(idx, 1);
+          render();
+        });
+        row.appendChild(delBtn);
+      }
+      tierBox.appendChild(row);
+    });
+    card.appendChild(tierBox);
+
+    // Block B: KPI Bonus / Penalty 5% toggle
+    const kpiBox = el(doc, 'div', 'ops-gl-subblock');
+    kpiBox.appendChild(el(doc, 'h3', 'ops-gl-sub-title', '2. Điều kiện Thưởng / Phạt KPI (+/-5%)'));
+    const kpiGrid = el(doc, 'div', 'ops-grid-2');
+
+    const fBonus = el(doc, 'label', 'ops-field');
+    fBonus.appendChild(el(doc, 'span', 'ops-label', 'Thưởng đạt / vượt KPI (%)'));
+    const iBonus = doc.createElement('input');
+    iBonus.type = 'number';
+    iBonus.min = '0';
+    iBonus.max = '50';
+    iBonus.step = '0.5';
+    iBonus.className = 'ops-input';
+    iBonus.value = String(policyDraft.kpiBonusPct ?? 5);
+    iBonus.disabled = !canMutate;
+    iBonus.addEventListener('input', () => { policyDraft.kpiBonusPct = Number(iBonus.value) || 0; });
+    fBonus.appendChild(iBonus);
+
+    const fPen = el(doc, 'label', 'ops-field');
+    fPen.appendChild(el(doc, 'span', 'ops-label', 'Mức phạt khi không đạt KPI (%)'));
+    const iPen = doc.createElement('input');
+    iPen.type = 'number';
+    iPen.min = '0';
+    iPen.max = '50';
+    iPen.step = '0.5';
+    iPen.className = 'ops-input';
+    iPen.value = String(policyDraft.kpiPenaltyPct ?? 5);
+    iPen.disabled = !canMutate || !policyDraft.kpiPenaltyEnabled;
+    iPen.addEventListener('input', () => { policyDraft.kpiPenaltyPct = Number(iPen.value) || 0; });
+    fPen.appendChild(iPen);
+    kpiGrid.append(fBonus, fPen);
+
+    const penToggleLbl = el(doc, 'label', 'ops-gl-checkbox-row');
+    const penCb = doc.createElement('input');
+    penCb.type = 'checkbox';
+    penCb.checked = policyDraft.kpiPenaltyEnabled === true;
+    penCb.disabled = !canMutate;
+    penCb.setAttribute('data-field', 'kpiPenaltyEnabled');
+    penCb.addEventListener('change', () => {
+      policyDraft.kpiPenaltyEnabled = penCb.checked;
+      render();
+    });
+    penToggleLbl.append(penCb, el(doc, 'span', '', 'Bật trừ phạt KPI 5% trên bảng hoa hồng (tắt nếu công ty xử lý phạt qua bảng lương riêng)'));
+    kpiBox.append(kpiGrid, penToggleLbl);
+    card.appendChild(kpiBox);
+
+    // Block C: Mentorship Pairs (CONFIG-ONLY — 4 threshold rules pending)
+    const mentorBox = el(doc, 'div', 'ops-gl-subblock');
+    const mHead = el(doc, 'div', 'ops-fin-card-top');
+    mHead.appendChild(el(doc, 'h3', 'ops-gl-sub-title', '3. Cấu hình Người hướng dẫn (10% năm đầu / ngưỡng 6 triệu)'));
+    if (canMutate) {
+      const addMentorBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', '+ Thêm cặp Người hướng dẫn');
+      addMentorBtn.type = 'button';
+      addMentorBtn.addEventListener('click', () => {
+        policyDraft.mentorshipConfigs.push({
+          mentorStaffId: '',
+          menteeStaffId: '',
+          startDate: todayIso(),
+          firstYearRatePct: '10',
+          minMonthlyProfitVnd: '6000000'
+        });
+        render();
+      });
+      mHead.appendChild(addMentorBtn);
+    }
+    mentorBox.appendChild(mHead);
+
+    const mentorNotice = el(
+      doc,
+      'div',
+      'ops-alert ops-alert-amber',
+      'Chỉ lưu cấu hình, chưa tự tính tiền do chờ chốt 4 quy tắc ngưỡng'
+    );
+    mentorNotice.setAttribute('data-mentorship-config-only', 'true');
+    mentorNotice.style.marginBottom = '0';
+    mentorBox.appendChild(mentorNotice);
+
+    if (!policyDraft.mentorshipConfigs.length) {
+      mentorBox.appendChild(el(doc, 'p', 'ops-help', 'Chưa khai báo cặp Người hướng dẫn (mentorStaffId -> menteeStaffId) nào.'));
+    } else {
+      policyDraft.mentorshipConfigs.forEach((m, idx) => {
+        const row = el(doc, 'div', 'ops-fin-policy-row');
+
+        const iMentor = doc.createElement('input');
+        iMentor.type = 'text';
+        iMentor.className = 'ops-input';
+        iMentor.placeholder = 'Mã NV Hướng dẫn (NV001)';
+        iMentor.value = m.mentorStaffId;
+        iMentor.disabled = !canMutate;
+        iMentor.addEventListener('input', () => { m.mentorStaffId = iMentor.value.toUpperCase(); });
+
+        const iMentee = doc.createElement('input');
+        iMentee.type = 'text';
+        iMentee.className = 'ops-input';
+        iMentee.placeholder = 'Mã NV Được hướng dẫn (NV006)';
+        iMentee.value = m.menteeStaffId;
+        iMentee.disabled = !canMutate;
+        iMentee.addEventListener('input', () => { m.menteeStaffId = iMentee.value.toUpperCase(); });
+
+        const iStart = doc.createElement('input');
+        iStart.type = 'date';
+        iStart.className = 'ops-input';
+        iStart.value = m.startDate;
+        iStart.disabled = !canMutate;
+        iStart.addEventListener('change', () => { m.startDate = iStart.value; });
+
+        const iPct = doc.createElement('input');
+        iPct.type = 'number';
+        iPct.className = 'ops-input';
+        iPct.placeholder = '10%';
+        iPct.value = m.firstYearRatePct;
+        iPct.disabled = !canMutate;
+        iPct.addEventListener('input', () => { m.firstYearRatePct = iPct.value; });
+
+        const iMin = doc.createElement('input');
+        iMin.type = 'number';
+        iMin.className = 'ops-input';
+        iMin.placeholder = 'Ngưỡng 6000000';
+        iMin.value = m.minMonthlyProfitVnd;
+        iMin.disabled = !canMutate;
+        iMin.addEventListener('input', () => { m.minMonthlyProfitVnd = iMin.value; });
+
+        row.append(iMentor, iMentee, iStart, iPct, iMin);
+        if (canMutate) {
+          const delBtn = el(doc, 'button', 'ops-btn ops-btn-danger-soft ops-btn-sm', 'Xóa');
+          delBtn.type = 'button';
+          delBtn.addEventListener('click', () => {
+            policyDraft.mentorshipConfigs.splice(idx, 1);
+            render();
+          });
+          row.appendChild(delBtn);
+        }
+        mentorBox.appendChild(row);
+      });
+    }
+    card.appendChild(mentorBox);
+
+    // Notes + Save button
+    const fNote = el(doc, 'label', 'ops-field');
+    fNote.appendChild(el(doc, 'span', 'ops-label', 'Ghi chú chính sách'));
+    const iNote = doc.createElement('input');
+    iNote.type = 'text';
+    iNote.className = 'ops-input';
+    iNote.value = policyDraft.notes;
+    iNote.disabled = !canMutate;
+    iNote.placeholder = 'VD: Áp dụng từ quý 1, chờ chốt 4 quy tắc ngưỡng Người hướng dẫn...';
+    iNote.addEventListener('input', () => { policyDraft.notes = iNote.value; });
+    fNote.appendChild(iNote);
+    card.appendChild(fNote);
+
+    if (canMutate) {
+      const saveRow = el(doc, 'div', 'ops-fin-modal-actions');
+      const saveBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', savingPolicy ? 'Đang lưu...' : 'Lưu cấu hình Chính sách');
+      saveBtn.type = 'button';
+      saveBtn.setAttribute('data-action', 'save-commission-policy');
+      saveBtn.disabled = savingPolicy;
+      saveBtn.addEventListener('click', () => handleSavePolicy());
+      saveRow.appendChild(saveBtn);
+      card.appendChild(saveRow);
+    }
+
+    wrap.appendChild(card);
+    return wrap;
   }
 
   function render() {
@@ -381,486 +862,356 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       : (boardResponse?.commissionRuleConfigured !== undefined
           ? Boolean(boardResponse.commissionRuleConfigured)
           : Boolean(finCfg.commissionRuleConfigured));
-    const salesRatePct = boardResponse?.salesCommissionRatePct ?? finCfg.salesCommissionRatePct ?? null;
-    const companyRetainPct = boardResponse?.companyRetainPct ?? finCfg.companyRetainPct ?? null;
     const canLockOrder = resolveCanLockOrder(actor, cfg, boardResponse);
     const canApproveCommission = resolveCanApproveCommission(actor, cfg, boardResponse);
 
-    // Header
-    const header = doc.createElement('div');
-    header.className = 'ops-fin-page-head';
-    const headLeft = doc.createElement('div');
-    const eyebrow = doc.createElement('p');
-    eyebrow.className = 'ops-eyebrow';
-    eyebrow.textContent = 'HOA HỒNG & KHÓA ĐƠN';
-    const h1 = doc.createElement('h1');
-    h1.className = 'ops-page-title';
-    h1.textContent = 'Bảng hoa hồng theo từng nhân viên';
-    const sub = doc.createElement('p');
-    sub.className = 'ops-page-sub';
-    sub.textContent = ruleConfigured && Number.isFinite(Number(salesRatePct))
-      ? `Công thức hiện áp dụng: Sales ${Number(salesRatePct)}% · Công ty giữ lại ${Number.isFinite(Number(companyRetainPct)) ? Number(companyRetainPct) : (100 - Number(salesRatePct))}% lợi nhuận đơn.`
-      : 'Theo dõi lợi nhuận nền, hoa hồng từng nhân viên và thực hiện khóa đơn 1 chạm sau đối soát.';
-    headLeft.append(eyebrow, h1, sub);
+    // 1. Header (Mẫu 5)
+    const head = el(doc, 'div', 'ops-fin-m1-head');
+    const hLeft = el(doc, 'div', '');
+    hLeft.append(
+      el(doc, 'h1', 'ops-fin-m1-title', 'Hoa hồng'),
+      el(doc, 'p', 'ops-fin-m1-sub', 'Theo từng nhân viên và kỳ đối soát')
+    );
 
-    const headRight = doc.createElement('div');
-    headRight.className = 'ops-fin-head-actions';
-    const refreshBtn = doc.createElement('button');
-    refreshBtn.type = 'button';
-    refreshBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
-    refreshBtn.textContent = 'Tải lại';
-    refreshBtn.addEventListener('click', () => loadBoard());
-    headRight.appendChild(refreshBtn);
-    header.append(headLeft, headRight);
-    root.appendChild(header);
-
-    // Rule not configured warning banner
-    if (!ruleConfigured) {
-      const warnCard = doc.createElement('div');
-      warnCard.className = 'ops-fin-banner-warn';
-      warnCard.setAttribute('data-comm-rule-warning', 'true');
-      const warnBody = doc.createElement('div');
-      const warnTitle = doc.createElement('div');
-      warnTitle.className = 'ops-fin-banner-title';
-      warnTitle.textContent = 'Chưa chốt công thức hoa hồng (ruleConfigured: false)';
-      const warnDesc = doc.createElement('p');
-      warnDesc.className = 'ops-fin-banner-desc';
-      warnDesc.textContent = 'Kế toán chưa xác nhận tỷ lệ chia hoa hồng trong cấu hình tài chính. Hệ thống không tự suy diễn hay gán tỷ lệ mặc định.';
-      warnBody.append(warnTitle, warnDesc);
-      warnCard.appendChild(warnBody);
-      if (canOpenSettings) {
-        const goCfgBtn = doc.createElement('button');
-        goCfgBtn.type = 'button';
-        goCfgBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
-        goCfgBtn.textContent = 'Cấu hình tại Go-Live';
-        goCfgBtn.addEventListener('click', () => ctx.navigate?.('go-live', {}));
-        warnCard.appendChild(goCfgBtn);
+    const hRight = el(doc, 'div', 'ops-fin-m1-head-actions');
+    const policyBtn = el(
+      doc,
+      'button',
+      `ops-btn ${activeTab === 'policy' ? 'ops-fin-btn-terracotta' : 'ops-btn-outline'} ops-btn-sm`,
+      activeTab === 'policy' ? 'Về bảng Hoa hồng' : 'Cấu hình Chính sách HH / KPI / Mentor'
+    );
+    policyBtn.type = 'button';
+    policyBtn.setAttribute('data-action', 'toggle-policy-config');
+    policyBtn.addEventListener('click', () => {
+      if (activeTab === 'policy') {
+        activeTab = 'approved';
+        render();
+      } else {
+        activeTab = 'policy';
+        if (!policiesLoaded) loadPolicies();
+        else render();
       }
+    });
+
+    const refreshBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Tải lại');
+    refreshBtn.type = 'button';
+    refreshBtn.addEventListener('click', () => {
+      if (activeTab === 'policy') loadPolicies();
+      else loadBoard();
+    });
+    hRight.append(policyBtn, refreshBtn);
+    head.append(hLeft, hRight);
+    root.appendChild(head);
+
+    if (!canMutate) {
+      const ro = el(doc, 'div', 'ops-fin-readonly-strip');
+      ro.setAttribute('data-readonly-finance', 'true');
+      ro.append(createCommSvgIcon(doc, 'lock'), el(doc, 'span', '', 'Chế độ Chỉ xem (chỉ Kế toán được duyệt hoa hồng, khóa đơn hoặc sửa chính sách)'));
+      root.appendChild(ro);
+    }
+
+    // Carry-Forward Adjustment Variance Alert Banner (closed period changes)
+    const carryForwardList = Array.isArray(boardResponse?.carryForwardAdjustments)
+      ? boardResponse.carryForwardAdjustments
+      : (Array.isArray(boardResponse?.commissionVarianceAlerts) ? boardResponse.commissionVarianceAlerts : []);
+    if (carryForwardList.length > 0) {
+      const cfWarn = el(doc, 'div', 'ops-alert ops-alert-amber');
+      cfWarn.setAttribute('data-carry-forward-alert', 'true');
+      cfWarn.style.marginBottom = '0';
+      cfWarn.appendChild(el(
+        doc,
+        'strong',
+        '',
+        `Cảnh báo rà chênh lệch hoa hồng: Phát hiện ${carryForwardList.length} bút toán điều chỉnh chuyển kỳ từ kỳ kế toán đã chốt.`
+      ));
+      const ul = el(doc, 'div', 'ops-help');
+      ul.style.marginTop = '4px';
+      ul.textContent = carryForwardList
+        .slice(0, 5)
+        .map((c) => `${c.orderCode || c.periodKey || 'Kỳ chốt'}: ${formatVnd(c.deltaAmount ?? c.amount ?? 0)} (${c.reason || 'Chuyển kỳ'})`)
+        .join(' · ');
+      cfWarn.appendChild(ul);
+      root.appendChild(cfWarn);
+    }
+
+    // 2. Segmented 3-Tab Bar (Mẫu 5: Chờ duyệt | Đã chốt | Đã chi)
+    const segBar = el(doc, 'div', 'ops-fin-seg-tabs');
+    [
+      { key: 'pending', label: 'Chờ duyệt' },
+      { key: 'approved', label: 'Đã chốt' },
+      { key: 'paid', label: 'Đã chi' }
+    ].forEach((t) => {
+      const b = el(doc, 'button', `ops-fin-seg-btn${activeTab === t.key ? ' is-active' : ''}`, t.label);
+      b.type = 'button';
+      b.setAttribute('data-comm-tab', t.key);
+      b.addEventListener('click', () => {
+        activeTab = t.key;
+        render();
+      });
+      segBar.appendChild(b);
+    });
+    root.appendChild(segBar);
+
+    if (activeTab === 'policy') {
+      root.appendChild(buildPolicyConfigPanel());
+      return;
+    }
+
+    // Flatten & compute order view models
+    const rawGroups = normalizeStaffGroups(boardResponse || {});
+    const allVms = [];
+    for (const grp of rawGroups) {
+      for (const o of grp.orders) {
+        const vm = computeOrderViewModel(o, ruleConfigured);
+        if (!vm.salesName) vm.salesName = grp.salesName;
+        if (!vm.branch) vm.branch = grp.branch;
+        allVms.push(vm);
+      }
+    }
+
+    const approvedUnpaidSum = allVms
+      .filter((vm) => vm.approvalStatus === 'approved' && vm.payoutStatus !== 'paid' && vm.salesCommissionAmount !== null)
+      .reduce((s, vm) => s + vm.salesCommissionAmount, 0);
+    const missingDataCount = allVms.filter((vm) => vm.calcStatus === 'missing_data' || vm.baseProfit === null).length;
+
+    // 3. 2-Column KPI Summary Cards (Mẫu 5: ĐÃ CHỐT, CHƯA CHI | CHỜ TÍNH SỐ TIỀN)
+    const kpi2 = el(doc, 'div', 'ops-fin-m-kpi-2');
+    const k1 = el(doc, 'div', 'ops-fin-m-kpi-card');
+    k1.append(
+      el(doc, 'div', 'ops-fin-m-kpi-lbl', 'ĐÃ CHỐT, CHƯA CHI'),
+      el(doc, 'div', 'ops-fin-m-kpi-val', ruleConfigured ? formatVnd(approvedUnpaidSum) : 'Chờ công thức')
+    );
+    const k2 = el(doc, 'div', 'ops-fin-m-kpi-card');
+    k2.append(
+      el(doc, 'div', 'ops-fin-m-kpi-lbl', 'CHỜ TÍNH SỐ TIỀN'),
+      el(doc, 'div', 'ops-fin-m-kpi-val is-terracotta', `${missingDataCount} đơn`)
+    );
+    kpi2.append(k1, k2);
+    root.appendChild(kpi2);
+
+    if (!ruleConfigured) {
+      const warnCard = el(doc, 'div', 'ops-fin-banner-warn');
+      warnCard.setAttribute('data-comm-rule-warning', 'true');
+      const wb = el(doc, 'div', '');
+      wb.append(
+        el(doc, 'div', 'ops-fin-banner-title', 'Chưa chốt công thức hoa hồng (ruleConfigured: false)'),
+        el(doc, 'p', 'ops-fin-banner-desc', 'Kế toán chưa xác nhận tỷ lệ chia hoa hồng trong cấu hình tài chính. Thiếu NET hoặc chưa chốt công thức vẫn cho phép Kế toán duyệt trạng thái đơn.')
+      );
+      warnCard.appendChild(wb);
       root.appendChild(warnCard);
     }
 
-    const rawGroups = normalizeStaffGroups(boardResponse || {});
-
-    // Filter bar
-    const filterCard = doc.createElement('section');
-    filterCard.className = 'ops-card ops-fin-filter-card';
-    const filterGrid = doc.createElement('div');
-    filterGrid.className = 'ops-fin-filter-grid';
-
-    // Month input
-    const fMonth = doc.createElement('div');
-    fMonth.className = 'ops-field';
-    const lMonth = doc.createElement('label');
-    lMonth.className = 'ops-label';
-    lMonth.textContent = 'Kỳ tháng';
-    const iMonth = doc.createElement('input');
-    iMonth.type = 'month';
-    iMonth.className = 'ops-input';
-    iMonth.value = filters.month;
-    iMonth.addEventListener('change', () => {
-      filters.month = iMonth.value;
-      loadBoard();
-    });
-    fMonth.append(lMonth, iMonth);
-
-    // Lock status filter
-    const fLock = doc.createElement('div');
-    fLock.className = 'ops-field';
-    const lLock = doc.createElement('label');
-    lLock.className = 'ops-label';
-    lLock.textContent = 'Trạng thái khóa';
-    const sLock = doc.createElement('select');
-    sLock.className = 'ops-select';
-    [
-      { v: 'all', t: 'Tất cả đơn' },
-      { v: 'eligible', t: 'Đủ điều kiện khóa' },
-      { v: 'blocked', t: 'Đang bị chặn khóa' },
-      { v: 'locked', t: 'Đã khóa' }
-    ].forEach((opt) => {
-      const o = doc.createElement('option');
-      o.value = opt.v;
-      o.textContent = opt.t;
-      if (filters.lockFilter === opt.v) o.selected = true;
-      sLock.appendChild(o);
-    });
-    sLock.addEventListener('change', () => {
-      filters.lockFilter = sLock.value;
-      render();
-    });
-    fLock.append(lLock, sLock);
-
-    // Search query
-    const fQuery = doc.createElement('div');
-    fQuery.className = 'ops-field';
-    const lQuery = doc.createElement('label');
-    lQuery.className = 'ops-label';
-    lQuery.textContent = 'Tìm mã đơn / nhân viên / khách';
+    // 4. Search + Filter Bar (Mẫu 5)
+    const searchRow = el(doc, 'div', 'ops-fin-search-row');
+    const searchBox = el(doc, 'div', 'ops-fin-search-wrap');
+    searchBox.appendChild(createCommSvgIcon(doc, 'search'));
     const iQuery = doc.createElement('input');
     iQuery.type = 'search';
-    iQuery.className = 'ops-input';
-    iQuery.placeholder = 'TIMESBK..., tên Sales...';
+    iQuery.className = 'ops-fin-search-input';
+    iQuery.placeholder = 'Tìm Sales, mã đơn, văn phòng...';
     iQuery.value = filters.query;
     iQuery.addEventListener('input', () => {
       filters.query = iQuery.value;
       render();
     });
-    fQuery.append(lQuery, iQuery);
+    searchBox.appendChild(iQuery);
 
-    filterGrid.append(fMonth, fLock, fQuery);
+    const filtBtn = el(doc, 'button', `ops-fin-filter-btn${filterOpen ? ' is-active' : ''}`);
+    filtBtn.type = 'button';
+    filtBtn.append(createCommSvgIcon(doc, 'filter'), el(doc, 'span', '', 'Bộ lọc'));
+    filtBtn.addEventListener('click', () => {
+      filterOpen = !filterOpen;
+      render();
+    });
+    searchRow.append(searchBox, filtBtn);
+    root.appendChild(searchRow);
 
-    if (canViewAllBranches) {
-      const fBranch = doc.createElement('div');
-      fBranch.className = 'ops-field';
-      const lBranch = doc.createElement('label');
-      lBranch.className = 'ops-label';
-      lBranch.textContent = 'Chi nhánh';
-      const iBranch = doc.createElement('input');
-      iBranch.type = 'text';
-      iBranch.className = 'ops-input';
-      iBranch.placeholder = 'Tất cả chi nhánh';
-      iBranch.value = filters.branch;
-      iBranch.addEventListener('change', () => {
-        filters.branch = iBranch.value.trim();
-        loadBoard();
+    if (filterOpen) {
+      const filterCard = el(doc, 'section', 'ops-card ops-fin-filter-grid');
+      const fMonth = el(doc, 'label', 'ops-field');
+      fMonth.appendChild(el(doc, 'span', 'ops-label', 'Kỳ tháng'));
+      const iMonth = doc.createElement('input');
+      iMonth.type = 'month';
+      iMonth.className = 'ops-input';
+      iMonth.value = filters.month;
+      iMonth.addEventListener('change', () => { filters.month = iMonth.value; loadBoard(); });
+      fMonth.appendChild(iMonth);
+
+      const fLock = el(doc, 'label', 'ops-field');
+      fLock.appendChild(el(doc, 'span', 'ops-label', 'Trạng thái khóa'));
+      const sLock = doc.createElement('select');
+      sLock.className = 'ops-select';
+      [
+        { v: 'all', t: 'Tất cả đơn' },
+        { v: 'locked', t: 'Đã khóa' },
+        { v: 'blocked', t: 'Thiếu NET / cảnh báo' }
+      ].forEach((opt) => {
+        const o = doc.createElement('option');
+        o.value = opt.v;
+        o.textContent = opt.t;
+        if (filters.lockFilter === opt.v) o.selected = true;
+        sLock.appendChild(o);
       });
-      fBranch.append(lBranch, iBranch);
-      filterGrid.appendChild(fBranch);
+      sLock.addEventListener('change', () => { filters.lockFilter = sLock.value; render(); });
+      fLock.appendChild(sLock);
+      filterCard.append(fMonth, fLock);
+
+      if (canViewAllBranches) {
+        const fBranch = el(doc, 'label', 'ops-field');
+        fBranch.appendChild(el(doc, 'span', 'ops-label', 'Chi nhánh / Văn phòng'));
+        const iBranch = doc.createElement('input');
+        iBranch.type = 'text';
+        iBranch.className = 'ops-input';
+        iBranch.placeholder = 'VPĐN, VPPT, VPHN...';
+        iBranch.value = filters.branch;
+        iBranch.addEventListener('change', () => { filters.branch = iBranch.value.trim(); loadBoard(); });
+        fBranch.appendChild(iBranch);
+        filterCard.appendChild(fBranch);
+      }
+      root.appendChild(filterCard);
     }
 
-    filterCard.appendChild(filterGrid);
-    root.appendChild(filterCard);
-
-    // Compute filtered staff groups & totals
+    // 5. Filter orders by activeTab + query
     const qLower = filters.query.trim().toLowerCase();
-    let totalOrders = 0;
-    let lockedOrders = 0;
-    let blockedOrders = 0;
-    let sumProfit = 0;
-    let sumSalesComm = 0;
-    const filteredGroups = [];
-
-    for (const grp of rawGroups) {
-      const vms = grp.orders
-        .map((o) => computeOrderViewModel(o, ruleConfigured))
-        .filter((vm) => {
-          if (filters.lockFilter === 'locked' && !vm.isLocked) return false;
-          if (filters.lockFilter === 'eligible' && (!vm.canLock || vm.isLocked)) return false;
-          if (filters.lockFilter === 'blocked' && (vm.isLocked || vm.blockers.length === 0)) return false;
-          if (qLower) {
-            const hay = `${vm.orderCode} ${vm.guestRepName} ${vm.primaryServiceName} ${grp.salesName} ${grp.salesEmail}`.toLowerCase();
-            if (!hay.includes(qLower)) return false;
-          }
-          return true;
-        });
-
-      if (!vms.length && qLower) continue;
-      let grpProfit = 0;
-      let grpSalesComm = 0;
-      let grpCompanyRetained = 0;
-      let grpLocked = 0;
-      for (const vm of vms) {
-        totalOrders += 1;
-        if (vm.isLocked) {
-          lockedOrders += 1;
-          grpLocked += 1;
-        } else if (vm.blockers.length > 0) {
-          blockedOrders += 1;
-        }
-        if (vm.baseProfit !== null && Number.isFinite(vm.baseProfit)) {
-          grpProfit += vm.baseProfit;
-          sumProfit += vm.baseProfit;
-        }
-        if (vm.salesCommissionAmount !== null && Number.isFinite(vm.salesCommissionAmount)) {
-          grpSalesComm += vm.salesCommissionAmount;
-          sumSalesComm += vm.salesCommissionAmount;
-        }
-        if (vm.companyRetainedAmount !== null && Number.isFinite(vm.companyRetainedAmount)) {
-          grpCompanyRetained += vm.companyRetainedAmount;
-        }
+    const visibleVms = allVms.filter((vm) => {
+      if (activeTab === 'pending' && (vm.approvalStatus === 'approved' || vm.payoutStatus === 'paid')) return false;
+      if (activeTab === 'approved' && (vm.approvalStatus !== 'approved' || vm.payoutStatus === 'paid')) return false;
+      if (activeTab === 'paid' && vm.payoutStatus !== 'paid') return false;
+      if (filters.lockFilter === 'locked' && !vm.isLocked) return false;
+      if (filters.lockFilter === 'blocked' && vm.blockers.length === 0 && vm.baseProfit !== null) return false;
+      if (qLower) {
+        const hay = `${vm.orderCode} ${vm.salesName} ${vm.salesEmail} ${vm.branch} ${vm.guestRepName}`.toLowerCase();
+        if (!hay.includes(qLower)) return false;
       }
+      return true;
+    });
 
-      if (vms.length > 0 || filters.lockFilter === 'all') {
-        filteredGroups.push({
-          ...grp,
-          vms,
-          grpProfit,
-          grpSalesComm,
-          grpCompanyRetained,
-          grpLocked
-        });
-      }
-    }
+    root.appendChild(el(doc, 'div', 'ops-fin-m1-sec-label', 'ĐỐI SOÁT HOA HỒNG'));
 
-    // Summary KPI strip
-    const kpiStrip = doc.createElement('div');
-    kpiStrip.className = 'ops-fin-kpi-4';
-    const kpis = [
-      { label: 'Tổng đơn trong bảng', value: `${totalOrders} đơn`, meta: `${lockedOrders} đã khóa · ${blockedOrders} bị chặn` },
-      { label: 'Lợi nhuận nền (đủ NET)', value: formatVnd(sumProfit), meta: 'Chỉ cộng đơn đã đủ chi phí NET' },
-      {
-        label: 'Hoa hồng nhân viên',
-        value: ruleConfigured ? formatVnd(sumSalesComm) : 'Chờ chốt công thức',
-        meta: ruleConfigured && Number.isFinite(Number(salesRatePct)) ? `Tỷ lệ Sales ${Number(salesRatePct)}%` : 'Kế toán chưa xác nhận',
-        isWarn: !ruleConfigured
-      },
-      {
-        label: 'Quyền khóa / mở đơn',
-        value: canLockOrder ? 'Được chỉ định' : 'Chỉ xem',
-        meta: canLockOrder ? 'Có thể Chốt & khóa hoặc Mở khóa đơn' : 'Liên hệ Kế toán được phân quyền'
-      }
-    ];
-    for (const k of kpis) {
-      const card = doc.createElement('div');
-      card.className = `ops-fin-stat-card${k.isWarn ? ' is-warn' : ''}`;
-      const lbl = doc.createElement('div');
-      lbl.className = 'ops-fin-stat-lbl';
-      lbl.textContent = k.label;
-      const val = doc.createElement('div');
-      val.className = 'ops-fin-stat-val';
-      val.textContent = k.value;
-      const meta = doc.createElement('div');
-      meta.className = 'ops-fin-stat-meta';
-      meta.textContent = k.meta;
-      card.append(lbl, val, meta);
-      kpiStrip.appendChild(card);
-    }
-    root.appendChild(kpiStrip);
+    if (!visibleVms.length) {
+      root.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Không có đơn hàng nào khớp trạng thái hoa hồng hiện tại.'));
+    } else {
+      const cardsWrap = el(doc, 'div', 'ops-form-stack');
+      for (const vm of visibleVms) {
+        const isMissing = vm.baseProfit === null || vm.calcStatus === 'missing_data';
+        const card = el(doc, 'article', 'ops-fin-m-card');
+        card.setAttribute('data-order-code', vm.orderCode);
 
-    // Staff Groups
-    if (filteredGroups.length === 0 || totalOrders === 0) {
-      const empty = doc.createElement('div');
-      empty.className = 'ops-card ops-fin-empty';
-      empty.textContent = 'Không có đơn hàng nào khớp bộ lọc hoa hồng hiện tại.';
-      root.appendChild(empty);
-      return;
-    }
-
-    const listWrap = doc.createElement('div');
-    listWrap.className = 'ops-comm-staff-list';
-
-    for (const grp of filteredGroups) {
-      if (!grp.vms.length) continue;
-      const sec = doc.createElement('section');
-      sec.className = 'ops-card ops-comm-staff-card';
-
-      const staffHead = doc.createElement('div');
-      staffHead.className = 'ops-comm-staff-head';
-      const staffInfo = doc.createElement('div');
-      const staffName = doc.createElement('h2');
-      staffName.className = 'ops-comm-staff-name';
-      staffName.textContent = grp.salesName;
-      const staffMeta = doc.createElement('div');
-      staffMeta.className = 'ops-comm-staff-meta';
-      staffMeta.textContent = [grp.salesEmail, grp.branch, `${grp.vms.length} đơn`, `${grp.grpLocked} đã khóa`].filter(Boolean).join(' · ');
-      staffInfo.append(staffName, staffMeta);
-
-      const staffTotals = doc.createElement('div');
-      staffTotals.className = 'ops-comm-staff-totals';
-      const tProfit = doc.createElement('span');
-      tProfit.className = 'ops-fin-badge is-neutral';
-      tProfit.textContent = `LN nền: ${formatVnd(grp.grpProfit)}`;
-      const tComm = doc.createElement('span');
-      tComm.className = `ops-fin-badge ${ruleConfigured ? 'is-brand' : 'is-amber'}`;
-      tComm.textContent = ruleConfigured
-        ? `Hoa hồng: ${formatVnd(grp.grpSalesComm)}`
-        : 'Hoa hồng: Chờ chốt công thức';
-      staffTotals.append(tProfit, tComm);
-      if (ruleConfigured) {
-        const tRetain = doc.createElement('span');
-        tRetain.className = 'ops-fin-badge is-green';
-        tRetain.textContent = `Công ty giữ: ${formatVnd(grp.grpCompanyRetained)}`;
-        staffTotals.appendChild(tRetain);
-      }
-
-      staffHead.append(staffInfo, staffTotals);
-      sec.appendChild(staffHead);
-
-      const tblWrap = doc.createElement('div');
-      tblWrap.className = 'ops-fin-table-wrap';
-      const tbl = doc.createElement('table');
-      tbl.className = 'ops-fin-table';
-
-      const thead = doc.createElement('thead');
-      const headRow = doc.createElement('tr');
-      ['Mã đơn / Khách', 'Lợi nhuận nền', 'Hoa hồng Sales', 'Trạng thái & Khóa đơn'].forEach((h, idx) => {
-        const th = doc.createElement('th');
-        th.textContent = h;
-        if (idx === 1 || idx === 2) th.className = 'is-num';
-        headRow.appendChild(th);
-      });
-      thead.appendChild(headRow);
-      tbl.appendChild(thead);
-
-      const tbody = doc.createElement('tbody');
-      for (const vm of grp.vms) {
-        const tr = doc.createElement('tr');
-        tr.setAttribute('data-order-code', vm.orderCode);
-
-        // Col 1: Order code + guest + status
-        const tdOrder = doc.createElement('td');
-        const codeBtn = doc.createElement('button');
-        codeBtn.type = 'button';
-        codeBtn.className = 'ops-comm-order-link';
-        codeBtn.textContent = vm.orderCode || '—';
-        codeBtn.addEventListener('click', () => ctx.onOpenOrderDetail?.(vm.orderCode));
-        const subLine = doc.createElement('div');
-        subLine.className = 'ops-comm-cell-sub';
-        subLine.textContent = [vm.guestRepName, vm.primaryServiceName, STATUS_LABELS[vm.status] || vm.status].filter(Boolean).join(' · ');
-        tdOrder.append(codeBtn, subLine);
-
-        // Col 2: Base Profit
-        const tdProfit = doc.createElement('td');
-        tdProfit.className = 'is-num';
-        if (vm.baseProfit === null || !Number.isFinite(vm.baseProfit)) {
-          const miss = doc.createElement('span');
-          miss.className = 'ops-fin-badge is-amber';
-          miss.textContent = 'Thiếu NET';
-          tdProfit.appendChild(miss);
-        } else {
-          const val = doc.createElement('strong');
-          val.textContent = formatVnd(vm.baseProfit);
-          tdProfit.appendChild(val);
-        }
-
-        // Col 3: Commission amount
-        const tdComm = doc.createElement('td');
-        tdComm.className = 'is-num';
-        if (!vm.ruleConfigured) {
-          const wait = doc.createElement('span');
-          wait.className = 'ops-comm-muted';
-          wait.textContent = 'Chờ công thức';
-          tdComm.appendChild(wait);
-        } else if (vm.salesCommissionAmount === null || !Number.isFinite(vm.salesCommissionAmount)) {
-          const na = doc.createElement('span');
-          na.className = 'ops-comm-muted';
-          na.textContent = '—';
-          tdComm.appendChild(na);
-        } else {
-          const val = doc.createElement('strong');
-          val.className = 'ops-comm-amount';
-          val.textContent = formatVnd(vm.salesCommissionAmount);
-          tdComm.appendChild(val);
-        }
-
-        // Col 4: Commission Decision (Lan Anh 1-Click) + Warnings + Unlock History
-        const tdAct = doc.createElement('td');
-        const actBox = doc.createElement('div');
-        actBox.className = 'ops-comm-action-box';
-
-        const statusRow = doc.createElement('div');
-        statusRow.className = 'ops-comm-action-row';
-        const appMeta = APPROVAL_STATUS_META[vm.approvalStatus] || APPROVAL_STATUS_META.pending;
-        const appTag = doc.createElement('span');
-        appTag.className = `ops-fin-badge ${appMeta.cls}`;
-        appTag.setAttribute('data-comm-status', vm.approvalStatus);
-        appTag.textContent = appMeta.label;
-        statusRow.appendChild(appTag);
-
+        const top = el(doc, 'div', 'ops-fin-m-card-top');
+        let badgeTxt = 'CHỜ DUYỆT';
+        let badgeCls = 'is-peach';
         if (vm.payoutStatus === 'paid') {
-          const paidTag = doc.createElement('span');
-          paidTag.className = 'ops-fin-badge is-brand';
-          paidTag.textContent = 'Đã chi trả';
-          statusRow.appendChild(paidTag);
+          badgeTxt = 'ĐÃ CHI';
+          badgeCls = 'is-mint';
+        } else if (vm.approvalStatus === 'approved') {
+          badgeTxt = isMissing ? 'CHỜ TÍNH SỐ TIỀN' : 'ĐÃ CHỐT';
+          badgeCls = isMissing ? 'is-peach' : 'is-mint';
+        } else if (vm.approvalStatus === 'rejected') {
+          badgeTxt = 'KHÔNG DUYỆT';
+          badgeCls = 'is-peach';
         }
-        if (vm.calcStatus === 'missing_data') {
-          const missTag = doc.createElement('span');
-          missTag.className = 'ops-fin-badge is-amber';
-          missTag.textContent = 'Thiếu dữ liệu';
-          statusRow.appendChild(missTag);
+        top.appendChild(el(doc, 'span', `ops-fin-pill-tag ${badgeCls}`, badgeTxt));
+
+        if (vm.salesCommissionAmount !== null && Number.isFinite(vm.salesCommissionAmount)) {
+          top.appendChild(el(doc, 'strong', 'ops-fin-m-amount', formatVnd(vm.salesCommissionAmount)));
+        } else if (vm.baseProfit !== null && Number.isFinite(vm.baseProfit)) {
+          top.appendChild(el(doc, 'span', 'ops-help', `LN nền: ${formatVnd(vm.baseProfit)}`));
+        } else {
+          top.appendChild(el(doc, 'span', 'ops-help', 'Chờ NET'));
         }
-        actBox.appendChild(statusRow);
+        card.appendChild(top);
+
+        const codeBtn = el(doc, 'button', 'ops-fin-m-code-btn', vm.orderCode || '—');
+        codeBtn.type = 'button';
+        codeBtn.addEventListener('click', () => ctx.onOpenOrderDetail?.(vm.orderCode));
+        card.appendChild(codeBtn);
+
+        card.appendChild(el(
+          doc,
+          'div',
+          'ops-fin-m-meta',
+          [`NVPT: ${vm.salesName || vm.salesEmail || '—'}`, vm.branch].filter(Boolean).join(' \u00b7 ')
+        ));
 
         if (vm.warnings.length > 0 && vm.approvalStatus !== 'approved') {
-          const warnList = doc.createElement('div');
-          warnList.className = 'ops-comm-blockers';
+          const warnWrap = el(doc, 'div', 'ops-comm-blockers');
           for (const wCode of vm.warnings) {
-            const wTag = doc.createElement('div');
-            wTag.className = 'ops-comm-blocker-item';
-            wTag.setAttribute('data-warning-code', wCode);
-            wTag.textContent = `Cảnh báo (${wCode}): ${describeBlocker(wCode)}`;
-            warnList.appendChild(wTag);
+            warnWrap.appendChild(el(doc, 'div', 'ops-comm-blocker-item', `Cảnh báo (${wCode}): ${describeBlocker(wCode)}`));
           }
-          actBox.appendChild(warnList);
+          card.appendChild(warnWrap);
         }
 
-        if (canApproveCommission) {
-          const btnRow = doc.createElement('div');
-          btnRow.className = 'ops-comm-action-row';
+        const foot = el(doc, 'div', 'ops-fin-m-card-foot');
+        const statusPieces = [];
+        statusPieces.push(vm.isLocked ? 'Đơn đã khóa' : 'Đơn đang mở');
+        if (vm.baseProfit === null) statusPieces.push('Thiếu NET');
+        else statusPieces.push(vm.payoutStatus === 'paid' ? 'Đã chi trả' : 'Chưa chi');
+        foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', statusPieces.join(' \u00b7 ')));
 
-          const approveBtn = doc.createElement('button');
+        const actWrap = el(doc, 'div', 'ops-fin-inline-flex');
+        if (canApproveCommission) {
+          const approveBtn = el(doc, 'button', `tt-ol-comm-btn is-approve${vm.approvalStatus === 'approved' ? ' is-active' : ''}`);
           approveBtn.type = 'button';
-          approveBtn.className = `tt-ol-comm-btn is-approve${vm.approvalStatus === 'approved' ? ' is-active' : ''}`;
           approveBtn.setAttribute('data-action', 'approve-commission');
-          approveBtn.setAttribute('aria-label', 'Duyệt hoa hồng');
           approveBtn.disabled = busyOrderCode === vm.orderCode;
           approveBtn.append(createCommSvgIcon(doc, 'check'), doc.createTextNode(busyOrderCode === vm.orderCode ? '...' : 'Duyệt'));
           approveBtn.addEventListener('click', () => handleCommissionDecision(vm, 'approved'));
 
-          const rejectBtn = doc.createElement('button');
+          const rejectBtn = el(doc, 'button', `tt-ol-comm-btn is-reject${vm.approvalStatus === 'rejected' ? ' is-active' : ''}`);
           rejectBtn.type = 'button';
-          rejectBtn.className = `tt-ol-comm-btn is-reject${vm.approvalStatus === 'rejected' ? ' is-active' : ''}`;
           rejectBtn.setAttribute('data-action', 'reject-commission');
-          rejectBtn.setAttribute('aria-label', 'Không duyệt');
           rejectBtn.disabled = busyOrderCode === vm.orderCode;
           rejectBtn.append(createCommSvgIcon(doc, 'x'), doc.createTextNode('K.duyệt'));
           rejectBtn.addEventListener('click', () => handleCommissionDecision(vm, 'rejected'));
 
-          btnRow.append(approveBtn, rejectBtn);
+          actWrap.append(approveBtn, rejectBtn);
           if (vm.isLocked && canLockOrder) {
-            const unlockBtn = doc.createElement('button');
+            const unlockBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Mở khóa');
             unlockBtn.type = 'button';
-            unlockBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
             unlockBtn.setAttribute('data-action', 'unlock-order');
-            unlockBtn.textContent = 'Mở khóa';
             unlockBtn.addEventListener('click', () => openUnlockModal(vm));
-            btnRow.appendChild(unlockBtn);
+            actWrap.appendChild(unlockBtn);
           }
-          actBox.appendChild(btnRow);
         }
 
-        if (vm.isLocked && (vm.lockedBy || vm.lockedAt)) {
-          const lockInfo = doc.createElement('div');
-          lockInfo.className = 'ops-comm-cell-sub';
-          lockInfo.textContent = `Khóa bởi ${vm.lockedBy || 'Kế toán'} · ${formatDateTimeVi(vm.lockedAt)}`;
-          actBox.appendChild(lockInfo);
-        }
+        const detailBtn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', isMissing ? 'Xem dữ liệu' : 'Xem chi tiết');
+        detailBtn.type = 'button';
+        detailBtn.addEventListener('click', () => ctx.onOpenOrderDetail?.(vm.orderCode));
+        actWrap.appendChild(detailBtn);
 
-        // Render unlockHistory audit log when present
+        foot.appendChild(actWrap);
+        card.appendChild(foot);
+
         if (vm.unlockHistory.length > 0) {
-          const histDetails = doc.createElement('details');
-          histDetails.className = 'ops-comm-history';
-          const histSum = doc.createElement('summary');
-          histSum.textContent = `Lịch sử mở khóa (${vm.unlockHistory.length})`;
-          histDetails.appendChild(histSum);
-          const ul = doc.createElement('ul');
-          ul.className = 'ops-comm-history-list';
+          const histDetails = el(doc, 'details', 'ops-comm-history');
+          histDetails.appendChild(el(doc, 'summary', '', `Lịch sử mở khóa (${vm.unlockHistory.length})`));
+          const ul = el(doc, 'ul', 'ops-comm-history-list');
           for (const h of vm.unlockHistory) {
-            const li = doc.createElement('li');
-            const who = h.unlockedBy || h.by || 'Kế toán';
-            const when = formatDateTimeVi(h.unlockedAt || h.at);
-            const why = h.reason || '—';
-            li.textContent = `${when} · ${who}: ${why}`;
-            ul.appendChild(li);
+            ul.appendChild(el(doc, 'li', '', `${formatDateTimeVi(h.unlockedAt || h.at)} · ${h.unlockedBy || h.by || 'Kế toán'}: ${h.reason || '—'}`));
           }
           histDetails.appendChild(ul);
-          actBox.appendChild(histDetails);
+          card.appendChild(histDetails);
         }
 
-        tdAct.appendChild(actBox);
-        tr.append(tdOrder, tdProfit, tdComm, tdAct);
-        tbody.appendChild(tr);
+        cardsWrap.appendChild(card);
       }
-
-      tbl.appendChild(tbody);
-      tblWrap.appendChild(tbl);
-      sec.appendChild(tblWrap);
-      listWrap.appendChild(sec);
+      root.appendChild(cardsWrap);
     }
 
-    root.appendChild(listWrap);
+    // Bottom mint reminder card (Mẫu 5)
+    const mintBox = el(doc, 'div', 'ops-fin-mint-note');
+    mintBox.append(
+      el(doc, 'div', 'ops-fin-mint-note-title', 'Đã duyệt không có nghĩa đã chi'),
+      el(doc, 'div', 'ops-fin-mint-note-desc', 'Thiếu NET không tự ghi 0 và không cản Kế toán duyệt.')
+    );
+    root.appendChild(mintBox);
   }
 
-  await loadBoard();
+  if (activeTab === 'policy') {
+    await Promise.all([loadBoard(), loadPolicies()]);
+  } else {
+    await loadBoard();
+  }
 
   return () => {
     destroyed = true;

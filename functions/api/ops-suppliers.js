@@ -53,8 +53,10 @@ const AMBIGUOUS_QUEUE_DOC_ID = 'ambiguous_sync_queue';
 const SEED_CHUNK_SIZE = 180; // <= 180 * 2 + 6 + 2 = 368 writes/tx (< 500 cap)
 const IMPORT_CHUNK_SIZE = 180; // <= 180 + 1 = 181 writes/tx (< 500 cap)
 const VALID_COMMIT_UNITS = new Set(['room', 'villa', 'voucher']);
+const VALID_FUND_GROUPS = Object.freeze(['commit_voucher', 'quy_om']);
 const STRICT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const LEGACY_NCC_RE = /^NCC-\d{3,8}$/i;
+const INTEGRATED_CHUNK_SIZE = 175; // <= 175 + 2 = 177 writes/tx (strictly <= 180)
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -62,7 +64,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
     Vary: 'Origin'
   };
 }
@@ -100,6 +102,138 @@ function counterIdForPrefix(prefix) {
 function normalizeEmail(raw) {
   const s = sanitizeOpsText(raw || '', 200).toLowerCase();
   return s && STRICT_EMAIL_RE.test(s) ? s : '';
+}
+
+function isVerifiedStatusText(rawStatus) {
+  const folded = foldVi(rawStatus || '');
+  return folded === 'da xac minh' || folded === 'verified';
+}
+
+export function normalizeSupplierCcList(rawCc, primaryTo = '') {
+  const toNorm = normalizeEmail(primaryTo);
+  const items = Array.isArray(rawCc)
+    ? rawCc.flatMap((v) => String(v ?? '').split(';'))
+    : String(rawCc ?? '').split(';');
+  const valid = [];
+  const warnings = [];
+  const seen = new Set();
+
+  for (const rawPart of items) {
+    const trimmed = sanitizeOpsText(rawPart || '', 200).toLowerCase();
+    if (!trimmed) continue;
+    if (!STRICT_EMAIL_RE.test(trimmed)) {
+      warnings.push({
+        code: 'INVALID_CC_EMAIL',
+        field: 'bookingCcEmails',
+        value: trimmed,
+        message: `Email CC không đúng định dạng RFC: ${trimmed}`
+      });
+      continue;
+    }
+    if (toNorm && trimmed === toNorm) {
+      warnings.push({
+        code: 'CC_DUPLICATES_TO',
+        field: 'bookingCcEmails',
+        value: trimmed,
+        message: `Email CC trùng Email chính (To), đã tự loại: ${trimmed}`
+      });
+      continue;
+    }
+    if (seen.has(trimmed)) {
+      warnings.push({
+        code: 'DUPLICATE_CC_EMAIL',
+        field: 'bookingCcEmails',
+        value: trimmed,
+        message: `Email CC bị lặp, đã khử trùng: ${trimmed}`
+      });
+      continue;
+    }
+    seen.add(trimmed);
+    valid.push(trimmed);
+  }
+  return { ccList: valid, warnings };
+}
+
+export function normalizeFundGroupToken(raw) {
+  const folded = foldVi(raw || '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (!folded || folded === 'all' || folded === 'tat_ca') return 'all';
+  if (folded === 'commit_voucher' || folded === 'commit' || folded === 'voucher' || folded === 'commitvoucher') {
+    return 'commit_voucher';
+  }
+  if (folded === 'quy_om' || folded === 'quyom' || folded === 'allotment' || folded === 'lock') {
+    return 'quy_om';
+  }
+  if (folded === 'both' || folded === 'ca_hai') return 'both';
+  return '';
+}
+
+export function normalizeFundGroupFilter(rawFilter) {
+  if (rawFilter === undefined || rawFilter === null || rawFilter === '') return [];
+  const parts = Array.isArray(rawFilter)
+    ? rawFilter.flatMap((x) => String(x || '').split(/[,;]/))
+    : String(rawFilter).split(/[,;]/);
+  const out = new Set();
+  for (const part of parts) {
+    const tok = normalizeFundGroupToken(part);
+    if (!tok) continue;
+    if (tok === 'all') return [];
+    if (tok === 'both') {
+      out.add('commit_voucher');
+      out.add('quy_om');
+    } else if (VALID_FUND_GROUPS.includes(tok)) {
+      out.add(tok);
+    }
+  }
+  return Array.from(out);
+}
+
+export function resolveSupplierFundGroups(supplier = {}, ctx = {}) {
+  const code = cleanOpsDocId(supplier?.supplierCode || '', 40).toUpperCase();
+  const facId = cleanOpsDocId(supplier?.facilityId || '', 96);
+  const pendingCodes = ctx.pendingAmbiguousCodes instanceof Set ? ctx.pendingAmbiguousCodes : new Set();
+  const pendingFacIds = ctx.pendingAmbiguousFacilityIds instanceof Set ? ctx.pendingAmbiguousFacilityIds : new Set();
+
+  const isPendingAmbiguous = Boolean(
+    supplier?.ambiguousPending === true
+    || (code && pendingCodes.has(code))
+    || (facId && pendingFacIds.has(facId))
+  );
+  if (isPendingAmbiguous) {
+    return { fundGroups: [], isPendingAmbiguous: true };
+  }
+
+  const commitCodes = ctx.commitCodes instanceof Set ? ctx.commitCodes : new Set();
+  const commitFacIds = ctx.commitFacilityIds instanceof Set ? ctx.commitFacilityIds : new Set();
+  const quyOmCodes = ctx.quyOmCodes instanceof Set ? ctx.quyOmCodes : new Set();
+  const quyOmFacIds = ctx.quyOmFacilityIds instanceof Set ? ctx.quyOmFacilityIds : new Set();
+
+  const groups = new Set();
+  if (Array.isArray(supplier?.fundGroups)) {
+    for (const fg of supplier.fundGroups) {
+      const tok = normalizeFundGroupToken(fg);
+      if (VALID_FUND_GROUPS.includes(tok)) groups.add(tok);
+    }
+  }
+  if (
+    supplier?.hasCommitVoucher === true
+    || (code && commitCodes.has(code))
+    || (facId && commitFacIds.has(facId))
+  ) {
+    groups.add('commit_voucher');
+  }
+  if (
+    supplier?.hasQuyOm === true
+    || supplier?.allotmentEnabled === true
+    || (code && quyOmCodes.has(code))
+    || (facId && quyOmFacIds.has(facId))
+  ) {
+    groups.add('quy_om');
+  }
+
+  return {
+    fundGroups: VALID_FUND_GROUPS.filter((g) => groups.has(g)),
+    isPendingAmbiguous: false
+  };
 }
 
 function normalizeIsoDate(raw) {
@@ -281,6 +415,118 @@ export function parsePilotEmailRows(body = {}) {
   return out;
 }
 
+/**
+ * Parse 9-column integrated supplier email table (Columns A..I ONLY — Column J is HARD DROPPED).
+ *   A (0): supplierCode (required primary key, e.g. KS0001)
+ *   B (1): supplierName (informational only, NEVER used for fuzzy matching)
+ *   C (2): area / region (optional)
+ *   D (3): serviceType (optional)
+ *   E (4): bookingEmail (primary To)
+ *   F (5): bookingCcEmails (multiple CCs separated by ';')
+ *   G (6): emailVerifiedStatus (e.g. 'Đã xác minh')
+ *   H (7): ttksId
+ *   I (8): facilityId (Portal CTV facilityId for 1-1 cross-check)
+ *   J (9+): HARD IGNORED
+ */
+export function parseIntegratedEmailRows(body = {}) {
+  const out = [];
+  const pushRow = (rawObj, rowIndex) => {
+    const code = cleanOpsDocId(String(rawObj.supplierCode || '').trim().toUpperCase(), 40).toUpperCase();
+    const supplierName = sanitizeOpsText(rawObj.supplierName || '', 160);
+    const area = sanitizeOpsText(rawObj.area || '', 80);
+    const serviceType = sanitizeOpsText(rawObj.serviceType || '', 40);
+    const rawTo = sanitizeOpsText(rawObj.bookingEmail || '', 200).toLowerCase();
+    const rawCc = Array.isArray(rawObj.bookingCcEmails)
+      ? rawObj.bookingCcEmails.map((x) => sanitizeOpsText(x || '', 200)).join(';')
+      : sanitizeOpsText(rawObj.bookingCcEmails || '', 1000);
+    const emailVerifiedStatus = sanitizeOpsText(rawObj.emailVerifiedStatus || '', 60);
+    const ttksId = sanitizeOpsText(rawObj.ttksId || '', 64);
+    const facilityId = cleanOpsDocId(rawObj.facilityId || '', 96);
+
+    if (!code && !supplierName && !rawTo && !rawCc && !facilityId) return;
+    const codeFold = foldVi(code).replace(/[^a-z0-9]+/g, '');
+    const emailFold = foldVi(rawTo);
+    const statusFold = foldVi(emailVerifiedStatus);
+    if (
+      (codeFold === 'mancc' || codeFold === 'suppliercode' || codeFold === 'macoso')
+      && (emailFold.includes('email') || statusFold.includes('trang thai') || !rawTo)
+    ) {
+      return;
+    }
+
+    out.push({
+      rowNumber: rowIndex + 1,
+      inputCode: code,
+      supplierName,
+      area,
+      serviceType,
+      rawTo,
+      rawCc,
+      emailVerifiedStatus,
+      ttksId,
+      facilityId
+    });
+  };
+
+  if (Array.isArray(body.rows) && body.rows.length > 0) {
+    body.rows.forEach((r, idx) => {
+      if (Array.isArray(r)) {
+        // Strictly read indices 0..8 (A..I); index 9+ (Column J and beyond) is NEVER read
+        pushRow({
+          supplierCode: r[0],
+          supplierName: r[1],
+          area: r[2],
+          serviceType: r[3],
+          bookingEmail: r[4],
+          bookingCcEmails: r[5],
+          emailVerifiedStatus: r[6],
+          ttksId: r[7],
+          facilityId: r[8]
+        }, idx);
+      } else if (r && typeof r === 'object') {
+        // Strictly ignore any Column J keys (colJ, columnJ, j, reference, noteJ)
+        pushRow({
+          supplierCode: r.supplierCode ?? r.code ?? r.maNcc ?? r.ma_ncc ?? r.colA ?? r.A ?? '',
+          supplierName: r.supplierName ?? r.name ?? r.tenCoSo ?? r.facilityName ?? r.colB ?? r.B ?? '',
+          area: r.area ?? r.region ?? r.khuVuc ?? r.colC ?? r.C ?? '',
+          serviceType: r.serviceType ?? r.loaiDichVu ?? r.colD ?? r.D ?? '',
+          bookingEmail: r.bookingEmail ?? r.toEmail ?? r.to ?? r.email ?? r.emailChinh ?? r.colE ?? r.E ?? '',
+          bookingCcEmails: r.bookingCcEmails ?? r.ccEmails ?? r.cc ?? r.emailCc ?? r.colF ?? r.F ?? '',
+          emailVerifiedStatus: r.emailVerifiedStatus ?? r.emailStatus ?? r.trangThaiEmail ?? r.status ?? r.colG ?? r.G ?? '',
+          ttksId: r.ttksId ?? r.ttks_id ?? r.ttks ?? r.colH ?? r.H ?? '',
+          facilityId: r.facilityId ?? r.idCoSo ?? r.portalFacilityId ?? r.hotelId ?? r.colI ?? r.I ?? ''
+        }, idx);
+      }
+    });
+    return out;
+  }
+
+  const rawText = String(body.rawText || body.text || '').trim();
+  if (!rawText) return out;
+  const lines = rawText.split(/\r?\n/);
+  lines.forEach((line, idx) => {
+    if (!line.trim()) return;
+    let cols;
+    if (line.includes('\t')) cols = line.split('\t');
+    else if (line.includes('|')) cols = line.split('|');
+    else cols = line.split(',');
+    // Slice strictly to 9 columns (A..I), hard dropping column J (index 9+)
+    const trimmedCols = cols.slice(0, 9).map((c) => c.trim().replace(/^["']|["']$/g, '').trim());
+    pushRow({
+      supplierCode: trimmedCols[0] || '',
+      supplierName: trimmedCols[1] || '',
+      area: trimmedCols[2] || '',
+      serviceType: trimmedCols[3] || '',
+      bookingEmail: trimmedCols[4] || '',
+      bookingCcEmails: trimmedCols[5] || '',
+      emailVerifiedStatus: trimmedCols[6] || '',
+      ttksId: trimmedCols[7] || '',
+      facilityId: trimmedCols[8] || ''
+    }, idx);
+  });
+  return out;
+}
+
 async function resolveCanonicalSupplierDoc(env, saToken, rawCode, fetcher) {
   const code = cleanOpsDocId(rawCode || '', 40).toUpperCase();
   if (!code) return null;
@@ -299,21 +545,88 @@ async function resolveCanonicalSupplierDoc(env, saToken, rawCode, fetcher) {
 /* ==================== ACTION HANDLERS ==================== */
 
 async function handleList(env, saToken, body, fetcher, corsHeaders) {
-  const [allDocs, queueDoc] = await Promise.all([
+  const [allDocs, queueDoc, commitDocs, allotStaffDocs, allotCtvDocs] = await Promise.all([
     fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
-    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, fetcher).catch(() => null)
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, fetcher).catch(() => null),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, 'portal_allotment_staff', { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, 'portal_allotment_ctv', { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => [])
   ]);
+
+  const rawQueue = Array.isArray(queueDoc?.data?.entries) ? queueDoc.data.entries : [];
+  const pendingQueue = rawQueue.filter((e) => e && e.status !== 'resolved');
+  const pendingAmbiguousCodes = new Set();
+  const pendingAmbiguousFacilityIds = new Set();
+  for (const e of pendingQueue) {
+    const c = cleanOpsDocId(e.supplierCode || e.inputCode || '', 40).toUpperCase();
+    const fid = cleanOpsDocId(e.facilityId || '', 96);
+    const isRejectedInboundMismatch = e.reason === 'FACILITY_ID_MISMATCH' || e.reason === 'FACILITY_MAPPED_TO_OTHER_SUPPLIER';
+    if (fid) pendingAmbiguousFacilityIds.add(fid);
+    if (c && !isRejectedInboundMismatch) pendingAmbiguousCodes.add(c);
+  }
+
+  // Build Commit/Voucher & Quỹ Ôm membership maps strictly by supplierCode <-> facilityId (keeps membership even when stock = 0)
+  const commitCodes = new Set();
+  const commitFacilityIds = new Set();
+  for (const cd of (Array.isArray(commitDocs) ? commitDocs : [])) {
+    const d = cd?.data || {};
+    if (d.hasCommitContract === false && d.hasCommitVoucher !== true) continue;
+    const hasActiveCommit = Boolean(
+      d.hasCommitContract === true
+      || d.hasCommitVoucher === true
+      || Number(d.totalCommitQuota || 0) > 0
+      || (Array.isArray(d.lockBatches) && d.lockBatches.length > 0)
+      || String(d.unit || '').toLowerCase() === 'voucher'
+    );
+    if (!hasActiveCommit) continue;
+    const code = cleanOpsDocId(cd.id || d.supplierCode || '', 40).toUpperCase();
+    const fid = cleanOpsDocId(d.facilityId || d.hotelId || '', 96);
+    if (code) commitCodes.add(code);
+    if (fid) commitFacilityIds.add(fid);
+  }
+
+  const quyOmCodes = new Set();
+  const quyOmFacilityIds = new Set();
+  for (const ad of [...(Array.isArray(allotStaffDocs) ? allotStaffDocs : []), ...(Array.isArray(allotCtvDocs) ? allotCtvDocs : [])]) {
+    const d = ad?.data || {};
+    if (d.active === false) continue;
+    const docId = cleanOpsDocId(ad?.id || '', 96);
+    const fid = cleanOpsDocId(d.facilityId || d.hotelId || docId, 96);
+    const code = cleanOpsDocId(d.supplierCode || '', 40).toUpperCase();
+    if (fid) quyOmFacilityIds.add(fid);
+    if (code) quyOmCodes.add(code);
+  }
+
+  const fundCtx = {
+    commitCodes,
+    commitFacilityIds,
+    quyOmCodes,
+    quyOmFacilityIds,
+    pendingAmbiguousCodes,
+    pendingAmbiguousFacilityIds
+  };
 
   const qFold = foldVi(body?.q || '');
   const svcFilter = String(body?.serviceType || '').trim().toLowerCase();
+  const selectedFundGroups = normalizeFundGroupFilter(body?.fundGroup ?? body?.fundGroups);
   const hasEmailVerifiedFilter = body?.emailVerified !== undefined && body?.emailVerified !== null && body?.emailVerified !== '';
   const wantEmailVerified = body?.emailVerified === true || body?.emailVerified === 'true';
   const includeInactive = body?.includeInactive === true;
 
-  const normalizedAll = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
-    supplierCode: String(d.id || d.data?.supplierCode || '').trim().toUpperCase(),
-    ...(d.data || {})
-  }));
+  const normalizedAll = (Array.isArray(allDocs) ? allDocs : []).map((d) => {
+    const base = {
+      supplierCode: String(d.id || d.data?.supplierCode || '').trim().toUpperCase(),
+      ...(d.data || {})
+    };
+    const { fundGroups, isPendingAmbiguous } = resolveSupplierFundGroups(base, fundCtx);
+    return {
+      ...base,
+      bookingCcEmails: Array.isArray(base.bookingCcEmails) ? base.bookingCcEmails : [],
+      emailVerifiedStatus: base.emailVerifiedStatus || base.emailStatus || (base.emailVerified && normalizeEmail(base.bookingEmail) ? 'Đã xác minh' : (normalizeEmail(base.bookingEmail) ? 'Chờ xác minh' : 'Chưa có email')),
+      fundGroups,
+      isPendingAmbiguous
+    };
+  });
 
   // Exclude alias redirects from active 328 facility directory
   const activeDirectory = normalizedAll.filter((s) => s.isAliasRedirect !== true && s.active !== false);
@@ -325,10 +638,26 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
   const missingBookingEmailCount = activeDirectory.filter((s) => !normalizeEmail(s.bookingEmail)).length;
   const verifiedEmailCount = activeDirectory.filter((s) => s.emailVerified === true && Boolean(normalizeEmail(s.bookingEmail))).length;
 
+  const fundGroupCounts = {
+    commit_voucher: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.fundGroups.includes('commit_voucher')).length,
+    quy_om: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.fundGroups.includes('quy_om')).length,
+    both: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.fundGroups.includes('commit_voucher') && s.fundGroups.includes('quy_om')).length,
+    ungrouped: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.fundGroups.length === 0).length
+  };
+
+  // Deduplicate by canonical supplierCode (a supplier in both fund groups appears ONCE)
+  const seenCodes = new Set();
   let suppliers = normalizedAll.filter((s) => {
     if (s.isAliasRedirect === true) return false;
     if (!includeInactive && s.active === false) return false;
+    if (seenCodes.has(s.supplierCode)) return false;
+    seenCodes.add(s.supplierCode);
     if (svcFilter && svcFilter !== 'all' && String(s.serviceType || '').toLowerCase() !== svcFilter) return false;
+    if (selectedFundGroups.length > 0) {
+      if (s.isPendingAmbiguous) return false;
+      const matchesFund = selectedFundGroups.some((fg) => s.fundGroups.includes(fg));
+      if (!matchesFund) return false;
+    }
     if (hasEmailVerifiedFilter && Boolean(s.emailVerified) !== wantEmailVerified) return false;
     if (qFold) {
       const hay = foldVi([
@@ -336,8 +665,10 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
         s.legacySupplierCode,
         s.name,
         s.facilityId,
+        s.ttksId,
         s.region,
         s.bookingEmail,
+        Array.isArray(s.bookingCcEmails) ? s.bookingCcEmails.join(' ') : '',
         s.phone,
         s.contactName,
         s.notes
@@ -349,11 +680,10 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
 
   suppliers.sort((a, b) => String(a.supplierCode || '').localeCompare(String(b.supplierCode || '')));
 
-  const rawQueue = Array.isArray(queueDoc?.data?.entries) ? queueDoc.data.entries : [];
   const includeResolved = body?.includeResolved === true;
   const ambiguousSyncQueue = includeResolved
     ? rawQueue
-    : rawQueue.filter((e) => e && e.status !== 'resolved');
+    : pendingQueue;
 
   return jsonResponse({
     ok: true,
@@ -365,9 +695,11 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     legacyCodeCount,
     missingBookingEmailCount,
     verifiedEmailCount,
+    fundGroupCounts,
+    appliedFundGroups: selectedFundGroups,
     nextPageToken: '',
     ambiguousSyncQueue,
-    pendingAmbiguousCount: rawQueue.filter((e) => e && e.status !== 'resolved').length
+    pendingAmbiguousCount: pendingQueue.length
   }, 200, corsHeaders);
 }
 
@@ -762,6 +1094,14 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     if (patch.notes !== undefined) next.notes = sanitizeOpsText(patch.notes, 800);
     if (patch.roomTypeNames !== undefined) next.roomTypeNames = normalizeRoomTypeNames(patch.roomTypeNames);
     if (patch.allotmentEnabled !== undefined) next.allotmentEnabled = Boolean(patch.allotmentEnabled);
+    if (patch.ttksId !== undefined) next.ttksId = sanitizeOpsText(patch.ttksId, 64);
+    if (patch.bookingCcEmails !== undefined) {
+      const { ccList } = normalizeSupplierCcList(patch.bookingCcEmails, patch.bookingEmail ?? next.bookingEmail);
+      next.bookingCcEmails = ccList;
+    }
+    if (patch.fundGroups !== undefined) {
+      next.fundGroups = normalizeFundGroupFilter(patch.fundGroups);
+    }
     if (patch.active !== undefined && canManageSuppliers(actor)) next.active = Boolean(patch.active);
 
     const emailChanged = patch.bookingEmail !== undefined
@@ -790,10 +1130,14 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
           });
         }
         next.emailVerified = true;
+        next.emailVerifiedStatus = 'Đã xác minh';
+        next.emailStatus = 'Đã xác minh';
         next.emailVerifiedBy = actor.email;
         next.emailVerifiedAt = nowIso;
       } else {
         next.emailVerified = false;
+        next.emailVerifiedStatus = next.bookingEmail ? 'Chờ xác minh' : 'Chưa có email';
+        next.emailStatus = next.emailVerifiedStatus;
         next.emailVerifiedBy = '';
         next.emailVerifiedAt = '';
       }
@@ -1272,6 +1616,372 @@ async function handleImportPilotEmails(env, saToken, actor, body, fetcher, corsH
 }
 
 /**
+ * Issue #1 (v6.8.5): Export canonical 328 Supplier <-> Portal Facility mapping (KS0001..KS0328 <-> facilityId).
+ * Drains both ops_suppliers and ops_facilities for 1-1 cross-check without fuzzy name matching.
+ */
+async function handleExportFacilityMapping(env, saToken, body, fetcher, corsHeaders) {
+  const [supplierDocs, facilityDocs] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.FACILITIES, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => [])
+  ]);
+
+  const facById = new Map();
+  const facByCode = new Map();
+  for (const fd of (Array.isArray(facilityDocs) ? facilityDocs : [])) {
+    const data = fd?.data || {};
+    const fid = cleanOpsDocId(fd?.id || data.facilityId || '', 96);
+    const code = cleanOpsDocId(data.supplierCode || '', 40).toUpperCase();
+    if (fid) facById.set(fid, { facilityId: fid, ...data });
+    if (code && fid && !facByCode.has(code)) facByCode.set(code, { facilityId: fid, ...data });
+  }
+
+  const svcFilter = String(body?.serviceType || '').trim().toLowerCase();
+  const includeInactive = body?.includeInactive === true;
+
+  const rows = [];
+  const seenCodes = new Set();
+  for (const sd of (Array.isArray(supplierDocs) ? supplierDocs : [])) {
+    const d = sd?.data || {};
+    if (d.isAliasRedirect === true) continue;
+    if (!includeInactive && d.active === false) continue;
+    const supplierCode = cleanOpsDocId(sd?.id || d.supplierCode || '', 40).toUpperCase();
+    if (!supplierCode || seenCodes.has(supplierCode)) continue;
+    seenCodes.add(supplierCode);
+
+    const serviceType = normalizeServiceType(d.serviceType, 'hotel');
+    if (svcFilter && svcFilter !== 'all' && serviceType !== svcFilter) continue;
+
+    const directFid = cleanOpsDocId(d.facilityId || '', 96);
+    const fac = (directFid ? facById.get(directFid) : null) || facByCode.get(supplierCode) || null;
+    const facilityId = directFid || fac?.facilityId || '';
+
+    rows.push({
+      supplierCode,
+      supplierName: sanitizeOpsText(d.name || fac?.facilityName || '', 160),
+      serviceType,
+      area: sanitizeOpsText(d.region || d.area || fac?.region || '', 80),
+      facilityId,
+      ttksId: sanitizeOpsText(d.ttksId || '', 64),
+      legacyAlias: cleanOpsDocId(d.legacySupplierCode || d.migratedFromCode || fac?.legacySupplierCode || '', 40).toUpperCase()
+    });
+  }
+
+  rows.sort((a, b) => a.supplierCode.localeCompare(b.supplierCode));
+  const hotelCount = rows.filter((r) => r.serviceType === 'hotel').length;
+  const mappedFacilityCount = rows.filter((r) => Boolean(r.facilityId)).length;
+
+  return jsonResponse({
+    ok: true,
+    total: rows.length,
+    hotelCount,
+    mappedFacilityCount,
+    generatedAt: new Date().toISOString(),
+    rows,
+    mappings: rows
+  }, 200, corsHeaders);
+}
+
+/**
+ * Issue #1 (v6.8.5): Import integrated Supplier Email directory (Columns A..I ONLY — Column J HARD DROPPED).
+ *   - Strict 1-1 cross-check supplierCode (A) <-> facilityId (I)
+ *   - Missing/unknown supplierCode or mismatched/missing facilityId -> ops_system_config/ambiguous_sync_queue
+ *   - NEVER auto-creates a 2nd supplier code and NEVER fuzzy-matches by name
+ *   - Splits multiple CC addresses in column F by ';' (lowercase, drops invalid RFC / dupes / dupes of To + returns warnings[])
+ */
+async function handleImportIntegratedEmails(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Phòng Sản phẩm hoặc Quản trị mới có quyền nhập bảng Email NCC tích hợp.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const parsedRows = parseIntegratedEmailRows(body);
+  if (parsedRows.length === 0) {
+    return jsonResponse(
+      { ok: false, error: 'EMPTY_IMPORT_ROWS', message: 'Chưa có dòng dữ liệu hợp lệ (cần bảng cột A..I, bỏ cột J).' },
+      400,
+      corsHeaders
+    );
+  }
+  if (parsedRows.length > 1000) {
+    return jsonResponse(
+      { ok: false, error: 'IMPORT_TOO_LARGE', message: 'Tối đa 1000 dòng mỗi lần nhập bảng Email tích hợp.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const dryRun = body?.dryRun === true;
+  const [supplierDocs, facilityDocs, queueDoc, sysConfig] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.FACILITIES, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => []),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, fetcher).catch(() => null),
+    loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ gmailSendMode: 'preview_only' }))
+  ]);
+
+  const byCode = new Map();
+  for (const d of (Array.isArray(supplierDocs) ? supplierDocs : [])) {
+    const code = cleanOpsDocId(d.id || d.data?.supplierCode || '', 40).toUpperCase();
+    if (!code) continue;
+    byCode.set(code, { supplierCode: code, ...(d.data || {}) });
+  }
+
+  const facilityOwnerById = new Map();
+  for (const fd of (Array.isArray(facilityDocs) ? facilityDocs : [])) {
+    const fid = cleanOpsDocId(fd.id || fd.data?.facilityId || '', 96);
+    const ownerCode = cleanOpsDocId(fd.data?.supplierCode || '', 40).toUpperCase();
+    if (fid && ownerCode) facilityOwnerById.set(fid, ownerCode);
+  }
+  for (const sup of byCode.values()) {
+    if (sup.isAliasRedirect === true) continue;
+    const fid = cleanOpsDocId(sup.facilityId || '', 96);
+    if (fid && !facilityOwnerById.has(fid)) facilityOwnerById.set(fid, sup.supplierCode);
+  }
+
+  const matchedMap = new Map();
+  const ambiguousEntries = [];
+  const warnings = [];
+  const nowIso = new Date().toISOString();
+
+  const pushAmbiguous = (row, reason, extra = {}) => {
+    const entryId = cleanOpsDocId(
+      `amb_mail_${row.inputCode || 'nocode'}_${row.facilityId || 'nofid'}_${row.rowNumber}`,
+      96
+    );
+    ambiguousEntries.push({
+      entryId,
+      rowNumber: row.rowNumber,
+      supplierCode: row.inputCode,
+      facilityId: row.facilityId,
+      facilityName: row.supplierName || row.inputCode || `Dòng #${row.rowNumber}`,
+      region: row.area || '',
+      serviceType: normalizeServiceType(row.serviceType, 'hotel'),
+      reason,
+      source: 'import_integrated_emails',
+      status: 'pending',
+      createdAt: nowIso,
+      ...extra
+    });
+  };
+
+  for (const row of parsedRows) {
+    if (!row.inputCode) {
+      pushAmbiguous(row, 'MISSING_SUPPLIER_CODE');
+      continue;
+    }
+
+    let doc = byCode.get(row.inputCode);
+    if (doc && doc.isAliasRedirect === true && doc.supersededByCode) {
+      const target = byCode.get(cleanOpsDocId(doc.supersededByCode, 40).toUpperCase());
+      if (target) doc = target;
+    }
+    if (!doc || doc.isAliasRedirect === true) {
+      pushAmbiguous(row, 'UNKNOWN_SUPPLIER_CODE_NO_AUTOCREATE');
+      continue;
+    }
+
+    const canonicalCode = doc.supplierCode;
+    const existingFacId = cleanOpsDocId(doc.facilityId || '', 96);
+    const rowFacId = row.facilityId;
+    const isHotel = normalizeServiceType(doc.serviceType, 'hotel') === 'hotel';
+
+    // Strict 1-1 cross-check supplierCode (A) <-> facilityId (I)
+    if (rowFacId) {
+      if (existingFacId && existingFacId !== rowFacId) {
+        pushAmbiguous(row, 'FACILITY_ID_MISMATCH', {
+          expectedFacilityId: existingFacId,
+          candidateIds: [canonicalCode]
+        });
+        continue;
+      }
+      const mappedOwner = facilityOwnerById.get(rowFacId);
+      if (mappedOwner && mappedOwner !== canonicalCode) {
+        pushAmbiguous(row, 'FACILITY_MAPPED_TO_OTHER_SUPPLIER', {
+          mappedSupplierCode: mappedOwner,
+          candidateIds: [canonicalCode, mappedOwner]
+        });
+        continue;
+      }
+    } else if (existingFacId || isHotel) {
+      pushAmbiguous(row, 'MISSING_FACILITY_ID_CROSSCHECK', {
+        expectedFacilityId: existingFacId,
+        candidateIds: [canonicalCode]
+      });
+      continue;
+    }
+
+    const validTo = normalizeEmail(row.rawTo);
+    if (row.rawTo && !validTo) {
+      warnings.push({
+        rowNumber: row.rowNumber,
+        supplierCode: canonicalCode,
+        code: 'INVALID_TO_EMAIL',
+        field: 'bookingEmail',
+        value: row.rawTo,
+        message: `Dòng ${row.rowNumber} (${canonicalCode}): Email chính (To) không hợp lệ: ${row.rawTo}`
+      });
+    }
+
+    const { ccList, warnings: ccWarnings } = normalizeSupplierCcList(row.rawCc, validTo);
+    for (const w of ccWarnings) {
+      warnings.push({
+        rowNumber: row.rowNumber,
+        supplierCode: canonicalCode,
+        ...w,
+        message: `Dòng ${row.rowNumber} (${canonicalCode}): ${w.message}`
+      });
+    }
+
+    const rawStatus = row.emailVerifiedStatus;
+    const wantsVerified = isVerifiedStatusText(rawStatus);
+    let emailVerified = false;
+    let emailVerifiedStatus = rawStatus || (validTo ? 'Chờ xác minh' : 'Chưa có email');
+    if (wantsVerified && validTo) {
+      emailVerified = true;
+      emailVerifiedStatus = 'Đã xác minh';
+    } else if (wantsVerified && !validTo) {
+      emailVerified = false;
+      emailVerifiedStatus = 'Chưa có email';
+      warnings.push({
+        rowNumber: row.rowNumber,
+        supplierCode: canonicalCode,
+        code: 'VERIFIED_STATUS_WITHOUT_VALID_TO',
+        field: 'emailVerifiedStatus',
+        value: rawStatus,
+        message: `Dòng ${row.rowNumber} (${canonicalCode}): Trạng thái Đã xác minh nhưng thiếu Email chính hợp lệ.`
+      });
+    }
+
+    const finalFacilityId = rowFacId || existingFacId;
+    matchedMap.set(canonicalCode, {
+      rowNumber: row.rowNumber,
+      supplierCode: canonicalCode,
+      supplierName: doc.name || row.supplierName || canonicalCode,
+      facilityId: finalFacilityId,
+      ttksId: row.ttksId || doc.ttksId || '',
+      bookingEmail: validTo,
+      bookingCcEmails: ccList,
+      emailVerified,
+      emailVerifiedStatus,
+      emailStatus: emailVerifiedStatus
+    });
+  }
+
+  const matchedRows = Array.from(matchedMap.values());
+  const gmailSendMode = sysConfig?.gmailSendMode === 'live' ? 'live' : 'preview_only';
+
+  if (dryRun) {
+    return jsonResponse({
+      ok: true,
+      dryRun: true,
+      totalParsed: parsedRows.length,
+      matchedCount: matchedRows.length,
+      ambiguousCount: ambiguousEntries.length,
+      warningCount: warnings.length,
+      updatedCount: 0,
+      gmailSendMode,
+      warnings: warnings.slice(0, 300),
+      matchedRows: matchedRows.slice(0, 400),
+      ambiguousRows: ambiguousEntries.slice(0, 200)
+    }, 200, corsHeaders);
+  }
+
+  let updatedCount = 0;
+  const totalChunks = Math.max(1, Math.ceil(matchedRows.length / INTEGRATED_CHUNK_SIZE));
+  for (let c = 0; c < totalChunks; c++) {
+    const chunk = matchedRows.slice(c * INTEGRATED_CHUNK_SIZE, (c + 1) * INTEGRATED_CHUNK_SIZE);
+    const isLastChunk = c === totalChunks - 1;
+    const chunkAmb = isLastChunk ? ambiguousEntries : [];
+    if (!chunk.length && !chunkAmb.length) continue;
+
+    const written = await runFirestoreTransaction(env, saToken, async (tx) => {
+      const queueName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID);
+      const docNames = chunk.map((r) => fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, r.supplierCode));
+      if (chunkAmb.length > 0) docNames.push(queueName);
+      const snapMap = docNames.length ? await tx.batchGet(docNames) : new Map();
+
+      let count = 0;
+      for (const r of chunk) {
+        const snap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, r.supplierCode));
+        if (!snap?.exists || !snap.data || snap.data.isAliasRedirect === true) continue;
+        tx.set(OPS_COLLECTIONS.SUPPLIERS, r.supplierCode, {
+          ...snap.data,
+          supplierCode: r.supplierCode,
+          facilityId: r.facilityId,
+          ttksId: r.ttksId,
+          bookingEmail: r.bookingEmail,
+          bookingCcEmails: r.bookingCcEmails,
+          emailVerified: r.emailVerified,
+          emailVerifiedStatus: r.emailVerifiedStatus,
+          emailStatus: r.emailStatus,
+          emailVerifiedBy: r.emailVerified ? actor.email : '',
+          emailVerifiedAt: r.emailVerified ? nowIso : '',
+          emailImportSource: 'integrated_a_to_i',
+          updatedBy: actor.email,
+          updatedAt: nowIso
+        });
+        count += 1;
+      }
+
+      if (chunkAmb.length > 0) {
+        const prevEntries = Array.isArray(snapMap.get(queueName)?.data?.entries)
+          ? snapMap.get(queueName).data.entries.slice()
+          : (Array.isArray(queueDoc?.data?.entries) ? queueDoc.data.entries.slice() : []);
+        const existingIds = new Set(prevEntries.map((e) => e?.entryId).filter(Boolean));
+        let addedAmb = 0;
+        for (const amb of chunkAmb) {
+          if (existingIds.has(amb.entryId)) continue;
+          existingIds.add(amb.entryId);
+          prevEntries.push(amb);
+          addedAmb += 1;
+        }
+        if (addedAmb > 0) {
+          tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, {
+            entries: prevEntries,
+            updatedAt: nowIso
+          });
+        }
+      }
+
+      if (count > 0 || chunkAmb.length > 0) {
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'import_integrated_emails',
+          entityType: 'supplier_batch',
+          entityId: `integrated_emails_c${c + 1}`,
+          dataEnv: 'shared',
+          detail: {
+            updatedCount: count,
+            ambiguousCount: chunkAmb.length,
+            warningCount: warnings.length,
+            gmailSendMode
+          }
+        });
+      }
+      return count;
+    }, { fetcher });
+
+    updatedCount += written;
+  }
+
+  return jsonResponse({
+    ok: true,
+    dryRun: false,
+    totalParsed: parsedRows.length,
+    matchedCount: matchedRows.length,
+    ambiguousCount: ambiguousEntries.length,
+    warningCount: warnings.length,
+    updatedCount,
+    gmailSendMode,
+    warnings: warnings.slice(0, 300),
+    matchedRows: matchedRows.slice(0, 400),
+    ambiguousRows: ambiguousEntries.slice(0, 200)
+  }, 200, corsHeaders);
+}
+
+/**
  * Commit & LOCK 3-Tier Board for a Hotel Supplier (Issue #6).
  */
 async function handleGetCommitBoard(env, saToken, actor, body, fetcher, corsHeaders) {
@@ -1597,6 +2307,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'import_pilot_emails') {
       return await handleImportPilotEmails(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'export_facility_mapping') {
+      return await handleExportFacilityMapping(env, auth.saToken, body, fetcher, corsHeaders);
+    }
+    if (action === 'import_integrated_emails') {
+      return await handleImportIntegratedEmails(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'get_commit_board') {
       return await handleGetCommitBoard(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

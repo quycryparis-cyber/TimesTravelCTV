@@ -1,19 +1,17 @@
 /**
- * Times Travel CTV v6.8.2 — VAT Invoice Requests & MST Tax Code Lookup (src/views/ops/OpsInvoiceView.js)
- *  - Request form ("Can hoa don") by orderCode with saved company selector + MST lookup (lookupTaxCode)
- *  - Graceful manual entry fallback whenever MST lookup returns not found / manualRequired
- *  - Status-segmented Invoice Request Management (Cho xac minh / Da xac minh / Da xuat / Tu choi)
- *  - Accountant actions: Xac minh, Cap nhat so hoa don, Tu choi (verifyOrIssueInvoice)
- *  - Zero Emoji Unicode, Zero external CDN, returns cleanup function
+ * Times Travel CTV v6.8.5 — VAT Invoice Requests & MST Tax Code Lookup (Mẫu 4 — Hóa đơn VAT)
+ * File: src/views/ops/OpsInvoiceView.js
+ *  - Matches Mockup Image 04 on Mobile & Desktop:
+ *      * Segmented tabs: Chờ xử lý | Đã xuất
+ *      * 2-col KPI strip: ĐỦ THÔNG TIN | THIẾU THÔNG TIN
+ *      * 1-1 VAT-<MãĐơn> cards with "Mở yêu cầu" / "Xem hồ sơ" + Accountant issue/verify/reject actions
+ *      * Collapsible Request & MST Lookup form (auto-open when params.orderCode provided)
+ *  - Hard RBAC: only Strict Accountant (canMutateFinanceVouchers) can verify/issue/reject VAT;
+ *    Founder default sees read-only notice; Sales can submit/edit unissued VAT requests.
+ *  - Zero Emoji Unicode, Zero external CDN, returns cleanup function.
  */
 
-const STATUS_TABS = Object.freeze([
-  { key: 'ALL', label: 'Tất cả' },
-  { key: 'requested', label: 'Chờ xác minh' },
-  { key: 'verified', label: 'Đã xác minh' },
-  { key: 'issued', label: 'Đã xuất' },
-  { key: 'rejected', label: 'Từ chối' }
-]);
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const STATUS_META = Object.freeze({
   requested: { label: 'Chờ xác minh', badgeCls: 'ops-status-waiting_supplier' },
@@ -21,6 +19,46 @@ const STATUS_META = Object.freeze({
   issued: { label: 'Đã xuất', badgeCls: 'ops-status-confirmed' },
   rejected: { label: 'Từ chối', badgeCls: 'ops-status-cancelled' }
 });
+
+function createInvIconSvg(doc, kind) {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const addPath = (d) => {
+    const p = doc.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  };
+  if (kind === 'search') {
+    addPath('M14.5 14.5L17.5 17.5');
+    const c = doc.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', '9');
+    c.setAttribute('cy', '9');
+    c.setAttribute('r', '5.5');
+    svg.appendChild(c);
+  } else if (kind === 'filter') {
+    addPath('M3 5h14M5 10h10M8 15h4');
+  } else if (kind === 'lock') {
+    addPath('M6 9V6.5a4 4 0 0 1 8 0V9M5 9h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z');
+  }
+  return svg;
+}
+
+function isInvoiceMissingInfo(req = {}) {
+  const missingFields = [];
+  if (!String(req.taxCode || '').trim()) missingFields.push('MST');
+  if (!String(req.companyName || '').trim()) missingFields.push('tên công ty');
+  if (!String(req.companyAddress || '').trim()) missingFields.push('địa chỉ');
+  if (!String(req.buyerEmail || '').trim()) missingFields.push('email nhận hóa đơn');
+  return missingFields;
+}
 
 function formatVnd(amount) {
   const n = Number(amount);
@@ -50,9 +88,11 @@ function normalizeStatus(raw) {
 
 function isInvoiceAccountant(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
-  if (actor.isSuperAdmin === true || actor.isAccountant === true || actor.canManageFinance === true) return true;
+  if (typeof actor.canMutateFinanceVouchers === 'boolean') return actor.canMutateFinanceVouchers;
+  if (actor.isStrictAccountant === true) return true;
+  if (actor.isFounderViewer === true || actor.isSuperAdmin === true) return false;
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  return ['super_admin', 'founder', 'director', 'agm', 'accountant', 'ops_accountant'].includes(role);
+  return role === 'accountant' || role === 'ops_accountant';
 }
 
 function el(doc, tag, className = '', text = '') {
@@ -85,8 +125,11 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   let loadError = '';
   let busy = false;
 
-  // Filter state
-  let activeTab = 'ALL';
+  // Filter state (Mẫu 4: Chờ xử lý | Đã xuất)
+  let mainTab = 'PENDING'; // 'PENDING' | 'ISSUED'
+  let subFilter = 'ALL'; // 'ALL' | 'READY' | 'MISSING' | 'REJECTED'
+  let filterOpen = false;
+  let formExpanded = Boolean(params.orderCode);
   let searchQuery = '';
 
   // Form state
@@ -735,54 +778,118 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   }
 
   function buildRequestsTableCard() {
-    const card = el(doc, 'section', 'ops-card');
+    const wrap = el(doc, 'div', 'ops-form-stack');
 
-    const head = el(doc, 'div', '');
-    head.style.display = 'flex';
-    head.style.alignItems = 'center';
-    head.style.justifyContent = 'space-between';
-    head.style.flexWrap = 'wrap';
-    head.style.gap = '10px';
-    head.style.marginBottom = '10px';
+    const pendingReqs = requests.filter((r) => normalizeStatus(r.status) !== 'issued');
+    const issuedReqs = requests.filter((r) => normalizeStatus(r.status) === 'issued');
+    const readyCount = pendingReqs.filter((r) => normalizeStatus(r.status) !== 'rejected' && isInvoiceMissingInfo(r).length === 0).length;
+    const missingCount = pendingReqs.filter((r) => normalizeStatus(r.status) !== 'rejected' && isInvoiceMissingInfo(r).length > 0).length;
 
-    head.appendChild(el(doc, 'h2', 'ops-section-title', `Danh sách yêu cầu hóa đơn (${requests.length})`));
+    // 1. Segmented 2-tab bar (Mẫu 4: Chờ xử lý | Đã xuất)
+    const segBar = el(doc, 'div', 'ops-fin-seg-tabs is-2col');
+    [
+      { key: 'PENDING', label: 'Chờ xử lý' },
+      { key: 'ISSUED', label: 'Đã xuất' }
+    ].forEach((t) => {
+      const b = el(doc, 'button', `ops-fin-seg-btn${mainTab === t.key ? ' is-active' : ''}`, t.label);
+      b.type = 'button';
+      b.setAttribute('data-vat-tab', t.key);
+      b.addEventListener('click', () => {
+        mainTab = t.key;
+        render();
+      });
+      segBar.appendChild(b);
+    });
+    wrap.appendChild(segBar);
 
+    // 2. 2-Column KPI Summary Cards (Mẫu 4: ĐỦ THÔNG TIN | THIẾU THÔNG TIN)
+    const kpi2 = el(doc, 'div', 'ops-fin-m-kpi-2');
+    const k1 = el(doc, 'button', 'ops-fin-m-kpi-card');
+    k1.type = 'button';
+    const k1Body = el(doc, 'div', '');
+    k1Body.append(
+      el(doc, 'div', 'ops-fin-m-kpi-lbl', 'ĐỦ THÔNG TIN'),
+      el(doc, 'div', 'ops-fin-m-kpi-val', `${readyCount} yêu cầu`)
+    );
+    k1.appendChild(k1Body);
+    k1.addEventListener('click', () => {
+      mainTab = 'PENDING';
+      subFilter = subFilter === 'READY' ? 'ALL' : 'READY';
+      render();
+    });
+
+    const k2 = el(doc, 'button', 'ops-fin-m-kpi-card');
+    k2.type = 'button';
+    const k2Body = el(doc, 'div', '');
+    k2Body.append(
+      el(doc, 'div', 'ops-fin-m-kpi-lbl', 'THIẾU THÔNG TIN'),
+      el(doc, 'div', 'ops-fin-m-kpi-val is-terracotta', `${missingCount} yêu cầu`)
+    );
+    k2.appendChild(k2Body);
+    k2.addEventListener('click', () => {
+      mainTab = 'PENDING';
+      subFilter = subFilter === 'MISSING' ? 'ALL' : 'MISSING';
+      render();
+    });
+    kpi2.append(k1, k2);
+    wrap.appendChild(kpi2);
+
+    // 3. Search + Filter Row (Mẫu 4)
+    const searchRow = el(doc, 'div', 'ops-fin-search-row');
+    const searchBox = el(doc, 'div', 'ops-fin-search-wrap');
+    searchBox.appendChild(createInvIconSvg(doc, 'search'));
     const searchInput = doc.createElement('input');
     searchInput.type = 'search';
-    searchInput.className = 'ops-input';
-    searchInput.style.width = '240px';
+    searchInput.className = 'ops-fin-search-input';
     searchInput.value = searchQuery;
-    searchInput.placeholder = 'Tìm mã đơn, MST, tên công ty, số HĐ...';
+    searchInput.placeholder = 'Tìm mã đơn, tên công ty, MST...';
     searchInput.addEventListener('input', () => {
       searchQuery = searchInput.value;
       render();
     });
-    head.appendChild(searchInput);
-    card.appendChild(head);
+    searchBox.appendChild(searchInput);
 
-    // Status tabs with counts
-    const counts = { ALL: requests.length, requested: 0, verified: 0, issued: 0, rejected: 0 };
-    for (const r of requests) {
-      const st = normalizeStatus(r.status);
-      counts[st] = (counts[st] || 0) + 1;
-    }
+    const filtBtn = el(doc, 'button', `ops-fin-filter-btn${filterOpen ? ' is-active' : ''}`);
+    filtBtn.type = 'button';
+    filtBtn.append(createInvIconSvg(doc, 'filter'), el(doc, 'span', '', 'Bộ lọc'));
+    filtBtn.addEventListener('click', () => {
+      filterOpen = !filterOpen;
+      render();
+    });
+    searchRow.append(searchBox, filtBtn);
+    wrap.appendChild(searchRow);
 
-    const tabs = el(doc, 'div', 'ops-tabs');
-    for (const t of STATUS_TABS) {
-      const btn = el(doc, 'button', `ops-tab-btn${activeTab === t.key ? ' is-active' : ''}`, `${t.label} (${counts[t.key] || 0})`);
-      btn.type = 'button';
-      btn.addEventListener('click', () => {
-        activeTab = t.key;
-        render();
+    if (filterOpen && mainTab === 'PENDING') {
+      const fRow = el(doc, 'div', 'ops-fin-pill-row');
+      [
+        { key: 'ALL', label: `Tất cả (${pendingReqs.length})` },
+        { key: 'READY', label: `Đủ thông tin (${readyCount})` },
+        { key: 'MISSING', label: `Thiếu thông tin (${missingCount})` },
+        { key: 'REJECTED', label: 'Từ chối' }
+      ].forEach((opt) => {
+        const pb = el(doc, 'button', `ops-fin-pill-btn${subFilter === opt.key ? ' is-active' : ''}`, opt.label);
+        pb.type = 'button';
+        pb.addEventListener('click', () => {
+          subFilter = opt.key;
+          render();
+        });
+        fRow.appendChild(pb);
       });
-      tabs.appendChild(btn);
+      wrap.appendChild(fRow);
     }
-    card.appendChild(tabs);
+
+    wrap.appendChild(el(doc, 'div', 'ops-fin-m1-sec-label', mainTab === 'ISSUED' ? 'HÓA ĐƠN ĐÃ PHÁT HÀNH' : 'YÊU CẦU XUẤT HÓA ĐƠN'));
 
     const q = searchQuery.trim().toLowerCase();
-    const filtered = requests.filter((r) => {
+    const baseList = mainTab === 'ISSUED' ? issuedReqs : pendingReqs;
+    const filtered = baseList.filter((r) => {
       const st = normalizeStatus(r.status);
-      if (activeTab !== 'ALL' && st !== activeTab) return false;
+      const missingFields = isInvoiceMissingInfo(r);
+      if (mainTab === 'PENDING') {
+        if (subFilter === 'READY' && (st === 'rejected' || missingFields.length > 0)) return false;
+        if (subFilter === 'MISSING' && (st === 'rejected' || missingFields.length === 0)) return false;
+        if (subFilter === 'REJECTED' && st !== 'rejected') return false;
+      }
       if (q) {
         const hay = `${r.orderCode || ''} ${r.taxCode || ''} ${r.companyName || ''} ${r.invoiceNumber || ''} ${r.buyerEmail || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -791,152 +898,152 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     });
 
     if (!filtered.length) {
-      card.appendChild(el(doc, 'p', 'ops-help', 'Chưa có yêu cầu hóa đơn nào khớp bộ lọc hiện tại.'));
-      return card;
+      wrap.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Chưa có yêu cầu hóa đơn nào khớp bộ lọc hiện tại.'));
+      return wrap;
     }
 
     const list = el(doc, 'div', 'ops-form-stack');
     for (const req of filtered) {
       const st = normalizeStatus(req.status);
-      const stMeta = STATUS_META[st] || STATUS_META.requested;
+      const missingFields = isInvoiceMissingInfo(req);
+      const isMissing = st !== 'issued' && st !== 'rejected' && missingFields.length > 0;
 
-      const item = el(doc, 'article', '');
-      item.style.border = '1px solid var(--ops-border, #E5E7EB)';
-      item.style.borderRadius = '12px';
-      item.style.padding = '12px';
-      item.style.background = '#FFFFFF';
-      item.style.display = 'flex';
-      item.style.flexDirection = 'column';
-      item.style.gap = '6px';
+      const item = el(doc, 'article', 'ops-fin-m-card');
+      item.setAttribute('data-vat-order', req.orderCode || '');
 
-      const top = el(doc, 'div', '');
-      top.style.display = 'flex';
-      top.style.alignItems = 'center';
-      top.style.justifyContent = 'space-between';
-      top.style.flexWrap = 'wrap';
-      top.style.gap = '8px';
+      const top = el(doc, 'div', 'ops-fin-m-card-top');
+      let pillLabel = 'CHỜ PHÁT HÀNH';
+      let pillTone = 'is-mint';
+      if (st === 'issued') {
+        pillLabel = req.invoiceNumber ? `ĐÃ XUẤT · ${req.invoiceNumber}` : 'ĐÃ XUẤT';
+        pillTone = 'is-mint';
+      } else if (st === 'rejected') {
+        pillLabel = 'TỪ CHỐI';
+        pillTone = 'is-peach';
+      } else if (isMissing) {
+        pillLabel = 'THIẾU THÔNG TIN';
+        pillTone = 'is-peach';
+      }
+      top.append(
+        el(doc, 'span', `ops-fin-pill-tag ${pillTone}`, pillLabel),
+        el(doc, 'span', 'ops-help', req.issuedDate ? `Xuất ${formatDateVi(req.issuedDate)}` : formatDateVi(req.createdAt || req.requestedAt))
+      );
+      item.appendChild(top);
 
-      const topLeft = el(doc, 'div', '');
-      topLeft.style.display = 'flex';
-      topLeft.style.alignItems = 'center';
-      topLeft.style.flexWrap = 'wrap';
-      topLeft.style.gap = '8px';
-
-      const codeBtn = el(doc, 'button', 'ops-kpi-edit-btn', req.orderCode || '—');
+      const codeBtn = el(doc, 'button', 'ops-fin-m-code-btn', req.orderCode || '—');
       codeBtn.type = 'button';
-      codeBtn.style.fontSize = '14px';
       codeBtn.addEventListener('click', () => {
         if (req.orderCode && typeof ctx.onOpenOrderDetail === 'function') {
           ctx.onOpenOrderDetail(req.orderCode);
         }
       });
+      item.appendChild(codeBtn);
 
-      const badge = el(doc, 'span', `ops-status-badge ${stMeta.badgeCls}`, stMeta.label);
-      topLeft.append(codeBtn, badge);
-
-      if (req.invoiceNumber) {
-        topLeft.appendChild(el(doc, 'span', 'ops-status-badge ops-status-confirmed', `Số HĐ: ${req.invoiceNumber}`));
-      }
-
-      const dateSpan = el(doc, 'span', 'ops-help', req.issuedDate ? `Xuất ngày ${formatDateVi(req.issuedDate)}` : `Yêu cầu: ${formatDateVi(req.createdAt || req.requestedAt)}`);
-      top.append(topLeft, dateSpan);
-      item.appendChild(top);
-
-      // Company details
-      const compTitle = el(doc, 'div', '', `${req.companyName || 'Chưa rõ tên công ty'}${req.taxCode ? ` · MST: ${req.taxCode}` : ''}`);
-      compTitle.style.fontWeight = '700';
-      compTitle.style.fontSize = '13.5px';
-      item.appendChild(compTitle);
-
-      if (req.companyAddress) {
-        item.appendChild(el(doc, 'div', 'ops-help', `Địa chỉ: ${req.companyAddress}`));
-      }
-
-      const metaParts = [];
-      if (req.buyerEmail) metaParts.push(`Email nhận HĐ: ${req.buyerEmail}`);
-      if (req.requestedByName || req.requestedBy) metaParts.push(`Người yêu cầu: ${req.requestedByName || req.requestedBy}`);
-      if (req.vatRateApplied !== undefined && req.vatRateApplied !== null && st === 'issued') {
-        metaParts.push(`VAT: ${req.vatRateApplied}%`);
-      }
-      if (metaParts.length) {
-        item.appendChild(el(doc, 'div', 'ops-help', metaParts.join(' \u00b7 ')));
-      }
+      const descText = isMissing
+        ? `Cần bổ sung ${missingFields.join(', ')}`
+        : (st === 'issued'
+            ? `${req.companyName || 'Công ty'}${req.taxCode ? ` · MST: ${req.taxCode}` : ''}`
+            : `Đã kiểm tên công ty, MST${req.buyerEmail ? ' và email nhận' : ''} · ${req.companyName || ''}`);
+      item.appendChild(el(doc, 'div', 'ops-fin-m-meta', descText));
 
       if (req.note) {
-        const noteCls = st === 'rejected' ? 'ops-alert ops-alert-red' : 'ops-help';
-        const noteEl = el(doc, 'div', noteCls, `${st === 'rejected' ? 'Lý do từ chối: ' : 'Ghi chú: '}${req.note}`);
-        if (st === 'rejected') noteEl.style.marginBottom = '0';
-        item.appendChild(noteEl);
+        item.appendChild(el(doc, 'div', 'ops-help', `${st === 'rejected' ? 'Lý do từ chối: ' : 'Ghi chú: '}${req.note}`));
       }
 
-      // Accountant actions
-      if (isAccountant) {
-        const actRow = el(doc, 'div', '');
-        actRow.style.display = 'flex';
-        actRow.style.flexWrap = 'wrap';
-        actRow.style.gap = '8px';
-        actRow.style.paddingTop = '6px';
-        actRow.style.borderTop = '1px dashed var(--ops-border, #E5E7EB)';
+      const foot = el(doc, 'div', 'ops-fin-m-card-foot');
+      const leftHint = st === 'issued'
+        ? `Hồ sơ 1-1: VAT-${req.orderCode || ''}`
+        : (isMissing ? 'Sales có thể bổ sung' : 'Yêu cầu duy nhất của đơn');
+      foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', leftHint));
 
+      const actWrap = el(doc, 'div', 'ops-fin-inline-flex');
+      const openBtn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', isMissing ? 'Xem hồ sơ' : 'Mở yêu cầu');
+      openBtn.type = 'button';
+      openBtn.addEventListener('click', () => {
+        formState.orderCode = String(req.orderCode || '').toUpperCase();
+        hydrateFormFromOrderVat(formState.orderCode);
+        formExpanded = true;
+        render();
+      });
+      actWrap.appendChild(openBtn);
+
+      if (isAccountant) {
         if (st === 'requested') {
-          const verifyBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Xác minh');
+          const verifyBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Xác minh');
           verifyBtn.type = 'button';
           verifyBtn.disabled = busy;
           verifyBtn.addEventListener('click', () => handleQuickVerify(req));
-          actRow.appendChild(verifyBtn);
+          actWrap.appendChild(verifyBtn);
         }
-
         if (st === 'requested' || st === 'verified') {
-          const issueBtn = el(doc, 'button', 'ops-btn ops-btn-primary ops-btn-sm', 'Cập nhật số hóa đơn');
+          const issueBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Xuất HĐ');
           issueBtn.type = 'button';
           issueBtn.disabled = busy;
           issueBtn.addEventListener('click', () => openAccountantActionModal(req, 'issued'));
-
           const rejectBtn = el(doc, 'button', 'ops-btn ops-btn-danger-soft ops-btn-sm', 'Từ chối');
           rejectBtn.type = 'button';
           rejectBtn.disabled = busy;
           rejectBtn.addEventListener('click', () => openAccountantActionModal(req, 'rejected'));
-
-          actRow.append(issueBtn, rejectBtn);
+          actWrap.append(issueBtn, rejectBtn);
         } else if (st === 'issued') {
-          const editBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Sửa số hóa đơn');
+          const editBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Sửa số HĐ');
           editBtn.type = 'button';
           editBtn.disabled = busy;
           editBtn.addEventListener('click', () => openAccountantActionModal(req, 'issued'));
-          actRow.appendChild(editBtn);
-        }
-
-        if (actRow.childNodes.length > 0) {
-          item.appendChild(actRow);
+          actWrap.appendChild(editBtn);
         }
       }
 
+      foot.appendChild(actWrap);
+      item.appendChild(foot);
       list.appendChild(item);
     }
 
-    card.appendChild(list);
-    return card;
+    wrap.appendChild(list);
+
+    // Bottom mint note card (Mẫu 4)
+    const mintBox = el(doc, 'div', 'ops-fin-mint-note');
+    mintBox.append(
+      el(doc, 'div', 'ops-fin-mint-note-title', 'Kế toán phát hành'),
+      el(doc, 'div', 'ops-fin-mint-note-desc', 'Hóa đơn đã xuất: Sales chỉ xem, không sửa dữ liệu.')
+    );
+    wrap.appendChild(mintBox);
+    return wrap;
   }
 
   function render() {
     if (destroyed) return;
     container.innerHTML = '';
 
-    const header = el(doc, 'div', 'ops-detail-header');
-    const topBar = el(doc, 'div', 'ops-detail-top-bar');
+    const head = el(doc, 'div', 'ops-fin-m1-head');
     const titleCol = el(doc, 'div', '');
-    titleCol.appendChild(el(doc, 'p', 'ops-eyebrow', 'KẾ TOÁN · HÓA ĐƠN VAT'));
-    titleCol.appendChild(el(doc, 'h1', 'ops-page-title', 'Yêu cầu Hóa đơn VAT & Tra cứu MST'));
-    titleCol.appendChild(el(doc, 'p', 'ops-page-sub', 'Đánh dấu đơn cần hóa đơn, tra cứu tự động Mã số thuế doanh nghiệp và theo dõi tiến độ xuất hóa đơn.'));
+    titleCol.append(
+      el(doc, 'h1', 'ops-fin-m1-title', 'Hóa đơn (VAT)'),
+      el(doc, 'p', 'ops-fin-m1-sub', 'Một hồ sơ của mỗi đơn, dù mở từ hai vị trí')
+    );
 
+    const actionsCol = el(doc, 'div', 'ops-fin-m1-head-actions');
+    const toggleFormBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', formExpanded ? 'Thu gọn form VAT' : '+ Yêu cầu xuất VAT');
+    toggleFormBtn.type = 'button';
+    toggleFormBtn.addEventListener('click', () => {
+      formExpanded = !formExpanded;
+      render();
+    });
     const refreshBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Làm mới');
     refreshBtn.type = 'button';
     refreshBtn.disabled = loading || busy;
     refreshBtn.addEventListener('click', () => loadAllData());
+    actionsCol.append(toggleFormBtn, refreshBtn);
 
-    topBar.append(titleCol, refreshBtn);
-    header.appendChild(topBar);
-    container.appendChild(header);
+    head.append(titleCol, actionsCol);
+    container.appendChild(head);
+
+    if (!isAccountant && (ctx.actor?.isSuperAdmin || ctx.actor?.isFounderViewer || ctx.actor?.isManager)) {
+      const ro = el(doc, 'div', 'ops-fin-readonly-strip');
+      ro.setAttribute('data-readonly-finance', 'true');
+      ro.append(createInvIconSvg(doc, 'lock'), el(doc, 'span', '', 'Chế độ Chỉ xem (chỉ Kế toán được xác minh/phát hành hóa đơn VAT)'));
+      container.appendChild(ro);
+    }
 
     if (loading) {
       container.appendChild(el(doc, 'div', 'ops-loading-box', 'Đang tải danh sách yêu cầu hóa đơn...'));
@@ -954,7 +1061,9 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       return;
     }
 
-    container.appendChild(buildRequestFormCard());
+    if (formExpanded) {
+      container.appendChild(buildRequestFormCard());
+    }
     container.appendChild(buildRequestsTableCard());
   }
 

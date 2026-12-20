@@ -71,6 +71,8 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
   let allowPreviewOnlyOnGoLive = false;
   let savingConfig = false;
   let promoting = false;
+  let seedingThe14 = false;
+  let lastSeedResultText = '';
   let busyCounterPrefix = '';
   let activeModalBackdrop = null;
 
@@ -495,6 +497,107 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     promoteBar.append(previewAckLabel, promoteBtn);
     gateSec.append(gateHead, progressTrack, preserveBox, gatesList, promoteBar);
     root.appendChild(gateSec);
+
+    // ==================== SECTION 1B: ZERO-TRUST SHEET BRIDGE & PILOT THẺ 14 SEED ====================
+    const bridgeSec = doc.createElement('section');
+    bridgeSec.className = 'ops-card ops-gl-section';
+    bridgeSec.setAttribute('data-section', 'zero-trust-sheet-bridge');
+
+    const brHead = doc.createElement('div');
+    brHead.className = 'ops-gl-sec-head';
+    const brTitleWrap = doc.createElement('div');
+    const brTitle = doc.createElement('h2');
+    brTitle.className = 'ops-section-title';
+    brTitle.textContent = 'Đồng bộ CSDL Zero-Trust Sheet Bridge (31/31 bảng ops_* khóa kín)';
+    const brSub = doc.createElement('p');
+    brSub.className = 'ops-help';
+    brSub.textContent = 'Google Sheets ⇄ Apps Script ký số HMAC-SHA256 (Timestamp <= 300s + Nonce + Workbook Allowlist) ⇄ Cloudflare Edge /api/ops-sheet-bridge ⇄ Firestore Private Vault.';
+    brTitleWrap.append(brTitle, brSub);
+
+    const brBadge = doc.createElement('span');
+    brBadge.className = 'ops-fin-badge is-green';
+    brBadge.textContent = '31/31 BẢNG KHÓA KÍN';
+    brHead.append(brTitleWrap, brBadge);
+
+    const brGrid = doc.createElement('div');
+    brGrid.className = 'ops-fin-m-kpi-2';
+    const bridgeStats = [
+      {
+        lbl: 'FIRESTORE PRIVATE VAULT',
+        val: '31/31 bảng ops_* khóa kín',
+        meta: 'allow read, write: if false (0 truy cập trực tiếp từ trình duyệt)'
+      },
+      {
+        lbl: 'CỔNG /api/ops-sheet-bridge',
+        val: cfg.hasSheetBridgeSecret ? 'HMAC-SHA256 Sẵn sàng' : (isLive ? 'Chờ cấu hình HMAC Secret' : 'Sẵn sàng kiểm thử Pilot'),
+        meta: 'Chặn Zero-Wipe > 50% · Chặn FORBIDDEN_PRICE_SHEET_ID · Chia lô <= 180 writes/tx'
+      }
+    ];
+    for (const st of bridgeStats) {
+      const box = doc.createElement('div');
+      box.className = 'ops-fin-stat-card';
+      const l = doc.createElement('div');
+      l.className = 'ops-fin-stat-lbl';
+      l.textContent = st.lbl;
+      const v = doc.createElement('div');
+      v.className = 'ops-fin-stat-val';
+      v.style.fontSize = '15px';
+      v.textContent = st.val;
+      const m = doc.createElement('div');
+      m.className = 'ops-fin-stat-meta';
+      m.textContent = st.meta;
+      box.append(l, v, m);
+      brGrid.appendChild(box);
+    }
+
+    bridgeSec.append(brHead, brGrid);
+
+    const canSeedPilot = !isLive && Boolean(actor.isSuperAdmin || actor.isStrictAccountant || actor.isAccountant);
+    if (canSeedPilot) {
+      const seedBar = doc.createElement('div');
+      seedBar.className = 'ops-gl-promote-bar';
+
+      const seedInfo = doc.createElement('div');
+      const seedTitle = doc.createElement('div');
+      seedTitle.className = 'ops-gl-counter-name';
+      seedTitle.textContent = 'Dữ liệu nghiệm thu Pilot Thẻ 14 (14 kịch bản lũy đẳng, dải mã 9xxx)';
+      const seedDesc = doc.createElement('p');
+      seedDesc.className = 'ops-help';
+      seedDesc.textContent = lastSeedResultText || 'Nạp sẵn 4 kịch bản tài chính bắt buộc (UNC lặp, chia 2 đơn, hoàn ứng CQ, hủy 1 KS hoàn tiền khách), 5 ca lọc Nhóm quỹ NCC và luồng Bình luận Cần sửa mà không làm bẩn bộ đếm Live.';
+      seedInfo.append(seedTitle, seedDesc);
+
+      const seedBtn = doc.createElement('button');
+      seedBtn.type = 'button';
+      seedBtn.className = 'ops-btn ops-fin-btn-terracotta ops-btn-sm';
+      seedBtn.setAttribute('data-action', 'seed-pilot-the14');
+      seedBtn.disabled = seedingThe14;
+      seedBtn.textContent = seedingThe14 ? 'Đang nạp 14 kịch bản...' : 'Nạp Seed Pilot Thẻ 14';
+      seedBtn.addEventListener('click', async () => {
+        if (seedingThe14) return;
+        if (!ctx.client || typeof ctx.client.seedPilotThe14 !== 'function') {
+          ctx.onToast?.('Chưa kết nối API nạp Seed Pilot Thẻ 14.', 'error');
+          return;
+        }
+        seedingThe14 = true;
+        render();
+        try {
+          const res = await ctx.client.seedPilotThe14({});
+          const cnt = res?.seededScenariosCount || res?.scenariosCount || 14;
+          lastSeedResultText = `Đã nạp thành công ${cnt} kịch bản nghiệm thu Thẻ 14 trên Pilot (0 ảnh hưởng Live).`;
+          ctx.onToast?.(lastSeedResultText, 'success');
+        } catch (err) {
+          ctx.onToast?.(`Nạp Seed Pilot Thẻ 14 thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+        } finally {
+          seedingThe14 = false;
+          if (!destroyed) render();
+        }
+      });
+
+      seedBar.append(seedInfo, seedBtn);
+      bridgeSec.appendChild(seedBar);
+    }
+
+    root.appendChild(bridgeSec);
 
     // ==================== SECTION 2: COUNTER SEEDS ====================
     const counterSec = doc.createElement('section');

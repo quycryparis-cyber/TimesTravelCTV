@@ -15,7 +15,49 @@ export const PENDING_REG_PROOF_KEY='tt_pending_reg_proof_v1';
 export const ROLEPLAY_ACTIVE_KEY='tt_roleplay_active';
 export const ROLEPLAY_NONCE_KEY='tt_roleplay_nonce';
 const ROLEPLAY_HANDOFF_KEY='tt_roleplay_handoff_v1';
+export const KLV_PENDING_TARGET_KEY='tt_klv_pending_target_v1';
+const KLV_TARGET_TTL_MS=30*60*1000;
 const REVOKED_QUICK_CODES=new Set(['MAIHAIDANG']);
+
+export function isKlvEntryRoute(){
+ try{
+  if(typeof document!=='undefined'&&document.documentElement?.dataset?.entry==='klv')return true;
+ }catch(_){}
+ return /^\/klv\/?$/i.test(String(globalThis.location?.pathname||''));
+}
+
+export function captureKlvTargetFromLocation(){
+ try{
+  const sp=new URLSearchParams(String(globalThis.location?.search||''));
+  const rawOrder=String(sp.get('order')||'').trim();
+  const rawComment=String(sp.get('comment')||'').trim();
+  const order=/^[A-Za-z0-9_-]{3,48}$/.test(rawOrder)?rawOrder.toUpperCase():'';
+  const comment=/^[A-Za-z0-9_-]{3,64}$/.test(rawComment)?rawComment:'';
+  const target={path:'/KLV',order,comment,ts:Date.now()};
+  globalThis.sessionStorage?.setItem(KLV_PENDING_TARGET_KEY,JSON.stringify(target));
+  return target;
+ }catch(_){
+  return {path:'/KLV',order:'',comment:'',ts:Date.now()};
+ }
+}
+
+function readPendingKlvTarget(){
+ try{
+  const raw=globalThis.sessionStorage?.getItem(KLV_PENDING_TARGET_KEY);
+  if(!raw)return null;
+  const parsed=JSON.parse(raw);
+  if(!parsed||parsed.path!=='/KLV')return null;
+  if(Number.isFinite(parsed.ts)&&Date.now()-parsed.ts>KLV_TARGET_TTL_MS){
+   globalThis.sessionStorage.removeItem(KLV_PENDING_TARGET_KEY);
+   return null;
+  }
+  return {
+   path:'/KLV',
+   order:/^[A-Za-z0-9_-]{3,48}$/.test(String(parsed.order||''))?String(parsed.order).toUpperCase():'',
+   comment:/^[A-Za-z0-9_-]{3,64}$/.test(String(parsed.comment||''))?String(parsed.comment):''
+  };
+ }catch(_){return null;}
+}
 
 export function isRoleplayTab(){
  try{
@@ -109,7 +151,7 @@ const allowedActions=['Mới nhận','Đang xử lý','Đã báo giá','Đã xá
 const ROLE_LABELS={ctv:'CTV',sales:'Sales',product_staff:'Phòng Sản phẩm',cskh:'CSKH',team_lead:'Trưởng nhóm',admin:'Quản trị viên',super_admin:'Quản trị viên tối cao'};
 const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ hoặc đã thu hồi.':e?.message==='REQUEST_NETWORK'?'Chưa kết nối được. Bấm thử lại, hệ thống giữ mã chống gửi trùng.':'Chưa xử lý được. Vui lòng kiểm tra thông tin hoặc hỏi Times.';
 let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false,gateUserInteracting=false;
-let activeGateTab='signin',lastAuthenticatedUid='',wasLastStateUnlocked=false;
+let activeGateTab='signin',lastAuthenticatedUid='',wasLastStateUnlocked=false,authBootDone=false;
 let lockedAccountHandlerRef=null,lockHandlingInProgress=false;
 let fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
 const sharedIdbCache=createCacheStore();
@@ -405,6 +447,29 @@ function savedAccessCode(){
 function syncGate(){
  const gate=$('tt-auth-gate');
  if(!gate)return;
+ const inKlv=isKlvEntryRoute();
+ if($('tt-klv-gate-banner'))$('tt-klv-gate-banner').hidden=!inKlv;
+ if(inKlv){
+  if($('tt-gate-pending-box'))$('tt-gate-pending-box').hidden=true;
+  const tabStripKlv=gate.querySelector('[role="tablist"]');
+  if(tabStripKlv)tabStripKlv.hidden=false;
+  const hasSignedUser=Boolean(client?.auth?.currentUser)&&!adminAccess.pendingVerify;
+  if(!authBootDone||hasSignedUser){
+   gate.hidden=true;
+   document.body.classList.add('auth-locked');
+  }else{
+   gate.hidden=false;
+   document.body.classList.add('auth-locked');
+   if(activeGateTab==='signup'||activeGateTab==='code'){
+    activeGateTab='signin';
+    for(const pid of ['tt-gate-signin','tt-gate-signup','tt-gate-code','tt-gate-admin']){
+     const p=$(pid);if(p)p.hidden=pid!=='tt-gate-signin';
+    }
+   }
+  }
+  if($('gate-demo-roles'))$('gate-demo-roles').hidden=!client?.isDemo;
+  return;
+ }
  const ap=computeApprovalState();
  const pendingBox=$('tt-gate-pending-box');
  const tabStrip=gate.querySelector('[role="tablist"]');
@@ -559,6 +624,8 @@ function state(){
  syncGate();
  document.dispatchEvent(new CustomEvent('times-firebase-user',{detail:{
   logged,
+  authBootDone,
+  isKlvEntry:isKlvEntryRoute(),
   uid:currentUid,
   email:adminAccess.email||String(client.auth?.currentUser?.email||'').toLowerCase(),
   isSuperAdmin:Boolean(adminAccess.isSuperAdmin),
@@ -753,9 +820,33 @@ async function triggerPush(statusId){
 
 export async function initP5(opts={}){
  initOpts=opts;readGuest=opts.readGuest??(()=>null);
+ authBootDone=false;
  const inRoleplay=detectAndPersistRoleplayFlag();
  if(opts.fsClient)fsAdminClient=opts.fsClient;
  if(inRoleplay)fsAdminClient.roleplay=true;
+
+ const pendingKlvBeforeBoot=!inRoleplay?readPendingKlvTarget():null;
+ const hasPendingGoogleRedirect=(()=>{try{return Boolean(globalThis.sessionStorage?.getItem('tt_google_mode'));}catch(_){return false;}})();
+ if(isKlvEntryRoute()){
+  try{if(typeof document!=='undefined'&&document.documentElement)document.documentElement.dataset.entry='klv';}catch(_){}
+  captureKlvTargetFromLocation();
+ }else if(pendingKlvBeforeBoot&&hasPendingGoogleRedirect){
+  try{
+   if(typeof document!=='undefined'&&document.documentElement)document.documentElement.dataset.entry='klv';
+   if(typeof globalThis.history?.replaceState==='function'){
+    const qs=new URLSearchParams();
+    if(pendingKlvBeforeBoot.order)qs.set('order',pendingKlvBeforeBoot.order);
+    if(pendingKlvBeforeBoot.comment)qs.set('comment',pendingKlvBeforeBoot.comment);
+    const qStr=qs.toString();
+    globalThis.history.replaceState(globalThis.history.state,'','/KLV'+(qStr?'?'+qStr:''));
+   }
+  }catch(_){}
+ }
+ if(isKlvEntryRoute()){
+  const gateEl=$('tt-auth-gate');
+  if(gateEl)gateEl.hidden=true;
+  setGateLoading(true,'Đang xác thực phiên Khu làm việc…');
+ }
 
  const rpBanner=$('tt-roleplay-banner');
  if(rpBanner)rpBanner.hidden=!inRoleplay;
@@ -1086,8 +1177,8 @@ export async function initP5(opts={}){
   }
  }
 
- // Optimistic instant session unlock ONLY if NOT in roleplay tab AND valid APPROVED hint exists
- const hint=!inRoleplay?readSessionHint():null;
+ // Optimistic instant session unlock ONLY if NOT in roleplay tab AND NOT in /KLV entry AND valid APPROVED hint exists
+ const hint=!inRoleplay&&!isKlvEntryRoute()?readSessionHint():null;
  if(hint&&!gateUserInteracting){
   const gate=$('tt-auth-gate');
   if(gate){gate.hidden=true;document.body.classList.remove('auth-locked');}
@@ -1173,6 +1264,10 @@ export async function initP5(opts={}){
    adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
   }
  }catch{}
+ authBootDone=true;
+ if(isKlvEntryRoute()&&!client.auth?.currentUser){
+  setGateLoading(false);
+ }
  state();
 
  const handleGoogleSignIn=async({adminOnly=false,remember=false,statusId='tt-gate-status'}={})=>{
@@ -1183,7 +1278,10 @@ export async function initP5(opts={}){
   say(statusId,'Đang mở cửa sổ chọn tài khoản Google (Gmail)…');
   setGateLoading(true,'Đang đăng nhập bằng Google (Gmail)…');
   try{
-   try{sessionStorage.setItem('tt_google_mode',adminOnly?'admin':'any');}catch(_){}
+   try{
+    sessionStorage.setItem('tt_google_mode',adminOnly?'admin':'any');
+    if(isKlvEntryRoute())captureKlvTargetFromLocation();
+   }catch(_){}
    const user=await client.signInWithGoogle({remember,role:adminOnly?'admin':'ctv'});
    if(!user)return; // Redirecting to Google
    try{sessionStorage.removeItem('tt_google_mode');}catch(_){}
@@ -1232,6 +1330,11 @@ export async function initP5(opts={}){
     opsRoot.hidden=true;
     try{opsRoot.replaceChildren();}catch(_){}
    }
+   if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
+   try{
+    globalThis.sessionStorage?.removeItem(KLV_PENDING_TARGET_KEY);
+    globalThis.sessionStorage?.removeItem('tt_ops_pilot_persona');
+   }catch(_){}
    clearSignupOtpFlow({hideBox:true});
    const rp=isRoleplayTab();
    if(!rp){
@@ -1261,6 +1364,8 @@ export async function initP5(opts={}){
 
  const performFullLogout=async()=>{
   clearSignupOtpFlow({hideBox:true});
+  if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
+  try{globalThis.sessionStorage?.removeItem('tt_ops_pilot_persona');}catch(_){}
   const rp=isRoleplayTab();
   if(!rp){
    clearSessionHint();

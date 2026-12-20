@@ -14,6 +14,9 @@ import {
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
   OPS_ORDER_TYPES,
+  buildCommentDocId,
+  buildSenderHistoryDocId,
+  buildVatDocId,
   cleanOpsDocId,
   encodeOrderIndexEntry,
   getVnDateParts,
@@ -21,11 +24,16 @@ import {
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
+  ACCOUNT_GROUPS,
+  BUSINESS_CATEGORIES,
+  EXTENDED_VOUCHER_TYPES,
   OPEX_GROUPS,
   OPEX_GROUP_LABELS,
   VOUCHER_SCOPES,
   VOUCHER_TYPES,
-  evaluateGoLive7Gates
+  computeFundLedgerDelta,
+  evaluateGoLive7Gates,
+  normalizeCommissionPolicyPayload
 } from '../_lib/opsFinanceSchema.js';
 import {
   SUPER_ADMIN_EMAIL,
@@ -45,7 +53,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
     Vary: 'Origin'
   };
 }
@@ -143,6 +151,16 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
   }, 200, corsHeaders);
 }
 
+function resolveOrderVnBookingInfo(order, nowIso, forceRealign = false) {
+  if (!forceRealign && /^\d{4}-\d{2}-\d{2}$/.test(String(order?.bookedDate || ''))) {
+    const bookedDate = String(order.bookedDate).slice(0, 10);
+    return { bookedDate, ym: bookedDate.slice(0, 7).replace('-', '') };
+  }
+  const ts = Date.parse(order?.bookedAt || order?.createdAt || nowIso);
+  const vn = getVnDateParts(Number.isFinite(ts) ? ts : Date.now());
+  return { bookedDate: vn.isoDate, ym: vn.ym.replace('-', '') };
+}
+
 async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsHeaders) {
   if (!actor.isSuperAdmin && !actor.isManager) {
     return jsonResponse(
@@ -156,6 +174,7 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const realignTimezoneGmt7 = body?.realignTimezoneGmt7 === true;
 
   const pageSize = Math.min(300, Math.max(10, Math.floor(Number(body?.pageSize) || 200)));
   // Keep subrequest count safely under Cloudflare Workers 50-subrequest limit:
@@ -208,14 +227,18 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
     const manifestName = fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, manifestId);
     const activeNames = activeBucketIds.map((id) => fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, id));
 
-    // Pre-collect known month shards from orders so we can batch-read when merging
+    // Pre-collect known month shards strictly using Vietnam GMT+7 (Asia/Ho_Chi_Minh)
     const preKnownMonthShards = new Set();
     for (const o of matchedOrders) {
-      if (o.indexMonthShard && String(o.indexMonthShard).startsWith(`${targetEnv}_m_`)) {
-        preKnownMonthShards.add(String(o.indexMonthShard));
-      } else {
-        const ym = String(o.createdAt || nowIso).slice(0, 7).replace('-', '');
-        if (/^\d{6}$/.test(ym)) preKnownMonthShards.add(`${targetEnv}_m_${ym}_p1`);
+      const { ym } = resolveOrderVnBookingInfo(o, nowIso, realignTimezoneGmt7);
+      const pinnedShard = o.indexMonthShard && String(o.indexMonthShard).startsWith(`${targetEnv}_m_`)
+        ? String(o.indexMonthShard)
+        : '';
+      const pinnedMatchesYm = pinnedShard && pinnedShard.startsWith(`${targetEnv}_m_${ym}_`);
+      if (pinnedShard && (!realignTimezoneGmt7 || pinnedMatchesYm)) {
+        preKnownMonthShards.add(pinnedShard);
+      } else if (/^\d{6}$/.test(ym)) {
+        preKnownMonthShards.add(`${targetEnv}_m_${ym}_p1`);
       }
     }
 
@@ -253,14 +276,17 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
     }
 
     let indexedCount = 0;
+    let realignedCount = 0;
+    let excludedDeletedCount = 0;
     for (const o of matchedOrders) {
       const orderCode = o.orderCode;
-      const ymRaw = String(o.createdAt || nowIso).slice(0, 7).replace('-', '');
-      const ym = /^\d{6}$/.test(ymRaw) ? ymRaw : nowIso.slice(0, 7).replace('-', '');
+      const { bookedDate, ym } = resolveOrderVnBookingInfo(o, nowIso, realignTimezoneGmt7);
 
-      let monthShard = o.indexMonthShard && String(o.indexMonthShard).startsWith(`${targetEnv}_m_`)
+      const pinnedShard = o.indexMonthShard && String(o.indexMonthShard).startsWith(`${targetEnv}_m_`)
         ? String(o.indexMonthShard)
         : '';
+      const pinnedMatchesYm = pinnedShard && pinnedShard.startsWith(`${targetEnv}_m_${ym}_`);
+      let monthShard = (pinnedShard && (!realignTimezoneGmt7 || pinnedMatchesYm)) ? pinnedShard : '';
 
       if (!monthShard) {
         let part = Math.max(1, Number(monthParts[ym]?.activePart) || 1);
@@ -274,8 +300,24 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
         monthShard = candidateId;
       }
 
+      const normalizedOrder = {
+        ...o,
+        bookedDate,
+        indexMonthShard: monthShard
+      };
+
+      if (realignTimezoneGmt7 && (o.bookedDate !== bookedDate || o.indexMonthShard !== monthShard)) {
+        tx.set(
+          OPS_COLLECTIONS.ORDERS,
+          orderCode,
+          { bookedDate, indexMonthShard: monthShard, updatedAt: nowIso },
+          { updateMask: ['bookedDate', 'indexMonthShard', 'updatedAt'] }
+        );
+        realignedCount += 1;
+      }
+
       if (!monthShardMap.has(monthShard)) monthShardMap.set(monthShard, {});
-      const encoded = encodeOrderIndexEntry(o);
+      const encoded = encodeOrderIndexEntry(normalizedOrder);
       const mEntries = monthShardMap.get(monthShard);
       mEntries[orderCode] = encoded;
 
@@ -291,12 +333,14 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
       const activeBucket = o.indexActiveBucket && activeMap.has(o.indexActiveBucket)
         ? o.indexActiveBucket
         : `${targetEnv}_active_${hashOrderCode(orderCode)}`;
-      const isArchived = o.isLocked === true && (
+      const isDeleted = o.isDeleted === true || o.status === 'deleted';
+      const isArchived = isDeleted || (o.isLocked === true && (
         o.status === OPS_ITEM_STATUSES.COMPLETED || o.status === OPS_ITEM_STATUSES.CANCELLED
-      );
+      ));
       const bEntries = activeMap.get(activeBucket);
       if (isArchived) {
         delete bEntries[orderCode];
+        if (isDeleted) excludedDeletedCount += 1;
       } else {
         bEntries[orderCode] = encoded;
       }
@@ -338,6 +382,7 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
       dataEnv: targetEnv,
       monthParts,
       totalOrders,
+      realignedTimezoneGmt7: realignTimezoneGmt7,
       lastRebuiltAt: nowIso,
       lastRebuiltBy: actor.email,
       updatedAt: nowIso
@@ -356,10 +401,19 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
       entityType: 'order_index',
       entityId: manifestId,
       dataEnv: targetEnv,
-      detail: { scannedOrders, indexedCount, pagesRead, shardsUpdated, hasMore }
+      detail: {
+        scannedOrders,
+        indexedCount,
+        realignedCount,
+        excludedDeletedCount,
+        realignTimezoneGmt7,
+        pagesRead,
+        shardsUpdated,
+        hasMore
+      }
     });
 
-    return { indexedCount, shardsUpdated, manifest: manifestOut, rev };
+    return { indexedCount, realignedCount, excludedDeletedCount, shardsUpdated, manifest: manifestOut, rev };
   }, { fetcher });
 
   return jsonResponse({
@@ -370,6 +424,8 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
     pagesRead,
     scannedOrders,
     indexedOrders: txResult.indexedCount,
+    realignedCount: txResult.realignedCount,
+    excludedDeletedCount: txResult.excludedDeletedCount,
     shardsUpdated: txResult.shardsUpdated,
     manifest: txResult.manifest,
     indexRev: txResult.rev
@@ -1207,6 +1263,1318 @@ async function handleSeedPilotV684Demo(env, saToken, actor, fetcher, corsHeaders
   }, 200, corsHeaders);
 }
 
+/**
+ * v6.8.5: Idempotent 14-scenario Pilot Seeder (`seed_pilot_the14`).
+ * - Hard Pilot Firewall: returns 403 PILOT_FIREWALL_BLOCKED if activeDataEnv !== 'pilot'
+ * - Allowed: isSuperAdmin || isStrictAccountant
+ * - Deterministic 9xxx IDs written directly via tx.set (0 calls to nextOpsCounterInTx, 0 duplicate docs across 2-10 runs, < 16 subrequests)
+ */
+async function handleSeedPilotThe14(env, saToken, actor, fetcher, corsHeaders) {
+  const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher);
+  if (sysCfg.activeDataEnv !== 'pilot') {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'PILOT_FIREWALL_BLOCKED',
+        message: 'Chi cho phep chay seed_pilot_the14 khi moi truong du lieu la Pilot.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  if (!actor.isSuperAdmin && !actor.isStrictAccountant) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FORBIDDEN',
+        message: 'Chi SuperAdmin hoac Ke toan nghiep vu moi duoc chay seed_pilot_the14.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const dataEnv = 'pilot';
+  const targetYm = '202701';
+  const monthShardId = `${dataEnv}_m_${targetYm}_p1`;
+  const manifestId = `${dataEnv}_manifest`;
+
+  // 1. 5 Suppliers (KS9001..KS9005) & 5 Facilities (fac_pilot_9001..9005):
+  //    Covers 4 Email NCC cases + 5 Fund Group cases
+  const supplierSpecs = [
+    {
+      supplierCode: 'KS9001',
+      facilityId: 'fac_pilot_9001',
+      supplierName: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      region: 'Đà Nẵng',
+      serviceType: 'hotel',
+      bookingEmail: 'booking.ks9001@pilot.timestravel.test',
+      bookingCcEmails: ['sales.ks9001@pilot.timestravel.test', 'ops.ks9001@pilot.timestravel.test'],
+      invalidCcEmails: [],
+      emailStatus: 'Đã xác minh',
+      emailVerified: true,
+      fundGroups: ['COMMIT_VOUCHER'],
+      hasCommitContract: true,
+      hasAllotmentPool: false,
+      allotmentRemaining: null,
+      ambiguousFundSync: false,
+      scenarioTag: 'email_1to_multicc_and_fund_commit_only'
+    },
+    {
+      supplierCode: 'KS9002',
+      facilityId: 'fac_pilot_9002',
+      supplierName: 'Resort Hoàng Hôn Pilot',
+      region: 'Phú Quốc',
+      serviceType: 'hotel',
+      bookingEmail: 'booking.ks9002@pilot.timestravel.test',
+      bookingCcEmails: ['rsvn.ks9002@pilot.timestravel.test'],
+      invalidCcEmails: ['sai-dinh-dang-cc'],
+      duplicateCcRemovedCount: 1,
+      emailStatus: 'Đã xác minh',
+      emailVerified: true,
+      fundGroups: ['QUY_OM'],
+      hasCommitContract: false,
+      hasAllotmentPool: true,
+      allotmentRemaining: 0,
+      ambiguousFundSync: false,
+      scenarioTag: 'email_dup_invalid_cc_and_fund_quyom_zero_remaining'
+    },
+    {
+      supplierCode: 'KS9003',
+      facilityId: 'fac_pilot_9003',
+      supplierName: 'Khách Sạn Đồi Thông Pilot',
+      region: 'Đà Lạt',
+      serviceType: 'hotel',
+      bookingEmail: '',
+      bookingCcEmails: ['cc.ks9003@pilot.timestravel.test'],
+      invalidCcEmails: [],
+      emailStatus: 'Chưa xác minh',
+      emailVerified: false,
+      fundGroups: ['COMMIT_VOUCHER', 'QUY_OM'],
+      hasCommitContract: true,
+      hasAllotmentPool: true,
+      allotmentRemaining: 12,
+      ambiguousFundSync: false,
+      scenarioTag: 'email_missing_to_and_fund_both_groups'
+    },
+    {
+      supplierCode: 'KS9004',
+      facilityId: 'fac_pilot_9004',
+      supplierName: 'Khách Sạn Biển Xanh Pilot',
+      region: 'Nha Trang',
+      serviceType: 'hotel',
+      bookingEmail: 'nhatrang.bienxanh@pilot.timestravel.test',
+      bookingCcEmails: [],
+      invalidCcEmails: [],
+      emailStatus: 'Đã xác minh',
+      emailVerified: true,
+      fundGroups: [],
+      hasCommitContract: false,
+      hasAllotmentPool: false,
+      allotmentRemaining: null,
+      ambiguousFundSync: false,
+      scenarioTag: 'email_duplicate_name_pair_a_and_fund_none'
+    },
+    {
+      supplierCode: 'KS9005',
+      facilityId: 'fac_pilot_9005',
+      supplierName: 'Khách Sạn Biển Xanh Pilot',
+      region: 'Quy Nhơn',
+      serviceType: 'hotel',
+      bookingEmail: 'quynhon.bienxanh@pilot.timestravel.test',
+      bookingCcEmails: [],
+      invalidCcEmails: [],
+      emailStatus: 'Chưa xác minh',
+      emailVerified: false,
+      fundGroups: [],
+      hasCommitContract: false,
+      hasAllotmentPool: false,
+      allotmentRemaining: null,
+      ambiguousFundSync: true,
+      syncStatus: 'pending_review',
+      scenarioTag: 'email_duplicate_name_pair_b_and_fund_pending_review'
+    }
+  ];
+
+  // 2. 6 Orders (TIMESBK9126..TIMESBK9626) + Items:
+  //    Covers GMT+7 boundary (2026-12-31T18:30:00.000Z -> 2027-01-01), 2 KS / 2 CODE on 1 row,
+  //    1 GD split 2 orders (7,120,000), locked order with comments, cancel 1 KS refund (10M -> 3M refund),
+  //    missing NET ("Cho NET") + VAT request, and other Sales order (RBAC isolation) + CASH mask.
+  const orderItems = [
+    {
+      itemId: 'item_pilot_9126_1',
+      orderCode: 'TIMESBK9126',
+      dataEnv,
+      serviceType: 'hotel',
+      supplierCode: 'KS9001',
+      supplierName: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      title: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      checkIn: '2027-01-15',
+      checkOut: '2027-01-17',
+      nights: 2,
+      roomsCount: 1,
+      totalRooms: 1,
+      totalRoomNights: 2,
+      roomLines: [{ label: 'Deluxe Ocean', roomName: 'Deluxe Ocean', qty: 1, nights: 2, unitNet: 2500000, netStatus: 'set', lineTotal: 5000000 }],
+      surcharges: [],
+      itemNetTotal: 5000000,
+      netMissingCount: 0,
+      supplierCodeRef: 'CONF-KS9001-A',
+      itemStatus: OPS_ITEM_STATUSES.CONFIRMED,
+      isPilotThe14Seed: true,
+      createdAt: '2026-12-31T18:30:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      itemId: 'item_pilot_9126_2',
+      orderCode: 'TIMESBK9126',
+      dataEnv,
+      serviceType: 'hotel',
+      supplierCode: 'KS9002',
+      supplierName: 'Resort Hoàng Hôn Pilot',
+      title: 'Resort Hoàng Hôn Pilot',
+      checkIn: '2027-01-17',
+      checkOut: '2027-01-19',
+      nights: 2,
+      roomsCount: 1,
+      totalRooms: 1,
+      totalRoomNights: 2,
+      roomLines: [{ label: 'Garden Villa', roomName: 'Garden Villa', qty: 1, nights: 2, unitNet: 2250000, netStatus: 'set', lineTotal: 4500000 }],
+      surcharges: [],
+      itemNetTotal: 4500000,
+      netMissingCount: 0,
+      supplierCodeRef: 'CONF-KS9002-B',
+      itemStatus: OPS_ITEM_STATUSES.CONFIRMED,
+      isPilotThe14Seed: true,
+      createdAt: '2026-12-31T18:30:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      itemId: 'item_pilot_9226_1',
+      orderCode: 'TIMESBK9226',
+      dataEnv,
+      serviceType: 'hotel',
+      supplierCode: 'KS9001',
+      supplierName: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      title: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      checkIn: '2027-01-18',
+      checkOut: '2027-01-19',
+      nights: 1,
+      roomsCount: 1,
+      totalRooms: 1,
+      totalRoomNights: 1,
+      roomLines: [{ label: 'Superior', roomName: 'Superior', qty: 1, nights: 1, unitNet: 3500000, netStatus: 'set', lineTotal: 3500000 }],
+      surcharges: [],
+      itemNetTotal: 3500000,
+      netMissingCount: 0,
+      supplierCodeRef: 'CONF-9226',
+      itemStatus: OPS_ITEM_STATUSES.CONFIRMED,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-05T03:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      itemId: 'item_pilot_9326_1',
+      orderCode: 'TIMESBK9326',
+      dataEnv,
+      serviceType: 'hotel',
+      supplierCode: 'KS9002',
+      supplierName: 'Resort Hoàng Hôn Pilot',
+      title: 'Resort Hoàng Hôn Pilot',
+      checkIn: '2027-01-19',
+      checkOut: '2027-01-20',
+      nights: 1,
+      roomsCount: 1,
+      totalRooms: 1,
+      totalRoomNights: 1,
+      roomLines: [{ label: 'Deluxe', roomName: 'Deluxe', qty: 1, nights: 1, unitNet: 2400000, netStatus: 'set', lineTotal: 2400000 }],
+      surcharges: [],
+      itemNetTotal: 2400000,
+      netMissingCount: 0,
+      supplierCodeRef: 'CONF-9326',
+      itemStatus: OPS_ITEM_STATUSES.CONFIRMED,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-06T03:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      itemId: 'item_pilot_9426_1',
+      orderCode: 'TIMESBK9426',
+      dataEnv,
+      serviceType: 'hotel',
+      supplierCode: 'KS9001',
+      supplierName: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      title: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      checkIn: '2027-01-20',
+      checkOut: '2027-01-22',
+      nights: 2,
+      roomsCount: 1,
+      totalRooms: 1,
+      totalRoomNights: 2,
+      roomLines: [{ label: 'Deluxe Ocean', roomName: 'Deluxe Ocean', qty: 1, nights: 2, unitNet: 2750000, netStatus: 'set', lineTotal: 5500000 }],
+      surcharges: [],
+      itemNetTotal: 5500000,
+      netMissingCount: 0,
+      supplierCodeRef: 'CONF-9426-KEEP',
+      itemStatus: OPS_ITEM_STATUSES.CONFIRMED,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-10T04:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      itemId: 'item_pilot_9426_2',
+      orderCode: 'TIMESBK9426',
+      dataEnv,
+      serviceType: 'hotel',
+      supplierCode: 'KS9003',
+      supplierName: 'Khách Sạn Đồi Thông Pilot',
+      title: 'Khách Sạn Đồi Thông Pilot',
+      checkIn: '2027-01-25',
+      checkOut: '2027-01-26',
+      nights: 1,
+      roomsCount: 1,
+      totalRooms: 1,
+      totalRoomNights: 1,
+      roomLines: [{ label: 'Pine Suite', roomName: 'Pine Suite', qty: 1, nights: 1, unitNet: 2500000, netStatus: 'set', lineTotal: 2500000 }],
+      surcharges: [],
+      itemNetTotal: 2500000,
+      netMissingCount: 0,
+      supplierCancelFeeVnd: 0,
+      supplierCodeRef: 'CONF-9426-CXL',
+      itemStatus: OPS_ITEM_STATUSES.CANCELLED,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-10T04:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      itemId: 'item_pilot_9526_1',
+      orderCode: 'TIMESBK9526',
+      dataEnv,
+      serviceType: 'hotel',
+      supplierCode: 'KS9004',
+      supplierName: 'Khách Sạn Biển Xanh Pilot',
+      title: 'Khách Sạn Biển Xanh Pilot',
+      checkIn: '2027-01-22',
+      checkOut: '2027-01-24',
+      nights: 2,
+      roomsCount: 1,
+      totalRooms: 1,
+      totalRoomNights: 2,
+      roomLines: [{ label: 'Ocean View', roomName: 'Ocean View', qty: 1, nights: 2, unitNet: null, netStatus: 'missing', lineTotal: null }],
+      surcharges: [],
+      itemNetTotal: 0,
+      netMissingCount: 1,
+      missingLines: ['Khách Sạn Biển Xanh Pilot · Ocean View'],
+      supplierCodeRef: 'CONF-9526',
+      itemStatus: OPS_ITEM_STATUSES.CONFIRMED,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-12T05:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      itemId: 'item_pilot_9626_1',
+      orderCode: 'TIMESBK9626',
+      dataEnv,
+      serviceType: 'hotel',
+      supplierCode: 'KS9001',
+      supplierName: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      title: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      checkIn: '2027-01-24',
+      checkOut: '2027-01-25',
+      nights: 1,
+      roomsCount: 1,
+      totalRooms: 1,
+      totalRoomNights: 1,
+      roomLines: [{ label: 'Standard', roomName: 'Standard', qty: 1, nights: 1, unitNet: 4000000, netStatus: 'set', lineTotal: 4000000 }],
+      surcharges: [],
+      itemNetTotal: 4000000,
+      netMissingCount: 0,
+      supplierCodeRef: 'CONF-9626',
+      itemStatus: OPS_ITEM_STATUSES.CONFIRMED,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-14T06:00:00.000Z',
+      updatedAt: nowIso
+    }
+  ];
+
+  const orders = [
+    {
+      orderCode: 'TIMESBK9126',
+      orderType: OPS_ORDER_TYPES.BOOKING,
+      dataEnv,
+      status: OPS_ITEM_STATUSES.CONFIRMED,
+      guestRepName: 'Nguyễn Minh Khang (Pilot 2 KS)',
+      guestPhone: '0905119126',
+      guestEmail: 'khang.9126@pilot.timestravel.test',
+      ctvName: 'CTV Pilot 01',
+      salesEmail: 'sales06@timestravel.vn',
+      salesName: 'Phùng Đức Toàn',
+      salesStaffId: 'NV001',
+      branch: 'Đà Nẵng',
+      branchCode: 'VPĐN',
+      primaryServiceName: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      primarySupplierCodeRef: 'CONF-KS9001-A',
+      itemIds: ['item_pilot_9126_1', 'item_pilot_9126_2'],
+      itemCount: 2,
+      bookedAt: '2026-12-31T18:30:00.000Z',
+      bookedDate: '2027-01-01',
+      checkIn: '2027-01-15',
+      checkOut: '2027-01-19',
+      activeHotelCheckIns: ['2027-01-15', '2027-01-17'],
+      cancelledHotelCheckIns: [],
+      totalRooms: 2,
+      totalRoomNights: 4,
+      totalReceivable: 12000000,
+      actualReceived: 5000000,
+      customerRefundPaid: 0,
+      netCustomerReceived: 5000000,
+      remainingReceivable: 7000000,
+      customerRefundRequired: 0,
+      customerRefundRemaining: 0,
+      totalNet: 9500000,
+      totalPayable: 9500000,
+      actualPaid: 4000000,
+      confirmedAccountMask: 9,
+      netMissingCount: 0,
+      hasCompleteNet: true,
+      orderProfit: 2500000,
+      editRequestState: 'open',
+      isLocked: false,
+      commissionStatus: 'pending',
+      loyaltySyncState: 'NONE',
+      indexMonthShard: monthShardId,
+      indexActiveBucket: `${dataEnv}_active_${hashOrderCode('TIMESBK9126')}`,
+      isPilotThe14Seed: true,
+      createdAt: '2026-12-31T18:30:00.000Z',
+      createdBy: actor.email,
+      updatedAt: nowIso
+    },
+    {
+      orderCode: 'TIMESBK9226',
+      orderType: OPS_ORDER_TYPES.BOOKING,
+      dataEnv,
+      status: OPS_ITEM_STATUSES.COMPLETED,
+      guestRepName: 'Trần Lan Chi (Tách GD 7.12M - Đơn 1)',
+      guestPhone: '0905119226',
+      salesEmail: 'sales06@timestravel.vn',
+      salesName: 'Phùng Đức Toàn',
+      salesStaffId: 'NV001',
+      branch: 'Đà Nẵng',
+      branchCode: 'VPĐN',
+      primaryServiceName: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      primarySupplierCodeRef: 'CONF-9226',
+      itemIds: ['item_pilot_9226_1'],
+      itemCount: 1,
+      bookedAt: '2027-01-05T03:00:00.000Z',
+      bookedDate: '2027-01-05',
+      checkIn: '2027-01-18',
+      checkOut: '2027-01-19',
+      activeHotelCheckIns: ['2027-01-18'],
+      cancelledHotelCheckIns: [],
+      totalRooms: 1,
+      totalRoomNights: 1,
+      totalReceivable: 4120000,
+      actualReceived: 4120000,
+      customerRefundPaid: 0,
+      netCustomerReceived: 4120000,
+      remainingReceivable: 0,
+      customerRefundRequired: 0,
+      customerRefundRemaining: 0,
+      totalNet: 3500000,
+      totalPayable: 3500000,
+      actualPaid: 0,
+      confirmedAccountMask: 1,
+      netMissingCount: 0,
+      hasCompleteNet: true,
+      orderProfit: 620000,
+      isLocked: false,
+      commissionStatus: 'pending',
+      loyaltySyncState: 'NONE',
+      indexMonthShard: monthShardId,
+      indexActiveBucket: `${dataEnv}_active_${hashOrderCode('TIMESBK9226')}`,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-05T03:00:00.000Z',
+      createdBy: actor.email,
+      updatedAt: nowIso
+    },
+    {
+      orderCode: 'TIMESBK9326',
+      orderType: OPS_ORDER_TYPES.BOOKING,
+      dataEnv,
+      status: OPS_ITEM_STATUSES.COMPLETED,
+      guestRepName: 'Lê Quang Huy (Tách GD 7.12M - Đơn 2 Khóa)',
+      guestPhone: '0905119326',
+      salesEmail: 'sales06@timestravel.vn',
+      salesName: 'Phùng Đức Toàn',
+      salesStaffId: 'NV001',
+      branch: 'Đà Nẵng',
+      branchCode: 'VPĐN',
+      primaryServiceName: 'Resort Hoàng Hôn Pilot',
+      primarySupplierCodeRef: 'CONF-9326',
+      itemIds: ['item_pilot_9326_1'],
+      itemCount: 1,
+      bookedAt: '2027-01-06T03:00:00.000Z',
+      bookedDate: '2027-01-06',
+      checkIn: '2027-01-19',
+      checkOut: '2027-01-20',
+      activeHotelCheckIns: ['2027-01-19'],
+      cancelledHotelCheckIns: [],
+      totalRooms: 1,
+      totalRoomNights: 1,
+      totalReceivable: 3000000,
+      actualReceived: 3000000,
+      customerRefundPaid: 0,
+      netCustomerReceived: 3000000,
+      remainingReceivable: 0,
+      customerRefundRequired: 0,
+      customerRefundRemaining: 0,
+      totalNet: 2400000,
+      totalPayable: 2400000,
+      actualPaid: 2400000,
+      confirmedAccountMask: 9,
+      netMissingCount: 0,
+      hasCompleteNet: true,
+      orderProfit: 600000,
+      isLocked: true,
+      lockedBy: actor.email,
+      lockedAt: nowIso,
+      commissionStatus: 'approved',
+      loyaltySyncState: 'NONE',
+      indexMonthShard: monthShardId,
+      indexActiveBucket: `${dataEnv}_active_${hashOrderCode('TIMESBK9326')}`,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-06T03:00:00.000Z',
+      createdBy: actor.email,
+      updatedAt: nowIso
+    },
+    {
+      orderCode: 'TIMESBK9426',
+      orderType: OPS_ORDER_TYPES.BOOKING,
+      dataEnv,
+      status: OPS_ITEM_STATUSES.CONFIRMED,
+      guestRepName: 'Phạm Thu Hà (Hủy 1/2 KS - Hoàn 3M)',
+      guestPhone: '0905119426',
+      salesEmail: 'sales06@timestravel.vn',
+      salesName: 'Phùng Đức Toàn',
+      salesStaffId: 'NV001',
+      branch: 'Đà Nẵng',
+      branchCode: 'VPĐN',
+      primaryServiceName: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      primarySupplierCodeRef: 'CONF-9426-KEEP',
+      itemIds: ['item_pilot_9426_1', 'item_pilot_9426_2'],
+      itemCount: 2,
+      bookedAt: '2027-01-10T04:00:00.000Z',
+      bookedDate: '2027-01-10',
+      checkIn: '2027-01-20',
+      checkOut: '2027-01-22',
+      activeHotelCheckIns: ['2027-01-20'],
+      cancelledHotelCheckIns: ['2027-01-25'],
+      totalRooms: 1,
+      totalRoomNights: 2,
+      totalReceivable: 7000000,
+      actualReceived: 10000000,
+      customerRefundPaid: 0,
+      netCustomerReceived: 10000000,
+      remainingReceivable: 0,
+      customerRefundRequired: 3000000,
+      customerRefundRemaining: 3000000,
+      totalNet: 5500000,
+      totalPayable: 5500000,
+      actualPaid: 0,
+      confirmedAccountMask: 2,
+      netMissingCount: 0,
+      hasCompleteNet: true,
+      orderProfit: 1500000,
+      isLocked: false,
+      commissionStatus: 'pending',
+      loyaltySyncState: 'NONE',
+      indexMonthShard: monthShardId,
+      indexActiveBucket: `${dataEnv}_active_${hashOrderCode('TIMESBK9426')}`,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-10T04:00:00.000Z',
+      createdBy: actor.email,
+      updatedAt: nowIso
+    },
+    {
+      orderCode: 'TIMESBK9526',
+      orderType: OPS_ORDER_TYPES.BOOKING,
+      dataEnv,
+      status: OPS_ITEM_STATUSES.CONFIRMED,
+      guestRepName: 'Hoàng Gia Bảo (Chờ NET + VAT)',
+      guestPhone: '0905119526',
+      salesEmail: 'sales06@timestravel.vn',
+      salesName: 'Phùng Đức Toàn',
+      salesStaffId: 'NV001',
+      branch: 'Đà Nẵng',
+      branchCode: 'VPĐN',
+      primaryServiceName: 'Khách Sạn Biển Xanh Pilot',
+      primarySupplierCodeRef: 'CONF-9526',
+      itemIds: ['item_pilot_9526_1'],
+      itemCount: 1,
+      bookedAt: '2027-01-12T05:00:00.000Z',
+      bookedDate: '2027-01-12',
+      checkIn: '2027-01-22',
+      checkOut: '2027-01-24',
+      activeHotelCheckIns: ['2027-01-22'],
+      cancelledHotelCheckIns: [],
+      totalRooms: 1,
+      totalRoomNights: 2,
+      totalReceivable: 8500000,
+      actualReceived: 0,
+      customerRefundPaid: 0,
+      netCustomerReceived: 0,
+      remainingReceivable: 8500000,
+      customerRefundRequired: 0,
+      customerRefundRemaining: 0,
+      totalNet: 0,
+      totalPayable: 0,
+      actualPaid: 0,
+      confirmedAccountMask: 0,
+      netMissingCount: 1,
+      hasCompleteNet: false,
+      orderProfit: null,
+      needsInvoice: true,
+      invoiceRequestId: buildVatDocId('TIMESBK9526'),
+      invoiceStatus: 'requested',
+      isLocked: false,
+      commissionStatus: 'pending',
+      loyaltySyncState: 'NONE',
+      indexMonthShard: monthShardId,
+      indexActiveBucket: `${dataEnv}_active_${hashOrderCode('TIMESBK9526')}`,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-12T05:00:00.000Z',
+      createdBy: actor.email,
+      updatedAt: nowIso
+    },
+    {
+      orderCode: 'TIMESBK9626',
+      orderType: OPS_ORDER_TYPES.BOOKING,
+      dataEnv,
+      status: OPS_ITEM_STATUSES.COMPLETED,
+      guestRepName: 'Đỗ Hải Yến (Sales khác - Tiền mặt)',
+      guestPhone: '0905119626',
+      salesEmail: 'nv901.sales@pilot.timestravel.test',
+      salesName: 'Nguyễn Minh Thử (Pilot)',
+      salesStaffId: 'NV901',
+      branch: 'Phú Thọ',
+      branchCode: 'VPPT',
+      primaryServiceName: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      primarySupplierCodeRef: 'CONF-9626',
+      itemIds: ['item_pilot_9626_1'],
+      itemCount: 1,
+      bookedAt: '2027-01-14T06:00:00.000Z',
+      bookedDate: '2027-01-14',
+      checkIn: '2027-01-24',
+      checkOut: '2027-01-25',
+      activeHotelCheckIns: ['2027-01-24'],
+      cancelledHotelCheckIns: [],
+      totalRooms: 1,
+      totalRoomNights: 1,
+      totalReceivable: 5000000,
+      actualReceived: 5000000,
+      customerRefundPaid: 0,
+      netCustomerReceived: 5000000,
+      remainingReceivable: 0,
+      customerRefundRequired: 0,
+      customerRefundRemaining: 0,
+      totalNet: 4000000,
+      totalPayable: 4000000,
+      actualPaid: 4000000,
+      confirmedAccountMask: 36,
+      netMissingCount: 0,
+      hasCompleteNet: true,
+      orderProfit: 1000000,
+      isLocked: false,
+      commissionStatus: 'pending',
+      loyaltySyncState: 'NONE',
+      indexMonthShard: monthShardId,
+      indexActiveBucket: `${dataEnv}_active_${hashOrderCode('TIMESBK9626')}`,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-14T06:00:00.000Z',
+      createdBy: actor.email,
+      updatedAt: nowIso
+    }
+  ];
+
+  // 3. Deterministic Vouchers (PTC9001, PT9001, PC9001, CQ9001)
+  const vouchers = [
+    {
+      voucherNo: 'PTC9001',
+      voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT,
+      voucherScope: VOUCHER_SCOPES.ORDER_PAYMENT,
+      businessCategory: BUSINESS_CATEGORIES.ORDER_RECEIPT,
+      accountGroup: ACCOUNT_GROUPS.COMPANY,
+      accountingImpact: 'CASH_ONLY',
+      dataEnv,
+      orderCode: 'TIMESBK9126',
+      salesEmail: 'sales06@timestravel.vn',
+      branch: 'Đà Nẵng',
+      amount: 7000000,
+      signedAmount: 7000000,
+      partyName: 'Nguyễn Minh Khang (Pilot 2 KS)',
+      payerName: 'Nguyễn Minh Khang (Pilot 2 KS)',
+      reason: 'UNC khách gửi chờ Kế toán xác nhận (chưa tính Thực thu)',
+      paymentMethod: 'bank_transfer',
+      voucherDate: '2027-01-02',
+      status: 'pending',
+      appliedToOrderCash: false,
+      isPilotThe14Seed: true,
+      createdBy: actor.email,
+      createdAt: '2027-01-02T02:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      voucherNo: 'PT9001',
+      voucherType: VOUCHER_TYPES.RECEIPT,
+      voucherScope: VOUCHER_SCOPES.ORDER_PAYMENT,
+      businessCategory: BUSINESS_CATEGORIES.ORDER_RECEIPT,
+      accountGroup: ACCOUNT_GROUPS.COMPANY,
+      accountingImpact: 'CASH_ONLY',
+      dataEnv,
+      orderCode: 'TIMESBK9126',
+      salesEmail: 'sales06@timestravel.vn',
+      branch: 'Đà Nẵng',
+      bankTxId: 'GD9001',
+      amount: 5000000,
+      signedAmount: 5000000,
+      partyName: 'Nguyễn Minh Khang (Pilot 2 KS)',
+      payerName: 'Nguyễn Minh Khang (Pilot 2 KS)',
+      reason: 'Thu cọc đợt 1 đơn TIMESBK9126 qua TK công ty',
+      paymentMethod: 'bank_transfer',
+      voucherDate: '2027-01-01',
+      status: 'active',
+      appliedToOrderCash: true,
+      isPilotThe14Seed: true,
+      createdBy: actor.email,
+      createdAt: '2027-01-01T03:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      voucherNo: 'PC9001',
+      voucherType: VOUCHER_TYPES.PAYMENT,
+      voucherScope: VOUCHER_SCOPES.OPERATING_EXPENSE,
+      opexGroup: OPEX_GROUPS.MARKETING,
+      businessCategory: BUSINESS_CATEGORIES.OPEX_MARKETING,
+      accountGroup: ACCOUNT_GROUPS.PERSONAL,
+      accountingImpact: 'CASH_ONLY',
+      dataEnv,
+      orderCode: '',
+      branch: 'Đà Nẵng',
+      amount: 2000000,
+      signedAmount: -2000000,
+      partyName: 'Quảng cáo Facebook Ads (TK cá nhân ứng hộ)',
+      receiverName: 'Facebook Ads',
+      reason: 'Cá nhân ứng hộ chi phí Marketing 2.000.000đ (đã hoàn ứng qua CQ9001)',
+      paymentMethod: 'bank_transfer',
+      voucherDate: '2027-01-08',
+      status: 'active',
+      settledByTransferNo: 'CQ9001',
+      settlementStatus: 'settled',
+      appliedToOrderCash: false,
+      isPilotThe14Seed: true,
+      createdBy: actor.email,
+      createdAt: '2027-01-08T04:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      voucherNo: 'CQ9001',
+      voucherType: EXTENDED_VOUCHER_TYPES.FUND_TRANSFER,
+      voucherScope: 'fund_transfer',
+      businessCategory: BUSINESS_CATEGORIES.PERSONAL_ADVANCE_REIMBURSE,
+      fromAccountGroup: ACCOUNT_GROUPS.COMPANY,
+      toAccountGroup: ACCOUNT_GROUPS.PERSONAL,
+      accountGroup: ACCOUNT_GROUPS.COMPANY,
+      accountingImpact: 'CASH_ONLY',
+      excludeFromRevenueAndExpense: true,
+      dataEnv,
+      orderCode: '',
+      refVoucherNo: 'PC9001',
+      bankTxId: 'GD9003',
+      branch: 'Đà Nẵng',
+      amount: 2000000,
+      signedAmount: 0,
+      partyName: 'Hoàn ứng TK cá nhân cho PC9001',
+      reason: 'Chuyển quỹ hoàn ứng 2.000.000đ cho PC9001 (không cộng trùng chi phí)',
+      voucherDate: '2027-01-09',
+      status: 'active',
+      appliedToOrderCash: false,
+      isPilotThe14Seed: true,
+      createdBy: actor.email,
+      createdAt: '2027-01-09T04:00:00.000Z',
+      updatedAt: nowIso
+    }
+  ];
+
+  // 4. Deterministic Bank Transactions (GD9001..GD9005) & Allocations
+  const bankTxs = [
+    {
+      txId: 'GD9001',
+      canonicalTxCode: 'GD9001',
+      dataEnv,
+      direction: 'IN',
+      amount: 5000000,
+      allocatedAmount: 5000000,
+      remainingAmount: 0,
+      status: 'allocated',
+      accountGroup: ACCOUNT_GROUPS.COMPANY,
+      bankAccount: 'Techcombank CTY - 1900123456',
+      txRef: 'PILOT_REF_GD9001',
+      txDate: '2027-01-01',
+      description: 'Thu coc TIMESBK9126',
+      sourceType: 'bank_statement',
+      orderCode: 'TIMESBK9126',
+      linkedVoucherNo: 'PT9001',
+      tier1RefKey: 'ref:PILOT_REF_GD9001',
+      tier2BatchKey: 'batch:bank_statement:2027-01-01:IN:5000000:TIMESBK9126:#0',
+      tier3CrossSourceKey: 'xsrc:2027-01-01:IN:5000000:TIMESBK9126',
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-01T03:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      txId: 'GD9002',
+      canonicalTxCode: 'GD9002',
+      dataEnv,
+      direction: 'IN',
+      amount: 7120000,
+      allocatedAmount: 7120000,
+      remainingAmount: 0,
+      status: 'allocated',
+      accountGroup: ACCOUNT_GROUPS.COMPANY,
+      bankAccount: 'Techcombank CTY - 1900123456',
+      txRef: 'PILOT_REF_GD9002',
+      txDate: '2027-01-06',
+      description: 'CTV chuyen gop 2 don TIMESBK9226 (4.12M) + TIMESBK9326 (3.00M)',
+      sourceType: 'bank_statement',
+      tier1RefKey: 'ref:PILOT_REF_GD9002',
+      tier2BatchKey: 'batch:bank_statement:2027-01-06:IN:7120000:NONE:#0',
+      tier3CrossSourceKey: 'xsrc:2027-01-06:IN:7120000:NONE',
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-06T04:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      txId: 'GD9003',
+      canonicalTxCode: 'GD9003',
+      dataEnv,
+      direction: 'OUT',
+      amount: 2000000,
+      allocatedAmount: 2000000,
+      remainingAmount: 0,
+      status: 'allocated',
+      accountGroup: ACCOUNT_GROUPS.COMPANY,
+      bankAccount: 'Techcombank CTY - 1900123456',
+      txRef: 'PILOT_REF_GD9003',
+      txDate: '2027-01-09',
+      description: 'Hoan ung Marketing cho PC9001 qua CQ9001',
+      sourceType: 'bank_statement',
+      linkedVoucherNo: 'CQ9001',
+      tier1RefKey: 'ref:PILOT_REF_GD9003',
+      tier2BatchKey: 'batch:bank_statement:2027-01-09:OUT:2000000:NONE:#0',
+      tier3CrossSourceKey: 'xsrc:2027-01-09:OUT:2000000:NONE',
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-09T04:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      txId: 'GD9004',
+      canonicalTxCode: 'GD9004',
+      dataEnv,
+      direction: 'IN',
+      amount: 10000000,
+      allocatedAmount: 10000000,
+      remainingAmount: 0,
+      status: 'allocated',
+      accountGroup: ACCOUNT_GROUPS.PERSONAL,
+      bankAccount: 'TK Ca nhan thu ho',
+      txRef: 'PILOT_REF_GD9004',
+      txDate: '2027-01-10',
+      description: 'Khach thanh toan 10M don 2 KS TIMESBK9426 (truoc khi huy 1 KS)',
+      sourceType: 'reconcile_sheet',
+      orderCode: 'TIMESBK9426',
+      tier1RefKey: 'ref:PILOT_REF_GD9004',
+      tier2BatchKey: 'batch:reconcile_sheet:2027-01-10:IN:10000000:TIMESBK9426:#0',
+      tier3CrossSourceKey: 'xsrc:2027-01-10:IN:10000000:TIMESBK9426',
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-10T05:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      txId: 'GD9005',
+      canonicalTxCode: 'GD9005',
+      dataEnv,
+      direction: 'IN',
+      amount: 3500000,
+      allocatedAmount: 0,
+      remainingAmount: 3500000,
+      status: 'unallocated',
+      accountGroup: ACCOUNT_GROUPS.COMPANY,
+      bankAccount: 'Techcombank CTY - 1900123456',
+      txRef: 'PILOT_REF_GD9005',
+      txDate: '2027-01-15',
+      description: 'Chuyen khoan khong ghi ma don (cho phan bo)',
+      sourceType: 'reconcile_sheet',
+      tier1RefKey: 'ref:PILOT_REF_GD9005',
+      tier2BatchKey: 'batch:reconcile_sheet:2027-01-15:IN:3500000:NONE:#0',
+      tier3CrossSourceKey: 'xsrc:2027-01-15:IN:3500000:NONE',
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-15T03:00:00.000Z',
+      updatedAt: nowIso
+    }
+  ];
+
+  const allocations = [
+    {
+      allocationId: 'alloc_GD9001_TIMESBK9126',
+      txId: 'GD9001',
+      orderCode: 'TIMESBK9126',
+      dataEnv,
+      direction: 'IN',
+      amount: 5000000,
+      status: 'ACTIVE',
+      accountGroup: ACCOUNT_GROUPS.COMPANY,
+      txDate: '2027-01-01',
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-01T03:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      allocationId: 'alloc_GD9002_TIMESBK9226',
+      txId: 'GD9002',
+      orderCode: 'TIMESBK9226',
+      dataEnv,
+      direction: 'IN',
+      amount: 4120000,
+      status: 'ACTIVE',
+      accountGroup: ACCOUNT_GROUPS.COMPANY,
+      txDate: '2027-01-06',
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-06T04:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      allocationId: 'alloc_GD9002_TIMESBK9326',
+      txId: 'GD9002',
+      orderCode: 'TIMESBK9326',
+      dataEnv,
+      direction: 'IN',
+      amount: 3000000,
+      status: 'ACTIVE',
+      accountGroup: ACCOUNT_GROUPS.COMPANY,
+      txDate: '2027-01-06',
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-06T04:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      allocationId: 'alloc_GD9004_TIMESBK9426',
+      txId: 'GD9004',
+      orderCode: 'TIMESBK9426',
+      dataEnv,
+      direction: 'IN',
+      amount: 10000000,
+      status: 'ACTIVE',
+      accountGroup: ACCOUNT_GROUPS.PERSONAL,
+      txDate: '2027-01-10',
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-10T05:00:00.000Z',
+      updatedAt: nowIso
+    }
+  ];
+
+  // 5. Comments (CMT-TIMESBK9126-001..003)
+  const comments = [
+    {
+      commentId: buildCommentDocId('TIMESBK9126', 1),
+      orderCode: 'TIMESBK9126',
+      dataEnv,
+      commentType: 'edit_request',
+      editRequestState: 'open',
+      authorEmail: 'dieuhanh.timestravel@gmail.com',
+      authorName: 'Nguyễn Thị Lan Anh (Kế toán)',
+      authorRole: 'ops_accountant',
+      body: 'Cần sửa: Nhờ Sales kiểm tra lại tên hạng phòng KS9002 và bổ sung ghi chú phụ thu.',
+      isSystem: false,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-02T03:00:00.000Z',
+      updatedAt: '2027-01-02T03:00:00.000Z'
+    },
+    {
+      commentId: buildCommentDocId('TIMESBK9126', 2),
+      orderCode: 'TIMESBK9126',
+      dataEnv,
+      commentType: 'system_diff',
+      editRequestState: '',
+      authorEmail: 'sales06@timestravel.vn',
+      authorName: 'Phùng Đức Toàn',
+      authorRole: 'sales',
+      body: 'Đã cập nhật đơn: Giá bán 11.500.000đ -> 12.000.000đ (KS9002 · Garden Villa).',
+      isSystem: true,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-02T04:00:00.000Z',
+      updatedAt: '2027-01-02T04:00:00.000Z'
+    },
+    {
+      commentId: buildCommentDocId('TIMESBK9126', 3),
+      orderCode: 'TIMESBK9126',
+      dataEnv,
+      commentType: 'comment',
+      editRequestState: '',
+      authorEmail: 'sales06@timestravel.vn',
+      authorName: 'Phùng Đức Toàn',
+      authorRole: 'sales',
+      body: 'Em đã kiểm tra lại xác nhận từ Resort Hoàng Hôn, nhờ chị Lan Anh xem giúp ạ.',
+      isSystem: false,
+      isPilotThe14Seed: true,
+      createdAt: '2027-01-02T04:05:00.000Z',
+      updatedAt: '2027-01-02T04:05:00.000Z'
+    }
+  ];
+
+  // 6. Fund Ledgers (FND_pilot_the14_01..02) — Tinh trang convention: OUT = +amount, IN = -amount
+  const fnd1 = computeFundLedgerDelta({ direction: 'OUT', amount: 10000000, statusColumnLabel: 'AG 2027' });
+  const fnd2 = computeFundLedgerDelta({ direction: 'IN', amount: 10000000, statusColumnLabel: 'Công nợ Linh Huy' });
+  const fundLedgers = [
+    {
+      ledgerEntryId: 'FND_pilot_the14_01',
+      dataEnv,
+      fundKey: fnd1.fundKey,
+      fundLabel: fnd1.fundLabel,
+      direction: fnd1.direction,
+      amount: fnd1.amount,
+      signedDelta: fnd1.signedDelta,
+      sourceType: 'reconcile_sheet',
+      entryDate: '2027-01-07',
+      note: 'Chi tạm ứng quỹ AG 2027 (+10.000.000đ)',
+      isPilotThe14Seed: true,
+      createdBy: actor.email,
+      createdAt: '2027-01-07T03:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      ledgerEntryId: 'FND_pilot_the14_02',
+      dataEnv,
+      fundKey: fnd2.fundKey,
+      fundLabel: fnd2.fundLabel,
+      direction: fnd2.direction,
+      amount: fnd2.amount,
+      signedDelta: fnd2.signedDelta,
+      sourceType: 'reconcile_sheet',
+      entryDate: '2027-01-08',
+      note: 'Thu hồi công nợ Linh Huy (-10.000.000đ)',
+      isPilotThe14Seed: true,
+      createdBy: actor.email,
+      createdAt: '2027-01-08T03:00:00.000Z',
+      updatedAt: nowIso
+    }
+  ];
+
+  // 7. Review Queue (RCQ_pilot_the14_01..02)
+  const reviewQueue = [
+    {
+      itemId: 'RCQ_pilot_the14_01',
+      dataEnv,
+      status: 'pending',
+      reason: 'MISSING_ORDER_CODE',
+      sourceType: 'reconcile_sheet',
+      txId: 'GD9005',
+      direction: 'IN',
+      amount: 3500000,
+      txDate: '2027-01-15',
+      rawOrderCode: '',
+      description: 'Dong File Doi soat thieu ma don noi bo (cho Ke toan gan don)',
+      isPilotThe14Seed: true,
+      createdBy: actor.email,
+      createdAt: '2027-01-15T03:00:00.000Z',
+      updatedAt: nowIso
+    },
+    {
+      itemId: 'RCQ_pilot_the14_02',
+      dataEnv,
+      status: 'pending',
+      reason: 'CROSS_SOURCE_COLLISION',
+      sourceType: 'flight_sheet',
+      existingTxId: 'GD9001',
+      existingSourceType: 'bank_statement',
+      direction: 'OUT',
+      amount: 1850000,
+      txDate: '2027-01-16',
+      rawOrderCode: 'TIMESBK9126',
+      description: 'Nghi trung giao dich ve may bay giua File Doi soat va File Ve MB',
+      isPilotThe14Seed: true,
+      createdBy: actor.email,
+      createdAt: '2027-01-16T03:00:00.000Z',
+      updatedAt: nowIso
+    }
+  ];
+
+  // 8. Versioned Commission & Mentorship Policy (pilot__v001)
+  const policyDoc = {
+    ...normalizeCommissionPolicyPayload({
+      policyId: 'pilot__v001',
+      version: 1,
+      effectiveFrom: '2027-01-01',
+      staffId: 'ALL',
+      kpiBonusPct: 5,
+      kpiPenaltyEnabled: false,
+      kpiPenaltyPct: 5,
+      profitTiers: [
+        { label: 'Bậc 1 (Dưới 30 triệu)', minProfitVnd: 0, maxProfitVnd: 30000000, ratePct: 15, customerSource: 'all' },
+        { label: 'Bậc 2 (30 - 80 triệu)', minProfitVnd: 30000001, maxProfitVnd: 80000000, ratePct: 20, customerSource: 'all' },
+        { label: 'Bậc 3 (Trên 80 triệu)', minProfitVnd: 80000001, maxProfitVnd: null, ratePct: 25, customerSource: 'ctv_direct' }
+      ],
+      mentorshipConfigs: [
+        {
+          mentorStaffId: 'NV001',
+          menteeStaffId: 'NV901',
+          startDate: '2027-01-01',
+          firstYearRatePct: 10,
+          minMonthlyProfitVnd: 6000000
+        }
+      ],
+      notes: 'Khung cấu hình Pilot Thẻ 14 — Người hướng dẫn ở chế độ lưu tham số (calculationEnabled: false).'
+    }),
+    dataEnv,
+    isPilotThe14Seed: true,
+    createdBy: actor.email,
+    createdAt: '2027-01-01T00:00:00.000Z',
+    updatedAt: nowIso
+  };
+
+  // 9. Pilot Sheet Mirror (pilot_BOOKING_NV001_2027)
+  const pilotMirrorDoc = {
+    mirrorId: 'pilot_BOOKING_NV001_2027',
+    dataEnv,
+    fileName: 'BOOKING_NV001_2027',
+    staffId: 'NV001',
+    year: '2027',
+    tabs: {
+      'T01 EXPORT 2027': {
+        tabName: 'T01 EXPORT 2027',
+        ym: '2027-01',
+        manualNotesByOrderCode: {
+          TIMESBK9126: 'Ghi chú riêng giữ nguyên khi xuất lại (Pilot Thẻ 14)'
+        },
+        updatedAt: nowIso
+      }
+    },
+    isPilotThe14Seed: true,
+    createdBy: actor.email,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+
+  // 10. VAT Request for TIMESBK9526
+  const vatDoc = {
+    requestId: buildVatDocId('TIMESBK9526'),
+    dataEnv,
+    orderCode: 'TIMESBK9526',
+    salesEmail: 'sales06@timestravel.vn',
+    salesName: 'Phùng Đức Toàn',
+    branch: 'Đà Nẵng',
+    guestRepName: 'Hoàng Gia Bảo (Chờ NET + VAT)',
+    totalReceivable: 8500000,
+    taxCode: '0100100100',
+    companyName: 'Công ty TNHH Du lịch Thử Nghiệm Pilot',
+    companyAddress: 'Đà Nẵng',
+    buyerEmail: 'ketoan.pilot@pilot.timestravel.test',
+    status: 'requested',
+    isPilotThe14Seed: true,
+    requestedBy: 'sales06@timestravel.vn',
+    requestedAt: '2027-01-12T06:00:00.000Z',
+    createdAt: '2027-01-12T06:00:00.000Z',
+    updatedAt: nowIso
+  };
+
+  // 11. Sender Recipient History for KS9001
+  const senderHistoryId = buildSenderHistoryDocId(dataEnv, 'sales06@timestravel.vn', 'KS9001');
+  const senderHistoryDoc = {
+    historyId: senderHistoryId,
+    dataEnv,
+    salesEmail: 'sales06@timestravel.vn',
+    supplierCode: 'KS9001',
+    to: 'last.ks9001@pilot.timestravel.test',
+    supplierCcEmails: ['lastcc.ks9001@pilot.timestravel.test'],
+    lastSentAt: '2027-01-01T02:00:00.000Z',
+    isPilotThe14Seed: true,
+    updatedAt: nowIso
+  };
+
+  // Execute everything in 1 single ACID transaction (1 batchGet + 1 commit -> ~6 subrequests total!)
+  const activeBucketIds = [];
+  for (let i = 0; i < OPS_CONSTANTS.ACTIVE_BUCKETS_COUNT; i++) {
+    activeBucketIds.push(`${dataEnv}_active_${i}`);
+  }
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    const manifestName = fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, manifestId);
+    const monthShardName = fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, monthShardId);
+    const activeNames = activeBucketIds.map((id) => fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, id));
+    const idxSnap = await tx.batchGet([manifestName, monthShardName, ...activeNames]);
+
+    // Write suppliers & facilities
+    for (const s of supplierSpecs) {
+      tx.set(OPS_COLLECTIONS.SUPPLIERS, s.supplierCode, {
+        ...s,
+        dataEnv,
+        isPilotThe14Seed: true,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      });
+      tx.set(OPS_COLLECTIONS.FACILITIES, s.facilityId, {
+        facilityId: s.facilityId,
+        supplierCode: s.supplierCode,
+        name: s.supplierName,
+        region: s.region,
+        serviceType: s.serviceType,
+        dataEnv,
+        isPilotThe14Seed: true,
+        updatedAt: nowIso
+      });
+    }
+
+    // Write Commit contracts for KS9001 & KS9003
+    tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, 'pilot_KS9001', {
+      commitId: 'pilot_KS9001',
+      supplierCode: 'KS9001',
+      supplierName: 'Khu Nghỉ Dưỡng Sóng Biển Pilot',
+      dataEnv,
+      hasCommitContract: true,
+      totalCommitQuota: 20,
+      unit: 'phòng',
+      approvalStatus: 'approved',
+      isPilotThe14Seed: true,
+      updatedAt: nowIso
+    });
+    tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, 'pilot_KS9003', {
+      commitId: 'pilot_KS9003',
+      supplierCode: 'KS9003',
+      supplierName: 'Khách Sạn Đồi Thông Pilot',
+      dataEnv,
+      hasCommitContract: true,
+      totalCommitQuota: 15,
+      unit: 'phòng',
+      approvalStatus: 'approved',
+      isPilotThe14Seed: true,
+      updatedAt: nowIso
+    });
+
+    tx.set(OPS_COLLECTIONS.SENDER_RECIPIENT_HISTORY, senderHistoryId, senderHistoryDoc);
+
+    // Write items, orders, vouchers, bank txs, allocations, comments, fund ledgers, review queue, policy, vat, mirror
+    for (const it of orderItems) tx.set(OPS_COLLECTIONS.ORDER_ITEMS, it.itemId, it);
+    for (const ord of orders) tx.set(OPS_COLLECTIONS.ORDERS, ord.orderCode, ord);
+    for (const v of vouchers) tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, v.voucherNo, v);
+    for (const bt of bankTxs) tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, bt.txId, bt);
+    for (const al of allocations) tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, al.allocationId, al);
+    for (const c of comments) tx.set(OPS_COLLECTIONS.ORDER_COMMENTS, c.commentId, c);
+    for (const fl of fundLedgers) tx.set(OPS_COLLECTIONS.FUND_LEDGERS, fl.ledgerEntryId, fl);
+    for (const rq of reviewQueue) tx.set(OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, rq.itemId, rq);
+    tx.set(OPS_COLLECTIONS.COMMISSION_POLICIES, policyDoc.policyId, policyDoc);
+    tx.set(OPS_COLLECTIONS.INVOICE_REQUESTS, vatDoc.requestId, vatDoc);
+    tx.set(OPS_COLLECTIONS.PILOT_SHEET_MIRRORS, pilotMirrorDoc.mirrorId, pilotMirrorDoc);
+
+    // Merge all 6 orders into ops_order_index shards & active buckets
+    const monthEntries = { ...(idxSnap.get(monthShardName)?.data?.entries || {}) };
+    const activeByBucket = new Map();
+    for (const bId of activeBucketIds) {
+      activeByBucket.set(bId, { ...(idxSnap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, bId))?.data?.entries || {}) });
+    }
+
+    for (const ord of orders) {
+      const encoded = encodeOrderIndexEntry(ord);
+      monthEntries[ord.orderCode] = encoded;
+      const bEntries = activeByBucket.get(ord.indexActiveBucket);
+      const isArchived = ord.isLocked === true && (ord.status === OPS_ITEM_STATUSES.COMPLETED || ord.status === OPS_ITEM_STATUSES.CANCELLED);
+      if (isArchived) {
+        delete bEntries[ord.orderCode];
+      } else {
+        bEntries[ord.orderCode] = encoded;
+      }
+    }
+
+    tx.set(OPS_COLLECTIONS.ORDER_INDEX, monthShardId, {
+      shardId: monthShardId,
+      dataEnv,
+      ym: targetYm,
+      count: Object.keys(monthEntries).length,
+      entries: monthEntries,
+      updatedAt: nowIso
+    });
+    for (const [bId, entries] of activeByBucket.entries()) {
+      tx.set(OPS_COLLECTIONS.ORDER_INDEX, bId, {
+        shardId: bId,
+        dataEnv,
+        count: Object.keys(entries).length,
+        entries,
+        updatedAt: nowIso
+      });
+    }
+
+    const prevManifest = idxSnap.get(manifestName)?.data || { dataEnv, monthParts: {}, totalOrders: 0 };
+    const nextMonthParts = { ...(prevManifest.monthParts || {}) };
+    nextMonthParts[targetYm] = {
+      activePart: 1,
+      activeCount: Object.keys(monthEntries).length,
+      totalParts: Math.max(1, Number(nextMonthParts[targetYm]?.totalParts) || 1)
+    };
+    tx.set(OPS_COLLECTIONS.ORDER_INDEX, manifestId, {
+      ...prevManifest,
+      dataEnv,
+      monthParts: nextMonthParts,
+      totalOrders: Math.max(orders.length, Object.keys(monthEntries).length),
+      updatedAt: nowIso
+    });
+
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'index_stamp', {
+      pilotRev: Date.now(),
+      updatedAt: nowIso
+    }, { updateMask: ['pilotRev', 'updatedAt'] });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'seed_pilot_the14',
+      entityType: 'system_config',
+      entityId: 'pilot_the14_seed',
+      dataEnv,
+      detail: {
+        suppliers: supplierSpecs.map((s) => s.supplierCode),
+        orders: orders.map((o) => o.orderCode),
+        vouchers: vouchers.map((v) => v.voucherNo),
+        bankTxs: bankTxs.map((t) => t.txId),
+        comments: comments.map((c) => c.commentId),
+        fundLedgers: fundLedgers.map((f) => f.ledgerEntryId),
+        reviewQueue: reviewQueue.map((r) => r.itemId),
+        policyId: policyDoc.policyId,
+        pilotMirrorId: pilotMirrorDoc.mirrorId
+      }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    idempotent: true,
+    countersMutated: 0,
+    scenariosCount: 14,
+    seeded: {
+      suppliers: supplierSpecs.map((s) => s.supplierCode),
+      facilities: supplierSpecs.map((s) => s.facilityId),
+      orders: orders.map((o) => o.orderCode),
+      vouchers: vouchers.map((v) => v.voucherNo),
+      bankTransactions: bankTxs.map((t) => t.txId),
+      comments: comments.map((c) => c.commentId),
+      fundLedgers: fundLedgers.map((f) => f.ledgerEntryId),
+      reviewQueue: reviewQueue.map((r) => r.itemId),
+      policyId: policyDoc.policyId,
+      vatRequestId: vatDoc.requestId,
+      pilotMirrorId: pilotMirrorDoc.mirrorId
+    }
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -1253,6 +2621,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'seed_pilot_v684_demo') {
       return await handleSeedPilotV684Demo(env, auth.saToken, auth.actor, fetcher, corsHeaders);
+    }
+    if (action === 'seed_pilot_the14') {
+      return await handleSeedPilotThe14(env, auth.saToken, auth.actor, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

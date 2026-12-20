@@ -29,6 +29,7 @@ import {
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const FIRESTORE_SCOPE = 'https://www.googleapis.com/auth/datastore';
+const SHEETS_DRIVE_SCOPE = 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file';
 
 export function getProjectId(env = {}) {
   return String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv').trim();
@@ -56,6 +57,10 @@ export function toFsFields(obj = {}) {
 
 export async function getSaToken(env, fetcher = fetch) {
   return getCachedGoogleSaAccessToken(env, FIRESTORE_SCOPE, fetcher);
+}
+
+export async function getGoogleSheetsDriveSaToken(env, fetcher = fetch) {
+  return getCachedGoogleSaAccessToken(env, SHEETS_DRIVE_SCOPE, fetcher);
 }
 
 export async function fsGetDoc(env, saToken, collection, docId, fetcher = fetch) {
@@ -308,8 +313,11 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
 
   const perms = { ...(rec?.permissions && typeof rec.permissions === 'object' ? rec.permissions : {}) };
   const staffRole = isSuperAdmin ? 'super_admin' : String(rec?.staffRole || rec?.role || 'sales').toLowerCase();
+  const isRealAccountantStaff = staffRole === 'accountant' || staffRole === 'ops_accountant' || perms.ops_finance === true;
+  const isFounderViewer = isSuperAdmin || (staffRole === 'founder' && !isRealAccountantStaff);
   const isManager = isSuperAdmin || ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(staffRole);
-  const isAccountant = isSuperAdmin || staffRole === 'accountant' || staffRole === 'ops_accountant' || perms.ops_finance === true || email === 'dieuhanh.timestravel@gmail.com';
+  const isAccountant = isSuperAdmin || isRealAccountantStaff;
+  const isStrictAccountant = Boolean(isRealAccountantStaff && !isSuperAdmin);
   const isProduct = isSuperAdmin || staffRole === 'product' || staffRole === 'ops_product' || perms.ops_suppliers === true || perms.edit_hotel_sync === true;
   const isOperator = isSuperAdmin || staffRole === 'operator' || staffRole === 'ops_operator' || perms.manage_requests === true;
   const canAccessOps = isSuperAdmin || isManager || isAccountant || isProduct || isOperator || perms.ops_access === true || perms.ops_orders === true || Boolean(rec);
@@ -321,36 +329,206 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   const branchRaw = sanitizeOpsText(rec?.branch || rec?.office || 'Đà Nẵng', 40);
   const branchCode = formatCanonicalBranchCode(rec?.branchCode || branchRaw) || 'VPĐN';
   const canApproveCommission = isSuperAdmin || isAccountant || perms.ops_commissions === true;
-  const canDeleteOrder = isSuperAdmin || (isAccountant && (email === 'dieuhanh.timestravel@gmail.com' || perms.ops_commissions === true || perms.ops_delete_orders === true));
+  const canDeleteOrder = isSuperAdmin || (isRealAccountantStaff && (perms.ops_commissions === true || perms.ops_delete_orders === true));
   const canViewStaff = isSuperAdmin || perms.ops_staff_view === true || staffRole === 'founder';
   const canViewStaffSensitive = isSuperAdmin || perms.ops_staff_sensitive === true;
+  const canSeeActualPaid = Boolean(isSuperAdmin || isRealAccountantStaff || isManager);
+
+  let actor = {
+    uid: verified.uid,
+    email,
+    name: sanitizeOpsText(rec?.name || rec?.displayName || email.split('@')[0], 80),
+    staffId: sanitizeOpsText(rec?.staffId || (isSuperAdmin ? 'NV001' : ''), 16).toUpperCase(),
+    staffRole,
+    branch: branchRaw,
+    branchCode,
+    isSuperAdmin,
+    isFounderViewer,
+    isManager,
+    isAccountant,
+    isStrictAccountant,
+    canMutateFinanceVouchers: isStrictAccountant,
+    canResolveAccountingEditRequest: isStrictAccountant,
+    canSeeActualPaid,
+    isProduct,
+    isOperator,
+    canViewAllBranches: isSuperAdmin || isAccountant || staffRole === 'agm' || staffRole === 'director' || staffRole === 'founder',
+    canViewFinancialColumns: isSuperAdmin || isAccountant || isManager,
+    canLockOrder: isSuperAdmin || perms.ops_commissions === true || canApproveCommission,
+    canApproveCommission,
+    canDeleteOrder,
+    canViewStaff,
+    canViewStaffSensitive,
+    pilotPersonaActive: '',
+    permissions: perms
+  };
+
+  // v6.8.5: Lazy Config Read for X-TT-Pilot-Persona (0 extra subrequests for normal traffic; hard-disabled on Live)
+  const rawPersona = String(request.headers.get('X-TT-Pilot-Persona') || '').trim().toLowerCase();
+  if (rawPersona) {
+    if (!isSuperAdmin) {
+      return { ok: false, status: 403, error: 'PILOT_PERSONA_FORBIDDEN' };
+    }
+    const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher);
+    if (sysCfg.activeDataEnv === 'live') {
+      return { ok: false, status: 403, error: 'PILOT_PERSONA_DISABLED_ON_LIVE' };
+    }
+    const allowedPersonas = new Set(['founder', 'accountant', 'manager', 'operator', 'product', 'sales', 'ctv']);
+    if (!allowedPersonas.has(rawPersona)) {
+      return { ok: false, status: 400, error: 'INVALID_PILOT_PERSONA' };
+    }
+    if (rawPersona === 'ctv') {
+      return { ok: false, status: 403, error: 'OPS_FORBIDDEN', pilotPersonaActive: 'ctv' };
+    }
+    if (rawPersona === 'accountant') {
+      actor = {
+        ...actor,
+        staffRole: 'ops_accountant',
+        isSuperAdmin: false,
+        isFounderViewer: false,
+        isManager: false,
+        isAccountant: true,
+        isStrictAccountant: true,
+        canMutateFinanceVouchers: true,
+        canResolveAccountingEditRequest: true,
+        canSeeActualPaid: true,
+        canViewAllBranches: true,
+        canViewFinancialColumns: true,
+        canLockOrder: true,
+        canApproveCommission: true,
+        canDeleteOrder: true,
+        pilotPersonaActive: 'accountant'
+      };
+    } else if (rawPersona === 'founder') {
+      actor = {
+        ...actor,
+        staffRole: 'founder',
+        isFounderViewer: true,
+        isStrictAccountant: false,
+        canMutateFinanceVouchers: false,
+        canResolveAccountingEditRequest: false,
+        canSeeActualPaid: true,
+        canViewAllBranches: true,
+        canViewFinancialColumns: true,
+        pilotPersonaActive: 'founder'
+      };
+    } else if (rawPersona === 'manager') {
+      actor = {
+        ...actor,
+        staffRole: 'manager',
+        isSuperAdmin: false,
+        isFounderViewer: false,
+        isManager: true,
+        isAccountant: false,
+        isStrictAccountant: false,
+        canMutateFinanceVouchers: false,
+        canResolveAccountingEditRequest: false,
+        canSeeActualPaid: true,
+        canViewAllBranches: false,
+        canViewFinancialColumns: true,
+        canDeleteOrder: false,
+        pilotPersonaActive: 'manager'
+      };
+    } else if (rawPersona === 'sales') {
+      actor = {
+        ...actor,
+        staffRole: 'sales',
+        isSuperAdmin: false,
+        isFounderViewer: false,
+        isManager: false,
+        isAccountant: false,
+        isStrictAccountant: false,
+        canMutateFinanceVouchers: false,
+        canResolveAccountingEditRequest: false,
+        canSeeActualPaid: false,
+        isProduct: false,
+        isOperator: false,
+        canViewAllBranches: false,
+        canViewFinancialColumns: false,
+        canLockOrder: false,
+        canApproveCommission: false,
+        canDeleteOrder: false,
+        pilotPersonaActive: 'sales'
+      };
+    } else if (rawPersona === 'operator' || rawPersona === 'product') {
+      actor = {
+        ...actor,
+        staffRole: rawPersona,
+        isSuperAdmin: false,
+        isFounderViewer: false,
+        isManager: false,
+        isAccountant: false,
+        isStrictAccountant: false,
+        canMutateFinanceVouchers: false,
+        canResolveAccountingEditRequest: false,
+        canSeeActualPaid: false,
+        isProduct: rawPersona === 'product',
+        isOperator: rawPersona === 'operator',
+        canViewAllBranches: rawPersona === 'operator',
+        canViewFinancialColumns: false,
+        canDeleteOrder: false,
+        pilotPersonaActive: rawPersona
+      };
+    }
+  }
 
   return {
     ok: true,
     saToken,
-    actor: {
-      uid: verified.uid,
-      email,
-      name: sanitizeOpsText(rec?.name || rec?.displayName || email.split('@')[0], 80),
-      staffId: sanitizeOpsText(rec?.staffId || '', 16).toUpperCase(),
-      staffRole,
-      branch: branchRaw,
-      branchCode,
-      isSuperAdmin,
-      isManager,
-      isAccountant,
-      isProduct,
-      isOperator,
-      canViewAllBranches: isSuperAdmin || isAccountant || staffRole === 'agm' || staffRole === 'director' || staffRole === 'founder',
-      canViewFinancialColumns: isSuperAdmin || isAccountant || isManager,
-      canLockOrder: isSuperAdmin || perms.ops_commissions === true || canApproveCommission,
-      canApproveCommission,
-      canDeleteOrder,
-      canViewStaff,
-      canViewStaffSensitive,
-      permissions: perms
-    }
+    actor
   };
+}
+
+export function canActorSeeActualPaid(actor) {
+  if (!actor) return false;
+  if (actor.canSeeActualPaid === false) return false;
+  return Boolean(actor.canSeeActualPaid === true || actor.isSuperAdmin || actor.isStrictAccountant || actor.isAccountant || actor.isManager);
+}
+
+export function canActorMutateVouchers(actor) {
+  return Boolean(actor && actor.canMutateFinanceVouchers === true && actor.isStrictAccountant === true);
+}
+
+export function canActorViewOrder(actor, order) {
+  if (!actor || !order) return false;
+  if (order.isDeleted === true || order.status === 'deleted') return false;
+  if (actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches || actor.isOperator) return true;
+  if (actor.isManager) {
+    const orderBranch = formatCanonicalBranchCode(order.branchCode || order.branch || '');
+    return !orderBranch || !actor.branchCode || orderBranch === actor.branchCode;
+  }
+  return String(order.salesEmail || '').toLowerCase() === String(actor.email || '').toLowerCase();
+}
+
+export function stripActualPaidForActor(obj, actor) {
+  if (!obj || typeof obj !== 'object') return obj;
+  if (canActorSeeActualPaid(actor)) return obj;
+  const clone = { ...obj };
+  delete clone.actualPaid;
+  if (typeof clone.confirmedAccountMask === 'number') {
+    clone.confirmedAccountMask = clone.confirmedAccountMask & 7;
+  }
+  return clone;
+}
+
+export async function acquireOpsLeaseLockInTx(tx, env, lockKey, ownerEmail = '', ttlMs = 45_000) {
+  const cleanKey = `lease_${cleanOpsDocId(String(lockKey || ''), 80)}`;
+  const docName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, cleanKey);
+  const snap = await tx.batchGet([docName]);
+  const existing = snap.get(docName)?.data || null;
+  const nowMs = Date.now();
+  if (existing && Number(existing.expiresAtMs || 0) > nowMs && existing.released !== true) {
+    return { acquired: false, lockId: cleanKey, holder: existing.ownerEmail || '', expiresAtMs: Number(existing.expiresAtMs) };
+  }
+  const expiresAtMs = nowMs + Math.max(5000, Math.min(120_000, Number(ttlMs) || 45_000));
+  tx.set(OPS_COLLECTIONS.IDEMPOTENCY, cleanKey, {
+    lockId: cleanKey,
+    ownerEmail: String(ownerEmail || '').toLowerCase(),
+    acquiredAt: new Date(nowMs).toISOString(),
+    expiresAtMs,
+    released: false
+  });
+  return { acquired: true, lockId: cleanKey, expiresAtMs };
 }
 
 export function canActorEditOrder(actor, order) {
@@ -545,7 +723,12 @@ export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false }
   if (!orderCode) throw new Error('MISSING_ORDER_CODE_FOR_SYNC');
 
   const nowIso = new Date().toISOString();
-  const ym = (String(orderObj.createdAt || nowIso).slice(0, 7)).replace('-', '');
+  const bookedTs = Date.parse(orderObj.bookedAt || orderObj.createdAt || nowIso);
+  const vnBooked = getVnDateParts(Number.isFinite(bookedTs) ? bookedTs : Date.now());
+  const bookedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(orderObj.bookedDate || ''))
+    ? String(orderObj.bookedDate).slice(0, 10)
+    : vnBooked.isoDate;
+  const ym = bookedDate.slice(0, 7).replace('-', '');
   const manifestId = `${dataEnv}_manifest`;
   const manifestName = fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, manifestId);
 
@@ -580,6 +763,7 @@ export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false }
     ...orderObj,
     orderCode,
     dataEnv,
+    bookedDate,
     indexMonthShard: monthShard,
     indexActiveBucket: activeBucket,
     updatedAt: nowIso

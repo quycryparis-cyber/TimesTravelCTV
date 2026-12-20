@@ -24,6 +24,10 @@
    <p class="tt-wordmark-slogan">DU LỊCH NÂNG TẦM TRẢI NGHIỆM</p>
    <h1>Cổng CTV &amp; Quản lý Times Travel</h1>
   </header>
+  <div id="tt-klv-gate-banner" class="tt-klv-gate-banner" hidden>
+   <strong>Đăng nhập Khu làm việc nội bộ</strong>
+   <span>Dùng tài khoản nhân sự Times Travel được phân quyền để vào thẳng Khu làm việc.</span>
+  </div>
   <div class="tt-gate-tabs tt-gate-tabs-4" role="tablist" aria-label="Phương thức vào hệ thống">
    <button type="button" role="tab" id="gate-tab-signin" data-gate-tab="signin" aria-selected="true">Đăng nhập</button>
    <button type="button" role="tab" id="gate-tab-signup" data-gate-tab="signup" aria-selected="false">Đăng ký CTV</button>
@@ -114,6 +118,20 @@
    </button>
   </div>
   <footer class="tt-gate-foot">Times Travel Việt Nam · Hotline <a href="tel:0969024222">0969.024.222</a></footer>
+ </div>
+</section>
+<section id="tt-klv-denied-screen" class="tt-klv-denied" hidden role="region" aria-live="polite" aria-label="Thông báo quyền Khu làm việc">
+ <div class="tt-klv-denied-card">
+  <div class="tt-wordmark tt-wordmark-dark">times travel<span>.</span></div>
+  <p class="tt-klv-badge">KHU LÀM VIỆC NỘI BỘ</p>
+  <h1 id="tt-klv-denied-title">Tài khoản chưa có quyền Khu làm việc</h1>
+  <p id="tt-klv-denied-msg">Tài khoản hiện tại không có quyền truy cập Khu làm việc nội bộ Times Travel.</p>
+  <p id="tt-klv-denied-meta" class="p4note"></p>
+  <div class="tt-klv-denied-actions">
+   <a id="tt-klv-back-ctv-btn" class="action p4primary" href="/">Về Cổng CTV</a>
+   <button type="button" id="tt-klv-reset-persona-btn" class="action soft" hidden>Quay lại mặc định (Founder)</button>
+   <button type="button" id="tt-klv-switch-account-btn" class="action soft">Đổi tài khoản</button>
+  </div>
  </div>
 </section>
 <dialog id="tt-install-guide" class="compare-dialog tt-install-dialog" aria-labelledby="tt-install-title">

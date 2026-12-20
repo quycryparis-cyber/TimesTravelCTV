@@ -25,6 +25,72 @@ import {collectDesignFontTokens,ensureFontsLoaded} from '../src/utils/FontRegist
 const __bootDeepLink=parseDeepLinkHash(location.hash);
 if(__bootDeepLink)savePendingDeepLink(__bootDeepLink);
 
+const KLV_PENDING_TARGET_KEY='tt_klv_pending_target_v1';
+const KLV_TARGET_TTL_MS=30*60*1000;
+const OPS_NOTI_SYNC_EVENT='tt-ops-notifications-sync';
+const isKlvEntryMode=()=>Boolean(document.documentElement?.dataset?.entry==='klv'||/^\/klv\/?$/i.test(String(location?.pathname||'')));
+function parseKlvQueryTarget(){
+ try{
+  const sp=new URLSearchParams(String(location?.search||''));
+  const rawOrder=String(sp.get('order')||'').trim();
+  const rawComment=String(sp.get('comment')||'').trim();
+  return {
+   path:'/KLV',
+   order:/^[A-Za-z0-9_-]{3,48}$/.test(rawOrder)?rawOrder.toUpperCase():'',
+   comment:/^[A-Za-z0-9_-]{3,64}$/.test(rawComment)?rawComment:'',
+   ts:Date.now()
+  };
+ }catch(_){return {path:'/KLV',order:'',comment:'',ts:Date.now()};}
+}
+function saveKlvPendingTarget(target){
+ try{
+  const t=target&&typeof target==='object'?target:parseKlvQueryTarget();
+  sessionStorage.setItem(KLV_PENDING_TARGET_KEY,JSON.stringify({
+   path:'/KLV',
+   order:/^[A-Za-z0-9_-]{3,48}$/.test(String(t.order||''))?String(t.order).toUpperCase():'',
+   comment:/^[A-Za-z0-9_-]{3,64}$/.test(String(t.comment||''))?String(t.comment):'',
+   ts:Date.now()
+  }));
+ }catch(_){}
+}
+function readKlvPendingTarget(){
+ try{
+  const raw=sessionStorage.getItem(KLV_PENDING_TARGET_KEY);
+  if(!raw)return null;
+  const parsed=JSON.parse(raw);
+  if(!parsed||parsed.path!=='/KLV')return null;
+  if(Number.isFinite(parsed.ts)&&Date.now()-parsed.ts>KLV_TARGET_TTL_MS){
+   sessionStorage.removeItem(KLV_PENDING_TARGET_KEY);
+   return null;
+  }
+  return {
+   path:'/KLV',
+   order:/^[A-Za-z0-9_-]{3,48}$/.test(String(parsed.order||''))?String(parsed.order).toUpperCase():'',
+   comment:/^[A-Za-z0-9_-]{3,64}$/.test(String(parsed.comment||''))?String(parsed.comment):''
+  };
+ }catch(_){return null;}
+}
+function clearKlvPendingTarget(){
+ try{sessionStorage.removeItem(KLV_PENDING_TARGET_KEY);}catch(_){}
+}
+if(/^\/klv\/?$/i.test(String(location?.pathname||''))){
+ document.documentElement.dataset.entry='klv';
+ saveKlvPendingTarget(parseKlvQueryTarget());
+}else{
+ const __pendingKlv=readKlvPendingTarget();
+ const __hasGoogleRedirect=(()=>{try{return Boolean(sessionStorage.getItem('tt_google_mode'));}catch(_){return false;}})();
+ if(__pendingKlv&&__hasGoogleRedirect){
+  document.documentElement.dataset.entry='klv';
+  try{
+   const qs=new URLSearchParams();
+   if(__pendingKlv.order)qs.set('order',__pendingKlv.order);
+   if(__pendingKlv.comment)qs.set('comment',__pendingKlv.comment);
+   const qStr=qs.toString();
+   history.replaceState(history.state,'','/KLV'+(qStr?'?'+qStr:''));
+  }catch(_){}
+ }
+}
+
 const RUNTIME_ERR_KEY='tt-runtime-errors-v1';
 function recordRuntimeError(sourceTag, err, extra={}){
  try{
@@ -100,6 +166,8 @@ const $=id=>document.getElementById(id);
 const fsClient=new FirestoreCatalog({projectId:'timestravelctv',roleplay:isRoleplaySessionActive()});
 const ctvStore=createCtvStore();
 let ctvLoyaltyState={summary:null,recentNotifications:[],unreadCount:0};
+let opsNotiState={items:[],unreadCount:0};
+let klvFlowSeq=0;
 let siteContent={design:{heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{},aiMailConfig:{enabled:false,provider:'manual'},theme:{...DEFAULT_THEME}},deals:[],inventory:[],landtours:[],tickets:[...DEFAULT_TICKETS],incentives:{...DEFAULT_INCENTIVES},flights:[],directory:DEFAULT_COMPANY_DIRECTORY};
 let fbUserState={logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
 fsClient.setAuthTokenProvider(async()=>{try{return (await fbUserState.getToken?.())||null;}catch(_){return null;}});
@@ -572,7 +640,10 @@ function renderCtvHeaderBar(){
  const ptsBtn=$('tt-hdr-points-btn');
  if(ptsBtn)ptsBtn.textContent=`${usable} điểm · ${tierLabel}`;
  if(drawerPtsBtn)drawerPtsBtn.textContent=`Điểm & hạng (${usable} điểm · ${tierLabel})`;
- const unread=Math.max(0,Number(ctvLoyaltyState.unreadCount??0));
+ const opsAllowed=canOpenOpsWorkspace();
+ const opsItems=opsAllowed&&Array.isArray(opsNotiState.items)?opsNotiState.items:[];
+ const opsUnread=opsAllowed?Math.max(0,Number(opsNotiState.unreadCount??0)):0;
+ const unread=Math.max(0,Number(ctvLoyaltyState.unreadCount??0))+opsUnread;
  const badge=$('tt-hdr-noti-badge');
  if(badge){
   badge.hidden=unread<=0;
@@ -582,21 +653,134 @@ function renderCtvHeaderBar(){
  if(listEl){
   listEl.replaceChildren();
   const notis=Array.isArray(ctvLoyaltyState.recentNotifications)?ctvLoyaltyState.recentNotifications:[];
-  if(!notis.length){
+  if(!opsItems.length&&!notis.length){
    listEl.append(node('p','Chưa có thông báo mới.','p4note tt-hdr-noti-empty'));
   }else{
-   for(const n of notis.slice(0,15)){
-    const row=node('div',undefined,'tt-hdr-noti-item'+(n.read?'':' unread'));
-    row.append(
-     node('strong',n.title||n.type||'Thông báo'),
-     node('p',n.message||n.body||n.summary||''),
-     node('small',n.createdAt?viDate(String(n.createdAt).slice(0,10)):'')
-    );
-    listEl.append(row);
+   if(opsItems.length){
+    listEl.append(node('div','Khu làm việc nội bộ','tt-hdr-noti-section-lbl'));
+    for(const n of opsItems.slice(0,10)){
+     const isRead=Boolean(n.read??n.isRead);
+     const row=node('div',undefined,'tt-hdr-noti-item is-ops-clickable'+(isRead?'':' unread'));
+     row.tabIndex=0;
+     row.setAttribute('role','button');
+     const kind=String(n.kind||n.type||'comment').toLowerCase();
+     const tagText=kind.includes('edit_request')||kind==='needs_edit'?'Cần sửa':(kind.includes('recheck')?'Chờ kiểm lại':'Bình luận');
+     const tagCls='tt-hdr-noti-ops-tag'+(kind.includes('edit_request')||kind==='needs_edit'?' is-edit':(kind.includes('recheck')?' is-recheck':''));
+     const headRow=node('strong');
+     headRow.append(node('span',tagText,tagCls),document.createTextNode(String(n.orderCode||n.title||'Đơn hàng')));
+     row.append(
+      headRow,
+      node('p',n.message||n.body||n.preview||n.summary||'Có cập nhật mới trong đơn hàng.'),
+      node('small',[n.authorName||n.actorName||'',n.createdAt?viDate(String(n.createdAt).slice(0,10)):''].filter(Boolean).join(' · '))
+     );
+     const openTarget=()=>{
+      const pop=$('tt-hdr-noti-pop');
+      if(pop)pop.hidden=true;
+      $('tt-hdr-noti-btn')?.setAttribute('aria-expanded','false');
+      const nid=String(n.id||n.notificationId||'').trim();
+      if(nid&&!isRead)markOpsNotificationsReadFromPortal([nid]);
+      if(n.orderCode){
+       openLazyOpsWorkspace('order-detail',{orderCode:String(n.orderCode),commentId:String(n.commentId||''),openComments:true});
+      }else{
+       openLazyOpsWorkspace('dashboard');
+      }
+     };
+     row.onclick=openTarget;
+     row.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();openTarget();}};
+     listEl.append(row);
+    }
+   }
+   if(notis.length){
+    if(opsItems.length)listEl.append(node('div','Thông báo Cổng CTV','tt-hdr-noti-section-lbl'));
+    for(const n of notis.slice(0,15)){
+     const row=node('div',undefined,'tt-hdr-noti-item'+(n.read?'':' unread'));
+     row.append(
+      node('strong',n.title||n.type||'Thông báo'),
+      node('p',n.message||n.body||n.summary||''),
+      node('small',n.createdAt?viDate(String(n.createdAt).slice(0,10)):'')
+     );
+     listEl.append(row);
+    }
    }
   }
  }
 }
+function normalizeOpsNotificationItems(raw){
+ const arr=Array.isArray(raw?.notifications)?raw.notifications:(Array.isArray(raw?.items)?raw.items:[]);
+ const items=arr.filter(Boolean).map(n=>({
+  id:String(n.id||n.notificationId||''),
+  orderCode:String(n.orderCode||''),
+  commentId:String(n.commentId||''),
+  kind:String(n.kind||n.type||'comment'),
+  title:String(n.title||''),
+  message:String(n.message||n.body||n.preview||n.summary||''),
+  authorName:String(n.authorName||n.actorName||n.createdByName||''),
+  createdAt:String(n.createdAt||''),
+  read:Boolean(n.read??n.isRead)
+ }));
+ const unreadCount=Number.isFinite(Number(raw?.unreadCount))
+  ?Math.max(0,Number(raw.unreadCount))
+  :items.filter(x=>!x.read).length;
+ return {items,unreadCount};
+}
+async function refreshOpsNotificationsForStaff(){
+ if(!canOpenOpsWorkspace())return;
+ const activePersona=(()=>{try{return String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();}catch(_){return '';}})();
+ if(activePersona==='ctv')return;
+ try{
+  const tok=await fbUserState.getToken();
+  if(!tok)return;
+  const headers={Authorization:'Bearer '+tok,'Content-Type':'application/json'};
+  if(activePersona)headers['X-TT-Pilot-Persona']=activePersona;
+  const res=await fetch('/api/ops-comments',{
+   method:'POST',
+   headers,
+   credentials:'omit',
+   cache:'no-store',
+   body:JSON.stringify({action:'list_notifications',limit:20})
+  });
+  if(!res.ok)return;
+  const data=await res.json().catch(()=>null);
+  if(!data?.ok)return;
+  opsNotiState=normalizeOpsNotificationItems(data);
+  renderCtvHeaderBar();
+  window.dispatchEvent(new CustomEvent(OPS_NOTI_SYNC_EVENT,{detail:{...opsNotiState,source:'ctv_portal'}}));
+ }catch(_){}
+}
+async function markOpsNotificationsReadFromPortal(ids=[]){
+ if(!canOpenOpsWorkspace())return;
+ const idList=Array.isArray(ids)?ids.filter(Boolean):[];
+ const idSet=new Set(idList);
+ const markAll=!idList.length;
+ opsNotiState={
+  items:(opsNotiState.items||[]).map(n=>(markAll||idSet.has(n.id))?{...n,read:true}:n),
+  unreadCount:markAll?0:(opsNotiState.items||[]).filter(n=>!n.read&&!idSet.has(n.id)).length
+ };
+ renderCtvHeaderBar();
+ window.dispatchEvent(new CustomEvent(OPS_NOTI_SYNC_EVENT,{detail:{...opsNotiState,source:'ctv_portal'}}));
+ try{
+  const tok=await fbUserState.getToken();
+  if(!tok)return;
+  const headers={Authorization:'Bearer '+tok,'Content-Type':'application/json'};
+  const activePersona=(()=>{try{return String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();}catch(_){return '';}})();
+  if(activePersona&&activePersona!=='ctv')headers['X-TT-Pilot-Persona']=activePersona;
+  await fetch('/api/ops-comments',{
+   method:'POST',
+   headers,
+   credentials:'omit',
+   cache:'no-store',
+   body:JSON.stringify({action:'mark_notifications_read',ids:idList,all:markAll,markAll})
+  });
+ }catch(_){}
+}
+window.addEventListener(OPS_NOTI_SYNC_EVENT,ev=>{
+ const det=ev?.detail||{};
+ if(det.source==='ctv_portal')return;
+ if(Array.isArray(det.items)||Array.isArray(det.notifications)||Number.isFinite(Number(det.unreadCount))){
+  opsNotiState=normalizeOpsNotificationItems(det);
+  renderCtvHeaderBar();
+ }
+});
 async function refreshCtvLoyaltyHeader(){
  if(!fbUserState.logged||!canUnlockCtvVault(fbUserState))return;
  try{
@@ -620,20 +804,32 @@ document.addEventListener('times-loyalty-updated',ev=>{
  if(Number.isFinite(Number(det.unreadCount)))ctvLoyaltyState.unreadCount=Math.max(0,Number(det.unreadCount));
  renderCtvHeaderBar();
 });
-async function openLazyOpsWorkspace(initialRoute='dashboard'){
- if(!canOpenOpsWorkspace())return;
+async function openLazyOpsWorkspace(initialRoute='dashboard',routeParams={},extraOpts={}){
+ if(!extraOpts?.klvEntryMode&&!canOpenOpsWorkspace())return;
  closeSideDrawer();
  const savedScrollY=window.scrollY||document.documentElement.scrollTop||0;
  const savedLeftScroll=captureLeftScroll();
- persistCurrentViewState({scrollY:savedScrollY,leftScrollTop:savedLeftScroll});
+ if(!extraOpts?.klvEntryMode)persistCurrentViewState({scrollY:savedScrollY,leftScrollTop:savedLeftScroll});
  try{
   const { openOpsWorkspace } = await import('../src/views/ops/OpsWorkspaceApp.js');
   if(typeof openOpsWorkspace!=='function')return;
   await openOpsWorkspace({
    initialRoute,
+   params:routeParams&&typeof routeParams==='object'?routeParams:{},
    getToken:fbUserState.getToken,
    actor:fbUserState,
+   preloadedBootstrap:extraOpts?.preloadedBootstrap||null,
+   klvEntryMode:Boolean(extraOpts?.klvEntryMode),
    onClose:()=>{
+    if(extraOpts?.klvEntryMode){
+     clearKlvPendingTarget();
+     try{
+      if(/^https?:/i.test(String(location?.protocol||''))){
+       location.assign('/');
+       return;
+      }
+     }catch(_){}
+    }
     requestAnimationFrame(()=>{
      try{window.scrollTo(0,savedScrollY);}catch(_){}
      try{
@@ -646,6 +842,148 @@ async function openLazyOpsWorkspace(initialRoute='dashboard'){
  }catch(err){
   recordRuntimeError('ops.lazy_open',err,{initialRoute});
   status('error','Không tải được Khu làm việc. Vui lòng thử lại.');
+ }
+}
+
+function showKlvDeniedScreen({title,message,meta='',isCtvPersona=false}={}){
+ const screen=$('tt-klv-denied-screen');
+ if(!screen)return;
+ if($('tt-auth-gate'))$('tt-auth-gate').hidden=true;
+ const opsRoot=$('tt-ops-root');
+ if(opsRoot){
+  opsRoot.hidden=true;
+  try{opsRoot.replaceChildren();}catch(_){}
+ }
+ if($('tt-klv-denied-title'))$('tt-klv-denied-title').textContent=title||'Tài khoản chưa có quyền Khu làm việc';
+ if($('tt-klv-denied-msg'))$('tt-klv-denied-msg').textContent=message||'Tài khoản hiện tại không có quyền truy cập Khu làm việc nội bộ Times Travel.';
+ if($('tt-klv-denied-meta'))$('tt-klv-denied-meta').textContent=meta||'';
+ const backBtn=$('tt-klv-back-ctv-btn');
+ if(backBtn){
+  const host=String(location?.hostname||'').toLowerCase();
+  backBtn.href=host==='ctv.timestravel.vn'?'https://ctv.timestravel.vn/':'/';
+  backBtn.onclick=()=>{clearKlvPendingTarget();};
+ }
+ const resetBtn=$('tt-klv-reset-persona-btn');
+ if(resetBtn){
+  resetBtn.hidden=!isCtvPersona;
+  resetBtn.onclick=()=>{
+   try{sessionStorage.removeItem('tt_ops_pilot_persona');}catch(_){}
+   screen.hidden=true;
+   runKlvEntryFlow(fbUserState);
+  };
+ }
+ const switchBtn=$('tt-klv-switch-account-btn');
+ if(switchBtn){
+  switchBtn.onclick=()=>{
+   screen.hidden=true;
+   $('mast-logout-btn')?.click();
+  };
+ }
+ screen.hidden=false;
+}
+
+async function runKlvEntryFlow(userState){
+ if(!isKlvEntryMode())return;
+ const seq=++klvFlowSeq;
+ const st=userState&&typeof userState==='object'?userState:fbUserState;
+ if(!st?.authBootDone){
+  setLoading(true,'Đang xác thực phiên Khu làm việc…');
+  return;
+ }
+ const currentTarget=(()=>{
+  const fromUrl=parseKlvQueryTarget();
+  if(fromUrl.order||fromUrl.comment)return fromUrl;
+  return readKlvPendingTarget()||fromUrl;
+ })();
+ // State 2: Not logged in -> open shared login gate on clean /KLV shell
+ if(!st.logged){
+  saveKlvPendingTarget(currentTarget);
+  if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
+  const opsRoot=$('tt-ops-root');
+  if(opsRoot&&opsRoot.parentNode)opsRoot.parentNode.removeChild(opsRoot);
+  if($('tt-klv-gate-banner'))$('tt-klv-gate-banner').hidden=false;
+  if($('tt-auth-gate'))$('tt-auth-gate').hidden=false;
+  document.body.classList.add('auth-locked');
+  setLoading(false);
+  return;
+ }
+ // Logged in -> 1 single authoritative checkpoint: POST /api/ops-config bootstrap
+ setLoading(true,'Đang kiểm tra quyền Khu làm việc…');
+ try{
+  const tok=await st.getToken?.();
+  if(seq!==klvFlowSeq)return;
+  if(!tok){
+   saveKlvPendingTarget(currentTarget);
+   if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
+   if($('tt-klv-gate-banner'))$('tt-klv-gate-banner').hidden=false;
+   if($('tt-auth-gate'))$('tt-auth-gate').hidden=false;
+   if($('tt-gate-status'))$('tt-gate-status').textContent='Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để vào Khu làm việc.';
+   setLoading(false);
+   return;
+  }
+  const activePersona=(()=>{try{return String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();}catch(_){return '';}})();
+  const headers={Authorization:'Bearer '+tok,'Content-Type':'application/json'};
+  if(activePersona)headers['X-TT-Pilot-Persona']=activePersona;
+  const res=await fetch('/api/ops-config',{
+   method:'POST',
+   headers,
+   credentials:'omit',
+   cache:'no-store',
+   body:JSON.stringify({action:'bootstrap'})
+  });
+  if(seq!==klvFlowSeq)return;
+  const data=await res.json().catch(()=>null);
+  // State 4: Locked account -> dispatch times-account-locked, wipe session & block 100%
+  if(res.status===403&&(data?.error==='ACCOUNT_LOGIN_LOCKED'||data?.code==='ACCOUNT_LOGIN_LOCKED')){
+   setLoading(false);
+   window.dispatchEvent(new CustomEvent('times-account-locked',{
+    detail:{error:'ACCOUNT_LOGIN_LOCKED',message:data?.message||'Tài khoản đã bị khóa đăng nhập.'}
+   }));
+   return;
+  }
+  // State 2: Session expired / 401 -> return to shared login gate preserving /KLV target
+  if(res.status===401){
+   saveKlvPendingTarget(currentTarget);
+   if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
+   if($('tt-klv-gate-banner'))$('tt-klv-gate-banner').hidden=false;
+   if($('tt-auth-gate'))$('tt-auth-gate').hidden=false;
+   if($('tt-gate-status'))$('tt-gate-status').textContent='Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để vào Khu làm việc.';
+   setLoading(false);
+   return;
+  }
+  // State 3: Authenticated CTV without Ops permission -> clean notice + "Về Cổng CTV", 0 redirect loop
+  if(res.status===403||!res.ok||!data?.ok){
+   setLoading(false);
+   const isCtvPersona=Boolean(data?.pilotPersonaActive==='ctv'||activePersona==='ctv');
+   showKlvDeniedScreen({
+    title:isCtvPersona?'Đang mô phỏng vai trò CTV (Pilot)':'Tài khoản chưa có quyền Khu làm việc',
+    message:isCtvPersona
+     ?'Tài khoản CTV không có quyền truy cập Khu làm việc nội bộ (403 OPS_FORBIDDEN). Bấm nút bên dưới để quay lại vai trò mặc định hoặc về Cổng CTV.'
+     :'Tài khoản CTV hiện tại không có quyền truy cập Khu làm việc nội bộ. Vui lòng quay về Cổng CTV hoặc đổi sang tài khoản nhân sự Times Travel.',
+    meta:st.email?`Tài khoản đang đăng nhập: ${st.email}`:'',
+    isCtvPersona
+   });
+   return;
+  }
+  // State 1: Authorized Staff -> open lazy OpsWorkspaceApp straight to dashboard or deep-linked order/comment
+  if($('tt-auth-gate'))$('tt-auth-gate').hidden=true;
+  if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
+  clearKlvPendingTarget();
+  const initialRoute=currentTarget.order?'order-detail':'dashboard';
+  const routeParams=currentTarget.order
+   ?{orderCode:currentTarget.order,commentId:currentTarget.comment||'',openComments:Boolean(currentTarget.comment)}
+   :{};
+  setLoading(false);
+  await openLazyOpsWorkspace(initialRoute,routeParams,{klvEntryMode:true,preloadedBootstrap:data});
+ }catch(err){
+  if(seq!==klvFlowSeq)return;
+  setLoading(false);
+  recordRuntimeError('klv.bootstrap',err);
+  showKlvDeniedScreen({
+   title:'Không kết nối được máy chủ Khu làm việc',
+   message:'Vui lòng kiểm tra kết nối mạng rồi tải lại trang, hoặc quay về Cổng CTV.',
+   meta:st.email?`Tài khoản: ${st.email}`:''
+  });
  }
 }
 if($('tt-hdr-orders-btn'))$('tt-hdr-orders-btn').onclick=()=>openCtvHub('orders');
@@ -695,6 +1033,9 @@ if($('tt-hdr-noti-mark-all')){
   ctvLoyaltyState.unreadCount=0;
   ctvLoyaltyState.recentNotifications=(ctvLoyaltyState.recentNotifications||[]).map(n=>({...n,read:true}));
   renderCtvHeaderBar();
+  if(canOpenOpsWorkspace()&&opsNotiState.unreadCount>0){
+   markOpsNotificationsReadFromPortal([]);
+  }
   try{
    const tok=await fbUserState.getToken();
    if(tok&&typeof fsClient.markNotificationsReadEdge==='function'){
@@ -1491,12 +1832,15 @@ function handlePortalAccountLocked(detail={}){
   opsRoot.hidden=true;
   try{opsRoot.replaceChildren();}catch(_){}
  }
+ if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
+ clearKlvPendingTarget();
  closeAdminFloatingModals();
  closeSideDrawer();
  if($('tt-ctv-hub'))$('tt-ctv-hub').hidden=true;
  fbUserState={logged:false,isSuperAdmin:false,isAdmin:false,isStaff:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
  ctvStore.setScope(null);
  ctvLoyaltyState={summary:null,recentNotifications:[],unreadCount:0};
+ opsNotiState={items:[],unreadCount:0};
  renderCtvHeaderBar();
  purgeUnapprovedVaultState('account_locked');
  syncAdminNavButtons();
@@ -1947,9 +2291,14 @@ document.addEventListener('times-edge-vault-unlocked',async e=>{
 document.addEventListener('times-firebase-user',async e=>{
  fbUserState=e.detail||{logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
  fsClient.roleplay=Boolean(fbUserState.isRoleplay||isRoleplaySessionActive());
+ if(isKlvEntryMode()){
+  runKlvEntryFlow(fbUserState);
+  return;
+ }
  if(isUnapprovedAccountState(fbUserState)){
   ctvStore.setScope(null);
   ctvLoyaltyState={summary:null,recentNotifications:[],unreadCount:0};
+  opsNotiState={items:[],unreadCount:0};
   renderCtvHeaderBar();
   purgeUnapprovedVaultState(String(fbUserState.approvalStatus||'pending_approval').toLowerCase());
   syncAdminNavButtons();
@@ -1966,8 +2315,11 @@ document.addEventListener('times-firebase-user',async e=>{
   }catch(_){}
   loadSiteContentNow();
   refreshCtvLoyaltyHeader();
+  if(canOpenOpsWorkspace())refreshOpsNotificationsForStaff();
+  else opsNotiState={items:[],unreadCount:0};
  }else{
   ctvLoyaltyState={summary:null,recentNotifications:[],unreadCount:0};
+  opsNotiState={items:[],unreadCount:0};
  }
  applyDesignHeader();
  renderCtvHeaderBar();
@@ -3094,8 +3446,10 @@ function renderQuotes(view){
  }
  if(view.limited)host.append(node('p','Đang hiện 15 khách sạn đầu. Gõ tên khách sạn cụ thể trong ô tìm kiếm để tra nhanh hơn.','p4note'));
 }
-if(!location.hash)history.replaceState({ctv:true,filters:{...filters},scroll:0},'', '#'+document.body.dataset.entry);
-else if(history.state?.filters)Object.assign(filters,history.state.filters);
+if(!isKlvEntryMode()){
+ if(!location.hash)history.replaceState({ctv:true,filters:{...filters},scroll:0},'', '#'+document.body.dataset.entry);
+ else if(history.state?.filters)Object.assign(filters,history.state.filters);
+}
 ensureLayerActionCaptureInstalled({
  onNavigate:({type,target})=>{
   if(type==='hotel'){go('hub');benchmarkHub?.openHotel?.(target);}
@@ -3109,7 +3463,7 @@ ensureLayerActionCaptureInstalled({
   else if(type==='copy'){copy(target);}
  }
 });
-start();
+if(!isKlvEntryMode())start();
 import('./pilot5.js?v=v3.3').then(m=>m.initP5({readGuest:()=>mode==='live'&&!stale?source?.code:null,priceStatus:()=>mode==='live'&&!stale?'Đang đọc được nguồn giá đã duyệt trong phiên này.':'Không có nguồn giá đã xác minh cho phiên này.',onDraft:async d=>{
  if(d.hotelPublicId&&list.some(x=>x.id===d.hotelPublicId))go('stay',d.hotelPublicId);
  else go('stay');

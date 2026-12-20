@@ -31,11 +31,19 @@ function extractNoteBlock(bodyText) {
   return noteBody;
 }
 
-function parseExtraCc(raw) {
-  return String(raw || '')
-    .split(/[,;\s]+/)
-    .map((s) => s.trim().toLowerCase())
-    .filter((s) => s && s.includes('@') && !MANDATORY_CC.includes(s));
+function parseExtraCc(raw, primaryTo = '') {
+  const toNorm = String(primaryTo || '').trim().toLowerCase();
+  const seen = new Set();
+  const out = [];
+  for (const part of String(raw || '').split(/[;,\s]+/)) {
+    const clean = part.trim().toLowerCase();
+    if (!clean || !clean.includes('@')) continue;
+    if (toNorm && clean === toNorm) continue;
+    if (MANDATORY_CC.includes(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
 }
 
 export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
@@ -95,8 +103,14 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         ? preview.senderMailboxes
         : (Array.isArray(ctx.bootstrap?.allowedMailboxes) ? ctx.bootstrap.allowedMailboxes : []);
       const templateApproved = preview.templateApproved !== false;
+      const supplierCode = String(preview.supplierCode || params.supplierCode || '').trim().toUpperCase();
+      const dataEnv = String(preview.dataEnv || ctx.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase();
+      const isPilotEnv = dataEnv !== 'live';
       const serverCc = Array.isArray(preview.cc) ? preview.cc : MANDATORY_CC;
-      const initialExtraCc = serverCc.filter((e) => !MANDATORY_CC.includes(String(e).toLowerCase()));
+      const initialSupplierCc = Array.isArray(preview.supplierCc)
+        ? preview.supplierCc
+        : serverCc.filter((e) => !MANDATORY_CC.includes(String(e).toLowerCase()));
+      let cachedLastRecipient = preview.lastSenderRecipient || null;
 
       wrap.innerHTML = '';
 
@@ -182,18 +196,44 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const metaGroup = doc.createElement('div');
       metaGroup.className = 'ops-email-meta-group';
 
-      // Nguoi nhan
+      // Nguoi nhan + Nut "Dung email lan truoc" (Phuong an A — theo dung Sales + Ma NCC, giu CC cong ty)
       const toField = doc.createElement('div');
       toField.className = 'ops-field';
+      const toHead = doc.createElement('div');
+      toHead.className = 'ops-email-body-head';
       const toLabel = doc.createElement('label');
       toLabel.className = 'ops-label';
-      toLabel.textContent = 'Người nhận';
+      toLabel.textContent = 'Người nhận (To)';
+      toHead.appendChild(toLabel);
+
+      const canUseLastRecipient = Boolean(supplierCode) && !(isThreadMode && messages.length > 0);
+      const useLastBtn = doc.createElement('button');
+      useLastBtn.type = 'button';
+      useLastBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      useLastBtn.setAttribute('data-email-action', 'use-last-recipient');
+      useLastBtn.textContent = 'Dùng email lần trước';
+      useLastBtn.hidden = !canUseLastRecipient;
+      toHead.appendChild(useLastBtn);
+
       const toInput = doc.createElement('input');
       toInput.type = 'email';
       toInput.className = 'ops-input';
-      toInput.placeholder = 'Nhập email nhận booking của nhà cung cấp';
+      toInput.setAttribute('data-email-field', 'to');
+      toInput.placeholder = preview.supplierEmailVerified === false
+        ? 'Cơ sở chưa có email xác minh — nhập tay email nhận booking'
+        : 'Nhập email nhận booking của nhà cung cấp';
       toInput.value = String(preview.to || '');
-      toField.append(toLabel, toInput);
+
+      const toHelp = doc.createElement('p');
+      toHelp.className = 'ops-help';
+      if (isThreadMode && messages.length > 0) {
+        toHelp.textContent = 'Đang trả lời trong luồng cũ: hệ thống giữ nguyên người nhận của luồng thư trước đó.';
+      } else if (preview.supplierEmailVerified === true && preview.to) {
+        toHelp.textContent = 'Email mặc định đã xác minh theo Mã NCC từ danh mục công ty.';
+      } else {
+        toHelp.textContent = 'Chưa có email xác minh theo Mã NCC — để trống cho Sales nhập tay hoặc bấm "Dùng email lần trước".';
+      }
+      toField.append(toHead, toInput, toHelp);
 
       // Sender mailbox (only shown if >= 1 mailbox)
       const senderField = doc.createElement('div');
@@ -232,10 +272,42 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const extraCcInput = doc.createElement('input');
       extraCcInput.type = 'text';
       extraCcInput.className = 'ops-input';
+      extraCcInput.setAttribute('data-email-field', 'supplierCc');
       extraCcInput.style.marginTop = '6px';
-      extraCcInput.placeholder = 'Thêm CC bổ sung nếu cần (ngăn cách bằng dấu phẩy)';
-      extraCcInput.value = initialExtraCc.join(', ');
+      extraCcInput.placeholder = 'CC phía nhà cung cấp (nhiều email cách nhau bằng dấu ;)';
+      extraCcInput.value = initialSupplierCc.join('; ');
       ccField.append(ccLabel, ccList, extraCcInput);
+
+      useLastBtn.addEventListener('click', async () => {
+        if (!supplierCode) return;
+        feedbackBox.hidden = true;
+        useLastBtn.disabled = true;
+        try {
+          let rec = cachedLastRecipient;
+          if (typeof ctx.client.getLastSenderRecipient === 'function') {
+            const res = await ctx.client.getLastSenderRecipient(supplierCode);
+            if (destroyed) return;
+            rec = res?.found ? res.recipient : null;
+            cachedLastRecipient = rec;
+          }
+          if (!rec || !rec.to) {
+            showFeedback('amber', `Chưa có lịch sử gửi thành công trước đó của bạn cho mã ${supplierCode}.`);
+            if (typeof ctx.onToast === 'function') ctx.onToast('Chưa có lịch sử email lần trước cho cơ sở này.', 'warn');
+            return;
+          }
+          toInput.value = rec.to;
+          extraCcInput.value = Array.isArray(rec.supplierCc) ? rec.supplierCc.join('; ') : '';
+          showFeedback(
+            'blue',
+            `Đã điền email lần trước của bạn (${rec.to}${rec.supplierCc?.length ? ` · CC NCC: ${rec.supplierCc.join('; ')}` : ''}). CC nội bộ công ty vẫn được giữ nguyên và bạn có thể sửa lại trước khi gửi.`
+          );
+          if (typeof ctx.onToast === 'function') ctx.onToast('Đã áp dụng email lần trước cho đơn này.', 'success');
+        } catch (err) {
+          if (!destroyed) showFeedback('red', err?.message || 'Không thể tải lịch sử email lần trước.');
+        } finally {
+          if (!destroyed) useLastBtn.disabled = false;
+        }
+      });
 
       // Tieu de + Urgent toggle
       const subjField = doc.createElement('div');
@@ -329,6 +401,90 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
 
       actionRow.append(backBtn, sendBtn);
 
+      // Pilot Simulation Bar (Issue #1: Mô phỏng gửi thành công / Mô phỏng gửi lỗi — 0 gửi Gmail thật)
+      const pilotSimBar = doc.createElement('div');
+      pilotSimBar.className = 'ops-inline-panel';
+      pilotSimBar.setAttribute('data-pilot-sim-bar', 'true');
+      pilotSimBar.style.marginTop = '12px';
+      pilotSimBar.hidden = !isPilotEnv;
+
+      const simTitle = doc.createElement('div');
+      simTitle.className = 'ops-meta-label';
+      simTitle.textContent = 'Kiểm thử Pilot (0 gửi email thật · chỉ lưu lịch sử trên Pilot khi mô phỏng thành công)';
+      const simRow = doc.createElement('div');
+      simRow.className = 'ops-action-row';
+      simRow.style.marginTop = '8px';
+
+      const simOkBtn = doc.createElement('button');
+      simOkBtn.type = 'button';
+      simOkBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      simOkBtn.setAttribute('data-email-action', 'simulate-pilot-success');
+      simOkBtn.textContent = 'Mô phỏng gửi thành công';
+
+      const simErrBtn = doc.createElement('button');
+      simErrBtn.type = 'button';
+      simErrBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      simErrBtn.setAttribute('data-email-action', 'simulate-pilot-error');
+      simErrBtn.textContent = 'Mô phỏng gửi lỗi';
+
+      simRow.append(simOkBtn, simErrBtn);
+      pilotSimBar.append(simTitle, simRow);
+
+      async function runPilotSimulation(outcome) {
+        feedbackBox.hidden = true;
+        const to = toInput.value.trim().toLowerCase();
+        if (outcome === 'success' && (!to || !to.includes('@'))) {
+          showFeedback('red', 'Vui lòng nhập email người nhận (To) hợp lệ trước khi mô phỏng gửi thành công.');
+          toInput.focus();
+          return;
+        }
+        const supplierCc = parseExtraCc(extraCcInput.value, to);
+        const cc = [...MANDATORY_CC, ...supplierCc];
+        simOkBtn.disabled = true;
+        simErrBtn.disabled = true;
+        try {
+          if (typeof ctx.client.simulatePilotEmailSend !== 'function') {
+            throw new Error('OpsClient chưa hỗ trợ simulatePilotEmailSend.');
+          }
+          const res = await ctx.client.simulatePilotEmailSend({
+            orderCode,
+            itemId,
+            supplierCode,
+            to,
+            supplierCc,
+            cc,
+            subject: subjInput.value.trim(),
+            bodyText: bodyEditor.value.trim(),
+            outcome
+          });
+          if (destroyed) return;
+          if (outcome === 'success') {
+            if (res?.savedHistory) {
+              cachedLastRecipient = {
+                to: res.to || to,
+                supplierCc: Array.isArray(res.supplierCc) ? res.supplierCc : supplierCc,
+                mode: 'pilot_simulation'
+              };
+            }
+            showFeedback('blue', res?.message || 'Mô phỏng gửi thành công (Pilot). Đã lưu lịch sử cho nút "Dùng email lần trước".');
+            if (typeof ctx.onToast === 'function') ctx.onToast('Mô phỏng gửi thành công (Pilot).', 'success');
+          } else {
+            showFeedback('amber', res?.message || 'Mô phỏng gửi lỗi (Pilot). Không lưu lịch sử người nhận.');
+            if (typeof ctx.onToast === 'function') ctx.onToast('Mô phỏng gửi lỗi (không lưu lịch sử).', 'warn');
+          }
+        } catch (err) {
+          if (!destroyed) showFeedback('red', err?.message || 'Không thể chạy mô phỏng Pilot.');
+        } finally {
+          if (!destroyed) {
+            simOkBtn.disabled = false;
+            simErrBtn.disabled = false;
+          }
+        }
+      }
+
+      simOkBtn.addEventListener('click', () => runPilotSimulation('success'));
+      simErrBtn.addEventListener('click', () => runPilotSimulation('error'));
+
       const footnote = doc.createElement('p');
       footnote.className = 'ops-help';
       footnote.style.marginTop = '8px';
@@ -361,7 +517,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           return;
         }
 
-        const cc = [...MANDATORY_CC, ...parseExtraCc(extraCcInput.value)];
+        const cc = [...MANDATORY_CC, ...parseExtraCc(extraCcInput.value, to)];
         const senderCompanyEmail = senderSelect.value || '';
 
         sendBtn.disabled = true;
@@ -416,7 +572,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         }
       });
 
-      card.append(alertsWrap, feedbackBox, threadBox, metaGroup, bodyField, divider, actionRow, footnote);
+      card.append(alertsWrap, feedbackBox, threadBox, metaGroup, bodyField, divider, actionRow, pilotSimBar, footnote);
       wrap.append(head, card);
     } catch (err) {
       if (destroyed) return;

@@ -1,15 +1,19 @@
 /**
- * Times Travel CTV v6.8.4 — 4-Mockup Workspace Dashboard (Sales & Manager/Admin/Accountant)
- * Export: renderOpsDashboardView(hostEl, ctx, params = {})
+ * Times Travel CTV v6.8.5 — 4-Mockup Workspace Dashboard + Mẫu 6 Finance Report + Monthly My Orders Export
+ * Exports:
+ *   - renderOpsDashboardView(hostEl, ctx, params = {})
+ *   - renderOpsFinanceReportView(hostEl, ctx, params = {})
  * - Styling: Warm white (#FAF8F5), Inter system stack (0 CDN), terracotta accent (#C86D51),
  *   dark charcoal hero card (#1E242B) for Manager Order Profit, inline <svg> trend arrows (0 Emoji/Dingbats)
  * - Sales view: Viec can lam (clickable -> orders), KET QUA CUA TOI (Hom nay/Thang nay/Chon ky),
- *   Hang doanh thu cua toi (#X / N trong chi nhanh — zero sibling data), Theo doi thanh toan, Lich & hoa hong
+ *   Hang doanh thu cua toi (#X / N trong chi nhanh — zero sibling data), Theo doi thanh toan, Lich & hoa hong,
+ *   plus quick-access "Xuất đơn của tôi theo tháng" (Excel / Google Trang tính — zero Thực chi column)
  * - Manager view: Dark hero Lai don hang (fail-closed complete NET + chua tru CP van hanh),
- *   4 Finance Groups (Tren don, Dong tien & cong no, Chi phi van hanh 4 nhom + chot ky, Doi soat & Excel),
- *   Lai theo chi nhanh (VPDN/VPPT/VPHN/ONLINE), Diem can xu ly,
- *   2 compact 3-row vertically scrollable tables: Nhan vien tieu bieu (% dat KPI default / Lai / So don)
- *   & Khach hang tieu bieu (KHxxxx/CTVxxxx, phone hidden), plus Room-Nights & Zero-CDN .xlsx export
+ *   4 Finance Groups, Lai theo chi nhanh (VPDN/VPPT/VPHN/ONLINE), Diem can xu ly,
+ *   2 compact 3-row vertically scrollable tables (Nhan vien tieu bieu & Khach hang tieu bieu), Room-Nights & .xlsx export
+ * - Mẫu 6 Report view (`mode === 'finance_report'` or `subTab === 'reports'`): Tháng/Quý/Năm selector,
+ *   strict separation of Dòng tiền đã xác nhận vs Kết quả kinh doanh, carryForwardAdjustments from closed periods,
+ *   unallocated confirmed cash notice, Excel export & quick-access Monthly My Orders export.
  */
 import { buildOpsWorkbookXlsx, triggerXlsxDownload } from '../../utils/OpsXlsxBuilder.js';
 
@@ -32,6 +36,30 @@ const STAFF_SORTS = Object.freeze([
   { key: 'profit', label: 'Lãi' },
   { key: 'orders', label: 'Số đơn' }
 ]);
+
+const REPORT_PERIOD_MODES = Object.freeze([
+  { key: 'month', label: 'Tháng' },
+  { key: 'quarter', label: 'Quý' },
+  { key: 'year', label: 'Năm' }
+]);
+
+function getVnCurrentYm() {
+  const vn = new Date(Date.now() + 7 * 3600_000);
+  const y = vn.getUTCFullYear();
+  const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  return { ym: `${y}-${m}`, year: y, month: Number(m), quarter: Math.floor((Number(m) - 1) / 3) + 1 };
+}
+
+function formatReportPeriodSummary(periodMode, year, month, quarter, branch) {
+  const scopeLabel = branch ? `Chi nhánh ${branch}` : 'Toàn công ty';
+  if (periodMode === 'quarter') {
+    return `Quý ${quarter}/${year} \u00b7 ${scopeLabel}`;
+  }
+  if (periodMode === 'year') {
+    return `Năm ${year} \u00b7 ${scopeLabel}`;
+  }
+  return `Tháng ${String(month).padStart(2, '0')}/${year} \u00b7 ${scopeLabel}`;
+}
 
 function formatVnd(amount) {
   const n = Number(amount);
@@ -134,23 +162,52 @@ function sortStaffRows(rows = [], sortBy = 'kpi') {
   return list;
 }
 
+export async function renderOpsFinanceReportView(hostEl, ctx, params = {}) {
+  return renderOpsDashboardView(hostEl, ctx, { ...params, mode: 'finance_report' });
+}
+
 export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
   const doc = ctx.doc || document;
   const actor = ctx.actor || {};
   const canViewAllBranches = actor.canViewAllBranches === true || actor.isSuperAdmin === true || actor.isAccountant === true;
   const isManagerRole = Boolean(actor.isSuperAdmin || actor.isManager || actor.isAccountant);
+  const canSeeActualPaid = Boolean(
+    actor.canSeeActualPaid !== false
+    && (actor.canSeeActualPaid === true || actor.isSuperAdmin || actor.isAccountant || actor.isManager)
+  );
+  const isInitialReportMode = params.mode === 'finance_report'
+    || params.subTab === 'reports'
+    || params.view === 'finance_report';
+  const vnNow = getVnCurrentYm();
 
   const state = {
-    mode: params.mode || 'this_month',
+    surface: isInitialReportMode ? 'finance_report' : 'dashboard',
+    mode: (!isInitialReportMode && params.mode) ? params.mode : 'this_month',
     fromIso: params.fromIso || monthStartLocalIso(),
     toIso: params.toIso || todayLocalIso(),
     branch: params.branch || (canViewAllBranches ? '' : (actor.branchCode || '')),
     staffSort: 'kpi',
-    showRoomNights: false
+    showRoomNights: false,
+    // Mẫu 6 Báo cáo state
+    reportPeriodMode: ['month', 'quarter', 'year'].includes(String(params.periodMode || '').toLowerCase())
+      ? String(params.periodMode).toLowerCase()
+      : 'month',
+    reportYear: Number(params.year) || vnNow.year,
+    reportMonth: Number(params.month) || vnNow.month,
+    reportQuarter: Number(params.quarter) || vnNow.quarter,
+    // Issue #7 Xuất đơn của tôi theo tháng state
+    myExportOpen: Boolean(params.openMyOrdersExport),
+    myExportYm: /^\d{4}-\d{2}$/.test(String(params.ym || '')) ? String(params.ym) : vnNow.ym,
+    myExportBusy: '',
+    myExportResult: null,
+    myExportError: '',
+    myExportDraftOrderCode: '',
+    myExportDraftNote: ''
   };
 
   let destroyed = false;
   let dashData = null;
+  let reportData = null;
   let roomNightsData = null;
   let exporting = false;
   let loadError = '';
@@ -159,7 +216,7 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
   hostEl.innerHTML = '';
   const root = doc.createElement('div');
   root.className = 'ops-dash-page';
-  root.setAttribute('data-ops-view', 'dashboard');
+  root.setAttribute('data-ops-view', state.surface === 'finance_report' ? 'finance-report' : 'dashboard');
   hostEl.appendChild(root);
 
   function buildDashboardPayload() {
@@ -174,9 +231,55 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     return out;
   }
 
+  function buildReportPayload() {
+    const out = {
+      periodMode: state.reportPeriodMode,
+      periodType: state.reportPeriodMode,
+      year: state.reportYear
+    };
+    if (state.reportPeriodMode === 'month') {
+      out.month = state.reportMonth;
+      out.ym = `${state.reportYear}-${String(state.reportMonth).padStart(2, '0')}`;
+    } else if (state.reportPeriodMode === 'quarter') {
+      out.quarter = state.reportQuarter;
+    }
+    if (state.branch && canViewAllBranches) {
+      out.branch = state.branch;
+    }
+    return out;
+  }
+
   async function loadAll() {
     if (destroyed) return;
     loadError = '';
+    root.setAttribute('data-ops-view', state.surface === 'finance_report' ? 'finance-report' : 'dashboard');
+
+    if (state.surface === 'finance_report') {
+      root.innerHTML = '<div class="ops-loading-box">Đang tổng hợp Báo cáo tài chính (Mẫu 6)...</div>';
+      try {
+        const repPayload = buildReportPayload();
+        const tasks = [ctx.client.getFinanceDashboard(repPayload)];
+        if (isManagerRole) {
+          const rnFilter = { yearFilter: String(state.reportYear) };
+          if (state.reportPeriodMode === 'month') {
+            rnFilter.monthFilter = `${state.reportYear}-${String(state.reportMonth).padStart(2, '0')}`;
+          }
+          if (state.branch && canViewAllBranches) rnFilter.branch = state.branch;
+          tasks.push(ctx.client.getHotelRoomNightsReport(rnFilter).catch(() => null));
+        }
+        const [rep, rn = null] = await Promise.all(tasks);
+        if (destroyed) return;
+        reportData = rep || {};
+        roomNightsData = rn;
+        render();
+      } catch (err) {
+        if (destroyed) return;
+        loadError = err?.message || 'Lỗi tải dữ liệu Báo cáo tài chính';
+        renderError();
+      }
+      return;
+    }
+
     root.innerHTML = '<div class="ops-loading-box">Đang tổng hợp Dashboard điều hành & chỉ số kinh doanh...</div>';
     try {
       const payload = buildDashboardPayload();
@@ -201,7 +304,7 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
 
   function renderError() {
     root.innerHTML = '';
-    const box = el(doc, 'div', 'ops-alert ops-alert-red', `Không thể tải Dashboard: ${loadError}`);
+    const box = el(doc, 'div', 'ops-alert ops-alert-red', `Không thể tải dữ liệu: ${loadError}`);
     const retry = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Thử lại');
     retry.type = 'button';
     retry.addEventListener('click', () => loadAll());
@@ -213,14 +316,27 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     exporting = true;
     render();
     try {
-      const ym = String(dashData?.ym || todayLocalIso().slice(0, 7));
-      const parts = ym.split('-');
-      const payload = {
-        periodType: 'month',
-        year: Number(parts[0]) || new Date().getFullYear(),
-        month: Number(parts[1]) || (new Date().getMonth() + 1)
-      };
-      if (state.branch && canViewAllBranches) payload.branch = state.branch;
+      let payload;
+      let fallbackNameTag;
+      if (state.surface === 'finance_report') {
+        payload = buildReportPayload();
+        fallbackNameTag = state.reportPeriodMode === 'quarter'
+          ? `${state.reportYear}-Q${state.reportQuarter}`
+          : (state.reportPeriodMode === 'year'
+            ? `${state.reportYear}`
+            : `${state.reportYear}-${String(state.reportMonth).padStart(2, '0')}`);
+      } else {
+        const ym = String(dashData?.ym || todayLocalIso().slice(0, 7));
+        const parts = ym.split('-');
+        payload = {
+          periodMode: 'month',
+          periodType: 'month',
+          year: Number(parts[0]) || new Date().getFullYear(),
+          month: Number(parts[1]) || (new Date().getMonth() + 1)
+        };
+        if (state.branch && canViewAllBranches) payload.branch = state.branch;
+        fallbackNameTag = ym;
+      }
       const data = await ctx.client.getExcelExportData(payload);
       if (destroyed) return;
       const perms = data?.permissions && typeof data.permissions === 'object' ? data.permissions : {};
@@ -231,13 +347,17 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       const canViewCommission = Boolean(
         perms.canViewCommission !== undefined ? perms.canViewCommission : isManagerRole
       );
+      const allowActualPaid = Boolean(
+        perms.canSeeActualPaid !== undefined ? perms.canSeeActualPaid : canSeeActualPaid
+      );
       const bytes = buildOpsWorkbookXlsx({
         sheets: Array.isArray(data?.sheets) ? data.sheets : [],
         canViewFinancialColumns,
         canViewNet,
-        canViewCommission
+        canViewCommission,
+        canViewActualPaid: allowActualPaid
       });
-      const fileName = data?.fileName || `TimesTravel_BaoCao_${ym}.xlsx`;
+      const fileName = data?.fileName || `TimesTravel_BaoCao_${fallbackNameTag}.xlsx`;
       triggerXlsxDownload(bytes, fileName);
       ctx.onToast?.(`Đã xuất tệp Excel ${fileName} thành công.`, 'success');
     } catch (err) {
@@ -246,6 +366,229 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       exporting = false;
       if (!destroyed) render();
     }
+  }
+
+  async function handleExportMyOrdersMonthly(exportMode = 'xlsx_data', manualNotesPatch = null) {
+    if (state.myExportBusy) return;
+    const ym = /^\d{4}-\d{2}$/.test(String(state.myExportYm || '')) ? state.myExportYm : vnNow.ym;
+    state.myExportBusy = exportMode;
+    state.myExportError = '';
+    render();
+    try {
+      const payload = { ym, mode: exportMode };
+      if (manualNotesPatch && typeof manualNotesPatch === 'object' && Object.keys(manualNotesPatch).length > 0) {
+        payload.manualNotesPatch = manualNotesPatch;
+      }
+      const res = await ctx.client.exportMyOrdersMonthly(payload);
+      if (destroyed) return;
+      state.myExportResult = res;
+      const spec = res?.spec || {};
+      if (exportMode === 'xlsx_data') {
+        const allowActualPaid = Boolean(spec.canSeeActualPaid === true && canSeeActualPaid);
+        const bytes = buildOpsWorkbookXlsx({
+          sheets: [{
+            name: res?.tabName || `T${ym.slice(5, 7)} EXPORT ${ym.slice(0, 4)}`,
+            columns: Array.isArray(spec.columns) ? spec.columns : [],
+            rows: Array.isArray(spec.rows) ? spec.rows : [],
+            summaryTopRow: spec.summaryTopRow || null
+          }],
+          canViewFinancialColumns: true,
+          canViewNet: true,
+          canViewCommission: true,
+          canViewActualPaid: allowActualPaid
+        });
+        const fileName = res?.fileName || `BOOKING_${res?.staffId || actor.staffId || 'NV001'}_${ym.slice(0, 4)}_T${ym.slice(5, 7)}.xlsx`;
+        triggerXlsxDownload(bytes, fileName);
+        ctx.onToast?.(`Đã tải ${fileName} (${spec?.totals?.orderCount || 0} đơn trong tháng ${ym}).`, 'success');
+      } else {
+        const driverText = res?.driver === 'pilot_sheet_mirror'
+          ? 'Bản gương Google Trang tính (Pilot)'
+          : 'Google Trang tính nội bộ';
+        ctx.onToast?.(
+          `Đã lưu ${res?.fileName || ''} · tab ${res?.tabName || ''} (${driverText}, bảo toàn ${Number(res?.preservedManualNotesCount) || 0} ghi chú tay).`,
+          'success'
+        );
+      }
+    } catch (err) {
+      if (destroyed) return;
+      const msg = err?.code === 'EXPORT_IN_PROGRESS'
+        ? 'Đang có phiên xuất khác cho nhân sự này (khóa 45 giây). Vui lòng thử lại sau ít giây.'
+        : (err?.code === 'MISSING_EXPORT_DRIVE_FOLDER'
+          ? 'Môi trường Live chưa cấu hình thư mục Drive xuất báo cáo (OPS_EXPORT_DRIVE_FOLDER_ID).'
+          : (err?.message || 'Xuất đơn theo tháng thất bại'));
+      state.myExportError = msg;
+      ctx.onToast?.(msg, 'error');
+    } finally {
+      state.myExportBusy = '';
+      if (!destroyed) render();
+    }
+  }
+
+  function buildMyOrdersMonthlyCard() {
+    const card = el(doc, 'section', 'ops-dash-card');
+    card.setAttribute('data-monthly-my-orders-export', 'true');
+
+    const head = el(doc, 'div', 'ops-dash-card-head');
+    const info = el(doc, 'div', '');
+    info.appendChild(el(doc, 'h2', 'ops-dash-card-title', 'Xuất "Đơn của tôi" theo tháng (Excel & Google Trang tính)'));
+    info.appendChild(el(
+      doc,
+      'p',
+      'ops-dash-card-sub',
+      canSeeActualPaid
+        ? 'Lấy 100% đơn trong tháng tạo đơn (giờ VN GMT+7), Dòng 1 Tổng · Dòng 2 Tiêu đề · Dòng 3+ 1 đơn 1 dòng kiểu số VND, bảo toàn 100% cột Ghi chú riêng.'
+        : 'Lấy 100% đơn bạn phụ trách trong tháng (giờ VN GMT+7), 1 đơn 1 dòng kiểu số VND, tự động bỏ hẳn cột Thực chi và bảo toàn 100% Ghi chú riêng.'
+    ));
+    head.appendChild(info);
+
+    if (state.surface === 'dashboard') {
+      const closeBtn = el(doc, 'button', 'ops-code-edit-btn', 'Thu gọn');
+      closeBtn.type = 'button';
+      closeBtn.addEventListener('click', () => {
+        state.myExportOpen = false;
+        render();
+      });
+      head.appendChild(closeBtn);
+    }
+    card.appendChild(head);
+
+    const controls = el(doc, 'div', 'ops-dash-inline-btns');
+    controls.style.alignItems = 'center';
+
+    const monthInput = doc.createElement('input');
+    monthInput.type = 'month';
+    monthInput.className = 'ops-input ops-dash-date-input';
+    monthInput.value = state.myExportYm;
+    monthInput.setAttribute('aria-label', 'Chọn tháng tạo đơn (GMT+7)');
+    monthInput.setAttribute('data-my-export-ym', 'true');
+    monthInput.addEventListener('change', () => {
+      if (/^\d{4}-\d{2}$/.test(monthInput.value)) {
+        state.myExportYm = monthInput.value;
+      }
+    });
+
+    const btnXlsx = el(
+      doc,
+      'button',
+      'ops-btn ops-dash-btn-terracotta ops-btn-sm',
+      state.myExportBusy === 'xlsx_data' ? 'Đang tạo Excel...' : 'Tải Excel (.xlsx)'
+    );
+    btnXlsx.type = 'button';
+    btnXlsx.disabled = Boolean(state.myExportBusy);
+    btnXlsx.setAttribute('data-action', 'export-my-orders-xlsx');
+    btnXlsx.addEventListener('click', () => handleExportMyOrdersMonthly('xlsx_data'));
+
+    const btnGsheet = el(
+      doc,
+      'button',
+      'ops-btn ops-btn-outline ops-btn-sm',
+      state.myExportBusy === 'gsheet' ? 'Đang lưu Google Trang tính...' : 'Lưu Google Trang tính'
+    );
+    btnGsheet.type = 'button';
+    btnGsheet.disabled = Boolean(state.myExportBusy);
+    btnGsheet.setAttribute('data-action', 'export-my-orders-gsheet');
+    btnGsheet.addEventListener('click', () => handleExportMyOrdersMonthly('gsheet'));
+
+    controls.append(monthInput, btnXlsx, btnGsheet);
+    card.appendChild(controls);
+
+    if (state.myExportError) {
+      card.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', state.myExportError));
+    }
+
+    if (state.myExportResult && state.myExportResult.spec) {
+      const res = state.myExportResult;
+      const spec = res.spec;
+      const tot = spec.totals || {};
+      const box = el(doc, 'div', 'ops-dash-staff-summary');
+      box.setAttribute('data-my-export-result', res.mode || 'xlsx_data');
+
+      const topLine = el(doc, 'div', 'ops-dash-card-head');
+      topLine.appendChild(el(
+        doc,
+        'strong',
+        '',
+        `${res.fileName || ''} \u00b7 Tab: ${res.tabName || ''}`
+      ));
+      const badgeLabel = res.mode === 'gsheet'
+        ? (res.driver === 'pilot_sheet_mirror' ? 'Pilot Sheet Mirror (Nội bộ)' : 'Google Trang tính (Riêng tư)')
+        : 'Excel (.xlsx)';
+      topLine.appendChild(el(doc, 'span', 'ops-fin-badge is-green', badgeLabel));
+      box.appendChild(topLine);
+
+      const summaryLine = el(
+        doc,
+        'div',
+        'ops-dash-cell-sub',
+        `${Number(tot.orderCount) || 0} đơn \u00b7 Tổng thu ${formatVnd(tot.totalReceivable || 0)} \u00b7 Thực thu ${formatVnd(tot.actualReceived || 0)} \u00b7 Lãi đủ NET ${formatVnd(tot.orderProfit || 0)}${res.mode === 'gsheet' ? ` \u00b7 Bảo toàn ${Number(res.preservedManualNotesCount) || 0} ghi chú riêng` : ''}`
+      );
+      box.appendChild(summaryLine);
+
+      if (Number(spec.missingNetOrdersCount) > 0) {
+        box.appendChild(el(
+          doc,
+          'div',
+          'ops-dash-warn-chip',
+          `Lưu ý: Có ${spec.missingNetOrdersCount} đơn đang ở trạng thái "Chờ NET" (không gán lãi = 0 và không cộng vào tổng lãi).`
+        ));
+      }
+
+      if (res.spreadsheetUrl) {
+        const link = doc.createElement('a');
+        link.href = res.spreadsheetUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.className = 'ops-fin-link-btn';
+        link.textContent = 'Mở Google Trang tính nội bộ';
+        box.appendChild(link);
+      }
+
+      // On Pilot Sheet Mirror, allow quick test of preserving 'Ghi chú riêng (Nhập tay)'
+      if (res.driver === 'pilot_sheet_mirror' && Array.isArray(spec.rows) && spec.rows.length > 0) {
+        const noteForm = el(doc, 'div', 'ops-dash-inline-btns');
+        noteForm.style.alignItems = 'center';
+        const selOrder = doc.createElement('select');
+        selOrder.className = 'ops-select';
+        selOrder.setAttribute('aria-label', 'Chọn đơn để nhập Ghi chú riêng');
+        for (const r of spec.rows.slice(0, 50)) {
+          const opt = doc.createElement('option');
+          opt.value = r.orderCode;
+          opt.textContent = `${r.orderCode}${r.manualPrivateNote ? ' (đã có ghi chú)' : ''}`;
+          if (state.myExportDraftOrderCode === r.orderCode) opt.selected = true;
+          selOrder.appendChild(opt);
+        }
+        if (!state.myExportDraftOrderCode) state.myExportDraftOrderCode = spec.rows[0].orderCode;
+        selOrder.addEventListener('change', () => {
+          state.myExportDraftOrderCode = selOrder.value;
+          const found = spec.rows.find((x) => x.orderCode === selOrder.value);
+          state.myExportDraftNote = found?.manualPrivateNote || '';
+          render();
+        });
+
+        const inpNote = doc.createElement('input');
+        inpNote.type = 'text';
+        inpNote.className = 'ops-input';
+        inpNote.placeholder = 'Nhập Ghi chú riêng (Nhập tay) để kiểm thử bảo toàn...';
+        inpNote.value = state.myExportDraftNote;
+        inpNote.style.flex = '1 1 200px';
+        inpNote.addEventListener('input', () => { state.myExportDraftNote = inpNote.value; });
+
+        const saveNoteBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Lưu ghi chú & Xuất lại');
+        saveNoteBtn.type = 'button';
+        saveNoteBtn.disabled = Boolean(state.myExportBusy);
+        saveNoteBtn.addEventListener('click', () => {
+          if (!state.myExportDraftOrderCode) return;
+          handleExportMyOrdersMonthly('gsheet', { [state.myExportDraftOrderCode]: state.myExportDraftNote });
+        });
+
+        noteForm.append(selOrder, inpNote, saveNoteBtn);
+        box.appendChild(noteForm);
+      }
+
+      card.appendChild(box);
+    }
+
+    return card;
   }
 
   function buildPeriodToolbar() {
@@ -346,13 +689,24 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     const addBtn = el(doc, 'button', 'ops-btn ops-dash-btn-terracotta ops-btn-sm', '+ Thêm đơn nhanh');
     addBtn.type = 'button';
     addBtn.addEventListener('click', () => ctx.navigate?.('quick-order', {}));
+    const myExpBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Xuất đơn của tôi');
+    myExpBtn.type = 'button';
+    myExpBtn.setAttribute('data-action', 'toggle-my-orders-export');
+    myExpBtn.addEventListener('click', () => {
+      state.myExportOpen = !state.myExportOpen;
+      render();
+    });
     const refreshBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Làm mới');
     refreshBtn.type = 'button';
     refreshBtn.addEventListener('click', () => loadAll());
-    headRight.append(addBtn, refreshBtn);
+    headRight.append(addBtn, myExpBtn, refreshBtn);
 
     header.append(headLeft, headRight);
     root.appendChild(header);
+
+    if (state.myExportOpen) {
+      root.appendChild(buildMyOrdersMonthlyCard());
+    }
 
     // Section 1: Việc cần làm (clickable cards -> orders with pre-applied status filter)
     const todoSec = el(doc, 'section', 'ops-dash-section');
@@ -610,6 +964,22 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       headRight.appendChild(brSelect);
     }
 
+    const repBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Báo cáo (Mẫu 6)');
+    repBtn.type = 'button';
+    repBtn.setAttribute('data-action', 'open-finance-report');
+    repBtn.addEventListener('click', () => {
+      state.surface = 'finance_report';
+      loadAll();
+    });
+
+    const myExpBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Xuất đơn của tôi');
+    myExpBtn.type = 'button';
+    myExpBtn.setAttribute('data-action', 'toggle-my-orders-export');
+    myExpBtn.addEventListener('click', () => {
+      state.myExportOpen = !state.myExportOpen;
+      render();
+    });
+
     const expBtn = el(doc, 'button', 'ops-btn ops-dash-btn-terracotta ops-btn-sm', exporting ? 'Đang xuất...' : 'Xuất Excel (.xlsx)');
     expBtn.type = 'button';
     expBtn.setAttribute('data-action', 'export-xlsx');
@@ -620,9 +990,13 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     refreshBtn.type = 'button';
     refreshBtn.addEventListener('click', () => loadAll());
 
-    headRight.append(expBtn, refreshBtn);
+    headRight.append(repBtn, myExpBtn, expBtn, refreshBtn);
     header.append(headLeft, headRight);
     root.appendChild(header);
+
+    if (state.myExportOpen) {
+      root.appendChild(buildMyOrdersMonthlyCard());
+    }
 
     // Period Toolbar
     root.appendChild(buildPeriodToolbar());
@@ -1073,10 +1447,398 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     }
   }
 
+  /* ==================== MẪU 6: FINANCE REPORT VIEW (Tháng / Quý / Năm) ==================== */
+  function renderFinanceReportView() {
+    const rep = reportData || {};
+    const perms = rep.permissions || {};
+    const allowFin = Boolean(perms.canViewFinancialColumns !== undefined ? perms.canViewFinancialColumns : isManagerRole);
+    const allowPaid = Boolean(perms.canSeeActualPaid !== undefined ? perms.canSeeActualPaid : canSeeActualPaid);
+    const cash = rep.confirmedCashFlow || {};
+    const pnl = rep.businessPnl || {};
+    const closure = rep.closureStatus || {};
+    const carryForwards = Array.isArray(rep.carryForwardAdjustments) ? rep.carryForwardAdjustments : [];
+
+    // Breadcrumb & Header
+    const header = el(doc, 'header', 'ops-dash-header');
+    const headLeft = el(doc, 'div', 'ops-dash-head-left');
+
+    const crumbRow = el(doc, 'div', 'ops-dash-inline-btns');
+    crumbRow.style.marginTop = '0';
+    crumbRow.style.alignItems = 'center';
+    const backFinBtn = el(doc, 'button', 'ops-fin-link-btn', 'TÀI CHÍNH');
+    backFinBtn.type = 'button';
+    backFinBtn.addEventListener('click', () => {
+      if (isInitialReportMode) ctx.navigate?.('finance', {});
+      else {
+        state.surface = 'dashboard';
+        loadAll();
+      }
+    });
+    crumbRow.append(
+      backFinBtn,
+      el(doc, 'span', 'ops-dash-cell-sub', '>'),
+      el(doc, 'strong', 'ops-dash-cell-sub', 'Báo cáo')
+    );
+    headLeft.appendChild(crumbRow);
+    headLeft.appendChild(el(doc, 'h1', 'ops-dash-title', 'Báo cáo'));
+    headLeft.appendChild(el(doc, 'p', 'ops-dash-card-sub', 'Dòng tiền và lợi nhuận là hai nhóm số riêng'));
+
+    const headRight = el(doc, 'div', 'ops-dash-head-actions');
+    if (!isInitialReportMode) {
+      const backDashBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Quay lại Dashboard');
+      backDashBtn.type = 'button';
+      backDashBtn.addEventListener('click', () => {
+        state.surface = 'dashboard';
+        loadAll();
+      });
+      headRight.appendChild(backDashBtn);
+    }
+    const refreshBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Làm mới');
+    refreshBtn.type = 'button';
+    refreshBtn.addEventListener('click', () => loadAll());
+    headRight.appendChild(refreshBtn);
+
+    header.append(headLeft, headRight);
+    root.appendChild(header);
+
+    // Period Segmented Tabs (Tháng / Quý / Năm) + Period Selector + Xuất Excel
+    const filterCard = el(doc, 'section', 'ops-dash-card');
+    filterCard.setAttribute('data-report-period-controls', 'true');
+
+    const pills = el(doc, 'div', 'ops-dash-period-pills');
+    pills.setAttribute('role', 'tablist');
+    pills.setAttribute('aria-label', 'Chọn kỳ báo cáo');
+    for (const pm of REPORT_PERIOD_MODES) {
+      const btn = el(doc, 'button', `ops-dash-period-btn${state.reportPeriodMode === pm.key ? ' is-active' : ''}`, pm.label);
+      btn.type = 'button';
+      btn.setAttribute('data-report-period-mode', pm.key);
+      btn.addEventListener('click', () => {
+        if (state.reportPeriodMode === pm.key) return;
+        state.reportPeriodMode = pm.key;
+        loadAll();
+      });
+      pills.appendChild(btn);
+    }
+    filterCard.appendChild(pills);
+
+    const pickerRow = el(doc, 'div', 'ops-dash-inline-btns');
+    pickerRow.style.alignItems = 'center';
+    pickerRow.style.justifyContent = 'space-between';
+
+    const leftPickers = el(doc, 'div', 'ops-dash-inline-btns');
+    leftPickers.style.alignItems = 'center';
+    leftPickers.style.marginTop = '0';
+
+    if (state.reportPeriodMode === 'month') {
+      const inpYm = doc.createElement('input');
+      inpYm.type = 'month';
+      inpYm.className = 'ops-input ops-dash-date-input';
+      inpYm.value = `${state.reportYear}-${String(state.reportMonth).padStart(2, '0')}`;
+      inpYm.setAttribute('aria-label', 'Chọn tháng báo cáo');
+      inpYm.addEventListener('change', () => {
+        const m = /^(\d{4})-(\d{2})$/.exec(inpYm.value || '');
+        if (!m) return;
+        state.reportYear = Number(m[1]);
+        state.reportMonth = Number(m[2]);
+        loadAll();
+      });
+      leftPickers.appendChild(inpYm);
+    } else if (state.reportPeriodMode === 'quarter') {
+      const selQ = doc.createElement('select');
+      selQ.className = 'ops-select';
+      selQ.setAttribute('aria-label', 'Chọn quý');
+      for (let q = 1; q <= 4; q++) {
+        const opt = doc.createElement('option');
+        opt.value = String(q);
+        opt.textContent = `Quý ${q}`;
+        if (state.reportQuarter === q) opt.selected = true;
+        selQ.appendChild(opt);
+      }
+      selQ.addEventListener('change', () => {
+        state.reportQuarter = Number(selQ.value) || 1;
+        loadAll();
+      });
+
+      const selY = doc.createElement('select');
+      selY.className = 'ops-select';
+      selY.setAttribute('aria-label', 'Chọn năm');
+      for (let y = vnNow.year + 1; y >= vnNow.year - 3; y--) {
+        const opt = doc.createElement('option');
+        opt.value = String(y);
+        opt.textContent = `Năm ${y}`;
+        if (state.reportYear === y) opt.selected = true;
+        selY.appendChild(opt);
+      }
+      selY.addEventListener('change', () => {
+        state.reportYear = Number(selY.value) || vnNow.year;
+        loadAll();
+      });
+      leftPickers.append(selQ, selY);
+    } else {
+      const selY = doc.createElement('select');
+      selY.className = 'ops-select';
+      selY.setAttribute('aria-label', 'Chọn năm báo cáo');
+      for (let y = vnNow.year + 1; y >= vnNow.year - 3; y--) {
+        const opt = doc.createElement('option');
+        opt.value = String(y);
+        opt.textContent = `Năm ${y}`;
+        if (state.reportYear === y) opt.selected = true;
+        selY.appendChild(opt);
+      }
+      selY.addEventListener('change', () => {
+        state.reportYear = Number(selY.value) || vnNow.year;
+        loadAll();
+      });
+      leftPickers.appendChild(selY);
+    }
+
+    if (canViewAllBranches) {
+      const brSelect = doc.createElement('select');
+      brSelect.className = 'ops-select ops-dash-branch-select';
+      brSelect.setAttribute('aria-label', 'Lọc theo chi nhánh');
+      for (const opt of BRANCH_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (state.branch === opt.value) o.selected = true;
+        brSelect.appendChild(o);
+      }
+      brSelect.addEventListener('change', () => {
+        state.branch = brSelect.value;
+        loadAll();
+      });
+      leftPickers.appendChild(brSelect);
+    }
+
+    leftPickers.appendChild(el(
+      doc,
+      'span',
+      'ops-fin-badge is-neutral',
+      formatReportPeriodSummary(state.reportPeriodMode, state.reportYear, state.reportMonth, state.reportQuarter, state.branch)
+    ));
+
+    const expExcelBtn = el(doc, 'button', 'ops-btn ops-dash-btn-terracotta ops-btn-sm', exporting ? 'Đang xuất...' : 'Xuất Excel');
+    expExcelBtn.type = 'button';
+    expExcelBtn.disabled = exporting;
+    expExcelBtn.setAttribute('data-action', 'export-report-xlsx');
+    expExcelBtn.addEventListener('click', () => handleExportExcel());
+
+    pickerRow.append(leftPickers, expExcelBtn);
+    filterCard.appendChild(pickerRow);
+    root.appendChild(filterCard);
+
+    // Section 1: DÒNG TIỀN ĐÃ XÁC NHẬN (strictly separated from PnL)
+    const cashSec = el(doc, 'section', 'ops-dash-section');
+    cashSec.setAttribute('data-report-section', 'confirmed-cash-flow');
+    cashSec.appendChild(el(doc, 'h2', 'ops-dash-sec-title', 'DÒNG TIỀN ĐÃ XÁC NHẬN'));
+
+    if (allowFin && allowPaid) {
+      const cashGrid = el(doc, 'div', 'ops-dash-two-col');
+
+      const cIn = el(doc, 'article', 'ops-dash-card');
+      cIn.appendChild(el(doc, 'div', 'ops-dash-card-lbl', 'THỰC THU'));
+      const cInVal = el(doc, 'div', 'ops-dash-kpi-val', formatVnd(cash.actualReceived || 0));
+      cInVal.style.color = '#0F766E';
+      cIn.appendChild(cInVal);
+
+      const cOut = el(doc, 'article', 'ops-dash-card');
+      cOut.appendChild(el(doc, 'div', 'ops-dash-card-lbl', 'THỰC CHI'));
+      cOut.appendChild(el(doc, 'div', 'ops-dash-kpi-val', formatVnd(cash.actualPaid || 0)));
+
+      cashGrid.append(cIn, cOut);
+      cashSec.appendChild(cashGrid);
+
+      const netBar = el(doc, 'div', 'ops-dash-card');
+      netBar.style.background = '#ECFDF5';
+      netBar.style.borderColor = '#A7F3D0';
+      const netRow = el(doc, 'div', 'ops-dash-kv-row');
+      const netLbl = el(doc, 'strong', '', 'Dòng tiền ròng');
+      netLbl.style.color = '#065F46';
+      const netVal = el(doc, 'strong', '', formatVnd(cash.netCashFlow || 0));
+      netVal.style.fontSize = '16px';
+      netVal.style.color = Number(cash.netCashFlow || 0) >= 0 ? '#065F46' : '#B91C1C';
+      netRow.append(netLbl, netVal);
+      netBar.appendChild(netRow);
+      cashSec.appendChild(netBar);
+
+      if (Number(cash.excludedFundTransferCount) > 0) {
+        cashSec.appendChild(el(
+          doc,
+          'div',
+          'ops-dash-cell-sub',
+          `Đã tự động loại trừ ${cash.excludedFundTransferCount} phiếu Chuyển quỹ / Hoàn ứng (CQ) (${formatVnd(cash.excludedFundTransferTotal || 0)}) khỏi doanh thu & chi phí.`
+        ));
+      }
+    } else {
+      // Sales strict RBAC: ONLY Thực thu — ZERO Thực chi or Net Cash Flow
+      const cInOnly = el(doc, 'article', 'ops-dash-card');
+      cInOnly.appendChild(el(doc, 'div', 'ops-dash-card-lbl', 'THỰC THU (ĐƠN CỦA TÔI)'));
+      cInOnly.appendChild(el(doc, 'div', 'ops-dash-kpi-val', formatVnd(cash.actualReceived || 0)));
+      cashSec.appendChild(cInOnly);
+    }
+    root.appendChild(cashSec);
+
+    // Section 2: KẾT QUẢ KINH DOANH
+    const pnlSec = el(doc, 'section', 'ops-dash-section');
+    pnlSec.setAttribute('data-report-section', 'business-pnl');
+    pnlSec.appendChild(el(doc, 'h2', 'ops-dash-sec-title', 'KẾT QUẢ KINH DOANH'));
+
+    const pnlCard = el(doc, 'div', 'ops-dash-card');
+    if (allowFin) {
+      const kv = el(doc, 'div', 'ops-dash-kv-list');
+      kv.style.borderTop = '0';
+      kv.style.paddingTop = '0';
+
+      const r1 = el(doc, 'div', 'ops-dash-kv-row');
+      r1.append(
+        el(doc, 'span', '', 'Lãi đơn đã xác minh'),
+        el(doc, 'strong', '', formatVnd(pnl.verifiedOrderProfit || 0))
+      );
+      kv.appendChild(r1);
+
+      const r2 = el(doc, 'div', 'ops-dash-kv-row');
+      r2.append(
+        el(doc, 'span', '', 'Chi phí vận hành'),
+        el(doc, 'strong', '', formatVnd(pnl.operatingExpenseTotal || 0))
+      );
+      kv.appendChild(r2);
+
+      const r3 = el(doc, 'div', 'ops-dash-kv-row is-emphasis');
+      const r3Val = el(doc, 'strong', '', formatVnd(pnl.profitAfterOperatingExpenses || 0));
+      r3Val.style.color = Number(pnl.profitAfterOperatingExpenses || 0) >= 0 ? '#0F766E' : '#B91C1C';
+      r3.append(el(doc, 'span', '', 'Lãi sau chi phí'), r3Val);
+      kv.appendChild(r3);
+
+      if (pnl.vatConfigured && pnl.accountingGrossProfit !== null && pnl.accountingGrossProfit !== undefined) {
+        const rVat = el(doc, 'div', 'ops-dash-kv-row');
+        rVat.append(
+          el(doc, 'span', '', 'Lãi gộp kế toán (sau VAT & ADJ)'),
+          el(doc, 'strong', '', formatVnd(pnl.accountingGrossProfit))
+        );
+        kv.appendChild(rVat);
+      }
+
+      pnlCard.appendChild(kv);
+
+      if (Number(pnl.incompleteNetOrdersCount) > 0) {
+        pnlCard.appendChild(el(
+          doc,
+          'div',
+          'ops-dash-warn-chip',
+          `Có ${pnl.incompleteNetOrdersCount} đơn đang Chờ NET được tách riêng, không cộng vào Lãi đơn đã xác minh.`
+        ));
+      }
+    } else {
+      pnlCard.appendChild(el(
+        doc,
+        'div',
+        'ops-dash-empty-sm',
+        'Báo cáo Kết quả kinh doanh toàn công ty chỉ hiển thị cho Quản lý, Kế toán và Ban giám đốc.'
+      ));
+    }
+    pnlSec.appendChild(pnlCard);
+    root.appendChild(pnlSec);
+
+    // Section 3: Closure status banner + Carry-forward adjustments + Unallocated confirmed cash banner
+    const noticesSec = el(doc, 'section', 'ops-dash-section');
+
+    const closureCard = el(doc, 'div', 'ops-dash-card');
+    closureCard.setAttribute('data-closure-banner', closure.isClosed ? 'closed' : 'open');
+    if (closure.isClosed) {
+      closureCard.style.background = '#ECFDF5';
+      closureCard.style.borderColor = '#A7F3D0';
+      const title = el(doc, 'strong', '', `Kỳ kế toán đã chốt (${closure.periodKey || ''})`);
+      title.style.color = '#065F46';
+      const desc = el(
+        doc,
+        'div',
+        'ops-dash-cell-sub',
+        `Số liệu kỳ đã đóng băng bất biến${closure.closedAt ? ` lúc ${formatShortViDate(closure.closedAt)}` : ''}${closure.closedByName || closure.closedBy ? ` bởi ${closure.closedByName || closure.closedBy}` : ''}. Mọi phát sinh sửa đơn sau chốt kỳ được ghi nhận qua điều chỉnh chuyển kỳ.`
+      );
+      closureCard.append(title, desc);
+    } else {
+      closureCard.style.background = '#FEF3E7';
+      closureCard.style.borderColor = '#F2D3C8';
+      const title = el(doc, 'strong', '', 'Kỳ kế toán chưa chốt');
+      title.style.color = '#9A3412';
+      const desc = el(
+        doc,
+        'div',
+        'ops-dash-cell-sub',
+        'Lãi/lỗ đang tạm tính; không lấy dòng tiền ròng làm lãi.'
+      );
+      closureCard.append(title, desc);
+    }
+    noticesSec.appendChild(closureCard);
+
+    if (allowFin && carryForwards.length > 0) {
+      const cfCard = el(doc, 'div', 'ops-dash-card');
+      cfCard.setAttribute('data-carry-forward-adjustments', String(carryForwards.length));
+      cfCard.appendChild(el(
+        doc,
+        'h2',
+        'ops-dash-card-title',
+        `Bút toán điều chỉnh chuyển kỳ từ tháng đã chốt (${carryForwards.length})`
+      ));
+      const cfList = el(doc, 'div', 'ops-dash-compact-list');
+      for (const adj of carryForwards) {
+        const item = el(doc, 'div', 'ops-dash-list-row');
+        const left = el(doc, 'div', 'ops-dash-list-left');
+        const headTxt = [
+          adj.sourceClosedPeriod ? `Từ kỳ ${adj.sourceClosedPeriod}` : '',
+          adj.targetPeriod ? `-> ${adj.targetPeriod}` : '',
+          adj.orderCode || adj.voucherNo || ''
+        ].filter(Boolean).join(' \u00b7 ');
+        left.append(
+          el(doc, 'strong', '', headTxt || adj.adjustmentId),
+          el(doc, 'span', 'ops-dash-list-sub', adj.reason || 'Điều chỉnh chuyển kỳ')
+        );
+        const right = el(doc, 'div', 'ops-dash-list-right');
+        right.appendChild(el(doc, 'strong', Number(adj.signedAmount) < 0 ? 'is-danger' : 'is-accent', formatVnd(adj.signedAmount || 0)));
+        if (adj.commissionReviewRequired) {
+          right.appendChild(el(doc, 'span', 'ops-fin-badge is-amber', 'Rà lại hoa hồng'));
+        }
+        item.append(left, right);
+        cfList.appendChild(item);
+      }
+      cfCard.appendChild(cfList);
+      noticesSec.appendChild(cfCard);
+    }
+
+    if (allowFin) {
+      const unallocCard = el(doc, 'div', 'ops-dash-card');
+      unallocCard.style.background = '#ECFDF5';
+      unallocCard.style.borderColor = '#A7F3D0';
+      const uTitle = el(
+        doc,
+        'strong',
+        '',
+        Number(cash.unallocatedConfirmedCount) > 0
+          ? `Tiền đã xác nhận nhưng chưa phân bổ (${cash.unallocatedConfirmedCount} GD \u00b7 ${formatVnd(cash.unallocatedConfirmedAmount || 0)})`
+          : 'Tiền đã xác nhận nhưng chưa phân bổ'
+      );
+      uTitle.style.color = '#065F46';
+      const uDesc = el(
+        doc,
+        'div',
+        'ops-dash-cell-sub',
+        'Tính một lần ở tổng công ty, chưa gán vào kết quả từng đơn.'
+      );
+      unallocCard.append(uTitle, uDesc);
+      noticesSec.appendChild(unallocCard);
+    }
+    root.appendChild(noticesSec);
+
+    // Section 4: Quick-access "Xuất đơn của tôi theo tháng" (Excel & Google Trang tính)
+    root.appendChild(buildMyOrdersMonthlyCard());
+  }
+
   function render() {
     if (destroyed) return;
     root.innerHTML = '';
-    if (dashData?.viewMode === 'sales') {
+    if (state.surface === 'finance_report') {
+      renderFinanceReportView();
+    } else if (dashData?.viewMode === 'sales') {
       renderSalesDashboard();
     } else {
       renderManagerDashboard();

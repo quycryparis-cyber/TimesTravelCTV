@@ -40,6 +40,17 @@ const VERIFY_FILTERS = Object.freeze([
   { value: 'unverified', label: 'Có email · Chờ xác minh' }
 ]);
 
+const FUND_GROUP_OPTIONS = Object.freeze([
+  { value: 'all', label: 'Tất cả' },
+  { value: 'commit_voucher', label: 'Commit/Voucher' },
+  { value: 'quy_om', label: 'Quỹ Ôm' }
+]);
+
+const FUND_GROUP_LABELS = Object.freeze({
+  commit_voucher: 'Commit/Voucher',
+  quy_om: 'Quỹ Ôm'
+});
+
 const PAGE_SIZE = 50;
 const SEED_CHUNK_SIZE = 100;
 
@@ -144,15 +155,38 @@ function normalizeSupplier(raw = {}) {
   const serviceTypeRaw = String(raw.serviceType || 'hotel').toLowerCase().trim();
   const serviceType = SERVICE_TYPE_MAP[serviceTypeRaw] ? serviceTypeRaw : 'other';
   const bookingEmail = String(raw.bookingEmail || raw.email || '').trim().toLowerCase();
+  const bookingCcEmails = Array.isArray(raw.bookingCcEmails)
+    ? raw.bookingCcEmails.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  const rawFundGroups = Array.isArray(raw.fundGroups) ? raw.fundGroups : [];
+  const fundGroupSet = new Set();
+  for (const fg of rawFundGroups) {
+    const k = String(fg || '').trim().toLowerCase();
+    if (k === 'commit_voucher' || k === 'quy_om') fundGroupSet.add(k);
+  }
+  if (raw.hasCommitVoucher === true) fundGroupSet.add('commit_voucher');
+  if (raw.hasQuyOm === true || raw.allotmentEnabled === true) fundGroupSet.add('quy_om');
+  const isPendingAmbiguous = raw.isPendingAmbiguous === true || raw.ambiguousPending === true;
+  const emailVerifiedStatus = String(
+    raw.emailVerifiedStatus
+    || raw.emailStatus
+    || (bookingEmail && raw.emailVerified === true ? 'Đã xác minh' : (bookingEmail ? 'Chờ xác minh' : 'Chưa có email'))
+  ).trim();
+
   return {
     ...raw,
     supplierCode: String(raw.supplierCode || raw.code || raw.id || '').trim().toUpperCase(),
     facilityId: String(raw.facilityId || raw.hotelId || raw.sourceFacilityId || '').trim(),
+    ttksId: String(raw.ttksId || '').trim(),
     name: String(raw.name || raw.supplierName || raw.facilityName || '').trim(),
     serviceType,
     location: String(raw.region || raw.location || raw.province || raw.area || raw.address || '').trim(),
     bookingEmail,
-    emailVerified: Boolean(bookingEmail && raw.emailVerified === true),
+    bookingCcEmails,
+    emailVerifiedStatus,
+    emailVerified: Boolean(bookingEmail && (raw.emailVerified === true || normalizeFold(emailVerifiedStatus) === 'da xac minh')),
+    fundGroups: isPendingAmbiguous ? [] : ['commit_voucher', 'quy_om'].filter((g) => fundGroupSet.has(g)),
+    isPendingAmbiguous,
     notes: String(raw.notes || '').trim(),
     updatedAt: String(raw.updatedAt || raw.createdAt || '').trim()
   };
@@ -248,6 +282,54 @@ function parsePilot3ColText(rawText) {
   return rows;
 }
 
+function parseIntegratedAToIText(rawText) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const rows = [];
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let cols;
+    if (line.includes('\t')) cols = line.split('\t');
+    else if (line.includes('|')) cols = line.split('|');
+    else cols = line.split(',');
+    // Strictly slice A..I (9 columns) — Column J (index 9+) is HARD DROPPED
+    const c = cols.slice(0, 9).map((x) => x.trim().replace(/^["']|["']$/g, '').trim());
+    const codeFold = normalizeFold(c[0] || '').replace(/[^a-z0-9]+/g, '');
+    if ((codeFold === 'mancc' || codeFold === 'suppliercode') && normalizeFold(c[4] || '').includes('email')) {
+      continue;
+    }
+    rows.push({
+      supplierCode: c[0] || '',
+      supplierName: c[1] || '',
+      area: c[2] || '',
+      serviceType: c[3] || '',
+      bookingEmail: c[4] || '',
+      bookingCcEmails: c[5] || '',
+      emailVerifiedStatus: c[6] || '',
+      ttksId: c[7] || '',
+      facilityId: c[8] || ''
+    });
+  }
+  return rows;
+}
+
+function escapeCsvCell(val) {
+  const s = String(val ?? '');
+  const guarded = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  if (/[",\r\n]/.test(guarded)) return `"${guarded.replace(/"/g, '""')}"`;
+  return guarded;
+}
+
+function parseInitialFundGroups(raw) {
+  if (!raw || raw === 'all') return [];
+  const arr = Array.isArray(raw) ? raw : String(raw).split(/[,;]/);
+  const out = [];
+  for (const x of arr) {
+    const v = String(x || '').trim().toLowerCase();
+    if ((v === 'commit_voucher' || v === 'quy_om') && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
 export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   if (!hostEl) return { destroy() {} };
 
@@ -267,6 +349,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     q: String(params?.q || ''),
     serviceType: String(params?.serviceType || 'all'),
     verifyFilter: String(params?.verifyFilter || 'all'),
+    fundGroups: parseInitialFundGroups(params?.fundGroup ?? params?.fundGroups),
     page: 1,
     menuOpen: false
   };
@@ -399,8 +482,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     };
 
     addMenuItem('refresh', 'Tải lại danh mục', () => loadSuppliers());
+    addMenuItem('tag', 'Xuất bảng ánh xạ 328 NCC', () => openExportFacilityMappingModal());
 
     if (canEdit) {
+      addMenuItem('mail', 'Nhập Email tích hợp (Cột A..I)', () => openIntegratedEmailImportModal());
       addMenuItem('mail', 'Nhập Email NCC Pilot (3 cột)', () => openPilotEmailImportModal());
       addMenuItem('tag', 'Chuẩn hóa mã NCC (KS..KHAC)', () => openMigrateCodesModal(), serverStats.legacyCodeCount);
       addMenuItem('sync', 'Khởi tạo / Đồng bộ 328 cơ sở', () => openSeedModal());
@@ -437,8 +522,16 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
   function getFilteredSuppliers() {
     const qFold = normalizeFold(state.q);
+    const seen = new Set();
     return suppliers.filter((sup) => {
+      if (!sup.supplierCode || seen.has(sup.supplierCode)) return false;
+      seen.add(sup.supplierCode);
       if (state.serviceType !== 'all' && sup.serviceType !== state.serviceType) return false;
+      if (state.fundGroups.length > 0) {
+        if (sup.isPendingAmbiguous) return false;
+        const matchesFund = state.fundGroups.some((fg) => Array.isArray(sup.fundGroups) && sup.fundGroups.includes(fg));
+        if (!matchesFund) return false;
+      }
       const v = getVerificationStatus(sup).key;
       if (state.verifyFilter !== 'all' && v !== state.verifyFilter) return false;
       if (qFold) {
@@ -447,8 +540,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           sup.legacySupplierCode,
           sup.name,
           sup.facilityId,
+          sup.ttksId,
           sup.location,
           sup.bookingEmail,
+          Array.isArray(sup.bookingCcEmails) ? sup.bookingCcEmails.join(' ') : '',
           SERVICE_TYPE_MAP[sup.serviceType] || ''
         ].join(' '));
         if (!hay.includes(qFold)) return false;
@@ -478,6 +573,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       state.mode = 'directory';
       state.verifyFilter = 'all';
       state.serviceType = 'all';
+      state.fundGroups = [];
       state.page = 1;
       renderAll();
     });
@@ -579,6 +675,48 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       renderDirectoryList();
     });
     row.appendChild(verSel);
+
+    // Issue #4: Fund Group filter ("Nhóm quỹ": Tất cả | Commit/Voucher | Quỹ Ôm — multi-select union, zero duplicate rows)
+    const fundWrap = el(doc, 'div', 'tt-sup-fund-filter');
+    fundWrap.setAttribute('role', 'group');
+    fundWrap.setAttribute('aria-label', 'Lọc theo Nhóm quỹ');
+    fundWrap.style.display = 'inline-flex';
+    fundWrap.style.flexWrap = 'wrap';
+    fundWrap.style.alignItems = 'center';
+    fundWrap.style.gap = '6px';
+
+    const fundLbl = el(doc, 'span', 'tt-ol-meta-hint', 'Nhóm quỹ:');
+    fundLbl.style.fontWeight = '600';
+    fundWrap.appendChild(fundLbl);
+
+    for (const opt of FUND_GROUP_OPTIONS) {
+      const isSelected = opt.value === 'all'
+        ? state.fundGroups.length === 0
+        : state.fundGroups.includes(opt.value);
+      const btn = el(
+        doc,
+        'button',
+        `tt-ol-btn tt-ol-btn-sm ${isSelected ? 'tt-ol-btn-primary' : 'tt-ol-btn-soft'}`,
+        opt.label
+      );
+      btn.type = 'button';
+      btn.setAttribute('data-fund-filter', opt.value);
+      btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+      btn.addEventListener('click', () => {
+        if (opt.value === 'all') {
+          state.fundGroups = [];
+        } else if (state.fundGroups.includes(opt.value)) {
+          state.fundGroups = state.fundGroups.filter((g) => g !== opt.value);
+        } else {
+          state.fundGroups = [...state.fundGroups, opt.value];
+        }
+        state.page = 1;
+        renderDirectoryFilters();
+        renderDirectoryList();
+      });
+      fundWrap.appendChild(btn);
+    }
+    row.appendChild(fundWrap);
 
     filterSlot.appendChild(row);
   }
@@ -693,6 +831,17 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       } else {
         card.appendChild(el(doc, 'div', 'tt-sup-email-empty', 'Chưa có email đặt phòng riêng'));
       }
+      if (Array.isArray(sup.bookingCcEmails) && sup.bookingCcEmails.length > 0) {
+        card.appendChild(el(doc, 'div', 'tt-ol-meta-hint', `CC NCC: ${sup.bookingCcEmails.join('; ')}`));
+      }
+      if (Array.isArray(sup.fundGroups) && sup.fundGroups.length > 0) {
+        const fgRow = el(doc, 'div', 'tt-ol-head-actions');
+        fgRow.style.marginTop = '4px';
+        for (const fg of sup.fundGroups) {
+          fgRow.appendChild(el(doc, 'span', 'tt-sup-svc-pill', FUND_GROUP_LABELS[fg] || fg));
+        }
+        card.appendChild(fgRow);
+      }
 
       const cFoot = el(doc, 'div', 'tt-sup-card-foot');
       cFoot.appendChild(el(doc, 'span', `tt-ol-badge ${ver.cls}`, ver.label));
@@ -764,6 +913,13 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
       const tdSvc = doc.createElement('td');
       tdSvc.appendChild(el(doc, 'span', 'tt-sup-svc-pill', SERVICE_TYPE_MAP[sup.serviceType] || 'Khác'));
+      if (Array.isArray(sup.fundGroups) && sup.fundGroups.length > 0) {
+        for (const fg of sup.fundGroups) {
+          const pill = el(doc, 'span', 'tt-ol-badge st-confirmed', FUND_GROUP_LABELS[fg] || fg);
+          pill.style.marginLeft = '4px';
+          tdSvc.appendChild(pill);
+        }
+      }
       tr.appendChild(tdSvc);
 
       const tdEmail = doc.createElement('td');
@@ -771,6 +927,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         tdEmail.appendChild(el(doc, 'div', 'tt-sup-email', sup.bookingEmail));
       } else {
         tdEmail.appendChild(el(doc, 'div', 'tt-sup-email-empty', 'Chưa có email'));
+      }
+      if (Array.isArray(sup.bookingCcEmails) && sup.bookingCcEmails.length > 0) {
+        tdEmail.appendChild(el(doc, 'div', 'tt-ol-meta-hint', `CC: ${sup.bookingCcEmails.join('; ')}`));
       }
       tr.appendChild(tdEmail);
 
@@ -1591,6 +1750,257 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     doneBtn.type = 'button';
     doneBtn.addEventListener('click', closeModal);
     mFoot.appendChild(doneBtn);
+  }
+
+  /* ==================== ISSUE #1: EXPORT 328 MAPPING & INTEGRATED A..I EMAIL IMPORT ==================== */
+
+  function openExportFacilityMappingModal() {
+    const { mBody, mFoot } = buildModalShell('Xuất bảng ánh xạ 328 Mã NCC - ID cơ sở', { wide: true });
+    mBody.appendChild(
+      el(
+        doc,
+        'div',
+        'tt-ol-note-box',
+        'Xuất bảng đối chiếu 1-1 Mã NCC (KS0001..KS0328) với ID cơ sở Cổng CTV (facilityId) và TTKS ID để Phòng Sản phẩm XLOOKUP chính xác, tuyệt đối không ghép mờ theo tên.'
+      )
+    );
+
+    const statusEl = el(doc, 'div', 'tt-ol-meta-count', 'Đang tải bảng ánh xạ từ máy chủ...');
+    const tableHost = el(doc, 'div');
+    mBody.append(statusEl, tableHost);
+
+    let mappingRows = [];
+
+    const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeModal);
+
+    const copyBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Sao chép TSV (dán Google Sheets)');
+    copyBtn.type = 'button';
+    copyBtn.disabled = true;
+
+    const dlBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Tải CSV chuẩn (.csv)');
+    dlBtn.type = 'button';
+    dlBtn.disabled = true;
+
+    function buildDelimited(sep) {
+      const headers = ['Mã NCC', 'Tên cơ sở', 'Loại dịch vụ', 'Khu vực', 'ID cơ sở (facilityId)', 'TTKS ID', 'Mã cũ'];
+      const lines = [headers.join(sep)];
+      for (const r of mappingRows) {
+        const vals = [r.supplierCode, r.supplierName, r.serviceType, r.area, r.facilityId, r.ttksId, r.legacyAlias];
+        lines.push(sep === ',' ? vals.map(escapeCsvCell).join(',') : vals.map((v) => String(v ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t'));
+      }
+      return lines.join('\r\n');
+    }
+
+    copyBtn.addEventListener('click', async () => {
+      try {
+        const tsv = buildDelimited('\t');
+        if (globalThis?.navigator?.clipboard?.writeText) {
+          await globalThis.navigator.clipboard.writeText(tsv);
+          toast(`Đã sao chép ${mappingRows.length} dòng bảng ánh xạ (TSV).`, 'success');
+        } else {
+          toast('Trình duyệt không hỗ trợ Clipboard API — vui lòng dùng nút Tải CSV.', 'warning');
+        }
+      } catch (err) {
+        toast(err?.message || 'Không thể sao chép bảng ánh xạ.', 'error');
+      }
+    });
+
+    dlBtn.addEventListener('click', () => {
+      try {
+        const csv = '\uFEFF' + buildDelimited(',');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = doc.createElement('a');
+        a.href = url;
+        a.download = `MAP_328_NCC_CO_SO_${new Date().toISOString().slice(0, 10)}.csv`;
+        doc.body.appendChild(a);
+        a.click();
+        doc.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast(`Đã tải xuống tệp ánh xạ ${mappingRows.length} cơ sở.`, 'success');
+      } catch (err) {
+        toast(err?.message || 'Không thể tải tệp CSV.', 'error');
+      }
+    });
+
+    mFoot.append(closeBtn, copyBtn, dlBtn);
+
+    (async () => {
+      try {
+        const res = await client.exportFacilityMapping({});
+        if (destroyed || !activeModal) return;
+        mappingRows = Array.isArray(res?.rows) ? res.rows : (Array.isArray(res?.mappings) ? res.mappings : []);
+        statusEl.textContent = `Tổng ${mappingRows.length} NCC (${res?.hotelCount || 0} khách sạn · ${res?.mappedFacilityCount || 0} đã gắn facilityId).`;
+        copyBtn.disabled = mappingRows.length === 0;
+        dlBtn.disabled = mappingRows.length === 0;
+
+        if (mappingRows.length > 0) {
+          const wrap = el(doc, 'div', 'tt-import-preview-wrap');
+          const tbl = el(doc, 'table', 'tt-import-table');
+          const thead = doc.createElement('thead');
+          const hr = doc.createElement('tr');
+          for (const h of ['Mã NCC', 'Tên cơ sở', 'Khu vực', 'facilityId', 'TTKS ID']) {
+            hr.appendChild(el(doc, 'th', '', h));
+          }
+          thead.appendChild(hr);
+          tbl.appendChild(thead);
+          const tb = doc.createElement('tbody');
+          for (const r of mappingRows.slice(0, 150)) {
+            const tr = doc.createElement('tr');
+            tr.appendChild(el(doc, 'td', '', r.supplierCode || '—'));
+            tr.appendChild(el(doc, 'td', '', r.supplierName || '—'));
+            tr.appendChild(el(doc, 'td', '', r.area || '—'));
+            tr.appendChild(el(doc, 'td', '', r.facilityId || 'Chưa gắn'));
+            tr.appendChild(el(doc, 'td', '', r.ttksId || '—'));
+            tb.appendChild(tr);
+          }
+          tbl.appendChild(tb);
+          wrap.appendChild(tbl);
+          tableHost.appendChild(wrap);
+        }
+      } catch (err) {
+        if (!destroyed && activeModal) {
+          statusEl.textContent = `Lỗi tải bảng ánh xạ: ${err?.message || 'Không thể kết nối.'}`;
+        }
+      }
+    })();
+  }
+
+  function openIntegratedEmailImportModal() {
+    if (!canEdit) return;
+    const { mBody, mFoot } = buildModalShell('Nhập danh mục Email NCC tích hợp (Cột A..I)', { wide: true });
+
+    mBody.appendChild(
+      el(
+        doc,
+        'div',
+        'tt-ol-note-box',
+        'Dán bảng cột A..I (A: Mã NCC | B: Tên cơ sở | C: Khu vực | D: Loại DV | E: Email chính To | F: Email CC ngăn cách dấu ; | G: Trạng thái email | H: TTKS ID | I: ID cơ sở facilityId). Hệ thống tự bỏ cứng cột J, kiểm chéo 1-1 A <-> I (lệch mã đẩy vào Khớp mơ hồ, không tự tạo mã mới).'
+      )
+    );
+
+    const field = el(doc, 'label', 'tt-ol-field');
+    field.appendChild(el(doc, 'span', 'tt-ol-label', 'Dữ liệu bảng A..I (sao chép trực tiếp từ Google Sheets/Excel hoặc ngăn cách dấu |)'));
+    const area = doc.createElement('textarea');
+    area.className = 'tt-ol-textarea';
+    area.rows = 6;
+    area.placeholder = 'KS0001\tAn Hải Resort\tĐà Nẵng\thotel\tbooking@anhai.vn\tsales@anhai.vn;res@anhai.vn\tĐã xác minh\tTTKS01\tfac_001';
+    field.appendChild(area);
+    mBody.appendChild(field);
+
+    const previewHost = el(doc, 'div');
+    mBody.appendChild(previewHost);
+
+    let lastRows = [];
+    let lastRes = null;
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const previewBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Kiểm tra chéo A..I (Xem trước)');
+    previewBtn.type = 'button';
+
+    const commitBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Lưu danh mục Email A..I');
+    commitBtn.type = 'button';
+    commitBtn.disabled = true;
+
+    function renderIntegratedPreview(res) {
+      previewHost.innerHTML = '';
+      if (!res) return;
+
+      const stats = el(doc, 'div', 'tt-import-stats');
+      const addStat = (k, v, cls) => {
+        const s = el(doc, 'div', `tt-import-stat ${cls}`);
+        s.appendChild(el(doc, 'div', 'tt-import-stat-k', k));
+        s.appendChild(el(doc, 'div', 'tt-import-stat-v', String(v)));
+        stats.appendChild(s);
+      };
+      addStat('Khớp 1-1 hợp lệ', res.matchedCount || 0, 'is-ok');
+      addStat('Đẩy hàng đợi mờ hồ', res.ambiguousCount || 0, 'is-warn');
+      addStat('Cảnh báo Email/CC', res.warningCount || 0, 'is-err');
+      previewHost.appendChild(stats);
+
+      if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+        const warnBox = el(doc, 'div', 'tt-ol-note-box');
+        warnBox.style.marginTop = '8px';
+        warnBox.appendChild(el(doc, 'strong', '', `Cảnh báo cần rà soát (${res.warnings.length}):`));
+        for (const w of res.warnings.slice(0, 10)) {
+          warnBox.appendChild(el(doc, 'div', 'tt-ol-meta-hint', w.message || `${w.supplierCode || ''}: ${w.code || ''}`));
+        }
+        previewHost.appendChild(warnBox);
+      }
+
+      if (Array.isArray(res.matchedRows) && res.matchedRows.length > 0) {
+        const wrap = el(doc, 'div', 'tt-import-preview-wrap');
+        wrap.style.marginTop = '8px';
+        const tbl = el(doc, 'table', 'tt-import-table');
+        const thead = doc.createElement('thead');
+        const hr = doc.createElement('tr');
+        for (const h of ['Mã NCC', 'facilityId', 'Email chính (To)', 'CC phía NCC (;)', 'Trạng thái']) {
+          hr.appendChild(el(doc, 'th', '', h));
+        }
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+        const tb = doc.createElement('tbody');
+        for (const r of res.matchedRows.slice(0, 120)) {
+          const tr = doc.createElement('tr');
+          tr.appendChild(el(doc, 'td', '', r.supplierCode || '—'));
+          tr.appendChild(el(doc, 'td', '', r.facilityId || '—'));
+          tr.appendChild(el(doc, 'td', '', r.bookingEmail || 'Trống'));
+          tr.appendChild(el(doc, 'td', '', Array.isArray(r.bookingCcEmails) && r.bookingCcEmails.length ? r.bookingCcEmails.join('; ') : '—'));
+          tr.appendChild(el(doc, 'td', '', r.emailVerifiedStatus || '—'));
+          tb.appendChild(tr);
+        }
+        tbl.appendChild(tb);
+        wrap.appendChild(tbl);
+        previewHost.appendChild(wrap);
+      }
+    }
+
+    previewBtn.addEventListener('click', async () => {
+      const parsed = parseIntegratedAToIText(area.value);
+      if (!parsed.length) {
+        toast('Vui lòng dán ít nhất 1 dòng dữ liệu bảng A..I.', 'warning');
+        return;
+      }
+      previewBtn.disabled = true;
+      commitBtn.disabled = true;
+      try {
+        const res = await client.importIntegratedSupplierEmails(parsed, { dryRun: true });
+        lastRows = parsed;
+        lastRes = res;
+        renderIntegratedPreview(res);
+        commitBtn.disabled = !((res?.matchedCount || 0) > 0 || (res?.ambiguousCount || 0) > 0);
+      } catch (err) {
+        toast(err?.message || 'Không thể kiểm tra chéo bảng A..I.', 'error');
+      } finally {
+        previewBtn.disabled = false;
+      }
+    });
+
+    commitBtn.addEventListener('click', async () => {
+      if (!lastRows.length || !lastRes) return;
+      commitBtn.disabled = true;
+      previewBtn.disabled = true;
+      try {
+        const res = await client.importIntegratedSupplierEmails(lastRows, { dryRun: false });
+        toast(
+          `Đã cập nhật ${res?.updatedCount || 0} NCC · Đẩy ${res?.ambiguousCount || 0} dòng lệch vào hàng đợi mờ hồ.`,
+          'success'
+        );
+        closeModal();
+        await loadSuppliers();
+      } catch (err) {
+        toast(err?.message || 'Không thể lưu danh mục Email A..I.', 'error');
+        commitBtn.disabled = false;
+        previewBtn.disabled = false;
+      }
+    });
+
+    mFoot.append(cancelBtn, previewBtn, commitBtn);
   }
 
   /* ==================== PILOT 3-COL EMAIL IMPORT MODAL (ISSUE #3) ==================== */

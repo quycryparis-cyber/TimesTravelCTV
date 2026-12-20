@@ -38,8 +38,45 @@ export const OPS_COLLECTIONS = Object.freeze({
   OPERATING_CLOSURES: 'ops_operating_closures',
   STAFF_PROFILES: 'ops_staff_profiles',
   ACCOUNT_LOCKS: 'ops_account_locks',
-  DELETE_REQUESTS: 'ops_delete_requests'
+  DELETE_REQUESTS: 'ops_delete_requests',
+  SENDER_RECIPIENT_HISTORY: 'ops_sender_recipient_history',
+  ORDER_COMMENTS: 'ops_order_comments',
+  NOTIFICATIONS: 'ops_notifications',
+  FUND_LEDGERS: 'ops_fund_ledgers',
+  RECONCILE_REVIEW_QUEUE: 'ops_reconcile_review_queue',
+  COMMISSION_POLICIES: 'ops_commission_policies',
+  PILOT_SHEET_MIRRORS: 'ops_pilot_sheet_mirrors'
 });
+
+export const FORBIDDEN_PRICE_SHEET_SHA256 = '7d4eb14915a5a1eb9c1d5cb932ca838c5b98a93ab17d8f73ac3c3cf560c7921a';
+
+export function buildCommentDocId(orderCode, seq) {
+  const code = cleanOpsDocId(String(orderCode || '').trim().toUpperCase(), 48);
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `CMT-${code}-${String(n).padStart(3, '0')}`;
+}
+
+export function buildSenderHistoryDocId(dataEnv, salesEmail, supplierCode) {
+  const env = dataEnv === 'live' ? 'live' : 'pilot';
+  const emailKey = cleanOpsDocId(String(salesEmail || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_'), 64);
+  const supKey = cleanOpsDocId(String(supplierCode || '').trim().toUpperCase(), 24);
+  return `${env}__${emailKey}__${supKey}`;
+}
+
+export function formatPendingReceiptCode(seq) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `PTC${String(n).padStart(4, '0')}`;
+}
+
+export function formatCanonicalTxCode(seq) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `GD${String(n).padStart(4, '0')}`;
+}
+
+export function formatFundTransferCode(seq) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `CQ${String(n).padStart(4, '0')}`;
+}
 
 export const SUPPLIER_TYPE_PREFIXES = Object.freeze({
   hotel: 'KS',
@@ -430,31 +467,46 @@ export function computeOrderNetAndProfit(order = {}, items = []) {
 
   const computedItems = (Array.isArray(items) ? items : []).map((it) => {
     const fin = computeItemFinancials(it);
-    totalNet += fin.itemNetTotal;
-    netMissingCount += fin.netMissingCount;
-    missingLines.push(...fin.missingLines);
-    totalRooms += fin.totalRooms;
-    totalRoomNights += fin.totalRoomNights;
-    if (Object.keys(fin.roomNightByMonth).length) monthMaps.push(fin.roomNightByMonth);
+    const isCancelled = it && it.itemStatus === OPS_ITEM_STATUSES.CANCELLED;
+    if (isCancelled) {
+      const cancelFee = Math.max(0, Math.round(Number(it.supplierCancelFeeVnd) || 0));
+      totalNet += cancelFee;
+    } else {
+      totalNet += fin.itemNetTotal;
+      netMissingCount += fin.netMissingCount;
+      missingLines.push(...fin.missingLines);
+      totalRooms += fin.totalRooms;
+      totalRoomNights += fin.totalRoomNights;
+      if (Object.keys(fin.roomNightByMonth).length) monthMaps.push(fin.roomNightByMonth);
+    }
     return { ...it, ...fin };
   });
 
+  const activeItems = computedItems.filter((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
   if (!computedItems.length) {
     netMissingCount = 1;
     missingLines.push('Chưa có dịch vụ nào trong đơn');
   }
 
-  const hasCompleteNet = netMissingCount === 0 && computedItems.length > 0;
+  const hasCompleteNet = netMissingCount === 0 && (activeItems.length > 0 || (computedItems.length > 0 && activeItems.length === 0));
   const orderProfit = hasCompleteNet ? (totalReceivable - totalNet) : null;
   const actualReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0));
-  const remainingReceivable = Math.max(0, totalReceivable - actualReceived);
+  const customerRefundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+  const netCustomerReceived = Math.max(0, actualReceived - customerRefundPaid);
+  const remainingReceivable = Math.max(0, totalReceivable - netCustomerReceived);
+  const customerRefundRequired = Math.max(0, actualReceived - totalReceivable);
+  const customerRefundRemaining = Math.max(0, netCustomerReceived - totalReceivable);
   const actualPaid = Math.max(0, Math.round(Number(order.actualPaid) || 0));
-  const totalPayable = hasCompleteNet ? totalNet : totalNet;
+  const totalPayable = totalNet;
 
   return {
     totalReceivable,
     actualReceived,
+    customerRefundPaid,
+    netCustomerReceived,
     remainingReceivable,
+    customerRefundRequired,
+    customerRefundRemaining,
     totalNet,
     totalPayable,
     actualPaid,
@@ -478,10 +530,13 @@ export function deriveOrderStatusFromItems(order = {}, items = []) {
   const active = list.filter((it) => it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
   const totalRec = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
   const actualRec = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+  const customerRefundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+  const netRec = Math.max(0, actualRec - customerRefundPaid);
+  const refundRemaining = Math.max(0, netRec - totalRec);
   const allConfirmed = active.length > 0 && active.every((it) =>
     it.itemStatus === OPS_ITEM_STATUSES.CONFIRMED || it.itemStatus === OPS_ITEM_STATUSES.COMPLETED
   );
-  if (allConfirmed && totalRec > 0 && actualRec >= totalRec) {
+  if (allConfirmed && totalRec > 0 && netRec >= totalRec && refundRemaining === 0) {
     return OPS_ITEM_STATUSES.COMPLETED;
   }
   if (active.some((it) => it.itemStatus === OPS_ITEM_STATUSES.SEND_ERROR)) {
@@ -675,17 +730,82 @@ const COMM_SHORT_MAP = Object.freeze({ pending: 'P', approved: 'A', rejected: 'R
 const COMM_SHORT_REV = Object.freeze({ P: 'pending', A: 'approved', R: 'rejected', M: 'missing_data' });
 const INV_SHORT_MAP = Object.freeze({ requested: 'Q', verified: 'V', issued: 'I', rejected: 'J' });
 const INV_SHORT_REV = Object.freeze({ Q: 'requested', V: 'verified', I: 'issued', J: 'rejected' });
+const COMMENT_EDIT_SHORT_MAP = Object.freeze({ open: 'O', submitted_recheck: 'S', resolved: 'R' });
+const COMMENT_EDIT_SHORT_REV = Object.freeze({ O: 'open', S: 'submitted_recheck', R: 'resolved' });
+const INDEX_UTF8_ENC = new TextEncoder();
 
 function expandCompactIso(raw) {
   const s = String(raw || '');
   if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  if (/^\d{6}$/.test(s)) return `20${s.slice(0, 2)}-${s.slice(2, 4)}-${s.slice(4, 6)}`;
   return s;
+}
+
+function isoToDayNum(isoStr) {
+  const clean = expandCompactIso(String(isoStr || '').slice(0, 10));
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400_000);
+}
+
+function dayNumToIso(dayNum) {
+  if (!Number.isFinite(dayNum)) return '';
+  const d = new Date(dayNum * 86400_000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function encodeHotelCheckInDeltas(baseIso, dates = [], maxCount = 5) {
+  const baseDay = isoToDayNum(baseIso);
+  if (baseDay === null) return '';
+  const uniq = new Set();
+  const tokens = [];
+  for (const raw of (Array.isArray(dates) ? dates : [])) {
+    const dn = isoToDayNum(raw);
+    if (dn === null || dn === baseDay) continue;
+    const diff = dn - baseDay;
+    if (Math.abs(diff) > 3650) continue;
+    const tok = diff < 0 ? `-${Math.abs(diff).toString(36)}` : diff.toString(36);
+    if (!uniq.has(tok)) {
+      uniq.add(tok);
+      tokens.push(tok);
+    }
+    if (tokens.length >= maxCount) break;
+  }
+  const joined = tokens.join(',');
+  return joined.length <= 16 ? joined : tokens.slice(0, 3).join(',').slice(0, 16);
+}
+
+export function decodeHotelCheckInDeltas(baseIso, deltaStr) {
+  const baseDay = isoToDayNum(baseIso);
+  const out = [];
+  if (baseDay !== null) out.push(dayNumToIso(baseDay));
+  const raw = String(deltaStr || '').trim();
+  if (!raw || baseDay === null) return out;
+  for (const tok of raw.split(',')) {
+    const t = tok.trim();
+    if (!t) continue;
+    if (/^\d{6}$/.test(t) || /^\d{8}$/.test(t)) {
+      const exp = expandCompactIso(t);
+      if (exp && !out.includes(exp)) out.push(exp);
+      continue;
+    }
+    const neg = t.startsWith('-');
+    const parsed = parseInt(neg ? t.slice(1) : t, 36);
+    if (!Number.isFinite(parsed)) continue;
+    const iso = dayNumToIso(baseDay + (neg ? -parsed : parsed));
+    if (iso && !out.includes(iso)) out.push(iso);
+  }
+  return out;
 }
 
 export function encodeOrderIndexEntry(order = {}) {
   const ls = OPS_LOYALTY_SHORT_CODES[order.loyaltySyncState] || 'N';
   const canonBranch = formatCanonicalBranchCode(order.branchCode || order.branch || '');
   const rawSt = order.isDeleted === true ? 'deleted' : String(order.status || OPS_ITEM_STATUSES.DRAFT_UNSENT);
+  const ciCompact = String(order.checkIn || '').slice(0, 10).replace(/-/g, '');
   const entry = {
     c: String(order.orderCode || ''),
     t: String(order.orderType || OPS_ORDER_TYPES.BOOKING).slice(0, 1),
@@ -696,7 +816,7 @@ export function encodeOrderIndexEntry(order = {}) {
     br: sanitizeOpsText(canonBranch || order.branch || '', 12),
     svc: sanitizeOpsText(order.primaryServiceName || '', 32),
     ic: Math.max(0, Number(order.itemCount) || 0),
-    ci: String(order.checkIn || '').slice(0, 10).replace(/-/g, ''),
+    ci: ciCompact,
     co: String(order.checkOut || '').slice(0, 10).replace(/-/g, ''),
     rm: Math.max(0, Number(order.totalRooms) || 0),
     tr: Math.max(0, Math.round(Number(order.totalReceivable) || 0)),
@@ -720,15 +840,72 @@ export function encodeOrderIndexEntry(order = {}) {
   if (at) entry.at = at;
   const sid = sanitizeOpsText(order.salesStaffId || '', 10);
   if (sid) entry.sid = sid;
+
+  // v6.8.5: GMT+7 booked date (YYYYMMDD), active/cancelled hotel check-in deltas (Base36), 6-bit account-group mask
+  let bdRaw = String(order.bookedDate || '').slice(0, 10).replace(/-/g, '');
+  if (!/^\d{8}$/.test(bdRaw) && (order.bookedAt || order.createdAt)) {
+    const parsedMs = Date.parse(order.bookedAt || order.createdAt);
+    if (Number.isFinite(parsedMs)) bdRaw = getVnDateParts(parsedMs).isoDate.replace(/-/g, '');
+  }
+  if (/^\d{8}$/.test(bdRaw)) entry.bd = bdRaw;
+
+  const hdStr = typeof order.hotelCheckInDeltas === 'string' && order.hotelCheckInDeltas
+    ? order.hotelCheckInDeltas.slice(0, 16)
+    : (Array.isArray(order.activeHotelCheckIns) && order.activeHotelCheckIns.length > 0
+      ? encodeHotelCheckInDeltas(ciCompact, order.activeHotelCheckIns, 5)
+      : '');
+  if (hdStr) entry.hd = hdStr;
+
+  const xdStr = typeof order.cancelledHotelCheckInDeltas === 'string' && order.cancelledHotelCheckInDeltas
+    ? order.cancelledHotelCheckInDeltas.slice(0, 16)
+    : (Array.isArray(order.cancelledHotelCheckIns) && order.cancelledHotelCheckIns.length > 0
+      ? (ciCompact
+        ? encodeHotelCheckInDeltas(ciCompact, order.cancelledHotelCheckIns, 4)
+        : order.cancelledHotelCheckIns.slice(0, 2).map((d) => String(d || '').replace(/-/g, '').slice(-6)).filter(Boolean).join(','))
+      : '');
+  if (xdStr) entry.xd = xdStr;
+
+  const amMask = Math.max(0, Math.min(63, Math.floor(Number(order.confirmedAccountMask ?? order.accountMask) || 0)));
+  if (amMask > 0) entry.am = amMask;
+
   const lkChar = order.isLocked === true ? '1' : '0';
   const csChar = COMM_SHORT_MAP[String(order.commissionStatus || '').toLowerCase()] || 'P';
   const ivChar = INV_SHORT_MAP[String(order.invoiceStatus || '').toLowerCase()] || '_';
   const drChar = order.deleteRequested === true ? '1' : '0';
-  const packedFlags = `${lkChar}${csChar}${ivChar}${drChar}`;
-  if (packedFlags !== '0P_0') entry.fl = packedFlags;
+  const cmChar = COMMENT_EDIT_SHORT_MAP[String(order.editRequestState || '').toLowerCase()] || '_';
+  const rfChar = Number(order.customerRefundRemaining || 0) > 0 ? '1' : '0';
+  const packedFlags = `${lkChar}${csChar}${ivChar}${drChar}${cmChar}${rfChar}`;
+  if (packedFlags !== '0P_0_0') entry.fl = packedFlags;
   const nm = Math.max(0, Number(order.netMissingCount) || 0);
   if (nm > 0) entry.nm = nm;
-  return JSON.stringify(entry);
+
+  // Hard UTF-8 <= 335B cap guard (trims non-key display text gracefully on worst-case multi-byte Vietnamese)
+  let serialized = JSON.stringify(entry);
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    entry.svc = sanitizeOpsText(entry.svc || '', 18);
+    entry.g = sanitizeOpsText(entry.g || '', 18);
+    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 10);
+    entry.sn = sanitizeOpsText(entry.sn || '', 14);
+    serialized = JSON.stringify(entry);
+  }
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    if (entry.at) delete entry.at;
+    if (entry.ctv) entry.ctv = sanitizeOpsText(entry.ctv, 6);
+    entry.svc = sanitizeOpsText(entry.svc || '', 12);
+    entry.g = sanitizeOpsText(entry.g || '', 12);
+    serialized = JSON.stringify(entry);
+  }
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    delete entry.ctv;
+    delete entry.ph;
+    delete entry.cd;
+    delete entry.ls;
+    delete entry.sn;
+    entry.svc = sanitizeOpsText(entry.svc || '', 6);
+    entry.g = sanitizeOpsText(entry.g || '', 6);
+    serialized = JSON.stringify(entry);
+  }
+  return serialized;
 }
 
 export function decodeOrderIndexEntry(raw) {
@@ -750,6 +927,15 @@ export function decodeOrderIndexEntry(raw) {
   const csKey = fl ? fl[1] : e.cs;
   const ivKey = fl ? (fl[2] === '_' ? '' : fl[2]) : e.iv;
   const deleteRequested = fl ? fl[3] === '1' : e.dr === 1;
+  const cmKey = fl.length >= 5 && fl[4] !== '_' ? fl[4] : '';
+  const hasPendingRefund = fl.length >= 6 ? fl[5] === '1' : false;
+  const checkInIso = expandCompactIso(e.ci || '');
+  const activeHotelCheckIns = e.hd
+    ? decodeHotelCheckInDeltas(checkInIso, e.hd)
+    : (checkInIso ? [checkInIso] : []);
+  const cancelledHotelCheckIns = e.xd
+    ? decodeHotelCheckInDeltas(checkInIso, e.xd).filter((d, idx) => !(checkInIso && idx === 0 && !String(e.xd).split(',').includes('0')))
+    : [];
   return {
     orderCode: e.c,
     orderType: typeMap[e.t] || OPS_ORDER_TYPES.BOOKING,
@@ -765,8 +951,15 @@ export function decodeOrderIndexEntry(raw) {
     branchCode: e.bc || formatCanonicalBranchCode(e.br || ''),
     primaryServiceName: e.svc || '',
     itemCount: Number(e.ic) || 0,
-    checkIn: expandCompactIso(e.ci || ''),
+    bookedDate: expandCompactIso(e.bd || ''),
+    checkIn: checkInIso,
     checkOut: expandCompactIso(e.co || ''),
+    activeHotelCheckIns,
+    cancelledHotelCheckIns,
+    confirmedAccountMask: Math.max(0, Math.min(63, Number(e.am) || 0)),
+    editRequestState: COMMENT_EDIT_SHORT_REV[cmKey] || '',
+    hasPendingRefund,
+    indexSchemaV685: fl.length >= 6 || Boolean(e.bd || e.hd || e.xd || e.am),
     totalRooms: Number(e.rm) || 0,
     primarySupplierCodeRef: e.cd || '',
     totalReceivable: tr,

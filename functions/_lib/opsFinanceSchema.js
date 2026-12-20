@@ -16,6 +16,43 @@ export const VOUCHER_TYPES = Object.freeze({
   ADJUSTMENT: 'ADJ'
 });
 
+export const EXTENDED_VOUCHER_TYPES = Object.freeze({
+  PENDING_RECEIPT: 'PTC',
+  RECEIPT: 'PT',
+  PAYMENT: 'PC',
+  ADJUSTMENT: 'ADJ',
+  FUND_TRANSFER: 'CQ'
+});
+
+export const ACCOUNT_GROUPS = Object.freeze({
+  COMPANY: 'COMPANY_ACCOUNT',
+  PERSONAL: 'PERSONAL_ACCOUNT',
+  CASH: 'CASH',
+  SUPPLIER_FUND_OFFSET: 'SUPPLIER_FUND_OFFSET'
+});
+
+export const ACCOUNT_GROUP_BITS = Object.freeze({
+  COMPANY_ACCOUNT: 1,
+  PERSONAL_ACCOUNT: 2,
+  CASH: 4
+});
+
+export const BUSINESS_CATEGORIES = Object.freeze({
+  ORDER_RECEIPT: 'ORDER_RECEIPT',
+  SUPPLIER_REFUND: 'SUPPLIER_REFUND',
+  OTHER_INCOME: 'OTHER_INCOME',
+  ORDER_SUPPLIER_PAYMENT: 'ORDER_SUPPLIER_PAYMENT',
+  OPEX_SALARY: 'OPEX_SALARY',
+  OPEX_OFFICE: 'OPEX_OFFICE',
+  OPEX_MARKETING: 'OPEX_MARKETING',
+  OPEX_OTHER: 'OPEX_OTHER',
+  CUSTOMER_REFUND: 'CUSTOMER_REFUND',
+  FUND_COMMIT_ADVANCE: 'FUND_COMMIT_ADVANCE',
+  PERSONAL_COLLECTION_REMIT: 'PERSONAL_COLLECTION_REMIT',
+  PERSONAL_ADVANCE_REIMBURSE: 'PERSONAL_ADVANCE_REIMBURSE',
+  INTERNAL_FUND_MOVE: 'INTERNAL_FUND_MOVE'
+});
+
 export const VOUCHER_SCOPES = Object.freeze({
   ORDER_PAYMENT: 'order_payment',
   OPERATING_EXPENSE: 'operating_expense'
@@ -85,10 +122,36 @@ export function sanitizeExcelCellValue(raw, maxLen = 400) {
 
 export function normalizeVoucherType(raw) {
   const u = String(raw || '').trim().toUpperCase();
+  if (u === 'PTC' || u === 'PENDING_RECEIPT') return EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT;
+  if (u === 'CQ' || u === 'FUND_TRANSFER') return EXTENDED_VOUCHER_TYPES.FUND_TRANSFER;
   if (u === 'PT' || u === 'RECEIPT') return VOUCHER_TYPES.RECEIPT;
   if (u === 'PC' || u === 'PAYMENT') return VOUCHER_TYPES.PAYMENT;
   if (u === 'ADJ' || u === 'ADJUSTMENT') return VOUCHER_TYPES.ADJUSTMENT;
   return VOUCHER_TYPES.RECEIPT;
+}
+
+export function normalizeAccountGroup(raw) {
+  const u = String(raw || '').trim().toUpperCase();
+  if (u === 'COMPANY' || u === 'COMPANY_ACCOUNT' || u === 'TK_CONG_TY') return ACCOUNT_GROUPS.COMPANY;
+  if (u === 'PERSONAL' || u === 'PERSONAL_ACCOUNT' || u === 'TK_CA_NHAN') return ACCOUNT_GROUPS.PERSONAL;
+  if (u === 'CASH' || u === 'TIEN_MAT') return ACCOUNT_GROUPS.CASH;
+  if (u === 'SUPPLIER_FUND_OFFSET' || u === 'BU_TRU_QUY') return ACCOUNT_GROUPS.SUPPLIER_FUND_OFFSET;
+  return '';
+}
+
+export function computeConfirmedAccountMask(vouchers = []) {
+  let mask = 0;
+  for (const v of (Array.isArray(vouchers) ? vouchers : [])) {
+    if (!v || v.status === 'voided' || v.status === 'pending' || v.status === 'cancelled') continue;
+    const vt = normalizeVoucherType(v.voucherType);
+    if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || vt === EXTENDED_VOUCHER_TYPES.FUND_TRANSFER) continue;
+    const grp = normalizeAccountGroup(v.accountGroup);
+    const bit = ACCOUNT_GROUP_BITS[grp] || 0;
+    if (!bit) continue;
+    if (vt === VOUCHER_TYPES.RECEIPT) mask |= bit;
+    else if (vt === VOUCHER_TYPES.PAYMENT) mask |= (bit << 3);
+  }
+  return mask;
 }
 
 export function normalizeAccountingImpact(voucherType, rawImpact) {
@@ -145,15 +208,19 @@ export function computeThreeFinancialMetrics(orders = [], vouchers = [], finance
   };
   let operatingExpenseTotal = 0;
   for (const v of (Array.isArray(vouchers) ? vouchers : [])) {
-    if (!v || v.status === 'voided') continue;
-    if (v.voucherType === VOUCHER_TYPES.ADJUSTMENT) {
+    if (!v || v.status === 'voided' || v.status === 'pending') continue;
+    const vt = normalizeVoucherType(v.voucherType);
+    if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || vt === EXTENDED_VOUCHER_TYPES.FUND_TRANSFER) {
+      continue;
+    }
+    if (vt === VOUCHER_TYPES.ADJUSTMENT) {
       const amt = Math.round(Number(v.signedAmount ?? v.amount) || 0);
       if (v.accountingImpact === ACCOUNTING_IMPACTS.REVENUE_ADJUST) revenueAdjustments += amt;
       else if (v.accountingImpact === ACCOUNTING_IMPACTS.COST_ADJUST) costAdjustments += amt;
       continue;
     }
     // Strictly isolate Operating Expenses (voucherScope === 'operating_expense') from Supplier Order Payments ('order_payment')
-    if (v.voucherType === VOUCHER_TYPES.PAYMENT && v.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE && !v.orderCode) {
+    if (vt === VOUCHER_TYPES.PAYMENT && v.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE && !v.orderCode) {
       const opAmt = Math.max(0, Math.round(Number(v.amount) || 0));
       const grp = OPEX_GROUP_LABELS[v.opexGroup] ? v.opexGroup : OPEX_GROUPS.OTHER;
       operatingExpensesByGroup[grp] += opAmt;
@@ -685,5 +752,264 @@ export function reconcileSupplierCommitPool(commitContract = {}, orderItems = []
     remainingCommitNights,
     months: Object.keys(byMonth).sort(),
     byMonth
+  };
+}
+
+/**
+ * v6.8.5: 3-tier GDxxxx canonical transaction deduplication fingerprints.
+ * Prevents swallowing 2 genuine identical-price flight tickets in the same batch while detecting cross-source collisions.
+ */
+export function buildCanonicalTxFingerprints(row = {}, occurrenceIndex = 0) {
+  const ref = String(row.bankTxRef || row.txRef || '').trim().toUpperCase().replace(/\s+/g, '');
+  const sourceType = String(row.sourceType || 'bank_statement').trim().toLowerCase();
+  const date = String(row.txDate || row.date || '').slice(0, 10);
+  const dir = String(row.direction || 'IN').trim().toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+  const amount = Math.max(0, Math.round(Number(row.amount) || 0));
+  const orderCode = String(row.orderCode || '').trim().toUpperCase();
+  const idx = Math.max(0, Math.floor(Number(occurrenceIndex) || 0));
+  return {
+    tier1RefKey: ref ? `ref:${ref}` : '',
+    tier2BatchKey: `batch:${sourceType}:${date}:${dir}:${amount}:${orderCode || 'NONE'}:#${idx}`,
+    tier3CrossSourceKey: `xsrc:${date}:${dir}:${amount}:${orderCode || 'NONE'}`
+  };
+}
+
+/**
+ * v6.8.5: Fund/Supplier ledger delta convention from `Tình trạng` column (`AG 2027`, `Công nợ Linh Huy`, etc.):
+ *   - Outflow / chi (`OUT`) => +amount (debit / increase ledger balance)
+ *   - Inflow / thu (`IN`)  => -amount (credit / decrease ledger balance)
+ * Does NOT invert order actualReceived / actualPaid.
+ */
+export function computeFundLedgerDelta({ direction = 'OUT', amount = 0, statusColumnLabel = '' } = {}) {
+  const cleanLabel = sanitizeOpsText(statusColumnLabel || '', 120);
+  const absAmount = Math.max(0, Math.round(Number(amount) || 0));
+  const dir = String(direction || 'OUT').trim().toUpperCase() === 'IN' ? 'IN' : 'OUT';
+  const signedDelta = dir === 'OUT' ? absAmount : -absAmount;
+  const fundKey = cleanLabel
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return {
+    fundKey,
+    fundLabel: cleanLabel,
+    direction: dir,
+    amount: absAmount,
+    signedDelta
+  };
+}
+
+/**
+ * v6.8.5: Versioned Commission / KPI / Mentorship policy payload normalizer.
+ * Mentorship rules stay config-only (`calculationEnabled: false`) until the 4 threshold rules are finalized.
+ */
+export function normalizeCommissionPolicyPayload(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const tiers = (Array.isArray(src.profitTiers) ? src.profitTiers : []).map((t) => ({
+    label: sanitizeOpsText(t?.label || '', 60),
+    minProfitVnd: Math.max(0, Math.round(Number(t?.minProfitVnd) || 0)),
+    maxProfitVnd: t?.maxProfitVnd === null || t?.maxProfitVnd === '' || t?.maxProfitVnd === undefined ? null : Math.max(0, Math.round(Number(t.maxProfitVnd) || 0)),
+    ratePct: Math.max(0, Math.min(100, Number(t?.ratePct) || 0)),
+    customerSource: sanitizeOpsText(t?.customerSource || 'all', 32)
+  }));
+  const mentorshipConfigs = (Array.isArray(src.mentorshipConfigs) ? src.mentorshipConfigs : []).map((m) => ({
+    mentorStaffId: sanitizeOpsText(m?.mentorStaffId || '', 16).toUpperCase(),
+    menteeStaffId: sanitizeOpsText(m?.menteeStaffId || '', 16).toUpperCase(),
+    startDate: String(m?.startDate || '').slice(0, 10),
+    firstYearRatePct: Math.max(0, Math.min(100, Number(m?.firstYearRatePct ?? 10) || 10)),
+    minMonthlyProfitVnd: Math.max(0, Math.round(Number(m?.minMonthlyProfitVnd ?? 6000000) || 6000000)),
+    calculationEnabled: false,
+    note: sanitizeOpsText(m?.note || 'Cấu hình lưu thông số, chưa kích hoạt công thức tính tự động (chờ chốt 4 quy tắc ngưỡng).', 240)
+  })).filter((m) => m.mentorStaffId && m.menteeStaffId);
+
+  return {
+    policyId: sanitizeOpsText(src.policyId || '', 48),
+    version: Math.max(1, Math.floor(Number(src.version) || 1)),
+    effectiveFrom: String(src.effectiveFrom || getVnDateParts().isoDate).slice(0, 10),
+    effectiveTo: src.effectiveTo ? String(src.effectiveTo).slice(0, 10) : '',
+    staffId: sanitizeOpsText(src.staffId || 'ALL', 16).toUpperCase(),
+    kpiBonusPct: Math.max(0, Math.min(50, Number(src.kpiBonusPct ?? 5) || 0)),
+    kpiPenaltyEnabled: src.kpiPenaltyEnabled === true,
+    kpiPenaltyPct: Math.max(0, Math.min(50, Number(src.kpiPenaltyPct ?? 5) || 0)),
+    profitTiers: tiers,
+    mentorshipConfigs,
+    calculationMode: 'config_ready_manual_approval',
+    notes: sanitizeOpsText(src.notes || '', 500)
+  };
+}
+
+/**
+ * v6.8.5 Issue #7: Monthly "Xuất đơn của tôi" 25-column (full) / 24-column (Sales, hard-stripped Thực chi) spec.
+ * - Row 1: Full-month numeric summaryTopRow (+ missing NET count note)
+ * - Row 2: Fixed headers
+ * - Row 3+: 1 row per order (multi-service CODEs formatted per service, true numeric VND, "Chờ NET" when missing NET)
+ * - Preserves trailing column `Ghi chú riêng (Nhập tay)` 100% by orderCode.
+ */
+export function buildMonthlyMyOrdersExportSpec({
+  orders = [],
+  itemsByOrder = new Map(),
+  actor = {},
+  ym = '',
+  existingManualNotesByOrderCode = {}
+} = {}) {
+  const canSeeActualPaid = Boolean(actor && (actor.canSeeActualPaid === true || actor.isSuperAdmin || actor.isAccountant || actor.isManager));
+  const targetYm = String(ym || getVnDateParts().ym).slice(0, 7);
+  const notesMap = existingManualNotesByOrderCode && typeof existingManualNotesByOrderCode === 'object' ? existingManualNotesByOrderCode : {};
+
+  const allColumns = [
+    { key: 'sourceCtvRequestId', header: 'Mã yêu cầu', type: 'string', width: 16 },
+    { key: 'orderCode', header: 'Mã nội bộ', type: 'string', width: 16 },
+    { key: 'supplierCodeRefs', header: 'CODE nhà cung cấp', type: 'string', width: 28 },
+    { key: 'serviceNames', header: 'Tên dịch vụ/khách sạn', type: 'string', width: 32 },
+    { key: 'guestRepName', header: 'Tên khách', type: 'string', width: 22 },
+    { key: 'customerSource', header: 'Nguồn khách', type: 'string', width: 16 },
+    { key: 'customerGroup', header: 'Nhóm khách', type: 'string', width: 16 },
+    { key: 'guestPhone', header: 'SĐT', type: 'string', width: 16 },
+    { key: 'guestEmail', header: 'Email', type: 'string', width: 24 },
+    { key: 'bookedDate', header: 'Ngày tạo đơn', type: 'string', width: 14 },
+    { key: 'checkIn', header: 'Check-in', type: 'string', width: 14 },
+    { key: 'checkOut', header: 'Check-out', type: 'string', width: 14 },
+    { key: 'marketGroup', header: 'Nhóm/Thị trường', type: 'string', width: 16 },
+    { key: 'orderNote', header: 'Ghi chú', type: 'string', width: 26 },
+    { key: 'quantity', header: 'Số lượng', type: 'number', width: 12 },
+    { key: 'totalReceivable', header: 'Tổng thu', type: 'number', width: 16 },
+    { key: 'actualReceived', header: 'Thực thu', type: 'number', width: 16 },
+    { key: 'totalPayable', header: 'Tổng chi', type: 'number', width: 16 },
+    { key: 'actualPaid', header: 'Thực chi', type: 'number', width: 16, requiresActualPaid: true },
+    { key: 'orderProfit', header: 'Lợi nhuận', type: 'number', width: 16 },
+    { key: 'remainingReceivable', header: 'Còn phải thu', type: 'number', width: 16 },
+    { key: 'salesName', header: 'Người tạo', type: 'string', width: 20 },
+    { key: 'ctvName', header: 'CTV', type: 'string', width: 20 },
+    { key: 'operatorName', header: 'Nhân viên Điều hành', type: 'string', width: 20 },
+    { key: 'manualPrivateNote', header: 'Ghi chú riêng (Nhập tay)', type: 'string', width: 28 }
+  ];
+
+  const columns = canSeeActualPaid
+    ? allColumns
+    : allColumns.filter((c) => !c.requiresActualPaid);
+
+  const filteredOrders = (Array.isArray(orders) ? orders : []).filter((o) => {
+    if (!o || o.isDeleted === true || o.status === 'deleted') return false;
+    const bookedIso = o.bookedDate || getVnDateParts(Date.parse(o.bookedAt || o.createdAt || '') || Date.now()).isoDate;
+    return !targetYm || bookedIso.slice(0, 7) === targetYm;
+  }).sort((a, b) => String(a.orderCode || '').localeCompare(String(b.orderCode || '')));
+
+  let sumQty = 0;
+  let sumReceivable = 0;
+  let sumActualReceived = 0;
+  let sumPayable = 0;
+  let sumActualPaid = 0;
+  let sumProfit = 0;
+  let sumRemaining = 0;
+  let missingNetOrdersCount = 0;
+
+  const rows = filteredOrders.map((o) => {
+    const code = String(o.orderCode || '').toUpperCase();
+    const orderItems = itemsByOrder instanceof Map
+      ? (itemsByOrder.get(code) || [])
+      : (Array.isArray(itemsByOrder?.[code]) ? itemsByOrder[code] : []);
+    const activeItems = orderItems.filter((it) => it && it.itemStatus !== 'cancelled');
+    const codeParts = activeItems
+      .map((it) => {
+        const ref = sanitizeOpsText(it.supplierCodeRef || '', 40);
+        if (!ref) return '';
+        const name = sanitizeOpsText(it.supplierName || it.title || 'Dịch vụ', 48);
+        return activeItems.length > 1 ? `${name}: ${ref}` : ref;
+      })
+      .filter(Boolean);
+    const serviceNames = activeItems.length
+      ? activeItems.map((it) => sanitizeOpsText(it.supplierName || it.title || '', 60)).filter(Boolean).join(' · ')
+      : sanitizeOpsText(o.primaryServiceName || '', 80);
+
+    const qty = Math.max(0, Number(o.totalRooms) || activeItems.length || 0);
+    const tr = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
+    const ar = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    const hasMissingNet = Number(o.netMissingCount || 0) > 0 || o.orderProfit === null || o.orderProfit === undefined;
+    const tp = hasMissingNet ? 'Chờ NET' : Math.max(0, Math.round(Number(o.totalPayable ?? o.totalNet) || 0));
+    const profit = hasMissingNet ? 'Chờ NET' : Math.round(Number(o.orderProfit) || 0);
+    const rem = Math.max(0, Math.round(Number(o.remainingReceivable ?? Math.max(0, tr - ar)) || 0));
+    const ap = Math.max(0, Math.round(Number(o.actualPaid) || 0));
+
+    sumQty += qty;
+    sumReceivable += tr;
+    sumActualReceived += ar;
+    sumRemaining += rem;
+    if (hasMissingNet) {
+      missingNetOrdersCount += 1;
+    } else {
+      sumPayable += Number(tp);
+      sumProfit += Number(profit);
+    }
+    if (canSeeActualPaid) sumActualPaid += ap;
+
+    const bookedIso = o.bookedDate || getVnDateParts(Date.parse(o.bookedAt || o.createdAt || '') || Date.now()).isoDate;
+    const row = {
+      sourceCtvRequestId: sanitizeOpsText(o.sourceCtvRequestId || '', 32),
+      orderCode: code,
+      supplierCodeRefs: codeParts.join(' · ') || sanitizeOpsText(o.primarySupplierCodeRef || '', 40),
+      serviceNames,
+      guestRepName: sanitizeOpsText(o.guestRepName || '', 80),
+      customerSource: sanitizeOpsText(o.customerSource || o.source || '', 40),
+      customerGroup: sanitizeOpsText(o.customerGroup || o.orderType || '', 40),
+      guestPhone: sanitizeOpsText(o.guestPhone || '', 24),
+      guestEmail: sanitizeOpsText(o.guestEmail || '', 80),
+      bookedDate: bookedIso,
+      checkIn: String(o.checkIn || '').slice(0, 10),
+      checkOut: String(o.checkOut || '').slice(0, 10),
+      marketGroup: sanitizeOpsText(o.branchCode || o.branch || '', 32),
+      orderNote: sanitizeOpsText(o.internalNote || o.note || '', 200),
+      quantity: qty,
+      totalReceivable: tr,
+      actualReceived: ar,
+      totalPayable: tp,
+      orderProfit: profit,
+      remainingReceivable: rem,
+      salesName: sanitizeOpsText(o.salesName || o.salesEmail || '', 60),
+      ctvName: sanitizeOpsText(o.ctvName || '', 60),
+      operatorName: sanitizeOpsText(o.operatorName || '', 60),
+      manualPrivateNote: sanitizeOpsText(notesMap[code] ?? '', 300)
+    };
+    if (canSeeActualPaid) {
+      row.actualPaid = ap;
+    }
+    return row;
+  });
+
+  const summaryTopRow = {
+    sourceCtvRequestId: `TỔNG THÁNG ${targetYm}`,
+    orderCode: `${rows.length} đơn`,
+    supplierCodeRefs: missingNetOrdersCount > 0 ? `Còn ${missingNetOrdersCount} đơn Chờ NET` : 'Đủ giá NET 100%',
+    quantity: sumQty,
+    totalReceivable: sumReceivable,
+    actualReceived: sumActualReceived,
+    totalPayable: sumPayable,
+    orderProfit: sumProfit,
+    remainingReceivable: sumRemaining
+  };
+  if (canSeeActualPaid) {
+    summaryTopRow.actualPaid = sumActualPaid;
+  }
+
+  return {
+    ym: targetYm,
+    canSeeActualPaid,
+    columnCount: columns.length,
+    columns,
+    summaryTopRow,
+    rows,
+    missingNetOrdersCount,
+    totals: {
+      orderCount: rows.length,
+      quantity: sumQty,
+      totalReceivable: sumReceivable,
+      actualReceived: sumActualReceived,
+      totalPayable: sumPayable,
+      ...(canSeeActualPaid ? { actualPaid: sumActualPaid } : {}),
+      orderProfit: sumProfit,
+      remainingReceivable: sumRemaining
+    }
   };
 }

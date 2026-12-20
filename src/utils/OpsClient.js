@@ -3,7 +3,39 @@
  * NEVER statically imported by CTV portal bundles (0 KB CTV isolation).
  */
 
-export const OPS_UI_CONTRACT_VER = '1.1';
+export const OPS_UI_CONTRACT_VER = '1.2';
+
+export const OPS_UI_EVENTS = Object.freeze({
+  COMMENTS_UPDATED: 'tt-ops-comments-updated',
+  NOTIFICATIONS_SYNC: 'tt-ops-notifications-sync',
+  PILOT_PERSONA_CHANGED: 'tt-ops-pilot-persona-changed'
+});
+
+const PILOT_PERSONA_STORAGE_KEY = 'tt_ops_pilot_persona';
+
+export function getPilotPersona() {
+  try {
+    return String(globalThis?.sessionStorage?.getItem(PILOT_PERSONA_STORAGE_KEY) || '').trim().toLowerCase();
+  } catch (_) {
+    return '';
+  }
+}
+
+export function setPilotPersona(persona = '') {
+  const clean = String(persona || '').trim().toLowerCase();
+  try {
+    if (globalThis?.sessionStorage) {
+      if (clean) globalThis.sessionStorage.setItem(PILOT_PERSONA_STORAGE_KEY, clean);
+      else globalThis.sessionStorage.removeItem(PILOT_PERSONA_STORAGE_KEY);
+    }
+  } catch (_) {}
+  try {
+    if (globalThis?.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+      globalThis.window.dispatchEvent(new globalThis.window.CustomEvent(OPS_UI_EVENTS.PILOT_PERSONA_CHANGED, { detail: { persona: clean } }));
+    }
+  } catch (_) {}
+  return clean;
+}
 
 export const OPS_STYLESHEET_URLS = Object.freeze([
   './assets/ops-workspace.css',
@@ -106,6 +138,10 @@ export class OpsClient {
       if (qStr) url += `?${qStr}`;
     }
     const headers = { Authorization: `Bearer ${token}` };
+    const activePersona = getPilotPersona();
+    if (activePersona) {
+      headers['X-TT-Pilot-Persona'] = activePersona;
+    }
     const init = { method, headers, credentials: 'omit', cache: 'no-store' };
     if (body !== null && method !== 'GET') {
       headers['Content-Type'] = 'application/json';
@@ -289,4 +325,28 @@ export class OpsClient {
     return this._request('/api/ops-staff', { method: 'POST', body: { action: locked ? 'lock_login' : 'unlock_login', staffId, ...opts } });
   }
   seedPilotV684Demo(opts = {}) { return this._request('/api/ops-config', { method: 'POST', body: { action: 'seed_pilot_v684_demo', ...opts } }); }
+
+  // v6.8.5 (Thẻ 14 Pilot & Zero-Trust Sheet Bridge)
+  seedPilotThe14(opts = {}) { return this._request('/api/ops-config', { method: 'POST', body: { action: 'seed_pilot_the14', ...opts } }); }
+  exportFacilityMapping(opts = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'export_facility_mapping', ...opts } }); }
+  importIntegratedSupplierEmails(rows = [], opts = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'import_integrated_emails', rows, ...opts } }); }
+  getLastSenderRecipient(supplierCode) { return this._request('/api/ops-email', { method: 'POST', body: { action: 'get_last_sender_recipient', supplierCode } }); }
+  simulatePilotEmailSend(payload = {}) { return this._request('/api/ops-email', { method: 'POST', body: { action: 'simulate_pilot_send', ...payload } }); }
+
+  listOrderComments(orderCode) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'list', orderCode } }); }
+  addOrderComment(payload = {}) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'add', ...payload } }); }
+  updateEditRequestState(payload = {}) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'update_edit_request', ...payload } }); }
+  listOpsNotifications(opts = {}) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'list_notifications', ...opts } }); }
+  markOpsNotificationsRead(ids = []) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'mark_notifications_read', ids } }); }
+
+  getFinanceHubSummary(filter = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'finance_hub_summary', ...filter } }); }
+  approvePendingReceipt(voucherNo, payload = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'approve_pending_receipt', voucherNo, ...payload } }); }
+  createFundTransfer(payload = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'create_fund_transfer', ...payload } }); }
+  importReconcileSheetRows(payload = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'import_reconcile_sheet', ...payload } }); }
+  listFundLedgers(filter = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'list_fund_ledgers', ...filter } }); }
+  listReconcileReviewQueue(filter = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'list_review_queue', ...filter } }); }
+  resolveReconcileReviewItem(payload = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'resolve_review_item', ...payload } }); }
+  getCommissionPolicies(filter = {}) { return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'list_policies', ...filter } }); }
+  saveCommissionPolicy(policy = {}) { return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'save_policy', policy } }); }
+  exportMyOrdersMonthly(payload = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'export_my_orders_monthly', ...payload } }); }
 }

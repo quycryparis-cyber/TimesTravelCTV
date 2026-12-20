@@ -12,6 +12,7 @@ import {
   buildCommissionDocId,
   formatCanonicalBranchCode,
   cleanOpsDocId,
+  getVnDateParts,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
@@ -21,12 +22,14 @@ import {
   fsDocName,
   runFirestoreTransaction,
   syncOrderAndIndexInTx,
-  appendOpsAuditInTx
+  appendOpsAuditInTx,
+  canActorMutateVouchers
 } from '../_lib/opsFirestore.js';
 import {
   UNRESOLVED_LOYALTY_STATES,
   REVERSAL_MODES,
-  computeCommissionForOrder
+  computeCommissionForOrder,
+  normalizeCommissionPolicyPayload
 } from '../_lib/opsFinanceSchema.js';
 
 function buildCorsHeaders(origin) {
@@ -35,7 +38,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
     Vary: 'Origin'
   };
 }
@@ -156,7 +159,52 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
   const lockFilter = String(body?.lockState || 'all').trim().toLowerCase(); // all | locked | unlocked
   const includeCancelled = body?.includeCancelled === true;
 
-  const orderRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher);
+  const [orderRows, closureRows, commRows, policyRows] = await Promise.all([
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.OPERATING_CLOSURES, fetcher, 2, 200).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSIONS, fetcher, 3, 400).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 2, 100).catch(() => [])
+  ]);
+
+  const closedPeriodsByYm = new Map();
+  const carryForwardByOrder = new Map();
+  for (const cRow of closureRows) {
+    const cd = cRow?.data || {};
+    if ((cd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (cd.status === 'closed' && cd.closureType !== 'day' && /^\d{4}-\d{2}$/.test(String(cd.periodKey || ''))) {
+      closedPeriodsByYm.set(String(cd.periodKey), cd);
+    }
+    if (Array.isArray(cd.carryForwardAdjustments)) {
+      for (const adj of cd.carryForwardAdjustments) {
+        const oc = String(adj?.orderCode || '').trim().toUpperCase();
+        if (!oc) continue;
+        if (!carryForwardByOrder.has(oc)) carryForwardByOrder.set(oc, []);
+        carryForwardByOrder.get(oc).push(adj);
+      }
+    }
+  }
+
+  const commByOrder = new Map();
+  for (const row of commRows) {
+    const cd = row?.data || {};
+    if ((cd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    const oc = String(cd.orderCode || '').trim().toUpperCase();
+    if (!oc) continue;
+    const prev = commByOrder.get(oc);
+    if (!prev || String(cd.updatedAt || '') > String(prev.updatedAt || '')) {
+      commByOrder.set(oc, cd);
+    }
+  }
+
+  const envPolicies = [];
+  for (const row of policyRows) {
+    const pd = row?.data || {};
+    if ((pd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    envPolicies.push({ ...pd, policyId: pd.policyId || row.id });
+  }
+  envPolicies.sort((a, b) => String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || '')) || (Number(b.version) || 0) - (Number(a.version) || 0));
+  const activePolicy = envPolicies[0] || null;
+
   const byStaff = new Map();
   let totalOrders = 0;
   let totalLockedOrders = 0;
@@ -165,6 +213,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
   let totalBaseProfit = 0;
   let totalSalesCommission = 0;
   let totalCompanyRetained = 0;
+  let varianceReviewCount = 0;
 
   for (const row of orderRows) {
     const d = row?.data || {};
@@ -244,6 +293,30 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
       totalCompanyRetained += calc.companyRetainedAmount;
     }
 
+    const bookedIso = normalizeIsoDate(order.bookedDate || '') || getVnDateParts(Date.parse(order.bookedAt || order.createdAt || '') || Date.now()).isoDate;
+    const orderYm = bookedIso ? bookedIso.slice(0, 7) : '';
+    const closedSnap = orderYm ? closedPeriodsByYm.get(orderYm) : null;
+    const cfList = carryForwardByOrder.get(orderCode) || [];
+    const commDoc = commByOrder.get(orderCode) || null;
+    const lockedBaseProfit = (commDoc && commDoc.baseProfit !== null && commDoc.baseProfit !== undefined)
+      ? Math.round(Number(commDoc.baseProfit))
+      : null;
+    const profitVarianceVnd = (lockedBaseProfit !== null && calc.baseProfit !== null)
+      ? (calc.baseProfit - lockedBaseProfit)
+      : 0;
+    const modifiedAfterClosure = Boolean(
+      closedSnap && (
+        order.modifiedAfterPeriodClose === true
+        || (order.updatedAt && closedSnap.closedAt && String(order.updatedAt) > String(closedSnap.closedAt))
+        || (order.unlockedAt && closedSnap.closedAt && String(order.unlockedAt) > String(closedSnap.closedAt))
+      )
+    );
+    const hasCarryForwardAdjustment = cfList.length > 0;
+    const needsCommissionVarianceReview = Boolean(modifiedAfterClosure || hasCarryForwardAdjustment || profitVarianceVnd !== 0);
+    if (needsCommissionVarianceReview) {
+      varianceReviewCount += 1;
+    }
+
     staffRow.orders.push({
       ...calc,
       status: order.status || '',
@@ -265,6 +338,15 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
         ? 'rejected'
         : (order.commissionStatus === 'approved' || order.isLocked === true ? 'approved' : 'pending'),
       payoutStatus: order.commissionPayoutStatus || 'unpaid',
+      postClosureModified: modifiedAfterClosure,
+      hasCarryForwardAdjustment,
+      carryForwardAdjustmentsCount: cfList.length,
+      lockedBaseProfit,
+      profitVarianceVnd,
+      needsCommissionVarianceReview,
+      commissionVarianceWarning: needsCommissionVarianceReview
+        ? 'Đơn có chỉnh sửa hoặc biến động sau chốt kỳ — cần rà soát chênh lệch hoa hồng.'
+        : '',
       unlockHistory: Array.isArray(order.unlockHistory) ? order.unlockHistory : []
     });
   }
@@ -285,6 +367,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
       ? Number(finCfg.salesCommissionRatePct)
       : null,
     staffBoards,
+    activePolicy,
     totalOrders,
     summary: {
       staffCount: staffBoards.length,
@@ -292,10 +375,112 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
       totalLockedOrders,
       totalLockableOrders,
       totalBlockedOrders,
+      varianceReviewCount,
       totalBaseProfit,
       totalSalesCommission: finCfg.commissionRuleConfigured === true ? totalSalesCommission : null,
       totalCompanyRetained: finCfg.commissionRuleConfigured === true ? totalCompanyRetained : null
     }
+  }, 200, corsHeaders);
+}
+
+async function handleListPolicies(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const staffFilter = sanitizeOpsText(body?.staffId || '', 16).toUpperCase();
+
+  const rows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 2, 200).catch(() => []);
+  const policies = [];
+  for (const row of rows) {
+    const d = row?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    const rec = { ...d, policyId: d.policyId || row.id };
+    if (staffFilter && String(rec.staffId || 'ALL').toUpperCase() !== staffFilter && String(rec.staffId || 'ALL').toUpperCase() !== 'ALL') {
+      continue;
+    }
+    policies.push(rec);
+  }
+  policies.sort((a, b) => String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || '')) || (Number(b.version) || 0) - (Number(a.version) || 0));
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    canEditPolicies: Boolean(canActorMutateVouchers(actor) || actor?.isSuperAdmin === true || actor?.isAccountant === true),
+    policies,
+    activePolicy: policies[0] || null
+  }, 200, corsHeaders);
+}
+
+async function handleSavePolicy(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  if (!canActorMutateVouchers(actor) && !actor?.isSuperAdmin && !actor?.isAccountant) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'COMMISSION_POLICY_FORBIDDEN',
+        message: 'Chi Ke toan hoac Quan tri cap cao moi co quyen luu cau hinh chinh sach hoa hong / KPI / Nguoi huong dan.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rawPolicy = (body?.policy && typeof body.policy === 'object') ? body.policy : (body || {});
+  const normalized = normalizeCommissionPolicyPayload(rawPolicy);
+  // Enforce config-only mentorship (NEVER hardcode auto-calculation for the 4 pending rules)
+  normalized.mentorshipConfigs = (normalized.mentorshipConfigs || []).map((m) => ({
+    ...m,
+    calculationEnabled: false
+  }));
+
+  const nowIso = new Date().toISOString();
+  const explicitId = cleanOpsDocId(normalized.policyId || '', 48);
+  const policyId = explicitId || cleanOpsDocId(`${targetEnv}__v${String(normalized.version).padStart(3, '0')}`, 48);
+
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.COMMISSION_POLICIES, policyId);
+    const snapMap = await tx.batchGet([docName]);
+    const existing = snapMap.get(docName)?.data || null;
+
+    const policyDoc = {
+      ...normalized,
+      policyId,
+      dataEnv: targetEnv,
+      createdBy: existing?.createdBy || actor.email,
+      createdAt: existing?.createdAt || nowIso,
+      updatedBy: actor.email,
+      updatedByName: actor.name,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.COMMISSION_POLICIES, policyId, policyDoc);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_commission_policy',
+      entityType: 'commission_policy',
+      entityId: policyId,
+      dataEnv: targetEnv,
+      detail: {
+        version: policyDoc.version,
+        effectiveFrom: policyDoc.effectiveFrom,
+        staffId: policyDoc.staffId,
+        kpiBonusPct: policyDoc.kpiBonusPct,
+        kpiPenaltyEnabled: policyDoc.kpiPenaltyEnabled,
+        tiersCount: policyDoc.profitTiers.length,
+        mentorshipCount: policyDoc.mentorshipConfigs.length
+      }
+    });
+
+    return policyDoc;
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    policyId,
+    policy: saved
   }, 200, corsHeaders);
 }
 
@@ -783,6 +968,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'set_commission_decision') {
       return await handleSetCommissionDecision(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'list_policies') {
+      return await handleListPolicies(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'save_policy') {
+      return await handleSavePolicy(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

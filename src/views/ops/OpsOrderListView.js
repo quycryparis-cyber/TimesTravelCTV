@@ -9,7 +9,7 @@
  *  - 0 Emoji Unicode, 0 external CDN, strictly follows OPS_UI_CONTRACT_VER = '1.0'
  */
 
-import { OPS_UI_CONTRACT_VER } from '../../utils/OpsClient.js';
+import { OPS_UI_CONTRACT_VER, OPS_UI_EVENTS } from '../../utils/OpsClient.js';
 
 export const OPS_ORDER_LIST_CONTRACT_VER = OPS_UI_CONTRACT_VER;
 
@@ -47,15 +47,35 @@ const STATUS_OPTIONS = Object.freeze([
 
 const DEFAULT_BRANCHES = Object.freeze(['Hà Nội', 'Đà Nẵng', 'Phú Thọ']);
 
+const ACCOUNT_GROUP_OPTIONS = Object.freeze([
+  { value: 'COMPANY_ACCOUNT', label: 'Tài khoản công ty', bit: 1 },
+  { value: 'PERSONAL_ACCOUNT', label: 'Tài khoản cá nhân', bit: 2 },
+  { value: 'CASH', label: 'Tiền mặt', bit: 4 }
+]);
+
+function getCurrentVnYm() {
+  const vn = new Date(Date.now() + 7 * 3600_000);
+  const y = vn.getUTCFullYear();
+  const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
 function createDefaultState() {
   return {
     orderType: 'ALL',
     q: '',
     status: '',
+    bookedFrom: '',
+    bookedTo: '',
+    checkInFrom: '',
+    checkInTo: '',
     dateFrom: '',
     dateTo: '',
+    accountGroups: [],
     salesEmail: '',
     branch: '',
+    needFixOnly: false,
+    exportMonth: getCurrentVnYm(),
     filterOpen: false,
     scrollTop: 0
   };
@@ -187,9 +207,18 @@ function normalizeOrderRow(raw = {}) {
     ? Math.max(0, Math.round(Number(raw.remainingReceivable) || 0))
     : Math.max(0, totalReceivable - actualReceived);
   const totalPayable = Math.max(0, Math.round(Number(raw.totalPayable ?? raw.totalNet) || 0));
-  const actualPaid = Math.max(0, Math.round(Number(raw.actualPaid) || 0));
+  const actualPaid = raw.actualPaid !== undefined && raw.actualPaid !== null
+    ? Math.max(0, Math.round(Number(raw.actualPaid) || 0))
+    : undefined;
   const orderType = String(raw.orderType || 'BOOKING').toUpperCase();
   const status = String(raw.status || 'draft_unsent').toLowerCase();
+  const checkIn = String(raw.checkIn || '').slice(0, 10);
+  const activeHotelCheckIns = Array.isArray(raw.activeHotelCheckIns)
+    ? raw.activeHotelCheckIns.map((d) => String(d || '').slice(0, 10)).filter(Boolean)
+    : (checkIn ? [checkIn] : []);
+  const cancelledHotelCheckIns = Array.isArray(raw.cancelledHotelCheckIns)
+    ? raw.cancelledHotelCheckIns.map((d) => String(d || '').slice(0, 10)).filter(Boolean)
+    : [];
 
   return {
     ...raw,
@@ -207,15 +236,21 @@ function normalizeOrderRow(raw = {}) {
     branchCode: formatCanonicalBranchCode(raw.branchCode || raw.branch || ''),
     primaryServiceName: String(raw.primaryServiceName || raw.supplierName || '').trim(),
     itemCount: Math.max(1, Number(raw.itemCount) || 1),
-    checkIn: String(raw.checkIn || '').slice(0, 10),
+    bookedDate: String(raw.bookedDate || '').slice(0, 10),
+    checkIn,
     checkOut: String(raw.checkOut || '').slice(0, 10),
+    activeHotelCheckIns,
+    cancelledHotelCheckIns,
+    confirmedAccountMask: Math.max(0, Math.min(63, Number(raw.confirmedAccountMask) || 0)),
+    editRequestState: String(raw.editRequestState || '').trim().toLowerCase(),
+    hasPendingRefund: raw.hasPendingRefund === true,
     totalRooms: Math.max(0, Number(raw.totalRooms) || 0),
     primarySupplierCodeRef: String(raw.primarySupplierCodeRef || '').trim(),
     totalReceivable,
     actualReceived,
     remainingReceivable,
     totalPayable,
-    actualPaid,
+    ...(actualPaid !== undefined ? { actualPaid } : {}),
     isLocked: raw.isLocked === true,
     isDeleted: raw.isDeleted === true || status === 'deleted',
     commissionStatus: String(raw.commissionStatus || (raw.isLocked === true ? 'approved' : 'pending')).toLowerCase(),
@@ -268,6 +303,11 @@ function createSvgIcon(doc, kind) {
     addPath('M4.5 10.5l3.5 3.5 7.5-8');
   } else if (kind === 'x') {
     addPath('M5.5 5.5l9 9M14.5 5.5l-9 9');
+  } else if (kind === 'download') {
+    addPath('M10 3.5v9M6.5 9.5L10 13l3.5-3.5M4 15.5h12');
+  } else if (kind === 'sheet') {
+    addPath('M4 4.5A1.5 1.5 0 0 1 5.5 3h9A1.5 1.5 0 0 1 16 4.5v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 15.5v-11z');
+    addPath('M4 8h12M9 8v9');
   } else if (kind === 'more') {
     for (const cy of ['4.5', '10', '15.5']) {
       const dot = doc.createElementNS(ns, 'circle');
@@ -319,21 +359,43 @@ function writeScrollPos(scroller, top) {
 function countActiveAdvancedFilters(state, roleFlags) {
   let n = 0;
   if (state.status) n += 1;
-  if (state.dateFrom) n += 1;
-  if (state.dateTo) n += 1;
+  if (state.bookedFrom) n += 1;
+  if (state.bookedTo) n += 1;
+  if (state.checkInFrom || state.dateFrom) n += 1;
+  if (state.checkInTo || state.dateTo) n += 1;
+  if (Array.isArray(state.accountGroups) && state.accountGroups.length > 0) n += 1;
   if (roleFlags.canFilterSales && state.salesEmail) n += 1;
   if (roleFlags.canFilterBranch && state.branch) n += 1;
   return n;
 }
 
-function filterOrdersLocally(orders, state) {
+function filterOrdersLocally(orders, state, roleFlags = {}) {
   const qFold = normalizeFold(state.q);
+  const checkInFrom = state.checkInFrom || state.dateFrom || '';
+  const checkInTo = state.checkInTo || state.dateTo || '';
+  const bookedFrom = state.bookedFrom || '';
+  const bookedTo = state.bookedTo || '';
+  const accountGroups = Array.isArray(state.accountGroups) ? state.accountGroups : [];
+  const isFilteringCancelled = state.status === 'cancelled';
+  const canSeePaid = roleFlags.canSeeActualPaid === true;
+
+  let reqAccountMask = 0;
+  for (const val of accountGroups) {
+    const opt = ACCOUNT_GROUP_OPTIONS.find((x) => x.value === val);
+    if (!opt) continue;
+    reqAccountMask |= canSeePaid ? (opt.bit | (opt.bit << 3)) : opt.bit;
+  }
+
   return orders.filter((ord) => {
     if (state.orderType && state.orderType !== 'ALL' && ord.orderType !== state.orderType) {
       return false;
     }
     if (state.status && ord.status !== state.status) {
       return false;
+    }
+    if (state.needFixOnly === true) {
+      const ers = String(ord.editRequestState || '').toLowerCase();
+      if (ers !== 'open' && ers !== 'submitted_recheck') return false;
     }
     if (state.salesEmail && ord.salesEmail !== state.salesEmail.toLowerCase()) {
       return false;
@@ -343,11 +405,33 @@ function filterOrdersLocally(orders, state) {
       const ordBr = normalizeFold(ord.branch).replace(/^vp\s+/, '');
       if (ordBr !== targetBr) return false;
     }
-    if (state.dateFrom && ord.checkIn && ord.checkIn < state.dateFrom) {
-      return false;
+    if (bookedFrom || bookedTo) {
+      const refBooked = ord.bookedDate || '';
+      if (bookedFrom && refBooked && refBooked < bookedFrom) return false;
+      if (bookedTo && refBooked && refBooked > bookedTo) return false;
+      if (!refBooked) return false;
     }
-    if (state.dateTo && ord.checkIn && ord.checkIn > state.dateTo) {
-      return false;
+    if (checkInFrom || checkInTo) {
+      if (ord.orderType === 'RETAIL_SERVICE') return false;
+      let dates = [];
+      if (ord.status === 'cancelled') {
+        if (!isFilteringCancelled) return false;
+        dates = Array.from(new Set([
+          ...(Array.isArray(ord.cancelledHotelCheckIns) ? ord.cancelledHotelCheckIns : []),
+          ...(ord.checkIn ? [ord.checkIn] : [])
+        ]));
+      } else {
+        dates = Array.isArray(ord.activeHotelCheckIns) && ord.activeHotelCheckIns.length > 0
+          ? ord.activeHotelCheckIns
+          : (ord.checkIn ? [ord.checkIn] : []);
+      }
+      const matched = dates.some((d) => (!checkInFrom || d >= checkInFrom) && (!checkInTo || d <= checkInTo));
+      if (!matched) return false;
+    }
+    if (reqAccountMask > 0) {
+      const rawMask = Math.max(0, Math.min(63, Number(ord.confirmedAccountMask) || 0));
+      const effMask = canSeePaid ? rawMask : (rawMask & 7);
+      if ((effMask & reqAccountMask) === 0) return false;
     }
     if (qFold) {
       const hay = normalizeFold([
@@ -375,6 +459,9 @@ function resolveRoleContext(actor = {}) {
   const hasFinanceRights = Boolean(
     actor.canViewFinancialColumns === true || isSuperAdmin || isAccountant || isManager
   );
+  const canSeeActualPaid = actor.canSeeActualPaid === false
+    ? false
+    : Boolean(actor.canSeeActualPaid === true || isSuperAdmin || isAccountant || isManager);
   const isAccountantOnly = Boolean(actor.isAccountant === true && !isManager && !isSuperAdmin);
   const isSalesOnly = Boolean(!isManager && !isAccountant && !isOperator && !isSuperAdmin);
   const canShowActionMenu = Boolean(
@@ -413,6 +500,7 @@ function resolveRoleContext(actor = {}) {
     isSalesOnly,
     canViewAllBranches,
     hasFinanceRights,
+    canSeeActualPaid,
     canShowActionMenu,
     canApproveCommission,
     canDeleteOrder,
@@ -446,6 +534,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
     if (typeof params.q === 'string') state.q = params.q;
     if (typeof params.status === 'string') state.status = params.status;
+    if (typeof params.needFixOnly === 'boolean') state.needFixOnly = params.needFixOnly;
     syncSharedState(ctx, state);
   }
 
@@ -498,12 +587,31 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     scroller.addEventListener('scroll', handleScroll, { passive: true });
   }
 
+  const win = doc.defaultView || (typeof globalThis.window !== 'undefined' ? globalThis.window : null);
+  const handleCommentsUpdatedEvent = (ev) => {
+    if (destroyed) return;
+    const d = ev?.detail || {};
+    const code = String(d.orderCode || '').trim().toUpperCase();
+    if (!code) return;
+    const idx = allOrders.findIndex((o) => o.orderCode === code);
+    if (idx >= 0 && typeof d.editRequestState === 'string') {
+      allOrders[idx] = { ...allOrders[idx], editRequestState: d.editRequestState.toLowerCase() };
+      renderResults();
+    }
+  };
+  if (win && typeof win.addEventListener === 'function') {
+    win.addEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, handleCommentsUpdatedEvent);
+  }
+
   const cleanup = () => {
     destroyed = true;
     closeActionMenu();
     closeInlineModal();
     doc.removeEventListener('click', handleGlobalDocClick);
     doc.removeEventListener('keydown', handleGlobalKeyDown);
+    if (win && typeof win.removeEventListener === 'function') {
+      win.removeEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, handleCommentsUpdatedEvent);
+    }
     if (searchTimer) {
       clearTimeout(searchTimer);
       searchTimer = null;
@@ -812,6 +920,245 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   const filterPanelSlot = el(doc, 'div', 'tt-ol-filter-slot');
   surface.appendChild(filterPanelSlot);
 
+  // Issue #7: Monthly "Xuất đơn của tôi" bar (Month YYYY-MM GMT+7 + Excel .xlsx + Google Sheets / Pilot Sheet Mirror)
+  const exportBar = el(doc, 'div', 'tt-ol-export-bar');
+  exportBar.setAttribute('data-ops-monthly-export', 'true');
+  const exportMonthWrap = el(doc, 'label', 'tt-ol-export-month-wrap');
+  exportMonthWrap.appendChild(el(doc, 'span', 'tt-ol-export-lbl', 'Xuất đơn theo tháng'));
+  const exportMonthInput = doc.createElement('input');
+  exportMonthInput.type = 'month';
+  exportMonthInput.className = 'tt-ol-input tt-ol-export-month';
+  exportMonthInput.setAttribute('aria-label', 'Chọn tháng tạo đơn (GMT+7) để xuất');
+  exportMonthInput.value = state.exportMonth || getCurrentVnYm();
+  exportMonthInput.addEventListener('change', () => {
+    state.exportMonth = exportMonthInput.value || getCurrentVnYm();
+    syncSharedState(ctx, state);
+  });
+  exportMonthWrap.appendChild(exportMonthInput);
+
+  const exportActions = el(doc, 'div', 'tt-ol-export-actions');
+  const exportXlsxBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm');
+  exportXlsxBtn.type = 'button';
+  exportXlsxBtn.setAttribute('data-action', 'export-my-orders-xlsx');
+  exportXlsxBtn.appendChild(createSvgIcon(doc, 'download'));
+  exportXlsxBtn.appendChild(el(doc, 'span', '', 'Xuất Excel (.xlsx)'));
+
+  const exportSheetBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
+  exportSheetBtn.type = 'button';
+  exportSheetBtn.setAttribute('data-action', 'export-my-orders-gsheet');
+  exportSheetBtn.appendChild(createSvgIcon(doc, 'sheet'));
+  exportSheetBtn.appendChild(el(doc, 'span', '', 'Lưu Google Trang tính'));
+
+  function openPilotSheetMirrorModal(resPayload, targetYm) {
+    closeInlineModal();
+    const spec = resPayload?.spec || {};
+    const rows = Array.isArray(spec.rows) ? spec.rows : [];
+    const summaryTop = spec.summaryTopRow || {};
+    const fileName = resPayload?.fileName || `BOOKING_${actor.staffId || 'NV'}_${String(targetYm).slice(0, 4)}`;
+    const tabName = resPayload?.tabName || `T${String(targetYm).slice(5, 7)} EXPORT ${String(targetYm).slice(0, 4)}`;
+    const sheetUrl = resPayload?.spreadsheetUrl || resPayload?.url || '';
+    const isMirror = resPayload?.driver === 'pilot_sheet_mirror' || !sheetUrl;
+
+    const backdrop = el(doc, 'div', 'tt-ol-modal-backdrop');
+    const modal = el(doc, 'div', 'tt-ol-modal tt-ol-mirror-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+
+    const mHead = el(doc, 'div', 'tt-ol-modal-head');
+    mHead.appendChild(el(
+      doc,
+      'h3',
+      'tt-ol-modal-title',
+      isMirror ? `Pilot Sheet Mirror · ${fileName}` : `Google Trang tính · ${fileName}`
+    ));
+    const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeInlineModal);
+    mHead.appendChild(closeBtn);
+
+    const mBody = el(doc, 'div', 'tt-ol-modal-body');
+    const infoBox = el(doc, 'div', 'tt-ol-note-box');
+    const noteParts = [
+      `Tab: ${tabName}`,
+      `${rows.length} đơn`,
+      `Bảo toàn ${Number(resPayload?.preservedManualNotesCount) || 0} ghi chú riêng`,
+      spec.canSeeActualPaid === false ? 'Đã loại bỏ cột Thực chi (Sales)' : 'Đủ cột theo phân quyền'
+    ];
+    if (Number(spec.missingNetOrdersCount || 0) > 0) {
+      noteParts.push(`Còn ${spec.missingNetOrdersCount} đơn Chờ NET`);
+    }
+    infoBox.textContent = noteParts.join(' · ');
+    mBody.appendChild(infoBox);
+
+    if (sheetUrl) {
+      const linkRow = el(doc, 'div', 'tt-ol-mirror-link-row');
+      const a = doc.createElement('a');
+      a.href = sheetUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.className = 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm';
+      a.textContent = 'Mở file Google Trang tính';
+      linkRow.appendChild(a);
+      mBody.appendChild(linkRow);
+    }
+
+    const sumRow = el(doc, 'div', 'tt-ol-mirror-summary');
+    sumRow.textContent = `Dòng 1 Tổng tháng ${targetYm}: Tổng thu ${formatVnd(summaryTop.totalReceivable || 0)} · Thực thu ${formatVnd(summaryTop.actualReceived || 0)} · Lợi nhuận ${formatVnd(summaryTop.orderProfit || 0)} · Còn phải thu ${formatVnd(summaryTop.remainingReceivable || 0)}`;
+    mBody.appendChild(sumRow);
+
+    const noteInputs = new Map();
+    const tblWrap = el(doc, 'div', 'tt-ol-mirror-table-wrap');
+    const tbl = el(doc, 'table', 'tt-ol-mirror-table');
+    const thRow = doc.createElement('tr');
+    for (const h of ['Mã nội bộ', 'Khách / Dịch vụ', 'CODE NCC', 'Tổng thu', 'Lợi nhuận', 'Ghi chú riêng (Nhập tay)']) {
+      thRow.appendChild(el(doc, 'th', '', h));
+    }
+    const thead = doc.createElement('thead');
+    thead.appendChild(thRow);
+    tbl.appendChild(thead);
+
+    const tbody = doc.createElement('tbody');
+    if (rows.length === 0) {
+      const tr = doc.createElement('tr');
+      const td = el(doc, 'td', '', `Không có đơn nào tạo trong tháng ${targetYm}.`);
+      td.colSpan = 6;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const r of rows) {
+        const tr = doc.createElement('tr');
+        tr.appendChild(el(doc, 'td', 'is-code', r.orderCode || ''));
+        tr.appendChild(el(doc, 'td', '', `${r.guestRepName || ''} · ${r.serviceNames || ''}`));
+        tr.appendChild(el(doc, 'td', '', r.supplierCodeRefs || 'Chưa có CODE'));
+        tr.appendChild(el(doc, 'td', 'is-num', formatVnd(r.totalReceivable || 0)));
+        tr.appendChild(el(doc, 'td', 'is-num', typeof r.orderProfit === 'number' ? formatVnd(r.orderProfit) : String(r.orderProfit || 'Chờ NET')));
+        const tdNote = doc.createElement('td');
+        const inp = doc.createElement('input');
+        inp.type = 'text';
+        inp.className = 'tt-ol-input tt-ol-mirror-note-input';
+        inp.value = String(r.manualPrivateNote || '');
+        inp.placeholder = 'Ghi chú riêng (được giữ nguyên khi xuất lại)...';
+        inp.setAttribute('data-mirror-note-order', r.orderCode || '');
+        noteInputs.set(r.orderCode, inp);
+        tdNote.appendChild(inp);
+        tr.appendChild(tdNote);
+        tbody.appendChild(tr);
+      }
+    }
+    tbl.appendChild(tbody);
+    tblWrap.appendChild(tbl);
+    mBody.appendChild(tblWrap);
+
+    const mFoot = el(doc, 'div', 'tt-ol-modal-foot');
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeInlineModal);
+
+    const saveNotesBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Lưu Ghi chú riêng & Xuất lại');
+    saveNotesBtn.type = 'button';
+    saveNotesBtn.disabled = rows.length === 0;
+    saveNotesBtn.addEventListener('click', async () => {
+      const manualNotesPatch = {};
+      for (const [code, inp] of noteInputs.entries()) {
+        manualNotesPatch[code] = inp.value.trim();
+      }
+      saveNotesBtn.disabled = true;
+      saveNotesBtn.textContent = 'Đang lưu & đồng bộ...';
+      try {
+        const res2 = await client.exportMyOrdersMonthly({
+          mode: 'gsheet',
+          ym: targetYm,
+          manualNotesPatch
+        });
+        ctx.onToast?.(`Đã lưu & bảo toàn Ghi chú riêng cho ${tabName}.`, 'success');
+        openPilotSheetMirrorModal(res2, targetYm);
+      } catch (err) {
+        ctx.onToast?.(err?.message || 'Không thể lưu Ghi chú riêng.', 'error');
+        saveNotesBtn.disabled = false;
+        saveNotesBtn.textContent = 'Lưu Ghi chú riêng & Xuất lại';
+      }
+    });
+
+    mFoot.append(cancelBtn, saveNotesBtn);
+    modal.append(mHead, mBody, mFoot);
+    backdrop.appendChild(modal);
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeInlineModal();
+    });
+    const mountRoot = doc.getElementById('tt-ops-root') || hostEl;
+    mountRoot.appendChild(backdrop);
+    activeModalEl = backdrop;
+  }
+
+  exportXlsxBtn.addEventListener('click', async () => {
+    if (!client || typeof client.exportMyOrdersMonthly !== 'function') {
+      ctx.onToast?.('Chưa sẵn sàng tính năng xuất Excel.', 'warn');
+      return;
+    }
+    const ym = exportMonthInput.value || state.exportMonth || getCurrentVnYm();
+    state.exportMonth = ym;
+    syncSharedState(ctx, state);
+    exportXlsxBtn.disabled = true;
+    try {
+      const res = await client.exportMyOrdersMonthly({ mode: 'xlsx_data', ym });
+      const spec = res?.spec || {};
+      const { buildOpsWorkbookXlsx, triggerXlsxDownload } = await import('../../utils/OpsXlsxBuilder.js');
+      const tabName = `T${ym.slice(5, 7)} EXPORT ${ym.slice(0, 4)}`;
+      const bytes = buildOpsWorkbookXlsx({
+        sheets: [{
+          name: tabName,
+          columns: spec.columns || [],
+          rows: spec.rows || [],
+          summaryTopRow: spec.summaryTopRow || null
+        }],
+        canViewFinancialColumns: true,
+        canViewNet: true,
+        canViewCommission: true,
+        canViewActualPaid: spec.canSeeActualPaid === true
+      });
+      const fileName = res?.fileName || `BOOKING_${actor.staffId || 'NV'}_${ym.slice(0, 4)}_T${ym.slice(5, 7)}.xlsx`;
+      triggerXlsxDownload(bytes, fileName);
+      const count = Array.isArray(spec.rows) ? spec.rows.length : 0;
+      const warnNet = Number(spec.missingNetOrdersCount || 0) > 0
+        ? ` (${spec.missingNetOrdersCount} đơn Chờ NET)`
+        : '';
+      ctx.onToast?.(`Đã xuất ${count} đơn tháng ${ym} ra ${fileName}${warnNet}.`, 'success');
+    } catch (err) {
+      ctx.onToast?.(err?.message || 'Không thể xuất file Excel tháng này.', 'error');
+    } finally {
+      if (!destroyed) exportXlsxBtn.disabled = false;
+    }
+  });
+
+  exportSheetBtn.addEventListener('click', async () => {
+    if (!client || typeof client.exportMyOrdersMonthly !== 'function') {
+      ctx.onToast?.('Chưa sẵn sàng tính năng Lưu Google Trang tính.', 'warn');
+      return;
+    }
+    const ym = exportMonthInput.value || state.exportMonth || getCurrentVnYm();
+    state.exportMonth = ym;
+    syncSharedState(ctx, state);
+    exportSheetBtn.disabled = true;
+    try {
+      const res = await client.exportMyOrdersMonthly({ mode: 'gsheet', ym });
+      if (destroyed) return;
+      if (res?.spreadsheetUrl || res?.url) {
+        ctx.onToast?.(`Đã lưu Google Trang tính ${res.fileName || ''} (${res.tabName || ym}).`, 'success');
+      } else {
+        ctx.onToast?.(`Đã đồng bộ bản xem trước Pilot Sheet Mirror (${res?.tabName || ym}).`, 'success');
+      }
+      openPilotSheetMirrorModal(res, ym);
+    } catch (err) {
+      ctx.onToast?.(err?.message || 'Không thể lưu sang Google Trang tính.', 'error');
+    } finally {
+      if (!destroyed) exportSheetBtn.disabled = false;
+    }
+  });
+
+  exportActions.append(exportXlsxBtn, exportSheetBtn);
+  exportBar.append(exportMonthWrap, exportActions);
+  surface.appendChild(exportBar);
+
   function renderFilterButtonLabel() {
     const activeCount = countActiveAdvancedFilters(state, roleFlags);
     filterToggleBtn.innerHTML = '';
@@ -843,6 +1190,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     fStatus.appendChild(el(doc, 'span', 'tt-ol-label', 'Trạng thái'));
     const statusSel = doc.createElement('select');
     statusSel.className = 'tt-ol-select';
+    statusSel.setAttribute('data-filter', 'status');
     for (const opt of STATUS_OPTIONS) {
       const o = doc.createElement('option');
       o.value = opt.value;
@@ -853,23 +1201,45 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     fStatus.appendChild(statusSel);
     grid.appendChild(fStatus);
 
-    // Date From
+    // Filter 1 (Issue #3): Ngày đặt booking (GMT+7)
+    const fBookedFrom = el(doc, 'label', 'tt-ol-field');
+    fBookedFrom.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày đặt booking từ'));
+    const bookedFromInput = doc.createElement('input');
+    bookedFromInput.type = 'date';
+    bookedFromInput.className = 'tt-ol-input';
+    bookedFromInput.setAttribute('data-filter', 'bookedFrom');
+    bookedFromInput.value = state.bookedFrom || '';
+    fBookedFrom.appendChild(bookedFromInput);
+    grid.appendChild(fBookedFrom);
+
+    const fBookedTo = el(doc, 'label', 'tt-ol-field');
+    fBookedTo.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày đặt booking đến'));
+    const bookedToInput = doc.createElement('input');
+    bookedToInput.type = 'date';
+    bookedToInput.className = 'tt-ol-input';
+    bookedToInput.setAttribute('data-filter', 'bookedTo');
+    bookedToInput.value = state.bookedTo || '';
+    fBookedTo.appendChild(bookedToInput);
+    grid.appendChild(fBookedTo);
+
+    // Filter 2 (Issue #3): Ngày lưu trú check-in (active hotels; cancelled only when status='cancelled')
     const fFrom = el(doc, 'label', 'tt-ol-field');
-    fFrom.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày nhận từ'));
+    fFrom.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày lưu trú (check-in) từ'));
     const fromInput = doc.createElement('input');
     fromInput.type = 'date';
     fromInput.className = 'tt-ol-input';
-    fromInput.value = state.dateFrom || '';
+    fromInput.setAttribute('data-filter', 'checkInFrom');
+    fromInput.value = state.checkInFrom || state.dateFrom || '';
     fFrom.appendChild(fromInput);
     grid.appendChild(fFrom);
 
-    // Date To
     const fTo = el(doc, 'label', 'tt-ol-field');
-    fTo.appendChild(el(doc, 'span', 'tt-ol-label', 'Đến ngày'));
+    fTo.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày lưu trú (check-in) đến'));
     const toInput = doc.createElement('input');
     toInput.type = 'date';
     toInput.className = 'tt-ol-input';
-    toInput.value = state.dateTo || '';
+    toInput.setAttribute('data-filter', 'checkInTo');
+    toInput.value = state.checkInTo || state.dateTo || '';
     fTo.appendChild(toInput);
     grid.appendChild(fTo);
 
@@ -880,6 +1250,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       fSales.appendChild(el(doc, 'span', 'tt-ol-label', 'Nhân viên Sales'));
       salesSel = doc.createElement('select');
       salesSel.className = 'tt-ol-select';
+      salesSel.setAttribute('data-filter', 'salesEmail');
       const allOpt = doc.createElement('option');
       allOpt.value = '';
       allOpt.textContent = 'Tất cả Sales';
@@ -912,6 +1283,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       fBr.appendChild(el(doc, 'span', 'tt-ol-label', 'Chi nhánh'));
       branchSel = doc.createElement('select');
       branchSel.className = 'tt-ol-select';
+      branchSel.setAttribute('data-filter', 'branch');
       const allOpt = doc.createElement('option');
       allOpt.value = '';
       allOpt.textContent = 'Tất cả chi nhánh';
@@ -938,13 +1310,52 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
     panel.appendChild(grid);
 
+    // Filter 3 (Issue #3): Tài khoản (chỉ đối chiếu giao dịch đã xác nhận; Sales chỉ xét Thực thu)
+    const accSection = el(doc, 'div', 'tt-ol-account-filter');
+    const accHead = el(doc, 'div', 'tt-ol-account-head');
+    accHead.appendChild(el(doc, 'span', 'tt-ol-label', 'Tài khoản (giao dịch đã xác nhận)'));
+    accHead.appendChild(el(
+      doc,
+      'span',
+      'tt-ol-account-hint',
+      roleFlags.canSeeActualPaid
+        ? 'Chọn 1 hoặc nhiều nhóm tài khoản'
+        : 'Chỉ lọc theo Thực thu đã xác nhận'
+    ));
+    accSection.appendChild(accHead);
+
+    const draftAccSet = new Set(Array.isArray(state.accountGroups) ? state.accountGroups : []);
+    const accChips = el(doc, 'div', 'tt-ol-account-chips');
+    for (const opt of ACCOUNT_GROUP_OPTIONS) {
+      const chip = el(doc, 'label', `tt-ol-account-chip${draftAccSet.has(opt.value) ? ' is-selected' : ''}`);
+      const cb = doc.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = opt.value;
+      cb.checked = draftAccSet.has(opt.value);
+      cb.setAttribute('data-filter-account', opt.value);
+      cb.addEventListener('change', () => {
+        if (cb.checked) draftAccSet.add(opt.value);
+        else draftAccSet.delete(opt.value);
+        chip.classList.toggle('is-selected', cb.checked);
+      });
+      chip.append(cb, el(doc, 'span', '', opt.label));
+      accChips.appendChild(chip);
+    }
+    accSection.appendChild(accChips);
+    panel.appendChild(accSection);
+
     const actions = el(doc, 'div', 'tt-ol-filter-actions');
-    const resetBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đặt lại');
+    const resetBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Xóa bộ lọc');
     resetBtn.type = 'button';
     resetBtn.addEventListener('click', () => {
       state.status = '';
+      state.bookedFrom = '';
+      state.bookedTo = '';
+      state.checkInFrom = '';
+      state.checkInTo = '';
       state.dateFrom = '';
       state.dateTo = '';
+      state.accountGroups = [];
       state.salesEmail = '';
       state.branch = '';
       state.scrollTop = 0;
@@ -958,8 +1369,13 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     applyBtn.type = 'button';
     applyBtn.addEventListener('click', () => {
       state.status = statusSel.value;
+      state.bookedFrom = bookedFromInput.value;
+      state.bookedTo = bookedToInput.value;
+      state.checkInFrom = fromInput.value;
+      state.checkInTo = toInput.value;
       state.dateFrom = fromInput.value;
       state.dateTo = toInput.value;
+      state.accountGroups = Array.from(draftAccSet);
       if (salesSel) state.salesEmail = salesSel.value;
       if (branchSel) state.branch = branchSel.value;
       state.filterOpen = false;
@@ -1205,16 +1621,33 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     return el(doc, 'span', `tt-ol-badge ${meta.cls}`, meta.label);
   }
 
+  function buildEditRequestBadge(order) {
+    const st = String(order?.editRequestState || '').toLowerCase();
+    if (st === 'open') {
+      const b = el(doc, 'span', 'tt-ol-tag-edit-req is-open', 'Cần sửa');
+      b.setAttribute('data-edit-req', 'open');
+      return b;
+    }
+    if (st === 'submitted_recheck') {
+      const b = el(doc, 'span', 'tt-ol-tag-edit-req is-recheck', 'Chờ kiểm lại');
+      b.setAttribute('data-edit-req', 'submitted_recheck');
+      return b;
+    }
+    return null;
+  }
+
   function buildMobileCard(order, idx) {
     const meta = STATUS_META[order.status] || STATUS_META.draft_unsent;
     const card = el(doc, 'article', `tt-ol-card ${meta.cls}`);
     card.setAttribute('data-order-code', order.orderCode);
 
-    // Top bar: #idx + Blue Code + optional Quỹ ôm / Locked + ... button
+    // Top bar: #idx + Blue Code + optional Cần sửa / Quỹ ôm / Locked + ... button
     const top = el(doc, 'div', 'tt-ol-card-top');
     const topLeft = el(doc, 'div', 'tt-ol-card-top-left');
     topLeft.appendChild(el(doc, 'span', 'tt-ol-idx', `#${idx + 1}`));
     topLeft.appendChild(buildOrderCodeButton(order));
+    const editReqBadge = buildEditRequestBadge(order);
+    if (editReqBadge) topLeft.appendChild(editReqBadge);
     if (order.allotmentTag) {
       topLeft.appendChild(el(doc, 'span', 'tt-ol-tag-allotment', 'Quỹ ôm'));
     }
@@ -1300,7 +1733,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       { label: 'Thực thu', cls: 'is-num' },
       { label: 'Còn phải thu', cls: 'is-num' },
       { label: 'Tổng phải chi', cls: 'is-num' },
-      { label: 'Thực chi', cls: 'is-num' },
+      ...(roleFlags.canSeeActualPaid ? [{ label: 'Thực chi', cls: 'is-num' }] : []),
       { label: '', cls: 'is-act' }
     ];
     for (const c of cols) {
@@ -1322,6 +1755,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       const box = el(doc, 'div', 'tt-ol-td-order');
       const codeRow = el(doc, 'div', 'tt-ol-td-code-row');
       codeRow.appendChild(buildOrderCodeButton(order));
+      const editReqBadge = buildEditRequestBadge(order);
+      if (editReqBadge) codeRow.appendChild(editReqBadge);
       if (order.allotmentTag) {
         codeRow.appendChild(el(doc, 'span', 'tt-ol-tag-allotment', 'Quỹ ôm'));
       }
@@ -1373,9 +1808,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       const tdTp = el(doc, 'td', 'is-num tt-ol-num-strong', formatVnd(order.totalPayable));
       tr.appendChild(tdTp);
 
-      // Col 7: Thực chi
-      const tdAp = el(doc, 'td', 'is-num tt-ol-num-strong', formatVnd(order.actualPaid));
-      tr.appendChild(tdAp);
+      // Col 7: Thực chi (strictly hidden for roles without canSeeActualPaid)
+      if (roleFlags.canSeeActualPaid) {
+        const tdAp = el(doc, 'td', 'is-num tt-ol-num-strong', formatVnd(order.actualPaid || 0));
+        tr.appendChild(tdAp);
+      }
 
       // Col 8: ... action
       const tdAct = el(doc, 'td', 'is-act');
@@ -1390,7 +1827,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   }
 
   function renderResults() {
-    const filtered = filterOrdersLocally(allOrders, state);
+    const filtered = filterOrdersLocally(allOrders, state, roleFlags);
 
     // Update meta row (single scope pill — never duplicated)
     metaRow.innerHTML = '';
@@ -1398,6 +1835,16 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     leftMeta.appendChild(el(doc, 'span', 'tt-ol-meta-count', `${filtered.length} đơn`));
     if (!roleFlags.isSalesOnly && roleFlags.branchScopeLabel) {
       leftMeta.appendChild(el(doc, 'span', 'tt-ol-scope-pill', roleFlags.branchScopeLabel));
+    }
+    if (state.needFixOnly === true) {
+      const nfPill = el(doc, 'button', 'tt-ol-scope-pill', 'Đang lọc: Cần sửa / Chờ kiểm lại (Bỏ lọc)');
+      nfPill.type = 'button';
+      nfPill.addEventListener('click', () => {
+        state.needFixOnly = false;
+        syncSharedState(ctx, state);
+        renderResults();
+      });
+      leftMeta.appendChild(nfPill);
     }
     metaRow.appendChild(leftMeta);
 
@@ -1462,8 +1909,13 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         orderType: state.orderType === 'ALL' ? '' : state.orderType,
         status: state.status,
         q: state.q.trim(),
-        dateFrom: state.dateFrom,
-        dateTo: state.dateTo,
+        bookedFrom: state.bookedFrom || '',
+        bookedTo: state.bookedTo || '',
+        checkInFrom: state.checkInFrom || state.dateFrom || '',
+        checkInTo: state.checkInTo || state.dateTo || '',
+        dateFrom: state.checkInFrom || state.dateFrom || '',
+        dateTo: state.checkInTo || state.dateTo || '',
+        ...(Array.isArray(state.accountGroups) && state.accountGroups.length > 0 ? { accountGroup: state.accountGroups } : {}),
         salesEmail: roleFlags.canFilterSales ? state.salesEmail : '',
         branch: roleFlags.canFilterBranch ? state.branch : ''
       };

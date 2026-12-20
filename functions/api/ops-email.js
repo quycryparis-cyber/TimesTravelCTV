@@ -23,8 +23,10 @@ import {
 import {
   OPS_COLLECTIONS,
   OPS_CONSTANTS,
+  OPS_DEFAULT_CC,
   OPS_ITEM_STATUSES,
   buildBookingEmailPayload,
+  buildSenderHistoryDocId,
   cleanOpsDocId,
   deriveOrderStatusFromItems,
   enforceMandatoryCc,
@@ -62,6 +64,84 @@ import {
 } from '../_lib/opsGmailAdapter.js';
 
 const COMPANY_DOMAIN = '@timestravel.vn';
+const STRICT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const MANDATORY_CC_SET = new Set(OPS_DEFAULT_CC.map((addr) => String(addr).trim().toLowerCase()));
+
+function foldVi(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+}
+
+function normalizeValidEmail(raw) {
+  const s = sanitizeOpsText(raw || '', 200).toLowerCase();
+  return s && STRICT_EMAIL_RE.test(s) ? s : '';
+}
+
+function extractSupplierCcEmails(rawList, primaryTo = '') {
+  const toNorm = normalizeValidEmail(primaryTo);
+  const parts = Array.isArray(rawList)
+    ? rawList.flatMap((x) => String(x ?? '').split(/[;,]/))
+    : String(rawList ?? '').split(/[;,]/);
+  const out = [];
+  const seen = new Set();
+  for (const part of parts) {
+    const email = normalizeValidEmail(part);
+    if (!email) continue;
+    if (toNorm && email === toNorm) continue;
+    if (MANDATORY_CC_SET.has(email)) continue;
+    if (seen.has(email)) continue;
+    seen.add(email);
+    out.push(email);
+  }
+  return out;
+}
+
+async function resolveCanonicalSupplier(env, saToken, rawCode, fetcher) {
+  const code = cleanOpsDocId(rawCode || '', 40).toUpperCase();
+  if (!code) return null;
+  const snap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SUPPLIERS, code, fetcher).catch(() => null);
+  if (!snap?.data) return null;
+  if (snap.data.isAliasRedirect === true && snap.data.supersededByCode) {
+    const nextCode = cleanOpsDocId(snap.data.supersededByCode, 40).toUpperCase();
+    const targetSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SUPPLIERS, nextCode, fetcher).catch(() => null);
+    if (targetSnap?.data && targetSnap.data.isAliasRedirect !== true) {
+      return { supplierCode: nextCode, ...targetSnap.data };
+    }
+    return null;
+  }
+  return { supplierCode: code, ...snap.data };
+}
+
+function evaluateVerifiedSupplierRecipient(supplier) {
+  if (!supplier || typeof supplier !== 'object') {
+    return { verified: false, to: '', supplierCc: [], status: 'Chưa có email' };
+  }
+  const rawStatus = sanitizeOpsText(supplier.emailVerifiedStatus || supplier.emailStatus || '', 60);
+  const hasExplicitStatus = Boolean(rawStatus);
+  const statusVerified = hasExplicitStatus
+    ? (foldVi(rawStatus) === 'da xac minh' || rawStatus.toLowerCase() === 'verified')
+    : supplier.emailVerified === true;
+  const validTo = normalizeValidEmail(supplier.bookingEmail);
+  if (statusVerified && validTo) {
+    const supplierCc = extractSupplierCcEmails(supplier.bookingCcEmails || [], validTo);
+    return {
+      verified: true,
+      to: validTo,
+      supplierCc,
+      status: rawStatus || 'Đã xác minh'
+    };
+  }
+  return {
+    verified: false,
+    to: '',
+    supplierCc: [],
+    status: rawStatus || (validTo ? 'Chờ xác minh' : 'Chưa có email')
+  };
+}
 
 function normalizeBranch(raw) {
   return String(raw || '').trim().toLowerCase();
@@ -226,28 +306,229 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
   if (!canActorAccessOrder(actor, order)) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
   if (!targetItem) return jsonResponse({ ok: false, error: 'ORDER_ITEM_NOT_FOUND' }, 404);
 
+  const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
+  const rawSupCode = cleanOpsDocId(targetItem.supplierCode || body.supplierCode || '', 40).toUpperCase();
+  const [supplier, mailboxes] = await Promise.all([
+    rawSupCode ? resolveCanonicalSupplier(env, saToken, rawSupCode, fetcher) : Promise.resolve(null),
+    listAuthorizedMailboxes(env, saToken, actor, fetcher)
+  ]);
+
+  const canonicalSupplierCode = supplier?.supplierCode || rawSupCode;
+  const verifiedRec = evaluateVerifiedSupplierRecipient(supplier);
+
+  const overrideTo = normalizeValidEmail(targetItem.bookingEmailOverride || '');
+  const finalTo = overrideTo || (verifiedRec.verified ? verifiedRec.to : '');
+  const overrideSupplierCc = extractSupplierCcEmails(targetItem.bookingCcOverride || targetItem.supplierCc || [], finalTo);
+  const finalSupplierCc = overrideSupplierCc.length > 0
+    ? overrideSupplierCc
+    : (verifiedRec.verified ? verifiedRec.supplierCc : []);
+
+  const extraBodyCc = extractSupplierCcEmails(body.cc || [], finalTo);
+  const mergedSupplierCc = extractSupplierCcEmails([...finalSupplierCc, ...extraBodyCc], finalTo);
+
   const built = buildBookingEmailPayload({
     order,
-    item: targetItem,
+    item: {
+      ...targetItem,
+      bookingEmailOverride: finalTo,
+      verifiedSupplierEmail: verifiedRec.verified ? verifiedRec.to : ''
+    },
     urgent: body.urgent === true,
     customNote: body.customNote || '',
-    ccList: body.cc || []
+    ccList: mergedSupplierCc
   });
 
-  const mailboxes = await listAuthorizedMailboxes(env, saToken, actor, fetcher);
+  let lastSenderRecipient = null;
+  if (canonicalSupplierCode) {
+    const histId = buildSenderHistoryDocId(dataEnv, actor.email, canonicalSupplierCode);
+    const histDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SENDER_RECIPIENT_HISTORY, histId, fetcher).catch(() => null);
+    if (histDoc?.data && normalizeValidEmail(histDoc.data.to)) {
+      const hTo = normalizeValidEmail(histDoc.data.to);
+      lastSenderRecipient = {
+        to: hTo,
+        supplierCc: extractSupplierCcEmails(histDoc.data.supplierCc || [], hTo),
+        lastSentAt: histDoc.data.lastSentAt || histDoc.data.updatedAt || '',
+        lastOrderCode: histDoc.data.lastOrderCode || '',
+        mode: histDoc.data.mode || ''
+      };
+    }
+  }
+
   return jsonResponse({
     ok: true,
     orderCode: order.orderCode,
     itemId: targetItem.itemId,
-    dataEnv: order.dataEnv === 'live' ? 'live' : 'pilot',
-    to: built.to,
-    cc: built.cc,
+    supplierCode: canonicalSupplierCode,
+    dataEnv,
+    to: finalTo,
+    cc: enforceMandatoryCc(mergedSupplierCc),
+    supplierCc: mergedSupplierCc,
+    mandatoryCc: [...OPS_DEFAULT_CC],
+    supplierEmailVerified: verifiedRec.verified,
+    emailVerifiedStatus: verifiedRec.status,
+    lastSenderRecipient,
+    hasLastSenderRecipient: Boolean(lastSenderRecipient),
     subject: built.subject,
     bodyText: built.bodyText,
     templateApproved: built.templateApproved,
     guestRepName: built.guestRepName,
     senderMailboxes: mailboxes.map((m) => toSafeMailboxSummary(m, actor)),
     gmailSendMode: config.gmailSendMode
+  });
+}
+
+async function handleGetLastSenderRecipient({ env, saToken, actor, config, body, fetcher }) {
+  const rawCode = cleanOpsDocId(body.supplierCode || '', 40).toUpperCase();
+  if (!rawCode) {
+    return jsonResponse({ ok: false, error: 'SUPPLIER_CODE_REQUIRED', message: 'Cần truyền mã nhà cung cấp để tra lịch sử email lần trước.' }, 400);
+  }
+  const dataEnv = config.activeDataEnv === 'live' && body.dataEnv === 'live' ? 'live' : 'pilot';
+  const supplier = await resolveCanonicalSupplier(env, saToken, rawCode, fetcher);
+  const canonicalCode = supplier?.supplierCode || rawCode;
+  const historyDocId = buildSenderHistoryDocId(dataEnv, actor.email, canonicalCode);
+  const histDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SENDER_RECIPIENT_HISTORY, historyDocId, fetcher).catch(() => null);
+  const recTo = normalizeValidEmail(histDoc?.data?.to || '');
+
+  return jsonResponse({
+    ok: true,
+    found: Boolean(recTo),
+    dataEnv,
+    salesEmail: actor.email,
+    supplierCode: canonicalCode,
+    historyDocId,
+    recipient: recTo
+      ? {
+          to: recTo,
+          supplierCc: extractSupplierCcEmails(histDoc.data.supplierCc || [], recTo),
+          mandatoryCc: [...OPS_DEFAULT_CC],
+          lastSentAt: histDoc.data.lastSentAt || histDoc.data.updatedAt || '',
+          lastOrderCode: histDoc.data.lastOrderCode || '',
+          mode: histDoc.data.mode || ''
+        }
+      : null
+  });
+}
+
+async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetcher }) {
+  if (config.activeDataEnv === 'live') {
+    return jsonResponse({
+      ok: false,
+      error: 'PILOT_ONLY_SIMULATION',
+      message: 'Chế độ mô phỏng gửi email chỉ được phép chạy trên môi trường Pilot.'
+    }, 403);
+  }
+
+  let order = null;
+  let targetItem = null;
+  if (body.orderCode) {
+    const loaded = await loadOrderAndItems(env, saToken, body.orderCode, body.itemId, fetcher);
+    order = loaded.order;
+    targetItem = loaded.targetItem;
+    if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
+    if (!canActorAccessOrder(actor, order)) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
+    if (order.dataEnv === 'live') {
+      return jsonResponse({ ok: false, error: 'PILOT_ONLY_SIMULATION', message: 'Không được mô phỏng trên đơn Live.' }, 403);
+    }
+    enforceOrderNotLocked(order);
+  }
+
+  const outcome = String(body.outcome || 'error').trim().toLowerCase();
+  const isSuccess = outcome === 'success';
+  const rawSupCode = cleanOpsDocId(targetItem?.supplierCode || body.supplierCode || '', 40).toUpperCase();
+  const supplier = rawSupCode ? await resolveCanonicalSupplier(env, saToken, rawSupCode, fetcher) : null;
+  const canonicalCode = supplier?.supplierCode || rawSupCode;
+
+  const toEmail = normalizeValidEmail(body.to || '');
+  if (isSuccess && !toEmail) {
+    return jsonResponse({
+      ok: false,
+      error: 'MISSING_RECIPIENT_EMAIL',
+      message: 'Cần nhập email người nhận (To) hợp lệ để mô phỏng gửi thành công.'
+    }, 400);
+  }
+
+  const supplierCc = extractSupplierCcEmails(body.supplierCc ?? body.cc ?? [], toEmail);
+  const mergedCc = enforceMandatoryCc(supplierCc);
+  const subject = sanitizeOpsText(body.subject || '[PILOT SIMULATION]', 500);
+  const bodyText = String(body.bodyText || '');
+  const nowIso = new Date().toISOString();
+  const outboxId = buildOutboxId(order?.orderCode || canonicalCode || 'PILOT', targetItem?.itemId || 'sim', isSuccess ? 'sim_ok' : 'sim_err');
+  const historyDocId = canonicalCode ? buildSenderHistoryDocId('pilot', actor.email, canonicalCode) : '';
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    tx.set(OPS_COLLECTIONS.OUTBOUND_OUTBOX, outboxId, {
+      outboxId,
+      dataEnv: 'pilot',
+      kind: 'pilot_simulation',
+      orderCode: order?.orderCode || '',
+      itemId: targetItem?.itemId || '',
+      supplierCode: canonicalCode,
+      to: toEmail,
+      cc: mergedCc,
+      supplierCc,
+      subject,
+      bodyText,
+      sendMode: 'pilot_simulation',
+      sendStatus: isSuccess ? 'pilot_simulated_sent' : 'pilot_simulated_error',
+      actualActorLoginEmail: actor.email,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    // ONLY persist sender recipient history when outcome === 'success' AND supplierCode exists.
+    // NEVER overwrite shared ops_suppliers directory!
+    if (isSuccess && canonicalCode && historyDocId) {
+      tx.set(OPS_COLLECTIONS.SENDER_RECIPIENT_HISTORY, historyDocId, {
+        historyDocId,
+        dataEnv: 'pilot',
+        salesEmail: actor.email,
+        salesName: actor.name || '',
+        supplierCode: canonicalCode,
+        to: toEmail,
+        supplierCc,
+        lastOrderCode: order?.orderCode || '',
+        lastItemId: targetItem?.itemId || '',
+        mode: 'pilot_simulation',
+        lastSentAt: nowIso,
+        updatedAt: nowIso
+      });
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: isSuccess ? 'email_pilot_simulated_success' : 'email_pilot_simulated_error',
+      entityType: 'order_item',
+      entityId: targetItem?.itemId || canonicalCode || outboxId,
+      dataEnv: 'pilot',
+      detail: {
+        orderCode: order?.orderCode || '',
+        supplierCode: canonicalCode,
+        outcome: isSuccess ? 'success' : 'error',
+        savedHistory: Boolean(isSuccess && canonicalCode),
+        to: toEmail,
+        supplierCc
+      }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    simulated: true,
+    sent: false,
+    outcome: isSuccess ? 'success' : 'error',
+    savedHistory: Boolean(isSuccess && canonicalCode),
+    historyDocId: isSuccess ? historyDocId : '',
+    dataEnv: 'pilot',
+    mode: 'pilot_simulation',
+    supplierCode: canonicalCode,
+    to: toEmail,
+    supplierCc,
+    cc: mergedCc,
+    mandatoryCc: [...OPS_DEFAULT_CC],
+    outboxId,
+    message: isSuccess
+      ? 'Mô phỏng gửi thành công (Pilot, 0 gửi Gmail thật). Đã lưu lịch sử người nhận riêng của bạn cho nút "Dùng email lần trước".'
+      : 'Mô phỏng gửi lỗi (Pilot, 0 gửi Gmail thật). Hệ thống KHÔNG lưu lịch sử người nhận cho lần gửi lỗi này.'
   });
 }
 
@@ -562,6 +843,27 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher 
     const nextItems = items.map((it) => (it.itemId === targetItem.itemId ? updatedItem : it));
     const nextOrderStatus = deriveOrderStatusFromItems(order, nextItems);
     await syncOrderAndIndexInTx(tx, env, { ...order, status: nextOrderStatus });
+
+    // Record per-Sales per-Supplier recipient history ONLY after real send succeeds (never on draft/error)
+    const sentSupCode = cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase();
+    if (sentSupCode && toEmail) {
+      const historyDocId = buildSenderHistoryDocId(dataEnv, actor.email, sentSupCode);
+      const sentSupplierCc = extractSupplierCcEmails(builtMime.cc || [], toEmail);
+      tx.set(OPS_COLLECTIONS.SENDER_RECIPIENT_HISTORY, historyDocId, {
+        historyDocId,
+        dataEnv,
+        salesEmail: actor.email,
+        salesName: actor.name || '',
+        supplierCode: sentSupCode,
+        to: toEmail,
+        supplierCc: sentSupplierCc,
+        lastOrderCode: order.orderCode,
+        lastItemId: targetItem.itemId,
+        mode: sendMode,
+        lastSentAt: nowIso,
+        updatedAt: nowIso
+      });
+    }
 
     appendOpsAuditInTx(tx, {
       actor,
@@ -1197,6 +1499,8 @@ export async function onRequestPost(context) {
     const ctx = { request, env, saToken: auth.saToken, actor: auth.actor, config, body, fetcher };
 
     if (action === 'preview_booking_email') return await handlePreviewBookingEmail(ctx);
+    if (action === 'get_last_sender_recipient') return await handleGetLastSenderRecipient(ctx);
+    if (action === 'simulate_pilot_send') return await handleSimulatePilotSend(ctx);
     if (action === 'send_item_email') return await handleSendItemEmail(ctx);
     if (action === 'send_cancel_reply_all') return await handleSendCancelReplyAll(ctx);
     if (action === 'sync_supplier_replies') return await handleSyncSupplierReplies(ctx);

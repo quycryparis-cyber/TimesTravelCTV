@@ -1,15 +1,12 @@
 /**
- * Times Travel CTV v6.8.2 — Bank Statement Reconciliation, N-N Payment Allocation & Bounded Loyalty Sync API
+ * Times Travel CTV v6.8.5 — Bank Statement Reconciliation, File Doi Soat / Ve MB 3-Tier Dedup,
+ * Fund Ledgers (Tinh trang +chi/-thu), Review Queue, N-N Allocation & Bounded Loyalty Sync API
  * (functions/api/ops-reconcile.js)
- * Actions (Accountant / SuperAdmin only):
- *   - list_transactions: list ops_bank_transactions, recent allocations & grace-review orders
- *   - import_transactions: import bank statement rows (IN / OUT) with txRef deduplication
- *   - allocate: N-N allocation (hard cap MAX_RECONCILE_ORDERS_PER_CALL = 10)
- *       Phase 1: 1 ACID tx (lock check, remaining check, allocations, order totals, auto-complete, syncOrderAndIndexInTx)
- *       Phase 2: Bounded inline loyalty credit (MAX_INLINE_CTV_LOYALTY_GROUPS = 4, live env ONLY — Pilot Firewall 3 layers)
- *   - drain_pending_loyalty: process next up to 4 CTV groups in PENDING_CREDIT / ADJUSTMENT_PENDING until remaining === 0
- *   - reverse_allocation: Confirm-Gated Reversal (KEEP_GRACE_24H vs REVERSE_NOW)
- *   - resolve_grace_order: resolve REVERSAL_PENDING_REVIEW order (REVERSE_NOW | KEEP_CREDITED, mandatory reason)
+ * Actions:
+ *   - Read (Accountant / Founder / SuperAdmin): list_transactions, list_fund_ledgers, list_review_queue
+ *   - Mutate (Strict Accountant ONLY -> 403 ACCOUNTANT_ONLY_MUTATION for Founder/Sales):
+ *       import_transactions, import_reconcile_sheet, allocate, reverse_allocation,
+ *       resolve_review_item, drain_pending_loyalty, resolve_grace_order
  */
 import { isAllowedOrigin, jsonResponse } from '../_lib/edgeAuth.js';
 import {
@@ -23,9 +20,14 @@ import {
   decodeOrderIndexEntry
 } from '../_lib/opsSchema.js';
 import {
+  ACCOUNT_GROUPS,
+  ACCOUNT_GROUP_BITS,
   BANK_TX_DIRECTIONS,
   ALLOCATION_STATUSES,
-  REVERSAL_MODES
+  REVERSAL_MODES,
+  normalizeAccountGroup,
+  buildCanonicalTxFingerprints,
+  computeFundLedgerDelta
 } from '../_lib/opsFinanceSchema.js';
 import {
   resolveOpsActor,
@@ -35,9 +37,11 @@ import {
   fsListCollection,
   fsDocName,
   runFirestoreTransaction,
+  allocatePaddedCounterInTx,
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
-  enforceOrderNotLocked
+  enforceOrderNotLocked,
+  canActorMutateVouchers
 } from '../_lib/opsFirestore.js';
 import {
   DEFAULT_TIERS,
@@ -49,6 +53,15 @@ import {
 } from '../_lib/loyaltyCore.js';
 
 const MAX_IMPORT_TX_PER_CALL = 100;
+const MUTATION_ACTIONS = new Set([
+  'import_transactions',
+  'import_reconcile_sheet',
+  'allocate',
+  'reverse_allocation',
+  'resolve_review_item',
+  'drain_pending_loyalty',
+  'resolve_grace_order'
+]);
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -56,7 +69,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
     Vary: 'Origin'
   };
 }
@@ -71,7 +84,7 @@ export async function onRequestOptions(context) {
 }
 
 function canReconcile(actor) {
-  return Boolean(actor?.isSuperAdmin || actor?.isAccountant);
+  return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isFounderViewer);
 }
 
 /**
@@ -202,6 +215,26 @@ function normalizeDirection(raw) {
   return BANK_TX_DIRECTIONS.IN;
 }
 
+function resolveAccountGroupBit(rawGroup) {
+  const grp = normalizeAccountGroup(rawGroup) || ACCOUNT_GROUPS.COMPANY;
+  return { accountGroup: grp, bit: ACCOUNT_GROUP_BITS[grp] || ACCOUNT_GROUP_BITS.COMPANY_ACCOUNT };
+}
+
+function parseCandidateOrderCodes(raw) {
+  if (Array.isArray(raw)) {
+    const out = [];
+    for (const item of raw) {
+      const c = cleanOpsDocId(String(item || '').trim().toUpperCase(), 48);
+      if (c && !out.includes(c)) out.push(c);
+    }
+    return out;
+  }
+  const str = String(raw || '').trim();
+  if (!str) return [];
+  const parts = str.split(/[,;/\s]+/).map((p) => cleanOpsDocId(p.trim().toUpperCase(), 48)).filter(Boolean);
+  return Array.from(new Set(parts));
+}
+
 /**
  * Process all PENDING_CREDIT / ADJUSTMENT_PENDING live orders belonging to a SINGLE CTV in 1 atomic tx.
  * Hard Pilot Firewall: ONLY runs for dataEnv === 'live'.
@@ -221,7 +254,6 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
       const snap = ordMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, code));
       if (!snap?.exists || !snap.data) continue;
       const o = { ...snap.data, orderCode: snap.data.orderCode || code };
-      // Pilot Firewall layer 3: never credit live loyalty for pilot orders
       if (o.dataEnv !== 'live') continue;
       if (cleanLoyaltyDocId(o.ctvUid) !== cleanLoyaltyDocId(ctvUid)) continue;
       liveOrders.push(o);
@@ -232,7 +264,6 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
       return { ctvUid, creditedOrders: [], adjustedOrders: [], updatedOrders: [] };
     }
 
-    // Pre-warm order index docs in 1 batchGet
     const idxNames = collectOrderIndexDocNames(env, liveOrders);
     if (idxNames.length) await tx.batchGet(idxNames);
 
@@ -349,7 +380,7 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
   }, { fetcher });
 }
 
-async function handleListTransactions(env, saToken, config, body, nowMs, fetcher, corsHeaders) {
+async function handleListTransactions(env, saToken, actor, config, body, nowMs, fetcher, corsHeaders) {
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
@@ -384,7 +415,7 @@ async function handleListTransactions(env, saToken, config, body, nowMs, fetcher
     if (unallocatedOnly && remainingAmount <= 0) continue;
     if (filterBank && !String(t.bankAccount || '').toLowerCase().includes(filterBank)) continue;
     if (q) {
-      const hay = `${t.txId} ${t.txRef || ''} ${t.bankAccount || ''} ${t.description || ''}`.toLowerCase();
+      const hay = `${t.txId} ${t.canonicalTxCode || ''} ${t.txRef || ''} ${t.bankAccount || ''} ${t.description || ''} ${t.statusColumnLabel || ''}`.toLowerCase();
       if (!hay.includes(q)) continue;
     }
     transactions.push(t);
@@ -400,7 +431,6 @@ async function handleListTransactions(env, saToken, config, body, nowMs, fetcher
   }
   allocations.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
-  // Discover grace-review orders & pending loyalty count from active buckets
   const graceOrderCodes = [];
   let pendingLoyaltyOrdersCount = 0;
   for (const bName of activeBucketNames) {
@@ -449,6 +479,7 @@ async function handleListTransactions(env, saToken, config, body, nowMs, fetcher
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
+    canMutateVouchers: canActorMutateVouchers(actor),
     transactions,
     allocations,
     graceOrders,
@@ -481,6 +512,8 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
 
   const normalized = [];
   const invalidRows = [];
+  const batchOcc = new Map();
+
   rawList.forEach((row, idx) => {
     const amount = Math.round(Math.abs(Number(row?.amount) || 0));
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -489,9 +522,25 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
     }
     const direction = normalizeDirection(row?.direction);
     const bankAccount = sanitizeOpsText(row?.bankAccount || '', 160);
-    const txRef = sanitizeOpsText(row?.txRef || row?.reference || '', 120);
+    const txRef = sanitizeOpsText(row?.txRef || row?.bankTxRef || row?.reference || '', 120);
     const txDate = sanitizeOpsText(row?.txDate || nowIso.slice(0, 10), 32);
     const description = sanitizeOpsText(row?.description || row?.memo || '', 500);
+    const sourceType = sanitizeOpsText(row?.sourceType || 'bank_statement', 32).toLowerCase() || 'bank_statement';
+    const { accountGroup } = resolveAccountGroupBit(row?.accountGroup || '');
+    const orderCode = cleanOpsDocId(row?.orderCode || '', 48).toUpperCase();
+
+    const occKey = `${sourceType}|${txDate.slice(0, 10)}|${direction}|${amount}|${orderCode || 'NONE'}`;
+    const occIdx = batchOcc.get(occKey) || 0;
+    batchOcc.set(occKey, occIdx + 1);
+    const fp = buildCanonicalTxFingerprints({
+      bankTxRef: txRef,
+      sourceType,
+      txDate,
+      direction,
+      amount,
+      orderCode
+    }, occIdx);
+
     let txId = cleanOpsDocId(row?.txId || '', 96);
     if (!txId) {
       if (txRef) {
@@ -509,10 +558,15 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
       allocatedAmount: 0,
       remainingAmount: amount,
       status: 'unallocated',
+      accountGroup,
       bankAccount,
       txRef,
       txDate,
       description,
+      sourceType,
+      tier1RefKey: fp.tier1RefKey,
+      tier2BatchKey: fp.tier2BatchKey,
+      tier3CrossSourceKey: fp.tier3CrossSourceKey,
       importedBy: actor.email,
       createdAt: nowIso,
       updatedAt: nowIso
@@ -578,6 +632,729 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
   }, 200, corsHeaders);
 }
 
+/**
+ * v6.8.5: Import rows from "File Doi soat" & "File Ve may bay":
+ *   - 3-Tier GDxxxx deduplication via buildCanonicalTxFingerprints(row, occurrenceIndex):
+ *       Tier 1: bankTxRef exact duplicate -> skip
+ *       Tier 2: sourceBatchKey#occurrenceIndex (2 genuine identical-price tickets on same day get #0 & #1 -> BOTH imported!)
+ *       Tier 3: Cross-source collision without bankTxRef -> pushed to ops_reconcile_review_queue (0 double-count)
+ *   - Unique matching orderCode -> auto-updates order actualReceived (IN) / actualPaid (OUT) & confirmedAccountMask (am)
+ *   - Missing / ambiguous / invalid / locked orderCode -> pushed to ops_reconcile_review_queue
+ *   - statusColumnLabel ("Tinh trang", e.g. "AG 2027", "Cong no Linh Huy") -> computeFundLedgerDelta (OUT=+amount, IN=-amount)
+ *     written to ops_fund_ledgers WITHOUT inverting order actualReceived / actualPaid!
+ */
+async function handleImportReconcileSheet(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  const rawRows = Array.isArray(body?.rows)
+    ? body.rows
+    : (Array.isArray(body?.transactions) ? body.transactions : []);
+  if (!rawRows.length) {
+    return jsonResponse(
+      { ok: false, error: 'ROWS_REQUIRED', message: 'Can truyen danh sach dong tu File Doi soat hoac File Ve may bay.' },
+      400,
+      corsHeaders
+    );
+  }
+  if (rawRows.length > MAX_IMPORT_TX_PER_CALL) {
+    return jsonResponse(
+      { ok: false, error: 'IMPORT_LIMIT_EXCEEDED', maxPerCall: MAX_IMPORT_TX_PER_CALL },
+      400,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const defaultSourceType = sanitizeOpsText(body?.sourceType || 'reconcile_sheet', 32).toLowerCase() || 'reconcile_sheet';
+
+  // Read existing bank transactions for 3-tier deduplication
+  const existingTxList = await fsListCollection(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] }));
+  const existingByTier1 = new Map();
+  const existingByTier2 = new Map();
+  const existingByTier3 = new Map();
+
+  for (const docRow of (existingTxList?.docs || [])) {
+    const t = docRow?.data || {};
+    if ((t.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    const id = String(t.txId || docRow.id || '');
+    const t1 = String(t.tier1RefKey || (t.txRef ? `ref:${String(t.txRef).trim().toUpperCase().replace(/\s+/g, '')}` : ''));
+    const t2 = String(t.tier2BatchKey || '');
+    const t3 = String(t.tier3CrossSourceKey || buildCanonicalTxFingerprints({
+      sourceType: t.sourceType || 'bank_statement',
+      txDate: t.txDate || '',
+      direction: t.direction || 'IN',
+      amount: t.amount || 0,
+      orderCode: t.orderCode || ''
+    }, 0).tier3CrossSourceKey);
+    const entry = { txId: id, sourceType: String(t.sourceType || 'bank_statement').toLowerCase(), data: t };
+    if (t1) existingByTier1.set(t1, entry);
+    if (t2) existingByTier2.set(t2, entry);
+    if (t3) {
+      if (!existingByTier3.has(t3)) existingByTier3.set(t3, []);
+      existingByTier3.get(t3).push(entry);
+    }
+  }
+
+  const invalidRows = [];
+  const skippedDuplicates = [];
+  const crossSourceReviewRows = [];
+  const acceptedRows = [];
+  const seenTier1InBatch = new Set();
+  const seenTier2InBatch = new Set();
+  const occCounterMap = new Map();
+
+  rawRows.forEach((raw, idx) => {
+    const amount = Math.round(Math.abs(Number(raw?.amount) || 0));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      invalidRows.push({ index: idx, error: 'INVALID_AMOUNT' });
+      return;
+    }
+    const sourceType = sanitizeOpsText(raw?.sourceType || defaultSourceType, 32).toLowerCase() || defaultSourceType;
+    const direction = normalizeDirection(raw?.direction);
+    const txDate = sanitizeOpsText(raw?.txDate || raw?.date || nowIso.slice(0, 10), 32);
+    const bankTxRef = sanitizeOpsText(raw?.bankTxRef || raw?.txRef || raw?.reference || '', 120);
+    const bankAccount = sanitizeOpsText(raw?.bankAccount || '', 160);
+    const description = sanitizeOpsText(raw?.description || raw?.memo || '', 500);
+    const statusColumnLabel = sanitizeOpsText(raw?.statusColumnLabel || raw?.tinhTrang || raw?.fundLabel || '', 120);
+    const supplierCode = cleanOpsDocId(raw?.supplierCode || '', 24).toUpperCase();
+    const { accountGroup, bit: accountGroupBit } = resolveAccountGroupBit(raw?.accountGroup || '');
+    const rawOrderCodeStr = Array.isArray(raw?.orderCode) ? raw.orderCode.join(', ') : String(raw?.orderCode || '').trim();
+    const candidateCodes = parseCandidateOrderCodes(raw?.orderCode);
+    const ambiguousOrderCode = candidateCodes.length > 1;
+    const cleanOrderCode = candidateCodes.length === 1 ? candidateCodes[0] : '';
+
+    const occKey = `${sourceType}|${txDate.slice(0, 10)}|${direction}|${amount}|${cleanOrderCode || 'NONE'}`;
+    const occurrenceIndex = occCounterMap.get(occKey) || 0;
+    occCounterMap.set(occKey, occurrenceIndex + 1);
+
+    const fp = buildCanonicalTxFingerprints({
+      bankTxRef,
+      sourceType,
+      txDate,
+      direction,
+      amount,
+      orderCode: cleanOrderCode
+    }, occurrenceIndex);
+
+    // Tier 1: exact bankTxRef duplicate
+    if (fp.tier1RefKey && (existingByTier1.has(fp.tier1RefKey) || seenTier1InBatch.has(fp.tier1RefKey))) {
+      skippedDuplicates.push({ index: idx, reason: 'TIER1_BANK_REF_DUPLICATE', key: fp.tier1RefKey });
+      return;
+    }
+    // Tier 2: exact same source batch key + occurrence index
+    if (existingByTier2.has(fp.tier2BatchKey) || seenTier2InBatch.has(fp.tier2BatchKey)) {
+      skippedDuplicates.push({ index: idx, reason: 'TIER2_BATCH_DUPLICATE', key: fp.tier2BatchKey });
+      return;
+    }
+    // Tier 3: Cross-source collision without bankTxRef -> queue for accountant review (never auto-double-count!)
+    if (!fp.tier1RefKey) {
+      const xMatches = existingByTier3.get(fp.tier3CrossSourceKey) || [];
+      const crossHit = xMatches.find((m) => m.sourceType !== sourceType);
+      if (crossHit) {
+        crossSourceReviewRows.push({
+          index: idx,
+          reason: 'CROSS_SOURCE_COLLISION',
+          existingTxId: crossHit.txId,
+          existingSourceType: crossHit.sourceType,
+          sourceType,
+          direction,
+          amount,
+          txDate,
+          orderCode: cleanOrderCode,
+          rawOrderCode: rawOrderCodeStr,
+          statusColumnLabel,
+          bankAccount,
+          description,
+          fingerprints: fp
+        });
+        return;
+      }
+    }
+
+    if (fp.tier1RefKey) seenTier1InBatch.add(fp.tier1RefKey);
+    seenTier2InBatch.add(fp.tier2BatchKey);
+
+    acceptedRows.push({
+      index: idx,
+      sourceType,
+      direction,
+      amount,
+      txDate,
+      bankTxRef,
+      bankAccount,
+      description,
+      statusColumnLabel,
+      supplierCode,
+      accountGroup,
+      accountGroupBit,
+      rawOrderCodeStr,
+      candidateCodes,
+      ambiguousOrderCode,
+      cleanOrderCode,
+      occurrenceIndex,
+      fingerprints: fp
+    });
+  });
+
+  if (!acceptedRows.length && !crossSourceReviewRows.length) {
+    return jsonResponse({
+      ok: true,
+      dataEnv: targetEnv,
+      sourceType: defaultSourceType,
+      importedCount: 0,
+      autoAllocatedCount: 0,
+      fundLedgerCount: 0,
+      reviewQueueCount: 0,
+      skippedCount: skippedDuplicates.length,
+      transactions: [],
+      fundLedgerEntries: [],
+      reviewQueueItems: [],
+      skippedDuplicates,
+      invalidRows
+    }, 200, corsHeaders);
+  }
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
+    const tx = createCoalescingTxProxy(rawTx, env);
+
+    // Pre-fetch all unique referenced orders in 1 batchGet
+    const uniqueOrderCodes = Array.from(new Set(acceptedRows.map((r) => r.cleanOrderCode).filter(Boolean)));
+    const orderDocNames = uniqueOrderCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
+    const orderSnapMap = orderDocNames.length ? await tx.batchGet(orderDocNames) : new Map();
+
+    const existingOrders = [];
+    for (const c of uniqueOrderCodes) {
+      const snap = orderSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
+      if (snap?.exists && snap.data) {
+        existingOrders.push({ ...snap.data, orderCode: snap.data.orderCode || c });
+      }
+    }
+    const idxNames = collectOrderIndexDocNames(env, existingOrders);
+    if (idxNames.length) await tx.batchGet(idxNames);
+
+    const transactions = [];
+    const allocations = [];
+    const fundLedgerEntries = [];
+    const reviewQueueItems = [];
+    const updatedOrdersByCode = new Map();
+    const stamp = Date.now();
+
+    for (let i = 0; i < acceptedRows.length; i++) {
+      const r = acceptedRows[i];
+      const gdCode = await allocatePaddedCounterInTx(tx, env, targetEnv, 'GD', { minDigits: 4, defaultStart: 1 });
+
+      let matchedOrder = null;
+      let reviewReason = '';
+
+      if (r.ambiguousOrderCode) {
+        reviewReason = 'AMBIGUOUS_ORDER_CODE';
+      } else if (r.cleanOrderCode) {
+        const liveOrder = updatedOrdersByCode.get(r.cleanOrderCode)
+          || (orderSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, r.cleanOrderCode))?.data || null);
+        if (!liveOrder || liveOrder.isDeleted === true || liveOrder.status === 'deleted') {
+          reviewReason = 'ORDER_NOT_FOUND';
+        } else if ((liveOrder.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+          reviewReason = 'DATA_ENV_MISMATCH';
+        } else if (liveOrder.isLocked === true) {
+          reviewReason = 'ORDER_LOCKED';
+        } else {
+          matchedOrder = { ...liveOrder, orderCode: liveOrder.orderCode || r.cleanOrderCode };
+        }
+      } else if (!r.statusColumnLabel) {
+        reviewReason = 'MISSING_ORDER_CODE';
+      }
+
+      const isAutoAllocated = Boolean(matchedOrder);
+      const bankTxDoc = {
+        txId: gdCode,
+        canonicalTxCode: gdCode,
+        dataEnv: targetEnv,
+        direction: r.direction,
+        amount: r.amount,
+        allocatedAmount: isAutoAllocated ? r.amount : 0,
+        remainingAmount: isAutoAllocated ? 0 : r.amount,
+        status: isAutoAllocated ? 'allocated' : 'unallocated',
+        accountGroup: r.accountGroup,
+        bankAccount: r.bankAccount,
+        txRef: r.bankTxRef,
+        txDate: r.txDate,
+        description: r.description,
+        sourceType: r.sourceType,
+        orderCode: matchedOrder ? matchedOrder.orderCode : r.cleanOrderCode,
+        statusColumnLabel: r.statusColumnLabel,
+        supplierCode: r.supplierCode,
+        occurrenceIndex: r.occurrenceIndex,
+        tier1RefKey: r.fingerprints.tier1RefKey,
+        tier2BatchKey: r.fingerprints.tier2BatchKey,
+        tier3CrossSourceKey: r.fingerprints.tier3CrossSourceKey,
+        importedBy: actor.email,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, bankTxDoc);
+      transactions.push(bankTxDoc);
+
+      if (matchedOrder) {
+        const allocId = cleanOpsDocId(`alloc_${gdCode}_${matchedOrder.orderCode}_${stamp}_${i}`, 120);
+        const allocDoc = {
+          allocationId: allocId,
+          txId: gdCode,
+          orderCode: matchedOrder.orderCode,
+          dataEnv: targetEnv,
+          direction: r.direction,
+          amount: r.amount,
+          status: ALLOCATION_STATUSES.ACTIVE,
+          accountGroup: r.accountGroup,
+          bankAccount: r.bankAccount,
+          txRef: r.bankTxRef,
+          txDate: r.txDate,
+          sourceType: r.sourceType,
+          note: r.description || `Tu dong doi soat (${r.sourceType})`,
+          allocatedBy: actor.email,
+          allocatedAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, allocDoc);
+        allocations.push(allocDoc);
+
+        const nextOrder = { ...matchedOrder };
+        const prevMask = Math.max(0, Math.min(63, Math.floor(Number(matchedOrder.confirmedAccountMask ?? matchedOrder.accountMask) || 0)));
+
+        if (r.direction === BANK_TX_DIRECTIONS.IN) {
+          const totalRec = Math.max(0, Math.round(Number(matchedOrder.totalReceivable) || 0));
+          const nextReceived = Math.max(0, Math.round(Number(matchedOrder.actualReceived) || 0)) + r.amount;
+          const refundPaid = Math.max(0, Math.round(Number(matchedOrder.customerRefundPaid) || 0));
+          const netRec = Math.max(0, nextReceived - refundPaid);
+          nextOrder.actualReceived = nextReceived;
+          nextOrder.netCustomerReceived = netRec;
+          nextOrder.remainingReceivable = Math.max(0, totalRec - netRec);
+          nextOrder.customerRefundRequired = Math.max(0, nextReceived - totalRec);
+          nextOrder.customerRefundRemaining = Math.max(0, netRec - totalRec);
+          nextOrder.confirmedAccountMask = prevMask | r.accountGroupBit;
+          if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRec >= totalRec && nextOrder.customerRefundRemaining === 0) {
+            nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
+          }
+        } else {
+          nextOrder.actualPaid = Math.max(0, Math.round(Number(matchedOrder.actualPaid) || 0)) + r.amount;
+          nextOrder.confirmedAccountMask = prevMask | (r.accountGroupBit << 3);
+        }
+
+        const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
+        updatedOrdersByCode.set(synced.orderCode, synced);
+      }
+
+      if (reviewReason) {
+        const queueId = cleanOpsDocId(`RCQ_${gdCode}_${i}`, 96);
+        const qDoc = {
+          itemId: queueId,
+          dataEnv: targetEnv,
+          status: 'pending',
+          reason: reviewReason,
+          sourceType: r.sourceType,
+          txId: gdCode,
+          direction: r.direction,
+          amount: r.amount,
+          txDate: r.txDate,
+          bankTxRef: r.bankTxRef,
+          bankAccount: r.bankAccount,
+          accountGroup: r.accountGroup,
+          rawOrderCode: r.rawOrderCodeStr,
+          candidateOrderCodes: r.candidateCodes,
+          statusColumnLabel: r.statusColumnLabel,
+          description: r.description,
+          createdBy: actor.email,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, queueId, qDoc);
+        reviewQueueItems.push(qDoc);
+      }
+
+      // Status column ("Tinh trang") -> ops_fund_ledgers (OUT = +amount, IN = -amount) WITHOUT inverting order actualReceived/actualPaid
+      if (r.statusColumnLabel) {
+        const delta = computeFundLedgerDelta({
+          direction: r.direction,
+          amount: r.amount,
+          statusColumnLabel: r.statusColumnLabel
+        });
+        if (delta.fundKey) {
+          const entryId = cleanOpsDocId(`FND_${gdCode}`, 80);
+          const fDoc = {
+            ledgerEntryId: entryId,
+            dataEnv: targetEnv,
+            fundKey: delta.fundKey,
+            fundLabel: delta.fundLabel,
+            supplierCode: r.supplierCode,
+            direction: delta.direction,
+            amount: delta.amount,
+            signedDelta: delta.signedDelta,
+            sourceType: r.sourceType,
+            txId: gdCode,
+            orderCode: matchedOrder ? matchedOrder.orderCode : r.cleanOrderCode,
+            entryDate: r.txDate,
+            note: r.description || `${delta.fundLabel} (${gdCode})`,
+            createdBy: actor.email,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+          tx.set(OPS_COLLECTIONS.FUND_LEDGERS, entryId, fDoc);
+          fundLedgerEntries.push(fDoc);
+        }
+      }
+    }
+
+    // Write Tier 3 Cross-Source Collision rows to review queue (0 duplicate GD created)
+    for (let j = 0; j < crossSourceReviewRows.length; j++) {
+      const x = crossSourceReviewRows[j];
+      const queueId = cleanOpsDocId(`RCQ_XSRC_${stamp}_${j}`, 96);
+      const qDoc = {
+        itemId: queueId,
+        dataEnv: targetEnv,
+        status: 'pending',
+        reason: 'CROSS_SOURCE_COLLISION',
+        sourceType: x.sourceType,
+        existingTxId: x.existingTxId,
+        existingSourceType: x.existingSourceType,
+        direction: x.direction,
+        amount: x.amount,
+        txDate: x.txDate,
+        bankAccount: x.bankAccount,
+        rawOrderCode: x.rawOrderCode,
+        statusColumnLabel: x.statusColumnLabel,
+        description: x.description,
+        tier3CrossSourceKey: x.fingerprints.tier3CrossSourceKey,
+        createdBy: actor.email,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, queueId, qDoc);
+      reviewQueueItems.push(qDoc);
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'import_reconcile_sheet',
+      entityType: 'reconcile_sheet',
+      entityId: transactions[0]?.txId || reviewQueueItems[0]?.itemId || `batch_${stamp}`,
+      dataEnv: targetEnv,
+      detail: {
+        sourceType: defaultSourceType,
+        importedCount: transactions.length,
+        autoAllocatedCount: allocations.length,
+        fundLedgerCount: fundLedgerEntries.length,
+        reviewQueueCount: reviewQueueItems.length,
+        skippedCount: skippedDuplicates.length
+      }
+    });
+
+    tx.flush();
+    return {
+      transactions,
+      allocations,
+      fundLedgerEntries,
+      reviewQueueItems,
+      orders: Array.from(updatedOrdersByCode.values())
+    };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    sourceType: defaultSourceType,
+    importedCount: txResult.transactions.length,
+    autoAllocatedCount: txResult.allocations.length,
+    fundLedgerCount: txResult.fundLedgerEntries.length,
+    reviewQueueCount: txResult.reviewQueueItems.length,
+    skippedCount: skippedDuplicates.length,
+    transactions: txResult.transactions,
+    allocations: txResult.allocations,
+    fundLedgerEntries: txResult.fundLedgerEntries,
+    reviewQueueItems: txResult.reviewQueueItems,
+    orders: txResult.orders,
+    skippedDuplicates,
+    invalidRows
+  }, 200, corsHeaders);
+}
+
+async function handleListFundLedgers(env, saToken, config, body, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const filterFundKey = sanitizeOpsText(body?.fundKey || '', 64).toUpperCase();
+  const filterMonth = String(body?.month || '').trim().slice(0, 7);
+  const q = sanitizeOpsText(body?.q || '', 120).toLowerCase();
+
+  const res = await fsListCollection(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] }));
+  const entries = [];
+  const byFundMap = new Map();
+
+  for (const row of (res?.docs || [])) {
+    const d = { ...(row.data || {}), ledgerEntryId: String(row.data?.ledgerEntryId || row.id || '') };
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (filterFundKey && String(d.fundKey || '').toUpperCase() !== filterFundKey) continue;
+    if (filterMonth && !String(d.entryDate || d.createdAt || '').startsWith(filterMonth)) continue;
+    if (q) {
+      const hay = `${d.fundLabel || ''} ${d.fundKey || ''} ${d.orderCode || ''} ${d.txId || ''} ${d.voucherNo || ''} ${d.note || ''}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    entries.push(d);
+
+    const fk = String(d.fundKey || 'UNCLASSIFIED');
+    if (!byFundMap.has(fk)) {
+      byFundMap.set(fk, {
+        fundKey: fk,
+        fundLabel: d.fundLabel || fk,
+        supplierCode: d.supplierCode || '',
+        totalOut: 0,
+        totalIn: 0,
+        balance: 0,
+        entryCount: 0
+      });
+    }
+    const agg = byFundMap.get(fk);
+    const amt = Math.max(0, Math.round(Number(d.amount) || 0));
+    const delta = Math.round(Number(d.signedDelta) || 0);
+    if (d.direction === 'OUT') agg.totalOut += amt;
+    else agg.totalIn += amt;
+    agg.balance += delta;
+    agg.entryCount += 1;
+  }
+
+  entries.sort((a, b) => String(b.entryDate || b.createdAt || '').localeCompare(String(a.entryDate || a.createdAt || '')));
+  const byFund = Array.from(byFundMap.values()).sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance));
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    entries,
+    byFund,
+    totalEntries: entries.length
+  }, 200, corsHeaders);
+}
+
+async function handleListReviewQueue(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const statusFilter = String(body?.status || 'pending').trim().toLowerCase();
+
+  const res = await fsListCollection(env, saToken, OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, { pageSize: 400 }, fetcher).catch(() => ({ docs: [] }));
+  const items = [];
+  let pendingCount = 0;
+
+  for (const row of (res?.docs || [])) {
+    const item = { ...(row.data || {}), itemId: String(row.data?.itemId || row.id || '') };
+    if ((item.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    const st = String(item.status || 'pending').toLowerCase();
+    if (st === 'pending') pendingCount += 1;
+    if (statusFilter !== 'all' && st !== statusFilter) continue;
+    items.push(item);
+  }
+
+  items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    canMutateVouchers: canActorMutateVouchers(actor),
+    items,
+    pendingCount
+  }, 200, corsHeaders);
+}
+
+async function handleResolveReviewItem(env, saToken, actor, body, nowIso, fetcher, corsHeaders) {
+  const itemId = cleanOpsDocId(body?.itemId || body?.reviewId || body?.id || '', 96);
+  if (!itemId) {
+    return jsonResponse({ ok: false, error: 'MISSING_REVIEW_ITEM_ID' }, 400, corsHeaders);
+  }
+
+  const rawResolution = String(body?.resolution || body?.decision || '').trim().toLowerCase();
+  const resolutionAliasMap = {
+    assign_order: 'allocate_order',
+    dismiss_duplicate: 'mark_duplicate'
+  };
+  const resolution = resolutionAliasMap[rawResolution] || rawResolution;
+  if (!['allocate_order', 'assign_fund', 'mark_duplicate', 'dismiss'].includes(resolution)) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_RESOLUTION', message: 'resolution phai la allocate_order, assign_fund, mark_duplicate hoac dismiss.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 48).toUpperCase();
+  const fundLabel = sanitizeOpsText(body?.fundLabel || body?.statusColumnLabel || '', 120);
+  const note = sanitizeOpsText(body?.note || '', 400);
+
+  if (resolution === 'allocate_order' && !orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  if (resolution === 'assign_fund' && !fundLabel) {
+    return jsonResponse({ ok: false, error: 'FUND_LABEL_REQUIRED' }, 400, corsHeaders);
+  }
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
+    const tx = createCoalescingTxProxy(rawTx, env);
+    const qDocName = fsDocName(env, OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, itemId);
+    const qMap = await tx.batchGet([qDocName]);
+    const qSnap = qMap.get(qDocName);
+    if (!qSnap?.exists || !qSnap.data) {
+      throw Object.assign(new Error('REVIEW_ITEM_NOT_FOUND'), { status: 404, code: 'REVIEW_ITEM_NOT_FOUND' });
+    }
+    const item = { ...qSnap.data, itemId: qSnap.data.itemId || itemId };
+    if (String(item.status || 'pending').toLowerCase() !== 'pending') {
+      throw Object.assign(new Error('REVIEW_ITEM_ALREADY_RESOLVED'), { status: 409, code: 'REVIEW_ITEM_ALREADY_RESOLVED' });
+    }
+
+    const dataEnv = item.dataEnv === 'live' ? 'live' : 'pilot';
+    const amount = Math.max(0, Math.round(Number(item.amount) || 0));
+    const direction = normalizeDirection(item.direction);
+    let updatedOrder = null;
+    let fundLedgerEntry = null;
+
+    if (resolution === 'allocate_order') {
+      const ordDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+      const reads = [ordDocName];
+      if (item.txId) reads.push(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, item.txId));
+      const snapMap = await tx.batchGet(reads);
+      const ordSnap = snapMap.get(ordDocName);
+      if (!ordSnap?.exists || !ordSnap.data) {
+        throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+      }
+      const order = { ...ordSnap.data, orderCode: ordSnap.data.orderCode || orderCode };
+      enforceOrderNotLocked(order);
+
+      const txId = item.txId || await allocatePaddedCounterInTx(tx, env, dataEnv, 'GD', { minDigits: 4, defaultStart: 1 });
+      const btSnap = item.txId ? snapMap.get(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, item.txId)) : null;
+      const bankTx = btSnap?.exists && btSnap.data ? btSnap.data : {
+        txId,
+        canonicalTxCode: txId,
+        dataEnv,
+        direction,
+        amount,
+        allocatedAmount: 0,
+        remainingAmount: amount,
+        accountGroup: item.accountGroup || ACCOUNT_GROUPS.COMPANY,
+        bankAccount: item.bankAccount || '',
+        txDate: item.txDate || nowIso.slice(0, 10),
+        description: item.description || '',
+        sourceType: item.sourceType || 'review_resolution',
+        createdAt: nowIso
+      };
+
+      const { accountGroup, bit } = resolveAccountGroupBit(bankTx.accountGroup || item.accountGroup);
+      const allocId = cleanOpsDocId(`alloc_${txId}_${orderCode}_${Date.now()}`, 120);
+      tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, {
+        allocationId: allocId,
+        txId,
+        orderCode,
+        dataEnv,
+        direction,
+        amount,
+        status: ALLOCATION_STATUSES.ACTIVE,
+        accountGroup,
+        bankAccount: bankTx.bankAccount || '',
+        txDate: bankTx.txDate || '',
+        note: note || `Xu ly hang cho ${itemId}`,
+        allocatedBy: actor.email,
+        allocatedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+
+      const nextAllocated = Math.min(amount, Math.max(0, Math.round(Number(bankTx.allocatedAmount) || 0)) + amount);
+      tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, {
+        ...bankTx,
+        txId,
+        orderCode,
+        allocatedAmount: nextAllocated,
+        remainingAmount: Math.max(0, amount - nextAllocated),
+        status: amount - nextAllocated === 0 ? 'allocated' : 'partial',
+        updatedAt: nowIso
+      });
+
+      const nextOrder = { ...order };
+      const prevMask = Math.max(0, Math.min(63, Math.floor(Number(order.confirmedAccountMask ?? order.accountMask) || 0)));
+      if (direction === BANK_TX_DIRECTIONS.IN) {
+        const totalRec = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+        const nextReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0)) + amount;
+        const refundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+        const netRec = Math.max(0, nextReceived - refundPaid);
+        nextOrder.actualReceived = nextReceived;
+        nextOrder.netCustomerReceived = netRec;
+        nextOrder.remainingReceivable = Math.max(0, totalRec - netRec);
+        nextOrder.customerRefundRequired = Math.max(0, nextReceived - totalRec);
+        nextOrder.customerRefundRemaining = Math.max(0, netRec - totalRec);
+        nextOrder.confirmedAccountMask = prevMask | bit;
+        if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRec >= totalRec && nextOrder.customerRefundRemaining === 0) {
+          nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
+        }
+      } else {
+        nextOrder.actualPaid = Math.max(0, Math.round(Number(order.actualPaid) || 0)) + amount;
+        nextOrder.confirmedAccountMask = prevMask | (bit << 3);
+      }
+      updatedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
+    } else if (resolution === 'assign_fund') {
+      const delta = computeFundLedgerDelta({ direction, amount, statusColumnLabel: fundLabel });
+      if (delta.fundKey) {
+        const entryId = cleanOpsDocId(`FND_${item.txId || itemId}`, 80);
+        fundLedgerEntry = {
+          ledgerEntryId: entryId,
+          dataEnv,
+          fundKey: delta.fundKey,
+          fundLabel: delta.fundLabel,
+          direction: delta.direction,
+          amount: delta.amount,
+          signedDelta: delta.signedDelta,
+          sourceType: 'review_resolution',
+          txId: item.txId || '',
+          orderCode: '',
+          entryDate: item.txDate || nowIso.slice(0, 10),
+          note: note || item.description || delta.fundLabel,
+          createdBy: actor.email,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.FUND_LEDGERS, entryId, fundLedgerEntry);
+      }
+    }
+
+    const updatedItem = {
+      ...item,
+      status: resolution === 'dismiss' || resolution === 'mark_duplicate' ? 'dismissed' : 'resolved',
+      resolution,
+      resolvedOrderCode: orderCode,
+      resolvedFundLabel: fundLabel,
+      resolutionNote: note,
+      resolvedBy: actor.email,
+      resolvedByName: actor.name,
+      resolvedAt: nowIso,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, itemId, updatedItem);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'resolve_reconcile_review_item',
+      entityType: 'reconcile_review_queue',
+      entityId: itemId,
+      dataEnv,
+      detail: { resolution, orderCode, fundLabel, note }
+    });
+
+    tx.flush();
+    return { item: updatedItem, order: updatedOrder, fundLedgerEntry };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    item: txResult.item,
+    order: txResult.order,
+    fundLedgerEntry: txResult.fundLedgerEntry
+  }, 200, corsHeaders);
+}
+
 async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
   const txId = cleanOpsDocId(body?.txId || '', 96);
   if (!txId) {
@@ -604,7 +1381,6 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     );
   }
 
-  // Merge duplicate orderCodes in same request safely while validating every entry
   const allocByOrder = new Map();
   for (const item of rawAllocations) {
     const orderCode = cleanOpsDocId(item?.orderCode || '', 48).toUpperCase();
@@ -641,6 +1417,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     const bankTx = { ...txSnap.data, txId: txSnap.data.txId || txId };
     const txEnv = bankTx.dataEnv === 'live' ? 'live' : 'pilot';
     const direction = normalizeDirection(bankTx.direction);
+    const { accountGroup, bit: accountGroupBit } = resolveAccountGroupBit(bankTx.accountGroup || body?.accountGroup || '');
     const txAmount = Math.max(0, Math.round(Number(bankTx.amount) || 0));
     const prevAllocated = Math.max(0, Math.round(Number(bankTx.allocatedAmount) || 0));
     const remainingAmount = Math.max(0, txAmount - prevAllocated);
@@ -668,7 +1445,6 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       loadedOrders.push({ item, order });
     }
 
-    // Pre-warm order index docs in 1 single batchGet
     const idxNames = collectOrderIndexDocNames(env, loadedOrders.map((x) => x.order));
     if (idxNames.length) await tx.batchGet(idxNames);
 
@@ -688,6 +1464,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
         direction,
         amount: item.amount,
         status: ALLOCATION_STATUSES.ACTIVE,
+        accountGroup,
         bankAccount: bankTx.bankAccount || '',
         txRef: bankTx.txRef || '',
         txDate: bankTx.txDate || '',
@@ -701,14 +1478,23 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       createdAllocations.push(allocDoc);
 
       const nextOrder = { ...order };
+      const prevMask = Math.max(0, Math.min(63, Math.floor(Number(order.confirmedAccountMask ?? order.accountMask) || 0)));
+
       if (direction === BANK_TX_DIRECTIONS.IN) {
         const totalRec = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
         const nextReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0)) + item.amount;
-        nextOrder.actualReceived = nextReceived;
-        nextOrder.remainingReceivable = Math.max(0, totalRec - nextReceived);
+        const refundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+        const netRec = Math.max(0, nextReceived - refundPaid);
+        const refundRemaining = Math.max(0, netRec - totalRec);
 
-        // Auto-complete immediately when totalReceivable > 0 && actualReceived >= totalReceivable (does NOT wait for actualPaid)
-        if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && nextReceived >= totalRec) {
+        nextOrder.actualReceived = nextReceived;
+        nextOrder.netCustomerReceived = netRec;
+        nextOrder.remainingReceivable = Math.max(0, totalRec - netRec);
+        nextOrder.customerRefundRequired = Math.max(0, nextReceived - totalRec);
+        nextOrder.customerRefundRemaining = refundRemaining;
+        nextOrder.confirmedAccountMask = prevMask | accountGroupBit;
+
+        if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRec >= totalRec && refundRemaining === 0) {
           nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
 
           if (isEligibleCtvUid(nextOrder.ctvUid)) {
@@ -745,6 +1531,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
         }
       } else {
         nextOrder.actualPaid = Math.max(0, Math.round(Number(order.actualPaid) || 0)) + item.amount;
+        nextOrder.confirmedAccountMask = prevMask | (accountGroupBit << 3);
       }
 
       const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
@@ -755,6 +1542,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     const nextRemaining = Math.max(0, txAmount - nextAllocated);
     const updatedTx = {
       ...bankTx,
+      accountGroup,
       allocatedAmount: nextAllocated,
       remainingAmount: nextRemaining,
       status: nextRemaining === 0 ? 'allocated' : (nextAllocated > 0 ? 'partial' : 'unallocated'),
@@ -770,6 +1558,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       dataEnv: txEnv,
       detail: {
         direction,
+        accountGroup,
         batchTotal,
         orderCodes: mergedAllocations.map((a) => a.orderCode),
         pendingLoyaltyOrders: loyaltyCandidates.length
@@ -801,7 +1590,6 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     }, 200, corsHeaders);
   }
 
-  // Group eligible orders by ctvUid
   const groupMap = new Map();
   for (const cand of phase1.loyaltyCandidates) {
     if (!groupMap.has(cand.ctvUid)) groupMap.set(cand.ctvUid, []);
@@ -864,7 +1652,6 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
     ? 'pilot'
     : (body?.dataEnv === 'live' ? 'live' : config.activeDataEnv);
 
-  // Pilot Firewall Layer 3: pilot NEVER writes portal_ctv_rewards / portal_loyalty_ledger
   if (targetEnv === 'pilot') {
     return jsonResponse({
       ok: true,
@@ -887,7 +1674,6 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
     }
   }
 
-  // Read the 4 active buckets in 1 batchGet to find PENDING_CREDIT / ADJUSTMENT_PENDING orders
   const activeBucketNames = [];
   for (let i = 0; i < OPS_CONSTANTS.ACTIVE_BUCKETS_COUNT; i++) {
     activeBucketNames.push(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, `live_active_${i}`));
@@ -908,8 +1694,7 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
     }
   }
 
-  // Fallback scan when index buckets have no pending entries (e.g., direct order records)
-  let pendingOrders = [];
+  const pendingOrders = [];
   if (candidateCodes.size > 0) {
     const codesArr = Array.from(candidateCodes).slice(0, 60);
     const ordMap = await fsBatchGetDocs(
@@ -1089,14 +1874,19 @@ async function handleReverseAllocation(env, saToken, actor, body, nowMs, nowIso,
     if (direction === BANK_TX_DIRECTIONS.IN) {
       const totalRec = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
       const nextReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0) - allocAmount);
+      const refundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+      const netRec = Math.max(0, nextReceived - refundPaid);
       nextOrder.actualReceived = nextReceived;
-      nextOrder.remainingReceivable = Math.max(0, totalRec - nextReceived);
+      nextOrder.netCustomerReceived = netRec;
+      nextOrder.remainingReceivable = Math.max(0, totalRec - netRec);
+      nextOrder.customerRefundRequired = Math.max(0, nextReceived - totalRec);
+      nextOrder.customerRefundRemaining = Math.max(0, netRec - totalRec);
 
-      if (nextOrder.status === OPS_ITEM_STATUSES.COMPLETED && nextReceived < totalRec) {
+      if (nextOrder.status === OPS_ITEM_STATUSES.COMPLETED && netRec < totalRec) {
         nextOrder.status = OPS_ITEM_STATUSES.CONFIRMED;
       }
 
-      if (nextReceived < totalRec) {
+      if (netRec < totalRec) {
         const curState = nextOrder.loyaltySyncState || OPS_LOYALTY_STATES.NONE;
         if (curState === OPS_LOYALTY_STATES.CREDITED) {
           if (reversalMode === REVERSAL_MODES.KEEP_GRACE_24H) {
@@ -1107,7 +1897,6 @@ async function handleReverseAllocation(env, saToken, actor, body, nowMs, nowIso,
             nextOrder.loyaltyGraceReason = reason;
             loyaltyReversal = { mode: REVERSAL_MODES.KEEP_GRACE_24H, graceUntilEpochSec: nextOrder.graceUntilEpochSec };
           } else {
-            // REVERSE_NOW
             const curCycle = Math.max(1, Math.floor(Number(nextOrder.loyaltyCycle) || 1));
             const creditedNights = Math.max(0, Math.floor(Number(nextOrder.creditedRoomNights ?? getOrderRoomNights(nextOrder)) || 0));
             const pointsToReverse = Math.round(creditedNights * loyaltyCfg.pointsPerRoomNight);
@@ -1250,7 +2039,6 @@ async function handleResolveGraceOrder(env, saToken, actor, body, nowIso, fetche
       nextOrder.creditedRoomNights = 0;
       nextOrder.graceUntilEpochSec = 0;
     } else {
-      // KEEP_CREDITED
       nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.CREDITED;
       nextOrder.graceUntilEpochSec = 0;
     }
@@ -1309,25 +2097,51 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
   }
 
-  if (!canReconcile(auth.actor)) {
+  const action = String(body?.action || '').trim().toLowerCase();
+
+  // Strict RBAC: mutations require isStrictAccountant (Founder & Sales receive 403 ACCOUNTANT_ONLY_MUTATION)
+  if (MUTATION_ACTIONS.has(action) && !canActorMutateVouchers(auth.actor)) {
     return jsonResponse(
-      { ok: false, error: 'RECONCILE_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen doi soat sao ke.' },
+      {
+        ok: false,
+        error: 'ACCOUNTANT_ONLY_MUTATION',
+        message: 'Chi Ke toan nghiep vu moi duoc nhap sao ke, doi soat, phan bo hoac xu ly hang cho (Founder chi xem).'
+      },
       403,
       corsHeaders
     );
   }
 
-  const action = String(body?.action || '').trim().toLowerCase();
+  if (!canReconcile(auth.actor)) {
+    return jsonResponse(
+      { ok: false, error: 'RECONCILE_FORBIDDEN', message: 'Chi Ke toan hoac Founder moi co quyen xem doi soat sao ke.' },
+      403,
+      corsHeaders
+    );
+  }
+
   const nowMs = Number(context.nowMs || Date.now());
   const nowIso = new Date(nowMs).toISOString();
 
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
     if (action === 'list_transactions') {
-      return await handleListTransactions(env, auth.saToken, config, body, nowMs, fetcher, corsHeaders);
+      return await handleListTransactions(env, auth.saToken, auth.actor, config, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'list_fund_ledgers') {
+      return await handleListFundLedgers(env, auth.saToken, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'list_review_queue') {
+      return await handleListReviewQueue(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     if (action === 'import_transactions') {
       return await handleImportTransactions(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
+    }
+    if (action === 'import_reconcile_sheet') {
+      return await handleImportReconcileSheet(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
+    }
+    if (action === 'resolve_review_item') {
+      return await handleResolveReviewItem(env, auth.saToken, auth.actor, body, nowIso, fetcher, corsHeaders);
     }
     if (action === 'allocate') {
       return await handleAllocate(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);

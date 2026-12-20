@@ -1,22 +1,32 @@
 /**
- * Times Travel CTV v6.8.4 — Lazy Full-Screen Workspace Shell (src/views/ops/OpsWorkspaceApp.js)
- * Implements OpsUiContract (OPS_UI_CONTRACT_VER = '1.1'):
+ * Times Travel CTV v6.8.5 — Lazy Full-Screen Workspace Shell (src/views/ops/OpsWorkspaceApp.js)
+ * Implements OpsUiContract (OPS_UI_CONTRACT_VER = '1.2'):
  * - Auto-injects all stylesheets from OPS_STYLESHEET_URLS (idempotent, zero duplicate)
  * - Mounts #tt-ops-root full-screen overlay in the same tab/session; "Ve Cong CTV" restores 100% portal state
- * - Opens 'dashboard' by default; uniform 5-item primary nav on BOTH Desktop & Mobile:
+ * - Uniform 5-item primary nav on BOTH Desktop & Mobile (keeping exactly 1 "Tai chinh" button on Mobile <= 768px):
  *     Dashboard -> Nha cung cap -> Don hang -> Them don -> Tai chinh
- * - Inside Tai chinh, provides 6 sub-tabs reachable in <= 2 taps on 320px:
- *     Phieu thu/chi & OpEx | Doi soat | Hoa don VAT | Hoa hong | Chi tieu KPI | Cai dat & Go-Live
- * - Dedicated 'Nhan vien' admin header button rendered in DOM ONLY when actor.canViewStaff === true
+ * - Topbar Notification Bell (inline SVG, zero emoji) synced 2-way via tt-ops-notifications-sync with CTV Portal Bell
+ * - Topbar "Quan ly" menu grouping Chi tieu KPI, Cai dat & Go-Live, and Nhan vien (RBAC-gated; Nhan vien in DOM only when canViewStaff === true)
+ * - Route 'finance' opens OpsFinanceHubView.js (Mau 1) with safe 5-item fallback (Thu/Chi, Cong no, Hoa don, Hoa hong, Bao cao)
+ * - Pilot Persona Switcher (X-TT-Pilot-Persona) strictly shown ONLY on Pilot for SuperAdmin (Founder / Ke toan / Quan ly / Sales / CTV)
  * - Preserves legacy alias 'settings' -> 'go-live' & { destroy } cleanup hooks
  * - Zero Emoji Unicode, Zero external CDN
  */
-import { OpsClient, OPS_STYLESHEET_URLS, OPS_UI_CONTRACT_VER } from '../../utils/OpsClient.js';
+import {
+  OpsClient,
+  OPS_STYLESHEET_URLS,
+  OPS_UI_CONTRACT_VER,
+  OPS_UI_EVENTS,
+  getPilotPersona,
+  setPilotPersona
+} from '../../utils/OpsClient.js';
 import { renderOpsQuickOrderView } from './OpsQuickOrderView.js';
 import { renderOpsEmailPreviewView } from './OpsEmailPreviewView.js';
 import { renderOpsOrderDetailView } from './OpsOrderDetailView.js';
 
 export { OPS_UI_CONTRACT_VER };
+
+const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 
 const PRIMARY_NAV_SPECS = Object.freeze([
   { route: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
@@ -26,16 +36,31 @@ const PRIMARY_NAV_SPECS = Object.freeze([
   { route: 'finance', label: 'Tài chính', icon: 'finance' }
 ]);
 
+// Strictly the 5 approved Finance sections (Mau 1): KPI & Go-Live moved to Topbar "Quan ly" menu
 const FINANCE_SUBTAB_SPECS = Object.freeze([
-  { key: 'vouchers', label: 'Phiếu thu/chi & OpEx' },
-  { key: 'reconcile', label: 'Đối soát' },
-  { key: 'invoices', label: 'Hóa đơn VAT' },
-  { key: 'commissions', label: 'Hoa hồng' },
-  { key: 'kpi', label: 'Chỉ tiêu KPI' },
-  { key: 'go-live', label: 'Cài đặt & Go-Live' }
+  { key: 'vouchers', label: 'Thu/Chi', desc: 'Phiếu thu chờ (PTC), Phiếu thu (PT), Phiếu chi (PC) & Chuyển quỹ (CQ)' },
+  { key: 'reconcile', label: 'Công nợ', desc: 'Phải thu khách, phải trả NCC, hoàn tiền hủy dịch vụ & đối soát' },
+  { key: 'invoices', label: 'Hóa đơn', desc: 'Hồ sơ hóa đơn VAT 1-1 theo mã đơn' },
+  { key: 'commissions', label: 'Hoa hồng', desc: 'Chờ duyệt, đã chốt, đã chi & khung chính sách' },
+  { key: 'reports', label: 'Báo cáo', desc: 'Dòng tiền xác nhận, kết quả kinh doanh & xuất Excel' }
+]);
+
+const MANAGEMENT_MENU_SPECS = Object.freeze([
+  { route: 'kpi', label: 'Chỉ tiêu KPI' },
+  { route: 'go-live', label: 'Cài đặt & Go-Live' },
+  { route: 'staff', label: 'Nhân viên' }
+]);
+
+const PILOT_PERSONA_SPECS = Object.freeze([
+  { value: '', label: 'Mặc định (Founder)' },
+  { value: 'accountant', label: 'Kế toán' },
+  { value: 'manager', label: 'Quản lý' },
+  { value: 'sales', label: 'Sales' },
+  { value: 'ctv', label: 'CTV' }
 ]);
 
 const FINANCE_SUBTAB_SET = new Set(FINANCE_SUBTAB_SPECS.map((t) => t.key));
+const MANAGEMENT_ROUTE_SET = new Set(MANAGEMENT_MENU_SPECS.map((m) => m.route));
 
 const ALL_OPS_ROUTES = new Set([
   'dashboard',
@@ -50,25 +75,37 @@ const ALL_OPS_ROUTES = new Set([
   'reconcile',
   'invoices',
   'commissions',
+  'reports',
   'kpi',
   'go-live'
 ]);
 
 function canAccessFinanceSubTab(subTab, actor) {
   const k = String(subTab || '').toLowerCase();
-  if (k === 'reconcile' || k === 'go-live') {
-    return Boolean(actor?.isSuperAdmin || actor?.isAccountant);
-  }
-  if (k === 'kpi') {
-    return Boolean(actor?.isSuperAdmin || actor?.isManager || actor?.isAccountant);
+  if (k === 'reconcile' || k === 'reports') {
+    return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isManager || actor?.isFounderViewer);
   }
   return true;
 }
 
-function canAccessOpsRoute(route, actor) {
+function canAccessManagementRoute(route, actor) {
   const r = String(route || '').toLowerCase();
   if (r === 'staff') {
     return actor?.canViewStaff === true;
+  }
+  if (r === 'go-live') {
+    return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isFounderViewer);
+  }
+  if (r === 'kpi') {
+    return Boolean(actor?.isSuperAdmin || actor?.isManager || actor?.isAccountant || actor?.isFounderViewer);
+  }
+  return false;
+}
+
+function canAccessOpsRoute(route, actor) {
+  const r = String(route || '').toLowerCase();
+  if (MANAGEMENT_ROUTE_SET.has(r)) {
+    return canAccessManagementRoute(r, actor);
   }
   if (FINANCE_SUBTAB_SET.has(r)) {
     return canAccessFinanceSubTab(r, actor);
@@ -111,6 +148,15 @@ function formatVnd(amount) {
   const sign = rounded < 0 ? '-' : '';
   const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   return `${sign}${digits}đ`;
+}
+
+function formatShortTime(iso) {
+  const raw = String(iso || '').trim();
+  if (!raw) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(raw);
+  if (m) return `${m[3]}/${m[2]} ${m[4]}:${m[5]}`;
+  const d = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  return d ? `${d[3]}/${d[2]}/${d[1]}` : raw;
 }
 
 function makeCssKey(href) {
@@ -170,13 +216,47 @@ function createNavIconSvg(doc, kind) {
     addPath('M3 8.5h14M13 12h1.5');
   } else if (kind === 'staff') {
     addPath('M10 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM4.5 16.5a5.5 5.5 0 0 1 11 0');
+  } else if (kind === 'bell') {
+    addPath('M15 7a5 5 0 0 0-10 0c0 5-2 6.5-2 6.5h14s-2-1.5-2-6.5');
+    addPath('M11.6 16.3a1.8 1.8 0 0 1-3.2 0');
+  } else if (kind === 'manage') {
+    addPath('M4 6h12M4 10h12M4 14h12');
+    addPath('M7 4.5v3M13 8.5v3M9 12.5v3');
+  } else if (kind === 'chevron') {
+    addPath('M6 8l4 4 4-4');
+  } else if (kind === 'back') {
+    addPath('M15 10H5M9.5 5.5L5 10l4.5 4.5');
   }
   return svg;
+}
+
+function normalizeNotificationList(raw) {
+  const arr = Array.isArray(raw?.notifications)
+    ? raw.notifications
+    : (Array.isArray(raw?.items) ? raw.items : []);
+  const items = arr.filter(Boolean).map((n) => ({
+    id: String(n.id || n.notificationId || ''),
+    orderCode: String(n.orderCode || ''),
+    commentId: String(n.commentId || ''),
+    kind: String(n.kind || n.type || 'comment'),
+    title: String(n.title || ''),
+    message: String(n.message || n.body || n.preview || n.summary || ''),
+    authorName: String(n.authorName || n.actorName || n.createdByName || ''),
+    createdAt: String(n.createdAt || ''),
+    read: Boolean(n.read ?? n.isRead)
+  }));
+  const unreadCount = Number.isFinite(Number(raw?.unreadCount))
+    ? Math.max(0, Number(raw.unreadCount))
+    : items.filter((x) => !x.read).length;
+  return { items, unreadCount };
 }
 
 function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
   const doc = ctx.doc || document;
   const order = orderSummary && typeof orderSummary === 'object' ? orderSummary : {};
+  const actor = ctx.actor || {};
+  const canSeeActualPaid = actor.canSeeActualPaid !== false
+    && Boolean(actor.canSeeActualPaid === true || actor.isSuperAdmin || actor.isAccountant || actor.isManager || actor.isFounderViewer);
   const orderCode = String(order.orderCode || 'CHƯA CÓ MÃ');
   const totalReceivable = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
   const actualReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0));
@@ -224,9 +304,11 @@ function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
     { label: 'Tổng phải thu', value: formatVnd(totalReceivable), isDue: false },
     { label: 'Thực thu', value: formatVnd(actualReceived), isDue: false },
     { label: 'Còn phải thu', value: formatVnd(remainingReceivable), isDue: remainingReceivable > 0 },
-    { label: 'Tổng phải chi', value: formatVnd(totalPayable), isDue: false },
-    { label: 'Thực chi', value: formatVnd(actualPaid), isDue: false }
+    { label: 'Tổng phải chi', value: formatVnd(totalPayable), isDue: false }
   ];
+  if (canSeeActualPaid) {
+    rows.push({ label: 'Thực chi', value: formatVnd(actualPaid), isDue: false });
+  }
   for (const r of rows) {
     const row = doc.createElement('div');
     row.className = 'ops-fin-row';
@@ -244,11 +326,13 @@ function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
   ptSection.className = 'ops-fin-section';
   const ptTitle = doc.createElement('div');
   ptTitle.className = 'ops-fin-section-title';
-  ptTitle.textContent = 'PHIẾU THU (PT) \u00b7 PHIẾU CHI (PC)';
+  ptTitle.textContent = canSeeActualPaid ? 'PHIẾU THU (PT) \u00b7 PHIẾU CHI (PC)' : 'PHIẾU THU (PT)';
   const ptNote = doc.createElement('div');
   ptNote.className = 'ops-alert ops-alert-blue';
   ptNote.style.marginBottom = '0';
-  ptNote.textContent = 'Chức năng lập, xem và xuất PDF Phiếu thu (PT) / Phiếu chi (PC) cùng đối soát dòng tiền.';
+  ptNote.textContent = canSeeActualPaid
+    ? 'Chức năng lập, xem và xuất PDF Phiếu thu (PT) / Phiếu chi (PC) cùng đối soát dòng tiền.'
+    : 'Xem thông tin thu tiền của đơn hàng theo phạm vi phân quyền.';
 
   const footHint = doc.createElement('p');
   footHint.className = 'ops-help';
@@ -282,6 +366,64 @@ function resolveDefaultFinanceSubTab(actor) {
   return 'vouchers';
 }
 
+function renderFallbackFinanceHubView(host, ctx) {
+  const doc = ctx.doc || document;
+  const actor = ctx.actor || {};
+  host.innerHTML = '';
+
+  const wrap = doc.createElement('div');
+  wrap.className = 'ops-fin-hub-fallback';
+  wrap.setAttribute('data-ops-finance-hub-overview', 'true');
+
+  const head = doc.createElement('div');
+  head.className = 'ops-fin-hub-head';
+  const eyebrow = doc.createElement('p');
+  eyebrow.className = 'ops-eyebrow';
+  eyebrow.textContent = 'TÀI CHÍNH KHU LÀM VIỆC';
+  const title = doc.createElement('h1');
+  title.className = 'ops-page-title';
+  title.textContent = 'Tổng quan Tài chính';
+  head.append(eyebrow, title);
+
+  // Dark "VIEC CUA TOI" card matching Mau 1
+  const todoCard = doc.createElement('section');
+  todoCard.className = 'ops-fin-todo-card';
+  todoCard.setAttribute('aria-label', 'Việc của tôi');
+  const todoEyebrow = doc.createElement('div');
+  todoEyebrow.className = 'ops-fin-todo-eyebrow';
+  todoEyebrow.textContent = 'VIỆC CỦA TÔI';
+  const todoSub = doc.createElement('p');
+  todoSub.className = 'ops-fin-todo-sub';
+  todoSub.textContent = actor.isStrictAccountant
+    ? 'Theo dõi Phiếu thu chờ (PTC), giao dịch chưa phân bổ (GD), yêu cầu hóa đơn VAT và đơn chờ kiểm lại.'
+    : (actor.isFounderViewer
+      ? 'Chế độ Founder xem toàn bộ số liệu tài chính (không lập/điều chỉnh phiếu thay Kế toán).'
+      : 'Theo dõi thu tiền, hóa đơn VAT và hoa hồng theo phạm vi phụ trách.');
+  todoCard.append(todoEyebrow, todoSub);
+
+  // Strictly the 5 approved Finance items (NO KPI, NO Go-Live!)
+  const grid = doc.createElement('div');
+  grid.className = 'ops-fin-hub-grid';
+  for (const spec of FINANCE_SUBTAB_SPECS) {
+    if (!canAccessFinanceSubTab(spec.key, actor)) continue;
+    const cardBtn = doc.createElement('button');
+    cardBtn.type = 'button';
+    cardBtn.className = 'ops-fin-hub-item';
+    cardBtn.setAttribute('data-finance-hub-item', spec.key);
+    const lbl = doc.createElement('strong');
+    lbl.textContent = spec.label;
+    const desc = doc.createElement('span');
+    desc.textContent = spec.desc;
+    cardBtn.append(lbl, desc);
+    cardBtn.addEventListener('click', () => ctx.navigate('finance', { subTab: spec.key }));
+    grid.appendChild(cardBtn);
+  }
+
+  wrap.append(head, todoCard, grid);
+  host.appendChild(wrap);
+  return null;
+}
+
 export async function openOpsWorkspace({
   initialRoute = 'dashboard',
   params = {},
@@ -289,7 +431,9 @@ export async function openOpsWorkspace({
   actor = null,
   onClose = null,
   client: providedClient = null,
-  doc: providedDoc = null
+  doc: providedDoc = null,
+  preloadedBootstrap = null,
+  klvEntryMode = false
 } = {}) {
   const doc = providedDoc || globalThis.document;
   if (!doc || !doc.body) throw new Error('OPS_WORKSPACE_DOM_REQUIRED');
@@ -316,15 +460,24 @@ export async function openOpsWorkspace({
   let currentRoute = normalizeRoute(initialRoute);
   let activeFinanceSubTab = 'vouchers';
   let currentCleanup = null;
-  let bootstrapData = null;
+  let bootstrapData = preloadedBootstrap && typeof preloadedBootstrap === 'object' ? preloadedBootstrap : null;
   let effectiveActor = actor && typeof actor === 'object' ? { ...actor } : {};
+  if (bootstrapData?.actor && typeof bootstrapData.actor === 'object') {
+    effectiveActor = { ...effectiveActor, ...bootstrapData.actor };
+  }
+  let isOriginalSuperAdmin = Boolean(
+    effectiveActor?.isSuperAdmin === true
+    || String(effectiveActor?.email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL
+  );
   let isClosed = false;
   let routeSeq = 0;
+  let notiState = { items: [], unreadCount: 0 };
 
   // Build #tt-ops-root full-screen overlay
   const rootEl = doc.createElement('div');
   rootEl.id = 'tt-ops-root';
   rootEl.setAttribute('data-ops-contract', OPS_UI_CONTRACT_VER);
+  if (klvEntryMode) rootEl.setAttribute('data-ops-klv-entry', 'true');
 
   // 1. Topbar
   const topbar = doc.createElement('header');
@@ -360,8 +513,71 @@ export async function openOpsWorkspace({
   const topbarRight = doc.createElement('div');
   topbarRight.className = 'ops-topbar-right';
 
-  // Dedicated 'Nhan vien' admin header button — inserted into DOM ONLY when actor.canViewStaff === true
-  let staffHeaderBtn = null;
+  // Issue #5: Workspace Notification Bell (inline SVG, 0 emoji, 2-way synced via tt-ops-notifications-sync)
+  const notiWrap = doc.createElement('div');
+  notiWrap.className = 'ops-noti-wrap';
+
+  const notiBtn = doc.createElement('button');
+  notiBtn.type = 'button';
+  notiBtn.className = 'ops-noti-btn';
+  notiBtn.setAttribute('data-ops-noti-bell', 'true');
+  notiBtn.setAttribute('aria-label', 'Thông báo Khu làm việc');
+  notiBtn.setAttribute('aria-expanded', 'false');
+  notiBtn.appendChild(createNavIconSvg(doc, 'bell'));
+
+  const notiBadge = doc.createElement('span');
+  notiBadge.className = 'ops-noti-badge';
+  notiBadge.setAttribute('data-ops-noti-badge', 'true');
+  notiBadge.hidden = true;
+  notiBadge.textContent = '0';
+  notiBtn.appendChild(notiBadge);
+
+  const notiPop = doc.createElement('div');
+  notiPop.className = 'ops-noti-pop';
+  notiPop.setAttribute('role', 'region');
+  notiPop.setAttribute('aria-label', 'Danh sách thông báo nội bộ');
+  notiPop.hidden = true;
+
+  const notiHead = doc.createElement('div');
+  notiHead.className = 'ops-noti-head';
+  const notiHeadTitle = doc.createElement('strong');
+  notiHeadTitle.textContent = 'Thông báo nội bộ';
+  const notiMarkAllBtn = doc.createElement('button');
+  notiMarkAllBtn.type = 'button';
+  notiMarkAllBtn.className = 'ops-noti-mark-all';
+  notiMarkAllBtn.setAttribute('data-ops-noti-mark-all', 'true');
+  notiMarkAllBtn.textContent = 'Đọc tất cả';
+  notiHead.append(notiHeadTitle, notiMarkAllBtn);
+
+  const notiList = doc.createElement('div');
+  notiList.className = 'ops-noti-list';
+  notiPop.append(notiHead, notiList);
+  notiWrap.append(notiBtn, notiPop);
+
+  // Issue #6: Topbar "Quan ly" dropdown menu (Chi tieu KPI, Cai dat & Go-Live, Nhan vien)
+  const manageWrap = doc.createElement('div');
+  manageWrap.className = 'ops-manage-wrap';
+  manageWrap.hidden = true;
+
+  const manageBtn = doc.createElement('button');
+  manageBtn.type = 'button';
+  manageBtn.className = 'ops-manage-btn';
+  manageBtn.setAttribute('data-ops-manage-menu', 'true');
+  manageBtn.setAttribute('aria-haspopup', 'menu');
+  manageBtn.setAttribute('aria-expanded', 'false');
+  manageBtn.appendChild(createNavIconSvg(doc, 'manage'));
+  const manageLbl = doc.createElement('span');
+  manageLbl.textContent = 'Quản lý';
+  manageBtn.appendChild(manageLbl);
+  const manageCaret = createNavIconSvg(doc, 'chevron');
+  manageCaret.setAttribute('class', 'ops-manage-caret');
+  manageBtn.appendChild(manageCaret);
+
+  const managePop = doc.createElement('div');
+  managePop.className = 'ops-manage-pop';
+  managePop.setAttribute('role', 'menu');
+  managePop.hidden = true;
+  manageWrap.append(manageBtn, managePop);
 
   const actorChip = doc.createElement('div');
   actorChip.className = 'ops-actor-chip';
@@ -374,16 +590,25 @@ export async function openOpsWorkspace({
   exitBtn.type = 'button';
   exitBtn.className = 'ops-exit-btn';
   exitBtn.setAttribute('data-ops-exit', 'true');
-  exitBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg><span>Về Cổng CTV</span>';
+  exitBtn.appendChild(createNavIconSvg(doc, 'back'));
+  const exitLbl = doc.createElement('span');
+  exitLbl.textContent = 'Về Cổng CTV';
+  exitBtn.appendChild(exitLbl);
   exitBtn.addEventListener('click', () => closeWorkspace());
 
-  topbarRight.append(actorChip, exitBtn);
+  topbarRight.append(notiWrap, manageWrap, actorChip, exitBtn);
   topbar.append(brandWrap, desktopNav, topbarRight);
 
   // 2. Pilot / Preview Banner
   const pilotBanner = doc.createElement('div');
   pilotBanner.className = 'ops-pilot-banner';
   pilotBanner.hidden = true;
+
+  // 2b. Pilot Persona Switcher Bar (strictly activeDataEnv === 'pilot' && SuperAdmin)
+  const personaBar = doc.createElement('div');
+  personaBar.className = 'ops-persona-bar';
+  personaBar.setAttribute('data-ops-pilot-persona-bar', 'true');
+  personaBar.hidden = true;
 
   // 3. Main scrollable host
   const mainEl = doc.createElement('main');
@@ -392,7 +617,7 @@ export async function openOpsWorkspace({
   viewHost.className = 'ops-view-host';
   mainEl.appendChild(viewHost);
 
-  // 4. Uniform 5-item Mobile Bottom Navigation (exact order: Dashboard -> Nha cung cap -> Don hang -> Them don -> Tai chinh)
+  // 4. Uniform 5-item Mobile Bottom Navigation (keeps exactly 1 "Tai chinh" button on Mobile <= 768px)
   const bottomNav = doc.createElement('nav');
   bottomNav.className = 'ops-bottom-nav ops-bottom-nav-5';
   bottomNav.setAttribute('aria-label', 'Điều hướng nhanh trên điện thoại');
@@ -418,8 +643,19 @@ export async function openOpsWorkspace({
   toastStack.className = 'ops-toast-stack';
   toastStack.setAttribute('aria-live', 'polite');
 
-  rootEl.append(topbar, pilotBanner, mainEl, bottomNav, toastStack);
+  rootEl.append(topbar, pilotBanner, personaBar, mainEl, bottomNav, toastStack);
   doc.body.appendChild(rootEl);
+
+  function closeTopPopovers() {
+    if (!notiPop.hidden) {
+      notiPop.hidden = true;
+      notiBtn.setAttribute('aria-expanded', 'false');
+    }
+    if (!managePop.hidden) {
+      managePop.hidden = true;
+      manageBtn.setAttribute('aria-expanded', 'false');
+    }
+  }
 
   function showToast(message, type = 'info') {
     if (isClosed || !message) return;
@@ -432,28 +668,254 @@ export async function openOpsWorkspace({
     }, 3600);
   }
 
-  function syncStaffHeaderButton() {
-    const canView = effectiveActor?.canViewStaff === true;
-    if (canView && !staffHeaderBtn) {
+  function broadcastNotificationsSync(source = 'ops_workspace') {
+    try {
+      const win = globalThis.window;
+      if (win && typeof win.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') {
+        win.dispatchEvent(new win.CustomEvent(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, {
+          detail: {
+            items: notiState.items,
+            notifications: notiState.items,
+            unreadCount: notiState.unreadCount,
+            source
+          }
+        }));
+      }
+    } catch (_) {}
+  }
+
+  async function markNotificationsRead(ids = []) {
+    const idList = Array.isArray(ids) ? ids.filter(Boolean) : [];
+    const idSet = new Set(idList);
+    const markAll = idList.length === 0;
+    notiState = {
+      items: notiState.items.map((n) => (markAll || idSet.has(n.id) ? { ...n, read: true } : n)),
+      unreadCount: markAll ? 0 : notiState.items.filter((n) => !n.read && !idSet.has(n.id)).length
+    };
+    renderNotificationsUi();
+    broadcastNotificationsSync('ops_workspace');
+    try {
+      if (typeof client.markOpsNotificationsRead === 'function') {
+        await client.markOpsNotificationsRead(idList);
+      }
+    } catch (_) {}
+  }
+
+  function renderNotificationsUi() {
+    const unread = Math.max(0, Number(notiState.unreadCount) || 0);
+    notiBadge.hidden = unread <= 0;
+    notiBadge.textContent = unread > 99 ? '99+' : String(unread);
+
+    notiList.innerHTML = '';
+    if (!notiState.items.length) {
+      const empty = doc.createElement('p');
+      empty.className = 'ops-noti-empty';
+      empty.textContent = 'Chưa có thông báo bình luận hay yêu cầu sửa mới.';
+      notiList.appendChild(empty);
+      return;
+    }
+
+    for (const item of notiState.items.slice(0, 20)) {
       const btn = doc.createElement('button');
       btn.type = 'button';
-      btn.className = 'ops-staff-hdr-btn';
-      btn.setAttribute('data-nav-route', 'staff');
-      btn.setAttribute('data-ops-admin-staff', 'true');
-      btn.appendChild(createNavIconSvg(doc, 'staff'));
-      const txt = doc.createElement('span');
-      txt.textContent = 'Nhân viên';
-      btn.appendChild(txt);
-      btn.addEventListener('click', () => navigate('staff', {}));
-      topbarRight.insertBefore(btn, actorChip);
-      staffHeaderBtn = btn;
-    } else if (!canView && staffHeaderBtn) {
-      if (staffHeaderBtn.parentNode) staffHeaderBtn.parentNode.removeChild(staffHeaderBtn);
-      staffHeaderBtn = null;
+      btn.className = `ops-noti-item${item.read ? '' : ' is-unread'}`;
+      btn.setAttribute('data-ops-noti-id', item.id);
+
+      const topRow = doc.createElement('div');
+      topRow.className = 'ops-noti-item-top';
+      const kind = String(item.kind || 'comment').toLowerCase();
+      const tag = doc.createElement('span');
+      tag.className = `ops-noti-tag${kind.includes('edit_request') || kind === 'needs_edit' ? ' is-edit' : (kind.includes('recheck') ? ' is-recheck' : '')}`;
+      tag.textContent = kind.includes('edit_request') || kind === 'needs_edit'
+        ? 'Cần sửa'
+        : (kind.includes('recheck') ? 'Chờ kiểm lại' : (kind.includes('resolved') ? 'Đã xử lý' : 'Bình luận'));
+
+      const codeEl = doc.createElement('strong');
+      codeEl.className = 'ops-noti-code';
+      codeEl.textContent = item.orderCode || item.title || 'Đơn hàng';
+      topRow.append(tag, codeEl);
+
+      const msgEl = doc.createElement('div');
+      msgEl.className = 'ops-noti-msg';
+      msgEl.textContent = item.message || 'Có trao đổi mới trên đơn hàng.';
+
+      const metaEl = doc.createElement('div');
+      metaEl.className = 'ops-noti-meta';
+      metaEl.textContent = [item.authorName, formatShortTime(item.createdAt)].filter(Boolean).join(' \u00b7 ');
+
+      btn.append(topRow, msgEl, metaEl);
+      btn.addEventListener('click', () => {
+        closeTopPopovers();
+        if (item.id && !item.read) {
+          markNotificationsRead([item.id]);
+        }
+        if (item.orderCode) {
+          navigate('order-detail', {
+            orderCode: item.orderCode,
+            commentId: item.commentId || '',
+            openComments: true
+          });
+        }
+      });
+      notiList.appendChild(btn);
     }
-    if (staffHeaderBtn) {
-      staffHeaderBtn.classList.toggle('is-active', currentRoute === 'staff');
+  }
+
+  async function refreshOpsNotifications() {
+    if (isClosed) return;
+    if (getPilotPersona() === 'ctv') {
+      notiState = { items: [], unreadCount: 0 };
+      renderNotificationsUi();
+      return;
     }
+    if (typeof client.listOpsNotifications !== 'function') return;
+    try {
+      const res = await client.listOpsNotifications({ limit: 25 });
+      if (isClosed || !res?.ok) return;
+      notiState = normalizeNotificationList(res);
+      renderNotificationsUi();
+      broadcastNotificationsSync('ops_workspace');
+    } catch (_) {}
+  }
+
+  notiBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const nextOpen = notiPop.hidden;
+    closeTopPopovers();
+    notiPop.hidden = !nextOpen;
+    notiBtn.setAttribute('aria-expanded', String(nextOpen));
+    if (nextOpen) refreshOpsNotifications();
+  });
+
+  notiMarkAllBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const unreadIds = notiState.items.filter((n) => !n.read && n.id).map((n) => n.id);
+    markNotificationsRead(unreadIds);
+  });
+
+  manageBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const nextOpen = managePop.hidden;
+    closeTopPopovers();
+    managePop.hidden = !nextOpen;
+    manageBtn.setAttribute('aria-expanded', String(nextOpen));
+  });
+
+  function syncManagementMenu() {
+    managePop.innerHTML = '';
+    const allowedItems = MANAGEMENT_MENU_SPECS.filter((spec) => canAccessManagementRoute(spec.route, effectiveActor));
+    manageWrap.hidden = allowedItems.length === 0;
+    if (!allowedItems.length) {
+      managePop.hidden = true;
+      manageBtn.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    for (const spec of allowedItems) {
+      const itemBtn = doc.createElement('button');
+      itemBtn.type = 'button';
+      itemBtn.setAttribute('role', 'menuitem');
+      itemBtn.className = `ops-manage-item${currentRoute === spec.route ? ' is-active' : ''}`;
+      itemBtn.setAttribute('data-nav-route', spec.route);
+      itemBtn.setAttribute('data-manage-item', spec.route);
+      if (spec.route === 'staff') {
+        itemBtn.setAttribute('data-ops-admin-staff', 'true');
+      }
+      itemBtn.textContent = spec.label;
+      itemBtn.addEventListener('click', () => {
+        closeTopPopovers();
+        navigate(spec.route, {});
+      });
+      managePop.appendChild(itemBtn);
+    }
+    manageBtn.classList.toggle('is-active', MANAGEMENT_ROUTE_SET.has(currentRoute));
+  }
+
+  async function handlePilotPersonaSwitch(nextPersona, label) {
+    setPilotPersona(nextPersona);
+    syncPilotPersonaBar();
+    try {
+      await refreshBootstrap();
+      if (isClosed) return;
+      showToast(`Chế độ xem thử Pilot: ${label}`, 'info');
+      refreshOpsNotifications();
+      const targetRoute = canAccessOpsRoute(currentRoute, effectiveActor) ? currentRoute : 'dashboard';
+      await navigate(targetRoute, {});
+    } catch (err) {
+      if (isClosed) return;
+      if (nextPersona === 'ctv' && err?.status === 403) {
+        updateHeaderAndBanner();
+        viewHost.innerHTML = '';
+        const box = doc.createElement('div');
+        box.className = 'ops-card ops-persona-ctv-block';
+        const alertEl = doc.createElement('div');
+        alertEl.className = 'ops-alert ops-alert-red';
+        alertEl.textContent = 'Đang xem thử vai trò CTV (Pilot): Tài khoản CTV không có quyền truy cập Khu làm việc nội bộ (403 OPS_FORBIDDEN).';
+        const actions = doc.createElement('div');
+        actions.className = 'ops-persona-ctv-acts';
+        const resetBtn = doc.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'ops-btn ops-btn-primary';
+        resetBtn.textContent = 'Quay lại mặc định (Founder)';
+        resetBtn.addEventListener('click', () => handlePilotPersonaSwitch('', 'Mặc định (Founder)'));
+        const backBtn = doc.createElement('button');
+        backBtn.type = 'button';
+        backBtn.className = 'ops-btn ops-btn-outline';
+        backBtn.textContent = 'Về Cổng CTV';
+        backBtn.addEventListener('click', () => closeWorkspace());
+        actions.append(resetBtn, backBtn);
+        box.append(alertEl, actions);
+        viewHost.appendChild(box);
+        return;
+      }
+      showToast(`Không chuyển được vai trò Pilot: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+    }
+  }
+
+  function syncPilotPersonaBar() {
+    const cfg = bootstrapData?.config || {};
+    const env = String(cfg.activeDataEnv || 'pilot').toLowerCase();
+    const activePersona = getPilotPersona() || String(effectiveActor?.pilotPersonaActive || '').toLowerCase();
+    if (env === 'live') {
+      if (activePersona) setPilotPersona('');
+      personaBar.hidden = true;
+      personaBar.innerHTML = '';
+      return;
+    }
+    const canShow = env === 'pilot' && Boolean(
+      isOriginalSuperAdmin
+      || effectiveActor?.isSuperAdmin === true
+      || String(effectiveActor?.email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL
+      || Boolean(effectiveActor?.pilotPersonaActive)
+      || Boolean(activePersona)
+    );
+    personaBar.hidden = !canShow;
+    if (!canShow) {
+      personaBar.innerHTML = '';
+      return;
+    }
+    personaBar.innerHTML = '';
+    const lbl = doc.createElement('span');
+    lbl.className = 'ops-persona-lbl';
+    lbl.textContent = 'Chế độ xem thử Pilot (Persona):';
+    const pills = doc.createElement('div');
+    pills.className = 'ops-persona-pills';
+    pills.setAttribute('role', 'group');
+    pills.setAttribute('aria-label', 'Chuyển vai trò xem thử Pilot');
+    for (const spec of PILOT_PERSONA_SPECS) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      const isSelected = activePersona === spec.value;
+      btn.className = `ops-persona-pill${isSelected ? ' is-active' : ''}`;
+      btn.setAttribute('data-pilot-persona', spec.value || 'default');
+      btn.setAttribute('aria-pressed', String(isSelected));
+      btn.textContent = spec.label;
+      btn.addEventListener('click', () => {
+        if ((getPilotPersona() || '') === spec.value && !(spec.value === '' && effectiveActor?.pilotPersonaActive)) return;
+        handlePilotPersonaSwitch(spec.value, spec.label);
+      });
+      pills.appendChild(btn);
+    }
+    personaBar.append(lbl, pills);
   }
 
   function updateHeaderAndBanner() {
@@ -463,7 +925,8 @@ export async function openOpsWorkspace({
     actorNameSpan.textContent = displayName;
     actorRoleSpan.textContent = `\u00b7 ${roleText}`;
 
-    syncStaffHeaderButton();
+    syncManagementMenu();
+    syncPilotPersonaBar();
 
     for (const [r, btn] of desktopNavBtns.entries()) {
       btn.hidden = !canAccessOpsRoute(r, effectiveActor);
@@ -505,8 +968,9 @@ export async function openOpsWorkspace({
     for (const [r, btn] of bottomNavBtns.entries()) {
       btn.classList.toggle('is-active', r === highlightRoute);
     }
-    if (staffHeaderBtn) {
-      staffHeaderBtn.classList.toggle('is-active', route === 'staff');
+    manageBtn.classList.toggle('is-active', MANAGEMENT_ROUTE_SET.has(route));
+    for (const itemBtn of managePop.querySelectorAll('.ops-manage-item')) {
+      itemBtn.classList.toggle('is-active', itemBtn.getAttribute('data-nav-route') === route);
     }
   }
 
@@ -514,7 +978,10 @@ export async function openOpsWorkspace({
     const res = await client.getBootstrap();
     bootstrapData = res || {};
     if (res?.actor && typeof res.actor === 'object') {
-      effectiveActor = { ...effectiveActor, ...res.actor };
+      effectiveActor = { ...res.actor };
+      if (res.actor.isSuperAdmin === true || String(res.actor.email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL) {
+        isOriginalSuperAdmin = true;
+      }
     }
     ctx.bootstrap = bootstrapData;
     ctx.actor = effectiveActor;
@@ -543,7 +1010,21 @@ export async function openOpsWorkspace({
     currentCleanup = null;
   }
 
-  async function mountFinanceHub(subTab, routeParams, seq) {
+  async function mountFinanceOverview(routeParams, seq) {
+    try {
+      const mod = await import('./OpsFinanceHubView.js');
+      if (seq !== routeSeq || isClosed) return null;
+      const fn = mod?.renderOpsFinanceHubView || mod?.mountOpsFinanceHubView || mod?.default;
+      if (typeof fn === 'function') {
+        return await fn(viewHost, ctx, routeParams);
+      }
+    } catch (_) {
+      if (seq !== routeSeq || isClosed) return null;
+    }
+    return renderFallbackFinanceHubView(viewHost, ctx);
+  }
+
+  async function mountFinanceSubView(subTab, routeParams, seq) {
     let targetSub = String(subTab || sharedUiState.lastFinanceSubTab || 'vouchers').trim().toLowerCase();
     if (!FINANCE_SUBTAB_SET.has(targetSub) || !canAccessFinanceSubTab(targetSub, effectiveActor)) {
       targetSub = resolveDefaultFinanceSubTab(effectiveActor);
@@ -555,6 +1036,19 @@ export async function openOpsWorkspace({
     const hub = doc.createElement('div');
     hub.className = 'ops-fin-hub';
     hub.setAttribute('data-ops-finance-hub', 'true');
+
+    const subBarHead = doc.createElement('div');
+    subBarHead.className = 'ops-fin-subbar-head';
+    const backHubBtn = doc.createElement('button');
+    backHubBtn.type = 'button';
+    backHubBtn.className = 'ops-back-link';
+    backHubBtn.setAttribute('data-finance-back-hub', 'true');
+    backHubBtn.appendChild(createNavIconSvg(doc, 'back'));
+    const backLbl = doc.createElement('span');
+    backLbl.textContent = 'Tổng quan Tài chính';
+    backHubBtn.appendChild(backLbl);
+    backHubBtn.addEventListener('click', () => navigate('finance', {}));
+    subBarHead.appendChild(backHubBtn);
 
     const tabBar = doc.createElement('div');
     tabBar.className = 'ops-fin-subtabs';
@@ -580,7 +1074,7 @@ export async function openOpsWorkspace({
     const subHost = doc.createElement('div');
     subHost.className = 'ops-fin-subhost';
     subHost.innerHTML = '<div class="ops-loading-box">Đang tải phân hệ Tài chính...</div>';
-    hub.append(tabBar, subHost);
+    hub.append(subBarHead, tabBar, subHost);
     viewHost.appendChild(hub);
 
     let maybeCleanup = null;
@@ -602,16 +1096,13 @@ export async function openOpsWorkspace({
       const mod = await import('./OpsCommissionView.js');
       if (seq !== routeSeq || isClosed) return null;
       maybeCleanup = await mod.renderOpsCommissionView(subHost, ctx, routeParams);
-    } else if (activeFinanceSubTab === 'kpi') {
-      const mod = await import('./OpsFinanceDrawer.js');
+    } else if (activeFinanceSubTab === 'reports') {
+      const mod = await import('./OpsDashboardView.js');
       if (seq !== routeSeq || isClosed) return null;
-      if (typeof mod.renderOpsKpiTargetsView === 'function') {
-        maybeCleanup = await mod.renderOpsKpiTargetsView(subHost, ctx, routeParams);
+      const fn = mod.renderOpsFinanceReportsView || mod.renderOpsDashboardView;
+      if (typeof fn === 'function') {
+        maybeCleanup = await fn(subHost, ctx, { ...routeParams, mode: 'finance_report' });
       }
-    } else if (activeFinanceSubTab === 'go-live') {
-      const mod = await import('./OpsGoLiveSettingsView.js');
-      if (seq !== routeSeq || isClosed) return null;
-      maybeCleanup = await mod.renderOpsGoLiveSettingsView(subHost, ctx, routeParams);
     }
     return maybeCleanup;
   }
@@ -619,6 +1110,7 @@ export async function openOpsWorkspace({
   async function navigate(route, routeParams = {}) {
     if (isClosed) return;
     const seq = ++routeSeq;
+    closeTopPopovers();
 
     // Save scroll position when leaving orders list so returning restores exact view
     if (currentRoute === 'orders') {
@@ -656,6 +1148,7 @@ export async function openOpsWorkspace({
       if (typeof routeParams.salesEmail === 'string') ctx.__opsOrderListState.salesEmail = routeParams.salesEmail;
       if (typeof routeParams.branch === 'string') ctx.__opsOrderListState.branch = routeParams.branch;
       if (typeof routeParams.status === 'string') ctx.__opsOrderListState.status = routeParams.status;
+      if (typeof routeParams.needFixOnly === 'boolean') ctx.__opsOrderListState.needFixOnly = routeParams.needFixOnly;
     }
 
     viewHost.innerHTML = '<div class="ops-loading-box">Đang tải màn hình...</div>';
@@ -680,11 +1173,24 @@ export async function openOpsWorkspace({
         const mod = await import('./OpsSuppliersView.js');
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsSuppliersView(viewHost, ctx, routeParams);
-      } else if (currentRoute === 'finance' || FINANCE_SUBTAB_SET.has(currentRoute)) {
-        const subTab = currentRoute === 'finance'
-          ? (routeParams?.subTab || sharedUiState.lastFinanceSubTab || 'vouchers')
-          : currentRoute;
-        maybeCleanup = await mountFinanceHub(subTab, routeParams, seq);
+      } else if (currentRoute === 'finance') {
+        if (routeParams?.subTab && FINANCE_SUBTAB_SET.has(String(routeParams.subTab).toLowerCase())) {
+          maybeCleanup = await mountFinanceSubView(routeParams.subTab, routeParams, seq);
+        } else {
+          maybeCleanup = await mountFinanceOverview(routeParams, seq);
+        }
+      } else if (FINANCE_SUBTAB_SET.has(currentRoute)) {
+        maybeCleanup = await mountFinanceSubView(currentRoute, routeParams, seq);
+      } else if (currentRoute === 'kpi') {
+        const mod = await import('./OpsFinanceDrawer.js');
+        if (seq !== routeSeq || isClosed) return;
+        if (typeof mod.renderOpsKpiTargetsView === 'function') {
+          maybeCleanup = await mod.renderOpsKpiTargetsView(viewHost, ctx, routeParams);
+        }
+      } else if (currentRoute === 'go-live') {
+        const mod = await import('./OpsGoLiveSettingsView.js');
+        if (seq !== routeSeq || isClosed) return;
+        maybeCleanup = await mod.renderOpsGoLiveSettingsView(viewHost, ctx, routeParams);
       } else if (currentRoute === 'staff') {
         try {
           const { mountOpsStaffView } = await import('./OpsStaffView.js');
@@ -737,19 +1243,53 @@ export async function openOpsWorkspace({
 
   const onKeyDown = (ev) => {
     if (ev.key === 'Escape') {
+      closeTopPopovers();
       const finModal = rootEl.querySelector('.ops-finance-modal-backdrop');
       if (finModal && finModal.parentNode) {
         finModal.parentNode.removeChild(finModal);
       }
     }
   };
+  const onDocClick = (ev) => {
+    const target = ev?.target;
+    if (!notiPop.hidden && !target?.closest?.('.ops-noti-wrap')) {
+      notiPop.hidden = true;
+      notiBtn.setAttribute('aria-expanded', 'false');
+    }
+    if (!managePop.hidden && !target?.closest?.('.ops-manage-wrap')) {
+      managePop.hidden = true;
+      manageBtn.setAttribute('aria-expanded', 'false');
+    }
+  };
+  const onCommentsUpdated = () => {
+    refreshOpsNotifications();
+  };
+  const onExternalNotiSync = (ev) => {
+    const det = ev?.detail || {};
+    if (det.source === 'ops_workspace') return;
+    if (Array.isArray(det.items) || Array.isArray(det.notifications) || Number.isFinite(Number(det.unreadCount))) {
+      notiState = normalizeNotificationList(det);
+      renderNotificationsUi();
+    }
+  };
+
   doc.addEventListener('keydown', onKeyDown);
+  doc.addEventListener('click', onDocClick);
+  if (globalThis.window && typeof globalThis.window.addEventListener === 'function') {
+    globalThis.window.addEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, onCommentsUpdated);
+    globalThis.window.addEventListener(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, onExternalNotiSync);
+  }
 
   function closeWorkspace() {
     if (isClosed) return;
     isClosed = true;
     runCleanup();
     doc.removeEventListener('keydown', onKeyDown);
+    doc.removeEventListener('click', onDocClick);
+    if (globalThis.window && typeof globalThis.window.removeEventListener === 'function') {
+      globalThis.window.removeEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, onCommentsUpdated);
+      globalThis.window.removeEventListener(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, onExternalNotiSync);
+    }
     if (rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
     doc.body.style.overflow = prevBodyOverflow;
     if (activeWorkspaceHandle && activeWorkspaceHandle.rootEl === rootEl) {
@@ -769,31 +1309,40 @@ export async function openOpsWorkspace({
     rootEl,
     state: sharedUiState,
     navigate,
+    onNavigate: navigate,
     onOpenOrderDetail: (orderCode, extra = {}) => navigate('order-detail', { orderCode, ...extra }),
     onOpenQuickOrder: (prefill = {}) => navigate('quick-order', prefill),
     onOpenEmailPreview: (emailParams = {}) => navigate('email-preview', emailParams),
     onOpenFinanceDrawer: (orderSummary) => openFinanceDrawer(orderSummary),
     onExitToPortal: () => closeWorkspace(),
     onToast: (message, type = 'info') => showToast(message, type),
-    onRefreshBootstrap: () => refreshBootstrap()
+    onRefreshBootstrap: () => refreshBootstrap(),
+    onRefreshNotifications: () => refreshOpsNotifications()
   };
 
   updateHeaderAndBanner();
+  renderNotificationsUi();
 
   const handle = {
     contractVer: OPS_UI_CONTRACT_VER,
     rootEl,
     ctx,
     navigate,
-    close: closeWorkspace
+    close: closeWorkspace,
+    refreshNotifications: refreshOpsNotifications
   };
   activeWorkspaceHandle = handle;
 
-  // Load bootstrap first so all views immediately have config/actor/mailboxes
+  // Load bootstrap first (or use preloadedBootstrap from /KLV checkpoint)
   viewHost.innerHTML = '<div class="ops-loading-box">Đang khởi tạo Khu làm việc Times Travel...</div>';
   try {
-    await refreshBootstrap();
+    if (bootstrapData && bootstrapData.ok) {
+      updateHeaderAndBanner();
+    } else {
+      await refreshBootstrap();
+    }
     if (!isClosed) {
+      refreshOpsNotifications();
       await navigate(initialRoute, params);
     }
   } catch (err) {
@@ -808,7 +1357,7 @@ export async function openOpsWorkspace({
       const backPortalBtn = doc.createElement('button');
       backPortalBtn.type = 'button';
       backPortalBtn.className = 'ops-btn ops-btn-primary';
-      backPortalBtn.textContent = 'Quay về Cổng CTV';
+      backPortalBtn.textContent = 'Về Cổng CTV';
       backPortalBtn.addEventListener('click', () => closeWorkspace());
       viewHost.append(errBox, backPortalBtn);
     }

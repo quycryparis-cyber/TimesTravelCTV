@@ -16,6 +16,20 @@ export async function onRequest(context) {
     return Response.redirect(`${prodBase}${url.pathname}${url.search}`, 301);
   }
 
+  // 1b. Canonical /KLV route normalization (301 redirect /klv, /KLV/, /klv/ -> /KLV; allowlist only ?order & ?comment)
+  if (/^\/klv\/?$/i.test(url.pathname)) {
+    const cleanParams = new URLSearchParams();
+    const orderParam = url.searchParams.get('order');
+    const commentParam = url.searchParams.get('comment');
+    if (orderParam) cleanParams.set('order', orderParam);
+    if (commentParam) cleanParams.set('comment', commentParam);
+    const hasExtraParams = [...url.searchParams.keys()].some((k) => k !== 'order' && k !== 'comment');
+    if (url.pathname !== '/KLV' || hasExtraParams) {
+      const qs = cleanParams.toString();
+      return Response.redirect(`${url.origin}/KLV${qs ? `?${qs}` : ''}`, 301);
+    }
+  }
+
   // 2. Skip CORS/API checks for static assets
   if (!url.pathname.startsWith('/api/')) {
     return next();
@@ -31,7 +45,7 @@ export async function onRequest(context) {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Credentials': 'true',
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona, X-TT-Signature, X-TT-Timestamp, X-TT-Nonce, X-TT-Domain, X-TT-Workbook-Id',
         Vary: 'Origin'
       }
     : {};
@@ -45,7 +59,12 @@ export async function onRequest(context) {
   let maxBytes = 16_384;
   if (url.pathname === '/api/media-upload') maxBytes = 2_200_000;
   else if (url.pathname === '/api/ops-media') maxBytes = 6_000_000;
-  else if (url.pathname === '/api/ops-suppliers' || url.pathname === '/api/ops-reconcile' || url.pathname === '/api/ops-staff') maxBytes = 512_000;
+  else if (
+    url.pathname === '/api/ops-suppliers'
+    || url.pathname === '/api/ops-reconcile'
+    || url.pathname === '/api/ops-staff'
+    || url.pathname === '/api/ops-sheet-bridge'
+  ) maxBytes = 512_000;
   else if (url.pathname === '/api/ops-orders' || url.pathname === '/api/ops-email' || url.pathname === '/api/ops-reports') maxBytes = 131_072;
   else if (
     url.pathname === '/api/ops-vouchers'
@@ -53,6 +72,7 @@ export async function onRequest(context) {
     || url.pathname === '/api/ops-commissions'
     || url.pathname === '/api/ops-customers'
     || url.pathname === '/api/ops-config'
+    || url.pathname === '/api/ops-comments'
   ) maxBytes = 65_536;
   if (cl > maxBytes) {
     return jsonResponse({ ok: false, error: 'PAYLOAD_TOO_LARGE', maxBytes }, 413, corsHeaders);

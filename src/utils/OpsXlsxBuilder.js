@@ -72,20 +72,38 @@ function sanitizeSheetName(name, fallbackIdx) {
   return cleaned || `Sheet${fallbackIdx}`;
 }
 
-function buildWorksheetXml(columns, rows) {
+function buildWorksheetXml(columns, rows, summaryTopRow = null) {
   const xmlRows = [];
+  let nextRowNum = 1;
+
+  // Optional Row 1: Summary top row (e.g. Monthly "Đơn của tôi" full-month Totals)
+  if (summaryTopRow && typeof summaryTopRow === 'object') {
+    const sumCells = columns.map((col, cIdx) => {
+      const ref = `${colIndexToLetter(cIdx)}${nextRowNum}`;
+      const rawVal = summaryTopRow[col.key];
+      if (col.type === 'number' && rawVal !== null && rawVal !== undefined && rawVal !== '' && Number.isFinite(Number(rawVal))) {
+        return `<c r="${ref}" s="2"><v>${Number(rawVal)}</v></c>`;
+      }
+      const safeStr = xmlEscape(sanitizeXlsxFormulaString(rawVal ?? ''));
+      return `<c r="${ref}" t="inlineStr" s="1"><is><t>${safeStr}</t></is></c>`;
+    }).join('');
+    xmlRows.push(`<row r="${nextRowNum}">${sumCells}</row>`);
+    nextRowNum += 1;
+  }
 
   // Header row (style s="1" bold header)
+  const headerRowNum = nextRowNum;
   const hdrCells = columns.map((col, cIdx) => {
-    const ref = `${colIndexToLetter(cIdx)}1`;
+    const ref = `${colIndexToLetter(cIdx)}${headerRowNum}`;
     const val = xmlEscape(sanitizeXlsxFormulaString(col.header || col.key || ''));
     return `<c r="${ref}" t="inlineStr" s="1"><is><t>${val}</t></is></c>`;
   }).join('');
-  xmlRows.push(`<row r="1">${hdrCells}</row>`);
+  xmlRows.push(`<row r="${headerRowNum}">${hdrCells}</row>`);
+  nextRowNum += 1;
 
   // Data rows
   rows.forEach((row, rIdx) => {
-    const rowNum = rIdx + 2;
+    const rowNum = nextRowNum + rIdx;
     const cells = columns.map((col, cIdx) => {
       const ref = `${colIndexToLetter(cIdx)}${rowNum}`;
       const rawVal = row && typeof row === 'object' ? row[col.key] : '';
@@ -190,25 +208,28 @@ function buildZipStore(entries) {
 /**
  * Filter sensitive columns by RBAC before building workbook sheets.
  */
-export function filterColumnsByRole(columns = [], { canViewFinancialColumns = false, canViewNet = false, canViewCommission = false } = {}) {
+export function filterColumnsByRole(columns = [], { canViewFinancialColumns = false, canViewNet = false, canViewCommission = false, canViewActualPaid = undefined } = {}) {
+  const allowActualPaid = canViewActualPaid === undefined ? canViewFinancialColumns : Boolean(canViewActualPaid);
   return (Array.isArray(columns) ? columns : []).filter((col) => {
     if (!col) return false;
     if (col.requiresFinance && !canViewFinancialColumns) return false;
     if (col.requiresNet && !canViewNet) return false;
     if (col.requiresCommission && !canViewCommission) return false;
+    if (col.requiresActualPaid && !allowActualPaid) return false;
     return true;
   });
 }
 
 /**
  * Build a valid multi-sheet .xlsx Uint8Array from sheet specs.
- * Each sheet: { name, columns: [{ key, header, type?: 'string'|'number', width?, requiresFinance?, requiresNet?, requiresCommission? }], rows: [...] }
+ * Each sheet: { name, columns: [{ key, header, type?: 'string'|'number', width?, requiresFinance?, requiresNet?, requiresCommission?, requiresActualPaid? }], rows: [...], summaryTopRow?: {...} }
  */
 export function buildOpsWorkbookXlsx({
   sheets = [],
   canViewFinancialColumns = false,
   canViewNet = false,
-  canViewCommission = false
+  canViewCommission = false,
+  canViewActualPaid = undefined
 } = {}) {
   const usedNames = new Set();
   const normalizedSheets = (Array.isArray(sheets) && sheets.length ? sheets : [{ name: 'BaoCao', columns: [{ key: 'note', header: 'Ghi chú' }], rows: [] }])
@@ -218,11 +239,12 @@ export function buildOpsWorkbookXlsx({
         baseName = `${baseName.slice(0, 28)}_${idx + 1}`;
       }
       usedNames.add(baseName.toLowerCase());
-      const cols = filterColumnsByRole(s.columns || [], { canViewFinancialColumns, canViewNet, canViewCommission });
+      const cols = filterColumnsByRole(s.columns || [], { canViewFinancialColumns, canViewNet, canViewCommission, canViewActualPaid });
       return {
         name: baseName,
         columns: cols.length ? cols : [{ key: 'info', header: 'Thông tin' }],
-        rows: Array.isArray(s.rows) ? s.rows : []
+        rows: Array.isArray(s.rows) ? s.rows : [],
+        summaryTopRow: s.summaryTopRow && typeof s.summaryTopRow === 'object' ? s.summaryTopRow : null
       };
     });
 
@@ -286,7 +308,7 @@ export function buildOpsWorkbookXlsx({
   normalizedSheets.forEach((s, i) => {
     entries.push({
       name: `xl/worksheets/sheet${i + 1}.xml`,
-      bytes: buildWorksheetXml(s.columns, s.rows)
+      bytes: buildWorksheetXml(s.columns, s.rows, s.summaryTopRow)
     });
   });
 

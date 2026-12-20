@@ -9,7 +9,7 @@
  * - Private UNC upload (<= 4MB image/PDF) + Blob proxy viewer + #HUY cancel request (Reply All keeping Founder)
  */
 import { mountDateRangePicker, diffCalendarNights } from '../../utils/DateRangePicker.js';
-import { resolveHotelRoomTypeOptions } from '../../utils/OpsClient.js';
+import { OPS_UI_EVENTS, resolveHotelRoomTypeOptions } from '../../utils/OpsClient.js';
 
 const OPS_SURCHARGE_CATALOG = Object.freeze([
   { id: 'sc_child', category: 'Trẻ em', label: 'Phụ thu trẻ em', defaultUnit: 'trẻ/đêm', keywords: 'tre em child kid be' },
@@ -50,6 +50,8 @@ function createDetailSvgIcon(doc, kind) {
   };
   if (kind === 'back') {
     addPath('M12.5 5l-5 5 5 5');
+  } else if (kind === 'comment') {
+    addPath('M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v6.5a1.5 1.5 0 0 1-1.5 1.5H9l-3.5 3v-3H5.5A1.5 1.5 0 0 1 4 12V5.5z');
   } else if (kind === 'more') {
     for (const cy of ['4.5', '10', '15.5']) {
       const dot = doc.createElementNS(ns, 'circle');
@@ -242,6 +244,16 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   let modalDrp = null;
   let editingReceivable = false;
   let cachedSuppliers = Array.isArray(ctx?.state?.suppliersCache) ? ctx.state.suppliersCache : [];
+  let commentsOpen = Boolean(params.openComments || params.commentId || params.comment);
+  let highlightCommentId = String(params.commentId || params.comment || '').trim();
+  let commentsList = [];
+  let commentsUnreadCount = 0;
+  let commentsLoading = false;
+  let commentsLoaded = false;
+  let commentsError = '';
+  let serverCanManageEditReq = false;
+  let commentsSlotRef = null;
+  let commentBadgeRef = null;
 
   const win = doc.defaultView || (typeof globalThis.window !== 'undefined' ? globalThis.window : null);
   const checkIsMobile = () => {
@@ -336,6 +348,351 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   function canViewFinance() {
     const a = ctx.actor || ctx.bootstrap?.actor || {};
     return Boolean(a.isSuperAdmin || a.isAccountant || a.isManager || a.canViewFinancialColumns);
+  }
+
+  function canSeeActualPaid() {
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    if (a.canSeeActualPaid === false) return false;
+    return Boolean(a.canSeeActualPaid === true || a.isSuperAdmin || a.isAccountant || a.isManager);
+  }
+
+  function canManageEditReqActor() {
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    if (serverCanManageEditReq) return true;
+    return Boolean(a.canResolveAccountingEditRequest === true && a.isStrictAccountant === true);
+  }
+
+  function dispatchOpsUiEvent(eventName, detail = {}) {
+    try {
+      if (win && typeof win.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') {
+        win.dispatchEvent(new win.CustomEvent(eventName, { detail }));
+      }
+    } catch (_) {}
+  }
+
+  function formatCommentTime(iso) {
+    const ms = Date.parse(String(iso || ''));
+    if (!Number.isFinite(ms)) return '';
+    const vn = new Date(ms + 7 * 3600_000);
+    const dd = String(vn.getUTCDate()).padStart(2, '0');
+    const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+    const hh = String(vn.getUTCHours()).padStart(2, '0');
+    const mi = String(vn.getUTCMinutes()).padStart(2, '0');
+    return `${dd}/${mm} ${hh}:${mi}`;
+  }
+
+  async function fetchComments({ markRead = false } = {}) {
+    if (!orderCode || !ctx.client || typeof ctx.client.listOrderComments !== 'function') return;
+    commentsLoading = true;
+    commentsError = '';
+    renderCommentsSlot();
+    try {
+      const res = await ctx.client.listOrderComments(orderCode);
+      if (destroyed) return;
+      commentsList = Array.isArray(res?.comments) ? res.comments : [];
+      commentsUnreadCount = Math.max(0, Number(res?.unreadCount) || 0);
+      serverCanManageEditReq = res?.canManageEditRequest === true;
+      commentsLoaded = true;
+      commentsLoading = false;
+      if (order && typeof res?.editRequestState === 'string') {
+        const prevSt = String(order.editRequestState || '').toLowerCase();
+        const nextSt = res.editRequestState.toLowerCase();
+        if (prevSt !== nextSt) {
+          order.editRequestState = nextSt;
+          renderAll();
+        }
+      }
+      if (markRead && typeof ctx.client.markOpsNotificationsRead === 'function') {
+        ctx.client.markOpsNotificationsRead({ orderCode }).then(() => {
+          if (!destroyed) {
+            commentsUnreadCount = 0;
+            updateCommentTriggerBadge();
+            dispatchOpsUiEvent(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, { orderCode });
+          }
+        }).catch(() => null);
+      }
+      updateCommentTriggerBadge();
+      renderCommentsSlot();
+    } catch (err) {
+      if (destroyed) return;
+      commentsLoading = false;
+      commentsError = err?.message || 'Không thể tải bình luận nội bộ.';
+      renderCommentsSlot();
+    }
+  }
+
+  function updateCommentTriggerBadge() {
+    if (!commentBadgeRef) return;
+    commentBadgeRef.textContent = String(commentsUnreadCount || 0);
+    commentBadgeRef.hidden = !(commentsUnreadCount > 0);
+  }
+
+  function renderCommentsSlot() {
+    if (!commentsSlotRef || !order) return;
+    commentsSlotRef.innerHTML = '';
+    if (!commentsOpen) return;
+
+    const actor = ctx.actor || ctx.bootstrap?.actor || {};
+    const editState = String(order.editRequestState || '').toLowerCase();
+    const isStrictAcc = canManageEditReqActor();
+
+    const panel = doc.createElement('section');
+    panel.className = 'ops-comments-panel';
+    panel.setAttribute('data-ops-comments-panel', order.orderCode);
+
+    const pHead = doc.createElement('div');
+    pHead.className = 'ops-cmt-head';
+    const pHeadLeft = doc.createElement('div');
+    pHeadLeft.className = 'ops-cmt-head-left';
+    const pTitle = doc.createElement('h2');
+    pTitle.className = 'ops-cmt-title';
+    pTitle.textContent = `Bình luận nội bộ · ${order.orderCode}`;
+    pHeadLeft.appendChild(pTitle);
+
+    if (editState === 'open') {
+      const stPill = doc.createElement('span');
+      stPill.className = 'ops-edit-req-pill is-open';
+      stPill.textContent = 'Cần sửa';
+      pHeadLeft.appendChild(stPill);
+    } else if (editState === 'submitted_recheck') {
+      const stPill = doc.createElement('span');
+      stPill.className = 'ops-edit-req-pill is-recheck';
+      stPill.textContent = 'Chờ kiểm lại';
+      pHeadLeft.appendChild(stPill);
+    } else if (editState === 'resolved') {
+      const stPill = doc.createElement('span');
+      stPill.className = 'ops-edit-req-pill is-resolved';
+      stPill.textContent = 'Đã xử lý';
+      pHeadLeft.appendChild(stPill);
+    }
+
+    const pHeadRight = doc.createElement('div');
+    pHeadRight.className = 'ops-cmt-head-right';
+    const reloadCmtBtn = doc.createElement('button');
+    reloadCmtBtn.type = 'button';
+    reloadCmtBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+    reloadCmtBtn.textContent = 'Tải lại';
+    reloadCmtBtn.addEventListener('click', () => fetchComments({ markRead: true }));
+
+    const closeCmtBtn = doc.createElement('button');
+    closeCmtBtn.type = 'button';
+    closeCmtBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+    closeCmtBtn.textContent = 'Đóng';
+    closeCmtBtn.addEventListener('click', () => {
+      commentsOpen = false;
+      renderCommentsSlot();
+    });
+    pHeadRight.append(reloadCmtBtn, closeCmtBtn);
+    pHead.append(pHeadLeft, pHeadRight);
+    panel.appendChild(pHead);
+
+    if (order.isLocked === true) {
+      const lockNotice = doc.createElement('div');
+      lockNotice.className = 'ops-cmt-lock-note';
+      lockNotice.textContent = 'Đơn đã khóa sổ: vẫn trao đổi bình luận bình thường (dữ liệu đơn giữ chế độ chỉ đọc cho tới khi Kế toán mở khóa).';
+      panel.appendChild(lockNotice);
+    }
+
+    // Workflow actions bar (Cần sửa -> Đã sửa, nhờ kiểm lại -> Đã xử lý)
+    const wfBar = doc.createElement('div');
+    wfBar.className = 'ops-cmt-actions-bar';
+    const noteInp = doc.createElement('input');
+    noteInp.type = 'text';
+    noteInp.className = 'ops-input ops-cmt-note-input';
+    noteInp.placeholder = isStrictAcc
+      ? 'Ghi chú yêu cầu Cần sửa / xác nhận Đã xử lý (tùy chọn)...'
+      : 'Ghi chú nội dung đã sửa gửi Kế toán (tùy chọn)...';
+
+    const wfBtns = doc.createElement('div');
+    wfBtns.className = 'ops-cmt-wf-btns';
+
+    const runEditReqAction = async (targetState, triggerBtn) => {
+      if (!ctx.client || typeof ctx.client.updateEditRequestState !== 'function') return;
+      triggerBtn.disabled = true;
+      try {
+        const res = await ctx.client.updateEditRequestState({
+          orderCode: order.orderCode,
+          state: targetState,
+          note: noteInp.value.trim()
+        });
+        if (destroyed) return;
+        order.editRequestState = res?.editRequestState || targetState;
+        noteInp.value = '';
+        const msgMap = {
+          open: `Đã gắn trạng thái Cần sửa cho đơn ${order.orderCode}.`,
+          submitted_recheck: `Đã gửi "Đã sửa, nhờ kiểm lại" tới Kế toán.`,
+          resolved: `Đã xác nhận Đã xử lý cho đơn ${order.orderCode}.`
+        };
+        ctx.onToast(msgMap[targetState] || 'Đã cập nhật trạng thái yêu cầu sửa.', 'success');
+        dispatchOpsUiEvent(OPS_UI_EVENTS.COMMENTS_UPDATED, {
+          orderCode: order.orderCode,
+          editRequestState: order.editRequestState
+        });
+        dispatchOpsUiEvent(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, { orderCode: order.orderCode });
+        renderAll();
+        await fetchComments({ markRead: true });
+      } catch (err) {
+        ctx.onToast(err?.message || 'Không thể cập nhật trạng thái Cần sửa.', 'error');
+        triggerBtn.disabled = false;
+      }
+    };
+
+    if (isStrictAcc) {
+      if (editState !== 'open') {
+        const openBtn = doc.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'ops-btn ops-btn-amber ops-btn-sm';
+        openBtn.setAttribute('data-edit-req-action', 'open');
+        openBtn.textContent = editState === 'submitted_recheck' ? 'Trả lại Cần sửa' : 'Đánh dấu Cần sửa';
+        openBtn.addEventListener('click', () => runEditReqAction('open', openBtn));
+        wfBtns.appendChild(openBtn);
+      }
+      if (editState === 'open' || editState === 'submitted_recheck') {
+        const resBtn = doc.createElement('button');
+        resBtn.type = 'button';
+        resBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+        resBtn.setAttribute('data-edit-req-action', 'resolved');
+        resBtn.textContent = 'Đã xử lý';
+        resBtn.addEventListener('click', () => runEditReqAction('resolved', resBtn));
+        wfBtns.appendChild(resBtn);
+      }
+    } else if (editState === 'open') {
+      const recheckBtn = doc.createElement('button');
+      recheckBtn.type = 'button';
+      recheckBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      recheckBtn.setAttribute('data-edit-req-action', 'submitted_recheck');
+      recheckBtn.textContent = 'Đã sửa, nhờ kiểm lại';
+      recheckBtn.addEventListener('click', () => runEditReqAction('submitted_recheck', recheckBtn));
+      wfBtns.appendChild(recheckBtn);
+    }
+
+    if (wfBtns.childNodes.length > 0) {
+      wfBar.append(noteInp, wfBtns);
+      panel.appendChild(wfBar);
+    } else if (!isStrictAcc && (editState === 'open' || editState === 'submitted_recheck')) {
+      const hint = doc.createElement('div');
+      hint.className = 'ops-cmt-role-hint';
+      hint.textContent = editState === 'submitted_recheck'
+        ? 'Đã báo Kế toán kiểm lại — chỉ Kế toán mới được bấm Đã xử lý.'
+        : 'Chỉ Kế toán mới được bấm Đã xử lý cho yêu cầu nghiệp vụ kế toán.';
+      panel.appendChild(hint);
+    } else if (!isStrictAcc && (actor.isFounderViewer || actor.isManager || actor.isOperator)) {
+      const hint = doc.createElement('div');
+      hint.className = 'ops-cmt-role-hint';
+      hint.textContent = 'Bạn có thể xem và trao đổi góp ý trên đơn; việc mở/đóng Cần sửa nghiệp vụ kế toán do Kế toán thực hiện.';
+      panel.appendChild(hint);
+    }
+
+    // Comments feed
+    const feed = doc.createElement('div');
+    feed.className = 'ops-cmt-list';
+
+    if (commentsLoading && !commentsLoaded) {
+      const ld = doc.createElement('div');
+      ld.className = 'ops-cmt-empty';
+      ld.textContent = 'Đang tải danh sách bình luận...';
+      feed.appendChild(ld);
+    } else if (commentsError) {
+      const er = doc.createElement('div');
+      er.className = 'ops-alert ops-alert-red';
+      er.textContent = commentsError;
+      feed.appendChild(er);
+    } else if (commentsList.length === 0) {
+      const emp = doc.createElement('div');
+      emp.className = 'ops-cmt-empty';
+      emp.textContent = 'Chưa có bình luận nội bộ nào trên đơn này.';
+      feed.appendChild(emp);
+    } else {
+      let highlightedEl = null;
+      for (const cmt of commentsList) {
+        const cType = String(cmt.commentType || 'user_comment');
+        const isHi = Boolean(highlightCommentId && cmt.commentId === highlightCommentId);
+        const itemEl = doc.createElement('div');
+        itemEl.className = `ops-cmt-item is-${cType.replace(/_/g, '-')}${isHi ? ' is-highlighted' : ''}`;
+        itemEl.setAttribute('data-comment-id', cmt.commentId || '');
+
+        const meta = doc.createElement('div');
+        meta.className = 'ops-cmt-meta';
+        const authorEl = doc.createElement('strong');
+        authorEl.className = 'ops-cmt-author';
+        authorEl.textContent = cType === 'system_diff'
+          ? 'Tự động cập nhật'
+          : (cmt.authorName || cmt.authorEmail || 'Nhân sự');
+        meta.appendChild(authorEl);
+
+        if (cmt.commentId) {
+          const idTag = doc.createElement('span');
+          idTag.className = 'ops-cmt-id';
+          idTag.textContent = cmt.commentId;
+          meta.appendChild(idTag);
+        }
+        const timeEl = doc.createElement('span');
+        timeEl.className = 'ops-cmt-time';
+        timeEl.textContent = formatCommentTime(cmt.createdAt);
+        meta.appendChild(timeEl);
+
+        const bodyEl = doc.createElement('div');
+        bodyEl.className = 'ops-cmt-body';
+        bodyEl.textContent = String(cmt.body || '');
+
+        itemEl.append(meta, bodyEl);
+        feed.appendChild(itemEl);
+        if (isHi) highlightedEl = itemEl;
+      }
+      if (highlightedEl && typeof highlightedEl.scrollIntoView === 'function') {
+        try { highlightedEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
+      }
+    }
+    panel.appendChild(feed);
+
+    // Composer (ALWAYS enabled even when order.isLocked === true)
+    const composer = doc.createElement('div');
+    composer.className = 'ops-cmt-composer';
+    const ta = doc.createElement('textarea');
+    ta.className = 'ops-input ops-cmt-textarea';
+    ta.rows = 2;
+    ta.placeholder = 'Nhập bình luận trao đổi nội bộ (chỉ thông báo Web, không gửi email ra ngoài)...';
+    ta.setAttribute('aria-label', 'Nội dung bình luận nội bộ');
+
+    const sendBtn = doc.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'ops-btn ops-btn-primary ops-btn-sm ops-cmt-send-btn';
+    sendBtn.setAttribute('data-action', 'send-comment');
+    sendBtn.textContent = 'Gửi bình luận';
+    sendBtn.addEventListener('click', async () => {
+      const txt = ta.value.trim();
+      if (!txt) {
+        ctx.onToast('Vui lòng nhập nội dung bình luận.', 'warn');
+        ta.focus();
+        return;
+      }
+      if (!ctx.client || typeof ctx.client.addOrderComment !== 'function') return;
+      sendBtn.disabled = true;
+      try {
+        const res = await ctx.client.addOrderComment({ orderCode: order.orderCode, body: txt });
+        if (destroyed) return;
+        ta.value = '';
+        if (res?.comment) {
+          highlightCommentId = res.comment.commentId || '';
+          commentsList = [...commentsList, res.comment];
+        }
+        ctx.onToast('Đã gửi bình luận nội bộ.', 'success');
+        dispatchOpsUiEvent(OPS_UI_EVENTS.COMMENTS_UPDATED, {
+          orderCode: order.orderCode,
+          commentId: res?.comment?.commentId || '',
+          editRequestState: order.editRequestState || ''
+        });
+        dispatchOpsUiEvent(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, { orderCode: order.orderCode });
+        renderCommentsSlot();
+      } catch (err) {
+        ctx.onToast(err?.message || 'Không thể gửi bình luận.', 'error');
+        sendBtn.disabled = false;
+      }
+    });
+
+    composer.append(ta, sendBtn);
+    panel.appendChild(composer);
+    commentsSlotRef.appendChild(panel);
   }
 
   function canDeleteOrderActor() {
@@ -438,7 +795,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           actualReceived: Number(order.actualReceived) || 0,
           remainingReceivable: Math.max(0, calc.totalReceivable - (Number(order.actualReceived) || 0)),
           totalPayable: calc.totalNet,
-          actualPaid: Number(order.actualPaid) || 0,
+          ...(canSeeActualPaid() && order.actualPaid !== undefined ? { actualPaid: Number(order.actualPaid) || 0 } : {}),
           isLocked
         });
       });
@@ -464,6 +821,46 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     h1.textContent = `Chi tiết đơn · ${order.orderCode}`;
     titleRow.appendChild(h1);
 
+    // Issue #5: Comments button (inline SVG) + unread badge right next to orderCode
+    const cmtBtn = doc.createElement('button');
+    cmtBtn.type = 'button';
+    cmtBtn.className = `ops-comment-trigger-btn${commentsOpen ? ' is-open' : ''}`;
+    cmtBtn.setAttribute('data-action', 'toggle-comments');
+    cmtBtn.setAttribute('aria-expanded', commentsOpen ? 'true' : 'false');
+    cmtBtn.appendChild(createDetailSvgIcon(doc, 'comment'));
+    cmtBtn.appendChild(doc.createTextNode('Bình luận'));
+    const cmtBadge = doc.createElement('span');
+    cmtBadge.className = 'ops-comment-badge';
+    cmtBadge.textContent = String(commentsUnreadCount || 0);
+    cmtBadge.hidden = !(commentsUnreadCount > 0);
+    commentBadgeRef = cmtBadge;
+    cmtBtn.appendChild(cmtBadge);
+    cmtBtn.addEventListener('click', () => {
+      commentsOpen = !commentsOpen;
+      cmtBtn.classList.toggle('is-open', commentsOpen);
+      cmtBtn.setAttribute('aria-expanded', commentsOpen ? 'true' : 'false');
+      renderCommentsSlot();
+      if (commentsOpen) {
+        fetchComments({ markRead: true });
+      }
+    });
+    titleRow.appendChild(cmtBtn);
+
+    const editReqSt = String(order.editRequestState || '').toLowerCase();
+    if (editReqSt === 'open') {
+      const reqPill = doc.createElement('span');
+      reqPill.className = 'ops-edit-req-pill is-open';
+      reqPill.setAttribute('data-edit-req', 'open');
+      reqPill.textContent = 'Cần sửa';
+      titleRow.appendChild(reqPill);
+    } else if (editReqSt === 'submitted_recheck') {
+      const reqPill = doc.createElement('span');
+      reqPill.className = 'ops-edit-req-pill is-recheck';
+      reqPill.setAttribute('data-edit-req', 'submitted_recheck');
+      reqPill.textContent = 'Chờ kiểm lại';
+      titleRow.appendChild(reqPill);
+    }
+
     if (isLocked) {
       const lockBadge = doc.createElement('span');
       lockBadge.className = 'ops-lock-badge';
@@ -484,6 +881,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     header.append(topBar, titleRow, subtitle);
     wrap.appendChild(header);
+
+    // Issue #5: Comments Drawer/Panel slot immediately under header
+    const commentsSlot = doc.createElement('div');
+    commentsSlot.className = 'ops-comments-slot';
+    commentsSlotRef = commentsSlot;
+    wrap.appendChild(commentsSlot);
+    renderCommentsSlot();
 
     // 2. KPI Panel (3 cards matching Img 03 & 04)
     const kpiPanel = doc.createElement('div');
@@ -546,6 +950,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           editingReceivable = false;
           ctx.onToast('Đã cập nhật Tổng thu.', 'success');
           renderAll();
+          fetchComments({ markRead: commentsOpen });
         } catch (err) {
           ctx.onToast(err?.message || 'Không thể cập nhật Tổng thu.', 'error');
           recSave.disabled = false;
@@ -2303,6 +2708,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       uncAlerts = Array.isArray(res?.uncAlerts) ? res.uncAlerts : [];
       if (!order) throw new Error('Không tìm thấy dữ liệu đơn hàng.');
       renderAll();
+      fetchComments({ markRead: commentsOpen });
     } catch (err) {
       if (destroyed) return;
       wrap.innerHTML = '';

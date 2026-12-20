@@ -31,6 +31,47 @@ const RETAIL_SERVICE_TYPES = [
 ];
 
 const MANUAL_ROOM_OPTION_VAL = '__manual__';
+const MANDATORY_COMPANY_CC = Object.freeze([
+  'founder@timestravel.vn',
+  'agm.timestravel@gmail.com',
+  'dieuhanh.timestravel@gmail.com'
+]);
+
+function foldSimpleVi(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+}
+
+function isSupplierEmailVerified(s) {
+  if (!s || typeof s !== 'object') return false;
+  const email = String(s.bookingEmail || '').trim().toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return false;
+  const rawStatus = String(s.emailVerifiedStatus || s.emailStatus || '').trim();
+  if (rawStatus) {
+    const f = foldSimpleVi(rawStatus);
+    return f === 'da xac minh' || f === 'verified';
+  }
+  return s.emailVerified === true;
+}
+
+function parseQuickSupplierCc(raw, primaryTo = '') {
+  const toNorm = String(primaryTo || '').trim().toLowerCase();
+  const seen = new Set();
+  const out = [];
+  for (const part of String(raw || '').split(/[;,]/)) {
+    const clean = part.trim().toLowerCase();
+    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) continue;
+    if (toNorm && clean === toNorm) continue;
+    if (MANDATORY_COMPANY_CC.includes(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
 
 function ensureCommitStylesheet(doc) {
   const head = doc?.head || doc?.getElementsByTagName?.('head')?.[0];
@@ -113,7 +154,9 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     supplierName: String(params.supplierName || ''),
     selectedSupplier: params.supplier || null,
     verifiedSupplierEmail: String(params.verifiedSupplierEmail || ''),
+    verifiedSupplierCc: Array.isArray(params.verifiedSupplierCc) ? params.verifiedSupplierCc : [],
     bookingEmail: String(params.bookingEmail || params.verifiedSupplierEmail || ''),
+    supplierCcText: String(params.supplierCcText || ''),
     checkIn: String(params.checkIn || todayIsoPlus(3)),
     checkOut: String(params.checkOut || todayIsoPlus(5)),
     roomName: String(params.roomName || ''),
@@ -725,18 +768,29 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   qtyField.append(qtyLabel, qtyTrigger);
   roomQtyRow.append(roomField, qtyField);
 
-  // 5. Email nha cung cap
+  // 5. Email nha cung cap + CC phia NCC + "Dung email lan truoc" (Issue #1)
   const emailField = doc.createElement('div');
   emailField.className = 'ops-field';
+  const emailLabelRow = doc.createElement('div');
+  emailLabelRow.className = 'ops-room-label-row';
   const emailLabel = doc.createElement('label');
   emailLabel.className = 'ops-label';
   const emailLabelText = doc.createElement('span');
-  emailLabelText.textContent = 'Email nhà cung cấp';
+  emailLabelText.textContent = 'Email nhà cung cấp (To)';
   const emailStatusTag = doc.createElement('span');
   emailStatusTag.style.fontSize = '11.5px';
   emailStatusTag.style.fontWeight = '600';
   emailStatusTag.style.color = '#6B7280';
+  emailStatusTag.style.marginLeft = '6px';
   emailLabel.append(emailLabelText, emailStatusTag);
+
+  const useLastRecipientBtn = doc.createElement('button');
+  useLastRecipientBtn.type = 'button';
+  useLastRecipientBtn.className = 'ops-room-mode-btn';
+  useLastRecipientBtn.setAttribute('data-quick-action', 'use-last-recipient');
+  useLastRecipientBtn.textContent = 'Dùng email lần trước';
+  useLastRecipientBtn.hidden = !state.supplierCode;
+  emailLabelRow.append(emailLabel, useLastRecipientBtn);
 
   const emailInput = doc.createElement('input');
   emailInput.type = 'email';
@@ -750,12 +804,121 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     resetSubmissionKey();
   });
 
+  const supplierCcInput = doc.createElement('input');
+  supplierCcInput.type = 'text';
+  supplierCcInput.className = 'ops-input';
+  supplierCcInput.setAttribute('data-field', 'supplierCc');
+  supplierCcInput.style.marginTop = '6px';
+  supplierCcInput.placeholder = 'CC phía NCC (tùy chọn, ngăn cách dấu ;) — luôn giữ CC bắt buộc công ty';
+  supplierCcInput.value = state.supplierCcText;
+  supplierCcInput.addEventListener('input', () => {
+    state.supplierCcText = supplierCcInput.value;
+    resetSubmissionKey();
+  });
+
   const emailHint = doc.createElement('p');
   emailHint.className = 'ops-help';
   emailHint.hidden = true;
-  emailField.append(emailLabel, emailInput, emailHint);
+
+  // Pilot simulation strip (Issue #1: Mô phỏng gửi thành công / lỗi trên Pilot — 0 gửi Gmail thật)
+  const isPilotEnv = String(ctx?.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase() !== 'live';
+  const quickPilotSimRow = doc.createElement('div');
+  quickPilotSimRow.setAttribute('data-quick-pilot-sim', 'true');
+  quickPilotSimRow.style.display = 'flex';
+  quickPilotSimRow.style.flexWrap = 'wrap';
+  quickPilotSimRow.style.gap = '6px';
+  quickPilotSimRow.style.marginTop = '6px';
+  quickPilotSimRow.hidden = !(isPilotEnv && state.supplierCode);
+
+  const quickSimOkBtn = doc.createElement('button');
+  quickSimOkBtn.type = 'button';
+  quickSimOkBtn.className = 'ops-room-mode-btn';
+  quickSimOkBtn.setAttribute('data-quick-action', 'simulate-pilot-success');
+  quickSimOkBtn.textContent = 'Mô phỏng gửi thành công';
+
+  const quickSimErrBtn = doc.createElement('button');
+  quickSimErrBtn.type = 'button';
+  quickSimErrBtn.className = 'ops-room-mode-btn';
+  quickSimErrBtn.setAttribute('data-quick-action', 'simulate-pilot-error');
+  quickSimErrBtn.textContent = 'Mô phỏng gửi lỗi';
+
+  quickPilotSimRow.append(quickSimOkBtn, quickSimErrBtn);
+  emailField.append(emailLabelRow, emailInput, supplierCcInput, emailHint, quickPilotSimRow);
+
+  function syncQuickEmailActionsVisibility() {
+    useLastRecipientBtn.hidden = !state.supplierCode;
+    quickPilotSimRow.hidden = !(isPilotEnv && state.supplierCode);
+  }
+
+  useLastRecipientBtn.addEventListener('click', async () => {
+    if (!state.supplierCode || typeof ctx?.client?.getLastSenderRecipient !== 'function') return;
+    useLastRecipientBtn.disabled = true;
+    try {
+      const res = await ctx.client.getLastSenderRecipient(state.supplierCode);
+      if (destroyed) return;
+      if (!res?.found || !res?.recipient?.to) {
+        if (typeof ctx.onToast === 'function') {
+          ctx.onToast(`Chưa có lịch sử gửi thành công trước đó cho ${state.supplierCode}.`, 'warn');
+        }
+        return;
+      }
+      state.bookingEmail = res.recipient.to;
+      emailInput.value = res.recipient.to;
+      state.supplierCcText = Array.isArray(res.recipient.supplierCc) ? res.recipient.supplierCc.join('; ') : '';
+      supplierCcInput.value = state.supplierCcText;
+      updateEmailHint();
+      resetSubmissionKey();
+      if (typeof ctx.onToast === 'function') {
+        ctx.onToast('Đã điền email & CC phía NCC từ lần gửi thành công gần nhất của bạn (giữ nguyên CC công ty).', 'success');
+      }
+    } catch (err) {
+      if (!destroyed && typeof ctx.onToast === 'function') {
+        ctx.onToast(err?.message || 'Không thể tải email lần trước.', 'error');
+      }
+    } finally {
+      if (!destroyed) useLastRecipientBtn.disabled = false;
+    }
+  });
+
+  async function runQuickPilotSim(outcome) {
+    if (!state.supplierCode || typeof ctx?.client?.simulatePilotEmailSend !== 'function') return;
+    const to = emailInput.value.trim().toLowerCase();
+    if (outcome === 'success' && (!to || !to.includes('@'))) {
+      if (typeof ctx.onToast === 'function') ctx.onToast('Vui lòng nhập email người nhận hợp lệ để mô phỏng gửi thành công.', 'warn');
+      emailInput.focus();
+      return;
+    }
+    const supplierCc = parseQuickSupplierCc(supplierCcInput.value, to);
+    quickSimOkBtn.disabled = true;
+    quickSimErrBtn.disabled = true;
+    try {
+      const res = await ctx.client.simulatePilotEmailSend({
+        supplierCode: state.supplierCode,
+        to,
+        supplierCc,
+        cc: [...MANDATORY_COMPANY_CC, ...supplierCc],
+        outcome
+      });
+      if (!destroyed && typeof ctx.onToast === 'function') {
+        ctx.onToast(res?.message || (outcome === 'success' ? 'Mô phỏng gửi thành công (Pilot).' : 'Mô phỏng gửi lỗi (Pilot).'), outcome === 'success' ? 'success' : 'warn');
+      }
+    } catch (err) {
+      if (!destroyed && typeof ctx.onToast === 'function') {
+        ctx.onToast(err?.message || 'Không thể chạy mô phỏng Pilot.', 'error');
+      }
+    } finally {
+      if (!destroyed) {
+        quickSimOkBtn.disabled = false;
+        quickSimErrBtn.disabled = false;
+      }
+    }
+  }
+
+  quickSimOkBtn.addEventListener('click', () => runQuickPilotSim('success'));
+  quickSimErrBtn.addEventListener('click', () => runQuickPilotSim('error'));
 
   function updateEmailHint() {
+    syncQuickEmailActionsVisibility();
     if (state.verifiedSupplierEmail && state.bookingEmail.toLowerCase() === state.verifiedSupplierEmail.toLowerCase()) {
       emailStatusTag.textContent = 'Đã xác minh';
       emailStatusTag.style.color = '#047857';
@@ -1158,7 +1321,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       t.textContent = s.supplierName || s.name || s.supplierCode || '';
       const m = doc.createElement('span');
       m.className = 'ops-combo-meta';
-      const verified = s.emailVerified === true && Boolean(s.bookingEmail);
+      const verified = isSupplierEmailVerified(s);
       const emailTag = verified ? `Email đã xác minh: ${s.bookingEmail}` : 'Chưa có email xác minh (để trống cho Sales nhập tay)';
       m.textContent = `${s.supplierCode || 'Chưa có mã'} · ${emailTag}`;
       btn.append(t, m);
@@ -1174,15 +1337,23 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         state.manualRoomMode = false;
         supInput.value = state.supplierName;
 
-        // Strictly auto-fill ONLY verified email; leave blank when unverified/missing
-        if (s.emailVerified === true && s.bookingEmail) {
+        // Strictly auto-fill ONLY verified email & CC when supplierCode matches + 'Đã xác minh' + valid bookingEmail
+        if (isSupplierEmailVerified(s)) {
           state.verifiedSupplierEmail = String(s.bookingEmail).trim().toLowerCase();
           state.bookingEmail = state.verifiedSupplierEmail;
+          state.verifiedSupplierCc = parseQuickSupplierCc(
+            Array.isArray(s.bookingCcEmails) ? s.bookingCcEmails.join(';') : '',
+            state.verifiedSupplierEmail
+          );
+          state.supplierCcText = state.verifiedSupplierCc.join('; ');
         } else {
           state.verifiedSupplierEmail = '';
           state.bookingEmail = '';
+          state.verifiedSupplierCc = [];
+          state.supplierCcText = '';
         }
         emailInput.value = state.bookingEmail;
+        supplierCcInput.value = state.supplierCcText;
         updateEmailHint();
         refreshRoomTypePicker(s, { clearStale: true || hotelChanged });
         supDropdown.hidden = true;
@@ -1209,6 +1380,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     state.supplierFacilityId = '';
     state.selectedSupplier = null;
     state.verifiedSupplierEmail = '';
+    state.verifiedSupplierCc = [];
     state.manualRoomMode = false;
     updateEmailHint();
     refreshRoomTypePicker({ supplierName: typed }, { clearStale: hotelChanged });
@@ -1256,6 +1428,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     const bookingEmailOverride = manualEmail && manualEmail !== state.verifiedSupplierEmail.toLowerCase()
       ? manualEmail
       : '';
+    const supplierCc = parseQuickSupplierCc(supplierCcInput.value, manualEmail || state.verifiedSupplierEmail);
 
     const fp = computeFormFingerprint();
     if (!activeIdempotencyKey || activeFingerprint !== fp) {
@@ -1301,6 +1474,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         routeLabel: state.orderType === 'TOUR_GROUP' ? state.routeLabel : '',
         verifiedSupplierEmail: state.verifiedSupplierEmail,
         bookingEmailOverride,
+        bookingCcOverride: supplierCc,
+        supplierCc,
         supplierNote: state.supplierNote.trim(),
         roomLines: state.serviceType === 'hotel'
           ? [{
