@@ -1,18 +1,34 @@
 /**
- * Times Travel CTV v6.8.2 — Read-Only Cash Voucher Print / PDF Builder (src/views/ops/OpsVoucherPdf.js)
- * Renders A5/A4 formal Vietnamese accounting vouchers for PT (Phieu thu), PC (Phieu chi), ADJ (Phieu dieu chinh/dao).
- * Strictly 100% READ-ONLY: zero fetch/API mutations, zero external CDN, zero Emoji Unicode.
+ * Times Travel CTV v6.8.6 — Read-Only Cash Voucher Print / PDF Builder (src/views/ops/OpsVoucherPdf.js)
+ * Renders A4 portrait (default) / A5 formal Vietnamese accounting vouchers for PT (Phieu thu), PC (Phieu chi), ADJ (Phieu dieu chinh/dao).
+ * Strictly 100% READ-ONLY: zero network calls, zero state mutations, zero external CDN, zero Emoji Unicode.
+ * Customer receipt (PT) NEVER exposes internal notes (v.note), NET, profit, actualPaid, or commission.
  */
 
 const DEFAULT_BRAND = Object.freeze({
   companyName: 'CÔNG TY TNHH THƯƠNG MẠI VÀ DỊCH VỤ DU LỊCH TIMES TRAVEL',
   shortName: 'TIMES TRAVEL',
-  address: 'Hệ thống điều hành Khu làm việc nội bộ · Times Travel',
+  address: 'Hà Nội · Đà Nẵng · Phú Thọ · Hệ thống Times Travel',
   taxCode: '',
-  hotline: '',
+  hotline: '0348.191.188',
   email: 'ketoan@timestravel.vn',
+  website: 'https://ctv.timestravel.vn',
   logoUrl: ''
 });
+
+const DEFAULT_VAT_DISCLAIMER = 'Phiếu thu này chỉ có giá trị xác nhận Times Travel đã nhận khoản thanh toán của Quý khách, không có giá trị thay thế hóa đơn GTGT (VAT).';
+
+function buildTimesTravelInlineLogoSvg(shortName = 'TIMES TRAVEL') {
+  const safeShort = escapeHtml(shortName || 'TIMES TRAVEL');
+  return `<svg class="tt-vpdf-logo-svg" viewBox="0 0 184 48" width="146" height="38" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${safeShort}">
+    <rect x="0" y="0" width="44" height="44" rx="10" fill="#A3164B"/>
+    <circle cx="22" cy="22" r="13" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+    <path d="M12 22h20M22 9c3.8 3.6 5.5 8 5.5 13s-1.7 9.4-5.5 13c-3.8-3.6-5.5-8-5.5-13s1.7-9.4 5.5-13z" fill="none" stroke="#FFFFFF" stroke-width="1.6"/>
+    <path d="M14 16h16M14 28h16" stroke="#FBCFE8" stroke-width="1.2"/>
+    <text x="54" y="21" font-family="system-ui, -apple-system, Segoe UI, Arial, sans-serif" font-size="14" font-weight="900" letter-spacing="0.8" fill="#A3164B">TIMES TRAVEL</text>
+    <text x="54" y="36" font-family="system-ui, -apple-system, Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.2" fill="#4B5563">PHIẾU XÁC NHẬN</text>
+  </svg>`;
+}
 
 const VOUCHER_META = Object.freeze({
   PT: {
@@ -176,7 +192,8 @@ function parseVoucherDateParts(rawDate) {
 
 function normalizeVoucherInput(raw) {
   const payload = raw && typeof raw === 'object' ? raw : {};
-  const v = payload.voucher && typeof payload.voucher === 'object' ? payload.voucher : payload;
+  const receipt = payload.receipt && typeof payload.receipt === 'object' ? payload.receipt : null;
+  const v = receipt || (payload.voucher && typeof payload.voucher === 'object' ? payload.voucher : payload);
   const order = payload.order && typeof payload.order === 'object' ? payload.order : {};
   const rawType = String(v.voucherType || v.type || 'PT').trim().toUpperCase();
   const voucherType = rawType === 'PC' || rawType === 'PAYMENT'
@@ -189,9 +206,9 @@ function normalizeVoucherInput(raw) {
   const amount = Number.isFinite(rawAmount) ? Math.round(rawAmount) : 0;
 
   const counterpartyName = String(
-    v.partyName
+    v.payerName
+      || v.partyName
       || v.counterpartyName
-      || v.payerName
       || v.receiverName
       || v.payeeName
       || (voucherType === 'PT' ? order.guestRepName : order.primaryServiceName)
@@ -203,16 +220,46 @@ function normalizeVoucherInput(raw) {
     v.counterpartyAddress || v.address || v.counterpartyPhone || order.guestPhone || ''
   ).trim();
 
-  const reason = String(v.reason || v.description || v.note || '').trim();
-  const orderCode = String(v.orderCode || order.orderCode || '').trim();
+  const orderCode = String(v.orderCode || order.orderCode || '').trim().toUpperCase();
+  // STRICTLY NEVER fall back to internal v.note / v.internalNote / v.reconcileNote!
+  const reason = voucherType === 'PT'
+    ? String(v.reason || (orderCode ? `Thanh toán cho đơn hàng ${orderCode}` : 'Thanh toán dịch vụ du lịch')).trim()
+    : String(v.reason || v.description || '').trim();
+
   const voucherNo = String(v.voucherNo || v.id || 'CHƯA CẤP SỐ').trim();
-  const voucherDate = v.voucherDate || v.issuedAt || v.createdAt || new Date().toISOString().slice(0, 10);
+  const voucherDate = v.receiptDate || v.voucherDate || v.txDate || v.issuedAt || v.createdAt || new Date().toISOString().slice(0, 10);
   const paymentMethod = String(v.paymentMethod || v.fundName || '').trim();
   const bankAccount = String(v.bankAccount || '').trim();
   const refVoucherNo = String(v.refVoucherNo || v.txRef || v.attachedDocs || '').trim();
   const accountingImpact = String(v.accountingImpact || 'CASH_ONLY').trim().toUpperCase();
-  const createdByName = String(v.createdByName || v.createdBy || '').trim();
+  const createdByName = String(v.issuedByName || v.createdByName || v.createdBy || 'Bộ phận Kế toán').trim();
   const dataEnv = String(v.dataEnv || payload.dataEnv || '').trim().toLowerCase();
+
+  // Historical snapshot remainingReceivableAfter for PT (fallback to order.remainingReceivable for legacy pre-v6.8.6 PT)
+  const hasSnapshotRemaining = v.remainingReceivableAfter !== undefined
+    && v.remainingReceivableAfter !== null
+    && v.remainingReceivableAfter !== '';
+  let remainingReceivableAfter = null;
+  if (hasSnapshotRemaining && Number.isFinite(Number(v.remainingReceivableAfter))) {
+    remainingReceivableAfter = Math.max(0, Math.round(Number(v.remainingReceivableAfter)));
+  } else if (voucherType === 'PT' && order && (order.remainingReceivable !== undefined || order.totalReceivable !== undefined)) {
+    const fallbackVal = order.remainingReceivable !== undefined
+      ? Number(order.remainingReceivable)
+      : Math.max(0, (Number(order.totalReceivable) || 0) - (Number(order.actualReceived) || 0));
+    if (Number.isFinite(fallbackVal)) {
+      remainingReceivableAfter = Math.max(0, Math.round(fallbackVal));
+    }
+  }
+  const isSnapshotRemaining = v.isSnapshotRemaining === true || hasSnapshotRemaining;
+  const remainingLabel = String(
+    v.remainingLabel
+      || (isSnapshotRemaining ? 'Còn phải thu sau lần thu' : 'Còn phải thu hiện tại')
+  ).trim();
+  const amountInWords = String(v.amountInWords || '').trim();
+  const vatDisclaimer = String(v.vatDisclaimer || DEFAULT_VAT_DISCLAIMER).trim();
+  const payloadBrand = (v.brand && typeof v.brand === 'object')
+    ? v.brand
+    : ((payload.brand && typeof payload.brand === 'object') ? payload.brand : {});
 
   return {
     voucherType,
@@ -220,6 +267,7 @@ function normalizeVoucherInput(raw) {
     voucherDate,
     orderCode,
     amount,
+    amountInWords,
     counterpartyName,
     counterpartyAddress,
     reason,
@@ -229,16 +277,21 @@ function normalizeVoucherInput(raw) {
     accountingImpact,
     createdByName,
     dataEnv,
+    remainingReceivableAfter,
+    isSnapshotRemaining,
+    remainingLabel,
+    vatDisclaimer,
+    payloadBrand,
     guestRepName: String(order.guestRepName || '').trim(),
     primaryServiceName: String(order.primaryServiceName || '').trim()
   };
 }
 
 /**
- * Build standalone HTML document for printing or saving voucher as A5/A4 PDF.
- * Pure function — 0 side effects, 0 external CDN.
+ * Build standalone HTML document for printing or saving voucher as A4 portrait (default) or A5 PDF.
+ * Pure function — 0 side effects, 0 external CDN, 0 internal note/NET/profit leakage.
  */
-export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperSize = 'A5' } = {}) {
+export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperSize = 'A4' } = {}) {
   const v = normalizeVoucherInput(voucherData);
   const meta = VOUCHER_META[v.voucherType] || VOUCHER_META.PT;
   const apiProfile = voucherData?.companyProfile && typeof voucherData.companyProfile === 'object'
@@ -246,26 +299,30 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
     : {};
   const profileDefaults = {
     ...(apiProfile.displayName || apiProfile.name ? { companyName: apiProfile.displayName || apiProfile.name } : {}),
-    ...(apiProfile.shortName ? { shortName: apiProfile.shortName } : {})
+    ...(apiProfile.shortName ? { shortName: apiProfile.shortName } : {}),
+    ...(apiProfile.address ? { address: apiProfile.address } : {}),
+    ...(apiProfile.hotline ? { hotline: apiProfile.hotline } : {})
   };
   const brand = {
     ...DEFAULT_BRAND,
+    ...v.payloadBrand,
     ...profileDefaults,
     ...(brandConfig && typeof brandConfig === 'object' ? brandConfig : {})
   };
   const dateParts = parseVoucherDateParts(v.voucherDate);
-  const amountWords = numberToVietnameseWords(v.amount);
+  const amountWords = v.amountInWords || numberToVietnameseWords(v.amount);
   const formattedAmount = formatVnd(v.amount, { showPlus: v.voucherType === 'ADJ' });
-  const initialSize = String(paperSize || 'A5').toUpperCase() === 'A4' ? 'A4' : 'A5';
+  const initialSize = String(paperSize || 'A4').toUpperCase() === 'A5' ? 'A5' : 'A4';
 
-  const paymentDisplay = [v.paymentMethod, v.bankAccount].filter(Boolean).join(' · ') || 'Chuyển khoản / Tiền mặt';
+  const paymentDisplay = [v.paymentMethod, v.bankAccount].filter(Boolean).join(' · ') || 'Chuyển khoản ngân hàng';
   const pilotWatermark = v.dataEnv === 'pilot'
     ? '<div class="tt-vpdf-pilot-badge">BẢN THỬ NGHIỆM (PILOT)</div>'
     : '';
 
-  const logoHtml = brand.logoUrl
+  const hasSafeInlineLogoUrl = typeof brand.logoUrl === 'string' && brand.logoUrl.trim().startsWith('data:image/');
+  const logoHtml = hasSafeInlineLogoUrl
     ? `<img class="tt-vpdf-logo" src="${escapeHtml(brand.logoUrl)}" alt="${escapeHtml(brand.shortName)}">`
-    : `<div class="tt-vpdf-logo-mark">${escapeHtml(brand.shortName)}</div>`;
+    : buildTimesTravelInlineLogoSvg(brand.shortName);
 
   const impactRow = v.voucherType === 'ADJ'
     ? `<div class="tt-vpdf-row">
@@ -274,14 +331,14 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
        </div>`
     : '';
 
-  const refRow = v.refVoucherNo
+  const refRow = v.refVoucherNo && v.voucherType !== 'PT'
     ? `<div class="tt-vpdf-row">
          <span class="tt-vpdf-k">Kèm theo / Tham chiếu:</span>
          <span class="tt-vpdf-v">${escapeHtml(v.refVoucherNo)}</span>
        </div>`
     : '';
 
-  const extraOrderRow = v.primaryServiceName
+  const extraOrderRow = v.primaryServiceName && v.voucherType !== 'PT'
     ? `<div class="tt-vpdf-row">
          <span class="tt-vpdf-k">Dịch vụ / Đơn hàng:</span>
          <span class="tt-vpdf-v">${escapeHtml(v.orderCode ? `${v.orderCode} · ${v.primaryServiceName}` : v.primaryServiceName)}</span>
@@ -290,6 +347,17 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
          <span class="tt-vpdf-k">Mã đơn nội bộ:</span>
          <span class="tt-vpdf-v">${escapeHtml(v.orderCode || '—')}</span>
        </div>`;
+
+  const remainingHtml = v.voucherType === 'PT' && v.remainingReceivableAfter !== null
+    ? `<div class="tt-vpdf-remaining-row" data-remaining-snapshot="${v.isSnapshotRemaining ? 'true' : 'false'}">
+         <span class="tt-vpdf-remaining-lbl">${escapeHtml(v.isSnapshotRemaining ? 'Còn phải thu sau lần thu' : v.remainingLabel)}:</span>
+         <strong class="tt-vpdf-remaining-val">${escapeHtml(v.remainingReceivableAfter > 0 ? formatVnd(v.remainingReceivableAfter) : '0đ (Đã thanh toán đủ)')}</strong>
+       </div>`
+    : '';
+
+  const vatDisclaimerHtml = v.voucherType === 'PT'
+    ? `<div class="tt-vpdf-vat-disclaimer" data-vat-disclaimer="true">${escapeHtml(v.vatDisclaimer)}</div>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="vi">
@@ -411,8 +479,44 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
     }
     .tt-vpdf-logo {
       max-height: 42px;
-      max-width: 110px;
+      max-width: 120px;
       object-fit: contain;
+    }
+    .tt-vpdf-logo-svg {
+      display: block;
+      flex-shrink: 0;
+    }
+    .tt-vpdf-remaining-row {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed #F9A8D4;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+    .tt-vpdf-remaining-lbl {
+      font-weight: 700;
+      color: var(--vpdf-muted);
+    }
+    .tt-vpdf-remaining-val {
+      font-size: 15px;
+      font-weight: 800;
+      color: var(--vpdf-ink);
+      font-variant-numeric: tabular-nums;
+    }
+    .tt-vpdf-vat-disclaimer {
+      margin-top: 14px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: #F9FAFB;
+      border: 1px solid #D1D5DB;
+      color: #374151;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.45;
     }
     .tt-vpdf-logo-mark {
       background: var(--vpdf-brand);
@@ -585,8 +689,8 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
       color: var(--vpdf-muted);
     }
     @page {
-      size: A5 landscape;
-      margin: 8mm;
+      size: A4 portrait;
+      margin: 12mm;
     }
     @media print {
       body { background: #FFFFFF; padding: 0; }
@@ -606,8 +710,8 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
   <div class="tt-vpdf-toolbar">
     <span class="tt-vpdf-tb-title">Xem trước bản in · ${escapeHtml(v.voucherNo)}</span>
     <div class="tt-vpdf-tb-actions">
-      <button type="button" class="tt-vpdf-btn${initialSize === 'A5' ? ' is-active' : ''}" data-size="A5">Khổ A5 ngang</button>
       <button type="button" class="tt-vpdf-btn${initialSize === 'A4' ? ' is-active' : ''}" data-size="A4">Khổ A4 dọc</button>
+      <button type="button" class="tt-vpdf-btn${initialSize === 'A5' ? ' is-active' : ''}" data-size="A5">Khổ A5 ngang</button>
       <button type="button" class="tt-vpdf-btn is-primary" id="tt-vpdf-print-btn">In / Lưu PDF</button>
       <button type="button" class="tt-vpdf-btn" id="tt-vpdf-close-btn">Đóng</button>
     </div>
@@ -663,17 +767,18 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
           <span class="tt-vpdf-amount-val">${escapeHtml(formattedAmount)}</span>
         </div>
         <div class="tt-vpdf-amount-words">Bằng chữ: <strong>${escapeHtml(amountWords)}</strong></div>
+        ${remainingHtml}
       </div>
     </section>
 
     <section class="tt-vpdf-sigs">
       <div class="tt-vpdf-sig-box">
-        <div class="tt-vpdf-sig-role">Giám đốc</div>
+        <div class="tt-vpdf-sig-role">Xác nhận đơn vị</div>
         <div class="tt-vpdf-sig-hint">(Ký, họ tên, đóng dấu)</div>
         <div class="tt-vpdf-sig-name"></div>
       </div>
       <div class="tt-vpdf-sig-box">
-        <div class="tt-vpdf-sig-role">Kế toán trưởng</div>
+        <div class="tt-vpdf-sig-role">Kế toán</div>
         <div class="tt-vpdf-sig-hint">(Ký, họ tên)</div>
         <div class="tt-vpdf-sig-name"></div>
       </div>
@@ -688,6 +793,8 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
         <div class="tt-vpdf-sig-name">${escapeHtml(v.counterpartyName)}</div>
       </div>
     </section>
+
+    ${vatDisclaimerHtml}
 
     <footer class="tt-vpdf-footer">
       <span>Chứng từ xuất từ Khu làm việc Times Travel · Chỉ đọc</span>
@@ -706,7 +813,7 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
         sheet.classList.remove('size-A5', 'size-A4');
         sheet.classList.add('size-' + sz);
         pageStyle.textContent = sz === 'A4'
-          ? '@page { size: A4 portrait; margin: 10mm; }'
+          ? '@page { size: A4 portrait; margin: 12mm; }'
           : '@page { size: A5 landscape; margin: 8mm; }';
         for (var i = 0; i < sizeBtns.length; i++) {
           sizeBtns[i].classList.toggle('is-active', sizeBtns[i].getAttribute('data-size') === sz);
@@ -714,7 +821,7 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
       }
       for (var i = 0; i < sizeBtns.length; i++) {
         sizeBtns[i].addEventListener('click', function () {
-          applySize(this.getAttribute('data-size') || 'A5');
+          applySize(this.getAttribute('data-size') || 'A4');
         });
       }
       var pBtn = document.getElementById('tt-vpdf-print-btn');
@@ -731,7 +838,7 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
  * Open clean print / PDF save window for a PT / PC / ADJ voucher.
  * Strictly 100% READ-ONLY — never triggers any network or state mutation.
  */
-export function exportOpsVoucherPdf(voucherData, { brandConfig = {}, doc = null, paperSize = 'A5', autoPrint = true } = {}) {
+export function exportOpsVoucherPdf(voucherData, { brandConfig = {}, doc = null, paperSize = 'A4', autoPrint = true } = {}) {
   const html = buildOpsVoucherPrintHtml(voucherData, { brandConfig, paperSize });
   const normalized = normalizeVoucherInput(voucherData);
   const targetDoc = doc || (typeof document !== 'undefined' ? document : null);

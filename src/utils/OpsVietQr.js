@@ -1,0 +1,684 @@
+/**
+ * Times Travel CTV v6.8.6 (#7) — Zero-CDN Pure JS EMVCo VietQR + ISO/IEC 18004 QR Matrix (V1..10 ECC-M)
+ * - Strictly Ops-only lazy module (0 KB in CTV public bundle, 0 external CDN, 0 Emoji)
+ * - Pilot Firewall: dataEnv !== 'live' ALWAYS forces PILOT_MOCK_BANK_ACCOUNT with red warning banner
+ * - Mathematical verification: CRC16-CCITT (0x1021/0xFFFF) + Reed-Solomon GF(256) zero-syndrome check
+ */
+import { bindVndMoneyInput, formatVndDot } from './CurrencyMarkupInput.js';
+
+export const PILOT_MOCK_BANK_ACCOUNT = Object.freeze({
+  bankBin: '970400',
+  bankName: 'NGÂN HÀNG MẪU TEST PILOT',
+  accountNumber: '000000000000',
+  accountHolder: 'MAU TEST PILOT TIMES TRAVEL'
+});
+
+function tlv(id, value) {
+  const s = String(value ?? '');
+  const len = String(s.length).padStart(2, '0');
+  return `${id}${len}${s}`;
+}
+
+export function computeCrc16Ccitt(str) {
+  const bytes = new TextEncoder().encode(String(str ?? ''));
+  let crc = 0xffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i] << 8;
+    for (let b = 0; b < 8; b++) {
+      crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc.toString(16).toUpperCase().padStart(4, '0');
+}
+
+function normalizeMemoAscii(raw) {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'D')
+    .replace(/[^A-Za-z0-9 _-]/g, '')
+    .trim()
+    .slice(0, 50);
+}
+
+export function buildVietQrPayload({
+  dataEnv = 'pilot',
+  bankAccount = null,
+  amount = 0,
+  orderCode = '',
+  remainingReceivable = 0
+} = {}) {
+  const cleanCode = String(orderCode || '').trim().toUpperCase();
+  if (!cleanCode) {
+    return { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Thiếu mã nội bộ đơn hàng.' };
+  }
+  const intAmount = Math.round(Number(amount) || 0);
+  const intRem = Math.max(0, Math.round(Number(remainingReceivable) || 0));
+  if (!Number.isSafeInteger(intAmount) || intAmount <= 0) {
+    return { ok: false, error: 'INVALID_QR_AMOUNT', message: 'Số tiền tạo mã QR phải lớn hơn 0đ.' };
+  }
+  if (intRem > 0 && intAmount > intRem) {
+    return {
+      ok: false,
+      error: 'AMOUNT_EXCEEDS_REMAINING',
+      message: `Số tiền tạo QR (${formatVndDot(intAmount)}) không được vượt quá số còn phải thu (${formatVndDot(intRem)}).`
+    };
+  }
+
+  const isLive = String(dataEnv || 'pilot').trim().toLowerCase() === 'live';
+  let bankUsed = PILOT_MOCK_BANK_ACCOUNT;
+  let isPilotMock = true;
+
+  if (isLive) {
+    const bin = String(bankAccount?.bankBin || bankAccount?.bin || '').replace(/\D/g, '').slice(0, 6);
+    const acc = String(bankAccount?.accountNumber || bankAccount?.accountNo || '').replace(/\s+/g, '').slice(0, 24);
+    const holder = String(bankAccount?.accountHolder || bankAccount?.ownerName || 'TIMES TRAVEL').trim().slice(0, 64);
+    const bName = String(bankAccount?.bankName || 'Ngân hàng công ty').trim().slice(0, 64);
+    if (bin.length !== 6 || !acc) {
+      return {
+        ok: false,
+        error: 'LIVE_BANK_ACCOUNT_NOT_CONFIGURED',
+        message: 'Chưa cấu hình tài khoản ngân hàng công ty hợp lệ (BIN 6 số + STK) trong Cài đặt Tài chính.'
+      };
+    }
+    bankUsed = { bankBin: bin, bankName: bName, accountNumber: acc, accountHolder: holder };
+    isPilotMock = false;
+  }
+
+  const memo = normalizeMemoAscii(isPilotMock ? `MAU TEST PILOT ${cleanCode}` : cleanCode);
+  const beneficiary = tlv('00', bankUsed.bankBin) + tlv('01', bankUsed.accountNumber);
+  const merchantAcc = tlv('00', 'A000000727') + tlv('01', beneficiary) + tlv('02', 'QRIBFTTA');
+  const additionalData = tlv('08', memo);
+  const body = [
+    tlv('00', '01'),
+    tlv('01', '12'),
+    tlv('38', merchantAcc),
+    tlv('53', '704'),
+    tlv('54', String(intAmount)),
+    tlv('58', 'VN'),
+    tlv('62', additionalData),
+    '6304'
+  ].join('');
+  const crc = computeCrc16Ccitt(body);
+  const qrPayload = `${body}${crc}`;
+
+  return {
+    ok: true,
+    isPilotMock,
+    pilotBannerText: isPilotMock ? 'MẪU TEST PILOT — DỮ LIỆU GIẢ, KHÔNG CHUYỂN TIỀN THẬT' : '',
+    bankAccountUsed: bankUsed,
+    amount: intAmount,
+    memo,
+    qrPayload,
+    error: '',
+    message: ''
+  };
+}
+
+/* ==================== ISO/IEC 18004 QR CODE ENCODER (V1..V10, BYTE MODE, ECC-M) ==================== */
+
+const GF_EXP = new Uint8Array(512);
+const GF_LOG = new Uint8Array(256);
+(() => {
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    GF_EXP[i] = x;
+    GF_LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
+})();
+
+function gfMul(a, b) {
+  if (a === 0 || b === 0) return 0;
+  return GF_EXP[GF_LOG[a] + GF_LOG[b]];
+}
+
+function rsGeneratorPoly(degree) {
+  let poly = [1];
+  for (let i = 0; i < degree; i++) {
+    const next = new Array(poly.length + 1).fill(0);
+    const factor = GF_EXP[i];
+    for (let j = 0; j < poly.length; j++) {
+      next[j] ^= poly[j];
+      next[j + 1] ^= gfMul(poly[j], factor);
+    }
+    poly = next;
+  }
+  return poly;
+}
+
+function rsComputeEcc(data, ecLen) {
+  const gen = rsGeneratorPoly(ecLen);
+  const rem = new Uint8Array(ecLen);
+  for (let i = 0; i < data.length; i++) {
+    const factor = data[i] ^ rem[0];
+    for (let j = 0; j < ecLen - 1; j++) rem[j] = rem[j + 1];
+    rem[ecLen - 1] = 0;
+    if (factor !== 0) {
+      for (let j = 0; j < ecLen; j++) {
+        rem[j] ^= gfMul(gen[j + 1], factor);
+      }
+    }
+  }
+  return rem;
+}
+
+function rsVerifySyndromeZero(data, ecc) {
+  const codeword = new Uint8Array(data.length + ecc.length);
+  codeword.set(data, 0);
+  codeword.set(ecc, data.length);
+  for (let i = 0; i < ecc.length; i++) {
+    const root = GF_EXP[i];
+    let val = 0;
+    for (let j = 0; j < codeword.length; j++) {
+      val = gfMul(val, root) ^ codeword[j];
+    }
+    if (val !== 0) return false;
+  }
+  return true;
+}
+
+// ISO/IEC 18004 Version 1..10 ECC Level M specs:
+// [version, totalDataCodewords, ecPerBlock, g1Blocks, g1DataCw, g2Blocks, g2DataCw, alignCenters]
+const QR_M_SPECS = [
+  null,
+  [1, 16, 10, 1, 16, 0, 0, []],
+  [2, 28, 16, 1, 28, 0, 0, [6, 18]],
+  [3, 44, 26, 1, 44, 0, 0, [6, 22]],
+  [4, 64, 18, 2, 32, 0, 0, [6, 26]],
+  [5, 86, 24, 2, 43, 0, 0, [6, 30]],
+  [6, 108, 16, 4, 27, 0, 0, [6, 34]],
+  [7, 124, 18, 4, 31, 0, 0, [6, 22, 38]],
+  [8, 154, 22, 2, 38, 2, 39, [6, 24, 42]],
+  [9, 182, 22, 3, 36, 2, 37, [6, 26, 46]],
+  [10, 216, 26, 4, 43, 1, 44, [6, 28, 50]]
+];
+
+// BCH(15,5) format bits for ECC-M (indicator 00) & masks 0..7, pre-XORed with 101010000010010 (0x5412)
+const FORMAT_BITS_M = [0x5412, 0x5125, 0x5e7c, 0x5b4b, 0x45f9, 0x40ce, 0x4f97, 0x4aa0];
+
+// BCH(18,6) version info for versions 7..10
+const VERSION_BITS = { 7: 0x07c94, 8: 0x085bc, 9: 0x09a99, 10: 0x0a4d3 };
+
+function pickQrVersionM(byteLen) {
+  for (let v = 1; v <= 10; v++) {
+    const totalData = QR_M_SPECS[v][1];
+    const ccBits = v <= 9 ? 8 : 16;
+    const neededBits = 4 + ccBits + byteLen * 8;
+    if (neededBits <= totalData * 8) return v;
+  }
+  throw new Error('QR_PAYLOAD_TOO_LONG_FOR_V10_M');
+}
+
+function buildBitStream(bytes, version) {
+  const totalData = QR_M_SPECS[version][1];
+  const capacityBits = totalData * 8;
+  const bits = [];
+  const pushBits = (val, len) => {
+    for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1);
+  };
+  pushBits(0b0100, 4); // Byte mode
+  pushBits(bytes.length, version <= 9 ? 8 : 16);
+  for (let i = 0; i < bytes.length; i++) pushBits(bytes[i], 8);
+  const term = Math.min(4, capacityBits - bits.length);
+  pushBits(0, term);
+  while (bits.length % 8 !== 0) bits.push(0);
+  const padBytes = [0xec, 0x11];
+  let padIdx = 0;
+  while (bits.length < capacityBits) {
+    pushBits(padBytes[padIdx & 1], 8);
+    padIdx += 1;
+  }
+  const cw = new Uint8Array(totalData);
+  for (let i = 0; i < totalData; i++) {
+    let b = 0;
+    for (let k = 0; k < 8; k++) b = (b << 1) | bits[i * 8 + k];
+    cw[i] = b;
+  }
+  return cw;
+}
+
+function createBaseMatrix(version) {
+  const size = 17 + version * 4;
+  const mod = Array.from({ length: size }, () => new Uint8Array(size));
+  const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+
+  const setFn = (r, c, dark) => {
+    if (r < 0 || c < 0 || r >= size || c >= size) return;
+    mod[r][c] = dark ? 1 : 0;
+    isFunc[r][c] = 1;
+  };
+
+  const drawFinder = (tr, tc) => {
+    for (let dr = -1; dr <= 7; dr++) {
+      for (let dc = -1; dc <= 7; dc++) {
+        const r = tr + dr;
+        const c = tc + dc;
+        if (r < 0 || c < 0 || r >= size || c >= size) continue;
+        const inOuter = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+        const onBorder = dr === 0 || dr === 6 || dc === 0 || dc === 6;
+        const inCore = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+        setFn(r, c, inOuter && (onBorder || inCore));
+      }
+    }
+  };
+  drawFinder(0, 0);
+  drawFinder(0, size - 7);
+  drawFinder(size - 7, 0);
+
+  // Timing patterns
+  for (let i = 8; i < size - 8; i++) {
+    setFn(6, i, (i & 1) === 0);
+    setFn(i, 6, (i & 1) === 0);
+  }
+
+  // Alignment patterns
+  const centers = QR_M_SPECS[version][7];
+  for (const cr of centers) {
+    for (const cc of centers) {
+      if ((cr === 6 && cc === 6) || (cr === 6 && cc === size - 7) || (cr === size - 7 && cc === 6)) continue;
+      for (let dr = -2; dr <= 2; dr++) {
+        for (let dc = -2; dc <= 2; dc++) {
+          const dist = Math.max(Math.abs(dr), Math.abs(dc));
+          setFn(cr + dr, cc + dc, dist === 0 || dist === 2);
+        }
+      }
+    }
+  }
+
+  // Reserve format info areas & dark module
+  for (let i = 0; i <= 8; i++) {
+    if (i !== 6) {
+      isFunc[8][i] = 1;
+      isFunc[i][8] = 1;
+    }
+  }
+  for (let i = size - 8; i < size; i++) {
+    isFunc[8][i] = 1;
+    isFunc[i][8] = 1;
+  }
+  setFn(size - 8, 8, true); // Dark module
+
+  // Version info (V7..V10)
+  if (version >= 7 && VERSION_BITS[version]) {
+    const vBits = VERSION_BITS[version];
+    for (let i = 0; i < 18; i++) {
+      const bit = (vBits >>> i) & 1;
+      const a = Math.floor(i / 3);
+      const b = size - 11 + (i % 3);
+      setFn(a, b, bit === 1);
+      setFn(b, a, bit === 1);
+    }
+  }
+
+  return { size, mod, isFunc };
+}
+
+function applyFormatBits(mod, size, maskId) {
+  const bits = FORMAT_BITS_M[maskId];
+  const coordsA = [
+    [8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
+    [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8]
+  ];
+  const coordsB = [
+    [size - 1, 8], [size - 2, 8], [size - 3, 8], [size - 4, 8], [size - 5, 8], [size - 6, 8], [size - 7, 8],
+    [8, size - 8], [8, size - 7], [8, size - 6], [8, size - 5], [8, size - 4], [8, size - 3], [8, size - 2], [8, size - 1]
+  ];
+  for (let i = 0; i < 15; i++) {
+    const bit = (bits >>> (14 - i)) & 1;
+    mod[coordsA[i][0]][coordsA[i][1]] = bit;
+    mod[coordsB[i][0]][coordsB[i][1]] = bit;
+  }
+}
+
+function maskCond(maskId, r, c) {
+  switch (maskId) {
+    case 0: return ((r + c) % 2) === 0;
+    case 1: return (r % 2) === 0;
+    case 2: return (c % 3) === 0;
+    case 3: return ((r + c) % 3) === 0;
+    case 4: return ((Math.floor(r / 2) + Math.floor(c / 3)) % 2) === 0;
+    case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+    case 6: return ((((r * c) % 2) + ((r * c) % 3)) % 2) === 0;
+    default: return ((((r + c) % 2) + ((r * c) % 3)) % 2) === 0;
+  }
+}
+
+function penaltyScore(mod, size) {
+  let score = 0;
+  for (let r = 0; r < size; r++) {
+    let run = 1;
+    for (let c = 1; c < size; c++) {
+      if (mod[r][c] === mod[r][c - 1]) {
+        run += 1;
+        if (run === 5) score += 3;
+        else if (run > 5) score += 1;
+      } else run = 1;
+    }
+  }
+  for (let c = 0; c < size; c++) {
+    let run = 1;
+    for (let r = 1; r < size; r++) {
+      if (mod[r][c] === mod[r - 1][c]) {
+        run += 1;
+        if (run === 5) score += 3;
+        else if (run > 5) score += 1;
+      } else run = 1;
+    }
+  }
+  for (let r = 0; r < size - 1; r++) {
+    for (let c = 0; c < size - 1; c++) {
+      const v = mod[r][c];
+      if (v === mod[r][c + 1] && v === mod[r + 1][c] && v === mod[r + 1][c + 1]) score += 3;
+    }
+  }
+  let dark = 0;
+  for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) dark += mod[r][c];
+  const pct = (dark * 100) / (size * size);
+  score += Math.floor(Math.abs(pct - 50) / 5) * 10;
+  return score;
+}
+
+export function encodeQrMatrix(text, { eccLevel = 'M' } = {}) {
+  const bytes = new TextEncoder().encode(String(text ?? ''));
+  const version = pickQrVersionM(bytes.length);
+  const spec = QR_M_SPECS[version];
+  const [, , ecPerBlock, g1Blocks, g1DataCw, g2Blocks, g2DataCw] = spec;
+  const dataCw = buildBitStream(bytes, version);
+
+  const dataBlocks = [];
+  const eccBlocks = [];
+  let offset = 0;
+  let allSyndromesZero = true;
+  const addBlock = (len) => {
+    const slice = dataCw.subarray(offset, offset + len);
+    offset += len;
+    const ecc = rsComputeEcc(slice, ecPerBlock);
+    if (!rsVerifySyndromeZero(slice, ecc)) allSyndromesZero = false;
+    dataBlocks.push(slice);
+    eccBlocks.push(ecc);
+  };
+  for (let i = 0; i < g1Blocks; i++) addBlock(g1DataCw);
+  for (let i = 0; i < g2Blocks; i++) addBlock(g2DataCw);
+
+  // Interleave data codewords then ECC codewords
+  const maxDataLen = Math.max(g1DataCw, g2DataCw);
+  const interleaved = [];
+  for (let i = 0; i < maxDataLen; i++) {
+    for (const blk of dataBlocks) if (i < blk.length) interleaved.push(blk[i]);
+  }
+  for (let i = 0; i < ecPerBlock; i++) {
+    for (const blk of eccBlocks) interleaved.push(blk[i]);
+  }
+
+  const allBits = [];
+  for (const cw of interleaved) {
+    for (let b = 7; b >= 0; b--) allBits.push((cw >>> b) & 1);
+  }
+
+  const { size, mod: baseMod, isFunc } = createBaseMatrix(version);
+  let bitIdx = 0;
+  let upward = true;
+  for (let col = size - 1; col >= 1; col -= 2) {
+    if (col === 6) col = 5;
+    for (let step = 0; step < size; step++) {
+      const r = upward ? (size - 1 - step) : step;
+      for (let dc = 0; dc < 2; dc++) {
+        const c = col - dc;
+        if (!isFunc[r][c]) {
+          baseMod[r][c] = bitIdx < allBits.length ? allBits[bitIdx] : 0;
+          bitIdx += 1;
+        }
+      }
+    }
+    upward = !upward;
+  }
+
+  let bestMask = 0;
+  let bestScore = Infinity;
+  let bestModules = null;
+  for (let m = 0; m < 8; m++) {
+    const cand = baseMod.map((row) => new Uint8Array(row));
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (!isFunc[r][c] && maskCond(m, r, c)) cand[r][c] ^= 1;
+      }
+    }
+    applyFormatBits(cand, size, m);
+    const sc = penaltyScore(cand, size);
+    if (sc < bestScore) {
+      bestScore = sc;
+      bestMask = m;
+      bestModules = cand;
+    }
+  }
+
+  return {
+    version,
+    size,
+    modules: bestModules.map((row) => Array.from(row)),
+    eccLevel: String(eccLevel || 'M'),
+    maskId: bestMask,
+    blockCount: dataBlocks.length,
+    verifySyndromesZero: allSyndromesZero
+  };
+}
+
+export function renderVietQrSvg(qrPayload, { sizePx = 240, quietModules = 4 } = {}) {
+  const qr = encodeQrMatrix(qrPayload, { eccLevel: 'M' });
+  const total = qr.size + quietModules * 2;
+  const rects = [];
+  for (let r = 0; r < qr.size; r++) {
+    for (let c = 0; c < qr.size; c++) {
+      if (qr.modules[r][c]) {
+        rects.push(`M${c + quietModules},${r + quietModules}h1v1h-1z`);
+      }
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${sizePx}" height="${sizePx}" role="img" aria-label="Mã QR thanh toán VietQR" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#FFFFFF"/><path d="${rects.join('')}" fill="#111827"/></svg>`;
+}
+
+export function openOrderPaymentQrModal({
+  order = {},
+  dataEnv = 'pilot',
+  bankAccounts = [],
+  doc = globalThis.document,
+  onToast = null
+} = {}) {
+  if (!doc) return null;
+  const orderCode = String(order.orderCode || '').trim().toUpperCase();
+  const remaining = Math.max(0, Math.round(Number(order.remainingReceivable ?? Math.max(0, (Number(order.totalReceivable) || 0) - (Number(order.actualReceived) || 0))) || 0));
+  const defaultBank = Array.isArray(bankAccounts) && bankAccounts.length ? bankAccounts[0] : null;
+  const isLive = String(dataEnv || 'pilot').toLowerCase() === 'live';
+
+  const backdrop = doc.createElement('div');
+  backdrop.className = 'tt-ol-modal-backdrop';
+  backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
+  backdrop.setAttribute('aria-label', `QR thanh toán ${orderCode}`);
+
+  const modal = doc.createElement('div');
+  modal.className = 'tt-ol-modal';
+  modal.style.maxWidth = '460px';
+
+  const head = doc.createElement('div');
+  head.className = 'tt-ol-modal-head';
+  const title = doc.createElement('h3');
+  title.className = 'tt-ol-modal-title';
+  title.textContent = `QR thanh toán · ${orderCode}`;
+  const closeBtn = doc.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'ops-btn ops-btn-ghost ops-btn-sm';
+  closeBtn.textContent = 'Đóng';
+  head.append(title, closeBtn);
+
+  const body = doc.createElement('div');
+  body.className = 'tt-ol-modal-body';
+  body.style.display = 'flex';
+  body.style.flexDirection = 'column';
+  body.style.gap = '12px';
+
+  if (!isLive) {
+    const pilotWarn = doc.createElement('div');
+    pilotWarn.style.cssText = 'padding:10px 12px;border-radius:10px;background:#FEF2F2;border:1.5px solid #DC2626;color:#991B1B;font-size:12.5px;font-weight:700;text-align:center;';
+    pilotWarn.textContent = 'MẪU TEST PILOT — DỮ LIỆU GIẢ, KHÔNG CHUYỂN TIỀN THẬT';
+    body.appendChild(pilotWarn);
+  }
+
+  const amtWrap = doc.createElement('div');
+  const amtLbl = doc.createElement('label');
+  amtLbl.className = 'ops-label';
+  amtLbl.textContent = `Số tiền thanh toán / đặt cọc (tối đa ${formatVndDot(remaining)})`;
+  const amtInp = doc.createElement('input');
+  amtInp.type = 'text';
+  amtInp.className = 'ops-input';
+  amtInp.value = remaining > 0 ? String(remaining) : '';
+  const amtErr = doc.createElement('div');
+  amtErr.className = 'ops-help';
+  amtErr.style.color = '#DC2626';
+  amtErr.hidden = true;
+  amtWrap.append(amtLbl, amtInp, amtErr);
+
+  const bankWrap = doc.createElement('div');
+  const bankLbl = doc.createElement('label');
+  bankLbl.className = 'ops-label';
+  bankLbl.textContent = 'Tài khoản nhận (cố định theo cấu hình công ty)';
+  const bankInp = doc.createElement('input');
+  bankInp.type = 'text';
+  bankInp.className = 'ops-input';
+  bankInp.readOnly = true;
+  bankInp.disabled = true;
+  bankWrap.append(bankLbl, bankInp);
+
+  const qrHost = doc.createElement('div');
+  qrHost.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px;border:1px solid #E5E7EB;border-radius:12px;background:#FFFFFF;';
+
+  const qrInfo = doc.createElement('div');
+  qrInfo.style.cssText = 'font-size:12.5px;color:#374151;text-align:center;line-height:1.5;';
+
+  const actions = doc.createElement('div');
+  actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;';
+  const copyMemoBtn = doc.createElement('button');
+  copyMemoBtn.type = 'button';
+  copyMemoBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+  copyMemoBtn.textContent = 'Sao chép nội dung CK';
+  const dlPngBtn = doc.createElement('button');
+  dlPngBtn.type = 'button';
+  dlPngBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+  dlPngBtn.textContent = 'Tải ảnh QR (PNG)';
+  actions.append(copyMemoBtn, dlPngBtn);
+
+  const note = doc.createElement('div');
+  note.className = 'ops-help';
+  note.textContent = 'Lưu ý: Tạo hoặc quét mã QR không đồng nghĩa hệ thống đã ghi nhận thu tiền. Kế toán chỉ lập Phiếu thu sau khi xác minh tiền thực vào tài khoản.';
+
+  body.append(amtWrap, bankWrap, qrHost, qrInfo, actions, note);
+  modal.append(head, body);
+  backdrop.appendChild(modal);
+
+  let currentResult = null;
+  const renderQr = (val) => {
+    const built = buildVietQrPayload({
+      dataEnv,
+      bankAccount: defaultBank,
+      amount: val ?? 0,
+      orderCode,
+      remainingReceivable: remaining
+    });
+    currentResult = built;
+    if (!built.ok) {
+      amtErr.textContent = built.message;
+      amtErr.hidden = false;
+      qrHost.innerHTML = '';
+      qrInfo.textContent = built.message;
+      dlPngBtn.disabled = true;
+      return;
+    }
+    amtErr.hidden = true;
+    bankInp.value = `${built.bankAccountUsed.bankName} · ${built.bankAccountUsed.accountNumber} (${built.bankAccountUsed.accountHolder})`;
+    qrHost.innerHTML = renderVietQrSvg(built.qrPayload, { sizePx: 224, quietModules: 4 });
+    qrInfo.textContent = `Số tiền: ${formatVndDot(built.amount)} · Nội dung CK: ${built.memo}`;
+    dlPngBtn.disabled = false;
+  };
+
+  const vndCtrl = bindVndMoneyInput(amtInp, {
+    allowEmpty: false,
+    errorEl: amtErr,
+    onValidChange: (val) => renderQr(val)
+  });
+
+  copyMemoBtn.addEventListener('click', async () => {
+    const memoText = currentResult?.memo || orderCode;
+    try {
+      await globalThis.navigator?.clipboard?.writeText?.(memoText);
+      onToast?.(`Đã sao chép nội dung chuyển khoản: ${memoText}`);
+    } catch (_) {
+      onToast?.(`Nội dung chuyển khoản: ${memoText}`);
+    }
+  });
+
+  dlPngBtn.addEventListener('click', () => {
+    if (!currentResult?.ok) return;
+    try {
+      const qr = encodeQrMatrix(currentResult.qrPayload, { eccLevel: 'M' });
+      const canvas = doc.createElement('canvas');
+      const scale = 8;
+      const quiet = 4;
+      const qrPx = (qr.size + quiet * 2) * scale;
+      const bannerH = currentResult.isPilotMock ? 44 : 0;
+      const footerH = 74;
+      canvas.width = Math.max(qrPx, 360);
+      canvas.height = bannerH + qrPx + footerH;
+      const ctx2d = canvas.getContext('2d');
+      ctx2d.fillStyle = '#FFFFFF';
+      ctx2d.fillRect(0, 0, canvas.width, canvas.height);
+      if (currentResult.isPilotMock) {
+        ctx2d.fillStyle = '#DC2626';
+        ctx2d.fillRect(0, 0, canvas.width, bannerH);
+        ctx2d.fillStyle = '#FFFFFF';
+        ctx2d.font = 'bold 13px sans-serif';
+        ctx2d.textAlign = 'center';
+        ctx2d.fillText('MAU TEST PILOT - DU LIEU GIA', canvas.width / 2, 27);
+      }
+      const xOff = Math.floor((canvas.width - qrPx) / 2);
+      ctx2d.fillStyle = '#111827';
+      for (let r = 0; r < qr.size; r++) {
+        for (let c = 0; c < qr.size; c++) {
+          if (qr.modules[r][c]) {
+            ctx2d.fillRect(xOff + (c + quiet) * scale, bannerH + (r + quiet) * scale, scale, scale);
+          }
+        }
+      }
+      ctx2d.fillStyle = '#111827';
+      ctx2d.font = 'bold 14px sans-serif';
+      ctx2d.textAlign = 'center';
+      ctx2d.fillText(`${orderCode} - ${formatVndDot(currentResult.amount)}`, canvas.width / 2, bannerH + qrPx + 24);
+      ctx2d.fillStyle = '#4B5563';
+      ctx2d.font = '12px sans-serif';
+      ctx2d.fillText(`ND: ${currentResult.memo}`, canvas.width / 2, bannerH + qrPx + 48);
+      const url = canvas.toDataURL('image/png');
+      const a = doc.createElement('a');
+      a.href = url;
+      a.download = `QR_${orderCode}_${currentResult.amount}.png`;
+      doc.body.appendChild(a);
+      a.click();
+      a.remove();
+      onToast?.(`Đã tải ảnh QR cho đơn ${orderCode}.`);
+    } catch (_) {
+      onToast?.('Không thể xuất ảnh PNG trên trình duyệt này.', 'error');
+    }
+  });
+
+  const closeModal = () => {
+    vndCtrl.destroy();
+    backdrop.remove();
+  };
+  closeBtn.addEventListener('click', closeModal);
+  backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeModal(); });
+
+  renderQr(remaining);
+  doc.body.appendChild(backdrop);
+  return { close: closeModal, getResult: () => currentResult };
+}

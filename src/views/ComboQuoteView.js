@@ -21,6 +21,7 @@ import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
 import { mountDateRangePicker, diffCalendarNights } from '../utils/DateRangePicker.js';
 import {
   mountCurrencyMarkupInput,
+  bindVndMoneyInput,
   formatVndDot,
   MARKUP_PRESETS_ROOM
 } from '../utils/CurrencyMarkupInput.js';
@@ -710,9 +711,18 @@ export function mountComboQuoteView(container, opts = {}) {
   let pickerInst = null;
   let datePickerInst = null;
   let profitCmiInsts = [];
+  let roomVndCtrls = [];
+  let addonVndCtrls = [];
   let latestComboResult = null;
   let latestSanitizedPayload = null;
   let missingFieldCodeSet = new Set();
+
+  const destroyCtrlList = (list) => {
+    for (const ctrl of list) {
+      try { ctrl?.destroy?.(); } catch (_) {}
+    }
+    list.length = 0;
+  };
 
   const syncAutoRoomRates = () => {
     const nights = calcComboNights(state.fromDate, state.toDate);
@@ -1051,6 +1061,7 @@ export function mountComboQuoteView(container, opts = {}) {
   };
 
   const renderAddonsSection = () => {
+    destroyCtrlList(addonVndCtrls);
     addonsCard.replaceChildren();
     // Clear previous addon missing indicators (rooms will stay registered or re-register on room render)
     for (const key of [...missingIndicators.keys()]) {
@@ -1294,13 +1305,24 @@ export function mountComboQuoteView(container, opts = {}) {
         inp.value = state.flight[bandKey];
         inp.disabled = state.flight[freeKey];
         inp.setAttribute(attrName, '1');
-        inp.oninput = () => {
-          state.flight[bandKey] = inp.value;
+        const vndErr = mk('span', '', 'p4note');
+        vndErr.style.color = '#B91C1C';
+        vndErr.hidden = true;
+        const vndCtrl = bindVndMoneyInput(inp, {
+          allowEmpty: true,
+          errorEl: vndErr,
+          attachInputListener: false
+        });
+        addonVndCtrls.push(vndCtrl);
+        inp.oninput = (ev) => {
+          vndCtrl.handleInput(ev);
+          state.flight[bandKey] = vndCtrl.hasError ? '' : inp.value;
           lockManualSignatureIfPresent();
           recalculate();
         };
         inp.onblur = () => {
-          if (parseVndInteger(inp.value) !== null) {
+          vndCtrl.handleBlur();
+          if (!vndCtrl.hasError && parseVndInteger(inp.value) !== null) {
             state.flight[bandKey] = formatVndInputString(inp.value);
             inp.value = state.flight[bandKey];
           }
@@ -1318,7 +1340,7 @@ export function mountComboQuoteView(container, opts = {}) {
           recalculate();
         };
         freeLbl.append(freeCb, mk('span', 'Miễn phí / Đã gồm'));
-        box.append(inp, freeLbl);
+        box.append(inp, vndErr, freeLbl);
         bandGrid.append(box);
       };
 
@@ -1387,19 +1409,30 @@ export function mountComboQuoteView(container, opts = {}) {
       iAmt.value = state.transfer.totalAmount;
       iAmt.disabled = state.transfer.includedInRoom;
       iAmt.setAttribute('data-combo-transfer-amount', '1');
-      iAmt.oninput = () => {
-        state.transfer.totalAmount = iAmt.value;
+      const amtVndErr = mk('span', '', 'p4note');
+      amtVndErr.style.color = '#B91C1C';
+      amtVndErr.hidden = true;
+      const amtVndCtrl = bindVndMoneyInput(iAmt, {
+        allowEmpty: true,
+        errorEl: amtVndErr,
+        attachInputListener: false
+      });
+      addonVndCtrls.push(amtVndCtrl);
+      iAmt.oninput = (ev) => {
+        amtVndCtrl.handleInput(ev);
+        state.transfer.totalAmount = amtVndCtrl.hasError ? '' : iAmt.value;
         lockManualSignatureIfPresent();
         recalculate();
       };
       iAmt.onblur = () => {
-        if (parseVndInteger(iAmt.value) !== null) {
+        amtVndCtrl.handleBlur();
+        if (!amtVndCtrl.hasError && parseVndInteger(iAmt.value) !== null) {
           state.transfer.totalAmount = formatVndInputString(iAmt.value);
           iAmt.value = state.transfer.totalAmount;
         }
       };
       registerMissingTarget('transfer_amount', iAmt, amtBadge);
-      lAmt.append(iAmt);
+      lAmt.append(iAmt, amtVndErr);
       grid.append(lDir, lRoute, lAmt);
 
       const incLbl = mk('label', undefined, 'tt-combo-check');
@@ -1511,15 +1544,29 @@ export function mountComboQuoteView(container, opts = {}) {
           iPkg.placeholder = 'VD: 1.500.000';
           iPkg.value = srv.packageAmount;
           iPkg.setAttribute('data-combo-srv-package', '1');
-          iPkg.oninput = () => { srv.packageAmount = iPkg.value; recalculate(); };
+          const pkgVndErr = mk('span', '', 'p4note');
+          pkgVndErr.style.color = '#B91C1C';
+          pkgVndErr.hidden = true;
+          const pkgVndCtrl = bindVndMoneyInput(iPkg, {
+            allowEmpty: true,
+            errorEl: pkgVndErr,
+            attachInputListener: false
+          });
+          addonVndCtrls.push(pkgVndCtrl);
+          iPkg.oninput = (ev) => {
+            pkgVndCtrl.handleInput(ev);
+            srv.packageAmount = pkgVndCtrl.hasError ? '' : iPkg.value;
+            recalculate();
+          };
           iPkg.onblur = () => {
-            if (parseVndInteger(iPkg.value) !== null) {
+            pkgVndCtrl.handleBlur();
+            if (!pkgVndCtrl.hasError && parseVndInteger(iPkg.value) !== null) {
               srv.packageAmount = formatVndInputString(iPkg.value);
               iPkg.value = srv.packageAmount;
             }
           };
           registerMissingTarget(pkgCode, iPkg, pkgBadge);
-          lPkg.append(iPkg);
+          lPkg.append(iPkg, pkgVndErr);
 
           const bWrap = mk('div', undefined, 'tt-combo-field');
           bWrap.append(mk('span', 'Nhóm khách chịu phí gói'));
@@ -1558,21 +1605,35 @@ export function mountComboQuoteView(container, opts = {}) {
             inp.value = srv[priceKey];
             inp.disabled = !cbGrp.checked;
             inp.setAttribute(attrKey, '1');
+            const grpVndErr = mk('span', '', 'p4note');
+            grpVndErr.style.color = '#B91C1C';
+            grpVndErr.hidden = true;
+            const grpVndCtrl = bindVndMoneyInput(inp, {
+              allowEmpty: true,
+              errorEl: grpVndErr,
+              attachInputListener: false
+            });
+            addonVndCtrls.push(grpVndCtrl);
             cbGrp.onchange = () => {
               srv[applyKey] = cbGrp.checked;
               inp.disabled = !cbGrp.checked;
               inp.placeholder = cbGrp.checked ? 'Nhập đơn giá (VND)' : 'Không tính / Miễn phí';
               recalculate();
             };
-            inp.oninput = () => { srv[priceKey] = inp.value; recalculate(); };
+            inp.oninput = (ev) => {
+              grpVndCtrl.handleInput(ev);
+              srv[priceKey] = grpVndCtrl.hasError ? '' : inp.value;
+              recalculate();
+            };
             inp.onblur = () => {
-              if (parseVndInteger(inp.value) !== null) {
+              grpVndCtrl.handleBlur();
+              if (!grpVndCtrl.hasError && parseVndInteger(inp.value) !== null) {
                 srv[priceKey] = formatVndInputString(inp.value);
                 inp.value = srv[priceKey];
               }
             };
             registerMissingTarget(missingCode, inp, missBadge);
-            cell.append(headRow, inp);
+            cell.append(headRow, inp, grpVndErr);
             return cell;
           };
           ppGrid.append(
@@ -1590,6 +1651,7 @@ export function mountComboQuoteView(container, opts = {}) {
 
   // Render Rooms Section inside Stay card
   function renderRoomsSection() {
+    destroyCtrlList(roomVndCtrls);
     roomsListHost.replaceChildren();
     for (const key of [...missingIndicators.keys()]) {
       if (key.startsWith('room_')) missingIndicators.delete(key);
@@ -1661,20 +1723,31 @@ export function mountComboQuoteView(container, opts = {}) {
       iCost.placeholder = 'VD: 4.400.000';
       iCost.value = rm.roomCost;
       iCost.setAttribute('data-combo-room-cost', '1');
-      iCost.oninput = () => {
-        rm.roomCost = iCost.value;
+      const costVndErr = mk('span', '', 'p4note');
+      costVndErr.style.color = '#B91C1C';
+      costVndErr.hidden = true;
+      const costVndCtrl = bindVndMoneyInput(iCost, {
+        allowEmpty: true,
+        errorEl: costVndErr,
+        attachInputListener: false
+      });
+      roomVndCtrls.push(costVndCtrl);
+      iCost.oninput = (ev) => {
+        costVndCtrl.handleInput(ev);
+        rm.roomCost = costVndCtrl.hasError ? '' : iCost.value;
         rm.manualRoomCost = true;
         rm.roomStatus = 'READY';
         recalculate();
       };
       iCost.onblur = () => {
-        if (parseVndInteger(iCost.value) !== null) {
+        costVndCtrl.handleBlur();
+        if (!costVndCtrl.hasError && parseVndInteger(iCost.value) !== null) {
           rm.roomCost = formatVndInputString(iCost.value);
           iCost.value = rm.roomCost;
         }
       };
       registerMissingTarget(costCode, iCost, costBadge);
-      lCost.append(iCost);
+      lCost.append(iCost, costVndErr);
       rGrid.append(lRoomName, lCost);
       box.append(rGrid);
 
@@ -1745,15 +1818,29 @@ export function mountComboQuoteView(container, opts = {}) {
         iSup.placeholder = 'VD: 800.000';
         iSup.value = rm.singleSupplement;
         iSup.setAttribute('data-combo-room-single-sup', '1');
-        iSup.oninput = () => { rm.singleSupplement = iSup.value; recalculate(); };
+        const supVndErr = mk('span', '', 'p4note');
+        supVndErr.style.color = '#B91C1C';
+        supVndErr.hidden = true;
+        const supVndCtrl = bindVndMoneyInput(iSup, {
+          allowEmpty: true,
+          errorEl: supVndErr,
+          attachInputListener: false
+        });
+        roomVndCtrls.push(supVndCtrl);
+        iSup.oninput = (ev) => {
+          supVndCtrl.handleInput(ev);
+          rm.singleSupplement = supVndCtrl.hasError ? '' : iSup.value;
+          recalculate();
+        };
         iSup.onblur = () => {
-          if (parseVndInteger(iSup.value) !== null) {
+          supVndCtrl.handleBlur();
+          if (!supVndCtrl.hasError && parseVndInteger(iSup.value) !== null) {
             rm.singleSupplement = formatVndInputString(iSup.value);
             iSup.value = rm.singleSupplement;
           }
         };
         registerMissingTarget(supCode, iSup, supBadge);
-        supWrap.append(iSup);
+        supWrap.append(iSup, supVndErr);
       }
       box.append(supWrap);
 
@@ -1829,19 +1916,30 @@ export function mountComboQuoteView(container, opts = {}) {
         iSur.placeholder = '0 hoặc số tiền';
         iSur.value = ch.roomSurcharge;
         iSur.setAttribute('data-combo-child-surcharge', '1');
-        iSur.oninput = () => {
-          ch.roomSurcharge = iSur.value;
+        const surVndErr = mk('span', '', 'p4note');
+        surVndErr.style.color = '#B91C1C';
+        surVndErr.hidden = true;
+        const surVndCtrl = bindVndMoneyInput(iSur, {
+          allowEmpty: true,
+          errorEl: surVndErr,
+          attachInputListener: false
+        });
+        roomVndCtrls.push(surVndCtrl);
+        iSur.oninput = (ev) => {
+          surVndCtrl.handleInput(ev);
+          ch.roomSurcharge = surVndCtrl.hasError ? '' : iSur.value;
           ch.manualSurcharge = true;
           ch.surchargeUnconfirmed = false;
           recalculate();
         };
         iSur.onblur = () => {
-          if (parseVndInteger(iSur.value) !== null) {
+          surVndCtrl.handleBlur();
+          if (!surVndCtrl.hasError && parseVndInteger(iSur.value) !== null) {
             ch.roomSurcharge = formatVndInputString(iSur.value);
             iSur.value = ch.roomSurcharge;
           }
         };
-        lSur.append(iSur);
+        lSur.append(iSur, surVndErr);
 
         const asAdLbl = mk('label', undefined, 'tt-combo-check');
         const asAdCb = mk('input');
@@ -2278,6 +2376,8 @@ export function mountComboQuoteView(container, opts = {}) {
     destroy() {
       pickerInst?.destroy?.();
       datePickerInst?.destroy?.();
+      destroyCtrlList(roomVndCtrls);
+      destroyCtrlList(addonVndCtrls);
       destroyProfitCmis();
       container.replaceChildren();
     }

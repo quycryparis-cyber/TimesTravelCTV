@@ -20,7 +20,9 @@ import {
   fsDocName,
   runFirestoreTransaction,
   syncOrderAndIndexInTx,
-  appendOpsAuditInTx
+  appendOpsAuditInTx,
+  isPilotPersonaReadOnly,
+  assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
 import { INVOICE_STATUSES } from '../_lib/opsFinanceSchema.js';
 
@@ -102,6 +104,7 @@ function canActorViewOrderOrRequest(actor, rec) {
 }
 
 function canActorVerifyOrIssueInvoice(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
   return Boolean(actor?.isSuperAdmin || actor?.isAccountant);
 }
 
@@ -229,6 +232,8 @@ async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, 
 }
 
 async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {
     return jsonResponse(
@@ -592,6 +597,8 @@ async function handleLookupMst(env, body, config, fetcher, corsHeaders) {
 }
 
 async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   if (!canActorVerifyOrIssueInvoice(actor)) {
     return jsonResponse(
       {

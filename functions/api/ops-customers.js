@@ -25,7 +25,8 @@ import {
   fsDocName,
   runFirestoreTransaction,
   allocatePaddedCounterInTx,
-  appendOpsAuditInTx
+  appendOpsAuditInTx,
+  assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
 
 const BACKFILL_CHUNK_SIZE = 100;
@@ -36,7 +37,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
     Vary: 'Origin'
   };
 }
@@ -162,6 +163,8 @@ async function handleSearch(env, saToken, body, config, fetcher, corsHeaders) {
 }
 
 async function handleCreate(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   const src = (body?.customer && typeof body.customer === 'object') ? body.customer : body;
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   const customerType = normalizeCustomerType(src?.customerType);
@@ -226,6 +229,8 @@ async function handleCreate(env, saToken, actor, body, config, fetcher, corsHead
 }
 
 async function handleUpdate(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   const customerId = cleanOpsDocId(body?.customerId || '', 96);
   if (!customerId) {
     return jsonResponse({ ok: false, error: 'CUSTOMER_ID_REQUIRED' }, 400, corsHeaders);
@@ -287,6 +292,8 @@ function parseCodeSeq(raw, prefix) {
 }
 
 async function handleBackfillDisplayCodes(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   if (!actor.isSuperAdmin && !actor.isManager && !actor.isAccountant) {
     return jsonResponse(
       { ok: false, error: 'BACKFILL_FORBIDDEN', message: 'Chi Quan ly, Ke toan hoac SuperAdmin moi duoc chay chuan hoa ma KH/CTV.' },

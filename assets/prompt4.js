@@ -817,7 +817,7 @@ async function openLazyOpsWorkspace(initialRoute='dashboard',routeParams={},extr
    initialRoute,
    params:routeParams&&typeof routeParams==='object'?routeParams:{},
    getToken:fbUserState.getToken,
-   actor:fbUserState,
+   actor:extraOpts?.preloadedBootstrap?.actor||fbUserState,
    preloadedBootstrap:extraOpts?.preloadedBootstrap||null,
    klvEntryMode:Boolean(extraOpts?.klvEntryMode),
    onClose:()=>{

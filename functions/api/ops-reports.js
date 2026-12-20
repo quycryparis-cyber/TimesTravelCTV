@@ -18,7 +18,8 @@ import {
   FORBIDDEN_PRICE_SHEET_ID,
   isForbiddenTargetSheetId,
   isAllowedOrigin,
-  jsonResponse
+  jsonResponse,
+  sha256HexEdge
 } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
@@ -32,6 +33,8 @@ import {
 } from '../_lib/opsSchema.js';
 import {
   resolveOpsActor,
+  isPilotPersonaReadOnly,
+  assertNotReadOnlyPersona,
   loadOpsSystemConfig,
   fsDocName,
   fsGetDoc,
@@ -61,7 +64,11 @@ import {
   aggregateHotelRoomNightsByMonth,
   resolveDashboardPeriodsVn,
   computePeriodDelta,
-  buildMonthlyMyOrdersExportSpec
+  buildMonthlyExportFileNames,
+  extractOrderCodeFromCodeCell,
+  buildMonthlyMyOrdersExportSpec,
+  normalizeKpiTargetRow,
+  mergeKpiRowsPreservingValid
 } from '../_lib/opsFinanceSchema.js';
 
 const CANONICAL_BRANCH_META = Object.freeze([
@@ -1090,40 +1097,396 @@ function buildStaffLookups(staffRows = []) {
   return { byEmail, byId, list };
 }
 
+const DEFAULT_KPI_SHEET_ID = '1LmMi5qyHJkoZUDf1hsTeUXoEObHyZfpjHT3XgjrSzj0';
+const KPI_SHEET_READ_RANGE = "'KPI giao theo tháng'!A1:D1000";
+const KPI_BG_SYNC_TTL_MS = 30 * 60 * 1000;
+const KPI_BG_SYNC_ERROR_COOLDOWN_MS = 10 * 60 * 1000;
+
+function extractKpiTargetsArray(docData) {
+  const raw = docData?.targets;
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw).map(([sid, val]) => {
+      const cleanSid = String(val?.staffId ?? sid ?? '').trim().toUpperCase();
+      if (val && typeof val === 'object') {
+        return { ...val, staffId: cleanSid };
+      }
+      return { staffId: cleanSid, kpiTargetVnd: val, targetProfitVnd: val };
+    });
+  }
+  return [];
+}
+
+function normalizeKpiTargetsToMap(rawTargets, fallbackYm = '') {
+  const out = {};
+  const entries = Array.isArray(rawTargets)
+    ? rawTargets.map((item) => [String(item?.staffId ?? '').trim().toUpperCase(), item])
+    : (rawTargets && typeof rawTargets === 'object'
+      ? Object.entries(rawTargets).map(([k, v]) => [String(v?.staffId ?? k ?? '').trim().toUpperCase(), v])
+      : []);
+
+  for (const [sid, rawVal] of entries) {
+    if (!sid) continue;
+    const rec = rawVal && typeof rawVal === 'object' ? rawVal : { kpiTargetVnd: rawVal, targetProfitVnd: rawVal };
+    const pickKpi = () => {
+      if (rec.kpiTargetVnd !== undefined && rec.kpiTargetVnd !== null && String(rec.kpiTargetVnd).trim() !== '') return rec.kpiTargetVnd;
+      if (rec.targetProfitVnd !== undefined && rec.targetProfitVnd !== null && String(rec.targetProfitVnd).trim() !== '') return rec.targetProfitVnd;
+      if (Number(rec.targetProfit) > 0) return rec.targetProfit;
+      if (Number(rec.targetRevenue) > 0) return rec.targetRevenue;
+      return null;
+    };
+    const picked = pickKpi();
+    const numKpi = picked !== null ? Number(String(picked).replace(/[.,\sđvnd]/gi, '')) : NaN;
+    const kpiVal = Number.isFinite(numKpi) && numKpi > 0 ? Math.round(numKpi) : null;
+    const rawOrders = rec.targetOrdersCount ?? rec.targetOrders;
+    const hasOrders = rawOrders !== '' && rawOrders !== null && rawOrders !== undefined && Number.isFinite(Number(rawOrders));
+    const targetOrdersCount = hasOrders ? Math.max(0, Math.round(Number(rawOrders))) : null;
+    if (kpiVal === null && targetOrdersCount === null) continue;
+    const branchCode = formatCanonicalBranchCode(rec.branchCode || rec.branch || '') || sanitizeOpsText(rec.branchCode || '', 24).toUpperCase();
+    out[sid] = {
+      ym: String(rec.ym || fallbackYm || '').trim(),
+      staffId: sid,
+      staffName: sanitizeOpsText(rec.staffName || '', 80),
+      staffEmail: sanitizeOpsText(rec.staffEmail || '', 120).toLowerCase(),
+      branchCode,
+      branch: sanitizeOpsText(rec.branch || branchCode || '', 40),
+      kpiTargetVnd: kpiVal,
+      targetProfitVnd: kpiVal,
+      targetOrdersCount,
+      note: sanitizeOpsText(rec.note || '', 200)
+    };
+  }
+  return out;
+}
+
+async function maybeRunLazyBackgroundKpiSync({
+  env,
+  saToken,
+  targetEnv,
+  requestedYm,
+  initialKpiDoc,
+  metaDoc,
+  config,
+  fetcher
+}) {
+  const metaDocId = cleanOpsDocId(`kpi_bg_sync_meta_${targetEnv}`, 64);
+  const kpiSheetId = String(env?.OPS_KPI_SHEET_ID || config?.financeLiveConfig?.kpiSheetId || DEFAULT_KPI_SHEET_ID).trim();
+  const bgSync = {
+    attempted: false,
+    status: 'skipped',
+    syncedMonthsCount: 0,
+    rejectedCount: 0,
+    skippedByTtl: false,
+    skippedByHash: false,
+    skippedByCooldown: false
+  };
+
+  if (!kpiSheetId || !env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+    bgSync.status = 'skipped_unconfigured';
+    return { kpiDoc: initialKpiDoc, bgSync };
+  }
+
+  // Absolute Firewall: NEVER read from FORBIDDEN_PRICE_SHEET_ID
+  if (await containsForbiddenPriceSheet(kpiSheetId)) {
+    bgSync.status = 'blocked_forbidden_sheet';
+    return { kpiDoc: initialKpiDoc, bgSync };
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const lastSuccessMs = Number(metaDoc?.lastSyncedAtMs) || Date.parse(metaDoc?.lastSyncedAt || '') || 0;
+  const lastErrorMs = Number(metaDoc?.lastErrorAtMs) || Date.parse(metaDoc?.lastErrorAt || '') || 0;
+
+  if (lastSuccessMs > 0 && (nowMs - lastSuccessMs) < KPI_BG_SYNC_TTL_MS) {
+    bgSync.status = 'skipped_ttl';
+    bgSync.skippedByTtl = true;
+    return { kpiDoc: initialKpiDoc, bgSync };
+  }
+  if (lastErrorMs > 0 && (nowMs - lastErrorMs) < KPI_BG_SYNC_ERROR_COOLDOWN_MS) {
+    bgSync.status = 'skipped_cooldown';
+    bgSync.skippedByCooldown = true;
+    return { kpiDoc: initialKpiDoc, bgSync };
+  }
+
+  bgSync.attempted = true;
+
+  const recordSoftErrorCooldown = async (httpStatus, code) => {
+    await fsPatchDoc(
+      env,
+      saToken,
+      OPS_COLLECTIONS.SYSTEM_CONFIG,
+      metaDocId,
+      {
+        metaId: metaDocId,
+        dataEnv: targetEnv,
+        sheetId: kpiSheetId,
+        lastErrorAt: nowIso,
+        lastErrorAtMs: nowMs,
+        lastErrorStatus: Number(httpStatus) || 0,
+        lastErrorCode: sanitizeOpsText(code || 'BG_SYNC_ERROR', 64),
+        updatedAt: nowIso
+      },
+      null,
+      fetcher
+    ).catch(() => null);
+  };
+
+  try {
+    const googleToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+    const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(kpiSheetId)}/values/${encodeURIComponent(KPI_SHEET_READ_RANGE)}?valueRenderOption=FORMATTED_VALUE`;
+    const res = await fetcher(readUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${googleToken}` }
+    });
+
+    if (!res.ok) {
+      await recordSoftErrorCooldown(res.status, `SHEETS_READ_${res.status}`);
+      bgSync.status = 'failed_soft';
+      bgSync.httpStatus = res.status;
+      return { kpiDoc: initialKpiDoc, bgSync };
+    }
+
+    const valJson = await res.json().catch(() => ({}));
+    const rawValues = Array.isArray(valJson?.values) ? valJson.values : [];
+    const contentSha256 = await sha256HexEdge(JSON.stringify(rawValues));
+
+    // SHA-256 skip-write when source sheet content has not changed
+    if (metaDoc?.lastContentSha256 && metaDoc.lastContentSha256 === contentSha256) {
+      await fsPatchDoc(
+        env,
+        saToken,
+        OPS_COLLECTIONS.SYSTEM_CONFIG,
+        metaDocId,
+        {
+          metaId: metaDocId,
+          dataEnv: targetEnv,
+          sheetId: kpiSheetId,
+          lastSyncedAt: nowIso,
+          lastSyncedAtMs: nowMs,
+          lastContentSha256: contentSha256,
+          lastErrorAt: '',
+          lastErrorAtMs: 0,
+          updatedAt: nowIso
+        },
+        null,
+        fetcher
+      ).catch(() => null);
+      bgSync.status = 'skipped_unchanged_hash';
+      bgSync.skippedByHash = true;
+      return { kpiDoc: initialKpiDoc, bgSync };
+    }
+
+    // Parse FORMATTED_VALUE rows (preserves leading zeros like '003', '012', 'NV003')
+    const hasHeader = rawValues.length > 0 && !/^\d{4}[-/]?(0[1-9]|1[0-2])$/.test(String(rawValues[0]?.[0] || '').trim());
+    const startIdx = hasHeader ? 1 : 0;
+    const sheetRows = [];
+    const candidateMonthsSet = new Set();
+
+    for (let i = startIdx; i < rawValues.length; i++) {
+      const row = Array.isArray(rawValues[i]) ? rawValues[i] : [];
+      const rawYm = String(row[0] ?? '').trim();
+      const ymMatch = /^(\d{4})[-/]?(\d{2})$/.exec(rawYm);
+      const ymVal = ymMatch ? `${ymMatch[1]}-${ymMatch[2]}` : rawYm;
+      const staffId = String(row[1] ?? '').trim();
+      const branchCode = String(row[2] ?? '').trim();
+      const rawKpi = String(row[3] ?? '').trim();
+      if (!ymVal && !staffId && !branchCode && !rawKpi) continue;
+      const candidate = { ym: ymVal, staffId, branchCode, kpiTargetVnd: rawKpi };
+      const probe = normalizeKpiTargetRow(candidate);
+      if (probe.ok) candidateMonthsSet.add(probe.ym);
+      sheetRows.push(candidate);
+    }
+
+    const candidateMonths = Array.from(candidateMonthsSet).sort();
+    const existingDocsByYm = {};
+    const existingRawDocsByYm = {};
+    const existingTargetsMetaByYm = {};
+
+    if (candidateMonths.length > 0) {
+      const monthDocNames = candidateMonths.map((m) =>
+        fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, cleanOpsDocId(`${targetEnv}_${m}`, 48))
+      );
+      const existingSnapMap = await fsBatchGetDocs(env, saToken, monthDocNames, null, fetcher);
+      for (const m of candidateMonths) {
+        const mDocId = cleanOpsDocId(`${targetEnv}_${m}`, 48);
+        const snap = existingSnapMap.get(fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, mDocId));
+        const prevData = snap?.exists && snap.data ? snap.data : {};
+        existingRawDocsByYm[m] = prevData;
+        const arr = extractKpiTargetsArray(prevData);
+        existingDocsByYm[m] = { ...prevData, ym: m, targets: arr };
+        const metaByStaff = {};
+        for (const item of arr) {
+          const sid = String(item?.staffId || '').trim().toUpperCase();
+          if (sid) metaByStaff[sid] = item;
+        }
+        existingTargetsMetaByYm[m] = metaByStaff;
+      }
+    }
+
+    const merged = mergeKpiRowsPreservingValid(sheetRows, existingDocsByYm);
+    const docsToWrite = new Map();
+    for (const m of merged.syncedMonths) {
+      const mDocId = cleanOpsDocId(`${targetEnv}_${m}`, 48);
+      const prevDoc = existingRawDocsByYm[m] || {};
+      const prevMeta = existingTargetsMetaByYm[m] || {};
+      const nextArr = Array.isArray(merged.nextDocsByYm[m]?.targets) ? merged.nextDocsByYm[m].targets : [];
+      const targetsMap = {};
+      for (const t of nextArr) {
+        const prevRec = prevMeta[t.staffId] || {};
+        targetsMap[t.staffId] = {
+          ym: m,
+          staffId: t.staffId,
+          staffName: prevRec.staffName || '',
+          staffEmail: prevRec.staffEmail || '',
+          branchCode: t.branchCode || prevRec.branchCode || '',
+          branch: t.branch || prevRec.branch || t.branchCode || '',
+          kpiTargetVnd: t.kpiTargetVnd,
+          targetProfitVnd: t.targetProfitVnd,
+          targetOrdersCount: prevRec.targetOrdersCount ?? null,
+          note: prevRec.note || '',
+          updatedAt: nowIso
+        };
+      }
+      docsToWrite.set(m, {
+        ...prevDoc,
+        docId: mDocId,
+        dataEnv: targetEnv,
+        ym: m,
+        targets: targetsMap,
+        targetCount: Object.keys(targetsMap).length,
+        sourceSheetId: kpiSheetId,
+        source: 'lazy_bg_kpi_sync',
+        updatedBy: 'system:kpi_bg_sync',
+        updatedAt: nowIso
+      });
+    }
+
+    // Write all synced months + sync meta in 1 atomic transaction (maxRetries: 1 keeps subrequests <= 13 even on 409)
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const [, docPayload] of docsToWrite.entries()) {
+        tx.set(OPS_COLLECTIONS.KPI_TARGETS, docPayload.docId, docPayload);
+      }
+      tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId, {
+        metaId: metaDocId,
+        dataEnv: targetEnv,
+        sheetId: kpiSheetId,
+        lastSyncedAt: nowIso,
+        lastSyncedAtMs: nowMs,
+        lastContentSha256: contentSha256,
+        syncedMonths: merged.syncedMonths,
+        totalValidRows: merged.totalValidRows,
+        rejectedCount: merged.rejectedRows.length,
+        lastErrorAt: '',
+        lastErrorAtMs: 0,
+        updatedAt: nowIso
+      });
+    }, { maxRetries: 1, fetcher });
+
+    bgSync.status = 'synced';
+    bgSync.syncedMonthsCount = merged.syncedMonths.length;
+    bgSync.totalValidRows = merged.totalValidRows;
+    bgSync.rejectedCount = merged.rejectedRows.length;
+
+    const updatedDocForYm = docsToWrite.has(requestedYm) ? docsToWrite.get(requestedYm) : initialKpiDoc;
+    return { kpiDoc: updatedDocForYm, bgSync };
+  } catch (err) {
+    // Graceful 409 ABORTED concurrent re-read: NEVER fail the user request
+    if (err?.status === 409) {
+      const reqDocId = cleanOpsDocId(`${targetEnv}_${requestedYm}`, 48);
+      const reread = await fsGetDoc(env, saToken, OPS_COLLECTIONS.KPI_TARGETS, reqDocId, fetcher).catch(() => null);
+      bgSync.status = 'conflict_reread';
+      return { kpiDoc: reread?.data || initialKpiDoc, bgSync };
+    }
+    await recordSoftErrorCooldown(err?.status || 500, err?.code || err?.message || 'BG_SYNC_EXCEPTION');
+    bgSync.status = 'failed_soft';
+    return { kpiDoc: initialKpiDoc, bgSync };
+  }
+}
+
 async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, corsHeaders) {
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const ym = normalizeYm(body?.ym || body?.month);
-  const docId = `${targetEnv}_${ym}`;
+  const docId = cleanOpsDocId(`${targetEnv}_${ym}`, 48);
+  const metaDocId = cleanOpsDocId(`kpi_bg_sync_meta_${targetEnv}`, 64);
   const isManagerView = Boolean(actor.isSuperAdmin || actor.isManager || actor.isAccountant);
+  const isCompanyScope = Boolean(actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches);
 
-  const [kpiSnap, staffRows] = await Promise.all([
-    fsGetDoc(env, saToken, OPS_COLLECTIONS.KPI_TARGETS, docId, fetcher).catch(() => null),
+  const kpiDocName = fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, docId);
+  const metaDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId);
+
+  const [initialBatchMap, staffRows] = await Promise.all([
+    fsBatchGetDocs(env, saToken, [kpiDocName, metaDocName], null, fetcher).catch(() => new Map()),
     isManagerView
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => [])
       : Promise.resolve([])
   ]);
 
-  const rawTargets = (kpiSnap?.data?.targets && typeof kpiSnap.data.targets === 'object')
-    ? kpiSnap.data.targets
-    : {};
+  const initialKpiDoc = initialBatchMap.get(kpiDocName)?.exists ? (initialBatchMap.get(kpiDocName).data || {}) : null;
+  const metaDoc = initialBatchMap.get(metaDocName)?.exists ? (initialBatchMap.get(metaDocName).data || {}) : null;
+
+  // Lazy Background KPI Read-Through (0 UI buttons per [31.1] B, fail-soft 100%, TTL 30m / cooldown 10m)
+  const { kpiDoc: effectiveKpiDoc, bgSync } = await maybeRunLazyBackgroundKpiSync({
+    env,
+    saToken,
+    targetEnv,
+    requestedYm: ym,
+    initialKpiDoc,
+    metaDoc,
+    config,
+    fetcher
+  });
+
+  const allTargets = normalizeKpiTargetsToMap(effectiveKpiDoc?.targets, ym);
   const staff = buildStaffLookups(staffRows);
+  const periodHasData = Object.keys(allTargets).length > 0;
+  const periodMessage = periodHasData ? '' : 'Chưa có dữ liệu KPI kỳ này';
+  const canEdit = Boolean(isManagerView && !isPilotPersonaReadOnly(actor));
 
   if (!isManagerView) {
-    const mySid = sanitizeOpsText(actor.staffId || '', 16).toUpperCase();
-    const myTarget = (mySid && rawTargets[mySid]) ? { [mySid]: rawTargets[mySid] } : {};
+    const mySid = String(actor.staffId || '').trim().toUpperCase();
+    const myTarget = (mySid && allTargets[mySid]) ? { [mySid]: allTargets[mySid] } : {};
     return jsonResponse({
       ok: true,
       dataEnv: targetEnv,
       ym,
       docId,
       canEdit: false,
+      periodHasData,
+      periodMessage,
+      missingKpiLabel: 'Chưa giao KPI',
       targets: myTarget,
+      targetCount: Object.keys(myTarget).length,
       staffList: [],
-      updatedAt: kpiSnap?.data?.updatedAt || '',
-      updatedBy: kpiSnap?.data?.updatedBy || ''
+      branchFilter: '',
+      bgSync,
+      updatedAt: effectiveKpiDoc?.updatedAt || '',
+      updatedBy: effectiveKpiDoc?.updatedBy || ''
     }, 200, corsHeaders);
+  }
+
+  let scopedStaffList = staff.list;
+  let scopedTargets = allTargets;
+  let branchFilter = '';
+
+  // Hard branch isolation for branch Managers
+  if (actor.isManager && !isCompanyScope) {
+    const mgrBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+    branchFilter = mgrBranch;
+    if (mgrBranch) {
+      scopedStaffList = staff.list.filter((s) => formatCanonicalBranchCode(s.branchCode || '') === mgrBranch);
+      const allowedStaffIds = new Set(scopedStaffList.map((s) => s.staffId).filter(Boolean));
+      scopedTargets = {};
+      for (const [sid, t] of Object.entries(allTargets)) {
+        const tBranch = formatCanonicalBranchCode(t?.branchCode || t?.branch || '');
+        const staffRec = staff.byId.get(sid);
+        const resolvedBranch = tBranch || formatCanonicalBranchCode(staffRec?.branchCode || '');
+        if ((resolvedBranch && resolvedBranch === mgrBranch) || allowedStaffIds.has(sid)) {
+          scopedTargets[sid] = t;
+        }
+      }
+    }
   }
 
   return jsonResponse({
@@ -1131,15 +1494,24 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
     dataEnv: targetEnv,
     ym,
     docId,
-    canEdit: true,
-    targets: rawTargets,
-    staffList: staff.list,
-    updatedAt: kpiSnap?.data?.updatedAt || '',
-    updatedBy: kpiSnap?.data?.updatedBy || ''
+    canEdit,
+    periodHasData,
+    periodMessage,
+    missingKpiLabel: 'Chưa giao KPI',
+    targets: scopedTargets,
+    targetCount: Object.keys(scopedTargets).length,
+    staffList: scopedStaffList,
+    branchFilter,
+    bgSync,
+    updatedAt: effectiveKpiDoc?.updatedAt || '',
+    updatedBy: effectiveKpiDoc?.updatedBy || ''
   }, 200, corsHeaders);
 }
 
 async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+
   if (!actor.isSuperAdmin && !actor.isManager && !actor.isAccountant) {
     return jsonResponse(
       { ok: false, error: 'KPI_FORBIDDEN', message: 'Chi Quan ly, Ke toan hoac SuperAdmin moi duoc giao chi tieu KPI.' },
@@ -1153,32 +1525,46 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const ym = normalizeYm(body?.ym || body?.month);
   const docId = cleanOpsDocId(`${targetEnv}_${ym}`, 48);
+  const isCompanyScope = Boolean(actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches);
+  const mgrBranch = (!isCompanyScope && actor.isManager)
+    ? formatCanonicalBranchCode(actor.branchCode || actor.branch || '')
+    : '';
 
   const rawInput = body?.targets;
   const normalizedTargets = {};
   const entries = Array.isArray(rawInput)
     ? rawInput
     : (rawInput && typeof rawInput === 'object'
-      ? Object.entries(rawInput).map(([k, v]) => ({ staffId: k, ...(v && typeof v === 'object' ? v : { targetProfitVnd: v }) }))
+      ? Object.entries(rawInput).map(([k, v]) => ({ staffId: k, ...(v && typeof v === 'object' ? v : { kpiTargetVnd: v, targetProfitVnd: v }) }))
       : []);
 
   for (const item of entries) {
-    const staffId = sanitizeOpsText(item?.staffId || '', 16).toUpperCase();
+    // Strictly preserve leading zeros in staffId (e.g. '003', '012', 'NV001')
+    const staffId = String(item?.staffId ?? '').trim().toUpperCase().slice(0, 32);
     if (!staffId) continue;
-    const rawProfit = item?.targetProfitVnd;
-    const hasProfit = rawProfit !== '' && rawProfit !== null && rawProfit !== undefined;
-    const targetProfitVnd = hasProfit ? Math.max(0, Math.round(Number(rawProfit) || 0)) : null;
+    const rawKpi = item?.kpiTargetVnd !== undefined && item?.kpiTargetVnd !== null && String(item.kpiTargetVnd).trim() !== ''
+      ? item.kpiTargetVnd
+      : item?.targetProfitVnd;
+    const hasKpi = rawKpi !== '' && rawKpi !== null && rawKpi !== undefined;
+    const parsedKpi = hasKpi ? Number(String(rawKpi).replace(/[.,\sđvnd]/gi, '')) : NaN;
+    const kpiVal = hasKpi && Number.isFinite(parsedKpi) && parsedKpi > 0 ? Math.round(parsedKpi) : null;
     const rawOrders = item?.targetOrdersCount;
     const hasOrders = rawOrders !== '' && rawOrders !== null && rawOrders !== undefined;
     const targetOrdersCount = hasOrders ? Math.max(0, Math.round(Number(rawOrders) || 0)) : null;
 
-    if (targetProfitVnd === null && targetOrdersCount === null) continue;
+    if (kpiVal === null && targetOrdersCount === null) continue;
+    const itemBranch = formatCanonicalBranchCode(item?.branchCode || item?.branch || '') || mgrBranch || '';
+    if (mgrBranch && itemBranch && itemBranch !== mgrBranch) continue;
+
     normalizedTargets[staffId] = {
+      ym,
       staffId,
       staffName: sanitizeOpsText(item?.staffName || '', 80),
       staffEmail: sanitizeOpsText(item?.staffEmail || '', 120).toLowerCase(),
-      branchCode: formatCanonicalBranchCode(item?.branchCode || item?.branch || '') || '',
-      targetProfitVnd,
+      branchCode: itemBranch,
+      branch: sanitizeOpsText(item?.branch || itemBranch || '', 40),
+      kpiTargetVnd: kpiVal,
+      targetProfitVnd: kpiVal,
       targetOrdersCount,
       note: sanitizeOpsText(item?.note || '', 200)
     };
@@ -1186,11 +1572,31 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
 
   const nowIso = new Date().toISOString();
   const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, docId);
+    const snapMap = await tx.batchGet([docName]);
+    const prevDoc = snapMap.get(docName)?.exists ? (snapMap.get(docName).data || {}) : {};
+    const prevTargets = normalizeKpiTargetsToMap(prevDoc.targets, ym);
+
+    let finalTargets = normalizedTargets;
+    if (mgrBranch) {
+      // Branch manager preserves all other branches' KPI targets untouched
+      finalTargets = {};
+      for (const [sid, t] of Object.entries(prevTargets)) {
+        const b = formatCanonicalBranchCode(t?.branchCode || t?.branch || '');
+        if (b && b !== mgrBranch) {
+          finalTargets[sid] = t;
+        }
+      }
+      Object.assign(finalTargets, normalizedTargets);
+    }
+
     const doc = {
+      ...prevDoc,
       docId,
       dataEnv: targetEnv,
       ym,
-      targets: normalizedTargets,
+      targets: finalTargets,
+      targetCount: Object.keys(finalTargets).length,
       updatedBy: actor.email,
       updatedByName: actor.name,
       updatedAt: nowIso
@@ -1202,7 +1608,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
       entityType: 'kpi_targets',
       entityId: docId,
       dataEnv: targetEnv,
-      detail: { ym, staffCount: Object.keys(normalizedTargets).length }
+      detail: { ym, staffCount: Object.keys(finalTargets).length, branchFilter: mgrBranch }
     });
     return doc;
   }, { fetcher });
@@ -1213,6 +1619,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     ym,
     docId,
     targets: saved.targets,
+    targetCount: Object.keys(saved.targets || {}).length,
     updatedAt: saved.updatedAt,
     updatedBy: saved.updatedBy
   }, 200, corsHeaders);
@@ -1250,9 +1657,7 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
   const [orderRows, voucherRows, kpiSnap, staffRows, closureRows, customerRows = [], ctvRows = []] = await Promise.all(reads);
 
   const staffLookup = buildStaffLookups(staffRows);
-  const kpiTargets = (kpiSnap?.data?.targets && typeof kpiSnap.data.targets === 'object')
-    ? kpiSnap.data.targets
-    : {};
+  const kpiTargets = normalizeKpiTargetsToMap(kpiSnap?.data?.targets, ym);
 
   // Collect all active (non-cancelled, non-deleted) orders in targetEnv
   const activeOrders = [];
@@ -1354,7 +1759,8 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     const myKpiRec = (actorStaffId && kpiTargets[actorStaffId])
       || Object.values(kpiTargets).find((t) => actorEmail && String(t?.staffEmail || '').toLowerCase() === actorEmail)
       || null;
-    const myKpiTargetVnd = myKpiRec && Number(myKpiRec.targetProfitVnd) > 0 ? Math.round(Number(myKpiRec.targetProfitVnd)) : null;
+    const rawMyKpi = myKpiRec ? (myKpiRec.kpiTargetVnd ?? myKpiRec.targetProfitVnd) : null;
+    const myKpiTargetVnd = Number(rawMyKpi) > 0 ? Math.round(Number(rawMyKpi)) : null;
     const myKpiPercent = myKpiTargetVnd
       ? Math.round((myCurrFin.orderProfitOperational / myKpiTargetVnd) * 1000) / 10
       : null;
@@ -1685,8 +2091,9 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     const kpiRec = (s.staffId && kpiTargets[s.staffId])
       || Object.values(kpiTargets).find((t) => s.staffEmail && String(t?.staffEmail || '').toLowerCase() === s.staffEmail)
       || null;
-    const targetProfitVnd = kpiRec && Number(kpiRec.targetProfitVnd) > 0
-      ? Math.round(Number(kpiRec.targetProfitVnd))
+    const rawStaffKpi = kpiRec ? (kpiRec.kpiTargetVnd ?? kpiRec.targetProfitVnd) : null;
+    const targetProfitVnd = Number(rawStaffKpi) > 0
+      ? Math.round(Number(rawStaffKpi))
       : null;
     const kpiPercent = targetProfitVnd !== null
       ? Math.round((s.orderProfit / targetProfitVnd) * 1000) / 10
@@ -1801,10 +2208,11 @@ function colIndexToSheetLetter(idx) {
 function normalizeManualNotesPatch(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
-  for (const [k, v] of Object.entries(raw)) {
-    const code = cleanOpsDocId(String(k || '').trim().toUpperCase(), 48);
+  for (const key of Object.keys(raw)) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+    const code = cleanOpsDocId(String(key || '').trim().toUpperCase(), 48);
     if (!code) continue;
-    out[code] = sanitizeOpsText(v ?? '', 300);
+    out[code] = sanitizeOpsText(raw[key] ?? '', 300);
   }
   return out;
 }
@@ -1974,7 +2382,8 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
     targetSheetId = addJson?.replies?.[0]?.addSheet?.properties?.sheetId ?? null;
   }
 
-  // 4. Read existing trailing column 'Ghi chú riêng (Nhập tay)' by 'Mã nội bộ' (Col B) BEFORE writing
+  // 4. Read existing Column 13 'Note' (or legacy 'Ghi chú riêng (Nhập tay)') by Column 2 'Mã Code' BEFORE writing
+  // Strictly NEVER fallback noteIdx to headerRow.length - 1 (which is 'Nhân viên Điều hành' in Kiều Giang 23-col template!)
   const existingSheetNotes = {};
   let previousTotalRows = 0;
   if (tabExisted) {
@@ -1989,16 +2398,21 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
       if (rawValues.length > 0) {
         previousTotalRows = rawValues.length + 1; // +1 for Row 1 summary
         const headerRow = Array.isArray(rawValues[0]) ? rawValues[0] : [];
-        let codeIdx = headerRow.findIndex((h) => foldVi(h) === 'ma noi bo');
+        let codeIdx = headerRow.findIndex((h) => {
+          const fh = foldVi(h);
+          return fh === 'ma code' || fh === 'ma noi bo';
+        });
         if (codeIdx < 0) codeIdx = 1; // Column B fallback
-        let noteIdx = headerRow.findIndex((h) => foldVi(h).includes('ghi chu rieng'));
-        if (noteIdx < 0 && headerRow.length > 0) noteIdx = headerRow.length - 1;
+        const noteIdx = headerRow.findIndex((h) => {
+          const fh = foldVi(h);
+          return fh === 'note' || fh.includes('ghi chu rieng');
+        });
         for (let r = 1; r < rawValues.length; r++) {
           const rowArr = Array.isArray(rawValues[r]) ? rawValues[r] : [];
-          const code = cleanOpsDocId(String(rowArr[codeIdx] || '').trim().toUpperCase(), 48);
+          const code = extractOrderCodeFromCodeCell(rowArr[codeIdx]);
           if (!code) continue;
-          const rawNote = noteIdx >= 0 ? String(rowArr[noteIdx] ?? '').trim() : '';
-          if (rawNote) {
+          if (noteIdx >= 0) {
+            const rawNote = String(rowArr[noteIdx] ?? '').trim();
             existingSheetNotes[code] = sanitizeOpsText(rawNote, 300);
           }
         }
@@ -2006,7 +2420,7 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
     }
   }
 
-  // Merge existing sheet manual notes + explicit patch (100% preservation of unpatched notes)
+  // Merge existing sheet manual notes + explicit patch (preserves unpatched notes AND honors explicit '' deletes)
   const mergedNotes = { ...existingSheetNotes, ...manualNotesPatch };
   const spec = buildMonthlyMyOrdersExportSpec({
     orders: matchedOrders,
@@ -2049,8 +2463,11 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
     throw Object.assign(new Error(`SHEETS_WRITE_FAILED_${writeRes.status}`), { status: 502, code: 'SHEETS_WRITE_FAILED' });
   }
 
-  // 6. Format currency columns (#,##0), bold Row 1-2, freeze top 2 rows & clear stale trailing rows
+  // 6. Kiều Giang formatting: freeze 2 rows, R1-R2 colors, thin borders, wrapText, #,##0, dd/mm/yyyy & clear stale rows
   if (targetSheetId !== null && targetSheetId !== undefined) {
+    const rowEnd = Math.max(3, valuesMatrix.length);
+    const colEnd = spec.columns.length;
+    const thinGrayBorder = { style: 'SOLID', width: 1, color: { red: 0.82, green: 0.835, blue: 0.859 } };
     const formatRequests = [
       {
         updateSheetProperties: {
@@ -2060,26 +2477,102 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
       },
       {
         repeatCell: {
-          range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: spec.columns.length },
-          cell: { userEnteredFormat: { textFormat: { bold: true } } },
-          fields: 'userEnteredFormat.textFormat.bold'
+          range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colEnd },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: { red: 0.996, green: 0.953, blue: 0.78 },
+              textFormat: { bold: true, foregroundColor: { red: 0.067, green: 0.094, blue: 0.153 } },
+              wrapStrategy: 'WRAP',
+              verticalAlignment: 'MIDDLE'
+            }
+          },
+          fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,verticalAlignment)'
+        }
+      },
+      {
+        repeatCell: {
+          range: { sheetId: targetSheetId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: colEnd },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: { red: 0.639, green: 0.086, blue: 0.294 },
+              textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
+              wrapStrategy: 'WRAP',
+              horizontalAlignment: 'CENTER',
+              verticalAlignment: 'MIDDLE'
+            }
+          },
+          fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,horizontalAlignment,verticalAlignment)'
+        }
+      },
+      {
+        updateBorders: {
+          range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: rowEnd, startColumnIndex: 0, endColumnIndex: colEnd },
+          top: thinGrayBorder,
+          bottom: thinGrayBorder,
+          left: thinGrayBorder,
+          right: thinGrayBorder,
+          innerHorizontal: thinGrayBorder,
+          innerVertical: thinGrayBorder
         }
       }
     ];
 
     spec.columns.forEach((col, colIdx) => {
-      if (MONTHLY_CURRENCY_KEYS.has(col.key)) {
+      if (col.type === 'number' || MONTHLY_CURRENCY_KEYS.has(col.key)) {
         formatRequests.push({
           repeatCell: {
             range: {
               sheetId: targetSheetId,
               startRowIndex: 0,
-              endRowIndex: Math.max(3, valuesMatrix.length),
+              endRowIndex: rowEnd,
               startColumnIndex: colIdx,
               endColumnIndex: colIdx + 1
             },
-            cell: { userEnteredFormat: { numberFormat: { type: 'NUMBER', pattern: '#,##0' } } },
-            fields: 'userEnteredFormat.numberFormat'
+            cell: {
+              userEnteredFormat: {
+                numberFormat: { type: 'NUMBER', pattern: '#,##0' },
+                horizontalAlignment: 'RIGHT'
+              }
+            },
+            fields: 'userEnteredFormat(numberFormat,horizontalAlignment)'
+          }
+        });
+      } else if (col.type === 'date') {
+        formatRequests.push({
+          repeatCell: {
+            range: {
+              sheetId: targetSheetId,
+              startRowIndex: 2,
+              endRowIndex: rowEnd,
+              startColumnIndex: colIdx,
+              endColumnIndex: colIdx + 1
+            },
+            cell: {
+              userEnteredFormat: {
+                numberFormat: { type: 'DATE', pattern: 'dd/mm/yyyy' },
+                horizontalAlignment: 'CENTER'
+              }
+            },
+            fields: 'userEnteredFormat(numberFormat,horizontalAlignment)'
+          }
+        });
+      } else if (col.wrapText === true) {
+        formatRequests.push({
+          repeatCell: {
+            range: {
+              sheetId: targetSheetId,
+              startRowIndex: 2,
+              endRowIndex: rowEnd,
+              startColumnIndex: colIdx,
+              endColumnIndex: colIdx + 1
+            },
+            cell: {
+              userEnteredFormat: {
+                wrapStrategy: 'WRAP',
+                verticalAlignment: 'TOP'
+              }
+            },
+            fields: 'userEnteredFormat(wrapStrategy,verticalAlignment)'
           }
         });
       }
@@ -2156,6 +2649,10 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   }
 
   const manualNotesPatch = normalizeManualNotesPatch(body?.manualNotesPatch);
+  if (Object.keys(manualNotesPatch).length > 0 || mode === 'gsheet') {
+    const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+    if (personaBlock) return personaBlock;
+  }
   const requestedStaffId = sanitizeOpsText(body?.staffIdOverride || '', 16).toUpperCase();
   const actorStaffId = sanitizeOpsText(actor?.staffId || '', 16).toUpperCase();
   const isPrivileged = Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isManager || actor?.canViewAllBranches);
@@ -2172,9 +2669,6 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   const effectiveStaffId = cleanOpsDocId(effectiveStaffIdRaw, 16).toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'NV000';
   const [yyyy, mm] = ym.split('-');
   const ymCompact = `${yyyy}${mm}`;
-  const sheetBaseName = `BOOKING_${effectiveStaffId}_${yyyy}`;
-  const tabName = `T${mm} EXPORT ${yyyy}`;
-  const xlsxFileName = `BOOKING_${effectiveStaffId}_${yyyy}_T${mm}.xlsx`;
 
   // Live fail-closed check before heavy reads if mode === 'gsheet'
   const driveFolderId = String(env?.OPS_EXPORT_DRIVE_FOLDER_ID || '').trim();
@@ -2206,6 +2700,15 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   const initialMap = await fsBatchGetDocs(env, saToken, initialDocs, null, fetcher);
   const staffProfileSnap = staffDocName ? initialMap.get(staffDocName) : null;
   const targetStaffProfile = staffProfileSnap?.exists ? (staffProfileSnap.data || {}) : null;
+
+  const effectiveStaffName = requestedStaffId
+    ? (targetStaffProfile?.fullName || targetStaffProfile?.name || targetStaffProfile?.displayName || (requestedStaffId === actorStaffId ? actor?.name : '') || effectiveStaffId)
+    : (targetStaffProfile?.fullName || targetStaffProfile?.name || targetStaffProfile?.displayName || actor?.name || effectiveStaffId);
+  const { sheetBaseName, xlsxFileName, tabName } = buildMonthlyExportFileNames({
+    staffName: effectiveStaffName,
+    staffId: effectiveStaffId,
+    ym
+  });
 
   // Enforce Manager branch clamping if staffIdOverride targets another branch
   let targetStaffEmail = '';
@@ -2353,7 +2856,8 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
         itemsByOrder.get(oc).push({ itemId: id, ...snap.data });
       }
     }
-  } else if (usedCollectionFallback && matchedOrders.length > 0) {
+  }
+  if (matchedOrders.length > 0 && (uniqueItemIds.length === 0 || itemsByOrder.size === 0 || usedCollectionFallback)) {
     const rawItemRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 2, 300);
     const matchedCodeSet = new Set(matchedOrders.map((o) => o.orderCode));
     for (const row of rawItemRows) {
@@ -2361,7 +2865,11 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
       const oc = String(d.orderCode || '').trim().toUpperCase();
       if (!oc || !matchedCodeSet.has(oc)) continue;
       if (!itemsByOrder.has(oc)) itemsByOrder.set(oc, []);
-      itemsByOrder.get(oc).push({ itemId: row.id, ...d });
+      const existing = itemsByOrder.get(oc);
+      const itemKey = String(d.itemId || row.id || '');
+      if (!existing.some((it) => String(it.itemId || '') === itemKey)) {
+        existing.push({ itemId: row.id, ...d });
+      }
     }
   }
 
@@ -2383,6 +2891,7 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
       ym,
       staffId: effectiveStaffId,
       fileName: xlsxFileName,
+      xlsxFileName,
       sheetName: sheetBaseName,
       tabName,
       canSeeActualPaid: spec.canSeeActualPaid,
@@ -2411,8 +2920,9 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   }
 
   try {
-    // Driver A: Real Google Drive & Sheets API when OPS_EXPORT_DRIVE_FOLDER_ID is configured
-    if (driveFolderId) {
+    // Hard Pilot Firewall: Driver A (real Google Drive & Sheets API) ONLY runs on Live!
+    // Pilot ALWAYS uses Driver B (pilot_sheet_mirror, isPreviewOnly: true, 0 Google Drive writes).
+    if (driveFolderId && targetEnv === 'live') {
       const resA = await syncMonthlyOrdersToGoogleSheetsDriverA({
         env,
         saToken,
@@ -2433,10 +2943,12 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
         ok: true,
         mode: 'gsheet',
         driver: resA.driver,
+        isPreviewOnly: false,
         dataEnv: targetEnv,
         ym,
         staffId: effectiveStaffId,
         fileName: sheetBaseName,
+        xlsxFileName,
         tabName,
         spreadsheetId: resA.spreadsheetId,
         spreadsheetUrl: resA.spreadsheetUrl,
@@ -2446,26 +2958,34 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
       }, 200, corsHeaders);
     }
 
-    // Driver B: Pilot Sheet Mirror (when targetEnv === 'pilot' and no OPS_EXPORT_DRIVE_FOLDER_ID)
-    const mirrorDocId = cleanOpsDocId(`pilot_${sheetBaseName}`, 96);
+    // Driver B: Pilot Sheet Mirror (always used on Pilot — fixed docId by staffId + yyyy)
+    const mirrorDocId = cleanOpsDocId(`pilot_${effectiveStaffId}_${yyyy}`, 96);
     const existingMirrorSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.PILOT_SHEET_MIRRORS, mirrorDocId, fetcher).catch(() => null);
     const existingMirror = existingMirrorSnap?.data || {};
     const existingTabs = existingMirror.tabs && typeof existingMirror.tabs === 'object' ? existingMirror.tabs : {};
     const prevTab = existingTabs[tabName] && typeof existingTabs[tabName] === 'object' ? existingTabs[tabName] : {};
 
-    // Collect previously saved manual notes (100% preserved unless explicitly patched)
+    // Collect previously saved manual notes (100% preserved AND honors explicit '' deletions via hasOwnProperty)
     const prevNotes = {};
     if (existingMirror.manualNotesByOrderCode && typeof existingMirror.manualNotesByOrderCode === 'object') {
-      Object.assign(prevNotes, existingMirror.manualNotesByOrderCode);
+      for (const [k, v] of Object.entries(existingMirror.manualNotesByOrderCode)) {
+        const oc = cleanOpsDocId(String(k || '').trim().toUpperCase(), 48);
+        if (oc) prevNotes[oc] = sanitizeOpsText(v ?? '', 300);
+      }
     }
     if (prevTab.manualNotesByOrderCode && typeof prevTab.manualNotesByOrderCode === 'object') {
-      Object.assign(prevNotes, prevTab.manualNotesByOrderCode);
+      for (const [k, v] of Object.entries(prevTab.manualNotesByOrderCode)) {
+        const oc = cleanOpsDocId(String(k || '').trim().toUpperCase(), 48);
+        if (oc) prevNotes[oc] = sanitizeOpsText(v ?? '', 300);
+      }
     }
     if (Array.isArray(prevTab.rows)) {
       for (const r of prevTab.rows) {
         const oc = cleanOpsDocId(String(r?.orderCode || '').trim().toUpperCase(), 48);
         const note = sanitizeOpsText(r?.manualPrivateNote || '', 300);
-        if (oc && note && !prevNotes[oc]) prevNotes[oc] = note;
+        if (oc && note && !Object.prototype.hasOwnProperty.call(prevNotes, oc)) {
+          prevNotes[oc] = note;
+        }
       }
     }
 
@@ -2482,10 +3002,12 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
     let preservedManualNotesCount = 0;
     for (const r of spec.rows) {
       const oc = String(r.orderCode || '').toUpperCase();
-      const note = sanitizeOpsText(r.manualPrivateNote || '', 300);
-      if (note) {
-        nextTabNotes[oc] = note;
-        preservedManualNotesCount += 1;
+      const note = sanitizeOpsText(r.manualPrivateNote ?? '', 300);
+      if (oc) {
+        if (note || Object.prototype.hasOwnProperty.call(mergedNotes, oc)) {
+          nextTabNotes[oc] = note;
+        }
+        if (note) preservedManualNotesCount += 1;
       }
     }
 
@@ -2542,10 +3064,12 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
       ok: true,
       mode: 'gsheet',
       driver: 'pilot_sheet_mirror',
+      isPreviewOnly: true,
       dataEnv: targetEnv,
       ym,
       staffId: effectiveStaffId,
       fileName: sheetBaseName,
+      xlsxFileName,
       tabName,
       mirrorDocId,
       canSeeActualPaid: spec.canSeeActualPaid,

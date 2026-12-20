@@ -64,7 +64,8 @@ function extractCounterMap(goLiveRes) {
 export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
   const doc = ctx.doc || document;
   const actor = ctx.actor || {};
-  const canEdit = actor.isSuperAdmin === true || actor.isAccountant === true;
+  const isPersonaReadOnly = Boolean(actor.pilotPersonaActive || actor.isPersonaReadOnly === true);
+  const canEdit = !isPersonaReadOnly && Boolean(actor.isSuperAdmin === true || actor.isStrictAccountant === true || actor.isAccountant === true);
 
   let destroyed = false;
   let goLiveRes = null;
@@ -392,7 +393,10 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     if (!canEdit) {
       const ro = doc.createElement('div');
       ro.className = 'ops-alert ops-alert-blue';
-      ro.textContent = 'Bạn đang xem ở chế độ chỉ đọc. Chỉ Kế toán hoặc Quản trị hệ thống mới có quyền lưu cấu hình, khóa bộ đếm và kích hoạt Go-Live.';
+      ro.setAttribute('data-readonly-settings', 'true');
+      ro.textContent = isPersonaReadOnly
+        ? 'Đang bật chế độ Xem thử vai (Persona) — chỉ xem, toàn bộ thao tác lưu cấu hình, khóa bộ đếm và Go-Live đã được ẩn.'
+        : 'Bạn đang xem ở chế độ chỉ đọc. Chỉ Kế toán hoặc Quản trị hệ thống mới có quyền lưu cấu hình, khóa bộ đếm và kích hoạt Go-Live.';
       root.appendChild(ro);
     }
 
@@ -469,7 +473,7 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     const previewAckInput = doc.createElement('input');
     previewAckInput.type = 'checkbox';
     previewAckInput.checked = allowPreviewOnlyOnGoLive;
-    previewAckInput.disabled = isLive;
+    previewAckInput.disabled = isLive || !canEdit;
     previewAckInput.addEventListener('change', () => {
       allowPreviewOnlyOnGoLive = previewAckInput.checked;
       loadAll({ preserveForm: true });
@@ -478,23 +482,25 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     previewAckText.textContent = 'Xác nhận giữ chế độ Xem trước Email (preview_only) khi Go-Live (đáp ứng Cổng G7 nếu IT chưa nối OAuth Gmail)';
     previewAckLabel.append(previewAckInput, previewAckText);
 
-    const promoteBtn = doc.createElement('button');
-    promoteBtn.type = 'button';
-    promoteBtn.className = 'ops-btn ops-btn-primary';
-    promoteBtn.setAttribute('data-action', 'promote-golive');
-    if (isLive) {
-      promoteBtn.disabled = true;
-      promoteBtn.textContent = 'Đã chuyển sang Chạy Thật (LIVE)';
-    } else {
-      promoteBtn.disabled = !canEdit || !allPassed || promoting;
-      promoteBtn.textContent = promoting ? 'Đang chuyển sang Live...' : 'Chuyển sang Chạy Thật (Go-Live)';
-      promoteBtn.addEventListener('click', () => openPromoteConfirmModal(
-        { passedCount, totalGates, allPassed },
-        suppliersCount || 328
-      ));
+    promoteBar.appendChild(previewAckLabel);
+    if (!isPersonaReadOnly) {
+      const promoteBtn = doc.createElement('button');
+      promoteBtn.type = 'button';
+      promoteBtn.className = 'ops-btn ops-btn-primary';
+      promoteBtn.setAttribute('data-action', 'promote-golive');
+      if (isLive) {
+        promoteBtn.disabled = true;
+        promoteBtn.textContent = 'Đã chuyển sang Chạy Thật (LIVE)';
+      } else {
+        promoteBtn.disabled = !canEdit || !allPassed || promoting;
+        promoteBtn.textContent = promoting ? 'Đang chuyển sang Live...' : 'Chuyển sang Chạy Thật (Go-Live)';
+        promoteBtn.addEventListener('click', () => openPromoteConfirmModal(
+          { passedCount, totalGates, allPassed },
+          suppliersCount || 328
+        ));
+      }
+      promoteBar.appendChild(promoteBtn);
     }
-
-    promoteBar.append(previewAckLabel, promoteBtn);
     gateSec.append(gateHead, progressTrack, preserveBox, gatesList, promoteBar);
     root.appendChild(gateSec);
 
@@ -552,7 +558,7 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
 
     bridgeSec.append(brHead, brGrid);
 
-    const canSeedPilot = !isLive && Boolean(actor.isSuperAdmin || actor.isStrictAccountant || actor.isAccountant);
+    const canSeedPilot = !isLive && !isPersonaReadOnly && Boolean(actor.isSuperAdmin || actor.isStrictAccountant || actor.isAccountant);
     if (canSeedPilot) {
       const seedBar = doc.createElement('div');
       seedBar.className = 'ops-gl-promote-bar';
@@ -652,14 +658,16 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       lockTxt.textContent = 'Khóa bộ đếm';
       lockLbl.append(lockCb, lockTxt);
 
-      const saveBtn = doc.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
-      saveBtn.disabled = !canEdit || busyCounterPrefix === spec.prefix;
-      saveBtn.textContent = busyCounterPrefix === spec.prefix ? 'Đang lưu...' : 'Lưu bộ đếm';
-      saveBtn.addEventListener('click', () => handleSaveCounter(spec.prefix, numInput.value, lockCb.checked));
-
-      controls.append(numInput, lockLbl, saveBtn);
+      controls.append(numInput, lockLbl);
+      if (!isPersonaReadOnly) {
+        const saveBtn = doc.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        saveBtn.disabled = !canEdit || busyCounterPrefix === spec.prefix;
+        saveBtn.textContent = busyCounterPrefix === spec.prefix ? 'Đang lưu...' : 'Lưu bộ đếm';
+        saveBtn.addEventListener('click', () => handleSaveCounter(spec.prefix, numInput.value, lockCb.checked));
+        controls.appendChild(saveBtn);
+      }
       row.append(info, controls);
       counterGrid.appendChild(row);
     }
@@ -746,16 +754,19 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     const bTitle = doc.createElement('h3');
     bTitle.className = 'ops-gl-sub-title';
     bTitle.textContent = 'Cổng G3 · Danh sách Tài khoản ngân hàng & Quỹ đối soát';
-    const addBankBtn = doc.createElement('button');
-    addBankBtn.type = 'button';
-    addBankBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
-    addBankBtn.disabled = !canEdit;
-    addBankBtn.textContent = '+ Thêm tài khoản';
-    addBankBtn.addEventListener('click', () => {
-      formState.bankAccounts.push({ id: '', bankName: '', accountNo: '', accountName: '', type: 'bank' });
-      render();
-    });
-    bHead.append(bTitle, addBankBtn);
+    bHead.appendChild(bTitle);
+    if (!isPersonaReadOnly) {
+      const addBankBtn = doc.createElement('button');
+      addBankBtn.type = 'button';
+      addBankBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      addBankBtn.disabled = !canEdit;
+      addBankBtn.textContent = '+ Thêm tài khoản';
+      addBankBtn.addEventListener('click', () => {
+        formState.bankAccounts.push({ id: '', bankName: '', accountNo: '', accountName: '', type: 'bank' });
+        render();
+      });
+      bHead.appendChild(addBankBtn);
+    }
     blockB.appendChild(bHead);
 
     const bankList = doc.createElement('div');
@@ -794,17 +805,19 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
         iAccName.disabled = !canEdit;
         iAccName.addEventListener('input', () => { bk.accountName = iAccName.value; });
 
-        const delBtn = doc.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
-        delBtn.disabled = !canEdit;
-        delBtn.textContent = 'Xóa';
-        delBtn.addEventListener('click', () => {
-          formState.bankAccounts.splice(idx, 1);
-          render();
-        });
-
-        bRow.append(iBank, iAccNo, iAccName, delBtn);
+        bRow.append(iBank, iAccNo, iAccName);
+        if (!isPersonaReadOnly) {
+          const delBtn = doc.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
+          delBtn.disabled = !canEdit;
+          delBtn.textContent = 'Xóa';
+          delBtn.addEventListener('click', () => {
+            formState.bankAccounts.splice(idx, 1);
+            render();
+          });
+          bRow.appendChild(delBtn);
+        }
         bankList.appendChild(bRow);
       });
     }
@@ -983,17 +996,19 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     cfgBody.append(blockA, blockB, blockC, blockD, blockE);
     cfgSec.appendChild(cfgBody);
 
-    const cfgFooter = doc.createElement('div');
-    cfgFooter.className = 'ops-gl-save-bar';
-    const saveCfgBtn = doc.createElement('button');
-    saveCfgBtn.type = 'button';
-    saveCfgBtn.className = 'ops-btn ops-btn-primary';
-    saveCfgBtn.setAttribute('data-action', 'save-finance-config');
-    saveCfgBtn.disabled = !canEdit || savingConfig;
-    saveCfgBtn.textContent = savingConfig ? 'Đang lưu cấu hình...' : 'Lưu cấu hình Tài chính Live';
-    saveCfgBtn.addEventListener('click', () => handleSaveFinanceConfig());
-    cfgFooter.appendChild(saveCfgBtn);
-    cfgSec.appendChild(cfgFooter);
+    if (!isPersonaReadOnly) {
+      const cfgFooter = doc.createElement('div');
+      cfgFooter.className = 'ops-gl-save-bar';
+      const saveCfgBtn = doc.createElement('button');
+      saveCfgBtn.type = 'button';
+      saveCfgBtn.className = 'ops-btn ops-btn-primary';
+      saveCfgBtn.setAttribute('data-action', 'save-finance-config');
+      saveCfgBtn.disabled = !canEdit || savingConfig;
+      saveCfgBtn.textContent = savingConfig ? 'Đang lưu cấu hình...' : 'Lưu cấu hình Tài chính Live';
+      saveCfgBtn.addEventListener('click', () => handleSaveFinanceConfig());
+      cfgFooter.appendChild(saveCfgBtn);
+      cfgSec.appendChild(cfgFooter);
+    }
 
     root.appendChild(cfgSec);
   }

@@ -451,7 +451,12 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
 }
 
 function resolveRoleContext(actor = {}) {
-  const isSuperAdmin = actor.isSuperAdmin === true;
+  const isPersonaReadOnly = Boolean(
+    actor.isPersonaReadOnly === true
+    || actor.pilotPersonaActive === 'accountant'
+    || actor.pilotPersonaActive === 'founder'
+  );
+  const isSuperAdmin = !isPersonaReadOnly && actor.isSuperAdmin === true;
   const isAccountant = isSuperAdmin || actor.isAccountant === true || actor.permissions?.ops_finance === true;
   const isManager = isSuperAdmin || actor.isManager === true;
   const isOperator = isSuperAdmin || actor.isOperator === true;
@@ -467,10 +472,10 @@ function resolveRoleContext(actor = {}) {
   const canShowActionMenu = Boolean(
     hasFinanceRights || isOperator || actor.permissions?.ops_finance === true || actor.permissions?.ops_vouchers === true
   );
-  const canApproveCommission = Boolean(
-    isSuperAdmin || isAccountant || actor.canApproveCommission === true || actor.permissions?.ops_commissions === true
+  const canApproveCommission = !isPersonaReadOnly && Boolean(
+    isSuperAdmin || actor.canApproveCommission === true || (isAccountant && !actor.pilotPersonaActive) || actor.permissions?.ops_commissions === true
   );
-  const canDeleteOrder = Boolean(isSuperAdmin || actor.canDeleteOrder === true);
+  const canDeleteOrder = !isPersonaReadOnly && Boolean(isSuperAdmin || actor.canDeleteOrder === true);
   const branchText = String(actor.branchCode || actor.branch || '').trim();
   const branchScopeLabel = canViewAllBranches
     ? 'Tất cả chi nhánh'
@@ -492,6 +497,7 @@ function resolveRoleContext(actor = {}) {
     : `Quản lý có quyền tài chính \u00b7 ${branchScopeLabel}`;
 
   return {
+    isPersonaReadOnly,
     isSuperAdmin,
     isAccountant,
     isManager,
@@ -511,6 +517,25 @@ function resolveRoleContext(actor = {}) {
     mobileSubtitle,
     desktopTitle,
     desktopSubtitle
+  };
+}
+
+function buildFallbackExportNames(actorObj = {}, targetYm = '') {
+  const safeYm = String(targetYm || getCurrentVnYm());
+  const yyyy = safeYm.slice(0, 4);
+  const mm = safeYm.slice(5, 7);
+  const rawName = String(actorObj?.name || actorObj?.displayName || '').trim();
+  const displayName = (rawName && !rawName.includes('@')) ? rawName : String(actorObj?.staffId || 'NV').trim();
+  const safeFile = displayName
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .replace(/[^A-Za-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'NV';
+  return {
+    sheetBaseName: `Booking _ ${displayName} _ ${yyyy}`,
+    xlsxFileName: `Booking_${safeFile}_${yyyy}_T${mm}.xlsx`,
+    tabName: `T${mm} EXPORT ${yyyy}`
   };
 }
 
@@ -556,11 +581,20 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     openMenuEl = null;
   }
 
+  function lockBackgroundScroll(locked) {
+    try {
+      const rootEl = doc.getElementById('tt-ops-root');
+      if (doc.body && doc.body.classList) doc.body.classList.toggle('tt-ops-modal-open', Boolean(locked));
+      if (rootEl && rootEl.classList) rootEl.classList.toggle('tt-ops-modal-open', Boolean(locked));
+    } catch (_) {}
+  }
+
   function closeInlineModal() {
     if (activeModalEl && activeModalEl.parentNode) {
       activeModalEl.parentNode.removeChild(activeModalEl);
     }
     activeModalEl = null;
+    lockBackgroundScroll(false);
   }
 
   const handleGlobalDocClick = (ev) => {
@@ -770,6 +804,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const mountRoot = doc.getElementById('tt-ops-root') || hostEl;
     mountRoot.appendChild(backdrop);
     activeModalEl = backdrop;
+    lockBackgroundScroll(true);
   }
 
   // Root scaffold (kept stable while inner list/banners re-render cleanly)
@@ -810,7 +845,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   });
   headActions.appendChild(refreshBtn);
 
-  if (typeof ctx.onOpenQuickOrder === 'function' || typeof ctx.navigate === 'function') {
+  if (!roleFlags.isPersonaReadOnly && (typeof ctx.onOpenQuickOrder === 'function' || typeof ctx.navigate === 'function')) {
     const addBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm tt-ol-btn-create');
     addBtn.type = 'button';
     addBtn.appendChild(el(doc, 'span', 'tt-ol-btn-create-short', '+ Tạo đơn'));
@@ -954,12 +989,19 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const spec = resPayload?.spec || {};
     const rows = Array.isArray(spec.rows) ? spec.rows : [];
     const summaryTop = spec.summaryTopRow || {};
-    const fileName = resPayload?.fileName || `BOOKING_${actor.staffId || 'NV'}_${String(targetYm).slice(0, 4)}`;
-    const tabName = resPayload?.tabName || `T${String(targetYm).slice(5, 7)} EXPORT ${String(targetYm).slice(0, 4)}`;
+    const fallbackNames = buildFallbackExportNames(actor, targetYm);
+    const fileName = resPayload?.fileName || fallbackNames.sheetBaseName;
+    const tabName = resPayload?.tabName || fallbackNames.tabName;
     const sheetUrl = resPayload?.spreadsheetUrl || resPayload?.url || '';
-    const isMirror = resPayload?.driver === 'pilot_sheet_mirror' || !sheetUrl;
+    const isLiveSheet = Boolean(
+      resPayload?.driver === 'google_sheets_api'
+      && sheetUrl
+      && resPayload?.isPreviewOnly !== true
+    );
+    const isPreviewOnly = !isLiveSheet;
 
-    const backdrop = el(doc, 'div', 'tt-ol-modal-backdrop');
+    const backdrop = el(doc, 'div', 'tt-ol-modal-backdrop is-mirror-sheet');
+    backdrop.setAttribute('data-ops-export-modal', isPreviewOnly ? 'pilot_preview' : 'live_gsheet');
     const modal = el(doc, 'div', 'tt-ol-modal tt-ol-mirror-modal');
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
@@ -969,7 +1011,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       doc,
       'h3',
       'tt-ol-modal-title',
-      isMirror ? `Pilot Sheet Mirror · ${fileName}` : `Google Trang tính · ${fileName}`
+      isPreviewOnly ? `Xem trước Google Trang tính (Pilot) · ${fileName}` : `Google Trang tính · ${fileName}`
     ));
     const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
     closeBtn.type = 'button';
@@ -977,12 +1019,24 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     mHead.appendChild(closeBtn);
 
     const mBody = el(doc, 'div', 'tt-ol-modal-body');
+
+    if (isPreviewOnly) {
+      const previewNotice = el(
+        doc,
+        'div',
+        'tt-ol-mirror-preview-banner',
+        'Chế độ Xem trước Pilot: Dữ liệu chỉ lưu trong bản xem trước Pilot Mirror (chưa tạo hay ghi file thật trên Google Drive). Mọi ghi chú tay ở Cột 13 (Note) được bảo toàn khi xuất lại.'
+      );
+      previewNotice.setAttribute('data-pilot-preview-banner', 'true');
+      mBody.appendChild(previewNotice);
+    }
+
     const infoBox = el(doc, 'div', 'tt-ol-note-box');
     const noteParts = [
       `Tab: ${tabName}`,
       `${rows.length} đơn`,
       `Bảo toàn ${Number(resPayload?.preservedManualNotesCount) || 0} ghi chú riêng`,
-      spec.canSeeActualPaid === false ? 'Đã loại bỏ cột Thực chi (Sales)' : 'Đủ cột theo phân quyền'
+      spec.canSeeActualPaid === false ? '22 cột Sales (đã bỏ Thực chi)' : 'Đủ 23 cột chuẩn'
     ];
     if (Number(spec.missingNetOrdersCount || 0) > 0) {
       noteParts.push(`Còn ${spec.missingNetOrdersCount} đơn Chờ NET`);
@@ -990,27 +1044,28 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     infoBox.textContent = noteParts.join(' · ');
     mBody.appendChild(infoBox);
 
-    if (sheetUrl) {
+    if (isLiveSheet) {
       const linkRow = el(doc, 'div', 'tt-ol-mirror-link-row');
       const a = doc.createElement('a');
       a.href = sheetUrl;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       a.className = 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm';
-      a.textContent = 'Mở file Google Trang tính';
+      a.setAttribute('data-action', 'open-live-gsheet');
+      a.textContent = 'Mở Google Trang tính';
       linkRow.appendChild(a);
       mBody.appendChild(linkRow);
     }
 
     const sumRow = el(doc, 'div', 'tt-ol-mirror-summary');
-    sumRow.textContent = `Dòng 1 Tổng tháng ${targetYm}: Tổng thu ${formatVnd(summaryTop.totalReceivable || 0)} · Thực thu ${formatVnd(summaryTop.actualReceived || 0)} · Lợi nhuận ${formatVnd(summaryTop.orderProfit || 0)} · Còn phải thu ${formatVnd(summaryTop.remainingReceivable || 0)}`;
+    sumRow.textContent = `Dòng 1 Tổng tháng ${targetYm}: Tổng thu ${formatVnd(summaryTop.totalReceivable || 0)} · Thực thu ${formatVnd(summaryTop.actualReceived || 0)} · Lợi nhuận ${formatVnd(summaryTop.orderProfit || 0)} · Còn nợ ${formatVnd(summaryTop.remainingReceivable || 0)}`;
     mBody.appendChild(sumRow);
 
     const noteInputs = new Map();
     const tblWrap = el(doc, 'div', 'tt-ol-mirror-table-wrap');
     const tbl = el(doc, 'table', 'tt-ol-mirror-table');
     const thRow = doc.createElement('tr');
-    for (const h of ['Mã nội bộ', 'Khách / Dịch vụ', 'CODE NCC', 'Tổng thu', 'Lợi nhuận', 'Ghi chú riêng (Nhập tay)']) {
+    for (const h of ['Mã Code', 'Khách / Dịch vụ', 'Tổng thu', 'Lợi nhuận', 'Note (Cột 13 · Nhập tay)']) {
       thRow.appendChild(el(doc, 'th', '', h));
     }
     const thead = doc.createElement('thead');
@@ -1021,23 +1076,27 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (rows.length === 0) {
       const tr = doc.createElement('tr');
       const td = el(doc, 'td', '', `Không có đơn nào tạo trong tháng ${targetYm}.`);
-      td.colSpan = 6;
+      td.colSpan = 5;
       tr.appendChild(td);
       tbody.appendChild(tr);
     } else {
       for (const r of rows) {
         const tr = doc.createElement('tr');
-        tr.appendChild(el(doc, 'td', 'is-code', r.orderCode || ''));
+        const combinedCodeText = r.combinedOrderCode
+          || (r.supplierCodeRefs
+            ? `Mã nội bộ: ${r.orderCode || ''}\nCODE NCC: ${r.supplierCodeRefs}`
+            : `Mã nội bộ: ${r.orderCode || ''}`);
+        tr.appendChild(el(doc, 'td', 'is-code is-multiline', combinedCodeText));
         tr.appendChild(el(doc, 'td', '', `${r.guestRepName || ''} · ${r.serviceNames || ''}`));
-        tr.appendChild(el(doc, 'td', '', r.supplierCodeRefs || 'Chưa có CODE'));
         tr.appendChild(el(doc, 'td', 'is-num', formatVnd(r.totalReceivable || 0)));
         tr.appendChild(el(doc, 'td', 'is-num', typeof r.orderProfit === 'number' ? formatVnd(r.orderProfit) : String(r.orderProfit || 'Chờ NET')));
         const tdNote = doc.createElement('td');
         const inp = doc.createElement('input');
         inp.type = 'text';
         inp.className = 'tt-ol-input tt-ol-mirror-note-input';
-        inp.value = String(r.manualPrivateNote || '');
-        inp.placeholder = 'Ghi chú riêng (được giữ nguyên khi xuất lại)...';
+        inp.value = String(r.manualPrivateNote ?? r.note ?? '');
+        inp.disabled = roleFlags.isPersonaReadOnly;
+        inp.placeholder = 'Ghi chú riêng (xóa trắng để bỏ ghi chú)...';
         inp.setAttribute('data-mirror-note-order', r.orderCode || '');
         noteInputs.set(r.orderCode, inp);
         tdNote.appendChild(inp);
@@ -1054,9 +1113,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     cancelBtn.type = 'button';
     cancelBtn.addEventListener('click', closeInlineModal);
 
-    const saveNotesBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Lưu Ghi chú riêng & Xuất lại');
+    const saveNotesBtn = el(
+      doc,
+      'button',
+      'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm',
+      isPreviewOnly ? 'Lưu Note & Cập nhật xem trước' : 'Lưu Note & Xuất lại'
+    );
     saveNotesBtn.type = 'button';
-    saveNotesBtn.disabled = rows.length === 0;
+    saveNotesBtn.disabled = rows.length === 0 || roleFlags.isPersonaReadOnly;
     saveNotesBtn.addEventListener('click', async () => {
       const manualNotesPatch = {};
       for (const [code, inp] of noteInputs.entries()) {
@@ -1070,12 +1134,17 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
           ym: targetYm,
           manualNotesPatch
         });
-        ctx.onToast?.(`Đã lưu & bảo toàn Ghi chú riêng cho ${tabName}.`, 'success');
+        ctx.onToast?.(
+          isPreviewOnly
+            ? `Đã cập nhật Note trong bản Xem trước Pilot (${tabName}).`
+            : `Đã lưu & bảo toàn Note cho Google Trang tính (${tabName}).`,
+          'success'
+        );
         openPilotSheetMirrorModal(res2, targetYm);
       } catch (err) {
-        ctx.onToast?.(err?.message || 'Không thể lưu Ghi chú riêng.', 'error');
+        ctx.onToast?.(err?.message || 'Không thể lưu Note.', 'error');
         saveNotesBtn.disabled = false;
-        saveNotesBtn.textContent = 'Lưu Ghi chú riêng & Xuất lại';
+        saveNotesBtn.textContent = isPreviewOnly ? 'Lưu Note & Cập nhật xem trước' : 'Lưu Note & Xuất lại';
       }
     });
 
@@ -1088,6 +1157,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const mountRoot = doc.getElementById('tt-ops-root') || hostEl;
     mountRoot.appendChild(backdrop);
     activeModalEl = backdrop;
+    lockBackgroundScroll(true);
   }
 
   exportXlsxBtn.addEventListener('click', async () => {
@@ -1102,8 +1172,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     try {
       const res = await client.exportMyOrdersMonthly({ mode: 'xlsx_data', ym });
       const spec = res?.spec || {};
+      const fallbackNames = buildFallbackExportNames(actor, ym);
       const { buildOpsWorkbookXlsx, triggerXlsxDownload } = await import('../../utils/OpsXlsxBuilder.js');
-      const tabName = `T${ym.slice(5, 7)} EXPORT ${ym.slice(0, 4)}`;
+      const tabName = res?.tabName || fallbackNames.tabName;
       const bytes = buildOpsWorkbookXlsx({
         sheets: [{
           name: tabName,
@@ -1116,7 +1187,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         canViewCommission: true,
         canViewActualPaid: spec.canSeeActualPaid === true
       });
-      const fileName = res?.fileName || `BOOKING_${actor.staffId || 'NV'}_${ym.slice(0, 4)}_T${ym.slice(5, 7)}.xlsx`;
+      const fileName = res?.xlsxFileName || res?.fileName || fallbackNames.xlsxFileName;
       triggerXlsxDownload(bytes, fileName);
       const count = Array.isArray(spec.rows) ? spec.rows.length : 0;
       const warnNet = Number(spec.missingNetOrdersCount || 0) > 0
@@ -1142,10 +1213,15 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     try {
       const res = await client.exportMyOrdersMonthly({ mode: 'gsheet', ym });
       if (destroyed) return;
-      if (res?.spreadsheetUrl || res?.url) {
+      const isLiveSheet = Boolean(
+        res?.driver === 'google_sheets_api'
+        && (res?.spreadsheetUrl || res?.url)
+        && res?.isPreviewOnly !== true
+      );
+      if (isLiveSheet) {
         ctx.onToast?.(`Đã lưu Google Trang tính ${res.fileName || ''} (${res.tabName || ym}).`, 'success');
       } else {
-        ctx.onToast?.(`Đã đồng bộ bản xem trước Pilot Sheet Mirror (${res?.tabName || ym}).`, 'success');
+        ctx.onToast?.(`Đã tạo bản Xem trước Pilot (${res?.fileName || ''} · ${res?.tabName || ym}) — chưa ghi file thật lên Google Drive.`, 'info');
       }
       openPilotSheetMirrorModal(res, ym);
     } catch (err) {
@@ -1579,7 +1655,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         });
         menu.appendChild(rejDelBtn);
       }
-    } else if (!order.isLocked && (isOwner || roleFlags.isManager)) {
+    } else if (!roleFlags.isPersonaReadOnly && !order.isLocked && (isOwner || roleFlags.isManager)) {
       const reqDelBtn = el(
         doc,
         'button',

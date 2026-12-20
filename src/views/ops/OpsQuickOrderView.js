@@ -14,6 +14,7 @@
  */
 import { mountDateRangePicker, diffCalendarNights } from '../../utils/DateRangePicker.js';
 import { resolveHotelRoomTypeOptions } from '../../utils/OpsClient.js';
+import { bindVndMoneyInput, parseStrictVndInput } from '../../utils/CurrencyMarkupInput.js';
 
 const ORDER_TABS = [
   { id: 'BOOKING', label: 'Booking', eyebrow: '01 / BOOKING' },
@@ -93,13 +94,6 @@ function todayIsoPlus(days = 1) {
   const m = String(dt.getMonth() + 1).padStart(2, '0');
   const d = String(dt.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
-}
-
-function parseMoneyInput(raw) {
-  const digits = String(raw || '').replace(/[^\d]/g, '');
-  if (!digits) return 0;
-  const n = Number(digits);
-  return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
 }
 
 function formatQtySummary(state) {
@@ -996,13 +990,24 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   recInput.type = 'text';
   recInput.inputMode = 'numeric';
   recInput.className = 'ops-input';
-  recInput.placeholder = 'VD: 15000000';
+  recInput.placeholder = 'VD: 15.000.000';
   recInput.value = state.totalReceivable ? String(state.totalReceivable) : '';
-  recInput.addEventListener('input', () => {
-    state.totalReceivable = parseMoneyInput(recInput.value);
-    resetSubmissionKey();
+  const recError = doc.createElement('p');
+  recError.className = 'ops-help';
+  recError.style.color = '#DC2626';
+  recError.hidden = true;
+  const recVndCtrl = bindVndMoneyInput(recInput, {
+    allowEmpty: true,
+    errorEl: recError,
+    onValidChange: (val) => {
+      state.totalReceivable = val ?? 0;
+      resetSubmissionKey();
+    },
+    onError: () => {
+      resetSubmissionKey();
+    }
   });
-  recField.append(recLabel, recInput);
+  recField.append(recLabel, recInput, recError);
   extraRow1.append(phoneField, recField);
 
   const extraRowPayer = doc.createElement('div');
@@ -1420,6 +1425,17 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       showError('Vui lòng chọn ngày nhận phòng / ngày sử dụng.');
       return;
     }
+    const recParsed = parseStrictVndInput(recInput.value, { allowEmpty: true });
+    if (!recParsed.ok) {
+      showError(recParsed.message || 'Tổng thu dự kiến không đúng định dạng số nguyên VND.');
+      if (!state.showExtraOptions) {
+        state.showExtraOptions = true;
+        extraBox.hidden = false;
+      }
+      recInput.focus();
+      return;
+    }
+    state.totalReceivable = recParsed.value ?? 0;
 
     const nights = state.serviceType === 'hotel' || state.orderType === 'TOUR_GROUP'
       ? Math.max(1, diffCalendarNights(state.checkIn, state.checkOut) || 1)
@@ -1534,8 +1550,26 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     }
   }
 
-  saveOnlyBtn.addEventListener('click', () => submitOrder({ openEmailAfter: false }));
-  saveAndEmailBtn.addEventListener('click', () => submitOrder({ openEmailAfter: true }));
+  const actor = ctx?.bootstrap?.actor || ctx?.actor || {};
+  const isPersonaReadOnly = Boolean(
+    actor.isPersonaReadOnly === true
+    || actor.pilotPersonaActive === 'accountant'
+    || actor.pilotPersonaActive === 'founder'
+  );
+  if (isPersonaReadOnly) {
+    saveOnlyBtn.disabled = true;
+    saveAndEmailBtn.disabled = true;
+    footnote.textContent = 'Đang ở chế độ xem thử vai trò (chỉ đọc) — không thể tạo đơn mới.';
+  }
+
+  saveOnlyBtn.addEventListener('click', () => {
+    if (isPersonaReadOnly) return;
+    submitOrder({ openEmailAfter: false });
+  });
+  saveAndEmailBtn.addEventListener('click', () => {
+    if (isPersonaReadOnly) return;
+    submitOrder({ openEmailAfter: true });
+  });
 
   syncTabUi();
   refreshRoomTypePicker(state.selectedSupplier, { clearStale: false });
@@ -1546,6 +1580,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     destroyed = true;
     clearTimeout(customerSearchTimer);
     doc.removeEventListener('click', onOutsideClick);
+    try { recVndCtrl.destroy(); } catch (_) {}
     if (drpInstance) {
       drpInstance.destroy();
       drpInstance = null;

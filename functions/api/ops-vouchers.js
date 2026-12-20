@@ -33,10 +33,12 @@ import {
   OPEX_GROUPS,
   OPEX_GROUP_LABELS,
   ACCOUNTING_IMPACTS,
+  ALLOCATION_STATUSES,
   normalizeVoucherType,
   normalizeAccountGroup,
   normalizeAccountingImpact,
-  computeFundLedgerDelta
+  computeFundLedgerDelta,
+  sanitizeReceiptPdfPayload
 } from '../_lib/opsFinanceSchema.js';
 import {
   resolveOpsActor,
@@ -47,13 +49,16 @@ import {
   listCollectionBounded,
   fsDocName,
   runFirestoreTransaction,
-  nextOpsCounterInTx,
+  allocateCounterBatchInTx,
   allocatePaddedCounterInTx,
+  checkAndClaimIdempotencyInTx,
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
   enforceOrderNotLocked,
   canActorMutateVouchers,
-  canActorSeeActualPaid
+  canActorSeeActualPaid,
+  isPilotPersonaReadOnly,
+  assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
 
 const VALID_IMPACTS = new Set(Object.values(ACCOUNTING_IMPACTS));
@@ -104,6 +109,35 @@ function foldVi(str) {
     .replace(/Đ/g, 'D')
     .toLowerCase()
     .trim();
+}
+
+function forbiddenFinanceMutationResponse(actor, corsHeaders, message) {
+  if (isPilotPersonaReadOnly(actor)) {
+    return assertNotReadOnlyPersona(actor, corsHeaders, {
+      errorCode: 'ACCOUNTANT_ONLY_MUTATION',
+      message: message || 'Chế độ xem thử vai trò (Persona) chỉ cho phép xem giao diện, không trao quyền lập hoặc chuyển phiếu.'
+    });
+  }
+  return jsonResponse(
+    {
+      ok: false,
+      error: 'ACCOUNTANT_ONLY_MUTATION',
+      message
+    },
+    403,
+    corsHeaders
+  );
+}
+
+function buildTxAllocIdemKey(dataEnv, txKey, orderCode) {
+  const cleanTx = cleanOpsDocId(String(txKey || '').trim().toUpperCase(), 64);
+  const cleanOrd = cleanOpsDocId(String(orderCode || '').trim().toUpperCase(), 32);
+  if (!cleanTx || !cleanOrd) return '';
+  return cleanOpsDocId(`txalloc_${dataEnv}_${cleanTx}__${cleanOrd}`, 120);
+}
+
+function isStrictInternalOrderCode(code) {
+  return /^TIMES(?:BK|TD|DVL)[A-Z0-9_-]+$/i.test(String(code || '').trim());
 }
 
 function isPaymentSensitiveVoucher(voucher) {
@@ -484,14 +518,10 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
 
 async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, corsHeaders) {
   if (!canActorMutateVouchers(actor)) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: 'ACCOUNTANT_ONLY_MUTATION',
-        message: 'Chi Ke toan nghiep vu moi co quyen lap phieu thu/chi (Founder chi xem).'
-      },
-      403,
-      corsHeaders
+    return forbiddenFinanceMutationResponse(
+      actor,
+      corsHeaders,
+      'Chi Ke toan nghiep vu moi co quyen lap phieu thu/chi (Founder chi xem).'
     );
   }
 
@@ -600,19 +630,26 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   const nowIso = new Date().toISOString();
   const voucherDate = normalizeIsoDate(raw.voucherDate, nowIso);
   const partyName = sanitizeOpsText(
-    raw.partyName || (voucherType === VOUCHER_TYPES.PAYMENT ? raw.receiverName : raw.payerName) || '',
+    raw.partyName || (voucherType === VOUCHER_TYPES.PAYMENT ? raw.receiverName : raw.payerName) || raw.counterpartyName || '',
     160
   );
   const reason = sanitizeOpsText(raw.reason || raw.description || '', 500);
   const bankAccount = sanitizeOpsText(raw.bankAccount || '', 160);
   const expenseCategory = sanitizeOpsText(raw.expenseCategory || (opexGroup ? OPEX_GROUP_LABELS[opexGroup] : ''), 120);
   const note = sanitizeOpsText(raw.note || '', 500);
+  const clientRequestId = sanitizeOpsText(
+    raw.clientRequestId || body?.clientRequestId || raw.idempotencyKey || body?.idempotencyKey || '',
+    120
+  );
+  const confirmOverpayment = raw.confirmOverpayment === true || body?.confirmOverpayment === true;
 
-  // PTC NEVER mutates order cash; CUSTOMER_REFUND applies to order.customerRefundPaid by default unless explicitly opted out
-  const requestedApplyCash = !isPendingReceipt && (
+  // PTC NEVER mutates order cash; PT/PC linked to an order (order_payment) and CUSTOMER_REFUND apply to order cash by default unless explicitly opted out
+  const explicitOptOut = raw.applyToOrderCash === false || body?.applyToOrderCash === false;
+  const requestedApplyCash = !isPendingReceipt && !explicitOptOut && (
     raw.applyToOrderCash === true
     || body?.applyToOrderCash === true
-    || (isCustomerRefund && raw.applyToOrderCash !== false && body?.applyToOrderCash !== false)
+    || Boolean(orderCode && voucherScope === VOUCHER_SCOPES.ORDER_PAYMENT)
+    || isCustomerRefund
   );
   const applyToOrderCash = Boolean(requestedApplyCash && orderCode && voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE);
 
@@ -626,12 +663,65 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
         throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
       }
       order = { ...ordSnap.data, orderCode: ordSnap.data.orderCode || orderCode };
-      enforceOrderNotLocked(order);
     }
 
     const dataEnv = order
       ? (order.dataEnv === 'live' ? 'live' : 'pilot')
       : (raw.dataEnv === 'live' ? 'live' : (raw.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv));
+
+    // Layer 1 Idempotency BEFORE checking locks/overpayment or incrementing counter
+    const idemKeyId = clientRequestId ? `vreq_${dataEnv}_${cleanOpsDocId(clientRequestId, 90)}` : '';
+    const idem = idemKeyId
+      ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
+          action: 'create_voucher',
+          dataEnv,
+          actorEmail: actor.email,
+          clientRequestId
+        }))
+      : null;
+    if (idem?.alreadyExists) {
+      let snapPayload = null;
+      try {
+        snapPayload = JSON.parse(idem.record?.responseSnapshotJson || 'null');
+      } catch {}
+      return {
+        idempotentReplay: true,
+        voucherNo: snapPayload?.voucherNo || '',
+        voucher: snapPayload?.voucher || null,
+        orderSnapshot: snapPayload?.order || null,
+        order,
+        fundLedgerEntry: snapPayload?.fundLedgerEntry || null,
+        carryForward: snapPayload?.carryForwardAdjustment || null
+      };
+    }
+
+    if (order) {
+      enforceOrderNotLocked(order);
+    }
+
+    // Tier-2 Overpayment guard when Accountant manually creates PT exceeding remainingReceivable
+    if (!isPendingReceipt && voucherType === VOUCHER_TYPES.RECEIPT && applyToOrderCash && order) {
+      const trBefore = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+      const arBefore = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+      const refPaidBefore = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+      const netBefore = Math.max(0, arBefore - refPaidBefore);
+      const remainingBefore = Math.max(0, trBefore - netBefore);
+      if (amount > remainingBefore && !confirmOverpayment) {
+        throw Object.assign(
+          new Error(`Số tiền thu (${amount}) vượt quá Còn phải thu (${remainingBefore}). Cần xác nhận thu thừa trước khi lập phiếu.`),
+          {
+            status: 409,
+            code: 'OVERPAYMENT_CONFIRMATION_REQUIRED',
+            payload: {
+              orderCode: order.orderCode,
+              remainingReceivable: remainingBefore,
+              requestedAmount: amount,
+              excessAmount: amount - remainingBefore
+            }
+          }
+        );
+      }
+    }
 
     let linkedBankTx = null;
     if (bankTxId) {
@@ -656,7 +746,8 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       const cfgPrefix = voucherType === VOUCHER_TYPES.RECEIPT
         ? sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT')
         : sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPc, 'PC');
-      voucherNo = await nextOpsCounterInTx(tx, env, dataEnv, cfgPrefix, { defaultStart: 1000 });
+      const [allocatedNo] = await allocateCounterBatchInTx(tx, env, dataEnv, cfgPrefix, 1, { defaultStart: 1001 });
+      voucherNo = allocatedNo;
     }
 
     const signedAmount = voucherType === VOUCHER_TYPES.PAYMENT ? -amount : amount;
@@ -676,6 +767,22 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
           nowIso
         });
 
+    let receiptSnapshotFields = {};
+    if (!isPendingReceipt && voucherType === VOUCHER_TYPES.RECEIPT && order) {
+      const orderTotalRec = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+      const actualReceivedBefore = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+      const refundPaidBefore = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+      const actualReceivedAfter = applyToOrderCash ? (actualReceivedBefore + amount) : actualReceivedBefore;
+      const netRecAfter = Math.max(0, actualReceivedAfter - refundPaidBefore);
+      const remainingReceivableAfter = Math.max(0, orderTotalRec - netRecAfter);
+      receiptSnapshotFields = {
+        orderTotalReceivableAtIssue: orderTotalRec,
+        actualReceivedBefore,
+        actualReceivedAfter,
+        remainingReceivableAfter
+      };
+    }
+
     const finalPartyName = partyName || (order ? sanitizeOpsText(order.guestRepName || order.ctvName || '', 160) : '');
     const voucherDoc = {
       voucherNo,
@@ -693,6 +800,8 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       supplierCode,
       fundLabel,
       bankTxId,
+      ...(isPendingReceipt ? { linkedBankTxId: bankTxId || '', allocatedAmount: 0, remainingAmount: amount, approvedVoucherNos: [] } : {}),
+      ...receiptSnapshotFields,
       amount,
       signedAmount,
       partyName: finalPartyName,
@@ -727,6 +836,7 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, bankTxId, {
         ...linkedBankTx,
         linkedVoucherNo: voucherNo,
+        ...(isPendingReceipt ? { linkedPtcVoucherNo: voucherNo } : {}),
         businessCategory: linkedBankTx.businessCategory || businessCategory,
         fundLabel: linkedBankTx.fundLabel || fundLabel,
         supplierCode: linkedBankTx.supplierCode || supplierCode,
@@ -803,11 +913,33 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
         nextOrder.customerRefundRequired = Math.max(0, nextReceived - tr);
         nextOrder.customerRefundRemaining = Math.max(0, netRec - tr);
         nextOrder.confirmedAccountMask = prevMask | groupBit;
+        const items = await loadOrderItemsInTx(tx, env, nextOrder);
+        if (items.length > 0) {
+          const fin = computeOrderNetAndProfit(nextOrder, items);
+          nextOrder.netCustomerReceived = fin.netCustomerReceived;
+          nextOrder.remainingReceivable = fin.remainingReceivable;
+          nextOrder.customerRefundRequired = fin.customerRefundRequired;
+          nextOrder.customerRefundRemaining = fin.customerRefundRemaining;
+          nextOrder.status = deriveOrderStatusFromItems(nextOrder, items);
+        } else if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && tr > 0 && netRec >= tr && nextOrder.customerRefundRemaining === 0) {
+          nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
+        }
       } else {
         nextOrder.actualPaid = Math.max(0, Math.round(Number(order.actualPaid) || 0)) + amount;
         nextOrder.confirmedAccountMask = prevMask | (groupBit << 3);
       }
       updatedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
+    }
+
+    const orderSnap = toOrderFinanceSnapshot(updatedOrder, actor);
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({
+        voucherNo,
+        voucher: voucherDoc,
+        order: orderSnap,
+        fundLedgerEntry,
+        carryForwardAdjustment: carryForward
+      });
     }
 
     appendOpsAuditInTx(tx, {
@@ -831,14 +963,15 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       }
     });
 
-    return { voucherNo, voucher: voucherDoc, order: updatedOrder, fundLedgerEntry, carryForward };
+    return { idempotentReplay: false, voucherNo, voucher: voucherDoc, order: updatedOrder, orderSnapshot: orderSnap, fundLedgerEntry, carryForward };
   }, { fetcher });
 
   return jsonResponse({
     ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
     voucherNo: txResult.voucherNo,
     voucher: txResult.voucher,
-    order: toOrderFinanceSnapshot(txResult.order, actor),
+    order: txResult.orderSnapshot !== undefined ? txResult.orderSnapshot : toOrderFinanceSnapshot(txResult.order, actor),
     fundLedgerEntry: txResult.fundLedgerEntry,
     carryForwardAdjustment: txResult.carryForward
   }, 200, corsHeaders);
@@ -846,14 +979,10 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
 
 async function handleApprovePendingReceipt(env, saToken, actor, config, body, fetcher, corsHeaders) {
   if (!canActorMutateVouchers(actor)) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: 'ACCOUNTANT_ONLY_MUTATION',
-        message: 'Chi Ke toan nghiep vu moi co quyen duyet Phieu thu cho (PTC).'
-      },
-      403,
-      corsHeaders
+    return forbiddenFinanceMutationResponse(
+      actor,
+      corsHeaders,
+      'Chi Ke toan nghiep vu moi co quyen duyet Phieu thu cho (PTC).'
     );
   }
 
@@ -867,6 +996,8 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
   const bankTxRef = sanitizeOpsText(body?.bankTxRef || body?.txRef || '', 120);
   const overrideBankAccount = sanitizeOpsText(body?.bankAccount || '', 160);
   const note = sanitizeOpsText(body?.note || '', 500);
+  const overrideOrderCode = cleanOpsDocId(body?.orderCode || '', 48).toUpperCase();
+  const clientRequestId = sanitizeOpsText(body?.clientRequestId || body?.idempotencyKey || '', 120);
 
   const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
     const ptcDocName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, ptcVoucherNo);
@@ -880,17 +1011,46 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
     if (normalizeVoucherType(ptc.voucherType) !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) {
       throw Object.assign(new Error('NOT_PENDING_RECEIPT'), { status: 409, code: 'NOT_PENDING_RECEIPT' });
     }
+    const dataEnv = ptc.dataEnv === 'live' ? 'live' : 'pilot';
+
+    const idemKeyId = clientRequestId ? `vreq_${dataEnv}_${cleanOpsDocId(clientRequestId, 90)}` : '';
+    const idem = idemKeyId
+      ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
+          action: 'approve_pending_receipt',
+          dataEnv,
+          ptcVoucherNo,
+          actorEmail: actor.email,
+          clientRequestId
+        }))
+      : null;
+    if (idem?.alreadyExists) {
+      let snap = null;
+      try { snap = JSON.parse(idem.record?.responseSnapshotJson || 'null'); } catch {}
+      return {
+        idempotentReplay: true,
+        pendingVoucher: snap?.pendingVoucher || ptc,
+        receiptVoucher: snap?.receiptVoucher || null,
+        bankTransaction: snap?.bankTransaction || null,
+        orderSnapshot: snap?.order || null,
+        order: null,
+        carryForward: snap?.carryForwardAdjustment || null
+      };
+    }
+
     if (String(ptc.status || '').toLowerCase() !== 'pending') {
       throw Object.assign(new Error('PTC_ALREADY_PROCESSED'), { status: 409, code: 'PTC_ALREADY_PROCESSED' });
     }
 
-    const dataEnv = ptc.dataEnv === 'live' ? 'live' : 'pilot';
-    const orderCode = cleanOpsDocId(ptc.orderCode || '', 48).toUpperCase();
+    const orderCode = overrideOrderCode || cleanOpsDocId(ptc.orderCode || '', 48).toUpperCase();
+    const existingGdId = cleanOpsDocId(ptc.linkedBankTxId || ptc.bankTxId || '', 96);
+    const extraReads = [];
+    if (orderCode) extraReads.push(fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode));
+    if (existingGdId) extraReads.push(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, existingGdId));
+    const extraMap = extraReads.length ? await tx.batchGet(extraReads) : new Map();
+
     let order = null;
     if (orderCode) {
-      const ordDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
-      const ordMap = await tx.batchGet([ordDocName]);
-      const ordSnap = ordMap.get(ordDocName);
+      const ordSnap = extraMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode));
       if (!ordSnap?.exists || !ordSnap.data) {
         throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
       }
@@ -898,15 +1058,26 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       enforceOrderNotLocked(order);
     }
 
-    const amount = Math.max(0, Math.round(Number(ptc.amount) || 0));
+    const ptcTotal = Math.max(0, Math.round(Number(ptc.amount) || 0));
+    const ptcAllocatedBefore = Math.max(0, Math.round(Number(ptc.allocatedAmount) || 0));
+    const amount = ptc.remainingAmount !== undefined && ptc.remainingAmount !== null
+      ? Math.max(0, Math.round(Number(ptc.remainingAmount) || 0))
+      : Math.max(0, ptcTotal - ptcAllocatedBefore);
     const accountGroup = resolveDefaultAccountGroup(
       body?.accountGroup || ptc.accountGroup || '',
       ptc.paymentMethod || 'bank_transfer'
     );
     const bankAccount = overrideBankAccount || String(ptc.bankAccount || '');
     const cfgPrefixPt = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT');
-    const ptVoucherNo = await nextOpsCounterInTx(tx, env, dataEnv, cfgPrefixPt, { defaultStart: 1000 });
-    const gdTxId = await allocatePaddedCounterInTx(tx, env, dataEnv, 'GD', { minDigits: 4, defaultStart: 1 });
+    const [ptVoucherNo] = await allocateCounterBatchInTx(tx, env, dataEnv, cfgPrefixPt, 1, { defaultStart: 1001 });
+
+    // Reuse existing linked GDxxxx if present (0 duplicate GD!)
+    let gdTxId = existingGdId;
+    const existingGdSnap = existingGdId ? extraMap.get(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, existingGdId)) : null;
+    const existingGd = existingGdSnap?.exists && existingGdSnap.data ? existingGdSnap.data : null;
+    if (!gdTxId) {
+      gdTxId = await allocatePaddedCounterInTx(tx, env, dataEnv, 'GD', { minDigits: 4, defaultStart: 1 });
+    }
 
     const carryForward = await recordCarryForwardIfClosedInTx(tx, env, {
       dataEnv,
@@ -922,17 +1093,41 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       nowIso
     });
 
+    const prevApprovedNos = Array.isArray(ptc.approvedVoucherNos)
+      ? ptc.approvedVoucherNos
+      : (ptc.approvedVoucherNo ? [ptc.approvedVoucherNo] : []);
+    const nextApprovedNos = [...prevApprovedNos, ptVoucherNo];
+
     const updatedPtc = {
       ...ptc,
       status: 'approved',
+      allocatedAmount: ptcTotal,
+      remainingAmount: 0,
       approvedVoucherNo: ptVoucherNo,
+      approvedVoucherNos: nextApprovedNos,
       linkedBankTxId: gdTxId,
+      bankTxId: gdTxId,
       approvedBy: actor.email,
       approvedByName: actor.name,
       approvedAt: nowIso,
       updatedAt: nowIso
     };
     tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, ptcVoucherNo, updatedPtc);
+
+    let receiptSnapshotFields = {};
+    if (order) {
+      const tr = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+      const actualReceivedBefore = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+      const refundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+      const actualReceivedAfter = actualReceivedBefore + amount;
+      const netRecAfter = Math.max(0, actualReceivedAfter - refundPaid);
+      receiptSnapshotFields = {
+        orderTotalReceivableAtIssue: tr,
+        actualReceivedBefore,
+        actualReceivedAfter,
+        remainingReceivableAfter: Math.max(0, tr - netRecAfter)
+      };
+    }
 
     const receiptDoc = {
       voucherNo: ptVoucherNo,
@@ -950,15 +1145,18 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       supplierCode: String(ptc.supplierCode || ''),
       sourcePtcVoucherNo: ptcVoucherNo,
       bankTxId: gdTxId,
+      linkedBankTxId: gdTxId,
+      ...receiptSnapshotFields,
       amount,
       signedAmount: amount,
-      partyName: String(ptc.partyName || ''),
-      payerName: String(ptc.payerName || ptc.partyName || ''),
+      partyName: String(ptc.partyName || (order ? order.guestRepName || order.ctvName || '' : '')),
+      payerName: String(ptc.payerName || ptc.partyName || (order ? order.guestRepName || order.ctvName || '' : '')),
       receiverName: '',
       reason: String(ptc.reason || `Thu tien don ${orderCode || ptVoucherNo}`),
       paymentMethod: ptc.paymentMethod || 'bank_transfer',
       bankAccount,
       voucherDate: txDate,
+      txDate,
       note: note || String(ptc.note || ''),
       status: 'active',
       appliedToOrderCash: Boolean(order),
@@ -972,29 +1170,52 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
     };
     tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, ptVoucherNo, receiptDoc);
 
-    const bankTxDoc = {
-      txId: gdTxId,
-      canonicalTxCode: gdTxId,
-      dataEnv,
-      direction: 'IN',
-      amount,
-      allocatedAmount: order ? amount : 0,
-      remainingAmount: order ? 0 : amount,
-      status: order ? 'allocated' : 'unallocated',
-      accountGroup,
-      bankAccount,
-      txRef: bankTxRef,
-      txDate,
-      description: receiptDoc.reason,
-      sourceType: 'ptc_approval',
-      sourceVoucherNo: ptVoucherNo,
-      sourcePtcVoucherNo: ptcVoucherNo,
-      linkedVoucherNo: ptVoucherNo,
-      orderCode,
-      importedBy: actor.email,
-      createdAt: nowIso,
-      updatedAt: nowIso
-    };
+    const prevGdLinkedNos = Array.isArray(existingGd?.linkedVoucherNos) ? existingGd.linkedVoucherNos : [];
+    const nextGdLinkedNos = Array.from(new Set([...prevGdLinkedNos, ptVoucherNo]));
+    const gdTotalAmt = existingGd ? Math.max(0, Math.round(Number(existingGd.amount) || amount)) : amount;
+    const nextGdAllocated = order
+      ? Math.min(gdTotalAmt, Math.max(0, Math.round(Number(existingGd?.allocatedAmount) || 0)) + amount)
+      : Math.max(0, Math.round(Number(existingGd?.allocatedAmount) || 0));
+    const nextGdRemaining = Math.max(0, gdTotalAmt - nextGdAllocated);
+
+    const bankTxDoc = existingGd
+      ? {
+          ...existingGd,
+          txId: gdTxId,
+          canonicalTxCode: existingGd.canonicalTxCode || gdTxId,
+          allocatedAmount: nextGdAllocated,
+          remainingAmount: nextGdRemaining,
+          status: nextGdRemaining === 0 ? 'allocated' : (nextGdAllocated > 0 ? 'partial' : 'unallocated'),
+          linkedVoucherNo: ptVoucherNo,
+          linkedVoucherNos: nextGdLinkedNos,
+          sourcePtcVoucherNo: existingGd.sourcePtcVoucherNo || ptcVoucherNo,
+          orderCode: orderCode || existingGd.orderCode || '',
+          updatedAt: nowIso
+        }
+      : {
+          txId: gdTxId,
+          canonicalTxCode: gdTxId,
+          dataEnv,
+          direction: 'IN',
+          amount,
+          allocatedAmount: order ? amount : 0,
+          remainingAmount: order ? 0 : amount,
+          status: order ? 'allocated' : 'unallocated',
+          accountGroup,
+          bankAccount,
+          txRef: bankTxRef,
+          txDate,
+          description: receiptDoc.reason,
+          sourceType: 'ptc_approval',
+          sourceVoucherNo: ptVoucherNo,
+          sourcePtcVoucherNo: ptcVoucherNo,
+          linkedVoucherNo: ptVoucherNo,
+          linkedVoucherNos: [ptVoucherNo],
+          orderCode,
+          importedBy: actor.email,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
     tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdTxId, bankTxDoc);
 
     if (ptc.fundLabel) {
@@ -1048,6 +1269,17 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       updatedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
     }
 
+    const orderSnap = toOrderFinanceSnapshot(updatedOrder, actor);
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({
+        pendingVoucher: updatedPtc,
+        receiptVoucher: receiptDoc,
+        bankTransaction: bankTxDoc,
+        order: orderSnap,
+        carryForwardAdjustment: carryForward
+      });
+    }
+
     appendOpsAuditInTx(tx, {
       actor,
       action: 'approve_pending_receipt',
@@ -1065,29 +1297,580 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       }
     });
 
-    return { pendingVoucher: updatedPtc, receiptVoucher: receiptDoc, bankTransaction: bankTxDoc, order: updatedOrder, carryForward };
+    return {
+      idempotentReplay: false,
+      pendingVoucher: updatedPtc,
+      receiptVoucher: receiptDoc,
+      bankTransaction: bankTxDoc,
+      order: updatedOrder,
+      orderSnapshot: orderSnap,
+      carryForward
+    };
   }, { fetcher });
 
   return jsonResponse({
     ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
     pendingVoucher: txResult.pendingVoucher,
     receiptVoucher: txResult.receiptVoucher,
     bankTransaction: txResult.bankTransaction,
-    order: toOrderFinanceSnapshot(txResult.order, actor),
+    order: txResult.orderSnapshot !== undefined ? txResult.orderSnapshot : toOrderFinanceSnapshot(txResult.order, actor),
     carryForwardAdjustment: txResult.carryForward
+  }, 200, corsHeaders);
+}
+
+/**
+ * v6.8.6 (#7, #28): "Chuyen sang don hang" from Pending Receipt (PTC) tab.
+ * - Strict Accountant ONLY (403 ACCOUNTANT_ONLY_MUTATION + reason PERSONA_PREVIEW_READ_ONLY for Persona).
+ * - Strict TIMESBK order existence lookup (0 auto-create, 0 fuzzy name match).
+ * - Supports 100% full OR partial allocation while keeping 1 original PTC (tracks allocatedAmount / remainingAmount).
+ * - Reuses ptc.linkedBankTxId (0 new GDxxxx created when linkedBankTxId exists).
+ * - 2-Layer Idempotency: vreq_* inside TX before counter allocation + txalloc_* (txKey + orderCode).
+ * - 2-Tier Overpayment Guard: returns 409 OVERPAYMENT_CONFIRMATION_REQUIRED unless confirmOverpayment === true.
+ */
+async function handleConvertPendingToOrder(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  if (!canActorMutateVouchers(actor)) {
+    return forbiddenFinanceMutationResponse(
+      actor,
+      corsHeaders,
+      'Chi Ke toan nghiep vu moi co quyen chuyen Phieu thu cho sang don hang.'
+    );
+  }
+
+  const ptcVoucherNo = cleanOpsDocId(body?.ptcVoucherNo || body?.voucherNo || '', 64);
+  if (!ptcVoucherNo) {
+    return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_NO', message: 'Thieu ma Phieu thu cho (PTC).' }, 400, corsHeaders);
+  }
+
+  const rawAllocations = Array.isArray(body?.allocations) && body.allocations.length
+    ? body.allocations
+    : (body?.orderCode ? [{ orderCode: body.orderCode, amount: body?.amount, reason: body?.reason }] : []);
+
+  if (!rawAllocations.length) {
+    return jsonResponse(
+      { ok: false, error: 'ALLOCATIONS_REQUIRED', message: 'Can chon it nhat 1 ma don hang (TIMESBK...) de chuyen phieu.' },
+      400,
+      corsHeaders
+    );
+  }
+  if (rawAllocations.length > OPS_CONSTANTS.MAX_RECONCILE_ORDERS_PER_CALL) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'BATCH_LIMIT_EXCEEDED',
+        maxOrdersPerCall: OPS_CONSTANTS.MAX_RECONCILE_ORDERS_PER_CALL,
+        received: rawAllocations.length
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const parsedLines = [];
+  const seenOrderCodes = new Set();
+  for (const item of rawAllocations) {
+    const orderCode = cleanOpsDocId(item?.orderCode || '', 48).toUpperCase();
+    if (!orderCode || !isStrictInternalOrderCode(orderCode)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'INVALID_ORDER_CODE',
+          orderCode,
+          message: 'Ma don hang phai la ma noi bo hop le (TIMESBK / TIMESTD / TIMESDVL...).'
+        },
+        400,
+        corsHeaders
+      );
+    }
+    if (seenOrderCodes.has(orderCode)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'DUPLICATE_ORDER_IN_ALLOCATIONS',
+          orderCode,
+          message: `Ma don hang ${orderCode} bi lap trong danh sach phan bo.`
+        },
+        400,
+        corsHeaders
+      );
+    }
+    seenOrderCodes.add(orderCode);
+    const hasExplicitAmount = item?.amount !== undefined && item?.amount !== null && String(item.amount).trim() !== '';
+    const amount = hasExplicitAmount ? Math.round(Number(item.amount) || 0) : null;
+    if (hasExplicitAmount && (!Number.isSafeInteger(amount) || amount <= 0)) {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_AMOUNT', orderCode, message: 'So tien phan bo cho moi don phai la so nguyen > 0.' },
+        400,
+        corsHeaders
+      );
+    }
+    if (!hasExplicitAmount && rawAllocations.length > 1) {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_AMOUNT', orderCode, message: 'Khi chia nhieu don, bat buoc nhap so tien cho tung don.' },
+        400,
+        corsHeaders
+      );
+    }
+    parsedLines.push({
+      orderCode,
+      amount,
+      reason: sanitizeOpsText(item?.reason || '', 300)
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  const txDate = normalizeIsoDate(body?.txDate || body?.voucherDate, nowIso);
+  const note = sanitizeOpsText(body?.note || '', 500);
+  const confirmOverpayment = body?.confirmOverpayment === true;
+  const clientRequestId = sanitizeOpsText(body?.clientRequestId || body?.idempotencyKey || '', 120);
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const ptcDocName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, ptcVoucherNo);
+    const orderDocNames = parsedLines.map((l) => fsDocName(env, OPS_COLLECTIONS.ORDERS, l.orderCode));
+    const initialMap = await tx.batchGet([ptcDocName, ...orderDocNames]);
+
+    const ptcSnap = initialMap.get(ptcDocName);
+    if (!ptcSnap?.exists || !ptcSnap.data) {
+      throw Object.assign(new Error('VOUCHER_NOT_FOUND'), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+    }
+    const ptc = { ...ptcSnap.data, voucherNo: ptcSnap.data.voucherNo || ptcVoucherNo };
+    if (normalizeVoucherType(ptc.voucherType) !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) {
+      throw Object.assign(new Error('NOT_PENDING_RECEIPT'), { status: 409, code: 'NOT_PENDING_RECEIPT' });
+    }
+
+    const dataEnv = ptc.dataEnv === 'live' ? 'live' : 'pilot';
+
+    // Layer 1 Idempotency (vreq_*) checked BEFORE ptc.status or counter increments
+    const idemKeyId = clientRequestId ? `vreq_${dataEnv}_${cleanOpsDocId(clientRequestId, 90)}` : '';
+    const idem = idemKeyId
+      ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
+          action: 'convert_pending_to_order',
+          dataEnv,
+          ptcVoucherNo,
+          actorEmail: actor.email,
+          clientRequestId
+        }))
+      : null;
+    if (idem?.alreadyExists) {
+      let snap = null;
+      try { snap = JSON.parse(idem.record?.responseSnapshotJson || 'null'); } catch {}
+      return {
+        idempotentReplay: true,
+        ptc: snap?.ptc || snap?.pendingVoucher || ptc,
+        createdVouchers: Array.isArray(snap?.createdVouchers) ? snap.createdVouchers : [],
+        bankTransaction: snap?.bankTransaction || null,
+        orders: Array.isArray(snap?.orders) ? snap.orders : [],
+        carryForwards: Array.isArray(snap?.carryForwards) ? snap.carryForwards : []
+      };
+    }
+
+    if (String(ptc.status || '').toLowerCase() !== 'pending') {
+      throw Object.assign(new Error('PTC_ALREADY_PROCESSED'), { status: 409, code: 'PTC_ALREADY_PROCESSED' });
+    }
+
+    const ptcTotal = Math.max(0, Math.round(Number(ptc.amount) || 0));
+    const ptcAllocatedBefore = Math.max(0, Math.round(Number(ptc.allocatedAmount) || 0));
+    const ptcRemainingBefore = ptc.remainingAmount !== undefined && ptc.remainingAmount !== null
+      ? Math.max(0, Math.round(Number(ptc.remainingAmount) || 0))
+      : Math.max(0, ptcTotal - ptcAllocatedBefore);
+
+    if (ptcRemainingBefore <= 0) {
+      throw Object.assign(new Error('PTC_NO_REMAINING_AMOUNT'), { status: 409, code: 'PTC_NO_REMAINING_AMOUNT' });
+    }
+
+    const normalizedAllocations = parsedLines.map((l) => ({
+      orderCode: l.orderCode,
+      amount: l.amount === null ? ptcRemainingBefore : l.amount,
+      reason: l.reason
+    }));
+    const batchTotal = normalizedAllocations.reduce((s, a) => s + a.amount, 0);
+    if (batchTotal <= 0) {
+      throw Object.assign(new Error('INVALID_AMOUNT'), { status: 400, code: 'INVALID_AMOUNT' });
+    }
+    if (batchTotal > ptcRemainingBefore) {
+      throw Object.assign(
+        new Error(`Tong phan bo (${batchTotal}) vuot qua so du con lai cua phieu cho (${ptcRemainingBefore}).`),
+        {
+          status: 409,
+          code: 'ALLOCATION_EXCEEDS_PTC_REMAINING',
+          payload: { ptcRemaining: ptcRemainingBefore, requestedTotal: batchTotal }
+        }
+      );
+    }
+
+    // Strict order lookup + 2-tier overpayment check
+    const loadedEntries = [];
+    for (const alloc of normalizedAllocations) {
+      const ordSnap = initialMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, alloc.orderCode));
+      if (!ordSnap?.exists || !ordSnap.data) {
+        throw Object.assign(
+          new Error(`Khong tim thay don hang ${alloc.orderCode} trong he thong (khong tu tao don moi).`),
+          { status: 404, code: 'ORDER_NOT_FOUND', payload: { orderCode: alloc.orderCode } }
+        );
+      }
+      const order = { ...ordSnap.data, orderCode: ordSnap.data.orderCode || alloc.orderCode };
+      const ordEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
+      if (ordEnv !== dataEnv) {
+        throw Object.assign(new Error('DATA_ENV_MISMATCH'), { status: 409, code: 'DATA_ENV_MISMATCH' });
+      }
+      if (order.isDeleted === true || order.status === 'deleted' || order.status === OPS_ITEM_STATUSES.CANCELLED) {
+        throw Object.assign(
+          new Error(`Don hang ${order.orderCode} da huy hoac da xoa, khong the gan phieu thu.`),
+          { status: 409, code: 'ORDER_NOT_ELIGIBLE', payload: { orderCode: order.orderCode } }
+        );
+      }
+      enforceOrderNotLocked(order);
+
+      const tr = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+      const ar = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+      const refPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+      const netRec = Math.max(0, ar - refPaid);
+      const orderRemaining = Math.max(0, tr - netRec);
+      if (alloc.amount > orderRemaining && !confirmOverpayment) {
+        throw Object.assign(
+          new Error(`So tien gan (${alloc.amount}) vuot Con phai thu (${orderRemaining}) cua don ${order.orderCode}. Can xac nhan thu thua.`),
+          {
+            status: 409,
+            code: 'OVERPAYMENT_CONFIRMATION_REQUIRED',
+            payload: {
+              orderCode: order.orderCode,
+              remainingReceivable: orderRemaining,
+              requestedAmount: alloc.amount,
+              excessAmount: alloc.amount - orderRemaining
+            }
+          }
+        );
+      }
+      loadedEntries.push({ alloc, order });
+    }
+
+    // Layer 2 Idempotency (txalloc_*) + Reuse existing linkedBankTxId (0 new GDxxxx!)
+    const existingGdId = cleanOpsDocId(ptc.linkedBankTxId || ptc.bankTxId || '', 96);
+    const txKey = String(ptc.bankTxKey || ptc.tier1RefKey || existingGdId || '').trim();
+    const secondReads = [];
+    const txAllocKeyByOrder = new Map();
+    if (existingGdId) {
+      secondReads.push(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, existingGdId));
+    }
+    if (txKey) {
+      for (const { alloc } of loadedEntries) {
+        const k = buildTxAllocIdemKey(dataEnv, txKey, alloc.orderCode);
+        if (k) {
+          txAllocKeyByOrder.set(alloc.orderCode, k);
+          secondReads.push(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, k));
+        }
+      }
+    }
+    const secondMap = secondReads.length ? await tx.batchGet(secondReads) : new Map();
+
+    for (const [ordCode, txAllocKey] of txAllocKeyByOrder.entries()) {
+      const snap = secondMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, txAllocKey));
+      if (snap?.exists) {
+        throw Object.assign(
+          new Error(`Giao dich nay da duoc phan bo vao don ${ordCode} truoc do (chong lap phieu trung).`),
+          { status: 409, code: 'DUPLICATE_TX_ORDER_ALLOCATION', payload: { orderCode: ordCode, txAllocKey } }
+        );
+      }
+    }
+
+    const existingGdSnap = existingGdId ? secondMap.get(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, existingGdId)) : null;
+    const existingGd = existingGdSnap?.exists && existingGdSnap.data ? existingGdSnap.data : null;
+    const gdTxId = existingGdId || await allocatePaddedCounterInTx(tx, env, dataEnv, 'GD', { minDigits: 4, defaultStart: 1 });
+
+    // Batch-allocate N PT numbers in ONE counter read-write starting at 1001
+    const cfgPrefixPt = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT');
+    const ptNos = await allocateCounterBatchInTx(tx, env, dataEnv, cfgPrefixPt, loadedEntries.length, { defaultStart: 1001 });
+
+    const accountGroup = resolveDefaultAccountGroup(
+      body?.accountGroup || ptc.accountGroup || '',
+      ptc.paymentMethod || 'bank_transfer'
+    );
+    const groupBit = ACCOUNT_GROUP_BITS[accountGroup] || 0;
+    const bankAccount = sanitizeOpsText(body?.bankAccount || ptc.bankAccount || '', 160);
+    const createdVouchers = [];
+    const updatedOrderSnapshots = [];
+    const carryForwards = [];
+    const stamp = Date.now();
+
+    for (let i = 0; i < loadedEntries.length; i++) {
+      const { alloc, order } = loadedEntries[i];
+      const ptNo = ptNos[i];
+      const tr = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+      const actualReceivedBefore = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+      const refundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+      const actualReceivedAfter = actualReceivedBefore + alloc.amount;
+      const netRecAfter = Math.max(0, actualReceivedAfter - refundPaid);
+      const remainingReceivableAfter = Math.max(0, tr - netRecAfter);
+      const customerRefundRequired = Math.max(0, actualReceivedAfter - tr);
+      const customerRefundRemaining = Math.max(0, netRecAfter - tr);
+
+      const carryForward = await recordCarryForwardIfClosedInTx(tx, env, {
+        dataEnv,
+        voucherDate: txDate,
+        sourceVoucherNo: ptNo,
+        voucherType: VOUCHER_TYPES.RECEIPT,
+        amount: alloc.amount,
+        signedAmount: alloc.amount,
+        businessCategory: ptc.businessCategory || BUSINESS_CATEGORIES.ORDER_RECEIPT,
+        orderCode: order.orderCode,
+        reason: alloc.reason || `Thanh toan cho don hang ${order.orderCode}`,
+        actor,
+        nowIso
+      });
+      if (carryForward) carryForwards.push(carryForward);
+
+      const payerName = sanitizeOpsText(
+        ptc.payerName || ptc.partyName || order.guestRepName || order.ctvName || '',
+        160
+      );
+      const receiptDoc = {
+        voucherNo: ptNo,
+        voucherType: VOUCHER_TYPES.RECEIPT,
+        voucherScope: VOUCHER_SCOPES.ORDER_PAYMENT,
+        businessCategory: ptc.businessCategory || BUSINESS_CATEGORIES.ORDER_RECEIPT,
+        accountGroup,
+        accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
+        dataEnv,
+        orderCode: order.orderCode,
+        orderGuestRepName: String(order.guestRepName || ''),
+        salesEmail: String(order.salesEmail || ''),
+        branch: String(order.branch || ptc.branch || actor.branch || ''),
+        fundLabel: String(ptc.fundLabel || ''),
+        supplierCode: String(ptc.supplierCode || ''),
+        sourcePtcVoucherNo: ptcVoucherNo,
+        bankTxId: gdTxId,
+        linkedBankTxId: gdTxId,
+        bankTxKey: txKey,
+        orderTotalReceivableAtIssue: tr,
+        actualReceivedBefore,
+        actualReceivedAfter,
+        remainingReceivableAfter,
+        amount: alloc.amount,
+        signedAmount: alloc.amount,
+        partyName: payerName,
+        payerName,
+        receiverName: '',
+        reason: alloc.reason || `Thanh toán cho đơn hàng ${order.orderCode}`,
+        paymentMethod: ptc.paymentMethod || 'bank_transfer',
+        bankAccount,
+        voucherDate: txDate,
+        txDate,
+        note: note || String(ptc.note || ''),
+        status: 'active',
+        appliedToOrderCash: true,
+        overpaymentConfirmed: Boolean(confirmOverpayment && customerRefundRemaining > 0),
+        isCarryForwardAdjustment: Boolean(carryForward),
+        carryForwardFromPeriod: carryForward?.sourcePeriodYm || '',
+        carryForwardToPeriod: carryForward?.targetOpenPeriodYm || '',
+        createdBy: actor.email,
+        createdByName: actor.name,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, ptNo, receiptDoc);
+      createdVouchers.push(receiptDoc);
+
+      const allocId = cleanOpsDocId(`alloc_${gdTxId}_${order.orderCode}_${stamp}_${i}`, 120);
+      tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, {
+        allocationId: allocId,
+        txId: gdTxId,
+        voucherNo: ptNo,
+        sourcePtcVoucherNo: ptcVoucherNo,
+        orderCode: order.orderCode,
+        dataEnv,
+        direction: 'IN',
+        amount: alloc.amount,
+        status: ALLOCATION_STATUSES.ACTIVE,
+        accountGroup,
+        bankAccount,
+        txDate,
+        note: note || `Chuyen tu ${ptcVoucherNo}`,
+        allocatedBy: actor.email,
+        allocatedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+
+      const txAllocKey = txAllocKeyByOrder.get(order.orderCode);
+      if (txAllocKey) {
+        tx.set(OPS_COLLECTIONS.IDEMPOTENCY, txAllocKey, {
+          idempotencyKey: txAllocKey,
+          action: 'tx_order_allocation',
+          dataEnv,
+          txKey,
+          txId: gdTxId,
+          orderCode: order.orderCode,
+          voucherNo: ptNo,
+          sourcePtcVoucherNo: ptcVoucherNo,
+          amount: alloc.amount,
+          createdBy: actor.email,
+          createdAt: nowIso
+        });
+      }
+
+      const nextOrder = { ...order };
+      const prevMask = Math.max(0, Math.min(63, Math.floor(Number(order.confirmedAccountMask ?? order.accountMask) || 0)));
+      nextOrder.actualReceived = actualReceivedAfter;
+      nextOrder.netCustomerReceived = netRecAfter;
+      nextOrder.remainingReceivable = remainingReceivableAfter;
+      nextOrder.customerRefundRequired = customerRefundRequired;
+      nextOrder.customerRefundRemaining = customerRefundRemaining;
+      nextOrder.confirmedAccountMask = prevMask | groupBit;
+
+      const items = await loadOrderItemsInTx(tx, env, nextOrder);
+      if (items.length > 0) {
+        const fin = computeOrderNetAndProfit(nextOrder, items);
+        nextOrder.netCustomerReceived = fin.netCustomerReceived;
+        nextOrder.remainingReceivable = fin.remainingReceivable;
+        nextOrder.customerRefundRequired = fin.customerRefundRequired;
+        nextOrder.customerRefundRemaining = fin.customerRefundRemaining;
+        nextOrder.status = deriveOrderStatusFromItems(nextOrder, items);
+      } else if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && tr > 0 && netRecAfter >= tr && customerRefundRemaining === 0) {
+        nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
+      }
+
+      const syncedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
+      updatedOrderSnapshots.push(toOrderFinanceSnapshot(syncedOrder, actor));
+    }
+
+    // Update existing GDxxxx (or create 1 if PTC was manual with no linkedBankTxId)
+    const gdTotalAmt = existingGd ? Math.max(0, Math.round(Number(existingGd.amount) || ptcTotal)) : ptcTotal;
+    const prevGdAllocated = existingGd ? Math.max(0, Math.round(Number(existingGd.allocatedAmount) || 0)) : 0;
+    const nextGdAllocated = Math.min(gdTotalAmt, prevGdAllocated + batchTotal);
+    const nextGdRemaining = Math.max(0, gdTotalAmt - nextGdAllocated);
+    const prevGdLinkedNos = Array.isArray(existingGd?.linkedVoucherNos) ? existingGd.linkedVoucherNos : [];
+    const nextGdLinkedNos = Array.from(new Set([...prevGdLinkedNos, ...ptNos]));
+    const prevGdOrders = Array.isArray(existingGd?.allocatedOrderCodes) ? existingGd.allocatedOrderCodes : [];
+    const nextGdOrders = Array.from(new Set([...prevGdOrders, ...loadedEntries.map((e) => e.order.orderCode)]));
+
+    const bankTxDoc = existingGd
+      ? {
+          ...existingGd,
+          txId: gdTxId,
+          canonicalTxCode: existingGd.canonicalTxCode || gdTxId,
+          allocatedAmount: nextGdAllocated,
+          remainingAmount: nextGdRemaining,
+          status: nextGdRemaining === 0 ? 'allocated' : 'partial',
+          linkedVoucherNo: ptNos[ptNos.length - 1] || existingGd.linkedVoucherNo || '',
+          linkedVoucherNos: nextGdLinkedNos,
+          allocatedOrderCodes: nextGdOrders,
+          orderCode: existingGd.orderCode || loadedEntries[0].order.orderCode,
+          updatedAt: nowIso
+        }
+      : {
+          txId: gdTxId,
+          canonicalTxCode: gdTxId,
+          dataEnv,
+          direction: 'IN',
+          amount: ptcTotal,
+          allocatedAmount: nextGdAllocated,
+          remainingAmount: nextGdRemaining,
+          status: nextGdRemaining === 0 ? 'allocated' : 'partial',
+          accountGroup,
+          bankAccount,
+          txRef: sanitizeOpsText(body?.bankTxRef || ptc.bankTxRef || '', 120),
+          txDate,
+          description: String(ptc.reason || `Chuyen tu ${ptcVoucherNo}`),
+          sourceType: 'ptc_conversion',
+          sourcePtcVoucherNo: ptcVoucherNo,
+          linkedPtcVoucherNo: ptcVoucherNo,
+          linkedVoucherNo: ptNos[ptNos.length - 1] || '',
+          linkedVoucherNos: nextGdLinkedNos,
+          allocatedOrderCodes: nextGdOrders,
+          orderCode: loadedEntries[0].order.orderCode,
+          importedBy: actor.email,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+    tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdTxId, bankTxDoc);
+
+    // Keep 1 original PTC tracking allocatedAmount / remainingAmount (no child PTCs!)
+    const nextPtcAllocated = ptcAllocatedBefore + batchTotal;
+    const nextPtcRemaining = Math.max(0, ptcTotal - nextPtcAllocated);
+    const nextPtcStatus = nextPtcRemaining === 0 ? 'approved' : 'pending';
+    const prevApprovedNos = Array.isArray(ptc.approvedVoucherNos)
+      ? ptc.approvedVoucherNos
+      : (ptc.approvedVoucherNo ? [ptc.approvedVoucherNo] : []);
+    const nextApprovedNos = [...prevApprovedNos, ...ptNos];
+
+    const updatedPtc = {
+      ...ptc,
+      status: nextPtcStatus,
+      allocatedAmount: nextPtcAllocated,
+      remainingAmount: nextPtcRemaining,
+      approvedVoucherNo: nextApprovedNos[nextApprovedNos.length - 1] || '',
+      approvedVoucherNos: nextApprovedNos,
+      linkedBankTxId: gdTxId,
+      bankTxId: gdTxId,
+      ...(nextPtcStatus === 'approved'
+        ? { approvedBy: actor.email, approvedByName: actor.name, approvedAt: nowIso }
+        : {}),
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, ptcVoucherNo, updatedPtc);
+
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({
+        ptc: updatedPtc,
+        pendingVoucher: updatedPtc,
+        createdVouchers,
+        bankTransaction: bankTxDoc,
+        orders: updatedOrderSnapshots,
+        carryForwards
+      });
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'convert_pending_to_order',
+      entityType: 'voucher',
+      entityId: ptcVoucherNo,
+      dataEnv,
+      detail: {
+        ptcVoucherNo,
+        gdTxId,
+        reusedExistingGd: Boolean(existingGd),
+        createdPtNos: ptNos,
+        allocations: normalizedAllocations.map((a) => ({ orderCode: a.orderCode, amount: a.amount })),
+        batchTotal,
+        nextPtcRemaining,
+        nextPtcStatus,
+        confirmOverpayment
+      }
+    });
+
+    return {
+      idempotentReplay: false,
+      ptc: updatedPtc,
+      createdVouchers,
+      bankTransaction: bankTxDoc,
+      orders: updatedOrderSnapshots,
+      carryForwards
+    };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
+    ptc: txResult.ptc,
+    pendingVoucher: txResult.ptc,
+    createdVouchers: txResult.createdVouchers,
+    receiptVouchers: txResult.createdVouchers,
+    receiptVoucher: txResult.createdVouchers[0] || null,
+    bankTransaction: txResult.bankTransaction,
+    orders: txResult.orders,
+    order: txResult.orders[0] || null,
+    carryForwardAdjustments: txResult.carryForwards
   }, 200, corsHeaders);
 }
 
 async function handleCreateFundTransfer(env, saToken, actor, config, body, fetcher, corsHeaders) {
   if (!canActorMutateVouchers(actor)) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: 'ACCOUNTANT_ONLY_MUTATION',
-        message: 'Chi Ke toan nghiep vu moi co quyen lap phieu chuyen quy / tat toan thu ho - ung ho (CQ).'
-      },
-      403,
-      corsHeaders
+    return forbiddenFinanceMutationResponse(
+      actor,
+      corsHeaders,
+      'Chi Ke toan nghiep vu moi co quyen lap phieu chuyen quy / tat toan thu ho - ung ho (CQ).'
     );
   }
 
@@ -1206,14 +1989,10 @@ async function handleCreateFundTransfer(env, saToken, actor, config, body, fetch
 
 async function handleCreateAdjustmentVoucher(env, saToken, actor, config, body, fetcher, corsHeaders) {
   if (!canActorMutateVouchers(actor)) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: 'ACCOUNTANT_ONLY_MUTATION',
-        message: 'Chi Ke toan nghiep vu moi co quyen lap phieu dieu chinh (Founder chi xem).'
-      },
-      403,
-      corsHeaders
+    return forbiddenFinanceMutationResponse(
+      actor,
+      corsHeaders,
+      'Chi Ke toan nghiep vu moi co quyen lap phieu dieu chinh (Founder chi xem).'
     );
   }
 
@@ -1252,6 +2031,10 @@ async function handleCreateAdjustmentVoucher(env, saToken, actor, config, body, 
   const voucherDate = normalizeIsoDate(raw.voucherDate, nowIso);
   const partyName = sanitizeOpsText(raw.partyName || '', 160);
   const note = sanitizeOpsText(raw.note || '', 500);
+  const clientRequestId = sanitizeOpsText(
+    raw.clientRequestId || body?.clientRequestId || raw.idempotencyKey || body?.idempotencyKey || '',
+    120
+  );
 
   const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
     let order = null;
@@ -1263,14 +2046,37 @@ async function handleCreateAdjustmentVoucher(env, saToken, actor, config, body, 
         throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
       }
       order = { ...ordSnap.data, orderCode: ordSnap.data.orderCode || orderCode };
-      enforceOrderNotLocked(order);
     }
 
     const dataEnv = order
       ? (order.dataEnv === 'live' ? 'live' : 'pilot')
       : (raw.dataEnv === 'live' ? 'live' : (raw.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv));
 
-    const voucherNo = await nextOpsCounterInTx(tx, env, dataEnv, 'ADJ', { defaultStart: 1000 });
+    const idemKeyId = clientRequestId ? `vreq_${dataEnv}_${cleanOpsDocId(clientRequestId, 90)}` : '';
+    const idem = idemKeyId
+      ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
+          action: 'create_adjustment',
+          dataEnv,
+          actorEmail: actor.email,
+          clientRequestId
+        }))
+      : null;
+    if (idem?.alreadyExists) {
+      let snap = null;
+      try { snap = JSON.parse(idem.record?.responseSnapshotJson || 'null'); } catch {}
+      return {
+        idempotentReplay: true,
+        voucherNo: snap?.voucherNo || '',
+        voucher: snap?.voucher || null,
+        carryForward: snap?.carryForwardAdjustment || null
+      };
+    }
+
+    if (order) {
+      enforceOrderNotLocked(order);
+    }
+
+    const [voucherNo] = await allocateCounterBatchInTx(tx, env, dataEnv, 'ADJ', 1, { defaultStart: 1001 });
     const carryForward = await recordCarryForwardIfClosedInTx(tx, env, {
       dataEnv,
       voucherDate,
@@ -1330,11 +2136,20 @@ async function handleCreateAdjustmentVoucher(env, saToken, actor, config, body, 
       }
     });
 
-    return { voucherNo, voucher: voucherDoc, carryForward };
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({
+        voucherNo,
+        voucher: voucherDoc,
+        carryForwardAdjustment: carryForward
+      });
+    }
+
+    return { idempotentReplay: false, voucherNo, voucher: voucherDoc, carryForward };
   }, { fetcher });
 
   return jsonResponse({
     ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
     voucherNo: txResult.voucherNo,
     voucher: txResult.voucher,
     carryForwardAdjustment: txResult.carryForward
@@ -1398,6 +2213,72 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
     return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403, corsHeaders);
   }
 
+  const vt = normalizeVoucherType(voucher.voucherType);
+  if (vt === VOUCHER_TYPES.RECEIPT) {
+    const receiptPdf = sanitizeReceiptPdfPayload(voucher, orderObj, {
+      companyName: 'CÔNG TY TNHH DU LỊCH TIMES TRAVEL',
+      address: 'Hà Nội · Đà Nẵng · Phú Thọ',
+      hotline: '0348.191.188',
+      website: 'https://ctv.timestravel.vn'
+    });
+    const safeVoucher = {
+      voucherNo: receiptPdf.voucherNo,
+      voucherType: receiptPdf.voucherType,
+      voucherDate: receiptPdf.receiptDate,
+      receiptDate: receiptPdf.receiptDate,
+      dataEnv: voucher.dataEnv === 'live' ? 'live' : 'pilot',
+      orderCode: receiptPdf.orderCode,
+      partyName: receiptPdf.payerName,
+      payerName: receiptPdf.payerName,
+      paymentMethod: receiptPdf.paymentMethod,
+      amount: receiptPdf.amount,
+      amountInWords: receiptPdf.amountInWords,
+      reason: receiptPdf.reason,
+      remainingReceivableAfter: receiptPdf.remainingReceivableAfter,
+      remainingLabel: receiptPdf.remainingLabel,
+      orderTotalReceivable: receiptPdf.orderTotalReceivable,
+      isSnapshotRemaining: receiptPdf.isSnapshotRemaining,
+      createdByName: receiptPdf.issuedByName,
+      issuedByName: receiptPdf.issuedByName,
+      vatDisclaimer: receiptPdf.vatDisclaimer,
+      status: String(voucher.status || 'active')
+    };
+    const safeOrder = orderObj
+      ? {
+          orderCode: String(orderObj.orderCode || ''),
+          guestRepName: String(orderObj.guestRepName || ''),
+          guestPhone: String(orderObj.guestPhone || ''),
+          primaryServiceName: String(orderObj.primaryServiceName || ''),
+          checkIn: String(orderObj.checkIn || ''),
+          checkOut: String(orderObj.checkOut || ''),
+          totalReceivable: receiptPdf.orderTotalReceivable,
+          remainingReceivable: receiptPdf.remainingReceivableAfter
+        }
+      : null;
+    return jsonResponse({
+      ok: true,
+      readOnly: true,
+      voucher: safeVoucher,
+      receiptPdf,
+      remainingReceivableAfter: receiptPdf.remainingReceivableAfter,
+      order: safeOrder,
+      companyProfile: {
+        name: 'CONG TY TNHH DU LICH TIMES TRAVEL',
+        displayName: receiptPdf.brand.companyName,
+        shortName: 'Times Travel',
+        address: receiptPdf.brand.address,
+        hotline: receiptPdf.brand.hotline,
+        website: receiptPdf.brand.website,
+        disclaimer: receiptPdf.vatDisclaimer,
+        vatDisclaimer: receiptPdf.vatDisclaimer
+      },
+      financeLiveConfig: {
+        voucherPrefixPt: config.financeLiveConfig?.voucherPrefixPt || 'PT',
+        voucherPrefixPc: config.financeLiveConfig?.voucherPrefixPc || 'PC'
+      }
+    }, 200, corsHeaders);
+  }
+
   return jsonResponse({
     ok: true,
     readOnly: true,
@@ -1444,14 +2325,10 @@ function resolveClosureDateRange(closureType, periodKey, bodyFrom, bodyTo) {
 
 async function handleCloseOperatingPeriod(env, saToken, actor, config, body, fetcher, corsHeaders) {
   if (!canActorMutateVouchers(actor)) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: 'ACCOUNTANT_ONLY_MUTATION',
-        message: 'Chi Ke toan nghiep vu moi duoc chot so ky van hanh (Founder chi xem).'
-      },
-      403,
-      corsHeaders
+    return forbiddenFinanceMutationResponse(
+      actor,
+      corsHeaders,
+      'Chi Ke toan nghiep vu moi duoc chot so ky van hanh (Founder chi xem).'
     );
   }
 
@@ -1582,20 +2459,30 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
   ]);
 
   let pendingPtcCount = 0;
+  const pendingPtcNos = new Set();
+  const linkedGdIdsOfPendingPtc = new Set();
   for (const row of (voucherList?.docs || [])) {
     const v = row?.data || {};
+    const vNo = String(v.voucherNo || row.id || '').trim();
     if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
     if (normalizeVoucherType(v.voucherType) !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) continue;
     if (String(v.status || '').toLowerCase() !== 'pending') continue;
     if (!canActorViewVoucher(actor, v)) continue;
     pendingPtcCount += 1;
+    if (vNo) pendingPtcNos.add(vNo);
+    const linkedGd = String(v.linkedBankTxId || v.bankTxId || '').trim();
+    if (linkedGd) linkedGdIdsOfPendingPtc.add(linkedGd);
   }
 
   let unallocatedGdCount = 0;
   if (canSeeActual) {
     for (const row of (bankTxList?.docs || [])) {
       const t = row?.data || {};
+      const txId = String(t.txId || row.id || '').trim();
       if ((t.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      // Anti-triple-count: exclude GDxxxx already tracked by a pending PTC
+      if (txId && linkedGdIdsOfPendingPtc.has(txId)) continue;
+      if (t.linkedPtcVoucherNo && pendingPtcNos.has(String(t.linkedPtcVoucherNo).trim())) continue;
       const amt = Math.max(0, Math.round(Number(t.amount) || 0));
       const alloc = Math.max(0, Math.round(Number(t.allocatedAmount) || 0));
       if (amt - alloc > 0) unallocatedGdCount += 1;
@@ -1723,6 +2610,9 @@ export async function onRequestPost(context) {
     if (action === 'approve_pending_receipt') {
       return await handleApprovePendingReceipt(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
+    if (action === 'convert_pending_to_order') {
+      return await handleConvertPendingToOrder(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
     if (action === 'create_fund_transfer') {
       return await handleCreateFundTransfer(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
@@ -1741,8 +2631,9 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
+    const extra = (err?.payload && typeof err.payload === 'object') ? err.payload : {};
     return jsonResponse(
-      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
+      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
       status >= 400 && status < 600 ? status : 500,
       corsHeaders
     );

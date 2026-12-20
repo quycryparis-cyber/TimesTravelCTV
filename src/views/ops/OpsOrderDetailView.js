@@ -10,6 +10,7 @@
  */
 import { mountDateRangePicker, diffCalendarNights } from '../../utils/DateRangePicker.js';
 import { OPS_UI_EVENTS, resolveHotelRoomTypeOptions } from '../../utils/OpsClient.js';
+import { bindVndMoneyInput, parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
 
 const OPS_SURCHARGE_CATALOG = Object.freeze([
   { id: 'sc_child', category: 'Trẻ em', label: 'Phụ thu trẻ em', defaultUnit: 'trẻ/đêm', keywords: 'tre em child kid be' },
@@ -97,21 +98,13 @@ function formatVnd(amount) {
   return `${sign}${digits}đ`;
 }
 
-function formatNumberDots(amount) {
-  if (amount === null || amount === undefined || amount === '') return '';
-  const n = Number(amount);
-  if (!Number.isFinite(n)) return '';
-  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-}
-
 function parseOptionalNetInput(raw) {
-  const trimmed = String(raw ?? '').trim();
-  if (trimmed === '') return { unitNet: null, netStatus: 'missing' };
-  const cleaned = trimmed.replace(/[.\s,đd]/gi, '');
-  if (!/^\d+$/.test(cleaned)) return { unitNet: null, netStatus: 'missing' };
-  const n = Number(cleaned);
-  if (!Number.isFinite(n) || n < 0) return { unitNet: null, netStatus: 'missing' };
-  return n === 0 ? { unitNet: 0, netStatus: 'zero' } : { unitNet: Math.round(n), netStatus: 'set' };
+  const strict = parseStrictVndInput(raw, { allowEmpty: true, allowNegative: false });
+  if (!strict.ok) return { unitNet: null, netStatus: 'missing', invalid: true, message: strict.message };
+  if (strict.isEmpty || strict.value === null) return { unitNet: null, netStatus: 'missing', invalid: false, message: '' };
+  return strict.value === 0
+    ? { unitNet: 0, netStatus: 'zero', invalid: false, message: '' }
+    : { unitNet: Math.round(strict.value), netStatus: 'set', invalid: false, message: '' };
 }
 
 function formatDateRangeShort(ci, co) {
@@ -254,6 +247,18 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   let serverCanManageEditReq = false;
   let commentsSlotRef = null;
   let commentBadgeRef = null;
+  let linkedVouchers = [];
+  let linkedVouchersLoading = false;
+  let linkedVouchersLoaded = false;
+  let linkedVouchersSlotRef = null;
+  const vndControllers = [];
+  const modalVndControllers = [];
+
+  function destroyVndControllers(list) {
+    while (list.length) {
+      try { list.pop()?.destroy?.(); } catch (_) {}
+    }
+  }
 
   const win = doc.defaultView || (typeof globalThis.window !== 'undefined' ? globalThis.window : null);
   const checkIsMobile = () => {
@@ -309,7 +314,16 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   wrap.appendChild(loading);
   hostEl.appendChild(wrap);
 
+  function lockBgScroll(locked) {
+    try {
+      const rootEl = doc.getElementById('tt-ops-root');
+      if (doc.body && doc.body.classList) doc.body.classList.toggle('tt-ops-modal-open', Boolean(locked));
+      if (rootEl && rootEl.classList) rootEl.classList.toggle('tt-ops-modal-open', Boolean(locked));
+    } catch (_) {}
+  }
+
   function closeModal() {
+    destroyVndControllers(modalVndControllers);
     if (modalDrp) {
       modalDrp.destroy();
       modalDrp = null;
@@ -318,6 +332,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       activeModalEl.parentNode.removeChild(activeModalEl);
     }
     activeModalEl = null;
+    lockBgScroll(false);
     while (activeObjectUrls.length) {
       const u = activeObjectUrls.pop();
       try { URL.revokeObjectURL(u); } catch {}
@@ -338,9 +353,20 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const rootMount = doc.getElementById('tt-ops-root') || hostEl;
     rootMount.appendChild(backdrop);
     activeModalEl = backdrop;
+    lockBgScroll(true);
+  }
+
+  function isPersonaReadOnlyActor() {
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    return Boolean(
+      a.isPersonaReadOnly === true
+      || a.pilotPersonaActive === 'accountant'
+      || a.pilotPersonaActive === 'founder'
+    );
   }
 
   function canConfirmCancel() {
+    if (isPersonaReadOnlyActor()) return false;
     const a = ctx.actor || ctx.bootstrap?.actor || {};
     return Boolean(a.isSuperAdmin || a.isOperator || a.isAccountant || a.isManager);
   }
@@ -357,9 +383,16 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   }
 
   function canManageEditReqActor() {
+    if (isPersonaReadOnlyActor()) return false;
     const a = ctx.actor || ctx.bootstrap?.actor || {};
     if (serverCanManageEditReq) return true;
     return Boolean(a.canResolveAccountingEditRequest === true && a.isStrictAccountant === true);
+  }
+
+  function canShowPaymentQr() {
+    if (!order || order.status === 'cancelled' || order.status === 'deleted' || order.isDeleted === true) return false;
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    return Boolean(a.isSuperAdmin || a.isAccountant || a.isManager || a.isSales || a.email || a.staffId);
   }
 
   function dispatchOpsUiEvent(eventName, detail = {}) {
@@ -696,8 +729,207 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   }
 
   function canDeleteOrderActor() {
+    if (isPersonaReadOnlyActor()) return false;
     const a = ctx.actor || ctx.bootstrap?.actor || {};
     return Boolean(a.isSuperAdmin || a.canDeleteOrder === true);
+  }
+
+  function getVisibleLinkedVouchers() {
+    const showPaid = canSeeActualPaid();
+    return (Array.isArray(linkedVouchers) ? linkedVouchers : []).filter((v) => {
+      if (!v || typeof v !== 'object') return false;
+      const vt = String(v.voucherType || '').trim().toUpperCase();
+      if (!showPaid) {
+        if (vt === 'PC' || vt === 'CQ') return false;
+        if (vt === 'ADJ' && String(v.impactType || '').toUpperCase() === 'COST_ADJUST') return false;
+      }
+      return true;
+    });
+  }
+
+  async function fetchLinkedVouchers() {
+    if (!order?.orderCode || !ctx.client || typeof ctx.client.listVouchers !== 'function') return;
+    linkedVouchersLoading = true;
+    renderLinkedVouchersSlot();
+    try {
+      const res = await ctx.client.listVouchers({ orderCode: order.orderCode });
+      if (destroyed) return;
+      const raw = Array.isArray(res?.vouchers)
+        ? res.vouchers
+        : (Array.isArray(res?.items) ? res.items : (Array.isArray(res?.rows) ? res.rows : []));
+      linkedVouchers = raw;
+      linkedVouchersLoaded = true;
+      linkedVouchersLoading = false;
+      renderLinkedVouchersSlot();
+    } catch (_) {
+      if (destroyed) return;
+      linkedVouchersLoading = false;
+      renderLinkedVouchersSlot();
+    }
+  }
+
+  async function openLinkedVoucherPdf(voucher) {
+    if (!voucher?.voucherNo) return;
+    try {
+      const [{ exportOpsVoucherPdf }, pdfRes] = await Promise.all([
+        import('./OpsVoucherPdf.js'),
+        typeof ctx.client?.getVoucherPdfData === 'function'
+          ? ctx.client.getVoucherPdfData(voucher.voucherNo).catch(() => null)
+          : Promise.resolve(null)
+      ]);
+      if (destroyed) return;
+      const dataObj = pdfRes?.voucher || pdfRes?.data || pdfRes || voucher;
+      const brandCfg = pdfRes?.brand || ctx?.bootstrap?.config?.brand || {};
+      exportOpsVoucherPdf(dataObj, { brandConfig: brandCfg, doc, paperSize: 'A4', autoPrint: true });
+    } catch (err) {
+      ctx.onToast?.(err?.message || `Không thể mở PDF chứng từ ${voucher.voucherNo}.`, 'error');
+    }
+  }
+
+  function renderLinkedVouchersSlot() {
+    if (!linkedVouchersSlotRef || !order) return;
+    linkedVouchersSlotRef.innerHTML = '';
+
+    const visible = getVisibleLinkedVouchers();
+    const showPaid = canSeeActualPaid();
+    const ptcCount = visible.filter((v) => String(v.voucherType || '').toUpperCase() === 'PTC').length;
+    const ptCount = visible.filter((v) => String(v.voucherType || '').toUpperCase() === 'PT').length;
+    const pcCount = showPaid ? visible.filter((v) => String(v.voucherType || '').toUpperCase() === 'PC').length : 0;
+    const adjCount = visible.filter((v) => String(v.voucherType || '').toUpperCase() === 'ADJ').length;
+
+    const card = doc.createElement('section');
+    card.className = 'ops-linked-vouchers-card';
+    card.setAttribute('data-ops-linked-vouchers', 'true');
+
+    const head = doc.createElement('div');
+    head.className = 'ops-linked-vouchers-head';
+    const titleEl = doc.createElement('h2');
+    titleEl.className = 'ops-section-title';
+    titleEl.textContent = 'Chứng từ liên kết';
+
+    const countsWrap = doc.createElement('div');
+    countsWrap.className = 'ops-linked-vouchers-counts';
+
+    const pPtc = doc.createElement('span');
+    pPtc.className = 'ops-linked-v-pill is-ptc';
+    pPtc.textContent = `Phiếu thu chờ: ${ptcCount}`;
+    countsWrap.appendChild(pPtc);
+
+    const pPt = doc.createElement('span');
+    pPt.className = 'ops-linked-v-pill is-pt';
+    pPt.textContent = `Phiếu thu: ${ptCount}`;
+    countsWrap.appendChild(pPt);
+
+    if (showPaid) {
+      const pPc = doc.createElement('span');
+      pPc.className = 'ops-linked-v-pill is-pc';
+      pPc.textContent = `Phiếu chi: ${pcCount}`;
+      countsWrap.appendChild(pPc);
+    }
+
+    if (adjCount > 0) {
+      const pAdj = doc.createElement('span');
+      pAdj.className = 'ops-linked-v-pill';
+      pAdj.textContent = `Điều chỉnh: ${adjCount}`;
+      countsWrap.appendChild(pAdj);
+    }
+
+    if (typeof ctx.navigate === 'function') {
+      const openFinBtn = doc.createElement('button');
+      openFinBtn.type = 'button';
+      openFinBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+      openFinBtn.setAttribute('data-action', 'jump-linked-finance');
+      openFinBtn.textContent = 'Mở ở Tài chính';
+      openFinBtn.addEventListener('click', () => {
+        ctx.navigate('vouchers', { orderCode: order.orderCode });
+      });
+      countsWrap.appendChild(openFinBtn);
+    }
+
+    head.append(titleEl, countsWrap);
+    card.appendChild(head);
+
+    if (linkedVouchersLoading && !linkedVouchersLoaded) {
+      const ld = doc.createElement('div');
+      ld.className = 'ops-help';
+      ld.textContent = 'Đang tải danh sách chứng từ liên kết...';
+      card.appendChild(ld);
+    } else if (visible.length === 0) {
+      const empty = doc.createElement('div');
+      empty.className = 'ops-help';
+      empty.textContent = showPaid
+        ? 'Chưa có Phiếu thu chờ, Phiếu thu hoặc Phiếu chi nào gắn với đơn này.'
+        : 'Chưa có Phiếu thu chờ hoặc Phiếu thu nào gắn với đơn này.';
+      card.appendChild(empty);
+    } else {
+      const list = doc.createElement('div');
+      list.className = 'ops-linked-v-list';
+      const typeLabels = {
+        PTC: 'Phiếu thu chờ',
+        PT: 'Phiếu thu',
+        PC: 'Phiếu chi',
+        ADJ: 'Điều chỉnh'
+      };
+      for (const v of visible) {
+        const vt = String(v.voucherType || '').toUpperCase();
+        const row = doc.createElement('div');
+        row.className = 'ops-linked-v-row';
+        row.setAttribute('data-linked-voucher-no', String(v.voucherNo || ''));
+        row.setAttribute('data-linked-voucher-type', vt);
+
+        const info = doc.createElement('div');
+        info.className = 'ops-linked-v-info';
+        const noEl = doc.createElement('span');
+        noEl.className = 'ops-linked-v-no';
+        noEl.textContent = String(v.voucherNo || '');
+        const typeEl = doc.createElement('span');
+        typeEl.className = `ops-linked-v-pill${vt === 'PTC' ? ' is-ptc' : (vt === 'PT' ? ' is-pt' : (vt === 'PC' ? ' is-pc' : ''))}`;
+        typeEl.textContent = typeLabels[vt] || vt;
+        const amtEl = doc.createElement('span');
+        amtEl.className = 'ops-linked-v-amt';
+        amtEl.textContent = formatVnd(v.amount || 0);
+        const metaParts = [];
+        const rawDate = String(v.voucherDate || v.createdAt || '').slice(0, 10);
+        if (rawDate) metaParts.push(rawDate);
+        if (vt === 'PTC' && Number(v.remainingAmount) > 0 && Number(v.allocatedAmount) > 0) {
+          metaParts.push(`Còn chờ: ${formatVnd(v.remainingAmount)}`);
+        }
+        if (v.status) metaParts.push(String(v.status));
+        const metaEl = doc.createElement('span');
+        metaEl.className = 'ops-linked-v-meta';
+        metaEl.textContent = metaParts.join(' · ');
+        info.append(noEl, typeEl, amtEl, metaEl);
+
+        const acts = doc.createElement('div');
+        acts.className = 'ops-linked-v-acts';
+        if (vt === 'PT' || vt === 'PC' || vt === 'ADJ') {
+          const pdfBtn = doc.createElement('button');
+          pdfBtn.type = 'button';
+          pdfBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+          pdfBtn.setAttribute('data-action', 'open-voucher-pdf');
+          pdfBtn.textContent = 'Xem PDF A4';
+          pdfBtn.addEventListener('click', () => openLinkedVoucherPdf(v));
+          acts.appendChild(pdfBtn);
+        }
+        if (typeof ctx.navigate === 'function') {
+          const goBtn = doc.createElement('button');
+          goBtn.type = 'button';
+          goBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+          goBtn.setAttribute('data-action', 'open-voucher-finance');
+          goBtn.textContent = 'Tài chính';
+          goBtn.addEventListener('click', () => {
+            ctx.navigate('vouchers', { orderCode: order.orderCode, voucherNo: v.voucherNo, voucherType: vt });
+          });
+          acts.appendChild(goBtn);
+        }
+
+        row.append(info, acts);
+        list.appendChild(row);
+      }
+      card.appendChild(list);
+    }
+
+    linkedVouchersSlotRef.appendChild(card);
   }
 
   function computeServiceSummaryCounts() {
@@ -731,6 +963,18 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     }
 
     kpiRefs.recVal.textContent = formatVnd(calc.totalReceivable);
+    const actualReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+    const remainingReceivable = Math.max(0, calc.totalReceivable - actualReceived);
+    if (kpiRefs.remVal) {
+      kpiRefs.remVal.textContent = formatVnd(remainingReceivable);
+      kpiRefs.remVal.className = `ops-kpi-rec-val ${remainingReceivable > 0 ? 'is-due' : 'is-settled'}`;
+    }
+    if (kpiRefs.qrBtn) {
+      kpiRefs.qrBtn.disabled = remainingReceivable <= 0;
+      kpiRefs.qrBtn.title = remainingReceivable > 0
+        ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
+        : 'Đơn đã thu đủ tiền';
+    }
     if (calc.hasCompleteNet) {
       kpiRefs.netVal.textContent = formatVnd(calc.totalNet);
       kpiRefs.profitCard.className = `ops-kpi-card ${calc.orderProfit < 0 ? 'is-loss' : 'is-profit'}`;
@@ -761,10 +1005,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
   function renderAll() {
     if (destroyed || !order) return;
+    destroyVndControllers(vndControllers);
     wrap.innerHTML = '';
     itemNetRefs.clear();
 
     const isLocked = order.isLocked === true;
+    const isReadOnly = isLocked || isPersonaReadOnlyActor();
     const calc = computeOrderLive(order, items);
 
     // 1. Header (Img 03 & 04)
@@ -904,7 +1150,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const recLbl = doc.createElement('span');
     recLbl.textContent = 'Tổng thu';
     recLblRow.appendChild(recLbl);
-    if (!isLocked) {
+    if (!isReadOnly) {
       const editRecBtn = doc.createElement('button');
       editRecBtn.type = 'button';
       editRecBtn.className = 'ops-kpi-edit-btn';
@@ -921,7 +1167,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     recVal.textContent = formatVnd(calc.totalReceivable);
     recCard.append(recLblRow, recVal);
 
-    if (editingReceivable && !isLocked) {
+    if (editingReceivable && !isReadOnly) {
       const recEditRow = doc.createElement('div');
       recEditRow.style.display = 'flex';
       recEditRow.style.gap = '6px';
@@ -930,21 +1176,34 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       recInp.type = 'text';
       recInp.inputMode = 'numeric';
       recInp.className = 'ops-line-num-input';
-      recInp.value = formatNumberDots(order.totalReceivable || 0);
-      recInp.addEventListener('input', () => {
-        const parsed = parseOptionalNetInput(recInp.value);
-        order.totalReceivable = parsed.unitNet ?? 0;
-        refreshLiveNumbers();
+      recInp.value = formatVndNumberDots(order.totalReceivable || 0);
+      const recErr = doc.createElement('div');
+      recErr.className = 'ops-help';
+      recErr.style.color = '#DC2626';
+      recErr.hidden = true;
+      const recVndCtrl = bindVndMoneyInput(recInp, {
+        allowEmpty: false,
+        errorEl: recErr,
+        onValidChange: (val) => {
+          order.totalReceivable = val ?? 0;
+          refreshLiveNumbers();
+        }
       });
+      vndControllers.push(recVndCtrl);
       const recSave = doc.createElement('button');
       recSave.type = 'button';
       recSave.className = 'ops-btn ops-btn-primary ops-btn-sm';
       recSave.textContent = 'Lưu';
       recSave.addEventListener('click', async () => {
+        const strict = parseStrictVndInput(recInp.value, { allowEmpty: false });
+        if (!strict.ok) {
+          ctx.onToast(strict.message || 'Tổng thu chưa đúng định dạng số nguyên VND.', 'error');
+          recInp.focus();
+          return;
+        }
         recSave.disabled = true;
         try {
-          const parsed = parseOptionalNetInput(recInp.value);
-          const nextRec = parsed.unitNet ?? 0;
+          const nextRec = strict.value ?? 0;
           await ctx.client.updateOrderHeader(order.orderCode, { totalReceivable: nextRec });
           order.totalReceivable = nextRec;
           editingReceivable = false;
@@ -957,7 +1216,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         }
       });
       recEditRow.append(recInp, recSave);
-      recCard.appendChild(recEditRow);
+      recCard.append(recEditRow, recErr);
     }
 
     // Card 2: Tong NET
@@ -986,7 +1245,96 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     formula.className = 'ops-kpi-formula';
     formula.textContent = 'Lợi nhuận đơn = Tổng thu − Tổng NET';
 
-    kpiPanel.append(kpiGrid, formula);
+    // v6.8.6 (#7): Còn phải thu + nút QR thanh toán (lazy OpsVietQr.js)
+    const actualReceivedInit = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+    const remainingInit = Math.max(0, calc.totalReceivable - actualReceivedInit);
+    const recStrip = doc.createElement('div');
+    recStrip.className = 'ops-kpi-receivable-strip';
+    recStrip.setAttribute('data-ops-receivable-strip', 'true');
+
+    const recMetrics = doc.createElement('div');
+    recMetrics.className = 'ops-kpi-receivable-metrics';
+
+    const paidBox = doc.createElement('div');
+    paidBox.className = 'ops-kpi-rec-item';
+    const paidLbl = doc.createElement('span');
+    paidLbl.className = 'ops-kpi-rec-lbl';
+    paidLbl.textContent = 'Thực thu';
+    const paidVal = doc.createElement('span');
+    paidVal.className = 'ops-kpi-rec-val';
+    paidVal.textContent = formatVnd(actualReceivedInit);
+    paidBox.append(paidLbl, paidVal);
+
+    const remBox = doc.createElement('div');
+    remBox.className = 'ops-kpi-rec-item';
+    const remLbl = doc.createElement('span');
+    remLbl.className = 'ops-kpi-rec-lbl';
+    remLbl.textContent = 'Còn phải thu';
+    const remVal = doc.createElement('span');
+    remVal.className = `ops-kpi-rec-val ${remainingInit > 0 ? 'is-due' : 'is-settled'}`;
+    remVal.setAttribute('data-ops-remaining-receivable', 'true');
+    remVal.textContent = formatVnd(remainingInit);
+    remBox.append(remLbl, remVal);
+
+    recMetrics.append(paidBox, remBox);
+
+    if (Number(order.customerRefundRemaining) > 0) {
+      const refBadge = doc.createElement('span');
+      refBadge.className = 'ops-kpi-rec-refund';
+      refBadge.textContent = `Cần hoàn khách: ${formatVnd(order.customerRefundRemaining)}`;
+      recMetrics.appendChild(refBadge);
+    }
+
+    recStrip.appendChild(recMetrics);
+
+    let qrBtn = null;
+    if (canShowPaymentQr()) {
+      qrBtn = doc.createElement('button');
+      qrBtn.type = 'button';
+      qrBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      qrBtn.setAttribute('data-action', 'open-payment-qr');
+      qrBtn.textContent = 'QR thanh toán';
+      qrBtn.disabled = remainingInit <= 0;
+      qrBtn.title = remainingInit > 0
+        ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
+        : 'Đơn đã thu đủ tiền';
+      qrBtn.addEventListener('click', async () => {
+        const curCalc = computeOrderLive(order, items);
+        const curRem = Math.max(0, curCalc.totalReceivable - Math.max(0, Math.round(Number(order.actualReceived) || 0)));
+        if (curRem <= 0) {
+          ctx.onToast?.('Đơn hàng đã thu đủ tiền.', 'info');
+          return;
+        }
+        qrBtn.disabled = true;
+        try {
+          const { openOrderPaymentQrModal } = await import('../../utils/OpsVietQr.js');
+          if (destroyed) return;
+          const dataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || order.dataEnv || 'pilot').toLowerCase();
+          const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
+            || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
+            || [];
+          openOrderPaymentQrModal({
+            order: {
+              ...order,
+              totalReceivable: curCalc.totalReceivable,
+              actualReceived: Math.max(0, Math.round(Number(order.actualReceived) || 0)),
+              remainingReceivable: curRem
+            },
+            dataEnv,
+            bankAccounts,
+            doc,
+            onToast: ctx.onToast
+          });
+        } catch (err) {
+          ctx.onToast?.(err?.message || 'Không thể mở hộp thoại QR thanh toán.', 'error');
+        } finally {
+          if (!destroyed) qrBtn.disabled = Math.max(0, computeOrderLive(order, items).totalReceivable - (Number(order.actualReceived) || 0)) <= 0;
+        }
+      });
+      recStrip.appendChild(qrBtn);
+    }
+
+    kpiPanel.append(kpiGrid, formula, recStrip);
 
     // Missing NET amber warning box (never show fake profit)
     const missingBox = doc.createElement('div');
@@ -1000,8 +1348,15 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     missingBox.append(missingTitle, missingList);
     kpiPanel.appendChild(missingBox);
 
-    kpiRefs = { recVal, netVal, profitCard, profitVal, missingBox, missingList };
+    kpiRefs = { recVal, remVal, qrBtn, netVal, profitCard, profitVal, missingBox, missingList };
     wrap.appendChild(kpiPanel);
+
+    // v6.8.6 (#7, #28): Cụm Chứng từ liên kết (PTC / PT / PC / ADJ — ẩn PC với Sales)
+    const linkedVouchersSlot = doc.createElement('div');
+    linkedVouchersSlot.className = 'ops-linked-vouchers-slot';
+    linkedVouchersSlotRef = linkedVouchersSlot;
+    wrap.appendChild(linkedVouchersSlot);
+    renderLinkedVouchersSlot();
 
     // UNC Alerts banner if any
     if (uncAlerts.length) {
@@ -1061,12 +1416,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const svcList = doc.createElement('div');
     svcList.className = 'ops-svc-list';
     items.forEach((item, idx) => {
-      svcList.appendChild(buildServiceCard(item, idx, isLocked));
+      svcList.appendChild(buildServiceCard(item, idx, isReadOnly));
     });
     wrap.appendChild(svcList);
 
     // 5. Order-level "+ Them dich vu" button
-    if (!isLocked) {
+    if (!isReadOnly) {
       const addSvcRow = doc.createElement('div');
       addSvcRow.className = 'ops-add-svc-row';
       const addSvcBtn = doc.createElement('button');
@@ -1138,7 +1493,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       delBtn.textContent = 'Xóa mềm đơn hàng';
       delBtn.addEventListener('click', () => openDeleteOrderModal('confirm'));
       footerActions.appendChild(delBtn);
-    } else if (!isLocked && (isOwnerSales || actor.isManager)) {
+    } else if (!isReadOnly && (isOwnerSales || actor.isManager)) {
       const reqDelBtn = doc.createElement('button');
       reqDelBtn.type = 'button';
       reqDelBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
@@ -1698,8 +2053,18 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           netInp.className = 'ops-input';
           netInp.placeholder = 'Để trống = Thiếu NET';
           netInp.value = draft.netRaw || '';
-          netInp.addEventListener('input', () => { draft.netRaw = netInp.value; });
-          fNet.appendChild(netInp);
+          const netErr = doc.createElement('span');
+          netErr.className = 'ops-help';
+          netErr.style.color = '#DC2626';
+          netErr.hidden = true;
+          const scVndCtrl = bindVndMoneyInput(netInp, {
+            allowEmpty: true,
+            errorEl: netErr,
+            onValidChange: () => { draft.netRaw = netInp.value; },
+            onError: () => { draft.netRaw = netInp.value; }
+          });
+          vndControllers.push(scVndCtrl);
+          fNet.append(netInp, netErr);
 
           miniWrap.append(fQty, fUnit, fNet);
 
@@ -1719,7 +2084,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           addNowBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
           addNowBtn.textContent = 'Thêm phụ thu';
           addNowBtn.addEventListener('click', () => {
-            const parsedNet = parseOptionalNetInput(draft.netRaw || '');
+            const parsedNet = parseOptionalNetInput(netInp.value || '');
+            if (parsedNet.invalid) {
+              ctx.onToast(parsedNet.message || 'Đơn giá NET chưa đúng định dạng số nguyên VND.', 'error');
+              netInp.focus();
+              return;
+            }
             item.surcharges.push({
               catalogId: draft.id || 'sc_other',
               category: draft.category || 'Phụ thu khác',
@@ -1862,27 +2232,40 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       netInp.placeholder = 'Để trống = thiếu; 0 = miễn phí';
       netInp.disabled = isLocked || st === 'cancelled';
       const curNorm = normalizeNetStatus(item.netAmount ?? item.unitNet, item.netStatus);
-      netInp.value = curNorm.netStatus === 'missing' ? '' : formatNumberDots(curNorm.unitNet);
+      netInp.value = curNorm.netStatus === 'missing' ? '' : formatVndNumberDots(curNorm.unitNet);
       netInp.classList.toggle('is-missing', curNorm.netStatus === 'missing');
-      netInp.addEventListener('input', () => {
-        const parsed = parseOptionalNetInput(netInp.value);
-        item.netAmount = parsed.unitNet;
-        item.unitNet = parsed.unitNet;
-        item.netStatus = parsed.netStatus;
-        netInp.classList.toggle('is-missing', parsed.netStatus === 'missing');
-        markDirty(item.itemId, saveBtn);
-        refreshLiveNumbers();
+      const netErr = doc.createElement('span');
+      netErr.className = 'ops-help';
+      netErr.style.color = '#DC2626';
+      netErr.hidden = true;
+      const nonHotelVndCtrl = bindVndMoneyInput(netInp, {
+        allowEmpty: true,
+        errorEl: netErr,
+        onValidChange: (val, meta) => {
+          const isMiss = meta?.isEmpty === true || val === null;
+          item.netAmount = isMiss ? null : val;
+          item.unitNet = isMiss ? null : val;
+          item.netStatus = isMiss ? 'missing' : (val === 0 ? 'zero' : 'set');
+          netInp.classList.toggle('is-missing', isMiss);
+          markDirty(item.itemId, saveBtn);
+          refreshLiveNumbers();
+        },
+        onError: () => {
+          item.netAmount = null;
+          item.unitNet = null;
+          item.netStatus = 'missing';
+          netInp.classList.add('is-missing');
+          markDirty(item.itemId, saveBtn);
+          refreshLiveNumbers();
+        }
       });
-      netInp.addEventListener('blur', () => {
-        const parsed = parseOptionalNetInput(netInp.value);
-        netInp.value = parsed.netStatus === 'missing' ? '' : formatNumberDots(parsed.unitNet);
-      });
+      vndControllers.push(nonHotelVndCtrl);
 
       const netDisp = doc.createElement('strong');
       netDisp.style.color = '#111827';
       itemNetRefs.set(item.itemId, netDisp);
 
-      nonHotelRow.append(netLabel, netInp, netDisp);
+      nonHotelRow.append(netLabel, netInp, netDisp, netErr);
       card.appendChild(nonHotelRow);
     }
 
@@ -1927,6 +2310,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     saveBtn.textContent = dirtyItemIds.has(item.itemId) ? 'Lưu thay đổi thẻ *' : 'Lưu thẻ';
     saveBtn.hidden = isLocked || st === 'cancelled';
     saveBtn.addEventListener('click', async () => {
+      if (card.querySelector('.is-vnd-error')) {
+        ctx.onToast('Vui lòng kiểm tra lại ô nhập tiền VND chưa đúng định dạng trước khi lưu.', 'error');
+        return;
+      }
       saveBtn.disabled = true;
       saveBtn.textContent = 'Đang lưu...';
       try {
@@ -2140,7 +2527,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     });
     nightsCell.append(nightsLbl, nightsInp);
 
-    // Don gia NET (d) — distinguishes empty (missing) vs 0 (zero)
+    // Don gia NET (d) — distinguishes empty (missing) vs 0 (zero) with unified bindVndMoneyInput
     const netCell = doc.createElement('div');
     netCell.className = 'ops-line-cell ops-line-cell-net';
     const netLbl = doc.createElement('span');
@@ -2153,22 +2540,35 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     netInp.placeholder = 'Nhập NET (0 = miễn phí)';
     netInp.disabled = isLocked;
     const initNorm = normalizeNetStatus(line.unitNet, line.netStatus);
-    netInp.value = initNorm.netStatus === 'missing' ? '' : formatNumberDots(initNorm.unitNet);
+    netInp.value = initNorm.netStatus === 'missing' ? '' : formatVndNumberDots(initNorm.unitNet);
     netInp.classList.toggle('is-missing', initNorm.netStatus === 'missing');
-    netInp.addEventListener('input', () => {
-      const parsed = parseOptionalNetInput(netInp.value);
-      line.unitNet = parsed.unitNet;
-      line.netStatus = parsed.netStatus;
-      netInp.classList.toggle('is-missing', parsed.netStatus === 'missing');
-      updateLineSubtotal();
-      onDirty();
-      refreshLiveNumbers();
+    const netErr = doc.createElement('span');
+    netErr.className = 'ops-help';
+    netErr.style.color = '#DC2626';
+    netErr.hidden = true;
+    const lineVndCtrl = bindVndMoneyInput(netInp, {
+      allowEmpty: true,
+      errorEl: netErr,
+      onValidChange: (val, meta) => {
+        const isMiss = meta?.isEmpty === true || val === null;
+        line.unitNet = isMiss ? null : val;
+        line.netStatus = isMiss ? 'missing' : (val === 0 ? 'zero' : 'set');
+        netInp.classList.toggle('is-missing', isMiss);
+        updateLineSubtotal();
+        onDirty();
+        refreshLiveNumbers();
+      },
+      onError: () => {
+        line.unitNet = null;
+        line.netStatus = 'missing';
+        netInp.classList.add('is-missing');
+        updateLineSubtotal();
+        onDirty();
+        refreshLiveNumbers();
+      }
     });
-    netInp.addEventListener('blur', () => {
-      const parsed = parseOptionalNetInput(netInp.value);
-      netInp.value = parsed.netStatus === 'missing' ? '' : formatNumberDots(parsed.unitNet);
-    });
-    netCell.append(netLbl, netInp);
+    vndControllers.push(lineVndCtrl);
+    netCell.append(netLbl, netInp, netErr);
 
     inputsWrap.append(qtyCell, nightsCell, netCell);
 
@@ -2427,7 +2827,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       feeInp.inputMode = 'numeric';
       feeInp.className = 'ops-input';
       feeInp.value = '0';
-      feeField.append(feeLbl, feeInp);
+      const feeErr = doc.createElement('span');
+      feeErr.className = 'ops-help';
+      feeErr.style.color = '#DC2626';
+      feeErr.hidden = true;
+      modalVndControllers.push(bindVndMoneyInput(feeInp, { allowEmpty: true, errorEl: feeErr }));
+      feeField.append(feeLbl, feeInp, feeErr);
 
       const noteField = doc.createElement('div');
       noteField.className = 'ops-field';
@@ -2452,9 +2857,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       okBtn.className = 'ops-btn ops-btn-primary';
       okBtn.textContent = 'Xác nhận Đã hủy';
       okBtn.addEventListener('click', async () => {
+        const parsedFee = parseOptionalNetInput(feeInp.value);
+        if (parsedFee.invalid) {
+          ctx.onToast(parsedFee.message || 'Phí hủy chưa đúng định dạng số nguyên VND.', 'error');
+          feeInp.focus();
+          return;
+        }
         okBtn.disabled = true;
         try {
-          const parsedFee = parseOptionalNetInput(feeInp.value);
           await ctx.client.confirmCancelItem(order.orderCode, item.itemId, {
             cancelFee: parsedFee.unitNet ?? 0,
             resolutionNote: noteTa.value.trim()
@@ -2593,9 +3003,18 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       netInp.type = 'text';
       netInp.inputMode = 'numeric';
       netInp.className = 'ops-input';
-      netInp.placeholder = 'VD: 0 hoặc 1800000';
-      netInp.addEventListener('input', () => { svcState.unitNetRaw = netInp.value; });
-      netField.append(netLbl, netInp);
+      netInp.placeholder = 'VD: 0 hoặc 1.800.000';
+      const addNetErr = doc.createElement('span');
+      addNetErr.className = 'ops-help';
+      addNetErr.style.color = '#DC2626';
+      addNetErr.hidden = true;
+      modalVndControllers.push(bindVndMoneyInput(netInp, {
+        allowEmpty: true,
+        errorEl: addNetErr,
+        onValidChange: () => { svcState.unitNetRaw = netInp.value; },
+        onError: () => { svcState.unitNetRaw = netInp.value; }
+      }));
+      netField.append(netLbl, netInp, addNetErr);
       descNetRow.append(descField, netField);
 
       const emailField = doc.createElement('div');
@@ -2628,7 +3047,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           supInp.focus();
           return;
         }
-        const parsedNet = parseOptionalNetInput(svcState.unitNetRaw);
+        const parsedNet = parseOptionalNetInput(netInp.value);
+        if (parsedNet.invalid) {
+          ctx.onToast(parsedNet.message || 'Đơn giá NET chưa đúng định dạng số nguyên VND.', 'error');
+          netInp.focus();
+          return;
+        }
         const nights = svcState.serviceType === 'hotel'
           ? Math.max(1, diffCalendarNights(svcState.checkIn, svcState.checkOut) || 1)
           : 1;
@@ -2709,6 +3133,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       if (!order) throw new Error('Không tìm thấy dữ liệu đơn hàng.');
       renderAll();
       fetchComments({ markRead: commentsOpen });
+      fetchLinkedVouchers();
     } catch (err) {
       if (destroyed) return;
       wrap.innerHTML = '';
@@ -2740,6 +3165,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
   return () => {
     destroyed = true;
+    destroyVndControllers(vndControllers);
     closeModal();
     closeCardMenu();
     doc.removeEventListener('click', onDocClickCloseMenu);

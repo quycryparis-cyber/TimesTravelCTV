@@ -11,6 +11,7 @@
  *  - Zero Emoji Unicode, Zero external CDN
  */
 import { exportOpsVoucherPdf } from './OpsVoucherPdf.js';
+import { bindVndMoneyInput, parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
 
 const ACCOUNT_GROUP_OPTIONS = Object.freeze([
   { value: 'COMPANY_ACCOUNT', label: 'Tài khoản công ty' },
@@ -66,15 +67,6 @@ function formatVnd(amount, { showPlus = false } = {}) {
   return `${sign}${digits}đ`;
 }
 
-function parseMoneyInput(raw, { allowNegative = false } = {}) {
-  const cleaned = String(raw ?? '').trim().replace(/\s+/g, '').replace(/\./g, '').replace(/,/g, '');
-  if (!cleaned) return NaN;
-  const n = Number(cleaned);
-  if (!Number.isFinite(n)) return NaN;
-  if (!allowNegative && n < 0) return NaN;
-  return Math.round(n);
-}
-
 function todayIso() {
   const d = new Date();
   const y = d.getFullYear();
@@ -91,11 +83,9 @@ function formatShortDate(raw) {
 
 function canActorMutateFinanceVouchers(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
-  if (typeof actor.canMutateFinanceVouchers === 'boolean') return actor.canMutateFinanceVouchers;
-  if (actor.isStrictAccountant === true) return true;
+  if (actor.pilotPersonaActive || actor.isPersonaReadOnly === true) return false;
   if (actor.isFounderViewer === true || actor.isSuperAdmin === true) return false;
-  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  return role === 'accountant' || role === 'ops_accountant';
+  return actor.canMutateFinanceVouchers === true && actor.isStrictAccountant === true;
 }
 
 function canActorSeeActualPaid(actor = {}) {
@@ -304,12 +294,14 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
         || ctx.bootstrap?.config?.brandConfig
         || {};
       const payload = {
+        receipt: pdfRes?.receipt || null,
         voucher: pdfRes?.voucher || pdfRes?.data || voucher,
         order: pdfRes?.order || stateOrder,
         companyProfile: pdfRes?.companyProfile || null,
+        brand: pdfRes?.brand || null,
         dataEnv: pdfRes?.dataEnv || ctx.bootstrap?.config?.activeDataEnv || ''
       };
-      exportOpsVoucherPdf(payload, { brandConfig, doc });
+      exportOpsVoucherPdf(payload, { brandConfig, doc, paperSize: 'A4' });
       toast(`Đã mở bản in phiếu ${voucher.voucherNo} (chỉ đọc).`, 'success');
     } catch (err) {
       toast(`Không thể xuất phiếu ${voucher.voucherNo}: ${err?.message || 'Lỗi máy chủ'}`, 'error');
@@ -336,7 +328,7 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     return btn;
   }
 
-  function buildVoucherCompactList(list, isAdj = false) {
+  function buildVoucherCompactList(list, isAdj = false, { isPtc = false } = {}) {
     if (!list.length) return null;
     const ul = el(doc, 'div', 'ops-fin-voucher-list');
     ul.style.display = 'flex';
@@ -389,12 +381,76 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
 
       left.append(line1, line2);
 
-      const exportOneBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Xuất PDF');
-      exportOneBtn.type = 'button';
-      exportOneBtn.disabled = busy;
-      exportOneBtn.addEventListener('click', () => handleExportPdf(v));
+      const actWrap = el(doc, 'div', 'ops-fin-inline-flex');
+      const isPendingPtc = isPtc && v.status !== 'approved' && v.status !== 'voided';
+      if (isPendingPtc && canCreate && !stateOrder.isLocked) {
+        const convertBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Chuyển sang đơn hàng');
+        convertBtn.type = 'button';
+        convertBtn.disabled = busy;
+        convertBtn.setAttribute('data-action', 'convert-ptc-to-order');
+        convertBtn.addEventListener('click', async () => {
+          if (busy || !v.voucherNo) return;
+          if (typeof ctx.onOpenFinanceSection === 'function') {
+            closeDrawer();
+            ctx.onOpenFinanceSection('thuchi', { tab: 'PTC', ptcVoucherNo: v.voucherNo });
+            return;
+          }
+          if (!orderCode || typeof ctx.client?.convertPendingReceiptToOrder !== 'function') return;
+          const remAmt = v.remainingAmount !== undefined
+            ? Math.max(0, Math.round(Number(v.remainingAmount) || 0))
+            : Math.max(0, Math.round(Number(v.amount) || 0) - Math.round(Number(v.allocatedAmount) || 0));
+          if (remAmt <= 0) return;
+          busy = true;
+          renderBody();
+          try {
+            await ctx.client.convertPendingReceiptToOrder({
+              ptcVoucherNo: v.voucherNo,
+              allocations: [{ orderCode, amount: remAmt }],
+              confirmOverpayment: false
+            });
+            toast(`Đã chuyển ${v.voucherNo} sang đơn ${orderCode}.`, 'success');
+            await loadVouchers();
+          } catch (err) {
+            const errCode = err?.code || err?.payload?.error || '';
+            if (err?.status === 409 || errCode === 'OVERPAYMENT_CONFIRMATION_REQUIRED') {
+              const info = err?.payload || {};
+              const excess = Number(info.excessAmount || 0);
+              const win = doc?.defaultView || globalThis.window;
+              const okConfirm = typeof win?.confirm === 'function'
+                ? win.confirm(`Đơn ${orderCode} sẽ thu thừa ${formatVnd(excess)} so với Còn phải thu. Xác nhận lập phiếu thu thừa?`)
+                : false;
+              if (okConfirm) {
+                try {
+                  await ctx.client.convertPendingReceiptToOrder({
+                    ptcVoucherNo: v.voucherNo,
+                    allocations: [{ orderCode, amount: remAmt }],
+                    confirmOverpayment: true
+                  });
+                  toast(`Đã chuyển ${v.voucherNo} sang đơn ${orderCode} (ghi nhận thu thừa).`, 'success');
+                  await loadVouchers();
+                } catch (err2) {
+                  toast(`Chuyển sang đơn hàng thất bại: ${err2?.message || 'Lỗi máy chủ'}`, 'error');
+                }
+              }
+            } else {
+              toast(`Chuyển sang đơn hàng thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+            }
+          } finally {
+            busy = false;
+            if (!closed) renderBody();
+          }
+        });
+        actWrap.appendChild(convertBtn);
+      }
+      if (!isPtc) {
+        const exportOneBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Xuất PDF');
+        exportOneBtn.type = 'button';
+        exportOneBtn.disabled = busy;
+        exportOneBtn.addEventListener('click', () => handleExportPdf(v));
+        actWrap.appendChild(exportOneBtn);
+      }
 
-      row.append(left, exportOneBtn);
+      row.append(left, actWrap);
       ul.appendChild(row);
     }
 
@@ -423,20 +479,27 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
 
     const gridTop = el(doc, 'div', 'ops-grid-2');
 
-    // Amount
+    // Amount (unified dot-separator VND input via bindVndMoneyInput)
     const fAmount = el(doc, 'label', 'ops-field');
     fAmount.appendChild(el(doc, 'span', 'ops-label', mode === 'ADJ' ? 'Số tiền có dấu (VND) *' : 'Số tiền (VND) *'));
     const amountInput = doc.createElement('input');
     amountInput.type = 'text';
     amountInput.className = 'ops-input';
     amountInput.inputMode = mode === 'ADJ' ? 'text' : 'numeric';
-    amountInput.placeholder = mode === 'ADJ' ? 'VD: -500000 hoặc 500000' : 'VD: 5000000';
+    amountInput.placeholder = mode === 'ADJ' ? 'VD: -500.000 hoặc 500.000' : 'VD: 5.000.000';
     if (mode === 'PT' && totals.remainingReceivable > 0) {
-      amountInput.value = String(totals.remainingReceivable);
-    } else if (mode === 'PC' && totals.totalPayable > totals.actualPaid) {
-      amountInput.value = String(totals.totalPayable - totals.actualPaid);
+      amountInput.value = formatVndNumberDots(totals.remainingReceivable);
+    } else if (mode === 'PC' && totals.totalPayable > (totals.actualPaid || 0)) {
+      amountInput.value = formatVndNumberDots(totals.totalPayable - (totals.actualPaid || 0));
     }
-    fAmount.appendChild(amountInput);
+    const amtErrEl = el(doc, 'div', 'ops-fin-vnd-err');
+    amtErrEl.hidden = true;
+    const amtCtrl = bindVndMoneyInput(amountInput, {
+      allowEmpty: false,
+      allowNegative: mode === 'ADJ',
+      errorEl: amtErrEl
+    });
+    fAmount.append(amountInput, amtErrEl);
 
     // Date
     const fDate = el(doc, 'label', 'ops-field');
@@ -586,6 +649,11 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     errBox.style.marginBottom = '0';
     panel.appendChild(errBox);
 
+    const overpaymentBox = el(doc, 'div', 'ops-fin-overpayment-box');
+    overpaymentBox.hidden = true;
+    overpaymentBox.setAttribute('data-overpayment-confirm', 'true');
+    panel.appendChild(overpaymentBox);
+
     const submitRow = el(doc, 'div', '');
     submitRow.style.display = 'flex';
     submitRow.style.justifyContent = 'flex-end';
@@ -594,6 +662,7 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     const cancelBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Hủy');
     cancelBtn.type = 'button';
     cancelBtn.addEventListener('click', () => {
+      amtCtrl.destroy();
       activeForm = null;
       renderBody();
     });
@@ -604,12 +673,92 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     submitRow.append(cancelBtn, saveBtn);
     panel.appendChild(submitRow);
 
+    let pendingVoucherPayload = null;
+    let currentReqId = `vreq_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+    async function submitVoucherToApi(payloadObj, confirmOverpayment = false) {
+      busy = true;
+      saveBtn.disabled = true;
+      errBox.hidden = true;
+      overpaymentBox.hidden = true;
+      try {
+        if (mode === 'ADJ') {
+          await ctx.client.createAdjustmentVoucher(payloadObj);
+          toast(`Đã lập phiếu điều chỉnh (ADJ) cho đơn ${orderCode}.`, 'success');
+        } else {
+          await ctx.client.createVoucher({
+            ...payloadObj,
+            confirmOverpayment: Boolean(confirmOverpayment),
+            clientRequestId: confirmOverpayment
+              ? `vreq_ovp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+              : currentReqId
+          });
+          toast(`Đã lập ${mode === 'PT' ? 'Phiếu thu' : 'Phiếu chi'} cho đơn ${orderCode}.`, 'success');
+        }
+        amtCtrl.destroy();
+        activeForm = null;
+        await loadVouchers();
+      } catch (err) {
+        const errCode = err?.code || err?.payload?.error || '';
+        if (mode === 'PT' && (err?.status === 409 || errCode === 'OVERPAYMENT_CONFIRMATION_REQUIRED')) {
+          const info = err?.payload || {};
+          const rem = Number(info.remainingReceivable ?? totals.remainingReceivable) || 0;
+          const reqAmt = Number(info.requestedAmount ?? payloadObj.amount) || 0;
+          const excess = Number(info.excessAmount ?? Math.max(0, reqAmt - rem)) || 0;
+          pendingVoucherPayload = payloadObj;
+          overpaymentBox.innerHTML = '';
+          overpaymentBox.appendChild(el(
+            doc,
+            'div',
+            'ops-fin-overpayment-title',
+            `Cảnh báo thu thừa vượt Còn phải thu (${orderCode})`
+          ));
+          overpaymentBox.appendChild(el(
+            doc,
+            'div',
+            'ops-fin-overpayment-desc',
+            `Đơn còn phải thu ${formatVnd(rem)}, nhưng số tiền lập phiếu là ${formatVnd(reqAmt)} (vượt ${formatVnd(excess)}). Nếu xác nhận, hệ thống sẽ tự ghi nhận khoản Cần hoàn khách ${formatVnd(excess)} và không tự đóng đơn thành Hoàn thành.`
+          ));
+          const ovpActions = el(doc, 'div', 'ops-fin-modal-actions');
+          const backBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Chỉnh lại số tiền');
+          backBtn.type = 'button';
+          backBtn.addEventListener('click', () => {
+            overpaymentBox.hidden = true;
+            pendingVoucherPayload = null;
+          });
+          const confirmBtn = el(doc, 'button', 'ops-btn ops-btn-primary ops-btn-sm', 'Xác nhận lập phiếu thu thừa');
+          confirmBtn.type = 'button';
+          confirmBtn.setAttribute('data-action', 'confirm-overpayment');
+          confirmBtn.addEventListener('click', () => {
+            if (pendingVoucherPayload) submitVoucherToApi(pendingVoucherPayload, true);
+          });
+          ovpActions.append(backBtn, confirmBtn);
+          overpaymentBox.appendChild(ovpActions);
+          overpaymentBox.hidden = false;
+        } else {
+          errBox.textContent = err?.message || 'Không thể lưu phiếu. Vui lòng thử lại.';
+          errBox.hidden = false;
+        }
+      } finally {
+        busy = false;
+        saveBtn.disabled = false;
+        if (!closed && activeForm === null) renderBody();
+      }
+    }
+
     panel.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       if (busy) return;
       errBox.hidden = true;
+      overpaymentBox.hidden = true;
 
-      const amount = parseMoneyInput(amountInput.value, { allowNegative: mode === 'ADJ' });
+      const parsedAmt = parseStrictVndInput(amountInput.value, { allowEmpty: false, allowNegative: mode === 'ADJ' });
+      if (!parsedAmt.ok) {
+        errBox.textContent = parsedAmt.message || 'Định dạng số tiền VND không hợp lệ.';
+        errBox.hidden = false;
+        return;
+      }
+      const amount = parsedAmt.value;
       const counterpartyName = partyInput.value.trim();
       const reason = reasonInput.value.trim();
       const voucherDate = dateInput.value || todayIso();
@@ -634,48 +783,34 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
         return;
       }
 
-      busy = true;
-      saveBtn.disabled = true;
-      try {
-        if (mode === 'ADJ') {
-          await ctx.client.createAdjustmentVoucher({
-            orderCode,
-            accountingImpact: impactSelect.value,
-            signedAmount: amount,
-            refVoucherNo: refInput.value.trim(),
-            voucherDate,
-            partyName: counterpartyName,
-            counterpartyName,
-            reason
-          });
-          toast(`Đã lập phiếu điều chỉnh (ADJ) cho đơn ${orderCode}.`, 'success');
-        } else {
-          await ctx.client.createVoucher({
-            orderCode,
-            voucherType: mode,
-            voucherScope: 'order_payment',
-            businessCategory: categorySelect ? categorySelect.value : (mode === 'PC' ? 'ORDER_SUPPLIER_PAYMENT' : 'ORDER_RECEIPT'),
-            accountGroup: accountGroupSelect ? accountGroupSelect.value : 'COMPANY_ACCOUNT',
-            amount,
-            voucherDate,
-            partyName: counterpartyName,
-            payerName: mode === 'PT' ? counterpartyName : '',
-            receiverName: mode === 'PC' ? counterpartyName : '',
-            counterpartyName,
-            paymentMethod: methodSelect.value,
-            bankAccount: accountSelect.value,
-            reason
-          });
-          toast(`Đã lập ${mode === 'PT' ? 'Phiếu thu' : 'Phiếu chi'} cho đơn ${orderCode}.`, 'success');
-        }
-        activeForm = null;
-        await loadVouchers();
-      } catch (err) {
-        errBox.textContent = err?.message || 'Không thể lưu phiếu. Vui lòng thử lại.';
-        errBox.hidden = false;
-      } finally {
-        busy = false;
-        if (!closed) renderBody();
+      if (mode === 'ADJ') {
+        await submitVoucherToApi({
+          orderCode,
+          accountingImpact: impactSelect.value,
+          signedAmount: amount,
+          refVoucherNo: refInput.value.trim(),
+          voucherDate,
+          partyName: counterpartyName,
+          counterpartyName,
+          reason
+        });
+      } else {
+        await submitVoucherToApi({
+          orderCode,
+          voucherType: mode,
+          voucherScope: 'order_payment',
+          businessCategory: categorySelect ? categorySelect.value : (mode === 'PC' ? 'ORDER_SUPPLIER_PAYMENT' : 'ORDER_RECEIPT'),
+          accountGroup: accountGroupSelect ? accountGroupSelect.value : 'COMPANY_ACCOUNT',
+          amount,
+          voucherDate,
+          partyName: counterpartyName,
+          payerName: mode === 'PT' ? counterpartyName : '',
+          receiverName: mode === 'PC' ? counterpartyName : '',
+          counterpartyName,
+          paymentMethod: methodSelect.value,
+          bankAccount: accountSelect.value,
+          reason
+        }, false);
       }
     });
 
@@ -780,7 +915,7 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       const ptcSec = el(doc, 'section', 'ops-fin-section');
       ptcSec.setAttribute('data-voucher-section', 'PTC');
       ptcSec.appendChild(el(doc, 'div', 'ops-fin-section-title', `PHIẾU THU CHỜ (PTC) \u00b7 ${ptcList.length} phiếu (chưa cộng Thực thu)`));
-      const ptcListEl = buildVoucherCompactList(ptcList, false);
+      const ptcListEl = buildVoucherCompactList(ptcList, false, { isPtc: true });
       if (ptcListEl) ptcSec.appendChild(ptcListEl);
       bodySlot.appendChild(ptcSec);
     }
@@ -1021,12 +1156,14 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
       const brandConfig = pdfRes?.brandConfig || ctx.bootstrap?.config?.financeLiveConfig?.brandConfig || {};
       exportOpsVoucherPdf(
         {
+          receipt: pdfRes?.receipt || null,
           voucher: pdfRes?.voucher || v,
           order: pdfRes?.order || null,
           companyProfile: pdfRes?.companyProfile || null,
+          brand: pdfRes?.brand || null,
           dataEnv: pdfRes?.dataEnv || ctx.bootstrap?.config?.activeDataEnv || ''
         },
-        { brandConfig, doc }
+        { brandConfig, doc, paperSize: 'A4' }
       );
       toast(`Đã mở bản in phiếu ${v.voucherNo} (chỉ đọc).`, 'success');
     } catch (err) {
@@ -1074,8 +1211,11 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
     amtInp.type = 'text';
     amtInp.inputMode = 'numeric';
     amtInp.className = 'ops-input';
-    amtInp.placeholder = 'VD: 15000000';
-    fAmount.appendChild(amtInp);
+    amtInp.placeholder = 'VD: 15.000.000';
+    const opexAmtErr = el(doc, 'div', 'ops-fin-vnd-err');
+    opexAmtErr.hidden = true;
+    bindVndMoneyInput(amtInp, { allowEmpty: false, errorEl: opexAmtErr });
+    fAmount.append(amtInp, opexAmtErr);
     grid1.append(fGroup, fAmount);
     form.appendChild(grid1);
 
@@ -1169,7 +1309,13 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
       ev.preventDefault();
       if (busy) return;
       errBox.hidden = true;
-      const amount = parseMoneyInput(amtInp.value);
+      const parsedAmt = parseStrictVndInput(amtInp.value, { allowEmpty: false });
+      if (!parsedAmt.ok) {
+        errBox.textContent = parsedAmt.message || 'Định dạng số tiền VND không hợp lệ.';
+        errBox.hidden = false;
+        return;
+      }
+      const amount = parsedAmt.value;
       const partyName = partyInp.value.trim();
       const reason = reasonInp.value.trim();
       if (!Number.isFinite(amount) || amount <= 0) {
@@ -1512,12 +1658,20 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
 
 /**
  * Finance Hub Sub-tab 5: Chỉ tiêu KPI theo Mã NV (NVxxx) & Công cụ chuẩn hóa mã hiển thị KH0001/CTV0001.
+ * Strictly adheres to [31.1] B: ZERO manual sync button on UI; background read-through populates data automatically.
+ * Clearly distinguishes missing period ("Chưa có dữ liệu KPI kỳ này") vs unassigned staff ("Chưa giao KPI").
  */
 export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
   const doc = ctx.doc || document;
   const actor = ctx.actor || {};
   const toast = typeof ctx.onToast === 'function' ? ctx.onToast : () => {};
-  const canEdit = Boolean(actor.isSuperAdmin || actor.isManager || actor.isAccountant);
+  const isPersonaReadOnly = Boolean(actor.pilotPersonaActive || actor.isPersonaReadOnly === true);
+  let serverCanEdit = null;
+  const canEdit = () => Boolean(
+    !isPersonaReadOnly
+    && serverCanEdit !== false
+    && (actor.isSuperAdmin || actor.isManager || actor.isStrictAccountant)
+  );
 
   let destroyed = false;
   let ym = params?.ym || currentYmIso();
@@ -1527,53 +1681,100 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
   let loadError = '';
   let rows = [];
   let updatedMeta = '';
+  let periodHasData = false;
+  let periodMessage = '';
+  let kpiSourceState = 'never';
+  let branchScopeLabel = '';
+  let manualAddMode = false;
 
   hostEl.innerHTML = '';
   const root = el(doc, 'div', 'ops-fin-view');
   root.setAttribute('data-ops-finance-subtab', 'kpi');
   hostEl.appendChild(root);
 
+  function normalizeKpiValue(rawVal) {
+    if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') return null;
+    const n = Number(String(rawVal).replace(/[.,\sđvnd]/gi, ''));
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return Math.round(n);
+  }
+
   async function loadKpi() {
     if (destroyed) return;
     loading = true;
     loadError = '';
+    manualAddMode = false;
     root.innerHTML = '<div class="ops-loading-box">Đang tải bảng chỉ tiêu KPI theo Mã nhân viên...</div>';
     try {
       const res = await ctx.client.listKpiTargets({ ym });
       if (destroyed) return;
-      const targetsMap = res?.targets && typeof res.targets === 'object' ? res.targets : {};
+      serverCanEdit = typeof res?.canEdit === 'boolean' ? res.canEdit : null;
+
+      // Support both object map ({ "003": {...} }) and array ([{ staffId: "003", ... }]) while preserving leading zeros
+      const targetsMap = {};
+      if (Array.isArray(res?.targets)) {
+        for (const item of res.targets) {
+          const sid = String(item?.staffId ?? '').trim().toUpperCase();
+          if (sid) targetsMap[sid] = item;
+        }
+      } else if (res?.targets && typeof res.targets === 'object') {
+        for (const [k, item] of Object.entries(res.targets)) {
+          const sid = String(item?.staffId ?? k ?? '').trim().toUpperCase();
+          if (sid) targetsMap[sid] = item;
+        }
+      }
+
       const staffList = Array.isArray(res?.staffList) ? res.staffList : [];
-      updatedMeta = res?.updatedAt ? `Cập nhật gần nhất: ${formatShortDate(res.updatedAt)} (${res.updatedBy || ''})` : '';
+      updatedMeta = res?.updatedAt ? `Cập nhật gần nhất: ${formatShortDate(res.updatedAt)}${res.updatedBy ? ` (${res.updatedBy})` : ''}` : '';
 
       const merged = new Map();
       for (const s of staffList) {
-        const sid = String(s.staffId || '').trim().toUpperCase();
+        const sid = String(s?.staffId ?? '').trim().toUpperCase();
         if (!sid) continue;
         const existing = targetsMap[sid] || {};
+        const kpiVal = normalizeKpiValue(existing.kpiTargetVnd ?? existing.targetProfitVnd);
         merged.set(sid, {
           staffId: sid,
           staffName: s.staffName || existing.staffName || '',
           staffEmail: s.staffEmail || existing.staffEmail || '',
           branchCode: s.branchCode || existing.branchCode || 'VPĐN',
-          targetProfitVnd: existing.targetProfitVnd ?? '',
+          kpiTargetVnd: kpiVal,
+          targetProfitVnd: kpiVal === null ? '' : kpiVal,
           targetOrdersCount: existing.targetOrdersCount ?? '',
-          note: existing.note || ''
+          note: existing.note || '',
+          _hasVndError: false
         });
       }
       for (const [sid, t] of Object.entries(targetsMap)) {
         const cleanSid = String(sid || '').trim().toUpperCase();
         if (!cleanSid || merged.has(cleanSid)) continue;
+        const kpiVal = normalizeKpiValue(t?.kpiTargetVnd ?? t?.targetProfitVnd);
         merged.set(cleanSid, {
           staffId: cleanSid,
           staffName: t?.staffName || '',
           staffEmail: t?.staffEmail || '',
           branchCode: t?.branchCode || 'VPĐN',
-          targetProfitVnd: t?.targetProfitVnd ?? '',
+          kpiTargetVnd: kpiVal,
+          targetProfitVnd: kpiVal === null ? '' : kpiVal,
           targetOrdersCount: t?.targetOrdersCount ?? '',
-          note: t?.note || ''
+          note: t?.note || '',
+          _hasVndError: false
         });
       }
       rows = Array.from(merged.values()).sort((a, b) => a.staffId.localeCompare(b.staffId));
+
+      const assignedCount = rows.filter((r) => r.kpiTargetVnd !== null && r.kpiTargetVnd > 0).length;
+      periodHasData = typeof res?.periodHasData === 'boolean' ? res.periodHasData : (assignedCount > 0);
+      periodMessage = String(
+        res?.periodMessage || (periodHasData ? '' : 'Chưa có dữ liệu KPI kỳ này')
+      ).trim();
+      kpiSourceState = String(
+        res?.kpiSourceState || res?.syncMeta?.status || (periodHasData ? 'synced' : 'never')
+      ).trim().toLowerCase();
+      branchScopeLabel = String(
+        res?.branchCode || (actor.isManager && !actor.isSuperAdmin ? (actor.branchCode || actor.branch || '') : '')
+      ).trim();
+
       loading = false;
       render();
     } catch (err) {
@@ -1585,21 +1786,40 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
   }
 
   async function handleSave() {
-    if (saving || !canEdit) return;
+    if (saving || !canEdit()) return;
+    // Strict VND validation across all rows before saving
+    for (const r of rows) {
+      if (!String(r.staffId || '').trim()) continue;
+      if (r._hasVndError) {
+        toast(`Chỉ tiêu KPI của mã ${r.staffId} có định dạng tiền không hợp lệ.`, 'error');
+        return;
+      }
+      const parsed = parseStrictVndInput(r.targetProfitVnd, { allowEmpty: true });
+      if (!parsed.ok) {
+        toast(`Mã ${r.staffId}: ${parsed.message}`, 'error');
+        return;
+      }
+    }
+
     saving = true;
     render();
     try {
       const payload = rows
         .filter((r) => String(r.staffId || '').trim())
-        .map((r) => ({
-          staffId: String(r.staffId || '').trim().toUpperCase(),
-          staffName: String(r.staffName || '').trim(),
-          staffEmail: String(r.staffEmail || '').trim().toLowerCase(),
-          branchCode: String(r.branchCode || '').trim(),
-          targetProfitVnd: r.targetProfitVnd === '' || r.targetProfitVnd === null ? null : parseMoneyInput(r.targetProfitVnd),
-          targetOrdersCount: r.targetOrdersCount === '' || r.targetOrdersCount === null ? null : Math.max(0, Math.round(Number(r.targetOrdersCount) || 0)),
-          note: String(r.note || '').trim()
-        }));
+        .map((r) => {
+          const parsed = parseStrictVndInput(r.targetProfitVnd, { allowEmpty: true });
+          const cleanVnd = parsed.ok && !parsed.isEmpty && parsed.value > 0 ? parsed.value : null;
+          return {
+            staffId: String(r.staffId || '').trim().toUpperCase(),
+            staffName: String(r.staffName || '').trim(),
+            staffEmail: String(r.staffEmail || '').trim().toLowerCase(),
+            branchCode: String(r.branchCode || '').trim(),
+            kpiTargetVnd: cleanVnd,
+            targetProfitVnd: cleanVnd,
+            targetOrdersCount: r.targetOrdersCount === '' || r.targetOrdersCount === null ? null : Math.max(0, Math.round(Number(r.targetOrdersCount) || 0)),
+            note: String(r.note || '').trim()
+          };
+        });
       await ctx.client.saveKpiTargets({ ym, targets: payload });
       toast(`Đã lưu chỉ tiêu KPI tháng ${ym} thành công.`, 'success');
       await loadKpi();
@@ -1612,7 +1832,7 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
   }
 
   async function handleBackfillCodes() {
-    if (backfilling || !canEdit) return;
+    if (backfilling || !canEdit()) return;
     backfilling = true;
     render();
     try {
@@ -1633,12 +1853,16 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
     if (destroyed) return;
     root.innerHTML = '';
 
+    const editable = canEdit();
+    const assignedCount = rows.filter((r) => r.kpiTargetVnd !== null && r.kpiTargetVnd > 0).length;
+    const unassignedCount = rows.length - assignedCount;
+
     const head = el(doc, 'div', 'ops-fin-page-head');
     const hLeft = el(doc, 'div', '');
     hLeft.append(
       el(doc, 'p', 'ops-dash-eyebrow', 'TÀI CHÍNH · CHỈ TIÊU KPI'),
-      el(doc, 'h1', 'ops-page-title', 'Chỉ tiêu KPI theo Mã nhân viên (NVxxx)'),
-      el(doc, 'p', 'ops-page-sub', 'Nhân viên chưa có chỉ tiêu KPI sẽ hiển thị "Chưa giao KPI" trên Dashboard (không hiển thị 0%).')
+      el(doc, 'h1', 'ops-page-title', 'Chỉ tiêu KPI theo Mã nhân viên'),
+      el(doc, 'p', 'ops-page-sub', 'Ghép theo Kỳ (YYYY-MM) + Mã nhân viên (giữ số 0 đầu). Nhân viên chưa được giao hiển thị "Chưa giao KPI" (không hiển thị 0).')
     );
 
     const hRight = el(doc, 'div', 'ops-fin-head-actions');
@@ -1656,18 +1880,21 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
     });
     hRight.appendChild(ymInp);
 
-    if (canEdit) {
+    if (editable) {
       const addRowBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', '+ Thêm Mã NV');
       addRowBtn.type = 'button';
       addRowBtn.addEventListener('click', () => {
+        manualAddMode = true;
         rows.push({
           staffId: '',
           staffName: '',
           staffEmail: '',
-          branchCode: 'VPĐN',
+          branchCode: branchScopeLabel || 'VPĐN',
+          kpiTargetVnd: null,
           targetProfitVnd: '',
           targetOrdersCount: '',
-          note: ''
+          note: '',
+          _hasVndError: false
         });
         render();
       });
@@ -1684,26 +1911,53 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
     head.append(hLeft, hRight);
     root.appendChild(head);
 
+    if (isPersonaReadOnly) {
+      const roBanner = el(doc, 'div', 'ops-alert ops-alert-blue', 'Chế độ Xem thử vai (Persona) — chỉ xem chỉ tiêu KPI.');
+      roBanner.setAttribute('data-readonly-kpi', 'true');
+      roBanner.style.marginBottom = '0';
+      root.appendChild(roBanner);
+    }
+
     if (loadError) {
       root.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', `Lỗi tải KPI: ${loadError}`));
       return;
     }
 
     const card = el(doc, 'section', 'ops-card');
-    if (updatedMeta) {
-      const metaP = el(doc, 'p', 'ops-help', updatedMeta);
-      metaP.style.marginBottom = '10px';
-      card.appendChild(metaP);
-    }
 
-    if (!rows.length) {
-      card.appendChild(el(doc, 'div', 'ops-fin-empty', 'Chưa có nhân viên nào trong danh sách KPI tháng này. Bấm "+ Thêm Mã NV" để thiết lập.'));
+    if (!periodHasData && !manualAddMode) {
+      const emptyBox = el(doc, 'div', 'ops-fin-kpi-empty-box');
+      emptyBox.setAttribute('data-kpi-period-empty', 'true');
+      emptyBox.append(
+        el(doc, 'div', 'ops-fin-kpi-empty-title', periodMessage || 'Chưa có dữ liệu KPI kỳ này'),
+        el(doc, 'p', 'ops-help', `Tháng ${ym} chưa có dữ liệu KPI. Hệ thống không hiển thị số 0 và không lấy lại chỉ tiêu của tháng trước.`)
+      );
+      if ((kpiSourceState === 'source_access_denied' || kpiSourceState === 'error') && (actor.isSuperAdmin || actor.isManager || actor.isStrictAccountant)) {
+        emptyBox.appendChild(el(
+          doc,
+          'p',
+          'ops-help',
+          'Nguồn File KPI chưa hoàn tất đồng bộ nền (kiểm tra quyền đọc Service Account hoặc Bridge).'
+        ));
+      }
+      card.appendChild(emptyBox);
     } else {
+      const metaStrip = el(doc, 'div', 'ops-fin-card-top');
+      metaStrip.style.marginBottom = '10px';
+      const summaryParts = [`Kỳ ${ym}`, `${assignedCount} NV đã giao KPI`];
+      if (unassignedCount > 0) summaryParts.push(`${unassignedCount} NV Chưa giao KPI`);
+      if (branchScopeLabel) summaryParts.push(`Chi nhánh: ${branchScopeLabel}`);
+      metaStrip.appendChild(el(doc, 'strong', 'ops-help', summaryParts.join(' · ')));
+      if (updatedMeta) {
+        metaStrip.appendChild(el(doc, 'span', 'ops-help', updatedMeta));
+      }
+      card.appendChild(metaStrip);
+
       const wrap = el(doc, 'div', 'ops-fin-table-wrap');
       const tbl = el(doc, 'table', 'ops-fin-table');
       const thead = doc.createElement('thead');
       const hr = doc.createElement('tr');
-      ['Mã NV', 'Nhân viên & Email', 'Chi nhánh', 'Chỉ tiêu Lãi tháng (VND)', 'Chỉ tiêu số đơn', 'Ghi chú'].forEach((h) => {
+      ['Mã NV', 'Nhân viên & Email', 'Chi nhánh', 'Chỉ tiêu KPI tháng (VND)', 'Chỉ tiêu số đơn', 'Ghi chú'].forEach((h) => {
         hr.appendChild(el(doc, 'th', '', h));
       });
       thead.appendChild(hr);
@@ -1712,15 +1966,16 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
       const tbody = doc.createElement('tbody');
       rows.forEach((row) => {
         const tr = doc.createElement('tr');
+        const isUnassigned = row.kpiTargetVnd === null || row.kpiTargetVnd === undefined || row.kpiTargetVnd <= 0;
 
         const tdId = doc.createElement('td');
         const idInp = doc.createElement('input');
         idInp.type = 'text';
         idInp.className = 'ops-input';
         idInp.style.minWidth = '88px';
-        idInp.placeholder = 'NV001';
+        idInp.placeholder = 'VD: 003 / NV001';
         idInp.value = row.staffId;
-        idInp.disabled = !canEdit;
+        idInp.disabled = !editable;
         idInp.addEventListener('input', () => { row.staffId = idInp.value.toUpperCase(); });
         tdId.appendChild(idInp);
 
@@ -1730,7 +1985,7 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
         nmInp.className = 'ops-input';
         nmInp.placeholder = 'Họ tên nhân viên';
         nmInp.value = row.staffName;
-        nmInp.disabled = !canEdit;
+        nmInp.disabled = !editable;
         nmInp.addEventListener('input', () => { row.staffName = nmInp.value; });
         const emSub = el(doc, 'div', 'ops-comm-cell-sub', row.staffEmail || '');
         tdName.append(nmInp, emSub);
@@ -1738,7 +1993,7 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
         const tdBr = doc.createElement('td');
         const brSel = doc.createElement('select');
         brSel.className = 'ops-select';
-        brSel.disabled = !canEdit;
+        brSel.disabled = !editable;
         ['VPĐN', 'VPPT', 'VPHN', 'ONLINE'].forEach((bc) => {
           const o = doc.createElement('option');
           o.value = bc;
@@ -1750,15 +2005,39 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
         tdBr.appendChild(brSel);
 
         const tdProfit = doc.createElement('td');
-        const pInp = doc.createElement('input');
-        pInp.type = 'text';
-        pInp.inputMode = 'numeric';
-        pInp.className = 'ops-input';
-        pInp.placeholder = 'Để trống = Chưa giao KPI';
-        pInp.value = row.targetProfitVnd === null || row.targetProfitVnd === undefined ? '' : String(row.targetProfitVnd);
-        pInp.disabled = !canEdit;
-        pInp.addEventListener('input', () => { row.targetProfitVnd = pInp.value; });
-        tdProfit.appendChild(pInp);
+        const statusPill = el(doc, 'span', 'ops-fin-kpi-unassigned-pill', 'Chưa giao KPI');
+        statusPill.setAttribute('data-kpi-status', 'unassigned');
+        statusPill.hidden = !isUnassigned;
+
+        if (editable) {
+          const pInp = doc.createElement('input');
+          pInp.type = 'text';
+          pInp.inputMode = 'numeric';
+          pInp.className = 'ops-input';
+          pInp.placeholder = 'Chưa giao KPI';
+          pInp.value = isUnassigned ? '' : formatVndNumberDots(row.kpiTargetVnd);
+          const pErrEl = el(doc, 'div', 'ops-fin-vnd-err');
+          pErrEl.hidden = true;
+          bindVndMoneyInput(pInp, {
+            allowEmpty: true,
+            errorEl: pErrEl,
+            onValidChange: (val, { isEmpty }) => {
+              row._hasVndError = false;
+              const hasVal = !isEmpty && Number.isFinite(val) && val > 0;
+              row.kpiTargetVnd = hasVal ? val : null;
+              row.targetProfitVnd = hasVal ? val : '';
+              statusPill.hidden = hasVal;
+            },
+            onError: () => {
+              row._hasVndError = true;
+            }
+          });
+          tdProfit.append(pInp, statusPill, pErrEl);
+        } else if (isUnassigned) {
+          tdProfit.appendChild(statusPill);
+        } else {
+          tdProfit.appendChild(el(doc, 'strong', '', formatVnd(row.kpiTargetVnd)));
+        }
 
         const tdOrd = doc.createElement('td');
         const oInp = doc.createElement('input');
@@ -1768,7 +2047,7 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
         oInp.style.minWidth = '84px';
         oInp.placeholder = 'Tùy chọn';
         oInp.value = row.targetOrdersCount === null || row.targetOrdersCount === undefined ? '' : String(row.targetOrdersCount);
-        oInp.disabled = !canEdit;
+        oInp.disabled = !editable;
         oInp.addEventListener('input', () => { row.targetOrdersCount = oInp.value; });
         tdOrd.appendChild(oInp);
 
@@ -1778,7 +2057,7 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
         nInp.className = 'ops-input';
         nInp.placeholder = 'Ghi chú';
         nInp.value = row.note || '';
-        nInp.disabled = !canEdit;
+        nInp.disabled = !editable;
         nInp.addEventListener('input', () => { row.note = nInp.value; });
         tdNote.appendChild(nInp);
 
@@ -1792,7 +2071,7 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
     root.appendChild(card);
 
     // Compact Display Code Backfill Tool (KH0001 / CTV0001)
-    if (canEdit) {
+    if (editable) {
       const bfCard = el(doc, 'section', 'ops-card ops-fin-page-head');
       const bfInfo = el(doc, 'div', '');
       bfInfo.append(

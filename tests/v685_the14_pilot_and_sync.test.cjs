@@ -813,6 +813,7 @@ test('v6.8.5 [7/9] Issue #6 Finance RBAC, X-TT-Pilot-Persona, 2-Hotel Cancel Ref
   assert.equal(founderCreate.status, 403);
   assert.equal((await founderCreate.json()).error, 'ACCOUNTANT_ONLY_MUTATION');
 
+  // v6.8.6 (#7, #28): X-TT-Pilot-Persona: accountant is strictly READ-ONLY (403 ACCOUNTANT_ONLY_MUTATION, reason PERSONA_PREVIEW_READ_ONLY)
   const personaCreate = await vouchersMod.onRequestPost({
     request: new Request('https://ctv.timestravel.vn/api/ops-vouchers', {
       method: 'POST',
@@ -822,7 +823,10 @@ test('v6.8.5 [7/9] Issue #6 Finance RBAC, X-TT-Pilot-Persona, 2-Hotel Cancel Ref
     env,
     fetcher: plat.fetcher
   });
-  assert.equal(personaCreate.status, 200);
+  assert.equal(personaCreate.status, 403);
+  const personaCreateJson = await personaCreate.json();
+  assert.equal(personaCreateJson.error, 'ACCOUNTANT_ONLY_MUTATION');
+  assert.equal(personaCreateJson.reason, 'PERSONA_PREVIEW_READ_ONLY');
 
   plat.setDoc('ops_system_config/default', { activeDataEnv: 'live', gmailSendMode: 'preview_only' });
   const livePersona = await vouchersMod.onRequestPost({
@@ -970,7 +974,8 @@ test('v6.8.5 [8/9] Issue #7 Monthly "Đơn của tôi" Export: 24-col Sales (no 
   })).json();
   assert.equal(exp1.ok, true);
   assert.equal(exp1.driver, 'pilot_sheet_mirror');
-  assert.equal(exp1.fileName, 'BOOKING_NV001_2027');
+  assert.equal(exp1.fileName, 'Booking _ Sales 01 _ 2027');
+  assert.equal(exp1.xlsxFileName, 'Booking_Sales_01_2027_T01.xlsx');
   assert.equal(exp1.tabName, 'T01 EXPORT 2027');
   assert.equal(exp1.spec.columns.some((c) => c.key === 'actualPaid'), false, 'Sales export must hard-strip Thực chi column');
   const row9526 = exp1.spec.rows.find((r) => r.orderCode === 'TIMESBK9526');
@@ -991,7 +996,8 @@ test('v6.8.5 [8/9] Issue #7 Monthly "Đơn của tôi" Export: 24-col Sales (no 
   })).json();
   assert.equal(exp2.spec.rows.find((r) => r.orderCode === 'TIMESBK9526').manualPrivateNote, 'Ghi chú tay quan trọng của Sales');
 
-  // 2. Driver A (Google Drive + Sheets API) when OPS_EXPORT_DRIVE_FOLDER_ID is configured (0 anyoneWithLink, RAW Number VND)
+  // 2. Driver A (Google Drive + Sheets API) when activeDataEnv === 'live' & OPS_EXPORT_DRIVE_FOLDER_ID is configured (Pilot stays on pilot_sheet_mirror!)
+  plat.setDoc('ops_system_config/default', { activeDataEnv: 'live', gmailSendMode: 'preview_only' });
   const expDrive = await (await reportsMod.onRequestPost({
     request: new Request('https://ctv.timestravel.vn/api/ops-reports', {
       method: 'POST',
@@ -1001,6 +1007,7 @@ test('v6.8.5 [8/9] Issue #7 Monthly "Đơn của tôi" Export: 24-col Sales (no 
     env: { ...env, OPS_EXPORT_DRIVE_FOLDER_ID: 'drv_private_folder_001' },
     fetcher: plat.fetcher
   })).json();
+  plat.setDoc('ops_system_config/default', { activeDataEnv: 'pilot', gmailSendMode: 'preview_only' });
   assert.equal(expDrive.ok, true);
   assert.equal(expDrive.driver, 'google_sheets_api');
   assert.ok(plat.gsheetState.valueBatchUpdates.length > 0 || plat.gsheetState.valuesByRange.size > 0);
@@ -1016,8 +1023,8 @@ test('v6.8.5 [8/9] Issue #7 Monthly "Đơn của tôi" Export: 24-col Sales (no 
   assert.equal(bytes[1], 0x4B);
   const xmlText = Buffer.from(bytes).toString('utf8');
   assert.ok(xmlText.includes('<row r="1">') && xmlText.includes('TỔNG THÁNG 2027'));
-  assert.ok(xmlText.includes('<row r="2">') && xmlText.includes('Mã nội bộ'));
-  assert.ok(xmlText.includes('<row r="3">') && xmlText.includes('TIMESBK9526'));
+  assert.ok(xmlText.includes('<row r="2">') && xmlText.includes('Mã Code'));
+  assert.ok(xmlText.includes('<row r="3">') && xmlText.includes('Mã nội bộ: TIMESBK9526'));
   assert.equal(xmlText.includes('Thực chi'), false);
 });
 
@@ -1086,20 +1093,20 @@ test('v6.8.5 [9/9] Hygiene, 31/31 firestore.rules locked, Zero-Emoji/Zero-CDN & 
     assert.equal(cdnRe.test(content), false, `Zero-CDN violation in ${rel}`);
   }
 
-  // Zero-KB CTV Isolation
-  const staticOpsImportRe = /^\s*import\s+[^;]*from\s+['"][^'"]*(?:VisualEditor\.js|views\/ve\/|LoyaltyAdminPanel\.js|views\/ops\/|OpsClient\.js|OpsXlsxBuilder\.js)['"]/m;
+  // Zero-KB CTV Isolation (including v6.8.6 OpsVietQr.js)
+  const staticOpsImportRe = /^\s*import\s+[^;]*from\s+['"][^'"]*(?:VisualEditor\.js|views\/ve\/|LoyaltyAdminPanel\.js|views\/ops\/|OpsClient\.js|OpsXlsxBuilder\.js|OpsVietQr\.js)['"]/m;
   for (const entry of ['assets/prompt4.js', 'assets/pilot5.js', 'assets/pwa.js']) {
     assert.doesNotMatch(read(entry), staticOpsImportRe, `CTV entry ${entry} must NEVER statically import Ops/VE`);
   }
   const sw = read('sw.js');
-  assert.equal(sw.includes('OpsFinanceHubView') || sw.includes('ops-sheet-bridge'), false);
+  assert.equal(sw.includes('OpsFinanceHubView') || sw.includes('ops-sheet-bridge') || sw.includes('OpsVietQr'), false);
 
-  // Version 6.8.5 synced across 4 PWA files
-  assert.equal(JSON.parse(read('version.json')).version, '6.8.5');
-  assert.ok(read('assets/pwa.js').includes("const APP_VERSION='6.8.5'"));
-  assert.ok(read('src/utils/lazyVendor.js').includes("VENDOR_VER = '6.8.5'"));
-  assert.ok(sw.includes("VENDOR_CACHE='timestravel-ctv-vendor-v6.8.5'"));
-  assert.ok(sw.includes("'v6.8.5'") && sw.includes("'v6.8.5-pro'"));
+  // Version 6.8.6 synced across 4 PWA files
+  assert.equal(JSON.parse(read('version.json')).version, '6.8.6');
+  assert.ok(read('assets/pwa.js').includes("const APP_VERSION='6.8.6'"));
+  assert.ok(read('src/utils/lazyVendor.js').includes("VENDOR_VER = '6.8.6'"));
+  assert.ok(sw.includes("VENDOR_CACHE='timestravel-ctv-vendor-v6.8.6'"));
+  assert.ok(sw.includes("'v6.8.6'") && sw.includes("'v6.8.6-pro'"));
 
   // Apps Script Zero-Trust Bridge syntax & forbidden sheet wall check
   const gasPath = resolveRepo('_work', 'RC6', 'SOURCE-PRIVATE', 'gas', 'OpsEdgeSheetBridge.gs');

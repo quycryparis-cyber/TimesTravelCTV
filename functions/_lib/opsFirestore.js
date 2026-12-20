@@ -28,6 +28,7 @@ import {
 } from './opsSchema.js';
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+export const PILOT_ONLY_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
 const FIRESTORE_SCOPE = 'https://www.googleapis.com/auth/datastore';
 const SHEETS_DRIVE_SCOPE = 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file';
 
@@ -307,8 +308,65 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   const adminDoc = await fsGetDoc(env, saToken, 'portal_admins', email, fetcher).catch(() => null);
   const rec = adminDoc?.data || null;
 
-  if (!isSuperAdmin && (!rec || rec.active === false)) {
+  // v6.8.6 (#32): Pilot-only Accountant role for Lan Anh (dieuhanh.timestravel@gmail.com)
+  // Lazy-loads ops_system_config/default ONLY for this specific email (0 extra subrequests for other users).
+  // Strictly isolated to activeDataEnv === 'pilot'; NEVER writes to portal_admins; NEVER elevates on 'live'.
+  let pilotScopedAccountant = false;
+  if (!isSuperAdmin && email === PILOT_ONLY_ACCOUNTANT_EMAIL) {
+    if (rec && rec.active === false) {
+      return { ok: false, status: 403, error: 'OPS_FORBIDDEN' };
+    }
+    const sysCfgForLanAnh = await loadOpsSystemConfig(env, saToken, fetcher);
+    if (sysCfgForLanAnh.activeDataEnv === 'pilot') {
+      pilotScopedAccountant = true;
+    } else if (!rec || rec.active === false) {
+      return { ok: false, status: 403, error: 'OPS_FORBIDDEN' };
+    }
+  } else if (!isSuperAdmin && (!rec || rec.active === false)) {
     return { ok: false, status: 403, error: 'OPS_FORBIDDEN' };
+  }
+
+  if (pilotScopedAccountant) {
+    const laPerms = { ...(rec?.permissions && typeof rec.permissions === 'object' ? rec.permissions : {}) };
+    const laBranchRaw = sanitizeOpsText(rec?.branch || rec?.office || 'Đà Nẵng', 40);
+    const laBranchCode = formatCanonicalBranchCode(rec?.branchCode || laBranchRaw) || 'VPĐN';
+    const rawLaName = sanitizeOpsText(rec?.name || rec?.displayName || '', 80);
+    const laName = rawLaName && !rawLaName.includes('@') ? rawLaName : 'Lan Anh';
+    const laStaffId = sanitizeOpsText(rec?.staffId || 'NV_PILOT_LA', 16).toUpperCase();
+    return {
+      ok: true,
+      saToken,
+      actor: {
+        uid: verified.uid,
+        email,
+        name: laName,
+        staffId: laStaffId,
+        staffRole: 'ops_accountant',
+        pilotScopedRole: 'ops_accountant',
+        branch: laBranchRaw,
+        branchCode: laBranchCode,
+        isSuperAdmin: false,
+        isFounderViewer: false,
+        isManager: false,
+        isAccountant: true,
+        isStrictAccountant: true,
+        isPersonaReadOnly: false,
+        canMutateFinanceVouchers: true,
+        canResolveAccountingEditRequest: true,
+        canSeeActualPaid: true,
+        isProduct: false,
+        isOperator: false,
+        canViewAllBranches: true,
+        canViewFinancialColumns: true,
+        canLockOrder: true,
+        canApproveCommission: true,
+        canDeleteOrder: false,
+        canViewStaff: false,
+        canViewStaffSensitive: false,
+        pilotPersonaActive: '',
+        permissions: { ...laPerms, ops_access: true, ops_orders: true, ops_finance: true, ops_commissions: true }
+      }
+    };
   }
 
   const perms = { ...(rec?.permissions && typeof rec.permissions === 'object' ? rec.permissions : {}) };
@@ -347,6 +405,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     isManager,
     isAccountant,
     isStrictAccountant,
+    isPersonaReadOnly: false,
     canMutateFinanceVouchers: isStrictAccountant,
     canResolveAccountingEditRequest: isStrictAccountant,
     canSeeActualPaid,
@@ -363,7 +422,8 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     permissions: perms
   };
 
-  // v6.8.5: Lazy Config Read for X-TT-Pilot-Persona (0 extra subrequests for normal traffic; hard-disabled on Live)
+  // v6.8.5 / v6.8.6 (#7, #28): Lazy Config Read for X-TT-Pilot-Persona (0 extra subrequests for normal traffic; hard-disabled on Live).
+  // STRICT READ-ONLY GUARD: Persona preview for 'accountant' or 'founder' NEVER grants mutation/write privileges!
   const rawPersona = String(request.headers.get('X-TT-Pilot-Persona') || '').trim().toLowerCase();
   if (rawPersona) {
     if (!isSuperAdmin) {
@@ -388,28 +448,34 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         isFounderViewer: false,
         isManager: false,
         isAccountant: true,
-        isStrictAccountant: true,
-        canMutateFinanceVouchers: true,
-        canResolveAccountingEditRequest: true,
+        isStrictAccountant: false,
+        isPersonaReadOnly: true,
+        canMutateFinanceVouchers: false,
+        canResolveAccountingEditRequest: false,
         canSeeActualPaid: true,
         canViewAllBranches: true,
         canViewFinancialColumns: true,
-        canLockOrder: true,
-        canApproveCommission: true,
-        canDeleteOrder: true,
+        canLockOrder: false,
+        canApproveCommission: false,
+        canDeleteOrder: false,
         pilotPersonaActive: 'accountant'
       };
     } else if (rawPersona === 'founder') {
       actor = {
         ...actor,
         staffRole: 'founder',
+        isSuperAdmin: false,
         isFounderViewer: true,
         isStrictAccountant: false,
+        isPersonaReadOnly: true,
         canMutateFinanceVouchers: false,
         canResolveAccountingEditRequest: false,
         canSeeActualPaid: true,
         canViewAllBranches: true,
         canViewFinancialColumns: true,
+        canLockOrder: false,
+        canApproveCommission: false,
+        canDeleteOrder: false,
         pilotPersonaActive: 'founder'
       };
     } else if (rawPersona === 'manager') {
@@ -479,6 +545,37 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   };
 }
 
+export function isPilotPersonaReadOnly(actor) {
+  return Boolean(
+    actor && (
+      actor.isPersonaReadOnly === true
+      || actor.pilotPersonaActive === 'accountant'
+      || actor.pilotPersonaActive === 'founder'
+    )
+  );
+}
+
+export function assertNotReadOnlyPersona(actor, corsHeaders = {}, opts = {}) {
+  if (!isPilotPersonaReadOnly(actor)) return null;
+  const errorCode = String(opts.errorCode || 'PERSONA_PREVIEW_READ_ONLY');
+  const message = String(
+    opts.message
+    || 'Chế độ xem thử vai trò (Persona) chỉ cho phép xem giao diện, không trao quyền ghi/sửa/lập phiếu.'
+  );
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: errorCode,
+      reason: 'PERSONA_PREVIEW_READ_ONLY',
+      message
+    }),
+    {
+      status: 403,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    }
+  );
+}
+
 export function canActorSeeActualPaid(actor) {
   if (!actor) return false;
   if (actor.canSeeActualPaid === false) return false;
@@ -486,7 +583,15 @@ export function canActorSeeActualPaid(actor) {
 }
 
 export function canActorMutateVouchers(actor) {
-  return Boolean(actor && actor.canMutateFinanceVouchers === true && actor.isStrictAccountant === true);
+  return Boolean(
+    actor
+    && !actor.pilotPersonaActive
+    && !actor.isPersonaReadOnly
+    && !actor.isSuperAdmin
+    && !actor.isFounderViewer
+    && actor.canMutateFinanceVouchers === true
+    && actor.isStrictAccountant === true
+  );
 }
 
 export function canActorViewOrder(actor, order) {
@@ -532,7 +637,7 @@ export async function acquireOpsLeaseLockInTx(tx, env, lockKey, ownerEmail = '',
 }
 
 export function canActorEditOrder(actor, order) {
-  if (!actor || !order) return false;
+  if (!actor || !order || isPilotPersonaReadOnly(actor)) return false;
   if (order.isDeleted === true || order.status === 'deleted') return false;
   if (actor.isSuperAdmin || actor.isAccountant) return true;
   if (order.isLocked === true) return false;
@@ -541,7 +646,7 @@ export function canActorEditOrder(actor, order) {
 }
 
 export function canActorDeleteOrder(actor) {
-  if (!actor) return false;
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
   return Boolean(actor.isSuperAdmin || actor.canDeleteOrder === true);
 }
 
@@ -597,7 +702,17 @@ export function appendOpsAuditInTx(tx, { actor, action, entityType, entityId, da
 /**
  * Allocate next atomic sequential number inside a Firestore transaction.
  */
-export async function nextOpsCounterInTx(tx, env, dataEnv, prefix, { defaultStart = 1000 } = {}) {
+export async function nextOpsCounterInTx(tx, env, dataEnv, prefix, { defaultStart = 1001 } = {}) {
+  const batch = await allocateCounterBatchInTx(tx, env, dataEnv, prefix, 1, { defaultStart });
+  return batch[0];
+}
+
+/**
+ * Allocate N sequential counter codes in ONE single tx.batchGet + ONE tx.set (prevents 50-subrequest exhaustion).
+ */
+export async function allocateCounterBatchInTx(tx, env, dataEnv, prefix, count = 1, { defaultStart = 1001, padWidth = 0, formatFn = null } = {}) {
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  if (n <= 0) return [];
   const counterId = `${dataEnv}_${prefix}`;
   const docName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
   const map = await tx.batchGet([docName]);
@@ -605,18 +720,60 @@ export async function nextOpsCounterInTx(tx, env, dataEnv, prefix, { defaultStar
   const cur = existing?.exists ? existing.data : {};
   const startNum = Math.max(1, Number(cur.startNumber) || defaultStart);
   const prevSeq = Number(cur.currentSeq);
-  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+  const firstSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+  const lastSeq = firstSeq + n - 1;
   const nowIso = new Date().toISOString();
   tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
     counterId,
     dataEnv,
     prefix,
     startNumber: startNum,
-    currentSeq: nextSeq,
+    currentSeq: lastSeq,
     isLockedByAccountant: Boolean(cur.isLockedByAccountant),
     updatedAt: nowIso
   });
-  return `${prefix}${nextSeq}`;
+  const out = [];
+  for (let seq = firstSeq; seq <= lastSeq; seq++) {
+    if (typeof formatFn === 'function') {
+      out.push(formatFn(seq, prefix));
+    } else if (padWidth > 0) {
+      out.push(`${prefix}${String(seq).padStart(padWidth, '0')}`);
+    } else {
+      out.push(`${prefix}${seq}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Check & claim an atomic idempotency key inside a Firestore transaction BEFORE incrementing any counter.
+ */
+export async function checkAndClaimIdempotencyInTx(tx, env, keyId, payloadBuilder = null) {
+  const cleanKey = cleanOpsDocId(String(keyId || ''), 120);
+  if (!cleanKey) {
+    return { alreadyExists: false, keyId: '', record: null, commitClaim: () => {} };
+  }
+  const docName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, cleanKey);
+  const map = await tx.batchGet([docName]);
+  const snap = map.get(docName);
+  if (snap?.exists) {
+    return {
+      alreadyExists: true,
+      keyId: cleanKey,
+      record: snap.data || {},
+      commitClaim: () => {}
+    };
+  }
+  const commitClaim = (responseSnapshot = {}) => {
+    const base = typeof payloadBuilder === 'function' ? (payloadBuilder(responseSnapshot) || {}) : {};
+    tx.set(OPS_COLLECTIONS.IDEMPOTENCY, cleanKey, {
+      idempotencyKey: cleanKey,
+      ...base,
+      responseSnapshotJson: JSON.stringify(responseSnapshot || {}).slice(0, 6000),
+      createdAt: new Date().toISOString()
+    });
+  };
+  return { alreadyExists: false, keyId: cleanKey, record: null, commitClaim };
 }
 
 /**

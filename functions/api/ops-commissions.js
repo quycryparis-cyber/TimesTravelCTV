@@ -23,7 +23,9 @@ import {
   runFirestoreTransaction,
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
-  canActorMutateVouchers
+  canActorMutateVouchers,
+  isPilotPersonaReadOnly,
+  assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
 import {
   UNRESOLVED_LOYALTY_STATES,
@@ -68,7 +70,7 @@ function normalizeIsoDate(raw) {
 }
 
 function canActorLockOrder(actor, config) {
-  if (!actor) return false;
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
   if (actor.isSuperAdmin === true) return true;
   if (actor.canLockOrder === true || actor.canApproveCommission === true) return true;
   if (actor.permissions?.ops_commissions === true) return true;
@@ -80,7 +82,7 @@ function canActorLockOrder(actor, config) {
 }
 
 function canActorApproveCommission(actor, config) {
-  if (!actor) return false;
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
   if (actor.isSuperAdmin === true || actor.canApproveCommission === true || actor.isAccountant === true) return true;
   return canActorLockOrder(actor, config);
 }
@@ -405,13 +407,15 @@ async function handleListPolicies(env, saToken, actor, body, config, fetcher, co
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
-    canEditPolicies: Boolean(canActorMutateVouchers(actor) || actor?.isSuperAdmin === true || actor?.isAccountant === true),
+    canEditPolicies: Boolean(!isPilotPersonaReadOnly(actor) && (canActorMutateVouchers(actor) || actor?.isSuperAdmin === true || actor?.isAccountant === true)),
     policies,
     activePolicy: policies[0] || null
   }, 200, corsHeaders);
 }
 
 async function handleSavePolicy(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   if (!canActorMutateVouchers(actor) && !actor?.isSuperAdmin && !actor?.isAccountant) {
     return jsonResponse(
       {
@@ -485,6 +489,8 @@ async function handleSavePolicy(env, saToken, actor, body, config, fetcher, cors
 }
 
 async function handleLockCommissionAndOrder(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   if (!canActorLockOrder(actor, config)) {
     return jsonResponse(
       {
@@ -609,6 +615,8 @@ async function handleLockCommissionAndOrder(env, saToken, actor, body, config, f
 }
 
 async function handleUnlockOrder(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   if (!canActorLockOrder(actor, config)) {
     return jsonResponse(
       {
@@ -730,6 +738,8 @@ async function handleUnlockOrder(env, saToken, actor, body, config, fetcher, cor
 }
 
 async function handleSetCommissionDecision(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   if (!canActorApproveCommission(actor, config)) {
     return jsonResponse(
       {

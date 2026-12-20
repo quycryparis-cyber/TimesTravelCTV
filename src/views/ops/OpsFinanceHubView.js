@@ -81,11 +81,9 @@ function createHubIconSvg(doc, kind) {
 
 function canActorMutateFinanceVouchers(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
-  if (typeof actor.canMutateFinanceVouchers === 'boolean') return actor.canMutateFinanceVouchers;
-  if (actor.isStrictAccountant === true) return true;
+  if (actor.pilotPersonaActive || actor.isPersonaReadOnly === true) return false;
   if (actor.isFounderViewer === true || actor.isSuperAdmin === true) return false;
-  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  return role === 'accountant' || role === 'ops_accountant';
+  return actor.canMutateFinanceVouchers === true && actor.isStrictAccountant === true;
 }
 
 function normalizeSectionKey(raw) {
@@ -207,7 +205,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   const toast = typeof ctx.onToast === 'function' ? ctx.onToast : () => {};
 
   const activeEnv = String(ctx.bootstrap?.config?.activeDataEnv || 'pilot').trim().toLowerCase();
-  const canSeedPilot = activeEnv === 'pilot' && Boolean(actor.isSuperAdmin || actor.isStrictAccountant || actor.isAccountant);
+  const isPersonaReadOnly = Boolean(actor.pilotPersonaActive || actor.isPersonaReadOnly === true);
+  const canSeedPilot = activeEnv === 'pilot' && !isPersonaReadOnly && Boolean(actor.isSuperAdmin || actor.isStrictAccountant);
   const canMutate = canActorMutateFinanceVouchers(actor);
 
   let destroyed = false;
@@ -433,7 +432,14 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       roBadge.setAttribute('data-readonly-finance', 'true');
       roBadge.append(
         createHubIconSvg(doc, 'lock'),
-        el(doc, 'span', '', 'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu)')
+        el(
+          doc,
+          'span',
+          '',
+          isPersonaReadOnly
+            ? 'Chế độ Chỉ xem — Đang xem thử vai Persona (chỉ Kế toán thực được lập/điều chỉnh phiếu)'
+            : 'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu)'
+        )
       );
       root.appendChild(roBadge);
     }

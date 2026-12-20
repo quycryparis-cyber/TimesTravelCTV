@@ -17,7 +17,10 @@ import { loadModernScreenshot, loadPdfLib } from '../utils/lazyVendor.js';
 import { mountDateRangePicker } from '../utils/DateRangePicker.js';
 import {
   formatVndDot,
+  formatVndNumberDots,
   parseVndInput,
+  parseStrictVndInput,
+  bindVndMoneyInput,
   MARKUP_PRESETS_ROOM,
   mountCurrencyMarkupInput
 } from '../utils/CurrencyMarkupInput.js';
@@ -1826,8 +1829,16 @@ export function openClientQuoteModal({
   iClientPrice.type = 'text';
   iClientPrice.inputMode = 'numeric';
   iClientPrice.placeholder = 'Để trống để tự tính theo giá CTV + lãi cộng thêm';
-  iClientPrice.value = st.customClientTotal ? formatVndDot(parseVndInput(st.customClientTotal)) : '';
-  lClient.append(iClientPrice);
+  iClientPrice.value = st.customClientTotal ? formatVndNumberDots(parseVndInput(st.customClientTotal)) : '';
+  const iClientPriceErr = el('span', '', 'p4note');
+  iClientPriceErr.style.color = '#B91C1C';
+  iClientPriceErr.hidden = true;
+  const clientPriceVndCtrl = bindVndMoneyInput(iClientPrice, {
+    allowEmpty: true,
+    errorEl: iClientPriceErr,
+    attachInputListener: false
+  });
+  lClient.append(iClientPrice, iClientPriceErr);
   priceBox.append(ctvLine, markupField, lClient);
 
   const publicSummaryBox = el('section', undefined, 'tt-quote-public-summary');
@@ -2329,12 +2340,20 @@ export function openClientQuoteModal({
   iKids.onchange = iKids.oninput;
   iAges.oninput = () => { st.childAges = iAges.value; recalc(false); };
   iAges.onchange = iAges.oninput;
-  iClientPrice.oninput = () => { st.customClientTotal = iClientPrice.value.trim(); recalc(false); };
+  iClientPrice.oninput = (ev) => {
+    clientPriceVndCtrl.handleInput(ev);
+    const strictParsed = parseStrictVndInput(iClientPrice.value, { allowEmpty: true });
+    st.customClientTotal = strictParsed.ok && !strictParsed.isEmpty ? String(strictParsed.value) : '';
+    recalc(false);
+  };
   iClientPrice.onblur = () => {
-    const parsed = parseVndInput(iClientPrice.value, { allowEmpty: true });
-    if (parsed !== null && parsed > 0) {
-      st.customClientTotal = String(parsed);
-      iClientPrice.value = formatVndDot(parsed);
+    clientPriceVndCtrl.handleBlur();
+    const strictParsed = parseStrictVndInput(iClientPrice.value, { allowEmpty: true });
+    if (strictParsed.ok && !strictParsed.isEmpty && strictParsed.value > 0) {
+      st.customClientTotal = String(strictParsed.value);
+      iClientPrice.value = formatVndNumberDots(strictParsed.value);
+    } else if (strictParsed.ok && strictParsed.isEmpty) {
+      st.customClientTotal = '';
     }
   };
 
@@ -2405,6 +2424,7 @@ export function openClientQuoteModal({
     } catch (_) {}
     try { datePicker?.destroy?.(); } catch (_) {}
     try { markupInputCtrl?.destroy?.(); } catch (_) {}
+    try { clientPriceVndCtrl?.destroy?.(); } catch (_) {}
     try { comboInstance?.destroy?.(); } catch (_) {}
   };
   function setModalMode(mode, inheritStay = false) {

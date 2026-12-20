@@ -63,7 +63,8 @@ import {
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
   enforceOrderNotLocked,
-  enforcePilotFirewall
+  enforcePilotFirewall,
+  assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
 import { buildCanonicalLoyaltyKey } from '../_lib/loyaltyCore.js';
 
@@ -2398,6 +2399,20 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
 }
 
+const ORDER_MUTATION_ACTIONS = new Set([
+  'create_quick',
+  'update_header',
+  'upsert_item',
+  'set_supplier_code',
+  'request_cancel',
+  'confirm_cancel',
+  'convert_ctv_request',
+  'request_delete_order',
+  'reject_delete_order',
+  'confirm_delete_order',
+  'delete_order'
+]);
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -2420,6 +2435,10 @@ export async function onRequestPost(context) {
   }
 
   const action = String(body?.action || '').trim().toLowerCase();
+  if (ORDER_MUTATION_ACTIONS.has(action)) {
+    const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
+    if (roBlock) return roBlock;
+  }
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
     if (action === 'list') {

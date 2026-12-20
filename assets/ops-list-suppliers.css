@@ -1129,60 +1129,98 @@
   margin-top: 10px;
 }
 
-/* ---------- Modal Dialog ---------- */
+/* ---------- Modal Dialog (v6.8.6 #22: Solid White #FFFFFF, iPhone 100dvh + Safe-Area, Self-Contained Vars) ---------- */
 
 .tt-ol-modal-backdrop {
+  --tt-ls-brand: #A3164B;
+  --tt-ls-brand-hover: #88123E;
+  --tt-ls-brand-soft: #FFF1F5;
+  --tt-ls-brand-tint: #FCE7F3;
+  --tt-ls-ink: #111827;
+  --tt-ls-muted: #6B7280;
+  --tt-ls-border: #E5E7EB;
+  --tt-ls-border-soft: #F1F5F9;
+  --tt-ls-surface: #FFFFFF;
+  --tt-ls-blue: #1D4ED8;
+
   position: fixed;
   inset: 0;
-  z-index: 99950;
-  background: rgba(15, 23, 42, 0.48);
+  z-index: 99990;
+  width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  background: rgba(15, 23, 42, 0.58);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 14px;
+  padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+.tt-ol-modal-backdrop *,
+.tt-ol-modal-backdrop *::before,
+.tt-ol-modal-backdrop *::after {
+  box-sizing: border-box;
 }
 
 .tt-ol-modal {
   width: 100%;
   max-width: 520px;
-  max-height: 90vh;
-  overflow-y: auto;
-  background: var(--tt-ls-surface);
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #FFFFFF;
+  color: #111827;
   border-radius: 16px;
-  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.24);
-  border: 1px solid var(--tt-ls-border);
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.28);
+  border: 1px solid #E5E7EB;
 }
 
 .tt-ol-modal-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 14px 16px;
-  border-bottom: 1px solid var(--tt-ls-border-soft);
+  background: #FFFFFF;
+  border-bottom: 1px solid #F1F5F9;
 }
 
 .tt-ol-modal-title {
   margin: 0;
   font-size: 16px;
   font-weight: 800;
-  color: var(--tt-ls-ink);
+  color: #111827;
+  min-width: 0;
+  word-break: break-word;
 }
 
 .tt-ol-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   padding: 14px 16px;
+  background: #FFFFFF;
   display: flex;
   flex-direction: column;
   gap: 11px;
 }
 
 .tt-ol-modal-foot {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--tt-ls-border-soft);
+  padding: 12px 16px max(12px, env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid #F1F5F9;
   background: #F9FAFB;
   border-radius: 0 0 16px 16px;
 }
@@ -1777,17 +1815,37 @@
 }
 
 .tt-ol-mirror-modal {
-  width: min(920px, 96vw);
-  max-height: 88vh;
+  width: min(960px, 100%);
+  max-width: 960px;
+  height: auto;
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  background: #FFFFFF;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .tt-ol-mirror-modal .tt-ol-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  background: #FFFFFF;
+}
+
+.tt-ol-mirror-preview-banner {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #FFFBEB;
+  border: 1px solid #F59E0B;
+  color: #92400E;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.45;
 }
 
 .tt-ol-mirror-summary {
@@ -1808,22 +1866,33 @@
 
 .tt-ol-mirror-table-wrap {
   width: 100%;
-  overflow-x: auto;
-  border: 1px solid var(--tt-ls-border);
+  flex: 1 1 auto;
+  min-height: 160px;
+  max-height: 52dvh;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  background: #FFFFFF;
+  border: 1px solid #E5E7EB;
   border-radius: 10px;
 }
 
 .tt-ol-mirror-table {
   width: 100%;
+  min-width: 680px;
   border-collapse: collapse;
   font-size: 12.5px;
+  background: #FFFFFF;
 }
 
 .tt-ol-mirror-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   text-align: left;
   padding: 8px 10px;
   background: #F9FAFB;
-  border-bottom: 1px solid var(--tt-ls-border);
+  border-bottom: 1px solid #E5E7EB;
   font-weight: 700;
   color: #374151;
   white-space: nowrap;
@@ -1831,14 +1900,21 @@
 
 .tt-ol-mirror-table td {
   padding: 7px 10px;
-  border-bottom: 1px solid var(--tt-ls-border-soft);
+  border-bottom: 1px solid #F1F5F9;
   vertical-align: middle;
+  color: #111827;
+  background: #FFFFFF;
 }
 
 .tt-ol-mirror-table td.is-code {
   font-weight: 700;
-  color: var(--tt-ls-blue);
+  color: #1D4ED8;
   white-space: nowrap;
+}
+
+.tt-ol-mirror-table td.is-code.is-multiline {
+  white-space: pre-line;
+  min-width: 170px;
 }
 
 .tt-ol-mirror-table td.is-num {
@@ -1852,6 +1928,9 @@
   min-height: 30px;
   padding: 4px 8px;
   font-size: 12px;
+  background: #FFFFFF;
+  color: #111827;
+  border: 1px solid #D1D5DB;
 }
 
 /* ---------- v6.8.5 Issue #5: Order Detail Comments Panel & Pills ---------- */
@@ -2130,5 +2209,22 @@
   .ops-cmt-composer {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .tt-ol-modal-backdrop.is-mirror-sheet {
+    align-items: stretch;
+    padding: max(8px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+  }
+
+  .tt-ol-mirror-modal {
+    width: 100%;
+    max-width: 100%;
+    height: 100%;
+    max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    border-radius: 14px;
+  }
+
+  .tt-ol-mirror-table-wrap {
+    max-height: 46dvh;
   }
 }

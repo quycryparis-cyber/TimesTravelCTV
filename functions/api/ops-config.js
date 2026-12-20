@@ -38,6 +38,8 @@ import {
 import {
   SUPER_ADMIN_EMAIL,
   resolveOpsActor,
+  isPilotPersonaReadOnly,
+  assertNotReadOnlyPersona,
   loadOpsSystemConfig,
   fsGetDoc,
   fsListCollection,
@@ -162,6 +164,8 @@ function resolveOrderVnBookingInfo(order, nowIso, forceRealign = false) {
 }
 
 async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
   if (!actor.isSuperAdmin && !actor.isManager) {
     return jsonResponse(
       { ok: false, error: 'FORBIDDEN', message: 'Chi SuperAdmin hoac Quan ly moi co quyen tai dung chi muc don hang.' },
@@ -433,6 +437,10 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
 }
 
 function canManageFinanceConfig(actor) {
+  return Boolean(actor && !isPilotPersonaReadOnly(actor) && (actor.isSuperAdmin || actor.isAccountant));
+}
+
+function canViewFinanceConfig(actor) {
   return Boolean(actor?.isSuperAdmin || actor?.isAccountant);
 }
 
@@ -585,6 +593,8 @@ function validateAllowedMstLookupUrl(rawUrl, env = null) {
 }
 
 async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
   if (!canManageFinanceConfig(actor)) {
     return jsonResponse(
       { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen cap nhat cau hinh tai chinh.' },
@@ -649,6 +659,8 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
 }
 
 async function handleUpdateCounterSeed(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
   if (!canManageFinanceConfig(actor)) {
     return jsonResponse(
       { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen dat so bat dau bo dem.' },
@@ -824,7 +836,7 @@ async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoL
 }
 
 async function handleGoLiveStatus(env, saToken, actor, body, fetcher, corsHeaders) {
-  if (!canManageFinanceConfig(actor)) {
+  if (!canViewFinanceConfig(actor)) {
     return jsonResponse(
       { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen xem bang kiem Go-Live.' },
       403,
@@ -850,6 +862,8 @@ async function handleGoLiveStatus(env, saToken, actor, body, fetcher, corsHeader
 }
 
 async function handlePromotePilotToLive(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
   if (!canManageFinanceConfig(actor)) {
     return jsonResponse(
       { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen chuyen moi truong Go-Live.' },
@@ -927,6 +941,8 @@ async function handlePromotePilotToLive(env, saToken, actor, body, fetcher, cors
 }
 
 async function handleSeedPilotV684Demo(env, saToken, actor, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
   const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher);
   if (sysCfg.activeDataEnv !== 'pilot') {
     return jsonResponse(
@@ -1270,6 +1286,8 @@ async function handleSeedPilotV684Demo(env, saToken, actor, fetcher, corsHeaders
  * - Deterministic 9xxx IDs written directly via tx.set (0 calls to nextOpsCounterInTx, 0 duplicate docs across 2-10 runs, < 16 subrequests)
  */
 async function handleSeedPilotThe14(env, saToken, actor, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
   const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher);
   if (sysCfg.activeDataEnv !== 'pilot') {
     return jsonResponse(

@@ -31,10 +31,13 @@ import {
 } from '../_lib/opsSchema.js';
 import {
   buildCanonicalTxFingerprints,
-  computeFundLedgerDelta
+  computeFundLedgerDelta,
+  mergeKpiRowsPreservingValid,
+  normalizeKpiTargetRow
 } from '../_lib/opsFinanceSchema.js';
 import {
   appendOpsAuditInTx,
+  fsBatchGetDocs,
   fsDocName,
   fsDrainCollection,
   fsGetDoc,
@@ -185,7 +188,7 @@ const DOMAIN_HEADER_SIGNATURES = Object.freeze({
     ['nhom quy', 'fundgroup', 'fundgroups', 'quy om', 'commit']
   ],
   kpi_targets: [
-    ['ma nv', 'staffid', 'nhan vien', 'email'],
+    ['ma nv', 'ma nhan vien', 'staffid', 'nhan vien', 'email'],
     ['thang', 'ym', 'month', 'ky']
   ],
   reconcile_import: [
@@ -710,75 +713,184 @@ async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonc
   };
 }
 
-async function processKpiTargetsDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher }) {
-  const rows = Array.isArray(body.rows) ? body.rows : [];
-  const validRows = [];
-  const nowIso = new Date().toISOString();
-
-  for (const r of rows) {
-    const staffId = cleanOpsDocId(r?.staffId ?? r?.maNv ?? '', 16).toUpperCase();
-    const ymRaw = String(r?.ym ?? r?.month ?? r?.thang ?? '').trim();
-    const ymMatch = /^(\d{4})[-/]?(\d{2})$/.exec(ymRaw);
-    if (!staffId || !ymMatch) continue;
-    const ym = `${ymMatch[1]}-${ymMatch[2]}`;
-    const ymCompact = `${ymMatch[1]}${ymMatch[2]}`;
-    const docId = cleanOpsDocId(`${dataEnv}_${ymCompact}_${staffId}`, 64);
-    validRows.push({
-      docId,
-      staffId,
-      staffEmail: normalizeEmail(r?.staffEmail || r?.email || ''),
-      staffName: sanitizeOpsText(r?.staffName || r?.name || '', 80),
-      branchCode: formatCanonicalBranchCode(r?.branchCode || r?.branch || ''),
-      ym,
-      dataEnv,
-      targetRevenue: Math.max(0, Math.round(Number(r?.targetRevenue ?? r?.revenueTarget ?? 0) || 0)),
-      targetProfit: Math.max(0, Math.round(Number(r?.targetProfit ?? r?.profitTarget ?? 0) || 0)),
-      targetOrders: Math.max(0, Math.round(Number(r?.targetOrders ?? r?.ordersTarget ?? 0) || 0)),
-      sourceWorkbookId: workbookId,
-      updatedAt: nowIso
+function extractExistingKpiTargetsList(docData) {
+  const raw = docData?.targets;
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw).map(([sid, val]) => {
+      if (val && typeof val === 'object') {
+        return { staffId: String(val.staffId ?? sid).trim().toUpperCase(), ...val };
+      }
+      return { staffId: String(sid).trim().toUpperCase(), kpiTargetVnd: val, targetProfitVnd: val };
     });
   }
+  return [];
+}
 
-  const wipeCheck = await checkZeroWipeGuard({
-    env,
-    saToken,
-    domain: 'kpi_targets',
-    incomingValidCount: validRows.length,
-    forceAllowShrink,
-    fetcher
+async function processKpiTargetsDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher }) {
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+  const nowIso = new Date().toISOString();
+
+  // Preserve leading zeros in staffId (e.g. '003', '012', 'NV003') and unify alias keys
+  const incomingMetaByKey = new Map();
+  const candidateMonthsSet = new Set();
+  const normalizedInputRows = rows.map((raw) => {
+    if (Array.isArray(raw)) {
+      const obj = {
+        ym: String(raw[0] ?? '').trim(),
+        staffId: String(raw[1] ?? '').trim(),
+        branchCode: String(raw[2] ?? '').trim(),
+        kpiTargetVnd: raw[3]
+      };
+      const probe = normalizeKpiTargetRow(obj);
+      if (probe.ok) candidateMonthsSet.add(probe.ym);
+      return obj;
+    }
+    if (!raw || typeof raw !== 'object') return {};
+    const rawYm = String(raw.ym ?? raw.period ?? raw.month ?? raw.thang ?? '').trim();
+    const ymMatch = /^(\d{4})[-/]?(\d{2})$/.exec(rawYm);
+    const ym = ymMatch ? `${ymMatch[1]}-${ymMatch[2]}` : rawYm;
+    const staffId = String(raw.staffId ?? raw.staffCode ?? raw.maNhanVien ?? raw.maNv ?? '').trim();
+    const mapped = {
+      ...raw,
+      ym,
+      staffId,
+      branchCode: raw.branchCode ?? raw.branch ?? raw.office ?? '',
+      kpiTargetVnd: raw.kpiTargetVnd,
+      targetProfitVnd: raw.targetProfitVnd ?? raw.profitTarget,
+      targetProfit: raw.targetProfit,
+      targetRevenue: raw.targetRevenue ?? raw.revenueTarget
+    };
+    const probe = normalizeKpiTargetRow(mapped);
+    if (probe.ok) {
+      candidateMonthsSet.add(probe.ym);
+      const rawOrders = raw.targetOrdersCount ?? raw.targetOrders ?? raw.ordersTarget;
+      const hasOrders = rawOrders !== undefined && rawOrders !== null && String(rawOrders).trim() !== '';
+      incomingMetaByKey.set(`${probe.ym}__${probe.staffId}`, {
+        staffName: sanitizeOpsText(raw.staffName || raw.name || '', 80),
+        staffEmail: normalizeEmail(raw.staffEmail || raw.email || ''),
+        targetOrdersCount: hasOrders ? Math.max(0, Math.round(Number(rawOrders) || 0)) : null,
+        note: sanitizeOpsText(raw.note || '', 200)
+      });
+    }
+    return mapped;
   });
-  if (wipeCheck.blocked) {
-    return { status: 409, payload: { ok: false, error: 'ABORT_SUSPECTED_WIPE', domain: 'kpi_targets', ...wipeCheck } };
+
+  const candidateMonths = Array.from(candidateMonthsSet).sort();
+  const existingDocsByYm = {};
+  const existingRawDocsByYm = {};
+  const existingTargetsMetaByYm = {};
+
+  if (candidateMonths.length > 0) {
+    const docNames = candidateMonths.map((ym) =>
+      fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, cleanOpsDocId(`${dataEnv}_${ym}`, 48))
+    );
+    const snapMap = await fsBatchGetDocs(env, saToken, docNames, null, fetcher);
+    for (const ym of candidateMonths) {
+      const docId = cleanOpsDocId(`${dataEnv}_${ym}`, 48);
+      const snap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, docId));
+      const data = snap?.exists && snap.data ? snap.data : {};
+      existingRawDocsByYm[ym] = data;
+      const arr = extractExistingKpiTargetsList(data);
+      existingDocsByYm[ym] = { ...data, ym, targets: arr };
+      const metaMap = {};
+      for (const item of arr) {
+        const sid = String(item?.staffId || '').trim().toUpperCase();
+        if (sid) metaMap[sid] = item;
+      }
+      existingTargetsMetaByYm[ym] = metaMap;
+    }
   }
 
+  // Zero-Wipe merge: duplicate keys, empty, negative or malformed rows NEVER overwrite existing valid KPI targets
+  const merged = mergeKpiRowsPreservingValid(normalizedInputRows, existingDocsByYm);
+
+  const cursorId = 'bridge_cursor_kpi_targets';
+  const cursorDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, cursorId, fetcher).catch(() => null);
+  const previousRowCount = Math.max(
+    0,
+    Math.floor(Number(cursorDoc?.data?.previousRowCount ?? cursorDoc?.data?.lastValidRowCount ?? 0) || 0)
+  );
+
   const chunkLimit = Math.min(175, BRIDGE_CHUNK_SIZE);
-  let writtenCount = 0;
-  for (let i = 0; i < validRows.length; i += chunkLimit) {
-    const chunk = validRows.slice(i, i + chunkLimit);
+  let writtenMonthsCount = 0;
+  for (let i = 0; i < merged.syncedMonths.length; i += chunkLimit) {
+    const monthChunk = merged.syncedMonths.slice(i, i + chunkLimit);
     await runFirestoreTransaction(env, saToken, async (tx) => {
-      for (const row of chunk) {
-        tx.set(OPS_COLLECTIONS.KPI_TARGETS, row.docId, row);
+      for (const ym of monthChunk) {
+        const docId = cleanOpsDocId(`${dataEnv}_${ym}`, 48);
+        const prevDoc = existingRawDocsByYm[ym] || {};
+        const prevMeta = existingTargetsMetaByYm[ym] || {};
+        const nextArr = Array.isArray(merged.nextDocsByYm[ym]?.targets) ? merged.nextDocsByYm[ym].targets : [];
+        const targetsMap = {};
+        for (const t of nextArr) {
+          const prevRec = prevMeta[t.staffId] || {};
+          const inMeta = incomingMetaByKey.get(`${ym}__${t.staffId}`) || {};
+          targetsMap[t.staffId] = {
+            ym,
+            staffId: t.staffId,
+            staffName: inMeta.staffName || prevRec.staffName || '',
+            staffEmail: inMeta.staffEmail || prevRec.staffEmail || '',
+            branchCode: t.branchCode || prevRec.branchCode || '',
+            branch: t.branch || prevRec.branch || t.branchCode || '',
+            kpiTargetVnd: t.kpiTargetVnd,
+            targetProfitVnd: t.targetProfitVnd,
+            targetOrdersCount: inMeta.targetOrdersCount !== null && inMeta.targetOrdersCount !== undefined
+              ? inMeta.targetOrdersCount
+              : (prevRec.targetOrdersCount ?? null),
+            note: inMeta.note ? inMeta.note : (prevRec.note || ''),
+            updatedAt: nowIso
+          };
+        }
+        tx.set(OPS_COLLECTIONS.KPI_TARGETS, docId, {
+          ...prevDoc,
+          docId,
+          dataEnv,
+          ym,
+          targets: targetsMap,
+          targetCount: Object.keys(targetsMap).length,
+          sourceWorkbookId: workbookId,
+          source: 'ops_sheet_bridge',
+          updatedBy: `bridge:${workbookId}`,
+          updatedAt: nowIso
+        });
       }
     }, { fetcher });
-    writtenCount += chunk.length;
+    writtenMonthsCount += monthChunk.length;
   }
 
   await saveBridgeCursorAndAudit({
     env,
     saToken,
-    cursorId: wipeCheck.cursorId,
+    cursorId,
     domain: 'kpi_targets',
     workbookId,
-    validCount: validRows.length,
+    validCount: Math.max(previousRowCount, merged.totalValidRows),
     nonce,
-    detail: { writtenCount },
+    detail: {
+      writtenMonthsCount,
+      syncedMonths: merged.syncedMonths,
+      totalValidRows: merged.totalValidRows,
+      rejectedCount: merged.rejectedRows.length
+    },
     dataEnv,
     fetcher
   });
 
   return {
     status: 200,
-    payload: { ok: true, domain: 'kpi_targets', workbookId, writtenCount, previousRowCount: wipeCheck.previousRowCount }
+    payload: {
+      ok: true,
+      domain: 'kpi_targets',
+      workbookId,
+      dataEnv,
+      writtenCount: writtenMonthsCount,
+      totalValidRows: merged.totalValidRows,
+      syncedMonths: merged.syncedMonths,
+      rejectedCount: merged.rejectedRows.length,
+      rejectedRows: merged.rejectedRows.slice(0, 200),
+      previousRowCount
+    }
   };
 }
 

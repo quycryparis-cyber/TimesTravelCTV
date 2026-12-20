@@ -72,7 +72,20 @@ function sanitizeSheetName(name, fallbackIdx) {
   return cleaned || `Sheet${fallbackIdx}`;
 }
 
-function buildWorksheetXml(columns, rows, summaryTopRow = null) {
+function isoDateToExcelSerial(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw ?? '').trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const utcMs = Date.UTC(y, mo - 1, d);
+  const dt = new Date(utcMs);
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d) return null;
+  return Math.round((utcMs - Date.UTC(1899, 11, 30)) / 86400000);
+}
+
+function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = null, isFirstSheet = true } = {}) {
   const xmlRows = [];
   let nextRowNum = 1;
 
@@ -82,16 +95,16 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null) {
       const ref = `${colIndexToLetter(cIdx)}${nextRowNum}`;
       const rawVal = summaryTopRow[col.key];
       if (col.type === 'number' && rawVal !== null && rawVal !== undefined && rawVal !== '' && Number.isFinite(Number(rawVal))) {
-        return `<c r="${ref}" s="2"><v>${Number(rawVal)}</v></c>`;
+        return `<c r="${ref}" s="7"><v>${Number(rawVal)}</v></c>`;
       }
       const safeStr = xmlEscape(sanitizeXlsxFormulaString(rawVal ?? ''));
-      return `<c r="${ref}" t="inlineStr" s="1"><is><t>${safeStr}</t></is></c>`;
+      return `<c r="${ref}" t="inlineStr" s="6"><is><t>${safeStr}</t></is></c>`;
     }).join('');
     xmlRows.push(`<row r="${nextRowNum}">${sumCells}</row>`);
     nextRowNum += 1;
   }
 
-  // Header row (style s="1" bold header)
+  // Header row (style s="1" bold white on burgundy with borders & wrapText)
   const headerRowNum = nextRowNum;
   const hdrCells = columns.map((col, cIdx) => {
     const ref = `${colIndexToLetter(cIdx)}${headerRowNum}`;
@@ -101,7 +114,7 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null) {
   xmlRows.push(`<row r="${headerRowNum}">${hdrCells}</row>`);
   nextRowNum += 1;
 
-  // Data rows
+  // Data rows (bordered cells; #,##0 numbers; dd/mm/yyyy dates; wrapText for multiline/wrap columns)
   rows.forEach((row, rIdx) => {
     const rowNum = nextRowNum + rIdx;
     const cells = columns.map((col, cIdx) => {
@@ -110,8 +123,16 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null) {
       if (col.type === 'number' && rawVal !== null && rawVal !== undefined && rawVal !== '' && Number.isFinite(Number(rawVal))) {
         return `<c r="${ref}" s="2"><v>${Number(rawVal)}</v></c>`;
       }
-      const safeStr = xmlEscape(sanitizeXlsxFormulaString(rawVal ?? ''));
-      return `<c r="${ref}" t="inlineStr"><is><t>${safeStr}</t></is></c>`;
+      if (col.type === 'date' && rawVal !== null && rawVal !== undefined && rawVal !== '') {
+        const serial = isoDateToExcelSerial(rawVal);
+        if (serial !== null) {
+          return `<c r="${ref}" s="5"><v>${serial}</v></c>`;
+        }
+      }
+      const cleanStr = sanitizeXlsxFormulaString(rawVal ?? '');
+      const styleIdx = (col.wrapText === true || cleanStr.includes('\n')) ? 4 : 3;
+      const safeStr = xmlEscape(cleanStr);
+      return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t>${safeStr}</t></is></c>`;
     }).join('');
     xmlRows.push(`<row r="${rowNum}">${cells}</row>`);
   });
@@ -121,8 +142,16 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null) {
     return `<col min="${cIdx + 1}" max="${cIdx + 1}" width="${w}" customWidth="1"/>`;
   }).join('');
 
+  const effectiveFreeze = Number.isInteger(freezeRows) && freezeRows >= 0
+    ? freezeRows
+    : (summaryTopRow ? 2 : 1);
+  const sheetViewsXml = effectiveFreeze > 0
+    ? `<sheetViews><sheetView${isFirstSheet ? ' tabSelected="1"' : ''} workbookViewId="0"><pane ySplit="${effectiveFreeze}" topLeftCell="A${effectiveFreeze + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    : `<sheetViews><sheetView${isFirstSheet ? ' tabSelected="1"' : ''} workbookViewId="0"/></sheetViews>`;
+
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+    + sheetViewsXml
     + `<cols>${colsXml}</cols>`
     + `<sheetData>${xmlRows.join('')}</sheetData>`
     + `</worksheet>`;
@@ -244,7 +273,8 @@ export function buildOpsWorkbookXlsx({
         name: baseName,
         columns: cols.length ? cols : [{ key: 'info', header: 'Thông tin' }],
         rows: Array.isArray(s.rows) ? s.rows : [],
-        summaryTopRow: s.summaryTopRow && typeof s.summaryTopRow === 'object' ? s.summaryTopRow : null
+        summaryTopRow: s.summaryTopRow && typeof s.summaryTopRow === 'object' ? s.summaryTopRow : null,
+        freezeRows: Number.isInteger(s.freezeRows) ? s.freezeRows : null
       };
     });
 
@@ -287,14 +317,41 @@ export function buildOpsWorkbookXlsx({
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
-    + `<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>`
-    + `<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFA3164B"/></patternFill></fill></fills>`
-    + `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>`
+    + `<numFmts count="2">`
+    + `<numFmt numFmtId="164" formatCode="#,##0"/>`
+    + `<numFmt numFmtId="165" formatCode="dd/mm/yyyy"/>`
+    + `</numFmts>`
+    + `<fonts count="3">`
+    + `<font><sz val="11"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FF111827"/><name val="Calibri"/></font>`
+    + `</fonts>`
+    + `<fills count="4">`
+    + `<fill><patternFill patternType="none"/></fill>`
+    + `<fill><patternFill patternType="gray125"/></fill>`
+    + `<fill><patternFill patternType="solid"><fgColor rgb="FFA3164B"/></patternFill></fill>`
+    + `<fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>`
+    + `</fills>`
+    + `<borders count="2">`
+    + `<border><left/><right/><top/><bottom/><diagonal/></border>`
+    + `<border>`
+    + `<left style="thin"><color rgb="FFD1D5DB"/></left>`
+    + `<right style="thin"><color rgb="FFD1D5DB"/></right>`
+    + `<top style="thin"><color rgb="FFD1D5DB"/></top>`
+    + `<bottom style="thin"><color rgb="FFD1D5DB"/></bottom>`
+    + `<diagonal/>`
+    + `</border>`
+    + `</borders>`
     + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
-    + `<cellXfs count="3">`
+    + `<cellXfs count="8">`
     + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
-    + `<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>`
-    + `<xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`
+    + `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top"/></xf>`
+    + `<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>`
+    + `<xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="164" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
     + `</cellXfs></styleSheet>`;
 
   const entries = [
@@ -308,7 +365,10 @@ export function buildOpsWorkbookXlsx({
   normalizedSheets.forEach((s, i) => {
     entries.push({
       name: `xl/worksheets/sheet${i + 1}.xml`,
-      bytes: buildWorksheetXml(s.columns, s.rows, s.summaryTopRow)
+      bytes: buildWorksheetXml(s.columns, s.rows, s.summaryTopRow, {
+        freezeRows: s.freezeRows,
+        isFirstSheet: i === 0
+      })
     });
   });
 

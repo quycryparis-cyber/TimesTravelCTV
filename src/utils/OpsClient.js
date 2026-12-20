@@ -253,11 +253,31 @@ export class OpsClient {
     return URL.createObjectURL(blob);
   }
 
-  // Phase 2 (v6.8.2): Cash Vouchers (PT / PC / ADJ — PDF is 100% read-only)
+  // Phase 2 (v6.8.2 / v6.8.6): Cash Vouchers (PT / PC / ADJ — PDF is 100% read-only; auto clientRequestId idempotency)
   listVouchers(filter = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'list', ...filter } }); }
-  createVoucher(voucher) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'create', voucher } }); }
+  createVoucher(voucher) {
+    const v = voucher && typeof voucher === 'object' ? { ...voucher } : {};
+    const clientRequestId = v.clientRequestId || `vreq_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    v.clientRequestId = clientRequestId;
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'create', voucher: v, clientRequestId } });
+  }
   createAdjustmentVoucher(adjustment) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'create_adjustment', adjustment } }); }
   getVoucherPdfData(voucherNo) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'get_pdf_data', voucherNo } }); }
+  convertPendingReceiptToOrder({ ptcVoucherNo, allocations = [], note = '', confirmOverpayment = false, clientRequestId = '', dataEnv = '' } = {}) {
+    const reqId = clientRequestId || `ptccnv_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', {
+      method: 'POST',
+      body: {
+        action: 'convert_pending_to_order',
+        ptcVoucherNo,
+        allocations,
+        note,
+        confirmOverpayment: Boolean(confirmOverpayment),
+        clientRequestId: reqId,
+        ...(dataEnv ? { dataEnv } : {})
+      }
+    });
+  }
 
   // Phase 2 (v6.8.2): Bank Statement Reconciliation & N-N Allocation + Loyalty Auto-Drain
   listBankTransactions(filter = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'list_transactions', ...filter } }); }
@@ -346,6 +366,13 @@ export class OpsClient {
   listFundLedgers(filter = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'list_fund_ledgers', ...filter } }); }
   listReconcileReviewQueue(filter = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'list_review_queue', ...filter } }); }
   resolveReconcileReviewItem(payload = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'resolve_review_item', ...payload } }); }
+  simulatePilotBankMovement({ scenario = 'full_payment', orderCodes = [], customRows = [], clientRequestId = '' } = {}) {
+    const reqId = clientRequestId || `psim_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-reconcile', {
+      method: 'POST',
+      body: { action: 'simulate_pilot_bank_movement', scenario, orderCodes, customRows, clientRequestId: reqId }
+    });
+  }
   getCommissionPolicies(filter = {}) { return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'list_policies', ...filter } }); }
   saveCommissionPolicy(policy = {}) { return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'save_policy', policy } }); }
   exportMyOrdersMonthly(payload = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'export_my_orders_monthly', ...payload } }); }
