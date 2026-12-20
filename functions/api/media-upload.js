@@ -5,7 +5,7 @@
  *   * MEDIA_DRIVER="r2": stores directly in TT_MEDIA_R2 bucket with CDN URL https://media.timestravel.vn/...
  *   * MEDIA_DRIVER="dual": uploads to R2 primary CDN AND mirrors to Google Drive for Dual Storage!
  */
-import { b64uDecodeBytes, jsonResponse } from '../_lib/edgeAuth.js';
+import { b64uDecodeBytes, b64uDecodeJson, assertNotLoginLockedEdge, jsonResponse } from '../_lib/edgeAuth.js';
 
 const ALLOWED_MIME = new Set(['image/webp', 'image/jpeg', 'image/png', 'image/gif']);
 
@@ -16,6 +16,25 @@ export async function onRequestPost(context) {
   const authHdr = request.headers.get('Authorization') || '';
   const idToken = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
   if (!idToken) return jsonResponse({ ok: false, error: 'AUTH_REQUIRED' }, 401);
+
+  if (idToken.split('.').length === 3 && env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY) {
+    let jwtPayload = null;
+    try { jwtPayload = b64uDecodeJson(idToken.split('.')[1]); } catch {}
+    if (jwtPayload && (jwtPayload.email || jwtPayload.sub)) {
+      const lockCheck = await assertNotLoginLockedEdge(
+        env,
+        { email: jwtPayload.email, uid: jwtPayload.sub, iatSec: jwtPayload.iat, bypassCache: true },
+        fetcher
+      );
+      if (lockCheck.locked) {
+        return jsonResponse(
+          { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
+          403,
+          { 'Set-Cookie': lockCheck.clearCookieHeader }
+        );
+      }
+    }
+  }
 
   let body;
   try {

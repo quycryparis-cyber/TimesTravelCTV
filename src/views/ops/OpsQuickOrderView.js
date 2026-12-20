@@ -1,13 +1,19 @@
 /**
- * Times Travel CTV v6.8.1 — Quick Order View (Img 01)
+ * Times Travel CTV v6.8.4 — Quick Order View (Img 01 + Issue #3 Room Picker, Guest Separation & Idempotency)
  * - 3 tabs: Booking | Dich vu le | Tour
  * - Search/Create customer without auto-merging duplicate names
- * - Exact field order: Ten dai dien khach -> Loai khach (Khach le / Cong tac vien) -> Ten cong tac vien (ONLY when CTV)
- * - Supplier combobox auto-fills verified email only; manual email stays scoped to this order
- * - Single-box DateRangePicker for Check-in -> Check-out
+ * - Exact field order: Ten khach dai dien luu tru -> Loai khach (Khach le / Cong tac vien) -> Ten cong tac vien (ONLY when CTV)
+ * - Clearly separates Guest Rep (staying guest) from CTV / Payer (never auto-overwrites guestRepName with CTV name)
+ * - Hotel Room-Type Picker via resolveHotelRoomTypeOptions(selectedSupplier, window.CATALOG?.hotels)
+ *   - Switching hotel clears any stale room name not valid for the new hotel
+ *   - Non-catalog hotel or manual entry shows clear 'Nhap tay' badge
+ * - Supplier combobox auto-fills verified email only; missing email stays blank for Sales to type on the order without writing back to supplier master
+ * - Stable idempotencyKey per form submission attempt (prevents double-submit on rapid double-click)
+ * - Single-box DateRangePicker for Check-in - Check-out
  * - Pink #Note box + 2 buttons: "Luu don" & "Tao don & soan email" + "Chua gui email o buoc nay."
  */
 import { mountDateRangePicker, diffCalendarNights } from '../../utils/DateRangePicker.js';
+import { resolveHotelRoomTypeOptions } from '../../utils/OpsClient.js';
 
 const ORDER_TABS = [
   { id: 'BOOKING', label: 'Booking', eyebrow: '01 / BOOKING' },
@@ -23,6 +29,21 @@ const RETAIL_SERVICE_TYPES = [
   { value: 'restaurant', label: 'Nhà hàng' },
   { value: 'other', label: 'Dịch vụ khác' }
 ];
+
+const MANUAL_ROOM_OPTION_VAL = '__manual__';
+
+function ensureCommitStylesheet(doc) {
+  const head = doc?.head || doc?.getElementsByTagName?.('head')?.[0];
+  if (!head) return;
+  if (head.querySelector('link[data-tt-ops-css="ops-suppliers-commit"]') || head.querySelector('link[href="./assets/ops-suppliers-commit.css"]')) {
+    return;
+  }
+  const link = doc.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = './assets/ops-suppliers-commit.css';
+  link.setAttribute('data-tt-ops-css', 'ops-suppliers-commit');
+  head.appendChild(link);
+}
 
 function todayIsoPlus(days = 1) {
   const dt = new Date();
@@ -60,8 +81,14 @@ function normalizeOrderTypeInput(raw) {
   return 'BOOKING';
 }
 
+function generateAttemptIdempotencyKey() {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `ord_${Date.now()}_${rand}`;
+}
+
 export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   const doc = ctx.doc || hostEl.ownerDocument || document;
+  ensureCommitStylesheet(doc);
   hostEl.innerHTML = '';
 
   const initOrderType = normalizeOrderTypeInput(params.orderType);
@@ -76,17 +103,22 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     customerSearchLabel: String(params.customerSearchLabel || ''),
     guestRepName: String(params.guestRepName || ''),
     guestPhone: String(params.guestPhone || ''),
+    payerName: String(params.payerName || ''),
     guestNote: String(params.guestNote || ''),
     customerType: String(params.customerType || '').toUpperCase() === 'CTV' ? 'CTV' : 'RETAIL',
     ctvName: String(params.ctvName || ''),
     ctvUid: String(params.ctvUid || ''),
     supplierCode: String(params.supplierCode || ''),
+    supplierFacilityId: String(params.facilityId || params.hotelId || ''),
     supplierName: String(params.supplierName || ''),
+    selectedSupplier: params.supplier || null,
     verifiedSupplierEmail: String(params.verifiedSupplierEmail || ''),
     bookingEmail: String(params.bookingEmail || params.verifiedSupplierEmail || ''),
     checkIn: String(params.checkIn || todayIsoPlus(3)),
     checkOut: String(params.checkOut || todayIsoPlus(5)),
     roomName: String(params.roomName || ''),
+    manualRoomMode: false,
+    roomOptions: [],
     routeLabel: String(params.routeLabel || ''),
     tourGroupName: String(params.tourGroupName || ''),
     roomsCount: Math.max(1, Number(params.roomsCount) || 1),
@@ -100,13 +132,59 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     submitting: false,
     showCreateCustomer: false,
     showQtyPopover: false,
-    showExtraOptions: Boolean(params.totalReceivable || params.existingOrderCode || params.guestPhone)
+    showExtraOptions: Boolean(params.totalReceivable || params.existingOrderCode || params.guestPhone || params.payerName)
   };
 
   let suppliersCache = Array.isArray(ctx.state?.suppliersCache) ? ctx.state.suppliersCache : [];
   let drpInstance = null;
   let customerSearchTimer = null;
   let destroyed = false;
+  let activeIdempotencyKey = '';
+  let activeFingerprint = '';
+  let lastHotelKey = '';
+
+  function getCatalogHotels() {
+    if (Array.isArray(globalThis?.window?.CATALOG?.hotels) && globalThis.window.CATALOG.hotels.length) {
+      return globalThis.window.CATALOG.hotels;
+    }
+    if (Array.isArray(globalThis?.__ttPortalCatalogHotels) && globalThis.__ttPortalCatalogHotels.length) {
+      return globalThis.__ttPortalCatalogHotels;
+    }
+    if (Array.isArray(ctx?.catalogHotels) && ctx.catalogHotels.length) {
+      return ctx.catalogHotels;
+    }
+    return [];
+  }
+
+  function resetSubmissionKey() {
+    activeIdempotencyKey = '';
+    activeFingerprint = '';
+  }
+
+  function computeFormFingerprint() {
+    return JSON.stringify([
+      state.orderType,
+      state.serviceType,
+      state.customerId,
+      guestNameInput.value.trim(),
+      state.customerType,
+      ctvInput.value.trim(),
+      state.supplierCode,
+      supInput.value.trim(),
+      state.checkIn,
+      state.checkOut,
+      state.roomName.trim(),
+      state.roomsCount,
+      state.adults,
+      state.children,
+      state.infants,
+      emailInput.value.trim().toLowerCase(),
+      state.supplierNote.trim(),
+      state.totalReceivable,
+      state.existingOrderCode,
+      state.urgent
+    ]);
+  }
 
   const wrap = doc.createElement('div');
   wrap.className = 'ops-narrow-wrap';
@@ -148,7 +226,9 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       if (t.id === 'BOOKING') state.serviceType = 'hotel';
       else if (t.id === 'TOUR_GROUP') state.serviceType = 'landtour';
       else if (state.serviceType === 'hotel') state.serviceType = 'flight';
+      resetSubmissionKey();
       syncTabUi();
+      refreshRoomTypePicker(state.selectedSupplier, { clearStale: false });
       mountPicker();
     });
     tabButtons.set(t.id, btn);
@@ -202,7 +282,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   const ccNameInput = doc.createElement('input');
   ccNameInput.type = 'text';
   ccNameInput.className = 'ops-input';
-  ccNameInput.placeholder = 'Tên đại diện khách *';
+  ccNameInput.placeholder = 'Tên khách đại diện lưu trú *';
   const ccPhoneInput = doc.createElement('input');
   ccPhoneInput.type = 'tel';
   ccPhoneInput.className = 'ops-input';
@@ -217,7 +297,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   const ccCtvInput = doc.createElement('input');
   ccCtvInput.type = 'text';
   ccCtvInput.className = 'ops-input';
-  ccCtvInput.placeholder = 'Tên cộng tác viên';
+  ccCtvInput.placeholder = 'Tên cộng tác viên (tách riêng tên khách)';
   ccCtvInput.hidden = true;
   ccTypeSelect.addEventListener('change', () => {
     ccCtvInput.hidden = ccTypeSelect.value !== 'CTV';
@@ -237,7 +317,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     const name = ccNameInput.value.trim();
     const phone = ccPhoneInput.value.trim();
     if (!name) {
-      ctx.onToast('Vui lòng nhập tên đại diện khách.', 'warn');
+      ctx.onToast('Vui lòng nhập tên khách đại diện lưu trú.', 'warn');
       ccNameInput.focus();
       return;
     }
@@ -274,7 +354,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
 
   createCustPanel.append(createCustHead, ccGrid1, ccGrid2, ccNoteInput, ccSaveBtn);
 
-  // 2. Exact order: Ten dai dien khach -> Loai khach (Khach le / Cong tac vien) -> Ten cong tac vien (ONLY when CTV)
+  // 2. Exact order: Ten khach dai dien luu tru -> Loai khach (Khach le / Cong tac vien) -> Ten cong tac vien (ONLY when CTV)
   const guestRow = doc.createElement('div');
   guestRow.className = 'ops-grid-2';
 
@@ -282,17 +362,22 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   guestNameField.className = 'ops-field';
   const guestNameLabel = doc.createElement('label');
   guestNameLabel.className = 'ops-label';
-  guestNameLabel.textContent = 'Tên đại diện khách';
+  guestNameLabel.textContent = 'Tên khách đại diện lưu trú';
   const guestNameInput = doc.createElement('input');
   guestNameInput.type = 'text';
   guestNameInput.className = 'ops-input';
-  guestNameInput.placeholder = 'VD: Nguyễn Minh Anh';
+  guestNameInput.setAttribute('data-field', 'guestRepName');
+  guestNameInput.placeholder = 'VD: Nguyễn Minh Anh (người trực tiếp lưu trú)';
   guestNameInput.value = state.guestRepName;
   guestNameInput.required = true;
   guestNameInput.addEventListener('input', () => {
     state.guestRepName = guestNameInput.value;
+    resetSubmissionKey();
   });
-  guestNameField.append(guestNameLabel, guestNameInput);
+  const guestSepHint = doc.createElement('p');
+  guestSepHint.className = 'ops-guest-sep-hint';
+  guestSepHint.textContent = 'Tách biệt với CTV hoặc người thanh toán; dùng trực tiếp để gửi booking cho KS.';
+  guestNameField.append(guestNameLabel, guestNameInput, guestSepHint);
 
   const custTypeField = doc.createElement('div');
   custTypeField.className = 'ops-field';
@@ -307,20 +392,22 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
 
   guestRow.append(guestNameField, custTypeField);
 
-  // Ten cong tac vien — STRICTLY only visible when customerType === 'CTV'
+  // Ten cong tac vien — STRICTLY only visible when customerType === 'CTV', NEVER overwrites guestRepName
   const ctvField = doc.createElement('div');
   ctvField.className = 'ops-field';
   ctvField.hidden = state.customerType !== 'CTV';
   const ctvLabel = doc.createElement('label');
   ctvLabel.className = 'ops-label';
-  ctvLabel.textContent = 'Tên cộng tác viên';
+  ctvLabel.textContent = 'Tên cộng tác viên (tách riêng khách lưu trú)';
   const ctvInput = doc.createElement('input');
   ctvInput.type = 'text';
   ctvInput.className = 'ops-input';
-  ctvInput.placeholder = 'Nhập tên cộng tác viên';
+  ctvInput.setAttribute('data-field', 'ctvName');
+  ctvInput.placeholder = 'Nhập tên cộng tác viên (không ghi đè tên khách lưu trú)';
   ctvInput.value = state.ctvName;
   ctvInput.addEventListener('input', () => {
     state.ctvName = ctvInput.value;
+    resetSubmissionKey();
   });
   ctvField.append(ctvLabel, ctvInput);
 
@@ -332,6 +419,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       state.ctvUid = '';
       ctvInput.value = '';
     }
+    resetSubmissionKey();
   });
 
   // Retail service type selector (only shown for RETAIL_SERVICE tab)
@@ -352,6 +440,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   retailTypeSelect.value = state.serviceType === 'hotel' ? 'flight' : state.serviceType;
   retailTypeSelect.addEventListener('change', () => {
     state.serviceType = retailTypeSelect.value;
+    resetSubmissionKey();
     mountPicker();
   });
   retailTypeField.append(retailTypeLabel, retailTypeSelect);
@@ -371,7 +460,10 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   tourNameInput.className = 'ops-input';
   tourNameInput.placeholder = 'VD: Đoàn Công ty ABC';
   tourNameInput.value = state.tourGroupName;
-  tourNameInput.addEventListener('input', () => { state.tourGroupName = tourNameInput.value; });
+  tourNameInput.addEventListener('input', () => {
+    state.tourGroupName = tourNameInput.value;
+    resetSubmissionKey();
+  });
   tourNameField.append(tourNameLabel, tourNameInput);
 
   const tourRouteField = doc.createElement('div');
@@ -384,11 +476,14 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   tourRouteInput.className = 'ops-input';
   tourRouteInput.placeholder = 'VD: Đà Nẵng – Hội An';
   tourRouteInput.value = state.routeLabel;
-  tourRouteInput.addEventListener('input', () => { state.routeLabel = tourRouteInput.value; });
+  tourRouteInput.addEventListener('input', () => {
+    state.routeLabel = tourRouteInput.value;
+    resetSubmissionKey();
+  });
   tourRouteField.append(tourRouteLabel, tourRouteInput);
   tourGroupRow.append(tourNameField, tourRouteField);
 
-  // 3. Khach san / nha cung cap + Nhan phong -> Tra phong
+  // 3. Khach san / nha cung cap + Nhan phong - Tra phong
   const supDateRow = doc.createElement('div');
   supDateRow.className = 'ops-grid-2';
 
@@ -400,6 +495,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   const supInput = doc.createElement('input');
   supInput.type = 'text';
   supInput.className = 'ops-input';
+  supInput.setAttribute('data-field', 'supplierName');
   supInput.placeholder = 'Chọn hoặc nhập tên KS / NCC';
   supInput.autocomplete = 'off';
   supInput.value = state.supplierName;
@@ -412,28 +508,165 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   dateField.className = 'ops-field';
   const dateLabel = doc.createElement('label');
   dateLabel.className = 'ops-label';
-  dateLabel.textContent = 'Nhận phòng → Trả phòng';
+  dateLabel.textContent = 'Nhận phòng – Trả phòng';
   const dateHost = doc.createElement('div');
   dateField.append(dateLabel, dateHost);
 
   supDateRow.append(supField, dateField);
 
-  // 4. Hang phong + So luong
+  // 4. Hang phong (Catalog picker + Manual 'Nhap tay' badge) + So luong
   const roomQtyRow = doc.createElement('div');
   roomQtyRow.className = 'ops-grid-2';
 
   const roomField = doc.createElement('div');
   roomField.className = 'ops-field';
+
+  const roomLabelRow = doc.createElement('div');
+  roomLabelRow.className = 'ops-room-label-row';
   const roomLabel = doc.createElement('label');
   roomLabel.className = 'ops-label';
   roomLabel.textContent = 'Hạng phòng';
+
+  const roomBadgesWrap = doc.createElement('div');
+  roomBadgesWrap.style.display = 'inline-flex';
+  roomBadgesWrap.style.alignItems = 'center';
+  roomBadgesWrap.style.gap = '6px';
+
+  const manualRoomBadge = doc.createElement('span');
+  manualRoomBadge.className = 'ops-manual-badge';
+  manualRoomBadge.setAttribute('data-manual-room-badge', 'true');
+  manualRoomBadge.textContent = 'Nhập tay';
+  manualRoomBadge.hidden = true;
+
+  const switchCatalogRoomBtn = doc.createElement('button');
+  switchCatalogRoomBtn.type = 'button';
+  switchCatalogRoomBtn.className = 'ops-room-mode-btn';
+  switchCatalogRoomBtn.textContent = 'Chọn theo KS';
+  switchCatalogRoomBtn.hidden = true;
+  switchCatalogRoomBtn.addEventListener('click', () => {
+    state.manualRoomMode = false;
+    refreshRoomTypePicker(state.selectedSupplier, { clearStale: true });
+  });
+
+  roomBadgesWrap.append(manualRoomBadge, switchCatalogRoomBtn);
+  roomLabelRow.append(roomLabel, roomBadgesWrap);
+
+  const roomSelectWrap = doc.createElement('div');
+  roomSelectWrap.className = 'ops-room-select-wrap';
+
+  const roomSelect = doc.createElement('select');
+  roomSelect.className = 'ops-select';
+  roomSelect.setAttribute('data-field', 'roomTypeSelect');
+  roomSelect.setAttribute('aria-label', 'Chọn hạng phòng theo khách sạn');
+  roomSelect.hidden = true;
+  roomSelect.addEventListener('change', () => {
+    const val = roomSelect.value;
+    if (val === MANUAL_ROOM_OPTION_VAL) {
+      state.manualRoomMode = true;
+      state.roomName = '';
+      roomInput.value = '';
+      refreshRoomTypePicker(state.selectedSupplier, { clearStale: false });
+      roomInput.focus();
+    } else {
+      state.manualRoomMode = false;
+      state.roomName = val;
+      roomInput.value = val;
+    }
+    resetSubmissionKey();
+  });
+
   const roomInput = doc.createElement('input');
   roomInput.type = 'text';
   roomInput.className = 'ops-input';
+  roomInput.setAttribute('data-field', 'roomName');
   roomInput.placeholder = 'VD: Deluxe Ocean View';
   roomInput.value = state.roomName;
-  roomInput.addEventListener('input', () => { state.roomName = roomInput.value; });
-  roomField.append(roomLabel, roomInput);
+  roomInput.addEventListener('input', () => {
+    state.roomName = roomInput.value;
+    resetSubmissionKey();
+  });
+
+  roomSelectWrap.append(roomSelect, roomInput);
+  roomField.append(roomLabelRow, roomSelectWrap);
+
+  function refreshRoomTypePicker(supplierObj, { clearStale = false } = {}) {
+    if (state.orderType !== 'BOOKING') {
+      state.roomOptions = [];
+      roomSelect.hidden = true;
+      roomInput.hidden = false;
+      manualRoomBadge.hidden = true;
+      switchCatalogRoomBtn.hidden = true;
+      return;
+    }
+
+    const supForLookup = supplierObj && typeof supplierObj === 'object'
+      ? supplierObj
+      : {
+        supplierCode: state.supplierCode,
+        facilityId: state.supplierFacilityId,
+        supplierName: state.supplierName,
+        name: state.supplierName
+      };
+
+    const resolved = resolveHotelRoomTypeOptions(supForLookup, getCatalogHotels());
+    const options = Array.isArray(resolved?.options) ? resolved.options : [];
+    state.roomOptions = options;
+
+    if (clearStale && state.roomName) {
+      const curFold = state.roomName.trim().toLowerCase();
+      const stillValid = options.some((opt) => opt.trim().toLowerCase() === curFold);
+      if (!stillValid) {
+        state.roomName = '';
+        roomInput.value = '';
+      }
+    }
+
+    const hasHotelInput = Boolean(state.supplierCode || state.supplierName.trim());
+
+    if (options.length > 0 && !state.manualRoomMode) {
+      roomSelect.innerHTML = '';
+      const emptyOpt = doc.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.textContent = '-- Chọn hạng phòng của khách sạn --';
+      roomSelect.appendChild(emptyOpt);
+
+      let matchedOptVal = '';
+      const curFold = state.roomName.trim().toLowerCase();
+      for (const optName of options) {
+        const o = doc.createElement('option');
+        o.value = optName;
+        o.textContent = optName;
+        if (curFold && optName.trim().toLowerCase() === curFold) {
+          o.selected = true;
+          matchedOptVal = optName;
+        }
+        roomSelect.appendChild(o);
+      }
+
+      const manualOpt = doc.createElement('option');
+      manualOpt.value = MANUAL_ROOM_OPTION_VAL;
+      manualOpt.textContent = 'Nhập tay hạng phòng khác...';
+      roomSelect.appendChild(manualOpt);
+
+      if (matchedOptVal) {
+        roomSelect.value = matchedOptVal;
+        state.roomName = matchedOptVal;
+        roomInput.value = matchedOptVal;
+      } else {
+        roomSelect.value = '';
+      }
+
+      roomSelect.hidden = false;
+      roomInput.hidden = true;
+      manualRoomBadge.hidden = true;
+      switchCatalogRoomBtn.hidden = true;
+    } else {
+      roomSelect.hidden = true;
+      roomInput.hidden = false;
+      manualRoomBadge.hidden = !(state.manualRoomMode || (hasHotelInput && options.length === 0));
+      switchCatalogRoomBtn.hidden = !(options.length > 0 && state.manualRoomMode);
+    }
+  }
 
   const qtyField = doc.createElement('div');
   qtyField.className = 'ops-field';
@@ -471,6 +704,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       const v = Math.max(minVal, Math.floor(Number(inp.value) || 0));
       state[key] = v;
       qtyTextSpan.textContent = formatQtySummary(state);
+      resetSubmissionKey();
     });
     box.append(l, inp);
     return box;
@@ -507,11 +741,13 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   const emailInput = doc.createElement('input');
   emailInput.type = 'email';
   emailInput.className = 'ops-input';
+  emailInput.setAttribute('data-field', 'bookingEmail');
   emailInput.placeholder = 'Chưa có email xác minh thì để trống hoặc nhập tay cho đơn này';
   emailInput.value = state.bookingEmail;
   emailInput.addEventListener('input', () => {
     state.bookingEmail = emailInput.value.trim();
     updateEmailHint();
+    resetSubmissionKey();
   });
 
   const emailHint = doc.createElement('p');
@@ -550,6 +786,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   noteTextarea.value = state.supplierNote;
   noteTextarea.addEventListener('input', () => {
     state.supplierNote = noteTextarea.value;
+    resetSubmissionKey();
   });
   const noteHelp = doc.createElement('p');
   noteHelp.className = 'ops-help';
@@ -562,7 +799,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   extraToggle.className = 'ops-collapsible-toggle';
   extraToggle.textContent = state.showExtraOptions
     ? 'Ẩn tùy chọn bổ sung'
-    : '+ Tùy chọn bổ sung (SĐT khách, Tổng thu dự kiến, Mã sẵn có, Gấp)';
+    : '+ Tùy chọn bổ sung (SĐT khách, Người thanh toán, Tổng thu dự kiến, Mã sẵn có, Gấp)';
 
   const extraBox = doc.createElement('div');
   extraBox.className = 'ops-inline-panel';
@@ -581,7 +818,10 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   phoneInput.className = 'ops-input';
   phoneInput.placeholder = '09xx xxx xxx';
   phoneInput.value = state.guestPhone;
-  phoneInput.addEventListener('input', () => { state.guestPhone = phoneInput.value.trim(); });
+  phoneInput.addEventListener('input', () => {
+    state.guestPhone = phoneInput.value.trim();
+    resetSubmissionKey();
+  });
   phoneField.append(phoneLabel, phoneInput);
 
   const recField = doc.createElement('div');
@@ -595,9 +835,29 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   recInput.className = 'ops-input';
   recInput.placeholder = 'VD: 15000000';
   recInput.value = state.totalReceivable ? String(state.totalReceivable) : '';
-  recInput.addEventListener('input', () => { state.totalReceivable = parseMoneyInput(recInput.value); });
+  recInput.addEventListener('input', () => {
+    state.totalReceivable = parseMoneyInput(recInput.value);
+    resetSubmissionKey();
+  });
   recField.append(recLabel, recInput);
   extraRow1.append(phoneField, recField);
+
+  const extraRowPayer = doc.createElement('div');
+  extraRowPayer.className = 'ops-field';
+  const payerLabel = doc.createElement('label');
+  payerLabel.className = 'ops-label';
+  payerLabel.textContent = 'Người thanh toán (nếu khác khách lưu trú)';
+  const payerInput = doc.createElement('input');
+  payerInput.type = 'text';
+  payerInput.className = 'ops-input';
+  payerInput.setAttribute('data-field', 'payerName');
+  payerInput.placeholder = 'Để trống nếu khách lưu trú trực tiếp thanh toán';
+  payerInput.value = state.payerName;
+  payerInput.addEventListener('input', () => {
+    state.payerName = payerInput.value;
+    resetSubmissionKey();
+  });
+  extraRowPayer.append(payerLabel, payerInput);
 
   const extraRow2 = doc.createElement('div');
   extraRow2.className = 'ops-grid-2';
@@ -612,7 +872,10 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   existCodeInput.className = 'ops-input';
   existCodeInput.placeholder = 'Để trống để cấp mã mới tự động';
   existCodeInput.value = state.existingOrderCode;
-  existCodeInput.addEventListener('input', () => { state.existingOrderCode = existCodeInput.value.trim().toUpperCase(); });
+  existCodeInput.addEventListener('input', () => {
+    state.existingOrderCode = existCodeInput.value.trim().toUpperCase();
+    resetSubmissionKey();
+  });
   existCodeField.append(existCodeLabel, existCodeInput);
 
   const urgentField = doc.createElement('div');
@@ -628,18 +891,21 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   const urgentCheck = doc.createElement('input');
   urgentCheck.type = 'checkbox';
   urgentCheck.checked = state.urgent;
-  urgentCheck.addEventListener('change', () => { state.urgent = urgentCheck.checked; });
+  urgentCheck.addEventListener('change', () => {
+    state.urgent = urgentCheck.checked;
+    resetSubmissionKey();
+  });
   urgentLabel.append(urgentCheck, doc.createTextNode('Đánh dấu booking GẤP (thêm [GẤP] vào tiêu đề)'));
   urgentField.appendChild(urgentLabel);
   extraRow2.append(existCodeField, urgentField);
 
-  extraBox.append(extraRow1, extraRow2);
+  extraBox.append(extraRow1, extraRowPayer, extraRow2);
   extraToggle.addEventListener('click', () => {
     state.showExtraOptions = !state.showExtraOptions;
     extraBox.hidden = !state.showExtraOptions;
     extraToggle.textContent = state.showExtraOptions
       ? 'Ẩn tùy chọn bổ sung'
-      : '+ Tùy chọn bổ sung (SĐT khách, Tổng thu dự kiến, Mã sẵn có, Gấp)';
+      : '+ Tùy chọn bổ sung (SĐT khách, Người thanh toán, Tổng thu dự kiến, Mã sẵn có, Gấp)';
   });
 
   // 7. Action Buttons (Img 01)
@@ -710,12 +976,12 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     tourGroupRow.hidden = state.orderType !== 'TOUR_GROUP';
     if (state.orderType === 'BOOKING') {
       supLabel.textContent = 'Khách sạn / nhà cung cấp';
-      dateLabel.textContent = 'Nhận phòng → Trả phòng';
+      dateLabel.textContent = 'Nhận phòng – Trả phòng';
       roomLabel.textContent = 'Hạng phòng';
       roomInput.placeholder = 'VD: Deluxe Ocean View';
     } else if (state.orderType === 'TOUR_GROUP') {
       supLabel.textContent = 'Nhà cung cấp chính / Landtour';
-      dateLabel.textContent = 'Ngày đi → Ngày về';
+      dateLabel.textContent = 'Ngày đi – Ngày về';
       roomLabel.textContent = 'Gói / Hạng dịch vụ';
       roomInput.placeholder = 'VD: Tour 3N2Đ tiêu chuẩn 4 sao';
     } else {
@@ -742,27 +1008,41 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       onChange: (range) => {
         state.checkIn = range.fromDate || '';
         state.checkOut = isSingle ? range.fromDate : (range.toDate || '');
+        resetSubmissionKey();
       }
     });
   }
 
   function applySelectedCustomer(c) {
     state.customerId = String(c.customerId || c.id || '');
-    state.guestRepName = String(c.defaultGuestRepName || c.name || '');
+    const explicitGuestName = String(c.defaultGuestRepName || c.name || '').trim();
+    const nextCustType = String(c.customerType || '').toUpperCase() === 'CTV' ? 'CTV' : 'RETAIL';
+    const nextCtvName = nextCustType === 'CTV' ? String(c.ctvName || '').trim() : '';
+
+    // Strictly keep Guest Rep separated from CTV name: NEVER auto-fill guestRepName with ctvName
+    if (explicitGuestName && explicitGuestName.toLowerCase() !== nextCtvName.toLowerCase()) {
+      state.guestRepName = explicitGuestName;
+      guestNameInput.value = state.guestRepName;
+    } else if (explicitGuestName && !state.guestRepName && nextCustType !== 'CTV') {
+      state.guestRepName = explicitGuestName;
+      guestNameInput.value = state.guestRepName;
+    }
+
     state.guestPhone = String(c.phone || '');
     state.guestNote = String(c.notes || '');
-    state.customerType = String(c.customerType || '').toUpperCase() === 'CTV' ? 'CTV' : 'RETAIL';
-    state.ctvName = state.customerType === 'CTV' ? String(c.ctvName || '') : '';
-    state.ctvUid = state.customerType === 'CTV' ? String(c.ctvUid || '') : '';
+    state.customerType = nextCustType;
+    state.ctvName = nextCtvName;
+    state.ctvUid = nextCustType === 'CTV' ? String(c.ctvUid || '') : '';
 
+    const displaySearchName = explicitGuestName || nextCtvName || 'Hồ sơ khách';
     const suffix = state.guestPhone ? ` · ${state.guestPhone}` : ' · Hồ sơ có sẵn';
-    custInput.value = `${state.guestRepName}${suffix}`;
-    guestNameInput.value = state.guestRepName;
+    custInput.value = `${displaySearchName}${suffix}`;
     phoneInput.value = state.guestPhone;
     custTypeSelect.value = state.customerType;
     ctvField.hidden = state.customerType !== 'CTV';
     ctvInput.value = state.ctvName;
     custDropdown.hidden = true;
+    resetSubmissionKey();
   }
 
   function renderCustomerDropdown(list, query) {
@@ -837,7 +1117,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     doCustomerSearch(custInput.value.trim());
   });
 
-  // Supplier search & verified email auto-fill
+  // Supplier search & verified email auto-fill + Room-Type picker sync
   async function ensureSuppliersLoaded() {
     if (suppliersCache.length) return suppliersCache;
     try {
@@ -855,7 +1135,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     const q = String(query || '').trim().toLowerCase();
     const filtered = suppliersCache.filter((s) => {
       if (!q) return true;
-      const hay = `${s.supplierName || s.name || ''} ${s.supplierCode || ''} ${s.city || s.location || ''}`.toLowerCase();
+      const hay = `${s.supplierName || s.name || ''} ${s.supplierCode || ''} ${s.region || s.city || s.location || ''}`.toLowerCase();
       return hay.includes(q);
     }).slice(0, 25);
 
@@ -883,10 +1163,18 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       m.textContent = `${s.supplierCode || 'Chưa có mã'} · ${emailTag}`;
       btn.append(t, m);
       btn.addEventListener('click', () => {
+        const nextHotelKey = String(s.supplierCode || s.facilityId || s.name || '').trim().toLowerCase();
+        const hotelChanged = Boolean(lastHotelKey && nextHotelKey !== lastHotelKey);
+        lastHotelKey = nextHotelKey;
+
+        state.selectedSupplier = s;
         state.supplierCode = String(s.supplierCode || '');
+        state.supplierFacilityId = String(s.facilityId || s.hotelId || '');
         state.supplierName = String(s.supplierName || s.name || '');
+        state.manualRoomMode = false;
         supInput.value = state.supplierName;
-        // Strictly auto-fill ONLY verified email; leave blank when unverified
+
+        // Strictly auto-fill ONLY verified email; leave blank when unverified/missing
         if (s.emailVerified === true && s.bookingEmail) {
           state.verifiedSupplierEmail = String(s.bookingEmail).trim().toLowerCase();
           state.bookingEmail = state.verifiedSupplierEmail;
@@ -896,7 +1184,9 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         }
         emailInput.value = state.bookingEmail;
         updateEmailHint();
+        refreshRoomTypePicker(s, { clearStale: true || hotelChanged });
         supDropdown.hidden = true;
+        resetSubmissionKey();
       });
       supDropdown.appendChild(btn);
     }
@@ -909,10 +1199,20 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   });
 
   supInput.addEventListener('input', async () => {
-    state.supplierName = supInput.value.trim();
+    const typed = supInput.value.trim();
+    const typedKey = typed.toLowerCase();
+    const hotelChanged = typedKey !== lastHotelKey;
+    lastHotelKey = typedKey;
+
+    state.supplierName = typed;
     state.supplierCode = '';
+    state.supplierFacilityId = '';
+    state.selectedSupplier = null;
     state.verifiedSupplierEmail = '';
+    state.manualRoomMode = false;
     updateEmailHint();
+    refreshRoomTypePicker({ supplierName: typed }, { clearStale: hotelChanged });
+    resetSubmissionKey();
     await ensureSuppliersLoaded();
     if (!destroyed) renderSupplierDropdown(supInput.value);
   });
@@ -930,7 +1230,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     const guestRepName = guestNameInput.value.trim();
     const supplierName = supInput.value.trim();
     if (!guestRepName) {
-      showError('Vui lòng nhập Tên đại diện khách.');
+      showError('Vui lòng nhập Tên khách đại diện lưu trú.');
       guestNameInput.focus();
       return;
     }
@@ -957,7 +1257,19 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       ? manualEmail
       : '';
 
+    const fp = computeFormFingerprint();
+    if (!activeIdempotencyKey || activeFingerprint !== fp) {
+      activeIdempotencyKey = generateAttemptIdempotencyKey();
+      activeFingerprint = fp;
+    }
+
+    const cleanPayer = payerInput.value.trim();
+    const combinedGuestNote = cleanPayer
+      ? [state.guestNote, `Người thanh toán: ${cleanPayer}`].filter(Boolean).join(' · ')
+      : state.guestNote;
+
     const payload = {
+      idempotencyKey: activeIdempotencyKey,
       orderType: state.orderType,
       existingOrderCode: state.existingOrderCode || undefined,
       sourceCtvRequestId: params.sourceCtvRequestId || undefined,
@@ -965,7 +1277,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       customerType: state.customerType,
       guestRepName,
       guestPhone: state.guestPhone,
-      guestNote: state.guestNote,
+      payerName: cleanPayer,
+      guestNote: combinedGuestNote,
       ctvName: state.customerType === 'CTV' ? ctvInput.value.trim() : '',
       ctvUid: state.customerType === 'CTV' ? state.ctvUid : '',
       tourGroupName: state.orderType === 'TOUR_GROUP' ? (state.tourGroupName || guestRepName) : '',
@@ -984,6 +1297,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         infants: state.infants,
         roomsCount: state.roomsCount,
         roomSummary: state.roomName || (state.serviceType === 'hotel' ? 'Tiêu chuẩn' : supplierName),
+        roomManualEntry: state.serviceType === 'hotel' && (state.manualRoomMode || state.roomOptions.length === 0),
         routeLabel: state.orderType === 'TOUR_GROUP' ? state.routeLabel : '',
         verifiedSupplierEmail: state.verifiedSupplierEmail,
         bookingEmailOverride,
@@ -1012,6 +1326,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     try {
       const res = await ctx.client.createQuickOrder(payload);
       if (destroyed) return;
+      resetSubmissionKey();
       const orderCode = res?.order?.orderCode || res?.orderCode || '';
       const resItems = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.orderItems) ? res.orderItems : (res?.item ? [res.item] : []));
       const itemId = res?.itemId || resItems[0]?.itemId || resItems[0]?.id || 'item_01';
@@ -1048,6 +1363,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   saveAndEmailBtn.addEventListener('click', () => submitOrder({ openEmailAfter: true }));
 
   syncTabUi();
+  refreshRoomTypePicker(state.selectedSupplier, { clearStale: false });
   mountPicker();
   ensureSuppliersLoaded();
 

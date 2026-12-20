@@ -12,6 +12,8 @@ import {
   verifyTurnstile,
   getGoogleSaAccessToken,
   toFirestoreValue,
+  b64uDecodeJson,
+  assertNotLoginLockedEdge,
   jsonResponse
 } from '../_lib/edgeAuth.js';
 
@@ -47,12 +49,32 @@ export async function onRequestPost(context) {
     );
   }
 
-  // 2. Verify Turnstile unless caller presents a valid Bearer ID token
+  // 2. Verify Turnstile unless caller presents a valid Bearer ID token (and block locked accounts immediately)
   const authHdr = request.headers.get('Authorization') || '';
   if (!authHdr.startsWith('Bearer ')) {
     const ts = await verifyTurnstile(body?.turnstileToken, ip, env.TURNSTILE_SECRET_KEY, fetcher);
     if (!ts.ok) {
       return jsonResponse({ ok: false, error: 'TURNSTILE_FAILED' }, 403);
+    }
+  } else {
+    const bearer = authHdr.slice(7).trim();
+    if (bearer.split('.').length === 3 && env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY) {
+      let jwtPayload = null;
+      try { jwtPayload = b64uDecodeJson(bearer.split('.')[1]); } catch {}
+      if (jwtPayload && (jwtPayload.email || jwtPayload.sub)) {
+        const lockCheck = await assertNotLoginLockedEdge(
+          env,
+          { email: jwtPayload.email, uid: jwtPayload.sub, iatSec: jwtPayload.iat, bypassCache: true },
+          fetcher
+        );
+        if (lockCheck.locked) {
+          return jsonResponse(
+            { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
+            403,
+            { 'Set-Cookie': lockCheck.clearCookieHeader }
+          );
+        }
+      }
     }
   }
 

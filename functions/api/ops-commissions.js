@@ -9,6 +9,8 @@ import { isAllowedOrigin, jsonResponse } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
   OPS_ITEM_STATUSES,
+  buildCommissionDocId,
+  formatCanonicalBranchCode,
   cleanOpsDocId,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
@@ -65,13 +67,19 @@ function normalizeIsoDate(raw) {
 function canActorLockOrder(actor, config) {
   if (!actor) return false;
   if (actor.isSuperAdmin === true) return true;
-  if (actor.canLockOrder === true) return true;
+  if (actor.canLockOrder === true || actor.canApproveCommission === true) return true;
   if (actor.permissions?.ops_commissions === true) return true;
   const approvers = Array.isArray(config?.financeLiveConfig?.lockApproverEmails)
     ? config.financeLiveConfig.lockApproverEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
     : [];
   if (actor.email && approvers.includes(actor.email.toLowerCase())) return true;
   return false;
+}
+
+function canActorApproveCommission(actor, config) {
+  if (!actor) return false;
+  if (actor.isSuperAdmin === true || actor.canApproveCommission === true || actor.isAccountant === true) return true;
+  return canActorLockOrder(actor, config);
 }
 
 function resolveActorScope(actor) {
@@ -164,6 +172,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
     if (!orderCode) continue;
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
+    if (d.status === 'deleted' || d.isDeleted === true) continue;
     if (!includeCancelled && d.status === OPS_ITEM_STATUSES.CANCELLED) continue;
 
     const order = { ...d, orderCode, dataEnv: recEnv };
@@ -240,6 +249,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
       status: order.status || '',
       guestRepName: order.guestRepName || '',
       primaryServiceName: order.primaryServiceName || '',
+      branchCode: formatCanonicalBranchCode(order.branchCode || order.branch || ''),
       checkIn: order.checkIn || '',
       checkOut: order.checkOut || '',
       totalReceivable: tr,
@@ -249,7 +259,12 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
       isLocked: order.isLocked === true,
       lockedBy: order.lockedBy || '',
       lockedAt: order.lockedAt || '',
-      commissionId: order.commissionId || '',
+      commissionId: order.commissionId || buildCommissionDocId(orderCode),
+      commissionStatus: order.commissionStatus || (order.isLocked === true ? 'approved' : 'pending'),
+      approvalStatus: order.commissionStatus === 'rejected'
+        ? 'rejected'
+        : (order.commissionStatus === 'approved' || order.isLocked === true ? 'approved' : 'pending'),
+      payoutStatus: order.commissionPayoutStatus || 'unpaid',
       unlockHistory: Array.isArray(order.unlockHistory) ? order.unlockHistory : []
     });
   }
@@ -264,6 +279,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
     dataEnv: targetEnv,
     scope,
     canLockOrder: canActorLockOrder(actor, config),
+    canApproveCommission: canActorApproveCommission(actor, config),
     commissionRuleConfigured: finCfg.commissionRuleConfigured === true,
     salesCommissionRatePct: Number.isFinite(Number(finCfg.salesCommissionRatePct))
       ? Number(finCfg.salesCommissionRatePct)
@@ -426,7 +442,8 @@ async function handleUnlockOrder(env, saToken, actor, body, config, fetcher, cor
   }
 
   const reason = sanitizeOpsText(body?.reason || '', 600);
-  if (reason.length < 5) {
+  const exemptReason = Boolean(actor?.canApproveCommission === true || actor?.isAccountant === true || actor?.isSuperAdmin === true);
+  if (!exemptReason && reason.length < 5) {
     return jsonResponse(
       {
         ok: false,
@@ -527,6 +544,208 @@ async function handleUnlockOrder(env, saToken, actor, body, config, fetcher, cor
   }, 200, corsHeaders);
 }
 
+async function handleSetCommissionDecision(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  if (!canActorApproveCommission(actor, config)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'COMMISSION_APPROVAL_FORBIDDEN',
+        message: 'Chỉ Kế toán có quyền duyệt hoa hồng hoặc Quản trị cấp cao mới được thao tác.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+
+  const decision = String(body?.decision || '').trim().toLowerCase();
+  if (decision !== 'approved' && decision !== 'rejected') {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'INVALID_COMMISSION_DECISION',
+        message: 'Quyết định hoa hồng chỉ chấp nhận approved hoặc rejected.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  // Optional reason — NEVER mandatory for Lan Anh / Accountant
+  const reason = sanitizeOpsText(body?.reason ?? body?.note ?? '', 600);
+  const nowIso = new Date().toISOString();
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const commDocId = buildCommissionDocId(orderCode);
+    const commDocName = fsDocName(env, OPS_COLLECTIONS.COMMISSIONS, commDocId);
+
+    const snapMap = await tx.batchGet([orderDocName, commDocName]);
+    const orderSnap = snapMap.get(orderDocName);
+    if (!orderSnap?.exists || !orderSnap.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+
+    const order = { ...orderSnap.data, orderCode };
+    if (order.status === OPS_ITEM_STATUSES.CANCELLED || order.status === 'deleted' || order.isDeleted === true) {
+      throw Object.assign(
+        new Error('Không thể duyệt hoặc không duyệt hoa hồng cho đơn hàng đã hủy hoặc đã xóa.'),
+        { status: 409, code: 'ORDER_NOT_ELIGIBLE_FOR_COMMISSION' }
+      );
+    }
+
+    // NEVER block Accountant/Lan Anh with 409 on missing NET or loyalty grace
+    const comm = computeCommissionForOrder(order, config.financeLiveConfig || {});
+    const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
+    const existingCommSnap = snapMap.get(commDocName);
+    const existingComm = existingCommSnap?.exists && existingCommSnap.data ? existingCommSnap.data : {};
+
+    const prevStatus = String(
+      existingComm.approvalStatus
+      || order.commissionStatus
+      || (order.isLocked === true ? 'approved' : 'pending')
+    ).toLowerCase();
+    // Separate payout lifecycle: NEVER reverse an already-paid payoutStatus
+    const payoutStatus = String(existingComm.payoutStatus || order.commissionPayoutStatus || 'unpaid').toLowerCase();
+
+    const prevHistory = Array.isArray(existingComm.decisionHistory) ? existingComm.decisionHistory : [];
+    const decisionHistory = [
+      ...prevHistory,
+      {
+        decision,
+        prevStatus,
+        nextStatus: decision,
+        reason,
+        actorEmail: actor.email,
+        actorName: actor.name,
+        timestamp: nowIso
+      }
+    ];
+
+    const isReady = comm.calcStatus === 'ready';
+    const salesCommissionAmount = isReady ? comm.salesCommissionAmount : null;
+    const companyRetainedAmount = isReady ? comm.companyRetainedAmount : null;
+
+    const commissionDoc = {
+      ...existingComm,
+      commissionId: commDocId,
+      dataEnv,
+      orderCode,
+      salesEmail: String(order.salesEmail || '').toLowerCase(),
+      salesName: sanitizeOpsText(order.salesName || '', 80),
+      branch: sanitizeOpsText(order.branch || '', 40),
+      branchCode: formatCanonicalBranchCode(order.branchCode || order.branch || ''),
+      orderStatusAtDecision: order.status || '',
+      totalReceivable: Math.max(0, Math.round(Number(order.totalReceivable) || 0)),
+      totalNet: Math.max(0, Math.round(Number(order.totalNet) || 0)),
+      baseProfit: comm.baseProfit,
+      ruleConfigured: comm.ruleConfigured,
+      salesRatePct: comm.salesRatePct,
+      calcStatus: comm.calcStatus,
+      warnings: Array.isArray(comm.warnings) ? comm.warnings : [],
+      salesCommissionAmount,
+      companyRetainedAmount,
+      approvalStatus: decision,
+      status: decision,
+      payoutStatus,
+      note: reason,
+      decisionHistory,
+      ...(decision === 'approved'
+        ? {
+            approvedBy: actor.email,
+            approvedByName: actor.name,
+            approvedAt: nowIso,
+            lockedBy: actor.email,
+            lockedByName: actor.name,
+            lockedAt: nowIso
+          }
+        : {
+            rejectedBy: actor.email,
+            rejectedByName: actor.name,
+            rejectedAt: nowIso,
+            unlockedBy: actor.email,
+            unlockedByName: actor.name,
+            unlockedAt: nowIso
+          }),
+      createdAt: existingComm.createdAt || nowIso,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.COMMISSIONS, commDocId, commissionDoc);
+
+    // Update lock & commission metadata ONLY — NEVER mutate booking status, debt, or payment fields
+    const unlockHistory = Array.isArray(order.unlockHistory) ? [...order.unlockHistory] : [];
+    if (decision === 'rejected' && order.isLocked === true) {
+      unlockHistory.push({
+        unlockedBy: actor.email,
+        unlockedByName: actor.name,
+        unlockedAt: nowIso,
+        reason: reason || 'Không duyệt hoa hồng (mở khóa bởi Kế toán)',
+        previousCommissionId: commDocId,
+        previousLockedBy: order.lockedBy || '',
+        previousLockedAt: order.lockedAt || ''
+      });
+    }
+
+    const nextOrder = {
+      ...order,
+      isLocked: decision === 'approved',
+      commissionId: commDocId,
+      commissionStatus: decision,
+      commissionCalcStatus: comm.calcStatus,
+      commissionPayoutStatus: payoutStatus,
+      salesCommissionAmount,
+      companyRetainedAmount,
+      ...(decision === 'approved'
+        ? {
+            lockedBy: actor.email,
+            lockedByName: actor.name,
+            lockedAt: nowIso
+          }
+        : {
+            unlockedBy: actor.email,
+            unlockedByName: actor.name,
+            unlockedAt: nowIso,
+            lastUnlockReason: reason,
+            unlockHistory
+          }),
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    const syncedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'set_commission_decision',
+      entityType: 'commission',
+      entityId: commDocId,
+      dataEnv,
+      detail: {
+        orderCode,
+        prevStatus,
+        nextStatus: decision,
+        calcStatus: comm.calcStatus,
+        payoutStatus,
+        warnings: comm.warnings,
+        reason
+      }
+    });
+
+    return { order: syncedOrder, commission: commissionDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    order: txResult.order,
+    commission: txResult.commission
+  }, 200, corsHeaders);
+}
+
 /* ==================== ENTRYPOINT ==================== */
 
 export async function onRequestPost(context) {
@@ -561,6 +780,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'unlock_order') {
       return await handleUnlockOrder(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'set_commission_decision') {
+      return await handleSetCommissionDecision(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

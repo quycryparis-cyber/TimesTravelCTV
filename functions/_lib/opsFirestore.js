@@ -9,6 +9,7 @@
  */
 import {
   verifyFirebaseIdTokenEdge,
+  assertNotLoginLockedEdge,
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
   toFirestoreValue
@@ -18,6 +19,9 @@ import {
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
   encodeOrderIndexEntry,
+  formatBookingOrderCode,
+  formatCanonicalBranchCode,
+  getVnDateParts,
   hashOrderCode,
   cleanOpsDocId,
   sanitizeOpsText
@@ -124,6 +128,28 @@ export async function fsListCollection(env, saToken, collection, { pageSize = 20
     updateTime: d.updateTime || ''
   }));
   return { docs, nextPageToken: raw.nextPageToken || '' };
+}
+
+/**
+ * Drain all pages of a Firestore collection safely (supports 328/328 suppliers without cutting at 300).
+ */
+export async function fsDrainCollection(env, saToken, collection, { pageSize = 250, maxDocs = 2000, maxPages = 12 } = {}, fetcher = fetch) {
+  const all = [];
+  let pageToken = '';
+  let pages = 0;
+  do {
+    const res = await fsListCollection(env, saToken, collection, { pageSize, pageToken }, fetcher);
+    if (Array.isArray(res.docs) && res.docs.length) {
+      all.push(...res.docs);
+    }
+    pageToken = res.nextPageToken || '';
+    pages += 1;
+  } while (pageToken && all.length < maxDocs && pages < maxPages);
+  return all.slice(0, maxDocs);
+}
+
+export async function listCollectionBounded(env, saToken, collection, { maxPages = 3, pageSize = 300, maxDocs = 1200 } = {}, fetcher = fetch) {
+  return fsDrainCollection(env, saToken, collection, { pageSize, maxDocs, maxPages }, fetcher);
 }
 
 /**
@@ -259,6 +285,20 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   const email = verified.email.toLowerCase();
   const isSuperAdmin = verified.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL;
   const saToken = await getSaToken(env, fetcher);
+  const lockCheck = await assertNotLoginLockedEdge(
+    env,
+    { email, uid: verified.uid, iatSec: verified.iat, dataEnv: 'pilot', bypassCache: true },
+    fetcher
+  );
+  if (lockCheck.locked) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'ACCOUNT_LOGIN_LOCKED',
+      message: lockCheck.reason,
+      clearCookieHeader: lockCheck.clearCookieHeader
+    };
+  }
   const adminDoc = await fsGetDoc(env, saToken, 'portal_admins', email, fetcher).catch(() => null);
   const rec = adminDoc?.data || null;
 
@@ -269,7 +309,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   const perms = { ...(rec?.permissions && typeof rec.permissions === 'object' ? rec.permissions : {}) };
   const staffRole = isSuperAdmin ? 'super_admin' : String(rec?.staffRole || rec?.role || 'sales').toLowerCase();
   const isManager = isSuperAdmin || ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(staffRole);
-  const isAccountant = isSuperAdmin || staffRole === 'accountant' || staffRole === 'ops_accountant' || perms.ops_finance === true;
+  const isAccountant = isSuperAdmin || staffRole === 'accountant' || staffRole === 'ops_accountant' || perms.ops_finance === true || email === 'dieuhanh.timestravel@gmail.com';
   const isProduct = isSuperAdmin || staffRole === 'product' || staffRole === 'ops_product' || perms.ops_suppliers === true || perms.edit_hotel_sync === true;
   const isOperator = isSuperAdmin || staffRole === 'operator' || staffRole === 'ops_operator' || perms.manage_requests === true;
   const canAccessOps = isSuperAdmin || isManager || isAccountant || isProduct || isOperator || perms.ops_access === true || perms.ops_orders === true || Boolean(rec);
@@ -278,6 +318,13 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     return { ok: false, status: 403, error: 'OPS_ACCESS_DENIED' };
   }
 
+  const branchRaw = sanitizeOpsText(rec?.branch || rec?.office || 'Đà Nẵng', 40);
+  const branchCode = formatCanonicalBranchCode(rec?.branchCode || branchRaw) || 'VPĐN';
+  const canApproveCommission = isSuperAdmin || isAccountant || perms.ops_commissions === true;
+  const canDeleteOrder = isSuperAdmin || (isAccountant && (email === 'dieuhanh.timestravel@gmail.com' || perms.ops_commissions === true || perms.ops_delete_orders === true));
+  const canViewStaff = isSuperAdmin || perms.ops_staff_view === true || staffRole === 'founder';
+  const canViewStaffSensitive = isSuperAdmin || perms.ops_staff_sensitive === true;
+
   return {
     ok: true,
     saToken,
@@ -285,8 +332,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       uid: verified.uid,
       email,
       name: sanitizeOpsText(rec?.name || rec?.displayName || email.split('@')[0], 80),
+      staffId: sanitizeOpsText(rec?.staffId || '', 16).toUpperCase(),
       staffRole,
-      branch: sanitizeOpsText(rec?.branch || rec?.office || 'Đà Nẵng', 40),
+      branch: branchRaw,
+      branchCode,
       isSuperAdmin,
       isManager,
       isAccountant,
@@ -294,10 +343,28 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       isOperator,
       canViewAllBranches: isSuperAdmin || isAccountant || staffRole === 'agm' || staffRole === 'director' || staffRole === 'founder',
       canViewFinancialColumns: isSuperAdmin || isAccountant || isManager,
-      canLockOrder: isSuperAdmin || perms.ops_commissions === true,
+      canLockOrder: isSuperAdmin || perms.ops_commissions === true || canApproveCommission,
+      canApproveCommission,
+      canDeleteOrder,
+      canViewStaff,
+      canViewStaffSensitive,
       permissions: perms
     }
   };
+}
+
+export function canActorEditOrder(actor, order) {
+  if (!actor || !order) return false;
+  if (order.isDeleted === true || order.status === 'deleted') return false;
+  if (actor.isSuperAdmin || actor.isAccountant) return true;
+  if (order.isLocked === true) return false;
+  if (actor.isManager || actor.canViewAllBranches) return true;
+  return String(order.salesEmail || '').toLowerCase() === String(actor.email || '').toLowerCase();
+}
+
+export function canActorDeleteOrder(actor) {
+  if (!actor) return false;
+  return Boolean(actor.isSuperAdmin || actor.canDeleteOrder === true);
 }
 
 /**
@@ -375,6 +442,96 @@ export async function nextOpsCounterInTx(tx, env, dataEnv, prefix, { defaultStar
 }
 
 /**
+ * Allocate next zero-padded sequential code (KS0001..KHAC0001, NV001..NV1000, CTV0001, KH0001).
+ */
+export async function allocatePaddedCounterInTx(
+  tx,
+  env,
+  dataEnv,
+  prefix,
+  { minDigits = 4, defaultStart = 1, globalScope = false, scopeKey = '' } = {}
+) {
+  const cleanPrefix = String(prefix || '').trim().toUpperCase();
+  const counterId = scopeKey || `${globalScope ? 'global' : dataEnv}_${cleanPrefix}`;
+  const docName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+  const map = await tx.batchGet([docName]);
+  const existing = map.get(docName);
+  const cur = existing?.exists ? existing.data : {};
+  const startNum = Math.max(1, Number(cur.startNumber) || defaultStart);
+  const prevSeq = Number(cur.currentSeq);
+  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+  const nowIso = new Date().toISOString();
+  tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+    counterId,
+    dataEnv: globalScope ? 'global' : dataEnv,
+    prefix: cleanPrefix,
+    startNumber: startNum,
+    currentSeq: nextSeq,
+    isLockedByAccountant: Boolean(cur.isLockedByAccountant),
+    updatedAt: nowIso
+  });
+  return `${cleanPrefix}${String(nextSeq).padStart(minDigits, '0')}`;
+}
+
+/**
+ * Allocate next Booking orderCode (TIMESBK + STT >= 2 digits + YY in Vietnam GMT+7, reset 01 yearly).
+ * Probes 3 windows x 10 candidates via tx.batchGet to skip any existing or soft-deleted orderCode.
+ */
+export async function allocateBookingOrderCodeInTx(tx, env, dataEnv, nowMs = Date.now()) {
+  const { yy } = getVnDateParts(nowMs);
+  const counterId = `${dataEnv}_TIMESBK_${yy}`;
+  const counterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+  const cMap = await tx.batchGet([counterName]);
+  const existing = cMap.get(counterName);
+  const cur = existing?.exists ? existing.data : {};
+  const startNum = Math.max(1, Number(cur.startNumber) || 1);
+  const prevSeq = Number(cur.currentSeq);
+  let candidateStart = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+
+  let chosenSeq = null;
+  let chosenCode = '';
+  for (let windowIdx = 0; windowIdx < 3 && !chosenCode; windowIdx++) {
+    const batchSeqs = [];
+    const batchCodes = [];
+    const docNames = [];
+    for (let i = 0; i < 10; i++) {
+      const seq = candidateStart + i;
+      const code = formatBookingOrderCode(seq, yy);
+      batchSeqs.push(seq);
+      batchCodes.push(code);
+      docNames.push(fsDocName(env, OPS_COLLECTIONS.ORDERS, code));
+    }
+    const snap = await tx.batchGet(docNames);
+    for (let i = 0; i < docNames.length; i++) {
+      const hit = snap.get(docNames[i]);
+      if (!hit || hit.exists !== true) {
+        chosenSeq = batchSeqs[i];
+        chosenCode = batchCodes[i];
+        break;
+      }
+    }
+    candidateStart += 10;
+  }
+
+  if (!chosenCode) {
+    throw Object.assign(new Error('BOOKING_CODE_ALLOCATION_EXHAUSTED'), { status: 409 });
+  }
+
+  const nowIso = new Date().toISOString();
+  tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+    counterId,
+    dataEnv,
+    prefix: 'TIMESBK',
+    yearSuffix: yy,
+    startNumber: startNum,
+    currentSeq: chosenSeq,
+    isLockedByAccountant: Boolean(cur.isLockedByAccountant),
+    updatedAt: nowIso
+  });
+  return chosenCode;
+}
+
+/**
  * Single-source-of-truth order + sharded ops_order_index sync inside a Firestore transaction.
  * Guarantees:
  *   - Immutable indexMonthShard & indexActiveBucket pinned on order creation
@@ -446,13 +603,14 @@ export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false }
     updatedAt: nowIso
   });
 
-  // 3. Update active bucket: keep active while open/unlocked; remove key via full entries rewrite when closed & locked
+  // 3. Update active bucket: remove deleted orders immediately; remove closed & locked orders
   const activeSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, activeBucket));
   const activeData = activeSnap?.data || {};
   const activeEntries = { ...(activeData.entries && typeof activeData.entries === 'object' ? activeData.entries : {}) };
-  const isArchived = finalOrder.isLocked === true && (
+  const isDeleted = finalOrder.isDeleted === true || finalOrder.status === 'deleted';
+  const isArchived = isDeleted || (finalOrder.isLocked === true && (
     finalOrder.status === OPS_ITEM_STATUSES.COMPLETED || finalOrder.status === OPS_ITEM_STATUSES.CANCELLED
-  );
+  ));
   if (isArchived) {
     delete activeEntries[orderCode];
   } else {

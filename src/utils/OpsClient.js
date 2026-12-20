@@ -3,7 +3,86 @@
  * NEVER statically imported by CTV portal bundles (0 KB CTV isolation).
  */
 
-export const OPS_UI_CONTRACT_VER = '1.0';
+export const OPS_UI_CONTRACT_VER = '1.1';
+
+export const OPS_STYLESHEET_URLS = Object.freeze([
+  './assets/ops-workspace.css',
+  './assets/ops-list-suppliers.css',
+  './assets/ops-finance.css',
+  './assets/ops-suppliers-commit.css'
+]);
+
+function normHotelMatchKey(raw) {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Resolve room-type options for a hotel supplier from live CATALOG first, falling back to supplier.roomTypeNames.
+ */
+export function resolveHotelRoomTypeOptions(supplier = {}, catalogHotels = []) {
+  const sup = supplier && typeof supplier === 'object' ? supplier : {};
+  const list = Array.isArray(catalogHotels)
+    ? catalogHotels
+    : (Array.isArray(globalThis?.window?.CATALOG?.hotels) ? globalThis.window.CATALOG.hotels : []);
+  const supFacId = String(sup.facilityId || sup.hotelId || '').trim().toLowerCase();
+  const supNameKey = normHotelMatchKey(sup.supplierName || sup.name || '');
+
+  const seen = new Set();
+  const options = [];
+  const pushRoom = (name) => {
+    const clean = String(name || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    options.push(clean);
+  };
+
+  let matchedCatalog = null;
+  for (const h of list) {
+    if (!h || typeof h !== 'object') continue;
+    const hid = String(h.id || h.hotelId || '').trim().toLowerCase();
+    const hNameKey = normHotelMatchKey(h.hotelName || h.name || '');
+    if ((supFacId && hid && hid === supFacId) || (supNameKey && hNameKey && hNameKey === supNameKey)) {
+      matchedCatalog = h;
+      break;
+    }
+  }
+
+  if (matchedCatalog) {
+    const pushFromRooms = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const r of arr) {
+        if (typeof r === 'string') pushRoom(r);
+        else if (r && typeof r === 'object') pushRoom(r.roomName || r.name || r.roomType || r.label || '');
+      }
+    };
+    pushFromRooms(matchedCatalog.roomTypes);
+    pushFromRooms(matchedCatalog.rooms);
+    if (Array.isArray(matchedCatalog.programs)) {
+      for (const prog of matchedCatalog.programs) {
+        pushFromRooms(prog?.rooms);
+        pushFromRooms(prog?.roomRates);
+      }
+    }
+  }
+
+  if (Array.isArray(sup.roomTypeNames)) {
+    for (const rn of sup.roomTypeNames) pushRoom(rn);
+  }
+
+  return {
+    options,
+    hasCatalogRooms: options.length > 0,
+    matchedHotelId: matchedCatalog ? String(matchedCatalog.id || matchedCatalog.hotelId || '') : ''
+  };
+}
 
 export class OpsClient {
   constructor({ getToken, transport = (...args) => globalThis.fetch(...args), baseUrl = '' } = {}) {
@@ -35,9 +114,19 @@ export class OpsClient {
     const res = await this.transport(url, init);
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.ok) {
+      const errCode = data?.error || data?.code || `HTTP_${res.status}`;
+      if (res.status === 403 && errCode === 'ACCOUNT_LOGIN_LOCKED') {
+        try {
+          if (globalThis.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+            globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-account-locked', {
+              detail: { error: 'ACCOUNT_LOGIN_LOCKED', message: data?.message || 'Tài khoản đã bị khóa đăng nhập.' }
+            }));
+          }
+        } catch (_) {}
+      }
       throw Object.assign(new Error(data?.message || data?.error || `HTTP_${res.status}`), {
         status: res.status,
-        code: data?.error || data?.code || `HTTP_${res.status}`,
+        code: errCode,
         payload: data
       });
     }
@@ -75,7 +164,12 @@ export class OpsClient {
   // Orders & Items
   listOrders(filter = {}) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'list', ...filter } }); }
   getOrderDetail(orderCode) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'detail', orderCode } }); }
-  createQuickOrder(payload) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'create_quick', ...payload } }); }
+  createQuickOrder(payload) {
+    const idempotencyKey = (payload && payload.idempotencyKey)
+      ? String(payload.idempotencyKey)
+      : `ord_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'create_quick', ...payload, idempotencyKey } });
+  }
   updateOrderHeader(orderCode, patch) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'update_header', orderCode, patch } }); }
   upsertOrderItem(orderCode, item) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'upsert_item', orderCode, item } }); }
   setItemSupplierCode(orderCode, itemId, supplierCodeRef, opts = {}) {
@@ -156,4 +250,43 @@ export class OpsClient {
   getFinanceDashboard(filter = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'finance_dashboard', ...filter } }); }
   getHotelRoomNightsReport(filter = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'hotel_room_nights', ...filter } }); }
   getExcelExportData(filter = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'excel_export_data', ...filter } }); }
+
+  // v6.8.4 (Thẻ 13 Pilot): Suppliers C-scheme, Commit/LOCK, Commission 1-click, Soft-Delete, Dashboard 4-mockup, KPI/OpEx, Display Codes & Staff Lock
+  migrateSupplierCodes(opts = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'migrate_codes_v684', ...opts } }); }
+  importPilotSupplierEmails(rows = [], opts = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'import_pilot_emails', rows, ...opts } }); }
+  getSupplierCommitBoard(supplierCode, filter = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'get_commit_board', supplierCode, ...filter } }); }
+  upsertSupplierCommit(supplierCode, contract) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'upsert_commit', supplierCode, contract } }); }
+  approveSupplierCommit(supplierCode, opts = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'approve_commit', supplierCode, ...opts } }); }
+
+  setCommissionDecision(orderCode, decision, opts = {}) {
+    return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'set_commission_decision', orderCode, decision, ...opts } });
+  }
+  requestDeleteOrder(orderCode, reason = '') {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'request_delete_order', orderCode, reason } });
+  }
+  confirmDeleteOrder(orderCode, reason = '') {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'confirm_delete_order', orderCode, reason } });
+  }
+  rejectDeleteOrder(orderCode, reason = '') {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'reject_delete_order', orderCode, reason } });
+  }
+  upsertVatRequest(payload) {
+    return this._request('/api/ops-invoices', { method: 'POST', body: { action: 'request', ...payload } });
+  }
+
+  getWorkspaceDashboard(filter = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'workspace_dashboard', ...filter } }); }
+  listKpiTargets(filter = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'list_kpi_targets', ...filter } }); }
+  saveKpiTargets(payload = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'save_kpi_targets', ...payload } }); }
+  closeOperatingPeriod(payload = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'close_operating_period', ...payload } }); }
+  backfillDisplayCodes(opts = {}) { return this._request('/api/ops-customers', { method: 'POST', body: { action: 'backfill_display_codes', ...opts } }); }
+
+  listStaffProfiles(filter = {}) { return this._request('/api/ops-staff', { method: 'POST', body: { action: 'list', ...filter } }); }
+  getStaffProfile(staffId) { return this._request('/api/ops-staff', { method: 'POST', body: { action: 'detail', staffId } }); }
+  upsertStaffProfile(profile) { return this._request('/api/ops-staff', { method: 'POST', body: { action: 'upsert', profile } }); }
+  previewStaffImport(rows = []) { return this._request('/api/ops-staff', { method: 'POST', body: { action: 'preview_import', rows } }); }
+  commitStaffImport(payload = {}) { return this._request('/api/ops-staff', { method: 'POST', body: { action: 'commit_import', ...payload } }); }
+  toggleStaffLoginLock(staffId, locked, opts = {}) {
+    return this._request('/api/ops-staff', { method: 'POST', body: { action: locked ? 'lock_login' : 'unlock_login', staffId, ...opts } });
+  }
+  seedPilotV684Demo(opts = {}) { return this._request('/api/ops-config', { method: 'POST', body: { action: 'seed_pilot_v684_demo', ...opts } }); }
 }

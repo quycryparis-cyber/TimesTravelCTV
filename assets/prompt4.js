@@ -620,7 +620,7 @@ document.addEventListener('times-loyalty-updated',ev=>{
  if(Number.isFinite(Number(det.unreadCount)))ctvLoyaltyState.unreadCount=Math.max(0,Number(det.unreadCount));
  renderCtvHeaderBar();
 });
-async function openLazyOpsWorkspace(initialRoute='orders'){
+async function openLazyOpsWorkspace(initialRoute='dashboard'){
  if(!canOpenOpsWorkspace())return;
  closeSideDrawer();
  const savedScrollY=window.scrollY||document.documentElement.scrollTop||0;
@@ -653,9 +653,9 @@ if($('tt-hdr-points-btn'))$('tt-hdr-points-btn').onclick=()=>openCtvHub('rewards
 if($('tt-drawer-orders-btn'))$('tt-drawer-orders-btn').onclick=()=>{closeSideDrawer();openCtvHub('orders');};
 if($('tt-drawer-points-btn'))$('tt-drawer-points-btn').onclick=()=>{closeSideDrawer();openCtvHub('rewards');};
 if($('tt-drawer-ops-quick-btn'))$('tt-drawer-ops-quick-btn').onclick=()=>openLazyOpsWorkspace('quick-order');
-if($('tt-drawer-ops-work-btn'))$('tt-drawer-ops-work-btn').onclick=()=>openLazyOpsWorkspace('orders');
+if($('tt-drawer-ops-work-btn'))$('tt-drawer-ops-work-btn').onclick=()=>openLazyOpsWorkspace('dashboard');
 if($('tt-drawer-ops-quick-mobile-btn'))$('tt-drawer-ops-quick-mobile-btn').onclick=()=>openLazyOpsWorkspace('quick-order');
-if($('tt-drawer-ops-work-mobile-btn'))$('tt-drawer-ops-work-mobile-btn').onclick=()=>openLazyOpsWorkspace('orders');
+if($('tt-drawer-ops-work-mobile-btn'))$('tt-drawer-ops-work-mobile-btn').onclick=()=>openLazyOpsWorkspace('dashboard');
 function positionMobileNotiPop(){
  const pop=$('tt-hdr-noti-pop');
  const btn=$('tt-hdr-noti-btn');
@@ -1462,6 +1462,49 @@ $('p4-lock').onclick=()=>{
  try{if(key){localStorage.removeItem(key);sessionStorage.removeItem(key);}localStorage.removeItem('ctv_access_code');sessionStorage.removeItem('ctv_access_code');localStorage.removeItem('tt-ctv-admin-code');sessionStorage.removeItem('tt-ctv-admin-code');}catch{}
  list=[];data=null;quoteView=null;startToken++;renderSeq++;clearView();status('', '');show(null);$('access-form').hidden=false;document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:false}}));
 };
+function showAccountLockedBanner(message){
+ const msg=String(message||'Tài khoản đã bị Quản trị khóa đăng nhập. Vui lòng liên hệ Quản trị viên.');
+ status('error',msg);
+ const gate=$('tt-auth-gate');
+ if(gate){
+  let banner=$('tt-account-locked-banner');
+  if(!banner){
+   banner=document.createElement('div');
+   banner.id='tt-account-locked-banner';
+   banner.className='tt-locked-banner';
+   banner.setAttribute('role','alert');
+   const statusEl=$('tt-gate-status');
+   if(statusEl&&statusEl.parentNode)statusEl.parentNode.insertBefore(banner,statusEl);
+   else gate.prepend(banner);
+  }
+  banner.textContent=msg;
+  banner.hidden=false;
+ }
+ if($('tt-gate-status'))$('tt-gate-status').textContent=msg;
+}
+function handlePortalAccountLocked(detail={}){
+ const msg=String(detail?.message||detail?.reason||'Tài khoản đã bị Quản trị khóa đăng nhập. Vui lòng liên hệ Quản trị viên.');
+ try{window.CATALOG=null;}catch(_){}
+ try{window.__ttPortalCatalogHotels=[];}catch(_){}
+ const opsRoot=$('tt-ops-root');
+ if(opsRoot){
+  opsRoot.hidden=true;
+  try{opsRoot.replaceChildren();}catch(_){}
+ }
+ closeAdminFloatingModals();
+ closeSideDrawer();
+ if($('tt-ctv-hub'))$('tt-ctv-hub').hidden=true;
+ fbUserState={logged:false,isSuperAdmin:false,isAdmin:false,isStaff:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
+ ctvStore.setScope(null);
+ ctvLoyaltyState={summary:null,recentNotifications:[],unreadCount:0};
+ renderCtvHeaderBar();
+ purgeUnapprovedVaultState('account_locked');
+ syncAdminNavButtons();
+ showAccountLockedBanner(msg);
+}
+window.addEventListener('times-account-locked',ev=>{
+ handlePortalAccountLocked(ev?.detail||{});
+});
 document.addEventListener('times-request-logout-code',()=>{
  const key=source?.key;
  source?.setCode(null);
@@ -2006,6 +2049,10 @@ async function refresh(manual=false,{auth=false,background=false,force=false}={}
  }catch(e){
   if(token!==startToken)return;
   if(e.status===401){expire();return;}
+  if(e.status===403&&(e.code==='ACCOUNT_LOGIN_LOCKED'||e.message==='ACCOUNT_LOGIN_LOCKED'||e.data?.error==='ACCOUNT_LOGIN_LOCKED')){
+   handlePortalAccountLocked({message:e.data?.message||e.message});
+   return;
+  }
   if(e.status===403){list=[];data=null;quoteView=null;clearView();}
   stale=true;
   status('error',auth&&!list.length?'Không kết nối được để kiểm tra mã. Chị có thể thử lại.':

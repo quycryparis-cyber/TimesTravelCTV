@@ -9,15 +9,60 @@
  * - Private UNC upload (<= 4MB image/PDF) + Blob proxy viewer + #HUY cancel request (Reply All keeping Founder)
  */
 import { mountDateRangePicker, diffCalendarNights } from '../../utils/DateRangePicker.js';
+import { resolveHotelRoomTypeOptions } from '../../utils/OpsClient.js';
 
-const SURCHARGE_PRESETS = [
-  'Phụ thu trẻ em',
-  'Giường phụ',
-  'Bữa ăn',
-  'Phụ thu cuối tuần / lễ',
-  'Đưa đón / Xe',
-  'Khác'
-];
+const OPS_SURCHARGE_CATALOG = Object.freeze([
+  { id: 'sc_child', category: 'Trẻ em', label: 'Phụ thu trẻ em', defaultUnit: 'trẻ/đêm', keywords: 'tre em child kid be' },
+  { id: 'sc_extra_bed', category: 'Giường phụ', label: 'Giường phụ (Extra bed)', defaultUnit: 'đêm', keywords: 'giuong phu extra bed ke giuong' },
+  { id: 'sc_meal', category: 'Bữa ăn', label: 'Phụ thu bữa ăn / Gala dinner', defaultUnit: 'khách', keywords: 'bua an an sang trua toi buffet gala dinner' },
+  { id: 'sc_holiday', category: 'Lễ / Tết', label: 'Phụ thu cuối tuần / lễ Tết', defaultUnit: 'phòng/đêm', keywords: 'le tet cuoi tuan weekend peak cao diem' },
+  { id: 'sc_transfer', category: 'Đưa đón / Xe', label: 'Phụ thu đưa đón / Xe riêng', defaultUnit: 'chuyến', keywords: 'dua don xe san bay transfer' },
+  { id: 'sc_early_late', category: 'Phụ thu khác', label: 'Nhận phòng sớm / Trả phòng muộn', defaultUnit: 'phòng', keywords: 'nhan phong som tra phong muon early check in late out' },
+  { id: 'sc_other', category: 'Phụ thu khác', label: 'Phụ thu khác', defaultUnit: 'lần', keywords: 'khac other tuy chon' }
+]);
+
+function foldVi(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+}
+
+function createDetailSvgIcon(doc, kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.style.width = '14px';
+  svg.style.height = '14px';
+  svg.style.flexShrink = '0';
+  const addPath = (d) => {
+    const p = doc.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  };
+  if (kind === 'back') {
+    addPath('M12.5 5l-5 5 5 5');
+  } else if (kind === 'more') {
+    for (const cy of ['4.5', '10', '15.5']) {
+      const dot = doc.createElementNS(ns, 'circle');
+      dot.setAttribute('cx', '10');
+      dot.setAttribute('cy', cy);
+      dot.setAttribute('r', '1.4');
+      dot.setAttribute('fill', 'currentColor');
+      dot.setAttribute('stroke', 'none');
+      svg.appendChild(dot);
+    }
+  }
+  return svg;
+}
 
 const SERVICE_TYPE_OPTIONS = [
   { value: 'hotel', label: 'Khách sạn' },
@@ -189,10 +234,60 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   const openUncItemIds = new Set();
   const openCodeEditorIds = new Set();
   const openSurchargePickerIds = new Set();
+  const expandedItemIds = new Set();
+  const selectedSurchargeByItem = new Map();
   const activeObjectUrls = [];
   let activeModalEl = null;
+  let openCardMenuEl = null;
   let modalDrp = null;
   let editingReceivable = false;
+  let cachedSuppliers = Array.isArray(ctx?.state?.suppliersCache) ? ctx.state.suppliersCache : [];
+
+  const win = doc.defaultView || (typeof globalThis.window !== 'undefined' ? globalThis.window : null);
+  const checkIsMobile = () => {
+    const w = Number(win?.innerWidth || 0);
+    return w > 0 && w <= 767;
+  };
+  let isMobileLayout = checkIsMobile();
+
+  function closeCardMenu() {
+    if (openCardMenuEl && openCardMenuEl.parentNode) {
+      openCardMenuEl.parentNode.removeChild(openCardMenuEl);
+    }
+    openCardMenuEl = null;
+  }
+
+  const onDocClickCloseMenu = (ev) => {
+    if (openCardMenuEl && !openCardMenuEl.contains(ev.target)) {
+      closeCardMenu();
+    }
+  };
+  doc.addEventListener('click', onDocClickCloseMenu);
+
+  const onViewportResize = () => {
+    if (destroyed) return;
+    const nextMobile = checkIsMobile();
+    if (nextMobile !== isMobileLayout) {
+      isMobileLayout = nextMobile;
+      if (order) renderAll();
+    }
+  };
+  if (win && typeof win.addEventListener === 'function') {
+    win.addEventListener('resize', onViewportResize);
+  }
+
+  function findSupplierForItem(item) {
+    if (!item || !cachedSuppliers.length) {
+      return { supplierCode: item?.supplierCode || '', supplierName: item?.supplierName || '' };
+    }
+    const code = String(item.supplierCode || '').trim().toUpperCase();
+    const nameKey = foldVi(item.supplierName || '');
+    const hit = cachedSuppliers.find((s) => (
+      (code && String(s?.supplierCode || '').trim().toUpperCase() === code)
+      || (nameKey && foldVi(s?.name || s?.supplierName || '') === nameKey)
+    ));
+    return hit || { supplierCode: item.supplierCode || '', supplierName: item.supplierName || '' };
+  }
 
   const wrap = doc.createElement('div');
   wrap.className = 'ops-detail-wrap';
@@ -243,13 +338,40 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     return Boolean(a.isSuperAdmin || a.isAccountant || a.isManager || a.canViewFinancialColumns);
   }
 
+  function canDeleteOrderActor() {
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    return Boolean(a.isSuperAdmin || a.canDeleteOrder === true);
+  }
+
+  function computeServiceSummaryCounts() {
+    const active = items.filter((it) => it && it.itemStatus !== 'cancelled');
+    let missingNetItems = 0;
+    let waitingCodeItems = 0;
+    for (const it of active) {
+      const fin = computeItemLive(it);
+      if (!fin.hasCompleteNet) missingNetItems += 1;
+      if (!String(it.supplierCodeRef || '').trim()) waitingCodeItems += 1;
+    }
+    return {
+      totalServices: items.length,
+      missingNetItems,
+      waitingCodeItems
+    };
+  }
+
   // Live KPI refs updated without full re-render on keystroke
   let kpiRefs = null;
+  let svcSummaryBarRef = null;
   const itemNetRefs = new Map();
 
   function refreshLiveNumbers() {
     if (!order || !kpiRefs) return;
     const calc = computeOrderLive(order, items);
+
+    if (svcSummaryBarRef) {
+      const s = computeServiceSummaryCounts();
+      svcSummaryBarRef.textContent = `${s.totalServices} dịch vụ \u00b7 ${s.missingNetItems} thiếu NET \u00b7 ${s.waitingCodeItems} chờ CODE`;
+    }
 
     kpiRefs.recVal.textContent = formatVnd(calc.totalReceivable);
     if (calc.hasCompleteNet) {
@@ -326,7 +448,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const backBtn = doc.createElement('button');
     backBtn.type = 'button';
     backBtn.className = 'ops-back-link';
-    backBtn.textContent = '← Danh sách đơn';
+    backBtn.style.display = 'inline-flex';
+    backBtn.style.alignItems = 'center';
+    backBtn.style.gap = '4px';
+    backBtn.append(createDetailSvgIcon(doc, 'back'), doc.createTextNode('Danh sách đơn'));
     backBtn.addEventListener('click', () => ctx.navigate('orders'));
     topRight.appendChild(backBtn);
 
@@ -518,7 +643,16 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     svcSecHead.append(svcHeading, syncRepliesBtn);
     wrap.appendChild(svcSecHead);
 
-    // 4. Vertical list of ALWAYS-OPEN Service Cards
+    // Top Summary Bar (Mobile Muc 08: "X dịch vụ · Y thiếu NET · Z chờ CODE")
+    const summaryCounts = computeServiceSummaryCounts();
+    const svcSummaryBar = doc.createElement('div');
+    svcSummaryBar.className = 'ops-svc-summary-bar';
+    svcSummaryBar.setAttribute('data-ops-svc-summary', 'true');
+    svcSummaryBar.textContent = `${summaryCounts.totalServices} dịch vụ \u00b7 ${summaryCounts.missingNetItems} thiếu NET \u00b7 ${summaryCounts.waitingCodeItems} chờ CODE`;
+    svcSummaryBarRef = svcSummaryBar;
+    wrap.appendChild(svcSummaryBar);
+
+    // 4. Vertical list of Service Cards (Mobile <=767px collapsed by default; Desktop expanded)
     const svcList = doc.createElement('div');
     svcList.className = 'ops-svc-list';
     items.forEach((item, idx) => {
@@ -526,7 +660,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     });
     wrap.appendChild(svcList);
 
-    // 5. Order-level "+ Them dich vu" button (Img 03 & 04)
+    // 5. Order-level "+ Them dich vu" button
     if (!isLocked) {
       const addSvcRow = doc.createElement('div');
       addSvcRow.className = 'ops-add-svc-row';
@@ -539,21 +673,99 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       wrap.appendChild(addSvcRow);
     }
 
+    // 6. Pending Delete Request alert for Accountant/Admin
+    if (order.deleteRequested === true) {
+      const delBanner = doc.createElement('div');
+      delBanner.className = 'ops-alert ops-alert-amber';
+      delBanner.style.marginTop = '12px';
+      const delText = doc.createElement('div');
+      delText.textContent = `Đơn hàng đang có yêu cầu xóa${order.deleteRequestReason ? `: ${order.deleteRequestReason}` : '.'}`;
+      delBanner.appendChild(delText);
+      if (canDeleteOrderActor()) {
+        const rejBtn = doc.createElement('button');
+        rejBtn.type = 'button';
+        rejBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+        rejBtn.style.marginTop = '6px';
+        rejBtn.textContent = 'Từ chối yêu cầu xóa';
+        rejBtn.addEventListener('click', async () => {
+          rejBtn.disabled = true;
+          try {
+            await ctx.client.rejectDeleteOrder(order.orderCode, '');
+            ctx.onToast('Đã từ chối yêu cầu xóa đơn.', 'info');
+            await fetchDetail();
+          } catch (err) {
+            ctx.onToast(err?.message || 'Không thể từ chối yêu cầu xóa.', 'error');
+            rejBtn.disabled = false;
+          }
+        });
+        delBanner.appendChild(rejBtn);
+      }
+      wrap.appendChild(delBanner);
+    }
+
+    // 7. Bottom Order Actions: 1-1 VAT Request + Delete Request / Confirm Soft-Delete RBAC
+    const footerActions = doc.createElement('div');
+    footerActions.className = 'ops-detail-footer-actions';
+
+    if (order.status !== 'cancelled' && order.status !== 'deleted' && order.isDeleted !== true) {
+      const vatBtn = doc.createElement('button');
+      vatBtn.type = 'button';
+      vatBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      vatBtn.setAttribute('data-action', 'request-vat');
+      vatBtn.textContent = order.invoiceStatus === 'issued'
+        ? `Xem hóa đơn VAT${order.invoiceNumber ? ` (${order.invoiceNumber})` : ''}`
+        : 'Yêu cầu xuất VAT';
+      vatBtn.addEventListener('click', () => {
+        if (typeof ctx.navigate === 'function') {
+          ctx.navigate('invoices', { orderCode: order.orderCode });
+        }
+      });
+      footerActions.appendChild(vatBtn);
+    }
+
+    const actor = ctx.actor || ctx.bootstrap?.actor || {};
+    const isOwnerSales = String(order.salesEmail || '').toLowerCase() === String(actor.email || '').toLowerCase();
+    if (canDeleteOrderActor()) {
+      const delBtn = doc.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
+      delBtn.setAttribute('data-action', 'confirm-delete-order');
+      delBtn.textContent = 'Xóa mềm đơn hàng';
+      delBtn.addEventListener('click', () => openDeleteOrderModal('confirm'));
+      footerActions.appendChild(delBtn);
+    } else if (!isLocked && (isOwnerSales || actor.isManager)) {
+      const reqDelBtn = doc.createElement('button');
+      reqDelBtn.type = 'button';
+      reqDelBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
+      reqDelBtn.setAttribute('data-action', 'request-delete-order');
+      reqDelBtn.disabled = order.deleteRequested === true;
+      reqDelBtn.textContent = order.deleteRequested === true ? 'Đã gửi yêu cầu xóa' : 'Yêu cầu xóa đơn';
+      reqDelBtn.addEventListener('click', () => openDeleteOrderModal('request'));
+      footerActions.appendChild(reqDelBtn);
+    }
+
+    if (footerActions.childNodes.length > 0) {
+      wrap.appendChild(footerActions);
+    }
+
     refreshLiveNumbers();
   }
 
   function buildServiceCard(item, idx, isLocked) {
+    const isExpanded = !isMobileLayout || expandedItemIds.has(item.itemId);
     const card = doc.createElement('section');
-    card.className = `ops-svc-card${item.itemStatus === 'cancelled' ? ' is-cancelled' : ''}`;
+    card.className = `ops-svc-card${item.itemStatus === 'cancelled' ? ' is-cancelled' : ''}${isExpanded ? ' is-expanded' : ' is-collapsed'}`;
     card.setAttribute('data-item-id', item.itemId);
+    card.setAttribute('data-card-expanded', isExpanded ? 'true' : 'false');
 
     const isHotel = String(item.serviceType || 'hotel').toLowerCase() === 'hotel';
     const hasStructuredLines = isHotel || (Array.isArray(item.roomLines) && item.roomLines.length > 0) || (Array.isArray(item.surcharges) && item.surcharges.length > 0);
     const numStr = String(idx + 1).padStart(2, '0');
     const st = String(item.itemStatus || 'draft_unsent');
     const nights = Math.max(1, Number(item.nights) || diffCalendarNights(item.checkIn, item.checkOut) || 1);
+    const finSummary = computeItemLive(item);
 
-    // Card Header: "01 An Hai Riverside" + single corner email button
+    // Card Header: "01 An Hai Riverside" + Email button + Mobile Edit & '...' menu
     const head = doc.createElement('div');
     head.className = 'ops-svc-head';
 
@@ -579,7 +791,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const dateTxt = formatDateRangeShort(item.checkIn, item.checkOut);
     if (dateTxt) {
       const dSpan = doc.createElement('span');
-      dSpan.textContent = isHotel ? `${dateTxt} · ${nights} đêm` : dateTxt;
+      dSpan.textContent = isHotel ? `${dateTxt} \u00b7 ${nights} đêm` : dateTxt;
       metaRow.appendChild(dSpan);
     }
 
@@ -588,7 +800,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     codeSpan.textContent = item.supplierCodeRef ? `CODE ${item.supplierCodeRef}` : 'Chưa có CODE';
     metaRow.appendChild(codeSpan);
 
-    if (!isLocked && st !== 'cancelled') {
+    if (!isLocked && st !== 'cancelled' && isExpanded) {
       const codeEditBtn = doc.createElement('button');
       codeEditBtn.type = 'button';
       codeEditBtn.className = 'ops-code-edit-btn';
@@ -601,7 +813,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       metaRow.appendChild(codeEditBtn);
     }
 
-    if (item.supplierCodeUpdatedBy) {
+    if (item.supplierCodeUpdatedBy && isExpanded) {
       const whoSpan = doc.createElement('span');
       whoSpan.style.fontSize = '11.5px';
       whoSpan.textContent = `(${item.supplierCodeUpdatedBy})`;
@@ -610,7 +822,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     titleGroup.append(titleLine, metaRow);
 
-    // Corner right email button — NEVER opens inline email form
+    const headActions = doc.createElement('div');
+    headActions.className = 'ops-svc-head-actions';
+
+    // Per-item Preview Email button — ALWAYS visible (both collapsed and expanded)
     const emailBtn = doc.createElement('button');
     emailBtn.type = 'button';
     let emailLabel = 'Gửi email';
@@ -636,9 +851,153 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         customNote: item.supplierNote || ''
       });
     });
+    headActions.appendChild(emailBtn);
 
-    head.append(titleGroup, emailBtn);
+    // Mobile Edit / Collapse toggle button (strictly isolated by item.itemId)
+    if (isMobileLayout) {
+      if (!isExpanded && !isLocked && st !== 'cancelled') {
+        const editCardBtn = doc.createElement('button');
+        editCardBtn.type = 'button';
+        editCardBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        editCardBtn.setAttribute('data-action', 'expand-item');
+        editCardBtn.setAttribute('data-item-id', item.itemId);
+        editCardBtn.textContent = 'Sửa';
+        editCardBtn.addEventListener('click', () => {
+          expandedItemIds.add(item.itemId);
+          renderAll();
+        });
+        headActions.appendChild(editCardBtn);
+      } else if (isExpanded) {
+        const collapseBtn = doc.createElement('button');
+        collapseBtn.type = 'button';
+        collapseBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+        collapseBtn.setAttribute('data-action', 'collapse-item');
+        collapseBtn.textContent = 'Thu gọn';
+        collapseBtn.addEventListener('click', () => {
+          expandedItemIds.delete(item.itemId);
+          renderAll();
+        });
+        headActions.appendChild(collapseBtn);
+      }
+
+      // Mobile '...' menu for UNC & #HUY by role
+      const menuWrap = doc.createElement('div');
+      menuWrap.className = 'tt-ol-more-wrap';
+      const moreBtn = doc.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'tt-ol-more-btn';
+      moreBtn.setAttribute('aria-label', `Thao tác dịch vụ ${item.supplierName || numStr}`);
+      moreBtn.appendChild(createDetailSvgIcon(doc, 'more'));
+      moreBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const same = openCardMenuEl && openCardMenuEl.getAttribute('data-card-menu') === item.itemId;
+        closeCardMenu();
+        if (same) return;
+        const menu = doc.createElement('div');
+        menu.className = 'tt-ol-action-menu';
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('data-card-menu', item.itemId);
+
+        const uncCount = Array.isArray(item.uncFiles) ? item.uncFiles.length : 0;
+        const uncItemBtn = doc.createElement('button');
+        uncItemBtn.type = 'button';
+        uncItemBtn.className = 'tt-ol-action-item';
+        uncItemBtn.textContent = `Chứng từ UNC (${uncCount})`;
+        uncItemBtn.addEventListener('click', () => {
+          closeCardMenu();
+          expandedItemIds.add(item.itemId);
+          openUncItemIds.add(item.itemId);
+          renderAll();
+        });
+        menu.appendChild(uncItemBtn);
+
+        if (!isLocked && st !== 'cancelled') {
+          const codeMenuBtn = doc.createElement('button');
+          codeMenuBtn.type = 'button';
+          codeMenuBtn.className = 'tt-ol-action-item';
+          codeMenuBtn.textContent = item.supplierCodeRef ? 'Sửa CODE NCC' : 'Nhập CODE NCC';
+          codeMenuBtn.addEventListener('click', () => {
+            closeCardMenu();
+            expandedItemIds.add(item.itemId);
+            openCodeEditorIds.add(item.itemId);
+            renderAll();
+          });
+          menu.appendChild(codeMenuBtn);
+
+          const cancelMenuBtn = doc.createElement('button');
+          cancelMenuBtn.type = 'button';
+          cancelMenuBtn.className = 'tt-ol-action-item is-danger';
+          cancelMenuBtn.textContent = 'Yêu cầu hủy (#HUY)';
+          cancelMenuBtn.addEventListener('click', () => {
+            closeCardMenu();
+            openCancelRequestModal(item);
+          });
+          menu.appendChild(cancelMenuBtn);
+        }
+
+        menuWrap.appendChild(menu);
+        openCardMenuEl = menu;
+      });
+      menuWrap.appendChild(moreBtn);
+      headActions.appendChild(menuWrap);
+    }
+
+    head.append(titleGroup, headActions);
     card.appendChild(head);
+
+    // Mobile Collapsed Summary View (Muc 08) — renders compact summary without opening edit inputs
+    if (!isExpanded) {
+      const collapsedBody = doc.createElement('div');
+      collapsedBody.className = 'ops-svc-collapsed-body';
+
+      const roomLinesArr = Array.isArray(item.roomLines) ? item.roomLines : [];
+      const surchargesArr = Array.isArray(item.surcharges) ? item.surcharges : [];
+      const mainRoomName = roomLinesArr[0]?.roomName || roomLinesArr[0]?.label || item.roomSummary || item.title || '';
+      if (mainRoomName) {
+        const roomEl = doc.createElement('div');
+        roomEl.className = 'ops-svc-collapsed-room';
+        roomEl.textContent = roomLinesArr.length > 1
+          ? `${mainRoomName} (+${roomLinesArr.length - 1} hạng phòng)`
+          : mainRoomName;
+        collapsedBody.appendChild(roomEl);
+      }
+
+      const row1 = doc.createElement('div');
+      row1.className = 'ops-svc-collapsed-row';
+      const totalRoomsCount = roomLinesArr.reduce((s, r) => s + Math.max(0, Number(r.qty ?? 1) || 0), 0) || Number(item.roomsCount || 0);
+      const qtySummary = isHotel
+        ? `${totalRoomsCount || 1} phòng \u00b7 ${nights} đêm`
+        : (item.paxSummary || '1 dịch vụ');
+      const qtyEl = doc.createElement('span');
+      qtyEl.textContent = qtySummary;
+
+      const netEl = doc.createElement('span');
+      netEl.className = `ops-svc-collapsed-net${finSummary.hasCompleteNet ? '' : ' is-missing'}`;
+      netEl.textContent = finSummary.hasCompleteNet ? `NET: ${formatVnd(finSummary.itemNetTotal)}` : 'Thiếu NET';
+      itemNetRefs.set(item.itemId, netEl);
+
+      row1.append(qtyEl, netEl);
+      collapsedBody.appendChild(row1);
+
+      if (surchargesArr.length > 0) {
+        let scTotal = 0;
+        let scMissing = false;
+        for (const sc of surchargesArr) {
+          const norm = normalizeNetStatus(sc.unitNet, sc.netStatus);
+          if (norm.netStatus === 'missing') scMissing = true;
+          else scTotal += Math.round(norm.unitNet * Math.max(0, Number(sc.qty ?? 1) || 0) * Math.max(1, Number(sc.nights ?? 1) || 1));
+        }
+        const scRow = doc.createElement('div');
+        scRow.className = 'ops-svc-collapsed-row';
+        scRow.textContent = scMissing
+          ? `Phụ thu (${surchargesArr.length}): Thiếu NET`
+          : `Phụ thu (${surchargesArr.length}): ${formatVnd(scTotal)}`;
+        collapsedBody.appendChild(scRow);
+      }
+
+      card.appendChild(collapsedBody);
+      return card;
+    }
 
     // Inline CODE Editor (toggled by Nhap/Sua CODE)
     if (openCodeEditorIds.has(item.itemId) && !isLocked) {
@@ -812,11 +1171,30 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       if (!Array.isArray(item.roomLines)) item.roomLines = [];
       if (!Array.isArray(item.surcharges)) item.surcharges = [];
 
+      // Attach live hotel room type options via resolveHotelRoomTypeOptions
+      let roomDatalistId = '';
+      if (isHotel) {
+        const supObj = findSupplierForItem(item);
+        const roomOpts = resolveHotelRoomTypeOptions(supObj);
+        if (roomOpts.options.length > 0) {
+          roomDatalistId = `ops-room-opts-${item.itemId}`;
+          const dl = doc.createElement('datalist');
+          dl.id = roomDatalistId;
+          for (const optName of roomOpts.options) {
+            const opt = doc.createElement('option');
+            opt.value = optName;
+            dl.appendChild(opt);
+          }
+          linesWrap.appendChild(dl);
+        }
+      }
+
       item.roomLines.forEach((line, lIdx) => {
         linesWrap.appendChild(buildEditableLineRow({
           item,
           line,
           kind: 'room',
+          roomDatalistId,
           onRemove: () => {
             item.roomLines.splice(lIdx, 1);
             dirtyItemIds.add(item.itemId);
@@ -844,81 +1222,172 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
       card.appendChild(linesWrap);
 
-      // Inline "+ Them phu thu" picker (only shown when user clicks "+ Them phu thu" on THIS card)
+      // Inline "+ Them phu thu" searchable catalog picker (scoped to THIS card's itemId)
       if (openSurchargePickerIds.has(item.itemId) && !isLocked && st !== 'cancelled') {
         const picker = doc.createElement('div');
         picker.className = 'ops-surcharge-picker';
+        picker.setAttribute('data-surcharge-picker', item.itemId);
 
         const pHead = doc.createElement('div');
         pHead.className = 'ops-inline-panel-head';
         const pTitle = doc.createElement('span');
-        pTitle.textContent = `Chọn nhanh phụ thu cho ${item.supplierName || 'khách sạn này'}`;
+        pTitle.textContent = `Thêm phụ thu cho ${item.supplierName || 'dịch vụ này'}`;
         const pClose = doc.createElement('button');
         pClose.type = 'button';
         pClose.className = 'ops-back-link';
         pClose.textContent = 'Đóng';
         pClose.addEventListener('click', () => {
           openSurchargePickerIds.delete(item.itemId);
+          selectedSurchargeByItem.delete(item.itemId);
           renderAll();
         });
         pHead.append(pTitle, pClose);
 
         const searchInp = doc.createElement('input');
-        searchInp.type = 'text';
+        searchInp.type = 'search';
         searchInp.className = 'ops-input';
         searchInp.style.padding = '7px 10px';
-        searchInp.placeholder = 'Tìm nhanh hoặc nhập tên phụ thu khác...';
+        searchInp.placeholder = 'Tìm danh mục phụ thu (trẻ em, giường phụ, bữa ăn, lễ Tết, đưa đón...)';
 
         const chipsWrap = doc.createElement('div');
         chipsWrap.className = 'ops-surcharge-chips';
 
-        const addSurchargeLine = (labelName) => {
-          const cleanLabel = String(labelName || '').trim() || 'Phụ thu khác';
-          item.surcharges.push({
-            label: cleanLabel,
-            qty: 1,
-            nights: 1,
-            unitLabel: 'đêm',
-            unitNet: null,
-            netStatus: 'missing'
+        const detailSlot = doc.createElement('div');
+
+        const renderMiniForm = () => {
+          detailSlot.innerHTML = '';
+          const draft = selectedSurchargeByItem.get(item.itemId);
+          if (!draft) return;
+
+          const miniWrap = doc.createElement('div');
+          miniWrap.className = 'ops-surcharge-mini-form';
+
+          const fQty = doc.createElement('label');
+          fQty.className = 'ops-field';
+          fQty.appendChild(Object.assign(doc.createElement('span'), { className: 'ops-label', textContent: 'Số lượng' }));
+          const qtyInp = doc.createElement('input');
+          qtyInp.type = 'number';
+          qtyInp.min = '1';
+          qtyInp.max = '999';
+          qtyInp.className = 'ops-input';
+          qtyInp.value = String(draft.qty || 1);
+          qtyInp.addEventListener('input', () => { draft.qty = Math.max(1, Number(qtyInp.value) || 1); });
+          fQty.appendChild(qtyInp);
+
+          const fUnit = doc.createElement('label');
+          fUnit.className = 'ops-field';
+          fUnit.appendChild(Object.assign(doc.createElement('span'), { className: 'ops-label', textContent: 'Đơn vị' }));
+          const unitInp = doc.createElement('input');
+          unitInp.type = 'text';
+          unitInp.className = 'ops-input';
+          unitInp.value = draft.unitLabel || 'lần';
+          unitInp.addEventListener('input', () => { draft.unitLabel = unitInp.value.trim() || 'lần'; });
+          fUnit.appendChild(unitInp);
+
+          const fNet = doc.createElement('label');
+          fNet.className = 'ops-field';
+          fNet.appendChild(Object.assign(doc.createElement('span'), { className: 'ops-label', textContent: 'Đơn giá NET (đ)' }));
+          const netInp = doc.createElement('input');
+          netInp.type = 'text';
+          netInp.inputMode = 'numeric';
+          netInp.className = 'ops-input';
+          netInp.placeholder = 'Để trống = Thiếu NET';
+          netInp.value = draft.netRaw || '';
+          netInp.addEventListener('input', () => { draft.netRaw = netInp.value; });
+          fNet.appendChild(netInp);
+
+          miniWrap.append(fQty, fUnit, fNet);
+
+          const actRow = doc.createElement('div');
+          actRow.style.display = 'flex';
+          actRow.style.alignItems = 'center';
+          actRow.style.justifyContent = 'space-between';
+          actRow.style.gap = '8px';
+          actRow.style.marginTop = '8px';
+
+          const pickedLbl = doc.createElement('span');
+          pickedLbl.className = 'ops-help';
+          pickedLbl.textContent = `Đã chọn: ${draft.label}`;
+
+          const addNowBtn = doc.createElement('button');
+          addNowBtn.type = 'button';
+          addNowBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+          addNowBtn.textContent = 'Thêm phụ thu';
+          addNowBtn.addEventListener('click', () => {
+            const parsedNet = parseOptionalNetInput(draft.netRaw || '');
+            item.surcharges.push({
+              catalogId: draft.id || 'sc_other',
+              category: draft.category || 'Phụ thu khác',
+              label: draft.label || 'Phụ thu khác',
+              qty: Math.max(1, Number(draft.qty) || 1),
+              nights: 1,
+              unitLabel: draft.unitLabel || 'lần',
+              unitNet: parsedNet.unitNet,
+              netStatus: parsedNet.netStatus
+            });
+            dirtyItemIds.add(item.itemId);
+            openSurchargePickerIds.delete(item.itemId);
+            selectedSurchargeByItem.delete(item.itemId);
+            renderAll();
           });
-          dirtyItemIds.add(item.itemId);
-          openSurchargePickerIds.delete(item.itemId);
-          renderAll();
+
+          actRow.append(pickedLbl, addNowBtn);
+          detailSlot.append(miniWrap, actRow);
         };
 
         const renderPresetChips = () => {
           chipsWrap.innerHTML = '';
-          const q = searchInp.value.trim().toLowerCase();
-          const matched = SURCHARGE_PRESETS.filter((p) => !q || p.toLowerCase().includes(q));
-          for (const preset of matched) {
+          const q = foldVi(searchInp.value);
+          const matched = OPS_SURCHARGE_CATALOG.filter((c) => {
+            if (!q) return true;
+            return foldVi(`${c.label} ${c.category} ${c.keywords}`).includes(q);
+          });
+          for (const cat of matched) {
             const chip = doc.createElement('button');
             chip.type = 'button';
             chip.className = 'ops-surcharge-chip';
-            chip.textContent = preset;
+            chip.setAttribute('data-surcharge-id', cat.id);
+            chip.textContent = `${cat.label} (${cat.defaultUnit})`;
             chip.addEventListener('click', () => {
-              if (preset === 'Khác') {
-                const custom = searchInp.value.trim();
-                addSurchargeLine(custom || 'Phụ thu khác');
-              } else {
-                addSurchargeLine(preset);
-              }
+              const customLabel = cat.id === 'sc_other' && searchInp.value.trim()
+                ? searchInp.value.trim()
+                : cat.label;
+              selectedSurchargeByItem.set(item.itemId, {
+                id: cat.id,
+                category: cat.category,
+                label: customLabel,
+                qty: 1,
+                unitLabel: cat.defaultUnit || 'lần',
+                netRaw: ''
+              });
+              renderMiniForm();
             });
             chipsWrap.appendChild(chip);
           }
-          if (q && !matched.some((p) => p.toLowerCase() === q)) {
+          if (q && !matched.some((c) => foldVi(c.label) === q)) {
             const customChip = doc.createElement('button');
             customChip.type = 'button';
             customChip.className = 'ops-surcharge-chip';
-            customChip.textContent = `+ Thêm "${searchInp.value.trim()}"`;
-            customChip.addEventListener('click', () => addSurchargeLine(searchInp.value.trim()));
+            customChip.textContent = `+ Chọn "${searchInp.value.trim()}"`;
+            customChip.addEventListener('click', () => {
+              selectedSurchargeByItem.set(item.itemId, {
+                id: 'sc_custom',
+                category: 'Phụ thu khác',
+                label: searchInp.value.trim(),
+                qty: 1,
+                unitLabel: 'lần',
+                netRaw: ''
+              });
+              renderMiniForm();
+            });
             chipsWrap.appendChild(customChip);
           }
         };
 
         searchInp.addEventListener('input', renderPresetChips);
         renderPresetChips();
-        picker.append(pHead, searchInp, chipsWrap);
+        renderMiniForm();
+        picker.append(pHead, searchInp, chipsWrap, detailSlot);
         card.appendChild(picker);
       }
 
@@ -1020,24 +1489,26 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     leftTools.className = 'ops-svc-tools-group';
 
     const uncFiles = Array.isArray(item.uncFiles) ? item.uncFiles : [];
-    const uncToggleBtn = doc.createElement('button');
-    uncToggleBtn.type = 'button';
-    uncToggleBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
-    uncToggleBtn.textContent = `Chứng từ UNC (${uncFiles.length})`;
-    uncToggleBtn.addEventListener('click', () => {
-      if (openUncItemIds.has(item.itemId)) openUncItemIds.delete(item.itemId);
-      else openUncItemIds.add(item.itemId);
-      renderAll();
-    });
-    leftTools.appendChild(uncToggleBtn);
+    if (!isMobileLayout) {
+      const uncToggleBtn = doc.createElement('button');
+      uncToggleBtn.type = 'button';
+      uncToggleBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+      uncToggleBtn.textContent = `Chứng từ UNC (${uncFiles.length})`;
+      uncToggleBtn.addEventListener('click', () => {
+        if (openUncItemIds.has(item.itemId)) openUncItemIds.delete(item.itemId);
+        else openUncItemIds.add(item.itemId);
+        renderAll();
+      });
+      leftTools.appendChild(uncToggleBtn);
 
-    if (!isLocked && st !== 'cancelled') {
-      const cancelBtn = doc.createElement('button');
-      cancelBtn.type = 'button';
-      cancelBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
-      cancelBtn.textContent = 'Yêu cầu hủy (#HUY)';
-      cancelBtn.addEventListener('click', () => openCancelRequestModal(item));
-      leftTools.appendChild(cancelBtn);
+      if (!isLocked && st !== 'cancelled') {
+        const cancelBtn = doc.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
+        cancelBtn.textContent = 'Yêu cầu hủy (#HUY)';
+        cancelBtn.addEventListener('click', () => openCancelRequestModal(item));
+        leftTools.appendChild(cancelBtn);
+      }
     }
 
     const rightTools = doc.createElement('div');
@@ -1056,6 +1527,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       try {
         await ctx.client.upsertOrderItem(order.orderCode, item);
         dirtyItemIds.delete(item.itemId);
+        if (isMobileLayout) expandedItemIds.delete(item.itemId);
         ctx.onToast(`Đã lưu thẻ ${item.supplierName || item.itemId}.`, 'success');
         await fetchDetail();
       } catch (err) {
@@ -1165,7 +1637,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     }
   }
 
-  function buildEditableLineRow({ item, line, kind, onRemove, isLocked, onDirty }) {
+  function buildEditableLineRow({ line, kind, roomDatalistId = '', onRemove, isLocked, onDirty }) {
     const row = doc.createElement('div');
     row.className = 'ops-line-row';
 
@@ -1179,6 +1651,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     nameInp.type = 'text';
     nameInp.className = 'ops-line-name-input';
     nameInp.disabled = isLocked;
+    if (kind === 'room' && roomDatalistId) {
+      nameInp.setAttribute('list', roomDatalistId);
+    }
     nameInp.value = kind === 'room' ? (line.roomName || line.label || '') : (line.label || '');
     nameInp.addEventListener('input', () => {
       if (kind === 'room') {
@@ -1444,6 +1919,82 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       btns.append(backBtn, submitBtn);
 
       modal.append(head, note, reasonField, sendReplyWrap, btns);
+    });
+  }
+
+  function openDeleteOrderModal(mode) {
+    const isConfirm = mode === 'confirm';
+    showModal((modal, close) => {
+      const head = doc.createElement('div');
+      head.className = 'ops-modal-head';
+      const title = doc.createElement('h3');
+      title.className = 'ops-modal-title';
+      title.textContent = isConfirm
+        ? `Xóa mềm đơn hàng · ${order.orderCode}`
+        : `Yêu cầu xóa đơn · ${order.orderCode}`;
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-modal-close';
+      closeBtn.textContent = '\u00d7';
+      closeBtn.addEventListener('click', close);
+      head.append(title, closeBtn);
+
+      const note = doc.createElement('div');
+      note.className = 'ops-alert ops-alert-amber';
+      note.style.marginBottom = '0';
+      note.textContent = isConfirm
+        ? 'Xóa mềm sẽ ẩn đơn khỏi danh sách, hủy bản nháp VAT/HH chưa phát hành và bị chặn nếu đơn đã có thu/chi, hóa đơn đã xuất hoặc hoa hồng đã trả.'
+        : 'Yêu cầu xóa sẽ chuyển sang Kế toán Lan Anh phê duyệt. Sales không thể tự xóa đơn trực tiếp.';
+
+      const reasonField = doc.createElement('div');
+      reasonField.className = 'ops-field';
+      const lbl = doc.createElement('label');
+      lbl.className = 'ops-label';
+      lbl.textContent = isConfirm ? 'Lý do xóa mềm (tùy chọn)' : 'Lý do yêu cầu xóa *';
+      const ta = doc.createElement('textarea');
+      ta.className = 'ops-textarea';
+      ta.placeholder = 'VD: Tạo trùng đơn, khách đổi kế hoạch trước khi đặt...';
+      reasonField.append(lbl, ta);
+
+      const btns = doc.createElement('div');
+      btns.className = 'ops-action-row';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-btn ops-btn-outline';
+      cancelBtn.textContent = 'Đóng';
+      cancelBtn.addEventListener('click', close);
+
+      const okBtn = doc.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'ops-btn ops-btn-primary';
+      okBtn.textContent = isConfirm ? 'Xác nhận xóa mềm' : 'Gửi yêu cầu xóa';
+      okBtn.addEventListener('click', async () => {
+        const reason = ta.value.trim();
+        if (!isConfirm && !reason) {
+          ctx.onToast('Vui lòng nhập lý do yêu cầu xóa đơn.', 'warn');
+          ta.focus();
+          return;
+        }
+        okBtn.disabled = true;
+        try {
+          if (isConfirm) {
+            await ctx.client.confirmDeleteOrder(order.orderCode, reason);
+            close();
+            ctx.onToast(`Đã xóa mềm đơn ${order.orderCode}.`, 'success');
+            ctx.navigate('orders');
+          } else {
+            await ctx.client.requestDeleteOrder(order.orderCode, reason);
+            close();
+            ctx.onToast(`Đã gửi yêu cầu xóa đơn ${order.orderCode} tới Kế toán.`, 'success');
+            await fetchDetail();
+          }
+        } catch (err) {
+          ctx.onToast(err?.message || 'Thao tác xóa đơn không thành công.', 'error');
+          okBtn.disabled = false;
+        }
+      });
+      btns.append(cancelBtn, okBtn);
+      modal.append(head, note, reasonField, btns);
     });
   }
 
@@ -1761,10 +2312,22 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const backBtn = doc.createElement('button');
       backBtn.type = 'button';
       backBtn.className = 'ops-btn ops-btn-outline';
-      backBtn.textContent = '← Về danh sách đơn';
+      backBtn.append(createDetailSvgIcon(doc, 'back'), doc.createTextNode('Về danh sách đơn'));
       backBtn.addEventListener('click', () => ctx.navigate('orders'));
       wrap.append(errBox, backBtn);
     }
+  }
+
+  if (!cachedSuppliers.length && ctx.client && typeof ctx.client.listSuppliers === 'function') {
+    ctx.client.listSuppliers({ limit: 400 }).then((res) => {
+      if (destroyed) return;
+      const list = Array.isArray(res?.suppliers) ? res.suppliers : [];
+      if (list.length) {
+        cachedSuppliers = list;
+        if (ctx.state && typeof ctx.state === 'object') ctx.state.suppliersCache = list;
+        if (order) renderAll();
+      }
+    }).catch(() => null);
   }
 
   fetchDetail();
@@ -1772,5 +2335,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   return () => {
     destroyed = true;
     closeModal();
+    closeCardMenu();
+    doc.removeEventListener('click', onDocClickCloseMenu);
+    if (win && typeof win.removeEventListener === 'function') {
+      win.removeEventListener('resize', onViewportResize);
+    }
   };
 }

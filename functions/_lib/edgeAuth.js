@@ -23,7 +23,33 @@ export async function isForbiddenTargetSheetId(sheetId) {
   return timingSafeEqualStr(candidateHash, forbiddenHash);
 }
 
+export const EXPLICIT_STAFF_REFERRAL_CODE7_BY_EMAIL = Object.freeze({
+  'book.timestravel@gmail.com': 'BOOKTIM',
+  'founder@timestravel.vn': 'BOOKTIM',
+  'ceo@timestravel.vn': 'PHAMHUY',
+  'smpt@timestravel.vn': 'PTHAOPT',
+  'ados@timestravel.vn': 'PLINHAD',
+  'op@timestravel.vn': 'NGOCBIC',
+  'smdn@timestravel.vn': 'GIANGDN',
+  'ceohn@timestravel.vn': 'CHINHHN',
+  'smhn@timestravel.vn': 'TRANGHN'
+});
+
+const FOUNDER_EMAILS_SET = new Set(['book.timestravel@gmail.com', 'founder@timestravel.vn']);
+
 export function deriveStaffCodeFromEmail(email) {
+  const raw = String(email || '').trim().toLowerCase();
+  const atIdx = raw.indexOf('@');
+  if (atIdx <= 0) return '';
+  if (EXPLICIT_STAFF_REFERRAL_CODE7_BY_EMAIL[raw]) {
+    return EXPLICIT_STAFF_REFERRAL_CODE7_BY_EMAIL[raw];
+  }
+  const local = raw.slice(0, atIdx).replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (local.length < 7) return '';
+  return local.slice(0, 7);
+}
+
+export function deriveLegacyStaffCode8FromEmail(email) {
   const raw = String(email || '').trim();
   const atIdx = raw.indexOf('@');
   if (atIdx <= 0) return '';
@@ -32,15 +58,15 @@ export function deriveStaffCodeFromEmail(email) {
 }
 
 export function deriveLegacyStaffCode7FromEmail(email) {
-  const raw = String(email || '').trim();
-  const atIdx = raw.indexOf('@');
-  if (atIdx <= 0) return '';
-  const local = raw.slice(0, atIdx).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 7);
-  return local.length >= 2 ? local : '';
+  return deriveStaffCodeFromEmail(email);
 }
 
 export function normalizeStaffCodeInput(raw) {
   return String(raw || '').trim().toUpperCase();
+}
+
+export function isValidPrimaryStaffReferralCode7(raw) {
+  return /^[A-Z0-9]{7}$/.test(normalizeStaffCodeInput(raw));
 }
 
 export function isValidStaffCodeFormat(raw) {
@@ -53,9 +79,16 @@ function isValidStaffEmailBasic(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
 }
 
+function getIdentityOwnerKey(item) {
+  if (FOUNDER_EMAILS_SET.has(item.email)) return '__founder_pair__';
+  if (item.staffId) return `staff:${item.staffId}`;
+  return item.email;
+}
+
 /**
- * Resolves 8-character primary staff codes, legacy 7-character secondary aliases,
- * emailVerified guard, and conflict detection (never auto-appends 1, 2 on collision).
+ * Resolves exact 7-character primary staff referral codes (no auto-padding for < 7 char emails),
+ * hidden legacy 8-character & short aliases, Founder pair unification (BOOKTIM),
+ * shared-mailbox & emailVerified guards, and conflict detection (never auto-appends 1, 2).
  */
 export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = DEFAULT_REVOKED_STAFF_CODES_SET } = {}) {
   const list = Array.isArray(staffRecords) ? staffRecords : [];
@@ -68,23 +101,34 @@ export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = 
   const prepared = list.map((rec) => {
     const src = rec && typeof rec === 'object' ? rec : {};
     const email = String(src.email || '').trim().toLowerCase();
+    const staffId = String(src.staffId || '').trim().toUpperCase();
     const status = String(src.status || 'ACTIVE').trim().toUpperCase();
     const isActive = src.active !== false && src.departed !== true && status !== 'REVOKED' && status !== 'INACTIVE';
     const hasValidEmail = isValidStaffEmailBasic(email);
     const emailVerified = src.emailVerified !== false;
-    const eligible = isActive && hasValidEmail && emailVerified;
+    const isSharedMailbox = src.isSharedMailbox === true;
+    const eligible = isActive && hasValidEmail && emailVerified && !isSharedMailbox;
 
     const explicitOverride = normalizeStaffCodeInput(src.staffCodeOverride || src.staffCode || '');
-    const derived8 = eligible ? deriveStaffCodeFromEmail(email) : '';
-    const legacy7 = eligible ? deriveLegacyStaffCode7FromEmail(email) : '';
-    const candidatePrimary = eligible
-      ? (explicitOverride && isValidStaffCodeFormat(explicitOverride) ? explicitOverride : derived8)
+    const derived7 = eligible ? deriveStaffCodeFromEmail(email) : '';
+    const legacy8 = eligible ? deriveLegacyStaffCode8FromEmail(email) : '';
+    const localPrefix = hasValidEmail
+      ? email.slice(0, email.indexOf('@')).replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
       : '';
+    const validOverride7 = explicitOverride && isValidPrimaryStaffReferralCode7(explicitOverride) ? explicitOverride : '';
+    const candidatePrimary = eligible ? (validOverride7 || derived7) : '';
+    const needsExplicitCode7 = Boolean(eligible && !candidatePrimary && localPrefix.length >= 2 && localPrefix.length < 7);
 
     const rawAliases = [];
     if (Array.isArray(src.staffCodeAliases)) rawAliases.push(...src.staffCodeAliases);
     if (Array.isArray(src.legacyStaffCodes)) rawAliases.push(...src.legacyStaffCodes);
-    if (legacy7 && legacy7 !== candidatePrimary) rawAliases.push(legacy7);
+    if (legacy8 && legacy8 !== candidatePrimary) rawAliases.push(legacy8);
+    if (localPrefix.length >= 2 && localPrefix.length < 7 && localPrefix !== candidatePrimary) {
+      rawAliases.push(localPrefix);
+    }
+    if (FOUNDER_EMAILS_SET.has(email)) {
+      rawAliases.push('BOOKTIME', 'FOUNDER');
+    }
 
     const candidateAliases = [];
     const seenAlias = new Set();
@@ -98,23 +142,26 @@ export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = 
     return {
       src,
       email,
+      staffId,
       isActive,
       hasValidEmail,
       emailVerified,
+      isSharedMailbox,
       eligible,
-      derived8,
-      legacy7,
+      needsExplicitCode7,
+      derived7,
+      legacy8,
       candidatePrimary,
       candidateAliases
     };
   });
 
-  // Track primary code ownership by distinct email (same email duplicated in input does not self-conflict)
+  // Track primary code ownership by logical person (Founder pair & duplicate email/staffId do not self-conflict)
   const primaryOwners = new Map();
   for (const item of prepared) {
     if (!item.eligible || !item.candidatePrimary || revokedSet.has(item.candidatePrimary)) continue;
     if (!primaryOwners.has(item.candidatePrimary)) primaryOwners.set(item.candidatePrimary, new Set());
-    primaryOwners.get(item.candidatePrimary).add(item.email);
+    primaryOwners.get(item.candidatePrimary).add(getIdentityOwnerKey(item));
   }
 
   // Track candidate alias ownership across active non-conflicting records
@@ -124,11 +171,12 @@ export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = 
     if ((primaryOwners.get(item.candidatePrimary)?.size || 0) > 1) continue;
     for (const alias of item.candidateAliases) {
       if (!aliasOwners.has(alias)) aliasOwners.set(alias, new Set());
-      aliasOwners.get(alias).add(item.email);
+      aliasOwners.get(alias).add(getIdentityOwnerKey(item));
     }
   }
 
   return prepared.map((item) => {
+    const ownerKey = getIdentityOwnerKey(item);
     if (!item.eligible || !item.candidatePrimary || revokedSet.has(item.candidatePrimary)) {
       return {
         ...item.src,
@@ -136,6 +184,7 @@ export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = 
         staffCode: '',
         staffCodeConflict: false,
         conflictCode: '',
+        needsExplicitCode7: item.needsExplicitCode7,
         legacyStaffCodes: [],
         staffCodeAliases: []
       };
@@ -143,13 +192,14 @@ export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = 
 
     const owners = primaryOwners.get(item.candidatePrimary);
     if (owners && owners.size > 1) {
-      // Conflict across >= 2 distinct active staff emails: NEVER auto-assign (no 1, 2 suffix); flag for Admin
+      // Conflict across >= 2 distinct active staff identities: NEVER auto-assign (no 1, 2 suffix); flag for Admin
       return {
         ...item.src,
         email: item.email,
         staffCode: '',
         staffCodeConflict: true,
         conflictCode: item.candidatePrimary,
+        needsExplicitCode7: false,
         legacyStaffCodes: [],
         staffCodeAliases: []
       };
@@ -159,7 +209,7 @@ export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = 
     for (const alias of item.candidateAliases) {
       if (revokedSet.has(alias)) continue;
       const pOwners = primaryOwners.get(alias);
-      if (pOwners && (pOwners.size > 1 || (pOwners.size === 1 && !pOwners.has(item.email)))) continue;
+      if (pOwners && (pOwners.size > 1 || (pOwners.size === 1 && !pOwners.has(ownerKey)))) continue;
       const aOwners = aliasOwners.get(alias);
       if (aOwners && aOwners.size > 1) continue;
       safeLegacy.push(alias);
@@ -172,6 +222,7 @@ export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = 
       staffCode: item.candidatePrimary,
       staffCodeConflict: false,
       conflictCode: '',
+      needsExplicitCode7: false,
       legacyStaffCodes: safeLegacy,
       staffCodeAliases: aliases
     };
@@ -233,7 +284,10 @@ export const ADMIN_PERMISSION_KEYS = Object.freeze([
   'ops_email_send',
   'ops_finance',
   'ops_commissions',
-  'ops_golive'
+  'ops_golive',
+  'ops_staff_view',
+  'ops_staff_sensitive',
+  'ops_delete_orders'
 ]);
 
 export const OPS_ROLE_KEYS = Object.freeze([
@@ -590,17 +644,35 @@ export function toFirestoreValue(v) {
   return { stringValue: String(v) };
 }
 
-/* ===== v6.2 High-Scale Edge Helpers (SA Token Isolate Cache + Firebase ID Token RS256 JWK Verify) ===== */
+/* ===== v6.2 High-Scale Edge Helpers (SA Token Isolate Cache + Firebase ID Token RS256 JWK Verify + v6.8.4 2-Tier Lock Cache) ===== */
 const SA_TOKEN_CACHE = new Map();
+const SA_TOKEN_INFLIGHT = new Map();
 const CTV_APPROVAL_CACHE = new Map();
 const CTV_APPROVAL_INFLIGHT = new Map();
+const ACCOUNT_LOCK_CACHE = new Map();
+const ACCOUNT_LOCK_INFLIGHT = new Map();
+const ACCOUNT_LOCK_TTL_MS = 2000;
 let GOOGLE_JWK_CACHE = { keys: null, expMs: 0 };
 
 export function clearEdgeAuthCachesForTest() {
   SA_TOKEN_CACHE.clear();
+  SA_TOKEN_INFLIGHT.clear();
   CTV_APPROVAL_CACHE.clear();
   CTV_APPROVAL_INFLIGHT.clear();
+  ACCOUNT_LOCK_CACHE.clear();
+  ACCOUNT_LOCK_INFLIGHT.clear();
   GOOGLE_JWK_CACHE = { keys: null, expMs: 0 };
+}
+
+export function invalidateAccountLockCache(dataEnv = '') {
+  if (!dataEnv) {
+    ACCOUNT_LOCK_CACHE.clear();
+    return;
+  }
+  const docId = dataEnv === 'live' ? 'live_registry' : 'pilot_registry';
+  for (const key of Array.from(ACCOUNT_LOCK_CACHE.keys())) {
+    if (key.endsWith(`|${docId}`)) ACCOUNT_LOCK_CACHE.delete(key);
+  }
 }
 
 export async function getCachedGoogleSaAccessToken(env, scope, fetcher = fetch) {
@@ -610,9 +682,139 @@ export async function getCachedGoogleSaAccessToken(env, scope, fetcher = fetch) 
   if (hit && hit.token && hit.expMs > now + 60_000) {
     return hit.token;
   }
-  const token = await getGoogleSaAccessToken(env, scope, fetcher);
-  SA_TOKEN_CACHE.set(key, { token, expMs: now + 50 * 60 * 1000 });
-  return token;
+  if (SA_TOKEN_INFLIGHT.has(key)) {
+    return SA_TOKEN_INFLIGHT.get(key);
+  }
+  const p = (async () => {
+    try {
+      const token = await getGoogleSaAccessToken(env, scope, fetcher);
+      SA_TOKEN_CACHE.set(key, { token, expMs: Date.now() + 50 * 60 * 1000 });
+      return token;
+    } finally {
+      SA_TOKEN_INFLIGHT.delete(key);
+    }
+  })();
+  SA_TOKEN_INFLIGHT.set(key, p);
+  return p;
+}
+
+async function fetchAccountLockRegistry(env, dataEnv = 'pilot', bypassCache = false, fetcher = fetch) {
+  const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+  const docId = dataEnv === 'live' ? 'live_registry' : 'pilot_registry';
+  const cacheKey = `${projectId}|${docId}`;
+  const now = Date.now();
+  if (!bypassCache) {
+    const cached = ACCOUNT_LOCK_CACHE.get(cacheKey);
+    if (cached && cached.expMs > now) return cached.data;
+    if (ACCOUNT_LOCK_INFLIGHT.has(cacheKey)) return ACCOUNT_LOCK_INFLIGHT.get(cacheKey);
+  }
+  const loader = (async () => {
+    try {
+      const saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/ops_account_locks/${encodeURIComponent(docId)}`;
+      const res = await fetcher(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${saToken}` }
+      });
+      if (res.status === 404) {
+        const empty = { byEmail: {}, byUid: {} };
+        ACCOUNT_LOCK_CACHE.set(cacheKey, { data: empty, expMs: Date.now() + ACCOUNT_LOCK_TTL_MS });
+        return empty;
+      }
+      if (!res.ok) {
+        return { byEmail: {}, byUid: {} };
+      }
+      const doc = parseFirestoreDoc(await res.json().catch(() => null)) || {};
+      const data = {
+        byEmail: (doc.byEmail && typeof doc.byEmail === 'object') ? doc.byEmail : {},
+        byUid: (doc.byUid && typeof doc.byUid === 'object') ? doc.byUid : {}
+      };
+      ACCOUNT_LOCK_CACHE.set(cacheKey, { data, expMs: Date.now() + ACCOUNT_LOCK_TTL_MS });
+      return data;
+    } catch {
+      return { byEmail: {}, byUid: {} };
+    } finally {
+      if (!bypassCache) ACCOUNT_LOCK_INFLIGHT.delete(cacheKey);
+    }
+  })();
+  if (!bypassCache) ACCOUNT_LOCK_INFLIGHT.set(cacheKey, loader);
+  return loader;
+}
+
+/**
+ * 2-Tier Edge Account Lock Guard (v6.8.4 Item #10):
+ *   - bypassCache: true  -> 0ms immediate check (Ops Workspace, Auth/Refresh, 6 backdoor APIs)
+ *   - bypassCache: false -> 2000ms isolate RAM cache + inflight coalescing (catalog-edge 2,000 CTV scale)
+ *   - Enforces both hard lock (`locked === true`) and post-unlock relogin (`iatSec < minIatSec`)
+ */
+export async function assertNotLoginLockedEdge(
+  env,
+  { email = '', uid = '', iatSec = 0, dataEnv = 'pilot', bypassCache = false } = {},
+  fetcher = fetch
+) {
+  const emailLower = String(email || '').trim().toLowerCase();
+  const uidClean = String(uid || '').trim();
+  if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+    return { locked: false, skipped: true };
+  }
+  if (!emailLower && (!uidClean || uidClean.startsWith('ctv_code_'))) {
+    return { locked: false, skipped: true };
+  }
+  const reg = await fetchAccountLockRegistry(env, dataEnv, bypassCache, fetcher);
+  const entry = (emailLower && reg.byEmail?.[emailLower])
+    || (uidClean && reg.byUid?.[uidClean])
+    || null;
+  if (!entry || typeof entry !== 'object') {
+    return { locked: false };
+  }
+  if (entry.locked === true) {
+    return {
+      locked: true,
+      error: 'ACCOUNT_LOGIN_LOCKED',
+      reason: String(entry.reason || 'Tài khoản đã bị Quản trị khóa đăng nhập. Vui lòng liên hệ Quản trị viên.'),
+      staffId: String(entry.staffId || ''),
+      clearCookieHeader: buildSessionCookieHeader('', { clear: true })
+    };
+  }
+  const minIatSec = Number(entry.minIatSec || 0);
+  const tokenIat = Number(iatSec || 0);
+  if (minIatSec > 0 && tokenIat > 0 && tokenIat < minIatSec) {
+    return {
+      locked: true,
+      error: 'ACCOUNT_LOGIN_LOCKED',
+      reason: 'Phiên đăng nhập cũ đã hết hiệu lực sau khi mở khóa tài khoản. Vui lòng đăng nhập lại.',
+      staffId: String(entry.staffId || ''),
+      clearCookieHeader: buildSessionCookieHeader('', { clear: true })
+    };
+  }
+  return { locked: false };
+}
+
+export async function verifyFirebaseIdTokenAndLockEdge(
+  idToken,
+  env,
+  { bypassCache = true, dataEnv = 'pilot' } = {},
+  fetcher = fetch
+) {
+  const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+  const verified = await verifyFirebaseIdTokenEdge(idToken, projectId, fetcher);
+  if (!verified) return { ok: false, status: 401, error: 'AUTH_REQUIRED', verified: null };
+  const lock = await assertNotLoginLockedEdge(
+    env,
+    { email: verified.email, uid: verified.uid, iatSec: verified.iat, dataEnv, bypassCache },
+    fetcher
+  );
+  if (lock.locked) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'ACCOUNT_LOGIN_LOCKED',
+      reason: lock.reason,
+      clearCookieHeader: lock.clearCookieHeader,
+      verified
+    };
+  }
+  return { ok: true, status: 200, verified };
 }
 
 async function fetchGoogleJwks(fetcher = fetch) {
@@ -676,6 +878,7 @@ export async function verifyFirebaseIdTokenEdge(idToken, projectId = 'timestrave
     return {
       uid: payload.sub,
       email: String(payload.email || '').toLowerCase(),
+      iat: Number(payload.iat || 0),
       role: String(payload.role || 'ctv'),
       isSuperAdmin: payload.isSuperAdmin === true || String(payload.email || '').toLowerCase() === 'book.timestravel@gmail.com',
       isAdmin: payload.isAdmin === true,
@@ -780,6 +983,22 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
               )
             );
             if (!bearerConflictsCookie) {
+              const lockCheck = await assertNotLoginLockedEdge(
+                env,
+                { email: String(sess.email || '').toLowerCase(), uid: sess.uid, iatSec: Number(sess.iat || 0), bypassCache: false },
+                fetcher
+              );
+              if (lockCheck.locked) {
+                return {
+                  ok: false,
+                  status: 403,
+                  error: 'ACCOUNT_LOGIN_LOCKED',
+                  reason: lockCheck.reason,
+                  clearCookieHeader: lockCheck.clearCookieHeader,
+                  uid: sess.uid,
+                  email: String(sess.email || '').toLowerCase()
+                };
+              }
               return {
                 ok: true,
                 mode: 'cookie',
@@ -832,6 +1051,22 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
             email: verified.email
           };
         }
+      }
+      const bearerLock = await assertNotLoginLockedEdge(
+        env,
+        { email: verified.email, uid: verified.uid, iatSec: verified.iat, bypassCache: false },
+        fetcher
+      );
+      if (bearerLock.locked) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'ACCOUNT_LOGIN_LOCKED',
+          reason: bearerLock.reason,
+          clearCookieHeader: bearerLock.clearCookieHeader,
+          uid: verified.uid,
+          email: verified.email
+        };
       }
       return {
         ok: true,

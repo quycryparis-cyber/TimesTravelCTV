@@ -4250,11 +4250,26 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
 .tt-drp-day.is-end{background:#133C31;color:#FFFFFF;font-weight:750}
 .tt-drp-footer{
   display:flex;
+  align-items:center;
   justify-content:flex-end;
+  gap:.5rem;
   margin-top:.55rem;
   padding-top:.45rem;
   border-top:1px solid #E2E8F0;
 }
+.tt-drp-clear{
+  padding:.34rem .78rem;
+  border-radius:8px;
+  border:1px solid #FCA5A5;
+  background:#FFF5F5;
+  color:#991B1B;
+  font:inherit;
+  font-size:.8rem;
+  font-weight:700;
+  cursor:pointer;
+  white-space:nowrap;
+}
+.tt-drp-clear:hover{background:#FEE2E2;border-color:#EF4444}
 .tt-drp-cancel{
   padding:.34rem .78rem;
   border-radius:8px;
@@ -4265,6 +4280,18 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
   font-size:.8rem;
   font-weight:700;
   cursor:pointer;
+  white-space:nowrap;
+}
+.tt-locked-banner{
+  margin:.6rem 0;
+  padding:.68rem .85rem;
+  border-radius:10px;
+  background:#FEF2F2;
+  border:1.5px solid #FCA5A5;
+  color:#991B1B;
+  font-size:.86rem;
+  font-weight:700;
+  line-height:1.4;
 }
 
 /* Mục 9: Unified CurrencyMarkupInput (.tt-cmi) */
@@ -4860,6 +4887,44 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
     overflow-wrap:anywhere;
     word-break:break-word;
     white-space:normal;
+  }
+  .tt-drp-footer{
+    justify-content:space-between;
+    gap:.45rem;
+    flex-wrap:nowrap;
+  }
+  .tt-drp-clear,
+  .tt-drp-cancel{
+    padding:.36rem .72rem;
+    font-size:.8rem;
+  }
+  .tt-qb-pax-row{
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    gap:6px;
+    align-items:end;
+  }
+  .tt-qb-pax-row .tt-qb-field-v68 > span{
+    font-size:.78rem;
+    white-space:nowrap;
+  }
+  .tt-qb-pax-row input[type="number"]{
+    width:100%;
+    min-width:0;
+    box-sizing:border-box;
+    padding:.42rem .48rem;
+  }
+  .tt-qb-actions-v68 [data-tt-switch-to-combo="1"]{
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    text-align:center;
+    padding:.46rem .5rem;
+    font-size:.82rem;
+    line-height:1.25;
+    white-space:normal;
+    overflow:visible;
+    text-overflow:clip;
+    box-sizing:border-box;
   }
 }
 

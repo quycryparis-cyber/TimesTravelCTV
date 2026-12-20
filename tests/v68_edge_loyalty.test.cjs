@@ -393,8 +393,8 @@ test('INV-1: Multi-Staff (>=6) x Multi-CTV (>=6) auth matrix, times160120 instan
   platform.setDoc('portal_admins/sales10@timestravel.vn', { email: 'sales10@timestravel.vn', name: 'Nguyễn Minh Thắng', staffRole: 'sales', active: true });
   // Ngô Thị Minh has no email/staffCode -> verifying deriveStaffCodeFromEmail('') === ''
   assert.equal(edgeAuth.deriveStaffCodeFromEmail(''), '');
-  assert.equal(edgeAuth.deriveStaffCodeFromEmail('book.timestravel@gmail.com'), 'BOOKTIME');
-  assert.equal(edgeAuth.deriveLegacyStaffCode7FromEmail('book.timestravel@gmail.com'), 'BOOKTIM');
+  assert.equal(edgeAuth.deriveStaffCodeFromEmail('book.timestravel@gmail.com'), 'BOOKTIM');
+  assert.equal(edgeAuth.deriveLegacyStaffCode8FromEmail('book.timestravel@gmail.com'), 'BOOKTIME');
 
   // CTV 1: times160120 in mixed cases unlocks immediately (uid: ctv_code_quick, group: quick, isQuickCode: true)
   for (const variant of ['times160120', 'TIMes160120', 'tiMEs160120']) {
@@ -455,12 +455,12 @@ test('INV-1: Multi-Staff (>=6) x Multi-CTV (>=6) auth matrix, times160120 instan
     return { sendStatus: sendRes.status, sendJson, verStatus: verRes.status, verJson };
   }
 
-  // CTV 3: Mixed-case valid staffCode 'sAles08' + 2-char 'op' + 3-char 'CEO' + legacy 'BOOKTIM' -> APPROVED + canonical 'BOOKTIME' + rewards + sales_act
+  // CTV 3: Mixed-case valid staffCode 'sAles08' + legacy short 'op' -> 'NGOCBIC' + 'CEO' -> 'PHAMHUY' + 'BOOKTIME' -> 'BOOKTIM'
   const validStaffCases = [
     { uid: 'ctv_u_sales08', email: 'ctv.sales08@example.com', phone: '0911000001', code: 'sAles08', expectedCode: 'SALES08', expectedSales: 'sales08@timestravel.vn' },
-    { uid: 'ctv_u_op', email: 'ctv.op@example.com', phone: '0911000002', code: 'op', expectedCode: 'OP', expectedSales: 'op@timestravel.vn' },
-    { uid: 'ctv_u_ceo', email: 'ctv.ceo@example.com', phone: '0911000003', code: 'CEO', expectedCode: 'CEO', expectedSales: 'ceo@timestravel.vn' },
-    { uid: 'ctv_u_booktim', email: 'ctv.booktim@example.com', phone: '0911000004', code: 'BOOKTIM', expectedCode: 'BOOKTIME', expectedSales: 'book.timestravel@gmail.com' }
+    { uid: 'ctv_u_op', email: 'ctv.op@example.com', phone: '0911000002', code: 'op', expectedCode: 'NGOCBIC', expectedSales: 'op@timestravel.vn' },
+    { uid: 'ctv_u_ceo', email: 'ctv.ceo@example.com', phone: '0911000003', code: 'CEO', expectedCode: 'PHAMHUY', expectedSales: 'ceo@timestravel.vn' },
+    { uid: 'ctv_u_booktim', email: 'ctv.booktim@example.com', phone: '0911000004', code: 'BOOKTIME', expectedCode: 'BOOKTIM', expectedSales: 'book.timestravel@gmail.com' }
   ];
 
   for (const tc of validStaffCases) {
@@ -899,7 +899,7 @@ test('INV-3 & INV-4: CTVAdmin Roleplay isolation (0 Set-Cookie, excluded from re
   assert.equal(rpJson.uid, 'ctv_roleplay_admin');
   assert.equal(rpJson.email, 'ctvadmin@timestravel.vn');
   assert.equal(rpJson.isTestCtvAdmin, true);
-  assert.equal(rpJson.staffCode, 'BOOKTIME');
+  assert.equal(rpJson.staffCode, 'BOOKTIM');
   assert.ok(rpJson.customToken && rpJson.rpNonce);
   assert.ok(platform.idpUsers.has('ctv_roleplay_admin'), 'IdentityToolkit real user must be upserted');
 

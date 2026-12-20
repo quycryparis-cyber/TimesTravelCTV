@@ -11,6 +11,7 @@
  */
 import {
   verifyFirebaseIdTokenEdge,
+  assertNotLoginLockedEdge,
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
   toFirestoreValue,
@@ -207,6 +208,18 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'AUTH_REQUIRED' }, 401);
   }
   const emailLower = String(verified.email).trim().toLowerCase();
+  const lockCheck = await assertNotLoginLockedEdge(
+    env,
+    { email: emailLower, uid: verified.uid, iatSec: verified.iat, bypassCache: true },
+    fetcher
+  );
+  if (lockCheck.locked) {
+    return jsonResponse(
+      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
+      403,
+      { 'Set-Cookie': lockCheck.clearCookieHeader }
+    );
+  }
 
   if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
     return jsonResponse({ ok: false, error: 'EDGE_SA_NOT_CONFIGURED' }, 503);

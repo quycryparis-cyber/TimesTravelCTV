@@ -11,6 +11,7 @@ import {
   verifyHmacToken,
   parseCtvCodesConfig,
   mintFirebaseCustomToken,
+  assertNotLoginLockedEdge,
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
   buildSessionCookieHeader,
@@ -54,6 +55,24 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'EPOCH_REVOKED' }, 401, {
       'Set-Cookie': buildSessionCookieHeader('', { clear: true })
     });
+  }
+
+  const lockCheck = await assertNotLoginLockedEdge(
+    env,
+    {
+      email: String(session.email || '').toLowerCase(),
+      uid: session.uid,
+      iatSec: Number(session.iat || 0),
+      bypassCache: true
+    },
+    fetcher
+  );
+  if (lockCheck.locked) {
+    return jsonResponse(
+      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
+      403,
+      { 'Set-Cookie': lockCheck.clearCookieHeader }
+    );
   }
 
   // For personal CTV sessions (not group short-codes), re-verify Firestore approval status if SA + fetcher are configured

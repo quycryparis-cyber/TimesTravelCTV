@@ -67,10 +67,10 @@ test('v6.8 Wave 0 [1/9]: edgeAuth revokes MAIHAIDANG, enables TIMES160120 quick 
   assert.equal(await isForbiddenTargetSheetId(hash), true);
   assert.equal(await isForbiddenTargetSheetId('1SafeInternalCtvSheetId9876543210'), false);
 
-  // Staff code derivation & validation (v6.8.3: 8-char primary + 7-char legacy)
-  assert.equal(deriveStaffCodeFromEmail('op@timestravel.vn'), 'OP');
-  assert.equal(deriveStaffCodeFromEmail('ceo@timestravel.vn'), 'CEO');
-  assert.equal(deriveStaffCodeFromEmail('book.timestravel@gmail.com'), 'BOOKTIME');
+  // Staff code derivation & validation (v6.8.4 The 13: exact 7-char canonical + hidden 8-char legacy alias, no auto-pad)
+  assert.equal(deriveStaffCodeFromEmail('op@timestravel.vn'), 'NGOCBIC');
+  assert.equal(deriveStaffCodeFromEmail('ceo@timestravel.vn'), 'PHAMHUY');
+  assert.equal(deriveStaffCodeFromEmail('book.timestravel@gmail.com'), 'BOOKTIM');
   assert.equal(deriveLegacyStaffCode7FromEmail('book.timestravel@gmail.com'), 'BOOKTIM');
   assert.equal(deriveStaffCodeFromEmail('sales08@timestravel.vn'), 'SALES08');
   assert.equal(deriveStaffCodeFromEmail('a@timestravel.vn'), '');

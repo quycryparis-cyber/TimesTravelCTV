@@ -141,7 +141,7 @@ test('v6.8.3 [2/5] Mobile Menu: Separate sibling group "Khu làm việc & Tạo 
   assert.ok(p4.includes("$('tt-drawer-ops-quick-mobile-btn').hidden=!showOpsBtns"), 'syncAdminNavButtons must sync #tt-drawer-ops-quick-mobile-btn hidden');
   assert.ok(p4.includes("$('tt-drawer-ops-work-mobile-btn').hidden=!showOpsBtns"), 'syncAdminNavButtons must sync #tt-drawer-ops-work-mobile-btn hidden');
   assert.ok(p4.includes("$('tt-drawer-ops-quick-mobile-btn').onclick=()=>openLazyOpsWorkspace('quick-order')"), 'Mobile quick-order button must open quick-order');
-  assert.ok(p4.includes("$('tt-drawer-ops-work-mobile-btn').onclick=()=>openLazyOpsWorkspace('orders')"), 'Mobile orders button must open orders');
+  assert.ok(p4.includes("$('tt-drawer-ops-work-mobile-btn').onclick=()=>openLazyOpsWorkspace('dashboard')"), 'Mobile ops workspace button must open dashboard by default (The 13 #2)');
 });
 
 test('v6.8.3 [3/5] Card 12 Item 01: Mobile Notification Popover full-width fixed without left clipping & dynamic top positioning', () => {

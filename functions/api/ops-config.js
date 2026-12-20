@@ -13,12 +13,20 @@ import {
   OPS_COLLECTIONS,
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
+  OPS_ORDER_TYPES,
   cleanOpsDocId,
   encodeOrderIndexEntry,
+  getVnDateParts,
   hashOrderCode,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
-import { evaluateGoLive7Gates } from '../_lib/opsFinanceSchema.js';
+import {
+  OPEX_GROUPS,
+  OPEX_GROUP_LABELS,
+  VOUCHER_SCOPES,
+  VOUCHER_TYPES,
+  evaluateGoLive7Gates
+} from '../_lib/opsFinanceSchema.js';
 import {
   SUPER_ADMIN_EMAIL,
   resolveOpsActor,
@@ -27,6 +35,7 @@ import {
   fsListCollection,
   fsDocName,
   runFirestoreTransaction,
+  syncOrderAndIndexInTx,
   appendOpsAuditInTx
 } from '../_lib/opsFirestore.js';
 
@@ -861,6 +870,343 @@ async function handlePromotePilotToLive(env, saToken, actor, body, fetcher, cors
   }, 200, corsHeaders);
 }
 
+async function handleSeedPilotV684Demo(env, saToken, actor, fetcher, corsHeaders) {
+  const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher);
+  if (sysCfg.activeDataEnv !== 'pilot') {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'PILOT_ONLY_ACTION',
+        message: 'Chi cho phep khoi tao du lieu mau v6.8.4 khi moi truong dang la Pilot.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  if (!actor.isSuperAdmin && !actor.isManager && !actor.isAccountant) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FORBIDDEN',
+        message: 'Chi SuperAdmin, Quan ly hoac Ke toan moi duoc tao du lieu mau Pilot.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const vn = getVnDateParts();
+  const ym = vn.ym;
+  const commitDocId = 'pilot_KS0001';
+  const kpiDocId = `pilot_${ym}`;
+  const orderCode = `TIMESBK9901${vn.yy}`;
+  const itemId = 'item_pilot_demo_missing_net_1';
+
+  const opexSpecs = [
+    {
+      voucherNo: 'PC_PILOT_OPEX_SALARY',
+      opexGroup: OPEX_GROUPS.SALARY,
+      amount: 45000000,
+      note: 'Chi phí lương & phụ cấp tháng hiện tại (Pilot Demo)'
+    },
+    {
+      voucherNo: 'PC_PILOT_OPEX_OFFICE',
+      opexGroup: OPEX_GROUPS.OFFICE,
+      amount: 18000000,
+      note: 'Thuê văn phòng & điện nước tháng hiện tại (Pilot Demo)'
+    },
+    {
+      voucherNo: 'PC_PILOT_OPEX_MARKETING',
+      opexGroup: OPEX_GROUPS.MARKETING,
+      amount: 12000000,
+      note: 'Chạy quảng cáo & truyền thông tháng hiện tại (Pilot Demo)'
+    },
+    {
+      voucherNo: 'PC_PILOT_OPEX_OTHER',
+      opexGroup: OPEX_GROUPS.OTHER,
+      amount: 6500000,
+      note: 'Chi phí vận hành & phần mềm khác (Pilot Demo)'
+    }
+  ];
+
+  const dummyStaffSpecs = [
+    {
+      staffId: 'NV901',
+      fullName: 'Nguyễn Minh Thử (Pilot)',
+      role: 'sales',
+      branch: 'Đà Nẵng',
+      branchCode: 'VPĐN',
+      email: 'nv901.sales@pilot.timestravel.test',
+      referralCode: 'NV901SA'
+    },
+    {
+      staffId: 'NV902',
+      fullName: 'Trần Thu Thảo (Pilot)',
+      role: 'ops_operator',
+      branch: 'Phú Thọ',
+      branchCode: 'VPPT',
+      email: 'nv902.ops@pilot.timestravel.test',
+      referralCode: 'NV902OP'
+    },
+    {
+      staffId: 'NV903',
+      fullName: 'Lê Hoàng Nam (Pilot)',
+      role: 'ops_manager',
+      branch: 'Hà Nội',
+      branchCode: 'VPHN',
+      email: 'nv903.mgr@pilot.timestravel.test',
+      referralCode: 'NV903MG'
+    }
+  ];
+
+  const seeded = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const existingNames = [
+      fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, commitDocId),
+      fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, kpiDocId),
+      fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode),
+      fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, itemId),
+      ...opexSpecs.map((o) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, o.voucherNo)),
+      ...dummyStaffSpecs.map((s) => fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, s.staffId))
+    ];
+    const snapMap = await tx.batchGet(existingNames);
+
+    // 1. Hotel Commit contract + 1 LOCK batch in ops_supplier_commits
+    const prevCommit = snapMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, commitDocId))?.data || null;
+    tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, commitDocId, {
+      commitId: commitDocId,
+      supplierCode: 'KS0001',
+      supplierName: 'Shilla Monogram Đà Nẵng',
+      dataEnv: 'pilot',
+      hasCommitContract: true,
+      totalCommitQuota: 120,
+      unit: 'phòng',
+      contractTitle: 'Hợp đồng Commit Pilot Demo — Shilla Monogram Đà Nẵng',
+      approvalStatus: 'approved',
+      approvedBy: actor.email,
+      approvedAt: prevCommit?.approvedAt || nowIso,
+      lockBatches: [
+        {
+          lockId: 'LOCK_PILOT_DEMO_01',
+          codeRef: 'LOCKSHILLA01',
+          supplierCodeRef: 'LOCKSHILLA01',
+          roomName: 'Superior Garden View',
+          rooms: 10,
+          checkIn: `${ym}-15`,
+          checkOut: `${ym}-18`,
+          status: 'active',
+          confirmed: true,
+          note: 'Lô phòng LOCK mẫu nghiệm thu v6.8.4 (Pilot)'
+        }
+      ],
+      isDemoSeed: true,
+      createdAt: prevCommit?.createdAt || nowIso,
+      createdBy: prevCommit?.createdBy || actor.email,
+      updatedAt: nowIso,
+      updatedBy: actor.email
+    });
+
+    // 2. Current-month KPI targets in ops_kpi_targets
+    const prevKpi = snapMap.get(fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, kpiDocId))?.data || null;
+    tx.set(OPS_COLLECTIONS.KPI_TARGETS, kpiDocId, {
+      targetId: kpiDocId,
+      dataEnv: 'pilot',
+      periodYm: ym,
+      ym,
+      companyRevenueTarget: 1500000000,
+      companyProfitTarget: 240000000,
+      companyOrdersTarget: 120,
+      byBranch: {
+        'VPĐN': { revenueTarget: 600000000, profitTarget: 96000000, ordersTarget: 48 },
+        VPPT: { revenueTarget: 350000000, profitTarget: 56000000, ordersTarget: 28 },
+        VPHN: { revenueTarget: 400000000, profitTarget: 64000000, ordersTarget: 32 },
+        ONLINE: { revenueTarget: 150000000, profitTarget: 24000000, ordersTarget: 12 }
+      },
+      isDemoSeed: true,
+      createdAt: prevKpi?.createdAt || nowIso,
+      createdBy: prevKpi?.createdBy || actor.email,
+      updatedAt: nowIso,
+      updatedBy: actor.email
+    });
+
+    // 3. 4 sample OpEx PC vouchers (strictly voucherScope='operating_expense' & orderCode='')
+    for (const spec of opexSpecs) {
+      const prevV = snapMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, spec.voucherNo))?.data || null;
+      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, spec.voucherNo, {
+        voucherNo: spec.voucherNo,
+        voucherType: VOUCHER_TYPES.PAYMENT,
+        voucherScope: VOUCHER_SCOPES.OPERATING_EXPENSE,
+        opexGroup: spec.opexGroup,
+        category: OPEX_GROUP_LABELS[spec.opexGroup] || 'Chi phí vận hành',
+        orderCode: '',
+        amount: spec.amount,
+        voucherDate: vn.isoDate,
+        periodYm: ym,
+        paymentMethod: 'bank_transfer',
+        payerOrReceiver: 'Quỹ vận hành Times Travel (Pilot)',
+        branch: 'Đà Nẵng',
+        branchCode: 'VPĐN',
+        note: spec.note,
+        status: 'active',
+        dataEnv: 'pilot',
+        isDemoSeed: true,
+        createdAt: prevV?.createdAt || nowIso,
+        createdBy: prevV?.createdBy || actor.email,
+        updatedAt: nowIso,
+        updatedBy: actor.email
+      });
+    }
+
+    // 4. 3 dummy staff profiles (isPilotDummy: true, @pilot.timestravel.test)
+    for (const st of dummyStaffSpecs) {
+      const prevS = snapMap.get(fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, st.staffId))?.data || null;
+      tx.set(OPS_COLLECTIONS.STAFF_PROFILES, st.staffId, {
+        ...(prevS || {}),
+        staffId: st.staffId,
+        dataEnv: 'pilot',
+        fullName: st.fullName,
+        role: st.role,
+        staffRole: st.role,
+        branch: st.branch,
+        office: st.branch,
+        branchCode: st.branchCode,
+        email: st.email,
+        linkedEmails: [st.email],
+        linkedUids: Array.isArray(prevS?.linkedUids) ? prevS.linkedUids : [],
+        referralCode: st.referralCode,
+        status: 'active',
+        emailVerified: true,
+        isSharedMailbox: false,
+        isPilotDummy: true,
+        isDemoSeed: true,
+        createdAt: prevS?.createdAt || nowIso,
+        createdBy: prevS?.createdBy || actor.email,
+        updatedAt: nowIso,
+        updatedBy: actor.email
+      });
+    }
+
+    // 5. 1 sample missing-NET Pilot order for testing Lan Anh's 1-click commission approval
+    const prevOrderSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode));
+    const prevOrder = prevOrderSnap?.exists ? (prevOrderSnap.data || {}) : null;
+    const prevItem = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, itemId))?.data || null;
+
+    tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, {
+      itemId,
+      orderCode,
+      dataEnv: 'pilot',
+      serviceType: 'hotel',
+      supplierCode: 'KS0001',
+      supplierName: 'Shilla Monogram Đà Nẵng',
+      title: 'Shilla Monogram Đà Nẵng',
+      checkIn: `${ym}-20`,
+      checkOut: `${ym}-22`,
+      nights: 2,
+      roomsCount: 2,
+      totalRooms: 2,
+      totalRoomNights: 4,
+      adults: 4,
+      children: 0,
+      infants: 0,
+      roomSummary: 'Superior Garden View (2 phòng)',
+      roomLines: [
+        {
+          label: 'Superior Garden View',
+          roomName: 'Superior Garden View',
+          qty: 2,
+          nights: 2,
+          unitNet: null,
+          netStatus: 'missing',
+          lineTotal: null
+        }
+      ],
+      surcharges: [],
+      itemNetTotal: 0,
+      netMissingCount: 1,
+      missingLines: ['Shilla Monogram Đà Nẵng · Superior Garden View'],
+      supplierCodeRef: 'SHILLA-DEMO-01',
+      itemStatus: OPS_ITEM_STATUSES.CONFIRMED,
+      isDemoSeed: true,
+      createdAt: prevItem?.createdAt || nowIso,
+      updatedAt: nowIso
+    });
+
+    const demoOrder = {
+      ...(prevOrder || {}),
+      orderCode,
+      orderType: OPS_ORDER_TYPES.BOOKING,
+      dataEnv: 'pilot',
+      status: OPS_ITEM_STATUSES.CONFIRMED,
+      guestRepName: 'Khách Demo Thiếu NET (Pilot)',
+      guestPhone: '0905000901',
+      ctvName: 'CTV Pilot Demo',
+      salesEmail: 'nv901.sales@pilot.timestravel.test',
+      salesName: 'Nguyễn Minh Thử (Pilot)',
+      salesStaffId: 'NV901',
+      branch: 'Đà Nẵng',
+      branchCode: 'VPĐN',
+      primaryServiceName: 'Shilla Monogram Đà Nẵng',
+      primarySupplierCodeRef: 'SHILLA-DEMO-01',
+      itemIds: [itemId],
+      itemCount: 1,
+      checkIn: `${ym}-20`,
+      checkOut: `${ym}-22`,
+      totalRooms: 2,
+      totalRoomNights: 4,
+      totalReceivable: 18500000,
+      actualReceived: 18500000,
+      remainingReceivable: 0,
+      totalNet: 0,
+      totalPayable: 0,
+      actualPaid: 0,
+      netMissingCount: 1,
+      hasCompleteNet: false,
+      orderProfit: null,
+      isLocked: false,
+      commissionStatus: 'pending',
+      loyaltySyncState: 'NONE',
+      isDemoSeed: true,
+      createdAt: prevOrder?.createdAt || nowIso,
+      createdBy: prevOrder?.createdBy || actor.email,
+      updatedAt: nowIso,
+      updatedBy: actor.email
+    };
+
+    await syncOrderAndIndexInTx(tx, env, demoOrder, { isNew: !prevOrder });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'seed_pilot_v684_demo',
+      entityType: 'system_config',
+      entityId: 'pilot_v684_demo',
+      dataEnv: 'pilot',
+      detail: {
+        commitDocId,
+        kpiDocId,
+        opexVoucherNos: opexSpecs.map((o) => o.voucherNo),
+        dummyStaffIds: dummyStaffSpecs.map((s) => s.staffId),
+        missingNetOrderCode: orderCode
+      }
+    });
+
+    return {
+      commitDocId,
+      kpiDocId,
+      opexVoucherNos: opexSpecs.map((o) => o.voucherNo),
+      dummyStaffIds: dummyStaffSpecs.map((s) => s.staffId),
+      missingNetOrderCode: orderCode
+    };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: 'pilot',
+    idempotent: true,
+    seeded
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -879,7 +1225,10 @@ export async function onRequestPost(context) {
 
   const auth = await resolveOpsActor(request, env, fetcher);
   if (!auth.ok) {
-    return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+    const errHeaders = auth.clearCookieHeader
+      ? { ...corsHeaders, 'Set-Cookie': auth.clearCookieHeader }
+      : corsHeaders;
+    return jsonResponse({ ok: false, error: auth.error, message: auth.message || auth.error }, auth.status, errHeaders);
   }
 
   const action = String(body?.action || '').trim().toLowerCase();
@@ -901,6 +1250,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'promote_pilot_to_live') {
       return await handlePromotePilotToLive(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'seed_pilot_v684_demo') {
+      return await handleSeedPilotV684Demo(env, auth.saToken, auth.actor, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

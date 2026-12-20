@@ -1,11 +1,9 @@
 /**
- * Times Travel CTV v6.8.1 — OpsSuppliersView (src/views/ops/OpsSuppliersView.js)
- * Manages the 328+ Supplier Directory (ops_suppliers + ops_facilities) & Ambiguous Sync Queue:
- *  - Deterministic facilityId-based seeding ("Khoi tao / Dong bo 328 co so") without duplicate codes
- *  - Pre-sheet supplier creation ("+ Tao NCC moi") for Product / Admin roles
- *  - Email verification management (verified email auto-fills; missing email stays blank on order)
- *  - Ambiguous Sync Queue manual resolution (never auto-merges by name)
- *  - 0 Emoji Unicode, 0 external CDN, strictly follows OPS_UI_CONTRACT_VER = '1.0'
+ * Times Travel CTV v6.8.4 — OpsSuppliersView (src/views/ops/OpsSuppliersView.js)
+ * Manages the 328+ Supplier Directory (Scheme C KS/XE/VE/MB/LT/KHAC), Pilot 3-Col Email Importer,
+ * Mobile 1-Line Header + Overflow Menu + 3 KPI Badges, and Hotel Commit/LOCK 3-Tier Tracking.
+ *  - 0 Emoji / 0 Dingbat / 0 external CDN, inline SVG icons only
+ *  - Strictly follows OPS_UI_CONTRACT_VER
  */
 
 import { OPS_UI_CONTRACT_VER } from '../../utils/OpsClient.js';
@@ -29,6 +27,12 @@ const SERVICE_TYPE_MAP = Object.freeze(
   }, {})
 );
 
+const COMMIT_UNIT_LABELS = Object.freeze({
+  room: 'Phòng',
+  villa: 'Villa',
+  voucher: 'Voucher'
+});
+
 const VERIFY_FILTERS = Object.freeze([
   { value: 'all', label: 'Tất cả trạng thái email' },
   { value: 'verified', label: 'Đã xác minh email' },
@@ -38,6 +42,19 @@ const VERIFY_FILTERS = Object.freeze([
 
 const PAGE_SIZE = 50;
 const SEED_CHUNK_SIZE = 100;
+
+function ensureCommitStylesheet(doc) {
+  const head = doc?.head || doc?.getElementsByTagName?.('head')?.[0];
+  if (!head) return;
+  if (head.querySelector('link[data-tt-ops-css="ops-suppliers-commit"]') || head.querySelector('link[href="./assets/ops-suppliers-commit.css"]')) {
+    return;
+  }
+  const link = doc.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = './assets/ops-suppliers-commit.css';
+  link.setAttribute('data-tt-ops-css', 'ops-suppliers-commit');
+  head.appendChild(link);
+}
 
 function el(doc, tag, className = '', text = '') {
   const node = doc.createElement(tag);
@@ -54,6 +71,12 @@ function normalizeFold(str) {
     .replace(/Đ/g, 'D')
     .toLowerCase()
     .trim();
+}
+
+function formatShortDateVi(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || '').trim());
+  if (!m) return String(iso || '');
+  return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
 function createSvgIcon(doc, kind) {
@@ -73,13 +96,20 @@ function createSvgIcon(doc, kind) {
     p.setAttribute('d', d);
     svg.appendChild(p);
   };
+  const addCircle = (cx, cy, r, fill = 'none') => {
+    const c = doc.createElementNS(ns, 'circle');
+    c.setAttribute('cx', String(cx));
+    c.setAttribute('cy', String(cy));
+    c.setAttribute('r', String(r));
+    if (fill !== 'none') {
+      c.setAttribute('fill', fill);
+      c.setAttribute('stroke', 'none');
+    }
+    svg.appendChild(c);
+  };
 
   if (kind === 'search') {
-    const c = doc.createElementNS(ns, 'circle');
-    c.setAttribute('cx', '9');
-    c.setAttribute('cy', '9');
-    c.setAttribute('r', '5.5');
-    svg.appendChild(c);
+    addCircle(9, 9, 5.5);
     addPath('M13.5 13.5L17 17');
   } else if (kind === 'refresh') {
     addPath('M16.5 10a6.5 6.5 0 1 1-1.9-4.6L16.5 7M16.5 3.5V7H13');
@@ -92,6 +122,20 @@ function createSvgIcon(doc, kind) {
     addPath('M16 12.5A6 6 0 0 1 5.5 14.8L4 13.2M4 16v-2.8h2.8');
   } else if (kind === 'check') {
     addPath('M4.5 10.5l3.5 3.5L15.5 6.5');
+  } else if (kind === 'dots') {
+    addCircle(4.5, 10, 1.5, 'currentColor');
+    addCircle(10, 10, 1.5, 'currentColor');
+    addCircle(15.5, 10, 1.5, 'currentColor');
+  } else if (kind === 'mail') {
+    addPath('M3.5 5.5h13v9h-13z');
+    addPath('M3.5 6l6.5 5 6.5-5');
+  } else if (kind === 'tag') {
+    addPath('M3.5 10.2V4.5h5.7l7.3 7.3-5.7 5.7-7.3-7.3z');
+    addCircle(7, 7.5, 1, 'currentColor');
+  } else if (kind === 'calendar') {
+    addPath('M4 5.5h12v11H4zM7 3.5v3M13 3.5v3M4 9h12');
+  } else if (kind === 'chevron') {
+    addPath('M7.5 5.5L12.5 10l-5 4.5');
   }
   return svg;
 }
@@ -147,6 +191,7 @@ function mapCatalogHotelToFacility(h = {}) {
 
 function detectCatalogHotels(ctx, params) {
   const candidates = [
+    globalThis?.window?.CATALOG?.hotels,
     globalThis.__ttPortalCatalogHotels,
     ctx?.catalogHotels,
     params?.hotels
@@ -179,6 +224,30 @@ function canManageSuppliers(actor = {}) {
   );
 }
 
+function parsePilot3ColText(rawText) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const rows = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let cols;
+    if (trimmed.includes('\t')) cols = trimmed.split('\t');
+    else if (trimmed.includes('|')) cols = trimmed.split('|');
+    else if (trimmed.includes(';')) cols = trimmed.split(';');
+    else cols = trimmed.split(',');
+    const clean = cols.map((c) => c.trim().replace(/^["']|["']$/g, '').trim());
+    const code = clean[0] || '';
+    const name = clean.length >= 3 ? (clean[1] || '') : '';
+    const email = clean.length >= 3 ? (clean[2] || '') : (clean[1] || '');
+    const codeFold = normalizeFold(code);
+    if ((codeFold === 'ma ncc' || codeFold === 'mancc' || codeFold === 'suppliercode') && normalizeFold(email).includes('email')) {
+      continue;
+    }
+    rows.push({ supplierCode: code, name, bookingEmail: email });
+  }
+  return rows;
+}
+
 export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   if (!hostEl) return { destroy() {} };
 
@@ -188,6 +257,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   }
 
   const doc = ctx.doc || hostEl.ownerDocument || document;
+  ensureCommitStylesheet(doc);
   const actor = ctx?.bootstrap?.actor || ctx?.actor || {};
   const client = ctx?.client || null;
   const canEdit = canManageSuppliers(actor);
@@ -197,11 +267,18 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     q: String(params?.q || ''),
     serviceType: String(params?.serviceType || 'all'),
     verifyFilter: String(params?.verifyFilter || 'all'),
-    page: 1
+    page: 1,
+    menuOpen: false
   };
 
   let suppliers = [];
   let ambiguousQueue = [];
+  let serverStats = {
+    totalFacilities: 0,
+    codedCount: 0,
+    missingBookingEmailCount: 0,
+    legacyCodeCount: 0
+  };
   let isLoading = true;
   let errorMsg = '';
   let destroyed = false;
@@ -218,17 +295,31 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     activeModal = null;
   };
 
+  const closeOverflowMenu = () => {
+    state.menuOpen = false;
+    overflowMenu.hidden = true;
+    overflowBtn.setAttribute('aria-expanded', 'false');
+  };
+
   const handleKeyDown = (e) => {
-    if (e.key === 'Escape' && activeModal) {
-      closeModal();
+    if (e.key === 'Escape') {
+      if (state.menuOpen) closeOverflowMenu();
+      else if (activeModal) closeModal();
+    }
+  };
+  const handleOutsideClick = (e) => {
+    if (state.menuOpen && !menuWrap.contains(e.target)) {
+      closeOverflowMenu();
     }
   };
   doc.addEventListener('keydown', handleKeyDown);
+  doc.addEventListener('click', handleOutsideClick);
 
   const cleanup = () => {
     destroyed = true;
     closeModal();
     doc.removeEventListener('keydown', handleKeyDown);
+    doc.removeEventListener('click', handleOutsideClick);
   };
   hostEl.__ttSuppliersCleanup = cleanup;
 
@@ -238,51 +329,86 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   root.setAttribute('data-ops-contract', OPS_SUPPLIERS_CONTRACT_VER);
   hostEl.appendChild(root);
 
-  // Header
-  const head = el(doc, 'header', 'tt-ol-head');
-  const headMain = el(doc, 'div', 'tt-ol-head-main');
-  headMain.appendChild(el(doc, 'p', 'tt-ol-eyebrow', 'TIMES TRAVEL / KHU LÀM VIỆC'));
-  headMain.appendChild(el(doc, 'h1', 'tt-ol-title', 'Danh mục Nhà cung cấp'));
-  headMain.appendChild(
-    el(
-      doc,
-      'p',
-      'tt-ol-subtitle',
-      canEdit
-        ? 'Quản lý mã NCC định danh theo ID cơ sở · Phòng Sản phẩm / Quản trị'
-        : 'Tra cứu mã NCC và email đặt phòng đã xác minh (chỉ đọc)'
-    )
-  );
-  head.appendChild(headMain);
+  // Clean 1-line Mobile & Desktop Header (Issue #5 — zero wrapped tagline/description text)
+  const head = el(doc, 'header', 'tt-sup-head-v2');
+  const headLeft = el(doc, 'div', 'tt-sup-head-left');
+  headLeft.appendChild(el(doc, 'p', 'tt-sup-eyebrow-desktop', 'TIMES TRAVEL / KHU LÀM VIỆC'));
+  headLeft.appendChild(el(doc, 'h1', 'tt-sup-title-single', 'Nhà cung cấp'));
+  head.appendChild(headLeft);
 
-  const headActions = el(doc, 'div', 'tt-ol-head-actions');
-  const refreshBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm');
-  refreshBtn.type = 'button';
-  refreshBtn.appendChild(createSvgIcon(doc, 'refresh'));
-  refreshBtn.appendChild(doc.createTextNode('Tải lại'));
-  refreshBtn.addEventListener('click', () => loadSuppliers());
-  headActions.appendChild(refreshBtn);
+  const headActions = el(doc, 'div', 'tt-sup-head-actions-v2');
 
   if (canEdit) {
-    const seedBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
-    seedBtn.type = 'button';
-    seedBtn.appendChild(createSvgIcon(doc, 'sync'));
-    seedBtn.appendChild(doc.createTextNode('Khởi tạo / Đồng bộ 328 cơ sở'));
-    seedBtn.addEventListener('click', () => openSeedModal());
-    headActions.appendChild(seedBtn);
-
-    const createBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm');
+    const createBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-sup-add-btn');
     createBtn.type = 'button';
+    createBtn.setAttribute('data-sup-action', 'create');
     createBtn.appendChild(createSvgIcon(doc, 'plus'));
-    createBtn.appendChild(doc.createTextNode('Tạo NCC mới'));
-    createBtn.addEventListener('click', () => openSupplierModal(null));
+    createBtn.appendChild(doc.createTextNode('Thêm NCC'));
+    createBtn.addEventListener('click', () => {
+      closeOverflowMenu();
+      openSupplierModal(null);
+    });
     headActions.appendChild(createBtn);
   }
+
+  // Overflow '...' action menu cleanly separated from '+ Thêm NCC'
+  const menuWrap = el(doc, 'div', 'tt-sup-menu-wrap');
+  const overflowBtn = el(doc, 'button', 'tt-sup-overflow-btn');
+  overflowBtn.type = 'button';
+  overflowBtn.setAttribute('aria-label', 'Thao tác khác');
+  overflowBtn.setAttribute('aria-haspopup', 'menu');
+  overflowBtn.setAttribute('aria-expanded', 'false');
+  overflowBtn.setAttribute('data-sup-action', 'more-menu');
+  overflowBtn.appendChild(createSvgIcon(doc, 'dots'));
+
+  const overflowMenu = el(doc, 'div', 'tt-sup-menu-popover');
+  overflowMenu.setAttribute('role', 'menu');
+  overflowMenu.hidden = true;
+
+  overflowBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.menuOpen = !state.menuOpen;
+    overflowMenu.hidden = !state.menuOpen;
+    overflowBtn.setAttribute('aria-expanded', state.menuOpen ? 'true' : 'false');
+  });
+
+  menuWrap.append(overflowBtn, overflowMenu);
+  headActions.appendChild(menuWrap);
   head.appendChild(headActions);
   root.appendChild(head);
 
-  // KPIs slot
-  const kpiSlot = el(doc, 'div', 'tt-sup-kpis');
+  function renderOverflowMenu() {
+    overflowMenu.innerHTML = '';
+
+    const addMenuItem = (iconKind, label, onClick, badgeCount = 0) => {
+      const btn = el(doc, 'button', 'tt-sup-menu-item');
+      btn.type = 'button';
+      btn.setAttribute('role', 'menuitem');
+      const left = el(doc, 'span', 'tt-sup-menu-item-left');
+      left.appendChild(createSvgIcon(doc, iconKind));
+      left.appendChild(doc.createTextNode(label));
+      btn.appendChild(left);
+      if (badgeCount > 0) {
+        btn.appendChild(el(doc, 'span', 'tt-sup-menu-pill', String(badgeCount)));
+      }
+      btn.addEventListener('click', () => {
+        closeOverflowMenu();
+        onClick();
+      });
+      overflowMenu.appendChild(btn);
+    };
+
+    addMenuItem('refresh', 'Tải lại danh mục', () => loadSuppliers());
+
+    if (canEdit) {
+      addMenuItem('mail', 'Nhập Email NCC Pilot (3 cột)', () => openPilotEmailImportModal());
+      addMenuItem('tag', 'Chuẩn hóa mã NCC (KS..KHAC)', () => openMigrateCodesModal(), serverStats.legacyCodeCount);
+      addMenuItem('sync', 'Khởi tạo / Đồng bộ 328 cơ sở', () => openSeedModal());
+    }
+  }
+
+  // 3 Summary KPI badges slot (Tổng cơ sở | Đã có mã | Thiếu email đặt phòng riêng)
+  const kpiSlot = el(doc, 'div', 'tt-sup-kpis tt-sup-kpis-3');
   root.appendChild(kpiSlot);
 
   // Surface
@@ -318,6 +444,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       if (qFold) {
         const hay = normalizeFold([
           sup.supplierCode,
+          sup.legacySupplierCode,
           sup.name,
           sup.facilityId,
           sup.location,
@@ -332,10 +459,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
   function renderKpis() {
     kpiSlot.innerHTML = '';
-    const total = suppliers.length;
-    const verified = suppliers.filter((s) => s.emailVerified && s.bookingEmail).length;
-    const missingEmail = suppliers.filter((s) => !s.bookingEmail).length;
-    const ambCount = ambiguousQueue.length;
+    const totalFacilities = serverStats.totalFacilities || suppliers.length;
+    const codedCount = serverStats.codedCount || suppliers.filter((s) => Boolean(s.supplierCode)).length;
+    const missingBookingEmailCount = serverStats.missingBookingEmailCount ?? suppliers.filter((s) => !s.bookingEmail).length;
 
     const addKpi = (label, value, extraCls = '', onClick = null) => {
       const box = el(doc, onClick ? 'button' : 'div', `tt-sup-kpi ${extraCls}${onClick ? ' is-clickable' : ''}`);
@@ -348,26 +474,23 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       kpiSlot.appendChild(box);
     };
 
-    addKpi('Tổng nhà cung cấp', total, '', () => {
+    addKpi('Tổng cơ sở', totalFacilities, '', () => {
+      state.mode = 'directory';
+      state.verifyFilter = 'all';
+      state.serviceType = 'all';
+      state.page = 1;
+      renderAll();
+    });
+    addKpi('Đã có mã', codedCount, 'is-green', () => {
       state.mode = 'directory';
       state.verifyFilter = 'all';
       state.page = 1;
       renderAll();
     });
-    addKpi('Đã xác minh email', verified, 'is-green', () => {
-      state.mode = 'directory';
-      state.verifyFilter = 'verified';
-      state.page = 1;
-      renderAll();
-    });
-    addKpi('Chưa có email', missingEmail, 'is-amber', () => {
+    addKpi('Thiếu email đặt phòng riêng', missingBookingEmailCount, 'is-amber', () => {
       state.mode = 'directory';
       state.verifyFilter = 'no_email';
       state.page = 1;
-      renderAll();
-    });
-    addKpi('Khớp mơ hồ chờ xử lý', ambCount, ambCount > 0 ? 'is-brand' : '', () => {
-      state.mode = 'ambiguous';
       renderAll();
     });
   }
@@ -385,7 +508,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
     const btnAmb = el(doc, 'button', `tt-sup-mode-btn${state.mode === 'ambiguous' ? ' is-active' : ''}`);
     btnAmb.type = 'button';
-    btnAmb.appendChild(doc.createTextNode('Hàng đợi khớp mơ hồ'));
+    btnAmb.appendChild(doc.createTextNode('Khớp mơ hồ'));
     btnAmb.appendChild(el(doc, 'span', 'tt-sup-queue-badge', String(ambiguousQueue.length)));
     btnAmb.addEventListener('click', () => {
       state.mode = 'ambiguous';
@@ -408,7 +531,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     const sInput = doc.createElement('input');
     sInput.type = 'search';
     sInput.className = 'tt-ol-search-input';
-    sInput.placeholder = 'Tìm mã NCC, tên cơ sở, ID cơ sở, địa điểm, email...';
+    sInput.placeholder = 'Tìm mã NCC (KS0001...), tên cơ sở, ID, địa điểm, email...';
     sInput.setAttribute('aria-label', 'Tìm kiếm nhà cung cấp');
     sInput.value = state.q;
     sInput.addEventListener('input', () => {
@@ -508,7 +631,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         doc,
         'div',
         'tt-ol-meta-count',
-        `Hiển thị ${pageRows.length} / ${filtered.length} nhà cung cấp`
+        `Hiển thị ${pageRows.length} / ${filtered.length} cơ sở`
       )
     );
     metaRow.appendChild(
@@ -516,7 +639,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         doc,
         'div',
         'tt-ol-meta-hint',
-        'Email đã xác minh sẽ tự điền khi tạo đơn; chưa có email để trống cho Sales nhập riêng từng đơn.'
+        'Nhấn tên cơ sở hoặc "Số đêm / Chi tiết" để xem lịch sử đêm phòng & quỹ Commit/LOCK.'
       )
     );
 
@@ -529,7 +652,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           'div',
           '',
           canEdit
-            ? 'Bạn có thể nhấn "Khởi tạo / Đồng bộ 328 cơ sở" hoặc "+ Tạo NCC mới" ngay phía trên.'
+            ? 'Bạn có thể nhấn "+ Thêm NCC" hoặc mở menu "..." để khởi tạo / nhập email.'
             : 'Thử thay đổi từ khóa tìm kiếm hoặc bộ lọc loại dịch vụ.'
         )
       );
@@ -554,7 +677,13 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       cHead.appendChild(el(doc, 'span', 'tt-sup-svc-pill', SERVICE_TYPE_MAP[sup.serviceType] || 'Khác'));
       card.appendChild(cHead);
 
-      card.appendChild(el(doc, 'h2', 'tt-sup-card-name', sup.name || 'Chưa có tên'));
+      const nameH = el(doc, 'h2', 'tt-sup-card-name');
+      const nameBtn = el(doc, 'button', 'tt-sup-name-btn', sup.name || 'Chưa có tên');
+      nameBtn.type = 'button';
+      nameBtn.addEventListener('click', () => openSupplierDetailModal(sup));
+      nameH.appendChild(nameBtn);
+      card.appendChild(nameH);
+
       if (sup.location) {
         card.appendChild(el(doc, 'div', 'tt-sup-card-loc', sup.location));
       }
@@ -562,31 +691,30 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       if (sup.bookingEmail) {
         card.appendChild(el(doc, 'div', 'tt-sup-email', sup.bookingEmail));
       } else {
-        card.appendChild(el(doc, 'div', 'tt-sup-email-empty', 'Chưa có email — Sales tự nhập cho từng đơn'));
+        card.appendChild(el(doc, 'div', 'tt-sup-email-empty', 'Chưa có email đặt phòng riêng'));
       }
 
       const cFoot = el(doc, 'div', 'tt-sup-card-foot');
       cFoot.appendChild(el(doc, 'span', `tt-ol-badge ${ver.cls}`, ver.label));
 
+      const actWrap = el(doc, 'div', 'tt-ol-head-actions');
+      const detailBtn = el(
+        doc,
+        'button',
+        'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+        sup.serviceType === 'hotel' ? 'Số đêm & Commit' : 'Chi tiết'
+      );
+      detailBtn.type = 'button';
+      detailBtn.addEventListener('click', () => openSupplierDetailModal(sup));
+      actWrap.appendChild(detailBtn);
+
       if (canEdit) {
-        const actWrap = el(doc, 'div', 'tt-ol-head-actions');
-        if (sup.bookingEmail) {
-          const vBtn = el(
-            doc,
-            'button',
-            `tt-ol-btn tt-ol-btn-sm${sup.emailVerified ? '' : ' tt-ol-btn-soft'}`,
-            sup.emailVerified ? 'Bỏ xác minh' : 'Xác minh email'
-          );
-          vBtn.type = 'button';
-          vBtn.addEventListener('click', () => quickToggleVerify(sup));
-          actWrap.appendChild(vBtn);
-        }
         const editBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Sửa');
         editBtn.type = 'button';
         editBtn.addEventListener('click', () => openSupplierModal(sup));
         actWrap.appendChild(editBtn);
-        cFoot.appendChild(actWrap);
       }
+      cFoot.appendChild(actWrap);
 
       card.appendChild(cFoot);
       cardsWrap.appendChild(card);
@@ -600,8 +728,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
     const thead = doc.createElement('thead');
     const hr = doc.createElement('tr');
-    const headers = ['Mã NCC', 'Tên cơ sở / NCC', 'Loại dịch vụ', 'Email nhận booking', 'Trạng thái xác minh'];
-    if (canEdit) headers.push('Thao tác');
+    const headers = ['Mã NCC', 'Tên cơ sở / NCC', 'Loại dịch vụ', 'Email nhận booking', 'Trạng thái', 'Thao tác'];
     for (const h of headers) {
       const th = el(doc, 'th', '', h);
       th.scope = 'col';
@@ -624,7 +751,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       tr.appendChild(tdCode);
 
       const tdName = doc.createElement('td');
-      tdName.appendChild(el(doc, 'div', 'tt-ol-num-strong', sup.name || 'Chưa có tên'));
+      const nameWrap = el(doc, 'div', 'tt-ol-num-strong');
+      const nameBtn = el(doc, 'button', 'tt-sup-name-btn', sup.name || 'Chưa có tên');
+      nameBtn.type = 'button';
+      nameBtn.addEventListener('click', () => openSupplierDetailModal(sup));
+      nameWrap.appendChild(nameBtn);
+      tdName.appendChild(nameWrap);
       if (sup.location) {
         tdName.appendChild(el(doc, 'div', 'tt-ol-td-staff-branch', sup.location));
       }
@@ -646,14 +778,24 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       tdVer.appendChild(el(doc, 'span', `tt-ol-badge ${ver.cls}`, ver.label));
       tr.appendChild(tdVer);
 
+      const tdAct = doc.createElement('td');
+      const actWrap = el(doc, 'div', 'tt-ol-head-actions');
+      const detailBtn = el(
+        doc,
+        'button',
+        'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+        sup.serviceType === 'hotel' ? 'Theo dõi số đêm' : 'Chi tiết'
+      );
+      detailBtn.type = 'button';
+      detailBtn.addEventListener('click', () => openSupplierDetailModal(sup));
+      actWrap.appendChild(detailBtn);
+
       if (canEdit) {
-        const tdAct = doc.createElement('td');
-        const actWrap = el(doc, 'div', 'tt-ol-head-actions');
         if (sup.bookingEmail) {
           const vBtn = el(
             doc,
             'button',
-            `tt-ol-btn tt-ol-btn-sm${sup.emailVerified ? '' : ' tt-ol-btn-soft'}`,
+            'tt-ol-btn tt-ol-btn-sm',
             sup.emailVerified ? 'Bỏ xác minh' : 'Xác minh'
           );
           vBtn.type = 'button';
@@ -664,9 +806,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         editBtn.type = 'button';
         editBtn.addEventListener('click', () => openSupplierModal(sup));
         actWrap.appendChild(editBtn);
-        tdAct.appendChild(actWrap);
-        tr.appendChild(tdAct);
       }
+      tdAct.appendChild(actWrap);
+      tr.appendChild(tdAct);
 
       tbody.appendChild(tr);
     }
@@ -747,7 +889,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       const details = [
         entry.facilityId ? `ID nguồn: ${entry.facilityId}` : 'Thiếu ID cơ sở',
         entry.location || ''
-      ].filter(Boolean).join(' \u00b7 ');
+      ].filter(Boolean).join(' · ');
       left.appendChild(el(doc, 'div', 'tt-sup-card-loc', details));
       top.appendChild(left);
       top.appendChild(el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Cần đối chiếu'));
@@ -766,7 +908,6 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         emptyOpt.textContent = '-- Chọn mã NCC đích để nối --';
         sel.appendChild(emptyOpt);
 
-        // Suggested candidates first if present
         const addedCodes = new Set();
         for (const cand of entry.candidates) {
           const code = String(cand?.supplierCode || cand || '').trim().toUpperCase();
@@ -775,7 +916,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           const match = suppliers.find((s) => s.supplierCode === code);
           const o = doc.createElement('option');
           o.value = code;
-          o.textContent = `[Gợi ý] ${code} \u2014 ${match?.name || cand?.name || code}${match?.location ? ` (${match.location})` : ''}`;
+          o.textContent = `[Gợi ý] ${code} — ${match?.name || cand?.name || code}${match?.location ? ` (${match.location})` : ''}`;
           sel.appendChild(o);
         }
 
@@ -783,7 +924,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           if (addedCodes.has(sup.supplierCode)) continue;
           const o = doc.createElement('option');
           o.value = sup.supplierCode;
-          o.textContent = `${sup.supplierCode} \u2014 ${sup.name}${sup.location ? ` (${sup.location})` : ''}`;
+          o.textContent = `${sup.supplierCode} — ${sup.name}${sup.location ? ` (${sup.location})` : ''}`;
           sel.appendChild(o);
         }
         controls.appendChild(sel);
@@ -827,6 +968,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   }
 
   function renderAll() {
+    renderOverflowMenu();
     renderKpis();
     renderModeBar();
     renderDirectoryFilters();
@@ -837,14 +979,14 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
   }
 
-  function buildModalShell(titleText) {
+  function buildModalShell(titleText, { wide = false } = {}) {
     closeModal();
     const backdrop = el(doc, 'div', 'tt-ol-modal-backdrop');
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) closeModal();
     });
 
-    const modal = el(doc, 'div', 'tt-ol-modal');
+    const modal = el(doc, 'div', `tt-ol-modal${wide ? ' is-wide' : ''}`);
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', titleText);
@@ -870,6 +1012,796 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     return { backdrop, modal, mBody, mFoot };
   }
 
+  /* ==================== HOTEL DETAIL + COMMIT & LOCK 3-TIER PANEL (ISSUE #6) ==================== */
+
+  function openSupplierDetailModal(sup) {
+    const { mBody, mFoot } = buildModalShell(`${sup.supplierCode} · ${sup.name || 'Chi tiết NCC'}`, { wide: true });
+
+    // Top metadata card
+    const metaBox = el(doc, 'div', 'tt-sup-detail-meta');
+    const ver = getVerificationStatus(sup);
+    const metaItems = [
+      ['Mã NCC', sup.supplierCode],
+      ['Loại dịch vụ', SERVICE_TYPE_MAP[sup.serviceType] || 'Khác'],
+      ['Địa điểm', sup.location || 'Chưa cập nhật'],
+      ['ID cơ sở', sup.facilityId || 'Chưa gắn ID'],
+      ['Email đặt phòng', sup.bookingEmail || 'Chưa có email riêng'],
+      ['Trạng thái email', ver.label]
+    ];
+    for (const [k, v] of metaItems) {
+      const cell = el(doc, 'div', 'tt-sup-detail-meta-item');
+      cell.appendChild(el(doc, 'span', 'tt-sup-detail-meta-k', k));
+      cell.appendChild(el(doc, 'span', 'tt-sup-detail-meta-v', v));
+      metaBox.appendChild(cell);
+    }
+    mBody.appendChild(metaBox);
+
+    // Hotel Night Tracking & Commit / LOCK Section
+    if (sup.serviceType === 'hotel') {
+      const commitSection = el(doc, 'section', 'tt-commit-section');
+      commitSection.setAttribute('data-commit-board', sup.supplierCode);
+      mBody.appendChild(commitSection);
+
+      let yearFilter = '';
+      let selectedMonth = '';
+      let editorOpen = false;
+      let boardData = null;
+
+      async function loadCommitBoard() {
+        commitSection.innerHTML = '';
+        commitSection.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Đang tải bảng Theo dõi số đêm & Quỹ Commit/LOCK...'));
+        try {
+          if (!client || typeof client.getSupplierCommitBoard !== 'function') {
+            throw new Error('OpsClient chưa hỗ trợ getSupplierCommitBoard.');
+          }
+          const res = await client.getSupplierCommitBoard(sup.supplierCode, yearFilter ? { yearFilter } : {});
+          if (destroyed || !activeModal) return;
+          boardData = res;
+          renderCommitBoard();
+        } catch (err) {
+          if (destroyed || !activeModal) return;
+          commitSection.innerHTML = '';
+          const errBox = el(doc, 'div', 'tt-ol-state-box is-error');
+          errBox.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Không thể tải dữ liệu Theo dõi số đêm'));
+          errBox.appendChild(el(doc, 'div', '', err?.message || 'Lỗi kết nối máy chủ.'));
+          commitSection.appendChild(errBox);
+        }
+      }
+
+      function renderCommitBoard() {
+        commitSection.innerHTML = '';
+        const contract = boardData?.contract || {};
+        const rec = boardData?.reconciliation || {};
+        const hasCommit = rec.hasCommitContract === true;
+        const unitLabel = COMMIT_UNIT_LABELS[contract.unit] || rec.unit || 'Phòng';
+
+        // Header + Year Filter + Edit Toggle
+        const headBar = el(doc, 'div', 'tt-commit-head');
+        const titleGrp = el(doc, 'div', 'tt-commit-title-group');
+        titleGrp.appendChild(createSvgIcon(doc, 'calendar'));
+        titleGrp.appendChild(el(doc, 'h3', 'tt-commit-title', 'Theo dõi số đêm & Quỹ Commit / LOCK'));
+        if (hasCommit) {
+          const apStatus = String(contract.approvalStatus || 'approved');
+          const badgeCls = apStatus === 'approved' ? 'st-confirmed' : (apStatus === 'rejected' ? 'st-cancelled' : 'st-waiting_supplier');
+          const badgeTxt = apStatus === 'approved' ? 'Đã duyệt Commit' : (apStatus === 'rejected' ? 'Từ chối thay đổi' : 'Chờ Founder duyệt');
+          titleGrp.appendChild(el(doc, 'span', `tt-ol-badge ${badgeCls}`, badgeTxt));
+        }
+        headBar.appendChild(titleGrp);
+
+        const controls = el(doc, 'div', 'tt-commit-controls');
+        const yearSel = doc.createElement('select');
+        yearSel.className = 'tt-commit-year-sel';
+        yearSel.setAttribute('aria-label', 'Lọc theo năm');
+        const curYear = new Date().getFullYear();
+        const yearOpts = [
+          { value: '', label: 'Tất cả năm' },
+          { value: String(curYear - 1), label: `Năm ${curYear - 1}` },
+          { value: String(curYear), label: `Năm ${curYear}` },
+          { value: String(curYear + 1), label: `Năm ${curYear + 1}` }
+        ];
+        for (const yo of yearOpts) {
+          const o = doc.createElement('option');
+          o.value = yo.value;
+          o.textContent = yo.label;
+          if (yearFilter === yo.value) o.selected = true;
+          yearSel.appendChild(o);
+        }
+        yearSel.addEventListener('change', () => {
+          yearFilter = yearSel.value;
+          selectedMonth = '';
+          loadCommitBoard();
+        });
+        controls.appendChild(yearSel);
+
+        if (boardData?.canEditCommit) {
+          const toggleEdBtn = el(
+            doc,
+            'button',
+            'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+            editorOpen ? 'Ẩn cấu hình Commit/LOCK' : 'Cấu hình Commit / LOCK'
+          );
+          toggleEdBtn.type = 'button';
+          toggleEdBtn.addEventListener('click', () => {
+            editorOpen = !editorOpen;
+            renderCommitBoard();
+          });
+          controls.appendChild(toggleEdBtn);
+        }
+
+        headBar.appendChild(controls);
+        commitSection.appendChild(headBar);
+
+        // Founder / Authorized Delegate Approval Bar
+        if (hasCommit && boardData?.canApproveCommit && contract.approvalStatus === 'pending_approval') {
+          const apBar = el(doc, 'div', 'tt-commit-approve-bar');
+          apBar.appendChild(
+            el(
+              doc,
+              'span',
+              '',
+              `Quỹ Commit (${rec.totalCommitQuota} ${unitLabel}) đang chờ Founder / người ủy quyền duyệt.`
+            )
+          );
+          const apActs = el(doc, 'div', 'tt-commit-approve-actions');
+          const approveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Duyệt quỹ Commit');
+          approveBtn.type = 'button';
+          approveBtn.setAttribute('data-commit-action', 'approve');
+          approveBtn.addEventListener('click', async () => {
+            approveBtn.disabled = true;
+            try {
+              await client.approveSupplierCommit(sup.supplierCode, { decision: 'approve' });
+              toast(`Đã duyệt quỹ Commit cho ${sup.supplierCode}.`, 'success');
+              await loadCommitBoard();
+            } catch (err) {
+              toast(err?.message || 'Không thể duyệt quỹ Commit.', 'error');
+              approveBtn.disabled = false;
+            }
+          });
+          const rejectBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Từ chối');
+          rejectBtn.type = 'button';
+          rejectBtn.addEventListener('click', async () => {
+            rejectBtn.disabled = true;
+            try {
+              await client.approveSupplierCommit(sup.supplierCode, { decision: 'reject' });
+              toast(`Đã từ chối thay đổi Commit của ${sup.supplierCode}.`, 'info');
+              await loadCommitBoard();
+            } catch (err) {
+              toast(err?.message || 'Không thể cập nhật trạng thái duyệt.', 'error');
+              rejectBtn.disabled = false;
+            }
+          });
+          apActs.append(approveBtn, rejectBtn);
+          apBar.appendChild(apActs);
+          commitSection.appendChild(apBar);
+        }
+
+        // Separate KPI Counters
+        const kpiGrid = el(doc, 'div', 'tt-commit-kpis');
+        const addMetric = (label, value, subText = '', cls = '', metricKey = '') => {
+          const box = el(doc, 'div', `tt-commit-kpi ${cls}`.trim());
+          if (metricKey) box.setAttribute('data-commit-metric', metricKey);
+          box.appendChild(el(doc, 'div', 'tt-commit-kpi-lbl', label));
+          box.appendChild(el(doc, 'div', 'tt-commit-kpi-val', String(value)));
+          if (subText) box.appendChild(el(doc, 'div', 'tt-commit-kpi-sub', subText));
+          kpiGrid.appendChild(box);
+        };
+
+        addMetric('Đơn đã có CODE', rec.confirmedOrdersCount || 0, 'Đã xác nhận với KS', 'is-green', 'confirmedOrders');
+        addMetric(
+          'Chờ xác nhận',
+          rec.pendingOrdersCount || 0,
+          `${rec.pendingConfirmationNights || 0} đêm chưa có CODE`,
+          'is-amber',
+          'pendingOrders'
+        );
+        addMetric(
+          'Sản lượng đêm thực bán',
+          rec.actualSoldNights || 0,
+          'Không cộng LOCK chưa bán',
+          '',
+          'actualSoldNights'
+        );
+
+        // STRICT RULE: ONLY render Commit deduction & Remaining Commit when hasCommitContract === true
+        // Non-Commit hotels NEVER show "Còn lại: 0"!
+        if (hasCommit) {
+          addMetric(
+            'Đêm đã trừ Commit',
+            rec.commitDeductedNights || 0,
+            `Hạn mức: ${rec.totalCommitQuota || 0} ${unitLabel}`,
+            'is-brand',
+            'commitDeductedNights'
+          );
+          addMetric(
+            'Đêm còn lại',
+            rec.remainingCommitNights ?? 0,
+            contract.validFrom || contract.validTo
+              ? `Hiệu lực: ${formatShortDateVi(contract.validFrom) || '...'} – ${formatShortDateVi(contract.validTo) || '...'}`
+              : `Đơn vị: ${unitLabel}`,
+            'is-brand',
+            'remainingCommitNights'
+          );
+        }
+        commitSection.appendChild(kpiGrid);
+
+        if (hasCommit) {
+          const lockStrip = el(doc, 'div', 'tt-commit-lock-strip');
+          const addLockCell = (k, v) => {
+            const c = el(doc, 'div', 'tt-commit-lock-item');
+            c.appendChild(el(doc, 'div', 'tt-commit-lock-k', k));
+            c.appendChild(el(doc, 'div', 'tt-commit-lock-v', `${v} đêm`));
+            lockStrip.appendChild(c);
+          };
+          addLockCell('LOCK đã giữ', rec.lockReservedNights || 0);
+          addLockCell('Đã bán từ LOCK', rec.soldFromLockNights || 0);
+          addLockCell('LOCK chưa bán', rec.lockUnsoldNights || 0);
+          commitSection.appendChild(lockStrip);
+        } else {
+          commitSection.appendChild(
+            el(
+              doc,
+              'div',
+              'tt-commit-info-banner',
+              'Khách sạn không ký hợp đồng Commit — hệ thống chỉ theo dõi số đêm phòng thực bán và đơn chờ xác nhận.'
+            )
+          );
+        }
+
+        // Contract & LOCK Batches Editor (Product / Manager / Admin)
+        if (editorOpen && boardData?.canEditCommit) {
+          commitSection.appendChild(buildCommitEditor(contract));
+        }
+
+        // Monthly Table + Inline Order Drill-down
+        const months = Array.isArray(rec.months) ? rec.months : [];
+        if (months.length === 0) {
+          const emptyM = el(doc, 'div', 'tt-ol-state-box');
+          emptyM.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Chưa phát sinh đêm phòng nào'));
+          emptyM.appendChild(el(doc, 'div', '', 'Khi có đơn khách sạn thuộc cơ sở này, hệ thống sẽ tự tách đêm theo từng tháng lưu trú.'));
+          commitSection.appendChild(emptyM);
+          return;
+        }
+
+        const mWrap = el(doc, 'div', 'tt-commit-month-wrap');
+        const mTable = el(doc, 'table', 'tt-commit-month-table');
+        const mHead = doc.createElement('thead');
+        const mHr = doc.createElement('tr');
+        const mCols = hasCommit
+          ? ['Tháng', 'Đơn có CODE', 'Chờ XN', 'Đêm thực bán', 'Trừ Commit', 'LOCK (Giữ / Bán / Chưa bán)']
+          : ['Tháng', 'Đơn có CODE', 'Chờ XN', 'Đêm thực bán', 'Đêm chờ XN'];
+        for (const c of mCols) mHr.appendChild(el(doc, 'th', '', c));
+        mHead.appendChild(mHr);
+        mTable.appendChild(mHead);
+
+        const mBodyEl = doc.createElement('tbody');
+        for (const ym of months) {
+          const mRec = rec.byMonth?.[ym] || {};
+          const tr = doc.createElement('tr');
+          tr.className = `tt-commit-month-row${selectedMonth === ym ? ' is-selected' : ''}`;
+          tr.setAttribute('data-commit-month', ym);
+          tr.addEventListener('click', () => {
+            selectedMonth = selectedMonth === ym ? '' : ym;
+            renderCommitBoard();
+          });
+
+          const tdYm = doc.createElement('td');
+          const ymBtn = el(doc, 'button', 'tt-commit-month-btn');
+          ymBtn.type = 'button';
+          ymBtn.appendChild(createSvgIcon(doc, 'chevron'));
+          ymBtn.appendChild(doc.createTextNode(ym));
+          tdYm.appendChild(ymBtn);
+          tr.appendChild(tdYm);
+
+          tr.appendChild(el(doc, 'td', '', String(mRec.confirmedOrdersCount || 0)));
+          tr.appendChild(el(doc, 'td', '', String(mRec.pendingOrdersCount || 0)));
+          tr.appendChild(el(doc, 'td', '', String(mRec.actualSoldNights || 0)));
+          if (hasCommit) {
+            tr.appendChild(el(doc, 'td', '', String(mRec.commitDeductedNights || 0)));
+            tr.appendChild(
+              el(
+                doc,
+                'td',
+                '',
+                `${mRec.lockReservedNights || 0} / ${mRec.soldFromLockNights || 0} / ${mRec.lockUnsoldNights || 0}`
+              )
+            );
+          } else {
+            tr.appendChild(el(doc, 'td', '', String(mRec.pendingConfirmationNights || 0)));
+          }
+          mBodyEl.appendChild(tr);
+        }
+        mTable.appendChild(mBodyEl);
+        mWrap.appendChild(mTable);
+        commitSection.appendChild(mWrap);
+
+        // Inline Month Drill-down Table: Mã đơn | Khách | Hạng phòng | Số phòng | Nhận-Trả | CODE
+        if (selectedMonth && rec.byMonth?.[selectedMonth]) {
+          const orders = Array.isArray(rec.byMonth[selectedMonth].orders) ? rec.byMonth[selectedMonth].orders : [];
+          const drillBox = el(doc, 'div', 'tt-commit-drilldown');
+          drillBox.setAttribute('data-commit-drilldown', selectedMonth);
+
+          const dHead = el(doc, 'div', 'tt-commit-drill-head');
+          dHead.appendChild(el(doc, 'span', '', `Chi tiết đơn lưu trú tháng ${selectedMonth} (${orders.length} dòng)`));
+          const closeDrill = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Thu gọn');
+          closeDrill.type = 'button';
+          closeDrill.addEventListener('click', () => {
+            selectedMonth = '';
+            renderCommitBoard();
+          });
+          dHead.appendChild(closeDrill);
+          drillBox.appendChild(dHead);
+
+          if (orders.length === 0) {
+            drillBox.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Tháng này chỉ có quỹ LOCK đã giữ, chưa phát sinh đơn khách lẻ.'));
+          } else {
+            const dWrap = el(doc, 'div', 'tt-commit-drill-wrap');
+            const dTable = el(doc, 'table', 'tt-commit-drill-table');
+            const dThead = doc.createElement('thead');
+            const dHr = doc.createElement('tr');
+            for (const h of ['Mã đơn', 'Khách', 'Hạng phòng', 'Số phòng', 'Nhận – Trả', 'CODE']) {
+              dHr.appendChild(el(doc, 'th', '', h));
+            }
+            dThead.appendChild(dHr);
+            dTable.appendChild(dThead);
+
+            const dTbody = doc.createElement('tbody');
+            for (const ord of orders) {
+              const otr = doc.createElement('tr');
+              const tdCode = doc.createElement('td');
+              if (ord.orderCode && typeof ctx.onOpenOrderDetail === 'function') {
+                const linkBtn = el(doc, 'button', 'tt-ol-code-link', ord.orderCode);
+                linkBtn.type = 'button';
+                linkBtn.addEventListener('click', () => {
+                  closeModal();
+                  ctx.onOpenOrderDetail(ord.orderCode);
+                });
+                tdCode.appendChild(linkBtn);
+              } else {
+                tdCode.textContent = ord.orderCode || '—';
+              }
+              otr.appendChild(tdCode);
+              otr.appendChild(el(doc, 'td', '', ord.guestRepName || '—'));
+              otr.appendChild(el(doc, 'td', '', ord.roomName || '—'));
+              otr.appendChild(el(doc, 'td', '', String(ord.rooms || 0)));
+              otr.appendChild(
+                el(doc, 'td', '', `${formatShortDateVi(ord.checkIn)} – ${formatShortDateVi(ord.checkOut)}`)
+              );
+              const tdRef = doc.createElement('td');
+              if (ord.supplierCodeRef) {
+                tdRef.appendChild(el(doc, 'span', 'tt-ol-badge st-confirmed', ord.supplierCodeRef));
+              } else {
+                tdRef.appendChild(el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Chờ CODE'));
+              }
+              otr.appendChild(tdRef);
+              dTbody.appendChild(otr);
+            }
+            dTable.appendChild(dTbody);
+            dWrap.appendChild(dTable);
+            drillBox.appendChild(dWrap);
+          }
+
+          commitSection.appendChild(drillBox);
+        }
+      }
+
+      function buildCommitEditor(contract) {
+        const box = el(doc, 'div', 'tt-commit-editor');
+
+        const hasRow = el(doc, 'label', 'tt-ol-checkbox-row');
+        const hasCb = doc.createElement('input');
+        hasCb.type = 'checkbox';
+        hasCb.checked = contract.hasCommitContract === true;
+        hasRow.append(hasCb, el(doc, 'span', '', 'Khách sạn có hợp đồng Commit / Quỹ phòng'));
+        box.appendChild(hasRow);
+
+        const grid = el(doc, 'div', 'tt-commit-editor-grid');
+
+        const mkEdField = (labelText, inputEl) => {
+          const f = el(doc, 'label', 'tt-ol-field');
+          f.appendChild(el(doc, 'span', 'tt-ol-label', labelText));
+          f.appendChild(inputEl);
+          grid.appendChild(f);
+        };
+
+        const quotaInp = doc.createElement('input');
+        quotaInp.type = 'number';
+        quotaInp.min = '0';
+        quotaInp.className = 'tt-ol-input';
+        quotaInp.value = String(contract.totalCommitQuota || 0);
+        mkEdField('Hạn mức Commit (tổng đêm)', quotaInp);
+
+        const unitSel = doc.createElement('select');
+        unitSel.className = 'tt-ol-select';
+        for (const [val, lbl] of Object.entries(COMMIT_UNIT_LABELS)) {
+          const o = doc.createElement('option');
+          o.value = val;
+          o.textContent = lbl;
+          if ((contract.unit || 'room') === val) o.selected = true;
+          unitSel.appendChild(o);
+        }
+        mkEdField('Đơn vị tính', unitSel);
+
+        const fromInp = doc.createElement('input');
+        fromInp.type = 'date';
+        fromInp.className = 'tt-ol-input';
+        fromInp.value = contract.validFrom || '';
+        mkEdField('Hiệu lực từ ngày', fromInp);
+
+        const toInp = doc.createElement('input');
+        toInp.type = 'date';
+        toInp.className = 'tt-ol-input';
+        toInp.value = contract.validTo || '';
+        mkEdField('Hiệu lực đến ngày', toInp);
+
+        box.appendChild(grid);
+
+        const noteField = el(doc, 'label', 'tt-ol-field');
+        noteField.appendChild(el(doc, 'span', 'tt-ol-label', 'Ghi chú điều khoản Commit'));
+        const noteInp = doc.createElement('input');
+        noteInp.type = 'text';
+        noteInp.className = 'tt-ol-input';
+        noteInp.value = contract.notes || '';
+        noteInp.placeholder = 'VD: Áp dụng mùa hè 2026, chốt công nợ cuối tháng';
+        noteField.appendChild(noteInp);
+        box.appendChild(noteField);
+
+        // LOCK batches editor
+        const batches = (Array.isArray(contract.lockBatches) ? contract.lockBatches : []).map((b) => ({ ...b }));
+        const lockHead = el(doc, 'div', 'tt-commit-head');
+        lockHead.appendChild(el(doc, 'span', 'tt-ol-label', 'Danh sách lô LOCK đã giữ (tự đối soát 3 tầng, không trừ trùng Commit)'));
+        const addLockBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', '+ Thêm lô LOCK');
+        addLockBtn.type = 'button';
+        lockHead.appendChild(addLockBtn);
+        box.appendChild(lockHead);
+
+        const lockListEl = el(doc, 'div', 'tt-lock-batch-list');
+        box.appendChild(lockListEl);
+
+        function renderLockBatchRows() {
+          lockListEl.innerHTML = '';
+          if (batches.length === 0) {
+            lockListEl.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Chưa có lô LOCK nào. Nhấn "+ Thêm lô LOCK" nếu đã giữ phòng trước.'));
+            return;
+          }
+          batches.forEach((b, idx) => {
+            const card = el(doc, 'div', 'tt-lock-batch-card');
+            const mkSmall = (lbl, inp) => {
+              const f = el(doc, 'label', 'tt-ol-field');
+              f.appendChild(el(doc, 'span', 'tt-ol-label', lbl));
+              f.appendChild(inp);
+              card.appendChild(f);
+            };
+
+            const codeI = doc.createElement('input');
+            codeI.type = 'text';
+            codeI.className = 'tt-ol-input';
+            codeI.placeholder = 'CODE LOCK';
+            codeI.value = b.codeRef || '';
+            codeI.addEventListener('input', () => { b.codeRef = codeI.value.trim().toUpperCase(); });
+            mkSmall('CODE LOCK', codeI);
+
+            const roomI = doc.createElement('input');
+            roomI.type = 'text';
+            roomI.className = 'tt-ol-input';
+            roomI.placeholder = 'Hạng phòng';
+            roomI.value = b.roomName || '';
+            roomI.addEventListener('input', () => { b.roomName = roomI.value; });
+            mkSmall('Hạng phòng', roomI);
+
+            const qtyI = doc.createElement('input');
+            qtyI.type = 'number';
+            qtyI.min = '1';
+            qtyI.className = 'tt-ol-input';
+            qtyI.value = String(b.rooms || 1);
+            qtyI.addEventListener('input', () => { b.rooms = Math.max(1, Math.floor(Number(qtyI.value) || 1)); });
+            mkSmall('Số phòng', qtyI);
+
+            const ciI = doc.createElement('input');
+            ciI.type = 'date';
+            ciI.className = 'tt-ol-input';
+            ciI.value = b.checkIn || '';
+            ciI.addEventListener('change', () => { b.checkIn = ciI.value; });
+            mkSmall('Nhận phòng', ciI);
+
+            const coI = doc.createElement('input');
+            coI.type = 'date';
+            coI.className = 'tt-ol-input';
+            coI.value = b.checkOut || '';
+            coI.addEventListener('change', () => { b.checkOut = coI.value; });
+            mkSmall('Trả phòng', coI);
+
+            const stSel = doc.createElement('select');
+            stSel.className = 'tt-ol-select';
+            for (const [sv, sl] of [['active', 'Đang giữ'], ['released', 'Đã nhả'], ['cancelled', 'Đã hủy']]) {
+              const o = doc.createElement('option');
+              o.value = sv;
+              o.textContent = sl;
+              if ((b.status || 'active') === sv) o.selected = true;
+              stSel.appendChild(o);
+            }
+            stSel.addEventListener('change', () => { b.status = stSel.value; });
+            mkSmall('Trạng thái', stSel);
+
+            const delBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Xóa');
+            delBtn.type = 'button';
+            delBtn.addEventListener('click', () => {
+              batches.splice(idx, 1);
+              renderLockBatchRows();
+            });
+            card.appendChild(delBtn);
+            lockListEl.appendChild(card);
+          });
+        }
+
+        addLockBtn.addEventListener('click', () => {
+          hasCb.checked = true;
+          batches.push({
+            lockId: `lock_${Date.now()}_${batches.length + 1}`,
+            codeRef: '',
+            roomName: '',
+            rooms: 1,
+            checkIn: '',
+            checkOut: '',
+            status: 'active',
+            confirmed: true
+          });
+          renderLockBatchRows();
+        });
+        renderLockBatchRows();
+
+        const saveEdBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Lưu hợp đồng & LOCK');
+        saveEdBtn.type = 'button';
+        saveEdBtn.addEventListener('click', async () => {
+          saveEdBtn.disabled = true;
+          try {
+            await client.upsertSupplierCommit(sup.supplierCode, {
+              hasCommitContract: hasCb.checked,
+              totalCommitQuota: Math.max(0, Math.round(Number(quotaInp.value) || 0)),
+              unit: unitSel.value,
+              validFrom: fromInp.value,
+              validTo: toInp.value,
+              notes: noteInp.value.trim(),
+              lockBatches: batches
+            });
+            toast(`Đã lưu cấu hình Commit/LOCK cho ${sup.supplierCode}.`, 'success');
+            editorOpen = false;
+            await loadCommitBoard();
+          } catch (err) {
+            toast(err?.message || 'Không thể lưu hợp đồng Commit.', 'error');
+            saveEdBtn.disabled = false;
+          }
+        });
+        box.appendChild(saveEdBtn);
+        return box;
+      }
+
+      loadCommitBoard();
+    } else if (sup.notes) {
+      mBody.appendChild(el(doc, 'div', 'tt-ol-note-box', `Ghi chú nội bộ: ${sup.notes}`));
+    }
+
+    if (canEdit) {
+      const editFromDetailBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Sửa hồ sơ NCC');
+      editFromDetailBtn.type = 'button';
+      editFromDetailBtn.addEventListener('click', () => openSupplierModal(sup));
+      mFoot.appendChild(editFromDetailBtn);
+    }
+
+    const doneBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Đóng');
+    doneBtn.type = 'button';
+    doneBtn.addEventListener('click', closeModal);
+    mFoot.appendChild(doneBtn);
+  }
+
+  /* ==================== PILOT 3-COL EMAIL IMPORT MODAL (ISSUE #3) ==================== */
+
+  function openPilotEmailImportModal() {
+    if (!canEdit) return;
+    const { mBody, mFoot } = buildModalShell('Nhập Email NCC Pilot (3 cột)', { wide: true });
+
+    mBody.appendChild(
+      el(
+        doc,
+        'div',
+        'tt-ol-note-box',
+        'Dán bảng 3 cột: Mã NCC | Tên cơ sở | Email đặt phòng (hỗ trợ sao chép trực tiếp từ Excel/Google Sheets hoặc phân tách bằng dấu | / ;). Hệ thống chỉ cập nhật email vào NCC khớp mã, không tạo trùng cơ sở và giữ chế độ gửi email: preview_only.'
+      )
+    );
+
+    const field = el(doc, 'label', 'tt-ol-field');
+    field.appendChild(el(doc, 'span', 'tt-ol-label', 'Danh sách 3 cột (Mã NCC | Tên cơ sở | Email đặt phòng)'));
+    const area = doc.createElement('textarea');
+    area.className = 'tt-ol-textarea';
+    area.rows = 6;
+    area.placeholder = 'KS0001 | An Hải Resort | booking@anhai.example\nKS0002 | Shilla Monogram | reservation@shilla.example';
+    field.appendChild(area);
+    mBody.appendChild(field);
+
+    const previewHost = el(doc, 'div');
+    mBody.appendChild(previewHost);
+
+    let lastPreviewRows = [];
+    let lastPreviewResult = null;
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const previewBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Xem trước đối khớp');
+    previewBtn.type = 'button';
+
+    const commitBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Xác nhận cập nhật Email');
+    commitBtn.type = 'button';
+    commitBtn.disabled = true;
+
+    function renderPreview(res) {
+      previewHost.innerHTML = '';
+      if (!res) return;
+
+      const stats = el(doc, 'div', 'tt-import-stats');
+      const addStat = (k, v, cls) => {
+        const s = el(doc, 'div', `tt-import-stat ${cls}`);
+        s.appendChild(el(doc, 'div', 'tt-import-stat-k', k));
+        s.appendChild(el(doc, 'div', 'tt-import-stat-v', String(v)));
+        stats.appendChild(s);
+      };
+      addStat('Khớp mã hợp lệ', res.matchedCount || 0, 'is-ok');
+      addStat('Không thấy mã NCC', res.missingCount || 0, 'is-warn');
+      addStat('Email sai / trống', res.invalidCount || 0, 'is-err');
+      previewHost.appendChild(stats);
+
+      const allPreviewRows = [
+        ...(Array.isArray(res.matchedRows) ? res.matchedRows.map((r) => ({ ...r, _status: 'Khớp mã', _cls: 'st-confirmed' })) : []),
+        ...(Array.isArray(res.missingRows) ? res.missingRows.map((r) => ({ ...r, _status: 'Không thấy mã', _cls: 'st-waiting_supplier' })) : []),
+        ...(Array.isArray(res.invalidRows) ? res.invalidRows.map((r) => ({ ...r, _status: 'Email sai', _cls: 'st-cancelled' })) : [])
+      ];
+
+      if (allPreviewRows.length > 0) {
+        const wrap = el(doc, 'div', 'tt-import-preview-wrap');
+        wrap.style.marginTop = '8px';
+        const tbl = el(doc, 'table', 'tt-import-table');
+        const thead = doc.createElement('thead');
+        const hr = doc.createElement('tr');
+        for (const h of ['Mã NCC', 'Cơ sở', 'Email đặt phòng', 'Kết quả']) {
+          hr.appendChild(el(doc, 'th', '', h));
+        }
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+
+        const tb = doc.createElement('tbody');
+        for (const r of allPreviewRows.slice(0, 120)) {
+          const tr = doc.createElement('tr');
+          tr.appendChild(el(doc, 'td', '', r.supplierCode || r.inputCode || '—'));
+          tr.appendChild(el(doc, 'td', '', r.supplierName || r.inputName || '—'));
+          tr.appendChild(el(doc, 'td', '', r.bookingEmail || r.rawEmail || '—'));
+          const tdS = doc.createElement('td');
+          tdS.appendChild(el(doc, 'span', `tt-ol-badge ${r._cls}`, r._status));
+          tr.appendChild(tdS);
+          tb.appendChild(tr);
+        }
+        tbl.appendChild(tb);
+        wrap.appendChild(tbl);
+        previewHost.appendChild(wrap);
+      }
+
+      previewHost.appendChild(
+        el(
+          doc,
+          'div',
+          'tt-ol-meta-hint',
+          `Chế độ gửi email hiện tại: ${res.gmailSendMode || 'preview_only'} (an toàn Pilot).`
+        )
+      );
+    }
+
+    previewBtn.addEventListener('click', async () => {
+      const parsed = parsePilot3ColText(area.value);
+      if (!parsed.length) {
+        toast('Vui lòng dán ít nhất 1 dòng dữ liệu 3 cột.', 'warning');
+        return;
+      }
+      previewBtn.disabled = true;
+      commitBtn.disabled = true;
+      try {
+        const res = await client.importPilotSupplierEmails(parsed, { dryRun: true });
+        lastPreviewRows = parsed;
+        lastPreviewResult = res;
+        renderPreview(res);
+        commitBtn.disabled = !(res?.matchedCount > 0);
+      } catch (err) {
+        toast(err?.message || 'Không thể xem trước đối khớp email.', 'error');
+      } finally {
+        previewBtn.disabled = false;
+      }
+    });
+
+    commitBtn.addEventListener('click', async () => {
+      if (!lastPreviewRows.length || !(lastPreviewResult?.matchedCount > 0)) return;
+      commitBtn.disabled = true;
+      previewBtn.disabled = true;
+      try {
+        const res = await client.importPilotSupplierEmails(lastPreviewRows, { dryRun: false });
+        toast(`Đã cập nhật ${res?.updatedCount || 0} email đặt phòng NCC (giữ chế độ preview_only).`, 'success');
+        closeModal();
+        await loadSuppliers();
+      } catch (err) {
+        toast(err?.message || 'Không thể lưu danh sách email NCC.', 'error');
+        commitBtn.disabled = false;
+        previewBtn.disabled = false;
+      }
+    });
+
+    mFoot.append(cancelBtn, previewBtn, commitBtn);
+  }
+
+  /* ==================== SCHEME C MIGRATION MODAL (ISSUE #3) ==================== */
+
+  function openMigrateCodesModal() {
+    if (!canEdit) return;
+    const { mBody, mFoot } = buildModalShell('Chuẩn hóa mã NCC Phương án C');
+
+    mBody.appendChild(
+      el(
+        doc,
+        'div',
+        'tt-ol-note-box',
+        'Chuyển mã NCC cũ (NCC-000xxx) sang 6 dãy mã chuẩn theo loại dịch vụ: KS0001, XE0001, VE0001, MB0001, LT0001, KHAC0001. Mỗi đợt xử lý tối đa 100 cơ sở, giữ nguyên mã cũ làm alias chuyển hướng ẩn để bảo toàn 100% lịch sử đơn hàng.'
+      )
+    );
+
+    const statusLine = el(
+      doc,
+      'div',
+      'tt-ol-meta-count',
+      serverStats.legacyCodeCount > 0
+        ? `Hiện còn ${serverStats.legacyCodeCount} cơ sở đang dùng mã NCC-000xxx cần chuẩn hóa.`
+        : 'Tất cả cơ sở hiện tại đã sử dụng chuẩn mã Phương án C (KS..KHAC).'
+    );
+    mBody.appendChild(statusLine);
+
+    const progressEl = el(doc, 'div', 'tt-ol-progress');
+    progressEl.hidden = true;
+    mBody.appendChild(progressEl);
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const runBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Chạy chuẩn hóa theo đợt (100/lượt)');
+    runBtn.type = 'button';
+    runBtn.addEventListener('click', async () => {
+      runBtn.disabled = true;
+      cancelBtn.disabled = true;
+      progressEl.hidden = false;
+
+      let totalMigrated = 0;
+      let rounds = 0;
+      try {
+        let hasMore = true;
+        while (hasMore && rounds < 20) {
+          rounds += 1;
+          progressEl.textContent = `Đang chuẩn hóa lượt ${rounds} (đã xong ${totalMigrated} mã)...`;
+          const res = await client.migrateSupplierCodes({});
+          totalMigrated += Number(res?.migratedCount || 0);
+          hasMore = res?.hasMore === true && Number(res?.migratedCount || 0) > 0;
+          progressEl.textContent = `Đã chuẩn hóa ${totalMigrated} mã · Còn lại ${res?.remainingCount || 0} mã.`;
+        }
+        toast(`Hoàn tất chuẩn hóa ${totalMigrated} mã NCC sang Phương án C.`, 'success');
+        closeModal();
+        await loadSuppliers();
+      } catch (err) {
+        progressEl.textContent = `Lỗi: ${err?.message || 'Không thể chuẩn hóa mã NCC.'}`;
+        toast(err?.message || 'Lỗi chuẩn hóa mã NCC.', 'error');
+        runBtn.disabled = false;
+        cancelBtn.disabled = false;
+      }
+    });
+
+    mFoot.append(cancelBtn, runBtn);
+  }
+
+  /* ==================== SEED FACILITIES MODAL ==================== */
+
   function openSeedModal() {
     if (!canEdit) return;
     const detected = detectCatalogHotels(ctx, params);
@@ -879,7 +1811,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       doc,
       'div',
       'tt-ol-note-box',
-      'Hệ thống ánh xạ 1-1 theo ID cơ sở (facilityId). Cơ sở đã có mã sẽ được giữ nguyên mã khi đổi tên/bảng giá; trường hợp thiếu ID hoặc trùng tên khác địa điểm sẽ chuyển sang Hàng đợi khớp mơ hồ.'
+      'Hệ thống ánh xạ 1-1 theo ID cơ sở (facilityId) và cấp mã theo loại dịch vụ (KS0001..KHAC0001). Cơ sở đã có mã sẽ giữ nguyên bất biến; trường hợp thiếu ID hoặc trùng tên khác địa điểm sẽ chuyển sang Hàng đợi khớp mơ hồ.'
     );
     mBody.appendChild(note);
 
@@ -888,7 +1820,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       'div',
       'tt-ol-meta-count',
       detected.length > 0
-        ? `Đã phát hiện ${detected.length} cơ sở khách sạn từ dữ liệu Cổng (window.__ttPortalCatalogHotels).`
+        ? `Đã phát hiện ${detected.length} cơ sở khách sạn từ dữ liệu Cổng.`
         : 'Chưa phát hiện danh sách khách sạn nạp sẵn trong bộ nhớ trình duyệt. Bạn có thể dán mảng JSON danh sách cơ sở bên dưới.'
     );
     mBody.appendChild(statusLine);
@@ -977,12 +1909,14 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     mFoot.appendChild(runBtn);
   }
 
+  /* ==================== CREATE / EDIT SUPPLIER MODAL ==================== */
+
   function openSupplierModal(existing = null, prefill = null) {
     if (!canEdit) return;
     const isEdit = Boolean(existing);
     const seed = existing || prefill || {};
     const { mBody, mFoot } = buildModalShell(
-      isEdit ? `Cập nhật NCC · ${existing.supplierCode}` : 'Tạo nhà cung cấp mới'
+      isEdit ? `Cập nhật NCC · ${existing.supplierCode}` : 'Thêm nhà cung cấp mới'
     );
 
     if (!isEdit) {
@@ -991,7 +1925,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           doc,
           'div',
           'tt-ol-note-box',
-          'Hỗ trợ tạo hồ sơ và cấp mã NCC trước khi có Google Sheet hoặc trước khi lên web. Khi đồng bộ bảng giá sau này, gắn đúng mã đã cấp để không sinh mã thứ hai.'
+          'Hệ thống tự cấp mã Phương án C theo loại dịch vụ: KS0001 (Khách sạn), XE0001 (Xe), VE0001 (Vé), MB0001 (Máy bay), LT0001 (Landtour), KHAC0001 (Khác).'
         )
       );
     }
@@ -1041,7 +1975,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       customCodeInput = doc.createElement('input');
       customCodeInput.type = 'text';
       customCodeInput.className = 'tt-ol-input';
-      customCodeInput.placeholder = 'Để trống để hệ thống tự cấp (VD: NCC-000329)';
+      customCodeInput.placeholder = 'Để trống để hệ thống tự cấp (VD: KS0001, XE0001...)';
       mkField('Mã NCC (để trống để tự cấp không trùng)', customCodeInput);
     }
 
@@ -1144,7 +2078,6 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   async function loadSuppliers() {
     isLoading = true;
     errorMsg = '';
-    refreshBtn.disabled = true;
     renderAll();
 
     try {
@@ -1159,6 +2092,16 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       suppliers = Array.isArray(rawSup) ? rawSup.map(normalizeSupplier) : [];
       suppliers.sort((a, b) => a.supplierCode.localeCompare(b.supplierCode));
       ambiguousQueue = Array.isArray(rawAmb) ? rawAmb.map(normalizeAmbiguousEntry) : [];
+      serverStats = {
+        totalFacilities: Number.isFinite(Number(res?.totalFacilities)) ? Number(res.totalFacilities) : suppliers.length,
+        codedCount: Number.isFinite(Number(res?.codedCount)) ? Number(res.codedCount) : suppliers.filter((s) => Boolean(s.supplierCode)).length,
+        missingBookingEmailCount: Number.isFinite(Number(res?.missingBookingEmailCount))
+          ? Number(res.missingBookingEmailCount)
+          : suppliers.filter((s) => !s.bookingEmail).length,
+        legacyCodeCount: Number.isFinite(Number(res?.legacyCodeCount))
+          ? Number(res.legacyCodeCount)
+          : suppliers.filter((s) => /^NCC-\d+/i.test(s.supplierCode)).length
+      };
       isLoading = false;
       errorMsg = '';
       renderAll();
@@ -1167,8 +2110,6 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       isLoading = false;
       errorMsg = err?.message || 'Lỗi kết nối máy chủ.';
       renderAll();
-    } finally {
-      if (!destroyed) refreshBtn.disabled = false;
     }
   }
 

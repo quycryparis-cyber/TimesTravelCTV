@@ -238,6 +238,13 @@ export async function onRequestGet(context) {
   }
 
   const auth = await authenticateEdgeReader(request, env, fetcher);
+  if (auth.error === 'ACCOUNT_LOGIN_LOCKED') {
+    return jsonResponse(
+      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: auth.reason || 'Tài khoản đã bị khóa đăng nhập.' },
+      403,
+      auth.clearCookieHeader ? { 'Set-Cookie': auth.clearCookieHeader } : {}
+    );
+  }
   const requiresStrictAuth = ['index', 'hotel_full', 'hotel', 'media'].includes(type);
   if (requiresStrictAuth && !auth.ok) {
     const isPending = auth.status === 403;

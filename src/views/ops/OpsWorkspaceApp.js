@@ -1,52 +1,77 @@
 /**
- * Times Travel CTV v6.8.2 — Lazy Full-Screen Workspace Shell (src/views/ops/OpsWorkspaceApp.js)
- * Implements OpsUiContract (OPS_UI_CONTRACT_VER = '1.0'):
- * - Auto-injects ./assets/ops-workspace.css, ./assets/ops-list-suppliers.css & ./assets/ops-finance.css (idempotent, zero duplicate)
+ * Times Travel CTV v6.8.4 — Lazy Full-Screen Workspace Shell (src/views/ops/OpsWorkspaceApp.js)
+ * Implements OpsUiContract (OPS_UI_CONTRACT_VER = '1.1'):
+ * - Auto-injects all stylesheets from OPS_STYLESHEET_URLS (idempotent, zero duplicate)
  * - Mounts #tt-ops-root full-screen overlay in the same tab/session; "Ve Cong CTV" restores 100% portal state
- * - Loads bootstrap from OpsClient, shows clear PILOT / XEM TRUOC EMAIL banner
- * - Dispatches Phase-1 routes (orders, quick-order, email-preview, order-detail, suppliers)
- *   and Phase-2 routes (reconcile, invoices, commissions, dashboard, go-live) with RBAC gating
- * - Connects onOpenFinanceDrawer dynamically to ./OpsFinanceDrawer.js (keeping setOpsFinanceDrawerHandler)
- *   without touching OpsOrderListView.js
+ * - Opens 'dashboard' by default; uniform 5-item primary nav on BOTH Desktop & Mobile:
+ *     Dashboard -> Nha cung cap -> Don hang -> Them don -> Tai chinh
+ * - Inside Tai chinh, provides 6 sub-tabs reachable in <= 2 taps on 320px:
+ *     Phieu thu/chi & OpEx | Doi soat | Hoa don VAT | Hoa hong | Chi tieu KPI | Cai dat & Go-Live
+ * - Dedicated 'Nhan vien' admin header button rendered in DOM ONLY when actor.canViewStaff === true
+ * - Preserves legacy alias 'settings' -> 'go-live' & { destroy } cleanup hooks
+ * - Zero Emoji Unicode, Zero external CDN
  */
-import { OpsClient, OPS_UI_CONTRACT_VER } from '../../utils/OpsClient.js';
+import { OpsClient, OPS_STYLESHEET_URLS, OPS_UI_CONTRACT_VER } from '../../utils/OpsClient.js';
 import { renderOpsQuickOrderView } from './OpsQuickOrderView.js';
 import { renderOpsEmailPreviewView } from './OpsEmailPreviewView.js';
 import { renderOpsOrderDetailView } from './OpsOrderDetailView.js';
 
 export { OPS_UI_CONTRACT_VER };
 
-const OPS_CSS_FILES = [
-  { key: 'ops-workspace', href: './assets/ops-workspace.css' },
-  { key: 'ops-list-suppliers', href: './assets/ops-list-suppliers.css' },
-  { key: 'ops-finance', href: './assets/ops-finance.css' }
-];
+const PRIMARY_NAV_SPECS = Object.freeze([
+  { route: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
+  { route: 'suppliers', label: 'Nhà cung cấp', icon: 'suppliers' },
+  { route: 'orders', label: 'Đơn hàng', icon: 'orders' },
+  { route: 'quick-order', label: 'Thêm đơn', icon: 'quick-order', extraClass: 'is-add' },
+  { route: 'finance', label: 'Tài chính', icon: 'finance' }
+]);
+
+const FINANCE_SUBTAB_SPECS = Object.freeze([
+  { key: 'vouchers', label: 'Phiếu thu/chi & OpEx' },
+  { key: 'reconcile', label: 'Đối soát' },
+  { key: 'invoices', label: 'Hóa đơn VAT' },
+  { key: 'commissions', label: 'Hoa hồng' },
+  { key: 'kpi', label: 'Chỉ tiêu KPI' },
+  { key: 'go-live', label: 'Cài đặt & Go-Live' }
+]);
+
+const FINANCE_SUBTAB_SET = new Set(FINANCE_SUBTAB_SPECS.map((t) => t.key));
 
 const ALL_OPS_ROUTES = new Set([
+  'dashboard',
+  'suppliers',
   'orders',
   'quick-order',
+  'finance',
+  'staff',
   'email-preview',
   'order-detail',
-  'suppliers',
+  'vouchers',
   'reconcile',
   'invoices',
   'commissions',
-  'dashboard',
+  'kpi',
   'go-live'
 ]);
 
-const PHASE2_NAV_SPECS = [
-  { route: 'reconcile', label: 'Đối soát sao kê', shortLabel: 'Đối soát', desc: 'Nạp sao kê ngân hàng, phân bổ N–N & đảo phân bổ' },
-  { route: 'invoices', label: 'Hóa đơn VAT', shortLabel: 'Hóa đơn', desc: 'Yêu cầu xuất hóa đơn, tra cứu MST & xác minh' },
-  { route: 'commissions', label: 'Hoa hồng & Khóa đơn', shortLabel: 'Hoa hồng', desc: 'Bảng hoa hồng theo nhân viên & khóa/mở khóa đơn' },
-  { route: 'dashboard', label: 'Tài chính & Sản lượng', shortLabel: 'BI & Excel', desc: '3 chỉ số tài chính, Room night & Xuất Excel .xlsx' },
-  { route: 'go-live', label: 'Cài đặt & Go-Live', shortLabel: 'Go-Live', desc: 'Cấu hình tài chính, bộ đếm & 7 cổng Go-Live' }
-];
+function canAccessFinanceSubTab(subTab, actor) {
+  const k = String(subTab || '').toLowerCase();
+  if (k === 'reconcile' || k === 'go-live') {
+    return Boolean(actor?.isSuperAdmin || actor?.isAccountant);
+  }
+  if (k === 'kpi') {
+    return Boolean(actor?.isSuperAdmin || actor?.isManager || actor?.isAccountant);
+  }
+  return true;
+}
 
 function canAccessOpsRoute(route, actor) {
   const r = String(route || '').toLowerCase();
-  if (r === 'reconcile' || r === 'go-live') {
-    return Boolean(actor?.isSuperAdmin || actor?.isAccountant);
+  if (r === 'staff') {
+    return actor?.canViewStaff === true;
+  }
+  if (FINANCE_SUBTAB_SET.has(r)) {
+    return canAccessFinanceSubTab(r, actor);
   }
   return true;
 }
@@ -72,7 +97,7 @@ let activeWorkspaceHandle = null;
 let customFinanceDrawerHandler = null;
 
 /**
- * Extension hook for Phase 2 (v6.8.2) Finance Drawer (PT/PC voucher creation & PDF export)
+ * Extension hook for Phase 2+ Finance Drawer (PT/PC voucher creation & PDF export)
  * so OpsOrderListView.js never needs to change.
  */
 export function setOpsFinanceDrawerHandler(handler) {
@@ -88,19 +113,65 @@ function formatVnd(amount) {
   return `${sign}${digits}đ`;
 }
 
+function makeCssKey(href) {
+  return String(href || '')
+    .replace(/^.*\//, '')
+    .replace(/\.css$/i, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
 function ensureOpsStylesheets(doc) {
   const head = doc.head || doc.getElementsByTagName('head')[0];
   if (!head) return;
-  for (const css of OPS_CSS_FILES) {
-    const existing = head.querySelector(`link[data-tt-ops-css="${css.key}"]`)
-      || head.querySelector(`link[rel="stylesheet"][href="${css.href}"]`);
+  for (const href of OPS_STYLESHEET_URLS) {
+    const key = makeCssKey(href);
+    const existing = head.querySelector(`link[data-tt-ops-css="${key}"]`)
+      || head.querySelector(`link[rel="stylesheet"][href="${href}"]`);
     if (existing) continue;
     const link = doc.createElement('link');
     link.rel = 'stylesheet';
-    link.href = css.href;
-    link.setAttribute('data-tt-ops-css', css.key);
+    link.href = href;
+    link.setAttribute('data-tt-ops-css', key);
     head.appendChild(link);
   }
+}
+
+function createNavIconSvg(doc, kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('width', '18');
+  svg.setAttribute('height', '18');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.75');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'ops-bnav-icon');
+
+  const addPath = (d) => {
+    const p = doc.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  };
+
+  if (kind === 'dashboard') {
+    addPath('M3 3h6v6H3zM11 3h6v4h-6zM11 9h6v8h-6zM3 11h6v6H3z');
+  } else if (kind === 'suppliers') {
+    addPath('M3 17V5l7-2 7 2v12M3 17h14M7 9h2M11 9h2M7 13h2M11 13h2');
+  } else if (kind === 'orders') {
+    addPath('M5 3h10a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z');
+    addPath('M7 7h6M7 10.5h6M7 14h4');
+  } else if (kind === 'quick-order') {
+    addPath('M10 4.5v11M4.5 10h11');
+  } else if (kind === 'finance') {
+    addPath('M3 6.5A1.5 1.5 0 0 1 4.5 5h11A1.5 1.5 0 0 1 17 6.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 13.5v-7z');
+    addPath('M3 8.5h14M13 12h1.5');
+  } else if (kind === 'staff') {
+    addPath('M10 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM4.5 16.5a5.5 5.5 0 0 1 11 0');
+  }
+  return svg;
 }
 
 function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
@@ -138,16 +209,15 @@ function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
   head.className = 'ops-modal-head';
   const title = doc.createElement('h3');
   title.className = 'ops-modal-title';
-  title.textContent = `Tài chính · ${orderCode}`;
+  title.textContent = `Tài chính \u00b7 ${orderCode}`;
   const closeBtn = doc.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'ops-modal-close';
   closeBtn.setAttribute('aria-label', 'Đóng');
-  closeBtn.textContent = '×';
+  closeBtn.textContent = '\u00d7';
   closeBtn.addEventListener('click', closeDrawer);
   head.append(title, closeBtn);
 
-  // 5 exact finance rows matching Img 07
   const rowsWrap = doc.createElement('div');
   rowsWrap.className = 'ops-fin-rows';
   const rows = [
@@ -170,16 +240,15 @@ function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
     rowsWrap.appendChild(row);
   }
 
-  // Phase 2 PT/PC notice section (Img 07 structure, cleanly stating Phase 2 v6.8.2 rollout)
   const ptSection = doc.createElement('div');
   ptSection.className = 'ops-fin-section';
   const ptTitle = doc.createElement('div');
   ptTitle.className = 'ops-fin-section-title';
-  ptTitle.textContent = 'PHIẾU THU (PT) · PHIẾU CHI (PC)';
+  ptTitle.textContent = 'PHIẾU THU (PT) \u00b7 PHIẾU CHI (PC)';
   const ptNote = doc.createElement('div');
   ptNote.className = 'ops-alert ops-alert-blue';
   ptNote.style.marginBottom = '0';
-  ptNote.textContent = 'Chức năng lập, xem và xuất PDF Phiếu thu (PT) / Phiếu chi (PC) cùng đối soát dòng tiền sẽ mở ở Đợt 2 (v6.8.2) sau khi Kế toán chốt mẫu & số bắt đầu.';
+  ptNote.textContent = 'Chức năng lập, xem và xuất PDF Phiếu thu (PT) / Phiếu chi (PC) cùng đối soát dòng tiền.';
 
   const footHint = doc.createElement('p');
   footHint.className = 'ops-help';
@@ -200,14 +269,21 @@ function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
 }
 
 function normalizeRoute(route) {
-  const r = String(route || 'orders').trim().toLowerCase();
+  const r = String(route || 'dashboard').trim().toLowerCase();
   if (r === 'settings') return 'go-live';
   if (ALL_OPS_ROUTES.has(r)) return r;
-  return 'orders';
+  return 'dashboard';
+}
+
+function resolveDefaultFinanceSubTab(actor) {
+  for (const spec of FINANCE_SUBTAB_SPECS) {
+    if (canAccessFinanceSubTab(spec.key, actor)) return spec.key;
+  }
+  return 'vouchers';
 }
 
 export async function openOpsWorkspace({
-  initialRoute = 'orders',
+  initialRoute = 'dashboard',
   params = {},
   getToken,
   actor = null,
@@ -233,10 +309,12 @@ export async function openOpsWorkspace({
   const sharedUiState = {
     ordersFilter: null,
     ordersScrollTop: 0,
-    suppliersCache: null
+    suppliersCache: null,
+    lastFinanceSubTab: 'vouchers'
   };
 
   let currentRoute = normalizeRoute(initialRoute);
+  let activeFinanceSubTab = 'vouchers';
   let currentCleanup = null;
   let bootstrapData = null;
   let effectiveActor = actor && typeof actor === 'object' ? { ...actor } : {};
@@ -262,25 +340,16 @@ export async function openOpsWorkspace({
   brandSub.textContent = 'KHU LÀM VIỆC';
   brandWrap.append(brandMark, brandSub);
 
+  // Uniform 5-item Desktop Primary Nav (exact order: Dashboard -> Nha cung cap -> Don hang -> Them don -> Tai chinh)
   const desktopNav = doc.createElement('nav');
   desktopNav.className = 'ops-desktop-nav';
   desktopNav.setAttribute('aria-label', 'Điều hướng Khu làm việc');
 
-  const navSpecs = [
-    { route: 'orders', label: 'Đơn hàng' },
-    { route: 'quick-order', label: 'Tạo đơn nhanh' },
-    { route: 'suppliers', label: 'Danh mục NCC' },
-    { route: 'reconcile', label: 'Đối soát' },
-    { route: 'invoices', label: 'Hóa đơn VAT' },
-    { route: 'commissions', label: 'Hoa hồng' },
-    { route: 'dashboard', label: 'Tài chính BI' },
-    { route: 'go-live', label: 'Cài đặt Go-Live' }
-  ];
   const desktopNavBtns = new Map();
-  for (const item of navSpecs) {
+  for (const item of PRIMARY_NAV_SPECS) {
     const b = doc.createElement('button');
     b.type = 'button';
-    b.className = 'ops-nav-btn';
+    b.className = `ops-nav-btn${item.extraClass ? ` ${item.extraClass}` : ''}`;
     b.setAttribute('data-nav-route', item.route);
     b.textContent = item.label;
     b.addEventListener('click', () => navigate(item.route, {}));
@@ -290,6 +359,9 @@ export async function openOpsWorkspace({
 
   const topbarRight = doc.createElement('div');
   topbarRight.className = 'ops-topbar-right';
+
+  // Dedicated 'Nhan vien' admin header button — inserted into DOM ONLY when actor.canViewStaff === true
+  let staffHeaderBtn = null;
 
   const actorChip = doc.createElement('div');
   actorChip.className = 'ops-actor-chip';
@@ -320,98 +392,25 @@ export async function openOpsWorkspace({
   viewHost.className = 'ops-view-host';
   mainEl.appendChild(viewHost);
 
-  // 4. Mobile Bottom Navigation (matches Img 05-06 + Phase 2 Finance sheet trigger)
+  // 4. Uniform 5-item Mobile Bottom Navigation (exact order: Dashboard -> Nha cung cap -> Don hang -> Them don -> Tai chinh)
   const bottomNav = doc.createElement('nav');
-  bottomNav.className = 'ops-bottom-nav ops-bottom-nav-v2';
+  bottomNav.className = 'ops-bottom-nav ops-bottom-nav-5';
   bottomNav.setAttribute('aria-label', 'Điều hướng nhanh trên điện thoại');
 
-  const bottomSpecs = [
-    { route: 'suppliers', label: 'NCC', extraClass: '' },
-    { route: 'orders', label: 'Đơn hàng', extraClass: '' },
-    { route: 'quick-order', label: 'Thêm đơn +', extraClass: 'is-add' }
-  ];
   const bottomNavBtns = new Map();
-  for (const item of bottomSpecs) {
+  for (const item of PRIMARY_NAV_SPECS) {
     const b = doc.createElement('button');
     b.type = 'button';
-    b.className = `ops-bnav-btn ${item.extraClass}`.trim();
+    b.className = `ops-bnav-btn${item.extraClass ? ` ${item.extraClass}` : ''}`;
     b.setAttribute('data-bnav-route', item.route);
-    b.textContent = item.label;
-    b.addEventListener('click', () => {
-      closeMobileFinanceSheet();
-      navigate(item.route, {});
-    });
+    b.appendChild(createNavIconSvg(doc, item.icon));
+    const lbl = doc.createElement('span');
+    lbl.className = 'ops-bnav-lbl';
+    lbl.textContent = item.label;
+    b.appendChild(lbl);
+    b.addEventListener('click', () => navigate(item.route, {}));
     bottomNavBtns.set(item.route, b);
     bottomNav.appendChild(b);
-  }
-
-  const mobileMoreBtn = doc.createElement('button');
-  mobileMoreBtn.type = 'button';
-  mobileMoreBtn.className = 'ops-bnav-btn';
-  mobileMoreBtn.setAttribute('data-bnav-more', 'true');
-  mobileMoreBtn.textContent = 'Tài chính';
-  mobileMoreBtn.addEventListener('click', () => toggleMobileFinanceSheet());
-  bottomNav.appendChild(mobileMoreBtn);
-
-  function closeMobileFinanceSheet() {
-    const existing = rootEl.querySelector('.ops-more-backdrop');
-    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
-  }
-
-  function toggleMobileFinanceSheet() {
-    const existing = rootEl.querySelector('.ops-more-backdrop');
-    if (existing) {
-      closeMobileFinanceSheet();
-      return;
-    }
-    const backdrop = doc.createElement('div');
-    backdrop.className = 'ops-more-backdrop';
-    backdrop.addEventListener('click', (ev) => {
-      if (ev.target === backdrop) closeMobileFinanceSheet();
-    });
-
-    const sheet = doc.createElement('div');
-    sheet.className = 'ops-more-sheet';
-    sheet.setAttribute('role', 'dialog');
-    sheet.setAttribute('aria-label', 'Menu Tài chính & Quản trị');
-
-    const head = doc.createElement('div');
-    head.className = 'ops-more-sheet-head';
-    const title = doc.createElement('strong');
-    title.textContent = 'Tài chính & Quản trị';
-    const xBtn = doc.createElement('button');
-    xBtn.type = 'button';
-    xBtn.className = 'ops-modal-close';
-    xBtn.setAttribute('aria-label', 'Đóng');
-    xBtn.textContent = '×';
-    xBtn.addEventListener('click', closeMobileFinanceSheet);
-    head.append(title, xBtn);
-
-    const list = doc.createElement('div');
-    list.className = 'ops-more-sheet-list';
-    for (const item of PHASE2_NAV_SPECS) {
-      if (!canAccessOpsRoute(item.route, effectiveActor)) continue;
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = `ops-more-item${currentRoute === item.route ? ' is-active' : ''}`;
-      btn.setAttribute('data-more-route', item.route);
-      const lbl = doc.createElement('span');
-      lbl.className = 'ops-more-item-title';
-      lbl.textContent = item.label;
-      const desc = doc.createElement('span');
-      desc.className = 'ops-more-item-desc';
-      desc.textContent = item.desc;
-      btn.append(lbl, desc);
-      btn.addEventListener('click', () => {
-        closeMobileFinanceSheet();
-        navigate(item.route, {});
-      });
-      list.appendChild(btn);
-    }
-
-    sheet.append(head, list);
-    backdrop.appendChild(sheet);
-    rootEl.appendChild(backdrop);
   }
 
   // 5. Toast stack
@@ -433,20 +432,49 @@ export async function openOpsWorkspace({
     }, 3600);
   }
 
+  function syncStaffHeaderButton() {
+    const canView = effectiveActor?.canViewStaff === true;
+    if (canView && !staffHeaderBtn) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ops-staff-hdr-btn';
+      btn.setAttribute('data-nav-route', 'staff');
+      btn.setAttribute('data-ops-admin-staff', 'true');
+      btn.appendChild(createNavIconSvg(doc, 'staff'));
+      const txt = doc.createElement('span');
+      txt.textContent = 'Nhân viên';
+      btn.appendChild(txt);
+      btn.addEventListener('click', () => navigate('staff', {}));
+      topbarRight.insertBefore(btn, actorChip);
+      staffHeaderBtn = btn;
+    } else if (!canView && staffHeaderBtn) {
+      if (staffHeaderBtn.parentNode) staffHeaderBtn.parentNode.removeChild(staffHeaderBtn);
+      staffHeaderBtn = null;
+    }
+    if (staffHeaderBtn) {
+      staffHeaderBtn.classList.toggle('is-active', currentRoute === 'staff');
+    }
+  }
+
   function updateHeaderAndBanner() {
     const a = effectiveActor || {};
     const displayName = a.name || a.displayName || a.email || 'Nhân sự Times Travel';
     const roleText = ROLE_LABELS[String(a.staffRole || a.role || '').toLowerCase()] || (a.isSuperAdmin ? 'Quản trị' : 'Nội bộ');
     actorNameSpan.textContent = displayName;
-    actorRoleSpan.textContent = `· ${roleText}`;
+    actorRoleSpan.textContent = `\u00b7 ${roleText}`;
 
-    const cfg = bootstrapData?.config || {};
-    const env = String(cfg.activeDataEnv || 'pilot').toLowerCase();
-    const gmailMode = String(cfg.gmailSendMode || 'preview_only').toLowerCase();
+    syncStaffHeaderButton();
 
     for (const [r, btn] of desktopNavBtns.entries()) {
       btn.hidden = !canAccessOpsRoute(r, effectiveActor);
     }
+    for (const [r, btn] of bottomNavBtns.entries()) {
+      btn.hidden = !canAccessOpsRoute(r, effectiveActor);
+    }
+
+    const cfg = bootstrapData?.config || {};
+    const env = String(cfg.activeDataEnv || 'pilot').toLowerCase();
+    const gmailMode = String(cfg.gmailSendMode || 'preview_only').toLowerCase();
 
     if (env === 'pilot' || gmailMode !== 'live') {
       pilotBanner.hidden = false;
@@ -454,8 +482,8 @@ export async function openOpsWorkspace({
       const badge = doc.createElement('span');
       badge.className = 'ops-pilot-badge';
       badge.textContent = env === 'pilot'
-        ? (gmailMode === 'pilot_allowlist' ? 'PILOT · GỬI THỬ ALLOWLIST' : 'PILOT · XEM TRƯỚC EMAIL')
-        : 'LIVE · XEM TRƯỚC EMAIL';
+        ? (gmailMode === 'pilot_allowlist' ? 'PILOT \u00b7 GỬI THỬ ALLOWLIST' : 'PILOT \u00b7 XEM TRƯỚC EMAIL')
+        : 'LIVE \u00b7 XEM TRƯỚC EMAIL';
       const msg = doc.createElement('span');
       msg.textContent = env === 'pilot'
         ? 'Môi trường thử nghiệm tách biệt hoàn toàn khỏi Cổng CTV; chưa gửi email thật ra nhà cung cấp.'
@@ -467,15 +495,19 @@ export async function openOpsWorkspace({
   }
 
   function updateActiveNav(route) {
-    const highlightRoute = (route === 'order-detail' || route === 'email-preview') ? 'orders' : route;
+    let highlightRoute = route;
+    if (route === 'order-detail' || route === 'email-preview') highlightRoute = 'orders';
+    else if (FINANCE_SUBTAB_SET.has(route)) highlightRoute = 'finance';
+
     for (const [r, btn] of desktopNavBtns.entries()) {
       btn.classList.toggle('is-active', r === highlightRoute);
     }
     for (const [r, btn] of bottomNavBtns.entries()) {
       btn.classList.toggle('is-active', r === highlightRoute);
     }
-    const isPhase2Route = PHASE2_NAV_SPECS.some((x) => x.route === route);
-    mobileMoreBtn.classList.toggle('is-active', isPhase2Route);
+    if (staffHeaderBtn) {
+      staffHeaderBtn.classList.toggle('is-active', route === 'staff');
+    }
   }
 
   async function refreshBootstrap() {
@@ -511,6 +543,79 @@ export async function openOpsWorkspace({
     currentCleanup = null;
   }
 
+  async function mountFinanceHub(subTab, routeParams, seq) {
+    let targetSub = String(subTab || sharedUiState.lastFinanceSubTab || 'vouchers').trim().toLowerCase();
+    if (!FINANCE_SUBTAB_SET.has(targetSub) || !canAccessFinanceSubTab(targetSub, effectiveActor)) {
+      targetSub = resolveDefaultFinanceSubTab(effectiveActor);
+    }
+    activeFinanceSubTab = targetSub;
+    sharedUiState.lastFinanceSubTab = targetSub;
+
+    viewHost.innerHTML = '';
+    const hub = doc.createElement('div');
+    hub.className = 'ops-fin-hub';
+    hub.setAttribute('data-ops-finance-hub', 'true');
+
+    const tabBar = doc.createElement('div');
+    tabBar.className = 'ops-fin-subtabs';
+    tabBar.setAttribute('role', 'tablist');
+    tabBar.setAttribute('aria-label', 'Phân hệ Tài chính');
+
+    for (const spec of FINANCE_SUBTAB_SPECS) {
+      if (!canAccessFinanceSubTab(spec.key, effectiveActor)) continue;
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.role = 'tab';
+      btn.className = `ops-fin-subtab-btn${spec.key === activeFinanceSubTab ? ' is-active' : ''}`;
+      btn.setAttribute('aria-selected', spec.key === activeFinanceSubTab ? 'true' : 'false');
+      btn.setAttribute('data-finance-subtab', spec.key);
+      btn.textContent = spec.label;
+      btn.addEventListener('click', () => {
+        if (activeFinanceSubTab === spec.key) return;
+        navigate('finance', { subTab: spec.key });
+      });
+      tabBar.appendChild(btn);
+    }
+
+    const subHost = doc.createElement('div');
+    subHost.className = 'ops-fin-subhost';
+    subHost.innerHTML = '<div class="ops-loading-box">Đang tải phân hệ Tài chính...</div>';
+    hub.append(tabBar, subHost);
+    viewHost.appendChild(hub);
+
+    let maybeCleanup = null;
+    if (activeFinanceSubTab === 'vouchers') {
+      const mod = await import('./OpsFinanceDrawer.js');
+      if (seq !== routeSeq || isClosed) return null;
+      if (typeof mod.renderOpsFinanceVouchersView === 'function') {
+        maybeCleanup = await mod.renderOpsFinanceVouchersView(subHost, ctx, routeParams);
+      }
+    } else if (activeFinanceSubTab === 'reconcile') {
+      const mod = await import('./OpsReconcileView.js');
+      if (seq !== routeSeq || isClosed) return null;
+      maybeCleanup = await mod.renderOpsReconcileView(subHost, ctx, routeParams);
+    } else if (activeFinanceSubTab === 'invoices') {
+      const mod = await import('./OpsInvoiceView.js');
+      if (seq !== routeSeq || isClosed) return null;
+      maybeCleanup = await mod.renderOpsInvoiceView(subHost, ctx, routeParams);
+    } else if (activeFinanceSubTab === 'commissions') {
+      const mod = await import('./OpsCommissionView.js');
+      if (seq !== routeSeq || isClosed) return null;
+      maybeCleanup = await mod.renderOpsCommissionView(subHost, ctx, routeParams);
+    } else if (activeFinanceSubTab === 'kpi') {
+      const mod = await import('./OpsFinanceDrawer.js');
+      if (seq !== routeSeq || isClosed) return null;
+      if (typeof mod.renderOpsKpiTargetsView === 'function') {
+        maybeCleanup = await mod.renderOpsKpiTargetsView(subHost, ctx, routeParams);
+      }
+    } else if (activeFinanceSubTab === 'go-live') {
+      const mod = await import('./OpsGoLiveSettingsView.js');
+      if (seq !== routeSeq || isClosed) return null;
+      maybeCleanup = await mod.renderOpsGoLiveSettingsView(subHost, ctx, routeParams);
+    }
+    return maybeCleanup;
+  }
+
   async function navigate(route, routeParams = {}) {
     if (isClosed) return;
     const seq = ++routeSeq;
@@ -521,7 +626,6 @@ export async function openOpsWorkspace({
     }
 
     runCleanup();
-    closeMobileFinanceSheet();
     currentRoute = normalizeRoute(route);
     updateActiveNav(currentRoute);
 
@@ -534,11 +638,35 @@ export async function openOpsWorkspace({
       return;
     }
 
+    // Pre-apply optional staff/branch filters onto shared OpsOrderListView state
+    if (currentRoute === 'orders' && routeParams && typeof routeParams === 'object') {
+      if (!ctx.__opsOrderListState || typeof ctx.__opsOrderListState !== 'object') {
+        ctx.__opsOrderListState = {
+          orderType: 'ALL',
+          q: '',
+          status: '',
+          dateFrom: '',
+          dateTo: '',
+          salesEmail: '',
+          branch: '',
+          filterOpen: false,
+          scrollTop: 0
+        };
+      }
+      if (typeof routeParams.salesEmail === 'string') ctx.__opsOrderListState.salesEmail = routeParams.salesEmail;
+      if (typeof routeParams.branch === 'string') ctx.__opsOrderListState.branch = routeParams.branch;
+      if (typeof routeParams.status === 'string') ctx.__opsOrderListState.status = routeParams.status;
+    }
+
     viewHost.innerHTML = '<div class="ops-loading-box">Đang tải màn hình...</div>';
 
     try {
       let maybeCleanup = null;
-      if (currentRoute === 'quick-order') {
+      if (currentRoute === 'dashboard') {
+        const mod = await import('./OpsDashboardView.js');
+        if (seq !== routeSeq || isClosed) return;
+        maybeCleanup = await mod.renderOpsDashboardView(viewHost, ctx, routeParams);
+      } else if (currentRoute === 'quick-order') {
         maybeCleanup = await renderOpsQuickOrderView(viewHost, ctx, routeParams);
       } else if (currentRoute === 'email-preview') {
         maybeCleanup = await renderOpsEmailPreviewView(viewHost, ctx, routeParams);
@@ -552,26 +680,29 @@ export async function openOpsWorkspace({
         const mod = await import('./OpsSuppliersView.js');
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsSuppliersView(viewHost, ctx, routeParams);
-      } else if (currentRoute === 'reconcile') {
-        const mod = await import('./OpsReconcileView.js');
-        if (seq !== routeSeq || isClosed) return;
-        maybeCleanup = await mod.renderOpsReconcileView(viewHost, ctx, routeParams);
-      } else if (currentRoute === 'invoices') {
-        const mod = await import('./OpsInvoiceView.js');
-        if (seq !== routeSeq || isClosed) return;
-        maybeCleanup = await mod.renderOpsInvoiceView(viewHost, ctx, routeParams);
-      } else if (currentRoute === 'commissions') {
-        const mod = await import('./OpsCommissionView.js');
-        if (seq !== routeSeq || isClosed) return;
-        maybeCleanup = await mod.renderOpsCommissionView(viewHost, ctx, routeParams);
-      } else if (currentRoute === 'dashboard') {
-        const mod = await import('./OpsDashboardView.js');
-        if (seq !== routeSeq || isClosed) return;
-        maybeCleanup = await mod.renderOpsDashboardView(viewHost, ctx, routeParams);
-      } else if (currentRoute === 'go-live') {
-        const mod = await import('./OpsGoLiveSettingsView.js');
-        if (seq !== routeSeq || isClosed) return;
-        maybeCleanup = await mod.renderOpsGoLiveSettingsView(viewHost, ctx, routeParams);
+      } else if (currentRoute === 'finance' || FINANCE_SUBTAB_SET.has(currentRoute)) {
+        const subTab = currentRoute === 'finance'
+          ? (routeParams?.subTab || sharedUiState.lastFinanceSubTab || 'vouchers')
+          : currentRoute;
+        maybeCleanup = await mountFinanceHub(subTab, routeParams, seq);
+      } else if (currentRoute === 'staff') {
+        try {
+          const { mountOpsStaffView } = await import('./OpsStaffView.js');
+          if (seq !== routeSeq || isClosed) return;
+          if (typeof mountOpsStaffView === 'function') {
+            maybeCleanup = await mountOpsStaffView(viewHost, ctx, routeParams);
+          } else {
+            throw new Error('STAFF_VIEW_UNAVAILABLE');
+          }
+        } catch (staffErr) {
+          if (seq !== routeSeq || isClosed) return;
+          viewHost.innerHTML = '';
+          const fallback = doc.createElement('div');
+          fallback.className = 'ops-alert ops-alert-amber';
+          fallback.textContent = `Phân hệ Quản lý Nhân viên đang được hoàn tất kích hoạt (${staffErr?.message || 'module đang đồng bộ'}).`;
+          viewHost.appendChild(fallback);
+          return;
+        }
       }
 
       const cleanupFn = typeof maybeCleanup === 'function'
@@ -606,7 +737,6 @@ export async function openOpsWorkspace({
 
   const onKeyDown = (ev) => {
     if (ev.key === 'Escape') {
-      closeMobileFinanceSheet();
       const finModal = rootEl.querySelector('.ops-finance-modal-backdrop');
       if (finModal && finModal.parentNode) {
         finModal.parentNode.removeChild(finModal);
@@ -619,7 +749,6 @@ export async function openOpsWorkspace({
     if (isClosed) return;
     isClosed = true;
     runCleanup();
-    closeMobileFinanceSheet();
     doc.removeEventListener('keydown', onKeyDown);
     if (rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
     doc.body.style.overflow = prevBodyOverflow;

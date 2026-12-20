@@ -2,13 +2,14 @@
  * Times Travel CTV v6.8.2 — Invoice Requests & MST Lookup Edge API (functions/api/ops-invoices.js)
  * Actions:
  *   - list: list ops_invoice_requests scoped by dataEnv & RBAC (Sales own, Manager branch, Accountant/SuperAdmin all)
- *   - request: Sales/Admin marks "Can hoa don" for orderCode (enforceOrderNotLocked, savedInvoiceCompanies reuse/save, syncOrderAndIndexInTx)
+ *   - request: Sales/Admin upserts 1-1 VAT-<orderCode> for orderCode (independent of commission lock, blocks Sales edits after issued with 409 INVOICE_ALREADY_ISSUED, savedInvoiceCompanies reuse/save, syncOrderAndIndexInTx)
  *   - lookup_mst: configurable MST lookup adapter (default VietQR public API) with strict format validation, safe timeout, graceful fallback
  *   - verify_or_issue: Accountant/SuperAdmin only — transition request to verified, issued, or rejected with immutable audit log
  */
 import { isAllowedOrigin, jsonResponse } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
+  buildVatDocId,
   cleanOpsDocId,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
@@ -19,8 +20,7 @@ import {
   fsDocName,
   runFirestoreTransaction,
   syncOrderAndIndexInTx,
-  appendOpsAuditInTx,
-  enforceOrderNotLocked
+  appendOpsAuditInTx
 } from '../_lib/opsFirestore.js';
 import { INVOICE_STATUSES } from '../_lib/opsFinanceSchema.js';
 
@@ -105,12 +105,6 @@ function canActorVerifyOrIssueInvoice(actor) {
   return Boolean(actor?.isSuperAdmin || actor?.isAccountant);
 }
 
-function generateInvoiceRequestId(orderCode) {
-  const ts = Date.now().toString(36).toUpperCase();
-  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return cleanOpsDocId(`INV_${orderCode}_${ts}_${rand}`, 96);
-}
-
 async function listCollectionBounded(env, saToken, collection, fetcher, maxPages = 5, pageSize = 500) {
   const all = [];
   let pageToken = '';
@@ -157,6 +151,7 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
       dataEnv: recEnv,
       status: String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase()
     };
+    if (reqObj.status === 'voided' && body?.includeVoided !== true) continue;
     if (!canActorViewOrderOrRequest(actor, reqObj)) continue;
 
     if (reqObj.status in summary) {
@@ -207,8 +202,10 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
   const explicitCustomerId = cleanOpsDocId(body?.customerId || '', 96);
 
   const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const requestId = buildVatDocId(orderCode);
     const orderDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
-    const initialReads = [orderDocName];
+    const vatDocName = fsDocName(env, OPS_COLLECTIONS.INVOICE_REQUESTS, requestId);
+    const initialReads = [orderDocName, vatDocName];
     if (explicitCustomerId) {
       initialReads.push(fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, explicitCustomerId));
     }
@@ -222,7 +219,23 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
     if (!canActorViewOrderOrRequest(actor, order)) {
       throw Object.assign(new Error('ORDER_FORBIDDEN'), { status: 403, code: 'ORDER_FORBIDDEN' });
     }
-    enforceOrderNotLocked(order);
+    // VAT request is independent of commission lock (order.isLocked); block ONLY cancelled or deleted orders
+    if (order.isDeleted === true || order.status === 'deleted' || order.status === 'cancelled') {
+      throw Object.assign(
+        new Error('Không thể yêu cầu hóa đơn VAT cho đơn hàng đã hủy hoặc đã xóa.'),
+        { status: 409, code: 'ORDER_NOT_ELIGIBLE_FOR_INVOICE' }
+      );
+    }
+
+    const existingVatSnap = snapMap.get(vatDocName);
+    const existingVat = existingVatSnap?.exists && existingVatSnap.data ? existingVatSnap.data : null;
+    const existingStatus = String(existingVat?.status || '').toLowerCase();
+    if (existingStatus === INVOICE_STATUSES.ISSUED && !canActorVerifyOrIssueInvoice(actor)) {
+      throw Object.assign(
+        new Error('Hóa đơn VAT cho đơn hàng này đã được Kế toán phát hành, không thể chỉnh sửa.'),
+        { status: 409, code: 'INVOICE_ALREADY_ISSUED' }
+      );
+    }
 
     const customerId = explicitCustomerId || cleanOpsDocId(order.customerId || '', 96);
     let customerSnap = customerId ? snapMap.get(fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, customerId)) : null;
@@ -279,13 +292,15 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
     const buyerEmail = normalizeEmail(rawBuyerEmail);
 
     const dataEnv = order.dataEnv === 'live' ? 'live' : (config.activeDataEnv === 'live' ? 'live' : 'pilot');
-    const requestId = generateInvoiceRequestId(orderCode);
+    const isUpdate = Boolean(existingVat);
+    const preserveIssued = existingStatus === INVOICE_STATUSES.ISSUED && canActorVerifyOrIssueInvoice(actor);
 
     const requestDoc = {
+      ...(existingVat || {}),
       requestId,
       dataEnv,
       orderCode,
-      customerId: customerId || '',
+      customerId: customerId || existingVat?.customerId || '',
       salesEmail: String(order.salesEmail || actor.email || '').toLowerCase(),
       salesName: sanitizeOpsText(order.salesName || actor.name || '', 80),
       branch: sanitizeOpsText(order.branch || actor.branch || '', 40),
@@ -296,14 +311,14 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       companyAddress,
       buyerEmail,
       note,
-      status: INVOICE_STATUSES.REQUESTED,
-      invoiceNumber: '',
-      issuedDate: '',
-      vatRateApplied: null,
-      requestedBy: actor.email,
-      requestedByName: actor.name,
-      requestedAt: nowIso,
-      createdAt: nowIso,
+      status: preserveIssued ? INVOICE_STATUSES.ISSUED : INVOICE_STATUSES.REQUESTED,
+      invoiceNumber: preserveIssued ? String(existingVat?.invoiceNumber || '') : '',
+      issuedDate: preserveIssued ? String(existingVat?.issuedDate || '') : '',
+      vatRateApplied: preserveIssued ? (existingVat?.vatRateApplied ?? null) : null,
+      requestedBy: existingVat?.requestedBy || actor.email,
+      requestedByName: existingVat?.requestedByName || actor.name,
+      requestedAt: existingVat?.requestedAt || nowIso,
+      createdAt: existingVat?.createdAt || nowIso,
       updatedBy: actor.email,
       updatedAt: nowIso
     };
@@ -340,7 +355,7 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       ...order,
       needsInvoice: true,
       invoiceRequestId: requestId,
-      invoiceStatus: INVOICE_STATUSES.REQUESTED,
+      invoiceStatus: requestDoc.status,
       invoiceTaxCode: taxCode,
       invoiceCompanyName: companyName,
       updatedBy: actor.email,
@@ -350,7 +365,7 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
 
     appendOpsAuditInTx(tx, {
       actor,
-      action: 'request_invoice',
+      action: isUpdate ? 'update_invoice_request' : 'request_invoice',
       entityType: 'invoice_request',
       entityId: requestId,
       dataEnv,
@@ -359,19 +374,21 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
         customerId,
         taxCode,
         companyName,
+        isUpdate,
         savedCompanyAdded
       }
     });
 
-    return { request: requestDoc, order: syncedOrder, savedCompanyAdded };
+    return { request: requestDoc, order: syncedOrder, savedCompanyAdded, isUpdate };
   }, { fetcher });
 
   return jsonResponse({
     ok: true,
     request: txResult.request,
     order: txResult.order,
-    savedCompanyAdded: txResult.savedCompanyAdded
-  }, 201, corsHeaders);
+    savedCompanyAdded: txResult.savedCompanyAdded,
+    isUpdate: txResult.isUpdate
+  }, txResult.isUpdate ? 200 : 201, corsHeaders);
 }
 
 const DEFAULT_ALLOWED_MST_HOSTS = ['api.vietqr.io'];
@@ -547,7 +564,8 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
     );
   }
 
-  const requestId = cleanOpsDocId(body?.requestId || body?.reqId || '', 96);
+  const orderCodeFallback = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  const requestId = cleanOpsDocId(body?.requestId || body?.reqId || (orderCodeFallback ? buildVatDocId(orderCodeFallback) : ''), 96);
   if (!requestId) {
     return jsonResponse({ ok: false, error: 'INVOICE_REQUEST_ID_REQUIRED' }, 400, corsHeaders);
   }
@@ -638,16 +656,16 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
       const orderMap = await tx.batchGet([orderDocName]);
       const orderSnap = orderMap.get(orderDocName);
       if (orderSnap?.exists && orderSnap.data) {
-        const orderPatch = {
+        const nextOrder = {
+          ...orderSnap.data,
+          orderCode,
           invoiceRequestId: requestId,
           invoiceStatus: nextStatus,
           invoiceNumber: nextStatus === INVOICE_STATUSES.ISSUED ? invoiceNumber : (orderSnap.data.invoiceNumber || ''),
           invoiceIssuedDate: nextStatus === INVOICE_STATUSES.ISSUED ? issuedDate : (orderSnap.data.invoiceIssuedDate || ''),
           updatedAt: nowIso
         };
-        tx.set(OPS_COLLECTIONS.ORDERS, orderCode, orderPatch, {
-          updateMask: ['invoiceRequestId', 'invoiceStatus', 'invoiceNumber', 'invoiceIssuedDate', 'updatedAt']
-        });
+        await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
       }
     }
 

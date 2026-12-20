@@ -13,16 +13,22 @@ import {
 import {
   OPS_COLLECTIONS,
   cleanOpsDocId,
+  formatCustomerDisplayCode,
+  formatCtvDisplayCode,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
   resolveOpsActor,
   loadOpsSystemConfig,
   fsListCollection,
+  fsDrainCollection,
   fsDocName,
   runFirestoreTransaction,
+  allocatePaddedCounterInTx,
   appendOpsAuditInTx
 } from '../_lib/opsFirestore.js';
+
+const BACKFILL_CHUNK_SIZE = 100;
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -99,6 +105,7 @@ async function handleSearch(env, saToken, body, config, fetcher, corsHeaders) {
 
     const customer = {
       customerId: d.customerId || row.id,
+      customerCode: d.customerCode || '',
       customerType: normalizeCustomerType(d.customerType),
       defaultGuestRepName: d.defaultGuestRepName || d.name || '',
       phone: d.phone || '',
@@ -120,6 +127,7 @@ async function handleSearch(env, saToken, body, config, fetcher, corsHeaders) {
         customer.companyName,
         customer.email,
         customer.customerId,
+        customer.customerCode,
         customer.ctvUid
       ].join(' '));
       const phoneDigits = normalizeVnPhone(customer.phone).replace(/\D/g, '');
@@ -179,8 +187,10 @@ async function handleCreate(env, saToken, actor, body, config, fetcher, corsHead
   const customerId = generateCustomerId();
 
   const customer = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const customerCode = await allocatePaddedCounterInTx(tx, env, dataEnv, 'KH', { minDigits: 4 });
     const doc = {
       customerId,
+      customerCode,
       dataEnv,
       customerType,
       defaultGuestRepName,
@@ -206,7 +216,7 @@ async function handleCreate(env, saToken, actor, body, config, fetcher, corsHead
       entityType: 'customer',
       entityId: customerId,
       dataEnv,
-      detail: { customerType, defaultGuestRepName, ctvName, hasPhone: Boolean(phone), hasEmail: Boolean(email) }
+      detail: { customerCode, customerType, defaultGuestRepName, ctvName, hasPhone: Boolean(phone), hasEmail: Boolean(email) }
     });
 
     return doc;
@@ -270,6 +280,188 @@ async function handleUpdate(env, saToken, actor, body, config, fetcher, corsHead
   return jsonResponse({ ok: true, customer: updated }, 200, corsHeaders);
 }
 
+function parseCodeSeq(raw, prefix) {
+  const re = new RegExp(`^${prefix}(\\d{4,})$`, 'i');
+  const m = re.exec(String(raw || '').trim());
+  return m ? Number(m[1]) : 0;
+}
+
+async function handleBackfillDisplayCodes(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  if (!actor.isSuperAdmin && !actor.isManager && !actor.isAccountant) {
+    return jsonResponse(
+      { ok: false, error: 'BACKFILL_FORBIDDEN', message: 'Chi Quan ly, Ke toan hoac SuperAdmin moi duoc chay chuan hoa ma KH/CTV.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const chunkSize = Math.min(BACKFILL_CHUNK_SIZE, Math.max(1, Math.floor(Number(body?.chunkSize) || BACKFILL_CHUNK_SIZE)));
+  const dryRun = body?.dryRun === true;
+  const includeCustomers = body?.includeCustomers !== false;
+  const includeCtvs = body?.includeCtvs !== false;
+
+  const [customerDocs, ctvDocs] = await Promise.all([
+    includeCustomers
+      ? fsDrainCollection(env, saToken, OPS_COLLECTIONS.CUSTOMERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => [])
+      : Promise.resolve([]),
+    includeCtvs
+      ? fsDrainCollection(env, saToken, 'portal_ctv_accounts', { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => [])
+      : Promise.resolve([])
+  ]);
+
+  let maxKhSeq = 0;
+  let skippedCustomers = 0;
+  const missingCustomers = [];
+  for (const row of customerDocs) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    const seq = parseCodeSeq(d.customerCode, 'KH');
+    if (seq > 0) {
+      if (seq > maxKhSeq) maxKhSeq = seq;
+      skippedCustomers += 1;
+    } else {
+      missingCustomers.push({ id: row.id, createdAt: d.createdAt || '', customerId: d.customerId || row.id });
+    }
+  }
+  missingCustomers.sort((a, b) => String(a.createdAt || a.id).localeCompare(String(b.createdAt || b.id)));
+
+  let maxCtvSeq = 0;
+  let skippedCtvs = 0;
+  const missingCtvs = [];
+  for (const row of ctvDocs) {
+    const d = row?.data || {};
+    const seq = parseCodeSeq(d.ctvCode, 'CTV');
+    if (seq > 0) {
+      if (seq > maxCtvSeq) maxCtvSeq = seq;
+      skippedCtvs += 1;
+    } else {
+      missingCtvs.push({ id: row.id, createdAt: d.createdAt || '', uid: d.uid || row.id });
+    }
+  }
+  missingCtvs.sort((a, b) => String(a.createdAt || a.id).localeCompare(String(b.createdAt || b.id)));
+
+  const custChunk = missingCustomers.slice(0, chunkSize);
+  const ctvChunk = missingCtvs.slice(0, chunkSize);
+  const sampleCustomers = [];
+  const sampleCtvs = [];
+  const nowIso = new Date().toISOString();
+
+  if (!dryRun && custChunk.length > 0) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      const counterId = `${targetEnv}_KH`;
+      const counterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+      const cMap = await tx.batchGet([counterName]);
+      const cur = cMap.get(counterName)?.exists ? cMap.get(counterName).data : {};
+      let seq = Math.max(Number(cur.currentSeq) || 0, maxKhSeq);
+      for (const item of custChunk) {
+        seq += 1;
+        const code = formatCustomerDisplayCode(seq);
+        tx.set(
+          OPS_COLLECTIONS.CUSTOMERS,
+          item.id,
+          { customerCode: code, updatedAt: nowIso },
+          { updateMask: ['customerCode', 'updatedAt'] }
+        );
+        if (sampleCustomers.length < 10) {
+          sampleCustomers.push({ customerId: item.customerId, customerCode: code });
+        }
+      }
+      tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+        counterId,
+        dataEnv: targetEnv,
+        prefix: 'KH',
+        startNumber: Math.max(1, Number(cur.startNumber) || 1),
+        currentSeq: seq,
+        isLockedByAccountant: Boolean(cur.isLockedByAccountant),
+        updatedAt: nowIso
+      });
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'backfill_customer_codes',
+        entityType: 'customer',
+        entityId: counterId,
+        dataEnv: targetEnv,
+        detail: { updatedCount: custChunk.length, lastSeq: seq }
+      });
+    }, { fetcher });
+  } else if (dryRun) {
+    let seq = maxKhSeq;
+    for (const item of custChunk.slice(0, 10)) {
+      seq += 1;
+      sampleCustomers.push({ customerId: item.customerId, customerCode: formatCustomerDisplayCode(seq) });
+    }
+  }
+
+  if (!dryRun && ctvChunk.length > 0) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      const counterId = 'global_CTV';
+      const counterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+      const cMap = await tx.batchGet([counterName]);
+      const cur = cMap.get(counterName)?.exists ? cMap.get(counterName).data : {};
+      let seq = Math.max(Number(cur.currentSeq) || 0, maxCtvSeq);
+      for (const item of ctvChunk) {
+        seq += 1;
+        const code = formatCtvDisplayCode(seq);
+        tx.set(
+          'portal_ctv_accounts',
+          item.id,
+          { ctvCode: code, updatedAt: nowIso },
+          { updateMask: ['ctvCode', 'updatedAt'] }
+        );
+        if (sampleCtvs.length < 10) {
+          sampleCtvs.push({ uid: item.uid, ctvCode: code });
+        }
+      }
+      tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+        counterId,
+        dataEnv: 'global',
+        prefix: 'CTV',
+        startNumber: Math.max(1, Number(cur.startNumber) || 1),
+        currentSeq: seq,
+        isLockedByAccountant: Boolean(cur.isLockedByAccountant),
+        updatedAt: nowIso
+      });
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'backfill_ctv_codes',
+        entityType: 'ctv_account',
+        entityId: counterId,
+        dataEnv: targetEnv,
+        detail: { updatedCount: ctvChunk.length, lastSeq: seq }
+      });
+    }, { fetcher });
+  } else if (dryRun) {
+    let seq = maxCtvSeq;
+    for (const item of ctvChunk.slice(0, 10)) {
+      seq += 1;
+      sampleCtvs.push({ uid: item.uid, ctvCode: formatCtvDisplayCode(seq) });
+    }
+  }
+
+  const remainingCustomers = Math.max(0, missingCustomers.length - custChunk.length);
+  const remainingCtvs = Math.max(0, missingCtvs.length - ctvChunk.length);
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    dryRun,
+    chunkSize,
+    updatedCustomers: custChunk.length,
+    updatedCtvs: ctvChunk.length,
+    skippedCustomers,
+    skippedCtvs,
+    remainingCustomers,
+    remainingCtvs,
+    hasMore: remainingCustomers > 0 || remainingCtvs > 0,
+    sampleCustomers,
+    sampleCtvs
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -302,6 +494,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'update') {
       return await handleUpdate(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'backfill_display_codes') {
+      return await handleBackfillDisplayCodes(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

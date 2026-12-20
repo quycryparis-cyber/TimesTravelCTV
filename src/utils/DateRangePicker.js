@@ -179,12 +179,18 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   const footer = doc.createElement('div');
   footer.className = 'tt-drp-footer';
 
+  const clearBtn = doc.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.className = 'tt-drp-clear';
+  clearBtn.setAttribute('data-tt-drp-clear', '1');
+  clearBtn.textContent = 'Xóa ngày';
+
   const cancelBtn = doc.createElement('button');
   cancelBtn.type = 'button';
   cancelBtn.className = 'tt-drp-cancel';
   cancelBtn.textContent = 'Hủy';
 
-  footer.appendChild(cancelBtn);
+  footer.append(clearBtn, cancelBtn);
   popover.append(header, monthsWrap, footer);
   root.append(fromInput, toInput, triggerBtn, popover);
   hostEl.appendChild(root);
@@ -395,6 +401,14 @@ export function mountDateRangePicker(hostEl, opts = {}) {
     renderCalendar();
   };
 
+  const onClearClick = (ev) => {
+    ev.stopPropagation();
+    draftFrom = '';
+    draftTo = '';
+    pickingSecond = false;
+    renderCalendar();
+  };
+
   const onCancelClick = (ev) => {
     ev.stopPropagation();
     close({ restore: true });
@@ -432,6 +446,7 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   triggerBtn.addEventListener('click', onTriggerClick);
   prevBtn.addEventListener('click', onPrevClick);
   nextBtn.addEventListener('click', onNextClick);
+  clearBtn.addEventListener('click', onClearClick);
   cancelBtn.addEventListener('click', onCancelClick);
   fromInput.addEventListener('change', syncFromProxyInputs);
   toInput.addEventListener('change', syncFromProxyInputs);
@@ -446,6 +461,7 @@ export function mountDateRangePicker(hostEl, opts = {}) {
     triggerBtn.removeEventListener('click', onTriggerClick);
     prevBtn.removeEventListener('click', onPrevClick);
     nextBtn.removeEventListener('click', onNextClick);
+    clearBtn.removeEventListener('click', onClearClick);
     cancelBtn.removeEventListener('click', onCancelClick);
     fromInput.removeEventListener('change', syncFromProxyInputs);
     toInput.removeEventListener('change', syncFromProxyInputs);

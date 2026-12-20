@@ -31,8 +31,99 @@ export const OPS_COLLECTIONS = Object.freeze({
   COMMISSIONS: 'ops_commissions',
   ORDER_INDEX: 'ops_order_index',
   SYSTEM_CONFIG: 'ops_system_config',
-  MAIL_CREDENTIALS: 'ops_mail_credentials'
+  MAIL_CREDENTIALS: 'ops_mail_credentials',
+  IDEMPOTENCY: 'ops_idempotency',
+  SUPPLIER_COMMITS: 'ops_supplier_commits',
+  KPI_TARGETS: 'ops_kpi_targets',
+  OPERATING_CLOSURES: 'ops_operating_closures',
+  STAFF_PROFILES: 'ops_staff_profiles',
+  ACCOUNT_LOCKS: 'ops_account_locks',
+  DELETE_REQUESTS: 'ops_delete_requests'
 });
+
+export const SUPPLIER_TYPE_PREFIXES = Object.freeze({
+  hotel: 'KS',
+  car: 'XE',
+  ticket: 'VE',
+  flight: 'MB',
+  landtour: 'LT',
+  restaurant: 'KHAC',
+  other: 'KHAC'
+});
+
+export function prefixForSupplierType(serviceType) {
+  const key = String(serviceType || 'hotel').trim().toLowerCase();
+  return SUPPLIER_TYPE_PREFIXES[key] || SUPPLIER_TYPE_PREFIXES.other;
+}
+
+export function formatSupplierCodeByType(serviceType, seq) {
+  const prefix = prefixForSupplierType(serviceType);
+  const num = Math.max(1, Math.floor(Number(seq) || 1));
+  return `${prefix}${String(num).padStart(4, '0')}`;
+}
+
+export function isValidSupplierCodeV684(raw) {
+  return /^(?:KS|XE|VE|MB|LT|KHAC)\d{4,8}$/.test(String(raw || '').trim().toUpperCase());
+}
+
+export function formatCanonicalBranchCode(rawBranch) {
+  const raw = sanitizeOpsText(rawBranch || '', 60);
+  if (!raw) return '';
+  const folded = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (folded === 'ONLINE') return 'ONLINE';
+  if (folded === 'VPDN' || folded === 'DN' || folded.includes('DANANG')) return 'VPĐN';
+  if (folded === 'VPPT' || folded === 'PT' || folded.includes('PHUTHO') || folded.includes('VIETTRI')) return 'VPPT';
+  if (folded === 'VPHN' || folded === 'HN' || folded.includes('HANOI')) return 'VPHN';
+  return raw.toUpperCase();
+}
+
+export function getVnDateParts(nowMs = Date.now()) {
+  const vnDate = new Date(Number(nowMs || Date.now()) + 7 * 3600_000);
+  const yyyy = vnDate.getUTCFullYear();
+  const mm = String(vnDate.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(vnDate.getUTCDate()).padStart(2, '0');
+  return {
+    yyyy,
+    yy: String(yyyy).slice(-2),
+    mm,
+    dd,
+    ym: `${yyyy}-${mm}`,
+    isoDate: `${yyyy}-${mm}-${dd}`
+  };
+}
+
+export function formatBookingOrderCode(seq, yy) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  const yearSuffix = String(yy || getVnDateParts().yy).slice(-2).padStart(2, '0');
+  return `TIMESBK${String(n).padStart(2, '0')}${yearSuffix}`;
+}
+
+export function buildVatDocId(orderCode) {
+  return `VAT-${cleanOpsDocId(String(orderCode || '').trim().toUpperCase(), 64)}`;
+}
+
+export function buildCommissionDocId(orderCode) {
+  return `HH-${cleanOpsDocId(String(orderCode || '').trim().toUpperCase(), 64)}`;
+}
+
+export function buildDeleteRequestDocId(orderCode) {
+  return `DEL-${cleanOpsDocId(String(orderCode || '').trim().toUpperCase(), 64)}`;
+}
+
+export function formatStaffInternalId(seq) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `NV${String(n).padStart(3, '0')}`;
+}
+
+export function formatCtvDisplayCode(seq) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `CTV${String(n).padStart(4, '0')}`;
+}
+
+export function formatCustomerDisplayCode(seq) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `KH${String(n).padStart(4, '0')}`;
+}
 
 export const OPS_ORDER_TYPES = Object.freeze({
   BOOKING: 'BOOKING',
@@ -95,6 +186,16 @@ export const OPS_SURCHARGE_PRESETS = Object.freeze([
   'Phụ thu cuối tuần / lễ',
   'Đưa đón / Xe',
   'Khác'
+]);
+
+export const OPS_SURCHARGE_CATALOG = Object.freeze([
+  { id: 'sc_child', category: 'Trẻ em', label: 'Phụ thu trẻ em', defaultUnit: 'trẻ/đêm', keywords: 'tre em child kid be' },
+  { id: 'sc_extra_bed', category: 'Giường phụ', label: 'Giường phụ (Extra bed)', defaultUnit: 'đêm', keywords: 'giuong phu extra bed ke giuong' },
+  { id: 'sc_meal', category: 'Bữa ăn', label: 'Phụ thu bữa ăn / Gala dinner', defaultUnit: 'khách', keywords: 'bua an an sang trua toi buffet gala dinner' },
+  { id: 'sc_holiday', category: 'Lễ / Tết', label: 'Phụ thu cuối tuần / lễ Tết', defaultUnit: 'phòng/đêm', keywords: 'le tet cuoi tuan weekend peak cao diem' },
+  { id: 'sc_transfer', category: 'Đưa đón / Xe', label: 'Phụ thu đưa đón / Xe riêng', defaultUnit: 'chuyến', keywords: 'dua don xe san bay transfer' },
+  { id: 'sc_early_late', category: 'Phụ thu khác', label: 'Nhận phòng sớm / Trả phòng muộn', defaultUnit: 'phòng', keywords: 'nhan phong som tra phong muon early check in late out' },
+  { id: 'sc_other', category: 'Phụ thu khác', label: 'Phụ thu khác', defaultUnit: 'lần', keywords: 'khac other tuy chon' }
 ]);
 
 export function sanitizeOpsText(raw, maxLen = 500) {
@@ -494,6 +595,7 @@ export function extractSupplierCodeSuggestion(emailText = '', { orderCode = '', 
   const cleaned = text
     .replace(/\bTIMES(?:BK|DVL|STD)\d{3,10}\b/gi, ' ')
     .replace(/\bNCC-\d{3,8}\b/gi, ' ')
+    .replace(/\b(?:KS|XE|VE|MB|LT|KHAC)\d{4,8}\b/gi, ' ')
     .replace(/(?:\+84|0)[35789]\d{8}\b/g, ' ')
     .replace(/\b\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnd|vnđ))?\b/gi, ' ')
     .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
@@ -549,35 +651,83 @@ export function hashOrderCode(orderCode) {
 }
 
 /**
- * Compact flat JSON stringValue encoding for ops_order_index (<= 310 bytes per order).
+ * Compact flat JSON stringValue encoding for ops_order_index (<= 335 bytes per order, strictly < 350B cap).
  */
+const STATUS_SHORT_MAP = Object.freeze({
+  draft_unsent: 'D',
+  waiting_supplier: 'W',
+  confirmed: 'C',
+  completed: 'M',
+  cancelled: 'X',
+  send_error: 'E',
+  deleted: 'L'
+});
+const STATUS_SHORT_REV = Object.freeze({
+  D: 'draft_unsent',
+  W: 'waiting_supplier',
+  C: 'confirmed',
+  M: 'completed',
+  X: 'cancelled',
+  E: 'send_error',
+  L: 'deleted'
+});
+const COMM_SHORT_MAP = Object.freeze({ pending: 'P', approved: 'A', rejected: 'R', missing_data: 'M' });
+const COMM_SHORT_REV = Object.freeze({ P: 'pending', A: 'approved', R: 'rejected', M: 'missing_data' });
+const INV_SHORT_MAP = Object.freeze({ requested: 'Q', verified: 'V', issued: 'I', rejected: 'J' });
+const INV_SHORT_REV = Object.freeze({ Q: 'requested', V: 'verified', I: 'issued', J: 'rejected' });
+
+function expandCompactIso(raw) {
+  const s = String(raw || '');
+  if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  return s;
+}
+
 export function encodeOrderIndexEntry(order = {}) {
   const ls = OPS_LOYALTY_SHORT_CODES[order.loyaltySyncState] || 'N';
+  const canonBranch = formatCanonicalBranchCode(order.branchCode || order.branch || '');
+  const rawSt = order.isDeleted === true ? 'deleted' : String(order.status || OPS_ITEM_STATUSES.DRAFT_UNSENT);
   const entry = {
     c: String(order.orderCode || ''),
     t: String(order.orderType || OPS_ORDER_TYPES.BOOKING).slice(0, 1),
-    st: String(order.status || OPS_ITEM_STATUSES.DRAFT_UNSENT),
-    g: sanitizeOpsText(order.guestRepName || '', 48),
-    ph: sanitizeOpsText(order.guestPhone || '', 16),
-    ctv: sanitizeOpsText(order.ctvName || '', 36),
-    s: String(order.salesEmail || '').toLowerCase().slice(0, 48),
-    sn: sanitizeOpsText(order.salesName || '', 36),
-    br: sanitizeOpsText(order.branch || '', 24),
-    svc: sanitizeOpsText(order.primaryServiceName || '', 52),
+    st: STATUS_SHORT_MAP[rawSt] || rawSt,
+    g: sanitizeOpsText(order.guestRepName || '', 30),
+    s: String(order.salesEmail || '').toLowerCase().slice(0, 32),
+    sn: sanitizeOpsText(order.salesName || '', 24),
+    br: sanitizeOpsText(canonBranch || order.branch || '', 12),
+    svc: sanitizeOpsText(order.primaryServiceName || '', 32),
     ic: Math.max(0, Number(order.itemCount) || 0),
-    ci: String(order.checkIn || '').slice(0, 10),
-    co: String(order.checkOut || '').slice(0, 10),
+    ci: String(order.checkIn || '').slice(0, 10).replace(/-/g, ''),
+    co: String(order.checkOut || '').slice(0, 10).replace(/-/g, ''),
     rm: Math.max(0, Number(order.totalRooms) || 0),
-    cd: sanitizeOpsText(order.primarySupplierCodeRef || '', 24),
     tr: Math.max(0, Math.round(Number(order.totalReceivable) || 0)),
-    ar: Math.max(0, Math.round(Number(order.actualReceived) || 0)),
-    tp: Math.max(0, Math.round(Number(order.totalPayable) || 0)),
-    ap: Math.max(0, Math.round(Number(order.actualPaid) || 0)),
-    lk: order.isLocked === true ? 1 : 0,
-    ls,
-    at: sanitizeOpsText(order.allotmentTag || '', 20),
     u: Math.floor((Date.parse(order.updatedAt || '') || Date.now()) / 1000)
   };
+  // Sparse optional fields (only emitted when non-empty/non-zero so worst-case stays <= 335B UTF-8)
+  const ar = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+  if (ar > 0) entry.ar = ar;
+  const tp = Math.max(0, Math.round(Number(order.totalPayable) || 0));
+  if (tp > 0) entry.tp = tp;
+  const ap = Math.max(0, Math.round(Number(order.actualPaid) || 0));
+  if (ap > 0) entry.ap = ap;
+  const ph = sanitizeOpsText(order.guestPhone || '', 14);
+  if (ph) entry.ph = ph;
+  const ctv = sanitizeOpsText(order.ctvName || '', 20);
+  if (ctv) entry.ctv = ctv;
+  const cd = sanitizeOpsText(order.primarySupplierCodeRef || '', 16);
+  if (cd) entry.cd = cd;
+  if (ls !== 'N') entry.ls = ls;
+  const at = sanitizeOpsText(order.allotmentTag || '', 14);
+  if (at) entry.at = at;
+  const sid = sanitizeOpsText(order.salesStaffId || '', 10);
+  if (sid) entry.sid = sid;
+  const lkChar = order.isLocked === true ? '1' : '0';
+  const csChar = COMM_SHORT_MAP[String(order.commissionStatus || '').toLowerCase()] || 'P';
+  const ivChar = INV_SHORT_MAP[String(order.invoiceStatus || '').toLowerCase()] || '_';
+  const drChar = order.deleteRequested === true ? '1' : '0';
+  const packedFlags = `${lkChar}${csChar}${ivChar}${drChar}`;
+  if (packedFlags !== '0P_0') entry.fl = packedFlags;
+  const nm = Math.max(0, Number(order.netMissingCount) || 0);
+  if (nm > 0) entry.nm = nm;
   return JSON.stringify(entry);
 }
 
@@ -594,20 +744,29 @@ export function decodeOrderIndexEntry(raw) {
   const lsRev = { N: 'NONE', PC: 'PENDING_CREDIT', CR: 'CREDITED', GR: 'REVERSAL_PENDING_REVIEW', AP: 'ADJUSTMENT_PENDING' };
   const tr = Number(e.tr) || 0;
   const ar = Number(e.ar) || 0;
+  const status = STATUS_SHORT_REV[e.st] || e.st || OPS_ITEM_STATUSES.DRAFT_UNSENT;
+  const fl = typeof e.fl === 'string' && e.fl.length >= 4 ? e.fl : '';
+  const isLocked = fl ? fl[0] === '1' : e.lk === 1;
+  const csKey = fl ? fl[1] : e.cs;
+  const ivKey = fl ? (fl[2] === '_' ? '' : fl[2]) : e.iv;
+  const deleteRequested = fl ? fl[3] === '1' : e.dr === 1;
   return {
     orderCode: e.c,
     orderType: typeMap[e.t] || OPS_ORDER_TYPES.BOOKING,
-    status: e.st || OPS_ITEM_STATUSES.DRAFT_UNSENT,
+    status,
+    isDeleted: status === 'deleted',
     guestRepName: e.g || '',
     guestPhone: e.ph || '',
     ctvName: e.ctv || '',
     salesEmail: e.s || '',
     salesName: e.sn || '',
+    salesStaffId: e.sid || '',
     branch: e.br || '',
+    branchCode: e.bc || formatCanonicalBranchCode(e.br || ''),
     primaryServiceName: e.svc || '',
     itemCount: Number(e.ic) || 0,
-    checkIn: e.ci || '',
-    checkOut: e.co || '',
+    checkIn: expandCompactIso(e.ci || ''),
+    checkOut: expandCompactIso(e.co || ''),
     totalRooms: Number(e.rm) || 0,
     primarySupplierCodeRef: e.cd || '',
     totalReceivable: tr,
@@ -615,7 +774,11 @@ export function decodeOrderIndexEntry(raw) {
     remainingReceivable: Math.max(0, tr - ar),
     totalPayable: Number(e.tp) || 0,
     actualPaid: Number(e.ap) || 0,
-    isLocked: e.lk === 1,
+    isLocked,
+    commissionStatus: COMM_SHORT_REV[csKey] || (isLocked ? 'approved' : 'pending'),
+    invoiceStatus: INV_SHORT_REV[ivKey] || '',
+    deleteRequested,
+    netMissingCount: Number(e.nm) || 0,
     loyaltySyncState: lsRev[e.ls] || 'NONE',
     allotmentTag: e.at || '',
     updatedAtEpoch: Number(e.u) || 0

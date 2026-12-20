@@ -33,32 +33,35 @@ async function mintSignedIdToken(edgeAuth, pem, kid, { uid, email, role = 'ctv',
   );
 }
 
-test('v6.8.3 [6.1] edgeAuth: 8-char primary derivation, 7-char legacy alias, emailVerified guard & conflict flagging (no 1/2 auto-suffix)', async () => {
+test('v6.8.3 [6.1] edgeAuth: 7-char canonical derivation (v6.8.4 The 13), hidden 8-char legacy alias, emailVerified guard & conflict flagging (no 1/2 auto-suffix)', async () => {
   const {
     deriveStaffCodeFromEmail,
-    deriveLegacyStaffCode7FromEmail,
+    deriveLegacyStaffCode8FromEmail,
     resolveStaffCodeAssignments
   } = await import(__pUrl('functions', '_lib', 'edgeAuth.js'));
 
-  // 8-char primary derivation
-  assert.equal(deriveStaffCodeFromEmail('book.timestravel@gmail.com'), 'BOOKTIME');
-  assert.equal(deriveStaffCodeFromEmail('dieuhanh.timestravel@gmail.com'), 'DIEUHANH');
-  assert.equal(deriveStaffCodeFromEmail('timestravelvietnam@gmail.com'), 'TIMESTRA');
-  assert.equal(deriveStaffCodeFromEmail('touroperators@timestravel.vn'), 'TOUROPER');
-  assert.equal(deriveStaffCodeFromEmail('sales1timestravelhn@gmail.com'), 'SALES1TI');
-  assert.equal(deriveStaffCodeFromEmail('ddomicehn@timestravel.vn'), 'DDOMICEH');
-  assert.equal(deriveStaffCodeFromEmail('op@timestravel.vn'), 'OP');
+  // 7-char canonical derivation (explicit 7-char for short emails, no auto-pad for unknown <7)
+  assert.equal(deriveStaffCodeFromEmail('book.timestravel@gmail.com'), 'BOOKTIM');
+  assert.equal(deriveStaffCodeFromEmail('founder@timestravel.vn'), 'BOOKTIM');
+  assert.equal(deriveStaffCodeFromEmail('dieuhanh.timestravel@gmail.com'), 'DIEUHAN');
+  assert.equal(deriveStaffCodeFromEmail('timestravelvietnam@gmail.com'), 'TIMESTR');
+  assert.equal(deriveStaffCodeFromEmail('touroperators@timestravel.vn'), 'TOUROPE');
+  assert.equal(deriveStaffCodeFromEmail('sales1timestravelhn@gmail.com'), 'SALES1T');
+  assert.equal(deriveStaffCodeFromEmail('ddomicehn@timestravel.vn'), 'DDOMICE');
+  assert.equal(deriveStaffCodeFromEmail('op@timestravel.vn'), 'NGOCBIC');
+  assert.equal(deriveStaffCodeFromEmail('ceo@timestravel.vn'), 'PHAMHUY');
   assert.equal(deriveStaffCodeFromEmail('sales08@timestravel.vn'), 'SALES08');
+  assert.equal(deriveStaffCodeFromEmail('short@timestravel.vn'), '');
   assert.equal(deriveStaffCodeFromEmail('a@timestravel.vn'), '');
   assert.equal(deriveStaffCodeFromEmail(''), '');
 
-  // 7-char legacy derivation
-  assert.equal(deriveLegacyStaffCode7FromEmail('book.timestravel@gmail.com'), 'BOOKTIM');
-  assert.equal(deriveLegacyStaffCode7FromEmail('dieuhanh.timestravel@gmail.com'), 'DIEUHAN');
-  assert.equal(deriveLegacyStaffCode7FromEmail('timestravelvietnam@gmail.com'), 'TIMESTR');
-  assert.equal(deriveLegacyStaffCode7FromEmail('touroperators@timestravel.vn'), 'TOUROPE');
-  assert.equal(deriveLegacyStaffCode7FromEmail('sales1timestravelhn@gmail.com'), 'SALES1T');
-  assert.equal(deriveLegacyStaffCode7FromEmail('ddomicehn@timestravel.vn'), 'DDOMICE');
+  // 8-char legacy alias derivation
+  assert.equal(deriveLegacyStaffCode8FromEmail('book.timestravel@gmail.com'), 'BOOKTIME');
+  assert.equal(deriveLegacyStaffCode8FromEmail('dieuhanh.timestravel@gmail.com'), 'DIEUHANH');
+  assert.equal(deriveLegacyStaffCode8FromEmail('timestravelvietnam@gmail.com'), 'TIMESTRA');
+  assert.equal(deriveLegacyStaffCode8FromEmail('touroperators@timestravel.vn'), 'TOUROPER');
+  assert.equal(deriveLegacyStaffCode8FromEmail('sales1timestravelhn@gmail.com'), 'SALES1TI');
+  assert.equal(deriveLegacyStaffCode8FromEmail('ddomicehn@timestravel.vn'), 'DDOMICEH');
 
   const resolved = resolveStaffCodeAssignments([
     { name: 'Lan Anh', email: 'dieuhanh.timestravel@gmail.com', active: true, emailVerified: true },
@@ -73,17 +76,17 @@ test('v6.8.3 [6.1] edgeAuth: 8-char primary derivation, 7-char legacy alias, ema
 
   const byName = Object.fromEntries(resolved.map((r) => [r.name, r]));
 
-  // Active verified -> 8-char primary + 7-char legacy alias
-  assert.equal(byName['Lan Anh'].staffCode, 'DIEUHANH');
+  // Active verified -> 7-char canonical + hidden 8-char legacy alias
+  assert.equal(byName['Lan Anh'].staffCode, 'DIEUHAN');
   assert.equal(byName['Lan Anh'].staffCodeConflict, false);
-  assert.deepEqual(byName['Lan Anh'].legacyStaffCodes, ['DIEUHAN']);
-  assert.deepEqual(byName['Lan Anh'].staffCodeAliases, ['DIEUHANH', 'DIEUHAN']);
+  assert.deepEqual(byName['Lan Anh'].legacyStaffCodes, ['DIEUHANH']);
+  assert.deepEqual(byName['Lan Anh'].staffCodeAliases, ['DIEUHAN', 'DIEUHANH']);
 
-  // Colliding 8-char derived code -> NEVER auto-assign 1/2, flag conflict for Admin
+  // Colliding 7-char derived code -> NEVER auto-assign 1/2, flag conflict for Admin
   for (const nm of ['Nguyen An 1', 'Nguyen An 2']) {
     assert.equal(byName[nm].staffCode, '', `${nm} must NOT be auto-assigned a code`);
     assert.equal(byName[nm].staffCodeConflict, true);
-    assert.equal(byName[nm].conflictCode, 'NGUYENAN');
+    assert.equal(byName[nm].conflictCode, 'NGUYENA');
     assert.deepEqual(byName[nm].legacyStaffCodes, []);
     assert.deepEqual(byName[nm].staffCodeAliases, []);
   }
@@ -97,10 +100,9 @@ test('v6.8.3 [6.1] edgeAuth: 8-char primary derivation, 7-char legacy alias, ema
   assert.equal(byName['Departed Xuan'].staffCode, '');
   assert.equal(byName['No Email'].staffCode, '');
 
-  // Legacy 7-char alias that collides with another staff primary code is dropped safely
-  assert.equal(byName['Prefix Long'].staffCode, 'AB123456');
-  assert.equal(byName['Prefix Short'].staffCode, 'AB12345');
-  assert.equal(byName['Prefix Long'].legacyStaffCodes.includes('AB12345'), false);
+  // Two distinct emails sharing the same 7-char prefix AB12345 flag conflict cleanly
+  assert.equal(byName['Prefix Long'].staffCodeConflict, true);
+  assert.equal(byName['Prefix Short'].staffCodeConflict, true);
 
   // Same email duplicated does NOT self-conflict
   const dupSameEmail = resolveStaffCodeAssignments([
@@ -111,7 +113,7 @@ test('v6.8.3 [6.1] edgeAuth: 8-char primary derivation, 7-char legacy alias, ema
   assert.equal(dupSameEmail[0].staffCodeConflict, false);
 });
 
-test('v6.8.3 [6.1] ctv-otp, sync-claims & loyalty-ledger: 8-char canonical, 7-char legacy alias, DDOMICE/DDOMICEH revoke, conflict block & emailVerified guard', async () => {
+test('v6.8.3 [6.1] ctv-otp, sync-claims & loyalty-ledger: 7-char canonical, hidden 8-char legacy alias, DDOMICE/DDOMICEH revoke, conflict block & emailVerified guard', async () => {
   const edgeAuth = await import(__pUrl('functions', '_lib', 'edgeAuth.js'));
   const otpMod = await import(__pUrl('functions', 'api', 'ctv-otp.js'));
   const syncMod = await import(__pUrl('functions', 'api', 'sync-claims.js'));
@@ -130,31 +132,30 @@ test('v6.8.3 [6.1] ctv-otp, sync-claims & loyalty-ledger: 8-char canonical, 7-ch
     assert.equal(r.reason, 'STAFF_DEPARTED');
   }
 
-  // 2. Fallback table resolves all 5 new 8-char codes AND all 5 old 7-char legacy aliases
+  // 2. Fallback table resolves all 5 canonical 7-char codes AND all 5 hidden 8-char legacy aliases
   const pairs = [
-    ['BOOKTIME', 'BOOKTIM', 'book.timestravel@gmail.com'],
-    ['DIEUHANH', 'DIEUHAN', 'dieuhanh.timestravel@gmail.com'],
-    ['TIMESTRA', 'TIMESTR', 'timestravelvietnam@gmail.com'],
-    ['TOUROPER', 'TOUROPE', 'touroperators@timestravel.vn'],
-    ['SALES1TI', 'SALES1T', 'sales1timestravelhn@gmail.com']
+    ['BOOKTIM', 'BOOKTIME', 'book.timestravel@gmail.com'],
+    ['DIEUHAN', 'DIEUHANH', 'dieuhanh.timestravel@gmail.com'],
+    ['TIMESTR', 'TIMESTRA', 'timestravelvietnam@gmail.com'],
+    ['TOUROPE', 'TOUROPER', 'touroperators@timestravel.vn'],
+    ['SALES1T', 'SALES1TI', 'sales1timestravelhn@gmail.com']
   ];
-  for (const [code8, code7, expectedEmail] of pairs) {
-    assert.equal(otpMod.LEGACY_STAFF_CODE_ALIASES[code7], code8);
-    const res8 = await otpMod.lookupStaffCodeEdge(code8, {});
-    assert.equal(res8.valid, true);
-    assert.equal(res8.code, code8);
-    assert.equal(res8.matchedCode, code8);
-    assert.equal(res8.isLegacyAlias, false);
-    assert.equal(res8.staff.email, expectedEmail);
-
+  for (const [code7, code8, expectedEmail] of pairs) {
+    assert.equal(otpMod.LEGACY_STAFF_CODE_ALIASES[code8], code7);
     const res7 = await otpMod.lookupStaffCodeEdge(code7, {});
-    assert.equal(res7.valid, true, `Legacy 7-char ${code7} must stay valid`);
-    assert.equal(res7.code, code8, `Legacy ${code7} must resolve to canonical ${code8}`);
+    assert.equal(res7.valid, true);
+    assert.equal(res7.code, code7);
     assert.equal(res7.matchedCode, code7);
-    assert.equal(res7.isLegacyAlias, true);
-    assert.equal(res7.staff.code, code8);
-    assert.equal(res7.staff.legacyCode, code7);
+    assert.equal(res7.isLegacyAlias, false);
     assert.equal(res7.staff.email, expectedEmail);
+
+    const res8 = await otpMod.lookupStaffCodeEdge(code8, {});
+    assert.equal(res8.valid, true, `Legacy 8-char ${code8} must stay valid as hidden alias`);
+    assert.equal(res8.code, code7, `Legacy ${code8} must resolve to canonical ${code7}`);
+    assert.equal(res8.matchedCode, code8);
+    assert.equal(res8.isLegacyAlias, true);
+    assert.equal(res8.staff.code, code7);
+    assert.equal(res8.staff.email, expectedEmail);
   }
 
   // 3. Firestore portal_admins lookup: conflict returns STAFF_CODE_CONFLICT; emailVerified=false blocked; 8-char & 7-char match
@@ -276,19 +277,18 @@ test('v6.8.3 [6.1] ctv-otp, sync-claims & loyalty-ledger: 8-char canonical, 7-ch
   assert.equal(unvRes.error, 'INVALID_STAFF_CODE');
   assert.equal(unvRes.reason, 'EMAIL_NOT_VERIFIED');
 
-  // Verified admin in portal_admins matches BOTH 8-char and 7-char legacy alias
-  const adm8 = await otpMod.lookupStaffCodeEdge('DIEUHANH', env, mockFetcher);
-  assert.equal(adm8.valid, true);
-  assert.equal(adm8.code, 'DIEUHANH');
-  assert.equal(adm8.isLegacyAlias, false);
+  // Verified admin in portal_admins matches BOTH 7-char canonical and 8-char legacy alias
   const adm7 = await otpMod.lookupStaffCodeEdge('DIEUHAN', env, mockFetcher);
   assert.equal(adm7.valid, true);
-  assert.equal(adm7.code, 'DIEUHANH');
-  assert.equal(adm7.matchedCode, 'DIEUHAN');
-  assert.equal(adm7.isLegacyAlias, true);
-  assert.equal(adm7.staff.legacyCode, 'DIEUHAN');
+  assert.equal(adm7.code, 'DIEUHAN');
+  assert.equal(adm7.isLegacyAlias, false);
+  const adm8 = await otpMod.lookupStaffCodeEdge('DIEUHANH', env, mockFetcher);
+  assert.equal(adm8.valid, true);
+  assert.equal(adm8.code, 'DIEUHAN');
+  assert.equal(adm8.matchedCode, 'DIEUHANH');
+  assert.equal(adm8.isLegacyAlias, true);
 
-  // 4. sync-claims: SuperAdmin -> BOOKTIME; conflicting admin -> NO staffCode; unverified admin -> NO staffCode
+  // 4. sync-claims: SuperAdmin -> BOOKTIM; conflicting admin -> NO staffCode; unverified admin -> NO staffCode
   const superSync = await (await syncMod.onRequestPost({
     request: new Request('https://ctv.timestravel.vn/api/sync-claims', {
       method: 'POST',
@@ -297,7 +297,7 @@ test('v6.8.3 [6.1] ctv-otp, sync-claims & loyalty-ledger: 8-char canonical, 7-ch
     env,
     fetcher: mockFetcher
   })).json();
-  assert.equal(superSync.claims.staffCode, 'BOOKTIME');
+  assert.equal(superSync.claims.staffCode, 'BOOKTIM');
 
   const confSync = await (await syncMod.onRequestPost({
     request: new Request('https://ctv.timestravel.vn/api/sync-claims', {
@@ -319,12 +319,12 @@ test('v6.8.3 [6.1] ctv-otp, sync-claims & loyalty-ledger: 8-char canonical, 7-ch
   })).json();
   assert.equal(unvSync.claims.staffCode, undefined, 'Unverified email admin must NOT be auto-assigned staffCode');
 
-  // 5. loyalty-ledger: uses BOOKTIME while keeping BOOKTIM backward-compatible
-  assert.equal(ledgerMod.DEFAULT_FOUNDER_STAFF_CODE, 'BOOKTIME');
+  // 5. loyalty-ledger: uses BOOKTIM while keeping BOOKTIME & FOUNDER backward-compatible
+  assert.equal(ledgerMod.DEFAULT_FOUNDER_STAFF_CODE, 'BOOKTIM');
   assert.equal(ledgerMod.isFounderStaffCode('BOOKTIME'), true);
   assert.equal(ledgerMod.isFounderStaffCode('BOOKTIM'), true);
   assert.equal(ledgerMod.isFounderStaffCode('FOUNDER'), true);
-  assert.equal(ledgerMod.normalizeFounderStaffCode('BOOKTIM'), 'BOOKTIME');
+  assert.equal(ledgerMod.normalizeFounderStaffCode('BOOKTIME'), 'BOOKTIM');
 
   const superJwt = await mintSignedIdToken(edgeAuth, pem, kid, {
     uid: 'u_super',
@@ -344,10 +344,10 @@ test('v6.8.3 [6.1] ctv-otp, sync-claims & loyalty-ledger: 8-char canonical, 7-ch
   assert.equal(rpRes.status, 200);
   assert.equal(rpRes.headers.get('Set-Cookie'), null);
   const rpJson = await rpRes.json();
-  assert.equal(rpJson.staffCode, 'BOOKTIME');
+  assert.equal(rpJson.staffCode, 'BOOKTIM');
 });
 
-test('v6.8.3 [6.1] FirestoreCatalog: 8-char staffCode, Mai Khanh Linh BOOKTIME+BOOKTIM+FOUNDER, DDOMICE/DDOMICEH revoke, conflict & emailVerified=false', async () => {
+test('v6.8.3 [6.1] FirestoreCatalog: 7-char canonical staffCode, Mai Khanh Linh BOOKTIM+BOOKTIME+FOUNDER, DDOMICE/DDOMICEH revoke, conflict & emailVerified=false', async () => {
   const {
     DEFAULT_COMPANY_DIRECTORY,
     derivePortalStaffCode,
@@ -355,31 +355,31 @@ test('v6.8.3 [6.1] FirestoreCatalog: 8-char staffCode, Mai Khanh Linh BOOKTIME+B
     getPortalStaffDirectoryV68
   } = await import(__pUrl('src', 'FirestoreCatalog.js'));
 
-  assert.equal(derivePortalStaffCode('book.timestravel@gmail.com'), 'BOOKTIME');
+  assert.equal(derivePortalStaffCode('book.timestravel@gmail.com'), 'BOOKTIM');
   assert.equal(derivePortalLegacyStaffCode7('book.timestravel@gmail.com'), 'BOOKTIM');
 
   const dir = getPortalStaffDirectoryV68(DEFAULT_COMPANY_DIRECTORY.staff, { includeDeparted: true });
   const linh = dir.find((s) => /Mai Khánh Linh/i.test(s.name));
-  assert.equal(linh.staffCode, 'BOOKTIME');
-  assert.deepEqual(linh.staffCodeAliases, ['BOOKTIME', 'BOOKTIM', 'FOUNDER']);
-  assert.ok(linh.legacyStaffCodes.includes('BOOKTIM'));
+  assert.equal(linh.staffCode, 'BOOKTIM');
+  assert.deepEqual(linh.staffCodeAliases, ['BOOKTIM', 'BOOKTIME', 'FOUNDER']);
+  assert.ok(linh.legacyStaffCodes.includes('BOOKTIME'));
 
   const lanAnh = dir.find((s) => /Nguyễn Thị Lan Anh/i.test(s.name));
-  assert.equal(lanAnh.staffCode, 'DIEUHANH');
-  assert.deepEqual(lanAnh.legacyStaffCodes, ['DIEUHAN']);
-  assert.deepEqual(lanAnh.staffCodeAliases, ['DIEUHANH', 'DIEUHAN']);
+  assert.equal(lanAnh.staffCode, 'DIEUHAN');
+  assert.deepEqual(lanAnh.legacyStaffCodes, ['DIEUHANH']);
+  assert.deepEqual(lanAnh.staffCodeAliases, ['DIEUHAN', 'DIEUHANH']);
 
   const thom = dir.find((s) => /Đỗ Thị Bích Thơm/i.test(s.name));
-  assert.equal(thom.staffCode, 'TIMESTRA');
-  assert.deepEqual(thom.legacyStaffCodes, ['TIMESTR']);
+  assert.equal(thom.staffCode, 'TIMESTR');
+  assert.deepEqual(thom.legacyStaffCodes, ['TIMESTRA']);
 
   const quynh = dir.find((s) => /Lê Ngọc Trúc Quỳnh/i.test(s.name));
-  assert.equal(quynh.staffCode, 'TOUROPER');
-  assert.deepEqual(quynh.legacyStaffCodes, ['TOUROPE']);
+  assert.equal(quynh.staffCode, 'TOUROPE');
+  assert.deepEqual(quynh.legacyStaffCodes, ['TOUROPER']);
 
   const ngocLinh = dir.find((s) => /Nguyễn Ngọc Linh/i.test(s.name));
-  assert.equal(ngocLinh.staffCode, 'SALES1TI');
-  assert.deepEqual(ngocLinh.legacyStaffCodes, ['SALES1T']);
+  assert.equal(ngocLinh.staffCode, 'SALES1T');
+  assert.deepEqual(ngocLinh.legacyStaffCodes, ['SALES1TI']);
 
   const xuan = dir.find((s) => /Đặng Thị Xuân/i.test(s.name));
   assert.equal(xuan.departed, true);
@@ -399,10 +399,10 @@ test('v6.8.3 [6.1] FirestoreCatalog: 8-char staffCode, Mai Khanh Linh BOOKTIME+B
   const unv = customDir.find((s) => s.name === 'Lê Chưa Xác Minh');
   assert.equal(tvA.staffCode, '');
   assert.equal(tvA.staffCodeConflict, true);
-  assert.equal(tvA.conflictCode, 'TRANVANA');
+  assert.equal(tvA.conflictCode, 'TRANVAN');
   assert.equal(tvB.staffCode, '');
   assert.equal(tvB.staffCodeConflict, true);
-  assert.equal(tvB.conflictCode, 'TRANVANA');
+  assert.equal(tvB.conflictCode, 'TRANVAN');
   assert.equal(unv.staffCode, '');
   assert.equal(unv.staffCodeConflict, false);
 });

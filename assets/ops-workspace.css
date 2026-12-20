@@ -9,11 +9,16 @@
   --ops-brand-soft: #FFF1F5;
   --ops-brand-pill: #FCE7F3;
   --ops-brand-border: #FBCFE8;
-  --ops-bg: #F6F7F9;
+  --ops-bg: #FAF8F5;
   --ops-card: #FFFFFF;
-  --ops-input: #F3F4F6;
-  --ops-border: #E5E7EB;
-  --ops-border-strong: #D1D5DB;
+  --ops-input: #F5F2EE;
+  --ops-border: #E8E2DA;
+  --ops-border-strong: #D6CEC4;
+  --ops-accent: #C86D51;
+  --ops-accent-dark: #A9553B;
+  --ops-accent-soft: #FDF3EF;
+  --ops-accent-border: #F2D3C8;
+  --ops-charcoal: #1E242B;
   --ops-ink: #111827;
   --ops-ink-soft: #374151;
   --ops-muted: #6B7280;
@@ -42,7 +47,7 @@
   flex-direction: column;
   background: var(--ops-bg);
   color: var(--ops-ink);
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   font-size: 14px;
   line-height: 1.45;
   overflow: hidden;
@@ -170,6 +175,33 @@
   color: var(--ops-brand);
 }
 
+.ops-staff-hdr-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--ops-accent-border);
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent-dark);
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 6px 11px;
+  border-radius: 10px;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.ops-staff-hdr-btn:hover,
+.ops-staff-hdr-btn.is-active {
+  background: var(--ops-accent);
+  border-color: var(--ops-accent);
+  color: #FFFFFF;
+}
+
+.ops-staff-hdr-btn .ops-bnav-icon {
+  width: 15px;
+  height: 15px;
+}
+
 .ops-exit-btn {
   display: inline-flex;
   align-items: center;
@@ -247,7 +279,7 @@
   margin: 0 auto;
 }
 
-/* ==================== MOBILE BOTTOM NAV (Img 05-06) ==================== */
+/* ==================== MOBILE BOTTOM NAV (Uniform 5 items, 320px safe) ==================== */
 .ops-bottom-nav {
   flex-shrink: 0;
   position: fixed;
@@ -257,10 +289,10 @@
   z-index: 9992;
   background: var(--ops-card);
   border-top: 1px solid var(--ops-border);
-  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
   box-shadow: 0 -4px 16px rgba(17, 24, 39, 0.06);
 }
 
@@ -268,31 +300,96 @@
   border: 0;
   background: transparent;
   color: var(--ops-ink-soft);
-  font-size: 13px;
+  font-size: 10.5px;
   font-weight: 600;
-  padding: 8px 6px;
+  line-height: 1.15;
+  padding: 6px 2px;
   border-radius: 10px;
-  display: inline-flex;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 3px;
+  min-width: 0;
+  text-align: center;
+}
+
+.ops-bnav-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.ops-bnav-lbl {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .ops-bnav-btn.is-active {
-  color: var(--ops-brand);
+  color: var(--ops-accent-dark);
   font-weight: 700;
-  background: var(--ops-brand-soft);
+  background: var(--ops-accent-soft);
 }
 
 .ops-bnav-btn.is-add {
-  color: var(--ops-blue);
+  color: var(--ops-accent);
   font-weight: 700;
 }
 
 .ops-bnav-btn.is-add.is-active {
-  color: var(--ops-brand);
-  background: var(--ops-brand-soft);
+  color: #FFFFFF;
+  background: var(--ops-accent);
+}
+
+/* ==================== FINANCE 6-SUBTAB HUB (<= 2 taps on 320px) ==================== */
+.ops-fin-hub {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ops-fin-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  background: var(--ops-card);
+  border: 1px solid var(--ops-border);
+  border-radius: 14px;
+  box-shadow: var(--ops-shadow);
+}
+
+.ops-fin-subtab-btn {
+  border: 1px solid var(--ops-border);
+  background: var(--ops-bg);
+  color: var(--ops-ink-soft);
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 7px 11px;
+  border-radius: 10px;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.ops-fin-subtab-btn:hover {
+  border-color: var(--ops-accent);
+  color: var(--ops-accent-dark);
+}
+
+.ops-fin-subtab-btn.is-active {
+  background: var(--ops-accent);
+  border-color: var(--ops-accent);
+  color: #FFFFFF;
+}
+
+.ops-fin-subhost {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* ==================== SHARED TYPOGRAPHY & CARDS ==================== */

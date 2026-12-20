@@ -9,6 +9,7 @@
  */
 import {
   verifyFirebaseIdTokenEdge,
+  assertNotLoginLockedEdge,
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
   isForbiddenTargetSheetId,
@@ -118,6 +119,18 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'AUTH_REQUIRED' }, 401);
   }
   const emailLower = String(verified.email).trim().toLowerCase();
+  const lockCheck = await assertNotLoginLockedEdge(
+    env,
+    { email: emailLower, uid: verified.uid, iatSec: verified.iat, bypassCache: true },
+    fetcher
+  );
+  if (lockCheck.locked) {
+    return jsonResponse(
+      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
+      403,
+      { 'Set-Cookie': lockCheck.clearCookieHeader }
+    );
+  }
   if (verified.isSuperAdmin !== true && emailLower !== SUPER_ADMIN_EMAIL) {
     return jsonResponse(
       { ok: false, error: 'SUPER_ADMIN_REQUIRED', message: 'Chỉ SuperAdmin mới có quyền xuất danh sách CTV.' },

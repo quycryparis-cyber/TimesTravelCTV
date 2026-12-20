@@ -14,6 +14,7 @@ import {
   normalizeVnPhone,
   isValidVnPhone,
   verifyFirebaseIdTokenEdge,
+  assertNotLoginLockedEdge,
   verifyHmacToken,
   timingSafeEqualStr,
   getCachedGoogleSaAccessToken,
@@ -25,6 +26,10 @@ import {
   isAllowedOrigin,
   jsonResponse
 } from '../_lib/edgeAuth.js';
+import {
+  allocatePaddedCounterInTx,
+  runFirestoreTransaction
+} from '../_lib/opsFirestore.js';
 import {
   computeOtpTargetHash,
   lookupStaffCodeEdge
@@ -95,6 +100,19 @@ export async function onRequestPost(context) {
   const email = String(verified.email).trim().toLowerCase();
   if (body.email && String(body.email).trim().toLowerCase() !== email) {
     return jsonResponse({ ok: false, error: 'EMAIL_MISMATCH', message: 'Email đăng ký không khớp tài khoản đăng nhập.' }, 403);
+  }
+
+  const lockCheck = await assertNotLoginLockedEdge(
+    env,
+    { email, uid, iatSec: verified.iat, bypassCache: true },
+    fetcher
+  );
+  if (lockCheck.locked) {
+    return jsonResponse(
+      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
+      403,
+      { 'Set-Cookie': lockCheck.clearCookieHeader }
+    );
   }
 
   // 2. Verify OTP proof token or fallback token
@@ -209,8 +227,24 @@ export async function onRequestPost(context) {
   const ctvApproved = willApprove;
   const effectiveStaffCode = String(existingAccount?.staffCode || resolvedRefCode || '');
 
+  // Allocate additive CTV display code (CTV0001..) when creating a new CTV profile while preserving Firebase uid
+  let resolvedCtvCode = String(existingAccount?.ctvCode || '').trim().toUpperCase();
+  if (!resolvedCtvCode) {
+    try {
+      resolvedCtvCode = await runFirestoreTransaction(
+        env,
+        saToken,
+        async (tx) => allocatePaddedCounterInTx(tx, env, 'global', 'CTV', { minDigits: 4, defaultStart: 1, globalScope: true }),
+        { fetcher }
+      );
+    } catch {
+      resolvedCtvCode = '';
+    }
+  }
+
   const accountDoc = {
     uid,
+    ...(resolvedCtvCode ? { ctvCode: resolvedCtvCode } : {}),
     email,
     fullName: existingAccount?.fullName || fullName,
     phone: existingAccount?.phone || phone,
@@ -431,6 +465,7 @@ export async function onRequestPost(context) {
     {
       ok: true,
       uid,
+      ...(resolvedCtvCode ? { ctvCode: resolvedCtvCode } : {}),
       email,
       approvalStatus,
       ctvApproved,

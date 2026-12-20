@@ -209,7 +209,33 @@ function normStaffNameKey(raw) {
     .trim();
 }
 
+export const EXPLICIT_PORTAL_STAFF_CODE7_BY_EMAIL = Object.freeze({
+  'book.timestravel@gmail.com': 'BOOKTIM',
+  'founder@timestravel.vn': 'BOOKTIM',
+  'ceo@timestravel.vn': 'PHAMHUY',
+  'smpt@timestravel.vn': 'PTHAOPT',
+  'ados@timestravel.vn': 'PLINHAD',
+  'op@timestravel.vn': 'NGOCBIC',
+  'smdn@timestravel.vn': 'GIANGDN',
+  'ceohn@timestravel.vn': 'CHINHHN',
+  'smhn@timestravel.vn': 'TRANGHN'
+});
+
+const PORTAL_FOUNDER_EMAILS_SET = new Set(['book.timestravel@gmail.com', 'founder@timestravel.vn']);
+
 export function derivePortalStaffCode(email) {
+  const raw = String(email || '').trim().toLowerCase();
+  const atIdx = raw.indexOf('@');
+  if (atIdx <= 0) return '';
+  if (EXPLICIT_PORTAL_STAFF_CODE7_BY_EMAIL[raw]) {
+    return EXPLICIT_PORTAL_STAFF_CODE7_BY_EMAIL[raw];
+  }
+  const local = raw.slice(0, atIdx).replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (local.length < 7) return '';
+  return local.slice(0, 7);
+}
+
+export function derivePortalLegacyStaffCode8(email) {
   const raw = String(email || '').trim();
   const atIdx = raw.indexOf('@');
   if (atIdx <= 0) return '';
@@ -218,16 +244,12 @@ export function derivePortalStaffCode(email) {
 }
 
 export function derivePortalLegacyStaffCode7(email) {
-  const raw = String(email || '').trim();
-  const atIdx = raw.indexOf('@');
-  if (atIdx <= 0) return '';
-  const local = raw.slice(0, atIdx).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 7);
-  return local.length >= 2 ? local : '';
+  return derivePortalStaffCode(email);
 }
 
 const PORTAL_STAFF_BLUEPRINT_V68 = [
   // 1. Founder
-  { match: /mai\s+khanh\s+linh/, groupKey: 'founder', groupRank: 1, subGroup: 'founder', subRank: 1, order: 1, staffCodeOverride: 'BOOKTIME', staffCodeAliases: ['BOOKTIME', 'BOOKTIM', 'FOUNDER'] },
+  { match: /mai\s+khanh\s+linh/, groupKey: 'founder', groupRank: 1, subGroup: 'founder', subRank: 1, order: 1, staffCodeOverride: 'BOOKTIM', staffCodeAliases: ['BOOKTIM', 'BOOKTIME', 'FOUNDER'] },
   // 2. Sales — QL Sales
   { match: /kieu\s+phuong\s+thao/, groupKey: 'sales', groupRank: 2, subGroup: 'ql_sales', subRank: 1, order: 1 },
   { match: /nguyen\s+thi\s+kieu\s+giang/, groupKey: 'sales', groupRank: 2, subGroup: 'ql_sales', subRank: 1, order: 2 },
@@ -392,7 +414,7 @@ export function getPortalStaffDirectoryV68(rawList = null, { includeDeparted = f
   for (const item of source) upsertMember(item);
   for (const add of REQUIRED_SALES_ADDITIONS_V68) upsertMember(add);
 
-  // Resolve 8-char primary codes, legacy 7-char aliases, emailVerified guard & conflict detection (never auto-append 1, 2)
+  // Resolve exact 7-char primary codes (0 auto-pad), hidden 8-char & short aliases, emailVerified guard & conflict detection (never auto-append 1, 2)
   const allEntries = Array.from(byKey.values());
   const revokedSet = new Set(PORTAL_REVOKED_STAFF_CODES);
   for (const e of allEntries) {
@@ -408,40 +430,56 @@ export function getPortalStaffDirectoryV68(rawList = null, { includeDeparted = f
   }
 
   const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const primary7Re = /^[A-Z0-9]{7}$/;
   const codeFmtRe = /^[A-Z0-9_-]{2,32}$/;
+  const ownerKeyOf = (e) => (PORTAL_FOUNDER_EMAILS_SET.has(e.email) ? '__founder_pair__' : e.email);
   const primaryOwners = new Map();
   const candidates = new Map();
 
   for (const e of allEntries) {
     const eligible = !e.departed && e.active !== false && emailRe.test(e.email) && e.emailVerified !== false;
-    if (!eligible) continue;
-    const derived8 = derivePortalStaffCode(e.email);
-    const legacy7 = derivePortalLegacyStaffCode7(e.email);
-    const primary = (e._explicitOverride && codeFmtRe.test(e._explicitOverride)) ? e._explicitOverride : derived8;
+    const atIdx = emailRe.test(e.email) ? e.email.indexOf('@') : -1;
+    const localPrefix = atIdx > 0 ? e.email.slice(0, atIdx).replace(/[^a-zA-Z0-9]/g, '').toUpperCase() : '';
+    if (!eligible) {
+      e.needsExplicitCode7 = false;
+      continue;
+    }
+    const derived7 = derivePortalStaffCode(e.email);
+    const legacy8 = derivePortalLegacyStaffCode8(e.email);
+    const validOverride7 = e._explicitOverride && primary7Re.test(e._explicitOverride) ? e._explicitOverride : '';
+    const primary = validOverride7 || derived7;
+    e.needsExplicitCode7 = Boolean(!primary && localPrefix.length >= 2 && localPrefix.length < 7);
     if (!primary || revokedSet.has(primary)) continue;
 
+    const ownerKey = ownerKeyOf(e);
     if (!primaryOwners.has(primary)) primaryOwners.set(primary, new Set());
-    primaryOwners.get(primary).add(e.email);
+    primaryOwners.get(primary).add(ownerKey);
 
     const aliasList = [];
     const seen = new Set();
     const rawPool = [...(e._rawAliases || [])];
-    if (legacy7 && legacy7 !== primary) rawPool.push(legacy7);
+    if (legacy8 && legacy8 !== primary) rawPool.push(legacy8);
+    if (localPrefix.length >= 2 && localPrefix.length < 7 && localPrefix !== primary) {
+      rawPool.push(localPrefix);
+    }
+    if (PORTAL_FOUNDER_EMAILS_SET.has(e.email)) {
+      rawPool.push('BOOKTIME', 'FOUNDER');
+    }
     for (const rawA of rawPool) {
       const norm = String(rawA || '').trim().toUpperCase();
       if (!norm || !codeFmtRe.test(norm) || revokedSet.has(norm) || norm === primary || seen.has(norm)) continue;
       seen.add(norm);
       aliasList.push(norm);
     }
-    candidates.set(e, { primary, aliasList });
+    candidates.set(e, { primary, aliasList, ownerKey });
   }
 
   const aliasOwners = new Map();
-  for (const [e, info] of candidates.entries()) {
+  for (const [, info] of candidates.entries()) {
     if ((primaryOwners.get(info.primary)?.size || 0) > 1) continue;
     for (const a of info.aliasList) {
       if (!aliasOwners.has(a)) aliasOwners.set(a, new Set());
-      aliasOwners.get(a).add(e.email);
+      aliasOwners.get(a).add(info.ownerKey);
     }
   }
 
@@ -470,7 +508,7 @@ export function getPortalStaffDirectoryV68(rawList = null, { includeDeparted = f
     for (const a of info.aliasList) {
       if (revokedSet.has(a)) continue;
       const pOwners = primaryOwners.get(a);
-      if (pOwners && (pOwners.size > 1 || (pOwners.size === 1 && !pOwners.has(e.email)))) continue;
+      if (pOwners && (pOwners.size > 1 || (pOwners.size === 1 && !pOwners.has(info.ownerKey)))) continue;
       const aOwners = aliasOwners.get(a);
       if (aOwners && aOwners.size > 1) continue;
       safeLegacy.push(a);
@@ -740,7 +778,21 @@ export class FirestoreCatalog {
         if (res.status === 404) this._edgeUnavailable = true;
         return null;
       }
-      if (!res.ok) return null;
+      if (!res.ok) {
+        if (res.status === 403) {
+          const errData = await res.json().catch(() => null);
+          if (errData?.error === 'ACCOUNT_LOGIN_LOCKED') {
+            try {
+              if (globalThis.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+                globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-account-locked', {
+                  detail: { error: 'ACCOUNT_LOGIN_LOCKED', message: errData?.message || errData?.reason || 'Tài khoản đã bị khóa đăng nhập.' }
+                }));
+              }
+            } catch (_) {}
+          }
+        }
+        return null;
+      }
       const data = await res.json().catch(() => null);
       return data && data.ok === true ? data : null;
     } catch (_) {
@@ -763,6 +815,15 @@ export class FirestoreCatalog {
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || data?.ok === false) {
+      if (res.status === 403 && data?.error === 'ACCOUNT_LOGIN_LOCKED') {
+        try {
+          if (globalThis.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+            globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-account-locked', {
+              detail: { error: 'ACCOUNT_LOGIN_LOCKED', message: data?.message || data?.reason || 'Tài khoản đã bị khóa đăng nhập.' }
+            }));
+          }
+        } catch (_) {}
+      }
       throw Object.assign(Error(data?.error || `EDGE_ERROR_${res.status}`), {
         status: res.status,
         code: data?.error || '',

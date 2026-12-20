@@ -16,6 +16,7 @@
  */
 import {
   verifyFirebaseIdTokenEdge,
+  assertNotLoginLockedEdge,
   getCachedGoogleSaAccessToken,
   mintFirebaseCustomToken,
   signHmacToken,
@@ -27,8 +28,8 @@ import {
 } from '../_lib/edgeAuth.js';
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
-export const DEFAULT_FOUNDER_STAFF_CODE = 'BOOKTIME';
-export const FOUNDER_STAFF_CODE_ALIASES = Object.freeze(['BOOKTIME', 'BOOKTIM', 'FOUNDER']);
+export const DEFAULT_FOUNDER_STAFF_CODE = 'BOOKTIM';
+export const FOUNDER_STAFF_CODE_ALIASES = Object.freeze(['BOOKTIM', 'BOOKTIME', 'FOUNDER']);
 export const ROLEPLAY_CTV_UID = 'ctv_roleplay_admin';
 export const ROLEPLAY_CTV_EMAIL = 'ctvadmin@timestravel.vn';
 
@@ -38,7 +39,7 @@ export function isFounderStaffCode(code) {
 
 export function normalizeFounderStaffCode(code) {
   const norm = String(code || '').trim().toUpperCase();
-  if (norm === 'BOOKTIM') return DEFAULT_FOUNDER_STAFF_CODE;
+  if (FOUNDER_STAFF_CODE_ALIASES.includes(norm)) return DEFAULT_FOUNDER_STAFF_CODE;
   return norm;
 }
 
@@ -529,6 +530,19 @@ export async function onRequestPost(context) {
   const verified = await verifyFirebaseIdTokenEdge(idToken, projectId, fetcher);
   if (!verified || !verified.uid) {
     return jsonResponse({ ok: false, error: 'AUTH_REQUIRED' }, 401);
+  }
+
+  const lockCheck = await assertNotLoginLockedEdge(
+    env,
+    { email: verified.email, uid: verified.uid, iatSec: verified.iat, bypassCache: true },
+    fetcher
+  );
+  if (lockCheck.locked) {
+    return jsonResponse(
+      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
+      403,
+      { 'Set-Cookie': lockCheck.clearCookieHeader }
+    );
   }
 
   if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {

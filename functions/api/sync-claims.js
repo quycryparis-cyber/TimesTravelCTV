@@ -9,8 +9,11 @@ import {
   ADMIN_PERMISSION_KEYS,
   SESSION_TTL_SEC,
   deriveStaffCodeFromEmail,
+  isValidPrimaryStaffReferralCode7,
   resolveStaffCodeAssignments,
   normalizeStaffCodeInput,
+  assertNotLoginLockedEdge,
+  b64uDecodeJson,
   getGoogleSaAccessToken,
   parseFirestoreDoc,
   parseCtvCodesConfig,
@@ -57,6 +60,28 @@ export async function onRequestPost(context) {
   }
   const email = String(user.email).trim().toLowerCase();
   const isSuper = SUPER_ADMINS.has(email);
+
+  let tokenIat = 0;
+  try {
+    const parts = idToken.split('.');
+    if (parts.length === 3) {
+      const parsed = b64uDecodeJson(parts[1]);
+      tokenIat = Number(parsed?.iat || 0);
+    }
+  } catch {}
+
+  const lockCheck = await assertNotLoginLockedEdge(
+    env,
+    { email, uid: user.localId, iatSec: tokenIat, bypassCache: true },
+    fetcher
+  );
+  if (lockCheck.locked) {
+    return jsonResponse(
+      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
+      403,
+      { 'Set-Cookie': lockCheck.clearCookieHeader }
+    );
+  }
 
   // 2. Fetch Service Account token for Firestore + IdentityToolkit Admin
   const saToken = await getGoogleSaAccessToken(
@@ -114,7 +139,10 @@ export async function onRequestPost(context) {
   } else if (activeAdmin) {
     if (isStaffEmailVerified && adminRec?.departed !== true && adminRec?.staffCodeConflict !== true) {
       let conflictBlocked = false;
-      if (!adminRec?.staffCode) {
+      const validExplicit7 = isValidPrimaryStaffReferralCode7(adminRec?.staffCode)
+        ? normalizeStaffCodeInput(adminRec.staffCode)
+        : '';
+      if (!validExplicit7) {
         try {
           const allAdmRes = await fetcher(
             `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/portal_admins?pageSize=120`,
@@ -143,7 +171,7 @@ export async function onRequestPost(context) {
         }
       }
       if (!conflictBlocked && !rawResolvedStaffCode) {
-        rawResolvedStaffCode = adminRec?.staffCode || deriveStaffCodeFromEmail(email);
+        rawResolvedStaffCode = validExplicit7 || deriveStaffCodeFromEmail(email);
       }
     }
   } else {

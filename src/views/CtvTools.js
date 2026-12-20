@@ -82,6 +82,17 @@ const QUOTE_MODAL_V68_CSS = `
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  align-items: end;
+}
+.tt-qb-pax-row .tt-qb-field-v68 > span {
+  white-space: nowrap;
+  line-height: 1.3;
+  font-size: 0.82rem;
+}
+.tt-qb-pax-row input[type="number"] {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 .tt-qb-extra-group {
   background: #FFFFFF;
@@ -120,8 +131,15 @@ const QUOTE_MODAL_V68_CSS = `
 }
 .tt-qb-actions-v68 button {
   width: 100%;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
   text-align: center;
+  box-sizing: border-box;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.25;
 }
 .tt-qb-confirm-btn {
   background: #8E2C4D;
@@ -1750,10 +1768,10 @@ export function openClientQuoteModal({
     iTo.value = st.toDate;
   }
 
-  // Same-row 3-column pax bar (Số phòng/villa + Người lớn + Trẻ em)
+  // Same-row 3-column pax bar (Số phòng + Người lớn + Trẻ em)
   const paxRow = el('div', undefined, 'tt-qb-pax-row');
   const lRooms = el('label', undefined, 'tt-qb-field-v68');
-  lRooms.append(el('span', 'Số phòng / villa'));
+  lRooms.append(el('span', 'Số phòng'));
   const iRooms = el('input'); iRooms.type = 'number'; iRooms.min = '1'; iRooms.max = '20'; iRooms.value = String(st.rooms);
   lRooms.append(iRooms);
 
@@ -1965,6 +1983,31 @@ export function openClientQuoteModal({
     setModalMode('combo', true);
   }, 'action soft');
   switchComboBtn.setAttribute('data-tt-switch-to-combo', '1');
+
+  const winRef = document?.defaultView || globalThis.window;
+  const mobileComboMq = typeof winRef?.matchMedia === 'function'
+    ? winRef.matchMedia('(max-width: 768px)')
+    : null;
+  const syncSwitchComboLabel = (ev = null) => {
+    const isMobile = typeof ev?.matches === 'boolean'
+      ? ev.matches
+      : ((mobileComboMq && typeof mobileComboMq.matches === 'boolean')
+        ? mobileComboMq.matches
+        : (Number(winRef?.innerWidth || 1024) > 0 && Number(winRef?.innerWidth || 1024) <= 768));
+    switchComboBtn.textContent = isMobile ? 'Chuyển sang combo' : 'Chuyển sang Tính combo';
+  };
+  syncSwitchComboLabel();
+  const onSwitchComboViewportChange = (ev) => syncSwitchComboLabel(ev);
+  if (mobileComboMq) {
+    if (typeof mobileComboMq.addEventListener === 'function') {
+      mobileComboMq.addEventListener('change', onSwitchComboViewportChange);
+    } else if (typeof mobileComboMq.addListener === 'function') {
+      mobileComboMq.addListener(onSwitchComboViewportChange);
+    }
+  }
+  if (typeof winRef?.addEventListener === 'function') {
+    winRef.addEventListener('resize', onSwitchComboViewportChange);
+  }
 
   const saveQuoteBtn = btn('Lưu báo giá', () => {
     if (!hotel) return;
@@ -2348,6 +2391,18 @@ export function openClientQuoteModal({
 
   let comboInstance = null;
   body._ttCleanupV68 = () => {
+    try {
+      if (mobileComboMq) {
+        if (typeof mobileComboMq.removeEventListener === 'function') {
+          mobileComboMq.removeEventListener('change', onSwitchComboViewportChange);
+        } else if (typeof mobileComboMq.removeListener === 'function') {
+          mobileComboMq.removeListener(onSwitchComboViewportChange);
+        }
+      }
+      if (typeof winRef?.removeEventListener === 'function') {
+        winRef.removeEventListener('resize', onSwitchComboViewportChange);
+      }
+    } catch (_) {}
     try { datePicker?.destroy?.(); } catch (_) {}
     try { markupInputCtrl?.destroy?.(); } catch (_) {}
     try { comboInstance?.destroy?.(); } catch (_) {}

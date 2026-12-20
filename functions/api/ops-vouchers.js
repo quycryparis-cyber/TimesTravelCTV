@@ -10,10 +10,14 @@ import { isAllowedOrigin, jsonResponse } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
   cleanOpsDocId,
+  getVnDateParts,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
   VOUCHER_TYPES,
+  VOUCHER_SCOPES,
+  OPEX_GROUPS,
+  OPEX_GROUP_LABELS,
   ACCOUNTING_IMPACTS,
   normalizeVoucherType,
   normalizeAccountingImpact
@@ -23,6 +27,7 @@ import {
   loadOpsSystemConfig,
   fsGetDoc,
   fsListCollection,
+  listCollectionBounded,
   fsDocName,
   runFirestoreTransaction,
   nextOpsCounterInTx,
@@ -143,6 +148,9 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   const filterOrderCode = cleanOpsDocId(body?.orderCode || '').toUpperCase();
   const rawType = String(body?.voucherType || body?.type || '').trim().toUpperCase();
   const filterType = rawType ? normalizeVoucherType(rawType) : '';
+  const filterScope = String(body?.voucherScope || '').trim().toLowerCase();
+  const filterOpexGroup = String(body?.opexGroup || '').trim().toUpperCase();
+  const includeClosures = body?.includeClosures === true;
 
   let orderObj = null;
   if (filterOrderCode) {
@@ -159,13 +167,18 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     }
   }
 
-  const listRes = await fsListCollection(
-    env,
-    saToken,
-    OPS_COLLECTIONS.VOUCHERS_CASH,
-    { pageSize: 500 },
-    fetcher
-  ).catch(() => ({ docs: [] }));
+  const [listRes, closuresRows] = await Promise.all([
+    fsListCollection(
+      env,
+      saToken,
+      OPS_COLLECTIONS.VOUCHERS_CASH,
+      { pageSize: 500 },
+      fetcher
+    ).catch(() => ({ docs: [] })),
+    includeClosures
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.OPERATING_CLOSURES, { maxPages: 2, pageSize: 200, maxDocs: 400 }, fetcher).catch(() => [])
+      : Promise.resolve([])
+  ]);
 
   const vouchers = [];
   let receiptCount = 0;
@@ -173,6 +186,13 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   let adjustmentCount = 0;
   let totalReceiptAmount = 0;
   let totalPaymentAmount = 0;
+  let operatingExpenseTotal = 0;
+  const operatingExpensesByGroup = {
+    OPEX_SALARY: 0,
+    OPEX_OFFICE: 0,
+    OPEX_MARKETING: 0,
+    OPEX_OTHER: 0
+  };
 
   for (const row of (listRes?.docs || [])) {
     const v = { ...(row.data || {}), voucherNo: String(row.data?.voucherNo || row.id || '') };
@@ -180,9 +200,12 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     if (vEnv !== targetEnv) continue;
     if (filterOrderCode && String(v.orderCode || '').toUpperCase() !== filterOrderCode) continue;
     if (filterType && normalizeVoucherType(v.voucherType) !== filterType) continue;
+    const effectiveScope = v.voucherScope || (v.orderCode ? VOUCHER_SCOPES.ORDER_PAYMENT : (normalizeVoucherType(v.voucherType) === VOUCHER_TYPES.PAYMENT ? VOUCHER_SCOPES.ORDER_PAYMENT : 'general_receipt'));
+    if (filterScope && effectiveScope !== filterScope) continue;
+    if (filterOpexGroup && String(v.opexGroup || '').toUpperCase() !== filterOpexGroup) continue;
     if (!filterOrderCode && !canActorViewVoucher(actor, v)) continue;
 
-    vouchers.push(v);
+    vouchers.push({ ...v, voucherScope: effectiveScope });
     if (v.status !== 'voided') {
       const vt = normalizeVoucherType(v.voucherType);
       const amt = Math.max(0, Math.round(Number(v.amount) || 0));
@@ -192,6 +215,11 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
       } else if (vt === VOUCHER_TYPES.PAYMENT) {
         paymentCount += 1;
         totalPaymentAmount += amt;
+        if (effectiveScope === VOUCHER_SCOPES.OPERATING_EXPENSE && !v.orderCode) {
+          const grp = OPEX_GROUP_LABELS[v.opexGroup] ? v.opexGroup : OPEX_GROUPS.OTHER;
+          operatingExpensesByGroup[grp] += amt;
+          operatingExpenseTotal += amt;
+        }
       } else if (vt === VOUCHER_TYPES.ADJUSTMENT) {
         adjustmentCount += 1;
       }
@@ -200,10 +228,22 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
 
   vouchers.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
+  const closures = [];
+  if (includeClosures) {
+    for (const cRow of closuresRows) {
+      const cd = cRow?.data || {};
+      const cEnv = cd.dataEnv === 'live' ? 'live' : 'pilot';
+      if (cEnv !== targetEnv) continue;
+      closures.push({ closureId: cd.closureId || cRow.id, ...cd });
+    }
+    closures.sort((a, b) => String(b.closedAt || b.periodKey || '').localeCompare(String(a.closedAt || a.periodKey || '')));
+  }
+
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
     vouchers,
+    closures,
     order: toOrderFinanceSnapshot(orderObj),
     summary: {
       totalCount: vouchers.length,
@@ -211,7 +251,9 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
       paymentCount,
       adjustmentCount,
       totalReceiptAmount,
-      totalPaymentAmount
+      totalPaymentAmount,
+      operatingExpenseTotal,
+      operatingExpensesByGroup
     }
   }, 200, corsHeaders);
 }
@@ -246,6 +288,54 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   }
 
   const orderCode = cleanOpsDocId(raw.orderCode || body?.orderCode || '').toUpperCase();
+  const rawScope = String(raw.voucherScope || body?.voucherScope || '').trim().toLowerCase();
+  const rawOpexGroup = String(raw.opexGroup || body?.opexGroup || '').trim().toUpperCase();
+
+  let voucherScope = VOUCHER_SCOPES.ORDER_PAYMENT;
+  let opexGroup = '';
+  if (voucherType === VOUCHER_TYPES.PAYMENT) {
+    if (rawScope === VOUCHER_SCOPES.OPERATING_EXPENSE) {
+      if (orderCode) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'OPEX_MUST_NOT_LINK_ORDER',
+            message: 'Phieu chi phi van hanh (operating_expense) khong duoc gan ma don hang de tranh cong trung chi phi NCC.'
+          },
+          400,
+          corsHeaders
+        );
+      }
+      if (rawOpexGroup && !OPEX_GROUP_LABELS[rawOpexGroup]) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'INVALID_OPEX_GROUP',
+            message: 'Nhom chi phi van hanh phai la OPEX_SALARY, OPEX_OFFICE, OPEX_MARKETING hoac OPEX_OTHER.'
+          },
+          400,
+          corsHeaders
+        );
+      }
+      voucherScope = VOUCHER_SCOPES.OPERATING_EXPENSE;
+      opexGroup = OPEX_GROUP_LABELS[rawOpexGroup] ? rawOpexGroup : OPEX_GROUPS.OTHER;
+    } else if (rawScope && rawScope !== VOUCHER_SCOPES.ORDER_PAYMENT) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'INVALID_VOUCHER_SCOPE',
+          message: 'voucherScope phai la order_payment hoac operating_expense.'
+        },
+        400,
+        corsHeaders
+      );
+    } else {
+      voucherScope = VOUCHER_SCOPES.ORDER_PAYMENT;
+    }
+  } else {
+    voucherScope = orderCode ? VOUCHER_SCOPES.ORDER_PAYMENT : 'general_receipt';
+  }
+
   const rawMethod = String(raw.paymentMethod || 'bank_transfer').trim().toLowerCase();
   const paymentMethod = VALID_PAYMENT_METHODS.has(rawMethod) ? rawMethod : 'bank_transfer';
   const nowIso = new Date().toISOString();
@@ -256,7 +346,7 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   );
   const reason = sanitizeOpsText(raw.reason || raw.description || '', 500);
   const bankAccount = sanitizeOpsText(raw.bankAccount || '', 160);
-  const expenseCategory = sanitizeOpsText(raw.expenseCategory || '', 120);
+  const expenseCategory = sanitizeOpsText(raw.expenseCategory || (opexGroup ? OPEX_GROUP_LABELS[opexGroup] : ''), 120);
   const note = sanitizeOpsText(raw.note || '', 500);
 
   // Explicit opt-in accounting flag ONLY (default false): creating PT/PC does NOT auto-increment actualReceived/actualPaid
@@ -268,7 +358,7 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       corsHeaders
     );
   }
-  const applyToOrderCash = Boolean(requestedApplyCash && orderCode);
+  const applyToOrderCash = Boolean(requestedApplyCash && orderCode && voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE);
 
   const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
     let order = null;
@@ -297,6 +387,8 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     const voucherDoc = {
       voucherNo,
       voucherType,
+      voucherScope,
+      opexGroup,
       accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
       dataEnv,
       orderCode: order ? order.orderCode : '',
@@ -308,9 +400,11 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       partyName: finalPartyName,
       payerName: voucherType === VOUCHER_TYPES.RECEIPT ? finalPartyName : '',
       receiverName: voucherType === VOUCHER_TYPES.PAYMENT ? finalPartyName : '',
-      reason: reason || (voucherType === VOUCHER_TYPES.RECEIPT
-        ? `Thu tien don ${orderCode || voucherNo}`
-        : `Chi tien don ${orderCode || voucherNo}`),
+      reason: reason || (voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE
+        ? `Chi phí vận hành (${OPEX_GROUP_LABELS[opexGroup] || 'Khác'})`
+        : (voucherType === VOUCHER_TYPES.RECEIPT
+          ? `Thu tiền đơn ${orderCode || voucherNo}`
+          : `Chi tiền đơn ${orderCode || voucherNo}`)),
       paymentMethod,
       bankAccount,
       expenseCategory,
@@ -347,6 +441,8 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       dataEnv,
       detail: {
         voucherType,
+        voucherScope,
+        opexGroup,
         orderCode: voucherDoc.orderCode,
         amount,
         appliedToOrderCash: applyToOrderCash
@@ -541,6 +637,121 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
   }, 200, corsHeaders);
 }
 
+function resolveClosureDateRange(closureType, periodKey, bodyFrom, bodyTo) {
+  const fromDirect = /^(\d{4}-\d{2}-\d{2})/.exec(String(bodyFrom || '').trim());
+  const toDirect = /^(\d{4}-\d{2}-\d{2})/.exec(String(bodyTo || '').trim());
+  if (fromDirect && toDirect) {
+    return fromDirect[1] <= toDirect[1]
+      ? { fromDate: fromDirect[1], toDate: toDirect[1] }
+      : { fromDate: toDirect[1], toDate: fromDirect[1] };
+  }
+  const dayM = /^(\d{4}-\d{2}-\d{2})$/.exec(periodKey);
+  if (dayM) return { fromDate: dayM[1], toDate: dayM[1] };
+  const ymM = /^(\d{4})-(\d{2})$/.exec(periodKey);
+  if (ymM) {
+    const y = Number(ymM[1]);
+    const m = Number(ymM[2]);
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return {
+      fromDate: `${ymM[1]}-${ymM[2]}-01`,
+      toDate: `${ymM[1]}-${ymM[2]}-${String(lastDay).padStart(2, '0')}`
+    };
+  }
+  const vn = getVnDateParts();
+  return closureType === 'day'
+    ? { fromDate: vn.isoDate, toDate: vn.isoDate }
+    : { fromDate: `${vn.ym}-01`, toDate: vn.isoDate };
+}
+
+async function handleCloseOperatingPeriod(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  if (!actor.isAccountant && !actor.isSuperAdmin) {
+    return jsonResponse(
+      { ok: false, error: 'CLOSURE_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi duoc chot so chi phi van hanh.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rawType = String(body?.closureType || 'period').trim().toLowerCase();
+  const closureType = rawType === 'day' || rawType === 'daily' ? 'day' : 'period';
+  const vn = getVnDateParts();
+  const rawKey = sanitizeOpsText(body?.periodKey || (closureType === 'day' ? vn.isoDate : vn.ym), 32);
+  const periodKey = rawKey || (closureType === 'day' ? vn.isoDate : vn.ym);
+  const { fromDate, toDate } = resolveClosureDateRange(closureType, periodKey, body?.fromDate, body?.toDate);
+  const note = sanitizeOpsText(body?.note || '', 500);
+
+  const voucherRows = await listCollectionBounded(
+    env,
+    saToken,
+    OPS_COLLECTIONS.VOUCHERS_CASH,
+    { maxPages: 4, pageSize: 300, maxDocs: 1200 },
+    fetcher
+  ).catch(() => []);
+
+  const byGroup = {
+    OPEX_SALARY: 0,
+    OPEX_OFFICE: 0,
+    OPEX_MARKETING: 0,
+    OPEX_OTHER: 0
+  };
+  let totalOpex = 0;
+  let voucherCount = 0;
+
+  for (const row of voucherRows) {
+    const v = row?.data || {};
+    if (v.status === 'voided') continue;
+    const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
+    if (vEnv !== targetEnv) continue;
+    if (normalizeVoucherType(v.voucherType) !== VOUCHER_TYPES.PAYMENT) continue;
+    if (v.voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE || v.orderCode) continue;
+    const vDate = normalizeIsoDate(v.voucherDate || v.createdAt || '', '');
+    if (!vDate || vDate < fromDate || vDate > toDate) continue;
+    const amt = Math.max(0, Math.round(Number(v.amount) || 0));
+    const grp = OPEX_GROUP_LABELS[v.opexGroup] ? v.opexGroup : OPEX_GROUPS.OTHER;
+    byGroup[grp] += amt;
+    totalOpex += amt;
+    voucherCount += 1;
+  }
+
+  const nowIso = new Date().toISOString();
+  const closureId = cleanOpsDocId(`${targetEnv}_${closureType}_${periodKey}`, 64);
+
+  const closure = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const doc = {
+      closureId,
+      dataEnv: targetEnv,
+      closureType,
+      periodKey,
+      fromDate,
+      toDate,
+      totalOpex,
+      voucherCount,
+      byGroup,
+      status: 'closed',
+      note,
+      closedBy: actor.email,
+      closedByName: actor.name,
+      closedAt: nowIso,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.OPERATING_CLOSURES, closureId, doc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'close_operating_period',
+      entityType: 'operating_closure',
+      entityId: closureId,
+      dataEnv: targetEnv,
+      detail: { closureType, periodKey, fromDate, toDate, totalOpex, voucherCount, byGroup }
+    });
+    return doc;
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, closure }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -576,6 +787,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'get_pdf_data') {
       return await handleGetPdfData(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'close_operating_period') {
+      return await handleCloseOperatingPeriod(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

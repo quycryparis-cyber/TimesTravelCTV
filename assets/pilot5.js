@@ -110,6 +110,7 @@ const ROLE_LABELS={ctv:'CTV',sales:'Sales',product_staff:'Phòng Sản phẩm',c
 const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ hoặc đã thu hồi.':e?.message==='REQUEST_NETWORK'?'Chưa kết nối được. Bấm thử lại, hệ thống giữ mã chống gửi trùng.':'Chưa xử lý được. Vui lòng kiểm tra thông tin hoặc hỏi Times.';
 let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false,gateUserInteracting=false;
 let activeGateTab='signin',lastAuthenticatedUid='',wasLastStateUnlocked=false;
+let lockedAccountHandlerRef=null,lockHandlingInProgress=false;
 let fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
 const sharedIdbCache=createCacheStore();
 const FOUNDER_EMAILS=new Set([SUPER_ADMIN_EMAIL]);
@@ -258,6 +259,41 @@ function writeSessionHint(acc){
  }catch{}
 }
 function clearSessionHint(){try{localStorage.removeItem(SESSION_HINT_KEY);sessionStorage.removeItem(SESSION_HINT_KEY);}catch{}}
+function showLockedAccountBannerInGate(message){
+ const msg=String(message||'Tài khoản đã bị Quản trị khóa đăng nhập. Vui lòng liên hệ Quản trị viên.');
+ const gate=$('tt-auth-gate');
+ if(gate){
+  let banner=$('tt-account-locked-banner');
+  if(!banner){
+   banner=document.createElement('div');
+   banner.id='tt-account-locked-banner';
+   banner.className='tt-locked-banner';
+   banner.setAttribute('role','alert');
+   const statusEl=$('tt-gate-status');
+   if(statusEl&&statusEl.parentNode)statusEl.parentNode.insertBefore(banner,statusEl);
+   else gate.prepend(banner);
+  }
+  banner.textContent=msg;
+  banner.hidden=false;
+ }
+ say('tt-gate-status',msg);
+ say('p5-account-status',msg);
+}
+function isAccountLoginLockedError(errOrData,status=0){
+ const code=String(errOrData?.code||errOrData?.error||errOrData?.data?.error||'').trim();
+ if(code==='ACCOUNT_LOGIN_LOCKED')return true;
+ const st=Number(status||errOrData?.status||0);
+ return st===403&&String(errOrData?.message||'').includes('ACCOUNT_LOGIN_LOCKED');
+}
+function dispatchAccountLockedEvent(message){
+ try{
+  if(globalThis.window&&typeof globalThis.window.dispatchEvent==='function'&&typeof globalThis.window.CustomEvent==='function'){
+   globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-account-locked',{
+    detail:{error:'ACCOUNT_LOGIN_LOCKED',message:String(message||'Tài khoản đã bị Quản trị khóa đăng nhập. Vui lòng liên hệ Quản trị viên.')}
+   }));
+  }
+ }catch(_){}
+}
 async function resolveAdminAccess({forceRefresh=false}={}){
  const u=client?.auth?.currentUser;
  if(!u){adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};return adminAccess;}
@@ -265,7 +301,14 @@ async function resolveAdminAccess({forceRefresh=false}={}){
  if(email===SUPER_ADMIN_EMAIL){
   adminAccess={isSuperAdmin:true,isAdmin:true,staffRole:'super_admin',pendingVerify:false,permissions:defaultAdminPermissions(),email,ctvAccount:null};
   writeSessionHint(adminAccess);
-  if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().then(()=>{if(typeof u?.getIdToken==='function')return u.getIdToken(true);}).catch(()=>{});
+  if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function'){
+   client.syncAdminClaimsEdge().then(r=>{
+    if(isAccountLoginLockedError(r,r?.status)){dispatchAccountLockedEvent(r?.message);return;}
+    if(typeof u?.getIdToken==='function')return u.getIdToken(true);
+   }).catch(err=>{
+    if(isAccountLoginLockedError(err))dispatchAccountLockedEvent(err?.data?.message||err?.message);
+   });
+  }
   return adminAccess;
  }
  try{
@@ -283,7 +326,14 @@ async function resolveAdminAccess({forceRefresh=false}={}){
    adminAccess={isSuperAdmin:false,isAdmin:verified,staffRole:verified?staffRole:'ctv',pendingVerify:!verified,permissions:verified?rec.permissions:{},email,ctvAccount:null};
    if(verified){
     writeSessionHint(adminAccess);
-    if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().then(()=>{if(typeof u?.getIdToken==='function')return u.getIdToken(true);}).catch(()=>{});
+    if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function'){
+     client.syncAdminClaimsEdge().then(r=>{
+      if(isAccountLoginLockedError(r,r?.status)){dispatchAccountLockedEvent(r?.message);return;}
+      if(typeof u?.getIdToken==='function')return u.getIdToken(true);
+     }).catch(err=>{
+      if(isAccountLoginLockedError(err))dispatchAccountLockedEvent(err?.data?.message||err?.message);
+     });
+    }
    }
    return adminAccess;
   }
@@ -294,10 +344,24 @@ async function resolveAdminAccess({forceRefresh=false}={}){
    codeUnlocked=false;
    clearSessionHint();
    await purgeSensitivePricingCache({deleteCookie:true,dispatchEvent:true});
-   if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().then(()=>{if(typeof u?.getIdToken==='function')return u.getIdToken(true);}).catch(()=>{});
+   if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function'){
+    client.syncAdminClaimsEdge().then(r=>{
+     if(isAccountLoginLockedError(r,r?.status)){dispatchAccountLockedEvent(r?.message);return;}
+     if(typeof u?.getIdToken==='function')return u.getIdToken(true);
+    }).catch(err=>{
+     if(isAccountLoginLockedError(err))dispatchAccountLockedEvent(err?.data?.message||err?.message);
+    });
+   }
   }else{
    writeSessionHint(adminAccess);
-   if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function')client.syncAdminClaimsEdge().then(()=>{if(typeof u?.getIdToken==='function')return u.getIdToken(true);}).catch(()=>{});
+   if(isEdgeOrigin()&&typeof client?.syncAdminClaimsEdge==='function'){
+    client.syncAdminClaimsEdge().then(r=>{
+     if(isAccountLoginLockedError(r,r?.status)){dispatchAccountLockedEvent(r?.message);return;}
+     if(typeof u?.getIdToken==='function')return u.getIdToken(true);
+    }).catch(err=>{
+     if(isAccountLoginLockedError(err))dispatchAccountLockedEvent(err?.data?.message||err?.message);
+    });
+   }
   }
   return adminAccess;
  }catch(_){}
@@ -895,6 +959,11 @@ export async function initP5(opts={}){
     return {ok:true,deliveryStatus:'FALLBACK_MANUAL_VERIFY'};
    }
    const data=await res.json().catch(()=>null);
+   if(res.status===403&&isAccountLoginLockedError(data,res.status)){
+    dispatchAccountLockedEvent(data?.message);
+    if(actionBtn)actionBtn.disabled=false;
+    return {ok:false};
+   }
    if(!res.ok||!data?.ok){
     const msg=(data?.error==='INVALID_STAFF_CODE'||data?.error==='STAFF_CODE_CONFLICT')
      ?(data?.message||'Mã nhân viên giới thiệu không tồn tại, đã nghỉ việc hoặc đang bị trùng. Vui lòng kiểm tra lại hoặc liên hệ Quản trị viên.')
@@ -1077,7 +1146,9 @@ export async function initP5(opts={}){
    if(redir?.error)say('tt-gate-status',authError(redir.error));
    if(!client.auth?.currentUser&&isEdgeOrigin()&&typeof client.refreshEdgeSession==='function'){
     const edgeRef=await client.refreshEdgeSession();
-    if(edgeRef?.ok){
+    if(isAccountLoginLockedError(edgeRef,edgeRef?.status)){
+     dispatchAccountLockedEvent(edgeRef?.message);
+    }else if(edgeRef?.ok){
      if(edgeRef.kind!=='personal')codeUnlocked=true;
      if(edgeRef.vaultKey){
       document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:edgeRef.vaultKey,group:edgeRef.group||'general',source:'edge_refresh',getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
@@ -1149,6 +1220,44 @@ export async function initP5(opts={}){
  if($('gate-admin-google-btn'))$('gate-admin-google-btn').onclick=()=>handleGoogleSignIn({adminOnly:true,remember:$('gate-admin-remember')?.checked!==false,statusId:'tt-gate-status'});
  if($('gate-signin-google-btn'))$('gate-signin-google-btn').onclick=()=>handleGoogleSignIn({adminOnly:false,remember:$('gate-remember')?.checked!==false,statusId:'tt-gate-status'});
  if($('p5-google-btn'))$('p5-google-btn').onclick=()=>handleGoogleSignIn({adminOnly:false,remember:$('p5-auth-remember')?.checked!==false,statusId:'p5-account-status'});
+
+ const handleAccountLockedSignOut=async(detail={})=>{
+  if(lockHandlingInProgress)return;
+  lockHandlingInProgress=true;
+  const msg=String(detail?.message||detail?.reason||'Tài khoản đã bị Quản trị khóa đăng nhập. Vui lòng liên hệ Quản trị viên.');
+  try{
+   try{if(globalThis.window)globalThis.window.CATALOG=null;}catch(_){}
+   const opsRoot=$('tt-ops-root');
+   if(opsRoot){
+    opsRoot.hidden=true;
+    try{opsRoot.replaceChildren();}catch(_){}
+   }
+   clearSignupOtpFlow({hideBox:true});
+   const rp=isRoleplayTab();
+   if(!rp){
+    clearSessionHint();
+    clearAppState();
+   }
+   try{await client?.logout?.();}catch(_){}
+   tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;
+   lastAuthenticatedUid='';wasLastStateUnlocked=false;
+   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
+   await purgeSensitivePricingCache({deleteCookie:!rp,dispatchEvent:true,roleplaySafe:rp});
+   if($('p5-account')?.open)$('p5-account').close();
+   if($('p5-workspace')&&!$('p5-workspace').hidden)closeWorkspace();
+   state();
+   showLockedAccountBannerInGate(msg);
+  }finally{
+   lockHandlingInProgress=false;
+  }
+ };
+ if(typeof globalThis.window?.addEventListener==='function'){
+  if(lockedAccountHandlerRef&&typeof globalThis.window.removeEventListener==='function'){
+   globalThis.window.removeEventListener('times-account-locked',lockedAccountHandlerRef);
+  }
+  lockedAccountHandlerRef=ev=>{handleAccountLockedSignOut(ev?.detail||{});};
+  globalThis.window.addEventListener('times-account-locked',lockedAccountHandlerRef);
+ }
 
  const performFullLogout=async()=>{
   clearSignupOtpFlow({hideBox:true});
@@ -1312,6 +1421,10 @@ export async function initP5(opts={}){
       otpFallbackManual:Boolean(signupOtpState.fallbackManual)
      },tok);
     }catch(edgeErr){
+     if(isAccountLoginLockedError(edgeErr)){
+      dispatchAccountLockedEvent(edgeErr?.data?.message||edgeErr?.message);
+      return;
+     }
      if(edgeErr?.status===400||edgeErr?.code==='INVALID_STAFF_CODE'||edgeErr?.code==='STAFF_CODE_CONFLICT'){
       say('tt-gate-status',edgeErr?.data?.message||'Mã nhân viên giới thiệu không hợp lệ, đã nghỉ việc hoặc đang bị trùng.');
       return;

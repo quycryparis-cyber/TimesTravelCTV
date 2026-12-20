@@ -30,3 +30,5 @@ emulator-data/
 *firebase-adminsdk*.json
 .wrangler/
 bug-reports/
+
+.agents/swarm_state/
