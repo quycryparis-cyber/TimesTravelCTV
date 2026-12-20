@@ -3306,21 +3306,81 @@ function addInventory(container,h,job,room){
  if(stale)b.disabled=true;
  container.append(b,p);
 }
-function openStayHotelQuote(hotel,job,{initialTab='quote',markupPerNight=null}={}){
+const staySelectedRoomMap=new Map();
+function staySelectionScopeKey(hotelId,job){
+ return `${String(hotelId||'').trim()}::${String(job?.from||'').trim()}::${String(job?.to||'').trim()}`;
+}
+function getStayScopeSelectionMap(hotelId,job){
+ const scopeKey=staySelectionScopeKey(hotelId,job);
+ let m=staySelectedRoomMap.get(scopeKey);
+ if(!m){
+  m=new Map();
+  staySelectedRoomMap.set(scopeKey,m);
+ }
+ return m;
+}
+function computeStayOptionPrices(o,job,nightsCount){
+ const roomsNum=Math.max(1,Number(job?.rooms)||1);
+ const nights=offerNights(o);
+ const effectiveNights=Math.max(1,Number(o?.packageNights||nights.length||nightsCount||1));
+ const rawOfferTotal=Number(offerTotal(o)||0);
+ let perRoomTotal=Math.round(rawOfferTotal/roomsNum);
+ if(nights.length>0&&nights.every(n=>Number.isSafeInteger(n?.perUnitCustomer??n?.customer??n?.customerPrice))){
+  const sumUnit=nights.reduce((acc,n)=>{
+   if(Number.isSafeInteger(n?.perUnitCustomer))return acc+n.perUnitCustomer;
+   return acc+Math.round(Number(n?.customer??n?.customerPrice??0)/roomsNum);
+  },0);
+  if(Number.isSafeInteger(sumUnit)&&sumUnit>0)perRoomTotal=sumUnit;
+ }
+ const totalPrice=Number.isSafeInteger(perRoomTotal)&&perRoomTotal>0?perRoomTotal:rawOfferTotal;
+ const nightlyPrice=Math.round(totalPrice/effectiveNights);
+ return {totalPrice,nightlyPrice};
+}
+function buildStayRoomOptionRecord(hotel,o,p,job,nightsCount){
+ const hotelId=String(hotel?.id||'').trim();
+ const programId=String(p?.id??o?.programId??'').trim();
+ const programTitle=cleanUi(p?.title??o?.programTitle??'');
+ const roomName=String(o?.room??o?.roomName??'Hạng phòng').trim();
+ const {totalPrice,nightlyPrice}=computeStayOptionPrices(o,job,nightsCount);
+ const optionKey=`${hotelId}::${programId||programTitle}::${roomName}::${totalPrice}`;
+ return {
+  optionKey,
+  roomName,
+  programTitle,
+  programId,
+  totalPrice,
+  nightlyPrice,
+  roomsCount:1,
+  roomObj:o
+ };
+}
+function openStayHotelQuote(hotel,job,{initialTab='quote',markupPerNight=null,selectedRoomOptions=[],searchedRoomsCount=null}={}){
  const detail=source?.cache?.get?.(hotel.id)||hotel;
  const launchStayQuote=openClientQuoteModal;
+ const cleanSelectedRooms=Array.isArray(selectedRoomOptions)?selectedRoomOptions.filter(Boolean):[];
+ const searchedRooms=Number.isInteger(searchedRoomsCount)&&searchedRoomsCount>0?searchedRoomsCount:Math.max(1,Number(job?.rooms)||1);
+ const mode=initialTab==='combo'?'combo':'stay';
  launchStayQuote({
   hotel,
   detail,
+  hotels:Array.isArray(list)?list:[],
+  loadDetail:id=>(typeof source?.detail==='function'?source.detail(id):null),
   initialTab,
   initial:{
+   mode,
    fromDate:job.from,
    toDate:job.to,
    rooms:job.rooms||1,
    adults:job.adults||2,
    children:Array.isArray(job.ages)?job.ages.length:0,
    childrenAges:Array.isArray(job.ages)?job.ages:[],
-   markupPerNight:markupPerNight!==null?markupPerNight:(Number(job.margin)||0)
+   markupPerNight:markupPerNight!==null?markupPerNight:(Number(job.margin)||0),
+   selectedRoomOptions:cleanSelectedRooms,
+   searchedRoomsCount:searchedRooms,
+   comboInitial:{
+    selectedRoomOptions:cleanSelectedRooms,
+    searchedRoomsCount:searchedRooms
+   }
   },
   mediaDoc:source?.mediaCache?.get?.(hotel.id)||null,
   loadMedia:()=>(typeof source?.media==='function'?source.media(hotel.id):null),
@@ -3398,9 +3458,33 @@ function renderQuotes(view){
   details.append(sum);
   details.ontoggle=()=>{if(details.open)view.expanded.add(hotel.id);else view.expanded.delete(hotel.id);};
 
+  const scopeMap=getStayScopeSelectionMap(hotel.id,job);
+  const validOptionByKey=new Map();
+  const collectSelectedOptions=()=>{
+   const out=[];
+   for(const [k] of scopeMap.entries()){
+    const rec=validOptionByKey.get(k);
+    if(rec)out.push(rec);
+   }
+   return out;
+  };
   const detailActions=node('div',undefined,'p4controls tt-stay-detail-acts');
+  const comboBtn=button('Tính combo (giữ nguyên thông tin)',()=>{
+   openStayHotelQuote(hotel,job,{
+    initialTab:'combo',
+    selectedRoomOptions:collectSelectedOptions(),
+    searchedRoomsCount:Math.max(1,Number(job?.rooms)||1)
+   });
+  },'action soft tt-stay-combo-btn');
+  comboBtn.setAttribute('data-stay-combo-btn','1');
+  const syncComboBtn=()=>{
+   const cnt=collectSelectedOptions().length;
+   comboBtn.textContent=cnt>0?`Tính combo (${cnt} hạng đã chọn)`:'Tính combo (giữ nguyên thông tin)';
+   comboBtn.setAttribute('data-selected-count',String(cnt));
+   comboBtn.classList.toggle('is-has-selection',cnt>0);
+  };
   detailActions.append(
-   button('Tính combo (giữ nguyên thông tin)',()=>openStayHotelQuote(hotel,job,{initialTab:'combo'}),'action soft'),
+   comboBtn,
    button('Xem toàn bộ bảng giá',()=>go('hotel',hotel.id,null,{from:'stay'}),'action soft')
   );
   details.append(detailActions);
@@ -3408,7 +3492,33 @@ function renderQuotes(view){
   if(hasPrice){
    for(const [i,o] of valid.entries()){
     const p=conditions(o,hotel), room=o.room??o.roomName??'Hạng phòng', ui=offerUnitInfo(o);
-    const box=node('article',undefined,'p4block');box.append(node('h3',room+' · '+cleanUi(p?.title??o.programTitle??'Chương trình')));
+    const optRec=buildStayRoomOptionRecord(hotel,o,p,job,nightsCount);
+    validOptionByKey.set(optRec.optionKey,optRec);
+    const isPicked=scopeMap.has(optRec.optionKey);
+    if(isPicked)scopeMap.set(optRec.optionKey,optRec);
+    const box=node('article',undefined,'p4block tt-stay-opt-card'+(isPicked?' is-selected':''));
+    box.setAttribute('data-stay-option-key',optRec.optionKey);
+    const optHead=node('div',undefined,'tt-stay-opt-head');
+    const titleEl=node('h3',room+' · '+cleanUi(p?.title??o.programTitle??'Chương trình'));
+    const pickLabel=node('label',undefined,'tt-stay-room-pick'+(isPicked?' is-checked':''));
+    const pickCb=node('input',undefined,'tt-stay-room-check');
+    pickCb.type='checkbox';
+    pickCb.checked=isPicked;
+    pickCb.setAttribute('data-stay-room-check',optRec.optionKey);
+    pickCb.setAttribute('aria-label',`Chọn ${room} (${optRec.programTitle||'Chương trình'}) để tính combo`);
+    const pickText=node('span',isPicked?'Đã chọn':'Chọn tính combo','tt-stay-room-pick-text');
+    pickText.setAttribute('data-stay-room-pick-text','1');
+    pickCb.onchange=()=>{
+     if(pickCb.checked)scopeMap.set(optRec.optionKey,optRec);
+     else scopeMap.delete(optRec.optionKey);
+     pickLabel.classList.toggle('is-checked',pickCb.checked);
+     box.classList.toggle('is-selected',pickCb.checked);
+     pickText.textContent=pickCb.checked?'Đã chọn':'Chọn tính combo';
+     syncComboBtn();
+    };
+    pickLabel.append(pickCb,pickText);
+    optHead.append(titleEl,pickLabel);
+    box.append(optHead);
     const nights=offerNights(o);
     if(o.packageNights)box.append(node('p','Gói trọn kỳ '+o.packageNights+' đêm','p4note'));
     if(nights.length)appendTable(box,['Đêm lưu trú',ui.col],nights.map(n=>[viDate(n.date),n.perUnitCustomer??n.customer??n.guestTotal??n.guestPrice??n.totalWithMargin??n.customerPrice??n.amount??n.price??null]));
@@ -3441,6 +3551,7 @@ function renderQuotes(view){
     details.append(button('Soạn yêu cầu kiểm tra phòng',()=>showRequest(hotel,job,null,issues)));
    }
   }
+  syncComboBtn();
   d.append(details);
   host.append(d);
  }

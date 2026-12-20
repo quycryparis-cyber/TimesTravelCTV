@@ -552,6 +552,36 @@ body:has(#panel-hotel:not([hidden])) {background:white}
 .tt-mode-switch-btn{min-height:36px;padding:6px 14px;border:0;border-radius:7px;background:transparent;color:#354c44;font:inherit;font-size:.88rem;font-weight:700;cursor:pointer}
 .tt-mode-switch-btn.is-active{background:#163a32;color:#ffffff}
 .tt-inline-combo-host{margin:8px 0 18px}
+
+/* v6.8.9 Mục #14: Tích chọn nhiều hạng phòng trong Tra kỳ nghỉ -> Xem chi tiết */
+.tt-stay-detail-acts{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;margin:.55rem 0 .75rem}
+.tt-stay-detail-acts .action{min-height:44px}
+.prompt4 .tt-stay-detail-acts .tt-stay-combo-btn.is-has-selection,.tt-stay-combo-btn.is-has-selection{background:#133C31;color:#ffffff;border-color:#133C31;box-shadow:0 3px 10px rgba(19,60,49,.2)}
+.prompt4 .tt-stay-detail-acts .tt-stay-combo-btn.is-has-selection:hover,.tt-stay-combo-btn.is-has-selection:hover{background:#0E2E25;border-color:#0E2E25;color:#ffffff}
+.tt-stay-opt-card{transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease}
+.tt-stay-opt-card.is-selected{border-color:#133C31;background:#F4FAF7;box-shadow:0 0 0 1px rgba(19,60,49,.14)}
+.tt-stay-opt-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin:0 0 .45rem}
+.tt-stay-opt-head h3{margin:0;flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
+.tt-stay-room-pick{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:6px 12px;border-radius:10px;border:1.5px solid #C6D8D0;background:#ffffff;color:#1D382F;font-size:.84rem;font-weight:700;cursor:pointer;user-select:none;flex-shrink:0;box-sizing:border-box;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+.tt-stay-room-pick:hover{border-color:#133C31;background:#EFF7F3}
+.tt-stay-room-pick.is-checked{background:#133C31;border-color:#133C31;color:#ffffff}
+.tt-stay-room-pick:focus-within{outline:2px solid #133C31;outline-offset:2px}
+.tt-stay-room-check{width:20px;height:20px;min-width:20px;margin:0;accent-color:#133C31;cursor:pointer}
+.tt-stay-room-pick.is-checked .tt-stay-room-check{accent-color:#ffffff}
+.tt-stay-room-pick-text{white-space:nowrap;line-height:1.2}
+@media(max-width:680px){
+ .tt-stay-opt-head{flex-direction:column;align-items:stretch;gap:8px}
+ .tt-stay-room-pick{width:100%;justify-content:flex-start;min-height:44px}
+}
+
+/* v6.8.9 Mục #16: Hàng 3 nút báo giá combo đồng chiều cao >= 44px trên Mobile & Desktop */
+.tt-combo-actions-3,.tt-combo-result-card [data-combo-actions-row="1"]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:stretch;width:100%;max-width:100%;min-width:0;box-sizing:border-box;margin-top:4px}
+.tt-combo-actions-3>button,.tt-combo-result-card [data-combo-actions-row="1"]>button{width:100%;min-width:0;min-height:44px;height:100%;margin:0;padding:8px 10px;display:inline-flex;align-items:center;justify-content:center;text-align:center;box-sizing:border-box;font-size:.88rem;font-weight:700;line-height:1.22;white-space:normal;overflow-wrap:break-word;border-radius:10px}
+@media(max-width:680px){
+ .tt-combo-actions-3,.tt-combo-result-card [data-combo-actions-row="1"]{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+ .tt-combo-actions-3>button,.tt-combo-result-card [data-combo-actions-row="1"]>button{min-height:44px;padding:6px 6px;font-size:.79rem;line-height:1.18}
+}
+
 @media print{
  body.tt-printing-quote>*:not(.tt-quote-print-host){display:none!important}
  body.tt-printing-quote>.tt-quote-print-host{display:block!important;position:static;width:100%}

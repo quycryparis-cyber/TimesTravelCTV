@@ -561,14 +561,12 @@ test('v6.8 INV-7 [5/6]: ComboQuoteView 1-screen — 6 presets (data-combo-add-se
     assert.ok(mealBadge && mealBadge.hidden === false && mealBadge.textContent === 'Chưa nhập');
     assert.equal(host.querySelector('[data-combo-copy-zalo="1"]').disabled, true);
 
-    // 6. Primary button = "Sao chép báo giá", secondary actions inside "Thêm" menu
-    assert.equal(host.querySelector('[data-combo-copy-zalo="1"]').textContent, 'Sao chép báo giá');
-    const moreMenu = host.querySelector('[data-combo-more-menu="1"]');
-    assert.equal(moreMenu.hidden, true);
-    host.querySelector('[data-combo-more-toggle="1"]').onclick();
-    assert.equal(moreMenu.hidden, false);
-    assert.ok(moreMenu.querySelector('[data-combo-export-pdf="1"]'));
-    assert.ok(moreMenu.querySelector('[data-combo-ask-sales="1"]'));
+    // 6. Updated per The 15 #16 (v6.8.9): 1 horizontal row of 3 equal buttons, NO "Thêm" toggle/menu
+    assert.equal(host.querySelector('[data-combo-copy-zalo="1"]').textContent.trim(), 'Sao chép');
+    assert.equal(host.querySelector('[data-combo-more-toggle="1"]'), null);
+    assert.equal(host.querySelector('[data-combo-more-menu="1"]'), null);
+    assert.ok(host.querySelector('[data-combo-share-link="1"]'));
+    assert.ok(host.querySelector('[data-combo-ask-sales="1"]'));
 
     combo.destroy();
   } finally {

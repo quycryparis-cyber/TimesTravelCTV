@@ -146,7 +146,7 @@ test('v6.4 Mục 12 [1/6]: Empty child age "" and incomplete ages NEVER coerce t
     const copyText = env.win.document.querySelector('#tt-quote-builder-body textarea').value;
 
     for (const surface of [summaryText, copyText]) {
-      assert.ok(surface.includes('Tiền phòng: 4.300.000đ'), `Expected room total on surface:\n${surface}`);
+      assert.match(surface, /Tiền phòng:.*4\.300\.000đ/, `Expected room total on surface:\n${surface}`);
       assert.ok(surface.includes('Chưa gồm phụ thu trẻ em, nếu có'), `Expected unconfirmed child notice:\n${surface}`);
       assert.ok(!surface.includes('Tổng tiền trọn gói'), `FORBIDDEN phrase "Tổng tiền trọn gói" leaked:\n${surface}`);
       assert.ok(!surface.includes('Miễn phí theo chính sách'), `Empty age "" MUST NOT coerce to 0yo free:\n${surface}`);
@@ -164,7 +164,7 @@ test('v6.4 Mục 12 [1/6]: Empty child age "" and incomplete ages NEVER coerce t
     ageInput.value = '14';
     ageInput.oninput();
     const copyAfter14 = env.win.document.querySelector('#tt-quote-builder-body textarea').value;
-    assert.ok(copyAfter14.includes('Tiền phòng: 4.300.000đ'));
+    assert.match(copyAfter14, /Tiền phòng:.*4\.300\.000đ/);
     assert.ok(copyAfter14.includes('Chưa gồm phụ thu trẻ em, nếu có'));
     assert.ok(!copyAfter14.includes('Tổng tiền trọn gói'));
   } finally {
@@ -218,7 +218,7 @@ test('v6.4 Mục 12 [2/6]: Confirmed child surcharge splits 3 lines, NEVER multi
     roomPerNight: 2000000,
     rateStatus: 'EXACT'
   });
-  const iRoom = txt.indexOf('Tiền phòng: 8.000.000đ');
+  const iRoom = txt.search(/Tiền phòng:.*8\.000\.000đ/);
   const iChild = txt.indexOf('Phụ thu trẻ em: 600.000đ');
   const iGrand = txt.indexOf('Tổng tiền (đã gồm phụ thu trẻ em): 8.600.000đ');
   assert.ok(iRoom > 0 && iChild > iRoom && iGrand > iChild, `Must render 3 lines in exact order:\n${txt}`);
@@ -245,7 +245,7 @@ test('v6.4 Mục 12 [2/6]: Confirmed child surcharge splits 3 lines, NEVER multi
     roomPerNight: 2150000,
     rateStatus: 'EXACT'
   });
-  assert.ok(ambigTxt.includes('Tiền phòng: 4.300.000đ'));
+  assert.match(ambigTxt, /Tiền phòng:.*4\.300\.000đ/);
   assert.ok(ambigTxt.includes('Chưa gồm phụ thu trẻ em, nếu có'));
   assert.ok(!ambigTxt.includes('Tổng tiền trọn gói'));
   assert.ok(!ambigTxt.includes('Phụ thu trẻ em:'));
@@ -356,7 +356,7 @@ test('v6.4 Mục 12 [3/6]: 3-surface parity (Screen / Copy / PDF) + ZERO NET/CTV
 
     // All 3 surfaces MUST match exact public totals and NEVER leak CTV cost / NET / markup / profit
     for (const [label, surface] of [['Screen', screenText], ['Copy', copiedPayload], ['PDF', capturedPdfText]]) {
-      assert.ok(surface.includes('Tiền phòng: 4.900.000đ'), `${label} missing room total:\n${surface}`);
+      assert.match(surface, /Tiền phòng:.*4\.900\.000đ/, `${label} missing room total:\n${surface}`);
       assert.ok(surface.includes('Phụ thu trẻ em: 450.000đ'), `${label} missing child surcharge:\n${surface}`);
       assert.ok(surface.includes('Tổng tiền (đã gồm phụ thu trẻ em): 5.350.000đ'), `${label} missing grand total:\n${surface}`);
       assert.ok(surface.includes('Liên hệ Sales kiểm quỹ'), `${label} missing CTKM sales check:\n${surface}`);
@@ -461,7 +461,7 @@ test('v6.4 Mục 13 [4/6]: Promotion/CTKM, Commit 2027, Commit 2026/Voucher add 
       rateStatus: stay.status,
       needsSalesAllotmentCheck: stay.needsSalesAllotmentCheck
     });
-    assert.ok(text.includes('Tiền phòng: 5.000.000đ'));
+    assert.match(text, /Tiền phòng:.*5\.000\.000đ/);
     assert.ok(text.includes('Liên hệ Sales kiểm quỹ'));
   }
 

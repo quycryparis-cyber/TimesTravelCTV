@@ -68,18 +68,46 @@ export function hasConfirmedFlightSchedule(flight) {
   return true;
 }
 
+export function formatComboDateDdMm(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const iso = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(s);
+  if (iso) {
+    return `${iso[3].padStart(2, '0')}/${iso[2].padStart(2, '0')}`;
+  }
+  const dmy = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(s);
+  if (dmy) {
+    return `${dmy[1].padStart(2, '0')}/${dmy[2].padStart(2, '0')}`;
+  }
+  const dm = /^(\d{1,2})[-/](\d{1,2})$/.exec(s);
+  if (dm) {
+    return `${dm[1].padStart(2, '0')}/${dm[2].padStart(2, '0')}`;
+  }
+  return s;
+}
+
+export function formatComboTimeHhMm(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const m = /^(\d{1,2}):(\d{1,2})(?::\d{1,2})?$/.exec(s);
+  if (m) {
+    return `${m[1].padStart(2, '0')}:${m[2].padStart(2, '0')}`;
+  }
+  return s;
+}
+
 export function formatFlightItineraryLines(flight, fromDate = '', toDate = '') {
   if (!flight || !flight.enabled) return [];
   const lines = [];
   const isOneWay = flight.tripType === 'oneway';
   const route = String(flight.route || '').trim();
   const airline = String(flight.airline || '').trim();
-  const outDate = String(flight.outboundDate || fromDate || '').trim();
-  const retDate = String(flight.returnDate || toDate || '').trim();
-  const outDep = String(flight.outboundDepTime || '').trim();
-  const outArr = String(flight.outboundArrTime || '').trim();
-  const retDep = String(flight.returnDepTime || '').trim();
-  const retArr = String(flight.returnArrTime || '').trim();
+  const outDate = formatComboDateDdMm(flight.outboundDate || fromDate || '');
+  const retDate = formatComboDateDdMm(flight.returnDate || toDate || '');
+  const outDep = formatComboTimeHhMm(flight.outboundDepTime || '');
+  const outArr = formatComboTimeHhMm(flight.outboundArrTime || '');
+  const retDep = formatComboTimeHhMm(flight.returnDepTime || '');
+  const retArr = formatComboTimeHhMm(flight.returnArrTime || '');
 
   if (route || airline) {
     const headerParts = [
@@ -92,12 +120,12 @@ export function formatFlightItineraryLines(flight, fromDate = '', toDate = '') {
   if (outDep || outArr) {
     const arrSuffix = flight.outboundNextDay ? ' (+1 ngày)' : '';
     const timeStr = outDep && outArr ? `${outDep} → ${outArr}${arrSuffix}` : (outDep || `${outArr}${arrSuffix}`);
-    lines.push(`Chiều đi${outDate ? ` (${outDate})` : ''}: ${timeStr} (giờ địa phương)`);
+    lines.push(`Chiều đi${outDate ? ` (${outDate})` : ''}: ${timeStr}`);
   }
   if (!isOneWay && (retDep || retArr)) {
     const arrSuffix = flight.returnNextDay ? ' (+1 ngày)' : '';
     const timeStr = retDep && retArr ? `${retDep} → ${retArr}${arrSuffix}` : (retDep || `${retArr}${arrSuffix}`);
-    lines.push(`Chiều về${retDate ? ` (${retDate})` : ''}: ${timeStr} (giờ địa phương)`);
+    lines.push(`Chiều về${retDate ? ` (${retDate})` : ''}: ${timeStr}`);
   }
   return lines;
 }
@@ -304,7 +332,9 @@ function buildPassengerSlots(roomsInput = []) {
             ? `${roomLabel}: Vượt quá định mức sức chứa của hạng phòng.`
             : rm?.roomStatus === 'UNCONFIRMED_MANDATORY'
               ? `${roomLabel}: Còn khoản phụ thu Lễ/Tết bắt buộc cần Sales xác nhận.`
-              : `${roomLabel}: Chưa có giá phòng hợp lệ cho toàn kỳ lưu trú.`;
+              : rm?.roomStatus === 'ROOM_NOT_FOUND'
+                ? `${roomLabel}: Hạng phòng không còn khả dụng — vui lòng chọn lại hạng phòng.`
+                : `${roomLabel}: Chưa có giá phòng hợp lệ cho toàn kỳ lưu trú.`;
         missingFields.push({
           code: `room_${roomIndex}_cost`,
           fieldStatus: 'Chưa nhập',
@@ -776,6 +806,43 @@ export function computeComboQuote(input = {}) {
   };
 }
 
+function normalizeScopeCmp(s) {
+  return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function sanitizeRoomScopeLabel(rawLabel, roomsSummaryText) {
+  let text = String(rawLabel || '').trim();
+  const roomsTxt = String(roomsSummaryText || '').trim();
+  if (!text) return '';
+  if (!roomsTxt) return text;
+  const normRoom = normalizeScopeCmp(roomsTxt);
+  if (normalizeScopeCmp(text) === normRoom) return '';
+
+  const escaped = roomsTxt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  text = text.replace(new RegExp(`\\s*\\(\\s*${escaped}\\s*\\)`, 'i'), '').replace(/\s{2,}/g, ' ').trim();
+  if (!text || normalizeScopeCmp(text) === normRoom) return '';
+
+  const roomTokens = roomsTxt
+    .split(/[;,]+/)
+    .map((t) => t.replace(/^(?:P\d+:\s*|\d+\s*[x×]\s*)/i, '').trim())
+    .filter((t) => t.length >= 2);
+  const textWithoutIncluded = text.replace(/\s*\(\s*đã\s*bao\s*gồm\s*\)\s*$/i, '').trim();
+  if (roomTokens.length && roomTokens.some((tok) => {
+    const nTok = normalizeScopeCmp(tok);
+    return normalizeScopeCmp(text) === nTok || normalizeScopeCmp(textWithoutIncluded) === nTok;
+  })) {
+    return '';
+  }
+  const tailParen = /\s*\(([^()]+)\)\s*$/.exec(text);
+  if (tailParen && roomTokens.length) {
+    const insideNorm = normalizeScopeCmp(tailParen[1]);
+    if (roomTokens.every((tok) => insideNorm.includes(normalizeScopeCmp(tok)))) {
+      text = text.slice(0, tailParen.index).trim();
+    }
+  }
+  return text;
+}
+
 /**
  * Strips all internal CTV costs, raw component costs, and profit margins so
  * client-facing Copy / Zalo / PDF payloads NEVER leak CTV base rates or profit!
@@ -793,26 +860,40 @@ export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
     displayLineTotal: comboResult?.canFinalizeClientQuote ? l.displayLineTotal : 'Đang cập nhật'
   }));
 
+  const roomsSummaryClean = String(meta.roomsSummary || '').trim();
   const serviceLabels = [];
-  if (meta.roomSummary) serviceLabels.push(String(meta.roomSummary));
-  if (meta.flightSummary) serviceLabels.push(String(meta.flightSummary));
-  if (meta.transferSummary) serviceLabels.push(String(meta.transferSummary));
+  const pushUniqueScope = (raw) => {
+    const clean = sanitizeRoomScopeLabel(raw, roomsSummaryClean);
+    if (clean && !serviceLabels.includes(clean)) serviceLabels.push(clean);
+  };
+  if (meta.roomSummary) pushUniqueScope(meta.roomSummary);
+  if (meta.flightSummary) pushUniqueScope(meta.flightSummary);
+  if (meta.transferSummary) pushUniqueScope(meta.transferSummary);
   for (const srv of (comboResult?.activeServicesSummary || [])) {
-    serviceLabels.push(srv.mode === 'included' ? `${srv.name} (Đã bao gồm)` : srv.name);
+    pushUniqueScope(srv.mode === 'included' ? `${srv.name} (Đã bao gồm)` : srv.name);
   }
   for (const inc of (comboResult?.includedItems || [])) {
-    const lbl = `${inc.name} (${inc.note || 'Đã bao gồm'})`;
-    if (!serviceLabels.includes(lbl)) serviceLabels.push(lbl);
+    pushUniqueScope(`${inc.name} (${inc.note || 'Đã bao gồm'})`);
   }
+
+  const fromDateStr = String(meta.fromDate || '');
+  const toDateStr = String(meta.toDate || '');
+  const nightsNum = Number(meta.nights || 0);
+  const fromShort = formatComboDateDdMm(fromDateStr);
+  const toShort = formatComboDateDdMm(toDateStr);
+  const dateRangeLabel = (fromShort && toShort)
+    ? `${fromShort} – ${toShort}${nightsNum > 0 ? ` (${nightsNum} đêm)` : ''}`
+    : '';
 
   return Object.freeze({
     quoteId: String(meta.quoteId || `TTQ-${Date.now()}`),
     createdAtIso: String(meta.createdAtIso || new Date().toISOString()),
     hotelName: String(meta.hotelName || ''),
-    fromDate: String(meta.fromDate || ''),
-    toDate: String(meta.toDate || ''),
-    nights: Number(meta.nights || 0),
-    roomsSummary: String(meta.roomsSummary || ''),
+    fromDate: fromDateStr,
+    toDate: toDateStr,
+    nights: nightsNum,
+    dateRangeLabel,
+    roomsSummary: roomsSummaryClean,
     status: comboResult?.status || COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT,
     isCombo: Boolean(comboResult?.isCombo),
     canFinalizeClientQuote: Boolean(comboResult?.canFinalizeClientQuote),
@@ -880,17 +961,27 @@ export function renderComboClientText(sanitizedPayload) {
     : `BÁO GIÁ NGHỈ DƯỠNG — ${p.hotelName || 'TIMES TRAVEL'}`;
   lines.push(title);
   if (p.fromDate && p.toDate) {
-    lines.push(`Thời gian: ${p.fromDate} đến ${p.toDate}${p.nights > 0 ? ` (${p.nights} đêm)` : ''}`);
+    const fromShort = formatComboDateDdMm(p.fromDate);
+    const toShort = formatComboDateDdMm(p.toDate);
+    lines.push(`Thời gian: ${fromShort} – ${toShort}${p.nights > 0 ? ` (${p.nights} đêm)` : ''}`);
   }
   if (p.roomsSummary) lines.push(`Hạng phòng: ${p.roomsSummary}`);
   if (Array.isArray(p.includedScope) && p.includedScope.length) {
-    lines.push('Dịch vụ bao gồm:');
-    for (const item of p.includedScope) lines.push(`- ${item}`);
+    const cleanScope = p.includedScope
+      .map((item) => sanitizeRoomScopeLabel(item, p.roomsSummary))
+      .filter(Boolean);
+    if (cleanScope.length) {
+      lines.push('Dịch vụ bao gồm:');
+      for (const item of cleanScope) lines.push(`- ${item}`);
+    }
   }
 
   if (Array.isArray(p.flightItineraryLines) && p.flightItineraryLines.length) {
-    lines.push('Hành trình bay (giờ địa phương):');
-    for (const fl of p.flightItineraryLines) lines.push(`- ${fl}`);
+    lines.push('Hành trình bay (Giờ địa phương):');
+    for (const fl of p.flightItineraryLines) {
+      const cleanFl = String(fl || '').replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '').trim();
+      if (cleanFl) lines.push(`- ${cleanFl}`);
+    }
   }
   if (p.flightSchedulePending) {
     lines.push('Trạng thái chuyến bay: Tạm tính – chưa chốt chuyến bay');

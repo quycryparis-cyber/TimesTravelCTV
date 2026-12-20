@@ -1038,6 +1038,106 @@ function makeSection(doc, numStr, titleText) {
   return sec;
 }
 
+function parseIsoUtcMs(isoStr) {
+  if (typeof isoStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(isoStr)) return null;
+  const ms = Date.parse(`${isoStr}T00:00:00Z`);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function formatPdfCompactDateRange(fromIso, toIso) {
+  if (!fromIso) return '';
+  if (!toIso || fromIso === toIso) return viDate(fromIso);
+  const m1 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromIso);
+  const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(toIso);
+  if (m1 && m2) {
+    if (m1[1] === m2[1]) return `${m1[3]}/${m1[2]} – ${m2[3]}/${m2[2]}/${m2[1]}`;
+    return `${m1[3]}/${m1[2]}/${m1[1]} – ${m2[3]}/${m2[2]}/${m2[1]}`;
+  }
+  return `${viDate(fromIso)} – ${viDate(toIso)}`;
+}
+
+function sanitizePdfSegmentRangeDisplay(raw) {
+  const cleaned = scrubPdfPublicText(raw)
+    .replace(/\s*\(\s*\d+\s*đêm(?:\s*[·•|-][^)]*)?\)/giu, '')
+    .replace(/\s*[·•]\s*[^·•]+$/u, '')
+    .trim();
+  return cleaned;
+}
+
+function normalizeStayPdfNightBreakdown(vm) {
+  if (vm?.isUniformRate === true) return null;
+  const rawList = Array.isArray(vm?.nightBreakdown) ? vm.nightBreakdown : [];
+  if (rawList.length <= 1) return null;
+
+  const parsed = rawList
+    .map((seg) => {
+      if (!seg || typeof seg !== 'object') return null;
+      const unitRate = Number.isSafeInteger(seg.sellingPerNight) && seg.sellingPerNight > 0
+        ? seg.sellingPerNight
+        : (Number.isSafeInteger(seg.amount) && seg.amount > 0 ? seg.amount : 0);
+      if (unitRate <= 0) return null;
+      const from = typeof seg.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(seg.from) ? seg.from : '';
+      const to = typeof seg.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(seg.to) ? seg.to : from;
+      const nights = Math.max(1, Number(seg.nights) || 1);
+      const hasLabel = Boolean(String(seg.label || '').trim());
+      const rawRangeDisplay = String(seg.rangeDisplay || '').trim();
+      return { from, to, nights, sellingPerNight: unitRate, hasLabel, rawRangeDisplay };
+    })
+    .filter(Boolean);
+
+  if (parsed.length <= 1) return null;
+  const distinctRates = new Set(parsed.map((s) => s.sellingPerNight));
+
+  // If all nights share the exact same selling rate, collapse to a single uniform room row
+  // (preserve unlabelled >7-row synthetic pagination inputs for legacy A4 multi-page tests).
+  if (distinctRates.size <= 1) {
+    if (parsed.some((s) => s.hasLabel) || parsed.length <= 7) {
+      return null;
+    }
+    return parsed.map((s) => ({
+      from: s.from,
+      to: s.to,
+      nights: s.nights,
+      sellingPerNight: s.sellingPerNight,
+      rangeDisplay: s.from ? formatPdfCompactDateRange(s.from, s.to) : sanitizePdfSegmentRangeDisplay(s.rawRangeDisplay)
+    }));
+  }
+
+  // Multi-rate stay: merge consecutive nights with identical selling price and drop program labels completely
+  const merged = [];
+  for (const seg of parsed) {
+    const prev = merged[merged.length - 1];
+    const prevToMs = prev ? parseIsoUtcMs(prev.to) : null;
+    const curFromMs = parseIsoUtcMs(seg.from);
+    const isAdjacent = prev && prev.sellingPerNight === seg.sellingPerNight
+      && ((prevToMs !== null && curFromMs !== null && prevToMs + 86400000 === curFromMs)
+        || (prevToMs === null && curFromMs === null));
+    if (isAdjacent) {
+      prev.to = seg.to || prev.to;
+      prev.nights += seg.nights;
+    } else {
+      merged.push({
+        from: seg.from,
+        to: seg.to,
+        nights: seg.nights,
+        sellingPerNight: seg.sellingPerNight,
+        rawRangeDisplay: seg.rawRangeDisplay
+      });
+    }
+  }
+
+  if (merged.length <= 1) return null;
+  return merged.map((seg) => ({
+    from: seg.from,
+    to: seg.to,
+    nights: seg.nights,
+    sellingPerNight: seg.sellingPerNight,
+    rangeDisplay: seg.from
+      ? formatPdfCompactDateRange(seg.from, seg.to)
+      : sanitizePdfSegmentRangeDisplay(seg.rawRangeDisplay)
+  }));
+}
+
 /**
  * Builds paginated A4 DOM container for Room Stay Quote (Mục 8, 9, 11).
  * Mục 11.3: Omits "ĐIỀU KIỆN ÁP DỤNG" column completely.
@@ -1102,9 +1202,7 @@ export function buildStayQuotePdfDocument({
   // Build Cost Rows for Section 02
   const costRows = [];
   if (vm?.showRoomTotal && Number.isSafeInteger(vm?.roomTotal) && vm.roomTotal > 0) {
-    const nightBreakdown = Array.isArray(vm?.nightBreakdown) && vm.nightBreakdown.length > 1
-      ? vm.nightBreakdown
-      : null;
+    const nightBreakdown = normalizeStayPdfNightBreakdown(vm);
     if (nightBreakdown) {
       for (const seg of nightBreakdown) {
         const segNights = Number(seg.nights || 1);

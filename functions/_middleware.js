@@ -73,6 +73,7 @@ export async function onRequest(context) {
     || url.pathname === '/api/ops-customers'
     || url.pathname === '/api/ops-config'
     || url.pathname === '/api/ops-comments'
+    || url.pathname === '/api/quote-share'
   ) maxBytes = 65_536;
   if (cl > maxBytes) {
     return jsonResponse({ ok: false, error: 'PAYLOAD_TOO_LARGE', maxBytes }, 413, corsHeaders);
