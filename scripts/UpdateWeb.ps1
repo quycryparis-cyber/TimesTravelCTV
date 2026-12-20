@@ -95,7 +95,7 @@ if (-not $SkipTests -and (Get-Command node -ErrorAction SilentlyContinue)) {
   $EslintBin = Join-Path $ToolsModules 'eslint\bin\eslint.js'
   if (Test-Path $EslintBin) {
     Step "QA Cong 1/4: ESLint static check (no-undef)"
-    & node $EslintBin --config (Join-Path $RepoDir 'eslint.config.mjs') src assets/prompt4.js assets/pwa.js assets/pilot5.js assets/company-footer.js
+    & node $EslintBin --config (Join-Path $RepoDir 'eslint.config.mjs') src functions assets/prompt4.js assets/pwa.js assets/pilot5.js assets/company-footer.js
     if ($LASTEXITCODE -ne 0) { Fail "Cong 1/4 ESLint that bai (co bien chua khai bao / loi tinh). Da huy commit/push!" }
     Ok "Cong 1/4 ESLint dat"
   }

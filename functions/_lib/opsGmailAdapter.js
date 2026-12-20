@@ -1,0 +1,594 @@
+/**
+ * Times Travel CTV v6.8.1 — Gmail OAuth 2-Way Bridge & AES-256-GCM Secret Adapter
+ * Zero-dependency Web Crypto API module compatible with Cloudflare Pages Functions & Node 20+.
+ *
+ * Security invariants:
+ *   - AES-256-GCM encryption/decryption MUST use env.OPS_OAUTH_MASTER_KEY (optional rotation via OPS_OAUTH_MASTER_KEY_PREV)
+ *   - NEVER falls back to FB_SA_PRIVATE_KEY
+ *   - RFC 2822 MIME builder ALWAYS enforces founder@timestravel.vn in CC server-side
+ */
+import { b64uEncodeBytes, b64uDecodeBytes } from './edgeAuth.js';
+import { OPS_FOUNDER_CC } from './opsSchema.js';
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+const GOOGLE_OAUTH_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_OAUTH_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
+const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
+const GMAIL_REQUIRED_SCOPES = [
+  'https://www.googleapis.com/auth/gmail.send',
+  'https://www.googleapis.com/auth/gmail.readonly'
+];
+const TESTING_MODE_WARN_MAX_SEC = 14 * 24 * 3600; // <= 14 days catches Google's 7-day Testing refresh token expiry
+
+function createMissingMasterKeyError() {
+  return Object.assign(
+    new Error('MISSING_OPS_OAUTH_MASTER_KEY'),
+    {
+      code: 'MISSING_OPS_OAUTH_MASTER_KEY',
+      status: 503
+    }
+  );
+}
+
+function getRequiredMasterKeyRaw(env) {
+  const raw = String(env?.OPS_OAUTH_MASTER_KEY || '').trim();
+  if (!raw) {
+    throw createMissingMasterKeyError();
+  }
+  return raw;
+}
+
+async function deriveAes256KeyFromRaw(rawSecret, usages) {
+  const cleaned = String(rawSecret || '').trim();
+  if (!cleaned) {
+    throw createMissingMasterKeyError();
+  }
+  let keyBytes;
+  if (/^[0-9a-fA-F]{64}$/.test(cleaned)) {
+    keyBytes = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) {
+      keyBytes[i] = parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
+    }
+  } else {
+    const hashBuf = await crypto.subtle.digest('SHA-256', enc.encode(cleaned));
+    keyBytes = new Uint8Array(hashBuf);
+  }
+  return crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    usages
+  );
+}
+
+/**
+ * Encrypt an OAuth secret payload using AES-256-GCM with env.OPS_OAUTH_MASTER_KEY.
+ * Never falls back to FB_SA_PRIVATE_KEY.
+ */
+export async function encryptSecretPayload(payloadObj, env) {
+  const masterKeyRaw = getRequiredMasterKeyRaw(env);
+  const keyVer = String(env?.OPS_OAUTH_KEY_VER || 'v1').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'v1';
+  const cryptoKey = await deriveAes256KeyFromRaw(masterKeyRaw, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plainStr = typeof payloadObj === 'string' ? payloadObj : JSON.stringify(payloadObj ?? {});
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    cryptoKey,
+    enc.encode(plainStr)
+  );
+  return `enc.v1.${keyVer}.${b64uEncodeBytes(iv)}.${b64uEncodeBytes(new Uint8Array(cipherBuf))}`;
+}
+
+function parseEncryptedEnvelope(encrypted) {
+  if (!encrypted) return null;
+  if (typeof encrypted === 'string') {
+    const parts = encrypted.split('.');
+    if (parts.length === 5 && parts[0] === 'enc' && parts[1] === 'v1') {
+      return {
+        keyVer: parts[2] || 'v1',
+        iv: parts[3],
+        ct: parts[4]
+      };
+    }
+    return null;
+  }
+  if (typeof encrypted === 'object' && encrypted.iv && encrypted.ct) {
+    return {
+      keyVer: String(encrypted.keyVer || 'v1'),
+      iv: String(encrypted.iv),
+      ct: String(encrypted.ct)
+    };
+  }
+  return null;
+}
+
+async function tryDecryptWithSecret(envelope, rawSecret) {
+  const cryptoKey = await deriveAes256KeyFromRaw(rawSecret, ['decrypt']);
+  const ivBytes = b64uDecodeBytes(envelope.iv);
+  const ctBytes = b64uDecodeBytes(envelope.ct);
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: ivBytes },
+    cryptoKey,
+    ctBytes
+  );
+  const plainText = dec.decode(plainBuf);
+  try {
+    return JSON.parse(plainText);
+  } catch {
+    return plainText;
+  }
+}
+
+/**
+ * Decrypt an AES-256-GCM secret payload with rotation support via env.OPS_OAUTH_MASTER_KEY_PREV.
+ * Never falls back to FB_SA_PRIVATE_KEY.
+ */
+export async function decryptSecretPayloadWithMeta(encrypted, env) {
+  const primaryRaw = getRequiredMasterKeyRaw(env);
+  const envelope = parseEncryptedEnvelope(encrypted);
+  if (!envelope) {
+    throw Object.assign(new Error('INVALID_ENCRYPTED_PAYLOAD'), {
+      code: 'INVALID_ENCRYPTED_PAYLOAD',
+      status: 400
+    });
+  }
+
+  try {
+    const payload = await tryDecryptWithSecret(envelope, primaryRaw);
+    return { payload, usedPrevKey: false, keyVer: envelope.keyVer };
+  } catch (primaryErr) {
+    const prevRaw = String(env?.OPS_OAUTH_MASTER_KEY_PREV || '').trim();
+    if (prevRaw) {
+      try {
+        const payload = await tryDecryptWithSecret(envelope, prevRaw);
+        return { payload, usedPrevKey: true, keyVer: envelope.keyVer };
+      } catch {
+        // Fall through to decryption error
+      }
+    }
+    throw Object.assign(new Error('OAUTH_SECRET_DECRYPT_FAILED'), {
+      code: 'OAUTH_SECRET_DECRYPT_FAILED',
+      status: 500,
+      cause: primaryErr?.message || ''
+    });
+  }
+}
+
+export async function decryptSecretPayload(encrypted, env) {
+  const res = await decryptSecretPayloadWithMeta(encrypted, env);
+  return res.payload;
+}
+
+/**
+ * Sanitize RFC 2822 header values against CR/LF header injection.
+ */
+function sanitizeHeaderValue(raw, maxLen = 998) {
+  const clean = String(raw ?? '').replace(/[\r\n\x00-\x1F\x7F]+/g, ' ').trim();
+  return clean.length > maxLen ? clean.slice(0, maxLen) : clean;
+}
+
+function normalizeEmailToken(raw) {
+  const cleaned = sanitizeHeaderValue(raw, 254).toLowerCase();
+  if (!cleaned || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(cleaned)) return '';
+  return cleaned;
+}
+
+export function normalizeEmailList(input) {
+  const rawItems = Array.isArray(input) ? input : String(input || '').split(/[,;]/);
+  const out = [];
+  const seen = new Set();
+  for (const item of rawItems) {
+    const email = normalizeEmailToken(item);
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    out.push(email);
+  }
+  return out;
+}
+
+/**
+ * Server-side mandatory Founder CC enforcement.
+ * Even if client payload explicitly removes founder@timestravel.vn, it is ALWAYS retained.
+ */
+export function ensureFounderInCc(ccList = []) {
+  const list = normalizeEmailList(ccList);
+  const founder = OPS_FOUNDER_CC.toLowerCase();
+  if (!list.includes(founder)) {
+    list.unshift(founder);
+  }
+  return list;
+}
+
+function toStandardBase64(bytes) {
+  let bin = '';
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) {
+    bin += String.fromCharCode(arr[i]);
+  }
+  return btoa(bin);
+}
+
+/**
+ * RFC 2047 UTF-8 Base64 encoded-word for non-ASCII email headers (e.g., Vietnamese Subject).
+ */
+export function encodeMimeUtf8Word(rawText) {
+  const clean = sanitizeHeaderValue(rawText, 900);
+  if (!clean) return '';
+  if (/^[\x20-\x7E]+$/.test(clean)) {
+    return clean;
+  }
+  const chunks = [];
+  let current = '';
+  for (const ch of clean) {
+    const next = current + ch;
+    if (enc.encode(next).length > 42 && current) {
+      chunks.push(`=?UTF-8?B?${toStandardBase64(enc.encode(current))}?=`);
+      current = ch;
+    } else {
+      current = next;
+    }
+  }
+  if (current) {
+    chunks.push(`=?UTF-8?B?${toStandardBase64(enc.encode(current))}?=`);
+  }
+  return chunks.join('\r\n ');
+}
+
+function normalizeMessageIdHeader(raw) {
+  const clean = sanitizeHeaderValue(raw, 400);
+  if (!clean) return '';
+  if (clean.startsWith('<') && clean.endsWith('>')) return clean;
+  if (clean.includes('<') && clean.includes('>')) return clean;
+  return `<${clean.replace(/[<>]/g, '')}>`;
+}
+
+/**
+ * Build a UTF-8 RFC 2822 email encoded as base64url for Gmail REST API (`raw`).
+ * Supports In-Reply-To, References, UTF-8 MIME encoded-word Subject, and ALWAYS enforces
+ * founder@timestravel.vn in the Cc header server-side.
+ */
+export function buildRfc2822RawEmail({
+  from = '',
+  to = '',
+  cc = [],
+  replyTo = '',
+  subject = '',
+  bodyText = '',
+  inReplyTo = '',
+  references = ''
+} = {}) {
+  const toList = normalizeEmailList(to);
+  if (!toList.length) {
+    throw Object.assign(new Error('MISSING_RECIPIENT_EMAIL'), {
+      code: 'MISSING_RECIPIENT_EMAIL',
+      status: 400
+    });
+  }
+  const finalCc = ensureFounderInCc(cc);
+  const cleanFrom = sanitizeHeaderValue(from, 254);
+  const cleanReplyTo = normalizeEmailToken(replyTo);
+  const cleanSubject = sanitizeHeaderValue(subject, 500);
+  const encodedSubject = encodeMimeUtf8Word(cleanSubject);
+  const cleanInReplyTo = normalizeMessageIdHeader(inReplyTo);
+  const cleanRefs = sanitizeHeaderValue(references, 900)
+    ? sanitizeHeaderValue(references, 900)
+        .split(/\s+/)
+        .map(normalizeMessageIdHeader)
+        .filter(Boolean)
+        .join(' ')
+    : cleanInReplyTo;
+
+  const headers = [];
+  if (cleanFrom) headers.push(`From: ${cleanFrom}`);
+  headers.push(`To: ${toList.join(', ')}`);
+  headers.push(`Cc: ${finalCc.join(', ')}`);
+  if (cleanReplyTo) headers.push(`Reply-To: ${cleanReplyTo}`);
+  headers.push(`Subject: ${encodedSubject}`);
+  if (cleanInReplyTo) headers.push(`In-Reply-To: ${cleanInReplyTo}`);
+  if (cleanRefs) headers.push(`References: ${cleanRefs}`);
+  headers.push('MIME-Version: 1.0');
+  headers.push('Content-Type: text/plain; charset="UTF-8"');
+  headers.push('Content-Transfer-Encoding: 8bit');
+
+  const normalizedBody = String(bodyText ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\r\n');
+  const mimeText = `${headers.join('\r\n')}\r\n\r\n${normalizedBody}`;
+  const raw = b64uEncodeBytes(enc.encode(mimeText));
+
+  return {
+    raw,
+    mimeText,
+    to: toList,
+    cc: finalCc,
+    subject: cleanSubject,
+    inReplyTo: cleanInReplyTo,
+    references: cleanRefs
+  };
+}
+
+/**
+ * Detect Google Workspace OAuth Testing mode (7-day refresh token expiration) early.
+ */
+export function inspectOAuthTokenHealth(tokenData = {}, nowMs = Date.now()) {
+  const rawExp = tokenData?.refresh_token_expires_in;
+  const sec = Number(rawExp);
+  if (rawExp !== undefined && rawExp !== null && Number.isFinite(sec) && sec > 0) {
+    const isTestingModeWarning = sec <= TESTING_MODE_WARN_MAX_SEC;
+    return {
+      isTestingModeWarning,
+      refreshTokenExpiresInSec: Math.round(sec),
+      refreshTokenExpiresAt: new Date(nowMs + sec * 1000).toISOString(),
+      warningCode: isTestingModeWarning ? 'OAUTH_TESTING_MODE_7D' : '',
+      warningMessage: isTestingModeWarning
+        ? 'Google OAuth app đang ở chế độ Testing (refresh token hết hạn sau ~7 ngày). Cần chuyển OAuth Consent Screen sang Internal hoặc Production.'
+        : ''
+    };
+  }
+  return {
+    isTestingModeWarning: false,
+    refreshTokenExpiresInSec: null,
+    refreshTokenExpiresAt: '',
+    warningCode: '',
+    warningMessage: ''
+  };
+}
+
+export function buildGoogleOAuthAuthorizeUrl(env, { state, redirectUri, loginHint = '' } = {}) {
+  const clientId = String(env?.GOOGLE_OAUTH_CLIENT_ID || '').trim();
+  if (!clientId) {
+    throw Object.assign(new Error('GOOGLE_OAUTH_NOT_CONFIGURED'), {
+      code: 'GOOGLE_OAUTH_NOT_CONFIGURED',
+      status: 503
+    });
+  }
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: String(redirectUri || ''),
+    response_type: 'code',
+    scope: GMAIL_REQUIRED_SCOPES.join(' '),
+    access_type: 'offline',
+    prompt: 'consent',
+    include_granted_scopes: 'true',
+    hd: 'timestravel.vn',
+    state: String(state || '')
+  });
+  if (loginHint) {
+    params.set('login_hint', String(loginHint).trim().toLowerCase());
+  }
+  return `${GOOGLE_OAUTH_AUTH_ENDPOINT}?${params.toString()}`;
+}
+
+export async function exchangeGoogleOAuthCode(env, { code, redirectUri } = {}, fetcher = fetch) {
+  const clientId = String(env?.GOOGLE_OAUTH_CLIENT_ID || '').trim();
+  const clientSecret = String(env?.GOOGLE_OAUTH_CLIENT_SECRET || '').trim();
+  if (!clientId || !clientSecret) {
+    throw Object.assign(new Error('GOOGLE_OAUTH_NOT_CONFIGURED'), {
+      code: 'GOOGLE_OAUTH_NOT_CONFIGURED',
+      status: 503
+    });
+  }
+  const res = await fetcher(GOOGLE_OAUTH_TOKEN_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code: String(code || ''),
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uri: String(redirectUri || ''),
+      grant_type: 'authorization_code'
+    })
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.access_token) {
+    throw Object.assign(new Error(data?.error || 'GOOGLE_OAUTH_EXCHANGE_FAILED'), {
+      code: data?.error || 'GOOGLE_OAUTH_EXCHANGE_FAILED',
+      status: 502,
+      detail: data?.error_description || ''
+    });
+  }
+  const nowMs = Date.now();
+  const expiresIn = Math.max(60, Number(data.expires_in) || 3600);
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token || '',
+    expiresIn,
+    expiresAt: new Date(nowMs + expiresIn * 1000).toISOString(),
+    scope: String(data.scope || ''),
+    tokenType: String(data.token_type || 'Bearer'),
+    tokenHealth: inspectOAuthTokenHealth(data, nowMs)
+  };
+}
+
+export async function refreshGmailAccessToken(env, refreshToken, fetcher = fetch) {
+  const clientId = String(env?.GOOGLE_OAUTH_CLIENT_ID || '').trim();
+  const clientSecret = String(env?.GOOGLE_OAUTH_CLIENT_SECRET || '').trim();
+  if (!clientId || !clientSecret) {
+    throw Object.assign(new Error('GOOGLE_OAUTH_NOT_CONFIGURED'), {
+      code: 'GOOGLE_OAUTH_NOT_CONFIGURED',
+      status: 503
+    });
+  }
+  const cleanRefresh = String(refreshToken || '').trim();
+  if (!cleanRefresh) {
+    throw Object.assign(new Error('MISSING_REFRESH_TOKEN'), {
+      code: 'MISSING_REFRESH_TOKEN',
+      status: 401
+    });
+  }
+  const res = await fetcher(GOOGLE_OAUTH_TOKEN_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: cleanRefresh,
+      grant_type: 'refresh_token'
+    })
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.access_token) {
+    throw Object.assign(new Error(data?.error || 'GMAIL_TOKEN_REFRESH_FAILED'), {
+      code: data?.error || 'GMAIL_TOKEN_REFRESH_FAILED',
+      status: 502,
+      detail: data?.error_description || ''
+    });
+  }
+  const nowMs = Date.now();
+  const expiresIn = Math.max(60, Number(data.expires_in) || 3600);
+  return {
+    accessToken: data.access_token,
+    expiresIn,
+    expiresAt: new Date(nowMs + expiresIn * 1000).toISOString(),
+    scope: String(data.scope || ''),
+    tokenType: String(data.token_type || 'Bearer'),
+    tokenHealth: inspectOAuthTokenHealth(data, nowMs)
+  };
+}
+
+export async function gmailGetProfile(accessToken, fetcher = fetch) {
+  const res = await fetcher(`${GMAIL_API_BASE}/profile`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.emailAddress) {
+    throw Object.assign(new Error('GMAIL_PROFILE_FAILED'), {
+      code: 'GMAIL_PROFILE_FAILED',
+      status: res.status || 502
+    });
+  }
+  return {
+    emailAddress: String(data.emailAddress).trim().toLowerCase(),
+    messagesTotal: Number(data.messagesTotal) || 0,
+    threadsTotal: Number(data.threadsTotal) || 0,
+    historyId: String(data.historyId || '')
+  };
+}
+
+export async function gmailSendRawMessage(accessToken, { raw, threadId = '' } = {}, fetcher = fetch) {
+  if (!raw) {
+    throw Object.assign(new Error('MISSING_RAW_MIME'), { code: 'MISSING_RAW_MIME', status: 400 });
+  }
+  const payload = { raw };
+  if (threadId) payload.threadId = String(threadId);
+  const res = await fetcher(`${GMAIL_API_BASE}/messages/send`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.id) {
+    throw Object.assign(new Error(data?.error?.message || `GMAIL_SEND_FAILED_${res.status}`), {
+      code: 'GMAIL_SEND_FAILED',
+      status: res.status || 502,
+      detail: data?.error?.status || ''
+    });
+  }
+  return {
+    id: String(data.id),
+    threadId: String(data.threadId || threadId || ''),
+    labelIds: Array.isArray(data.labelIds) ? data.labelIds : []
+  };
+}
+
+export async function gmailGetThread(accessToken, threadId, { format = 'full' } = {}, fetcher = fetch) {
+  const cleanId = String(threadId || '').trim();
+  if (!cleanId) {
+    throw Object.assign(new Error('MISSING_THREAD_ID'), { code: 'MISSING_THREAD_ID', status: 400 });
+  }
+  const url = `${GMAIL_API_BASE}/threads/${encodeURIComponent(cleanId)}?format=${encodeURIComponent(format)}`;
+  const res = await fetcher(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) {
+    throw Object.assign(new Error(`GMAIL_GET_THREAD_FAILED_${res.status}`), {
+      code: 'GMAIL_GET_THREAD_FAILED',
+      status: res.status || 502
+    });
+  }
+  return data;
+}
+
+function getGmailHeader(headers = [], name) {
+  const target = String(name || '').toLowerCase();
+  for (const h of (Array.isArray(headers) ? headers : [])) {
+    if (String(h?.name || '').toLowerCase() === target) {
+      return String(h?.value || '');
+    }
+  }
+  return '';
+}
+
+function decodeGmailBodyData(rawData) {
+  if (!rawData) return '';
+  try {
+    return dec.decode(b64uDecodeBytes(String(rawData).replace(/\s+/g, '')));
+  } catch {
+    return '';
+  }
+}
+
+function collectPlainTextFromPayload(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const mime = String(payload.mimeType || '').toLowerCase();
+  if (mime === 'text/plain' && payload.body?.data) {
+    return decodeGmailBodyData(payload.body.data);
+  }
+  if (Array.isArray(payload.parts) && payload.parts.length) {
+    const plainParts = [];
+    const htmlParts = [];
+    for (const part of payload.parts) {
+      const pMime = String(part?.mimeType || '').toLowerCase();
+      if (pMime === 'text/plain' && part.body?.data) {
+        plainParts.push(decodeGmailBodyData(part.body.data));
+      } else if (pMime === 'text/html' && part.body?.data) {
+        htmlParts.push(decodeGmailBodyData(part.body.data));
+      } else if (Array.isArray(part?.parts)) {
+        const nested = collectPlainTextFromPayload(part);
+        if (nested) plainParts.push(nested);
+      }
+    }
+    if (plainParts.length) return plainParts.join('\n');
+    if (htmlParts.length) {
+      return htmlParts.join('\n').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+  }
+  if (payload.body?.data) {
+    const raw = decodeGmailBodyData(payload.body.data);
+    return mime === 'text/html' ? raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : raw;
+  }
+  return '';
+}
+
+/**
+ * Parse Gmail thread messages into clean normalized objects for thread viewer & 3-tier CODE extraction.
+ */
+export function extractMessagesFromGmailThread(threadJson = {}) {
+  const rawMsgs = Array.isArray(threadJson?.messages) ? threadJson.messages : [];
+  return rawMsgs.map((msg) => {
+    const headers = msg?.payload?.headers || [];
+    const bodyText = collectPlainTextFromPayload(msg?.payload) || String(msg?.snippet || '');
+    return {
+      gmailMessageId: String(msg?.id || ''),
+      gmailThreadId: String(msg?.threadId || threadJson?.id || ''),
+      rfcMessageId: getGmailHeader(headers, 'Message-ID'),
+      inReplyTo: getGmailHeader(headers, 'In-Reply-To'),
+      references: getGmailHeader(headers, 'References'),
+      from: getGmailHeader(headers, 'From'),
+      to: getGmailHeader(headers, 'To'),
+      cc: getGmailHeader(headers, 'Cc'),
+      subject: getGmailHeader(headers, 'Subject'),
+      date: getGmailHeader(headers, 'Date'),
+      internalDateMs: Number(msg?.internalDate) || 0,
+      snippet: String(msg?.snippet || ''),
+      bodyText
+    };
+  });
+}

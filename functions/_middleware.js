@@ -42,7 +42,11 @@ export async function onRequest(context) {
 
   // 3. Enforce hard Content-Length ceiling before handler parses body
   const cl = Number(request.headers.get('Content-Length') || 0);
-  const maxBytes = url.pathname === '/api/media-upload' ? 2_200_000 : 16_384;
+  let maxBytes = 16_384;
+  if (url.pathname === '/api/media-upload') maxBytes = 2_200_000;
+  else if (url.pathname === '/api/ops-media') maxBytes = 6_000_000;
+  else if (url.pathname === '/api/ops-suppliers') maxBytes = 512_000;
+  else if (url.pathname === '/api/ops-orders' || url.pathname === '/api/ops-email') maxBytes = 131_072;
   if (cl > maxBytes) {
     return jsonResponse({ ok: false, error: 'PAYLOAD_TOO_LARGE', maxBytes }, 413, corsHeaders);
   }

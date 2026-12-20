@@ -87,7 +87,23 @@ export const ADMIN_PERMISSION_KEYS = Object.freeze([
   'manage_requests',
   'manage_sales_duty',
   'manage_ctv_vouchers',
-  'manage_voucher_catalog'
+  'manage_voucher_catalog',
+  'ops_access',
+  'ops_orders',
+  'ops_suppliers',
+  'ops_email_send',
+  'ops_finance',
+  'ops_commissions',
+  'ops_golive'
+]);
+
+export const OPS_ROLE_KEYS = Object.freeze([
+  'super_admin',
+  'ops_manager',
+  'ops_accountant',
+  'ops_product',
+  'ops_operator',
+  'ops_sales'
 ]);
 
 const enc = new TextEncoder();
@@ -368,11 +384,12 @@ export function parseCookies(cookieHeader) {
   return out;
 }
 
-export function buildSessionCookieHeader(token, { clear = false } = {}) {
+export function buildSessionCookieHeader(token, { clear = false, remember = true } = {}) {
   if (clear) {
     return `${SESSION_COOKIE_NAME}=; Path=/api/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
   }
-  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/api/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SEC}`;
+  const base = `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/api/; HttpOnly; Secure; SameSite=Lax`;
+  return remember === false ? base : `${base}; Max-Age=${SESSION_TTL_SEC}`;
 }
 
 export function jsonResponse(data, status = 200, extraHeaders = {}) {

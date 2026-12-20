@@ -95,6 +95,7 @@ export async function onRequestPost(context) {
     iat: nowSec,
     exp: nowSec + SESSION_TTL_SEC
   };
+  const remember = body?.remember !== false;
   const cookieToken = await signHmacToken(cookiePayload, env.SESSION_HMAC_SECRET || env.FB_SA_PRIVATE_KEY);
   const vaultKey = env.CTV_VAULT_KEY || '';
 
@@ -109,6 +110,6 @@ export async function onRequestPost(context) {
       ...(isQuickCode ? { uid, isQuickCode: true } : {})
     },
     200,
-    { 'Set-Cookie': buildSessionCookieHeader(cookieToken) }
+    { 'Set-Cookie': buildSessionCookieHeader(cookieToken, { remember }) }
   );
 }

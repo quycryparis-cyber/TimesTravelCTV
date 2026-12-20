@@ -806,6 +806,34 @@ export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
 }
 
 /**
+ * Formats a single group line for the client-facing "Giá combo" block (Mục 10).
+ * - Adult: "Người lớn: …đ/người"
+ * - Child: "Trẻ em: …đ/trẻ"
+ * - Infant: "Em bé: Miễn phí" (when exact 0đ) or "Em bé: …đ/bé"
+ */
+export function formatComboGroupPriceLine(row) {
+  if (!row || Number(row.count || 0) <= 0) return '';
+  const group = row.group || 'adult';
+  const isAdjusted = /điều chỉnh chẵn gói/i.test(String(row.label || ''));
+  let groupLabel = 'Người lớn';
+  let unitSuffix = '/người';
+  if (group === 'child') {
+    groupLabel = isAdjusted ? 'Trẻ em (điều chỉnh chẵn gói)' : 'Trẻ em';
+    unitSuffix = '/trẻ';
+  } else if (group === 'infant') {
+    groupLabel = 'Em bé';
+    unitSuffix = '/bé';
+  } else if (isAdjusted) {
+    groupLabel = 'Người lớn (điều chỉnh chẵn gói)';
+  }
+  if (row.isFreeDisplay || (group === 'infant' && row.unitPrice === 0)) {
+    return `${groupLabel}: Miễn phí`;
+  }
+  const unitStr = String(row.displayUnitPrice || formatVndDisplay(row.unitPrice) || 'Đang cập nhật');
+  return `${groupLabel}: ${unitStr}${unitSuffix}`;
+}
+
+/**
  * Formats client-facing Zalo / clipboard text from a sanitized combo payload (0 NET / 0 profit leak).
  */
 export function renderComboClientText(sanitizedPayload) {
@@ -834,15 +862,12 @@ export function renderComboClientText(sanitizedPayload) {
 
   if (p.canFinalizeClientQuote && Number.isFinite(p.grandTotal)) {
     lines.push('');
-    lines.push('CHI PHÍ THEO ĐẦU NGƯỜI (TRỌN CHUYẾN):');
+    lines.push('Giá combo');
     for (const row of (p.perPersonLines || [])) {
-      if (row.isFreeDisplay) {
-        lines.push(`- ${row.label} (${row.count} khách): Miễn phí`);
-      } else {
-        lines.push(`- ${row.label}: ${row.count} khách x ${row.displayUnitPrice} = ${row.displayLineTotal}`);
-      }
+      const formattedLine = formatComboGroupPriceLine(row);
+      if (formattedLine) lines.push(formattedLine);
     }
-    lines.push(`TỔNG CỘNG CẢ ĐOÀN: ${p.displayGrandTotal}`);
+    lines.push(`Tổng tiền combo: ${p.displayGrandTotal}`);
   } else {
     lines.push('');
     lines.push('Tình trạng báo giá: Chưa đủ dữ liệu để chốt giá trọn gói.');
@@ -865,3 +890,5 @@ export function renderComboClientText(sanitizedPayload) {
   }
   return lines.join('\n');
 }
+
+export const buildComboShareText = renderComboClientText;

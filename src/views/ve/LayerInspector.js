@@ -20,8 +20,10 @@ import {
   makeGroupKey,
   makeItemKey,
   cssEscapeIdent,
-  resetElementStructuralOriginal
+  resetElementStructuralOriginal,
+  ensureStableLandmarkSlots
 } from '../../utils/LayerOverrides.js';
+import { MEDIA_BLOCK_TEMPLATES } from '../../utils/MediaZoneRuntime.js';
 import {
   VN_FONT_CATALOG,
   resolveFontFamilyStack,
@@ -50,6 +52,304 @@ export const BADGE_BG_SWATCH_8 = Object.freeze([
   ['#A65E42', 'Đồng'],
   ['#0F172A', 'Đen than']
 ]);
+
+/* ===== Pure Color Math Helpers (HEX <-> RGB <-> HSV) for Precision Custom Color Picker (Mục 7) ===== */
+export function hexToRgbObj(raw) {
+  const s = String(raw || '').trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(s)) {
+    return {
+      r: parseInt(s[0] + s[0], 16),
+      g: parseInt(s[1] + s[1], 16),
+      b: parseInt(s[2] + s[2], 16)
+    };
+  }
+  if (/^[0-9a-f]{6}$/i.test(s)) {
+    const n = parseInt(s, 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+  return null;
+}
+
+export function rgbToHex(r, g, b) {
+  const clampByte = (v) => Math.max(0, Math.min(255, Math.round(Number(v) || 0)));
+  const to2 = (v) => clampByte(v).toString(16).padStart(2, '0').toUpperCase();
+  return `#${to2(r)}${to2(g)}${to2(b)}`;
+}
+
+export function parseCssColorToHex(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const fromHex = hexToRgbObj(s);
+  if (fromHex) return rgbToHex(fromHex.r, fromHex.g, fromHex.b);
+  const m = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(s);
+  if (m) return rgbToHex(Number(m[1]), Number(m[2]), Number(m[3]));
+  return '';
+}
+
+export function rgbToHsv(r, g, b) {
+  const rn = Math.max(0, Math.min(255, Number(r) || 0)) / 255;
+  const gn = Math.max(0, Math.min(255, Number(g) || 0)) / 255;
+  const bn = Math.max(0, Math.min(255, Number(b) || 0)) / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  let h = 0;
+  if (d > 0) {
+    if (max === rn) h = ((gn - bn) / d) % 6;
+    else if (max === gn) h = (bn - rn) / d + 2;
+    else h = (rn - gn) / d + 4;
+    h = Math.round(h * 60);
+    if (h < 0) h += 360;
+  }
+  const s = max === 0 ? 0 : Math.round((d / max) * 100);
+  const v = Math.round(max * 100);
+  return { h: Math.min(360, Math.max(0, h)), s, v };
+}
+
+export function hsvToRgb(h, s, v) {
+  const hh = ((Number(h) % 360) + 360) % 360;
+  const sn = Math.max(0, Math.min(100, Number(s) || 0)) / 100;
+  const vn = Math.max(0, Math.min(100, Number(v) || 0)) / 100;
+  const c = vn * sn;
+  const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+  const m = vn - c;
+  let r1 = 0; let g1 = 0; let b1 = 0;
+  if (hh < 60) { r1 = c; g1 = x; }
+  else if (hh < 120) { r1 = x; g1 = c; }
+  else if (hh < 180) { g1 = c; b1 = x; }
+  else if (hh < 240) { g1 = x; b1 = c; }
+  else if (hh < 300) { r1 = x; b1 = c; }
+  else { r1 = c; b1 = x; }
+  return {
+    r: Math.round((r1 + m) * 255),
+    g: Math.round((g1 + m) * 255),
+    b: Math.round((b1 + m) * 255)
+  };
+}
+
+/**
+ * Pure Vanilla JS Precision Custom Color Picker Popover (0 CDN, 0 Emoji):
+ * - 2D SV Square (Saturation x Value/Brightness pointer drag & click)
+ * - Hue Bar (0-360 range slider)
+ * - Direct HEX (#RRGGBB) & RGB (R, G, B) numeric inputs + Live Preview swatch
+ * - Strictly mutates only its own target property (never auto-flips contrast or other fields).
+ */
+export function createCustomColorPickerPanel({
+  doc = globalThis.document,
+  propKey = 'col',
+  value = '',
+  defaultHex = '#133C31',
+  onChange = null,
+  onClear = null,
+  onClose = null,
+  attachScrubPeek = null
+} = {}) {
+  const mkNode = (tag, txt, cls) => {
+    const n = doc.createElement(tag);
+    if (txt !== undefined && txt !== null) n.textContent = String(txt);
+    if (cls) n.className = cls;
+    return n;
+  };
+
+  let curHex = parseCssColorToHex(value) || parseCssColorToHex(defaultHex) || '#133C31';
+  let hsv = (() => {
+    const rgb = hexToRgbObj(curHex) || { r: 19, g: 60, b: 49 };
+    return rgbToHsv(rgb.r, rgb.g, rgb.b);
+  })();
+
+  const panel = mkNode('div', null, 'tt-ve-cp-panel');
+  panel.setAttribute('data-ve-cp-panel', propKey);
+
+  // 1. 2D Saturation / Brightness (Value) Square
+  const svBox = mkNode('div', null, 'tt-ve-cp-sv');
+  svBox.setAttribute('data-ve-cp-sv', propKey);
+  svBox.setAttribute('role', 'slider');
+  svBox.setAttribute('aria-label', 'Chỉnh độ bão hòa và đậm nhạt màu');
+  const svWhite = mkNode('div', null, 'tt-ve-cp-sv-white');
+  const svBlack = mkNode('div', null, 'tt-ve-cp-sv-black');
+  const svThumb = mkNode('span', '', 'tt-ve-cp-sv-thumb');
+  svBox.append(svWhite, svBlack, svThumb);
+
+  // 2. Hue Bar (0..360)
+  const hueWrap = mkNode('div', null, 'tt-ve-cp-hue-wrap');
+  const hueRange = mkNode('input', null, 'tt-ve-cp-hue');
+  hueRange.type = 'range';
+  hueRange.min = '0';
+  hueRange.max = '360';
+  hueRange.step = '1';
+  hueRange.setAttribute('data-ve-cp-hue', propKey);
+  hueRange.setAttribute('aria-label', 'Thanh sắc độ Hue 0 đến 360');
+  if (typeof attachScrubPeek === 'function') {
+    attachScrubPeek(hueRange);
+    attachScrubPeek(svBox);
+  }
+  hueWrap.append(hueRange);
+
+  // 3. Preview + HEX input row
+  const hexRow = mkNode('div', null, 'tt-ve-cp-hex-row');
+  const previewSwatch = mkNode('span', '', 'tt-ve-cp-preview');
+  previewSwatch.setAttribute('data-ve-cp-preview', propKey);
+  const hexLbl = mkNode('label', null, 'tt-ve-cp-input-lbl tt-ve-cp-hex-lbl');
+  hexLbl.append(mkNode('span', 'HEX', 'tt-ve-cp-tag'));
+  const hexInp = mkNode('input', null, 'tt-ve-cp-hex-input');
+  hexInp.type = 'text';
+  hexInp.maxLength = 7;
+  hexInp.spellcheck = false;
+  hexInp.placeholder = '#RRGGBB';
+  hexInp.setAttribute('data-ve-cp-hex', propKey);
+  hexLbl.append(hexInp);
+  hexRow.append(previewSwatch, hexLbl);
+
+  // 4. Direct RGB (R, G, B) inputs
+  const rgbRow = mkNode('div', null, 'tt-ve-cp-rgb-row');
+  const mkRgbInp = (ch, attr) => {
+    const l = mkNode('label', null, 'tt-ve-cp-input-lbl');
+    l.append(mkNode('span', ch, 'tt-ve-cp-tag'));
+    const inp = mkNode('input', null, 'tt-ve-cp-rgb-input');
+    inp.type = 'number';
+    inp.min = '0';
+    inp.max = '255';
+    inp.step = '1';
+    inp.inputMode = 'numeric';
+    inp.setAttribute(attr, propKey);
+    l.append(inp);
+    return { wrap: l, inp };
+  };
+  const rCtrl = mkRgbInp('R', 'data-ve-cp-r');
+  const gCtrl = mkRgbInp('G', 'data-ve-cp-g');
+  const bCtrl = mkRgbInp('B', 'data-ve-cp-b');
+  rgbRow.append(rCtrl.wrap, gCtrl.wrap, bCtrl.wrap);
+
+  // 5. Actions footer (Clear / Done)
+  const foot = mkNode('div', null, 'tt-ve-cp-foot');
+  if (typeof onClear === 'function') {
+    const clrB = mkNode('button', 'Mặc định', 'tt-ve-mini-clear');
+    clrB.type = 'button';
+    clrB.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClear();
+    };
+    foot.append(clrB);
+  }
+  if (typeof onClose === 'function') {
+    const doneB = mkNode('button', 'Xong', 'tt-ve-mini-clear tt-ve-cp-done');
+    doneB.type = 'button';
+    doneB.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClose();
+    };
+    foot.append(doneB);
+  }
+
+  const renderFromState = ({ exactRgb = null, skipHexText = false } = {}) => {
+    const rgb = exactRgb || hsvToRgb(hsv.h, hsv.s, hsv.v);
+    curHex = rgbToHex(rgb.r, rgb.g, rgb.b);
+    svBox.style.backgroundColor = `hsl(${hsv.h}, 100%, 50%)`;
+    svThumb.style.left = `${hsv.s}%`;
+    svThumb.style.top = `${100 - hsv.v}%`;
+    hueRange.value = String(hsv.h);
+    previewSwatch.style.backgroundColor = curHex;
+    previewSwatch.title = curHex;
+    if (!skipHexText) hexInp.value = curHex;
+    rCtrl.inp.value = String(rgb.r);
+    gCtrl.inp.value = String(rgb.g);
+    bCtrl.inp.value = String(rgb.b);
+  };
+
+  const applyFromHsv = (immediate = false) => {
+    renderFromState();
+    onChange?.(curHex, { immediate });
+  };
+
+  const updateSvFromPointer = (ev, immediate = false) => {
+    const rect = svBox.getBoundingClientRect?.() || { left: 0, top: 0, width: 220, height: 120 };
+    const w = rect.width > 0 ? rect.width : 220;
+    const h = rect.height > 0 ? rect.height : 120;
+    const relX = Math.max(0, Math.min(1, (Number(ev.clientX || 0) - (rect.left || 0)) / w));
+    const relY = Math.max(0, Math.min(1, (Number(ev.clientY || 0) - (rect.top || 0)) / h));
+    hsv = { ...hsv, s: Math.round(relX * 100), v: Math.round((1 - relY) * 100) };
+    applyFromHsv(immediate);
+  };
+
+  let svDragging = false;
+  svBox.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    svDragging = true;
+    try { svBox.setPointerCapture?.(ev.pointerId); } catch (_) {}
+    updateSvFromPointer(ev, false);
+  });
+  svBox.addEventListener('pointermove', (ev) => {
+    if (!svDragging) return;
+    ev.preventDefault();
+    updateSvFromPointer(ev, false);
+  });
+  const endSvDrag = (ev) => {
+    if (!svDragging) return;
+    svDragging = false;
+    updateSvFromPointer(ev, true);
+  };
+  svBox.addEventListener('pointerup', endSvDrag);
+  svBox.addEventListener('pointercancel', endSvDrag);
+  svBox.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    updateSvFromPointer(ev, true);
+  });
+
+  hueRange.oninput = () => {
+    hsv = { ...hsv, h: Math.max(0, Math.min(360, Number(hueRange.value) || 0)) };
+    applyFromHsv(false);
+  };
+  hueRange.onchange = () => {
+    hsv = { ...hsv, h: Math.max(0, Math.min(360, Number(hueRange.value) || 0)) };
+    applyFromHsv(true);
+  };
+
+  const handleHexEntry = (immediate) => {
+    const raw = hexInp.value.trim();
+    const candidate = raw.startsWith('#') ? raw : `#${raw}`;
+    const rgb = hexToRgbObj(candidate);
+    if (!rgb) return;
+    hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+    renderFromState({ exactRgb: rgb, skipHexText: !immediate });
+    onChange?.(curHex, { immediate });
+  };
+  hexInp.oninput = () => handleHexEntry(false);
+  hexInp.onchange = () => handleHexEntry(true);
+
+  const handleRgbEntry = (immediate) => {
+    const r = Math.max(0, Math.min(255, Math.round(Number(rCtrl.inp.value) || 0)));
+    const g = Math.max(0, Math.min(255, Math.round(Number(gCtrl.inp.value) || 0)));
+    const b = Math.max(0, Math.min(255, Math.round(Number(bCtrl.inp.value) || 0)));
+    const rgb = { r, g, b };
+    hsv = rgbToHsv(r, g, b);
+    renderFromState({ exactRgb: rgb });
+    onChange?.(curHex, { immediate });
+  };
+  for (const c of [rCtrl.inp, gCtrl.inp, bCtrl.inp]) {
+    c.oninput = () => handleRgbEntry(false);
+    c.onchange = () => handleRgbEntry(true);
+  }
+
+  panel.append(svBox, hueWrap, hexRow, rgbRow);
+  if (foot.childElementCount) panel.append(foot);
+  renderFromState({ exactRgb: hexToRgbObj(curHex) });
+
+  return {
+    el: panel,
+    getHex: () => curHex,
+    sync(nextColor) {
+      const parsed = parseCssColorToHex(nextColor);
+      if (!parsed) return;
+      const rgb = hexToRgbObj(parsed);
+      if (!rgb) return;
+      hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+      renderFromState({ exactRgb: rgb });
+    }
+  };
+}
 
 /**
  * Reusable inline text field with embedded compact tools inside the same field:
@@ -231,12 +531,14 @@ export function createInlineStyledTextField({
   cPicker.title = 'Chọn màu chữ tùy ý';
   if (typeof attachScrubPeek === 'function') attachScrubPeek(cPicker);
 
+  let colorCustomPanel = null;
   const syncColorUi = (nextHex) => {
     curColor = safeCssColor(nextHex);
     colorBar.style.background = curColor || defaultColor;
     colorBtn.classList.toggle('has-value', Boolean(curColor));
     colorBtn.title = curColor ? `Màu chữ: ${curColor}` : 'Chỉnh màu chữ';
     if (/^#[0-9a-f]{6}$/i.test(curColor)) cPicker.value = curColor;
+    colorCustomPanel?.sync(curColor || defaultColor);
     cRow.querySelectorAll('.tt-ve-color-dot').forEach((d) => {
       d.classList.toggle('active', d.getAttribute('data-swatch-hex')?.toUpperCase() === curColor.toUpperCase());
     });
@@ -275,7 +577,19 @@ export function createInlineStyledTextField({
     colorBtn.focus?.();
   };
   cRow.append(cPicker);
-  colorPop.append(cHead, cRow);
+  colorCustomPanel = createCustomColorPickerPanel({
+    doc,
+    propKey: `${fieldKey}-col`,
+    value: curColor || defaultColor,
+    defaultHex: defaultColor,
+    attachScrubPeek,
+    onChange: (hex, { immediate } = {}) => {
+      syncColorUi(hex);
+      onColorChange?.(hex, { immediate });
+    },
+    onClose: () => { closeAllPopovers(); colorBtn.focus?.(); }
+  });
+  colorPop.append(cHead, cRow, colorCustomPanel.el);
   popovers.color = colorPop;
   wrap.append(colorPop);
 
@@ -298,12 +612,14 @@ export function createInlineStyledTextField({
     bPicker.title = 'Chọn màu nền tùy ý';
     if (typeof attachScrubPeek === 'function') attachScrubPeek(bPicker);
 
+    let bgCustomPanel = null;
     const syncBgUi = (nextHex) => {
       curBg = safeCssColor(nextHex);
       bgDot.style.background = curBg || defaultBg;
       bgBtn.classList.toggle('has-value', Boolean(curBg));
       bgBtn.title = curBg ? `Màu nền: ${curBg}` : 'Chỉnh màu nền nhãn';
       if (/^#[0-9a-f]{6}$/i.test(curBg)) bPicker.value = curBg;
+      bgCustomPanel?.sync(curBg || defaultBg);
       bRow.querySelectorAll('.tt-ve-color-dot').forEach((d) => {
         d.classList.toggle('active', d.getAttribute('data-bg-swatch-hex')?.toUpperCase() === curBg.toUpperCase());
       });
@@ -342,7 +658,19 @@ export function createInlineStyledTextField({
       bgBtn.focus?.();
     };
     bRow.append(bPicker);
-    bgPop.append(bHead, bRow);
+    bgCustomPanel = createCustomColorPickerPanel({
+      doc,
+      propKey: `${fieldKey}-bg`,
+      value: curBg || defaultBg,
+      defaultHex: defaultBg,
+      attachScrubPeek,
+      onChange: (hex, { immediate } = {}) => {
+        syncBgUi(hex);
+        onBgChange?.(hex, { immediate });
+      },
+      onClose: () => { closeAllPopovers(); bgBtn.focus?.(); }
+    });
+    bgPop.append(bHead, bRow, bgCustomPanel.el);
     popovers.bg = bgPop;
     wrap.append(bgPop);
   }
@@ -466,21 +794,24 @@ function cleanClasses(node, limit = 2) {
 }
 
 export function inferScopeForNode(el) {
+  const doc = el?.ownerDocument || globalThis.document;
+  ensureStableLandmarkSlots(doc);
   const explicit = el?.closest?.('[data-tt-scope]');
   if (explicit) {
     return { scope: explicit.getAttribute('data-tt-scope') || 'auto', host: explicit };
   }
-  const landmark = el?.closest?.('#tt-benchmark-hub, #p4-detail, #p4-quote, #p4-filters, header, footer, main');
-  if (!landmark) return { scope: 'auto', host: el?.ownerDocument?.body || null };
+  const landmark = el?.closest?.('#tt-benchmark-hub, #p4-detail, #p4-quote, #p4-filters, header.mast, footer.company-footer')
+    || el?.closest?.('header, footer, main');
+  if (!landmark) return { scope: 'auto', host: doc?.body || null };
   const id = landmark.id || '';
   const tag = landmark.tagName?.toLowerCase() || '';
   let scope = 'auto';
-  if (tag === 'header') scope = 'header';
-  else if (tag === 'footer') scope = 'footer';
-  else if (id === 'p4-detail') scope = 'hotel-detail';
+  if (id === 'p4-detail') scope = 'hotel-detail';
   else if (id === 'p4-quote') scope = 'stay';
   else if (id === 'p4-filters') scope = 'catalog';
   else if (id === 'tt-benchmark-hub') scope = 'hub';
+  else if (tag === 'header') scope = 'header';
+  else if (tag === 'footer') scope = 'footer';
   landmark.setAttribute('data-tt-scope', scope);
   return { scope, host: landmark };
 }
@@ -566,6 +897,7 @@ const AUTO_DISCOVERABLE_TAGS = new Set(['IMG', 'BUTTON', 'A', 'H1', 'H2', 'H3', 
  */
 export function resolveInspectableLayer(rawTarget, { assignIfMissing = true } = {}) {
   if (!rawTarget || rawTarget.nodeType !== 1) return null;
+  ensureStableLandmarkSlots(rawTarget.ownerDocument || globalThis.document);
   if (rawTarget.closest('[data-tt-ve-chrome]')) return null;
   if (rawTarget.closest('[data-banner-ctrl]')) return null;
   if (rawTarget.closest('.tt-zb, .tt-mzb, .tt-slider, [data-tt-banner-slot]')) return null;
@@ -641,6 +973,136 @@ export function resolveInspectableLayer(rawTarget, { assignIfMissing = true } = 
     priceLocked: false,
     kindLabel: classifyLayerKind(info.el, info.slot, false)
   };
+}
+
+const SKIP_CONTAINER_CLASSES = new Set(['wrap', 'tt-lt-grid', 'catalog-grid', 'tt-hb-grid', 'tt-split', 'p4route']);
+const VISUAL_WRAPPER_CLASSES = [
+  'entry-home', 'tt-hero-banner', 'tt-desk-callout', 'tt-company-strip',
+  'tt-mode-switch-bar', 'p4block', 'property-cover', 'section-head', 'tt-card'
+];
+const TEXT_LEAF_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'SPAN', 'STRONG', 'SMALL', 'LABEL', 'EM', 'B']);
+
+function isVisualWrapperNode(node) {
+  if (!node || node.nodeType !== 1) return false;
+  const tag = (node.tagName || '').toUpperCase();
+  if (['BODY', 'HTML', 'MAIN', 'NAV'].includes(tag)) return false;
+  if (node.hasAttribute?.('data-tt-ve-chrome') || isPriceProtectedElement(node)) return false;
+  if (node.classList) {
+    for (const c of SKIP_CONTAINER_CLASSES) {
+      if (node.classList.contains(c)) return false;
+    }
+  }
+  if (node.hasAttribute?.('data-tt-slot')) return true;
+  if (['HEADER', 'ARTICLE', 'ASIDE'].includes(tag)) return true;
+  if (VISUAL_WRAPPER_CLASSES.some((c) => node.classList?.contains?.(c))) return true;
+  try {
+    const cs = globalThis.getComputedStyle?.(node);
+    const bg = String(cs?.backgroundColor || '');
+    const bgImg = String(cs?.backgroundImage || '');
+    const bdW = parseFloat(cs?.borderTopWidth || '0') || 0;
+    if ((bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') || (bgImg && bgImg !== 'none') || bdW > 0) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+export function isWrapperElementWithBlockChildren(node) {
+  if (!node || node.nodeType !== 1) return false;
+  const tag = (node.tagName || '').toUpperCase();
+  if (tag === 'BUTTON' || tag === 'A' || TEXT_LEAF_TAGS.has(tag)) return false;
+  return Boolean(node.querySelector?.('h1, h2, h3, h4, p, div, article, section, button, a, img, ul, ol, table'));
+}
+
+/**
+ * Discovers independent editable layers (Chữ | Nền | Viền | Ảnh) for any clicked element
+ * using stable data-tt-slot attributes (never text content).
+ */
+export function discoverLayerStack(clickedEl) {
+  if (!clickedEl || clickedEl.nodeType !== 1) return [];
+  ensureStableLandmarkSlots(clickedEl.ownerDocument || globalThis.document);
+  const tag = (clickedEl.tagName || '').toUpperCase();
+  const clickedScope = inferScopeForNode(clickedEl).scope;
+  const clickedEnt = clickedEl.closest?.('[data-tt-entity-id]')?.getAttribute('data-tt-entity-id') || '';
+
+  let textEl = null;
+  let bgEl = null;
+  let borderEl = null;
+  let imgEl = null;
+
+  const findNearestWrapper = (startNode) => {
+    let cur = startNode.parentElement;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 4) {
+      if (['BODY', 'HTML', 'MAIN'].includes(cur.tagName)) break;
+      if (cur.hasAttribute?.('data-tt-scope') && !cur.hasAttribute?.('data-tt-slot')) break;
+      const curScope = inferScopeForNode(cur).scope;
+      if (curScope !== clickedScope) break;
+      const curEnt = cur.closest?.('[data-tt-entity-id]')?.getAttribute('data-tt-entity-id') || '';
+      if (clickedEnt && curEnt && curEnt !== clickedEnt) break;
+      if (isVisualWrapperNode(cur)) return cur;
+      cur = cur.parentElement;
+      depth++;
+    }
+    return null;
+  };
+
+  if (tag === 'IMG') {
+    imgEl = clickedEl;
+    borderEl = clickedEl;
+    const wrap = findNearestWrapper(clickedEl);
+    if (wrap) {
+      bgEl = wrap;
+      const innerTxt = wrap.querySelector?.('h1, h2, h3, h4, p, button, a, span');
+      if (innerTxt && !isPriceProtectedElement(innerTxt) && String(innerTxt.textContent || '').trim()) {
+        textEl = innerTxt;
+      }
+    }
+  } else if (tag === 'BUTTON' || tag === 'A') {
+    textEl = clickedEl;
+    bgEl = clickedEl;
+    borderEl = clickedEl;
+    imgEl = clickedEl.querySelector?.('img') || null;
+  } else if (TEXT_LEAF_TAGS.has(tag)) {
+    textEl = clickedEl;
+    const wrap = findNearestWrapper(clickedEl);
+    bgEl = wrap || clickedEl;
+    borderEl = wrap || clickedEl;
+    if (wrap) imgEl = wrap.querySelector?.('img') || null;
+  } else {
+    bgEl = clickedEl;
+    borderEl = clickedEl;
+    imgEl = clickedEl.querySelector?.('img') || null;
+    const innerTxt = clickedEl.querySelector?.('h1, h2, h3, h4, p, [data-tt-slot*="title"], [data-tt-slot*="desc"], button, a, span');
+    if (innerTxt && !isPriceProtectedElement(innerTxt) && !innerTxt.closest?.('[data-tt-ve-chrome]') && String(innerTxt.textContent || '').trim()) {
+      textEl = innerTxt;
+    } else if (!isWrapperElementWithBlockChildren(clickedEl) && String(clickedEl.textContent || '').trim()) {
+      textEl = clickedEl;
+    }
+  }
+
+  const stack = [];
+  const pushLayer = (role, label, node) => {
+    if (!node || isPriceProtectedElement(node)) return;
+    const info = ensureAutoSlotWithPeers(node);
+    if (!info) return;
+    stack.push({
+      role,
+      label,
+      el: node,
+      layerInfo: {
+        ...info,
+        priceLocked: false,
+        kindLabel: classifyLayerKind(info.el, info.slot, false)
+      }
+    });
+  };
+
+  if (textEl) pushLayer('text', 'Chữ', textEl);
+  if (bgEl) pushLayer('bg', 'Nền', bgEl);
+  if (borderEl) pushLayer('border', 'Viền', borderEl);
+  if (imgEl) pushLayer('image', 'Ảnh', imgEl);
+  return stack;
 }
 
 export function countMatchingGroupElements(doc, scope, slot) {
@@ -759,11 +1221,14 @@ export function renderLayerInspectorDrawer({
   layerInfo,
   workingDesign,
   initialTab = '',
+  initialRole = '',
   ctx = {},
   computeWcagContrast,
   openCropModal = null,
   onArmFormatPainter = null,
   onOpenHotelQuickBadges = null,
+  onSwitchLayer = null,
+  onInsertAtSlot = null,
   onLivePreview = null,
   onCommitHistory = null,
   onStatus = null
@@ -787,30 +1252,70 @@ export function renderLayerInspectorDrawer({
   workingDesign.layerOverrides.groups ||= {};
   workingDesign.layerOverrides.items ||= {};
 
-  // Highlight selected DOM node cleanly
-  doc.querySelectorAll('[data-tt-ve-selected]').forEach((n) => n.removeAttribute('data-tt-ve-selected'));
-  layerInfo.el.setAttribute('data-tt-ve-selected', '1');
+  // Build independent layer stack (Chữ | Nền | Viền | Ảnh) for the clicked element cluster (Mục 9)
+  const layerStack = discoverLayerStack(layerInfo.el);
+  const inferDefaultRole = (info) => {
+    if (initialRole && layerStack.some((x) => x.role === initialRole)) return initialRole;
+    if (info.el.tagName === 'IMG') return 'image';
+    if (isWrapperElementWithBlockChildren(info.el) || info.kindLabel === 'Khung') return 'bg';
+    return 'text';
+  };
 
-  const { scope, slot, entityId } = layerInfo;
-  const priceProtected = isPriceProtectedElement(layerInfo.el);
-  const groupKey = makeGroupKey(scope, slot);
-  const itemKey = entityId ? makeItemKey(scope, slot, entityId) : '';
-  const groupCount = countMatchingGroupElements(doc, scope, slot);
-
-  // Default to item ('Chỉ mục này') when entityId exists per Decision A3!
+  let activeRole = inferDefaultRole(layerInfo);
+  let currentLayer = layerStack.find((x) => x.role === activeRole)?.layerInfo || layerInfo;
+  let scope = currentLayer.scope;
+  let slot = currentLayer.slot;
+  let entityId = currentLayer.entityId;
+  let priceProtected = isPriceProtectedElement(currentLayer.el);
+  let groupKey = makeGroupKey(scope, slot);
+  let itemKey = entityId ? makeItemKey(scope, slot, entityId) : '';
+  let groupCount = countMatchingGroupElements(doc, scope, slot);
   let targetKind = entityId ? 'item' : 'group';
-
-  // Detect inner image if user selected a card/container that wraps a thumbnail <img>
-  const targetImgEl = layerInfo.el.tagName === 'IMG'
-    ? layerInfo.el
-    : layerInfo.el.querySelector?.('img');
-
-  const isImgTarget = layerInfo.el.tagName === 'IMG';
-  let activeTab = initialTab || (isImgTarget ? 'media' : (layerInfo.kindLabel === 'Khung' ? 'box' : 'typo'));
-
+  let targetImgEl = currentLayer.el.tagName === 'IMG' ? currentLayer.el : currentLayer.el.querySelector?.('img');
+  let isImgTarget = currentLayer.el.tagName === 'IMG';
+  let isContainerWithChildren = isWrapperElementWithBlockChildren(currentLayer.el);
   const knownHotels = ctx.getHotels?.() || [];
-  const hotelMatch = entityId ? knownHotels.find((h) => h.id === entityId) : null;
-  const isHotelEntity = Boolean(hotelMatch || scope === 'left-list');
+  let hotelMatch = entityId ? knownHotels.find((h) => h.id === entityId) : null;
+  let isHotelEntity = Boolean(hotelMatch || scope === 'left-list');
+  let activeTab = initialTab || (activeRole === 'image' || isImgTarget ? 'media' : (activeRole === 'bg' || activeRole === 'border' || currentLayer.kindLabel === 'Khung' ? 'box' : 'typo'));
+  let openSlotInsertPos = '';
+
+  const applySelectionHighlight = () => {
+    doc.querySelectorAll('[data-tt-ve-selected]').forEach((n) => {
+      n.removeAttribute('data-tt-ve-selected');
+      n.removeAttribute('data-tt-ve-selected-role');
+    });
+    if (currentLayer?.el) {
+      currentLayer.el.setAttribute('data-tt-ve-selected', '1');
+      currentLayer.el.setAttribute('data-tt-ve-selected-role', activeRole || 'text');
+    }
+  };
+  applySelectionHighlight();
+
+  const switchToLayerEntry = (entry) => {
+    if (!entry || !entry.layerInfo?.el) return;
+    activeRole = entry.role;
+    currentLayer = entry.layerInfo;
+    scope = currentLayer.scope;
+    slot = currentLayer.slot;
+    entityId = currentLayer.entityId;
+    priceProtected = isPriceProtectedElement(currentLayer.el);
+    groupKey = makeGroupKey(scope, slot);
+    itemKey = entityId ? makeItemKey(scope, slot, entityId) : '';
+    groupCount = countMatchingGroupElements(doc, scope, slot);
+    targetKind = entityId ? 'item' : 'group';
+    targetImgEl = currentLayer.el.tagName === 'IMG' ? currentLayer.el : currentLayer.el.querySelector?.('img');
+    isImgTarget = currentLayer.el.tagName === 'IMG';
+    isContainerWithChildren = isWrapperElementWithBlockChildren(currentLayer.el);
+    hotelMatch = entityId ? knownHotels.find((h) => h.id === entityId) : null;
+    isHotelEntity = Boolean(hotelMatch || scope === 'left-list');
+    if (entry.role === 'text') activeTab = 'typo';
+    else if (entry.role === 'bg' || entry.role === 'border') activeTab = 'box';
+    else if (entry.role === 'image') activeTab = 'media';
+    applySelectionHighlight();
+    onSwitchLayer?.(currentLayer, activeRole);
+    renderAll();
+  };
 
   let scrubCommitTimer = null;
 
@@ -870,10 +1375,10 @@ export function renderLayerInspectorDrawer({
 
     clearTimeout(scrubCommitTimer);
     if (immediateCommit) {
-      onCommitHistory?.(statusMsg || `Đã cập nhật ${layerInfo.kindLabel}`);
+      onCommitHistory?.(statusMsg || `Đã cập nhật ${currentLayer.kindLabel}`);
     } else {
       scrubCommitTimer = setTimeout(() => {
-        onCommitHistory?.(statusMsg || `Đã tinh chỉnh ${layerInfo.kindLabel}`);
+        onCommitHistory?.(statusMsg || `Đã tinh chỉnh ${currentLayer.kindLabel}`);
       }, 250);
     }
   };
@@ -943,6 +1448,21 @@ export function renderLayerInspectorDrawer({
     wrap.append(mk('span', labelTxt, 'tt-ve-li-sublabel'));
 
     const swRow = mk('div', null, 'tt-ve-swatch-strip');
+    const colorInp = mk('input', null, 'tt-ve-native-color');
+    colorInp.type = 'color';
+    colorInp.value = /^#[0-9a-f]{6}$/i.test(curVal) ? curVal : fallbackHex;
+    colorInp.title = 'Chọn mã màu tùy ý';
+    attachScrubPeek(colorInp);
+
+    let cpPanelCtrl = null;
+    const syncSw = (hex) => {
+      if (/^#[0-9a-f]{6}$/i.test(hex || '')) colorInp.value = hex;
+      swRow.querySelectorAll('.tt-ve-color-dot').forEach((d) => {
+        d.classList.toggle('active', Boolean(hex) && d.getAttribute('data-swatch-hex')?.toUpperCase() === hex.toUpperCase());
+      });
+      if (hex) cpPanelCtrl?.sync(hex);
+    };
+
     for (const [hex, name] of QUICK_SWATCH_8) {
       const sb = mk('button', '', `tt-ve-color-dot${curVal.toUpperCase() === hex ? ' active' : ''}`);
       sb.type = 'button';
@@ -950,38 +1470,95 @@ export function renderLayerInspectorDrawer({
       sb.title = `${name} (${hex})`;
       sb.setAttribute('data-swatch-hex', hex);
       sb.onclick = () => {
-        colorInp.value = hex;
-        swRow.querySelectorAll('.tt-ve-color-dot').forEach((d) => d.classList.toggle('active', d === sb));
+        syncSw(hex);
         mutateProp(propKey, hex, { immediateCommit: true });
         onColorChanged?.(hex);
       };
       swRow.append(sb);
     }
 
-    const colorInp = mk('input', null, 'tt-ve-native-color');
-    colorInp.type = 'color';
-    colorInp.value = /^#[0-9a-f]{6}$/i.test(curVal) ? curVal : fallbackHex;
-    colorInp.title = 'Chọn mã màu tùy ý';
-    attachScrubPeek(colorInp);
     colorInp.oninput = () => {
-      swRow.querySelectorAll('.tt-ve-color-dot').forEach((d) => d.classList.remove('active'));
+      syncSw(colorInp.value);
       mutateProp(propKey, colorInp.value, { immediateCommit: false });
       onColorChanged?.(colorInp.value);
     };
 
+    const cpPop = mk('div', null, 'tt-ve-cp-popover');
+    cpPop.setAttribute('data-ve-color-popover', propKey);
+    cpPop.hidden = true;
+
+    const cpToggle = btn('Bảng màu', () => {
+      const willOpen = cpPop.hidden;
+      cpPop.hidden = !willOpen;
+      cpToggle.classList.toggle('active', willOpen);
+      cpToggle.setAttribute('aria-expanded', String(willOpen));
+    }, 'tt-ve-mini-clear tt-ve-cp-trigger');
+    cpToggle.setAttribute('data-ve-open-cp', propKey);
+    cpToggle.setAttribute('aria-expanded', 'false');
+
     const clrBtn = btn('Bỏ', () => {
-      swRow.querySelectorAll('.tt-ve-color-dot').forEach((d) => d.classList.remove('active'));
+      syncSw('');
       mutateProp(propKey, undefined, { immediateCommit: true });
       onColorChanged?.('');
     }, 'tt-ve-mini-clear');
 
-    swRow.append(colorInp, clrBtn);
-    wrap.append(swRow);
+    cpPanelCtrl = createCustomColorPickerPanel({
+      doc,
+      propKey,
+      value: curVal || fallbackHex,
+      defaultHex: fallbackHex,
+      attachScrubPeek,
+      onChange: (hex, { immediate } = {}) => {
+        syncSw(hex);
+        mutateProp(propKey, hex, { immediateCommit: Boolean(immediate) });
+        onColorChanged?.(hex);
+      },
+      onClear: () => {
+        syncSw('');
+        mutateProp(propKey, undefined, { immediateCommit: true });
+        onColorChanged?.('');
+      },
+      onClose: () => {
+        cpPop.hidden = true;
+        cpToggle.classList.remove('active');
+        cpToggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+    cpPop.append(cpPanelCtrl.el);
+
+    swRow.append(colorInp, cpToggle, clrBtn);
+    wrap.append(swRow, cpPop);
     return wrap;
   };
 
   const renderAll = () => {
     bodyEl.replaceChildren();
+    applySelectionHighlight();
+
+    // 0a. Independent Layer Stack Bar (Chữ | Nền | Viền | Ảnh) at the very top of Inspector (Mục 9)
+    if (layerStack.length > 0 && !priceProtected) {
+      const stackBar = mk('section', null, 'tt-ve-layer-stack-bar');
+      stackBar.setAttribute('data-ve-layer-stack', '1');
+      const sHead = mk('div', null, 'tt-ve-ls-head');
+      sHead.append(
+        mk('strong', 'Lớp đang chọn'),
+        mk('code', `${scope}:${slot}`, 'tt-ve-ls-slot-tag')
+      );
+      const sRow = mk('div', null, 'tt-ve-ls-pills');
+      sRow.setAttribute('role', 'tablist');
+      sRow.setAttribute('aria-label', 'Danh sách lớp Chữ, Nền, Viền, Ảnh');
+      for (const entry of layerStack) {
+        const isActive = entry.role === activeRole;
+        const pb = btn(entry.label, () => switchToLayerEntry(entry), `tt-ve-ls-pill${isActive ? ' active' : ''}`);
+        pb.setAttribute('role', 'tab');
+        pb.setAttribute('data-ve-layer-role', entry.role);
+        pb.setAttribute('data-ve-layer-slot', entry.layerInfo.slot);
+        pb.setAttribute('aria-selected', String(isActive));
+        sRow.append(pb);
+      }
+      stackBar.append(sHead, sRow);
+      bodyEl.append(stackBar);
+    }
 
     // 0. Hotel Quick Jump Bar if selected layer belongs to a Hotel card
     if (hotelMatch) {
@@ -994,25 +1571,26 @@ export function renderLayerInspectorDrawer({
       bodyEl.append(hBar);
     }
 
-    // 0b. Sửa nhanh 1 chạm (1-Click Quick Inline Edit Bar right at top of drawer — Mục 9 & Mục 12 Thẻ 8)
+    // 0b. Sửa nhanh 1 chạm (1-Click Quick Inline Edit Bar right at top of drawer — Mục 7, 9 & Mục 12)
     if (!priceProtected) {
       const curOv = readEffectiveOv();
       const quickBox = mk('section', null, 'tt-ve-quick-1click');
       quickBox.setAttribute('data-ve-quick-bar', '1');
       const qHead = mk('div', null, 'tt-ve-q1c-head');
+      const roleLabels = { text: 'Lớp Chữ', bg: 'Lớp Nền', border: 'Lớp Viền', image: 'Lớp Ảnh' };
       qHead.append(
         mk('strong', 'Sửa nhanh 1 chạm'),
-        mk('span', layerInfo.kindLabel, 'tt-ve-q1c-badge')
+        mk('span', roleLabels[activeRole] || currentLayer.kindLabel, 'tt-ve-q1c-badge')
       );
       quickBox.append(qHead);
 
-      if (!isImgTarget) {
-        const origPlainQuick = layerInfo.el._ttOrig?.hasHtml
-          ? (() => { const tmp = doc.createElement('div'); tmp.innerHTML = layerInfo.el._ttOrig.html; return tmp.textContent || ''; })()
-          : (layerInfo.el.textContent || '');
+      if (!isImgTarget && !isContainerWithChildren) {
+        const origPlainQuick = currentLayer.el._ttOrig?.hasHtml
+          ? (() => { const tmp = doc.createElement('div'); tmp.innerHTML = currentLayer.el._ttOrig.html; return tmp.textContent || ''; })()
+          : (currentLayer.el.textContent || '');
         const isBadgeLayer = /badge/i.test(slot)
-          || Boolean(layerInfo.el.classList?.contains?.('tt-hb-badge'))
-          || Boolean(layerInfo.el.classList?.contains?.('tt-lt-kind'));
+          || Boolean(currentLayer.el.classList?.contains?.('tt-hb-badge'))
+          || Boolean(currentLayer.el.classList?.contains?.('tt-lt-kind'));
         const qField = createInlineStyledTextField({
           doc,
           label: 'Chữ',
@@ -1046,19 +1624,71 @@ export function renderLayerInspectorDrawer({
           }
         });
         quickBox.append(qField.el);
+      } else if (isContainerWithChildren && !isImgTarget) {
+        const textEntry = layerStack.find((x) => x.role === 'text' && x.el !== currentLayer.el);
+        if (textEntry) {
+          const hintRow = mk('div', null, 'tt-ve-ls-hint');
+          hintRow.append(
+            mk('span', 'Đang chọn khung nền bọc ngoài (đổi nền/viền sẽ không tác động chữ bên trong).'),
+            btn('Sửa lớp Chữ', () => switchToLayerEntry(textEntry), 'tt-ve-mini-clear')
+          );
+          quickBox.append(hintRow);
+        }
       }
 
       const qStyleRow = mk('div', null, 'tt-ve-q1c-style-row');
-      // Quick Background color + 4 instant swatches
+      const qCpPopHost = mk('div', null, 'tt-ve-q1c-cp-host');
+      const quickColorPops = {};
+      const toggleQuickCp = (key, triggerBtn) => {
+        for (const [k, obj] of Object.entries(quickColorPops)) {
+          const open = k === key && obj.pop.hidden;
+          obj.pop.hidden = !open;
+          obj.btn.classList.toggle('active', open);
+          obj.btn.setAttribute('aria-expanded', String(open));
+        }
+        if (triggerBtn) triggerBtn.focus?.();
+      };
+
+      // Quick Background color + 4 instant swatches + Custom Color Picker Popover (independent bg!)
       const qBgCell = mk('div', null, 'tt-ve-q1c-cell');
-      qBgCell.append(mk('span', 'Nền', 'tt-ve-li-sublabel'));
+      qBgCell.append(mk('span', 'Màu nền', 'tt-ve-li-sublabel'));
       const qBgCtrl = mk('div', null, 'tt-ve-q1c-inline');
       const qBgInp = mk('input', null, 'tt-ve-native-color');
       qBgInp.type = 'color';
       qBgInp.setAttribute('data-quick-field', 'bg');
       qBgInp.value = /^#[0-9a-f]{6}$/i.test(curOv.bg || '') ? curOv.bg : '#133C31';
       attachScrubPeek(qBgInp);
-      qBgInp.oninput = () => mutateProp('bg', qBgInp.value, { immediateCommit: false, statusMsg: 'Đã đổi màu nền' });
+      const qBgPop = mk('div', null, 'tt-ve-cp-popover');
+      qBgPop.setAttribute('data-ve-color-popover', 'bg');
+      qBgPop.hidden = true;
+      const qBgCpBtn = btn('Bảng màu', () => toggleQuickCp('bg', qBgCpBtn), 'tt-ve-mini-clear tt-ve-cp-trigger');
+      qBgCpBtn.setAttribute('data-ve-open-cp', 'bg');
+      qBgCpBtn.setAttribute('aria-expanded', 'false');
+      quickColorPops.bg = { pop: qBgPop, btn: qBgCpBtn };
+
+      const qBgPanel = createCustomColorPickerPanel({
+        doc,
+        propKey: 'bg',
+        value: curOv.bg || '#133C31',
+        defaultHex: '#133C31',
+        attachScrubPeek,
+        onChange: (hex, { immediate } = {}) => {
+          qBgInp.value = hex;
+          mutateProp('bg', hex, { immediateCommit: Boolean(immediate), statusMsg: 'Đã đổi màu nền' });
+        },
+        onClear: () => {
+          mutateProp('bg', undefined, { immediateCommit: true, statusMsg: 'Đã bỏ màu nền' });
+          renderAll();
+        },
+        onClose: () => toggleQuickCp('', null)
+      });
+      qBgPop.append(qBgPanel.el);
+      qCpPopHost.append(qBgPop);
+
+      qBgInp.oninput = () => {
+        qBgPanel.sync(qBgInp.value);
+        mutateProp('bg', qBgInp.value, { immediateCommit: false, statusMsg: 'Đã đổi màu nền' });
+      };
       qBgCtrl.append(qBgInp);
       for (const hex of ['#133C31', '#A65E42', '#EA580C', '#FFFFFF']) {
         const dot = mk('button', '', `tt-ve-color-dot tt-ve-q1c-dot${String(curOv.bg || '').toUpperCase() === hex ? ' active' : ''}`);
@@ -1067,19 +1697,20 @@ export function renderLayerInspectorDrawer({
         dot.title = hex;
         dot.onclick = () => {
           qBgInp.value = hex;
+          qBgPanel.sync(hex);
           mutateProp('bg', hex, { immediateCommit: true, statusMsg: 'Đã đổi màu nền' });
           renderAll();
         };
         qBgCtrl.append(dot);
       }
-      qBgCtrl.append(btn('×', () => {
+      qBgCtrl.append(qBgCpBtn, btn('×', () => {
         mutateProp('bg', undefined, { immediateCommit: true });
         renderAll();
       }, 'tt-ve-mini-clear'));
       qBgCell.append(qBgCtrl);
       qStyleRow.append(qBgCell);
 
-      if (!isImgTarget) {
+      if (!isImgTarget && !isContainerWithChildren) {
         const qColCell = mk('div', null, 'tt-ve-q1c-cell');
         qColCell.append(mk('span', 'Màu chữ', 'tt-ve-li-sublabel'));
         const qColCtrl = mk('div', null, 'tt-ve-q1c-inline');
@@ -1088,8 +1719,39 @@ export function renderLayerInspectorDrawer({
         qColInp.setAttribute('data-quick-field', 'col');
         qColInp.value = /^#[0-9a-f]{6}$/i.test(curOv.col || '') ? curOv.col : '#0F172A';
         attachScrubPeek(qColInp);
-        qColInp.oninput = () => mutateProp('col', qColInp.value, { immediateCommit: false, statusMsg: 'Đã đổi màu chữ' });
-        qColCtrl.append(qColInp, btn('×', () => {
+
+        const qColPop = mk('div', null, 'tt-ve-cp-popover');
+        qColPop.setAttribute('data-ve-color-popover', 'col');
+        qColPop.hidden = true;
+        const qColCpBtn = btn('Bảng màu', () => toggleQuickCp('col', qColCpBtn), 'tt-ve-mini-clear tt-ve-cp-trigger');
+        qColCpBtn.setAttribute('data-ve-open-cp', 'col');
+        qColCpBtn.setAttribute('aria-expanded', 'false');
+        quickColorPops.col = { pop: qColPop, btn: qColCpBtn };
+
+        const qColPanel = createCustomColorPickerPanel({
+          doc,
+          propKey: 'col',
+          value: curOv.col || '#0F172A',
+          defaultHex: '#0F172A',
+          attachScrubPeek,
+          onChange: (hex, { immediate } = {}) => {
+            qColInp.value = hex;
+            mutateProp('col', hex, { immediateCommit: Boolean(immediate), statusMsg: 'Đã đổi màu chữ' });
+          },
+          onClear: () => {
+            mutateProp('col', undefined, { immediateCommit: true, statusMsg: 'Đã bỏ màu chữ' });
+            renderAll();
+          },
+          onClose: () => toggleQuickCp('', null)
+        });
+        qColPop.append(qColPanel.el);
+        qCpPopHost.append(qColPop);
+
+        qColInp.oninput = () => {
+          qColPanel.sync(qColInp.value);
+          mutateProp('col', qColInp.value, { immediateCommit: false, statusMsg: 'Đã đổi màu chữ' });
+        };
+        qColCtrl.append(qColInp, qColCpBtn, btn('×', () => {
           mutateProp('col', undefined, { immediateCommit: true });
           renderAll();
         }, 'tt-ve-mini-clear'));
@@ -1120,7 +1782,7 @@ export function renderLayerInspectorDrawer({
 
         qStyleRow.append(qColCell, qFsCell);
       }
-      quickBox.append(qStyleRow);
+      quickBox.append(qStyleRow, qCpPopHost);
 
       // Quick Thumbnail / Image replacement when element is or contains <img>
       if (targetImgEl) {
@@ -1257,7 +1919,7 @@ export function renderLayerInspectorDrawer({
         ...(workingDesign.layerOverrides.groups[groupKey] || {}),
         ...(itemKey ? (workingDesign.layerOverrides.items[itemKey] || {}) : {})
       });
-      onArmFormatPainter?.(mergedStyle, layerInfo);
+      onArmFormatPainter?.(mergedStyle, currentLayer);
     }, 'tt-ve-meta-btn');
     btnCopyStyle.setAttribute('data-ve-meta-action', 'copy-style');
 
@@ -1281,7 +1943,7 @@ export function renderLayerInspectorDrawer({
       // Reset DOM nodes that no longer have structural overrides
       const sc = cssEscapeIdent(scope);
       const sl = cssEscapeIdent(slot);
-      let peers = [layerInfo.el];
+      let peers = [currentLayer.el];
       try {
         peers = [...doc.querySelectorAll(`[data-tt-scope="${sc}"][data-tt-slot="${sl}"], [data-tt-scope="${sc}"] [data-tt-slot="${sl}"]`)];
       } catch (_) {}
@@ -1299,6 +1961,59 @@ export function renderLayerInspectorDrawer({
     metaBox.append(scopeToggle, actRow);
     if (promoteRow) metaBox.append(promoteRow);
     bodyEl.append(metaBox);
+
+    // 1b. Mobile/Desktop 1-Tap Free Slot Insertion Bar (Chèn trước / Chèn sau — Mục 8)
+    if (!priceProtected && typeof onInsertAtSlot === 'function' && slot) {
+      const slotInsBox = mk('div', null, 'tt-ve-slot-insert-bar');
+      slotInsBox.setAttribute('data-ve-slot-insert-bar', '1');
+      const sInsHead = mk('span', 'Chèn Slider, Ảnh & Video tại vị trí này', 'tt-ve-li-sublabel');
+      const sInsBtns = mk('div', null, 'tt-ve-li-meta-actions');
+      const bBefore = btn('+ Chèn trước', () => {
+        openSlotInsertPos = openSlotInsertPos === 'before' ? '' : 'before';
+        renderAll();
+      }, `tt-ve-meta-btn${openSlotInsertPos === 'before' ? ' active' : ''}`);
+      bBefore.setAttribute('data-ve-slot-insert', 'before');
+      const bAfter = btn('+ Chèn sau', () => {
+        openSlotInsertPos = openSlotInsertPos === 'after' ? '' : 'after';
+        renderAll();
+      }, `tt-ve-meta-btn${openSlotInsertPos === 'after' ? ' active' : ''}`);
+      bAfter.setAttribute('data-ve-slot-insert', 'after');
+      sInsBtns.append(bBefore, bAfter);
+      slotInsBox.append(sInsHead, sInsBtns);
+
+      if (openSlotInsertPos === 'before' || openSlotInsertPos === 'after') {
+        const pos = openSlotInsertPos;
+        const pickGrid = mk('div', null, 'tt-ve-slot-insert-grid');
+        pickGrid.setAttribute('data-ve-slot-insert-picker', pos);
+        const prioritized = [
+          ['media_slider', 'Slider ảnh ngang'],
+          ['static_image', 'Ảnh tĩnh sắc nét'],
+          ['embed_video', 'Video YouTube / MP4'],
+          ['anim_image', 'Ảnh động GIF/WebP'],
+          ['ambient_video', 'Video nền lặp'],
+          ['promo_banner', 'Banner đa lớp'],
+          ['infinite_marquee', 'Băng chuyền ngang'],
+          ['video_slider_combo', 'Video + Slider']
+        ];
+        for (const [mType, mLabel] of prioritized) {
+          if (!MEDIA_BLOCK_TEMPLATES.some((t) => t.type === mType)) continue;
+          const mb = btn(mLabel, () => {
+            openSlotInsertPos = '';
+            onInsertAtSlot({
+              type: mType,
+              scope,
+              slot,
+              position: pos,
+              label: `${pos === 'before' ? 'Trước' : 'Sau'} ${scope}:${slot}`
+            });
+          }, 'tt-ve-slot-ins-opt');
+          mb.setAttribute('data-ve-slot-media-type', mType);
+          pickGrid.append(mb);
+        }
+        slotInsBox.append(pickGrid);
+      }
+      bodyEl.append(slotInsBox);
+    }
 
     // 2. 5-Tab Bar
     const tabDefs = [
@@ -1358,13 +2073,13 @@ export function renderLayerInspectorDrawer({
       const normCurFf = resolveLayerFontToken(ov.ff || ov.fontFamily || '');
       sFf.value = normCurFf && FONT_FAMILY_TOKENS[normCurFf] ? normCurFf : 'default';
 
-      if (!isImgTarget) {
-        const origPlain = layerInfo.el._ttOrig?.hasHtml
-          ? (() => { const tmp = doc.createElement('div'); tmp.innerHTML = layerInfo.el._ttOrig.html; return tmp.textContent || ''; })()
-          : (layerInfo.el.textContent || '');
+      if (!isImgTarget && !isContainerWithChildren) {
+        const origPlain = currentLayer.el._ttOrig?.hasHtml
+          ? (() => { const tmp = doc.createElement('div'); tmp.innerHTML = currentLayer.el._ttOrig.html; return tmp.textContent || ''; })()
+          : (currentLayer.el.textContent || '');
         const isBadgeLayer = /badge/i.test(slot)
-          || Boolean(layerInfo.el.classList?.contains?.('tt-hb-badge'))
-          || Boolean(layerInfo.el.classList?.contains?.('tt-lt-kind'));
+          || Boolean(currentLayer.el.classList?.contains?.('tt-hb-badge'))
+          || Boolean(currentLayer.el.classList?.contains?.('tt-lt-kind'));
         const tField = createInlineStyledTextField({
           doc,
           label: 'Nội dung chữ hiển thị',
@@ -1493,7 +2208,8 @@ export function renderLayerInspectorDrawer({
 
     // ==================== TAB 2: MÀU & KHUNG ====================
     if (activeTab === 'box') {
-      pane.append(mkSwatchColorControl('Màu nền (1 chạm)', 'bg', '#133C31'));
+      const bgSection = mk('div', null, 'tt-ve-li-pane');
+      bgSection.append(mkSwatchColorControl('Màu nền (1 chạm)', 'bg', '#133C31'));
 
       // 6 Gradient Presets
       const gradWrap = mk('div', null, 'tt-ve-li-color-block');
@@ -1510,22 +2226,11 @@ export function renderLayerInspectorDrawer({
         gradGrid.append(gb);
       }
       gradWrap.append(gradGrid);
-      pane.append(gradWrap);
+      bgSection.append(gradWrap);
 
-      // Hover Bg & Hover Text Color + Active Press Scale
-      pane.append(
-        mkSwatchColorControl('Màu nền khi rê chuột', 'hBg', '#EA580C'),
-        mkSwatchColorControl('Màu chữ khi rê chuột', 'hCol', '#FFFFFF')
-      );
-      const chkScale = mk('label', null, 'tt-check-row');
-      const cbScale = mk('input');
-      cbScale.type = 'checkbox';
-      cbScale.checked = Boolean(ov.actScale);
-      cbScale.onchange = () => mutateProp('actScale', cbScale.checked ? true : undefined);
-      chkScale.append(cbScale, mk('span', 'Hiệu ứng lún nhẹ khi nhấn nút'));
-      pane.append(chkScale);
-
-      // Border Radius + Quick Presets (Vuông / Bo nhẹ / Viên thuốc)
+      // Border Radius + Quick Presets + Border width, style, color
+      const borderSection = mk('div', null, `tt-ve-li-pane${activeRole === 'border' ? ' tt-ve-li-focus-box' : ''}`);
+      borderSection.setAttribute('data-ve-border-section', '1');
       const radPresetRow = mk('div', null, 'tt-ve-seg-row');
       for (const [rv, rLbl] of [[0, 'Vuông'], [10, 'Bo nhẹ'], [999, 'Viên thuốc']]) {
         const rb = btn(rLbl, () => {
@@ -1534,12 +2239,6 @@ export function renderLayerInspectorDrawer({
         }, `tt-ve-seg-btn${Number(ov.rad) === rv ? ' active' : ''}`);
         radPresetRow.append(rb);
       }
-      pane.append(
-        radPresetRow,
-        mkRangeControl('Độ bo góc tùy chỉnh', 'rad', 0, 48, 1, 10, 'px')
-      );
-
-      // Border width, style, color
       const bdGrid = mk('div', null, 'tt-ve-grid-2');
       const lBdSt = mk('label', 'Kiểu đường viền');
       const sBdSt = mk('select');
@@ -1560,11 +2259,32 @@ export function renderLayerInspectorDrawer({
       lShd.append(sShd);
       bdGrid.append(lBdSt, lShd);
 
-      pane.append(
+      borderSection.append(
         mkRangeControl('Độ dày viền', 'bdW', 0, 6, 1, 1, 'px'),
         bdGrid,
-        mkSwatchColorControl('Màu viền', 'bdCol', '#CBD5E1')
+        mkSwatchColorControl('Màu viền', 'bdCol', '#CBD5E1'),
+        radPresetRow,
+        mkRangeControl('Độ bo góc tùy chỉnh', 'rad', 0, 48, 1, 10, 'px')
       );
+
+      if (activeRole === 'border') {
+        pane.append(borderSection, bgSection);
+      } else {
+        pane.append(bgSection, borderSection);
+      }
+
+      // Hover Bg & Hover Text Color + Active Press Scale
+      pane.append(
+        mkSwatchColorControl('Màu nền khi rê chuột', 'hBg', '#EA580C'),
+        mkSwatchColorControl('Màu chữ khi rê chuột', 'hCol', '#FFFFFF')
+      );
+      const chkScale = mk('label', null, 'tt-check-row');
+      const cbScale = mk('input');
+      cbScale.type = 'checkbox';
+      cbScale.checked = Boolean(ov.actScale);
+      cbScale.onchange = () => mutateProp('actScale', cbScale.checked ? true : undefined);
+      chkScale.append(cbScale, mk('span', 'Hiệu ứng lún nhẹ khi nhấn nút'));
+      pane.append(chkScale);
 
       // Padding & Spacing
       pane.append(
@@ -1953,6 +2673,8 @@ export function renderLayerInspectorDrawer({
   renderAll();
   return {
     refresh: renderAll,
-    getActiveTab: () => activeTab
+    getActiveTab: () => activeTab,
+    getActiveRole: () => activeRole,
+    getCurrentLayer: () => currentLayer
   };
 }

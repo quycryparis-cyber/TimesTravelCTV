@@ -11,6 +11,7 @@ import {
   COMBO_QUOTE_STATUS,
   parseVndInteger,
   formatVndDisplay,
+  formatComboGroupPriceLine,
   computeComboQuote,
   toSanitizedClientQuotePayload,
   renderComboClientText,
@@ -298,6 +299,12 @@ const COMBO_VIEW_CSS = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.tt-combo-price-heading {
+  margin: 2px 0 0;
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #163A32;
 }
 .tt-combo-pp-row {
   background: #FFFFFF;
@@ -2002,12 +2009,16 @@ export function mountComboQuoteView(container, opts = {}) {
   alertBox.setAttribute('data-combo-alert-box', '1');
   alertBox.hidden = true;
 
+  const priceHeading = mk('h4', 'Giá combo', 'tt-combo-price-heading');
+  priceHeading.setAttribute('data-combo-price-heading', '1');
+  priceHeading.hidden = true;
+
   const ppList = mk('div', undefined, 'tt-combo-per-person-list');
   ppList.setAttribute('data-combo-per-person-list', '1');
 
   const grandBar = mk('div', undefined, 'tt-combo-grand-bar');
   grandBar.setAttribute('data-combo-grand-total', '1');
-  const grandLabel = mk('span', 'TỔNG CỘNG CẢ ĐOÀN');
+  const grandLabel = mk('span', 'Tổng tiền combo: ');
   const grandVal = mk('strong', '', 'tt-combo-grand-val');
   grandBar.append(grandLabel, grandVal);
 
@@ -2107,7 +2118,7 @@ export function mountComboQuoteView(container, opts = {}) {
 
   const actionsRow = mk('div', undefined, 'tt-combo-actions');
   actionsRow.append(copyBtn, moreBtn, moreMenu);
-  resultCard.append(resultHead, alertBox, ppList, grandBar, previewField, actionsRow, statusLine);
+  resultCard.append(resultHead, alertBox, priceHeading, ppList, grandBar, previewField, actionsRow, statusLine);
 
   function recalculate() {
     const nights = calcComboNights(state.fromDate, state.toDate);
@@ -2209,23 +2220,25 @@ export function mountComboQuoteView(container, opts = {}) {
 
     ppList.replaceChildren();
     if (latestSanitizedPayload.canFinalizeClientQuote) {
+      priceHeading.hidden = false;
       for (const line of latestSanitizedPayload.perPersonLines) {
+        if (!line || Number(line.count || 0) <= 0) continue;
+        const formatted = formatComboGroupPriceLine(line);
+        if (!formatted) continue;
+        const colonIdx = formatted.indexOf(':');
+        const labelPart = colonIdx >= 0 ? formatted.slice(0, colonIdx + 1) : formatted;
+        const valPart = colonIdx >= 0 ? formatted.slice(colonIdx + 1).trim() : '';
         const row = mk('div', undefined, 'tt-combo-pp-row');
         const left = mk('div');
-        left.append(mk('strong', `${line.label} (${line.count} khách)`));
-        const right = mk(
-          'div',
-          line.isFreeDisplay
-            ? 'Miễn phí'
-            : `${line.count} khách x ${line.displayUnitPrice} = ${line.displayLineTotal}`,
-          'tt-combo-pp-unit'
-        );
+        left.append(mk('strong', `${labelPart} `));
+        const right = mk('div', valPart, 'tt-combo-pp-unit');
         row.append(left, right);
         ppList.append(row);
       }
       grandBar.hidden = false;
       grandVal.textContent = latestSanitizedPayload.displayGrandTotal || formatVndDisplay(latestSanitizedPayload.grandTotal);
     } else {
+      priceHeading.hidden = true;
       grandBar.hidden = true;
       grandVal.textContent = '';
     }

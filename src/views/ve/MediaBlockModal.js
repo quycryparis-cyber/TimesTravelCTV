@@ -12,8 +12,11 @@ import {
   MEDIA_BLOCK_TEMPLATES,
   createDefaultMediaBlock,
   parseVideoEmbedInfo,
-  probeVideoSource
+  probeVideoSource,
+  makeSlotAnchorKey,
+  parseSlotAnchorKey
 } from '../../utils/MediaZoneRuntime.js';
+import { collectVisibleSlotOptions } from './MarqueeInserter.js';
 import { FALLBACK_BANNER_IMAGES } from '../HomeBannerGrid.js';
 import { mountHotelSearchPicker } from '../../utils/HotelSearchPicker.js';
 
@@ -259,6 +262,47 @@ export function buildActionPickerControl({
   return wrap;
 }
 
+export function parseAspectRatioNumeric(raw, fallback = 16 / 9) {
+  const s = String(raw || '').trim().replace(':', '/');
+  const m = /^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/.exec(s);
+  if (m && Number(m[1]) > 0 && Number(m[2]) > 0) return Number(m[1]) / Number(m[2]);
+  return fallback;
+}
+
+export function computeLockedDimensions({
+  changed = 'width',
+  nextVal = null,
+  curWidth = null,
+  curHeight = null,
+  aspectRatio = '16/9',
+  lockRatio = true
+} = {}) {
+  const val = Number(nextVal);
+  if (!Number.isFinite(val) || val <= 0) {
+    return {
+      widthPx: changed === 'width' ? null : (Number(curWidth) > 0 ? Math.round(Number(curWidth)) : null),
+      heightPx: changed === 'height' ? null : (Number(curHeight) > 0 ? Math.round(Number(curHeight)) : null)
+    };
+  }
+  const cw = Number(curWidth);
+  const ch = Number(curHeight);
+  const ratio = (Number.isFinite(cw) && cw >= 80 && Number.isFinite(ch) && ch >= 60)
+    ? (cw / ch)
+    : parseAspectRatioNumeric(aspectRatio, 16 / 9);
+  if (changed === 'width') {
+    const w = Math.round(Math.min(1600, Math.max(80, val)));
+    const h = lockRatio
+      ? Math.round(Math.min(1200, Math.max(60, w / Math.max(0.25, ratio))))
+      : (Number.isFinite(ch) && ch >= 60 ? Math.round(ch) : null);
+    return { widthPx: w, heightPx: h };
+  }
+  const h = Math.round(Math.min(1200, Math.max(60, val)));
+  const w = lockRatio
+    ? Math.round(Math.min(1600, Math.max(80, h * Math.max(0.25, ratio))))
+    : (Number.isFinite(cw) && cw >= 80 ? Math.round(cw) : null);
+  return { widthPx: w, heightPx: h };
+}
+
 export function openMediaBlockModal({
   doc = globalThis.document,
   block,
@@ -270,6 +314,7 @@ export function openMediaBlockModal({
   onStatus = null,
   onCommit = null,
   onMoveHost = null,
+  onPickSlotVisual = null,
   onClose = null
 } = {}) {
   if (!block) return null;
@@ -399,6 +444,10 @@ export function openMediaBlockModal({
       id: block.id,
       hidden: Boolean(block.hidden),
       widthPct: block.widthPct || fresh.widthPct,
+      widthPx: block.widthPx ?? null,
+      heightPx: block.heightPx ?? null,
+      lockRatio: block.lockRatio !== false,
+      anchorSlot: block.anchorSlot ? structuredClone(block.anchorSlot) : null,
       aspectRatio: block.aspectRatio || fresh.aspectRatio,
       badge: block.badge ?? fresh.badge,
       title: block.title ?? fresh.title,
@@ -431,11 +480,17 @@ export function openMediaBlockModal({
     }
     body.append(typeRow);
 
-    // 2. Host Anchor/Zone & Responsive Width + Ratio Row
+    // 2. Host Anchor/Zone & Free Slot Position (data-tt-slot before/after — Mục 8)
     const layoutGrid = mk('div', null, 'tt-ve-grid-2');
+    const parsedSlotHost = parseSlotAnchorKey(hostId);
     if (Array.isArray(hostOptions) && hostOptions.length && typeof onMoveHost === 'function') {
-      const lHost = mk('label', hostKind === 'anchor' ? 'Khe chèn trên trang' : 'Vùng neo');
+      const lHost = mk('label', hostKind === 'anchor' ? 'Khe chèn cố định' : 'Vùng neo');
       const sHost = mk('select');
+      if (parsedSlotHost) {
+        const curOpt = mk('option', `Đang neo: ${parsedSlotHost.position === 'before' ? 'Trước' : 'Sau'} ${parsedSlotHost.scope}:${parsedSlotHost.slot}`);
+        curOpt.value = hostId;
+        sHost.append(curOpt);
+      }
       for (const h of hostOptions) {
         const o = mk('option', h.label || h.id);
         o.value = h.id;
@@ -445,7 +500,9 @@ export function openMediaBlockModal({
       sHost.onchange = () => {
         if (sHost.value && sHost.value !== hostId) {
           hostId = sHost.value;
+          block.anchorSlot = parseSlotAnchorKey(hostId);
           onMoveHost(sHost.value);
+          renderBody();
         }
       };
       lHost.append(sHost);
@@ -487,6 +544,146 @@ export function openMediaBlockModal({
       layoutGrid.append(lRatio);
     }
     body.append(layoutGrid);
+
+    // 2b. Free Slot Placement (data-tt-slot + Chèn trước / Chèn sau, 0 drag required on Mobile — Mục 8)
+    if (typeof onMoveHost === 'function') {
+      const slotOpts = collectVisibleSlotOptions(doc);
+      if (slotOpts.length > 0 || parsedSlotHost || typeof onPickSlotVisual === 'function') {
+        const posBox = mk('div', null, 'tt-ve-pos-box');
+        posBox.setAttribute('data-ve-media-pos-box', '1');
+        posBox.append(mk('span', 'Điểm neo tự do theo phần tử (Chèn trước / Chèn sau)', 'tt-ve-li-sublabel'));
+        const posRow = mk('div', null, 'tt-ve-pos-row');
+        const selSlot = mk('select');
+        selSlot.setAttribute('data-media-slot-select', '1');
+        const emptyOpt = mk('option', '— Chọn phần tử trên trang để neo —');
+        emptyOpt.value = '';
+        selSlot.append(emptyOpt);
+        const curPair = parsedSlotHost ? `${parsedSlotHost.scope}::${parsedSlotHost.slot}` : '';
+        if (parsedSlotHost && !slotOpts.some((s) => s.pairKey === curPair)) {
+          const curO = mk('option', `${parsedSlotHost.scope} · ${parsedSlotHost.slot}`);
+          curO.value = curPair;
+          selSlot.append(curO);
+        }
+        for (const so of slotOpts) {
+          const o = mk('option', so.label);
+          o.value = so.pairKey;
+          selSlot.append(o);
+        }
+        selSlot.value = curPair;
+
+        let chosenPos = parsedSlotHost?.position || 'after';
+        const applySlotMove = (nextPos) => {
+          chosenPos = nextPos === 'before' ? 'before' : 'after';
+          const pair = selSlot.value;
+          if (!pair) return;
+          const [sc, sl] = pair.split('::');
+          const nextKey = makeSlotAnchorKey(sc, sl, chosenPos);
+          if (nextKey && nextKey !== hostId) {
+            hostId = nextKey;
+            block.anchorSlot = { scope: sc, slot: sl, position: chosenPos };
+            onMoveHost(nextKey);
+            renderBody();
+          }
+        };
+        selSlot.onchange = () => {
+          if (selSlot.value) applySlotMove(chosenPos);
+        };
+
+        const posBtns = mk('div', null, 'tt-ve-seg-row');
+        const bBefore = btn('Chèn trước', () => applySlotMove('before'), `tt-ve-seg-btn${parsedSlotHost?.position === 'before' ? ' active' : ''}`);
+        bBefore.setAttribute('data-media-slot-pos', 'before');
+        const bAfter = btn('Chèn sau', () => applySlotMove('after'), `tt-ve-seg-btn${parsedSlotHost?.position === 'after' ? ' active' : ''}`);
+        bAfter.setAttribute('data-media-slot-pos', 'after');
+        posBtns.append(bBefore, bAfter);
+        if (typeof onPickSlotVisual === 'function') {
+          const bVis = btn('Chọn trực quan trên trang', () => {
+            closeModal();
+            onPickSlotVisual();
+          }, 'tt-ve-seg-btn');
+          bVis.setAttribute('data-media-slot-pick-visual', '1');
+          posBtns.append(bVis);
+        }
+        posRow.append(selSlot, posBtns);
+        posBox.append(posRow);
+        body.append(posBox);
+      }
+    }
+
+    // 2c. Custom Width / Height + Lock Aspect Ratio (default ON, auto max-width:100% mobile safe — Mục 8)
+    const sizeBox = mk('div', null, 'tt-ve-size-box');
+    sizeBox.setAttribute('data-ve-media-size-box', '1');
+    const sizeHead = mk('div', null, 'tt-ve-inline-pop-head');
+    sizeHead.append(mk('span', 'Kích thước khung (px · tự giới hạn 100% bề ngang Mobile)', 'tt-ve-li-sublabel'));
+    const lockBtn = btn(
+      block.lockRatio !== false ? 'Khóa tỷ lệ: Bật' : 'Khóa tỷ lệ: Tắt',
+      () => {
+        block.lockRatio = block.lockRatio === false;
+        lockBtn.textContent = block.lockRatio !== false ? 'Khóa tỷ lệ: Bật' : 'Khóa tỷ lệ: Tắt';
+        lockBtn.classList.toggle('active', block.lockRatio !== false);
+        lockBtn.setAttribute('aria-pressed', String(block.lockRatio !== false));
+        saveBlock(block.lockRatio !== false ? 'Đã bật khóa tỷ lệ khung' : 'Đã tắt khóa tỷ lệ khung');
+      },
+      `tt-ve-mini-clear tt-ve-lock-btn${block.lockRatio !== false ? ' active' : ''}`
+    );
+    lockBtn.setAttribute('data-media-size', 'lockRatio');
+    lockBtn.setAttribute('aria-pressed', String(block.lockRatio !== false));
+    const resetSizeBtn = btn('Tự động', () => {
+      block.widthPx = null;
+      block.heightPx = null;
+      iWidthPx.value = '';
+      iHeightPx.value = '';
+      saveBlock('Đã đặt kích thước khung về tự động');
+    }, 'tt-ve-mini-clear');
+    resetSizeBtn.setAttribute('data-media-size', 'reset');
+    const sizeHeadActs = mk('div', null, 'tt-ve-q1c-inline');
+    sizeHeadActs.append(lockBtn, resetSizeBtn);
+    sizeHead.append(sizeHeadActs);
+
+    const sizeGrid = mk('div', null, 'tt-ve-grid-2');
+    const lWpx = mk('label', 'Chiều rộng (px)');
+    const iWidthPx = mk('input');
+    iWidthPx.type = 'number';
+    iWidthPx.min = '80';
+    iWidthPx.max = '1600';
+    iWidthPx.step = '10';
+    iWidthPx.placeholder = 'Tự động theo %';
+    iWidthPx.value = Number(block.widthPx) > 0 ? String(Math.round(Number(block.widthPx))) : '';
+    iWidthPx.setAttribute('data-media-size', 'width');
+    lWpx.append(iWidthPx);
+
+    const lHpx = mk('label', 'Chiều cao (px)');
+    const iHeightPx = mk('input');
+    iHeightPx.type = 'number';
+    iHeightPx.min = '60';
+    iHeightPx.max = '1200';
+    iHeightPx.step = '10';
+    iHeightPx.placeholder = 'Tự động theo tỷ lệ';
+    iHeightPx.value = Number(block.heightPx) > 0 ? String(Math.round(Number(block.heightPx))) : '';
+    iHeightPx.setAttribute('data-media-size', 'height');
+    lHpx.append(iHeightPx);
+
+    const onDimChange = (changed) => {
+      const nextRaw = changed === 'width' ? iWidthPx.value : iHeightPx.value;
+      const res = computeLockedDimensions({
+        changed,
+        nextVal: nextRaw === '' ? null : Number(nextRaw),
+        curWidth: block.widthPx,
+        curHeight: block.heightPx,
+        aspectRatio: block.aspectRatio || '16/9',
+        lockRatio: block.lockRatio !== false
+      });
+      block.widthPx = res.widthPx;
+      block.heightPx = res.heightPx;
+      iWidthPx.value = res.widthPx ? String(res.widthPx) : '';
+      iHeightPx.value = res.heightPx ? String(res.heightPx) : '';
+      saveBlock('Đã cập nhật kích thước khung Media');
+    };
+    iWidthPx.onchange = () => onDimChange('width');
+    iHeightPx.onchange = () => onDimChange('height');
+
+    sizeGrid.append(lWpx, lHpx);
+    sizeBox.append(sizeHead, sizeGrid);
+    body.append(sizeBox);
 
     const mkTextInput = (lbl, key, ph = '', type = 'text') => {
       const l = mk('label', lbl);

@@ -50,8 +50,11 @@ test('v6.7 Release [1/6]: 1:1 static ES module import graph matches sw.js URLS, 
   for (const rel of imported) {
     const swKey = './' + rel;
     assert.ok(swUrlSet.has(swKey), `Static ES import missing from sw.js URLS: ${swKey}`);
-    // Zero-KB CTV Isolation check
-    assert.ok(!/VisualEditor\.js|src\/views\/ve\//i.test(rel), `CTV bundle must NEVER statically import VisualEditor: ${rel}`);
+    // Zero-KB CTV Isolation check (VisualEditor + Khu lam viec Ops + OpsClient/OpsXlsxBuilder)
+    assert.ok(!/VisualEditor\.js|src\/views\/ve\/|src\/views\/ops\/|OpsClient\.js|OpsXlsxBuilder\.js|ops-.*\.css/i.test(rel), `CTV bundle must NEVER statically import VisualEditor or Ops: ${rel}`);
+  }
+  for (const swUrl of swUrlSet) {
+    assert.ok(!/VisualEditor\.js|src\/views\/ve\/|src\/views\/ops\/|OpsClient\.js|OpsXlsxBuilder\.js|ops-.*\.css/i.test(swUrl), `sw.js URLS must NEVER precache VisualEditor or Ops: ${swUrl}`);
   }
 
   // All 4 new v6.7 utility modules must be present in sw.js:URLS
@@ -66,9 +69,10 @@ test('v6.7 Release [1/6]: 1:1 static ES module import graph matches sw.js URLS, 
 
   const ver = JSON.parse(read('version.json')).version;
   const mm = ver.split('.').slice(0, 2).join('.');
-  assert.ok(swSrc.includes(`CACHE_PREFIX+'v${mm}-pro-1'`), `sw.js CACHE_REV must be v${mm}-pro-1`);
+  const cacheRevMatches = swSrc.includes(`CACHE_PREFIX+'v${ver}-pro-1'`) || swSrc.includes(`CACHE_PREFIX+'v${mm}-pro-1'`);
+  assert.ok(cacheRevMatches, `sw.js CACHE_REV must be v${ver}-pro-1 or v${mm}-pro-1`);
   assert.ok(swSrc.includes(`VENDOR_CACHE='timestravel-ctv-vendor-v${ver}'`), `sw.js VENDOR_CACHE must be v${ver}`);
-  assert.ok(swSrc.includes(`'v${mm}'`) && swSrc.includes(`'v${mm}-pro'`) && swSrc.includes(`'v${ver}'`), `sw.js VERSIONS must whitelist v${mm} tokens`);
+  assert.ok(swSrc.includes(`'v${mm}'`) && swSrc.includes(`'v${mm}-pro'`) && swSrc.includes(`'v${ver}'`), `sw.js VERSIONS must whitelist v${ver} tokens`);
 });
 
 test('v6.7 Release [2/6]: 7 PWA files synchronized to v6.7.0 and Dual-Remote UpdateWeb.ps1 covers origin + private-app', () => {
@@ -87,9 +91,9 @@ test('v6.7 Release [2/6]: 7 PWA files synchronized to v6.7.0 and Dual-Remote Upd
 
   for (const [name, html] of [['index.html', idxHtml], ['catalog.html', catHtml]]) {
     assert.ok(!html.includes('?v=v6.6'), `${name} must not have stale ?v=v6.6 references`);
-    assert.ok(html.includes(`./assets/prompt4.js?v=v${mm}`), `${name} must load prompt4.js?v=v${mm}`);
-    assert.ok(html.includes(`./assets/pwa.js?v=v${mm}`), `${name} must load pwa.js?v=v${mm}`);
-    assert.ok(html.includes(`./assets/pwa.css?v=v${mm}`), `${name} must load pwa.css?v=v${mm}`);
+    assert.ok(html.includes(`./assets/prompt4.js?v=v${ver}`) || html.includes(`./assets/prompt4.js?v=v${mm}`), `${name} must load prompt4.js?v=v${ver}`);
+    assert.ok(html.includes(`./assets/pwa.js?v=v${ver}`) || html.includes(`./assets/pwa.js?v=v${mm}`), `${name} must load pwa.js?v=v${ver}`);
+    assert.ok(html.includes(`./assets/pwa.css?v=v${ver}`) || html.includes(`./assets/pwa.css?v=v${mm}`), `${name} must load pwa.css?v=v${ver}`);
   }
 
   // Dual-Remote Sync in UpdateWeb.ps1

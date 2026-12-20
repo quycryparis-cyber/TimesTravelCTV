@@ -1,0 +1,486 @@
+/**
+ * Times Travel CTV v6.8.1 — Firestore REST Transaction, Sharded Index & RBAC Helper for Khu lam viec (ops_*)
+ * Enforces:
+ *   - RS256 Firebase ID Token verification + server-side portal_admins/{email} RBAC
+ *   - Single-source-of-truth syncOrderAndIndexInTx (immutable indexMonthShard & indexActiveBucket)
+ *   - 3-Layer Pilot Firewall (pilot orders NEVER touch live portal_orders/voucher_grants/loyalty/live-gmail)
+ *   - Hard Order Lock enforcement (409 ORDER_LOCKED)
+ *   - Atomic counter increments with 3x retry on 409 ABORTED
+ */
+import {
+  verifyFirebaseIdTokenEdge,
+  getCachedGoogleSaAccessToken,
+  parseFirestoreDoc,
+  toFirestoreValue
+} from './edgeAuth.js';
+import {
+  OPS_COLLECTIONS,
+  OPS_CONSTANTS,
+  OPS_ITEM_STATUSES,
+  encodeOrderIndexEntry,
+  hashOrderCode,
+  cleanOpsDocId,
+  sanitizeOpsText
+} from './opsSchema.js';
+
+export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+const FIRESTORE_SCOPE = 'https://www.googleapis.com/auth/datastore';
+
+export function getProjectId(env = {}) {
+  return String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv').trim();
+}
+
+export function fsBaseUrl(env = {}) {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(getProjectId(env))}/databases/(default)/documents`;
+}
+
+export function fsDocName(env, collection, docId) {
+  return `projects/${getProjectId(env)}/databases/(default)/documents/${collection}/${docId}`;
+}
+
+export function fsDocUrl(env, collection, docId) {
+  return `${fsBaseUrl(env)}/${collection}/${encodeURIComponent(docId)}`;
+}
+
+export function toFsFields(obj = {}) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) fields[k] = toFirestoreValue(v);
+  }
+  return fields;
+}
+
+export async function getSaToken(env, fetcher = fetch) {
+  return getCachedGoogleSaAccessToken(env, FIRESTORE_SCOPE, fetcher);
+}
+
+export async function fsGetDoc(env, saToken, collection, docId, fetcher = fetch) {
+  const res = await fetcher(fsDocUrl(env, collection, docId), {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${saToken}` }
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw Object.assign(new Error(`FS_GET_FAILED_${res.status}`), { status: res.status });
+  const raw = await res.json();
+  return { id: docId, data: parseFirestoreDoc(raw) || {}, updateTime: raw.updateTime || '', name: raw.name || '' };
+}
+
+export async function fsBatchGetDocs(env, saToken, docNames = [], transaction = null, fetcher = fetch) {
+  if (!docNames.length) return new Map();
+  const url = `${fsBaseUrl(env)}:batchGet`;
+  const payload = { documents: docNames };
+  if (transaction) payload.transaction = transaction;
+  const res = await fetcher(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) throw Object.assign(new Error(`FS_BATCH_GET_FAILED_${res.status}`), { status: res.status });
+  const rows = await res.json();
+  const map = new Map();
+  for (const row of (Array.isArray(rows) ? rows : [])) {
+    if (row?.found?.name) {
+      map.set(row.found.name, {
+        exists: true,
+        data: parseFirestoreDoc(row.found) || {},
+        updateTime: row.found.updateTime || ''
+      });
+    } else if (row?.missing) {
+      map.set(row.missing, { exists: false, data: null, updateTime: '' });
+    }
+  }
+  return map;
+}
+
+export async function fsPatchDoc(env, saToken, collection, docId, dataObj, updateMaskKeys = null, fetcher = fetch) {
+  const keys = Array.isArray(updateMaskKeys) && updateMaskKeys.length ? updateMaskKeys : Object.keys(dataObj || {});
+  const qs = keys.map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+  const url = `${fsDocUrl(env, collection, docId)}${qs ? `?${qs}` : ''}`;
+  const res = await fetcher(url, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: toFsFields(dataObj) })
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw Object.assign(new Error(`FS_PATCH_FAILED_${res.status}`), { status: res.status, detail: txt.slice(0, 240) });
+  }
+  return parseFirestoreDoc(await res.json().catch(() => null));
+}
+
+export async function fsListCollection(env, saToken, collection, { pageSize = 200, pageToken = '' } = {}, fetcher = fetch) {
+  const qs = new URLSearchParams({ pageSize: String(Math.min(1000, Math.max(1, pageSize))) });
+  if (pageToken) qs.set('pageToken', pageToken);
+  const url = `${fsBaseUrl(env)}/${collection}?${qs.toString()}`;
+  const res = await fetcher(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${saToken}` }
+  });
+  if (!res.ok) throw Object.assign(new Error(`FS_LIST_FAILED_${res.status}`), { status: res.status });
+  const raw = await res.json();
+  const docs = (raw.documents || []).map((d) => ({
+    id: String(d.name || '').split('/').pop() || '',
+    data: parseFirestoreDoc(d) || {},
+    updateTime: d.updateTime || ''
+  }));
+  return { docs, nextPageToken: raw.nextPageToken || '' };
+}
+
+/**
+ * ACID Firestore REST transaction with automatic 3x retry on 409 ABORTED / contention.
+ */
+export async function runFirestoreTransaction(env, saToken, callback, { maxRetries = 3, fetcher = fetch } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const beginRes = await fetcher(`${fsBaseUrl(env)}:beginTransaction`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ options: { readWrite: {} } })
+    });
+    if (!beginRes.ok) {
+      throw Object.assign(new Error(`FS_BEGIN_TX_FAILED_${beginRes.status}`), { status: beginRes.status });
+    }
+    const beginJson = await beginRes.json();
+    const txId = beginJson?.transaction;
+    if (!txId) throw new Error('FS_EMPTY_TX_ID');
+
+    const writes = [];
+    const txApi = {
+      id: txId,
+      batchGet: (docNames) => fsBatchGetDocs(env, saToken, docNames, txId, fetcher),
+      set: (collection, docId, dataObj, { updateMask = null } = {}) => {
+        const w = {
+          update: {
+            name: fsDocName(env, collection, docId),
+            fields: toFsFields(dataObj)
+          }
+        };
+        if (Array.isArray(updateMask) && updateMask.length) {
+          w.updateMask = { fieldPaths: updateMask };
+        }
+        writes.push(w);
+      },
+      delete: (collection, docId) => {
+        writes.push({ delete: fsDocName(env, collection, docId) });
+      }
+    };
+
+    try {
+      const result = await callback(txApi);
+      if (!writes.length) {
+        await fetcher(`${fsBaseUrl(env)}:rollback`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction: txId })
+        }).catch(() => null);
+        return result;
+      }
+      const commitRes = await fetcher(`${fsBaseUrl(env)}:commit`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transaction: txId, writes })
+      });
+      if (commitRes.ok) return result;
+      if (commitRes.status === 409 && attempt + 1 < maxRetries) {
+        lastErr = Object.assign(new Error('FS_TX_CONFLICT'), { status: 409 });
+        continue;
+      }
+      const errTxt = await commitRes.text().catch(() => '');
+      throw Object.assign(new Error(`FS_COMMIT_FAILED_${commitRes.status}`), { status: commitRes.status, detail: errTxt.slice(0, 300) });
+    } catch (err) {
+      await fetcher(`${fsBaseUrl(env)}:rollback`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transaction: txId })
+      }).catch(() => null);
+      if (err?.status === 409 && err?.message === 'FS_TX_CONFLICT' && attempt + 1 < maxRetries) {
+        lastErr = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || Object.assign(new Error('FS_TX_RETRIES_EXHAUSTED'), { status: 409 });
+}
+
+/**
+ * Load ops_system_config/default with fail-safe pilot defaults.
+ */
+export async function loadOpsSystemConfig(env, saToken, fetcher = fetch) {
+  const doc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  const d = doc?.data || {};
+  const hasOauthMasterKey = Boolean(String(env?.OPS_OAUTH_MASTER_KEY || '').trim());
+  const rawGmailMode = String(d.gmailSendMode || env?.OPS_GMAIL_SEND_MODE || 'preview_only').trim();
+  const activeDataEnv = d.activeDataEnv === 'live' ? 'live' : 'pilot';
+  // Pilot Firewall layer 3: pilot env can NEVER be in 'live' gmail send mode; missing master key forces preview_only
+  let gmailSendMode = rawGmailMode;
+  if (!hasOauthMasterKey) {
+    gmailSendMode = 'preview_only';
+  } else if (activeDataEnv === 'pilot' && gmailSendMode === 'live') {
+    gmailSendMode = 'preview_only';
+  }
+  return {
+    activeDataEnv,
+    gmailSendMode,
+    counterMode: activeDataEnv === 'live' && d.counterMode === 'live_locked' ? 'live_locked' : 'pilot_seeded',
+    uncDriver: String(env?.OPS_UNC_DRIVER || d.uncDriver || 'gdrive_gas_private'),
+    pilotEmailAllowlist: String(env?.OPS_PILOT_EMAIL_ALLOWLIST || d.pilotEmailAllowlist || '')
+      .split(/[,;]/).map((x) => x.trim().toLowerCase()).filter(Boolean),
+    hasOauthMasterKey,
+    hasGoogleOauthClient: Boolean(env?.GOOGLE_OAUTH_CLIENT_ID && env?.GOOGLE_OAUTH_CLIENT_SECRET),
+    hasUncWebhookSecret: Boolean(String(env?.OPS_UNC_WEBHOOK_SECRET || '').trim()),
+    financeLiveConfig: d.financeLiveConfig && typeof d.financeLiveConfig === 'object' ? d.financeLiveConfig : {
+      voucherPrefixPt: 'PT',
+      voucherPrefixPc: 'PC',
+      bankAccounts: [],
+      vatRuleConfigured: false,
+      commissionRuleConfigured: false,
+      lockApproverEmails: [SUPER_ADMIN_EMAIL],
+      expenseCategories: []
+    },
+    goLiveVerifiedAt: d.goLiveVerifiedAt || ''
+  };
+}
+
+/**
+ * Resolve & verify authenticated internal staff actor for /api/ops-* endpoints.
+ * CTVs and unauthenticated callers are ALWAYS rejected with 401/403.
+ */
+export async function resolveOpsActor(request, env, fetcher = fetch) {
+  const authHdr = request.headers.get('Authorization') || '';
+  if (!authHdr.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'AUTH_REQUIRED' };
+  }
+  const token = authHdr.slice(7).trim();
+  const verified = await verifyFirebaseIdTokenEdge(token, getProjectId(env), fetcher);
+  if (!verified || !verified.email) {
+    return { ok: false, status: 401, error: 'INVALID_TOKEN' };
+  }
+  const email = verified.email.toLowerCase();
+  const isSuperAdmin = verified.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL;
+  const saToken = await getSaToken(env, fetcher);
+  const adminDoc = await fsGetDoc(env, saToken, 'portal_admins', email, fetcher).catch(() => null);
+  const rec = adminDoc?.data || null;
+
+  if (!isSuperAdmin && (!rec || rec.active === false)) {
+    return { ok: false, status: 403, error: 'OPS_FORBIDDEN' };
+  }
+
+  const perms = { ...(rec?.permissions && typeof rec.permissions === 'object' ? rec.permissions : {}) };
+  const staffRole = isSuperAdmin ? 'super_admin' : String(rec?.staffRole || rec?.role || 'sales').toLowerCase();
+  const isManager = isSuperAdmin || ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(staffRole);
+  const isAccountant = isSuperAdmin || staffRole === 'accountant' || staffRole === 'ops_accountant' || perms.ops_finance === true;
+  const isProduct = isSuperAdmin || staffRole === 'product' || staffRole === 'ops_product' || perms.ops_suppliers === true || perms.edit_hotel_sync === true;
+  const isOperator = isSuperAdmin || staffRole === 'operator' || staffRole === 'ops_operator' || perms.manage_requests === true;
+  const canAccessOps = isSuperAdmin || isManager || isAccountant || isProduct || isOperator || perms.ops_access === true || perms.ops_orders === true || Boolean(rec);
+
+  if (!canAccessOps) {
+    return { ok: false, status: 403, error: 'OPS_ACCESS_DENIED' };
+  }
+
+  return {
+    ok: true,
+    saToken,
+    actor: {
+      uid: verified.uid,
+      email,
+      name: sanitizeOpsText(rec?.name || rec?.displayName || email.split('@')[0], 80),
+      staffRole,
+      branch: sanitizeOpsText(rec?.branch || rec?.office || 'Đà Nẵng', 40),
+      isSuperAdmin,
+      isManager,
+      isAccountant,
+      isProduct,
+      isOperator,
+      canViewAllBranches: isSuperAdmin || isAccountant || staffRole === 'agm' || staffRole === 'director' || staffRole === 'founder',
+      canViewFinancialColumns: isSuperAdmin || isAccountant || isManager,
+      canLockOrder: isSuperAdmin || perms.ops_commissions === true,
+      permissions: perms
+    }
+  };
+}
+
+/**
+ * 3-Layer Pilot Firewall enforcement.
+ */
+export function enforcePilotFirewall(dataEnv, actionKind) {
+  if (String(dataEnv || 'pilot') !== 'pilot') return;
+  const blocked = new Set(['write_live_portal_orders', 'consume_live_voucher', 'credit_live_loyalty', 'send_live_gmail']);
+  if (blocked.has(actionKind)) {
+    throw Object.assign(new Error(`PILOT_FIREWALL_BLOCKED:${actionKind}`), {
+      status: 403,
+      code: 'PILOT_FIREWALL_BLOCKED'
+    });
+  }
+}
+
+/**
+ * Hard Order Lock enforcement (409 ORDER_LOCKED).
+ */
+export function enforceOrderNotLocked(order) {
+  if (order && order.isLocked === true) {
+    throw Object.assign(new Error('ORDER_LOCKED'), {
+      status: 409,
+      code: 'ORDER_LOCKED',
+      message: 'Đơn hàng đã được Kế toán chốt hoa hồng & khóa sổ. Cần Kế toán có quyền Mở khóa mới được chỉnh sửa.'
+    });
+  }
+}
+
+/**
+ * Append immutable audit log entry inside a transaction.
+ */
+export function appendOpsAuditInTx(tx, { actor, action, entityType, entityId, dataEnv = 'pilot', detail = {} } = {}) {
+  const nowIso = new Date().toISOString();
+  const rand = Math.random().toString(36).slice(2, 8);
+  const logId = cleanOpsDocId(`${Date.now()}_${action}_${rand}`, 96);
+  tx.set(OPS_COLLECTIONS.AUDIT_LOGS, logId, {
+    logId,
+    dataEnv,
+    action: sanitizeOpsText(action, 64),
+    entityType: sanitizeOpsText(entityType, 32),
+    entityId: sanitizeOpsText(entityId, 64),
+    actorEmail: actor?.email || '',
+    actorName: actor?.name || '',
+    actorRole: actor?.staffRole || '',
+    detailJson: JSON.stringify(detail || {}).slice(0, 4000),
+    createdAt: nowIso
+  });
+  return logId;
+}
+
+/**
+ * Allocate next atomic sequential number inside a Firestore transaction.
+ */
+export async function nextOpsCounterInTx(tx, env, dataEnv, prefix, { defaultStart = 1000 } = {}) {
+  const counterId = `${dataEnv}_${prefix}`;
+  const docName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+  const map = await tx.batchGet([docName]);
+  const existing = map.get(docName);
+  const cur = existing?.exists ? existing.data : {};
+  const startNum = Math.max(1, Number(cur.startNumber) || defaultStart);
+  const prevSeq = Number(cur.currentSeq);
+  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+  const nowIso = new Date().toISOString();
+  tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+    counterId,
+    dataEnv,
+    prefix,
+    startNumber: startNum,
+    currentSeq: nextSeq,
+    isLockedByAccountant: Boolean(cur.isLockedByAccountant),
+    updatedAt: nowIso
+  });
+  return `${prefix}${nextSeq}`;
+}
+
+/**
+ * Single-source-of-truth order + sharded ops_order_index sync inside a Firestore transaction.
+ * Guarantees:
+ *   - Immutable indexMonthShard & indexActiveBucket pinned on order creation
+ *   - Auto-rollover _p1 -> _p2 when part reaches MAX_ORDERS_PER_SHARD_PART (1000)
+ *   - Removing key from active bucket via updateMask when order is completed/cancelled AND locked
+ *   - Updating ops_system_config/index_stamp for client cache invalidation
+ */
+export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false } = {}) {
+  const dataEnv = orderObj.dataEnv === 'live' ? 'live' : 'pilot';
+  const orderCode = String(orderObj.orderCode || '').trim().toUpperCase();
+  if (!orderCode) throw new Error('MISSING_ORDER_CODE_FOR_SYNC');
+
+  const nowIso = new Date().toISOString();
+  const ym = (String(orderObj.createdAt || nowIso).slice(0, 7)).replace('-', '');
+  const manifestId = `${dataEnv}_manifest`;
+  const manifestName = fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, manifestId);
+
+  let monthShard = orderObj.indexMonthShard || '';
+  let activeBucket = orderObj.indexActiveBucket || `${dataEnv}_active_${hashOrderCode(orderCode)}`;
+
+  const toRead = [manifestName, fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, activeBucket)];
+  if (monthShard) toRead.push(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, monthShard));
+  const snapMap = await tx.batchGet(toRead);
+
+  const manifestDoc = snapMap.get(manifestName)?.data || { dataEnv, monthParts: {}, totalOrders: 0 };
+  const monthParts = { ...(manifestDoc.monthParts && typeof manifestDoc.monthParts === 'object' ? manifestDoc.monthParts : {}) };
+
+  if (!monthShard) {
+    let part = Math.max(1, Number(monthParts[ym]?.activePart) || 1);
+    let count = Math.max(0, Number(monthParts[ym]?.activeCount) || 0);
+    if (count >= OPS_CONSTANTS.MAX_ORDERS_PER_SHARD_PART) {
+      part += 1;
+      count = 0;
+    }
+    monthShard = `${dataEnv}_m_${ym}_p${part}`;
+    monthParts[ym] = { activePart: part, activeCount: count + 1, totalParts: Math.max(part, Number(monthParts[ym]?.totalParts) || part) };
+    // P0 Fix: read the computed monthShard before merging entries so existing orders in the same month are NEVER overwritten!
+    const monthDocName = fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, monthShard);
+    if (!snapMap.has(monthDocName)) {
+      const extraMap = await tx.batchGet([monthDocName]);
+      for (const [k, v] of extraMap.entries()) snapMap.set(k, v);
+    }
+  }
+
+  const finalOrder = {
+    ...orderObj,
+    orderCode,
+    dataEnv,
+    indexMonthShard: monthShard,
+    indexActiveBucket: activeBucket,
+    updatedAt: nowIso
+  };
+
+  // 1. Write ops_orders/{orderCode}
+  tx.set(OPS_COLLECTIONS.ORDERS, orderCode, finalOrder);
+
+  // 2. Write compact stringValue entry into ops_order_index/{monthShard}
+  const encodedEntry = encodeOrderIndexEntry(finalOrder);
+  const existingMonthSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, monthShard));
+  const existingMonthData = existingMonthSnap?.data || {};
+  const monthEntries = { ...(existingMonthData.entries && typeof existingMonthData.entries === 'object' ? existingMonthData.entries : {}) };
+  monthEntries[orderCode] = encodedEntry;
+  tx.set(OPS_COLLECTIONS.ORDER_INDEX, monthShard, {
+    shardId: monthShard,
+    dataEnv,
+    ym,
+    count: Object.keys(monthEntries).length,
+    entries: monthEntries,
+    updatedAt: nowIso
+  });
+
+  // 3. Update active bucket: keep active while open/unlocked; remove key via full entries rewrite when closed & locked
+  const activeSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, activeBucket));
+  const activeData = activeSnap?.data || {};
+  const activeEntries = { ...(activeData.entries && typeof activeData.entries === 'object' ? activeData.entries : {}) };
+  const isArchived = finalOrder.isLocked === true && (
+    finalOrder.status === OPS_ITEM_STATUSES.COMPLETED || finalOrder.status === OPS_ITEM_STATUSES.CANCELLED
+  );
+  if (isArchived) {
+    delete activeEntries[orderCode];
+  } else {
+    activeEntries[orderCode] = encodedEntry;
+  }
+  tx.set(OPS_COLLECTIONS.ORDER_INDEX, activeBucket, {
+    shardId: activeBucket,
+    dataEnv,
+    count: Object.keys(activeEntries).length,
+    entries: activeEntries,
+    updatedAt: nowIso
+  }, { updateMask: ['shardId', 'dataEnv', 'count', 'entries', 'updatedAt'] });
+
+  // 4. Update manifest on new order
+  if (isNew || !orderObj.indexMonthShard) {
+    tx.set(OPS_COLLECTIONS.ORDER_INDEX, manifestId, {
+      dataEnv,
+      monthParts,
+      totalOrders: Math.max(0, Number(manifestDoc.totalOrders) || 0) + 1,
+      updatedAt: nowIso
+    });
+  }
+
+  // 5. Bump index_stamp for client cache invalidation
+  tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'index_stamp', {
+    [`${dataEnv}Rev`]: Date.now(),
+    updatedAt: nowIso
+  }, { updateMask: [`${dataEnv}Rev`, 'updatedAt'] });
+
+  return finalOrder;
+}

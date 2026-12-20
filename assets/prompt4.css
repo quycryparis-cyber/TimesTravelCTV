@@ -4515,12 +4515,20 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
   border-radius:14px;
   background:#FFFFFF;
   box-shadow:0 2px 10px rgba(15,23,42,0.04);
+  max-width:100%;
+  min-width:0;
+  overflow-x:clip;
+  box-sizing:border-box;
 }
 .tt-stay-card-top{
   display:grid;
   grid-template-columns:82px minmax(0,1fr) auto;
   gap:.75rem;
   align-items:center;
+  max-width:100%;
+  min-width:0;
+  overflow-x:clip;
+  box-sizing:border-box;
 }
 .tt-stay-thumb{
   width:82px;
@@ -4529,11 +4537,19 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
   object-fit:cover;
   background:#E2E8F0;
   display:block;
+  overflow:hidden;
+  flex-shrink:0;
+}
+.tt-stay-thumb img{
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  display:block;
 }
 .tt-stay-main{min-width:0;display:flex;flex-direction:column;gap:.18rem}
-.tt-stay-title{margin:0;font-size:.96rem;font-weight:750;color:#0F172A;line-height:1.28}
-.tt-stay-meta{font-size:.79rem;color:#475569}
-.tt-stay-room{font-size:.82rem;font-weight:650;color:#133C31}
+.tt-stay-title{margin:0;font-size:.96rem;font-weight:750;color:#0F172A;line-height:1.28;overflow-wrap:anywhere}
+.tt-stay-meta{font-size:.79rem;color:#475569;overflow-wrap:anywhere}
+.tt-stay-room{font-size:.82rem;font-weight:650;color:#133C31;overflow-wrap:anywhere}
 .tt-stay-price-col{
   display:flex;
   flex-direction:column;
@@ -4582,6 +4598,21 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
   background:#F8FAF9;
   border:1px solid #E2ECE7;
   font-size:.83rem;
+  max-width:100%;
+  min-width:0;
+  overflow-x:clip;
+  box-sizing:border-box;
+}
+.tt-stay-details-v68 .p4block{
+  max-width:100%;
+  min-width:0;
+  overflow-x:auto;
+  box-sizing:border-box;
+}
+.tt-stay-details-v68 img{
+  max-width:100%;
+  height:auto;
+  object-fit:contain;
 }
 @media (max-width:768px){
   .tt-stay-card-top{
@@ -4754,7 +4785,25 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
   font-size:.8rem;
 }
 .tt-hdr-noti-item.unread{background:#ECFDF5;border-color:#A7F3D0}
+.tt-drawer-item[hidden]{display:none !important}
+.tt-drawer-ops-btn{
+  background:#FFF1F5;
+  color:#9F1239;
+  border-color:#FBCFE8;
+  font-weight:750;
+}
+.tt-drawer-ops-btn:hover{
+  background:#FFE4EC;
+  border-color:#A3164B;
+}
+@media (min-width:769px){
+  .tt-drawer-mobile-only{display:none !important}
+}
 @media (max-width:768px){
+  #tt-hdr-orders-btn,
+  #tt-hdr-points-btn{
+    display:none !important;
+  }
   .tt-ctv-header-bar{
     flex-wrap:wrap;
     border-radius:12px;

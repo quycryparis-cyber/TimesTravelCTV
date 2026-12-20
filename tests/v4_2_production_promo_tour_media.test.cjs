@@ -131,7 +131,7 @@ test('v4.2 Tour/Ticket thumbnails, uploadWebMedia & 2-way hotel metadata sync wi
   assert.ok(ds.includes('Ảnh bìa vé vui chơi (Thumbnail)'), 'Tickets tab must support thumbnail upload');
 
   const ver = JSON.parse(fs.readFileSync(__pRepo("version.json"), 'utf8'));
-  assert.match(ver.version, /^(?:4\.(?:[2-9]|\d{2,})|[56]\.\d+)\.0$/);
+  assert.match(ver.version, /^(?:4\.(?:[2-9]|\d{2,})|[56]\.\d+)\.\d+$/);
   const sw = fs.readFileSync(__pRepo("sw.js"), 'utf8');
   assert.match(sw, /v(?:4\.(?:[2-9]|\d{2,})|[56]\.\d+)-pro-1/);
 });

@@ -271,7 +271,7 @@ function compileRuleProps(ov = {}) {
   const bg = safeBg(ov.bg || ov.backgroundColor || ov.badgeBg);
   if (bg && !ov.gradTxt) {
     decl.push(`background:${bg} !important`);
-    if (!ov.bdCol) decl.push('border-color:transparent !important');
+    if (!ov.bdCol && ov.bdW === undefined && !ov.bdSt) decl.push('border-color:transparent !important');
   }
   if (ov.tShd && TEXT_SHADOW_PRESETS[ov.tShd]) {
     decl.push(`text-shadow:${TEXT_SHADOW_PRESETS[ov.tShd]} !important`);
@@ -528,8 +528,28 @@ function collectLayerOverrideFontTokens(layerOverrides = {}, design = null) {
   return Array.from(tokens);
 }
 
+const STABLE_LANDMARK_SLOTS = [
+  ['#p4-quote', 'stay', [['.entry-home', 'stay-banner'], ['.entry-home h1', 'stay-title'], ['[data-tt-stay-combo-bar="1"]', 'stay-mode-bar']]],
+  ['#p4-filters', 'catalog', [['.section-head', 'catalog-head'], ['.section-head h1', 'catalog-title']]],
+  ['#p4-detail', 'hotel-detail', [['.property-cover', 'detail-cover'], ['#p4-name', 'detail-title']]]
+];
+
+export function ensureStableLandmarkSlots(doc = globalThis.document) {
+  if (!doc || typeof doc.querySelector !== 'function') return;
+  for (const [rootSel, scopeId, slots] of STABLE_LANDMARK_SLOTS) {
+    const root = doc.querySelector(rootSel);
+    if (!root) continue;
+    if (!root.hasAttribute('data-tt-scope')) root.setAttribute('data-tt-scope', scopeId);
+    for (const [sel, slotId] of slots) {
+      const node = root.querySelector(sel);
+      if (node && !node.hasAttribute('data-tt-slot')) node.setAttribute('data-tt-slot', slotId);
+    }
+  }
+}
+
 export function mountCompiledLayerCss(layerOverrides = {}, { doc = globalThis.document, forceDisable = false, design = null } = {}) {
   if (!doc || !doc.head) return null;
+  ensureStableLandmarkSlots(doc);
   let styleEl = doc.getElementById('tt-ve-compiled-css');
   if (forceDisable || isSafeModeDesignRequested()) {
     if (styleEl) styleEl.textContent = '';
@@ -673,6 +693,7 @@ export function resetElementStructuralOriginal(el) {
  */
 export function applyStructuralOverrides(rootEl, layerOverrides = {}, { scope = '', domPurify = null } = {}) {
   if (!rootEl || isSafeModeDesignRequested()) return;
+  ensureStableLandmarkSlots(rootEl.ownerDocument || globalThis.document);
   const groups = (layerOverrides?.groups && typeof layerOverrides.groups === 'object') ? layerOverrides.groups : {};
   const items = (layerOverrides?.items && typeof layerOverrides.items === 'object') ? layerOverrides.items : {};
   const hasAny = Object.keys(groups).length > 0 || Object.keys(items).length > 0;

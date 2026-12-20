@@ -116,6 +116,18 @@ const canDeals=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUse
 const canIncentives=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.deals_stopsales||fbUserState.permissions?.manage_ctv_vouchers)));
 const canLoyaltyAdmin=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.manage_ctv_vouchers));
 const canManagePhotos=()=>Boolean(fbUserState.isSuperAdmin||fbUserState.isAdmin||fbUserState.staffRole==='sales'||fbUserState.staffRole==='product_staff');
+const canOpenOpsWorkspace=()=>Boolean(
+ fbUserState.logged
+ &&!fbUserState.isRoleplay
+ &&(
+  fbUserState.isSuperAdmin
+  ||fbUserState.isAdmin
+  ||fbUserState.isStaff
+  ||fbUserState.permissions?.ops_access
+  ||fbUserState.permissions?.ops_orders
+  ||['sales','cskh','team_lead','ops','product_staff','accountant','director','admin','super_admin'].includes(String(fbUserState.staffRole||'').toLowerCase())
+ )
+);
 const isAdminFloatingModalOpen=()=>Boolean(($('tt-design-studio')&&!$('tt-design-studio').hidden)||($('p5-workspace')&&!$('p5-workspace').hidden));
 function clearAdminNavActive(){
  for(const id of ['tt-design-open','tt-ai-connect-open','tt-admins-open','tt-landtour-write-open','tt-ctv-approve-open','tt-deals-open','tt-incentives-open','tt-loyalty-admin-open','p5-workspace-open']){
@@ -159,6 +171,9 @@ function syncAdminNavButtons(){
  if($('p4-edit-hotel'))$('p4-edit-hotel').hidden=!canEditHotel();
  if($('mast-refresh-btn'))$('mast-refresh-btn').hidden=!unlocked;
  if($('mast-logout-btn'))$('mast-logout-btn').hidden=!unlocked&&!fbUserState.logged;
+ const showOpsBtns=canOpenOpsWorkspace();
+ if($('tt-drawer-ops-quick-btn'))$('tt-drawer-ops-quick-btn').hidden=!showOpsBtns;
+ if($('tt-drawer-ops-work-btn'))$('tt-drawer-ops-work-btn').hidden=!showOpsBtns;
  const admGrp=$('tt-drawer-admin-group');
  if(admGrp){
   const anyAdm=canWriteContent()||canCtvOrders()||canDeals()||canIncentives()||canLoyaltyAdmin()||canAccessAiMail()||fbUserState.isSuperAdmin||($('p5-workspace-open')&&!$('p5-workspace-open').hidden);
@@ -539,9 +554,13 @@ function destroyContactSortables(){
 }
 function renderCtvHeaderBar(){
  const bar=$('tt-ctv-header-bar');
- if(!bar)return;
+ const drawerOrdersBtn=$('tt-drawer-orders-btn');
+ const drawerPtsBtn=$('tt-drawer-points-btn');
+ if(!bar&&!drawerOrdersBtn&&!drawerPtsBtn)return;
  const showBar=Boolean(fbUserState.logged&&canUnlockCtvVault(fbUserState));
- bar.hidden=!showBar;
+ if(bar)bar.hidden=!showBar;
+ if(drawerOrdersBtn)drawerOrdersBtn.hidden=!showBar;
+ if(drawerPtsBtn)drawerPtsBtn.hidden=!showBar;
  if(!showBar)return;
  const sum=ctvLoyaltyState.summary||{};
  const usable=Math.max(0,Number(sum.usablePoints??0));
@@ -549,6 +568,7 @@ function renderCtvHeaderBar(){
  const tierLabel=String(sum.tierLabel||resolveCtvTier(tierPoints,DEFAULT_LOYALTY_CONFIG).label||'Hạng Bạc');
  const ptsBtn=$('tt-hdr-points-btn');
  if(ptsBtn)ptsBtn.textContent=`${usable} điểm · ${tierLabel}`;
+ if(drawerPtsBtn)drawerPtsBtn.textContent=`Điểm & hạng (${usable} điểm · ${tierLabel})`;
  const unread=Math.max(0,Number(ctvLoyaltyState.unreadCount??0));
  const badge=$('tt-hdr-noti-badge');
  if(badge){
@@ -597,8 +617,40 @@ document.addEventListener('times-loyalty-updated',ev=>{
  if(Number.isFinite(Number(det.unreadCount)))ctvLoyaltyState.unreadCount=Math.max(0,Number(det.unreadCount));
  renderCtvHeaderBar();
 });
+async function openLazyOpsWorkspace(initialRoute='orders'){
+ if(!canOpenOpsWorkspace())return;
+ closeSideDrawer();
+ const savedScrollY=window.scrollY||document.documentElement.scrollTop||0;
+ const savedLeftScroll=captureLeftScroll();
+ persistCurrentViewState({scrollY:savedScrollY,leftScrollTop:savedLeftScroll});
+ try{
+  const { openOpsWorkspace } = await import('../src/views/ops/OpsWorkspaceApp.js');
+  if(typeof openOpsWorkspace!=='function')return;
+  await openOpsWorkspace({
+   initialRoute,
+   getToken:fbUserState.getToken,
+   actor:fbUserState,
+   onClose:()=>{
+    requestAnimationFrame(()=>{
+     try{window.scrollTo(0,savedScrollY);}catch(_){}
+     try{
+      const leftEl=document.querySelector('#tt-benchmark-hub .tt-split-left');
+      if(leftEl)leftEl.scrollTop=savedLeftScroll;
+     }catch(_){}
+    });
+   }
+  });
+ }catch(err){
+  recordRuntimeError('ops.lazy_open',err,{initialRoute});
+  status('error','Không tải được Khu làm việc. Vui lòng thử lại.');
+ }
+}
 if($('tt-hdr-orders-btn'))$('tt-hdr-orders-btn').onclick=()=>openCtvHub('orders');
 if($('tt-hdr-points-btn'))$('tt-hdr-points-btn').onclick=()=>openCtvHub('rewards');
+if($('tt-drawer-orders-btn'))$('tt-drawer-orders-btn').onclick=()=>{closeSideDrawer();openCtvHub('orders');};
+if($('tt-drawer-points-btn'))$('tt-drawer-points-btn').onclick=()=>{closeSideDrawer();openCtvHub('rewards');};
+if($('tt-drawer-ops-quick-btn'))$('tt-drawer-ops-quick-btn').onclick=()=>openLazyOpsWorkspace('quick-order');
+if($('tt-drawer-ops-work-btn'))$('tt-drawer-ops-work-btn').onclick=()=>openLazyOpsWorkspace('orders');
 if($('tt-hdr-noti-btn')&&$('tt-hdr-noti-pop')){
  $('tt-hdr-noti-btn').onclick=e=>{
   e.stopPropagation();
@@ -1151,8 +1203,45 @@ const exitGuard=createExitGuard({
  isUnlocked:()=>!document.body.classList.contains('auth-locked'),
  tryStepBackInApp
 });
+let pendingCodeUnlock=false;
+function resetToDefaultHomeAfterCodeUnlock(){
+ const currentDl=parseDeepLinkHash(location.hash);
+ if(currentDl){
+  savePendingDeepLink(currentDl);
+  return false;
+ }
+ if(readPendingDeepLink())return false;
+ clearAppState();
+ appStateRestoredOnce=true;
+ pendingRestoreScroll=null;
+ try{
+  history.replaceState({ctv:true,filters:{...filters},scroll:0,from:'hub',details:[]},'','#hub');
+ }catch(_){
+  try{location.hash='#hub';}catch(__){}
+ }
+ if(benchmarkHub){
+  benchmarkHub.goHome?.();
+ }
+ syncHubNavPills('hotels');
+ return true;
+}
 document.addEventListener('times-access-changed',ev=>{
- if(ev?.detail?.unlocked)exitGuard.arm();
+ const det=ev?.detail||{};
+ if(!det.unlocked)return;
+ exitGuard.arm();
+ const isCodeUnlock=Boolean(
+  pendingCodeUnlock
+  ||det.mode==='quick_code'
+  ||det.source==='access_code'
+  ||(det.mode!=='live'&&det.mode!=='demo')
+ );
+ if(isCodeUnlock){
+  pendingCodeUnlock=false;
+  const didReset=resetToDefaultHomeAfterCodeUnlock();
+  if(didReset&&isPortalUnlocked()){
+   renderRoute();
+  }
+ }
 });
 window.addEventListener('pointerdown',()=>{
  if(!document.body.classList.contains('auth-locked')&&!exitGuard.isArmed())exitGuard.arm();
@@ -1383,8 +1472,12 @@ async function submitAccessCode(raw,remember=false){
   try{if(source?.key){localStorage.removeItem(source.key);sessionStorage.removeItem(source.key);}localStorage.removeItem('ctv_access_code');}catch{}
   // v4.10: Session-scoped login — đóng hẳn tab/app sẽ tự đăng xuất về màn hình đăng nhập
   source.storage=sessionStorage;
-  source.setCode(raw);await refresh(true,{auth:true});
-  return Boolean(!stale&&list.length);
+  source.setCode(raw);
+  pendingCodeUnlock=true;
+  await refresh(true,{auth:true});
+  const ok=Boolean(!stale&&list.length);
+  if(!ok)pendingCodeUnlock=false;
+  return ok;
  }finally{setLoading(false);}
 }
 document.addEventListener('times-access-code',async e=>{
@@ -1774,11 +1867,17 @@ document.addEventListener('times-edge-vault-unlocked',async e=>{
  if(typeof e.detail?.getToken==='function'){
   fbUserState={...fbUserState,logged:true,getToken:e.detail.getToken};
  }
+ const isInteractiveCodeUnlock=e.detail?.source!=='edge_refresh';
+ const didResetHome=isInteractiveCodeUnlock?resetToDefaultHomeAfterCodeUnlock():false;
  if(!source||mode!=='live')return;
  if(vk)source.setVaultKey(vk);
  $('access-form').hidden=true;
  await loadSiteContentNow();
  await refresh(true,{auth:true});
+ if(didResetHome&&!readPendingDeepLink()&&!parseDeepLinkHash(location.hash)){
+  benchmarkHub?.goHome?.();
+  syncHubNavPills('hotels');
+ }
 });
 document.addEventListener('times-firebase-user',async e=>{
  fbUserState=e.detail||{logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
@@ -1855,6 +1954,7 @@ async function refresh(manual=false,{auth=false,background=false,force=false}={}
     list=await source.catalog();
     if(token!==startToken)return;
     catalogLoadedOnce=true;
+    window.__ttPortalCatalogHotels=Array.isArray(list)?list:[];
     if(Array.isArray(list)&&list.length)ctvStore.reconcileHotels(list);
     status('info','Có dữ liệu bảng giá mới — bấm Làm mới khi bạn muốn cập nhật trang đang xem.');
    }
@@ -1874,6 +1974,7 @@ async function refresh(manual=false,{auth=false,background=false,force=false}={}
   const revChanged=oldRev!==null&&oldRev!==source.rev;
   if(revChanged){quoteView=null;benchmarkHub?.clearCache();}
   stale=false;lastCheck=Date.now();$('access-form').hidden=true;
+  window.__ttPortalCatalogHotels=Array.isArray(list)?list:[];
   if(Array.isArray(list)&&list.length)ctvStore.reconcileHotels(list);
   applyDesignHeader();
   status('ok','');

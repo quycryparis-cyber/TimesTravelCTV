@@ -1,0 +1,663 @@
+/**
+ * Times Travel CTV v6.8.1 — Shared Schema, Validators, Email Builders & Index Encoders for Khu lam viec (ops_*)
+ * Pure zero-dependency ES module shared across Cloudflare Edge Functions & Node tests.
+ */
+
+export const OPS_CONSTANTS = Object.freeze({
+  MAX_ORDERS_PER_SHARD_PART: 1000,
+  ACTIVE_BUCKETS_COUNT: 4,
+  MAX_RECONCILE_ORDERS_PER_CALL: 10,
+  MAX_INLINE_CTV_LOYALTY_GROUPS: 4,
+  MAX_EMAIL_SYNC_THREADS: 8,
+  MAX_UNC_BYTES: 4 * 1024 * 1024,
+  UNC_REMINDER_HOURS: Object.freeze([24, 2]),
+  GRACE_PERIOD_SEC: 24 * 3600
+});
+
+export const OPS_COLLECTIONS = Object.freeze({
+  COUNTERS: 'ops_counters',
+  SUPPLIERS: 'ops_suppliers',
+  FACILITIES: 'ops_facilities',
+  CUSTOMERS: 'ops_customers',
+  ORDERS: 'ops_orders',
+  ORDER_ITEMS: 'ops_order_items',
+  EMAIL_THREADS: 'ops_email_threads',
+  OUTBOUND_OUTBOX: 'ops_outbound_outbox',
+  AUDIT_LOGS: 'ops_audit_logs',
+  BANK_TRANSACTIONS: 'ops_bank_transactions',
+  PAYMENT_ALLOCATIONS: 'ops_payment_allocations',
+  VOUCHERS_CASH: 'ops_vouchers_cash',
+  INVOICE_REQUESTS: 'ops_invoice_requests',
+  COMMISSIONS: 'ops_commissions',
+  ORDER_INDEX: 'ops_order_index',
+  SYSTEM_CONFIG: 'ops_system_config',
+  MAIL_CREDENTIALS: 'ops_mail_credentials'
+});
+
+export const OPS_ORDER_TYPES = Object.freeze({
+  BOOKING: 'BOOKING',
+  RETAIL_SERVICE: 'RETAIL_SERVICE',
+  TOUR_GROUP: 'TOUR_GROUP'
+});
+
+export const OPS_ORDER_PREFIXES = Object.freeze({
+  BOOKING: 'TIMESBK',
+  RETAIL_SERVICE: 'TIMESDVL',
+  TOUR_GROUP: 'TIMESTD'
+});
+
+export const OPS_SERVICE_TYPES = Object.freeze([
+  'hotel',
+  'flight',
+  'car',
+  'ticket',
+  'landtour',
+  'restaurant',
+  'other'
+]);
+
+export const OPS_ITEM_STATUSES = Object.freeze({
+  DRAFT_UNSENT: 'draft_unsent',
+  WAITING_SUPPLIER: 'waiting_supplier',
+  CONFIRMED: 'confirmed',
+  COMPLETED: 'completed',
+  CANCELLED: 'cancelled',
+  SEND_ERROR: 'send_error'
+});
+
+export const OPS_LOYALTY_STATES = Object.freeze({
+  NONE: 'NONE',
+  PENDING_CREDIT: 'PENDING_CREDIT',
+  CREDITED: 'CREDITED',
+  REVERSAL_PENDING_REVIEW: 'REVERSAL_PENDING_REVIEW',
+  ADJUSTMENT_PENDING: 'ADJUSTMENT_PENDING'
+});
+
+export const OPS_LOYALTY_SHORT_CODES = Object.freeze({
+  NONE: 'N',
+  PENDING_CREDIT: 'PC',
+  CREDITED: 'CR',
+  REVERSAL_PENDING_REVIEW: 'GR',
+  ADJUSTMENT_PENDING: 'AP'
+});
+
+export const OPS_FOUNDER_CC = 'founder@timestravel.vn';
+export const OPS_DEFAULT_CC = Object.freeze([
+  'founder@timestravel.vn',
+  'agm.timestravel@gmail.com',
+  'dieuhanh.timestravel@gmail.com'
+]);
+
+export const OPS_SURCHARGE_PRESETS = Object.freeze([
+  'Phụ thu trẻ em',
+  'Giường phụ',
+  'Bữa ăn',
+  'Phụ thu cuối tuần / lễ',
+  'Đưa đón / Xe',
+  'Khác'
+]);
+
+export function sanitizeOpsText(raw, maxLen = 500) {
+  const s = String(raw ?? '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '').trim();
+  return s.length > maxLen ? s.slice(0, maxLen) : s;
+}
+
+export function cleanOpsDocId(raw, maxLen = 128) {
+  return String(raw || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, maxLen);
+}
+
+export function normalizeOrderType(rawType, items = []) {
+  const upper = String(rawType || '').trim().toUpperCase();
+  if (upper === 'BOOKING' || upper === 'TIMESBK') return OPS_ORDER_TYPES.BOOKING;
+  if (upper === 'TOUR_GROUP' || upper === 'TOUR' || upper === 'TIMESTD') return OPS_ORDER_TYPES.TOUR_GROUP;
+  if (upper === 'RETAIL_SERVICE' || upper === 'DVL' || upper === 'TIMESDVL') {
+    const hasHotel = Array.isArray(items) && items.some((it) => String(it?.serviceType || '').toLowerCase() === 'hotel');
+    return hasHotel ? OPS_ORDER_TYPES.BOOKING : OPS_ORDER_TYPES.RETAIL_SERVICE;
+  }
+  const hasHotel = Array.isArray(items) && items.some((it) => String(it?.serviceType || '').toLowerCase() === 'hotel');
+  return hasHotel ? OPS_ORDER_TYPES.BOOKING : OPS_ORDER_TYPES.RETAIL_SERVICE;
+}
+
+export function prefixForOrderType(orderType) {
+  return OPS_ORDER_PREFIXES[normalizeOrderType(orderType)] || OPS_ORDER_PREFIXES.BOOKING;
+}
+
+export function isValidInternalOrderCode(raw) {
+  return /^(TIMESBK|TIMESDVL|TIMESTD)\d{3,10}$/i.test(String(raw || '').trim());
+}
+
+export function formatVndOps(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '0đ';
+  const rounded = Math.round(n);
+  const sign = rounded < 0 ? '-' : '';
+  const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${sign}${digits}đ`;
+}
+
+export function parseIsoDateParts(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(raw || '').trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const ms = Date.UTC(year, month - 1, day);
+  return { year, month, day, ms, iso: `${m[1]}-${m[2]}-${m[3]}` };
+}
+
+export function diffIsoNights(checkIn, checkOut) {
+  const a = parseIsoDateParts(checkIn);
+  const b = parseIsoDateParts(checkOut);
+  if (!a || !b || b.ms <= a.ms) return 0;
+  return Math.round((b.ms - a.ms) / 86400000);
+}
+
+export function formatShortViDate(iso, includeYear = false) {
+  const p = parseIsoDateParts(iso);
+  if (!p) return sanitizeOpsText(iso, 24);
+  const dd = String(p.day).padStart(2, '0');
+  const mm = String(p.month).padStart(2, '0');
+  return includeYear ? `${dd}/${mm}/${p.year}` : `${dd}/${mm}`;
+}
+
+export function formatDateRangeLabel(checkIn, checkOut) {
+  const a = parseIsoDateParts(checkIn);
+  const b = parseIsoDateParts(checkOut);
+  if (!a && !b) return '';
+  if (a && !b) return formatShortViDate(a.iso, true);
+  if (!a && b) return formatShortViDate(b.iso, true);
+  const sameYear = a.year === b.year;
+  return `${formatShortViDate(a.iso, !sameYear)}–${formatShortViDate(b.iso, true)}`;
+}
+
+/**
+ * Split room-nights across each stayed calendar month YYYY-MM.
+ * Example: 2026-12-30 -> 2027-01-03 with 2 rooms => { '2026-12': 4, '2027-01': 4 }
+ */
+export function splitRoomNightsByMonth(checkIn, checkOut, roomsCount = 1) {
+  const a = parseIsoDateParts(checkIn);
+  const b = parseIsoDateParts(checkOut);
+  const out = {};
+  if (!a || !b || b.ms <= a.ms) return out;
+  const rooms = Math.max(0, Math.floor(Number(roomsCount) || 0));
+  if (rooms <= 0) return out;
+  const maxDays = 366;
+  let cursor = a.ms;
+  let steps = 0;
+  while (cursor < b.ms && steps < maxDays) {
+    const dt = new Date(cursor);
+    const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+    out[ym] = (out[ym] || 0) + rooms;
+    cursor += 86400000;
+    steps += 1;
+  }
+  return out;
+}
+
+export function mergeMonthMaps(maps = []) {
+  const out = {};
+  for (const m of maps) {
+    if (!m || typeof m !== 'object') continue;
+    for (const [k, v] of Object.entries(m)) {
+      const n = Number(v) || 0;
+      if (n > 0) out[k] = (out[k] || 0) + n;
+    }
+  }
+  return out;
+}
+
+export function normalizeNetStatus(rawNet, explicitStatus = '') {
+  const exp = String(explicitStatus || '').trim().toLowerCase();
+  if (exp === 'missing') return { unitNet: null, netStatus: 'missing' };
+  if (rawNet === null || rawNet === undefined || rawNet === '') {
+    return { unitNet: null, netStatus: 'missing' };
+  }
+  const n = Number(rawNet);
+  if (!Number.isFinite(n) || n < 0) return { unitNet: null, netStatus: 'missing' };
+  if (n === 0) return { unitNet: 0, netStatus: 'zero' };
+  return { unitNet: Math.round(n), netStatus: 'set' };
+}
+
+export function computeItemFinancials(item = {}) {
+  const serviceType = String(item.serviceType || 'hotel').toLowerCase();
+  const roomLinesIn = Array.isArray(item.roomLines) ? item.roomLines : [];
+  const surchargesIn = Array.isArray(item.surcharges) ? item.surcharges : [];
+  const defaultNights = Math.max(1, Number(item.nights) || diffIsoNights(item.checkIn, item.checkOut) || 1);
+
+  let itemNetTotal = 0;
+  let missingLines = [];
+  let totalRooms = 0;
+  let totalRoomNights = 0;
+  const monthMaps = [];
+
+  const roomLines = roomLinesIn.map((line, idx) => {
+    const label = sanitizeOpsText(line?.roomName || line?.label || `Dòng ${idx + 1}`, 120);
+    const qty = Math.max(0, Number(line?.qty ?? line?.rooms ?? 1) || 0);
+    const nights = serviceType === 'hotel'
+      ? Math.max(1, Number(line?.nights) || diffIsoNights(line?.checkIn || item.checkIn, line?.checkOut || item.checkOut) || defaultNights)
+      : Math.max(1, Number(line?.nights ?? line?.days ?? 1) || 1);
+    const { unitNet, netStatus } = normalizeNetStatus(line?.unitNet, line?.netStatus);
+    const lineTotal = netStatus === 'missing' ? null : Math.round(unitNet * qty * nights);
+    if (netStatus === 'missing') {
+      missingLines.push(`${sanitizeOpsText(item.supplierName || item.title || 'Dịch vụ', 60)} · ${label}`);
+    } else {
+      itemNetTotal += lineTotal;
+    }
+    if (serviceType === 'hotel' && qty > 0) {
+      totalRooms += qty;
+      const lineCi = line?.checkIn || item.checkIn;
+      const lineCo = line?.checkOut || item.checkOut;
+      const mm = splitRoomNightsByMonth(lineCi, lineCo, qty);
+      if (Object.keys(mm).length) {
+        monthMaps.push(mm);
+        totalRoomNights += Object.values(mm).reduce((s, v) => s + v, 0);
+      } else {
+        totalRoomNights += qty * nights;
+      }
+    }
+    return {
+      ...line,
+      label,
+      roomName: label,
+      qty,
+      nights,
+      unitNet,
+      netStatus,
+      lineTotal
+    };
+  });
+
+  const surcharges = surchargesIn.map((sc, idx) => {
+    const label = sanitizeOpsText(sc?.label || sc?.type || `Phụ thu ${idx + 1}`, 120);
+    const qty = Math.max(0, Number(sc?.qty ?? 1) || 0);
+    const nights = Math.max(1, Number(sc?.nights ?? sc?.days ?? 1) || 1);
+    const unitLabel = sanitizeOpsText(sc?.unitLabel || 'đêm', 24);
+    const { unitNet, netStatus } = normalizeNetStatus(sc?.unitNet, sc?.netStatus);
+    const lineTotal = netStatus === 'missing' ? null : Math.round(unitNet * qty * nights);
+    if (netStatus === 'missing') {
+      missingLines.push(`${sanitizeOpsText(item.supplierName || item.title || 'Dịch vụ', 60)} · ${label}`);
+    } else {
+      itemNetTotal += lineTotal;
+    }
+    return {
+      ...sc,
+      label,
+      qty,
+      nights,
+      unitLabel,
+      unitNet,
+      netStatus,
+      lineTotal
+    };
+  });
+
+  // For non-hotel items without roomLines, check item-level unitNet/netTotal
+  if (roomLines.length === 0 && surcharges.length === 0) {
+    const { unitNet, netStatus } = normalizeNetStatus(item.netAmount ?? item.unitNet, item.netStatus);
+    if (netStatus === 'missing') {
+      missingLines.push(`${sanitizeOpsText(item.supplierName || item.title || 'Dịch vụ', 60)} · Chi phí NET`);
+    } else {
+      itemNetTotal += unitNet;
+    }
+  }
+
+  return {
+    roomLines,
+    surcharges,
+    itemNetTotal,
+    netMissingCount: missingLines.length,
+    missingLines,
+    totalRooms,
+    totalRoomNights,
+    roomNightByMonth: mergeMonthMaps(monthMaps)
+  };
+}
+
+/**
+ * Pure order-level calculation: Total Receivable - Total NET = Order Profit.
+ * Strictly distinguishes missing NET (`orderProfit: null`, `hasCompleteNet: false`) from genuine 0 VND NET.
+ */
+export function computeOrderNetAndProfit(order = {}, items = []) {
+  const totalReceivable = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+  let totalNet = 0;
+  let netMissingCount = 0;
+  const missingLines = [];
+  let totalRooms = 0;
+  let totalRoomNights = 0;
+  const monthMaps = [];
+
+  const computedItems = (Array.isArray(items) ? items : []).map((it) => {
+    const fin = computeItemFinancials(it);
+    totalNet += fin.itemNetTotal;
+    netMissingCount += fin.netMissingCount;
+    missingLines.push(...fin.missingLines);
+    totalRooms += fin.totalRooms;
+    totalRoomNights += fin.totalRoomNights;
+    if (Object.keys(fin.roomNightByMonth).length) monthMaps.push(fin.roomNightByMonth);
+    return { ...it, ...fin };
+  });
+
+  if (!computedItems.length) {
+    netMissingCount = 1;
+    missingLines.push('Chưa có dịch vụ nào trong đơn');
+  }
+
+  const hasCompleteNet = netMissingCount === 0 && computedItems.length > 0;
+  const orderProfit = hasCompleteNet ? (totalReceivable - totalNet) : null;
+  const actualReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+  const remainingReceivable = Math.max(0, totalReceivable - actualReceived);
+  const actualPaid = Math.max(0, Math.round(Number(order.actualPaid) || 0));
+  const totalPayable = hasCompleteNet ? totalNet : totalNet;
+
+  return {
+    totalReceivable,
+    actualReceived,
+    remainingReceivable,
+    totalNet,
+    totalPayable,
+    actualPaid,
+    netMissingCount,
+    missingLines,
+    hasCompleteNet,
+    orderProfit,
+    totalRooms,
+    totalRoomNights,
+    roomNightByMonth: mergeMonthMaps(monthMaps),
+    computedItems
+  };
+}
+
+export function deriveOrderStatusFromItems(order = {}, items = []) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return OPS_ITEM_STATUSES.DRAFT_UNSENT;
+  if (list.every((it) => it.itemStatus === OPS_ITEM_STATUSES.CANCELLED)) {
+    return OPS_ITEM_STATUSES.CANCELLED;
+  }
+  const active = list.filter((it) => it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
+  const totalRec = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+  const actualRec = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+  const allConfirmed = active.length > 0 && active.every((it) =>
+    it.itemStatus === OPS_ITEM_STATUSES.CONFIRMED || it.itemStatus === OPS_ITEM_STATUSES.COMPLETED
+  );
+  if (allConfirmed && totalRec > 0 && actualRec >= totalRec) {
+    return OPS_ITEM_STATUSES.COMPLETED;
+  }
+  if (active.some((it) => it.itemStatus === OPS_ITEM_STATUSES.SEND_ERROR)) {
+    return OPS_ITEM_STATUSES.SEND_ERROR;
+  }
+  if (allConfirmed) return OPS_ITEM_STATUSES.CONFIRMED;
+  if (active.some((it) => it.itemStatus === OPS_ITEM_STATUSES.WAITING_SUPPLIER || it.itemStatus === OPS_ITEM_STATUSES.CONFIRMED)) {
+    return OPS_ITEM_STATUSES.WAITING_SUPPLIER;
+  }
+  return OPS_ITEM_STATUSES.DRAFT_UNSENT;
+}
+
+export function enforceMandatoryCc(ccList = []) {
+  const out = [];
+  const seen = new Set();
+  const pushEmail = (e) => {
+    const clean = String(e || '').trim().toLowerCase();
+    if (!clean || !clean.includes('@') || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+  pushEmail(OPS_FOUNDER_CC);
+  for (const d of OPS_DEFAULT_CC) pushEmail(d);
+  for (const c of (Array.isArray(ccList) ? ccList : String(ccList || '').split(/[,;]/))) {
+    pushEmail(c);
+  }
+  return out;
+}
+
+/**
+ * Build booking email subject & body strictly per chị Linh's 19/12/2026 final spec + Image 02.
+ * - Uses internal order code instead of "TIMES TRAVEL", separated by "|", NO "QUỸ ÔM"
+ * - Always uses guestRepName (never auto-replaced by CTV or payer name)
+ * - Never includes NET costs or internal notes
+ */
+export function buildBookingEmailPayload({ order = {}, item = {}, urgent = false, customNote = '', ccList = [] } = {}) {
+  const orderCode = sanitizeOpsText(order.orderCode || 'CHƯA CẤP MÃ', 32).toUpperCase();
+  const guestRepName = sanitizeOpsText(order.guestRepName || 'KHÁCH ĐẠI DIỆN', 120);
+  const serviceType = String(item.serviceType || 'hotel').toLowerCase();
+  const supplierName = sanitizeOpsText(item.supplierName || item.title || 'KHÁCH SẠN', 120);
+  const dateRange = formatDateRangeLabel(item.checkIn, item.checkOut);
+  const urgentPrefix = urgent ? '[GẤP] ' : '';
+
+  let subject = '';
+  if (serviceType === 'flight') {
+    const flightDate = formatShortViDate(item.checkIn || item.flightDate || '', true);
+    subject = `${urgentPrefix}VÉ MÁY BAY | ${orderCode} | ${guestRepName.toUpperCase()} | ${flightDate}`.trim();
+  } else if (normalizeOrderType(order.orderType) === OPS_ORDER_TYPES.TOUR_GROUP && serviceType === 'landtour') {
+    const groupName = sanitizeOpsText(order.tourGroupName || guestRepName, 80).toUpperCase();
+    const routeLabel = sanitizeOpsText(item.routeLabel || supplierName, 80).toUpperCase();
+    subject = `${urgentPrefix}TOUR ĐOÀN ${groupName} | ${orderCode} | ${routeLabel} | ${dateRange}`.trim();
+  } else {
+    subject = `${urgentPrefix}${supplierName.toUpperCase()} | ${orderCode} | ${guestRepName.toUpperCase()} | ${dateRange}`.trim();
+  }
+
+  const roomsArr = Array.isArray(item.roomLines) && item.roomLines.length
+    ? item.roomLines
+    : [{ roomName: item.roomSummary || 'Theo yêu cầu', qty: item.roomsCount || 1, nights: item.nights || diffIsoNights(item.checkIn, item.checkOut) || 1 }];
+  const roomDesc = roomsArr.map((r) => `${r.roomName || r.label || 'Hạng phòng'} (${r.qty || 1} phòng)`).join(', ');
+  const totalRooms = roomsArr.reduce((s, r) => s + Math.max(1, Number(r.qty) || 1), 0);
+  const nights = Math.max(1, Number(item.nights) || diffIsoNights(item.checkIn, item.checkOut) || 1);
+  const adults = Math.max(0, Number(item.adults) || 0);
+  const children = Math.max(0, Number(item.children) || 0);
+  const infants = Math.max(0, Number(item.infants) || 0);
+  const totalPax = adults + children + infants;
+  const paxText = totalPax > 0
+    ? `${totalPax} (${[adults ? `${adults} NL` : '', children ? `${children} TE` : '', infants ? `${infants} EB` : ''].filter(Boolean).join(', ')})`
+    : sanitizeOpsText(item.paxSummary || 'Theo danh sách', 60);
+
+  const noteText = sanitizeOpsText(customNote || item.supplierNote || '', 800);
+  const lines = [
+    'Dear Team,',
+    '',
+    'Times Travel gửi booking như sau:',
+    `- Tên khách sạn / dịch vụ: ${supplierName}`,
+    `- Tên khách: ${guestRepName}`,
+    `- Hạng phòng / dịch vụ: ${roomDesc}`,
+    `- Số lượng phòng: ${totalRooms} · Số đêm: ${nights} · Số lượng khách: ${paxText}`,
+    `- Ngày check in: ${formatShortViDate(item.checkIn, true)} · Ngày check out: ${formatShortViDate(item.checkOut, true)}`,
+    '',
+    orderCode
+  ];
+  if (noteText) {
+    lines.push('', '#Note', noteText);
+  }
+  lines.push('', 'Nhờ khách sạn kiểm tra và xác nhận sớm!', 'Trân trọng.');
+
+  const toEmail = sanitizeOpsText(item.bookingEmailOverride || item.verifiedSupplierEmail || '', 200).toLowerCase();
+  const cc = enforceMandatoryCc(ccList);
+  const templateApproved = serviceType === 'hotel';
+
+  return {
+    to: toEmail,
+    cc,
+    subject,
+    bodyText: lines.join('\n'),
+    templateApproved,
+    orderCode,
+    guestRepName
+  };
+}
+
+/**
+ * 3-tier supplier confirmation CODE extractor (never overwrites manual supplierCodeRef).
+ */
+export function extractSupplierCodeSuggestion(emailText = '', { orderCode = '', existingManualCode = '' } = {}) {
+  const text = String(emailText || '');
+  if (!text.trim()) return { candidates: [], bestCode: '', confidence: 'none', conflictWithManual: false, multipleFound: false };
+
+  // Tier 1: strip internal codes, Vietnamese phones, money amounts, dates
+  const cleaned = text
+    .replace(/\bTIMES(?:BK|DVL|STD)\d{3,10}\b/gi, ' ')
+    .replace(/\bNCC-\d{3,8}\b/gi, ' ')
+    .replace(/(?:\+84|0)[35789]\d{8}\b/g, ' ')
+    .replace(/\b\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnd|vnđ))?\b/gi, ' ')
+    .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
+
+  const upperOrder = String(orderCode || '').trim().toUpperCase();
+  const found = [];
+  const seen = new Set();
+
+  // Tier 2: contextual patterns
+  const patterns = [
+    /(?:confirmation(?:\s*(?:no|number|code|#))?|booking\s*(?:ref|reference|id|code|no|#)|mã\s*xác\s*nhận|code\s*(?:xác\s*nhận|booking|ks|ncc)?|pnr)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9\-/]{2,20})/gi
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(cleaned)) !== null) {
+      const cand = String(m[1] || '').trim().replace(/[.,;:!?)]+$/, '').toUpperCase();
+      if (cand.length < 3 || cand.length > 22) continue;
+      if (cand === upperOrder || /^TIMES(?:BK|DVL|STD)/i.test(cand)) continue;
+      if (/^(VND|USD|EUR|PDF|JPG|PNG|EMAIL|TEAM|HOTEL|BOOKING|CONFIRM|NOTE|HUY|UNC|CODE)$/i.test(cand)) continue;
+      if (!/[0-9]/.test(cand) && cand.length < 5) continue;
+      if (!seen.has(cand)) {
+        seen.add(cand);
+        found.push(cand);
+      }
+    }
+  }
+
+  const manual = String(existingManualCode || '').trim().toUpperCase();
+  const bestCode = found.length === 1 ? found[0] : '';
+  const conflictWithManual = Boolean(manual && found.length > 0 && !found.includes(manual));
+
+  return {
+    candidates: found,
+    bestCode,
+    confidence: found.length === 1 ? 'high' : (found.length > 1 ? 'ambiguous' : 'none'),
+    multipleFound: found.length > 1,
+    conflictWithManual
+  };
+}
+
+/**
+ * Deterministic 32-bit FNV-1a hash for active bucket sharding (0..3).
+ */
+export function hashOrderCode(orderCode) {
+  const s = String(orderCode || '').toUpperCase();
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % OPS_CONSTANTS.ACTIVE_BUCKETS_COUNT;
+}
+
+/**
+ * Compact flat JSON stringValue encoding for ops_order_index (<= 310 bytes per order).
+ */
+export function encodeOrderIndexEntry(order = {}) {
+  const ls = OPS_LOYALTY_SHORT_CODES[order.loyaltySyncState] || 'N';
+  const entry = {
+    c: String(order.orderCode || ''),
+    t: String(order.orderType || OPS_ORDER_TYPES.BOOKING).slice(0, 1),
+    st: String(order.status || OPS_ITEM_STATUSES.DRAFT_UNSENT),
+    g: sanitizeOpsText(order.guestRepName || '', 48),
+    ph: sanitizeOpsText(order.guestPhone || '', 16),
+    ctv: sanitizeOpsText(order.ctvName || '', 36),
+    s: String(order.salesEmail || '').toLowerCase().slice(0, 48),
+    sn: sanitizeOpsText(order.salesName || '', 36),
+    br: sanitizeOpsText(order.branch || '', 24),
+    svc: sanitizeOpsText(order.primaryServiceName || '', 52),
+    ic: Math.max(0, Number(order.itemCount) || 0),
+    ci: String(order.checkIn || '').slice(0, 10),
+    co: String(order.checkOut || '').slice(0, 10),
+    rm: Math.max(0, Number(order.totalRooms) || 0),
+    cd: sanitizeOpsText(order.primarySupplierCodeRef || '', 24),
+    tr: Math.max(0, Math.round(Number(order.totalReceivable) || 0)),
+    ar: Math.max(0, Math.round(Number(order.actualReceived) || 0)),
+    tp: Math.max(0, Math.round(Number(order.totalPayable) || 0)),
+    ap: Math.max(0, Math.round(Number(order.actualPaid) || 0)),
+    lk: order.isLocked === true ? 1 : 0,
+    ls,
+    at: sanitizeOpsText(order.allotmentTag || '', 20),
+    u: Math.floor((Date.parse(order.updatedAt || '') || Date.now()) / 1000)
+  };
+  return JSON.stringify(entry);
+}
+
+export function decodeOrderIndexEntry(raw) {
+  if (!raw) return null;
+  let e;
+  try {
+    e = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return null;
+  }
+  if (!e || typeof e !== 'object' || !e.c) return null;
+  const typeMap = { B: OPS_ORDER_TYPES.BOOKING, R: OPS_ORDER_TYPES.RETAIL_SERVICE, T: OPS_ORDER_TYPES.TOUR_GROUP };
+  const lsRev = { N: 'NONE', PC: 'PENDING_CREDIT', CR: 'CREDITED', GR: 'REVERSAL_PENDING_REVIEW', AP: 'ADJUSTMENT_PENDING' };
+  const tr = Number(e.tr) || 0;
+  const ar = Number(e.ar) || 0;
+  return {
+    orderCode: e.c,
+    orderType: typeMap[e.t] || OPS_ORDER_TYPES.BOOKING,
+    status: e.st || OPS_ITEM_STATUSES.DRAFT_UNSENT,
+    guestRepName: e.g || '',
+    guestPhone: e.ph || '',
+    ctvName: e.ctv || '',
+    salesEmail: e.s || '',
+    salesName: e.sn || '',
+    branch: e.br || '',
+    primaryServiceName: e.svc || '',
+    itemCount: Number(e.ic) || 0,
+    checkIn: e.ci || '',
+    checkOut: e.co || '',
+    totalRooms: Number(e.rm) || 0,
+    primarySupplierCodeRef: e.cd || '',
+    totalReceivable: tr,
+    actualReceived: ar,
+    remainingReceivable: Math.max(0, tr - ar),
+    totalPayable: Number(e.tp) || 0,
+    actualPaid: Number(e.ap) || 0,
+    isLocked: e.lk === 1,
+    loyaltySyncState: lsRev[e.ls] || 'NONE',
+    allotmentTag: e.at || '',
+    updatedAtEpoch: Number(e.u) || 0
+  };
+}
+
+/**
+ * Evaluate UNC missing reminder state (24h and 2h before uncDueAt).
+ * Only triggers when order has code, is not cancelled, lacks UNC files, and due date is still in future/imminent.
+ */
+export function computeUncReminders(order = {}, items = [], nowMs = Date.now()) {
+  if (!order.orderCode || order.status === OPS_ITEM_STATUSES.CANCELLED) return [];
+  const alerts = [];
+  for (const it of (Array.isArray(items) ? items : [])) {
+    if (!it || it.itemStatus === OPS_ITEM_STATUSES.CANCELLED) continue;
+    const hasUnc = Array.isArray(it.uncFiles) && it.uncFiles.length > 0;
+    if (hasUnc || !it.uncDueAt) continue;
+    const dueMs = Date.parse(it.uncDueAt);
+    if (!Number.isFinite(dueMs)) continue;
+    const hoursLeft = (dueMs - nowMs) / 3600000;
+    if (hoursLeft <= 0) continue; // Only remind while still before deadline
+    if (hoursLeft <= 2) {
+      alerts.push({
+        orderCode: order.orderCode,
+        itemId: it.itemId || '',
+        supplierName: it.supplierName || '',
+        tier: '2h_urgent',
+        hoursLeft: Math.round(hoursLeft * 10) / 10,
+        notifySales: true,
+        notifyManager: true
+      });
+    } else if (hoursLeft <= 24) {
+      alerts.push({
+        orderCode: order.orderCode,
+        itemId: it.itemId || '',
+        supplierName: it.supplierName || '',
+        tier: '24h_warning',
+        hoursLeft: Math.round(hoursLeft * 10) / 10,
+        notifySales: true,
+        notifyManager: false
+      });
+    }
+  }
+  return alerts;
+}

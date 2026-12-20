@@ -260,6 +260,17 @@ export const SCOPED_PDF_CSS = `
   background: #FDF7EC;
   border: 1px solid #EAD7B7;
 }
+.tt-pdf-total-box.is-combo-total {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.tt-pdf-combo-total-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+}
 .tt-pdf-total-lbl {
   margin: 0;
   font-size: 13px;
@@ -267,6 +278,36 @@ export const SCOPED_PDF_CSS = `
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: #163A32;
+}
+.tt-pdf-total-lbl.is-combo-label {
+  text-transform: none;
+  letter-spacing: 0.01em;
+}
+.tt-pdf-combo-price-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tt-pdf-combo-price-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: #FFFFFF;
+  border: 1px solid #D9E5DF;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.tt-pdf-combo-price-lbl {
+  font-weight: 700;
+  color: #142620;
+}
+.tt-pdf-combo-price-val {
+  font-weight: 800;
+  color: #163A32;
+  white-space: nowrap;
 }
 .tt-pdf-total-sub {
   margin: 3px 0 0;
@@ -1409,36 +1450,68 @@ export function buildComboQuotePdfDocument({
   addCell('SỐ LƯỢNG KHÁCH', paxParts.join(', ') || 'Chưa nhập khách');
   sec01.append(stayGrid);
 
-  // Section 02: Chi tiết chi phí theo đầu người
-  const costRows = (Array.isArray(p.perPersonLines) ? p.perPersonLines : []).map((line) => ({
-    item: sanitizeCustom(line.label) || 'Hành khách',
-    qty: `${line.count} khách`,
-    unitPrice: line.isFreeDisplay ? 'Miễn phí' : normalizeMoneyDisplayText(line.displayUnitPrice || 'Đang cập nhật'),
-    lineTotal: line.isFreeDisplay ? 'Miễn phí' : normalizeMoneyDisplayText(line.displayLineTotal || 'Đang cập nhật')
-  }));
+  // Section 02: Giá combo (Mục 10 — mỗi nhóm 1 dòng, ẩn nhóm 0 khách, em bé 0đ -> Miễn phí)
+  const formatComboPdfRow = (line) => {
+    const group = line?.group || 'adult';
+    const isAdjusted = /điều chỉnh chẵn gói/i.test(String(line?.label || ''));
+    let groupLabel = 'Người lớn';
+    let unitSuffix = '/người';
+    if (group === 'child') {
+      groupLabel = isAdjusted ? 'Trẻ em (điều chỉnh chẵn gói)' : 'Trẻ em';
+      unitSuffix = '/trẻ';
+    } else if (group === 'infant') {
+      groupLabel = 'Em bé';
+      unitSuffix = '/bé';
+    } else if (isAdjusted) {
+      groupLabel = 'Người lớn (điều chỉnh chẵn gói)';
+    }
+    const valueText = (line?.isFreeDisplay || (group === 'infant' && line?.unitPrice === 0))
+      ? 'Miễn phí'
+      : `${normalizeMoneyDisplayText(line?.displayUnitPrice || 'Đang cập nhật')}${unitSuffix}`;
+    return {
+      groupLabel: sanitizeCustom(groupLabel) || 'Người lớn',
+      valueText
+    };
+  };
 
-  const tableColumns = ['NHÓM HÀNH KHÁCH', 'SỐ LƯỢNG', 'ĐƠN GIÁ / KHÁCH', 'THÀNH TIỀN'];
+  const comboPriceRows = (Array.isArray(p.perPersonLines) ? p.perPersonLines : [])
+    .filter((line) => line && Number(line.count || 0) > 0)
+    .map(formatComboPdfRow);
+
   const MAX_ROWS_FIRST = 7;
   const MAX_ROWS_NEXT = 14;
   const rowChunks = [];
-  if (costRows.length > 0) {
-    rowChunks.push(costRows.slice(0, MAX_ROWS_FIRST));
-    for (let i = MAX_ROWS_FIRST; i < costRows.length; i += MAX_ROWS_NEXT) {
-      rowChunks.push(costRows.slice(i, i + MAX_ROWS_NEXT));
+  if (comboPriceRows.length > 0) {
+    rowChunks.push(comboPriceRows.slice(0, MAX_ROWS_FIRST));
+    for (let i = MAX_ROWS_FIRST; i < comboPriceRows.length; i += MAX_ROWS_NEXT) {
+      rowChunks.push(comboPriceRows.slice(i, i + MAX_ROWS_NEXT));
     }
   }
 
+  const buildComboPriceListNode = (rows) => {
+    const listBox = mk('div', undefined, 'tt-pdf-combo-price-list');
+    for (const r of rows) {
+      const rowEl = mk('div', undefined, 'tt-pdf-combo-price-row');
+      rowEl.append(
+        mk('span', `${r.groupLabel}: `, 'tt-pdf-combo-price-lbl'),
+        mk('span', r.valueText, 'tt-pdf-combo-price-val')
+      );
+      listBox.append(rowEl);
+    }
+    return listBox;
+  };
+
   const buildComboTotalNode = () => {
     if (p.canFinalizeClientQuote && Number.isFinite(p.grandTotal)) {
-      const box = mk('div', undefined, p.flightSchedulePending ? 'tt-pdf-total-box is-provisional' : 'tt-pdf-total-box');
-      const left = mk('div');
-      left.append(mk('p', 'TỔNG TIỀN TRỌN GÓI', 'tt-pdf-total-lbl'));
+      const box = mk('div', undefined, p.flightSchedulePending ? 'tt-pdf-total-box is-combo-total is-provisional' : 'tt-pdf-total-box is-combo-total');
+      const topRow = mk('div', undefined, 'tt-pdf-combo-total-row');
+      topRow.append(mk('p', 'Tổng tiền combo: ', 'tt-pdf-total-lbl is-combo-label'));
+      const displayTotal = p.displayGrandTotal ? normalizeMoneyDisplayText(p.displayGrandTotal) : money(p.grandTotal);
+      topRow.append(mk('p', displayTotal, 'tt-pdf-total-val'));
       const subText = p.flightSchedulePending
         ? 'Tạm tính – chưa chốt chuyến bay · Tổng cộng cả đoàn theo cơ cấu khách đã chọn'
         : 'Tổng cộng cả đoàn theo cơ cấu khách đã chọn';
-      left.append(mk('p', subText, 'tt-pdf-total-sub'));
-      const displayTotal = p.displayGrandTotal ? normalizeMoneyDisplayText(p.displayGrandTotal) : money(p.grandTotal);
-      box.append(left, mk('p', displayTotal, 'tt-pdf-total-val'));
+      box.append(topRow, mk('p', subText, 'tt-pdf-total-sub'));
       return box;
     }
     const alertBox = mk('div', undefined, 'tt-pdf-incomplete-box');
@@ -1498,17 +1571,17 @@ export function buildComboQuotePdfDocument({
 
   const pageBlocksList = [];
   if (rowChunks.length <= 1) {
-    const sec02 = makeSection(doc, '02', 'Chi tiết chi phí');
-    if (rowChunks.length === 1) sec02.append(buildCostTableNode(doc, tableColumns, rowChunks[0]));
+    const sec02 = makeSection(doc, '02', 'Giá combo');
+    if (rowChunks.length === 1) sec02.append(buildComboPriceListNode(rowChunks[0]));
     sec02.append(buildComboTotalNode());
     pageBlocksList.push([sec01, sec02]);
   } else {
-    const sec02First = makeSection(doc, '02', 'Chi tiết chi phí');
-    sec02First.append(buildCostTableNode(doc, tableColumns, rowChunks[0]));
+    const sec02First = makeSection(doc, '02', 'Giá combo');
+    sec02First.append(buildComboPriceListNode(rowChunks[0]));
     pageBlocksList.push([sec01, sec02First]);
     for (let i = 1; i < rowChunks.length; i++) {
-      const sec02Cont = makeSection(doc, '02', 'Chi tiết chi phí (tiếp)');
-      sec02Cont.append(buildCostTableNode(doc, tableColumns, rowChunks[i]));
+      const sec02Cont = makeSection(doc, '02', 'Giá combo (tiếp)');
+      sec02Cont.append(buildComboPriceListNode(rowChunks[i]));
       if (i === rowChunks.length - 1) sec02Cont.append(buildComboTotalNode());
       pageBlocksList.push([sec02Cont]);
     }

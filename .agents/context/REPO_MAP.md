@@ -50,6 +50,15 @@
   - `src/views/QuotePdfBuilder.js`: `openPdfBrandPreviewModal(...)`, `exportGenericServiceQuotePdf(...)`, `exportStayQuotePdf` & `exportComboQuotePdf` nhận `{ branding: { mode: 'times'|'custom', brandName, logoDataUrl, contactFooter } }` (trong `BenchmarkHub.js` chỉ gọi qua `await import('./QuotePdfBuilder.js')`).
   - `src/views/DesignStudio.js`: chỉ gọi `await import('./LoyaltyAdminPanel.js')` và giữ `ctx.firestore.updateCtvAccount(...)`.
 
+- **Hợp đồng Lõi Wave 0 (`v6.8.1` — Đóng băng 1:1 cho 6 nhánh Wave 1 & Đợt 2 `v6.8.2`):**
+  - `functions/_lib/edgeAuth.js`: `buildSessionCookieHeader(token, { clear, remember })` (bỏ `Max-Age` khi `remember === false`), bổ sung `OPS_ROLE_KEYS` và quyền `ops_access`/`ops_orders`/`ops_suppliers`/`ops_email_send`/`ops_finance`/`ops_commissions`/`ops_golive` vào `ADMIN_PERMISSION_KEYS`.
+  - `src/RequestClient.js`: `loginShortCodeEdge({ code, turnstileToken, remember })` truyền `remember` xuống `/api/ctv-login` và áp dụng đúng persistence.
+  - `functions/_lib/opsSchema.js`: `OPS_CONSTANTS`, `OPS_COLLECTIONS` (17 collections gồm 12 nghiệp vụ + 3 hạ tầng), `OPS_ORDER_TYPES`/`OPS_ORDER_PREFIXES`, `computeOrderNetAndProfit`, `splitRoomNightsByMonth`, `buildBookingEmailPayload`, `extractSupplierCodeSuggestion`, `encodeOrderIndexEntry`/`decodeOrderIndexEntry`, `computeUncReminders`, `enforceMandatoryCc`.
+  - `functions/_lib/opsFirestore.js`: `runFirestoreTransaction`, `resolveOpsActor`, `loadOpsSystemConfig`, `nextOpsCounterInTx`, `syncOrderAndIndexInTx` (tọa độ bất biến `indexMonthShard`/`indexActiveBucket`), `enforcePilotFirewall`, `enforceOrderNotLocked`, `appendOpsAuditInTx`.
+  - `functions/_lib/loyaltyCore.js`: `buildCanonicalLoyaltyKey`, `creditCtvLoyaltyBatchForSingleCtvInTx`, `reverseCtvLoyaltyInTx`, `adjustCtvLoyaltyDeltaInTx`.
+  - `src/utils/OpsClient.js`: `OPS_UI_CONTRACT_VER = '1.0'`, `OpsClient` (CHỈ lazy-import bên trong `src/views/ops/*`, 0 KB trên CTV).
+  - `_work/RC6/SOURCE-PRIVATE/firebase/firestore.rules` & `firestore.indexes.json`: khóa cứng `allow read, write: if false;` cho toàn bộ bảng `ops_*` + khóa `linkedOpsOrderCode`/`opsSyncAt` trên `portal_orders`.
+
 ## 5. Lệnh Kiểm thử & Phát hành Chuẩn
 - **Tải & kiểm định 32 font WOFF2:** `node scripts/fetch_vn_fonts_vendor.mjs`
 - **ESLint:** `node _work\tools\node_modules\eslint\bin\eslint.js --config eslint.config.mjs src assets/prompt4.js assets/pwa.js assets/pilot5.js assets/company-footer.js`

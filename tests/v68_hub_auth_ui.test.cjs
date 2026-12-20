@@ -454,7 +454,8 @@ test('v6.8 Mục 19 & 20: Auth times160120, ?ref=SALES08, ?roleplay=1 3-Lock Iso
   const pilot5Src = fs.readFileSync(path.join(ROOT, 'assets/pilot5.js'), 'utf8');
   assert.doesNotMatch(pilot5Src, /switchTab\(['"]signup['"]\)/, 'pilot5.js must no longer kick TIMES160120 to signup tab');
   assert.match(pilot5Src, /MAIHAIDANG/, 'pilot5.js must explicitly reject retired MAIHAIDANG code');
-  assert.match(pilot5Src, /times160120/i, 'pilot5.js must accept times160120 access code');
+  assert.match(pilot5Src, /DEFAULT_PUBLIC_SIGNUP_CODE/, 'pilot5.js must support quick access code via DEFAULT_PUBLIC_SIGNUP_CODE without exposing sample code in UI');
+  assert.doesNotMatch(pilot5Src, /times160120/i, 'pilot5.js must not leak sample access code times160120 in UI messages (Tab 11 Item 3)');
   assert.match(pilot5Src, /TimesTravelCTV-Roleplay/, 'pilot5.js must use isolated Firebase appName TimesTravelCTV-Roleplay');
   assert.match(pilot5Src, /tt_pending_reg_proof_v1/, 'pilot5.js must persist otpProofToken for Orphan CTV 503 recovery');
   assert.match(pilot5Src, /credentials:\s*['"]omit['"]/, 'pilot5.js must use credentials: "omit" in roleplay mode');

@@ -89,7 +89,7 @@
    <button type="submit" class="action p4primary" id="gate-signup-submit-btn">Đăng ký tài khoản CTV</button>
   </form>
   <form id="tt-gate-code" class="tt-gate-panel" hidden>
-   <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập (VD: times160120)" required></label>
+   <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập" required></label>
    <div id="tt-turnstile-box" class="tt-turnstile-box"></div>
    <label class="tt-check-row"><input type="checkbox" id="gate-code-remember" name="remember" checked><span>Ghi nhớ mã trên thiết bị này</span></label>
    <button type="submit" class="action p4primary">Vào xem bảng giá</button>
@@ -218,6 +218,10 @@
    <summary class="tt-drawer-acc-head">Sản phẩm &amp; Báo giá</summary>
    <div class="tt-drawer-acc-list">
     <button class="tt-drawer-item tt-home-btn" id="mast-home-btn" type="button">Trang chủ</button>
+    <button class="tt-drawer-item tt-drawer-mobile-only" id="tt-drawer-orders-btn" type="button" hidden>Đơn hàng</button>
+    <button class="tt-drawer-item tt-drawer-mobile-only" id="tt-drawer-points-btn" type="button" hidden>Điểm &amp; hạng</button>
+    <button class="tt-drawer-item tt-drawer-ops-btn" id="tt-drawer-ops-quick-btn" type="button" hidden>Tạo đơn nhanh</button>
+    <button class="tt-drawer-item tt-drawer-ops-btn" id="tt-drawer-ops-work-btn" type="button" hidden>Khu làm việc</button>
     <button class="tt-drawer-item" type="button" data-drawer-hub-tab="hotels">Bảng giá Khách sạn</button>
     <button class="tt-drawer-item" type="button" data-drawer-hub-tab="inventory">Quỹ phòng sẵn</button>
     <button class="tt-drawer-item" type="button" data-drawer-hub-tab="voucher"><span>Commit / Voucher</span></button>
@@ -286,12 +290,12 @@
   <label class="tt-check-row"><input type="checkbox" id="access-code-remember" checked><span>Ghi nhớ mã trên thiết bị này</span></label>
   <div class="p4controls"><button type="submit" class="action p4primary">Xem giá</button></div>
  </form>
- <nav id="p4nav" class="p4nav tt-single-nav" aria-label="Tra cứu" hidden>
+ <nav id="p4nav" class="p4nav tt-single-nav" data-tt-scope="nav" aria-label="Tra cứu" hidden>
   <button class="action soft tt-nav-pill active" type="button" data-hub-tab="hotels"><span>Khách sạn</span><b class="tt-nav-cnt" id="nav-cnt-hotels">0</b></button>
   <a class="action soft" href="./#catalog" data-route="catalog">Danh mục KS</a>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="inventory"><span>Quỹ phòng</span><b class="tt-nav-cnt" id="nav-cnt-inv">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="voucher"><span>Commit / Voucher</span><b class="tt-nav-cnt" id="nav-cnt-voucher">0</b></button>
-  <a class="action soft" href="./#stay" data-route="stay">Tra kỳ nghỉ/ Tính combo</a>
+  <a class="action soft" href="./#stay" data-tt-slot="nav-stay-btn" data-route="stay">Tra kỳ nghỉ/ Tính combo</a>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="landtours"><span>Landtour &amp; Tour trọn gói</span><b class="tt-nav-cnt" id="nav-cnt-lt">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="tickets"><span>Vé vui chơi</span><b class="tt-nav-cnt" id="nav-cnt-tickets">0</b></button>
   <button class="action soft tt-nav-pill" type="button" data-hub-tab="flights_link"><span>Vé máy bay</span></button>
@@ -331,13 +335,13 @@
   <p id="p5-ws-status" class="p4note" role="status"></p>
   <div id="p5-workspace-body" class="p5-ws-body" aria-live="polite"></div>
  </section>
- <section id="p4-filters" class="catalog p4block p4route" hidden>
+ <section id="p4-filters" class="catalog p4block p4route" data-tt-scope="catalog" hidden>
   <div class="tt-sub-nav">
    <button class="action soft tt-go-back" type="button">Quay lại</button>
    <button class="action soft tt-go-home" type="button">Trang chủ</button>
   </div>
-  <div class="section-head tt-cat-head">
-   <h1>Danh mục khách sạn</h1>
+  <div class="section-head tt-cat-head" data-tt-slot="catalog-head">
+   <h1 data-tt-slot="catalog-title">Danh mục khách sạn</h1>
    <button type="button" class="action soft tt-filter-toggle" id="tt-catalog-filter-toggle" aria-expanded="false">Bộ lọc</button>
   </div>
   <div class="p4filters tt-filters-collapsible" id="tt-catalog-filters">
@@ -350,7 +354,7 @@
   <div id="tt-matrix-region-pills" class="tt-matrix-region-pills" hidden></div>
   <p role="status" id="p4-count" class="p4note"></p><div id="p4-results" class="catalog-grid"></div>
  </section>
- <section id="p4-quote" class="p4route" hidden>
+ <section id="p4-quote" class="p4route" data-tt-scope="stay" hidden>
   <div class="tt-dyn-anchor is-empty" data-tt-anchor="stay:top"></div>
   <div class="tt-sub-nav">
    <button class="action soft tt-go-back" type="button">Quay lại</button>
@@ -371,16 +375,16 @@
    <label class="field pax">Thị trường<select id="market"><option value="domestic">Nội địa</option><option value="inbound">Inbound</option></select></label><label class="field pax">FIT / GIT<select id="segment"><option value="FIT">FIT</option><option value="GIT">GIT</option></select></label>
    <label class="field pax">Cộng lãi khách lẻ (đ)<input id="margin" type="number" min="0" max="100000000" step="1" value="0" inputmode="numeric"></label>
    <label class="field pax">Đơn vị lãi<select id="margin-type"><option value="night">Phòng/đêm</option><option value="total">Tổng đơn</option></select></label></fieldset><div id="age-fields" class="age-fields" hidden></div></div></details>
-   <button class="action p4primary" type="submit" id="quote-submit">Tính giá</button>
+   <button class="action p4primary" type="submit" id="quote-submit" data-tt-slot="stay-submit-btn">Tính giá</button>
   </form></div><div id="p4-quotes" aria-live="polite"></div>
  </section>
- <section id="p4-detail" class="hotel-detail p4route" hidden>
+ <section id="p4-detail" class="hotel-detail p4route" data-tt-scope="hotel-detail" hidden>
   <div class="tt-sub-nav">
    <a class="action soft back-hotels" id="p4-back" href="#catalog">Quay lại</a>
    <button class="action soft tt-go-home" type="button">Trang chủ</button>
   </div>
-  <div class="property-cover tt-property-cover"><div><p class="property-place" id="p4-place"></p><h1 tabindex="-1" id="p4-name">Khách sạn</h1><p id="p4-updated"></p></div></div>
-  <div class="p4controls"><button class="action p4primary" id="p4-to-stay" type="button">Tra kỳ nghỉ/ Tính combo</button><button class="action soft" id="p4-original" type="button" hidden>Xem bảng gốc</button><button class="action soft" id="p4-edit-hotel" type="button" hidden>Sửa giá / Thông tin</button></div>
+  <div class="property-cover tt-property-cover" data-tt-slot="detail-cover"><div><p class="property-place" id="p4-place"></p><h1 tabindex="-1" id="p4-name" data-tt-slot="detail-title">Khách sạn</h1><p id="p4-updated"></p></div></div>
+  <div class="p4controls"><button class="action p4primary" id="p4-to-stay" data-tt-slot="hotel-detail-to-stay-btn" type="button">Tra kỳ nghỉ/ Tính combo</button><button class="action soft" id="p4-original" type="button" hidden>Xem bảng gốc</button><button class="action soft" id="p4-edit-hotel" type="button" hidden>Sửa giá / Thông tin</button></div>
   <div id="p4-programs"></div>
  </section>
  <dialog id="p4-manual" class="compare-dialog" aria-labelledby="manual-title"><header class="dialog-head"><h2 id="manual-title">Sao chép thủ công</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body"><label for="p4-clipboard">Nội dung sao chép</label><textarea id="p4-clipboard" readonly></textarea><button id="p4-select-all" class="action soft" type="button">Chọn toàn bộ</button></div></dialog>
@@ -396,7 +400,7 @@
    <label>Email (không bắt buộc)<input name="email" type="email" maxlength="254"></label>
   </div>
   <div id="p5-sales-override-wrap" class="p5-sales-override-row">
-   <label>Người nhận yêu cầu này (không đổi Sales phụ trách gốc)<select id="p5-sales-override" name="salesOverrideEmail"><option value="">Mặc định (Sales phụ trách / Chờ phân công)</option></select></label>
+   <label>Người nhận yêu cầu này (có thể chọn bất kỳ Sales đang nhận đơn · không đổi Sales phụ trách gốc)<select id="p5-sales-override" name="salesOverrideEmail"><option value="">Mặc định (Sales phụ trách / Chờ phân công)</option></select></label>
   </div>
   <div class="p4controls"><button type="submit" class="action p4primary">Gửi yêu cầu kiểm tra</button></div>
   <p id="p5-send-status" role="status" class="p4note"></p>

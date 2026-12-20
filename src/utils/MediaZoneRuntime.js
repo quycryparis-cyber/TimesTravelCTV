@@ -48,6 +48,7 @@ export const DYNAMIC_ANCHORS = Object.freeze([
 
 const MEDIA_RUNTIME_CSS = `
 .tt-dyn-anchor{display:flex;flex-direction:column;gap:.85rem;margin-block:.55rem}
+.tt-slot-anchor-host{width:100%;max-width:100%;box-sizing:border-box}
 .tt-dyn-anchor.is-empty:not(.is-editing){display:none;margin:0}
 .tt-mzb{position:relative;box-sizing:border-box;max-width:100%;margin-inline:auto;border-radius:14px}
 .tt-mzb-w-50{width:50%}
@@ -792,7 +793,63 @@ export function renderMediaBlockElement(block, opts = {}) {
     wrap.append(combo);
   }
 
+  const customW = Number(block.widthPx), customH = Number(block.heightPx);
+  wrap.style.maxWidth = '100%';
+  wrap.style.boxSizing = 'border-box';
+  if (Number.isFinite(customW) && customW >= 80) wrap.style.width = `${Math.round(Math.min(1600, customW))}px`;
+  if (Number.isFinite(customH) && customH >= 60) {
+    const h = Math.round(Math.min(1200, customH));
+    const mb = wrap.querySelector?.('.tt-mzb-media-box');
+    if (mb && Number.isFinite(customW) && customW >= 80 && block.lockRatio !== false) {
+      mb.style.aspectRatio = `${Math.round(customW)}/${h}`;
+      mb.style.maxHeight = `${h}px`;
+    } else if (mb) {
+      mb.style.aspectRatio = 'auto';
+      mb.style.height = `${h}px`;
+    } else {
+      wrap.style.minHeight = `${h}px`;
+    }
+  }
   return wrap;
+}
+
+export const SLOT_ANCHOR_PREFIX = 'slot::';
+export function makeSlotAnchorKey(scope, slot, position = 'after') {
+  const sl = String(slot || '').trim();
+  return sl ? `${SLOT_ANCHOR_PREFIX}${String(scope || 'global').trim()}::${sl}::${position === 'before' ? 'before' : 'after'}` : '';
+}
+export function parseSlotAnchorKey(key) {
+  const s = String(key || '');
+  if (!s.startsWith(SLOT_ANCHOR_PREFIX)) return null;
+  const p = s.slice(SLOT_ANCHOR_PREFIX.length).split('::');
+  return p.length >= 3 && p[1] ? { scope: p[0] || 'global', slot: p[1], position: p[2] === 'before' ? 'before' : 'after' } : null;
+}
+
+export function syncSlotAnchoredMediaBlocks(doc = globalThis.document, dynamicZones = {}, opts = {}) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return;
+  const dz = (dynamicZones && typeof dynamicZones === 'object') ? dynamicZones : {};
+  const esc = (v) => String(v).replace(/[^a-zA-Z0-9_.-]/g, (c) => `\\${c.codePointAt(0).toString(16)} `);
+  const activeKeys = new Set();
+  for (const [key, blocks] of Object.entries(dz)) {
+    const info = parseSlotAnchorKey(key);
+    if (!info || !Array.isArray(blocks) || !blocks.length) continue;
+    const sc = esc(info.scope), sl = esc(info.slot);
+    const target = doc.querySelector(`[data-tt-scope="${sc}"] [data-tt-slot="${sl}"],[data-tt-scope="${sc}"][data-tt-slot="${sl}"]`) || doc.querySelector(`[data-tt-slot="${sl}"]`);
+    if (!target || !target.parentNode || target.closest?.('[data-tt-ve-chrome]')) continue;
+    activeKeys.add(key);
+    let host = doc.querySelector(`[data-tt-slot-anchor-host="${esc(key)}"]`);
+    if (!host) {
+      host = el('div', undefined, 'tt-dyn-anchor tt-slot-anchor-host', doc);
+      host.setAttribute('data-tt-slot-anchor-host', key);
+      host.setAttribute('data-tt-anchor-pos', info.position);
+    }
+    const ref = info.position === 'before' ? target : target.nextSibling;
+    if (host.parentNode !== target.parentNode || host.nextSibling !== ref) target.parentNode.insertBefore(host, ref);
+    renderDynamicAnchorInto(host, key, dz, { ...opts, doc, _skipSlotSync: true });
+  }
+  for (const stale of doc.querySelectorAll('[data-tt-slot-anchor-host]')) {
+    if (!activeKeys.has(stale.getAttribute('data-tt-slot-anchor-host'))) { preDisposeMediaInPane(stale); stale.remove(); }
+  }
 }
 
 export function renderDynamicAnchorInto(anchorEl, anchorId, dynamicZones = {}, opts = {}) {
@@ -815,6 +872,7 @@ export function renderDynamicAnchorInto(anchorEl, anchorId, dynamicZones = {}, o
   }
   anchorEl.classList.toggle('is-empty', visibleCount === 0);
   anchorEl.classList.toggle('is-editing', Boolean(opts.editMode));
+  if (!opts._skipSlotSync) syncSlotAnchoredMediaBlocks(doc, dynamicZones, opts);
   return anchorEl;
 }
 

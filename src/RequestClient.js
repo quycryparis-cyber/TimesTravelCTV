@@ -79,19 +79,20 @@ export class RequestClient {
   if(typeof this.mod?.signInWithCustomToken!=='function')throw Error('CUSTOM_TOKEN_UNSUPPORTED');
   return (await this.mod.signInWithCustomToken(this.auth,customToken)).user;
  }
- async loginShortCodeEdge({code,turnstileToken=''}={}){
+ async loginShortCodeEdge({code,turnstileToken='',remember=true}={}){
+  const wantRemember=remember!==false&&!this.ephemeralSession&&!this.roleplay;
   const res=await this.transport('/api/ctv-login',{
    method:'POST',
    headers:{'Content-Type':'application/json'},
    credentials:this.roleplay?'omit':'include',
    cache:'no-store',
-   body:JSON.stringify({code:String(code||'').trim(),turnstileToken})
+   body:JSON.stringify({code:String(code||'').trim(),turnstileToken,remember:wantRemember})
   });
   const data=await res.json().catch(()=>null);
   if(!res.ok||!data?.ok){
    throw Object.assign(Error(data?.error||'AUTH_DENIED'),{status:res.status,retryAfterSec:data?.retryAfterSec||0,remaining:data?.remaining});
   }
-  if(data.customToken)await this.signInWithCustomToken(data.customToken,{remember:!this.ephemeralSession&&!this.roleplay});
+  if(data.customToken)await this.signInWithCustomToken(data.customToken,{remember:wantRemember});
   return data;
  }
  async refreshEdgeSession(){

@@ -17,7 +17,10 @@ import {
   DYNAMIC_ANCHORS,
   createDefaultMediaBlock,
   renderDynamicAnchorInto,
-  ensureMediaRuntimeCss
+  ensureMediaRuntimeCss,
+  makeSlotAnchorKey,
+  parseSlotAnchorKey,
+  syncSlotAnchoredMediaBlocks
 } from '../utils/MediaZoneRuntime.js';
 import {
   normalizeDesignSchemaV65,
@@ -406,6 +409,7 @@ export function mountVisualEditor(ctx = {}) {
   let painterClipboard = null; // copied visual style props for Format Painter
   let lastInspectedLayer = null;
   let lastInspectorTab = '';
+  let lastInspectorRole = '';
   let mobilePreview = false;
   let dirty = false;
   let selectedBlockRef = null; // { zoneId, anchorId, blockId }
@@ -534,16 +538,18 @@ export function mountVisualEditor(ctx = {}) {
     applyStructuralOverrides(document.body, workingDesign.layerOverrides, { domPurify: domPurifyInst });
   };
 
+  const getAnchorRenderOpts = () => ({
+    editMode,
+    doc: document,
+    onSelectHotel: ctx.onSelectHotel,
+    onSelectTab: ctx.onSelectTab,
+    onSelectTicket: ctx.onSelectTicket,
+    onSelectLandtour: ctx.onSelectLandtour,
+    onNavigateAction: handleLayerActionNavigate
+  });
+
   const renderAnchorNode = (anchorEl, anchorId) => {
-    renderDynamicAnchorInto(anchorEl, anchorId, workingDesign.dynamicZones, {
-      editMode,
-      doc: document,
-      onSelectHotel: ctx.onSelectHotel,
-      onSelectTab: ctx.onSelectTab,
-      onSelectTicket: ctx.onSelectTicket,
-      onSelectLandtour: ctx.onSelectLandtour,
-      onNavigateAction: handleLayerActionNavigate
-    });
+    renderDynamicAnchorInto(anchorEl, anchorId, workingDesign.dynamicZones, getAnchorRenderOpts());
   };
 
   const applyWorkingToLivePreview = ({
@@ -569,13 +575,18 @@ export function mountVisualEditor(ctx = {}) {
     }
 
     if (anchorId) {
-      const anchorEl = document.querySelector(`[data-tt-anchor="${anchorId}"]`);
-      if (anchorEl) renderAnchorNode(anchorEl, anchorId);
+      if (parseSlotAnchorKey(anchorId)) {
+        syncSlotAnchoredMediaBlocks(document, workingDesign.dynamicZones, getAnchorRenderOpts());
+      } else {
+        const anchorEl = document.querySelector(`[data-tt-anchor="${anchorId}"]`);
+        if (anchorEl) renderAnchorNode(anchorEl, anchorId);
+      }
     } else if (full) {
       for (const anchorEl of document.querySelectorAll('[data-tt-anchor]')) {
         const aid = anchorEl.getAttribute('data-tt-anchor');
-        if (aid) renderAnchorNode(anchorEl, aid);
+        if (aid && !parseSlotAnchorKey(aid)) renderAnchorNode(anchorEl, aid);
       }
+      syncSlotAnchoredMediaBlocks(document, workingDesign.dynamicZones, getAnchorRenderOpts());
     }
 
     syncLayerEngineDom();
@@ -608,7 +619,10 @@ export function mountVisualEditor(ctx = {}) {
   const closeDrawer = () => {
     activeDrawerReopener = null;
     if (activeDrawer) { activeDrawer.remove(); activeDrawer = null; }
-    document.querySelectorAll('[data-tt-ve-selected]').forEach((n) => n.removeAttribute('data-tt-ve-selected'));
+    document.querySelectorAll('[data-tt-ve-selected]').forEach((n) => {
+      n.removeAttribute('data-tt-ve-selected');
+      n.removeAttribute('data-tt-ve-selected-role');
+    });
   };
   const closeChip = () => {
     if (activeChip) { activeChip.remove(); activeChip = null; }
@@ -692,7 +706,50 @@ export function mountVisualEditor(ctx = {}) {
     return wrap;
   };
 
-  /* ----- Media Block Modal Openers (for Dynamic Anchors & Legacy Zones) ----- */
+  /* ----- Media Block Modal Openers (for Dynamic Anchors, Slot Anchors & Legacy Zones) ----- */
+  const moveMediaBlockHost = (sourceKind, sourceHostId, blockId, nextHostId) => {
+    if (!nextHostId || (sourceKind === 'anchor' && nextHostId === sourceHostId)) return false;
+    const srcBucket = sourceKind === 'anchor' ? workingDesign.dynamicZones : workingDesign.zones;
+    const srcArr = Array.isArray(srcBucket?.[sourceHostId]) ? srcBucket[sourceHostId] : [];
+    const blk = srcArr.find((x) => x && x.id === blockId);
+    if (!blk) return false;
+    const remain = srcArr.filter((x) => x.id !== blockId);
+    if (sourceKind === 'anchor' && parseSlotAnchorKey(sourceHostId) && remain.length === 0) {
+      delete workingDesign.dynamicZones[sourceHostId];
+    } else {
+      srcBucket[sourceHostId] = remain;
+    }
+    const targetIsAnchor = sourceKind === 'anchor' || Boolean(parseSlotAnchorKey(nextHostId)) || DYNAMIC_ANCHORS.some((a) => a.id === nextHostId);
+    blk.anchorSlot = parseSlotAnchorKey(nextHostId) || null;
+    if (targetIsAnchor) {
+      workingDesign.dynamicZones[nextHostId] = Array.isArray(workingDesign.dynamicZones[nextHostId])
+        ? workingDesign.dynamicZones[nextHostId]
+        : [];
+      workingDesign.dynamicZones[nextHostId].push(blk);
+      selectedBlockRef = { anchorId: nextHostId, blockId };
+    } else {
+      workingDesign.zones[nextHostId] = Array.isArray(workingDesign.zones[nextHostId])
+        ? workingDesign.zones[nextHostId]
+        : [];
+      workingDesign.zones[nextHostId].push(blk);
+      selectedBlockRef = { zoneId: nextHostId, blockId };
+    }
+    commitChange('Đã chuyển vị trí khối Media', { full: true });
+    return targetIsAnchor ? 'anchor' : 'zone';
+  };
+
+  const startVisualSlotPickForBlock = (sourceKind, sourceHostId, blockId) => {
+    setStatus('Di chuột tới vị trí muốn đặt (vạch cam Chèn TRƯỚC / SAU) rồi bấm để đặt khối (Esc để hủy)');
+    marqueeCtrl?.startSlotPickMode?.({
+      onPicked: (target) => {
+        if (!target?.id) return;
+        const movedKind = moveMediaBlockHost(sourceKind, sourceHostId, blockId, target.id);
+        if (movedKind === 'anchor') openMediaBlockEditorForAnchor(target.id, blockId);
+      },
+      onCancel: () => setStatus('Đã hủy chọn vị trí trực quan')
+    });
+  };
+
   const openMediaBlockEditorForAnchor = (anchorId, blockId) => {
     const arr = Array.isArray(workingDesign.dynamicZones?.[anchorId]) ? workingDesign.dynamicZones[anchorId] : [];
     const blk = arr.find((b) => b && b.id === blockId);
@@ -710,15 +767,10 @@ export function mountVisualEditor(ctx = {}) {
       onStatus: setStatus,
       onCommit: (msg) => commitChange(msg || 'Đã cập nhật khối Media', { anchorId }),
       onMoveHost: (nextAnchorId) => {
-        workingDesign.dynamicZones[anchorId] = (workingDesign.dynamicZones[anchorId] || []).filter((x) => x.id !== blockId);
-        workingDesign.dynamicZones[nextAnchorId] = Array.isArray(workingDesign.dynamicZones[nextAnchorId])
-          ? workingDesign.dynamicZones[nextAnchorId]
-          : [];
-        workingDesign.dynamicZones[nextAnchorId].push(blk);
+        moveMediaBlockHost('anchor', anchorId, blockId, nextAnchorId);
         anchorId = nextAnchorId;
-        selectedBlockRef = { anchorId: nextAnchorId, blockId };
-        commitChange('Đã chuyển khối Media sang khe mới', { full: true });
       },
+      onPickSlotVisual: () => startVisualSlotPickForBlock('anchor', anchorId, blockId),
       onClose: () => { activeMediaModal = null; }
     });
   };
@@ -739,21 +791,24 @@ export function mountVisualEditor(ctx = {}) {
       openCropModal: openImageCropModal,
       onStatus: setStatus,
       onCommit: (msg) => commitChange(msg || 'Đã cập nhật khối Media', { zoneId }),
-      onMoveHost: (nextZoneId) => {
-        workingDesign.zones[zoneId] = (workingDesign.zones[zoneId] || []).filter((x) => x.id !== blockId);
-        workingDesign.zones[nextZoneId] = Array.isArray(workingDesign.zones[nextZoneId])
-          ? workingDesign.zones[nextZoneId]
-          : [];
-        workingDesign.zones[nextZoneId].push(blk);
-        zoneId = nextZoneId;
-        selectedBlockRef = { zoneId: nextZoneId, blockId };
-        commitChange('Đã chuyển khối Media sang vùng mới', { full: true });
+      onMoveHost: (nextHostId) => {
+        const nextKind = moveMediaBlockHost('zone', zoneId, blockId, nextHostId);
+        if (nextKind === 'anchor') {
+          openMediaBlockEditorForAnchor(nextHostId, blockId);
+        } else {
+          zoneId = nextHostId;
+        }
       },
+      onPickSlotVisual: () => startVisualSlotPickForBlock('zone', zoneId, blockId),
       onClose: () => { activeMediaModal = null; }
     });
   };
 
-  const handleInsertDynamicMediaBlock = ({ type, hostKind = 'anchor', hostId = '', widthPct = 100, aspectRatio = '16/9' } = {}) => {
+  const handleInsertDynamicMediaBlock = ({ type, hostKind = 'anchor', hostId = '', anchorSlot = null, widthPct = 100, aspectRatio = '16/9' } = {}) => {
+    if (!hostId && anchorSlot?.slot) {
+      hostKind = 'anchor';
+      hostId = makeSlotAnchorKey(anchorSlot.scope || 'global', anchorSlot.slot, anchorSlot.position || 'after');
+    }
     if (!hostId) {
       const fallbackHost = marqueeCtrl?.findNearestHost?.() || null;
       if (fallbackHost) {
@@ -765,6 +820,9 @@ export function mountVisualEditor(ctx = {}) {
       }
     }
     const blk = createDefaultMediaBlock(type, { widthPct, aspectRatio });
+    blk.lockRatio = true;
+    const parsedSlot = parseSlotAnchorKey(hostId) || anchorSlot || null;
+    if (parsedSlot) blk.anchorSlot = parsedSlot;
     const tplName = MEDIA_BLOCK_TEMPLATES.find((t) => t.type === type)?.name || type;
 
     if (activeTool === 'marquee') {
@@ -1581,10 +1639,14 @@ export function mountVisualEditor(ctx = {}) {
     setStatus(`Đã chép kiểu (${Object.keys(styleObj).length} thuộc tính) — bấm vào nút/thẻ khác để dán ngay${sourceLayerInfo ? '' : ''}`);
   };
 
-  const openLayerInspectorFor = (layerInfo) => {
+  const openLayerInspectorFor = (layerInfo, initialRole = '') => {
     if (!layerInfo || !layerInfo.el) return;
+    let activeLayerRef = layerInfo;
+    let activeRoleRef = initialRole || '';
     lastInspectedLayer = layerInfo;
-    const title = `Tùy chỉnh ${layerInfo.kindLabel}: ${layerInfo.slot}`;
+    lastInspectorRole = activeRoleRef;
+    const roleTitleMap = { text: 'Chữ', bg: 'Nền', border: 'Viền', image: 'Ảnh' };
+    const title = `Tùy chỉnh ${roleTitleMap[activeRoleRef] || layerInfo.kindLabel}: ${layerInfo.slot}`;
     openDrawer(title, (bd, dr) => {
       const ctrl = renderLayerInspectorDrawer({
         doc: document,
@@ -1594,24 +1656,45 @@ export function mountVisualEditor(ctx = {}) {
         layerInfo,
         workingDesign,
         initialTab: layerInfo.el.tagName === 'IMG' ? 'media' : lastInspectorTab,
+        initialRole: activeRoleRef,
         ctx,
         computeWcagContrast,
         openCropModal: openImageCropModal,
-        onArmFormatPainter: (styleObj) => armFormatPainterFromLayer(styleObj, layerInfo),
+        onArmFormatPainter: (styleObj, srcLayer) => armFormatPainterFromLayer(styleObj, srcLayer || activeLayerRef),
         onOpenHotelQuickBadges: (hid) => openHotelCardQuickEditor(hid),
+        onSwitchLayer: (nextLayer, nextRole) => {
+          activeLayerRef = nextLayer;
+          activeRoleRef = nextRole || '';
+          lastInspectedLayer = nextLayer;
+          lastInspectorRole = activeRoleRef;
+          const h3 = dr?.querySelector('.tt-ve-drawer-head h3');
+          if (h3) h3.textContent = `Tùy chỉnh ${roleTitleMap[activeRoleRef] || nextLayer.kindLabel}: ${nextLayer.slot}`;
+        },
+        onInsertAtSlot: ({ type, scope: sc, slot: sl, position }) => {
+          handleInsertDynamicMediaBlock({
+            type,
+            hostKind: 'anchor',
+            hostId: makeSlotAnchorKey(sc, sl, position),
+            anchorSlot: { scope: sc, slot: sl, position },
+            widthPct: 100,
+            aspectRatio: type === 'promo_banner' || type === 'ambient_video' ? '21/9' : '16/9'
+          });
+        },
         onLivePreview: () => {
           lastInspectorTab = ctrl?.getActiveTab?.() || lastInspectorTab;
+          lastInspectorRole = ctrl?.getActiveRole?.() || lastInspectorRole;
           applyWorkingToLivePreview({ layerOnly: true });
         },
         onCommitHistory: (msg) => {
           lastInspectorTab = ctrl?.getActiveTab?.() || lastInspectorTab;
+          lastInspectorRole = ctrl?.getActiveRole?.() || lastInspectorRole;
           pushHistoryOnly(msg);
         },
         onStatus: setStatus
       });
     });
     activeDrawerReopener = () => {
-      if (layerInfo?.el?.isConnected) openLayerInspectorFor(layerInfo);
+      if (activeLayerRef?.el?.isConnected) openLayerInspectorFor(activeLayerRef, activeRoleRef);
     };
   };
 
@@ -1897,10 +1980,14 @@ export function mountVisualEditor(ctx = {}) {
         });
       },
       onEditMediaBlock: (anchorId, bid) => openMediaBlockEditorForAnchor(anchorId, bid),
+      onPickSlotPosition: (anchorId, bid) => startVisualSlotPickForBlock('anchor', anchorId, bid),
       onCommitAnchorChange: (anchorId, msg, deletedBid = '') => {
         if (deletedBid && selectedBlockRef?.blockId === deletedBid) {
           selectedBlockRef = null;
           closeMediaModal();
+        }
+        if (parseSlotAnchorKey(anchorId) && (!Array.isArray(workingDesign.dynamicZones[anchorId]) || workingDesign.dynamicZones[anchorId].length === 0)) {
+          delete workingDesign.dynamicZones[anchorId];
         }
         commitChange(msg, { anchorId });
       }
@@ -2009,8 +2096,9 @@ export function mountVisualEditor(ctx = {}) {
     }
     for (const anchorEl of document.querySelectorAll('[data-tt-anchor]')) {
       const aid = anchorEl.getAttribute('data-tt-anchor');
-      if (aid) renderAnchorNode(anchorEl, aid);
+      if (aid && !parseSlotAnchorKey(aid)) renderAnchorNode(anchorEl, aid);
     }
+    syncSlotAnchoredMediaBlocks(document, workingDesign.dynamicZones, getAnchorRenderOpts());
     syncLayerEngineDom();
     refreshOverlays();
     syncDockButtons();
@@ -2198,9 +2286,10 @@ export function mountVisualEditor(ctx = {}) {
     if (handledKeyEvents.has(ev)) return;
     handledKeyEvents.add(ev);
 
-    if (ev.key === 'Escape' && (activeTool === 'marquee' || painterClipboard)) {
+    if (ev.key === 'Escape' && (activeTool === 'marquee' || painterClipboard || marqueeCtrl?.isSlotPicking?.())) {
       painterClipboard = null;
       activeTool = 'select';
+      marqueeCtrl?.cancelSlotPickMode?.();
       marqueeCtrl?.closeQuickPop?.();
       toolboxCtrl.syncState({ activeTool, editMode, painterArmed: false });
       setStatus('Đã quay về công cụ Chọn 1 chạm');
@@ -2260,6 +2349,7 @@ export function mountVisualEditor(ctx = {}) {
     if (!active) return;
     setTimeout(() => {
       if (!active) return;
+      syncSlotAnchoredMediaBlocks(document, workingDesign.dynamicZones, getAnchorRenderOpts());
       syncLayerEngineDom();
       if (editMode) refreshOverlays();
     }, 30);
@@ -2401,7 +2491,7 @@ export function mountVisualEditor(ctx = {}) {
     for (const anchorEl of document.querySelectorAll('[data-tt-anchor]')) {
       anchorEl.classList.remove('is-editing');
     }
-    document.body.classList.remove('tt-ve-active', 'tt-ve-editing', 'tt-ve-paused', 'tt-ve-preview-mobile');
+    document.body.classList.remove('tt-ve-active', 'tt-ve-editing', 'tt-ve-paused', 'tt-ve-preview-mobile', 'tt-ve-slot-picking');
     document.removeEventListener('click', onDocClickCapture, true);
     document.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener?.('keydown', onKeyDown, true);

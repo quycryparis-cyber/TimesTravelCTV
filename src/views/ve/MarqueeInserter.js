@@ -6,8 +6,14 @@
  *   and opens ultra-compact 8-format floating picker .tt-ve-quick-pop.
  * - Also mounts Touch Drop-Rail (.tt-ve-drop-rail) + block toolbar + SortableJS on every [data-tt-anchor].
  */
-import { DYNAMIC_ANCHORS, MEDIA_BLOCK_TEMPLATES } from '../../utils/MediaZoneRuntime.js';
+import {
+  DYNAMIC_ANCHORS,
+  MEDIA_BLOCK_TEMPLATES,
+  makeSlotAnchorKey,
+  parseSlotAnchorKey
+} from '../../utils/MediaZoneRuntime.js';
 import { VISUAL_ZONES } from '../../utils/ZoneRenderer.js';
+import { ensureStableLandmarkSlots, isPriceProtectedElement } from '../../utils/LayerOverrides.js';
 
 const QUICK_MEDIA_META = Object.freeze({
   static_image: {
@@ -121,6 +127,61 @@ export function findNearestInsertionHost(doc, centerX = 0, centerY = 0) {
   return candidates[0];
 }
 
+export function findNearestSlotDropTarget(doc, clientX = 0, clientY = 0) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+  ensureStableLandmarkSlots(doc);
+  const candidates = [];
+  for (const node of doc.querySelectorAll('[data-tt-slot]')) {
+    if (!isElementVisibleForAnchor(node)) continue;
+    if (node.closest?.('.tt-mzb, .tt-zb, [data-tt-ve-chrome]')) continue;
+    if (isPriceProtectedElement(node)) continue;
+    const slot = node.getAttribute('data-tt-slot') || '';
+    if (!slot) continue;
+    const scopeEl = node.closest?.('[data-tt-scope]');
+    const scope = scopeEl?.getAttribute('data-tt-scope') || 'global';
+    const rect = node.getBoundingClientRect?.() || { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+    const dy = clientY < rect.top ? (rect.top - clientY) : (clientY > rect.bottom ? (clientY - rect.bottom) : 0);
+    const dx = clientX < rect.left ? (rect.left - clientX) : (clientX > rect.right ? (clientX - rect.right) : 0);
+    const midY = (rect.top + rect.bottom) / 2;
+    const position = clientY < midY ? 'before' : 'after';
+    candidates.push({
+      kind: 'anchor',
+      scope,
+      slot,
+      position,
+      id: makeSlotAnchorKey(scope, slot, position),
+      el: node,
+      rect,
+      label: `${position === 'before' ? 'Trước' : 'Sau'} ${scope}:${slot}`,
+      score: dy * 10 + dx * 0.2,
+      containerWidth: rect.width || node.parentElement?.getBoundingClientRect?.()?.width || 1000
+    });
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => a.score - b.score);
+  return candidates[0];
+}
+
+export function collectVisibleSlotOptions(doc = globalThis.document) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+  ensureStableLandmarkSlots(doc);
+  const seen = new Set();
+  const out = [];
+  for (const node of doc.querySelectorAll('[data-tt-slot]')) {
+    if (!isElementVisibleForAnchor(node)) continue;
+    if (node.closest?.('.tt-mzb, .tt-zb, [data-tt-ve-chrome]')) continue;
+    if (isPriceProtectedElement(node)) continue;
+    const slot = node.getAttribute('data-tt-slot') || '';
+    if (!slot) continue;
+    const scope = node.closest?.('[data-tt-scope]')?.getAttribute('data-tt-scope') || 'global';
+    const pairKey = `${scope}::${slot}`;
+    if (seen.has(pairKey)) continue;
+    seen.add(pairKey);
+    out.push({ scope, slot, pairKey, label: `${scope} · ${slot}` });
+  }
+  return out;
+}
+
 export function mountMarqueeInserter({
   doc = globalThis.document,
   win = globalThis.window,
@@ -130,6 +191,8 @@ export function mountMarqueeInserter({
 } = {}) {
   let activeQuickPop = null;
   let activeRectEl = null;
+  let activeDropLine = null;
+  let slotPickSession = null;
   let drag = null;
   let suppressNextClickUntil = 0;
 
@@ -154,18 +217,73 @@ export function mountMarqueeInserter({
     }
   };
 
+  const hideDropLine = () => {
+    if (activeDropLine) {
+      activeDropLine.remove();
+      activeDropLine = null;
+    }
+  };
+
+  const showDropLineForSlot = (target) => {
+    if (!target || !target.rect) {
+      hideDropLine();
+      return;
+    }
+    if (!activeDropLine) {
+      activeDropLine = mk('div', null, 'tt-ve-slot-drop-line');
+      activeDropLine.setAttribute('data-tt-ve-chrome', '1');
+      activeDropLine.append(mk('span', '', 'tt-ve-slot-drop-badge'));
+      doc.body.appendChild(activeDropLine);
+    }
+    const yPos = target.position === 'before' ? target.rect.top : target.rect.bottom;
+    activeDropLine.style.left = `${Math.max(6, Math.round(target.rect.left || 8))}px`;
+    activeDropLine.style.top = `${Math.max(48, Math.round(yPos))}px`;
+    activeDropLine.style.width = `${Math.max(120, Math.round(target.rect.width || 240))}px`;
+    const b = activeDropLine.firstElementChild;
+    if (b) b.textContent = `Chèn ${target.position === 'before' ? 'TRƯỚC' : 'SAU'}: ${target.scope}:${target.slot}`;
+  };
+
+  const cancelSlotPickMode = () => {
+    if (!slotPickSession) return;
+    const sess = slotPickSession;
+    slotPickSession = null;
+    hideDropLine();
+    doc.body?.classList?.remove('tt-ve-slot-picking');
+    sess.onCancel?.();
+  };
+
+  const startSlotPickMode = ({ onPicked = null, onCancel = null } = {}) => {
+    cancelSlotPickMode();
+    closeQuickPop();
+    slotPickSession = { onPicked, onCancel, lastTarget: null };
+    doc.body?.classList?.add('tt-ve-slot-picking');
+  };
+
   const openQuickPop = ({
     x = 120,
     y = 120,
     hostKind = 'anchor',
     hostId = '',
     hostLabel = '',
+    slotTarget = null,
     widthPct = 100,
     snappedRatio = '16/9'
   } = {}) => {
     closeQuickPop();
     const pop = mk('div', null, 'tt-ve-quick-pop');
     pop.setAttribute('data-tt-ve-chrome', '1');
+
+    let activeSlotPos = slotTarget?.position || '';
+    const resolveEffectiveHost = () => {
+      if (slotTarget && (activeSlotPos === 'before' || activeSlotPos === 'after')) {
+        return {
+          hostKind: 'anchor',
+          hostId: makeSlotAnchorKey(slotTarget.scope, slotTarget.slot, activeSlotPos),
+          anchorSlot: { scope: slotTarget.scope, slot: slotTarget.slot, position: activeSlotPos }
+        };
+      }
+      return { hostKind, hostId, anchorSlot: null };
+    };
 
     const hd = mk('div', null, 'tt-ve-qp-head');
     const info = mk('span', `${hostLabel || hostId} · ${widthPct}% · ${String(snappedRatio).replace('/', ':')}`, 'tt-ve-qp-meta');
@@ -174,6 +292,30 @@ export function mountMarqueeInserter({
     closeB.setAttribute('aria-label', 'Đóng');
     closeB.onclick = (e) => { e.stopPropagation(); closeQuickPop(); };
     hd.append(info, closeB);
+
+    let posRow = null;
+    if (slotTarget && slotTarget.slot) {
+      posRow = mk('div', null, 'tt-ve-qp-pos-row');
+      const mkPosBtn = (posVal, lbl) => {
+        const pb = mk('button', lbl, `tt-ve-qp-pos-btn${activeSlotPos === posVal ? ' active' : ''}`);
+        pb.type = 'button';
+        pb.setAttribute('data-ve-qp-pos', posVal || 'anchor');
+        pb.onclick = (ev) => {
+          ev.stopPropagation();
+          activeSlotPos = posVal;
+          posRow.querySelectorAll('.tt-ve-qp-pos-btn').forEach((n) => n.classList.toggle('active', n === pb));
+          info.textContent = posVal
+            ? `${posVal === 'before' ? 'Trước' : 'Sau'} ${slotTarget.scope}:${slotTarget.slot} · ${widthPct}%`
+            : `${hostLabel || hostId} · ${widthPct}%`;
+        };
+        return pb;
+      };
+      posRow.append(
+        mkPosBtn('before', 'Chèn trước'),
+        mkPosBtn('after', 'Chèn sau'),
+        mkPosBtn('', 'Khe vùng')
+      );
+    }
 
     const grid = mk('div', null, 'tt-ve-qp-grid');
     for (const tpl of MEDIA_BLOCK_TEMPLATES) {
@@ -189,10 +331,12 @@ export function mountMarqueeInserter({
       b.onclick = (ev) => {
         ev.stopPropagation();
         closeQuickPop();
+        const eff = resolveEffectiveHost();
         onInsertMediaBlock?.({
           type: tpl.type,
-          hostKind,
-          hostId,
+          hostKind: eff.hostKind,
+          hostId: eff.hostId,
+          anchorSlot: eff.anchorSlot,
           widthPct,
           aspectRatio: snappedRatio
         });
@@ -200,13 +344,15 @@ export function mountMarqueeInserter({
       grid.append(b);
     }
 
-    pop.append(hd, grid);
+    pop.append(hd);
+    if (posRow) pop.append(posRow);
+    pop.append(grid);
     doc.body.appendChild(pop);
 
     const vw = Math.max(320, Number(win?.innerWidth || 1280));
     const vh = Math.max(240, Number(win?.innerHeight || 800));
     const popW = 296;
-    const popH = 196;
+    const popH = posRow ? 228 : 196;
     const left = Math.max(8, Math.min(vw - popW - 8, Math.round(x - popW / 2)));
     const top = Math.max(56, Math.min(vh - popH - 8, Math.round(y - 24)));
     pop.style.left = `${left}px`;
@@ -219,6 +365,18 @@ export function mountMarqueeInserter({
   const onPointerDown = (ev) => {
     if (!isEnabled()) return;
     if (ev.target?.closest?.('[data-tt-ve-chrome]')) {
+      return;
+    }
+    if (slotPickSession) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const target = findNearestSlotDropTarget(doc, ev.clientX, ev.clientY) || slotPickSession.lastTarget;
+      const cb = slotPickSession.onPicked;
+      slotPickSession = null;
+      hideDropLine();
+      doc.body?.classList?.remove('tt-ve-slot-picking');
+      suppressNextClickUntil = Date.now() + 320;
+      if (target) cb?.(target);
       return;
     }
     const triggered = isMarqueeMode() || Boolean(ev.altKey && (ev.button === 0 || ev.button === undefined));
@@ -253,6 +411,12 @@ export function mountMarqueeInserter({
   };
 
   const onPointerMove = (ev) => {
+    if (slotPickSession && isEnabled()) {
+      const target = findNearestSlotDropTarget(doc, ev.clientX, ev.clientY);
+      slotPickSession.lastTarget = target;
+      showDropLineForSlot(target);
+      return;
+    }
     if (!drag || !activeRectEl) return;
     drag.curX = ev.clientX;
     drag.curY = ev.clientY;
@@ -266,12 +430,15 @@ export function mountMarqueeInserter({
     activeRectEl.style.height = `${Math.round(height)}px`;
 
     if (width >= 36 && height >= 24) {
+      const slotHit = findNearestSlotDropTarget(doc, left + width / 2, top + height / 2);
       const host = findNearestInsertionHost(doc, left + width / 2, top + height / 2);
-      const wPct = quantizeMarqueeWidthPct(width, host?.containerWidth || 1000);
+      if (slotHit) showDropLineForSlot(slotHit);
+      else hideDropLine();
+      const wPct = quantizeMarqueeWidthPct(width, (slotHit || host)?.containerWidth || 1000);
       const rSnap = snapMarqueeAspectRatio(width, height);
       const badge = activeRectEl.firstElementChild;
       if (badge) {
-        badge.textContent = `${host?.label || 'Khe gần nhất'} · ${wPct}% · ${rSnap.replace('/', ':')}`;
+        badge.textContent = `${slotHit?.label || host?.label || 'Khe gần nhất'} · ${wPct}% · ${rSnap.replace('/', ':')}`;
       }
     }
   };
@@ -288,6 +455,7 @@ export function mountMarqueeInserter({
     const height = Math.abs(endY - d.startY);
 
     removeMarqueeRect();
+    hideDropLine();
 
     if (width >= 8 || height >= 8) {
       suppressNextClickUntil = Date.now() + 320;
@@ -298,17 +466,20 @@ export function mountMarqueeInserter({
     const cx = left + width / 2;
     const cy = top + height / 2;
     const host = findNearestInsertionHost(doc, cx, cy);
-    if (!host) return;
+    const slotHit = findNearestSlotDropTarget(doc, cx, cy);
+    if (!host && !slotHit) return;
 
-    const widthPct = quantizeMarqueeWidthPct(width, host.containerWidth);
+    const refHost = host || slotHit;
+    const widthPct = quantizeMarqueeWidthPct(width, refHost.containerWidth);
     const snappedRatio = snapMarqueeAspectRatio(width, height);
 
     openQuickPop({
       x: cx,
       y: cy,
-      hostKind: host.kind,
-      hostId: host.id,
-      hostLabel: host.label,
+      hostKind: refHost.kind,
+      hostId: refHost.id,
+      hostLabel: refHost.label,
+      slotTarget: slotHit,
       widthPct,
       snappedRatio
     });
@@ -332,10 +503,15 @@ export function mountMarqueeInserter({
   return {
     openQuickPop,
     closeQuickPop,
+    startSlotPickMode,
+    cancelSlotPickMode,
+    isSlotPicking: () => Boolean(slotPickSession),
     findNearestHost: (x = 400, y = 240) => findNearestInsertionHost(doc, x, y),
     destroy() {
       closeQuickPop();
       removeMarqueeRect();
+      cancelSlotPickMode();
+      hideDropLine();
       drag = null;
       doc.removeEventListener('pointerdown', onPointerDown, true);
       doc.removeEventListener('pointermove', onPointerMove, true);
@@ -357,6 +533,7 @@ export function decorateDynamicAnchors({
   sortableInstances = [],
   onOpenQuickPopForAnchor = null,
   onEditMediaBlock = null,
+  onPickSlotPosition = null,
   onCommitAnchorChange = null
 } = {}) {
   const mk = (tag, txt, cls) => {
@@ -382,16 +559,20 @@ export function decorateDynamicAnchors({
     anchorEl.classList.add('tt-dyn-anchor', 'is-editing');
 
     const meta = DYNAMIC_ANCHORS.find((a) => a.id === anchorId);
+    const slotInfo = parseSlotAnchorKey(anchorId);
+    const displayLabel = slotInfo
+      ? `Vị trí ${slotInfo.position === 'before' ? 'TRƯỚC' : 'SAU'}: ${slotInfo.scope}:${slotInfo.slot}`
+      : `Khe Media: ${meta?.label || anchorId}`;
     const rail = mk('div', null, 'tt-ve-drop-rail');
     rail.setAttribute('data-tt-ve-chrome', '1');
 
-    const labelSpan = mk('span', `Khe Media: ${meta?.label || anchorId}`, 'tt-ve-drop-rail-lbl');
+    const labelSpan = mk('span', displayLabel, 'tt-ve-drop-rail-lbl');
     const addBtn = btn('+ Chèn Ảnh / Video / Slider', (ev) => {
       ev.stopPropagation();
       const r = addBtn.getBoundingClientRect?.() || { left: 160, bottom: 140, width: 120 };
       onOpenQuickPopForAnchor?.({
         anchorId,
-        label: meta?.label || anchorId,
+        label: displayLabel,
         x: (r.left || 140) + (r.width || 120) / 2,
         y: (r.bottom || 140) + 12
       });
@@ -416,6 +597,9 @@ export function decorateDynamicAnchors({
       tb.append(
         grip,
         btn('Sửa', (e) => { e.stopPropagation(); onEditMediaBlock?.(anchorId, bid); }),
+        ...(typeof onPickSlotPosition === 'function'
+          ? [btn('Đặt vị trí', (e) => { e.stopPropagation(); onPickSlotPosition(anchorId, bid); })]
+          : []),
         btn('↑', (e) => {
           e.stopPropagation();
           if (idx <= 0) return;

@@ -1026,7 +1026,7 @@ export async function initP5(opts={}){
      const exData=exRes?.ok?await exRes.json().catch(()=>null):null;
      if(exData?.customToken)rpToken=String(exData.customToken);
      if(exData?.vaultKey){
-      try{window.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:String(exData.vaultKey),roleplay:true}}));}catch(_){}
+      try{document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:String(exData.vaultKey),roleplay:true,source:'roleplay'}}));}catch(_){}
      }
      try{sessionStorage.removeItem(ROLEPLAY_NONCE_KEY);}catch(_){}
     }catch(_){}
@@ -1053,7 +1053,7 @@ export async function initP5(opts={}){
     if(edgeRef?.ok){
      if(edgeRef.kind!=='personal')codeUnlocked=true;
      if(edgeRef.vaultKey){
-      document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:edgeRef.vaultKey,group:edgeRef.group||'general',getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
+      document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:edgeRef.vaultKey,group:edgeRef.group||'general',source:'edge_refresh',getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
      }
     }
    }
@@ -1376,9 +1376,9 @@ export async function initP5(opts={}){
    try{
     const tsInput=f.querySelector('input[name="cf-turnstile-response"]');
     const turnstileToken=tsInput?.value||'';
-    const res=await client.loginShortCodeEdge({code,turnstileToken});
+    const res=await client.loginShortCodeEdge({code,turnstileToken,remember});
     gateUserInteracting=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');
-    document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:res.vaultKey||'',group:res.group||'quick',getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
+    document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:res.vaultKey||'',group:res.group||'quick',source:'access_code',remember,getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
     state();
    }catch(err){
     if(tsWidgetId!==null&&typeof window.turnstile?.reset==='function'){try{window.turnstile.reset(tsWidgetId);}catch(_){}}
@@ -1388,11 +1388,11 @@ export async function initP5(opts={}){
   }
   if(upperCode===DEFAULT_PUBLIC_SIGNUP_CODE){
    gateUserInteracting=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');
-   document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'quick_code',code:upperCode}}));
+   document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'quick_code',source:'access_code',code:upperCode,remember}}));
    state();
    return;
   }
-  if(!/^[A-Za-z0-9_-]{24,160}$/.test(code)){say('tt-gate-status','Mã truy cập cần dài từ 24 đến 160 ký tự (trên tên miền ctv.timestravel.vn hỗ trợ mã ngắn như times160120).');return;}
+  if(!/^[A-Za-z0-9_-]{24,160}$/.test(code)){say('tt-gate-status','Mã truy cập không hợp lệ. Vui lòng kiểm tra lại mã do Times Travel cung cấp.');return;}
   say('tt-gate-status','Đang kiểm tra mã truy cập…');
   document.dispatchEvent(new CustomEvent('times-access-code',{detail:{code,remember,done:ok=>{
    if(ok){gateUserInteracting=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');state();}
@@ -1560,7 +1560,7 @@ export async function initP5(opts={}){
    if($('tt-gate-signup')&&email)set($('tt-gate-signup'),'email',email);
    showGateTab('signup',{preserveStatus:true});
    syncGate();
-   say('tt-gate-status','Vui lòng nhập Mã đăng ký (VD: TIMES160120), SĐT Việt Nam và xác thực OTP để đăng ký tài khoản CTV.');
+   say('tt-gate-status','Vui lòng nhập Họ tên, SĐT Việt Nam, Email và xác thực OTP để đăng ký tài khoản CTV.');
    set(f,'password','');
    return;
   }
@@ -1633,7 +1633,13 @@ export async function initP5(opts={}){
  const clearClientRequestId=(fpKey)=>{try{sessionStorage.removeItem(fpKey);}catch{}};
  const getSalesDirectoryList=()=>{
   const staff=context?.directory?.staff||DEFAULT_COMPANY_DIRECTORY.staff||[];
-  return getPortalStaffDirectoryV68(staff).filter(s=>s.portalGroupKey==='sales'&&s.email);
+  return getPortalStaffDirectoryV68(staff).filter(s=>
+   Boolean(s?.email)
+   &&s.active!==false
+   &&!s.departed
+   &&s.acceptingOrders!==false
+   &&(s.portalGroupKey==='sales'||s.acceptingOrders===true)
+  );
  };
  const syncContactSummaryUi=(form,contact)=>{
   const summaryCard=$('p5-contact-summary');
@@ -1659,12 +1665,14 @@ export async function initP5(opts={}){
   const assignedEmail=String(adminAccess.ctvAccount?.assignedSalesEmail||'').trim().toLowerCase();
   const assignedName=adminAccess.ctvAccount?.assignedSalesName||assignedEmail;
   const defaultLabel=assignedEmail
-   ?'Mặc định ('+(assignedName||assignedEmail)+')'
+   ?'Mặc định (Sales phụ trách: '+(assignedName||assignedEmail)+')'
    :'Mặc định (Chờ phân công)';
   const opts=[make('option',defaultLabel)];
   opts[0].value='';
   for(const s of getSalesDirectoryList()){
-   const opt=make('option',s.name+(s.role?' — '+s.role:''));
+   const branchLabel=String(s.branch||s.office||s.area||'').trim();
+   const label=s.name+(s.role?' — '+s.role:'')+(branchLabel?' ('+branchLabel+')':'');
+   const opt=make('option',label);
    opt.value=String(s.email).trim().toLowerCase();
    opts.push(opt);
   }
@@ -1715,7 +1723,7 @@ export async function initP5(opts={}){
     assignedEmail=overrideEmail;
     assignedName=hit?.name||overrideEmail;
     assignmentStatus='ASSIGNED';
-    salesOverrideMode='ONE_OFF_OVERRIDE';
+    salesOverrideMode=(ctvAssignedEmail&&overrideEmail===ctvAssignedEmail)?'ASSIGNED':'ONE_OFF_OVERRIDE';
    }else if(ctvAssignedEmail){
     assignedEmail=ctvAssignedEmail;
     assignedName=adminAccess.ctvAccount?.assignedSalesName||ctvAssignedEmail;
@@ -1756,7 +1764,7 @@ export async function initP5(opts={}){
    const targetMsg=assignmentStatus==='UNASSIGNED'
     ?'hàng chờ Chờ phân công'
     :assignedName+' ('+assignedEmail+')';
-   say('p5-send-status','Đã gửi yêu cầu '+codeLabel+' tới '+targetMsg+'.');
+   say('p5-send-status','Đã gửi yêu cầu '+codeLabel+' tới '+targetMsg+(salesOverrideMode==='ONE_OFF_OVERRIDE'?' (chỉ áp dụng cho yêu cầu này, giữ nguyên Sales phụ trách gốc).':'.'));
    $('p5-invite').hidden=Boolean(profile);
    return;
   }catch(error){
