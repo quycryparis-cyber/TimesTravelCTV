@@ -636,12 +636,28 @@ export function computeComboQuote(input = {}) {
   });
 
   // 5. GROUP PER-PERSON LINES (distinct unit prices in same group split into separate lines so count * unitPrice === lineTotal!)
+  const formatChildBucketAgeLabel = (ages = []) => {
+    const uniq = [...new Set(
+      (Array.isArray(ages) ? ages : [])
+        .map((a) => Number(a))
+        .filter((a) => Number.isFinite(a) && a >= 0)
+    )].sort((a, b) => a - b);
+    if (!uniq.length) return '';
+    if (uniq.length === 1) return `${uniq[0]} tuổi`;
+    const isContiguous = uniq.every((a, i) => i === 0 || a === uniq[i - 1] + 1);
+    if (isContiguous || uniq.length >= 4) {
+      return `${uniq[0]}–${uniq[uniq.length - 1]} tuổi`;
+    }
+    return `${uniq.join(', ')} tuổi`;
+  };
+
   const groupOrder = [
     { key: 'adult', baseLabel: 'Người lớn', adjustedLabel: 'Người lớn (điều chỉnh chẵn gói)' },
     { key: 'child', baseLabel: 'Trẻ em (2 - dưới 12 tuổi)', adjustedLabel: 'Trẻ em (điều chỉnh chẵn gói)' },
     { key: 'infant', baseLabel: 'Em bé (dưới 2 tuổi)', adjustedLabel: 'Em bé (dưới 2 tuổi)' }
   ];
 
+  let hasMultipleChildBuckets = false;
   const perPersonLines = [];
   for (const grp of groupOrder) {
     const members = pax.filter((p) => p.group === grp.key);
@@ -654,21 +670,34 @@ export function computeComboQuote(input = {}) {
           group: grp.key,
           unitPrice: m.finalUnitPrice,
           count: 0,
-          hasAdjusted: false
+          hasAdjusted: false,
+          ages: []
         });
       }
       const b = buckets.get(bucketKey);
       b.count += 1;
       if (m.hasPackageAdjustment) b.hasAdjusted = true;
+      if (grp.key === 'child' && m.age !== null && m.age !== undefined && m.age !== '' && Number.isFinite(Number(m.age))) {
+        b.ages.push(Number(m.age));
+      }
     }
     const sortedBuckets = Array.from(buckets.values()).sort((a, b) => a.unitPrice - b.unitPrice);
+    if (grp.key === 'child' && sortedBuckets.length > 1) {
+      hasMultipleChildBuckets = true;
+    }
     sortedBuckets.forEach((b, idx) => {
       const isFreeInfant = grp.key === 'infant' && b.unitPrice === 0;
       const useAdjLabel = sortedBuckets.length > 1 && idx > 0 && b.hasAdjusted;
+      const uniqueAges = [...new Set(b.ages)].sort((a, c) => a - c);
+      const ageLabel = (grp.key === 'child' && sortedBuckets.length > 1)
+        ? formatChildBucketAgeLabel(uniqueAges)
+        : '';
       perPersonLines.push({
         group: b.group,
         label: useAdjLabel ? grp.adjustedLabel : grp.baseLabel,
         count: b.count,
+        ages: grp.key === 'child' ? uniqueAges : [],
+        ageLabel,
         unitPrice: b.unitPrice,
         lineTotal: b.count * b.unitPrice,
         isFreeDisplay: isFreeInfant,
@@ -739,6 +768,7 @@ export function computeComboQuote(input = {}) {
       baseTotal,
       profitTotal
     },
+    hasMultipleChildBuckets,
     perPersonLines,
     grandTotal: (status === COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT || status === COMBO_QUOTE_STATUS.ROOM_PRICE_INCOMPLETE)
       ? null
@@ -755,6 +785,7 @@ export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
     group: l.group,
     label: l.label,
     count: l.count,
+    ageLabel: String(l.ageLabel || '').trim(),
     unitPrice: comboResult?.canFinalizeClientQuote ? l.unitPrice : null,
     lineTotal: comboResult?.canFinalizeClientQuote ? l.lineTotal : null,
     isFreeDisplay: Boolean(l.isFreeDisplay),
@@ -791,6 +822,7 @@ export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
     provisionalLabel: String(comboResult?.provisionalLabel || ''),
     counts: { ...(comboResult?.counts || { adults: 0, children: 0, infants: 0, totalPax: 0 }) },
     includedScope: serviceLabels,
+    hasMultipleChildBuckets: Boolean(comboResult?.hasMultipleChildBuckets),
     perPersonLines: safeLines,
     grandTotal: comboResult?.canFinalizeClientQuote ? comboResult.grandTotal : null,
     displayGrandTotal: (comboResult?.canFinalizeClientQuote && Number.isFinite(comboResult?.grandTotal))
@@ -806,31 +838,35 @@ export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
 }
 
 /**
- * Formats a single group line for the client-facing "Giá combo" block (Mục 10).
- * - Adult: "Người lớn: …đ/người"
- * - Child: "Trẻ em: …đ/trẻ"
- * - Infant: "Em bé: Miễn phí" (when exact 0đ) or "Em bé: …đ/bé"
+ * Formats a single group line for the client-facing "Giá combo" block (Mục 10.1).
+ * - Adult: "Người lớn: …đ/người" or "Người lớn (2): …đ/người"
+ * - Child: "Trẻ em: …đ/trẻ", "Trẻ em (2): …đ/trẻ", or "Trẻ em <ageLabel> [(count)]: …đ/trẻ" when ageLabel is present
+ * - Infant: "Em bé: Miễn phí" / "Em bé (2): Miễn phí" (when exact 0đ) or "Em bé [(count)]: …đ/bé"
  */
 export function formatComboGroupPriceLine(row) {
-  if (!row || Number(row.count || 0) <= 0) return '';
+  const count = Math.floor(Number(row?.count || 0));
+  if (!row || count <= 0) return '';
   const group = row.group || 'adult';
   const isAdjusted = /điều chỉnh chẵn gói/i.test(String(row.label || ''));
+  const ageLabel = group === 'child' ? String(row.ageLabel || '').trim() : '';
   let groupLabel = 'Người lớn';
   let unitSuffix = '/người';
   if (group === 'child') {
-    groupLabel = isAdjusted ? 'Trẻ em (điều chỉnh chẵn gói)' : 'Trẻ em';
+    const childBase = ageLabel ? `Trẻ em ${ageLabel}` : 'Trẻ em';
+    groupLabel = isAdjusted ? `${childBase} - điều chỉnh chẵn gói` : childBase;
     unitSuffix = '/trẻ';
   } else if (group === 'infant') {
     groupLabel = 'Em bé';
     unitSuffix = '/bé';
   } else if (isAdjusted) {
-    groupLabel = 'Người lớn (điều chỉnh chẵn gói)';
+    groupLabel = 'Người lớn - điều chỉnh chẵn gói';
   }
+  const fullLabel = count >= 2 ? `${groupLabel} (${count})` : groupLabel;
   if (row.isFreeDisplay || (group === 'infant' && row.unitPrice === 0)) {
-    return `${groupLabel}: Miễn phí`;
+    return `${fullLabel}: Miễn phí`;
   }
   const unitStr = String(row.displayUnitPrice || formatVndDisplay(row.unitPrice) || 'Đang cập nhật');
-  return `${groupLabel}: ${unitStr}${unitSuffix}`;
+  return `${fullLabel}: ${unitStr}${unitSuffix}`;
 }
 
 /**

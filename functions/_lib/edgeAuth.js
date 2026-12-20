@@ -27,6 +27,14 @@ export function deriveStaffCodeFromEmail(email) {
   const raw = String(email || '').trim();
   const atIdx = raw.indexOf('@');
   if (atIdx <= 0) return '';
+  const local = raw.slice(0, atIdx).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8);
+  return local.length >= 2 ? local : '';
+}
+
+export function deriveLegacyStaffCode7FromEmail(email) {
+  const raw = String(email || '').trim();
+  const atIdx = raw.indexOf('@');
+  if (atIdx <= 0) return '';
   const local = raw.slice(0, atIdx).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 7);
   return local.length >= 2 ? local : '';
 }
@@ -37,6 +45,137 @@ export function normalizeStaffCodeInput(raw) {
 
 export function isValidStaffCodeFormat(raw) {
   return /^[A-Z0-9_-]{2,32}$/.test(normalizeStaffCodeInput(raw));
+}
+
+const DEFAULT_REVOKED_STAFF_CODES_SET = Object.freeze(['DDOMICE', 'DDOMICEH']);
+
+function isValidStaffEmailBasic(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+}
+
+/**
+ * Resolves 8-character primary staff codes, legacy 7-character secondary aliases,
+ * emailVerified guard, and conflict detection (never auto-appends 1, 2 on collision).
+ */
+export function resolveStaffCodeAssignments(staffRecords = [], { revokedCodes = DEFAULT_REVOKED_STAFF_CODES_SET } = {}) {
+  const list = Array.isArray(staffRecords) ? staffRecords : [];
+  const revokedSet = new Set(
+    [...DEFAULT_REVOKED_STAFF_CODES_SET, ...(Array.isArray(revokedCodes) || revokedCodes instanceof Set ? revokedCodes : [])]
+      .map((c) => normalizeStaffCodeInput(c))
+      .filter(Boolean)
+  );
+
+  const prepared = list.map((rec) => {
+    const src = rec && typeof rec === 'object' ? rec : {};
+    const email = String(src.email || '').trim().toLowerCase();
+    const status = String(src.status || 'ACTIVE').trim().toUpperCase();
+    const isActive = src.active !== false && src.departed !== true && status !== 'REVOKED' && status !== 'INACTIVE';
+    const hasValidEmail = isValidStaffEmailBasic(email);
+    const emailVerified = src.emailVerified !== false;
+    const eligible = isActive && hasValidEmail && emailVerified;
+
+    const explicitOverride = normalizeStaffCodeInput(src.staffCodeOverride || src.staffCode || '');
+    const derived8 = eligible ? deriveStaffCodeFromEmail(email) : '';
+    const legacy7 = eligible ? deriveLegacyStaffCode7FromEmail(email) : '';
+    const candidatePrimary = eligible
+      ? (explicitOverride && isValidStaffCodeFormat(explicitOverride) ? explicitOverride : derived8)
+      : '';
+
+    const rawAliases = [];
+    if (Array.isArray(src.staffCodeAliases)) rawAliases.push(...src.staffCodeAliases);
+    if (Array.isArray(src.legacyStaffCodes)) rawAliases.push(...src.legacyStaffCodes);
+    if (legacy7 && legacy7 !== candidatePrimary) rawAliases.push(legacy7);
+
+    const candidateAliases = [];
+    const seenAlias = new Set();
+    for (const a of rawAliases) {
+      const norm = normalizeStaffCodeInput(a);
+      if (!norm || !isValidStaffCodeFormat(norm) || revokedSet.has(norm) || norm === candidatePrimary || seenAlias.has(norm)) continue;
+      seenAlias.add(norm);
+      candidateAliases.push(norm);
+    }
+
+    return {
+      src,
+      email,
+      isActive,
+      hasValidEmail,
+      emailVerified,
+      eligible,
+      derived8,
+      legacy7,
+      candidatePrimary,
+      candidateAliases
+    };
+  });
+
+  // Track primary code ownership by distinct email (same email duplicated in input does not self-conflict)
+  const primaryOwners = new Map();
+  for (const item of prepared) {
+    if (!item.eligible || !item.candidatePrimary || revokedSet.has(item.candidatePrimary)) continue;
+    if (!primaryOwners.has(item.candidatePrimary)) primaryOwners.set(item.candidatePrimary, new Set());
+    primaryOwners.get(item.candidatePrimary).add(item.email);
+  }
+
+  // Track candidate alias ownership across active non-conflicting records
+  const aliasOwners = new Map();
+  for (const item of prepared) {
+    if (!item.eligible || !item.candidatePrimary || revokedSet.has(item.candidatePrimary)) continue;
+    if ((primaryOwners.get(item.candidatePrimary)?.size || 0) > 1) continue;
+    for (const alias of item.candidateAliases) {
+      if (!aliasOwners.has(alias)) aliasOwners.set(alias, new Set());
+      aliasOwners.get(alias).add(item.email);
+    }
+  }
+
+  return prepared.map((item) => {
+    if (!item.eligible || !item.candidatePrimary || revokedSet.has(item.candidatePrimary)) {
+      return {
+        ...item.src,
+        email: item.email,
+        staffCode: '',
+        staffCodeConflict: false,
+        conflictCode: '',
+        legacyStaffCodes: [],
+        staffCodeAliases: []
+      };
+    }
+
+    const owners = primaryOwners.get(item.candidatePrimary);
+    if (owners && owners.size > 1) {
+      // Conflict across >= 2 distinct active staff emails: NEVER auto-assign (no 1, 2 suffix); flag for Admin
+      return {
+        ...item.src,
+        email: item.email,
+        staffCode: '',
+        staffCodeConflict: true,
+        conflictCode: item.candidatePrimary,
+        legacyStaffCodes: [],
+        staffCodeAliases: []
+      };
+    }
+
+    const safeLegacy = [];
+    for (const alias of item.candidateAliases) {
+      if (revokedSet.has(alias)) continue;
+      const pOwners = primaryOwners.get(alias);
+      if (pOwners && (pOwners.size > 1 || (pOwners.size === 1 && !pOwners.has(item.email)))) continue;
+      const aOwners = aliasOwners.get(alias);
+      if (aOwners && aOwners.size > 1) continue;
+      safeLegacy.push(alias);
+    }
+
+    const aliases = [item.candidatePrimary, ...safeLegacy];
+    return {
+      ...item.src,
+      email: item.email,
+      staffCode: item.candidatePrimary,
+      staffCodeConflict: false,
+      conflictCode: '',
+      legacyStaffCodes: safeLegacy,
+      staffCodeAliases: aliases
+    };
+  });
 }
 
 export function sanitizeSpreadsheetCell(raw, { maxLen = 240 } = {}) {

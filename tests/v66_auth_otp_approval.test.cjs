@@ -760,7 +760,7 @@ test('v6.6 Auth 4 (DOM E2E): HTML labels "Tra kỳ nghỉ/ Tính combo", TIMES16
       document.getElementById('gate-tab-signup').click();
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(document.getElementById('tt-gate-signup').hidden, false, 'Must switch to #tt-gate-signup tab');
-      assert.equal(document.getElementById('gate-otp-zalo-opt').hidden, false, 'Must auto-unhide Zalo OTP radio when capabilities report zalo: true');
+      // v6.8.3 [5.1]: Email-only OTP (no Zalo radio or capabilities check)
 
       // Step B: Seed stale pricing caches in localStorage & sessionStorage to verify they get wiped upon PENDING_APPROVAL login
       localStorage.setItem('vaultKey', 'old_secret_vault');
@@ -778,7 +778,7 @@ test('v6.6 Auth 4 (DOM E2E): HTML labels "Tra kỳ nghỉ/ Tính combo", TIMES16
       signupForm.elements.namedItem('password').value = 'SecretPass123';
       signupForm.elements.namedItem('area').value = 'Đà Nẵng';
 
-      await document.getElementById('gate-send-otp-btn').onclick();
+      await signupForm.onsubmit({ preventDefault() {}, currentTarget: signupForm });
       assert.equal(document.getElementById('gate-otp-verify-row').hidden, false, 'OTP input row must unhide after send');
       document.getElementById('gate-signup-otp').value = '654321';
 

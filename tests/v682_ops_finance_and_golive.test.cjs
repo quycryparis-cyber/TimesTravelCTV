@@ -325,7 +325,10 @@ test('v6.8.2 Hygiene & Isolation [7/7]: Zero Emoji, Zero CDN, Zero-KB CTV Isolat
   const swSrc = read('sw.js');
   assert.ok(!swSrc.includes('OpsXlsxBuilder') && !swSrc.includes('ops-finance.css') && !swSrc.includes('OpsFinanceDrawer'), 'sw.js must NEVER precache Phase 2 Ops assets');
   const ver = JSON.parse(read('version.json')).version;
-  assert.equal(ver, '6.8.2');
+  assert.match(ver, /^6\.8\.[2-9]\d*$|^6\.9\.|^7\./, `version.json must be >= 6.8.2 (got ${ver})`);
+  assert.ok(read('assets/pwa.js').includes(`APP_VERSION='${ver}'`), `assets/pwa.js APP_VERSION must match ${ver}`);
+  assert.ok(read('src/utils/lazyVendor.js').includes(`VENDOR_VER = '${ver}'`), `lazyVendor.js VENDOR_VER must match ${ver}`);
+  assert.ok(swSrc.includes(`timestravel-ctv-vendor-v${ver}`), `sw.js VENDOR_CACHE must match ${ver}`);
 });
 
 test('v6.8.2 Verifier Regression [8/8]: SSRF guard on lookup_mst, unlockHistory board contract, VAT decimal->pct & settings alias', async () => {

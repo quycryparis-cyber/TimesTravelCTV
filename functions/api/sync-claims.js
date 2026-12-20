@@ -9,6 +9,7 @@ import {
   ADMIN_PERMISSION_KEYS,
   SESSION_TTL_SEC,
   deriveStaffCodeFromEmail,
+  resolveStaffCodeAssignments,
   normalizeStaffCodeInput,
   getGoogleSaAccessToken,
   parseFirestoreDoc,
@@ -19,6 +20,7 @@ import {
 } from '../_lib/edgeAuth.js';
 
 const SUPER_ADMINS = new Set(['book.timestravel@gmail.com']);
+const REVOKED_STAFF_CODES_LOCAL = new Set(['DDOMICE', 'DDOMICEH']);
 const ROLEPLAY_CTV_UID = 'ctv_roleplay_admin';
 const ROLEPLAY_CTV_EMAIL = 'ctvadmin@timestravel.vn';
 
@@ -105,13 +107,50 @@ export async function onRequestPost(context) {
     || user.localId === ROLEPLAY_CTV_UID
     || email === ROLEPLAY_CTV_EMAIL
   );
-  const resolvedStaffCode = normalizeStaffCodeInput(
-    isSuper
-      ? deriveStaffCodeFromEmail(email)
-      : (activeAdmin
-        ? (adminRec?.staffCode || deriveStaffCodeFromEmail(email))
-        : (ctvDoc?.staffCode || ctvDoc?.referredBySalesCode || ''))
-  );
+  const isStaffEmailVerified = user.emailVerified !== false && adminRec?.emailVerified !== false;
+  let rawResolvedStaffCode = '';
+  if (isSuper) {
+    rawResolvedStaffCode = deriveStaffCodeFromEmail(email);
+  } else if (activeAdmin) {
+    if (isStaffEmailVerified && adminRec?.departed !== true && adminRec?.staffCodeConflict !== true) {
+      let conflictBlocked = false;
+      if (!adminRec?.staffCode) {
+        try {
+          const allAdmRes = await fetcher(
+            `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/portal_admins?pageSize=120`,
+            { headers: { Authorization: `Bearer ${saToken}` } }
+          );
+          if (allAdmRes.ok) {
+            const allAdmData = await allAdmRes.json().catch(() => null);
+            const allDocs = Array.isArray(allAdmData?.documents) ? allAdmData.documents : [];
+            const records = allDocs
+              .map((rawDoc) => {
+                const parsed = parseFirestoreDoc(rawDoc);
+                if (!parsed) return null;
+                const docEmail = String(parsed.email || String(rawDoc.name || '').split('/').pop() || '').trim().toLowerCase();
+                return { ...parsed, email: docEmail };
+              })
+              .filter(Boolean);
+            const resolved = resolveStaffCodeAssignments(records);
+            const selfRec = resolved.find((r) => r.email === email);
+            if (selfRec) {
+              conflictBlocked = Boolean(selfRec.staffCodeConflict);
+              rawResolvedStaffCode = conflictBlocked ? '' : String(selfRec.staffCode || '');
+            }
+          }
+        } catch {
+          // Fall back to direct derivation below if collection list is unavailable
+        }
+      }
+      if (!conflictBlocked && !rawResolvedStaffCode) {
+        rawResolvedStaffCode = adminRec?.staffCode || deriveStaffCodeFromEmail(email);
+      }
+    }
+  } else {
+    rawResolvedStaffCode = ctvDoc?.staffCode || ctvDoc?.referredBySalesCode || '';
+  }
+  const normalizedStaffCode = normalizeStaffCodeInput(rawResolvedStaffCode);
+  const resolvedStaffCode = REVOKED_STAFF_CODES_LOCAL.has(normalizedStaffCode) ? '' : normalizedStaffCode;
 
   const claims = {
     role: staffRole,

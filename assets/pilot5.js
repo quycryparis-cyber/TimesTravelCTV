@@ -703,7 +703,7 @@ export async function initP5(opts={}){
  const gateTabs=[...document.querySelectorAll('[data-gate-tab]')];
  const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code'),admin:$('tt-gate-admin')};
  let tsWidgetId=null, tsSignupWidgetId=null, tsScriptLoaded=false, cachedTurnstileSiteKey='';
- let otpCapabilitiesChecked=false, otpCooldownTimer=null;
+ let otpCooldownTimer=null;
  const resetSignupOtpState=()=>({email:'',phone:'',staffCode:'',channel:'email',challengeToken:'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false});
  let signupOtpState=resetSignupOtpState();
  const readSignupStaffCode=(f)=>String(text(f,'staffCode')||text(f,'inviteCode')||'').trim().toUpperCase();
@@ -713,28 +713,13 @@ export async function initP5(opts={}){
    email:String(cachedPendingProof.email||'').toLowerCase(),
    phone:String(cachedPendingProof.phone||''),
    staffCode:String(cachedPendingProof.staffCode||'').toUpperCase(),
-   channel:String(cachedPendingProof.otpChannel||'email'),
+   channel:'email',
    challengeToken:'',
    proofToken:String(cachedPendingProof.otpProofToken||''),
    fallbackToken:String(cachedPendingProof.fallbackToken||''),
    verified:Boolean(cachedPendingProof.otpVerified!==false),
    fallbackManual:Boolean(cachedPendingProof.otpFallbackManual)
   };
- }
-
- async function detectOtpCapabilities(){
-  if(otpCapabilitiesChecked)return;
-  otpCapabilitiesChecked=true;
-  const zaloOpt=$('gate-otp-zalo-opt');
-  if(!zaloOpt)return;
-  try{
-   const res=await getFetcher()('/api/ctv-otp?action=capabilities',{method:'GET',cache:'no-store'});
-   if(res&&res.ok){
-    const data=await res.json().catch(()=>null);
-    zaloOpt.hidden=!data?.zalo;
-    if(!data?.zalo&&$('gate-otp-ch-email'))$('gate-otp-ch-email').checked=true;
-   }
-  }catch(_){}
  }
 
  async function mountTurnstileIfNeeded(targetBoxId='tt-turnstile-box'){
@@ -783,7 +768,6 @@ export async function initP5(opts={}){
     if(publicField($('tt-gate-signup'),'staffCode'))set($('tt-gate-signup'),'staffCode',prefillInvite);
     else set($('tt-gate-signup'),'inviteCode',prefillInvite);
    }
-   detectOtpCapabilities();
    mountTurnstileIfNeeded('tt-signup-turnstile-box');
   }
  };
@@ -807,40 +791,59 @@ export async function initP5(opts={}){
  bindPwToggle('gate-signup-toggle-pw','gate-signup-password');
  bindPwToggle('gate-admin-toggle-pw','gate-admin-password');
 
+ const getOtpActionBtn=()=>$('gate-resend-otp-btn')||$('gate-send-otp-btn');
+
+ const clearSignupOtpFlow=({hideBox=true}={})=>{
+  if(otpCooldownTimer){clearInterval(otpCooldownTimer);otpCooldownTimer=null;}
+  signupOtpState=resetSignupOtpState();
+  savePendingRegProof(null);
+  if($('gate-signup-otp'))$('gate-signup-otp').value='';
+  const resendBtn=$('gate-resend-otp-btn');
+  if(resendBtn){resendBtn.disabled=false;resendBtn.textContent='Gửi lại mã';resendBtn.hidden=true;}
+  const legacySendBtn=$('gate-send-otp-btn');
+  if(legacySendBtn){legacySendBtn.disabled=false;legacySendBtn.textContent='Gửi mã OTP';}
+  if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
+  if(hideBox&&$('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=true;
+ };
+
  const startOtpCooldownUi=(sec=60)=>{
-  const btn=$('gate-send-otp-btn');
+  const btn=getOtpActionBtn();
   if(!btn)return;
   if(otpCooldownTimer){clearInterval(otpCooldownTimer);otpCooldownTimer=null;}
+  if(btn.id==='gate-resend-otp-btn')btn.hidden=false;
+  const idleLabel=btn.id==='gate-resend-otp-btn'?'Gửi lại mã':'Gửi lại mã OTP';
   let rem=Math.max(0,Math.ceil(Number(sec)||0));
-  if(rem<=0){btn.disabled=false;btn.textContent='Gửi mã OTP';return;}
+  if(rem<=0){btn.disabled=false;btn.textContent=idleLabel;return;}
   btn.disabled=true;
-  btn.textContent='Gửi lại OTP ('+rem+'s)';
+  btn.textContent='Gửi lại mã ('+rem+'s)';
   otpCooldownTimer=setInterval(()=>{
    rem--;
    if(rem<=0){
     clearInterval(otpCooldownTimer);otpCooldownTimer=null;
-    btn.disabled=false;btn.textContent='Gửi lại mã OTP';
+    btn.disabled=false;btn.textContent=idleLabel;
    }else{
-    btn.textContent='Gửi lại OTP ('+rem+'s)';
+    btn.textContent='Gửi lại mã ('+rem+'s)';
    }
   },1000);
   if(typeof otpCooldownTimer?.unref==='function')otpCooldownTimer.unref();
  };
 
- const readSelectedOtpChannel=()=>{
-  if($('gate-otp-ch-zalo')?.checked&&!$('gate-otp-zalo-opt')?.hidden)return 'zalo';
-  return 'email';
- };
-
  const invalidateOtpIfFieldsChanged=(normEmail,normPhone,cleanStaffCode)=>{
+  const hasOtpContext=Boolean(
+   signupOtpState.challengeToken
+   ||signupOtpState.verified
+   ||signupOtpState.fallbackManual
+   ||signupOtpState.email
+   ||signupOtpState.phone
+  );
+  if(!hasOtpContext)return;
   if(
-   (signupOtpState.email&&signupOtpState.email!==normEmail)
-   ||(signupOtpState.phone&&signupOtpState.phone!==normPhone)
-   ||(signupOtpState.staffCode&&signupOtpState.staffCode!==cleanStaffCode)
+   signupOtpState.email!==normEmail
+   ||signupOtpState.phone!==normPhone
+   ||signupOtpState.staffCode!==cleanStaffCode
   ){
-   signupOtpState=resetSignupOtpState();
-   savePendingRegProof(null);
-   if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
+   clearSignupOtpFlow({hideBox:true});
+   say('gate-otp-status','');
   }
  };
 
@@ -851,7 +854,7 @@ export async function initP5(opts={}){
   const fullName=text(f,'fullName');
   const normPhone=normalizeVnPhoneClient(text(f,'phone'));
   const normEmail=text(f,'email').toLowerCase();
-  const channel=readSelectedOtpChannel();
+  const channel='email';
   if(cleanStaffCode&&!/^[A-Z0-9_-]{2,32}$/.test(cleanStaffCode)){
    const msg='Mã nhân viên giới thiệu không đúng định dạng (2–32 ký tự chữ/số).';
    say('gate-otp-status',msg);say('tt-gate-status',msg);$('gate-signup-staff-code')?.focus();
@@ -870,9 +873,9 @@ export async function initP5(opts={}){
   set(f,'phone',normPhone);
   if(publicField(f,'staffCode'))set(f,'staffCode',cleanStaffCode);
   const tsToken=f.querySelector('input[name="cf-turnstile-response"]')?.value||document.querySelector('input[name="cf-turnstile-response"]')?.value||'';
-  const sendBtn=$('gate-send-otp-btn');
-  if(sendBtn)sendBtn.disabled=true;
-  say('gate-otp-status','Đang kiểm tra thông tin và gửi mã OTP 6 chữ số…');
+  const actionBtn=getOtpActionBtn();
+  if(actionBtn)actionBtn.disabled=true;
+  say('gate-otp-status','Đang kiểm tra thông tin và gửi mã xác minh 6 số tới email…');
   try{
    const res=await getFetcher()('/api/ctv-otp',{
     method:'POST',
@@ -885,34 +888,39 @@ export async function initP5(opts={}){
     const fbMsg='Hệ thống gửi mã tự động đang bận. Bạn có thể hoàn tất gửi hồ sơ để Quản trị viên đối chiếu SĐT/Zalo và duyệt mở quyền.';
     signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel,challengeToken:'',proofToken:'',fallbackToken:'static-fallback',verified:false,fallbackManual:true};
     if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
+    if($('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=true;
     if($('gate-signup-otp'))$('gate-signup-otp').value='';
     say('gate-otp-status',fbMsg);say('tt-gate-status',fbMsg);
-    if(sendBtn)sendBtn.disabled=false;
+    if(actionBtn)actionBtn.disabled=false;
     return {ok:true,deliveryStatus:'FALLBACK_MANUAL_VERIFY'};
    }
    const data=await res.json().catch(()=>null);
    if(!res.ok||!data?.ok){
-    const msg=data?.error==='INVALID_STAFF_CODE'
-     ?(data?.message||'Mã nhân viên giới thiệu không tồn tại hoặc nhân sự đã nghỉ việc. Vui lòng kiểm tra lại hoặc để trống.')
+    const msg=(data?.error==='INVALID_STAFF_CODE'||data?.error==='STAFF_CODE_CONFLICT')
+     ?(data?.message||'Mã nhân viên giới thiệu không tồn tại, đã nghỉ việc hoặc đang bị trùng. Vui lòng kiểm tra lại hoặc liên hệ Quản trị viên.')
      :(data?.message||'Không gửi được mã OTP. Vui lòng kiểm tra lại thông tin.');
     say('gate-otp-status',msg);say('tt-gate-status',msg);
     if(res.status===429&&data?.retryAfterSec)startOtpCooldownUi(Math.min(60,Number(data.retryAfterSec)));
-    else if(sendBtn)sendBtn.disabled=false;
+    else if(actionBtn)actionBtn.disabled=false;
     return {ok:false};
    }
    if(data.deliveryStatus==='FALLBACK_MANUAL_VERIFY'){
-    signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel:data.channel||channel,challengeToken:'',proofToken:'',fallbackToken:data.fallbackToken||'fallback',verified:false,fallbackManual:true};
+    signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel:'email',challengeToken:'',proofToken:'',fallbackToken:data.fallbackToken||'fallback',verified:false,fallbackManual:true};
     if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
+    if($('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=true;
     if($('gate-signup-otp'))$('gate-signup-otp').value='';
     say('gate-otp-status',data.message);
     say('tt-gate-status',data.message);
-    if(sendBtn)sendBtn.disabled=false;
+    if(actionBtn)actionBtn.disabled=false;
     return {ok:true,deliveryStatus:'FALLBACK_MANUAL_VERIFY'};
    }
-   signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel:data.channel||channel,challengeToken:data.otpChallengeToken||'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false};
+   signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel:'email',challengeToken:data.otpChallengeToken||'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false};
+   if($('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=false;
    if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=false;
-   say('gate-otp-status',data.message||'Đã gửi mã OTP 6 chữ số. Vui lòng nhập mã vào ô bên dưới.');
-   say('tt-gate-status','');
+   if($('gate-resend-otp-btn'))$('gate-resend-otp-btn').hidden=false;
+   const sentMsg='Đã gửi mã xác minh 6 số tới '+normEmail+'. Nhập mã rồi bấm Đăng ký tài khoản CTV.';
+   say('gate-otp-status',sentMsg);
+   say('tt-gate-status',sentMsg);
    startOtpCooldownUi(data.cooldownSec||60);
    $('gate-signup-otp')?.focus();
    return {ok:true,deliveryStatus:'SENT'};
@@ -920,9 +928,10 @@ export async function initP5(opts={}){
    const fbMsg='Hệ thống gửi mã tự động đang bận. Bạn có thể hoàn tất gửi hồ sơ để Quản trị viên đối chiếu SĐT/Zalo và duyệt mở quyền.';
    signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel,challengeToken:'',proofToken:'',fallbackToken:'net-fallback',verified:false,fallbackManual:true};
    if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
+   if($('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=true;
    if($('gate-signup-otp'))$('gate-signup-otp').value='';
    say('gate-otp-status',fbMsg);say('tt-gate-status',fbMsg);
-   if(sendBtn)sendBtn.disabled=false;
+   if(actionBtn)actionBtn.disabled=false;
    return {ok:true,deliveryStatus:'FALLBACK_MANUAL_VERIFY'};
   }
  };
@@ -942,7 +951,7 @@ export async function initP5(opts={}){
    return false;
   }
   if(!signupOtpState.challengeToken){
-   say('gate-otp-status','Vui lòng bấm Gửi mã OTP trước.');
+   say('gate-otp-status','Vui lòng bấm Đăng ký tài khoản CTV để nhận mã xác minh qua email trước.');
    return false;
   }
   const vBtn=$('gate-verify-otp-btn');
@@ -971,7 +980,7 @@ export async function initP5(opts={}){
     area,
     staffCode:cleanStaffCode,
     otpProofToken:signupOtpState.proofToken,
-    otpChannel:signupOtpState.channel||'email',
+    otpChannel:'email',
     otpVerified:true,
     otpFallbackManual:false,
     ts:Date.now()
@@ -987,8 +996,26 @@ export async function initP5(opts={}){
   }
  };
 
+ if($('gate-resend-otp-btn'))$('gate-resend-otp-btn').onclick=()=>requestSignupOtp();
  if($('gate-send-otp-btn'))$('gate-send-otp-btn').onclick=()=>requestSignupOtp();
  if($('gate-verify-otp-btn'))$('gate-verify-otp-btn').onclick=()=>verifySignupOtp();
+
+ const signupFormForListeners=$('tt-gate-signup');
+ if(signupFormForListeners){
+  const handleSignupFieldEdit=()=>{
+   const curEmail=text(signupFormForListeners,'email').toLowerCase();
+   const curPhone=normalizeVnPhoneClient(text(signupFormForListeners,'phone'));
+   const curStaffCode=readSignupStaffCode(signupFormForListeners);
+   invalidateOtpIfFieldsChanged(curEmail,curPhone,curStaffCode);
+  };
+  for(const fieldKey of ['email','phone','staffCode','inviteCode']){
+   const el=publicField(signupFormForListeners,fieldKey);
+   if(el&&typeof el.addEventListener==='function'){
+    el.addEventListener('input',handleSignupFieldEdit);
+    el.addEventListener('change',handleSignupFieldEdit);
+   }
+  }
+ }
 
  // Optimistic instant session unlock ONLY if NOT in roleplay tab AND valid APPROVED hint exists
  const hint=!inRoleplay?readSessionHint():null;
@@ -1124,8 +1151,7 @@ export async function initP5(opts={}){
  if($('p5-google-btn'))$('p5-google-btn').onclick=()=>handleGoogleSignIn({adminOnly:false,remember:$('p5-auth-remember')?.checked!==false,statusId:'p5-account-status'});
 
  const performFullLogout=async()=>{
-  if(otpCooldownTimer){clearInterval(otpCooldownTimer);otpCooldownTimer=null;}
-  if($('gate-send-otp-btn')){$('gate-send-otp-btn').disabled=false;$('gate-send-otp-btn').textContent='Gửi mã OTP';}
+  clearSignupOtpFlow({hideBox:true});
   const rp=isRoleplayTab();
   if(!rp){
    clearSessionHint();
@@ -1137,8 +1163,6 @@ export async function initP5(opts={}){
    }catch(_){}
    if($('tt-roleplay-banner'))$('tt-roleplay-banner').hidden=true;
   }
-  signupOtpState=resetSignupOtpState();
-  savePendingRegProof(null);
   try{await client.logout();}catch(_){}
   tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;
   lastAuthenticatedUid='';wasLastStateUnlocked=false;
@@ -1238,11 +1262,17 @@ export async function initP5(opts={}){
    if(signupOtpState.challengeToken&&/^\d{6}$/.test(otpDigits)){
     const okVerify=await verifySignupOtp();
     if(!okVerify)return;
+   }else if(signupOtpState.challengeToken){
+    if($('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=false;
+    if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=false;
+    const msg='Vui lòng nhập đủ 6 chữ số mã xác minh đã gửi tới '+normEmail+'.';
+    say('gate-otp-status',msg);say('tt-gate-status',msg);
+    $('gate-signup-otp')?.focus();
+    return;
    }else{
     const sent=await requestSignupOtp();
     if(!sent.ok)return;
     if(sent.deliveryStatus!=='FALLBACK_MANUAL_VERIFY'){
-     say('tt-gate-status','Đã gửi mã OTP 6 chữ số. Vui lòng nhập mã OTP vừa nhận rồi bấm Đăng ký tài khoản CTV.');
      return;
     }
    }
@@ -1282,8 +1312,8 @@ export async function initP5(opts={}){
       otpFallbackManual:Boolean(signupOtpState.fallbackManual)
      },tok);
     }catch(edgeErr){
-     if(edgeErr?.status===400||edgeErr?.code==='INVALID_STAFF_CODE'){
-      say('tt-gate-status',edgeErr?.data?.message||'Mã nhân viên giới thiệu không hợp lệ hoặc nhân sự đã nghỉ việc.');
+     if(edgeErr?.status===400||edgeErr?.code==='INVALID_STAFF_CODE'||edgeErr?.code==='STAFF_CODE_CONFLICT'){
+      say('tt-gate-status',edgeErr?.data?.message||'Mã nhân viên giới thiệu không hợp lệ, đã nghỉ việc hoặc đang bị trùng.');
       return;
      }
      if(edgeErr?.status===503||edgeErr?.status>=500){
@@ -1314,7 +1344,7 @@ export async function initP5(opts={}){
     if(regResult.vaultKey){
      document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:regResult.vaultKey,group:'personal',getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
     }
-    signupOtpState=resetSignupOtpState();
+    clearSignupOtpFlow({hideBox:true});
     gateUserInteracting=false;
     say('tt-gate-status','');
     state();
@@ -1354,8 +1384,7 @@ export async function initP5(opts={}){
    codeUnlocked=false;
    clearSessionHint();
    await purgeSensitivePricingCache({deleteCookie:!isRoleplayTab(),dispatchEvent:true,roleplaySafe:isRoleplayTab()});
-   savePendingRegProof(null);
-   signupOtpState=resetSignupOtpState();
+   clearSignupOtpFlow({hideBox:true});
    gateUserInteracting=false;
    say('tt-gate-status',PENDING_APPROVAL_MESSAGE);
    state();

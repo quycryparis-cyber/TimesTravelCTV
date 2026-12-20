@@ -174,6 +174,9 @@ function syncAdminNavButtons(){
  const showOpsBtns=canOpenOpsWorkspace();
  if($('tt-drawer-ops-quick-btn'))$('tt-drawer-ops-quick-btn').hidden=!showOpsBtns;
  if($('tt-drawer-ops-work-btn'))$('tt-drawer-ops-work-btn').hidden=!showOpsBtns;
+ if($('tt-drawer-ops-group'))$('tt-drawer-ops-group').hidden=!showOpsBtns;
+ if($('tt-drawer-ops-quick-mobile-btn'))$('tt-drawer-ops-quick-mobile-btn').hidden=!showOpsBtns;
+ if($('tt-drawer-ops-work-mobile-btn'))$('tt-drawer-ops-work-mobile-btn').hidden=!showOpsBtns;
  const admGrp=$('tt-drawer-admin-group');
  if(admGrp){
   const anyAdm=canWriteContent()||canCtvOrders()||canDeals()||canIncentives()||canLoyaltyAdmin()||canAccessAiMail()||fbUserState.isSuperAdmin||($('p5-workspace-open')&&!$('p5-workspace-open').hidden);
@@ -651,6 +654,20 @@ if($('tt-drawer-orders-btn'))$('tt-drawer-orders-btn').onclick=()=>{closeSideDra
 if($('tt-drawer-points-btn'))$('tt-drawer-points-btn').onclick=()=>{closeSideDrawer();openCtvHub('rewards');};
 if($('tt-drawer-ops-quick-btn'))$('tt-drawer-ops-quick-btn').onclick=()=>openLazyOpsWorkspace('quick-order');
 if($('tt-drawer-ops-work-btn'))$('tt-drawer-ops-work-btn').onclick=()=>openLazyOpsWorkspace('orders');
+if($('tt-drawer-ops-quick-mobile-btn'))$('tt-drawer-ops-quick-mobile-btn').onclick=()=>openLazyOpsWorkspace('quick-order');
+if($('tt-drawer-ops-work-mobile-btn'))$('tt-drawer-ops-work-mobile-btn').onclick=()=>openLazyOpsWorkspace('orders');
+function positionMobileNotiPop(){
+ const pop=$('tt-hdr-noti-pop');
+ const btn=$('tt-hdr-noti-btn');
+ if(!pop||!btn)return;
+ if(window.innerWidth<=768){
+  const rect=btn.getBoundingClientRect();
+  const topPx=Math.max(52,Math.min(window.innerHeight-160,Math.round(rect.bottom+8)));
+  pop.style.setProperty('--tt-noti-top',`${topPx}px`);
+ }else{
+  pop.style.removeProperty('--tt-noti-top');
+ }
+}
 if($('tt-hdr-noti-btn')&&$('tt-hdr-noti-pop')){
  $('tt-hdr-noti-btn').onclick=e=>{
   e.stopPropagation();
@@ -658,7 +675,12 @@ if($('tt-hdr-noti-btn')&&$('tt-hdr-noti-pop')){
   const nextOpen=pop.hidden;
   pop.hidden=!nextOpen;
   $('tt-hdr-noti-btn').setAttribute('aria-expanded',String(nextOpen));
+  if(nextOpen)positionMobileNotiPop();
  };
+ window.addEventListener('resize',()=>{
+  const pop=$('tt-hdr-noti-pop');
+  if(pop&&!pop.hidden)positionMobileNotiPop();
+ });
  document.addEventListener('click',e=>{
   const pop=$('tt-hdr-noti-pop');
   if(pop&&!pop.hidden&&!e.target?.closest?.('.tt-hdr-noti-wrap')){

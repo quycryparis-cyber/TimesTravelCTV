@@ -10,6 +10,8 @@
 import {
   DEFAULT_PUBLIC_SIGNUP_CODE,
   deriveStaffCodeFromEmail,
+  deriveLegacyStaffCode7FromEmail,
+  resolveStaffCodeAssignments,
   normalizeStaffCodeInput,
   isValidStaffCodeFormat,
   normalizeVnPhone,
@@ -26,23 +28,23 @@ import {
   jsonResponse
 } from '../_lib/edgeAuth.js';
 
-export const REVOKED_STAFF_CODES = new Set(['DDOMICE']);
+export const REVOKED_STAFF_CODES = new Set(['DDOMICE', 'DDOMICEH']);
 
 const DEPARTED_STAFF_EMAILS = new Set(['ddomicehn@timestravel.vn']);
 
 export const DEFAULT_ACTIVE_STAFF_CODES = Object.freeze({
-  BOOKTIM: Object.freeze({ code: 'BOOKTIM', email: 'book.timestravel@gmail.com', name: 'Mai Khánh Linh', role: 'Founder & DOS' }),
+  BOOKTIME: Object.freeze({ code: 'BOOKTIME', legacyCode: 'BOOKTIM', email: 'book.timestravel@gmail.com', name: 'Mai Khánh Linh', role: 'Founder & DOS' }),
   FOUNDER: Object.freeze({ code: 'FOUNDER', email: 'founder@timestravel.vn', name: 'Mai Khánh Linh', role: 'Founder & DOS' }),
   CEO: Object.freeze({ code: 'CEO', email: 'ceo@timestravel.vn', name: 'Phạm Quang Huy', role: 'CEO' }),
   SMPT: Object.freeze({ code: 'SMPT', email: 'smpt@timestravel.vn', name: 'Kiều Phương Thảo', role: 'Sales Manager' }),
   SALES06: Object.freeze({ code: 'SALES06', email: 'sales06@timestravel.vn', name: 'Phùng Đức Toàn', role: 'Sales Executive' }),
-  DIEUHAN: Object.freeze({ code: 'DIEUHAN', email: 'dieuhanh.timestravel@gmail.com', name: 'Nguyễn Thị Lan Anh', role: 'Accountant' }),
-  TIMESTR: Object.freeze({ code: 'TIMESTR', email: 'timestravelvietnam@gmail.com', name: 'Đỗ Thị Bích Thơm', role: 'Accountant' }),
+  DIEUHANH: Object.freeze({ code: 'DIEUHANH', legacyCode: 'DIEUHAN', email: 'dieuhanh.timestravel@gmail.com', name: 'Nguyễn Thị Lan Anh', role: 'Accountant' }),
+  TIMESTRA: Object.freeze({ code: 'TIMESTRA', legacyCode: 'TIMESTR', email: 'timestravelvietnam@gmail.com', name: 'Đỗ Thị Bích Thơm', role: 'Accountant' }),
   ADOS: Object.freeze({ code: 'ADOS', email: 'ados@timestravel.vn', name: 'Nguyễn Thị Phương Linh', role: 'AGM' }),
   SALES08: Object.freeze({ code: 'SALES08', email: 'sales08@timestravel.vn', name: 'Nguyễn Thị Hồng Hoa (Ngọc Hoa)', role: 'Sales Executive & Ticketing' }),
   OP: Object.freeze({ code: 'OP', email: 'op@timestravel.vn', name: 'Nguyễn Thị Ngọc Bích', role: 'OP' }),
   SALES17: Object.freeze({ code: 'SALES17', email: 'sales17@timestravel.vn', name: 'Đỗ Khánh Huyền', role: 'Sales Executive' }),
-  TOUROPE: Object.freeze({ code: 'TOUROPE', email: 'touroperators@timestravel.vn', name: 'Lê Ngọc Trúc Quỳnh', role: 'Tour Operator' }),
+  TOUROPER: Object.freeze({ code: 'TOUROPER', legacyCode: 'TOUROPE', email: 'touroperators@timestravel.vn', name: 'Lê Ngọc Trúc Quỳnh', role: 'Tour Operator' }),
   SALES10: Object.freeze({ code: 'SALES10', email: 'sales10@timestravel.vn', name: 'Nguyễn Minh Thắng', role: 'Sales Executive' }),
   SMDN: Object.freeze({ code: 'SMDN', email: 'smdn@timestravel.vn', name: 'Nguyễn Thị Kiều Giang', role: 'Sales Manager' }),
   SALES12: Object.freeze({ code: 'SALES12', email: 'sales12@timestravel.vn', name: 'Nguyễn Thị Lệ Trinh', role: 'Sales Executive' }),
@@ -50,7 +52,15 @@ export const DEFAULT_ACTIVE_STAFF_CODES = Object.freeze({
   SALES23: Object.freeze({ code: 'SALES23', email: 'sales23@timestravel.vn', name: 'Vũ Thị Minh Anh', role: 'Sales Executive' }),
   CEOHN: Object.freeze({ code: 'CEOHN', email: 'ceohn@timestravel.vn', name: 'Bùi Thị Thúy Chinh', role: 'Director of Sales' }),
   SMHN: Object.freeze({ code: 'SMHN', email: 'smhn@timestravel.vn', name: 'Hoa Hồng Trang', role: 'Sales Manager' }),
-  SALES1T: Object.freeze({ code: 'SALES1T', email: 'sales1timestravelhn@gmail.com', name: 'Nguyễn Ngọc Linh', role: 'Sales Executive' })
+  SALES1TI: Object.freeze({ code: 'SALES1TI', legacyCode: 'SALES1T', email: 'sales1timestravelhn@gmail.com', name: 'Nguyễn Ngọc Linh', role: 'Sales Executive' })
+});
+
+export const LEGACY_STAFF_CODE_ALIASES = Object.freeze({
+  BOOKTIM: 'BOOKTIME',
+  DIEUHAN: 'DIEUHANH',
+  TIMESTR: 'TIMESTRA',
+  TOUROPE: 'TOUROPER',
+  SALES1T: 'SALES1TI'
 });
 
 const DEFAULT_CONFIG_GAS_URL = 'https://script.google.com/macros/s/AKfycbwzbNY_dWIADXQhgiltgGljh3fHMJCKL8FoJ0_XiM3FFnKwA0PBHElRF5Xe7n46ei0/exec';
@@ -239,53 +249,186 @@ export async function lookupStaffCodeEdge(rawCode, env, fetcher = fetch, { allow
               message: 'Mã nhân viên này đã ngừng hoạt động hoặc nhân sự đã nghỉ việc.'
             };
           }
+          if (doc.emailVerified === false) {
+            return {
+              valid: false,
+              status: 400,
+              error: 'INVALID_STAFF_CODE',
+              reason: 'EMAIL_NOT_VERIFIED',
+              message: 'Email nhân sự chưa được xác minh nên mã nhân viên chưa có hiệu lực.'
+            };
+          }
+          const canonicalCode = normalizeStaffCodeInput(
+            doc.canonicalCode || doc.primaryCode || LEGACY_STAFF_CODE_ALIASES[code] || doc.code || code
+          ) || code;
+          const rawLegacy = normalizeStaffCodeInput(
+            doc.legacyCode || (canonicalCode !== code ? code : deriveLegacyStaffCode7FromEmail(docEmail))
+          );
+          const legacyCode = rawLegacy && rawLegacy !== canonicalCode ? rawLegacy : '';
+          const isLegacyAlias = canonicalCode !== code;
           return {
             valid: true,
-            code,
+            code: canonicalCode,
+            matchedCode: code,
+            isLegacyAlias,
             kind: 'STAFF_CODE',
             staff: {
-              code,
+              code: canonicalCode,
+              legacyCode,
               email: docEmail,
-              name: String(doc.name || doc.staffName || docEmail || code).trim(),
+              name: String(doc.name || doc.staffName || docEmail || canonicalCode).trim(),
               role: String(doc.role || doc.staffRole || 'sales').trim()
             }
           };
         }
       }
 
-      // 2. Lookup in portal_admins collection (matching explicit staffCode or derived 7-char email code)
+      // 2. Lookup in portal_admins collection (matching explicit staffCode, derived 8-char, legacy 7-char, or aliases)
       const admRes = await fetcher(`${fsBase}/portal_admins?pageSize=120`, {
         headers: { Authorization: `Bearer ${saToken}` }
       });
       if (admRes.ok) {
         const admData = await admRes.json().catch(() => null);
         const docs = Array.isArray(admData?.documents) ? admData.documents : [];
+        const parsedAdmins = [];
         for (const rawDoc of docs) {
           const doc = parseFirestoreDoc(rawDoc);
           if (!doc) continue;
           const docEmail = String(doc.email || String(rawDoc.name || '').split('/').pop() || '').trim().toLowerCase();
+          parsedAdmins.push({ ...doc, email: docEmail });
+        }
+
+        const resolvedList = resolveStaffCodeAssignments(parsedAdmins, { revokedCodes: REVOKED_STAFF_CODES });
+        const resolvedByEmail = new Map();
+        for (const r of resolvedList) {
+          if (r.email) resolvedByEmail.set(r.email, r);
+        }
+
+        const activeMatchesByEmail = new Map();
+        const departedMatches = [];
+        const unverifiedMatches = [];
+
+        for (const doc of parsedAdmins) {
+          const docEmail = doc.email;
+          if (!docEmail) continue;
+          const isInactiveOrDeparted = doc.active === false || doc.departed === true || DEPARTED_STAFF_EMAILS.has(docEmail);
+          const isVerified = doc.emailVerified !== false;
           const explicitCode = normalizeStaffCodeInput(doc.staffCode || '');
-          const derivedCode = deriveStaffCodeFromEmail(docEmail);
-          if (explicitCode !== code && derivedCode !== code) continue;
-          if (doc.active === false || doc.departed === true || DEPARTED_STAFF_EMAILS.has(docEmail)) {
+          const rawDerived8 = deriveStaffCodeFromEmail(docEmail);
+          const rawLegacy7 = deriveLegacyStaffCode7FromEmail(docEmail);
+          const derived8 = isVerified ? rawDerived8 : '';
+          const legacy7 = isVerified ? rawLegacy7 : '';
+          const aliasSet = new Set();
+          if (Array.isArray(doc.staffCodeAliases)) {
+            for (const a of doc.staffCodeAliases) {
+              const norm = normalizeStaffCodeInput(a);
+              if (norm) aliasSet.add(norm);
+            }
+          }
+          if (Array.isArray(doc.legacyStaffCodes)) {
+            for (const a of doc.legacyStaffCodes) {
+              const norm = normalizeStaffCodeInput(a);
+              if (norm) aliasSet.add(norm);
+            }
+          }
+          const explicitCanonical = explicitCode && LEGACY_STAFF_CODE_ALIASES[explicitCode] === rawDerived8
+            ? rawDerived8
+            : explicitCode;
+
+          if (isInactiveOrDeparted) {
+            if (explicitCode === code || rawDerived8 === code || rawLegacy7 === code || aliasSet.has(code)) {
+              departedMatches.push(doc);
+            }
+            continue;
+          }
+
+          if (!isVerified) {
+            if (explicitCode === code || rawDerived8 === code || rawLegacy7 === code || aliasSet.has(code)) {
+              unverifiedMatches.push(doc);
+            }
+            continue;
+          }
+
+          const matchesActive = (
+            explicitCode === code
+            || explicitCanonical === code
+            || derived8 === code
+            || legacy7 === code
+            || aliasSet.has(code)
+          );
+          if (matchesActive) {
+            activeMatchesByEmail.set(docEmail, {
+              doc,
+              email: docEmail,
+              explicitCode,
+              explicitCanonical,
+              derived8,
+              legacy7,
+              aliasSet
+            });
+          }
+        }
+
+        if (activeMatchesByEmail.size > 1) {
+          return {
+            valid: false,
+            status: 400,
+            error: 'STAFF_CODE_CONFLICT',
+            reason: 'DUPLICATE_STAFF_CODE',
+            message: 'Mã nhân viên bị trùng, vui lòng liên hệ Quản trị viên xử lý.'
+          };
+        }
+
+        if (activeMatchesByEmail.size === 1) {
+          const [matchedEmail, match] = [...activeMatchesByEmail.entries()][0];
+          const resolvedRec = resolvedByEmail.get(matchedEmail);
+          if (resolvedRec?.staffCodeConflict && (!match.explicitCode || match.explicitCode === resolvedRec.conflictCode)) {
             return {
               valid: false,
               status: 400,
-              error: 'INVALID_STAFF_CODE',
-              reason: 'STAFF_DEPARTED',
-              message: 'Mã nhân viên này đã ngừng hoạt động hoặc nhân sự đã nghỉ việc.'
+              error: 'STAFF_CODE_CONFLICT',
+              reason: 'DUPLICATE_STAFF_CODE',
+              message: 'Mã nhân viên bị trùng, vui lòng liên hệ Quản trị viên xử lý.'
             };
           }
+          const canonicalCode = match.explicitCanonical || resolvedRec?.staffCode || match.derived8 || code;
+          const rawLegacy = match.legacy7 && match.legacy7 !== canonicalCode
+            ? match.legacy7
+            : (canonicalCode !== code ? code : '');
+          const isLegacyAlias = canonicalCode !== code;
           return {
             valid: true,
-            code,
+            code: canonicalCode,
+            matchedCode: code,
+            isLegacyAlias,
             kind: 'STAFF_CODE',
             staff: {
-              code,
-              email: docEmail,
-              name: String(doc.name || docEmail || code).trim(),
-              role: String(doc.staffRole || doc.role || 'sales').trim()
+              code: canonicalCode,
+              legacyCode: rawLegacy,
+              email: matchedEmail,
+              name: String(match.doc.name || matchedEmail || canonicalCode).trim(),
+              role: String(match.doc.staffRole || match.doc.role || 'sales').trim()
             }
+          };
+        }
+
+        if (departedMatches.length > 0) {
+          return {
+            valid: false,
+            status: 400,
+            error: 'INVALID_STAFF_CODE',
+            reason: 'STAFF_DEPARTED',
+            message: 'Mã nhân viên này đã ngừng hoạt động hoặc nhân sự đã nghỉ việc.'
+          };
+        }
+
+        if (unverifiedMatches.length > 0) {
+          return {
+            valid: false,
+            status: 400,
+            error: 'INVALID_STAFF_CODE',
+            reason: 'EMAIL_NOT_VERIFIED',
+            message: 'Email nhân sự chưa được xác minh nên mã nhân viên chưa có hiệu lực.'
           };
         }
       }
@@ -348,14 +491,41 @@ export async function lookupStaffCodeEdge(rawCode, env, fetcher = fetch, { allow
     }
   }
 
-  // 4. Fallback built-in active staff directory (excludes departed DDOMICE/Đặng Thị Xuân)
+  // 4. Fallback built-in active staff directory (excludes departed DDOMICE/DDOMICEH) + legacy 7-char aliases
   const fallbackStaff = DEFAULT_ACTIVE_STAFF_CODES[code];
   if (fallbackStaff) {
     return {
       valid: true,
       code: fallbackStaff.code,
+      matchedCode: code,
+      isLegacyAlias: false,
       kind: 'STAFF_CODE',
-      staff: { ...fallbackStaff }
+      staff: {
+        code: fallbackStaff.code,
+        legacyCode: fallbackStaff.legacyCode || '',
+        email: fallbackStaff.email,
+        name: fallbackStaff.name,
+        role: fallbackStaff.role
+      }
+    };
+  }
+
+  const aliasedCanonicalKey = LEGACY_STAFF_CODE_ALIASES[code];
+  const aliasedStaff = aliasedCanonicalKey ? DEFAULT_ACTIVE_STAFF_CODES[aliasedCanonicalKey] : null;
+  if (aliasedStaff) {
+    return {
+      valid: true,
+      code: aliasedStaff.code,
+      matchedCode: code,
+      isLegacyAlias: true,
+      kind: 'STAFF_CODE',
+      staff: {
+        code: aliasedStaff.code,
+        legacyCode: code,
+        email: aliasedStaff.email,
+        name: aliasedStaff.name,
+        role: aliasedStaff.role
+      }
     };
   }
 

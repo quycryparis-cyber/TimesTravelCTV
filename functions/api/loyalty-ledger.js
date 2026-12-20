@@ -27,8 +27,20 @@ import {
 } from '../_lib/edgeAuth.js';
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+export const DEFAULT_FOUNDER_STAFF_CODE = 'BOOKTIME';
+export const FOUNDER_STAFF_CODE_ALIASES = Object.freeze(['BOOKTIME', 'BOOKTIM', 'FOUNDER']);
 export const ROLEPLAY_CTV_UID = 'ctv_roleplay_admin';
 export const ROLEPLAY_CTV_EMAIL = 'ctvadmin@timestravel.vn';
+
+export function isFounderStaffCode(code) {
+  return FOUNDER_STAFF_CODE_ALIASES.includes(String(code || '').trim().toUpperCase());
+}
+
+export function normalizeFounderStaffCode(code) {
+  const norm = String(code || '').trim().toUpperCase();
+  if (norm === 'BOOKTIM') return DEFAULT_FOUNDER_STAFF_CODE;
+  return norm;
+}
 
 export const DEFAULT_LOYALTY_CONFIG = Object.freeze({
   pointsPerRoomNight: 1,
@@ -492,7 +504,7 @@ export async function onRequestPost(context) {
       ctvApproved: true,
       approvalStatus: 'APPROVED',
       isTestCtvAdmin: true,
-      staffCode: 'BOOKTIM',
+      staffCode: DEFAULT_FOUNDER_STAFF_CODE,
       email: ROLEPLAY_CTV_EMAIL
     };
     const customToken = await mintFirebaseCustomToken(env, ROLEPLAY_CTV_UID, roleplayClaims);
@@ -1616,7 +1628,7 @@ export async function onRequestPost(context) {
       ctvApproved: true,
       approvalStatus: 'APPROVED',
       isTestCtvAdmin: true,
-      staffCode: 'BOOKTIM',
+      staffCode: DEFAULT_FOUNDER_STAFF_CODE,
       email: ROLEPLAY_CTV_EMAIL
     };
 
@@ -1663,13 +1675,13 @@ export async function onRequestPost(context) {
         email: ROLEPLAY_CTV_EMAIL,
         fullName: 'CTVAdmin (Chế độ Kiểm thử)',
         phone: '0969024222',
-        staffCode: 'BOOKTIM',
+        staffCode: DEFAULT_FOUNDER_STAFF_CODE,
         approvalStatus: 'APPROVED',
         ctvApproved: true,
-        referredBySalesCode: 'BOOKTIM',
+        referredBySalesCode: DEFAULT_FOUNDER_STAFF_CODE,
         referredBySalesEmail: SUPER_ADMIN_EMAIL,
         referredBySalesName: 'Mai Khánh Linh',
-        assignedSalesCode: 'BOOKTIM',
+        assignedSalesCode: DEFAULT_FOUNDER_STAFF_CODE,
         assignedSalesEmail: SUPER_ADMIN_EMAIL,
         assignedSalesName: 'Mai Khánh Linh',
         isTestCtvAdmin: true,
@@ -1734,7 +1746,7 @@ export async function onRequestPost(context) {
         uid: ROLEPLAY_CTV_UID,
         email: ROLEPLAY_CTV_EMAIL,
         isTestCtvAdmin: true,
-        staffCode: 'BOOKTIM',
+        staffCode: DEFAULT_FOUNDER_STAFF_CODE,
         customToken,
         rpNonce,
         ...(env.CTV_VAULT_KEY ? { vaultKey: env.CTV_VAULT_KEY } : {})

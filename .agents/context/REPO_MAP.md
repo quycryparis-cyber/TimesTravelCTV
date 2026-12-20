@@ -62,6 +62,12 @@
   - `functions/_lib/opsFinanceSchema.js`: `VOUCHER_TYPES`, `ACCOUNTING_IMPACTS`, `REVERSAL_MODES`, `UNRESOLVED_LOYALTY_STATES`, `computeThreeFinancialMetrics` (3 chỉ số tách bạch), `computeCommissionForOrder`, `aggregateHotelRoomNightsByMonth`, `evaluateGoLive7Gates`, `sanitizeExcelCellValue`.
   - `src/utils/OpsXlsxBuilder.js`: `buildOpsWorkbookXlsx`, `filterColumnsByRole`, `sanitizeXlsxFormulaString`, `triggerXlsxDownload` (Lazy-only ZIP `STORE` + `inlineStr` + OWASP + XML control-char strip, 0 CDN).
   - `src/utils/OpsClient.js`: mở rộng đầy đủ API Đợt 2 (`/api/ops-vouchers`, `/api/ops-reconcile`, `/api/ops-invoices`, `/api/ops-commissions`, `/api/ops-reports`, Go-Live 7 cổng).
+- **Hợp đồng `v6.8.3`:**
+  - `functions/_lib/edgeAuth.js`: `deriveStaffCodeFromEmail` (8 ký tự đầu trước `@`), `deriveLegacyStaffCode7FromEmail` (mã phụ 7 ký tự), `resolveStaffCodeAssignments` (chống tự gán khi trùng mã, chỉ cấp khi email đã xác minh).
+  - `functions/api/ctv-otp.js`: `REVOKED_STAFF_CODES` (`DDOMICE` + `DDOMICEH`), `DEFAULT_ACTIVE_STAFF_CODES` (8 ký tự) + `LEGACY_STAFF_CODE_ALIASES` (7 ký tự), `lookupStaffCodeEdge` trả `400 STAFF_CODE_CONFLICT` khi trùng mã.
+  - `index.html`, `catalog.html`, `assets/pilot5.js`: tinh gọn OTP đăng ký CTV (Phương án A — bỏ chọn Email/Zalo & nút Gửi mã riêng, bấm Đăng ký tự gửi mã 6 số tới email và chỉ hiện ô nhập mã).
+  - `index.html`, `assets/prompt4.css`, `assets/prompt4.js`: tách nhóm Mobile ngang cấp `#tt-drawer-ops-group` (`Tạo đơn nhanh` → `Khu làm việc`, giữ nguyên Desktop); sửa khung Thông báo Mobile (`.tt-hdr-noti-pop` cố định full-width lề 12px + `positionMobileNotiPop()`).
+  - `src/ComboEngine.js`, `src/views/ComboQuoteView.js`, `src/views/QuotePdfBuilder.js`: dùng chung `formatComboGroupPriceLine` (ghi số lượng `(N)` khi `>= 2`, chỉ tách trẻ em theo tuổi khi nhiều mức giá, đồng bộ Web/Copy/PDF).
 
 ## 5. Lệnh Kiểm thử & Phát hành Chuẩn
 - **Tải & kiểm định 32 font WOFF2:** `node scripts/fetch_vn_fonts_vendor.mjs`

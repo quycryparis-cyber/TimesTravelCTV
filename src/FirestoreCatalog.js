@@ -209,7 +209,15 @@ function normStaffNameKey(raw) {
     .trim();
 }
 
-function derivePortalStaffCode(email) {
+export function derivePortalStaffCode(email) {
+  const raw = String(email || '').trim();
+  const atIdx = raw.indexOf('@');
+  if (atIdx <= 0) return '';
+  const local = raw.slice(0, atIdx).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8);
+  return local.length >= 2 ? local : '';
+}
+
+export function derivePortalLegacyStaffCode7(email) {
   const raw = String(email || '').trim();
   const atIdx = raw.indexOf('@');
   if (atIdx <= 0) return '';
@@ -219,7 +227,7 @@ function derivePortalStaffCode(email) {
 
 const PORTAL_STAFF_BLUEPRINT_V68 = [
   // 1. Founder
-  { match: /mai\s+khanh\s+linh/, groupKey: 'founder', groupRank: 1, subGroup: 'founder', subRank: 1, order: 1, staffCodeOverride: 'BOOKTIM', staffCodeAliases: ['BOOKTIM', 'FOUNDER'] },
+  { match: /mai\s+khanh\s+linh/, groupKey: 'founder', groupRank: 1, subGroup: 'founder', subRank: 1, order: 1, staffCodeOverride: 'BOOKTIME', staffCodeAliases: ['BOOKTIME', 'BOOKTIM', 'FOUNDER'] },
   // 2. Sales — QL Sales
   { match: /kieu\s+phuong\s+thao/, groupKey: 'sales', groupRank: 2, subGroup: 'ql_sales', subRank: 1, order: 1 },
   { match: /nguyen\s+thi\s+kieu\s+giang/, groupKey: 'sales', groupRank: 2, subGroup: 'ql_sales', subRank: 1, order: 2 },
@@ -251,8 +259,10 @@ const PORTAL_STAFF_BLUEPRINT_V68 = [
 ];
 
 const DEPARTED_STAFF_MATCHERS_V68 = [
-  { match: /dang\s+thi\s+xuan/, emailMatch: /ddomicehn@timestravel\.vn/i, revokedStaffCode: 'DDOMICE' }
+  { match: /dang\s+thi\s+xuan/, emailMatch: /ddomicehn@timestravel\.vn/i, revokedStaffCode: 'DDOMICEH', revokedStaffCodes: ['DDOMICEH', 'DDOMICE'] }
 ];
+
+const PORTAL_REVOKED_STAFF_CODES = new Set(['DDOMICE', 'DDOMICEH']);
 
 const REQUIRED_SALES_ADDITIONS_V68 = [
   { name: 'Ngô Thị Minh', role: 'Sales Executive', phone: '', zaloPhone: '', email: '', facebook: '', staffCode: '' },
@@ -314,9 +324,12 @@ export function getPortalStaffDirectoryV68(rawList = null, { includeDeparted = f
     const groupMeta = PORTAL_STAFF_GROUPS_V68.find((g) => g.key === bp.groupKey) || PORTAL_STAFF_GROUPS_V68[5];
 
     const emailClean = String(raw.email || '').trim().toLowerCase();
-    const derivedCode = isDeparted
-      ? ''
-      : (bp.staffCodeOverride || (emailClean ? derivePortalStaffCode(emailClean) : ''));
+    const explicitOverride = String(bp.staffCodeOverride || raw.staffCodeOverride || raw.staffCode || '').trim().toUpperCase();
+    const rawAliases = [
+      ...(Array.isArray(bp.staffCodeAliases) ? bp.staffCodeAliases : []),
+      ...(Array.isArray(raw.staffCodeAliases) ? raw.staffCodeAliases : []),
+      ...(Array.isArray(raw.legacyStaffCodes) ? raw.legacyStaffCodes : [])
+    ];
 
     const existing = byKey.get(dedupeKey);
     if (existing) {
@@ -324,15 +337,21 @@ export function getPortalStaffDirectoryV68(rawList = null, { includeDeparted = f
       if (!existing.zaloPhone && raw.zaloPhone) existing.zaloPhone = String(raw.zaloPhone).trim();
       if (!existing.email && emailClean) {
         existing.email = emailClean;
-        if (!existing.departed && !existing.staffCode) {
-          existing.staffCode = bp.staffCodeOverride || derivePortalStaffCode(emailClean);
-        }
       }
+      if (raw.emailVerified === false) existing.emailVerified = false;
+      else if (raw.emailVerified === true && existing.emailVerified === undefined) existing.emailVerified = true;
+      if (!existing._explicitOverride && explicitOverride) existing._explicitOverride = explicitOverride;
+      if (rawAliases.length) existing._rawAliases.push(...rawAliases);
       if (!existing.facebook && raw.facebook) existing.facebook = String(raw.facebook).trim();
       if (isDeparted) {
         existing.departed = true;
         existing.active = false;
         existing.staffCode = '';
+        if (depRule?.revokedStaffCode) {
+          existing.revokedStaffCode = depRule.revokedStaffCode;
+          existing.revokedStaffCodes = [...(depRule.revokedStaffCodes || [depRule.revokedStaffCode])];
+          existing.staffCodeDisabled = true;
+        }
       }
       return;
     }
@@ -346,15 +365,26 @@ export function getPortalStaffDirectoryV68(rawList = null, { includeDeparted = f
       facebook: String(raw.facebook || '').trim(),
       departed: isDeparted,
       active: !isDeparted,
-      staffCode: derivedCode,
-      ...(bp.staffCodeAliases ? { staffCodeAliases: [...bp.staffCodeAliases] } : {}),
-      ...(depRule?.revokedStaffCode ? { revokedStaffCode: depRule.revokedStaffCode, staffCodeDisabled: true } : {}),
+      staffCode: '',
+      staffCodeConflict: false,
+      conflictCode: '',
+      legacyStaffCodes: [],
+      staffCodeAliases: [],
+      ...(depRule?.revokedStaffCode
+        ? {
+            revokedStaffCode: depRule.revokedStaffCode,
+            revokedStaffCodes: [...(depRule.revokedStaffCodes || [depRule.revokedStaffCode])],
+            staffCodeDisabled: true
+          }
+        : {}),
       portalGroupKey: bp.groupKey,
       portalGroupLabel: groupMeta.label,
       portalGroupRank: bp.groupRank,
       portalSubGroup: bp.subGroup,
       portalSubRank: bp.subRank,
-      portalOrder: bp.order
+      portalOrder: bp.order,
+      _explicitOverride: explicitOverride,
+      _rawAliases: rawAliases
     };
     byKey.set(dedupeKey, entry);
   };
@@ -362,7 +392,97 @@ export function getPortalStaffDirectoryV68(rawList = null, { includeDeparted = f
   for (const item of source) upsertMember(item);
   for (const add of REQUIRED_SALES_ADDITIONS_V68) upsertMember(add);
 
-  const list = Array.from(byKey.values()).filter((m) => includeDeparted || !m.departed);
+  // Resolve 8-char primary codes, legacy 7-char aliases, emailVerified guard & conflict detection (never auto-append 1, 2)
+  const allEntries = Array.from(byKey.values());
+  const revokedSet = new Set(PORTAL_REVOKED_STAFF_CODES);
+  for (const e of allEntries) {
+    if (e.departed) {
+      if (e.revokedStaffCode) revokedSet.add(String(e.revokedStaffCode).trim().toUpperCase());
+      if (Array.isArray(e.revokedStaffCodes)) {
+        for (const rc of e.revokedStaffCodes) {
+          const norm = String(rc || '').trim().toUpperCase();
+          if (norm) revokedSet.add(norm);
+        }
+      }
+    }
+  }
+
+  const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const codeFmtRe = /^[A-Z0-9_-]{2,32}$/;
+  const primaryOwners = new Map();
+  const candidates = new Map();
+
+  for (const e of allEntries) {
+    const eligible = !e.departed && e.active !== false && emailRe.test(e.email) && e.emailVerified !== false;
+    if (!eligible) continue;
+    const derived8 = derivePortalStaffCode(e.email);
+    const legacy7 = derivePortalLegacyStaffCode7(e.email);
+    const primary = (e._explicitOverride && codeFmtRe.test(e._explicitOverride)) ? e._explicitOverride : derived8;
+    if (!primary || revokedSet.has(primary)) continue;
+
+    if (!primaryOwners.has(primary)) primaryOwners.set(primary, new Set());
+    primaryOwners.get(primary).add(e.email);
+
+    const aliasList = [];
+    const seen = new Set();
+    const rawPool = [...(e._rawAliases || [])];
+    if (legacy7 && legacy7 !== primary) rawPool.push(legacy7);
+    for (const rawA of rawPool) {
+      const norm = String(rawA || '').trim().toUpperCase();
+      if (!norm || !codeFmtRe.test(norm) || revokedSet.has(norm) || norm === primary || seen.has(norm)) continue;
+      seen.add(norm);
+      aliasList.push(norm);
+    }
+    candidates.set(e, { primary, aliasList });
+  }
+
+  const aliasOwners = new Map();
+  for (const [e, info] of candidates.entries()) {
+    if ((primaryOwners.get(info.primary)?.size || 0) > 1) continue;
+    for (const a of info.aliasList) {
+      if (!aliasOwners.has(a)) aliasOwners.set(a, new Set());
+      aliasOwners.get(a).add(e.email);
+    }
+  }
+
+  for (const e of allEntries) {
+    const info = candidates.get(e);
+    delete e._explicitOverride;
+    delete e._rawAliases;
+    if (!info) {
+      e.staffCode = '';
+      e.staffCodeConflict = false;
+      e.conflictCode = '';
+      e.legacyStaffCodes = [];
+      e.staffCodeAliases = [];
+      continue;
+    }
+    const owners = primaryOwners.get(info.primary);
+    if (owners && owners.size > 1) {
+      e.staffCode = '';
+      e.staffCodeConflict = true;
+      e.conflictCode = info.primary;
+      e.legacyStaffCodes = [];
+      e.staffCodeAliases = [];
+      continue;
+    }
+    const safeLegacy = [];
+    for (const a of info.aliasList) {
+      if (revokedSet.has(a)) continue;
+      const pOwners = primaryOwners.get(a);
+      if (pOwners && (pOwners.size > 1 || (pOwners.size === 1 && !pOwners.has(e.email)))) continue;
+      const aOwners = aliasOwners.get(a);
+      if (aOwners && aOwners.size > 1) continue;
+      safeLegacy.push(a);
+    }
+    e.staffCode = info.primary;
+    e.staffCodeConflict = false;
+    e.conflictCode = '';
+    e.legacyStaffCodes = safeLegacy;
+    e.staffCodeAliases = [info.primary, ...safeLegacy];
+  }
+
+  const list = allEntries.filter((m) => includeDeparted || !m.departed);
   return sortStaffPortal7(list);
 }
 

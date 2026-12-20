@@ -71,17 +71,13 @@
     <span class="pw-wrap"><input name="password" id="gate-signup-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required><button type="button" class="pw-toggle" id="gate-signup-toggle-pw" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button></span>
    </label>
    <label>Khu vực / văn phòng<input name="area" maxlength="80" placeholder="Ví dụ: Hà Nội, Đà Nẵng"></label>
-   <div id="gate-signup-otp-box" class="tt-admin-card">
-    <div class="p4controls" id="gate-otp-channel-row">
-     <label class="tt-check-row"><input type="radio" name="otpChannel" id="gate-otp-ch-email" value="email" checked><span>OTP Email</span></label>
-     <label class="tt-check-row" id="gate-otp-zalo-opt" hidden><input type="radio" name="otpChannel" id="gate-otp-ch-zalo" value="zalo"><span>OTP Zalo</span></label>
-     <button type="button" class="action soft" id="gate-send-otp-btn">Gửi mã OTP</button>
+   <div id="gate-signup-otp-box" class="tt-admin-card" hidden>
+    <p id="gate-otp-status" class="p4note" role="status"></p>
+    <div id="gate-otp-verify-row" class="p4controls">
+     <input name="otpCode" id="gate-signup-otp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="Nhập mã xác minh 6 số từ email">
+     <button type="button" class="action soft" id="gate-verify-otp-btn">Xác nhận mã</button>
+     <button type="button" class="action soft" id="gate-resend-otp-btn" hidden>Gửi lại mã</button>
     </div>
-    <div id="gate-otp-verify-row" class="p4controls" hidden>
-     <input name="otpCode" id="gate-signup-otp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="Nhập 6 chữ số OTP">
-     <button type="button" class="action soft" id="gate-verify-otp-btn">Xác nhận OTP</button>
-    </div>
-    <p id="gate-otp-status" class="p4note" role="status">Nhập Họ tên, SĐT Việt Nam và Email rồi bấm Gửi mã OTP (Mã nhân viên giới thiệu không bắt buộc).</p>
    </div>
    <div id="tt-signup-turnstile-box" class="tt-turnstile-box"></div>
    <label class="tt-check-row"><input type="checkbox" id="gate-signup-remember" name="remember" checked><span>Ghi nhớ đăng nhập trên thiết bị này</span></label>

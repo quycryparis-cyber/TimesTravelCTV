@@ -8,6 +8,7 @@ import { viDate, CLOSING } from '../PortalData.js';
 import { loadModernScreenshot, loadPdfLib } from '../utils/lazyVendor.js';
 import { formatVndDot } from '../utils/CurrencyMarkupInput.js';
 import { ensureFontsLoaded } from '../utils/FontRegistry.js';
+import { formatComboGroupPriceLine } from '../ComboEngine.js';
 
 const A4_WIDTH_PX = 794;
 const A4_HEIGHT_PX = 1123;
@@ -1450,33 +1451,21 @@ export function buildComboQuotePdfDocument({
   addCell('SỐ LƯỢNG KHÁCH', paxParts.join(', ') || 'Chưa nhập khách');
   sec01.append(stayGrid);
 
-  // Section 02: Giá combo (Mục 10 — mỗi nhóm 1 dòng, ẩn nhóm 0 khách, em bé 0đ -> Miễn phí)
-  const formatComboPdfRow = (line) => {
-    const group = line?.group || 'adult';
-    const isAdjusted = /điều chỉnh chẵn gói/i.test(String(line?.label || ''));
-    let groupLabel = 'Người lớn';
-    let unitSuffix = '/người';
-    if (group === 'child') {
-      groupLabel = isAdjusted ? 'Trẻ em (điều chỉnh chẵn gói)' : 'Trẻ em';
-      unitSuffix = '/trẻ';
-    } else if (group === 'infant') {
-      groupLabel = 'Em bé';
-      unitSuffix = '/bé';
-    } else if (isAdjusted) {
-      groupLabel = 'Người lớn (điều chỉnh chẵn gói)';
-    }
-    const valueText = (line?.isFreeDisplay || (group === 'infant' && line?.unitPrice === 0))
-      ? 'Miễn phí'
-      : `${normalizeMoneyDisplayText(line?.displayUnitPrice || 'Đang cập nhật')}${unitSuffix}`;
-    return {
-      groupLabel: sanitizeCustom(groupLabel) || 'Người lớn',
-      valueText
-    };
-  };
-
+  // Section 02: Giá combo (Mục 10.1 — đồng bộ 100% Web + Copy + PDF qua formatComboGroupPriceLine)
   const comboPriceRows = (Array.isArray(p.perPersonLines) ? p.perPersonLines : [])
     .filter((line) => line && Number(line.count || 0) > 0)
-    .map(formatComboPdfRow);
+    .map((line) => {
+      const formatted = formatComboGroupPriceLine(line);
+      if (!formatted) return null;
+      const colonIdx = formatted.indexOf(':');
+      const rawLabel = colonIdx >= 0 ? formatted.slice(0, colonIdx) : formatted;
+      const rawVal = colonIdx >= 0 ? formatted.slice(colonIdx + 1).trim() : '';
+      return {
+        groupLabel: sanitizeCustom(rawLabel) || 'Người lớn',
+        valueText: normalizeMoneyDisplayText(rawVal)
+      };
+    })
+    .filter(Boolean);
 
   const MAX_ROWS_FIRST = 7;
   const MAX_ROWS_NEXT = 14;
