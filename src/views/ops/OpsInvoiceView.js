@@ -11,6 +11,12 @@
  *  - Zero Emoji Unicode, Zero external CDN, returns cleanup function.
  */
 
+import {
+  createOpsPageSizeState,
+  renderOpsPageSizeBar,
+  renderOpsLoadMoreButton
+} from '../../utils/OpsPaginationBar.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const STATUS_META = Object.freeze({
@@ -131,6 +137,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   let filterOpen = false;
   let formExpanded = Boolean(params.orderCode);
   let searchQuery = '';
+  const pageState = createOpsPageSizeState({ defaultSize: '10', batchSize: 100 });
 
   // Form state
   const formState = {
@@ -796,6 +803,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       b.setAttribute('data-vat-tab', t.key);
       b.addEventListener('click', () => {
         mainTab = t.key;
+        pageState.resetVisibleLimit();
         render();
       });
       segBar.appendChild(b);
@@ -815,6 +823,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     k1.addEventListener('click', () => {
       mainTab = 'PENDING';
       subFilter = subFilter === 'READY' ? 'ALL' : 'READY';
+      pageState.resetVisibleLimit();
       render();
     });
 
@@ -829,6 +838,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     k2.addEventListener('click', () => {
       mainTab = 'PENDING';
       subFilter = subFilter === 'MISSING' ? 'ALL' : 'MISSING';
+      pageState.resetVisibleLimit();
       render();
     });
     kpi2.append(k1, k2);
@@ -845,6 +855,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     searchInput.placeholder = 'Tìm mã đơn, tên công ty, MST...';
     searchInput.addEventListener('input', () => {
       searchQuery = searchInput.value;
+      pageState.resetVisibleLimit();
       render();
     });
     searchBox.appendChild(searchInput);
@@ -871,6 +882,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         pb.type = 'button';
         pb.addEventListener('click', () => {
           subFilter = opt.key;
+          pageState.resetVisibleLimit();
           render();
         });
         fRow.appendChild(pb);
@@ -882,7 +894,14 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
 
     const q = searchQuery.trim().toLowerCase();
     const baseList = mainTab === 'ISSUED' ? issuedReqs : pendingReqs;
+    const seenInv = new Set();
     const filtered = baseList.filter((r) => {
+      if (!r || typeof r !== 'object') return false;
+      const dedupeKey = String(r.requestId || r.reqId || r.id || r.orderCode || '').trim().toUpperCase();
+      if (dedupeKey) {
+        if (seenInv.has(dedupeKey)) return false;
+        seenInv.add(dedupeKey);
+      }
       const st = normalizeStatus(r.status);
       const missingFields = isInvoiceMissingInfo(r);
       if (mainTab === 'PENDING') {
@@ -897,13 +916,29 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       return true;
     });
 
+    const sliced = pageState.slice(filtered);
+    wrap.appendChild(
+      renderOpsPageSizeBar({
+        doc,
+        totalCount: sliced.totalCount,
+        shownCount: sliced.shownCount,
+        unitLabel: 'hóa đơn',
+        pageSize: sliced.pageSize,
+        extraClass: 'ops-fin-page-size-bar',
+        onPageSizeChange: (nextSize) => {
+          pageState.setPageSize(nextSize);
+          render();
+        }
+      })
+    );
+
     if (!filtered.length) {
       wrap.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Chưa có yêu cầu hóa đơn nào khớp bộ lọc hiện tại.'));
       return wrap;
     }
 
     const list = el(doc, 'div', 'ops-form-stack');
-    for (const req of filtered) {
+    for (const req of sliced.items) {
       const st = normalizeStatus(req.status);
       const missingFields = isInvoiceMissingInfo(req);
       const isMissing = st !== 'issued' && st !== 'rejected' && missingFields.length > 0;
@@ -1000,6 +1035,20 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     }
 
     wrap.appendChild(list);
+
+    if (sliced.isProgressiveAll && sliced.hasMore) {
+      const moreBtn = renderOpsLoadMoreButton({
+        doc,
+        remainingCount: sliced.remainingCount,
+        batchSize: 100,
+        unitLabel: 'hóa đơn',
+        onLoadMore: () => {
+          pageState.loadMore();
+          render();
+        }
+      });
+      if (moreBtn) wrap.appendChild(moreBtn);
+    }
 
     // Bottom mint note card (Mẫu 4)
     const mintBox = el(doc, 'div', 'ops-fin-mint-note');

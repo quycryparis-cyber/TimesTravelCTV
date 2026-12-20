@@ -18,6 +18,12 @@
  *   - Zero Emoji/Dingbats Unicode, Zero external CDN.
  */
 
+import {
+  createOpsPageSizeState,
+  renderOpsPageSizeBar,
+  renderOpsLoadMoreButton
+} from '../../utils/OpsPaginationBar.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const BLOCKER_MESSAGES = {
@@ -308,6 +314,8 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     lockFilter: 'all',
     query: ''
   };
+
+  const pageState = createOpsPageSizeState({ defaultSize: '10', batchSize: 100 });
 
   hostEl.innerHTML = '';
   const root = el(doc, 'div', 'ops-comm-page');
@@ -946,6 +954,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       b.setAttribute('data-comm-tab', t.key);
       b.addEventListener('click', () => {
         activeTab = t.key;
+        pageState.resetVisibleLimit();
         render();
       });
       segBar.appendChild(b);
@@ -1012,6 +1021,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     iQuery.value = filters.query;
     iQuery.addEventListener('input', () => {
       filters.query = iQuery.value;
+      pageState.resetVisibleLimit();
       render();
     });
     searchBox.appendChild(iQuery);
@@ -1034,7 +1044,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       iMonth.type = 'month';
       iMonth.className = 'ops-input';
       iMonth.value = filters.month;
-      iMonth.addEventListener('change', () => { filters.month = iMonth.value; loadBoard(); });
+      iMonth.addEventListener('change', () => { filters.month = iMonth.value; pageState.resetVisibleLimit(); loadBoard(); });
       fMonth.appendChild(iMonth);
 
       const fLock = el(doc, 'label', 'ops-field');
@@ -1052,7 +1062,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         if (filters.lockFilter === opt.v) o.selected = true;
         sLock.appendChild(o);
       });
-      sLock.addEventListener('change', () => { filters.lockFilter = sLock.value; render(); });
+      sLock.addEventListener('change', () => { filters.lockFilter = sLock.value; pageState.resetVisibleLimit(); render(); });
       fLock.appendChild(sLock);
       filterCard.append(fMonth, fLock);
 
@@ -1064,7 +1074,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         iBranch.className = 'ops-input';
         iBranch.placeholder = 'VPĐN, VPPT, VPHN...';
         iBranch.value = filters.branch;
-        iBranch.addEventListener('change', () => { filters.branch = iBranch.value.trim(); loadBoard(); });
+        iBranch.addEventListener('change', () => { filters.branch = iBranch.value.trim(); pageState.resetVisibleLimit(); loadBoard(); });
         fBranch.appendChild(iBranch);
         filterCard.appendChild(fBranch);
       }
@@ -1073,7 +1083,13 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
 
     // 5. Filter orders by activeTab + query
     const qLower = filters.query.trim().toLowerCase();
+    const seenComm = new Set();
     const visibleVms = allVms.filter((vm) => {
+      const dedupeKey = String(vm.orderCode || vm.commissionId || '').trim().toUpperCase();
+      if (dedupeKey) {
+        if (seenComm.has(dedupeKey)) return false;
+        seenComm.add(dedupeKey);
+      }
       if (activeTab === 'pending' && (vm.approvalStatus === 'approved' || vm.payoutStatus === 'paid')) return false;
       if (activeTab === 'approved' && (vm.approvalStatus !== 'approved' || vm.payoutStatus === 'paid')) return false;
       if (activeTab === 'paid' && vm.payoutStatus !== 'paid') return false;
@@ -1086,13 +1102,29 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       return true;
     });
 
+    const sliced = pageState.slice(visibleVms);
+
     root.appendChild(el(doc, 'div', 'ops-fin-m1-sec-label', 'ĐỐI SOÁT HOA HỒNG'));
+    root.appendChild(
+      renderOpsPageSizeBar({
+        doc,
+        totalCount: sliced.totalCount,
+        shownCount: sliced.shownCount,
+        unitLabel: 'đơn hoa hồng',
+        pageSize: sliced.pageSize,
+        extraClass: 'ops-fin-page-size-bar',
+        onPageSizeChange: (nextSize) => {
+          pageState.setPageSize(nextSize);
+          render();
+        }
+      })
+    );
 
     if (!visibleVms.length) {
       root.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Không có đơn hàng nào khớp trạng thái hoa hồng hiện tại.'));
     } else {
       const cardsWrap = el(doc, 'div', 'ops-form-stack');
-      for (const vm of visibleVms) {
+      for (const vm of sliced.items) {
         const isMissing = vm.baseProfit === null || vm.calcStatus === 'missing_data';
         const card = el(doc, 'article', 'ops-fin-m-card');
         card.setAttribute('data-order-code', vm.orderCode);
@@ -1196,6 +1228,20 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         cardsWrap.appendChild(card);
       }
       root.appendChild(cardsWrap);
+
+      if (sliced.isProgressiveAll && sliced.hasMore) {
+        const moreBtn = renderOpsLoadMoreButton({
+          doc,
+          remainingCount: sliced.remainingCount,
+          batchSize: 100,
+          unitLabel: 'đơn hoa hồng',
+          onLoadMore: () => {
+            pageState.loadMore();
+            render();
+          }
+        });
+        if (moreBtn) root.appendChild(moreBtn);
+      }
     }
 
     // Bottom mint reminder card (Mẫu 5)

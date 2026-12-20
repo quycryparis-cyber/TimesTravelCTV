@@ -10,6 +10,12 @@
  * Zero Emoji / Dingbat Unicode, Zero external CDN, strictly safe DOM construction.
  */
 
+import {
+  createOpsPageSizeState,
+  renderOpsPageSizeBar,
+  renderOpsLoadMoreButton
+} from '../../utils/OpsPaginationBar.js';
+
 const BRANCH_OPTIONS = Object.freeze([
   { code: 'VPĐN', label: 'VPĐN — Văn phòng Đà Nẵng' },
   { code: 'VPPT', label: 'VPPT — Văn phòng Phú Thọ' },
@@ -225,6 +231,16 @@ export function parseStaffImportText(rawText) {
   });
 }
 
+function normalizeStaffFold(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
+}
+
 function formatReasonsVi(reasons = []) {
   if (!Array.isArray(reasons) || !reasons.length) return 'Hợp lệ';
   return reasons.map((r) => REASON_LABELS[r] || r).join('; ');
@@ -248,6 +264,44 @@ export async function mountOpsStaffView(container, ctx = {}) {
   let filterBranch = '';
   let filterStatus = '';
   let activeModalBackdrop = null;
+  const pageState = createOpsPageSizeState({ defaultSize: '10', batchSize: 100 });
+
+  function getFilteredStaff() {
+    const qFold = normalizeStaffFold(filterQ);
+    const seen = new Set();
+    return staffList.filter((prof) => {
+      if (!prof || typeof prof !== 'object') return false;
+      const dedupeKey = String(prof.staffId || prof.email || '').trim().toUpperCase();
+      if (dedupeKey) {
+        if (seen.has(dedupeKey)) return false;
+        seen.add(dedupeKey);
+      }
+      if (filterBranch) {
+        const br = String(prof.branchCode || prof.branch || '').trim().toUpperCase();
+        if (br !== filterBranch.toUpperCase()) return false;
+      }
+      if (filterStatus) {
+        const st = String(prof.status || 'active').trim().toLowerCase();
+        if (st !== filterStatus.toLowerCase()) return false;
+      }
+      if (qFold) {
+        const hay = normalizeStaffFold([
+          prof.staffId,
+          prof.fullName,
+          prof.email,
+          Array.isArray(prof.linkedEmails) ? prof.linkedEmails.join(' ') : '',
+          prof.referralCode,
+          prof.legacyReferralCode,
+          prof.branchCode,
+          prof.branch,
+          prof.role,
+          ROLE_LABEL_MAP[String(prof.role || '').toLowerCase()] || ''
+        ].join(' '));
+        if (!hay.includes(qFold)) return false;
+      }
+      return true;
+    });
+  }
 
   container.innerHTML = '';
 
@@ -893,6 +947,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
     qIn.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
         filterQ = qIn.value.trim();
+        pageState.resetVisibleLimit();
         loadStaff();
       }
     });
@@ -900,6 +955,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
       const next = qIn.value.trim();
       if (next !== filterQ) {
         filterQ = next;
+        pageState.resetVisibleLimit();
         loadStaff();
       }
     });
@@ -919,6 +975,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
     }
     brSel.addEventListener('change', () => {
       filterBranch = brSel.value;
+      pageState.resetVisibleLimit();
       loadStaff();
     });
 
@@ -938,6 +995,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
     }
     stSel.addEventListener('change', () => {
       filterStatus = stSel.value;
+      pageState.resetVisibleLimit();
       loadStaff();
     });
 
@@ -967,7 +1025,25 @@ export async function mountOpsStaffView(container, ctx = {}) {
       return;
     }
 
-    if (!staffList.length) {
+    const filteredStaff = getFilteredStaff();
+    const sliced = pageState.slice(filteredStaff);
+
+    listCard.appendChild(
+      renderOpsPageSizeBar({
+        doc,
+        totalCount: sliced.totalCount,
+        shownCount: sliced.shownCount,
+        unitLabel: 'nhân viên',
+        pageSize: sliced.pageSize,
+        extraClass: 'ops-fin-page-size-bar',
+        onPageSizeChange: (nextSize) => {
+          pageState.setPageSize(nextSize);
+          render();
+        }
+      })
+    );
+
+    if (!filteredStaff.length) {
       const empty = doc.createElement('div');
       empty.style.padding = '16px 4px';
       empty.style.color = 'var(--ops-muted)';
@@ -989,7 +1065,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
     const mobileCards = doc.createElement('div');
     mobileCards.className = 'ops-staff-mobile-cards';
 
-    for (const prof of staffList) {
+    for (const prof of sliced.items) {
       const emailsText = (Array.isArray(prof.linkedEmails) && prof.linkedEmails.length
         ? prof.linkedEmails
         : [prof.email].filter(Boolean)).join(', ');
@@ -1129,6 +1205,19 @@ export async function mountOpsStaffView(container, ctx = {}) {
     table.appendChild(tbody);
     tableWrap.appendChild(table);
     listCard.append(tableWrap, mobileCards);
+    if (sliced.isProgressiveAll && sliced.hasMore) {
+      const moreBtn = renderOpsLoadMoreButton({
+        doc,
+        remainingCount: sliced.remainingCount,
+        batchSize: 100,
+        unitLabel: 'nhân viên',
+        onLoadMore: () => {
+          pageState.loadMore();
+          render();
+        }
+      });
+      if (moreBtn) listCard.appendChild(moreBtn);
+    }
     root.appendChild(listCard);
   }
 

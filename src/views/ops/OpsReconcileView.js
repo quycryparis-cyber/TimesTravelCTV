@@ -23,6 +23,11 @@
  */
 import { exportOpsVoucherPdf } from './OpsVoucherPdf.js';
 import { bindVndMoneyInput, parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
+import {
+  createOpsPageSizeState,
+  renderOpsPageSizeBar,
+  renderOpsLoadMoreButton
+} from '../../utils/OpsPaginationBar.js';
 
 const MAX_ORDERS_PER_CALL = 10;
 const MAX_DRAIN_ITERATIONS = 40;
@@ -484,6 +489,37 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   let monthFilter = '';
   let debtFilter = 'ALL'; // 'ALL' | 'OVERDUE' | 'REFUND'
   let fundLabelFilter = 'ALL';
+
+  // Issue #8: Unified page-size state (10 default | 50 | 100 | Toàn bộ progressive) per filterable list
+  const pageStates = {
+    PTC: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
+    PT: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
+    PC: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
+    CQ: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
+    UNALLOCATED: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
+    FUND_LEDGER: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
+    REVIEW_QUEUE: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
+    RECEIVABLE: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 }),
+    PAYABLE: createOpsPageSizeState({ defaultSize: '10', batchSize: 100 })
+  };
+
+  function resetAllVisibleLimits() {
+    for (const ps of Object.values(pageStates)) ps.resetVisibleLimit();
+  }
+
+  function dedupeByKey(list, keyFn) {
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+      const k = String(keyFn(item) || '').trim().toUpperCase();
+      if (k) {
+        if (seen.has(k)) continue;
+        seen.add(k);
+      }
+      out.push(item);
+    }
+    return out;
+  }
 
   // Import state
   let importSubTab = 'reconcile_sheet'; // 'reconcile_sheet' | 'flight_ticket_sheet' | 'bank_paste' | 'bank_manual'
@@ -2691,19 +2727,43 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     filterRow.style.margin = '10px 0';
     const allPill = el(doc, 'button', `ops-fin-pill-btn${fundLabelFilter === 'ALL' ? ' is-active' : ''}`, `Tất cả quỹ (${groups.length})`);
     allPill.type = 'button';
-    allPill.addEventListener('click', () => { fundLabelFilter = 'ALL'; render(); });
+    allPill.addEventListener('click', () => { fundLabelFilter = 'ALL'; pageStates.FUND_LEDGER.resetVisibleLimit(); render(); });
     filterRow.appendChild(allPill);
     for (const g of groups) {
       const b = el(doc, 'button', `ops-fin-pill-btn${fundLabelFilter === g.label ? ' is-active' : ''}`, `${g.label} (${formatVnd(g.balance, { showPlus: true })})`);
       b.type = 'button';
-      b.addEventListener('click', () => { fundLabelFilter = g.label; render(); });
+      b.addEventListener('click', () => { fundLabelFilter = g.label; pageStates.FUND_LEDGER.resetVisibleLimit(); render(); });
       filterRow.appendChild(b);
     }
     card.appendChild(filterRow);
 
-    const visibleGroups = fundLabelFilter === 'ALL' ? groups : groups.filter((g) => g.label === fundLabelFilter);
+    const qFund = searchQuery.trim().toLowerCase();
+    const visibleGroups = groups.filter((g) => {
+      if (fundLabelFilter !== 'ALL' && g.label !== fundLabelFilter) return false;
+      if (qFund) {
+        const hay = `${g.label} ${g.entries.map((e) => `${e.voucherNo || ''} ${e.gdCode || ''} ${e.orderCode || ''} ${e.description || ''} ${e.reason || ''}`).join(' ')}`.toLowerCase();
+        if (!hay.includes(qFund)) return false;
+      }
+      return true;
+    });
+    const slicedFunds = pageStates.FUND_LEDGER.slice(visibleGroups);
+    card.appendChild(
+      renderOpsPageSizeBar({
+        doc,
+        totalCount: slicedFunds.totalCount,
+        shownCount: slicedFunds.shownCount,
+        unitLabel: 'phiếu',
+        pageSize: slicedFunds.pageSize,
+        extraClass: 'ops-fin-page-size-bar',
+        onPageSizeChange: (nextSize) => {
+          pageStates.FUND_LEDGER.setPageSize(nextSize);
+          render();
+        }
+      })
+    );
+
     const listWrap = el(doc, 'div', 'ops-form-stack');
-    for (const g of visibleGroups) {
+    for (const g of slicedFunds.items) {
       const box = el(doc, 'div', 'ops-fin-m-card');
       const top = el(doc, 'div', 'ops-fin-m-card-top');
       top.append(
@@ -2712,7 +2772,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       );
       box.appendChild(top);
 
-      for (const e of g.entries.slice(0, 12)) {
+      const maxEntries = slicedFunds.isProgressiveAll ? g.entries.length : 12;
+      for (const e of g.entries.slice(0, maxEntries)) {
         const line = el(doc, 'div', 'ops-fin-ledger-entry');
         const left = el(doc, 'div', '');
         left.append(
@@ -2726,6 +2787,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       listWrap.appendChild(box);
     }
     card.appendChild(listWrap);
+    if (slicedFunds.isProgressiveAll && slicedFunds.hasMore) {
+      const moreBtn = renderOpsLoadMoreButton({
+        doc,
+        remainingCount: slicedFunds.remainingCount,
+        batchSize: 100,
+        unitLabel: 'phiếu',
+        onLoadMore: () => {
+          pageStates.FUND_LEDGER.loadMore();
+          render();
+        }
+      });
+      if (moreBtn) card.appendChild(moreBtn);
+    }
     return card;
   }
 
@@ -2740,14 +2814,45 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       'Các dòng từ File Đối soát / File Vé máy bay thiếu mã đơn, trùng mã mơ hồ hoặc nghi trùng giao dịch xuyên nguồn (Cross-Source Collision) chờ Kế toán kiểm tra.'
     ));
 
-    const openItems = reviewQueue.filter((it) => String(it?.status || 'open').toLowerCase() !== 'resolved' && String(it?.status || '').toLowerCase() !== 'dismissed');
+    const qReview = searchQuery.trim().toLowerCase();
+    const openItems = dedupeByKey(
+      reviewQueue.filter((it) => {
+        const st = String(it?.status || 'open').toLowerCase();
+        if (st === 'resolved' || st === 'dismissed') return false;
+        if (monthFilter) {
+          const dt = String(it?.txDate || it?.createdAt || '').slice(0, 7);
+          if (dt && dt !== monthFilter) return false;
+        }
+        if (qReview) {
+          const hay = `${it?.bankTxRef || ''} ${it?.itemId || ''} ${it?.id || ''} ${it?.suggestedOrderCode || ''} ${it?.orderCode || ''} ${it?.description || ''} ${it?.reason || ''}`.toLowerCase();
+          if (!hay.includes(qReview)) return false;
+        }
+        return true;
+      }),
+      (it) => it?.itemId || it?.reviewId || it?.id
+    );
+    const slicedReview = pageStates.REVIEW_QUEUE.slice(openItems);
+    card.appendChild(
+      renderOpsPageSizeBar({
+        doc,
+        totalCount: slicedReview.totalCount,
+        shownCount: slicedReview.shownCount,
+        unitLabel: 'giao dịch',
+        pageSize: slicedReview.pageSize,
+        extraClass: 'ops-fin-page-size-bar',
+        onPageSizeChange: (nextSize) => {
+          pageStates.REVIEW_QUEUE.setPageSize(nextSize);
+          render();
+        }
+      })
+    );
     if (!openItems.length) {
       card.appendChild(el(doc, 'div', 'ops-fin-empty', 'Không có dòng nào đang chờ kiểm tra đối soát.'));
       return card;
     }
 
     const list = el(doc, 'div', 'ops-form-stack');
-    for (const item of openItems) {
+    for (const item of slicedReview.items) {
       const box = el(doc, 'article', 'ops-fin-m-card');
       const top = el(doc, 'div', 'ops-fin-m-card-top');
       top.append(
@@ -2825,6 +2930,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       list.appendChild(box);
     }
     card.appendChild(list);
+    if (slicedReview.isProgressiveAll && slicedReview.hasMore) {
+      const moreBtn = renderOpsLoadMoreButton({
+        doc,
+        remainingCount: slicedReview.remainingCount,
+        batchSize: 100,
+        unitLabel: 'giao dịch',
+        onLoadMore: () => {
+          pageStates.REVIEW_QUEUE.loadMore();
+          render();
+        }
+      });
+      if (moreBtn) card.appendChild(moreBtn);
+    }
     return card;
   }
 
@@ -2846,11 +2964,30 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       return true;
     };
 
-    const ptcList = vouchers.filter((v) => normalizeVoucherType(v) === 'PTC' && v.status !== 'approved' && v.status !== 'voided').filter(matchesCommonFilters);
-    const ptList = vouchers.filter((v) => normalizeVoucherType(v) === 'PT' && v.status !== 'voided').filter(matchesCommonFilters);
-    const pcList = canSeeActualPaid ? vouchers.filter((v) => (normalizeVoucherType(v) === 'PC' || normalizeVoucherType(v) === 'ADJ') && v.status !== 'voided').filter(matchesCommonFilters) : [];
-    const cqList = canSeeActualPaid ? vouchers.filter((v) => normalizeVoucherType(v) === 'CQ' && v.status !== 'voided').filter(matchesCommonFilters) : [];
-    const unallocTxs = transactions.filter((t) => t.remainingAmount > 0 && (canSeeActualPaid || t.direction === 'IN')).filter(matchesCommonFilters);
+    const ptcList = dedupeByKey(
+      vouchers.filter((v) => normalizeVoucherType(v) === 'PTC' && v.status !== 'approved' && v.status !== 'voided').filter(matchesCommonFilters),
+      (v) => v?.voucherNo || v?.voucherId || v?.id
+    );
+    const ptList = dedupeByKey(
+      vouchers.filter((v) => normalizeVoucherType(v) === 'PT' && v.status !== 'voided').filter(matchesCommonFilters),
+      (v) => v?.voucherNo || v?.voucherId || v?.id
+    );
+    const pcList = canSeeActualPaid
+      ? dedupeByKey(
+          vouchers.filter((v) => (normalizeVoucherType(v) === 'PC' || normalizeVoucherType(v) === 'ADJ') && v.status !== 'voided').filter(matchesCommonFilters),
+          (v) => v?.voucherNo || v?.voucherId || v?.id
+        )
+      : [];
+    const cqList = canSeeActualPaid
+      ? dedupeByKey(
+          vouchers.filter((v) => normalizeVoucherType(v) === 'CQ' && v.status !== 'voided').filter(matchesCommonFilters),
+          (v) => v?.voucherNo || v?.voucherId || v?.id
+        )
+      : [];
+    const unallocTxs = dedupeByKey(
+      transactions.filter((t) => t.remainingAmount > 0 && (canSeeActualPaid || t.direction === 'IN')).filter(matchesCommonFilters),
+      (t) => t?.txId || t?.gdCode || t?.txRef
+    );
     const totalUnallocAmt = unallocTxs.reduce((s, t) => s + t.remainingAmount, 0);
     const openReviewCount = reviewQueue.filter((it) => String(it?.status || 'open').toLowerCase() !== 'resolved' && String(it?.status || '').toLowerCase() !== 'dismissed').length;
 
@@ -3017,6 +3154,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     sInp.placeholder = 'Tìm mã phiếu, mã đơn, tên...';
     sInp.addEventListener('input', () => {
       searchQuery = sInp.value;
+      resetAllVisibleLimits();
       render();
     });
     searchBox.appendChild(sInp);
@@ -3044,7 +3182,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         if (accountGroupFilter === opt.value) o.selected = true;
         agSel.appendChild(o);
       });
-      agSel.addEventListener('change', () => { accountGroupFilter = agSel.value; render(); });
+      agSel.addEventListener('change', () => { accountGroupFilter = agSel.value; resetAllVisibleLimits(); render(); });
       fAg.appendChild(agSel);
 
       const fMo = el(doc, 'label', 'ops-field');
@@ -3053,7 +3191,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       moInp.type = 'month';
       moInp.className = 'ops-input';
       moInp.value = monthFilter;
-      moInp.addEventListener('change', () => { monthFilter = moInp.value; render(); });
+      moInp.addEventListener('change', () => { monthFilter = moInp.value; resetAllVisibleLimits(); render(); });
       fMo.appendChild(moInp);
 
       fPanel.append(fAg, fMo);
@@ -3069,109 +3207,160 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       );
       container.appendChild(secHead);
 
-      const cardsWrap = el(doc, 'div', 'ops-form-stack');
-      for (const v of ptcList) {
-        const ptcRem = getPtcRemainingAmount(v);
-        const ptcTotal = Math.max(0, Math.round(Number(v.amount) || 0));
-        const ptcAllocated = Math.max(0, ptcTotal - ptcRem);
-        const card = el(doc, 'article', 'ops-fin-m-card');
-        card.setAttribute('data-voucher-no', v.voucherNo || '');
-        const top = el(doc, 'div', 'ops-fin-m-card-top');
-        top.append(
-          el(doc, 'span', 'ops-fin-pill-tag is-peach', ptcAllocated > 0 ? 'PHÂN BỔ MỘT PHẦN' : 'CHỜ ĐỐI SOÁT'),
-          el(doc, 'strong', 'ops-fin-m-amount', formatVnd(ptcRem))
-        );
-        const codeRow = el(doc, 'div', 'ops-fin-m-code-row');
-        codeRow.append(
-          el(doc, 'strong', 'ops-fin-m-code', v.voucherNo || 'PTC'),
-          el(doc, 'span', 'ops-fin-m-subcode', v.orderCode ? `Gợi ý đơn ${v.orderCode}` : 'Chưa gắn mã đơn TIMESBK'),
-          v.linkedBankTxId ? el(doc, 'span', 'ops-fin-pill-tag is-lavender', v.linkedBankTxId) : el(doc, 'span', '', '')
-        );
-        const accLbl = ACCOUNT_GROUP_SHORT[String(v.accountGroup || 'COMPANY_ACCOUNT').toUpperCase()] || 'TK công ty';
-        const reasonLbl = v.pendingReason ? ` \u00b7 ${PENDING_REASON_LABELS[v.pendingReason] || v.pendingReason}` : '';
-        const meta = el(doc, 'div', 'ops-fin-m-meta', `${accLbl} \u00b7 ${v.salesName ? `NVPT: ${v.salesName}` : (v.partyName || 'Khách hàng')}${reasonLbl}`);
-
-        if (ptcAllocated > 0) {
-          const partialBar = el(
-            doc,
-            'div',
-            'ops-fin-ptc-partial-bar',
-            `Tổng phiếu ${formatVnd(ptcTotal)} \u00b7 Đã chuyển ${formatVnd(ptcAllocated)} \u00b7 Còn lại ${formatVnd(ptcRem)}`
-          );
-          card.append(top, codeRow, meta, partialBar);
-        } else {
-          card.append(top, codeRow, meta);
-        }
-
-        const foot = el(doc, 'div', 'ops-fin-m-card-foot');
-        const hasUnc = Boolean(v.hasUnc || v.uncFileId || v.uncAttached);
-        const uncWrap = el(doc, 'span', `ops-fin-dot-label ${hasUnc ? 'is-emerald' : 'is-muted'}`);
-        uncWrap.append(el(doc, 'span', 'ops-fin-dot'), el(doc, 'span', '', hasUnc ? 'Đã có UNC' : 'Chưa có UNC'));
-        foot.appendChild(uncWrap);
-
-        if (canMutate) {
-          const btn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Chuyển sang đơn hàng');
-          btn.type = 'button';
-          btn.disabled = busy || ptcRem <= 0;
-          btn.setAttribute('data-action', 'convert-ptc-to-order');
-          btn.addEventListener('click', () => openConvertPtcToOrderModal(v));
-          foot.appendChild(btn);
-        }
-
-        card.appendChild(foot);
-        cardsWrap.appendChild(card);
-      }
-
-      // CHƯA PHÂN BỔ cards directly below PTC (1:1 Mockup Image 02)
-      for (const tx of unallocTxs.slice(0, 6)) {
-        const card = el(doc, 'article', 'ops-fin-m-card');
-        card.setAttribute('data-gd-id', tx.txId);
-        const top = el(doc, 'div', 'ops-fin-m-card-top');
-        top.append(
-          el(doc, 'span', 'ops-fin-pill-tag is-lavender', 'CHƯA PHÂN BỔ'),
-          el(doc, 'strong', 'ops-fin-m-amount', formatVnd(tx.remainingAmount))
-        );
-        const codeRow = el(doc, 'div', 'ops-fin-m-code-row');
-        codeRow.append(
-          el(doc, 'strong', 'ops-fin-m-code', tx.gdCode || tx.txRef || 'GD'),
-          el(doc, 'span', 'ops-fin-m-subcode', 'Chưa gắn đơn')
-        );
-        const accLbl = ACCOUNT_GROUP_SHORT[tx.accountGroup] || 'TK công ty';
-        const meta = el(doc, 'div', 'ops-fin-m-meta', `${accLbl} \u00b7 Tiền đã xác nhận${tx.description ? ` \u00b7 ${tx.description}` : ''}`);
-
-        const foot = el(doc, 'div', 'ops-fin-m-card-foot');
-        foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', 'Chưa trừ công nợ đơn'));
-        if (canMutate) {
-          const btn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', 'Phân bổ');
-          btn.type = 'button';
-          btn.setAttribute('data-action', 'allocate-gd');
-          btn.addEventListener('click', () => {
-            selectedTxId = tx.txId;
-            allocMode = '1_TO_N';
-            thuchiTab = 'UNALLOCATED';
+      const ptcFeed = [
+        ...ptcList.map((v) => ({ kind: 'ptc', v })),
+        ...unallocTxs.map((tx) => ({ kind: 'gd', tx }))
+      ];
+      const slicedPtc = pageStates.PTC.slice(ptcFeed);
+      container.appendChild(
+        renderOpsPageSizeBar({
+          doc,
+          totalCount: slicedPtc.totalCount,
+          shownCount: slicedPtc.shownCount,
+          unitLabel: 'phiếu',
+          pageSize: slicedPtc.pageSize,
+          extraClass: 'ops-fin-page-size-bar',
+          onPageSizeChange: (nextSize) => {
+            pageStates.PTC.setPageSize(nextSize);
             render();
-          });
-          foot.appendChild(btn);
+          }
+        })
+      );
+
+      const cardsWrap = el(doc, 'div', 'ops-form-stack');
+      for (const entry of slicedPtc.items) {
+        if (entry.kind === 'ptc') {
+          const v = entry.v;
+          const ptcRem = getPtcRemainingAmount(v);
+          const ptcTotal = Math.max(0, Math.round(Number(v.amount) || 0));
+          const ptcAllocated = Math.max(0, ptcTotal - ptcRem);
+          const card = el(doc, 'article', 'ops-fin-m-card');
+          card.setAttribute('data-voucher-no', v.voucherNo || '');
+          const top = el(doc, 'div', 'ops-fin-m-card-top');
+          top.append(
+            el(doc, 'span', 'ops-fin-pill-tag is-peach', ptcAllocated > 0 ? 'PHÂN BỔ MỘT PHẦN' : 'CHỜ ĐỐI SOÁT'),
+            el(doc, 'strong', 'ops-fin-m-amount', formatVnd(ptcRem))
+          );
+          const codeRow = el(doc, 'div', 'ops-fin-m-code-row');
+          codeRow.append(
+            el(doc, 'strong', 'ops-fin-m-code', v.voucherNo || 'PTC'),
+            el(doc, 'span', 'ops-fin-m-subcode', v.orderCode ? `Gợi ý đơn ${v.orderCode}` : 'Chưa gắn mã đơn TIMESBK'),
+            v.linkedBankTxId ? el(doc, 'span', 'ops-fin-pill-tag is-lavender', v.linkedBankTxId) : el(doc, 'span', '', '')
+          );
+          const accLbl = ACCOUNT_GROUP_SHORT[String(v.accountGroup || 'COMPANY_ACCOUNT').toUpperCase()] || 'TK công ty';
+          const reasonLbl = v.pendingReason ? ` \u00b7 ${PENDING_REASON_LABELS[v.pendingReason] || v.pendingReason}` : '';
+          const meta = el(doc, 'div', 'ops-fin-m-meta', `${accLbl} \u00b7 ${v.salesName ? `NVPT: ${v.salesName}` : (v.partyName || 'Khách hàng')}${reasonLbl}`);
+
+          if (ptcAllocated > 0) {
+            const partialBar = el(
+              doc,
+              'div',
+              'ops-fin-ptc-partial-bar',
+              `Tổng phiếu ${formatVnd(ptcTotal)} \u00b7 Đã chuyển ${formatVnd(ptcAllocated)} \u00b7 Còn lại ${formatVnd(ptcRem)}`
+            );
+            card.append(top, codeRow, meta, partialBar);
+          } else {
+            card.append(top, codeRow, meta);
+          }
+
+          const foot = el(doc, 'div', 'ops-fin-m-card-foot');
+          const hasUnc = Boolean(v.hasUnc || v.uncFileId || v.uncAttached);
+          const uncWrap = el(doc, 'span', `ops-fin-dot-label ${hasUnc ? 'is-emerald' : 'is-muted'}`);
+          uncWrap.append(el(doc, 'span', 'ops-fin-dot'), el(doc, 'span', '', hasUnc ? 'Đã có UNC' : 'Chưa có UNC'));
+          foot.appendChild(uncWrap);
+
+          if (canMutate) {
+            const btn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Chuyển sang đơn hàng');
+            btn.type = 'button';
+            btn.disabled = busy || ptcRem <= 0;
+            btn.setAttribute('data-action', 'convert-ptc-to-order');
+            btn.addEventListener('click', () => openConvertPtcToOrderModal(v));
+            foot.appendChild(btn);
+          }
+
+          card.appendChild(foot);
+          cardsWrap.appendChild(card);
+        } else {
+          const tx = entry.tx;
+          const card = el(doc, 'article', 'ops-fin-m-card');
+          card.setAttribute('data-gd-id', tx.txId);
+          const top = el(doc, 'div', 'ops-fin-m-card-top');
+          top.append(
+            el(doc, 'span', 'ops-fin-pill-tag is-lavender', 'CHƯA PHÂN BỔ'),
+            el(doc, 'strong', 'ops-fin-m-amount', formatVnd(tx.remainingAmount))
+          );
+          const codeRow = el(doc, 'div', 'ops-fin-m-code-row');
+          codeRow.append(
+            el(doc, 'strong', 'ops-fin-m-code', tx.gdCode || tx.txRef || 'GD'),
+            el(doc, 'span', 'ops-fin-m-subcode', 'Chưa gắn đơn')
+          );
+          const accLbl = ACCOUNT_GROUP_SHORT[tx.accountGroup] || 'TK công ty';
+          const meta = el(doc, 'div', 'ops-fin-m-meta', `${accLbl} \u00b7 Tiền đã xác nhận${tx.description ? ` \u00b7 ${tx.description}` : ''}`);
+
+          const foot = el(doc, 'div', 'ops-fin-m-card-foot');
+          foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', 'Chưa trừ công nợ đơn'));
+          if (canMutate) {
+            const btn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', 'Phân bổ');
+            btn.type = 'button';
+            btn.setAttribute('data-action', 'allocate-gd');
+            btn.addEventListener('click', () => {
+              selectedTxId = tx.txId;
+              allocMode = '1_TO_N';
+              thuchiTab = 'UNALLOCATED';
+              render();
+            });
+            foot.appendChild(btn);
+          }
+          card.append(top, codeRow, meta, foot);
+          cardsWrap.appendChild(card);
         }
-        card.append(top, codeRow, meta, foot);
-        cardsWrap.appendChild(card);
       }
 
-      if (!ptcList.length && !unallocTxs.length) {
+      if (!ptcFeed.length) {
         cardsWrap.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Hiện chưa có Phiếu thu chờ (PTC) hay Tiền chưa phân bổ (GD) nào.'));
       }
       container.appendChild(cardsWrap);
+
+      if (slicedPtc.isProgressiveAll && slicedPtc.hasMore) {
+        const moreBtn = renderOpsLoadMoreButton({
+          doc,
+          remainingCount: slicedPtc.remainingCount,
+          batchSize: 100,
+          unitLabel: 'phiếu',
+          onLoadMore: () => {
+            pageStates.PTC.loadMore();
+            render();
+          }
+        });
+        if (moreBtn) container.appendChild(moreBtn);
+      }
 
       const mintNote = el(doc, 'div', 'ops-fin-mint-note is-single');
       mintNote.append(el(doc, 'span', 'ops-fin-dot is-emerald'), el(doc, 'strong', 'ops-fin-mint-note-title', 'Có UNC không đồng nghĩa đã thực thu.'));
       container.appendChild(mintNote);
     } else if (thuchiTab === 'PT' || thuchiTab === 'PC') {
       const list = thuchiTab === 'PT' ? ptList : pcList;
+      const ps = thuchiTab === 'PT' ? pageStates.PT : pageStates.PC;
+      const sliced = ps.slice(list);
+      container.appendChild(
+        renderOpsPageSizeBar({
+          doc,
+          totalCount: sliced.totalCount,
+          shownCount: sliced.shownCount,
+          unitLabel: 'phiếu',
+          pageSize: sliced.pageSize,
+          extraClass: 'ops-fin-page-size-bar',
+          onPageSizeChange: (nextSize) => {
+            ps.setPageSize(nextSize);
+            render();
+          }
+        })
+      );
       if (!list.length) {
         container.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', `Chưa có ${thuchiTab === 'PT' ? 'Phiếu thu (PT)' : 'Phiếu chi (PC)'} nào khớp bộ lọc.`));
       } else {
         const wrap = el(doc, 'div', 'ops-form-stack');
-        for (const v of list) {
+        for (const v of sliced.items) {
           const vt = normalizeVoucherType(v);
           const card = el(doc, 'article', 'ops-fin-m-card');
           const top = el(doc, 'div', 'ops-fin-m-card-top');
@@ -3197,16 +3386,58 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           wrap.appendChild(card);
         }
         container.appendChild(wrap);
+        if (sliced.isProgressiveAll && sliced.hasMore) {
+          const moreBtn = renderOpsLoadMoreButton({
+            doc,
+            remainingCount: sliced.remainingCount,
+            batchSize: 100,
+            unitLabel: 'phiếu',
+            onLoadMore: () => {
+              ps.loadMore();
+              render();
+            }
+          });
+          if (moreBtn) container.appendChild(moreBtn);
+        }
       }
     } else if (thuchiTab === 'UNALLOCATED') {
       container.appendChild(buildAllocationPanel());
       // Active allocations list with Confirm-Gated Reversal
-      const activeAllocs = allocations.filter((a) => String(a.status || 'ACTIVE').toUpperCase() === 'ACTIVE');
+      const activeAllocs = dedupeByKey(
+        allocations.filter((a) => {
+          if (String(a.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') return false;
+          if (monthFilter) {
+            const dt = String(a?.txDate || a?.createdAt || '').slice(0, 7);
+            if (dt && dt !== monthFilter) return false;
+          }
+          if (q) {
+            const hay = `${a?.orderCode || ''} ${a?.allocationId || ''} ${a?.id || ''} ${a?.txRef || ''} ${a?.txId || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        }),
+        (a) => a?.allocationId || a?.id
+      );
       if (activeAllocs.length > 0) {
+        const slicedAlloc = pageStates.UNALLOCATED.slice(activeAllocs);
         const allocCard = el(doc, 'section', 'ops-card');
         allocCard.appendChild(el(doc, 'h2', 'ops-section-title', `Phân bổ đang hiệu lực (${activeAllocs.length})`));
+        allocCard.appendChild(
+          renderOpsPageSizeBar({
+            doc,
+            totalCount: slicedAlloc.totalCount,
+            shownCount: slicedAlloc.shownCount,
+            unitLabel: 'giao dịch',
+            pageSize: slicedAlloc.pageSize,
+            extraClass: 'ops-fin-page-size-bar',
+            onPageSizeChange: (nextSize) => {
+              pageStates.UNALLOCATED.setPageSize(nextSize);
+              render();
+            }
+          })
+        );
         const alList = el(doc, 'div', 'ops-form-stack');
-        for (const al of activeAllocs.slice(0, 20)) {
+        for (const al of slicedAlloc.items) {
           const row = el(doc, 'div', 'ops-fin-ledger-entry');
           const left = el(doc, 'div', '');
           left.append(
@@ -3223,6 +3454,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           alList.appendChild(row);
         }
         allocCard.appendChild(alList);
+        if (slicedAlloc.isProgressiveAll && slicedAlloc.hasMore) {
+          const moreBtn = renderOpsLoadMoreButton({
+            doc,
+            remainingCount: slicedAlloc.remainingCount,
+            batchSize: 100,
+            unitLabel: 'giao dịch',
+            onLoadMore: () => {
+              pageStates.UNALLOCATED.loadMore();
+              render();
+            }
+          });
+          if (moreBtn) allocCard.appendChild(moreBtn);
+        }
         container.appendChild(allocCard);
       }
     } else if (thuchiTab === 'CQ') {
@@ -3242,11 +3486,27 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         container.appendChild(actRow);
       }
 
+      const slicedCq = pageStates.CQ.slice(cqList);
+      container.appendChild(
+        renderOpsPageSizeBar({
+          doc,
+          totalCount: slicedCq.totalCount,
+          shownCount: slicedCq.shownCount,
+          unitLabel: 'phiếu',
+          pageSize: slicedCq.pageSize,
+          extraClass: 'ops-fin-page-size-bar',
+          onPageSizeChange: (nextSize) => {
+            pageStates.CQ.setPageSize(nextSize);
+            render();
+          }
+        })
+      );
+
       if (!cqList.length) {
         container.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Chưa có chứng từ Chuyển quỹ nội bộ (CQ) nào.'));
       } else {
         const wrap = el(doc, 'div', 'ops-form-stack');
-        for (const v of cqList) {
+        for (const v of slicedCq.items) {
           const card = el(doc, 'article', 'ops-fin-m-card');
           const top = el(doc, 'div', 'ops-fin-m-card-top');
           top.append(
@@ -3262,6 +3522,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           wrap.appendChild(card);
         }
         container.appendChild(wrap);
+        if (slicedCq.isProgressiveAll && slicedCq.hasMore) {
+          const moreBtn = renderOpsLoadMoreButton({
+            doc,
+            remainingCount: slicedCq.remainingCount,
+            batchSize: 100,
+            unitLabel: 'phiếu',
+            onLoadMore: () => {
+              pageStates.CQ.loadMore();
+              render();
+            }
+          });
+          if (moreBtn) container.appendChild(moreBtn);
+        }
       }
     } else if (thuchiTab === 'FUND_LEDGER') {
       container.appendChild(buildFundLedgersPanel());
@@ -3390,6 +3663,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     sInp.placeholder = 'Tìm mã đơn, nhà cung cấp, khách hàng...';
     sInp.addEventListener('input', () => {
       searchQuery = sInp.value;
+      resetAllVisibleLimits();
       render();
     });
     searchBox.appendChild(sInp);
@@ -3413,7 +3687,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       ].forEach((f) => {
         const b = el(doc, 'button', `ops-fin-pill-btn${debtFilter === f.key ? ' is-active' : ''}`, f.label);
         b.type = 'button';
-        b.addEventListener('click', () => { debtFilter = f.key; render(); });
+        b.addEventListener('click', () => { debtFilter = f.key; resetAllVisibleLimits(); render(); });
         fRow.appendChild(b);
       });
       container.appendChild(fRow);
@@ -3422,22 +3696,41 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     container.appendChild(el(doc, 'div', 'ops-fin-m1-sec-label', 'CÁC KHOẢN CẦN XỬ LÝ'));
 
     const cardsWrap = el(doc, 'div', 'ops-form-stack');
+    let debtLoadMoreBtn = null;
 
     if (debtTab === 'RECEIVABLE') {
-      const filtered = receivableItems.filter((item) => {
-        if (debtFilter === 'OVERDUE' && !item.isOverdue) return false;
-        if (debtFilter === 'REFUND' && item.customerRefundRequired <= 0 && item.customerRefundPaid <= 0) return false;
-        if (q) {
-          const hay = `${item.order.orderCode} ${item.order.guestRepName || ''} ${item.order.primaryServiceName || ''}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
+      const filtered = dedupeByKey(
+        receivableItems.filter((item) => {
+          if (debtFilter === 'OVERDUE' && !item.isOverdue) return false;
+          if (debtFilter === 'REFUND' && item.customerRefundRequired <= 0 && item.customerRefundPaid <= 0) return false;
+          if (q) {
+            const hay = `${item.order.orderCode} ${item.order.guestRepName || ''} ${item.order.primaryServiceName || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        }),
+        (item) => item?.order?.orderCode
+      );
+      const slicedRecv = pageStates.RECEIVABLE.slice(filtered);
+      container.appendChild(
+        renderOpsPageSizeBar({
+          doc,
+          totalCount: slicedRecv.totalCount,
+          shownCount: slicedRecv.shownCount,
+          unitLabel: 'phiếu',
+          pageSize: slicedRecv.pageSize,
+          extraClass: 'ops-fin-page-size-bar',
+          onPageSizeChange: (nextSize) => {
+            pageStates.RECEIVABLE.setPageSize(nextSize);
+            render();
+          }
+        })
+      );
 
       if (!filtered.length) {
         cardsWrap.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Không có khoản phải thu / hoàn tiền khách nào khớp bộ lọc.'));
       } else {
-        for (const item of filtered) {
+        for (const item of slicedRecv.items) {
           const hasRefund = item.customerRefundRequired > 0 || item.customerRefundPaid > 0;
           const card = el(doc, 'article', `ops-fin-m-card${hasRefund ? ' is-refund-highlight' : ''}`);
           card.setAttribute('data-debt-order', item.order.orderCode);
@@ -3509,21 +3802,51 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           card.appendChild(foot);
           cardsWrap.appendChild(card);
         }
+        if (slicedRecv.isProgressiveAll && slicedRecv.hasMore) {
+          debtLoadMoreBtn = renderOpsLoadMoreButton({
+            doc,
+            remainingCount: slicedRecv.remainingCount,
+            batchSize: 100,
+            unitLabel: 'phiếu',
+            onLoadMore: () => {
+              pageStates.RECEIVABLE.loadMore();
+              render();
+            }
+          });
+        }
       }
     } else {
-      const filtered = payableItems.filter((item) => {
-        if (debtFilter === 'OVERDUE' && !item.isOverdue) return false;
-        if (q) {
-          const hay = `${item.order.orderCode} ${item.order.primaryServiceName || ''} ${item.order.guestRepName || ''}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
+      const filtered = dedupeByKey(
+        payableItems.filter((item) => {
+          if (debtFilter === 'OVERDUE' && !item.isOverdue) return false;
+          if (q) {
+            const hay = `${item.order.orderCode} ${item.order.primaryServiceName || ''} ${item.order.guestRepName || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        }),
+        (item) => item?.order?.orderCode
+      );
+      const slicedPay = pageStates.PAYABLE.slice(filtered);
+      container.appendChild(
+        renderOpsPageSizeBar({
+          doc,
+          totalCount: slicedPay.totalCount,
+          shownCount: slicedPay.shownCount,
+          unitLabel: 'phiếu',
+          pageSize: slicedPay.pageSize,
+          extraClass: 'ops-fin-page-size-bar',
+          onPageSizeChange: (nextSize) => {
+            pageStates.PAYABLE.setPageSize(nextSize);
+            render();
+          }
+        })
+      );
 
       if (!filtered.length) {
         cardsWrap.appendChild(el(doc, 'div', 'ops-card ops-fin-empty', 'Không có khoản phải trả NCC nào khớp bộ lọc.'));
       } else {
-        for (const item of filtered) {
+        for (const item of slicedPay.items) {
           const card = el(doc, 'article', 'ops-fin-m-card');
           card.setAttribute('data-debt-order', item.order.orderCode);
           const top = el(doc, 'div', 'ops-fin-m-card-top');
@@ -3552,9 +3875,22 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           card.appendChild(foot);
           cardsWrap.appendChild(card);
         }
+        if (slicedPay.isProgressiveAll && slicedPay.hasMore) {
+          debtLoadMoreBtn = renderOpsLoadMoreButton({
+            doc,
+            remainingCount: slicedPay.remainingCount,
+            batchSize: 100,
+            unitLabel: 'phiếu',
+            onLoadMore: () => {
+              pageStates.PAYABLE.loadMore();
+              render();
+            }
+          });
+        }
       }
     }
     container.appendChild(cardsWrap);
+    if (debtLoadMoreBtn) container.appendChild(debtLoadMoreBtn);
 
     // Bottom mint reminder card (Mẫu 3)
     const mintBox = el(doc, 'div', 'ops-fin-mint-note');

@@ -1763,6 +1763,10 @@ export function openClientQuoteModal({
       st.fromDate = fromDate;
       st.toDate = toDate;
       recalc(true);
+      if (!confirmPanel.hidden) {
+        if (calcNights(st.fromDate, st.toDate) > 0) openConfirmBookingStep();
+        else confirmPanel.hidden = true;
+      }
     }
   });
   const iFrom = datePicker.fromInput;
@@ -2316,20 +2320,25 @@ export function openClientQuoteModal({
     syncRoomDropdownLabels();
     recalc(false);
   };
-  iFrom.onchange = () => {
-    st.fromDate = iFrom.value;
-    if (calcNights(st.fromDate, st.toDate) > 0) {
-      datePicker.setRange(st.fromDate, st.toDate, { silent: true });
+  const syncProxyDateInputs = () => {
+    const nextFrom = iFrom.value;
+    const nextTo = iTo.value;
+    st.fromDate = nextFrom;
+    st.toDate = nextTo;
+    if (calcNights(nextFrom, nextTo) > 0) {
+      const curRange = datePicker.getRange();
+      if (curRange.fromDate !== nextFrom || curRange.toDate !== nextTo) {
+        datePicker.setRange(nextFrom, nextTo, { silent: true });
+      }
     }
     recalc(true);
-  };
-  iTo.onchange = () => {
-    st.toDate = iTo.value;
-    if (calcNights(st.fromDate, st.toDate) > 0) {
-      datePicker.setRange(st.fromDate, st.toDate, { silent: true });
+    if (!confirmPanel.hidden) {
+      if (calcNights(st.fromDate, st.toDate) > 0) openConfirmBookingStep();
+      else confirmPanel.hidden = true;
     }
-    recalc(true);
   };
+  iFrom.onchange = syncProxyDateInputs;
+  iTo.onchange = syncProxyDateInputs;
   iRooms.oninput = () => { st.rooms = Math.max(1, Number(iRooms.value) || 1); recalc(true); };
   iAdults.oninput = () => { st.adults = Math.max(1, Number(iAdults.value) || 1); recalc(false); };
   iKids.oninput = () => {

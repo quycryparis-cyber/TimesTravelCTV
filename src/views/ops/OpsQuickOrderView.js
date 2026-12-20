@@ -96,6 +96,7 @@ function makeRoomLine(init = {}) {
   return {
     roomName: String(init.roomName || ''),
     qty: Math.max(1, Math.floor(Number(init.qty) || 1)),
+    nights: Math.max(1, Math.floor(Number(init.nights) || 1)),
     bedType: ['twin', 'double'].includes(String(init.bedType || '').toLowerCase())
       ? String(init.bedType).toLowerCase()
       : '',
@@ -748,7 +749,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   addRoomLineBtn.textContent = '+ Thêm hạng phòng';
   addRoomLineBtn.addEventListener('click', () => {
     const defaultManual = state.roomOptions.length === 0 && Boolean(state.supplierCode || state.supplierName.trim());
-    state.roomLines.push(makeRoomLine({ isManualRoom: defaultManual }));
+    state.roomLines.push(makeRoomLine({ isManualRoom: defaultManual, nights: currentStayNights() }));
     state.roomsCount = sumHotelRooms(state.roomLines, 1);
     if (roomsCountInputRef) roomsCountInputRef.value = String(state.roomsCount);
     qtyTextSpan.textContent = formatQtySummary(state);
@@ -1319,7 +1320,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   }
 
   function clearRoomsAndEmailsOnSupplierChange() {
-    state.roomLines = [makeRoomLine({})];
+    state.roomLines = [makeRoomLine({ nights: currentStayNights() })];
     state.roomName = '';
     state.roomsCount = 1;
     if (roomsCountInputRef) roomsCountInputRef.value = '1';
@@ -1371,7 +1372,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       state.tempSupplierName = tempName;
       state.isTemporarySupplier = true;
       state.roomOptions = [];
-      state.roomLines = [makeRoomLine({ isManualRoom: true })];
+      state.roomLines = [makeRoomLine({ isManualRoom: true, nights: currentStayNights() })];
       updateEmailHint();
       renderHotelRoomLines();
       resetSubmissionKey();
@@ -1638,24 +1639,50 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     renderHotelRoomLines();
   }
 
+  function isSingleDateOrder() {
+    return state.orderType === 'RETAIL_SERVICE' && ['flight', 'ticket', 'restaurant'].includes(state.serviceType);
+  }
+
+  function currentStayNights() {
+    if (isSingleDateOrder()) return 1;
+    return Math.max(1, diffCalendarNights(state.checkIn, state.checkOut) || 1);
+  }
+
+  function syncRoomLinesNights() {
+    const n = currentStayNights();
+    for (const ln of state.roomLines) {
+      ln.nights = n;
+    }
+    dateField.setAttribute('data-quick-nights', String(n));
+    dateField.setAttribute('data-check-in', state.checkIn || '');
+    dateField.setAttribute('data-check-out', state.checkOut || '');
+  }
+
   function mountPicker() {
     if (drpInstance) {
       drpInstance.destroy();
       drpInstance = null;
     }
     dateHost.innerHTML = '';
-    const isSingle = state.orderType === 'RETAIL_SERVICE' && ['flight', 'ticket', 'restaurant'].includes(state.serviceType);
+    const isSingle = isSingleDateOrder();
     drpInstance = mountDateRangePicker(dateHost, {
       doc,
       singleDate: isSingle,
       fromDate: state.checkIn,
       toDate: isSingle ? state.checkIn : state.checkOut,
       onChange: (range) => {
-        state.checkIn = range.fromDate || '';
-        state.checkOut = isSingle ? range.fromDate : (range.toDate || '');
+        const nextFrom = String(range?.fromDate || '').trim();
+        const nextTo = isSingle ? nextFrom : String(range?.toDate || '').trim();
+        state.checkIn = nextFrom;
+        state.checkOut = nextTo;
+        syncRoomLinesNights();
         resetSubmissionKey();
       }
     });
+    const synced = drpInstance.getRange();
+    if (synced.fromDate) state.checkIn = synced.fromDate;
+    state.checkOut = isSingle ? (synced.fromDate || state.checkIn) : (synced.toDate || '');
+    syncRoomLinesNights();
   }
 
   function applySelectedCustomer(c) {
@@ -1803,9 +1830,22 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       if (supPicker) supPicker.input.focus();
       return;
     }
+    const isSingleDate = isSingleDateOrder();
+    if (drpInstance && typeof drpInstance.getRange === 'function') {
+      const committed = drpInstance.getRange();
+      if (committed.fromDate) state.checkIn = committed.fromDate;
+      state.checkOut = isSingleDate ? (committed.fromDate || state.checkIn) : (committed.toDate || '');
+    }
+    syncRoomLinesNights();
     if (!state.checkIn) {
       showError('Vui lòng chọn ngày nhận phòng / ngày sử dụng.');
       return;
+    }
+    if (!isSingleDate && (state.serviceType === 'hotel' || state.orderType === 'TOUR_GROUP')) {
+      if (!state.checkOut || diffCalendarNights(state.checkIn, state.checkOut) <= 0) {
+        showError('Vui lòng chọn ngày trả phòng sau ngày nhận phòng.');
+        return;
+      }
     }
     const recParsed = parseStrictVndInput(recInput.value, { allowEmpty: true });
     if (!recParsed.ok) {

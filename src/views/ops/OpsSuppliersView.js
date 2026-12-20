@@ -7,6 +7,11 @@
  */
 
 import { OPS_UI_CONTRACT_VER } from '../../utils/OpsClient.js';
+import {
+  createOpsPageSizeState,
+  renderOpsPageSizeBar,
+  renderOpsLoadMoreButton
+} from '../../utils/OpsPaginationBar.js';
 
 export const OPS_SUPPLIERS_CONTRACT_VER = OPS_UI_CONTRACT_VER;
 
@@ -51,7 +56,6 @@ const FUND_GROUP_LABELS = Object.freeze({
   quy_om: 'Quỹ Ôm'
 });
 
-const PAGE_SIZE = 50;
 const SEED_CHUNK_SIZE = 100;
 
 function ensureCommitStylesheet(doc) {
@@ -393,9 +397,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     commitSubTab: 'summary',
     commitUnitFilter: 'all',
     commitQuery: '',
-    page: 1,
     menuOpen: false
   };
+
+  const pageState = createOpsPageSizeState({ defaultSize: '10', batchSize: 100 });
 
   let suppliers = [];
   let ambiguousQueue = [];
@@ -625,19 +630,19 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       state.verifyFilter = 'all';
       state.serviceType = 'all';
       state.fundGroups = [];
-      state.page = 1;
+      pageState.resetVisibleLimit();
       renderAll();
     });
     addKpi('Đã có mã', codedCount, 'is-green', () => {
       state.mode = 'directory';
       state.verifyFilter = 'all';
-      state.page = 1;
+      pageState.resetVisibleLimit();
       renderAll();
     });
     addKpi('Thiếu email đặt phòng riêng', missingBookingEmailCount, 'is-amber', () => {
       state.mode = 'directory';
       state.verifyFilter = 'no_email';
-      state.page = 1;
+      pageState.resetVisibleLimit();
       renderAll();
     });
   }
@@ -1260,7 +1265,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     sInput.value = state.q;
     sInput.addEventListener('input', () => {
       state.q = sInput.value;
-      state.page = 1;
+      pageState.resetVisibleLimit();
       renderDirectoryList();
     });
     searchWrap.appendChild(sInput);
@@ -1282,7 +1287,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
     typeSel.addEventListener('change', () => {
       state.serviceType = typeSel.value;
-      state.page = 1;
+      pageState.resetVisibleLimit();
       renderDirectoryList();
     });
     row.appendChild(typeSel);
@@ -1299,7 +1304,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
     verSel.addEventListener('change', () => {
       state.verifyFilter = verSel.value;
-      state.page = 1;
+      pageState.resetVisibleLimit();
       renderDirectoryList();
     });
     row.appendChild(verSel);
@@ -1338,7 +1343,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         } else {
           state.fundGroups = [...state.fundGroups, opt.value];
         }
-        state.page = 1;
+        pageState.resetVisibleLimit();
         renderDirectoryFilters();
         renderCommit2027Panel();
         renderDirectoryList();
@@ -1391,18 +1396,22 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
 
     const filtered = getFilteredSuppliers();
-    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-    if (state.page > totalPages) state.page = totalPages;
-    const startIdx = (state.page - 1) * PAGE_SIZE;
-    const pageRows = filtered.slice(startIdx, startIdx + PAGE_SIZE);
+    const sliced = pageState.slice(filtered);
+    const pageRows = sliced.items;
 
     metaRow.appendChild(
-      el(
+      renderOpsPageSizeBar({
         doc,
-        'div',
-        'tt-ol-meta-count',
-        `Hiển thị ${pageRows.length} / ${filtered.length} cơ sở`
-      )
+        totalCount: sliced.totalCount,
+        shownCount: sliced.shownCount,
+        unitLabel: 'cơ sở',
+        pageSize: sliced.pageSize,
+        extraClass: 'ops-fin-page-size-bar',
+        onPageSizeChange: (nextSize) => {
+          pageState.setPageSize(nextSize);
+          renderDirectoryList();
+        }
+      })
     );
     metaRow.appendChild(
       el(
@@ -1607,36 +1616,19 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     tableWrap.appendChild(table);
     bodySlot.appendChild(tableWrap);
 
-    // Pagination bar
-    if (totalPages > 1) {
-      const pager = el(doc, 'div', 'tt-sup-pager');
-      pager.appendChild(el(doc, 'span', '', `Trang ${state.page} / ${totalPages} (${filtered.length} cơ sở)`));
-      const btns = el(doc, 'div', 'tt-sup-pager-btns');
-
-      const prevBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Trang trước');
-      prevBtn.type = 'button';
-      prevBtn.disabled = state.page <= 1;
-      prevBtn.addEventListener('click', () => {
-        if (state.page > 1) {
-          state.page -= 1;
+    // Progressive load-more button when "Toàn bộ" has additional batches
+    if (sliced.isProgressiveAll && sliced.hasMore) {
+      const moreBtn = renderOpsLoadMoreButton({
+        doc,
+        remainingCount: sliced.remainingCount,
+        batchSize: 100,
+        unitLabel: 'cơ sở',
+        onLoadMore: () => {
+          pageState.loadMore();
           renderDirectoryList();
         }
       });
-
-      const nextBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Trang sau');
-      nextBtn.type = 'button';
-      nextBtn.disabled = state.page >= totalPages;
-      nextBtn.addEventListener('click', () => {
-        if (state.page < totalPages) {
-          state.page += 1;
-          renderDirectoryList();
-        }
-      });
-
-      btns.appendChild(prevBtn);
-      btns.appendChild(nextBtn);
-      pager.appendChild(btns);
-      pagerSlot.appendChild(pager);
+      if (moreBtn) pagerSlot.appendChild(moreBtn);
     }
   }
 

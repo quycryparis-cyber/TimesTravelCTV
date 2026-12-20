@@ -110,6 +110,7 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   let draftTo = committedTo;
   let pickingSecond = false;
   let isOpen = false;
+  let isDispatchingInternal = false;
   let destroyed = false;
 
   const initBase = parseIsoUtc(committedFrom || minDate || todayIso()) || new Date();
@@ -209,8 +210,13 @@ export function mountDateRangePicker(hostEl, opts = {}) {
     fromInput.value = committedFrom;
     toInput.value = singleDate ? committedFrom : committedTo;
     if (emitDom) {
-      dispatchInputEvents(fromInput, doc);
-      if (!singleDate) dispatchInputEvents(toInput, doc);
+      isDispatchingInternal = true;
+      try {
+        dispatchInputEvents(fromInput, doc);
+        if (!singleDate) dispatchInputEvents(toInput, doc);
+      } finally {
+        isDispatchingInternal = false;
+      }
     }
   }
 
@@ -305,10 +311,15 @@ export function mountDateRangePicker(hostEl, opts = {}) {
     draftFrom = committedFrom;
     draftTo = committedTo;
     pickingSecond = false;
-    syncInputsFromCommitted({ emitDom });
+    // Set BOTH proxy inputs synchronously BEFORE calling onChange or dispatching DOM events
+    // so callers reading either input or onChange always see the atomic new (fromDate, toDate) pair.
+    syncInputsFromCommitted({ emitDom: false });
     updateTriggerLabel();
     if (!silent && onChange) {
       onChange(getRange());
+    }
+    if (emitDom) {
+      syncInputsFromCommitted({ emitDom: true });
     }
   }
 
@@ -370,6 +381,7 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   }
 
   function setRange(from, to, { silent = false } = {}) {
+    if (isDispatchingInternal) return;
     const f = parseIsoUtc(from) ? String(from).trim() : '';
     let t = singleDate ? f : (parseIsoUtc(to) ? String(to).trim() : '');
     if (!singleDate && f && t && diffCalendarNights(f, t) <= 0) {
@@ -416,7 +428,11 @@ export function mountDateRangePicker(hostEl, opts = {}) {
 
   const onDocClick = (ev) => {
     if (!isOpen) return;
-    if (root.contains(ev.target)) return;
+    const target = ev?.target;
+    if (!target) return;
+    if (root.contains(target)) return;
+    if (typeof ev.composedPath === 'function' && ev.composedPath().includes(root)) return;
+    if (!doc.contains(target)) return;
     close({ restore: true });
   };
 
@@ -427,6 +443,7 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   };
 
   const syncFromProxyInputs = () => {
+    if (isDispatchingInternal) return;
     const f = parseIsoUtc(fromInput.value) ? String(fromInput.value).trim() : '';
     let t = singleDate ? f : (parseIsoUtc(toInput.value) ? String(toInput.value).trim() : '');
     if (!singleDate && f && t && diffCalendarNights(f, t) <= 0) {

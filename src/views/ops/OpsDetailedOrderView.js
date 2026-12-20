@@ -180,8 +180,10 @@ function createSurchargeLine(overrides = {}) {
 
 function createServiceDraft(overrides = {}) {
   const serviceType = String(overrides.serviceType || 'hotel').toLowerCase();
-  const checkIn = String(overrides.checkIn || todayIsoPlus(3));
-  const checkOut = String(overrides.checkOut || addDaysIso(checkIn, 2));
+  const checkIn = overrides.checkIn !== undefined ? String(overrides.checkIn || '') : todayIsoPlus(3);
+  const checkOut = overrides.checkOut !== undefined
+    ? String(overrides.checkOut || '')
+    : (checkIn ? addDaysIso(checkIn, 2) : '');
   const nights = serviceType === 'hotel'
     ? Math.max(1, diffCalendarNights(checkIn, checkOut) || 1)
     : 1;
@@ -191,12 +193,26 @@ function createServiceDraft(overrides = {}) {
   const rawSurcharges = Array.isArray(overrides.surcharges)
     ? overrides.surcharges.map((sc) => createSurchargeLine(sc))
     : [];
+  const destination = String(
+    overrides.destination
+    || overrides.region
+    || overrides.province
+    || overrides.location
+    || overrides.selectedSupplier?.region
+    || overrides.selectedSupplier?.province
+    || overrides.selectedSupplier?.location
+    || overrides.selectedSupplier?.destination
+    || overrides.selectedSupplier?.city
+    || overrides.selectedSupplier?.area
+    || ''
+  ).trim();
 
   return {
     uid: nextUid('svc'),
     serviceType,
     supplierCode: String(overrides.supplierCode || ''),
     supplierName: String(overrides.supplierName || ''),
+    destination,
     facilityId: String(overrides.facilityId || overrides.hotelId || ''),
     tempSupplierName: String(overrides.tempSupplierName || ''),
     selectedSupplier: overrides.selectedSupplier || null,
@@ -359,6 +375,15 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       expanded: true
     })];
 
+  const initialQuickReceivable = Math.max(
+    0,
+    Math.round(Number(params.quickTotalReceivable ?? params.initialQuickReceivable ?? 0) || 0)
+  );
+  const initialActualReceived = Math.max(0, Math.round(Number(params.actualReceived ?? 0) || 0));
+  const initialOrderName = String(params.orderName || '');
+  let lastAutoOrderName = '';
+  let activeDiscrepancyModal = null;
+
   const state = {
     orderType: String(params.orderType || 'BOOKING').toUpperCase(),
     customerId: String(params.customerId || ''),
@@ -367,10 +392,12 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     customerType: String(params.customerType || '').toUpperCase() === 'CTV' ? 'CTV' : 'RETAIL',
     ctvName: String(params.ctvName || ''),
     payerName: String(params.payerName || ''),
-    orderName: String(params.orderName || ''),
-    orderNameLocked: Boolean(params.orderNameLocked || params.orderName),
+    orderName: initialOrderName,
+    orderNameLocked: Boolean(params.orderNameLocked || initialOrderName.trim()),
     internalNote: String(params.internalNote || ''),
-    discountAmount: Math.max(0, Math.round(Number(params.discountAmount) || 0)),
+    discountAmount: Math.round(Number(params.discountAmount) || 0),
+    initialQuickReceivable,
+    actualReceived: initialActualReceived,
     guestEditorOpen: Boolean(params.guestEditorOpen),
     submitting: false,
     services: initialServices
@@ -385,18 +412,100 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     activeFingerprint = '';
   }
 
+  function extractLocationFromRecord(rec) {
+    if (!rec || typeof rec !== 'object') return '';
+    return String(
+      rec.region
+      || rec.province
+      || rec.location
+      || rec.destination
+      || rec.city
+      || rec.area
+      || ''
+    ).trim();
+  }
+
+  function resolveComboDestination() {
+    const fallbackCatalog = getFallbackCatalogHotels(ctx);
+    for (const svc of state.services) {
+      if (svc.destination) return svc.destination;
+      const fromSelected = extractLocationFromRecord(svc.selectedSupplier);
+      if (fromSelected) return fromSelected;
+      if (svc.supplierCode && suppliersCache.length) {
+        const codeUpper = svc.supplierCode.trim().toUpperCase();
+        const foundSup = suppliersCache.find(
+          (s) => String(s?.supplierCode || s?.code || '').trim().toUpperCase() === codeUpper
+        );
+        const fromSup = extractLocationFromRecord(foundSup);
+        if (fromSup) return fromSup;
+      }
+      if ((svc.facilityId || svc.supplierName) && fallbackCatalog.length) {
+        const fac = svc.facilityId.trim().toLowerCase();
+        const supNameFold = svc.supplierName.trim().toLowerCase();
+        const foundHotel = fallbackCatalog.find((h) => (
+          (fac && String(h?.id || '').trim().toLowerCase() === fac)
+          || (supNameFold && String(h?.name || h?.hotelName || '').trim().toLowerCase() === supNameFold)
+        ));
+        const fromHotel = extractLocationFromRecord(foundHotel);
+        if (fromHotel) return fromHotel;
+      }
+    }
+    const fromParams = String(params.destination || params.province || params.region || '').trim();
+    return fromParams || 'Du lịch';
+  }
+
+  function computeTripDateSpan() {
+    const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+    let earliest = '';
+    let latest = '';
+    for (const svc of state.services) {
+      const ci = String(svc.checkIn || '').trim();
+      const co = String(svc.checkOut || '').trim();
+      if (isoRe.test(ci)) {
+        if (!earliest || ci < earliest) earliest = ci;
+      }
+      const endCandidate = isoRe.test(co)
+        ? co
+        : ((svc.serviceType !== 'hotel' && svc.serviceType !== 'landtour' && isoRe.test(ci)) ? ci : '');
+      if (endCandidate) {
+        if (!latest || endCandidate > latest) latest = endCandidate;
+      }
+    }
+    if (!earliest || !latest) return { earliest: '', latest: '', nights: 0, days: 0 };
+    const nights = diffCalendarNights(earliest, latest);
+    if (nights <= 0) return { earliest, latest, nights: 0, days: 0 };
+    return { earliest, latest, nights, days: nights + 1 };
+  }
+
   function computeAutoOrderName() {
-    const guest = state.guestRepName.trim();
-    const firstSvc = state.services[0];
-    const svcName = (firstSvc?.supplierName || firstSvc?.tempSupplierName || '').trim();
-    return [guest, svcName].filter(Boolean).join(' - ');
+    if (!state.services.length) return '';
+    let base = '';
+    if (state.services.length === 1) {
+      const onlySvc = state.services[0];
+      base = (onlySvc?.supplierName || onlySvc?.tempSupplierName || '').trim();
+      if (!base) return '';
+    } else {
+      base = `Combo ${resolveComboDestination()}`;
+    }
+    const span = computeTripDateSpan();
+    if (span.nights > 0 && !/\b\d+\s*ngày\s+\d+\s*đêm\b/i.test(base)) {
+      return `${base} ${span.days} ngày ${span.nights} đêm`;
+    }
+    return base;
   }
 
   function syncAutoOrderName() {
-    if (state.orderNameLocked) return;
-    state.orderName = computeAutoOrderName();
-    if (orderNameInputRef && orderNameInputRef.value !== state.orderName) {
-      orderNameInputRef.value = state.orderName;
+    if (state.orderNameLocked) {
+      if (orderNameInputRef) orderNameInputRef.setAttribute('data-order-name-locked', 'true');
+      return;
+    }
+    if (state.orderName.trim() && state.orderName !== lastAutoOrderName) return;
+    const next = computeAutoOrderName();
+    state.orderName = next;
+    lastAutoOrderName = next;
+    if (orderNameInputRef) {
+      if (orderNameInputRef.value !== next) orderNameInputRef.value = next;
+      orderNameInputRef.setAttribute('data-order-name-locked', 'false');
     }
   }
 
@@ -411,16 +520,18 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       missingNetCount += m.missingNetCount;
     }
     const discountAmount = Number.isFinite(Number(state.discountAmount))
-      ? Math.round(Number(state.discountAmount))
+      ? (Math.round(Number(state.discountAmount)) || 0)
       : 0;
+    const receivableAdjustmentVnd = discountAmount === 0 ? 0 : -discountAmount;
     const totalReceivable = Math.max(0, servicesSellingTotal - discountAmount);
-    const actualReceived = 0;
+    const actualReceived = state.actualReceived;
     const remainingReceivable = Math.max(0, totalReceivable - actualReceived);
     const hasCompleteNet = missingNetCount === 0 && state.services.length > 0;
     const orderProfit = hasCompleteNet ? (totalReceivable - totalNet) : null;
     return {
       servicesSellingTotal,
       discountAmount,
+      receivableAdjustmentVnd,
       totalReceivable,
       actualReceived,
       remainingReceivable,
@@ -746,11 +857,14 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   orderNameInputRef.type = 'text';
   orderNameInputRef.className = 'ops-input';
   orderNameInputRef.setAttribute('data-field', 'orderName');
+  orderNameInputRef.setAttribute('data-order-name-locked', state.orderNameLocked ? 'true' : 'false');
   orderNameInputRef.placeholder = 'Tự gợi ý hoặc nhập tên đơn hàng';
   orderNameInputRef.value = state.orderName;
   orderNameInputRef.addEventListener('input', () => {
     state.orderName = orderNameInputRef.value;
     state.orderNameLocked = true;
+    lastAutoOrderName = '';
+    orderNameInputRef.setAttribute('data-order-name-locked', 'true');
     resetSubmissionKey();
   });
   const clearOrderNameBtn = doc.createElement('button');
@@ -762,7 +876,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   clearOrderNameBtn.addEventListener('click', () => {
     state.orderName = '';
     state.orderNameLocked = true;
+    lastAutoOrderName = '';
     orderNameInputRef.value = '';
+    orderNameInputRef.setAttribute('data-order-name-locked', 'true');
     orderNameInputRef.focus();
     resetSubmissionKey();
   });
@@ -833,6 +949,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       expanded: true
     });
     state.services.push(nextSvc);
+    syncAutoOrderName();
     resetSubmissionKey();
     renderServices();
     updateTotalsUi();
@@ -899,6 +1016,11 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   });
   trackDestroyer(() => discountVndCtrl.destroy());
 
+  const rQuickOrig = makeSummaryRow('Tổng thu đơn nhanh (gốc)');
+  rQuickOrig.row.setAttribute('data-summary-row', 'initial-quick-receivable');
+  rQuickOrig.row.hidden = !(state.initialQuickReceivable > 0);
+  rQuickOrig.val.textContent = formatVnd(state.initialQuickReceivable);
+
   const rReceivable = makeSummaryRow('Tổng phải thu', { strong: true, accent: true });
   const rActualReceived = makeSummaryRow('Thực thu');
   const rRemaining = makeSummaryRow('Còn phải thu', { strong: true, accent: true });
@@ -907,6 +1029,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   rProfit.row.setAttribute('data-summary-row', 'order-profit');
 
   summaryRows.append(
+    rQuickOrig.row,
     rTotalSvc.row,
     discountRow,
     rReceivable.row,
@@ -1346,6 +1469,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         svcTypeSel.addEventListener('change', () => {
           svc.serviceType = svcTypeSel.value;
           svc.roomOptions = [];
+          syncAutoOrderName();
           resetSubmissionKey();
           if (svc.serviceType === 'hotel' && (svc.selectedSupplier || svc.supplierCode || svc.supplierName)) {
             loadRoomTypesForService(svc, svc.selectedSupplier);
@@ -1383,6 +1507,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             svc.selectedSupplier = sup;
             svc.supplierCode = String(sup.supplierCode || sup.code || '').trim().toUpperCase();
             svc.supplierName = String(sup.name || sup.supplierName || '').trim();
+            svc.destination = extractLocationFromRecord(sup);
             svc.facilityId = String(sup.facilityId || sup.hotelId || '').trim();
             svc.tempSupplierName = '';
             svc.roomOptions = [];
@@ -1410,6 +1535,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             svc.supplierCode = '';
             svc.facilityId = '';
             svc.supplierName = tempName;
+            svc.destination = '';
             svc.tempSupplierName = tempName;
             svc.roomOptions = [];
             for (const rm of svc.roomLines) {
@@ -1430,6 +1556,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             svc.facilityId = '';
             svc.tempSupplierName = '';
             svc.supplierName = '';
+            svc.destination = '';
             svc.roomOptions = [];
             svc.verifiedSupplierEmail = '';
             svc.verifiedSupplierCc = [];
@@ -1464,6 +1591,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             svc.nights = svc.serviceType === 'hotel'
               ? Math.max(1, diffCalendarNights(svc.checkIn, svc.checkOut) || 1)
               : 1;
+            syncAutoOrderName();
             resetSubmissionKey();
             updateServiceLiveUi(svc);
             updateTotalsUi();
@@ -1530,17 +1658,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           roomsHeadRight.appendChild(ldTag);
         }
 
-        const addRoomInlineBtn = doc.createElement('button');
-        addRoomInlineBtn.type = 'button';
-        addRoomInlineBtn.className = 'ops-do-link-btn';
-        addRoomInlineBtn.textContent = svc.serviceType === 'hotel' ? '+ Thêm hạng phòng' : '+ Thêm dòng giá';
-        addRoomInlineBtn.addEventListener('click', () => {
-          svc.roomLines.push(createRoomLine({}));
-          resetSubmissionKey();
-          renderServices();
-          updateTotalsUi();
-        });
-        roomsHeadRight.appendChild(addRoomInlineBtn);
         roomsHead.append(roomsTitle, roomsHeadRight);
         roomsSec.appendChild(roomsHead);
 
@@ -1563,7 +1680,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           rmNameLblRow.className = 'ops-room-label-row';
           const rmNameLbl = doc.createElement('label');
           rmNameLbl.className = 'ops-label';
-          rmNameLbl.textContent = isHotel ? `Hạng phòng #${rmIdx + 1}` : `Mô tả dịch vụ #${rmIdx + 1}`;
+          rmNameLbl.textContent = svc.roomLines.length > 1
+            ? (isHotel ? `Hạng phòng ${rmIdx + 1}` : `Mô tả dịch vụ ${rmIdx + 1}`)
+            : (isHotel ? 'Hạng phòng' : 'Mô tả dịch vụ');
           rmNameLblRow.appendChild(rmNameLbl);
 
           const useDropdown = hasCatalogRooms && !rm.isManualRoom;
@@ -1854,17 +1973,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           const scTitle = doc.createElement('span');
           scTitle.className = 'ops-do-subsec-title';
           scTitle.textContent = 'Phụ thu';
-          const addScBtn = doc.createElement('button');
-          addScBtn.type = 'button';
-          addScBtn.className = 'ops-do-link-btn';
-          addScBtn.textContent = '+ Thêm phụ thu';
-          addScBtn.addEventListener('click', () => {
-            svc.surcharges.push(createSurchargeLine({ nights: isHotel ? svc.nights : 1 }));
-            resetSubmissionKey();
-            renderServices();
-            updateTotalsUi();
-          });
-          scHead.append(scTitle, addScBtn);
+          scHead.append(scTitle);
           scSec.appendChild(scHead);
 
           svc.surcharges.forEach((sc, scIdx) => {
@@ -2230,7 +2339,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       orderName: state.orderName.trim(),
       orderNameLocked: state.orderNameLocked === true,
       discountAmount: totals.discountAmount,
-      adjustmentAmount: -totals.discountAmount,
+      adjustmentAmount: totals.receivableAdjustmentVnd,
+      receivableAdjustmentVnd: totals.receivableAdjustmentVnd,
       totalServiceAmount: totals.servicesSellingTotal,
       totalReceivable: totals.totalReceivable,
       internalNote: state.internalNote.trim()
@@ -2264,13 +2374,162 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     }
   }
 
-  async function handleSubmitOrder({ openEmailForIndex = -1 } = {}) {
+  function closeDiscrepancyModal() {
+    if (!activeDiscrepancyModal) return;
+    const { backdrop, onModalKey } = activeDiscrepancyModal;
+    activeDiscrepancyModal = null;
+    doc.removeEventListener('keydown', onModalKey);
+    if (backdrop && backdrop.parentNode) {
+      backdrop.parentNode.removeChild(backdrop);
+    }
+  }
+
+  function openReceivableDiscrepancyModal({ totals, openEmailForIndex }) {
+    closeDiscrepancyModal();
+    const prevRec = state.initialQuickReceivable;
+    const detailTotal = totals.servicesSellingTotal;
+    const nextDetailReceivable = totals.totalReceivable;
+    const diffFromPrev = nextDetailReceivable - prevRec;
+    const adjustmentToKeepPrev = prevRec - detailTotal;
+    const neededDiscountToKeepPrev = detailTotal - prevRec;
+
+    const backdrop = doc.createElement('div');
+    backdrop.className = 'ops-modal-backdrop';
+    backdrop.setAttribute('data-modal', 'receivable-discrepancy');
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('aria-labelledby', 'ops-do-discrepancy-title');
+
+    const modal = doc.createElement('div');
+    modal.className = 'ops-modal';
+
+    const mHead = doc.createElement('div');
+    mHead.className = 'ops-modal-head';
+    const mTitle = doc.createElement('h3');
+    mTitle.id = 'ops-do-discrepancy-title';
+    mTitle.className = 'ops-modal-title';
+    mTitle.textContent = 'Chênh lệch Tổng phải thu';
+    const mClose = doc.createElement('button');
+    mClose.type = 'button';
+    mClose.className = 'ops-modal-close';
+    mClose.setAttribute('data-action', 'discrepancy-cancel');
+    mClose.setAttribute('aria-label', 'Đóng hộp thoại');
+    mClose.textContent = '\u00d7';
+    mHead.append(mTitle, mClose);
+
+    const mDesc = doc.createElement('p');
+    mDesc.className = 'ops-help';
+    mDesc.style.margin = '0';
+    mDesc.style.fontSize = '13.5px';
+    mDesc.style.color = '#374151';
+    mDesc.textContent = 'Tổng tiền dịch vụ chi tiết đang khác với Tổng phải thu cũ của đơn nhanh. Vui lòng chọn cách xử lý minh bạch trước khi lưu:';
+
+    const summaryBox = doc.createElement('div');
+    summaryBox.className = 'ops-inline-panel';
+    summaryBox.style.gap = '6px';
+    summaryBox.style.fontSize = '13px';
+
+    function makeModalLine(lbl, val, bold = false) {
+      const row = doc.createElement('div');
+      row.style.display = 'flex';
+      row.style.justifyContent = 'space-between';
+      row.style.gap = '10px';
+      const l = doc.createElement('span');
+      l.style.color = '#4B5563';
+      l.textContent = lbl;
+      const v = doc.createElement('strong');
+      v.style.fontWeight = bold ? '800' : '700';
+      v.style.color = '#111827';
+      v.textContent = val;
+      row.append(l, v);
+      return row;
+    }
+
+    const diffLabel = `${diffFromPrev > 0 ? '+' : ''}${formatVnd(diffFromPrev)}`;
+    const adjLabel = `${adjustmentToKeepPrev > 0 ? '+' : ''}${formatVnd(adjustmentToKeepPrev)}`;
+    summaryBox.append(
+      makeModalLine('Tổng phải thu cũ (đơn nhanh)', formatVnd(prevRec), true),
+      makeModalLine('Tổng tiền dịch vụ chi tiết', formatVnd(detailTotal), true),
+      makeModalLine('Chênh lệch so với đơn cũ', diffLabel, false),
+      makeModalLine('Khoản điều chỉnh nếu giữ tổng cũ', adjLabel, false)
+    );
+
+    const guardNote = doc.createElement('p');
+    guardNote.className = 'ops-help';
+    guardNote.style.margin = '0';
+    guardNote.style.fontSize = '12.5px';
+    guardNote.textContent = 'Hệ thống không tự áp giảm giá ngầm và không tự thay đổi phiếu thu hoặc số tiền đã thu trước đó.';
+
+    const btnStack = doc.createElement('div');
+    btnStack.style.display = 'flex';
+    btnStack.style.flexDirection = 'column';
+    btnStack.style.gap = '8px';
+
+    const optUpdateBtn = doc.createElement('button');
+    optUpdateBtn.type = 'button';
+    optUpdateBtn.className = 'ops-btn ops-do-save-btn';
+    optUpdateBtn.setAttribute('data-action', 'discrepancy-update-detail');
+    optUpdateBtn.textContent = `Cập nhật Tổng phải thu theo chi tiết (${formatVnd(nextDetailReceivable)})`;
+    optUpdateBtn.addEventListener('click', () => {
+      closeDiscrepancyModal();
+      handleSubmitOrder({ openEmailForIndex, skipDiscrepancyCheck: true });
+    });
+
+    const optKeepBtn = doc.createElement('button');
+    optKeepBtn.type = 'button';
+    optKeepBtn.className = 'ops-do-soft-btn';
+    optKeepBtn.setAttribute('data-action', 'discrepancy-keep-previous');
+    optKeepBtn.textContent = `Giữ nguyên Tổng phải thu cũ (${formatVnd(prevRec)}) bằng khoản điều chỉnh ${adjLabel}`;
+    optKeepBtn.addEventListener('click', () => {
+      state.discountAmount = neededDiscountToKeepPrev;
+      discountInput.value = neededDiscountToKeepPrev ? formatVndNumberDots(neededDiscountToKeepPrev) : '';
+      resetSubmissionKey();
+      updateTotalsUi();
+      closeDiscrepancyModal();
+      handleSubmitOrder({ openEmailForIndex, skipDiscrepancyCheck: true });
+    });
+
+    const optCancelBtn = doc.createElement('button');
+    optCancelBtn.type = 'button';
+    optCancelBtn.className = 'ops-do-link-btn';
+    optCancelBtn.setAttribute('data-action', 'discrepancy-cancel');
+    optCancelBtn.textContent = 'Quay lại chỉnh sửa';
+    optCancelBtn.addEventListener('click', () => closeDiscrepancyModal());
+
+    mClose.addEventListener('click', () => closeDiscrepancyModal());
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeDiscrepancyModal();
+    });
+
+    const onModalKey = (ev) => {
+      if (ev.key === 'Escape') closeDiscrepancyModal();
+    };
+    doc.addEventListener('keydown', onModalKey);
+
+    btnStack.append(optUpdateBtn, optKeepBtn, optCancelBtn);
+    modal.append(mHead, mDesc, summaryBox, guardNote, btnStack);
+    backdrop.appendChild(modal);
+    (doc.body || wrap).appendChild(backdrop);
+    activeDiscrepancyModal = { backdrop, onModalKey };
+  }
+
+  async function handleSubmitOrder({ openEmailForIndex = -1, skipDiscrepancyCheck = false } = {}) {
     if (readOnly || state.submitting) return;
     showError('');
     const built = buildSubmitPayload();
     if (!built.ok) {
       showError(built.message);
       ctx.onToast?.(built.message, 'warn');
+      return;
+    }
+
+    const totals = computeOrderTotals();
+    if (
+      !skipDiscrepancyCheck
+      && state.initialQuickReceivable > 0
+      && totals.totalReceivable !== state.initialQuickReceivable
+    ) {
+      openReceivableDiscrepancyModal({ totals, openEmailForIndex });
       return;
     }
 
@@ -2333,6 +2592,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   doc.addEventListener('keydown', onKeyDown);
 
   // Initial render
+  syncAutoOrderName();
   syncGuestCardUi();
   renderServices();
   updateTotalsUi();
@@ -2350,6 +2610,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           if (ctx.state && typeof ctx.state === 'object') {
             ctx.state.suppliersCache = list;
           }
+          syncAutoOrderName();
         }
       })
       .catch(() => {});
@@ -2366,6 +2627,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   return {
     destroy() {
       destroyed = true;
+      closeDiscrepancyModal();
       if (customerSearchTimer) clearTimeout(customerSearchTimer);
       doc.removeEventListener('click', onDocClick);
       doc.removeEventListener('keydown', onKeyDown);
