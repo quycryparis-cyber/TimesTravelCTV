@@ -23,10 +23,15 @@ import {
   timingSafeEqualStr
 } from '../_lib/edgeAuth.js';
 import {
+  COMMIT_2027_SHEET_ID,
   FORBIDDEN_PRICE_SHEET_SHA256,
   OPS_COLLECTIONS,
   cleanOpsDocId,
   formatCanonicalBranchCode,
+  isValidSupplierCodeV684,
+  normalizeCommit2027Category,
+  normalizeCommit2027Unit,
+  parseNullableCommitNumber,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
@@ -184,8 +189,8 @@ const DOMAIN_HEADER_SIGNATURES = Object.freeze({
     ['facilityid', 'id co so', 'id co so cong ctv', 'hotelid']
   ],
   supplier_funds: [
-    ['ma ncc', 'suppliercode', 'facilityid', 'id co so'],
-    ['nhom quy', 'fundgroup', 'fundgroups', 'quy om', 'commit']
+    ['ma ncc', 'suppliercode', 'facilityid', 'id co so', 'ma sp', 'productcode'],
+    ['nhom quy', 'fundgroup', 'fundgroups', 'quy om', 'commit', 'don vi']
   ],
   kpi_targets: [
     ['ma nv', 'ma nhan vien', 'staffid', 'nhan vien', 'email'],
@@ -570,8 +575,324 @@ async function processSupplierEmailsDomain({ env, saToken, body, workbookId, non
   };
 }
 
+function parseCommitSheetInt(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? Math.round(raw) : null;
+  const s = String(raw).trim();
+  if (!s || s === '-' || s === '—' || s === '–' || s.toLowerCase() === 'n/a') return null;
+  let cleaned = s.replace(/[^\d.,-]/g, '');
+  if (!cleaned || cleaned === '-' || cleaned === '.' || cleaned === ',') return null;
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, '');
+  } else if (/^-?\d{1,3}(,\d{3})+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/,/g, '');
+  } else {
+    cleaned = cleaned.replace(/,/g, '');
+  }
+  return parseNullableCommitNumber(cleaned);
+}
+
+function parseNullableCommitDecimal(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (!s || s === '-' || s === '—' || s === '–' || s.toLowerCase() === 'n/a') return null;
+  let cleaned = s.replace(/[^\d.,-]/g, '');
+  if (!cleaned || cleaned === '-' || cleaned === '.' || cleaned === ',') return null;
+  if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+  } else if (/^-?\d+,\d+$/.test(cleaned)) {
+    cleaned = cleaned.replace(',', '.');
+  } else {
+    cleaned = cleaned.replace(/,/g, '');
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+
+function normalizeCommit2027SnapshotPayload(body, rows, workbookId, nowIso) {
+  const commitSnapIn = body?.meta?.commitSnapshot && typeof body.meta.commitSnapshot === 'object'
+    ? body.meta.commitSnapshot
+    : {};
+  const rawSummary = Array.isArray(commitSnapIn.summaryRows) && commitSnapIn.summaryRows.length > 0
+    ? commitSnapIn.summaryRows
+    : (Array.isArray(rows) ? rows : []);
+
+  const summaryRows = [];
+  const seenSp = new Set();
+  for (const r of rawSummary) {
+    if (!r || typeof r !== 'object') continue;
+    const productCode = sanitizeOpsText(r.productCode || r.maSp || '', 64).toUpperCase();
+    const hotelName = sanitizeOpsText(r.hotelName || r.supplierName || r.name || productCode, 160);
+    if (!productCode || productCode === 'MÃ SP' || productCode === 'MA SP') continue;
+    if (seenSp.has(productCode)) continue;
+    seenSp.add(productCode);
+
+    const rawCommit = parseCommitSheetInt(r.commitAmount);
+    const soldAmount = parseCommitSheetInt(r.soldAmount);
+    const remainingAmount = parseCommitSheetInt(r.remainingAmount);
+    const contractStatus = sanitizeOpsText(r.contractStatus || '', 80);
+    const sourceLabel = sanitizeOpsText(r.sourceLabel || '', 80);
+    const note = sanitizeOpsText(r.note || '', 300);
+    const unit = normalizeCommit2027Unit(r.unit || '') || 'Đêm';
+    const category = normalizeCommit2027Category(
+      r.category || r.fundCategory || '',
+      rawCommit,
+      `${note} ${sourceLabel} ${unit}`,
+      contractStatus
+    );
+    const isTopAcc = category === 'top_acc';
+    const canonicalCodeRaw = cleanOpsDocId(r.supplierCode || '', 40).toUpperCase();
+    const canonicalSupplierCode = isValidSupplierCodeV684(canonicalCodeRaw) ? canonicalCodeRaw : '';
+
+    summaryRows.push({
+      productCode,
+      hotelName,
+      supplierName: hotelName,
+      tourkitCode: sanitizeOpsText(r.tourkitCode || '', 64).toUpperCase(),
+      canonicalSupplierCode,
+      category,
+      unit,
+      commitAmount: isTopAcc ? null : rawCommit,
+      soldAmount,
+      remainingAmount: isTopAcc ? null : remainingAmount,
+      contractStatus,
+      sourceLabel,
+      note
+    });
+  }
+
+  const rawMonthly = Array.isArray(commitSnapIn.monthlyRows)
+    ? commitSnapIn.monthlyRows
+    : (Array.isArray(commitSnapIn.monthly) ? commitSnapIn.monthly : []);
+  const monthlyRows = [];
+  for (const m of rawMonthly) {
+    if (!m || typeof m !== 'object') continue;
+    const productCode = sanitizeOpsText(m.productCode || m.maSp || '', 64).toUpperCase();
+    if (!productCode || productCode === 'MÃ SP' || productCode === 'MA SP') continue;
+    const monthsIn = m.monthsByStayDate && typeof m.monthsByStayDate === 'object' ? m.monthsByStayDate : {};
+    const monthsByStayDate = {};
+    for (let idx = 1; idx <= 12; idx++) {
+      const k = `T${idx}`;
+      monthsByStayDate[k] = parseCommitSheetInt(monthsIn[k]);
+    }
+    monthlyRows.push({
+      productCode,
+      hotelName: sanitizeOpsText(m.hotelName || m.supplierName || productCode, 160),
+      soldYear: parseCommitSheetInt(m.soldYear),
+      unit: normalizeCommit2027Unit(m.unit || '') || 'Đêm',
+      monthsByStayDate
+    });
+  }
+
+  const rawMilestones = Array.isArray(commitSnapIn.milestones) ? commitSnapIn.milestones : [];
+  const milestones = [];
+  for (const ms of rawMilestones) {
+    if (!ms || typeof ms !== 'object') continue;
+    const hotelName = sanitizeOpsText(ms.hotelName || ms.supplierName || '', 160);
+    if (!hotelName) continue;
+    milestones.push({
+      hotelName,
+      period: sanitizeOpsText(ms.period || '', 80),
+      baseTargetMillion: parseNullableCommitDecimal(ms.baseTargetMillion),
+      carryShortfallMillion: parseNullableCommitDecimal(ms.carryShortfallMillion),
+      effectiveTargetMillion: parseNullableCommitDecimal(ms.effectiveTargetMillion),
+      soldMillion: parseNullableCommitDecimal(ms.soldMillion),
+      projectedGapMillion: parseNullableCommitDecimal(ms.projectedGapMillion),
+      hotelReconciledVnd: parseCommitSheetInt(ms.hotelReconciledVnd),
+      postReconcileGapMillion: parseNullableCommitDecimal(ms.postReconcileGapMillion)
+    });
+  }
+
+  return {
+    snapshotId: 'commit_2027_snapshot',
+    sourceSheetId: sanitizeOpsText(commitSnapIn.sourceSheetId || workbookId || COMMIT_2027_SHEET_ID, 128),
+    source: 'ops_sheet_bridge',
+    syncedAt: nowIso,
+    lastSyncedAt: nowIso,
+    summaryRows,
+    monthlyRows,
+    milestones,
+    summaryCount: summaryRows.length,
+    monthlyCount: monthlyRows.length,
+    milestoneCount: milestones.length,
+    updatedAt: nowIso
+  };
+}
+
 async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, fetcher }) {
   const rows = Array.isArray(body.rows) ? body.rows : [];
+  const hasCommitSnapshotMeta = Boolean(body?.meta?.commitSnapshot && typeof body.meta.commitSnapshot === 'object');
+  const isCommit2027Source = Boolean(hasCommitSnapshotMeta || workbookId === COMMIT_2027_SHEET_ID);
+  const nowIso = new Date().toISOString();
+
+  if (isCommit2027Source) {
+    const [supplierDocs, mappingsDoc, prevSnapshotDoc] = await Promise.all([
+      fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
+      fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'commit_2027_mappings', fetcher).catch(() => null),
+      fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'commit_2027_snapshot', fetcher).catch(() => null)
+    ]);
+
+    const snapshot = normalizeCommit2027SnapshotPayload(body, rows, workbookId, nowIso);
+    const prevSummaryCount = Array.isArray(prevSnapshotDoc?.data?.summaryRows)
+      ? prevSnapshotDoc.data.summaryRows.length
+      : 0;
+
+    // Zero-Wipe guard: NEVER overwrite existing snapshot when incoming source is empty or drops > 50%
+    if (snapshot.summaryRows.length === 0) {
+      if (prevSummaryCount > 0 && !forceAllowShrink) {
+        return {
+          status: 409,
+          payload: {
+            ok: false,
+            error: 'ABORT_SUSPECTED_WIPE',
+            domain: 'supplier_funds',
+            previousRowCount: prevSummaryCount,
+            incomingValidCount: 0,
+            dropPct: 100
+          }
+        };
+      }
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          domain: 'supplier_funds',
+          workbookId,
+          snapshotSaved: false,
+          reason: 'EMPTY_SOURCE_PRESERVED_EXISTING',
+          summaryCount: 0,
+          monthlyCount: 0,
+          milestoneCount: 0,
+          writtenCount: 0,
+          previousRowCount: prevSummaryCount
+        }
+      };
+    }
+
+    const wipeCheck = await checkZeroWipeGuard({
+      env,
+      saToken,
+      domain: 'supplier_funds',
+      incomingValidCount: snapshot.summaryRows.length,
+      forceAllowShrink,
+      fetcher
+    });
+    if (wipeCheck.blocked) {
+      return { status: 409, payload: { ok: false, error: 'ABORT_SUSPECTED_WIPE', domain: 'supplier_funds', ...wipeCheck } };
+    }
+
+    const byCode = new Map();
+    const byFacId = new Map();
+    for (const d of (Array.isArray(supplierDocs) ? supplierDocs : [])) {
+      if (d.data?.isAliasRedirect === true) continue;
+      const code = cleanOpsDocId(d.id || d.data?.supplierCode || '', 40).toUpperCase();
+      const fid = cleanOpsDocId(d.data?.facilityId || '', 96);
+      if (code) byCode.set(code, { supplierCode: code, ...(d.data || {}) });
+      if (fid && code) byFacId.set(fid, code);
+    }
+
+    const rawMappings = mappingsDoc?.data?.mappings && typeof mappingsDoc.data.mappings === 'object'
+      ? mappingsDoc.data.mappings
+      : (mappingsDoc?.data?.byProductCode && typeof mappingsDoc.data.byProductCode === 'object' ? mappingsDoc.data.byProductCode : {});
+
+    // STRICT matching ONLY by explicit ops_system_config/commit_2027_mappings OR canonical Scheme C supplierCode.
+    // NEVER auto-match by supplier name or Tourkit code!
+    const matchedSuppliers = new Map();
+    let unmappedCount = 0;
+    for (const item of snapshot.summaryRows) {
+      let sup = null;
+      const exp = rawMappings[item.productCode] || null;
+      if (exp && typeof exp === 'object') {
+        const mappedCode = cleanOpsDocId(exp.supplierCode || '', 40).toUpperCase();
+        const mappedFac = cleanOpsDocId(exp.facilityId || '', 96);
+        if (mappedCode && byCode.has(mappedCode)) {
+          sup = byCode.get(mappedCode);
+        } else if (mappedFac && byFacId.has(mappedFac)) {
+          sup = byCode.get(byFacId.get(mappedFac)) || null;
+        }
+      }
+      if (!sup && item.canonicalSupplierCode && isValidSupplierCodeV684(item.canonicalSupplierCode) && byCode.has(item.canonicalSupplierCode)) {
+        sup = byCode.get(item.canonicalSupplierCode);
+      }
+
+      if (sup) {
+        matchedSuppliers.set(sup.supplierCode, sup);
+      } else {
+        unmappedCount += 1;
+      }
+    }
+
+    // 1. Save full 3-tab Commit 2027 snapshot intact (preserving Đêm / Voucher / VND & Top ACC null commitAmount)
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'commit_2027_snapshot', snapshot);
+    }, { fetcher });
+
+    // 2. Update hasCommitVoucher: true ONLY on explicitly matched / canonical suppliers, preserving quy_om untouched!
+    const matchedList = Array.from(matchedSuppliers.values());
+    const chunkLimit = Math.min(175, BRIDGE_CHUNK_SIZE);
+    let writtenCount = 0;
+    for (let i = 0; i < matchedList.length; i += chunkLimit) {
+      const chunk = matchedList.slice(i, i + chunkLimit);
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        for (const sup of chunk) {
+          const existingHasQuyOm = Boolean(
+            sup.hasQuyOm === true
+            || sup.allotmentEnabled === true
+            || (Array.isArray(sup.fundGroups) && sup.fundGroups.includes('quy_om'))
+          );
+          const nextFundGroups = existingHasQuyOm ? ['commit_voucher', 'quy_om'] : ['commit_voucher'];
+          tx.set(OPS_COLLECTIONS.SUPPLIERS, sup.supplierCode, {
+            fundGroups: nextFundGroups,
+            hasCommitVoucher: true,
+            fundSyncUpdatedAt: nowIso,
+            updatedAt: nowIso
+          }, {
+            updateMask: ['fundGroups', 'hasCommitVoucher', 'fundSyncUpdatedAt', 'updatedAt']
+          });
+        }
+      }, { fetcher });
+      writtenCount += chunk.length;
+    }
+
+    await saveBridgeCursorAndAudit({
+      env,
+      saToken,
+      cursorId: wipeCheck.cursorId,
+      domain: 'supplier_funds',
+      workbookId,
+      validCount: snapshot.summaryRows.length,
+      nonce,
+      detail: {
+        mode: 'commit_2027_snapshot',
+        summaryCount: snapshot.summaryRows.length,
+        monthlyCount: snapshot.monthlyRows.length,
+        milestoneCount: snapshot.milestones.length,
+        mappedCount: matchedList.length,
+        unmappedCount,
+        writtenCount
+      },
+      dataEnv: 'shared',
+      fetcher
+    });
+
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        domain: 'supplier_funds',
+        workbookId,
+        snapshotSaved: true,
+        summaryCount: snapshot.summaryRows.length,
+        monthlyCount: snapshot.monthlyRows.length,
+        milestoneCount: snapshot.milestones.length,
+        mappedCount: matchedList.length,
+        unmappedCount,
+        writtenCount,
+        previousRowCount: wipeCheck.previousRowCount
+      }
+    };
+  }
+
   const supplierDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher);
   const byCode = new Map();
   const byFacId = new Map();
@@ -585,7 +906,6 @@ async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonc
 
   const groupedByCode = new Map();
   const ambiguous = [];
-  const nowIso = new Date().toISOString();
 
   rows.forEach((r, idx) => {
     const code = cleanOpsDocId(r?.supplierCode ?? r?.code ?? r?.maNcc ?? '', 40).toUpperCase();

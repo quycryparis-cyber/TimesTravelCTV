@@ -31,10 +31,13 @@ import {
   deriveOrderStatusFromItems,
   enforceMandatoryCc,
   extractSupplierCodeSuggestion,
+  normalizeBedType,
+  normalizeChildAgesText,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
   appendOpsAuditInTx,
+  assertNotReadOnlyPersona,
   enforceOrderNotLocked,
   enforcePilotFirewall,
   fsBatchGetDocs,
@@ -66,6 +69,43 @@ import {
 const COMPANY_DOMAIN = '@timestravel.vn';
 const STRICT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const MANDATORY_CC_SET = new Set(OPS_DEFAULT_CC.map((addr) => String(addr).trim().toLowerCase()));
+const EMAIL_READ_ONLY_ACTIONS = new Set([
+  'preview_booking_email',
+  'get_last_sender_recipient',
+  'get_thread'
+]);
+
+function buildCorsHeaders(origin) {
+  if (!origin) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
+    Vary: 'Origin'
+  };
+}
+
+function normalizeRoomLinesForPreview(rawLines) {
+  if (!Array.isArray(rawLines)) return [];
+  return rawLines.map((line, idx) => {
+    const src = (line && typeof line === 'object') ? line : {};
+    const roomName = sanitizeOpsText(src.roomName || src.label || `Hạng phòng ${idx + 1}`, 120);
+    const qty = Math.max(1, Number(src.qty ?? src.rooms ?? 1) || 1);
+    const bedType = normalizeBedType(src.bedType || src.bedPreference || '');
+    const hasExtraBed = src.hasExtraBed !== false && (src.hasExtraBed === true || Number(src.extraBedQty || 0) > 0);
+    const extraBedQty = hasExtraBed ? Math.max(1, Math.min(20, Math.floor(Number(src.extraBedQty) || 1))) : 0;
+    return {
+      ...src,
+      roomName,
+      label: roomName,
+      qty,
+      bedType,
+      hasExtraBed,
+      extraBedQty
+    };
+  });
+}
 
 function foldVi(str) {
   return String(str || '')
@@ -127,7 +167,7 @@ function evaluateVerifiedSupplierRecipient(supplier) {
     : supplier.emailVerified === true;
   const validTo = normalizeValidEmail(supplier.bookingEmail);
   if (statusVerified && validTo) {
-    const supplierCc = extractSupplierCcEmails(supplier.bookingCcEmails || [], validTo);
+    const supplierCc = extractSupplierCcEmails(supplier.bookingCcEmails ?? supplier.bookingCc ?? [], validTo);
     return {
       verified: true,
       to: validTo,
@@ -326,10 +366,19 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
   const extraBodyCc = extractSupplierCcEmails(body.cc || [], finalTo);
   const mergedSupplierCc = extractSupplierCcEmails([...finalSupplierCc, ...extraBodyCc], finalTo);
 
+  const previewRoomLines = normalizeRoomLinesForPreview(
+    Array.isArray(body.roomLines) ? body.roomLines : targetItem.roomLines
+  );
+  const previewChildAgesText = normalizeChildAgesText(
+    body.childAgesText ?? body.childAges ?? targetItem.childAgesText ?? targetItem.childAges ?? ''
+  );
+
   const built = buildBookingEmailPayload({
     order,
     item: {
       ...targetItem,
+      roomLines: previewRoomLines,
+      childAgesText: previewChildAgesText,
       bookingEmailOverride: finalTo,
       verifiedSupplierEmail: verifiedRec.verified ? verifiedRec.to : ''
     },
@@ -349,7 +398,11 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
         supplierCc: extractSupplierCcEmails(histDoc.data.supplierCc || [], hTo),
         lastSentAt: histDoc.data.lastSentAt || histDoc.data.updatedAt || '',
         lastOrderCode: histDoc.data.lastOrderCode || '',
-        mode: histDoc.data.mode || ''
+        mode: histDoc.data.mode || '',
+        dataEnv,
+        salesEmail: actor.email,
+        supplierCode: canonicalSupplierCode,
+        historyDocId: histId
       };
     }
   }
@@ -366,8 +419,16 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     mandatoryCc: [...OPS_DEFAULT_CC],
     supplierEmailVerified: verifiedRec.verified,
     emailVerifiedStatus: verifiedRec.status,
+    verifiedRecipient: {
+      verified: verifiedRec.verified,
+      to: verifiedRec.to,
+      supplierCc: verifiedRec.supplierCc,
+      status: verifiedRec.status
+    },
     lastSenderRecipient,
     hasLastSenderRecipient: Boolean(lastSenderRecipient),
+    childAgesText: previewChildAgesText,
+    roomLines: previewRoomLines,
     subject: built.subject,
     bodyText: built.bodyText,
     templateApproved: built.templateApproved,
@@ -409,7 +470,9 @@ async function handleGetLastSenderRecipient({ env, saToken, actor, config, body,
   });
 }
 
-async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetcher }) {
+async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   if (config.activeDataEnv === 'live') {
     return jsonResponse({
       ok: false,
@@ -572,7 +635,9 @@ async function getRefreshedMailboxAccessToken(env, saToken, cred, fetcher) {
   return refreshed;
 }
 
-async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher }) {
+async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   const { order, items, targetItem } = await loadOrderAndItems(env, saToken, body.orderCode, body.itemId, fetcher);
   if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
   if (!canActorAccessOrder(actor, order)) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
@@ -907,7 +972,9 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher 
   });
 }
 
-async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fetcher }) {
+async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   const { order, targetItem } = await loadOrderAndItems(env, saToken, body.orderCode, body.itemId, fetcher);
   if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
   if (!canActorAccessOrder(actor, order)) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
@@ -1206,7 +1273,9 @@ async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fet
   });
 }
 
-async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fetcher }) {
+async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   const maxThreads = Math.min(
     OPS_CONSTANTS.MAX_EMAIL_SYNC_THREADS,
     Math.max(1, Math.floor(Number(body.maxThreads) || OPS_CONSTANTS.MAX_EMAIL_SYNC_THREADS))
@@ -1422,7 +1491,9 @@ async function handleGetThread({ env, saToken, actor, body, fetcher }) {
   });
 }
 
-async function handleOAuthStart({ request, env, actor, body }) {
+async function handleOAuthStart({ request, env, actor, body, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   const canConnect = actor.isSuperAdmin
     || actor.isManager
     || actor.permissions?.ai_email_connect === true
@@ -1476,27 +1547,35 @@ async function handleOAuthStart({ request, env, actor, body }) {
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
+  const origin = request.headers.get('Origin') || '';
+  const corsHeaders = buildCorsHeaders(origin);
 
   const auth = await resolveOpsActor(request, env, fetcher);
   if (!auth.ok) {
-    return jsonResponse({ ok: false, error: auth.error }, auth.status);
+    return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
   }
 
   let body;
   try {
     body = await request.json();
   } catch {
-    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
   }
 
   const action = String(body?.action || '').trim();
   if (!action) {
-    return jsonResponse({ ok: false, error: 'MISSING_ACTION' }, 400);
+    return jsonResponse({ ok: false, error: 'MISSING_ACTION' }, 400, corsHeaders);
+  }
+
+  const normalizedAction = action.toLowerCase();
+  if (!EMAIL_READ_ONLY_ACTIONS.has(normalizedAction)) {
+    const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
+    if (roBlock) return roBlock;
   }
 
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
-    const ctx = { request, env, saToken: auth.saToken, actor: auth.actor, config, body, fetcher };
+    const ctx = { request, env, saToken: auth.saToken, actor: auth.actor, config, body, fetcher, corsHeaders };
 
     if (action === 'preview_booking_email') return await handlePreviewBookingEmail(ctx);
     if (action === 'get_last_sender_recipient') return await handleGetLastSenderRecipient(ctx);

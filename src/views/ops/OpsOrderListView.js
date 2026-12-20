@@ -452,7 +452,8 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
 
 function resolveRoleContext(actor = {}) {
   const isPersonaReadOnly = Boolean(
-    actor.isPersonaReadOnly === true
+    actor.isPilotPersonaReadOnly === true
+    || actor.isPersonaReadOnly === true
     || actor.pilotPersonaActive === 'accountant'
     || actor.pilotPersonaActive === 'founder'
   );
@@ -845,18 +846,19 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   });
   headActions.appendChild(refreshBtn);
 
-  if (!roleFlags.isPersonaReadOnly && (typeof ctx.onOpenQuickOrder === 'function' || typeof ctx.navigate === 'function')) {
+  if (!roleFlags.isPersonaReadOnly && (typeof ctx.onOpenDetailedOrder === 'function' || typeof ctx.navigate === 'function')) {
     const addBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm tt-ol-btn-create');
     addBtn.type = 'button';
+    addBtn.setAttribute('data-action', 'open-create-order');
     addBtn.appendChild(el(doc, 'span', 'tt-ol-btn-create-short', '+ Tạo đơn'));
-    addBtn.appendChild(el(doc, 'span', 'tt-ol-btn-create-full', '+ Tạo đơn nhanh'));
+    addBtn.appendChild(el(doc, 'span', 'tt-ol-btn-create-full', '+ Tạo đơn'));
     addBtn.addEventListener('click', () => {
       state.scrollTop = readScrollPos(scroller);
       syncSharedState(ctx, state);
-      if (typeof ctx.onOpenQuickOrder === 'function') {
-        ctx.onOpenQuickOrder({});
+      if (typeof ctx.onOpenDetailedOrder === 'function') {
+        ctx.onOpenDetailedOrder({});
       } else {
-        ctx.navigate('quick-order', {});
+        ctx.navigate('create-order', {});
       }
     });
     headActions.appendChild(addBtn);

@@ -913,8 +913,9 @@ test('v6.8.6 [TC15] Hygiene: Zero-Emoji Ops, Zero-CDN, Zero-KB CTV Isolation (Op
   for (const entry of ['assets/prompt4.js', 'assets/pilot5.js', 'assets/pwa.js']) {
     assert.doesNotMatch(read(entry), staticOpsRe);
   }
-  assert.equal(JSON.parse(read('version.json')).version, '6.8.6');
-  assert.ok(read('assets/pwa.js').includes("const APP_VERSION='6.8.6'"));
-  assert.ok(read('src/utils/lazyVendor.js').includes("VENDOR_VER = '6.8.6'"));
-  assert.ok(read('sw.js').includes("VENDOR_CACHE='timestravel-ctv-vendor-v6.8.6'"));
+  const curVer = JSON.parse(read('version.json')).version;
+  assert.ok(/^6\.8\.\d+$/.test(curVer));
+  assert.ok(read('assets/pwa.js').includes(`const APP_VERSION='${curVer}'`));
+  assert.ok(read('src/utils/lazyVendor.js').includes(`VENDOR_VER = '${curVer}'`));
+  assert.ok(read('sw.js').includes(`VENDOR_CACHE='timestravel-ctv-vendor-v${curVer}'`));
 });

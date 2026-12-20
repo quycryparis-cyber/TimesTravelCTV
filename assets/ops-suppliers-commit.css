@@ -715,3 +715,340 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== COMMIT / VOUCHER & TOP ACC 2027 BOARD (#21) ==================== */
+
+.tt-c27-slot {
+  margin-bottom: 14px;
+}
+
+.tt-c27-panel {
+  border: 1px solid #E5E7EB;
+  border-radius: 14px;
+  background: #FFFFFF;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.tt-c27-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.tt-c27-head-left {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.tt-c27-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: #111827;
+  letter-spacing: -0.01em;
+}
+
+.tt-c27-subtitle {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #4B5563;
+  line-height: 1.4;
+}
+
+.tt-c27-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tt-c27-not-synced {
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  color: #92400E;
+}
+
+.tt-c27-state-desc {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #4B5563;
+}
+
+.tt-c27-compact-box {
+  padding: 12px;
+  font-size: 12.5px;
+}
+
+.tt-c27-unit-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.tt-c27-unit-card {
+  border: 1px solid #E5E7EB;
+  border-radius: 11px;
+  background: #F8FAFC;
+  padding: 10px 12px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tt-c27-unit-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tt-c27-unit-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #F1F5F9;
+  border: 1px solid #CBD5E1;
+  color: #0F172A;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.tt-c27-unit-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #64748B;
+}
+
+.tt-c27-unit-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tt-c27-unit-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tt-c27-unit-mk {
+  font-size: 10.5px;
+  color: #6B7280;
+  font-weight: 600;
+}
+
+.tt-c27-unit-mv {
+  font-size: 14px;
+  font-weight: 800;
+  color: #111827;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.tt-c27-subtabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid #E5E7EB;
+  padding-bottom: 8px;
+}
+
+.tt-c27-subtab {
+  border: 1px solid #E5E7EB;
+  background: #F9FAFB;
+  color: #374151;
+  border-radius: 9px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tt-c27-subtab:hover {
+  border-color: #A3164B;
+  color: #A3164B;
+}
+
+.tt-c27-subtab.is-active {
+  background: #A3164B;
+  border-color: #A3164B;
+  color: #FFFFFF;
+}
+
+.tt-c27-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tt-c27-unit-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tt-c27-search {
+  max-width: 260px;
+  min-width: 180px;
+  flex: 1 1 200px;
+}
+
+.tt-c27-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tt-c27-sec-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: #111827;
+}
+
+.tt-c27-sec-title.is-warn {
+  color: #B45309;
+}
+
+.tt-c27-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid #E5E7EB;
+  border-radius: 11px;
+  background: #FFFFFF;
+}
+
+.tt-c27-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.tt-c27-table th {
+  text-align: left;
+  padding: 8px 10px;
+  background: #F9FAFB;
+  border-bottom: 1px solid #E5E7EB;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #4B5563;
+  white-space: nowrap;
+}
+
+.tt-c27-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid #F1F5F9;
+  color: #111827;
+  vertical-align: middle;
+}
+
+.tt-c27-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.tt-c27-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tt-c27-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.tt-c27-cat-badge.is-commit {
+  background: #FFF1F5;
+  color: #9D174D;
+  border: 1px solid #FBCFE8;
+}
+
+.tt-c27-cat-badge.is-voucher {
+  background: #EFF6FF;
+  color: #1D4ED8;
+  border: 1px solid #BFDBFE;
+}
+
+.tt-c27-cat-badge.is-top-acc {
+  background: #FEF3C7;
+  color: #92400E;
+  border: 1px solid #FCD34D;
+}
+
+.tt-c27-unmapped-box {
+  border: 1px solid #FDE68A;
+  border-radius: 12px;
+  background: #FFFDF5;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tt-c27-unmapped-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #B45309;
+  margin-top: 2px;
+}
+
+.tt-c27-map-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 240px;
+}
+
+.tt-c27-map-select {
+  flex: 1 1 auto;
+  min-width: 150px;
+  max-width: 260px;
+  font-size: 12px;
+}
+
+.tt-c27-monthly-table th,
+.tt-c27-monthly-table td {
+  padding: 7px 8px;
+}
+
+@media (max-width: 640px) {
+  .tt-c27-panel {
+    padding: 10px;
+  }
+
+  .tt-c27-search {
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .tt-c27-map-controls {
+    flex-direction: column;
+    align-items: stretch;
+    min-width: 180px;
+  }
+
+  .tt-c27-map-select {
+    max-width: 100%;
+  }
+}

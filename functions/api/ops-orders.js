@@ -27,6 +27,8 @@ import {
   cleanOpsDocId,
   sanitizeOpsText,
   normalizeOrderType,
+  normalizeBedType,
+  normalizeChildAgesText,
   prefixForOrderType,
   isValidInternalOrderCode,
   diffIsoNights,
@@ -101,6 +103,60 @@ function foldVi(str) {
 function normalizeEmail(raw) {
   const s = sanitizeOpsText(raw || '', 200).toLowerCase();
   return s && s.includes('@') ? s : '';
+}
+
+function normalizeEmailListField(raw) {
+  const parts = Array.isArray(raw)
+    ? raw.flatMap((x) => String(x ?? '').split(/[;,]/))
+    : String(raw ?? '').split(/[;,]/);
+  const out = [];
+  const seen = new Set();
+  for (const part of parts) {
+    const email = normalizeEmail(part);
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    out.push(email);
+  }
+  return out;
+}
+
+function normalizeRoomLinesInput(rawLines, serviceType = 'hotel') {
+  if (!Array.isArray(rawLines)) return [];
+  return rawLines.map((line, idx) => {
+    const src = (line && typeof line === 'object') ? line : {};
+    const roomName = sanitizeOpsText(src.roomName || src.label || `Dòng ${idx + 1}`, 120);
+    const qty = Math.max(0, Number(src.qty ?? src.rooms ?? 1) || 0);
+    const bedType = normalizeBedType(src.bedType || src.bedPreference || '');
+    const explicitExtraBedOff = src.hasExtraBed === false;
+    const hasExtraBed = !explicitExtraBedOff && (src.hasExtraBed === true || Number(src.extraBedQty || 0) > 0);
+    const extraBedQty = hasExtraBed ? Math.max(1, Math.min(20, Math.floor(Number(src.extraBedQty) || 1))) : 0;
+    const manualRoomReason = sanitizeOpsText(src.manualRoomReason || '', 200);
+    const isManualRoom = Boolean(src.isManualRoom === true || manualRoomReason);
+    const normalized = {
+      ...src,
+      roomName,
+      label: roomName,
+      qty,
+      bedType,
+      hasExtraBed,
+      extraBedQty,
+      isManualRoom,
+      manualRoomReason
+    };
+    if (serviceType === 'hotel' && src.checkIn !== undefined) {
+      normalized.checkIn = normalizeIsoDate(src.checkIn);
+    }
+    if (serviceType === 'hotel' && src.checkOut !== undefined) {
+      normalized.checkOut = normalizeIsoDate(src.checkOut);
+    }
+    if (src.sellingPrice !== undefined && src.sellingPrice !== null && src.sellingPrice !== '') {
+      normalized.sellingPrice = Math.max(0, Math.round(Number(src.sellingPrice) || 0));
+    }
+    if (src.unitSelling !== undefined && src.unitSelling !== null && src.unitSelling !== '') {
+      normalized.unitSelling = Math.max(0, Math.round(Number(src.unitSelling) || 0));
+    }
+    return normalized;
+  });
 }
 
 function normalizeServiceType(raw, fallback = 'hotel') {
@@ -324,10 +380,14 @@ function summarizeRoomLinesForDiff(roomLines = []) {
     const name = sanitizeOpsText(ln?.roomName || ln?.label || '', 60);
     const qty = Math.max(0, Number(ln?.qty ?? ln?.rooms ?? 1) || 0);
     const nights = Math.max(1, Number(ln?.nights) || 1);
+    const bed = normalizeBedType(ln?.bedType || ln?.bedPreference || '');
+    const eb = (ln?.hasExtraBed === true || Number(ln?.extraBedQty || 0) > 0)
+      ? Math.max(1, Math.floor(Number(ln?.extraBedQty) || 1))
+      : 0;
     const net = ln?.netStatus === 'missing' || ln?.unitNet === null || ln?.unitNet === undefined || ln?.unitNet === ''
       ? 'Chờ NET'
       : String(Math.round(Number(ln.unitNet) || 0));
-    return `${name}|${qty}|${nights}|${net}`;
+    return `${name}|${qty}|${nights}|${bed}|${eb}|${net}`;
   }).join(';');
 }
 
@@ -596,22 +656,44 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
   const bookingEmailOverride = raw.bookingEmailOverride !== undefined
     ? normalizeEmail(raw.bookingEmailOverride)
     : String(prev.bookingEmailOverride || '');
+  const bookingCcOverride = raw.bookingCcOverride !== undefined
+    ? normalizeEmailListField(raw.bookingCcOverride)
+    : normalizeEmailListField(prev.bookingCcOverride || []);
   const verifiedSupplierEmail = raw.verifiedSupplierEmail !== undefined
     ? normalizeEmail(raw.verifiedSupplierEmail)
     : (String(prev.verifiedSupplierEmail || '') || normalizeEmail(sup?.bookingEmail || ''));
 
-  const supplierName = sanitizeOpsText(
-    raw.supplierName ?? prev.supplierName ?? sup?.name ?? raw.title ?? '',
-    160
-  );
+  const facilityId = raw.facilityId !== undefined
+    ? cleanOpsDocId(raw.facilityId, 96)
+    : cleanOpsDocId(prev.facilityId || sup?.facilityId || '', 96);
+  const rawTempSupplierName = raw.tempSupplierName !== undefined
+    ? sanitizeOpsText(raw.tempSupplierName, 160)
+    : sanitizeOpsText(prev.tempSupplierName || '', 160);
+  const tempSupplierName = supplierCode ? '' : rawTempSupplierName;
+  const supplierPendingMapping = Boolean(!supplierCode && tempSupplierName);
+
+  const explicitSupplierName = raw.supplierName !== undefined ? sanitizeOpsText(raw.supplierName, 160) : '';
+  const supplierName = explicitSupplierName
+    || (raw.supplierCode !== undefined && sup?.name ? sanitizeOpsText(sup.name, 160) : '')
+    || tempSupplierName
+    || sanitizeOpsText(prev.supplierName ?? sup?.name ?? raw.title ?? '', 160);
   const title = sanitizeOpsText(raw.title ?? prev.title ?? supplierName ?? 'Dich vu', 160);
 
-  const roomLines = raw.roomLines !== undefined
+  const rawRoomLines = raw.roomLines !== undefined
     ? (Array.isArray(raw.roomLines) ? raw.roomLines : [])
     : (Array.isArray(prev.roomLines) ? prev.roomLines : []);
+  const roomLines = normalizeRoomLinesInput(rawRoomLines, serviceType);
   const surcharges = raw.surcharges !== undefined
     ? (Array.isArray(raw.surcharges) ? raw.surcharges : [])
     : (Array.isArray(prev.surcharges) ? prev.surcharges : []);
+
+  const childAgesText = (raw.childAgesText !== undefined || raw.childAges !== undefined)
+    ? normalizeChildAgesText(raw.childAgesText ?? raw.childAges ?? '')
+    : normalizeChildAgesText(prev.childAgesText ?? prev.childAges ?? '');
+
+  const sellingAmount = raw.sellingAmount !== undefined
+    ? Math.max(0, Math.round(Number(raw.sellingAmount) || 0))
+    : Math.max(0, Math.round(Number(prev.sellingAmount) || 0));
 
   const validStatuses = Object.values(OPS_ITEM_STATUSES);
   const requestedStatus = String(raw.itemStatus ?? prev.itemStatus ?? OPS_ITEM_STATUSES.DRAFT_UNSENT).trim().toLowerCase();
@@ -623,6 +705,9 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
     orderCode,
     serviceType,
     supplierCode,
+    facilityId,
+    tempSupplierName,
+    supplierPendingMapping,
     supplierName,
     title,
     checkIn,
@@ -635,13 +720,16 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
     adults: raw.adults !== undefined ? Math.max(0, Math.floor(Number(raw.adults) || 0)) : Number(prev.adults || 0),
     children: raw.children !== undefined ? Math.max(0, Math.floor(Number(raw.children) || 0)) : Number(prev.children || 0),
     infants: raw.infants !== undefined ? Math.max(0, Math.floor(Number(raw.infants) || 0)) : Number(prev.infants || 0),
+    childAgesText,
     paxSummary: raw.paxSummary !== undefined ? sanitizeOpsText(raw.paxSummary, 80) : String(prev.paxSummary || ''),
     roomLines,
     surcharges,
+    sellingAmount,
     netAmount: raw.netAmount !== undefined ? raw.netAmount : prev.netAmount,
     unitNet: raw.unitNet !== undefined ? raw.unitNet : prev.unitNet,
     netStatus: raw.netStatus !== undefined ? raw.netStatus : prev.netStatus,
     bookingEmailOverride,
+    bookingCcOverride,
     verifiedSupplierEmail,
     supplierNote: raw.supplierNote !== undefined ? sanitizeOpsText(raw.supplierNote, 1000) : String(prev.supplierNote || ''),
     internalNote: raw.internalNote !== undefined ? sanitizeOpsText(raw.internalNote, 1000) : String(prev.internalNote || ''),
@@ -1056,6 +1144,8 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
     rawItemsInput = [{
       serviceType: body?.serviceType || 'hotel',
       supplierCode: body?.supplierCode || '',
+      facilityId: body?.facilityId || '',
+      tempSupplierName: body?.tempSupplierName || '',
       supplierName: body?.supplierName || body?.hotelName || '',
       title: body?.title || body?.supplierName || body?.hotelName || 'Dich vu',
       checkIn: body?.checkIn || '',
@@ -1065,12 +1155,15 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       adults: body?.adults,
       children: body?.children,
       infants: body?.infants,
+      childAgesText: body?.childAgesText !== undefined ? body.childAgesText : body?.childAges,
       roomLines: body?.roomLines,
       surcharges: body?.surcharges,
+      sellingAmount: body?.sellingAmount,
       netAmount: body?.netAmount,
       unitNet: body?.unitNet,
       netStatus: body?.netStatus,
       bookingEmailOverride: body?.bookingEmailOverride || '',
+      bookingCcOverride: body?.bookingCcOverride,
       verifiedSupplierEmail: body?.verifiedSupplierEmail || '',
       supplierNote: body?.supplierNote || '',
       uncDueAt: body?.uncDueAt || ''
@@ -1233,6 +1326,242 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
   }, txOut.idempotent ? 200 : 201, corsHeaders);
 }
 
+async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const orderIn = (body?.order && typeof body.order === 'object') ? body.order : {};
+  const header = { ...(body && typeof body === 'object' ? body : {}), ...orderIn };
+
+  // Never auto-replace guestRepName with ctvName
+  const guestRepName = sanitizeOpsText(header.guestRepName || header.customer?.defaultGuestRepName || '', 120);
+  if (!guestRepName) {
+    return jsonResponse(
+      { ok: false, error: 'GUEST_REP_NAME_REQUIRED', message: 'Vui lòng nhập tên khách đại diện (không dùng tên CTV thay thế).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const rawItemsInput = Array.isArray(body?.items)
+    ? body.items
+    : (Array.isArray(orderIn?.items) ? orderIn.items : []);
+  if (rawItemsInput.length === 0) {
+    return jsonResponse(
+      { ok: false, error: 'ITEMS_REQUIRED', message: 'Vui lòng thêm ít nhất 1 dịch vụ vào đơn hàng.' },
+      400,
+      corsHeaders
+    );
+  }
+  if (rawItemsInput.length > 20) {
+    return jsonResponse(
+      { ok: false, error: 'TOO_MANY_ITEMS', message: 'Mỗi đơn hàng chi tiết tối đa 20 dịch vụ.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const requestedCode = header.orderCode ? cleanOpsDocId(header.orderCode, 32).toUpperCase() : '';
+  if (requestedCode && !isValidInternalOrderCode(requestedCode)) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_ORDER_CODE', message: 'Mã đơn nội bộ không đúng định dạng TIMESBK/TIMESDVL/TIMESTD.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const orderType = normalizeOrderType(header.orderType, rawItemsInput);
+  const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || orderIn?.idempotencyKey || '', 96);
+  const idemDocId = cleanIdemKey ? cleanOpsDocId(`${dataEnv}_${cleanIdemKey}`, 120) : '';
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const supplierCodes = Array.from(new Set(
+      rawItemsInput.map((it) => cleanOpsDocId(it?.supplierCode || '', 40).toUpperCase()).filter(Boolean)
+    ));
+    const preReadNames = supplierCodes.map((sc) => fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, sc));
+    if (requestedCode) {
+      preReadNames.push(fsDocName(env, OPS_COLLECTIONS.ORDERS, requestedCode));
+    }
+    const idemDocName = idemDocId ? fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, idemDocId) : '';
+    if (idemDocName) {
+      preReadNames.push(idemDocName);
+    }
+
+    const preMap = preReadNames.length ? await tx.batchGet(preReadNames) : new Map();
+
+    // Idempotency replay check inside transaction (prevents duplicate order codes on double-tap/retry)
+    if (idemDocName) {
+      const idemSnap = preMap.get(idemDocName);
+      if (idemSnap?.exists && idemSnap.data?.orderCode) {
+        const existingCode = cleanOpsDocId(idemSnap.data.orderCode, 40).toUpperCase();
+        const existingOrderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, existingCode);
+        const exMap = await tx.batchGet([existingOrderName]);
+        const exOrderSnap = exMap.get(existingOrderName);
+        const existingOrder = exOrderSnap?.exists && exOrderSnap.data
+          ? { orderCode: existingCode, ...exOrderSnap.data }
+          : { orderCode: existingCode };
+        const existingItems = exOrderSnap?.exists && exOrderSnap.data
+          ? await loadOrderItemsFromSnap(env, saToken, existingOrder, fetcher, tx)
+          : [];
+        return { idempotent: true, orderCode: existingCode, order: existingOrder, items: existingItems };
+      }
+    }
+
+    if (requestedCode && preMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, requestedCode))?.exists) {
+      throw Object.assign(new Error(`Mã đơn ${requestedCode} đã tồn tại.`), {
+        status: 409,
+        code: 'ORDER_CODE_ALREADY_EXISTS'
+      });
+    }
+
+    const supplierLookup = new Map();
+    for (const sc of supplierCodes) {
+      const snap = preMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, sc));
+      if (snap?.exists && snap.data) supplierLookup.set(sc, snap.data);
+    }
+
+    const orderCode = requestedCode || (
+      orderType === OPS_ORDER_TYPES.BOOKING
+        ? await allocateBookingOrderCodeInTx(tx, env, dataEnv)
+        : await nextOpsCounterInTx(tx, env, dataEnv, prefixForOrderType(orderType))
+    );
+
+    const salesEmail = (actor.isSuperAdmin || actor.isManager) && header.salesEmail
+      ? normalizeEmail(header.salesEmail) || actor.email
+      : actor.email;
+    const salesName = (actor.isSuperAdmin || actor.isManager) && header.salesName
+      ? sanitizeOpsText(header.salesName, 80)
+      : actor.name;
+    const salesStaffId = sanitizeOpsText(header.salesStaffId || (salesEmail === actor.email ? actor.staffId : ''), 16).toUpperCase();
+    const branch = sanitizeOpsText(header.branch || actor.branch || 'Đà Nẵng', 40);
+    const branchCode = formatCanonicalBranchCode(header.branchCode || branch || actor.branchCode || '');
+
+    const normalizedItems = rawItemsInput.map((raw, idx) => {
+      const itemId = cleanOpsDocId(raw?.itemId || `${orderCode}_i${idx + 1}`, 96);
+      const itemInput = { ...(raw && typeof raw === 'object' ? raw : {}), itemStatus: OPS_ITEM_STATUSES.DRAFT_UNSENT };
+      return normalizeItemInput(itemInput, { orderCode, itemId, supplierLookup, nowIso });
+    });
+
+    const servicesSellingTotal = normalizedItems.reduce(
+      (sum, it) => sum + Math.max(0, Math.round(Number(it.sellingAmount) || 0)),
+      0
+    );
+    const discountAmount = Math.round(Number(header.discountAmount ?? 0) || 0);
+    const adjustmentAmount = Math.round(Number(header.adjustmentAmount ?? 0) || 0);
+    const hasExplicitReceivable = header.totalReceivable !== undefined
+      && header.totalReceivable !== null
+      && header.totalReceivable !== '';
+    const derivedReceivable = Math.max(
+      0,
+      servicesSellingTotal
+        - (header.discountAmount !== undefined ? Math.max(0, discountAmount) : 0)
+        + (header.adjustmentAmount !== undefined && header.discountAmount === undefined ? adjustmentAmount : 0)
+    );
+    const totalReceivable = hasExplicitReceivable
+      ? Math.max(0, Math.round(Number(header.totalReceivable) || 0))
+      : derivedReceivable;
+
+    const baseOrder = {
+      orderCode,
+      dataEnv,
+      orderType,
+      guestRepName,
+      guestPhone: normalizeVnPhone(header.guestPhone || ''),
+      customerId: cleanOpsDocId(header.customerId || '', 64),
+      customerType: String(header.customerType || (header.ctvUid || header.ctvName ? 'CTV' : 'RETAIL')).toUpperCase() === 'CTV' ? 'CTV' : 'RETAIL',
+      ctvUid: cleanOpsDocId(header.ctvUid || '', 128),
+      ctvName: sanitizeOpsText(header.ctvName || '', 120),
+      ctvEmail: normalizeEmail(header.ctvEmail || ''),
+      ctvPhone: normalizeVnPhone(header.ctvPhone || ''),
+      payerName: sanitizeOpsText(header.payerName || '', 120),
+      orderName: sanitizeOpsText(header.orderName || '', 160),
+      orderNameLocked: Boolean(header.orderNameLocked === true),
+      salesEmail,
+      salesName,
+      salesStaffId,
+      branch,
+      branchCode,
+      servicesSellingTotal,
+      discountAmount,
+      adjustmentAmount,
+      totalReceivable,
+      actualReceived: Math.max(0, Math.round(Number(header.actualReceived) || 0)),
+      actualPaid: Math.max(0, Math.round(Number(header.actualPaid) || 0)),
+      allotmentTag: sanitizeOpsText(header.allotmentTag || '', 40),
+      tourGroupName: sanitizeOpsText(header.tourGroupName || '', 120),
+      supplierNote: sanitizeOpsText(header.supplierNote || '', 1000),
+      internalNote: sanitizeOpsText(header.internalNote || '', 1200),
+      urgent: Boolean(header.urgent === true),
+      sourceCtvRequestId: cleanOpsDocId(header.sourceCtvRequestId || '', 128),
+      canonicalLoyaltyKey: buildCanonicalLoyaltyKey(header.sourceCtvRequestId || '', orderCode),
+      loyaltySyncState: OPS_LOYALTY_STATES.NONE,
+      loyaltyCycle: 1,
+      isLocked: false,
+      commissionStatus: 'pending',
+      deleteRequested: false,
+      isDeleted: false,
+      cancelHistory: [],
+      hasPendingCancelRequest: false,
+      createdVia: 'create_detailed',
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const { order: computedOrder, items: computedItems } = buildOrderWithSummary(baseOrder, normalizedItems);
+
+    for (const item of computedItems) {
+      tx.set(OPS_COLLECTIONS.ORDER_ITEMS, item.itemId, item);
+    }
+
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: true });
+
+    if (idemDocId) {
+      tx.set(OPS_COLLECTIONS.IDEMPOTENCY, idemDocId, {
+        idempotencyKey: cleanIdemKey,
+        dataEnv,
+        orderCode,
+        action: 'create_detailed',
+        createdBy: actor.email,
+        createdAt: nowIso
+      });
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'create_detailed_order',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv,
+      detail: {
+        orderType,
+        reusedProvidedCode: Boolean(requestedCode),
+        itemCount: computedItems.length,
+        servicesSellingTotal,
+        discountAmount,
+        adjustmentAmount,
+        totalReceivable: finalOrder.totalReceivable,
+        totalNet: finalOrder.totalNet,
+        hasCompleteNet: finalOrder.hasCompleteNet,
+        emailAutoSent: false
+      }
+    });
+
+    return { idempotent: false, orderCode, order: finalOrder, items: computedItems };
+  }, { fetcher });
+
+  // Saving a detailed order NEVER auto-sends emails.
+  return jsonResponse({
+    ok: true,
+    ...txOut,
+    emailAutoSent: false,
+    order: stripActualPaidForActor(txOut.order, actor)
+  }, txOut.idempotent ? 200 : 201, corsHeaders);
+}
+
 async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeaders) {
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {
@@ -1270,6 +1599,13 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
     if (patch.ctvName !== undefined) nextBase.ctvName = sanitizeOpsText(patch.ctvName, 120);
     if (patch.ctvEmail !== undefined) nextBase.ctvEmail = normalizeEmail(patch.ctvEmail);
     if (patch.ctvPhone !== undefined) nextBase.ctvPhone = normalizeVnPhone(patch.ctvPhone);
+    if (patch.payerName !== undefined) nextBase.payerName = sanitizeOpsText(patch.payerName, 120);
+    if (patch.orderName !== undefined) nextBase.orderName = sanitizeOpsText(patch.orderName, 160);
+    if (patch.orderNameLocked !== undefined) nextBase.orderNameLocked = Boolean(patch.orderNameLocked === true);
+    if (patch.discountAmount !== undefined) nextBase.discountAmount = Math.round(Number(patch.discountAmount) || 0);
+    if (patch.adjustmentAmount !== undefined) nextBase.adjustmentAmount = Math.round(Number(patch.adjustmentAmount) || 0);
+    if (patch.supplierNote !== undefined) nextBase.supplierNote = sanitizeOpsText(patch.supplierNote, 1000);
+    if (patch.urgent !== undefined) nextBase.urgent = Boolean(patch.urgent === true);
     if (patch.totalReceivable !== undefined) nextBase.totalReceivable = Math.max(0, Math.round(Number(patch.totalReceivable) || 0));
     if (patch.actualReceived !== undefined && (actor.isSuperAdmin || actor.isAccountant || actor.isManager)) {
       nextBase.actualReceived = Math.max(0, Math.round(Number(patch.actualReceived) || 0));
@@ -2401,6 +2737,7 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
 
 const ORDER_MUTATION_ACTIONS = new Set([
   'create_quick',
+  'create_detailed',
   'update_header',
   'upsert_item',
   'set_supplier_code',
@@ -2449,6 +2786,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'create_quick') {
       return await handleCreateQuick(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'create_detailed') {
+      return await handleCreateDetailed(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'update_header') {
       return await handleUpdateHeader(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

@@ -357,6 +357,229 @@ export function normalizeNetStatus(rawNet, explicitStatus = '') {
   return { unitNet: Math.round(n), netStatus: 'set' };
 }
 
+export const BED_TYPES = Object.freeze({
+  UNSPECIFIED: '',
+  TWIN: 'twin',
+  DOUBLE: 'double'
+});
+
+export function normalizeBedType(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'twin' || s === '2 giuong' || s === '2 giường') return BED_TYPES.TWIN;
+  if (s === 'double' || s === 'dbl' || s === '1 giuong' || s === '1 giường' || s === 'king' || s === 'queen') return BED_TYPES.DOUBLE;
+  return BED_TYPES.UNSPECIFIED;
+}
+
+export function formatBedTypeLabel(raw) {
+  const b = normalizeBedType(raw);
+  if (b === BED_TYPES.TWIN) return 'Twin';
+  if (b === BED_TYPES.DOUBLE) return 'Double';
+  return '';
+}
+
+/**
+ * Normalize single compact child-ages input (e.g. "0, 4" -> "0,4").
+ * Empty input ALWAYS stays "" (NEVER becomes "0"); keeps infants separate.
+ */
+export function normalizeChildAgesText(raw) {
+  const str = String(raw ?? '').trim();
+  if (!str) return '';
+  const parts = str
+    .split(/[,;/\s]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const out = [];
+  for (const p of parts) {
+    const clean = p.replace(/[^\d]/g, '');
+    if (!clean) continue;
+    const n = Number(clean);
+    if (!Number.isFinite(n) || n < 0 || n > 17) continue;
+    out.push(String(Math.floor(n)));
+    if (out.length >= 12) break;
+  }
+  return out.join(',');
+}
+
+/**
+ * Format child ages for customer/supplier email preview:
+ * "0,4" -> "Dưới 1 tuổi, 4 tuổi" (0 => "Dưới 1 tuổi", empty => "").
+ */
+export function formatChildAgesForEmail(raw) {
+  const norm = normalizeChildAgesText(raw);
+  if (!norm) return '';
+  return norm
+    .split(',')
+    .map((tok) => {
+      const n = Number(tok);
+      if (n === 0) return 'Dưới 1 tuổi';
+      return `${n} tuổi`;
+    })
+    .join(', ');
+}
+
+export const COMMIT_2027_SHEET_ID = '10lXnOzDVFjl7C1ixXWYgkcK3vvDWp4Yd8izudN1olXQ';
+
+export function normalizeCommit2027Unit(raw) {
+  const s = String(raw || '').trim();
+  const f = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+  if (!f) return '';
+  if (f.includes('dem') || f.includes('night') || f.includes('phong') || f.includes('room')) return 'Đêm';
+  if (f.includes('voucher') || f.includes('vc')) return 'Voucher';
+  if (f.includes('vnd') || f.includes('trieu') || f.includes('ty') || f === 'd' || f.includes('tien')) return 'VND';
+  return sanitizeOpsText(s, 24);
+}
+
+export function normalizeCommit2027Category(rawCat, rawCommitAmount, rawNote = '', rawStatus = '') {
+  const combo = `${rawCat || ''} ${rawNote || ''} ${rawStatus || ''}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+  if (combo.includes('top acc') || combo.includes('top_acc') || combo.includes('topacc') || combo.includes('top account')) {
+    return 'top_acc';
+  }
+  if (combo.includes('voucher')) return 'voucher';
+  if ((rawCommitAmount === null || rawCommitAmount === undefined || rawCommitAmount === '') && combo.includes('top')) {
+    return 'top_acc';
+  }
+  return 'commit';
+}
+
+export function parseNullableCommitNumber(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (!s || s === '-' || s === '—' || s === '–' || s.toLowerCase() === 'n/a') return null;
+  const cleaned = s.replace(/[^\d.-]/g, '');
+  if (!cleaned || cleaned === '-' || cleaned === '.') return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+export function buildCommit2027ViewModel({
+  snapshot = null,
+  mappingsByProductCode = {},
+  suppliersByCode = {},
+  suppliersByFacilityId = {},
+  liveConfirmedItems = [],
+  actor = {}
+} = {}) {
+  const canViewPerformanceAndMilestones = Boolean(
+    actor?.isSuperAdmin || actor?.isManager || actor?.isProduct || actor?.isAccountant || actor?.isFounderViewer
+  );
+  const hasSnapshot = Boolean(
+    snapshot
+    && typeof snapshot === 'object'
+    && (
+      (Array.isArray(snapshot.summaryRows) && snapshot.summaryRows.length > 0)
+      || Boolean(snapshot.syncedAt || snapshot.lastSyncedAt)
+    )
+  );
+  if (!hasSnapshot) {
+    return {
+      syncStatus: 'not_synced',
+      syncedAt: '',
+      sourceSheetId: COMMIT_2027_SHEET_ID,
+      canViewPerformanceAndMilestones,
+      mappedItems: [],
+      unmappedItems: [],
+      unmappedCount: 0,
+      monthlyRows: [],
+      milestones: [],
+      unitTotals: { 'Đêm': null, Voucher: null, VND: null }
+    };
+  }
+
+  // Only confirmed-CODE (non-empty supplierCodeRef) non-cancelled live items count toward live deduction
+  const liveNightsBySupplier = new Map();
+  for (const it of (Array.isArray(liveConfirmedItems) ? liveConfirmedItems : [])) {
+    if (!it || it.itemStatus === OPS_ITEM_STATUSES.CANCELLED || it.isDeleted === true) continue;
+    const codeRef = String(it.supplierCodeRef || '').trim();
+    if (!codeRef) continue; // Unconfirmed CODE NEVER deducts Commit
+    const supCode = cleanOpsDocId(it.supplierCode || '', 40).toUpperCase();
+    if (!supCode) continue;
+    const nights = Math.max(0, Number(it.totalRoomNights) || 0);
+    if (nights > 0) {
+      liveNightsBySupplier.set(supCode, (liveNightsBySupplier.get(supCode) || 0) + nights);
+    }
+  }
+
+  const monthlyBySp = new Map();
+  for (const m of (Array.isArray(snapshot.monthlyRows) ? snapshot.monthlyRows : [])) {
+    const sp = String(m?.productCode || '').trim().toUpperCase();
+    if (sp) monthlyBySp.set(sp, m);
+  }
+
+  const mappedItems = [];
+  const unmappedItems = [];
+
+  for (const row of (Array.isArray(snapshot.summaryRows) ? snapshot.summaryRows : [])) {
+    const productCode = String(row?.productCode || '').trim().toUpperCase();
+    if (!productCode) continue;
+    const unit = normalizeCommit2027Unit(row?.unit || '') || 'Đêm';
+    const commitAmount = parseNullableCommitNumber(row?.commitAmount);
+    const soldBase = parseNullableCommitNumber(row?.soldAmount);
+    const remainingBase = parseNullableCommitNumber(row?.remainingAmount);
+    const category = normalizeCommit2027Category(row?.category || row?.fundCategory || '', commitAmount, row?.note, row?.contractStatus);
+    const isTopAcc = category === 'top_acc';
+
+    // Strict explicit mapping lookup: Mã SP -> { supplierCode, facilityId } ONLY (NEVER by name or Tourkit code!)
+    const explicitMap = mappingsByProductCode[productCode] || null;
+    let matchedSupplier = null;
+    if (explicitMap) {
+      const mCode = cleanOpsDocId(explicitMap.supplierCode || '', 40).toUpperCase();
+      const mFacId = cleanOpsDocId(explicitMap.facilityId || '', 96);
+      if (mCode && suppliersByCode[mCode]) matchedSupplier = suppliersByCode[mCode];
+      else if (mFacId && suppliersByFacilityId[mFacId]) matchedSupplier = suppliersByFacilityId[mFacId];
+    }
+
+    const monthlyRec = monthlyBySp.get(productCode) || null;
+    const liveConfirmedNights = matchedSupplier ? (liveNightsBySupplier.get(matchedSupplier.supplierCode) || 0) : 0;
+    const pctNum = (!isTopAcc && commitAmount && commitAmount > 0 && soldBase !== null)
+      ? Math.round((soldBase / commitAmount) * 1000) / 10
+      : null;
+
+    const item = {
+      productCode,
+      sourceHotelName: sanitizeOpsText(row?.hotelName || row?.supplierName || productCode, 140),
+      category,
+      categoryLabel: isTopAcc ? 'Top ACC' : (category === 'voucher' ? 'Voucher' : 'Commit'),
+      unit,
+      commitAmount: isTopAcc ? null : commitAmount,
+      soldAmount: soldBase,
+      remainingAmount: isTopAcc ? null : (remainingBase !== null ? remainingBase : (commitAmount !== null && soldBase !== null ? Math.max(0, commitAmount - soldBase) : null)),
+      percentAchieved: canViewPerformanceAndMilestones ? pctNum : null,
+      contractStatus: sanitizeOpsText(row?.contractStatus || '', 80),
+      sourceLabel: sanitizeOpsText(row?.sourceLabel || '', 80),
+      note: sanitizeOpsText(row?.note || '', 300),
+      monthsByStayDate: monthlyRec?.monthsByStayDate || null,
+      liveConfirmedCodeNights: unit === 'Đêm' ? liveConfirmedNights : 0,
+      supplierCode: matchedSupplier?.supplierCode || '',
+      facilityId: matchedSupplier?.facilityId || '',
+      supplierName: matchedSupplier?.name || '',
+      isMapped: Boolean(matchedSupplier)
+    };
+
+    if (matchedSupplier) mappedItems.push(item);
+    else unmappedItems.push(item);
+  }
+
+  const milestones = canViewPerformanceAndMilestones && Array.isArray(snapshot.milestones)
+    ? snapshot.milestones.slice()
+    : [];
+
+  return {
+    syncStatus: 'synced',
+    syncedAt: String(snapshot.syncedAt || snapshot.lastSyncedAt || ''),
+    sourceSheetId: String(snapshot.sourceSheetId || COMMIT_2027_SHEET_ID),
+    canViewPerformanceAndMilestones,
+    mappedItems,
+    unmappedItems,
+    unmappedCount: unmappedItems.length,
+    monthlyRows: Array.isArray(snapshot.monthlyRows) ? snapshot.monthlyRows : [],
+    milestones
+  };
+}
+
 export function computeItemFinancials(item = {}) {
   const serviceType = String(item.serviceType || 'hotel').toLowerCase();
   const roomLinesIn = Array.isArray(item.roomLines) ? item.roomLines : [];
@@ -375,6 +598,11 @@ export function computeItemFinancials(item = {}) {
     const nights = serviceType === 'hotel'
       ? Math.max(1, Number(line?.nights) || diffIsoNights(line?.checkIn || item.checkIn, line?.checkOut || item.checkOut) || defaultNights)
       : Math.max(1, Number(line?.nights ?? line?.days ?? 1) || 1);
+    const bedType = normalizeBedType(line?.bedType || line?.bedPreference || '');
+    const hasExtraBed = line?.hasExtraBed === true || Number(line?.extraBedQty || 0) > 0;
+    const extraBedQty = hasExtraBed ? Math.max(1, Math.min(20, Math.floor(Number(line?.extraBedQty) || 1))) : 0;
+    const manualRoomReason = sanitizeOpsText(line?.manualRoomReason || '', 200);
+    const isManualRoom = Boolean(line?.isManualRoom === true || manualRoomReason);
     const { unitNet, netStatus } = normalizeNetStatus(line?.unitNet, line?.netStatus);
     const lineTotal = netStatus === 'missing' ? null : Math.round(unitNet * qty * nights);
     if (netStatus === 'missing') {
@@ -400,6 +628,11 @@ export function computeItemFinancials(item = {}) {
       roomName: label,
       qty,
       nights,
+      bedType,
+      hasExtraBed,
+      extraBedQty,
+      isManualRoom,
+      manualRoomReason,
       unitNet,
       netStatus,
       lineTotal
@@ -595,7 +828,19 @@ export function buildBookingEmailPayload({ order = {}, item = {}, urgent = false
   const roomsArr = Array.isArray(item.roomLines) && item.roomLines.length
     ? item.roomLines
     : [{ roomName: item.roomSummary || 'Theo yêu cầu', qty: item.roomsCount || 1, nights: item.nights || diffIsoNights(item.checkIn, item.checkOut) || 1 }];
-  const roomDesc = roomsArr.map((r) => `${r.roomName || r.label || 'Hạng phòng'} (${r.qty || 1} phòng)`).join(', ');
+  const formatRoomLineEmail = (r) => {
+    const rName = sanitizeOpsText(r.roomName || r.label || 'Hạng phòng', 120);
+    const rQty = Math.max(1, Number(r.qty) || 1);
+    const details = [`${rQty} phòng`];
+    const bedLbl = formatBedTypeLabel(r.bedType || r.bedPreference || '');
+    if (bedLbl) details.push(`giường ${bedLbl}`);
+    const ebQty = (r.hasExtraBed === true || Number(r.extraBedQty || 0) > 0)
+      ? Math.max(1, Math.floor(Number(r.extraBedQty) || 1))
+      : 0;
+    if (ebQty > 0) details.push(`+${ebQty} giường phụ`);
+    return `${rName} (${details.join(' · ')})`;
+  };
+  const roomDesc = roomsArr.map(formatRoomLineEmail).join('; ');
   const totalRooms = roomsArr.reduce((s, r) => s + Math.max(1, Number(r.qty) || 1), 0);
   const nights = Math.max(1, Number(item.nights) || diffIsoNights(item.checkIn, item.checkOut) || 1);
   const adults = Math.max(0, Number(item.adults) || 0);
@@ -605,20 +850,23 @@ export function buildBookingEmailPayload({ order = {}, item = {}, urgent = false
   const paxText = totalPax > 0
     ? `${totalPax} (${[adults ? `${adults} NL` : '', children ? `${children} TE` : '', infants ? `${infants} EB` : ''].filter(Boolean).join(', ')})`
     : sanitizeOpsText(item.paxSummary || 'Theo danh sách', 60);
+  const childAgesFormatted = children > 0 ? formatChildAgesForEmail(item.childAgesText ?? item.childAges ?? '') : '';
 
   const noteText = sanitizeOpsText(customNote || item.supplierNote || '', 800);
   const lines = [
     'Dear Team,',
     '',
     'Times Travel gửi booking như sau:',
+    `- Mã nội bộ: ${orderCode}`,
     `- Tên khách sạn / dịch vụ: ${supplierName}`,
     `- Tên khách: ${guestRepName}`,
     `- Hạng phòng / dịch vụ: ${roomDesc}`,
-    `- Số lượng phòng: ${totalRooms} · Số đêm: ${nights} · Số lượng khách: ${paxText}`,
-    `- Ngày check in: ${formatShortViDate(item.checkIn, true)} · Ngày check out: ${formatShortViDate(item.checkOut, true)}`,
-    '',
-    orderCode
+    `- Số lượng phòng: ${totalRooms} · Số đêm: ${nights} · Số lượng khách: ${paxText}`
   ];
+  if (childAgesFormatted) {
+    lines.push(`- Tuổi trẻ em: ${childAgesFormatted}`);
+  }
+  lines.push(`- Ngày check in: ${formatShortViDate(item.checkIn, true)} · Ngày check out: ${formatShortViDate(item.checkOut, true)}`);
   if (noteText) {
     lines.push('', '#Note', noteText);
   }

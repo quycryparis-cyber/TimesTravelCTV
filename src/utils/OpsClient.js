@@ -54,23 +54,202 @@ function normHotelMatchKey(raw) {
     .trim();
 }
 
+function normRoomDedupKey(raw) {
+  return String(raw || '')
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function normalizeChildAgesText(raw) {
+  const str = String(raw ?? '').trim();
+  if (!str) return '';
+  const out = [];
+  for (const p of str.split(/[,;/\s]+/).map((x) => x.trim()).filter(Boolean)) {
+    const clean = p.replace(/[^\d]/g, '');
+    if (!clean) continue;
+    const n = Number(clean);
+    if (!Number.isFinite(n) || n < 0 || n > 17) continue;
+    out.push(String(Math.floor(n)));
+    if (out.length >= 12) break;
+  }
+  return out.join(',');
+}
+
+export function formatChildAgesForEmail(raw) {
+  const norm = normalizeChildAgesText(raw);
+  if (!norm) return '';
+  return norm.split(',').map((t) => (Number(t) === 0 ? 'Dưới 1 tuổi' : `${Number(t)} tuổi`)).join(', ');
+}
+
+function boundedLevenshtein(a, b, maxDist = 2) {
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > maxDist) return maxDist + 1;
+  if (!la) return lb;
+  if (!lb) return la;
+  let prev = new Array(lb + 1);
+  let curr = new Array(lb + 1);
+  for (let j = 0; j <= lb; j++) prev[j] = j;
+  for (let i = 1; i <= la; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j <= lb; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[lb];
+}
+
 /**
- * Resolve room-type options for a hotel supplier from live CATALOG first, falling back to supplier.roomTypeNames.
+ * Accent-insensitive, code-aware, typo-tolerant supplier search (e.g. "marriot" -> "Marriott").
+ * NEVER auto-selects row 1 — returns ranked candidates for explicit user click/selection.
  */
-export function resolveHotelRoomTypeOptions(supplier = {}, catalogHotels = []) {
+export function searchSuppliersFuzzy(suppliers = [], query = '', { serviceType = '', limit = 25 } = {}) {
+  const list = Array.isArray(suppliers) ? suppliers : [];
+  const qNorm = normHotelMatchKey(query);
+  const qTokens = qNorm ? qNorm.split(' ').filter(Boolean) : [];
+  const wantType = String(serviceType || '').trim().toLowerCase();
+
+  const scored = [];
+  for (const s of list) {
+    if (!s || typeof s !== 'object') continue;
+    if (wantType && wantType !== 'all' && String(s.serviceType || '').toLowerCase() !== wantType) continue;
+    const codeNorm = normHotelMatchKey(s.supplierCode || s.code || '');
+    const nameNorm = normHotelMatchKey(s.name || s.supplierName || '');
+    const locNorm = normHotelMatchKey(s.region || s.location || s.province || s.area || '');
+    const facNorm = normHotelMatchKey(s.facilityId || s.hotelId || '');
+    const haystack = `${codeNorm} ${nameNorm} ${locNorm} ${facNorm}`.trim();
+
+    if (!qNorm) {
+      scored.push({ supplier: s, score: 10 });
+      continue;
+    }
+
+    let score = 0;
+    if (codeNorm && codeNorm === qNorm) score = 1000;
+    else if (codeNorm && codeNorm.startsWith(qNorm)) score = 850;
+    else if (nameNorm && nameNorm === qNorm) score = 820;
+    else if (nameNorm && nameNorm.startsWith(qNorm)) score = 700;
+    else if (haystack.includes(qNorm)) score = 550;
+    else if (qTokens.length > 0) {
+      const hayWords = haystack.split(' ').filter(Boolean);
+      let matchedTokens = 0;
+      let fuzzyBonus = 0;
+      for (const qt of qTokens) {
+        if (haystack.includes(qt)) {
+          matchedTokens += 1;
+          fuzzyBonus += 120;
+          continue;
+        }
+        if (qt.length >= 4) {
+          const maxD = qt.length >= 6 ? 2 : 1;
+          let bestD = maxD + 1;
+          for (const hw of hayWords) {
+            if (hw.length < 3) continue;
+            const d = boundedLevenshtein(qt, hw.slice(0, Math.min(hw.length, qt.length + maxD)), maxD);
+            if (d < bestD) bestD = d;
+            const dFull = boundedLevenshtein(qt, hw, maxD);
+            if (dFull < bestD) bestD = dFull;
+          }
+          if (bestD <= maxD) {
+            matchedTokens += 1;
+            fuzzyBonus += (maxD - bestD + 1) * 45;
+          }
+        }
+      }
+      if (matchedTokens === qTokens.length) {
+        score = 200 + fuzzyBonus;
+      }
+    }
+
+    if (score > 0) {
+      scored.push({ supplier: s, score });
+    }
+  }
+
+  scored.sort((a, b) => (b.score - a.score) || String(a.supplier.name || '').localeCompare(String(b.supplier.name || ''), 'vi'));
+  return scored.slice(0, limit).map((x) => x.supplier);
+}
+
+/**
+ * Extract deduplicated room-type names from a hotel detail object (index summary OR /api/catalog-edge?type=hotel_full).
+ * Merges identical room names (preserving distinct variants like Sea View vs Garden View), NEVER mixes program rates/conditions.
+ */
+export function extractRoomTypesFromHotelObject(hotelObj) {
+  if (!hotelObj || typeof hotelObj !== 'object') return [];
+  const seen = new Set();
+  const options = [];
+  const pushRoom = (name) => {
+    const clean = String(name || '').replace(/\s+/g, ' ').trim();
+    if (!clean || clean.length < 2) return;
+    if (/^(hạng phòng|loại phòng|room type|ghi chú|note|chính sách|phụ thu|tổng|stt)$/i.test(clean)) return;
+    const key = normRoomDedupKey(clean);
+    if (seen.has(key)) return;
+    seen.add(key);
+    options.push(clean);
+  };
+  const pushFromArr = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const r of arr) {
+      if (typeof r === 'string') pushRoom(r);
+      else if (r && typeof r === 'object') {
+        pushRoom(r.roomName || r.name || r.roomType || r.room_name || r.label || r.title || '');
+      }
+    }
+  };
+  pushFromArr(hotelObj.roomTypes);
+  pushFromArr(hotelObj.rooms);
+  pushFromArr(hotelObj.roomRates);
+  if (Array.isArray(hotelObj.programs)) {
+    for (const prog of hotelObj.programs) {
+      pushFromArr(prog?.rooms);
+      pushFromArr(prog?.roomRates);
+      pushFromArr(prog?.roomTypes);
+      if (Array.isArray(prog?.tables)) {
+        for (const tb of prog.tables) {
+          pushFromArr(tb?.rooms);
+          pushFromArr(tb?.rows);
+        }
+      }
+    }
+  }
+  if (Array.isArray(hotelObj.tables)) {
+    for (const tb of hotelObj.tables) {
+      pushFromArr(tb?.rooms);
+      pushFromArr(tb?.rows);
+    }
+  }
+  return options;
+}
+
+/**
+ * Resolve room-type options for a hotel supplier from live CATALOG (index + cached hotel_full) first,
+ * falling back to supplier.roomTypeNames.
+ */
+export function resolveHotelRoomTypeOptions(supplier = {}, catalogHotels = [], extraHotelDetail = null) {
   const sup = supplier && typeof supplier === 'object' ? supplier : {};
-  const list = Array.isArray(catalogHotels)
+  const list = Array.isArray(catalogHotels) && catalogHotels.length
     ? catalogHotels
-    : (Array.isArray(globalThis?.window?.CATALOG?.hotels) ? globalThis.window.CATALOG.hotels : []);
+    : (Array.isArray(globalThis?.window?.CATALOG?.hotels) && globalThis.window.CATALOG.hotels.length
+      ? globalThis.window.CATALOG.hotels
+      : (Array.isArray(globalThis?.__ttPortalCatalogHotels) ? globalThis.__ttPortalCatalogHotels : []));
   const supFacId = String(sup.facilityId || sup.hotelId || '').trim().toLowerCase();
   const supNameKey = normHotelMatchKey(sup.supplierName || sup.name || '');
 
   const seen = new Set();
   const options = [];
   const pushRoom = (name) => {
-    const clean = String(name || '').trim();
+    const clean = String(name || '').replace(/\s+/g, ' ').trim();
     if (!clean) return;
-    const key = clean.toLowerCase();
+    const key = normRoomDedupKey(clean);
     if (seen.has(key)) return;
     seen.add(key);
     options.push(clean);
@@ -79,40 +258,45 @@ export function resolveHotelRoomTypeOptions(supplier = {}, catalogHotels = []) {
   let matchedCatalog = null;
   for (const h of list) {
     if (!h || typeof h !== 'object') continue;
-    const hid = String(h.id || h.hotelId || '').trim().toLowerCase();
-    const hNameKey = normHotelMatchKey(h.hotelName || h.name || '');
+    const hid = String(h.id || h.hotelId || h.facilityId || '').trim().toLowerCase();
+    const hNameKey = normHotelMatchKey(h.hotelName || h.name || h.title || '');
     if ((supFacId && hid && hid === supFacId) || (supNameKey && hNameKey && hNameKey === supNameKey)) {
       matchedCatalog = h;
       break;
     }
   }
-
-  if (matchedCatalog) {
-    const pushFromRooms = (arr) => {
-      if (!Array.isArray(arr)) return;
-      for (const r of arr) {
-        if (typeof r === 'string') pushRoom(r);
-        else if (r && typeof r === 'object') pushRoom(r.roomName || r.name || r.roomType || r.label || '');
-      }
-    };
-    pushFromRooms(matchedCatalog.roomTypes);
-    pushFromRooms(matchedCatalog.rooms);
-    if (Array.isArray(matchedCatalog.programs)) {
-      for (const prog of matchedCatalog.programs) {
-        pushFromRooms(prog?.rooms);
-        pushFromRooms(prog?.roomRates);
+  if (!matchedCatalog && supNameKey && supNameKey.length >= 6) {
+    for (const h of list) {
+      if (!h || typeof h !== 'object') continue;
+      const hNameKey = normHotelMatchKey(h.hotelName || h.name || h.title || '');
+      if (hNameKey && (hNameKey.includes(supNameKey) || supNameKey.includes(hNameKey))) {
+        matchedCatalog = h;
+        break;
       }
     }
   }
 
+  if (extraHotelDetail && typeof extraHotelDetail === 'object') {
+    for (const rn of extractRoomTypesFromHotelObject(extraHotelDetail)) pushRoom(rn);
+  }
+  if (matchedCatalog) {
+    for (const rn of extractRoomTypesFromHotelObject(matchedCatalog)) pushRoom(rn);
+  }
   if (Array.isArray(sup.roomTypeNames)) {
     for (const rn of sup.roomTypeNames) pushRoom(rn);
   }
 
+  const matchedHotelId = String(
+    extraHotelDetail?.id || extraHotelDetail?.hotelId
+    || matchedCatalog?.id || matchedCatalog?.hotelId || matchedCatalog?.facilityId
+    || sup.facilityId || sup.hotelId || ''
+  ).trim();
+
   return {
     options,
     hasCatalogRooms: options.length > 0,
-    matchedHotelId: matchedCatalog ? String(matchedCatalog.id || matchedCatalog.hotelId || '') : ''
+    matchedHotelId,
+    needsFullDetailFetch: Boolean(matchedHotelId && options.length === 0)
   };
 }
 
@@ -206,6 +390,47 @@ export class OpsClient {
       : `ord_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     return this._request('/api/ops-orders', { method: 'POST', body: { action: 'create_quick', ...payload, idempotencyKey } });
   }
+  createDetailedOrder(payload) {
+    const idempotencyKey = (payload && payload.idempotencyKey)
+      ? String(payload.idempotencyKey)
+      : `ordd_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'create_detailed', ...payload, idempotencyKey } });
+  }
+  async fetchCatalogIndex() {
+    const token = await this.getToken();
+    if (!token) return [];
+    const url = `${this.baseUrl}/api/catalog-edge?type=index`;
+    const res = await this.transport(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      credentials: 'omit',
+      cache: 'default'
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => null);
+    const hotels = Array.isArray(data?.hotels)
+      ? data.hotels
+      : (Array.isArray(data?.data?.hotels) ? data.data.hotels : (Array.isArray(data?.items) ? data.items : []));
+    return hotels;
+  }
+  async fetchHotelCatalogFull(hotelId) {
+    const cleanId = String(hotelId || '').trim();
+    if (!cleanId) return null;
+    const token = await this.getToken();
+    if (!token) return null;
+    const url = `${this.baseUrl}/api/catalog-edge?type=hotel_full&id=${encodeURIComponent(cleanId)}`;
+    const res = await this.transport(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      credentials: 'omit',
+      cache: 'default'
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return data?.hotel || data?.data?.hotel || data?.data || data || null;
+  }
+  getCommit2027Board(opts = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'get_commit_2027_board', ...opts } }); }
+  mapCommit2027Product(payload = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'map_commit_2027_product', ...payload } }); }
   updateOrderHeader(orderCode, patch) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'update_header', orderCode, patch } }); }
   upsertOrderItem(orderCode, item) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'upsert_item', orderCode, item } }); }
   setItemSupplierCode(orderCode, itemId, supplierCodeRef, opts = {}) {

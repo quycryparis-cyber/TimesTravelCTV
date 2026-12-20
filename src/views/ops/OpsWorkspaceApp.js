@@ -18,9 +18,11 @@ import {
   OPS_UI_CONTRACT_VER,
   OPS_UI_EVENTS,
   getPilotPersona,
-  setPilotPersona
+  setPilotPersona,
+  resolveHotelRoomTypeOptions
 } from '../../utils/OpsClient.js';
 import { renderOpsQuickOrderView } from './OpsQuickOrderView.js';
+import { renderOpsDetailedOrderView } from './OpsDetailedOrderView.js';
 import { renderOpsEmailPreviewView } from './OpsEmailPreviewView.js';
 import { renderOpsOrderDetailView } from './OpsOrderDetailView.js';
 
@@ -32,7 +34,7 @@ const PRIMARY_NAV_SPECS = Object.freeze([
   { route: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
   { route: 'suppliers', label: 'Nhà cung cấp', icon: 'suppliers' },
   { route: 'orders', label: 'Đơn hàng', icon: 'orders' },
-  { route: 'quick-order', label: 'Thêm đơn', icon: 'quick-order', extraClass: 'is-add' },
+  { route: 'quick-order', label: 'Tạo nhanh', icon: 'quick-order', extraClass: 'is-add' },
   { route: 'finance', label: 'Tài chính', icon: 'finance' }
 ]);
 
@@ -66,6 +68,7 @@ const ALL_OPS_ROUTES = new Set([
   'dashboard',
   'suppliers',
   'orders',
+  'create-order',
   'quick-order',
   'finance',
   'staff',
@@ -454,8 +457,12 @@ export async function openOpsWorkspace({
     ordersFilter: null,
     ordersScrollTop: 0,
     suppliersCache: null,
-    lastFinanceSubTab: 'vouchers'
+    lastFinanceSubTab: 'vouchers',
+    catalogHotels: [],
+    hotelDetailCache: new Map()
   };
+  let catalogIndexPromise = null;
+  const hotelDetailInFlight = new Map();
 
   let currentRoute = normalizeRoute(initialRoute);
   let activeFinanceSubTab = 'vouchers';
@@ -959,7 +966,7 @@ export async function openOpsWorkspace({
 
   function updateActiveNav(route) {
     let highlightRoute = route;
-    if (route === 'order-detail' || route === 'email-preview') highlightRoute = 'orders';
+    if (route === 'order-detail' || route === 'email-preview' || route === 'create-order') highlightRoute = 'orders';
     else if (FINANCE_SUBTAB_SET.has(route)) highlightRoute = 'finance';
 
     for (const [r, btn] of desktopNavBtns.entries()) {
@@ -987,6 +994,99 @@ export async function openOpsWorkspace({
     ctx.actor = effectiveActor;
     updateHeaderAndBanner();
     return bootstrapData;
+  }
+
+  function getCachedCatalogHotels() {
+    if (Array.isArray(sharedUiState.catalogHotels) && sharedUiState.catalogHotels.length > 0) {
+      return sharedUiState.catalogHotels;
+    }
+    if (Array.isArray(globalThis?.window?.CATALOG?.hotels) && globalThis.window.CATALOG.hotels.length > 0) {
+      sharedUiState.catalogHotels = globalThis.window.CATALOG.hotels;
+      return sharedUiState.catalogHotels;
+    }
+    if (Array.isArray(globalThis?.__ttPortalCatalogHotels) && globalThis.__ttPortalCatalogHotels.length > 0) {
+      sharedUiState.catalogHotels = globalThis.__ttPortalCatalogHotels;
+      return sharedUiState.catalogHotels;
+    }
+    return [];
+  }
+
+  async function ensureCatalogHotelsLoaded({ force = false } = {}) {
+    const existing = getCachedCatalogHotels();
+    if (!force && existing.length > 0) {
+      globalThis.__ttPortalCatalogHotels = existing;
+      ctx.catalogHotels = existing;
+      return existing;
+    }
+    if (!force && catalogIndexPromise) {
+      return catalogIndexPromise;
+    }
+    if (typeof client.fetchCatalogIndex !== 'function') {
+      return existing;
+    }
+    const loadPromise = Promise.resolve()
+      .then(() => client.fetchCatalogIndex())
+      .then((hotels) => {
+        const arr = Array.isArray(hotels) ? hotels.filter(Boolean) : [];
+        if (arr.length > 0) {
+          sharedUiState.catalogHotels = arr;
+          globalThis.__ttPortalCatalogHotels = arr;
+          ctx.catalogHotels = arr;
+        }
+        return sharedUiState.catalogHotels;
+      })
+      .catch(() => getCachedCatalogHotels())
+      .finally(() => {
+        if (catalogIndexPromise === loadPromise) {
+          catalogIndexPromise = null;
+        }
+      });
+    catalogIndexPromise = loadPromise;
+    return loadPromise;
+  }
+
+  async function getHotelRoomTypes(supplier = {}) {
+    const sup = supplier && typeof supplier === 'object' ? supplier : {};
+    const catalogHotels = await ensureCatalogHotelsLoaded();
+    const hintId = String(sup.facilityId || sup.hotelId || '').trim();
+    const initialDetail = hintId ? (sharedUiState.hotelDetailCache.get(hintId.toLowerCase()) || null) : null;
+    let resolved = resolveHotelRoomTypeOptions(sup, catalogHotels, initialDetail);
+
+    const targetId = String(resolved.matchedHotelId || hintId || '').trim();
+    const cacheKey = targetId.toLowerCase();
+    if (targetId && (resolved.needsFullDetailFetch || !resolved.hasCatalogRooms)) {
+      if (sharedUiState.hotelDetailCache.has(cacheKey)) {
+        const cached = sharedUiState.hotelDetailCache.get(cacheKey);
+        resolved = resolveHotelRoomTypeOptions(sup, catalogHotels, cached);
+      } else if (typeof client.fetchHotelCatalogFull === 'function') {
+        let pending = hotelDetailInFlight.get(cacheKey);
+        if (!pending) {
+          pending = Promise.resolve()
+            .then(() => client.fetchHotelCatalogFull(targetId))
+            .then((detail) => {
+              if (detail && typeof detail === 'object') {
+                sharedUiState.hotelDetailCache.set(cacheKey, detail);
+              }
+              return detail || null;
+            })
+            .catch(() => null)
+            .finally(() => {
+              hotelDetailInFlight.delete(cacheKey);
+            });
+          hotelDetailInFlight.set(cacheKey, pending);
+        }
+        const fetchedDetail = await pending;
+        if (fetchedDetail && typeof fetchedDetail === 'object') {
+          resolved = resolveHotelRoomTypeOptions(sup, catalogHotels, fetchedDetail);
+        }
+      }
+    }
+
+    return {
+      options: Array.isArray(resolved.options) ? resolved.options : [],
+      hasCatalogRooms: Boolean(resolved.hasCatalogRooms),
+      matchedHotelId: String(resolved.matchedHotelId || targetId || '')
+    };
   }
 
   function openFinanceDrawer(orderSummary) {
@@ -1159,6 +1259,8 @@ export async function openOpsWorkspace({
         const mod = await import('./OpsDashboardView.js');
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsDashboardView(viewHost, ctx, routeParams);
+      } else if (currentRoute === 'create-order') {
+        maybeCleanup = await renderOpsDetailedOrderView(viewHost, ctx, routeParams);
       } else if (currentRoute === 'quick-order') {
         maybeCleanup = await renderOpsQuickOrderView(viewHost, ctx, routeParams);
       } else if (currentRoute === 'email-preview') {
@@ -1308,9 +1410,13 @@ export async function openOpsWorkspace({
     doc,
     rootEl,
     state: sharedUiState,
+    catalogHotels: sharedUiState.catalogHotels,
+    ensureCatalogHotelsLoaded,
+    getHotelRoomTypes,
     navigate,
     onNavigate: navigate,
     onOpenOrderDetail: (orderCode, extra = {}) => navigate('order-detail', { orderCode, ...extra }),
+    onOpenDetailedOrder: (prefill = {}) => navigate('create-order', prefill),
     onOpenQuickOrder: (prefill = {}) => navigate('quick-order', prefill),
     onOpenEmailPreview: (emailParams = {}) => navigate('email-preview', emailParams),
     onOpenFinanceDrawer: (orderSummary) => openFinanceDrawer(orderSummary),
@@ -1343,6 +1449,7 @@ export async function openOpsWorkspace({
     }
     if (!isClosed) {
       refreshOpsNotifications();
+      ensureCatalogHotelsLoaded();
       await navigate(initialRoute, params);
     }
   } catch (err) {

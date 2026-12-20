@@ -1,19 +1,29 @@
 /**
- * Times Travel CTV v6.8.4 — Quick Order View (Img 01 + Issue #3 Room Picker, Guest Separation & Idempotency)
+ * Times Travel CTV v6.8.7 — Quick Order View (#1, #2, #26)
  * - 3 tabs: Booking | Dich vu le | Tour
  * - Search/Create customer without auto-merging duplicate names
  * - Exact field order: Ten khach dai dien luu tru -> Loai khach (Khach le / Cong tac vien) -> Ten cong tac vien (ONLY when CTV)
  * - Clearly separates Guest Rep (staying guest) from CTV / Payer (never auto-overwrites guestRepName with CTV name)
- * - Hotel Room-Type Picker via resolveHotelRoomTypeOptions(selectedSupplier, window.CATALOG?.hotels)
- *   - Switching hotel clears any stale room name not valid for the new hotel
- *   - Non-catalog hotel or manual entry shows clear 'Nhap tay' badge
- * - Supplier combobox auto-fills verified email only; missing email stays blank for Sales to type on the order without writing back to supplier master
+ * - Supplier combobox via mountOpsSupplierPicker (accent-insensitive, code-aware, typo-tolerant fuzzy search, never auto-selects row 1, temporary save when absent, confirm + clear room/email on switch, auto-fills latest verified To + multi CC only)
+ * - Hotel Room-Type Picker auto-loaded via ctx.getHotelRoomTypes(sup) (fallback resolveHotelRoomTypeOptions)
+ *   - Supports multiple room lines (+ Them hang phong), bedType (Chua chon / Twin / Double), extraBed (Khong them -> Co + qty)
+ *   - Allows 2 lines of the same room type when bedType differs
+ *   - Manual fallback with manualRoomReason ONLY when catalog truly lacks matching room
+ * - Single compact "Tuoi be" input (placeholder "VD: 0,4") shown ONLY when children > 0; empty stays "" (never "0"), separate from infants
  * - Stable idempotencyKey per form submission attempt (prevents double-submit on rapid double-click)
  * - Single-box DateRangePicker for Check-in - Check-out
  * - Pink #Note box + 2 buttons: "Luu don" & "Tao don & soan email" + "Chua gui email o buoc nay."
  */
 import { mountDateRangePicker, diffCalendarNights } from '../../utils/DateRangePicker.js';
-import { resolveHotelRoomTypeOptions } from '../../utils/OpsClient.js';
+import {
+  resolveHotelRoomTypeOptions,
+  normalizeChildAgesText,
+  formatChildAgesForEmail
+} from '../../utils/OpsClient.js';
+import {
+  mountOpsSupplierPicker,
+  extractVerifiedSupplierEmails
+} from '../../utils/OpsSupplierPicker.js';
 import { bindVndMoneyInput, parseStrictVndInput } from '../../utils/CurrencyMarkupInput.js';
 
 const ORDER_TABS = [
@@ -31,33 +41,18 @@ const RETAIL_SERVICE_TYPES = [
   { value: 'other', label: 'Dịch vụ khác' }
 ];
 
+const BED_TYPE_OPTIONS = [
+  { value: '', label: 'Chưa chọn' },
+  { value: 'twin', label: 'Twin' },
+  { value: 'double', label: 'Double' }
+];
+
 const MANUAL_ROOM_OPTION_VAL = '__manual__';
 const MANDATORY_COMPANY_CC = Object.freeze([
   'founder@timestravel.vn',
   'agm.timestravel@gmail.com',
   'dieuhanh.timestravel@gmail.com'
 ]);
-
-function foldSimpleVi(str) {
-  return String(str || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[đĐ]/g, 'd')
-    .toLowerCase()
-    .trim();
-}
-
-function isSupplierEmailVerified(s) {
-  if (!s || typeof s !== 'object') return false;
-  const email = String(s.bookingEmail || '').trim().toLowerCase();
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return false;
-  const rawStatus = String(s.emailVerifiedStatus || s.emailStatus || '').trim();
-  if (rawStatus) {
-    const f = foldSimpleVi(rawStatus);
-    return f === 'da xac minh' || f === 'verified';
-  }
-  return s.emailVerified === true;
-}
 
 function parseQuickSupplierCc(raw, primaryTo = '') {
   const toNorm = String(primaryTo || '').trim().toLowerCase();
@@ -96,10 +91,30 @@ function todayIsoPlus(days = 1) {
   return `${y}-${m}-${d}`;
 }
 
+function makeRoomLine(init = {}) {
+  const hasExtra = init.hasExtraBed === true || Number(init.extraBedQty || 0) > 0;
+  return {
+    roomName: String(init.roomName || ''),
+    qty: Math.max(1, Math.floor(Number(init.qty) || 1)),
+    bedType: ['twin', 'double'].includes(String(init.bedType || '').toLowerCase())
+      ? String(init.bedType).toLowerCase()
+      : '',
+    hasExtraBed: hasExtra,
+    extraBedQty: hasExtra ? Math.max(1, Math.min(20, Math.floor(Number(init.extraBedQty) || 1))) : 0,
+    isManualRoom: init.isManualRoom === true,
+    manualRoomReason: String(init.manualRoomReason || '')
+  };
+}
+
+function sumHotelRooms(roomLines, fallback = 1) {
+  if (!Array.isArray(roomLines) || !roomLines.length) return Math.max(1, Number(fallback) || 1);
+  return Math.max(1, roomLines.reduce((s, ln) => s + Math.max(1, Number(ln?.qty) || 1), 0));
+}
+
 function formatQtySummary(state) {
   const parts = [];
   if (state.orderType === 'BOOKING') {
-    parts.push(`${Math.max(1, state.roomsCount)} phòng`);
+    parts.push(`${sumHotelRooms(state.roomLines, state.roomsCount)} phòng`);
   } else if (state.roomsCount > 1) {
     parts.push(`${state.roomsCount} đơn vị`);
   }
@@ -131,6 +146,16 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     ? 'hotel'
     : (initOrderType === 'TOUR_GROUP' ? 'landtour' : (params.serviceType || 'flight'));
 
+  const initRoomLines = Array.isArray(params.roomLines) && params.roomLines.length
+    ? params.roomLines.map((rl) => makeRoomLine(rl))
+    : [makeRoomLine({ roomName: params.roomName || '', qty: params.roomsCount || 1 })];
+
+  const initEmailInfo = params.supplier ? extractVerifiedSupplierEmails(params.supplier) : null;
+  const initVerifiedEmail = String(params.verifiedSupplierEmail || (initEmailInfo?.verified ? initEmailInfo.to : '') || '');
+  const initVerifiedCc = Array.isArray(params.verifiedSupplierCc) && params.verifiedSupplierCc.length
+    ? params.verifiedSupplierCc
+    : (initEmailInfo?.verified ? initEmailInfo.ccList : []);
+
   const state = {
     orderType: initOrderType,
     serviceType: initServiceType,
@@ -143,24 +168,28 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     customerType: String(params.customerType || '').toUpperCase() === 'CTV' ? 'CTV' : 'RETAIL',
     ctvName: String(params.ctvName || ''),
     ctvUid: String(params.ctvUid || ''),
-    supplierCode: String(params.supplierCode || ''),
-    supplierFacilityId: String(params.facilityId || params.hotelId || ''),
-    supplierName: String(params.supplierName || ''),
+    supplierCode: String(params.supplierCode || params.supplier?.supplierCode || ''),
+    supplierFacilityId: String(params.facilityId || params.hotelId || params.supplier?.facilityId || params.supplier?.hotelId || ''),
+    supplierName: String(params.supplierName || params.supplier?.name || params.supplier?.supplierName || ''),
+    tempSupplierName: String(params.tempSupplierName || ''),
+    isTemporarySupplier: Boolean(params.tempSupplierName && !params.supplierCode),
     selectedSupplier: params.supplier || null,
-    verifiedSupplierEmail: String(params.verifiedSupplierEmail || ''),
-    verifiedSupplierCc: Array.isArray(params.verifiedSupplierCc) ? params.verifiedSupplierCc : [],
-    bookingEmail: String(params.bookingEmail || params.verifiedSupplierEmail || ''),
-    supplierCcText: String(params.supplierCcText || ''),
+    verifiedSupplierEmail: initVerifiedEmail,
+    verifiedSupplierCc: initVerifiedCc,
+    bookingEmail: String(params.bookingEmail || initVerifiedEmail || ''),
+    supplierCcText: String(params.supplierCcText || (initVerifiedCc.length ? initVerifiedCc.join('; ') : '')),
     checkIn: String(params.checkIn || todayIsoPlus(3)),
     checkOut: String(params.checkOut || todayIsoPlus(5)),
-    roomName: String(params.roomName || ''),
-    manualRoomMode: false,
+    roomName: String(params.roomName || initRoomLines[0]?.roomName || ''),
+    roomLines: initRoomLines,
     roomOptions: [],
+    roomOptionsLoading: false,
     routeLabel: String(params.routeLabel || ''),
     tourGroupName: String(params.tourGroupName || ''),
-    roomsCount: Math.max(1, Number(params.roomsCount) || 1),
+    roomsCount: initOrderType === 'BOOKING' ? sumHotelRooms(initRoomLines, params.roomsCount) : Math.max(1, Number(params.roomsCount) || 1),
     adults: Math.max(1, Number(params.adults) || 2),
     children: Math.max(0, Number(params.children) || 0),
+    childAgesText: normalizeChildAgesText(params.childAgesText ?? params.childAges ?? ''),
     infants: Math.max(0, Number(params.infants) || 0),
     supplierNote: String(params.supplierNote || ''),
     totalReceivable: Number(params.totalReceivable) || 0,
@@ -174,13 +203,17 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
 
   let suppliersCache = Array.isArray(ctx.state?.suppliersCache) ? ctx.state.suppliersCache : [];
   let drpInstance = null;
+  let supPicker = null;
   let customerSearchTimer = null;
   let destroyed = false;
   let activeIdempotencyKey = '';
   let activeFingerprint = '';
-  let lastHotelKey = '';
+  let roomLoadSeq = 0;
 
   function getCatalogHotels() {
+    if (Array.isArray(ctx?.state?.catalogHotels) && ctx.state.catalogHotels.length) {
+      return ctx.state.catalogHotels;
+    }
     if (Array.isArray(globalThis?.window?.CATALOG?.hotels) && globalThis.window.CATALOG.hotels.length) {
       return globalThis.window.CATALOG.hotels;
     }
@@ -207,15 +240,19 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       state.customerType,
       ctvInput.value.trim(),
       state.supplierCode,
-      supInput.value.trim(),
+      state.tempSupplierName,
+      supPicker ? supPicker.input.value.trim() : state.supplierName,
       state.checkIn,
       state.checkOut,
       state.roomName.trim(),
+      state.roomLines,
       state.roomsCount,
       state.adults,
       state.children,
+      state.childAgesText,
       state.infants,
       emailInput.value.trim().toLowerCase(),
+      supplierCcInput.value.trim().toLowerCase(),
       state.supplierNote.trim(),
       state.totalReceivable,
       state.existingOrderCode,
@@ -263,9 +300,12 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       if (t.id === 'BOOKING') state.serviceType = 'hotel';
       else if (t.id === 'TOUR_GROUP') state.serviceType = 'landtour';
       else if (state.serviceType === 'hotel') state.serviceType = 'flight';
+      if (supPicker) {
+        supPicker.setServiceType(state.orderType === 'BOOKING' ? 'hotel' : '');
+      }
       resetSubmissionKey();
       syncTabUi();
-      refreshRoomTypePicker(state.selectedSupplier, { clearStale: false });
+      loadHotelRoomTypes(state.selectedSupplier, { clearStale: false });
       mountPicker();
     });
     tabButtons.set(t.id, btn);
@@ -520,7 +560,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   tourRouteField.append(tourRouteLabel, tourRouteInput);
   tourGroupRow.append(tourNameField, tourRouteField);
 
-  // 3. Khach san / nha cung cap + Nhan phong - Tra phong
+  // 3. Khach san / nha cung cap (mountOpsSupplierPicker — #26) + Nhan phong - Tra phong
   const supDateRow = doc.createElement('div');
   supDateRow.className = 'ops-grid-2';
 
@@ -529,17 +569,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   const supLabel = doc.createElement('label');
   supLabel.className = 'ops-label';
   supLabel.textContent = 'Khách sạn / nhà cung cấp';
-  const supInput = doc.createElement('input');
-  supInput.type = 'text';
-  supInput.className = 'ops-input';
-  supInput.setAttribute('data-field', 'supplierName');
-  supInput.placeholder = 'Chọn hoặc nhập tên KS / NCC';
-  supInput.autocomplete = 'off';
-  supInput.value = state.supplierName;
-  const supDropdown = doc.createElement('div');
-  supDropdown.className = 'ops-combo-dropdown';
-  supDropdown.hidden = true;
-  supField.append(supLabel, supInput, supDropdown);
+  const supPickerHost = doc.createElement('div');
+  supField.append(supLabel, supPickerHost);
 
   const dateField = doc.createElement('div');
   dateField.className = 'ops-field';
@@ -551,165 +582,34 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
 
   supDateRow.append(supField, dateField);
 
-  // 4. Hang phong (Catalog picker + Manual 'Nhap tay' badge) + So luong
+  // 4. Hang phong (Multi-line Catalog picker + Twin/Double + Extra Bed — #1) + So luong + 1 o Tuoi be (#2)
   const roomQtyRow = doc.createElement('div');
   roomQtyRow.className = 'ops-grid-2';
 
-  const roomField = doc.createElement('div');
-  roomField.className = 'ops-field';
-
-  const roomLabelRow = doc.createElement('div');
-  roomLabelRow.className = 'ops-room-label-row';
-  const roomLabel = doc.createElement('label');
-  roomLabel.className = 'ops-label';
-  roomLabel.textContent = 'Hạng phòng';
-
-  const roomBadgesWrap = doc.createElement('div');
-  roomBadgesWrap.style.display = 'inline-flex';
-  roomBadgesWrap.style.alignItems = 'center';
-  roomBadgesWrap.style.gap = '6px';
-
-  const manualRoomBadge = doc.createElement('span');
-  manualRoomBadge.className = 'ops-manual-badge';
-  manualRoomBadge.setAttribute('data-manual-room-badge', 'true');
-  manualRoomBadge.textContent = 'Nhập tay';
-  manualRoomBadge.hidden = true;
-
-  const switchCatalogRoomBtn = doc.createElement('button');
-  switchCatalogRoomBtn.type = 'button';
-  switchCatalogRoomBtn.className = 'ops-room-mode-btn';
-  switchCatalogRoomBtn.textContent = 'Chọn theo KS';
-  switchCatalogRoomBtn.hidden = true;
-  switchCatalogRoomBtn.addEventListener('click', () => {
-    state.manualRoomMode = false;
-    refreshRoomTypePicker(state.selectedSupplier, { clearStale: true });
-  });
-
-  roomBadgesWrap.append(manualRoomBadge, switchCatalogRoomBtn);
-  roomLabelRow.append(roomLabel, roomBadgesWrap);
-
-  const roomSelectWrap = doc.createElement('div');
-  roomSelectWrap.className = 'ops-room-select-wrap';
-
-  const roomSelect = doc.createElement('select');
-  roomSelect.className = 'ops-select';
-  roomSelect.setAttribute('data-field', 'roomTypeSelect');
-  roomSelect.setAttribute('aria-label', 'Chọn hạng phòng theo khách sạn');
-  roomSelect.hidden = true;
-  roomSelect.addEventListener('change', () => {
-    const val = roomSelect.value;
-    if (val === MANUAL_ROOM_OPTION_VAL) {
-      state.manualRoomMode = true;
-      state.roomName = '';
-      roomInput.value = '';
-      refreshRoomTypePicker(state.selectedSupplier, { clearStale: false });
-      roomInput.focus();
-    } else {
-      state.manualRoomMode = false;
-      state.roomName = val;
-      roomInput.value = val;
-    }
+  // Non-hotel description field (shown on RETAIL_SERVICE / TOUR_GROUP)
+  const nonHotelDescField = doc.createElement('div');
+  nonHotelDescField.className = 'ops-field';
+  const nonHotelDescLabel = doc.createElement('label');
+  nonHotelDescLabel.className = 'ops-label';
+  nonHotelDescLabel.textContent = 'Chi tiết dịch vụ / chặng';
+  const nonHotelDescInput = doc.createElement('input');
+  nonHotelDescInput.type = 'text';
+  nonHotelDescInput.className = 'ops-input';
+  nonHotelDescInput.setAttribute('data-field', 'serviceDescription');
+  nonHotelDescInput.placeholder = 'VD: HAN – DAD · Khứ hồi';
+  nonHotelDescInput.value = state.roomName;
+  nonHotelDescInput.addEventListener('input', () => {
+    state.roomName = nonHotelDescInput.value;
     resetSubmissionKey();
   });
+  nonHotelDescField.append(nonHotelDescLabel, nonHotelDescInput);
 
-  const roomInput = doc.createElement('input');
-  roomInput.type = 'text';
-  roomInput.className = 'ops-input';
-  roomInput.setAttribute('data-field', 'roomName');
-  roomInput.placeholder = 'VD: Deluxe Ocean View';
-  roomInput.value = state.roomName;
-  roomInput.addEventListener('input', () => {
-    state.roomName = roomInput.value;
-    resetSubmissionKey();
-  });
-
-  roomSelectWrap.append(roomSelect, roomInput);
-  roomField.append(roomLabelRow, roomSelectWrap);
-
-  function refreshRoomTypePicker(supplierObj, { clearStale = false } = {}) {
-    if (state.orderType !== 'BOOKING') {
-      state.roomOptions = [];
-      roomSelect.hidden = true;
-      roomInput.hidden = false;
-      manualRoomBadge.hidden = true;
-      switchCatalogRoomBtn.hidden = true;
-      return;
-    }
-
-    const supForLookup = supplierObj && typeof supplierObj === 'object'
-      ? supplierObj
-      : {
-        supplierCode: state.supplierCode,
-        facilityId: state.supplierFacilityId,
-        supplierName: state.supplierName,
-        name: state.supplierName
-      };
-
-    const resolved = resolveHotelRoomTypeOptions(supForLookup, getCatalogHotels());
-    const options = Array.isArray(resolved?.options) ? resolved.options : [];
-    state.roomOptions = options;
-
-    if (clearStale && state.roomName) {
-      const curFold = state.roomName.trim().toLowerCase();
-      const stillValid = options.some((opt) => opt.trim().toLowerCase() === curFold);
-      if (!stillValid) {
-        state.roomName = '';
-        roomInput.value = '';
-      }
-    }
-
-    const hasHotelInput = Boolean(state.supplierCode || state.supplierName.trim());
-
-    if (options.length > 0 && !state.manualRoomMode) {
-      roomSelect.innerHTML = '';
-      const emptyOpt = doc.createElement('option');
-      emptyOpt.value = '';
-      emptyOpt.textContent = '-- Chọn hạng phòng của khách sạn --';
-      roomSelect.appendChild(emptyOpt);
-
-      let matchedOptVal = '';
-      const curFold = state.roomName.trim().toLowerCase();
-      for (const optName of options) {
-        const o = doc.createElement('option');
-        o.value = optName;
-        o.textContent = optName;
-        if (curFold && optName.trim().toLowerCase() === curFold) {
-          o.selected = true;
-          matchedOptVal = optName;
-        }
-        roomSelect.appendChild(o);
-      }
-
-      const manualOpt = doc.createElement('option');
-      manualOpt.value = MANUAL_ROOM_OPTION_VAL;
-      manualOpt.textContent = 'Nhập tay hạng phòng khác...';
-      roomSelect.appendChild(manualOpt);
-
-      if (matchedOptVal) {
-        roomSelect.value = matchedOptVal;
-        state.roomName = matchedOptVal;
-        roomInput.value = matchedOptVal;
-      } else {
-        roomSelect.value = '';
-      }
-
-      roomSelect.hidden = false;
-      roomInput.hidden = true;
-      manualRoomBadge.hidden = true;
-      switchCatalogRoomBtn.hidden = true;
-    } else {
-      roomSelect.hidden = true;
-      roomInput.hidden = false;
-      manualRoomBadge.hidden = !(state.manualRoomMode || (hasHotelInput && options.length === 0));
-      switchCatalogRoomBtn.hidden = !(options.length > 0 && state.manualRoomMode);
-    }
-  }
-
+  // Qty trigger & popover
   const qtyField = doc.createElement('div');
   qtyField.className = 'ops-field';
   const qtyLabel = doc.createElement('label');
   qtyLabel.className = 'ops-label';
-  qtyLabel.textContent = 'Số lượng';
+  qtyLabel.textContent = 'Số lượng khách';
   const qtyTrigger = doc.createElement('button');
   qtyTrigger.type = 'button';
   qtyTrigger.className = 'ops-qty-trigger';
@@ -725,6 +625,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   qtyPopover.className = 'ops-qty-popover';
   qtyPopover.hidden = true;
 
+  let roomsCountInputRef = null;
   function makeQtyBox(labelText, key, minVal) {
     const box = doc.createElement('div');
     box.className = 'ops-field';
@@ -736,13 +637,22 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     inp.min = String(minVal);
     inp.max = '999';
     inp.className = 'ops-input';
+    inp.setAttribute('data-qty-field', key);
     inp.value = String(state[key]);
     inp.addEventListener('input', () => {
       const v = Math.max(minVal, Math.floor(Number(inp.value) || 0));
       state[key] = v;
+      if (key === 'roomsCount' && state.orderType === 'BOOKING' && state.roomLines.length === 1) {
+        state.roomLines[0].qty = Math.max(1, v);
+        renderHotelRoomLines();
+      }
+      if (key === 'children') {
+        syncChildAgesVisibility();
+      }
       qtyTextSpan.textContent = formatQtySummary(state);
       resetSubmissionKey();
     });
+    if (key === 'roomsCount') roomsCountInputRef = inp;
     box.append(l, inp);
     return box;
   }
@@ -760,9 +670,465 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   });
 
   qtyField.append(qtyLabel, qtyTrigger);
-  roomQtyRow.append(roomField, qtyField);
 
-  // 5. Email nha cung cap + CC phia NCC + "Dung email lan truoc" (Issue #1)
+  // Single compact "Tuoi be" input (#2) — strictly 1 field, visible ONLY when state.children > 0, empty stays ""
+  const childAgesField = doc.createElement('div');
+  childAgesField.className = 'ops-field';
+  childAgesField.setAttribute('data-child-ages-box', 'true');
+  childAgesField.hidden = !(state.children > 0);
+  const childAgesLabel = doc.createElement('label');
+  childAgesLabel.className = 'ops-label';
+  childAgesLabel.textContent = 'Tuổi bé (không bắt buộc)';
+  const childAgesInput = doc.createElement('input');
+  childAgesInput.type = 'text';
+  childAgesInput.className = 'ops-input';
+  childAgesInput.setAttribute('data-field', 'childAgesText');
+  childAgesInput.placeholder = 'VD: 0,4';
+  childAgesInput.value = state.childAgesText;
+  const childAgesHint = doc.createElement('p');
+  childAgesHint.className = 'ops-help';
+
+  function updateChildAgesHint() {
+    const raw = childAgesInput.value.trim();
+    if (!raw) {
+      childAgesHint.textContent = 'Nhập cách nhau dấu phẩy (0 = dưới 1 tuổi). Để trống nếu chưa rõ; tách biệt với Em bé.';
+      return;
+    }
+    const formatted = formatChildAgesForEmail(raw);
+    childAgesHint.textContent = formatted
+      ? `Hiển thị trên email: ${formatted}`
+      : 'Nhập số tuổi từ 0 đến 17, cách nhau bằng dấu phẩy (VD: 0,4).';
+  }
+
+  function syncChildAgesVisibility() {
+    const hasChildren = state.children > 0;
+    childAgesField.hidden = !hasChildren;
+    updateChildAgesHint();
+  }
+
+  childAgesInput.addEventListener('input', () => {
+    const raw = childAgesInput.value.trim();
+    state.childAgesText = raw ? normalizeChildAgesText(raw) : '';
+    updateChildAgesHint();
+    resetSubmissionKey();
+  });
+  childAgesInput.addEventListener('blur', () => {
+    const raw = childAgesInput.value.trim();
+    const norm = raw ? normalizeChildAgesText(raw) : '';
+    state.childAgesText = norm;
+    childAgesInput.value = norm;
+    updateChildAgesHint();
+  });
+  childAgesField.append(childAgesLabel, childAgesInput, childAgesHint);
+  syncChildAgesVisibility();
+
+  // Hotel Multi-Room-Line Section (#1)
+  const hotelRoomsSection = doc.createElement('div');
+  hotelRoomsSection.className = 'ops-field';
+  hotelRoomsSection.setAttribute('data-quick-room-lines', 'true');
+
+  const hotelRoomsHead = doc.createElement('div');
+  hotelRoomsHead.className = 'ops-room-label-row';
+  const hotelRoomsLabelWrap = doc.createElement('div');
+  hotelRoomsLabelWrap.style.display = 'inline-flex';
+  hotelRoomsLabelWrap.style.alignItems = 'center';
+  hotelRoomsLabelWrap.style.gap = '8px';
+  const hotelRoomsLabel = doc.createElement('label');
+  hotelRoomsLabel.className = 'ops-label';
+  hotelRoomsLabel.textContent = 'Hạng phòng';
+  const hotelRoomsStatus = doc.createElement('span');
+  hotelRoomsStatus.className = 'ops-help';
+  hotelRoomsStatus.style.fontWeight = '600';
+  hotelRoomsLabelWrap.append(hotelRoomsLabel, hotelRoomsStatus);
+
+  const addRoomLineBtn = doc.createElement('button');
+  addRoomLineBtn.type = 'button';
+  addRoomLineBtn.className = 'ops-room-mode-btn';
+  addRoomLineBtn.setAttribute('data-quick-action', 'add-room-line');
+  addRoomLineBtn.textContent = '+ Thêm hạng phòng';
+  addRoomLineBtn.addEventListener('click', () => {
+    const defaultManual = state.roomOptions.length === 0 && Boolean(state.supplierCode || state.supplierName.trim());
+    state.roomLines.push(makeRoomLine({ isManualRoom: defaultManual }));
+    state.roomsCount = sumHotelRooms(state.roomLines, 1);
+    if (roomsCountInputRef) roomsCountInputRef.value = String(state.roomsCount);
+    qtyTextSpan.textContent = formatQtySummary(state);
+    renderHotelRoomLines();
+    resetSubmissionKey();
+  });
+
+  hotelRoomsHead.append(hotelRoomsLabelWrap, addRoomLineBtn);
+
+  const hotelRoomsList = doc.createElement('div');
+  hotelRoomsList.style.display = 'flex';
+  hotelRoomsList.style.flexDirection = 'column';
+  hotelRoomsList.style.gap = '10px';
+  hotelRoomsSection.append(hotelRoomsHead, hotelRoomsList);
+
+  function renderHotelRoomLines() {
+    hotelRoomsList.innerHTML = '';
+    if (state.orderType !== 'BOOKING') {
+      hotelRoomsSection.hidden = true;
+      return;
+    }
+    hotelRoomsSection.hidden = false;
+
+    const options = Array.isArray(state.roomOptions) ? state.roomOptions : [];
+    const hasHotelInput = Boolean(state.supplierCode || state.supplierName.trim());
+    if (state.roomOptionsLoading) {
+      hotelRoomsStatus.textContent = 'Đang nạp hạng phòng từ bảng giá...';
+      hotelRoomsStatus.style.color = '#6B7280';
+    } else if (options.length > 0) {
+      hotelRoomsStatus.textContent = `${options.length} hạng phòng từ bảng giá`;
+      hotelRoomsStatus.style.color = '#047857';
+    } else if (hasHotelInput) {
+      hotelRoomsStatus.textContent = 'Chưa có hạng phòng trong bảng giá — nhập tay';
+      hotelRoomsStatus.style.color = '#B45309';
+    } else {
+      hotelRoomsStatus.textContent = '';
+    }
+
+    if (!state.roomLines.length) {
+      state.roomLines.push(makeRoomLine({}));
+    }
+
+    state.roomLines.forEach((line, idx) => {
+      const box = doc.createElement('div');
+      box.className = 'ops-inline-panel';
+      box.setAttribute('data-quick-room-line', String(idx));
+      box.style.padding = '10px 12px';
+      box.style.gap = '8px';
+
+      const topRow = doc.createElement('div');
+      topRow.style.display = 'flex';
+      topRow.style.alignItems = 'center';
+      topRow.style.justifyContent = 'space-between';
+      topRow.style.gap = '8px';
+
+      const leftMeta = doc.createElement('div');
+      leftMeta.style.display = 'inline-flex';
+      leftMeta.style.alignItems = 'center';
+      leftMeta.style.gap = '6px';
+
+      const lineTitle = doc.createElement('span');
+      lineTitle.style.fontSize = '12px';
+      lineTitle.style.fontWeight = '700';
+      lineTitle.style.color = '#374151';
+      lineTitle.textContent = state.roomLines.length > 1 ? `Dòng phòng #${idx + 1}` : 'Chi tiết hạng phòng';
+      leftMeta.appendChild(lineTitle);
+
+      const useManualUi = line.isManualRoom || options.length === 0;
+      if (useManualUi && (line.isManualRoom || (hasHotelInput && options.length === 0))) {
+        const manualBadge = doc.createElement('span');
+        manualBadge.className = 'ops-manual-badge';
+        manualBadge.setAttribute('data-manual-room-badge', 'true');
+        manualBadge.textContent = 'Nhập tay';
+        leftMeta.appendChild(manualBadge);
+      }
+
+      const rightMeta = doc.createElement('div');
+      rightMeta.style.display = 'inline-flex';
+      rightMeta.style.alignItems = 'center';
+      rightMeta.style.gap = '6px';
+
+      if (options.length > 0 && line.isManualRoom) {
+        const backCatalogBtn = doc.createElement('button');
+        backCatalogBtn.type = 'button';
+        backCatalogBtn.className = 'ops-room-mode-btn';
+        backCatalogBtn.textContent = 'Chọn theo KS';
+        backCatalogBtn.addEventListener('click', () => {
+          line.isManualRoom = false;
+          line.manualRoomReason = '';
+          const curFold = line.roomName.trim().toLowerCase();
+          if (!options.some((o) => o.trim().toLowerCase() === curFold)) {
+            line.roomName = '';
+          }
+          state.roomName = state.roomLines[0]?.roomName || '';
+          renderHotelRoomLines();
+          resetSubmissionKey();
+        });
+        rightMeta.appendChild(backCatalogBtn);
+      }
+
+      if (state.roomLines.length > 1) {
+        const delBtn = doc.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'ops-back-link';
+        delBtn.style.color = '#B91C1C';
+        delBtn.textContent = 'Xóa dòng';
+        delBtn.addEventListener('click', () => {
+          state.roomLines.splice(idx, 1);
+          state.roomName = state.roomLines[0]?.roomName || '';
+          state.roomsCount = sumHotelRooms(state.roomLines, 1);
+          if (roomsCountInputRef) roomsCountInputRef.value = String(state.roomsCount);
+          qtyTextSpan.textContent = formatQtySummary(state);
+          renderHotelRoomLines();
+          resetSubmissionKey();
+        });
+        rightMeta.appendChild(delBtn);
+      }
+
+      topRow.append(leftMeta, rightMeta);
+      box.appendChild(topRow);
+
+      // Room selector OR manual room + reason
+      if (options.length > 0 && !line.isManualRoom) {
+        const roomSelect = doc.createElement('select');
+        roomSelect.className = 'ops-select';
+        roomSelect.setAttribute('data-field', 'roomTypeSelect');
+        roomSelect.setAttribute('aria-label', 'Chọn hạng phòng theo khách sạn');
+
+        const emptyOpt = doc.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = '-- Chọn hạng phòng của khách sạn --';
+        roomSelect.appendChild(emptyOpt);
+
+        const curFold = line.roomName.trim().toLowerCase();
+        let matchedVal = '';
+        for (const optName of options) {
+          const o = doc.createElement('option');
+          o.value = optName;
+          o.textContent = optName;
+          if (curFold && optName.trim().toLowerCase() === curFold) {
+            o.selected = true;
+            matchedVal = optName;
+          }
+          roomSelect.appendChild(o);
+        }
+
+        const manualOpt = doc.createElement('option');
+        manualOpt.value = MANUAL_ROOM_OPTION_VAL;
+        manualOpt.textContent = 'Nhập tay hạng phòng khác...';
+        roomSelect.appendChild(manualOpt);
+
+        roomSelect.value = matchedVal;
+        roomSelect.addEventListener('change', () => {
+          const val = roomSelect.value;
+          if (val === MANUAL_ROOM_OPTION_VAL) {
+            line.isManualRoom = true;
+            line.roomName = '';
+            state.roomName = state.roomLines[0]?.roomName || '';
+            renderHotelRoomLines();
+          } else {
+            line.isManualRoom = false;
+            line.manualRoomReason = '';
+            line.roomName = val;
+            state.roomName = state.roomLines[0]?.roomName || '';
+          }
+          resetSubmissionKey();
+        });
+        box.appendChild(roomSelect);
+      } else {
+        const roomInput = doc.createElement('input');
+        roomInput.type = 'text';
+        roomInput.className = 'ops-input';
+        roomInput.setAttribute('data-field', 'roomName');
+        roomInput.placeholder = 'VD: Deluxe Ocean View';
+        roomInput.value = line.roomName;
+        roomInput.addEventListener('input', () => {
+          line.roomName = roomInput.value;
+          state.roomName = state.roomLines[0]?.roomName || '';
+          resetSubmissionKey();
+        });
+        box.appendChild(roomInput);
+
+        if (line.isManualRoom || (hasHotelInput && options.length === 0)) {
+          const reasonInput = doc.createElement('input');
+          reasonInput.type = 'text';
+          reasonInput.className = 'ops-input';
+          reasonInput.setAttribute('data-field', 'manualRoomReason');
+          reasonInput.placeholder = 'Lý do nhập tay hạng phòng (VD: Hạng mới chưa có trên bảng giá)';
+          reasonInput.value = line.manualRoomReason || '';
+          reasonInput.addEventListener('input', () => {
+            line.manualRoomReason = reasonInput.value;
+            resetSubmissionKey();
+          });
+          box.appendChild(reasonInput);
+        }
+      }
+
+      // Controls grid: So phong | Loai giuong (Chua chon / Twin / Double) | Giuong phu (Khong them / Co + qty)
+      const ctrlGrid = doc.createElement('div');
+      ctrlGrid.className = 'ops-grid-3';
+
+      // So phong
+      const qtyCol = doc.createElement('div');
+      qtyCol.className = 'ops-field';
+      const qtyColLbl = doc.createElement('label');
+      qtyColLbl.className = 'ops-label';
+      qtyColLbl.textContent = 'Số phòng';
+      const qtyColInp = doc.createElement('input');
+      qtyColInp.type = 'number';
+      qtyColInp.min = '1';
+      qtyColInp.max = '99';
+      qtyColInp.className = 'ops-input';
+      qtyColInp.setAttribute('data-field', 'roomQty');
+      qtyColInp.value = String(line.qty);
+      qtyColInp.addEventListener('input', () => {
+        line.qty = Math.max(1, Math.floor(Number(qtyColInp.value) || 1));
+        state.roomsCount = sumHotelRooms(state.roomLines, 1);
+        if (roomsCountInputRef) roomsCountInputRef.value = String(state.roomsCount);
+        qtyTextSpan.textContent = formatQtySummary(state);
+        resetSubmissionKey();
+      });
+      qtyCol.append(qtyColLbl, qtyColInp);
+
+      // Loai giuong
+      const bedCol = doc.createElement('div');
+      bedCol.className = 'ops-field';
+      const bedLbl = doc.createElement('label');
+      bedLbl.className = 'ops-label';
+      bedLbl.textContent = 'Loại giường';
+      const bedSel = doc.createElement('select');
+      bedSel.className = 'ops-select';
+      bedSel.setAttribute('data-field', 'bedType');
+      for (const optDef of BED_TYPE_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = optDef.value;
+        o.textContent = optDef.label;
+        bedSel.appendChild(o);
+      }
+      bedSel.value = line.bedType || '';
+      bedSel.addEventListener('change', () => {
+        line.bedType = bedSel.value;
+        resetSubmissionKey();
+      });
+      bedCol.append(bedLbl, bedSel);
+
+      // Giuong phu
+      const ebCol = doc.createElement('div');
+      ebCol.className = 'ops-field';
+      const ebLbl = doc.createElement('label');
+      ebLbl.className = 'ops-label';
+      ebLbl.textContent = 'Giường phụ';
+      const ebSel = doc.createElement('select');
+      ebSel.className = 'ops-select';
+      ebSel.setAttribute('data-field', 'hasExtraBed');
+      ebSel.innerHTML = '<option value="no">Không thêm</option><option value="yes">Có</option>';
+      ebSel.value = line.hasExtraBed ? 'yes' : 'no';
+      ebCol.append(ebLbl, ebSel);
+
+      ctrlGrid.append(qtyCol, bedCol, ebCol);
+      box.appendChild(ctrlGrid);
+
+      // Extra bed qty (ONLY shown when hasExtraBed === true)
+      const ebQtyWrap = doc.createElement('div');
+      ebQtyWrap.className = 'ops-field';
+      ebQtyWrap.style.maxWidth = '180px';
+      ebQtyWrap.hidden = !line.hasExtraBed;
+      const ebQtyLbl = doc.createElement('label');
+      ebQtyLbl.className = 'ops-label';
+      ebQtyLbl.textContent = 'Số lượng giường phụ';
+      const ebQtyInp = doc.createElement('input');
+      ebQtyInp.type = 'number';
+      ebQtyInp.min = '1';
+      ebQtyInp.max = '20';
+      ebQtyInp.className = 'ops-input';
+      ebQtyInp.setAttribute('data-field', 'extraBedQty');
+      ebQtyInp.value = String(line.extraBedQty || 1);
+      ebQtyInp.addEventListener('input', () => {
+        line.extraBedQty = Math.max(1, Math.min(20, Math.floor(Number(ebQtyInp.value) || 1)));
+        resetSubmissionKey();
+      });
+      ebQtyWrap.append(ebQtyLbl, ebQtyInp);
+      box.appendChild(ebQtyWrap);
+
+      ebSel.addEventListener('change', () => {
+        const yes = ebSel.value === 'yes';
+        line.hasExtraBed = yes;
+        line.extraBedQty = yes ? Math.max(1, Number(ebQtyInp.value) || 1) : 0;
+        ebQtyInp.value = String(line.extraBedQty || 1);
+        ebQtyWrap.hidden = !yes;
+        resetSubmissionKey();
+      });
+
+      hotelRoomsList.appendChild(box);
+    });
+  }
+
+  async function loadHotelRoomTypes(supplierObj, { clearStale = false } = {}) {
+    if (state.orderType !== 'BOOKING') {
+      state.roomOptions = [];
+      state.roomOptionsLoading = false;
+      renderHotelRoomLines();
+      return;
+    }
+
+    const supForLookup = supplierObj && typeof supplierObj === 'object'
+      ? supplierObj
+      : {
+        supplierCode: state.supplierCode,
+        facilityId: state.supplierFacilityId,
+        supplierName: state.supplierName,
+        name: state.supplierName
+      };
+
+    const hasTarget = Boolean(supForLookup.supplierCode || supForLookup.facilityId || supForLookup.hotelId || String(supForLookup.supplierName || supForLookup.name || '').trim());
+    if (!hasTarget) {
+      state.roomOptions = [];
+      state.roomOptionsLoading = false;
+      renderHotelRoomLines();
+      return;
+    }
+
+    const mySeq = ++roomLoadSeq;
+    // Fast synchronous pass first so tests & cached catalog respond immediately
+    const syncResolved = resolveHotelRoomTypeOptions(supForLookup, getCatalogHotels());
+    const syncOpts = Array.isArray(syncResolved?.options) ? syncResolved.options : [];
+    state.roomOptions = syncOpts;
+
+    const applyResolvedOptions = (options) => {
+      state.roomOptions = options;
+      if (clearStale) {
+        for (const ln of state.roomLines) {
+          if (ln.roomName) {
+            const fold = ln.roomName.trim().toLowerCase();
+            if (!options.some((opt) => opt.trim().toLowerCase() === fold)) {
+              ln.roomName = '';
+            }
+          }
+          if (options.length > 0 && !ln.manualRoomReason) {
+            ln.isManualRoom = false;
+          }
+        }
+        state.roomName = state.roomLines[0]?.roomName || '';
+      } else if (options.length > 0) {
+        for (const ln of state.roomLines) {
+          if (!ln.roomName && !ln.manualRoomReason) {
+            ln.isManualRoom = false;
+          }
+        }
+      }
+      renderHotelRoomLines();
+    };
+
+    if (typeof ctx.getHotelRoomTypes === 'function') {
+      if (syncOpts.length > 0) {
+        applyResolvedOptions(syncOpts);
+      } else {
+        state.roomOptionsLoading = true;
+        renderHotelRoomLines();
+      }
+      try {
+        const asyncRes = await ctx.getHotelRoomTypes(supForLookup);
+        if (destroyed || mySeq !== roomLoadSeq) return;
+        state.roomOptionsLoading = false;
+        const asyncOpts = Array.isArray(asyncRes?.options) ? asyncRes.options : syncOpts;
+        applyResolvedOptions(asyncOpts);
+      } catch (_) {
+        if (destroyed || mySeq !== roomLoadSeq) return;
+        state.roomOptionsLoading = false;
+        applyResolvedOptions(syncOpts);
+      }
+      return;
+    }
+
+    state.roomOptionsLoading = false;
+    applyResolvedOptions(syncOpts);
+  }
+
+  roomQtyRow.append(nonHotelDescField, qtyField);
+
+  // 5. Email nha cung cap + CC phia NCC + "Dung email lan truoc"
   const emailField = doc.createElement('div');
   emailField.className = 'ops-field';
   const emailLabelRow = doc.createElement('div');
@@ -803,7 +1169,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   supplierCcInput.className = 'ops-input';
   supplierCcInput.setAttribute('data-field', 'supplierCc');
   supplierCcInput.style.marginTop = '6px';
-  supplierCcInput.placeholder = 'CC phía NCC (tùy chọn, ngăn cách dấu ;) — luôn giữ CC bắt buộc công ty';
+  supplierCcInput.placeholder = 'CC phía NCC (tùy chọn, nhiều email cách nhau dấu ;) — luôn giữ CC bắt buộc công ty';
   supplierCcInput.value = state.supplierCcText;
   supplierCcInput.addEventListener('input', () => {
     state.supplierCcText = supplierCcInput.value;
@@ -814,7 +1180,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   emailHint.className = 'ops-help';
   emailHint.hidden = true;
 
-  // Pilot simulation strip (Issue #1: Mô phỏng gửi thành công / lỗi trên Pilot — 0 gửi Gmail thật)
+  // Pilot simulation strip
   const isPilotEnv = String(ctx?.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase() !== 'live';
   const quickPilotSimRow = doc.createElement('div');
   quickPilotSimRow.setAttribute('data-quick-pilot-sim', 'true');
@@ -839,9 +1205,21 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   quickPilotSimRow.append(quickSimOkBtn, quickSimErrBtn);
   emailField.append(emailLabelRow, emailInput, supplierCcInput, emailHint, quickPilotSimRow);
 
+  const actor = ctx?.bootstrap?.actor || ctx?.actor || {};
+  const isPersonaReadOnly = Boolean(
+    actor.isPilotPersonaReadOnly === true
+    || actor.isPersonaReadOnly === true
+    || actor.pilotPersonaActive === 'accountant'
+    || actor.pilotPersonaActive === 'founder'
+  );
+
   function syncQuickEmailActionsVisibility() {
     useLastRecipientBtn.hidden = !state.supplierCode;
     quickPilotSimRow.hidden = !(isPilotEnv && state.supplierCode);
+    if (isPersonaReadOnly) {
+      quickSimOkBtn.disabled = true;
+      quickSimErrBtn.disabled = true;
+    }
   }
 
   useLastRecipientBtn.addEventListener('click', async () => {
@@ -875,6 +1253,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   });
 
   async function runQuickPilotSim(outcome) {
+    if (isPersonaReadOnly) return;
     if (!state.supplierCode || typeof ctx?.client?.simulatePilotEmailSend !== 'function') return;
     const to = emailInput.value.trim().toLowerCase();
     if (outcome === 'success' && (!to || !to.includes('@'))) {
@@ -901,7 +1280,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         ctx.onToast(err?.message || 'Không thể chạy mô phỏng Pilot.', 'error');
       }
     } finally {
-      if (!destroyed) {
+      if (!destroyed && !isPersonaReadOnly) {
         quickSimOkBtn.disabled = false;
         quickSimErrBtn.disabled = false;
       }
@@ -914,7 +1293,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   function updateEmailHint() {
     syncQuickEmailActionsVisibility();
     if (state.verifiedSupplierEmail && state.bookingEmail.toLowerCase() === state.verifiedSupplierEmail.toLowerCase()) {
-      emailStatusTag.textContent = 'Đã xác minh';
+      const ccNote = state.verifiedSupplierCc.length ? ` (+${state.verifiedSupplierCc.length} CC)` : '';
+      emailStatusTag.textContent = `Đã xác minh${ccNote}`;
       emailStatusTag.style.color = '#047857';
       emailHint.hidden = true;
     } else if (state.bookingEmail) {
@@ -929,6 +1309,94 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     }
   }
   updateEmailHint();
+
+  // Mount shared OpsSupplierPicker (#26)
+  function isServiceDirtyForSwitch() {
+    const hasRoomFilled = state.roomLines.length > 1
+      || state.roomLines.some((ln) => Boolean(ln.roomName.trim() || ln.bedType || ln.hasExtraBed));
+    const hasEmailFilled = Boolean(emailInput.value.trim() || supplierCcInput.value.trim());
+    return hasRoomFilled || hasEmailFilled;
+  }
+
+  function clearRoomsAndEmailsOnSupplierChange() {
+    state.roomLines = [makeRoomLine({})];
+    state.roomName = '';
+    state.roomsCount = 1;
+    if (roomsCountInputRef) roomsCountInputRef.value = '1';
+    qtyTextSpan.textContent = formatQtySummary(state);
+    state.verifiedSupplierEmail = '';
+    state.verifiedSupplierCc = [];
+    state.bookingEmail = '';
+    state.supplierCcText = '';
+    emailInput.value = '';
+    supplierCcInput.value = '';
+  }
+
+  supPicker = mountOpsSupplierPicker(supPickerHost, {
+    doc,
+    getSuppliers: () => suppliersCache,
+    serviceType: state.orderType === 'BOOKING' ? 'hotel' : '',
+    initialValue: state.supplierName,
+    initialSupplier: state.selectedSupplier,
+    placeholder: 'Tìm tên KS/NCC, địa phương hoặc mã (VD: Sheraton, marriot, KS0012)...',
+    confirmSwitchWhenDirty: isServiceDirtyForSwitch,
+    onSelectSupplier: (sup, emailInfo) => {
+      clearRoomsAndEmailsOnSupplierChange();
+      state.selectedSupplier = sup;
+      state.supplierCode = String(sup.supplierCode || sup.code || '');
+      state.supplierFacilityId = String(sup.facilityId || sup.hotelId || '');
+      state.supplierName = String(sup.name || sup.supplierName || '');
+      state.tempSupplierName = '';
+      state.isTemporarySupplier = false;
+
+      const resolvedEmail = emailInfo || extractVerifiedSupplierEmails(sup);
+      if (resolvedEmail.verified) {
+        state.verifiedSupplierEmail = resolvedEmail.to;
+        state.bookingEmail = resolvedEmail.to;
+        state.verifiedSupplierCc = parseQuickSupplierCc(resolvedEmail.ccList.join(';'), resolvedEmail.to);
+        state.supplierCcText = state.verifiedSupplierCc.join('; ');
+      }
+      emailInput.value = state.bookingEmail;
+      supplierCcInput.value = state.supplierCcText;
+      updateEmailHint();
+      loadHotelRoomTypes(sup, { clearStale: true });
+      resetSubmissionKey();
+    },
+    onSelectTemporary: (tempName) => {
+      clearRoomsAndEmailsOnSupplierChange();
+      state.selectedSupplier = null;
+      state.supplierCode = '';
+      state.supplierFacilityId = '';
+      state.supplierName = tempName;
+      state.tempSupplierName = tempName;
+      state.isTemporarySupplier = true;
+      state.roomOptions = [];
+      state.roomLines = [makeRoomLine({ isManualRoom: true })];
+      updateEmailHint();
+      renderHotelRoomLines();
+      resetSubmissionKey();
+    },
+    onClear: () => {
+      const prevHadSup = Boolean(state.selectedSupplier || state.supplierCode || state.isTemporarySupplier);
+      state.selectedSupplier = null;
+      state.supplierCode = '';
+      state.supplierFacilityId = '';
+      state.tempSupplierName = '';
+      state.isTemporarySupplier = false;
+      state.supplierName = supPicker ? supPicker.input.value.trim() : '';
+      if (prevHadSup) {
+        clearRoomsAndEmailsOnSupplierChange();
+      }
+      state.roomOptions = [];
+      updateEmailHint();
+      renderHotelRoomLines();
+      resetSubmissionKey();
+    }
+  });
+  supPicker.input.setAttribute('data-field', 'supplierName');
+  supPicker.input.addEventListener('focus', () => {
+    ensureSuppliersLoaded();
+  });
 
   // 6. Ghi chu gui nha cung cap (khong bat buoc) — pink tinted box
   const noteField = doc.createElement('div');
@@ -1107,8 +1575,10 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     retailTypeField,
     tourGroupRow,
     supDateRow,
+    hotelRoomsSection,
     roomQtyRow,
     qtyPopover,
+    childAgesField,
     emailField,
     noteField,
     extraToggle,
@@ -1142,23 +1612,30 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     }
     retailTypeField.hidden = state.orderType !== 'RETAIL_SERVICE';
     tourGroupRow.hidden = state.orderType !== 'TOUR_GROUP';
-    if (state.orderType === 'BOOKING') {
+    const isBooking = state.orderType === 'BOOKING';
+    hotelRoomsSection.hidden = !isBooking;
+    nonHotelDescField.hidden = isBooking;
+    roomQtyRow.className = isBooking ? 'ops-field' : 'ops-grid-2';
+
+    if (isBooking) {
       supLabel.textContent = 'Khách sạn / nhà cung cấp';
       dateLabel.textContent = 'Nhận phòng – Trả phòng';
-      roomLabel.textContent = 'Hạng phòng';
-      roomInput.placeholder = 'VD: Deluxe Ocean View';
+      qtyLabel.textContent = 'Số lượng phòng & khách';
     } else if (state.orderType === 'TOUR_GROUP') {
       supLabel.textContent = 'Nhà cung cấp chính / Landtour';
       dateLabel.textContent = 'Ngày đi – Ngày về';
-      roomLabel.textContent = 'Gói / Hạng dịch vụ';
-      roomInput.placeholder = 'VD: Tour 3N2Đ tiêu chuẩn 4 sao';
+      nonHotelDescLabel.textContent = 'Gói / Hạng dịch vụ';
+      nonHotelDescInput.placeholder = 'VD: Tour 3N2Đ tiêu chuẩn 4 sao';
+      qtyLabel.textContent = 'Số lượng';
     } else {
       supLabel.textContent = 'Nhà cung cấp dịch vụ';
       dateLabel.textContent = state.serviceType === 'flight' ? 'Ngày bay' : 'Ngày sử dụng';
-      roomLabel.textContent = 'Chi tiết dịch vụ / chặng';
-      roomInput.placeholder = state.serviceType === 'flight' ? 'VD: HAN – DAD · Khứ hồi' : 'VD: Xe 16 chỗ đón sân bay';
+      nonHotelDescLabel.textContent = 'Chi tiết dịch vụ / chặng';
+      nonHotelDescInput.placeholder = state.serviceType === 'flight' ? 'VD: HAN – DAD · Khứ hồi' : 'VD: Xe 16 chỗ đón sân bay';
+      qtyLabel.textContent = 'Số lượng';
     }
     qtyTextSpan.textContent = formatQtySummary(state);
+    renderHotelRoomLines();
   }
 
   function mountPicker() {
@@ -1285,9 +1762,9 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     doCustomerSearch(custInput.value.trim());
   });
 
-  // Supplier search & verified email auto-fill + Room-Type picker sync
   async function ensureSuppliersLoaded() {
     if (suppliersCache.length) return suppliersCache;
+    if (!ctx?.client || typeof ctx.client.listSuppliers !== 'function') return suppliersCache;
     try {
       const res = await ctx.client.listSuppliers({ limit: 500 });
       const list = Array.isArray(res?.suppliers) ? res.suppliers : (Array.isArray(res?.items) ? res.items : []);
@@ -1299,104 +1776,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     return suppliersCache;
   }
 
-  function renderSupplierDropdown(query) {
-    const q = String(query || '').trim().toLowerCase();
-    const filtered = suppliersCache.filter((s) => {
-      if (!q) return true;
-      const hay = `${s.supplierName || s.name || ''} ${s.supplierCode || ''} ${s.region || s.city || s.location || ''}`.toLowerCase();
-      return hay.includes(q);
-    }).slice(0, 25);
-
-    supDropdown.innerHTML = '';
-    if (!filtered.length) {
-      const empty = doc.createElement('div');
-      empty.className = 'ops-combo-item';
-      empty.innerHTML = '<span class="ops-combo-meta">Chưa thấy trong danh mục — giữ tên vừa nhập để tạo đơn trực tiếp.</span>';
-      supDropdown.appendChild(empty);
-      supDropdown.hidden = false;
-      return;
-    }
-
-    for (const s of filtered) {
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = 'ops-combo-item';
-      const t = doc.createElement('span');
-      t.className = 'ops-combo-title';
-      t.textContent = s.supplierName || s.name || s.supplierCode || '';
-      const m = doc.createElement('span');
-      m.className = 'ops-combo-meta';
-      const verified = isSupplierEmailVerified(s);
-      const emailTag = verified ? `Email đã xác minh: ${s.bookingEmail}` : 'Chưa có email xác minh (để trống cho Sales nhập tay)';
-      m.textContent = `${s.supplierCode || 'Chưa có mã'} · ${emailTag}`;
-      btn.append(t, m);
-      btn.addEventListener('click', () => {
-        const nextHotelKey = String(s.supplierCode || s.facilityId || s.name || '').trim().toLowerCase();
-        const hotelChanged = Boolean(lastHotelKey && nextHotelKey !== lastHotelKey);
-        lastHotelKey = nextHotelKey;
-
-        state.selectedSupplier = s;
-        state.supplierCode = String(s.supplierCode || '');
-        state.supplierFacilityId = String(s.facilityId || s.hotelId || '');
-        state.supplierName = String(s.supplierName || s.name || '');
-        state.manualRoomMode = false;
-        supInput.value = state.supplierName;
-
-        // Strictly auto-fill ONLY verified email & CC when supplierCode matches + 'Đã xác minh' + valid bookingEmail
-        if (isSupplierEmailVerified(s)) {
-          state.verifiedSupplierEmail = String(s.bookingEmail).trim().toLowerCase();
-          state.bookingEmail = state.verifiedSupplierEmail;
-          state.verifiedSupplierCc = parseQuickSupplierCc(
-            Array.isArray(s.bookingCcEmails) ? s.bookingCcEmails.join(';') : '',
-            state.verifiedSupplierEmail
-          );
-          state.supplierCcText = state.verifiedSupplierCc.join('; ');
-        } else {
-          state.verifiedSupplierEmail = '';
-          state.bookingEmail = '';
-          state.verifiedSupplierCc = [];
-          state.supplierCcText = '';
-        }
-        emailInput.value = state.bookingEmail;
-        supplierCcInput.value = state.supplierCcText;
-        updateEmailHint();
-        refreshRoomTypePicker(s, { clearStale: true || hotelChanged });
-        supDropdown.hidden = true;
-        resetSubmissionKey();
-      });
-      supDropdown.appendChild(btn);
-    }
-    supDropdown.hidden = false;
-  }
-
-  supInput.addEventListener('focus', async () => {
-    await ensureSuppliersLoaded();
-    if (!destroyed) renderSupplierDropdown(supInput.value);
-  });
-
-  supInput.addEventListener('input', async () => {
-    const typed = supInput.value.trim();
-    const typedKey = typed.toLowerCase();
-    const hotelChanged = typedKey !== lastHotelKey;
-    lastHotelKey = typedKey;
-
-    state.supplierName = typed;
-    state.supplierCode = '';
-    state.supplierFacilityId = '';
-    state.selectedSupplier = null;
-    state.verifiedSupplierEmail = '';
-    state.verifiedSupplierCc = [];
-    state.manualRoomMode = false;
-    updateEmailHint();
-    refreshRoomTypePicker({ supplierName: typed }, { clearStale: hotelChanged });
-    resetSubmissionKey();
-    await ensureSuppliersLoaded();
-    if (!destroyed) renderSupplierDropdown(supInput.value);
-  });
-
   const onOutsideClick = (ev) => {
     if (!custField.contains(ev.target)) custDropdown.hidden = true;
-    if (!supField.contains(ev.target)) supDropdown.hidden = true;
   };
   doc.addEventListener('click', onOutsideClick);
 
@@ -1405,7 +1786,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     showError('');
 
     const guestRepName = guestNameInput.value.trim();
-    const supplierName = supInput.value.trim();
+    const pickerState = supPicker ? supPicker.getState() : { rawText: state.supplierName };
+    const supplierName = (pickerState.supplier?.name || pickerState.supplier?.supplierName || pickerState.rawText || state.supplierName || '').trim();
     if (!guestRepName) {
       showError('Vui lòng nhập Tên khách đại diện lưu trú.');
       guestNameInput.focus();
@@ -1418,7 +1800,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     }
     if (!supplierName) {
       showError('Vui lòng chọn hoặc nhập Khách sạn / nhà cung cấp.');
-      supInput.focus();
+      if (supPicker) supPicker.input.focus();
       return;
     }
     if (!state.checkIn) {
@@ -1457,6 +1839,41 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       ? [state.guestNote, `Người thanh toán: ${cleanPayer}`].filter(Boolean).join(' · ')
       : state.guestNote;
 
+    const normalizedChildAges = state.children > 0
+      ? normalizeChildAgesText(childAgesInput.value)
+      : '';
+
+    const normalizedHotelRoomLines = state.serviceType === 'hotel'
+      ? state.roomLines.map((ln) => {
+        const hasEb = Boolean(ln.hasExtraBed && Number(ln.extraBedQty || 0) > 0);
+        const isManual = Boolean(ln.isManualRoom || state.roomOptions.length === 0);
+        return {
+          roomName: String(ln.roomName || '').trim() || 'Hạng phòng tiêu chuẩn',
+          qty: Math.max(1, Math.floor(Number(ln.qty) || 1)),
+          nights,
+          bedType: ['twin', 'double'].includes(String(ln.bedType || '').toLowerCase()) ? String(ln.bedType).toLowerCase() : '',
+          hasExtraBed: hasEb,
+          extraBedQty: hasEb ? Math.max(1, Math.min(20, Math.floor(Number(ln.extraBedQty) || 1))) : 0,
+          isManualRoom: isManual,
+          manualRoomReason: isManual ? String(ln.manualRoomReason || '').trim() : '',
+          unitNet: null,
+          netStatus: 'missing'
+        };
+      })
+      : [];
+
+    const totalRoomsCount = state.serviceType === 'hotel'
+      ? sumHotelRooms(normalizedHotelRoomLines, state.roomsCount)
+      : Math.max(1, Number(state.roomsCount) || 1);
+
+    const roomSummaryText = state.serviceType === 'hotel'
+      ? (normalizedHotelRoomLines.map((r) => r.roomName).filter(Boolean).join(', ') || 'Tiêu chuẩn')
+      : (nonHotelDescInput.value.trim() || supplierName);
+
+    const tempSupplierName = !state.supplierCode
+      ? (state.tempSupplierName || supplierName)
+      : '';
+
     const payload = {
       idempotencyKey: activeIdempotencyKey,
       orderType: state.orderType,
@@ -1476,32 +1893,28 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       item: {
         serviceType: state.serviceType,
         supplierCode: state.supplierCode,
+        facilityId: state.supplierFacilityId || '',
         supplierName,
+        tempSupplierName,
+        supplierPendingMapping: Boolean(!state.supplierCode && tempSupplierName),
         title: supplierName,
         checkIn: state.checkIn,
         checkOut: state.checkOut || state.checkIn,
         nights,
         adults: state.adults,
         children: state.children,
+        childAgesText: normalizedChildAges,
         infants: state.infants,
-        roomsCount: state.roomsCount,
-        roomSummary: state.roomName || (state.serviceType === 'hotel' ? 'Tiêu chuẩn' : supplierName),
-        roomManualEntry: state.serviceType === 'hotel' && (state.manualRoomMode || state.roomOptions.length === 0),
+        roomsCount: totalRoomsCount,
+        roomSummary: roomSummaryText,
+        roomManualEntry: state.serviceType === 'hotel' && normalizedHotelRoomLines.some((r) => r.isManualRoom),
         routeLabel: state.orderType === 'TOUR_GROUP' ? state.routeLabel : '',
         verifiedSupplierEmail: state.verifiedSupplierEmail,
         bookingEmailOverride,
         bookingCcOverride: supplierCc,
         supplierCc,
         supplierNote: state.supplierNote.trim(),
-        roomLines: state.serviceType === 'hotel'
-          ? [{
-            roomName: state.roomName.trim() || 'Hạng phòng tiêu chuẩn',
-            qty: state.roomsCount,
-            nights,
-            unitNet: null,
-            netStatus: 'missing'
-          }]
-          : [],
+        roomLines: normalizedHotelRoomLines,
         surcharges: []
       }
     };
@@ -1542,20 +1955,14 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     } finally {
       if (!destroyed) {
         state.submitting = false;
-        saveOnlyBtn.disabled = false;
-        saveAndEmailBtn.disabled = false;
+        saveOnlyBtn.disabled = isPersonaReadOnly;
+        saveAndEmailBtn.disabled = isPersonaReadOnly;
         saveOnlyBtn.textContent = prevSaveText;
         saveAndEmailBtn.textContent = prevEmailText;
       }
     }
   }
 
-  const actor = ctx?.bootstrap?.actor || ctx?.actor || {};
-  const isPersonaReadOnly = Boolean(
-    actor.isPersonaReadOnly === true
-    || actor.pilotPersonaActive === 'accountant'
-    || actor.pilotPersonaActive === 'founder'
-  );
   if (isPersonaReadOnly) {
     saveOnlyBtn.disabled = true;
     saveAndEmailBtn.disabled = true;
@@ -1572,15 +1979,26 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   });
 
   syncTabUi();
-  refreshRoomTypePicker(state.selectedSupplier, { clearStale: false });
+  loadHotelRoomTypes(state.selectedSupplier, { clearStale: false });
   mountPicker();
   ensureSuppliersLoaded();
+  if (typeof ctx.ensureCatalogHotelsLoaded === 'function') {
+    Promise.resolve(ctx.ensureCatalogHotelsLoaded()).then(() => {
+      if (!destroyed && state.selectedSupplier && state.roomOptions.length === 0) {
+        loadHotelRoomTypes(state.selectedSupplier, { clearStale: false });
+      }
+    }).catch(() => null);
+  }
 
   return () => {
     destroyed = true;
     clearTimeout(customerSearchTimer);
     doc.removeEventListener('click', onOutsideClick);
     try { recVndCtrl.destroy(); } catch (_) {}
+    if (supPicker) {
+      try { supPicker.destroy(); } catch (_) {}
+      supPicker = null;
+    }
     if (drpInstance) {
       drpInstance.destroy();
       drpInstance = null;

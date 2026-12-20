@@ -1,10 +1,16 @@
 /**
- * Times Travel CTV v6.8.1 — Email Preview & Send View (Img 02)
- * - Displays OrderCode · Status, To, mandatory CC (founder@timestravel.vn, agm.timestravel@gmail.com, dieuhanh.timestravel@gmail.com)
- * - Editable Subject (+ Urgent toggle) & Editable Body ("Co the sua") with live #Note highlight
- * - Two buttons: "Quay lai" (does NOT send) & "Gui email" (sends immediately for THIS single itemId)
- * - Clear banner when gmailSendMode === 'preview_only' or account lacks authorized @timestravel.vn mailbox
+ * Times Travel CTV v6.8.7 — Email Preview & Send View (#1, #2, #26 + Pilot Persona Read-Only Lock)
+ * - Displays OrderCode · Status, verified To + multiple CC from Supplier Catalog (blank for manual entry when unverified)
+ * - Mandatory CC chips locked (founder@timestravel.vn, agm.timestravel@gmail.com, dieuhanh.timestravel@gmail.com)
+ * - "Dung email lan truoc" scoped per Sales & Supplier (getLastSenderRecipient); ALWAYS previews before sending
+ * - Editable Subject (+ Urgent toggle) & Editable Body ("Co the sua") reflecting:
+ *   - "- Ma noi bo: TIMESBK..." right after opening sentence
+ *   - Multiple room lines with bedType (Twin/Double) & extra bed
+ *   - "- Tuoi tre em: Duoi 1 tuoi, 4 tuoi" when children ages exist
+ *   - Live #Note highlight & quick verification strip
+ * - Locks Send & Pilot Simulation buttons when ctx.actor?.isPilotPersonaReadOnly === true
  */
+import { formatChildAgesForEmail } from '../../utils/OpsClient.js';
 
 const MANDATORY_CC = [
   'founder@timestravel.vn',
@@ -35,15 +41,72 @@ function parseExtraCc(raw, primaryTo = '') {
   const toNorm = String(primaryTo || '').trim().toLowerCase();
   const seen = new Set();
   const out = [];
-  for (const part of String(raw || '').split(/[;,\s]+/)) {
+  const parts = Array.isArray(raw)
+    ? raw.flatMap((x) => String(x || '').split(/[;,\s]+/))
+    : String(raw || '').split(/[;,\s]+/);
+  for (const part of parts) {
     const clean = part.trim().toLowerCase();
-    if (!clean || !clean.includes('@')) continue;
+    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) continue;
     if (toNorm && clean === toNorm) continue;
     if (MANDATORY_CC.includes(clean) || seen.has(clean)) continue;
     seen.add(clean);
     out.push(clean);
   }
   return out;
+}
+
+function extractBodyBulletValue(bodyText, prefixRe) {
+  const lines = String(bodyText || '').split(/\r?\n/);
+  for (const line of lines) {
+    const m = prefixRe.exec(line.trim());
+    if (m && m[1]) return m[1].trim();
+  }
+  return '';
+}
+
+function buildFallbackBodyIfMissing(preview, orderCode) {
+  const existing = String(preview?.bodyText || '');
+  if (existing.trim()) return existing;
+  const item = preview?.item || {};
+  const guestName = String(preview?.guestRepName || preview?.order?.guestRepName || 'KHÁCH ĐẠI DIỆN').trim();
+  const supplierName = String(item.supplierName || preview?.supplierName || 'KHÁCH SẠN').trim();
+  const roomLines = Array.isArray(item.roomLines) && item.roomLines.length
+    ? item.roomLines
+    : [{ roomName: item.roomSummary || 'Theo yêu cầu', qty: item.roomsCount || 1 }];
+  const roomDesc = roomLines.map((r) => {
+    const details = [`${Math.max(1, Number(r.qty) || 1)} phòng`];
+    const bt = String(r.bedType || '').toLowerCase();
+    if (bt === 'twin') details.push('giường Twin');
+    else if (bt === 'double') details.push('giường Double');
+    const eb = (r.hasExtraBed === true || Number(r.extraBedQty || 0) > 0)
+      ? Math.max(1, Math.floor(Number(r.extraBedQty) || 1))
+      : 0;
+    if (eb > 0) details.push(`+${eb} giường phụ`);
+    return `${r.roomName || r.label || 'Hạng phòng'} (${details.join(' · ')})`;
+  }).join('; ');
+  const totalRooms = roomLines.reduce((s, r) => s + Math.max(1, Number(r.qty) || 1), 0);
+  const nights = Math.max(1, Number(item.nights) || 1);
+  const adults = Math.max(0, Number(item.adults) || 0);
+  const children = Math.max(0, Number(item.children) || 0);
+  const infants = Math.max(0, Number(item.infants) || 0);
+  const totalPax = adults + children + infants;
+  const paxText = totalPax > 0
+    ? `${totalPax} (${[adults ? `${adults} NL` : '', children ? `${children} TE` : '', infants ? `${infants} EB` : ''].filter(Boolean).join(', ')})`
+    : 'Theo danh sách';
+  const childAgesFmt = children > 0 ? formatChildAgesForEmail(item.childAgesText ?? item.childAges ?? '') : '';
+  const lines = [
+    'Dear Team,',
+    '',
+    'Times Travel gửi booking như sau:',
+    `- Mã nội bộ: ${orderCode}`,
+    `- Tên khách sạn / dịch vụ: ${supplierName}`,
+    `- Tên khách: ${guestName}`,
+    `- Hạng phòng / dịch vụ: ${roomDesc}`,
+    `- Số lượng phòng: ${totalRooms} · Số đêm: ${nights} · Số lượng khách: ${paxText}`
+  ];
+  if (childAgesFmt) lines.push(`- Tuổi trẻ em: ${childAgesFmt}`);
+  lines.push('', 'Nhờ khách sạn kiểm tra và xác nhận sớm!', 'Trân trọng.');
+  return lines.join('\n');
 }
 
 export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
@@ -56,6 +119,14 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
   let urgent = params.urgent === true;
   let customNote = String(params.customNote || '');
   let destroyed = false;
+
+  const actor = ctx?.actor || ctx?.bootstrap?.actor || {};
+  const isPersonaReadOnly = Boolean(
+    actor.isPilotPersonaReadOnly === true
+    || actor.isPersonaReadOnly === true
+    || actor.pilotPersonaActive === 'accountant'
+    || actor.pilotPersonaActive === 'founder'
+  );
 
   const wrap = doc.createElement('div');
   wrap.className = 'ops-narrow-wrap';
@@ -106,10 +177,14 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const supplierCode = String(preview.supplierCode || params.supplierCode || '').trim().toUpperCase();
       const dataEnv = String(preview.dataEnv || ctx.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase();
       const isPilotEnv = dataEnv !== 'live';
+      const initialTo = String(preview.to || '').trim().toLowerCase();
       const serverCc = Array.isArray(preview.cc) ? preview.cc : MANDATORY_CC;
-      const initialSupplierCc = Array.isArray(preview.supplierCc)
-        ? preview.supplierCc
-        : serverCc.filter((e) => !MANDATORY_CC.includes(String(e).toLowerCase()));
+      const initialSupplierCc = parseExtraCc(
+        Array.isArray(preview.supplierCc)
+          ? preview.supplierCc
+          : serverCc.filter((e) => !MANDATORY_CC.includes(String(e).toLowerCase())),
+        initialTo
+      );
       let cachedLastRecipient = preview.lastSenderRecipient || null;
 
       wrap.innerHTML = '';
@@ -133,6 +208,13 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
 
       // Mode & authorization notices
       const alertsWrap = doc.createElement('div');
+      if (isPersonaReadOnly) {
+        const a = doc.createElement('div');
+        a.className = 'ops-alert ops-alert-amber';
+        a.setAttribute('data-persona-readonly-banner', 'true');
+        a.innerHTML = '<strong>Chế độ xem thử vai trò (chỉ đọc):</strong> Bạn chỉ được xem trước nội dung email; các nút <strong>Gửi email</strong> và <strong>Mô phỏng gửi</strong> đã được khóa an toàn.';
+        alertsWrap.appendChild(a);
+      }
       if (gmailSendMode === 'preview_only') {
         const a = doc.createElement('div');
         a.className = 'ops-alert ops-alert-amber';
@@ -196,7 +278,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const metaGroup = doc.createElement('div');
       metaGroup.className = 'ops-email-meta-group';
 
-      // Nguoi nhan + Nut "Dung email lan truoc" (Phuong an A — theo dung Sales + Ma NCC, giu CC cong ty)
+      // Nguoi nhan + Nut "Dung email lan truoc" (theo dung Sales + Ma NCC, giu CC cong ty, luon xem truoc)
       const toField = doc.createElement('div');
       toField.className = 'ops-field';
       const toHead = doc.createElement('div');
@@ -213,25 +295,28 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       useLastBtn.setAttribute('data-email-action', 'use-last-recipient');
       useLastBtn.textContent = 'Dùng email lần trước';
       useLastBtn.hidden = !canUseLastRecipient;
+      useLastBtn.disabled = isPersonaReadOnly;
       toHead.appendChild(useLastBtn);
 
       const toInput = doc.createElement('input');
       toInput.type = 'email';
       toInput.className = 'ops-input';
       toInput.setAttribute('data-email-field', 'to');
+      toInput.disabled = isPersonaReadOnly;
       toInput.placeholder = preview.supplierEmailVerified === false
         ? 'Cơ sở chưa có email xác minh — nhập tay email nhận booking'
         : 'Nhập email nhận booking của nhà cung cấp';
-      toInput.value = String(preview.to || '');
+      toInput.value = initialTo;
 
       const toHelp = doc.createElement('p');
       toHelp.className = 'ops-help';
       if (isThreadMode && messages.length > 0) {
         toHelp.textContent = 'Đang trả lời trong luồng cũ: hệ thống giữ nguyên người nhận của luồng thư trước đó.';
-      } else if (preview.supplierEmailVerified === true && preview.to) {
-        toHelp.textContent = 'Email mặc định đã xác minh theo Mã NCC từ danh mục công ty.';
+      } else if (preview.supplierEmailVerified === true && initialTo) {
+        const ccCountTxt = initialSupplierCc.length ? ` và ${initialSupplierCc.length} CC phía NCC` : '';
+        toHelp.textContent = `Ưu tiên email đã xác minh mới nhất từ Danh mục NCC (${initialTo}${ccCountTxt}).`;
       } else {
-        toHelp.textContent = 'Chưa có email xác minh theo Mã NCC — để trống cho Sales nhập tay hoặc bấm "Dùng email lần trước".';
+        toHelp.textContent = 'Chưa có email xác minh từ Danh mục NCC — để trống cho Sales nhập tay hoặc bấm "Dùng email lần trước".';
       }
       toField.append(toHead, toInput, toHelp);
 
@@ -244,6 +329,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       senderLabel.textContent = 'Gửi từ hộp thư công ty (@timestravel.vn)';
       const senderSelect = doc.createElement('select');
       senderSelect.className = 'ops-select';
+      senderSelect.disabled = isPersonaReadOnly;
       for (const mb of mailboxes) {
         const emailAddr = typeof mb === 'string' ? mb : (mb.companyEmail || mb.email || '');
         if (!emailAddr) continue;
@@ -255,12 +341,12 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       }
       senderField.append(senderLabel, senderSelect);
 
-      // CC (mandatory locked chips + optional extra CC)
+      // CC (mandatory locked chips + supplier CC chips + editable multi CC input)
       const ccField = doc.createElement('div');
       ccField.className = 'ops-field';
       const ccLabel = doc.createElement('div');
       ccLabel.className = 'ops-meta-label';
-      ccLabel.textContent = 'CC (cố định giữ Founder & Điều hành)';
+      ccLabel.textContent = 'CC (cố định giữ Founder & Điều hành + nhiều CC phía NCC)';
       const ccList = doc.createElement('div');
       ccList.className = 'ops-cc-list';
       for (const addr of MANDATORY_CC) {
@@ -269,17 +355,39 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         chip.textContent = addr;
         ccList.appendChild(chip);
       }
+      const supplierCcChipsWrap = doc.createElement('div');
+      supplierCcChipsWrap.className = 'ops-cc-list';
+      supplierCcChipsWrap.style.marginTop = '4px';
+
       const extraCcInput = doc.createElement('input');
       extraCcInput.type = 'text';
       extraCcInput.className = 'ops-input';
       extraCcInput.setAttribute('data-email-field', 'supplierCc');
       extraCcInput.style.marginTop = '6px';
+      extraCcInput.disabled = isPersonaReadOnly;
       extraCcInput.placeholder = 'CC phía nhà cung cấp (nhiều email cách nhau bằng dấu ;)';
       extraCcInput.value = initialSupplierCc.join('; ');
-      ccField.append(ccLabel, ccList, extraCcInput);
+
+      function syncSupplierCcChips() {
+        supplierCcChipsWrap.innerHTML = '';
+        const list = parseExtraCc(extraCcInput.value, toInput.value);
+        supplierCcChipsWrap.hidden = list.length === 0;
+        for (const addr of list) {
+          const chip = doc.createElement('span');
+          chip.className = 'ops-cc-chip';
+          chip.setAttribute('data-supplier-cc-chip', addr);
+          chip.textContent = addr;
+          supplierCcChipsWrap.appendChild(chip);
+        }
+      }
+      extraCcInput.addEventListener('input', syncSupplierCcChips);
+      toInput.addEventListener('input', syncSupplierCcChips);
+      syncSupplierCcChips();
+
+      ccField.append(ccLabel, ccList, supplierCcChipsWrap, extraCcInput);
 
       useLastBtn.addEventListener('click', async () => {
-        if (!supplierCode) return;
+        if (isPersonaReadOnly || !supplierCode) return;
         feedbackBox.hidden = true;
         useLastBtn.disabled = true;
         try {
@@ -297,15 +405,16 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           }
           toInput.value = rec.to;
           extraCcInput.value = Array.isArray(rec.supplierCc) ? rec.supplierCc.join('; ') : '';
+          syncSupplierCcChips();
           showFeedback(
             'blue',
-            `Đã điền email lần trước của bạn (${rec.to}${rec.supplierCc?.length ? ` · CC NCC: ${rec.supplierCc.join('; ')}` : ''}). CC nội bộ công ty vẫn được giữ nguyên và bạn có thể sửa lại trước khi gửi.`
+            `Đã điền email lần trước của bạn (${rec.to}${rec.supplierCc?.length ? ` · CC NCC: ${rec.supplierCc.join('; ')}` : ''}). CC nội bộ công ty vẫn được giữ nguyên và bạn có thể kiểm tra trước khi gửi.`
           );
           if (typeof ctx.onToast === 'function') ctx.onToast('Đã áp dụng email lần trước cho đơn này.', 'success');
         } catch (err) {
           if (!destroyed) showFeedback('red', err?.message || 'Không thể tải lịch sử email lần trước.');
         } finally {
-          if (!destroyed) useLastBtn.disabled = false;
+          if (!destroyed) useLastBtn.disabled = isPersonaReadOnly;
         }
       });
 
@@ -326,6 +435,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       urgentWrap.style.color = '#9F1239';
       const urgentChk = doc.createElement('input');
       urgentChk.type = 'checkbox';
+      urgentChk.disabled = isPersonaReadOnly;
       urgentChk.checked = urgent || /^\[?(GẤP|URGENT)\]?/i.test(String(preview.subject || ''));
       urgentWrap.append(urgentChk, doc.createTextNode('Gắn nhãn GẤP'));
       subjHead.append(subjLabel, urgentWrap);
@@ -333,9 +443,11 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const subjInput = doc.createElement('input');
       subjInput.type = 'text';
       subjInput.className = 'ops-input ops-subject-input';
+      subjInput.disabled = isPersonaReadOnly;
       subjInput.value = String(preview.subject || '');
 
       urgentChk.addEventListener('change', () => {
+        if (isPersonaReadOnly) return;
         urgent = urgentChk.checked;
         const cur = subjInput.value.replace(/^\[?(?:GẤP|URGENT)\]?\s*\|?\s*/i, '').trim();
         subjInput.value = urgent ? `[GẤP] ${cur}` : cur;
@@ -344,7 +456,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
 
       metaGroup.append(toField, senderField, ccField, subjField);
 
-      // Noi dung email ("Co the sua")
+      // Noi dung email ("Co the sua") + live structured check strip
       const bodyField = doc.createElement('div');
       bodyField.className = 'ops-field';
       const bodyHead = doc.createElement('div');
@@ -354,17 +466,56 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       bodyLabel.textContent = 'Nội dung email';
       const editableTag = doc.createElement('span');
       editableTag.className = 'ops-editable-tag';
-      editableTag.textContent = 'Có thể sửa';
+      editableTag.textContent = isPersonaReadOnly ? 'Chỉ đọc' : 'Có thể sửa';
       bodyHead.append(bodyLabel, editableTag);
+
+      const checkStrip = doc.createElement('div');
+      checkStrip.className = 'ops-cc-list';
+      checkStrip.setAttribute('data-email-check-strip', 'true');
+      checkStrip.style.marginBottom = '6px';
 
       const bodyEditor = doc.createElement('textarea');
       bodyEditor.className = 'ops-email-editor';
-      bodyEditor.value = String(preview.bodyText || '');
+      bodyEditor.setAttribute('data-email-field', 'bodyText');
+      bodyEditor.readOnly = isPersonaReadOnly;
+      bodyEditor.value = buildFallbackBodyIfMissing(preview, orderCode);
 
       const noteHighlight = doc.createElement('div');
       noteHighlight.className = 'ops-email-note-preview';
-      function syncNoteHighlight() {
-        const noteText = extractNoteBlock(bodyEditor.value);
+      function syncBodyPreviews() {
+        const text = bodyEditor.value;
+        // 1. Live quick verification chips (Mã nội bộ, Hạng phòng/giường/giường phụ, Tuổi trẻ em)
+        checkStrip.innerHTML = '';
+        const codeInBody = extractBodyBulletValue(text, /^-\s*Mã nội bộ:\s*(.+)$/i);
+        const roomInBody = extractBodyBulletValue(text, /^-\s*Hạng phòng\s*\/\s*dịch vụ:\s*(.+)$/i);
+        const agesInBody = extractBodyBulletValue(text, /^-\s*Tuổi trẻ em:\s*(.+)$/i);
+
+        const codeChip = doc.createElement('span');
+        codeChip.className = `ops-cc-chip${codeInBody ? ' is-locked' : ''}`;
+        codeChip.setAttribute('data-preview-check', 'order-code');
+        codeChip.textContent = codeInBody
+          ? `Mã nội bộ: ${codeInBody}`
+          : `Thiếu dòng "- Mã nội bộ: ${orderCode}"`;
+        checkStrip.appendChild(codeChip);
+
+        if (roomInBody) {
+          const roomChip = doc.createElement('span');
+          roomChip.className = 'ops-cc-chip';
+          roomChip.setAttribute('data-preview-check', 'room-summary');
+          roomChip.textContent = roomInBody.length > 90 ? `${roomInBody.slice(0, 87)}...` : roomInBody;
+          checkStrip.appendChild(roomChip);
+        }
+
+        if (agesInBody) {
+          const ageChip = doc.createElement('span');
+          ageChip.className = 'ops-cc-chip';
+          ageChip.setAttribute('data-preview-check', 'child-ages');
+          ageChip.textContent = `Tuổi trẻ em: ${agesInBody}`;
+          checkStrip.appendChild(ageChip);
+        }
+
+        // 2. Live #Note highlight
+        const noteText = extractNoteBlock(text);
         if (noteText) {
           noteHighlight.hidden = false;
           noteHighlight.innerHTML = '';
@@ -376,9 +527,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           noteHighlight.hidden = true;
         }
       }
-      bodyEditor.addEventListener('input', syncNoteHighlight);
-      syncNoteHighlight();
-      bodyField.append(bodyHead, bodyEditor, noteHighlight);
+      bodyEditor.addEventListener('input', syncBodyPreviews);
+      syncBodyPreviews();
+      bodyField.append(bodyHead, checkStrip, bodyEditor, noteHighlight);
 
       // 2 Buttons matching Img 02: "Quay lai" & "Gui email"
       const divider = doc.createElement('hr');
@@ -397,11 +548,13 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const sendBtn = doc.createElement('button');
       sendBtn.type = 'button';
       sendBtn.className = 'ops-btn ops-btn-primary';
+      sendBtn.setAttribute('data-email-action', 'send');
       sendBtn.textContent = 'Gửi email';
+      sendBtn.disabled = isPersonaReadOnly;
 
       actionRow.append(backBtn, sendBtn);
 
-      // Pilot Simulation Bar (Issue #1: Mô phỏng gửi thành công / Mô phỏng gửi lỗi — 0 gửi Gmail thật)
+      // Pilot Simulation Bar (0 gửi Gmail thật)
       const pilotSimBar = doc.createElement('div');
       pilotSimBar.className = 'ops-inline-panel';
       pilotSimBar.setAttribute('data-pilot-sim-bar', 'true');
@@ -420,17 +573,20 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       simOkBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
       simOkBtn.setAttribute('data-email-action', 'simulate-pilot-success');
       simOkBtn.textContent = 'Mô phỏng gửi thành công';
+      simOkBtn.disabled = isPersonaReadOnly;
 
       const simErrBtn = doc.createElement('button');
       simErrBtn.type = 'button';
       simErrBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
       simErrBtn.setAttribute('data-email-action', 'simulate-pilot-error');
       simErrBtn.textContent = 'Mô phỏng gửi lỗi';
+      simErrBtn.disabled = isPersonaReadOnly;
 
       simRow.append(simOkBtn, simErrBtn);
       pilotSimBar.append(simTitle, simRow);
 
       async function runPilotSimulation(outcome) {
+        if (isPersonaReadOnly) return;
         feedbackBox.hidden = true;
         const to = toInput.value.trim().toLowerCase();
         if (outcome === 'success' && (!to || !to.includes('@'))) {
@@ -476,8 +632,8 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           if (!destroyed) showFeedback('red', err?.message || 'Không thể chạy mô phỏng Pilot.');
         } finally {
           if (!destroyed) {
-            simOkBtn.disabled = false;
-            simErrBtn.disabled = false;
+            simOkBtn.disabled = isPersonaReadOnly;
+            simErrBtn.disabled = isPersonaReadOnly;
           }
         }
       }
@@ -488,7 +644,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const footnote = doc.createElement('p');
       footnote.className = 'ops-help';
       footnote.style.marginTop = '8px';
-      footnote.textContent = 'Bấm Gửi email là gửi ngay cho nhà cung cấp.';
+      footnote.textContent = isPersonaReadOnly
+        ? 'Đang ở chế độ xem thử vai trò (chỉ đọc) — không thể gửi hoặc mô phỏng gửi email.'
+        : 'Bấm Gửi email là gửi ngay cho nhà cung cấp.';
 
       function showFeedback(kind, msg) {
         feedbackBox.hidden = false;
@@ -497,6 +655,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       }
 
       sendBtn.addEventListener('click', async () => {
+        if (isPersonaReadOnly) return;
         feedbackBox.hidden = true;
         const to = toInput.value.trim().toLowerCase();
         const subject = subjInput.value.trim();
@@ -517,7 +676,8 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           return;
         }
 
-        const cc = [...MANDATORY_CC, ...parseExtraCc(extraCcInput.value, to)];
+        const supplierCc = parseExtraCc(extraCcInput.value, to);
+        const cc = [...MANDATORY_CC, ...supplierCc];
         const senderCompanyEmail = senderSelect.value || '';
 
         sendBtn.disabled = true;
@@ -529,6 +689,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             itemId,
             to,
             cc,
+            supplierCc,
             subject,
             bodyText,
             senderCompanyEmail
@@ -560,12 +721,14 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             );
           } else if (code === 'ORDER_LOCKED') {
             showFeedback('red', 'Đơn hàng đã bị Kế toán khóa sổ, không thể gửi lại email.');
+          } else if (code === 'PERSONA_PREVIEW_READ_ONLY') {
+            showFeedback('amber', 'Chế độ xem thử vai trò (chỉ đọc) không được phép gửi email.');
           } else {
             showFeedback('red', err?.message || 'Gửi email thất bại. Mã đơn và trạng thái các dịch vụ khác không bị ảnh hưởng.');
           }
         } finally {
           if (!destroyed) {
-            sendBtn.disabled = false;
+            sendBtn.disabled = isPersonaReadOnly;
             backBtn.disabled = false;
             sendBtn.textContent = 'Gửi email';
           }

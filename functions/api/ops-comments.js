@@ -32,8 +32,15 @@ import {
   canActorViewOrder,
   stripActualPaidForActor,
   syncOrderAndIndexInTx,
-  appendOpsAuditInTx
+  appendOpsAuditInTx,
+  assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
+
+const COMMENT_MUTATION_ACTIONS = new Set([
+  'add',
+  'update_edit_request',
+  'mark_notifications_read'
+]);
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -228,6 +235,8 @@ async function handleListComments(env, saToken, actor, body, config, fetcher, co
 }
 
 async function handleAddComment(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {
     return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
@@ -337,6 +346,8 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
 }
 
 async function handleUpdateEditRequest(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {
     return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
@@ -540,6 +551,8 @@ async function handleListNotifications(env, saToken, actor, body, config, fetche
 }
 
 async function handleMarkNotificationsRead(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
   const dataEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
@@ -616,6 +629,10 @@ export async function onRequestPost(context) {
   }
 
   const action = String(body?.action || '').trim().toLowerCase();
+  if (COMMENT_MUTATION_ACTIONS.has(action)) {
+    const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
+    if (roBlock) return roBlock;
+  }
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
     if (action === 'list') {

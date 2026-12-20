@@ -90,6 +90,44 @@ function formatShortDateVi(iso) {
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
+function formatCommitIntVi(val) {
+  if (val === null || val === undefined || val === '') return '—';
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '—';
+  const rounded = Math.round(n);
+  const sign = rounded < 0 ? '-' : '';
+  const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${sign}${digits}`;
+}
+
+function formatCommitDecimalVi(val) {
+  if (val === null || val === undefined || val === '') return '—';
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '—';
+  const rounded = Math.round(n * 100) / 100;
+  return String(rounded).replace(/\.00$/, '');
+}
+
+function formatCommitPercent(val) {
+  if (val === null || val === undefined || val === '') return '—';
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '—';
+  return `${n}%`;
+}
+
+function formatSyncedTimestampVi(iso) {
+  const raw = String(iso || '').trim();
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${mi}`;
+}
+
 function createSvgIcon(doc, kind) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = doc.createElementNS(ns, 'svg');
@@ -345,11 +383,16 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   const canEdit = canManageSuppliers(actor);
 
   const state = {
-    mode: params?.mode === 'ambiguous' ? 'ambiguous' : 'directory',
+    mode: params?.mode === 'ambiguous'
+      ? 'ambiguous'
+      : (params?.mode === 'commit_2027' ? 'commit_2027' : 'directory'),
     q: String(params?.q || ''),
     serviceType: String(params?.serviceType || 'all'),
     verifyFilter: String(params?.verifyFilter || 'all'),
     fundGroups: parseInitialFundGroups(params?.fundGroup ?? params?.fundGroups),
+    commitSubTab: 'summary',
+    commitUnitFilter: 'all',
+    commitQuery: '',
     page: 1,
     menuOpen: false
   };
@@ -364,6 +407,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   };
   let isLoading = true;
   let errorMsg = '';
+  let commit2027Board = null;
+  let commit2027Loading = false;
+  let commit2027Error = '';
+  let commit2027LoadedOnce = false;
   let destroyed = false;
   let activeModal = null;
 
@@ -513,6 +560,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   surface.appendChild(metaRow);
 
   // Body content slot
+  const commit2027Slot = el(doc, 'div', 'tt-c27-slot');
+  commit2027Slot.hidden = true;
+  surface.appendChild(commit2027Slot);
+
   const bodySlot = el(doc, 'div', 'tt-sup-body-slot');
   surface.appendChild(bodySlot);
 
@@ -591,6 +642,567 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     });
   }
 
+  function shouldShowCommit2027Panel() {
+    return state.mode === 'commit_2027' || (state.mode === 'directory' && state.fundGroups.includes('commit_voucher'));
+  }
+
+  async function loadCommit2027Board({ forceRefresh = false } = {}) {
+    if (!client || typeof client.getCommit2027Board !== 'function') {
+      commit2027Loading = false;
+      commit2027Error = 'OpsClient chưa hỗ trợ getCommit2027Board.';
+      renderCommit2027Panel();
+      return;
+    }
+    commit2027Loading = true;
+    commit2027Error = '';
+    renderCommit2027Panel();
+    try {
+      const res = await client.getCommit2027Board(forceRefresh ? { forceRefresh: true } : {});
+      if (destroyed) return;
+      commit2027Board = res;
+      commit2027LoadedOnce = true;
+      commit2027Loading = false;
+      commit2027Error = '';
+      if (res?.canViewPerformanceAndMilestones !== true && state.commitSubTab === 'milestones') {
+        state.commitSubTab = 'summary';
+      }
+      renderModeBar();
+      renderCommit2027Panel();
+    } catch (err) {
+      if (destroyed) return;
+      commit2027Loading = false;
+      commit2027Error = err?.message || 'Không thể tải dữ liệu Commit / Voucher & Top ACC 2027.';
+      renderCommit2027Panel();
+    }
+  }
+
+  function renderCommit2027Panel() {
+    commit2027Slot.innerHTML = '';
+    if (!shouldShowCommit2027Panel()) {
+      commit2027Slot.hidden = true;
+      return;
+    }
+    commit2027Slot.hidden = false;
+
+    const panel = el(doc, 'section', 'tt-c27-panel');
+    panel.setAttribute('data-commit2027-panel', 'true');
+    commit2027Slot.appendChild(panel);
+
+    const board = commit2027Board || {};
+    const canViewPerfAndMilestones = board.canViewPerformanceAndMilestones === true;
+    const canMapProduct = board.canMapProduct === true && !actor?.isPersonaReadOnly;
+    const syncStatus = String(board.syncStatus || 'not_synced');
+
+    // Header
+    const headRow = el(doc, 'div', 'tt-c27-head');
+    const headLeft = el(doc, 'div', 'tt-c27-head-left');
+    headLeft.appendChild(el(doc, 'h2', 'tt-c27-title', 'Theo dõi Commit / Voucher & Top ACC 2027'));
+    const subParts = [];
+    if (syncStatus === 'synced' && board.syncedAt) {
+      subParts.push(`Đồng bộ lần cuối: ${formatSyncedTimestampVi(board.syncedAt)}`);
+    } else if (syncStatus === 'not_synced') {
+      subParts.push('Chưa đồng bộ từ file Theo dõi Commit 2027');
+    }
+    subParts.push('Tách bạch đơn vị Đêm / Voucher / VND · Không gộp nhóm khác đơn vị');
+    headLeft.appendChild(el(doc, 'div', 'tt-c27-subtitle', subParts.join(' · ')));
+    headRow.appendChild(headLeft);
+
+    const headActs = el(doc, 'div', 'tt-c27-head-actions');
+    const refreshBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
+    refreshBtn.type = 'button';
+    refreshBtn.setAttribute('data-commit2027-action', 'refresh');
+    refreshBtn.disabled = commit2027Loading;
+    refreshBtn.appendChild(createSvgIcon(doc, 'refresh'));
+    refreshBtn.appendChild(doc.createTextNode(commit2027Loading ? 'Đang đồng bộ...' : 'Làm mới Commit 2027'));
+    refreshBtn.addEventListener('click', () => loadCommit2027Board({ forceRefresh: true }));
+    headActs.appendChild(refreshBtn);
+    headRow.appendChild(headActs);
+    panel.appendChild(headRow);
+
+    if (commit2027Loading && !commit2027LoadedOnce) {
+      const box = el(doc, 'div', 'tt-ol-state-box');
+      box.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Đang tải bảng Theo dõi Commit / Voucher & Top ACC 2027...'));
+      panel.appendChild(box);
+      return;
+    }
+
+    if (commit2027Error) {
+      const box = el(doc, 'div', 'tt-ol-state-box is-error');
+      box.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Không thể tải dữ liệu Commit 2027'));
+      box.appendChild(el(doc, 'div', '', commit2027Error));
+      panel.appendChild(box);
+      return;
+    }
+
+    // Distinct State #1: NOT SYNCED from Sheet #3
+    if (syncStatus === 'not_synced') {
+      const box = el(doc, 'div', 'tt-ol-state-box tt-c27-not-synced');
+      box.setAttribute('data-commit2027-status', 'not_synced');
+      box.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Chưa đồng bộ từ file Theo dõi Commit 2027'));
+      box.appendChild(
+        el(
+          doc,
+          'div',
+          'tt-c27-state-desc',
+          'Chưa có dữ liệu từ bảng tính THEO DÕI COMMIT 2027 (3 tab: Tổng hợp, Theo tháng, Mốc HĐ). Hệ thống phân biệt trạng thái chưa đồng bộ này với danh sách 0 cơ sở phù hợp.'
+        )
+      );
+      const retryBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Thử đồng bộ lại');
+      retryBtn.type = 'button';
+      retryBtn.style.marginTop = '8px';
+      retryBtn.addEventListener('click', () => loadCommit2027Board({ forceRefresh: true }));
+      box.appendChild(retryBtn);
+      panel.appendChild(box);
+      return;
+    }
+
+    const mappedItems = Array.isArray(board.mappedItems) ? board.mappedItems : [];
+    const unmappedItems = Array.isArray(board.unmappedItems) ? board.unmappedItems : [];
+    const monthlyRows = Array.isArray(board.monthlyRows) ? board.monthlyRows : [];
+    const milestones = canViewPerfAndMilestones && Array.isArray(board.milestones) ? board.milestones : [];
+
+    // Distinct State #2: Synced but genuinely empty
+    if (mappedItems.length === 0 && unmappedItems.length === 0 && monthlyRows.length === 0 && milestones.length === 0) {
+      const box = el(doc, 'div', 'tt-ol-state-box');
+      box.setAttribute('data-commit2027-status', 'empty');
+      box.appendChild(el(doc, 'p', 'tt-ol-state-title', '0 cơ sở phù hợp trong bảng Theo dõi Commit 2027'));
+      box.appendChild(el(doc, 'div', 'tt-c27-state-desc', 'Nguồn Commit 2027 đã đồng bộ nhưng hiện không có dòng dữ liệu nào.'));
+      panel.appendChild(box);
+      return;
+    }
+
+    // Separate unit KPI summary strip (strictly separated: Đêm vs Voucher vs VND, NEVER summed together!)
+    const allSummaryItems = [...mappedItems, ...unmappedItems];
+    const unitBuckets = ['Đêm', 'Voucher', 'VND'];
+    const unitStrip = el(doc, 'div', 'tt-c27-unit-strip');
+    for (const u of unitBuckets) {
+      const bucketItems = allSummaryItems.filter((it) => (it.unit || 'Đêm') === u);
+      const commitOnly = bucketItems.filter((it) => it.category !== 'top_acc');
+      const topAccCount = bucketItems.filter((it) => it.category === 'top_acc').length;
+      const hasCommitVal = commitOnly.some((it) => it.commitAmount !== null && it.commitAmount !== undefined);
+      const hasSoldVal = bucketItems.some((it) => it.soldAmount !== null && it.soldAmount !== undefined);
+      const hasRemVal = commitOnly.some((it) => it.remainingAmount !== null && it.remainingAmount !== undefined);
+      const sumCommit = hasCommitVal ? commitOnly.reduce((acc, it) => acc + (Number(it.commitAmount) || 0), 0) : null;
+      const sumSold = hasSoldVal ? bucketItems.reduce((acc, it) => acc + (Number(it.soldAmount) || 0), 0) : null;
+      const sumRem = hasRemVal ? commitOnly.reduce((acc, it) => acc + (Number(it.remainingAmount) || 0), 0) : null;
+
+      const uCard = el(doc, 'div', 'tt-c27-unit-card');
+      uCard.setAttribute('data-commit2027-unit-card', u);
+      const uHead = el(doc, 'div', 'tt-c27-unit-card-head');
+      uHead.appendChild(el(doc, 'span', 'tt-c27-unit-pill', u));
+      const countText = topAccCount > 0
+        ? `${bucketItems.length} mã (${topAccCount} Top ACC)`
+        : `${bucketItems.length} mã`;
+      uHead.appendChild(el(doc, 'span', 'tt-c27-unit-count', countText));
+      uCard.appendChild(uHead);
+
+      const metrics = el(doc, 'div', 'tt-c27-unit-metrics');
+      const addM = (lbl, val) => {
+        const m = el(doc, 'div', 'tt-c27-unit-metric');
+        m.appendChild(el(doc, 'span', 'tt-c27-unit-mk', lbl));
+        m.appendChild(el(doc, 'strong', 'tt-c27-unit-mv', val));
+        metrics.appendChild(m);
+      };
+      addM('Cam kết / Đã mua', sumCommit !== null ? formatCommitIntVi(sumCommit) : '—');
+      addM('Đã bán', sumSold !== null ? formatCommitIntVi(sumSold) : '—');
+      addM('Còn lại', sumRem !== null ? formatCommitIntVi(sumRem) : '—');
+      uCard.appendChild(metrics);
+      unitStrip.appendChild(uCard);
+    }
+    panel.appendChild(unitStrip);
+
+    // 3 Sub-tabs: Tổng hợp | Theo tháng | Mốc HĐ (Mốc HĐ strictly hidden for Sales!)
+    const tabRow = el(doc, 'div', 'tt-c27-subtabs');
+    tabRow.setAttribute('role', 'tablist');
+    const subTabs = [
+      { key: 'summary', label: `Tổng hợp (${allSummaryItems.length})` },
+      { key: 'monthly', label: `Theo tháng (${monthlyRows.length})` }
+    ];
+    if (canViewPerfAndMilestones) {
+      subTabs.push({ key: 'milestones', label: `Mốc HĐ (${milestones.length})` });
+    }
+    if (!subTabs.some((t) => t.key === state.commitSubTab)) {
+      state.commitSubTab = 'summary';
+    }
+    for (const t of subTabs) {
+      const tb = el(doc, 'button', `tt-c27-subtab${state.commitSubTab === t.key ? ' is-active' : ''}`, t.label);
+      tb.type = 'button';
+      tb.setAttribute('role', 'tab');
+      tb.setAttribute('data-commit2027-tab', t.key);
+      tb.setAttribute('aria-selected', state.commitSubTab === t.key ? 'true' : 'false');
+      tb.addEventListener('click', () => {
+        state.commitSubTab = t.key;
+        renderCommit2027Panel();
+      });
+      tabRow.appendChild(tb);
+    }
+    panel.appendChild(tabRow);
+
+    // Unit filter + search bar for Summary & Monthly tabs
+    if (state.commitSubTab === 'summary' || state.commitSubTab === 'monthly') {
+      const toolbar = el(doc, 'div', 'tt-c27-toolbar');
+      const unitFilterWrap = el(doc, 'div', 'tt-c27-unit-filters');
+      for (const uOpt of [{ k: 'all', l: 'Tất cả đơn vị' }, { k: 'Đêm', l: 'Đêm' }, { k: 'Voucher', l: 'Voucher' }, { k: 'VND', l: 'VND' }]) {
+        const uBtn = el(
+          doc,
+          'button',
+          `tt-ol-btn tt-ol-btn-sm ${state.commitUnitFilter === uOpt.k ? 'tt-ol-btn-primary' : 'tt-ol-btn-soft'}`,
+          uOpt.l
+        );
+        uBtn.type = 'button';
+        uBtn.setAttribute('data-commit2027-unit-filter', uOpt.k);
+        uBtn.addEventListener('click', () => {
+          state.commitUnitFilter = uOpt.k;
+          renderCommit2027Panel();
+        });
+        unitFilterWrap.appendChild(uBtn);
+      }
+      toolbar.appendChild(unitFilterWrap);
+
+      const qInput = doc.createElement('input');
+      qInput.type = 'search';
+      qInput.className = 'tt-ol-input tt-c27-search';
+      qInput.placeholder = 'Lọc Mã SP, tên KS, mã NCC...';
+      qInput.setAttribute('aria-label', 'Tìm trong bảng Commit 2027');
+      qInput.value = state.commitQuery;
+      qInput.addEventListener('input', () => {
+        state.commitQuery = qInput.value;
+        renderCommit2027Panel();
+      });
+      toolbar.appendChild(qInput);
+      panel.appendChild(toolbar);
+    }
+
+    const qCommitFold = normalizeFold(state.commitQuery);
+    const matchesCommitFilter = (it) => {
+      if (state.commitUnitFilter !== 'all' && (it.unit || 'Đêm') !== state.commitUnitFilter) return false;
+      if (!qCommitFold) return true;
+      const hay = normalizeFold([
+        it.productCode,
+        it.sourceHotelName,
+        it.hotelName,
+        it.supplierCode,
+        it.supplierName,
+        it.categoryLabel,
+        it.note
+      ].join(' '));
+      return hay.includes(qCommitFold);
+    };
+
+    const buildCategoryBadge = (it) => {
+      const cat = String(it.category || 'commit');
+      const cls = cat === 'top_acc'
+        ? 'tt-c27-cat-badge is-top-acc'
+        : (cat === 'voucher' ? 'tt-c27-cat-badge is-voucher' : 'tt-c27-cat-badge is-commit');
+      const lbl = cat === 'top_acc' ? 'Top ACC' : (cat === 'voucher' ? 'Voucher' : 'Commit');
+      const badge = el(doc, 'span', cls, lbl);
+      badge.setAttribute('data-commit2027-category', cat);
+      return badge;
+    };
+
+    const appendSummaryRowCells = (tr, it, { showSupplier = true } = {}) => {
+      const isTopAcc = it.category === 'top_acc';
+
+      const tdSp = doc.createElement('td');
+      tdSp.appendChild(el(doc, 'span', 'tt-sup-code', it.productCode || '—'));
+      if (showSupplier && it.supplierCode) {
+        tdSp.appendChild(el(doc, 'div', 'tt-sup-fid', `NCC: ${it.supplierCode}`));
+      }
+      tr.appendChild(tdSp);
+
+      const tdName = doc.createElement('td');
+      tdName.appendChild(el(doc, 'div', 'tt-ol-num-strong', showSupplier && it.supplierName ? it.supplierName : (it.sourceHotelName || '—')));
+      if (showSupplier && it.supplierName && it.sourceHotelName && it.supplierName !== it.sourceHotelName) {
+        tdName.appendChild(el(doc, 'div', 'tt-ol-td-staff-branch', `Sheet: ${it.sourceHotelName}`));
+      }
+      if (it.note) {
+        tdName.appendChild(el(doc, 'div', 'tt-ol-meta-hint', it.note));
+      }
+      tr.appendChild(tdName);
+
+      const tdCat = doc.createElement('td');
+      tdCat.appendChild(buildCategoryBadge(it));
+      tr.appendChild(tdCat);
+
+      const tdUnit = doc.createElement('td');
+      tdUnit.appendChild(el(doc, 'span', 'tt-c27-unit-pill', it.unit || 'Đêm'));
+      tr.appendChild(tdUnit);
+
+      // Top ACC NEVER shows 0/0 or fake Commit target
+      tr.appendChild(el(doc, 'td', 'tt-c27-num', isTopAcc ? '—' : formatCommitIntVi(it.commitAmount)));
+
+      const tdSold = el(doc, 'td', 'tt-c27-num');
+      tdSold.appendChild(el(doc, 'strong', '', formatCommitIntVi(it.soldAmount)));
+      if (it.unit === 'Đêm' && Number(it.liveConfirmedCodeNights || 0) > 0) {
+        tdSold.appendChild(el(doc, 'div', 'tt-ol-meta-hint', `+${it.liveConfirmedCodeNights} đêm CODE live`));
+      }
+      tr.appendChild(tdSold);
+
+      tr.appendChild(el(doc, 'td', 'tt-c27-num', isTopAcc ? '—' : formatCommitIntVi(it.remainingAmount)));
+
+      if (canViewPerfAndMilestones) {
+        tr.appendChild(el(doc, 'td', 'tt-c27-num', isTopAcc ? '—' : formatCommitPercent(it.percentAchieved)));
+      }
+    };
+
+    if (state.commitSubTab === 'summary') {
+      const filteredMapped = mappedItems.filter(matchesCommitFilter);
+      const filteredUnmapped = unmappedItems.filter(matchesCommitFilter);
+
+      // 1. Mapped Commit / Voucher / Top ACC 2027 Table
+      const mapHead = el(doc, 'div', 'tt-c27-sec-head');
+      mapHead.appendChild(el(doc, 'h3', 'tt-c27-sec-title', `Đã ghép mã NCC (${filteredMapped.length})`));
+      mapHead.appendChild(
+        el(
+          doc,
+          'span',
+          'tt-ol-meta-hint',
+          'Đơn chưa có CODE xác nhận từ KS tuyệt đối không trừ Commit · Top ACC chỉ hiển thị thực bán + đơn vị.'
+        )
+      );
+      panel.appendChild(mapHead);
+
+      if (filteredMapped.length === 0) {
+        const emptyMap = el(doc, 'div', 'tt-ol-state-box tt-c27-compact-box');
+        emptyMap.appendChild(
+          el(
+            doc,
+            'div',
+            '',
+            mappedItems.length === 0
+              ? 'Chưa có Mã SP nào được ghép vào danh mục NCC nội bộ. Hãy ghép mã ở cụm "Chưa ghép mã" bên dưới.'
+              : '0 cơ sở phù hợp với bộ lọc hiện tại.'
+          )
+        );
+        panel.appendChild(emptyMap);
+      } else {
+        const tWrap = el(doc, 'div', 'tt-c27-table-wrap');
+        const tbl = el(doc, 'table', 'tt-c27-table');
+        tbl.setAttribute('data-commit2027-mapped-table', 'true');
+        const thead = doc.createElement('thead');
+        const hr = doc.createElement('tr');
+        const cols = ['Mã SP / NCC', 'Cơ sở / Khách sạn', 'Phân loại', 'Đơn vị', 'Cam kết / Đã mua', 'Đã bán', 'Còn lại'];
+        if (canViewPerfAndMilestones) cols.push('% đạt');
+        for (const c of cols) hr.appendChild(el(doc, 'th', '', c));
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+
+        const tbody = doc.createElement('tbody');
+        for (const it of filteredMapped) {
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-commit2027-row', it.productCode);
+          appendSummaryRowCells(tr, it, { showSupplier: true });
+          tbody.appendChild(tr);
+        }
+        tbl.appendChild(tbody);
+        tWrap.appendChild(tbl);
+        panel.appendChild(tWrap);
+      }
+
+      // 2. Unmapped Products Cluster: Chưa ghép mã (N)
+      if (unmappedItems.length > 0) {
+        const unmWrap = el(doc, 'div', 'tt-c27-unmapped-box');
+        unmWrap.setAttribute('data-commit2027-unmapped', 'true');
+        const unmHead = el(doc, 'div', 'tt-c27-sec-head');
+        unmHead.appendChild(el(doc, 'h3', 'tt-c27-sec-title is-warn', `Chưa ghép mã (${unmappedItems.length})`));
+        unmHead.appendChild(
+          el(
+            doc,
+            'span',
+            'tt-ol-meta-hint',
+            canMapProduct
+              ? 'Giữ nguyên 100% số liệu gốc từ file nguồn (không tự ghép theo tên hay mã Tourkit). Chọn đúng cơ sở và nhấn "Ghép mã".'
+              : 'Các Mã SP từ file nguồn đang chờ Quản lý / Phòng Sản phẩm ghép vào mã NCC chuẩn.'
+          )
+        );
+        unmWrap.appendChild(unmHead);
+
+        if (filteredUnmapped.length === 0) {
+          unmWrap.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Không có dòng chưa ghép nào khớp từ khóa/đơn vị đang lọc.'));
+        } else {
+          const uTableWrap = el(doc, 'div', 'tt-c27-table-wrap');
+          const uTbl = el(doc, 'table', 'tt-c27-table');
+          uTbl.setAttribute('data-commit2027-unmapped-table', 'true');
+          const uThead = doc.createElement('thead');
+          const uHr = doc.createElement('tr');
+          const uCols = ['Mã SP', 'Tên nguồn (Sheet)', 'Phân loại', 'Đơn vị', 'Cam kết / Đã mua', 'Đã bán', 'Còn lại'];
+          if (canViewPerfAndMilestones) uCols.push('% đạt');
+          if (canMapProduct) uCols.push('Ghép vào danh mục NCC');
+          for (const c of uCols) uHr.appendChild(el(doc, 'th', '', c));
+          uThead.appendChild(uHr);
+          uTbl.appendChild(uThead);
+
+          const uTbody = doc.createElement('tbody');
+          for (const it of filteredUnmapped) {
+            const tr = doc.createElement('tr');
+            tr.setAttribute('data-commit2027-unmapped-row', it.productCode);
+            appendSummaryRowCells(tr, it, { showSupplier: false });
+
+            if (canMapProduct) {
+              const tdMap = doc.createElement('td');
+              const mapCtrls = el(doc, 'div', 'tt-c27-map-controls');
+              const sel = doc.createElement('select');
+              sel.className = 'tt-ol-select tt-c27-map-select';
+              sel.setAttribute('aria-label', `Chọn NCC cho ${it.productCode}`);
+              sel.setAttribute('data-commit2027-map-select', it.productCode);
+
+              const opt0 = doc.createElement('option');
+              opt0.value = '';
+              opt0.textContent = '-- Chọn cơ sở NCC --';
+              sel.appendChild(opt0);
+
+              for (const sup of suppliers) {
+                const o = doc.createElement('option');
+                o.value = sup.supplierCode;
+                o.textContent = `${sup.supplierCode} — ${sup.name}${sup.location ? ` (${sup.location})` : ''}`;
+                sel.appendChild(o);
+              }
+
+              const mapBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Ghép mã');
+              mapBtn.type = 'button';
+              mapBtn.setAttribute('data-commit2027-map-btn', it.productCode);
+              mapBtn.addEventListener('click', async () => {
+                const chosenCode = sel.value;
+                if (!chosenCode) {
+                  toast(`Vui lòng chọn đúng cơ sở NCC để ghép cho ${it.productCode}.`, 'warning');
+                  return;
+                }
+                mapBtn.disabled = true;
+                try {
+                  await client.mapCommit2027Product({
+                    productCode: it.productCode,
+                    supplierCode: chosenCode
+                  });
+                  toast(`Đã ghép ${it.productCode} vào ${chosenCode}.`, 'success');
+                  await Promise.all([loadCommit2027Board(), loadSuppliers()]);
+                } catch (err) {
+                  toast(err?.message || 'Không thể ghép mã Commit 2027.', 'error');
+                  mapBtn.disabled = false;
+                }
+              });
+
+              mapCtrls.append(sel, mapBtn);
+              tdMap.appendChild(mapCtrls);
+              tr.appendChild(tdMap);
+            }
+
+            uTbody.appendChild(tr);
+          }
+          uTbl.appendChild(uTbody);
+          uTableWrap.appendChild(uTbl);
+          unmWrap.appendChild(uTableWrap);
+        }
+
+        panel.appendChild(unmWrap);
+      }
+    } else if (state.commitSubTab === 'monthly') {
+      const mappedBySp = new Map();
+      for (const it of mappedItems) mappedBySp.set(it.productCode, it);
+      const filteredMonthly = monthlyRows.filter((m) => {
+        const linked = mappedBySp.get(m.productCode);
+        return matchesCommitFilter({
+          productCode: m.productCode,
+          hotelName: m.hotelName,
+          supplierCode: linked?.supplierCode || '',
+          supplierName: linked?.supplierName || '',
+          unit: m.unit || linked?.unit || 'Đêm'
+        });
+      });
+
+      if (filteredMonthly.length === 0) {
+        const box = el(doc, 'div', 'tt-ol-state-box tt-c27-compact-box');
+        box.appendChild(el(doc, 'div', '', '0 dòng theo tháng phù hợp với bộ lọc hiện tại.'));
+        panel.appendChild(box);
+      } else {
+        const mWrap = el(doc, 'div', 'tt-c27-table-wrap');
+        const mTbl = el(doc, 'table', 'tt-c27-table tt-c27-monthly-table');
+        mTbl.setAttribute('data-commit2027-monthly-table', 'true');
+        const mThead = doc.createElement('thead');
+        const mHr = doc.createElement('tr');
+        const mCols = ['Mã SP / Cơ sở', 'Đơn vị', 'Tổng năm'];
+        for (let m = 1; m <= 12; m++) mCols.push(`T${m}`);
+        for (const c of mCols) mHr.appendChild(el(doc, 'th', '', c));
+        mThead.appendChild(mHr);
+        mTbl.appendChild(mThead);
+
+        const mTbody = doc.createElement('tbody');
+        for (const row of filteredMonthly) {
+          const linked = mappedBySp.get(row.productCode);
+          const tr = doc.createElement('tr');
+          const tdInfo = doc.createElement('td');
+          tdInfo.appendChild(el(doc, 'span', 'tt-sup-code', row.productCode || '—'));
+          tdInfo.appendChild(
+            el(doc, 'div', 'tt-ol-num-strong', linked?.supplierName || row.hotelName || '—')
+          );
+          if (linked?.supplierCode) {
+            tdInfo.appendChild(el(doc, 'div', 'tt-sup-fid', `NCC: ${linked.supplierCode}`));
+          } else {
+            tdInfo.appendChild(el(doc, 'div', 'tt-c27-unmapped-tag', 'Chưa ghép mã'));
+          }
+          tr.appendChild(tdInfo);
+
+          const tdU = doc.createElement('td');
+          tdU.appendChild(el(doc, 'span', 'tt-c27-unit-pill', row.unit || 'Đêm'));
+          tr.appendChild(tdU);
+
+          tr.appendChild(el(doc, 'td', 'tt-c27-num tt-ol-num-strong', formatCommitIntVi(row.soldYear)));
+          const monthsObj = row.monthsByStayDate && typeof row.monthsByStayDate === 'object' ? row.monthsByStayDate : {};
+          for (let m = 1; m <= 12; m++) {
+            tr.appendChild(el(doc, 'td', 'tt-c27-num', formatCommitIntVi(monthsObj[`T${m}`])));
+          }
+          mTbody.appendChild(tr);
+        }
+        mTbl.appendChild(mTbody);
+        mWrap.appendChild(mTbl);
+        panel.appendChild(mWrap);
+      }
+    } else if (state.commitSubTab === 'milestones' && canViewPerfAndMilestones) {
+      if (milestones.length === 0) {
+        const box = el(doc, 'div', 'tt-ol-state-box tt-c27-compact-box');
+        box.appendChild(el(doc, 'div', '', 'Chưa có dữ liệu Mốc HĐ trong bảng Theo dõi Commit 2027.'));
+        panel.appendChild(box);
+      } else {
+        const msWrap = el(doc, 'div', 'tt-c27-table-wrap');
+        const msTbl = el(doc, 'table', 'tt-c27-table');
+        msTbl.setAttribute('data-commit2027-milestones-table', 'true');
+        const msThead = doc.createElement('thead');
+        const msHr = doc.createElement('tr');
+        const msCols = [
+          'Khách sạn / NCC',
+          'Kỳ mốc',
+          'Mục tiêu gốc (Tr)',
+          'Dồn thiếu (Tr)',
+          'Mục tiêu hiệu lực (Tr)',
+          'Đã bán (Tr)',
+          'Chênh lệch dự kiến (Tr)',
+          'KS đối soát (VND)',
+          'Chênh lệch sau ĐS (Tr)'
+        ];
+        for (const c of msCols) msHr.appendChild(el(doc, 'th', '', c));
+        msThead.appendChild(msHr);
+        msTbl.appendChild(msThead);
+
+        const msTbody = doc.createElement('tbody');
+        for (const ms of milestones) {
+          const tr = doc.createElement('tr');
+          tr.appendChild(el(doc, 'td', 'tt-ol-num-strong', ms.hotelName || '—'));
+          tr.appendChild(el(doc, 'td', '', ms.period || '—'));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatCommitDecimalVi(ms.baseTargetMillion)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatCommitDecimalVi(ms.carryShortfallMillion)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatCommitDecimalVi(ms.effectiveTargetMillion)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatCommitDecimalVi(ms.soldMillion)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatCommitDecimalVi(ms.projectedGapMillion)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatCommitIntVi(ms.hotelReconciledVnd)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatCommitDecimalVi(ms.postReconcileGapMillion)));
+          msTbody.appendChild(tr);
+        }
+        msTbl.appendChild(msTbody);
+        msWrap.appendChild(msTbl);
+        panel.appendChild(msWrap);
+      }
+    }
+  }
+
   function renderModeBar() {
     modeBar.innerHTML = '';
     const btnDir = el(doc, 'button', `tt-sup-mode-btn${state.mode === 'directory' ? ' is-active' : ''}`);
@@ -601,6 +1213,22 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       renderAll();
     });
     modeBar.appendChild(btnDir);
+
+    const btnCommit2027 = el(doc, 'button', `tt-sup-mode-btn${state.mode === 'commit_2027' ? ' is-active' : ''}`);
+    btnCommit2027.type = 'button';
+    btnCommit2027.setAttribute('data-sup-mode', 'commit_2027');
+    btnCommit2027.appendChild(doc.createTextNode('Commit / Top ACC 2027'));
+    if (Number(commit2027Board?.unmappedCount || 0) > 0) {
+      btnCommit2027.appendChild(el(doc, 'span', 'tt-sup-queue-badge', String(commit2027Board.unmappedCount)));
+    }
+    btnCommit2027.addEventListener('click', () => {
+      state.mode = 'commit_2027';
+      renderAll();
+      if (!commit2027LoadedOnce && !commit2027Loading) {
+        loadCommit2027Board();
+      }
+    });
+    modeBar.appendChild(btnCommit2027);
 
     const btnAmb = el(doc, 'button', `tt-sup-mode-btn${state.mode === 'ambiguous' ? ' is-active' : ''}`);
     btnAmb.type = 'button';
@@ -712,7 +1340,11 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         }
         state.page = 1;
         renderDirectoryFilters();
+        renderCommit2027Panel();
         renderDirectoryList();
+        if (state.fundGroups.includes('commit_voucher') && !commit2027LoadedOnce && !commit2027Loading) {
+          loadCommit2027Board();
+        }
       });
       fundWrap.appendChild(btn);
     }
@@ -1131,8 +1763,13 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     renderKpis();
     renderModeBar();
     renderDirectoryFilters();
+    renderCommit2027Panel();
     if (state.mode === 'ambiguous') {
       renderAmbiguousQueue();
+    } else if (state.mode === 'commit_2027') {
+      metaRow.innerHTML = '';
+      bodySlot.innerHTML = '';
+      pagerSlot.innerHTML = '';
     } else {
       renderDirectoryList();
     }
@@ -2524,5 +3161,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   }
 
   await loadSuppliers();
+  if (shouldShowCommit2027Panel() && !commit2027LoadedOnce && !commit2027Loading) {
+    await loadCommit2027Board();
+  }
   return { destroy: cleanup };
 }

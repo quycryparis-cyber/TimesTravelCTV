@@ -25,6 +25,7 @@ import {
 } from '../_lib/opsSchema.js';
 import {
   appendOpsAuditInTx,
+  assertNotReadOnlyPersona,
   enforceOrderNotLocked,
   fsBatchGetDocs,
   fsDocName,
@@ -37,6 +38,17 @@ import {
 
 function normalizeBranch(raw) {
   return String(raw || '').trim().toLowerCase();
+}
+
+function buildCorsHeaders(origin) {
+  if (!origin) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
+    Vary: 'Origin'
+  };
 }
 
 export function canActorAccessOrderForMedia(actor, order) {
@@ -186,11 +198,16 @@ function resolveUncDriver(env, config) {
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
+  const origin = request.headers.get('Origin') || '';
+  const corsHeaders = buildCorsHeaders(origin);
 
   const auth = await resolveOpsActor(request, env, fetcher);
   if (!auth.ok) {
-    return jsonResponse({ ok: false, error: auth.error }, auth.status);
+    return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
   }
+
+  const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
+  if (roBlock) return roBlock;
 
   let body;
   try {

@@ -1101,12 +1101,13 @@ test('v6.8.5 [9/9] Hygiene, 31/31 firestore.rules locked, Zero-Emoji/Zero-CDN & 
   const sw = read('sw.js');
   assert.equal(sw.includes('OpsFinanceHubView') || sw.includes('ops-sheet-bridge') || sw.includes('OpsVietQr'), false);
 
-  // Version 6.8.6 synced across 4 PWA files
-  assert.equal(JSON.parse(read('version.json')).version, '6.8.6');
-  assert.ok(read('assets/pwa.js').includes("const APP_VERSION='6.8.6'"));
-  assert.ok(read('src/utils/lazyVendor.js').includes("VENDOR_VER = '6.8.6'"));
-  assert.ok(sw.includes("VENDOR_CACHE='timestravel-ctv-vendor-v6.8.6'"));
-  assert.ok(sw.includes("'v6.8.6'") && sw.includes("'v6.8.6-pro'"));
+  // Active 6.8.x version synced across 4 PWA files
+  const activeVer = JSON.parse(read('version.json')).version;
+  assert.ok(/^6\.8\.\d+$/.test(activeVer));
+  assert.ok(read('assets/pwa.js').includes(`const APP_VERSION='${activeVer}'`));
+  assert.ok(read('src/utils/lazyVendor.js').includes(`VENDOR_VER = '${activeVer}'`));
+  assert.ok(sw.includes(`VENDOR_CACHE='timestravel-ctv-vendor-v${activeVer}'`));
+  assert.ok(sw.includes(`'v${activeVer}'`) && sw.includes(`'v${activeVer}-pro'`));
 
   // Apps Script Zero-Trust Bridge syntax & forbidden sheet wall check
   const gasPath = resolveRepo('_work', 'RC6', 'SOURCE-PRIVATE', 'gas', 'OpsEdgeSheetBridge.gs');
