@@ -43,7 +43,7 @@ function makeMediaPicker(labelText, initialUrl, onChange, uploadCtx = {}) {
         getAdminToken: uploadCtx.getAdminToken,
         webhookUrl: uploadCtx.webhookUrl || '',
         firestore: uploadCtx.firestore || null,
-        allowTinyInlineFallback: true,
+        allowTinyInlineFallback: false,
         onProgress: (m) => { pickBtn.textContent = m; }
       });
       urlInput.value = uploaded.url;
