@@ -114,11 +114,15 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
   hostEl.innerHTML = '';
 
   const orderCode = String(params.orderCode || '').trim();
-  const itemId = String(params.itemId || '').trim();
+  let currentItemId = String(params.itemId || '').trim();
+  let orderItems = Array.isArray(params.items)
+    ? params.items.filter((it) => it && typeof it === 'object' && String(it.itemStatus || it.status || '').toLowerCase() !== 'cancelled')
+    : [];
   const isThreadMode = params.mode === 'thread';
   let urgent = params.urgent === true;
   let customNote = String(params.customNote || '');
   let destroyed = false;
+  let loadSeq = 0;
 
   const actor = ctx?.actor || ctx?.bootstrap?.actor || {};
   const isPersonaReadOnly = Boolean(
@@ -142,7 +146,68 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
     else ctx.navigate('orders');
   }
 
+  function updateItemStatusLocal(targetId, nextStatus) {
+    if (!targetId || !nextStatus) return;
+    for (const it of orderItems) {
+      const id = String(it.itemId || it.id || '').trim();
+      if (id === targetId) {
+        it.itemStatus = nextStatus;
+        it.status = nextStatus;
+      }
+    }
+  }
+
+  function buildSupplierSwitcherBar(activeId) {
+    if (!Array.isArray(orderItems) || orderItems.length < 2) return null;
+    const bar = doc.createElement('div');
+    bar.className = 'ops-inline-panel';
+    bar.setAttribute('data-email-supplier-switcher', 'true');
+    bar.style.marginBottom = '12px';
+    bar.style.padding = '10px 12px';
+
+    const lbl = doc.createElement('div');
+    lbl.className = 'ops-meta-label';
+    lbl.style.marginBottom = '8px';
+    lbl.textContent = `Chuyển nhanh nhà cung cấp trong đơn (${orderItems.length} dịch vụ · bấm Gửi email chỉ gửi đúng thư đang xem)`;
+
+    const tabs = doc.createElement('div');
+    tabs.style.display = 'flex';
+    tabs.style.flexWrap = 'wrap';
+    tabs.style.gap = '6px';
+
+    for (let i = 0; i < orderItems.length; i++) {
+      const it = orderItems[i];
+      const itId = String(it.itemId || it.id || '').trim();
+      if (!itId) continue;
+      const isActive = itId === activeId;
+      const stKey = String(it.itemStatus || it.status || 'draft_unsent').toLowerCase();
+      const stLabel = STATUS_LABELS[stKey] || 'Chưa gửi';
+      const supTitle = String(it.supplierName || it.title || `Dịch vụ #${i + 1}`).trim();
+
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = `ops-btn ops-btn-sm ${isActive ? 'ops-btn-primary' : 'ops-btn-outline'}`;
+      btn.setAttribute('data-switch-item-id', itId);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      btn.textContent = `${i + 1}. ${supTitle} · ${stLabel}`;
+      btn.addEventListener('click', () => {
+        if (currentItemId === itId) return;
+        currentItemId = itId;
+        customNote = String(it.supplierNote || '');
+        loadAndRender();
+      });
+      tabs.appendChild(btn);
+    }
+
+    bar.append(lbl, tabs);
+    return bar;
+  }
+
   async function loadAndRender() {
+    const mySeq = ++loadSeq;
+    const itemId = currentItemId || String(orderItems[0]?.itemId || orderItems[0]?.id || '').trim();
+    currentItemId = itemId;
+
     if (!orderCode || !itemId) {
       wrap.innerHTML = '';
       const err = doc.createElement('div');
@@ -158,11 +223,23 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
     }
 
     try {
-      const [previewRes, threadRes] = await Promise.all([
+      const shouldLoadOrderItems = orderItems.length < 2 && typeof ctx.client?.getOrderDetail === 'function';
+      const [previewRes, threadRes, detailRes] = await Promise.all([
         ctx.client.previewBookingEmail({ orderCode, itemId, urgent, customNote }),
-        isThreadMode ? ctx.client.getEmailThread(orderCode, itemId).catch(() => null) : Promise.resolve(null)
+        isThreadMode ? ctx.client.getEmailThread(orderCode, itemId).catch(() => null) : Promise.resolve(null),
+        shouldLoadOrderItems ? ctx.client.getOrderDetail(orderCode).catch(() => null) : Promise.resolve(null)
       ]);
-      if (destroyed) return;
+      if (destroyed || mySeq !== loadSeq) return;
+
+      if (detailRes) {
+        const fetchedItems = Array.isArray(detailRes?.items)
+          ? detailRes.items
+          : (Array.isArray(detailRes?.order?.items) ? detailRes.order.items : []);
+        const activeFetched = fetchedItems.filter((it) => it && String(it.itemStatus || it.status || '').toLowerCase() !== 'cancelled');
+        if (activeFetched.length > 0) {
+          orderItems = activeFetched;
+        }
+      }
 
       const preview = previewRes?.preview || previewRes || {};
       const itemStatus = preview.itemStatus || params.itemStatus || 'draft_unsent';
@@ -218,7 +295,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       if (gmailSendMode === 'preview_only') {
         const a = doc.createElement('div');
         a.className = 'ops-alert ops-alert-amber';
-        a.innerHTML = '<strong>Chế độ Xem trước Email (Preview Only):</strong> Hệ thống chưa bật gửi email thật ra nhà cung cấp. Bấm <strong>Gửi email</strong> sẽ lưu bản nháp kiểm thử an toàn và không gửi thư thật.';
+        a.innerHTML = isPilotEnv
+          ? '<strong>Chế độ Chạy thử Pilot (A\u2013Z):</strong> Bấm <strong>Gửi email</strong> sẽ ghi nhận gửi mô phỏng trên Pilot (chuyển trạng thái Chờ NCC) mà không gửi thư thật ra Gmail ngoài.'
+          : '<strong>Chế độ Xem trước Email (Preview Only):</strong> Hệ thống chưa bật gửi email thật ra nhà cung cấp. Bấm <strong>Gửi email</strong> sẽ lưu bản nháp kiểm thử an toàn và không gửi thư thật.';
         alertsWrap.appendChild(a);
       } else if (gmailSendMode === 'pilot_allowlist') {
         const a = doc.createElement('div');
@@ -622,7 +701,12 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
                 mode: 'pilot_simulation'
               };
             }
-            showFeedback('blue', res?.message || 'Mô phỏng gửi thành công (Pilot). Đã lưu lịch sử cho nút "Dùng email lần trước".');
+            updateItemStatusLocal(itemId, 'waiting_supplier');
+            showFeedback(
+              'blue',
+              res?.message || 'Mô phỏng gửi thành công (Pilot). Đã lưu lịch sử cho nút "Dùng email lần trước".',
+              { showOpenDetail: true }
+            );
             if (typeof ctx.onToast === 'function') ctx.onToast('Mô phỏng gửi thành công (Pilot).', 'success');
           } else {
             showFeedback('amber', res?.message || 'Mô phỏng gửi lỗi (Pilot). Không lưu lịch sử người nhận.');
@@ -648,10 +732,28 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         ? 'Đang ở chế độ xem thử vai trò (chỉ đọc) — không thể gửi hoặc mô phỏng gửi email.'
         : 'Bấm Gửi email là gửi ngay cho nhà cung cấp.';
 
-      function showFeedback(kind, msg) {
+      function showFeedback(kind, msg, { showOpenDetail = false } = {}) {
         feedbackBox.hidden = false;
         feedbackBox.className = `ops-alert ops-alert-${kind}`;
-        feedbackBox.textContent = msg;
+        feedbackBox.innerHTML = '';
+        const textSpan = doc.createElement('div');
+        textSpan.textContent = msg;
+        feedbackBox.appendChild(textSpan);
+        if (showOpenDetail && orderCode) {
+          const openRow = doc.createElement('div');
+          openRow.style.marginTop = '8px';
+          openRow.style.display = 'flex';
+          openRow.style.flexWrap = 'wrap';
+          openRow.style.gap = '8px';
+          const detailBtn = doc.createElement('button');
+          detailBtn.type = 'button';
+          detailBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+          detailBtn.setAttribute('data-action', 'open-order-detail-after-send');
+          detailBtn.textContent = `Mở Chi tiết đơn ${orderCode}`;
+          detailBtn.addEventListener('click', () => ctx.onOpenOrderDetail(orderCode));
+          openRow.appendChild(detailBtn);
+          feedbackBox.appendChild(openRow);
+        }
       }
 
       sendBtn.addEventListener('click', async () => {
@@ -696,15 +798,50 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           });
           if (destroyed) return;
           const sendStatus = String(res?.sendStatus || res?.status || '').toLowerCase();
+          const deliveryMode = String(res?.deliveryMode || '').toUpperCase();
+          const isPilotSimulated = deliveryMode === 'PILOT_SIMULATED'
+            || res?.simulated === true
+            || sendStatus === 'pilot_simulated_sent';
+          if (isPilotSimulated) {
+            updateItemStatusLocal(itemId, 'waiting_supplier');
+            sub.textContent = `${orderCode} \u00b7 ${STATUS_LABELS.waiting_supplier}`;
+            feedbackBox.setAttribute('data-email-sent-banner', 'pilot_simulated');
+            showFeedback(
+              'blue',
+              res?.message || `Đã ghi nhận gửi email mô phỏng trên Pilot cho ${to} (chưa gửi Gmail thật).`,
+              { showOpenDetail: true }
+            );
+            const activeSwitchBtn = wrap.querySelector(`[data-switch-item-id="${itemId}"]`);
+            if (activeSwitchBtn) {
+              activeSwitchBtn.textContent = activeSwitchBtn.textContent.replace(/·\s*[^·]+$/, `\u00b7 ${STATUS_LABELS.waiting_supplier}`);
+            }
+            if (typeof ctx.onToast === 'function') ctx.onToast(`Đã gửi mô phỏng Pilot cho ${to}.`, 'success');
+            return;
+          }
           if (sendStatus === 'preview_blocked' || res?.previewOnly === true) {
             showFeedback(
               'amber',
-              res?.message || 'Hệ thống đang ở chế độ Xem trước (chưa bật gửi Gmail thật). Bản nháp email đã được lưu vào hàng đợi kiểm thử.'
+              res?.message || 'Hệ thống đang ở chế độ Xem trước (chưa bật gửi Gmail thật). Bản nháp email đã được lưu vào hàng đợi kiểm thử.',
+              { showOpenDetail: true }
             );
             ctx.onToast('Chưa bật gửi email thật (Chế độ Xem trước / Pilot).', 'warn');
             return;
           }
+          updateItemStatusLocal(itemId, 'waiting_supplier');
           ctx.onToast(`Đã gửi email cho ${to}.`, 'success');
+          if (orderItems.length >= 2) {
+            sub.textContent = `${orderCode} \u00b7 ${STATUS_LABELS.waiting_supplier}`;
+            showFeedback(
+              'blue',
+              `Đã gửi email cho ${to}. Bạn có thể chọn NCC tiếp theo ở thanh trên hoặc mở Chi tiết đơn.`,
+              { showOpenDetail: true }
+            );
+            const activeSwitchBtn = wrap.querySelector(`[data-switch-item-id="${itemId}"]`);
+            if (activeSwitchBtn) {
+              activeSwitchBtn.textContent = activeSwitchBtn.textContent.replace(/·\s*[^·]+$/, `\u00b7 ${STATUS_LABELS.waiting_supplier}`);
+            }
+            return;
+          }
           ctx.onOpenOrderDetail(orderCode);
         } catch (err) {
           if (destroyed) return;
@@ -735,8 +872,10 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         }
       });
 
+      const switcherBar = buildSupplierSwitcherBar(itemId);
       card.append(alertsWrap, feedbackBox, threadBox, metaGroup, bodyField, divider, actionRow, pilotSimBar, footnote);
-      wrap.append(head, card);
+      if (switcherBar) wrap.append(head, switcherBar, card);
+      else wrap.append(head, card);
     } catch (err) {
       if (destroyed) return;
       wrap.innerHTML = '';

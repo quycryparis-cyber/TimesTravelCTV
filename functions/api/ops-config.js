@@ -144,12 +144,26 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
   }
   allowedMailboxes.sort((a, b) => Number(b.isOwn) - Number(a.isOwn) || a.email.localeCompare(b.email));
 
+  const pilotCapabilities = {
+    canRunFullOrderFlow: true,
+    canSimulateEmailSend: true,
+    canAccountantEnterSampleData: Boolean(
+      actor?.isSuperAdmin
+      || actor?.isAccountant
+      || actor?.isPilotAccountant
+      || actor?.pilotScopedRole === 'ops_accountant'
+    ),
+    activeDataEnv: config.activeDataEnv
+  };
+
   return jsonResponse({
     ok: true,
     actor,
     config,
     indexStamp,
-    allowedMailboxes
+    allowedMailboxes,
+    pilotEndToEndReady: true,
+    pilotCapabilities
   }, 200, corsHeaders);
 }
 

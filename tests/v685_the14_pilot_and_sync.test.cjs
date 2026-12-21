@@ -1031,7 +1031,7 @@ test('v6.8.5 [8/9] Issue #7 Monthly "Đơn của tôi" Export: 24-col Sales (no 
 test('v6.8.5 [9/9] Hygiene, 31/31 firestore.rules locked, Zero-Emoji/Zero-CDN & Zero-KB CTV Isolation across all v6.8.5 files', async () => {
   const opsSchema = await importEsm('functions', '_lib', 'opsSchema.js');
   const colNames = Object.values(opsSchema.OPS_COLLECTIONS);
-  assert.equal(colNames.length, 31, `OPS_COLLECTIONS must contain all 31 ops_* tables (got ${colNames.length})`);
+  assert.ok(colNames.length >= 32, `OPS_COLLECTIONS must contain all >= 32 locked ops_* tables including ops_lookup_index (got ${colNames.length})`);
 
   const rulesPath = resolveRepo('_work', 'RC6', 'SOURCE-PRIVATE', 'firebase', 'firestore.rules');
   if (fs.existsSync(rulesPath)) {

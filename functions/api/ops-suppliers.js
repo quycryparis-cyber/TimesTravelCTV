@@ -29,6 +29,7 @@ import {
   OPS_SERVICE_TYPES,
   SUPPLIER_TYPE_PREFIXES,
   buildCommit2027ViewModel,
+  normalizeCatalogMatchName,
   normalizeCommit2027Category,
   normalizeCommit2027Unit,
   parseNullableCommitNumber,
@@ -681,6 +682,8 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     const { fundGroups, isPendingAmbiguous } = resolveSupplierFundGroups(base, fundCtx);
     return {
       ...base,
+      catalogHotelId: cleanOpsDocId(base.catalogHotelId || '', 96),
+      catalogHotelName: sanitizeOpsText(base.catalogHotelName || '', 160),
       bookingCcEmails: Array.isArray(base.bookingCcEmails) ? base.bookingCcEmails : [],
       emailVerifiedStatus: base.emailVerifiedStatus || base.emailStatus || (base.emailVerified && normalizeEmail(base.bookingEmail) ? 'Đã xác minh' : (normalizeEmail(base.bookingEmail) ? 'Chờ xác minh' : 'Chưa có email')),
       fundGroups,
@@ -725,6 +728,8 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
         s.legacySupplierCode,
         s.name,
         s.facilityId,
+        s.catalogHotelId,
+        s.catalogHotelName,
         s.ttksId,
         s.region,
         s.bookingEmail,
@@ -1054,6 +1059,8 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     const doc = {
       supplierCode,
       facilityId,
+      catalogHotelId: cleanOpsDocId(src?.catalogHotelId || '', 96),
+      catalogHotelName: sanitizeOpsText(src?.catalogHotelName || '', 160),
       name,
       serviceType,
       region: sanitizeOpsText(src?.region || '', 80),
@@ -1161,6 +1168,8 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     if (patch.roomTypeNames !== undefined) next.roomTypeNames = normalizeRoomTypeNames(patch.roomTypeNames);
     if (patch.allotmentEnabled !== undefined) next.allotmentEnabled = Boolean(patch.allotmentEnabled);
     if (patch.ttksId !== undefined) next.ttksId = sanitizeOpsText(patch.ttksId, 64);
+    if (patch.catalogHotelId !== undefined) next.catalogHotelId = cleanOpsDocId(patch.catalogHotelId, 96);
+    if (patch.catalogHotelName !== undefined) next.catalogHotelName = sanitizeOpsText(patch.catalogHotelName, 160);
     if (patch.bookingCcEmails !== undefined) {
       const { ccList } = normalizeSupplierCcList(patch.bookingCcEmails, patch.bookingEmail ?? next.bookingEmail);
       next.bookingCcEmails = ccList;
@@ -2789,6 +2798,275 @@ async function handleMapCommit2027Product(env, saToken, actor, body, fetcher, co
   }, 200, corsHeaders);
 }
 
+function extractCatalogHotelsFromVaultDoc(docData) {
+  if (!docData || typeof docData !== 'object') return [];
+  if (typeof docData.itemsJson === 'string' && docData.itemsJson.trim()) {
+    try {
+      const parsed = JSON.parse(docData.itemsJson);
+      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed?.hotels)) return parsed.hotels;
+      if (Array.isArray(parsed?.items)) return parsed.items;
+    } catch {
+      return [];
+    }
+  }
+  if (Array.isArray(docData.items)) return docData.items;
+  if (Array.isArray(docData.hotels)) return docData.hotels;
+  return [];
+}
+
+function findPartialCatalogCandidates(supNorm, catalogList) {
+  if (!supNorm || supNorm.length < 4) return [];
+  const supTokens = supNorm.split(' ').filter((t) => t.length >= 3);
+  const scored = [];
+  for (const h of catalogList) {
+    if (!h.normName || h.normName === supNorm) continue;
+    const isSub = (h.normName.includes(supNorm) || supNorm.includes(h.normName))
+      && Math.min(h.normName.length, supNorm.length) >= 4;
+    let sharedTokens = 0;
+    if (!isSub && supTokens.length >= 2) {
+      const hTokSet = new Set(h.normName.split(' ').filter((t) => t.length >= 3));
+      for (const tok of supTokens) {
+        if (hTokSet.has(tok)) sharedTokens += 1;
+      }
+    }
+    const overlapRatio = supTokens.length > 0 ? sharedTokens / supTokens.length : 0;
+    if (isSub || (sharedTokens >= 2 && overlapRatio >= 0.6)) {
+      scored.push({
+        catalogHotelId: h.hotelId,
+        catalogHotelName: h.hotelName,
+        score: isSub ? 100 + Math.min(h.normName.length, supNorm.length) : sharedTokens * 25
+      });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.catalogHotelName.localeCompare(b.catalogHotelName, 'vi'));
+  return scored.slice(0, 5).map(({ catalogHotelId, catalogHotelName }) => ({ catalogHotelId, catalogHotelName }));
+}
+
+async function handleAutoLinkCatalogHotels(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Phòng Sản phẩm, Quản lý hoặc Quản trị mới có quyền ghép danh mục bảng giá.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dryRun = body?.dryRun !== false;
+  const chunkSize = Math.min(50, Math.max(1, Math.floor(Number(body?.chunkSize) || 50)));
+  const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+  const targetEnv = body?.dataEnv === 'live' ? 'live' : (body?.dataEnv === 'pilot' ? 'pilot' : sysCfg.activeDataEnv);
+
+  let rawCatalogHotels = Array.isArray(body?.catalogHotels) ? body.catalogHotels : null;
+  if (!rawCatalogHotels) {
+    const vaultKey = String(body?.vaultKey || env?.CTV_VAULT_KEY || '').trim();
+    if (!vaultKey) {
+      return jsonResponse(
+        { ok: false, error: 'VAULT_NOT_CONFIGURED', message: 'Thiếu catalogHotels đầu vào và chưa cấu hình CTV_VAULT_KEY.' },
+        400,
+        corsHeaders
+      );
+    }
+    const vaultDoc = await fsGetDoc(
+      env,
+      saToken,
+      `portal_vault/${encodeURIComponent(vaultKey)}/meta`,
+      'index',
+      fetcher
+    ).catch(() => null);
+    rawCatalogHotels = extractCatalogHotelsFromVaultDoc(vaultDoc?.data);
+  }
+
+  const catalogById = new Map();
+  const catalogByNormName = new Map();
+  const catalogList = [];
+  for (const h of (Array.isArray(rawCatalogHotels) ? rawCatalogHotels : [])) {
+    if (!h || typeof h !== 'object') continue;
+    const hotelId = cleanOpsDocId(h.id || h.hotelId || h.facilityId || h.publicId || '', 96);
+    const hotelName = sanitizeOpsText(h.hotelName || h.name || h.title || '', 160);
+    const normName = normalizeCatalogMatchName(hotelName);
+    if (!hotelId || !normName) continue;
+    if (catalogById.has(hotelId)) continue;
+    const entry = { hotelId, hotelName, normName };
+    catalogById.set(hotelId, entry);
+    catalogList.push(entry);
+    if (!catalogByNormName.has(normName)) catalogByNormName.set(normName, []);
+    catalogByNormName.get(normName).push(entry);
+  }
+
+  const allSupplierDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.SUPPLIERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  );
+  const activeSuppliers = (Array.isArray(allSupplierDocs) ? allSupplierDocs : [])
+    .map((d) => ({
+      supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+      ...(d?.data || {})
+    }))
+    .filter((s) => s.supplierCode && s.isAliasRedirect !== true && s.active !== false);
+
+  const usedCatalogIds = new Set();
+  const alreadyLinked = [];
+  const pendingCandidates = [];
+
+  // Tier 1: Keep already-linked suppliers with valid catalogHotelId
+  for (const s of activeSuppliers) {
+    const existingCatId = cleanOpsDocId(s.catalogHotelId || '', 96);
+    if (existingCatId && catalogById.has(existingCatId)) {
+      alreadyLinked.push({
+        supplierCode: s.supplierCode,
+        supplierName: sanitizeOpsText(s.name || '', 160),
+        catalogHotelId: existingCatId,
+        catalogHotelName: sanitizeOpsText(s.catalogHotelName || catalogById.get(existingCatId)?.hotelName || '', 160)
+      });
+      usedCatalogIds.add(existingCatId);
+    } else {
+      pendingCandidates.push(s);
+    }
+  }
+
+  // Count how many unlinked suppliers share each normalized name to enforce strict 1-1 uniqueness
+  const pendingSupCountByNorm = new Map();
+  for (const s of pendingCandidates) {
+    const supNorm = normalizeCatalogMatchName(s.name || s.supplierName || '');
+    if (!supNorm) continue;
+    pendingSupCountByNorm.set(supNorm, (pendingSupCountByNorm.get(supNorm) || 0) + 1);
+  }
+
+  const matched = [];
+  const ambiguousReview = [];
+  let unlinkedCount = 0;
+
+  // Tier 2 (strict 1-1 exact normalized match) & Tier 3 (ambiguous/partial -> fail-closed review)
+  for (const s of pendingCandidates) {
+    const supName = sanitizeOpsText(s.name || s.supplierName || '', 160);
+    const supNorm = normalizeCatalogMatchName(supName);
+    if (!supNorm) {
+      unlinkedCount += 1;
+      continue;
+    }
+
+    const exactMatches = catalogByNormName.get(supNorm) || [];
+    const peerSupCount = pendingSupCountByNorm.get(supNorm) || 0;
+
+    if (exactMatches.length === 1 && peerSupCount === 1 && !usedCatalogIds.has(exactMatches[0].hotelId)) {
+      const hit = exactMatches[0];
+      usedCatalogIds.add(hit.hotelId);
+      matched.push({
+        supplierCode: s.supplierCode,
+        supplierName: supName,
+        catalogHotelId: hit.hotelId,
+        catalogHotelName: hit.hotelName,
+        normalizedKey: supNorm
+      });
+      continue;
+    }
+
+    if (exactMatches.length >= 2) {
+      ambiguousReview.push({
+        supplierCode: s.supplierCode,
+        supplierName: supName,
+        normalizedKey: supNorm,
+        reason: 'MULTIPLE_CATALOG_CANDIDATES',
+        candidates: exactMatches.slice(0, 5).map((h) => ({
+          catalogHotelId: h.hotelId,
+          catalogHotelName: h.hotelName
+        }))
+      });
+      continue;
+    }
+
+    if (exactMatches.length === 1 && (peerSupCount > 1 || usedCatalogIds.has(exactMatches[0].hotelId))) {
+      ambiguousReview.push({
+        supplierCode: s.supplierCode,
+        supplierName: supName,
+        normalizedKey: supNorm,
+        reason: peerSupCount > 1 ? 'DUPLICATE_SUPPLIER_NAME' : 'CATALOG_HOTEL_ALREADY_LINKED',
+        candidates: [{
+          catalogHotelId: exactMatches[0].hotelId,
+          catalogHotelName: exactMatches[0].hotelName
+        }]
+      });
+      continue;
+    }
+
+    const partialCandidates = findPartialCatalogCandidates(supNorm, catalogList);
+    if (partialCandidates.length > 0) {
+      ambiguousReview.push({
+        supplierCode: s.supplierCode,
+        supplierName: supName,
+        normalizedKey: supNorm,
+        reason: 'PARTIAL_SIMILARITY_ONLY',
+        candidates: partialCandidates
+      });
+      continue;
+    }
+
+    unlinkedCount += 1;
+  }
+
+  let appliedCount = 0;
+  let chunksWritten = 0;
+  if (!dryRun && matched.length > 0) {
+    const nowIso = new Date().toISOString();
+    const maxPerCall = 300;
+    const toApply = matched.slice(0, maxPerCall);
+    for (let i = 0; i < toApply.length; i += chunkSize) {
+      const slice = toApply.slice(i, i + chunkSize);
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        for (const item of slice) {
+          tx.set(
+            OPS_COLLECTIONS.SUPPLIERS,
+            item.supplierCode,
+            {
+              catalogHotelId: item.catalogHotelId,
+              catalogHotelName: item.catalogHotelName,
+              catalogLinkedAt: nowIso,
+              catalogLinkedBy: actor.email,
+              updatedAt: nowIso
+            },
+            { updateMask: ['catalogHotelId', 'catalogHotelName', 'catalogLinkedAt', 'catalogLinkedBy', 'updatedAt'] }
+          );
+        }
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'auto_link_catalog_hotels',
+          entityType: 'supplier_batch',
+          entityId: `catalog_link_chunk_${chunksWritten + 1}`,
+          dataEnv: targetEnv,
+          detail: {
+            chunkSize: slice.length,
+            supplierCodes: slice.map((x) => x.supplierCode).slice(0, 20)
+          }
+        });
+      }, { fetcher });
+      appliedCount += slice.length;
+      chunksWritten += 1;
+    }
+  }
+
+  return jsonResponse({
+    ok: true,
+    dryRun,
+    chunkSize,
+    dataEnv: targetEnv,
+    totalSuppliers: activeSuppliers.length,
+    alreadyLinkedCount: alreadyLinked.length,
+    matchedCount: matched.length,
+    appliedCount,
+    chunksWritten,
+    matched,
+    ambiguousCount: ambiguousReview.length,
+    ambiguousReview,
+    unlinkedCount
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -2852,6 +3130,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'map_commit_2027_product') {
       return await handleMapCommit2027Product(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'auto_link_catalog_hotels') {
+      return await handleAutoLinkCatalogHotels(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'upsert_commit') {
       return await handleUpsertCommit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

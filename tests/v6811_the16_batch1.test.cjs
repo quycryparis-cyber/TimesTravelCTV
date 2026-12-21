@@ -547,13 +547,14 @@ test('v6.8.11 [TC06] Sheet Mirror exact alignment ("l"/"c"/"r"), exact spaces & 
   assert.equal(g3.headers.get('X-TT-Edge-Cache'), 'MISS', 'POST invalidate must immediately purge cached stamp');
 });
 
-test('v6.8.11 [TC07] Hygiene: Zero-Emoji, Zero-CDN, 0-KB CTV Isolation & 4-file v6.8.11 version parity', () => {
-  assert.equal(JSON.parse(read('version.json')).version, '6.8.11');
-  assert.ok(read('assets/pwa.js').includes("const APP_VERSION='6.8.11'"));
-  assert.ok(read('src/utils/lazyVendor.js').includes("VENDOR_VER = '6.8.11'"));
+test('v6.8.11 [TC07] Hygiene: Zero-Emoji, Zero-CDN, 0-KB CTV Isolation & 4-file version parity', () => {
+  const curVer = JSON.parse(read('version.json')).version;
+  assert.match(curVer, /^6\.8\.(?:11|12|13|\d{2,})$/);
+  assert.ok(read('assets/pwa.js').includes(`const APP_VERSION='${curVer}'`));
+  assert.ok(read('src/utils/lazyVendor.js').includes(`VENDOR_VER = '${curVer}'`));
   const swTxt = read('sw.js');
-  assert.ok(swTxt.includes("VENDOR_CACHE='timestravel-ctv-vendor-v6.8.11'"));
-  assert.ok(swTxt.includes("'v6.8.11','v6.8.11-pro'"));
+  assert.ok(swTxt.includes(`VENDOR_CACHE='timestravel-ctv-vendor-v${curVer}'`));
+  assert.ok(swTxt.includes(`'v${curVer}','v${curVer}-pro'`));
 
   const ctvBundles = ['assets/prompt4.js', 'assets/pilot5.js', 'assets/pwa.js'];
   for (const rel of ctvBundles) {

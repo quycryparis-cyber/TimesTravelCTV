@@ -24,11 +24,13 @@ import {
   OPS_LOYALTY_STATES,
   OPS_ORDER_TYPES,
   OPS_SERVICE_TYPES,
+  DEFAULT_ROOM_BED_TYPE,
   cleanOpsDocId,
   sanitizeOpsText,
   normalizeOrderType,
   normalizeBedType,
   normalizeChildAgesText,
+  normalizeCustomerTypeV6812,
   prefixForOrderType,
   isValidInternalOrderCode,
   diffIsoNights,
@@ -41,6 +43,8 @@ import {
   buildCommissionDocId,
   buildDeleteRequestDocId,
   buildCommentDocId,
+  buildLookupIndexDocId,
+  buildCodeReturnTemplate,
   getVnDateParts,
   formatVndOps
 } from '../_lib/opsSchema.js';
@@ -120,13 +124,30 @@ function normalizeEmailListField(raw) {
   return out;
 }
 
-function normalizeRoomLinesInput(rawLines, serviceType = 'hotel') {
+function normalizeRoomLinesInput(rawLines, serviceType = 'hotel', prevRoomLines = []) {
   if (!Array.isArray(rawLines)) return [];
+  const prevList = Array.isArray(prevRoomLines) ? prevRoomLines : [];
+  const defaultHotelBed = normalizeBedType(DEFAULT_ROOM_BED_TYPE);
   return rawLines.map((line, idx) => {
     const src = (line && typeof line === 'object') ? line : {};
     const roomName = sanitizeOpsText(src.roomName || src.label || `Dòng ${idx + 1}`, 120);
     const qty = Math.max(0, Number(src.qty ?? src.rooms ?? 1) || 0);
-    const bedType = normalizeBedType(src.bedType || src.bedPreference || '');
+    const explicitBed = normalizeBedType(src.bedType || src.bedPreference || '');
+    let preservedBed = '';
+    if (!explicitBed && prevList.length > 0) {
+      const prevAtIdx = prevList[idx];
+      const prevByName = prevList.find(
+        (p) => p && sanitizeOpsText(p.roomName || p.label || '', 120).toLowerCase() === roomName.toLowerCase()
+      );
+      const matchedPrev = prevAtIdx && (
+        sanitizeOpsText(prevAtIdx.roomName || prevAtIdx.label || '', 120).toLowerCase() === roomName.toLowerCase()
+        || prevList.length === rawLines.length
+      ) ? prevAtIdx : prevByName;
+      if (matchedPrev) {
+        preservedBed = normalizeBedType(matchedPrev.bedType || matchedPrev.bedPreference || '');
+      }
+    }
+    const bedType = explicitBed || preservedBed || (serviceType === 'hotel' ? defaultHotelBed : '');
     const explicitExtraBedOff = src.hasExtraBed === false;
     const hasExtraBed = !explicitExtraBedOff && (src.hasExtraBed === true || Number(src.extraBedQty || 0) > 0);
     const extraBedQty = hasExtraBed ? Math.max(1, Math.min(20, Math.floor(Number(src.extraBedQty) || 1))) : 0;
@@ -679,10 +700,11 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
     || sanitizeOpsText(prev.supplierName ?? sup?.name ?? raw.title ?? '', 160);
   const title = sanitizeOpsText(raw.title ?? prev.title ?? supplierName ?? 'Dich vu', 160);
 
+  const prevRoomLines = Array.isArray(prev.roomLines) ? prev.roomLines : [];
   const rawRoomLines = raw.roomLines !== undefined
     ? (Array.isArray(raw.roomLines) ? raw.roomLines : [])
-    : (Array.isArray(prev.roomLines) ? prev.roomLines : []);
-  const roomLines = normalizeRoomLinesInput(rawRoomLines, serviceType);
+    : prevRoomLines;
+  const roomLines = normalizeRoomLinesInput(rawRoomLines, serviceType, prevRoomLines);
   const surcharges = raw.surcharges !== undefined
     ? (Array.isArray(raw.surcharges) ? raw.surcharges : [])
     : (Array.isArray(prev.surcharges) ? prev.surcharges : []);
@@ -1173,6 +1195,13 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
   const orderType = normalizeOrderType(body?.orderType, rawItemsInput);
   const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || '', 96);
   const idemDocId = cleanIdemKey ? cleanOpsDocId(`${dataEnv}_${cleanIdemKey}`, 120) : '';
+  const sourceQuoteCode = cleanOpsDocId(body?.sourceQuoteCode || body?.quoteCode || '', 32).toUpperCase();
+  const sourceQuoteVersion = sanitizeOpsText(body?.sourceQuoteVersion || body?.quoteVersion || '', 40);
+  const quotedClientSellingTotal = Math.max(0, Math.round(Number(body?.quotedClientSellingTotal ?? 0) || 0));
+  const ctvProfileCode = cleanOpsDocId(body?.ctvProfileCode || '', 32).toUpperCase();
+  const ctvUnidentified = Boolean(body?.ctvUnidentified === true);
+  const allowReuseQuoteCode = Boolean(body?.allowReuseQuoteCode === true);
+  const quoteIdxDocId = sourceQuoteCode ? buildLookupIndexDocId('bg', sourceQuoteCode) : '';
   const nowIso = new Date().toISOString();
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -1186,6 +1215,10 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
     const idemDocName = idemDocId ? fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, idemDocId) : '';
     if (idemDocName) {
       preReadNames.push(idemDocName);
+    }
+    const quoteIdxDocName = quoteIdxDocId ? fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, quoteIdxDocId) : '';
+    if (quoteIdxDocName) {
+      preReadNames.push(quoteIdxDocName);
     }
 
     const preMap = preReadNames.length ? await tx.batchGet(preReadNames) : new Map();
@@ -1213,6 +1246,23 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
         status: 409,
         code: 'ORDER_CODE_ALREADY_EXISTS'
       });
+    }
+
+    const quoteIdxSnap = quoteIdxDocName ? preMap.get(quoteIdxDocName) : null;
+    const prevQuoteIdx = quoteIdxSnap?.exists && quoteIdxSnap.data ? quoteIdxSnap.data : null;
+    const existingQuoteOrderCode = String(prevQuoteIdx?.linkedOrderCode || '').trim().toUpperCase();
+    if (sourceQuoteCode && existingQuoteOrderCode && !allowReuseQuoteCode) {
+      throw Object.assign(
+        new Error(`Mã báo giá ${sourceQuoteCode} đã được gắn với đơn ${existingQuoteOrderCode}. Vui lòng mở đơn cũ hoặc xác nhận dùng lại cho giao dịch riêng.`),
+        {
+          status: 409,
+          code: 'QUOTE_CODE_ALREADY_ORDERED',
+          extra: {
+            existingOrderCode: existingQuoteOrderCode,
+            sourceQuoteCode
+          }
+        }
+      );
     }
 
     const supplierLookup = new Map();
@@ -1249,11 +1299,18 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       guestRepName,
       guestPhone: normalizeVnPhone(body?.guestPhone || ''),
       customerId: cleanOpsDocId(body?.customerId || '', 64),
-      customerType: String(body?.customerType || (body?.ctvUid || body?.ctvName ? 'CTV' : 'RETAIL')).toUpperCase() === 'CTV' ? 'CTV' : 'RETAIL',
+      customerType: normalizeCustomerTypeV6812(
+        body?.customerType || (body?.ctvUid || body?.ctvName || ctvProfileCode || ctvUnidentified ? 'CTV' : 'RETAIL')
+      ),
       ctvUid: cleanOpsDocId(body?.ctvUid || '', 128),
       ctvName: sanitizeOpsText(body?.ctvName || '', 120),
+      ctvProfileCode,
+      ctvUnidentified,
       ctvEmail: normalizeEmail(body?.ctvEmail || ''),
       ctvPhone: normalizeVnPhone(body?.ctvPhone || ''),
+      sourceQuoteCode,
+      sourceQuoteVersion,
+      quotedClientSellingTotal,
       salesEmail,
       salesName,
       salesStaffId,
@@ -1289,6 +1346,25 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
 
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: true });
 
+    if (sourceQuoteCode && quoteIdxDocId) {
+      const prevLinked = Array.isArray(prevQuoteIdx?.linkedOrderCodes) ? prevQuoteIdx.linkedOrderCodes.filter(Boolean) : [];
+      const linkedOrderCodes = Array.from(new Set([...(existingQuoteOrderCode ? [existingQuoteOrderCode] : []), ...prevLinked, orderCode]));
+      tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, quoteIdxDocId, {
+        ...(prevQuoteIdx || {}),
+        indexId: quoteIdxDocId,
+        kind: prevQuoteIdx?.kind || 'quote_code',
+        quoteCode: sourceQuoteCode,
+        dataEnv,
+        linkedOrderCode: orderCode,
+        linkedOrderCodes,
+        linkedOrderAt: nowIso,
+        linkedOrderBy: actor.email,
+        ...(sourceQuoteVersion ? { sourceQuoteVersion } : {}),
+        ...(quotedClientSellingTotal > 0 ? { quotedClientSellingTotal } : {}),
+        updatedAt: nowIso
+      });
+    }
+
     if (idemDocId) {
       tx.set(OPS_COLLECTIONS.IDEMPOTENCY, idemDocId, {
         idempotencyKey: cleanIdemKey,
@@ -1309,8 +1385,11 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       detail: {
         orderType,
         reusedProvidedCode: Boolean(requestedCode),
+        sourceQuoteCode,
+        allowReuseQuoteCode,
         itemCount: computedItems.length,
         totalReceivable: finalOrder.totalReceivable,
+        quotedClientSellingTotal,
         totalNet: finalOrder.totalNet,
         hasCompleteNet: finalOrder.hasCompleteNet
       }
@@ -1374,6 +1453,13 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
   const orderType = normalizeOrderType(header.orderType, rawItemsInput);
   const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || orderIn?.idempotencyKey || '', 96);
   const idemDocId = cleanIdemKey ? cleanOpsDocId(`${dataEnv}_${cleanIdemKey}`, 120) : '';
+  const sourceQuoteCode = cleanOpsDocId(header.sourceQuoteCode || header.quoteCode || '', 32).toUpperCase();
+  const sourceQuoteVersion = sanitizeOpsText(header.sourceQuoteVersion || header.quoteVersion || '', 40);
+  const quotedClientSellingTotal = Math.max(0, Math.round(Number(header.quotedClientSellingTotal ?? 0) || 0));
+  const ctvProfileCode = cleanOpsDocId(header.ctvProfileCode || '', 32).toUpperCase();
+  const ctvUnidentified = Boolean(header.ctvUnidentified === true);
+  const allowReuseQuoteCode = Boolean(header.allowReuseQuoteCode === true || body?.allowReuseQuoteCode === true);
+  const quoteIdxDocId = sourceQuoteCode ? buildLookupIndexDocId('bg', sourceQuoteCode) : '';
   const nowIso = new Date().toISOString();
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -1387,6 +1473,10 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
     const idemDocName = idemDocId ? fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, idemDocId) : '';
     if (idemDocName) {
       preReadNames.push(idemDocName);
+    }
+    const quoteIdxDocName = quoteIdxDocId ? fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, quoteIdxDocId) : '';
+    if (quoteIdxDocName) {
+      preReadNames.push(quoteIdxDocName);
     }
 
     const preMap = preReadNames.length ? await tx.batchGet(preReadNames) : new Map();
@@ -1414,6 +1504,23 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
         status: 409,
         code: 'ORDER_CODE_ALREADY_EXISTS'
       });
+    }
+
+    const quoteIdxSnap = quoteIdxDocName ? preMap.get(quoteIdxDocName) : null;
+    const prevQuoteIdx = quoteIdxSnap?.exists && quoteIdxSnap.data ? quoteIdxSnap.data : null;
+    const existingQuoteOrderCode = String(prevQuoteIdx?.linkedOrderCode || '').trim().toUpperCase();
+    if (sourceQuoteCode && existingQuoteOrderCode && !allowReuseQuoteCode) {
+      throw Object.assign(
+        new Error(`Mã báo giá ${sourceQuoteCode} đã được gắn với đơn ${existingQuoteOrderCode}. Vui lòng mở đơn cũ hoặc xác nhận dùng lại cho giao dịch riêng.`),
+        {
+          status: 409,
+          code: 'QUOTE_CODE_ALREADY_ORDERED',
+          extra: {
+            existingOrderCode: existingQuoteOrderCode,
+            sourceQuoteCode
+          }
+        }
+      );
     }
 
     const supplierLookup = new Map();
@@ -1470,11 +1577,18 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       guestRepName,
       guestPhone: normalizeVnPhone(header.guestPhone || ''),
       customerId: cleanOpsDocId(header.customerId || '', 64),
-      customerType: String(header.customerType || (header.ctvUid || header.ctvName ? 'CTV' : 'RETAIL')).toUpperCase() === 'CTV' ? 'CTV' : 'RETAIL',
+      customerType: normalizeCustomerTypeV6812(
+        header.customerType || (header.ctvUid || header.ctvName || ctvProfileCode || ctvUnidentified ? 'CTV' : 'RETAIL')
+      ),
       ctvUid: cleanOpsDocId(header.ctvUid || '', 128),
       ctvName: sanitizeOpsText(header.ctvName || '', 120),
+      ctvProfileCode,
+      ctvUnidentified,
       ctvEmail: normalizeEmail(header.ctvEmail || ''),
       ctvPhone: normalizeVnPhone(header.ctvPhone || ''),
+      sourceQuoteCode,
+      sourceQuoteVersion,
+      quotedClientSellingTotal,
       payerName: sanitizeOpsText(header.payerName || '', 120),
       orderName: sanitizeOpsText(header.orderName || '', 160),
       orderNameLocked: Boolean(header.orderNameLocked === true),
@@ -1519,6 +1633,25 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
 
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: true });
 
+    if (sourceQuoteCode && quoteIdxDocId) {
+      const prevLinked = Array.isArray(prevQuoteIdx?.linkedOrderCodes) ? prevQuoteIdx.linkedOrderCodes.filter(Boolean) : [];
+      const linkedOrderCodes = Array.from(new Set([...(existingQuoteOrderCode ? [existingQuoteOrderCode] : []), ...prevLinked, orderCode]));
+      tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, quoteIdxDocId, {
+        ...(prevQuoteIdx || {}),
+        indexId: quoteIdxDocId,
+        kind: prevQuoteIdx?.kind || 'quote_code',
+        quoteCode: sourceQuoteCode,
+        dataEnv,
+        linkedOrderCode: orderCode,
+        linkedOrderCodes,
+        linkedOrderAt: nowIso,
+        linkedOrderBy: actor.email,
+        ...(sourceQuoteVersion ? { sourceQuoteVersion } : {}),
+        ...(quotedClientSellingTotal > 0 ? { quotedClientSellingTotal } : {}),
+        updatedAt: nowIso
+      });
+    }
+
     if (idemDocId) {
       tx.set(OPS_COLLECTIONS.IDEMPOTENCY, idemDocId, {
         idempotencyKey: cleanIdemKey,
@@ -1539,11 +1672,14 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       detail: {
         orderType,
         reusedProvidedCode: Boolean(requestedCode),
+        sourceQuoteCode,
+        allowReuseQuoteCode,
         itemCount: computedItems.length,
         servicesSellingTotal,
         discountAmount,
         adjustmentAmount,
         totalReceivable: finalOrder.totalReceivable,
+        quotedClientSellingTotal,
         totalNet: finalOrder.totalNet,
         hasCompleteNet: finalOrder.hasCompleteNet,
         emailAutoSent: false
@@ -1593,10 +1729,15 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
     if (patch.guestPhone !== undefined) nextBase.guestPhone = normalizeVnPhone(patch.guestPhone);
     if (patch.customerId !== undefined) nextBase.customerId = cleanOpsDocId(patch.customerId, 64);
     if (patch.customerType !== undefined) {
-      nextBase.customerType = String(patch.customerType).toUpperCase() === 'CTV' ? 'CTV' : 'RETAIL';
+      nextBase.customerType = normalizeCustomerTypeV6812(patch.customerType);
     }
     if (patch.ctvUid !== undefined) nextBase.ctvUid = cleanOpsDocId(patch.ctvUid, 128);
     if (patch.ctvName !== undefined) nextBase.ctvName = sanitizeOpsText(patch.ctvName, 120);
+    if (patch.ctvProfileCode !== undefined) nextBase.ctvProfileCode = cleanOpsDocId(patch.ctvProfileCode, 32).toUpperCase();
+    if (patch.ctvUnidentified !== undefined) nextBase.ctvUnidentified = Boolean(patch.ctvUnidentified === true);
+    if (patch.quotedClientSellingTotal !== undefined) {
+      nextBase.quotedClientSellingTotal = Math.max(0, Math.round(Number(patch.quotedClientSellingTotal) || 0));
+    }
     if (patch.ctvEmail !== undefined) nextBase.ctvEmail = normalizeEmail(patch.ctvEmail);
     if (patch.ctvPhone !== undefined) nextBase.ctvPhone = normalizeVnPhone(patch.ctvPhone);
     if (patch.payerName !== undefined) nextBase.payerName = sanitizeOpsText(patch.payerName, 120);
@@ -2735,15 +2876,724 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
 }
 
+const INQUIRY_RESULT_LABELS = Object.freeze({
+  CON_PHONG: 'Còn phòng',
+  HET_PHONG: 'Hết phòng',
+  CO_THAY_DOI: 'Có thay đổi'
+});
+
+function buildPilotClaimLockDocId(requestId) {
+  return cleanOpsDocId(`claim_req__pilot__${cleanOpsDocId(requestId, 96)}`, 120);
+}
+
+function buildPilotInquiryResponseDocId(requestId) {
+  return cleanOpsDocId(`inq_resp__pilot__${cleanOpsDocId(requestId, 96)}`, 120);
+}
+
+function resolveCtvRequestKind(rec = {}) {
+  const raw = String(rec?.requestKind || rec?.intent || '').trim().toUpperCase();
+  if (raw === 'ROOM_INQUIRY' || raw === 'INQUIRY' || raw === 'CHECK_ROOM') return 'ROOM_INQUIRY';
+  return 'CONFIRM_BOOKING';
+}
+
+function buildDefaultItemsFromCtvRequest(ctvReq = {}, body = {}) {
+  if (Array.isArray(body?.items) && body.items.length > 0) return body.items;
+  if (body?.item && typeof body.item === 'object') return [body.item];
+  if (Array.isArray(ctvReq.items) && ctvReq.items.length > 0) return ctvReq.items;
+  if (Array.isArray(ctvReq.hotels) && ctvReq.hotels.length > 0) {
+    return ctvReq.hotels.map((h) => {
+      const checkIn = normalizeIsoDate(h?.checkIn || h?.fromDate || ctvReq.checkIn || ctvReq.fromDate || '');
+      const checkOut = normalizeIsoDate(h?.checkOut || h?.toDate || ctvReq.checkOut || ctvReq.toDate || '');
+      const nights = Math.max(1, Number(h?.nights) || diffIsoNights(checkIn, checkOut) || 1);
+      const rawRooms = Array.isArray(h?.roomLines) && h.roomLines.length > 0
+        ? h.roomLines
+        : (Array.isArray(h?.rooms) && h.rooms.length > 0
+          ? h.rooms.map((r) => ({
+              roomName: sanitizeOpsText(r?.roomName || r?.name || 'Theo yêu cầu', 120),
+              qty: Math.max(1, Number(r?.qty ?? r?.rooms ?? 1) || 1),
+              nights,
+              bedType: r?.bedType || DEFAULT_ROOM_BED_TYPE
+            }))
+          : [{
+              roomName: sanitizeOpsText(h?.roomName || h?.roomSummary || 'Theo yêu cầu', 120),
+              qty: Math.max(1, Number(h?.roomsCount || h?.rooms || 1) || 1),
+              nights,
+              bedType: DEFAULT_ROOM_BED_TYPE
+            }]);
+      return {
+        serviceType: h?.serviceType || 'hotel',
+        supplierCode: h?.supplierCode || '',
+        facilityId: h?.facilityId || h?.hotelId || '',
+        supplierName: h?.supplierName || h?.hotelName || 'Khách sạn',
+        title: h?.title || h?.hotelName || 'Dịch vụ từ yêu cầu CTV',
+        checkIn,
+        checkOut,
+        nights,
+        roomsCount: Math.max(1, Number(h?.roomsCount || h?.rooms || 1) || 1),
+        adults: Number(h?.adults ?? ctvReq.adults ?? 2) || 2,
+        children: Number(h?.children ?? ctvReq.children ?? 0) || 0,
+        childAgesText: h?.childAgesText ?? h?.childAges ?? ctvReq.childAgesText ?? ctvReq.childAges ?? '',
+        roomLines: rawRooms,
+        supplierNote: h?.supplierNote || ctvReq.summary || ctvReq.note || ''
+      };
+    });
+  }
+
+  const checkIn = normalizeIsoDate(body?.checkIn || ctvReq.checkIn || ctvReq.fromDate || '');
+  const checkOut = normalizeIsoDate(body?.checkOut || ctvReq.checkOut || ctvReq.toDate || '');
+  const nights = Math.max(1, Number(body?.nights || ctvReq.nights) || diffIsoNights(checkIn, checkOut) || 1);
+  const roomsQty = Math.max(1, Number(body?.roomsCount || ctvReq.roomsCount || ctvReq.rooms || 1) || 1);
+  const roomLines = Array.isArray(body?.roomLines) && body.roomLines.length > 0
+    ? body.roomLines
+    : (Array.isArray(ctvReq.roomLines) && ctvReq.roomLines.length > 0
+      ? ctvReq.roomLines
+      : [{
+          roomName: sanitizeOpsText(body?.roomName || ctvReq.roomName || ctvReq.roomSummary || 'Theo yêu cầu', 120),
+          qty: roomsQty,
+          nights,
+          bedType: DEFAULT_ROOM_BED_TYPE
+        }]);
+
+  return [{
+    serviceType: body?.serviceType || 'hotel',
+    supplierCode: body?.supplierCode || ctvReq.supplierCode || '',
+    facilityId: body?.facilityId || ctvReq.facilityId || ctvReq.hotelId || '',
+    supplierName: body?.supplierName || ctvReq.hotelName || 'Khách sạn',
+    title: body?.title || ctvReq.hotelName || 'Dịch vụ từ yêu cầu CTV',
+    checkIn,
+    checkOut,
+    nights,
+    roomsCount: roomsQty,
+    adults: Number(body?.adults ?? ctvReq.adults ?? 2) || 2,
+    children: Number(body?.children ?? ctvReq.children ?? 0) || 0,
+    childAgesText: body?.childAgesText ?? body?.childAges ?? ctvReq.childAgesText ?? ctvReq.childAges ?? '',
+    roomLines,
+    surcharges: body?.surcharges,
+    netAmount: body?.netAmount,
+    unitNet: body?.unitNet,
+    bookingEmailOverride: body?.bookingEmailOverride || '',
+    supplierNote: body?.supplierNote || ctvReq.summary || ctvReq.note || ''
+  }];
+}
+
+async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const requestId = cleanOpsDocId(body?.requestId || body?.sourceCtvRequestId || '', 128);
+  if (!requestId) {
+    return jsonResponse({ ok: false, error: 'REQUEST_ID_REQUIRED', message: 'Thiếu mã yêu cầu CTV (requestId).' }, 400, corsHeaders);
+  }
+  if (body?.forceWriteLive === true) {
+    enforcePilotFirewall(dataEnv, 'write_live_portal_orders');
+  }
+
+  const nowIso = new Date().toISOString();
+  const pilotLockDocId = buildPilotClaimLockDocId(requestId);
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const reqDocName = fsDocName(env, 'portal_orders', requestId);
+    const pilotLockDocName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, pilotLockDocId);
+    const toRead = [reqDocName];
+    if (dataEnv === 'pilot') toRead.push(pilotLockDocName);
+
+    const snapMap = await tx.batchGet(toRead);
+    const reqSnap = snapMap.get(reqDocName);
+    if (!reqSnap?.exists || !reqSnap.data) {
+      throw Object.assign(new Error('CTV_REQUEST_NOT_FOUND'), { status: 404, code: 'CTV_REQUEST_NOT_FOUND' });
+    }
+    const ctvReq = reqSnap.data;
+
+    // Atomic duplicate-claim guard on BOTH Pilot and Live (prevents 2 Sales creating 2 TIMESBK codes)
+    const pilotLockData = dataEnv === 'pilot' ? (snapMap.get(pilotLockDocName)?.data || null) : null;
+    const existingOrderCode = String(
+      (dataEnv === 'pilot' ? pilotLockData?.linkedOpsOrderCode : '')
+      || ctvReq.linkedOpsOrderCode
+      || ''
+    ).trim().toUpperCase();
+    const existingClaimedBy = normalizeEmail(
+      (dataEnv === 'pilot' ? pilotLockData?.claimedBySalesEmail : '')
+      || ctvReq.claimedBySalesEmail
+      || ctvReq.linkedOpsBy
+      || ''
+    );
+    if (existingOrderCode || existingClaimedBy) {
+      throw Object.assign(
+        new Error(`Yêu cầu này đã được Sales (${existingClaimedBy || 'khác'}) nhận đơn${existingOrderCode ? ` (${existingOrderCode})` : ''}.`),
+        {
+          status: 409,
+          code: 'ALREADY_CLAIMED_BY_SALES',
+          extra: {
+            linkedOpsOrderCode: existingOrderCode,
+            claimedBySalesEmail: existingClaimedBy
+          }
+        }
+      );
+    }
+
+    const reqKind = resolveCtvRequestKind(ctvReq);
+    if (reqKind === 'ROOM_INQUIRY' && body?.forceClaim !== true) {
+      throw Object.assign(
+        new Error('Yêu cầu hỏi phòng chỉ xử lý bằng phản hồi Còn phòng / Hết phòng / Có thay đổi, không tự sinh mã TIMESBK.'),
+        { status: 400, code: 'INQUIRY_CANNOT_BE_CLAIMED_AS_ORDER' }
+      );
+    }
+
+    const rawItemsInput = buildDefaultItemsFromCtvRequest(ctvReq, body);
+    const supplierCodes = Array.from(new Set(
+      rawItemsInput.map((it) => cleanOpsDocId(it?.supplierCode || '', 40).toUpperCase()).filter(Boolean)
+    ));
+    const sourceQuoteCode = cleanOpsDocId(body?.sourceQuoteCode || ctvReq.quoteCode || ctvReq.sourceQuoteCode || '', 32).toUpperCase();
+    const quoteIdxDocId = sourceQuoteCode ? buildLookupIndexDocId('bg', sourceQuoteCode) : '';
+
+    const extraReadNames = supplierCodes.map((sc) => fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, sc));
+    const quoteIdxDocName = quoteIdxDocId ? fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, quoteIdxDocId) : '';
+    if (quoteIdxDocName) extraReadNames.push(quoteIdxDocName);
+    const extraMap = extraReadNames.length ? await tx.batchGet(extraReadNames) : new Map();
+
+    const supplierLookup = new Map();
+    for (const sc of supplierCodes) {
+      const snap = extraMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, sc));
+      if (snap?.exists && snap.data) supplierLookup.set(sc, snap.data);
+    }
+
+    const orderType = normalizeOrderType(body?.orderType, rawItemsInput);
+    const orderCode = orderType === OPS_ORDER_TYPES.BOOKING
+      ? await allocateBookingOrderCodeInTx(tx, env, dataEnv)
+      : await nextOpsCounterInTx(tx, env, dataEnv, prefixForOrderType(orderType));
+    const canonicalLoyaltyKey = buildCanonicalLoyaltyKey(requestId, orderCode);
+
+    const guestRepName = sanitizeOpsText(
+      body?.guestRepName || ctvReq.guestRepName || ctvReq.customerName || 'Khách đại diện',
+      120
+    );
+    const normalizedItems = rawItemsInput.map((raw, idx) => {
+      const itemId = cleanOpsDocId(raw?.itemId || `${orderCode}_i${idx + 1}`, 96);
+      return normalizeItemInput(raw, { orderCode, itemId, supplierLookup, nowIso });
+    });
+
+    const branch = sanitizeOpsText(body?.branch || actor.branch || 'Đà Nẵng', 40);
+    const branchCode = formatCanonicalBranchCode(body?.branchCode || branch || actor.branchCode || '');
+    const totalReceivable = Math.max(
+      0,
+      Math.round(Number(body?.totalReceivable ?? ctvReq.baseCtvTotal ?? ctvReq.totalReceivable ?? 0) || 0)
+    );
+    const quotedClientSellingTotal = Math.max(
+      0,
+      Math.round(Number(body?.quotedClientSellingTotal ?? ctvReq.clientSellingTotal ?? ctvReq.quotedClientSellingTotal ?? 0) || 0)
+    );
+
+    const baseOrder = {
+      orderCode,
+      dataEnv,
+      orderType,
+      guestRepName,
+      guestPhone: normalizeVnPhone(body?.guestPhone || ctvReq.guestPhone || ''),
+      customerId: cleanOpsDocId(body?.customerId || ctvReq.customerId || '', 64),
+      customerType: normalizeCustomerTypeV6812(body?.customerType || ctvReq.customerType || 'CTV'),
+      ctvUid: cleanOpsDocId(body?.ctvUid || ctvReq.ctvUid || '', 128),
+      ctvName: sanitizeOpsText(body?.ctvName || ctvReq.ctvName || '', 120),
+      ctvProfileCode: cleanOpsDocId(body?.ctvProfileCode || ctvReq.ctvProfileCode || '', 32).toUpperCase(),
+      ctvUnidentified: Boolean(body?.ctvUnidentified === true),
+      ctvEmail: normalizeEmail(body?.ctvEmail || ctvReq.ctvEmail || ''),
+      ctvPhone: normalizeVnPhone(body?.ctvPhone || ctvReq.ctvPhone || ''),
+      sourceQuoteCode,
+      sourceQuoteVersion: sanitizeOpsText(body?.sourceQuoteVersion || ctvReq.quoteVersion || '', 40),
+      quotedClientSellingTotal,
+      salesEmail: actor.email,
+      salesName: actor.name,
+      salesStaffId: sanitizeOpsText(actor.staffId || '', 16).toUpperCase(),
+      claimedBySalesEmail: actor.email,
+      claimedAt: nowIso,
+      branch,
+      branchCode,
+      totalReceivable,
+      actualReceived: 0,
+      actualPaid: 0,
+      allotmentTag: sanitizeOpsText(body?.allotmentTag || '', 40),
+      internalNote: sanitizeOpsText(body?.internalNote || ctvReq.summary || ctvReq.note || '', 1200),
+      sourceCtvRequestId: requestId,
+      canonicalLoyaltyKey,
+      loyaltySyncState: OPS_LOYALTY_STATES.NONE,
+      loyaltyCycle: 1,
+      isLocked: false,
+      commissionStatus: 'pending',
+      deleteRequested: false,
+      isDeleted: false,
+      cancelHistory: [],
+      hasPendingCancelRequest: false,
+      ...(dataEnv === 'pilot' ? {
+        pilotSimulatedLink: {
+          sourceCtvRequestId: requestId,
+          pilotLockDocId,
+          livePortalTouched: false
+        }
+      } : {}),
+      createdVia: 'claim_ctv_request',
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const { order: computedOrder, items: computedItems } = buildOrderWithSummary(baseOrder, normalizedItems);
+    for (const item of computedItems) {
+      tx.set(OPS_COLLECTIONS.ORDER_ITEMS, item.itemId, item);
+    }
+
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: true });
+
+    if (sourceQuoteCode && quoteIdxDocId) {
+      const prevQuoteIdx = extraMap.get(quoteIdxDocName)?.data || {};
+      const prevLinked = Array.isArray(prevQuoteIdx.linkedOrderCodes) ? prevQuoteIdx.linkedOrderCodes.filter(Boolean) : [];
+      tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, quoteIdxDocId, {
+        ...prevQuoteIdx,
+        indexId: quoteIdxDocId,
+        kind: prevQuoteIdx.kind || 'quote_code',
+        quoteCode: sourceQuoteCode,
+        dataEnv,
+        linkedOrderCode: orderCode,
+        linkedOrderCodes: Array.from(new Set([...prevLinked, orderCode])),
+        linkedOrderAt: nowIso,
+        linkedOrderBy: actor.email,
+        updatedAt: nowIso
+      });
+    }
+
+    // Atomic claim lock: Live writes portal_orders; Pilot writes ops_idempotency lock (Pilot Firewall!)
+    if (dataEnv === 'live') {
+      tx.set('portal_orders', requestId, {
+        linkedOpsOrderCode: orderCode,
+        linkedOpsOrderAt: nowIso,
+        linkedOpsBy: actor.email,
+        claimedBySalesEmail: actor.email,
+        claimedBySalesName: actor.name,
+        claimedAt: nowIso,
+        status: 'Đang xử lý',
+        updatedAt: nowIso
+      }, {
+        updateMask: [
+          'linkedOpsOrderCode',
+          'linkedOpsOrderAt',
+          'linkedOpsBy',
+          'claimedBySalesEmail',
+          'claimedBySalesName',
+          'claimedAt',
+          'status',
+          'updatedAt'
+        ]
+      });
+    } else {
+      tx.set(OPS_COLLECTIONS.IDEMPOTENCY, pilotLockDocId, {
+        lockId: pilotLockDocId,
+        requestId,
+        dataEnv: 'pilot',
+        action: 'claim_ctv_request',
+        linkedOpsOrderCode: orderCode,
+        claimedBySalesEmail: actor.email,
+        claimedBySalesName: actor.name,
+        claimedAt: nowIso,
+        status: 'Đang xử lý',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'claim_ctv_request',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv,
+      detail: {
+        requestId,
+        orderCode,
+        sourceQuoteCode,
+        firstItemId: computedItems[0]?.itemId || '',
+        pilotIsolated: dataEnv === 'pilot'
+      }
+    });
+
+    return {
+      dataEnv,
+      pilotIsolated: dataEnv === 'pilot',
+      orderCode,
+      order: stripActualPaidForActor(finalOrder, actor),
+      items: computedItems,
+      firstItemId: computedItems[0]?.itemId || ''
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 201, corsHeaders);
+}
+
+async function handleListCtvRequests(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const dataEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const statusFilter = String(body?.statusFilter || body?.status || 'pending').trim().toLowerCase();
+  const kindFilter = String(body?.requestKind || 'all').trim().toUpperCase();
+  const limit = Math.min(200, Math.max(1, Math.floor(Number(body?.limit) || 100)));
+
+  const listed = await fsListCollection(env, saToken, 'portal_orders', { pageSize: 200 }, fetcher).catch(() => ({ docs: [] }));
+  const rawDocs = Array.isArray(listed?.docs) ? listed.docs : [];
+
+  // On Pilot, overlay atomic claim & inquiry responses stored in ops_idempotency (1 single batchGet)
+  const pilotOverlayMap = new Map();
+  if (dataEnv === 'pilot' && rawDocs.length > 0) {
+    const idsToOverlay = rawDocs.slice(0, 50).map((d) => cleanOpsDocId(d?.id || '', 128)).filter(Boolean);
+    const overlayDocNames = [];
+    for (const rid of idsToOverlay) {
+      overlayDocNames.push(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotClaimLockDocId(rid)));
+      overlayDocNames.push(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotInquiryResponseDocId(rid)));
+    }
+    const oMap = overlayDocNames.length
+      ? await fsBatchGetDocs(env, saToken, overlayDocNames, null, fetcher).catch(() => new Map())
+      : new Map();
+    for (const rid of idsToOverlay) {
+      const claimSnap = oMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotClaimLockDocId(rid)));
+      const inqSnap = oMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotInquiryResponseDocId(rid)));
+      if (claimSnap?.exists || inqSnap?.exists) {
+        pilotOverlayMap.set(rid, {
+          claim: claimSnap?.exists ? claimSnap.data : null,
+          inquiry: inqSnap?.exists ? inqSnap.data : null
+        });
+      }
+    }
+  }
+
+  const canSeeAll = Boolean(actor.isSuperAdmin || actor.isManager || actor.isOperator || actor.isAccountant || actor.canViewAllBranches);
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+
+  let pendingCount = 0;
+  let inquiryPendingCount = 0;
+  let bookingPendingCount = 0;
+  const allVisible = [];
+
+  for (const doc of rawDocs) {
+    const requestId = cleanOpsDocId(doc?.id || '', 128);
+    if (!requestId) continue;
+    const d = doc?.data && typeof doc.data === 'object' ? doc.data : {};
+    const overlay = pilotOverlayMap.get(requestId) || null;
+    const claimOv = overlay?.claim || null;
+    const inqOv = overlay?.inquiry || null;
+
+    const requestKind = resolveCtvRequestKind(d);
+    const linkedOpsOrderCode = String(claimOv?.linkedOpsOrderCode || d.linkedOpsOrderCode || '').trim().toUpperCase();
+    const claimedBySalesEmail = normalizeEmail(claimOv?.claimedBySalesEmail || d.claimedBySalesEmail || d.linkedOpsBy || '');
+    const claimedBySalesName = sanitizeOpsText(claimOv?.claimedBySalesName || d.claimedBySalesName || '', 80);
+    const claimedAt = String(claimOv?.claimedAt || d.claimedAt || d.linkedOpsOrderAt || '');
+    const inquiryResult = String(inqOv?.inquiryResult || d.inquiryResult || '').trim().toUpperCase();
+    const inquiryResultLabel = sanitizeOpsText(
+      inqOv?.inquiryResultLabel || d.inquiryResultLabel || INQUIRY_RESULT_LABELS[inquiryResult] || '',
+      60
+    );
+    const inquiryNote = sanitizeOpsText(inqOv?.inquiryNote || d.inquiryNote || '', 1000);
+    const inquiryRespondedBy = normalizeEmail(inqOv?.inquiryRespondedBy || d.inquiryRespondedBy || '');
+    const inquiryRespondedAt = String(inqOv?.inquiryRespondedAt || d.inquiryRespondedAt || '');
+    const status = sanitizeOpsText(
+      claimOv?.status || inqOv?.status || d.status || (requestKind === 'ROOM_INQUIRY' ? 'Chờ kiểm phòng' : 'Mới nhận'),
+      60
+    );
+
+    const assignedSalesEmail = normalizeEmail(d.assignedSalesEmail || d.salesEmail || '');
+    if (!canSeeAll) {
+      const isMine = (assignedSalesEmail && assignedSalesEmail === actorEmail)
+        || (!assignedSalesEmail)
+        || (claimedBySalesEmail && claimedBySalesEmail === actorEmail)
+        || (inquiryRespondedBy && inquiryRespondedBy === actorEmail);
+      if (!isMine) continue;
+    }
+
+    const isCancelledOrClosed = status === 'Đã hủy' || status === 'Hoàn thành';
+    const isPending = requestKind === 'ROOM_INQUIRY'
+      ? (!inquiryResult && status !== 'Đã kiểm phòng' && !isCancelledOrClosed)
+      : (!linkedOpsOrderCode && !claimedBySalesEmail && !isCancelledOrClosed);
+
+    if (isPending) {
+      pendingCount += 1;
+      if (requestKind === 'ROOM_INQUIRY') inquiryPendingCount += 1;
+      else bookingPendingCount += 1;
+    }
+
+    allVisible.push({
+      requestId,
+      requestKind,
+      status,
+      isPending,
+      quoteCode: cleanOpsDocId(d.quoteCode || d.sourceQuoteCode || '', 32).toUpperCase(),
+      hotelName: sanitizeOpsText(d.hotelName || '', 160),
+      roomName: sanitizeOpsText(d.roomName || d.roomSummary || '', 160),
+      checkIn: normalizeIsoDate(d.checkIn || d.fromDate || ''),
+      checkOut: normalizeIsoDate(d.checkOut || d.toDate || ''),
+      roomsCount: Math.max(1, Number(d.roomsCount || d.rooms || 1) || 1),
+      adults: Math.max(0, Number(d.adults ?? 2) || 0),
+      children: Math.max(0, Number(d.children ?? 0) || 0),
+      guestRepName: sanitizeOpsText(d.guestRepName || d.customerName || '', 120),
+      guestPhone: normalizeVnPhone(d.guestPhone || ''),
+      ctvUid: cleanOpsDocId(d.ctvUid || '', 128),
+      ctvName: sanitizeOpsText(d.ctvName || '', 120),
+      ctvProfileCode: cleanOpsDocId(d.ctvProfileCode || '', 32).toUpperCase(),
+      ctvEmail: normalizeEmail(d.ctvEmail || ''),
+      ctvPhone: normalizeVnPhone(d.ctvPhone || ''),
+      assignedSalesEmail,
+      assignedSalesName: sanitizeOpsText(d.assignedSalesName || '', 80),
+      baseCtvTotal: Math.max(0, Math.round(Number(d.baseCtvTotal ?? d.totalReceivable ?? 0) || 0)),
+      clientSellingTotal: Math.max(0, Math.round(Number(d.clientSellingTotal ?? d.quotedClientSellingTotal ?? 0) || 0)),
+      summary: sanitizeOpsText(d.summary || d.note || '', 600),
+      linkedOpsOrderCode,
+      claimedBySalesEmail,
+      claimedBySalesName,
+      claimedAt,
+      inquiryResult,
+      inquiryResultLabel,
+      inquiryNote,
+      inquiryRespondedBy,
+      inquiryRespondedAt,
+      createdAt: String(d.createdAt || '')
+    });
+  }
+
+  let filtered = allVisible;
+  if (statusFilter === 'pending') {
+    filtered = filtered.filter((r) => r.isPending);
+  }
+  if (kindFilter === 'ROOM_INQUIRY' || kindFilter === 'CONFIRM_BOOKING') {
+    filtered = filtered.filter((r) => r.requestKind === kindFilter);
+  }
+
+  filtered.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || b.requestId.localeCompare(a.requestId));
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    requests: filtered.slice(0, limit),
+    total: filtered.length,
+    pendingCount,
+    inquiryPendingCount,
+    bookingPendingCount
+  }, 200, corsHeaders);
+}
+
+async function handleRespondCtvInquiry(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const requestId = cleanOpsDocId(body?.requestId || body?.sourceCtvRequestId || '', 128);
+  if (!requestId) {
+    return jsonResponse({ ok: false, error: 'REQUEST_ID_REQUIRED', message: 'Thiếu mã yêu cầu hỏi phòng (requestId).' }, 400, corsHeaders);
+  }
+  const rawResult = String(body?.result || body?.inquiryResult || '').trim().toUpperCase();
+  if (!Object.prototype.hasOwnProperty.call(INQUIRY_RESULT_LABELS, rawResult)) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_INQUIRY_RESULT', message: 'Kết quả kiểm phòng chỉ nhận: CON_PHONG, HET_PHONG hoặc CO_THAY_DOI.' },
+      400,
+      corsHeaders
+    );
+  }
+  const resultLabel = INQUIRY_RESULT_LABELS[rawResult];
+  const note = sanitizeOpsText(body?.note || body?.responseNote || '', 1000);
+  const nowIso = new Date().toISOString();
+  const pilotRespDocId = buildPilotInquiryResponseDocId(requestId);
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const reqDocName = fsDocName(env, 'portal_orders', requestId);
+    const snapMap = await tx.batchGet([reqDocName]);
+    const reqSnap = snapMap.get(reqDocName);
+    if (!reqSnap?.exists || !reqSnap.data) {
+      throw Object.assign(new Error('CTV_REQUEST_NOT_FOUND'), { status: 404, code: 'CTV_REQUEST_NOT_FOUND' });
+    }
+    const ctvReq = reqSnap.data;
+
+    // Issue #7: NEVER allocate TIMESBK or create ops_orders for ROOM_INQUIRY!
+    if (dataEnv === 'live') {
+      tx.set('portal_orders', requestId, {
+        inquiryResult: rawResult,
+        inquiryResultLabel: resultLabel,
+        inquiryNote: note,
+        inquiryRespondedBy: actor.email,
+        inquiryRespondedByName: actor.name,
+        inquiryRespondedAt: nowIso,
+        status: 'Đã kiểm phòng',
+        updatedAt: nowIso
+      }, {
+        updateMask: [
+          'inquiryResult',
+          'inquiryResultLabel',
+          'inquiryNote',
+          'inquiryRespondedBy',
+          'inquiryRespondedByName',
+          'inquiryRespondedAt',
+          'status',
+          'updatedAt'
+        ]
+      });
+    } else {
+      tx.set(OPS_COLLECTIONS.IDEMPOTENCY, pilotRespDocId, {
+        responseId: pilotRespDocId,
+        requestId,
+        dataEnv: 'pilot',
+        action: 'respond_ctv_inquiry',
+        inquiryResult: rawResult,
+        inquiryResultLabel: resultLabel,
+        inquiryNote: note,
+        inquiryRespondedBy: actor.email,
+        inquiryRespondedByName: actor.name,
+        inquiryRespondedAt: nowIso,
+        status: 'Đã kiểm phòng',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+    }
+
+    const notificationId = cleanOpsDocId(`ntf_inq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, 96);
+    const hotelLabel = sanitizeOpsText(ctvReq.hotelName || 'Khách sạn', 100);
+    tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
+      notificationId,
+      dataEnv,
+      type: 'ctv_inquiry_response',
+      requestId,
+      orderCode: '',
+      title: `Phản hồi kiểm phòng: ${resultLabel}`,
+      message: sanitizeOpsText(`${hotelLabel} — ${resultLabel}${note ? `: ${note}` : ''}`, 240),
+      targetEmail: normalizeEmail(ctvReq.ctvEmail || ''),
+      targetUid: cleanOpsDocId(ctvReq.ctvUid || '', 128),
+      targetRole: '',
+      actorEmail: actor.email,
+      actorName: actor.name || actor.email,
+      isRead: false,
+      readBy: [],
+      linkUrl: '/KLV',
+      createdAt: nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'respond_ctv_inquiry',
+      entityType: 'ctv_request',
+      entityId: requestId,
+      dataEnv,
+      detail: {
+        requestId,
+        result: rawResult,
+        resultLabel,
+        note,
+        notificationId,
+        orderCodeCreated: false
+      }
+    });
+
+    return {
+      dataEnv,
+      requestId,
+      result: rawResult,
+      resultLabel,
+      note,
+      status: 'Đã kiểm phòng',
+      respondedBy: actor.email,
+      respondedAt: nowIso,
+      notificationId,
+      orderCodeCreated: false
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+async function handleMarkCodeReturned(env, saToken, actor, body, fetcher, corsHeaders) {
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  const itemId = cleanOpsDocId(body?.itemId || '', 96);
+  if (!orderCode || !itemId) {
+    return jsonResponse({ ok: false, error: 'ORDER_AND_ITEM_REQUIRED', message: 'Cần truyền orderCode và itemId.' }, 400, corsHeaders);
+  }
+  const paymentDeadline = sanitizeOpsText(body?.paymentDeadline || body?.codeReturnPaymentDeadline || '', 80);
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    if (!canActorEditOrder(actor, cur)) {
+      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
+    }
+    enforceOrderNotLocked(cur);
+
+    const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
+    const idx = items.findIndex((it) => it.itemId === itemId);
+    if (idx < 0) {
+      throw Object.assign(new Error('ITEM_NOT_FOUND'), { status: 404, code: 'ITEM_NOT_FOUND' });
+    }
+
+    const target = { ...items[idx] };
+    const codeRef = sanitizeOpsText(target.supplierCodeRef || body?.supplierCodeRef || '', 40).toUpperCase();
+    if (!codeRef) {
+      throw Object.assign(
+        new Error('Dịch vụ chưa có mã CODE xác nhận của nhà cung cấp để đánh dấu đã trả CODE.'),
+        { status: 400, code: 'SUPPLIER_CODE_REQUIRED' }
+      );
+    }
+
+    target.supplierCodeRef = codeRef;
+    target.codeReturnedToCtv = true;
+    target.codeReturnedAt = nowIso;
+    target.codeReturnedBy = actor.email;
+    target.codeReturnedByName = actor.name;
+    target.codeReturnPaymentDeadline = paymentDeadline;
+    target.updatedAt = nowIso;
+
+    const roomNameText = Array.isArray(target.roomLines) && target.roomLines.length > 0
+      ? target.roomLines.map((rl) => sanitizeOpsText(rl?.roomName || rl?.label || '', 120)).filter(Boolean).join(', ')
+      : sanitizeOpsText(target.roomSummary || '', 160);
+    const returnTemplateText = buildCodeReturnTemplate({
+      orderCode,
+      guestRepName: cur.guestRepName || '',
+      hotelName: target.supplierName || target.title || '',
+      roomName: roomNameText,
+      checkIn: target.checkIn || cur.checkIn || '',
+      checkOut: target.checkOut || cur.checkOut || '',
+      supplierCodeRef: codeRef,
+      paymentDeadline
+    });
+
+    tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, target);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'mark_code_returned',
+      entityType: 'order_item',
+      entityId: itemId,
+      dataEnv: cur.dataEnv === 'live' ? 'live' : 'pilot',
+      detail: {
+        orderCode,
+        itemId,
+        supplierCodeRef: codeRef,
+        codeReturnPaymentDeadline: paymentDeadline
+      }
+    });
+
+    return {
+      orderCode,
+      itemId,
+      item: target,
+      returnTemplateText
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
 const ORDER_MUTATION_ACTIONS = new Set([
   'create_quick',
   'create_detailed',
   'update_header',
   'upsert_item',
   'set_supplier_code',
+  'mark_code_returned',
   'request_cancel',
   'confirm_cancel',
   'convert_ctv_request',
+  'claim_ctv_request',
+  'respond_ctv_inquiry',
   'request_delete_order',
   'reject_delete_order',
   'confirm_delete_order',
@@ -2799,6 +3649,9 @@ export async function onRequestPost(context) {
     if (action === 'set_supplier_code') {
       return await handleSetSupplierCode(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
+    if (action === 'mark_code_returned') {
+      return await handleMarkCodeReturned(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
     if (action === 'request_cancel') {
       return await handleRequestCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
@@ -2807,6 +3660,15 @@ export async function onRequestPost(context) {
     }
     if (action === 'convert_ctv_request') {
       return await handleConvertCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'claim_ctv_request') {
+      return await handleClaimCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'list_ctv_requests') {
+      return await handleListCtvRequests(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'respond_ctv_inquiry') {
+      return await handleRespondCtvInquiry(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'unc_alerts') {
       return await handleUncAlerts(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
@@ -2823,8 +3685,9 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
+    const extra = err?.extra && typeof err.extra === 'object' ? err.extra : {};
     return jsonResponse(
-      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
+      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
       status >= 400 && status < 600 ? status : 500,
       corsHeaders
     );

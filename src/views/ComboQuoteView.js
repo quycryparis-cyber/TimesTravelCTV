@@ -19,7 +19,15 @@ import {
   renderComboClientText,
   createComboInputSignature
 } from '../ComboEngine.js';
-import { openQuoteShareSheet } from '../utils/QuoteShareClient.js';
+import {
+  openQuoteShareSheet,
+  issueQuoteCode,
+  injectQuoteCodeIntoText,
+  copyQuoteWithBgCode,
+  createQuoteDraftFingerprint,
+  createQuoteCodeIdempotencyKey,
+  OFFLINE_COPY_NOTICE
+} from '../utils/QuoteShareClient.js';
 import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
 import { mountDateRangePicker, diffCalendarNights } from '../utils/DateRangePicker.js';
 import {
@@ -1024,14 +1032,18 @@ export function mountComboQuoteView(container, opts = {}) {
 
   const shareStateRef = {
     shareToken: '',
+    codeShareToken: '',
     quoteCode: '',
     shareUrl: '',
     status: '',
     version: 0,
+    quoteVersion: 0,
     expiresAt: '',
     publishedFingerprint: '',
+    issuedFingerprint: '',
     pendingClientRequestId: ''
   };
+  let inFlightComboCodeIssue = null;
   const submittedSalesIds = new Set();
   let salesSubmitting = false;
   let pickerInst = null;
@@ -2728,19 +2740,136 @@ export function mountComboQuoteView(container, opts = {}) {
     };
   };
 
+  const buildComboInternalMeta = () => {
+    const sp = latestSanitizedPayload || {};
+    const nights = calcComboNights(state.fromDate, state.toDate);
+    const counts = sp.counts || getPassengerCountsNow();
+    const baseCtvTotal = Number.isFinite(Number(latestComboResult?.componentTotals?.baseTotal))
+      ? Math.round(Number(latestComboResult.componentTotals.baseTotal))
+      : null;
+    const clientSellingTotal = sp.canFinalizeClientQuote && Number.isFinite(Number(sp.grandTotal))
+      ? Math.round(Number(sp.grandTotal))
+      : null;
+    const childAgesList = [];
+    for (const rm of state.rooms) {
+      for (const ch of (Array.isArray(rm.children) ? rm.children : [])) {
+        if (ch && Number.isFinite(Number(ch.age))) childAgesList.push(Math.floor(Number(ch.age)));
+      }
+      const infCount = Math.max(0, Math.floor(Number(rm.infants || 0)));
+      for (let i = 0; i < infCount; i++) childAgesList.push(0);
+    }
+    const roomsMeta = state.rooms.map((rm) => ({
+      roomName: rm.roomName,
+      qty: Math.max(1, Math.floor(Number(rm.roomsCount || 1))),
+      nights: Math.max(1, nights || 1),
+      programTitle: rm.programTitle || '',
+      unitCtvCost: Number.isFinite(Number(rm.unitRoomCost)) ? Math.round(Number(rm.unitRoomCost)) : null,
+      roomCtvTotal: parseVndInteger(rm.roomCost)
+    }));
+    const hotelId = String(state.hotelId || currentHotel?.id || '');
+    const hotelNameFinal = sp.hotelName || state.hotelName || 'Times Travel';
+    const hotelsMeta = Array.isArray(state.hotels) && state.hotels.length > 0
+      ? state.hotels.map((h) => ({
+        hotelId: String(h?.hotelId || h?.id || ''),
+        hotelName: String(h?.hotelName || h?.name || ''),
+        fromDate: String(h?.fromDate || state.fromDate || ''),
+        toDate: String(h?.toDate || state.toDate || ''),
+        nights: Math.max(0, Number(h?.nights || nights || 0)),
+        baseCtvTotal: Number.isFinite(Number(h?.baseCtvTotal)) ? Math.round(Number(h.baseCtvTotal)) : null,
+        clientSellingTotal: Number.isFinite(Number(h?.clientSellingTotal)) ? Math.round(Number(h.clientSellingTotal)) : null,
+        rooms: Array.isArray(h?.rooms) ? h.rooms : []
+      }))
+      : [{
+        hotelId,
+        hotelName: hotelNameFinal,
+        fromDate: state.fromDate || '',
+        toDate: state.toDate || '',
+        nights: Math.max(0, nights || 0),
+        baseCtvTotal,
+        clientSellingTotal,
+        rooms: roomsMeta
+      }];
+    const authUser = opts.authState?.user || opts.authState || globalThis?.window?.__ttCurrentAuthUser || null;
+    const authProfile = opts.authState?.profile || globalThis?.window?.__ttAuthProfile || null;
+    return {
+      hotelId,
+      baseCtvTotal,
+      clientSellingTotal,
+      adults: Math.max(0, Number(counts.adults || 0)),
+      children: Math.max(0, Number(counts.children || 0) + Number(counts.infants || 0)),
+      childAges: childAgesList.join(','),
+      ctvUid: String(authUser?.uid || ''),
+      ctvName: String(authProfile?.name || authUser?.displayName || authUser?.name || ''),
+      ctvEmail: String(authUser?.email || ''),
+      ctvProfileCode: String(authProfile?.profileCode || authProfile?.ctvCode || ''),
+      rooms: roomsMeta,
+      hotels: hotelsMeta
+    };
+  };
+
+  const ensureComboQuoteCode = async () => {
+    if (!latestSanitizedPayload?.canFinalizeClientQuote) {
+      return { ok: false, offline: false, quoteCode: '' };
+    }
+    const snap = buildShareSnapshot();
+    const internalMeta = buildComboInternalMeta();
+    const fp = createQuoteDraftFingerprint(snap) + `|${internalMeta.baseCtvTotal ?? ''}`;
+    if (shareStateRef.quoteCode && shareStateRef.issuedFingerprint === fp) {
+      return {
+        ok: true,
+        offline: false,
+        quoteCode: shareStateRef.quoteCode,
+        shareToken: shareStateRef.codeShareToken || shareStateRef.shareToken,
+        quoteVersion: shareStateRef.quoteVersion || shareStateRef.version || 1,
+        reused: true
+      };
+    }
+    if (inFlightComboCodeIssue) return inFlightComboCodeIssue;
+    const idempotencyKey = createQuoteCodeIdempotencyKey(fp);
+    inFlightComboCodeIssue = issueQuoteCode({
+      snapshot: snap,
+      internalMeta,
+      idempotencyKey,
+      existingQuoteCode: shareStateRef.quoteCode || '',
+      existingShareToken: shareStateRef.codeShareToken || shareStateRef.shareToken || '',
+      draftFingerprint: fp,
+      ...(opts.quoteShareOptions || {})
+    }).then((res) => {
+      if (res?.ok && res.quoteCode) {
+        shareStateRef.quoteCode = res.quoteCode;
+        if (res.shareToken) shareStateRef.codeShareToken = res.shareToken;
+        shareStateRef.quoteVersion = res.quoteVersion || 1;
+        shareStateRef.issuedFingerprint = fp;
+      }
+      return res;
+    }).finally(() => {
+      inFlightComboCodeIssue = null;
+    });
+    return inFlightComboCodeIssue;
+  };
+
   // Mục #16 & #17: Bỏ hẳn nút "Thêm" / khung mở rộng; đặt đúng 1 hàng 3 nút >= 44px:
   // 1. Sao chép (chính) | 2. Gửi link báo giá (Share Sheet có Tải PDF) | 3. Hỏi Sales
   const copyBtn = mkBtn('Sao chép', async () => {
     if (!latestSanitizedPayload?.canFinalizeClientQuote) return;
-    const text = previewManuallyEdited
+    const getCleanComboText = () => (previewManuallyEdited
       ? previewArea.value
-      : renderComboClientText(latestSanitizedPayload);
-    if (typeof opts.onCopy === 'function') {
-      await opts.onCopy(text, latestSanitizedPayload);
-    } else if (globalThis.navigator?.clipboard?.writeText) {
-      await globalThis.navigator.clipboard.writeText(text);
+      : renderComboClientText(latestSanitizedPayload));
+    const { finalText, codeRes } = await copyQuoteWithBgCode({
+      getCleanText: getCleanComboText,
+      ensureCode: ensureComboQuoteCode,
+      onCopy: typeof opts.onCopy === 'function'
+        ? (txt) => opts.onCopy(txt, latestSanitizedPayload)
+        : null
+    });
+    if (codeRes?.ok && codeRes.quoteCode) {
+      previewArea.value = finalText;
+      statusLine.textContent = `Đã sao chép báo giá Combo (${codeRes.quoteCode} — 0 lộ giá vốn / lãi).`;
+    } else if (codeRes?.offline) {
+      statusLine.textContent = OFFLINE_COPY_NOTICE;
+    } else {
+      statusLine.textContent = 'Đã sao chép báo giá Combo gửi khách (0 lộ giá vốn / lãi).';
     }
-    statusLine.textContent = 'Đã sao chép báo giá Combo gửi khách (0 lộ giá vốn / lãi).';
   }, 'action p4primary');
   copyBtn.setAttribute('data-combo-copy-zalo', '1');
 
@@ -2749,6 +2878,7 @@ export function mountComboQuoteView(container, opts = {}) {
     openQuoteShareSheet({
       doc,
       getSnapshot: buildShareSnapshot,
+      getInternalMeta: buildComboInternalMeta,
       onDownloadPdf: openComboPdfExportModal,
       stateRef: shareStateRef,
       ...(opts.quoteShareOptions || {})
@@ -2768,20 +2898,30 @@ export function mountComboQuoteView(container, opts = {}) {
     salesSubmitting = true;
     salesBtn.disabled = true;
     try {
+      const codeRes = latestSanitizedPayload?.canFinalizeClientQuote
+        ? await ensureComboQuoteCode()
+        : { ok: false, offline: false, quoteCode: '' };
+      const issuedCode = codeRes?.ok ? codeRes.quoteCode : (shareStateRef.quoteCode || '');
+      const issuedVer = codeRes?.ok ? (codeRes.quoteVersion || 1) : (shareStateRef.quoteVersion || 1);
+      const finalQuoteText = issuedCode ? injectQuoteCodeIntoText(previewArea.value, issuedCode) : previewArea.value;
       await opts.onAskSales?.({
         clientRequestId,
         idempotencyKey: clientRequestId,
+        intent: 'ROOM_INQUIRY',
+        requestKind: 'ROOM_INQUIRY',
+        quoteCode: issuedCode,
+        quoteVersion: issuedVer,
         hotel: currentHotel || { id: state.hotelId, hotelName: state.hotelName },
         hotelName: state.hotelName || 'Combo Times Travel',
         fromDate: state.fromDate,
         toDate: state.toDate,
         comboResult: latestComboResult,
         sanitizedPayload: latestSanitizedPayload,
-        quoteText: previewArea.value
+        quoteText: finalQuoteText
       });
       submittedSalesIds.add(clientRequestId);
       salesBtn.textContent = `Đã gửi Sales (${clientRequestId})`;
-      statusLine.textContent = `Đã gửi yêu cầu xác nhận về Sales (Mã chống trùng: ${clientRequestId}).`;
+      statusLine.textContent = `Đã gửi yêu cầu xác nhận về Sales${issuedCode ? ` (${issuedCode})` : ''} (Mã chống trùng: ${clientRequestId}).`;
     } finally {
       salesSubmitting = false;
     }

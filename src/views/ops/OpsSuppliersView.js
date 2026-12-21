@@ -219,6 +219,8 @@ function normalizeSupplier(raw = {}) {
     ...raw,
     supplierCode: String(raw.supplierCode || raw.code || raw.id || '').trim().toUpperCase(),
     facilityId: String(raw.facilityId || raw.hotelId || raw.sourceFacilityId || '').trim(),
+    catalogHotelId: String(raw.catalogHotelId || '').trim(),
+    catalogHotelName: String(raw.catalogHotelName || '').trim(),
     ttksId: String(raw.ttksId || '').trim(),
     name: String(raw.name || raw.supplierName || raw.facilityName || '').trim(),
     serviceType,
@@ -474,6 +476,17 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   const headActions = el(doc, 'div', 'tt-sup-head-actions-v2');
 
   if (canEdit) {
+    const autoLinkBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
+    autoLinkBtn.type = 'button';
+    autoLinkBtn.setAttribute('data-sup-action', 'auto-link-catalog');
+    autoLinkBtn.appendChild(createSvgIcon(doc, 'sync'));
+    autoLinkBtn.appendChild(doc.createTextNode('Ghép danh mục bảng giá (1-1)'));
+    autoLinkBtn.addEventListener('click', () => {
+      closeOverflowMenu();
+      openAutoLinkCatalogModal();
+    });
+    headActions.appendChild(autoLinkBtn);
+
     const createBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-sup-add-btn');
     createBtn.type = 'button';
     createBtn.setAttribute('data-sup-action', 'create');
@@ -537,6 +550,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     addMenuItem('tag', 'Xuất bảng ánh xạ 328 NCC', () => openExportFacilityMappingModal());
 
     if (canEdit) {
+      addMenuItem('sync', 'Ghép danh mục bảng giá (1-1)', () => openAutoLinkCatalogModal());
       addMenuItem('mail', 'Nhập Email tích hợp (Cột A..I)', () => openIntegratedEmailImportModal());
       addMenuItem('mail', 'Nhập Email NCC Pilot (3 cột)', () => openPilotEmailImportModal());
       addMenuItem('tag', 'Chuẩn hóa mã NCC (KS..KHAC)', () => openMigrateCodesModal(), serverStats.legacyCodeCount);
@@ -2771,6 +2785,217 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     });
 
     mFoot.append(cancelBtn, previewBtn, commitBtn);
+  }
+
+  /* ==================== AUTO-LINK CATALOG HOTELS (1-1) MODAL (#12) ==================== */
+
+  function openAutoLinkCatalogModal() {
+    if (!canEdit) return;
+    const { mBody, mFoot } = buildModalShell('Ghép danh mục bảng giá khách sạn (1-1)');
+
+    const intro = el(
+      doc,
+      'div',
+      'tt-ol-note-box',
+      'Tự động đối chiếu 1-1 khách sạn trong Danh mục NCC với bảng giá Cổng CTV (bỏ hậu tố sao 5*, 5 sao) để tự nạp đúng hạng phòng khi tạo đơn. Các cơ sở khớp mơ hồ sẽ được tách riêng để Phòng Sản phẩm kiểm tra, không tự ghép.'
+    );
+    mBody.appendChild(intro);
+
+    const previewBox = el(doc, 'div', 'tt-ol-state-box');
+    previewBox.setAttribute('data-auto-link-preview', 'true');
+    previewBox.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Đang quét xem trước các cặp khớp 1-1...'));
+    mBody.appendChild(previewBox);
+
+    const listSlot = el(doc, 'div', 'tt-sup-autolink-results');
+    listSlot.style.display = 'flex';
+    listSlot.style.flexDirection = 'column';
+    listSlot.style.gap = '10px';
+    mBody.appendChild(listSlot);
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const retryPreviewBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Quét lại');
+    retryPreviewBtn.type = 'button';
+
+    const confirmBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Xác nhận lưu ghép 1-1');
+    confirmBtn.type = 'button';
+    confirmBtn.setAttribute('data-action', 'confirm-auto-link');
+    confirmBtn.disabled = true;
+
+    let cachedCatalogHotels = [];
+    let lastPreviewRes = null;
+
+    async function resolveCatalogHotelsForLink() {
+      let raw = [];
+      if (Array.isArray(ctx?.state?.catalogHotels) && ctx.state.catalogHotels.length) {
+        raw = ctx.state.catalogHotels;
+      } else if (Array.isArray(globalThis?.window?.CATALOG?.hotels) && globalThis.window.CATALOG.hotels.length) {
+        raw = globalThis.window.CATALOG.hotels;
+      } else if (Array.isArray(globalThis?.__ttPortalCatalogHotels) && globalThis.__ttPortalCatalogHotels.length) {
+        raw = globalThis.__ttPortalCatalogHotels;
+      } else if (typeof ctx?.ensureCatalogHotelsLoaded === 'function') {
+        try {
+          const loaded = await ctx.ensureCatalogHotelsLoaded();
+          if (Array.isArray(loaded)) raw = loaded;
+        } catch (_) {}
+      }
+      return raw
+        .filter((h) => h && typeof h === 'object' && (h.id || h.hotelId || h.facilityId))
+        .map((h) => ({
+          id: String(h.id || h.hotelId || h.facilityId || '').trim(),
+          hotelName: String(h.hotelName || h.name || h.title || '').trim(),
+          name: String(h.name || h.hotelName || h.title || '').trim()
+        }))
+        .filter((h) => h.id && h.hotelName);
+    }
+
+    async function runPreview() {
+      if (!client || typeof client.autoLinkCatalogHotels !== 'function') {
+        previewBox.className = 'tt-ol-state-box is-error';
+        previewBox.innerHTML = '';
+        previewBox.appendChild(el(doc, 'p', 'tt-ol-state-title', 'OpsClient chưa hỗ trợ autoLinkCatalogHotels.'));
+        return;
+      }
+      confirmBtn.disabled = true;
+      retryPreviewBtn.disabled = true;
+      previewBox.className = 'tt-ol-state-box';
+      previewBox.innerHTML = '';
+      previewBox.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Đang đối chiếu 1-1 với danh mục bảng giá...'));
+      listSlot.innerHTML = '';
+
+      try {
+        cachedCatalogHotels = await resolveCatalogHotelsForLink();
+        const payload = { dryRun: true, chunkSize: 50 };
+        if (cachedCatalogHotels.length > 0) {
+          payload.catalogHotels = cachedCatalogHotels;
+        }
+        const res = await client.autoLinkCatalogHotels(payload);
+        if (destroyed) return;
+        lastPreviewRes = res || {};
+
+        const alreadyLinked = Number(res?.alreadyLinkedCount || 0);
+        const matched = Array.isArray(res?.matched) ? res.matched : [];
+        const matchedCount = Number(res?.matchedCount ?? matched.length);
+        const ambiguous = Array.isArray(res?.ambiguousReview) ? res.ambiguousReview : [];
+        const ambiguousCount = Number(res?.ambiguousCount ?? ambiguous.length);
+        const unlinkedCount = Number(res?.unlinkedCount || 0);
+
+        previewBox.innerHTML = '';
+        previewBox.appendChild(el(
+          doc,
+          'p',
+          'tt-ol-state-title',
+          `Kết quả xem trước: ${matchedCount} cặp khớp 1-1 mới · ${alreadyLinked} đã ghép sẵn · ${ambiguousCount} cần Phòng Sản phẩm kiểm · ${unlinkedCount} chưa có trên bảng giá`
+        ));
+
+        if (matched.length > 0) {
+          const mCard = el(doc, 'div', 'tt-ol-note-box');
+          mCard.appendChild(el(doc, 'strong', '', `Danh sách khớp 1-1 sẵn sàng lưu (${matched.length}):`));
+          const ul = doc.createElement('ul');
+          ul.style.margin = '6px 0 0';
+          ul.style.paddingLeft = '18px';
+          ul.style.maxHeight = '180px';
+          ul.style.overflowY = 'auto';
+          for (const pair of matched.slice(0, 60)) {
+            const li = doc.createElement('li');
+            li.style.fontSize = '12.5px';
+            li.style.marginBottom = '3px';
+            const supLabel = [pair.supplierCode, pair.supplierName || pair.name].filter(Boolean).join(' · ');
+            const catLabel = [pair.catalogHotelName || pair.hotelName, pair.catalogHotelId ? `(${pair.catalogHotelId})` : ''].filter(Boolean).join(' ');
+            li.textContent = `${supLabel} \u2192 ${catLabel}`;
+            ul.appendChild(li);
+          }
+          if (matched.length > 60) {
+            const moreLi = doc.createElement('li');
+            moreLi.style.fontSize = '12px';
+            moreLi.textContent = `...và ${matched.length - 60} cặp khớp 1-1 khác.`;
+            ul.appendChild(moreLi);
+          }
+          mCard.appendChild(ul);
+          listSlot.appendChild(mCard);
+        }
+
+        if (ambiguous.length > 0) {
+          const aCard = el(doc, 'div', 'tt-ol-note-box');
+          aCard.style.borderColor = '#F59E0B';
+          aCard.style.background = '#FFFBEB';
+          aCard.appendChild(el(doc, 'strong', '', `Cần Phòng Sản phẩm kiểm tra thủ công (${ambiguous.length} — KHÔNG tự ghép):`));
+          const ul = doc.createElement('ul');
+          ul.style.margin = '6px 0 0';
+          ul.style.paddingLeft = '18px';
+          ul.style.maxHeight = '160px';
+          ul.style.overflowY = 'auto';
+          for (const item of ambiguous.slice(0, 40)) {
+            const li = doc.createElement('li');
+            li.style.fontSize = '12.5px';
+            li.style.marginBottom = '3px';
+            const supLabel = [item.supplierCode, item.supplierName || item.name].filter(Boolean).join(' · ');
+            const candTxt = Array.isArray(item.candidates) && item.candidates.length
+              ? ` (Ứng viên: ${item.candidates.map((c) => (typeof c === 'string' ? c : (c.hotelName || c.name || c.id || ''))).filter(Boolean).join(', ')})`
+              : (item.reason ? ` — ${item.reason}` : '');
+            li.textContent = `${supLabel}${candTxt}`;
+            ul.appendChild(li);
+          }
+          aCard.appendChild(ul);
+          listSlot.appendChild(aCard);
+        }
+
+        confirmBtn.textContent = matchedCount > 0
+          ? `Xác nhận lưu ghép 1-1 (${matchedCount} cặp)`
+          : 'Không có cặp mới để lưu';
+        confirmBtn.disabled = matchedCount <= 0;
+      } catch (err) {
+        if (destroyed) return;
+        previewBox.className = 'tt-ol-state-box is-error';
+        previewBox.innerHTML = '';
+        previewBox.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Không thể quét xem trước ghép danh mục'));
+        previewBox.appendChild(el(doc, 'div', '', err?.message || 'Lỗi kết nối máy chủ.'));
+      } finally {
+        if (!destroyed) retryPreviewBtn.disabled = false;
+      }
+    }
+
+    retryPreviewBtn.addEventListener('click', () => runPreview());
+
+    confirmBtn.addEventListener('click', async () => {
+      if (!lastPreviewRes || !client || typeof client.autoLinkCatalogHotels !== 'function') return;
+      confirmBtn.disabled = true;
+      retryPreviewBtn.disabled = true;
+      cancelBtn.disabled = true;
+      confirmBtn.textContent = 'Đang lưu ghép 1-1...';
+
+      let totalSaved = 0;
+      let rounds = 0;
+      try {
+        let keepGoing = true;
+        while (keepGoing && rounds < 10) {
+          rounds += 1;
+          const payload = { dryRun: false, chunkSize: 50 };
+          if (cachedCatalogHotels.length > 0) {
+            payload.catalogHotels = cachedCatalogHotels;
+          }
+          const res = await client.autoLinkCatalogHotels(payload);
+          const savedThisRound = Number(res?.updatedCount ?? res?.linkedCount ?? res?.matchedCount ?? 0);
+          totalSaved += savedThisRound;
+          const remaining = Number(res?.remainingCount || 0);
+          keepGoing = Boolean(res?.hasMore === true || (remaining > 0 && savedThisRound > 0));
+        }
+        toast(`Đã lưu ghép 1-1 danh mục bảng giá cho ${totalSaved} khách sạn.`, 'success');
+        closeModal();
+        await loadSuppliers();
+      } catch (err) {
+        toast(err?.message || 'Không thể lưu ghép danh mục bảng giá.', 'error');
+        confirmBtn.disabled = false;
+        retryPreviewBtn.disabled = false;
+        cancelBtn.disabled = false;
+        confirmBtn.textContent = 'Xác nhận lưu ghép 1-1';
+      }
+    });
+
+    mFoot.append(cancelBtn, retryPreviewBtn, confirmBtn);
+    runPreview();
   }
 
   /* ==================== SCHEME C MIGRATION MODAL (ISSUE #3) ==================== */

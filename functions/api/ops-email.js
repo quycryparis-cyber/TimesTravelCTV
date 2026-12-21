@@ -635,6 +635,184 @@ async function getRefreshedMailboxAccessToken(env, saToken, cred, fetcher) {
   return refreshed;
 }
 
+async function completePilotSimulatedBookingSend({
+  env,
+  saToken,
+  actor,
+  order,
+  items,
+  targetItem,
+  toEmail,
+  forcedCc,
+  subject,
+  bodyText,
+  outboxId,
+  nowIso,
+  requestedSenderCompanyEmail,
+  fetcher,
+  corsHeaders
+}) {
+  const optCred = await resolveSenderMailboxCredential(env, saToken, actor, requestedSenderCompanyEmail, fetcher).catch(() => null);
+  const senderCompanyEmail = optCred?.companyEmail
+    || sanitizeOpsText(requestedSenderCompanyEmail || '', 120).toLowerCase()
+    || actor.email;
+  const delegationMode = optCred ? resolveDelegationMode(optCred, actor) : 'pilot_simulated';
+  const threadDocId = buildThreadDocId(order.orderCode, targetItem.itemId);
+  const existingThreadDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, fetcher).catch(() => null);
+  const prevMessages = Array.isArray(existingThreadDoc?.data?.messages) ? existingThreadDoc.data.messages : [];
+  const simThreadId = existingThreadDoc?.data?.gmailThreadId || `pilot_thr_${threadDocId}`;
+  const simMessageId = `pilot_msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const nextMessageEntry = {
+    direction: 'outbound',
+    kind: 'booking',
+    deliveryMode: 'PILOT_SIMULATED',
+    simulated: true,
+    gmailMessageId: simMessageId,
+    gmailThreadId: simThreadId,
+    from: senderCompanyEmail,
+    to: toEmail,
+    cc: forcedCc,
+    subject,
+    bodyText,
+    actualActorLoginEmail: actor.email,
+    senderCompanyEmail,
+    sentAt: nowIso
+  };
+
+  const updatedItem = {
+    ...targetItem,
+    itemStatus: OPS_ITEM_STATUSES.WAITING_SUPPLIER,
+    emailThreadDocId: threadDocId,
+    gmailThreadId: simThreadId,
+    lastSentAt: nowIso,
+    lastSentBy: actor.email,
+    lastSenderMailbox: senderCompanyEmail,
+    lastDeliveryMode: 'PILOT_SIMULATED',
+    lastSendError: '',
+    updatedAt: nowIso
+  };
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    tx.set(OPS_COLLECTIONS.OUTBOUND_OUTBOX, outboxId, {
+      outboxId,
+      dataEnv: 'pilot',
+      kind: 'booking',
+      orderCode: order.orderCode,
+      itemId: targetItem.itemId,
+      to: toEmail,
+      cc: forcedCc,
+      subject,
+      bodyText,
+      sendMode: 'pilot_simulated',
+      deliveryMode: 'PILOT_SIMULATED',
+      simulated: true,
+      sendStatus: 'pilot_simulated_sent',
+      gmailMessageId: simMessageId,
+      gmailThreadId: simThreadId,
+      actualActorLoginEmail: actor.email,
+      senderCompanyEmail,
+      delegationMode,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    tx.set(OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, {
+      threadDocId,
+      dataEnv: 'pilot',
+      orderCode: order.orderCode,
+      itemId: targetItem.itemId,
+      gmailThreadId: simThreadId,
+      lastGmailMessageId: simMessageId,
+      lastRfcMessageId: existingThreadDoc?.data?.lastRfcMessageId || `<${simMessageId}@pilot.timestravel.vn>`,
+      references: existingThreadDoc?.data?.references || `<${simMessageId}@pilot.timestravel.vn>`,
+      subject,
+      to: toEmail,
+      cc: forcedCc,
+      senderCompanyEmail,
+      actualActorLoginEmail: actor.email,
+      delegationMode,
+      deliveryMode: 'PILOT_SIMULATED',
+      simulated: true,
+      messages: [...prevMessages, nextMessageEntry].slice(-40),
+      messageCount: prevMessages.length + 1,
+      lastOutboundAt: nowIso,
+      createdAt: existingThreadDoc?.data?.createdAt || nowIso,
+      updatedAt: nowIso
+    });
+
+    tx.set(OPS_COLLECTIONS.ORDER_ITEMS, targetItem.itemId, updatedItem);
+
+    const nextItems = items.map((it) => (it.itemId === targetItem.itemId ? updatedItem : it));
+    const nextOrderStatus = deriveOrderStatusFromItems(order, nextItems);
+    await syncOrderAndIndexInTx(tx, env, { ...order, status: nextOrderStatus });
+
+    const sentSupCode = cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase();
+    if (sentSupCode && toEmail) {
+      const historyDocId = buildSenderHistoryDocId('pilot', actor.email, sentSupCode);
+      const sentSupplierCc = extractSupplierCcEmails(forcedCc || [], toEmail);
+      tx.set(OPS_COLLECTIONS.SENDER_RECIPIENT_HISTORY, historyDocId, {
+        historyDocId,
+        dataEnv: 'pilot',
+        salesEmail: actor.email,
+        salesName: actor.name || '',
+        supplierCode: sentSupCode,
+        to: toEmail,
+        supplierCc: sentSupplierCc,
+        lastOrderCode: order.orderCode,
+        lastItemId: targetItem.itemId,
+        mode: 'pilot_simulated',
+        lastSentAt: nowIso,
+        updatedAt: nowIso
+      });
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'email_sent_pilot_simulated',
+      entityType: 'order_item',
+      entityId: targetItem.itemId,
+      dataEnv: 'pilot',
+      detail: {
+        orderCode: order.orderCode,
+        outboxId,
+        threadDocId,
+        threadId: simThreadId,
+        deliveryMode: 'PILOT_SIMULATED',
+        to: toEmail,
+        cc: forcedCc,
+        actualActorLoginEmail: actor.email,
+        senderCompanyEmail
+      }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    sent: true,
+    simulated: true,
+    deliveryMode: 'PILOT_SIMULATED',
+    mode: 'pilot_simulated',
+    sendStatus: 'pilot_simulated_sent',
+    outboxId,
+    threadDocId,
+    threadId: simThreadId,
+    gmailThreadId: simThreadId,
+    gmailMessageId: simMessageId,
+    orderCode: order.orderCode,
+    itemId: targetItem.itemId,
+    itemStatus: OPS_ITEM_STATUSES.WAITING_SUPPLIER,
+    item: updatedItem,
+    to: toEmail,
+    cc: forcedCc,
+    subject,
+    senderCompanyEmail,
+    actualActorLoginEmail: actor.email,
+    delegationMode,
+    message: 'Đã ghi nhận gửi email trên môi trường Pilot (PILOT_SIMULATED, không gửi thư thật ra Gmail ngoài).'
+  }, 200, corsHeaders);
+}
+
 async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
@@ -666,8 +844,29 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
   const nowIso = new Date().toISOString();
   const outboxId = buildOutboxId(order.orderCode, targetItem.itemId, 'booking');
 
-  // Mode 1: preview_only -> NEVER call Gmail API, persist draft in ops_outbound_outbox
+  // Mode 1: preview_only
+  // - On Pilot: complete end-to-end flow via PILOT_SIMULATED (real Pilot thread + waiting_supplier, NEVER touches external Gmail!)
+  // - On Live: preserve strict preview_only draft-blocking guard
   if (sendMode === 'preview_only') {
+    if (dataEnv === 'pilot') {
+      return completePilotSimulatedBookingSend({
+        env,
+        saToken,
+        actor,
+        order,
+        items,
+        targetItem,
+        toEmail,
+        forcedCc,
+        subject,
+        bodyText,
+        outboxId,
+        nowIso,
+        requestedSenderCompanyEmail: body.senderCompanyEmail,
+        fetcher,
+        corsHeaders
+      });
+    }
     const optCred = await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher).catch(() => null);
     const senderCompanyEmail = optCred?.companyEmail || sanitizeOpsText(body.senderCompanyEmail || '', 120).toLowerCase();
     await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -729,6 +928,29 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     enforcePilotFirewall(dataEnv, 'send_live_gmail');
     enforcePilotFirewall(config.activeDataEnv, 'send_live_gmail');
   } else if (sendMode === 'pilot_allowlist') {
+    // On Pilot, if account has no OAuth Gmail mailbox connected yet, allow full A->Z simulated send (0 external Gmail)
+    if (dataEnv === 'pilot') {
+      const pilotCredCheck = await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher).catch(() => null);
+      if (!pilotCredCheck || !pilotCredCheck.encryptedTokens || !config.hasOauthMasterKey) {
+        return completePilotSimulatedBookingSend({
+          env,
+          saToken,
+          actor,
+          order,
+          items,
+          targetItem,
+          toEmail,
+          forcedCc,
+          subject,
+          bodyText,
+          outboxId,
+          nowIso,
+          requestedSenderCompanyEmail: body.senderCompanyEmail,
+          fetcher,
+          corsHeaders
+        });
+      }
+    }
     const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
     const disallowedRecipients = [toEmail, ...forcedCc].filter((addr) => addr && !allowlist.includes(addr));
     if (disallowedRecipients.length > 0) {
@@ -1291,6 +1513,7 @@ async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fe
   for (const doc of (listed.docs || [])) {
     const t = { threadDocId: doc.id, ...(doc.data || {}) };
     if (!t.gmailThreadId || !t.itemId || !t.orderCode) continue;
+    if (t.deliveryMode === 'PILOT_SIMULATED' || String(t.gmailThreadId).startsWith('pilot_thr_')) continue;
     if (t.dataEnv && t.dataEnv !== targetDataEnv) continue;
     if (filterOrderCode && String(t.orderCode).toUpperCase() !== filterOrderCode) continue;
     if (filterItemIds.size > 0 && !filterItemIds.has(t.itemId)) continue;

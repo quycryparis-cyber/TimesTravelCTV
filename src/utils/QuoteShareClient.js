@@ -7,6 +7,39 @@
  * - Strictly 0 CTV/NET/profit leakage, 0 Emoji, 0 CDN
  */
 
+export const OFFLINE_COPY_NOTICE = 'Đã sao chép nội dung sạch (chưa có mã BG do mất mạng — có mạng bấm lại để cấp mã)';
+
+export function isValidBgQuoteCode(raw) {
+  return /^BG\d{6,}$/.test(String(raw || '').trim().toUpperCase());
+}
+
+export function injectQuoteCodeIntoText(text, quoteCode) {
+  const clean = String(text || '');
+  const code = String(quoteCode || '').trim().toUpperCase();
+  if (!isValidBgQuoteCode(code)) return clean;
+  if (/^Mã báo giá:\s*BG\d{6,}/im.test(clean)) {
+    return clean.replace(/^Mã báo giá:\s*BG\d{6,}[^\r\n]*/im, `Mã báo giá: ${code}`);
+  }
+  const trimmed = clean.trimEnd();
+  return trimmed ? `${trimmed}\nMã báo giá: ${code}` : `Mã báo giá: ${code}`;
+}
+
+export function createQuoteCodeIdempotencyKey(fingerprint) {
+  const str = String(fingerprint || '');
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (ch + i);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const hex1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const hex2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `bg_${hex1}_${hex2}`;
+}
+
 function defaultGetAuthToken() {
   try {
     const u = globalThis?.window?.__ttCurrentAuthUser || globalThis?.window?.firebaseAuth?.currentUser || null;
@@ -50,6 +83,189 @@ async function callQuoteShareApi(payload, { getToken = defaultGetAuthToken, tran
   return data;
 }
 
+/**
+ * Issue or reuse an official server-allocated BG quote code (BG000001..BG999999) via /api/quote-share.
+ * Edge Case (#7.1 A): On offline / network / timeout error, returns { ok: false, offline: true, quoteCode: '' }
+ * and NEVER fabricates a fake client-side BG code.
+ */
+export async function issueQuoteCode({
+  snapshot = {},
+  internalMeta = null,
+  idempotencyKey = '',
+  existingQuoteCode = '',
+  existingShareToken = '',
+  draftFingerprint = '',
+  ttlDays = 7,
+  getToken = defaultGetAuthToken,
+  transport = (...a) => globalThis.fetch(...a),
+  baseUrl = '',
+  timeoutMs = 4500
+} = {}) {
+  let token = '';
+  try {
+    token = String((await getToken()) || '').trim();
+  } catch (_) {
+    token = '';
+  }
+  if (!token) {
+    return { ok: false, offline: false, unauthenticated: true, quoteCode: '', shareToken: '', quoteVersion: 0, error: 'AUTH_REQUIRED' };
+  }
+  if (globalThis?.navigator && globalThis.navigator.onLine === false) {
+    return { ok: false, offline: true, quoteCode: '', shareToken: '', quoteVersion: 0, error: 'OFFLINE' };
+  }
+
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json'
+  };
+  try {
+    const persona = String(globalThis?.sessionStorage?.getItem('tt_ops_pilot_persona') || '').trim().toLowerCase();
+    if (persona) headers['X-TT-Pilot-Persona'] = persona;
+  } catch (_) {}
+
+  const controller = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
+  let timer = null;
+  if (controller && timeoutMs > 0 && typeof globalThis.setTimeout === 'function') {
+    timer = globalThis.setTimeout(() => {
+      try { controller.abort(); } catch (_) {}
+    }, timeoutMs);
+  }
+
+  try {
+    const res = await transport(`${String(baseUrl || '').replace(/\/$/, '')}/api/quote-share`, {
+      method: 'POST',
+      headers,
+      credentials: 'omit',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+      body: JSON.stringify({
+        action: 'issue_code',
+        idempotencyKey: String(idempotencyKey || ''),
+        existingQuoteCode: String(existingQuoteCode || ''),
+        existingShareToken: String(existingShareToken || ''),
+        draftFingerprint: String(draftFingerprint || ''),
+        ttlDays,
+        snapshot,
+        ...(internalMeta && typeof internalMeta === 'object' ? { internalMeta } : {})
+      })
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok || !isValidBgQuoteCode(data.quoteCode)) {
+      const isServerOrNet = !res || Number(res.status) === 0 || Number(res.status) >= 500;
+      return {
+        ok: false,
+        offline: isServerOrNet,
+        quoteCode: '',
+        shareToken: '',
+        quoteVersion: 0,
+        status: Number(res?.status || 0),
+        error: data?.error || `HTTP_${res?.status || 0}`,
+        message: data?.message || ''
+      };
+    }
+    return {
+      ok: true,
+      offline: false,
+      quoteCode: String(data.quoteCode).trim().toUpperCase(),
+      shareToken: String(data.shareToken || ''),
+      quoteVersion: Math.max(1, Math.floor(Number(data.quoteVersion || data.version || 1))),
+      idempotentReplay: Boolean(data.idempotentReplay),
+      data
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      offline: true,
+      quoteCode: '',
+      shareToken: '',
+      quoteVersion: 0,
+      error: err?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR'
+    };
+  } finally {
+    if (timer !== null && typeof globalThis.clearTimeout === 'function') {
+      globalThis.clearTimeout(timer);
+    }
+  }
+}
+
+/**
+ * Safari iOS gesture-safe clipboard copy that asynchronously awaits BG code issuance
+ * without blocking or fabricating fake BG codes when offline.
+ */
+export async function copyQuoteWithBgCode({
+  getCleanText,
+  ensureCode,
+  onCopy = null
+} = {}) {
+  const safeClean = () => String(typeof getCleanText === 'function' ? getCleanText() : '');
+  const runEnsure = async () => {
+    try {
+      return typeof ensureCode === 'function'
+        ? await ensureCode()
+        : { ok: false, offline: false, quoteCode: '' };
+    } catch (_) {
+      return { ok: false, offline: true, quoteCode: '' };
+    }
+  };
+
+  if (typeof onCopy === 'function') {
+    const codeRes = await runEnsure();
+    const cleanText = safeClean();
+    const finalText = codeRes?.ok && isValidBgQuoteCode(codeRes.quoteCode)
+      ? injectQuoteCodeIntoText(cleanText, codeRes.quoteCode)
+      : cleanText;
+    await onCopy(finalText);
+    return { copied: true, finalText, codeRes };
+  }
+
+  // Safari iOS preserves user activation when ClipboardItem wraps a Promise<Blob> created synchronously inside click
+  const canClipboardItem = Boolean(
+    globalThis.navigator?.clipboard
+    && typeof globalThis.navigator.clipboard.write === 'function'
+    && typeof globalThis.ClipboardItem === 'function'
+    && typeof globalThis.Blob === 'function'
+  );
+  if (canClipboardItem) {
+    const codePromise = runEnsure();
+    let resolvedFinalText = safeClean();
+    const blobPromise = codePromise.then((codeRes) => {
+      const cleanText = safeClean();
+      resolvedFinalText = codeRes?.ok && isValidBgQuoteCode(codeRes.quoteCode)
+        ? injectQuoteCodeIntoText(cleanText, codeRes.quoteCode)
+        : cleanText;
+      return new globalThis.Blob([resolvedFinalText], { type: 'text/plain' });
+    });
+    try {
+      await globalThis.navigator.clipboard.write([new globalThis.ClipboardItem({ 'text/plain': blobPromise })]);
+      const codeRes = await codePromise;
+      return { copied: true, finalText: resolvedFinalText, codeRes };
+    } catch (_) {
+      const codeRes = await codePromise;
+      try {
+        if (globalThis.navigator?.clipboard?.writeText) {
+          await globalThis.navigator.clipboard.writeText(resolvedFinalText);
+          return { copied: true, finalText: resolvedFinalText, codeRes };
+        }
+      } catch (_err2) {}
+      return { copied: false, finalText: resolvedFinalText, codeRes };
+    }
+  }
+
+  const codeRes = await runEnsure();
+  const cleanText = safeClean();
+  const finalText = codeRes?.ok && isValidBgQuoteCode(codeRes.quoteCode)
+    ? injectQuoteCodeIntoText(cleanText, codeRes.quoteCode)
+    : cleanText;
+  let copied = false;
+  try {
+    if (globalThis.navigator?.clipboard?.writeText) {
+      await globalThis.navigator.clipboard.writeText(finalText);
+      copied = true;
+    }
+  } catch (_) {}
+  return { copied, finalText, codeRes };
+}
+
 export function createQuoteDraftFingerprint(snapshot = {}) {
   return JSON.stringify({
     quoteType: snapshot.quoteType || 'combo',
@@ -73,6 +289,7 @@ function formatViDateShort(iso) {
 export function openQuoteShareSheet({
   doc = globalThis.document,
   getSnapshot,
+  getInternalMeta = null,
   onDownloadPdf = null,
   stateRef = null,
   getToken = defaultGetAuthToken,
@@ -215,19 +432,26 @@ export function openQuoteShareSheet({
         renderBody();
         try {
           const snap = getSnapshot() || {};
+          const internalMeta = typeof getInternalMeta === 'function' ? getInternalMeta() : null;
           const res = await callQuoteShareApi({
             action: 'create_or_publish',
             clientRequestId: shareState.pendingClientRequestId,
+            existingQuoteCode: shareState.quoteCode || '',
+            existingShareToken: shareState.codeShareToken || '',
             ttlDays: 7,
-            snapshot: snap
+            snapshot: snap,
+            ...(internalMeta && typeof internalMeta === 'object' ? { internalMeta } : {})
           }, { getToken, transport, baseUrl });
           shareState.shareToken = res.shareToken;
+          shareState.codeShareToken = res.shareToken;
           shareState.quoteCode = res.quoteCode;
           shareState.shareUrl = res.shareUrl;
           shareState.status = res.status || 'active';
           shareState.version = res.version || 1;
+          shareState.quoteVersion = res.quoteVersion || res.version || 1;
           shareState.expiresAt = res.expiresAt || '';
           shareState.publishedFingerprint = createQuoteDraftFingerprint(snap);
+          shareState.issuedFingerprint = shareState.publishedFingerprint;
           msgLine.style.color = '#047857';
           msgLine.textContent = `Đã tạo link báo giá ${res.quoteCode} thành công.`;
         } catch (err) {
@@ -298,13 +522,17 @@ export function openQuoteShareSheet({
           renderBody();
           try {
             const snap = getSnapshot() || {};
+            const internalMeta = typeof getInternalMeta === 'function' ? getInternalMeta() : null;
             const res = await callQuoteShareApi({
               action: 'update_published',
               shareToken: shareState.shareToken,
-              snapshot: snap
+              snapshot: snap,
+              ...(internalMeta && typeof internalMeta === 'object' ? { internalMeta } : {})
             }, { getToken, transport, baseUrl });
             shareState.version = res.version || (shareState.version + 1);
+            shareState.quoteVersion = res.quoteVersion || shareState.version;
             shareState.publishedFingerprint = createQuoteDraftFingerprint(snap);
+            shareState.issuedFingerprint = shareState.publishedFingerprint;
             msgLine.style.color = '#047857';
             msgLine.textContent = `Đã cập nhật link báo giá lên phiên bản v${shareState.version}.`;
           } catch (err) {

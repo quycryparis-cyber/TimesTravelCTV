@@ -948,19 +948,21 @@ export async function openOpsWorkspace({
 
     if (env === 'pilot' || gmailMode !== 'live') {
       pilotBanner.hidden = false;
+      pilotBanner.setAttribute('data-ops-pilot-e2e-banner', env === 'pilot' ? 'true' : 'false');
       pilotBanner.innerHTML = '';
       const badge = doc.createElement('span');
       badge.className = 'ops-pilot-badge';
       badge.textContent = env === 'pilot'
-        ? (gmailMode === 'pilot_allowlist' ? 'PILOT \u00b7 GỬI THỬ ALLOWLIST' : 'PILOT \u00b7 XEM TRƯỚC EMAIL')
+        ? (gmailMode === 'pilot_allowlist' ? 'PILOT \u00b7 GỬI THỬ ALLOWLIST' : 'PILOT \u00b7 CHẠY THỬ A\u2013Z')
         : 'LIVE \u00b7 XEM TRƯỚC EMAIL';
       const msg = doc.createElement('span');
       msg.textContent = env === 'pilot'
-        ? 'Môi trường thử nghiệm tách biệt hoàn toàn khỏi Cổng CTV; chưa gửi email thật ra nhà cung cấp.'
-        : 'Chưa bật gửi Gmail thật — nút Gửi email chỉ lưu bản nháp kiểm thử.';
+        ? 'Môi trường Pilot đang bật chạy thử A\u2013Z \u2014 Sales tạo đơn/gửi thư mô phỏng & Kế toán tự nhập dữ liệu mẫu độc lập với Live'
+        : 'Chưa bật gửi Gmail thật \u2014 nút Gửi email chỉ lưu bản nháp kiểm thử.';
       pilotBanner.append(badge, msg);
     } else {
       pilotBanner.hidden = true;
+      pilotBanner.removeAttribute('data-ops-pilot-e2e-banner');
     }
   }
 
@@ -1045,39 +1047,64 @@ export async function openOpsWorkspace({
     return loadPromise;
   }
 
-  async function getHotelRoomTypes(supplier = {}) {
+  async function getHotelRoomTypes(supplier = {}, opts = {}) {
     const sup = supplier && typeof supplier === 'object' ? supplier : {};
-    const catalogHotels = await ensureCatalogHotelsLoaded();
-    const hintId = String(sup.facilityId || sup.hotelId || '').trim();
-    const initialDetail = hintId ? (sharedUiState.hotelDetailCache.get(hintId.toLowerCase()) || null) : null;
+    const forceRefresh = opts?.forceRefresh === true;
+    let loadError = false;
+    let errorMessage = '';
+    let catalogHotels = getCachedCatalogHotels();
+    if (!catalogHotels.length || forceRefresh) {
+      if (typeof client.fetchCatalogIndex === 'function') {
+        try {
+          const loaded = await ensureCatalogHotelsLoaded({ force: forceRefresh && !catalogHotels.length });
+          catalogHotels = Array.isArray(loaded) ? loaded : [];
+        } catch (err) {
+          loadError = true;
+          errorMessage = err?.message || 'Không tải được danh mục khách sạn.';
+        }
+      }
+    }
+    const hintId = String(sup.catalogHotelId || sup.facilityId || sup.hotelId || '').trim();
+    const hintKey = hintId.toLowerCase();
+    if (forceRefresh && hintKey) {
+      sharedUiState.hotelDetailCache.delete(hintKey);
+    }
+    const initialDetail = hintKey ? (sharedUiState.hotelDetailCache.get(hintKey) || null) : null;
     let resolved = resolveHotelRoomTypeOptions(sup, catalogHotels, initialDetail);
 
     const targetId = String(resolved.matchedHotelId || hintId || '').trim();
     const cacheKey = targetId.toLowerCase();
+    if (forceRefresh && cacheKey) {
+      sharedUiState.hotelDetailCache.delete(cacheKey);
+    }
     if (targetId && (resolved.needsFullDetailFetch || !resolved.hasCatalogRooms)) {
-      if (sharedUiState.hotelDetailCache.has(cacheKey)) {
+      if (!forceRefresh && sharedUiState.hotelDetailCache.has(cacheKey)) {
         const cached = sharedUiState.hotelDetailCache.get(cacheKey);
         resolved = resolveHotelRoomTypeOptions(sup, catalogHotels, cached);
       } else if (typeof client.fetchHotelCatalogFull === 'function') {
-        let pending = hotelDetailInFlight.get(cacheKey);
+        let pending = !forceRefresh ? hotelDetailInFlight.get(cacheKey) : null;
         if (!pending) {
           pending = Promise.resolve()
             .then(() => client.fetchHotelCatalogFull(targetId))
             .then((detail) => {
               if (detail && typeof detail === 'object') {
                 sharedUiState.hotelDetailCache.set(cacheKey, detail);
+                return { ok: true, detail };
               }
-              return detail || null;
+              return { ok: false, detail: null, error: 'EMPTY_HOTEL_DETAIL' };
             })
-            .catch(() => null)
+            .catch((err) => ({ ok: false, detail: null, error: err?.message || 'FETCH_ERROR' }))
             .finally(() => {
               hotelDetailInFlight.delete(cacheKey);
             });
           hotelDetailInFlight.set(cacheKey, pending);
         }
-        const fetchedDetail = await pending;
-        if (fetchedDetail && typeof fetchedDetail === 'object') {
-          resolved = resolveHotelRoomTypeOptions(sup, catalogHotels, fetchedDetail);
+        const fetchRes = await pending;
+        if (fetchRes && fetchRes.ok && fetchRes.detail && typeof fetchRes.detail === 'object') {
+          resolved = resolveHotelRoomTypeOptions(sup, catalogHotels, fetchRes.detail);
+        } else if (fetchRes && !fetchRes.ok && !resolved.hasCatalogRooms && fetchRes.error !== 'EMPTY_HOTEL_DETAIL') {
+          loadError = true;
+          errorMessage = String(fetchRes.error || 'Chưa tải được hạng phòng.');
         }
       }
     }
@@ -1085,7 +1112,9 @@ export async function openOpsWorkspace({
     return {
       options: Array.isArray(resolved.options) ? resolved.options : [],
       hasCatalogRooms: Boolean(resolved.hasCatalogRooms),
-      matchedHotelId: String(resolved.matchedHotelId || targetId || '')
+      matchedHotelId: String(resolved.matchedHotelId || targetId || ''),
+      loadError: Boolean(loadError && (!resolved.options || resolved.options.length === 0)),
+      errorMessage
     };
   }
 
@@ -1417,6 +1446,7 @@ export async function openOpsWorkspace({
     onNavigate: navigate,
     onOpenOrderDetail: (orderCode, extra = {}) => navigate('order-detail', { orderCode, ...extra }),
     onOpenDetailedOrder: (prefill = {}) => navigate('create-order', prefill),
+    onHandoffToDetailed: (prefill = {}) => navigate('create-order', prefill),
     onOpenQuickOrder: (prefill = {}) => navigate('quick-order', prefill),
     onOpenEmailPreview: (emailParams = {}) => navigate('email-preview', emailParams),
     onOpenFinanceDrawer: (orderSummary) => openFinanceDrawer(orderSummary),

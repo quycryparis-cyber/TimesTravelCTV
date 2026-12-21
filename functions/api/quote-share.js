@@ -20,10 +20,12 @@ import {
 } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
+  buildLookupIndexDocId,
   cleanOpsDocId,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
+  resolveOpsActor,
   fsGetDoc,
   fsListCollection,
   fsDocName,
@@ -204,6 +206,195 @@ export function sanitizePublicQuoteSnapshot(raw = {}) {
   };
 }
 
+function toNullableNonNegInt(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+}
+
+function normalizeInternalRooms(rawRooms, fallbackRooms = [], defaultNights = 1) {
+  const src = Array.isArray(rawRooms) && rawRooms.length ? rawRooms : (Array.isArray(fallbackRooms) ? fallbackRooms : []);
+  return src
+    .slice(0, 30)
+    .map((r) => ({
+      roomName: sanitizeOpsText(r?.roomName || r?.name || '', 140),
+      qty: Math.max(1, Math.min(50, Math.floor(Number(r?.qty ?? r?.rooms ?? r?.roomsCount ?? 1) || 1))),
+      nights: Math.max(1, Math.min(90, Math.floor(Number(r?.nights) || defaultNights || 1))),
+      programTitle: sanitizeOpsText(r?.programTitle || r?.program || '', 160),
+      unitCtvCost: toNullableNonNegInt(r?.unitCtvCost ?? r?.unitRoomCost),
+      roomCtvTotal: toNullableNonNegInt(r?.roomCtvTotal ?? r?.ctvTotal ?? r?.roomCost),
+      summary: sanitizeOpsText(r?.summary || '', 240)
+    }))
+    .filter((r) => r.roomName);
+}
+
+function sanitizeInternalQuoteMeta(rawMeta = {}, body = {}, snapshot = {}, user = {}, existingMeta = null) {
+  const m = rawMeta && typeof rawMeta === 'object' ? rawMeta : {};
+  const prev = existingMeta && typeof existingMeta === 'object' ? existingMeta : {};
+  const nightsDefault = Math.max(0, Math.min(90, Math.floor(Number(m.nights ?? snapshot.nights ?? prev.nights ?? 0) || 0)));
+  const baseCtvTotal = toNullableNonNegInt(
+    m.baseCtvTotal !== undefined ? m.baseCtvTotal
+      : (body?.baseCtvTotal !== undefined ? body.baseCtvTotal : prev.baseCtvTotal)
+  );
+  const clientSellingTotal = toNullableNonNegInt(
+    m.clientSellingTotal !== undefined ? m.clientSellingTotal
+      : (body?.clientSellingTotal !== undefined ? body.clientSellingTotal
+        : (snapshot.grandTotal !== null && snapshot.grandTotal !== undefined ? snapshot.grandTotal : prev.clientSellingTotal))
+  );
+  const rooms = normalizeInternalRooms(m.rooms || body?.rooms, snapshot.rooms || prev.rooms, nightsDefault || 1);
+  const rawHotels = Array.isArray(m.hotels) && m.hotels.length
+    ? m.hotels
+    : (Array.isArray(body?.hotels) && body.hotels.length ? body.hotels : (Array.isArray(prev.hotels) ? prev.hotels : []));
+  let hotels = rawHotels
+    .slice(0, 12)
+    .map((h) => ({
+      hotelId: sanitizeOpsText(h?.hotelId || h?.id || '', 96),
+      hotelName: sanitizeOpsText(h?.hotelName || h?.name || '', 160),
+      fromDate: sanitizeOpsText(h?.fromDate || h?.checkIn || snapshot.fromDate || '', 24),
+      toDate: sanitizeOpsText(h?.toDate || h?.checkOut || snapshot.toDate || '', 24),
+      nights: Math.max(0, Math.min(90, Math.floor(Number(h?.nights ?? nightsDefault) || 0))),
+      baseCtvTotal: toNullableNonNegInt(h?.baseCtvTotal),
+      clientSellingTotal: toNullableNonNegInt(h?.clientSellingTotal),
+      rooms: normalizeInternalRooms(h?.rooms, [], Number(h?.nights ?? nightsDefault) || 1)
+    }))
+    .filter((h) => h.hotelName || h.hotelId || h.rooms.length);
+
+  const hotelId = sanitizeOpsText(m.hotelId || body?.hotelId || prev.hotelId || hotels[0]?.hotelId || '', 96);
+  if (!hotels.length && (snapshot.hotelName || hotelId)) {
+    hotels = [{
+      hotelId,
+      hotelName: sanitizeOpsText(snapshot.hotelName || '', 160),
+      fromDate: sanitizeOpsText(snapshot.fromDate || '', 24),
+      toDate: sanitizeOpsText(snapshot.toDate || '', 24),
+      nights: nightsDefault,
+      baseCtvTotal,
+      clientSellingTotal,
+      rooms
+    }];
+  }
+
+  const rawChildAges = m.childAges !== undefined ? m.childAges : (body?.childAges !== undefined ? body.childAges : prev.childAges);
+  const childAges = sanitizeOpsText(
+    Array.isArray(rawChildAges) ? rawChildAges.join(',') : (rawChildAges ?? ''),
+    80
+  );
+
+  return {
+    hotelId,
+    baseCtvTotal,
+    clientSellingTotal,
+    ctvUid: sanitizeOpsText(m.ctvUid || body?.ctvUid || prev.ctvUid || user.uid || '', 128),
+    ctvName: sanitizeOpsText(m.ctvName || body?.ctvName || prev.ctvName || user.name || '', 120),
+    ctvEmail: sanitizeOpsText(m.ctvEmail || body?.ctvEmail || prev.ctvEmail || user.email || '', 160).toLowerCase(),
+    ctvProfileCode: sanitizeOpsText(m.ctvProfileCode || body?.ctvProfileCode || prev.ctvProfileCode || '', 32).toUpperCase(),
+    adults: Math.max(0, Math.min(200, Math.floor(Number(m.adults ?? body?.adults ?? prev.adults ?? 0) || 0))),
+    children: Math.max(0, Math.min(100, Math.floor(Number(m.children ?? body?.children ?? prev.children ?? 0) || 0))),
+    childAges,
+    rooms,
+    hotels
+  };
+}
+
+function writeQuoteLookupIndexInTx(tx, docPayload, nowIso) {
+  const quoteCode = cleanOpsDocId(docPayload?.quoteCode || '', 32).toUpperCase();
+  if (!quoteCode) return;
+  const idxId = buildLookupIndexDocId('bg', quoteCode);
+  const snap = docPayload.snapshot || {};
+  const meta = docPayload.internalMeta || {};
+  tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, idxId, {
+    indexId: idxId,
+    kind: 'bg',
+    quoteCode,
+    shareToken: String(docPayload.shareToken || ''),
+    dataEnv: docPayload.dataEnv === 'live' ? 'live' : 'pilot',
+    quoteVersion: Math.max(1, Math.floor(Number(docPayload.version) || 1)),
+    status: String(docPayload.status || 'code_only'),
+    hotelName: sanitizeOpsText(snap.hotelName || '', 160),
+    fromDate: sanitizeOpsText(snap.fromDate || '', 24),
+    toDate: sanitizeOpsText(snap.toDate || '', 24),
+    baseCtvTotal: meta.baseCtvTotal ?? null,
+    clientSellingTotal: meta.clientSellingTotal ?? snap.grandTotal ?? null,
+    ctvUid: String(meta.ctvUid || docPayload.ownerUid || ''),
+    ctvName: String(meta.ctvName || docPayload.ownerName || ''),
+    ctvProfileCode: String(meta.ctvProfileCode || ''),
+    linkedOrderCode: String(docPayload.linkedOrderCode || ''),
+    expiresAt: String(docPayload.expiresAt || ''),
+    publishedAt: String(docPayload.publishedAt || docPayload.updatedAt || nowIso),
+    updatedAt: nowIso
+  });
+}
+
+function buildLookupQuoteResponsePayload(docData, fallbackShareToken = '', nowMs = Date.now()) {
+  const d = docData && typeof docData === 'object' ? docData : {};
+  const snap = sanitizePublicQuoteSnapshot(d.snapshot || {});
+  const meta = d.internalMeta && typeof d.internalMeta === 'object' ? d.internalMeta : {};
+  const quoteVersion = Math.max(1, Math.floor(Number(d.version) || 1));
+  const rooms = Array.isArray(meta.rooms) && meta.rooms.length ? meta.rooms : snap.rooms;
+  const hotels = Array.isArray(meta.hotels) && meta.hotels.length
+    ? meta.hotels
+    : (snap.hotelName
+      ? [{
+          hotelId: String(meta.hotelId || ''),
+          hotelName: snap.hotelName,
+          fromDate: snap.fromDate || '',
+          toDate: snap.toDate || '',
+          nights: Number(snap.nights) || 0,
+          baseCtvTotal: meta.baseCtvTotal ?? null,
+          clientSellingTotal: meta.clientSellingTotal ?? snap.grandTotal ?? null,
+          rooms
+        }]
+      : []);
+
+  const publishedAt = String(d.publishedAt || d.updatedAt || d.createdAt || '');
+  const expiresAt = String(d.expiresAt || '');
+  const publishedMs = Date.parse(publishedAt);
+  const expiresMs = Date.parse(expiresAt);
+  const ageHours = Number.isFinite(publishedMs) ? (nowMs - publishedMs) / 3600_000 : 0;
+  const isDisabled = String(d.status || '').toLowerCase() === 'disabled';
+  const isExpired = isDisabled || (Number.isFinite(expiresMs) && nowMs >= expiresMs);
+  const isStale = Boolean(isExpired || ageHours > 24);
+  let staleReason = '';
+  if (isDisabled) staleReason = 'Báo giá đã bị tắt sớm.';
+  else if (isExpired) staleReason = 'Báo giá đã hết hạn hiệu lực.';
+  else if (ageHours > 24) staleReason = 'Báo giá đã tạo hơn 24 giờ, cần kiểm tra lại quỹ phòng và giá trước khi tạo đơn.';
+
+  return {
+    quoteCode: sanitizeOpsText(d.quoteCode || '', 32).toUpperCase(),
+    shareToken: String(d.shareToken || fallbackShareToken || ''),
+    quoteVersion,
+    version: quoteVersion,
+    quoteType: snap.quoteType || 'hotel',
+    status: String(d.status || 'code_only'),
+    dataEnv: d.dataEnv === 'live' ? 'live' : 'pilot',
+    hotelId: String(meta.hotelId || hotels[0]?.hotelId || ''),
+    hotelName: snap.hotelName || hotels[0]?.hotelName || '',
+    hotels,
+    rooms,
+    fromDate: snap.fromDate || hotels[0]?.fromDate || '',
+    toDate: snap.toDate || hotels[0]?.toDate || '',
+    nights: Math.max(0, Number(snap.nights || hotels[0]?.nights || 0) || 0),
+    adults: Math.max(0, Number(meta.adults || 0) || 0),
+    children: Math.max(0, Number(meta.children || 0) || 0),
+    childAges: String(meta.childAges || ''),
+    baseCtvTotal: meta.baseCtvTotal !== undefined ? meta.baseCtvTotal : null,
+    clientSellingTotal: meta.clientSellingTotal !== undefined
+      ? meta.clientSellingTotal
+      : (snap.grandTotal !== undefined ? snap.grandTotal : null),
+    ctvUid: String(meta.ctvUid || d.ownerUid || ''),
+    ctvName: String(meta.ctvName || d.ownerName || ''),
+    ctvEmail: String(meta.ctvEmail || d.ownerEmail || ''),
+    ctvProfileCode: String(meta.ctvProfileCode || ''),
+    linkedOrderCode: String(d.linkedOrderCode || ''),
+    orderLocked: d.orderLocked === true,
+    publishedAt,
+    expiresAt,
+    isExpired,
+    isStale,
+    staleReason,
+    quoteText: snap.quoteText || ''
+  };
+}
+
 function buildPublicShareUrl(request, env, shareToken) {
   const origin = String(env?.PUBLIC_ORIGIN || PROD_ORIGIN || (request ? new URL(request.url).origin : PROD_ORIGIN)).replace(/\/$/, '');
   return `${origin}/q/${encodeURIComponent(shareToken)}`;
@@ -314,6 +505,75 @@ export async function onRequestPost(context) {
     return jsonResponse(result, result.status, corsHeaders);
   }
 
+  // Staff-only lookup by BG quote code for Quick/Detailed Order creation (Issue #4)
+  if (action === 'lookup_by_code') {
+    const opsAuth = await resolveOpsActor(request, env, fetcher);
+    if (!opsAuth.ok) {
+      return jsonResponse(
+        { ok: false, error: opsAuth.error || 'OPS_FORBIDDEN', message: opsAuth.message || 'Chỉ nhân sự nội bộ mới được tra cứu mã báo giá.' },
+        opsAuth.status || 403,
+        corsHeaders
+      );
+    }
+    const rawCode = cleanOpsDocId(body?.quoteCode || body?.code || '', 32).toUpperCase();
+    if (!/^BG\d{6,}$/.test(rawCode)) {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_QUOTE_CODE', message: 'Mã báo giá không đúng định dạng (VD: BG000001).' },
+        400,
+        corsHeaders
+      );
+    }
+    try {
+      const saToken = opsAuth.saToken;
+      let targetDoc = null;
+      let targetToken = '';
+
+      const idxId = buildLookupIndexDocId('bg', rawCode);
+      const idxDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.LOOKUP_INDEX, idxId, fetcher).catch(() => null);
+      if (idxDoc?.data?.shareToken) {
+        targetToken = cleanOpsDocId(idxDoc.data.shareToken, 96);
+        const qDoc = await fsGetDoc(env, saToken, SHARED_QUOTES_COLLECTION, targetToken, fetcher).catch(() => null);
+        if (qDoc?.data) targetDoc = qDoc.data;
+      }
+
+      if (!targetDoc) {
+        const listed = await fsListCollection(env, saToken, SHARED_QUOTES_COLLECTION, { pageSize: 200 }, fetcher).catch(() => ({ docs: [] }));
+        for (const row of (listed?.docs || [])) {
+          const d = row?.data || {};
+          if (String(d.quoteCode || '').trim().toUpperCase() === rawCode) {
+            targetDoc = d;
+            targetToken = d.shareToken || row.id;
+            break;
+          }
+        }
+      }
+
+      if (!targetDoc) {
+        return jsonResponse(
+          { ok: false, error: 'QUOTE_NOT_FOUND', message: `Không tìm thấy mã báo giá ${rawCode}.` },
+          404,
+          corsHeaders
+        );
+      }
+
+      const quoteData = buildLookupQuoteResponsePayload(
+        {
+          ...targetDoc,
+          linkedOrderCode: String(targetDoc.linkedOrderCode || idxDoc?.data?.linkedOrderCode || '')
+        },
+        targetToken
+      );
+      return jsonResponse({ ok: true, ...quoteData, quote: quoteData }, 200, corsHeaders);
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      return jsonResponse(
+        { ok: false, error: err?.code || 'LOOKUP_ERROR', message: err?.message || 'Không thể tra cứu mã báo giá.' },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
+  }
+
   // Authenticated actions require verified Firebase user (CTV or Staff)
   const authRes = await authenticateEdgeReader(request, env, fetcher);
   if (!authRes.ok) {
@@ -349,7 +609,8 @@ export async function onRequestPost(context) {
     const activeEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
     const allowLiveQuoteShare = config?.allowLiveQuoteShare === true || String(env?.OPS_ALLOW_LIVE_QUOTE_SHARE || '').toLowerCase() === 'true';
 
-    if (activeEnv === 'live' && !allowLiveQuoteShare && action !== 'list_mine') {
+    const isPublicShareMutation = action === 'create_or_publish' || action === 'update_published' || action === 'extend_or_disable';
+    if (activeEnv === 'live' && !allowLiveQuoteShare && isPublicShareMutation) {
       return jsonResponse(
         {
           ok: false,
@@ -361,8 +622,149 @@ export async function onRequestPost(context) {
       );
     }
 
+    if (action === 'issue_code') {
+      const snapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {});
+      const internalMeta = sanitizeInternalQuoteMeta(body?.internalMeta || body?.meta, body, snapshot, user);
+      if (!snapshot.quoteText && !snapshot.hotelName && !snapshot.rooms.length && !internalMeta.hotels.length) {
+        return jsonResponse(
+          { ok: false, error: 'EMPTY_QUOTE_SNAPSHOT', message: 'Nội dung báo giá đang trống, không thể cấp mã.' },
+          400,
+          corsHeaders
+        );
+      }
+
+      const ttlDays = Math.max(1, Math.min(MAX_QUOTE_TTL_DAYS, Math.floor(Number(body?.ttlDays) || DEFAULT_QUOTE_TTL_DAYS)));
+      const idempotencyKey = sanitizeOpsText(body?.idempotencyKey || body?.clientRequestId || '', 120);
+      const draftFingerprint = sanitizeOpsText(body?.draftFingerprint || '', 160);
+      const existingShareToken = cleanOpsDocId(body?.existingShareToken || '', 96);
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresAt = computeExpiresAtIso(ttlDays, nowMs);
+
+      const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+        const idemKeyId = idempotencyKey ? `qcode_${activeEnv}_${cleanOpsDocId(idempotencyKey, 88)}` : '';
+        const idem = idemKeyId
+          ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
+              action: 'quote_issue_code',
+              dataEnv: activeEnv,
+              ownerUid: user.uid || '',
+              ownerEmail: user.email || '',
+              idempotencyKey
+            }))
+          : null;
+        if (idem?.alreadyExists) {
+          let snap = null;
+          try { snap = JSON.parse(idem.record?.responseSnapshotJson || 'null'); } catch {}
+          if (snap?.quoteCode) {
+            return { ...snap, idempotentReplay: true };
+          }
+        }
+
+        if (existingShareToken) {
+          const curName = fsDocName(env, SHARED_QUOTES_COLLECTION, existingShareToken);
+          const curMap = await tx.batchGet([curName]);
+          const curSnap = curMap.get(curName);
+          const cur = curSnap?.exists ? curSnap.data : null;
+          if (cur && canOwnerMutateQuote(cur, user) && cur.orderLocked !== true && cur.quoteCode) {
+            if (draftFingerprint && cur.draftFingerprint && cur.draftFingerprint === draftFingerprint) {
+              const unchangedSummary = {
+                quoteCode: cur.quoteCode,
+                shareToken: existingShareToken,
+                quoteVersion: Math.max(1, Math.floor(Number(cur.version) || 1)),
+                dataEnv: cur.dataEnv || activeEnv,
+                status: cur.status || 'code_only',
+                expiresAt: cur.expiresAt || expiresAt,
+                publishedAt: cur.publishedAt || cur.updatedAt || nowIso
+              };
+              if (idem && !idem.alreadyExists) idem.commitClaim(unchangedSummary);
+              return { ...unchangedSummary, idempotentReplay: true };
+            }
+            const nextVersion = Math.max(1, Math.floor(Number(cur.version) || 1)) + 1;
+            const mergedMeta = sanitizeInternalQuoteMeta(body?.internalMeta || body?.meta, body, snapshot, user, cur.internalMeta);
+            const nextDoc = {
+              ...cur,
+              version: nextVersion,
+              quoteVersion: nextVersion,
+              draftFingerprint: draftFingerprint || cur.draftFingerprint || '',
+              snapshot,
+              internalMeta: mergedMeta,
+              updatedAt: nowIso
+            };
+            tx.set(SHARED_QUOTES_COLLECTION, existingShareToken, nextDoc);
+            writeQuoteLookupIndexInTx(tx, nextDoc, nowIso);
+            const updSummary = {
+              quoteCode: cur.quoteCode,
+              shareToken: existingShareToken,
+              quoteVersion: nextVersion,
+              dataEnv: cur.dataEnv || activeEnv,
+              status: cur.status || 'code_only',
+              expiresAt: cur.expiresAt || expiresAt,
+              publishedAt: cur.publishedAt || nowIso
+            };
+            if (idem && !idem.alreadyExists) idem.commitClaim(updSummary);
+            return { ...updSummary, idempotentReplay: false };
+          }
+        }
+
+        const quoteCode = await allocatePaddedCounterInTx(tx, env, activeEnv, 'BG', {
+          minDigits: 6,
+          defaultStart: 1
+        });
+        const shareToken = generateRandomShareToken();
+        const docPayload = {
+          shareToken,
+          quoteCode,
+          dataEnv: activeEnv,
+          status: 'code_only',
+          version: 1,
+          quoteVersion: 1,
+          draftFingerprint,
+          orderLocked: false,
+          linkedOrderCode: '',
+          ownerUid: String(user.uid || ''),
+          ownerEmail: String(user.email || '').toLowerCase(),
+          ownerName: sanitizeOpsText(user.name || user.email || '', 80),
+          ttlDays,
+          expiresAt,
+          publishedAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          snapshot,
+          internalMeta
+        };
+        tx.set(SHARED_QUOTES_COLLECTION, shareToken, docPayload);
+        writeQuoteLookupIndexInTx(tx, docPayload, nowIso);
+
+        const summary = {
+          quoteCode,
+          shareToken,
+          quoteVersion: 1,
+          dataEnv: activeEnv,
+          status: 'code_only',
+          expiresAt,
+          publishedAt: nowIso
+        };
+        if (idem && !idem.alreadyExists) idem.commitClaim(summary);
+        return { ...summary, idempotentReplay: false };
+      }, { fetcher });
+
+      return jsonResponse({
+        ok: true,
+        idempotentReplay: Boolean(txRes.idempotentReplay),
+        quoteCode: txRes.quoteCode,
+        shareToken: txRes.shareToken,
+        quoteVersion: txRes.quoteVersion || 1,
+        version: txRes.quoteVersion || 1,
+        dataEnv: txRes.dataEnv,
+        status: txRes.status,
+        expiresAt: txRes.expiresAt,
+        publishedAt: txRes.publishedAt
+      }, txRes.idempotentReplay ? 200 : 201, corsHeaders);
+    }
+
     if (action === 'create_or_publish') {
       const snapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {});
+      const internalMeta = sanitizeInternalQuoteMeta(body?.internalMeta || body?.meta, body, snapshot, user);
       if (!snapshot.quoteText && !snapshot.hotelName && !snapshot.rooms.length) {
         return jsonResponse(
           { ok: false, error: 'EMPTY_QUOTE_SNAPSHOT', message: 'Nội dung báo giá đang trống, không thể tạo link.' },
@@ -373,6 +775,7 @@ export async function onRequestPost(context) {
 
       const ttlDays = Math.max(1, Math.min(MAX_QUOTE_TTL_DAYS, Math.floor(Number(body?.ttlDays) || DEFAULT_QUOTE_TTL_DAYS)));
       const clientRequestId = sanitizeOpsText(body?.clientRequestId || body?.idempotencyKey || '', 120);
+      const existingShareToken = cleanOpsDocId(body?.existingShareToken || '', 96);
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const expiresAt = computeExpiresAtIso(ttlDays, nowMs);
@@ -396,6 +799,43 @@ export async function onRequestPost(context) {
           }
         }
 
+        // Reuse already-issued BG code if upgrading a code_only draft into a live share link
+        if (existingShareToken) {
+          const exName = fsDocName(env, SHARED_QUOTES_COLLECTION, existingShareToken);
+          const exMap = await tx.batchGet([exName]);
+          const exSnap = exMap.get(exName);
+          const exDoc = exSnap?.exists ? exSnap.data : null;
+          if (exDoc && canOwnerMutateQuote(exDoc, user) && exDoc.orderLocked !== true && exDoc.quoteCode) {
+            const ver = Math.max(1, Math.floor(Number(exDoc.version) || 1));
+            const mergedMeta = sanitizeInternalQuoteMeta(body?.internalMeta || body?.meta, body, snapshot, user, exDoc.internalMeta);
+            const promotedDoc = {
+              ...exDoc,
+              status: 'active',
+              version: ver,
+              quoteVersion: ver,
+              ttlDays,
+              expiresAt,
+              publishedAt: nowIso,
+              updatedAt: nowIso,
+              snapshot,
+              internalMeta: mergedMeta
+            };
+            tx.set(SHARED_QUOTES_COLLECTION, existingShareToken, promotedDoc);
+            writeQuoteLookupIndexInTx(tx, promotedDoc, nowIso);
+            const summary = {
+              shareToken: existingShareToken,
+              quoteCode: exDoc.quoteCode,
+              dataEnv: activeEnv,
+              status: 'active',
+              version: ver,
+              expiresAt,
+              publishedAt: nowIso
+            };
+            if (idem && !idem.alreadyExists) idem.commitClaim(summary);
+            return { ...summary, idempotentReplay: false };
+          }
+        }
+
         const quoteCode = await allocatePaddedCounterInTx(tx, env, activeEnv, 'BG', {
           minDigits: 6,
           defaultStart: 1
@@ -407,6 +847,7 @@ export async function onRequestPost(context) {
           dataEnv: activeEnv,
           status: 'active',
           version: 1,
+          quoteVersion: 1,
           orderLocked: false,
           linkedOrderCode: '',
           ownerUid: String(user.uid || ''),
@@ -417,9 +858,11 @@ export async function onRequestPost(context) {
           publishedAt: nowIso,
           createdAt: nowIso,
           updatedAt: nowIso,
-          snapshot
+          snapshot,
+          internalMeta
         };
         tx.set(SHARED_QUOTES_COLLECTION, shareToken, docPayload);
+        writeQuoteLookupIndexInTx(tx, docPayload, nowIso);
 
         const summary = {
           shareToken,
@@ -443,6 +886,7 @@ export async function onRequestPost(context) {
         dataEnv: txRes.dataEnv,
         status: txRes.status,
         version: txRes.version,
+        quoteVersion: txRes.version,
         expiresAt: txRes.expiresAt,
         publishedAt: txRes.publishedAt,
         snapshot
@@ -475,14 +919,18 @@ export async function onRequestPost(context) {
           );
         }
         const nextVersion = Math.max(1, Math.floor(Number(cur.version) || 1)) + 1;
+        const nextInternalMeta = sanitizeInternalQuoteMeta(body?.internalMeta || body?.meta, body, nextSnapshot, user, cur.internalMeta);
         const nextDoc = {
           ...cur,
           version: nextVersion,
+          quoteVersion: nextVersion,
           snapshot: nextSnapshot,
+          internalMeta: nextInternalMeta,
           publishedAt: nowIso,
           updatedAt: nowIso
         };
         tx.set(SHARED_QUOTES_COLLECTION, shareToken, nextDoc);
+        writeQuoteLookupIndexInTx(tx, nextDoc, nowIso);
         return nextDoc;
       }, { fetcher });
 
@@ -493,6 +941,7 @@ export async function onRequestPost(context) {
         shareUrl: buildPublicShareUrl(request, env, shareToken),
         status: updated.status,
         version: updated.version,
+        quoteVersion: updated.version,
         expiresAt: updated.expiresAt,
         publishedAt: updated.publishedAt,
         snapshot: updated.snapshot
@@ -527,6 +976,7 @@ export async function onRequestPost(context) {
           ? { ...cur, status: 'disabled', disabledAt: nowIso, updatedAt: nowIso }
           : { ...cur, status: 'active', expiresAt: computeExpiresAtIso(extendDays, nowMs), updatedAt: nowIso };
         tx.set(SHARED_QUOTES_COLLECTION, shareToken, nextDoc);
+        writeQuoteLookupIndexInTx(tx, nextDoc, nowIso);
         return nextDoc;
       }, { fetcher });
 

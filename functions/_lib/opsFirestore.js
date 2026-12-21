@@ -21,6 +21,8 @@ import {
   encodeOrderIndexEntry,
   formatBookingOrderCode,
   formatCanonicalBranchCode,
+  formatShortProfileCode,
+  normalizeCustomerTypeV6812,
   getVnDateParts,
   hashOrderCode,
   cleanOpsDocId,
@@ -743,6 +745,20 @@ export async function allocateCounterBatchInTx(tx, env, dataEnv, prefix, count =
     }
   }
   return out;
+}
+
+/**
+ * Allocate continuous monotonic short profile code (C0001..C9999..C10000, D0001.., K0001..).
+ * Shared 1-ID contract across CTV Portal & Khu lam viec (#14). Never resets at new year.
+ */
+export async function allocateShortProfileCodeInTx(tx, env, dataEnv, profileType) {
+  const normType = normalizeCustomerTypeV6812(profileType);
+  const pfx = normType === 'CTV' ? 'PROFILE_C' : (normType === 'AGENCY' ? 'PROFILE_D' : 'PROFILE_K');
+  const [code] = await allocateCounterBatchInTx(tx, env, dataEnv, pfx, 1, {
+    defaultStart: 1,
+    formatFn: (seq) => formatShortProfileCode(normType, seq)
+  });
+  return code;
 }
 
 /**

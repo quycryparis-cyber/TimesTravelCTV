@@ -45,7 +45,8 @@ export const OPS_COLLECTIONS = Object.freeze({
   FUND_LEDGERS: 'ops_fund_ledgers',
   RECONCILE_REVIEW_QUEUE: 'ops_reconcile_review_queue',
   COMMISSION_POLICIES: 'ops_commission_policies',
-  PILOT_SHEET_MIRRORS: 'ops_pilot_sheet_mirrors'
+  PILOT_SHEET_MIRRORS: 'ops_pilot_sheet_mirrors',
+  LOOKUP_INDEX: 'ops_lookup_index'
 });
 
 export const FORBIDDEN_PRICE_SHEET_SHA256 = '7d4eb14915a5a1eb9c1d5cb932ca838c5b98a93ab17d8f73ac3c3cf560c7921a';
@@ -160,6 +161,67 @@ export function formatCtvDisplayCode(seq) {
 export function formatCustomerDisplayCode(seq) {
   const n = Math.max(1, Math.floor(Number(seq) || 1));
   return `KH${String(n).padStart(4, '0')}`;
+}
+
+export const DEFAULT_ROOM_BED_TYPE = 'Double';
+
+export function normalizeCustomerTypeV6812(raw) {
+  const s = String(raw || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').trim().toUpperCase();
+  if (s === 'CTV' || s === 'CONG TAC VIEN') return 'CTV';
+  if (s === 'AGENCY' || s === 'DAI LY' || s === 'DAI_LY' || s === 'AGENT' || s === 'D') return 'AGENCY';
+  return 'RETAIL';
+}
+
+export function formatShortProfileCode(profileType, seq) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  const t = normalizeCustomerTypeV6812(profileType);
+  const pfx = t === 'CTV' ? 'C' : (t === 'AGENCY' ? 'D' : 'K');
+  return `${pfx}${String(n).padStart(4, '0')}`;
+}
+
+export function normalizeCatalogMatchName(raw) {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\b\d(?:[.,]\d)?\s*(?:\*|sao|star|stars)\b/gi, ' ')
+    .replace(/\d\s*\*/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildLookupIndexDocId(prefix, key) {
+  const cleanPfx = cleanOpsDocId(String(prefix || 'idx').toLowerCase(), 24);
+  const cleanKey = cleanOpsDocId(String(key || '').trim().toUpperCase(), 80);
+  return `${cleanPfx}__${cleanKey}`;
+}
+
+export function buildCodeReturnTemplate({
+  orderCode = '',
+  guestRepName = '',
+  hotelName = '',
+  roomName = '',
+  checkIn = '',
+  checkOut = '',
+  supplierCodeRef = '',
+  paymentDeadline = ''
+} = {}) {
+  const lines = ['XÁC NHẬN MÃ ĐẶT PHÒNG (CODE)'];
+  if (orderCode) lines.push(`Mã đơn nội bộ: ${sanitizeOpsText(orderCode, 40)}`);
+  if (guestRepName) lines.push(`Tên khách đại diện: ${sanitizeOpsText(guestRepName, 120)}`);
+  if (hotelName) lines.push(`Cơ sở lưu trú: ${sanitizeOpsText(hotelName, 160)}`);
+  if (roomName) lines.push(`Hạng phòng: ${sanitizeOpsText(roomName, 160)}`);
+  if (checkIn || checkOut) {
+    lines.push(`Thời gian lưu trú: ${sanitizeOpsText(checkIn, 24)} – ${sanitizeOpsText(checkOut, 24)}`);
+  }
+  lines.push(`Mã xác nhận (CODE): ${sanitizeOpsText(supplierCodeRef || 'Đang cập nhật', 64)}`);
+  if (paymentDeadline) {
+    lines.push(`Hạn thanh toán: ${sanitizeOpsText(paymentDeadline, 80)}`);
+  }
+  lines.push('Vui lòng đối chiếu lại thông tin đặt phòng và phản hồi nếu cần điều chỉnh.');
+  return lines.join('\n');
 }
 
 export const OPS_ORDER_TYPES = Object.freeze({

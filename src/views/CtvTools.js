@@ -33,7 +33,15 @@ import {
   normalizePdfBranding,
   readLocalPdfBranding
 } from './QuotePdfBuilder.js';
-import { openQuoteShareSheet } from '../utils/QuoteShareClient.js';
+import {
+  openQuoteShareSheet,
+  issueQuoteCode,
+  injectQuoteCodeIntoText,
+  copyQuoteWithBgCode,
+  createQuoteDraftFingerprint,
+  createQuoteCodeIdempotencyKey,
+  OFFLINE_COPY_NOTICE
+} from '../utils/QuoteShareClient.js';
 import { mountComboQuoteView, ensureComboViewStyles } from './ComboQuoteView.js';
 
 export { formatQuotePdfFilename };
@@ -1771,6 +1779,7 @@ export function openClientQuoteModal({
   onSaveBranding = null,
   initial = {},
   initialTab = '',
+  quoteShareOptions = null,
   onCopy,
   onSaveQuote,
   onAskSales
@@ -2187,15 +2196,147 @@ export function openClientQuoteModal({
   const statLine = el('p', '', 'p4note');
   statLine.setAttribute('role', 'status');
 
+  const quoteShareStateRef = {
+    shareToken: '',
+    codeShareToken: '',
+    quoteCode: '',
+    shareUrl: '',
+    status: '',
+    version: 0,
+    quoteVersion: 0,
+    expiresAt: '',
+    publishedFingerprint: '',
+    issuedFingerprint: '',
+    pendingClientRequestId: ''
+  };
+  let inFlightCodeIssue = null;
+
+  const hasQuoteAuthOrTransport = () => {
+    if (quoteShareOptions && (typeof quoteShareOptions.getToken === 'function' || typeof quoteShareOptions.transport === 'function')) {
+      return true;
+    }
+    try {
+      const u = globalThis?.window?.__ttCurrentAuthUser || globalThis?.window?.firebaseAuth?.currentUser || null;
+      if (u && typeof u.getIdToken === 'function') return true;
+      if (typeof globalThis?.window?.__ttGetFirebaseIdToken === 'function') return true;
+    } catch (_) {}
+    return false;
+  };
+
+  const getSingleQuoteInternalMeta = () => {
+    const vm = currentQuoteState?.vm || null;
+    const stayEval = currentQuoteState?.stayEval || null;
+    const ro = currentQuoteState?.ro || roomOptions[st.roomIdx] || roomOptions[0];
+    const extras = Array.isArray(currentQuoteState?.extraRoomModels) ? currentQuoteState.extraRoomModels : [];
+    const baseCtvTotal = stayEval?.status === 'EXACT' && Number.isFinite(Number(currentQuoteState?.ctvTotal))
+      ? Math.round(Number(currentQuoteState.ctvTotal))
+      : null;
+    const clientSellingTotal = vm?.showGrandTotal && Number.isSafeInteger(vm?.grandTotal)
+      ? vm.grandTotal
+      : (vm?.showRoomTotal && Number.isSafeInteger(vm?.roomTotal) ? vm.roomTotal : null);
+    const roomsMeta = [];
+    if (ro?.room) {
+      roomsMeta.push({
+        roomName: cleanRoomNameForQuote(ro.room) || ro.room,
+        qty: Math.max(1, Number(st.rooms) || 1),
+        nights: Math.max(1, Number(vm?.nights) || calcNights(st.fromDate, st.toDate) || 1),
+        programTitle: ro.program || '',
+        roomCtvTotal: baseCtvTotal
+      });
+    }
+    for (const ex of extras) {
+      const evm = ex?.vm;
+      if (!evm?.roomName) continue;
+      roomsMeta.push({
+        roomName: cleanRoomNameForQuote(evm.roomName) || evm.roomName,
+        qty: Math.max(1, Number(evm.rooms) || 1),
+        nights: Math.max(1, Number(evm.nights) || 1),
+        programTitle: evm.programTitle || ''
+      });
+    }
+    const authUser = authState?.user || authState || globalThis?.window?.__ttCurrentAuthUser || null;
+    const authProfile = authState?.profile || globalThis?.window?.__ttAuthProfile || null;
+    const hotelNameFinal = formatHotelTitleOnce(vm?.hotelName || hotelLabel, vm?.stars);
+    return {
+      hotelId: String(hotel?.id || ''),
+      baseCtvTotal,
+      clientSellingTotal,
+      adults: Math.max(0, Number(st.adults) || 0),
+      children: Math.max(0, Number(st.children) || 0),
+      childAges: String(st.childAges || ''),
+      ctvUid: String(authUser?.uid || ''),
+      ctvName: String(authProfile?.name || authUser?.displayName || authUser?.name || ''),
+      ctvEmail: String(authUser?.email || ''),
+      ctvProfileCode: String(authProfile?.profileCode || authProfile?.ctvCode || ''),
+      rooms: roomsMeta,
+      hotels: [{
+        hotelId: String(hotel?.id || ''),
+        hotelName: hotelNameFinal,
+        fromDate: st.fromDate || '',
+        toDate: st.toDate || '',
+        nights: Math.max(0, Number(vm?.nights) || calcNights(st.fromDate, st.toDate) || 0),
+        baseCtvTotal,
+        clientSellingTotal,
+        rooms: roomsMeta
+      }]
+    };
+  };
+
+  const ensureSingleQuoteCode = async () => {
+    if (!currentQuoteState?.vm) return { ok: false, offline: false, quoteCode: '' };
+    const snap = getSingleQuoteShareSnapshot();
+    const internalMeta = getSingleQuoteInternalMeta();
+    const fp = createQuoteDraftFingerprint(snap) + `|${internalMeta.baseCtvTotal ?? ''}`;
+    if (quoteShareStateRef.quoteCode && quoteShareStateRef.issuedFingerprint === fp) {
+      return {
+        ok: true,
+        offline: false,
+        quoteCode: quoteShareStateRef.quoteCode,
+        shareToken: quoteShareStateRef.codeShareToken || quoteShareStateRef.shareToken,
+        quoteVersion: quoteShareStateRef.quoteVersion || quoteShareStateRef.version || 1,
+        reused: true
+      };
+    }
+    if (inFlightCodeIssue) return inFlightCodeIssue;
+    const idempotencyKey = createQuoteCodeIdempotencyKey(fp);
+    inFlightCodeIssue = issueQuoteCode({
+      snapshot: snap,
+      internalMeta,
+      idempotencyKey,
+      existingQuoteCode: quoteShareStateRef.quoteCode || '',
+      existingShareToken: quoteShareStateRef.codeShareToken || quoteShareStateRef.shareToken || '',
+      draftFingerprint: fp,
+      ...(quoteShareOptions || {})
+    }).then((res) => {
+      if (res?.ok && res.quoteCode) {
+        quoteShareStateRef.quoteCode = res.quoteCode;
+        if (res.shareToken) quoteShareStateRef.codeShareToken = res.shareToken;
+        quoteShareStateRef.quoteVersion = res.quoteVersion || 1;
+        quoteShareStateRef.issuedFingerprint = fp;
+      }
+      return res;
+    }).finally(() => {
+      inFlightCodeIssue = null;
+    });
+    return inFlightCodeIssue;
+  };
+
   // Mục 20.1 B: Copy Zalo STRICTLY copies text ONLY (NEVER dispatches times-request-draft or sends any hidden order!)
   const copyBtn = btn('Sao chép báo giá gửi Zalo', async () => {
     if (copyBtn.disabled) return;
-    if (typeof onCopy === 'function') {
-      await onCopy(previewArea.value);
-    } else if (globalThis.navigator?.clipboard?.writeText) {
-      await globalThis.navigator.clipboard.writeText(previewArea.value);
+    const { finalText, codeRes } = await copyQuoteWithBgCode({
+      getCleanText: () => previewArea.value,
+      ensureCode: ensureSingleQuoteCode,
+      onCopy: typeof onCopy === 'function' ? onCopy : null
+    });
+    if (codeRes?.ok && codeRes.quoteCode) {
+      previewArea.value = finalText;
+      statLine.textContent = `Đã sao chép báo giá gửi khách (${codeRes.quoteCode} — đã ẩn giá CTV). Dán thẳng vào Zalo khách nhé.`;
+    } else if (codeRes?.offline) {
+      statLine.textContent = OFFLINE_COPY_NOTICE;
+    } else {
+      statLine.textContent = 'Đã sao chép báo giá gửi khách (đã ẩn giá CTV). Dán thẳng vào Zalo khách nhé.';
     }
-    statLine.textContent = 'Đã sao chép báo giá gửi khách (đã ẩn giá CTV). Dán thẳng vào Zalo khách nhé.';
   }, 'action p4primary');
   copyBtn.setAttribute('data-tt-copy-quote-zalo', '1');
 
@@ -2226,17 +2367,6 @@ export function openClientQuoteModal({
 
   const pdfBtn = btn('Lưu báo giá PDF', openStayPdfPreview, 'action soft');
   pdfBtn.setAttribute('data-tt-export-quote-pdf', '1');
-
-  const quoteShareStateRef = {
-    shareToken: '',
-    quoteCode: '',
-    shareUrl: '',
-    status: '',
-    version: 0,
-    expiresAt: '',
-    publishedFingerprint: '',
-    pendingClientRequestId: ''
-  };
 
   const getSingleQuoteShareSnapshot = () => {
     const vm = currentQuoteState?.vm || null;
@@ -2327,8 +2457,10 @@ export function openClientQuoteModal({
     openQuoteShareSheet({
       doc: document,
       getSnapshot: getSingleQuoteShareSnapshot,
+      getInternalMeta: getSingleQuoteInternalMeta,
       onDownloadPdf: openStayPdfPreview,
-      stateRef: quoteShareStateRef
+      stateRef: quoteShareStateRef,
+      ...(quoteShareOptions || {})
     });
   }, 'action soft tt-qb-share-link-btn');
   shareLinkBtn.setAttribute('data-tt-share-quote-link', '1');
@@ -2343,6 +2475,9 @@ export function openClientQuoteModal({
     if (nightsCount <= 0) {
       statLine.textContent = 'Vui lòng chọn ngày trả phòng sau ngày nhận phòng trước khi chốt đơn.';
       return;
+    }
+    if (hasQuoteAuthOrTransport()) {
+      ensureSingleQuoteCode().catch(() => {});
     }
     const ro = currentQuoteState?.ro || roomOptions[st.roomIdx] || roomOptions[0];
     const roomsCount = Math.max(1, Number(st.rooms) || 1);
@@ -2363,12 +2498,15 @@ export function openClientQuoteModal({
     );
 
     const panelActs = el('div', undefined, 'tt-qb-confirm-panel-actions');
-    const submitConfirmBtn = btn('Xác nhận chốt đơn & gửi Sales', () => {
+    const dispatchConfirmBooking = (issuedCode = '', issuedVer = 1) => {
       const parsedAges = String(st.childAges || '')
         .split(/[,;\s]+/)
         .map((x) => x.trim())
         .filter((x) => x !== '' && Number.isFinite(Number(x)))
         .map(Number);
+
+      const finalQuoteText = issuedCode ? injectQuoteCodeIntoText(previewArea.value, issuedCode) : previewArea.value;
+      if (issuedCode) previewArea.value = finalQuoteText;
 
       const bookingDetail = {
         demo: hotel?.demo === true,
@@ -2387,14 +2525,18 @@ export function openClientQuoteModal({
         children: st.children,
         childrenAges: parsedAges,
         orderIntent: 'CONFIRM_BOOKING',
-        quoteText: previewArea.value
+        intent: 'CONFIRM_BOOKING',
+        requestKind: 'CONFIRM_BOOKING',
+        quoteCode: issuedCode,
+        quoteVersion: issuedVer,
+        quoteText: finalQuoteText
       };
 
       const CustomEvCtor = document?.defaultView?.CustomEvent || CustomEvent;
       document.dispatchEvent(new CustomEvCtor('times-request-draft', { detail: bookingDetail }));
 
       confirmPanel.hidden = true;
-      statLine.textContent = `Đã xác nhận chốt đơn (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) và chuyển sang Sales.`;
+      statLine.textContent = `Đã xác nhận chốt đơn${issuedCode ? ` (${issuedCode})` : ''} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) và chuyển sang Sales.`;
 
       if (typeof onAskSales === 'function') {
         if (dlg.open) dlg.close();
@@ -2405,6 +2547,10 @@ export function openClientQuoteModal({
           nightsCount,
           quotedRoomNights,
           orderIntent: 'CONFIRM_BOOKING',
+          intent: 'CONFIRM_BOOKING',
+          requestKind: 'CONFIRM_BOOKING',
+          quoteCode: issuedCode,
+          quoteVersion: issuedVer,
           prefillStay: {
             fromDate: st.fromDate,
             toDate: st.toDate,
@@ -2417,6 +2563,16 @@ export function openClientQuoteModal({
           }
         });
       }
+    };
+
+    const submitConfirmBtn = btn('Xác nhận chốt đơn & gửi Sales', () => {
+      if (quoteShareStateRef.quoteCode || !hasQuoteAuthOrTransport()) {
+        dispatchConfirmBooking(quoteShareStateRef.quoteCode || '', quoteShareStateRef.quoteVersion || 1);
+        return;
+      }
+      return ensureSingleQuoteCode().then((res) => {
+        dispatchConfirmBooking(res?.ok ? res.quoteCode : '', res?.ok ? (res.quoteVersion || 1) : 1);
+      });
     }, 'action tt-qb-confirm-btn');
     submitConfirmBtn.setAttribute('data-tt-confirm-booking-submit', '1');
 
@@ -2463,8 +2619,13 @@ export function openClientQuoteModal({
     winRef.addEventListener('resize', onSwitchComboViewportChange);
   }
 
-  const saveQuoteBtn = btn('Lưu báo giá', () => {
+  const saveQuoteBtn = btn('Lưu báo giá', async () => {
     if (!hotel) return;
+    const codeRes = hasQuoteAuthOrTransport() ? await ensureSingleQuoteCode() : { ok: false, offline: false, quoteCode: '' };
+    const issuedCode = codeRes?.ok ? codeRes.quoteCode : (quoteShareStateRef.quoteCode || '');
+    const issuedVer = codeRes?.ok ? (codeRes.quoteVersion || 1) : (quoteShareStateRef.quoteVersion || 1);
+    const savedQuoteText = issuedCode ? injectQuoteCodeIntoText(previewArea.value, issuedCode) : previewArea.value;
+    if (issuedCode) previewArea.value = savedQuoteText;
     const ro = currentQuoteState?.ro || roomOptions[st.roomIdx] || roomOptions[0];
     const vm = currentQuoteState?.vm;
     const customNum = parseVndInput(st.customClientTotal, { allowEmpty: true }) || 0;
@@ -2473,6 +2634,8 @@ export function openClientQuoteModal({
       : (vm?.showRoomTotal ? vm.roomTotal : 0);
     onSaveQuote?.({
       id: `q-${Date.now()}`,
+      quoteCode: issuedCode,
+      quoteVersion: issuedVer,
       hotelId: hotel.id,
       hotelName: hotel.hotelName,
       province: hotel.province || '',
@@ -2488,10 +2651,14 @@ export function openClientQuoteModal({
       sellingTotal,
       rateStatus: vm?.rateStatus || 'NO_RATE_FOR_DATES',
       childSurchargeStatus: vm?.childSurchargeStatus || 'NONE',
-      quoteText: previewArea.value,
+      quoteText: savedQuoteText,
       savedAt: new Date().toISOString()
     });
-    statLine.textContent = 'Đã lưu vào mục "Báo giá đã lưu" trong Góc CTV.';
+    statLine.textContent = issuedCode
+      ? `Đã lưu báo giá (${issuedCode}) vào mục "Báo giá đã lưu" trong Góc CTV.`
+      : (codeRes?.offline
+        ? 'Đã lưu báo giá (chưa có mã BG do mất mạng — có mạng bấm lại để cấp mã).'
+        : 'Đã lưu vào mục "Báo giá đã lưu" trong Góc CTV.');
   }, 'action soft');
   saveQuoteBtn.setAttribute('data-tt-save-quote', '1');
 

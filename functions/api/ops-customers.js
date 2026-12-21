@@ -12,19 +12,22 @@ import {
 } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
+  buildLookupIndexDocId,
   cleanOpsDocId,
   formatCustomerDisplayCode,
   formatCtvDisplayCode,
+  normalizeCustomerTypeV6812,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
   resolveOpsActor,
   loadOpsSystemConfig,
+  fsGetDoc,
   fsListCollection,
   fsDrainCollection,
   fsDocName,
   runFirestoreTransaction,
-  allocatePaddedCounterInTx,
+  allocateShortProfileCodeInTx,
   appendOpsAuditInTx,
   assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
@@ -62,7 +65,48 @@ function foldVi(str) {
 }
 
 function normalizeCustomerType(raw) {
-  return String(raw || '').trim().toUpperCase() === 'CTV' ? 'CTV' : 'RETAIL';
+  return normalizeCustomerTypeV6812(raw);
+}
+
+function extractPhoneDigits(raw) {
+  return normalizeVnPhone(raw || '').replace(/\D/g, '');
+}
+
+async function upsertPhoneLookupIndexInTx(tx, env, dataEnv, customerDoc, nowIso) {
+  const phoneDigits = extractPhoneDigits(customerDoc?.phone || '');
+  if (phoneDigits.length < 8) return;
+  const phIdxId = buildLookupIndexDocId('ph', phoneDigits);
+  const phDocName = fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, phIdxId);
+  const phSnap = await tx.batchGet([phDocName]);
+  const existing = phSnap.get(phDocName)?.exists ? phSnap.get(phDocName).data : null;
+  const prevProfiles = Array.isArray(existing?.profiles) ? existing.profiles.slice(0, 19) : [];
+  const profileCode = customerDoc.profileCode || customerDoc.customerCode || '';
+  const entry = {
+    customerId: customerDoc.customerId,
+    profileCode,
+    customerCode: customerDoc.customerCode || profileCode,
+    customerType: normalizeCustomerTypeV6812(customerDoc.customerType),
+    defaultGuestRepName: customerDoc.defaultGuestRepName || '',
+    ctvName: customerDoc.ctvName || '',
+    phone: customerDoc.phone || '',
+    dataEnv
+  };
+  const nextProfiles = [
+    ...prevProfiles.filter((p) => p && p.customerId !== customerDoc.customerId),
+    entry
+  ];
+  tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, phIdxId, {
+    indexId: phIdxId,
+    kind: 'ph',
+    phoneDigits,
+    phone: customerDoc.phone || '',
+    dataEnv,
+    primaryCustomerId: existing?.primaryCustomerId || customerDoc.customerId,
+    primaryProfileCode: existing?.primaryProfileCode || profileCode,
+    customerIds: nextProfiles.map((p) => p.customerId),
+    profiles: nextProfiles,
+    updatedAt: nowIso
+  });
 }
 
 function normalizeEmail(raw) {
@@ -81,10 +125,12 @@ async function handleSearch(env, saToken, body, config, fetcher, corsHeaders) {
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const limit = Math.min(200, Math.max(1, Math.floor(Number(body?.limit) || 50)));
-  const typeFilter = body?.customerType ? String(body.customerType).trim().toUpperCase() : '';
+  const typeFilterRaw = body?.customerType ? String(body.customerType).trim().toUpperCase() : '';
+  const typeFilter = typeFilterRaw && typeFilterRaw !== 'ALL' ? normalizeCustomerType(typeFilterRaw) : typeFilterRaw;
   const qRaw = String(body?.q || '').trim();
   const qFold = foldVi(qRaw);
-  const qDigits = normalizeVnPhone(qRaw).replace(/\D/g, '');
+  const qDigits = extractPhoneDigits(qRaw);
+  const qCode = qRaw.replace(/\s+/g, '').toUpperCase();
 
   const listRes = await fsListCollection(
     env,
@@ -104,9 +150,11 @@ async function handleSearch(env, saToken, body, config, fetcher, corsHeaders) {
     if (recEnv !== targetEnv) continue;
     if (typeFilter && typeFilter !== 'ALL' && normalizeCustomerType(d.customerType) !== typeFilter) continue;
 
+    const resolvedCode = String(d.profileCode || d.customerCode || '').trim().toUpperCase();
     const customer = {
       customerId: d.customerId || row.id,
-      customerCode: d.customerCode || '',
+      profileCode: resolvedCode,
+      customerCode: String(d.customerCode || resolvedCode || '').trim().toUpperCase(),
       customerType: normalizeCustomerType(d.customerType),
       defaultGuestRepName: d.defaultGuestRepName || d.name || '',
       phone: d.phone || '',
@@ -129,12 +177,19 @@ async function handleSearch(env, saToken, body, config, fetcher, corsHeaders) {
         customer.email,
         customer.customerId,
         customer.customerCode,
+        customer.profileCode,
         customer.ctvUid
       ].join(' '));
-      const phoneDigits = normalizeVnPhone(customer.phone).replace(/\D/g, '');
+      const phoneDigits = extractPhoneDigits(customer.phone);
       const textHit = nameHay.includes(qFold);
       const phoneHit = Boolean(qDigits.length >= 3 && phoneDigits.includes(qDigits));
-      if (!textHit && !phoneHit) continue;
+      const codeHit = Boolean(
+        qCode.length >= 2 && (
+          (customer.profileCode && customer.profileCode.includes(qCode))
+          || (customer.customerCode && customer.customerCode.includes(qCode))
+        )
+      );
+      if (!textHit && !phoneHit && !codeHit) continue;
     }
 
     matched.push(customer);
@@ -186,14 +241,81 @@ async function handleCreate(env, saToken, actor, body, config, fetcher, corsHead
     );
   }
 
+  // Issue #14: Check duplicate normalized phone BEFORE creating (NEVER auto-merge!)
+  const phoneDigits = extractPhoneDigits(phone);
+  const confirmDuplicatePhone = body?.confirmDuplicatePhone === true || src?.confirmDuplicatePhone === true;
+  if (phoneDigits.length >= 8) {
+    const seenDupIds = new Set();
+    const existingCustomers = [];
+    const pushDup = (rec, fallbackId = '') => {
+      if (!rec || typeof rec !== 'object') return;
+      if (rec.active === false) return;
+      const recEnv = rec.dataEnv === 'live' ? 'live' : (rec.dataEnv === 'pilot' ? 'pilot' : dataEnv);
+      if (recEnv !== dataEnv) return;
+      if (extractPhoneDigits(rec.phone) !== phoneDigits) return;
+      const cid = String(rec.customerId || fallbackId || '');
+      if (!cid || seenDupIds.has(cid)) return;
+      seenDupIds.add(cid);
+      const code = String(rec.profileCode || rec.customerCode || '').trim().toUpperCase();
+      existingCustomers.push({
+        customerId: cid,
+        profileCode: code,
+        customerCode: String(rec.customerCode || code || '').trim().toUpperCase(),
+        customerType: normalizeCustomerType(rec.customerType),
+        defaultGuestRepName: rec.defaultGuestRepName || rec.name || '',
+        ctvName: rec.ctvName || '',
+        phone: rec.phone || '',
+        email: rec.email || '',
+        companyName: rec.companyName || ''
+      });
+    };
+
+    const phIdxId = buildLookupIndexDocId('ph', phoneDigits);
+    const phIdxDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.LOOKUP_INDEX, phIdxId, fetcher).catch(() => null);
+    if (Array.isArray(phIdxDoc?.data?.profiles)) {
+      for (const p of phIdxDoc.data.profiles) pushDup(p, p?.customerId);
+    }
+
+    const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.CUSTOMERS, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] }));
+    for (const row of (listed?.docs || [])) {
+      pushDup(row?.data, row?.id);
+    }
+
+    if (existingCustomers.length > 0) {
+      const incomingNameFold = foldVi(defaultGuestRepName || ctvName);
+      const allSameName = Boolean(incomingNameFold)
+        && existingCustomers.every((ex) => foldVi(ex.defaultGuestRepName || ex.ctvName) === incomingNameFold);
+      if (!(allSameName && confirmDuplicatePhone)) {
+        const namesPreview = existingCustomers
+          .slice(0, 3)
+          .map((ex) => `${ex.defaultGuestRepName || ex.ctvName || 'Khách hàng'} (${ex.profileCode || ex.customerCode || ex.customerId})`)
+          .join(', ');
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'DUPLICATE_PHONE_REVIEW',
+            hasDifferentName: !allSameName,
+            existingCustomers,
+            message: allSameName
+              ? `Số điện thoại ${phone} đã tồn tại trên hồ sơ ${namesPreview}. Vui lòng chọn hồ sơ sẵn có hoặc xác nhận tạo mới rõ ràng.`
+              : `Số điện thoại ${phone} đang gắn với hồ sơ khác tên: ${namesPreview}. Hệ thống không tự gộp — vui lòng kiểm tra lại.`
+          },
+          409,
+          corsHeaders
+        );
+      }
+    }
+  }
+
   const nowIso = new Date().toISOString();
   const customerId = generateCustomerId();
 
   const customer = await runFirestoreTransaction(env, saToken, async (tx) => {
-    const customerCode = await allocatePaddedCounterInTx(tx, env, dataEnv, 'KH', { minDigits: 4 });
+    const profileCode = await allocateShortProfileCodeInTx(tx, env, dataEnv, customerType);
     const doc = {
       customerId,
-      customerCode,
+      profileCode,
+      customerCode: profileCode,
       dataEnv,
       customerType,
       defaultGuestRepName,
@@ -213,13 +335,23 @@ async function handleCreate(env, saToken, actor, body, config, fetcher, corsHead
     };
 
     tx.set(OPS_COLLECTIONS.CUSTOMERS, customerId, doc);
+    await upsertPhoneLookupIndexInTx(tx, env, dataEnv, doc, nowIso);
     appendOpsAuditInTx(tx, {
       actor,
       action: 'create_customer',
       entityType: 'customer',
       entityId: customerId,
       dataEnv,
-      detail: { customerCode, customerType, defaultGuestRepName, ctvName, hasPhone: Boolean(phone), hasEmail: Boolean(email) }
+      detail: {
+        profileCode,
+        customerCode: profileCode,
+        customerType,
+        defaultGuestRepName,
+        ctvName,
+        hasPhone: Boolean(phone),
+        hasEmail: Boolean(email),
+        confirmDuplicatePhone
+      }
     });
 
     return doc;
@@ -268,8 +400,14 @@ async function handleUpdate(env, saToken, actor, body, config, fetcher, corsHead
 
     next.updatedBy = actor.email;
     next.updatedAt = nowIso;
+    if (!next.profileCode && next.customerCode) {
+      next.profileCode = next.customerCode;
+    }
 
     tx.set(OPS_COLLECTIONS.CUSTOMERS, customerId, next);
+    if (patch.phone !== undefined || patch.defaultGuestRepName !== undefined || patch.ctvName !== undefined) {
+      await upsertPhoneLookupIndexInTx(tx, env, next.dataEnv || config.activeDataEnv, next, nowIso);
+    }
     appendOpsAuditInTx(tx, {
       actor,
       action: 'update_customer',
@@ -326,8 +464,10 @@ async function handleBackfillDisplayCodes(env, saToken, actor, body, config, fet
     const d = row?.data || {};
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
+    const rawCode = String(d.profileCode || d.customerCode || '').trim().toUpperCase();
     const seq = parseCodeSeq(d.customerCode, 'KH');
-    if (seq > 0) {
+    const hasShortCode = /^[CDK]\d{4,}$/.test(rawCode);
+    if (seq > 0 || hasShortCode) {
       if (seq > maxKhSeq) maxKhSeq = seq;
       skippedCustomers += 1;
     } else {

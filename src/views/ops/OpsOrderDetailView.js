@@ -22,11 +22,9 @@ import {
 import { bindVndMoneyInput, parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
 
 const BED_TYPE_OPTIONS = [
-  { value: '', label: 'Chưa chọn' },
-  { value: 'twin', label: 'Twin' },
-  { value: 'double', label: 'Double' }
+  { value: 'Double', label: 'Double (1 giường đôi)' },
+  { value: 'Twin', label: 'Twin (2 giường đơn)' }
 ];
-const MANUAL_ROOM_OPTION_VAL = '__manual__';
 const MANDATORY_COMPANY_CC = Object.freeze([
   'founder@timestravel.vn',
   'agm.timestravel@gmail.com',
@@ -50,9 +48,9 @@ function parseDetailSupplierCc(raw, primaryTo = '') {
 
 function normalizeDetailBedType(raw) {
   const s = String(raw || '').trim().toLowerCase();
-  if (s === 'twin') return 'twin';
-  if (s === 'double') return 'double';
-  return '';
+  if (s === 'twin') return 'Twin';
+  if (s === 'double') return 'Double';
+  return 'Double';
 }
 
 function computeOrderRemainingReceivable(ord, totalReceivableOverride) {
@@ -381,10 +379,37 @@ function getServiceTypeLabel(serviceType) {
 }
 
 function formatBedTypeShort(raw) {
-  const b = normalizeDetailBedType(raw);
+  const b = String(raw || '').trim().toLowerCase();
   if (b === 'twin') return 'Twin';
   if (b === 'double') return 'Double';
   return '';
+}
+
+function buildCodeReturnTemplateText(order, item, paymentDeadline = '') {
+  const hotelName = String(item?.supplierName || item?.title || 'Dịch vụ').trim();
+  const code = String(item?.supplierCodeRef || '').trim();
+  const guest = String(order?.guestRepName || '').trim();
+  const dateTxt = formatServiceCompactDateLabel(item) || formatDateRangeShort(item?.checkIn, item?.checkOut);
+  const rooms = Array.isArray(item?.roomLines) && item.roomLines.length
+    ? item.roomLines.map((rl) => {
+      const b = formatBedTypeShort(rl?.bedType || rl?.bedPreference || '');
+      return `${rl?.roomName || rl?.label || 'Hạng phòng'} x${Math.max(1, Number(rl?.qty) || 1)}${b ? ` (${b})` : ''}`;
+    }).join(', ')
+    : String(item?.roomSummary || '').trim();
+  const lines = [
+    `Times Travel xin gửi mã xác nhận đặt phòng (${order?.orderCode || ''}):`,
+    `- Khách sạn / Dịch vụ: ${hotelName}`,
+    ...(guest ? [`- Khách đại diện: ${guest}`] : []),
+    ...(dateTxt ? [`- Thời gian: ${dateTxt}`] : []),
+    ...(rooms ? [`- Hạng phòng: ${rooms}`] : []),
+    `- Mã xác nhận (CODE): ${code}`
+  ];
+  const dl = String(paymentDeadline || '').trim();
+  if (dl) {
+    lines.push(`- Hạn thanh toán: ${dl}`);
+  }
+  lines.push('Cảm ơn Quý đối tác/Quý khách đã đồng hành cùng Times Travel!');
+  return lines.join('\n');
 }
 
 function formatServiceCompactDateLabel(item) {
@@ -1124,9 +1149,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     };
   }
 
+  const hotelRoomErrorByKey = new Map();
+  const busyCodeReturnItemIds = new Set();
+
   function supplierCacheKey(supObj) {
     return String(
-      supObj?.supplierCode || supObj?.facilityId || supObj?.hotelId || foldVi(supObj?.name || supObj?.supplierName || '')
+      supObj?.catalogHotelId || supObj?.supplierCode || supObj?.facilityId || supObj?.hotelId || foldVi(supObj?.name || supObj?.supplierName || '')
     ).trim().toLowerCase();
   }
 
@@ -1145,43 +1173,70 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     return opts;
   }
 
-  async function resolveSupplierRoomOptionsAsync(supObj) {
+  async function resolveSupplierRoomOptionsAsync(supObj, { forceRefresh = false } = {}) {
     const key = supplierCacheKey(supObj);
-    if (key && hotelRoomOptionsByKey.has(key)) {
+    if (!forceRefresh && key && hotelRoomOptionsByKey.has(key)) {
       const existing = hotelRoomOptionsByKey.get(key);
-      if (Array.isArray(existing) && existing.length > 0) return existing;
+      if (Array.isArray(existing) && existing.length > 0) {
+        return { options: existing, loadError: false };
+      }
     }
-    const resolved = typeof ctx.getHotelRoomTypes === 'function'
-      ? await ctx.getHotelRoomTypes(supObj)
-      : resolveHotelRoomTypeOptions(supObj, getCatalogHotels());
-    const opts = Array.isArray(resolved?.options) ? resolved.options : [];
-    if (key) hotelRoomOptionsByKey.set(key, opts);
-    return opts;
+    if (forceRefresh && key) {
+      hotelRoomErrorByKey.delete(key);
+    }
+    try {
+      const resolved = typeof ctx.getHotelRoomTypes === 'function'
+        ? await ctx.getHotelRoomTypes(supObj, { forceRefresh })
+        : resolveHotelRoomTypeOptions(supObj, getCatalogHotels());
+      const opts = Array.isArray(resolved?.options) ? resolved.options : [];
+      const loadError = resolved?.loadError === true && opts.length === 0;
+      if (key) {
+        if (loadError) {
+          hotelRoomErrorByKey.set(key, resolved?.errorMessage || 'Chưa tải được hạng phòng');
+        } else {
+          hotelRoomErrorByKey.delete(key);
+          hotelRoomOptionsByKey.set(key, opts);
+        }
+      }
+      return { options: opts, loadError };
+    } catch (err) {
+      if (key) hotelRoomErrorByKey.set(key, err?.message || 'Chưa tải được hạng phòng');
+      return { options: [], loadError: true };
+    }
   }
 
-  function ensureItemRoomOptionsLoaded(item) {
+  function ensureItemRoomOptionsLoaded(item, { forceRefresh = false } = {}) {
     if (!item || String(item.serviceType || 'hotel').toLowerCase() !== 'hotel') return;
     const supObj = findSupplierForItem(item);
     const key = supplierCacheKey(supObj);
-    if (!key || pendingRoomFetchKeys.has(key)) return;
+    if (!key || (!forceRefresh && pendingRoomFetchKeys.has(key))) return;
     const cached = hotelRoomOptionsByKey.get(key);
-    if (Array.isArray(cached) && cached.length > 0) return;
+    if (!forceRefresh && Array.isArray(cached) && cached.length > 0) return;
     if (typeof ctx.getHotelRoomTypes !== 'function') return;
+    if (forceRefresh) hotelRoomErrorByKey.delete(key);
     pendingRoomFetchKeys.add(key);
-    Promise.resolve(ctx.getHotelRoomTypes(supObj))
+    Promise.resolve(ctx.getHotelRoomTypes(supObj, { forceRefresh }))
       .then((res) => {
         pendingRoomFetchKeys.delete(key);
         if (destroyed) return;
         const opts = Array.isArray(res?.options) ? res.options : [];
-        hotelRoomOptionsByKey.set(key, opts);
-        if (opts.length > 0 && order && !activeModalEl) {
+        if (res?.loadError === true && opts.length === 0) {
+          hotelRoomErrorByKey.set(key, res?.errorMessage || 'Chưa tải được hạng phòng');
+        } else {
+          hotelRoomErrorByKey.delete(key);
+          hotelRoomOptionsByKey.set(key, opts);
+        }
+        if (order && !activeModalEl) {
           const activeEl = doc.activeElement;
           const typingInCard = Boolean(activeEl && wrap.contains(activeEl) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName));
           if (!typingInCard) renderAll();
         }
       })
-      .catch(() => {
+      .catch((err) => {
         pendingRoomFetchKeys.delete(key);
+        if (destroyed) return;
+        hotelRoomErrorByKey.set(key, err?.message || 'Chưa tải được hạng phòng');
+        if (order && !activeModalEl) renderAll();
       });
   }
 
@@ -3192,6 +3247,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         ctx.onOpenEmailPreview({
           orderCode: order.orderCode,
           itemId: item.itemId,
+          items,
           itemStatus: st,
           mode: emailMode,
           customNote: item.supplierNote || ''
@@ -3388,6 +3444,138 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
       aiBanner.append(aiText, aiActions);
       bannersWrap.appendChild(aiBanner);
+    }
+
+    // Issue #8: Pre-composed CODE return block + Copy + per-item "Đã trả CODE"
+    if (String(item.supplierCodeRef || '').trim() && st !== 'cancelled') {
+      const codeReturnBox = doc.createElement('div');
+      codeReturnBox.className = 'ops-inline-panel';
+      codeReturnBox.setAttribute('data-ops-code-return-box', item.itemId);
+      codeReturnBox.style.padding = '10px 12px';
+      codeReturnBox.style.gap = '8px';
+      codeReturnBox.style.marginTop = '6px';
+
+      const crHead = doc.createElement('div');
+      crHead.style.display = 'flex';
+      crHead.style.alignItems = 'center';
+      crHead.style.justifyContent = 'space-between';
+      crHead.style.flexWrap = 'wrap';
+      crHead.style.gap = '6px';
+
+      const crTitle = doc.createElement('strong');
+      crTitle.style.fontSize = '12.5px';
+      crTitle.textContent = `Trả CODE ${item.supplierCodeRef} cho CTV / khách`;
+
+      const crBadge = doc.createElement('span');
+      const returnedAlready = item.codeReturnedToCtv === true;
+      crBadge.className = `ops-od-code-pill ${returnedAlready ? 'is-set' : 'is-waiting'}`;
+      crBadge.setAttribute('data-code-return-status', returnedAlready ? 'returned' : 'pending');
+      crBadge.textContent = returnedAlready
+        ? `Đã trả CODE${item.codeReturnedAt ? ` · ${formatVietnamOrderDateTime(item.codeReturnedAt)}` : ''}`
+        : 'Chưa trả CODE';
+      crHead.append(crTitle, crBadge);
+
+      const dlRow = doc.createElement('div');
+      dlRow.style.display = 'flex';
+      dlRow.style.alignItems = 'center';
+      dlRow.style.gap = '8px';
+      dlRow.style.flexWrap = 'wrap';
+      const dlLbl = doc.createElement('label');
+      dlLbl.style.fontSize = '12px';
+      dlLbl.style.fontWeight = '600';
+      dlLbl.textContent = 'Hạn thanh toán:';
+      const dlInp = doc.createElement('input');
+      dlInp.type = 'text';
+      dlInp.className = 'ops-input';
+      dlInp.setAttribute('data-field', 'codeReturnDeadline');
+      dlInp.style.flex = '1 1 200px';
+      dlInp.style.padding = '5px 8px';
+      dlInp.style.fontSize = '12.5px';
+      dlInp.placeholder = 'VD: Trước 16:00 ngày 20/05';
+      dlInp.value = String(item.codeReturnPaymentDeadline || item.paymentDeadline || '');
+      dlRow.append(dlLbl, dlInp);
+
+      const tplArea = doc.createElement('textarea');
+      tplArea.className = 'ops-textarea';
+      tplArea.setAttribute('data-field', 'codeReturnTemplate');
+      tplArea.rows = 5;
+      tplArea.style.fontSize = '12.5px';
+      tplArea.value = String(item.codeReturnTemplateText || '').trim()
+        || buildCodeReturnTemplateText(order, item, dlInp.value);
+
+      dlInp.addEventListener('input', () => {
+        item.codeReturnPaymentDeadline = dlInp.value;
+        tplArea.value = buildCodeReturnTemplateText(order, item, dlInp.value);
+      });
+
+      const crActs = doc.createElement('div');
+      crActs.style.display = 'flex';
+      crActs.style.flexWrap = 'wrap';
+      crActs.style.gap = '8px';
+
+      const copyCodeBtn = doc.createElement('button');
+      copyCodeBtn.type = 'button';
+      copyCodeBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      copyCodeBtn.setAttribute('data-action', 'copy-code-return');
+      copyCodeBtn.setAttribute('data-item-id', item.itemId);
+      copyCodeBtn.textContent = 'Sao chép gửi Zalo/Email';
+      copyCodeBtn.addEventListener('click', async () => {
+        const textToCopy = tplArea.value.trim();
+        try {
+          if (globalThis.navigator?.clipboard?.writeText) {
+            await globalThis.navigator.clipboard.writeText(textToCopy);
+          } else {
+            tplArea.select();
+            doc.execCommand?.('copy');
+          }
+          ctx.onToast('Đã sao chép nội dung trả CODE & hạn thanh toán.', 'success');
+        } catch (_) {
+          ctx.onToast('Không tự sao chép được — vui lòng chọn và copy nội dung trong ô.', 'warn');
+        }
+      });
+      crActs.appendChild(copyCodeBtn);
+
+      const markRetBtn = doc.createElement('button');
+      markRetBtn.type = 'button';
+      markRetBtn.className = `ops-btn ops-btn-sm ${returnedAlready ? 'ops-btn-neutral' : 'ops-btn-primary'}`;
+      markRetBtn.setAttribute('data-action', 'mark-code-returned');
+      markRetBtn.setAttribute('data-item-id', item.itemId);
+      const isBusyRet = busyCodeReturnItemIds.has(item.itemId);
+      markRetBtn.disabled = returnedAlready || isBusyRet || isPersonaReadOnlyActor();
+      markRetBtn.textContent = returnedAlready
+        ? 'Đã trả CODE'
+        : (isBusyRet ? 'Đang cập nhật...' : 'Đã trả CODE');
+      markRetBtn.addEventListener('click', async () => {
+        if (returnedAlready || isBusyRet || isPersonaReadOnlyActor()) return;
+        if (typeof ctx.client?.markItemCodeReturned !== 'function') {
+          ctx.onToast('OpsClient chưa hỗ trợ đánh dấu Đã trả CODE.', 'warn');
+          return;
+        }
+        busyCodeReturnItemIds.add(item.itemId);
+        renderAll();
+        try {
+          const res = await ctx.client.markItemCodeReturned(order.orderCode, item.itemId, {
+            paymentDeadline: dlInp.value.trim(),
+            templateText: tplArea.value.trim()
+          });
+          if (destroyed) return;
+          item.codeReturnedToCtv = true;
+          item.codeReturnedAt = res?.codeReturnedAt || new Date().toISOString();
+          item.codeReturnPaymentDeadline = dlInp.value.trim();
+          if (res?.returnTemplateText) item.codeReturnTemplateText = res.returnTemplateText;
+          ctx.onToast(`Đã đánh dấu Đã trả CODE (${item.supplierCodeRef}) cho dịch vụ này.`, 'success');
+          await fetchDetail();
+        } catch (err) {
+          if (!destroyed) ctx.onToast(err?.message || 'Không thể đánh dấu Đã trả CODE.', 'error');
+        } finally {
+          busyCodeReturnItemIds.delete(item.itemId);
+          if (!destroyed) renderAll();
+        }
+      });
+      crActs.appendChild(markRetBtn);
+
+      codeReturnBox.append(crHead, dlRow, tplArea, crActs);
+      bannersWrap.appendChild(codeReturnBox);
     }
 
     // Pending cancel history indicator
@@ -3680,9 +3868,17 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
         let roomDatalistId = '';
         let roomOptions = [];
+        let roomOptionsLoading = false;
+        let roomOptionsError = '';
+        let hasHotelSelected = false;
         if (isHotel) {
+          const supForRoom = findSupplierForItem(item);
+          const roomKey = supplierCacheKey(supForRoom);
+          hasHotelSelected = Boolean(roomKey);
           roomOptions = getCachedRoomOptionsForItem(item);
           ensureItemRoomOptionsLoaded(item);
+          roomOptionsLoading = Boolean(roomKey && pendingRoomFetchKeys.has(roomKey) && roomOptions.length === 0);
+          roomOptionsError = roomKey && roomOptions.length === 0 ? (hotelRoomErrorByKey.get(roomKey) || '') : '';
           if (roomOptions.length > 0) {
             roomDatalistId = `ops-room-opts-${item.itemId}`;
             const dl = doc.createElement('datalist');
@@ -3703,8 +3899,15 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             kind: 'room',
             isHotel,
             showNet,
+            hasHotelSelected,
             roomOptions,
+            roomOptionsLoading,
+            roomOptionsError,
             roomDatalistId,
+            onRetryRoomOptions: () => {
+              ensureItemRoomOptionsLoaded(item, { forceRefresh: true });
+              renderAll();
+            },
             onRemove: () => {
               item.roomLines.splice(lIdx, 1);
               dirtyItemIds.add(item.itemId);
@@ -3949,11 +4152,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             roomName: '',
             qty: 1,
             nights,
-            bedType: '',
+            bedType: 'Double',
             hasExtraBed: false,
             extraBedQty: 0,
             isManualRoom: false,
-            manualRoomReason: '',
             unitNet: null,
             netStatus: 'missing'
           });
@@ -4144,8 +4346,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
                 bedType: normalizeDetailBedType(rl.bedType || rl.bedPreference || ''),
                 hasExtraBed: hasEb,
                 extraBedQty: hasEb ? Math.max(1, Math.min(20, Math.floor(Number(rl.extraBedQty) || 1))) : 0,
-                isManualRoom: Boolean(rl.isManualRoom === true || String(rl.manualRoomReason || '').trim()),
-                manualRoomReason: String(rl.manualRoomReason || '').trim()
+                isManualRoom: Boolean(rl.isManualRoom === true)
               };
               if (unitSell !== null) {
                 nextRl.unitSell = unitSell;
@@ -4303,8 +4504,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     kind,
     isHotel = false,
     showNet = true,
+    hasHotelSelected = true,
     roomOptions = [],
+    roomOptionsLoading = false,
+    roomOptionsError = '',
     roomDatalistId = '',
+    onRetryRoomOptions = null,
     onRemove,
     isLocked,
     onDirty,
@@ -4324,66 +4529,118 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     const curRoomName = kind === 'room' ? String(line.roomName || line.label || '') : String(line.label || '');
     const opts = kind === 'room' && isHotel && Array.isArray(roomOptions) ? roomOptions : [];
-    const useRoomSelect = kind === 'room' && isHotel && opts.length > 0 && !line.isManualRoom;
 
-    if (useRoomSelect) {
-      const sel = doc.createElement('select');
-      sel.className = 'ops-select';
-      sel.setAttribute('data-field', 'roomTypeSelect');
-      sel.disabled = isLocked;
-      const blankOpt = doc.createElement('option');
-      blankOpt.value = '';
-      blankOpt.textContent = '-- Chọn hạng phòng của khách sạn --';
-      sel.appendChild(blankOpt);
+    if (kind === 'room' && isHotel && !hasHotelSelected) {
+      const noHotelHint = doc.createElement('div');
+      noHotelHint.className = 'ops-help';
+      noHotelHint.setAttribute('data-room-picker-state', 'no_hotel');
+      noHotelHint.textContent = 'Chọn khách sạn trước';
+      nameWrap.appendChild(noHotelHint);
+    } else if (kind === 'room' && isHotel && roomOptionsLoading) {
+      const ldHint = doc.createElement('div');
+      ldHint.className = 'ops-help';
+      ldHint.setAttribute('data-room-picker-state', 'loading');
+      ldHint.textContent = 'Đang tải danh mục hạng phòng...';
+      nameWrap.appendChild(ldHint);
+    } else if (kind === 'room' && isHotel && roomOptionsError && opts.length === 0) {
+      const errRow = doc.createElement('div');
+      errRow.setAttribute('data-room-picker-state', 'error');
+      errRow.style.display = 'flex';
+      errRow.style.alignItems = 'center';
+      errRow.style.gap = '8px';
+      errRow.style.flexWrap = 'wrap';
+      const errTxt = doc.createElement('span');
+      errTxt.className = 'ops-help';
+      errTxt.style.color = '#B91C1C';
+      errTxt.textContent = 'Chưa tải được hạng phòng';
+      const retryBtn = doc.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'ops-room-mode-btn';
+      retryBtn.setAttribute('data-action', 'retry-room-types');
+      retryBtn.textContent = 'Thử lại';
+      retryBtn.addEventListener('click', () => {
+        if (typeof onRetryRoomOptions === 'function') onRetryRoomOptions();
+      });
+      errRow.append(errTxt, retryBtn);
+      nameWrap.appendChild(errRow);
+    } else if (kind === 'room' && isHotel && opts.length > 0 && !line.isManualRoom) {
+      const comboWrap = doc.createElement('div');
+      comboWrap.className = 'ops-combo-wrap';
+      comboWrap.setAttribute('data-room-picker-state', 'catalog');
+      const searchInp = doc.createElement('input');
+      searchInp.type = 'text';
+      searchInp.className = 'ops-input';
+      searchInp.setAttribute('data-field', 'roomTypeSelect');
+      searchInp.autocomplete = 'off';
+      searchInp.disabled = isLocked;
+      searchInp.placeholder = 'Chạm để chọn hoặc gõ lọc hạng phòng...';
+      searchInp.value = curRoomName;
 
-      const curFold = curRoomName.trim().toLowerCase();
-      let matchedVal = '';
-      for (const optName of opts) {
-        const o = doc.createElement('option');
-        o.value = optName;
-        o.textContent = optName;
-        if (curFold && optName.trim().toLowerCase() === curFold) {
-          o.selected = true;
-          matchedVal = optName;
+      const dd = doc.createElement('div');
+      dd.className = 'ops-combo-dropdown';
+      dd.hidden = true;
+
+      const renderRoomDd = (qStr) => {
+        dd.innerHTML = '';
+        const qFold = foldVi(qStr);
+        const filtered = qFold ? opts.filter((o) => foldVi(o).includes(qFold)) : opts;
+        for (const optName of filtered.slice(0, 40)) {
+          const b = doc.createElement('button');
+          b.type = 'button';
+          b.className = 'ops-combo-item';
+          b.textContent = optName;
+          b.addEventListener('mousedown', (ev) => {
+            ev.preventDefault();
+            line.isManualRoom = false;
+            line.roomName = optName;
+            line.label = optName;
+            searchInp.value = optName;
+            dd.hidden = true;
+            onDirty();
+            refreshLiveNumbers();
+          });
+          dd.appendChild(b);
         }
-        sel.appendChild(o);
-      }
-      if (curRoomName && !matchedVal) {
-        const keepOpt = doc.createElement('option');
-        keepOpt.value = curRoomName;
-        keepOpt.textContent = `${curRoomName} (đã lưu)`;
-        keepOpt.selected = true;
-        matchedVal = curRoomName;
-        sel.appendChild(keepOpt);
-      }
-      const manualOpt = doc.createElement('option');
-      manualOpt.value = MANUAL_ROOM_OPTION_VAL;
-      manualOpt.textContent = 'Nhập tay hạng phòng khác...';
-      sel.appendChild(manualOpt);
-      sel.value = matchedVal;
-
-      sel.addEventListener('change', () => {
-        if (sel.value === MANUAL_ROOM_OPTION_VAL) {
+        const manBtn = doc.createElement('button');
+        manBtn.type = 'button';
+        manBtn.className = 'ops-combo-create-btn';
+        manBtn.textContent = 'Nhập tay hạng phòng khác';
+        manBtn.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
           line.isManualRoom = true;
-          line.roomName = '';
-          line.label = '';
+          dd.hidden = true;
           onDirty();
           if (typeof onRequestRerender === 'function') onRequestRerender();
-          return;
-        }
-        line.isManualRoom = false;
-        line.manualRoomReason = '';
-        line.roomName = sel.value;
-        line.label = sel.value;
+        });
+        dd.appendChild(manBtn);
+        dd.hidden = false;
+      };
+
+      searchInp.addEventListener('focus', () => {
+        if (!isLocked) renderRoomDd('');
+      });
+      searchInp.addEventListener('click', () => {
+        if (!isLocked) renderRoomDd('');
+      });
+      searchInp.addEventListener('input', () => {
+        line.roomName = searchInp.value;
+        line.label = searchInp.value;
+        renderRoomDd(searchInp.value);
         onDirty();
         refreshLiveNumbers();
       });
-      nameWrap.appendChild(sel);
+      searchInp.addEventListener('blur', () => {
+        setTimeout(() => { dd.hidden = true; }, 140);
+      });
+
+      comboWrap.append(searchInp, dd);
+      nameWrap.appendChild(comboWrap);
     } else {
       const nameRow = doc.createElement('div');
       nameRow.style.display = 'flex';
       nameRow.style.alignItems = 'center';
       nameRow.style.gap = '6px';
+      if (kind === 'room' && isHotel) nameRow.setAttribute('data-room-picker-state', 'manual');
 
       const nameInp = doc.createElement('input');
       nameInp.type = 'text';
@@ -4425,7 +4682,6 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           backBtn.textContent = 'Chọn theo KS';
           backBtn.addEventListener('click', () => {
             line.isManualRoom = false;
-            line.manualRoomReason = '';
             onDirty();
             if (typeof onRequestRerender === 'function') onRequestRerender();
           });
@@ -4433,23 +4689,6 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         }
       }
       nameWrap.appendChild(nameRow);
-
-      if (kind === 'room' && isHotel && (line.isManualRoom || line.manualRoomReason)) {
-        const reasonInp = doc.createElement('input');
-        reasonInp.type = 'text';
-        reasonInp.className = 'ops-input';
-        reasonInp.setAttribute('data-field', 'manualRoomReason');
-        reasonInp.style.padding = '5px 8px';
-        reasonInp.style.fontSize = '12px';
-        reasonInp.disabled = isLocked;
-        reasonInp.placeholder = 'Lý do nhập tay hạng phòng...';
-        reasonInp.value = String(line.manualRoomReason || '');
-        reasonInp.addEventListener('input', () => {
-          line.manualRoomReason = reasonInp.value;
-          onDirty();
-        });
-        nameWrap.appendChild(reasonInp);
-      }
     }
 
     // Bed type (Chưa chọn / Twin / Double) & Extra Bed (Không thêm / Có + qty) for hotel room lines (#1)
@@ -5094,11 +5333,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             roomName: '',
             qty: 1,
             nights,
-            bedType: '',
+            bedType: 'Double',
             hasExtraBed: false,
             extraBedQty: 0,
             isManualRoom: !pickedSup,
-            manualRoomReason: '',
             unitNet: null,
             netStatus: 'missing'
           }];
@@ -5138,13 +5376,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const makeModalRoomLine = (init = {}) => ({
         roomName: String(init.roomName || ''),
         qty: Math.max(1, Number(init.qty) || 1),
-        bedType: normalizeDetailBedType(init.bedType || ''),
+        bedType: normalizeDetailBedType(init.bedType || 'Double'),
         hasExtraBed: Boolean(init.hasExtraBed === true || Number(init.extraBedQty || 0) > 0),
         extraBedQty: (init.hasExtraBed === true || Number(init.extraBedQty || 0) > 0)
           ? Math.max(1, Math.floor(Number(init.extraBedQty) || 1))
           : 0,
         isManualRoom: init.isManualRoom === true,
-        manualRoomReason: String(init.manualRoomReason || ''),
         unitNetRaw: String(init.unitNetRaw || '')
       });
 
@@ -5165,6 +5402,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         roomName: '',
         roomOptions: [],
         roomOptionsLoading: false,
+        roomOptionsError: false,
         roomLines: [makeModalRoomLine({})],
         qty: 1,
         adults: items[0]?.adults || 2,
@@ -5366,38 +5604,97 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           }
           box.appendChild(topLine);
 
-          if (opts.length > 0 && !ln.isManualRoom) {
-            const sel = doc.createElement('select');
-            sel.className = 'ops-select';
-            sel.setAttribute('data-field', 'roomTypeSelect');
-            const blank = doc.createElement('option');
-            blank.value = '';
-            blank.textContent = '-- Chọn hạng phòng của khách sạn --';
-            sel.appendChild(blank);
-            for (const oName of opts) {
-              const o = doc.createElement('option');
-              o.value = oName;
-              o.textContent = oName;
-              if (ln.roomName && oName.toLowerCase() === ln.roomName.toLowerCase()) o.selected = true;
-              sel.appendChild(o);
-            }
-            const man = doc.createElement('option');
-            man.value = MANUAL_ROOM_OPTION_VAL;
-            man.textContent = 'Nhập tay hạng phòng khác...';
-            sel.appendChild(man);
-            sel.addEventListener('change', () => {
-              if (sel.value === MANUAL_ROOM_OPTION_VAL) {
-                ln.isManualRoom = true;
-                ln.roomName = '';
-                renderModalHotelRooms();
-              } else {
-                ln.isManualRoom = false;
-                ln.manualRoomReason = '';
-                ln.roomName = sel.value;
+          const hasHotel = Boolean(svcState.supplierCode || svcState.supplierName || svcState.tempSupplierName);
+          if (!hasHotel) {
+            const h = doc.createElement('div');
+            h.className = 'ops-help';
+            h.setAttribute('data-room-picker-state', 'no_hotel');
+            h.textContent = 'Chọn khách sạn trước';
+            box.appendChild(h);
+          } else if (svcState.roomOptionsLoading) {
+            const h = doc.createElement('div');
+            h.className = 'ops-help';
+            h.setAttribute('data-room-picker-state', 'loading');
+            h.textContent = 'Đang tải danh mục hạng phòng...';
+            box.appendChild(h);
+          } else if (svcState.roomOptionsError && opts.length === 0) {
+            const eRow = doc.createElement('div');
+            eRow.setAttribute('data-room-picker-state', 'error');
+            eRow.style.display = 'flex';
+            eRow.style.alignItems = 'center';
+            eRow.style.gap = '8px';
+            const eTxt = doc.createElement('span');
+            eTxt.className = 'ops-help';
+            eTxt.style.color = '#B91C1C';
+            eTxt.textContent = 'Chưa tải được hạng phòng';
+            const retryB = doc.createElement('button');
+            retryB.type = 'button';
+            retryB.className = 'ops-room-mode-btn';
+            retryB.setAttribute('data-action', 'retry-room-types');
+            retryB.textContent = 'Thử lại';
+            retryB.addEventListener('click', () => loadModalHotelRooms(svcState.selectedSupplier, { forceRefresh: true }));
+            eRow.append(eTxt, retryB);
+            box.appendChild(eRow);
+          } else if (opts.length > 0 && !ln.isManualRoom) {
+            const comboWrap = doc.createElement('div');
+            comboWrap.className = 'ops-combo-wrap';
+            comboWrap.setAttribute('data-room-picker-state', 'catalog');
+            const rSearch = doc.createElement('input');
+            rSearch.type = 'text';
+            rSearch.className = 'ops-input';
+            rSearch.setAttribute('data-field', 'roomTypeSelect');
+            rSearch.autocomplete = 'off';
+            rSearch.placeholder = 'Chạm để chọn hoặc gõ lọc hạng phòng...';
+            rSearch.value = ln.roomName;
+            const rDd = doc.createElement('div');
+            rDd.className = 'ops-combo-dropdown';
+            rDd.hidden = true;
+            const drawDd = (qStr) => {
+              rDd.innerHTML = '';
+              const qF = foldVi(qStr);
+              const matched = qF ? opts.filter((o) => foldVi(o).includes(qF)) : opts;
+              for (const oName of matched.slice(0, 40)) {
+                const b = doc.createElement('button');
+                b.type = 'button';
+                b.className = 'ops-combo-item';
+                b.textContent = oName;
+                b.addEventListener('mousedown', (ev) => {
+                  ev.preventDefault();
+                  ln.isManualRoom = false;
+                  ln.roomName = oName;
+                  rSearch.value = oName;
+                  rDd.hidden = true;
+                });
+                rDd.appendChild(b);
               }
+              const manB = doc.createElement('button');
+              manB.type = 'button';
+              manB.className = 'ops-combo-create-btn';
+              manB.textContent = 'Nhập tay hạng phòng khác';
+              manB.addEventListener('mousedown', (ev) => {
+                ev.preventDefault();
+                ln.isManualRoom = true;
+                rDd.hidden = true;
+                renderModalHotelRooms();
+              });
+              rDd.appendChild(manB);
+              rDd.hidden = false;
+            };
+            rSearch.addEventListener('focus', () => drawDd(''));
+            rSearch.addEventListener('click', () => drawDd(''));
+            rSearch.addEventListener('input', () => {
+              ln.roomName = rSearch.value;
+              drawDd(rSearch.value);
             });
-            box.appendChild(sel);
+            rSearch.addEventListener('blur', () => setTimeout(() => { rDd.hidden = true; }, 140));
+            comboWrap.append(rSearch, rDd);
+            box.appendChild(comboWrap);
           } else {
+            const manWrap = doc.createElement('div');
+            manWrap.setAttribute('data-room-picker-state', 'manual');
+            manWrap.style.display = 'flex';
+            manWrap.style.alignItems = 'center';
+            manWrap.style.gap = '6px';
             const rInp = doc.createElement('input');
             rInp.type = 'text';
             rInp.className = 'ops-input';
@@ -5405,17 +5702,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             rInp.placeholder = 'VD: Deluxe Ocean View';
             rInp.value = ln.roomName;
             rInp.addEventListener('input', () => { ln.roomName = rInp.value; });
-            box.appendChild(rInp);
-            if (ln.isManualRoom || (svcState.supplierName && opts.length === 0)) {
-              const rsn = doc.createElement('input');
-              rsn.type = 'text';
-              rsn.className = 'ops-input';
-              rsn.setAttribute('data-field', 'manualRoomReason');
-              rsn.placeholder = 'Lý do nhập tay hạng phòng...';
-              rsn.value = ln.manualRoomReason || '';
-              rsn.addEventListener('input', () => { ln.manualRoomReason = rsn.value; });
-              box.appendChild(rsn);
-            }
+            const badge = doc.createElement('span');
+            badge.className = 'ops-manual-badge';
+            badge.setAttribute('data-manual-room-badge', 'true');
+            badge.textContent = 'Nhập tay';
+            manWrap.append(rInp, badge);
+            box.appendChild(manWrap);
           }
 
           const g3 = doc.createElement('div');
@@ -5493,20 +5785,25 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         });
       };
 
-      const loadModalHotelRooms = async (supObj) => {
+      const loadModalHotelRooms = async (supObj, { forceRefresh = false } = {}) => {
         if (svcState.serviceType !== 'hotel' || !supObj) {
           svcState.roomOptions = [];
+          svcState.roomOptionsLoading = false;
+          svcState.roomOptionsError = false;
           renderModalHotelRooms();
           return;
         }
         const seq = ++modalRoomSeq;
         svcState.roomOptionsLoading = true;
-        const opts = await resolveSupplierRoomOptionsAsync(supObj).catch(() => []);
+        svcState.roomOptionsError = false;
+        renderModalHotelRooms();
+        const res = await resolveSupplierRoomOptionsAsync(supObj, { forceRefresh });
         if (destroyed || seq !== modalRoomSeq) return;
         svcState.roomOptionsLoading = false;
-        svcState.roomOptions = opts;
+        svcState.roomOptions = Array.isArray(res?.options) ? res.options : [];
+        svcState.roomOptionsError = Boolean(res?.loadError && svcState.roomOptions.length === 0);
         for (const ln of svcState.roomLines) {
-          if (opts.length > 0 && !ln.manualRoomReason) ln.isManualRoom = false;
+          if (svcState.roomOptions.length > 0) ln.isManualRoom = false;
         }
         renderModalHotelRooms();
       };
@@ -5689,11 +5986,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
               roomName: String(ln.roomName || '').trim() || 'Hạng phòng tiêu chuẩn',
               qty: Math.max(1, Math.floor(Number(ln.qty) || 1)),
               nights,
-              bedType: normalizeDetailBedType(ln.bedType || ''),
+              bedType: normalizeDetailBedType(ln.bedType || 'Double'),
               hasExtraBed: hasEb,
               extraBedQty: hasEb ? Math.max(1, Math.min(20, Math.floor(Number(ln.extraBedQty) || 1))) : 0,
               isManualRoom: Boolean(ln.isManualRoom || svcState.roomOptions.length === 0),
-              manualRoomReason: String(ln.manualRoomReason || '').trim(),
               unitNet: pNet.unitNet,
               netStatus: pNet.netStatus
             });
@@ -5809,8 +6105,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             extraBedQty: (l.hasExtraBed === true || Number(l.extraBedQty || 0) > 0)
               ? Math.max(1, Math.min(20, Math.floor(Number(l.extraBedQty) || 1)))
               : 0,
-            isManualRoom: Boolean(l.isManualRoom === true || String(l.manualRoomReason || '').trim()),
-            manualRoomReason: String(l.manualRoomReason || '')
+            isManualRoom: Boolean(l.isManualRoom === true)
           }))
           : [],
         surcharges: Array.isArray(it.surcharges) ? it.surcharges.map((s) => ({ ...s })) : [],

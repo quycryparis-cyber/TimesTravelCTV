@@ -50,6 +50,8 @@ function normHotelMatchKey(raw) {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase()
+    .replace(/\b\d(?:[.,]\d)?\s*(?:\*|sao|star|stars)\b/gi, ' ')
+    .replace(/\d\s*\*/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
@@ -201,7 +203,7 @@ export function extractRoomTypesFromHotelObject(hotelObj) {
     for (const r of arr) {
       if (typeof r === 'string') pushRoom(r);
       else if (r && typeof r === 'object') {
-        pushRoom(r.roomName || r.name || r.roomType || r.room_name || r.label || r.title || '');
+        pushRoom(r.roomName || r.room || r.name || r.roomType || r.room_name || r.label || r.title || '');
       }
     }
   };
@@ -213,6 +215,12 @@ export function extractRoomTypesFromHotelObject(hotelObj) {
       pushFromArr(prog?.rooms);
       pushFromArr(prog?.roomRates);
       pushFromArr(prog?.roomTypes);
+      if (Array.isArray(prog?.prices)) {
+        for (const pr of prog.prices) {
+          pushFromArr(pr?.rooms);
+          pushFromArr(pr?.rows);
+        }
+      }
       if (Array.isArray(prog?.tables)) {
         for (const tb of prog.tables) {
           pushFromArr(tb?.rooms);
@@ -241,6 +249,7 @@ export function resolveHotelRoomTypeOptions(supplier = {}, catalogHotels = [], e
     : (Array.isArray(globalThis?.window?.CATALOG?.hotels) && globalThis.window.CATALOG.hotels.length
       ? globalThis.window.CATALOG.hotels
       : (Array.isArray(globalThis?.__ttPortalCatalogHotels) ? globalThis.__ttPortalCatalogHotels : []));
+  const supCatalogId = String(sup.catalogHotelId || '').trim().toLowerCase();
   const supFacId = String(sup.facilityId || sup.hotelId || '').trim().toLowerCase();
   const supNameKey = normHotelMatchKey(sup.supplierName || sup.name || '');
 
@@ -256,13 +265,26 @@ export function resolveHotelRoomTypeOptions(supplier = {}, catalogHotels = [], e
   };
 
   let matchedCatalog = null;
-  for (const h of list) {
-    if (!h || typeof h !== 'object') continue;
-    const hid = String(h.id || h.hotelId || h.facilityId || '').trim().toLowerCase();
-    const hNameKey = normHotelMatchKey(h.hotelName || h.name || h.title || '');
-    if ((supFacId && hid && hid === supFacId) || (supNameKey && hNameKey && hNameKey === supNameKey)) {
-      matchedCatalog = h;
-      break;
+  // Priority 1: strict 1-1 catalogHotelId match (#12)
+  if (supCatalogId) {
+    for (const h of list) {
+      if (!h || typeof h !== 'object') continue;
+      const hid = String(h.id || h.hotelId || h.facilityId || '').trim().toLowerCase();
+      if (hid && hid === supCatalogId) {
+        matchedCatalog = h;
+        break;
+      }
+    }
+  }
+  if (!matchedCatalog) {
+    for (const h of list) {
+      if (!h || typeof h !== 'object') continue;
+      const hid = String(h.id || h.hotelId || h.facilityId || '').trim().toLowerCase();
+      const hNameKey = normHotelMatchKey(h.hotelName || h.name || h.title || '');
+      if ((supFacId && hid && hid === supFacId) || (supNameKey && hNameKey && hNameKey === supNameKey)) {
+        matchedCatalog = h;
+        break;
+      }
     }
   }
   if (!matchedCatalog && supNameKey && supNameKey.length >= 6) {
@@ -377,9 +399,10 @@ export class OpsClient {
   resolveAmbiguousSync(entryId, supplierCode) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'resolve_ambiguous', entryId, supplierCode } }); }
 
   // Customers (no auto-merge by duplicate name)
-  searchCustomers(q = '') { return this._request('/api/ops-customers', { method: 'POST', body: { action: 'search', q } }); }
+  searchCustomers(q = '', opts = {}) { return this._request('/api/ops-customers', { method: 'POST', body: { action: 'search', q, ...opts } }); }
   createCustomer(customer) { return this._request('/api/ops-customers', { method: 'POST', body: { action: 'create', customer } }); }
   updateCustomer(customerId, patch) { return this._request('/api/ops-customers', { method: 'POST', body: { action: 'update', customerId, patch } }); }
+  lookupQuoteByCode(quoteCode) { return this._request('/api/quote-share', { method: 'POST', body: { action: 'lookup_by_code', quoteCode } }); }
 
   // Orders & Items
   listOrders(filter = {}) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'list', ...filter } }); }
@@ -427,8 +450,9 @@ export class OpsClient {
     });
     if (!res.ok) return null;
     const data = await res.json().catch(() => null);
-    return data?.hotel || data?.data?.hotel || data?.data || data || null;
+    return data?.product || data?.hotel || data?.data?.product || data?.data?.hotel || data?.data || data || null;
   }
+  autoLinkCatalogHotels(opts = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'auto_link_catalog_hotels', ...opts } }); }
   getCommit2027Board(opts = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'get_commit_2027_board', ...opts } }); }
   mapCommit2027Product(payload = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'map_commit_2027_product', ...payload } }); }
   updateOrderHeader(orderCode, patch) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'update_header', orderCode, patch } }); }
@@ -444,6 +468,18 @@ export class OpsClient {
   }
   convertCtvRequest(requestId, payload = {}) {
     return this._request('/api/ops-orders', { method: 'POST', body: { action: 'convert_ctv_request', requestId, ...payload } });
+  }
+  claimCtvRequest(requestId, payload = {}) {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'claim_ctv_request', requestId, ...payload } });
+  }
+  listCtvRequests(filter = {}) {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'list_ctv_requests', ...filter } });
+  }
+  respondCtvInquiry(requestId, payload = {}) {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'respond_ctv_inquiry', requestId, ...payload } });
+  }
+  markItemCodeReturned(orderCode, itemId, payload = {}) {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'mark_code_returned', orderCode, itemId, ...payload } });
   }
   getUncAlerts() { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'unc_alerts' } }); }
 
