@@ -222,6 +222,10 @@ function ensureAdminSheetHubStyles(doc) {
   doc.head.appendChild(st);
 }
 
+let persistedExpanded = true;
+let persistedLiveDiag = null;
+let persistedStatusMessage = '';
+
 export function renderAdminSheetSyncHubCard({
   doc = (typeof document !== 'undefined' ? document : null),
   userState = null,
@@ -233,10 +237,10 @@ export function renderAdminSheetSyncHubCard({
   if (!doc || !canViewAdminSheetHub(userState)) return null;
   ensureAdminSheetHubStyles(doc);
 
-  let expanded = true;
+  let expanded = persistedExpanded;
   let checking = false;
-  let liveDiag = null;
-  let statusMessage = '';
+  let liveDiag = persistedLiveDiag;
+  let statusMessage = persistedStatusMessage;
 
   const sec = doc.createElement('section');
   sec.className = 'tt-ash-card';
@@ -273,12 +277,15 @@ export function renderAdminSheetSyncHubCard({
       try {
         const res = await onCheckLive();
         liveDiag = res || null;
+        persistedLiveDiag = liveDiag;
         const freshStats = summarizeCatalogSyncHealth(Array.isArray(res?.index?.items) ? res.index.items : hotels, liveDiag);
         statusMessage = freshStats.hashSynced
           ? `Đã kiểm tra live: ${freshStats.total} KS (${freshStats.ready} READY · ${freshStats.contactSalesCount} CONTACT_SALES) — Hash Edge khớp 100% (${freshStats.stampHash}).`
           : `Đã kiểm tra live: ${freshStats.total} KS (${freshStats.ready} READY · ${freshStats.contactSalesCount} CONTACT_SALES).`;
+        persistedStatusMessage = statusMessage;
       } catch (err) {
         statusMessage = 'Chưa kiểm tra được trạng thái live: ' + (err?.message || 'Vui lòng thử lại');
+        persistedStatusMessage = statusMessage;
       } finally {
         checking = false;
         render();
@@ -291,12 +298,15 @@ export function renderAdminSheetSyncHubCard({
       if (typeof onClearLocalCache !== 'function') return;
       clearBtn.disabled = true;
       statusMessage = 'Đang dọn sạch cache JSON (localStorage + IndexedDB) và tải lại từ server...';
+      persistedStatusMessage = statusMessage;
       render();
       try {
         await onClearLocalCache();
         statusMessage = 'Đã dọn sạch cache JSON máy này và nạp mới thành công.';
+        persistedStatusMessage = statusMessage;
       } catch (err) {
         statusMessage = 'Chưa xóa được cache: ' + (err?.message || 'Vui lòng thử lại');
+        persistedStatusMessage = statusMessage;
       } finally {
         render();
       }
@@ -304,7 +314,7 @@ export function renderAdminSheetSyncHubCard({
 
     const toggleBtn = mk('button', expanded ? 'Thu gọn' : 'Mở rộng (8 Sheet)', 'tt-ash-btn');
     toggleBtn.type = 'button';
-    toggleBtn.onclick = () => { expanded = !expanded; render(); };
+    toggleBtn.onclick = () => { expanded = !expanded; persistedExpanded = expanded; render(); };
 
     headActs.append(checkBtn, clearBtn, toggleBtn);
     head.append(titleWrap, headActs);

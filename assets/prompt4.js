@@ -2834,7 +2834,6 @@ function ensureBenchmarkHubInstance(){
    if(index&&Array.isArray(index.items)&&index.items.length){
     list=source?._normalizeCatalogItems?source._normalizeCatalogItems(index.items):index.items;
     window.__ttPortalCatalogHotels=list;
-    benchmarkHub?.setData?.({hotels:list});
    }
    return {stamp,index};
   },
