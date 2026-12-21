@@ -25,6 +25,16 @@ import { renderOpsQuickOrderView } from './OpsQuickOrderView.js';
 import { renderOpsDetailedOrderView } from './OpsDetailedOrderView.js';
 import { renderOpsEmailPreviewView } from './OpsEmailPreviewView.js';
 import { renderOpsOrderDetailView } from './OpsOrderDetailView.js';
+import {
+  registerPwaDraftProvider,
+  setPwaDraftContextGetter,
+  peekRestorablePwaSnapshot,
+  consumeRestorablePwaSnapshot,
+  clearPwaDraftsForScope,
+  clearAllPwaDraftsOnLogout,
+  saveKlvPendingTargetMirror,
+  sanitizeDraftData
+} from '../../utils/PwaDraftBridge.js';
 
 export { OPS_UI_CONTRACT_VER };
 
@@ -471,6 +481,7 @@ export async function openOpsWorkspace({
   const hotelDetailInFlight = new Map();
 
   let currentRoute = normalizeRoute(initialRoute);
+  let currentRouteParams = params && typeof params === 'object' ? { ...params } : {};
   let activeFinanceSubTab = 'vouchers';
   let currentCleanup = null;
   let bootstrapData = preloadedBootstrap && typeof preloadedBootstrap === 'object' ? preloadedBootstrap : null;
@@ -485,6 +496,164 @@ export async function openOpsWorkspace({
   let isClosed = false;
   let routeSeq = 0;
   let notiState = { items: [], unreadCount: 0 };
+  let pwaDraftRestoredOnce = false;
+  let unregisterOpsDraftProvider = null;
+
+  const OPS_SENSITIVE_FIELD_RE = /(?:pass(?:word)?|otp|pin|cvv|cvc|card|token|secret|auth|cookie|credential)/i;
+
+  function getOpsDraftScope() {
+    const a = effectiveActor || {};
+    const cfg = bootstrapData?.config || {};
+    const uid = String(a.uid || a.email || 'anon').trim() || 'anon';
+    const role = String(a.staffRole || a.role || (a.isSuperAdmin ? 'super_admin' : 'staff')).trim().toLowerCase() || 'staff';
+    const persona = getPilotPersona() || String(a.pilotPersonaActive || '').trim().toLowerCase();
+    const personaScope = persona ? `persona_${persona}` : 'self';
+    const dataEnv = String(cfg.activeDataEnv || 'pilot').trim().toLowerCase() || 'pilot';
+    return { uid, role, personaScope, dataEnv };
+  }
+
+  function syncOpsDraftContextGlobals() {
+    const scope = getOpsDraftScope();
+    try {
+      globalThis.__TT_ACTIVE_OPS_DATA_ENV__ = scope.dataEnv;
+      globalThis.__TT_OPS_DRAFT_CONTEXT_OVERRIDE__ = getOpsDraftScope;
+    } catch (_) {}
+    setPwaDraftContextGetter(getOpsDraftScope);
+  }
+
+  function hasOpsAttachedFiles(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') return false;
+    try {
+      const fileInputs = container.querySelectorAll('input[type="file"]');
+      for (const inp of fileInputs) {
+        if (inp && inp.files && inp.files.length > 0) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function collectOpsDomFormFields(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') return [];
+    const fields = [];
+    const controls = container.querySelectorAll('input, select, textarea');
+    let idx = 0;
+    for (const el of controls) {
+      if (fields.length >= 120) break;
+      const tag = String(el.tagName || '').toLowerCase();
+      const type = tag === 'input' ? String(el.type || 'text').toLowerCase() : tag;
+      if (['password', 'file', 'button', 'submit', 'reset', 'image', 'hidden'].includes(type)) continue;
+      const id = String(el.id || '').trim();
+      const name = String(el.name || '').trim();
+      const draftKey = String(el.getAttribute?.('data-pwa-draft-key') || '').trim();
+      const ident = `${draftKey} ${id} ${name}`;
+      if (OPS_SENSITIVE_FIELD_RE.test(ident)) continue;
+      if (type === 'checkbox' || type === 'radio') {
+        fields.push({
+          tag,
+          type,
+          id,
+          name,
+          draftKey,
+          index: idx++,
+          checked: Boolean(el.checked)
+        });
+      } else {
+        const val = String(el.value ?? '');
+        if (val.length > 4000) continue;
+        fields.push({
+          tag,
+          type,
+          id,
+          name,
+          draftKey,
+          index: idx++,
+          value: val
+        });
+      }
+    }
+    return fields;
+  }
+
+  function restoreOpsDomFormFields(container, fields) {
+    if (!container || !Array.isArray(fields) || !fields.length) return 0;
+    const controls = Array.from(container.querySelectorAll('input, select, textarea')).filter((el) => {
+      const tag = String(el.tagName || '').toLowerCase();
+      const type = tag === 'input' ? String(el.type || 'text').toLowerCase() : tag;
+      if (['password', 'file', 'button', 'submit', 'reset', 'image', 'hidden'].includes(type)) return false;
+      const ident = `${el.getAttribute?.('data-pwa-draft-key') || ''} ${el.id || ''} ${el.name || ''}`;
+      return !OPS_SENSITIVE_FIELD_RE.test(ident);
+    });
+    const used = new Set();
+    let restoredCount = 0;
+    for (const item of fields) {
+      if (!item || typeof item !== 'object') continue;
+      let target = null;
+      if (item.draftKey) {
+        target = controls.find((el) => !used.has(el) && String(el.getAttribute?.('data-pwa-draft-key') || '') === item.draftKey);
+      }
+      if (!target && item.id) {
+        target = controls.find((el) => !used.has(el) && String(el.id || '') === item.id);
+      }
+      if (!target && item.name) {
+        target = controls.find((el) => !used.has(el) && String(el.name || '') === item.name && String(el.tagName || '').toLowerCase() === item.tag);
+      }
+      if (!target && Number.isInteger(item.index) && item.index >= 0 && item.index < controls.length && !used.has(controls[item.index])) {
+        const cand = controls[item.index];
+        if (String(cand.tagName || '').toLowerCase() === item.tag) target = cand;
+      }
+      if (!target) continue;
+      used.add(target);
+      try {
+        if (item.type === 'checkbox' || item.type === 'radio') {
+          target.checked = Boolean(item.checked);
+        } else if (typeof item.value === 'string') {
+          target.value = item.value;
+        }
+        // Strictly dispatch local input/change events only; NEVER auto-submit forms, orders, or emails!
+        if (typeof globalThis.Event === 'function') {
+          target.dispatchEvent(new globalThis.Event('input', { bubbles: true }));
+          target.dispatchEvent(new globalThis.Event('change', { bubbles: true }));
+        }
+        restoredCount++;
+      } catch (_) {}
+    }
+    return restoredCount;
+  }
+
+  function hasDirtyOpsWork() {
+    if (isClosed) return false;
+    const isFormRoute = ['quick-order', 'create-order', 'email-preview', 'order-detail'].includes(currentRoute);
+    const hasOpenModal = Boolean(rootEl.querySelector('.ops-modal'));
+    if (!isFormRoute && !hasOpenModal) return false;
+    const fields = collectOpsDomFormFields(viewHost);
+    return fields.some((f) => typeof f.value === 'string' && f.value.trim().length > 0);
+  }
+
+  function captureOpsWorkspaceDraft() {
+    if (isClosed) return null;
+    const scope = getOpsDraftScope();
+    if (klvEntryMode) {
+      saveKlvPendingTargetMirror({
+        path: '/KLV',
+        order: String(currentRouteParams?.orderCode || currentRouteParams?.order || ''),
+        comment: String(currentRouteParams?.commentId || currentRouteParams?.comment || ''),
+        ts: Date.now()
+      }, { uid: scope.uid });
+    }
+    const cleanParams = sanitizeDraftData(currentRouteParams || {}).data;
+    const cleanOrdersFilter = ctx.__opsOrderListState
+      ? sanitizeDraftData(ctx.__opsOrderListState).data
+      : (sharedUiState.ordersFilter ? sanitizeDraftData(sharedUiState.ordersFilter).data : null);
+    return {
+      route: currentRoute,
+      routeParams: cleanParams,
+      activeFinanceSubTab,
+      ordersFilter: cleanOrdersFilter,
+      scrollTop: mainEl.scrollTop || 0,
+      formFields: collectOpsDomFormFields(viewHost),
+      klvEntryMode: Boolean(klvEntryMode)
+    };
+  }
 
   // Build #tt-ops-root full-screen overlay
   const rootEl = doc.createElement('div');
@@ -673,15 +842,37 @@ export async function openOpsWorkspace({
     }
   }
 
-  function showToast(message, type = 'info') {
-    if (isClosed || !message) return;
+  function showToast(message, type = 'info', opts = null) {
+    if (isClosed || !message) return null;
     const t = doc.createElement('div');
     t.className = `ops-toast${type && type !== 'info' ? ` is-${type}` : ''}`;
-    t.textContent = String(message);
+    if (opts && opts.dataAttr) {
+      t.setAttribute(opts.dataAttr, 'true');
+    }
+    const msgSpan = doc.createElement('span');
+    msgSpan.textContent = String(message);
+    t.appendChild(msgSpan);
+    if (opts && typeof opts.actionLabel === 'string' && typeof opts.onAction === 'function') {
+      const actBtn = doc.createElement('button');
+      actBtn.type = 'button';
+      actBtn.className = 'ops-btn ops-btn-outline';
+      actBtn.style.marginLeft = '10px';
+      actBtn.style.padding = '3px 9px';
+      actBtn.style.fontSize = '12px';
+      actBtn.setAttribute('data-ops-toast-action', 'true');
+      actBtn.textContent = opts.actionLabel;
+      actBtn.addEventListener('click', () => {
+        if (t.parentNode) t.parentNode.removeChild(t);
+        try { opts.onAction(); } catch (_) {}
+      });
+      t.appendChild(actBtn);
+    }
     toastStack.appendChild(t);
+    const ttl = Number(opts?.durationMs) > 0 ? Number(opts.durationMs) : 3600;
     setTimeout(() => {
       if (t.parentNode) t.parentNode.removeChild(t);
-    }, 3600);
+    }, ttl);
+    return t;
   }
 
   function broadcastNotificationsSync(source = 'ops_workspace') {
@@ -1003,6 +1194,7 @@ export async function openOpsWorkspace({
     }
     ctx.bootstrap = bootstrapData;
     ctx.actor = effectiveActor;
+    syncOpsDraftContextGlobals();
     updateHeaderAndBanner();
     return bootstrapData;
   }
@@ -1257,6 +1449,7 @@ export async function openOpsWorkspace({
 
     runCleanup();
     currentRoute = normalizeRoute(route);
+    currentRouteParams = routeParams && typeof routeParams === 'object' ? { ...routeParams } : {};
     updateActiveNav(currentRoute);
 
     if (!canAccessOpsRoute(currentRoute, effectiveActor)) {
@@ -1418,23 +1611,39 @@ export async function openOpsWorkspace({
       renderNotificationsUi();
     }
   };
+  const onOpsForceLogoutCleanup = () => {
+    clearAllPwaDraftsOnLogout();
+  };
 
   doc.addEventListener('keydown', onKeyDown);
   doc.addEventListener('click', onDocClick);
+  doc.addEventListener('times-request-logout-code', onOpsForceLogoutCleanup);
   if (globalThis.window && typeof globalThis.window.addEventListener === 'function') {
     globalThis.window.addEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, onCommentsUpdated);
     globalThis.window.addEventListener(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, onExternalNotiSync);
+    globalThis.window.addEventListener('times-account-locked', onOpsForceLogoutCleanup);
   }
 
   function closeWorkspace() {
     if (isClosed) return;
     isClosed = true;
+    if (typeof unregisterOpsDraftProvider === 'function') {
+      try { unregisterOpsDraftProvider(); } catch (_) {}
+      unregisterOpsDraftProvider = null;
+    }
+    try {
+      if (globalThis.__TT_OPS_DRAFT_CONTEXT_OVERRIDE__ === getOpsDraftScope) {
+        delete globalThis.__TT_OPS_DRAFT_CONTEXT_OVERRIDE__;
+      }
+    } catch (_) {}
     runCleanup();
     doc.removeEventListener('keydown', onKeyDown);
     doc.removeEventListener('click', onDocClick);
+    doc.removeEventListener('times-request-logout-code', onOpsForceLogoutCleanup);
     if (globalThis.window && typeof globalThis.window.removeEventListener === 'function') {
       globalThis.window.removeEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, onCommentsUpdated);
       globalThis.window.removeEventListener(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, onExternalNotiSync);
+      globalThis.window.removeEventListener('times-account-locked', onOpsForceLogoutCleanup);
     }
     if (rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
     doc.body.style.overflow = prevBodyOverflow;
@@ -1474,6 +1683,84 @@ export async function openOpsWorkspace({
   updateHeaderAndBanner();
   renderNotificationsUi();
 
+  syncOpsDraftContextGlobals();
+  unregisterOpsDraftProvider = registerPwaDraftProvider('ops_workspace', {
+    hasUnsavedWork: hasDirtyOpsWork,
+    hasUnrecoverableItems: () => (hasOpsAttachedFiles(rootEl)
+      ? 'Tệp chứng từ/ảnh đính kèm chưa tải lên không thể lưu tạm qua lần cập nhật — vui lòng lưu trước hoặc chọn lại sau khi cập nhật.'
+      : null),
+    capture: captureOpsWorkspaceDraft,
+    clear: () => {
+      const oldToasts = toastStack.querySelectorAll('[data-ops-pwa-restore-toast="true"]');
+      for (const node of oldToasts) {
+        if (node.parentNode) node.parentNode.removeChild(node);
+      }
+    }
+  });
+
+  async function tryRestoreOpsPwaSnapshot() {
+    if (pwaDraftRestoredOnce || isClosed) return false;
+    const scope = getOpsDraftScope();
+    const found = peekRestorablePwaSnapshot({ scopeOverride: scope });
+    if (!found || !found.record || !found.record.drafts?.ops_workspace) return false;
+    pwaDraftRestoredOnce = true;
+    consumeRestorablePwaSnapshot({ scopeOverride: scope });
+
+    const opsDraft = found.record.drafts.ops_workspace;
+    const desiredRoute = normalizeRoute(opsDraft.route || initialRoute);
+    const desiredParams = opsDraft.routeParams && typeof opsDraft.routeParams === 'object' ? { ...opsDraft.routeParams } : {};
+    const desiredSubTab = String(desiredParams.subTab || opsDraft.activeFinanceSubTab || '').trim().toLowerCase();
+
+    let accessChanged = false;
+    let effectiveRoute = desiredRoute;
+    let effectiveParams = desiredParams;
+
+    if (!canAccessOpsRoute(desiredRoute, effectiveActor)) {
+      accessChanged = true;
+      effectiveRoute = 'dashboard';
+      effectiveParams = {};
+    } else if (desiredRoute === 'finance' && desiredSubTab && !canAccessFinanceSubTab(desiredSubTab, effectiveActor)) {
+      accessChanged = true;
+      effectiveRoute = 'finance';
+      effectiveParams = { subTab: resolveDefaultFinanceSubTab(effectiveActor) };
+    }
+
+    if (!accessChanged && opsDraft.ordersFilter && typeof opsDraft.ordersFilter === 'object') {
+      ctx.__opsOrderListState = { ...opsDraft.ordersFilter };
+      sharedUiState.ordersFilter = { ...opsDraft.ordersFilter };
+    }
+
+    await navigate(effectiveRoute, effectiveParams);
+    if (isClosed) return true;
+
+    if (accessChanged) {
+      showToast(
+        'Đã cập nhật phiên bản mới. Quyền truy cập mục trước đó đã thay đổi, hệ thống đưa bạn về mục gần nhất còn quyền.',
+        'warn',
+        { dataAttr: 'data-ops-pwa-restore-toast', durationMs: 7000 }
+      );
+      return true;
+    }
+
+    if (Array.isArray(opsDraft.formFields) && opsDraft.formFields.length > 0) {
+      restoreOpsDomFormFields(viewHost, opsDraft.formFields);
+    }
+    if (Number(opsDraft.scrollTop) > 0) {
+      mainEl.scrollTop = Number(opsDraft.scrollTop);
+    }
+
+    showToast('Đã cập nhật, tiếp tục phần đang làm', 'success', {
+      dataAttr: 'data-ops-pwa-restore-toast',
+      durationMs: 8000,
+      actionLabel: 'Bỏ nháp',
+      onAction: () => {
+        clearPwaDraftsForScope(scope);
+        navigate(effectiveRoute, effectiveParams);
+      }
+    });
+    return true;
+  }
+
   const handle = {
     contractVer: OPS_UI_CONTRACT_VER,
     rootEl,
@@ -1488,6 +1775,7 @@ export async function openOpsWorkspace({
   viewHost.innerHTML = '<div class="ops-loading-box">Đang khởi tạo Khu làm việc Times Travel...</div>';
   try {
     if (bootstrapData && bootstrapData.ok) {
+      syncOpsDraftContextGlobals();
       updateHeaderAndBanner();
     } else {
       await refreshBootstrap();
@@ -1495,7 +1783,10 @@ export async function openOpsWorkspace({
     if (!isClosed) {
       refreshOpsNotifications();
       ensureCatalogHotelsLoaded();
-      await navigate(initialRoute, params);
+      const restored = await tryRestoreOpsPwaSnapshot();
+      if (!restored && !isClosed) {
+        await navigate(initialRoute, params);
+      }
     }
   } catch (err) {
     if (!isClosed) {

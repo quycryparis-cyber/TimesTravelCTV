@@ -21,7 +21,8 @@ test('v3.2 UI: single-row nav, Quỹ phòng without /Commit, Commit/Voucher with
   assert.doesNotMatch(html, /Top Account/i);
   assert.doesNotMatch(html, /Vé đoàn \/ Combo/i);
   assert.doesNotMatch(hub, /tt-bm-tabs/);
-  assert.doesNotMatch(hub, /Top Account/i);
+  // v6.8.19 (Thẻ 17 #5): nav tab stays 'Commit / Voucher' (checked in html above); hotel cards inside Commit/Voucher may render Top Account fund badge
+  assert.doesNotMatch(hub, /Voucher\s*\/\s*Top Account/i);
   assert.doesNotMatch(hub, /VNĐ\/căn\/đêm/);
   assert.match(hub, /VNĐ\/villa\/đêm/);
   assert.match(hub, /VNĐ\/phòng\/đêm/);

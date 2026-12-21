@@ -16,8 +16,50 @@ export const ROLEPLAY_ACTIVE_KEY='tt_roleplay_active';
 export const ROLEPLAY_NONCE_KEY='tt_roleplay_nonce';
 const ROLEPLAY_HANDOFF_KEY='tt_roleplay_handoff_v1';
 export const KLV_PENDING_TARGET_KEY='tt_klv_pending_target_v1';
+const KLV_PENDING_MIRROR_KEY='tt_klv_pending_target_mirror_v1';
+const PWA_DRAFT_STORE_KEY='tt_pwa_draft_store_v1';
 const KLV_TARGET_TTL_MS=30*60*1000;
 const REVOKED_QUICK_CODES=new Set(['MAIHAIDANG']);
+
+let pwaDraftBridge=globalThis.__TT_PWA_DRAFT_BRIDGE__||null;
+function getPwaDraftBridgeSync(){
+ if(pwaDraftBridge)return pwaDraftBridge;
+ if(globalThis.__TT_PWA_DRAFT_BRIDGE__){
+  pwaDraftBridge=globalThis.__TT_PWA_DRAFT_BRIDGE__;
+  return pwaDraftBridge;
+ }
+ return null;
+}
+function loadPwaDraftBridge(){
+ const syncBridge=getPwaDraftBridgeSync();
+ if(syncBridge)return Promise.resolve(syncBridge);
+ return import('../src/utils/PwaDraftBridge.js')
+  .then(mod=>{
+   pwaDraftBridge=mod?.default||mod||globalThis.__TT_PWA_DRAFT_BRIDGE__||null;
+   return pwaDraftBridge;
+  })
+  .catch(()=>getPwaDraftBridgeSync());
+}
+loadPwaDraftBridge();
+
+function clearPwaDraftsAndKlvMirrorsSafe(){
+ try{globalThis.sessionStorage?.removeItem(KLV_PENDING_TARGET_KEY);}catch(_){}
+ try{globalThis.sessionStorage?.removeItem('tt-klv-pending-target');}catch(_){}
+ try{globalThis.localStorage?.removeItem(KLV_PENDING_MIRROR_KEY);}catch(_){}
+ try{globalThis.localStorage?.removeItem(PWA_DRAFT_STORE_KEY);}catch(_){}
+ const b=getPwaDraftBridgeSync();
+ if(b&&typeof b.clearAllPwaDraftsOnLogout==='function'){
+  try{b.clearAllPwaDraftsOnLogout();}catch(_){}
+ }
+}
+
+function getActivePilotUidHint(){
+ try{
+  const u=client?.auth?.currentUser;
+  if(u?.uid)return String(u.uid).trim();
+ }catch(_){}
+ return 'anon';
+}
 
 export function isKlvEntryRoute(){
  try{
@@ -26,37 +68,82 @@ export function isKlvEntryRoute(){
  return /^\/klv\/?$/i.test(String(globalThis.location?.pathname||''));
 }
 
-export function captureKlvTargetFromLocation(){
+export function captureKlvTargetFromLocation(uidOverride=''){
  try{
   const sp=new URLSearchParams(String(globalThis.location?.search||''));
   const rawOrder=String(sp.get('order')||'').trim();
   const rawComment=String(sp.get('comment')||'').trim();
   const order=/^[A-Za-z0-9_-]{3,48}$/.test(rawOrder)?rawOrder.toUpperCase():'';
   const comment=/^[A-Za-z0-9_-]{3,64}$/.test(rawComment)?rawComment:'';
-  const target={path:'/KLV',order,comment,ts:Date.now()};
-  globalThis.sessionStorage?.setItem(KLV_PENDING_TARGET_KEY,JSON.stringify(target));
+  const now=Date.now();
+  const target={path:'/KLV',order,comment,ts:now};
+  const serialized=JSON.stringify(target);
+  globalThis.sessionStorage?.setItem(KLV_PENDING_TARGET_KEY,serialized);
+  const uid=String(uidOverride||getActivePilotUidHint()||'anon').trim()||'anon';
+  const b=getPwaDraftBridgeSync();
+  if(b&&typeof b.saveKlvPendingTargetMirror==='function'){
+   b.saveKlvPendingTargetMirror(target,{uid,now,ttlMs:KLV_TARGET_TTL_MS});
+  }else{
+   try{globalThis.sessionStorage?.setItem('tt-klv-pending-target',serialized);}catch(_){}
+   try{
+    globalThis.localStorage?.setItem(KLV_PENDING_MIRROR_KEY,JSON.stringify({
+     uid,
+     target,
+     savedAt:now,
+     expiresAt:now+KLV_TARGET_TTL_MS
+    }));
+   }catch(_){}
+  }
   return target;
  }catch(_){
   return {path:'/KLV',order:'',comment:'',ts:Date.now()};
  }
 }
 
-function readPendingKlvTarget(){
- try{
-  const raw=globalThis.sessionStorage?.getItem(KLV_PENDING_TARGET_KEY);
-  if(!raw)return null;
-  const parsed=JSON.parse(raw);
+export function readPendingKlvTarget(uidOverride=''){
+ const normalizeParsed=(parsed)=>{
   if(!parsed||parsed.path!=='/KLV')return null;
-  if(Number.isFinite(parsed.ts)&&Date.now()-parsed.ts>KLV_TARGET_TTL_MS){
-   globalThis.sessionStorage.removeItem(KLV_PENDING_TARGET_KEY);
-   return null;
-  }
+  if(Number.isFinite(parsed.ts)&&Date.now()-parsed.ts>KLV_TARGET_TTL_MS)return null;
   return {
    path:'/KLV',
    order:/^[A-Za-z0-9_-]{3,48}$/.test(String(parsed.order||''))?String(parsed.order).toUpperCase():'',
    comment:/^[A-Za-z0-9_-]{3,64}$/.test(String(parsed.comment||''))?String(parsed.comment):''
   };
- }catch(_){return null;}
+ };
+ try{
+  const raw=globalThis.sessionStorage?.getItem(KLV_PENDING_TARGET_KEY);
+  if(raw){
+   const parsed=JSON.parse(raw);
+   const norm=normalizeParsed(parsed);
+   if(norm)return norm;
+   try{globalThis.sessionStorage.removeItem(KLV_PENDING_TARGET_KEY);}catch(_){}
+  }
+ }catch(_){}
+ const expectedUid=String(uidOverride||getActivePilotUidHint()||'anon').trim()||'anon';
+ const b=getPwaDraftBridgeSync();
+ if(b&&typeof b.readKlvPendingTargetMirror==='function'){
+  try{
+   const mirrored=b.readKlvPendingTargetMirror({uid:expectedUid});
+   const norm=normalizeParsed(mirrored);
+   if(norm)return norm;
+  }catch(_){}
+ }
+ try{
+  const rawLocal=globalThis.localStorage?.getItem(KLV_PENDING_MIRROR_KEY);
+  if(!rawLocal)return null;
+  const parsed=JSON.parse(rawLocal);
+  const exp=Number(parsed?.expiresAt||0);
+  if(!Number.isFinite(exp)||exp<=Date.now()){
+   globalThis.localStorage.removeItem(KLV_PENDING_MIRROR_KEY);
+   return null;
+  }
+  const storedUid=String(parsed?.uid||'anon').trim()||'anon';
+  if(storedUid!=='anon'&&expectedUid!=='anon'&&storedUid!==expectedUid)return null;
+  return normalizeParsed(parsed?.target||null);
+ }catch(_){
+  try{globalThis.localStorage?.removeItem(KLV_PENDING_MIRROR_KEY);}catch(__){}
+  return null;
+ }
 }
 
 export function isRoleplayTab(){
@@ -828,10 +915,11 @@ export async function initP5(opts={}){
 
  const pendingKlvBeforeBoot=!inRoleplay?readPendingKlvTarget():null;
  const hasPendingGoogleRedirect=(()=>{try{return Boolean(globalThis.sessionStorage?.getItem('tt_google_mode'));}catch(_){return false;}})();
+ const hasPwaHardUpdateToken=(()=>{try{return new URLSearchParams(String(globalThis.location?.search||'')).has('_u');}catch(_){return false;}})();
  if(isKlvEntryRoute()){
   try{if(typeof document!=='undefined'&&document.documentElement)document.documentElement.dataset.entry='klv';}catch(_){}
   captureKlvTargetFromLocation();
- }else if(pendingKlvBeforeBoot&&hasPendingGoogleRedirect){
+ }else if(pendingKlvBeforeBoot&&(hasPendingGoogleRedirect||hasPwaHardUpdateToken)){
   try{
    if(typeof document!=='undefined'&&document.documentElement)document.documentElement.dataset.entry='klv';
    if(typeof globalThis.history?.replaceState==='function'){
@@ -843,6 +931,61 @@ export async function initP5(opts={}){
    }
   }catch(_){}
  }
+
+ const getPilotDraftScope=()=>{
+  if(typeof globalThis.__TT_OPS_DRAFT_CONTEXT_OVERRIDE__==='function'){
+   try{
+    const opsScope=globalThis.__TT_OPS_DRAFT_CONTEXT_OVERRIDE__();
+    if(opsScope&&typeof opsScope==='object')return opsScope;
+   }catch(_){}
+  }
+  const u=client?.auth?.currentUser||null;
+  const uid=String(u?.uid||(codeUnlocked?'ctv_code_session':'anon')).trim()||'anon';
+  const role=String(
+   adminAccess?.isSuperAdmin?'super_admin':(adminAccess?.isAdmin?(adminAccess.staffRole||'admin'):(profile?.role||adminAccess?.staffRole||(codeUnlocked?'ctv':'guest')))
+  ).trim().toLowerCase()||'guest';
+  let personaScope='self';
+  try{
+   if(isRoleplayTab())personaScope='roleplay';
+   else{
+    const p=String(globalThis.sessionStorage?.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();
+    if(p)personaScope='persona_'+p;
+   }
+  }catch(_){}
+  const dataEnv=client?.isDemo?'demo':(String(globalThis.__TT_ACTIVE_OPS_DATA_ENV__||'pilot').trim().toLowerCase()||'pilot');
+  return {uid,role,personaScope,dataEnv};
+ };
+
+ loadPwaDraftBridge().then(b=>{
+  if(!b)return;
+  if(typeof b.setPwaDraftContextGetter==='function'){
+   b.setPwaDraftContextGetter(getPilotDraftScope);
+  }
+  if(typeof b.registerPwaDraftProvider==='function'){
+   b.registerPwaDraftProvider('pilot5_request_modal',{
+    hasUnsavedWork:()=>{
+     const dlg=$('p4-request');
+     if(!dlg||!dlg.open)return false;
+     const reqTxt=String($('p4-request-text')?.value||'').trim();
+     return Boolean(reqTxt);
+    },
+    capture:()=>{
+     const dlg=$('p4-request');
+     if(!dlg||!dlg.open)return null;
+     const f=$('p5-send-form');
+     const reqTxt=String($('p4-request-text')?.value||'').trim();
+     if(!reqTxt)return null;
+     return {
+      requestText:reqTxt,
+      contactName:f?text(f,'name'):'',
+      contactPhone:f?text(f,'phone'):'',
+      contactEmail:f?text(f,'email'):'',
+      salesOverrideEmail:String($('p5-sales-override')?.value||'').trim()
+     };
+    }
+   });
+  }
+ }).catch(()=>{});
  if(isKlvEntryRoute()){
   const gateEl=$('tt-auth-gate');
   if(gateEl)gateEl.hidden=true;
@@ -1226,6 +1369,7 @@ export async function initP5(opts={}){
     wasLastStateUnlocked=false;
    }
    const rp=isRoleplayTab();
+   clearPwaDraftsAndKlvMirrorsSafe();
    await purgeSensitivePricingCache({deleteCookie:!rp,dispatchEvent:true,roleplaySafe:rp});
    showGateTab('code',{preserveStatus:true});
    gateUserInteracting=false;
@@ -1418,6 +1562,7 @@ export async function initP5(opts={}){
     globalThis.sessionStorage?.removeItem(KLV_PENDING_TARGET_KEY);
     globalThis.sessionStorage?.removeItem('tt_ops_pilot_persona');
    }catch(_){}
+   clearPwaDraftsAndKlvMirrorsSafe();
    clearSignupOtpFlow({hideBox:true});
    const rp=isRoleplayTab();
    if(!rp){
@@ -1454,6 +1599,7 @@ export async function initP5(opts={}){
   clearSignupOtpFlow({hideBox:true});
   if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
   try{globalThis.sessionStorage?.removeItem('tt_ops_pilot_persona');}catch(_){}
+  clearPwaDraftsAndKlvMirrorsSafe();
   const rp=isRoleplayTab();
   if(!rp){
    clearSessionHint();

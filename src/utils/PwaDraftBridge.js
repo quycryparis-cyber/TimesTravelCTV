@@ -14,7 +14,7 @@ export const KLV_PENDING_MIRROR_KEY = 'tt_klv_pending_target_mirror_v1';
 export const PWA_DRAFT_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export const PWA_DRAFT_MAX_SLOTS = 5;
 
-const SENSITIVE_KEY_RE = /(?:pass(?:word)?|otp|pin|cvv|cvc|card(?:num|no)?|token|secret|auth|cookie|credential|session|privatekey|apikey|file|attachment|blob|binary|voucherfile|receiptfile|proofimage|dataurl|base64)/i;
+const SENSITIVE_KEY_RE = /(?:pass(?:word)?|otp|\bpin\b|pin(?:code|num)|cvv|cvc|card(?:num|no|number)?|token|secret|\bauth\b|auth(?:token|header)|cookie|credential|session|privatekey|apikey|\bfiles?\b|attachment|blob|binary|voucherfile|receiptfile|proofimage|dataurl|base64)/i;
 const SENSITIVE_VALUE_RE = /^data:[^;,]+;base64,/i;
 
 const providers = new Map();

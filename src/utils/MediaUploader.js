@@ -56,6 +56,7 @@ export async function compressAndUploadMedia(file, {
   });
 
   const token = idToken || (typeof getAdminToken === 'function' ? await getAdminToken().catch(() => null) : null);
+  let lastErrorDetail = '';
 
   // 1. Primary path: Cloudflare Edge Dual-Driver Gateway (/api/media-upload -> R2 / GDrive / Dual)
   if (token && isEdgeUploadOrigin()) {
@@ -91,8 +92,10 @@ export async function compressAndUploadMedia(file, {
       if (res.status === 401 || res.status === 403) {
         throw Object.assign(new Error('Vui lòng đăng nhập Quản trị viên để tải ảnh.'), { status: res.status });
       }
+      lastErrorDetail = String(json?.message || json?.error || `HTTP ${res.status}`).trim();
     } catch (err) {
       if (err?.status === 401 || err?.status === 403) throw err;
+      lastErrorDetail = String(err?.message || 'Lỗi kết nối máy chủ ảnh R2').trim();
       // Fall through to GAS fallback if Edge route is not mounted
     }
   }
@@ -115,11 +118,14 @@ export async function compressAndUploadMedia(file, {
           animated: Boolean(compressed.animated)
         };
       }
-    } catch (_) {}
+      if (up?.error) lastErrorDetail = String(up.error).trim();
+    } catch (err) {
+      if (!lastErrorDetail && err?.message) lastErrorDetail = String(err.message).trim();
+    }
   }
 
-  // 3. Controlled tiny inline fallback (only if <= 42 KB and caller explicitly permits, e.g. offline demo)
-  if (allowTinyInlineFallback && compressed.byteSize <= 42 * 1024) {
+  // 3. Controlled tiny inline fallback (disabled by default; strictly requires explicit opt-in and <= 42 KB)
+  if (allowTinyInlineFallback === true && compressed.byteSize <= 42 * 1024) {
     return {
       ok: true,
       url: compressed.dataUrl,
@@ -132,5 +138,9 @@ export async function compressAndUploadMedia(file, {
     };
   }
 
-  throw new Error('Không thể tải ảnh lên kho lưu trữ (hãy đăng nhập Quản trị viên trên ctv.timestravel.vn hoặc dán link ảnh trực tiếp).');
+  const reasonSuffix = lastErrorDetail ? ` (${lastErrorDetail})` : '';
+  throw Object.assign(
+    new Error(`Không thể tải ảnh lên kho lưu trữ R2/Drive${reasonSuffix}. Vui lòng bấm "Thử tải ảnh lại" hoặc dán link ảnh HTTPS trực tiếp.`),
+    { code: 'MEDIA_UPLOAD_FAILED', detail: lastErrorDetail }
+  );
 }

@@ -26,8 +26,31 @@ const __bootDeepLink=parseDeepLinkHash(location.hash);
 if(__bootDeepLink)savePendingDeepLink(__bootDeepLink);
 
 const KLV_PENDING_TARGET_KEY='tt_klv_pending_target_v1';
+const KLV_PENDING_MIRROR_KEY='tt_klv_pending_target_mirror_v1';
+const PWA_DRAFT_STORE_KEY='tt_pwa_draft_store_v1';
 const KLV_TARGET_TTL_MS=30*60*1000;
 const OPS_NOTI_SYNC_EVENT='tt-ops-notifications-sync';
+let pwaDraftBridge=globalThis.__TT_PWA_DRAFT_BRIDGE__||null;
+function getPwaDraftBridgeSync(){
+ if(pwaDraftBridge)return pwaDraftBridge;
+ if(globalThis.__TT_PWA_DRAFT_BRIDGE__){
+  pwaDraftBridge=globalThis.__TT_PWA_DRAFT_BRIDGE__;
+  return pwaDraftBridge;
+ }
+ return null;
+}
+function loadPwaDraftBridge(){
+ const syncBridge=getPwaDraftBridgeSync();
+ if(syncBridge)return Promise.resolve(syncBridge);
+ return import('../src/utils/PwaDraftBridge.js')
+  .then(mod=>{
+   pwaDraftBridge=mod?.default||mod||globalThis.__TT_PWA_DRAFT_BRIDGE__||null;
+   return pwaDraftBridge;
+  })
+  .catch(()=>getPwaDraftBridgeSync());
+}
+loadPwaDraftBridge();
+
 const isKlvEntryMode=()=>Boolean(document.documentElement?.dataset?.entry==='klv'||/^\/klv\/?$/i.test(String(location?.pathname||'')));
 function parseKlvQueryTarget(){
  try{
@@ -42,36 +65,88 @@ function parseKlvQueryTarget(){
   };
  }catch(_){return {path:'/KLV',order:'',comment:'',ts:Date.now()};}
 }
-function saveKlvPendingTarget(target){
+function saveKlvPendingTarget(target,uidHint=''){
  try{
   const t=target&&typeof target==='object'?target:parseKlvQueryTarget();
-  sessionStorage.setItem(KLV_PENDING_TARGET_KEY,JSON.stringify({
+  const now=Date.now();
+  const cleanTarget={
    path:'/KLV',
    order:/^[A-Za-z0-9_-]{3,48}$/.test(String(t.order||''))?String(t.order).toUpperCase():'',
    comment:/^[A-Za-z0-9_-]{3,64}$/.test(String(t.comment||''))?String(t.comment):'',
-   ts:Date.now()
-  }));
+   ts:now
+  };
+  const serialized=JSON.stringify(cleanTarget);
+  sessionStorage.setItem(KLV_PENDING_TARGET_KEY,serialized);
+  const uid=String(uidHint||globalThis.__TT_PORTAL_UID_HINT__||'anon').trim()||'anon';
+  const b=getPwaDraftBridgeSync();
+  if(b&&typeof b.saveKlvPendingTargetMirror==='function'){
+   b.saveKlvPendingTargetMirror(cleanTarget,{uid,now,ttlMs:KLV_TARGET_TTL_MS});
+  }else{
+   try{sessionStorage.setItem('tt-klv-pending-target',serialized);}catch(_){}
+   try{
+    localStorage.setItem(KLV_PENDING_MIRROR_KEY,JSON.stringify({
+     uid,
+     target:cleanTarget,
+     savedAt:now,
+     expiresAt:now+KLV_TARGET_TTL_MS
+    }));
+   }catch(_){}
+  }
  }catch(_){}
 }
-function readKlvPendingTarget(){
- try{
-  const raw=sessionStorage.getItem(KLV_PENDING_TARGET_KEY);
-  if(!raw)return null;
-  const parsed=JSON.parse(raw);
+function readKlvPendingTarget(uidHint=''){
+ const normalizeParsed=(parsed)=>{
   if(!parsed||parsed.path!=='/KLV')return null;
-  if(Number.isFinite(parsed.ts)&&Date.now()-parsed.ts>KLV_TARGET_TTL_MS){
-   sessionStorage.removeItem(KLV_PENDING_TARGET_KEY);
-   return null;
-  }
+  if(Number.isFinite(parsed.ts)&&Date.now()-parsed.ts>KLV_TARGET_TTL_MS)return null;
   return {
    path:'/KLV',
    order:/^[A-Za-z0-9_-]{3,48}$/.test(String(parsed.order||''))?String(parsed.order).toUpperCase():'',
    comment:/^[A-Za-z0-9_-]{3,64}$/.test(String(parsed.comment||''))?String(parsed.comment):''
   };
- }catch(_){return null;}
+ };
+ try{
+  const raw=sessionStorage.getItem(KLV_PENDING_TARGET_KEY);
+  if(raw){
+   const parsed=JSON.parse(raw);
+   const norm=normalizeParsed(parsed);
+   if(norm)return norm;
+   sessionStorage.removeItem(KLV_PENDING_TARGET_KEY);
+  }
+ }catch(_){}
+ const expectedUid=String(uidHint||globalThis.__TT_PORTAL_UID_HINT__||'anon').trim()||'anon';
+ const b=getPwaDraftBridgeSync();
+ if(b&&typeof b.readKlvPendingTargetMirror==='function'){
+  try{
+   const mirrored=b.readKlvPendingTargetMirror({uid:expectedUid});
+   const norm=normalizeParsed(mirrored);
+   if(norm)return norm;
+  }catch(_){}
+ }
+ try{
+  const rawLocal=localStorage.getItem(KLV_PENDING_MIRROR_KEY);
+  if(!rawLocal)return null;
+  const parsed=JSON.parse(rawLocal);
+  const exp=Number(parsed?.expiresAt||0);
+  if(!Number.isFinite(exp)||exp<=Date.now()){
+   localStorage.removeItem(KLV_PENDING_MIRROR_KEY);
+   return null;
+  }
+  const storedUid=String(parsed?.uid||'anon').trim()||'anon';
+  if(storedUid!=='anon'&&expectedUid!=='anon'&&storedUid!==expectedUid)return null;
+  return normalizeParsed(parsed?.target||null);
+ }catch(_){
+  try{localStorage.removeItem(KLV_PENDING_MIRROR_KEY);}catch(__){}
+  return null;
+ }
 }
 function clearKlvPendingTarget(){
  try{sessionStorage.removeItem(KLV_PENDING_TARGET_KEY);}catch(_){}
+ try{sessionStorage.removeItem('tt-klv-pending-target');}catch(_){}
+ try{localStorage.removeItem(KLV_PENDING_MIRROR_KEY);}catch(_){}
+ const b=getPwaDraftBridgeSync();
+ if(b&&typeof b.clearKlvPendingTargetMirror==='function'){
+  try{b.clearKlvPendingTargetMirror();}catch(_){}
+ }
 }
 if(/^\/klv\/?$/i.test(String(location?.pathname||''))){
  document.documentElement.dataset.entry='klv';
@@ -79,7 +154,8 @@ if(/^\/klv\/?$/i.test(String(location?.pathname||''))){
 }else{
  const __pendingKlv=readKlvPendingTarget();
  const __hasGoogleRedirect=(()=>{try{return Boolean(sessionStorage.getItem('tt_google_mode'));}catch(_){return false;}})();
- if(__pendingKlv&&__hasGoogleRedirect){
+ const __hasPwaUpdateToken=(()=>{try{return new URLSearchParams(String(location?.search||'')).has('_u');}catch(_){return false;}})();
+ if(__pendingKlv&&(__hasGoogleRedirect||__hasPwaUpdateToken)){
   document.documentElement.dataset.entry='klv';
   try{
    const qs=new URLSearchParams();
@@ -156,7 +232,18 @@ window.addEventListener('scroll',scheduleScrollSave,{passive:true});
 document.addEventListener('scroll',e=>{if(e.target&&e.target.classList&&e.target.classList.contains('tt-split-left'))scheduleScrollSave();},{passive:true,capture:true});
 window.addEventListener('pagehide',()=>persistCurrentViewState());
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')persistCurrentViewState();});
-document.addEventListener('times-request-logout-code',()=>{appStateRestoredOnce=false;pendingRestoreScroll=null;clearAppState();});
+document.addEventListener('times-request-logout-code',()=>{
+ appStateRestoredOnce=false;
+ pendingRestoreScroll=null;
+ pwaPortalSnapshotRestoredOnce=false;
+ clearAppState();
+ try{localStorage.removeItem(PWA_DRAFT_STORE_KEY);}catch(_){}
+ clearKlvPendingTarget();
+ const b=getPwaDraftBridgeSync();
+ if(b&&typeof b.clearAllPwaDraftsOnLogout==='function'){try{b.clearAllPwaDraftsOnLogout();}catch(_){}}
+ const toast=$('tt-pwa-restore-toast');
+ if(toast)toast.remove();
+});
 
 const isRoleplaySessionActive=()=>{
  try{if(sessionStorage.getItem('tt_roleplay_active')==='1')return true;}catch(_){}
@@ -1851,6 +1938,9 @@ function handlePortalAccountLocked(detail={}){
  }
  if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
  clearKlvPendingTarget();
+ try{localStorage.removeItem(PWA_DRAFT_STORE_KEY);}catch(_){}
+ const b=getPwaDraftBridgeSync();
+ if(b&&typeof b.clearAllPwaDraftsOnLogout==='function'){try{b.clearAllPwaDraftsOnLogout();}catch(_){}}
  closeAdminFloatingModals();
  closeSideDrawer();
  if($('tt-ctv-hub'))$('tt-ctv-hub').hidden=true;
@@ -2307,6 +2397,7 @@ document.addEventListener('times-edge-vault-unlocked',async e=>{
 });
 document.addEventListener('times-firebase-user',async e=>{
  fbUserState=e.detail||{logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
+ globalThis.__TT_PORTAL_UID_HINT__=String(fbUserState.uid||'anon');
  fsClient.roleplay=Boolean(fbUserState.isRoleplay||isRoleplaySessionActive());
  if(isKlvEntryMode()){
   runKlvEntryFlow(fbUserState);
@@ -2343,6 +2434,7 @@ document.addEventListener('times-firebase-user',async e=>{
  syncAdminNavButtons();
  if(benchmarkHub)benchmarkHub.redraw();
  if(fbUserState.logged&&canUnlockCtvVault(fbUserState)&&mode==='live'&&source&&!source.code&&!source.vaultKey)unlockViaFirebaseUser();
+ if(isPortalUnlocked()&&list.length>0)tryRestorePwaPortalSnapshot();
 });
 if($('tt-landtour-write-open'))$('tt-landtour-write-open').onclick=()=>openDesignStudio('landtours',{singleTabMode:true});
 if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').onclick=()=>openDesignStudio('ctv_orders',{singleTabMode:true});
@@ -3011,6 +3103,273 @@ function ensureBenchmarkHubInstance(){
  });
  return benchmarkHub;
 }
+let pwaPortalSnapshotRestoredOnce=false;
+let pwaRestoreToastTimer=null;
+
+function getPortalDraftScope(){
+ if(typeof globalThis.__TT_OPS_DRAFT_CONTEXT_OVERRIDE__==='function'){
+  try{
+   const opsScope=globalThis.__TT_OPS_DRAFT_CONTEXT_OVERRIDE__();
+   if(opsScope&&typeof opsScope==='object')return opsScope;
+  }catch(_){}
+ }
+ const uid=String(fbUserState?.uid||(isPortalUnlocked()?'ctv_code_session':'anon')).trim()||'anon';
+ const role=String(
+  fbUserState?.isSuperAdmin?'super_admin':(fbUserState?.isAdmin?(fbUserState.staffRole||'admin'):(fbUserState?.staffRole||(isPortalUnlocked()?'ctv':'guest')))
+ ).trim().toLowerCase()||'guest';
+ let personaScope='self';
+ try{
+  if(fbUserState?.isRoleplay||isRoleplaySessionActive())personaScope='roleplay';
+  else{
+   const p=String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();
+   if(p)personaScope='persona_'+p;
+  }
+ }catch(_){}
+ const dataEnv=mode==='demo'?'demo':(String(globalThis.__TT_ACTIVE_OPS_DATA_ENV__||'pilot').trim().toLowerCase()||'pilot');
+ return {uid,role,personaScope,dataEnv};
+}
+
+function showPortalPwaRestoreToast(message,{allowDiscard=false,onDiscard=null}={}){
+ const prev=$('tt-pwa-restore-toast');
+ if(prev)prev.remove();
+ if(pwaRestoreToastTimer){clearTimeout(pwaRestoreToastTimer);pwaRestoreToastTimer=null;}
+ if(!document.body||!message)return null;
+ const box=node('div',undefined,'tt-fav-toast tt-pwa-restore-toast');
+ box.id='tt-pwa-restore-toast';
+ box.setAttribute('role','status');
+ box.setAttribute('aria-live','polite');
+ box.setAttribute('data-pwa-restore-toast','true');
+ box.append(node('p',message));
+ const acts=node('div',undefined,'tt-fav-toast-acts');
+ if(allowDiscard&&typeof onDiscard==='function'){
+  const discardBtn=button('Bỏ nháp',()=>{
+   box.remove();
+   try{onDiscard();}catch(_){}
+  },'tt-fav-toast-btn');
+  discardBtn.setAttribute('data-pwa-discard-draft','true');
+  acts.append(discardBtn);
+ }
+ acts.append(button('Đóng',()=>box.remove(),'tt-fav-toast-close'));
+ box.append(acts);
+ document.body.append(box);
+ pwaRestoreToastTimer=setTimeout(()=>{try{box.remove();}catch(_){}},9000);
+ return box;
+}
+
+function capturePortalStayFormDraft(){
+ const ages=[...($('age-fields')?.querySelectorAll('input')||[])].map(el=>String(el.value||'').trim());
+ return {
+  query:String($('query')?.value||''),
+  ci:String($('ci')?.value||''),
+  co:String($('co')?.value||''),
+  units:String($('units')?.value||'1'),
+  adults:String($('adults')?.value||'2'),
+  kids:String($('kids')?.value||'0'),
+  ages,
+  market:String($('market')?.value||'domestic'),
+  segment:String($('segment')?.value||'FIT'),
+  margin:String($('margin')?.value||'0'),
+  marginType:String($('margin-type')?.value||'night')
+ };
+}
+
+function hasPortalUnsavedWork(){
+ if(document.getElementById('tt-ops-root'))return false;
+ if(visualEditorInst?.isActive?.())return true;
+ if($('tt-design-studio')&&!$('tt-design-studio').hidden)return true;
+ if($('p4-request')?.open&&String($('p4-request-text')?.value||'').trim())return true;
+ if($('tt-contact-modal')?.open&&String($('tt-contact-msg')?.value||'').trim())return true;
+ if($('tt-hotel-edit-dialog')?.open)return true;
+ const openDlgs=document.querySelectorAll('dialog[open]');
+ for(const dlg of openDlgs){
+  if(['p4-manual','p4-raw','tt-install-guide','tt-role-perms-modal'].includes(dlg.id))continue;
+  const inputs=dlg.querySelectorAll('input:not([type="hidden"]):not([type="password"]):not([type="file"]),textarea');
+  for(const inp of inputs){
+   if(String(inp.value||'').trim())return true;
+  }
+ }
+ if(routeFrom().view==='stay'){
+  const q=String($('query')?.value||'').trim();
+  const marginVal=Number($('margin')?.value||0);
+  const kidsVal=Number($('kids')?.value||0);
+  if(q||marginVal>0||kidsVal>0)return true;
+ }
+ return false;
+}
+
+function getPortalUnrecoverableReason(){
+ if(document.getElementById('tt-ops-root'))return null;
+ try{
+  const fileInputs=document.querySelectorAll('input[type="file"]');
+  for(const inp of fileInputs){
+   if(inp?.files&&inp.files.length>0){
+    return 'Tệp ảnh/chứng từ đang chọn chưa tải lên sẽ không giữ được sau khi cập nhật.';
+   }
+  }
+ }catch(_){}
+ if(visualEditorInst?.isActive?.()){
+  return 'Thay đổi chưa xuất bản trong Trình chỉnh sửa trực quan không thể tự lưu tạm — nên bấm "Ở lại để lưu" trước.';
+ }
+ return null;
+}
+
+function capturePortalPwaDraft(){
+ if(document.getElementById('tt-ops-root'))return null;
+ const r=routeFrom();
+ const hs=benchmarkHub?.getState?.()||null;
+ const stayForm=capturePortalStayFormDraft();
+ const contactDraft=$('tt-contact-modal')?.open
+  ? {
+     open:true,
+     msg:String($('tt-contact-msg')?.value||''),
+     ticketDate:String($('tt-tk-date')?.value||''),
+     ticketAdults:String($('tt-tk-adults')?.value||''),
+     ticketChildren:String($('tt-tk-children')?.value||''),
+     ticketHeight:String($('tt-tk-height')?.value||''),
+     ticketNote:String($('tt-tk-note')?.value||'')
+    }
+  : null;
+ return {
+  route:{view:r.view||'hub',id:r.id||'',index:r.index??null},
+  filters:{...filters},
+  hubState:hs?{
+   tab:hs.tab||'hotels',
+   selectedId:hs.selectedId||null,
+   ticketSelectedId:hs.ticketSelectedId||null,
+   selectedItemKind:hs.selectedItemKind||null,
+   detailView:hs.detailView||'rates',
+   q:hs.q||'',
+   province:hs.province||''
+  }:null,
+  stayForm,
+  contactDraft,
+  ctvHubOpen:Boolean($('tt-ctv-hub')&&!$('tt-ctv-hub').hidden),
+  designStudioOpen:Boolean($('tt-design-studio')&&!$('tt-design-studio').hidden),
+  scrollY:window.scrollY||document.documentElement.scrollTop||0,
+  leftScrollTop:captureLeftScroll()
+ };
+}
+
+function registerPortalPwaDraftBridge(){
+ loadPwaDraftBridge().then(b=>{
+  if(!b)return;
+  if(typeof b.setPwaDraftContextGetter==='function'){
+   b.setPwaDraftContextGetter(getPortalDraftScope);
+  }
+  if(typeof b.registerPwaDraftProvider==='function'){
+   b.registerPwaDraftProvider('ctv_portal',{
+    hasUnsavedWork:hasPortalUnsavedWork,
+    hasUnrecoverableItems:getPortalUnrecoverableReason,
+    capture:capturePortalPwaDraft,
+    clear:()=>{
+     const toast=$('tt-pwa-restore-toast');
+     if(toast)toast.remove();
+    }
+   });
+  }
+  if(isPortalUnlocked()&&list.length>0)tryRestorePwaPortalSnapshot();
+ }).catch(()=>{});
+}
+registerPortalPwaDraftBridge();
+
+function resetPortalStayFormDefaults(){
+ if($('query'))$('query').value='';
+ if($('units'))$('units').value='1';
+ if($('adults'))$('adults').value='2';
+ if($('kids'))$('kids').value='0';
+ fitSummary();
+ if($('margin'))$('margin').value='0';
+ Object.assign(filters,{q:'',area:'',region:'',stars:'',kind:''});
+}
+
+function tryRestorePwaPortalSnapshot(){
+ if(pwaPortalSnapshotRestoredOnce||isKlvEntryMode()||document.getElementById('tt-ops-root'))return false;
+ const b=getPwaDraftBridgeSync();
+ if(!b||typeof b.peekRestorablePwaSnapshot!=='function')return false;
+ const scope=getPortalDraftScope();
+ const found=b.peekRestorablePwaSnapshot({scopeOverride:scope});
+ if(!found||!found.record)return false;
+ const drafts=found.record.drafts||{};
+ const portalDraft=drafts.ctv_portal;
+ const reqDraft=drafts.pilot5_request_modal;
+ if(!portalDraft&&!reqDraft)return false;
+ pwaPortalSnapshotRestoredOnce=true;
+ b.consumeRestorablePwaSnapshot?.({scopeOverride:scope});
+
+ let fallbackReason='';
+ if(portalDraft?.designStudioOpen&&!canAccessDesign()){
+  fallbackReason='Đã cập nhật phiên bản mới. Quyền truy cập mục quản trị trước đó đã thay đổi, hệ thống đưa bạn về trang gần nhất còn quyền.';
+ }
+ if(portalDraft?.filters&&typeof portalDraft.filters==='object'){
+  Object.assign(filters,{
+   q:String(portalDraft.filters.q||''),
+   area:String(portalDraft.filters.area||''),
+   region:String(portalDraft.filters.region||''),
+   stars:String(portalDraft.filters.stars||''),
+   kind:String(portalDraft.filters.kind||'')
+  });
+ }
+ if(portalDraft?.stayForm&&typeof portalDraft.stayForm==='object'){
+  const sf=portalDraft.stayForm;
+  if($('query')&&typeof sf.query==='string')$('query').value=sf.query;
+  if(stayDatePicker&&sf.ci&&sf.co)stayDatePicker.setRange(sf.ci,sf.co,{silent:true});
+  else{
+   if($('ci')&&sf.ci)$('ci').value=sf.ci;
+   if($('co')&&sf.co)$('co').value=sf.co;
+  }
+  if($('units')&&sf.units)$('units').value=String(sf.units);
+  if($('adults')&&sf.adults)$('adults').value=String(sf.adults);
+  if($('kids')&&sf.kids!==undefined)$('kids').value=String(sf.kids);
+  fitSummary();
+  if(Array.isArray(sf.ages)){
+   [...($('age-fields')?.querySelectorAll('input')||[])].forEach((el,idx)=>{
+    if(sf.ages[idx]!==undefined)el.value=String(sf.ages[idx]);
+   });
+  }
+  if($('market')&&sf.market)$('market').value=sf.market;
+  if($('segment')&&sf.segment)$('segment').value=sf.segment;
+  if($('margin')&&sf.margin!==undefined)$('margin').value=String(sf.margin);
+  if($('margin-type')&&sf.marginType)$('margin-type').value=sf.marginType;
+ }
+ const targetRoute=portalDraft?.route||{};
+ const targetView=routes.includes(targetRoute.view)?targetRoute.view:'hub';
+ const targetId=targetRoute.id||null;
+ if((targetView==='hotel'||targetView==='stay')&&targetId&&!list.some(x=>x.id===targetId)){
+  fallbackReason='Đã cập nhật phiên bản mới. Đường dẫn khách sạn trước đó không còn khả dụng, hệ thống đưa bạn về mục gần nhất.';
+  go('hub',null,null,{replace:true});
+ }else if(targetView!=='hub'){
+  go(targetView,targetId||undefined,targetRoute.index??undefined,{replace:true,keep:true});
+ }else{
+  ensureBenchmarkHubInstance();
+  if(portalDraft?.hubState){
+   benchmarkHub?.restoreSnapshot?.({
+    hubTab:portalDraft.hubState.tab||'hotels',
+    selectedId:portalDraft.hubState.selectedId||null,
+    selectedItemKind:portalDraft.hubState.selectedItemKind||null,
+    detailView:portalDraft.hubState.detailView||'rates',
+    q:portalDraft.hubState.q||'',
+    province:portalDraft.hubState.province||''
+   });
+  }
+ }
+ if(portalDraft?.scrollY>0)scrollRestore(portalDraft.scrollY);
+ if(reqDraft?.requestText&&$('p4-request-text')){
+  $('p4-request-text').value=String(reqDraft.requestText);
+ }
+
+ const discardDraft=()=>{
+  resetPortalStayFormDefaults();
+  b.clearPwaDraftsForScope?.(scope);
+  go('hub',null,null,{replace:true});
+  benchmarkHub?.goHome?.();
+ };
+ showPortalPwaRestoreToast(
+  fallbackReason||'Đã cập nhật, tiếp tục phần đang làm',
+  {allowDiscard:!fallbackReason,onDiscard:discardDraft}
+ );
+ return true;
+}
+
 async function renderRoute({restore}={}){
  const seq=++renderSeq;
  if(!source||mode==='live'&&!source.code&&!source.vaultKey){show(null);return;}
@@ -3029,6 +3388,12 @@ async function renderRoute({restore}={}){
   const prevWinY=window.scrollY||0;
   benchmarkHub?.setData({hotels:list,siteContent});
   const hasPendingDl=Boolean(readPendingDeepLink());
+  if(!hasPendingDl&&list.length>0&&!pwaPortalSnapshotRestoredOnce){
+   if(tryRestorePwaPortalSnapshot()){
+    appStateRestoredOnce=true;
+    return;
+   }
+  }
   if(!appStateRestoredOnce&&list.length>0){
    appStateRestoredOnce=true;
    const savedSnap=!hasPendingDl&&shouldRestoreSavedState(location.hash)?readAppState():null;

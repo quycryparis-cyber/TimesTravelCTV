@@ -731,6 +731,53 @@ function encodeFsValue(v) {
   return { stringValue: String(v) };
 }
 
+export function encodeFsFields(obj) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v !== undefined) fields[k] = encodeFsValue(v);
+  }
+  return fields;
+}
+
+export function measureFirestorePatchBodyBytes(obj) {
+  const bodyStr = JSON.stringify({ fields: encodeFsFields(obj) });
+  if (typeof TextEncoder === 'function') {
+    return new TextEncoder().encode(bodyStr).length;
+  }
+  return bodyStr.length;
+}
+
+export function measureDesignFirestoreBodyBytes(design, updatedAt = '') {
+  const ts = String(updatedAt || design?.updatedAt || new Date().toISOString());
+  return measureFirestorePatchBodyBytes({
+    updatedAt: ts,
+    json: JSON.stringify(design || {})
+  });
+}
+
+async function readFirestoreErrorBody(res) {
+  let rawText = '';
+  let parsed = null;
+  if (typeof res?.text === 'function') {
+    try {
+      rawText = await res.text();
+      if (rawText) {
+        try { parsed = JSON.parse(rawText); } catch (_) {}
+      }
+    } catch (_) {}
+  } else if (typeof res?.json === 'function') {
+    try {
+      parsed = await res.json();
+    } catch (_) {}
+  }
+  const errObj = (parsed && typeof parsed === 'object' && parsed.error && typeof parsed.error === 'object')
+    ? parsed.error
+    : (Array.isArray(parsed) && parsed[0]?.error ? parsed[0].error : null);
+  const firestoreStatus = String(errObj?.status || parsed?.status || '').trim();
+  const detail = String(errObj?.message || parsed?.message || rawText || '').trim().slice(0, 400);
+  return { firestoreStatus, detail };
+}
+
 function normalizeHotelMediaMap(rawMap) {
   if (!rawMap || typeof rawMap !== 'object') return {};
   const out = {};
@@ -912,10 +959,7 @@ export class FirestoreCatalog {
   async _patchDoc(docPath, obj, idToken = null, opts = {}) {
     const headers = { 'Content-Type': 'application/json' };
     if (idToken) headers.Authorization = 'Bearer ' + idToken;
-    const fields = {};
-    for (const [k, v] of Object.entries(obj || {})) {
-      if (v !== undefined) fields[k] = encodeFsValue(v);
-    }
+    const fields = encodeFsFields(obj);
     let url = `${this.base}/${docPath}`;
     const maskPaths = Array.isArray(opts?.updateMask)
       ? opts.updateMask.map((p) => String(p || '').trim()).filter(Boolean)
@@ -924,16 +968,63 @@ export class FirestoreCatalog {
       const qs = maskPaths.map((fp) => `updateMask.fieldPaths=${encodeURIComponent(fp)}`).join('&');
       url += (url.includes('?') ? '&' : '?') + qs;
     }
-    const res = await this.fetcher(url, {
-      method: 'PATCH',
-      headers,
-      mode: 'cors',
-      cache: 'no-store',
-      body: JSON.stringify({ fields }),
-      signal: AbortSignal.timeout(this.signalMs)
-    });
-    if (res.status === 401 || res.status === 403) throw Object.assign(Error('FORBIDDEN'), { status: res.status });
-    if (!res.ok) throw Object.assign(Error('FIRESTORE_WRITE_ERROR'), { status: res.status });
+    let res;
+    try {
+      res = await this.fetcher(url, {
+        method: 'PATCH',
+        headers,
+        mode: 'cors',
+        cache: 'no-store',
+        body: JSON.stringify({ fields }),
+        signal: AbortSignal.timeout(this.signalMs)
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+        const timeoutSec = Math.max(1, Math.round((Number(this.signalMs) || 12000) / 1000));
+        const detail = String(err?.message || `Request aborted after ${timeoutSec}s`).trim();
+        throw Object.assign(
+          Error(`FIRESTORE_WRITE_TIMEOUT (AbortError ${timeoutSec}s): Quá thời gian chờ phản hồi từ Firestore.`),
+          {
+            code: 'FIRESTORE_WRITE_TIMEOUT',
+            status: 408,
+            httpStatus: 408,
+            firestoreStatus: 'DEADLINE_EXCEEDED',
+            detail,
+            isTimeout: true,
+            cause: err
+          }
+        );
+      }
+      throw err;
+    }
+    if (!res.ok) {
+      const httpStatus = Number(res.status || 0);
+      const { firestoreStatus, detail } = await readFirestoreErrorBody(res);
+      if (httpStatus === 401 || httpStatus === 403) {
+        const fsCode = firestoreStatus || (httpStatus === 403 ? 'PERMISSION_DENIED' : 'UNAUTHENTICATED');
+        const msg = detail
+          ? `FORBIDDEN (HTTP ${httpStatus} ${fsCode}): ${detail}`
+          : `FORBIDDEN (HTTP ${httpStatus} ${fsCode})`;
+        throw Object.assign(Error(msg), {
+          code: 'FORBIDDEN',
+          status: httpStatus,
+          httpStatus,
+          firestoreStatus: fsCode,
+          detail
+        });
+      }
+      const tagParts = [`HTTP ${httpStatus}`];
+      if (firestoreStatus) tagParts.push(firestoreStatus);
+      const head = `FIRESTORE_WRITE_ERROR (${tagParts.join(' ')})`;
+      const msg = detail ? `${head}: ${detail}` : head;
+      throw Object.assign(Error(msg), {
+        code: 'FIRESTORE_WRITE_ERROR',
+        status: httpStatus,
+        httpStatus,
+        firestoreStatus,
+        detail
+      });
+    }
     return parseDocFields(await res.json());
   }
 

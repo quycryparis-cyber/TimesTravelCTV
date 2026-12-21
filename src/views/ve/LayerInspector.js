@@ -1811,27 +1811,42 @@ export function renderLayerInspectorDrawer({
         qFile.type = 'file';
         qFile.accept = 'image/*';
         qFile.hidden = true;
+        const qImgErr = mk('small', '', 'tt-ve-field-hint');
+        qImgErr.style.color = '#b91c1c';
+        qImgErr.hidden = true;
         qFile.onchange = () => {
           const f = qFile.files?.[0];
           qFile.value = '';
           if (!f) return;
+          qImgErr.hidden = true;
+          qImgErr.textContent = '';
           const runUp = async ({ cropRect = null, aspectRatio = 16 / 10 } = {}) => {
-            const uploaded = await compressAndUploadMedia(f, {
-              preset: isHotelEntity ? 'hotel' : 'block',
-              cropRect,
-              aspectRatio,
-              getAdminToken: ctx.getAdminToken,
-              webhookUrl: ctx.webhookUrl || '',
-              firestore: ctx.firestore || null,
-              allowTinyInlineFallback: true
-            });
-            applyQuickImg(uploaded.url);
+            try {
+              const uploaded = await compressAndUploadMedia(f, {
+                preset: isHotelEntity ? 'hotel' : 'block',
+                cropRect,
+                aspectRatio,
+                getAdminToken: ctx.getAdminToken,
+                webhookUrl: ctx.webhookUrl || '',
+                firestore: ctx.firestore || null,
+                allowTinyInlineFallback: false
+              });
+              if (!uploaded?.url || /^data:/i.test(String(uploaded.url))) {
+                throw new Error('Không cho phép nhúng ảnh Base64 vào dữ liệu giao diện.');
+              }
+              applyQuickImg(uploaded.url);
+            } catch (err) {
+              qImgErr.textContent = 'Lỗi tải ảnh: ' + (err?.message || 'Không tải được ảnh lên máy chủ. Vui lòng thử lại.');
+              qImgErr.hidden = false;
+              onStatus?.(qImgErr.textContent);
+              throw err;
+            }
           };
           if (typeof openCropModal === 'function') openCropModal(f, { defaultRatio: 16 / 10, onConfirm: runUp });
           else runUp().catch(() => {});
         };
         qImgInline.append(qImgInp, btn('Tải WebP', () => qFile.click(), 'action soft tt-ve-q1c-upbtn'), qFile);
-        qImgRow.append(qImgInline);
+        qImgRow.append(qImgInline, qImgErr);
         quickBox.append(qImgRow);
       }
 
@@ -2436,8 +2451,11 @@ export function renderLayerInspectorDrawer({
               getAdminToken: ctx.getAdminToken,
               webhookUrl: ctx.webhookUrl || '',
               firestore: ctx.firestore || null,
-              allowTinyInlineFallback: true
+              allowTinyInlineFallback: false
             });
+            if (!uploaded?.url || /^data:/i.test(String(uploaded.url))) {
+              throw new Error('Không cho phép nhúng ảnh Base64 vào dữ liệu giao diện.');
+            }
             iSrc.value = uploaded.url;
             upHint.textContent = `Đã tải ảnh WebP (${Math.round((uploaded.byteSize || 0) / 1024)} KB)`;
             onStatus?.(upHint.textContent);

@@ -231,7 +231,7 @@ test('CRUD Lifecycle (8 scenarios): Add template -> Fill all fields -> Edit -> D
   // SCENARIO 1: Click '+' to add a blank sheet -> onChange(INSERT_GRID) auto-applies TEMPLATE_CHUAN_TIMES with 'Đang sửa' (NOT published yet)
   const blankTab = book.insertSheet('Trang tính 356');
   ctx.ev = { source: book, changeType: 'INSERT_GRID' };
-  vm.runInContext('timesOnStructureChange_(ev)', ctx);
+  vm.runInContext('typeof handleStructureChangeInternal_ === "function" ? handleStructureChangeInternal_(ev) : timesOnStructureChange_(ev)', ctx);
   assert.equal(blankTab.getRange('A13').getValue(), 'HẠNG PHÒNG', 'Blank tab must receive TEMPLATE_CHUAN_TIMES layout');
   assert.equal(blankTab.getRange('B33').getValue(), 'Đang sửa', 'New blank tab must default to Đang sửa');
   assert.equal(api({ action: 'catalog' }).items.length, 0, 'Draft blank tab must NOT leak onto website');
@@ -260,7 +260,7 @@ test('CRUD Lifecycle (8 scenarios): Add template -> Fill all fields -> Edit -> D
 
   // Fire onEdit trigger!
   ctx.editEv = { source: book, range: hotelSheet.getRange('B33') };
-  vm.runInContext('timesMarkEdit_(editEv)', ctx);
+  vm.runInContext('typeof handleEditInternal_ === "function" ? handleEditInternal_(editEv) : timesMarkEdit_(editEv)', ctx);
 
   const cat3 = api({ action: 'catalog' });
   assert.equal(cat3.items.length, 1);
@@ -284,7 +284,7 @@ test('CRUD Lifecycle (8 scenarios): Add template -> Fill all fields -> Edit -> D
   hotelSheet.getRange('C15').setValue(1850000);
   hotelSheet.getRange('A25').setValue('Phụ thu giường phụ: 750.000đ/đêm; Gala 31/12: 1.200.000đ.');
   ctx.editEv = { source: book, range: hotelSheet.getRange('C15') };
-  vm.runInContext('timesMarkEdit_(editEv)', ctx);
+  vm.runInContext('typeof handleEditInternal_ === "function" ? handleEditInternal_(editEv) : timesMarkEdit_(editEv)', ctx);
   const det4 = api({ action: 'detail', publicId: hotelId });
   assert.notEqual(det4.revision, det3.revision, 'Revision must bump on price edit');
   assert.equal(det4.product.programs[0].prices[0].rows[0].rates[0].amount, 1850000);
@@ -294,7 +294,7 @@ test('CRUD Lifecycle (8 scenarios): Add template -> Fill all fields -> Edit -> D
   hotelSheet.deleteRow(16);
   book.setActiveSheet(hotelSheet);
   ctx.ev = { source: book, changeType: 'REMOVE_ROW' };
-  vm.runInContext('timesOnStructureChange_(ev)', ctx);
+  vm.runInContext('typeof handleStructureChangeInternal_ === "function" ? handleStructureChangeInternal_(ev) : timesOnStructureChange_(ev)', ctx);
   const det5 = api({ action: 'detail', publicId: hotelId });
   const roomNames5 = Array.from(det5.product.programs[0].prices[0].rows, r => r.room);
   assert.deepEqual(roomNames5, ['Deluxe Ocean'], 'Deleted room row must be removed immediately');
@@ -303,7 +303,7 @@ test('CRUD Lifecycle (8 scenarios): Add template -> Fill all fields -> Edit -> D
   hotelSheet.setName('ĐN_TEST RESORT LUXURY 5*');
   hotelSheet.getRange('B1').setValue('TEST RESORT LUXURY 5*');
   ctx.ev = { source: book, changeType: 'OTHER' };
-  vm.runInContext('timesOnStructureChange_(ev)', ctx);
+  vm.runInContext('typeof handleStructureChangeInternal_ === "function" ? handleStructureChangeInternal_(ev) : timesOnStructureChange_(ev)', ctx);
   const cat6 = api({ action: 'catalog' });
   assert.equal(cat6.items.length, 1, 'Renaming must NOT duplicate hotel');
   assert.match(cat6.items[0].hotelName, /LUXURY/i);
@@ -313,7 +313,7 @@ test('CRUD Lifecycle (8 scenarios): Add template -> Fill all fields -> Edit -> D
   hotelSheet.getRange(apprPos.row, apprPos.col).setValue('Đang sửa');
   hotelSheet.getRange('C15').setValue(9999999);
   ctx.editEv = { source: book, range: hotelSheet.getRange('C15') };
-  vm.runInContext('timesMarkEdit_(editEv)', ctx);
+  vm.runInContext('typeof handleEditInternal_ === "function" ? handleEditInternal_(editEv) : timesMarkEdit_(editEv)', ctx);
   const detDraft = api({ action: 'detail', publicId: hotelId });
   assert.equal(detDraft.product.programs[0].prices[0].rows[0].rates[0].amount, 1850000, 'Draft edit must keep previous approved price');
   hotelSheet.getRange(apprPos.row, apprPos.col).setValue('Đã duyệt');
@@ -321,7 +321,7 @@ test('CRUD Lifecycle (8 scenarios): Add template -> Fill all fields -> Edit -> D
   // SCENARIO 7: Hide tab -> onChange immediately removes from web catalog & detail returns 404!
   hotelSheet.hideSheet();
   ctx.ev = { source: book, changeType: 'OTHER' };
-  vm.runInContext('timesOnStructureChange_(ev)', ctx);
+  vm.runInContext('typeof handleStructureChangeInternal_ === "function" ? handleStructureChangeInternal_(ev) : timesOnStructureChange_(ev)', ctx);
   assert.equal(api({ action: 'catalog' }).items.length, 0, 'Hidden tab must be removed immediately');
   assert.equal(api({ action: 'detail', publicId: hotelId }).status, 404, 'Hidden tab detail must return 404');
 
@@ -329,13 +329,13 @@ test('CRUD Lifecycle (8 scenarios): Add template -> Fill all fields -> Edit -> D
   hotelSheet.showSheet();
   book.setActiveSheet(hotelSheet);
   ctx.ev = { source: book, changeType: 'OTHER' };
-  vm.runInContext('timesOnStructureChange_(ev)', ctx);
+  vm.runInContext('typeof handleStructureChangeInternal_ === "function" ? handleStructureChangeInternal_(ev) : timesOnStructureChange_(ev)', ctx);
   assert.equal(api({ action: 'catalog' }).items.length, 1, 'Unhidden tab must reappear immediately');
 
   // SCENARIO 8: Delete tab -> onChange(REMOVE_GRID) removes cleanly from catalog & detail (404)!
   book.deleteSheet(hotelSheet);
   ctx.ev = { source: book, changeType: 'REMOVE_GRID' };
-  vm.runInContext('timesOnStructureChange_(ev)', ctx);
+  vm.runInContext('typeof handleStructureChangeInternal_ === "function" ? handleStructureChangeInternal_(ev) : timesOnStructureChange_(ev)', ctx);
   assert.equal(api({ action: 'catalog' }).items.length, 0, 'Deleted tab must disappear from catalog immediately');
   assert.equal(api({ action: 'detail', publicId: hotelId }).status, 404, 'Deleted tab detail must return 404');
 });

@@ -9,7 +9,7 @@
  * - Canvas 4-Ratio Image Cropper (< 280KB WebP) + Animated GIF/WebP (<= 1.5MB) bypass upload
  * - 400ms Autosave Journal (tt_ve_autosave_v65), Firestore Quota Guard, Key-Level 3-Way Rebase & 15-Version Cold History
  */
-import { DEFAULT_THEME, normalizeMediaUrl } from '../FirestoreCatalog.js';
+import { DEFAULT_THEME, normalizeMediaUrl, measureDesignFirestoreBodyBytes } from '../FirestoreCatalog.js';
 import { VISUAL_ZONES, BLOCK_TEMPLATES, createDefaultBlock, sanitizeZoneHtml, renderZoneInto } from '../utils/ZoneRenderer.js';
 import {
   MEDIA_BLOCK_TEMPLATES,
@@ -57,6 +57,7 @@ export const LOCAL_DRAFT_KEY = 'tt_visual_editor_draft_v62';
 export const AUTOSAVE_JOURNAL_KEY = 'tt_ve_autosave_v65';
 export const MAX_UNDO_STEPS = 50;
 export const MAX_HISTORY_SNAPSHOTS = 15;
+export const FIRESTORE_DESIGN_BODY_LIMIT_BYTES = 850 * 1024;
 
 export const THEME_PRESETS_6 = Object.freeze([
   { id: 'emerald', name: 'Xanh Lục Bảo (Mặc định)', bannerBg: '#133C31', bannerText: '#F8F7F3', copperAccent: '#C47B5B', ctaBg: '#A65E42' },
@@ -241,6 +242,125 @@ export function restoreFromHistorySnapshot(currentDesign, historyEntry, actorEma
   };
 }
 
+export function findInlineBase64ImagePaths(obj, prefix = '', out = [], { skipHistory = true } = {}) {
+  if (!obj) return out;
+  if (typeof obj === 'string') {
+    if (/^data:image\//i.test(obj.trim())) out.push(prefix || '(root)');
+    return out;
+  }
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i++) {
+      findInlineBase64ImagePaths(obj[i], `${prefix}[${i}]`, out, { skipHistory });
+      if (out.length >= 10) break;
+    }
+    return out;
+  }
+  if (typeof obj === 'object') {
+    for (const k of Object.keys(obj)) {
+      if (skipHistory && k === 'history' && !prefix) continue;
+      const nextPath = prefix ? `${prefix}.${k}` : k;
+      findInlineBase64ImagePaths(obj[k], nextPath, out, { skipHistory });
+      if (out.length >= 10) break;
+    }
+  }
+  return out;
+}
+
+export function enforceDesignFirestoreBodyBudget(payload, {
+  maxBodyBytes = FIRESTORE_DESIGN_BODY_LIMIT_BYTES,
+  updatedAt = ''
+} = {}) {
+  const working = structuredClone(payload || {});
+  const ts = String(updatedAt || working.updatedAt || new Date().toISOString());
+  const originalHistory = Array.isArray(working.history) ? working.history : [];
+  const trimmedHistoryFrom = originalHistory.length;
+  let trimmedHistoryTo = originalHistory.length;
+
+  const initialBodyBytes = measureDesignFirestoreBodyBytes(working, ts);
+  let finalBodyBytes = initialBodyBytes;
+
+  if (finalBodyBytes > maxBodyBytes && originalHistory.length > 0) {
+    if (!Array.isArray(working.historyIndex) || working.historyIndex.length === 0) {
+      working.historyIndex = originalHistory.map((h) => ({
+        rev: h?.rev,
+        publishedAt: h?.publishedAt || '',
+        publishedBy: h?.publishedBy || '',
+        note: h?.note || ''
+      }));
+    }
+    const trimSteps = [];
+    if (originalHistory.length > 2) trimSteps.push(2);
+    if (originalHistory.length > 1) trimSteps.push(1);
+    trimSteps.push(0);
+
+    for (const cap of trimSteps) {
+      working.history = originalHistory.slice(0, cap);
+      trimmedHistoryTo = working.history.length;
+      finalBodyBytes = measureDesignFirestoreBodyBytes(working, ts);
+      if (finalBodyBytes <= maxBodyBytes) break;
+    }
+  }
+
+  const base64Paths = findInlineBase64ImagePaths(working, '', [], { skipHistory: true });
+  const reasons = [];
+  if (base64Paths.length > 0) {
+    reasons.push(`chứa ${base64Paths.length} ảnh Base64 nhúng trực tiếp (${base64Paths.slice(0, 3).join(', ')})`);
+  }
+  if (finalBodyBytes > maxBodyBytes) {
+    reasons.push(`dung lượng HTTP body Firestore đạt ${Math.round(finalBodyBytes / 1024)} KB > giới hạn an toàn ${Math.round(maxBodyBytes / 1024)} KB (trần 1.024 KB) dù đã cắt gọn lịch sử inline`);
+  }
+
+  if (reasons.length > 0) {
+    return {
+      ok: false,
+      blocked: true,
+      payload: working,
+      initialBodyBytes,
+      finalBodyBytes,
+      trimmedHistoryFrom,
+      trimmedHistoryTo,
+      base64Paths,
+      reasons,
+      message: `Chặn xuất bản (giữ nguyên bản cũ trên máy chủ): ${reasons.join('; ')}.`
+    };
+  }
+
+  return {
+    ok: true,
+    blocked: false,
+    payload: working,
+    initialBodyBytes,
+    finalBodyBytes,
+    trimmedHistoryFrom,
+    trimmedHistoryTo,
+    base64Paths: [],
+    reasons: [],
+    message: trimmedHistoryTo < trimmedHistoryFrom
+      ? `Đã tự cắt gọn lịch sử inline (${trimmedHistoryFrom} -> ${trimmedHistoryTo} bản, còn ${Math.round(finalBodyBytes / 1024)} KB <= ${Math.round(maxBodyBytes / 1024)} KB).`
+      : ''
+  };
+}
+
+export function formatPublishErrorMessage(err) {
+  if (!err) return 'Không rõ nguyên nhân (kiểm tra quyền design_media).';
+  const msg = String(err.message || err || '').trim();
+  const httpStatus = Number(err.httpStatus || err.status || 0);
+  const fsStatus = String(err.firestoreStatus || '').trim();
+  const detail = String(err.detail || '').trim();
+  if (err.isTimeout || err.code === 'FIRESTORE_WRITE_TIMEOUT' || err.name === 'AbortError' || err.name === 'TimeoutError') {
+    return msg || 'FIRESTORE_WRITE_TIMEOUT: Quá thời gian chờ ghi Firestore (12s, AbortError).';
+  }
+  const hasHttpInMsg = httpStatus > 0 && msg.includes(String(httpStatus));
+  const hasFsInMsg = !fsStatus || msg.includes(fsStatus);
+  if (msg && hasHttpInMsg && hasFsInMsg) return msg;
+  const tagParts = [];
+  if (httpStatus > 0) tagParts.push(`HTTP ${httpStatus}`);
+  if (fsStatus) tagParts.push(fsStatus);
+  const prefix = tagParts.length ? `[${tagParts.join(' ')}] ` : '';
+  const body = detail && !msg.includes(detail) ? `${msg || 'FIRESTORE_WRITE_ERROR'}: ${detail}` : (msg || 'FIRESTORE_WRITE_ERROR');
+  return `${prefix}${body}`;
+}
+
 /* ===== DOM Helpers ===== */
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -376,14 +496,18 @@ export function openImageCropModal(file, { defaultRatio = 16 / 10, onConfirm } =
   const confirmBtn = btn('Cắt, Nén WebP & Tải lên ngay', async () => {
     confirmBtn.disabled = true;
     confirmBtn.textContent = 'Đang nén WebP & tải lên…';
+    infoLine.style.color = '';
+    infoLine.style.fontWeight = '';
     try {
       const cropRect = computeCurrentCropRect();
       await onConfirm({ cropRect, aspectRatio: activeRatio });
       backdrop.remove();
     } catch (e) {
-      infoLine.textContent = 'Lỗi: ' + (e?.message || 'Không tải được ảnh');
+      infoLine.textContent = 'Lỗi tải ảnh: ' + (e?.message || 'Không tải được ảnh lên máy chủ R2/Drive.');
+      infoLine.style.color = '#B91C1C';
+      infoLine.style.fontWeight = '600';
       confirmBtn.disabled = false;
-      confirmBtn.textContent = 'Cắt, Nén WebP & Tải lên ngay';
+      confirmBtn.textContent = 'Thử tải ảnh lại';
     }
   }, 'action p4primary');
 
@@ -498,7 +622,41 @@ export function mountVisualEditor(ctx = {}) {
   const dock = markChrome(el('div', undefined, 'tt-ve-dock'));
   dock.id = 'tt-ve-dock';
   const statusPill = el('span', 'Đang bật chế độ Sửa trực quan', 'tt-ve-status-pill');
-  const setStatus = (msg) => { statusPill.textContent = String(msg || ''); };
+  statusPill.title = 'Đang bật chế độ Sửa trực quan';
+  const setStatus = (msg, opts = {}) => {
+    const fullText = String(msg || '');
+    statusPill.textContent = fullText;
+    statusPill.title = fullText;
+    statusPill.setAttribute('data-full-status', fullText);
+    const isError = opts?.isError === true || /^(?:Lỗi|Chặn xuất bản|Không thể)/i.test(fullText);
+    statusPill.classList.toggle('is-error', isError);
+    if (isError) {
+      statusPill.setAttribute('role', 'alert');
+      statusPill.style.maxWidth = 'min(92vw, 680px)';
+      statusPill.style.whiteSpace = 'normal';
+      statusPill.style.overflow = 'visible';
+      statusPill.style.textOverflow = 'clip';
+      statusPill.style.borderRadius = '10px';
+      statusPill.style.lineHeight = '1.3';
+      statusPill.style.color = '#FEE2E2';
+      statusPill.style.background = 'rgba(220,38,38,.28)';
+      statusPill.style.borderColor = 'rgba(248,113,113,.75)';
+    } else {
+      statusPill.removeAttribute('role');
+      statusPill.style.maxWidth = '';
+      statusPill.style.whiteSpace = '';
+      statusPill.style.overflow = '';
+      statusPill.style.textOverflow = '';
+      statusPill.style.borderRadius = '';
+      statusPill.style.lineHeight = '';
+      statusPill.style.color = '';
+      statusPill.style.background = '';
+      statusPill.style.borderColor = '';
+    }
+    if (dock.isConnected && typeof syncDockHeightVar === 'function') {
+      syncDockHeightVar();
+    }
+  };
 
   const writeDraftImmediate = () => {
     if (!active) return false;
@@ -650,14 +808,101 @@ export function mountVisualEditor(ctx = {}) {
 
   /* ----- Upload + Crop Helper inside Editor ----- */
   const makeEditorMediaRow = (labelTxt, currentUrl, { preset = 'block', defaultRatio = 16 / 10, onUrl }) => {
-    const wrap = el('div');
+    let lastValidUrl = currentUrl && !/^data:image\//i.test(String(currentUrl).trim()) ? String(currentUrl).trim() : '';
+    let lastFailedAttempt = null;
+    const wrap = el('div', undefined, 'tt-ve-upload-field');
     const l = el('label', labelTxt);
     const inp = el('input');
     inp.type = 'text';
-    inp.value = currentUrl || '';
+    inp.value = lastValidUrl;
     inp.placeholder = 'Dán link ảnh / Google Drive hoặc bấm Tải & Cắt ảnh…';
-    inp.oninput = () => onUrl(normalizeMediaUrl(inp.value) || inp.value.trim());
+
+    const errBox = el('div', undefined, 'tt-ve-upload-error');
+    errBox.setAttribute('data-ve-upload-error', '1');
+    errBox.setAttribute('role', 'alert');
+    errBox.hidden = true;
+    errBox.style.cssText = 'margin-top:.35rem;padding:.45rem .6rem;border-radius:8px;border:1px solid #FCA5A5;background:#FEF2F2;color:#B91C1C;font-size:.78rem;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4rem;';
+    const errMsg = el('span', '', 'tt-ve-upload-error-text');
+    errMsg.style.cssText = 'flex:1 1 180px;font-weight:600;word-break:break-word;';
+    const retryBtn = btn('Thử tải ảnh lại', () => { retryLastUpload(); }, 'action soft tt-ve-upload-retry-btn');
+    retryBtn.setAttribute('data-ve-upload-retry', '1');
+    retryBtn.style.cssText = 'border-color:#DC2626;color:#B91C1C;background:#FFFFFF;font-weight:700;';
+    errBox.append(errMsg, retryBtn);
+
+    const clearErr = () => {
+      errBox.hidden = true;
+      errMsg.textContent = '';
+    };
+    const showErr = (message, failedAttempt = null) => {
+      lastFailedAttempt = failedAttempt;
+      const text = 'Lỗi tải ảnh: ' + String(message || 'Không thể tải ảnh lên kho R2/Drive.');
+      errMsg.textContent = text;
+      retryBtn.hidden = !failedAttempt;
+      errBox.hidden = false;
+      setStatus(text, { isError: true });
+    };
+
+    inp.oninput = () => {
+      const rawVal = inp.value.trim();
+      if (/^data:image\//i.test(rawVal)) {
+        inp.value = lastValidUrl;
+        showErr('Không cho phép nhúng ảnh Base64 trực tiếp vào giao diện. Hãy tải ảnh lên máy chủ R2/Drive hoặc dán link HTTPS.', null);
+        return;
+      }
+      clearErr();
+      const nextUrl = normalizeMediaUrl(rawVal) || rawVal;
+      lastValidUrl = nextUrl;
+      onUrl(nextUrl);
+    };
     l.append(inp);
+
+    const runUpload = async ({ fileObj, cropRect = null, aspectRatio = defaultRatio } = {}) => {
+      clearErr();
+      try {
+        const uploaded = await compressAndUploadMedia(fileObj, {
+          preset,
+          cropRect,
+          aspectRatio,
+          getAdminToken: ctx.getAdminToken,
+          webhookUrl: ctx.webhookUrl || '',
+          firestore: ctx.firestore || null,
+          ...(typeof ctx.fetcher === 'function' ? { fetcher: ctx.fetcher } : {}),
+          allowTinyInlineFallback: false
+        });
+        const finalUrl = String(uploaded?.url || '').trim();
+        if (!finalUrl || /^data:image\//i.test(finalUrl)) {
+          throw new Error('Máy chủ không trả về URL ảnh hợp lệ (từ chối nhúng Base64 vào giao diện).');
+        }
+        lastFailedAttempt = null;
+        lastValidUrl = finalUrl;
+        inp.value = finalUrl;
+        onUrl(finalUrl);
+        setStatus(`Đã tải ảnh WebP (${Math.round((uploaded.byteSize || 0) / 1024)} KB)`);
+      } catch (err) {
+        showErr(err?.message || 'Không thể tải ảnh lên kho lưu trữ R2/Drive.', {
+          file: fileObj,
+          cropRect,
+          aspectRatio
+        });
+        throw err;
+      }
+    };
+
+    const retryLastUpload = async () => {
+      if (!lastFailedAttempt?.file) return;
+      retryBtn.disabled = true;
+      retryBtn.textContent = 'Đang thử lại…';
+      try {
+        await runUpload({
+          fileObj: lastFailedAttempt.file,
+          cropRect: lastFailedAttempt.cropRect || null,
+          aspectRatio: lastFailedAttempt.aspectRatio ?? defaultRatio
+        }).catch(() => {});
+      } finally {
+        retryBtn.disabled = false;
+        retryBtn.textContent = 'Thử tải ảnh lại';
+      }
+    };
 
     const fileIn = el('input');
     fileIn.type = 'file'; fileIn.accept = 'image/*'; fileIn.hidden = true;
@@ -668,26 +913,13 @@ export function mountVisualEditor(ctx = {}) {
       if (!f) return;
       openImageCropModal(f, {
         defaultRatio,
-        onConfirm: async ({ cropRect, aspectRatio }) => {
-          const uploaded = await compressAndUploadMedia(f, {
-            preset,
-            cropRect,
-            aspectRatio,
-            getAdminToken: ctx.getAdminToken,
-            webhookUrl: ctx.webhookUrl || '',
-            firestore: ctx.firestore || null,
-            allowTinyInlineFallback: true
-          });
-          inp.value = uploaded.url;
-          onUrl(uploaded.url);
-          setStatus(`Đã tải ảnh WebP (${Math.round((uploaded.byteSize || 0) / 1024)} KB)`);
-        }
+        onConfirm: ({ cropRect, aspectRatio }) => runUpload({ fileObj: f, cropRect, aspectRatio })
       });
     };
     const row = el('div', undefined, 'p4controls');
     row.style.marginTop = '.35rem';
     row.append(upBtn, fileIn);
-    wrap.append(l, row);
+    wrap.append(l, row, errBox);
     return wrap;
   };
 
@@ -1764,12 +1996,20 @@ export function mountVisualEditor(ctx = {}) {
     });
   };
 
-  /* ----- Atomic Publish: Quota Guard + Key-Level 3-Way Rebase + Cold History Split ----- */
+  /* ----- Atomic Publish: Quota Guard + Key-Level 3-Way Rebase + Cold History Split + Post-History Body Budget ----- */
   const publishNow = async (forceOverwrite = false, preMergedDraft = null) => {
     const candidateDraft = normalizeDesignSchemaV65(preMergedDraft || workingDesign);
-    const budget = checkDesignPayloadBudget(candidateDraft);
+    const activeBase64Paths = findInlineBase64ImagePaths(candidateDraft, '', [], { skipHistory: true });
+    if (activeBase64Paths.length > 0) {
+      setStatus(
+        `Chặn xuất bản (giữ nguyên bản cũ trên máy chủ): phát hiện ${activeBase64Paths.length} ảnh Base64 nhúng trực tiếp (${activeBase64Paths.slice(0, 3).join(', ')}). Vui lòng tải ảnh lên R2/Drive hoặc dùng URL HTTPS.`,
+        { isError: true }
+      );
+      return;
+    }
+    const budget = checkDesignPayloadBudget({ ...candidateDraft, history: [] });
     if (budget.blockedRed) {
-      setStatus(budget.message || 'Lỗi xuất bản: Dung lượng giao diện vượt giới hạn 750 KB.');
+      setStatus(budget.message || 'Lỗi xuất bản: Dung lượng giao diện vượt giới hạn 750 KB.', { isError: true });
       return;
     }
     if (budget.warnYellow && budget.message) {
@@ -1846,6 +2086,16 @@ export function mountVisualEditor(ctx = {}) {
         }
       }
 
+      // Measure real UTF-8 HTTP PATCH body bytes AFTER history merge/offload; trim inline history (2->1->0) if > 850 KB; Zero-Wipe if still unsafe
+      const bodyGuard = enforceDesignFirestoreBodyBudget(built.payload, {
+        maxBodyBytes: FIRESTORE_DESIGN_BODY_LIMIT_BYTES
+      });
+      if (!bodyGuard.ok) {
+        setStatus(bodyGuard.message, { isError: true });
+        return;
+      }
+      built.payload = bodyGuard.payload;
+
       const saved = await ctx.firestore.saveDesign(built.payload, token);
       workingDesign = normalizeDesignSchemaV65(structuredClone(saved));
       initialBaseDesign = structuredClone(workingDesign);
@@ -1854,9 +2104,12 @@ export function mountVisualEditor(ctx = {}) {
       clearSavedDrafts();
       ctx.onPublished?.(structuredClone(saved));
       emitModeChange();
-      setStatus(`Đã xuất bản thành công phiên bản #${saved.designRev} (CTV thấy ngay)`);
+      const trimSuffix = bodyGuard.trimmedHistoryTo < bodyGuard.trimmedHistoryFrom
+        ? ` · đã gọn lịch sử inline còn ${bodyGuard.trimmedHistoryTo} bản (${Math.round(bodyGuard.finalBodyBytes / 1024)} KB)`
+        : '';
+      setStatus(`Đã xuất bản thành công phiên bản #${saved.designRev} (CTV thấy ngay${trimSuffix})`);
     } catch (err) {
-      setStatus('Lỗi xuất bản: ' + (err?.message || 'Kiểm tra quyền design_media'));
+      setStatus('Lỗi xuất bản (bản cũ trên máy chủ vẫn giữ nguyên): ' + formatPublishErrorMessage(err), { isError: true });
     }
   };
 

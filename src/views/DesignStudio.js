@@ -574,15 +574,24 @@ export function renderDesignStudio(container, ctx) {
         const files = [...(multiInput.files || [])].slice(0, 8);
         if (!files.length) return;
         addMultiBtn.disabled = true; addMultiBtn.textContent = 'Đang xử lý ' + files.length + ' ảnh…';
+        const uploadErrs = [];
         for (const f of files) {
           try {
-            const up = await compressAndUploadMedia(f, { ...uploadCtxFor('hotel'), allowTinyInlineFallback: true });
+            const up = await compressAndUploadMedia(f, { ...uploadCtxFor('hotel'), allowTinyInlineFallback: false });
+            if (!up?.url || /^data:/i.test(String(up.url))) {
+              throw new Error('Không cho phép nhúng ảnh Base64 vào dữ liệu hiển thị.');
+            }
             hm.gallery.push(up.url);
             if (!hm.thumbnail) hm.thumbnail = up.url;
-          } catch (_) {}
+          } catch (err) {
+            uploadErrs.push(`${f.name || 'Ảnh'}: ${err?.message || 'Lỗi tải ảnh lên máy chủ'}`);
+          }
         }
         addMultiBtn.disabled = false; addMultiBtn.textContent = 'Tải nhiều ảnh từ máy';
         multiInput.value = '';
+        if (uploadErrs.length) {
+          alert('Một số ảnh chưa tải lên được máy chủ (không nhúng Base64):\n' + uploadErrs.join('\n'));
+        }
         drawEditor();
       };
       const addLinkRow = el('div', undefined, 'p4controls');

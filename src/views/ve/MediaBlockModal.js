@@ -66,9 +66,13 @@ export async function uploadAnimatedMediaFile(file, ctx = {}, onStatus = null) {
     getAdminToken: ctx.getAdminToken,
     webhookUrl: ctx.webhookUrl || '',
     firestore: ctx.firestore || null,
-    allowTinyInlineFallback: true,
+    ...(typeof ctx.fetcher === 'function' ? { fetcher: ctx.fetcher } : {}),
+    allowTinyInlineFallback: false,
     onProgress: onStatus
   });
+  if (!uploaded?.url || /^data:image\//i.test(String(uploaded.url).trim())) {
+    throw new Error('Máy chủ không trả về URL ảnh động hợp lệ (từ chối nhúng Base64 vào giao diện).');
+  }
   onStatus?.(`Đã tải ảnh động (${Math.round((uploaded.byteSize || file.size || 0) / 1024)} KB)`);
   return uploaded;
 }
@@ -356,18 +360,14 @@ export function openMediaBlockModal({
   };
 
   const makeUploadControl = (labelTxt, currentVal, { allowAnim = true, defaultRatio = 16 / 9, preset = 'banner', onUrl }) => {
+    let lastValidUrl = currentVal && !/^data:image\//i.test(String(currentVal).trim()) ? String(currentVal).trim() : '';
+    let lastFailedAttempt = null;
     const box = mk('div', null, 'tt-ve-upload-field');
     const l = mk('label', labelTxt);
     const inp = mk('input');
     inp.type = 'text';
-    inp.value = currentVal || '';
+    inp.value = lastValidUrl;
     inp.placeholder = 'Dán URL ảnh / Google Drive hoặc tải tệp từ máy…';
-    inp.onchange = () => {
-      const u = normalizeMediaUrl(inp.value) || inp.value.trim();
-      inp.value = u;
-      onUrl(u);
-    };
-    l.append(inp);
 
     const staticIn = mk('input');
     staticIn.type = 'file';
@@ -381,30 +381,137 @@ export function openMediaBlockModal({
 
     const statusLine = mk('small', '', 'tt-ve-field-hint');
 
-    staticIn.onchange = () => {
-      const f = staticIn.files?.[0];
-      staticIn.value = '';
-      if (!f) return;
-      const runUpload = async ({ cropRect = null, aspectRatio = defaultRatio } = {}) => {
-        statusLine.textContent = 'Đang nén WebP (< 280 KB) & tải lên…';
-        const uploaded = await compressAndUploadMedia(f, {
+    const errBox = mk('div', null, 'tt-ve-upload-error');
+    errBox.setAttribute('data-ve-upload-error', '1');
+    errBox.setAttribute('role', 'alert');
+    errBox.hidden = true;
+    errBox.style.cssText = 'margin-top:.35rem;padding:.45rem .6rem;border-radius:8px;border:1px solid #FCA5A5;background:#FEF2F2;color:#B91C1C;font-size:.78rem;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4rem;';
+    const errMsg = mk('span', '', 'tt-ve-upload-error-text');
+    errMsg.style.cssText = 'flex:1 1 180px;font-weight:600;word-break:break-word;';
+    const retryBtn = btn('Thử tải ảnh lại', () => { retryLastUpload(); }, 'action soft tt-ve-upload-retry-btn');
+    retryBtn.setAttribute('data-ve-upload-retry', '1');
+    retryBtn.style.cssText = 'border-color:#DC2626;color:#B91C1C;background:#FFFFFF;font-weight:700;';
+    errBox.append(errMsg, retryBtn);
+
+    const clearUploadError = () => {
+      errBox.hidden = true;
+      errMsg.textContent = '';
+    };
+
+    const showUploadError = (message, failedAttempt = null) => {
+      lastFailedAttempt = failedAttempt;
+      const text = 'Lỗi tải ảnh: ' + String(message || 'Không thể tải ảnh lên kho R2/Drive.');
+      errMsg.textContent = text;
+      retryBtn.hidden = !failedAttempt;
+      errBox.hidden = false;
+      statusLine.textContent = '';
+      onStatus?.(text);
+    };
+
+    inp.onchange = () => {
+      const rawVal = inp.value.trim();
+      if (/^data:image\//i.test(rawVal)) {
+        inp.value = lastValidUrl;
+        showUploadError('Không cho phép nhúng ảnh Base64 trực tiếp vào giao diện. Hãy tải ảnh lên máy chủ R2/Drive hoặc dán link HTTPS.', null);
+        return;
+      }
+      clearUploadError();
+      const u = normalizeMediaUrl(rawVal) || rawVal;
+      lastValidUrl = u;
+      inp.value = u;
+      onUrl(u);
+    };
+    l.append(inp);
+
+    const runStaticUpload = async ({ fileObj, cropRect = null, aspectRatio = defaultRatio } = {}) => {
+      clearUploadError();
+      statusLine.textContent = 'Đang nén WebP (< 280 KB) & tải lên…';
+      try {
+        const uploaded = await compressAndUploadMedia(fileObj, {
           preset,
           cropRect,
           aspectRatio,
           getAdminToken: ctx.getAdminToken,
           webhookUrl: ctx.webhookUrl || '',
           firestore: ctx.firestore || null,
-          allowTinyInlineFallback: true
+          ...(typeof ctx.fetcher === 'function' ? { fetcher: ctx.fetcher } : {}),
+          allowTinyInlineFallback: false
         });
-        inp.value = uploaded.url;
+        const finalUrl = String(uploaded?.url || '').trim();
+        if (!finalUrl || /^data:image\//i.test(finalUrl)) {
+          throw new Error('Máy chủ không trả về URL ảnh hợp lệ (từ chối nhúng Base64 vào giao diện).');
+        }
+        lastFailedAttempt = null;
+        lastValidUrl = finalUrl;
+        inp.value = finalUrl;
         statusLine.textContent = `Đã tải WebP (${Math.round((uploaded.byteSize || 0) / 1024)} KB)`;
         onStatus?.(statusLine.textContent);
-        onUrl(uploaded.url);
-      };
+        onUrl(finalUrl);
+      } catch (err) {
+        showUploadError(err?.message || 'Không tải được ảnh lên máy chủ R2/Drive.', {
+          kind: 'static',
+          file: fileObj,
+          cropRect,
+          aspectRatio
+        });
+        throw err;
+      }
+    };
+
+    const runAnimUpload = async (fileObj) => {
+      clearUploadError();
+      try {
+        const up = await uploadAnimatedMediaFile(fileObj, ctx, (m) => {
+          statusLine.textContent = m;
+          onStatus?.(m);
+        });
+        const finalUrl = String(up?.url || '').trim();
+        if (!finalUrl || /^data:image\//i.test(finalUrl)) {
+          throw new Error('Máy chủ không trả về URL ảnh động hợp lệ (từ chối nhúng Base64 vào giao diện).');
+        }
+        lastFailedAttempt = null;
+        lastValidUrl = finalUrl;
+        inp.value = finalUrl;
+        onUrl(finalUrl);
+      } catch (err) {
+        showUploadError(err?.message || 'Không tải được ảnh động lên máy chủ R2/Drive.', {
+          kind: 'anim',
+          file: fileObj
+        });
+      }
+    };
+
+    const retryLastUpload = async () => {
+      if (!lastFailedAttempt?.file) return;
+      retryBtn.disabled = true;
+      retryBtn.textContent = 'Đang thử lại…';
+      try {
+        if (lastFailedAttempt.kind === 'anim') {
+          await runAnimUpload(lastFailedAttempt.file);
+        } else {
+          await runStaticUpload({
+            fileObj: lastFailedAttempt.file,
+            cropRect: lastFailedAttempt.cropRect || null,
+            aspectRatio: lastFailedAttempt.aspectRatio ?? defaultRatio
+          }).catch(() => {});
+        }
+      } finally {
+        retryBtn.disabled = false;
+        retryBtn.textContent = 'Thử tải ảnh lại';
+      }
+    };
+
+    staticIn.onchange = () => {
+      const f = staticIn.files?.[0];
+      staticIn.value = '';
+      if (!f) return;
       if (typeof openCropModal === 'function') {
-        openCropModal(f, { defaultRatio, onConfirm: runUpload });
+        openCropModal(f, {
+          defaultRatio,
+          onConfirm: ({ cropRect = null, aspectRatio = defaultRatio } = {}) => runStaticUpload({ fileObj: f, cropRect, aspectRatio })
+        });
       } else {
-        runUpload().catch((e) => { statusLine.textContent = 'Lỗi: ' + (e?.message || 'Không tải được ảnh'); });
+        runStaticUpload({ fileObj: f, cropRect: null, aspectRatio: defaultRatio }).catch(() => {});
       }
     };
 
@@ -412,16 +519,7 @@ export function openMediaBlockModal({
       const f = animIn.files?.[0];
       animIn.value = '';
       if (!f) return;
-      try {
-        const up = await uploadAnimatedMediaFile(f, ctx, (m) => {
-          statusLine.textContent = m;
-          onStatus?.(m);
-        });
-        inp.value = up.url;
-        onUrl(up.url);
-      } catch (err) {
-        statusLine.textContent = 'Lỗi: ' + (err?.message || 'Không tải được ảnh động');
-      }
+      await runAnimUpload(f);
     };
 
     const row = mk('div', null, 'p4controls');
@@ -430,7 +528,7 @@ export function openMediaBlockModal({
     if (allowAnim) {
       row.append(btn('Tải GIF/WebP động (<= 1.5MB)', () => animIn.click(), 'action soft'), animIn);
     }
-    box.append(l, row, statusLine);
+    box.append(l, row, statusLine, errBox);
     return box;
   };
 

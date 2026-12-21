@@ -13,7 +13,7 @@
 const PRICE_LIKE_RE = /^[\s~<>±+-]*\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnđ|vnd|k))?$/i;
 const DATE_TOKEN_RE = /(?:\d{1,2}\+)*\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g;
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/gu;
-const LEADING_EMOJI_SEP_RE = /^[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]+[ \t]?/gu;
+const LEADING_EMOJI_SEP_RE = /(^|\n)[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]+[ \t]?/gu;
 const INVISIBLE_SPACE_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
 const SERIF_FONT_RE = /(?:times\s*new\s*roman|^times$|georgia|garamond|cambria|palatino|book\s*antiqua|merriweather|playfair|lora|spectral|baskerville|didot|bodoni|serif)/i;
 const MONO_FONT_RE = /(?:courier|consolas|monaco|menlo|inconsolata|fira\s*code|source\s*code|mono)/i;
@@ -28,7 +28,7 @@ export function cleanMultiline(s) {
     .normalize('NFC')
     .replace(INVISIBLE_SPACE_RE, '')
     .replace(/\r\n?/g, '\n')
-    .replace(LEADING_EMOJI_SEP_RE, '')
+    .replace(LEADING_EMOJI_SEP_RE, '$1')
     .replace(EMOJI_RE, '');
   if (!normalized.trim()) return '';
   return normalized.replace(/^\n+|\n+$/g, '');

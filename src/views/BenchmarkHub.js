@@ -28,8 +28,7 @@ import { collectDesignFontTokens, ensureFontsLoaded } from '../utils/FontRegistr
 import {
   filterVoucherCatalogHotels,
   isHotelExpiredOrPausedForCtv,
-  hasNativeVoucherSpecialType,
-  resolveVoucherBadgeLabel
+  hasNativeVoucherSpecialType
 } from '../utils/VoucherCatalogManager.js';
 import {
   COVER_POSITION_PRESETS,
@@ -95,6 +94,93 @@ export function matchMobileVoucherPinIndex(hotel) {
   return -1;
 }
 
+const PUBLIC_FUND_GROUP_META = Object.freeze([
+  { key: 'commit', label: 'Commit', cls: 'tt-mini-green tt-fund-badge tt-fund-badge-commit' },
+  { key: 'voucher', label: 'Voucher', cls: 'tt-mini-gold tt-fund-badge tt-fund-badge-voucher' },
+  { key: 'top_account', label: 'Top Account', cls: 'tt-fund-badge tt-fund-badge-top-account' }
+]);
+
+function extractRawFundTokens(hotel) {
+  if (!hotel || typeof hotel !== 'object') return [];
+  const raw = [];
+  if (Array.isArray(hotel.specialTypes)) raw.push(...hotel.specialTypes);
+  if (Array.isArray(hotel.fundGroups)) raw.push(...hotel.fundGroups);
+  if (typeof hotel.fundGroup === 'string' && hotel.fundGroup.trim()) raw.push(hotel.fundGroup);
+  const flags = hotel.fundFlags && typeof hotel.fundFlags === 'object' ? hotel.fundFlags : null;
+  if (hotel.isCommit === true || flags?.commit === true) raw.push('commit');
+  if (hotel.isVoucher === true || flags?.voucher === true) raw.push('voucher');
+  if (hotel.isTopAccount === true || flags?.top_account === true) raw.push('top_account');
+  if (hotel.isQuyOm === true || flags?.quy_om === true) raw.push('quy_om');
+  return raw
+    .map((x) => String(x || '').trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/**
+ * #5 Multi-badge resolver (Truthful & Backward-Compatible):
+ * - Returns independent public badges ('Commit', 'Voucher', 'Top Account') without duplicating cards.
+ * - Strictly excludes 'quy_om' (Quỹ Ôm does NOT enter Commit/Voucher) and NEVER fabricates labels for
+ *   legacyCommitVoucherPending / legacy 'commit_voucher' / manually included hotels.
+ */
+export function resolveHotelFundBadges(hotel) {
+  const tokenSet = new Set(extractRawFundTokens(hotel));
+  return PUBLIC_FUND_GROUP_META.filter((m) => tokenSet.has(m.key));
+}
+
+export function hasPublicFundGroupMembership(hotel) {
+  if (!hotel || typeof hotel !== 'object') return false;
+  if (resolveHotelFundBadges(hotel).length > 0) return true;
+  if (hotel.legacyCommitVoucherPending === true) return true;
+  const tokens = extractRawFundTokens(hotel);
+  return tokens.includes('commit_voucher');
+}
+
+export function resolveVoucherCatalogHotelsWithFundGroups(hotels = [], voucherCatalog = null, { isStaff = false, nowDate } = {}) {
+  const arr = Array.isArray(hotels) ? hotels : [];
+  if (!arr.length) return [];
+  const cfg = normalizeVoucherCatalogConfig(voucherCatalog);
+  const excludedSet = new Set(cfg.excludedIds);
+  const baseList = filterVoucherCatalogHotels(arr, cfg, { isStaff: Boolean(isStaff), nowDate });
+  const baseIds = new Set(baseList.map((h) => String(h?.id || '').trim()).filter(Boolean));
+  const seenIds = new Set();
+  const out = [];
+  for (const h of arr) {
+    if (!h || typeof h !== 'object') continue;
+    const id = String(h.id || '').trim();
+    if (!id || seenIds.has(id) || excludedSet.has(id)) continue;
+    if (baseIds.has(id)) {
+      seenIds.add(id);
+      out.push(h);
+      continue;
+    }
+    if (!hasPublicFundGroupMembership(h)) continue;
+    if (!isStaff && isHotelExpiredOrPausedForCtv(h, nowDate)) continue;
+    seenIds.add(id);
+    out.push(h);
+  }
+  return out;
+}
+
+export function normalizeStayInfoItems(stayInfo) {
+  const rawList = Array.isArray(stayInfo)
+    ? stayInfo
+    : (typeof stayInfo === 'string' && stayInfo.trim() ? [stayInfo] : []);
+  const out = [];
+  const seen = new Set();
+  for (const entry of rawList) {
+    const parts = String(entry ?? '').normalize('NFC').split(/\r?\n/);
+    for (const part of parts) {
+      const cleaned = stripLeadingBullet(part);
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
 function isEligibleForMobileVoucherPin(hotel, hasSpecialTypesInList, effToday) {
   if (!hotel || typeof hotel !== 'object') return false;
   if (hotel.ctvVisible === false || hotel.active === false || hotel.hidden === true || hotel.expired === true) {
@@ -109,8 +195,7 @@ function isEligibleForMobileVoucherPin(hotel, hasSpecialTypesInList, effToday) {
     return false;
   }
   if (hasSpecialTypesInList) {
-    const types = Array.isArray(hotel.specialTypes) ? hotel.specialTypes : [];
-    if (!types.some((k) => ['commit', 'voucher', 'top_account'].includes(k))) return false;
+    if (!hasPublicFundGroupMembership(hotel)) return false;
   }
   const evalPrice = computeActiveMinRoomPrice(hotel, effToday || undefined);
   if (evalPrice && evalPrice.status === 'EXPIRED') return false;
@@ -332,7 +417,7 @@ const guardPrice = (node) => {
 const shortMoney = (n) => Number.isSafeInteger(n) ? new Intl.NumberFormat('vi-VN').format(n) : '';
 const unitLabel = u => ({ 'VND/room/night': 'VNĐ/phòng/đêm', 'VND/villa/night': 'VNĐ/villa/đêm', 'VND/room/package': 'VNĐ/gói', 'VND/child/night': 'VNĐ/trẻ/đêm', 'VND/package': 'VNĐ/gói', 'VND/person/night': 'VNĐ/khách/đêm', 'VND/person/meal': 'VNĐ/khách/bữa' })[u] || publicText(u) || 'VNĐ/phòng/đêm';
 const lineText = x => publicText(typeof x === 'string' ? x : x?.text);
-const stripLeadingBullet = s => String(s || '').replace(/^\s*(?:[\u2022\u25AA\u25AB\u25CF\u25E6\u25C6\u25C7\u25A0\u25A1\u2713\u2714\u27A4\u27A2\u25B8\u25BA*]+|[-–—]+)\s*/, '').trim();
+const stripLeadingBullet = s => String(s || '').replace(/^(?:\s*(?:[\u2022\u25AA\u25AB\u25CF\u25E6\u25C6\u25C7\u25A0\u25A1\u2713\u2714\u27A4\u27A2\u25B8\u25BA*]+|[-–—]+|\+(?=\s))\s*)+/, '').trim();
 
 function periodLabel(r) {
   const q = r.period || {};
@@ -721,11 +806,29 @@ export function createBenchmarkHub(host, opts) {
     return canManageVoucherCatalog(getEffectiveUser());
   };
   const getVoucherCatalogConfig = () => normalizeVoucherCatalogConfig(state.siteContent?.design?.voucherCatalog);
-  const getAllVoucherCatalogHotels = () => filterVoucherCatalogHotels(
+  const getAllVoucherCatalogHotels = () => resolveVoucherCatalogHotelsWithFundGroups(
     state.hotels,
     getVoucherCatalogConfig(),
     { isStaff: isStaffForVoucher(), nowDate: todayVnIsoHub() }
   );
+  const createFundBadgePill = (badge, isDetail = false) => {
+    const cls = isDetail
+      ? (badge.key === 'voucher' ? 'tt-pill-gold' : badge.key === 'commit' ? 'tt-pill-green' : 'tt-pill-top-account')
+      : badge.cls;
+    const pill = el('span', badge.label, cls);
+    pill.setAttribute('data-tt-fund-badge', badge.key);
+    if (badge.key === 'top_account') {
+      pill.style.backgroundColor = '#1E3A8A';
+      pill.style.color = '#FFFFFF';
+      pill.style.display = 'inline-flex';
+      pill.style.alignItems = 'center';
+      pill.style.borderRadius = '999px';
+      pill.style.fontWeight = '800';
+      pill.style.fontSize = isDetail ? '0.78rem' : '0.66rem';
+      pill.style.padding = isDetail ? '0.2rem 0.65rem' : '0.1rem 0.4rem';
+    }
+    return pill;
+  };
   const getNormalizedTickets = () => normalizeTicketsCatalogV68(state.siteContent.tickets || []);
   const computeNavCounts = () => ({
     hotels: state.hotels.length,
@@ -2246,7 +2349,7 @@ export function createBenchmarkHub(host, opts) {
 
     const isDraftShown = (h) => {
       if (draftExcluded.has(h.id)) return false;
-      return hasNativeVoucherSpecialType(h) || draftIncluded.has(h.id);
+      return hasNativeVoucherSpecialType(h) || hasPublicFundGroupMembership(h) || draftIncluded.has(h.id);
     };
 
     const renderRows = () => {
@@ -2268,12 +2371,12 @@ export function createBenchmarkHub(host, opts) {
       }
 
       for (const h of filtered) {
-        const isNative = hasNativeVoucherSpecialType(h);
+        const isNative = hasNativeVoucherSpecialType(h) || hasPublicFundGroupMembership(h);
         const isInc = draftIncluded.has(h.id);
         const isExc = draftExcluded.has(h.id);
         const isShown = isDraftShown(h);
         const hiddenForCtv = isHotelExpiredOrPausedForCtv(h, todayIso);
-        const realBadge = resolveVoucherBadgeLabel(h);
+        const realBadge = resolveHotelFundBadges(h).map((b) => b.label).join(' · ');
 
         const row = el('div', undefined, 'tt-vc-mgr-row' + (isShown ? ' is-shown' : '') + (isExc ? ' is-excluded' : ''));
         row.setAttribute('data-vc-hotel-id', h.id);
@@ -2283,6 +2386,7 @@ export function createBenchmarkHub(host, opts) {
         info.append(el('strong', h.hotelName || h.id));
         const metaParts = [region || h.area || 'Khu vực khác'];
         if (realBadge) metaParts.push(realBadge);
+        else if (h.legacyCommitVoucherPending === true) metaParts.push('Danh mục cũ — chờ đối chiếu (chưa gắn nhãn)');
         else if (isInc) metaParts.push('Thêm thủ công (không gắn nhãn Commit/Voucher)');
         info.append(el('small', metaParts.join(' · ')));
         if (hiddenForCtv) {
@@ -2411,13 +2515,21 @@ export function createBenchmarkHub(host, opts) {
       row.setAttribute('data-tt-entity-id', String(h.id || ''));
       row.setAttribute('data-tt-slot', 'card');
       const leftBox = el('div', undefined, 'tt-vc-left');
-      // Rule [4.4]: Never fabricate 'Commit / Voucher' label for manually included hotels
-      const typesLabel = resolveVoucherBadgeLabel(h);
+      // Rule [4.4] & #5: Multi-badge truthful rendering — never fabricate labels for legacy/manual items
+      const fundBadges = resolveHotelFundBadges(h);
       const regionLabel = h.province || h.area || '';
       leftBox.append(
         tagSlot(el('strong', h.hotelName), 'card-title'),
-        tagSlot(el('small', [regionLabel, typesLabel].filter(Boolean).join(' · ')), 'card-desc')
+        tagSlot(el('small', regionLabel), 'card-desc')
       );
+      if (fundBadges.length) {
+        const badgeRow = el('div', undefined, 'tt-lc-tags tt-vc-fund-badges');
+        badgeRow.setAttribute('data-tt-fund-badges', '1');
+        for (const fb of fundBadges) {
+          badgeRow.append(createFundBadgePill(fb, false));
+        }
+        leftBox.append(badgeRow);
+      }
       let statusLbl = 'Có bảng giá';
       let statusCls = 'tt-vc-stat ok';
       if (h.pricingStatus === 'CONTACT_SALES') {
@@ -3123,6 +3235,9 @@ export function createBenchmarkHub(host, opts) {
     header.append(titleRow);
 
     const badgeStrip = el('div', undefined, 'tt-hd-badges');
+    for (const fb of resolveHotelFundBadges(hotel)) {
+      badgeStrip.append(createFundBadgePill(fb, true));
+    }
     if (hotelBonuses.length) {
       badgeStrip.append(tagSlot(btn('Có thưởng thêm', () => openIncentiveDetailModal(hotel, hotelBonuses), 'tt-bonus-pill-btn'), 'badge-bonus'));
     }
@@ -4197,8 +4312,9 @@ export function createBenchmarkHub(host, opts) {
     const updDisplay = full.sheetUpdatedDate || (full.updatedAt ? (/^\d{4}-\d{2}-\d{2}/.test(String(full.updatedAt)) ? viDate(String(full.updatedAt).slice(0, 10)) : String(full.updatedAt)) : '');
     if (updDisplay) metaRows.push({ lbl: 'Ngày cập nhật', val: updDisplay });
     if (full.targetAudience) metaRows.push({ lbl: 'Đối tượng áp dụng', val: full.targetAudience });
-    if (!(Array.isArray(full.sheetMirror) && full.sheetMirror.length) && Array.isArray(full.stayInfo) && full.stayInfo.length) {
-      metaRows.push({ lbl: 'Thông tin lưu trú', val: full.stayInfo.join(' · ') });
+    const stayInfoItems = normalizeStayInfoItems(full.stayInfo);
+    if (stayInfoItems.length) {
+      metaRows.push({ lbl: 'Thông tin lưu trú', items: stayInfoItems });
     }
     if (metaRows.length) {
       const metaTbl = el('table', undefined, 'tt-sheet-meta-table');
@@ -4207,16 +4323,34 @@ export function createBenchmarkHub(host, opts) {
         const tr = el('tr');
         const th = el('th', String(mr.lbl ?? '').normalize('NFC')); th.scope = 'row';
         const td = el('td');
-        const safeVal = String(mr.val ?? '').normalize('NFC');
-        if (mr.onClick) {
-          const lb = btn(safeVal, mr.onClick, 'tt-sheet-link-btn');
-          td.append(lb);
-        } else if (mr.href) {
-          const a = el('a', safeVal); a.href = mr.href;
-          if (mr.ext) { a.target = '_blank'; a.rel = 'noopener'; }
-          td.append(a);
+        if (Array.isArray(mr.items) && mr.items.length) {
+          const ul = el('ul', undefined, 'tt-stay-info-list');
+          ul.style.margin = '0';
+          ul.style.paddingLeft = '1.15rem';
+          ul.style.listStyleType = 'disc';
+          ul.style.display = 'flex';
+          ul.style.flexDirection = 'column';
+          ul.style.gap = '0.25rem';
+          for (const item of mr.items) {
+            const li = el('li', String(item ?? '').normalize('NFC'), 'tt-stay-info-item');
+            li.style.whiteSpace = 'pre-line';
+            li.style.overflowWrap = 'break-word';
+            li.style.wordBreak = 'normal';
+            ul.append(li);
+          }
+          td.append(ul);
         } else {
-          td.textContent = safeVal;
+          const safeVal = String(mr.val ?? '').normalize('NFC');
+          if (mr.onClick) {
+            const lb = btn(safeVal, mr.onClick, 'tt-sheet-link-btn');
+            td.append(lb);
+          } else if (mr.href) {
+            const a = el('a', safeVal); a.href = mr.href;
+            if (mr.ext) { a.target = '_blank'; a.rel = 'noopener'; }
+            td.append(a);
+          } else {
+            td.textContent = safeVal;
+          }
         }
         tr.append(th, td);
         mtb.append(tr);
@@ -4514,11 +4648,17 @@ export function createBenchmarkHub(host, opts) {
     }
 
     // Bottom Stay Info block (chỉ hiện ở fallback nếu chưa có sheetMirror và chưa trùng với Thông tin lưu trú ở metadata trên)
-    if (!hasSheetMirror && Array.isArray(full.stayInfo) && full.stayInfo.length && !metaRows.some(m => m.lbl === 'Thông tin lưu trú')) {
+    if (!hasSheetMirror && stayInfoItems.length && !metaRows.some(m => m.lbl === 'Thông tin lưu trú')) {
       const staySec = el('div', undefined, 'tt-sheet-policies');
       staySec.append(el('div', 'THÔNG TIN LƯU TRÚ', 'tt-sheet-sec-bar'));
-      const sul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
-      for (const s of full.stayInfo) sul.append(el('li', stripLeadingBullet(s)));
+      const sul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list tt-stay-info-list');
+      for (const s of stayInfoItems) {
+        const li = el('li', s, 'tt-stay-info-item');
+        li.style.whiteSpace = 'pre-line';
+        li.style.overflowWrap = 'break-word';
+        li.style.wordBreak = 'normal';
+        sul.append(li);
+      }
       staySec.append(sul);
       sheetFrame.append(staySec);
     }
@@ -4739,7 +4879,7 @@ export function createBenchmarkHub(host, opts) {
       const isMobileViewport = isHubMobileViewport();
       const todayIso = todayVnIsoHub();
       const activeVoucherCatalogForMobileHome = (isMobileViewport && !state.mobileShowAllHotels && state.tab === 'hotels' && !qk && !state.province)
-        ? filterVoucherCatalogHotels(state.hotels, getVoucherCatalogConfig(), { isStaff: false, nowDate: todayIso })
+        ? resolveVoucherCatalogHotelsWithFundGroups(state.hotels, getVoucherCatalogConfig(), { isStaff: false, nowDate: todayIso })
         : null;
       const { visible: displayHotels, capped: isMobileCapped, total: totalHotelsCount } = computeVisibleHotels(hotels, {
         isMobile: isMobileViewport,
@@ -4797,6 +4937,10 @@ export function createBenchmarkHub(host, opts) {
         const sub = [h.province, h.stars ? h.stars + '★' : null].filter(Boolean).join(' · ');
         info.append(tagSlot(el('small', sub), 'card-desc'));
         const tags = el('div', undefined, 'tt-lc-tags');
+        const hFundBadges = resolveHotelFundBadges(h);
+        for (const fb of hFundBadges) {
+          tags.append(createFundBadgePill(fb, false));
+        }
         const hBonuses = matchingProductBonuses(state.siteContent.incentives, h.id);
         if (hBonuses.length) tags.append(tagSlot(el('span', 'Có thưởng thêm', 'tt-mini-bonus'), 'badge-bonus'));
         if (opts.ctvStore?.hasUnreadUpdate?.(h.id)) tags.append(tagSlot(el('span', 'Có cập nhật mới', 'tt-mini-green'), 'badge-update'));
