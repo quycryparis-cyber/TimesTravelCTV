@@ -129,6 +129,33 @@ const QUOTE_MODAL_V68_CSS = `
   font-weight: 700;
   cursor: pointer;
 }
+.p4input .tt-qb-multi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.tt-qb-multi-room-name {
+  min-width: 0;
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: break-word;
+}
+.tt-qb-multi-room-price {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-weight: 750;
+  color: #7D2D48;
+  font-variant-numeric: tabular-nums;
+}
+.tt-qb-preview-field {
+  width: 100%;
+  margin: 0;
+  box-sizing: border-box;
+}
+.tt-qb-preview-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
 .tt-qb-actions-v68 {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -184,8 +211,58 @@ const QUOTE_MODAL_V68_CSS = `
   gap: 8px;
 }
 @media (max-width: 767px) {
+  .tt-qb-pink-shell {
+    padding: 10px;
+    gap: 10px;
+  }
+  .tt-qb-pink-shell > * {
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    box-sizing: border-box;
+  }
   .tt-qb-form-v68 {
     grid-template-columns: 1fr;
+  }
+  .p4input .tt-qb-multi-wrap {
+    margin: 0;
+    padding: 10px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .p4input .tt-qb-multi-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+  }
+  .p4input label.tt-qb-multi-chip {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    min-height: 40px;
+    padding: 8px 10px;
+    box-sizing: border-box;
+  }
+  .p4input label.tt-qb-multi-chip input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    flex-shrink: 0;
+  }
+  .p4input label.tt-qb-multi-chip .tt-qb-multi-room-price {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .p4input .tt-ctv-private-price,
+  .p4input .tt-quote-public-summary {
+    margin: 0;
+    padding: 10px;
+    width: 100%;
+    box-sizing: border-box;
   }
   .tt-qb-actions-v68 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1900,7 +1977,7 @@ export function openClientQuoteModal({
 
     if (extraGroups.size > 0) {
       multiRoomWrap.hidden = false;
-      const mHead = el('p', 'Chọn thêm hạng phòng khác (tùy chọn — nhóm theo chương trình):', 'p4note');
+      const mHead = el('p', 'Chọn thêm hạng phòng khác:', 'p4note tt-qb-multi-head');
       multiRoomWrap.append(mHead);
 
       for (const [groupName, items] of extraGroups.entries()) {
@@ -1914,6 +1991,7 @@ export function openClientQuoteModal({
 
         items.forEach(({ ro, idx, res }, itemPos) => {
           const lbl = el('label', undefined, 'tt-qb-multi-chip');
+          lbl.setAttribute('data-tt-extra-room-row', '1');
           if (itemPos >= visibleCount) lbl.hidden = true;
           const cb = el('input');
           cb.type = 'checkbox';
@@ -1923,7 +2001,9 @@ export function openClientQuoteModal({
             else st.selectedIndices.delete(idx);
             recalc(false);
           };
-          lbl.append(cb, el('span', `${cleanRoomNameForQuote(ro.room)} · ${money(res.minNightRate + st.markupPerNight)}/đêm`));
+          const roomNameEl = el('span', cleanRoomNameForQuote(ro.room), 'tt-qb-multi-room-name');
+          const roomPriceEl = el('span', `${money(res.minNightRate + st.markupPerNight)}/đêm`, 'tt-qb-multi-room-price');
+          lbl.append(cb, roomNameEl, roomPriceEl);
           mList.append(lbl);
         });
         grpBox.append(mList);
@@ -2010,15 +2090,17 @@ export function openClientQuoteModal({
   grid.append(lRoom, lDates, paxRow, lAges);
 
   const priceBox = el('div', undefined, 'tt-ctv-private-price');
+  priceBox.setAttribute('data-tt-ctv-private-box', '1');
   const ctvLine = el('p', '', 'tt-ctv-cost-line');
   const markupField = el('div', undefined, 'tt-qb-field-v68');
-  markupField.append(el('span', 'Cộng lãi / đêm phòng (gõ số tùy ý hoặc chọn bậc gợi ý)'));
+  markupField.append(el('span', 'Cộng lãi / đêm phòng'));
   const markupHost = el('div');
   markupField.append(markupHost);
 
   const markupInputCtrl = mountCurrencyMarkupInput(markupHost, {
     value: st.markupPerNight,
     presets: MARKUP_PRESETS_ROOM,
+    showPresets: true,
     allowEmpty: false,
     placeholder: '0đ',
     ariaLabel: 'Cộng lãi mỗi đêm phòng',
@@ -2034,11 +2116,11 @@ export function openClientQuoteModal({
   });
 
   const lClient = el('label', undefined, 'tt-qb-field-v68');
-  lClient.append(el('span', 'Giá bán cho khách của tôi (VNĐ — tổng tiền phòng cả chuyến, bản gửi khách CHỈ hiện giá này)'));
+  lClient.append(el('span', 'Giá bán cho khách (tổng cả chuyến)'));
   const iClientPrice = el('input');
   iClientPrice.type = 'text';
   iClientPrice.inputMode = 'numeric';
-  iClientPrice.placeholder = 'Để trống để tự tính theo giá CTV + lãi cộng thêm';
+  iClientPrice.placeholder = 'Tự tính theo giá CTV + lãi';
   iClientPrice.value = st.customClientTotal ? formatVndNumberDots(parseVndInput(st.customClientTotal)) : '';
   const iClientPriceErr = el('span', '', 'p4note');
   iClientPriceErr.style.color = '#B91C1C';
@@ -2054,9 +2136,12 @@ export function openClientQuoteModal({
   const publicSummaryBox = el('section', undefined, 'tt-quote-public-summary');
   publicSummaryBox.setAttribute('data-tt-quote-public-summary', '1');
 
-  const previewLabel = el('label', 'Nội dung báo giá gửi khách (có thể chỉnh sửa trước khi sao chép)');
+  const previewLabel = el('label', undefined, 'tt-qb-field-v68 tt-qb-preview-field');
+  previewLabel.setAttribute('data-tt-quote-preview-wrap', '1');
+  previewLabel.append(el('span', 'Nội dung báo giá gửi khách'));
   const previewArea = el('textarea');
   previewArea.rows = 11;
+  previewArea.setAttribute('data-tt-quote-preview-area', '1');
   previewLabel.append(previewArea);
 
   const statLine = el('p', '', 'p4note');
@@ -2385,7 +2470,7 @@ export function openClientQuoteModal({
     }
 
     publicSummaryBox.append(
-      el('div', 'Tóm tắt báo giá gửi khách (đã ẩn giá CTV)', 'tt-qp-heading'),
+      el('div', 'Tóm tắt báo giá gửi khách', 'tt-qp-heading'),
       el('p', `${cleanRoomNameForQuote(vm.roomName) || vm.roomName} · ${viDate(vm.fromDate)} – ${viDate(vm.toDate)} (${vm.nights} đêm) · ${formatGuestSummaryLine(vm)}`, 'tt-qp-meta')
     );
     const listWrap = el('div', undefined, 'tt-qp-lines');
@@ -2542,10 +2627,10 @@ export function openClientQuoteModal({
       const profit = Math.max(0, (vm.baseRoomOnlyTotal ?? displayRoomSelling) - ctvTotal);
       if (stayEval.isUniformRate) {
         const tierTag = stayEval.segments[0]?.label ? ` (${stayEval.segments[0].label})` : '';
-        ctvLine.textContent = `Khu vực làm việc của CTV (ẩn khi gửi khách): Giá CTV ${money(stayEval.minNightRate)}/đêm${tierTag} x ${st.rooms} ${unitShort} x ${nights} đêm = ${money(ctvTotal)} · Lãi dự kiến: ${money(profit)}`;
+        ctvLine.textContent = `Nội bộ CTV: Giá CTV ${money(stayEval.minNightRate)}/đêm${tierTag} × ${st.rooms} ${unitShort} × ${nights} đêm = ${money(ctvTotal)} · Lãi: ${money(profit)}`;
       } else {
-        const segDesc = stayEval.segments.map((s) => `${s.nights} đêm x ${money(s.amount)}`).join(' + ');
-        ctvLine.textContent = `Khu vực làm việc của CTV (ẩn khi gửi khách): Giá CTV theo từng đêm (${segDesc}) x ${st.rooms} ${unitShort} = ${money(ctvTotal)} · Lãi dự kiến: ${money(profit)}`;
+        const segDesc = stayEval.segments.map((s) => `${s.nights} đêm × ${money(s.amount)}`).join(' + ');
+        ctvLine.textContent = `Nội bộ CTV: Giá CTV (${segDesc}) × ${st.rooms} ${unitShort} = ${money(ctvTotal)} · Lãi: ${money(profit)}`;
       }
     } else if (stayEval.status === 'CONFLICT') {
       const confTxt = stayEval.conflictDates.slice(0, 4).map(viDate).join(', ');

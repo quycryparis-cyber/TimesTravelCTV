@@ -229,24 +229,38 @@ export function renderCtvCorner(host, {
     const st = store.getState();
     const byId = new Map((hotels || []).map(h => [h.id, h]));
 
+    const dupSubNav = host.previousElementSibling;
+    if (dupSubNav && dupSubNav.classList && dupSubNav.classList.contains('tt-sub-nav')) {
+      dupSubNav.classList.add('tt-hub-mobile-dup');
+    }
+
     const head = el('div', undefined, 'tt-ctv-corner-head');
-    head.append(
-      el('h2', 'Góc làm việc của CTV'),
-      btn('Muốn Times làm gì cho bạn?', () => onOpenSupport?.({ typeId: 'add_price' }), 'action p4primary')
-    );
+    const headingEl = el('h2', 'Góc làm việc của CTV', 'tt-hub-mobile-dup');
+    const supportBtn = btn('Muốn Times làm gì cho bạn?', () => onOpenSupport?.({ typeId: 'add_price' }), 'action p4primary tt-hub-cta-full');
+    supportBtn.setAttribute('data-ctv-hub-support-cta', '1');
+    head.append(headingEl, supportBtn);
     host.append(head);
 
     const tabs = [
-      ['favorites', `Khách sạn yêu thích (${Object.keys(st.favorites).length})`],
-      ['orders', `Đơn hàng của tôi (${(bookings || []).length})`],
-      ['quotes', `Báo giá đã lưu (${st.savedQuotes.length})`],
-      ['requests', `Yêu cầu của tôi (${Math.max(st.supportRequests.length, remoteRequests.length)})`],
-      ['rewards', 'Ví điểm & Hạng CTV'],
-      ['matched', 'Sản phẩm phù hợp']
+      { id: 'orders', label: 'Đơn hàng', count: (bookings || []).length },
+      { id: 'quotes', label: 'Báo giá đã lưu', count: st.savedQuotes.length },
+      { id: 'requests', label: 'Yêu cầu', count: Math.max(st.supportRequests.length, remoteRequests.length) },
+      { id: 'rewards', label: 'Điểm & Hạng', count: null },
+      { id: 'favorites', label: 'KS yêu thích', count: Object.keys(st.favorites).length },
+      { id: 'matched', label: 'Sản phẩm phù hợp', count: null }
     ];
-    const bar = el('div', undefined, 'p4controls tt-ctv-tabs');
-    for (const [id, lbl] of tabs) {
-      bar.append(btn(lbl, () => { activeTab = id; draw(); }, activeTab === id ? 'action p4primary' : 'action soft'));
+    const bar = el('div', undefined, 'p4controls tt-ctv-tabs tt-hub-shortcuts-grid');
+    bar.setAttribute('data-ctv-hub-shortcuts', '1');
+    for (const tab of tabs) {
+      const isActive = activeTab === tab.id;
+      const tabBtn = btn('', () => { activeTab = tab.id; draw(); }, (isActive ? 'action p4primary' : 'action soft') + ' tt-hub-shortcut-btn');
+      tabBtn.setAttribute('data-ctv-hub-tab', tab.id);
+      tabBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      tabBtn.append(el('span', tab.label, 'tt-hub-shortcut-lbl'));
+      if (tab.count !== null && tab.count !== undefined) {
+        tabBtn.append(document.createTextNode(' '), el('span', `(${tab.count})`, 'tt-hub-shortcut-cnt'));
+      }
+      bar.append(tabBtn);
     }
     host.append(bar);
 

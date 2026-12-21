@@ -531,7 +531,7 @@ test('v6.8.4 [#9 & Hygiene] DateRangePicker Clear button, 24/24 firestore.rules 
 
   // Version >= 6.8.4 synced across 4 PWA files
   const ver = JSON.parse(read('version.json')).version;
-  assert.match(ver, /^6\.8\.[4-9]\d*$|^6\.9\.|^7\./, `version.json must be >= 6.8.4 (got ${ver})`);
+  assert.match(ver, /^6\.8\.(?:[4-9]|[1-9]\d+)$|^6\.9\.|^7\./, `version.json must be >= 6.8.4 (got ${ver})`);
   assert.ok(read('assets/pwa.js').includes(`const APP_VERSION='${ver}'`));
   assert.ok(read('src/utils/lazyVendor.js').includes(`VENDOR_VER = '${ver}'`));
   const sw = read('sw.js');

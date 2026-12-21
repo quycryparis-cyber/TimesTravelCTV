@@ -94,6 +94,28 @@ const HOME_BANNER_EDIT_CSS = `
   box-sizing: border-box;
 }
 .tt-banner-editor-acts { display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+.tt-slide-overlay,
+.tt-hero-slide-content,
+.tt-banner-caption {
+  padding-inline: 52px;
+  box-sizing: border-box;
+}
+@media (max-width: 767px) {
+  .tt-slide-overlay,
+  .tt-hero-slide-content,
+  .tt-banner-caption {
+    padding-inline: 44px;
+  }
+}
+.tt-slide-overlay h2,
+.tt-hero-slide-content h2,
+.tt-banner-caption h2,
+.tt-slide-tri-an h2,
+.tt-slide-tri-an .tt-tri-an-heading,
+[data-slide-slug="tri-an-cuoi-nam"] h2,
+[data-slide-slug="tri-an-cuoi-nam"] .tt-tri-an-heading {
+  font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
 .tt-slide-tri-an .tt-tri-an-heading,
 [data-slide-slug="tri-an-cuoi-nam"] .tt-tri-an-heading {
   color: #FFFFFF !important;
@@ -143,8 +165,34 @@ export function classifyHeroSlideHyatt(slideObj) {
 
 const SAFE_COLOR_RE = /^(?:#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([^)]{3,40}\))$/i;
 
+export function normalizeBannerText(raw) {
+  if (raw === undefined || raw === null) return '';
+  const str = String(raw);
+  if (!str) return '';
+  return typeof str.normalize === 'function' ? str.normalize('NFC') : str;
+}
+
+function normalizeElementTextNodesNfc(node) {
+  if (!node) return;
+  if (node.nodeType === 3 && typeof node.nodeValue === 'string') {
+    const nfc = normalizeBannerText(node.nodeValue);
+    if (nfc !== node.nodeValue) node.nodeValue = nfc;
+    return;
+  }
+  if (node.childNodes && node.childNodes.length) {
+    for (const child of node.childNodes) {
+      normalizeElementTextNodesNfc(child);
+    }
+  } else if (typeof node.textContent === 'string' && node.textContent) {
+    const nfc = normalizeBannerText(node.textContent);
+    if (nfc !== node.textContent) node.textContent = nfc;
+  }
+}
+
 export function applyBannerFieldStyle(elNode, styleObj, { allowBg = false } = {}) {
-  if (!elNode || !elNode.style || !styleObj || typeof styleObj !== 'object') return elNode;
+  if (!elNode) return elNode;
+  normalizeElementTextNodesNfc(elNode);
+  if (!elNode.style || !styleObj || typeof styleObj !== 'object') return elNode;
   const color = String(styleObj.color || '').trim();
   if (color && SAFE_COLOR_RE.test(color)) {
     elNode.style.color = color;
@@ -240,6 +288,7 @@ export function pickVerifiedNewHotelForSlot1({
 
 export function ensureHomeBannerEditStyles(doc = globalThis.document) {
   if (!doc || !doc.head || typeof doc.getElementById !== 'function') return;
+  ensureFontsLoaded(['be_vietnam_pro'], doc);
   if (doc.getElementById(HOME_BANNER_EDIT_STYLE_ID)) return;
   const st = doc.createElement('style');
   st.id = HOME_BANNER_EDIT_STYLE_ID;
@@ -283,7 +332,7 @@ export function normalizeHomeBannerOrder(rawOrder = []) {
 
 const makeEl = (doc, tag, text, cls) => {
   const n = doc.createElement(tag);
-  if (text !== undefined && text !== null) n.textContent = String(text);
+  if (text !== undefined && text !== null) n.textContent = normalizeBannerText(text);
   if (cls) n.className = cls;
   return n;
 };
@@ -600,10 +649,10 @@ export function resolveHomeBanners({
         configuredMode: 'manual',
         expiredManual: false,
         expiresAt: cfg.expiresAt || '',
-        badge: cfg.badge || cfg.defaultBadge,
-        title: cfg.title || linkedHotel?.hotelName || cfg.label,
-        subtitle: cfg.subtitle || buildAutoSubtitle(linkedHotel, todayIso),
-        ctaText: cfg.ctaText || 'Xem bảng giá',
+        badge: normalizeBannerText(cfg.badge || cfg.defaultBadge),
+        title: normalizeBannerText(cfg.title || linkedHotel?.hotelName || cfg.label),
+        subtitle: normalizeBannerText(cfg.subtitle || buildAutoSubtitle(linkedHotel, todayIso)),
+        ctaText: normalizeBannerText(cfg.ctaText || 'Xem bảng giá'),
         hotelId: linkedHotel?.id || (cfg.hotelId ? String(cfg.hotelId) : ''),
         autoEntityId: '',
         linkUrl: cfg.linkUrl || '',
@@ -640,10 +689,10 @@ export function resolveHomeBanners({
         configuredMode: cfg.mode,
         expiredManual,
         expiresAt: cfg.expiresAt || '',
-        badge: cfg.defaultBadge,
-        title: h?.hotelName || 'Khách sạn mới cập nhật',
-        subtitle: buildAutoSubtitle(h, todayIso),
-        ctaText: 'Xem bảng giá',
+        badge: normalizeBannerText(cfg.defaultBadge),
+        title: normalizeBannerText(h?.hotelName || 'Khách sạn mới cập nhật'),
+        subtitle: normalizeBannerText(buildAutoSubtitle(h, todayIso)),
+        ctaText: normalizeBannerText('Xem bảng giá'),
         hotelId: h?.id || '',
         autoEntityId: h?.id || '',
         linkUrl: '',
@@ -666,10 +715,10 @@ export function resolveHomeBanners({
         configuredMode: cfg.mode,
         expiredManual,
         expiresAt: cfg.expiresAt || '',
-        badge: cfg.defaultBadge,
-        title: h?.hotelName || 'Quỹ phòng Commit giá tốt',
-        subtitle: buildAutoSubtitle(h, todayIso),
-        ctaText: 'Xem quỹ giá',
+        badge: normalizeBannerText(cfg.defaultBadge),
+        title: normalizeBannerText(h?.hotelName || 'Quỹ phòng Commit giá tốt'),
+        subtitle: normalizeBannerText(buildAutoSubtitle(h, todayIso)),
+        ctaText: normalizeBannerText('Xem quỹ giá'),
         hotelId: h?.id || '',
         autoEntityId: h?.id || '',
         linkUrl: '',
@@ -695,10 +744,10 @@ export function resolveHomeBanners({
         configuredMode: cfg.mode,
         expiredManual,
         expiresAt: cfg.expiresAt || '',
-        badge: cfg.defaultBadge,
-        title: bonus?.title || (h ? `Voucher · ${h.hotelName}` : 'Chương trình Thưởng & Tri ân CTV'),
-        subtitle: bonus?.reward || (h ? buildAutoSubtitle(h, todayIso) : 'Tích lũy mốc đêm nhận thưởng trực tiếp từ Times Travel'),
-        ctaText: bonus || h ? 'Xem ưu đãi' : 'Mở Góc CTV',
+        badge: normalizeBannerText(cfg.defaultBadge),
+        title: normalizeBannerText(bonus?.title || (h ? `Voucher · ${h.hotelName}` : 'Chương trình Thưởng & Tri ân CTV')),
+        subtitle: normalizeBannerText(bonus?.reward || (h ? buildAutoSubtitle(h, todayIso) : 'Tích lũy mốc đêm nhận thưởng trực tiếp từ Times Travel')),
+        ctaText: normalizeBannerText(bonus || h ? 'Xem ưu đãi' : 'Mở Góc CTV'),
         hotelId: h?.id || '',
         autoEntityId: resolveAutoBonusKey(bonus) || h?.id || '',
         linkUrl: '',
@@ -731,10 +780,10 @@ export function resolveHomeBanners({
       configuredMode: cfg.mode,
       expiredManual,
       expiresAt: cfg.expiresAt || '',
-      badge: deal?.badge || cfg.defaultBadge,
-      title: deal?.title || dealHotel?.hotelName || 'Ưu đãi nổi bật trong tuần',
-      subtitle: deal?.summary || buildAutoSubtitle(dealHotel, todayIso),
-      ctaText: 'Xem ưu đãi',
+      badge: normalizeBannerText(deal?.badge || cfg.defaultBadge),
+      title: normalizeBannerText(deal?.title || dealHotel?.hotelName || 'Ưu đãi nổi bật trong tuần'),
+      subtitle: normalizeBannerText(deal?.summary || buildAutoSubtitle(dealHotel, todayIso)),
+      ctaText: normalizeBannerText('Xem ưu đãi'),
       hotelId: dealHotel?.id || '',
       autoEntityId: resolveAutoDealKey(deal) || dealHotel?.id || '',
       linkUrl: '',
@@ -948,7 +997,7 @@ export function renderHomeBannerGrid({
       }
       : { ...siteContent, design: committedDesign };
 
-    ensureFontsLoaded(collectDesignFontTokens(effectiveSiteContent.design), d);
+    ensureFontsLoaded(['be_vietnam_pro', ...collectDesignFontTokens(effectiveSiteContent.design)], d);
     const banners = resolveHomeBanners({
       hotels,
       siteContent: effectiveSiteContent,

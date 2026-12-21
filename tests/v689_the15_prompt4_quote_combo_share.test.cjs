@@ -604,12 +604,13 @@ test('v6.8.9 [TC05] Hygiene: Zero-Emoji, Zero-CDN, 0-KB CTV Isolation, portal_sh
     assert.ok(rulesTxt.includes('match /portal_shared_quotes/{docId}'), 'firestore.rules must lock portal_shared_quotes');
   }
 
-  // 4-file v6.8.9 parity + sw.js pre-cache includes QuoteShareClient.js
-  assert.equal(JSON.parse(read('version.json')).version, '6.8.9');
-  assert.ok(read('assets/pwa.js').includes("const APP_VERSION='6.8.9'"));
-  assert.ok(read('src/utils/lazyVendor.js').includes("VENDOR_VER = '6.8.9'"));
+  // 4-file 6.8.x parity + sw.js pre-cache includes QuoteShareClient.js
+  const ver = JSON.parse(read('version.json')).version;
+  assert.match(ver, /^6\.8\.\d+$/);
+  assert.ok(read('assets/pwa.js').includes(`const APP_VERSION='${ver}'`));
+  assert.ok(read('src/utils/lazyVendor.js').includes(`VENDOR_VER = '${ver}'`));
   const swTxt = read('sw.js');
-  assert.ok(swTxt.includes("VENDOR_CACHE='timestravel-ctv-vendor-v6.8.9'"));
-  assert.ok(swTxt.includes("'v6.8.9','v6.8.9-pro'"));
+  assert.ok(swTxt.includes(`VENDOR_CACHE='timestravel-ctv-vendor-v${ver}'`));
+  assert.ok(swTxt.includes(`'v${ver}','v${ver}-pro'`));
   assert.ok(swTxt.includes("'./src/utils/QuoteShareClient.js'"));
 });

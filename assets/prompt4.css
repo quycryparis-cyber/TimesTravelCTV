@@ -5101,3 +5101,235 @@ html[data-entry="klv"] .tt-gate-tabs-4{
   background:#FFFBEB;
   color:#B45309;
 }
+
+/* =====================================================================
+ * v6.8.10 (Thẻ 15 — Đợt cuối 5/5):
+ *   #10 Góc làm việc của CTV Mobile (3x2 grid, 100% CTA, hide duplicates)
+ *   #12 CurrencyMarkupInput visible 6 quick-select chips (Desktop & Mobile)
+ *   #30 Banner 'Tri ân cuối năm' self-hosted 'Be Vietnam Pro' + Arrow-safe margins
+ * ===================================================================== */
+
+/* #10: Góc làm việc của CTV — Desktop & Mobile */
+.tt-hub-shortcuts-grid .tt-hub-shortcut-btn{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:.28rem;
+  min-height:44px;
+}
+.tt-hub-shortcuts-grid .tt-hub-shortcut-cnt{
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+@media (max-width: 767px){
+  #tt-ctv-hub > .tt-sub-nav,
+  #tt-ctv-hub .tt-hub-mobile-dup,
+  .tt-ctv-corner-head .tt-hub-mobile-dup,
+  .tt-hub-mobile-dup{
+    display:none !important;
+  }
+  #tt-ctv-hub .tt-ctv-corner-head,
+  .tt-ctv-corner-head{
+    display:block;
+    margin-bottom:.65rem;
+  }
+  .tt-ctv-corner-head .tt-hub-cta-full,
+  .tt-hub-cta-full[data-ctv-hub-support-cta="1"]{
+    width:100%;
+    min-height:46px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    text-align:center;
+    box-sizing:border-box;
+  }
+  .tt-hub-shortcuts-grid,
+  .p4controls.tt-ctv-tabs.tt-hub-shortcuts-grid{
+    display:grid;
+    grid-template-columns:repeat(2, minmax(0, 1fr));
+    grid-auto-rows:1fr;
+    gap:.5rem;
+    align-items:stretch;
+    margin:.5rem 0 .85rem;
+  }
+  .tt-hub-shortcuts-grid .tt-hub-shortcut-btn{
+    width:100%;
+    min-width:0;
+    min-height:48px;
+    height:100%;
+    padding:.46rem .45rem;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    flex-wrap:nowrap;
+    gap:.24rem;
+    text-align:center;
+    font-size:.82rem;
+    line-height:1.25;
+    box-sizing:border-box;
+    overflow:hidden;
+  }
+  .tt-hub-shortcuts-grid .tt-hub-shortcut-lbl{
+    min-width:0;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  .tt-hub-shortcuts-grid .tt-hub-shortcut-cnt{
+    flex:0 0 auto;
+    white-space:nowrap;
+    font-variant-numeric:tabular-nums;
+    font-size:.76rem;
+    opacity:.92;
+  }
+}
+
+/* #12: CurrencyMarkupInput visible 6 quick-select preset chips (Desktop & Mobile) */
+.tt-cmi{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  gap:.4rem;
+  width:100%;
+  max-width:100%;
+}
+.tt-cmi-top{
+  position:relative;
+  display:inline-flex;
+  align-items:center;
+  gap:.42rem;
+  width:100%;
+  max-width:260px;
+}
+.tt-cmi-top .tt-cmi-field{
+  flex:1 1 auto;
+  min-width:130px;
+}
+.tt-cmi-field .tt-cmi-input{
+  width:100% !important;
+  min-width:0 !important;
+  max-width:none !important;
+  border-radius:0 !important;
+  padding:.42rem .62rem !important;
+  border:0 !important;
+}
+.tt-cmi-unit{
+  flex:0 0 auto;
+  font-size:.82rem;
+  font-weight:700;
+  color:var(--tt-muted, #556660);
+  white-space:nowrap;
+}
+.tt-cmi-presets{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.35rem;
+  width:100%;
+}
+.tt-cmi-preset-chip{
+  flex:0 0 auto;
+  min-height:34px;
+  padding:.26rem .62rem;
+  border-radius:999px;
+  border:1.25px solid #CBD5D0;
+  background:#FFFFFF;
+  color:#133C31;
+  font:inherit;
+  font-size:.8rem;
+  font-weight:700;
+  font-variant-numeric:tabular-nums;
+  line-height:1.2;
+  white-space:nowrap;
+  cursor:pointer;
+  transition:background .15s ease,color .15s ease,border-color .15s ease,box-shadow .15s ease;
+}
+.tt-cmi-preset-chip:hover{
+  background:#EEF5F2;
+  border-color:#93B7AA;
+}
+.tt-cmi-preset-chip.is-active{
+  background:#133C31;
+  color:#FFFFFF;
+  border-color:#133C31;
+  box-shadow:0 2px 8px rgba(19,60,49,.22);
+}
+.tt-markup-compact .tt-markup-row{
+  display:flex;
+  align-items:center;
+  gap:.38rem .48rem;
+  flex-wrap:wrap;
+}
+.tt-markup-compact .tt-markup-lbl{order:1}
+.tt-markup-compact .tt-markup-unit{order:2}
+.tt-markup-compact .tt-markup-cmi-host{
+  order:3;
+  flex:1 1 100%;
+  display:block;
+  overflow:visible;
+  max-width:100%;
+}
+@media (max-width: 767px){
+  .tt-cmi-top{
+    max-width:100%;
+  }
+  .tt-cmi-presets{
+    display:grid;
+    grid-template-columns:repeat(3, minmax(0, 1fr));
+    gap:.35rem;
+  }
+  .tt-cmi-preset-chip{
+    width:100%;
+    min-width:0;
+    min-height:38px;
+    padding:.3rem .28rem;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    text-align:center;
+    font-size:.78rem;
+  }
+}
+
+/* #30: Banner 'Tri ân cuối năm' — Self-hosted 'Be Vietnam Pro' + Arrow-Safe Margins */
+body.tt-quiet-luxury .tt-slide-overlay h2,
+body.tt-quiet-luxury .tt-hero-slide-content h2,
+body.tt-quiet-luxury .tt-banner-caption h2,
+body.tt-quiet-luxury .tt-slide.tt-slide-tri-an h2,
+body.tt-quiet-luxury .tt-slide-tri-an .tt-tri-an-heading,
+body.tt-quiet-luxury [data-slide-slug="tri-an-cuoi-nam"] h2,
+body.tt-quiet-luxury [data-slide-slug="tri-an-cuoi-nam"] .tt-tri-an-heading,
+.tt-slide-overlay h2,
+.tt-hero-slide-content h2,
+.tt-banner-caption h2,
+.tt-slide-tri-an h2,
+.tt-slide-tri-an .tt-tri-an-heading,
+[data-slide-slug="tri-an-cuoi-nam"] h2,
+[data-slide-slug="tri-an-cuoi-nam"] .tt-tri-an-heading{
+  font-family:'Be Vietnam Pro',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+  font-synthesis-weight:none;
+}
+.tt-slide-overlay,
+.tt-hero-slide-content,
+.tt-banner-caption,
+body.tt-quiet-luxury .tt-slide-tri-an .tt-slide-overlay,
+[data-slide-slug="tri-an-cuoi-nam"] .tt-slide-overlay{
+  padding-inline:52px;
+  box-sizing:border-box;
+}
+@media (max-width: 767px){
+  .tt-slide-overlay,
+  .tt-hero-slide-content,
+  .tt-banner-caption,
+  body.tt-quiet-luxury .tt-slide-tri-an .tt-slide-overlay,
+  [data-slide-slug="tri-an-cuoi-nam"] .tt-slide-overlay{
+    padding-inline:44px;
+  }
+  .tt-slide-arrow{
+    width:32px;
+    height:32px;
+    font-size:1.2rem;
+  }
+  .tt-slide-arrow.prev{left:6px}
+  .tt-slide-arrow.next{right:6px}
+}

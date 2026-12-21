@@ -582,6 +582,136 @@ body:has(#panel-hotel:not([hidden])) {background:white}
  .tt-combo-actions-3>button,.tt-combo-result-card [data-combo-actions-row="1"]>button{min-height:44px;padding:6px 6px;font-size:.79rem;line-height:1.18}
 }
 
+/* v6.8.10 Mục #13: Kết quả Tra kỳ nghỉ — Desktop 4 cột gọn gàng, Mobile tách bạch 4 hàng dọc (0 đè che tổng tiền) */
+section.tt-stay-card-v68 > .tt-stay-card-top{display:grid;grid-template-columns:82px minmax(0,1fr) auto auto;gap:.75rem;align-items:center;max-width:100%;min-width:0;box-sizing:border-box}
+section.tt-stay-card-v68 .tt-stay-card-info{min-width:0;display:flex;flex-direction:column;gap:.16rem}
+section.tt-stay-card-v68 .tt-stay-hotel-name{margin:0;font-size:.98rem;font-weight:780;line-height:1.28;color:#0F172A;overflow-wrap:anywhere}
+section.tt-stay-card-v68 .tt-stay-hotel-meta{margin:0;font-size:.8rem;color:#475569;overflow-wrap:anywhere}
+section.tt-stay-card-v68 .tt-stay-room-pkg{margin:0;font-size:.83rem;font-weight:650;color:#133C31;overflow-wrap:anywhere}
+section.tt-stay-card-v68 .tt-stay-total-row{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:.14rem;min-width:0;overflow:visible}
+section.tt-stay-card-v68 .tt-stay-total-row .tt-stay-nights-badge{margin:0;padding:0;background:transparent;font-size:.78rem;font-weight:700;color:#475569;white-space:nowrap}
+section.tt-stay-card-v68 .tt-stay-total-row .tt-stay-total-amt{font-size:1.12rem;font-weight:840;color:#A95C42;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:visible;text-overflow:clip;line-height:1.18}
+section.tt-stay-card-v68 .tt-stay-card-cta{display:flex;align-items:center;justify-content:flex-end;min-width:0}
+section.tt-stay-card-v68 .tt-stay-card-cta .tt-stay-quote-btn{min-height:44px;white-space:nowrap}
+@media(max-width:768px){
+ section.tt-stay-card-v68 > .tt-stay-card-top{display:grid;grid-template-columns:64px minmax(0,1fr);gap:.55rem .7rem;align-items:start}
+ section.tt-stay-card-v68 .tt-stay-thumb{width:64px;height:60px}
+ section.tt-stay-card-v68 .tt-stay-total-row{grid-column:1 / -1;width:100%;min-width:0;display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.24rem .5rem;padding:.52rem .68rem;border-radius:10px;background:#FFF7F4;border:1px solid #F0D9CE;box-sizing:border-box;overflow:visible}
+ section.tt-stay-card-v68 .tt-stay-total-row .tt-stay-nights-badge{font-size:.86rem;color:#334155;white-space:nowrap;overflow:visible;text-overflow:clip}
+ section.tt-stay-card-v68 .tt-stay-total-row .tt-stay-total-amt{font-size:1.16rem;font-weight:850;color:#A95C42;white-space:nowrap;overflow:visible;text-overflow:clip;max-width:none}
+ section.tt-stay-card-v68 .tt-stay-card-cta{grid-column:1 / -1;width:100%;min-width:0;display:flex}
+ section.tt-stay-card-v68 .tt-stay-card-cta .tt-stay-quote-btn{width:100%;min-height:44px;justify-content:center;box-sizing:border-box}
+ section.tt-stay-card-v68 > details.tt-stay-details-v68{width:100%;box-sizing:border-box}
+ section.tt-stay-card-v68 > details.tt-stay-details-v68 > summary{min-height:40px;display:flex;align-items:center}
+}
+
+/* v6.8.10 Mục #23: Hỏi phòng với Sale — Khung Hotline gọn mặc định 1 hàng ngang + mở rộng theo nút */
+#tt-contact-modal .tt-contact-company{margin:.55rem 0;padding:.52rem .72rem}
+#tt-contact-modal .tt-hotline-compact-bar{display:flex;align-items:center;justify-content:space-between;gap:.5rem .75rem;flex-wrap:nowrap;padding-bottom:0;margin-bottom:0;border-bottom:0}
+#tt-contact-modal .tt-hotline-compact-bar.is-expanded{padding-bottom:.55rem;margin-bottom:.55rem;border-bottom:1px solid var(--tt-border,#e5d5dd)}
+#tt-contact-modal .tt-hotline-compact-info{display:flex;align-items:baseline;flex-wrap:wrap;gap:.16rem .5rem;min-width:0;flex:1 1 auto}
+#tt-contact-modal .tt-hotline-compact-info strong{display:inline;font-size:.92rem;white-space:nowrap}
+#tt-contact-modal .tt-hotline-compact-info small{display:inline;font-size:.9rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+#tt-contact-modal .tt-hotline-compact-acts{display:inline-flex;align-items:center;gap:.4rem;flex:0 0 auto}
+#tt-contact-modal .tt-hotline-compact-acts .action{min-height:36px;padding:.28rem .66rem;font-size:.82rem;white-space:nowrap;text-decoration:none}
+#tt-contact-modal .tt-hotline-extra-panel[hidden]{display:none!important}
+@media(max-width:600px){
+ #tt-contact-modal .tt-hotline-compact-bar{flex-wrap:wrap;gap:.45rem}
+ #tt-contact-modal .tt-hotline-compact-acts{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem}
+ #tt-contact-modal .tt-hotline-compact-acts .action{width:100%;min-height:42px;justify-content:center;text-align:center;box-sizing:border-box}
+}
+
+/* v6.8.10 Mục #29: Tra kỳ nghỉ trên điện thoại — căn thẳng mép trái/phải toàn khối & 1 dòng/hạng phòng */
+#tt-quote-builder-modal .p4input label.tt-qb-multi-chip{display:inline-flex;align-items:center;gap:8px;box-sizing:border-box}
+#tt-quote-builder-modal .tt-qb-multi-room-name{min-width:0;font-weight:650;line-height:1.3;overflow-wrap:break-word}
+#tt-quote-builder-modal .tt-qb-multi-room-price{white-space:nowrap;flex-shrink:0;font-weight:750;color:#7D2D48;font-variant-numeric:tabular-nums}
+@media(max-width:767px){
+ #tt-quote-builder-modal .compare-body{padding:10px 12px 14px}
+ #tt-quote-builder-modal .tt-qb-pink-shell{padding:10px;gap:10px;width:100%;box-sizing:border-box}
+ #tt-quote-builder-modal .tt-qb-pink-shell > *{width:100%;max-width:100%;margin:0;box-sizing:border-box}
+ #tt-quote-builder-modal .p4input .tt-qb-multi-wrap{margin:0;padding:10px;width:100%;box-sizing:border-box}
+ #tt-quote-builder-modal .p4input .tt-qb-multi-head{margin:0 0 6px}
+ #tt-quote-builder-modal .p4input .tt-qb-multi-list{display:flex;flex-direction:column;gap:6px;width:100%;margin-top:0}
+ #tt-quote-builder-modal .p4input label.tt-qb-multi-chip{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;min-width:0;min-height:40px;padding:8px 10px;margin:0;box-sizing:border-box}
+ #tt-quote-builder-modal .p4input label.tt-qb-multi-chip input[type="checkbox"]{width:18px;height:18px;margin:0;flex-shrink:0}
+ #tt-quote-builder-modal .p4input label.tt-qb-multi-chip .tt-qb-multi-room-price{text-align:right;white-space:nowrap}
+ #tt-quote-builder-modal .p4input .tt-ctv-private-price,
+ #tt-quote-builder-modal .p4input .tt-quote-public-summary{margin:0;padding:10px;width:100%;box-sizing:border-box}
+ #tt-quote-builder-modal .p4input .tt-qb-preview-field{margin:0;width:100%;box-sizing:border-box}
+ #tt-quote-builder-modal .p4input .tt-qb-preview-field textarea{width:100%;box-sizing:border-box}
+}
+
+/* v6.8.10 Mục #11 & #12 sync: Trang khách sạn Mobile — 1 hàng thao tác (Hỏi phòng Sales | Thao tác khác | Tim) */
+.prompt4 .tt-markup-pills.tt-markup-cmi-host{display:block;width:100%;max-width:100%;overflow:visible;flex-wrap:wrap}
+.prompt4 .tt-hotel-actions-row,
+.tt-detail-card .tt-hotel-actions-row,
+.tt-detail-card [data-hotel-actions-row="1"]{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.prompt4 .tt-btn-fav-heart,
+.tt-detail-card .tt-hotel-actions-row .tt-btn-fav-heart,
+.tt-detail-card [data-hotel-actions-row="1"] [data-tt-fav-inline="1"],
+.prompt4 .tt-detail-card .tt-btn-fav-heart,
+.prompt4 .tt-detail-card [data-tt-fav-inline="1"]{display:inline-flex!important;align-items:center!important;justify-content:center!important;min-width:44px!important;min-height:44px!important;width:44px!important;height:44px!important;padding:0!important;border-radius:999px;border:1.5px solid #D9C4CE;background:#FFFFFF;color:#9F1239;flex:0 0 44px;cursor:pointer;box-sizing:border-box;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+.tt-detail-card .tt-hotel-actions-row .tt-btn-fav-heart svg,
+.tt-detail-card [data-hotel-actions-row="1"] [data-tt-fav-inline="1"] svg{width:20px;height:20px;display:block;flex-shrink:0}
+.prompt4 .tt-detail-card .tt-btn-fav-heart.is-liked,
+.tt-detail-card .tt-hotel-actions-row .tt-btn-fav-heart.is-liked,
+.tt-detail-card .tt-hotel-actions-row .tt-btn-fav-heart.liked,
+.tt-detail-card .tt-hotel-actions-row .tt-btn-fav-heart[aria-pressed="true"],
+.tt-detail-card [data-hotel-actions-row="1"] [data-tt-fav-inline="1"][aria-pressed="true"]{background:#FFF1F5;border-color:#BE123C;color:#BE123C}
+@media(max-width:768px){
+ .prompt4 .tt-hotel-actions-row,
+ .tt-detail-card .tt-hotel-actions-row,
+ .tt-detail-card [data-hotel-actions-row="1"]{display:flex!important;flex-wrap:nowrap!important;align-items:center!important;gap:6px!important;width:100%;min-width:0;box-sizing:border-box}
+ .tt-detail-card .tt-hotel-actions-row .tt-desktop-quote-btn,
+ .tt-detail-card [data-hotel-actions-row="1"] .tt-desktop-quote-btn{display:none!important}
+ .tt-detail-card .tt-hotel-actions-row .tt-btn-ask-compact,
+ .tt-detail-card [data-hotel-actions-row="1"] .tt-btn-ask-compact{flex:1 1 auto;min-width:0;min-height:44px!important;justify-content:center}
+ .tt-detail-card .tt-hotel-actions-row .tt-more-actions,
+ .tt-detail-card .tt-hotel-actions-row .tt-more-wrap,
+ .tt-detail-card [data-hotel-actions-row="1"] .tt-more-actions,
+ .tt-detail-card [data-hotel-actions-row="1"] .tt-more-wrap{flex:1 1 auto;min-width:0}
+ .tt-detail-card .tt-hotel-actions-row .tt-more-sum,
+ .tt-detail-card [data-hotel-actions-row="1"] .tt-more-sum{width:100%;min-height:44px!important;justify-content:center;box-sizing:border-box}
+ .tt-detail-card .tt-hotel-actions-row .tt-btn-fav-heart,
+ .tt-detail-card [data-hotel-actions-row="1"] [data-tt-fav-inline="1"]{flex:0 0 44px;width:44px!important;min-width:44px!important;min-height:44px!important;height:44px!important;padding:0!important}
+ .tt-hotel-fav-legacy-row,
+ .tt-detail-card .tt-hotel-fav-legacy-row,
+ .tt-detail-card:has(.tt-btn-fav-heart) .tt-hd-title-row .tt-fav-btn:not(.tt-btn-fav-heart),
+ .tt-detail-card:has([data-tt-fav-inline="1"]) .tt-hd-title-row .tt-fav-btn:not([data-tt-fav-inline="1"]){display:none!important}
+}
+
+/* v6.8.10 Mục #18: Vé vui chơi — Desktop bảng 1:1, Mobile 2 cột song song Giá CTV | Giá công bố */
+.tt-ticket-desktop-view{display:block}
+.tt-ticket-mobile-view{display:none}
+.tt-ticket-mobile-group-title{margin:4px 0 2px;font-size:.86rem;font-weight:800;color:#133C31;text-transform:uppercase;letter-spacing:.03em}
+.tt-ticket-mobile-item{width:100%;max-width:100%;min-width:0;padding:10px 11px;border-radius:10px;border:1px solid #DDE7E2;background:#FFFFFF;display:flex;flex-direction:column;gap:5px;box-sizing:border-box;overflow-wrap:break-word;white-space:normal}
+.tt-ticket-mobile-name{margin:0;font-size:.9rem;font-weight:750;color:#0F172A;line-height:1.32;white-space:normal;overflow-wrap:anywhere;word-break:break-word}
+.tt-ticket-mobile-cond{margin:0;font-size:.8rem;color:#475569;line-height:1.35;white-space:normal;overflow-wrap:anywhere;word-break:break-word}
+.tt-ticket-price-pair,
+[data-ticket-price-pair="1"]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%;max-width:100%;min-width:0;box-sizing:border-box;margin-top:4px}
+.tt-ticket-price-pair > *,
+[data-ticket-price-pair="1"] > *,
+.tt-ticket-price-col{min-width:0;padding:7px 9px;border-radius:8px;border:1px solid #DDE7E2;background:#F8FBFA;display:flex;flex-direction:column;gap:2px;box-sizing:border-box}
+.tt-ticket-price-ctv{background:#F3FAF6;border-color:#CBE2D6}
+.tt-ticket-price-retail{background:#FFF8FA;border-color:#F0D6DF}
+.tt-ticket-price-lbl,
+.tt-ticket-price-pair .tt-tk-price-lbl,
+[data-ticket-price-pair="1"] .tt-tk-price-lbl{font-size:.74rem;font-weight:700;color:#52635D;line-height:1.2}
+.tt-ticket-price-val,
+.tt-ticket-price-pair .tt-tk-price-val,
+[data-ticket-price-pair="1"] .tt-tk-price-val{font-size:.92rem;font-weight:800;color:#133C31;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:visible;text-overflow:clip}
+.tt-ticket-price-retail .tt-ticket-price-val{color:#9F1239}
+@media(max-width:768px){
+ .tt-ticket-desktop-view{display:none!important}
+ .tt-ticket-mobile-view{display:grid;gap:10px;width:100%;max-width:100%;min-width:0;box-sizing:border-box}
+ .tt-ticket-price-pair,
+ [data-ticket-price-pair="1"]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+}
+
+/* v6.8.10 Mục #19: Neo cuộn ổn định đầu Bảng giá & Chính sách */
+#tt-hotel-rates-anchor,
+[data-hotel-rates-anchor="1"]{scroll-margin-top:84px}
+
 @media print{
  body.tt-printing-quote>*:not(.tt-quote-print-host){display:none!important}
  body.tt-printing-quote>.tt-quote-print-host{display:block!important;position:static;width:100%}

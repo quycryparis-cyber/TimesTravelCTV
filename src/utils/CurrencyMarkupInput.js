@@ -375,6 +375,8 @@ export function mountCurrencyMarkupInput(hostEl, opts = {}) {
 
   const allowEmpty = opts.allowEmpty === true;
   const presets = normalizePresets(opts.presets || MARKUP_PRESETS_ROOM);
+  const showPresets = opts.showPresets !== false;
+  const unitText = typeof opts.unit === 'string' ? opts.unit.trim() : '';
   const placeholder = String(opts.placeholder ?? (allowEmpty ? '' : '0đ'));
   const ariaLabel = String(opts.ariaLabel || 'Cộng lãi');
   const onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
@@ -386,6 +388,9 @@ export function mountCurrencyMarkupInput(hostEl, opts = {}) {
   const root = doc.createElement('div');
   root.className = 'tt-cmi';
   root.setAttribute('data-tt-cmi', '1');
+
+  const topWrap = doc.createElement('div');
+  topWrap.className = 'tt-cmi-top';
 
   const field = doc.createElement('div');
   field.className = 'tt-cmi-field';
@@ -441,7 +446,43 @@ export function mountCurrencyMarkupInput(hostEl, opts = {}) {
     menu.appendChild(optBtn);
   }
 
-  root.append(field, menu);
+  topWrap.append(field);
+  if (unitText) {
+    const unitEl = doc.createElement('span');
+    unitEl.className = 'tt-cmi-unit';
+    unitEl.setAttribute('data-tt-cmi-unit', '1');
+    unitEl.textContent = unitText;
+    topWrap.append(unitEl);
+  }
+  topWrap.append(menu);
+  root.append(topWrap);
+
+  const presetChipBtns = [];
+  if (showPresets && presets.length) {
+    const presetsBar = doc.createElement('div');
+    presetsBar.className = 'tt-cmi-presets';
+    presetsBar.setAttribute('data-tt-cmi-presets', '1');
+    presetsBar.setAttribute('role', 'group');
+    presetsBar.setAttribute('aria-label', 'Chọn nhanh mức cộng lãi');
+    for (const presetVal of presets) {
+      const chipBtn = doc.createElement('button');
+      chipBtn.type = 'button';
+      chipBtn.className = 'tt-cmi-preset-chip';
+      chipBtn.setAttribute('data-cmi-preset', String(presetVal));
+      chipBtn.setAttribute('data-cmi-chip', String(presetVal));
+      chipBtn.setAttribute('aria-pressed', 'false');
+      chipBtn.textContent = presetVal === 0 ? '0đ' : `+${formatVndDot(presetVal)}`;
+      chipBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        setValue(presetVal, { silent: false });
+        closeMenu();
+      });
+      presetChipBtns.push(chipBtn);
+      presetsBar.appendChild(chipBtn);
+    }
+    root.append(presetsBar);
+  }
+
   hostEl.appendChild(root);
 
   function renderDisplay() {
@@ -454,6 +495,12 @@ export function mountCurrencyMarkupInput(hostEl, opts = {}) {
       const active = currentValue !== null && pVal === currentValue;
       btn.classList.toggle('is-selected', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    for (const chipBtn of presetChipBtns) {
+      const pVal = Number(chipBtn.getAttribute('data-cmi-preset'));
+      const active = currentValue !== null && pVal === currentValue;
+      chipBtn.classList.toggle('is-active', active);
+      chipBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
   }
 

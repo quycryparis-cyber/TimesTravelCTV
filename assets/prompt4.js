@@ -1327,13 +1327,17 @@ export function openContactModal(ctx=null){
  const comp=$('tt-contact-company');
  if(comp){
   comp.replaceChildren();
-  const top=node('div',undefined,'tt-contact-hotline');
-  const left=node('div');
+  const top=node('div',undefined,'tt-contact-hotline tt-hotline-compact-bar');
+  top.setAttribute('data-hotline-compact','1');
+  const left=node('div',undefined,'tt-hotline-compact-info');
   left.append(node('strong','Hotline Times Travel'),node('small',dir.hotline||'0969.024.222'));
-  const callHot=node('a','Gọi hotline','action p4primary');callHot.href='tel:'+String(dir.hotline||'0969024222').replace(/[^\d+]/g,'');
-  top.append(left,callHot);
-  comp.append(top);
-  const meta=node('div',undefined,'tt-contact-meta');
+  const hotActs=node('div',undefined,'tt-hotline-compact-acts');
+  const callHot=node('a','Gọi hotline','action p4primary tt-hotline-call-btn');
+  callHot.href='tel:'+String(dir.hotline||'0969024222').replace(/[^\d+]/g,'');
+  const meta=node('div',undefined,'tt-contact-meta tt-hotline-extra-panel');
+  meta.id='tt-hotline-extra-panel';
+  meta.setAttribute('data-hotline-extra-panel','1');
+  meta.hidden=true;
   if(Array.isArray(dir.offices)&&dir.offices.length){
    for(const ofx of dir.offices)meta.append(node('p','VP '+ofx.city+': '+ofx.address));
   }
@@ -1354,7 +1358,19 @@ export function openContactModal(ctx=null){
    }
    meta.append(qd);
   }
-  comp.append(meta);
+  const moreBtn=button('Xem liên hệ khác',()=>{
+   const nextOpen=meta.hidden;
+   meta.hidden=!nextOpen;
+   top.classList.toggle('is-expanded',nextOpen);
+   moreBtn.textContent=nextOpen?'Thu gọn liên hệ':'Xem liên hệ khác';
+   moreBtn.setAttribute('aria-expanded',String(nextOpen));
+  },'action soft tt-hotline-more-btn');
+  moreBtn.setAttribute('data-hotline-more-toggle','1');
+  moreBtn.setAttribute('aria-expanded','false');
+  moreBtn.setAttribute('aria-controls','tt-hotline-extra-panel');
+  hotActs.append(callHot,moreBtn);
+  top.append(left,hotActs);
+  comp.append(top,meta);
  }
  if($('tt-contact-search'))$('tt-contact-search').value='';
  renderContactList('');
@@ -3423,7 +3439,8 @@ function renderQuotes(view){
    node('p',[hotel.province,hotel.stars?hotel.stars+'★':null].filter(Boolean).join(' · '),'tt-stay-hotel-meta')
   );
 
-  const priceBox=node('div',undefined,'tt-stay-card-price');
+  const priceBox=node('div',undefined,'tt-stay-card-price tt-stay-total-row');
+  priceBox.setAttribute('data-stay-total-row','1');
   if(hasPrice){
    const top=valid[0];
    const topUi=offerUnitInfo(top);
@@ -3431,14 +3448,15 @@ function renderQuotes(view){
    const stayQty=job.rooms>1?`${job.rooms} ${topUi.short} · ${nightsCount} đêm`:`${nightsCount} đêm`;
    infoBox.append(node('p',`${top.room??top.roomName??'Hạng phòng phù hợp'} · ${cleanUi(conditions(top,hotel)?.title??top.programTitle??'')}`.replace(/\s*·\s*$/,''),'tt-stay-room-pkg'));
    priceBox.append(
-    node('strong',formatVndDot(totalAmt),'tt-stay-total-amt'),
-    node('span',`Tổng ${stayQty}`,'tt-stay-nights-badge tt-quote-headline-sub')
+    node('span',`Tổng ${stayQty}: `,'tt-stay-nights-badge tt-quote-headline-sub'),
+    node('strong',formatVndDot(totalAmt),'tt-stay-total-amt')
    );
   }else{
    priceBox.append(node('span','Chưa có giá kỳ này','tt-stay-no-rate-pill'));
   }
 
   const ctaBox=node('div',undefined,'tt-stay-card-cta');
+  ctaBox.setAttribute('data-stay-cta-row','1');
   if(hasPrice){
    const calcBtn=button('Tính báo giá',()=>openStayHotelQuote(hotel,job,{initialTab:'quote'}),'action p4primary tt-stay-quote-btn');
    calcBtn.setAttribute('data-stay-action','quote');
