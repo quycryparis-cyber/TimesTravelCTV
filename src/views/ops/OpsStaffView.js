@@ -1,11 +1,13 @@
 /**
- * Times Travel CTV v6.8.4 — Internal Staff Directory, 4-Bucket HR Import & Pilot-Safe Login Lock View (src/views/ops/OpsStaffView.js)
+ * Times Travel CTV v6.8.21 — Internal Staff Directory, Sheet #3 1-Way Sync Status,
+ * 4-Bucket HR Import, Column F & PII Firewall & Pilot-Safe Login Lock View (src/views/ops/OpsStaffView.js)
  * Export: mountOpsStaffView(container, ctx) (and alias renderOpsStaffView)
  * Features:
- *   - Staff directory (NV001..NV1000, Name, Role, Canonical Branch VPĐN/VPPT/VPHN/ONLINE, 7-char Referral Code, Linked Emails, Lock status)
- *   - Add Pilot Dummy Staff modal & Profile Detail/Edit modal
- *   - Sensitive HR section (CCCD, personal phone, salary, bank account) rendered ONLY when ctx.actor?.canViewStaffSensitive === true
- *   - Batch HR Import UI (paste CSV/TSV -> 4-bucket preview: Giữ mã / Cấp mới / Cập nhật hồ sơ / Cần đối soát -> Commit safe buckets only)
+ *   - Canonical Staff ID /^NV\d{3,}$/ (NV001..NV999..NV1000) as primary immutable identifier (never email-keyed)
+ *   - Source Google Sheet sync status bar: last updated time, valid count, Cần đối soát count + detailed error rows,
+ *     Zero-Wipe preservation banner & "Đồng bộ ngay" button (authorized roles only; hidden/locked in read-only mode)
+ *   - Hard Firewall: ZERO PII (tab THÔNG TIN) and ZERO Column F commission rule displayed or editable on web
+ *   - Batch HR Import UI (paste CSV/TSV -> 4-bucket preview -> Commit safe buckets only)
  *   - Per-profile 'Khóa đăng nhập' / 'Mở khóa' confirmation dialog with Pilot-dummy safety notice
  * Zero Emoji / Dingbat Unicode, Zero external CDN, strictly safe DOM construction.
  */
@@ -48,18 +50,29 @@ const ROLE_LABEL_MAP = Object.freeze(
   })
 );
 
+const COL_F_POLICY_NOTE = 'Quy tắc hoa hồng cột F đang được Kế toán quản lý trên Sheet, chưa mở hiển thị trên web ở đợt này.';
+
 const REASON_LABELS = Object.freeze({
+  MISSING_STAFF_ID: 'Thiếu mã NV (bắt buộc NV + tối thiểu 3 chữ số)',
   MISSING_FULL_NAME: 'Thiếu họ tên',
-  INVALID_STAFF_ID_FORMAT: 'Sai định dạng mã NV (NVxxx)',
-  DUPLICATE_STAFF_ID: 'Trùng mã NV trong danh sách nhập',
+  INVALID_STAFF_ID_FORMAT: 'Sai cấu trúc mã NV (yêu cầu NV + tối thiểu 3 chữ số, không dùng email)',
+  DUPLICATE_STAFF_ID: 'Trùng mã NV trong danh sách nguồn — khóa ghép tự động',
   BLANK_OR_AMBIGUOUS_STATUS: 'Trạng thái làm việc để trống hoặc chưa rõ',
   MULTIPLE_EMAILS_IN_CELL: 'Nhiều hơn 1 email trong cùng một ô',
   MISSING_OR_INVALID_EMAIL: 'Thiếu hoặc sai định dạng email',
   UNVERIFIED_EMAIL: 'Email chưa được xác minh',
-  SHARED_OR_HANDOVER_MAILBOX: 'Hộp thư dùng chung / bàn giao',
-  EMAIL_COLLIDES_WITH_EXISTING_STAFF: 'Email đã gắn với hồ sơ NV khác',
-  EMAIL_COLLIDES_WITH_OTHER_STAFF: 'Email trùng với mã NV khác',
-  DUPLICATE_EMAIL_IN_BATCH: 'Trùng email trong đợt nhập'
+  SHARED_OR_HANDOVER_MAILBOX: 'Hộp thư dùng chung / bàn giao — giữ tách lịch sử đơn/KPI',
+  EMAIL_COLLIDES_WITH_EXISTING_STAFF: 'Email đã gắn với hồ sơ NV khác — giữ tách lịch sử đơn/KPI',
+  EMAIL_COLLIDES_WITH_OTHER_STAFF: 'Email bàn giao / trùng mã NV khác — giữ tách lịch sử đơn/KPI',
+  DUPLICATE_EMAIL_IN_BATCH: 'Trùng email trong đợt đồng bộ'
+});
+
+const ZERO_WIPE_REASON_LABELS = Object.freeze({
+  STAGING_READ_FAILED: 'Không đọc được dữ liệu nguồn Sheet',
+  STAGING_NOT_FOUND: 'Chưa có bản staging từ Google Sheet',
+  STAGING_EMPTY_ZERO_WIPE: 'Nguồn Sheet rỗng bất thường',
+  STAGING_ALL_INVALID_ZERO_WIPE: 'Toàn bộ dòng từ Sheet đều cần đối soát',
+  ABNORMAL_SHRINK_ZERO_WIPE: 'Số lượng hồ sơ hợp lệ sụt giảm bất thường (>50%)'
 });
 
 const SAMPLE_IMPORT_TSV = [
@@ -140,6 +153,16 @@ function ensureScopedStyles(doc) {
 #tt-ops-root .ops-staff-field.is-full { grid-column: 1 / -1; }
 #tt-ops-root .ops-staff-label { font-size: 12px; font-weight: 700; color: var(--ops-ink-soft); }
 #tt-ops-root .ops-staff-sensitive-box { margin-top: 12px; padding: 12px; border-radius: 12px; border: 1px dashed var(--ops-border-strong); background: var(--ops-bg); }
+#tt-ops-root .ops-staff-sync-card { background: var(--ops-card); border: 1px solid var(--ops-border); border-radius: var(--ops-radius); padding: 13px 14px; box-shadow: var(--ops-shadow); display: flex; flex-direction: column; gap: 10px; }
+#tt-ops-root .ops-staff-sync-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+#tt-ops-root .ops-staff-sync-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--ops-ink); }
+#tt-ops-root .ops-staff-sync-note { font-size: 12.5px; color: var(--ops-muted); line-height: 1.45; }
+#tt-ops-root .ops-staff-policy-bar { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border-radius: 10px; background: var(--ops-input); border: 1px solid var(--ops-border); color: var(--ops-muted); font-size: 12.5px; line-height: 1.45; }
+#tt-ops-root .ops-staff-err-box { border: 1px solid var(--ops-red-border); border-radius: 10px; background: var(--ops-red-bg); padding: 10px 12px; color: var(--ops-red-ink); font-size: 12.5px; }
+#tt-ops-root .ops-staff-err-table-wrap { width: 100%; overflow-x: auto; margin-top: 8px; background: var(--ops-card); border-radius: 8px; border: 1px solid var(--ops-red-border); }
+#tt-ops-root .ops-staff-err-table { width: 100%; border-collapse: collapse; font-size: 12.5px; color: var(--ops-ink); min-width: 560px; }
+#tt-ops-root .ops-staff-err-table th { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--ops-border); font-size: 11.5px; color: var(--ops-muted); text-transform: uppercase; }
+#tt-ops-root .ops-staff-err-table td { padding: 7px 8px; border-bottom: 1px solid var(--ops-border); vertical-align: top; }
 #tt-ops-root .ops-staff-modal-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 #tt-ops-root .ops-staff-mobile-cards { display: none; flex-direction: column; gap: 10px; }
 #tt-ops-root .ops-staff-mcard { border: 1px solid var(--ops-border); border-radius: 12px; padding: 12px; background: var(--ops-card); display: flex; flex-direction: column; gap: 8px; }
@@ -246,6 +269,34 @@ function formatReasonsVi(reasons = []) {
   return reasons.map((r) => REASON_LABELS[r] || r).join('; ');
 }
 
+export function formatStaffSyncTimestamp(isoStr) {
+  const s = String(isoStr || '').trim();
+  if (!s) return 'Chưa đồng bộ';
+  const dt = new Date(s);
+  if (Number.isNaN(dt.getTime())) return s;
+  const vn = new Date(dt.getTime() + 7 * 3600_000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = vn.getUTCFullYear();
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const mi = String(vn.getUTCMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${mi}`;
+}
+
+function canActorSyncFromActorObj(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isPersonaReadOnly === true || actor.readOnly === true) return false;
+  if (actor.isSuperAdmin === true) return true;
+  if (actor.permissions?.ops_staff_sync === true || actor.permissions?.ops_staff_manage === true) return true;
+  if (
+    actor.canViewStaff === true
+    && (actor.isManager === true || actor.staffRole === 'founder' || actor.staffRole === 'director' || actor.staffRole === 'agm')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function mountOpsStaffView(container, ctx = {}) {
   const doc = ctx.doc || globalThis.document;
   if (!container || !doc) return () => {};
@@ -253,11 +304,15 @@ export async function mountOpsStaffView(container, ctx = {}) {
 
   const actor = ctx.actor || {};
   const canViewStaff = actor.canViewStaff === true || actor.isSuperAdmin === true;
-  const canViewSensitive = actor.canViewStaffSensitive === true;
+  const isReadOnly = actor.isPersonaReadOnly === true || actor.readOnly === true;
+  let canSyncStaff = canActorSyncFromActorObj(actor);
   const activeDataEnv = String(ctx.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase();
 
   let destroyed = false;
   let staffList = [];
+  let syncStatus = null;
+  let syncingNow = false;
+  let syncBannerMsg = '';
   let loading = false;
   let loadError = '';
   let filterQ = '';
@@ -369,6 +424,51 @@ export async function mountOpsStaffView(container, ctx = {}) {
     activeModalBackdrop = backdrop;
   }
 
+  async function invokeSyncFromStaging() {
+    if (typeof ctx.client?.syncStaffFromStaging === 'function') {
+      return ctx.client.syncStaffFromStaging();
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-staff', {
+        method: 'POST',
+        body: { action: 'sync_from_staging_now' }
+      });
+    }
+    throw new Error('Phiên bản máy khách chưa hỗ trợ thao tác Đồng bộ ngay.');
+  }
+
+  async function handleSyncNowClick() {
+    if (destroyed || syncingNow || !canSyncStaff || isReadOnly) return;
+    syncingNow = true;
+    syncBannerMsg = '';
+    render();
+    try {
+      const res = await invokeSyncFromStaging();
+      if (destroyed) return;
+      if (res?.syncStatus && typeof res.syncStatus === 'object') {
+        syncStatus = res.syncStatus;
+      }
+      if (res?.zeroWipeTriggered) {
+        syncBannerMsg = res?.message || 'Đã giữ nguyên bản tốt gần nhất (Zero-Wipe) do dữ liệu nguồn gặp sự cố.';
+        ctx.onToast?.(syncBannerMsg, 'warning');
+      } else {
+        const validCnt = Number(res?.syncStatus?.validCount ?? res?.counts?.valid ?? 0);
+        const recCnt = Number(res?.skippedNeedsReconcileCount ?? res?.syncStatus?.needsReconcileCount ?? 0);
+        syncBannerMsg = `Đã đồng bộ từ Sheet nguồn: ${validCnt} hồ sơ hợp lệ${recCnt > 0 ? `, ${recCnt} dòng Cần đối soát (đã khóa ghép tự động)` : ''}.`;
+        ctx.onToast?.(syncBannerMsg, 'success');
+      }
+      syncingNow = false;
+      await loadStaff();
+    } catch (err) {
+      if (destroyed) return;
+      syncingNow = false;
+      const msg = err?.message || 'Không thể đồng bộ từ Sheet nguồn — dữ liệu hiện tại vẫn được giữ nguyên.';
+      syncBannerMsg = msg;
+      ctx.onToast?.(msg, 'error');
+      render();
+    }
+  }
+
   async function loadStaff() {
     if (destroyed) return;
     loading = true;
@@ -382,6 +482,12 @@ export async function mountOpsStaffView(container, ctx = {}) {
       });
       if (destroyed) return;
       staffList = Array.isArray(res?.items) ? res.items : [];
+      if (res?.syncStatus && typeof res.syncStatus === 'object') {
+        syncStatus = res.syncStatus;
+      }
+      if (typeof res?.canSyncStaff === 'boolean') {
+        canSyncStaff = res.canSyncStaff && !isReadOnly;
+      }
       loading = false;
       render();
     } catch (err) {
@@ -426,9 +532,9 @@ export async function mountOpsStaffView(container, ctx = {}) {
       if (isEdit) {
         const idRead = doc.createElement('input');
         idRead.className = 'ops-staff-input';
-        idRead.value = `${prof.staffId} (Bất biến — không thay đổi khi sửa hồ sơ)`;
+        idRead.value = `${prof.staffId} (Mã NV chính thức bất biến · không dùng email làm khóa)`;
         idRead.disabled = true;
-        grid.appendChild(makeField('Mã nhân viên', idRead, true));
+        grid.appendChild(makeField('Mã nhân viên chính thức', idRead, true));
       }
 
       const nameIn = doc.createElement('input');
@@ -508,57 +614,20 @@ export async function mountOpsStaffView(container, ctx = {}) {
 
       form.appendChild(grid);
 
-      // Sensitive HR Section — strictly RBAC-gated
-      const sensBox = doc.createElement('div');
-      sensBox.className = 'ops-staff-sensitive-box';
-      const sensTitle = doc.createElement('div');
-      sensTitle.style.fontWeight = '700';
-      sensTitle.style.marginBottom = '8px';
-      sensTitle.textContent = 'Thông tin nhạy cảm (CCCD · SĐT cá nhân · Lương)';
-      sensBox.appendChild(sensTitle);
-
-      let cccdIn = null;
-      let phoneIn = null;
-      let salaryIn = null;
-      let bankIn = null;
-
-      if (canViewSensitive) {
-        const sGrid = doc.createElement('div');
-        sGrid.className = 'ops-staff-form-grid';
-
-        cccdIn = doc.createElement('input');
-        cccdIn.className = 'ops-staff-input';
-        cccdIn.value = prof.cccd || prof.idCardNumber || '';
-        cccdIn.placeholder = 'Số CCCD';
-        sGrid.appendChild(makeField('Số CCCD', cccdIn));
-
-        phoneIn = doc.createElement('input');
-        phoneIn.className = 'ops-staff-input';
-        phoneIn.value = prof.personalPhone || '';
-        phoneIn.placeholder = 'Số điện thoại cá nhân';
-        sGrid.appendChild(makeField('SĐT cá nhân', phoneIn));
-
-        salaryIn = doc.createElement('input');
-        salaryIn.className = 'ops-staff-input';
-        salaryIn.value = prof.salary || '';
-        salaryIn.placeholder = 'Mức lương / thỏa thuận';
-        sGrid.appendChild(makeField('Lương', salaryIn));
-
-        bankIn = doc.createElement('input');
-        bankIn.className = 'ops-staff-input';
-        bankIn.value = prof.bankAccountNumber || '';
-        bankIn.placeholder = 'Số tài khoản nhận lương';
-        sGrid.appendChild(makeField('Số tài khoản ngân hàng', bankIn));
-
-        sensBox.appendChild(sGrid);
-      } else {
-        const notice = doc.createElement('div');
-        notice.style.fontSize = '12.5px';
-        notice.style.color = 'var(--ops-muted)';
-        notice.textContent = 'Thông tin nhạy cảm (CCCD, SĐT cá nhân, lương) đã được ẩn ở tầng API theo phân quyền (yêu cầu quyền ops_staff_sensitive).';
-        sensBox.appendChild(notice);
-      }
-      form.appendChild(sensBox);
+      // Hard Privacy & Column F Firewall notice (ZERO PII inputs, ZERO Column F display)
+      const policyBox = doc.createElement('div');
+      policyBox.className = 'ops-staff-sensitive-box';
+      const policyTitle = doc.createElement('div');
+      policyTitle.style.fontWeight = '700';
+      policyTitle.style.marginBottom = '6px';
+      policyTitle.textContent = 'Bảo mật dữ liệu nhân sự & Quy tắc hoa hồng cột F';
+      const policyNotice = doc.createElement('div');
+      policyNotice.style.fontSize = '12.5px';
+      policyNotice.style.color = 'var(--ops-muted)';
+      policyNotice.style.lineHeight = '1.5';
+      policyNotice.textContent = `${COL_F_POLICY_NOTE} Toàn bộ thông tin cá nhân nhạy cảm (tab THÔNG TIN) bị khóa cứng, không đồng bộ và không hiển thị trên web.`;
+      policyBox.append(policyTitle, policyNotice);
+      form.appendChild(policyBox);
 
       const errBox = doc.createElement('div');
       errBox.className = 'ops-alert ops-alert-red';
@@ -571,18 +640,28 @@ export async function mountOpsStaffView(container, ctx = {}) {
       const cancelBtn = doc.createElement('button');
       cancelBtn.type = 'button';
       cancelBtn.className = 'ops-staff-btn';
-      cancelBtn.textContent = 'Hủy';
+      cancelBtn.textContent = 'Đóng';
       cancelBtn.addEventListener('click', closeModal);
 
-      const saveBtn = doc.createElement('button');
-      saveBtn.type = 'submit';
-      saveBtn.className = 'ops-staff-btn is-primary';
-      saveBtn.textContent = isEdit ? 'Lưu thay đổi' : 'Cấp mã NV mới';
-      foot.append(cancelBtn, saveBtn);
+      foot.appendChild(cancelBtn);
+
+      let saveBtn = null;
+      if (!isReadOnly) {
+        saveBtn = doc.createElement('button');
+        saveBtn.type = 'submit';
+        saveBtn.className = 'ops-staff-btn is-primary';
+        saveBtn.textContent = isEdit ? 'Lưu thay đổi' : 'Cấp mã NV mới';
+        foot.appendChild(saveBtn);
+      } else {
+        for (const el of [nameIn, roleSel, branchSel, statusSel, emailIn, linkedIn, dummyChk]) {
+          if (el) el.disabled = true;
+        }
+      }
       form.appendChild(foot);
 
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
+        if (isReadOnly || !saveBtn) return;
         errBox.hidden = true;
         saveBtn.disabled = true;
         try {
@@ -601,12 +680,6 @@ export async function mountOpsStaffView(container, ctx = {}) {
             linkedEmails: linkedArr,
             ...(dummyChk ? { isPilotDummy: dummyChk.checked } : {})
           };
-          if (canViewSensitive) {
-            payload.cccd = cccdIn.value.trim();
-            payload.personalPhone = phoneIn.value.trim();
-            payload.salary = salaryIn.value.trim();
-            payload.bankAccountNumber = bankIn.value.trim();
-          }
           const res = await ctx.client.upsertStaffProfile(payload);
           const sid = res?.staff?.staffId || prof.staffId || '';
           ctx.onToast?.(isEdit ? `Đã cập nhật hồ sơ ${sid}.` : `Đã cấp mã nhân viên ${sid}.`, 'success');
@@ -804,14 +877,14 @@ export async function mountOpsStaffView(container, ctx = {}) {
             tdB.appendChild(badge);
 
             const tdId = doc.createElement('td');
-            tdId.textContent = row.normalized?.staffId || '(Cấp mới)';
+            tdId.textContent = row.normalized?.staffId || (row.bucket === 'needs_reconcile' ? '(Thiếu mã)' : '(Cấp mới)');
             const tdName = doc.createElement('td');
             tdName.textContent = row.normalized?.fullName || '—';
             const tdEmail = doc.createElement('td');
             tdEmail.textContent = row.normalized?.email || '—';
             const tdNote = doc.createElement('td');
             tdNote.textContent = row.bucket === 'needs_reconcile'
-              ? formatReasonsVi(row.reasons)
+              ? (row.reasonText || formatReasonsVi(row.reasons))
               : (row.changedFields?.length ? `Cập nhật: ${row.changedFields.join(', ')}` : 'An toàn');
             tr.append(tdB, tdId, tdName, tdEmail, tdNote);
             tbody.appendChild(tr);
@@ -883,25 +956,29 @@ export async function mountOpsStaffView(container, ctx = {}) {
     h2.textContent = 'Nhân viên nội bộ';
     const sub = doc.createElement('p');
     sub.className = 'ops-staff-sub';
-    sub.textContent = 'Quản lý mã NV bất biến (NV001..NV1000), nhập danh sách 4 rổ an toàn và khóa đăng nhập thu hồi phiên tức thì.';
+    sub.textContent = 'Định danh xuyên suốt bằng 1 Mã NV duy nhất (NV001..NV999..NV1000, không dùng email làm khóa), đồng bộ 1 chiều từ Google Sheet và khóa đăng nhập thu hồi phiên tức thì.';
     titleWrap.append(h2, sub);
 
     const actions = doc.createElement('div');
     actions.className = 'ops-staff-actions';
 
-    const addBtn = doc.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'ops-staff-btn is-primary';
-    addBtn.setAttribute('data-ops-staff-add', 'true');
-    addBtn.innerHTML = `${svgIcon('plus')}<span>${activeDataEnv === 'pilot' ? 'Thêm NV Pilot Dummy' : 'Thêm nhân viên'}</span>`;
-    addBtn.addEventListener('click', () => openProfileModal(null));
+    if (!isReadOnly) {
+      const addBtn = doc.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'ops-staff-btn is-primary';
+      addBtn.setAttribute('data-ops-staff-add', 'true');
+      addBtn.innerHTML = `${svgIcon('plus')}<span>${activeDataEnv === 'pilot' ? 'Thêm NV Pilot Dummy' : 'Thêm nhân viên'}</span>`;
+      addBtn.addEventListener('click', () => openProfileModal(null));
 
-    const importBtn = doc.createElement('button');
-    importBtn.type = 'button';
-    importBtn.className = 'ops-staff-btn';
-    importBtn.setAttribute('data-ops-staff-import', 'true');
-    importBtn.innerHTML = `${svgIcon('upload')}<span>Nhập hàng loạt (4 rổ)</span>`;
-    importBtn.addEventListener('click', () => openBatchImportModal());
+      const importBtn = doc.createElement('button');
+      importBtn.type = 'button';
+      importBtn.className = 'ops-staff-btn';
+      importBtn.setAttribute('data-ops-staff-import', 'true');
+      importBtn.innerHTML = `${svgIcon('upload')}<span>Nhập hàng loạt (4 rổ)</span>`;
+      importBtn.addEventListener('click', () => openBatchImportModal());
+
+      actions.append(addBtn, importBtn);
+    }
 
     const refreshBtn = doc.createElement('button');
     refreshBtn.type = 'button';
@@ -909,7 +986,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
     refreshBtn.innerHTML = `${svgIcon('refresh')}<span>Tải lại</span>`;
     refreshBtn.addEventListener('click', () => loadStaff());
 
-    actions.append(addBtn, importBtn, refreshBtn);
+    actions.appendChild(refreshBtn);
     head.append(titleWrap, actions);
     root.appendChild(head);
 
@@ -925,14 +1002,149 @@ export async function mountOpsStaffView(container, ctx = {}) {
       root.appendChild(banner);
     }
 
-    // 3. Sensitive RBAC status notice
-    if (!canViewSensitive) {
-      const sensNote = doc.createElement('div');
-      sensNote.className = 'ops-alert ops-alert-blue';
-      sensNote.style.marginBottom = '0';
-      sensNote.textContent = 'Phân quyền đọc thông tin nhạy cảm (CCCD, SĐT cá nhân, lương) đang tắt với tài khoản này — các trường nhạy cảm đã được loại bỏ từ máy chủ.';
-      root.appendChild(sensNote);
+    // 3. Google Sheet Source Sync Status Bar (#1 v6.8.21 — 1-way sync, Zero-Wipe, detailed Cần đối soát errors)
+    const syncCard = doc.createElement('div');
+    syncCard.className = 'ops-staff-sync-card';
+    syncCard.setAttribute('data-ops-staff-sync-bar', 'true');
+
+    const syncTop = doc.createElement('div');
+    syncTop.className = 'ops-staff-sync-top';
+
+    const syncMeta = doc.createElement('div');
+    syncMeta.className = 'ops-staff-sync-meta';
+
+    const syncHeading = doc.createElement('strong');
+    syncHeading.textContent = 'Đồng bộ Sheet nguồn (1 chiều · NHÂN SỰ & PHÂN QUYỀN)';
+
+    const lastSyncText = formatStaffSyncTimestamp(syncStatus?.lastSyncAt || syncStatus?.lastGoodSyncAt || '');
+    const timePill = doc.createElement('span');
+    timePill.className = 'ops-staff-pill is-branch';
+    timePill.setAttribute('data-sync-last-updated', 'true');
+    timePill.textContent = `Cập nhật cuối: ${lastSyncText}`;
+
+    const validCountNum = syncStatus ? Math.max(0, Number(syncStatus.validCount) || 0) : staffList.length;
+    const validPill = doc.createElement('span');
+    validPill.className = 'ops-staff-pill is-active';
+    validPill.setAttribute('data-sync-valid-count', String(validCountNum));
+    validPill.textContent = `Hợp lệ: ${validCountNum}`;
+
+    const reconcileCountNum = syncStatus ? Math.max(0, Number(syncStatus.needsReconcileCount) || 0) : 0;
+    const recPill = doc.createElement('span');
+    recPill.className = `ops-staff-pill ${reconcileCountNum > 0 ? 'is-locked' : 'is-code'}`;
+    recPill.setAttribute('data-sync-reconcile-count', String(reconcileCountNum));
+    recPill.textContent = `Cần đối soát: ${reconcileCountNum}`;
+
+    syncMeta.append(syncHeading, timePill, validPill, recPill);
+
+    const syncActionWrap = doc.createElement('div');
+    syncActionWrap.style.display = 'flex';
+    syncActionWrap.style.alignItems = 'center';
+    syncActionWrap.style.gap = '8px';
+
+    if (canSyncStaff && !isReadOnly) {
+      const syncNowBtn = doc.createElement('button');
+      syncNowBtn.type = 'button';
+      syncNowBtn.className = 'ops-staff-btn is-primary is-sm';
+      syncNowBtn.setAttribute('data-ops-staff-sync-now', 'true');
+      syncNowBtn.disabled = syncingNow;
+      syncNowBtn.innerHTML = `${svgIcon('refresh')}<span>${syncingNow ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}</span>`;
+      syncNowBtn.addEventListener('click', () => handleSyncNowClick());
+      syncActionWrap.appendChild(syncNowBtn);
+    } else {
+      const roBadge = doc.createElement('span');
+      roBadge.className = 'ops-staff-pill is-code';
+      roBadge.setAttribute('data-ops-staff-sync-readonly', 'true');
+      roBadge.textContent = 'Chỉ đọc — khóa Đồng bộ ngay';
+      syncActionWrap.appendChild(roBadge);
     }
+
+    syncTop.append(syncMeta, syncActionWrap);
+    syncCard.appendChild(syncTop);
+
+    const syncSubNote = doc.createElement('div');
+    syncSubNote.className = 'ops-staff-sync-note';
+    syncSubNote.textContent = 'Chuẩn Mã NV bắt buộc /^NV\\d{3,}$/ (NV001..NV999..NV1000), không lấy email làm mã khóa, không ghi ngược lên Sheet. Lỗi nguồn tự giữ bản tốt gần nhất (Zero-Wipe).';
+    syncCard.appendChild(syncSubNote);
+
+    if (syncBannerMsg) {
+      const bannerAlert = doc.createElement('div');
+      bannerAlert.className = syncStatus?.zeroWipeTriggered ? 'ops-staff-banner' : 'ops-alert ops-alert-blue';
+      bannerAlert.style.marginBottom = '0';
+      bannerAlert.textContent = syncBannerMsg;
+      syncCard.appendChild(bannerAlert);
+    }
+
+    if (syncStatus?.zeroWipeTriggered) {
+      const zwBox = doc.createElement('div');
+      zwBox.className = 'ops-staff-banner';
+      zwBox.setAttribute('data-ops-staff-zero-wipe', 'true');
+      const zwReasonLbl = ZERO_WIPE_REASON_LABELS[syncStatus.zeroWipeReason] || syncStatus.zeroWipeReason || 'Lỗi dữ liệu nguồn';
+      const zwGoodAt = syncStatus.lastGoodSyncAt ? ` (bản tốt gần nhất lúc ${formatStaffSyncTimestamp(syncStatus.lastGoodSyncAt)})` : '';
+      zwBox.textContent = `Bảo vệ Zero-Wipe đã kích hoạt: ${zwReasonLbl}${zwGoodAt}. Hệ thống giữ nguyên hồ sơ hiện có, không xóa, không tự khóa tài khoản và không thay đổi lịch sử.`;
+      syncCard.appendChild(zwBox);
+    }
+
+    const syncErrorRows = Array.isArray(syncStatus?.errorRows) ? syncStatus.errorRows : [];
+    if (syncErrorRows.length > 0) {
+      const errPanel = doc.createElement('div');
+      errPanel.className = 'ops-staff-err-box';
+      errPanel.setAttribute('data-ops-staff-sync-errors', 'true');
+
+      const errTitle = doc.createElement('div');
+      errTitle.style.fontWeight = '700';
+      errTitle.textContent = `Danh sách ${syncErrorRows.length} dòng Cần đối soát (đã khóa ghép tự động, giữ tách lịch sử đơn/KPI từng hồ sơ):`;
+      errPanel.appendChild(errTitle);
+
+      const errWrap = doc.createElement('div');
+      errWrap.className = 'ops-staff-err-table-wrap';
+      const errTbl = doc.createElement('table');
+      errTbl.className = 'ops-staff-err-table';
+      errTbl.innerHTML = '<thead><tr><th>Dòng</th><th>Mã NV</th><th>Họ tên / Email</th><th>Mã lỗi</th><th>Chi tiết đối soát</th></tr></thead>';
+      const errBody = doc.createElement('tbody');
+      for (const er of syncErrorRows) {
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-sync-error-row', String(er.rowNumber || ''));
+
+        const tdRow = doc.createElement('td');
+        tdRow.textContent = er.rowNumber ? `#${er.rowNumber}` : '—';
+
+        const tdId = doc.createElement('td');
+        tdId.textContent = er.staffId || '(Thiếu mã)';
+
+        const tdWho = doc.createElement('td');
+        tdWho.style.wordBreak = 'break-word';
+        tdWho.textContent = [er.fullName, er.email].filter(Boolean).join(' · ') || '—';
+
+        const tdCode = doc.createElement('td');
+        const cPill = doc.createElement('span');
+        cPill.className = 'ops-staff-pill is-locked';
+        cPill.textContent = er.reasonCode || (Array.isArray(er.reasons) ? er.reasons[0] : '') || 'NEEDS_RECONCILE';
+        tdCode.appendChild(cPill);
+
+        const tdDesc = doc.createElement('td');
+        tdDesc.textContent = er.reasonText || formatReasonsVi(er.reasons || []);
+
+        tr.append(tdRow, tdId, tdWho, tdCode, tdDesc);
+        errBody.appendChild(tr);
+      }
+      errTbl.appendChild(errBody);
+      errWrap.appendChild(errTbl);
+      errPanel.appendChild(errWrap);
+      syncCard.appendChild(errPanel);
+    }
+
+    root.appendChild(syncCard);
+
+    // 4. Column F & PII Firewall notice (strictly NO PII & NO Col F displayed anywhere)
+    const policyBar = doc.createElement('div');
+    policyBar.className = 'ops-staff-policy-bar';
+    policyBar.setAttribute('data-ops-staff-colf-note', 'true');
+    const pIcon = doc.createElement('span');
+    pIcon.innerHTML = svgIcon('shield');
+    const pTxt = doc.createElement('div');
+    pTxt.textContent = `${COL_F_POLICY_NOTE} Dữ liệu cá nhân nhạy cảm (tab THÔNG TIN) được khóa cứng, không đồng bộ và không hiển thị trên web.`;
+    policyBar.append(pIcon, pTxt);
+    root.appendChild(policyBar);
 
     // 4. Filter bar
     const filterCard = doc.createElement('div');
@@ -1136,14 +1348,16 @@ export async function mountOpsStaffView(container, ctx = {}) {
       detailBtn.textContent = 'Chi tiết';
       detailBtn.addEventListener('click', () => openProfileModal(prof));
 
-      const lockBtn = doc.createElement('button');
-      lockBtn.type = 'button';
-      lockBtn.className = `ops-staff-btn is-sm ${prof.loginLocked ? 'is-success' : 'is-danger'}`;
-      lockBtn.setAttribute('data-staff-lock-btn', prof.staffId);
-      lockBtn.innerHTML = `${svgIcon(prof.loginLocked ? 'unlock' : 'lock')}<span>${prof.loginLocked ? 'Mở khóa' : 'Khóa đăng nhập'}</span>`;
-      lockBtn.addEventListener('click', () => openLockDialog(prof));
-
-      actWrap.append(detailBtn, lockBtn);
+      actWrap.appendChild(detailBtn);
+      if (!isReadOnly) {
+        const lockBtn = doc.createElement('button');
+        lockBtn.type = 'button';
+        lockBtn.className = `ops-staff-btn is-sm ${prof.loginLocked ? 'is-success' : 'is-danger'}`;
+        lockBtn.setAttribute('data-staff-lock-btn', prof.staffId);
+        lockBtn.innerHTML = `${svgIcon(prof.loginLocked ? 'unlock' : 'lock')}<span>${prof.loginLocked ? 'Mở khóa' : 'Khóa đăng nhập'}</span>`;
+        lockBtn.addEventListener('click', () => openLockDialog(prof));
+        actWrap.appendChild(lockBtn);
+      }
       tdAct.appendChild(actWrap);
 
       tr.append(tdId, tdName, tdBr, tdRef, tdMail, tdLock, tdAct);
@@ -1191,12 +1405,15 @@ export async function mountOpsStaffView(container, ctx = {}) {
       mDetailBtn.className = 'ops-staff-btn is-sm';
       mDetailBtn.textContent = 'Chi tiết';
       mDetailBtn.addEventListener('click', () => openProfileModal(prof));
-      const mLockBtn = doc.createElement('button');
-      mLockBtn.type = 'button';
-      mLockBtn.className = `ops-staff-btn is-sm ${prof.loginLocked ? 'is-success' : 'is-danger'}`;
-      mLockBtn.innerHTML = `${svgIcon(prof.loginLocked ? 'unlock' : 'lock')}<span>${prof.loginLocked ? 'Mở khóa' : 'Khóa đăng nhập'}</span>`;
-      mLockBtn.addEventListener('click', () => openLockDialog(prof));
-      mActs.append(mDetailBtn, mLockBtn);
+      mActs.appendChild(mDetailBtn);
+      if (!isReadOnly) {
+        const mLockBtn = doc.createElement('button');
+        mLockBtn.type = 'button';
+        mLockBtn.className = `ops-staff-btn is-sm ${prof.loginLocked ? 'is-success' : 'is-danger'}`;
+        mLockBtn.innerHTML = `${svgIcon(prof.loginLocked ? 'unlock' : 'lock')}<span>${prof.loginLocked ? 'Mở khóa' : 'Khóa đăng nhập'}</span>`;
+        mLockBtn.addEventListener('click', () => openLockDialog(prof));
+        mActs.appendChild(mLockBtn);
+      }
 
       mcard.append(mHead, mName, mMeta, mActs);
       mobileCards.appendChild(mcard);

@@ -26,13 +26,21 @@ import {
 import {
   COMMIT_2027_SHEET_ID,
   OPS_COLLECTIONS,
+  OPS_NIGHT_DATE_BASIS,
+  OPS_NIGHT_PERIOD_MODES,
+  SUPPLIER_FUND_GROUP_KEYS,
+  SUPPLIER_PUBLIC_COMMIT_VOUCHER_GROUPS,
   buildCommitDeductIdempotencyKey,
   OPS_SERVICE_TYPES,
   SUPPLIER_TYPE_PREFIXES,
   buildCommit2027ViewModel,
+  isLegacyOrCanonicalSupplierCode,
+  matchesSupplierFundGroupFilter,
   normalizeCatalogMatchName,
   normalizeCommit2027Category,
   normalizeCommit2027Unit,
+  normalizeFundGroupTokenV6820,
+  normalizeSupplierFundGroupsV6820,
   parseNullableCommitNumber,
   prefixForSupplierType,
   formatSupplierCodeByType,
@@ -51,9 +59,11 @@ import {
   fsGetDoc,
   fsBatchGetDocs,
   fsDrainCollection,
+  fsRunQuery,
   listCollectionBounded,
   fsDocName,
   allocatePaddedCounterInTx,
+  checkAndClaimIdempotencyInTx,
   loadOpsSystemConfig,
   runFirestoreTransaction,
   appendOpsAuditInTx
@@ -74,10 +84,11 @@ const COMMIT_2027_SHEET_RANGES = Object.freeze([
 const SEED_CHUNK_SIZE = 180; // <= 180 * 2 + 6 + 2 = 368 writes/tx (< 500 cap)
 const IMPORT_CHUNK_SIZE = 180; // <= 180 + 1 = 181 writes/tx (< 500 cap)
 const VALID_COMMIT_UNITS = new Set(['room', 'villa', 'voucher']);
-const VALID_FUND_GROUPS = Object.freeze(['commit_voucher', 'quy_om']);
+const VALID_FUND_FILTER_TOKENS = Object.freeze([...SUPPLIER_FUND_GROUP_KEYS, 'commit_voucher']);
 const STRICT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const LEGACY_NCC_RE = /^NCC-\d{3,8}$/i;
 const INTEGRATED_CHUNK_SIZE = 175; // <= 175 + 2 = 177 writes/tx (strictly <= 180)
+const PILOT_SYNC_CHUNK_SIZE = 80; // <= 80 * 2 + 6 + 2 = 168 writes/tx (< 500 cap)
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -133,9 +144,10 @@ function isVerifiedStatusText(rawStatus) {
 export function normalizeSupplierCcList(rawCc, primaryTo = '') {
   const toNorm = normalizeEmail(primaryTo);
   const items = Array.isArray(rawCc)
-    ? rawCc.flatMap((v) => String(v ?? '').split(';'))
-    : String(rawCc ?? '').split(';');
+    ? rawCc.flatMap((v) => String(v ?? '').split(/[,;\r\n]+/))
+    : String(rawCc ?? '').split(/[,;\r\n]+/);
   const valid = [];
+  const invalid = [];
   const warnings = [];
   const seen = new Set();
 
@@ -143,6 +155,7 @@ export function normalizeSupplierCcList(rawCc, primaryTo = '') {
     const trimmed = sanitizeOpsText(rawPart || '', 200).toLowerCase();
     if (!trimmed) continue;
     if (!STRICT_EMAIL_RE.test(trimmed)) {
+      invalid.push(trimmed);
       warnings.push({
         code: 'INVALID_CC_EMAIL',
         field: 'bookingCcEmails',
@@ -172,27 +185,14 @@ export function normalizeSupplierCcList(rawCc, primaryTo = '') {
     seen.add(trimmed);
     valid.push(trimmed);
   }
-  return { ccList: valid, warnings };
+  return { ccList: valid, invalid, warnings };
 }
 
 export function normalizeFundGroupToken(raw) {
   const folded = foldVi(raw || '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   if (!folded || folded === 'all' || folded === 'tat_ca') return 'all';
-  if (
-    folded === 'commit_voucher'
-    || folded === 'commit'
-    || folded === 'voucher'
-    || folded === 'commitvoucher'
-    || folded === 'top_acc'
-    || folded === 'topacc'
-  ) {
-    return 'commit_voucher';
-  }
-  if (folded === 'quy_om' || folded === 'quyom' || folded === 'allotment' || folded === 'lock') {
-    return 'quy_om';
-  }
   if (folded === 'both' || folded === 'ca_hai') return 'both';
-  return '';
+  return normalizeFundGroupTokenV6820(raw);
 }
 
 export function normalizeFundGroupFilter(rawFilter) {
@@ -208,7 +208,7 @@ export function normalizeFundGroupFilter(rawFilter) {
     if (tok === 'both') {
       out.add('commit_voucher');
       out.add('quy_om');
-    } else if (VALID_FUND_GROUPS.includes(tok)) {
+    } else if (VALID_FUND_FILTER_TOKENS.includes(tok)) {
       out.add(tok);
     }
   }
@@ -218,6 +218,7 @@ export function normalizeFundGroupFilter(rawFilter) {
 export function resolveSupplierFundGroups(supplier = {}, ctx = {}) {
   const code = cleanOpsDocId(supplier?.supplierCode || '', 40).toUpperCase();
   const facId = cleanOpsDocId(supplier?.facilityId || '', 96);
+  const catId = cleanOpsDocId(supplier?.catalogHotelId || '', 96);
   const pendingCodes = ctx.pendingAmbiguousCodes instanceof Set ? ctx.pendingAmbiguousCodes : new Set();
   const pendingFacIds = ctx.pendingAmbiguousFacilityIds instanceof Set ? ctx.pendingAmbiguousFacilityIds : new Set();
 
@@ -227,40 +228,414 @@ export function resolveSupplierFundGroups(supplier = {}, ctx = {}) {
     || (facId && pendingFacIds.has(facId))
   );
   if (isPendingAmbiguous) {
-    return { fundGroups: [], isPendingAmbiguous: true };
+    return {
+      fundGroups: [],
+      hasCommit: false,
+      hasVoucher: false,
+      hasTopAccount: false,
+      hasQuyOm: false,
+      hasCommitVoucher: false,
+      legacyCommitVoucherPending: false,
+      isPendingAmbiguous: true
+    };
   }
 
+  const commitExplicitCodes = ctx.commitExplicitCodes instanceof Set ? ctx.commitExplicitCodes : new Set();
+  const commitExplicitFacIds = ctx.commitExplicitFacilityIds instanceof Set ? ctx.commitExplicitFacilityIds : new Set();
+  const voucherCodes = ctx.voucherCodes instanceof Set ? ctx.voucherCodes : new Set();
+  const voucherFacIds = ctx.voucherFacilityIds instanceof Set ? ctx.voucherFacilityIds : new Set();
+  const topAccountCodes = ctx.topAccountCodes instanceof Set ? ctx.topAccountCodes : new Set();
+  const topAccountFacIds = ctx.topAccountFacilityIds instanceof Set ? ctx.topAccountFacilityIds : new Set();
   const commitCodes = ctx.commitCodes instanceof Set ? ctx.commitCodes : new Set();
   const commitFacIds = ctx.commitFacilityIds instanceof Set ? ctx.commitFacilityIds : new Set();
   const quyOmCodes = ctx.quyOmCodes instanceof Set ? ctx.quyOmCodes : new Set();
   const quyOmFacIds = ctx.quyOmFacilityIds instanceof Set ? ctx.quyOmFacilityIds : new Set();
 
-  const groups = new Set();
-  if (Array.isArray(supplier?.fundGroups)) {
-    for (const fg of supplier.fundGroups) {
-      const tok = normalizeFundGroupToken(fg);
-      if (VALID_FUND_GROUPS.includes(tok)) groups.add(tok);
+  const matchesSet = (codeSet, facSet) => Boolean(
+    (code && codeSet.has(code))
+    || (facId && facSet.has(facId))
+    || (catId && facSet.has(catId))
+  );
+
+  const seed = {
+    fundGroups: Array.isArray(supplier?.fundGroups) ? supplier.fundGroups.slice() : [],
+    hasCommit: supplier?.hasCommit === true || matchesSet(commitExplicitCodes, commitExplicitFacIds),
+    hasVoucher: supplier?.hasVoucher === true || matchesSet(voucherCodes, voucherFacIds),
+    hasTopAccount: supplier?.hasTopAccount === true || matchesSet(topAccountCodes, topAccountFacIds),
+    hasQuyOm: supplier?.hasQuyOm === true || supplier?.allotmentEnabled === true || matchesSet(quyOmCodes, quyOmFacIds),
+    hasCommitVoucher: supplier?.hasCommitVoucher === true,
+    legacyCommitVoucherPending: supplier?.legacyCommitVoucherPending === true
+  };
+  const sawLegacyExternal = matchesSet(commitCodes, commitFacIds);
+  const norm = normalizeSupplierFundGroupsV6820(seed, {
+    legacyCommitVoucher: sawLegacyExternal,
+    preserveLegacyPending: true
+  });
+
+  return {
+    ...norm,
+    isPendingAmbiguous: false
+  };
+}
+
+/**
+ * Pure helper for 5.3 A (modified): merge 3 public fund groups (commit / voucher / top_account)
+ * into portal_public/design (`voucherCatalog` + `fundBadgesByHotelId`) WITHOUT resetting legacy entries
+ * and WITHOUT fake-assigning Commit/Voucher/Top Account labels to ambiguous legacy hotels.
+ */
+export function mergePortalDesignFundGroups(existingDesign = {}, supplierDoc = {}, opts = {}) {
+  const base = (existingDesign && typeof existingDesign === 'object') ? existingDesign : {};
+  const hotelId = cleanOpsDocId(supplierDoc?.catalogHotelId || supplierDoc?.facilityId || '', 96);
+  const nowIso = String(opts.nowIso || new Date().toISOString());
+  const actorEmail = String(opts.actorEmail || '').trim().toLowerCase();
+
+  const prevVc = (base.voucherCatalog && typeof base.voucherCatalog === 'object') ? base.voucherCatalog : {};
+  const includedIds = Array.isArray(prevVc.includedIds)
+    ? Array.from(new Set(prevVc.includedIds.map((x) => cleanOpsDocId(x, 96)).filter(Boolean)))
+    : [];
+  const excludedIds = Array.isArray(prevVc.excludedIds)
+    ? Array.from(new Set(prevVc.excludedIds.map((x) => cleanOpsDocId(x, 96)).filter(Boolean)))
+    : [];
+
+  const prevBadges = (base.fundBadgesByHotelId && typeof base.fundBadgesByHotelId === 'object')
+    ? { ...base.fundBadgesByHotelId }
+    : {};
+
+  // Preserve ALL legacy includedIds with legacyCommitVoucherPending: true when group is unknown (0 fake labels!)
+  for (const legacyId of includedIds) {
+    if (!prevBadges[legacyId]) {
+      prevBadges[legacyId] = {
+        fundGroups: [],
+        hasCommit: false,
+        hasVoucher: false,
+        hasTopAccount: false,
+        hasQuyOm: false,
+        legacyCommitVoucherPending: true
+      };
     }
   }
-  if (
-    supplier?.hasCommitVoucher === true
-    || (code && commitCodes.has(code))
-    || (facId && commitFacIds.has(facId))
-  ) {
-    groups.add('commit_voucher');
+
+  if (!hotelId) {
+    return {
+      changed: false,
+      design: {
+        ...base,
+        voucherCatalog: { ...prevVc, includedIds, excludedIds },
+        fundBadgesByHotelId: prevBadges
+      }
+    };
   }
-  if (
-    supplier?.hasQuyOm === true
-    || supplier?.allotmentEnabled === true
-    || (code && quyOmCodes.has(code))
-    || (facId && quyOmFacIds.has(facId))
-  ) {
-    groups.add('quy_om');
+
+  const isHotel = normalizeServiceType(supplierDoc?.serviceType, 'hotel') === 'hotel';
+  const norm = isHotel
+    ? normalizeSupplierFundGroupsV6820(supplierDoc)
+    : normalizeSupplierFundGroupsV6820({}, { preserveLegacyPending: false });
+  const publicGroups = SUPPLIER_PUBLIC_COMMIT_VOUCHER_GROUPS.filter((g) => norm.fundGroups.includes(g));
+  const nextIncluded = includedIds.slice();
+  let nextExcluded = excludedIds.slice();
+  const prevEntry = prevBadges[hotelId] && typeof prevBadges[hotelId] === 'object' ? prevBadges[hotelId] : null;
+
+  if (publicGroups.length > 0) {
+    if (!nextIncluded.includes(hotelId)) nextIncluded.push(hotelId);
+    nextExcluded = nextExcluded.filter((id) => id !== hotelId);
+    prevBadges[hotelId] = {
+      fundGroups: publicGroups,
+      hasCommit: norm.hasCommit,
+      hasVoucher: norm.hasVoucher,
+      hasTopAccount: norm.hasTopAccount,
+      hasQuyOm: norm.hasQuyOm,
+      legacyCommitVoucherPending: false,
+      supplierCode: cleanOpsDocId(supplierDoc?.supplierCode || '', 40).toUpperCase(),
+      updatedAt: nowIso
+    };
+  } else if (norm.legacyCommitVoucherPending) {
+    prevBadges[hotelId] = {
+      ...(prevEntry || {}),
+      fundGroups: [],
+      hasCommit: false,
+      hasVoucher: false,
+      hasTopAccount: false,
+      hasQuyOm: norm.hasQuyOm,
+      legacyCommitVoucherPending: true,
+      supplierCode: cleanOpsDocId(supplierDoc?.supplierCode || '', 40).toUpperCase(),
+      updatedAt: nowIso
+    };
+  } else {
+    // Only quy_om or no public group: NEVER add to Commit/Voucher; only remove if previously managed with explicit groups
+    if (opts.explicitPublicClear === true && prevEntry && prevEntry.legacyCommitVoucherPending !== true) {
+      const idx = nextIncluded.indexOf(hotelId);
+      if (idx >= 0) nextIncluded.splice(idx, 1);
+      prevBadges[hotelId] = {
+        fundGroups: [],
+        hasCommit: false,
+        hasVoucher: false,
+        hasTopAccount: false,
+        hasQuyOm: norm.hasQuyOm,
+        legacyCommitVoucherPending: false,
+        supplierCode: cleanOpsDocId(supplierDoc?.supplierCode || '', 40).toUpperCase(),
+        updatedAt: nowIso
+      };
+    }
   }
 
   return {
-    fundGroups: VALID_FUND_GROUPS.filter((g) => groups.has(g)),
-    isPendingAmbiguous: false
+    changed: true,
+    hotelId,
+    publicGroups,
+    legacyCommitVoucherPending: Boolean(prevBadges[hotelId]?.legacyCommitVoucherPending),
+    design: {
+      ...base,
+      voucherCatalog: {
+        ...prevVc,
+        includedIds: nextIncluded,
+        excludedIds: nextExcluded,
+        updatedAt: nowIso,
+        updatedBy: actorEmail || prevVc.updatedBy || ''
+      },
+      fundBadgesByHotelId: prevBadges
+    }
+  };
+}
+
+async function syncSupplierFundGroupsToPortalDesign(env, saToken, actor, supplierDoc, { explicitPublicClear = false, forceCreate = false } = {}, fetcher = fetch) {
+  const hotelId = cleanOpsDocId(supplierDoc?.catalogHotelId || supplierDoc?.facilityId || '', 96);
+  if (!hotelId) return { synced: false, reason: 'NO_LINKED_HOTEL_ID' };
+
+  const designDoc = await fsGetDoc(env, saToken, 'portal_public', 'design', fetcher).catch(() => null);
+  if (!designDoc && !forceCreate) {
+    return { synced: false, reason: 'DESIGN_DOC_NOT_FOUND' };
+  }
+
+  const rawData = designDoc?.data || {};
+  let parsedDesign = {};
+  let storedAsJsonString = false;
+  if (typeof rawData.json === 'string' && rawData.json.trim()) {
+    try {
+      parsedDesign = JSON.parse(rawData.json);
+      storedAsJsonString = true;
+    } catch {
+      parsedDesign = {};
+    }
+  } else if (rawData && typeof rawData === 'object') {
+    parsedDesign = { ...rawData };
+  }
+
+  const nowIso = new Date().toISOString();
+  const merged = mergePortalDesignFundGroups(parsedDesign, supplierDoc, {
+    explicitPublicClear,
+    nowIso,
+    actorEmail: actor?.email || ''
+  });
+  if (!merged.changed) return { synced: false, reason: 'NO_CHANGE' };
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    if (storedAsJsonString || !rawData.voucherCatalog) {
+      tx.set('portal_public', 'design', {
+        ...rawData,
+        updatedAt: nowIso,
+        json: JSON.stringify(merged.design)
+      });
+    } else {
+      tx.set('portal_public', 'design', {
+        ...merged.design,
+        updatedAt: nowIso
+      });
+    }
+  }, { fetcher });
+
+  return {
+    synced: true,
+    hotelId: merged.hotelId,
+    publicGroups: merged.publicGroups,
+    legacyCommitVoucherPending: merged.legacyCommitVoucherPending
+  };
+}
+
+/**
+ * Pure #6 Night Tracking Calculator (100% deterministic, mirrored on frontend for 0-read client filtering).
+ * - Filters by periodMode ('all_year' | 'month' | 'quarter') + dateBasis ('check_in' | 'check_out' | 'booking_date').
+ * - Missing basis date (e.g. legacy order without bookingDate) is STRICTLY isolated into `missingDateOrders`.
+ * - Each order is counted AT MOST ONCE in the period total.
+ * - Strictly separate from Commit/LOCK stay-night ledger (`reconcileSupplierCommitPool`).
+ */
+export function computeSupplierNightStats(orders = [], opts = {}) {
+  const rawBasis = String(opts.dateBasis || 'check_in').trim().toLowerCase();
+  const dateBasis = OPS_NIGHT_DATE_BASIS.includes(rawBasis) ? rawBasis : 'check_in';
+  const rawPeriod = String(opts.periodMode || 'all_year').trim().toLowerCase();
+  const periodMode = OPS_NIGHT_PERIOD_MODES.includes(rawPeriod) ? rawPeriod : 'all_year';
+
+  const yearStr = /^\d{4}$/.test(String(opts.year || '').trim()) ? String(opts.year).trim() : '';
+  const rawMonthStr = String(opts.month || '').trim();
+  let monthNum = 0;
+  let effectiveYear = yearStr;
+  if (/^\d{4}-\d{2}$/.test(rawMonthStr)) {
+    effectiveYear = rawMonthStr.slice(0, 4);
+    monthNum = Number(rawMonthStr.slice(5, 7));
+  } else {
+    monthNum = Math.floor(Number(opts.month) || 0);
+  }
+  const quarterNum = Math.floor(Number(opts.quarter) || 0);
+
+  let periodStart = '';
+  let periodEnd = '';
+  let periodLabel = 'Tất cả năm';
+  let periodBoundsLabel = '';
+
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const lastDayOfMonth = (y, m) => new Date(Date.UTC(Number(y), Number(m), 0)).getUTCDate();
+  const romanQuarter = ['', 'I', 'II', 'III', 'IV'];
+
+  if (periodMode === 'month' && effectiveYear && monthNum >= 1 && monthNum <= 12) {
+    const mm = pad2(monthNum);
+    const ddEnd = pad2(lastDayOfMonth(effectiveYear, monthNum));
+    periodStart = `${effectiveYear}-${mm}-01`;
+    periodEnd = `${effectiveYear}-${mm}-${ddEnd}`;
+    periodLabel = `Tháng ${mm}/${effectiveYear}`;
+    periodBoundsLabel = `Tháng ${mm}/${effectiveYear} = 01/${mm}–${ddEnd}/${mm}/${effectiveYear}`;
+  } else if (periodMode === 'quarter' && effectiveYear && quarterNum >= 1 && quarterNum <= 4) {
+    const startM = (quarterNum - 1) * 3 + 1;
+    const endM = startM + 2;
+    const sMm = pad2(startM);
+    const eMm = pad2(endM);
+    const eDd = pad2(lastDayOfMonth(effectiveYear, endM));
+    periodStart = `${effectiveYear}-${sMm}-01`;
+    periodEnd = `${effectiveYear}-${eMm}-${eDd}`;
+    periodLabel = `Quý ${romanQuarter[quarterNum]}/${effectiveYear}`;
+    periodBoundsLabel = `Quý ${romanQuarter[quarterNum]}/${effectiveYear} = 01/${sMm}–${eDd}/${eMm}/${effectiveYear}`;
+  } else if (effectiveYear) {
+    periodStart = `${effectiveYear}-01-01`;
+    periodEnd = `${effectiveYear}-12-31`;
+    periodLabel = `Năm ${effectiveYear}`;
+    periodBoundsLabel = `Năm ${effectiveYear} = 01/01–31/12/${effectiveYear}`;
+  } else {
+    periodLabel = 'Tất cả năm';
+    periodBoundsLabel = 'Tất cả thời gian';
+  }
+
+  const matchedOrders = [];
+  const missingDateOrders = [];
+  const byMonth = {};
+  const confirmedOrderKeys = new Set();
+  const pendingOrderKeys = new Set();
+  const seenItemKeys = new Set();
+
+  let confirmedCodeNights = 0;
+  let pendingNights = 0;
+  let missingDateNights = 0;
+
+  const ensureMonthBucket = (ym) => {
+    if (!byMonth[ym]) {
+      byMonth[ym] = {
+        ym,
+        confirmedOrdersCount: 0,
+        pendingOrdersCount: 0,
+        confirmedCodeNights: 0,
+        pendingNights: 0,
+        _confirmedSet: new Set(),
+        _pendingSet: new Set(),
+        orders: []
+      };
+    }
+    return byMonth[ym];
+  };
+
+  for (const raw of (Array.isArray(orders) ? orders : [])) {
+    if (!raw || typeof raw !== 'object') continue;
+    if (raw.isDeleted === true || raw.status === 'cancelled' || raw.orderStatus === 'cancelled') continue;
+    const itemKey = String(raw.itemId || raw.orderCode || '');
+    if (itemKey && seenItemKeys.has(itemKey)) continue;
+    if (itemKey) seenItemKeys.add(itemKey);
+
+    const rooms = Math.max(0, Math.floor(Number(raw.rooms) || 0));
+    const nights = Math.max(0, Math.floor(Number(raw.nights) || diffIsoNights(raw.checkIn, raw.checkOut) || 0));
+    const roomNights = Math.max(0, Math.round(Number(raw.roomNights) || (rooms * nights) || 0));
+    const hasCode = Boolean(raw.hasCode === true || String(raw.supplierCodeRef || '').trim());
+
+    let basisDate = '';
+    if (dateBasis === 'check_in') basisDate = normalizeIsoDate(raw.checkIn);
+    else if (dateBasis === 'check_out') basisDate = normalizeIsoDate(raw.checkOut);
+    else if (dateBasis === 'booking_date') basisDate = normalizeIsoDate(raw.bookingDate);
+
+    const entry = {
+      itemId: String(raw.itemId || ''),
+      orderCode: String(raw.orderCode || ''),
+      guestRepName: String(raw.guestRepName || ''),
+      roomName: String(raw.roomName || ''),
+      checkIn: normalizeIsoDate(raw.checkIn),
+      checkOut: normalizeIsoDate(raw.checkOut),
+      bookingDate: normalizeIsoDate(raw.bookingDate),
+      basisDate,
+      rooms,
+      nights,
+      roomNights,
+      supplierCodeRef: String(raw.supplierCodeRef || '').trim().toUpperCase(),
+      hasCode,
+      status: String(raw.status || ''),
+      isLock: Boolean(raw.isLock)
+    };
+
+    if (!basisDate) {
+      missingDateOrders.push(entry);
+      missingDateNights += roomNights;
+      continue;
+    }
+
+    if (periodStart && basisDate < periodStart) continue;
+    if (periodEnd && basisDate > periodEnd) continue;
+
+    matchedOrders.push(entry);
+    const ordKey = entry.orderCode || entry.itemId || `row_${matchedOrders.length}`;
+    const ym = basisDate.slice(0, 7);
+    const mBucket = ensureMonthBucket(ym);
+    mBucket.orders.push(entry);
+
+    if (hasCode) {
+      confirmedOrderKeys.add(ordKey);
+      confirmedCodeNights += roomNights;
+      mBucket._confirmedSet.add(ordKey);
+      mBucket.confirmedCodeNights += roomNights;
+    } else {
+      pendingOrderKeys.add(ordKey);
+      pendingNights += roomNights;
+      mBucket._pendingSet.add(ordKey);
+      mBucket.pendingNights += roomNights;
+    }
+  }
+
+  const cleanByMonth = {};
+  const months = Object.keys(byMonth).sort();
+  for (const ym of months) {
+    const b = byMonth[ym];
+    cleanByMonth[ym] = {
+      ym,
+      confirmedOrdersCount: b._confirmedSet.size,
+      pendingOrdersCount: b._pendingSet.size,
+      confirmedCodeNights: b.confirmedCodeNights,
+      pendingNights: b.pendingNights,
+      orders: b.orders
+    };
+  }
+
+  return {
+    periodMode,
+    dateBasis,
+    year: effectiveYear,
+    month: monthNum >= 1 && monthNum <= 12 ? monthNum : 0,
+    quarter: quarterNum >= 1 && quarterNum <= 4 ? quarterNum : 0,
+    periodStart,
+    periodEnd,
+    periodLabel,
+    periodBoundsLabel,
+    confirmedOrdersCount: confirmedOrderKeys.size,
+    pendingOrdersCount: pendingOrderKeys.size,
+    confirmedCodeNights,
+    pendingNights,
+    missingDateOrdersCount: missingDateOrders.length,
+    missingDateNights,
+    months,
+    byMonth: cleanByMonth,
+    matchedOrders,
+    missingDateOrders
   };
 }
 
@@ -616,27 +991,41 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     if (c && !isRejectedInboundMismatch) pendingAmbiguousCodes.add(c);
   }
 
-  // Build Commit/Voucher/Top ACC & Quỹ Ôm membership maps strictly by supplierCode <-> facilityId (keeps membership even when stock = 0)
+  // Build Commit / Voucher / Top Account & Quỹ Ôm membership maps strictly by supplierCode <-> facilityId (keeps membership even when stock = 0)
+  const commitExplicitCodes = new Set();
+  const commitExplicitFacilityIds = new Set();
+  const voucherCodes = new Set();
+  const voucherFacilityIds = new Set();
+  const topAccountCodes = new Set();
+  const topAccountFacilityIds = new Set();
   const commitCodes = new Set();
   const commitFacilityIds = new Set();
   for (const cd of (Array.isArray(commitDocs) ? commitDocs : [])) {
     const d = cd?.data || {};
     if (d.hasCommitContract === false && d.hasCommitVoucher !== true) continue;
-    const hasActiveCommit = Boolean(
+    const isVoucherUnit = String(d.unit || '').toLowerCase() === 'voucher';
+    const hasExplicitCommit = Boolean(
       d.hasCommitContract === true
-      || d.hasCommitVoucher === true
       || Number(d.totalCommitQuota || 0) > 0
       || (Array.isArray(d.lockBatches) && d.lockBatches.length > 0)
-      || String(d.unit || '').toLowerCase() === 'voucher'
     );
-    if (!hasActiveCommit) continue;
+    const hasLegacyFlag = d.hasCommitVoucher === true;
+    if (!hasExplicitCommit && !hasLegacyFlag && !isVoucherUnit) continue;
     const code = cleanOpsDocId(cd.id || d.supplierCode || '', 40).toUpperCase();
     const fid = cleanOpsDocId(d.facilityId || d.hotelId || '', 96);
-    if (code) commitCodes.add(code);
-    if (fid) commitFacilityIds.add(fid);
+    if (isVoucherUnit) {
+      if (code) voucherCodes.add(code);
+      if (fid) voucherFacilityIds.add(fid);
+    } else if (hasExplicitCommit) {
+      if (code) commitExplicitCodes.add(code);
+      if (fid) commitExplicitFacilityIds.add(fid);
+    } else if (hasLegacyFlag) {
+      if (code) commitCodes.add(code);
+      if (fid) commitFacilityIds.add(fid);
+    }
   }
 
-  // Include all explicitly mapped Commit / Voucher / Top ACC 2027 suppliers under commit_voucher (keeping quy_om strictly separate)
+  // Include all explicitly mapped Commit / Voucher / Top ACC 2027 suppliers (preserving exact category without fake-assigning)
   const mapped2027Obj = commit2027MappingsDoc?.data?.mappings && typeof commit2027MappingsDoc.data.mappings === 'object'
     ? commit2027MappingsDoc.data.mappings
     : {};
@@ -644,8 +1033,20 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     if (!mEntry || typeof mEntry !== 'object') continue;
     const code = cleanOpsDocId(mEntry.supplierCode || '', 40).toUpperCase();
     const fid = cleanOpsDocId(mEntry.facilityId || '', 96);
-    if (code) commitCodes.add(code);
-    if (fid) commitFacilityIds.add(fid);
+    const catTok = normalizeFundGroupTokenV6820(mEntry.category || '');
+    if (catTok === 'commit') {
+      if (code) commitExplicitCodes.add(code);
+      if (fid) commitExplicitFacilityIds.add(fid);
+    } else if (catTok === 'voucher') {
+      if (code) voucherCodes.add(code);
+      if (fid) voucherFacilityIds.add(fid);
+    } else if (catTok === 'top_account') {
+      if (code) topAccountCodes.add(code);
+      if (fid) topAccountFacilityIds.add(fid);
+    } else {
+      if (code) commitCodes.add(code);
+      if (fid) commitFacilityIds.add(fid);
+    }
   }
 
   const quyOmCodes = new Set();
@@ -661,6 +1062,12 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
   }
 
   const fundCtx = {
+    commitExplicitCodes,
+    commitExplicitFacilityIds,
+    voucherCodes,
+    voucherFacilityIds,
+    topAccountCodes,
+    topAccountFacilityIds,
     commitCodes,
     commitFacilityIds,
     quyOmCodes,
@@ -681,15 +1088,26 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
       supplierCode: String(d.id || d.data?.supplierCode || '').trim().toUpperCase(),
       ...(d.data || {})
     };
-    const { fundGroups, isPendingAmbiguous } = resolveSupplierFundGroups(base, fundCtx);
+    const resolvedFunds = resolveSupplierFundGroups(base, fundCtx);
+    const cleanFacId = cleanOpsDocId(base.facilityId || '', 96);
+    const cleanCatId = cleanOpsDocId(base.catalogHotelId || '', 96);
+    const facilityLinkStatus = (cleanFacId || cleanCatId) ? 'linked' : 'unlinked';
     return {
       ...base,
-      catalogHotelId: cleanOpsDocId(base.catalogHotelId || '', 96),
+      facilityId: cleanFacId,
+      catalogHotelId: cleanCatId,
       catalogHotelName: sanitizeOpsText(base.catalogHotelName || '', 160),
+      facilityLinkStatus,
       bookingCcEmails: Array.isArray(base.bookingCcEmails) ? base.bookingCcEmails : [],
       emailVerifiedStatus: base.emailVerifiedStatus || base.emailStatus || (base.emailVerified && normalizeEmail(base.bookingEmail) ? 'Đã xác minh' : (normalizeEmail(base.bookingEmail) ? 'Chờ xác minh' : 'Chưa có email')),
-      fundGroups,
-      isPendingAmbiguous
+      fundGroups: resolvedFunds.fundGroups,
+      hasCommit: resolvedFunds.hasCommit,
+      hasVoucher: resolvedFunds.hasVoucher,
+      hasTopAccount: resolvedFunds.hasTopAccount,
+      hasQuyOm: resolvedFunds.hasQuyOm,
+      hasCommitVoucher: resolvedFunds.hasCommitVoucher,
+      legacyCommitVoucherPending: resolvedFunds.legacyCommitVoucherPending,
+      isPendingAmbiguous: resolvedFunds.isPendingAmbiguous
     };
   });
 
@@ -699,18 +1117,22 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
   const totalFacilities = activeDirectory.length;
   const schemeCCount = activeDirectory.filter((s) => isValidSupplierCodeV684(s.supplierCode)).length;
   const legacyCodeCount = activeDirectory.filter((s) => LEGACY_NCC_RE.test(s.supplierCode)).length;
-  const codedCount = activeDirectory.filter((s) => isValidSupplierCodeV684(s.supplierCode) || LEGACY_NCC_RE.test(s.supplierCode)).length;
+  const codedCount = activeDirectory.filter((s) => isLegacyOrCanonicalSupplierCode(s.supplierCode)).length;
   const missingBookingEmailCount = activeDirectory.filter((s) => !normalizeEmail(s.bookingEmail)).length;
   const verifiedEmailCount = activeDirectory.filter((s) => s.emailVerified === true && Boolean(normalizeEmail(s.bookingEmail))).length;
 
   const fundGroupCounts = {
-    commit_voucher: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.fundGroups.includes('commit_voucher')).length,
-    quy_om: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.fundGroups.includes('quy_om')).length,
-    both: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.fundGroups.includes('commit_voucher') && s.fundGroups.includes('quy_om')).length,
-    ungrouped: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.fundGroups.length === 0).length
+    commit: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.hasCommit).length,
+    voucher: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.hasVoucher).length,
+    top_account: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.hasTopAccount).length,
+    quy_om: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.hasQuyOm).length,
+    legacy_pending: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.legacyCommitVoucherPending).length,
+    commit_voucher: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.hasCommitVoucher).length,
+    both: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.hasCommitVoucher && s.hasQuyOm).length,
+    ungrouped: activeDirectory.filter((s) => !s.isPendingAmbiguous && !s.hasCommitVoucher && !s.hasQuyOm).length
   };
 
-  // Deduplicate by canonical supplierCode (a supplier in both fund groups appears ONCE)
+  // Deduplicate by canonical supplierCode (a supplier in multiple fund groups appears ONCE)
   const seenCodes = new Set();
   let suppliers = normalizedAll.filter((s) => {
     if (s.isAliasRedirect === true) return false;
@@ -720,8 +1142,7 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     if (svcFilter && svcFilter !== 'all' && String(s.serviceType || '').toLowerCase() !== svcFilter) return false;
     if (selectedFundGroups.length > 0) {
       if (s.isPendingAmbiguous) return false;
-      const matchesFund = selectedFundGroups.some((fg) => s.fundGroups.includes(fg));
-      if (!matchesFund) return false;
+      if (!matchesSupplierFundGroupFilter(s, selectedFundGroups)) return false;
     }
     if (hasEmailVerifiedFilter && Boolean(s.emailVerified) !== wantEmailVerified) return false;
     if (qFold) {
@@ -1011,7 +1432,11 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
 
   const serviceType = normalizeServiceType(src?.serviceType, 'hotel');
   const prefix = prefixForSupplierType(serviceType);
+  const region = sanitizeOpsText(src?.region || src?.location || '', 80);
   const facilityId = cleanOpsDocId(src?.facilityId || '', 96);
+  const catalogHotelId = cleanOpsDocId(src?.catalogHotelId || facilityId || '', 96);
+  const catalogHotelName = sanitizeOpsText(src?.catalogHotelName || '', 160);
+  const facilityLinkStatus = (facilityId || catalogHotelId) ? 'linked' : 'unlinked';
   const customCode = cleanOpsDocId(src?.supplierCode || '', 40).toUpperCase();
   if (customCode && !isValidSupplierCodeV684(customCode)) {
     return jsonResponse(
@@ -1021,12 +1446,104 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     );
   }
 
-  const bookingEmail = normalizeEmail(src?.bookingEmail || '');
+  const rawToInput = sanitizeOpsText(src?.bookingEmail || '', 240).toLowerCase();
+  if (rawToInput && (/[,;\r\n]/.test(rawToInput) || !STRICT_EMAIL_RE.test(rawToInput))) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_BOOKING_EMAIL', message: 'Email chính (To) chỉ được nhập đúng 1 địa chỉ email hợp lệ.' },
+      400,
+      corsHeaders
+    );
+  }
+  const bookingEmail = rawToInput;
+  const ccParsed = normalizeSupplierCcList(src?.bookingCcEmails ?? src?.cc ?? '', bookingEmail);
+  if (ccParsed.invalid.length > 0) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'INVALID_CC_EMAIL',
+        invalidEmails: ccParsed.invalid,
+        message: `Email CC không hợp lệ: ${ccParsed.invalid.join(', ')}`
+      },
+      400,
+      corsHeaders
+    );
+  }
+  const bookingCcEmails = ccParsed.ccList;
   const emailVerified = Boolean(src?.emailVerified === true && bookingEmail);
+  const emailVerifiedStatus = emailVerified ? 'Đã xác minh' : (bookingEmail ? 'Chờ xác minh' : 'Chưa có email');
   const roomTypeNames = normalizeRoomTypeNames(src?.roomTypeNames || src?.roomTypes || []);
+
+  // 4 independent fund groups ONLY for serviceType === 'hotel' (default unchecked; NEVER auto-creates Commit contract)
+  const normFunds = serviceType === 'hotel'
+    ? normalizeSupplierFundGroupsV6820(
+        {
+          fundGroups: Array.isArray(src?.fundGroups) ? src.fundGroups : [],
+          hasCommit: src?.hasCommit === true,
+          hasVoucher: src?.hasVoucher === true,
+          hasTopAccount: src?.hasTopAccount === true,
+          hasQuyOm: src?.hasQuyOm === true || src?.allotmentEnabled === true
+        },
+        { preserveLegacyPending: false }
+      )
+    : normalizeSupplierFundGroupsV6820({}, { preserveLegacyPending: false });
+
+  // Prevent duplicate manual unlinked suppliers with same normalized name + same normalized region + same serviceType.
+  // Same name in a DIFFERENT non-empty region is explicitly allowed (NEVER auto-merge/guess across regions).
+  let sameNameDifferentRegionWarning = false;
+  if (facilityLinkStatus === 'unlinked' && src?.allowDuplicateUnlinked !== true) {
+    const existingAll = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => []);
+    const targetNameNorm = normalizeCatalogMatchName(name);
+    const targetRegNorm = foldVi(region);
+    for (const d of (Array.isArray(existingAll) ? existingAll : [])) {
+      const ex = d?.data || {};
+      if (ex.isAliasRedirect === true || ex.active === false) continue;
+      if (normalizeServiceType(ex.serviceType, 'hotel') !== serviceType) continue;
+      const exNameNorm = normalizeCatalogMatchName(ex.name || ex.supplierName || '');
+      if (!targetNameNorm || !exNameNorm || exNameNorm !== targetNameNorm) continue;
+      const exRegNorm = foldVi(ex.region || ex.location || '');
+      if (targetRegNorm === exRegNorm) {
+        const existingCode = cleanOpsDocId(d.id || ex.supplierCode || '', 40).toUpperCase();
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'DUPLICATE_UNLINKED_SUPPLIER',
+            existingSupplierCode: existingCode,
+            existingSupplier: { supplierCode: existingCode, name: ex.name || '', region: ex.region || '' },
+            message: `Hồ sơ NCC "${ex.name || name}"${ex.region ? ` (${ex.region})` : ''} đã tồn tại với mã ${existingCode}. Vui lòng mở hồ sơ cũ thay vì tạo trùng.`
+          },
+          409,
+          corsHeaders
+        );
+      }
+      if (targetRegNorm && exRegNorm && targetRegNorm !== exRegNorm) {
+        sameNameDifferentRegionWarning = true;
+      }
+    }
+  }
+
+  const rawIdemKey = cleanOpsDocId(body?.idempotencyKey || src?.idempotencyKey || '', 100);
+  const idemKey = rawIdemKey ? `sup_create_${rawIdemKey}` : '';
   const nowIso = new Date().toISOString();
 
-  const supplier = await runFirestoreTransaction(env, saToken, async (tx) => {
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    let idemClaim = { alreadyExists: false, record: null, commitClaim: () => {} };
+    if (idemKey) {
+      idemClaim = await checkAndClaimIdempotencyInTx(tx, env, idemKey, (snap) => ({
+        kind: 'create_supplier',
+        supplierCode: snap?.supplierCode || '',
+        actorEmail: actor.email || ''
+      }));
+      if (idemClaim.alreadyExists) {
+        let prevSupplier = null;
+        try {
+          prevSupplier = JSON.parse(idemClaim.record?.responseSnapshotJson || 'null');
+        } catch {
+          prevSupplier = null;
+        }
+        return { supplier: prevSupplier || { supplierCode: idemClaim.record?.supplierCode || '' }, idempotentReplay: true };
+      }
+    }
+
     const toRead = [];
     const facName = facilityId ? fsDocName(env, OPS_COLLECTIONS.FACILITIES, facilityId) : '';
     if (facName) toRead.push(facName);
@@ -1039,7 +1556,8 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
         const existingCode = snapMap.get(facName)?.data?.supplierCode || '';
         throw Object.assign(new Error(`Co so ${facilityId} da co ma NCC ${existingCode}.`), {
           status: 409,
-          code: 'FACILITY_ALREADY_MAPPED'
+          code: 'FACILITY_ALREADY_MAPPED',
+          existingSupplierCode: existingCode
         });
       }
       if (customDocName && snapMap.get(customDocName)?.exists) {
@@ -1061,13 +1579,17 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     const doc = {
       supplierCode,
       facilityId,
-      catalogHotelId: cleanOpsDocId(src?.catalogHotelId || '', 96),
-      catalogHotelName: sanitizeOpsText(src?.catalogHotelName || '', 160),
+      catalogHotelId,
+      catalogHotelName,
+      facilityLinkStatus,
       name,
       serviceType,
-      region: sanitizeOpsText(src?.region || '', 80),
+      region,
       bookingEmail,
+      bookingCcEmails,
       emailVerified,
+      emailVerifiedStatus,
+      emailStatus: emailVerifiedStatus,
       emailVerifiedBy: emailVerified ? actor.email : '',
       emailVerifiedAt: emailVerified ? nowIso : '',
       phone: normalizeVnPhone(src?.phone || ''),
@@ -1075,7 +1597,14 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       bankInfo: sanitizeOpsText(src?.bankInfo || '', 300),
       paymentTerms: sanitizeOpsText(src?.paymentTerms || '', 200),
       roomTypeNames,
-      allotmentEnabled: src?.allotmentEnabled === true,
+      fundGroups: normFunds.fundGroups,
+      hasCommit: normFunds.hasCommit,
+      hasVoucher: normFunds.hasVoucher,
+      hasTopAccount: normFunds.hasTopAccount,
+      hasQuyOm: normFunds.hasQuyOm,
+      hasCommitVoucher: normFunds.hasCommitVoucher,
+      legacyCommitVoucherPending: normFunds.legacyCommitVoucherPending,
+      allotmentEnabled: normFunds.hasQuyOm,
       notes: sanitizeOpsText(src?.notes || '', 800),
       source: 'manual_pre_sheet',
       isAliasRedirect: false,
@@ -1101,19 +1630,52 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       });
     }
 
+    if (idemKey) {
+      idemClaim.commitClaim(doc);
+    }
+
     appendOpsAuditInTx(tx, {
       actor,
       action: 'create_supplier',
       entityType: 'supplier',
       entityId: supplierCode,
       dataEnv: 'shared',
-      detail: { name, serviceType, prefix, facilityId, hasBookingEmail: Boolean(bookingEmail), emailVerified }
+      detail: {
+        name,
+        serviceType,
+        prefix,
+        facilityId,
+        facilityLinkStatus,
+        fundGroups: normFunds.fundGroups,
+        hasBookingEmail: Boolean(bookingEmail),
+        ccCount: bookingCcEmails.length,
+        emailVerified
+      }
     });
 
-    return doc;
+    return { supplier: doc, idempotentReplay: false };
   }, { fetcher });
 
-  return jsonResponse({ ok: true, supplier }, 201, corsHeaders);
+  let portalFundSync = null;
+  if (!txResult.idempotentReplay && txResult.supplier?.serviceType === 'hotel' && (txResult.supplier.facilityId || txResult.supplier.catalogHotelId) && txResult.supplier.fundGroups?.length > 0) {
+    portalFundSync = await syncSupplierFundGroupsToPortalDesign(
+      env,
+      saToken,
+      actor,
+      txResult.supplier,
+      { explicitPublicClear: false, forceCreate: body?.syncPortalDesign === true },
+      fetcher
+    ).catch(() => null);
+  }
+
+  return jsonResponse({
+    ok: true,
+    supplier: txResult.supplier,
+    idempotentReplay: txResult.idempotentReplay,
+    sameNameDifferentRegionWarning,
+    ccWarnings: ccParsed.warnings,
+    ...(portalFundSync ? { portalFundSync } : {})
+  }, txResult.idempotentReplay ? 200 : 201, corsHeaders);
 }
 
 async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHeaders) {
@@ -1134,6 +1696,17 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
   const patch = (body?.patch && typeof body.patch === 'object') ? body.patch : {};
   const nowIso = new Date().toISOString();
 
+  const hasFundPatch = (
+    patch.fundGroups !== undefined
+    || patch.hasCommit !== undefined
+    || patch.hasVoucher !== undefined
+    || patch.hasTopAccount !== undefined
+    || patch.hasQuyOm !== undefined
+    || patch.allotmentEnabled !== undefined
+    || patch.serviceType !== undefined
+  );
+
+  let ccWarnings = [];
   const updated = await runFirestoreTransaction(env, saToken, async (tx) => {
     let targetCode = requestedCode;
     let docName = fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, targetCode);
@@ -1168,34 +1741,45 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     if (patch.paymentTerms !== undefined) next.paymentTerms = sanitizeOpsText(patch.paymentTerms, 200);
     if (patch.notes !== undefined) next.notes = sanitizeOpsText(patch.notes, 800);
     if (patch.roomTypeNames !== undefined) next.roomTypeNames = normalizeRoomTypeNames(patch.roomTypeNames);
-    if (patch.allotmentEnabled !== undefined) next.allotmentEnabled = Boolean(patch.allotmentEnabled);
     if (patch.ttksId !== undefined) next.ttksId = sanitizeOpsText(patch.ttksId, 64);
     if (patch.catalogHotelId !== undefined) next.catalogHotelId = cleanOpsDocId(patch.catalogHotelId, 96);
     if (patch.catalogHotelName !== undefined) next.catalogHotelName = sanitizeOpsText(patch.catalogHotelName, 160);
-    if (patch.bookingCcEmails !== undefined) {
-      const { ccList } = normalizeSupplierCcList(patch.bookingCcEmails, patch.bookingEmail ?? next.bookingEmail);
-      next.bookingCcEmails = ccList;
-    }
-    if (patch.fundGroups !== undefined) {
-      next.fundGroups = normalizeFundGroupFilter(patch.fundGroups);
-    }
     if (patch.active !== undefined && canManageSuppliers(actor)) next.active = Boolean(patch.active);
 
     const emailChanged = patch.bookingEmail !== undefined
-      && sanitizeOpsText(patch.bookingEmail, 200).toLowerCase() !== String(cur.bookingEmail || '').toLowerCase();
+      && sanitizeOpsText(patch.bookingEmail, 240).toLowerCase() !== String(cur.bookingEmail || '').toLowerCase();
     if (patch.bookingEmail !== undefined) {
-      const rawMail = sanitizeOpsText(patch.bookingEmail, 200).toLowerCase();
-      if (rawMail && !STRICT_EMAIL_RE.test(rawMail)) {
-        throw Object.assign(new Error('INVALID_BOOKING_EMAIL'), { status: 400, code: 'INVALID_BOOKING_EMAIL' });
+      const rawMail = sanitizeOpsText(patch.bookingEmail, 240).toLowerCase();
+      if (rawMail && (/[,;\r\n]/.test(rawMail) || !STRICT_EMAIL_RE.test(rawMail))) {
+        throw Object.assign(new Error('Email chính (To) chỉ được nhập đúng 1 địa chỉ email hợp lệ.'), {
+          status: 400,
+          code: 'INVALID_BOOKING_EMAIL'
+        });
       }
       next.bookingEmail = rawMail;
       if (!rawMail) {
         next.emailVerified = false;
+        next.emailVerifiedStatus = 'Chưa có email';
+        next.emailStatus = 'Chưa có email';
         next.emailVerifiedBy = '';
         next.emailVerifiedAt = '';
       } else if (emailChanged && patch.emailVerified !== true) {
         next.emailVerified = false;
+        next.emailVerifiedStatus = 'Chờ xác minh';
+        next.emailStatus = 'Chờ xác minh';
       }
+    }
+
+    if (patch.bookingCcEmails !== undefined) {
+      const ccParsed = normalizeSupplierCcList(patch.bookingCcEmails, next.bookingEmail);
+      if (ccParsed.invalid.length > 0 && patch.allowInvalidCc !== true) {
+        throw Object.assign(new Error(`Email CC không hợp lệ: ${ccParsed.invalid.join(', ')}`), {
+          status: 400,
+          code: 'INVALID_CC_EMAIL'
+        });
+      }
+      next.bookingCcEmails = ccParsed.ccList;
+      ccWarnings = ccParsed.warnings;
     }
 
     if (patch.emailVerified !== undefined) {
@@ -1220,6 +1804,66 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
       }
     }
 
+    if (hasFundPatch) {
+      const finalServiceType = normalizeServiceType(next.serviceType, 'hotel');
+      if (finalServiceType !== 'hotel') {
+        next.fundGroups = [];
+        next.hasCommit = false;
+        next.hasVoucher = false;
+        next.hasTopAccount = false;
+        next.hasQuyOm = false;
+        next.hasCommitVoucher = false;
+        next.legacyCommitVoucherPending = false;
+        next.allotmentEnabled = false;
+      } else {
+        const curNorm = normalizeSupplierFundGroupsV6820(cur);
+        const explicitFlagsProvided = (
+          patch.fundGroups !== undefined
+          || patch.hasCommit !== undefined
+          || patch.hasVoucher !== undefined
+          || patch.hasTopAccount !== undefined
+          || patch.hasQuyOm !== undefined
+        );
+        const rawFundObj = patch.fundGroups !== undefined
+          ? {
+              fundGroups: Array.isArray(patch.fundGroups) ? patch.fundGroups : [],
+              hasCommit: patch.hasCommit === true,
+              hasVoucher: patch.hasVoucher === true,
+              hasTopAccount: patch.hasTopAccount === true,
+              hasQuyOm: patch.hasQuyOm === true || patch.allotmentEnabled === true
+            }
+          : {
+              fundGroups: curNorm.fundGroups,
+              hasCommit: patch.hasCommit !== undefined ? Boolean(patch.hasCommit) : curNorm.hasCommit,
+              hasVoucher: patch.hasVoucher !== undefined ? Boolean(patch.hasVoucher) : curNorm.hasVoucher,
+              hasTopAccount: patch.hasTopAccount !== undefined ? Boolean(patch.hasTopAccount) : curNorm.hasTopAccount,
+              hasQuyOm: patch.hasQuyOm !== undefined
+                ? Boolean(patch.hasQuyOm)
+                : (patch.allotmentEnabled !== undefined ? Boolean(patch.allotmentEnabled) : curNorm.hasQuyOm),
+              legacyCommitVoucherPending: curNorm.legacyCommitVoucherPending
+            };
+        const preserveLegacy = patch.fundGroupsExplicit === true
+          ? false
+          : !(explicitFlagsProvided && patch.preserveLegacyPending === false);
+        const nextNorm = normalizeSupplierFundGroupsV6820(rawFundObj, {
+          legacyCommitVoucher: preserveLegacy && curNorm.legacyCommitVoucherPending,
+          preserveLegacyPending: preserveLegacy
+        });
+        next.fundGroups = nextNorm.fundGroups;
+        next.hasCommit = nextNorm.hasCommit;
+        next.hasVoucher = nextNorm.hasVoucher;
+        next.hasTopAccount = nextNorm.hasTopAccount;
+        next.hasQuyOm = nextNorm.hasQuyOm;
+        next.hasCommitVoucher = nextNorm.hasCommitVoucher;
+        next.legacyCommitVoucherPending = nextNorm.legacyCommitVoucherPending;
+        next.allotmentEnabled = nextNorm.hasQuyOm;
+      }
+    }
+
+    next.facilityLinkStatus = (cleanOpsDocId(next.facilityId || '', 96) || cleanOpsDocId(next.catalogHotelId || '', 96))
+      ? 'linked'
+      : 'unlinked';
+    next.manualEditedAt = nowIso;
     next.updatedBy = actor.email;
     next.updatedAt = nowIso;
 
@@ -1233,6 +1877,8 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
       detail: {
         changedKeys: Object.keys(patch),
         bookingEmail: next.bookingEmail,
+        ccCount: Array.isArray(next.bookingCcEmails) ? next.bookingCcEmails.length : 0,
+        fundGroups: Array.isArray(next.fundGroups) ? next.fundGroups : [],
         emailVerified: next.emailVerified
       }
     });
@@ -1240,7 +1886,27 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     return next;
   }, { fetcher });
 
-  return jsonResponse({ ok: true, supplier: updated }, 200, corsHeaders);
+  let portalFundSync = null;
+  if (hasFundPatch && (updated.facilityId || updated.catalogHotelId)) {
+    portalFundSync = await syncSupplierFundGroupsToPortalDesign(
+      env,
+      saToken,
+      actor,
+      updated,
+      {
+        explicitPublicClear: patch.fundGroupsExplicit === true || patch.serviceType !== undefined,
+        forceCreate: body?.syncPortalDesign === true
+      },
+      fetcher
+    ).catch(() => null);
+  }
+
+  return jsonResponse({
+    ok: true,
+    supplier: updated,
+    ccWarnings,
+    ...(portalFundSync ? { portalFundSync } : {})
+  }, 200, corsHeaders);
 }
 
 async function handleResolveAmbiguous(env, saToken, actor, body, fetcher, corsHeaders) {
@@ -2372,21 +3038,32 @@ async function handleGetCommitBoard(env, saToken, actor, body, fetcher, corsHead
   }
   const canonicalCode = supplier.supplierCode;
 
-  const [commitDoc, allOrderItems, sysConfig] = await Promise.all([
+  const acceptedCodes = new Set([canonicalCode]);
+  if (supplier.legacySupplierCode) acceptedCodes.add(String(supplier.legacySupplierCode).trim().toUpperCase());
+  if (supplier.migratedFromCode) acceptedCodes.add(String(supplier.migratedFromCode).trim().toUpperCase());
+  const acceptedCodesList = Array.from(acceptedCodes);
+
+  // v6.8.20 (#6): Single-field fsRunQuery (`supplierCode IN`, <= 30, 0 orderBy -> 0 composite index, auto fallback for mocks)
+  const [commitDoc, orderItemsQuery, sysConfig] = await Promise.all([
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, canonicalCode, fetcher).catch(() => null),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, { maxPages: 4, pageSize: 300, maxDocs: 1200 }, fetcher),
+    fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.ORDER_ITEMS,
+      { fieldPath: 'supplierCode', op: 'IN', values: acceptedCodesList, limit: 1000, fallbackToBounded: true },
+      fetcher
+    ),
     loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }))
   ]);
+
+  const allOrderItems = Array.isArray(orderItemsQuery?.docs) ? orderItemsQuery.docs : [];
+  const itemsQueryDriver = String(orderItemsQuery?.driver || 'run_query');
 
   const targetDataEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : (sysConfig?.activeDataEnv || 'pilot'));
 
-  const acceptedCodes = new Set([canonicalCode]);
-  if (supplier.legacySupplierCode) acceptedCodes.add(String(supplier.legacySupplierCode).trim().toUpperCase());
-  if (supplier.migratedFromCode) acceptedCodes.add(String(supplier.migratedFromCode).trim().toUpperCase());
-
-  const candidateItems = (Array.isArray(allOrderItems) ? allOrderItems : [])
+  const candidateItems = allOrderItems
     .map((d) => ({ itemId: d.id, ...(d.data || {}) }))
     .filter((it) => {
       if (String(it.serviceType || 'hotel').toLowerCase() !== 'hotel') return false;
@@ -2394,7 +3071,7 @@ async function handleGetCommitBoard(env, saToken, actor, body, fetcher, corsHead
       return Boolean(itemSupCode && acceptedCodes.has(itemSupCode));
     });
 
-  // Enrich items with parent ops_orders metadata (guestRepName, status, isDeleted, dataEnv)
+  // Enrich items with parent ops_orders metadata (guestRepName, bookingDate, status, isDeleted, dataEnv)
   const uniqueOrderCodes = Array.from(new Set(candidateItems.map((it) => cleanOpsDocId(it.orderCode || '', 40)).filter(Boolean)));
   const ordersMap = new Map();
   for (let i = 0; i < uniqueOrderCodes.length; i += 60) {
@@ -2410,6 +3087,7 @@ async function handleGetCommitBoard(env, saToken, actor, body, fetcher, corsHead
   }
 
   const enrichedItems = [];
+  const nightTrackingOrders = [];
   for (const it of candidateItems) {
     const oc = cleanOpsDocId(it.orderCode || '', 40);
     const parent = oc ? ordersMap.get(oc) : null;
@@ -2420,12 +3098,53 @@ async function handleGetCommitBoard(env, saToken, actor, body, fetcher, corsHead
     } else if (it.dataEnv && String(it.dataEnv) !== targetDataEnv) {
       continue;
     }
-    enrichedItems.push({
+    if (it.isDeleted === true || it.status === 'deleted' || it.itemStatus === 'cancelled') continue;
+
+    // STRICT #6 RULE: ONLY use explicit bookingDate (NEVER substitute createdAt / bookedDate / codeConfirmedAt / payment date!)
+    const explicitBookingDate = normalizeIsoDate(it.bookingDate || parent?.bookingDate || '');
+    const enriched = {
       ...it,
       supplierCode: canonicalCode,
       guestRepName: it.guestRepName || parent?.guestRepName || '',
       orderStatus: it.orderStatus || parent?.status || '',
+      bookingDate: explicitBookingDate,
       isDeleted: Boolean(it.isDeleted === true || parent?.isDeleted === true || parent?.status === 'deleted')
+    };
+    enrichedItems.push(enriched);
+
+    const codeRef = String(it.supplierCodeRef || '').trim().toUpperCase();
+    const statusOk = it.itemStatus === 'confirmed' || it.itemStatus === 'completed' || Boolean(codeRef && it.confirmed !== false);
+    const hasCode = Boolean(codeRef) && statusOk && it.itemStatus !== 'draft_unsent';
+    const roomLines = Array.isArray(it.roomLines) && it.roomLines.length ? it.roomLines : [];
+    const firstLine = roomLines[0] || null;
+    const checkIn = normalizeIsoDate(it.checkIn || firstLine?.checkIn || '');
+    const checkOut = normalizeIsoDate(it.checkOut || firstLine?.checkOut || '');
+    const stayNights = Math.max(0, Number(it.nights) || diffIsoNights(checkIn, checkOut) || 0);
+    const totalRooms = roomLines.length > 0
+      ? roomLines.reduce((sum, rl) => sum + Math.max(0, Math.floor(Number(rl?.qty ?? rl?.rooms ?? 1) || 0)), 0)
+      : Math.max(0, Math.floor(Number(it.roomsCount) || 1));
+    const roomNights = computeItemRoomNights(enriched);
+    const primaryRoomName = sanitizeOpsText(
+      it.roomSummary || firstLine?.roomName || firstLine?.label || it.roomName || '',
+      140
+    );
+
+    nightTrackingOrders.push({
+      itemId: String(it.itemId || ''),
+      orderCode: oc,
+      guestRepName: sanitizeOpsText(enriched.guestRepName || '', 120),
+      roomName: primaryRoomName,
+      checkIn,
+      checkOut,
+      bookingDate: explicitBookingDate,
+      rooms: totalRooms,
+      nights: stayNights,
+      roomNights,
+      supplierCodeRef: codeRef,
+      hasCode,
+      status: String(it.itemStatus || ''),
+      orderStatus: String(enriched.orderStatus || ''),
+      isLock: Boolean(it.isLock === true || it.allocatedFromLockId)
     });
   }
 
@@ -2452,9 +3171,19 @@ async function handleGetCommitBoard(env, saToken, actor, body, fetcher, corsHead
     updatedAt: rawContract.updatedAt || ''
   };
 
+  // STRICT INVARIANT (#6): Commit/LOCK ledger ALWAYS allocates by actual stayed nights (checkout night excluded, CODE-only)
+  // and NEVER mutates when dateBasis / periodMode filters change!
   const reconciliation = reconcileSupplierCommitPool(contract, enrichedItems, {
     monthFilter: sanitizeOpsText(body?.monthFilter || '', 12),
     yearFilter: sanitizeOpsText(body?.yearFilter || '', 8)
+  });
+
+  const nightStats = computeSupplierNightStats(nightTrackingOrders, {
+    periodMode: body?.periodMode || 'all_year',
+    year: body?.year || body?.yearFilter || '',
+    month: body?.month || body?.monthFilter || '',
+    quarter: body?.quarter || '',
+    dateBasis: body?.dateBasis || 'check_in'
   });
 
   // v6.8.13 (#13): accumulate atomic email-confirmed / pending-attach deductions for this data env
@@ -2482,6 +3211,9 @@ async function handleGetCommitBoard(env, saToken, actor, body, fetcher, corsHead
     supplier,
     contract,
     reconciliation,
+    nightTrackingOrders,
+    nightStats,
+    itemsQueryDriver,
     commitDeductions,
     dataEnv: targetDataEnv,
     canEditCommit: canManageSuppliers(actor),
@@ -3106,20 +3838,26 @@ async function handleMapCommit2027Product(env, saToken, actor, body, fetcher, co
       updatedAt: nowIso
     });
 
-    // Preserve quy_om completely intact while enabling commit_voucher on this supplier
-    const curFundGroups = Array.isArray(curSup.fundGroups) ? curSup.fundGroups : [];
-    const hasQuyOm = Boolean(
-      curSup.hasQuyOm === true
-      || curSup.allotmentEnabled === true
-      || curFundGroups.includes('quy_om')
+    // Preserve quy_om and existing explicit 4-group flags intact without fake-assigning
+    const curNorm = normalizeSupplierFundGroupsV6820(curSup);
+    const nextNorm = normalizeSupplierFundGroupsV6820(
+      {
+        ...curNorm,
+        hasCommitVoucher: true
+      },
+      { legacyCommitVoucher: true, preserveLegacyPending: true }
     );
-    const nextFundGroups = hasQuyOm ? ['commit_voucher', 'quy_om'] : ['commit_voucher'];
 
     tx.set(OPS_COLLECTIONS.SUPPLIERS, canonicalCode, {
       ...curSup,
       supplierCode: canonicalCode,
+      hasCommit: nextNorm.hasCommit,
+      hasVoucher: nextNorm.hasVoucher,
+      hasTopAccount: nextNorm.hasTopAccount,
+      hasQuyOm: nextNorm.hasQuyOm,
       hasCommitVoucher: true,
-      fundGroups: nextFundGroups,
+      legacyCommitVoucherPending: nextNorm.legacyCommitVoucherPending,
+      fundGroups: nextNorm.fundGroups,
       updatedBy: actor.email || '',
       updatedAt: nowIso
     });
@@ -3135,11 +3873,11 @@ async function handleMapCommit2027Product(env, saToken, actor, body, fetcher, co
         supplierCode: canonicalCode,
         facilityId: entry.facilityId,
         supplierName: entry.supplierName,
-        preservedQuyOm: hasQuyOm
+        preservedQuyOm: nextNorm.hasQuyOm
       }
     });
 
-    return { entry, nextFundGroups };
+    return { entry, nextFundGroups: nextNorm.fundGroups };
   }, { fetcher });
 
   return jsonResponse({
@@ -3419,6 +4157,534 @@ async function handleAutoLinkCatalogHotels(env, saToken, actor, body, fetcher, c
   }, 200, corsHeaders);
 }
 
+function buildCatalogSyncDiffHash(hotel = {}) {
+  const payload = JSON.stringify({
+    f: cleanOpsDocId(hotel.facilityId || '', 96),
+    n: sanitizeOpsText(hotel.hotelName || '', 160),
+    r: sanitizeOpsText(hotel.region || '', 80),
+    rm: normalizeRoomTypeNames(hotel.roomTypeNames || [])
+  });
+  let h = 2166136261;
+  for (let i = 0; i < payload.length; i++) {
+    h ^= payload.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `h${(h >>> 0).toString(16).padStart(8, '0')}_${payload.length}`;
+}
+
+/**
+ * #5.2 PILOT-ONLY Sync: Danh mục Cổng CTV -> Hồ sơ NCC KLV.
+ * - HARD BLOCKS when activeDataEnv === 'live' (or requested dataEnv === 'live') without explicit live approval flag.
+ * - Priority match by facilityId / catalogHotelId; diff-hash avoids unnecessary Firestore writes.
+ * - Preserves 100% existing supplierCode (including legacy NCC-...), manually edited email/CC, fundGroups & notes.
+ * - Suspicious name collisions / missing facilityId go to `Cần ghép cơ sở` (ambiguous_sync_queue), NEVER duplicated.
+ * - Returns full Reconciliation Report (totalCatalogHotels, matchedCount, createdCount, unmatchedCount,
+ *   ambiguousNeedReviewCount, verifiedBookingToCcEligibleCount, rows[]).
+ */
+async function handleSyncCatalogToSuppliersPilot(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Phòng Sản phẩm, Quản lý hoặc Quản trị mới có quyền chạy đồng bộ thử NCC.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+  const requestedEnv = String(body?.dataEnv || sysCfg?.activeDataEnv || 'pilot').trim().toLowerCase();
+  const isLiveBlocked = (sysCfg?.activeDataEnv === 'live' || requestedEnv === 'live') && sysCfg?.supplierSyncLiveApproved !== true;
+  if (isLiveBlocked) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'PILOT_ONLY_SYNC_BLOCKED',
+        dataEnv: 'live',
+        message: 'Đồng bộ Danh mục Cổng CTV -> Hồ sơ NCC hiện khóa cứng chỉ chạy thử trên Pilot. Cần duyệt báo cáo đối chiếu trước khi bật Live.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dryRun = body?.dryRun !== false;
+  let rawCatalogHotels = Array.isArray(body?.catalogHotels) ? body.catalogHotels : null;
+  if (!rawCatalogHotels) {
+    const vaultKey = String(body?.vaultKey || env?.CTV_VAULT_KEY || '').trim();
+    if (!vaultKey) {
+      return jsonResponse(
+        { ok: false, error: 'CATALOG_HOTELS_REQUIRED', message: 'Thiếu danh sách khách sạn Danh mục Cổng CTV (catalogHotels) để đồng bộ thử Pilot.' },
+        400,
+        corsHeaders
+      );
+    }
+    const vaultDoc = await fsGetDoc(
+      env,
+      saToken,
+      `portal_vault/${encodeURIComponent(vaultKey)}/meta`,
+      'index',
+      fetcher
+    ).catch(() => null);
+    rawCatalogHotels = extractCatalogHotelsFromVaultDoc(vaultDoc?.data);
+  }
+
+  const [allSupplierDocs, allFacilityDocs, queueDoc] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.FACILITIES, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => []),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, fetcher).catch(() => null)
+  ]);
+
+  const activeSuppliers = (Array.isArray(allSupplierDocs) ? allSupplierDocs : [])
+    .map((d) => ({
+      supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+      ...(d?.data || {})
+    }))
+    .filter((s) => s.supplierCode && s.isAliasRedirect !== true && s.active !== false);
+
+  const supByCode = new Map();
+  const supByFacilityId = new Map();
+  const supByCatalogId = new Map();
+  const hotelSupsByNormName = new Map();
+  for (const s of activeSuppliers) {
+    supByCode.set(s.supplierCode, s);
+    const fid = cleanOpsDocId(s.facilityId || '', 96);
+    const cid = cleanOpsDocId(s.catalogHotelId || '', 96);
+    if (fid && !supByFacilityId.has(fid)) supByFacilityId.set(fid, s);
+    if (cid && !supByCatalogId.has(cid)) supByCatalogId.set(cid, s);
+    if (normalizeServiceType(s.serviceType, 'hotel') === 'hotel') {
+      const nn = normalizeCatalogMatchName(s.name || s.supplierName || '');
+      if (nn) {
+        if (!hotelSupsByNormName.has(nn)) hotelSupsByNormName.set(nn, []);
+        hotelSupsByNormName.get(nn).push(s);
+      }
+    }
+  }
+
+  for (const fd of (Array.isArray(allFacilityDocs) ? allFacilityDocs : [])) {
+    const fid = cleanOpsDocId(fd?.id || fd?.data?.facilityId || '', 96);
+    const ownerCode = cleanOpsDocId(fd?.data?.supplierCode || '', 40).toUpperCase();
+    if (fid && ownerCode && supByCode.has(ownerCode) && !supByFacilityId.has(fid)) {
+      supByFacilityId.set(fid, supByCode.get(ownerCode));
+    }
+  }
+
+  // Optional verified email rows from file Nguồn hàng (`email_ncc`)
+  const verifiedEmailByCode = new Map();
+  for (const er of (Array.isArray(body?.emailSourceRows) ? body.emailSourceRows : [])) {
+    if (!er || typeof er !== 'object') continue;
+    const code = cleanOpsDocId(er.supplierCode || er.code || '', 40).toUpperCase();
+    const to = normalizeEmail(er.bookingEmail || er.to || '');
+    if (!code || !to) continue;
+    const isVer = er.emailVerified === true || isVerifiedStatusText(er.emailVerifiedStatus || er.status || '');
+    if (!isVer) continue;
+    const { ccList } = normalizeSupplierCcList(er.bookingCcEmails ?? er.cc ?? '', to);
+    verifiedEmailByCode.set(code, { bookingEmail: to, bookingCcEmails: ccList });
+  }
+
+  const seenCatalogIds = new Set();
+  const matchedSupCodes = new Set();
+  const toUpdateMetadata = [];
+  const toCreateNew = [];
+  const ambiguousQueueAdds = [];
+  const reportRows = [];
+  let unchangedSkippedCount = 0;
+  let matchedCount = 0;
+  let createdCount = 0;
+  let ambiguousNeedReviewCount = 0;
+  const nowIso = new Date().toISOString();
+
+  const normalizedCatalog = (Array.isArray(rawCatalogHotels) ? rawCatalogHotels : []).filter((h) => h && typeof h === 'object');
+
+  for (let idx = 0; idx < normalizedCatalog.length; idx++) {
+    const h = normalizedCatalog[idx];
+    const facilityId = cleanOpsDocId(h.facilityId || h.id || h.hotelId || h.publicId || '', 96);
+    const hotelName = sanitizeOpsText(h.hotelName || h.name || h.title || '', 160);
+    const region = sanitizeOpsText(h.region || h.location || h.province || h.area || '', 80);
+    const roomTypeNames = normalizeRoomTypeNames(h.roomTypeNames || h.roomTypes || []);
+    const normName = normalizeCatalogMatchName(hotelName);
+
+    if (!facilityId) {
+      ambiguousNeedReviewCount += 1;
+      const entryId = buildAmbiguousEntryId({ facilityId: '', name: hotelName || `catalog_${idx + 1}` }, idx);
+      ambiguousQueueAdds.push({
+        entryId,
+        facilityId: '',
+        facilityName: hotelName || `Cơ sở #${idx + 1}`,
+        region,
+        serviceType: 'hotel',
+        reason: 'MISSING_FACILITY_ID',
+        candidateIds: [],
+        source: 'sync_catalog_to_suppliers_pilot',
+        status: 'pending',
+        createdAt: nowIso
+      });
+      reportRows.push({
+        facilityId: '',
+        hotelName: hotelName || `Cơ sở #${idx + 1}`,
+        region,
+        supplierCode: '',
+        status: 'ambiguous_need_review',
+        diffAction: 'need_review',
+        bookingEmail: '',
+        bookingCcEmails: [],
+        verifiedToCcEligible: false,
+        reason: 'MISSING_FACILITY_ID',
+        candidateSupplierCodes: []
+      });
+      continue;
+    }
+
+    if (seenCatalogIds.has(facilityId)) continue;
+    seenCatalogIds.add(facilityId);
+
+    const diffHash = buildCatalogSyncDiffHash({ facilityId, hotelName, region, roomTypeNames });
+    const existing = supByFacilityId.get(facilityId) || supByCatalogId.get(facilityId) || null;
+
+    if (existing) {
+      matchedCount += 1;
+      matchedSupCodes.add(existing.supplierCode);
+      const srcMail = verifiedEmailByCode.get(existing.supplierCode) || null;
+      const effEmail = normalizeEmail(existing.bookingEmail || srcMail?.bookingEmail || '');
+      const effCc = Array.isArray(existing.bookingCcEmails) && existing.bookingCcEmails.length > 0
+        ? existing.bookingCcEmails
+        : (srcMail?.bookingCcEmails || []);
+      const effVerified = Boolean((existing.emailVerified === true && normalizeEmail(existing.bookingEmail)) || srcMail);
+
+      const unchanged = (
+        existing.catalogSyncHash === diffHash
+        && existing.facilityId === facilityId
+        && existing.catalogHotelId === facilityId
+        && existing.facilityLinkStatus === 'linked'
+      );
+      if (unchanged) {
+        unchangedSkippedCount += 1;
+      } else {
+        toUpdateMetadata.push({
+          supplierCode: existing.supplierCode,
+          facilityId,
+          hotelName: hotelName || existing.name || facilityId,
+          region: region || existing.region || '',
+          roomTypeNames,
+          diffHash
+        });
+      }
+
+      reportRows.push({
+        facilityId,
+        hotelName: hotelName || existing.name || facilityId,
+        region: region || existing.region || '',
+        supplierCode: existing.supplierCode,
+        status: 'matched',
+        diffAction: unchanged ? 'unchanged_skipped' : 'updated_metadata',
+        bookingEmail: effEmail,
+        bookingCcEmails: effCc,
+        verifiedToCcEligible: effVerified,
+        reason: unchanged ? 'DIFF_HASH_UNCHANGED' : 'FACILITY_ID_MATCHED',
+        candidateSupplierCodes: []
+      });
+      continue;
+    }
+
+    // Check suspicious same-name collisions with existing suppliers -> send to Cần ghép cơ sở (NEVER auto-merge or duplicate!)
+    const namePeers = normName ? (hotelSupsByNormName.get(normName) || []) : [];
+    if (namePeers.length > 0) {
+      ambiguousNeedReviewCount += 1;
+      const candCodes = namePeers.map((p) => p.supplierCode);
+      const entryId = buildAmbiguousEntryId({ facilityId, name: hotelName || facilityId }, idx);
+      ambiguousQueueAdds.push({
+        entryId,
+        facilityId,
+        facilityName: hotelName || facilityId,
+        region,
+        serviceType: 'hotel',
+        reason: 'POSSIBLE_DUPLICATE_NAME_NEED_REVIEW',
+        candidateIds: candCodes.slice(0, 10),
+        source: 'sync_catalog_to_suppliers_pilot',
+        status: 'pending',
+        createdAt: nowIso
+      });
+      reportRows.push({
+        facilityId,
+        hotelName: hotelName || facilityId,
+        region,
+        supplierCode: '',
+        status: 'ambiguous_need_review',
+        diffAction: 'need_review',
+        bookingEmail: '',
+        bookingCcEmails: [],
+        verifiedToCcEligible: false,
+        reason: 'POSSIBLE_DUPLICATE_NAME_NEED_REVIEW',
+        candidateSupplierCodes: candCodes
+      });
+      continue;
+    }
+
+    // Genuinely new hotel from CTV catalog -> create KSxxxx on Pilot
+    createdCount += 1;
+    const createSpec = {
+      facilityId,
+      hotelName: hotelName || facilityId,
+      region,
+      roomTypeNames,
+      diffHash
+    };
+    toCreateNew.push(createSpec);
+    reportRows.push({
+      facilityId,
+      hotelName: createSpec.hotelName,
+      region,
+      supplierCode: '',
+      status: 'created',
+      diffAction: dryRun ? 'would_create' : 'create_new',
+      bookingEmail: '',
+      bookingCcEmails: [],
+      verifiedToCcEligible: false,
+      reason: 'NEW_CATALOG_HOTEL',
+      candidateSupplierCodes: []
+    });
+  }
+
+  // Unmatched active hotel suppliers (exist in KLV ops_suppliers, not matched in current catalog)
+  let unmatchedCount = 0;
+  for (const s of activeSuppliers) {
+    if (normalizeServiceType(s.serviceType, 'hotel') !== 'hotel') continue;
+    if (matchedSupCodes.has(s.supplierCode)) continue;
+    unmatchedCount += 1;
+    const effEmail = normalizeEmail(s.bookingEmail || '');
+    const effVerified = Boolean(s.emailVerified === true && effEmail);
+    reportRows.push({
+      facilityId: s.facilityId || '',
+      hotelName: s.name || s.supplierCode,
+      region: s.region || '',
+      supplierCode: s.supplierCode,
+      status: 'unmatched',
+      diffAction: 'unlinked_only',
+      bookingEmail: effEmail,
+      bookingCcEmails: Array.isArray(s.bookingCcEmails) ? s.bookingCcEmails : [],
+      verifiedToCcEligible: effVerified,
+      reason: s.facilityId ? 'NOT_IN_CURRENT_CATALOG' : 'UNLINKED_MANUAL_SUPPLIER',
+      candidateSupplierCodes: []
+    });
+  }
+
+  let writtenMetadataCount = 0;
+  let writtenCreatedCount = 0;
+  const createdByFacilityId = new Map();
+
+  if (!dryRun && (toUpdateMetadata.length > 0 || toCreateNew.length > 0 || ambiguousQueueAdds.length > 0)) {
+    // 1. Metadata-only updates for matched suppliers (strictly preserves manual edits: supplierCode, email/CC, fundGroups, notes)
+    for (let i = 0; i < toUpdateMetadata.length; i += PILOT_SYNC_CHUNK_SIZE) {
+      const slice = toUpdateMetadata.slice(i, i + PILOT_SYNC_CHUNK_SIZE);
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        const docNames = slice.map((u) => fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, u.supplierCode));
+        const snapMap = await tx.batchGet(docNames);
+        for (const u of slice) {
+          const snap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, u.supplierCode));
+          if (!snap?.exists || !snap.data || snap.data.isAliasRedirect === true) continue;
+          const cur = snap.data;
+          const nextRoomTypes = (Array.isArray(cur.roomTypeNames) && cur.roomTypeNames.length > 0)
+            ? cur.roomTypeNames
+            : u.roomTypeNames;
+          tx.set(OPS_COLLECTIONS.SUPPLIERS, u.supplierCode, {
+            ...cur,
+            supplierCode: u.supplierCode,
+            facilityId: u.facilityId,
+            catalogHotelId: u.facilityId,
+            catalogHotelName: u.hotelName,
+            facilityLinkStatus: 'linked',
+            catalogSyncHash: u.diffHash,
+            roomTypeNames: nextRoomTypes,
+            updatedAt: nowIso
+          });
+          tx.set(OPS_COLLECTIONS.FACILITIES, u.facilityId, {
+            facilityId: u.facilityId,
+            supplierCode: u.supplierCode,
+            facilityName: cur.name || u.hotelName,
+            region: cur.region || u.region,
+            serviceType: 'hotel',
+            active: true,
+            updatedAt: nowIso
+          });
+          writtenMetadataCount += 1;
+        }
+      }, { fetcher });
+    }
+
+    // 2. Create new KSxxxx suppliers for genuinely new catalog hotels
+    for (let i = 0; i < toCreateNew.length; i += PILOT_SYNC_CHUNK_SIZE) {
+      const slice = toCreateNew.slice(i, i + PILOT_SYNC_CHUNK_SIZE);
+      const isLast = i + PILOT_SYNC_CHUNK_SIZE >= toCreateNew.length;
+      const chunkAmb = isLast ? ambiguousQueueAdds : [];
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        const counterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterIdForPrefix('KS'));
+        const facNames = slice.map((it) => fsDocName(env, OPS_COLLECTIONS.FACILITIES, it.facilityId));
+        const queueName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID);
+        const toRead = [counterName, ...facNames];
+        if (chunkAmb.length > 0) toRead.push(queueName);
+        const snapMap = await tx.batchGet(toRead);
+
+        let curSeq = Math.max(0, Number(snapMap.get(counterName)?.data?.currentSeq) || 0);
+        let mutatedCounter = false;
+
+        for (const item of slice) {
+          const existingFac = snapMap.get(fsDocName(env, OPS_COLLECTIONS.FACILITIES, item.facilityId));
+          if (existingFac?.exists && existingFac.data?.supplierCode) {
+            createdByFacilityId.set(item.facilityId, existingFac.data.supplierCode);
+            continue;
+          }
+          curSeq += 1;
+          mutatedCounter = true;
+          const supplierCode = formatSupplierCodeByType('hotel', curSeq);
+          createdByFacilityId.set(item.facilityId, supplierCode);
+
+          tx.set(OPS_COLLECTIONS.FACILITIES, item.facilityId, {
+            facilityId: item.facilityId,
+            supplierCode,
+            facilityName: item.hotelName,
+            region: item.region,
+            serviceType: 'hotel',
+            active: true,
+            createdBy: actor.email,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+          tx.set(OPS_COLLECTIONS.SUPPLIERS, supplierCode, {
+            supplierCode,
+            facilityId: item.facilityId,
+            catalogHotelId: item.facilityId,
+            catalogHotelName: item.hotelName,
+            facilityLinkStatus: 'linked',
+            catalogSyncHash: item.diffHash,
+            name: item.hotelName,
+            serviceType: 'hotel',
+            region: item.region,
+            bookingEmail: '',
+            bookingCcEmails: [],
+            emailVerified: false,
+            emailVerifiedStatus: 'Chưa có email',
+            emailStatus: 'Chưa có email',
+            roomTypeNames: item.roomTypeNames,
+            fundGroups: [],
+            hasCommit: false,
+            hasVoucher: false,
+            hasTopAccount: false,
+            hasQuyOm: false,
+            hasCommitVoucher: false,
+            legacyCommitVoucherPending: false,
+            allotmentEnabled: false,
+            notes: '',
+            dataEnv: 'pilot',
+            source: 'pilot_catalog_sync',
+            isAliasRedirect: false,
+            active: true,
+            createdBy: actor.email,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+          writtenCreatedCount += 1;
+        }
+
+        if (mutatedCounter) {
+          tx.set(OPS_COLLECTIONS.COUNTERS, counterIdForPrefix('KS'), {
+            counterId: counterIdForPrefix('KS'),
+            dataEnv: 'global',
+            prefix: 'KS',
+            startNumber: 1,
+            currentSeq: curSeq,
+            updatedAt: nowIso
+          });
+        }
+
+        if (chunkAmb.length > 0) {
+          const prevEntries = Array.isArray(snapMap.get(queueName)?.data?.entries)
+            ? snapMap.get(queueName).data.entries.slice()
+            : (Array.isArray(queueDoc?.data?.entries) ? queueDoc.data.entries.slice() : []);
+          const existingIds = new Set(prevEntries.map((e) => e?.entryId).filter(Boolean));
+          let added = 0;
+          for (const amb of chunkAmb) {
+            if (existingIds.has(amb.entryId)) continue;
+            existingIds.add(amb.entryId);
+            prevEntries.push(amb);
+            added += 1;
+          }
+          if (added > 0) {
+            tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, {
+              entries: prevEntries,
+              updatedAt: nowIso
+            });
+          }
+        }
+
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'sync_catalog_to_suppliers_pilot',
+          entityType: 'supplier_batch',
+          entityId: `pilot_sync_${Date.now()}`,
+          dataEnv: 'pilot',
+          detail: {
+            totalCatalogHotels: normalizedCatalog.length,
+            matchedCount,
+            createdCount: writtenCreatedCount,
+            updatedMetadataCount: writtenMetadataCount,
+            ambiguousNeedReviewCount
+          }
+        });
+      }, { fetcher });
+    }
+
+    // If there were no new creations but we have ambiguous entries, persist them cleanly
+    if (toCreateNew.length === 0 && ambiguousQueueAdds.length > 0) {
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        const queueName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID);
+        const snapMap = await tx.batchGet([queueName]);
+        const prevEntries = Array.isArray(snapMap.get(queueName)?.data?.entries)
+          ? snapMap.get(queueName).data.entries.slice()
+          : [];
+        const existingIds = new Set(prevEntries.map((e) => e?.entryId).filter(Boolean));
+        let added = 0;
+        for (const amb of ambiguousQueueAdds) {
+          if (existingIds.has(amb.entryId)) continue;
+          existingIds.add(amb.entryId);
+          prevEntries.push(amb);
+          added += 1;
+        }
+        if (added > 0) {
+          tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, {
+            entries: prevEntries,
+            updatedAt: nowIso
+          });
+        }
+      }, { fetcher });
+    }
+
+    // Fill newly allocated supplierCodes into reportRows
+    for (const row of reportRows) {
+      if (row.status === 'created' && row.facilityId && createdByFacilityId.has(row.facilityId)) {
+        row.supplierCode = createdByFacilityId.get(row.facilityId);
+      }
+    }
+  }
+
+  const verifiedBookingToCcEligibleCount = reportRows.filter((r) => r.verifiedToCcEligible === true).length;
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: 'pilot',
+    dryRun,
+    totalCatalogHotels: normalizedCatalog.length,
+    matchedCount,
+    unchangedSkippedCount,
+    updatedMetadataCount: dryRun ? toUpdateMetadata.length : writtenMetadataCount,
+    createdCount: dryRun ? createdCount : writtenCreatedCount,
+    unmatchedCount,
+    ambiguousNeedReviewCount,
+    verifiedBookingToCcEligibleCount,
+    rows: reportRows,
+    generatedAt: nowIso
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -3485,6 +4751,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'auto_link_catalog_hotels') {
       return await handleAutoLinkCatalogHotels(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'sync_catalog_to_suppliers_pilot') {
+      return await handleSyncCatalogToSuppliersPilot(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'upsert_commit') {
       return await handleUpsertCommit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

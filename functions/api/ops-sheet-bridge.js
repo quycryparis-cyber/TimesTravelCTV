@@ -26,11 +26,17 @@ import {
   COMMIT_2027_SHEET_ID,
   FORBIDDEN_PRICE_SHEET_SHA256,
   OPS_COLLECTIONS,
+  STAFF_ID_CANONICAL_RE,
+  SUPPLIER_FUND_GROUP_KEYS,
   cleanOpsDocId,
   formatCanonicalBranchCode,
+  isCanonicalStaffId,
+  isLegacyOrCanonicalSupplierCode,
   isValidSupplierCodeV684,
-  normalizeCommit2027Category,
+  normalizeCanonicalStaffId,
   normalizeCommit2027Unit,
+  normalizeFundGroupTokenV6820,
+  normalizeSupplierFundGroupsV6820,
   parseNullableCommitNumber,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
@@ -51,12 +57,12 @@ import {
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
 import {
-  normalizeFundGroupFilter,
   normalizeSupplierCcList,
   parseIntegratedEmailRows
 } from './ops-suppliers.js';
 
 export const MAX_BRIDGE_BODY_BYTES = 512_000;
+export const MAX_STAFF_ROSTER_STAGING_ROWS = 1000;
 export const BRIDGE_TIMESTAMP_MAX_SKEW_SEC = 300;
 export const BRIDGE_CHUNK_SIZE = 180;
 export const BRIDGE_DOMAINS = Object.freeze([
@@ -609,6 +615,52 @@ function parseNullableCommitDecimal(raw) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 }
 
+/**
+ * Strict 4-group + 'unclassified' classifier for WB3 / supplier_funds (v6.8.20 #5 — 5.3 A modified).
+ * NEVER fake-assigns 'commit' when category/note/status is ambiguous -> returns 'unclassified'.
+ */
+export function normalizeCommit2027CategoryStrict(rawCat, rawCommitAmount, rawNote = '', rawStatus = '') {
+  const catFolded = foldVi(rawCat || '').replace(/[\s-]+/g, '_');
+  if (catFolded === 'unclassified' || catFolded === 'chua_phan_loai' || catFolded === 'pending' || catFolded === 'ambiguous') {
+    return 'unclassified';
+  }
+  if (catFolded === 'top_account' || catFolded === 'topaccount' || catFolded === 'top_acc' || catFolded === 'topacc') {
+    return 'top_account';
+  }
+  if (catFolded === 'voucher') return 'voucher';
+  if (catFolded === 'quy_om' || catFolded === 'quyom' || catFolded === 'allotment' || catFolded === 'lock') {
+    return 'quy_om';
+  }
+  if (catFolded === 'commit' || catFolded === 'cam_ket') return 'commit';
+
+  const combo = foldVi(`${rawCat || ''} ${rawNote || ''} ${rawStatus || ''}`);
+  if (
+    combo.includes('top account')
+    || combo.includes('top_account')
+    || combo.includes('topaccount')
+    || combo.includes('top acc')
+    || combo.includes('top_acc')
+    || combo.includes('topacc')
+  ) {
+    return 'top_account';
+  }
+  if (combo.includes('voucher') || /\bvc\b/.test(combo)) return 'voucher';
+  if (
+    combo.includes('quy om')
+    || combo.includes('quy_om')
+    || combo.includes('quyom')
+    || combo.includes('allotment')
+    || /\block\b/.test(combo)
+  ) {
+    return 'quy_om';
+  }
+  if ((rawCommitAmount === null || rawCommitAmount === undefined || rawCommitAmount === '') && /\btop\b/.test(combo)) {
+    return 'top_account';
+  }
+  if (combo.includes('commit') || combo.includes('cam ket')) return 'commit';
+  return 'unclassified';
+}
+
 function normalizeCommit2027SnapshotPayload(body, rows, workbookId, nowIso) {
   const commitSnapIn = body?.meta?.commitSnapshot && typeof body.meta.commitSnapshot === 'object'
     ? body.meta.commitSnapshot
@@ -619,6 +671,7 @@ function normalizeCommit2027SnapshotPayload(body, rows, workbookId, nowIso) {
 
   const summaryRows = [];
   const seenSp = new Set();
+  let unclassifiedCount = 0;
   for (const r of rawSummary) {
     if (!r || typeof r !== 'object') continue;
     const productCode = sanitizeOpsText(r.productCode || r.maSp || '', 64).toUpperCase();
@@ -634,15 +687,23 @@ function normalizeCommit2027SnapshotPayload(body, rows, workbookId, nowIso) {
     const sourceLabel = sanitizeOpsText(r.sourceLabel || '', 80);
     const note = sanitizeOpsText(r.note || '', 300);
     const unit = normalizeCommit2027Unit(r.unit || '') || 'Đêm';
-    const category = normalizeCommit2027Category(
+    const category = normalizeCommit2027CategoryStrict(
       r.category || r.fundCategory || '',
       rawCommit,
       `${note} ${sourceLabel} ${unit}`,
       contractStatus
     );
-    const isTopAcc = category === 'top_acc';
+    if (category === 'unclassified') unclassifiedCount += 1;
+    const isTopAcc = category === 'top_account' || category === 'top_acc';
+    const explicitRowGroups = Array.isArray(r.fundGroups)
+      ? r.fundGroups.map((g) => normalizeFundGroupTokenV6820(g)).filter((g) => SUPPLIER_FUND_GROUP_KEYS.includes(g))
+      : [];
+    if (SUPPLIER_FUND_GROUP_KEYS.includes(category) && !explicitRowGroups.includes(category)) {
+      explicitRowGroups.push(category);
+    }
+    const orderedRowGroups = SUPPLIER_FUND_GROUP_KEYS.filter((k) => explicitRowGroups.includes(k));
     const canonicalCodeRaw = cleanOpsDocId(r.supplierCode || '', 40).toUpperCase();
-    const canonicalSupplierCode = isValidSupplierCodeV684(canonicalCodeRaw) ? canonicalCodeRaw : '';
+    const canonicalSupplierCode = isLegacyOrCanonicalSupplierCode(canonicalCodeRaw) ? canonicalCodeRaw : '';
 
     summaryRows.push({
       productCode,
@@ -651,6 +712,7 @@ function normalizeCommit2027SnapshotPayload(body, rows, workbookId, nowIso) {
       tourkitCode: sanitizeOpsText(r.tourkitCode || '', 64).toUpperCase(),
       canonicalSupplierCode,
       category,
+      fundGroups: orderedRowGroups,
       unit,
       commitAmount: isTopAcc ? null : rawCommit,
       soldAmount,
@@ -713,6 +775,7 @@ function normalizeCommit2027SnapshotPayload(body, rows, workbookId, nowIso) {
     monthlyRows,
     milestones,
     summaryCount: summaryRows.length,
+    unclassifiedCount,
     monthlyCount: monthlyRows.length,
     milestoneCount: milestones.length,
     updatedAt: nowIso
@@ -795,9 +858,11 @@ async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonc
       ? mappingsDoc.data.mappings
       : (mappingsDoc?.data?.byProductCode && typeof mappingsDoc.data.byProductCode === 'object' ? mappingsDoc.data.byProductCode : {});
 
-    // STRICT matching ONLY by explicit ops_system_config/commit_2027_mappings OR canonical Scheme C supplierCode.
-    // NEVER auto-match by supplier name or Tourkit code!
+    // STRICT matching ONLY by explicit ops_system_config/commit_2027_mappings OR canonical/legacy supplierCode.
+    // NEVER auto-match by supplier name or Tourkit code, and NEVER fake-assign labels for 'unclassified' rows!
     const matchedSuppliers = new Map();
+    const matchedGroupsByCode = new Map();
+    const unclassifiedByCode = new Set();
     let unmappedCount = 0;
     for (const item of snapshot.summaryRows) {
       let sup = null;
@@ -811,23 +876,42 @@ async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonc
           sup = byCode.get(byFacId.get(mappedFac)) || null;
         }
       }
-      if (!sup && item.canonicalSupplierCode && isValidSupplierCodeV684(item.canonicalSupplierCode) && byCode.has(item.canonicalSupplierCode)) {
+      if (
+        !sup
+        && item.canonicalSupplierCode
+        && (isValidSupplierCodeV684(item.canonicalSupplierCode) || isLegacyOrCanonicalSupplierCode(item.canonicalSupplierCode))
+        && byCode.has(item.canonicalSupplierCode)
+      ) {
         sup = byCode.get(item.canonicalSupplierCode);
       }
 
       if (sup) {
         matchedSuppliers.set(sup.supplierCode, sup);
+        if (!matchedGroupsByCode.has(sup.supplierCode)) {
+          matchedGroupsByCode.set(sup.supplierCode, new Set());
+        }
+        const gSet = matchedGroupsByCode.get(sup.supplierCode);
+        const explicitList = Array.isArray(item.fundGroups) ? item.fundGroups : [];
+        for (const g of explicitList) {
+          if (SUPPLIER_FUND_GROUP_KEYS.includes(g)) gSet.add(g);
+        }
+        if (SUPPLIER_FUND_GROUP_KEYS.includes(item.category)) {
+          gSet.add(item.category);
+        }
+        if (item.category === 'unclassified' && explicitList.length === 0) {
+          unclassifiedByCode.add(sup.supplierCode);
+        }
       } else {
         unmappedCount += 1;
       }
     }
 
-    // 1. Save full 3-tab Commit 2027 snapshot intact (preserving Đêm / Voucher / VND & Top ACC null commitAmount)
+    // 1. Save full 3-tab Commit 2027 snapshot intact (preserving Đêm / Voucher / VND, Top Account null commitAmount & unclassified rows)
     await runFirestoreTransaction(env, saToken, async (tx) => {
       tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'commit_2027_snapshot', snapshot);
     }, { fetcher });
 
-    // 2. Update hasCommitVoucher: true ONLY on explicitly matched / canonical suppliers, preserving quy_om untouched!
+    // 2. Update independent 4 fund flags ONLY for explicitly classified rows; NEVER fake-assign Commit/Voucher/Top Account for unclassified!
     const matchedList = Array.from(matchedSuppliers.values());
     const chunkLimit = Math.min(175, BRIDGE_CHUNK_SIZE);
     let writtenCount = 0;
@@ -835,19 +919,49 @@ async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonc
       const chunk = matchedList.slice(i, i + chunkLimit);
       await runFirestoreTransaction(env, saToken, async (tx) => {
         for (const sup of chunk) {
-          const existingHasQuyOm = Boolean(
-            sup.hasQuyOm === true
-            || sup.allotmentEnabled === true
-            || (Array.isArray(sup.fundGroups) && sup.fundGroups.includes('quy_om'))
+          const existingNorm = normalizeSupplierFundGroupsV6820(sup);
+          const incomingExplicit = Array.from(matchedGroupsByCode.get(sup.supplierCode) || []);
+          const mergedGroups = Array.from(new Set([...existingNorm.fundGroups, ...incomingExplicit]));
+          const nextNorm = normalizeSupplierFundGroupsV6820({
+            fundGroups: mergedGroups,
+            hasCommit: existingNorm.hasCommit || incomingExplicit.includes('commit'),
+            hasVoucher: existingNorm.hasVoucher || incomingExplicit.includes('voucher'),
+            hasTopAccount: existingNorm.hasTopAccount || incomingExplicit.includes('top_account'),
+            hasQuyOm: existingNorm.hasQuyOm || sup.allotmentEnabled === true || incomingExplicit.includes('quy_om'),
+            legacyCommitVoucherPending: existingNorm.legacyCommitVoucherPending
+          });
+          const unclassifiedFundPending = Boolean(
+            unclassifiedByCode.has(sup.supplierCode)
+            && !nextNorm.hasCommit
+            && !nextNorm.hasVoucher
+            && !nextNorm.hasTopAccount
           );
-          const nextFundGroups = existingHasQuyOm ? ['commit_voucher', 'quy_om'] : ['commit_voucher'];
           tx.set(OPS_COLLECTIONS.SUPPLIERS, sup.supplierCode, {
-            fundGroups: nextFundGroups,
-            hasCommitVoucher: true,
+            fundGroups: nextNorm.fundGroups,
+            hasCommit: nextNorm.hasCommit,
+            hasVoucher: nextNorm.hasVoucher,
+            hasTopAccount: nextNorm.hasTopAccount,
+            hasQuyOm: nextNorm.hasQuyOm,
+            hasCommitVoucher: nextNorm.hasCommitVoucher,
+            legacyCommitVoucherPending: nextNorm.legacyCommitVoucherPending,
+            allotmentEnabled: nextNorm.hasQuyOm,
+            unclassifiedFundPending,
             fundSyncUpdatedAt: nowIso,
             updatedAt: nowIso
           }, {
-            updateMask: ['fundGroups', 'hasCommitVoucher', 'fundSyncUpdatedAt', 'updatedAt']
+            updateMask: [
+              'fundGroups',
+              'hasCommit',
+              'hasVoucher',
+              'hasTopAccount',
+              'hasQuyOm',
+              'hasCommitVoucher',
+              'legacyCommitVoucherPending',
+              'allotmentEnabled',
+              'unclassifiedFundPending',
+              'fundSyncUpdatedAt',
+              'updatedAt'
+            ]
           });
         }
       }, { fetcher });
@@ -865,6 +979,7 @@ async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonc
       detail: {
         mode: 'commit_2027_snapshot',
         summaryCount: snapshot.summaryRows.length,
+        unclassifiedCount: snapshot.unclassifiedCount,
         monthlyCount: snapshot.monthlyRows.length,
         milestoneCount: snapshot.milestones.length,
         mappedCount: matchedList.length,
@@ -883,6 +998,7 @@ async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonc
         workbookId,
         snapshotSaved: true,
         summaryCount: snapshot.summaryRows.length,
+        unclassifiedCount: snapshot.unclassifiedCount,
         monthlyCount: snapshot.monthlyRows.length,
         milestoneCount: snapshot.milestones.length,
         mappedCount: matchedList.length,
@@ -910,9 +1026,6 @@ async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonc
   rows.forEach((r, idx) => {
     const code = cleanOpsDocId(r?.supplierCode ?? r?.code ?? r?.maNcc ?? '', 40).toUpperCase();
     const fid = cleanOpsDocId(r?.facilityId ?? r?.hotelId ?? r?.idCoSo ?? '', 96);
-    const groups = normalizeFundGroupFilter(r?.fundGroups ?? r?.fundGroup ?? []);
-    if (r?.hasCommitVoucher === true && !groups.includes('commit_voucher')) groups.push('commit_voucher');
-    if ((r?.hasQuyOm === true || r?.allotmentEnabled === true) && !groups.includes('quy_om')) groups.push('quy_om');
 
     const sup = code ? byCode.get(code) : (fid && byFacId.has(fid) ? byCode.get(byFacId.get(fid)) : null);
     if (!sup) {
@@ -943,15 +1056,61 @@ async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonc
       return;
     }
 
-    const prevSet = groupedByCode.get(sup.supplierCode) || new Set();
-    for (const g of groups) prevSet.add(g);
-    groupedByCode.set(sup.supplierCode, prevSet);
+    const rawList = [];
+    const pushTokens = (val) => {
+      if (Array.isArray(val)) {
+        for (const item of val) pushTokens(item);
+      } else if (typeof val === 'string' && val.trim()) {
+        for (const part of val.split(/[,;]/)) {
+          const t = part.trim();
+          if (t) rawList.push(t);
+        }
+      }
+    };
+    pushTokens(r?.fundGroups);
+    pushTokens(r?.fundGroup);
+    pushTokens(r?.category);
+
+    const acc = groupedByCode.get(sup.supplierCode) || {
+      explicit: new Set(),
+      legacyCommitVoucher: false,
+      sawUnclassified: false
+    };
+    for (const rawTok of rawList) {
+      const f = foldVi(rawTok).replace(/[\s-]+/g, '_');
+      if (f === 'unclassified' || f === 'chua_phan_loai') {
+        acc.sawUnclassified = true;
+        continue;
+      }
+      const normTok = normalizeFundGroupTokenV6820(rawTok);
+      if (normTok === 'commit_voucher') acc.legacyCommitVoucher = true;
+      else if (SUPPLIER_FUND_GROUP_KEYS.includes(normTok)) acc.explicit.add(normTok);
+    }
+    if (r?.hasCommit === true || r?.fundCommit === true) acc.explicit.add('commit');
+    if (r?.hasVoucher === true || r?.fundVoucher === true) acc.explicit.add('voucher');
+    if (r?.hasTopAccount === true || r?.fundTopAccount === true) acc.explicit.add('top_account');
+    if (r?.hasQuyOm === true || r?.fundQuyOm === true || r?.allotmentEnabled === true) acc.explicit.add('quy_om');
+    if (r?.hasCommitVoucher === true || r?.legacyCommitVoucherPending === true) acc.legacyCommitVoucher = true;
+
+    groupedByCode.set(sup.supplierCode, acc);
   });
 
-  const validUpdates = Array.from(groupedByCode.entries()).map(([supplierCode, set]) => ({
-    supplierCode,
-    fundGroups: ['commit_voucher', 'quy_om'].filter((g) => set.has(g))
-  }));
+  const validUpdates = Array.from(groupedByCode.entries()).map(([supplierCode, acc]) => {
+    const norm = normalizeSupplierFundGroupsV6820(
+      {
+        fundGroups: Array.from(acc.explicit),
+        legacyCommitVoucherPending: acc.legacyCommitVoucher
+      },
+      { legacyCommitVoucher: acc.legacyCommitVoucher }
+    );
+    return {
+      supplierCode,
+      ...norm,
+      unclassifiedFundPending: Boolean(
+        acc.sawUnclassified && !norm.hasCommit && !norm.hasVoucher && !norm.hasTopAccount
+      )
+    };
+  });
 
   const wipeCheck = await checkZeroWipeGuard({
     env,
@@ -971,17 +1130,32 @@ async function processSupplierFundsDomain({ env, saToken, body, workbookId, nonc
     const chunk = validUpdates.slice(i, i + chunkLimit);
     await runFirestoreTransaction(env, saToken, async (tx) => {
       for (const item of chunk) {
-        const hasCommitVoucher = item.fundGroups.includes('commit_voucher');
-        const hasQuyOm = item.fundGroups.includes('quy_om');
         tx.set(OPS_COLLECTIONS.SUPPLIERS, item.supplierCode, {
           fundGroups: item.fundGroups,
-          hasCommitVoucher,
-          hasQuyOm,
-          allotmentEnabled: hasQuyOm,
+          hasCommit: item.hasCommit,
+          hasVoucher: item.hasVoucher,
+          hasTopAccount: item.hasTopAccount,
+          hasQuyOm: item.hasQuyOm,
+          hasCommitVoucher: item.hasCommitVoucher,
+          legacyCommitVoucherPending: item.legacyCommitVoucherPending,
+          allotmentEnabled: item.hasQuyOm,
+          unclassifiedFundPending: item.unclassifiedFundPending,
           fundSyncUpdatedAt: nowIso,
           updatedAt: nowIso
         }, {
-          updateMask: ['fundGroups', 'hasCommitVoucher', 'hasQuyOm', 'allotmentEnabled', 'fundSyncUpdatedAt', 'updatedAt']
+          updateMask: [
+            'fundGroups',
+            'hasCommit',
+            'hasVoucher',
+            'hasTopAccount',
+            'hasQuyOm',
+            'hasCommitVoucher',
+            'legacyCommitVoucherPending',
+            'allotmentEnabled',
+            'unclassifiedFundPending',
+            'fundSyncUpdatedAt',
+            'updatedAt'
+          ]
         });
       }
     }, { fetcher });
@@ -1366,44 +1540,293 @@ async function processReconcileImportDomain({ env, saToken, body, workbookId, no
   };
 }
 
-async function processStaffRosterStagingDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher }) {
+const FORBIDDEN_STAFF_ROW_KEY_TOKENS = Object.freeze([
+  'commissionrulecolf',
+  'cachtinhhoahong',
+  'commissionrule',
+  'commissionformula',
+  'commissioncolf',
+  'hoahong',
+  'colf',
+  'cccd',
+  'cmnd',
+  'idcardnumber',
+  'personalphone',
+  'salary',
+  'bankaccountnumber',
+  'sensitivenotes',
+  'thongtinpii',
+  'personaladdress',
+  'dateofbirth'
+]);
+
+const FORBIDDEN_STAFF_HEADER_SUBSTRINGS = Object.freeze([
+  'cach tinh hoa hong',
+  'hoa hong',
+  'commissionrulecolf',
+  'cachtinhhoahong',
+  'cccd',
+  'cmnd',
+  'so tai khoan',
+  'tai khoan ngan hang',
+  'ngay sinh',
+  'dia chi thuong tru',
+  'luong co ban',
+  'muc luong'
+]);
+
+function isForbiddenStaffTabName(rawName) {
+  const f = foldVi(rawName || '').replace(/\s+/g, ' ');
+  if (!f) return false;
+  return f === 'thong tin' || f.includes('cach tinh hoa hong') || f.includes('hoa hong');
+}
+
+export function detectForbiddenStaffPayload(body) {
+  if (!body || typeof body !== 'object') return null;
+
+  const tabCandidates = [
+    ['sheetName', body.sheetName],
+    ['tabName', body.tabName],
+    ['sourceTab', body.sourceTab],
+    ['meta.sheetName', body.meta?.sheetName],
+    ['meta.tabName', body.meta?.tabName],
+    ['meta.sourceTab', body.meta?.sourceTab]
+  ];
+  for (const [field, val] of tabCandidates) {
+    if (isForbiddenStaffTabName(val)) {
+      return { reason: 'FORBIDDEN_STAFF_TAB', field, value: sanitizeOpsText(val, 80) };
+    }
+  }
+
+  if (Array.isArray(body.headers)) {
+    for (const h of body.headers) {
+      const f = foldVi(h || '').replace(/\s+/g, ' ');
+      if (FORBIDDEN_STAFF_HEADER_SUBSTRINGS.some((tok) => f.includes(tok))) {
+        return { reason: 'FORBIDDEN_STAFF_HEADER', field: 'headers', value: sanitizeOpsText(h, 80) };
+      }
+    }
+  }
+
+  const checkObjKeys = (obj, prefix) => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    for (const key of Object.keys(obj)) {
+      if (prefix === 'meta' && (key === 'excludedCommissionColF' || key === 'excludedTabs')) continue;
+      const normKey = foldVi(key).replace(/[^a-z0-9]/g, '');
+      if (FORBIDDEN_STAFF_ROW_KEY_TOKENS.includes(normKey)) {
+        return { reason: 'FORBIDDEN_STAFF_FIELD', field: `${prefix}.${key}`, value: key };
+      }
+      if ((normKey === 'tabname' || normKey === 'sheetname' || normKey === 'sourcetab') && isForbiddenStaffTabName(obj[key])) {
+        return { reason: 'FORBIDDEN_STAFF_TAB', field: `${prefix}.${key}`, value: sanitizeOpsText(obj[key], 80) };
+      }
+    }
+    return null;
+  };
+
+  const topHit = checkObjKeys(body, 'body');
+  if (topHit) return topHit;
+  const metaHit = checkObjKeys(body.meta, 'meta');
+  if (metaHit) return metaHit;
+
   const rows = Array.isArray(body.rows) ? body.rows : [];
+  for (let i = 0; i < rows.length; i++) {
+    const rowHit = checkObjKeys(rows[i], `rows[${i}]`);
+    if (rowHit) return rowHit;
+  }
+  return null;
+}
+
+async function processStaffRosterStagingDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher }) {
+  // 1. Hard-block PII tab "THÔNG TIN" and Col F commission ("Cách tính hoa hồng" / commissionRuleColF / cachTinhHoaHong)
+  const forbiddenHit = detectForbiddenStaffPayload(body);
+  if (forbiddenHit) {
+    return {
+      status: 403,
+      payload: {
+        ok: false,
+        error: 'FORBIDDEN_STAFF_PII_OR_COMMISSION_PAYLOAD',
+        domain: 'staff_roster_staging',
+        ...forbiddenHit
+      }
+    };
+  }
+
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+
+  // 2. Fail-Closed HTTP 413 if row count exceeds 1000 (NEVER silently slice/truncate!)
+  if (rows.length > MAX_STAFF_ROSTER_STAGING_ROWS) {
+    return {
+      status: 413,
+      payload: {
+        ok: false,
+        error: 'STAFF_ROSTER_TOO_LARGE',
+        domain: 'staff_roster_staging',
+        maxRows: MAX_STAFF_ROSTER_STAGING_ROWS,
+        actualRows: rows.length
+      }
+    };
+  }
+
   const staged = [];
-  for (const r of rows) {
-    const fullName = sanitizeOpsText(r?.fullName || r?.name || '', 120);
-    const email = normalizeEmail(r?.email || r?.workEmail || '');
-    const staffId = cleanOpsDocId(r?.staffId || r?.maNv || '', 16).toUpperCase();
-    if (!fullName && !email && !staffId) continue;
+  const missingStaffIdRows = [];
+  const invalidStaffIdRows = [];
+  const validStaffIdCounts = new Map();
+
+  for (let idx = 0; idx < rows.length; idx++) {
+    const r = rows[idx];
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const rowNumber = Math.max(1, Math.floor(Number(r.sheetRowNumber ?? r.rowNumber) || (idx + 4)));
+    const fullName = sanitizeOpsText(r.fullName || r.name || '', 120);
+    const email = normalizeEmail(r.email || r.workEmail || '');
+    const rawStaffId = sanitizeOpsText(r.staffId ?? r.maNv ?? r.maNV ?? '', 40);
+    if (!fullName && !email && !rawStaffId) continue;
+
+    const canonicalStaffId = normalizeCanonicalStaffId(rawStaffId);
+    const staffIdValid = isCanonicalStaffId(rawStaffId);
+    const reconcileReasons = [];
+
+    if (!rawStaffId) {
+      reconcileReasons.push('MISSING_STAFF_ID');
+      missingStaffIdRows.push({ rowNumber, staffId: '', fullName, email, reason: 'MISSING_STAFF_ID' });
+    } else if (!staffIdValid) {
+      reconcileReasons.push('INVALID_STAFF_ID_FORMAT');
+      invalidStaffIdRows.push({ rowNumber, staffId: rawStaffId, fullName, email, reason: 'INVALID_STAFF_ID_FORMAT' });
+    } else {
+      validStaffIdCounts.set(canonicalStaffId, (validStaffIdCounts.get(canonicalStaffId) || 0) + 1);
+    }
+
     staged.push({
-      staffId,
+      rowNumber,
+      staffId: canonicalStaffId || rawStaffId.toUpperCase(),
+      rawStaffId,
+      staffIdValid,
+      isDuplicateStaffId: false,
+      needsReconcile: reconcileReasons.length > 0,
+      reconcileReasons,
       fullName,
       email,
-      branchCode: formatCanonicalBranchCode(r?.branchCode || r?.branch || ''),
-      role: sanitizeOpsText(r?.role || r?.staffRole || 'sales', 40).toLowerCase(),
-      status: sanitizeOpsText(r?.status || 'ACTIVE', 32).toUpperCase()
+      branchCode: formatCanonicalBranchCode(r.branchCode || r.branch || ''),
+      role: sanitizeOpsText(r.role || r.staffRole || 'sales', 40).toLowerCase(),
+      status: sanitizeOpsText(r.status || 'ACTIVE', 32).toUpperCase()
     });
   }
 
+  if (staged.length > MAX_STAFF_ROSTER_STAGING_ROWS) {
+    return {
+      status: 413,
+      payload: {
+        ok: false,
+        error: 'STAFF_ROSTER_TOO_LARGE',
+        domain: 'staff_roster_staging',
+        maxRows: MAX_STAFF_ROSTER_STAGING_ROWS,
+        actualRows: staged.length
+      }
+    };
+  }
+
+  // Second pass: mark duplicate canonical staffIds across the batch
+  const duplicateStaffIdRows = [];
+  for (const item of staged) {
+    if (item.staffIdValid && (validStaffIdCounts.get(item.staffId) || 0) > 1) {
+      item.isDuplicateStaffId = true;
+      item.needsReconcile = true;
+      if (!item.reconcileReasons.includes('DUPLICATE_STAFF_ID')) {
+        item.reconcileReasons.push('DUPLICATE_STAFF_ID');
+      }
+      duplicateStaffIdRows.push({
+        rowNumber: item.rowNumber,
+        staffId: item.staffId,
+        fullName: item.fullName,
+        email: item.email,
+        reason: 'DUPLICATE_STAFF_ID'
+      });
+    }
+  }
+
+  const validStaffIdCount = staged.filter((item) => item.staffIdValid && !item.isDuplicateStaffId).length;
+  const reconcileRequiredCount = staged.filter((item) => item.needsReconcile).length;
+
+  // 3. Zero-Wipe guard on empty / structurally invalid payloads (keeps last good snapshot intact!)
   const wipeCheck = await checkZeroWipeGuard({
     env,
     saToken,
     domain: 'staff_roster_staging',
-    incomingValidCount: staged.length,
+    incomingValidCount: validStaffIdCount,
     forceAllowShrink,
     fetcher
   });
+  if (staged.length === 0) {
+    if (wipeCheck.previousRowCount > 0 && !forceAllowShrink) {
+      return {
+        status: 409,
+        payload: {
+          ok: false,
+          error: 'ABORT_SUSPECTED_WIPE',
+          domain: 'staff_roster_staging',
+          preservedExisting: true,
+          ...wipeCheck
+        }
+      };
+    }
+    if (rows.length > 0) {
+      return {
+        status: 400,
+        payload: {
+          ok: false,
+          error: 'INVALID_STAFF_ROSTER_STRUCTURE',
+          domain: 'staff_roster_staging',
+          preservedExisting: true,
+          actualRows: rows.length
+        }
+      };
+    }
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        domain: 'staff_roster_staging',
+        workbookId,
+        stagedCount: 0,
+        validStaffIdCount: 0,
+        preservedExisting: true,
+        strictRequireStaffId: true,
+        requiresAdmin4BucketApproval: true,
+        previousRowCount: wipeCheck.previousRowCount
+      }
+    };
+  }
   if (wipeCheck.blocked) {
-    return { status: 409, payload: { ok: false, error: 'ABORT_SUSPECTED_WIPE', domain: 'staff_roster_staging', ...wipeCheck } };
+    return {
+      status: 409,
+      payload: {
+        ok: false,
+        error: 'ABORT_SUSPECTED_WIPE',
+        domain: 'staff_roster_staging',
+        preservedExisting: true,
+        invalidStaffIdRows,
+        duplicateStaffIdRows,
+        missingStaffIdRows,
+        ...wipeCheck
+      }
+    };
   }
 
   const nowIso = new Date().toISOString();
-  // Strictly stage for Admin 4-bucket approval; NEVER mutate portal_admins directly
+  // Strictly stage for Admin 4-bucket approval (<= 1000 rows, ZERO silent truncation); NEVER mutate portal_admins directly
   await runFirestoreTransaction(env, saToken, async (tx) => {
     tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'staff_roster_staging', {
       dataEnv,
       workbookId,
       rowCount: staged.length,
-      rows: staged.slice(0, 400),
+      validStaffIdCount,
+      reconcileRequiredCount,
+      strictRequireStaffId: true,
+      staffIdPattern: STAFF_ID_CANONICAL_RE.source,
+      invalidStaffIdRows,
+      duplicateStaffIdRows,
+      missingStaffIdRows,
+      excludedTabs: ['THÔNG TIN', 'Cách tính hoa hồng'],
+      excludedCommissionColF: true,
+      rows: staged,
       requiresAdmin4BucketApproval: true,
       stagedAt: nowIso,
       updatedAt: nowIso
@@ -1416,9 +1839,16 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
     cursorId: wipeCheck.cursorId,
     domain: 'staff_roster_staging',
     workbookId,
-    validCount: staged.length,
+    validCount: validStaffIdCount,
     nonce,
-    detail: { stagedCount: staged.length },
+    detail: {
+      stagedCount: staged.length,
+      validStaffIdCount,
+      reconcileRequiredCount,
+      invalidStaffIdCount: invalidStaffIdRows.length,
+      duplicateStaffIdCount: duplicateStaffIdRows.length,
+      missingStaffIdCount: missingStaffIdRows.length
+    },
     dataEnv,
     fetcher
   });
@@ -1430,6 +1860,13 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
       domain: 'staff_roster_staging',
       workbookId,
       stagedCount: staged.length,
+      validStaffIdCount,
+      reconcileRequiredCount,
+      strictRequireStaffId: true,
+      maxRows: MAX_STAFF_ROSTER_STAGING_ROWS,
+      invalidStaffIdRows,
+      duplicateStaffIdRows,
+      missingStaffIdRows,
       requiresAdmin4BucketApproval: true,
       previousRowCount: wipeCheck.previousRowCount
     }
