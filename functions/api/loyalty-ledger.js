@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Times Travel CTV v6.8 — Atomic Loyalty Ledger, Notifications, Sales Rewards & CTVAdmin Roleplay API
  * (functions/api/loyalty-ledger.js)
  *
@@ -24,8 +24,22 @@ import {
   parseFirestoreDoc,
   toFirestoreValue,
   isAllowedOrigin,
-  jsonResponse
+  jsonResponse,
+  hmacSha256HexEdge,
+  timingSafeEqualStr
 } from '../_lib/edgeAuth.js';
+import {
+  runFirestoreTransaction as runOpsFirestoreTransaction,
+  fsDocName as opsFsDocName,
+  appendOpsAuditInTx
+} from '../_lib/opsFirestore.js';
+import {
+  maturePendingLoyaltyInTx,
+  adjustCtvLoyaltyDeltaInTx,
+  isOrderCheckedOutVn,
+  getVnTodayIso,
+  buildPilotIsolatedDocId
+} from '../_lib/loyaltyCore.js';
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 export const DEFAULT_FOUNDER_STAFF_CODE = 'BOOKTIM';
@@ -91,11 +105,13 @@ export function normalizeLoyaltyConfig(raw) {
       .map((t) => ({
         key: String(t.key).trim().toUpperCase(),
         label: String(t.label || t.key).trim(),
-        minPoints: Math.max(0, Math.floor(Number(t.minPoints) || 0))
+        minPoints: Math.max(0, Math.floor(Number(t.minPoints) || 0)),
+        configured: String(t.key).trim().toUpperCase() === 'SILVER' ? true : t.configured !== false
       }))
       .sort((a, b) => a.minPoints - b.minPoints);
     if (cleaned.length) tiers = cleaned;
   }
+  tiers = tiers.map((t) => ({ ...t, configured: t.key === 'SILVER' ? true : t.configured !== false }));
 
   const rawMs = src.salesMilestones && typeof src.salesMilestones === 'object' ? src.salesMilestones : {};
   const normMilestone = (key) => {
@@ -109,6 +125,8 @@ export function normalizeLoyaltyConfig(raw) {
     pointsPerRoomNight,
     pointValueVnd,
     tiers,
+    configVersion: Math.max(0, Math.floor(Number(src.configVersion) || 0)),
+    effectiveFrom: /^\d{4}-\d{2}-\d{2}/.test(String(src.effectiveFrom || '')) ? String(src.effectiveFrom).slice(0, 10) : '',
     salesMilestones: {
       ctv_activated: normMilestone('ctv_activated'),
       first_completed_order: normMilestone('first_completed_order'),
@@ -134,16 +152,23 @@ export function computeRoomNights(checkIn, checkOut, roomsCount = 1) {
 export function resolveCtvTier(tierPoints, config = DEFAULT_LOYALTY_CONFIG) {
   const cfg = normalizeLoyaltyConfig(config);
   const pts = Math.max(0, Number(tierPoints || 0));
-  const sorted = [...cfg.tiers].sort((a, b) => a.minPoints - b.minPoints);
+  // v6.8.13: tiers flagged configured:false ("Chưa cấu hình") never auto-upgrade a CTV.
+  const sorted = [...cfg.tiers]
+    .filter((t) => t.key === 'SILVER' || t.configured !== false)
+    .sort((a, b) => a.minPoints - b.minPoints);
   let active = sorted[0] || { key: 'SILVER', label: 'Hạng Bạc', minPoints: 0 };
   for (const t of sorted) {
     if (pts >= t.minPoints) active = t;
   }
   const nextTier = sorted.find((t) => t.minPoints > active.minPoints) || null;
+  const unconfiguredTiers = cfg.tiers
+    .filter((t) => t.key !== 'SILVER' && t.configured === false)
+    .map((t) => ({ key: t.key, label: t.label, configured: false, statusLabel: 'Chưa cấu hình' }));
   return {
     ...active,
     nextTier,
-    pointsToNextTier: nextTier ? Math.max(0, nextTier.minPoints - pts) : 0
+    pointsToNextTier: nextTier ? Math.max(0, nextTier.minPoints - pts) : 0,
+    unconfiguredTiers
   };
 }
 
@@ -178,8 +203,10 @@ function buildRewardsSummary(rewardsDoc, config) {
   const recentNotifications = Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : [];
   const notificationsReadBeforeIso = String(rewardsDoc?.notificationsReadBeforeIso || '');
   const unreadCount = countUnreadNotifications(recentNotifications, notificationsReadBeforeIso);
+  const pendingPoints = Math.max(0, Number(rewardsDoc?.pendingPoints || 0));
   return {
     usablePoints,
+    pendingPoints,
     tierPoints,
     pointDebt,
     usableValueVnd: usablePoints * cfg.pointValueVnd,
@@ -189,6 +216,15 @@ function buildRewardsSummary(rewardsDoc, config) {
     tierLabel: tier.label,
     nextTier: tier.nextTier,
     pointsToNextTier: tier.pointsToNextTier,
+    unconfiguredTiers: tier.unconfiguredTiers,
+    tiers: cfg.tiers.map((t) => ({
+      key: t.key,
+      label: t.label,
+      minPoints: t.minPoints,
+      configured: t.configured !== false,
+      statusLabel: t.configured === false ? 'Chưa cấu hình' : ''
+    })),
+    configVersion: cfg.configVersion,
     completedOrdersCount: Math.max(0, Number(rewardsDoc?.completedOrdersCount || 0)),
     totalRoomNights: Math.max(0, Number(rewardsDoc?.totalRoomNights || 0)),
     lifetimeEarnedPoints: Math.max(0, Number(rewardsDoc?.lifetimeEarnedPoints || 0)),
@@ -442,6 +478,473 @@ async function resolveActor(verified, fsBase, saToken, fetcher) {
   };
 }
 
+/* ===== v6.8.13 (#5 & #9): Pending/Mature engine, RBAC 3 tiers, Loyalty Board helpers ===== */
+const LOOKUP_COLLECTION = 'ops_lookup_index';
+const OPS_ORDERS_COLLECTION = 'ops_orders';
+const LOYALTY_PENDING_KIND = 'loyalty_pending';
+const LOYALTY_ADJUSTMENT_KIND = 'loyalty_adjustment';
+export const MAX_MATURE_BATCH_PER_CALL = 10;
+const GAS_WEBHOOK_MAX_SKEW_SEC = 300;
+const BOARD_MAX_ROWS = 200;
+
+const FOUNDER_ADMIN_ROLES = new Set(['founder', 'super_admin', 'admin', 'owner']);
+const MANAGER_ROLES = new Set(['manager', 'ops_manager', 'agm', 'director', 'team_lead']);
+const ALL_BRANCH_ROLES = new Set(['agm', 'director']);
+
+/**
+ * Read-through, write-coalescing tx proxy: loyaltyCore helpers may touch the same document more than once
+ * (credit then mature on portal_ctv_rewards). Without coalescing the 2nd write would clobber the 1st with stale data.
+ */
+function createCoalescingTx(rawTx, env) {
+  const readCache = new Map();
+  const pendingWrites = new Map();
+  return {
+    id: rawTx.id,
+    async batchGet(docNames = []) {
+      const missing = [];
+      const seen = new Set();
+      for (const dn of docNames) {
+        if (!dn || readCache.has(dn) || seen.has(dn)) continue;
+        seen.add(dn);
+        missing.push(dn);
+      }
+      if (missing.length) {
+        const fetched = await rawTx.batchGet(missing);
+        for (const dn of missing) readCache.set(dn, fetched.get(dn) || { exists: false, data: null, updateTime: '' });
+      }
+      const out = new Map();
+      for (const dn of docNames) {
+        const snap = readCache.get(dn);
+        out.set(dn, snap ? { ...snap, data: snap.data ? { ...snap.data } : null } : { exists: false, data: null, updateTime: '' });
+      }
+      return out;
+    },
+    set(collection, docId, dataObj, opts = {}) {
+      const dn = opsFsDocName(env, collection, docId);
+      const prev = readCache.get(dn);
+      const prevData = prev?.exists && prev.data ? prev.data : {};
+      const updateMask = Array.isArray(opts?.updateMask) && opts.updateMask.length ? opts.updateMask : null;
+      readCache.set(dn, { exists: true, data: updateMask ? { ...prevData, ...dataObj } : { ...dataObj }, updateTime: prev?.updateTime || '' });
+      const prevPending = pendingWrites.get(dn);
+      if (prevPending && updateMask && prevPending.updateMask) {
+        pendingWrites.set(dn, { collection, docId, dataObj: { ...prevPending.dataObj, ...dataObj }, updateMask: Array.from(new Set([...prevPending.updateMask, ...updateMask])) });
+      } else if (prevPending && updateMask && !prevPending.updateMask) {
+        pendingWrites.set(dn, { collection, docId, dataObj: { ...prevPending.dataObj, ...dataObj }, updateMask: null });
+      } else {
+        pendingWrites.set(dn, { collection, docId, dataObj: { ...dataObj }, updateMask });
+      }
+    },
+    flush() {
+      for (const op of pendingWrites.values()) {
+        rawTx.set(op.collection, op.docId, op.dataObj, op.updateMask ? { updateMask: op.updateMask } : {});
+      }
+      pendingWrites.clear();
+    }
+  };
+}
+
+function foldText(raw) {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * RBAC 3 tiers for the Loyalty board: sales (self scope) -> manager (branch scope) -> founder_admin (all).
+ * Accountants may VIEW everything (read-only). Pilot persona header (SuperAdmin only) can down-scope the view.
+ */
+export function resolveLoyaltyRbac(actor, personaRaw = '') {
+  const staffRole = String(actor?.staffRole || '').trim().toLowerCase();
+  let role = 'none';
+  let readOnly = false;
+  if (actor?.isSuperAdmin || FOUNDER_ADMIN_ROLES.has(staffRole)) role = 'founder_admin';
+  else if (MANAGER_ROLES.has(staffRole)) role = 'manager';
+  else if (staffRole === 'accountant' || staffRole === 'ops_accountant') role = 'accountant';
+  else if (actor?.isAdmin) role = 'sales';
+
+  const persona = String(personaRaw || '').trim().toLowerCase();
+  if (persona && actor?.isSuperAdmin) {
+    if (persona === 'sales') role = 'sales';
+    else if (persona === 'manager') role = 'manager';
+    else if (persona === 'accountant') { role = 'accountant'; readOnly = true; }
+    else if (persona === 'founder') { role = 'founder_admin'; readOnly = true; }
+    else if (persona === 'ctv') role = 'none';
+    else if (persona === 'operator' || persona === 'product') role = 'sales';
+  }
+
+  const adminDoc = actor?.adminDoc && typeof actor.adminDoc === 'object' ? actor.adminDoc : {};
+  const branchKeys = new Set(
+    [adminDoc.branch, adminDoc.branchCode, adminDoc.office]
+      .map((b) => foldText(b))
+      .filter(Boolean)
+  );
+  const allBranches = role === 'founder_admin'
+    || role === 'accountant'
+    || ALL_BRANCH_ROLES.has(staffRole)
+    || adminDoc.canViewAllBranches === true
+    || adminDoc.permissions?.ops_view_all_branches === true;
+  const scope = role === 'founder_admin' || role === 'accountant' || (role === 'manager' && allBranches)
+    ? 'all'
+    : (role === 'manager' ? 'branch' : (role === 'sales' ? 'self' : 'none'));
+
+  const labels = {
+    founder_admin: 'Founder / Admin',
+    manager: 'Quản lý chi nhánh',
+    accountant: 'Kế toán (chỉ xem)',
+    sales: 'Sales',
+    none: 'Không có quyền'
+  };
+  return {
+    role,
+    label: labels[role] || labels.none,
+    scope,
+    readOnly,
+    branchKeys,
+    email: String(actor?.email || '').toLowerCase(),
+    canView: role !== 'none',
+    canPropose: !readOnly && (role === 'manager' || role === 'founder_admin'),
+    canApprove: !readOnly && role === 'founder_admin',
+    canReassignPreLock: !readOnly && (role === 'sales' || role === 'manager' || role === 'founder_admin'),
+    canReassignPostLock: !readOnly && role === 'founder_admin',
+    canSaveConfig: !readOnly && role === 'founder_admin'
+  };
+}
+
+function orderSalesEmails(order) {
+  return [order?.salesEmail, order?.assignedSalesEmail, order?.claimedBySalesEmail, order?.createdByEmail, order?.referredBySalesEmail]
+    .map((e) => String(e || '').trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isOrderInRbacScope(order, rbac) {
+  if (!rbac?.canView) return false;
+  if (rbac.scope === 'all') return true;
+  if (rbac.scope === 'self') return orderSalesEmails(order).includes(rbac.email);
+  if (rbac.scope === 'branch') {
+    const keys = [order?.branchCode, order?.branch].map((b) => foldText(b)).filter(Boolean);
+    if (keys.some((k) => rbac.branchKeys.has(k))) return true;
+    return orderSalesEmails(order).includes(rbac.email);
+  }
+  return false;
+}
+
+function isAccountInRbacScope(account, rbac) {
+  if (!rbac?.canView) return false;
+  if (rbac.scope === 'all') return true;
+  const emails = [account?.assignedSalesEmail, account?.referredBySalesEmail, account?.beneficiarySalesEmail]
+    .map((e) => String(e || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (rbac.scope === 'self') return emails.includes(rbac.email);
+  if (rbac.scope === 'branch') {
+    const keys = [account?.branchCode, account?.branch].map((b) => foldText(b)).filter(Boolean);
+    if (keys.some((k) => rbac.branchKeys.has(k))) return true;
+    return emails.includes(rbac.email);
+  }
+  return false;
+}
+
+function stripPilotPrefix(id) {
+  const s = String(id || '');
+  return s.startsWith('pilot__') ? s.slice('pilot__'.length) : s;
+}
+
+function hasVerifiedCtvUid(uid) {
+  const u = cleanDocId(uid);
+  return Boolean(u && !u.startsWith('ctv_code_'));
+}
+
+function pickOrderRoomNights(order) {
+  return Math.max(0, Math.floor(Number(order?.totalRoomNights ?? order?.verifiedRoomNights) || 0));
+}
+
+function classifyLoyaltyOrderStatus(order, nowMs) {
+  if (!hasVerifiedCtvUid(order?.ctvUid)) return 'unassigned';
+  const st = String(order?.loyaltySyncState || 'NONE').toUpperCase();
+  const rn = pickOrderRoomNights(order);
+  const crn = Math.max(0, Math.floor(Number(order?.creditedRoomNights) || 0));
+  if (st === 'ADJUSTMENT_PENDING' || st === 'REVERSAL_PENDING_REVIEW' || (st === 'CREDITED' && rn !== crn && rn > 0)) {
+    return 'needs_adjustment';
+  }
+  if (st === 'CREDITED') return 'credited';
+  if (st === 'PENDING_CREDIT') {
+    const co = String(order?.checkOut || '').slice(0, 10);
+    if (order?.loyaltyAwaitCheckout === true || (co && !isOrderCheckedOutVn(co, nowMs))) return 'pending_checkout';
+    return 'pending_credit';
+  }
+  return 'none';
+}
+
+async function fsQueryEquals(fsBase, collectionId, filters, saToken, fetcher, limit = 100) {
+  const fieldFilters = filters.map((f) => ({
+    fieldFilter: { field: { fieldPath: f.field }, op: 'EQUAL', value: toFirestoreValue(f.value) }
+  }));
+  try {
+    const res = await fetcher(`${fsBase}:runQuery`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where: fieldFilters.length === 1 ? fieldFilters[0] : { compositeFilter: { op: 'AND', filters: fieldFilters } },
+          limit
+        }
+      })
+    });
+    if (res && res.ok) {
+      const rows = await res.json().catch(() => null);
+      if (Array.isArray(rows)) {
+        return rows
+          .filter((r) => r && r.document)
+          .map((r) => ({
+            id: String(r.document.name || '').split('/').pop() || '',
+            data: parseFirestoreDoc(r.document) || {},
+            updateTime: r.document.updateTime || null
+          }));
+      }
+    }
+  } catch { /* fall through to bounded list scan */ }
+  const all = await fsListCollection(fsBase, collectionId, saToken, fetcher, 300);
+  return all
+    .filter((row) => filters.every((f) => String(row.data?.[f.field] ?? '') === String(f.value)))
+    .slice(0, limit);
+}
+
+/**
+ * Promote ONE queued pending-loyalty item (checked-out) into usablePoints in a single ACID tx (idempotent).
+ */
+async function matureOnePendingItem({ env, saToken, fetcher, item, tiers, actorEmail, nowMs }) {
+  const nowIso = new Date(nowMs).toISOString();
+  return runOpsFirestoreTransaction(env, saToken, async (rawTx) => {
+    const tx = createCoalescingTx(rawTx, env);
+    const idxName = opsFsDocName(env, LOOKUP_COLLECTION, item.id);
+    const ordNameFirst = opsFsDocName(env, OPS_ORDERS_COLLECTION, String(item.data?.orderCode || '').trim().toUpperCase() || '_none_');
+    const firstMap = await tx.batchGet([idxName, ordNameFirst]);
+    const snap = firstMap.get(idxName);
+    if (!snap?.exists || snap.data?.status !== 'PENDING_CHECKOUT') {
+      return { matured: false, reason: 'NOT_PENDING' };
+    }
+    // The order's current check-out date is authoritative (order edits may move it after the item was queued).
+    const orderCo = String(firstMap.get(ordNameFirst)?.data?.checkOut || '').slice(0, 10);
+    const effectiveCo = /^\d{4}-\d{2}-\d{2}$/.test(orderCo) ? orderCo : String(snap.data.checkOut || '').slice(0, 10);
+    if (effectiveCo !== String(snap.data.checkOut || '').slice(0, 10)) {
+      if (!isOrderCheckedOutVn(effectiveCo, nowMs)) {
+        tx.set(LOOKUP_COLLECTION, item.id, { ...snap.data, checkOut: effectiveCo, updatedAt: nowIso });
+        tx.flush();
+        return { matured: false, reason: 'CHECKOUT_RESCHEDULED' };
+      }
+    }
+    const res = await maturePendingLoyaltyInTx(tx, env, {
+      pendingDoc: { ...snap.data, checkOut: effectiveCo, indexId: item.id },
+      tiers,
+      actorEmail,
+      nowMs,
+      allowPilotIsolated: true
+    });
+    if (res.reason) return res;
+    const orderCode = String(snap.data.orderCode || '').trim().toUpperCase();
+    if (orderCode) {
+      const ordName = opsFsDocName(env, OPS_ORDERS_COLLECTION, orderCode);
+      const ordSnap = (await tx.batchGet([ordName])).get(ordName);
+      if (ordSnap?.exists) {
+        tx.set(OPS_ORDERS_COLLECTION, orderCode, {
+          loyaltySyncState: 'CREDITED',
+          loyaltyAwaitCheckout: false,
+          loyaltyPendingPoints: 0,
+          creditedRoomNights: Math.max(0, Math.floor(Number(snap.data.roomNights) || 0)),
+          loyaltyCreditedAt: nowIso,
+          updatedAt: nowIso
+        }, { updateMask: ['loyaltySyncState', 'loyaltyAwaitCheckout', 'loyaltyPendingPoints', 'creditedRoomNights', 'loyaltyCreditedAt', 'updatedAt'] });
+      }
+    }
+    tx.flush();
+    return { ...res, matured: true };
+  }, { fetcher });
+}
+
+/**
+ * Mature a bounded list of pending items (<= MAX_MATURE_BATCH_PER_CALL) sequentially. Never throws.
+ */
+async function matureBoundedPendingItems({ env, saToken, fetcher, items, tiers, actorEmail, nowMs, limit = MAX_MATURE_BATCH_PER_CALL }) {
+  const cap = Math.max(1, Math.min(MAX_MATURE_BATCH_PER_CALL, Math.floor(Number(limit) || MAX_MATURE_BATCH_PER_CALL)));
+  const due = items
+    .filter((it) => it?.data?.status === 'PENDING_CHECKOUT' && isOrderCheckedOutVn(it.data.checkOut, nowMs))
+    .sort((a, b) => String(a.data.checkOut || '').localeCompare(String(b.data.checkOut || '')));
+  const batch = due.slice(0, cap);
+  const maturedOrders = [];
+  const errors = [];
+  for (const item of batch) {
+    try {
+      const out = await matureOnePendingItem({ env, saToken, fetcher, item, tiers, actorEmail, nowMs });
+      if (out?.matured) {
+        maturedOrders.push({
+          orderCode: String(item.data.orderCode || ''),
+          ctvUid: String(item.data.ctvUid || ''),
+          dataEnv: item.data.dataEnv === 'pilot' ? 'pilot' : 'live',
+          pendingPoints: Math.max(0, Number(item.data.pendingPoints) || 0)
+        });
+      }
+    } catch (err) {
+      errors.push({ indexId: item.id, error: err?.message || 'MATURE_FAILED' });
+    }
+  }
+  return {
+    scanned: items.length,
+    due: due.length,
+    matured: maturedOrders.length,
+    maturedOrders,
+    remaining: Math.max(0, due.length - batch.length),
+    errors
+  };
+}
+
+/**
+ * Best-effort lazy mature for one CTV: only called when rewards.pendingPoints > 0. Returns true when state changed.
+ */
+async function lazyMatureForCtv({ env, fsBase, saToken, fetcher, uid, tiers, nowMs }) {
+  try {
+    const items = await fsQueryEquals(fsBase, LOOKUP_COLLECTION, [{ field: 'ctvUid', value: uid }], saToken, fetcher, 50);
+    const pend = items.filter((it) => it.data?.kind === LOYALTY_PENDING_KIND && it.data?.dataEnv !== 'pilot');
+    if (!pend.length) return { changed: false, pendingItems: [] };
+    const out = await matureBoundedPendingItems({
+      env, saToken, fetcher, items: pend, tiers, actorEmail: 'system:lazy_mature', nowMs, limit: 5
+    });
+    return { changed: out.matured > 0, pendingItems: pend, result: out };
+  } catch {
+    return { changed: false, pendingItems: [] };
+  }
+}
+
+function summarizePendingItems(items, nowMs) {
+  return (items || [])
+    .filter((it) => it?.data?.kind === LOYALTY_PENDING_KIND)
+    .map((it) => ({
+      orderCode: String(it.data.orderCode || ''),
+      checkOut: String(it.data.checkOut || '').slice(0, 10),
+      roomNights: Math.max(0, Number(it.data.roomNights) || 0),
+      pendingPoints: Math.max(0, Number(it.data.pendingPoints) || 0),
+      sourceChannel: it.data.sourceChannel === 'zalo' ? 'zalo' : 'web',
+      status: String(it.data.status || ''),
+      due: isOrderCheckedOutVn(it.data.checkOut, nowMs),
+      createdAt: String(it.data.createdAt || '')
+    }))
+    .sort((a, b) => String(b.checkOut).localeCompare(String(a.checkOut)))
+    .slice(0, 30);
+}
+
+function sanitizeReason(raw, max = 300) {
+  return String(raw ?? '').replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function resolveLoyaltyDataEnv(raw) {
+  return String(raw || '').trim().toLowerCase() === 'pilot' ? 'pilot' : 'live';
+}
+
+function appendLoyaltyAuditInTx(tx, { actor, action, entityId, dataEnv, detail }) {
+  appendOpsAuditInTx(tx, {
+    actor: { email: actor.email, name: actor.email, staffRole: actor.staffRole },
+    action,
+    entityType: 'loyalty',
+    entityId: String(entityId || '').slice(0, 64),
+    dataEnv,
+    detail
+  });
+}
+
+/**
+ * Move an order's loyalty (queued pending OR already credited) from its current CTV to a new CTV inside one tx.
+ * Throws 409 ORDER_LOYALTY_BUSY when the order is in grace/adjustment states (must be resolved in /api/ops-reconcile first).
+ */
+async function applyOrderCtvReassignInTx(tx, env, { order, newCtvUid, newAccount, actor, reason, dataEnv, tiers, pointsPerRoomNight, nowIso }) {
+  const orderCode = String(order.orderCode || '').trim().toUpperCase();
+  const oldUid = hasVerifiedCtvUid(order.ctvUid) ? cleanDocId(order.ctvUid) : '';
+  const state = String(order.loyaltySyncState || 'NONE').toUpperCase();
+  if (state === 'ADJUSTMENT_PENDING' || state === 'REVERSAL_PENDING_REVIEW') {
+    throw Object.assign(new Error('ORDER_LOYALTY_BUSY'), { status: 409 });
+  }
+  const key = cleanDocId(order.canonicalLoyaltyKey || order.sourceCtvRequestId || orderCode);
+  const envTag = dataEnv === 'pilot' ? 'pilot' : 'live';
+  const moved = { mode: 'ORDER_ONLY', points: 0 };
+
+  if (oldUid && oldUid !== newCtvUid) {
+    if (state === 'PENDING_CREDIT' && order.loyaltyAwaitCheckout === true) {
+      const pendId = cleanDocId(`loyalty_pending__${envTag}__${key}`);
+      const pendName = opsFsDocName(env, LOOKUP_COLLECTION, pendId);
+      const oldRewardId = buildPilotIsolatedDocId(oldUid, envTag);
+      const newRewardId = buildPilotIsolatedDocId(newCtvUid, envTag);
+      const oldRewName = opsFsDocName(env, 'portal_ctv_rewards', oldRewardId);
+      const newRewName = opsFsDocName(env, 'portal_ctv_rewards', newRewardId);
+      const snap = await tx.batchGet([pendName, oldRewName, newRewName]);
+      const pend = snap.get(pendName);
+      if (pend?.exists && pend.data?.status === 'PENDING_CHECKOUT') {
+        const pts = Math.max(0, Number(pend.data.pendingPoints) || 0);
+        const oldRew = snap.get(oldRewName)?.data || {};
+        const newRew = snap.get(newRewName)?.data || {};
+        tx.set('portal_ctv_rewards', oldRewardId, { ...oldRew, pendingPoints: Math.max(0, (Number(oldRew.pendingPoints) || 0) - pts), updatedAt: nowIso });
+        tx.set('portal_ctv_rewards', newRewardId, {
+          usablePoints: 0, tierPoints: 0, pointDebt: 0, tierKey: 'SILVER', tierLabel: 'Hạng Bạc',
+          ...newRew,
+          uid: newRew.uid || newCtvUid,
+          ctvUid: newCtvUid,
+          dataEnv: envTag,
+          pendingPoints: Math.max(0, (Number(newRew.pendingPoints) || 0) + pts),
+          updatedAt: nowIso
+        });
+        tx.set(LOOKUP_COLLECTION, pendId, {
+          ...pend.data,
+          ctvUid: newCtvUid,
+          ctvShortCode: String(newAccount?.ctvShortCode || newAccount?.shortCode || ''),
+          reassignedFrom: oldUid,
+          reassignedBy: actor.email,
+          updatedAt: nowIso
+        });
+        moved.mode = 'PENDING_MOVED';
+        moved.points = pts;
+      }
+    } else if (state === 'CREDITED') {
+      const nights = Math.max(0, Math.floor(Number(order.creditedRoomNights) || pickOrderRoomNights(order)));
+      if (nights > 0) {
+        const seqBase = Number(String(Date.now()).slice(-9));
+        await adjustCtvLoyaltyDeltaInTx(tx, env, {
+          ctvUid: oldUid, orderCode, sourceCtvRequestId: order.sourceCtvRequestId || '', adjSeq: seqBase,
+          deltaNights: -nights, pointsPerRoomNight, tiers,
+          reason: `Gắn lại ID CTV: ${reason}`, actorEmail: actor.email, dataEnv: envTag, allowPilotIsolated: envTag === 'pilot'
+        });
+        await adjustCtvLoyaltyDeltaInTx(tx, env, {
+          ctvUid: newCtvUid, orderCode, sourceCtvRequestId: order.sourceCtvRequestId || '', adjSeq: seqBase,
+          deltaNights: nights, pointsPerRoomNight, tiers,
+          reason: `Nhận điểm do gắn lại ID CTV: ${reason}`, actorEmail: actor.email, dataEnv: envTag, allowPilotIsolated: envTag === 'pilot'
+        });
+        moved.mode = 'CREDITED_MOVED';
+        moved.points = Math.round(nights * pointsPerRoomNight);
+      }
+    }
+  }
+
+  const patch = {
+    ctvUid: newCtvUid,
+    ctvShortCode: String(newAccount?.ctvShortCode || newAccount?.shortCode || ''),
+    ctvName: String(newAccount?.fullName || ''),
+    ctvAssignedBy: actor.email,
+    ctvAssignedAt: nowIso,
+    ctvReassignCount: Math.max(0, Math.floor(Number(order.ctvReassignCount) || 0)) + 1,
+    ctvReassignReason: reason,
+    updatedAt: nowIso
+  };
+  tx.set(OPS_ORDERS_COLLECTION, orderCode, patch, { updateMask: Object.keys(patch) });
+  return { moved, previousCtvUid: oldUid };
+}
+
+function validateTiersForSave(tiers) {
+  const configured = tiers.filter((t) => t.key === 'SILVER' || t.configured !== false);
+  for (let i = 1; i < configured.length; i++) {
+    if (configured[i].minPoints <= configured[i - 1].minPoints) return false;
+  }
+  return configured.every((t) => t.key === 'SILVER' || t.minPoints > 0);
+}
+
 export async function onRequestOptions(context) {
   const { request, env } = context || {};
   const origin = request?.headers?.get('Origin') || '';
@@ -453,7 +956,7 @@ export async function onRequestOptions(context) {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Credentials': 'true',
         'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Roleplay-Tab',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Roleplay-Tab, X-TT-Pilot-Persona, X-TT-Gas-Timestamp, X-TT-Gas-Signature',
         Vary: 'Origin'
       }
     : {};
@@ -464,9 +967,11 @@ export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
 
+  let rawBodyText = '';
   let body;
   try {
-    body = await request.json();
+    rawBodyText = await request.text();
+    body = JSON.parse(rawBodyText);
   } catch {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
   }
@@ -517,6 +1022,78 @@ export async function onRequestPost(context) {
       customToken,
       ...(env?.CTV_VAULT_KEY ? { vaultKey: String(env.CTV_VAULT_KEY) } : {})
     }, 200);
+  }
+
+  // 0b. v6.8.13 (#5): GAS 00:30 VN drain webhook — HMAC (OPS_GAS_WEBHOOK_SECRET) is verified BEFORE any Bearer Firebase check.
+  if (rawAction === 'gas_drain_matured_loyalty') {
+    const gasSecret = String(env?.OPS_GAS_WEBHOOK_SECRET || '').trim();
+    if (!gasSecret) {
+      return jsonResponse({ ok: false, error: 'GAS_WEBHOOK_NOT_CONFIGURED' }, 503);
+    }
+    const tsRaw = String(request.headers.get('X-TT-Gas-Timestamp') || body.gasTimestamp || '').trim();
+    const sigRaw = String(request.headers.get('X-TT-Gas-Signature') || body.gasSignature || '').trim().toLowerCase();
+    const tsNum = Number(tsRaw);
+    if (!tsRaw || !sigRaw || !Number.isFinite(tsNum) || tsNum <= 0) {
+      return jsonResponse({ ok: false, error: 'INVALID_GAS_SIGNATURE' }, 401);
+    }
+    const tsSec = tsNum > 1e12 ? Math.floor(tsNum / 1000) : Math.floor(tsNum);
+    const gasNowSec = Math.floor(Number(context.nowMs || Date.now()) / 1000);
+    if (Math.abs(gasNowSec - tsSec) > GAS_WEBHOOK_MAX_SKEW_SEC) {
+      return jsonResponse({ ok: false, error: 'STALE_GAS_TIMESTAMP' }, 401);
+    }
+    const expectedRawSig = String(await hmacSha256HexEdge(`${tsRaw}.${rawBodyText}`, gasSecret)).toLowerCase();
+    const expectedActionSig = String(await hmacSha256HexEdge(`gas_drain_matured_loyalty|${tsRaw}`, gasSecret)).toLowerCase();
+    if (!timingSafeEqualStr(sigRaw, expectedRawSig) && !timingSafeEqualStr(sigRaw, expectedActionSig)) {
+      return jsonResponse({ ok: false, error: 'INVALID_GAS_SIGNATURE' }, 401);
+    }
+    if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+      return jsonResponse({ ok: false, error: 'EDGE_SA_NOT_CONFIGURED' }, 503);
+    }
+    const gasProjectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+    const gasFsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(gasProjectId)}/databases/(default)/documents`;
+    let gasSaToken;
+    try {
+      gasSaToken = await getCachedGoogleSaAccessToken(
+        env,
+        'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/identitytoolkit',
+        fetcher
+      );
+    } catch {
+      return jsonResponse({ ok: false, error: 'UPSTREAM_AUTH_FAILED' }, 503);
+    }
+    const gasNowMs = Number(context.nowMs || Date.now());
+    let gasConfig = normalizeLoyaltyConfig(DEFAULT_LOYALTY_CONFIG);
+    try {
+      const cfgSnap = await fsGetDoc(gasFsBase, 'portal_loyalty_config/default', gasSaToken, fetcher);
+      gasConfig = normalizeLoyaltyConfig(cfgSnap?.data);
+    } catch { /* default config */ }
+    const gasEnvRaw = String(body.dataEnv || 'live').trim().toLowerCase();
+    const pendingAll = await fsQueryEquals(
+      gasFsBase,
+      LOOKUP_COLLECTION,
+      [{ field: 'kind', value: LOYALTY_PENDING_KIND }, { field: 'status', value: 'PENDING_CHECKOUT' }],
+      gasSaToken,
+      fetcher,
+      300
+    ).catch(() => []);
+    const gasItems = pendingAll.filter((it) => gasEnvRaw === 'all' || (it.data?.dataEnv === 'pilot' ? 'pilot' : 'live') === (gasEnvRaw === 'pilot' ? 'pilot' : 'live'));
+    const gasOut = await matureBoundedPendingItems({
+      env,
+      saToken: gasSaToken,
+      fetcher,
+      items: gasItems,
+      tiers: gasConfig.tiers,
+      actorEmail: 'system:gas_drain_matured_loyalty',
+      nowMs: gasNowMs,
+      limit: body.limit
+    });
+    return jsonResponse({
+      ok: true,
+      source: 'gas_drain_matured_loyalty',
+      vnToday: getVnTodayIso(gasNowMs),
+      ...gasOut,
+      needsDrain: gasOut.remaining > 0
+    });
   }
 
   // 1. Verify RS256 Bearer Firebase ID Token
@@ -587,7 +1164,15 @@ export async function onRequestPost(context) {
       fsGetDoc(fsBase, `portal_ctv_rewards/${encodeURIComponent(targetUid)}`, saToken, fetcher).catch(() => null),
       readConfig()
     ]);
-    const rewardsDoc = rwSnap?.data || null;
+    let rewardsDoc = rwSnap?.data || null;
+    // v6.8.13 (#5): Lazy-Mature 0 dong — only when this CTV has pending points (0 extra subrequests otherwise).
+    if (rewardsDoc && Number(rewardsDoc.pendingPoints) > 0) {
+      const lazy = await lazyMatureForCtv({ env, fsBase, saToken, fetcher, uid: targetUid, tiers: config.tiers, nowMs });
+      if (lazy.changed) {
+        const fresh = await fsGetDoc(fsBase, `portal_ctv_rewards/${encodeURIComponent(targetUid)}`, saToken, fetcher).catch(() => null);
+        if (fresh?.data) rewardsDoc = fresh.data;
+      }
+    }
     const summary = buildRewardsSummary(rewardsDoc, config);
     const recentNotifications = Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : [];
     return jsonResponse({
@@ -608,15 +1193,56 @@ export async function onRequestPost(context) {
       fsGetDoc(fsBase, `portal_ctv_accounts/${encodeURIComponent(targetUid)}`, saToken, fetcher).catch(() => null),
       readConfig()
     ]);
-    const rewardsDoc = rwSnap?.data || null;
+    let rewardsDoc = rwSnap?.data || null;
+    let pendingItems = [];
+    if (rewardsDoc && Number(rewardsDoc.pendingPoints) > 0) {
+      const lazy = await lazyMatureForCtv({ env, fsBase, saToken, fetcher, uid: targetUid, tiers: config.tiers, nowMs });
+      const maturedCodes = new Set((lazy.result?.maturedOrders || []).map((m) => m.orderCode));
+      pendingItems = summarizePendingItems(
+        (lazy.pendingItems || []).filter((it) => !maturedCodes.has(String(it.data?.orderCode || ''))),
+        nowMs
+      ).filter((it) => it.status === 'PENDING_CHECKOUT');
+      if (lazy.changed) {
+        const fresh = await fsGetDoc(fsBase, `portal_ctv_rewards/${encodeURIComponent(targetUid)}`, saToken, fetcher).catch(() => null);
+        if (fresh?.data) rewardsDoc = fresh.data;
+      }
+    }
     const summary = buildRewardsSummary(rewardsDoc, config);
     const recentLedger = Array.isArray(rewardsDoc?.recentLedger) ? rewardsDoc.recentLedger.slice(0, 20) : [];
     const recentNotifications = Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : [];
+    // Per-order history of this CTV only (Live ledger entries; no NET price / wallet data is ever exposed).
+    let orderHistory = [];
+    if (!String(targetUid).startsWith('ctv_code_')) {
+      const ledgerRows = await fsQueryEquals(fsBase, 'portal_loyalty_ledger', [{ field: 'ctvUid', value: targetUid }], saToken, fetcher, 40).catch(() => []);
+      orderHistory = ledgerRows
+        .filter((r) => r.data?.dataEnv !== 'pilot')
+        .map((r) => {
+          const d = r.data || {};
+          const isRev = /REVERSAL/i.test(String(d.type || ''));
+          const pts = d.pointsDelta !== undefined
+            ? Number(d.pointsDelta)
+            : (isRev ? -Math.abs(Number(d.reversedPoints || 0)) : Number(d.earnedPoints || 0));
+          return {
+            entryId: String(d.entryId || d.ledgerId || r.id),
+            orderCode: String(d.orderCode || ''),
+            type: String(d.type || 'CREDIT'),
+            roomNights: Number(d.roomNights ?? d.verifiedRoomNights ?? 0) || 0,
+            pointsDelta: Number.isFinite(pts) ? pts : 0,
+            sourceChannel: d.sourceChannel === 'zalo' ? 'zalo' : (d.sourceChannel === 'web' ? 'web' : ''),
+            note: String(d.reason || d.note || ''),
+            createdAt: String(d.createdAt || '')
+          };
+        })
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+        .slice(0, 30);
+    }
     return jsonResponse({
       ok: true,
       uid: targetUid,
       summary,
       account: accSnap?.data || null,
+      pendingItems,
+      orderHistory,
       recentLedger,
       recentNotifications,
       unreadCount: summary.unreadCount,
@@ -1566,18 +2192,552 @@ export async function onRequestPost(context) {
 
   /* ===== 8. save_loyalty_config / save_config ===== */
   if (rawAction === 'save_loyalty_config' || rawAction === 'save_config') {
-    if (!actor.isSuperAdmin) {
-      return jsonResponse({ ok: false, error: 'SUPER_ADMIN_REQUIRED' }, 403);
+    const cfgRbac = resolveLoyaltyRbac(actor, request.headers.get('X-TT-Pilot-Persona') || '');
+    if (cfgRbac.role !== 'founder_admin') {
+      return jsonResponse({ ok: false, error: 'FOUNDER_ADMIN_ONLY', message: 'Chỉ Founder/Admin được lưu cấu hình hạng.' }, 403);
+    }
+    if (cfgRbac.readOnly) {
+      return jsonResponse({ ok: false, error: 'PERSONA_PREVIEW_READ_ONLY' }, 403);
     }
     const normalized = normalizeLoyaltyConfig(body.config || body);
+    if (!validateTiersForSave(normalized.tiers)) {
+      return jsonResponse({ ok: false, error: 'INVALID_TIER_THRESHOLDS', message: 'Ngưỡng điểm các hạng đã cấu hình phải tăng dần và lớn hơn 0.' }, 400);
+    }
+    const prevCfg = await readConfig();
+    const nextVersion = Math.max(0, Number(prevCfg.configVersion) || 0) + 1;
+    const rawEffective = String((body.config && body.config.effectiveFrom) || body.effectiveFrom || '').trim();
+    const effectiveFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawEffective) ? rawEffective : getVnTodayIso(nowMs);
+    const versioned = { ...normalized, configVersion: nextVersion, effectiveFrom };
     const payload = {
-      ...normalized,
+      ...versioned,
       updatedBy: actor.email,
       updatedAt: nowIso
     };
     const res = await fsPatchDoc(fsBase, 'portal_loyalty_config/default', payload, saToken, fetcher, { merge: false });
     if (!res.ok) return jsonResponse({ ok: false, error: 'CONFIG_WRITE_FAILED' }, 502);
-    return jsonResponse({ ok: true, config: normalized });
+    // Immutable version archive: past orders keep the config version they were closed under (non-retroactive).
+    await fsPatchDoc(fsBase, `portal_loyalty_config/v${nextVersion}`, payload, saToken, fetcher, { merge: false }).catch(() => null);
+    return jsonResponse({ ok: true, config: versioned, configVersion: nextVersion, effectiveFrom });
+  }
+
+  /* ===== 8b. v6.8.13 (#5/#9): drain_matured_loyalty (Manager/Admin manual "Chot diem den han") ===== */
+  const personaHdr = request.headers.get('X-TT-Pilot-Persona') || '';
+  const rbac = resolveLoyaltyRbac(actor, personaHdr);
+  const denyReadOnlyPersona = () => jsonResponse(
+    { ok: false, error: 'PERSONA_PREVIEW_READ_ONLY', message: 'Chế độ xem thử vai trò chỉ cho phép xem, không trao quyền ghi.' },
+    403
+  );
+
+  if (rawAction === 'drain_matured_loyalty') {
+    if (!rbac.canView) return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
+    if (rbac.readOnly) return denyReadOnlyPersona();
+    const dataEnv = resolveLoyaltyDataEnv(body.dataEnv);
+    const config = await readConfig();
+    const pendingAll = await fsQueryEquals(
+      fsBase,
+      LOOKUP_COLLECTION,
+      [{ field: 'kind', value: LOYALTY_PENDING_KIND }, { field: 'status', value: 'PENDING_CHECKOUT' }],
+      saToken,
+      fetcher,
+      300
+    ).catch(() => []);
+    const envItems = pendingAll.filter((it) => (it.data?.dataEnv === 'pilot' ? 'pilot' : 'live') === dataEnv);
+    const out = await matureBoundedPendingItems({
+      env, saToken, fetcher, items: envItems, tiers: config.tiers, actorEmail: actor.email, nowMs, limit: body.limit
+    });
+    return jsonResponse({ ok: true, dataEnv, ...out, needsDrain: out.remaining > 0 });
+  }
+
+  /* ===== 8c. v6.8.13 (#9): ops_loyalty_board (RBAC 3 tiers: Sales self / Manager branch / Founder-Admin all) ===== */
+  if (rawAction === 'ops_loyalty_board') {
+    if (!rbac.canView) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Tài khoản không có quyền xem Điểm & Hạng CTV.' }, 403);
+    }
+    const dataEnv = resolveLoyaltyDataEnv(body.dataEnv);
+    const config = await readConfig();
+
+    // Lazy-Mature (best-effort, 0 dong, never fails the read)
+    let lookupDocs = await fsListCollection(fsBase, LOOKUP_COLLECTION, saToken, fetcher, 300).catch(() => []);
+    let lazy = { matured: 0, remaining: 0, errors: [] };
+    if (!rbac.readOnly) {
+      try {
+        const duePending = lookupDocs.filter((it) => it.data?.kind === LOYALTY_PENDING_KIND
+          && it.data?.status === 'PENDING_CHECKOUT'
+          && (it.data?.dataEnv === 'pilot' ? 'pilot' : 'live') === dataEnv);
+        if (duePending.length) {
+          lazy = await matureBoundedPendingItems({
+            env, saToken, fetcher, items: duePending, tiers: config.tiers, actorEmail: 'system:lazy_mature', nowMs, limit: 5
+          });
+          if (lazy.matured > 0) {
+            const maturedCodes = new Set(lazy.maturedOrders.map((m) => m.orderCode));
+            lookupDocs = lookupDocs.map((it) => (
+              it.data?.kind === LOYALTY_PENDING_KIND && maturedCodes.has(String(it.data.orderCode || ''))
+                ? { ...it, data: { ...it.data, status: 'MATURED_CREDITED' } }
+                : it
+            ));
+          }
+        }
+      } catch { /* best-effort */ }
+    }
+
+    const [accList, rewList, ordList] = await Promise.all([
+      fsListCollection(fsBase, 'portal_ctv_accounts', saToken, fetcher, 300),
+      fsListCollection(fsBase, 'portal_ctv_rewards', saToken, fetcher, 300),
+      fsListCollection(fsBase, OPS_ORDERS_COLLECTION, saToken, fetcher, 300)
+    ]);
+
+    const qFold = foldText(body.q);
+    const periodF = /^\d{4}-\d{2}$/.test(String(body.period || '').trim()) ? String(body.period).trim() : '';
+    const tierKeyF = String(body.tierKey || '').trim().toUpperCase();
+    const salesEmailF = String(body.salesEmail || '').trim().toLowerCase();
+    const channelF = ['web', 'zalo'].includes(String(body.sourceChannel || '').trim().toLowerCase())
+      ? String(body.sourceChannel).trim().toLowerCase()
+      : '';
+    const statusF = String(body.status || '').trim().toLowerCase();
+    const unassignedOnly = body.unassignedOnly === true;
+    const needsAdjustmentOnly = body.needsAdjustmentOnly === true;
+    const includeRoleplayTest = body.includeRoleplayTest === true;
+    const hasOrderLevelFilter = Boolean(periodF || channelF || statusF || salesEmailF || unassignedOnly);
+
+    const accByUid = new Map();
+    for (const a of accList) accByUid.set(cleanDocId(a.data?.uid || a.id), a.data || {});
+    const pendingByOrder = new Map();
+    for (const it of lookupDocs) {
+      if (it.data?.kind === LOYALTY_PENDING_KIND && (it.data?.dataEnv === 'pilot' ? 'pilot' : 'live') === dataEnv) {
+        pendingByOrder.set(String(it.data.orderCode || ''), it.data);
+      }
+    }
+
+    const STATUS_LABELS = {
+      unassigned: 'Chưa xác định CTV',
+      pending_checkout: 'Điểm chờ (chưa check-out)',
+      pending_credit: 'Chờ chốt điểm',
+      credited: 'Đã cộng điểm',
+      needs_adjustment: 'Cần điều chỉnh',
+      none: 'Chưa đủ điều kiện'
+    };
+
+    // Order rows (RBAC scoped)
+    const scopedOrders = [];
+    for (const row of ordList) {
+      const o = row.data || {};
+      if ((o.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
+      if (!includeRoleplayTest && isRoleplayTestRecord(o)) continue;
+      if (!isOrderInRbacScope(o, rbac)) continue;
+      const orderCode = String(o.orderCode || row.id || '');
+      const status = classifyLoyaltyOrderStatus(o, nowMs);
+      const checkOut = String(o.checkOut || '').slice(0, 10);
+      const period = (checkOut || String(o.bookedDate || '')).slice(0, 7);
+      const channel = o.sourceChannel === 'zalo' || o.sourceChannel === 'web'
+        ? o.sourceChannel
+        : (o.sourceCtvRequestId ? 'web' : 'zalo');
+      const uid = hasVerifiedCtvUid(o.ctvUid) ? cleanDocId(o.ctvUid) : '';
+      const acc = uid ? (accByUid.get(uid) || {}) : {};
+      const pend = pendingByOrder.get(orderCode);
+      const locked = o.isLocked === true;
+      scopedOrders.push({
+        orderCode,
+        ctvUid: uid,
+        ctvShortCode: String(o.ctvShortCode || acc.ctvShortCode || acc.shortCode || ''),
+        ctvName: String(o.ctvName || acc.fullName || ''),
+        ctvPhone: String(acc.phone || ''),
+        sourceChannel: channel,
+        salesEmail: String(o.salesEmail || o.assignedSalesEmail || '').toLowerCase(),
+        branch: String(o.branchCode || o.branch || ''),
+        checkOut,
+        period,
+        roomNights: pickOrderRoomNights(o),
+        creditedRoomNights: Math.max(0, Math.floor(Number(o.creditedRoomNights) || 0)),
+        pendingPoints: pend && pend.status === 'PENDING_CHECKOUT' ? Math.max(0, Number(pend.pendingPoints) || 0) : 0,
+        loyaltySyncState: String(o.loyaltySyncState || 'NONE'),
+        status,
+        statusLabel: STATUS_LABELS[status] || STATUS_LABELS.none,
+        isLocked: locked,
+        canReassign: locked ? rbac.canReassignPostLock : rbac.canReassignPreLock
+      });
+    }
+
+    const orderMatches = (r) => {
+      if (periodF && r.period !== periodF) return false;
+      if (channelF && r.sourceChannel !== channelF) return false;
+      if (statusF && r.status !== statusF) return false;
+      if (salesEmailF && r.salesEmail !== salesEmailF) return false;
+      if (unassignedOnly && r.status !== 'unassigned') return false;
+      if (needsAdjustmentOnly && r.status !== 'needs_adjustment') return false;
+      if (qFold) {
+        const hay = foldText(`${r.orderCode} ${r.ctvUid} ${r.ctvShortCode} ${r.ctvName} ${r.ctvPhone}`);
+        if (!hay.includes(qFold)) return false;
+      }
+      return true;
+    };
+    const filteredOrders = scopedOrders.filter(orderMatches).sort((a, b) => String(b.checkOut).localeCompare(String(a.checkOut)));
+
+    const ordersByCtv = new Map();
+    for (const r of scopedOrders) {
+      if (!r.ctvUid) continue;
+      if (!ordersByCtv.has(r.ctvUid)) ordersByCtv.set(r.ctvUid, []);
+      ordersByCtv.get(r.ctvUid).push(r);
+    }
+    const filteredCtvUidSet = new Set(filteredOrders.filter((r) => r.ctvUid).map((r) => r.ctvUid));
+
+    // CTV rows
+    const rewardByUid = new Map();
+    for (const rw of rewList) {
+      const d = rw.data || {};
+      const isPilotDoc = d.dataEnv === 'pilot' || String(rw.id).startsWith('pilot__');
+      if ((isPilotDoc ? 'pilot' : 'live') !== dataEnv) continue;
+      rewardByUid.set(cleanDocId(stripPilotPrefix(d.ctvUid || d.uid || rw.id)), d);
+    }
+    const uidUniverse = new Set(rewardByUid.keys());
+    if (dataEnv === 'live') for (const uid of accByUid.keys()) uidUniverse.add(uid);
+    for (const uid of ordersByCtv.keys()) uidUniverse.add(uid);
+
+    const ctvRows = [];
+    for (const uid of uidUniverse) {
+      if (!uid) continue;
+      const acc = accByUid.get(uid) || {};
+      const rw = rewardByUid.get(uid) || {};
+      if (!includeRoleplayTest && (isRoleplayTestRecord({ ...acc, uid }) || isRoleplayTestRecord(rw))) continue;
+      const myOrders = ordersByCtv.get(uid) || [];
+      if (!(rbac.scope === 'all' || myOrders.length > 0 || isAccountInRbacScope(acc, rbac))) continue;
+      if (hasOrderLevelFilter && !filteredCtvUidSet.has(uid)) continue;
+      const tierPoints = Math.max(0, Number(rw.tierPoints || 0));
+      const tier = resolveCtvTier(tierPoints, config);
+      const needsAdj = myOrders.some((r) => r.status === 'needs_adjustment') || Number(rw.pointDebt || 0) > 0;
+      const row = {
+        ctvUid: uid,
+        ctvShortCode: String(acc.ctvShortCode || acc.shortCode || myOrders.find((r) => r.ctvShortCode)?.ctvShortCode || ''),
+        fullName: String(acc.fullName || rw.fullName || ''),
+        phone: String(acc.phone || ''),
+        assignedSalesEmail: String(acc.assignedSalesEmail || '').toLowerCase(),
+        assignedSalesName: String(acc.assignedSalesName || ''),
+        branch: String(acc.branchCode || acc.branch || ''),
+        tierKey: tier.key,
+        tierLabel: tier.label,
+        nextTierLabel: tier.nextTier ? tier.nextTier.label : '',
+        pointsToNextTier: tier.pointsToNextTier,
+        unconfiguredTiers: tier.unconfiguredTiers,
+        usablePoints: Math.max(0, Number(rw.usablePoints || 0)),
+        pendingPoints: Math.max(0, Number(rw.pendingPoints || 0)),
+        tierPoints,
+        pointDebt: Math.max(0, Number(rw.pointDebt || 0)),
+        ordersCount: myOrders.length,
+        webOrders: myOrders.filter((r) => r.sourceChannel === 'web').length,
+        zaloOrders: myOrders.filter((r) => r.sourceChannel === 'zalo').length,
+        needsAdjustment: needsAdj
+      };
+      if (tierKeyF && row.tierKey !== tierKeyF) continue;
+      if (needsAdjustmentOnly && !needsAdj) continue;
+      if (qFold) {
+        const hay = foldText(`${row.ctvUid} ${row.ctvShortCode} ${row.fullName} ${row.phone}`);
+        if (!hay.includes(qFold) && !filteredOrders.some((r) => r.ctvUid === uid)) continue;
+      }
+      ctvRows.push(row);
+    }
+    ctvRows.sort((a, b) => (b.tierPoints - a.tierPoints) || a.ctvUid.localeCompare(b.ctvUid));
+    const finalCtvRows = unassignedOnly ? [] : ctvRows;
+
+    const visibleCtvUids = new Set(finalCtvRows.map((r) => r.ctvUid));
+    const proposals = lookupDocs
+      .filter((it) => it.data?.kind === LOYALTY_ADJUSTMENT_KIND && (it.data?.dataEnv === 'pilot' ? 'pilot' : 'live') === dataEnv)
+      .filter((it) => rbac.scope === 'all' || visibleCtvUids.has(String(it.data.ctvUid || '')) || String(it.data.proposedBy || '').toLowerCase() === rbac.email)
+      .map((it) => ({
+        proposalId: String(it.data.proposalId || it.id),
+        type: String(it.data.type || 'POINTS'),
+        status: String(it.data.status || 'PROPOSED'),
+        ctvUid: String(it.data.ctvUid || ''),
+        newCtvUid: String(it.data.newCtvUid || ''),
+        orderCode: String(it.data.orderCode || ''),
+        deltaNights: Number(it.data.deltaNights) || 0,
+        deltaPoints: Number(it.data.deltaPoints) || 0,
+        reason: String(it.data.reason || ''),
+        proposedBy: String(it.data.proposedBy || ''),
+        proposedAt: String(it.data.proposedAt || ''),
+        decidedBy: String(it.data.decidedBy || ''),
+        decidedAt: String(it.data.decidedAt || ''),
+        decisionNote: String(it.data.decisionNote || '')
+      }))
+      .sort((a, b) => String(b.proposedAt).localeCompare(String(a.proposedAt)))
+      .slice(0, 60);
+
+    const totals = {
+      ctvCount: finalCtvRows.length,
+      usablePoints: finalCtvRows.reduce((s, r) => s + r.usablePoints, 0),
+      pendingPoints: finalCtvRows.reduce((s, r) => s + r.pendingPoints, 0),
+      tierPoints: finalCtvRows.reduce((s, r) => s + r.tierPoints, 0),
+      orderCount: filteredOrders.length,
+      unassignedOrders: scopedOrders.filter((r) => r.status === 'unassigned').length,
+      needsAdjustmentOrders: scopedOrders.filter((r) => r.status === 'needs_adjustment').length,
+      pendingProposals: proposals.filter((p) => p.status === 'PROPOSED').length
+    };
+
+    return jsonResponse({
+      ok: true,
+      dataEnv,
+      actorRole: rbac.role,
+      actorRoleLabel: rbac.label,
+      scope: rbac.scope,
+      permissions: {
+        canPropose: rbac.canPropose,
+        canApprove: rbac.canApprove,
+        canReassignPreLock: rbac.canReassignPreLock,
+        canReassignPostLock: rbac.canReassignPostLock,
+        canSaveConfig: rbac.canSaveConfig,
+        readOnlyPersona: rbac.readOnly
+      },
+      config,
+      filters: {
+        q: String(body.q || ''), period: periodF, tierKey: tierKeyF, salesEmail: salesEmailF,
+        sourceChannel: channelF, status: statusF, unassignedOnly, needsAdjustmentOnly
+      },
+      totals,
+      ctvs: finalCtvRows.slice(0, BOARD_MAX_ROWS),
+      orders: filteredOrders.slice(0, BOARD_MAX_ROWS),
+      proposals,
+      truncated: { ctvs: finalCtvRows.length > BOARD_MAX_ROWS, orders: filteredOrders.length > BOARD_MAX_ROWS },
+      lazyMature: { matured: lazy.matured || 0, remaining: lazy.remaining || 0 }
+    });
+  }
+
+  /* ===== 8d. v6.8.13 (#9): propose_loyalty_adjustment (Manager + Founder/Admin; Sales 403 FORBIDDEN) ===== */
+  if (rawAction === 'propose_loyalty_adjustment') {
+    if (!rbac.canPropose) {
+      if (rbac.readOnly) return denyReadOnlyPersona();
+      return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Chỉ Quản lý chi nhánh và Founder/Admin được đề xuất điều chỉnh.' }, 403);
+    }
+    const dataEnv = resolveLoyaltyDataEnv(body.dataEnv);
+    const type = String(body.type || '').trim().toLowerCase() === 'reassign_ctv' ? 'REASSIGN_CTV' : 'POINTS';
+    const reason = sanitizeReason(body.reason ?? body.reasonText);
+    if (reason.length < 5) {
+      return jsonResponse({ ok: false, error: 'REASON_REQUIRED', message: 'Vui lòng nhập lý do điều chỉnh (tối thiểu 5 ký tự).' }, 400);
+    }
+    const ctvUid = cleanDocId(body.ctvUid);
+    const orderCode = cleanDocId(body.orderCode).toUpperCase();
+    const newCtvUid = cleanDocId(body.newCtvUid);
+    const config = await readConfig();
+    let deltaNights = 0;
+    let deltaPoints = 0;
+    if (type === 'POINTS') {
+      if (!ctvUid || !hasVerifiedCtvUid(ctvUid)) return jsonResponse({ ok: false, error: 'MISSING_CTV_UID' }, 400);
+      if (body.deltaNights !== undefined && body.deltaNights !== null && body.deltaNights !== '') {
+        deltaNights = Math.trunc(Number(body.deltaNights));
+      } else {
+        const dp = Number(body.deltaPoints);
+        if (!Number.isFinite(dp) || dp % config.pointsPerRoomNight !== 0) {
+          return jsonResponse({ ok: false, error: 'INVALID_DELTA', message: 'Số điểm điều chỉnh phải là bội số của điểm/đêm phòng.' }, 400);
+        }
+        deltaNights = Math.trunc(dp / config.pointsPerRoomNight);
+      }
+      if (!Number.isFinite(deltaNights) || deltaNights === 0 || Math.abs(deltaNights) > 10000) {
+        return jsonResponse({ ok: false, error: 'INVALID_DELTA', message: 'Số đêm/điểm điều chỉnh phải khác 0 và không vượt 10.000.' }, 400);
+      }
+      deltaPoints = deltaNights * config.pointsPerRoomNight;
+    } else if (!orderCode || !newCtvUid || !hasVerifiedCtvUid(newCtvUid)) {
+      return jsonResponse({ ok: false, error: 'MISSING_ORDER_OR_NEW_CTV', message: 'Cần mã đơn và ID CTV mới để đề xuất gắn lại.' }, 400);
+    }
+
+    // Branch-scope enforcement for Managers (Founder/Admin = all)
+    if (rbac.scope !== 'all') {
+      let inScope = false;
+      if (orderCode) {
+        const ordSnap = await fsGetDoc(fsBase, `${OPS_ORDERS_COLLECTION}/${encodeURIComponent(orderCode)}`, saToken, fetcher).catch(() => null);
+        inScope = Boolean(ordSnap?.data && isOrderInRbacScope(ordSnap.data, rbac));
+      } else if (ctvUid) {
+        const accSnap = await fsGetDoc(fsBase, `portal_ctv_accounts/${encodeURIComponent(ctvUid)}`, saToken, fetcher).catch(() => null);
+        inScope = Boolean(accSnap?.data && isAccountInRbacScope(accSnap.data, rbac));
+      }
+      if (!inScope) {
+        return jsonResponse({ ok: false, error: 'OUT_OF_SCOPE', message: 'Đối tượng nằm ngoài phạm vi chi nhánh bạn quản lý.' }, 403);
+      }
+    }
+
+    const rand = Math.random().toString(36).slice(2, 8);
+    const proposalId = cleanDocId(body.proposalId || `adj_${nowMs}_${rand}`).slice(0, 64);
+    const indexId = cleanDocId(`loyalty_adj__${dataEnv}__${proposalId}`);
+    const doc = {
+      indexId,
+      proposalId,
+      kind: LOYALTY_ADJUSTMENT_KIND,
+      dataEnv,
+      status: 'PROPOSED',
+      type,
+      ctvUid,
+      newCtvUid,
+      orderCode,
+      deltaNights,
+      deltaPoints,
+      pointsPerRoomNight: config.pointsPerRoomNight,
+      adjSeq: Number(String(nowMs).slice(-9)),
+      reason,
+      proposedBy: actor.email,
+      proposedByRole: rbac.role,
+      proposedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const res = await fsPatchDoc(fsBase, `${LOOKUP_COLLECTION}/${encodeURIComponent(indexId)}`, doc, saToken, fetcher, { merge: false, currentExists: false });
+    if (res.status === 409) return jsonResponse({ ok: true, idempotent: true, proposalId, status: 'PROPOSED' });
+    if (!res.ok) return jsonResponse({ ok: false, error: 'PROPOSAL_WRITE_FAILED' }, 502);
+    return jsonResponse({ ok: true, proposalId, status: 'PROPOSED', proposal: doc });
+  }
+
+  /* ===== 8e. v6.8.13 (#9): approve_loyalty_adjustment (Founder/Admin ONLY; immutable ledger entry) ===== */
+  if (rawAction === 'approve_loyalty_adjustment') {
+    if (rbac.role !== 'founder_admin') {
+      return jsonResponse({ ok: false, error: 'FOUNDER_ADMIN_ONLY', message: 'Chỉ Founder/Admin được duyệt điều chỉnh cuối cùng.' }, 403);
+    }
+    if (rbac.readOnly) return denyReadOnlyPersona();
+    const proposalId = cleanDocId(body.proposalId);
+    if (!proposalId) return jsonResponse({ ok: false, error: 'MISSING_PROPOSAL_ID' }, 400);
+    const dataEnv = resolveLoyaltyDataEnv(body.dataEnv);
+    const decision = String(body.decision || 'approve').trim().toLowerCase() === 'reject' ? 'reject' : 'approve';
+    const decisionNote = sanitizeReason(body.note ?? body.decisionNote);
+    const indexId = cleanDocId(`loyalty_adj__${dataEnv}__${proposalId}`);
+    const config = await readConfig();
+
+    try {
+      const out = await runOpsFirestoreTransaction(env, saToken, async (rawTx) => {
+        const tx = createCoalescingTx(rawTx, env);
+        const idxName = opsFsDocName(env, LOOKUP_COLLECTION, indexId);
+        const snap = (await tx.batchGet([idxName])).get(idxName);
+        if (!snap?.exists || snap.data?.kind !== LOYALTY_ADJUSTMENT_KIND) {
+          throw Object.assign(new Error('PROPOSAL_NOT_FOUND'), { status: 404 });
+        }
+        const p = snap.data;
+        const wanted = decision === 'reject' ? 'REJECTED' : 'APPROVED';
+        if (p.status !== 'PROPOSED') {
+          if (p.status === wanted) return { idempotent: true, status: p.status, entryId: p.ledgerEntryId || '' };
+          throw Object.assign(new Error('ALREADY_DECIDED'), { status: 409 });
+        }
+        if (decision === 'reject') {
+          tx.set(LOOKUP_COLLECTION, indexId, {
+            ...p, status: 'REJECTED', decidedBy: actor.email, decidedAt: nowIso, decisionNote, updatedAt: nowIso
+          });
+          tx.flush();
+          return { idempotent: false, status: 'REJECTED', entryId: '' };
+        }
+        const envTag = p.dataEnv === 'pilot' ? 'pilot' : 'live';
+        let entryId = '';
+        if (p.type === 'REASSIGN_CTV') {
+          const ordName = opsFsDocName(env, OPS_ORDERS_COLLECTION, p.orderCode);
+          const accName = opsFsDocName(env, 'portal_ctv_accounts', p.newCtvUid);
+          const m = await tx.batchGet([ordName, accName]);
+          const ordSnap = m.get(ordName);
+          if (!ordSnap?.exists) throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404 });
+          if (!m.get(accName)?.exists) throw Object.assign(new Error('CTV_NOT_FOUND'), { status: 404 });
+          await applyOrderCtvReassignInTx(tx, env, {
+            order: { ...ordSnap.data, orderCode: p.orderCode },
+            newCtvUid: p.newCtvUid,
+            newAccount: m.get(accName).data,
+            actor,
+            reason: p.reason,
+            dataEnv: envTag,
+            tiers: config.tiers,
+            pointsPerRoomNight: config.pointsPerRoomNight,
+            nowIso
+          });
+        } else {
+          const orderCode = p.orderCode || `MANUAL_${proposalId}`;
+          const adj = await adjustCtvLoyaltyDeltaInTx(tx, env, {
+            ctvUid: p.ctvUid,
+            orderCode,
+            adjSeq: Number(p.adjSeq) || Number(String(nowMs).slice(-9)),
+            deltaNights: Number(p.deltaNights) || 0,
+            pointsPerRoomNight: Number(p.pointsPerRoomNight) || config.pointsPerRoomNight,
+            tiers: config.tiers,
+            reason: `Điều chỉnh được duyệt: ${p.reason}`,
+            actorEmail: actor.email,
+            dataEnv: envTag,
+            allowPilotIsolated: envTag === 'pilot'
+          });
+          entryId = adj?.entryId || '';
+        }
+        tx.set(LOOKUP_COLLECTION, indexId, {
+          ...p,
+          status: 'APPROVED',
+          ledgerEntryId: entryId,
+          decidedBy: actor.email,
+          decidedAt: nowIso,
+          decisionNote,
+          updatedAt: nowIso
+        });
+        appendLoyaltyAuditInTx(tx, {
+          actor, action: 'loyalty_adjustment_approved', entityId: proposalId, dataEnv: envTag,
+          detail: { type: p.type, ctvUid: p.ctvUid, orderCode: p.orderCode, deltaNights: p.deltaNights, entryId }
+        });
+        tx.flush();
+        return { idempotent: false, status: 'APPROVED', entryId };
+      }, { fetcher });
+      return jsonResponse({ ok: true, proposalId, ...out });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'APPROVE_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 8f. v6.8.13 (#9): reassign_order_ctv_id (Sales only BEFORE lock; after lock Founder/Admin only) ===== */
+  if (rawAction === 'reassign_order_ctv_id') {
+    if (!rbac.canView || rbac.role === 'accountant') {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
+    }
+    const orderCode = cleanDocId(body.orderCode).toUpperCase();
+    if (!orderCode) return jsonResponse({ ok: false, error: 'MISSING_ORDER_CODE' }, 400);
+    let newCtvUid = cleanDocId(body.newCtvUid || body.ctvUid);
+    const newCtvCode = String(body.newCtvCode || body.ctvShortCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!newCtvUid && newCtvCode) {
+      const hit = await fsQueryEquals(fsBase, 'portal_ctv_accounts', [{ field: 'ctvShortCode', value: newCtvCode }], saToken, fetcher, 2).catch(() => []);
+      newCtvUid = cleanDocId(hit[0]?.data?.uid || hit[0]?.id || '');
+    }
+    if (!newCtvUid || !hasVerifiedCtvUid(newCtvUid)) {
+      return jsonResponse({ ok: false, error: 'MISSING_NEW_CTV', message: 'Vui lòng nhập ID CTV hợp lệ.' }, 400);
+    }
+    const reason = sanitizeReason(body.reason ?? body.reasonText);
+    const config = await readConfig();
+    try {
+      const out = await runOpsFirestoreTransaction(env, saToken, async (rawTx) => {
+        const tx = createCoalescingTx(rawTx, env);
+        const ordName = opsFsDocName(env, OPS_ORDERS_COLLECTION, orderCode);
+        const accName = opsFsDocName(env, 'portal_ctv_accounts', newCtvUid);
+        const m = await tx.batchGet([ordName, accName]);
+        const ordSnap = m.get(ordName);
+        if (!ordSnap?.exists || !ordSnap.data) throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404 });
+        const order = { ...ordSnap.data, orderCode };
+        const locked = order.isLocked === true;
+        if (locked && !rbac.canReassignPostLock) {
+          throw Object.assign(new Error('POST_LOCK_ADMIN_ONLY'), { status: 403 });
+        }
+        if (rbac.readOnly) throw Object.assign(new Error('PERSONA_PREVIEW_READ_ONLY'), { status: 403 });
+        if (!isOrderInRbacScope(order, rbac)) throw Object.assign(new Error('OUT_OF_SCOPE'), { status: 403 });
+        const accSnap = m.get(accName);
+        if (!accSnap?.exists || !accSnap.data) throw Object.assign(new Error('CTV_NOT_FOUND'), { status: 404 });
+        const currentUid = hasVerifiedCtvUid(order.ctvUid) ? cleanDocId(order.ctvUid) : '';
+        if (currentUid === newCtvUid) return { idempotent: true, orderCode, ctvUid: newCtvUid };
+        if ((locked || currentUid) && reason.length < 5) {
+          throw Object.assign(new Error('REASON_REQUIRED'), { status: 400 });
+        }
+        const envTag = order.dataEnv === 'live' ? 'live' : 'pilot';
+        const res = await applyOrderCtvReassignInTx(tx, env, {
+          order,
+          newCtvUid,
+          newAccount: accSnap.data,
+          actor,
+          reason: reason || 'Gắn ID CTV cho đơn chưa xác định',
+          dataEnv: envTag,
+          tiers: config.tiers,
+          pointsPerRoomNight: config.pointsPerRoomNight,
+          nowIso
+        });
+        appendLoyaltyAuditInTx(tx, {
+          actor, action: 'loyalty_order_ctv_reassigned', entityId: orderCode, dataEnv: envTag,
+          detail: { from: res.previousCtvUid, to: newCtvUid, locked, moved: res.moved, reason }
+        });
+        tx.flush();
+        return { idempotent: false, orderCode, ctvUid: newCtvUid, previousCtvUid: res.previousCtvUid, moved: res.moved, wasLocked: locked };
+      }, { fetcher });
+      return jsonResponse({ ok: true, ...out });
+    } catch (err) {
+      if (err?.message === 'PERSONA_PREVIEW_READ_ONLY') return denyReadOnlyPersona();
+      return jsonResponse({ ok: false, error: err?.message || 'REASSIGN_FAILED' }, err?.status || 502);
+    }
   }
 
   /* ===== 9. approve_sales_reward ===== */

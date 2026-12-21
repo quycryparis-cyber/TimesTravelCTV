@@ -494,13 +494,14 @@ test('v6.8.12 [TC03] #4, #7, #8 & Pilot A-Z End-to-End: issue BG -> lookup_by_co
   assert.equal(boot.pilotCapabilities.canAccountantEnterSampleData, true);
 });
 
-test('v6.8.12 [TC04] UI contracts (#12 no manualRoomReason / no verbose warning, #14 CTV/ Đại lý) & 4-file v6.8.12 parity', () => {
-  assert.equal(JSON.parse(read('version.json')).version, '6.8.12');
-  assert.ok(read('assets/pwa.js').includes("const APP_VERSION='6.8.12'"));
-  assert.ok(read('src/utils/lazyVendor.js').includes("VENDOR_VER = '6.8.12'"));
+test('v6.8.12 [TC04] UI contracts (#12 no manualRoomReason / no verbose warning, #14 CTV/ Đại lý) & 4-file version parity', () => {
+  const ver = JSON.parse(read('version.json')).version;
+  assert.match(ver, /^6\.8\.(1[2-9]|[2-9]\d)$/);
+  assert.ok(read('assets/pwa.js').includes(`const APP_VERSION='${ver}'`));
+  assert.ok(read('src/utils/lazyVendor.js').includes(`VENDOR_VER = '${ver}'`));
   const swTxt = read('sw.js');
-  assert.ok(swTxt.includes("VENDOR_CACHE='timestravel-ctv-vendor-v6.8.12'"));
-  assert.ok(swTxt.includes("'v6.8.12','v6.8.12-pro'"));
+  assert.ok(swTxt.includes(`VENDOR_CACHE='timestravel-ctv-vendor-v${ver}'`));
+  assert.ok(swTxt.includes(`'v${ver}','v${ver}-pro'`));
 
   for (const rel of ['src/views/ops/OpsQuickOrderView.js', 'src/views/ops/OpsDetailedOrderView.js', 'src/views/ops/OpsOrderDetailView.js']) {
     const src = read(rel);

@@ -17,7 +17,8 @@ import {
   cleanOpsDocId,
   sanitizeOpsText,
   hashOrderCode,
-  decodeOrderIndexEntry
+  decodeOrderIndexEntry,
+  buildPendingLoyaltyIndexDocId
 } from '../_lib/opsSchema.js';
 import {
   VOUCHER_TYPES,
@@ -58,7 +59,11 @@ import {
   buildCanonicalLoyaltyKey,
   creditCtvLoyaltyBatchForSingleCtvInTx,
   reverseCtvLoyaltyInTx,
-  adjustCtvLoyaltyDeltaInTx
+  adjustCtvLoyaltyDeltaInTx,
+  queuePendingLoyaltyInTx,
+  maturePendingLoyaltyInTx,
+  isOrderCheckedOutVn,
+  computeEligibleHotelRoomNights
 } from '../_lib/loyaltyCore.js';
 
 const MAX_IMPORT_TX_PER_CALL = 100;
@@ -219,7 +224,66 @@ function isEligibleCtvUid(rawUid) {
 }
 
 function getOrderRoomNights(order) {
+  // v6.8.13 (#5): hotel-only eligible room-nights when the order carries its items; else fall back to totalRoomNights.
+  if (Array.isArray(order?.items) && order.items.length > 0) {
+    return Math.max(0, Math.floor(Number(computeEligibleHotelRoomNights(order.items)) || 0));
+  }
   return Math.max(0, Math.floor(Number(order?.totalRoomNights ?? order?.verifiedRoomNights) || 0));
+}
+
+function hasValidCheckOutDate(order) {
+  return /^\d{4}-\d{2}-\d{2}/.test(String(order?.checkOut || '').trim());
+}
+
+/**
+ * v6.8.13 (#5): Pilot loyalty is fully isolated (pilot__ prefix). It only runs when explicitly enabled
+ * per order (enablePilotIsolatedLoyalty) or globally (config.pilotEndToEndReady) so legacy Pilot Firewall behaviour is preserved.
+ */
+function isPilotIsolatedLoyaltyAllowed(order, config = {}) {
+  return order?.enablePilotIsolatedLoyalty === true || config?.pilotEndToEndReady === true;
+}
+
+function resolveOrderLoyaltyChannel(order) {
+  const raw = String(order?.sourceChannel || order?.channel || '').trim().toLowerCase();
+  if (raw === 'zalo' || raw === 'web') return raw;
+  return order?.sourceCtvRequestId ? 'web' : 'zalo';
+}
+
+/** Orders already queued for loyalty that are still waiting for their check-out date must NOT be re-queued by every drain. */
+function isAwaitingCheckoutLoyalty(order, nowMs = Date.now()) {
+  return order?.loyaltyAwaitCheckout === true && hasValidCheckOutDate(order) && !isOrderCheckedOutVn(order.checkOut, nowMs);
+}
+
+/**
+ * Cancel a queued (not yet matured) pending loyalty item when its payment allocation is reversed.
+ */
+function cancelPendingLoyaltyInTx(tx, env, order, dataEnv, actorEmail = '') {
+  const key = order.canonicalLoyaltyKey || buildCanonicalLoyaltyKey(order.sourceCtvRequestId, order.orderCode);
+  const pendingId = buildPendingLoyaltyIndexDocId(dataEnv, key);
+  const uid = cleanLoyaltyDocId(order.ctvUid);
+  const rewardId = dataEnv === 'pilot' ? `pilot__${uid}` : uid;
+  const pendName = fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, pendingId);
+  const rewName = fsDocName(env, 'portal_ctv_rewards', rewardId);
+  return tx.batchGet([pendName, rewName]).then((snap) => {
+    const pend = snap.get(pendName);
+    if (!pend?.exists || pend.data?.status !== 'PENDING_CHECKOUT') return { cancelled: false };
+    const rew = snap.get(rewName)?.data || {};
+    const nowIso = new Date().toISOString();
+    const pts = Math.max(0, Number(pend.data.pendingPoints) || 0);
+    tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, pendingId, {
+      ...pend.data,
+      status: 'CANCELLED',
+      cancelledAt: nowIso,
+      cancelledBy: actorEmail,
+      updatedAt: nowIso
+    });
+    tx.set('portal_ctv_rewards', rewardId, {
+      ...rew,
+      pendingPoints: Math.max(0, (Number(rew.pendingPoints) || 0) - pts),
+      updatedAt: nowIso
+    });
+    return { cancelled: true, pendingPoints: pts };
+  });
 }
 
 function normalizeDirection(raw) {
@@ -351,9 +415,11 @@ function parseReconcileRowAllocationPlan(raw, amount) {
  * Process all PENDING_CREDIT / ADJUSTMENT_PENDING live orders belonging to a SINGLE CTV in 1 atomic tx.
  * Hard Pilot Firewall: ONLY runs for dataEnv === 'live'.
  */
-async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, orderCodes = [] }, loyaltyCfg, nowIso, fetcher, auditAction) {
+async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, orderCodes = [] }, loyaltyCfg, nowIso, fetcher, auditAction, opts = {}) {
+  const targetEnv = opts?.dataEnv === 'pilot' ? 'pilot' : 'live';
+  const isPilotRun = targetEnv === 'pilot';
   if (!isEligibleCtvUid(ctvUid) || !orderCodes.length) {
-    return { ctvUid, creditedOrders: [], adjustedOrders: [], updatedOrders: [] };
+    return { ctvUid, creditedOrders: [], adjustedOrders: [], queuedOrders: [], updatedOrders: [] };
   }
 
   return runFirestoreTransaction(env, saToken, async (rawTx) => {
@@ -366,14 +432,15 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
       const snap = ordMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, code));
       if (!snap?.exists || !snap.data) continue;
       const o = { ...snap.data, orderCode: snap.data.orderCode || code };
-      if (o.dataEnv !== 'live') continue;
+      if ((o.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (isPilotRun && !isPilotIsolatedLoyaltyAllowed(o, { pilotEndToEndReady: opts?.pilotEndToEndReady === true })) continue;
       if (cleanLoyaltyDocId(o.ctvUid) !== cleanLoyaltyDocId(ctvUid)) continue;
       liveOrders.push(o);
     }
 
     if (!liveOrders.length) {
       tx.flush();
-      return { ctvUid, creditedOrders: [], adjustedOrders: [], updatedOrders: [] };
+      return { ctvUid, creditedOrders: [], adjustedOrders: [], queuedOrders: [], updatedOrders: [] };
     }
 
     const idxNames = collectOrderIndexDocNames(env, liveOrders);
@@ -394,25 +461,120 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
 
     const creditedOrders = [];
     const adjustedOrders = [];
+    const queuedOrders = [];
     const updatedOrders = [];
 
-    if (pendingCreditOrders.length > 0) {
+    // v6.8.13 (#5): split by check-out gate. Orders w/o a valid check-out date keep the legacy immediate-credit path.
+    const nowMs = Date.now();
+    const queueOrders = [];
+    const matureOrders = [];
+    const creditNowOrders = [];
+    for (const o of pendingCreditOrders) {
+      if (hasValidCheckOutDate(o) && !isOrderCheckedOutVn(o.checkOut, nowMs)) {
+        queueOrders.push(o);
+      } else if (o.loyaltyAwaitCheckout === true) {
+        matureOrders.push(o);
+      } else {
+        creditNowOrders.push(o);
+      }
+    }
+
+    // 1) Not yet checked out -> pendingPoints only (0 usablePoints), isolated by pilot__ prefix on Pilot.
+    for (const o of queueOrders) {
+      const rn = getOrderRoomNights(o);
+      const q = await queuePendingLoyaltyInTx(tx, env, {
+        ctvUid,
+        ctvShortCode: o.ctvShortCode || '',
+        orderCode: o.orderCode,
+        sourceCtvRequestId: o.sourceCtvRequestId || '',
+        checkOut: o.checkOut,
+        roomNights: rn,
+        pointsPerRoomNight: loyaltyCfg.pointsPerRoomNight,
+        loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
+        sourceChannel: resolveOrderLoyaltyChannel(o),
+        salesEmail: o.salesEmail || o.assignedSalesEmail || '',
+        branch: o.branchCode || o.branch || '',
+        actorEmail: actor.email,
+        dataEnv: targetEnv,
+        allowPilotIsolated: isPilotRun
+      });
+      const nextOrder = {
+        ...o,
+        loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
+        canonicalLoyaltyKey: o.canonicalLoyaltyKey || buildCanonicalLoyaltyKey(o.sourceCtvRequestId, o.orderCode),
+        ...(q.alreadyCredited
+          ? { loyaltySyncState: OPS_LOYALTY_STATES.CREDITED, creditedRoomNights: rn, loyaltyAwaitCheckout: false }
+          : { loyaltyAwaitCheckout: true, loyaltyPendingPoints: q.pendingPoints || 0, loyaltyPendingQueuedAt: nowIso })
+      };
+      const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
+      updatedOrders.push(synced);
+      queuedOrders.push({
+        orderCode: o.orderCode,
+        roomNights: rn,
+        pendingPoints: q.pendingPoints || 0,
+        checkOut: String(o.checkOut || '').slice(0, 10),
+        pendingIndexId: q.pendingIndexId || '',
+        alreadyCredited: Boolean(q.alreadyCredited)
+      });
+    }
+
+    // 2) Already checked out and previously queued -> mature pending into usablePoints.
+    const stillCreditNow = [...creditNowOrders];
+    for (const o of matureOrders) {
+      const key = o.canonicalLoyaltyKey || buildCanonicalLoyaltyKey(o.sourceCtvRequestId, o.orderCode);
+      const pendName = fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, buildPendingLoyaltyIndexDocId(targetEnv, key));
+      const pendSnap = (await tx.batchGet([pendName])).get(pendName);
+      if (!pendSnap?.exists || pendSnap.data?.status !== 'PENDING_CHECKOUT') {
+        stillCreditNow.push(o);
+        continue;
+      }
+      const mat = await maturePendingLoyaltyInTx(tx, env, {
+        pendingDoc: {
+          ...pendSnap.data,
+          checkOut: hasValidCheckOutDate(o) ? String(o.checkOut).slice(0, 10) : pendSnap.data.checkOut,
+          indexId: pendSnap.data.indexId || buildPendingLoyaltyIndexDocId(targetEnv, key)
+        },
+        tiers: loyaltyCfg.tiers,
+        actorEmail: actor.email,
+        allowPilotIsolated: isPilotRun
+      });
+      if (mat.reason) continue;
+      const rn = getOrderRoomNights(o);
+      const nextOrder = {
+        ...o,
+        loyaltySyncState: OPS_LOYALTY_STATES.CREDITED,
+        creditedRoomNights: Math.max(0, Math.floor(Number(pendSnap.data.roomNights) || rn)),
+        loyaltyAwaitCheckout: false,
+        loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
+        canonicalLoyaltyKey: key,
+        loyaltyCreditedAt: nowIso
+      };
+      const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
+      updatedOrders.push(synced);
+      creditedOrders.push(mat.credited?.[0] || { orderCode: o.orderCode, roomNights: rn, idempotent: true, maturedFromPending: true });
+    }
+
+    // 3) Immediate credit (checked out, or no check-out date on legacy orders).
+    if (stillCreditNow.length > 0) {
       const creditRes = await creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
         ctvUid,
-        orders: pendingCreditOrders.map((o) => ({
+        orders: stillCreditNow.map((o) => ({
           orderCode: o.orderCode,
           sourceCtvRequestId: o.sourceCtvRequestId || '',
           loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
-          roomNights: getOrderRoomNights(o)
+          roomNights: getOrderRoomNights(o),
+          sourceChannel: resolveOrderLoyaltyChannel(o),
+          ctvShortCode: o.ctvShortCode || ''
         })),
         pointsPerRoomNight: loyaltyCfg.pointsPerRoomNight,
         tiers: loyaltyCfg.tiers,
         actorEmail: actor.email,
-        dataEnv: 'live'
+        dataEnv: targetEnv,
+        allowPilotIsolated: isPilotRun
       });
 
       const creditedByCode = new Map((creditRes.credited || []).map((c) => [c.orderCode, c]));
-      for (const o of pendingCreditOrders) {
+      for (const o of stillCreditNow) {
         const rn = getOrderRoomNights(o);
         const rec = creditedByCode.get(o.orderCode);
         const nextOrder = {
@@ -450,7 +612,8 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
         tiers: loyaltyCfg.tiers,
         reason: 'Dieu chinh so dem phong sau doi soat',
         actorEmail: actor.email,
-        dataEnv: 'live'
+        dataEnv: targetEnv,
+        allowPilotIsolated: isPilotRun
       });
 
       const nextOrder = {
@@ -477,18 +640,19 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
         action: auditAction,
         entityType: 'loyalty',
         entityId: cleanLoyaltyDocId(ctvUid),
-        dataEnv: 'live',
+        dataEnv: targetEnv,
         detail: {
           ctvUid,
           creditedCount: creditedOrders.length,
           adjustedCount: adjustedOrders.length,
+          queuedCount: queuedOrders.length,
           orderCodes: updatedOrders.map((u) => u.orderCode)
         }
       });
     }
 
     tx.flush();
-    return { ctvUid, creditedOrders, adjustedOrders, updatedOrders };
+    return { ctvUid, creditedOrders, adjustedOrders, queuedOrders, updatedOrders };
   }, { fetcher });
 }
 
@@ -2415,7 +2579,8 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
             ) {
               loyaltyCandidates.push({
                 ctvUid: cleanLoyaltyDocId(nextOrder.ctvUid),
-                orderCode: nextOrder.orderCode
+                orderCode: nextOrder.orderCode,
+                pilotAllowed: isPilotIsolatedLoyaltyAllowed(nextOrder, config)
               });
             }
           }
@@ -2460,9 +2625,14 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     return { txEnv, transaction: updatedTx, allocations: createdAllocations, orders: syncedOrders, loyaltyCandidates };
   }, { fetcher });
 
-  // Phase 2: Bounded inline loyalty credit (MAX_INLINE_CTV_LOYALTY_GROUPS = 4) — STRICT LIVE ENV ONLY!
+  // Phase 2: Bounded inline loyalty credit (MAX_INLINE_CTV_LOYALTY_GROUPS = 4).
+  // Live runs always; Pilot runs ONLY for explicitly enabled isolated-loyalty orders (pilot__ prefix, 0 bleed into Live).
   const finalOrdersByCode = new Map(phase1.orders.map((o) => [o.orderCode, o]));
-  if (phase1.txEnv === 'pilot' || phase1.loyaltyCandidates.length === 0) {
+  const isPilotAllocEnv = phase1.txEnv === 'pilot';
+  const runnableCandidates = isPilotAllocEnv
+    ? phase1.loyaltyCandidates.filter((c) => c.pilotAllowed === true)
+    : phase1.loyaltyCandidates;
+  if (runnableCandidates.length === 0) {
     return jsonResponse({
       ok: true,
       dataEnv: phase1.txEnv,
@@ -2470,10 +2640,11 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       allocations: phase1.allocations,
       orders: phase1.orders,
       loyalty: {
-        pilotFirewallSkipped: phase1.txEnv === 'pilot' && phase1.loyaltyCandidates.length > 0,
+        pilotFirewallSkipped: isPilotAllocEnv && phase1.loyaltyCandidates.length > 0,
         processedGroups: 0,
         creditedOrders: [],
-        adjustedOrders: []
+        adjustedOrders: [],
+        queuedOrders: []
       },
       needsDrain: false,
       remainingLoyaltyGroups: 0,
@@ -2482,7 +2653,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
   }
 
   const groupMap = new Map();
-  for (const cand of phase1.loyaltyCandidates) {
+  for (const cand of runnableCandidates) {
     if (!groupMap.has(cand.ctvUid)) groupMap.set(cand.ctvUid, []);
     groupMap.get(cand.ctvUid).push(cand.orderCode);
   }
@@ -2493,6 +2664,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
   const loyaltyCfg = await loadLoyaltyConfig(env, saToken, fetcher);
   const creditedOrders = [];
   const adjustedOrders = [];
+  const queuedOrders = [];
   const groupErrors = [];
   let processedGroups = 0;
 
@@ -2506,11 +2678,13 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
         loyaltyCfg,
         nowIso,
         fetcher,
-        'loyalty_credit_inline'
+        'loyalty_credit_inline',
+        { dataEnv: phase1.txEnv, pilotEndToEndReady: config?.pilotEndToEndReady === true }
       );
       processedGroups += 1;
       creditedOrders.push(...res.creditedOrders);
       adjustedOrders.push(...res.adjustedOrders);
+      queuedOrders.push(...(res.queuedOrders || []));
       for (const uo of res.updatedOrders) {
         finalOrdersByCode.set(uo.orderCode, uo);
       }
@@ -2530,6 +2704,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       processedGroups,
       creditedOrders,
       adjustedOrders,
+      queuedOrders,
       errors: groupErrors
     },
     needsDrain: remainingCount > 0,
@@ -2542,8 +2717,10 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
   const targetEnv = body?.dataEnv === 'pilot'
     ? 'pilot'
     : (body?.dataEnv === 'live' ? 'live' : config.activeDataEnv);
+  const pilotLoyaltyEnabled = config?.pilotEndToEndReady === true;
+  const hasExplicitCodes = Array.isArray(body?.orderCodes) && body.orderCodes.length > 0;
 
-  if (targetEnv === 'pilot') {
+  if (targetEnv === 'pilot' && !pilotLoyaltyEnabled && !hasExplicitCodes) {
     return jsonResponse({
       ok: true,
       dataEnv: 'pilot',
@@ -2551,11 +2728,23 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
       processedGroups: 0,
       creditedOrders: [],
       adjustedOrders: [],
+      queuedOrders: [],
       remaining: 0,
       remainingLoyaltyGroups: 0,
       needsDrain: false
     }, 200, corsHeaders);
   }
+
+  const drainNowMs = Date.now();
+  const isDrainable = (o) => {
+    if ((o.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv || !isEligibleCtvUid(o.ctvUid)) return false;
+    if (targetEnv === 'pilot' && !isPilotIsolatedLoyaltyAllowed(o, config)) return false;
+    if (isAwaitingCheckoutLoyalty(o, drainNowMs)) return false;
+    const st = o.loyaltySyncState || OPS_LOYALTY_STATES.NONE;
+    const rn = getOrderRoomNights(o);
+    const crn = Math.max(0, Math.floor(Number(o.creditedRoomNights) || 0));
+    return (st === OPS_LOYALTY_STATES.PENDING_CREDIT && rn > 0) || (st === OPS_LOYALTY_STATES.ADJUSTMENT_PENDING && rn !== crn);
+  };
 
   const candidateCodes = new Set();
   if (Array.isArray(body?.orderCodes)) {
@@ -2567,7 +2756,7 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
 
   const activeBucketNames = [];
   for (let i = 0; i < OPS_CONSTANTS.ACTIVE_BUCKETS_COUNT; i++) {
-    activeBucketNames.push(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, `live_active_${i}`));
+    activeBucketNames.push(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, `${targetEnv}_active_${i}`));
   }
   const activeMap = await fsBatchGetDocs(env, saToken, activeBucketNames, null, fetcher).catch(() => new Map());
   for (const bName of activeBucketNames) {
@@ -2599,35 +2788,24 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
       const snap = ordMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
       if (!snap?.exists || !snap.data) continue;
       const o = { ...snap.data, orderCode: snap.data.orderCode || c };
-      if (o.dataEnv !== 'live' || !isEligibleCtvUid(o.ctvUid)) continue;
-      const st = o.loyaltySyncState || OPS_LOYALTY_STATES.NONE;
-      const rn = getOrderRoomNights(o);
-      const crn = Math.max(0, Math.floor(Number(o.creditedRoomNights) || 0));
-      if ((st === OPS_LOYALTY_STATES.PENDING_CREDIT && rn > 0) || (st === OPS_LOYALTY_STATES.ADJUSTMENT_PENDING && rn !== crn)) {
-        pendingOrders.push(o);
-      }
+      if (isDrainable(o)) pendingOrders.push(o);
     }
   } else {
     const listRes = await fsListCollection(env, saToken, OPS_COLLECTIONS.ORDERS, { pageSize: 200 }, fetcher).catch(() => ({ docs: [] }));
     for (const row of (listRes?.docs || [])) {
       const o = { ...(row.data || {}), orderCode: String(row.data?.orderCode || row.id || '') };
-      if (o.dataEnv !== 'live' || !isEligibleCtvUid(o.ctvUid)) continue;
-      const st = o.loyaltySyncState || OPS_LOYALTY_STATES.NONE;
-      const rn = getOrderRoomNights(o);
-      const crn = Math.max(0, Math.floor(Number(o.creditedRoomNights) || 0));
-      if ((st === OPS_LOYALTY_STATES.PENDING_CREDIT && rn > 0) || (st === OPS_LOYALTY_STATES.ADJUSTMENT_PENDING && rn !== crn)) {
-        pendingOrders.push(o);
-      }
+      if (isDrainable(o)) pendingOrders.push(o);
     }
   }
 
   if (!pendingOrders.length) {
     return jsonResponse({
       ok: true,
-      dataEnv: 'live',
+      dataEnv: targetEnv,
       processedGroups: 0,
       creditedOrders: [],
       adjustedOrders: [],
+      queuedOrders: [],
       remaining: 0,
       remainingLoyaltyGroups: 0,
       needsDrain: false
@@ -2647,6 +2825,7 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
   const loyaltyCfg = await loadLoyaltyConfig(env, saToken, fetcher);
   const creditedOrders = [];
   const adjustedOrders = [];
+  const queuedOrders = [];
   const groupErrors = [];
   let processedGroups = 0;
 
@@ -2660,11 +2839,13 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
         loyaltyCfg,
         nowIso,
         fetcher,
-        'loyalty_credit_drain'
+        'loyalty_credit_drain',
+        { dataEnv: targetEnv, pilotEndToEndReady: pilotLoyaltyEnabled }
       );
       processedGroups += 1;
       creditedOrders.push(...res.creditedOrders);
       adjustedOrders.push(...res.adjustedOrders);
+      queuedOrders.push(...(res.queuedOrders || []));
     } catch (err) {
       groupErrors.push({ ctvUid: grp.ctvUid, error: err?.code || err?.message || 'LOYALTY_DRAIN_FAILED' });
     }
@@ -2673,10 +2854,11 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
   const remaining = leftoverGroups.length + groupErrors.length;
   return jsonResponse({
     ok: true,
-    dataEnv: 'live',
+    dataEnv: targetEnv,
     processedGroups,
     creditedOrders,
     adjustedOrders,
+    queuedOrders,
     errors: groupErrors,
     remaining,
     remainingLoyaltyGroups: remaining,
@@ -2814,6 +2996,11 @@ async function handleReverseAllocation(env, saToken, actor, body, nowMs, nowIso,
             nextOrder.graceUntilEpochSec = 0;
           }
         } else if (curState === OPS_LOYALTY_STATES.PENDING_CREDIT) {
+          if (nextOrder.loyaltyAwaitCheckout === true) {
+            await cancelPendingLoyaltyInTx(tx, env, nextOrder, orderEnv, actor.email);
+            nextOrder.loyaltyAwaitCheckout = false;
+            nextOrder.loyaltyPendingPoints = 0;
+          }
           nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.NONE;
         }
       }

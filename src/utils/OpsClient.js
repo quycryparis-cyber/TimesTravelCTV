@@ -496,6 +496,21 @@ export class OpsClient {
   syncSupplierReplies(opts = {}) {
     return this._request('/api/ops-email', { method: 'POST', body: { action: 'sync_supplier_replies', ...opts } });
   }
+  checkSupplierReplies(opts = {}) {
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'sync_supplier_replies', ...opts } });
+  }
+  sendPendingAttachQuickEmail(payload = {}) {
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'send_pending_attach_email', ...payload } });
+  }
+  listPendingAttachThreads(filter = {}) {
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'list_pending_attach_threads', ...filter } });
+  }
+  attachPendingThreadToOrder(payload = {}) {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'attach_pending_thread', ...payload } });
+  }
+  deductSupplierCommit(payload = {}) {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'deduct_supplier_commit', ...payload } });
+  }
   getEmailThread(orderCode, itemId) {
     return this._request('/api/ops-email', { method: 'POST', body: { action: 'get_thread', orderCode, itemId } });
   }
@@ -637,4 +652,24 @@ export class OpsClient {
   getCommissionPolicies(filter = {}) { return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'list_policies', ...filter } }); }
   saveCommissionPolicy(policy = {}) { return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'save_policy', policy } }); }
   exportMyOrdersMonthly(payload = {}) { return this._request('/api/ops-reports', { method: 'POST', body: { action: 'export_my_orders_monthly', ...payload } }); }
+
+  // v6.8.13 (Thẻ 16 BATCH3 — #5 & #9 Điểm & Hạng CTV RBAC 3 tầng + Lazy/GAS Mature)
+  getOpsLoyaltyBoard(filter = {}) {
+    return this._request('/api/loyalty-ledger', { method: 'POST', body: { action: 'ops_loyalty_board', ...filter } });
+  }
+  proposeLoyaltyAdjustment(payload = {}) {
+    return this._request('/api/loyalty-ledger', { method: 'POST', body: { action: 'propose_loyalty_adjustment', ...payload } });
+  }
+  approveLoyaltyAdjustment(payload = {}) {
+    return this._request('/api/loyalty-ledger', { method: 'POST', body: { action: 'approve_loyalty_adjustment', ...payload } });
+  }
+  reassignOrderCtvId(payload = {}) {
+    return this._request('/api/loyalty-ledger', { method: 'POST', body: { action: 'reassign_order_ctv_id', ...payload } });
+  }
+  saveOpsLoyaltyConfig(payload = {}) {
+    return this._request('/api/loyalty-ledger', { method: 'POST', body: { action: 'save_loyalty_config', ...payload } });
+  }
+  drainMaturedLoyalty(payload = {}) {
+    return this._request('/api/loyalty-ledger', { method: 'POST', body: { action: 'drain_matured_loyalty', ...payload } });
+  }
 }

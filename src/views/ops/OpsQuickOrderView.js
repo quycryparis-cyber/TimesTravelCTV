@@ -239,7 +239,12 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     infants: Math.max(0, Number(params.infants) || 0),
     supplierNote: String(params.supplierNote || ''),
     totalReceivable: Number(params.totalReceivable) || 0,
-    existingOrderCode: String(params.existingOrderCode || ''),
+    existingOrderCode: String(params.existingOrderCode || '').trim().toUpperCase(),
+    existingLookupText: String(params.existingOrderCode || '').trim().toUpperCase(),
+    attachLater: params.attachLater === true && !params.existingOrderCode,
+    linkedOrder: null,
+    linkedItems: [],
+    linkedItemId: '',
     urgent: params.urgent === true,
     submitting: false,
     showCreateCustomer: false,
@@ -304,6 +309,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       state.supplierNote.trim(),
       state.totalReceivable,
       state.existingOrderCode,
+      state.attachLater,
       state.urgent
     ]);
   }
@@ -2217,22 +2223,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   });
   recField.append(recLabel, recInput, recError);
 
-  const existCodeField = doc.createElement('div');
-  existCodeField.className = 'ops-field';
-  const existCodeLabel = doc.createElement('label');
-  existCodeLabel.className = 'ops-label';
-  existCodeLabel.textContent = 'Dùng lại mã đã xác minh (nếu có)';
-  const existCodeInput = doc.createElement('input');
-  existCodeInput.type = 'text';
-  existCodeInput.className = 'ops-input';
-  existCodeInput.placeholder = 'Để trống để cấp mã mới tự động';
-  existCodeInput.value = state.existingOrderCode;
-  existCodeInput.addEventListener('input', () => {
-    state.existingOrderCode = existCodeInput.value.trim().toUpperCase();
-    resetSubmissionKey();
-  });
-  existCodeField.append(existCodeLabel, existCodeInput);
-  extraRow1.append(recField, existCodeField);
+  extraRow1.append(recField);
 
   const extraRow2 = doc.createElement('div');
   extraRow2.className = 'ops-field';
@@ -2290,7 +2281,475 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   footnote.className = 'ops-help';
   footnote.textContent = 'Chưa gửi email ở bước này.';
 
-  form.append(
+  // ---------------------------------------------------------------------------
+  // Muc #13: "Ma noi bo da co" (DAU FORM) — 3 nhanh: A (co don) / B (tao moi) / C (gan ma sau)
+  // ---------------------------------------------------------------------------
+  const ORDER_CODE_RE = /^TIMES(?:BK|DVL|TD)\d{3,}$/i;
+  const ORDER_CODE_PREFIX_RE = /^TIMES/i;
+
+  function mkEl(tag, cls = '', text = '') {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function fmtIsoVi(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+  }
+
+  function parseStayDateText(raw) {
+    const s = String(raw || '').trim();
+    let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    m = /^(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?$/.exec(s);
+    if (!m) return '';
+    const dd = Number(m[1]);
+    const mm = Number(m[2]);
+    let yy = m[3] ? Number(m[3]) : new Date().getFullYear();
+    if (yy < 100) yy += 2000;
+    if (dd < 1 || dd > 31 || mm < 1 || mm > 12) return '';
+    return `${String(yy).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  }
+
+  const existBox = mkEl('div', 'ops-inline-panel');
+  existBox.setAttribute('data-existing-order-box', 'true');
+  existBox.style.padding = '10px 12px';
+  existBox.style.gap = '8px';
+
+  const existField = mkEl('div', 'ops-field ops-combo-wrap');
+  const existLabel = mkEl('label', 'ops-label', 'Mã nội bộ đã có');
+  const existInput = doc.createElement('input');
+  existInput.type = 'text';
+  existInput.className = 'ops-input';
+  existInput.autocomplete = 'off';
+  existInput.setAttribute('data-field', 'existingOrderLookup');
+  existInput.placeholder = 'Dán mã TIMESBK… hoặc gõ tên khách / khách sạn / ngày ở';
+  existInput.value = state.existingLookupText;
+  const existDropdown = mkEl('div', 'ops-combo-dropdown');
+  existDropdown.hidden = true;
+  existField.append(existLabel, existInput, existDropdown);
+
+  const attachLabel = mkEl('label');
+  attachLabel.style.display = 'inline-flex';
+  attachLabel.style.alignItems = 'center';
+  attachLabel.style.gap = '8px';
+  attachLabel.style.fontWeight = '600';
+  attachLabel.style.fontSize = '13px';
+  const attachCheck = doc.createElement('input');
+  attachCheck.type = 'checkbox';
+  attachCheck.checked = state.attachLater === true;
+  attachCheck.setAttribute('data-field', 'attachLater');
+  attachLabel.append(attachCheck, doc.createTextNode('Đã có đơn, gắn mã sau'));
+
+  const existFeedback = mkEl('div');
+  existFeedback.setAttribute('data-existing-feedback', 'true');
+  existFeedback.style.display = 'flex';
+  existFeedback.style.flexDirection = 'column';
+  existFeedback.style.gap = '6px';
+  existFeedback.hidden = true;
+
+  existBox.append(existField, attachLabel, existFeedback);
+
+  const pendingDoneBox = mkEl('div', 'ops-alert ops-alert-green');
+  pendingDoneBox.setAttribute('data-pending-attach-done', 'true');
+  pendingDoneBox.hidden = true;
+
+  const existUi = { loading: false, error: '' };
+  let existSearchTimer = null;
+  let existSearchSeq = 0;
+  let activeConfirmEl = null;
+  let lastPendingSentFp = '';
+
+  function getLinkMode() {
+    if (state.attachLater) return 'C';
+    if (state.linkedOrder) return 'A';
+    return 'B';
+  }
+
+  function clearLinkedOrder() {
+    state.linkedOrder = null;
+    state.linkedItems = [];
+    state.linkedItemId = '';
+    state.existingOrderCode = '';
+  }
+
+  function closeExistDropdown() {
+    existDropdown.hidden = true;
+    existDropdown.innerHTML = '';
+  }
+
+  function eligibleLinkedItems() {
+    const live = (state.linkedItems || []).filter((it) => String(it?.itemStatus || '').toLowerCase() !== 'cancelled');
+    const hotels = live.filter((it) => String(it?.serviceType || 'hotel').toLowerCase() === 'hotel');
+    return hotels.length ? hotels : live;
+  }
+
+  function syncActionUi() {
+    const mode = getLinkMode();
+    const isA = mode === 'A';
+    const isC = mode === 'C';
+    form.setAttribute('data-link-mode', mode);
+    detailSection.style.display = isA ? 'none' : '';
+    saveOnlyBtn.hidden = isA || isC;
+    if (!state.submitting) {
+      if (isA) saveAndEmailBtn.textContent = 'Soạn email';
+      else if (isC) saveAndEmailBtn.textContent = 'Soạn & gửi (Chờ gắn đơn)';
+      else saveAndEmailBtn.textContent = 'Tạo đơn & soạn email';
+    }
+    if (!isPersonaReadOnly) {
+      if (isA) footnote.textContent = 'Không tạo đơn mới. Email sẽ lưu vào đúng dịch vụ đã chọn.';
+      else if (isC) footnote.textContent = 'Không cấp mã TIMESBK tạm. Gửi xong, luồng nằm ở Đơn hàng > Chờ gắn đơn.';
+      else footnote.textContent = 'Chưa gửi email ở bước này.';
+    }
+  }
+
+  function renderExistFeedback() {
+    existFeedback.innerHTML = '';
+    let hasContent = false;
+    if (state.attachLater) {
+      const info = mkEl('div', 'ops-alert ops-alert-blue', 'Chế độ Chờ gắn đơn: không tạo đơn mới và không cấp mã TIMESBK. Điền thông tin dịch vụ bên dưới, gửi xong luồng được lưu ở Đơn hàng > Chờ gắn đơn để gắn vào đơn sau.');
+      info.setAttribute('data-existing-state', 'pending-attach');
+      existFeedback.appendChild(info);
+      hasContent = true;
+    } else if (existUi.loading) {
+      existFeedback.appendChild(mkEl('div', 'ops-help', 'Đang tìm đơn...'));
+      hasContent = true;
+    } else if (existUi.error) {
+      const err = mkEl('div', 'ops-alert ops-alert-red', existUi.error);
+      err.setAttribute('data-existing-state', 'error');
+      existFeedback.appendChild(err);
+      hasContent = true;
+    } else if (state.linkedOrder) {
+      hasContent = true;
+      const ord = state.linkedOrder;
+      const head = mkEl('div', 'ops-alert ops-alert-blue');
+      head.setAttribute('data-existing-state', 'linked');
+      head.style.display = 'flex';
+      head.style.flexWrap = 'wrap';
+      head.style.alignItems = 'center';
+      head.style.gap = '8px';
+      const title = mkEl('strong', '', ord.orderCode || state.existingOrderCode);
+      const meta = mkEl('span', '', [
+        ord.guestRepName ? `Khách: ${ord.guestRepName}` : '',
+        ord.ctvName ? `CTV/ Đại lý: ${ord.ctvName}` : ''
+      ].filter(Boolean).join(' · '));
+      const clearBtn = mkEl('button', 'ops-btn ops-btn-outline ops-btn-sm', 'Bỏ chọn đơn');
+      clearBtn.type = 'button';
+      clearBtn.setAttribute('data-action', 'clear-linked-order');
+      clearBtn.style.marginLeft = 'auto';
+      clearBtn.addEventListener('click', () => {
+        clearLinkedOrder();
+        state.existingLookupText = '';
+        existInput.value = '';
+        existUi.error = '';
+        resetSubmissionKey();
+        renderExistFeedback();
+        syncActionUi();
+      });
+      head.append(title, meta, clearBtn);
+      existFeedback.appendChild(head);
+
+      const cand = eligibleLinkedItems();
+      if (!cand.length) {
+        existFeedback.appendChild(mkEl('div', 'ops-alert ops-alert-amber', 'Đơn này chưa có dịch vụ nào để soạn email. Mở chi tiết đơn để thêm dịch vụ trước.'));
+        const openBtn = mkEl('button', 'ops-btn ops-btn-outline ops-btn-sm', 'Mở chi tiết đơn');
+        openBtn.type = 'button';
+        openBtn.style.alignSelf = 'flex-start';
+        openBtn.addEventListener('click', () => {
+          if (typeof ctx.onOpenOrderDetail === 'function') ctx.onOpenOrderDetail(ord.orderCode);
+        });
+        existFeedback.appendChild(openBtn);
+      } else {
+        existFeedback.appendChild(mkEl('div', 'ops-help', 'Chọn dịch vụ cần soạn email:'));
+        const listWrap = mkEl('div');
+        listWrap.setAttribute('data-linked-items', 'true');
+        listWrap.style.display = 'flex';
+        listWrap.style.flexDirection = 'column';
+        listWrap.style.gap = '4px';
+        for (const it of cand) {
+          const row = mkEl('label');
+          row.style.display = 'flex';
+          row.style.alignItems = 'flex-start';
+          row.style.gap = '8px';
+          row.style.padding = '6px 8px';
+          row.style.border = '1px solid #E2E8F0';
+          row.style.borderRadius = '8px';
+          row.style.fontSize = '13px';
+          row.style.cursor = 'pointer';
+          const radio = doc.createElement('input');
+          radio.type = 'radio';
+          radio.name = 'quick-linked-item';
+          radio.value = it.itemId;
+          radio.checked = state.linkedItemId === it.itemId;
+          radio.setAttribute('data-linked-item-id', it.itemId);
+          radio.addEventListener('change', () => {
+            state.linkedItemId = it.itemId;
+            showError('');
+            resetSubmissionKey();
+          });
+          const txt = mkEl('span');
+          const dateTxt = it.checkIn ? ` · ${fmtIsoVi(it.checkIn)}${it.checkOut && it.checkOut !== it.checkIn ? ` \u2192 ${fmtIsoVi(it.checkOut)}` : ''}` : '';
+          const roomTxt = it.roomsCount ? ` · ${it.roomsCount} phòng` : '';
+          const codeTxt = it.supplierCodeRef ? ` · CODE ${it.supplierCodeRef}` : '';
+          txt.textContent = `${it.supplierName || it.title || 'Dịch vụ'}${dateTxt}${roomTxt}${codeTxt}`;
+          row.append(radio, txt);
+          listWrap.appendChild(row);
+        }
+        existFeedback.appendChild(listWrap);
+      }
+    }
+    existFeedback.hidden = !hasContent;
+  }
+
+  async function loadLinkedOrder(rawCode) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    const seq = ++existSearchSeq;
+    clearLinkedOrder();
+    existUi.loading = true;
+    existUi.error = '';
+    closeExistDropdown();
+    renderExistFeedback();
+    syncActionUi();
+    try {
+      const res = await ctx.client.getOrderDetail(code);
+      if (destroyed || seq !== existSearchSeq) return;
+      const ord = res?.order || res?.data?.order || null;
+      if (!ord || !String(ord.orderCode || '').trim()) {
+        throw Object.assign(new Error('NOT_FOUND'), { status: 404 });
+      }
+      const ordStatus = String(ord.status || '').toLowerCase();
+      if (ord.isLocked === true || ord.isDeleted === true || ordStatus === 'cancelled' || ordStatus === 'deleted') {
+        existUi.loading = false;
+        existUi.error = `Đơn ${code} đang khóa hoặc đã hủy/xóa, không thể soạn email vào đơn này.`;
+        renderExistFeedback();
+        syncActionUi();
+        return;
+      }
+      const rawItems = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.orderItems) ? res.orderItems : []);
+      state.linkedOrder = ord;
+      state.linkedItems = rawItems.map((it, i) => ({
+        ...it,
+        itemId: it.itemId || it.id || `item_${String(i + 1).padStart(2, '0')}`
+      }));
+      state.existingOrderCode = String(ord.orderCode).trim().toUpperCase();
+      existInput.value = state.existingOrderCode;
+      state.existingLookupText = state.existingOrderCode;
+      const cand = eligibleLinkedItems();
+      if (cand.length === 1) state.linkedItemId = cand[0].itemId;
+      existUi.loading = false;
+      resetSubmissionKey();
+    } catch (err) {
+      if (destroyed || seq !== existSearchSeq) return;
+      existUi.loading = false;
+      const errCode = String(err?.code || err?.payload?.error || '').toUpperCase();
+      const notFound = err?.status === 404 || /NOT_FOUND/.test(errCode) || /NOT_FOUND/i.test(String(err?.message || ''));
+      existUi.error = notFound
+        ? `Không tìm thấy đơn ${code}. Hệ thống không tự tạo đơn mới — kiểm tra lại mã hoặc xóa ô này để tạo đơn mới.`
+        : `Không kiểm tra được đơn ${code}: ${err?.message || 'lỗi kết nối'}. Chưa tạo đơn nào.`;
+    }
+    renderExistFeedback();
+    syncActionUi();
+  }
+
+  function renderExistDropdown(rows, queryText) {
+    existDropdown.innerHTML = '';
+    if (!rows.length) {
+      const empty = mkEl('div', 'ops-combo-item');
+      empty.appendChild(mkEl('span', 'ops-combo-meta', `Chưa có đơn khớp "${queryText}". Xóa ô này nếu muốn tạo đơn mới.`));
+      existDropdown.appendChild(empty);
+      existDropdown.hidden = false;
+      return;
+    }
+    for (const row of rows) {
+      const btn = mkEl('button', 'ops-combo-item');
+      btn.type = 'button';
+      btn.setAttribute('data-order-code', row.orderCode);
+      btn.appendChild(mkEl('span', 'ops-combo-title', row.orderCode));
+      const dateTxt = row.checkIn ? `${fmtIsoVi(row.checkIn)}${row.checkOut && row.checkOut !== row.checkIn ? ` \u2192 ${fmtIsoVi(row.checkOut)}` : ''}` : '';
+      btn.appendChild(mkEl('span', 'ops-combo-meta', [
+        row.guestRepName,
+        row.primaryServiceName || row.supplierName,
+        dateTxt
+      ].filter(Boolean).join(' · ')));
+      btn.addEventListener('click', () => {
+        loadLinkedOrder(row.orderCode);
+      });
+      existDropdown.appendChild(btn);
+    }
+    existDropdown.hidden = false;
+  }
+
+  async function runExistSearch(raw) {
+    const upper = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (ORDER_CODE_RE.test(upper)) {
+      await loadLinkedOrder(upper);
+      return;
+    }
+    const seq = ++existSearchSeq;
+    const dateIso = parseStayDateText(raw);
+    if (!dateIso && String(raw).trim().length < 2) return;
+    existUi.loading = true;
+    existUi.error = '';
+    renderExistFeedback();
+    try {
+      const filter = { q: dateIso ? '' : String(raw).trim(), limit: 12 };
+      if (dateIso) {
+        filter.checkInFrom = dateIso;
+        filter.checkInTo = dateIso;
+        filter.dateFrom = dateIso;
+        filter.dateTo = dateIso;
+      }
+      const res = await ctx.client.listOrders(filter);
+      if (destroyed || seq !== existSearchSeq) return;
+      const rawList = res?.orders || res?.items || res?.rows || [];
+      const rows = (Array.isArray(rawList) ? rawList : [])
+        .filter((o) => o && o.orderCode && o.isDeleted !== true && String(o.status || '').toLowerCase() !== 'cancelled')
+        .slice(0, 12)
+        .map((o) => ({
+          orderCode: String(o.orderCode).trim().toUpperCase(),
+          guestRepName: String(o.guestRepName || '').trim(),
+          primaryServiceName: String(o.primaryServiceName || o.supplierName || '').trim(),
+          checkIn: String(o.hotelCheckInMin || o.checkIn || '').slice(0, 10),
+          checkOut: String(o.hotelCheckOutMax || o.checkOut || '').slice(0, 10)
+        }));
+      existUi.loading = false;
+      renderExistFeedback();
+      renderExistDropdown(rows, String(raw).trim());
+    } catch (err) {
+      if (destroyed || seq !== existSearchSeq) return;
+      existUi.loading = false;
+      existUi.error = `Không tìm được đơn: ${err?.message || 'lỗi kết nối'}.`;
+      renderExistFeedback();
+    }
+  }
+
+  existInput.addEventListener('input', () => {
+    const raw = existInput.value.trim();
+    state.existingLookupText = raw;
+    clearLinkedOrder();
+    existSearchSeq += 1;
+    existUi.error = '';
+    existUi.loading = false;
+    resetSubmissionKey();
+    clearTimeout(existSearchTimer);
+    closeExistDropdown();
+    renderExistFeedback();
+    syncActionUi();
+    if (!raw) return;
+    existSearchTimer = setTimeout(() => runExistSearch(raw), 280);
+  });
+
+  attachCheck.addEventListener('change', () => {
+    state.attachLater = attachCheck.checked;
+    clearTimeout(existSearchTimer);
+    existSearchSeq += 1;
+    existUi.loading = false;
+    existUi.error = '';
+    if (state.attachLater) {
+      clearLinkedOrder();
+      state.existingLookupText = '';
+      existInput.value = '';
+      closeExistDropdown();
+    }
+    existInput.disabled = state.attachLater || isPersonaReadOnly;
+    showError('');
+    resetSubmissionKey();
+    renderExistFeedback();
+    syncActionUi();
+  });
+
+  function confirmPendingAttachSend(info) {
+    return new Promise((resolve) => {
+      const backdrop = mkEl('div');
+      backdrop.setAttribute('data-pending-attach-confirm', 'true');
+      backdrop.setAttribute('role', 'dialog');
+      backdrop.setAttribute('aria-modal', 'true');
+      backdrop.style.position = 'fixed';
+      backdrop.style.inset = '0';
+      backdrop.style.zIndex = '1200';
+      backdrop.style.display = 'flex';
+      backdrop.style.alignItems = 'center';
+      backdrop.style.justifyContent = 'center';
+      backdrop.style.padding = '16px';
+      backdrop.style.background = 'rgba(15, 23, 42, 0.45)';
+      const box = mkEl('div', 'ops-card');
+      box.style.width = '100%';
+      box.style.maxWidth = '460px';
+      box.style.background = '#FFFFFF';
+      box.style.display = 'flex';
+      box.style.flexDirection = 'column';
+      box.style.gap = '10px';
+      box.appendChild(mkEl('h3', 'ops-od-block-title', 'Gửi email NCC (Chờ gắn đơn)'));
+      const lines = [
+        `Tới: ${info.to}`,
+        info.cc.length ? `CC: ${info.cc.join('; ')}` : '',
+        `Khách sạn / NCC: ${info.supplierName}`,
+        `Khách lưu trú: ${info.guestRepName}`,
+        info.stayText ? `Ngày ở: ${info.stayText}` : '',
+        info.roomText ? `Phòng: ${info.roomText}` : ''
+      ].filter(Boolean);
+      for (const ln of lines) box.appendChild(mkEl('div', '', ln));
+      box.appendChild(mkEl('div', 'ops-help', 'Không tạo mã TIMESBK. Luồng thư được lưu ở Đơn hàng > Chờ gắn đơn để gắn vào đơn sau.'));
+      const acts = mkEl('div');
+      acts.style.display = 'flex';
+      acts.style.justifyContent = 'flex-end';
+      acts.style.gap = '8px';
+      const cancelBtn = mkEl('button', 'ops-btn ops-btn-outline ops-btn-sm', 'Hủy');
+      cancelBtn.type = 'button';
+      const okBtn = mkEl('button', 'ops-btn ops-btn-primary ops-btn-sm', 'Gửi email');
+      okBtn.type = 'button';
+      okBtn.setAttribute('data-action', 'confirm-pending-attach-send');
+      const finish = (val) => {
+        if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+        activeConfirmEl = null;
+        resolve(val);
+      };
+      cancelBtn.addEventListener('click', () => finish(false));
+      okBtn.addEventListener('click', () => finish(true));
+      backdrop.addEventListener('click', (ev) => {
+        if (ev.target === backdrop) finish(false);
+      });
+      acts.append(cancelBtn, okBtn);
+      box.appendChild(acts);
+      backdrop.appendChild(box);
+      (doc.body || hostEl).appendChild(backdrop);
+      activeConfirmEl = { el: backdrop, cancel: () => finish(false) };
+    });
+  }
+
+  function showPendingAttachDone(res) {
+    pendingDoneBox.innerHTML = '';
+    pendingDoneBox.hidden = false;
+    const simulated = res?.simulated === true || res?.deliveryMode === 'PILOT_SIMULATED';
+    const msg = mkEl('div', '', `${simulated ? 'Đã mô phỏng gửi email (Pilot) và lưu' : 'Đã gửi email tới NCC và lưu'} vào mục "Chờ gắn đơn" trong Đơn hàng. Chưa có mã TIMESBK; khi đơn đã có mã, vào Đơn hàng > Chờ gắn đơn > Gắn vào đơn.`);
+    const acts = mkEl('div');
+    acts.style.display = 'flex';
+    acts.style.flexWrap = 'wrap';
+    acts.style.gap = '8px';
+    acts.style.marginTop = '8px';
+    const openBtn = mkEl('button', 'ops-btn ops-btn-primary ops-btn-sm', 'Mở Chờ gắn đơn');
+    openBtn.type = 'button';
+    openBtn.setAttribute('data-action', 'open-pending-attach-list');
+    openBtn.addEventListener('click', () => {
+      if (typeof ctx.navigate === 'function') ctx.navigate('orders', { orderType: 'PENDING_ATTACH' });
+      else if (typeof ctx.onNavigate === 'function') ctx.onNavigate('orders', { orderType: 'PENDING_ATTACH' });
+    });
+    const againBtn = mkEl('button', 'ops-btn ops-btn-outline ops-btn-sm', 'Soạn luồng khác');
+    againBtn.type = 'button';
+    againBtn.addEventListener('click', () => {
+      pendingDoneBox.hidden = true;
+      lastPendingSentFp = '';
+      resetSubmissionKey();
+    });
+    acts.append(openBtn, againBtn);
+    pendingDoneBox.append(msg, acts);
+  }
+
+  const detailSection = mkEl('div', 'ops-form-stack');
+  detailSection.setAttribute('data-quick-detail-section', 'true');
+  detailSection.append(
     quoteLookupBox,
     custField,
     createCustPanel,
@@ -2306,7 +2765,13 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     emailField,
     noteField,
     extraToggle,
-    extraBox,
+    extraBox
+  );
+
+  form.append(
+    pendingDoneBox,
+    existBox,
+    detailSection,
     divider,
     actionRow,
     footnote
@@ -2530,12 +2995,46 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
 
   const onOutsideClick = (ev) => {
     if (!custField.contains(ev.target)) custDropdown.hidden = true;
+    if (!existField.contains(ev.target)) existDropdown.hidden = true;
   };
   doc.addEventListener('click', onOutsideClick);
 
   async function submitOrder({ openEmailAfter }) {
     if (state.submitting) return;
     showError('');
+
+    const linkMode = getLinkMode();
+    if (linkMode === 'A') {
+      if (!state.linkedOrder || !state.existingOrderCode) {
+        showError('Chưa chọn được đơn có sẵn. Dán lại mã TIMESBK hoặc chọn một đơn trong gợi ý.');
+        existInput.focus();
+        return;
+      }
+      const linkedItem = (state.linkedItems || []).find((it) => it.itemId === state.linkedItemId);
+      if (!linkedItem) {
+        showError('Vui lòng chọn dịch vụ trong đơn để soạn email.');
+        return;
+      }
+      const linkedSt = String(linkedItem.itemStatus || 'draft_unsent');
+      const threadMode = linkedSt === 'waiting_supplier' || linkedSt === 'confirmed' || linkedSt === 'completed';
+      ctx.onToast(`Mở email cho dịch vụ trong đơn ${state.existingOrderCode}.`, 'info');
+      ctx.onOpenEmailPreview({
+        orderCode: state.existingOrderCode,
+        itemId: linkedItem.itemId,
+        items: state.linkedItems,
+        itemStatus: linkedSt,
+        mode: threadMode ? 'thread' : 'compose',
+        urgent: state.urgent,
+        customNote: String(linkedItem.supplierNote || '').trim(),
+        returnTo: 'order-detail'
+      });
+      return;
+    }
+    if (linkMode === 'B' && state.existingLookupText) {
+      showError(existUi.error || 'Ô "Mã nội bộ đã có" chưa chọn được đơn. Chọn một đơn trong gợi ý hoặc xóa ô này để tạo đơn mới.');
+      existInput.focus();
+      return;
+    }
 
     const guestRepName = guestNameInput.value.trim();
     const pickerState = supPicker ? supPicker.getState() : { rawText: state.supplierName };
@@ -2640,7 +3139,6 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     const payload = {
       idempotencyKey: activeIdempotencyKey,
       orderType: state.orderType,
-      existingOrderCode: state.existingOrderCode || undefined,
       sourceCtvRequestId: params.sourceCtvRequestId || undefined,
       sourceQuoteCode: state.sourceQuoteCode || undefined,
       sourceQuoteVersion: state.sourceQuoteVersion || undefined,
@@ -2687,6 +3185,59 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         surcharges: []
       }
     };
+
+    if (linkMode === 'C') {
+      const pendingTo = manualEmail || state.verifiedSupplierEmail;
+      if (!pendingTo || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(pendingTo)) {
+        showError('Vui lòng nhập email NCC hợp lệ để gửi (Chờ gắn đơn).');
+        emailInput.focus();
+        return;
+      }
+      if (lastPendingSentFp && lastPendingSentFp === fp) {
+        showError('Luồng này vừa được gửi. Thay đổi thông tin hoặc bấm "Soạn luồng khác" trước khi gửi tiếp.');
+        return;
+      }
+      const stayText = `${fmtIsoVi(state.checkIn)}${state.checkOut && state.checkOut !== state.checkIn ? ` \u2192 ${fmtIsoVi(state.checkOut)}` : ''}`;
+      const confirmed = await confirmPendingAttachSend({
+        to: pendingTo,
+        cc: supplierCc,
+        supplierName,
+        guestRepName,
+        stayText,
+        roomText: state.serviceType === 'hotel' ? `${totalRoomsCount} phòng · ${nights} đêm` : ''
+      });
+      if (!confirmed || destroyed) return;
+
+      state.submitting = true;
+      saveOnlyBtn.disabled = true;
+      saveAndEmailBtn.disabled = true;
+      const prevPendingText = saveAndEmailBtn.textContent;
+      saveAndEmailBtn.textContent = 'Đang gửi...';
+      try {
+        const pendRes = await ctx.client.sendPendingAttachQuickEmail({
+          ...payload,
+          pendingAttach: true,
+          to: pendingTo,
+          cc: supplierCc,
+          supplierNote: state.supplierNote.trim()
+        });
+        if (destroyed) return;
+        lastPendingSentFp = fp;
+        resetSubmissionKey();
+        ctx.onToast('Đã gửi email NCC. Luồng được lưu vào mục "Chờ gắn đơn" trong Đơn hàng (chưa có mã TIMESBK).', 'success');
+        showPendingAttachDone(pendRes);
+      } catch (err) {
+        if (!destroyed) showError(err?.message || 'Không thể gửi email (Chờ gắn đơn). Vui lòng thử lại.');
+      } finally {
+        if (!destroyed) {
+          state.submitting = false;
+          saveOnlyBtn.disabled = isPersonaReadOnly;
+          saveAndEmailBtn.disabled = isPersonaReadOnly;
+          saveAndEmailBtn.textContent = prevPendingText;
+        }
+      }
+      return;
+    }
 
     state.submitting = true;
     saveOnlyBtn.disabled = true;
@@ -2755,6 +3306,11 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
 
   syncTabUi();
   renderQuoteFeedback();
+  existInput.disabled = state.attachLater || isPersonaReadOnly;
+  attachCheck.disabled = isPersonaReadOnly;
+  renderExistFeedback();
+  syncActionUi();
+  if (state.existingLookupText && !state.attachLater) runExistSearch(state.existingLookupText);
   loadHotelRoomTypes(state.selectedSupplier, { clearStale: false });
   mountPicker();
   ensureSuppliersLoaded();
@@ -2770,6 +3326,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     destroyed = true;
     clearTimeout(customerSearchTimer);
     clearTimeout(partnerSearchTimer);
+    clearTimeout(existSearchTimer);
+    if (activeConfirmEl) activeConfirmEl.cancel();
     doc.removeEventListener('click', onOutsideClick);
     try { recVndCtrl.destroy(); } catch (_) {}
     if (supPicker) {

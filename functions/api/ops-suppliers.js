@@ -26,6 +26,7 @@ import {
 import {
   COMMIT_2027_SHEET_ID,
   OPS_COLLECTIONS,
+  buildCommitDeductIdempotencyKey,
   OPS_SERVICE_TYPES,
   SUPPLIER_TYPE_PREFIXES,
   buildCommit2027ViewModel,
@@ -37,6 +38,7 @@ import {
   formatSupplierCodeByType,
   isValidSupplierCodeV684,
   cleanOpsDocId,
+  diffIsoNights,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
@@ -2067,6 +2069,297 @@ async function handleImportIntegratedEmails(env, saToken, actor, body, fetcher, 
 /**
  * Commit & LOCK 3-Tier Board for a Hotel Supplier (Issue #6).
  */
+/* ==================== v6.8.13 (#13): ATOMIC COMMIT FUND DEDUCTION (ops_supplier_commits ONLY) ==================== */
+
+const COMMIT_CONTRACT_FUND_ID = 'CONTRACT';
+
+/**
+ * Commit doc id candidates per data env. Pilot demo seeds use `pilot_<code>`; the shared contract doc is `<code>`.
+ */
+export function buildCommitDocIdCandidates(dataEnv, supplierCode) {
+  const code = cleanOpsDocId(supplierCode || '', 40).toUpperCase();
+  if (!code) return [];
+  return dataEnv === 'live' ? [code] : [`pilot_${code}`, code];
+}
+
+function readEnvDeductionMap(commitData, dataEnv) {
+  const byEnv = commitData?.activeDeductionsByEnv;
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const m = byEnv && typeof byEnv === 'object' ? byEnv[envTag] : null;
+  return m && typeof m === 'object' ? m : {};
+}
+
+/**
+ * Pure: list active Commit funds (LOCK batches or the main contract) that cover the stay start night.
+ * LOCK batches covering the stay take priority; the main contract is the fallback fund.
+ */
+export function listMatchingCommitFunds(commitData, { checkIn = '', checkOut = '', dataEnv = 'pilot' } = {}) {
+  if (!commitData || typeof commitData !== 'object') return [];
+  const lockBatches = sanitizeLockBatches(commitData.lockBatches || []);
+  const hasContract = Boolean(
+    commitData.hasCommitContract === true
+    || Number(commitData.totalCommitQuota || 0) > 0
+    || lockBatches.length > 0
+  );
+  if (!hasContract) return [];
+  const approval = String(commitData.approvalStatus || 'approved').trim().toLowerCase();
+  if (approval !== 'approved') return [];
+  const ci = normalizeIsoDate(checkIn);
+  if (!ci) return [];
+
+  const envMap = readEnvDeductionMap(commitData, dataEnv);
+  const deductedByFund = new Map();
+  for (const entry of Object.values(envMap)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const fid = String(entry.fundId || '');
+    deductedByFund.set(fid, (deductedByFund.get(fid) || 0) + Math.max(0, Number(entry.qtyRoomNights) || 0));
+  }
+
+  const lockFunds = [];
+  for (const lb of lockBatches) {
+    if (lb.status !== 'active' || lb.confirmed === false) continue;
+    if (lb.checkIn && ci < lb.checkIn) continue;
+    if (lb.checkOut && ci > lb.checkOut) continue;
+    lockFunds.push({
+      fundId: cleanOpsDocId(lb.lockId, 64),
+      kind: 'lock',
+      label: lb.roomName ? `LOCK ${lb.codeRef || lb.lockId} - ${lb.roomName}` : `LOCK ${lb.codeRef || lb.lockId}`,
+      codeRef: lb.codeRef || '',
+      rooms: lb.rooms,
+      validFrom: lb.checkIn || '',
+      validTo: lb.checkOut || '',
+      deductedRoomNights: deductedByFund.get(cleanOpsDocId(lb.lockId, 64)) || 0
+    });
+  }
+  if (lockFunds.length > 0) return lockFunds;
+
+  const vFrom = normalizeIsoDate(commitData.validFrom || '');
+  const vTo = normalizeIsoDate(commitData.validTo || '');
+  if (vFrom && ci < vFrom) return [];
+  if (vTo && ci > vTo) return [];
+  void checkOut;
+  return [{
+    fundId: COMMIT_CONTRACT_FUND_ID,
+    kind: 'contract',
+    label: 'Hop dong Commit',
+    codeRef: '',
+    rooms: Math.max(0, Math.round(Number(commitData.totalCommitQuota) || 0)),
+    validFrom: vFrom,
+    validTo: vTo,
+    deductedRoomNights: deductedByFund.get(COMMIT_CONTRACT_FUND_ID) || 0
+  }];
+}
+
+/**
+ * Atomic, idempotent Commit fund deduction INSIDE an existing Firestore transaction.
+ * - Touches ONLY ops_supplier_commits (activeDeductionsByEnv) + ops_idempotency. NEVER ops_fund_ledgers.
+ * - Exactly 1 matching fund -> deduct; >= 2 -> needs_fund_selection (caller must pass selectedFundId).
+ * - Permanent idempotency key per (dataEnv, anchorId, fundId); an anchor can be deducted at most once.
+ * `preloaded` may be a Map from a previous tx.batchGet in the SAME transaction to save subrequests.
+ */
+export async function applyCommitDeductionInTx(tx, env, {
+  dataEnv = 'pilot',
+  supplierCode = '',
+  anchorId = '',
+  qtyRoomNights = 0,
+  checkIn = '',
+  checkOut = '',
+  selectedFundId = '',
+  confirmationCode = '',
+  actor = null,
+  source = 'manual',
+  preloaded = null
+} = {}) {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const code = cleanOpsDocId(supplierCode || '', 40).toUpperCase();
+  const anchor = cleanOpsDocId(String(anchorId || '').trim(), 64);
+  const qty = Math.max(0, Math.round(Number(qtyRoomNights) || 0));
+  const base = { commitStatus: '', supplierCode: code, anchorId: anchor, dataEnv: envTag, matchingFunds: [] };
+  if (!code || !anchor) return { ...base, commitStatus: 'skipped_invalid_anchor' };
+  if (qty <= 0) return { ...base, commitStatus: 'skipped_zero_qty' };
+  if (!normalizeIsoDate(checkIn)) return { ...base, commitStatus: 'skipped_no_stay_dates' };
+
+  const ids = buildCommitDocIdCandidates(envTag, code);
+  const names = ids.map((id) => fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, id));
+  const snaps = new Map(preloaded instanceof Map ? preloaded : []);
+  const missing = names.filter((n) => !snaps.has(n));
+  if (missing.length) {
+    const fetched = await tx.batchGet(missing);
+    for (const [k, v] of fetched.entries()) snaps.set(k, v);
+  }
+
+  // Anchor-level guard across every candidate contract doc: never deduct the same anchor twice
+  for (let i = 0; i < ids.length; i++) {
+    const data = snaps.get(names[i])?.data;
+    const prior = data ? readEnvDeductionMap(data, envTag)[anchor] : null;
+    if (prior) {
+      return {
+        ...base,
+        commitStatus: 'already_deducted',
+        commitDocId: ids[i],
+        fundId: String(prior.fundId || ''),
+        qtyRoomNights: Math.max(0, Number(prior.qtyRoomNights) || 0),
+        deductedAt: String(prior.deductedAt || '')
+      };
+    }
+  }
+
+  let chosen = null;
+  for (let i = 0; i < ids.length; i++) {
+    const snap = snaps.get(names[i]);
+    if (!snap?.exists || !snap.data) continue;
+    const funds = listMatchingCommitFunds(snap.data, { checkIn, checkOut, dataEnv: envTag });
+    if (funds.length > 0) {
+      chosen = { id: ids[i], data: snap.data, funds };
+      break;
+    }
+  }
+  if (!chosen) return { ...base, commitStatus: 'no_commit_fund' };
+
+  let fund = null;
+  const wanted = cleanOpsDocId(String(selectedFundId || '').trim(), 64);
+  if (wanted) {
+    fund = chosen.funds.find((f) => f.fundId === wanted || f.fundId.toUpperCase() === wanted.toUpperCase()) || null;
+    if (!fund) {
+      return { ...base, commitStatus: 'invalid_fund_selection', commitDocId: chosen.id, matchingFunds: chosen.funds };
+    }
+  } else if (chosen.funds.length === 1) {
+    fund = chosen.funds[0];
+  } else {
+    return { ...base, commitStatus: 'needs_fund_selection', commitDocId: chosen.id, matchingFunds: chosen.funds };
+  }
+
+  const idemKey = buildCommitDeductIdempotencyKey(envTag, anchor, fund.fundId);
+  const idemName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, idemKey);
+  let idemSnap = snaps.get(idemName);
+  if (!idemSnap) {
+    const fetched = await tx.batchGet([idemName]);
+    idemSnap = fetched.get(idemName);
+  }
+  if (idemSnap?.exists) {
+    return {
+      ...base,
+      commitStatus: 'already_deducted',
+      commitDocId: chosen.id,
+      fundId: fund.fundId,
+      qtyRoomNights: Math.max(0, Number(idemSnap.data?.qtyRoomNights) || qty),
+      idempotencyKey: idemKey
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const entry = {
+    qtyRoomNights: qty,
+    fundId: fund.fundId,
+    code: sanitizeOpsText(confirmationCode || '', 40).toUpperCase(),
+    supplierCode: code,
+    source: sanitizeOpsText(source || 'manual', 24),
+    deductedBy: actor?.email || '',
+    deductedAt: nowIso
+  };
+  const prevByEnv = chosen.data.activeDeductionsByEnv && typeof chosen.data.activeDeductionsByEnv === 'object'
+    ? chosen.data.activeDeductionsByEnv
+    : {};
+  const nextByEnv = {
+    ...prevByEnv,
+    [envTag]: { ...readEnvDeductionMap(chosen.data, envTag), [anchor]: entry }
+  };
+  tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, chosen.id, { activeDeductionsByEnv: nextByEnv }, { updateMask: ['activeDeductionsByEnv'] });
+  tx.set(OPS_COLLECTIONS.IDEMPOTENCY, idemKey, {
+    idempotencyKey: idemKey,
+    kind: 'commit_deduct',
+    permanent: true,
+    qtyRoomNights: qty,
+    supplierCode: code,
+    fundId: fund.fundId,
+    anchorId: anchor,
+    dataEnv: envTag,
+    commitDocId: chosen.id,
+    createdAt: nowIso
+  });
+  return {
+    ...base,
+    commitStatus: 'deducted',
+    commitDocId: chosen.id,
+    fundId: fund.fundId,
+    fundLabel: fund.label,
+    qtyRoomNights: qty,
+    deductedAt: nowIso,
+    idempotencyKey: idemKey
+  };
+}
+
+/**
+ * Pure: build compact per-supplier deduction totals for a data env from ops_supplier_commits docs.
+ * `isAnchorCovered(anchorId, supplierCode)` lets callers skip anchors already counted via confirmed order items.
+ */
+export function summarizeCommitDeductionsByEnv(commitDocs = [], dataEnv = 'pilot', isAnchorCovered = null) {
+  const bySupplier = new Map();
+  const entries = [];
+  for (const d of (Array.isArray(commitDocs) ? commitDocs : [])) {
+    const data = d?.data || d || {};
+    const code = cleanOpsDocId(data.supplierCode || '', 40).toUpperCase();
+    if (!code) continue;
+    const envMap = readEnvDeductionMap(data, dataEnv);
+    for (const [anchorId, entry] of Object.entries(envMap)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (typeof isAnchorCovered === 'function' && isAnchorCovered(anchorId, code, entry)) continue;
+      const qty = Math.max(0, Number(entry.qtyRoomNights) || 0);
+      if (qty <= 0) continue;
+      bySupplier.set(code, (bySupplier.get(code) || 0) + qty);
+      entries.push({ supplierCode: code, anchorId, fundId: String(entry.fundId || ''), qtyRoomNights: qty, code: String(entry.code || ''), deductedAt: String(entry.deductedAt || '') });
+    }
+  }
+  return { bySupplier, entries };
+}
+
+/**
+ * Pure: total room-nights of an order item (stored totalRoomNights, else roomLines, else rooms x nights).
+ */
+export function computeItemRoomNights(item = {}) {
+  const stored = Number(item?.totalRoomNights);
+  if (Number.isFinite(stored) && stored > 0) return Math.round(stored);
+  const defaultNights = Math.max(0, Number(item?.nights) || diffIsoNights(item?.checkIn, item?.checkOut) || 0);
+  const lines = Array.isArray(item?.roomLines) ? item.roomLines : [];
+  if (lines.length > 0) {
+    let total = 0;
+    for (const ln of lines) {
+      const qty = Math.max(0, Number(ln?.qty ?? ln?.rooms ?? 1) || 0);
+      const nights = Math.max(0, Number(ln?.nights) || diffIsoNights(ln?.checkIn || item.checkIn, ln?.checkOut || item.checkOut) || defaultNights);
+      total += qty * nights;
+    }
+    if (total > 0) return Math.round(total);
+  }
+  const rooms = Math.max(0, Number(item?.roomsCount) || 0) || 1;
+  return Math.round(rooms * defaultNights);
+}
+
+/**
+ * Pure: compact, Firestore-safe mark persisted on order item / pending thread after a deduction attempt.
+ */
+export function buildCommitDeductionMark(result = {}) {
+  const funds = Array.isArray(result.matchingFunds) ? result.matchingFunds : [];
+  return {
+    commitStatus: String(result.commitStatus || ''),
+    supplierCode: String(result.supplierCode || ''),
+    anchorId: String(result.anchorId || ''),
+    fundId: String(result.fundId || ''),
+    fundLabel: String(result.fundLabel || ''),
+    qtyRoomNights: Math.max(0, Math.round(Number(result.qtyRoomNights) || 0)),
+    deductedAt: String(result.deductedAt || ''),
+    checkedAt: new Date().toISOString(),
+    matchingFunds: funds.map((f) => ({
+      fundId: String(f.fundId || ''),
+      kind: String(f.kind || ''),
+      label: String(f.label || ''),
+      validFrom: String(f.validFrom || ''),
+      validTo: String(f.validTo || ''),
+      rooms: Math.max(0, Number(f.rooms) || 0),
+      deductedRoomNights: Math.max(0, Number(f.deductedRoomNights) || 0)
+    }))
+  };
+}
+
 async function handleGetCommitBoard(env, saToken, actor, body, fetcher, corsHeaders) {
   const rawCode = cleanOpsDocId(body?.supplierCode || '', 40).toUpperCase();
   if (!rawCode) {
@@ -2164,11 +2457,32 @@ async function handleGetCommitBoard(env, saToken, actor, body, fetcher, corsHead
     yearFilter: sanitizeOpsText(body?.yearFilter || '', 8)
   });
 
+  // v6.8.13 (#13): accumulate atomic email-confirmed / pending-attach deductions for this data env
+  const countedAnchors = new Set();
+  for (const it of enrichedItems) {
+    if (!String(it.supplierCodeRef || '').trim()) continue;
+    countedAnchors.add(String(it.itemId || ''));
+    if (it.commitDeduction?.anchorId) countedAnchors.add(String(it.commitDeduction.anchorId));
+  }
+  const deductionSummary = summarizeCommitDeductionsByEnv(
+    [{ data: { supplierCode: canonicalCode, ...rawContract } }],
+    targetDataEnv,
+    (anchorId) => countedAnchors.has(anchorId)
+  );
+  const commitDeductions = {
+    dataEnv: targetDataEnv,
+    extraDeductedRoomNights: deductionSummary.bySupplier.get(canonicalCode) || 0,
+    allDeductedRoomNights: Object.values(readEnvDeductionMap(rawContract, targetDataEnv))
+      .reduce((sum, e) => sum + Math.max(0, Number(e?.qtyRoomNights) || 0), 0),
+    entries: deductionSummary.entries
+  };
+
   return jsonResponse({
     ok: true,
     supplier,
     contract,
     reconciliation,
+    commitDeductions,
     dataEnv: targetDataEnv,
     canEditCommit: canManageSuppliers(actor),
     canApproveCommit: canApproveCommitContract(actor)
@@ -2252,6 +2566,7 @@ async function handleUpsertCommit(env, saToken, actor, body, fetcher, corsHeader
       approvedByName,
       approvedAt,
       approvalNote: cur.approvalNote || '',
+      activeDeductionsByEnv: cur.activeDeductionsByEnv && typeof cur.activeDeductionsByEnv === 'object' ? cur.activeDeductionsByEnv : {},
       previousQuota: quotaChanged ? Number(cur.totalCommitQuota || 0) : Number(cur.previousQuota || 0),
       updatedBy: actor.email,
       updatedByName: actor.name,
@@ -2563,12 +2878,13 @@ async function refreshCommit2027SnapshotFromSheets({ env, saToken, existingSnaps
  * Commit / Voucher & Top ACC 2027 Board (Issue #21).
  */
 async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, corsHeaders, waitUntil = null) {
-  const [snapshotDoc, mappingsDoc, allSupplierDocs, allOrderItems, sysConfig] = await Promise.all([
+  const [snapshotDoc, mappingsDoc, allSupplierDocs, allOrderItems, sysConfig, allCommitDocs] = await Promise.all([
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_SNAPSHOT_DOC_ID, fetcher).catch(() => null),
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID, fetcher).catch(() => null),
     fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, { maxPages: 4, pageSize: 300, maxDocs: 1200 }, fetcher).catch(() => []),
-    loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }))
+    loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' })),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => [])
   ]);
 
   let activeSnapshot = snapshotDoc?.data || null;
@@ -2677,6 +2993,42 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     liveConfirmedItems,
     actor
   });
+
+  // v6.8.13 (#13): accumulate activeDeductionsByEnv[dataEnv] (email-confirmed / pending-attach) WITHOUT double counting
+  // anchors already counted through confirmed order items (itemId or commitDeduction.anchorId); cancelled/deleted items release.
+  const coveredAnchors = new Set();
+  const releasedAnchors = new Set();
+  for (const d of (Array.isArray(allOrderItems) ? allOrderItems : [])) {
+    const it = d?.data || {};
+    const refs = [String(d?.id || it.itemId || ''), String(it.commitDeduction?.anchorId || '')].filter(Boolean);
+    if (!refs.length) continue;
+    const released = it.isDeleted === true || it.itemStatus === 'cancelled';
+    const counted = !released && Boolean(String(it.supplierCodeRef || '').trim())
+      && String(it.serviceType || 'hotel').toLowerCase() === 'hotel'
+      && (!it.dataEnv || String(it.dataEnv) === targetDataEnv);
+    for (const r of refs) {
+      if (released) releasedAnchors.add(r);
+      else if (counted) coveredAnchors.add(r);
+    }
+  }
+  const deductionSummary = summarizeCommitDeductionsByEnv(
+    allCommitDocs,
+    targetDataEnv,
+    (anchorId) => coveredAnchors.has(anchorId) || releasedAnchors.has(anchorId)
+  );
+  const applyDeductions = (list) => (Array.isArray(list) ? list : []).map((row) => {
+    const extra = row?.supplierCode ? (deductionSummary.bySupplier.get(row.supplierCode) || 0) : 0;
+    if (!extra) return row;
+    const isVoucher = String(row.unit || '').toLowerCase() === 'voucher';
+    return {
+      ...row,
+      commitDeductedQty: extra,
+      liveConfirmedCodeNights: isVoucher ? row.liveConfirmedCodeNights : (Number(row.liveConfirmedCodeNights) || 0) + extra,
+      liveConfirmedCodeVouchers: isVoucher ? extra : (row.liveConfirmedCodeVouchers || 0)
+    };
+  });
+  vm.mappedItems = applyDeductions(vm.mappedItems);
+  vm.commitDeductionEntries = deductionSummary.entries;
 
   return jsonResponse({
     ok: true,

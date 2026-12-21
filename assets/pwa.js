@@ -1,5 +1,5 @@
 const APP_ROOT=new URL('../',import.meta.url);
-const APP_VERSION='6.8.12';
+const APP_VERSION='6.8.13';
 const dismissedKey='ctv-pwa-install-pill-dismissed-until';
 const DISMISS_TTL_MS=14*24*3600*1000;
 const ios=/iPad|iPhone|iPod/i.test(navigator.userAgent)||(/Mac/i.test(navigator.platform||'')&&navigator.maxTouchPoints>1);

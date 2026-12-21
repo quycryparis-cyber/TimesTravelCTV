@@ -45,6 +45,7 @@ import {
   buildCommentDocId,
   buildLookupIndexDocId,
   buildCodeReturnTemplate,
+  buildGasWatchIndexDocId,
   getVnDateParts,
   formatVndOps
 } from '../_lib/opsSchema.js';
@@ -73,6 +74,11 @@ import {
   assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
 import { buildCanonicalLoyaltyKey } from '../_lib/loyaltyCore.js';
+import {
+  applyCommitDeductionInTx,
+  buildCommitDeductionMark,
+  computeItemRoomNights
+} from './ops-suppliers.js';
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -2032,6 +2038,400 @@ async function handleSetSupplierCode(env, saToken, actor, body, fetcher, corsHea
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
 }
 
+/* ==================== v6.8.13 (#13): COMMIT DEDUCTION + PENDING-ATTACH THREAD ==================== */
+
+function canActorAccessPendingThread(actor, thread) {
+  if (!actor || !thread) return false;
+  if (actor.isSuperAdmin || actor.isAccountant || actor.isManager || actor.canViewAllBranches) return true;
+  const owner = String(thread.salesEmail || thread.actualActorLoginEmail || '').trim().toLowerCase();
+  return Boolean(owner && owner === String(actor.email || '').trim().toLowerCase());
+}
+
+async function handleDeductSupplierCommit(env, saToken, actor, body, fetcher, corsHeaders) {
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  const itemId = cleanOpsDocId(body?.itemId || '', 96);
+  const threadDocId = cleanOpsDocId(body?.threadDocId || '', 128);
+  const selectedFundId = cleanOpsDocId(body?.fundId || body?.selectedFundId || '', 64);
+  if (!(orderCode && itemId) && !threadDocId) {
+    return jsonResponse({ ok: false, error: 'ORDER_AND_ITEM_OR_THREAD_REQUIRED' }, 400, corsHeaders);
+  }
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    // ---- Branch 1: order item anchor ----
+    if (orderCode && itemId) {
+      const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+      const snapMap = await tx.batchGet([orderName]);
+      const existing = snapMap.get(orderName);
+      if (!existing?.exists || !existing.data) {
+        throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+      }
+      const cur = { orderCode, ...existing.data };
+      if (!canActorEditOrder(actor, cur)) {
+        throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
+      }
+      enforceOrderNotLocked(cur);
+      const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
+      const item = items.find((it) => it.itemId === itemId);
+      if (!item) throw Object.assign(new Error('ITEM_NOT_FOUND'), { status: 404, code: 'ITEM_NOT_FOUND' });
+      if (String(item.serviceType || 'hotel').toLowerCase() !== 'hotel') {
+        throw Object.assign(new Error('COMMIT_ONLY_FOR_HOTEL'), { status: 400, code: 'COMMIT_ONLY_FOR_HOTEL' });
+      }
+      if (!String(item.supplierCodeRef || '').trim()) {
+        throw Object.assign(new Error('CODE_REQUIRED_FOR_COMMIT_DEDUCT'), {
+          status: 409,
+          code: 'CODE_REQUIRED_FOR_COMMIT_DEDUCT',
+          extra: { message: 'Chua co CODE xac nhan cua NCC, khong the tru quy Commit.' }
+        });
+      }
+      const dataEnv = cur.dataEnv === 'live' ? 'live' : 'pilot';
+      const priorMark = item.commitDeduction && typeof item.commitDeduction === 'object' ? item.commitDeduction : null;
+      const anchorId = priorMark?.commitStatus === 'deducted' && priorMark.anchorId ? priorMark.anchorId : itemId;
+      const result = await applyCommitDeductionInTx(tx, env, {
+        dataEnv,
+        supplierCode: item.supplierCode,
+        anchorId,
+        qtyRoomNights: computeItemRoomNights(item),
+        checkIn: item.checkIn,
+        checkOut: item.checkOut,
+        selectedFundId,
+        confirmationCode: item.supplierCodeRef,
+        actor,
+        source: 'sales_select'
+      });
+      const mark = buildCommitDeductionMark(result);
+      if (result.commitStatus === 'deducted' || result.commitStatus === 'already_deducted') {
+        tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, { commitDeduction: mark, updatedAt: nowIso }, { updateMask: ['commitDeduction', 'updatedAt'] });
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'deduct_supplier_commit',
+          entityType: 'order_item',
+          entityId: itemId,
+          dataEnv,
+          detail: { orderCode, itemId, commitStatus: result.commitStatus, fundId: result.fundId || '', qtyRoomNights: result.qtyRoomNights || 0 }
+        });
+      }
+      return { target: 'order_item', orderCode, itemId, result, mark };
+    }
+
+    // ---- Branch 2: pending-attach thread anchor ----
+    const threadName = fsDocName(env, OPS_COLLECTIONS.EMAIL_THREADS, threadDocId);
+    const tMap = await tx.batchGet([threadName]);
+    const thread = tMap.get(threadName)?.exists ? tMap.get(threadName).data : null;
+    if (!thread) throw Object.assign(new Error('THREAD_NOT_FOUND'), { status: 404, code: 'THREAD_NOT_FOUND' });
+    if (!canActorAccessPendingThread(actor, thread)) {
+      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
+    }
+    if (thread.pendingAttach !== true || thread.attachedOrderCode) {
+      throw Object.assign(new Error('THREAD_NOT_PENDING_ATTACH'), { status: 409, code: 'THREAD_NOT_PENDING_ATTACH' });
+    }
+    if (!String(thread.confirmedCode || '').trim()) {
+      throw Object.assign(new Error('CODE_REQUIRED_FOR_COMMIT_DEDUCT'), { status: 409, code: 'CODE_REQUIRED_FOR_COMMIT_DEDUCT' });
+    }
+    const dataEnv = thread.dataEnv === 'live' ? 'live' : 'pilot';
+    const qty = Math.max(0, Math.floor(Number(thread.roomsCount) || 1)) * Math.max(0, Math.floor(Number(thread.nights) || diffIsoNights(thread.checkIn, thread.checkOut) || 0));
+    const result = await applyCommitDeductionInTx(tx, env, {
+      dataEnv,
+      supplierCode: thread.supplierCode,
+      anchorId: threadDocId,
+      qtyRoomNights: qty,
+      checkIn: thread.checkIn,
+      checkOut: thread.checkOut,
+      selectedFundId,
+      confirmationCode: thread.confirmedCode,
+      actor,
+      source: 'sales_select'
+    });
+    const mark = buildCommitDeductionMark(result);
+    if (result.commitStatus === 'deducted' || result.commitStatus === 'already_deducted') {
+      tx.set(OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, { commitDeduction: mark, updatedAt: nowIso }, { updateMask: ['commitDeduction', 'updatedAt'] });
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'deduct_supplier_commit',
+        entityType: 'email_thread',
+        entityId: threadDocId,
+        dataEnv,
+        detail: { threadDocId, commitStatus: result.commitStatus, fundId: result.fundId || '', qtyRoomNights: result.qtyRoomNights || 0 }
+      });
+    }
+    return { target: 'pending_thread', threadDocId, result, mark };
+  }, { fetcher });
+
+  const status = txOut.result.commitStatus;
+  if (status === 'invalid_fund_selection') {
+    return jsonResponse({
+      ok: false,
+      error: 'FUND_NOT_MATCHING',
+      commitStatus: status,
+      matchingFunds: txOut.result.matchingFunds || []
+    }, 400, corsHeaders);
+  }
+  return jsonResponse({
+    ok: true,
+    commitStatus: status,
+    fundId: txOut.result.fundId || '',
+    qtyRoomNights: txOut.result.qtyRoomNights || 0,
+    matchingFunds: txOut.mark.matchingFunds,
+    commitDeduction: txOut.mark,
+    target: txOut.target,
+    orderCode: txOut.orderCode || '',
+    itemId: txOut.itemId || '',
+    threadDocId: txOut.threadDocId || ''
+  }, 200, corsHeaders);
+}
+
+async function handleAttachPendingThread(env, saToken, actor, body, fetcher, corsHeaders) {
+  const threadDocId = cleanOpsDocId(body?.threadDocId || '', 128);
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  const requestedItemId = cleanOpsDocId(body?.targetItemId || body?.itemId || '', 96);
+  if (!threadDocId || !orderCode) {
+    return jsonResponse({ ok: false, error: 'THREAD_AND_ORDER_REQUIRED' }, 400, corsHeaders);
+  }
+  if (!isValidInternalOrderCode(orderCode)) {
+    return jsonResponse({ ok: false, error: 'INVALID_ORDER_CODE' }, 400, corsHeaders);
+  }
+  const addAsNewService = body?.addAsNewService === true;
+  const confirmQtyMismatch = body?.confirmQtyMismatch === true;
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const threadName = fsDocName(env, OPS_COLLECTIONS.EMAIL_THREADS, threadDocId);
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([threadName, orderName]);
+    const threadSnap = snapMap.get(threadName);
+    if (!threadSnap?.exists || !threadSnap.data) {
+      throw Object.assign(new Error('THREAD_NOT_FOUND'), { status: 404, code: 'THREAD_NOT_FOUND' });
+    }
+    const thread = threadSnap.data;
+    if (!canActorAccessPendingThread(actor, thread)) {
+      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
+    }
+    const orderSnap = snapMap.get(orderName);
+    if (!orderSnap?.exists || !orderSnap.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...orderSnap.data };
+
+    if (thread.attachedOrderCode) {
+      if (String(thread.attachedOrderCode).toUpperCase() === orderCode) {
+        return { alreadyAttached: true, order: stripActualPaidForActor(cur, actor), itemId: thread.attachedItemId || '' };
+      }
+      throw Object.assign(new Error('THREAD_ALREADY_ATTACHED'), {
+        status: 409,
+        code: 'THREAD_ALREADY_ATTACHED',
+        extra: { attachedOrderCode: thread.attachedOrderCode }
+      });
+    }
+    if (thread.pendingAttach !== true) {
+      throw Object.assign(new Error('THREAD_NOT_PENDING_ATTACH'), { status: 409, code: 'THREAD_NOT_PENDING_ATTACH' });
+    }
+    if (!canActorEditOrder(actor, cur)) {
+      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
+    }
+    enforceOrderNotLocked(cur);
+    if (cur.status === 'cancelled' || cur.status === 'deleted' || cur.isDeleted === true) {
+      throw Object.assign(new Error('ORDER_NOT_OPEN'), { status: 409, code: 'ORDER_NOT_OPEN' });
+    }
+    const dataEnv = cur.dataEnv === 'live' ? 'live' : 'pilot';
+    if ((thread.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) {
+      throw Object.assign(new Error('DATA_ENV_MISMATCH'), { status: 409, code: 'DATA_ENV_MISMATCH' });
+    }
+
+    const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
+    const threadSupplier = cleanOpsDocId(thread.supplierCode || '', 40).toUpperCase();
+    const isHotel = (it) => String(it.serviceType || 'hotel').toLowerCase() === 'hotel' && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED;
+
+    let target = null;
+    if (requestedItemId) {
+      target = items.find((it) => it.itemId === requestedItemId) || null;
+      if (!target) throw Object.assign(new Error('ITEM_NOT_FOUND'), { status: 404, code: 'ITEM_NOT_FOUND' });
+      if (!isHotel(target)) {
+        throw Object.assign(new Error('TARGET_NOT_HOTEL_SERVICE'), { status: 400, code: 'TARGET_NOT_HOTEL_SERVICE' });
+      }
+      const tSup = cleanOpsDocId(target.supplierCode || '', 40).toUpperCase();
+      if (threadSupplier && tSup && tSup !== threadSupplier) {
+        throw Object.assign(new Error('SUPPLIER_MISMATCH'), {
+          status: 409,
+          code: 'SUPPLIER_MISMATCH',
+          extra: { threadSupplierCode: threadSupplier, itemSupplierCode: tSup }
+        });
+      }
+    } else {
+      const candidates = items.filter((it) => isHotel(it) && cleanOpsDocId(it.supplierCode || '', 40).toUpperCase() === threadSupplier);
+      if (candidates.length === 1) {
+        target = candidates[0];
+      } else if (candidates.length > 1) {
+        throw Object.assign(new Error('TARGET_ITEM_AMBIGUOUS'), {
+          status: 409,
+          code: 'TARGET_ITEM_AMBIGUOUS',
+          extra: { candidates: candidates.map((it) => ({ itemId: it.itemId, supplierName: it.supplierName || '', checkIn: it.checkIn || '', checkOut: it.checkOut || '' })) }
+        });
+      } else if (!addAsNewService) {
+        throw Object.assign(new Error('NO_MATCHING_HOTEL_SERVICE'), {
+          status: 409,
+          code: 'NO_MATCHING_HOTEL_SERVICE',
+          extra: { canAddAsNewService: true, threadSupplierCode: threadSupplier }
+        });
+      }
+    }
+
+    if (target && target.emailThreadDocId && target.emailThreadDocId !== threadDocId) {
+      throw Object.assign(new Error('ITEM_ALREADY_HAS_EMAIL_THREAD'), {
+        status: 409,
+        code: 'ITEM_ALREADY_HAS_EMAIL_THREAD',
+        extra: { itemId: target.itemId, emailThreadDocId: target.emailThreadDocId }
+      });
+    }
+
+    const threadMark = thread.commitDeduction && typeof thread.commitDeduction === 'object' ? thread.commitDeduction : null;
+    const deductedN = threadMark && (threadMark.commitStatus === 'deducted' || threadMark.commitStatus === 'already_deducted')
+      ? Math.max(0, Math.round(Number(threadMark.qtyRoomNights) || 0))
+      : 0;
+
+    let itemId = '';
+    let nextItem = null;
+    let isNewService = false;
+    if (target) {
+      itemId = target.itemId;
+      const actualM = computeItemRoomNights(target);
+      if (deductedN > 0 && actualM !== deductedN && !confirmQtyMismatch) {
+        throw Object.assign(new Error('COMMIT_QTY_MISMATCH'), {
+          status: 409,
+          code: 'COMMIT_QTY_MISMATCH',
+          extra: { expectedRoomNights: deductedN, actualRoomNights: actualM, targetItemId: itemId }
+        });
+      }
+      nextItem = { ...target };
+    } else {
+      isNewService = true;
+      let seq = items.length + 1;
+      const existingIds = new Set(items.map((it) => it.itemId));
+      while (existingIds.has(`${orderCode}_i${seq}`)) seq += 1;
+      itemId = `${orderCode}_i${seq}`;
+      const nights = Math.max(1, Math.floor(Number(thread.nights) || diffIsoNights(thread.checkIn, thread.checkOut) || 1));
+      const rooms = Math.max(1, Math.floor(Number(thread.roomsCount) || 1));
+      nextItem = normalizeItemInput({
+        serviceType: 'hotel',
+        supplierCode: threadSupplier,
+        supplierName: thread.supplierName || '',
+        checkIn: thread.checkIn || '',
+        checkOut: thread.checkOut || '',
+        nights,
+        roomsCount: rooms,
+        roomLines: [{ roomName: sanitizeOpsText(thread.roomName || 'Hang phong theo email', 120), qty: rooms, nights }],
+        itemStatus: OPS_ITEM_STATUSES.WAITING_SUPPLIER
+      }, { orderCode, itemId, existing: null, supplierLookup: null, nowIso });
+    }
+
+    nextItem.emailThreadDocId = threadDocId;
+    nextItem.gmailThreadId = thread.gmailThreadId || nextItem.gmailThreadId || '';
+    nextItem.lastSentAt = thread.lastOutboundAt || thread.createdAt || nextItem.lastSentAt || nowIso;
+    nextItem.lastSentBy = thread.actualActorLoginEmail || thread.salesEmail || nextItem.lastSentBy || '';
+    nextItem.lastSenderMailbox = thread.senderCompanyEmail || nextItem.lastSenderMailbox || '';
+    nextItem.lastDeliveryMode = thread.deliveryMode || nextItem.lastDeliveryMode || '';
+    nextItem.attachedFromPendingThread = threadDocId;
+    nextItem.updatedAt = nowIso;
+
+    const threadCode = sanitizeOpsText(thread.confirmedCode || '', 40).toUpperCase();
+    if (threadCode && !String(nextItem.supplierCodeRef || '').trim()) {
+      nextItem.supplierCodeRef = threadCode;
+      nextItem.supplierCodeSource = 'email_suggested';
+      nextItem.codeSource = 'email_suggested';
+      if (nextItem.itemStatus !== OPS_ITEM_STATUSES.CANCELLED && nextItem.itemStatus !== OPS_ITEM_STATUSES.COMPLETED) {
+        nextItem.itemStatus = OPS_ITEM_STATUSES.CONFIRMED;
+      }
+    } else if (nextItem.itemStatus === OPS_ITEM_STATUSES.DRAFT_UNSENT || nextItem.itemStatus === OPS_ITEM_STATUSES.SEND_ERROR) {
+      nextItem.itemStatus = OPS_ITEM_STATUSES.WAITING_SUPPLIER;
+    }
+    if (thread.emailCodeSuggestion && typeof thread.emailCodeSuggestion === 'object' && !nextItem.emailCodeSuggestion) {
+      nextItem.emailCodeSuggestion = thread.emailCodeSuggestion;
+    }
+    if (threadMark) {
+      nextItem.commitDeduction = {
+        ...threadMark,
+        anchorId: threadMark.anchorId || threadDocId,
+        attachedFromThread: threadDocId,
+        ...(deductedN > 0 && isNewService === false && computeItemRoomNights(nextItem) !== deductedN
+          ? { qtyMismatchAcknowledged: { expectedRoomNights: deductedN, actualRoomNights: computeItemRoomNights(nextItem) } }
+          : {})
+      };
+    }
+
+    const nextItems = items.slice();
+    const idx = items.findIndex((it) => it.itemId === itemId);
+    if (idx >= 0) nextItems[idx] = nextItem;
+    else nextItems.push(nextItem);
+
+    const { order: computedOrder, items: computedItems } = buildOrderWithSummary({ ...cur, updatedBy: actor.email }, nextItems);
+    const savedItem = computedItems.find((it) => it.itemId === itemId) || nextItem;
+    tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, savedItem);
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
+
+    tx.set(OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, {
+      orderCode,
+      itemId,
+      pendingAttach: false,
+      attachedOrderCode: orderCode,
+      attachedItemId: itemId,
+      attachedAt: nowIso,
+      attachedBy: actor.email,
+      updatedAt: nowIso
+    }, { updateMask: ['orderCode', 'itemId', 'pendingAttach', 'attachedOrderCode', 'attachedItemId', 'attachedAt', 'attachedBy', 'updatedAt'] });
+
+    const watchId = buildGasWatchIndexDocId(dataEnv, threadDocId);
+    const watchName = fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, watchId);
+    const watchMap = await tx.batchGet([watchName]);
+    if (watchMap.get(watchName)?.exists) {
+      tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, watchId, {
+        orderCode,
+        itemId,
+        pendingAttach: false,
+        updatedAt: nowIso
+      }, { updateMask: ['orderCode', 'itemId', 'pendingAttach', 'updatedAt'] });
+    }
+
+    const autoDiffComment = await appendAutoDiffCommentInTx(tx, env, {
+      actor,
+      prevOrder: cur,
+      nextOrder: finalOrder,
+      prevItems: items,
+      nextItems: computedItems,
+      affectedItemId: itemId,
+      actionHint: 'attach_pending_thread',
+      nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'attach_pending_thread',
+      entityType: 'order_item',
+      entityId: itemId,
+      dataEnv,
+      detail: {
+        orderCode,
+        itemId,
+        threadDocId,
+        addedAsNewService: isNewService,
+        carriedCode: savedItem.supplierCodeRef || '',
+        commitStatus: threadMark?.commitStatus || '',
+        autoDiffCommentId: autoDiffComment?.commentId || ''
+      }
+    });
+
+    return {
+      alreadyAttached: false,
+      addedAsNewService: isNewService,
+      order: stripActualPaidForActor(finalOrder, actor),
+      item: savedItem,
+      items: computedItems,
+      itemId,
+      commitDeduction: savedItem.commitDeduction || null
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, threadDocId, orderCode, ...txOut }, 200, corsHeaders);
+}
+
 async function handleRequestCancel(env, saToken, actor, body, fetcher, corsHeaders) {
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   const itemId = cleanOpsDocId(body?.itemId || '', 96);
@@ -3594,6 +3994,8 @@ const ORDER_MUTATION_ACTIONS = new Set([
   'convert_ctv_request',
   'claim_ctv_request',
   'respond_ctv_inquiry',
+  'deduct_supplier_commit',
+  'attach_pending_thread',
   'request_delete_order',
   'reject_delete_order',
   'confirm_delete_order',
@@ -3651,6 +4053,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'mark_code_returned') {
       return await handleMarkCodeReturned(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'deduct_supplier_commit') {
+      return await handleDeductSupplierCommit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'attach_pending_thread') {
+      return await handleAttachPendingThread(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'request_cancel') {
       return await handleRequestCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

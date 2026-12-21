@@ -1152,6 +1152,172 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   const hotelRoomErrorByKey = new Map();
   const busyCodeReturnItemIds = new Set();
 
+  // ---- Muc #2: Kiểm tra phản hồi NCC (helpers) ----
+  let replyCheckBusy = false;
+  const replyCheckResultByItem = new Map();
+  const busyDeductItemIds = new Set();
+  const fundChoiceByItem = new Map();
+
+  const REPLY_STATUS_META = Object.freeze({
+    confirmed_with_code: { label: 'Đã xác nhận kèm CODE', bg: '#DCFCE7', fg: '#166534' },
+    code_needs_review: { label: 'Cần kiểm tra CODE', bg: '#FEF3C7', fg: '#92400E' },
+    waiting_reply: { label: 'Đang chờ NCC phản hồi', bg: '#E0F2FE', fg: '#075985' },
+    manual_code_kept: { label: 'Giữ mã nhập tay', bg: '#EDE9FE', fg: '#5B21B6' },
+    sync_error: { label: 'Lỗi kiểm tra', bg: '#FEE2E2', fg: '#991B1B' }
+  });
+
+  function itemHasEmailThread(it) {
+    const st = String(it?.itemStatus || 'draft_unsent').toLowerCase();
+    if (st === 'draft_unsent' || st === 'send_error' || st === 'cancelled') return false;
+    return Boolean(
+      String(it?.emailThreadDocId || '').trim()
+      || String(it?.gmailThreadId || '').trim()
+      || String(it?.lastSentAt || '').trim()
+    );
+  }
+
+  function canCheckSupplierReplies() {
+    if (!order || isPersonaReadOnlyActor()) return false;
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    const isOwnerSales = String(order.salesEmail || '').trim().toLowerCase() !== ''
+      && String(order.salesEmail || '').trim().toLowerCase() === String(a.email || '').trim().toLowerCase();
+    return Boolean(isOwnerSales || a.isSuperAdmin || a.isManager || a.isOperator);
+  }
+
+  function shouldShowReplyCheckButton() {
+    return canCheckSupplierReplies() && items.some(itemHasEmailThread);
+  }
+
+  function isOrderPilotEnv() {
+    return String(order?.dataEnv || ctx?.bootstrap?.config?.activeDataEnv || '').trim().toLowerCase() === 'pilot';
+  }
+
+  function isPilotSimulatedWaitingItem(it) {
+    if (!itemHasEmailThread(it) || String(it?.supplierCodeRef || '').trim()) return false;
+    return String(it?.lastDeliveryMode || it?.deliveryMode || '').toUpperCase() === 'PILOT_SIMULATED';
+  }
+
+  function resolveItemCodeUi(it) {
+    const result = replyCheckResultByItem.get(it.itemId) || {};
+    const ref = String(it.supplierCodeRef || '').trim();
+    const src = String(it.supplierCodeSource || it.codeSource || (ref ? '' : result.codeSource) || '').toLowerCase();
+    const sug = it.emailCodeSuggestion !== undefined && it.emailCodeSuggestion !== null ? it.emailCodeSuggestion : result.emailCodeSuggestion;
+    const sugStatus = String(sug?.status || it.supplierCodeSuggestionStatus || '').toLowerCase();
+    let sugCode = '';
+    if (typeof sug === 'string') sugCode = sug;
+    else if (sug && typeof sug === 'object') sugCode = sug.bestCode || (Array.isArray(sug.candidates) ? sug.candidates[0] : '') || '';
+    if (!sugCode) sugCode = it.suggestedSupplierCode || '';
+    sugCode = String(sugCode || '').trim().toUpperCase();
+    const dismissed = sugStatus === 'dismissed' || sugStatus === 'accepted' || dismissedAiIds.has(it.itemId);
+    if (ref && src === 'email_suggested' && !dismissedAiIds.has(it.itemId)) {
+      return { value: ref, suggested: true, suggestedValue: ref, conflictCode: '' };
+    }
+    if (!ref && sugCode && !dismissed) {
+      return { value: sugCode, suggested: true, suggestedValue: sugCode, conflictCode: '' };
+    }
+    return {
+      value: ref,
+      suggested: false,
+      suggestedValue: '',
+      conflictCode: ref && sugCode && sugCode !== ref && !dismissed ? sugCode : ''
+    };
+  }
+
+  function resolveReplyStatusMeta(it) {
+    const result = replyCheckResultByItem.get(it.itemId) || {};
+    const key = String(result.replyCheckStatus || it.replyCheckStatus || '').trim();
+    const meta = REPLY_STATUS_META[key];
+    if (!meta) return null;
+    return {
+      key,
+      ...meta,
+      message: String(result.message || result.replyCheckMessage || '').trim(),
+      gmailWebUrl: String(result.gmailWebUrl || it.gmailWebUrl || '').trim()
+    };
+  }
+
+  function resolveItemCommitInfo(it) {
+    const result = replyCheckResultByItem.get(it.itemId) || {};
+    const mark = (it.commitDeduction && typeof it.commitDeduction === 'object')
+      ? it.commitDeduction
+      : ((result.commitDeduction && typeof result.commitDeduction === 'object') ? result.commitDeduction : {});
+    const status = String(mark.commitStatus || it.commitStatus || result.commitStatus || '').trim();
+    const funds = (Array.isArray(mark.matchingFunds) ? mark.matchingFunds : [])
+      .map((f) => ({
+        fundId: String(f?.fundId || '').trim(),
+        label: String(f?.label || '').trim(),
+        validFrom: String(f?.validFrom || '').trim(),
+        validTo: String(f?.validTo || '').trim()
+      }))
+      .filter((f) => f.fundId);
+    return {
+      status,
+      matchingFunds: funds,
+      fundLabel: String(mark.fundLabel || '').trim(),
+      qtyRoomNights: Math.max(0, Number(mark.qtyRoomNights) || 0)
+    };
+  }
+
+  async function runReplyCheck({ simulate = false } = {}) {
+    if (replyCheckBusy || !order) return;
+    if (typeof ctx.client?.checkSupplierReplies !== 'function') {
+      ctx.onToast('OpsClient chưa hỗ trợ kiểm tra phản hồi NCC.', 'warn');
+      return;
+    }
+    replyCheckBusy = true;
+    renderAll();
+    const threadItems = items.filter(itemHasEmailThread);
+    const absorb = (res) => {
+      const arr = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.results) ? res.results : (Array.isArray(res?.updates) ? res.updates : []));
+      const seen = [];
+      for (const r of arr) {
+        const id = String(r?.itemId || '').trim();
+        if (!id) continue;
+        replyCheckResultByItem.set(id, r);
+        seen.push(r);
+      }
+      if (!seen.length && res?.itemId) {
+        replyCheckResultByItem.set(String(res.itemId), res);
+        seen.push(res);
+      }
+      return seen;
+    };
+    try {
+      const collected = [];
+      if (simulate) {
+        const targets = items.filter(isPilotSimulatedWaitingItem);
+        for (const it of targets) {
+          const res = await ctx.client.checkSupplierReplies({ orderCode: order.orderCode, itemId: it.itemId, simulatePilotReply: true });
+          collected.push(...absorb(res));
+        }
+      } else {
+        const res = await ctx.client.checkSupplierReplies({ orderCode: order.orderCode });
+        collected.push(...absorb(res));
+      }
+      const count = (k) => collected.filter((r) => r.replyCheckStatus === k).length;
+      let msg = 'Đã kiểm tra phản hồi NCC.';
+      if (count('confirmed_with_code') > 0) msg = `Đã xác nhận kèm CODE cho ${count('confirmed_with_code')} dịch vụ.`;
+      else if (count('code_needs_review') > 0) msg = 'Có phản hồi cần kiểm tra CODE — xem từng dịch vụ.';
+      else if (count('sync_error') > 0) msg = 'Có dịch vụ kiểm tra bị lỗi — xem chi tiết từng dịch vụ.';
+      else if (collected.length > 0 && count('waiting_reply') === collected.length) msg = 'NCC chưa phản hồi.';
+      ctx.onToast(msg, count('sync_error') > 0 ? 'warn' : 'success');
+    } catch (err) {
+      for (const it of threadItems) {
+        replyCheckResultByItem.set(it.itemId, {
+          itemId: it.itemId,
+          replyCheckStatus: 'sync_error',
+          message: err?.message || 'Chưa kết nối đồng bộ hộp thư.'
+        });
+      }
+      ctx.onToast(err?.message || 'Chưa kết nối đồng bộ hộp thư.', 'warn');
+    } finally {
+      replyCheckBusy = false;
+    }
+    if (destroyed) return;
+    await fetchDetail();
+  }
+
+
   function supplierCacheKey(supObj) {
     return String(
       supObj?.catalogHotelId || supObj?.supplierCode || supObj?.facilityId || supObj?.hotelId || foldVi(supObj?.name || supObj?.supplierName || '')
@@ -2947,24 +3113,27 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const svcHeadRight = doc.createElement('div');
     svcHeadRight.className = 'ops-od-svc-head-right';
 
-    const syncRepliesBtn = doc.createElement('button');
-    syncRepliesBtn.type = 'button';
-    syncRepliesBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
-    syncRepliesBtn.textContent = 'Đồng bộ phản hồi email';
-    syncRepliesBtn.addEventListener('click', async () => {
-      syncRepliesBtn.disabled = true;
-      syncRepliesBtn.textContent = 'Đang kiểm tra...';
-      try {
-        await ctx.client.syncSupplierReplies({ orderCode: order.orderCode });
-        ctx.onToast('Đã đồng bộ phản hồi email từ nhà cung cấp.', 'success');
-        await fetchDetail();
-      } catch (err) {
-        ctx.onToast(err?.message || 'Chưa kết nối đồng bộ hộp thư.', 'warn');
-        syncRepliesBtn.disabled = false;
-        syncRepliesBtn.textContent = 'Đồng bộ phản hồi email';
+    if (shouldShowReplyCheckButton()) {
+      const syncRepliesBtn = doc.createElement('button');
+      syncRepliesBtn.type = 'button';
+      syncRepliesBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+      syncRepliesBtn.setAttribute('data-action', 'check-supplier-replies');
+      syncRepliesBtn.disabled = replyCheckBusy;
+      syncRepliesBtn.textContent = replyCheckBusy ? 'Đang kiểm tra phản hồi NCC...' : 'Kiểm tra phản hồi NCC';
+      syncRepliesBtn.addEventListener('click', () => runReplyCheck({ simulate: false }));
+      svcHeadRight.appendChild(syncRepliesBtn);
+
+      if (isOrderPilotEnv() && items.some(isPilotSimulatedWaitingItem)) {
+        const simReplyBtn = doc.createElement('button');
+        simReplyBtn.type = 'button';
+        simReplyBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        simReplyBtn.setAttribute('data-action', 'simulate-pilot-supplier-reply');
+        simReplyBtn.disabled = replyCheckBusy;
+        simReplyBtn.textContent = 'Mô phỏng NCC trả CODE (Pilot)';
+        simReplyBtn.addEventListener('click', () => runReplyCheck({ simulate: true }));
+        svcHeadRight.appendChild(simReplyBtn);
       }
-    });
-    svcHeadRight.appendChild(syncRepliesBtn);
+    }
 
     if (!isReadOnly) {
       const addSvcBtn = doc.createElement('button');
@@ -3339,32 +3508,84 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const bannersWrap = doc.createElement('div');
     bannersWrap.className = 'ops-od-svc-banners';
 
-    if (openCodeEditorIds.has(item.itemId) && !isLocked) {
+    // Muc #2: ĐÚNG MỘT ô CODE cho mỗi dịch vụ (nhãn "Gợi ý" phía trên ô khi mã tự điền từ email)
+    const codeUi = resolveItemCodeUi(item);
+    const showCodeRow = !isLocked && st !== 'cancelled' && (openCodeEditorIds.has(item.itemId) || codeUi.suggested);
+    if (showCodeRow) {
+      const codeWrap = doc.createElement('div');
+      codeWrap.className = 'ops-code-editor-wrap';
+      codeWrap.setAttribute('data-ops-code-editor', item.itemId);
+      codeWrap.style.display = 'flex';
+      codeWrap.style.flexDirection = 'column';
+      codeWrap.style.gap = '4px';
+
+      let suggestTag = null;
+      if (codeUi.suggested) {
+        suggestTag = doc.createElement('span');
+        suggestTag.className = 'ops-code-suggest-tag';
+        suggestTag.setAttribute('data-ops-code-suggest-tag', item.itemId);
+        suggestTag.textContent = 'Gợi ý';
+        suggestTag.style.alignSelf = 'flex-start';
+        suggestTag.style.fontSize = '11px';
+        suggestTag.style.fontWeight = '700';
+        suggestTag.style.padding = '1px 8px';
+        suggestTag.style.borderRadius = '999px';
+        suggestTag.style.background = '#E0F2FE';
+        suggestTag.style.color = '#075985';
+        codeWrap.appendChild(suggestTag);
+      }
+
       const codeRow = doc.createElement('div');
       codeRow.className = 'ops-code-editor-row';
       const codeInp = doc.createElement('input');
       codeInp.type = 'text';
       codeInp.className = 'ops-input';
+      codeInp.setAttribute('data-field', 'supplierCodeRef');
+      codeInp.setAttribute('data-item-id', item.itemId);
       codeInp.placeholder = 'Nhập CODE xác nhận từ NCC (VD: HB510)';
-      codeInp.value = item.supplierCodeRef || '';
+      codeInp.value = codeUi.value;
+      let codeTouched = false;
+      codeInp.addEventListener('input', () => {
+        codeTouched = true;
+        if (suggestTag) suggestTag.hidden = true;
+      });
       const saveCodeBtn = doc.createElement('button');
       saveCodeBtn.type = 'button';
       saveCodeBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
       saveCodeBtn.textContent = 'Lưu CODE';
-      const cancelCodeBtn = doc.createElement('button');
-      cancelCodeBtn.type = 'button';
-      cancelCodeBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
-      cancelCodeBtn.textContent = 'Đóng';
+      codeRow.append(codeInp, saveCodeBtn);
 
-      cancelCodeBtn.addEventListener('click', () => {
-        openCodeEditorIds.delete(item.itemId);
-        renderAll();
-      });
+      if (!codeUi.suggested) {
+        const cancelCodeBtn = doc.createElement('button');
+        cancelCodeBtn.type = 'button';
+        cancelCodeBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+        cancelCodeBtn.textContent = 'Đóng';
+        cancelCodeBtn.addEventListener('click', () => {
+          openCodeEditorIds.delete(item.itemId);
+          renderAll();
+        });
+        codeRow.appendChild(cancelCodeBtn);
+      }
+
       saveCodeBtn.addEventListener('click', async () => {
         const val = codeInp.value.trim().toUpperCase();
         saveCodeBtn.disabled = true;
         try {
-          await ctx.client.setItemSupplierCode(order.orderCode, item.itemId, val, { source: 'manual' });
+          if (codeUi.suggested && val && val === codeUi.suggestedValue && !codeTouched) {
+            await ctx.client.setItemSupplierCode(order.orderCode, item.itemId, val, {
+              mode: 'accept_suggestion',
+              source: 'ai_accepted',
+              emailMessageId: item.emailCodeSuggestion?.sourceMessageId || ''
+            });
+            dismissedAiIds.add(item.itemId);
+          } else if (codeUi.suggested && !val && !String(item.supplierCodeRef || '').trim()) {
+            await ctx.client.setItemSupplierCode(order.orderCode, item.itemId, '', { mode: 'dismiss_suggestion' });
+            dismissedAiIds.add(item.itemId);
+          } else {
+            await ctx.client.setItemSupplierCode(order.orderCode, item.itemId, val, { source: 'manual' });
+            dismissedAiIds.add(item.itemId);
+          }
+          replyCheckResultByItem.delete(item.itemId);
           openCodeEditorIds.delete(item.itemId);
           ctx.onToast(val ? `Đã cập nhật CODE ${val}.` : 'Đã xóa CODE.', 'success');
           await fetchDetail();
@@ -3373,77 +3594,127 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           saveCodeBtn.disabled = false;
         }
       });
-      codeRow.append(codeInp, saveCodeBtn, cancelCodeBtn);
-      bannersWrap.appendChild(codeRow);
+      codeWrap.appendChild(codeRow);
+
+      if (codeUi.conflictCode) {
+        const conflictHint = doc.createElement('div');
+        conflictHint.className = 'ops-help';
+        conflictHint.setAttribute('data-ops-code-conflict', item.itemId);
+        conflictHint.textContent = `Email NCC nêu CODE khác: ${codeUi.conflictCode}. Hệ thống không tự ghi đè CODE bạn đã nhập tay.`;
+        codeWrap.appendChild(conflictHint);
+      }
+      bannersWrap.appendChild(codeWrap);
     }
 
-    // AI CODE Suggestion Banner (1-tap Accept / Dismiss, never auto-overwrites manual CODE)
-    const aiSug = item.emailCodeSuggestion;
-    const sugStatus = String(aiSug?.status || item.supplierCodeSuggestionStatus || '').toLowerCase();
-    const aiCandidates = Array.isArray(aiSug?.candidates)
-      ? aiSug.candidates
-      : (aiSug?.bestCode ? [aiSug.bestCode] : (item.suggestedSupplierCode ? [item.suggestedSupplierCode] : []));
-    if (aiCandidates.length > 0 && sugStatus !== 'dismissed' && sugStatus !== 'accepted' && !dismissedAiIds.has(item.itemId) && !isLocked) {
-      const isConflict = aiSug?.conflictWithManual === true || (item.supplierCodeRef && !aiCandidates.includes(item.supplierCodeRef));
-      const aiBanner = doc.createElement('div');
-      aiBanner.className = `ops-ai-code-banner${isConflict ? ' is-conflict' : ''}`;
-      const aiText = doc.createElement('div');
-      const strong = doc.createElement('strong');
-      strong.textContent = isConflict
-        ? 'Gợi ý CODE từ email khác với CODE hiện tại (chưa tự ghi đè): '
-        : 'Gợi ý CODE từ email xác nhận NCC: ';
-      aiText.append(strong, doc.createTextNode(aiCandidates.join(', ')));
-      if (aiSug?.sourceSubject) {
-        const srcEl = doc.createElement('div');
-        srcEl.style.fontSize = '11.5px';
-        srcEl.style.marginTop = '2px';
-        srcEl.textContent = `Nguồn thư: ${aiSug.sourceSubject}`;
-        aiText.appendChild(srcEl);
+    // Muc #2: trạng thái kiểm tra phản hồi NCC trên từng thẻ dịch vụ + link thư gốc
+    if (st !== 'cancelled' && itemHasEmailThread(item)) {
+      const rs = resolveReplyStatusMeta(item);
+      if (rs) {
+        const rsRow = doc.createElement('div');
+        rsRow.className = 'ops-reply-check-row';
+        rsRow.setAttribute('data-ops-reply-status', rs.key);
+        rsRow.setAttribute('data-item-id', item.itemId);
+        rsRow.style.display = 'flex';
+        rsRow.style.flexWrap = 'wrap';
+        rsRow.style.alignItems = 'center';
+        rsRow.style.gap = '8px';
+        const rsBadge = doc.createElement('span');
+        rsBadge.className = 'ops-line-tag';
+        rsBadge.textContent = rs.label;
+        rsBadge.style.background = rs.bg;
+        rsBadge.style.color = rs.fg;
+        rsRow.appendChild(rsBadge);
+        if (rs.message) {
+          const rsMsg = doc.createElement('span');
+          rsMsg.className = 'ops-help';
+          rsMsg.textContent = rs.message;
+          rsRow.appendChild(rsMsg);
+        }
+        if (/^https:\/\/mail\.google\.com\//.test(rs.gmailWebUrl)) {
+          const mailLink = doc.createElement('a');
+          mailLink.className = 'ops-btn ops-btn-outline ops-btn-sm';
+          mailLink.setAttribute('href', rs.gmailWebUrl);
+          mailLink.setAttribute('target', '_blank');
+          mailLink.setAttribute('rel', 'noopener noreferrer');
+          mailLink.setAttribute('data-action', 'open-gmail-thread');
+          mailLink.textContent = 'Mở thư gốc';
+          rsRow.appendChild(mailLink);
+        }
+        bannersWrap.appendChild(rsRow);
       }
+    }
 
-      const aiActions = doc.createElement('div');
-      aiActions.className = 'ops-ai-code-actions';
-      for (const cand of aiCandidates.slice(0, 3)) {
-        const acceptBtn = doc.createElement('button');
-        acceptBtn.type = 'button';
-        acceptBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
-        acceptBtn.textContent = aiCandidates.length > 1 ? `Chọn ${cand}` : `Chấp nhận ${cand}`;
-        acceptBtn.addEventListener('click', async () => {
-          acceptBtn.disabled = true;
-          try {
-            await ctx.client.setItemSupplierCode(order.orderCode, item.itemId, cand, {
-              mode: 'accept_suggestion',
-              source: 'ai_accepted',
-              emailMessageId: aiSug?.sourceMessageId || ''
-            });
-            dismissedAiIds.add(item.itemId);
-            ctx.onToast(`Đã chấp nhận CODE ${cand}.`, 'success');
-            await fetchDetail();
-          } catch (err) {
-            ctx.onToast(err?.message || 'Không thể lưu CODE gợi ý.', 'error');
-            acceptBtn.disabled = false;
-          }
-        });
-        aiActions.appendChild(acceptBtn);
+    // Muc #13: trừ quỹ Commit (chỉ hiện khi có >= 2 quỹ phù hợp và cần Sales chọn quỹ)
+    const commitInfo = resolveItemCommitInfo(item);
+    if (commitInfo.status === 'deducted' || commitInfo.status === 'already_deducted') {
+      const dedNote = doc.createElement('div');
+      dedNote.className = 'ops-help';
+      dedNote.setAttribute('data-ops-commit-deducted', item.itemId);
+      dedNote.textContent = commitInfo.qtyRoomNights > 0
+        ? `Đã trừ quỹ Commit${commitInfo.fundLabel ? ` (${commitInfo.fundLabel})` : ''}: ${commitInfo.qtyRoomNights} đêm.`
+        : 'Đã trừ quỹ Commit.';
+      bannersWrap.appendChild(dedNote);
+    } else if (commitInfo.status === 'needs_fund_selection' && !isLocked && st !== 'cancelled' && !isPersonaReadOnlyActor()) {
+      const fundBox = doc.createElement('div');
+      fundBox.className = 'ops-inline-panel';
+      fundBox.setAttribute('data-ops-commit-fund-picker', item.itemId);
+      fundBox.style.padding = '8px 10px';
+      fundBox.style.gap = '6px';
+      const fundTitle = doc.createElement('strong');
+      fundTitle.style.fontSize = '12.5px';
+      fundTitle.textContent = 'Có nhiều quỹ Commit phù hợp — chọn quỹ để trừ';
+      const fundRow = doc.createElement('div');
+      fundRow.style.display = 'flex';
+      fundRow.style.flexWrap = 'wrap';
+      fundRow.style.gap = '8px';
+      const fundSel = doc.createElement('select');
+      fundSel.className = 'ops-select';
+      fundSel.setAttribute('data-field', 'commitFundId');
+      fundSel.style.flex = '1 1 220px';
+      const optEmpty = doc.createElement('option');
+      optEmpty.value = '';
+      optEmpty.textContent = 'Chọn quỹ Commit';
+      fundSel.appendChild(optEmpty);
+      for (const f of commitInfo.matchingFunds) {
+        const opt = doc.createElement('option');
+        opt.value = f.fundId;
+        const period = (f.validFrom || f.validTo) ? ` · ${String(f.validFrom || '').slice(0, 10)} - ${String(f.validTo || '').slice(0, 10)}` : '';
+        opt.textContent = `${f.label || f.fundId}${period}`;
+        fundSel.appendChild(opt);
       }
-      const dismissBtn = doc.createElement('button');
-      dismissBtn.type = 'button';
-      dismissBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
-      dismissBtn.textContent = 'Bỏ qua';
-      dismissBtn.addEventListener('click', async () => {
-        dismissBtn.disabled = true;
-        dismissedAiIds.add(item.itemId);
-        try {
-          await ctx.client.setItemSupplierCode(order.orderCode, item.itemId, '', {
-            mode: 'dismiss_suggestion'
-          });
-        } catch {}
-        renderAll();
+      fundSel.value = fundChoiceByItem.get(item.itemId) || '';
+      const deductBtn = doc.createElement('button');
+      deductBtn.type = 'button';
+      deductBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      deductBtn.setAttribute('data-action', 'deduct-supplier-commit');
+      deductBtn.setAttribute('data-item-id', item.itemId);
+      const deductBusy = busyDeductItemIds.has(item.itemId);
+      deductBtn.disabled = deductBusy || !fundSel.value;
+      deductBtn.textContent = deductBusy ? 'Đang trừ quỹ...' : 'Trừ quỹ Commit';
+      fundSel.addEventListener('change', () => {
+        fundChoiceByItem.set(item.itemId, fundSel.value);
+        deductBtn.disabled = busyDeductItemIds.has(item.itemId) || !fundSel.value;
       });
-      aiActions.appendChild(dismissBtn);
-
-      aiBanner.append(aiText, aiActions);
-      bannersWrap.appendChild(aiBanner);
+      deductBtn.addEventListener('click', async () => {
+        const fundId = fundSel.value;
+        if (!fundId || busyDeductItemIds.has(item.itemId)) return;
+        busyDeductItemIds.add(item.itemId);
+        renderAll();
+        try {
+          await ctx.client.deductSupplierCommit({ orderCode: order.orderCode, itemId: item.itemId, fundId });
+          fundChoiceByItem.delete(item.itemId);
+          ctx.onToast('Đã trừ quỹ Commit cho dịch vụ này.', 'success');
+          busyDeductItemIds.delete(item.itemId);
+          await fetchDetail();
+        } catch (err) {
+          busyDeductItemIds.delete(item.itemId);
+          ctx.onToast(err?.message || 'Không thể trừ quỹ Commit.', 'error');
+          if (!destroyed) renderAll();
+        }
+      });
+      fundRow.append(fundSel, deductBtn);
+      fundBox.append(fundTitle, fundRow);
+      bannersWrap.appendChild(fundBox);
     }
 
     // Issue #8: Pre-composed CODE return block + Copy + per-item "Đã trả CODE"

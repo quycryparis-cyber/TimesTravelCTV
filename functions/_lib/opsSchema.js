@@ -9,6 +9,7 @@ export const OPS_CONSTANTS = Object.freeze({
   MAX_RECONCILE_ORDERS_PER_CALL: 10,
   MAX_INLINE_CTV_LOYALTY_GROUPS: 4,
   MAX_EMAIL_SYNC_THREADS: 8,
+  MAX_GAS_POLL_THREADS: 4,
   MAX_UNC_BYTES: 4 * 1024 * 1024,
   UNC_REMINDER_HOURS: Object.freeze([24, 2]),
   GRACE_PERIOD_SEC: 24 * 3600
@@ -951,13 +952,32 @@ export function buildBookingEmailPayload({ order = {}, item = {}, urgent = false
 
 /**
  * 3-tier supplier confirmation CODE extractor (never overwrites manual supplierCodeRef).
+ * v6.8.13 (#2): Strips quoted reply blocks & email signatures before regex matching
+ * so internal TIMESBK / quoted text never leaks into CODE suggestions.
  */
 export function extractSupplierCodeSuggestion(emailText = '', { orderCode = '', existingManualCode = '' } = {}) {
-  const text = String(emailText || '');
-  if (!text.trim()) return { candidates: [], bestCode: '', confidence: 'none', conflictWithManual: false, multipleFound: false };
+  const rawText = String(emailText || '');
+  if (!rawText.trim()) {
+    return {
+      candidates: [],
+      bestCode: '',
+      confidence: 'none',
+      confirmationClarity: 'none',
+      conflictWithManual: false,
+      multipleFound: false
+    };
+  }
+
+  // Tier 0: strip quoted replies & standard signature blocks
+  const textWithoutQuotes = rawText
+    .replace(/\r\n/g, '\n')
+    .split(/\n(?:--\s*$|On .+wrote:\s*$|Vào .+đã viết:\s*$|From:\s+.+$\nSent:\s+.+$)/im)[0]
+    .split('\n')
+    .filter((line) => !/^\s*>/.test(line))
+    .join('\n');
 
   // Tier 1: strip internal codes, Vietnamese phones, money amounts, dates
-  const cleaned = text
+  const cleaned = textWithoutQuotes
     .replace(/\bTIMES(?:BK|DVL|STD)\d{3,10}\b/gi, ' ')
     .replace(/\bNCC-\d{3,8}\b/gi, ' ')
     .replace(/\b(?:KS|XE|VE|MB|LT|KHAC)\d{4,8}\b/gi, ' ')
@@ -989,14 +1009,19 @@ export function extractSupplierCodeSuggestion(emailText = '', { orderCode = '', 
     }
   }
 
+  const hasAmbiguousCue = /\b(?:chưa\s*xác\s*nhận|hết\s*phòng|không\s*còn\s*phòng|từ\s*chối|fully\s*booked|waitlist|pending|kiểm\s*tra\s*lại)\b/i.test(textWithoutQuotes);
   const manual = String(existingManualCode || '').trim().toUpperCase();
-  const bestCode = found.length === 1 ? found[0] : '';
+  const bestCode = found.length === 1 && !hasAmbiguousCue ? found[0] : (found.length === 1 ? found[0] : '');
   const conflictWithManual = Boolean(manual && found.length > 0 && !found.includes(manual));
+  const confirmationClarity = found.length === 1 && !hasAmbiguousCue
+    ? 'clear'
+    : (found.length > 0 || hasAmbiguousCue ? 'ambiguous' : 'none');
 
   return {
     candidates: found,
     bestCode,
-    confidence: found.length === 1 ? 'high' : (found.length > 1 ? 'ambiguous' : 'none'),
+    confidence: found.length === 1 && !hasAmbiguousCue ? 'high' : (found.length > 0 ? 'ambiguous' : 'none'),
+    confirmationClarity,
     multipleFound: found.length > 1,
     conflictWithManual
   };
@@ -1326,4 +1351,33 @@ export function computeUncReminders(order = {}, items = [], nowMs = Date.now()) 
     }
   }
   return alerts;
+}
+
+/**
+ * v6.8.13 (#2 & #13): Permanent Commit deduction idempotency key (NEVER hashes confirmationSource).
+ * Anchor = itemId (for attached order item) OR threadDocId (for pending-attach booking).
+ */
+export function buildCommitDeductIdempotencyKey(dataEnv, anchorId, fundId) {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const anchor = cleanOpsDocId(String(anchorId || '').trim(), 64);
+  const fund = cleanOpsDocId(String(fundId || 'DEFAULT').trim().toUpperCase(), 48);
+  return cleanOpsDocId(`commit_deduct__${envTag}__${anchor}__${fund}`, 128);
+}
+
+/**
+ * v6.8.13 (#2): O(1) lookup index doc ID for active booking thread watching (GAS M1-Bounded).
+ */
+export function buildGasWatchIndexDocId(dataEnv, threadDocId) {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const tid = cleanOpsDocId(String(threadDocId || '').trim(), 96);
+  return cleanOpsDocId(`watch__${envTag}__${tid}`, 128);
+}
+
+/**
+ * v6.8.13 (#5): O(1) lookup index doc ID for pending check-out loyalty items.
+ */
+export function buildPendingLoyaltyIndexDocId(dataEnv, canonicalKey) {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const key = cleanOpsDocId(String(canonicalKey || '').trim(), 96);
+  return cleanOpsDocId(`loyalty_pending__${envTag}__${key}`, 128);
 }

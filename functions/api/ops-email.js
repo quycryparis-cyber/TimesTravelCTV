@@ -13,10 +13,14 @@
  *   - Pilot Firewall: preview_only never calls Gmail; pilot_allowlist checks recipient; live blocked on pilot dataEnv
  *   - Server ALWAYS forces founder@timestravel.vn in CC (including #HUY Reply All)
  *   - sync_supplier_replies processes <= OPS_CONSTANTS.MAX_EMAIL_SYNC_THREADS (8) per call
- *     and ONLY patches emailCodeSuggestion via updateMask (NEVER touches manual supplierCodeRef)
+ *     and returns 5 replyCheckStatus values (confirmed_with_code | code_needs_review | waiting_reply |
+ *     manual_code_kept | sync_error); NEVER overwrites a manual supplierCodeRef and NEVER treats CODE as payment.
+ *   - v6.8.13: gas_poll_active_threads / gas_push_reply (HMAC OPS_GAS_WEBHOOK_SECRET, checked BEFORE resolveOpsActor),
+ *     send_pending_attach_email / list_pending_attach_threads (pending-attach threads never mint a TIMESBK code)
  */
 import {
   jsonResponse,
+  parseFirestoreDoc,
   signHmacToken,
   verifyHmacToken
 } from '../_lib/edgeAuth.js';
@@ -26,9 +30,11 @@ import {
   OPS_DEFAULT_CC,
   OPS_ITEM_STATUSES,
   buildBookingEmailPayload,
+  buildGasWatchIndexDocId,
   buildSenderHistoryDocId,
   cleanOpsDocId,
   deriveOrderStatusFromItems,
+  diffIsoNights,
   enforceMandatoryCc,
   extractSupplierCodeSuggestion,
   normalizeBedType,
@@ -40,6 +46,7 @@ import {
   assertNotReadOnlyPersona,
   enforceOrderNotLocked,
   enforcePilotFirewall,
+  fsBaseUrl,
   fsBatchGetDocs,
   fsDocName,
   fsGetDoc,
@@ -65,6 +72,12 @@ import {
   normalizeEmailList,
   refreshGmailAccessToken
 } from '../_lib/opsGmailAdapter.js';
+import {
+  applyCommitDeductionInTx,
+  buildCommitDeductionMark,
+  buildCommitDocIdCandidates,
+  computeItemRoomNights
+} from './ops-suppliers.js';
 
 const COMPANY_DOMAIN = '@timestravel.vn';
 const STRICT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -72,7 +85,8 @@ const MANDATORY_CC_SET = new Set(OPS_DEFAULT_CC.map((addr) => String(addr).trim(
 const EMAIL_READ_ONLY_ACTIONS = new Set([
   'preview_booking_email',
   'get_last_sender_recipient',
-  'get_thread'
+  'get_thread',
+  'list_pending_attach_threads'
 ]);
 
 function buildCorsHeaders(origin) {
@@ -81,7 +95,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona, X-TT-Gas-Timestamp, X-TT-Gas-Signature',
     Vary: 'Origin'
   };
 }
@@ -787,6 +801,18 @@ async function completePilotSimulatedBookingSend({
     });
   }, { fetcher });
 
+  await writeGasWatchIndexBestEffort(env, saToken, fetcher, {
+    dataEnv: 'pilot',
+    threadDocId,
+    orderCode: order.orderCode,
+    itemId: targetItem.itemId,
+    gmailThreadId: simThreadId,
+    senderCompanyEmail,
+    supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
+    simulated: true,
+    nowIso
+  });
+
   return jsonResponse({
     ok: true,
     sent: true,
@@ -1173,6 +1199,18 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     });
   }, { fetcher });
 
+  await writeGasWatchIndexBestEffort(env, saToken, fetcher, {
+    dataEnv,
+    threadDocId,
+    orderCode: order.orderCode,
+    itemId: targetItem.itemId,
+    gmailThreadId: gmailResult.threadId,
+    senderCompanyEmail: cred.companyEmail,
+    supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
+    simulated: false,
+    nowIso
+  });
+
   return jsonResponse({
     ok: true,
     sent: true,
@@ -1475,6 +1513,18 @@ async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fet
     });
   }, { fetcher });
 
+  await writeGasWatchIndexBestEffort(env, saToken, fetcher, {
+    dataEnv,
+    threadDocId,
+    orderCode: order.orderCode,
+    itemId: targetItem.itemId,
+    gmailThreadId: gmailResult.threadId,
+    senderCompanyEmail: cred.companyEmail,
+    supplierCode: cleanOpsDocId(targetItem.supplierCode || '', 40).toUpperCase(),
+    simulated: false,
+    nowIso
+  });
+
   return jsonResponse({
     ok: true,
     sent: true,
@@ -1495,6 +1545,763 @@ async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fet
   });
 }
 
+/* ==================== v6.8.13 (#2): SUPPLIER REPLY PIPELINE (5 statuses + auto CODE + atomic Commit deduction) ==================== */
+
+const GAS_WEBHOOK_ACTIONS = new Set(['gas_poll_active_threads', 'gas_push_reply']);
+const GAS_REPLAY_WINDOW_SEC = 300;
+const GAS_WATCH_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const GAS_MAX_CONFIRM_JOBS_PER_POLL = 2;
+const SYNC_MAX_CONFIRM_JOBS_PER_CALL = 3;
+const GAS_SYSTEM_ACTOR = Object.freeze({
+  email: 'gas-watcher@timestravel.vn',
+  name: 'Apps Script Watcher',
+  staffRole: 'system'
+});
+const REPLY_CHECK_STATUSES = Object.freeze({
+  CONFIRMED: 'confirmed_with_code',
+  NEEDS_REVIEW: 'code_needs_review',
+  WAITING: 'waiting_reply',
+  MANUAL_KEPT: 'manual_code_kept',
+  SYNC_ERROR: 'sync_error'
+});
+
+function bytesToHex(buf) {
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function hmacSha256Hex(secret, message) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return bytesToHex(await crypto.subtle.sign('HMAC', key, enc.encode(message)));
+}
+
+function timingSafeEqualStr(a, b) {
+  const x = String(a || '');
+  const y = String(b || '');
+  if (x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
+  return diff === 0;
+}
+
+/**
+ * Verify Apps Script webhook HMAC BEFORE any Firebase actor resolution.
+ * Signed message = `${timestamp}.${rawBody}` (header mode) or `${timestamp}.${JSON(body without gasSignature)}` (body mode).
+ */
+export async function verifyGasWebhookSignature({ env, request, rawBody, body, nowMs = Date.now() }) {
+  const secret = String(env?.OPS_GAS_WEBHOOK_SECRET || '').trim();
+  if (!secret) return { ok: false, status: 503, error: 'GAS_WEBHOOK_NOT_CONFIGURED' };
+
+  const headerSig = String(request?.headers?.get?.('X-TT-Gas-Signature') || '').trim();
+  const headerTs = String(request?.headers?.get?.('X-TT-Gas-Timestamp') || '').trim();
+  const bodySig = String(body?.gasSignature || '').trim();
+  const bodyTs = String(body?.gasTimestamp || '').trim();
+
+  let provided = '';
+  let tsRaw = '';
+  let message = '';
+  if (headerSig && headerTs) {
+    provided = headerSig;
+    tsRaw = headerTs;
+    message = `${headerTs}.${rawBody}`;
+  } else if (bodySig && bodyTs) {
+    const { gasSignature: _omit, ...unsigned } = body || {};
+    void _omit;
+    provided = bodySig;
+    tsRaw = bodyTs;
+    message = `${bodyTs}.${JSON.stringify(unsigned)}`;
+  } else {
+    return { ok: false, status: 401, error: 'GAS_SIGNATURE_MISSING' };
+  }
+
+  const tsNum = Number(tsRaw);
+  if (!Number.isFinite(tsNum) || tsNum <= 0) return { ok: false, status: 401, error: 'GAS_TIMESTAMP_INVALID' };
+  const tsSec = tsNum > 1e12 ? Math.floor(tsNum / 1000) : Math.floor(tsNum);
+  const nowSec = Math.floor(nowMs / 1000);
+  if (Math.abs(nowSec - tsSec) > GAS_REPLAY_WINDOW_SEC) {
+    return { ok: false, status: 401, error: 'GAS_TIMESTAMP_EXPIRED' };
+  }
+
+  const expected = await hmacSha256Hex(secret, message);
+  const normalized = provided.toLowerCase().replace(/^sha256=/, '');
+  if (!timingSafeEqualStr(expected, normalized)) {
+    return { ok: false, status: 401, error: 'GAS_SIGNATURE_INVALID' };
+  }
+  return { ok: true };
+}
+
+function buildGmailWebUrl(gmailThreadId) {
+  const id = String(gmailThreadId || '').trim();
+  if (!id || id.startsWith('pilot_thr_')) return '';
+  return `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`;
+}
+
+function resolveItemCodeSource(item) {
+  if (!item || !String(item.supplierCodeRef || '').trim()) return '';
+  const src = String(item.codeSource || item.supplierCodeSource || '').trim().toLowerCase();
+  return src === 'email_suggested' || src === 'email_auto' ? 'email_suggested' : 'manual';
+}
+
+function canActorAccessPendingThread(actor, thread) {
+  if (!actor || !thread) return false;
+  if (actor.isSuperAdmin || actor.isAccountant || actor.isManager || actor.canViewAllBranches) return true;
+  const owner = String(thread.salesEmail || thread.actualActorLoginEmail || '').trim().toLowerCase();
+  return Boolean(owner && owner === String(actor.email || '').trim().toLowerCase());
+}
+
+function isSimulatedThread(thread) {
+  return thread?.deliveryMode === 'PILOT_SIMULATED' || String(thread?.gmailThreadId || '').startsWith('pilot_thr_');
+}
+
+function isPendingAttachThread(thread) {
+  return thread?.pendingAttach === true && !thread?.attachedOrderCode;
+}
+
+function normalizeStoredInboundMessages(thread) {
+  const list = Array.isArray(thread?.messages) ? thread.messages : [];
+  return list
+    .filter((m) => m && m.direction === 'inbound')
+    .map((m) => ({
+      gmailMessageId: String(m.gmailMessageId || ''),
+      from: String(m.from || ''),
+      subject: String(m.subject || ''),
+      bodyText: String(m.bodyText || ''),
+      snippet: String(m.snippet || m.bodyText || '').slice(0, 300),
+      internalDateMs: Number(m.internalDateMs) || Date.parse(m.receivedAt || '') || 0
+    }));
+}
+
+function buildSimulatedPilotReply(thread, spec, nowIso) {
+  const src = spec && typeof spec === 'object' ? spec : {};
+  const forcedCode = sanitizeOpsText(src.supplierCode || src.code || '', 24).toUpperCase();
+  let text = String(src.replyText || '').trim();
+  if (!text) {
+    const code = forcedCode || `PLT${String(Math.floor(100000 + Math.random() * 900000))}`;
+    text = `Dear Times Travel,\nMã xác nhận: ${code}\nTrân trọng.`;
+  } else if (forcedCode && !text.toUpperCase().includes(forcedCode)) {
+    text = `${text}\nMã xác nhận: ${forcedCode}`;
+  }
+  const nowMs = Date.now();
+  return {
+    direction: 'inbound',
+    kind: 'supplier_reply',
+    deliveryMode: 'PILOT_SIMULATED',
+    simulated: true,
+    gmailMessageId: `pilot_in_${nowMs}_${Math.random().toString(36).slice(2, 8)}`,
+    gmailThreadId: thread.gmailThreadId || '',
+    from: 'ncc.pilot@pilot-supplier.invalid',
+    to: thread.senderCompanyEmail || '',
+    subject: sanitizeOpsText(`Re: ${thread.subject || 'Booking'}`, 300),
+    bodyText: text,
+    snippet: text.slice(0, 300),
+    receivedAt: nowIso,
+    internalDateMs: nowMs
+  };
+}
+
+function buildWatchDoc({ dataEnv, threadDocId, orderCode = '', itemId = '', gmailThreadId = '', senderCompanyEmail = '', supplierCode = '', pendingAttach = false, simulated = false, nowIso }) {
+  const env = dataEnv === 'live' ? 'live' : 'pilot';
+  return {
+    docId: buildGasWatchIndexDocId(env, threadDocId),
+    kind: 'booking_thread_watch',
+    dataEnv: env,
+    threadDocId,
+    orderCode,
+    itemId,
+    gmailThreadId,
+    senderCompanyEmail,
+    supplierCode,
+    pendingAttach: Boolean(pendingAttach),
+    simulated: Boolean(simulated),
+    watchStatus: 'waiting_reply',
+    lastPolledAt: '',
+    lastProcessedMessageId: '',
+    watchExpiresAt: new Date(Date.now() + GAS_WATCH_TTL_MS).toISOString(),
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+
+/**
+ * Best-effort watch index write (OUTSIDE any Gmail send transaction). NEVER throws.
+ */
+async function writeGasWatchIndexBestEffort(env, saToken, fetcher, watchInput) {
+  try {
+    const doc = buildWatchDoc({ ...watchInput, nowIso: watchInput.nowIso || new Date().toISOString() });
+    await fsPatchDoc(env, saToken, OPS_COLLECTIONS.LOOKUP_INDEX, doc.docId, doc, null, fetcher);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function buildLightWatchPatch(dataEnv, threadDocId, fields) {
+  const env = dataEnv === 'live' ? 'live' : 'pilot';
+  const data = {
+    docId: buildGasWatchIndexDocId(env, threadDocId),
+    kind: 'booking_thread_watch',
+    dataEnv: env,
+    threadDocId,
+    ...fields
+  };
+  return { collection: OPS_COLLECTIONS.LOOKUP_INDEX, docId: data.docId, data, mask: Object.keys(data) };
+}
+
+/**
+ * Auto-confirm ONE order item from a CLEAR supplier reply, inside ONE transaction:
+ * item -> confirmed + supplierCodeRef (only when no manual code), order status re-derive, atomic Commit deduction.
+ * Never overwrites a manual supplierCodeRef; never treats CODE as a payment confirmation.
+ */
+async function autoConfirmItemInTx({ env, saToken, actor, fetcher, thread, itemId, orderCode, dataEnv, suggestion, emailCodeSuggestion, latestInbound, nowIso, supplierCodeHint }) {
+  return runFirestoreTransaction(env, saToken, async (tx) => {
+    const itemName = fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, itemId);
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const commitNames = buildCommitDocIdCandidates(dataEnv, supplierCodeHint)
+      .map((id) => fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, id));
+    const first = await tx.batchGet([itemName, orderName, ...commitNames]);
+    const itemSnap = first.get(itemName);
+    const orderSnap = first.get(orderName);
+    if (!itemSnap?.exists || !itemSnap.data || !orderSnap?.exists || !orderSnap.data) {
+      return { replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR, error: 'ITEM_OR_ORDER_NOT_FOUND' };
+    }
+    const item = { itemId, ...itemSnap.data };
+    const order = { orderCode, ...orderSnap.data };
+
+    const existingSource = resolveItemCodeSource(item);
+    if (existingSource === 'manual') {
+      return { replyCheckStatus: REPLY_CHECK_STATUSES.MANUAL_KEPT, codeSource: 'manual', supplierCodeRef: item.supplierCodeRef };
+    }
+    if (existingSource === 'email_suggested') {
+      return {
+        replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+        codeSource: 'email_suggested',
+        supplierCodeRef: item.supplierCodeRef,
+        commitDeduction: item.commitDeduction || null
+      };
+    }
+    if (
+      order.isLocked === true
+      || order.isDeleted === true
+      || order.status === 'deleted'
+      || order.status === 'cancelled'
+      || item.isDeleted === true
+      || item.itemStatus === OPS_ITEM_STATUSES.CANCELLED
+    ) {
+      return { replyCheckStatus: REPLY_CHECK_STATUSES.NEEDS_REVIEW, reason: 'ORDER_OR_ITEM_NOT_OPEN' };
+    }
+
+    const code = sanitizeOpsText(suggestion.bestCode, 40).toUpperCase();
+    const orderItemIds = (Array.isArray(order.itemIds) ? order.itemIds : [])
+      .map((id) => cleanOpsDocId(id, 96)).filter(Boolean);
+    const otherNames = orderItemIds.filter((id) => id !== itemId).map((id) => fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, id));
+    const rest = otherNames.length ? await tx.batchGet(otherNames) : new Map();
+
+    const nextItem = {
+      ...item,
+      supplierCodeRef: code,
+      supplierCodeSource: 'email_suggested',
+      codeSource: 'email_suggested',
+      supplierCodeUpdatedBy: actor.email,
+      supplierCodeUpdatedAt: nowIso,
+      confirmedByEmailAt: nowIso,
+      replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+      emailCodeSuggestion,
+      lastSupplierReplyAt: latestInbound?.internalDateMs ? new Date(latestInbound.internalDateMs).toISOString() : nowIso,
+      itemStatus: item.itemStatus === OPS_ITEM_STATUSES.COMPLETED ? OPS_ITEM_STATUSES.COMPLETED : OPS_ITEM_STATUSES.CONFIRMED,
+      updatedAt: nowIso
+    };
+
+    let deduction = null;
+    if (String(item.serviceType || 'hotel').toLowerCase() === 'hotel') {
+      deduction = await applyCommitDeductionInTx(tx, env, {
+        dataEnv,
+        supplierCode: item.supplierCode,
+        anchorId: itemId,
+        qtyRoomNights: computeItemRoomNights(item),
+        checkIn: item.checkIn,
+        checkOut: item.checkOut,
+        confirmationCode: code,
+        actor,
+        source: 'email_auto',
+        preloaded: first
+      });
+      nextItem.commitDeduction = buildCommitDeductionMark(deduction);
+    }
+    tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, nextItem);
+
+    const nextItems = orderItemIds.map((id) => {
+      if (id === itemId) return nextItem;
+      const snap = rest.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, id));
+      return snap?.exists && snap.data ? { itemId: id, ...snap.data } : null;
+    }).filter(Boolean);
+    if (!nextItems.some((it) => it.itemId === itemId)) nextItems.push(nextItem);
+    const nextOrderStatus = deriveOrderStatusFromItems(order, nextItems);
+    await syncOrderAndIndexInTx(tx, env, {
+      ...order,
+      status: nextOrderStatus,
+      primarySupplierCodeRef: order.primarySupplierCodeRef || code
+    });
+
+    tx.set(OPS_COLLECTIONS.EMAIL_THREADS, thread.threadDocId, {
+      lastReplyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+      updatedAt: nowIso
+    }, { updateMask: ['lastReplyCheckStatus', 'updatedAt'] });
+    const watch = buildLightWatchPatch(dataEnv, thread.threadDocId, { watchStatus: 'confirmed', replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED, updatedAt: nowIso });
+    tx.set(watch.collection, watch.docId, watch.data, { updateMask: watch.mask });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'supplier_reply_auto_confirmed',
+      entityType: 'order_item',
+      entityId: itemId,
+      dataEnv,
+      detail: {
+        orderCode,
+        itemId,
+        threadDocId: thread.threadDocId,
+        code,
+        commitStatus: deduction?.commitStatus || 'not_applicable',
+        fundId: deduction?.fundId || '',
+        qtyRoomNights: deduction?.qtyRoomNights || 0,
+        codeIsPaymentConfirmation: false
+      }
+    });
+
+    return {
+      replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+      codeSource: 'email_suggested',
+      supplierCodeRef: code,
+      itemStatus: nextItem.itemStatus,
+      orderStatus: nextOrderStatus,
+      commitDeduction: nextItem.commitDeduction || null,
+      wrote: true
+    };
+  }, { fetcher });
+}
+
+/**
+ * Auto-confirm a PENDING-ATTACH thread (no order yet): stores confirmedCode on the thread and deducts the Commit fund
+ * anchored at the threadDocId (later attach_pending_thread carries the mark over WITHOUT a second deduction).
+ */
+async function autoConfirmPendingThreadInTx({ env, saToken, actor, fetcher, thread, dataEnv, suggestion, emailCodeSuggestion, nowIso }) {
+  return runFirestoreTransaction(env, saToken, async (tx) => {
+    const threadName = fsDocName(env, OPS_COLLECTIONS.EMAIL_THREADS, thread.threadDocId);
+    const commitNames = buildCommitDocIdCandidates(dataEnv, thread.supplierCode)
+      .map((id) => fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, id));
+    const first = await tx.batchGet([threadName, ...commitNames]);
+    const cur = first.get(threadName)?.exists ? first.get(threadName).data : null;
+    if (!cur) return { replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR, error: 'THREAD_NOT_FOUND' };
+    if (cur.attachedOrderCode || cur.pendingAttach !== true) {
+      return { replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED, codeSource: 'email_suggested', skipped: true };
+    }
+    if (String(cur.confirmedCode || '').trim()) {
+      return {
+        replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+        codeSource: 'email_suggested',
+        supplierCodeRef: cur.confirmedCode,
+        commitDeduction: cur.commitDeduction || null
+      };
+    }
+    const code = sanitizeOpsText(suggestion.bestCode, 40).toUpperCase();
+    const nights = Math.max(0, Math.floor(Number(cur.nights) || diffIsoNights(cur.checkIn, cur.checkOut) || 0));
+    const rooms = Math.max(1, Math.floor(Number(cur.roomsCount) || 1));
+    const deduction = await applyCommitDeductionInTx(tx, env, {
+      dataEnv,
+      supplierCode: cur.supplierCode,
+      anchorId: thread.threadDocId,
+      qtyRoomNights: rooms * nights,
+      checkIn: cur.checkIn,
+      checkOut: cur.checkOut,
+      confirmationCode: code,
+      actor,
+      source: 'email_auto',
+      preloaded: first
+    });
+    const mark = buildCommitDeductionMark(deduction);
+    tx.set(OPS_COLLECTIONS.EMAIL_THREADS, thread.threadDocId, {
+      confirmedCode: code,
+      codeSource: 'email_suggested',
+      emailCodeSuggestion,
+      lastReplyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+      commitDeduction: mark,
+      confirmedByEmailAt: nowIso,
+      updatedAt: nowIso
+    }, { updateMask: ['confirmedCode', 'codeSource', 'emailCodeSuggestion', 'lastReplyCheckStatus', 'commitDeduction', 'confirmedByEmailAt', 'updatedAt'] });
+    const watch = buildLightWatchPatch(dataEnv, thread.threadDocId, { watchStatus: 'confirmed', replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED, updatedAt: nowIso });
+    tx.set(watch.collection, watch.docId, watch.data, { updateMask: watch.mask });
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'supplier_reply_auto_confirmed_pending',
+      entityType: 'email_thread',
+      entityId: thread.threadDocId,
+      dataEnv,
+      detail: {
+        threadDocId: thread.threadDocId,
+        code,
+        commitStatus: deduction.commitStatus,
+        fundId: deduction.fundId || '',
+        qtyRoomNights: deduction.qtyRoomNights || 0,
+        codeIsPaymentConfirmation: false
+      }
+    });
+    return {
+      replyCheckStatus: REPLY_CHECK_STATUSES.CONFIRMED,
+      codeSource: 'email_suggested',
+      supplierCodeRef: code,
+      commitDeduction: mark,
+      wrote: true
+    };
+  }, { fetcher });
+}
+
+/**
+ * Shared pipeline for sync_supplier_replies (Sales button), gas_poll_active_threads (M1) and gas_push_reply (M2).
+ */
+async function processSupplierReplyThreads({
+  env,
+  saToken,
+  actor,
+  fetcher,
+  threads,
+  injectedByThread = new Map(),
+  simulateSpec = null,
+  maxConfirmJobs = SYNC_MAX_CONFIRM_JOBS_PER_CALL,
+  isGasPoll = false
+}) {
+  const nowIso = new Date().toISOString();
+  const results = [];
+  const lightWrites = [];
+  const confirmJobs = [];
+  let confirmedWrites = 0;
+
+  const itemThreads = threads.filter((t) => t.itemId && !isPendingAttachThread(t));
+  const itemSnapMap = itemThreads.length
+    ? await fsBatchGetDocs(env, saToken, itemThreads.map((t) => fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, t.itemId)), null, fetcher)
+    : new Map();
+
+  const needsGmail = threads.filter((t) => !isSimulatedThread(t) && !injectedByThread.has(t.threadDocId));
+  const uniqueMailboxes = [...new Set(needsGmail.map((t) => String(t.senderCompanyEmail || '').trim().toLowerCase()).filter(Boolean))];
+  const credSnapMap = uniqueMailboxes.length
+    ? await fsBatchGetDocs(env, saToken, uniqueMailboxes.map((m) => fsDocName(env, OPS_COLLECTIONS.MAIL_CREDENTIALS, m)), null, fetcher)
+    : new Map();
+  const tokenCache = new Map();
+
+  for (const thread of threads) {
+    const dataEnv = thread.dataEnv === 'live' ? 'live' : 'pilot';
+    const pending = isPendingAttachThread(thread);
+    const simulated = isSimulatedThread(thread);
+    const itemSnap = !pending && thread.itemId ? itemSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, thread.itemId)) : null;
+    const item = itemSnap?.exists ? { itemId: thread.itemId, ...itemSnap.data } : null;
+    const base = {
+      orderCode: thread.orderCode || '',
+      itemId: thread.itemId || '',
+      threadDocId: thread.threadDocId,
+      pendingAttach: pending,
+      simulated,
+      gmailThreadId: thread.gmailThreadId || '',
+      gmailWebUrl: buildGmailWebUrl(thread.gmailThreadId)
+    };
+    const mailboxEmail = String(thread.senderCompanyEmail || '').trim().toLowerCase();
+
+    // ---- 1. Collect inbound supplier messages ----
+    let inbound = [];
+    let parsedMessages = [];
+    let fetchError = '';
+    if (injectedByThread.has(thread.threadDocId)) {
+      inbound = injectedByThread.get(thread.threadDocId);
+    } else if (simulated) {
+      let stored = normalizeStoredInboundMessages(thread);
+      if (simulateSpec && dataEnv === 'pilot' && (stored.length === 0 || simulateSpec.force === true)) {
+        const simMsg = buildSimulatedPilotReply(thread, simulateSpec, nowIso);
+        const prev = Array.isArray(thread.messages) ? thread.messages : [];
+        thread.messages = [...prev, simMsg].slice(-40);
+        lightWrites.push({
+          collection: OPS_COLLECTIONS.EMAIL_THREADS,
+          docId: thread.threadDocId,
+          data: {
+            messages: thread.messages,
+            messageCount: thread.messages.length,
+            lastInboundAt: nowIso,
+            lastInboundSnippet: sanitizeOpsText(simMsg.snippet, 300),
+            updatedAt: nowIso
+          },
+          mask: ['messages', 'messageCount', 'lastInboundAt', 'lastInboundSnippet', 'updatedAt']
+        });
+        stored = normalizeStoredInboundMessages(thread);
+      }
+      inbound = stored;
+    } else {
+      const credSnap = credSnapMap.get(fsDocName(env, OPS_COLLECTIONS.MAIL_CREDENTIALS, mailboxEmail));
+      if (!credSnap?.exists || !credSnap.data?.encryptedTokens) {
+        fetchError = 'skipped_no_mailbox_cred';
+      } else {
+        let accessToken = tokenCache.get(mailboxEmail);
+        if (!accessToken) {
+          try {
+            const refreshed = await getRefreshedMailboxAccessToken(env, saToken, { companyEmail: mailboxEmail, ...credSnap.data }, fetcher);
+            accessToken = refreshed.accessToken;
+            tokenCache.set(mailboxEmail, accessToken);
+          } catch (err) {
+            fetchError = err?.code || err?.message || 'TOKEN_ERROR';
+          }
+        }
+        if (accessToken) {
+          try {
+            const threadJson = await gmailGetThread(accessToken, thread.gmailThreadId, { format: 'full' }, fetcher);
+            parsedMessages = extractMessagesFromGmailThread(threadJson);
+            inbound = parsedMessages.filter((m) => {
+              const fromLower = String(m.from || '').toLowerCase();
+              return fromLower && !fromLower.includes(mailboxEmail) && !fromLower.includes(COMPANY_DOMAIN);
+            });
+          } catch (err) {
+            fetchError = err?.code || err?.message || 'GMAIL_GET_THREAD_FAILED';
+          }
+        }
+      }
+    }
+
+    if (fetchError) {
+      if (isGasPoll) {
+        lightWrites.push(buildLightWatchPatch(dataEnv, thread.threadDocId, {
+          replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR,
+          lastPolledAt: nowIso,
+          lastError: sanitizeOpsText(fetchError, 120),
+          updatedAt: nowIso
+        }));
+      }
+      results.push({
+        ...base,
+        replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR,
+        status: fetchError === 'skipped_no_mailbox_cred' ? 'skipped_no_mailbox_cred' : 'sync_error',
+        error: fetchError,
+        codeSource: resolveItemCodeSource(item),
+        emailCodeSuggestion: item?.emailCodeSuggestion || thread.emailCodeSuggestion || null,
+        commitDeduction: item?.commitDeduction || thread.commitDeduction || null
+      });
+      continue;
+    }
+
+    // ---- 2. Analyse ----
+    const latestInbound = inbound[inbound.length - 1] || null;
+    const latestMsg = parsedMessages[parsedMessages.length - 1] || null;
+    const hasInbound = inbound.length > 0;
+    const itemSource = resolveItemCodeSource(item);
+    const pendingConfirmed = pending && String(thread.confirmedCode || '').trim();
+    const existingManualCode = itemSource === 'manual' ? String(item.supplierCodeRef || '') : '';
+    const combinedInboundText = inbound.map((m) => `${m.subject || ''}\n${m.bodyText || ''}`).join('\n\n');
+    const suggestion = hasInbound
+      ? extractSupplierCodeSuggestion(combinedInboundText, { orderCode: thread.orderCode || '', existingManualCode })
+      : { candidates: [], bestCode: '', confidence: 'none', confirmationClarity: 'none', multipleFound: false, conflictWithManual: false };
+    const emailCodeSuggestion = {
+      candidates: suggestion.candidates,
+      bestCode: suggestion.bestCode,
+      confidence: suggestion.confidence,
+      confirmationClarity: suggestion.confirmationClarity,
+      multipleFound: suggestion.multipleFound,
+      conflictWithManual: suggestion.conflictWithManual,
+      sourceMessageId: latestInbound?.gmailMessageId || '',
+      extractedAt: nowIso,
+      syncedBy: actor.email
+    };
+    const lastSupplierReplyAt = latestInbound?.internalDateMs ? new Date(latestInbound.internalDateMs).toISOString() : nowIso;
+
+    const metaPatches = [];
+    if (!pending && item && hasInbound) {
+      metaPatches.push({
+        collection: OPS_COLLECTIONS.ORDER_ITEMS,
+        docId: thread.itemId,
+        data: { emailCodeSuggestion, lastSupplierReplyAt, updatedAt: nowIso },
+        mask: ['emailCodeSuggestion', 'lastSupplierReplyAt', 'updatedAt']
+      });
+    }
+    if (latestMsg) {
+      const allRefs = parsedMessages.map((m) => m.rfcMessageId).filter(Boolean).join(' ');
+      metaPatches.push({
+        collection: OPS_COLLECTIONS.EMAIL_THREADS,
+        docId: thread.threadDocId,
+        data: {
+          lastGmailMessageId: latestMsg.gmailMessageId || thread.lastGmailMessageId || '',
+          lastRfcMessageId: latestMsg.rfcMessageId || thread.lastRfcMessageId || '',
+          references: allRefs || thread.references || '',
+          messageCount: parsedMessages.length,
+          lastInboundAt: latestInbound?.internalDateMs ? new Date(latestInbound.internalDateMs).toISOString() : (thread.lastInboundAt || ''),
+          lastInboundSnippet: sanitizeOpsText(latestInbound?.snippet || '', 300),
+          updatedAt: nowIso
+        },
+        mask: ['lastGmailMessageId', 'lastRfcMessageId', 'references', 'messageCount', 'lastInboundAt', 'lastInboundSnippet', 'updatedAt']
+      });
+    }
+
+    const result = {
+      ...base,
+      inboundCount: inbound.length,
+      emailCodeSuggestion,
+      codeSource: itemSource,
+      supplierCodeRef: item?.supplierCodeRef || '',
+      commitDeduction: item?.commitDeduction || thread.commitDeduction || null,
+      status: hasInbound ? 'synced' : 'no_inbound_reply',
+      codeIsPaymentConfirmation: false
+    };
+
+    const pushWatch = (watchStatus, replyCheckStatus) => {
+      if (!isGasPoll) return;
+      lightWrites.push(buildLightWatchPatch(dataEnv, thread.threadDocId, {
+        watchStatus,
+        replyCheckStatus,
+        lastPolledAt: nowIso,
+        lastProcessedMessageId: latestInbound?.gmailMessageId || thread.lastProcessedMessageId || '',
+        updatedAt: nowIso
+      }));
+    };
+    const pushItemStatus = (replyCheckStatus) => {
+      if (!pending && item && item.replyCheckStatus !== replyCheckStatus) {
+        lightWrites.push({
+          collection: OPS_COLLECTIONS.ORDER_ITEMS,
+          docId: thread.itemId,
+          data: { replyCheckStatus, updatedAt: nowIso },
+          mask: ['replyCheckStatus', 'updatedAt']
+        });
+      }
+    };
+
+    if (itemSource === 'manual') {
+      result.replyCheckStatus = REPLY_CHECK_STATUSES.MANUAL_KEPT;
+      lightWrites.push(...metaPatches);
+      pushItemStatus(result.replyCheckStatus);
+      pushWatch('manual_kept', result.replyCheckStatus);
+      results.push(result);
+      continue;
+    }
+
+    if (itemSource === 'email_suggested' || pendingConfirmed) {
+      result.replyCheckStatus = REPLY_CHECK_STATUSES.CONFIRMED;
+      result.codeSource = 'email_suggested';
+      if (pendingConfirmed) {
+        result.supplierCodeRef = thread.confirmedCode;
+        result.commitDeduction = thread.commitDeduction || null;
+      }
+      lightWrites.push(...metaPatches);
+      pushWatch('confirmed', result.replyCheckStatus);
+      results.push(result);
+      continue;
+    }
+
+    if (!hasInbound) {
+      result.replyCheckStatus = REPLY_CHECK_STATUSES.WAITING;
+      lightWrites.push(...metaPatches);
+      pushItemStatus(result.replyCheckStatus);
+      pushWatch('waiting_reply', result.replyCheckStatus);
+      results.push(result);
+      continue;
+    }
+
+    const isClear = suggestion.confirmationClarity === 'clear' && Boolean(suggestion.bestCode);
+    if (!isClear) {
+      result.replyCheckStatus = REPLY_CHECK_STATUSES.NEEDS_REVIEW;
+      lightWrites.push(...metaPatches);
+      if (pending) {
+        lightWrites.push({
+          collection: OPS_COLLECTIONS.EMAIL_THREADS,
+          docId: thread.threadDocId,
+          data: { emailCodeSuggestion, lastReplyCheckStatus: result.replyCheckStatus, updatedAt: nowIso },
+          mask: ['emailCodeSuggestion', 'lastReplyCheckStatus', 'updatedAt']
+        });
+      } else {
+        pushItemStatus(result.replyCheckStatus);
+      }
+      pushWatch('waiting_reply', result.replyCheckStatus);
+      results.push(result);
+      continue;
+    }
+
+    if (confirmJobs.length >= maxConfirmJobs) {
+      // Deferred to the next call (keeps oldest lastPolledAt so it is picked first next time)
+      result.replyCheckStatus = REPLY_CHECK_STATUSES.WAITING;
+      result.deferred = true;
+      results.push(result);
+      continue;
+    }
+
+    const resultIndex = results.length;
+    results.push(result);
+    confirmJobs.push({
+      resultIndex,
+      thread,
+      pending,
+      dataEnv,
+      suggestion,
+      emailCodeSuggestion,
+      latestInbound,
+      supplierCodeHint: item?.supplierCode || thread.supplierCode || '',
+      metaPatches
+    });
+  }
+
+  // ---- 3. Execute confirm jobs (1 transaction each; keeps order-index writes isolated) ----
+  for (const job of confirmJobs) {
+    const target = results[job.resultIndex];
+    let out;
+    try {
+      out = job.pending
+        ? await autoConfirmPendingThreadInTx({
+          env, saToken, actor, fetcher, thread: job.thread, dataEnv: job.dataEnv, suggestion: job.suggestion, emailCodeSuggestion: job.emailCodeSuggestion, nowIso
+        })
+        : await autoConfirmItemInTx({
+          env,
+          saToken,
+          actor,
+          fetcher,
+          thread: job.thread,
+          itemId: job.thread.itemId,
+          orderCode: String(job.thread.orderCode || '').toUpperCase(),
+          dataEnv: job.dataEnv,
+          suggestion: job.suggestion,
+          emailCodeSuggestion: job.emailCodeSuggestion,
+          latestInbound: job.latestInbound,
+          nowIso,
+          supplierCodeHint: job.supplierCodeHint
+        });
+    } catch (err) {
+      out = { replyCheckStatus: REPLY_CHECK_STATUSES.SYNC_ERROR, error: err?.code || err?.message || 'AUTO_CONFIRM_FAILED' };
+    }
+    if (out.wrote) confirmedWrites += 1;
+    Object.assign(target, {
+      replyCheckStatus: out.replyCheckStatus,
+      codeSource: out.codeSource ?? target.codeSource,
+      supplierCodeRef: out.supplierCodeRef ?? target.supplierCodeRef,
+      commitDeduction: out.commitDeduction ?? target.commitDeduction,
+      itemStatus: out.itemStatus || undefined,
+      error: out.error || undefined,
+      reason: out.reason || undefined
+    });
+    if (out.replyCheckStatus === REPLY_CHECK_STATUSES.CONFIRMED && !out.skipped) {
+      lightWrites.push(...job.metaPatches.filter((p) => p.collection === OPS_COLLECTIONS.EMAIL_THREADS));
+    } else {
+      lightWrites.push(...job.metaPatches);
+      if (isGasPoll && out.replyCheckStatus !== REPLY_CHECK_STATUSES.SYNC_ERROR) {
+        lightWrites.push(buildLightWatchPatch(job.dataEnv, job.thread.threadDocId, {
+          watchStatus: out.replyCheckStatus === REPLY_CHECK_STATUSES.MANUAL_KEPT ? 'manual_kept' : 'waiting_reply',
+          replyCheckStatus: out.replyCheckStatus,
+          lastPolledAt: nowIso,
+          updatedAt: nowIso
+        }));
+      }
+    }
+  }
+
+  // ---- 4. Light patches: ONE transaction (begin + commit only) ----
+  let updatedCount = confirmedWrites;
+  if (lightWrites.length > 0) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const w of lightWrites) {
+        tx.set(w.collection, w.docId, w.data, { updateMask: w.mask });
+      }
+    }, { fetcher }).catch(() => null);
+    updatedCount += lightWrites.filter((w) => w.collection === OPS_COLLECTIONS.ORDER_ITEMS).length;
+  }
+  return { results, updatedCount };
+}
+
 async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
@@ -1504,19 +2311,52 @@ async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fe
   );
   const filterOrderCode = cleanOpsDocId(body.orderCode || '', 40).toUpperCase();
   const filterItemIds = new Set(
-    (Array.isArray(body.itemIds) ? body.itemIds : []).map((id) => cleanOpsDocId(id, 96)).filter(Boolean)
+    (Array.isArray(body.itemIds) ? body.itemIds : []).concat(body.itemId ? [body.itemId] : [])
+      .map((id) => cleanOpsDocId(id, 96)).filter(Boolean)
   );
+  const filterThreadDocIds = new Set(
+    (Array.isArray(body.threadDocIds) ? body.threadDocIds : []).concat(body.threadDocId ? [body.threadDocId] : [])
+      .map((id) => cleanOpsDocId(id, 128)).filter(Boolean)
+  );
+  const pendingAttachOnly = body.pendingAttachOnly === true;
   const targetDataEnv = body.dataEnv === 'live' ? 'live' : config.activeDataEnv;
+
+  const simulateRaw = body.simulatePilotReply;
+  const wantsSimulation = Boolean(simulateRaw);
+  if (wantsSimulation && targetDataEnv !== 'pilot') {
+    return jsonResponse({
+      ok: false,
+      error: 'PILOT_ONLY_SIMULATION',
+      message: 'Mô phỏng NCC phản hồi chỉ được phép chạy trên môi trường Pilot.'
+    }, 403, corsHeaders);
+  }
+  const simulateSpec = wantsSimulation ? (simulateRaw === true ? {} : (typeof simulateRaw === 'object' ? simulateRaw : {})) : null;
+  const hasScopeFilter = Boolean(filterOrderCode || filterItemIds.size > 0 || filterThreadDocIds.size > 0);
 
   const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, { pageSize: 200 }, fetcher);
   const allCandidates = [];
   for (const doc of (listed.docs || [])) {
     const t = { threadDocId: doc.id, ...(doc.data || {}) };
-    if (!t.gmailThreadId || !t.itemId || !t.orderCode) continue;
-    if (t.deliveryMode === 'PILOT_SIMULATED' || String(t.gmailThreadId).startsWith('pilot_thr_')) continue;
+    if (!t.gmailThreadId) continue;
+    const pending = isPendingAttachThread(t);
+    if (pending) {
+      if (!canActorAccessPendingThread(actor, t)) continue;
+      if (filterOrderCode || filterItemIds.size > 0) continue;
+      if (filterThreadDocIds.size > 0 && !filterThreadDocIds.has(t.threadDocId)) continue;
+      if (simulateSpec && !hasScopeFilter && String(t.salesEmail || t.actualActorLoginEmail || '').toLowerCase() !== actor.email) continue;
+    } else {
+      if (!t.itemId || !t.orderCode) continue;
+      if (pendingAttachOnly) continue;
+      if (filterThreadDocIds.size > 0 && !filterThreadDocIds.has(t.threadDocId)) continue;
+      if (filterOrderCode && String(t.orderCode).toUpperCase() !== filterOrderCode) continue;
+      if (filterItemIds.size > 0 && !filterItemIds.has(t.itemId)) continue;
+      if (simulateSpec && !hasScopeFilter && String(t.actualActorLoginEmail || '').toLowerCase() !== actor.email) continue;
+    }
+    if (isSimulatedThread(t)) {
+      // Simulated Pilot threads are ONLY processed on Pilot (never touch Gmail)
+      if (targetDataEnv !== 'pilot') continue;
+    }
     if (t.dataEnv && t.dataEnv !== targetDataEnv) continue;
-    if (filterOrderCode && String(t.orderCode).toUpperCase() !== filterOrderCode) continue;
-    if (filterItemIds.size > 0 && !filterItemIds.has(t.itemId)) continue;
     allCandidates.push(t);
   }
 
@@ -1536,154 +2376,15 @@ async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fe
     });
   }
 
-  // Batch-read all target ops_order_items (1 subrequest) and unique ops_mail_credentials (1 subrequest)
-  const itemDocNames = batch.map((t) => fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, t.itemId));
-  const itemSnapMap = await fsBatchGetDocs(env, saToken, itemDocNames, null, fetcher);
-
-  const uniqueMailboxes = [...new Set(batch.map((t) => String(t.senderCompanyEmail || '').trim().toLowerCase()).filter(Boolean))];
-  const credDocNames = uniqueMailboxes.map((m) => fsDocName(env, OPS_COLLECTIONS.MAIL_CREDENTIALS, m));
-  const credSnapMap = credDocNames.length
-    ? await fsBatchGetDocs(env, saToken, credDocNames, null, fetcher)
-    : new Map();
-
-  const tokenCache = new Map();
-  const results = [];
-  let updatedCount = 0;
-  const nowIso = new Date().toISOString();
-
-  for (const thread of batch) {
-    const mailboxEmail = String(thread.senderCompanyEmail || '').trim().toLowerCase();
-    const credSnap = credSnapMap.get(fsDocName(env, OPS_COLLECTIONS.MAIL_CREDENTIALS, mailboxEmail));
-    if (!credSnap?.exists || !credSnap.data?.encryptedTokens) {
-      results.push({
-        orderCode: thread.orderCode,
-        itemId: thread.itemId,
-        threadDocId: thread.threadDocId,
-        status: 'skipped_no_mailbox_cred'
-      });
-      continue;
-    }
-
-    let accessToken = tokenCache.get(mailboxEmail);
-    if (!accessToken) {
-      try {
-        const refreshed = await getRefreshedMailboxAccessToken(
-          env,
-          saToken,
-          { companyEmail: mailboxEmail, ...credSnap.data },
-          fetcher
-        );
-        accessToken = refreshed.accessToken;
-        tokenCache.set(mailboxEmail, accessToken);
-      } catch (err) {
-        results.push({
-          orderCode: thread.orderCode,
-          itemId: thread.itemId,
-          threadDocId: thread.threadDocId,
-          status: 'token_error',
-          error: err?.code || err?.message || 'TOKEN_ERROR'
-        });
-        continue;
-      }
-    }
-
-    let threadJson;
-    try {
-      threadJson = await gmailGetThread(accessToken, thread.gmailThreadId, { format: 'full' }, fetcher);
-    } catch (err) {
-      results.push({
-        orderCode: thread.orderCode,
-        itemId: thread.itemId,
-        threadDocId: thread.threadDocId,
-        status: 'gmail_fetch_error',
-        error: err?.code || err?.message || 'GMAIL_GET_THREAD_FAILED'
-      });
-      continue;
-    }
-
-    const parsedMessages = extractMessagesFromGmailThread(threadJson);
-    const inboundMessages = parsedMessages.filter((m) => {
-      const fromLower = String(m.from || '').toLowerCase();
-      return fromLower && !fromLower.includes(mailboxEmail) && !fromLower.includes(COMPANY_DOMAIN);
-    });
-    const combinedInboundText = inboundMessages.map((m) => `${m.subject || ''}\n${m.bodyText || ''}`).join('\n\n');
-    const latestMsg = parsedMessages[parsedMessages.length - 1] || null;
-    const latestInbound = inboundMessages[inboundMessages.length - 1] || null;
-
-    const itemSnap = itemSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_ITEMS, thread.itemId));
-    const existingItem = itemSnap?.exists ? itemSnap.data : null;
-    const existingManualCode = String(existingItem?.supplierCodeRef || '').trim();
-
-    const suggestion = extractSupplierCodeSuggestion(combinedInboundText, {
-      orderCode: thread.orderCode,
-      existingManualCode
-    });
-
-    const emailCodeSuggestion = {
-      candidates: suggestion.candidates,
-      bestCode: suggestion.bestCode,
-      confidence: suggestion.confidence,
-      multipleFound: suggestion.multipleFound,
-      conflictWithManual: suggestion.conflictWithManual,
-      sourceMessageId: latestInbound?.gmailMessageId || '',
-      extractedAt: nowIso,
-      syncedBy: actor.email
-    };
-
-    // CRITICAL INVARIANT: ONLY patch emailCodeSuggestion via explicit updateMask;
-    // NEVER touch or overwrite manual supplierCodeRef!
-    if (existingItem && inboundMessages.length > 0) {
-      await fsPatchDoc(
-        env,
-        saToken,
-        OPS_COLLECTIONS.ORDER_ITEMS,
-        thread.itemId,
-        {
-          emailCodeSuggestion,
-          lastSupplierReplyAt: latestInbound?.internalDateMs
-            ? new Date(latestInbound.internalDateMs).toISOString()
-            : nowIso,
-          updatedAt: nowIso
-        },
-        ['emailCodeSuggestion', 'lastSupplierReplyAt', 'updatedAt'],
-        fetcher
-      );
-      updatedCount += 1;
-    }
-
-    // Update thread metadata (RFC Message-ID for future #HUY Reply All + inbound snippet)
-    if (latestMsg) {
-      const allRefs = parsedMessages.map((m) => m.rfcMessageId).filter(Boolean).join(' ');
-      await fsPatchDoc(
-        env,
-        saToken,
-        OPS_COLLECTIONS.EMAIL_THREADS,
-        thread.threadDocId,
-        {
-          lastGmailMessageId: latestMsg.gmailMessageId || thread.lastGmailMessageId || '',
-          lastRfcMessageId: latestMsg.rfcMessageId || thread.lastRfcMessageId || '',
-          references: allRefs || thread.references || '',
-          messageCount: parsedMessages.length,
-          lastInboundAt: latestInbound?.internalDateMs
-            ? new Date(latestInbound.internalDateMs).toISOString()
-            : (thread.lastInboundAt || ''),
-          lastInboundSnippet: sanitizeOpsText(latestInbound?.snippet || '', 300),
-          updatedAt: nowIso
-        },
-        ['lastGmailMessageId', 'lastRfcMessageId', 'references', 'messageCount', 'lastInboundAt', 'lastInboundSnippet', 'updatedAt'],
-        fetcher
-      ).catch(() => null);
-    }
-
-    results.push({
-      orderCode: thread.orderCode,
-      itemId: thread.itemId,
-      threadDocId: thread.threadDocId,
-      inboundCount: inboundMessages.length,
-      emailCodeSuggestion,
-      status: inboundMessages.length > 0 ? 'synced' : 'no_inbound_reply'
-    });
-  }
+  const { results, updatedCount } = await processSupplierReplyThreads({
+    env,
+    saToken,
+    actor,
+    fetcher,
+    threads: batch,
+    simulateSpec,
+    maxConfirmJobs: SYNC_MAX_CONFIRM_JOBS_PER_CALL
+  });
 
   return jsonResponse({
     ok: true,
@@ -1694,6 +2395,498 @@ async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fe
     maxThreads: OPS_CONSTANTS.MAX_EMAIL_SYNC_THREADS,
     results
   });
+}
+
+async function listGasWatchCandidates(env, saToken, fetcher, scanLimit = 60) {
+  const out = [];
+  try {
+    const res = await fetcher(`${fsBaseUrl(env)}:runQuery`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: OPS_COLLECTIONS.LOOKUP_INDEX }],
+          where: { fieldFilter: { field: { fieldPath: 'watchStatus' }, op: 'EQUAL', value: { stringValue: 'waiting_reply' } } },
+          limit: scanLimit
+        }
+      })
+    });
+    if (res.ok) {
+      const rows = await res.json();
+      for (const row of (Array.isArray(rows) ? rows : [])) {
+        if (!row?.document?.name) continue;
+        out.push({ id: String(row.document.name).split('/').pop(), data: parseFirestoreDoc(row.document) });
+      }
+      return out;
+    }
+  } catch {
+    // fall through to bounded list fallback
+  }
+  const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.LOOKUP_INDEX, { pageSize: 300 }, fetcher).catch(() => ({ docs: [] }));
+  return (listed.docs || []).filter((d) => String(d.id || '').startsWith('watch__') && d.data?.watchStatus === 'waiting_reply');
+}
+
+function watchDocToThread(doc) {
+  const d = doc.data || {};
+  return {
+    threadDocId: String(d.threadDocId || ''),
+    orderCode: String(d.orderCode || ''),
+    itemId: String(d.itemId || ''),
+    gmailThreadId: String(d.gmailThreadId || ''),
+    senderCompanyEmail: String(d.senderCompanyEmail || ''),
+    supplierCode: String(d.supplierCode || ''),
+    pendingAttach: d.pendingAttach === true,
+    dataEnv: d.dataEnv === 'live' ? 'live' : 'pilot',
+    deliveryMode: d.simulated === true ? 'PILOT_SIMULATED' : '',
+    lastPolledAt: String(d.lastPolledAt || ''),
+    lastProcessedMessageId: String(d.lastProcessedMessageId || ''),
+    watchExpiresAt: String(d.watchExpiresAt || '')
+  };
+}
+
+async function handleGasPollActiveThreads({ env, saToken, fetcher }) {
+  const rawCfg = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  const envKill = String(env?.OPS_GAS_AUTO_POLL_ENABLED ?? '').trim().toLowerCase() === 'false';
+  if (envKill || rawCfg?.data?.gasAutoPollEnabled === false) {
+    return jsonResponse({ ok: true, skipped: true, reason: 'GAS_AUTO_POLL_DISABLED', scannedCount: 0, results: [] });
+  }
+
+  const maxThreads = OPS_CONSTANTS.MAX_GAS_POLL_THREADS;
+  const nowMs = Date.now();
+  const candidates = (await listGasWatchCandidates(env, saToken, fetcher))
+    .map(watchDocToThread)
+    .filter((t) => t.threadDocId && t.gmailThreadId && !t.gmailThreadId.startsWith('pilot_thr_') && t.dataEnv)
+    .filter((t) => !(t.watchExpiresAt && Date.parse(t.watchExpiresAt) < nowMs));
+  candidates.sort((a, b) => String(a.lastPolledAt || '').localeCompare(String(b.lastPolledAt || '')));
+  const batch = candidates.slice(0, maxThreads);
+
+  if (!batch.length) {
+    return jsonResponse({ ok: true, scannedCount: 0, updatedCount: 0, maxThreads, results: [] });
+  }
+
+  const { results, updatedCount } = await processSupplierReplyThreads({
+    env,
+    saToken,
+    actor: GAS_SYSTEM_ACTOR,
+    fetcher,
+    threads: batch,
+    maxConfirmJobs: GAS_MAX_CONFIRM_JOBS_PER_POLL,
+    isGasPoll: true
+  });
+  return jsonResponse({
+    ok: true,
+    scannedCount: batch.length,
+    updatedCount,
+    remainingCount: Math.max(0, candidates.length - batch.length),
+    maxThreads,
+    results
+  });
+}
+
+async function handleGasPushReply({ env, saToken, body, fetcher }) {
+  const threadDocId = cleanOpsDocId(body.threadDocId || '', 128);
+  const gmailThreadId = String(body.gmailThreadId || '').trim();
+  const replyText = String(body.replyText || body.bodyText || '').trim();
+  if ((!threadDocId && !gmailThreadId) || !replyText) {
+    return jsonResponse({ ok: false, error: 'THREAD_AND_REPLY_TEXT_REQUIRED' }, 400);
+  }
+
+  let thread = null;
+  if (threadDocId) {
+    const snap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, fetcher).catch(() => null);
+    if (snap?.data) thread = { threadDocId, ...snap.data };
+  } else {
+    const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, { pageSize: 200 }, fetcher);
+    const hit = (listed.docs || []).find((d) => String(d.data?.gmailThreadId || '') === gmailThreadId);
+    if (hit) thread = { threadDocId: hit.id, ...hit.data };
+  }
+  if (!thread) return jsonResponse({ ok: false, error: 'THREAD_NOT_FOUND' }, 404);
+  if (isSimulatedThread(thread)) {
+    return jsonResponse({ ok: false, error: 'SIMULATED_THREAD_NOT_PUSHABLE' }, 409);
+  }
+
+  const internalMs = Number(body.internalDateMs) || Date.now();
+  const messageId = String(body.messageId || body.gmailMessageId || `gas_push_${internalMs}`).slice(0, 120);
+  const injected = [{
+    gmailMessageId: messageId,
+    from: String(body.from || 'supplier@external.invalid').slice(0, 200),
+    subject: String(body.subject || '').slice(0, 300),
+    bodyText: replyText.slice(0, 20000),
+    snippet: replyText.slice(0, 300),
+    internalDateMs: internalMs
+  }];
+
+  const { results, updatedCount } = await processSupplierReplyThreads({
+    env,
+    saToken,
+    actor: GAS_SYSTEM_ACTOR,
+    fetcher,
+    threads: [thread],
+    injectedByThread: new Map([[thread.threadDocId, injected]]),
+    maxConfirmJobs: 1,
+    isGasPoll: false
+  });
+  return jsonResponse({ ok: true, scannedCount: 1, updatedCount, results });
+}
+
+/* ==================== v6.8.13 (#13): PENDING-ATTACH EMAIL (no TIMESBK code is ever minted) ==================== */
+
+function buildPendingThreadDocId() {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return cleanOpsDocId(`PENDING_${Date.now()}_${rand}`, 128);
+}
+
+async function handleSendPendingAttachEmail({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+
+  // UI sends a create_quick-like payload ({ item: {...}, guestRepName, to, cc, supplierNote, idempotencyKey }); flat bodies are accepted too
+  const src = (body.item && typeof body.item === 'object') ? { ...body, ...body.item } : body;
+  const rawSupCode = cleanOpsDocId(src.supplierCode || '', 40).toUpperCase();
+  if (!rawSupCode) {
+    return jsonResponse({ ok: false, error: 'SUPPLIER_CODE_REQUIRED', message: 'Cần chọn khách sạn / NCC để gửi email.' }, 400, corsHeaders);
+  }
+  const supplier = await resolveCanonicalSupplier(env, saToken, rawSupCode, fetcher);
+  const canonicalCode = supplier?.supplierCode || rawSupCode;
+  const supplierName = sanitizeOpsText(src.supplierName || supplier?.name || supplier?.supplierName || canonicalCode, 160);
+  const guestRepName = sanitizeOpsText(body.guestRepName || src.guestRepName || '', 120);
+  const checkIn = /^\d{4}-\d{2}-\d{2}/.test(String(src.checkIn || '')) ? String(src.checkIn).slice(0, 10) : '';
+  const checkOut = /^\d{4}-\d{2}-\d{2}/.test(String(src.checkOut || '')) ? String(src.checkOut).slice(0, 10) : '';
+  if (!checkIn || !checkOut) {
+    return jsonResponse({ ok: false, error: 'STAY_DATES_REQUIRED', message: 'Cần nhập ngày nhận và trả phòng.' }, 400, corsHeaders);
+  }
+  const nights = Math.max(1, Math.floor(Number(src.nights) || diffIsoNights(checkIn, checkOut) || 1));
+  const rawRoomLines = Array.isArray(src.roomLines) ? normalizeRoomLinesForPreview(src.roomLines) : [];
+  const linesQtySum = rawRoomLines.reduce((s, r) => s + Math.max(0, Number(r.qty) || 0), 0);
+  const roomsCount = Math.max(1, Math.floor(linesQtySum || Number(src.roomsCount) || 1));
+  const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const nowIso = new Date().toISOString();
+  const roomName = sanitizeOpsText(src.roomName || rawRoomLines[0]?.roomName || '', 120);
+
+  const idemRaw = cleanOpsDocId(String(body.idempotencyKey || '').trim(), 80);
+  const threadDocId = idemRaw ? cleanOpsDocId(`PENDING_${idemRaw}`, 128) : buildPendingThreadDocId();
+  if (idemRaw) {
+    const priorThread = await fsGetDoc(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, fetcher).catch(() => null);
+    if (priorThread?.data && String(priorThread.data.salesEmail || '').toLowerCase() === actor.email) {
+      return jsonResponse({
+        ok: true,
+        sent: true,
+        duplicate: true,
+        pendingAttach: true,
+        orderCode: '',
+        threadDocId,
+        gmailThreadId: priorThread.data.gmailThreadId || '',
+        deliveryMode: priorThread.data.deliveryMode || '',
+        simulated: isSimulatedThread(priorThread.data),
+        supplierCode: priorThread.data.supplierCode || canonicalCode,
+        message: 'Email này đã được gửi trước đó (chống gửi trùng).'
+      }, 200, corsHeaders);
+    }
+  }
+
+  const verifiedRec = evaluateVerifiedSupplierRecipient(supplier);
+  const syntheticOrder = { orderCode: '', guestRepName };
+  const syntheticItem = {
+    serviceType: 'hotel',
+    supplierName,
+    checkIn,
+    checkOut,
+    nights,
+    roomsCount,
+    adults: src.adults,
+    children: src.children,
+    infants: src.infants,
+    childAgesText: src.childAgesText,
+    roomLines: rawRoomLines.length
+      ? rawRoomLines
+      : [{ roomName: roomName || 'Theo yêu cầu', qty: roomsCount, nights }],
+    bookingEmailOverride: normalizeValidEmail(Array.isArray(body.to) ? body.to[0] : body.to) || (verifiedRec.verified ? verifiedRec.to : ''),
+    verifiedSupplierEmail: verifiedRec.verified ? verifiedRec.to : ''
+  };
+  const built = buildBookingEmailPayload({
+    order: syntheticOrder,
+    item: syntheticItem,
+    urgent: body.urgent === true,
+    customNote: body.customNote || body.supplierNote || src.supplierNote || '',
+    ccList: body.cc || (verifiedRec.verified ? verifiedRec.supplierCc : [])
+  });
+
+  const toList = normalizeEmailList(body.to || built.to);
+  const toEmail = toList[0] || '';
+  if (!toEmail) {
+    return jsonResponse({ ok: false, error: 'MISSING_RECIPIENT_EMAIL', message: 'Thiếu email người nhận hợp lệ.' }, 400, corsHeaders);
+  }
+  const forcedCc = body.cc !== undefined ? ensureFounderInCc(body.cc) : enforceMandatoryCc(built.cc);
+  const subject = sanitizeOpsText(body.subject || built.subject, 500);
+  const bodyText = String(body.bodyText ?? built.bodyText);
+  const outboxId = buildOutboxId('PENDING', threadDocId, 'pending_attach');
+  const sendMode = config.gmailSendMode;
+
+  let deliveryMode = 'GMAIL';
+  let gmailThreadId = '';
+  let gmailMessageId = '';
+  let senderCompanyEmail = '';
+  let delegationMode = '';
+  let sendStatus = 'sent';
+  let tokenHealthWarning = false;
+
+  let useSimulation = false;
+  let cred = null;
+  if (sendMode === 'preview_only') {
+    if (dataEnv !== 'pilot') {
+      // Live + preview_only: strict draft-blocking guard (no Gmail call, no pending thread)
+      return jsonResponse({
+        ok: true,
+        sent: false,
+        mode: 'preview_only',
+        sendStatus: 'preview_blocked',
+        message: 'Hệ thống đang ở chế độ Xem trước (preview_only). Chưa gửi email thật ra ngoài.'
+      }, 200, corsHeaders);
+    }
+    useSimulation = true;
+  } else if (sendMode === 'live') {
+    enforcePilotFirewall(dataEnv, 'send_live_gmail');
+    enforcePilotFirewall(config.activeDataEnv, 'send_live_gmail');
+  } else if (sendMode === 'pilot_allowlist') {
+    if (dataEnv === 'pilot') {
+      const pilotCred = await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher).catch(() => null);
+      if (!pilotCred || !pilotCred.encryptedTokens || !config.hasOauthMasterKey) useSimulation = true;
+    }
+    if (!useSimulation) {
+      const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
+      const disallowed = [toEmail, ...forcedCc].filter((addr) => addr && !allowlist.includes(addr));
+      if (disallowed.length > 0) {
+        return jsonResponse({ ok: false, error: 'PILOT_ALLOWLIST_BLOCKED', to: toEmail, disallowedRecipients: disallowed }, 403, corsHeaders);
+      }
+    }
+  } else {
+    return jsonResponse({ ok: false, error: 'UNSUPPORTED_GMAIL_SEND_MODE', mode: sendMode }, 400, corsHeaders);
+  }
+
+  if (!useSimulation) {
+    cred = await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher);
+  }
+
+  if (useSimulation) {
+    deliveryMode = 'PILOT_SIMULATED';
+    sendStatus = 'pilot_simulated_sent';
+    gmailThreadId = `pilot_thr_${threadDocId}`;
+    gmailMessageId = `pilot_msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const optCred = await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher).catch(() => null);
+    senderCompanyEmail = optCred?.companyEmail || sanitizeOpsText(body.senderCompanyEmail || '', 120).toLowerCase() || actor.email;
+    delegationMode = optCred ? resolveDelegationMode(optCred, actor) : 'pilot_simulated';
+  } else {
+    if (!cred) {
+      return jsonResponse({
+        ok: false,
+        error: 'MAILBOX_NOT_AUTHORIZED',
+        message: 'Tài khoản đăng nhập chưa được cấp quyền gửi từ hộp thư @timestravel.vn đã xác minh.'
+      }, 403, corsHeaders);
+    }
+    senderCompanyEmail = cred.companyEmail;
+    delegationMode = resolveDelegationMode(cred, actor);
+    const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+    tokenHealthWarning = Boolean(refreshed.tokenHealth?.isTestingModeWarning);
+    const builtMime = buildRfc2822RawEmail({ from: cred.companyEmail, to: toEmail, cc: forcedCc, subject, bodyText });
+    try {
+      const gmailResult = await gmailSendRawMessage(refreshed.accessToken, { raw: builtMime.raw }, fetcher);
+      gmailThreadId = gmailResult.threadId;
+      gmailMessageId = gmailResult.id;
+    } catch (sendErr) {
+      const errMsg = sanitizeOpsText(sendErr?.message || 'GMAIL_SEND_FAILED', 240);
+      return jsonResponse({ ok: false, error: 'EMAIL_SEND_FAILED', message: errMsg }, 502, corsHeaders);
+    }
+  }
+
+  const simulated = deliveryMode === 'PILOT_SIMULATED';
+  const outboundMessage = {
+    direction: 'outbound',
+    kind: 'booking_pending_attach',
+    deliveryMode,
+    simulated,
+    gmailMessageId,
+    gmailThreadId,
+    from: senderCompanyEmail,
+    to: toEmail,
+    cc: forcedCc,
+    subject,
+    bodyText,
+    actualActorLoginEmail: actor.email,
+    senderCompanyEmail,
+    sentAt: nowIso
+  };
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    tx.set(OPS_COLLECTIONS.OUTBOUND_OUTBOX, outboxId, {
+      outboxId,
+      dataEnv,
+      kind: 'booking_pending_attach',
+      orderCode: '',
+      itemId: '',
+      threadDocId,
+      supplierCode: canonicalCode,
+      to: toEmail,
+      cc: forcedCc,
+      subject,
+      bodyText,
+      sendMode: simulated ? 'pilot_simulated' : sendMode,
+      deliveryMode,
+      simulated,
+      sendStatus,
+      gmailMessageId,
+      gmailThreadId,
+      actualActorLoginEmail: actor.email,
+      senderCompanyEmail,
+      delegationMode,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+    tx.set(OPS_COLLECTIONS.EMAIL_THREADS, threadDocId, {
+      threadDocId,
+      dataEnv,
+      pendingAttach: true,
+      attachedOrderCode: '',
+      orderCode: '',
+      itemId: '',
+      supplierCode: canonicalCode,
+      supplierName,
+      guestRepName,
+      checkIn,
+      checkOut,
+      roomsCount,
+      nights,
+      roomName,
+      salesEmail: actor.email,
+      salesName: actor.name || '',
+      gmailThreadId,
+      lastGmailMessageId: gmailMessageId,
+      lastRfcMessageId: `<${gmailMessageId}@${simulated ? 'pilot.timestravel.vn' : 'mail.gmail.com'}>`,
+      references: `<${gmailMessageId}@${simulated ? 'pilot.timestravel.vn' : 'mail.gmail.com'}>`,
+      subject,
+      to: toEmail,
+      cc: forcedCc,
+      senderCompanyEmail,
+      actualActorLoginEmail: actor.email,
+      delegationMode,
+      deliveryMode,
+      simulated,
+      confirmedCode: '',
+      commitDeduction: null,
+      messages: [outboundMessage],
+      messageCount: 1,
+      lastOutboundAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+    const sentSupCode = canonicalCode;
+    if (sentSupCode && toEmail) {
+      const historyDocId = buildSenderHistoryDocId(dataEnv, actor.email, sentSupCode);
+      tx.set(OPS_COLLECTIONS.SENDER_RECIPIENT_HISTORY, historyDocId, {
+        historyDocId,
+        dataEnv,
+        salesEmail: actor.email,
+        salesName: actor.name || '',
+        supplierCode: sentSupCode,
+        to: toEmail,
+        supplierCc: extractSupplierCcEmails(forcedCc || [], toEmail),
+        lastOrderCode: '',
+        lastItemId: '',
+        mode: simulated ? 'pilot_simulated' : sendMode,
+        lastSentAt: nowIso,
+        updatedAt: nowIso
+      });
+    }
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: simulated ? 'email_sent_pending_attach_pilot_simulated' : 'email_sent_pending_attach',
+      entityType: 'email_thread',
+      entityId: threadDocId,
+      dataEnv,
+      detail: { threadDocId, supplierCode: canonicalCode, to: toEmail, deliveryMode, outboxId, actualActorLoginEmail: actor.email, senderCompanyEmail }
+    });
+  }, { fetcher });
+
+  const watchWritten = await writeGasWatchIndexBestEffort(env, saToken, fetcher, {
+    dataEnv,
+    threadDocId,
+    gmailThreadId,
+    senderCompanyEmail,
+    supplierCode: canonicalCode,
+    pendingAttach: true,
+    simulated,
+    nowIso
+  });
+
+  return jsonResponse({
+    ok: true,
+    sent: true,
+    simulated,
+    deliveryMode,
+    mode: simulated ? 'pilot_simulated' : sendMode,
+    sendStatus,
+    pendingAttach: true,
+    orderCode: '',
+    threadDocId,
+    threadId: gmailThreadId,
+    gmailThreadId,
+    gmailMessageId,
+    outboxId,
+    supplierCode: canonicalCode,
+    supplierName,
+    to: toEmail,
+    cc: forcedCc,
+    subject,
+    senderCompanyEmail,
+    actualActorLoginEmail: actor.email,
+    delegationMode,
+    watchIndexed: watchWritten,
+    tokenHealthWarning,
+    message: 'Đã gửi email và lưu vào mục Chờ gắn đơn (chưa cấp mã đơn).'
+  }, 200, corsHeaders);
+}
+
+async function handleListPendingAttachThreads({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
+  const targetDataEnv = body.dataEnv === 'live' ? 'live' : config.activeDataEnv;
+  const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, { pageSize: 300 }, fetcher);
+  const threads = [];
+  for (const doc of (listed.docs || [])) {
+    const t = { threadDocId: doc.id, ...(doc.data || {}) };
+    if (t.pendingAttach !== true || t.attachedOrderCode) continue;
+    if ((t.dataEnv === 'live' ? 'live' : 'pilot') !== targetDataEnv) continue;
+    if (!canActorAccessPendingThread(actor, t)) continue;
+    const mark = t.commitDeduction && typeof t.commitDeduction === 'object' ? t.commitDeduction : null;
+    threads.push({
+      threadDocId: t.threadDocId,
+      dataEnv: t.dataEnv || targetDataEnv,
+      supplierCode: t.supplierCode || '',
+      supplierName: t.supplierName || '',
+      guestRepName: t.guestRepName || '',
+      checkIn: t.checkIn || '',
+      checkOut: t.checkOut || '',
+      roomsCount: Number(t.roomsCount) || 0,
+      nights: Number(t.nights) || 0,
+      roomName: t.roomName || '',
+      salesEmail: t.salesEmail || '',
+      salesName: t.salesName || '',
+      subject: t.subject || '',
+      to: t.to || '',
+      deliveryMode: t.deliveryMode || '',
+      simulated: isSimulatedThread(t),
+      gmailThreadId: t.gmailThreadId || '',
+      gmailWebUrl: buildGmailWebUrl(t.gmailThreadId),
+      lastOutboundAt: t.lastOutboundAt || '',
+      createdAt: t.createdAt || '',
+      confirmedCode: t.confirmedCode || '',
+      codeSource: t.confirmedCode ? (t.codeSource || 'email_suggested') : '',
+      emailCodeSuggestion: t.emailCodeSuggestion || null,
+      replyCheckStatus: t.lastReplyCheckStatus || (t.lastInboundAt ? REPLY_CHECK_STATUSES.NEEDS_REVIEW : REPLY_CHECK_STATUSES.WAITING),
+      commitDeduction: mark,
+      commitStatus: mark?.commitStatus || '',
+      matchingFunds: Array.isArray(mark?.matchingFunds) ? mark.matchingFunds : []
+    });
+  }
+  threads.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  return jsonResponse({ ok: true, dataEnv: targetDataEnv, count: threads.length, threads }, 200, corsHeaders);
 }
 
 async function handleGetThread({ env, saToken, actor, body, fetcher }) {
@@ -1773,6 +2966,36 @@ export async function onRequestPost(context) {
   const origin = request.headers.get('Origin') || '';
   const corsHeaders = buildCorsHeaders(origin);
 
+  // v6.8.13 (#2): Apps Script 0d webhook actions are authenticated by HMAC BEFORE resolveOpsActor (no Firebase actor involved)
+  let gasPeek = null;
+  try {
+    if (typeof request.clone === 'function') {
+      const rawText = await request.clone().text();
+      const parsed = JSON.parse(rawText);
+      if (GAS_WEBHOOK_ACTIONS.has(String(parsed?.action || '').trim())) gasPeek = { rawText, parsed };
+    }
+  } catch {
+    gasPeek = null;
+  }
+  if (gasPeek) {
+    const verdict = await verifyGasWebhookSignature({ env, request, rawBody: gasPeek.rawText, body: gasPeek.parsed });
+    if (!verdict.ok) {
+      return jsonResponse({ ok: false, error: verdict.error }, verdict.status);
+    }
+    try {
+      const gasSaToken = await getSaToken(env, fetcher);
+      const gasAction = String(gasPeek.parsed.action).trim();
+      if (gasAction === 'gas_poll_active_threads') {
+        return await handleGasPollActiveThreads({ env, saToken: gasSaToken, fetcher });
+      }
+      return await handleGasPushReply({ env, saToken: gasSaToken, body: gasPeek.parsed, fetcher });
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      const code = err?.code || err?.message || 'GAS_WEBHOOK_ERROR';
+      return jsonResponse({ ok: false, error: code, message: err?.message || code }, status);
+    }
+  }
+
   const auth = await resolveOpsActor(request, env, fetcher);
   if (!auth.ok) {
     return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
@@ -1806,6 +3029,8 @@ export async function onRequestPost(context) {
     if (action === 'send_item_email') return await handleSendItemEmail(ctx);
     if (action === 'send_cancel_reply_all') return await handleSendCancelReplyAll(ctx);
     if (action === 'sync_supplier_replies') return await handleSyncSupplierReplies(ctx);
+    if (action === 'send_pending_attach_email') return await handleSendPendingAttachEmail(ctx);
+    if (action === 'list_pending_attach_threads') return await handleListPendingAttachThreads(ctx);
     if (action === 'get_thread') return await handleGetThread(ctx);
     if (action === 'oauth_start') return await handleOAuthStart(ctx);
 

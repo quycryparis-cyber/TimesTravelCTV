@@ -23,7 +23,8 @@ const ORDER_TABS = Object.freeze([
   { key: 'BOOKING', label: 'Booking' },
   { key: 'RETAIL_SERVICE', label: 'Dịch vụ lẻ' },
   { key: 'TOUR_GROUP', label: 'Tour' },
-  { key: 'CTV_REQUESTS', label: 'Yêu cầu CTV' }
+  { key: 'CTV_REQUESTS', label: 'Yêu cầu CTV' },
+  { key: 'PENDING_ATTACH', label: 'Chờ gắn đơn' }
 ]);
 
 const ORDER_TYPE_LABELS = Object.freeze({
@@ -701,6 +702,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   let ctvReqError = '';
   let ctvReqStatusFilter = 'pending';
   let ctvPendingCount = 0;
+  let pendingThreads = [];
+  let pendingLoading = false;
+  let pendingError = '';
+  let pendingAttachCount = 0;
   const busyReqIds = new Set();
   let searchTimer = null;
   let destroyed = false;
@@ -971,7 +976,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   refreshBtn.appendChild(createSvgIcon(doc, 'refresh'));
   refreshBtn.appendChild(el(doc, 'span', 'tt-ol-btn-reload-lbl', 'Tải lại'));
   refreshBtn.addEventListener('click', () => {
-    if (state.orderType === 'CTV_REQUESTS') {
+    if (state.orderType === 'PENDING_ATTACH') {
+      loadPendingThreads();
+    } else if (state.orderType === 'CTV_REQUESTS') {
       loadCtvRequests();
     } else {
       loadData({ keepScroll: true });
@@ -1024,7 +1031,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       pageSizeState.resetVisibleLimit();
       syncSharedState(ctx, state);
       updateTabsUi();
-      if (state.orderType === 'CTV_REQUESTS') {
+      if (state.orderType === 'PENDING_ATTACH') {
+        loadPendingThreads();
+      } else if (state.orderType === 'CTV_REQUESTS') {
         loadCtvRequests();
       } else {
         loadData({ keepScroll: false });
@@ -1044,8 +1053,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         btn.setAttribute('data-tab', 'ctv-requests');
         btn.textContent = ctvPendingCount > 0 ? `Yêu cầu CTV (${ctvPendingCount})` : 'Yêu cầu CTV';
       }
+      if (key === 'PENDING_ATTACH') {
+        btn.setAttribute('data-tab', 'pending-attach');
+        btn.textContent = pendingAttachCount > 0 ? `Chờ gắn đơn (${pendingAttachCount})` : 'Chờ gắn đơn';
+      }
     }
-    const isCtvReqTab = state.orderType === 'CTV_REQUESTS';
+    const isCtvReqTab = state.orderType === 'CTV_REQUESTS' || state.orderType === 'PENDING_ATTACH';
     if (typeof filterToggleBtn !== 'undefined') filterToggleBtn.hidden = isCtvReqTab;
     if (typeof activeChipsSlot !== 'undefined') activeChipsSlot.hidden = isCtvReqTab;
     if (typeof filterPanelSlot !== 'undefined') filterPanelSlot.hidden = isCtvReqTab;
@@ -2730,7 +2743,466 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Muc #13: Tab phu "Cho gan don" (luong email da gui, chua co ma TIMESBK)
+  // ---------------------------------------------------------------------------
+  function normalizePendingThread(raw = {}) {
+    const dedObj = raw.commitDeduction && typeof raw.commitDeduction === 'object' ? raw.commitDeduction : {};
+    const sugObj = raw.emailCodeSuggestion && typeof raw.emailCodeSuggestion === 'object' ? raw.emailCodeSuggestion : {};
+    const deductedNights = Number(raw.commitQtyRoomNights ?? dedObj.qtyRoomNights ?? raw.qtyRoomNights);
+    const deductStatus = String(raw.commitStatus || dedObj.commitStatus || dedObj.status || '').trim().toLowerCase();
+    return {
+      ...raw,
+      threadDocId: String(raw.threadDocId || raw.id || raw.threadId || '').trim(),
+      supplierCode: String(raw.supplierCode || '').trim(),
+      supplierName: String(raw.supplierName || raw.hotelName || raw.title || 'Kh\u00e1ch s\u1ea1n').trim(),
+      guestRepName: String(raw.guestRepName || raw.guestName || '').trim(),
+      checkIn: String(raw.checkIn || '').slice(0, 10),
+      checkOut: String(raw.checkOut || '').slice(0, 10),
+      roomsCount: Math.max(0, Number(raw.roomsCount) || 0),
+      nights: Math.max(0, Number(raw.nights) || 0),
+      suggestedCode: String(raw.confirmedCode || raw.supplierCodeRef || sugObj.bestCode || raw.suggestedSupplierCode || '').trim().toUpperCase(),
+      commitStatus: deductStatus,
+      deductedNights: Number.isFinite(deductedNights) && deductedNights > 0 ? deductedNights : 0,
+      gmailWebUrl: String(raw.gmailWebUrl || '').trim(),
+      salesEmail: String(raw.salesEmail || '').trim().toLowerCase(),
+      sentAt: String(raw.lastSentAt || raw.sentAt || raw.createdAt || '').trim()
+    };
+  }
+
+  function describePendingCommit(th) {
+    if (th.commitStatus === 'needs_fund_selection') {
+      return { label: 'C\u1ea7n ch\u1ecdn qu\u1ef9 Commit', cls: 'st-send_error' };
+    }
+    if (th.deductedNights > 0 || th.commitStatus === 'deducted' || th.commitStatus === 'already_deducted' || th.commitStatus === 'applied') {
+      return {
+        label: th.deductedNights > 0 ? `\u0110\u00e3 tr\u1eeb qu\u1ef9 Commit (${th.deductedNights} \u0111\u00eam)` : '\u0110\u00e3 tr\u1eeb qu\u1ef9 Commit',
+        cls: 'st-confirmed'
+      };
+    }
+    return { label: 'Ch\u01b0a tr\u1eeb qu\u1ef9 Commit', cls: 'st-draft_unsent' };
+  }
+
+  function openAttachPendingModal(th) {
+    closeActionMenu();
+    closeInlineModal();
+    const NEW_SERVICE = '__NEW__';
+    const ms = { orderCode: '', items: [], choice: '', mismatch: null, busy: false, loading: false };
+
+    const backdrop = el(doc, 'div', 'tt-ol-modal-backdrop');
+    backdrop.setAttribute('data-pending-attach-modal', th.threadDocId);
+    const modal = el(doc, 'div', 'tt-ol-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+
+    const head = el(doc, 'div', 'tt-ol-modal-head');
+    head.appendChild(el(doc, 'h3', 'tt-ol-modal-title', `G\u1eafn v\u00e0o \u0111\u01a1n: ${th.supplierName}`));
+    const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', '\u0110\u00f3ng');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeInlineModal);
+    head.appendChild(closeBtn);
+
+    const body = el(doc, 'div', 'tt-ol-modal-body');
+    const stayTxt = th.checkIn ? formatDateDesktopRange(th.checkIn, th.checkOut) : '';
+    body.appendChild(el(doc, 'div', 'tt-ol-note-box', [
+      th.guestRepName ? `Kh\u00e1ch: ${th.guestRepName}` : '',
+      stayTxt ? `Ng\u00e0y \u1edf: ${stayTxt}` : '',
+      th.roomsCount ? `${th.roomsCount} ph\u00f2ng` : '',
+      th.nights ? `${th.nights} \u0111\u00eam` : '',
+      th.suggestedCode ? `CODE g\u1ee3i \u00fd: ${th.suggestedCode}` : ''
+    ].filter(Boolean).join(' \u00b7 ') || 'Lu\u1ed3ng email ch\u1edd g\u1eafn \u0111\u01a1n.'));
+
+    const fCode = el(doc, 'label', 'tt-ol-field');
+    fCode.appendChild(el(doc, 'span', 'tt-ol-label', 'M\u00e3 \u0111\u01a1n TIMESBK \u0111ang m\u1edf *'));
+    const codeRow = el(doc, 'div');
+    codeRow.style.display = 'flex';
+    codeRow.style.gap = '8px';
+    const codeInp = doc.createElement('input');
+    codeInp.type = 'text';
+    codeInp.className = 'tt-ol-input';
+    codeInp.style.flex = '1 1 auto';
+    codeInp.setAttribute('data-field', 'attachOrderCode');
+    codeInp.placeholder = 'D\u00e1n m\u00e3 TIMESBK...';
+    codeInp.autocomplete = 'off';
+    const findBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'T\u00ecm \u0111\u01a1n');
+    findBtn.type = 'button';
+    findBtn.setAttribute('data-action', 'find-attach-order');
+    codeRow.append(codeInp, findBtn);
+    fCode.appendChild(codeRow);
+    body.appendChild(fCode);
+
+    const feedback = el(doc, 'div');
+    feedback.setAttribute('data-attach-feedback', 'true');
+    feedback.style.display = 'flex';
+    feedback.style.flexDirection = 'column';
+    feedback.style.gap = '8px';
+    body.appendChild(feedback);
+
+    const foot = el(doc, 'div', 'tt-ol-modal-foot');
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'H\u1ee7y');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeInlineModal);
+    const okBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'G\u1eafn v\u00e0o \u0111\u01a1n');
+    okBtn.type = 'button';
+    okBtn.setAttribute('data-action', 'confirm-attach-pending');
+    foot.append(cancelBtn, okBtn);
+
+    function matchesThreadSupplier(it) {
+      const sameCode = th.supplierCode && String(it.supplierCode || '').trim().toUpperCase() === th.supplierCode.toUpperCase();
+      const a = normalizeFold(it.supplierName || it.title || '');
+      const b = normalizeFold(th.supplierName);
+      return Boolean(sameCode || (a && b && a === b));
+    }
+
+    function syncOk() {
+      okBtn.disabled = ms.busy || ms.loading || !ms.orderCode || !ms.choice || roleFlags.isPersonaReadOnly;
+      okBtn.textContent = ms.busy
+        ? '\u0110ang g\u1eafn...'
+        : (ms.mismatch ? 'X\u00e1c nh\u1eadn s\u1ed1 \u0111\u00eam & g\u1eafn' : 'G\u1eafn v\u00e0o \u0111\u01a1n');
+    }
+
+    function renderFeedback(errText = '') {
+      feedback.innerHTML = '';
+      if (ms.loading) {
+        feedback.appendChild(el(doc, 'div', 'tt-ol-note-box', '\u0110ang t\u00ecm \u0111\u01a1n...'));
+        syncOk();
+        return;
+      }
+      if (errText) {
+        const eb = el(doc, 'div', 'tt-ol-note-box', errText);
+        eb.setAttribute('data-attach-error', 'true');
+        eb.style.color = '#B91C1C';
+        feedback.appendChild(eb);
+      }
+      if (ms.orderCode) {
+        feedback.appendChild(el(doc, 'div', 'tt-ol-label', `\u0110\u01a1n ${ms.orderCode} \u2014 ch\u1ecdn d\u1ecbch v\u1ee5 \u0111\u1ec3 g\u1eafn (kh\u00f4ng t\u1ef1 ch\u1ecdn):`));
+        const list = el(doc, 'div');
+        list.setAttribute('data-attach-choices', 'true');
+        list.style.display = 'flex';
+        list.style.flexDirection = 'column';
+        list.style.gap = '6px';
+        const sorted = ms.items.slice().sort((x, y) => Number(matchesThreadSupplier(y)) - Number(matchesThreadSupplier(x)));
+        const addChoice = (value, titleTxt, subTxt) => {
+          const row = el(doc, 'label');
+          row.style.display = 'flex';
+          row.style.alignItems = 'flex-start';
+          row.style.gap = '8px';
+          row.style.padding = '8px 10px';
+          row.style.border = '1px solid #E2E8F0';
+          row.style.borderRadius = '8px';
+          row.style.cursor = 'pointer';
+          const radio = doc.createElement('input');
+          radio.type = 'radio';
+          radio.name = 'attach-target';
+          radio.value = value;
+          radio.checked = ms.choice === value;
+          radio.setAttribute('data-attach-choice', value);
+          radio.addEventListener('change', () => {
+            ms.choice = value;
+            ms.mismatch = null;
+            renderFeedback();
+          });
+          const txt = el(doc, 'span');
+          txt.appendChild(el(doc, 'strong', '', titleTxt));
+          if (subTxt) {
+            const sub = el(doc, 'div', '', subTxt);
+            sub.style.fontSize = '12px';
+            sub.style.opacity = '0.8';
+            txt.appendChild(sub);
+          }
+          row.append(radio, txt);
+          list.appendChild(row);
+        };
+        for (const it of sorted) {
+          const nightsN = Math.max(1, Number(it.nights) || 1);
+          const dateTxt = it.checkIn ? formatDateDesktopRange(String(it.checkIn).slice(0, 10), String(it.checkOut || '').slice(0, 10)) : '';
+          addChoice(
+            it.itemId,
+            `${it.supplierName || it.title || 'Kh\u00e1ch s\u1ea1n'}${matchesThreadSupplier(it) ? ' (kh\u1edbp NCC)' : ''}`,
+            [dateTxt, `${nightsN} \u0111\u00eam`, it.roomsCount ? `${it.roomsCount} ph\u00f2ng` : '', it.supplierCodeRef ? `CODE ${it.supplierCodeRef}` : 'Ch\u1edd CODE'].filter(Boolean).join(' \u00b7 ')
+          );
+        }
+        addChoice(NEW_SERVICE, 'Th\u00eam th\u00e0nh d\u1ecbch v\u1ee5 m\u1edbi', 'T\u1ea1o d\u1ecbch v\u1ee5 kh\u00e1ch s\u1ea1n m\u1edbi trong \u0111\u01a1n t\u1eeb lu\u1ed3ng n\u00e0y (kh\u00f4ng g\u1eedi l\u1ea1i email, kh\u00f4ng tr\u1eeb qu\u1ef9 l\u1ea7n 2).');
+        feedback.appendChild(list);
+      }
+      if (ms.mismatch) {
+        const box = el(doc, 'div', 'tt-ol-note-box');
+        box.setAttribute('data-commit-qty-mismatch', 'true');
+        box.style.border = '1px solid #F59E0B';
+        box.style.background = '#FFFBEB';
+        box.appendChild(el(doc, 'strong', '', '\u0110\u1ed1i chi\u1ebfu s\u1ed1 \u0111\u00eam qu\u1ef9 Commit'));
+        const l1 = el(doc, 'div', '', `S\u1ed1 \u0111\u00eam \u0111\u00e3 tr\u1eeb qu\u1ef9 Commit (lu\u1ed3ng email): ${ms.mismatch.expected} \u0111\u00eam`);
+        const l2 = el(doc, 'div', '', `S\u1ed1 \u0111\u00eam d\u1ecbch v\u1ee5 trong \u0111\u01a1n ${ms.orderCode}: ${ms.mismatch.actual} \u0111\u00eam`);
+        const l3 = el(doc, 'div', '', 'Hai s\u1ed1 n\u00e0y kh\u00e1c nhau. N\u1ebfu b\u1ea5m x\u00e1c nh\u1eadn, h\u1ec7 th\u1ed1ng v\u1eabn g\u1eafn lu\u1ed3ng v\u00e0o d\u1ecbch v\u1ee5 n\u00e0y v\u00e0 gi\u1eef nguy\u00ean s\u1ed1 \u0111\u00eam \u0111\u00e3 tr\u1eeb; h\u00e3y ki\u1ec3m tra l\u1ea1i qu\u1ef9 Commit n\u1ebfu c\u1ea7n.');
+        l3.style.marginTop = '4px';
+        box.append(l1, l2, l3);
+        feedback.appendChild(box);
+      }
+      syncOk();
+    }
+
+    async function findOrder() {
+      const code = codeInp.value.trim().toUpperCase().replace(/\s+/g, '');
+      ms.orderCode = '';
+      ms.items = [];
+      ms.choice = '';
+      ms.mismatch = null;
+      if (!/^TIMES[A-Z]*\d{3,}$/.test(code)) {
+        renderFeedback('M\u00e3 \u0111\u01a1n ch\u01b0a \u0111\u00fang \u0111\u1ecbnh d\u1ea1ng TIMESBK...');
+        return;
+      }
+      ms.loading = true;
+      renderFeedback();
+      try {
+        const res = await client.getOrderDetail(code);
+        if (destroyed) return;
+        const ord = res?.order || res?.data?.order || null;
+        if (!ord || !ord.orderCode) throw Object.assign(new Error('NOT_FOUND'), { status: 404 });
+        const ordSt = String(ord.status || '').toLowerCase();
+        if (ord.isLocked === true || ord.isDeleted === true || ordSt === 'cancelled' || ordSt === 'deleted') {
+          ms.loading = false;
+          renderFeedback(`\u0110\u01a1n ${code} \u0111ang kh\u00f3a ho\u1eb7c \u0111\u00e3 h\u1ee7y/x\u00f3a, kh\u00f4ng th\u1ec3 g\u1eafn lu\u1ed3ng.`);
+          return;
+        }
+        const rawItems = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.orderItems) ? res.orderItems : []);
+        ms.items = rawItems
+          .map((it, i) => ({ ...it, itemId: it.itemId || it.id || `item_${String(i + 1).padStart(2, '0')}` }))
+          .filter((it) => String(it.itemStatus || '').toLowerCase() !== 'cancelled'
+            && String(it.serviceType || 'hotel').toLowerCase() === 'hotel');
+        ms.orderCode = String(ord.orderCode).trim().toUpperCase();
+        ms.loading = false;
+        renderFeedback();
+      } catch (err) {
+        if (destroyed) return;
+        ms.loading = false;
+        const notFound = err?.status === 404 || /NOT_FOUND/i.test(String(err?.code || err?.message || ''));
+        renderFeedback(notFound
+          ? `Kh\u00f4ng t\u00ecm th\u1ea5y \u0111\u01a1n ${code}. Kh\u00f4ng t\u1ef1 t\u1ea1o \u0111\u01a1n m\u1edbi.`
+          : (err?.message || 'Kh\u00f4ng t\u00ecm \u0111\u01b0\u1ee3c \u0111\u01a1n.'));
+      }
+    }
+
+    async function submitAttach() {
+      if (ms.busy || !ms.orderCode || !ms.choice || roleFlags.isPersonaReadOnly) return;
+      if (typeof client?.attachPendingThreadToOrder !== 'function') {
+        ctx.onToast?.('OpsClient ch\u01b0a h\u1ed7 tr\u1ee3 g\u1eafn lu\u1ed3ng v\u00e0o \u0111\u01a1n.', 'warn');
+        return;
+      }
+      ms.busy = true;
+      syncOk();
+      const isNew = ms.choice === NEW_SERVICE;
+      try {
+        await client.attachPendingThreadToOrder({
+          threadDocId: th.threadDocId,
+          orderCode: ms.orderCode,
+          ...(isNew ? { addAsNewService: true } : { targetItemId: ms.choice }),
+          ...(ms.mismatch ? { confirmQtyMismatch: true } : {})
+        });
+        if (destroyed) return;
+        ctx.onToast?.(`\u0110\u00e3 g\u1eafn lu\u1ed3ng email v\u00e0o \u0111\u01a1n ${ms.orderCode}.`, 'success');
+        closeInlineModal();
+        pendingThreads = pendingThreads.filter((x) => x.threadDocId !== th.threadDocId);
+        pendingAttachCount = pendingThreads.length;
+        updateTabsUi();
+        renderPendingAttachView();
+        loadPendingThreads({ silent: true });
+      } catch (err) {
+        if (destroyed) return;
+        ms.busy = false;
+        const errCode = String(err?.code || err?.payload?.error || '');
+        if (err?.status === 409 && errCode === 'COMMIT_QTY_MISMATCH') {
+          ms.mismatch = {
+            expected: Number(err?.payload?.expectedRoomNights) || 0,
+            actual: Number(err?.payload?.actualRoomNights) || 0
+          };
+          renderFeedback();
+          return;
+        }
+        renderFeedback(err?.message || 'Kh\u00f4ng th\u1ec3 g\u1eafn lu\u1ed3ng v\u00e0o \u0111\u01a1n.');
+      }
+    }
+
+    findBtn.addEventListener('click', findOrder);
+    codeInp.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        findOrder();
+      }
+    });
+    codeInp.addEventListener('input', () => {
+      if (ms.orderCode) {
+        ms.orderCode = '';
+        ms.items = [];
+        ms.choice = '';
+        ms.mismatch = null;
+        renderFeedback();
+      }
+    });
+    okBtn.addEventListener('click', submitAttach);
+
+    modal.append(head, body, foot);
+    backdrop.appendChild(modal);
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeInlineModal();
+    });
+    const mountRoot = doc.getElementById('tt-ops-root') || hostEl;
+    mountRoot.appendChild(backdrop);
+    activeModalEl = backdrop;
+    lockBackgroundScroll(true);
+    renderFeedback();
+  }
+
+  function renderPendingAttachView() {
+    metaRow.innerHTML = '';
+    const bar = el(doc, 'div', 'tt-ol-meta-left');
+    bar.style.display = 'flex';
+    bar.style.flexWrap = 'wrap';
+    bar.style.alignItems = 'center';
+    bar.style.gap = '8px';
+
+    const qFold = normalizeFold(state.q);
+    const filtered = pendingThreads.filter((th) => {
+      if (!qFold) return true;
+      return normalizeFold([
+        th.supplierName,
+        th.supplierCode,
+        th.guestRepName,
+        th.suggestedCode,
+        th.salesEmail,
+        th.checkIn,
+        th.checkOut
+      ].join(' ')).includes(qFold);
+    });
+    bar.appendChild(el(doc, 'span', 'tt-ol-scope-pill', `${filtered.length} lu\u1ed3ng ch\u1edd g\u1eafn \u0111\u01a1n`));
+    metaRow.appendChild(bar);
+
+    resultsSlot.innerHTML = '';
+    if (pendingLoading && pendingThreads.length === 0) {
+      const box = el(doc, 'div', 'tt-ol-state-box');
+      box.appendChild(el(doc, 'p', 'tt-ol-state-title', '\u0110ang t\u1ea3i danh s\u00e1ch Ch\u1edd g\u1eafn \u0111\u01a1n...'));
+      resultsSlot.appendChild(box);
+      return;
+    }
+    if (pendingError) {
+      const box = el(doc, 'div', 'tt-ol-state-box is-error');
+      box.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Kh\u00f4ng th\u1ec3 t\u1ea3i Ch\u1edd g\u1eafn \u0111\u01a1n'));
+      box.appendChild(el(doc, 'div', '', pendingError));
+      const retry = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Th\u1eed l\u1ea1i');
+      retry.type = 'button';
+      retry.style.marginTop = '10px';
+      retry.addEventListener('click', () => loadPendingThreads());
+      box.appendChild(retry);
+      resultsSlot.appendChild(box);
+      return;
+    }
+    if (filtered.length === 0) {
+      const box = el(doc, 'div', 'tt-ol-state-box');
+      box.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Ch\u01b0a c\u00f3 lu\u1ed3ng n\u00e0o ch\u1edd g\u1eafn \u0111\u01a1n'));
+      box.appendChild(el(doc, 'div', '', 'Email g\u1eedi t\u1eeb T\u1ea1o nhanh v\u1edbi \u00f4 "\u0110\u00e3 c\u00f3 \u0111\u01a1n, g\u1eafn m\u00e3 sau" s\u1ebd xu\u1ea5t hi\u1ec7n t\u1ea1i \u0111\u00e2y.'));
+      resultsSlot.appendChild(box);
+      return;
+    }
+
+    const listWrap = el(doc, 'div', 'tt-ol-pending-attach-list');
+    listWrap.setAttribute('data-pending-attach-list', 'true');
+    listWrap.style.display = 'flex';
+    listWrap.style.flexDirection = 'column';
+    listWrap.style.gap = '10px';
+
+    for (const th of filtered) {
+      const card = el(doc, 'article', 'tt-ol-card');
+      card.setAttribute('data-pending-thread-id', th.threadDocId);
+
+      const top = el(doc, 'div', 'tt-ol-card-top');
+      const topLeft = el(doc, 'div', 'tt-ol-card-top-left');
+      topLeft.style.flexWrap = 'wrap';
+      topLeft.style.gap = '6px';
+      topLeft.appendChild(el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Ch\u1edd g\u1eafn \u0111\u01a1n'));
+      if (th.suggestedCode) {
+        topLeft.appendChild(el(doc, 'span', 'tt-ol-scope-pill', `CODE g\u1ee3i \u00fd: ${th.suggestedCode}`));
+      }
+      const commitMeta = describePendingCommit(th);
+      const commitBadge = el(doc, 'span', `tt-ol-badge ${commitMeta.cls}`, commitMeta.label);
+      commitBadge.setAttribute('data-pending-commit-status', th.commitStatus || 'none');
+      top.append(topLeft, commitBadge);
+      card.appendChild(top);
+
+      card.appendChild(el(doc, 'h2', 'tt-ol-service-name', th.supplierName));
+
+      const metaParts = [];
+      if (th.guestRepName) metaParts.push(`Kh\u00e1ch: ${th.guestRepName}`);
+      if (th.checkIn) metaParts.push(`Ng\u00e0y \u1edf: ${formatDateDesktopRange(th.checkIn, th.checkOut)}`);
+      if (th.roomsCount) metaParts.push(`${th.roomsCount} ph\u00f2ng`);
+      if (th.nights) metaParts.push(`${th.nights} \u0111\u00eam`);
+      if (th.salesEmail && !roleFlags.isSalesOnly) metaParts.push(`Sales: ${th.salesEmail}`);
+      if (metaParts.length > 0) card.appendChild(el(doc, 'div', 'tt-ol-party-row', metaParts.join(' \u00b7 ')));
+
+      const actBar = el(doc, 'div', 'tt-ol-card-foot-area');
+      actBar.style.marginTop = '10px';
+      actBar.style.display = 'flex';
+      actBar.style.flexWrap = 'wrap';
+      actBar.style.alignItems = 'center';
+      actBar.style.gap = '8px';
+
+      if (!roleFlags.isPersonaReadOnly) {
+        const attachBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'G\u1eafn v\u00e0o \u0111\u01a1n');
+        attachBtn.type = 'button';
+        attachBtn.setAttribute('data-action', 'attach-pending-thread');
+        attachBtn.setAttribute('data-thread-id', th.threadDocId);
+        attachBtn.addEventListener('click', () => openAttachPendingModal(th));
+        actBar.appendChild(attachBtn);
+      }
+      if (/^https:\/\/mail\.google\.com\//.test(th.gmailWebUrl)) {
+        const mailLink = el(doc, 'a', 'tt-ol-btn tt-ol-btn-sm tt-ol-btn-soft', 'M\u1edf th\u01b0 g\u1ed1c');
+        mailLink.setAttribute('href', th.gmailWebUrl);
+        mailLink.setAttribute('target', '_blank');
+        mailLink.setAttribute('rel', 'noopener noreferrer');
+        actBar.appendChild(mailLink);
+      }
+      card.appendChild(actBar);
+      listWrap.appendChild(card);
+    }
+    resultsSlot.appendChild(listWrap);
+  }
+
+  async function loadPendingThreads({ silent = false } = {}) {
+    if (!client || typeof client.listPendingAttachThreads !== 'function') {
+      pendingLoading = false;
+      pendingError = 'Ch\u01b0a k\u1ebft n\u1ed1i API danh s\u00e1ch Ch\u1edd g\u1eafn \u0111\u01a1n.';
+      if (state.orderType === 'PENDING_ATTACH') renderPendingAttachView();
+      return;
+    }
+    if (!silent) {
+      pendingLoading = true;
+      pendingError = '';
+      if (state.orderType === 'PENDING_ATTACH') renderPendingAttachView();
+    }
+    refreshBtn.disabled = true;
+    try {
+      const res = await client.listPendingAttachThreads({ limit: 200 });
+      if (destroyed) return;
+      const rawArr = res?.threads || res?.items || res?.rows || [];
+      pendingThreads = (Array.isArray(rawArr) ? rawArr : []).map(normalizePendingThread).filter((t) => t.threadDocId);
+      pendingAttachCount = pendingThreads.length;
+      pendingLoading = false;
+      pendingError = '';
+      updateTabsUi();
+      if (state.orderType === 'PENDING_ATTACH') renderPendingAttachView();
+    } catch (err) {
+      if (destroyed) return;
+      pendingLoading = false;
+      pendingError = err?.message || 'L\u1ed7i k\u1ebft n\u1ed1i khi t\u1ea3i Ch\u1edd g\u1eafn \u0111\u01a1n.';
+      if (state.orderType === 'PENDING_ATTACH') renderPendingAttachView();
+    } finally {
+      if (!destroyed) refreshBtn.disabled = false;
+    }
+  }
+
   function renderResults() {
+    if (state.orderType === 'PENDING_ATTACH') {
+      renderPendingAttachView();
+      return;
+    }
     if (state.orderType === 'CTV_REQUESTS') {
       renderCtvRequestsView();
       return;
@@ -2861,8 +3333,17 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         ? client.listCtvRequests({ status: 'pending', limit: 50 }).catch(() => null)
         : Promise.resolve(null);
 
-      const [ordersRes, uncRes, ctvRes] = await Promise.all([ordersPromise, uncPromise, ctvCountPromise]);
+      const pendingCountPromise = typeof client.listPendingAttachThreads === 'function'
+        ? client.listPendingAttachThreads({ limit: 100 }).catch(() => null)
+        : Promise.resolve(null);
+
+      const [ordersRes, uncRes, ctvRes, pendingRes] = await Promise.all([ordersPromise, uncPromise, ctvCountPromise, pendingCountPromise]);
       if (destroyed) return;
+      if (pendingRes) {
+        const rawPend = pendingRes?.threads || pendingRes?.items || pendingRes?.rows || [];
+        pendingAttachCount = Array.isArray(rawPend) ? rawPend.length : 0;
+        updateTabsUi();
+      }
 
       const rawList = ordersRes?.orders || ordersRes?.items || ordersRes?.rows || [];
       allOrders = Array.isArray(rawList) ? rawList.map(normalizeOrderRow) : [];
@@ -2907,7 +3388,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   renderFilterButtonLabel();
   renderActiveFilterChips();
   renderFilterPanel();
-  if (state.orderType === 'CTV_REQUESTS') {
+  if (state.orderType === 'PENDING_ATTACH') {
+    await loadPendingThreads();
+  } else if (state.orderType === 'CTV_REQUESTS') {
     await loadCtvRequests();
   } else {
     await loadData({ keepScroll: true });

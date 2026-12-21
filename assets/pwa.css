@@ -20,9 +20,9 @@
   .ctv-install-pill{bottom:calc(68px + env(safe-area-inset-bottom,0px));right:10px;}
 }
 @media(display-mode:standalone){.ctv-install-pill,.ctv-install-card{display:none!important}}
-/* v6.7 Subtle bottom-left live version badge (synced with APP_VERSION / version.json) */
+/* v6.7/v6.8.13 Subtle bottom-left live version badge (visible above both CTV portal & /KLV #tt-ops-root) */
 .tt-app-version-badge{
-  position:fixed;left:10px;bottom:calc(5px + env(safe-area-inset-bottom,0px));z-index:82;
+  position:fixed;left:10px;bottom:calc(5px + env(safe-area-inset-bottom,0px));z-index:9999;
   display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;
   background:rgba(19,60,49,.74);color:rgba(255,255,255,.94);
   font:600 10.5px/1.25 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;

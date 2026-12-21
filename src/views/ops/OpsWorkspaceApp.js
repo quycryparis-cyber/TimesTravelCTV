@@ -50,7 +50,8 @@ const FINANCE_SUBTAB_SPECS = Object.freeze([
 const MANAGEMENT_MENU_SPECS = Object.freeze([
   { route: 'kpi', label: 'Chỉ tiêu KPI' },
   { route: 'go-live', label: 'Cài đặt & Go-Live' },
-  { route: 'staff', label: 'Nhân viên' }
+  { route: 'staff', label: 'Nhân viên' },
+  { route: 'loyalty', label: 'Điểm & Hạng CTV' }
 ]);
 
 const PILOT_PERSONA_SPECS = Object.freeze([
@@ -80,7 +81,8 @@ const ALL_OPS_ROUTES = new Set([
   'commissions',
   'reports',
   'kpi',
-  'go-live'
+  'go-live',
+  'loyalty'
 ]);
 
 function canAccessFinanceSubTab(subTab, actor) {
@@ -93,6 +95,10 @@ function canAccessFinanceSubTab(subTab, actor) {
 
 function canAccessManagementRoute(route, actor) {
   const r = String(route || '').toLowerCase();
+  if (r === 'loyalty') {
+    // v6.8.13 (#9): menu visible to every internal staff actor; the API applies RBAC 3 tiers (Sales self / Manager branch / Founder-Admin all).
+    return Boolean(actor?.email || actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isManager || actor?.isAccountant);
+  }
   if (r === 'staff') {
     return actor?.canViewStaff === true;
   }
@@ -484,7 +490,10 @@ export async function openOpsWorkspace({
   const rootEl = doc.createElement('div');
   rootEl.id = 'tt-ops-root';
   rootEl.setAttribute('data-ops-contract', OPS_UI_CONTRACT_VER);
-  if (klvEntryMode) rootEl.setAttribute('data-ops-klv-entry', 'true');
+  if (klvEntryMode) {
+    rootEl.setAttribute('data-ops-klv-entry', 'true');
+    doc.body.classList?.remove?.('auth-locked');
+  }
 
   // 1. Topbar
   const topbar = doc.createElement('header');
@@ -1322,6 +1331,12 @@ export async function openOpsWorkspace({
         const mod = await import('./OpsGoLiveSettingsView.js');
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsGoLiveSettingsView(viewHost, ctx, routeParams);
+      } else if (currentRoute === 'loyalty') {
+        // v6.8.13 (#9): lazy dynamic import only (0 KB in the CTV bundle); defensively release the CTV auth gate on /KLV.
+        doc.body.classList?.remove?.('auth-locked');
+        const mod = await import('./OpsLoyaltyView.js');
+        if (seq !== routeSeq || isClosed) return;
+        maybeCleanup = await mod.renderOpsLoyaltyView(viewHost, ctx, routeParams);
       } else if (currentRoute === 'staff') {
         try {
           const { mountOpsStaffView } = await import('./OpsStaffView.js');

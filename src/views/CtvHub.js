@@ -408,23 +408,108 @@ export function renderCtvCorner(host, {
       const usablePoints = Math.max(0, Number(summary.usablePoints ?? 0));
       const tierPoints = Math.max(0, Number(summary.tierPoints ?? usablePoints));
       const pointDebt = Math.max(0, Number(summary.pointDebt ?? 0));
+      // v6.8.13 (#5): Điểm chờ = đã ghi nhận nhưng chỉ chuyển sang khả dụng sau check-out + đối soát thu đủ 100%.
+      const pendingPoints = Math.max(0, Number(summary.pendingPoints ?? 0));
       const tierInfo = summary.tierLabel
-        ? { key: String(summary.tier || 'SILVER'), label: String(summary.tierLabel) }
-        : resolveCtvTier(tierPoints, cfg);
+        ? { key: String(summary.tierKey || summary.tier || 'SILVER'), label: String(summary.tierLabel) }
+        : (resolveCtvTier(tierPoints, cfg) || { key: 'SILVER', label: 'Hạng Bạc' });
+      const tierDisplayList = Array.isArray(summary.tiers) && summary.tiers.length
+        ? summary.tiers
+        : (Array.isArray(cfg.tiers) ? cfg.tiers : []);
+      const tierRuleText = tierDisplayList
+        .map((t) => `${t.label}: ${t.configured === false ? 'Chưa cấu hình' : (Number(t.minPoints) > 0 ? `>= ${t.minPoints} điểm` : '0 điểm')}`)
+        .join(' · ');
+      const unconfiguredTiers = tierDisplayList.filter((t) => t && t.key !== 'SILVER' && t.configured === false);
+      const nextTierInfo = summary.nextTier || null;
+      const progressText = nextTierInfo
+        ? `Còn ${Math.max(0, Number(summary.pointsToNextTier ?? 0))} điểm xét hạng nữa để lên ${nextTierInfo.label}.`
+        : (unconfiguredTiers.length
+          ? unconfiguredTiers.map((t) => `${t.label}: Chưa cấu hình`).join(' · ')
+          : 'Bạn đang ở hạng cao nhất hiện có.');
 
       const walletCard = el('article', undefined, 'p4block tt-loyalty-wallet');
       walletCard.setAttribute('data-ctv-loyalty-wallet', '1');
       walletCard.append(
         el('div', `${tierInfo.label} · ${usablePoints} điểm khả dụng`, 'tt-loyalty-wallet-head'),
         el('p', `Giá trị quy đổi: ${formatVndDot(usablePoints * pointValue)} (1 điểm = ${formatVndDot(pointValue)} · Tích 1 điểm / đêm phòng hoàn tất & đối soát thu đủ).`, 'p4note'),
-        el('p', `Điểm xét hạng: ${tierPoints} điểm (Bạc: 0 · Vàng: >= 100 · Kim cương: >= 500).`, 'p4note')
+        el('p', `Điểm xét hạng: ${tierPoints} điểm (${tierRuleText || 'Hạng Bạc: 0 điểm'}).`, 'p4note')
       );
+      const statGrid = el('div', undefined, 'tt-loyalty-stats');
+      statGrid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:10px 0';
+      for (const [statKey, statLabel, statValue] of [
+        ['usable', 'Điểm khả dụng', String(usablePoints)],
+        ['pending', 'Điểm chờ', String(pendingPoints)],
+        ['tier-points', 'Điểm xét hạng', String(tierPoints)],
+        ['tier', 'Hạng hiện tại', tierInfo.label]
+      ]) {
+        const box = el('div', undefined, 'tt-loyalty-stat');
+        box.setAttribute('data-ctv-loyalty-stat', statKey);
+        box.style.cssText = 'border:1px solid #E8E2DA;border-radius:12px;padding:10px 12px;background:#fff';
+        const lbl = el('div', statLabel, 'p4note');
+        const val = el('strong', statValue);
+        val.style.cssText = 'display:block;font-size:18px;margin-top:2px';
+        box.append(lbl, val);
+        statGrid.append(box);
+      }
+      walletCard.append(statGrid);
+      const pendingNote = el('p', 'Điểm chờ được cộng sau khi khách check-out và Kế toán đối soát thu đủ 100%; hệ thống tự chuyển sang điểm khả dụng khi đến hạn.', 'p4note');
+      pendingNote.setAttribute('data-ctv-loyalty-pending-note', '1');
+      const progressNote = el('p', `Tiến độ lên hạng: ${progressText}`, 'p4note');
+      progressNote.setAttribute('data-ctv-loyalty-progress', '1');
+      walletCard.append(pendingNote, progressNote, el('p', 'Tính năng đổi điểm thành quà hoặc tiền chưa mở; điểm hiện chỉ dùng để tích lũy và xét hạng.', 'p4note'));
       if (pointDebt > 0) {
         const debtEl = el('p', `Công nợ điểm đang khấu trừ (pointDebt): ${pointDebt} điểm — sẽ tự động trừ dần ở các đơn hoàn tất kế tiếp.`, 'tt-loyalty-debt-note');
         debtEl.setAttribute('data-ctv-point-debt', String(pointDebt));
         walletCard.append(debtEl);
       }
       panel.append(walletCard);
+
+      // v6.8.13 (#5): per-order history of this CTV only (pending + credited), no NET price / wallet data.
+      const pendingHist = Array.isArray(loyaltyDetail?.pendingItems) ? loyaltyDetail.pendingItems : [];
+      const orderHist = Array.isArray(loyaltyDetail?.orderHistory) ? loyaltyDetail.orderHistory : [];
+      const histRows = [
+        ...pendingHist.map((p) => ({
+          orderCode: p.orderCode,
+          channel: p.sourceChannel,
+          dateText: p.checkOut ? viDate(p.checkOut) : '—',
+          statusText: 'Điểm chờ (cộng sau check-out và đối soát đủ 100%)',
+          points: Number(p.pendingPoints || 0)
+        })),
+        ...orderHist.map((r) => ({
+          orderCode: r.orderCode,
+          channel: r.sourceChannel,
+          dateText: r.createdAt ? viDate(String(r.createdAt).slice(0, 10)) : '—',
+          statusText: /REVERSAL/i.test(String(r.type || '')) ? 'Đã hoàn / điều chỉnh giảm' : (/ADJUST/i.test(String(r.type || '')) ? 'Điều chỉnh' : 'Đã cộng điểm khả dụng'),
+          points: Number(r.pointsDelta || 0)
+        }))
+      ];
+      panel.append(el('h3', `Lịch sử điểm theo đơn (${histRows.length})`));
+      if (!histRows.length) {
+        panel.append(el('p', 'Chưa có đơn nào phát sinh điểm. Điểm sẽ hiển thị tại đây sau khi đơn được đối soát thu đủ.', 'p4note'));
+      } else {
+        const hWrap = el('div', undefined, 'p4scroll');
+        const hTbl = el('table', undefined, 'p4table tt-loyalty-order-tbl');
+        const hHead = el('thead');
+        const hHr = el('tr');
+        for (const hTxt of ['Đơn hàng', 'Nguồn', 'Ngày', 'Trạng thái', 'Điểm']) hHr.append(el('th', hTxt));
+        hHead.append(hHr);
+        hTbl.append(hHead);
+        const hBody = el('tbody');
+        for (const r of histRows.slice(0, 30)) {
+          const tr = el('tr');
+          tr.append(
+            el('td', r.orderCode || '—'),
+            el('td', r.channel === 'zalo' ? 'Zalo' : (r.channel === 'web' ? 'Web' : '—')),
+            el('td', r.dateText),
+            el('td', r.statusText),
+            el('td', (r.points >= 0 ? '+' : '') + String(r.points))
+          );
+          hBody.append(tr);
+        }
+        hTbl.append(hBody);
+        hWrap.append(hTbl);
+        panel.append(hWrap);
+      }
 
       const ledgerEntries = Array.isArray(loyaltyDetail?.recentLedger)
         ? loyaltyDetail.recentLedger
