@@ -46,18 +46,27 @@ export function buildVietQrPayload({
   bankAccount = null,
   amount = 0,
   orderCode = '',
-  remainingReceivable = 0
+  remainingReceivable = null,
+  allowOverRemaining = false
 } = {}) {
   const cleanCode = String(orderCode || '').trim().toUpperCase();
   if (!cleanCode) {
-    return { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Thiếu mã nội bộ đơn hàng.' };
+    return { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Gắn mã nội bộ để tạo QR.' };
   }
   const intAmount = Math.round(Number(amount) || 0);
-  const intRem = Math.max(0, Math.round(Number(remainingReceivable) || 0));
+  const hasRemCheck = remainingReceivable !== null && remainingReceivable !== undefined && remainingReceivable !== '';
+  const intRem = hasRemCheck ? Math.max(0, Math.round(Number(remainingReceivable) || 0)) : 0;
+  if (!allowOverRemaining && hasRemCheck && intRem <= 0) {
+    return {
+      ok: false,
+      error: 'ORDER_ALREADY_PAID',
+      message: 'Đơn hàng đã thu đủ (còn phải thu 0đ), không tạo thêm mã QR.'
+    };
+  }
   if (!Number.isSafeInteger(intAmount) || intAmount <= 0) {
     return { ok: false, error: 'INVALID_QR_AMOUNT', message: 'Số tiền tạo mã QR phải lớn hơn 0đ.' };
   }
-  if (intRem > 0 && intAmount > intRem) {
+  if (!allowOverRemaining && hasRemCheck && intAmount > intRem) {
     return {
       ok: false,
       error: 'AMOUNT_EXCEEDS_REMAINING',
@@ -85,7 +94,8 @@ export function buildVietQrPayload({
     isPilotMock = false;
   }
 
-  const memo = normalizeMemoAscii(isPilotMock ? `MAU TEST PILOT ${cleanCode}` : cleanCode);
+  // #10: Transfer memo is STRICTLY the saved internal order code ONLY (NO "MAU TEST PILOT " prefix, NO extra words/spaces)
+  const memo = normalizeMemoAscii(cleanCode).replace(/\s+/g, '');
   const beneficiary = tlv('00', bankUsed.bankBin) + tlv('01', bankUsed.accountNumber);
   const merchantAcc = tlv('00', 'A000000727') + tlv('01', beneficiary) + tlv('02', 'QRIBFTTA');
   const additionalData = tlv('08', memo);
@@ -484,6 +494,7 @@ export function openOrderPaymentQrModal({
   order = {},
   dataEnv = 'pilot',
   bankAccounts = [],
+  allowOverRemaining = false,
   doc = globalThis.document,
   onToast = null
 } = {}) {
@@ -507,7 +518,7 @@ export function openOrderPaymentQrModal({
   head.className = 'tt-ol-modal-head';
   const title = doc.createElement('h3');
   title.className = 'tt-ol-modal-title';
-  title.textContent = `QR thanh toán · ${orderCode}`;
+  title.textContent = `QR thanh toán · ${orderCode || 'Chờ gắn mã'}`;
   const closeBtn = doc.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'ops-btn ops-btn-ghost ops-btn-sm';
@@ -520,20 +531,106 @@ export function openOrderPaymentQrModal({
   body.style.flexDirection = 'column';
   body.style.gap = '12px';
 
+  const qrCtrl = mountInlineOrderPaymentQr({
+    container: body,
+    order,
+    dataEnv,
+    bankAccounts: defaultBank ? [defaultBank] : [],
+    allowOverRemaining: Boolean(allowOverRemaining),
+    hideHeader: true,
+    doc,
+    onToast
+  });
+
+  modal.append(head, body);
+  backdrop.appendChild(modal);
+
+  const closeModal = () => {
+    qrCtrl?.destroy?.();
+    backdrop.remove();
+  };
+  closeBtn.addEventListener('click', closeModal);
+  backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeModal(); });
+
+  doc.body.appendChild(backdrop);
+  return { close: closeModal, getResult: () => qrCtrl?.getResult?.() || null };
+}
+
+/**
+ * #10 Reusable inline QR payment card — used directly below Quick Order email preview
+ * (allowOverRemaining: true, no max cap, no jump button) and inside Detail modal (allowOverRemaining: false).
+ */
+export function mountInlineOrderPaymentQr({
+  container,
+  order = {},
+  dataEnv = 'pilot',
+  bankAccounts = [],
+  allowOverRemaining = false,
+  pendingAttach = false,
+  hideHeader = false,
+  doc = globalThis.document,
+  onToast = null
+} = {}) {
+  if (!doc || !container) return null;
+  const orderCode = String(order.orderCode || '').trim().toUpperCase();
+  const isPendingAttach = Boolean(pendingAttach || order.pendingAttach || !orderCode || /^PENDING/i.test(orderCode));
+  const remaining = Math.max(0, Math.round(Number(order.remainingReceivable ?? Math.max(0, (Number(order.totalReceivable) || 0) - (Number(order.actualReceived) || 0))) || 0));
+  const defaultBank = Array.isArray(bankAccounts) && bankAccounts.length ? bankAccounts[0] : null;
+  const isLive = String(dataEnv || 'pilot').toLowerCase() === 'live';
+
+  const root = doc.createElement('div');
+  root.className = 'tt-ops-qr-inline-card';
+  root.dataset.qrBlock = 'order-payment-qr';
+  root.style.cssText = hideHeader
+    ? 'display:flex;flex-direction:column;gap:12px;'
+    : 'display:flex;flex-direction:column;gap:12px;margin-top:16px;padding:14px;border:1px solid #E5E7EB;border-radius:12px;background:#FAFAFA;';
+
+  if (!hideHeader) {
+    const hd = doc.createElement('div');
+    hd.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+    const h4 = doc.createElement('h4');
+    h4.style.cssText = 'margin:0;font-size:15px;font-weight:700;color:#111827;';
+    h4.textContent = 'QR thu tiền khách';
+    const sub = doc.createElement('span');
+    sub.className = 'ops-help';
+    sub.textContent = isPendingAttach ? 'Chờ gắn mã nội bộ' : `Nội dung CK: ${orderCode}`;
+    hd.append(h4, sub);
+    root.appendChild(hd);
+  }
+
   if (!isLive) {
     const pilotWarn = doc.createElement('div');
+    pilotWarn.dataset.qrPilotBanner = '1';
     pilotWarn.style.cssText = 'padding:10px 12px;border-radius:10px;background:#FEF2F2;border:1.5px solid #DC2626;color:#991B1B;font-size:12.5px;font-weight:700;text-align:center;';
     pilotWarn.textContent = 'MẪU TEST PILOT — DỮ LIỆU GIẢ, KHÔNG CHUYỂN TIỀN THẬT';
-    body.appendChild(pilotWarn);
+    root.appendChild(pilotWarn);
+  }
+
+  if (isPendingAttach) {
+    const blocked = doc.createElement('div');
+    blocked.dataset.qrPendingBlocked = '1';
+    blocked.style.cssText = 'padding:12px;border-radius:10px;background:#FFFBEB;border:1px solid #F59E0B;color:#92400E;font-size:13px;font-weight:600;';
+    blocked.textContent = 'Gắn mã nội bộ để tạo QR. Đơn đang ở trạng thái chờ gắn mã vẫn soạn và gửi email NCC bình thường.';
+    root.appendChild(blocked);
+    container.appendChild(root);
+    return {
+      root,
+      destroy: () => root.remove(),
+      getResult: () => ({ ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Gắn mã nội bộ để tạo QR.' })
+    };
   }
 
   const amtWrap = doc.createElement('div');
   const amtLbl = doc.createElement('label');
   amtLbl.className = 'ops-label';
-  amtLbl.textContent = `Số tiền thanh toán / đặt cọc (tối đa ${formatVndDot(remaining)})`;
+  amtLbl.textContent = allowOverRemaining
+    ? 'Số tiền thanh toán / đặt cọc (đ)'
+    : `Số tiền thanh toán / đặt cọc (tối đa ${formatVndDot(remaining)})`;
   const amtInp = doc.createElement('input');
   amtInp.type = 'text';
   amtInp.className = 'ops-input';
+  amtInp.dataset.qrAmountInput = '1';
+  amtInp.placeholder = remaining > 0 ? `Gợi ý: ${formatVndDot(remaining)}` : 'Nhập số tiền cần thu (đ)';
   amtInp.value = remaining > 0 ? String(remaining) : '';
   const amtErr = doc.createElement('div');
   amtErr.className = 'ops-help';
@@ -556,6 +653,7 @@ export function openOrderPaymentQrModal({
   qrHost.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px;border:1px solid #E5E7EB;border-radius:12px;background:#FFFFFF;';
 
   const qrInfo = doc.createElement('div');
+  qrInfo.dataset.qrInfoLine = '1';
   qrInfo.style.cssText = 'font-size:12.5px;color:#374151;text-align:center;line-height:1.5;';
 
   const actions = doc.createElement('div');
@@ -563,20 +661,21 @@ export function openOrderPaymentQrModal({
   const copyMemoBtn = doc.createElement('button');
   copyMemoBtn.type = 'button';
   copyMemoBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+  copyMemoBtn.dataset.qrCopyMemo = '1';
   copyMemoBtn.textContent = 'Sao chép nội dung CK';
   const dlPngBtn = doc.createElement('button');
   dlPngBtn.type = 'button';
   dlPngBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+  dlPngBtn.dataset.qrDownloadPng = '1';
   dlPngBtn.textContent = 'Tải ảnh QR (PNG)';
   actions.append(copyMemoBtn, dlPngBtn);
 
   const note = doc.createElement('div');
   note.className = 'ops-help';
-  note.textContent = 'Lưu ý: Tạo hoặc quét mã QR không đồng nghĩa hệ thống đã ghi nhận thu tiền. Kế toán chỉ lập Phiếu thu sau khi xác minh tiền thực vào tài khoản.';
+  note.textContent = 'Lưu ý: Tạo hoặc quét mã QR không đồng nghĩa hệ thống đã ghi nhận thu tiền và không tự đính kèm vào email NCC. Kế toán chỉ lập Phiếu thu sau khi xác minh tiền thực vào tài khoản.';
 
-  body.append(amtWrap, bankWrap, qrHost, qrInfo, actions, note);
-  modal.append(head, body);
-  backdrop.appendChild(modal);
+  root.append(amtWrap, bankWrap, qrHost, qrInfo, actions, note);
+  container.appendChild(root);
 
   let currentResult = null;
   const renderQr = (val) => {
@@ -585,7 +684,8 @@ export function openOrderPaymentQrModal({
       bankAccount: defaultBank,
       amount: val ?? 0,
       orderCode,
-      remainingReceivable: remaining
+      remainingReceivable: allowOverRemaining ? null : remaining,
+      allowOverRemaining: Boolean(allowOverRemaining)
     });
     currentResult = built;
     if (!built.ok) {
@@ -604,7 +704,7 @@ export function openOrderPaymentQrModal({
   };
 
   const vndCtrl = bindVndMoneyInput(amtInp, {
-    allowEmpty: false,
+    allowEmpty: allowOverRemaining,
     errorEl: amtErr,
     onValidChange: (val) => renderQr(val)
   });
@@ -671,14 +771,21 @@ export function openOrderPaymentQrModal({
     }
   });
 
-  const closeModal = () => {
-    vndCtrl.destroy();
-    backdrop.remove();
-  };
-  closeBtn.addEventListener('click', closeModal);
-  backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeModal(); });
+  if (remaining > 0 || !allowOverRemaining) {
+    renderQr(remaining);
+  } else {
+    bankInp.value = `${(isLive && defaultBank?.bankName) || PILOT_MOCK_BANK_ACCOUNT.bankName} · ${(isLive && (defaultBank?.accountNumber || defaultBank?.accountNo)) || PILOT_MOCK_BANK_ACCOUNT.accountNumber}`;
+    qrInfo.textContent = `Nhập số tiền (đ) để tạo mã QR · Nội dung CK: ${orderCode}`;
+    dlPngBtn.disabled = true;
+  }
 
-  renderQr(remaining);
-  doc.body.appendChild(backdrop);
-  return { close: closeModal, getResult: () => currentResult };
+  return {
+    root,
+    renderQr,
+    destroy: () => {
+      vndCtrl.destroy();
+      root.remove();
+    },
+    getResult: () => currentResult
+  };
 }

@@ -64,6 +64,15 @@ function normRoomDedupKey(raw) {
     .toLowerCase();
 }
 
+export {
+  parseChildAgesAndBirthdates,
+  formatChildrenEmailLine,
+  formatPublicChildAgesLabel,
+  stripBirthdatePiiForPublic,
+  CHILD_AGE_INPUT_PLACEHOLDER,
+  CHILD_AGE_INPUT_HINT
+} from './ChildAgeBirthdateParser.js';
+
 export function normalizeChildAgesText(raw) {
   const str = String(raw ?? '').trim();
   if (!str) return '';

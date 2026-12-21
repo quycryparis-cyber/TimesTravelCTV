@@ -634,8 +634,10 @@ test('v6.8.6 [TC08] OpsVietQr.js CRC16-CCITT vector, Reed-Solomon zero-syndrome 
   });
   assert.equal(pilotBuilt.ok, true);
   assert.equal(pilotBuilt.isPilotMock, true);
+  assert.equal(pilotBuilt.memo, 'TIMESBK0127', 'v6.8.21 #10: QR memo must be strictly the internal order code with NO prefix');
   assert.ok(pilotBuilt.qrPayload.includes('000000000000'));
-  assert.ok(pilotBuilt.qrPayload.includes('MAU TEST PILOT'));
+  assert.equal(pilotBuilt.qrPayload.includes('MAU TEST PILOT'), false, 'v6.8.21 #10: QR payload memo must NEVER contain MAU TEST PILOT prefix');
+  assert.ok(pilotBuilt.pilotBannerText.includes('MẪU TEST PILOT'), 'Pilot warning banner outside memo must remain visible');
   assert.equal(pilotBuilt.qrPayload.includes('999988887777'), false, 'Pilot QR must NEVER embed real account number');
 
   const matrix = qrMod.encodeQrMatrix(pilotBuilt.qrPayload, { eccLevel: 'M' });
@@ -647,6 +649,14 @@ test('v6.8.6 [TC08] OpsVietQr.js CRC16-CCITT vector, Reed-Solomon zero-syndrome 
   const over = qrMod.buildVietQrPayload({ dataEnv: 'pilot', amount: 9000000, orderCode: 'TIMESBK0127', remainingReceivable: 8000000 });
   assert.equal(over.ok, false);
   assert.equal(over.error, 'AMOUNT_EXCEEDS_REMAINING');
+
+  const alreadyPaid = qrMod.buildVietQrPayload({ dataEnv: 'pilot', amount: 1000000, orderCode: 'TIMESBK0127', remainingReceivable: 0 });
+  assert.equal(alreadyPaid.ok, false);
+  assert.equal(alreadyPaid.error, 'ORDER_ALREADY_PAID');
+
+  const quickFlex = qrMod.buildVietQrPayload({ dataEnv: 'pilot', amount: 15000000, orderCode: 'TIMESBK0127', remainingReceivable: 0, allowOverRemaining: true });
+  assert.equal(quickFlex.ok, true);
+  assert.equal(quickFlex.memo, 'TIMESBK0127');
 });
 
 test('v6.8.6 [TC09] A4 Receipt PDF preserves historical remainingReceivableAfter snapshot & strips internal note/NET/profit', async () => {
