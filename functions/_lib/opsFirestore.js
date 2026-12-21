@@ -161,6 +161,113 @@ export async function listCollectionBounded(env, saToken, collection, { maxPages
 }
 
 /**
+ * Single-field Firestore REST :runQuery helper (v6.8.20 — #6 quota guard).
+ * - Strictly single-field filter (ZERO orderBy -> 0 composite Firestore indexes required).
+ * - Automatically chunks IN queries to <= 30 values per request (Firestore hard cap).
+ * - Falls back cleanly to listCollectionBounded + in-memory match when `:runQuery` is unsupported by local test mocks.
+ */
+export async function fsRunQuery(
+  env,
+  saToken,
+  collection,
+  { fieldPath, op = 'IN', values = [], value = undefined, limit = 500, fallbackToBounded = true, maxFallbackDocs = 1200 } = {},
+  fetcher = fetch
+) {
+  const cleanField = String(fieldPath || '').trim();
+  const cleanOp = String(op || 'IN').trim().toUpperCase();
+  const safeLimit = Math.max(1, Math.min(2000, Number(limit) || 500));
+
+  const targetValues = cleanOp === 'IN'
+    ? [...new Set((Array.isArray(values) ? values : []).filter((v) => v !== null && v !== undefined && v !== ''))]
+    : [value];
+
+  if (!cleanField || (cleanOp === 'IN' && targetValues.length === 0)) {
+    return { docs: [], driver: 'empty_filter' };
+  }
+
+  const runChunk = async (chunkVals) => {
+    const fieldFilter = cleanOp === 'IN'
+      ? {
+          field: { fieldPath: cleanField },
+          op: 'IN',
+          value: { arrayValue: { values: chunkVals.map((v) => toFirestoreValue(v)) } }
+        }
+      : {
+          field: { fieldPath: cleanField },
+          op: cleanOp,
+          value: toFirestoreValue(chunkVals[0])
+        };
+
+    const structuredQuery = {
+      from: [{ collectionId: collection }],
+      where: { fieldFilter },
+      limit: safeLimit
+    };
+
+    const res = await fetcher(`${fsBaseUrl(env)}:runQuery`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${saToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ structuredQuery })
+    });
+    if (!res || !res.ok) {
+      throw Object.assign(new Error(`FS_RUN_QUERY_FAILED_${res?.status || 0}`), { status: res?.status || 0 });
+    }
+    const rows = await res.json();
+    const out = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (row && row.document && row.document.name) {
+        out.push({
+          id: String(row.document.name).split('/').pop() || '',
+          data: parseFirestoreDoc(row.document) || {},
+          updateTime: row.document.updateTime || ''
+        });
+      }
+    }
+    return out;
+  };
+
+  try {
+    const byId = new Map();
+    if (cleanOp === 'IN') {
+      for (let i = 0; i < targetValues.length; i += 30) {
+        const chunk = targetValues.slice(i, i + 30);
+        const docs = await runChunk(chunk);
+        for (const d of docs) {
+          if (d.id && !byId.has(d.id)) byId.set(d.id, d);
+        }
+        if (byId.size >= safeLimit) break;
+      }
+    } else {
+      const docs = await runChunk(targetValues);
+      for (const d of docs) {
+        if (d.id && !byId.has(d.id)) byId.set(d.id, d);
+      }
+    }
+    return { docs: Array.from(byId.values()).slice(0, safeLimit), driver: 'run_query' };
+  } catch (err) {
+    if (!fallbackToBounded) throw err;
+    const allDocs = await listCollectionBounded(
+      env,
+      saToken,
+      collection,
+      { maxPages: 4, pageSize: 300, maxDocs: maxFallbackDocs },
+      fetcher
+    );
+    const wantedSet = new Set(targetValues.map((v) => String(v)));
+    const matched = allDocs.filter((doc) => {
+      const actual = doc?.data?.[cleanField];
+      if (cleanOp === 'IN') return actual !== undefined && actual !== null && wantedSet.has(String(actual));
+      if (cleanOp === 'EQUAL') return String(actual ?? '') === String(targetValues[0] ?? '');
+      return true;
+    });
+    return { docs: matched.slice(0, safeLimit), driver: 'fallback_bounded' };
+  }
+}
+
+/**
  * ACID Firestore REST transaction with automatic 3x retry on 409 ABORTED / contention.
  */
 export async function runFirestoreTransaction(env, saToken, callback, { maxRetries = 3, fetcher = fetch } = {}) {

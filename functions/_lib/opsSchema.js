@@ -105,6 +105,103 @@ export function isValidSupplierCodeV684(raw) {
   return /^(?:KS|XE|VE|MB|LT|KHAC)\d{4,8}$/.test(String(raw || '').trim().toUpperCase());
 }
 
+export function isLegacyOrCanonicalSupplierCode(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return false;
+  if (isValidSupplierCodeV684(s)) return true;
+  return /^NCC[-_]?[A-Z0-9]{2,12}$/.test(s);
+}
+
+export const STAFF_ID_CANONICAL_RE = /^NV\d{3,}$/;
+
+export function normalizeCanonicalStaffId(raw) {
+  const s = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!s || s.includes('@')) return '';
+  return STAFF_ID_CANONICAL_RE.test(s) ? s : '';
+}
+
+export function isCanonicalStaffId(raw) {
+  return Boolean(normalizeCanonicalStaffId(raw));
+}
+
+export const SUPPLIER_FUND_GROUP_KEYS = Object.freeze(['commit', 'voucher', 'top_account', 'quy_om']);
+export const SUPPLIER_PUBLIC_COMMIT_VOUCHER_GROUPS = Object.freeze(['commit', 'voucher', 'top_account']);
+export const OPS_NIGHT_DATE_BASIS = Object.freeze(['check_in', 'check_out', 'booking_date']);
+export const OPS_NIGHT_PERIOD_MODES = Object.freeze(['all_year', 'month', 'quarter']);
+
+export function normalizeFundGroupTokenV6820(raw) {
+  const s = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s/-]+/g, '_');
+  if (!s) return '';
+  if (s === 'commit') return 'commit';
+  if (s === 'voucher') return 'voucher';
+  if (s === 'top_account' || s === 'topaccount' || s === 'top_acc' || s === 'topacc') return 'top_account';
+  if (s === 'quy_om' || s === 'quyom' || s === 'allotment' || s === 'lock') return 'quy_om';
+  if (s === 'commit_voucher' || s === 'commitvoucher') return 'commit_voucher';
+  return '';
+}
+
+export function normalizeSupplierFundGroupsV6820(raw = {}, opts = {}) {
+  const explicit = new Set();
+  let sawLegacyCombined = false;
+  const list = Array.isArray(raw)
+    ? raw
+    : (Array.isArray(raw?.fundGroups) ? raw.fundGroups : []);
+
+  for (const item of list) {
+    const tok = normalizeFundGroupTokenV6820(item);
+    if (tok === 'commit_voucher') sawLegacyCombined = true;
+    else if (SUPPLIER_FUND_GROUP_KEYS.includes(tok)) explicit.add(tok);
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    if (raw.hasCommit === true || raw.fundCommit === true) explicit.add('commit');
+    if (raw.hasVoucher === true || raw.fundVoucher === true) explicit.add('voucher');
+    if (raw.hasTopAccount === true || raw.fundTopAccount === true) explicit.add('top_account');
+    if (raw.hasQuyOm === true || raw.fundQuyOm === true) explicit.add('quy_om');
+    if (raw.hasCommitVoucher === true && !explicit.has('commit') && !explicit.has('voucher') && !explicit.has('top_account')) {
+      sawLegacyCombined = true;
+    }
+    if (raw.legacyCommitVoucherPending === true) sawLegacyCombined = true;
+  }
+  if (opts.legacyCommitVoucher === true) sawLegacyCombined = true;
+
+  const ordered = SUPPLIER_FUND_GROUP_KEYS.filter((k) => explicit.has(k));
+  const hasExplicitPublicGroup = SUPPLIER_PUBLIC_COMMIT_VOUCHER_GROUPS.some((k) => explicit.has(k));
+  // 5.3 A (modified by client): NEVER fake-assign Commit/Voucher/Top Account for ambiguous legacy entries;
+  // keep legacyCommitVoucherPending=true so old catalog items are not reset until reviewed!
+  const legacyCommitVoucherPending = Boolean(
+    opts.preserveLegacyPending !== false && sawLegacyCombined && !hasExplicitPublicGroup
+  );
+  return {
+    fundGroups: ordered,
+    hasCommit: explicit.has('commit'),
+    hasVoucher: explicit.has('voucher'),
+    hasTopAccount: explicit.has('top_account'),
+    hasQuyOm: explicit.has('quy_om'),
+    hasCommitVoucher: hasExplicitPublicGroup || legacyCommitVoucherPending,
+    legacyCommitVoucherPending
+  };
+}
+
+export function matchesSupplierFundGroupFilter(supplier = {}, selectedFilters = []) {
+  const filters = (Array.isArray(selectedFilters) ? selectedFilters : [selectedFilters])
+    .map((f) => normalizeFundGroupTokenV6820(f))
+    .filter(Boolean);
+  if (!filters.length) return true;
+  const norm = normalizeSupplierFundGroupsV6820(supplier);
+  return filters.some((f) => {
+    if (f === 'commit_voucher') {
+      return norm.hasCommit || norm.hasVoucher || norm.hasTopAccount || norm.legacyCommitVoucherPending;
+    }
+    return norm.fundGroups.includes(f);
+  });
+}
+
 export function formatCanonicalBranchCode(rawBranch) {
   const raw = sanitizeOpsText(rawBranch || '', 60);
   if (!raw) return '';
