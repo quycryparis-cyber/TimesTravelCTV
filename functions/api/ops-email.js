@@ -78,6 +78,7 @@ import {
   buildCommitDocIdCandidates,
   computeItemRoomNights
 } from './ops-suppliers.js';
+import { formatChildrenEmailLine } from '../../src/utils/ChildAgeBirthdateParser.js';
 
 const COMPANY_DOMAIN = '@timestravel.vn';
 const STRICT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -88,6 +89,47 @@ const EMAIL_READ_ONLY_ACTIONS = new Set([
   'get_thread',
   'list_pending_attach_threads'
 ]);
+
+const URGENT_PREFIX_RE = /^(?:\[GẤP\]\s*)+/u;
+
+/**
+ * v6.8.20 (#9): exactly ONE "[GẤP] " prefix, never "[GẤP] [GẤP]".
+ * urgent === true -> ensure one prefix; urgent === false -> strip; undefined -> keep presence but dedupe.
+ */
+export function normalizeUrgentSubject(subject, urgent) {
+  const raw = String(subject ?? '').trim();
+  const stripped = raw.replace(URGENT_PREFIX_RE, '').trim();
+  const hadPrefix = stripped !== raw;
+  const wantPrefix = typeof urgent === 'boolean' ? urgent : hadPrefix;
+  return wantPrefix ? `[GẤP] ${stripped}` : stripped;
+}
+
+/**
+ * v6.8.20 (#4): replace the legacy "- Tuổi trẻ em: ..." bullet with ONE line "- Trẻ em: N bé (...)"
+ * that preserves how Sales typed ages / birthdates. Legacy items that only have childAgesText keep the old bullet.
+ */
+export function applyChildrenEmailLineToBody(bodyText, item = {}) {
+  const text = String(bodyText ?? '');
+  const children = Math.max(0, Math.floor(Number(item?.children) || 0));
+  if (children <= 0) return text;
+  const rawTyped = String(item.childAgesRaw || '').trim();
+  const entries = Array.isArray(item.childAgesEntries) && item.childAgesEntries.length ? item.childAgesEntries : null;
+  const legacyText = normalizeChildAgesText(item.childAgesText ?? item.childAges ?? '');
+  if (!rawTyped && !entries && legacyText) return text;
+  const line = formatChildrenEmailLine({
+    childrenCount: children,
+    childAgesRaw: rawTyped,
+    childAgesEntries: entries,
+    checkInDate: String(item.checkIn || '').slice(0, 10)
+  });
+  if (!line) return text;
+  const lines = text.split('\n').filter((ln) => !/^-\s*(?:Tuổi trẻ em|Trẻ em):/u.test(ln.trim()));
+  let at = lines.findIndex((ln) => /^-\s*Ngày check in:/u.test(ln.trim()));
+  if (at < 0) at = lines.findIndex((ln) => /^-\s*Số lượng phòng:/u.test(ln.trim())) + 1;
+  if (at <= 0) return text;
+  lines.splice(at, 0, `- ${line}`);
+  return lines.join('\n');
+}
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -387,7 +429,9 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     body.childAgesText ?? body.childAges ?? targetItem.childAgesText ?? targetItem.childAges ?? ''
   );
 
-  const built = buildBookingEmailPayload({
+  const previewChildAgesRaw = String(body.childAgesRaw ?? targetItem.childAgesRaw ?? '').trim().slice(0, 240);
+  const previewChildAgesEntries = body.childAgesRaw !== undefined ? null : targetItem.childAgesEntries;
+  const builtBase = buildBookingEmailPayload({
     order,
     item: {
       ...targetItem,
@@ -400,6 +444,15 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     customNote: body.customNote || '',
     ccList: mergedSupplierCc
   });
+  const built = {
+    ...builtBase,
+    bodyText: applyChildrenEmailLineToBody(builtBase.bodyText, {
+      ...targetItem,
+      childAgesText: previewChildAgesText,
+      childAgesRaw: previewChildAgesRaw,
+      childAgesEntries: previewChildAgesEntries
+    })
+  };
 
   let lastSenderRecipient = null;
   if (canonicalSupplierCode) {
@@ -526,7 +579,7 @@ async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetc
 
   const supplierCc = extractSupplierCcEmails(body.supplierCc ?? body.cc ?? [], toEmail);
   const mergedCc = enforceMandatoryCc(supplierCc);
-  const subject = sanitizeOpsText(body.subject || '[PILOT SIMULATION]', 500);
+  const subject = sanitizeOpsText(normalizeUrgentSubject(body.subject || '[PILOT SIMULATION]', typeof body.urgent === 'boolean' ? body.urgent : undefined), 500);
   const bodyText = String(body.bodyText || '');
   const nowIso = new Date().toISOString();
   const outboxId = buildOutboxId(order?.orderCode || canonicalCode || 'PILOT', targetItem?.itemId || 'sim', isSuccess ? 'sim_ok' : 'sim_err');
@@ -849,13 +902,14 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
 
   enforceOrderNotLocked(order);
 
-  const fallbackBuilt = buildBookingEmailPayload({
+  const fallbackBase = buildBookingEmailPayload({
     order,
     item: targetItem,
     urgent: body.urgent === true,
     customNote: body.customNote || '',
     ccList: body.cc || []
   });
+  const fallbackBuilt = { ...fallbackBase, bodyText: applyChildrenEmailLineToBody(fallbackBase.bodyText, targetItem) };
 
   const toList = normalizeEmailList(body.to || fallbackBuilt.to);
   if (!toList.length) {
@@ -863,7 +917,7 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
   }
   const toEmail = toList[0];
   const forcedCc = body.cc !== undefined ? ensureFounderInCc(body.cc) : enforceMandatoryCc([]);
-  const subject = sanitizeOpsText(body.subject || fallbackBuilt.subject, 500);
+  const subject = sanitizeOpsText(normalizeUrgentSubject(body.subject || fallbackBuilt.subject, typeof body.urgent === 'boolean' ? body.urgent : undefined), 500);
   const bodyText = String(body.bodyText ?? fallbackBuilt.bodyText);
   const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
   const sendMode = config.gmailSendMode;
@@ -2597,19 +2651,21 @@ async function handleSendPendingAttachEmail({ env, saToken, actor, config, body,
     children: src.children,
     infants: src.infants,
     childAgesText: src.childAgesText,
+    childAgesRaw: String(src.childAgesRaw || '').trim().slice(0, 240),
     roomLines: rawRoomLines.length
       ? rawRoomLines
       : [{ roomName: roomName || 'Theo yêu cầu', qty: roomsCount, nights }],
     bookingEmailOverride: normalizeValidEmail(Array.isArray(body.to) ? body.to[0] : body.to) || (verifiedRec.verified ? verifiedRec.to : ''),
     verifiedSupplierEmail: verifiedRec.verified ? verifiedRec.to : ''
   };
-  const built = buildBookingEmailPayload({
+  const builtBase = buildBookingEmailPayload({
     order: syntheticOrder,
     item: syntheticItem,
     urgent: body.urgent === true,
     customNote: body.customNote || body.supplierNote || src.supplierNote || '',
     ccList: body.cc || (verifiedRec.verified ? verifiedRec.supplierCc : [])
   });
+  const built = { ...builtBase, bodyText: applyChildrenEmailLineToBody(builtBase.bodyText, syntheticItem) };
 
   const toList = normalizeEmailList(body.to || built.to);
   const toEmail = toList[0] || '';
@@ -2617,7 +2673,7 @@ async function handleSendPendingAttachEmail({ env, saToken, actor, config, body,
     return jsonResponse({ ok: false, error: 'MISSING_RECIPIENT_EMAIL', message: 'Thiếu email người nhận hợp lệ.' }, 400, corsHeaders);
   }
   const forcedCc = body.cc !== undefined ? ensureFounderInCc(body.cc) : enforceMandatoryCc(built.cc);
-  const subject = sanitizeOpsText(body.subject || built.subject, 500);
+  const subject = sanitizeOpsText(normalizeUrgentSubject(body.subject || built.subject, typeof body.urgent === 'boolean' ? body.urgent : undefined), 500);
   const bodyText = String(body.bodyText ?? built.bodyText);
   const outboxId = buildOutboxId('PENDING', threadDocId, 'pending_attach');
   const sendMode = config.gmailSendMode;

@@ -11,12 +11,22 @@
  * - Locks Send & Pilot Simulation buttons when ctx.actor?.isPilotPersonaReadOnly === true
  */
 import { formatChildAgesForEmail } from '../../utils/OpsClient.js';
+import { mountInlineOrderPaymentQr } from '../../utils/OpsVietQr.js';
 
 const MANDATORY_CC = [
   'founder@timestravel.vn',
   'agm.timestravel@gmail.com',
   'dieuhanh.timestravel@gmail.com'
 ];
+
+// v6.8.20 (#9): strip EVERY repeated "[GẤP] " prefix before re-attaching exactly one
+const URGENT_PREFIX_RE = /^(?:\[GẤP\]\s*)+/u;
+const LEGACY_URGENT_PREFIX_RE = /^\[URGENT\]\s*\|?\s*/i;
+
+export function applyUrgentToSubject(subject, urgent) {
+  const base = String(subject ?? '').trim().replace(LEGACY_URGENT_PREFIX_RE, '').replace(URGENT_PREFIX_RE, '').trim();
+  return urgent === true ? `[GẤP] ${base}` : base;
+}
 
 const STATUS_LABELS = {
   draft_unsent: 'Chưa gửi',
@@ -119,7 +129,16 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
     ? params.items.filter((it) => it && typeof it === 'object' && String(it.itemStatus || it.status || '').toLowerCase() !== 'cancelled')
     : [];
   const isThreadMode = params.mode === 'thread';
-  let urgent = params.urgent === true;
+  // v6.8.20 (#9): urgent state isolated per orderCode::itemId (never shared across suppliers of one order)
+  const urgentByItemId = Object.create(null);
+  const urgentKey = (id) => `${orderCode}::${String(id || '').trim()}`;
+  const isUrgentItem = (id) => urgentByItemId[urgentKey(id)] === true;
+  const showQuickOrderQr = params.fromQuickOrder === true || params.allowOverRemainingQr === true;
+  {
+    const seedId = String(params.itemId || '').trim()
+      || String((orderItems[0] && (orderItems[0].itemId || orderItems[0].id)) || '').trim();
+    if (params.urgent === true && seedId) urgentByItemId[urgentKey(seedId)] = true;
+  }
   let customNote = String(params.customNote || '');
   let destroyed = false;
   let loadSeq = 0;
@@ -223,9 +242,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
     }
 
     try {
-      const shouldLoadOrderItems = orderItems.length < 2 && typeof ctx.client?.getOrderDetail === 'function';
+      const shouldLoadOrderItems = (orderItems.length < 2 || showQuickOrderQr) && typeof ctx.client?.getOrderDetail === 'function';
       const [previewRes, threadRes, detailRes] = await Promise.all([
-        ctx.client.previewBookingEmail({ orderCode, itemId, urgent, customNote }),
+        ctx.client.previewBookingEmail({ orderCode, itemId, urgent: isUrgentItem(itemId), customNote }),
         isThreadMode ? ctx.client.getEmailThread(orderCode, itemId).catch(() => null) : Promise.resolve(null),
         shouldLoadOrderItems ? ctx.client.getOrderDetail(orderCode).catch(() => null) : Promise.resolve(null)
       ]);
@@ -505,32 +524,16 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const subjLabel = doc.createElement('label');
       subjLabel.className = 'ops-label';
       subjLabel.textContent = 'Tiêu đề';
-      const urgentWrap = doc.createElement('label');
-      urgentWrap.style.display = 'inline-flex';
-      urgentWrap.style.alignItems = 'center';
-      urgentWrap.style.gap = '6px';
-      urgentWrap.style.fontSize = '12px';
-      urgentWrap.style.fontWeight = '700';
-      urgentWrap.style.color = '#9F1239';
-      const urgentChk = doc.createElement('input');
-      urgentChk.type = 'checkbox';
-      urgentChk.disabled = isPersonaReadOnly;
-      urgentChk.checked = urgent || /^\[?(GẤP|URGENT)\]?/i.test(String(preview.subject || ''));
-      urgentWrap.append(urgentChk, doc.createTextNode('Gắn nhãn GẤP'));
-      subjHead.append(subjLabel, urgentWrap);
+      subjHead.append(subjLabel);
 
       const subjInput = doc.createElement('input');
       subjInput.type = 'text';
       subjInput.className = 'ops-input ops-subject-input';
       subjInput.disabled = isPersonaReadOnly;
-      subjInput.value = String(preview.subject || '');
+      const openedWithUrgentPrefix = URGENT_PREFIX_RE.test(String(preview.subject || '').trim());
+      if (openedWithUrgentPrefix) urgentByItemId[urgentKey(itemId)] = true;
+      subjInput.value = applyUrgentToSubject(String(preview.subject || ''), isUrgentItem(itemId));
 
-      urgentChk.addEventListener('change', () => {
-        if (isPersonaReadOnly) return;
-        urgent = urgentChk.checked;
-        const cur = subjInput.value.replace(/^\[?(?:GẤP|URGENT)\]?\s*\|?\s*/i, '').trim();
-        subjInput.value = urgent ? `[GẤP] ${cur}` : cur;
-      });
       subjField.append(subjHead, subjInput);
 
       metaGroup.append(toField, senderField, ccField, subjField);
@@ -567,7 +570,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         checkStrip.innerHTML = '';
         const codeInBody = extractBodyBulletValue(text, /^-\s*Mã nội bộ:\s*(.+)$/i);
         const roomInBody = extractBodyBulletValue(text, /^-\s*Hạng phòng\s*\/\s*dịch vụ:\s*(.+)$/i);
-        const agesInBody = extractBodyBulletValue(text, /^-\s*Tuổi trẻ em:\s*(.+)$/i);
+        const agesInBody = extractBodyBulletValue(text, /^-\s*(?:Tuổi trẻ em|Trẻ em):\s*(.+)$/i);
 
         const codeChip = doc.createElement('span');
         codeChip.className = `ops-cc-chip${codeInBody ? ' is-locked' : ''}`;
@@ -589,7 +592,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           const ageChip = doc.createElement('span');
           ageChip.className = 'ops-cc-chip';
           ageChip.setAttribute('data-preview-check', 'child-ages');
-          ageChip.textContent = `Tuổi trẻ em: ${agesInBody}`;
+          ageChip.textContent = `Trẻ em: ${agesInBody}`;
           checkStrip.appendChild(ageChip);
         }
 
@@ -631,7 +634,24 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       sendBtn.textContent = 'Gửi email';
       sendBtn.disabled = isPersonaReadOnly;
 
-      actionRow.append(backBtn, sendBtn);
+      // v6.8.20 (#9): single GAP switch right before "Gui email", isolated per itemId
+      const urgentWrap = doc.createElement('label');
+      urgentWrap.setAttribute('data-urgent-toggle', 'booking');
+      urgentWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:#9F1239;margin-left:auto;cursor:pointer;';
+      const urgentChk = doc.createElement('input');
+      urgentChk.type = 'checkbox';
+      urgentChk.setAttribute('data-urgent-checkbox', 'true');
+      urgentChk.disabled = isPersonaReadOnly;
+      urgentChk.checked = isUrgentItem(itemId);
+      urgentWrap.append(urgentChk, doc.createTextNode('Đánh dấu booking GẤP'));
+      urgentChk.addEventListener('change', () => {
+        if (isPersonaReadOnly) return;
+        if (urgentChk.checked) urgentByItemId[urgentKey(itemId)] = true;
+        else delete urgentByItemId[urgentKey(itemId)];
+        subjInput.value = applyUrgentToSubject(subjInput.value, urgentChk.checked);
+      });
+
+      actionRow.append(backBtn, urgentWrap, sendBtn);
 
       // Pilot Simulation Bar (0 gửi Gmail thật)
       const pilotSimBar = doc.createElement('div');
@@ -688,7 +708,8 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             to,
             supplierCc,
             cc,
-            subject: subjInput.value.trim(),
+            subject: applyUrgentToSubject(subjInput.value, isUrgentItem(itemId)),
+            urgent: isUrgentItem(itemId),
             bodyText: bodyEditor.value.trim(),
             outcome
           });
@@ -760,7 +781,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         if (isPersonaReadOnly) return;
         feedbackBox.hidden = true;
         const to = toInput.value.trim().toLowerCase();
-        const subject = subjInput.value.trim();
+        const subject = applyUrgentToSubject(subjInput.value, isUrgentItem(itemId));
         const bodyText = bodyEditor.value.trim();
         if (!to || !to.includes('@')) {
           showFeedback('red', 'Vui lòng nhập email người nhận hợp lệ trước khi gửi.');
@@ -793,6 +814,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             cc,
             supplierCc,
             subject,
+            urgent: isUrgentItem(itemId),
             bodyText,
             senderCompanyEmail
           });
@@ -876,6 +898,41 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       card.append(alertsWrap, feedbackBox, threadBox, metaGroup, bodyField, divider, actionRow, pilotSimBar, footnote);
       if (switcherBar) wrap.append(head, switcherBar, card);
       else wrap.append(head, card);
+
+      // v6.8.20 (#10): inline customer-payment QR directly BELOW the supplier email preview (Quick Order only).
+      // NEVER attached to the supplier email body/files; no jump button at the top of the screen.
+      if (showQuickOrderQr) {
+        const qrHost = doc.createElement('div');
+        qrHost.setAttribute('data-quick-order-qr-host', 'true');
+        wrap.appendChild(qrHost);
+        try {
+          const detailOrder = detailRes?.order || (detailRes && detailRes.orderCode ? detailRes : null) || params.order || {};
+          const qrOrderCode = String(detailOrder.orderCode || orderCode || '').trim().toUpperCase();
+          const totalReceivable = Math.max(0, Math.round(Number(detailOrder.totalReceivable ?? params.totalReceivable ?? 0) || 0));
+          const actualReceived = Math.max(0, Math.round(Number(detailOrder.actualReceived ?? params.actualReceived ?? 0) || 0));
+          const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
+            || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
+            || [];
+          mountInlineOrderPaymentQr({
+            container: qrHost,
+            order: {
+              orderCode: qrOrderCode,
+              totalReceivable,
+              actualReceived,
+              remainingReceivable: Math.max(0, Math.round(Number(detailOrder.remainingReceivable ?? params.remainingReceivable ?? (totalReceivable - actualReceived)) || 0)),
+              pendingAttach: params.pendingAttach === true || detailOrder.pendingAttach === true
+            },
+            dataEnv,
+            bankAccounts: Array.isArray(bankAccounts) ? bankAccounts : [],
+            allowOverRemaining: true,
+            pendingAttach: params.pendingAttach === true || detailOrder.pendingAttach === true || !qrOrderCode || /^PENDING/i.test(qrOrderCode),
+            doc,
+            onToast: typeof ctx.onToast === 'function' ? ctx.onToast : null
+          });
+        } catch (qrErr) {
+          qrHost.textContent = 'Không thể hiển thị khối QR thu tiền khách. Vẫn có thể gửi email nhà cung cấp bình thường.';
+        }
+      }
     } catch (err) {
       if (destroyed) return;
       wrap.innerHTML = '';

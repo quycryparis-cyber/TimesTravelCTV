@@ -189,3 +189,14 @@ test('v6.8.21 Wave0 [#10] OpsVietQr inline mount blocks pendingAttach & enforces
   ctrl2.destroy();
   win.close();
 });
+
+test('v6.8.21 Wave0 [#4] Tra ky nghi (#p4-quote in assets/prompt4.js) renders single #child-ages-shared box & passes only childAgesPublic', () => {
+  const fs = require('node:fs');
+  const { resolveRepo } = require('./_portable.cjs');
+  const src = fs.readFileSync(resolveRepo('assets/prompt4.js'), 'utf8');
+  assert.ok(src.includes("import {parseChildAgesAndBirthdates,CHILD_AGE_INPUT_PLACEHOLDER,CHILD_AGE_INPUT_HINT} from '../src/utils/ChildAgeBirthdateParser.js';"), 'prompt4.js must import ChildAgeBirthdateParser');
+  assert.ok(src.includes("x.id='child-ages-shared'"), 'Tra ky nghi fitSummary must render single #child-ages-shared input');
+  assert.ok(src.includes("Tuổi bé / Ngày sinh"), 'Tra ky nghi must use unified label "Tuổi bé / Ngày sinh"');
+  assert.equal(src.includes("Tuổi trẻ '+(i+1)"), false, 'Tra ky nghi must no longer render N separate number inputs');
+  assert.ok(src.includes('ages:parsed.ok?parsed.childAgesPublic:[]'), 'jobFrom() must strictly pass integer childAgesPublic only');
+});

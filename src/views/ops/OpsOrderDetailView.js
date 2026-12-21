@@ -12,14 +12,18 @@ import { mountDateRangePicker, diffCalendarNights, formatCompactRangeLabel } fro
 import {
   OPS_UI_EVENTS,
   resolveHotelRoomTypeOptions,
-  normalizeChildAgesText,
-  formatChildAgesForEmail
+  normalizeChildAgesText
 } from '../../utils/OpsClient.js';
 import {
   mountOpsSupplierPicker,
   extractVerifiedSupplierEmails
 } from '../../utils/OpsSupplierPicker.js';
 import { bindVndMoneyInput, parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
+import {
+  parseChildAgesAndBirthdates,
+  CHILD_AGE_INPUT_PLACEHOLDER,
+  CHILD_AGE_INPUT_HINT
+} from '../../utils/ChildAgeBirthdateParser.js';
 
 const BED_TYPE_OPTIONS = [
   { value: 'Double', label: 'Double (1 giường đôi)' },
@@ -266,6 +270,65 @@ function todayIsoPlus(days = 1) {
 function formatDateDdMmYyyy(iso) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || '').trim());
   return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+}
+
+function normalizeBookingDateIso(raw) {
+  const s = String(raw || '').trim().slice(0, 10);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return '';
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const u = new Date(Date.UTC(y, mo - 1, d));
+  if (u.getUTCFullYear() !== y || u.getUTCMonth() !== mo - 1 || u.getUTCDate() !== d) return '';
+  return s;
+}
+
+/**
+ * #4 Shared "Tuổi bé / Ngày sinh" evaluation. Raw string typed by Sales is NEVER rewritten;
+ * ages are recomputed against the item's current check-in date every time.
+ */
+function evaluateChildAgesInput({ children, rawInput, checkIn }) {
+  const kids = Math.max(0, Math.floor(Number(children) || 0));
+  if (kids <= 0) {
+    return parseChildAgesAndBirthdates('', { expectedCount: 0 });
+  }
+  const ci = String(checkIn || '').trim().slice(0, 10);
+  return parseChildAgesAndBirthdates(String(rawInput ?? ''), {
+    expectedCount: kids,
+    checkInDate: /^\d{4}-\d{2}-\d{2}$/.test(ci) ? ci : undefined
+  });
+}
+
+function applyChildAgesResultToPayload(target, res, children) {
+  const kids = Math.max(0, Math.floor(Number(children) || 0));
+  if (kids <= 0 || !res || res.ok !== true) {
+    target.childAgesRaw = '';
+    target.childAgesEntries = [];
+    target.childAgesText = '';
+    target.childAgesPublic = [];
+    return target;
+  }
+  target.childAgesRaw = res.childAgesRaw || '';
+  target.childAgesEntries = Array.isArray(res.childAgesEntries) ? res.childAgesEntries : [];
+  target.childAgesText = res.agesCsv || '';
+  target.childAgesPublic = Array.isArray(res.childAgesPublic) ? res.childAgesPublic.slice() : [];
+  return target;
+}
+
+function describeChildAgesResult(res) {
+  if (!res || res.ok !== true) {
+    return { isError: true, text: (res && res.errors && res.errors[0]) || 'Tuổi bé / Ngày sinh chưa hợp lệ.' };
+  }
+  if (res.empty || !res.childAgesPublic.length) {
+    return { isError: false, text: CHILD_AGE_INPUT_HINT };
+  }
+  const refParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(res.referenceDateIso || ''));
+  const refTxt = refParts ? `${refParts[3]}/${refParts[2]}/${refParts[1]}` : '';
+  return {
+    isError: false,
+    text: `Tuổi tính theo ngày nhận phòng${refTxt ? ` ${refTxt}` : ''}: ${res.childAgesPublic.join(', ')}`
+  };
 }
 
 function formatDateDdMm(iso) {
@@ -2228,6 +2291,25 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       noteTa.value = String(order.internalNote || '');
       noteField.append(noteLbl, noteTa);
 
+      // 5. Ngày đặt booking (#6): đơn cũ chưa có thì để trống, KHÔNG tự điền hôm nay / ngày tạo đơn
+      const initialBookingDateIso = normalizeBookingDateIso(order.bookingDate);
+      const bookingDateField = doc.createElement('div');
+      bookingDateField.className = 'ops-field';
+      const bookingDateLbl = doc.createElement('label');
+      bookingDateLbl.className = 'ops-label';
+      bookingDateLbl.textContent = 'Ngày đặt booking';
+      const bookingDateInp = doc.createElement('input');
+      bookingDateInp.type = 'date';
+      bookingDateInp.className = 'ops-input';
+      bookingDateInp.setAttribute('data-field', 'bookingDate');
+      bookingDateInp.value = initialBookingDateIso;
+      const bookingDateHint = doc.createElement('p');
+      bookingDateHint.className = 'ops-help';
+      bookingDateHint.textContent = initialBookingDateIso
+        ? 'Sửa khi nhập bù ngày khách thực sự đặt booking.'
+        : 'Thiếu ngày: đơn cũ chưa có ngày đặt booking. Chỉ lưu khi bạn chủ động nhập.';
+      bookingDateField.append(bookingDateLbl, bookingDateInp, bookingDateHint);
+
       const btns = doc.createElement('div');
       btns.className = 'ops-action-row';
       const cancelBtn = doc.createElement('button');
@@ -2262,6 +2344,15 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           guestPhone: phoneInp.value.trim(),
           internalNote: noteTa.value.trim()
         };
+        const typedBookingDate = String(bookingDateInp.value || '').trim();
+        if (typedBookingDate && typedBookingDate !== initialBookingDateIso) {
+          if (!normalizeBookingDateIso(typedBookingDate)) {
+            ctx.onToast('Ngày đặt booking không hợp lệ.', 'warn');
+            bookingDateInp.focus();
+            return;
+          }
+          patch.bookingDate = typedBookingDate;
+        }
         saveInfoBtn.disabled = true;
         saveInfoBtn.textContent = 'Đang lưu...';
         try {
@@ -2277,7 +2368,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       });
       btns.append(cancelBtn, saveInfoBtn);
 
-      form.append(nameField, custGrid, repGrid, noteField, btns);
+      form.append(nameField, custGrid, repGrid, bookingDateField, noteField, btns);
       modal.append(head, lockInfo, form);
     });
   }
@@ -2813,7 +2904,18 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       mkInfoCell('Thời gian lưu trú', stayWin.nights > 0 ? `${stayWin.nights} đêm` : '—', 'stayDuration')
     );
 
-    infoBox.append(row1, row2);
+    const row3 = doc.createElement('div');
+    row3.className = 'ops-od-info-row';
+    const bookingDateIsoView = normalizeBookingDateIso(order.bookingDate);
+    const bookingDateCell = mkInfoCell(
+      'Ngày đặt booking',
+      bookingDateIsoView ? (formatDateDdMmYyyy(bookingDateIsoView) || bookingDateIsoView) : 'Thiếu ngày',
+      'bookingDate'
+    );
+    bookingDateCell.setAttribute('data-booking-date-missing', bookingDateIsoView ? 'false' : 'true');
+    row3.append(bookingDateCell);
+
+    infoBox.append(row1, row2, row3);
 
     const orderNoteText = String(order.internalNote || '').trim();
     if (orderNoteText) {
@@ -3035,6 +3137,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             },
             dataEnv,
             bankAccounts,
+            allowOverRemaining: false,
             doc,
             onToast: ctx.onToast
           });
@@ -4049,6 +4152,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         ];
         let childAgesWrapRef = null;
         let syncItemChildAgesHint = () => {};
+        let childAgesInpRef = null;
         for (const pd of paxDefs) {
           const pBox = doc.createElement('div');
           pBox.className = 'ops-pax-box';
@@ -4065,7 +4169,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             if (pd.key === 'children' && childAgesWrapRef) {
               const hasKids = item.children > 0;
               childAgesWrapRef.hidden = !hasKids;
-              if (!hasKids) item.childAgesText = '';
+              if (!hasKids) {
+                item.childAgesRaw = '';
+                item.childAgesText = '';
+                item.childAgesEntries = [];
+                item.childAgesPublic = [];
+                if (childAgesInpRef) childAgesInpRef.value = '';
+              }
               syncItemChildAgesHint();
             }
             markDirty(item.itemId, saveBtn);
@@ -4076,8 +4186,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         editorBody.appendChild(paxGrid);
 
         // Single compact "Tuổi bé" input (#2): empty stays "" (NEVER becomes "0"), hidden when children === 0
-        const initChildAges = normalizeChildAgesText(item.childAgesText ?? item.childAges ?? '');
-        item.childAgesText = Number(item.children) > 0 ? initChildAges : '';
+        if (Number(item.children) > 0) {
+          if (item.childAgesRaw === undefined || item.childAgesRaw === null) {
+            item.childAgesRaw = normalizeChildAgesText(item.childAgesText ?? item.childAges ?? '');
+          }
+        } else {
+          item.childAgesRaw = '';
+          item.childAgesText = '';
+        }
         const childAgesWrap = doc.createElement('div');
         childAgesWrap.className = 'ops-field';
         childAgesWrap.setAttribute('data-item-child-ages', item.itemId);
@@ -4086,38 +4202,43 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
         const childAgesLbl = doc.createElement('label');
         childAgesLbl.className = 'ops-label';
-        childAgesLbl.textContent = 'Tuổi bé (không bắt buộc)';
+        childAgesLbl.textContent = 'Tuổi bé / Ngày sinh';
         const childAgesInp = doc.createElement('input');
         childAgesInp.type = 'text';
         childAgesInp.className = 'ops-input';
-        childAgesInp.setAttribute('data-field', 'childAgesText');
-        childAgesInp.placeholder = 'VD: 0,4';
+        childAgesInp.setAttribute('data-field', 'childAgesRaw');
+        childAgesInp.placeholder = CHILD_AGE_INPUT_PLACEHOLDER;
         childAgesInp.disabled = isLocked || st === 'cancelled';
-        childAgesInp.value = item.childAgesText;
+        childAgesInp.value = String(item.childAgesRaw || '');
+        childAgesInpRef = childAgesInp;
         const childAgesHint = doc.createElement('p');
         childAgesHint.className = 'ops-help';
+        childAgesHint.setAttribute('data-child-ages-hint', item.itemId);
 
         syncItemChildAgesHint = () => {
-          const raw = childAgesInp.value.trim();
-          if (!raw) {
-            childAgesHint.textContent = 'Để trống nếu chưa rõ (0 = dưới 1 tuổi); tách biệt với Em bé.';
+          if (!(Number(item.children) > 0)) {
+            childAgesInp.classList.remove('is-error');
+            childAgesInp.removeAttribute('aria-invalid');
+            childAgesHint.textContent = '';
             return;
           }
-          const fmt = formatChildAgesForEmail(raw);
-          childAgesHint.textContent = fmt ? `Email: ${fmt}` : 'Nhập tuổi 0–17 cách nhau dấu phẩy (VD: 0,4).';
+          const res = evaluateChildAgesInput({
+            children: item.children,
+            rawInput: childAgesInp.value,
+            checkIn: item.checkIn
+          });
+          const info = describeChildAgesResult(res);
+          childAgesHint.textContent = info.text;
+          childAgesHint.style.color = info.isError ? '#B91C1C' : '';
+          childAgesInp.classList.toggle('is-error', info.isError);
+          childAgesInp.style.borderColor = info.isError ? '#B91C1C' : '';
+          if (info.isError) childAgesInp.setAttribute('aria-invalid', 'true');
+          else childAgesInp.removeAttribute('aria-invalid');
         };
         childAgesInp.addEventListener('input', () => {
-          const raw = childAgesInp.value.trim();
-          item.childAgesText = raw ? normalizeChildAgesText(raw) : '';
+          item.childAgesRaw = childAgesInp.value;
           syncItemChildAgesHint();
           markDirty(item.itemId, saveBtn);
-        });
-        childAgesInp.addEventListener('blur', () => {
-          const raw = childAgesInp.value.trim();
-          const norm = raw ? normalizeChildAgesText(raw) : '';
-          item.childAgesText = norm;
-          childAgesInp.value = norm;
-          syncItemChildAgesHint();
         });
         syncItemChildAgesHint();
         childAgesWrap.append(childAgesLbl, childAgesInp, childAgesHint);
@@ -4598,12 +4719,21 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           ctx.onToast('Vui lòng kiểm tra lại ô nhập tiền VND chưa đúng định dạng trước khi lưu.', 'error');
           return;
         }
+        const itemChildAgesRes = evaluateChildAgesInput({
+          children: item.children,
+          rawInput: item.childAgesRaw ?? item.childAgesText ?? item.childAges ?? '',
+          checkIn: item.checkIn
+        });
+        if (!itemChildAgesRes.ok) {
+          ctx.onToast(itemChildAgesRes.errors[0] || 'Tuổi bé / Ngày sinh chưa hợp lệ.', 'error');
+          const badInp = card.querySelector('[data-field="childAgesRaw"]');
+          if (badInp && typeof badInp.focus === 'function') badInp.focus();
+          return;
+        }
         saveBtn.disabled = true;
         saveBtn.textContent = 'Đang lưu...';
         try {
-          item.childAgesText = Number(item.children) > 0
-            ? normalizeChildAgesText(item.childAgesText ?? item.childAges ?? '')
-            : '';
+          applyChildAgesResultToPayload(item, itemChildAgesRes, item.children);
           if (Array.isArray(item.roomLines)) {
             item.roomLines = item.roomLines.map((rl) => {
               const hasEb = Boolean(rl.hasExtraBed === true || Number(rl.extraBedQty || 0) > 0);
@@ -5735,6 +5865,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           onChange: (r) => {
             svcState.checkIn = r.fromDate || '';
             svcState.checkOut = single ? r.fromDate : (r.toDate || '');
+            syncModalChildAgesHint();
           }
         });
       };
@@ -5747,34 +5878,39 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       modalChildAgesField.hidden = !(svcState.children > 0);
       const modalChildAgesLbl = doc.createElement('label');
       modalChildAgesLbl.className = 'ops-label';
-      modalChildAgesLbl.textContent = 'Tuổi bé (không bắt buộc)';
+      modalChildAgesLbl.textContent = 'Tuổi bé / Ngày sinh';
       const modalChildAgesInp = doc.createElement('input');
       modalChildAgesInp.type = 'text';
       modalChildAgesInp.className = 'ops-input';
-      modalChildAgesInp.setAttribute('data-field', 'childAgesText');
-      modalChildAgesInp.placeholder = 'VD: 0,4';
-      modalChildAgesInp.value = svcState.children > 0 ? svcState.childAgesText : '';
+      modalChildAgesInp.setAttribute('data-field', 'childAgesRaw');
+      modalChildAgesInp.placeholder = CHILD_AGE_INPUT_PLACEHOLDER;
+      modalChildAgesInp.value = svcState.children > 0 ? String(svcState.childAgesText || '') : '';
       const modalChildAgesHint = doc.createElement('p');
       modalChildAgesHint.className = 'ops-help';
+      modalChildAgesHint.setAttribute('data-child-ages-hint', 'modal');
       const syncModalChildAgesHint = () => {
-        const raw = modalChildAgesInp.value.trim();
-        if (!raw) {
-          modalChildAgesHint.textContent = 'Để trống nếu chưa rõ (0 = dưới 1 tuổi); tách biệt với Em bé.';
+        if (!(svcState.children > 0)) {
+          modalChildAgesInp.classList.remove('is-error');
+          modalChildAgesInp.removeAttribute('aria-invalid');
+          modalChildAgesInp.style.borderColor = '';
+          modalChildAgesHint.textContent = '';
           return;
         }
-        const fmt = formatChildAgesForEmail(raw);
-        modalChildAgesHint.textContent = fmt ? `Email: ${fmt}` : 'Nhập tuổi 0–17 cách nhau dấu phẩy (VD: 0,4).';
+        const res = evaluateChildAgesInput({
+          children: svcState.children,
+          rawInput: modalChildAgesInp.value,
+          checkIn: svcState.checkIn
+        });
+        const info = describeChildAgesResult(res);
+        modalChildAgesHint.textContent = info.text;
+        modalChildAgesHint.style.color = info.isError ? '#B91C1C' : '';
+        modalChildAgesInp.classList.toggle('is-error', info.isError);
+        modalChildAgesInp.style.borderColor = info.isError ? '#B91C1C' : '';
+        if (info.isError) modalChildAgesInp.setAttribute('aria-invalid', 'true');
+        else modalChildAgesInp.removeAttribute('aria-invalid');
       };
       modalChildAgesInp.addEventListener('input', () => {
-        const raw = modalChildAgesInp.value.trim();
-        svcState.childAgesText = raw ? normalizeChildAgesText(raw) : '';
-        syncModalChildAgesHint();
-      });
-      modalChildAgesInp.addEventListener('blur', () => {
-        const raw = modalChildAgesInp.value.trim();
-        const norm = raw ? normalizeChildAgesText(raw) : '';
-        svcState.childAgesText = norm;
-        modalChildAgesInp.value = norm;
+        svcState.childAgesText = modalChildAgesInp.value;
         syncModalChildAgesHint();
       });
       syncModalChildAgesHint();
@@ -6283,9 +6419,16 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           : '';
         const supplierCc = parseDetailSupplierCc(ccInp.value, manualEmail || svcState.verifiedSupplierEmail);
         const tempSupName = !svcState.supplierCode ? (svcState.tempSupplierName || finalSupName) : '';
-        const normalizedChildAges = svcState.children > 0
-          ? normalizeChildAgesText(modalChildAgesInp.value)
-          : '';
+        const modalChildAgesRes = evaluateChildAgesInput({
+          children: svcState.children,
+          rawInput: modalChildAgesInp.value,
+          checkIn: svcState.checkIn
+        });
+        if (!modalChildAgesRes.ok) {
+          ctx.onToast(modalChildAgesRes.errors[0] || 'Tuổi bé / Ngày sinh chưa hợp lệ.', 'error');
+          modalChildAgesInp.focus();
+          return;
+        }
 
         const newItem = {
           serviceType: svcState.serviceType,
@@ -6300,7 +6443,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           nights,
           adults: svcState.adults,
           children: svcState.children,
-          childAgesText: normalizedChildAges,
+          ...applyChildAgesResultToPayload({}, modalChildAgesRes, svcState.children),
           infants: svcState.infants,
           roomsCount: totalRooms,
           roomSummary: isHot
@@ -6368,6 +6511,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         ...it,
         itemId: it.itemId || it.id || `item_${String(i + 1).padStart(2, '0')}`,
         childAgesText: normalizeChildAgesText(it.childAgesText ?? it.childAges ?? ''),
+        childAgesRaw: String(it.childAgesRaw ?? '').trim()
+          ? String(it.childAgesRaw)
+          : normalizeChildAgesText(it.childAgesText ?? it.childAges ?? ''),
         roomLines: Array.isArray(it.roomLines)
           ? it.roomLines.map((l) => ({
             ...l,

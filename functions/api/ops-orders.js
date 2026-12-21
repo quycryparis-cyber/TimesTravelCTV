@@ -74,6 +74,7 @@ import {
   assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
 import { buildCanonicalLoyaltyKey } from '../_lib/loyaltyCore.js';
+import { parseChildAgesAndBirthdates } from '../../src/utils/ChildAgeBirthdateParser.js';
 import {
   applyCommitDeductionInTx,
   buildCommitDeductionMark,
@@ -666,6 +667,143 @@ async function appendAutoDiffCommentInTx(tx, env, {
   return commentDoc;
 }
 
+/**
+ * v6.8.20 (#6*): bookingDate 3-state helper.
+ * - undefined / null / '' => { provided: false|true, value: '' } (caller decides default)
+ * - 'YYYY-MM-DD' valid calendar date => { ok: true, value }
+ * - anything else => { ok: false }
+ */
+function parseBookingDateInput(rawValue) {
+  const s = String(rawValue ?? '').trim();
+  if (!s) return { ok: true, value: '' };
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return { ok: false, value: '' };
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const u = new Date(Date.UTC(y, mo - 1, d));
+  if (u.getUTCFullYear() !== y || u.getUTCMonth() !== mo - 1 || u.getUTCDate() !== d) return { ok: false, value: '' };
+  return { ok: true, value: s };
+}
+
+function resolveCreateBookingDate(rawValue) {
+  const parsed = parseBookingDateInput(rawValue);
+  if (!parsed.ok) return { ok: false, value: '' };
+  return { ok: true, value: parsed.value || getVnDateParts(Date.now()).isoDate };
+}
+
+function invalidBookingDateResponse(corsHeaders) {
+  return jsonResponse(
+    { ok: false, error: 'INVALID_BOOKING_DATE', message: 'Ngày booking phải đúng định dạng YYYY-MM-DD và là ngày hợp lệ.' },
+    400,
+    corsHeaders
+  );
+}
+
+const CHILD_AGES_RAW_MAX = 240;
+
+function agesFromCompactText(text) {
+  const norm = normalizeChildAgesText(text);
+  return norm ? norm.split(',').map((t) => Number(t)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 17) : [];
+}
+
+/**
+ * v6.8.20 (#4): 3-layer child ages stored on item.
+ * - childAgesRaw: exactly what Sales typed (trimmed, <= 240 chars) -- email preview / form roundtrip only
+ * - childAgesEntries: safe normalized entries derived server-side (never trusted from client)
+ * - childAgesPublic: integer ages 0..17 only (zero birthdate strings)
+ * - childAgesText: legacy compact CSV (backward compatible)
+ */
+function resolveChildAgesLayers(raw, prev, checkIn) {
+  const rawHasRaw = raw.childAgesRaw !== undefined;
+  const rawHasText = raw.childAgesText !== undefined || raw.childAges !== undefined;
+  const prevRaw = String(prev.childAgesRaw || '').trim();
+
+  if (rawHasRaw) {
+    const childAgesRaw = String(raw.childAgesRaw ?? '').trim().slice(0, CHILD_AGES_RAW_MAX);
+    if (!childAgesRaw) {
+      const legacy = rawHasText ? normalizeChildAgesText(raw.childAgesText ?? raw.childAges ?? '') : '';
+      return {
+        childAgesRaw: '',
+        childAgesEntries: [],
+        childAgesPublic: agesFromCompactText(legacy),
+        childAgesText: legacy
+      };
+    }
+    const parsed = parseChildAgesAndBirthdates(childAgesRaw, { expectedCount: null, checkInDate: checkIn });
+    if (!parsed.ok) {
+      throw Object.assign(new Error(parsed.errors[0] || 'Tuổi / ngày sinh trẻ em không hợp lệ.'), {
+        status: 400,
+        code: 'CHILD_AGES_INVALID'
+      });
+    }
+    return {
+      childAgesRaw,
+      childAgesEntries: parsed.childAgesEntries,
+      childAgesPublic: parsed.childAgesPublic,
+      childAgesText: rawHasText ? normalizeChildAgesText(raw.childAgesText ?? raw.childAges ?? '') : parsed.agesCsv
+    };
+  }
+
+  if (rawHasText) {
+    // Legacy payload (text only): no typed raw string exists, keep layers consistent and birthdate-free.
+    const legacy = normalizeChildAgesText(raw.childAgesText ?? raw.childAges ?? '');
+    return {
+      childAgesRaw: '',
+      childAgesEntries: [],
+      childAgesPublic: agesFromCompactText(legacy),
+      childAgesText: legacy
+    };
+  }
+
+  if (prevRaw) {
+    const parsedPrev = parseChildAgesAndBirthdates(prevRaw, { expectedCount: null, checkInDate: checkIn });
+    if (parsedPrev.ok && parsedPrev.childAgesEntries.length) {
+      return {
+        childAgesRaw: prevRaw,
+        childAgesEntries: parsedPrev.childAgesEntries,
+        childAgesPublic: parsedPrev.childAgesPublic,
+        childAgesText: normalizeChildAgesText(prev.childAgesText ?? prev.childAges ?? '') || parsedPrev.agesCsv
+      };
+    }
+  }
+
+  const legacyPrev = normalizeChildAgesText(prev.childAgesText ?? prev.childAges ?? '');
+  const prevEntries = Array.isArray(prev.childAgesEntries) ? prev.childAgesEntries : [];
+  const prevPublic = Array.isArray(prev.childAgesPublic)
+    ? prev.childAgesPublic.filter((n) => Number.isInteger(n) && n >= 0 && n <= 17)
+    : agesFromCompactText(legacyPrev);
+  return {
+    childAgesRaw: prevRaw,
+    childAgesEntries: prevEntries,
+    childAgesPublic: prevPublic,
+    childAgesText: legacyPrev
+  };
+}
+
+/**
+ * v6.8.20 (#4): carry the CTV request child-age layers into an order item.
+ * Raw is forwarded only if it parses (a stale/invalid CTV string must never block claiming the request);
+ * entries are always re-derived server-side by normalizeItemInput.
+ */
+function carryCtvChildAges(primary, ctvReq, checkIn) {
+  const pick = (k) => (primary && primary[k] !== undefined && primary[k] !== null && primary[k] !== '')
+    ? primary[k]
+    : (ctvReq ? ctvReq[k] : undefined);
+  const rawStr = String(pick('childAgesRaw') ?? '').trim().slice(0, CHILD_AGES_RAW_MAX);
+  const out = {};
+  if (rawStr) {
+    const parsed = parseChildAgesAndBirthdates(rawStr, { expectedCount: null, checkInDate: checkIn });
+    if (parsed.ok) out.childAgesRaw = rawStr;
+  }
+  const pub = pick('childAgesPublic');
+  if (Array.isArray(pub)) {
+    const ints = pub.filter((n) => Number.isInteger(n) && n >= 0 && n <= 17);
+    if (ints.length) out.childAgesPublicFallback = ints.join(',');
+  }
+  return out;
+}
+
 function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supplierLookup = null, nowIso }) {
   const prev = existing && typeof existing === 'object' ? existing : {};
   const serviceType = normalizeServiceType(raw.serviceType ?? prev.serviceType, 'hotel');
@@ -715,9 +853,8 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
     ? (Array.isArray(raw.surcharges) ? raw.surcharges : [])
     : (Array.isArray(prev.surcharges) ? prev.surcharges : []);
 
-  const childAgesText = (raw.childAgesText !== undefined || raw.childAges !== undefined)
-    ? normalizeChildAgesText(raw.childAgesText ?? raw.childAges ?? '')
-    : normalizeChildAgesText(prev.childAgesText ?? prev.childAges ?? '');
+  const childLayers = resolveChildAgesLayers(raw, prev, checkIn);
+  const childAgesText = childLayers.childAgesText;
 
   const sellingAmount = raw.sellingAmount !== undefined
     ? Math.max(0, Math.round(Number(raw.sellingAmount) || 0))
@@ -749,6 +886,9 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
     children: raw.children !== undefined ? Math.max(0, Math.floor(Number(raw.children) || 0)) : Number(prev.children || 0),
     infants: raw.infants !== undefined ? Math.max(0, Math.floor(Number(raw.infants) || 0)) : Number(prev.infants || 0),
     childAgesText,
+    childAgesRaw: childLayers.childAgesRaw,
+    childAgesEntries: childLayers.childAgesEntries,
+    childAgesPublic: childLayers.childAgesPublic,
     paxSummary: raw.paxSummary !== undefined ? sanitizeOpsText(raw.paxSummary, 80) : String(prev.paxSummary || ''),
     roomLines,
     surcharges,
@@ -1163,6 +1303,10 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
     );
   }
 
+  const quickBookingDate = resolveCreateBookingDate(body?.bookingDate);
+  if (!quickBookingDate.ok) return invalidBookingDateResponse(corsHeaders);
+  const bookingDate = quickBookingDate.value;
+
   let rawItemsInput = [];
   if (Array.isArray(body?.items) && body.items.length > 0) {
     rawItemsInput = body.items;
@@ -1184,6 +1328,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       children: body?.children,
       infants: body?.infants,
       childAgesText: body?.childAgesText !== undefined ? body.childAgesText : body?.childAges,
+      childAgesRaw: body?.childAgesRaw,
       roomLines: body?.roomLines,
       surcharges: body?.surcharges,
       sellingAmount: body?.sellingAmount,
@@ -1328,6 +1473,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       allotmentTag: sanitizeOpsText(body?.allotmentTag || '', 40),
       tourGroupName: sanitizeOpsText(body?.tourGroupName || '', 120),
       internalNote: sanitizeOpsText(body?.internalNote || '', 1200),
+      bookingDate,
       sourceCtvRequestId: cleanOpsDocId(body?.sourceCtvRequestId || '', 128),
       canonicalLoyaltyKey: buildCanonicalLoyaltyKey(body?.sourceCtvRequestId || '', orderCode),
       loyaltySyncState: OPS_LOYALTY_STATES.NONE,
@@ -1455,6 +1601,10 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       corsHeaders
     );
   }
+
+  const detailedBookingDate = resolveCreateBookingDate(header.bookingDate);
+  if (!detailedBookingDate.ok) return invalidBookingDateResponse(corsHeaders);
+  const bookingDate = detailedBookingDate.value;
 
   const orderType = normalizeOrderType(header.orderType, rawItemsInput);
   const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || orderIn?.idempotencyKey || '', 96);
@@ -1624,6 +1774,7 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       isDeleted: false,
       cancelHistory: [],
       hasPendingCancelRequest: false,
+      bookingDate,
       createdVia: 'create_detailed',
       createdBy: actor.email,
       createdByName: actor.name,
@@ -1733,6 +1884,14 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
       nextBase.guestRepName = cleaned;
     }
     if (patch.guestPhone !== undefined) nextBase.guestPhone = normalizeVnPhone(patch.guestPhone);
+    // v6.8.20 (#6*): 3-state -- only an explicit bookingDate key changes it; NEVER auto-fill today on legacy orders
+    if (Object.prototype.hasOwnProperty.call(patch, 'bookingDate')) {
+      const bd = parseBookingDateInput(patch.bookingDate);
+      if (!bd.ok) {
+        throw Object.assign(new Error('INVALID_BOOKING_DATE'), { status: 400, code: 'INVALID_BOOKING_DATE' });
+      }
+      nextBase.bookingDate = bd.value;
+    }
     if (patch.customerId !== undefined) nextBase.customerId = cleanOpsDocId(patch.customerId, 64);
     if (patch.customerType !== undefined) {
       nextBase.customerType = normalizeCustomerTypeV6812(patch.customerType);
@@ -3332,7 +3491,8 @@ function buildDefaultItemsFromCtvRequest(ctvReq = {}, body = {}) {
         roomsCount: Math.max(1, Number(h?.roomsCount || h?.rooms || 1) || 1),
         adults: Number(h?.adults ?? ctvReq.adults ?? 2) || 2,
         children: Number(h?.children ?? ctvReq.children ?? 0) || 0,
-        childAgesText: h?.childAgesText ?? h?.childAges ?? ctvReq.childAgesText ?? ctvReq.childAges ?? '',
+        childAgesText: h?.childAgesText ?? h?.childAges ?? ctvReq.childAgesText ?? ctvReq.childAges ?? (carryCtvChildAges(h, ctvReq, checkIn).childAgesPublicFallback || ''),
+        ...(carryCtvChildAges(h, ctvReq, checkIn).childAgesRaw ? { childAgesRaw: carryCtvChildAges(h, ctvReq, checkIn).childAgesRaw } : {}),
         roomLines: rawRooms,
         supplierNote: h?.supplierNote || ctvReq.summary || ctvReq.note || ''
       };
@@ -3366,7 +3526,8 @@ function buildDefaultItemsFromCtvRequest(ctvReq = {}, body = {}) {
     roomsCount: roomsQty,
     adults: Number(body?.adults ?? ctvReq.adults ?? 2) || 2,
     children: Number(body?.children ?? ctvReq.children ?? 0) || 0,
-    childAgesText: body?.childAgesText ?? body?.childAges ?? ctvReq.childAgesText ?? ctvReq.childAges ?? '',
+    childAgesText: body?.childAgesText ?? body?.childAges ?? ctvReq.childAgesText ?? ctvReq.childAges ?? (carryCtvChildAges(body, ctvReq, checkIn).childAgesPublicFallback || ''),
+    ...(carryCtvChildAges(body, ctvReq, checkIn).childAgesRaw ? { childAgesRaw: carryCtvChildAges(body, ctvReq, checkIn).childAgesRaw } : {}),
     roomLines,
     surcharges: body?.surcharges,
     netAmount: body?.netAmount,

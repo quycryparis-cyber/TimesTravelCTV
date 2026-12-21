@@ -42,6 +42,11 @@ import {
   openPdfBrandPreviewModal,
   formatQuotePdfFilename
 } from './QuotePdfBuilder.js';
+import {
+  parseChildAgesAndBirthdates,
+  CHILD_AGE_INPUT_PLACEHOLDER,
+  CHILD_AGE_INPUT_HINT
+} from '../utils/ChildAgeBirthdateParser.js';
 
 const COMBO_STYLE_ID = 'tt-combo-view-styles';
 
@@ -713,15 +718,31 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, 
   };
 }
 
+// #4: shared "Tuổi bé / Ngày sinh" parser — accepts ages, birthdates or mixed text.
+// Returns internal entries (age + token the user typed); birthdates never leave this view.
+function parseInitialChildEntries(initial = {}) {
+  const rawSource = initial.childAgesRaw ?? initial.childAges ?? initial.childrenAges;
+  let text = '';
+  if (typeof rawSource === 'string') text = rawSource;
+  else if (Array.isArray(rawSource)) text = rawSource.map((v) => String(v ?? '').trim()).filter(Boolean).join(', ');
+  if (!text.trim()) return [];
+  const parsed = parseChildAgesAndBirthdates(text, { checkInDate: String(initial.fromDate || '') });
+  if (!parsed.ok) return [];
+  return parsed.childAgesEntries.map((e) => ({ age: e.age, rawToken: String(e.rawToken || '') }));
+}
+
 function parseInitialChildAges(initial = {}) {
-  const rawSource = initial.childAges ?? initial.childrenAges;
-  if (typeof rawSource === 'string') {
-    return rawSource.split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean).map(Number).filter((n) => Number.isFinite(n));
+  return parseInitialChildEntries(initial).map((e) => e.age);
+}
+
+function finalizeRoomChildRaw(list) {
+  for (const r of list) {
+    const tokens = r.children.map((c) => String(c.rawToken || '').trim());
+    r.childAgesRaw = tokens.length > 0 && tokens.every(Boolean) ? tokens.join(', ') : '';
+    r.childAgesError = '';
+    for (const c of r.children) delete c.rawToken;
   }
-  if (Array.isArray(rawSource)) {
-    return rawSource.map(Number).filter((n) => Number.isFinite(n));
-  }
-  return [];
+  return list;
 }
 
 function resolveOptionPerRoomCost(opt, initial = {}) {
@@ -754,7 +775,8 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
       : null);
 
   if (selectedOpts && selectedOpts.length > 0) {
-    const rawAges = parseInitialChildAges(initial);
+    const rawEntries = parseInitialChildEntries(initial);
+    const rawAges = rawEntries.map((e) => e.age);
     const totalKids = Math.max(rawAges.length, Math.max(0, Math.floor(Number(initial.children || 0))));
     const list = selectedOpts.map((opt, idx) => {
       const explicitQty = Number(opt?.roomsCount ?? opt?.qty ?? opt?.rooms);
@@ -816,6 +838,7 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
         targetRoom.infantDobs.push('');
       } else {
         targetRoom.children.push({
+          rawToken: rawEntries[k]?.rawToken || '',
           age: ageVal,
           dob: '',
           roomSurcharge: '0',
@@ -824,7 +847,7 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
         });
       }
     }
-    return list;
+    return finalizeRoomChildRaw(list);
   }
 
   if (Array.isArray(initial.rooms) && initial.rooms.length > 0 && typeof initial.rooms[0] === 'object') {
@@ -848,6 +871,8 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
         invalidReason: '',
         singleSupplementEnabled: Boolean(r.singleSupplementEnabled),
         singleSupplement: r.singleSupplement !== undefined && r.singleSupplement !== null ? formatVndInputString(r.singleSupplement) : '',
+        childAgesRaw: String(r.childAgesRaw || ''),
+        childAgesError: '',
         children: Array.isArray(r.children)
           ? r.children.map((c) => ({
             age: c.age !== undefined && c.age !== null && c.age !== '' ? Number(c.age) : 6,
@@ -867,7 +892,8 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
 
   const roomCount = Math.max(1, Math.floor(Number(initial.roomCount ?? initial.rooms ?? 1) || 1));
   const totalAdults = initial.adults !== undefined ? Math.max(0, Math.floor(Number(initial.adults))) : (2 * roomCount);
-  const rawAges = parseInitialChildAges(initial);
+  const rawEntries = parseInitialChildEntries(initial);
+  const rawAges = rawEntries.map((e) => e.age);
   const totalKids = Math.max(rawAges.length, Math.max(0, Math.floor(Number(initial.children || 0))));
   const defaultRoomName = String(initial.roomName || roomCatalog[0]?.roomName || 'Deluxe');
 
@@ -908,6 +934,7 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
       targetRoom.infantDobs.push('');
     } else {
       targetRoom.children.push({
+        rawToken: rawEntries[k]?.rawToken || '',
         age: ageVal,
         dob: '',
         roomSurcharge: '0',
@@ -917,7 +944,7 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
     }
   }
 
-  return list;
+  return finalizeRoomChildRaw(list);
 }
 
 export function mountComboQuoteView(container, opts = {}) {
@@ -1052,6 +1079,7 @@ export function mountComboQuoteView(container, opts = {}) {
   let roomVndCtrls = [];
   let addonVndCtrls = [];
   let roomRowRefs = [];
+  let childAgeErrRefs = [];
   let latestComboResult = null;
   let latestSanitizedPayload = null;
   let missingFieldCodeSet = new Set();
@@ -1069,6 +1097,40 @@ export function mountComboQuoteView(container, opts = {}) {
     (sum, rm) => sum + Math.max(1, Math.floor(Number(rm?.roomsCount || 1))),
     0
   );
+
+  // #4: one shared "Tuổi bé / Ngày sinh" box per room. The birthdate text stays in rm.childAgesRaw
+  // (UI-only). Only the completed integer age on check-in is copied into ch.age for pricing/output.
+  const validateRoomChildAges = (rm) => {
+    const count = Array.isArray(rm.children) ? rm.children.length : 0;
+    rm.childAgesError = '';
+    if (count === 0) {
+      rm.childAgesRaw = '';
+      return;
+    }
+    const raw = String(rm.childAgesRaw || '').trim();
+    if (!raw) return;
+    const res = parseChildAgesAndBirthdates(raw, { expectedCount: count, checkInDate: state.fromDate });
+    if (!res.ok) {
+      rm.childAgesError = res.errors.join(' ');
+      return;
+    }
+    const bad = res.childAgesEntries.find((e) => e.age < 2 || e.age >= 12);
+    if (bad) {
+      rm.childAgesError = bad.age < 2
+        ? `Bé "${bad.rawToken}" dưới 2 tuổi — vui lòng nhập ở ô Em bé (< 2 tuổi), không nhập trùng ở ô Trẻ em.`
+        : `Bé "${bad.rawToken}" từ 12 tuổi trở lên tính như người lớn — vui lòng nhập ở ô Người lớn.`;
+      return;
+    }
+    res.childAgesEntries.forEach((e, i) => {
+      const ch = rm.children[i];
+      if (!ch) return;
+      ch.age = e.age;
+      ch.dob = '';
+    });
+  };
+  const refreshAllRoomChildAges = () => {
+    for (const rm of state.rooms) validateRoomChildAges(rm);
+  };
 
   const syncAutoRoomRates = () => {
     const nights = calcComboNights(state.fromDate, state.toDate);
@@ -1348,6 +1410,7 @@ export function mountComboQuoteView(container, opts = {}) {
     state.toDate = nextTo;
     state.flight.staleAcknowledged = false;
     state.transfer.staleAcknowledged = false;
+    refreshAllRoomChildAges();
     syncAutoRoomRates();
     renderRoomsSection();
     recalculate();
@@ -1439,6 +1502,11 @@ export function mountComboQuoteView(container, opts = {}) {
       if (ref.costInput && !ref.rm.manualRoomCost) {
         ref.costInput.value = ref.rm.roomCost || '';
       }
+    }
+    for (const ref of childAgeErrRefs) {
+      ref.el.textContent = ref.rm.childAgesError || '';
+      ref.el.hidden = !ref.rm.childAgesError;
+      if (ref.input) ref.input.setAttribute('aria-invalid', ref.rm.childAgesError ? 'true' : 'false');
     }
     syncRoomAllocationAndInvalidBanners();
   };
@@ -2079,6 +2147,7 @@ export function mountComboQuoteView(container, opts = {}) {
   function renderRoomsSection() {
     destroyCtrlList(roomVndCtrls);
     roomRowRefs = [];
+    childAgeErrRefs = [];
     roomsListHost.replaceChildren();
     for (const key of [...missingIndicators.keys()]) {
       if (key.startsWith('room_')) missingIndicators.delete(key);
@@ -2371,6 +2440,7 @@ export function mountComboQuoteView(container, opts = {}) {
           manualSurcharge: false,
           chargedAsAdult: false
         });
+        validateRoomChildAges(rm);
         state.flight.staleAcknowledged = false;
         state.transfer.staleAcknowledged = false;
         syncAutoRoomRates();
@@ -2382,34 +2452,41 @@ export function mountComboQuoteView(container, opts = {}) {
       childBar.append(addChildBtn);
       childWrap.append(childBar);
 
-      rm.children.forEach((ch, cIdx) => {
-        const cRow = mk('div', undefined, 'tt-combo-child-row');
-        const lAge = mk('label', undefined, 'tt-combo-field');
-        lAge.append(mk('span', `Tuổi TE ${cIdx + 1}`));
-        const iAge = mk('input');
-        iAge.type = 'number';
-        iAge.min = '2';
-        iAge.max = '11';
-        iAge.value = String(ch.age ?? 6);
-        iAge.setAttribute('data-combo-child-age', '1');
-        iAge.oninput = () => {
-          ch.age = Number(iAge.value || 6);
-          if (!ch.manualSurcharge) syncAutoRoomRates();
+      if (rm.children.length > 0) {
+        // #4: ONE shared input "Tuổi bé / Ngày sinh" (optional) — never one row per child.
+        const lAgesShared = mk('label', undefined, 'tt-combo-field');
+        lAgesShared.setAttribute('data-combo-child-ages-wrap', '1');
+        lAgesShared.append(mk('span', 'Tuổi bé / Ngày sinh'));
+        const iAgesShared = mk('input');
+        iAgesShared.type = 'text';
+        iAgesShared.placeholder = CHILD_AGE_INPUT_PLACEHOLDER;
+        iAgesShared.value = String(rm.childAgesRaw || '');
+        iAgesShared.setAttribute('data-combo-child-ages-shared', '1');
+        const agesErrEl = mk('div', rm.childAgesError || '', 'p4note');
+        agesErrEl.style.color = '#B91C1C';
+        agesErrEl.setAttribute('role', 'alert');
+        agesErrEl.setAttribute('data-combo-child-ages-error', '1');
+        agesErrEl.hidden = !rm.childAgesError;
+        iAgesShared.setAttribute('aria-invalid', rm.childAgesError ? 'true' : 'false');
+        childAgeErrRefs.push({ rm, el: agesErrEl, input: iAgesShared });
+        iAgesShared.oninput = () => {
+          rm.childAgesRaw = iAgesShared.value;
+          validateRoomChildAges(rm);
+          state.flight.staleAcknowledged = false;
+          if (!rm.childAgesError) syncAutoRoomRates();
+          syncRoomInlineStates();
           recalculate();
         };
-        lAge.append(iAge);
+        iAgesShared.onchange = iAgesShared.oninput;
+        lAgesShared.append(iAgesShared, mk('span', CHILD_AGE_INPUT_HINT, 'p4note'), agesErrEl);
+        childWrap.append(lAgesShared);
+      }
 
-        const lDob = mk('label', undefined, 'tt-combo-field');
-        lDob.append(mk('span', 'Ngày sinh (tùy chọn)'));
-        const iDob = mk('input');
-        iDob.type = 'date';
-        iDob.value = ch.dob || '';
-        iDob.setAttribute('data-combo-child-dob', '1');
-        iDob.onchange = () => { ch.dob = iDob.value; recalculate(); };
-        lDob.append(iDob);
+      rm.children.forEach((ch, cIdx) => {
+        const cRow = mk('div', undefined, 'tt-combo-child-row');
 
         const lSur = mk('label', undefined, 'tt-combo-field');
-        lSur.append(mk('span', 'Phụ thu phòng TE cả kỳ (VND)'));
+        lSur.append(mk('span', `Phụ thu phòng TE ${cIdx + 1} cả kỳ (VND)`));
         const iSur = mk('input');
         iSur.type = 'text';
         iSur.inputMode = 'numeric';
@@ -2451,6 +2528,7 @@ export function mountComboQuoteView(container, opts = {}) {
 
         const delChBtn = mkBtn('Xóa', () => {
           rm.children.splice(cIdx, 1);
+          validateRoomChildAges(rm);
           state.flight.staleAcknowledged = false;
           renderRoomsSection();
           renderAddonsSection();
@@ -2458,7 +2536,7 @@ export function mountComboQuoteView(container, opts = {}) {
         }, 'action soft');
         delChBtn.setAttribute('data-combo-remove-child', '1');
 
-        cRow.append(lAge, lDob, lSur, asAdLbl, delChBtn);
+        cRow.append(lSur, asAdLbl, delChBtn);
         childWrap.append(cRow);
       });
 
@@ -2797,7 +2875,9 @@ export function mountComboQuoteView(container, opts = {}) {
       clientSellingTotal,
       adults: Math.max(0, Number(counts.adults || 0)),
       children: Math.max(0, Number(counts.children || 0) + Number(counts.infants || 0)),
+      // PII firewall (#4): ONLY integer ages 0..17 - never the typed birthdate text (kept in the UI box only).
       childAges: childAgesList.join(','),
+      childAgesPublic: childAgesList.filter((n) => Number.isInteger(n) && n >= 0 && n <= 17),
       ctvUid: String(authUser?.uid || ''),
       ctvName: String(authProfile?.name || authUser?.displayName || authUser?.name || ''),
       ctvEmail: String(authUser?.email || ''),
@@ -2934,6 +3014,7 @@ export function mountComboQuoteView(container, opts = {}) {
   resultCard.append(resultHead, alertBox, previewCard, previewField, actionsRow, statusLine);
 
   function recalculate() {
+    refreshAllRoomChildAges();
     syncRoomAllocationAndInvalidBanners();
     const nights = calcComboNights(state.fromDate, state.toDate);
     const invalidDates = nights <= 0;
@@ -2947,17 +3028,26 @@ export function mountComboQuoteView(container, opts = {}) {
 
     const engineInput = buildEngineInput();
     const rawComboResult = computeComboQuote(engineInput);
-    latestComboResult = invalidDates
+    const childAgeErrRooms = state.rooms.filter((r) => r.childAgesError);
+    const blockingFields = [];
+    if (invalidDates) {
+      blockingFields.push({ code: 'invalid_date_range', fieldStatus: 'Chưa nhập', message: 'Ngày trả phòng phải sau ngày nhận phòng' });
+    }
+    if (childAgeErrRooms.length > 0) {
+      blockingFields.push({
+        code: 'invalid_child_ages',
+        fieldStatus: 'Cần sửa',
+        message: 'Tuổi bé / Ngày sinh chưa hợp lệ — vui lòng sửa ô báo đỏ trước khi tính và xuất báo giá.'
+      });
+    }
+    latestComboResult = blockingFields.length > 0
       ? {
         ...rawComboResult,
         status: COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT,
         canFinalizeClientQuote: false,
         grandTotal: null,
-        missingFields: [
-          { code: 'invalid_date_range', fieldStatus: 'Chưa nhập', message: 'Ngày trả phòng phải sau ngày nhận phòng' },
-          ...rawComboResult.missingFields
-        ],
-        missingFieldCodes: ['invalid_date_range', ...(rawComboResult.missingFieldCodes || [])]
+        missingFields: [...blockingFields, ...rawComboResult.missingFields],
+        missingFieldCodes: [...blockingFields.map((f) => f.code), ...(rawComboResult.missingFieldCodes || [])]
       }
       : rawComboResult;
 

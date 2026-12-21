@@ -43,6 +43,13 @@ import {
   OFFLINE_COPY_NOTICE
 } from '../utils/QuoteShareClient.js';
 import { mountComboQuoteView, ensureComboViewStyles } from './ComboQuoteView.js';
+import {
+  parseChildAgesAndBirthdates,
+  formatPublicChildAgesLabel,
+  stripBirthdatePiiForPublic,
+  CHILD_AGE_INPUT_PLACEHOLDER,
+  CHILD_AGE_INPUT_HINT
+} from '../utils/ChildAgeBirthdateParser.js';
 
 export { formatQuotePdfFilename };
 
@@ -1739,9 +1746,12 @@ export function mountInlineStayComboModeSwitch(quoteSection = null) {
       const unitsVal = Number(doc.getElementById('units')?.value || 1);
       const adultsVal = Number(doc.getElementById('adults')?.value || 2);
       const kidsVal = Number(doc.getElementById('kids')?.value || 0);
-      const ageInputs = Array.from(doc.querySelectorAll('#age-fields input, #age-fields select'))
-        .map((n) => n.value)
-        .filter((v) => v !== '');
+      // #4: one shared "Tuổi bé / Ngày sinh" text (accepts ages, birthdates or mixed); cleared when 0 kids.
+      const ageInputs = kidsVal > 0
+        ? Array.from(doc.querySelectorAll('#child-ages-shared, #age-fields input, #age-fields select'))
+          .map((n) => String(n.value || '').trim())
+          .filter((v) => v !== '')
+        : [];
 
       comboInst = mountComboQuoteView(comboHost, {
         initial: {
@@ -1751,7 +1761,7 @@ export function mountInlineStayComboModeSwitch(quoteSection = null) {
           roomCount: unitsVal,
           adults: adultsVal,
           children: kidsVal,
-          childAges: ageInputs
+          childAges: ageInputs.join(', ')
         },
         onSwitchToStay: () => switchMode('stay')
       });
@@ -1895,9 +1905,15 @@ export function openClientQuoteModal({
     rooms: Number(initial.rooms || 1),
     adults: Number(initial.adults || 2),
     children: Number(initial.children || 0),
-    childAges: Array.isArray(initial.childAges)
-      ? initial.childAges.join(', ')
-      : (typeof initial.childAges === 'string' ? initial.childAges : ''),
+    // UI-only text typed by CTV (ages and/or birthdates). NEVER copied into public outputs.
+    childAges: typeof initial.childAgesRaw === 'string'
+      ? initial.childAgesRaw
+      : (Array.isArray(initial.childAges)
+        ? initial.childAges.join(', ')
+        : (typeof initial.childAges === 'string' ? initial.childAges : '')),
+    // Integer ages 0..17 only — the SOLE child-age value allowed into quote/PDF/Zalo/share payloads.
+    childAgesPublic: [],
+    childAgesBlocked: false,
     markupPerNight: Number(initial.markupPerNight || 0),
     customClientTotal: initial.customClientTotal ? String(initial.customClientTotal) : ''
   };
@@ -2131,10 +2147,42 @@ export function openClientQuoteModal({
   // Conditional Child Ages field (ONLY visible when children > 0; keeps placeholder matching "trẻ em")
   const lAges = el('label', undefined, 'tt-qb-field-v68 is-full');
   lAges.setAttribute('data-tt-quote-child-ages-wrap', '1');
-  lAges.append(el('span', 'Tuổi các bé (VD: 4, 8)'));
-  const iAges = el('input'); iAges.placeholder = 'Nhập tuổi trẻ em (VD: 4, 8)'; iAges.value = st.childAges;
-  lAges.append(iAges);
+  lAges.append(el('span', 'Tuổi bé / Ngày sinh'));
+  const iAges = el('input');
+  iAges.type = 'text';
+  iAges.placeholder = `Tuổi trẻ em / ngày sinh · ${CHILD_AGE_INPUT_PLACEHOLDER}`;
+  iAges.value = st.childAges;
+  iAges.setAttribute('data-tt-quote-child-ages-input', '1');
+  const agesHint = el('span', CHILD_AGE_INPUT_HINT, 'p4note');
+  const agesPublicNote = el('span', '', 'p4note');
+  agesPublicNote.setAttribute('data-tt-quote-child-ages-public', '1');
+  agesPublicNote.hidden = true;
+  const agesError = el('div', '', 'p4note tt-qb-child-ages-error');
+  agesError.style.color = '#B91C1C';
+  agesError.setAttribute('role', 'alert');
+  agesError.setAttribute('data-tt-quote-child-ages-error', '1');
+  agesError.hidden = true;
+  lAges.append(iAges, agesHint, agesPublicNote, agesError);
   lAges.hidden = st.children <= 0;
+
+  // #4: parse the shared box on the check-in date. Birthdate text stays in st.childAges (UI-only);
+  // only st.childAgesPublic (integers 0..17) may flow into quoteStay / text / PDF / share payloads.
+  const resolveChildAges = () => {
+    const res = parseChildAgesAndBirthdates(st.childAges, {
+      expectedCount: st.children,
+      checkInDate: st.fromDate
+    });
+    st.childAgesPublic = res.ok ? [...res.childAgesPublic] : [];
+    st.childAgesBlocked = !res.ok;
+    const errText = res.ok ? '' : res.errors.join(' ');
+    agesError.textContent = errText;
+    agesError.hidden = !errText;
+    iAges.setAttribute('aria-invalid', errText ? 'true' : 'false');
+    const pubLabel = res.ok ? formatPublicChildAgesLabel(st.childAgesPublic) : '';
+    agesPublicNote.textContent = pubLabel ? `Báo giá gửi khách chỉ ghi tuổi: ${pubLabel} (không ghi ngày sinh).` : '';
+    agesPublicNote.hidden = !pubLabel;
+    return res;
+  };
 
   grid.append(lRoom, lDates, paxRow, lAges);
 
@@ -2263,7 +2311,9 @@ export function openClientQuoteModal({
       clientSellingTotal,
       adults: Math.max(0, Number(st.adults) || 0),
       children: Math.max(0, Number(st.children) || 0),
-      childAges: String(st.childAges || ''),
+      // PII firewall (#4): integer ages only — never the birthdate text.
+      childAges: (st.childAgesPublic || []).join(','),
+      childAgesPublic: [...(st.childAgesPublic || [])],
       ctvUid: String(authUser?.uid || ''),
       ctvName: String(authProfile?.name || authUser?.displayName || authUser?.name || ''),
       ctvEmail: String(authUser?.email || ''),
@@ -2425,7 +2475,7 @@ export function openClientQuoteModal({
       });
     }
 
-    return {
+    return stripBirthdatePiiForPublic({
       quoteType: 'hotel',
       previewTitle: customBrandName || 'Báo giá du lịch',
       brandName: customBrandName,
@@ -2449,7 +2499,7 @@ export function openClientQuoteModal({
       senderName,
       senderPhone,
       albumUrl: safeAlbumUrl || ''
-    };
+    });
   };
 
   const shareLinkBtn = btn('Gửi link báo giá', () => {
@@ -2499,11 +2549,7 @@ export function openClientQuoteModal({
 
     const panelActs = el('div', undefined, 'tt-qb-confirm-panel-actions');
     const dispatchConfirmBooking = (issuedCode = '', issuedVer = 1) => {
-      const parsedAges = String(st.childAges || '')
-        .split(/[,;\s]+/)
-        .map((x) => x.trim())
-        .filter((x) => x !== '' && Number.isFinite(Number(x)))
-        .map(Number);
+      const parsedAges = [...(st.childAgesPublic || [])];
 
       const finalQuoteText = issuedCode ? injectQuoteCodeIntoText(previewArea.value, issuedCode) : previewArea.value;
       if (issuedCode) previewArea.value = finalQuoteText;
@@ -2524,6 +2570,8 @@ export function openClientQuoteModal({
         adults: st.adults,
         children: st.children,
         childrenAges: parsedAges,
+        // Private order to Sales only (hotel booking email preview). Never part of quote/PDF/Zalo/share.
+        childAgesRaw: String(st.childAges || '').trim(),
         orderIntent: 'CONFIRM_BOOKING',
         intent: 'CONFIRM_BOOKING',
         requestKind: 'CONFIRM_BOOKING',
@@ -2620,7 +2668,7 @@ export function openClientQuoteModal({
   }
 
   const saveQuoteBtn = btn('Lưu báo giá', async () => {
-    if (!hotel) return;
+    if (!hotel || st.childAgesBlocked) return;
     const codeRes = hasQuoteAuthOrTransport() ? await ensureSingleQuoteCode() : { ok: false, offline: false, quoteCode: '' };
     const issuedCode = codeRes?.ok ? codeRes.quoteCode : (quoteShareStateRef.quoteCode || '');
     const issuedVer = codeRes?.ok ? (codeRes.quoteVersion || 1) : (quoteShareStateRef.quoteVersion || 1);
@@ -2645,7 +2693,10 @@ export function openClientQuoteModal({
       rooms: st.rooms,
       adults: st.adults,
       children: st.children,
-      childAges: st.childAges,
+      childAges: (st.childAgesPublic || []).join(', '),
+      childAgesPublic: [...(st.childAgesPublic || [])],
+      // CTV-private saved draft only, so "Sửa báo giá" can restore what the CTV typed.
+      childAgesRaw: String(st.childAges || ''),
       markupPerNight: st.markupPerNight,
       customClientTotal: customNum || 0,
       sellingTotal,
@@ -2700,6 +2751,24 @@ export function openClientQuoteModal({
   };
 
   const recalc = (refreshDropdown = false) => {
+    const childRes = resolveChildAges();
+    if (!childRes.ok) {
+      // Invalid / mismatched "Tuổi bé / Ngày sinh": show red error at the field and refuse to price or export.
+      currentQuoteState = null;
+      lastRenderedQuoteText = '';
+      previewArea.value = '';
+      copyBtn.disabled = true;
+      pdfBtn.disabled = true;
+      shareLinkBtn.disabled = true;
+      confirmBookingBtn.disabled = true;
+      confirmPanel.hidden = true;
+      publicSummaryBox.replaceChildren(
+        el('div', 'Kiểm tra Tuổi bé / Ngày sinh', 'tt-qp-heading'),
+        el('p', 'Vui lòng sửa ô Tuổi bé / Ngày sinh (báo đỏ) trước khi tính và xuất báo giá.', 'tt-qp-line tt-qp-alert')
+      );
+      ctvLine.textContent = 'Chưa tính giá: Tuổi bé / Ngày sinh chưa hợp lệ.';
+      return;
+    }
     const nights = calcNights(st.fromDate, st.toDate);
     if (nights > 0) {
       const reboundIdx = findAutoRebindRoomIndex(roomOptions, st.roomIdx, evalRoStay, {
@@ -2738,7 +2807,7 @@ export function openClientQuoteModal({
         rooms: st.rooms,
         adults: st.adults,
         declaredChildren: st.children,
-        rawChildAges: st.childAges,
+        rawChildAges: st.childAgesPublic,
         rateStatus: 'INVALID_DATES',
         isVilla: ro.isVilla
       });
@@ -2808,7 +2877,7 @@ export function openClientQuoteModal({
       rooms: st.rooms,
       adults: st.adults,
       declaredChildren: st.children,
-      rawChildAges: st.childAges,
+      rawChildAges: st.childAgesPublic,
       roomTotal: passRoomTotal,
       roomPerNight: passRoomPerNight,
       customClientTotal: customNum,
@@ -2891,7 +2960,7 @@ export function openClientQuoteModal({
           rooms: st.rooms,
           adults: st.adults,
           declaredChildren: st.children,
-          rawChildAges: st.childAges,
+          rawChildAges: st.childAgesPublic,
           roomTotal: (eRes.baseTotalPerRoom + st.markupPerNight * nights) * st.rooms,
           roomPerNight: eRes.isUniformRate ? eRes.minNightRate + st.markupPerNight : 0,
           rateStatus: eRes.status,
@@ -2956,6 +3025,10 @@ export function openClientQuoteModal({
   iKids.oninput = () => {
     st.children = Math.max(0, Number(iKids.value) || 0);
     lAges.hidden = st.children <= 0;
+    if (st.children <= 0) {
+      st.childAges = '';
+      iAges.value = '';
+    }
     recalc(false);
   };
   iKids.onchange = iKids.oninput;

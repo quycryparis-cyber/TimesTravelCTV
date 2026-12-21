@@ -21,6 +21,7 @@ import {dedupePhotoUrls} from '../src/utils/HotelPhotoStandards.js';
 import {mountDateRangePicker,diffCalendarNights} from '../src/utils/DateRangePicker.js';
 import {formatVndDot,MARKUP_PRESETS_ROOM,mountCurrencyMarkupInput} from '../src/utils/CurrencyMarkupInput.js';
 import {collectDesignFontTokens,ensureFontsLoaded} from '../src/utils/FontRegistry.js';
+import {parseChildAgesAndBirthdates,CHILD_AGE_INPUT_PLACEHOLDER,CHILD_AGE_INPUT_HINT} from '../src/utils/ChildAgeBirthdateParser.js';
 
 const __bootDeepLink=parseDeepLinkHash(location.hash);
 if(__bootDeepLink)savePendingDeepLink(__bootDeepLink);
@@ -3157,7 +3158,8 @@ function showPortalPwaRestoreToast(message,{allowDiscard=false,onDiscard=null}={
 }
 
 function capturePortalStayFormDraft(){
- const ages=[...($('age-fields')?.querySelectorAll('input')||[])].map(el=>String(el.value||'').trim());
+ const sharedRaw=String($('child-ages-shared')?.value||'').trim();
+ const ages=sharedRaw?[sharedRaw]:[...($('age-fields')?.querySelectorAll('input')||[])].map(el=>String(el.value||'').trim()).filter(Boolean);
  return {
   query:String($('query')?.value||''),
   ci:String($('ci')?.value||''),
@@ -3165,6 +3167,7 @@ function capturePortalStayFormDraft(){
   units:String($('units')?.value||'1'),
   adults:String($('adults')?.value||'2'),
   kids:String($('kids')?.value||'0'),
+  childAgesRaw:sharedRaw,
   ages,
   market:String($('market')?.value||'domestic'),
   segment:String($('segment')?.value||'FIT'),
@@ -3321,10 +3324,14 @@ function tryRestorePwaPortalSnapshot(){
   if($('adults')&&sf.adults)$('adults').value=String(sf.adults);
   if($('kids')&&sf.kids!==undefined)$('kids').value=String(sf.kids);
   fitSummary();
-  if(Array.isArray(sf.ages)){
-   [...($('age-fields')?.querySelectorAll('input')||[])].forEach((el,idx)=>{
-    if(sf.ages[idx]!==undefined)el.value=String(sf.ages[idx]);
-   });
+  const sharedInp=$('child-ages-shared');
+  if(sharedInp){
+   if(typeof sf.childAgesRaw==='string'&&sf.childAgesRaw.trim()){
+    sharedInp.value=sf.childAgesRaw.trim();
+   }else if(Array.isArray(sf.ages)&&sf.ages.length){
+    sharedInp.value=sf.ages.map(v=>String(v||'').trim()).filter(Boolean).join(', ');
+   }
+   validateStayChildAgesInline();
   }
   if($('market')&&sf.market)$('market').value=sf.market;
   if($('segment')&&sf.segment)$('segment').value=sf.segment;
@@ -3473,14 +3480,58 @@ async function copy(value){
  try{await navigator.clipboard.writeText(value);$('p4-live').textContent='Đã sao chép.';}
  catch{$('p4-clipboard').value=value;$('p4-manual').showModal();$('p4-select-all').click();}
 }
-function fitSummary(){
- const kids=Number($('kids').value),prior=[...$('age-fields').querySelectorAll('input')].map(e=>e.value);
- $('guest-summary').textContent=$('units').value+' phòng · '+$('adults').value+' người lớn'+(kids?' · '+kids+' trẻ':'');
- const wrap=$('age-fields');wrap.replaceChildren();wrap.hidden=!kids;
- for(let i=0;i<kids;i++){
-  const l=node('label','Tuổi trẻ '+(i+1),'field');
-  const x=node('input');x.type='number';x.min='0';x.max='17';x.step='1';x.required=true;x.inputMode='numeric';x.value=prior[i]??'';l.append(x);wrap.append(l);
+function validateStayChildAgesInline(){
+ const kids=Math.max(0,Number($('kids')?.value||0));
+ const inp=$('child-ages-shared');
+ const errEl=$('child-ages-shared-err');
+ if(!kids||!inp){
+  if(errEl){errEl.textContent='';errEl.hidden=true;}
+  return parseChildAgesAndBirthdates('',{expectedCount:0});
  }
+ const parsed=parseChildAgesAndBirthdates(inp.value,{expectedCount:kids,checkInDate:$('ci')?.value||''});
+ if(errEl){
+  if(!parsed.ok){
+   errEl.textContent=parsed.errors[0]||'Tuổi bé / Ngày sinh chưa hợp lệ.';
+   errEl.hidden=false;
+   inp.setAttribute('aria-invalid','true');
+  }else{
+   errEl.textContent='';
+   errEl.hidden=true;
+   inp.removeAttribute('aria-invalid');
+  }
+ }
+ return parsed;
+}
+function fitSummary(){
+ const kids=Math.max(0,Number($('kids').value||0));
+ const priorRaw=String($('child-ages-shared')?.value||'').trim();
+ $('guest-summary').textContent=$('units').value+' phòng · '+$('adults').value+' người lớn'+(kids?' · '+kids+' trẻ':'');
+ const wrap=$('age-fields');
+ wrap.replaceChildren();
+ wrap.hidden=!kids;
+ if(!kids)return;
+ const l=node('label','Tuổi bé / Ngày sinh','field');
+ l.style.gridColumn='1 / -1';
+ const x=node('input');
+ x.id='child-ages-shared';
+ x.type='text';
+ x.autocomplete='off';
+ x.placeholder=CHILD_AGE_INPUT_PLACEHOLDER;
+ x.value=priorRaw;
+ x.addEventListener('input',validateStayChildAgesInline);
+ x.addEventListener('change',validateStayChildAgesInline);
+ const hint=node('span',CHILD_AGE_INPUT_HINT,'p4note');
+ hint.style.display='block';
+ hint.style.fontSize='12px';
+ hint.style.marginTop='4px';
+ const err=node('p','','p4note');
+ err.id='child-ages-shared-err';
+ err.style.color='#b91c1c';
+ err.style.margin='4px 0 0';
+ err.hidden=true;
+ l.append(x,hint,err);
+ wrap.append(l);
+ validateStayChildAgesInline();
 }
 for(const s of ['kids','units','adults'])$(s).onchange=fitSummary;
 fitSummary();
@@ -3498,7 +3549,7 @@ if(stayDrpHost){
   toDate:initTo,
   fromInputAttrs:{id:'ci',required:'required'},
   toInputAttrs:{id:'co',required:'required'},
-  onChange:()=>syncDateLabels()
+  onChange:()=>{syncDateLabels();validateStayChildAgesInline();}
  });
 }else if($('ci')&&$('co')){
  $('ci').value=localIsoDate(1);
@@ -3605,7 +3656,10 @@ if(queryInput&&sugBox){
 }
 function jobFrom(){
  const from=$('ci').value,to=$('co').value,rooms=Number($('units').value),adults=Number($('adults').value);
- return {from,to,rooms,adults,ages:[...$('age-fields').querySelectorAll('input')].map(x=>x.value===''?NaN:Number(x.value)),market:$('market').value,segment:$('segment').value,
+ const kids=Math.max(0,Number($('kids')?.value||0));
+ const parsed=validateStayChildAgesInline();
+ // STRICT PII FIREWALL (#4): only integer childAgesPublic (0..17) is passed to quoteStay/quoteText
+ return {from,to,rooms,adults,ages:parsed.ok?parsed.childAgesPublic:[],childAgesValid:parsed.ok,childAgesErrors:parsed.errors,kids,market:$('market').value,segment:$('segment').value,
   margin:Number($('margin').value),marginType:$('margin-type').value};
 }
 const dateList=(a,b)=>{
@@ -3625,7 +3679,7 @@ $('form').onsubmit=async e=>{
  const seq=++renderSeq, job=jobFrom(),root=$('p4-quotes');
  const dates=dateList(job.from,job.to);job.dates=dates;
  if(!dates.length){quoteView=null;root.replaceChildren(node('p','Ngày trả phải sau ngày nhận. Tối đa 31 đêm mỗi lượt.','p4block'));return;}
- if(job.ages.some(x=>!Number.isInteger(x)||x<0||x>17)){root.replaceChildren(node('p','Nhập tuổi từng trẻ tại ngày nhận phòng.','p4block'));return;}
+ if(job.kids>0&&!job.childAgesValid){quoteView=null;root.replaceChildren(node('p',job.childAgesErrors?.[0]||'Tuổi bé / Ngày sinh chưa hợp lệ.','p4block'));return;}
  const {id}=routeFrom(), q=$('query').value;
  const selected=id&&list.find(x=>id===x.id);
  const pool=selected&&normalize(q)===normalize(selected.hotelName)?[selected]:catalogView(list,{q});
@@ -4022,7 +4076,10 @@ import('./pilot5.js?v=v3.3').then(m=>m.initP5({readGuest:()=>mode==='live'&&!sta
  if(d.adults)$('adults').value=String(d.adults);
  if(Array.isArray(d.childrenAges)&&d.childrenAges.length<=4)$('kids').value=String(d.childrenAges.length);
  fitSummary();
- [...$('age-fields').querySelectorAll('input')].forEach((el,i)=>{el.value=String(d.childrenAges?.[i]??'');});
+ if($('child-ages-shared')&&Array.isArray(d.childrenAges)&&d.childrenAges.length){
+  $('child-ages-shared').value=d.childrenAges.map(v=>String(v??'').trim()).filter(Boolean).join(', ');
+  validateStayChildAgesInline();
+ }
  if(d.market)$('market').value=d.market;if(d.segment)$('segment').value=d.segment;
  $('guest-choice').open=true;$('p4-selected').textContent+=' · Bản nháp, chị kiểm tra lại trước khi gửi.';
  }})).catch(()=>{});

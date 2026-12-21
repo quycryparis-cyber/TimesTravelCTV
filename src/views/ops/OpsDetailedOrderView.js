@@ -32,6 +32,15 @@ import {
   mountDateRangePicker,
   diffCalendarNights
 } from '../../utils/DateRangePicker.js';
+import {
+  parseChildAgesAndBirthdates,
+  CHILD_AGE_INPUT_PLACEHOLDER,
+  CHILD_AGE_INPUT_HINT
+} from '../../utils/ChildAgeBirthdateParser.js';
+import {
+  lookupOpsRoomNightlySellPrice,
+  createLookupSequencer
+} from '../../utils/OpsRoomPriceLookup.js';
 
 const SERVICE_TYPE_OPTIONS = Object.freeze([
   { value: 'hotel', label: 'Khách sạn' },
@@ -169,9 +178,93 @@ function createChevronDownSvg(doc) {
   return svg;
 }
 
+function getVnTodayIso() {
+  return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+}
+
+function normalizeBookingDateIso(raw) {
+  const s = String(raw || '').trim().slice(0, 10);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return '';
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const u = new Date(Date.UTC(y, mo - 1, d));
+  if (u.getUTCFullYear() !== y || u.getUTCMonth() !== mo - 1 || u.getUTCDate() !== d) return '';
+  return s;
+}
+
+/** #4 Shared Tuoi be / Ngay sinh evaluation (raw string is never rewritten; ages recomputed vs check-in). */
+function evaluateServiceChildAges(svc) {
+  const kids = Math.max(0, Math.floor(Number(svc?.children) || 0));
+  if (kids <= 0) return parseChildAgesAndBirthdates('', { expectedCount: 0 });
+  const ci = String(svc?.checkIn || '').trim().slice(0, 10);
+  return parseChildAgesAndBirthdates(String(svc?.childAgesText ?? ''), {
+    expectedCount: kids,
+    checkInDate: /^\d{4}-\d{2}-\d{2}$/.test(ci) ? ci : undefined
+  });
+}
+
+function describeChildAgesResult(res) {
+  if (!res || res.ok !== true) {
+    return { isError: true, text: (res && res.errors && res.errors[0]) || 'Tuổi bé / Ngày sinh chưa hợp lệ.' };
+  }
+  if (res.empty || !res.childAgesPublic.length) {
+    return { isError: false, text: CHILD_AGE_INPUT_HINT };
+  }
+  const p = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(res.referenceDateIso || ''));
+  const refTxt = p ? `${p[3]}/${p[2]}/${p[1]}` : '';
+  return {
+    isError: false,
+    text: `Tuổi tính theo ngày nhận phòng${refTxt ? ` ${refTxt}` : ''}: ${res.childAgesPublic.join(', ')}`
+  };
+}
+
+function buildRoomPriceKey(svc, rm) {
+  const hotelKey = String(svc?.facilityId || svc?.supplierCode || svc?.supplierName || '').trim().toLowerCase();
+  return `${hotelKey}|${String(rm?.roomName || '').trim().toLowerCase()}|${String(svc?.checkIn || '').trim()}|${String(svc?.checkOut || '').trim()}`;
+}
+
+/**
+ * #2 Per-room-line sell total. Web-derived lines sum each night x rooms exactly;
+ * manual / quote lines use unitSell x rooms x nights; missing nights never count as 0d.
+ */
+function computeRoomLineSell(svc, rm, nights) {
+  const isHotel = svc.serviceType === 'hotel';
+  const qty = Math.max(1, Math.floor(Number(rm.qty) || 1));
+  const mult = isHotel ? (qty * nights) : qty;
+  const isAuto = !rm.manualSellOverride && !rm.quoteSellLocked;
+  const keyMatches = Boolean(rm.lookup) && rm.lookupKey === buildRoomPriceKey(svc, rm);
+  if (isHotel && isAuto && keyMatches && rm.lookup.ok && rm.sellSource === 'web') {
+    const perRoom = Number(rm.lookup.totalPerRoom);
+    if (Number.isFinite(perRoom)) {
+      return { total: Math.round(perRoom * qty), missing: false, hasPrice: true };
+    }
+  }
+  if (rm.unitSell !== null && rm.unitSell !== undefined && Number.isFinite(Number(rm.unitSell))) {
+    return { total: Math.round(Number(rm.unitSell) * mult), missing: false, hasPrice: true };
+  }
+  const hasRoomChosen = Boolean(String(rm.roomName || '').trim());
+  const loading = isHotel && isAuto && rm.lookupLoading === true;
+  // a hotel line with a chosen room but no price yet is "missing" (never silently counted as 0d / complete)
+  const missing = isHotel && isAuto && (loading || hasRoomChosen);
+  return { total: 0, missing, loading, hasPrice: false };
+}
+
 function createRoomLine(overrides = {}) {
   const hasExtraBed = overrides.hasExtraBed === true || Number(overrides.extraBedQty || 0) > 0;
+  const prefilledSell = overrides.unitSell !== undefined && overrides.unitSell !== null && overrides.unitSell !== '';
+  const manualSellOverride = overrides.manualSellOverride === true;
   return {
+    manualSellOverride,
+    quoteSellLocked: !manualSellOverride && (overrides.quoteSellLocked === true || (prefilledSell && overrides.sellSource !== 'web')),
+    sellSource: manualSellOverride ? 'manual' : (prefilledSell ? String(overrides.sellSource || 'quote') : ''),
+    lookup: null,
+    lookupKey: '',
+    lookupLoading: false,
+    keepPriceNotice: false,
+    priceNotice: '',
+    lookupSeq: createLookupSequencer(),
     uid: nextUid('rm'),
     roomName: String(overrides.roomName || ''),
     qty: Math.max(1, Math.floor(Number(overrides.qty) || 1)),
@@ -272,15 +365,18 @@ function computeServiceMetrics(svc) {
   let sellTotal = 0;
   let netTotal = 0;
   let missingNetCount = 0;
+  let missingSellCount = 0;
+  let loadingSellCount = 0;
   let totalRooms = 0;
 
   for (const rm of svc.roomLines) {
     const qty = Math.max(1, Math.floor(Number(rm.qty) || 1));
     const mult = isHotel ? (qty * nights) : qty;
     totalRooms += qty;
-    if (rm.unitSell !== null && rm.unitSell !== undefined && Number.isFinite(Number(rm.unitSell))) {
-      sellTotal += Math.round(Number(rm.unitSell) * mult);
-    }
+    const sellRes = computeRoomLineSell(svc, rm, nights);
+    sellTotal += sellRes.total;
+    if (sellRes.missing) missingSellCount += 1;
+    if (sellRes.loading) loadingSellCount += 1;
     if (rm.unitNet === null || rm.unitNet === undefined || !Number.isFinite(Number(rm.unitNet))) {
       missingNetCount += 1;
     } else {
@@ -309,6 +405,8 @@ function computeServiceMetrics(svc) {
     sellTotal,
     netTotal,
     missingNetCount,
+    missingSellCount,
+    loadingSellCount,
     hasCompleteNet
   };
 }
@@ -433,6 +531,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     quoteIsStale: params.quoteIsStale === true,
     allowReuseQuoteCode: false,
     orderName: initialOrderName,
+    bookingDate: normalizeBookingDateIso(params.bookingDate) || getVnTodayIso(),
     orderNameLocked: Boolean(params.orderNameLocked || initialOrderName.trim()),
     internalNote: String(params.internalNote || ''),
     discountAmount: Math.round(Number(params.discountAmount) || 0),
@@ -554,11 +653,13 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     let servicesSellingTotal = 0;
     let totalNet = 0;
     let missingNetCount = 0;
+    let missingSellCount = 0;
     for (const svc of state.services) {
       const m = computeServiceMetrics(svc);
       servicesSellingTotal += m.sellTotal;
       totalNet += m.netTotal;
       missingNetCount += m.missingNetCount;
+      missingSellCount += m.missingSellCount;
     }
     const discountAmount = Number.isFinite(Number(state.discountAmount))
       ? (Math.round(Number(state.discountAmount)) || 0)
@@ -578,6 +679,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       remainingReceivable,
       totalNet,
       missingNetCount,
+      missingSellCount,
       hasCompleteNet,
       orderProfit
     };
@@ -1470,6 +1572,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           if (svc.serviceType === 'hotel' && (svc.selectedSupplier || svc.supplierCode || svc.facilityId || svc.supplierName)) {
             loadRoomTypesForService(svc, svc.selectedSupplier);
           }
+          kickSvcPriceLookups(svc, 'init');
         }
       }
 
@@ -1508,7 +1611,33 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   });
 
   guestEditor.append(custSearchWrap, gRow1, gRow2, gRow3, noteField);
-  guestCard.append(guestSummaryRow, quoteBar, guestEditor);
+
+  // #6 Ngày đặt booking (mặc định hôm nay giờ VN, Sales sửa được khi nhập bù) — luôn hiển thị, không ẩn trong khung Chỉnh
+  const bookingDateField = doc.createElement('div');
+  bookingDateField.className = 'ops-field ops-do-booking-date-field';
+  bookingDateField.setAttribute('data-booking-date-box', 'true');
+  bookingDateField.style.marginTop = '10px';
+  bookingDateField.style.maxWidth = '260px';
+  const bookingDateLbl = doc.createElement('label');
+  bookingDateLbl.className = 'ops-label';
+  bookingDateLbl.textContent = 'Ngày đặt booking';
+  const bookingDateInput = doc.createElement('input');
+  bookingDateInput.type = 'date';
+  bookingDateInput.className = 'ops-input';
+  bookingDateInput.setAttribute('data-field', 'bookingDate');
+  bookingDateInput.value = state.bookingDate;
+  const bookingDateHint = doc.createElement('p');
+  bookingDateHint.className = 'ops-help';
+  bookingDateHint.textContent = 'Mặc định hôm nay (giờ Việt Nam). Sửa lại nếu nhập bù booking đã đặt ngày khác.';
+  bookingDateInput.addEventListener('input', () => {
+    const v = normalizeBookingDateIso(bookingDateInput.value);
+    state.bookingDate = v;
+    bookingDateInput.classList.toggle('is-error', !v);
+    resetSubmissionKey();
+    if (v) refreshAllRoomPriceLookups('booking-date');
+  });
+  bookingDateField.append(bookingDateLbl, bookingDateInput, bookingDateHint);
+  guestCard.append(guestSummaryRow, bookingDateField, quoteBar, guestEditor);
 
   function syncGuestCardUi() {
     const guestTxt = state.guestRepName.trim() || 'Chưa nhập tên khách';
@@ -1724,6 +1853,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     refs.titleEl.textContent = titleTxt;
     refs.summaryEl.textContent = formatServiceSummaryLine(svc);
     refs.childAgeWrap.hidden = !(svc.children > 0);
+    if (typeof refs.syncChildAges === 'function') refs.syncChildAges();
     refs.roomValEl.textContent = formatServiceRoomSummary(svc);
     if (svc.surcharges.length > 0) {
       refs.surchargeTagEl.textContent = `+ ${svc.surcharges.length} phụ thu`;
@@ -1731,7 +1861,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     } else {
       refs.surchargeTagEl.hidden = true;
     }
-    refs.sellValEl.textContent = formatVnd(m.sellTotal);
+    refs.sellValEl.textContent = m.missingSellCount > 0
+      ? (m.loadingSellCount > 0 ? 'Đang tra giá' : 'Chưa có giá')
+      : formatVnd(m.sellTotal);
+    refs.sellValEl.classList.toggle('is-missing-net', m.missingSellCount > 0);
     refs.netValEl.textContent = m.hasCompleteNet ? formatVnd(m.netTotal) : 'Chờ NET';
     refs.netValEl.classList.toggle('is-missing-net', !m.hasCompleteNet);
 
@@ -1741,10 +1874,14 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       const subEl = refs.roomSubtotals.get(rm.uid);
       if (!subEl) continue;
       const mult = isHotel ? (Math.max(1, rm.qty) * m.nights) : Math.max(1, rm.qty);
-      const sellSub = rm.unitSell !== null ? formatVnd(rm.unitSell * mult) : '0đ';
+      const lineSell = computeRoomLineSell(svc, rm, m.nights);
+      const sellSub = lineSell.loading
+        ? 'Đang tra giá'
+        : (lineSell.missing ? 'Chưa có giá' : (lineSell.hasPrice ? formatVnd(lineSell.total) : '0đ'));
       const netSub = rm.unitNet !== null ? formatVnd(rm.unitNet * mult) : 'Chờ NET';
       subEl.textContent = `Bán: ${sellSub} \u00b7 NET: ${netSub}`;
     }
+    for (const rm of svc.roomLines) refreshRoomPriceUi(svc, rm);
     for (const sc of svc.surcharges) {
       const subEl = refs.surchargeSubtotals.get(sc.uid);
       if (!subEl) continue;
@@ -1760,12 +1897,16 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     const allHotels = state.services.every((s) => s.serviceType === 'hotel');
     svcSecCount.textContent = `${state.services.length} ${allHotels ? 'khách sạn' : 'dịch vụ'}`;
 
-    rTotalSvc.val.textContent = formatVnd(t.servicesSellingTotal);
+    rTotalSvc.val.textContent = t.missingSellCount > 0
+      ? `${formatVnd(t.servicesSellingTotal)} (thiếu giá)`
+      : formatVnd(t.servicesSellingTotal);
     rClientSellingRef.row.hidden = !(state.quotedClientSellingTotal > 0);
     if (state.quotedClientSellingTotal > 0) {
       rClientSellingRef.val.textContent = formatVnd(state.quotedClientSellingTotal);
     }
-    rReceivable.val.textContent = formatVnd(t.totalReceivable);
+    rReceivable.val.textContent = t.missingSellCount > 0
+      ? `${formatVnd(t.totalReceivable)} (thiếu giá)`
+      : formatVnd(t.totalReceivable);
     rActualReceived.val.textContent = formatVnd(t.actualReceived);
     rRemaining.val.textContent = formatVnd(t.remainingReceivable);
     rPayable.val.textContent = t.hasCompleteNet
@@ -1840,6 +1981,265 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       }
     }
     renderServices();
+    kickSvcPriceLookups(svc, 'init');
+  }
+
+  // ---------------------------------------------------------------------
+  // #2 Auto-fill pure CTV nightly sell price (per room line, race-safe)
+  // ---------------------------------------------------------------------
+  const hotelDetailCache = new Map();
+  const hotelDetailInFlight = new Map();
+  const priceDebounceTimers = new Map();
+
+  function resolveHotelIdForPricing(svc) {
+    const sel = svc.selectedSupplier || {};
+    const direct = String(
+      svc.facilityId || sel.catalogHotelId || sel.facilityId || sel.hotelId || ''
+    ).trim();
+    if (direct) return direct;
+    try {
+      const resolved = resolveHotelRoomTypeOptions(
+        { supplierCode: svc.supplierCode, supplierName: svc.supplierName, name: svc.supplierName },
+        getFallbackCatalogHotels(ctx)
+      );
+      return String(resolved?.matchedHotelId || '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  async function getHotelDetailForPricing(svc) {
+    const id = resolveHotelIdForPricing(svc);
+    if (!id) return { id: '', detail: null };
+    const key = id.toLowerCase();
+    if (hotelDetailCache.has(key)) return { id, detail: hotelDetailCache.get(key) };
+    let pending = hotelDetailInFlight.get(key);
+    if (!pending) {
+      pending = Promise.resolve()
+        .then(() => (typeof ctx.client?.fetchHotelCatalogFull === 'function'
+          ? ctx.client.fetchHotelCatalogFull(id)
+          : null))
+        .then((detail) => (detail && typeof detail === 'object' ? detail : null))
+        .catch(() => null)
+        .finally(() => { hotelDetailInFlight.delete(key); });
+      hotelDetailInFlight.set(key, pending);
+    }
+    const detail = await pending;
+    if (detail) hotelDetailCache.set(key, detail);
+    return { id, detail };
+  }
+
+  function isStayRangeValid(svc) {
+    return Boolean(svc.checkIn && svc.checkOut && diffCalendarNights(svc.checkIn, svc.checkOut) > 0);
+  }
+
+  function isPriceContextComplete(svc, rm) {
+    return svc.serviceType === 'hotel'
+      && Boolean(resolveHotelIdForPricing(svc))
+      && Boolean(String(rm.roomName || '').trim())
+      && isStayRangeValid(svc);
+  }
+
+  function syncRoomSellInput(svc, rm) {
+    const ui = serviceDomRefs.get(svc.uid)?.roomPriceUi?.get(rm.uid);
+    if (ui?.sellCtrl && typeof ui.sellCtrl.setValue === 'function') {
+      ui.sellCtrl.setValue(rm.unitSell);
+    }
+  }
+
+  function renderRoomPriceNote(noteEl, svc, rm) {
+    noteEl.textContent = '';
+    noteEl.hidden = true;
+    if (svc.serviceType !== 'hotel') return;
+    const addLine = (text, attrs = {}, style = {}) => {
+      const el = doc.createElement('div');
+      el.className = 'ops-help';
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      for (const [k, v] of Object.entries(style)) el.style[k] = v;
+      el.textContent = text;
+      noteEl.appendChild(el);
+      noteEl.hidden = false;
+      return el;
+    };
+
+    if (rm.lookupLoading) {
+      addLine('Đang tra giá bán CTV theo bảng giá web...', { 'data-price-note': 'loading' });
+    }
+
+    const isAuto = !rm.manualSellOverride && !rm.quoteSellLocked;
+    const lk = rm.lookup && rm.lookupKey === buildRoomPriceKey(svc, rm) ? rm.lookup : null;
+    if (lk && isAuto && !rm.lookupLoading) {
+      const qty = Math.max(1, Math.floor(Number(rm.qty) || 1));
+      if (lk.programBadgeText) {
+        addLine(lk.programBadgeText, { 'data-program-badge': 'true' }, { fontSize: '11.5px', fontWeight: '700', color: '#7A1638' });
+      }
+      if (lk.ok) {
+        if (lk.isUniformRate) {
+          addLine(
+            `${formatVnd(lk.unitSellPerNight)}/đêm \u00d7 ${lk.nightsCount} đêm \u00d7 ${qty} phòng = ${formatVnd(lk.totalPerRoom * qty)}`,
+            { 'data-price-note': 'uniform' }
+          );
+        } else {
+          addLine('Giá CTV khác nhau theo đêm:', { 'data-price-note': 'variable' });
+          for (const seg of lk.segments) {
+            addLine(seg.label, { 'data-price-segment': 'true' }, { paddingLeft: '10px' });
+          }
+          addLine(`Tổng ${qty} phòng = ${formatVnd(lk.totalPerRoom * qty)}`, { 'data-price-note': 'variable-total' }, { fontWeight: '700' });
+        }
+      } else {
+        for (const seg of lk.segments) {
+          if (seg.missing) {
+            addLine(seg.label, { 'data-price-segment': 'true', 'data-price-missing': 'true' }, { paddingLeft: '10px', color: '#B91C1C' });
+          }
+        }
+        const missingText = /^Chưa có giá/.test(String(lk.summaryText || ''))
+          ? lk.summaryText
+          : `Chưa có giá — ${lk.summaryText}`;
+        addLine(missingText, { 'data-price-note': 'missing' }, { color: '#B91C1C', fontWeight: '600' });
+      }
+    }
+
+    if (rm.manualSellOverride) {
+      addLine('Giá bán đã sửa tay, hệ thống không tự ghi đè.', { 'data-price-note': 'manual' });
+    } else if (rm.quoteSellLocked) {
+      addLine('Giá bán lấy từ mã báo giá đã chốt, hệ thống không tự ghi đè.', { 'data-price-note': 'quote' });
+    }
+    if (rm.keepPriceNotice) {
+      addLine('Đã đổi khách sạn / hạng phòng / ngày: đang giữ giá cũ, chưa tự đổi theo kỳ mới.', { 'data-price-note': 'kept-old' }, { color: '#B45309', fontWeight: '600' });
+      const reloadBtn = doc.createElement('button');
+      reloadBtn.type = 'button';
+      reloadBtn.className = 'ops-room-mode-btn';
+      reloadBtn.setAttribute('data-action', 'reload-web-price');
+      reloadBtn.textContent = 'Lấy lại giá web theo kỳ mới';
+      reloadBtn.addEventListener('click', () => {
+        if (!isPriceContextComplete(svc, rm)) {
+          ctx.onToast?.('Chọn đủ khách sạn, hạng phòng và ngày nhận–trả trước khi lấy giá web.', 'warn');
+          return;
+        }
+        rm.manualSellOverride = false;
+        rm.quoteSellLocked = false;
+        rm.keepPriceNotice = false;
+        rm.sellSource = '';
+        resetSubmissionKey();
+        runRoomPriceLookup(svc, rm);
+      });
+      noteEl.appendChild(reloadBtn);
+    }
+    if (rm.priceNotice) {
+      addLine(rm.priceNotice, { 'data-price-note': 'notice' });
+    }
+  }
+
+  function refreshRoomPriceUi(svc, rm) {
+    const ui = serviceDomRefs.get(svc.uid)?.roomPriceUi?.get(rm.uid);
+    if (!ui || !ui.noteEl) return;
+    renderRoomPriceNote(ui.noteEl, svc, rm);
+  }
+
+  async function runRoomPriceLookup(svc, rm) {
+    const token = rm.lookupSeq.next();
+    rm.lookupLoading = true;
+    rm.priceNotice = '';
+    updateServiceLiveUi(svc);
+    updateTotalsUi();
+    let pack = { id: '', detail: null };
+    try {
+      pack = await getHotelDetailForPricing(svc);
+    } catch (_) {
+      pack = { id: '', detail: null };
+    }
+    if (destroyed || !rm.lookupSeq.isCurrent(token)) return;
+    if (!state.services.includes(svc) || !svc.roomLines.includes(rm)) return;
+    rm.lookupLoading = false;
+    if (rm.manualSellOverride || rm.quoteSellLocked) {
+      refreshRoomPriceUi(svc, rm);
+      return;
+    }
+    if (!pack.detail) {
+      rm.lookup = null;
+      rm.lookupKey = '';
+      if (rm.sellSource === 'web') {
+        rm.unitSell = null;
+        rm.sellSource = '';
+        syncRoomSellInput(svc, rm);
+      }
+      rm.priceNotice = pack.id ? 'Chưa tải được bảng giá web — vui lòng nhập giá bán thủ công.' : '';
+      updateServiceLiveUi(svc);
+      updateTotalsUi();
+      return;
+    }
+    const result = lookupOpsRoomNightlySellPrice(pack.detail, {
+      roomName: rm.roomName,
+      checkIn: svc.checkIn,
+      checkOut: svc.checkOut,
+      rooms: rm.qty,
+      bookingDate: state.bookingDate || undefined
+    });
+    rm.lookup = result;
+    rm.lookupKey = buildRoomPriceKey(svc, rm);
+    if (result.ok) {
+      rm.unitSell = result.unitSellPerNight;
+      rm.sellSource = 'web';
+    } else {
+      rm.unitSell = null;
+      rm.sellSource = '';
+    }
+    syncRoomSellInput(svc, rm);
+    resetSubmissionKey();
+    updateServiceLiveUi(svc);
+    updateTotalsUi();
+  }
+
+  function onRoomPriceContextChanged(svc, rm, reason = 'change') {
+    if (svc.serviceType !== 'hotel') return;
+    rm.lookupSeq.invalidate();
+    rm.lookupLoading = false;
+    rm.priceNotice = '';
+    if (rm.manualSellOverride || rm.quoteSellLocked) {
+      rm.keepPriceNotice = reason !== 'init' && reason !== 'booking-date';
+      refreshRoomPriceUi(svc, rm);
+      return;
+    }
+    rm.keepPriceNotice = false;
+    if (!isPriceContextComplete(svc, rm)) {
+      rm.lookup = null;
+      rm.lookupKey = '';
+      if (rm.sellSource === 'web') {
+        rm.unitSell = null;
+        rm.sellSource = '';
+        syncRoomSellInput(svc, rm);
+      }
+      updateServiceLiveUi(svc);
+      updateTotalsUi();
+      return;
+    }
+    runRoomPriceLookup(svc, rm);
+  }
+
+  function kickSvcPriceLookups(svc, reason = 'change') {
+    if (!svc || svc.serviceType !== 'hotel') return;
+    for (const rm of svc.roomLines) {
+      if (reason === 'init' && (rm.lookup || rm.manualSellOverride || rm.quoteSellLocked)) continue;
+      onRoomPriceContextChanged(svc, rm, reason);
+    }
+  }
+
+  function refreshAllRoomPriceLookups(reason = 'change') {
+    for (const svc of state.services) {
+      for (const rm of svc.roomLines) onRoomPriceContextChanged(svc, rm, reason);
+    }
+  }
+
+  function scheduleRoomPriceLookupDebounced(svc, rm) {
+    const prev = priceDebounceTimers.get(rm.uid);
+    if (prev) clearTimeout(prev);
+    rm.lookupSeq.invalidate();
+    const t = setTimeout(() => {
+      priceDebounceTimers.delete(rm.uid);
+      if (destroyed) return;
+      onRoomPriceContextChanged(svc, rm, 'room');
+    }, 350);
+    priceDebounceTimers.set(rm.uid, t);
   }
 
   function closeAllAddMenus() {
@@ -1929,29 +2329,50 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
       const childAgeLbl = doc.createElement('label');
       childAgeLbl.className = 'ops-do-child-age-lbl';
-      childAgeLbl.textContent = 'Tuổi bé';
+      childAgeLbl.textContent = 'Tuổi bé / Ngày sinh';
 
       const childAgeInput = doc.createElement('input');
       childAgeInput.type = 'text';
       childAgeInput.className = 'ops-do-child-age-input';
       childAgeInput.setAttribute('data-field', 'childAgesText');
-      childAgeInput.placeholder = 'VD: 0,4';
-      childAgeInput.value = svc.childAgesText;
+      childAgeInput.placeholder = CHILD_AGE_INPUT_PLACEHOLDER;
+      childAgeInput.value = svc.children > 0 ? svc.childAgesText : '';
+
+      const childAgeHint = doc.createElement('div');
+      childAgeHint.className = 'ops-help';
+      childAgeHint.setAttribute('data-child-age-hint', 'true');
+      childAgeHint.style.flexBasis = '100%';
+
+      function syncChildAgesUi() {
+        if (!(svc.children > 0)) {
+          childAgeInput.classList.remove('is-error');
+          childAgeInput.removeAttribute('aria-invalid');
+          childAgeInput.style.borderColor = '';
+          childAgeHint.textContent = '';
+          childAgeHint.style.color = '';
+          return;
+        }
+        const info = describeChildAgesResult(evaluateServiceChildAges(svc));
+        childAgeHint.textContent = info.text;
+        childAgeHint.style.color = info.isError ? '#B91C1C' : '';
+        childAgeInput.classList.toggle('is-error', info.isError);
+        childAgeInput.style.borderColor = info.isError ? '#B91C1C' : '';
+        if (info.isError) childAgeInput.setAttribute('aria-invalid', 'true');
+        else childAgeInput.removeAttribute('aria-invalid');
+      }
+
       childAgeInput.addEventListener('input', () => {
         svc.childAgesText = childAgeInput.value;
+        syncChildAgesUi();
         resetSubmissionKey();
-      });
-      childAgeInput.addEventListener('blur', () => {
-        const raw = childAgeInput.value.trim();
-        svc.childAgesText = raw ? normalizeChildAgesText(raw) : '';
-        childAgeInput.value = svc.childAgesText;
       });
 
       const childAgeOpt = doc.createElement('span');
       childAgeOpt.className = 'ops-do-child-age-opt';
       childAgeOpt.textContent = 'Không bắt buộc';
 
-      childAgeWrap.append(childAgeLbl, childAgeInput, childAgeOpt);
+      childAgeWrap.style.flexWrap = 'wrap';
+      childAgeWrap.append(childAgeLbl, childAgeInput, childAgeOpt, childAgeHint);
       summaryRow.append(summaryEl, childAgeWrap);
 
       // 3. 4-Column Metrics Row + "+ Thêm" menu (Mẫu A & Mẫu B)
@@ -2055,6 +2476,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         titleEl: titleBtn,
         summaryEl,
         childAgeWrap,
+        syncChildAges: syncChildAgesUi,
+        roomPriceUi: new Map(),
         roomValEl: mRoom.v,
         surchargeTagEl,
         sellValEl: mSell.v,
@@ -2095,6 +2518,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           svc.roomOptions = [];
           syncAutoOrderName();
           resetSubmissionKey();
+          for (const rmLine of svc.roomLines) onRoomPriceContextChanged(svc, rmLine, 'service-type');
           if (svc.serviceType === 'hotel' && (svc.selectedSupplier || svc.supplierCode || svc.supplierName)) {
             loadRoomTypesForService(svc, svc.selectedSupplier);
           } else {
@@ -2147,6 +2571,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             syncAutoOrderName();
             resetSubmissionKey();
             updateServiceLiveUi(svc);
+            for (const rmLine of svc.roomLines) onRoomPriceContextChanged(svc, rmLine, 'supplier');
             if (svc.serviceType === 'hotel') {
               loadRoomTypesForService(svc, sup);
             } else {
@@ -2171,6 +2596,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             svc.bookingCcText = '';
             syncAutoOrderName();
             resetSubmissionKey();
+            for (const rmLine of svc.roomLines) onRoomPriceContextChanged(svc, rmLine, 'supplier');
             renderServices();
           },
           onClear: () => {
@@ -2186,6 +2612,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             syncAutoOrderName();
             resetSubmissionKey();
             updateServiceLiveUi(svc);
+            for (const rmLine of svc.roomLines) onRoomPriceContextChanged(svc, rmLine, 'supplier');
           }
         });
         serviceWidgetCleanups.push(() => pickerHandle.destroy());
@@ -2218,6 +2645,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             resetSubmissionKey();
             updateServiceLiveUi(svc);
             updateTotalsUi();
+            for (const rmLine of svc.roomLines) onRoomPriceContextChanged(svc, rmLine, 'dates');
           }
         });
         serviceWidgetCleanups.push(() => drp.destroy());
@@ -2330,6 +2758,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
                 rm.isManualRoom = false;
                 rm.roomName = '';
                 resetSubmissionKey();
+                onRoomPriceContextChanged(svc, rm, 'room');
                 renderServices();
               });
               badgeGrp.appendChild(backCatBtn);
@@ -2405,6 +2834,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
                   roomDd.hidden = true;
                   resetSubmissionKey();
                   updateServiceLiveUi(svc);
+                  onRoomPriceContextChanged(svc, rm, 'room');
                 });
                 roomDd.appendChild(b);
               }
@@ -2430,6 +2860,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
               drawDd(roomSearchInp.value);
               resetSubmissionKey();
               updateServiceLiveUi(svc);
+              scheduleRoomPriceLookupDebounced(svc, rm);
             });
             roomSearchInp.addEventListener('blur', () => setTimeout(() => { roomDd.hidden = true; }, 140));
             comboWrap.append(roomSearchInp, roomDd);
@@ -2446,6 +2877,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
               rm.roomName = inp.value;
               resetSubmissionKey();
               updateServiceLiveUi(svc);
+              scheduleRoomPriceLookupDebounced(svc, rm);
             });
             rmNameField.appendChild(inp);
           }
@@ -2580,7 +3012,30 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             allowEmpty: true,
             allowNegative: false,
             onValidChange: (val) => {
+              if (val === null || val === undefined) {
+                rm.unitSell = null;
+                rm.manualSellOverride = false;
+                rm.quoteSellLocked = false;
+                rm.keepPriceNotice = false;
+                rm.sellSource = '';
+                resetSubmissionKey();
+                updateServiceLiveUi(svc);
+                updateTotalsUi();
+                onRoomPriceContextChanged(svc, rm, 'reset');
+                return;
+              }
+              const autoUnit = (rm.lookup && rm.lookup.ok && rm.lookupKey === buildRoomPriceKey(svc, rm))
+                ? rm.lookup.unitSellPerNight
+                : null;
               rm.unitSell = val;
+              if (!(autoUnit !== null && val === autoUnit && rm.sellSource === 'web')) {
+                rm.manualSellOverride = true;
+                rm.quoteSellLocked = false;
+                rm.sellSource = 'manual';
+                rm.keepPriceNotice = false;
+                rm.lookupSeq.invalidate();
+                rm.lookupLoading = false;
+              }
               resetSubmissionKey();
               updateServiceLiveUi(svc);
               updateTotalsUi();
@@ -2620,7 +3075,14 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           subLine.className = 'ops-do-line-sub';
           roomSubtotals.set(rm.uid, subLine);
 
-          rmBox.append(rmGrid, subLine);
+          const priceNote = doc.createElement('div');
+          priceNote.className = 'ops-do-price-note';
+          priceNote.setAttribute('data-room-price-note', rm.uid);
+          priceNote.hidden = true;
+          serviceDomRefs.get(svc.uid).roomPriceUi.set(rm.uid, { noteEl: priceNote, sellInput: sellI, sellCtrl });
+          renderRoomPriceNote(priceNote, svc, rm);
+
+          rmBox.append(rmGrid, subLine, priceNote);
           roomsSec.appendChild(rmBox);
         });
         editor.appendChild(roomsSec);
@@ -2882,6 +3344,13 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       return { ok: false, message: 'Số tiền Giảm giá / điều chỉnh không hợp lệ.' };
     }
 
+    const bookingDateIso = normalizeBookingDateIso(state.bookingDate);
+    if (!bookingDateIso) {
+      bookingDateInput.classList.add('is-error');
+      bookingDateInput.focus();
+      return { ok: false, message: 'Vui lòng nhập Ngày đặt booking hợp lệ.' };
+    }
+
     const discountCheck = parseStrictVndInput(discountInput.value, { allowEmpty: true, allowNegative: true });
     if (!discountCheck.ok) {
       return { ok: false, message: discountCheck.message || 'Số tiền Giảm giá / điều chỉnh không hợp lệ.' };
@@ -2919,6 +3388,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         const unitNet = rm.unitNet !== null && rm.unitNet !== undefined ? Math.round(Number(rm.unitNet)) : null;
         const netStatus = unitNet === null ? 'missing' : (unitNet === 0 ? 'zero' : 'set');
         const unitSell = rm.unitSell !== null && rm.unitSell !== undefined ? Math.round(Number(rm.unitSell)) : 0;
+        const lineSell = computeRoomLineSell(svc, rm, nights);
+        const webLookupApplied = isHotel && rm.sellSource === 'web' && !rm.manualSellOverride && !rm.quoteSellLocked
+          && rm.lookup && rm.lookup.ok && rm.lookupKey === buildRoomPriceKey(svc, rm);
 
         roomLines.push({
           roomName: roomName || supName,
@@ -2930,7 +3402,13 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           extraBedQty: isHotel && rm.hasExtraBed ? Math.max(1, Math.floor(Number(rm.extraBedQty) || 1)) : 0,
           isManualRoom: Boolean(rm.isManualRoom),
           unitSell,
-          sellTotal: Math.round(unitSell * mult),
+          sellTotal: lineSell.total,
+          sellSource: webLookupApplied ? 'web' : (rm.manualSellOverride ? 'manual' : (rm.quoteSellLocked ? 'quote' : '')),
+          ...(lineSell.missing ? { sellStatus: 'missing' } : {}),
+          ...(webLookupApplied ? {
+            webProgramTitle: rm.lookup.programTitle || '',
+            nightlySell: rm.lookup.nights.map((n) => ({ date: n.date, amount: n.amount }))
+          } : {}),
           unitNet,
           netStatus
         });
@@ -2955,9 +3433,19 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       });
 
       const m = computeServiceMetrics(svc);
-      const childAgesText = svc.children > 0
-        ? (String(svc.childAgesText || '').trim() ? normalizeChildAgesText(svc.childAgesText) : '')
-        : '';
+      const childAgesRes = evaluateServiceChildAges(svc);
+      if (!childAgesRes.ok) {
+        svc.expanded = true;
+        renderServices();
+        const bad = servicesHost.querySelector(`[data-service-uid="${svc.uid}"] [data-field="childAgesText"]`);
+        if (bad && typeof bad.focus === 'function') bad.focus();
+        return { ok: false, message: `${supName}: ${childAgesRes.errors[0] || 'Tuổi bé / Ngày sinh chưa hợp lệ.'}` };
+      }
+      const childrenCount = Math.max(0, Math.floor(Number(svc.children) || 0));
+      const childAgesRaw = childrenCount > 0 ? childAgesRes.childAgesRaw : '';
+      const childAgesEntries = childrenCount > 0 ? childAgesRes.childAgesEntries : [];
+      const childAgesPublic = childrenCount > 0 ? childAgesRes.childAgesPublic : [];
+      const childAgesText = childrenCount > 0 ? childAgesRes.agesCsv : '';
       const bookingEmail = String(svc.bookingEmail || '').trim().toLowerCase();
       const verifiedEmail = String(svc.verifiedSupplierEmail || '').trim().toLowerCase();
       const ccList = parseCcEmails(svc.bookingCcText, bookingEmail);
@@ -2977,7 +3465,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         adults: Math.max(1, Math.floor(Number(svc.adults) || 1)),
         children: Math.max(0, Math.floor(Number(svc.children) || 0)),
         infants: Math.max(0, Math.floor(Number(svc.infants) || 0)),
+        childAgesRaw,
+        childAgesEntries,
         childAgesText,
+        childAgesPublic,
         roomLines,
         surcharges,
         sellingAmount: m.sellTotal,
@@ -3007,6 +3498,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       payerName: cleanPartnerName,
       orderName: state.orderName.trim(),
       orderNameLocked: state.orderNameLocked === true,
+      bookingDate: bookingDateIso,
       discountAmount: totals.discountAmount,
       adjustmentAmount: totals.receivableAdjustmentVnd,
       receivableAdjustmentVnd: totals.receivableAdjustmentVnd,
@@ -3297,11 +3789,14 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     if (svc.serviceType === 'hotel' && (svc.selectedSupplier || svc.supplierCode || svc.facilityId || svc.supplierName)) {
       loadRoomTypesForService(svc, svc.selectedSupplier);
     }
+    kickSvcPriceLookups(svc, 'init');
   }
 
   return {
     destroy() {
       destroyed = true;
+      for (const t of priceDebounceTimers.values()) clearTimeout(t);
+      priceDebounceTimers.clear();
       closeDiscrepancyModal();
       if (customerSearchTimer) clearTimeout(customerSearchTimer);
       if (partnerSearchTimer) clearTimeout(partnerSearchTimer);

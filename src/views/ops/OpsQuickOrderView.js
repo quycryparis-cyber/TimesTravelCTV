@@ -9,7 +9,10 @@
  *   - Supports multiple room lines (+ Them hang phong), bedType (Chua chon / Twin / Double), extraBed (Khong them -> Co + qty)
  *   - Allows 2 lines of the same room type when bedType differs
  *   - Manual fallback with manualRoomReason ONLY when catalog truly lacks matching room
- * - Single compact "Tuoi be" input (placeholder "VD: 0,4") shown ONLY when children > 0; empty stays "" (never "0"), separate from infants
+ * - v6.8.20 (#4): single shared "Tuoi be / Ngay sinh" input (ages, birthdates or mixed) shown ONLY when children > 0; Sales' raw text is never rewritten
+ * - v6.8.20 (#2): per-room-line pure CTV sell price auto-filled night by night (lookupOpsRoomNightlySellPrice + createLookupSequencer), manual override flag, independent NET
+ * - v6.8.20 (#6): bookingDate (today VN by default) / (#7) read-only banner, 2-row internal code area, savedSuccess + 3 buttons
+ * - v6.8.20 (#8): full-width inline CTV creation panel / (#9) no extra-options block, receivable derived from the room table or BG quote / (#10) fromQuickOrder email handoff
  * - Stable idempotencyKey per form submission attempt (prevents double-submit on rapid double-click)
  * - Single-box DateRangePicker for Check-in - Check-out
  * - Pink #Note box + 2 buttons: "Luu don" & "Tao don & soan email" + "Chua gui email o buoc nay."
@@ -17,14 +20,20 @@
 import { mountDateRangePicker, diffCalendarNights } from '../../utils/DateRangePicker.js';
 import {
   resolveHotelRoomTypeOptions,
-  normalizeChildAgesText,
-  formatChildAgesForEmail
+  normalizeChildAgesText
 } from '../../utils/OpsClient.js';
+import {
+  parseChildAgesAndBirthdates,
+  formatChildrenEmailLine,
+  CHILD_AGE_INPUT_PLACEHOLDER,
+  CHILD_AGE_INPUT_HINT
+} from '../../utils/ChildAgeBirthdateParser.js';
+import { lookupOpsRoomNightlySellPrice, createLookupSequencer } from '../../utils/OpsRoomPriceLookup.js';
 import {
   mountOpsSupplierPicker,
   extractVerifiedSupplierEmails
 } from '../../utils/OpsSupplierPicker.js';
-import { bindVndMoneyInput, parseStrictVndInput } from '../../utils/CurrencyMarkupInput.js';
+import { parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
 
 const ORDER_TABS = [
   { id: 'BOOKING', label: 'Booking', eyebrow: '01 / BOOKING' },
@@ -128,9 +137,30 @@ function todayIsoPlus(days = 1) {
   return `${y}-${m}-${d}`;
 }
 
+function getVnTodayIso() {
+  return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+}
+
+function toPositiveVnd(raw) {
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 function makeRoomLine(init = {}) {
   const hasExtra = init.hasExtraBed === true || Number(init.extraBedQty || 0) > 0;
+  const initSell = toPositiveVnd(init.unitSell ?? init.ctvUnitPrice ?? init.baseUnitSell);
+  const initNetRaw = init.unitNet;
+  const initNet = initNetRaw !== undefined && initNetRaw !== null && initNetRaw !== '' && Number.isSafeInteger(Number(initNetRaw)) && Number(initNetRaw) >= 0
+    ? Number(initNetRaw)
+    : null;
   return {
+    unitSell: initSell,
+    sellSource: initSell ? String(init.sellSource || 'quote') : String(init.sellSource || ''),
+    manualSellOverride: init.manualSellOverride === true,
+    lockedKey: '',
+    sellStale: false,
+    sellInvalid: false,
+    unitNet: initNet,
     roomName: String(init.roomName || ''),
     qty: Math.max(1, Math.floor(Number(init.qty) || 1)),
     nights: Math.max(1, Math.floor(Number(init.nights) || 1)),
@@ -172,6 +202,22 @@ function generateAttemptIdempotencyKey() {
 }
 
 export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
+  let disposeInner = () => {};
+  const mountFresh = (nextParams) => {
+    disposeInner = mountQuickOrderInstance(hostEl, ctx, nextParams, {
+      onResetForNewOrder: (resetParams = {}) => {
+        try { disposeInner(); } catch (_) { /* ignore */ }
+        mountFresh(resetParams);
+      }
+    });
+  };
+  mountFresh(params);
+  return () => {
+    try { disposeInner(); } catch (_) { /* ignore */ }
+  };
+}
+
+function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const doc = ctx.doc || hostEl.ownerDocument || document;
   ensureCommitStylesheet(doc);
   hostEl.innerHTML = '';
@@ -235,10 +281,18 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     roomsCount: initOrderType === 'BOOKING' ? sumHotelRooms(initRoomLines, params.roomsCount) : Math.max(1, Number(params.roomsCount) || 1),
     adults: Math.max(1, Number(params.adults) || 2),
     children: Math.max(0, Number(params.children) || 0),
-    childAgesText: normalizeChildAgesText(params.childAgesText ?? params.childAges ?? ''),
+    childAgesRaw: params.childAgesRaw !== undefined && params.childAgesRaw !== null
+      ? String(params.childAgesRaw).trim()
+      : normalizeChildAgesText(params.childAgesText ?? params.childAges ?? ''),
     infants: Math.max(0, Number(params.infants) || 0),
     supplierNote: String(params.supplierNote || ''),
-    totalReceivable: Number(params.totalReceivable) || 0,
+    bookingDate: /^\d{4}-\d{2}-\d{2}$/.test(String(params.bookingDate || '').trim()) ? String(params.bookingDate).trim() : getVnTodayIso(),
+    totalReceivable: 0,
+    receivableBase: Math.max(0, Math.round(Number(params.totalReceivable) || (params.sourceQuoteCode ? Number(params.quotedBaseCtvTotal) : 0) || 0)),
+    receivableLocked: false,
+    nonHotelSell: 0,
+    nonHotelSellInvalid: false,
+    savedSuccess: null,
     existingOrderCode: String(params.existingOrderCode || '').trim().toUpperCase(),
     existingLookupText: String(params.existingOrderCode || '').trim().toUpperCase(),
     attachLater: params.attachLater === true && !params.existingOrderCode,
@@ -249,9 +303,16 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     submitting: false,
     showCreateCustomer: false,
     showCreatePartner: false,
-    showQtyPopover: false,
-    showExtraOptions: Boolean(params.totalReceivable || params.existingOrderCode || params.sourceQuoteCode)
+    showQtyPopover: false
   };
+  state.receivableLocked = state.receivableBase > 0;
+  if (state.receivableLocked) {
+    for (const ln of state.roomLines) {
+      if (!ln.sellSource) ln.sellSource = 'quote';
+    }
+  }
+  if (initOrderType !== 'BOOKING') state.nonHotelSell = state.receivableBase;
+  state.totalReceivable = state.receivableBase;
 
   let suppliersCache = Array.isArray(ctx.state?.suppliersCache) ? ctx.state.suppliersCache : [];
   let drpInstance = null;
@@ -262,6 +323,13 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   let activeIdempotencyKey = '';
   let activeFingerprint = '';
   let roomLoadSeq = 0;
+  const priceSeq = createLookupSequencer();
+  const lineSellUi = new WeakMap();
+  const lineSellMeta = new WeakMap();
+  const localHotelDetailCache = new Map();
+  const hotelDetailInFlight = new Map();
+  let priceTimer = null;
+  let pricePromise = Promise.resolve();
 
   function getCatalogHotels() {
     if (Array.isArray(ctx?.state?.catalogHotels) && ctx.state.catalogHotels.length) {
@@ -280,6 +348,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   }
 
   function resetSubmissionKey() {
+    // After a successful save the idempotencyKey stays frozen so re-clicking never creates a duplicate order.
+    if (state.savedSuccess) return;
     activeIdempotencyKey = '';
     activeFingerprint = '';
   }
@@ -302,12 +372,13 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       state.roomsCount,
       state.adults,
       state.children,
-      state.childAgesText,
+      state.childAgesRaw,
+      state.bookingDate,
       state.infants,
       emailInput.value.trim().toLowerCase(),
       supplierCcInput.value.trim().toLowerCase(),
       state.supplierNote.trim(),
-      state.totalReceivable,
+      computeReceivable().amount,
       state.existingOrderCode,
       state.attachLater,
       state.urgent
@@ -379,14 +450,16 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   quoteLookupBox.style.gap = '8px';
 
   const quoteRow = doc.createElement('div');
+  quoteRow.setAttribute('data-internal-row', 'quote');
   quoteRow.style.display = 'flex';
-  quoteRow.style.flexWrap = 'wrap';
+  quoteRow.style.flexWrap = 'nowrap';
   quoteRow.style.alignItems = 'flex-end';
   quoteRow.style.gap = '8px';
 
   const quoteInpField = doc.createElement('div');
   quoteInpField.className = 'ops-field';
-  quoteInpField.style.flex = '1 1 200px';
+  quoteInpField.style.flex = '1 1 0';
+  quoteInpField.style.minWidth = '0';
   const quoteLbl = doc.createElement('label');
   quoteLbl.className = 'ops-label';
   quoteLbl.textContent = 'Dán mã báo giá';
@@ -403,6 +476,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   quoteLookupBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
   quoteLookupBtn.setAttribute('data-action', 'lookup-quote-code');
   quoteLookupBtn.style.height = '40px';
+  quoteLookupBtn.style.flex = '0 0 auto';
+  quoteLookupBtn.style.whiteSpace = 'nowrap';
   quoteLookupBtn.textContent = 'Lấy báo giá';
 
   quoteRow.append(quoteInpField, quoteLookupBtn);
@@ -617,15 +692,14 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       }
       syncPartnerFieldUi();
 
-      // Base CTV Total -> Phải thu Times (NEVER clientSellingTotal!)
+      // Base CTV Total -> Phải thu Times (NEVER clientSellingTotal!). Locked: the quoted sell price is kept, never overwritten by web lookup.
       if (baseCtvTotal > 0) {
+        state.receivableBase = baseCtvTotal;
+        state.receivableLocked = true;
         state.totalReceivable = baseCtvTotal;
-        recInput.value = String(baseCtvTotal);
-        recInput.dispatchEvent(new Event('blur'));
-        if (!state.showExtraOptions) {
-          state.showExtraOptions = true;
-          extraBox.hidden = false;
-          extraToggle.textContent = 'Ẩn tùy chọn bổ sung';
+        if (state.orderType !== 'BOOKING') {
+          state.nonHotelSell = baseCtvTotal;
+          nonHotelSellInput.value = formatVndNumberDots(baseCtvTotal);
         }
       }
 
@@ -640,8 +714,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       if (Number.isFinite(Number(q.adults)) && Number(q.adults) > 0) state.adults = Math.max(1, Math.floor(Number(q.adults)));
       if (Number.isFinite(Number(q.children)) && Number(q.children) >= 0) state.children = Math.max(0, Math.floor(Number(q.children)));
       if (q.childAges !== undefined || q.childAgesText !== undefined) {
-        state.childAgesText = normalizeChildAgesText(q.childAgesText ?? q.childAges ?? '');
-        childAgesInput.value = state.childAgesText;
+        state.childAgesRaw = normalizeChildAgesText(q.childAgesText ?? q.childAges ?? '');
+        childAgesInput.value = state.childAgesRaw;
         syncChildAgesVisibility();
       }
       const qRooms = Array.isArray(primaryHotel.rooms) && primaryHotel.rooms.length
@@ -652,10 +726,17 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
           roomName: r.roomName || r.name || '',
           qty: r.qty || r.rooms || 1,
           nights: currentStayNights(),
-          bedType: r.bedType || 'Double'
+          bedType: r.bedType || 'Double',
+          unitSell: r.ctvUnitPrice ?? r.baseUnitSell ?? r.unitSell
         }));
         state.roomName = state.roomLines[0]?.roomName || '';
         state.roomsCount = sumHotelRooms(state.roomLines, 1);
+      }
+      if (state.receivableLocked) {
+        for (const ln of state.roomLines) {
+          if (!ln.sellSource) ln.sellSource = 'quote';
+          ln.lockedKey = '';
+        }
       }
 
       if (hotelName) {
@@ -695,6 +776,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       renderHotelRoomLines();
       renderQuoteFeedback();
       resetSubmissionKey();
+      schedulePriceLookup({ immediate: true });
+      renderChildAgesFeedback();
       ctx.onToast?.(`Đã lấy dữ liệu từ báo giá ${quoteCode}.`, 'success');
     } catch (err) {
       if (!destroyed) {
@@ -926,10 +1009,16 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   partnerMetaLine.append(partnerChipSpan, quickCreatePartnerBtn);
 
   // Inline compact "+ Tạo mới" CTV/Đại lý panel with 409 DUPLICATE_PHONE_REVIEW handling (#14)
+  // v6.8.20 (#8): lives directly under the "Số điện thoại / CTV / Đại lý" row, spans 100% width on mobile, stacked rows.
   const createPartnerPanel = doc.createElement('div');
   createPartnerPanel.className = 'ops-inline-panel';
   createPartnerPanel.setAttribute('data-partner-create-panel', 'true');
-  createPartnerPanel.style.marginTop = '8px';
+  createPartnerPanel.style.marginTop = '0';
+  createPartnerPanel.style.width = '100%';
+  createPartnerPanel.style.maxWidth = '100%';
+  createPartnerPanel.style.minWidth = '0';
+  createPartnerPanel.style.boxSizing = 'border-box';
+  createPartnerPanel.style.gridColumn = '1 / -1';
   createPartnerPanel.hidden = true;
 
   const cpHead = doc.createElement('div');
@@ -949,36 +1038,64 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   cpHead.append(cpTitle, cpClose);
 
   const cpGrid = doc.createElement('div');
-  cpGrid.className = 'ops-grid-2';
+  cpGrid.setAttribute('data-partner-create-fields', 'stack');
+  cpGrid.style.display = 'flex';
+  cpGrid.style.flexDirection = 'column';
+  cpGrid.style.gap = '10px';
+  cpGrid.style.width = '100%';
+  cpGrid.style.minWidth = '0';
+  const cpMkField = (labelEl, inputEl) => {
+    const f = doc.createElement('div');
+    f.className = 'ops-field';
+    f.style.minWidth = '0';
+    f.style.width = '100%';
+    labelEl.className = 'ops-label';
+    inputEl.style.width = '100%';
+    inputEl.style.maxWidth = '100%';
+    inputEl.style.boxSizing = 'border-box';
+    f.append(labelEl, inputEl);
+    return f;
+  };
+  const cpNameLbl = doc.createElement('label');
+  cpNameLbl.textContent = 'Tên CTV';
   const cpNameInp = doc.createElement('input');
   cpNameInp.type = 'text';
   cpNameInp.className = 'ops-input';
   cpNameInp.setAttribute('data-field', 'newPartnerName');
   cpNameInp.placeholder = 'Tên CTV / Đại lý *';
+  const cpPhoneLbl = doc.createElement('label');
+  cpPhoneLbl.textContent = 'Số điện thoại';
   const cpPhoneInp = doc.createElement('input');
   cpPhoneInp.type = 'tel';
   cpPhoneInp.className = 'ops-input';
   cpPhoneInp.setAttribute('data-field', 'newPartnerPhone');
   cpPhoneInp.placeholder = 'Số điện thoại * (0... / +84...)';
-  cpGrid.append(cpNameInp, cpPhoneInp);
 
+  const cpEmailLbl = doc.createElement('label');
+  cpEmailLbl.textContent = 'Email (tùy chọn)';
   const cpEmailInp = doc.createElement('input');
   cpEmailInp.type = 'email';
   cpEmailInp.className = 'ops-input';
   cpEmailInp.setAttribute('data-field', 'newPartnerEmail');
   cpEmailInp.placeholder = 'Email (tùy chọn)';
+  cpGrid.append(cpMkField(cpNameLbl, cpNameInp), cpMkField(cpPhoneLbl, cpPhoneInp), cpMkField(cpEmailLbl, cpEmailInp));
 
   const cpDupSlot = doc.createElement('div');
   cpDupSlot.setAttribute('data-duplicate-phone-review', 'true');
+  cpDupSlot.style.width = '100%';
+  cpDupSlot.style.minWidth = '0';
   cpDupSlot.hidden = true;
 
   const cpSaveBtn = doc.createElement('button');
   cpSaveBtn.type = 'button';
   cpSaveBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
   cpSaveBtn.setAttribute('data-action', 'save-new-partner');
+  cpSaveBtn.style.width = '100%';
+  cpSaveBtn.style.boxSizing = 'border-box';
+  cpSaveBtn.style.minHeight = '44px';
   cpSaveBtn.textContent = 'Lưu & gắn vào đơn';
 
-  createPartnerPanel.append(cpHead, cpGrid, cpEmailInp, cpDupSlot, cpSaveBtn);
+  createPartnerPanel.append(cpHead, cpGrid, cpDupSlot, cpSaveBtn);
 
   function applySelectedPartner(c) {
     const pType = normalizeQuickCustomerType(c.customerType || state.customerType);
@@ -1021,6 +1138,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       }
       quickCreatePartnerBtn.hidden = false;
       cpTitle.textContent = `Tạo mới ${typeLbl} tại chỗ`;
+      cpNameLbl.textContent = `Tên ${typeLbl}`;
       if (state.ctvName) {
         partnerChipSpan.textContent = `${typeLbl}${state.ctvProfileCode ? ` · ${state.ctvProfileCode}` : ''} · ${state.ctvName}`;
         partnerChipSpan.style.color = '#047857';
@@ -1196,7 +1314,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     }
   });
 
-  ctvField.append(ctvLabel, ctvInput, partnerDropdown, partnerMetaLine, createPartnerPanel);
+  ctvField.append(ctvLabel, ctvInput, partnerDropdown, partnerMetaLine);
   phonePartnerRow.append(phoneField, ctvField);
 
   custTypeSelect.addEventListener('change', () => {
@@ -1360,6 +1478,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       if (key === 'roomsCount' && state.orderType === 'BOOKING' && state.roomLines.length === 1) {
         state.roomLines[0].qty = Math.max(1, v);
         renderHotelRoomLines();
+        schedulePriceLookup();
       }
       if (key === 'children') {
         syncChildAgesVisibility();
@@ -1386,55 +1505,92 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
 
   qtyField.append(qtyLabel, qtyTrigger);
 
-  // Single compact "Tuoi be" input (#2) — strictly 1 field, visible ONLY when state.children > 0, empty stays ""
+  // v6.8.20 (#4): ONE shared "Tuổi bé / Ngày sinh" input — visible ONLY when state.children > 0. Sales' raw text is never rewritten.
   const childAgesField = doc.createElement('div');
   childAgesField.className = 'ops-field';
   childAgesField.setAttribute('data-child-ages-box', 'true');
   childAgesField.hidden = !(state.children > 0);
   const childAgesLabel = doc.createElement('label');
   childAgesLabel.className = 'ops-label';
-  childAgesLabel.textContent = 'Tuổi bé (không bắt buộc)';
+  childAgesLabel.textContent = 'Tuổi bé / Ngày sinh';
   const childAgesInput = doc.createElement('input');
   childAgesInput.type = 'text';
   childAgesInput.className = 'ops-input';
-  childAgesInput.setAttribute('data-field', 'childAgesText');
-  childAgesInput.placeholder = 'VD: 0,4';
-  childAgesInput.value = state.childAgesText;
+  childAgesInput.setAttribute('data-field', 'childAgesRaw');
+  childAgesInput.placeholder = CHILD_AGE_INPUT_PLACEHOLDER;
+  childAgesInput.autocomplete = 'off';
+  childAgesInput.value = state.children > 0 ? state.childAgesRaw : '';
+  if (state.children <= 0) state.childAgesRaw = '';
   const childAgesHint = doc.createElement('p');
   childAgesHint.className = 'ops-help';
+  childAgesHint.setAttribute('data-child-ages-hint', 'true');
+  const childAgesError = doc.createElement('p');
+  childAgesError.className = 'ops-help';
+  childAgesError.setAttribute('data-child-ages-error', 'true');
+  childAgesError.setAttribute('role', 'alert');
+  childAgesError.style.color = '#DC2626';
+  childAgesError.style.fontWeight = '600';
+  childAgesError.hidden = true;
 
-  function updateChildAgesHint() {
-    const raw = childAgesInput.value.trim();
-    if (!raw) {
-      childAgesHint.textContent = 'Nhập cách nhau dấu phẩy (0 = dưới 1 tuổi). Để trống nếu chưa rõ; tách biệt với Em bé.';
-      return;
+  function evaluateChildAges() {
+    return parseChildAgesAndBirthdates(state.children > 0 ? state.childAgesRaw : '', {
+      expectedCount: state.children > 0 ? state.children : 0,
+      checkInDate: state.checkIn,
+      todayIso: getVnTodayIso()
+    });
+  }
+
+  function renderChildAgesFeedback() {
+    const res = evaluateChildAges();
+    if (state.children <= 0) {
+      childAgesError.hidden = true;
+      childAgesError.textContent = '';
+      childAgesInput.removeAttribute('aria-invalid');
+      childAgesInput.style.borderColor = '';
+      return res;
     }
-    const formatted = formatChildAgesForEmail(raw);
-    childAgesHint.textContent = formatted
-      ? `Hiển thị trên email: ${formatted}`
-      : 'Nhập số tuổi từ 0 đến 17, cách nhau bằng dấu phẩy (VD: 0,4).';
+    if (!res.ok) {
+      childAgesError.hidden = false;
+      childAgesError.textContent = res.errors.join(' ');
+      childAgesInput.setAttribute('aria-invalid', 'true');
+      childAgesInput.style.borderColor = '#DC2626';
+      childAgesHint.textContent = CHILD_AGE_INPUT_HINT;
+      return res;
+    }
+    childAgesError.hidden = true;
+    childAgesError.textContent = '';
+    childAgesInput.removeAttribute('aria-invalid');
+    childAgesInput.style.borderColor = '';
+    if (res.empty) {
+      childAgesHint.textContent = `${CHILD_AGE_INPUT_HINT} Để trống nếu chưa rõ; tách biệt với Em bé.`;
+    } else {
+      const emailLine = formatChildrenEmailLine({
+        childrenCount: state.children,
+        childAgesRaw: res.childAgesRaw,
+        childAgesEntries: res.childAgesEntries,
+        checkInDate: state.checkIn
+      });
+      childAgesHint.textContent = emailLine ? `Hiển thị trên email: ${emailLine}` : CHILD_AGE_INPUT_HINT;
+    }
+    return res;
   }
 
   function syncChildAgesVisibility() {
     const hasChildren = state.children > 0;
     childAgesField.hidden = !hasChildren;
-    updateChildAgesHint();
+    if (!hasChildren) {
+      state.childAgesRaw = '';
+      childAgesInput.value = '';
+    }
+    renderChildAgesFeedback();
   }
 
   childAgesInput.addEventListener('input', () => {
-    const raw = childAgesInput.value.trim();
-    state.childAgesText = raw ? normalizeChildAgesText(raw) : '';
-    updateChildAgesHint();
+    state.childAgesRaw = childAgesInput.value;
+    renderChildAgesFeedback();
     resetSubmissionKey();
   });
-  childAgesInput.addEventListener('blur', () => {
-    const raw = childAgesInput.value.trim();
-    const norm = raw ? normalizeChildAgesText(raw) : '';
-    state.childAgesText = norm;
-    childAgesInput.value = norm;
-    updateChildAgesHint();
-  });
-  childAgesField.append(childAgesLabel, childAgesInput, childAgesHint);
+  childAgesField.append(childAgesLabel, childAgesInput, childAgesHint, childAgesError);
   syncChildAgesVisibility();
 
   // Hotel Multi-Room-Line Section (#1)
@@ -1560,6 +1716,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
             line.roomName = '';
           }
           state.roomName = state.roomLines[0]?.roomName || '';
+          schedulePriceLookup();
           renderHotelRoomLines();
           resetSubmissionKey();
         });
@@ -1580,6 +1737,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
           qtyTextSpan.textContent = formatQtySummary(state);
           renderHotelRoomLines();
           resetSubmissionKey();
+          schedulePriceLookup();
         });
         rightMeta.appendChild(delBtn);
       }
@@ -1655,6 +1813,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
               roomSearchInp.value = optName;
               roomDd.hidden = true;
               resetSubmissionKey();
+              schedulePriceLookup();
             });
             roomDd.appendChild(b);
           }
@@ -1680,6 +1839,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
           state.roomName = state.roomLines[0]?.roomName || '';
           drawRoomDd(roomSearchInp.value);
           resetSubmissionKey();
+          schedulePriceLookup();
         });
         roomSearchInp.addEventListener('blur', () => setTimeout(() => { roomDd.hidden = true; }, 140));
         comboWrap.append(roomSearchInp, roomDd);
@@ -1696,6 +1856,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
           line.roomName = roomInput.value;
           state.roomName = state.roomLines[0]?.roomName || '';
           resetSubmissionKey();
+          schedulePriceLookup();
         });
         box.appendChild(roomInput);
       }
@@ -1723,6 +1884,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         if (roomsCountInputRef) roomsCountInputRef.value = String(state.roomsCount);
         qtyTextSpan.textContent = formatQtySummary(state);
         resetSubmissionKey();
+        schedulePriceLookup();
+        refreshAllSellUi();
       });
       qtyCol.append(qtyColLbl, qtyColInp);
 
@@ -1795,8 +1958,514 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         resetSubmissionKey();
       });
 
+      // v6.8.20 (#2): pure CTV sell price per room line (auto by hotel + room class + each night) and an independent NET field
+      const sellWrap = doc.createElement('div');
+      sellWrap.setAttribute('data-quick-sell-block', String(idx));
+      sellWrap.style.display = 'flex';
+      sellWrap.style.flexDirection = 'column';
+      sellWrap.style.gap = '6px';
+      sellWrap.style.minWidth = '0';
+
+      const priceGrid = doc.createElement('div');
+      priceGrid.className = 'ops-grid-2';
+
+      const sellCol = doc.createElement('div');
+      sellCol.className = 'ops-field';
+      const sellLbl = doc.createElement('label');
+      sellLbl.className = 'ops-label';
+      sellLbl.textContent = 'Giá bán CTV / đêm';
+      const sellInput = doc.createElement('input');
+      sellInput.type = 'text';
+      sellInput.inputMode = 'numeric';
+      sellInput.autocomplete = 'off';
+      sellInput.className = 'ops-input';
+      sellInput.setAttribute('data-field', 'unitSell');
+      sellCol.append(sellLbl, sellInput);
+
+      const netCol = doc.createElement('div');
+      netCol.className = 'ops-field';
+      const netLbl = doc.createElement('label');
+      netLbl.className = 'ops-label';
+      netLbl.textContent = 'NET / đêm';
+      const netInput = doc.createElement('input');
+      netInput.type = 'text';
+      netInput.inputMode = 'numeric';
+      netInput.autocomplete = 'off';
+      netInput.className = 'ops-input';
+      netInput.setAttribute('data-field', 'unitNet');
+      netInput.placeholder = 'Chờ NET';
+      netInput.value = line.unitNet !== null && line.unitNet !== undefined ? formatVndNumberDots(line.unitNet) : '';
+      netCol.append(netLbl, netInput);
+      priceGrid.append(sellCol, netCol);
+
+      const sellBadge = doc.createElement('span');
+      sellBadge.className = 'ops-help';
+      sellBadge.setAttribute('data-sell-badge', 'true');
+      sellBadge.style.fontWeight = '600';
+      sellBadge.style.color = '#047857';
+      sellBadge.hidden = true;
+
+      const sellError = doc.createElement('p');
+      sellError.className = 'ops-help';
+      sellError.setAttribute('data-sell-error', 'true');
+      sellError.style.color = '#DC2626';
+      sellError.hidden = true;
+
+      const netError = doc.createElement('p');
+      netError.className = 'ops-help';
+      netError.setAttribute('data-net-error', 'true');
+      netError.style.color = '#DC2626';
+      netError.hidden = true;
+
+      const sellBreakdown = doc.createElement('div');
+      sellBreakdown.className = 'ops-help';
+      sellBreakdown.setAttribute('data-sell-breakdown', 'true');
+      sellBreakdown.style.display = 'flex';
+      sellBreakdown.style.flexDirection = 'column';
+      sellBreakdown.style.gap = '2px';
+      sellBreakdown.style.overflowWrap = 'anywhere';
+
+      const sellLineTotal = doc.createElement('div');
+      sellLineTotal.setAttribute('data-sell-line-total', 'true');
+      sellLineTotal.style.fontWeight = '700';
+      sellLineTotal.style.fontSize = '13px';
+      sellLineTotal.hidden = true;
+
+      const sellStaleBox = doc.createElement('div');
+      sellStaleBox.className = 'ops-alert ops-alert-amber';
+      sellStaleBox.setAttribute('data-sell-stale', 'true');
+      sellStaleBox.style.marginBottom = '0';
+      sellStaleBox.hidden = true;
+
+      sellWrap.append(priceGrid, sellBadge, sellError, netError, sellBreakdown, sellLineTotal, sellStaleBox);
+      box.appendChild(sellWrap);
+
+      lineSellUi.set(line, { sellInput, netInput, sellBadge, sellError, netError, sellBreakdown, sellLineTotal, sellStaleBox });
+
+      sellInput.addEventListener('input', () => {
+        const parsed = parseStrictVndInput(sellInput.value, { allowEmpty: true });
+        if (!parsed.ok || parsed.value === 0) {
+          line.sellInvalid = true;
+          line.unitSell = null;
+          line.sellSource = 'manual';
+          line.manualSellOverride = true;
+          line.lockedKey = lineSellKey(line);
+          line.sellStale = false;
+          lineSellMeta.delete(line);
+          sellError.textContent = parsed.ok ? 'Giá bán phải lớn hơn 0đ.' : (parsed.message || 'Giá bán không đúng định dạng số nguyên VND.');
+          sellError.hidden = false;
+        } else if (parsed.value === null) {
+          line.sellInvalid = false;
+          line.unitSell = null;
+          line.sellSource = '';
+          line.manualSellOverride = false;
+          line.lockedKey = '';
+          line.sellStale = false;
+          lineSellMeta.delete(line);
+          if (state.receivableLocked) state.receivableLocked = false;
+          sellError.hidden = true;
+          sellError.textContent = '';
+          schedulePriceLookup({ immediate: true });
+        } else {
+          line.sellInvalid = false;
+          line.unitSell = parsed.value;
+          line.sellSource = 'manual';
+          line.manualSellOverride = true;
+          line.lockedKey = lineSellKey(line);
+          line.sellStale = false;
+          lineSellMeta.delete(line);
+          sellError.hidden = true;
+          sellError.textContent = '';
+        }
+        updateLineSellUi(line);
+        syncReceivableUi();
+        resetSubmissionKey();
+      });
+      sellInput.addEventListener('blur', () => {
+        if (line.sellSource === 'manual' && !line.sellInvalid && line.unitSell) {
+          sellInput.value = formatVndNumberDots(line.unitSell);
+        }
+      });
+
+      netInput.addEventListener('input', () => {
+        const parsed = parseStrictVndInput(netInput.value, { allowEmpty: true });
+        if (parsed.ok) {
+          line.unitNet = parsed.value;
+          line.netInvalid = false;
+          netError.hidden = true;
+          netError.textContent = '';
+        } else {
+          line.unitNet = null;
+          line.netInvalid = true;
+          netError.textContent = parsed.message || 'NET không đúng định dạng số nguyên VND.';
+          netError.hidden = false;
+        }
+        resetSubmissionKey();
+      });
+      netInput.addEventListener('blur', () => {
+        if (!line.netInvalid && line.unitNet !== null && line.unitNet !== undefined) {
+          netInput.value = formatVndNumberDots(line.unitNet);
+        }
+      });
+
+      updateLineSellUi(line);
+
       hotelRoomsList.appendChild(box);
     });
+    syncReceivableUi();
+  }
+
+  // ---------------------------------------------------------------------------
+  // v6.8.20 (#2): pure CTV nightly sell price lookup (race-safe via createLookupSequencer)
+  // ---------------------------------------------------------------------------
+  function lineStayNights(line) {
+    return Math.max(1, Math.floor(Number(line?.nights) || currentStayNights()));
+  }
+
+  function hasHotelTarget() {
+    return Boolean(state.selectedSupplier || state.supplierCode || state.supplierFacilityId || state.supplierName.trim());
+  }
+
+  function lineSellKey(line) {
+    return [
+      String(state.supplierFacilityId || state.supplierCode || state.supplierName || '').trim().toLowerCase(),
+      String(line?.roomName || '').trim().toLowerCase(),
+      state.checkIn || '',
+      state.checkOut || ''
+    ].join('|');
+  }
+
+  function getLineSellTotal(line) {
+    const meta = lineSellMeta.get(line);
+    const qty = Math.max(1, Math.floor(Number(line?.qty) || 1));
+    if (line.sellSource === 'auto' && meta?.lookup?.ok) return meta.lookup.totalPerRoom * qty;
+    const unit = toPositiveVnd(line.unitSell);
+    if (unit && line.sellInvalid !== true) return unit * lineStayNights(line) * qty;
+    return null;
+  }
+
+  function computeReceivable() {
+    if (state.orderType !== 'BOOKING') {
+      const amt = state.nonHotelSell > 0 ? state.nonHotelSell : (state.receivableBase || 0);
+      return { amount: amt, complete: amt > 0, source: 'manual' };
+    }
+    const lines = Array.isArray(state.roomLines) ? state.roomLines : [];
+    const anyManual = lines.some((ln) => ln.sellSource === 'manual');
+    if (state.receivableLocked && state.receivableBase > 0 && !anyManual) {
+      return { amount: state.receivableBase, complete: true, source: 'quote' };
+    }
+    const totals = lines.map((ln) => getLineSellTotal(ln));
+    if (lines.length && totals.every((t) => t !== null)) {
+      return { amount: totals.reduce((s, t) => s + t, 0), complete: true, source: 'lines' };
+    }
+    if (state.receivableLocked && state.receivableBase > 0) {
+      return { amount: state.receivableBase, complete: true, source: 'quote' };
+    }
+    return { amount: 0, complete: false, source: 'incomplete' };
+  }
+
+  function syncReceivableUi() {
+    const r = computeReceivable();
+    state.totalReceivable = r.amount;
+    const isBooking = state.orderType === 'BOOKING';
+    nonHotelSellField.hidden = isBooking;
+    receivableBox.setAttribute('data-receivable-complete', r.complete ? 'true' : 'false');
+    receivableBox.setAttribute('data-receivable-amount', String(r.amount));
+    if (r.complete) {
+      receivableValue.textContent = formatQuickVnd(r.amount);
+    } else {
+      receivableValue.textContent = isBooking ? 'Chưa đủ giá' : 'Chưa nhập';
+    }
+    if (r.source === 'quote') receivableNote.textContent = 'Theo giá báo giá đã chốt.';
+    else if (r.source === 'lines') receivableNote.textContent = 'Cộng từ bảng phòng: giá bán × số phòng × số đêm.';
+    else if (isBooking) receivableNote.textContent = 'Nhập đủ giá bán cho từng hạng phòng để có tổng phải thu.';
+    else receivableNote.textContent = '';
+    return r;
+  }
+
+  function updateLineSellUi(line) {
+    const ui = lineSellUi.get(line);
+    if (!ui) return;
+    const meta = lineSellMeta.get(line);
+    const lookup = meta?.lookup || null;
+    const qty = Math.max(1, Math.floor(Number(line.qty) || 1));
+    const nights = lineStayNights(line);
+    const locked = line.sellSource === 'manual' || line.sellSource === 'quote';
+    const loading = Boolean(meta?.loading) && !lookup && !locked;
+    const total = getLineSellTotal(line);
+
+    if (line.sellSource !== 'manual') {
+      ui.sellInput.value = line.unitSell ? formatVndNumberDots(line.unitSell) : '';
+    }
+    if (loading) ui.sellInput.placeholder = 'Đang tra giá...';
+    else if (lookup && lookup.ok && !lookup.isUniformRate && line.sellSource === 'auto') ui.sellInput.placeholder = 'Giá theo từng đêm (xem chi tiết)';
+    else if (lookup && !lookup.ok && !locked) ui.sellInput.placeholder = 'Chưa có giá';
+    else ui.sellInput.placeholder = 'Tự điền theo bảng giá hoặc nhập tay';
+
+    let badge = '';
+    if (line.sellSource === 'manual') badge = 'Giá bán sửa tay';
+    else if (line.sellSource === 'quote') badge = state.sourceQuoteCode ? `Giá theo báo giá ${state.sourceQuoteCode}` : 'Giữ giá đã chốt';
+    else if (lookup && lookup.programBadgeText) badge = lookup.programBadgeText;
+    ui.sellBadge.textContent = badge;
+    ui.sellBadge.hidden = !badge;
+
+    ui.sellBreakdown.innerHTML = '';
+    const addLine = (txt) => {
+      const d = doc.createElement('div');
+      d.textContent = txt;
+      ui.sellBreakdown.appendChild(d);
+    };
+    if (loading) {
+      addLine('Đang tra giá bán CTV theo từng đêm...');
+    } else if (locked) {
+      if (line.sellSource === 'manual' && line.sellInvalid) {
+        addLine('Giá bán chưa hợp lệ — chưa tính được thành tiền.');
+      } else if (line.unitSell) {
+        addLine(`${formatQuickVnd(line.unitSell)}/đêm × ${qty} phòng × ${nights} đêm = ${formatQuickVnd(line.unitSell * nights * qty)}`);
+      } else {
+        addLine('Giữ nguyên giá đã chốt trên báo giá.');
+      }
+    } else if (lookup) {
+      if (lookup.ok) {
+        if (lookup.isUniformRate) {
+          addLine(`${formatQuickVnd(lookup.unitSellPerNight)}/đêm × ${qty} phòng × ${lookup.nightsCount} đêm = ${formatQuickVnd(lookup.totalPerRoom * qty)}`);
+        } else {
+          for (const seg of lookup.segments) addLine(seg.label);
+          addLine(`Tổng: ${formatQuickVnd(lookup.totalPerRoom * qty)} (${qty} phòng)`);
+        }
+      } else {
+        if (Array.isArray(lookup.segments)) {
+          for (const seg of lookup.segments) addLine(seg.label);
+        }
+        addLine(lookup.summaryText || 'Chưa có giá');
+      }
+    }
+
+    if (total !== null) {
+      ui.sellLineTotal.textContent = `Thành tiền: ${formatQuickVnd(total)}`;
+      ui.sellLineTotal.hidden = false;
+    } else if (lookup && !lookup.ok && !locked) {
+      ui.sellLineTotal.textContent = 'Thành tiền: Chưa có giá';
+      ui.sellLineTotal.hidden = false;
+    } else {
+      ui.sellLineTotal.textContent = '';
+      ui.sellLineTotal.hidden = true;
+    }
+
+    ui.sellStaleBox.innerHTML = '';
+    if (line.sellStale && locked) {
+      ui.sellStaleBox.hidden = false;
+      const staleTxt = doc.createElement('div');
+      const srcText = line.sellSource === 'manual' ? 'bạn đã sửa tay' : 'theo báo giá';
+      staleTxt.textContent = `Đang giữ giá bán cũ${line.unitSell ? ` ${formatQuickVnd(line.unitSell)}/đêm` : ''} (${srcText}) dù khách sạn / hạng phòng / ngày đã đổi.`;
+      const refetchBtn = doc.createElement('button');
+      refetchBtn.type = 'button';
+      refetchBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      refetchBtn.setAttribute('data-action', 'refetch-web-sell');
+      refetchBtn.style.marginTop = '6px';
+      refetchBtn.textContent = 'Lấy lại giá web theo kỳ mới';
+      refetchBtn.addEventListener('click', () => {
+        line.sellSource = '';
+        line.manualSellOverride = false;
+        line.sellInvalid = false;
+        line.unitSell = null;
+        line.lockedKey = '';
+        line.sellStale = false;
+        lineSellMeta.delete(line);
+        if (state.receivableLocked) state.receivableLocked = false;
+        ui.sellError.hidden = true;
+        ui.sellError.textContent = '';
+        updateLineSellUi(line);
+        syncReceivableUi();
+        resetSubmissionKey();
+        schedulePriceLookup({ immediate: true });
+      });
+      ui.sellStaleBox.append(staleTxt, refetchBtn);
+    } else {
+      ui.sellStaleBox.hidden = true;
+    }
+  }
+
+  function refreshAllSellUi() {
+    for (const ln of state.roomLines) updateLineSellUi(ln);
+    syncReceivableUi();
+  }
+
+  function refreshLineSellFlags() {
+    for (const ln of state.roomLines) {
+      const key = lineSellKey(ln);
+      if (ln.sellSource === 'manual' || ln.sellSource === 'quote') {
+        if (!ln.lockedKey) ln.lockedKey = key;
+        ln.sellStale = ln.lockedKey !== key;
+        continue;
+      }
+      ln.sellStale = false;
+      const meta = lineSellMeta.get(ln);
+      if (meta && meta.key !== key) {
+        if (ln.sellSource === 'auto') {
+          ln.sellSource = '';
+          ln.unitSell = null;
+        }
+        lineSellMeta.delete(ln);
+      }
+    }
+  }
+
+  function hotelHasPrograms(h) {
+    return Boolean(h && typeof h === 'object' && Array.isArray(h.programs) && h.programs.length > 0);
+  }
+
+  async function resolveHotelDetailForLookup() {
+    const sup = state.selectedSupplier && typeof state.selectedSupplier === 'object'
+      ? state.selectedSupplier
+      : {
+        supplierCode: state.supplierCode,
+        catalogHotelId: state.supplierFacilityId,
+        facilityId: state.supplierFacilityId,
+        supplierName: state.supplierName,
+        name: state.supplierName
+      };
+    const catalog = getCatalogHotels();
+    const resolved = resolveHotelRoomTypeOptions(sup, catalog);
+    const hid = String(resolved?.matchedHotelId || sup.catalogHotelId || sup.facilityId || sup.hotelId || '').trim();
+    const key = hid.toLowerCase();
+    if (!key) return null;
+    const sharedCache = ctx?.state?.hotelDetailCache instanceof Map ? ctx.state.hotelDetailCache : null;
+    const cached = (sharedCache && sharedCache.get(key)) || localHotelDetailCache.get(key);
+    if (hotelHasPrograms(cached)) return cached;
+    const inIndex = catalog.find((h) => String(h?.id || h?.hotelId || h?.facilityId || '').trim().toLowerCase() === key) || null;
+    if (hotelHasPrograms(inIndex)) return inIndex;
+    if (hotelHasPrograms(inIndex?.detail)) return inIndex.detail;
+    if (typeof ctx?.client?.fetchHotelCatalogFull !== 'function') return inIndex;
+    let pending = hotelDetailInFlight.get(key);
+    if (!pending) {
+      pending = Promise.resolve()
+        .then(() => ctx.client.fetchHotelCatalogFull(hid))
+        .then((detail) => {
+          if (detail && typeof detail === 'object') {
+            localHotelDetailCache.set(key, detail);
+            if (sharedCache) sharedCache.set(key, detail);
+            return detail;
+          }
+          return null;
+        })
+        .catch(() => null)
+        .finally(() => { hotelDetailInFlight.delete(key); });
+      hotelDetailInFlight.set(key, pending);
+    }
+    const fetched = await pending;
+    return fetched || inIndex;
+  }
+
+  function applyLookupToLine(line, lookup, sig) {
+    lineSellMeta.set(line, { loading: false, lookup, key: lineSellKey(line), sig });
+    line.sellStale = false;
+    if (lookup && lookup.ok) {
+      line.sellSource = 'auto';
+      line.manualSellOverride = false;
+      line.unitSell = lookup.isUniformRate ? lookup.unitSellPerNight : null;
+    } else {
+      line.sellSource = '';
+      line.manualSellOverride = false;
+      line.unitSell = null;
+    }
+  }
+
+  async function runPriceLookup() {
+    priceTimer = null;
+    const token = priceSeq.next();
+    if (destroyed) return;
+    refreshLineSellFlags();
+    if (state.orderType !== 'BOOKING' || state.serviceType !== 'hotel') {
+      refreshAllSellUi();
+      return;
+    }
+    const autoLines = [];
+    for (const ln of state.roomLines) {
+      if (ln.sellSource === 'manual' || ln.sellSource === 'quote') continue;
+      if (!String(ln.roomName || '').trim() || !state.checkIn || !state.checkOut || !hasHotelTarget()) {
+        if (ln.sellSource === 'auto') {
+          ln.sellSource = '';
+          ln.unitSell = null;
+        }
+        lineSellMeta.delete(ln);
+        continue;
+      }
+      const sig = `${lineSellKey(ln)}|${Math.max(1, Math.floor(Number(ln.qty) || 1))}|${state.bookingDate}`;
+      const prev = lineSellMeta.get(ln);
+      if (prev && !prev.loading && prev.sig === sig) continue;
+      lineSellMeta.set(ln, { loading: true, lookup: prev?.lookup || null, key: lineSellKey(ln), sig });
+      autoLines.push({ ln, sig });
+    }
+    if (!autoLines.length) {
+      refreshAllSellUi();
+      return;
+    }
+    refreshAllSellUi();
+    let detail = null;
+    try {
+      detail = await resolveHotelDetailForLookup();
+    } catch (_) {
+      detail = null;
+    }
+    if (destroyed || !priceSeq.isCurrent(token)) return;
+    for (const { ln, sig } of autoLines) {
+      if (!state.roomLines.includes(ln)) continue;
+      if (ln.sellSource === 'manual' || ln.sellSource === 'quote') continue;
+      if (!detail) {
+        lineSellMeta.set(ln, {
+          loading: false,
+          key: lineSellKey(ln),
+          sig: '',
+          lookup: {
+            ok: false,
+            status: 'NO_DETAIL',
+            programTitle: '',
+            programBadgeText: '',
+            segments: [],
+            nights: [],
+            summaryText: 'Chưa có giá — chưa tải được bảng giá của khách sạn, vui lòng nhập giá bán thủ công.'
+          }
+        });
+        ln.sellSource = '';
+        ln.unitSell = null;
+        continue;
+      }
+      const lookup = lookupOpsRoomNightlySellPrice(detail, {
+        roomName: ln.roomName,
+        checkIn: state.checkIn,
+        checkOut: state.checkOut,
+        rooms: Math.max(1, Math.floor(Number(ln.qty) || 1)),
+        bookingDate: state.bookingDate
+      });
+      applyLookupToLine(ln, lookup, sig);
+    }
+    refreshAllSellUi();
+  }
+
+  function schedulePriceLookup({ immediate = false } = {}) {
+    clearTimeout(priceTimer);
+    priceTimer = null;
+    priceSeq.invalidate();
+    refreshLineSellFlags();
+    refreshAllSellUi();
+    if (immediate) {
+      pricePromise = runPriceLookup();
+      return pricePromise;
+    }
+    priceTimer = setTimeout(() => {
+      pricePromise = runPriceLookup();
+    }, 220);
+    return null;
+  }
+
+  async function flushPriceLookup() {
+    if (priceTimer) {
+      clearTimeout(priceTimer);
+      priceTimer = null;
+      pricePromise = runPriceLookup();
+    }
+    await pricePromise;
   }
 
   async function loadHotelRoomTypes(supplierObj, { clearStale = false, forceRefresh = false } = {}) {
@@ -2080,6 +2749,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   }
 
   function clearRoomsAndEmailsOnSupplierChange() {
+    state.receivableLocked = false;
+    state.receivableBase = 0;
     state.roomLines = [makeRoomLine({ nights: currentStayNights() })];
     state.roomName = '';
     state.roomsCount = 1;
@@ -2122,6 +2793,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       updateEmailHint();
       loadHotelRoomTypes(sup, { clearStale: true });
       resetSubmissionKey();
+      schedulePriceLookup();
     },
     onSelectTemporary: (tempName) => {
       clearRoomsAndEmailsOnSupplierChange();
@@ -2136,6 +2808,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       updateEmailHint();
       renderHotelRoomLines();
       resetSubmissionKey();
+      schedulePriceLookup();
     },
     onClear: () => {
       const prevHadSup = Boolean(state.selectedSupplier || state.supplierCode || state.isTemporarySupplier);
@@ -2152,6 +2825,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       updateEmailHint();
       renderHotelRoomLines();
       resetSubmissionKey();
+      schedulePriceLookup();
     }
   });
   supPicker.input.setAttribute('data-field', 'supplierName');
@@ -2179,85 +2853,99 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   noteHelp.textContent = 'Ghi chú sẽ tự hiện ở mục #Note của email.';
   noteField.append(noteLabel, noteTextarea, noteHelp);
 
-  // Optional extra fields (collapsed by default to preserve clean Img 01 layout)
-  const extraToggle = doc.createElement('button');
-  extraToggle.type = 'button';
-  extraToggle.className = 'ops-collapsible-toggle';
-  extraToggle.textContent = state.showExtraOptions
-    ? 'Ẩn tùy chọn bổ sung'
-    : '+ Tùy chọn bổ sung (Phải thu Times, Mã sẵn có, Gấp)';
+  // v6.8.20 (#6*): "Ngay dat booking" defaults to today (VN time), Sales can back-date when entering late bookings
+  const bookingDateField = doc.createElement('div');
+  bookingDateField.className = 'ops-field';
+  bookingDateField.setAttribute('data-booking-date-box', 'true');
+  const bookingDateLabel = doc.createElement('label');
+  bookingDateLabel.className = 'ops-label';
+  bookingDateLabel.textContent = 'Ngày đặt booking';
+  const bookingDateInput = doc.createElement('input');
+  bookingDateInput.type = 'date';
+  bookingDateInput.className = 'ops-input';
+  bookingDateInput.setAttribute('data-field', 'bookingDate');
+  bookingDateInput.value = state.bookingDate;
+  const bookingDateHelp = doc.createElement('p');
+  bookingDateHelp.className = 'ops-help';
+  bookingDateHelp.textContent = 'Mặc định là hôm nay (giờ Việt Nam). Sửa lại khi nhập bù đơn đã đặt từ ngày trước.';
+  const onBookingDateChange = () => {
+    state.bookingDate = bookingDateInput.value.trim();
+    resetSubmissionKey();
+    schedulePriceLookup();
+  };
+  bookingDateInput.addEventListener('input', onBookingDateChange);
+  bookingDateInput.addEventListener('change', onBookingDateChange);
+  bookingDateField.append(bookingDateLabel, bookingDateInput, bookingDateHelp);
 
-  const extraBox = doc.createElement('div');
-  extraBox.className = 'ops-inline-panel';
-  extraBox.hidden = !state.showExtraOptions;
+  // v6.8.20 (#2/#9): total receivable comes from the room table (sell x rooms x nights) or the pasted BG quote.
+  const receivableSection = doc.createElement('div');
+  receivableSection.className = 'ops-field';
+  receivableSection.setAttribute('data-receivable-section', 'true');
 
-  const extraRow1 = doc.createElement('div');
-  extraRow1.className = 'ops-grid-2';
-
-  const recField = doc.createElement('div');
-  recField.className = 'ops-field';
-  const recLabel = doc.createElement('label');
-  recLabel.className = 'ops-label';
-  recLabel.textContent = 'Phải thu Times (đ)';
-  const recInput = doc.createElement('input');
-  recInput.type = 'text';
-  recInput.inputMode = 'numeric';
-  recInput.className = 'ops-input';
-  recInput.setAttribute('data-field', 'totalReceivable');
-  recInput.placeholder = 'VD: 15.000.000';
-  recInput.value = state.totalReceivable ? String(state.totalReceivable) : '';
-  const recError = doc.createElement('p');
-  recError.className = 'ops-help';
-  recError.style.color = '#DC2626';
-  recError.hidden = true;
-  const recVndCtrl = bindVndMoneyInput(recInput, {
-    allowEmpty: true,
-    errorEl: recError,
-    onValidChange: (val) => {
-      state.totalReceivable = val ?? 0;
-      resetSubmissionKey();
-    },
-    onError: () => {
-      resetSubmissionKey();
+  const nonHotelSellField = doc.createElement('div');
+  nonHotelSellField.className = 'ops-field';
+  nonHotelSellField.setAttribute('data-non-hotel-sell-box', 'true');
+  nonHotelSellField.hidden = state.orderType === 'BOOKING';
+  const nonHotelSellLabel = doc.createElement('label');
+  nonHotelSellLabel.className = 'ops-label';
+  nonHotelSellLabel.textContent = 'Tổng phải thu (đ)';
+  const nonHotelSellInput = doc.createElement('input');
+  nonHotelSellInput.type = 'text';
+  nonHotelSellInput.inputMode = 'numeric';
+  nonHotelSellInput.autocomplete = 'off';
+  nonHotelSellInput.className = 'ops-input';
+  nonHotelSellInput.setAttribute('data-field', 'nonHotelSellTotal');
+  nonHotelSellInput.placeholder = 'VD: 15.000.000';
+  nonHotelSellInput.value = state.nonHotelSell > 0 ? formatVndNumberDots(state.nonHotelSell) : '';
+  const nonHotelSellError = doc.createElement('p');
+  nonHotelSellError.className = 'ops-help';
+  nonHotelSellError.style.color = '#DC2626';
+  nonHotelSellError.hidden = true;
+  nonHotelSellInput.addEventListener('input', () => {
+    const parsed = parseStrictVndInput(nonHotelSellInput.value, { allowEmpty: true });
+    if (!parsed.ok) {
+      state.nonHotelSellInvalid = true;
+      state.nonHotelSell = 0;
+      nonHotelSellError.textContent = parsed.message || 'Số tiền không đúng định dạng số nguyên VND.';
+      nonHotelSellError.hidden = false;
+    } else {
+      state.nonHotelSellInvalid = false;
+      state.nonHotelSell = parsed.value ?? 0;
+      nonHotelSellError.hidden = true;
+      nonHotelSellError.textContent = '';
     }
-  });
-  recField.append(recLabel, recInput, recError);
-
-  extraRow1.append(recField);
-
-  const extraRow2 = doc.createElement('div');
-  extraRow2.className = 'ops-field';
-
-  const urgentField = doc.createElement('div');
-  urgentField.className = 'ops-field';
-  urgentField.style.justifyContent = 'flex-end';
-  const urgentLabel = doc.createElement('label');
-  urgentLabel.style.display = 'inline-flex';
-  urgentLabel.style.alignItems = 'center';
-  urgentLabel.style.gap = '8px';
-  urgentLabel.style.fontWeight = '600';
-  urgentLabel.style.fontSize = '13px';
-  urgentLabel.style.padding = '10px 0';
-  const urgentCheck = doc.createElement('input');
-  urgentCheck.type = 'checkbox';
-  urgentCheck.checked = state.urgent;
-  urgentCheck.addEventListener('change', () => {
-    state.urgent = urgentCheck.checked;
+    syncReceivableUi();
     resetSubmissionKey();
   });
-  urgentLabel.append(urgentCheck, doc.createTextNode('Đánh dấu booking GẤP (thêm [GẤP] vào tiêu đề)'));
-  urgentField.appendChild(urgentLabel);
-  extraRow2.appendChild(urgentField);
-
-  extraBox.append(extraRow1, extraRow2);
-  extraToggle.addEventListener('click', () => {
-    state.showExtraOptions = !state.showExtraOptions;
-    extraBox.hidden = !state.showExtraOptions;
-    extraToggle.textContent = state.showExtraOptions
-      ? 'Ẩn tùy chọn bổ sung'
-      : '+ Tùy chọn bổ sung (Phải thu Times, Mã sẵn có, Gấp)';
+  nonHotelSellInput.addEventListener('blur', () => {
+    if (!state.nonHotelSellInvalid && state.nonHotelSell > 0) nonHotelSellInput.value = formatVndNumberDots(state.nonHotelSell);
   });
+  nonHotelSellField.append(nonHotelSellLabel, nonHotelSellInput, nonHotelSellError);
 
+  const receivableBox = doc.createElement('div');
+  receivableBox.className = 'ops-inline-panel';
+  receivableBox.setAttribute('data-receivable-box', 'true');
+  receivableBox.style.padding = '10px 12px';
+  receivableBox.style.gap = '4px';
+  const receivableRow = doc.createElement('div');
+  receivableRow.style.display = 'flex';
+  receivableRow.style.alignItems = 'baseline';
+  receivableRow.style.justifyContent = 'space-between';
+  receivableRow.style.flexWrap = 'wrap';
+  receivableRow.style.gap = '8px';
+  const receivableLabelEl = doc.createElement('span');
+  receivableLabelEl.style.fontWeight = '600';
+  receivableLabelEl.style.fontSize = '13px';
+  receivableLabelEl.textContent = 'Tổng phải thu';
+  const receivableValue = doc.createElement('strong');
+  receivableValue.setAttribute('data-receivable-value', 'true');
+  receivableValue.style.fontSize = '16px';
+  receivableRow.append(receivableLabelEl, receivableValue);
+  const receivableNote = doc.createElement('p');
+  receivableNote.className = 'ops-help';
+  receivableNote.setAttribute('data-receivable-note', 'true');
+  receivableBox.append(receivableRow, receivableNote);
+  receivableSection.append(nonHotelSellField, receivableBox);
   // 7. Action Buttons (Img 01)
   const divider = doc.createElement('hr');
   divider.className = 'ops-action-divider';
@@ -2319,22 +3007,29 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   existBox.style.gap = '8px';
 
   const existField = mkEl('div', 'ops-field ops-combo-wrap');
-  const existLabel = mkEl('label', 'ops-label', 'Mã nội bộ đã có');
+  const existLabel = mkEl('label', 'ops-label', 'Mã nội bộ');
   const existInput = doc.createElement('input');
   existInput.type = 'text';
   existInput.className = 'ops-input';
   existInput.autocomplete = 'off';
   existInput.setAttribute('data-field', 'existingOrderLookup');
-  existInput.placeholder = 'Dán mã TIMESBK… hoặc gõ tên khách / khách sạn / ngày ở';
+  existInput.placeholder = 'Dán TIMESBK hoặc tìm đơn';
   existInput.value = state.existingLookupText;
   const existDropdown = mkEl('div', 'ops-combo-dropdown');
   existDropdown.hidden = true;
-  existField.append(existLabel, existInput, existDropdown);
+  const existHelp = mkEl('p', 'ops-help', 'Tìm bằng tên khách hoặc khách sạn');
+  existHelp.setAttribute('data-existing-help', 'true');
+  existField.append(existLabel, existInput, existHelp, existDropdown);
 
   const attachLabel = mkEl('label');
-  attachLabel.style.display = 'inline-flex';
+  attachLabel.setAttribute('data-attach-later-label', 'true');
+  attachLabel.style.display = 'flex';
   attachLabel.style.alignItems = 'center';
   attachLabel.style.gap = '8px';
+  attachLabel.style.minHeight = '44px';
+  attachLabel.style.width = '100%';
+  attachLabel.style.boxSizing = 'border-box';
+  attachLabel.style.cursor = 'pointer';
   attachLabel.style.fontWeight = '600';
   attachLabel.style.fontSize = '13px';
   const attachCheck = doc.createElement('input');
@@ -2350,7 +3045,13 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   existFeedback.style.gap = '6px';
   existFeedback.hidden = true;
 
-  existBox.append(existField, attachLabel, existFeedback);
+  // v6.8.20 (#7): savedSuccess state keeps the freshly issued TIMESBKxxxx at the exact "Mã nội bộ" position with 3 buttons
+  const savedBox = mkEl('div', 'ops-alert ops-alert-green');
+  savedBox.setAttribute('data-saved-success', 'true');
+  savedBox.style.marginBottom = '0';
+  savedBox.hidden = true;
+
+  existBox.append(savedBox, existField, attachLabel, existFeedback);
 
   const pendingDoneBox = mkEl('div', 'ops-alert ops-alert-green');
   pendingDoneBox.setAttribute('data-pending-attach-done', 'true');
@@ -2500,7 +3201,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         existFeedback.appendChild(listWrap);
       }
     }
-    existFeedback.hidden = !hasContent;
+    existFeedback.hidden = !hasContent || Boolean(state.savedSuccess);
   }
 
   async function loadLinkedOrder(rawCode) {
@@ -2719,6 +3420,87 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     });
   }
 
+  async function copyTextToClipboard(text) {
+    try {
+      const nav = globalThis.navigator;
+      if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+        await nav.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) { /* fall through to legacy copy */ }
+    try {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'true');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      (doc.body || hostEl).appendChild(ta);
+      ta.select();
+      const ok = typeof doc.execCommand === 'function' ? doc.execCommand('copy') : false;
+      if (ta.parentNode) ta.parentNode.removeChild(ta);
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderSavedSuccess() {
+    savedBox.innerHTML = '';
+    const sv = state.savedSuccess;
+    const isSaved = Boolean(sv);
+    savedBox.hidden = !isSaved;
+    existField.hidden = isSaved;
+    attachLabel.hidden = isSaved;
+    if (!isSaved) {
+      renderExistFeedback();
+      return;
+    }
+    existFeedback.hidden = true;
+    const codeLabel = mkEl('div', 'ops-label', 'Mã nội bộ');
+    const codeEl = mkEl('strong', '', sv.orderCode || 'Đã lưu');
+    codeEl.setAttribute('data-saved-order-code', 'true');
+    codeEl.style.display = 'block';
+    codeEl.style.fontSize = '20px';
+    codeEl.style.letterSpacing = '0.02em';
+    codeEl.style.overflowWrap = 'anywhere';
+    const noteEl = mkEl('div', 'ops-help', 'Đơn đã được lưu. Bấm lại nút lưu sẽ không tạo đơn trùng; bấm "Tạo đơn mới" để nhập đơn khác.');
+    const acts = mkEl('div');
+    acts.style.display = 'flex';
+    acts.style.flexWrap = 'wrap';
+    acts.style.gap = '8px';
+    acts.style.marginTop = '8px';
+    const mkAct = (text, action) => {
+      const b = mkEl('button', 'ops-btn ops-btn-outline ops-btn-sm', text);
+      b.type = 'button';
+      b.setAttribute('data-action', action);
+      b.style.minHeight = '44px';
+      b.style.flex = '1 1 auto';
+      return b;
+    };
+    const copyBtn = mkAct('Sao chép', 'copy-order-code');
+    const openBtn = mkAct('Mở chi tiết', 'open-saved-order');
+    const newBtn = mkAct('Tạo đơn mới', 'new-order');
+    newBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+    copyBtn.disabled = !sv.orderCode;
+    openBtn.disabled = !sv.orderCode;
+    copyBtn.addEventListener('click', async () => {
+      const ok = await copyTextToClipboard(sv.orderCode);
+      if (destroyed) return;
+      ctx.onToast?.(ok ? `Đã sao chép mã ${sv.orderCode}.` : 'Không sao chép được, vui lòng chép thủ công.', ok ? 'success' : 'warn');
+    });
+    openBtn.addEventListener('click', () => {
+      if (typeof ctx.onOpenOrderDetail === 'function') ctx.onOpenOrderDetail(sv.orderCode);
+      else if (typeof ctx.navigate === 'function') ctx.navigate('order-detail', { orderCode: sv.orderCode });
+    });
+    newBtn.addEventListener('click', () => {
+      if (typeof hooks.onResetForNewOrder === 'function') {
+        hooks.onResetForNewOrder({ orderType: state.orderType, serviceType: state.orderType === 'RETAIL_SERVICE' ? state.serviceType : undefined });
+      }
+    });
+    acts.append(copyBtn, openBtn, newBtn);
+    savedBox.append(codeLabel, codeEl, noteEl, acts);
+  }
+
   function showPendingAttachDone(res) {
     pendingDoneBox.innerHTML = '';
     pendingDoneBox.hidden = false;
@@ -2755,17 +3537,18 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     createCustPanel,
     guestRow,
     phonePartnerRow,
+    createPartnerPanel,
     retailTypeField,
     tourGroupRow,
     supDateRow,
+    bookingDateField,
     hotelRoomsSection,
     roomQtyRow,
     qtyPopover,
     childAgesField,
+    receivableSection,
     emailField,
-    noteField,
-    extraToggle,
-    extraBox
+    noteField
   );
 
   form.append(
@@ -2777,7 +3560,19 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     footnote
   );
 
-  card.append(errorBox, tabsRow, form);
+  // v6.8.20 (#7): clear reason banner at the very TOP of the block when the account is in read-only preview mode
+  const readOnlyBanner = doc.createElement('div');
+  readOnlyBanner.className = 'ops-alert ops-alert-amber';
+  readOnlyBanner.setAttribute('data-readonly-banner', 'true');
+  readOnlyBanner.setAttribute('role', 'status');
+  readOnlyBanner.hidden = !isPersonaReadOnly;
+  if (isPersonaReadOnly) {
+    const personaKey = String(actor.pilotPersonaActive || '').toLowerCase();
+    const personaLabel = personaKey === 'accountant' ? ' Kế toán' : (personaKey === 'founder' ? ' Founder' : '');
+    readOnlyBanner.textContent = `Đang ở chế độ xem thử vai trò${personaLabel} (chỉ đọc): tài khoản này không được tạo hay sửa đơn nên nút Lưu đơn và Tạo đơn & soạn email đã bị khóa.`;
+  }
+
+  card.append(readOnlyBanner, errorBox, tabsRow, form);
   wrap.append(head, card);
   hostEl.appendChild(wrap);
 
@@ -2825,6 +3620,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     }
     qtyTextSpan.textContent = formatQtySummary(state);
     renderHotelRoomLines();
+    syncReceivableUi();
   }
 
   function isSingleDateOrder() {
@@ -2865,6 +3661,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         state.checkOut = nextTo;
         syncRoomLinesNights();
         resetSubmissionKey();
+        renderChildAgesFeedback();
+        schedulePriceLookup();
       }
     });
     const synced = drpInstance.getRange();
@@ -3026,7 +3824,11 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         mode: threadMode ? 'thread' : 'compose',
         urgent: state.urgent,
         customNote: String(linkedItem.supplierNote || '').trim(),
-        returnTo: 'order-detail'
+        returnTo: 'order-detail',
+        fromQuickOrder: true,
+        pendingAttach: false,
+        totalReceivable: Math.max(0, Math.round(Number(state.linkedOrder?.totalReceivable) || 0)),
+        remainingReceivable: Math.max(0, Math.round(Number(state.linkedOrder?.remainingReceivable ?? ((Number(state.linkedOrder?.totalReceivable) || 0) - (Number(state.linkedOrder?.actualReceived) || 0))) || 0))
       });
       return;
     }
@@ -3071,17 +3873,45 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         return;
       }
     }
-    const recParsed = parseStrictVndInput(recInput.value, { allowEmpty: true });
-    if (!recParsed.ok) {
-      showError(recParsed.message || 'Tổng thu dự kiến không đúng định dạng số nguyên VND.');
-      if (!state.showExtraOptions) {
-        state.showExtraOptions = true;
-        extraBox.hidden = false;
-      }
-      recInput.focus();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(state.bookingDate || '').trim())) {
+      showError('Vui lòng chọn Ngày đặt booking hợp lệ.');
+      bookingDateInput.focus();
       return;
     }
-    state.totalReceivable = recParsed.value ?? 0;
+    const childEval = renderChildAgesFeedback();
+    if (state.children > 0 && !childEval.ok) {
+      showError(childEval.errors[0] || 'Tuổi bé / Ngày sinh chưa hợp lệ.');
+      childAgesInput.focus();
+      return;
+    }
+
+    // Wait for any pending sell price lookup so the payload carries the final per-night price
+    state.submitting = true;
+    try {
+      await flushPriceLookup();
+    } finally {
+      state.submitting = false;
+    }
+    if (destroyed) return;
+    if (state.orderType === 'BOOKING') {
+      const badSell = state.roomLines.find((ln) => ln.sellInvalid === true);
+      if (badSell) {
+        showError('Giá bán ở bảng phòng chưa hợp lệ (cần số nguyên VND lớn hơn 0đ). Vui lòng sửa hoặc xóa để hệ thống tự lấy giá.');
+        lineSellUi.get(badSell)?.sellInput.focus();
+        return;
+      }
+      const badNet = state.roomLines.find((ln) => ln.netInvalid === true);
+      if (badNet) {
+        showError('NET / đêm chưa hợp lệ (cần số nguyên VND). Vui lòng sửa hoặc để trống để Chờ NET.');
+        lineSellUi.get(badNet)?.netInput.focus();
+        return;
+      }
+    } else if (state.nonHotelSellInvalid) {
+      showError('Tổng phải thu không đúng định dạng số nguyên VND.');
+      nonHotelSellInput.focus();
+      return;
+    }
+    const receivable = syncReceivableUi();
 
     const nights = state.serviceType === 'hotel' || state.orderType === 'TOUR_GROUP'
       ? Math.max(1, diffCalendarNights(state.checkIn, state.checkOut) || 1)
@@ -3093,7 +3923,7 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     const supplierCc = parseQuickSupplierCc(supplierCcInput.value, manualEmail || state.verifiedSupplierEmail);
 
     const fp = computeFormFingerprint();
-    if (!activeIdempotencyKey || activeFingerprint !== fp) {
+    if (!activeIdempotencyKey || (!state.savedSuccess && activeFingerprint !== fp)) {
       activeIdempotencyKey = generateAttemptIdempotencyKey();
       activeFingerprint = fp;
     }
@@ -3102,14 +3932,14 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       ? (state.ctvName.trim() || ctvInput.value.trim())
       : '';
 
-    const normalizedChildAges = state.children > 0
-      ? normalizeChildAgesText(childAgesInput.value)
-      : '';
-
     const normalizedHotelRoomLines = state.serviceType === 'hotel'
       ? state.roomLines.map((ln) => {
         const hasEb = Boolean(ln.hasExtraBed && Number(ln.extraBedQty || 0) > 0);
         const isManual = Boolean(ln.isManualRoom || state.roomOptions.length === 0);
+        const meta = lineSellMeta.get(ln);
+        const lk = ln.sellSource === 'auto' && meta?.lookup?.ok ? meta.lookup : null;
+        const unitNet = ln.unitNet !== null && ln.unitNet !== undefined ? Math.round(Number(ln.unitNet)) : null;
+        const sellTotal = getLineSellTotal(ln);
         return {
           roomName: String(ln.roomName || '').trim() || 'Hạng phòng tiêu chuẩn',
           qty: Math.max(1, Math.floor(Number(ln.qty) || 1)),
@@ -3118,8 +3948,14 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
           hasExtraBed: hasEb,
           extraBedQty: hasEb ? Math.max(1, Math.min(20, Math.floor(Number(ln.extraBedQty) || 1))) : 0,
           isManualRoom: isManual,
-          unitNet: null,
-          netStatus: 'missing'
+          unitSell: toPositiveVnd(ln.unitSell),
+          sellSource: ln.sellSource || '',
+          manualSellOverride: ln.manualSellOverride === true,
+          sellTotal,
+          programTitle: lk ? String(lk.programTitle || '') : '',
+          nightlySell: lk ? lk.nights.map((n) => ({ date: n.date, amount: n.amount })) : [],
+          unitNet,
+          netStatus: unitNet === null ? 'missing' : (unitNet === 0 ? 'zero' : 'set')
         };
       })
       : [];
@@ -3155,7 +3991,8 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
       ctvProfileCode: state.customerType !== 'RETAIL' ? state.ctvProfileCode : '',
       ctvUnidentified: state.ctvUnidentified === true ? true : undefined,
       tourGroupName: state.orderType === 'TOUR_GROUP' ? (state.tourGroupName || guestRepName) : '',
-      totalReceivable: state.totalReceivable || 0,
+      bookingDate: state.bookingDate,
+      totalReceivable: receivable.amount || 0,
       urgent: state.urgent,
       item: {
         serviceType: state.serviceType,
@@ -3170,7 +4007,10 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
         nights,
         adults: state.adults,
         children: state.children,
-        childAgesText: normalizedChildAges,
+        childAgesRaw: childEval.childAgesRaw || '',
+        childAgesEntries: childEval.childAgesEntries || [],
+        childAgesText: childEval.agesCsv || '',
+        childAgesPublic: childEval.childAgesPublic || [],
         infants: state.infants,
         roomsCount: totalRoomsCount,
         roomSummary: roomSummaryText,
@@ -3250,10 +4090,23 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     try {
       const res = await ctx.client.createQuickOrder(payload);
       if (destroyed) return;
-      resetSubmissionKey();
       const orderCode = res?.order?.orderCode || res?.orderCode || '';
       const resItems = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.orderItems) ? res.orderItems : (res?.item ? [res.item] : []));
       const itemId = res?.itemId || resItems[0]?.itemId || resItems[0]?.id || 'item_01';
+      const savedTotalReceivable = Math.max(0, Math.round(Number(res?.order?.totalReceivable ?? payload.totalReceivable) || 0));
+      const savedRemainingReceivable = Math.max(0, Math.round(Number(res?.order?.remainingReceivable ?? (savedTotalReceivable - (Number(res?.order?.actualReceived) || 0))) || 0));
+
+      // Keep the idempotencyKey frozen (savedSuccess) so re-clicking can never create a duplicate order
+      state.savedSuccess = {
+        orderCode,
+        idempotencyKey: payload.idempotencyKey,
+        totalReceivable: savedTotalReceivable,
+        remainingReceivable: savedRemainingReceivable
+      };
+      renderSavedSuccess();
+      if (typeof savedBox.scrollIntoView === 'function') {
+        try { savedBox.scrollIntoView({ block: 'nearest' }); } catch (_) { /* ignore */ }
+      }
 
       if (openEmailAfter) {
         ctx.onToast(`Đã tạo đơn ${orderCode}. Mở bản xem trước email.`, 'success');
@@ -3263,11 +4116,14 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
           items: resItems,
           urgent: state.urgent,
           customNote: state.supplierNote.trim(),
-          returnTo: 'order-detail'
+          returnTo: 'order-detail',
+          fromQuickOrder: true,
+          pendingAttach: false,
+          totalReceivable: savedTotalReceivable,
+          remainingReceivable: savedRemainingReceivable
         });
       } else {
         ctx.onToast(`Đã lưu đơn ${orderCode} (Chưa gửi email).`, 'success');
-        ctx.onOpenOrderDetail(orderCode);
       }
     } catch (err) {
       if (!destroyed) {
@@ -3313,12 +4169,14 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
   if (state.existingLookupText && !state.attachLater) runExistSearch(state.existingLookupText);
   loadHotelRoomTypes(state.selectedSupplier, { clearStale: false });
   mountPicker();
+  schedulePriceLookup({ immediate: true });
   ensureSuppliersLoaded();
   if (typeof ctx.ensureCatalogHotelsLoaded === 'function') {
     Promise.resolve(ctx.ensureCatalogHotelsLoaded()).then(() => {
       if (!destroyed && state.selectedSupplier && state.roomOptions.length === 0) {
         loadHotelRoomTypes(state.selectedSupplier, { clearStale: false });
       }
+      if (!destroyed) schedulePriceLookup();
     }).catch(() => null);
   }
 
@@ -3327,9 +4185,10 @@ export function renderOpsQuickOrderView(hostEl, ctx, params = {}) {
     clearTimeout(customerSearchTimer);
     clearTimeout(partnerSearchTimer);
     clearTimeout(existSearchTimer);
+    clearTimeout(priceTimer);
+    priceSeq.invalidate();
     if (activeConfirmEl) activeConfirmEl.cancel();
     doc.removeEventListener('click', onOutsideClick);
-    try { recVndCtrl.destroy(); } catch (_) {}
     if (supPicker) {
       try { supPicker.destroy(); } catch (_) {}
       supPicker = null;
