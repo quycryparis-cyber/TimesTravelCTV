@@ -181,7 +181,13 @@ export class PortalSource {
    if(!raw)return false;
    const parsed=JSON.parse(raw);
    if(!parsed||typeof parsed.rev!=='string'||!Array.isArray(parsed.items)||!parsed.items.length)return false;
+   // v6.8.15: Auto-evict legacy localStorage JSON missing current CACHE_SCHEMA_VERSION so fast-login never sticks on stale schema
+   if(!Number.isFinite(Number(parsed.schemaVersion))||Number(parsed.schemaVersion)<CACHE_SCHEMA_VERSION){
+    this.clearPersistentCache();
+    return false;
+   }
    this.rev=parsed.rev;
+   this.indexHash=typeof parsed.indexHash==='string'&&parsed.indexHash?parsed.indexHash:null;
    this.items=parsed.items;
    if(!this.vaultKey&&typeof parsed.vaultKey==='string'&&/^[a-f0-9]{64}$/i.test(parsed.vaultKey))this.vaultKey=parsed.vaultKey;
    this.hydratedAt=parsed.savedAt||null;
@@ -190,20 +196,26 @@ export class PortalSource {
  }
  _saveCatalogCache(){
   if(!this.cacheStorage||!this.rev||!Array.isArray(this.items))return;
-  try{this.cacheStorage.setItem(this.cacheKey,JSON.stringify({rev:this.rev,vaultKey:this.vaultKey||null,items:this.items,savedAt:Date.now()}));}catch{}
+  try{this.cacheStorage.setItem(this.cacheKey,JSON.stringify({schemaVersion:CACHE_SCHEMA_VERSION,rev:this.rev,indexHash:this.indexHash||null,vaultKey:this.vaultKey||null,items:this.items,savedAt:Date.now()}));}catch{}
  }
  _readDetailCache(id){
   if(!this.cacheStorage||!this.rev)return null;
   try{
-   const raw=this.cacheStorage.getItem(this.detailPrefix+this.rev+':'+id);
+   const k=this.detailPrefix+this.rev+':'+id;
+   const raw=this.cacheStorage.getItem(k);
    if(!raw)return null;
    const p=JSON.parse(raw);
-   return p&&p.id===id&&Array.isArray(p.programs)?p:null;
+   if(!p||p.id!==id||!Array.isArray(p.programs))return null;
+   if(!Number.isFinite(Number(p._cacheSchemaVer))||Number(p._cacheSchemaVer)<CACHE_SCHEMA_VERSION){
+    this.cacheStorage.removeItem(k);
+    return null;
+   }
+   return p;
   }catch{return null;}
  }
  _writeDetailCache(id,product){
   if(!this.cacheStorage||!this.rev||!product)return;
-  try{this.cacheStorage.setItem(this.detailPrefix+this.rev+':'+id,JSON.stringify(product));}catch{}
+  try{this.cacheStorage.setItem(this.detailPrefix+this.rev+':'+id,JSON.stringify({...product,_cacheSchemaVer:CACHE_SCHEMA_VERSION}));}catch{}
  }
  _purgeOldDetailCaches(keepRev){
   if(!this.cacheStorage||typeof this.cacheStorage.length!=='number')return;
@@ -319,10 +331,11 @@ export class PortalSource {
   const base=this.items?.find(h=>h.id===id);
   if(!base)throw Object.assign(Error('NOT_FOUND'),{status:404});
   const wantH=base.h||'';
+  const allowRevFallback=!this.firestore&&Boolean(this.rev);
   if(!fresh&&this.cache.has(id)){
    const mem=healHotelProgramsV68(this.cache.get(id));
    const memH=mem?.h||String(mem?.contentHash||'').slice(0,8);
-   if(wantH&&memH&&memH===wantH){
+   if((wantH&&memH&&memH===wantH)||allowRevFallback){
     if(mem!==this.cache.get(id))this.cache.set(id,mem);
     return mem;
    }
@@ -330,7 +343,7 @@ export class PortalSource {
   if(!fresh){
    const idbRec=await this.idbCache.get('hotels',id);
    if(idbRec&&idbRec.payload&&Array.isArray(idbRec.payload.programs)){
-    const hashMatch=Boolean(wantH&&idbRec.h&&idbRec.h===wantH);
+    const hashMatch=Boolean((wantH&&idbRec.h&&idbRec.h===wantH)||(allowRevFallback&&idbRec.rev===this.rev));
     if(hashMatch){
      const healed=healHotelProgramsV68(idbRec.payload);
      this.cache.set(id,healed);
@@ -338,7 +351,7 @@ export class PortalSource {
     }
    }
    const saved=this._readDetailCache(id);
-   if(saved&&wantH&&saved.h&&saved.h===wantH){
+   if(saved&&((wantH&&saved.h&&saved.h===wantH)||allowRevFallback)){
     const healed=healHotelProgramsV68(saved);
     this.cache.set(id,healed);
     return healed;
@@ -402,13 +415,14 @@ export class PortalSource {
  async batchDetail(ids){
   const listIds=[...new Set((ids||[]).filter(id=>this.items?.some(h=>h.id===id)))];
   const out=new Map(), needIdb=[];
+  const allowRevFallback=!this.firestore&&Boolean(this.rev);
   for(const id of listIds){
    const base=this.items.find(h=>h.id===id);
    const wantH=base?.h||'';
    if(this.cache.has(id)){
     const mem=this.cache.get(id);
     const memH=mem?.h||String(mem?.contentHash||'').slice(0,8);
-    if(!wantH||!memH||memH===wantH){out.set(id,mem);continue;}
+    if((wantH&&memH&&memH===wantH)||allowRevFallback){out.set(id,mem);continue;}
    }
    needIdb.push(id);
   }
@@ -419,13 +433,13 @@ export class PortalSource {
     const base=this.items.find(h=>h.id===id);
     const wantH=base?.h||'';
     const rec=idbMap.get(id);
-    if(rec&&rec.payload&&Array.isArray(rec.payload.programs)&&(wantH?(rec.h===wantH):(!this.rev||rec.rev===this.rev))){
+    if(rec&&rec.payload&&Array.isArray(rec.payload.programs)&&((wantH&&rec.h&&rec.h===wantH)||(allowRevFallback&&rec.rev===this.rev))){
      this.cache.set(id,rec.payload);
      out.set(id,rec.payload);
      continue;
     }
     const saved=this._readDetailCache(id);
-    if(saved&&(!wantH||!saved.h||saved.h===wantH)){this.cache.set(id,saved);out.set(id,saved);continue;}
+    if(saved&&((wantH&&saved.h&&saved.h===wantH)||allowRevFallback)){this.cache.set(id,saved);out.set(id,saved);continue;}
     missing.push(id);
    }
   }
@@ -446,7 +460,7 @@ export class PortalSource {
     for(const p of d.products){
      const base=this.items?.find(h=>h.id===p?.id);
      if(!base||!Array.isArray(p.programs))continue;
-     const product=healHotelProgramsV68({...p,...base,address:publicText(p.address)||base.address,updatedAt:p.updatedAt||base.updatedAt});
+     const product=healHotelProgramsV68({...base,...p,pricingStatus:p.pricingStatus||base.pricingStatus||'READY',minPrice:p.minPrice??base.minPrice??null,address:publicText(p.address)||base.address,updatedAt:p.updatedAt||base.updatedAt});
      this.cache.set(product.id,product);
      this._writeDetailCache(product.id,product);
      out.set(product.id,product);
@@ -467,8 +481,15 @@ export class PortalSource {
  async changed(){
   if(this.firestore&&this.vaultKey){
    try{
-    const fsRes=await this.firestore.fetchIndex(this.vaultKey);
-    if(fsRes)return fsRes.revision!==this.rev;
+    if(typeof this.firestore.fetchMetaStamp==='function'){
+     const stamp=await this.firestore.fetchMetaStamp(this.vaultKey,{force:true});
+     if(stamp&&stamp.indexHash){
+      if(!this.indexHash||stamp.indexHash!==this.indexHash)return true;
+      return false;
+     }
+    }
+    const fsRes=await this.firestore.fetchIndex(this.vaultKey,{fresh:true});
+    if(fsRes)return fsRes.revision!==this.rev||(Boolean(fsRes.indexHash)&&fsRes.indexHash!==this.indexHash);
    }catch(_){if(!this.code)return false;}
   }
   const d=await this.rpc('ping');if(typeof d.activeCatalogRevision!=='string')throw Error('PING_INVALID');

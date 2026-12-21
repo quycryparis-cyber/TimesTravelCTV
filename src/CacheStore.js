@@ -235,7 +235,7 @@ export class IndexedDbCacheStore {
     await this._fallback.clearAll();
     const db = await this._openDb();
     if (!db) return;
-    for (const s of ['meta', 'hotels', 'media']) {
+    for (const s of ['meta', 'hotels', 'media', 'public']) {
       try {
         await new Promise((resolve) => {
           const tx = db.transaction(s, 'readwrite');

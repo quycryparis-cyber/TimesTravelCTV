@@ -183,3 +183,61 @@ test('TC04: Universal GAS 1:1 Mirror Fallback works generically on 2 randomized 
     }
   }
 });
+
+test('TC05 (v6.8.15): Fast-login localStorage JSON cache auto-evicts legacy schema, restores indexHash, detects stamp change & Sheet4 has onChange', async () => {
+  const cacheMod = await loadMod('src/CacheStore.js');
+  const portalMod = await loadMod('src/PortalData.js');
+
+  const backing = new Map();
+  const fakeLs = {
+    get length() { return backing.size; },
+    key(i) { return [...backing.keys()][i] ?? null; },
+    getItem(k) { return backing.has(k) ? backing.get(k) : null; },
+    setItem(k, v) { backing.set(k, String(v)); },
+    removeItem(k) { backing.delete(k); }
+  };
+  const ep = 'https://script.google.com/macros/s/AKfycbz1234567890123456789012345678901234/exec';
+  const vk = 'b'.repeat(64);
+  const src = new portalMod.PortalSource({
+    endpoint: ep,
+    idbCache: new cacheMod.MemoryCacheStore(),
+    firestore: {
+      async fetchMetaStamp() { return { indexHash: 'new_hash_8888' }; },
+      async fetchIndex() { return { revision: 'r2', indexHash: 'new_hash_8888', items: [] }; }
+    },
+    cacheStorage: fakeLs
+  });
+  src.setVaultKey(vk);
+
+  // 1. Legacy fast-login JSON without schemaVersion MUST be rejected & purged
+  fakeLs.setItem('tt-ctv-cache-v5:' + ep, JSON.stringify({ rev: 'old-rev', items: [{ id: 'h1', hotelName: 'Old', status: 'PUBLISHED' }] }));
+  assert.equal(src.hydrateFromCache(), false, 'Legacy fast-login localStorage JSON without schemaVersion must be evicted');
+  assert.equal(fakeLs.getItem('tt-ctv-cache-v5:' + ep), null);
+
+  // 2. Current-schema fast-login JSON hydrates cleanly & restores indexHash so changed() immediately detects remote update!
+  fakeLs.setItem('tt-ctv-cache-v5:' + ep, JSON.stringify({
+    schemaVersion: cacheMod.CACHE_SCHEMA_VERSION,
+    rev: 'r1',
+    indexHash: 'old_hash_1111',
+    vaultKey: vk,
+    items: [{ id: 'h1', hotelName: 'Fresh', status: 'PUBLISHED', h: 'abc12345' }],
+    savedAt: Date.now()
+  }));
+  assert.equal(src.hydrateFromCache(), true);
+  assert.equal(src.indexHash, 'old_hash_1111');
+  assert.equal(await src.changed(), true, 'changed() must immediately return true when remote stamp.indexHash differs from hydrated fast-login JSON');
+
+  // 3. Sheet4-QuyOm-Standalone.gs & OpsEdgeSheetBridge.gs both support onEdit + onChange
+  const gasDir = path.join(REPO_ROOT, '_work/RC6/SOURCE-PRIVATE/gas');
+  const s4Path = path.join(gasDir, 'Sheet4-QuyOm-Standalone.gs');
+  const bridgePath = path.join(gasDir, 'OpsEdgeSheetBridge.gs');
+  if (fs.existsSync(s4Path) && fs.existsSync(bridgePath)) {
+    const s4 = fs.readFileSync(s4Path, 'utf8');
+    const br = fs.readFileSync(bridgePath, 'utf8');
+    new vm.Script(s4, { filename: 'Sheet4-QuyOm-Standalone.gs' });
+    new vm.Script(br, { filename: 'OpsEdgeSheetBridge.gs' });
+    assert.ok(s4.includes('onAllotmentSheetChange_') && s4.includes('.onChange().create()'), 'Sheet 4 Quỹ Ôm must support onChange trigger');
+    assert.ok(s4.includes('notifyEdgeInvalidate'), 'Sheet 4 Quỹ Ôm must invalidate Cloudflare Edge cache');
+    assert.ok(br.includes('onBridgeChange') && br.includes('.onChange().create()'), '4 Ops Sheets bridge must support onChange trigger');
+  }
+});

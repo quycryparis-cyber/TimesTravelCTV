@@ -2772,7 +2772,7 @@ function ensureBenchmarkHubInstance(){
      const remoteHash=String(ms?.indexHash||'');
      const remoteMetaAt=Number(ms?.metaUpdatedAt||0);
      const prevMetaAt=Number(source?._lastCheckedMetaUpdatedAt||0);
-     const hashChanged=Boolean(remoteHash&&source?.indexHash&&remoteHash!==source.indexHash);
+     const hashChanged=Boolean(remoteHash&&(!source?.indexHash||remoteHash!==source.indexHash));
      const metaNewer=Boolean(remoteMetaAt&&prevMetaAt&&remoteMetaAt>prevMetaAt);
      if(source&&remoteMetaAt)source._lastCheckedMetaUpdatedAt=remoteMetaAt;
      if(hashChanged||metaNewer){
