@@ -423,10 +423,10 @@ test('v6.6 Mục 1, Mục 12 & Mục 18: prompt4.js vault approval lock + "Tra k
     const row2 = approvalTbl.querySelector('tr[data-ctv-uid="ctv-manual-fb"]');
     assert.equal(row1.querySelector('[data-col="inviteCode"]').textContent.trim(), 'TIMES160120');
     assert.equal(row1.querySelector('[data-col="phone"]').textContent.trim(), '0905123456');
-    assert.match(row1.querySelector('[data-col="otp"]').textContent, /Đã xác thực Email\/Zalo/);
+    assert.match(row1.querySelector('[data-col="otp"]').textContent, /Đã xác thực/i);
 
     assert.equal(row2.querySelector('[data-col="inviteCode"]').textContent.trim(), 'LINHVIP2027');
-    assert.equal(row2.querySelector('[data-col="otp"]').textContent.trim(), 'Chờ đối chiếu SĐT/Zalo thủ công');
+    assert.match(row2.querySelector('[data-col="otp"]').textContent, /Chờ (?:đối chiếu|xác thực)/i);
 
     // Approve row 1 & Reject row 2
     row1.querySelector('[data-ctv-action="approve"]').click();

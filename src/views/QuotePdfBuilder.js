@@ -8,7 +8,11 @@ import { viDate, CLOSING } from '../PortalData.js';
 import { loadModernScreenshot, loadPdfLib } from '../utils/lazyVendor.js';
 import { formatVndDot } from '../utils/CurrencyMarkupInput.js';
 import { ensureFontsLoaded } from '../utils/FontRegistry.js';
-import { formatComboGroupPriceLine } from '../ComboEngine.js';
+import {
+  DEFAULT_COMBO_CONTACT_PHONE,
+  formatComboHeaderDateRange,
+  formatComboGroupPriceLine
+} from '../ComboEngine.js';
 
 const A4_WIDTH_PX = 794;
 const A4_HEIGHT_PX = 1123;
@@ -398,6 +402,28 @@ export const SCOPED_PDF_CSS = `
   height: 4.5px;
   border-radius: 50%;
   background: #B47E46;
+}
+.tt-pdf-bullet-list.is-plain li {
+  padding-left: 0;
+}
+.tt-pdf-bullet-list.is-plain li::before {
+  display: none;
+}
+.tt-pdf-bullet-list.is-plain li.is-flight-leg {
+  padding-left: 16px;
+  color: #364B43;
+}
+.tt-pdf-combo-intro {
+  margin: 0 0 4px;
+  font-size: 12.2px;
+  font-weight: 700;
+  color: #163A32;
+}
+.tt-pdf-combo-contact {
+  margin: 4px 0 0;
+  font-size: 11.8px;
+  font-weight: 700;
+  color: #163A32;
 }
 .tt-pdf-child-cols {
   border-top: 1px solid #E1EAE5;
@@ -1202,7 +1228,7 @@ export function buildStayQuotePdfDocument({
   // Build Cost Rows for Section 02
   const costRows = [];
   if (vm?.showRoomTotal && Number.isSafeInteger(vm?.roomTotal) && vm.roomTotal > 0) {
-    const nightBreakdown = normalizeStayPdfNightBreakdown(vm);
+    const nightBreakdown = vm?.hasCustomTotal ? null : normalizeStayPdfNightBreakdown(vm);
     if (nightBreakdown) {
       for (const seg of nightBreakdown) {
         const segNights = Number(seg.nights || 1);
@@ -1216,16 +1242,35 @@ export function buildStayQuotePdfDocument({
         });
       }
     } else {
-      const baseRoomOnly = Number.isSafeInteger(vm?.baseRoomOnlyTotal) && vm.baseRoomOnlyTotal > 0
-        ? vm.baseRoomOnlyTotal
-        : vm.roomTotal;
-      const perNightDisplay = Number.isSafeInteger(vm?.roomPerNight) && vm.roomPerNight > 0
-        ? vm.roomPerNight
-        : Math.round(baseRoomOnly / Math.max(1, (vm.rooms || 1) * Math.max(1, nightsVal)));
+      const baseRoomOnly = vm?.hasCustomTotal
+        ? (Number.isSafeInteger(vm?.roomTotal) && vm.roomTotal > 0 ? vm.roomTotal : vm?.baseRoomOnlyTotal)
+        : (Number.isSafeInteger(vm?.baseRoomOnlyTotal) && vm.baseRoomOnlyTotal > 0
+          ? vm.baseRoomOnlyTotal
+          : vm.roomTotal);
+      const denomUnits = Math.max(1, (vm.rooms || 1) * Math.max(1, nightsVal));
+      const isIndivisibleCustom = Boolean(
+        (vm?.hasCustomTotal || vm?.roomPerNight === 0)
+        && baseRoomOnly > 0
+        && baseRoomOnly % denomUnits !== 0
+      );
+      const exactDivUnit = (baseRoomOnly > 0 && baseRoomOnly % denomUnits === 0)
+        ? (baseRoomOnly / denomUnits)
+        : 0;
+      const perNightDisplay = isIndivisibleCustom
+        ? 0
+        : (vm?.hasCustomTotal
+          ? exactDivUnit
+          : (Number.isSafeInteger(vm?.roomPerNight) && vm.roomPerNight > 0
+            ? vm.roomPerNight
+            : exactDivUnit));
       costRows.push({
-        item: sanitizeCustom(`Phòng ${vm.roomName || 'Tiêu chuẩn'}`).trim(),
+        item: sanitizeCustom(
+          isIndivisibleCustom && nightsVal > 0
+            ? `Phòng ${vm.roomName || 'Tiêu chuẩn'} (${nightsVal} đêm)`
+            : `Phòng ${vm.roomName || 'Tiêu chuẩn'}`
+        ).trim(),
         qty: `${vm.rooms || 1} ${vm.unitNoun || 'phòng'} x ${nightsVal} đêm`,
-        unitPrice: money(perNightDisplay),
+        unitPrice: perNightDisplay > 0 ? money(perNightDisplay) : '—',
         lineTotal: money(baseRoomOnly)
       });
     }
@@ -1283,9 +1328,20 @@ export function buildStayQuotePdfDocument({
       return alertBox;
     }
 
-    const roomOnlyVal = Number.isSafeInteger(vm?.baseRoomOnlyTotal) && vm.baseRoomOnlyTotal > 0
-      ? vm.baseRoomOnlyTotal
-      : vm.roomTotal;
+    const roomOnlyVal = vm?.hasCustomTotal
+      ? (Number.isSafeInteger(vm?.roomTotal) && vm.roomTotal > 0 ? vm.roomTotal : vm?.baseRoomOnlyTotal)
+      : (Number.isSafeInteger(vm?.baseRoomOnlyTotal) && vm.baseRoomOnlyTotal > 0
+        ? vm.baseRoomOnlyTotal
+        : vm.roomTotal);
+    const denomUnitsTotal = Math.max(1, (vm?.rooms || 1) * Math.max(1, nightsVal));
+    const isIndivisibleCustomTotal = Boolean(
+      (vm?.hasCustomTotal || vm?.roomPerNight === 0)
+      && roomOnlyVal > 0
+      && roomOnlyVal % denomUnitsTotal !== 0
+    );
+    const roomBreakdownLabel = (isIndivisibleCustomTotal && nightsVal > 0)
+      ? `Tiền phòng (${nightsVal} đêm): ${money(roomOnlyVal)}`
+      : `Tiền phòng: ${money(roomOnlyVal)}`;
     const mandVal = Number.isSafeInteger(vm?.mandatorySurchargeTotal) && vm.mandatorySurchargeTotal > 0
       ? vm.mandatorySurchargeTotal
       : 0;
@@ -1307,7 +1363,7 @@ export function buildStayQuotePdfDocument({
       left.append(mk('p', 'TỔNG TIỀN TRỌN GÓI', 'tt-pdf-total-lbl'));
       left.append(mk('p', 'Đã gồm thuế VAT và phí dịch vụ theo tiêu chuẩn chương trình', 'tt-pdf-total-sub'));
       const bd = mk('div', undefined, 'tt-pdf-total-breakdown');
-      bd.append(mk('span', `Tiền phòng: ${money(roomOnlyVal)}`));
+      bd.append(mk('span', roomBreakdownLabel));
       if (mandVal > 0) {
         bd.append(mk('span', `Phụ thu bắt buộc: ${money(mandVal)}`));
       }
@@ -1329,7 +1385,7 @@ export function buildStayQuotePdfDocument({
     const left = mk('div');
     left.append(mk('p', 'TẠM TÍNH TIỀN PHÒNG', 'tt-pdf-total-lbl'));
     const bd = mk('div', undefined, 'tt-pdf-total-breakdown');
-    bd.append(mk('span', `Tiền phòng: ${money(roomOnlyVal)}`));
+    bd.append(mk('span', roomBreakdownLabel));
     if (mandVal > 0) {
       bd.append(mk('span', `Phụ thu bắt buộc đã xác định: ${money(mandVal)}`));
     }
@@ -1528,10 +1584,25 @@ export function buildComboQuotePdfDocument({
   const hotelTitle = isCustom
     ? (stripTimesTravelIdentity(p.hotelName) || 'Combo nghỉ dưỡng')
     : String(p.hotelName || 'Times Travel Combo').trim();
-  const docKind = p.isCombo ? 'BÁO GIÁ COMBO DU LỊCH' : 'BÁO GIÁ NGHỈ DƯỠNG';
+  const compactRange = String(p.headerDateRange || formatComboHeaderDateRange(p.fromDate, p.toDate) || '').trim();
+  const heroHeadingText = compactRange
+    ? `${hotelTitle.toUpperCase()} | ${compactRange}`
+    : hotelTitle.toUpperCase();
+  const docKind = p.isCombo ? 'BÁO GIÁ COMBO NGHỈ DƯỠNG' : 'BÁO GIÁ NGHỈ DƯỠNG';
 
-  // Section 01: Thông tin hành trình & lưu trú
-  const sec01 = makeSection(doc, '01', 'Thông tin lưu trú & hành trình');
+  const stripLocalTz = (s) => String(s || '').replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '').trim();
+  const rawItinerary = Array.isArray(p.flightItineraryLines)
+    ? p.flightItineraryLines.map((l) => sanitizeCustom(scrubPdfPublicText(stripLocalTz(l)))).filter(Boolean)
+    : [];
+  const flightLegs = (Array.isArray(p.flightLegLines) && p.flightLegLines.length
+    ? p.flightLegLines.map((l) => sanitizeCustom(scrubPdfPublicText(stripLocalTz(l)))).filter(Boolean)
+    : rawItinerary.filter((l) => /^Chiều\s+(?:đi|về)/i.test(l)));
+  const flightHeaderFromItin = rawItinerary.find((l) => !/^Chiều\s+(?:đi|về)/i.test(l)) || '';
+  const flightBullet = sanitizeCustom(scrubPdfPublicText(p.flightBullet || flightHeaderFromItin || ''));
+  const hasFlight = Boolean(p.hasFlight || flightBullet || flightLegs.length > 0 || p.flightSchedulePending);
+
+  // Section 01: Thông tin combo & dịch vụ bao gồm (Mẫu Shilla Monogram chuẩn)
+  const sec01 = makeSection(doc, '01', p.isCombo ? 'Dịch vụ trong combo' : 'Thông tin dịch vụ');
   const stayGrid = mk('div', undefined, 'tt-pdf-stay-grid');
   const addCell = (lbl, val) => {
     const cell = mk('div', undefined, 'tt-pdf-stay-cell');
@@ -1544,26 +1615,74 @@ export function buildComboQuotePdfDocument({
   if (p.counts?.infants) paxParts.push(`${p.counts.infants} em bé`);
 
   addCell('HẠNG PHÒNG', sanitizeCustom(p.roomsSummary) || 'Theo gói combo');
-  addCell('NGÀY ĐI - NGÀY VỀ', (p.fromDate && p.toDate) ? `${viDate(p.fromDate)} - ${viDate(p.toDate)}` : 'Đang cập nhật');
-  addCell('THỜI GIAN', p.nights > 0 ? `${p.nights} đêm` : 'Theo lịch trình');
+  addCell('THỜI GIAN', compactRange || 'Đang cập nhật');
+  addCell('SỐ ĐÊM', p.nights > 0 ? `${p.nights} đêm` : 'Theo lịch trình');
   addCell('SỐ LƯỢNG KHÁCH', paxParts.join(', ') || 'Chưa nhập khách');
   sec01.append(stayGrid);
 
-  // Section 02: Giá combo (Mục 10.1 — đồng bộ 100% Web + Copy + PDF qua formatComboGroupPriceLine)
-  const comboPriceRows = (Array.isArray(p.perPersonLines) ? p.perPersonLines : [])
-    .filter((line) => line && Number(line.count || 0) > 0)
-    .map((line) => {
-      const formatted = formatComboGroupPriceLine(line);
-      if (!formatted) return null;
-      const colonIdx = formatted.indexOf(':');
-      const rawLabel = colonIdx >= 0 ? formatted.slice(0, colonIdx) : formatted;
-      const rawVal = colonIdx >= 0 ? formatted.slice(colonIdx + 1).trim() : '';
-      return {
-        groupLabel: sanitizeCustom(rawLabel) || 'Người lớn',
-        valueText: normalizeMoneyDisplayText(rawVal)
-      };
-    })
-    .filter(Boolean);
+  sec01.append(mk('p', p.isCombo ? 'Kính gửi Quý khách, combo bao gồm:' : 'Kính gửi Quý khách, dịch vụ bao gồm:', 'tt-pdf-combo-intro'));
+  const comboServiceUl = mk('ul', undefined, 'tt-pdf-bullet-list is-plain');
+  const seenServices = new Set();
+  const pushComboBullet = (rawTxt) => {
+    const cleanTxt = sanitizeCustom(scrubPdfPublicText(stripLocalTz(rawTxt)));
+    if (!cleanTxt) return;
+    const key = cleanTxt.toLowerCase().replace(/\s+/g, ' ');
+    if (seenServices.has(key)) return;
+    seenServices.add(key);
+    comboServiceUl.append(mk('li', `• ${cleanTxt}`));
+  };
+  if (p.roomsSummary) {
+    const cleanRooms = sanitizeCustom(scrubPdfPublicText(p.roomsSummary));
+    if (cleanRooms) {
+      const hasNightsTxt = /\b\d+\s*đêm\b/i.test(cleanRooms);
+      pushComboBullet(!hasNightsTxt && Number(p.nights) > 0 ? `${p.nights} đêm ${cleanRooms}` : cleanRooms);
+    }
+  }
+  if (hasFlight) {
+    pushComboBullet(flightBullet || 'Vé máy bay khứ hồi');
+    for (const leg of flightLegs) {
+      comboServiceUl.append(mk('li', leg, 'is-flight-leg'));
+    }
+  }
+  const extraPool = Array.isArray(p.extraServiceLabels)
+    ? p.extraServiceLabels
+    : (Array.isArray(p.includedScope) ? p.includedScope : []);
+  const normRoomsCmp = String(p.roomsSummary || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const normFlightCmp = flightBullet.toLowerCase().replace(/\s+/g, ' ');
+  for (const it of [...extraPool, ...(Array.isArray(policies?.includes) ? policies.includes : [])]) {
+    const cleaned = sanitizeCustom(scrubPdfPublicText(stripLocalTz(it)));
+    if (!cleaned) continue;
+    const cmp = cleaned.toLowerCase().replace(/\s+/g, ' ');
+    if (normRoomsCmp && cmp === normRoomsCmp) continue;
+    if (normFlightCmp && cmp === normFlightCmp) continue;
+    pushComboBullet(cleaned);
+  }
+  sec01.append(comboServiceUl);
+
+  // Section 02: Giá combo + Tổng (đồng bộ 100% Web + Copy + PDF qua formatComboGroupPriceLine)
+  const pricedLines = (Array.isArray(p.perPersonLines) ? p.perPersonLines : [])
+    .filter((line) => line && Math.floor(Number(line.count || 0)) > 0);
+  const isSinglePricedGroup = pricedLines.length === 1;
+  const comboPriceRows = isSinglePricedGroup
+    ? [{
+      isSingle: true,
+      groupLabel: 'Giá combo',
+      valueText: normalizeMoneyDisplayText(formatComboGroupPriceLine(pricedLines[0], { singleInline: true }))
+    }]
+    : pricedLines
+      .map((line) => {
+        const formatted = formatComboGroupPriceLine(line);
+        if (!formatted) return null;
+        const colonIdx = formatted.indexOf(':');
+        const rawLabel = colonIdx >= 0 ? formatted.slice(0, colonIdx) : formatted;
+        const rawVal = colonIdx >= 0 ? formatted.slice(colonIdx + 1).trim() : '';
+        return {
+          isSingle: false,
+          groupLabel: sanitizeCustom(rawLabel) || 'Người lớn',
+          valueText: normalizeMoneyDisplayText(rawVal)
+        };
+      })
+      .filter(Boolean);
 
   const MAX_ROWS_FIRST = 7;
   const MAX_ROWS_NEXT = 14;
@@ -1579,8 +1698,9 @@ export function buildComboQuotePdfDocument({
     const listBox = mk('div', undefined, 'tt-pdf-combo-price-list');
     for (const r of rows) {
       const rowEl = mk('div', undefined, 'tt-pdf-combo-price-row');
+      const prefix = r.isSingle ? '' : '• ';
       rowEl.append(
-        mk('span', `${r.groupLabel}: `, 'tt-pdf-combo-price-lbl'),
+        mk('span', `${prefix}${r.groupLabel}: `, 'tt-pdf-combo-price-lbl'),
         mk('span', r.valueText, 'tt-pdf-combo-price-val')
       );
       listBox.append(rowEl);
@@ -1590,15 +1710,12 @@ export function buildComboQuotePdfDocument({
 
   const buildComboTotalNode = () => {
     if (p.canFinalizeClientQuote && Number.isFinite(p.grandTotal)) {
-      const box = mk('div', undefined, p.flightSchedulePending ? 'tt-pdf-total-box is-combo-total is-provisional' : 'tt-pdf-total-box is-combo-total');
+      const box = mk('div', undefined, 'tt-pdf-total-box is-combo-total');
       const topRow = mk('div', undefined, 'tt-pdf-combo-total-row');
-      topRow.append(mk('p', 'Tổng tiền combo: ', 'tt-pdf-total-lbl is-combo-label'));
+      topRow.append(mk('p', 'Tổng: ', 'tt-pdf-total-lbl is-combo-label'));
       const displayTotal = p.displayGrandTotal ? normalizeMoneyDisplayText(p.displayGrandTotal) : money(p.grandTotal);
       topRow.append(mk('p', displayTotal, 'tt-pdf-total-val'));
-      const subText = p.flightSchedulePending
-        ? 'Tạm tính – chưa chốt chuyến bay · Tổng cộng cả đoàn theo cơ cấu khách đã chọn'
-        : 'Tổng cộng cả đoàn theo cơ cấu khách đã chọn';
-      box.append(topRow, mk('p', subText, 'tt-pdf-total-sub'));
+      box.append(topRow);
       return box;
     }
     const alertBox = mk('div', undefined, 'tt-pdf-incomplete-box');
@@ -1612,58 +1729,45 @@ export function buildComboQuotePdfDocument({
     return alertBox;
   };
 
-  // Section 03: Dịch vụ bao gồm & Quyền lợi (Omit "ĐIỀU KIỆN ÁP DỤNG" column per Mục 11.3)
-  const scopeList = [
-    ...(Array.isArray(p.includedScope) ? p.includedScope : []),
-    ...(Array.isArray(policies?.includes) ? policies.includes : [])
-  ].map((it) => sanitizeCustom(scrubPdfPublicText(it))).filter(Boolean);
-
-  let sec03 = null;
-  if (scopeList.length) {
-    sec03 = makeSection(doc, '03', 'Quyền lợi & dịch vụ bao gồm');
-    const grid = mk('div', undefined, 'tt-pdf-benefits-grid is-single');
-    const c1 = mk('div', undefined, 'tt-pdf-benefits-col');
-    c1.append(mk('p', 'DỊCH VỤ TRONG GÓI', 'tt-pdf-subhead'));
-    const ul = mk('ul', undefined, 'tt-pdf-bullet-list');
-    for (const it of scopeList) ul.append(mk('li', it));
-    c1.append(ul);
-    grid.append(c1);
-    sec03.append(grid);
-  }
-
-  // Section 04: Phụ thu trẻ em
+  // Section 03: Phụ thu trẻ em (nếu có)
   const childColumns = parseChildPolicyColumnsForPdf(
     (policies?.childrenAndSurcharges || []).map((ln) => sanitizeCustom(ln))
   );
-  let sec04 = null;
+  let sec03 = null;
   if (childColumns.length) {
-    sec04 = makeSection(doc, '04', 'Phụ thu trẻ em');
+    sec03 = makeSection(doc, '03', 'Phụ thu trẻ em');
     const cGrid = mk('div', undefined, 'tt-pdf-child-cols');
     for (const col of childColumns) {
       const card = mk('div', undefined, 'tt-pdf-child-card');
       card.append(mk('p', col.title, 'tt-pdf-child-title'), mk('p', col.body, 'tt-pdf-child-body'));
       cGrid.append(card);
     }
-    sec04.append(cGrid);
+    sec03.append(cGrid);
   }
 
   const holdBox = mk('div', undefined, 'tt-pdf-hold-box');
-  holdBox.append(mk('p', 'XÁC NHẬN TRƯỚC KHI ĐẶT', 'tt-pdf-hold-title'));
-  const holdText = p.flightSchedulePending
-    ? 'Tạm tính – chưa chốt chuyến bay. Vui lòng xác nhận tình trạng phòng và chuyến bay với Sales tại thời điểm đặt.'
-    : (p.provisionalHoldNotice
-      ? 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và vé/xe với Sales tại thời điểm đặt.'
-      : 'Chưa giữ phòng, vui lòng xác nhận với Sales.');
+  const holdText = hasFlight
+    ? 'Giá tạm tính. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt.'
+    : 'Giá tạm tính. Phòng sẽ được kiểm tra lại khi đặt.';
   holdBox.append(mk('p', holdText, 'tt-pdf-hold-text'));
+  const contactText = isCustom
+    ? [stripTimesTravelIdentity(b.contactFooter || fallbackSender.senderPhone)].filter(Boolean).join(' - ')
+    : [scrubPdfPublicText(fallbackSender.senderName), scrubPdfPublicText(fallbackSender.senderPhone) || DEFAULT_COMBO_CONTACT_PHONE]
+      .filter(Boolean)
+      .join(' - ');
+  if (contactText) {
+    holdBox.append(mk('p', `Tư vấn và đặt dịch vụ: ${contactText}`, 'tt-pdf-combo-contact'));
+  }
 
+  const sec02Title = isSinglePricedGroup ? 'Giá combo' : 'Giá combo:';
   const pageBlocksList = [];
   if (rowChunks.length <= 1) {
-    const sec02 = makeSection(doc, '02', 'Giá combo');
+    const sec02 = makeSection(doc, '02', sec02Title);
     if (rowChunks.length === 1) sec02.append(buildComboPriceListNode(rowChunks[0]));
     sec02.append(buildComboTotalNode());
     pageBlocksList.push([sec01, sec02]);
   } else {
-    const sec02First = makeSection(doc, '02', 'Giá combo');
+    const sec02First = makeSection(doc, '02', sec02Title);
     sec02First.append(buildComboPriceListNode(rowChunks[0]));
     pageBlocksList.push([sec01, sec02First]);
     for (let i = 1; i < rowChunks.length; i++) {
@@ -1674,7 +1778,7 @@ export function buildComboQuotePdfDocument({
     }
   }
 
-  for (const extraNode of [sec03, sec04, holdBox].filter(Boolean)) {
+  for (const extraNode of [sec03, holdBox].filter(Boolean)) {
     pageBlocksList[pageBlocksList.length - 1].push(extraNode);
   }
 
@@ -1689,12 +1793,12 @@ export function buildComboQuotePdfDocument({
     const { page, main } = buildPageShell(doc, {
       docKind,
       reportDateSlash,
-      eyebrowText: p.isCombo ? 'COMBO NGHỈ DƯỠNG & DI CHUYỂN' : 'NGHỈ DƯỠNG CAO CẤP',
-      hotelTitle,
+      eyebrowText: docKind,
+      hotelTitle: heroHeadingText,
       hotelAddress: '',
       compactHero: idx > 0,
       senderName: fallbackSender.senderName,
-      senderPhone: fallbackSender.senderPhone,
+      senderPhone: fallbackSender.senderPhone || (isCustom ? '' : DEFAULT_COMBO_CONTACT_PHONE),
       branding: b,
       pageIndex: idx + 1,
       totalPages

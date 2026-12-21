@@ -966,6 +966,7 @@ async function runKlvEntryFlow(userState){
    return;
   }
   // State 1: Authorized Staff -> open lazy OpsWorkspaceApp straight to dashboard or deep-linked order/comment
+  document.body.classList.remove('auth-locked');
   if($('tt-auth-gate'))$('tt-auth-gate').hidden=true;
   if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
   clearKlvPendingTarget();
@@ -2372,6 +2373,9 @@ async function refresh(manual=false,{auth=false,background=false,force=false}={}
   auth=Boolean(manual.auth);
   background=Boolean(manual.background);
  }
+ if(isManual||isForce){
+  if(fsClient)fsClient._unifiedStampCache=null;
+ }
  if(isForce){
   await loadSiteContentNow({force:true});
  }
@@ -2759,12 +2763,35 @@ function scrollRestore(s){if(!Number.isFinite(s))return;requestAnimationFrame(()
 function ensureBenchmarkHubInstance(){
  if(benchmarkHub||!$('tt-benchmark-hub'))return benchmarkHub;
  benchmarkHub=createBenchmarkHub($('tt-benchmark-hub'),{
-  loadDetail:id=>{
+  loadDetail:async id=>{
+   let forceDetailFresh=false;
+   if(mode==='live'&&fsClient&&typeof fsClient.fetchUnifiedStamp==='function'){
+    try{
+     const uni=await fsClient.fetchUnifiedStamp(null,{force:true});
+     const ms=uni?.metaStamp;
+     const remoteHash=String(ms?.indexHash||'');
+     const remoteMetaAt=Number(ms?.metaUpdatedAt||0);
+     const prevMetaAt=Number(source?._lastCheckedMetaUpdatedAt||0);
+     const hashChanged=Boolean(remoteHash&&source?.indexHash&&remoteHash!==source.indexHash);
+     const metaNewer=Boolean(remoteMetaAt&&prevMetaAt&&remoteMetaAt>prevMetaAt);
+     if(source&&remoteMetaAt)source._lastCheckedMetaUpdatedAt=remoteMetaAt;
+     if(hashChanged||metaNewer){
+      forceDetailFresh=true;
+      if(typeof source?.catalog==='function'){
+       const freshList=await source.catalog().catch(()=>null);
+       if(Array.isArray(freshList)&&freshList.length){
+        list=freshList;
+        window.__ttPortalCatalogHotels=freshList;
+       }
+      }
+     }
+    }catch(_){}
+   }
    const hm=siteContent?.design?.hotelMedia?.[id];
    const hObj=list.find(x=>x.id===id);
    const mh=String(hm?.mediaRev||hObj?.mediaHash||hObj?.mh||'');
    if(hObj&&mh)hObj.mh=mh;
-   return source.detail(id);
+   return source.detail(id,{fresh:forceDetailFresh});
   },
   loadMedia:async id=>{
    const hm=siteContent?.design?.hotelMedia?.[id];

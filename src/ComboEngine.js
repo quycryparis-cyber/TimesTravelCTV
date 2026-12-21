@@ -86,6 +86,20 @@ export function formatComboDateDdMm(raw) {
   return s;
 }
 
+export function formatComboHeaderDateRange(fromDate, toDate) {
+  const fromShort = formatComboDateDdMm(fromDate);
+  const toShort = formatComboDateDdMm(toDate);
+  if (!fromShort && !toShort) return '';
+  if (fromShort && !toShort) return fromShort;
+  if (!fromShort && toShort) return toShort;
+  const fParts = fromShort.split('/');
+  const tParts = toShort.split('/');
+  if (fParts.length === 2 && tParts.length === 2 && fParts[1] === tParts[1]) {
+    return `${fParts[0]}–${tParts[0]}/${tParts[1]}`;
+  }
+  return `${fromShort}–${toShort}`;
+}
+
 export function formatComboTimeHhMm(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
@@ -881,9 +895,27 @@ export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
   const nightsNum = Number(meta.nights || 0);
   const fromShort = formatComboDateDdMm(fromDateStr);
   const toShort = formatComboDateDdMm(toDateStr);
+  const headerDateRange = formatComboHeaderDateRange(fromDateStr, toDateStr);
   const dateRangeLabel = (fromShort && toShort)
     ? `${fromShort} – ${toShort}${nightsNum > 0 ? ` (${nightsNum} đêm)` : ''}`
     : '';
+  const rawItinerary = Array.isArray(comboResult?.flightItineraryLines)
+    ? comboResult.flightItineraryLines.map((l) => String(l || '').replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '').trim()).filter(Boolean)
+    : [];
+  const flightLegLines = rawItinerary.filter((l) => /^Chiều\s+(?:đi|về)/i.test(l));
+  const flightHeaderFromItinerary = rawItinerary.find((l) => !/^Chiều\s+(?:đi|về)/i.test(l)) || '';
+  const flightBullet = String(meta.flightSummary || flightHeaderFromItinerary || '').trim();
+  const hasFlight = Boolean(
+    flightBullet
+    || flightLegLines.length > 0
+    || comboResult?.flightSchedulePending
+    || (comboResult?.componentTotals && Number(comboResult.componentTotals.flight || 0) > 0)
+  );
+  const extraServiceLabels = serviceLabels.filter((lbl) => {
+    if (flightBullet && normalizeScopeCmp(lbl) === normalizeScopeCmp(flightBullet)) return false;
+    if (flightHeaderFromItinerary && normalizeScopeCmp(lbl) === normalizeScopeCmp(flightHeaderFromItinerary)) return false;
+    return true;
+  });
 
   return Object.freeze({
     quoteId: String(meta.quoteId || `TTQ-${Date.now()}`),
@@ -892,17 +924,22 @@ export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
     fromDate: fromDateStr,
     toDate: toDateStr,
     nights: nightsNum,
+    headerDateRange,
     dateRangeLabel,
     roomsSummary: roomsSummaryClean,
     status: comboResult?.status || COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT,
     isCombo: Boolean(comboResult?.isCombo),
+    hasFlight,
+    flightBullet,
+    flightLegLines,
     canFinalizeClientQuote: Boolean(comboResult?.canFinalizeClientQuote),
     flightSchedulePending: Boolean(comboResult?.flightSchedulePending),
-    flightItineraryLines: Array.isArray(comboResult?.flightItineraryLines) ? [...comboResult.flightItineraryLines] : [],
+    flightItineraryLines: rawItinerary,
     provisionalHoldNotice: Boolean(comboResult?.provisionalHoldNotice),
     provisionalLabel: String(comboResult?.provisionalLabel || ''),
     counts: { ...(comboResult?.counts || { adults: 0, children: 0, infants: 0, totalPax: 0 }) },
     includedScope: serviceLabels,
+    extraServiceLabels,
     hasMultipleChildBuckets: Boolean(comboResult?.hasMultipleChildBuckets),
     perPersonLines: safeLines,
     grandTotal: comboResult?.canFinalizeClientQuote ? comboResult.grandTotal : null,
@@ -919,102 +956,146 @@ export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
 }
 
 /**
- * Formats a single group line for the client-facing "Giá combo" block (Mục 10.1).
- * - Adult: "Người lớn: …đ/người" or "Người lớn (2): …đ/người"
- * - Child: "Trẻ em: …đ/trẻ", "Trẻ em (2): …đ/trẻ", or "Trẻ em <ageLabel> [(count)]: …đ/trẻ" when ageLabel is present
- * - Infant: "Em bé: Miễn phí" / "Em bé (2): Miễn phí" (when exact 0đ) or "Em bé [(count)]: …đ/bé"
+ * Formats a single group line for the client-facing "Giá combo" block (Mục 11 Shilla Monogram template).
  */
-export function formatComboGroupPriceLine(row) {
+export function formatComboGroupPriceLine(row, { singleInline = false } = {}) {
   const count = Math.floor(Number(row?.count || 0));
   if (!row || count <= 0) return '';
   const group = row.group || 'adult';
   const isAdjusted = /điều chỉnh chẵn gói/i.test(String(row.label || ''));
   const ageLabel = group === 'child' ? String(row.ageLabel || '').trim() : '';
   let groupLabel = 'Người lớn';
+  let groupLower = 'người lớn';
   let unitSuffix = '/người';
   if (group === 'child') {
     const childBase = ageLabel ? `Trẻ em ${ageLabel}` : 'Trẻ em';
     groupLabel = isAdjusted ? `${childBase} - điều chỉnh chẵn gói` : childBase;
+    groupLower = ageLabel ? `trẻ em ${ageLabel}` : 'trẻ em';
     unitSuffix = '/trẻ';
   } else if (group === 'infant') {
     groupLabel = 'Em bé';
+    groupLower = 'em bé';
     unitSuffix = '/bé';
   } else if (isAdjusted) {
     groupLabel = 'Người lớn - điều chỉnh chẵn gói';
   }
+  const isFree = Boolean(row.isFreeDisplay || (group === 'infant' && row.unitPrice === 0));
+  const unitStr = String(row.displayUnitPrice || formatVndDisplay(row.unitPrice) || 'Đang cập nhật');
+  if (singleInline) {
+    const pricePart = isFree ? 'Miễn phí' : `${unitStr}${unitSuffix}`;
+    return `${pricePart} (${count} ${groupLower})`;
+  }
   const fullLabel = count >= 2 ? `${groupLabel} (${count})` : groupLabel;
-  if (row.isFreeDisplay || (group === 'infant' && row.unitPrice === 0)) {
+  if (isFree) {
     return `${fullLabel}: Miễn phí`;
   }
-  const unitStr = String(row.displayUnitPrice || formatVndDisplay(row.unitPrice) || 'Đang cập nhật');
   return `${fullLabel}: ${unitStr}${unitSuffix}`;
 }
 
+export const DEFAULT_COMBO_CONTACT_PHONE = '0969 024 222';
+
 /**
- * Formats client-facing Zalo / clipboard text from a sanitized combo payload (0 NET / 0 profit leak).
+ * Formats client-facing Zalo / clipboard text using the approved Shilla Monogram template (Issue #11, 0 NET / 0 profit leak).
  */
 export function renderComboClientText(sanitizedPayload) {
   const p = sanitizedPayload || {};
   const lines = [];
-  const title = p.isCombo
-    ? `BÁO GIÁ COMBO DU LỊCH — ${p.hotelName || 'TIMES TRAVEL'}`
-    : `BÁO GIÁ NGHỈ DƯỠNG — ${p.hotelName || 'TIMES TRAVEL'}`;
-  lines.push(title);
-  if (p.fromDate && p.toDate) {
-    const fromShort = formatComboDateDdMm(p.fromDate);
-    const toShort = formatComboDateDdMm(p.toDate);
-    lines.push(`Thời gian: ${fromShort} – ${toShort}${p.nights > 0 ? ` (${p.nights} đêm)` : ''}`);
+  const heading = p.isCombo ? 'BÁO GIÁ COMBO NGHỈ DƯỠNG' : 'BÁO GIÁ NGHỈ DƯỠNG';
+  const hotelUpper = String(p.hotelName || 'TIMES TRAVEL').trim().toUpperCase();
+  const compactRange = String(p.headerDateRange || formatComboHeaderDateRange(p.fromDate, p.toDate) || '').trim();
+  lines.push(heading);
+  lines.push(compactRange ? `${hotelUpper} | ${compactRange}` : hotelUpper);
+  lines.push('');
+
+  lines.push(p.isCombo ? 'Kính gửi Quý khách, combo bao gồm:' : 'Kính gửi Quý khách, dịch vụ bao gồm:');
+
+  const bullets = [];
+  const pushBullet = (txt) => {
+    const clean = String(txt || '').trim();
+    if (!clean) return;
+    if (!bullets.some((b) => normalizeScopeCmp(b) === normalizeScopeCmp(clean))) {
+      bullets.push(clean);
+    }
+  };
+
+  if (p.roomsSummary) {
+    const hasNightsPrefix = /\b\d+\s*đêm\b/i.test(p.roomsSummary);
+    const roomLine = (!hasNightsPrefix && Number(p.nights) > 0)
+      ? `${p.nights} đêm ${p.roomsSummary}`
+      : p.roomsSummary;
+    pushBullet(roomLine);
   }
-  if (p.roomsSummary) lines.push(`Hạng phòng: ${p.roomsSummary}`);
-  if (Array.isArray(p.includedScope) && p.includedScope.length) {
-    const cleanScope = p.includedScope
-      .map((item) => sanitizeRoomScopeLabel(item, p.roomsSummary))
-      .filter(Boolean);
-    if (cleanScope.length) {
-      lines.push('Dịch vụ bao gồm:');
-      for (const item of cleanScope) lines.push(`- ${item}`);
+
+  const rawItinerary = Array.isArray(p.flightItineraryLines)
+    ? p.flightItineraryLines.map((l) => String(l || '').replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '').trim()).filter(Boolean)
+    : [];
+  const flightLegs = Array.isArray(p.flightLegLines) && p.flightLegLines.length
+    ? p.flightLegLines.map((l) => String(l || '').replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '').trim()).filter(Boolean)
+    : rawItinerary.filter((l) => /^Chiều\s+(?:đi|về)/i.test(l));
+  const flightHeaderFromItin = rawItinerary.find((l) => !/^Chiều\s+(?:đi|về)/i.test(l)) || '';
+  const flightSummaryLine = String(p.flightBullet || flightHeaderFromItin || '').trim();
+  const hasFlight = Boolean(p.hasFlight || flightSummaryLine || flightLegs.length > 0 || p.flightSchedulePending);
+
+  const scopePool = Array.isArray(p.extraServiceLabels)
+    ? p.extraServiceLabels
+    : (Array.isArray(p.includedScope) ? p.includedScope : []);
+  const cleanScope = scopePool
+    .map((item) => sanitizeRoomScopeLabel(item, p.roomsSummary))
+    .filter((item) => {
+      if (!item) return false;
+      if (flightSummaryLine && normalizeScopeCmp(item) === normalizeScopeCmp(flightSummaryLine)) return false;
+      if (flightHeaderFromItin && normalizeScopeCmp(item) === normalizeScopeCmp(flightHeaderFromItin)) return false;
+      return true;
+    });
+
+  for (const b of bullets) lines.push(`• ${b}`);
+
+  if (hasFlight) {
+    const flTitle = flightSummaryLine || 'Vé máy bay khứ hồi';
+    lines.push(`• ${flTitle}`);
+    for (const leg of flightLegs) {
+      lines.push(`  ${leg}`);
     }
   }
 
-  if (Array.isArray(p.flightItineraryLines) && p.flightItineraryLines.length) {
-    lines.push('Hành trình bay (Giờ địa phương):');
-    for (const fl of p.flightItineraryLines) {
-      const cleanFl = String(fl || '').replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '').trim();
-      if (cleanFl) lines.push(`- ${cleanFl}`);
+  for (const item of cleanScope) {
+    if (!bullets.some((b) => normalizeScopeCmp(b) === normalizeScopeCmp(item))) {
+      lines.push(`• ${item}`);
     }
   }
-  if (p.flightSchedulePending) {
-    lines.push('Trạng thái chuyến bay: Tạm tính – chưa chốt chuyến bay');
-  }
 
+  const pricedRows = (Array.isArray(p.perPersonLines) ? p.perPersonLines : []).filter((r) => Math.floor(Number(r?.count || 0)) > 0);
   if (p.canFinalizeClientQuote && Number.isFinite(p.grandTotal)) {
     lines.push('');
-    lines.push('Giá combo');
-    for (const row of (p.perPersonLines || [])) {
-      const formattedLine = formatComboGroupPriceLine(row);
-      if (formattedLine) lines.push(formattedLine);
+    if (pricedRows.length === 1) {
+      const inlinePrice = formatComboGroupPriceLine(pricedRows[0], { singleInline: true });
+      lines.push(`Giá combo: ${inlinePrice}`);
+    } else if (pricedRows.length > 1) {
+      lines.push('Giá combo:');
+      for (const row of pricedRows) {
+        const formattedLine = formatComboGroupPriceLine(row);
+        if (formattedLine) lines.push(`• ${formattedLine}`);
+      }
     }
-    lines.push(`Tổng tiền combo: ${p.displayGrandTotal}`);
+    lines.push(`Tổng: ${p.displayGrandTotal}`);
   } else {
     lines.push('');
     lines.push('Tình trạng báo giá: Chưa đủ dữ liệu để chốt giá trọn gói.');
-    for (const msg of (p.missingMessages || [])) lines.push(`- ${msg}`);
-    for (const msg of (p.ageWarningMessages || [])) lines.push(`- ${msg}`);
-    for (const msg of (p.staleMessages || [])) lines.push(`- ${msg}`);
+    for (const msg of (p.missingMessages || [])) lines.push(`• ${msg}`);
+    for (const msg of (p.ageWarningMessages || [])) lines.push(`• ${msg}`);
+    for (const msg of (p.staleMessages || [])) lines.push(`• ${msg}`);
   }
 
-  if (p.flightSchedulePending) {
-    lines.push('Lưu ý: Tạm tính – chưa chốt chuyến bay, vui lòng xác nhận tình trạng phòng và giờ bay với Sales tại thời điểm đặt.');
-  } else if (p.provisionalHoldNotice) {
-    lines.push('Lưu ý: Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và vé/xe với Sales tại thời điểm đặt.');
-  } else {
-    lines.push('Lưu ý: Chưa giữ phòng, vui lòng xác nhận với Sales.');
-  }
+  lines.push('');
+  lines.push(
+    hasFlight
+      ? 'Giá tạm tính. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt.'
+      : 'Giá tạm tính. Phòng sẽ được kiểm tra lại khi đặt.'
+  );
 
-  if (p.senderName || p.senderPhone) {
-    const parts = [p.senderName, p.senderPhone].filter(Boolean);
-    lines.push(`Liên hệ tư vấn: ${parts.join(' - ')}`);
-  }
+  const contactPhone = String(p.senderPhone || '').trim() || DEFAULT_COMBO_CONTACT_PHONE;
+  const contactParts = [String(p.senderName || '').trim(), contactPhone].filter(Boolean);
+  lines.push(`Tư vấn và đặt dịch vụ: ${contactParts.join(' - ')}`);
   return lines.join('\n');
 }
 

@@ -1048,7 +1048,7 @@ function formatMergedNightBreakdownLine(seg, unit) {
   return `- ${dateStr}: ${rateStr}`;
 }
 
-function formatUniformRoomTotalLine({ unitRate, rooms, nights, total, unit, unitNoun, provisional = false }) {
+function formatUniformRoomTotalLine({ unitRate, rooms, nights, total, unit, unitNoun, provisional = false, hasCustomTotal = false }) {
   if (provisional) {
     return `Tạm tính tiền phòng: ${money(total)}`;
   }
@@ -1060,6 +1060,9 @@ function formatUniformRoomTotalLine({ unitRate, rooms, nights, total, unit, unit
     && unitRate * rooms * nights === total
   ) {
     return `Tiền phòng: ${money(unitRate)}/${unit} × ${rooms} ${unitNoun} × ${nights} đêm = ${money(total)}`;
+  }
+  if (hasCustomTotal && nights > 0) {
+    return `Tiền phòng (${nights} đêm): ${money(total)}`;
   }
   return `Tiền phòng: ${money(total)}`;
 }
@@ -1076,12 +1079,20 @@ function buildNormalizedPublicPricingLines(vm) {
     return out;
   }
 
-  const nb = normalizeClientNightBreakdown(vm.nightBreakdown);
+  const isCustom = Boolean(
+    vm.hasCustomTotal
+    || (vm.roomPerNight === 0 && rawLines.some((ln) => /^Tiền phòng\s*\(\d+\s*đêm\):/i.test(ln)))
+  );
+  const nb = isCustom ? { isMultiRate: false, isUniform: true, uniformRate: 0, segments: null } : normalizeClientNightBreakdown(vm.nightBreakdown);
   const isProvisional = vm.provisionalRoomLabel === 'Tạm tính tiền phòng'
     || rawLines.some((ln) => /^Tạm tính tiền phòng:/i.test(ln));
-  const roomOnlyVal = Number.isSafeInteger(vm.baseRoomOnlyTotal) && vm.baseRoomOnlyTotal > 0
-    ? vm.baseRoomOnlyTotal
-    : (Number.isSafeInteger(vm.roomTotal) && vm.roomTotal > 0 ? vm.roomTotal : 0);
+  const roomOnlyVal = isCustom
+    ? (Number.isSafeInteger(vm.roomTotal) && vm.roomTotal > 0
+      ? vm.roomTotal
+      : (Number.isSafeInteger(vm.baseRoomOnlyTotal) && vm.baseRoomOnlyTotal > 0 ? vm.baseRoomOnlyTotal : 0))
+    : (Number.isSafeInteger(vm.baseRoomOnlyTotal) && vm.baseRoomOnlyTotal > 0
+      ? vm.baseRoomOnlyTotal
+      : (Number.isSafeInteger(vm.roomTotal) && vm.roomTotal > 0 ? vm.roomTotal : 0));
   const rooms = Math.max(1, Number(vm.rooms) || 1);
   const nights = Math.max(1, Number(vm.nights) || 1);
   const unit = vm.unit || (vm.unitNoun === 'villa' ? 'villa/đêm' : 'phòng/đêm');
@@ -1099,7 +1110,7 @@ function buildNormalizedPublicPricingLines(vm) {
     }
     inOldBreakdown = false;
     if (/^Đơn giá:/i.test(ln)) continue;
-    if (/^(?:Tiền phòng|Tạm tính tiền phòng):/i.test(ln)) continue;
+    if (/^(?:Tiền phòng(?:\s*\([^)]*\))?|Tạm tính tiền phòng):/i.test(ln)) continue;
     tailLines.push(ln);
   }
 
@@ -1111,9 +1122,14 @@ function buildNormalizedPublicPricingLines(vm) {
     }
     headLines.push(`${isProvisional ? 'Tạm tính tiền phòng' : 'Tiền phòng'}: ${money(roomOnlyVal)}`);
   } else {
-    const effUnitRate = nb.uniformRate
-      || (Number.isSafeInteger(vm.roomPerNight) && vm.roomPerNight > 0 ? vm.roomPerNight : 0)
-      || (roomOnlyVal > 0 && roomOnlyVal % (rooms * nights) === 0 ? roomOnlyVal / (rooms * nights) : 0);
+    const exactDivRate = (roomOnlyVal > 0 && rooms > 0 && nights > 0 && roomOnlyVal % (rooms * nights) === 0)
+      ? roomOnlyVal / (rooms * nights)
+      : 0;
+    const effUnitRate = isCustom
+      ? exactDivRate
+      : (nb.uniformRate
+        || (Number.isSafeInteger(vm.roomPerNight) && vm.roomPerNight > 0 ? vm.roomPerNight : 0)
+        || exactDivRate);
     headLines.push(formatUniformRoomTotalLine({
       unitRate: effUnitRate,
       rooms,
@@ -1121,7 +1137,8 @@ function buildNormalizedPublicPricingLines(vm) {
       total: roomOnlyVal,
       unit,
       unitNoun,
-      provisional: isProvisional
+      provisional: isProvisional,
+      hasCustomTotal: isCustom
     }));
   }
 
@@ -1324,20 +1341,28 @@ export function buildClientQuoteModel({
     }
   }
 
-  const baseRoomOnlyTotal = Number.isSafeInteger(roomTotal) && roomTotal > 0
-    ? roomTotal
-    : (Number.isSafeInteger(sellingTotal) && sellingTotal > 0
-      ? sellingTotal
-      : (Number.isSafeInteger(sellingPerNight) && sellingPerNight > 0 ? sellingPerNight * safeRooms * nights : 0));
-  const baseRoomTotal = hasUnconfirmedMandatory
-    ? baseRoomOnlyTotal
-    : (baseRoomOnlyTotal + mandatorySurchargeTotal);
-  const normalizedNb = normalizeClientNightBreakdown(effectiveCustomTotal > 0 ? null : nightBreakdown);
-  const baseRoomPerNight = Number.isSafeInteger(roomPerNight) && roomPerNight > 0
-    ? roomPerNight
-    : (Number.isSafeInteger(sellingPerNight) && sellingPerNight > 0
-      ? sellingPerNight
-      : (normalizedNb.isUniform && normalizedNb.uniformRate > 0 ? normalizedNb.uniformRate : 0));
+  const hasCustomTotal = effectiveCustomTotal > 0;
+  const denomUnits = safeRooms * nights;
+  const baseRoomOnlyTotal = hasCustomTotal
+    ? effectiveCustomTotal
+    : (Number.isSafeInteger(roomTotal) && roomTotal > 0
+      ? roomTotal
+      : (Number.isSafeInteger(sellingTotal) && sellingTotal > 0
+        ? sellingTotal
+        : (Number.isSafeInteger(sellingPerNight) && sellingPerNight > 0 ? sellingPerNight * safeRooms * nights : 0)));
+  const baseRoomTotal = hasCustomTotal
+    ? effectiveCustomTotal
+    : (hasUnconfirmedMandatory
+      ? baseRoomOnlyTotal
+      : (baseRoomOnlyTotal + mandatorySurchargeTotal));
+  const normalizedNb = normalizeClientNightBreakdown(hasCustomTotal ? null : nightBreakdown);
+  const baseRoomPerNight = hasCustomTotal
+    ? (denomUnits > 0 && effectiveCustomTotal % denomUnits === 0 ? effectiveCustomTotal / denomUnits : 0)
+    : (Number.isSafeInteger(roomPerNight) && roomPerNight > 0
+      ? roomPerNight
+      : (Number.isSafeInteger(sellingPerNight) && sellingPerNight > 0
+        ? sellingPerNight
+        : (normalizedNb.isUniform && normalizedNb.uniformRate > 0 ? normalizedNb.uniformRate : 0)));
 
   const enrichedBreakdown = normalizedNb.segments;
 
@@ -1385,7 +1410,11 @@ export function buildClientQuoteModel({
   });
 
   // Enrich VM for BLACKOUT_DATES, CAPACITY_EXCEEDED, and Mandatory Surcharges without breaking v6.4 contracts
-  vm.baseRoomOnlyTotal = vm.showRoomTotal ? baseRoomOnlyTotal : null;
+  vm.hasCustomTotal = hasCustomTotal;
+  vm.baseRoomOnlyTotal = vm.showRoomTotal ? (hasCustomTotal ? effectiveCustomTotal : baseRoomOnlyTotal) : null;
+  if (hasCustomTotal && vm.showRoomTotal) {
+    vm.roomPerNight = baseRoomPerNight;
+  }
   vm.nightBreakdown = enrichedBreakdown;
   vm.isUniformRate = !normalizedNb.isMultiRate;
   vm.mandatorySurchargeTotal = hasUnconfirmedMandatory ? null : mandatorySurchargeTotal;
@@ -1542,7 +1571,7 @@ export function buildClientQuoteText(opts = {}) {
 
 function classifyPricingLineKind(line) {
   if (/^Tổng tiền/i.test(line)) return 'tt-qp-line tt-qp-total';
-  if (/^(?:Tiền phòng|Tạm tính tiền phòng):/i.test(line)) return 'tt-qp-line tt-qp-room-total';
+  if (/^(?:Tiền phòng(?:\s*\([^)]*\))?|Tạm tính tiền phòng):/i.test(line)) return 'tt-qp-line tt-qp-room-total';
   if (/^(?:Phụ thu trẻ em|Phụ thu Lễ)/i.test(line)) return 'tt-qp-line tt-qp-child';
   if (/^(?:Chưa gồm phụ thu trẻ em|Còn khoản phụ thu)/i.test(line)) return 'tt-qp-line tt-qp-warn';
   if (/^(?:Liên hệ Sales kiểm quỹ|Chưa giữ phòng)/i.test(line)) return 'tt-qp-line tt-qp-sales-check';
@@ -1565,12 +1594,23 @@ export function buildClientQuotePdfNode({
 }) {
   let normalizedVm = vm;
   if (vm && typeof vm === 'object' && vm.showRoomTotal) {
-    const nb = normalizeClientNightBreakdown(vm.nightBreakdown);
+    const isCustom = Boolean(vm.hasCustomTotal);
+    const nb = isCustom
+      ? { isMultiRate: false, isUniform: true, uniformRate: 0, segments: null }
+      : normalizeClientNightBreakdown(vm.nightBreakdown);
+    const baseOnly = isCustom
+      ? (Number.isSafeInteger(vm.roomTotal) && vm.roomTotal > 0 ? vm.roomTotal : vm.baseRoomOnlyTotal)
+      : (Number.isSafeInteger(vm.baseRoomOnlyTotal) && vm.baseRoomOnlyTotal > 0 ? vm.baseRoomOnlyTotal : vm.roomTotal);
+    const denom = Math.max(1, Number(vm.rooms || 1)) * Math.max(1, Number(vm.nights || 1));
+    const effRoomPerNight = isCustom
+      ? (Number.isSafeInteger(baseOnly) && baseOnly > 0 && baseOnly % denom === 0 ? baseOnly / denom : 0)
+      : (nb.uniformRate || vm.roomPerNight);
     normalizedVm = {
       ...vm,
+      baseRoomOnlyTotal: baseOnly,
       nightBreakdown: nb.segments,
       isUniformRate: !nb.isMultiRate,
-      roomPerNight: nb.uniformRate || vm.roomPerNight
+      roomPerNight: effRoomPerNight
     };
   }
   return buildStayQuotePdfDocument({
@@ -2571,6 +2611,11 @@ export function openClientQuoteModal({
 
     const computedRoomTotal = hasExactRate ? (stayEval.baseTotalPerRoom + st.markupPerNight * nights) * st.rooms : 0;
     const computedRoomPerNight = hasExactRate && stayEval.isUniformRate ? stayEval.minNightRate + st.markupPerNight : 0;
+    const stayDenomUnits = Math.max(1, st.rooms) * Math.max(1, nights);
+    const passRoomTotal = customNum > 0 ? customNum : computedRoomTotal;
+    const passRoomPerNight = customNum > 0
+      ? (customNum % stayDenomUnits === 0 ? customNum / stayDenomUnits : 0)
+      : computedRoomPerNight;
     const policies = extractPoliciesForQuote(detail, {
       preferredProgramTitle: ro.program,
       programId: ro.programId,
@@ -2597,8 +2642,8 @@ export function openClientQuoteModal({
       adults: st.adults,
       declaredChildren: st.children,
       rawChildAges: st.childAges,
-      roomTotal: computedRoomTotal,
-      roomPerNight: computedRoomPerNight,
+      roomTotal: passRoomTotal,
+      roomPerNight: passRoomPerNight,
       customClientTotal: customNum,
       nightBreakdown,
       rateStatus: stayEval.status,

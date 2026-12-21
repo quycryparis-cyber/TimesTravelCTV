@@ -546,17 +546,19 @@ test('v6.8.3 [5.1] pilot5.js streamlined Email-only OTP flow (no Zalo/capabiliti
               ok: true,
               deliveryStatus: 'FALLBACK_MANUAL_VERIFY',
               fallbackToken: 'fb_tok_v683',
-              channel: 'email',
-              message: 'Hệ thống gửi mã tự động đang bận.'
+              channel: 'zalo',
+              phoneVerificationStatus: 'PENDING_PHONE_VERIFY',
+              message: 'Hệ thống Zalo OTP tạm bận. Hồ sơ sẽ lưu ở trạng thái Chờ xác thực số điện thoại.'
             }), { status: 200 });
           }
           return new Response(JSON.stringify({
             ok: true,
             deliveryStatus: 'SENT',
-            channel: 'email',
+            channel: 'zalo',
             cooldownSec: 60,
+            ttlSec: 900,
             otpChallengeToken: 'chal_v683_' + otpCalls.length,
-            message: 'Đã gửi mã OTP.'
+            message: 'Đã gửi mã OTP qua Zalo.'
           }), { status: 200 });
         }
         if (body?.action === 'verify') {
@@ -594,16 +596,16 @@ test('v6.8.3 [5.1] pilot5.js streamlined Email-only OTP flow (no Zalo/capabiliti
     await form.onsubmit({ preventDefault() {}, currentTarget: form });
     assert.equal(otpCalls.length, 1);
     assert.equal(otpCalls[0].body.action, 'send');
-    assert.equal(otpCalls[0].body.channel, 'email');
+    assert.equal(otpCalls[0].body.channel, 'zalo');
     assert.equal(otpBox.hidden, false, '#gate-signup-otp-box must unhide after SENT');
     assert.equal(verifyRow.hidden, false, '#gate-otp-verify-row must be visible after SENT');
     assert.equal(resendBtn.hidden, false, '#gate-resend-otp-btn must unhide after SENT');
     assert.equal(resendBtn.disabled, true, '#gate-resend-otp-btn must enter 60s cooldown');
     assert.match(resendBtn.textContent, /Gửi lại mã \(\d+s\)/);
-    assert.match(document.getElementById('gate-otp-status').textContent, /ctv\.one@gmail\.com/);
+    assert.match(document.getElementById('gate-otp-status').textContent, /Zalo|0912345678/);
     assert.equal(registerCalls.length, 0, 'Must pause for OTP input before creating account');
 
-    // Editing email after OTP sent -> resets OTP state & hides #gate-signup-otp-box immediately
+    // Editing phone/email after OTP sent -> resets OTP state & hides #gate-signup-otp-box immediately
     form.elements.namedItem('email').value = 'ctv.two@gmail.com';
     form.elements.namedItem('email').dispatchEvent(new win.Event('input', { bubbles: true }));
     assert.equal(otpBox.hidden, true, 'Changing email must hide #gate-signup-otp-box');
@@ -613,7 +615,7 @@ test('v6.8.3 [5.1] pilot5.js streamlined Email-only OTP flow (no Zalo/capabiliti
     await form.onsubmit({ preventDefault() {}, currentTarget: form });
     assert.equal(otpCalls.length, 2);
     assert.equal(otpCalls[1].body.email, 'ctv.two@gmail.com');
-    assert.equal(otpCalls[1].body.channel, 'email');
+    assert.equal(otpCalls[1].body.channel, 'zalo');
     assert.equal(otpBox.hidden, false);
 
     otpInput.value = '123456';
@@ -624,7 +626,7 @@ test('v6.8.3 [5.1] pilot5.js streamlined Email-only OTP flow (no Zalo/capabiliti
     assert.equal(registerCalls.length, 1);
     assert.equal(registerCalls[0].email, 'ctv.two@gmail.com');
     assert.equal(registerCalls[0].otpVerified, true);
-    assert.equal(registerCalls[0].otpChannel, 'email');
+    assert.equal(registerCalls[0].otpChannel, 'zalo');
     assert.equal(otpBox.hidden, true, 'Successful signup must reset and hide #gate-signup-otp-box');
 
     // Test FALLBACK_MANUAL_VERIFY path -> proceeds straight to account registration
@@ -638,7 +640,7 @@ test('v6.8.3 [5.1] pilot5.js streamlined Email-only OTP flow (no Zalo/capabiliti
     await form.onsubmit({ preventDefault() {}, currentTarget: form });
     assert.equal(registerCalls.length, 2, 'FALLBACK_MANUAL_VERIFY must proceed directly to registration');
     assert.equal(registerCalls[1].otpFallbackManual, true);
-    assert.equal(registerCalls[1].otpChannel, 'email');
+    assert.equal(registerCalls[1].otpChannel, 'zalo');
   } finally {
     for (const k of globalKeys) {
       if (prevDescriptors[k]) {

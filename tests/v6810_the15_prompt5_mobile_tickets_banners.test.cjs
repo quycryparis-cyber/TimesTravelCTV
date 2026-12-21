@@ -263,10 +263,11 @@ test('v6.8.10 [TC06] Hygiene: Zero-Emoji in touched files, Zero-CDN, 0-KB CTV Is
     assert.doesNotMatch(read(entry), staticOpsRe);
   }
 
-  assert.equal(JSON.parse(read('version.json')).version, '6.8.10');
-  assert.ok(read('assets/pwa.js').includes("const APP_VERSION='6.8.10'"));
-  assert.ok(read('src/utils/lazyVendor.js').includes("VENDOR_VER = '6.8.10'"));
+  const curVer = JSON.parse(read('version.json')).version;
+  assert.match(curVer, /^6\.8\.(?:10|11|12|13|\d{2,})$/);
+  assert.ok(read('assets/pwa.js').includes(`const APP_VERSION='${curVer}'`));
+  assert.ok(read('src/utils/lazyVendor.js').includes(`VENDOR_VER = '${curVer}'`));
   const swTxt = read('sw.js');
-  assert.ok(swTxt.includes("VENDOR_CACHE='timestravel-ctv-vendor-v6.8.10'"));
-  assert.ok(swTxt.includes("'v6.8.10','v6.8.10-pro'"));
+  assert.ok(swTxt.includes(`VENDOR_CACHE='timestravel-ctv-vendor-v${curVer}'`));
+  assert.ok(swTxt.includes(`'v${curVer}','v${curVer}-pro'`));
 });

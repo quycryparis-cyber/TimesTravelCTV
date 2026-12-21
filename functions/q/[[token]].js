@@ -9,6 +9,9 @@
  */
 import { loadPublicSharedQuoteByToken, UNAVAILABLE_QUOTE_MESSAGE } from '../api/quote-share.js';
 
+const DEFAULT_CONTACT_PHONE = '0969 024 222';
+const FORBIDDEN_PUBLIC_RE = /(?<![\p{L}\p{N}_])(?:giá\s*ctv|giá\s*vốn|giá\s*gốc|giá\s*net|tiền\s*lãi|cộng\s*lãi|hoa\s*hồng|thực\s*chi|nội\s*bộ|chiết\s*khấu\s*ctv|markup|actual\s*paid|actualpaid|commission|profit|unit\s*net|unitnet|total\s*net|totalnet|\bnett?\b)(?![\p{L}\p{N}_])/iu;
+
 function escapeHtml(raw) {
   return String(raw ?? '')
     .replace(/&/g, '&amp;')
@@ -16,6 +19,85 @@ function escapeHtml(raw) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function scrubPublicLine(raw) {
+  const s = String(raw ?? '')
+    .replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '')
+    .replace(/(\d)\s+đ(?=[\s/.,;:)\]-]|$)/giu, '$1đ')
+    .trim();
+  if (!s || FORBIDDEN_PUBLIC_RE.test(s)) return '';
+  return s;
+}
+
+function scrubPublicMultiline(raw) {
+  return String(raw ?? '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((ln) => !FORBIDDEN_PUBLIC_RE.test(ln))
+    .map((ln) => ln
+      .replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '')
+      .replace(/(\d)\s+đ(?=[\s/.,;:)\]-]|$)/giu, '$1đ'))
+    .join('\n')
+    .trim();
+}
+
+function formatShortDdMm(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const iso = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(s);
+  if (iso) return `${iso[3].padStart(2, '0')}/${iso[2].padStart(2, '0')}`;
+  const dmy = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(s);
+  if (dmy) return `${dmy[1].padStart(2, '0')}/${dmy[2].padStart(2, '0')}`;
+  const dm = /^(\d{1,2})[-/](\d{1,2})$/.exec(s);
+  if (dm) return `${dm[1].padStart(2, '0')}/${dm[2].padStart(2, '0')}`;
+  return '';
+}
+
+function formatCompactComboRange(fromDate, toDate, fallbackLabel = '') {
+  const f = formatShortDdMm(fromDate);
+  const t = formatShortDdMm(toDate);
+  if (f && t) {
+    const fp = f.split('/');
+    const tp = t.split('/');
+    if (fp[1] === tp[1]) return `${fp[0]}–${tp[0]}/${tp[1]}`;
+    return `${f}–${t}`;
+  }
+  return scrubPublicLine(fallbackLabel);
+}
+
+function formatVndSimple(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '';
+  return `${Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')}đ`;
+}
+
+function formatComboSsrPriceRow(row, { singleInline = false } = {}) {
+  const count = Math.floor(Number(row?.count || 0));
+  if (!row || count <= 0) return '';
+  const rawLbl = scrubPublicLine(row.label || 'Người lớn').replace(/\s*\(\s*\d+\s*\)\s*$/, '').trim() || 'Người lớn';
+  let unitSuffix = '/người';
+  let lowerLbl = 'người lớn';
+  if (/em\s*bé/i.test(rawLbl)) {
+    unitSuffix = '/bé';
+    lowerLbl = 'em bé';
+  } else if (/trẻ\s*em/i.test(rawLbl)) {
+    unitSuffix = '/trẻ';
+    const agePart = rawLbl.replace(/^trẻ\s*em\s*/i, '').replace(/\s*\([^)]*\)\s*/g, '').trim();
+    lowerLbl = agePart ? `trẻ em ${agePart}` : 'trẻ em';
+  }
+  const isFree = Boolean(row.isFreeDisplay || (/em\s*bé/i.test(rawLbl) && row.unitPrice === 0));
+  const unitStr = scrubPublicLine(row.displayUnitPrice || formatVndSimple(row.unitPrice) || 'Đang cập nhật');
+  if (singleInline) {
+    const pricePart = isFree ? 'Miễn phí' : `${unitStr}${unitSuffix}`;
+    return `${pricePart} (${count} ${lowerLbl})`;
+  }
+  const fullLabel = count >= 2 ? `${rawLbl} (${count})` : rawLbl;
+  return isFree ? `${fullLabel}: Miễn phí` : `${fullLabel}: ${unitStr}${unitSuffix}`;
+}
+
+function normCmp(s) {
+  return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 function formatViExpiry(iso) {
@@ -103,6 +185,53 @@ function buildHtmlPage({ title, ogTitle, bodyHtml, isUnavailable = false }) {
     font-size: 14px;
     line-height: 1.62;
     color: #1F2937;
+  }
+  .q-combo-intro {
+    margin: 0 0 8px;
+    font-size: 14.5px;
+    font-weight: 700;
+    color: #111827;
+  }
+  .q-combo-list {
+    margin: 0 0 14px;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .q-combo-list li.q-leg {
+    padding-left: 16px;
+    color: #4B5563;
+    font-size: 13.5px;
+  }
+  .q-combo-prices {
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: #FAF8F5;
+    border: 1px solid #ECE7DF;
+    margin-top: 12px;
+  }
+  .q-combo-price-head {
+    margin: 0 0 6px;
+    font-size: 14px;
+    font-weight: 700;
+    color: #111827;
+  }
+  .q-combo-price-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .q-contact {
+    margin: 8px 0 0;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #111827;
   }
   .q-total-box {
     margin-top: 16px;
@@ -208,19 +337,149 @@ export async function onRequestGet(context) {
     const q = res.quote;
     const snap = q.snapshot || {};
     const ogTitle = snap.previewTitle || 'Báo giá du lịch';
-    const heading = snap.hotelName || ogTitle;
     const expiryText = formatViExpiry(q.expiresAt);
-    const metaCards = [];
-    if (snap.dateRangeLabel) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Thời gian</div><div class="q-meta-val">${escapeHtml(snap.dateRangeLabel)}</div></div>`);
-    if (snap.paxSummary) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Số lượng khách</div><div class="q-meta-val">${escapeHtml(snap.paxSummary)}</div></div>`);
-    if (expiryText) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Hiệu lực báo giá đến</div><div class="q-meta-val">${escapeHtml(expiryText)}</div></div>`);
-    if (snap.senderName || snap.senderPhone) {
-      const contact = [snap.senderName, snap.senderPhone].filter(Boolean).join(' · ');
-      metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Tư vấn phụ trách</div><div class="q-meta-val">${escapeHtml(contact)}</div></div>`);
+    const isStructuredCombo = snap.quoteType === 'combo' && (
+      (Array.isArray(snap.perPersonLines) && snap.perPersonLines.some((r) => Number(r?.count || 0) > 0))
+      || (Array.isArray(snap.services) && snap.services.length > 0)
+      || (Array.isArray(snap.flightItineraryLines) && snap.flightItineraryLines.length > 0)
+      || /BÁO GIÁ COMBO/i.test(String(snap.quoteText || ''))
+    );
+
+    if (isStructuredCombo) {
+      const hotelUpper = (scrubPublicLine(snap.hotelName) || 'TIMES TRAVEL').toUpperCase();
+      const compactRange = formatCompactComboRange(snap.fromDate, snap.toDate, snap.dateRangeLabel);
+      const subLine = compactRange ? `${hotelUpper} | ${compactRange}` : hotelUpper;
+
+      const rawItin = (Array.isArray(snap.flightItineraryLines) ? snap.flightItineraryLines : [])
+        .map(scrubPublicLine)
+        .filter(Boolean);
+      const flightLegs = rawItin.filter((l) => /^Chiều\s+(?:đi|về)/i.test(l));
+      const flightHeader = rawItin.find((l) => !/^Chiều\s+(?:đi|về)/i.test(l)) || '';
+      const hasFlight = Boolean(
+        flightHeader
+        || flightLegs.length > 0
+        || /chuyến\s+bay|vé\s+máy\s+bay/i.test(String(snap.quoteText || ''))
+      );
+
+      const roomsSummary = scrubPublicLine(snap.roomsSummary)
+        || (Array.isArray(snap.rooms)
+          ? snap.rooms.map((r) => scrubPublicLine(r?.roomName)).filter(Boolean).join('; ')
+          : '');
+      const bulletItems = [];
+      const seenBullets = new Set();
+      const pushBullet = (txt) => {
+        const clean = scrubPublicLine(txt);
+        if (!clean) return;
+        const key = normCmp(clean);
+        if (seenBullets.has(key)) return;
+        seenBullets.add(key);
+        bulletItems.push({ kind: 'bullet', text: clean });
+      };
+
+      if (roomsSummary) {
+        const hasNightsTxt = /\b\d+\s*đêm\b/i.test(roomsSummary);
+        pushBullet(!hasNightsTxt && Number(snap.nights) > 0 ? `${snap.nights} đêm ${roomsSummary}` : roomsSummary);
+      }
+      if (hasFlight) {
+        pushBullet(flightHeader || 'Vé máy bay khứ hồi');
+        for (const leg of flightLegs) {
+          bulletItems.push({ kind: 'leg', text: leg });
+        }
+      }
+      const roomNorm = normCmp(roomsSummary);
+      const roomTokens = roomsSummary
+        .split(/[;,]+/)
+        .map((t) => t.replace(/^(?:P\d+:\s*|\d+\s*[x×]\s*)/i, '').trim())
+        .filter((t) => t.length >= 2)
+        .map(normCmp);
+      const flightNorm = normCmp(flightHeader);
+      for (const srv of (Array.isArray(snap.services) ? snap.services : [])) {
+        const cleanSrv = scrubPublicLine(srv);
+        if (!cleanSrv) continue;
+        const cmp = normCmp(cleanSrv);
+        if (roomNorm && cmp === roomNorm) continue;
+        if (roomTokens.length && roomTokens.includes(cmp)) continue;
+        if (flightNorm && cmp === flightNorm) continue;
+        pushBullet(cleanSrv);
+      }
+
+      const pricedRows = (Array.isArray(snap.perPersonLines) ? snap.perPersonLines : [])
+        .filter((r) => r && Math.floor(Number(r.count || 0)) > 0);
+      let priceBlockHtml = '';
+      if (pricedRows.length === 1) {
+        const inlineStr = formatComboSsrPriceRow(pricedRows[0], { singleInline: true });
+        priceBlockHtml = `<div class="q-combo-prices"><p class="q-combo-price-head">Giá combo: ${escapeHtml(inlineStr)}</p></div>`;
+      } else if (pricedRows.length > 1) {
+        const itemsHtml = pricedRows
+          .map((r) => formatComboSsrPriceRow(r, { singleInline: false }))
+          .filter(Boolean)
+          .map((txt) => `<li>• ${escapeHtml(txt)}</li>`)
+          .join('');
+        priceBlockHtml = `<div class="q-combo-prices"><p class="q-combo-price-head">Giá combo:</p><ul class="q-combo-price-list">${itemsHtml}</ul></div>`;
+      }
+
+      const displayTotal = scrubPublicLine(
+        snap.displayGrandTotal
+        || snap.grandTotalDisplay
+        || (Number.isFinite(snap.grandTotal) ? formatVndSimple(snap.grandTotal) : '')
+      );
+      const totalHtml = displayTotal
+        ? `<div class="q-total-box"><span class="q-total-lbl">Tổng:</span><span class="q-total-val">${escapeHtml(displayTotal)}</span></div>`
+        : '';
+
+      const bulletsHtml = bulletItems.length
+        ? `<ul class="q-combo-list">${bulletItems.map((it) => (
+          it.kind === 'leg'
+            ? `<li class="q-leg">${escapeHtml(it.text)}</li>`
+            : `<li>• ${escapeHtml(it.text)}</li>`
+        )).join('')}</ul>`
+        : `<div class="q-text">${escapeHtml(scrubPublicMultiline(snap.quoteText || ''))}</div>`;
+
+      const comboNote = hasFlight
+        ? 'Giá tạm tính. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt.'
+        : 'Giá tạm tính. Phòng sẽ được kiểm tra lại khi đặt.';
+      const contactPhone = scrubPublicLine(snap.senderPhone || snap.contactPhone || snap.brandHotline) || DEFAULT_CONTACT_PHONE;
+      const contactStr = [scrubPublicLine(snap.senderName), contactPhone].filter(Boolean).join(' - ');
+
+      const html = buildHtmlPage({
+        title: ogTitle,
+        ogTitle,
+        isUnavailable: false,
+        bodyHtml: `
+          <header class="q-head">
+            <div class="q-brand">${escapeHtml(scrubPublicLine(snap.brandName) || 'BÁO GIÁ COMBO NGHỈ DƯỠNG')}</div>
+            <h1 class="q-title">BÁO GIÁ COMBO NGHỈ DƯỠNG</h1>
+            <p class="q-sub">${escapeHtml(subLine)}</p>
+          </header>
+          <section class="q-body">
+            <p class="q-combo-intro">Kính gửi Quý khách, combo bao gồm:</p>
+            ${bulletsHtml}
+            ${priceBlockHtml}
+            ${totalHtml}
+            <p class="q-note">${escapeHtml(comboNote)}</p>
+            <p class="q-contact">Tư vấn và đặt dịch vụ: ${escapeHtml(contactStr)}</p>
+            ${expiryText ? `<p class="q-note">Hiệu lực báo giá đến: ${escapeHtml(expiryText)}</p>` : ''}
+            <div class="q-actions">
+              <button type="button" class="q-btn" data-action="print-quote-pdf" onclick="window.print()">Tải PDF</button>
+            </div>
+          </section>`
+      });
+      return new Response(html, { status: 200, headers });
     }
 
-    const totalHtml = snap.displayGrandTotal
-      ? `<div class="q-total-box"><span class="q-total-lbl">Tổng tiền trọn gói</span><span class="q-total-val">${escapeHtml(snap.displayGrandTotal)}</span></div>`
+    const heading = scrubPublicLine(snap.hotelName) || ogTitle;
+    const metaCards = [];
+    if (snap.dateRangeLabel) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Thời gian</div><div class="q-meta-val">${escapeHtml(scrubPublicLine(snap.dateRangeLabel))}</div></div>`);
+    if (snap.paxSummary) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Số lượng khách</div><div class="q-meta-val">${escapeHtml(scrubPublicLine(snap.paxSummary))}</div></div>`);
+    if (expiryText) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Hiệu lực báo giá đến</div><div class="q-meta-val">${escapeHtml(expiryText)}</div></div>`);
+    if (snap.senderName || snap.senderPhone) {
+      const contact = [scrubPublicLine(snap.senderName), scrubPublicLine(snap.senderPhone)].filter(Boolean).join(' · ');
+      if (contact) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Tư vấn phụ trách</div><div class="q-meta-val">${escapeHtml(contact)}</div></div>`);
+    }
+
+    const cleanGrand = scrubPublicLine(snap.displayGrandTotal);
+    const totalHtml = cleanGrand
+      ? `<div class="q-total-box"><span class="q-total-lbl">Tổng tiền trọn gói</span><span class="q-total-val">${escapeHtml(cleanGrand)}</span></div>`
       : '';
 
     const html = buildHtmlPage({
@@ -229,15 +488,15 @@ export async function onRequestGet(context) {
       isUnavailable: false,
       bodyHtml: `
         <header class="q-head">
-          <div class="q-brand">${escapeHtml(snap.brandName || 'BÁO GIÁ DU LỊCH')}</div>
+          <div class="q-brand">${escapeHtml(scrubPublicLine(snap.brandName) || 'BÁO GIÁ DU LỊCH')}</div>
           <h1 class="q-title">${escapeHtml(heading)}</h1>
-          ${snap.address ? `<p class="q-sub">${escapeHtml(snap.address)}</p>` : ''}
+          ${snap.address ? `<p class="q-sub">${escapeHtml(scrubPublicLine(snap.address))}</p>` : ''}
         </header>
         <section class="q-body">
           ${metaCards.length ? `<div class="q-meta-grid">${metaCards.join('')}</div>` : ''}
-          <div class="q-text">${escapeHtml(snap.quoteText || '')}</div>
+          <div class="q-text">${escapeHtml(scrubPublicMultiline(snap.quoteText || ''))}</div>
           ${totalHtml}
-          <p class="q-note">${escapeHtml(snap.disclaimer || '')}</p>
+          <p class="q-note">${escapeHtml(scrubPublicLine(snap.disclaimer || ''))}</p>
           <div class="q-actions">
             <button type="button" class="q-btn" data-action="print-quote-pdf" onclick="window.print()">Tải PDF</button>
           </div>

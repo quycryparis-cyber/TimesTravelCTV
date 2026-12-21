@@ -291,9 +291,9 @@ test('v6.8.9 [TC02] #15 Combo customer quote template: dd/mm dates, HH:mm times,
   });
   const text = combo.renderComboClientText(payload);
 
-  assert.match(text, /20\/12\s*[–-]\s*23\/12/);
+  assert.match(text, /20–23\/12/);
   const tzMatches = text.match(/giờ địa phương/gi) || [];
-  assert.equal(tzMatches.length, 1, 'Must write "Giờ địa phương" ONCE ONLY in the flight itinerary header');
+  assert.equal(tzMatches.length, 0, 'Shilla Monogram v6.8.11 template removes "Giờ địa phương" cleanly');
   const roomMatches = text.match(/Premier Deluxe Ocean View/g) || [];
   assert.equal(roomMatches.length, 1, 'Room name must not be duplicated in Dịch vụ bao gồm');
   // Zero cost/NET/profit leakage (base room 4.200.000, flight 2.500.000, profit 1.300.000)

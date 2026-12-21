@@ -396,8 +396,9 @@ test('INV-1: Multi-Staff (>=6) x Multi-CTV (>=6) auth matrix, times160120 instan
   assert.equal(edgeAuth.deriveStaffCodeFromEmail('book.timestravel@gmail.com'), 'BOOKTIM');
   assert.equal(edgeAuth.deriveLegacyStaffCode8FromEmail('book.timestravel@gmail.com'), 'BOOKTIME');
 
-  // CTV 1: times160120 in mixed cases unlocks immediately (uid: ctv_code_quick, group: quick, isQuickCode: true)
-  for (const variant of ['times160120', 'TIMes160120', 'tiMEs160120']) {
+  // CTV 1: current quick access code in mixed cases unlocks immediately (uid: ctv_code_quick, group: quick, isQuickCode: true)
+  const activeQuick = edgeAuth.DEFAULT_QUICK_ACCESS_CODE;
+  for (const variant of [activeQuick, activeQuick.toLowerCase(), 'TiMeStRaVeL2027']) {
     const res = await loginMod.onRequestPost({
       request: new Request('https://ctv.timestravel.vn/api/ctv-login', {
         method: 'POST',

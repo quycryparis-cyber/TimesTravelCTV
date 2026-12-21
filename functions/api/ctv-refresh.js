@@ -6,6 +6,7 @@
  */
 import {
   SESSION_COOKIE_NAME,
+  DEFAULT_QUICK_CODE_EPOCH,
   normalizeStaffCodeInput,
   parseCookies,
   verifyHmacToken,
@@ -51,6 +52,14 @@ export async function onRequestPost(context) {
   }
 
   const cfg = parseCtvCodesConfig(env.CTV_CODES_JSON);
+  const sessIsQuick = session.isQuickCode === true
+    || String(session.group || '').toLowerCase() === 'quick';
+  const currentQuickCodeEpoch = Number(cfg.quickCodeEpoch || DEFAULT_QUICK_CODE_EPOCH);
+  if (sessIsQuick && Number(session.quickCodeEpoch || 0) < currentQuickCodeEpoch) {
+    return jsonResponse({ ok: false, error: 'QUICK_CODE_REVOKED' }, 401, {
+      'Set-Cookie': buildSessionCookieHeader('', { clear: true })
+    });
+  }
   if (Number(session.epoch || 0) < Number(cfg.epoch || 1)) {
     return jsonResponse({ ok: false, error: 'EPOCH_REVOKED' }, 401, {
       'Set-Cookie': buildSessionCookieHeader('', { clear: true })
@@ -110,7 +119,7 @@ export async function onRequestPost(context) {
     approvalStatus: 'APPROVED',
     group: session.group,
     epoch: Number(cfg.epoch || 1),
-    ...(session.isQuickCode ? { isQuickCode: true } : {}),
+    ...(sessIsQuick ? { isQuickCode: true, quickCodeEpoch: currentQuickCodeEpoch } : {}),
     ...(staffCode ? { staffCode } : {}),
     ...(session.email ? { email: String(session.email).toLowerCase() } : {})
   });
@@ -121,6 +130,7 @@ export async function onRequestPost(context) {
     vaultKey: env.CTV_VAULT_KEY || '',
     group: session.group,
     epoch: Number(cfg.epoch || 1),
+    ...(sessIsQuick ? { isQuickCode: true, quickCodeEpoch: currentQuickCodeEpoch } : {}),
     ...(staffCode ? { staffCode } : {}),
     ...(isPersonal ? { kind: 'personal', uid: session.uid, email: session.email || '' } : {})
   });

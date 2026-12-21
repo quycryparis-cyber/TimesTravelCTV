@@ -3,22 +3,29 @@
  * Serves 2,000–20,000+ concurrent CTVs with 99.5%+ Cache HIT at Cloudflare Edge PoPs (15–40ms)
  * while reducing Firestore reads by >97% and keeping private data strictly behind Auth!
  *
- * Endpoints (GET /api/catalog-edge?type=...):
- *   - type=stamp         : Unified stamp { metaStamp, publicStamp, allotmentSync, allotmentVisCount } (TTL 45s)
+ * Endpoints (GET /api/catalog-edge?type=... & POST /api/catalog-edge action=invalidate):
+ *   - type=stamp         : Unified stamp { metaStamp, publicStamp, allotmentSync, allotmentVisCount } (TTL 5s, SWR 10s)
  *   - type=public_bundle : Design, deals, inventory, landtours, tickets, incentives (+ directory & allotment if authed)
  *   - type=index         : 321-hotel catalog index (STRICT Auth required, TTL 300s / 3600s when keyed by rev)
  *   - type=hotel_full    : Combined hotel detail + portal_media in 1 round-trip (STRICT Auth, TTL 3600s by hash)
+ *   - POST invalidate    : Authenticated bridge webhook (HMAC-SHA256 X-TT-Signature or X-TT-Webhook-Key) for 0s sheet sync
  */
 import {
   authenticateEdgeReader,
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
+  sha256HexEdge,
+  hmacSha256HexEdge,
+  timingSafeEqualStr,
   jsonResponse
 } from '../_lib/edgeAuth.js';
 
 const MEM_CACHE = new Map();
 const MAX_MEM_ENTRIES = 160;
 const IN_FLIGHT = new Map();
+const INVALIDATE_NONCE_CACHE = new Map();
+const INVALIDATE_REPLAY_WINDOW_SEC = 300;
+const MAX_NONCE_CACHE_ENTRIES = 500;
 const STAFF_FRESH_GROUPS = new Set(['super_admin', 'admin', 'product_staff', 'sales']);
 
 function buildSyntheticCacheRequest(cacheKey) {
@@ -28,22 +35,49 @@ function buildSyntheticCacheRequest(cacheKey) {
 export function clearCatalogEdgeCacheForTest() {
   MEM_CACHE.clear();
   IN_FLIGHT.clear();
+  INVALIDATE_NONCE_CACHE.clear();
 }
 
-export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = '', hotelId = '' } = {}) {
+export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = '', hotelId = '', allIndex = false } = {}) {
   const vk8 = String(vaultKey || '').trim().slice(0, 8);
   const stampAuthedKey = `stamp:authed:${vk8}`;
   const stampAnonKey = 'stamp:anon';
   const cleanHotelId = cleanId(hotelId);
+  const indexLatestKey = `index:${vk8}:latest`;
+
+  const clearedSet = new Set([
+    stampAuthedKey,
+    stampAnonKey,
+    'public_bundle:authed:latest',
+    'public_bundle:anon:latest'
+  ]);
+  if (allIndex) {
+    clearedSet.add(indexLatestKey);
+  }
+  if (cleanHotelId) {
+    clearedSet.add(`hotel_full:${cleanHotelId}:0:0`);
+    clearedSet.add(`hotel:${cleanHotelId}:0:0`);
+    clearedSet.add(`media:${cleanHotelId}:0:0`);
+  }
 
   MEM_CACHE.delete(stampAuthedKey);
   MEM_CACHE.delete(stampAnonKey);
+  MEM_CACHE.delete(indexLatestKey);
+
   for (const key of Array.from(MEM_CACHE.keys())) {
-    if (
-      key.startsWith('public_bundle:')
-      || (cleanHotelId && (key.startsWith(`hotel_full:${cleanHotelId}:`) || key.startsWith(`media:${cleanHotelId}:`)))
-    ) {
+    const isStampKey = key.startsWith('stamp:');
+    const isPublicBundleKey = key.startsWith('public_bundle:');
+    const isIndexKey = Boolean(allIndex && key.startsWith('index:'));
+    const isHotelKey = Boolean(
+      cleanHotelId && (
+        key.startsWith(`hotel_full:${cleanHotelId}:`)
+        || key.startsWith(`hotel:${cleanHotelId}:`)
+        || key.startsWith(`media:${cleanHotelId}:`)
+      )
+    );
+    if (isStampKey || isPublicBundleKey || isIndexKey || isHotelKey) {
       MEM_CACHE.delete(key);
+      if (allIndex || isHotelKey) clearedSet.add(key);
     }
   }
 
@@ -56,22 +90,17 @@ export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = 
     } catch {}
   }
 
-  const syntheticKeys = [
-    stampAuthedKey,
-    stampAnonKey,
-    'public_bundle:authed:latest',
-    'public_bundle:anon:latest'
-  ];
+  const clearedKeys = Array.from(clearedSet);
 
   if (targetEdgeCache && typeof targetEdgeCache.delete === 'function') {
-    await Promise.all(syntheticKeys.map(async (key) => {
+    await Promise.all(clearedKeys.map(async (key) => {
       try {
         await targetEdgeCache.delete(buildSyntheticCacheRequest(key));
       } catch {}
     }));
   }
 
-  return { clearedKeys: syntheticKeys };
+  return { clearedKeys };
 }
 
 function getMemCache(key) {
@@ -238,6 +267,13 @@ export async function onRequestGet(context) {
   }
 
   const auth = await authenticateEdgeReader(request, env, fetcher);
+  if (auth.error === 'QUICK_CODE_REVOKED') {
+    return jsonResponse(
+      { ok: false, error: 'QUICK_CODE_REVOKED' },
+      401,
+      auth.clearCookieHeader ? { 'Set-Cookie': auth.clearCookieHeader } : {}
+    );
+  }
   if (auth.error === 'ACCOUNT_LOGIN_LOCKED') {
     return jsonResponse(
       { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: auth.reason || 'Tài khoản đã bị khóa đăng nhập.' },
@@ -259,7 +295,8 @@ export async function onRequestGet(context) {
 
   const getSa = () => getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
   const rev = cleanRev(url.searchParams.get('rev'));
-  const allowFreshBypass = url.searchParams.get('fresh') === '1'
+  const wantsFresh = url.searchParams.get('fresh') === '1';
+  const allowFreshBypass = wantsFresh
     && auth.ok
     && STAFF_FRESH_GROUPS.has(String(auth.group || ''));
 
@@ -270,8 +307,8 @@ export async function onRequestGet(context) {
       const cacheKey = auth.ok ? `stamp:authed:${vaultKey.slice(0, 8)}` : 'stamp:anon';
       result = await readWithEdgeCache({
         cacheKey,
-        ttlSec: 45,
-        swrSec: 120,
+        ttlSec: 5,
+        swrSec: 10,
         edgeCache,
         bypassRead: allowFreshBypass,
         loader: async () => {
@@ -473,4 +510,139 @@ export async function onRequestGet(context) {
   } catch (err) {
     return jsonResponse({ ok: false, error: err?.message || 'EDGE_READ_FAILED' }, err?.status === 401 ? 401 : 502);
   }
+}
+
+async function checkAndRecordInvalidateNonce(kv, nonce, nowMs) {
+  const nonceHash = (await sha256HexEdge(`catalog_inv:${nonce}`)).slice(0, 32);
+  const ramHit = INVALIDATE_NONCE_CACHE.get(nonceHash);
+  if (ramHit && ramHit > nowMs) {
+    return false;
+  }
+  const kvKey = `replay:catalog_inv:${nonceHash}`;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const existing = await kv.get(kvKey);
+      if (existing) return false;
+    } catch {
+      // Ignore transient KV error and rely on isolate RAM
+    }
+  }
+  if (!INVALIDATE_NONCE_CACHE.has(nonceHash) && INVALIDATE_NONCE_CACHE.size >= MAX_NONCE_CACHE_ENTRIES) {
+    const oldest = INVALIDATE_NONCE_CACHE.keys().next().value;
+    if (oldest !== undefined) INVALIDATE_NONCE_CACHE.delete(oldest);
+  }
+  INVALIDATE_NONCE_CACHE.set(nonceHash, nowMs + INVALIDATE_REPLAY_WINDOW_SEC * 1000);
+  if (kv && typeof kv.put === 'function') {
+    try {
+      await kv.put(kvKey, '1', { expirationTtl: INVALIDATE_REPLAY_WINDOW_SEC });
+    } catch {
+      // Ignore transient KV write error
+    }
+  }
+  return true;
+}
+
+export async function onRequestPost(context) {
+  const { request, env } = context;
+  const edgeCache = getDefaultEdgeCache(context);
+  const nowMs = Number(context.nowMs || Date.now());
+  const nowSec = Math.floor(nowMs / 1000);
+
+  let rawBody = '';
+  try {
+    rawBody = await request.text();
+  } catch {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
+  }
+
+  let body;
+  try {
+    body = rawBody ? JSON.parse(rawBody) : {};
+  } catch {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
+  }
+
+  const action = String(body.action || '').trim().toLowerCase();
+  if (action !== 'invalidate') {
+    return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
+  }
+
+  const hmacSecret = String(env?.TT_BRIDGE_HMAC_SECRET || '').trim();
+  const expectedWebhookKey = String(env?.GAS_WEBHOOK_KEY || '').trim();
+  if (!hmacSecret && !expectedWebhookKey) {
+    return jsonResponse({ ok: false, error: 'INVALIDATE_AUTH_NOT_CONFIGURED' }, 503);
+  }
+
+  const rawSigHeader = String(request.headers.get('X-TT-Signature') || '').trim();
+  const rawWebhookHeader = String(request.headers.get('X-TT-Webhook-Key') || '').trim();
+
+  let authorized = false;
+  let authError = 'UNAUTHORIZED';
+
+  if (rawSigHeader && hmacSecret) {
+    const cleanSig = rawSigHeader.replace(/^sha256=/i, '').trim().toLowerCase();
+    const rawTs = String(
+      request.headers.get('X-TT-Timestamp')
+      || request.headers.get('X-TT-Ts')
+      || body.ts
+      || ''
+    ).trim();
+    const nonce = String(
+      request.headers.get('X-TT-Nonce')
+      || body.nonce
+      || ''
+    ).trim();
+    const tsNum = Number(rawTs);
+    const tsSec = tsNum > 1e12 ? Math.floor(tsNum / 1000) : tsNum;
+
+    if (!rawTs || !Number.isFinite(tsSec) || Math.abs(nowSec - tsSec) > INVALIDATE_REPLAY_WINDOW_SEC) {
+      authError = 'TIMESTAMP_EXPIRED';
+    } else if (!nonce || nonce.length < 4 || nonce.length > 128) {
+      authError = 'INVALID_NONCE';
+    } else {
+      const bodyHash = await sha256HexEdge(rawBody);
+      const canonical = `${rawTs}\n${nonce}\ncatalog_invalidate\n${bodyHash}`;
+      const expectedSig = await hmacSha256HexEdge(canonical, hmacSecret);
+      if (!timingSafeEqualStr(cleanSig, expectedSig)) {
+        authError = 'INVALID_SIGNATURE';
+      } else {
+        const freshNonce = await checkAndRecordInvalidateNonce(env?.TT_SEC_KV, nonce, nowMs);
+        if (!freshNonce) {
+          authError = 'REPLAY_DETECTED';
+        } else {
+          authorized = true;
+        }
+      }
+    }
+  }
+
+  if (!authorized && rawWebhookHeader && expectedWebhookKey) {
+    if (timingSafeEqualStr(rawWebhookHeader, expectedWebhookKey)) {
+      authorized = true;
+    } else if (!rawSigHeader) {
+      authError = 'INVALID_WEBHOOK_KEY';
+    }
+  }
+
+  if (!authorized) {
+    return jsonResponse({ ok: false, error: authError }, 401);
+  }
+
+  const vaultKey = String(env?.CTV_VAULT_KEY || '').trim();
+  const hotelId = cleanId(body.hotelId || body.id || '');
+  const { clearedKeys } = await invalidatePublicEdgeCaches({
+    edgeCache,
+    vaultKey,
+    hotelId,
+    allIndex: true
+  });
+
+  return jsonResponse({
+    ok: true,
+    invalidated: true,
+    clearedKeys
+  });
 }

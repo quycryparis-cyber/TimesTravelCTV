@@ -399,7 +399,7 @@ export function applyMarkupToTables(tables, markup) {
   }));
 }
 
-const cleanUi = s => String(s ?? '').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/gu, '').replace(/\s+/g, ' ').trim();
+const cleanUi = s => String(s ?? '').normalize('NFC').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/gu, '').replace(/\s+/g, ' ').trim();
 const colHeaderLabel = r => {
   const raw = cleanUi(r.colLabel || '');
   if (raw) {
@@ -411,7 +411,7 @@ const colHeaderLabel = r => {
 const fmtCellMoney = v => typeof v === 'number' ? formatPrice(v) : v;
 
 export function shortenPeriodHeader(rawHeader, fallbackIdx = 0) {
-  const full = String(rawHeader || '').replace(/\s+/g, ' ').trim();
+  const full = String(rawHeader || '').normalize('NFC').replace(/\s+/g, ' ').trim();
   if (!full) return `Kỳ ${fallbackIdx + 1}`;
   // Mục #17 & #19: Giữ ĐẦY ĐỦ ngày/tháng và ngày Lễ/Tết đúng nguyên văn cột trên Sheet, chỉ lược đơn vị lặp cuối
   return full.replace(/\s*(?:VNĐ|VND)\s*\/\s*(?:phòng|villa|khách|gói|trẻ)\s*(?:\/\s*(?:đêm|bữa))?/gi, '').trim() || full;
@@ -4193,17 +4193,18 @@ export function createBenchmarkHub(host, opts) {
       const mtb = el('tbody');
       for (const mr of metaRows) {
         const tr = el('tr');
-        const th = el('th', mr.lbl); th.scope = 'row';
+        const th = el('th', String(mr.lbl ?? '').normalize('NFC')); th.scope = 'row';
         const td = el('td');
+        const safeVal = String(mr.val ?? '').normalize('NFC');
         if (mr.onClick) {
-          const lb = btn(mr.val, mr.onClick, 'tt-sheet-link-btn');
+          const lb = btn(safeVal, mr.onClick, 'tt-sheet-link-btn');
           td.append(lb);
         } else if (mr.href) {
-          const a = el('a', mr.val); a.href = mr.href;
+          const a = el('a', safeVal); a.href = mr.href;
           if (mr.ext) { a.target = '_blank'; a.rel = 'noopener'; }
           td.append(a);
         } else {
-          td.textContent = mr.val;
+          td.textContent = safeVal;
         }
         tr.append(th, td);
         mtb.append(tr);
@@ -4241,8 +4242,8 @@ export function createBenchmarkHub(host, opts) {
       const th = el('thead'), hr = el('tr');
       const hdrCols = t.shortColumns && t.shortColumns.length ? t.shortColumns : ['Hạng phòng', ...t.columns.slice(2)];
       hdrCols.forEach((c, cIdx) => {
-        const fullTitle = cIdx === 0 ? 'Hạng phòng & Số khách' : (t.footnotes?.[cIdx - 1]?.full || c);
-        const x = el('th', c, cIdx === 0 ? 'tt-sheet-col-room' : 'tt-sheet-col-rate');
+        const fullTitle = String(cIdx === 0 ? 'Hạng phòng & Số khách' : (t.footnotes?.[cIdx - 1]?.full || c)).normalize('NFC');
+        const x = el('th', String(c ?? '').normalize('NFC'), cIdx === 0 ? 'tt-sheet-col-room' : 'tt-sheet-col-rate');
         x.scope = 'col';
         if (fullTitle) x.title = fullTitle;
         hr.append(x);
@@ -4255,15 +4256,15 @@ export function createBenchmarkHub(host, opts) {
         const roomCell = el('th', undefined, 'tt-sheet-room-cell');
         roomCell.scope = 'row';
         const { room: roomTitle, sub: roomSub } = splitRoomAndDescription(rr[0], rr[1]);
-        roomCell.append(el('span', roomTitle || '—', 'tt-room-name'));
-        if (roomSub) roomCell.append(el('small', roomSub, 'tt-room-sub'));
+        roomCell.append(el('span', (roomTitle || '—').normalize('NFC'), 'tt-room-name'));
+        if (roomSub) roomCell.append(el('small', roomSub.normalize('NFC'), 'tt-room-sub'));
         tr.append(roomCell);
         // Rate columns (from index 2 onwards in rr)
         for (let i = 2; i < rr.length; i++) {
           const cell = rr[i];
           const isNum = typeof cell === 'number';
           const isTextCol = Boolean(t.textColumns?.[i]) || (typeof cell === 'string' && cell !== '—' && cell.length > 10);
-          const text = isNum ? shortMoney(cell) : (cell ?? '—');
+          const text = isNum ? shortMoney(cell) : String(cell ?? '—').normalize('NFC');
           const cls = isTextCol ? 'tt-sheet-benefit-cell' : 'tt-price-cell tt-sheet-num';
           tr.append(el('td', text, cls));
         }
@@ -4596,8 +4597,10 @@ export function createBenchmarkHub(host, opts) {
 
     // 1. Unified Search + Destination Dropdown Bar (Single top navigation lives in #p4nav!)
     const bar = el('div', undefined, 'tt-bm-searchbar p4input');
+    bar.setAttribute('data-tt-home-searchbar', '1');
     const searchIn = el('input', undefined, 'tt-bm-search');
     searchIn.type = 'search';
+    searchIn.setAttribute('aria-label', 'Tìm khách sạn hoặc điểm đến');
     searchIn.placeholder = state.tab === 'landtours'
       ? 'Tìm tên Landtour, Tour trọn gói hoặc điểm đến (vd: Bà Nà, Hội An, Đà Nẵng)…'
       : state.tab === 'inventory'

@@ -6,9 +6,10 @@
 export const PROD_ORIGIN = 'https://ctv.timestravel.vn';
 export const SESSION_COOKIE_NAME = 'tt_ctv_sess';
 export const SESSION_TTL_SEC = 90 * 24 * 3600; // 90 days (Safari ITP safe via server HttpOnly cookie)
-export const REVOKED_ACCESS_CODES = Object.freeze(['MAIHAIDANG']);
-export const DEFAULT_QUICK_ACCESS_CODE = 'TIMES160120';
-export const DEFAULT_PUBLIC_SIGNUP_CODE = 'TIMES160120';
+export const REVOKED_ACCESS_CODES = Object.freeze(['MAIHAIDANG', 'TIMES160120']);
+export const DEFAULT_QUICK_ACCESS_CODE = 'TIMESTRAVEL2027';
+export const DEFAULT_PUBLIC_SIGNUP_CODE = '';
+export const DEFAULT_QUICK_CODE_EPOCH = 2;
 export const FORBIDDEN_PRICE_SHEET_ID = '1pTQ6C0h9Mu8ArtsCKVUXrcj1RSpCAEAiS4uOLeoHUHY';
 
 export async function isForbiddenTargetSheetId(sheetId) {
@@ -468,11 +469,18 @@ export function parseCtvCodesConfig(rawJson) {
   try {
     const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
     if (!parsed || typeof parsed !== 'object' || !parsed.codes || typeof parsed.codes !== 'object') {
-      return { epoch: 1, codes: {} };
+      return { epoch: 1, quickCodeEpoch: DEFAULT_QUICK_CODE_EPOCH, codes: {} };
     }
-    return { epoch: Number(parsed.epoch || 1), codes: parsed.codes };
+    const parsedQuickEpoch = Number(parsed.quickCodeEpoch || DEFAULT_QUICK_CODE_EPOCH);
+    return {
+      epoch: Number(parsed.epoch || 1),
+      quickCodeEpoch: Number.isFinite(parsedQuickEpoch) && parsedQuickEpoch >= DEFAULT_QUICK_CODE_EPOCH
+        ? parsedQuickEpoch
+        : DEFAULT_QUICK_CODE_EPOCH,
+      codes: parsed.codes
+    };
   } catch {
-    return { epoch: 1, codes: {} };
+    return { epoch: 1, quickCodeEpoch: DEFAULT_QUICK_CODE_EPOCH, codes: {} };
   }
 }
 
@@ -486,6 +494,7 @@ export function matchShortAccessCode(inputCode, config, nowMs = Date.now()) {
     ? config.codes
     : {};
   const epoch = Number(config?.epoch || 1);
+  const quickCodeEpoch = Math.max(DEFAULT_QUICK_CODE_EPOCH, Number(config?.quickCodeEpoch || DEFAULT_QUICK_CODE_EPOCH));
   for (const [codeKey, meta] of Object.entries(codes)) {
     const candidate = String(codeKey || '').trim().toUpperCase();
     if (!candidate || !timingSafeEqualStr(normalized, candidate)) continue;
@@ -495,13 +504,13 @@ export function matchShortAccessCode(inputCode, config, nowMs = Date.now()) {
       const expMs = Date.parse(String(meta.expiresAt));
       if (Number.isFinite(expMs) && nowMs > expMs) return null;
     }
-    const isQuick = timingSafeEqualStr(candidate, DEFAULT_QUICK_ACCESS_CODE);
+    const isQuick = timingSafeEqualStr(candidate, DEFAULT_QUICK_ACCESS_CODE) || String(meta?.group || '').toLowerCase() === 'quick';
     return {
       code: candidate,
       group: String(meta?.group || (isQuick ? 'quick' : 'general')).replace(/[^a-z0-9_-]/gi, '').slice(0, 32) || (isQuick ? 'quick' : 'general'),
       status,
       epoch,
-      ...(isQuick ? { isQuickCode: true } : {})
+      ...(isQuick ? { isQuickCode: true, quickCodeEpoch } : {})
     };
   }
   if (timingSafeEqualStr(normalized, DEFAULT_QUICK_ACCESS_CODE)) {
@@ -510,6 +519,7 @@ export function matchShortAccessCode(inputCode, config, nowMs = Date.now()) {
       group: 'quick',
       status: 'active',
       epoch,
+      quickCodeEpoch,
       isQuickCode: true
     };
   }
@@ -886,7 +896,10 @@ export async function verifyFirebaseIdTokenEdge(idToken, projectId = 'timestrave
       ctvAccess: payload.ctvAccess === false ? false : true,
       ctvApproved: payload.ctvApproved === false ? false : true,
       approvalStatus,
-      hasExplicitApprovalClaim
+      hasExplicitApprovalClaim,
+      isQuickCode: payload.isQuickCode === true || String(payload.role || '').toLowerCase() === 'quick',
+      quickCodeEpoch: Number(payload.quickCodeEpoch || 0),
+      epoch: Number(payload.epoch || 0)
     };
   } catch {
     return null;
@@ -971,17 +984,27 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
           cookiePendingBlock = true;
         } else {
           const cfg = parseCtvCodesConfig(env?.CTV_CODES_JSON);
+          const peeked = peekBearerClaims(authHdr);
+          const bearerStatus = String(peeked?.approvalStatus || '').trim().toUpperCase();
+          const bearerConflictsCookie = Boolean(
+            peeked && (
+              (peeked.sub && String(peeked.sub) !== String(sess.uid))
+              || peeked.ctvAccess === false
+              || peeked.ctvApproved === false
+              || ['PENDING_APPROVAL', 'REJECTED'].includes(bearerStatus)
+            )
+          );
+          const sessIsQuick = sess.isQuickCode === true || String(sess.group || '').toLowerCase() === 'quick';
+          if (!bearerConflictsCookie && sessIsQuick && Number(sess.quickCodeEpoch || 0) < Number(cfg.quickCodeEpoch || DEFAULT_QUICK_CODE_EPOCH)) {
+            return {
+              ok: false,
+              status: 401,
+              error: 'QUICK_CODE_REVOKED',
+              clearCookieHeader: buildSessionCookieHeader('', { clear: true }),
+              uid: sess.uid
+            };
+          }
           if (Number(sess.epoch || 0) >= Number(cfg.epoch || 1)) {
-            const peeked = peekBearerClaims(authHdr);
-            const bearerStatus = String(peeked?.approvalStatus || '').trim().toUpperCase();
-            const bearerConflictsCookie = Boolean(
-              peeked && (
-                (peeked.sub && String(peeked.sub) !== String(sess.uid))
-                || peeked.ctvAccess === false
-                || peeked.ctvApproved === false
-                || ['PENDING_APPROVAL', 'REJECTED'].includes(bearerStatus)
-              )
-            );
             if (!bearerConflictsCookie) {
               const lockCheck = await assertNotLoginLockedEdge(
                 env,
@@ -1019,6 +1042,19 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
     const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
     const verified = await verifyFirebaseIdTokenEdge(token, projectId, fetcher);
     if (verified) {
+      if (verified.isQuickCode) {
+        const cfg = parseCtvCodesConfig(env?.CTV_CODES_JSON);
+        if (Number(verified.quickCodeEpoch || 0) < Number(cfg.quickCodeEpoch || DEFAULT_QUICK_CODE_EPOCH)) {
+          return {
+            ok: false,
+            status: 401,
+            error: 'QUICK_CODE_REVOKED',
+            clearCookieHeader: buildSessionCookieHeader('', { clear: true }),
+            uid: verified.uid,
+            email: verified.email
+          };
+        }
+      }
       if (
         verified.ctvAccess === false
         || verified.ctvApproved === false

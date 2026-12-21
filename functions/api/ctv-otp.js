@@ -1,14 +1,15 @@
 /**
- * Times Travel CTV v6.6 — Anti-KV-Flood Personal CTV OTP Gateway (functions/api/ctv-otp.js)
- * - Supports GET /api/ctv-otp?action=capabilities -> { ok: true, email: true, zalo: Boolean(...) }
+ * Times Travel CTV v6.8.11 — Anti-KV-Flood Personal CTV OTP Gateway (functions/api/ctv-otp.js)
+ * - Supports GET /api/ctv-otp?action=capabilities -> { ok: true, email: true, zalo: Boolean(...), zaloPilotSim: Boolean(...), challengeTtlSec: 900, cooldownSec: 60 }
  * - Supports POST /api/ctv-otp with action: 'send' | 'verify'
- * - Validates inviteCode ('TIMES160120' or active portal_ctv_invites/{CODE} via Service Account)
- * - Isolate RAM Rate-Limit + AT MOST 1 KV key `otp_gate:<targetHash>` on env.TT_SEC_KV (60s cooldown, max 5 sends / 30m, max 5 verify failures / 30m)
- * - Primary Email OTP via GAS Gmail Relay (`sendCtvOtpEmail`) + optional Zalo ZNS OTP
- * - Fallback A2 (`FALLBACK_MANUAL_VERIFY` + cooldown refund) when relay is unconfigured, throttled, or times out
+ * - Validates optional staffCode / inviteCode (active staff referral code or portal_ctv_invites/{CODE}; empty -> pending approval; shared quick access codes rejected)
+ * - Isolate RAM Rate-Limit + KV `otp_gate:<targetHash>` (60s cooldown, max 5 sends / 30m, max 5 verify failures / 30m) + KV `otp_active:<phoneHash>` activeNonce (invalidates prior OTP immediately on resend)
+ * - Zalo OTP 0đ Pilot mode (`channel: 'zalo_pilot_sim'`, `deliveryMode: 'PILOT_SIMULATED'`) when ZALO_ZNS_ACCESS_TOKEN is unset; NEVER substitutes Email/SMS for Zalo phone verification; NEVER leaks OTP in Production live
+ * - Fallback (`FALLBACK_MANUAL_VERIFY` + `phoneVerificationStatus: 'PENDING_PHONE_VERIFY'` + cooldown refund) when Zalo ZNS delivery fails
  */
 import {
-  DEFAULT_PUBLIC_SIGNUP_CODE,
+  DEFAULT_QUICK_ACCESS_CODE,
+  REVOKED_ACCESS_CODES,
   deriveStaffCodeFromEmail,
   deriveLegacyStaffCode8FromEmail,
   isValidPrimaryStaffReferralCode7,
@@ -73,19 +74,22 @@ export const LEGACY_STAFF_CODE_ALIASES = Object.freeze({
 });
 
 const DEFAULT_CONFIG_GAS_URL = 'https://script.google.com/macros/s/AKfycbwzbNY_dWIADXQhgiltgGljh3fHMJCKL8FoJ0_XiM3FFnKwA0PBHElRF5Xe7n46ei0/exec';
-const OTP_CHALLENGE_TTL_SEC = 600; // 10 minutes
+export const OTP_CHALLENGE_TTL_SEC = 900; // 15 minutes
+export const OTP_COOLDOWN_SEC = 60; // 60 seconds
 const OTP_PROOF_TTL_SEC = 1800; // 30 minutes
 const OTP_WINDOW_MS = 1800 * 1000; // 30 minutes
 const OTP_WINDOW_SEC = 1800;
-const OTP_COOLDOWN_MS = 60 * 1000; // 60 seconds
+const OTP_COOLDOWN_MS = OTP_COOLDOWN_SEC * 1000;
 const OTP_MAX_SENDS = 5;
 const OTP_MAX_VERIFY_FAILS = 5;
 const MAX_RAM_GATE_ENTRIES = 2000;
 
 const OTP_RAM_GATE = new Map();
+const OTP_ACTIVE_NONCE_RAM = new Map();
 
 export function clearOtpRamCacheForTest() {
   OTP_RAM_GATE.clear();
+  OTP_ACTIVE_NONCE_RAM.clear();
 }
 
 function getOtpSecret(env) {
@@ -102,6 +106,11 @@ export async function computeOtpTargetHash(email, phone) {
   return (await sha256HexEdge(`${normEmail}|${normPhone}`)).slice(0, 32);
 }
 
+export async function computePhoneHash(phone) {
+  const normPhone = normalizeVnPhone(phone);
+  return (await sha256HexEdge(`phone:${normPhone}`)).slice(0, 32);
+}
+
 export async function computeOtpCodeHash(targetHash, otpCode) {
   return sha256HexEdge(`${targetHash}:${String(otpCode || '').trim()}`);
 }
@@ -110,6 +119,73 @@ function generateSixDigitOtp() {
   const arr = new Uint32Array(1);
   crypto.getRandomValues(arr);
   return String(arr[0] % 1000000).padStart(6, '0');
+}
+
+function generateActiveOtpNonce() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function writeActiveOtpNonce(kv, activeKey, nonce, nowMs) {
+  if (!OTP_ACTIVE_NONCE_RAM.has(activeKey) && OTP_ACTIVE_NONCE_RAM.size >= MAX_RAM_GATE_ENTRIES) {
+    const oldestKey = OTP_ACTIVE_NONCE_RAM.keys().next().value;
+    if (oldestKey !== undefined) OTP_ACTIVE_NONCE_RAM.delete(oldestKey);
+  }
+  OTP_ACTIVE_NONCE_RAM.set(activeKey, {
+    nonce,
+    expMs: nowMs + OTP_CHALLENGE_TTL_SEC * 1000
+  });
+  if (kv && typeof kv.put === 'function') {
+    await kv.put(activeKey, nonce, { expirationTtl: OTP_CHALLENGE_TTL_SEC });
+  }
+}
+
+async function readActiveOtpNonce(kv, activeKey, nowMs) {
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const kvVal = await kv.get(activeKey);
+      if (kvVal) return String(kvVal).trim();
+    } catch {
+      // Fall through to isolate RAM cache on transient KV read error
+    }
+  }
+  const hit = OTP_ACTIVE_NONCE_RAM.get(activeKey);
+  if (!hit) return '';
+  if (nowMs > hit.expMs) {
+    OTP_ACTIVE_NONCE_RAM.delete(activeKey);
+    return '';
+  }
+  return String(hit.nonce || '');
+}
+
+function hasZaloLiveCredentials(env) {
+  return Boolean(
+    String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()
+    && String(env?.ZALO_OTP_TEMPLATE_ID || '').trim()
+  );
+}
+
+function isZaloPilotSimEnabled(request, env, rawChannel = '') {
+  // Hard production guard: NEVER simulate or expose OTP when ZALO_ZNS_ACCESS_TOKEN is configured
+  if (String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()) {
+    return false;
+  }
+  const explicitFlag = String(env?.ZALO_OTP_PILOT_MODE || env?.OTP_PILOT_MODE || '').trim().toLowerCase();
+  if (['0', 'false', 'off', 'disabled'].includes(explicitFlag)) return false;
+  if (['1', 'true', 'pilot', 'sim'].includes(explicitFlag)) return true;
+  const appEnv = String(env?.APP_ENV || env?.DATA_ENV || env?.ENVIRONMENT || '').trim().toLowerCase();
+  if (['pilot', 'dev', 'development', 'preview', 'staging', 'test'].includes(appEnv)) return true;
+  if (rawChannel === 'zalo_pilot_sim') return true;
+  try {
+    const host = new URL(request.url).hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.pages.dev')) {
+      return true;
+    }
+  } catch {
+    // Ignore invalid URL
+  }
+  return false;
 }
 
 function setRamGate(gateKey, state) {
@@ -200,13 +276,22 @@ async function writeOtpGate(kv, gateKey, state, nowMs) {
   await kv.put(gateKey, JSON.stringify(state), { expirationTtl: ttlSec });
 }
 
-export async function lookupStaffCodeEdge(rawCode, env, fetcher = fetch, { allowSharedSignup = false } = {}) {
+export async function lookupStaffCodeEdge(rawCode, env, fetcher = fetch) {
   const code = normalizeStaffCodeInput(rawCode);
   if (!code) {
     return { valid: true, code: '', kind: 'NO_STAFF_CODE', staff: null };
   }
-  if (allowSharedSignup && code === DEFAULT_PUBLIC_SIGNUP_CODE) {
-    return { valid: true, code, kind: 'SHARED_SIGNUP', staff: null };
+  if (
+    timingSafeEqualStr(code, DEFAULT_QUICK_ACCESS_CODE)
+    || REVOKED_ACCESS_CODES.some((rev) => timingSafeEqualStr(code, rev))
+  ) {
+    return {
+      valid: false,
+      status: 400,
+      error: 'INVALID_STAFF_CODE',
+      reason: 'SHARED_ACCESS_CODE_NOT_ALLOWED',
+      message: 'Đây là mã truy cập chung, không phải mã giới thiệu nhân viên. Vui lòng sửa lại mã nhân viên hoặc để trống ô này để đăng ký chờ Quản trị viên duyệt.'
+    };
   }
   if (!isValidStaffCodeFormat(code)) {
     return {
@@ -576,7 +661,7 @@ export async function lookupStaffCodeEdge(rawCode, env, fetcher = fetch, { allow
     status: 400,
     error: 'INVALID_STAFF_CODE',
     reason: 'NOT_FOUND',
-    message: 'Mã nhân viên không tồn tại hoặc không còn hiệu lực. Bạn có thể để trống ô này để đăng ký chờ duyệt.'
+    message: 'Mã nhân viên không tồn tại hoặc không còn hiệu lực. Bạn có thể sửa lại mã đúng hoặc để trống ô này để đăng ký chờ Quản trị viên duyệt.'
   };
 }
 
@@ -666,10 +751,15 @@ export async function onRequestGet(context) {
   if (action !== 'capabilities') {
     return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
   }
+  const zaloLive = hasZaloLiveCredentials(env);
+  const zaloPilotSim = isZaloPilotSimEnabled(request, env, 'zalo');
   return jsonResponse({
     ok: true,
     email: true,
-    zalo: Boolean(env?.ZALO_ZNS_ACCESS_TOKEN && env?.ZALO_OTP_TEMPLATE_ID)
+    zalo: zaloLive,
+    zaloPilotSim,
+    challengeTtlSec: OTP_CHALLENGE_TTL_SEC,
+    cooldownSec: OTP_COOLDOWN_SEC
   });
 }
 
@@ -707,20 +797,29 @@ export async function onRequestPost(context) {
   }
 
   const targetHash = await computeOtpTargetHash(email, phone);
+  const phoneHash = await computePhoneHash(phone);
   const gateKey = `otp_gate:${targetHash}`;
+  const activeNonceKey = `otp_active:${phoneHash}`;
   const nowMs = Number(context.nowMs || Date.now());
   const nowSec = Math.floor(nowMs / 1000);
 
   if (action === 'send') {
     const fullName = String(body?.fullName || '').trim();
-    const channel = String(body?.channel || 'email').trim().toLowerCase() === 'zalo' ? 'zalo' : 'email';
+    const rawChannel = String(body?.channel || 'zalo').trim().toLowerCase();
+    const isZaloFlow = rawChannel === 'zalo' || rawChannel === 'zalo_pilot_sim';
+    const zaloLive = hasZaloLiveCredentials(env);
+    const pilotSimAllowed = isZaloFlow && isZaloPilotSimEnabled(request, env, rawChannel);
+    const effectiveChannel = isZaloFlow
+      ? (pilotSimAllowed ? 'zalo_pilot_sim' : 'zalo')
+      : 'email';
+    const deliveryMode = effectiveChannel === 'zalo_pilot_sim'
+      ? 'PILOT_SIMULATED'
+      : (effectiveChannel === 'zalo' ? 'ZALO_ZNS' : 'EMAIL');
 
-    // 1. Validate optional staffCode / inviteCode (empty -> NO_STAFF_CODE; invalid/departed -> 400 INVALID_STAFF_CODE)
+    // 1. Validate optional staffCode / inviteCode (shared access codes disabled; empty -> NO_STAFF_CODE; invalid -> 400)
     const hasStaffCodeField = Object.prototype.hasOwnProperty.call(body || {}, 'staffCode');
     const rawCode = hasStaffCodeField ? body.staffCode : body?.inviteCode;
-    const inv = await lookupStaffCodeEdge(rawCode, env, fetcher, {
-      allowSharedSignup: !hasStaffCodeField
-    });
+    const inv = await lookupStaffCodeEdge(rawCode, env, fetcher);
     if (!inv.valid) {
       return jsonResponse(
         { ok: false, error: inv.error, reason: inv.reason, message: inv.message },
@@ -764,7 +863,7 @@ export async function onRequestPost(context) {
       );
     }
 
-    // Tentatively reserve in Isolate RAM while attempting delivery (refunded immediately on Fallback A2!)
+    // Tentatively reserve in Isolate RAM while attempting delivery (refunded immediately on fallback)
     const prevSendCount = state.sendCount;
     const prevLastSentAtMs = state.lastSentAtMs;
     setRamGate(gateKey, {
@@ -774,13 +873,17 @@ export async function onRequestPost(context) {
     });
 
     const otpCode = String(context._testFixedOtp || generateSixDigitOtp());
+    const activeNonce = generateActiveOtpNonce();
     const otpHash = await computeOtpCodeHash(targetHash, otpCode);
     const otpChallengeToken = await signHmacToken(
       {
         typ: 'otp_challenge',
         targetHash,
+        phoneHash,
+        activeNonce,
         otpHash,
-        channel,
+        channel: effectiveChannel,
+        deliveryMode,
         staffCode: inv.code,
         staffCodeKind: inv.kind,
         inviteCode: inv.code,
@@ -790,12 +893,21 @@ export async function onRequestPost(context) {
       secret
     );
 
-    const delivery = channel === 'zalo'
-      ? await sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, env, fetcher })
-      : await sendViaGasEmail({ email, otpCode, fullName, nowSec, secret, env, fetcher });
+    let delivery;
+    if (effectiveChannel === 'zalo_pilot_sim') {
+      // Pilot 0đ simulated Zalo OTP (NEVER substitutes Email/SMS, NEVER runs when ZALO_ZNS_ACCESS_TOKEN exists)
+      delivery = { delivered: true, simulated: true };
+    } else if (effectiveChannel === 'zalo') {
+      // Strict Zalo ZNS only — NEVER fallback to Email or SMS to verify a Zalo phone number
+      delivery = zaloLive
+        ? await sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, env, fetcher })
+        : { delivered: false, reason: 'ZALO_NOT_CONFIGURED' };
+    } else {
+      delivery = await sendViaGasEmail({ email, otpCode, fullName, nowSec, secret, env, fetcher });
+    }
 
     if (!delivery.delivered) {
-      // Dự phòng A2: Refund cooldown & strike so CTV is never dropped or unfairly penalized
+      // Fallback: refund cooldown & strike and move to PENDING_PHONE_VERIFY (no Email/SMS substitution)
       setRamGate(gateKey, {
         ...state,
         sendCount: prevSendCount,
@@ -805,14 +917,16 @@ export async function onRequestPost(context) {
         {
           typ: 'otp_fallback',
           manualVerify: true,
+          phoneVerificationStatus: 'PENDING_PHONE_VERIFY',
           targetHash,
           email,
           phone,
-          channel,
+          channel: effectiveChannel,
+          deliveryMode: 'FALLBACK_PENDING_PHONE_VERIFY',
           staffCode: inv.code,
           staffCodeKind: inv.kind,
           inviteCode: inv.code,
-          reason: delivery.reason || 'RELAY_BUSY',
+          reason: delivery.reason || 'ZALO_DELIVERY_FAILED',
           iat: nowSec,
           exp: nowSec + OTP_PROOF_TTL_SEC
         },
@@ -821,38 +935,55 @@ export async function onRequestPost(context) {
       return jsonResponse({
         ok: true,
         deliveryStatus: 'FALLBACK_MANUAL_VERIFY',
+        deliveryMode: 'FALLBACK_PENDING_PHONE_VERIFY',
+        phoneVerificationStatus: 'PENDING_PHONE_VERIFY',
+        phoneVerificationLabel: 'Chờ xác thực số điện thoại',
         fallbackToken,
-        channel,
+        channel: effectiveChannel,
         staffCode: inv.code,
         staffCodeKind: inv.kind,
         inviteCode: inv.code,
         staff: inv.staff || null,
-        message: 'Hệ thống gửi mã tự động đang bận. Bạn có thể hoàn tất gửi hồ sơ để Quản trị viên đối chiếu SĐT/Zalo và duyệt mở quyền.'
+        message: isZaloFlow
+          ? 'Chưa thể gửi mã OTP qua Zalo lúc này. Bạn có thể tiếp tục gửi đăng ký ở trạng thái "Chờ xác thực số điện thoại" để Quản trị viên đối chiếu SĐT Zalo và duyệt tài khoản.'
+          : 'Hệ thống gửi mã tự động đang bận. Bạn có thể hoàn tất gửi hồ sơ để Quản trị viên đối chiếu SĐT/Zalo và duyệt mở quyền.'
       });
     }
 
-    // Persist cooldown & send count to single KV key `otp_gate:<targetHash>`
+    // Persist cooldown/send count (`otp_gate:<targetHash>`) and activeNonce (`otp_active:<phoneHash>`)
     const nextState = {
       ...state,
       sendCount: prevSendCount + 1,
       lastSentAtMs: nowMs
     };
     await writeOtpGate(env?.TT_SEC_KV, gateKey, nextState, nowMs);
+    await writeActiveOtpNonce(env?.TT_SEC_KV, activeNonceKey, activeNonce, nowMs);
+
+    const exposePilotOtp = Boolean(
+      effectiveChannel === 'zalo_pilot_sim'
+      && delivery.simulated === true
+      && !String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()
+    );
 
     return jsonResponse({
       ok: true,
       deliveryStatus: 'SENT',
-      channel,
+      deliveryMode,
+      channel: effectiveChannel,
+      phoneVerificationStatus: 'PENDING_PHONE_VERIFY',
       staffCode: inv.code,
       staffCodeKind: inv.kind,
       inviteCode: inv.code,
       staff: inv.staff || null,
       expiresInSec: OTP_CHALLENGE_TTL_SEC,
-      cooldownSec: 60,
+      cooldownSec: OTP_COOLDOWN_SEC,
       otpChallengeToken,
-      message: channel === 'zalo'
-        ? 'Đã gửi mã OTP 6 chữ số qua Zalo. Vui lòng nhập mã trong vòng 10 phút.'
-        : `Đã gửi mã OTP 6 chữ số tới ${email}. Vui lòng kiểm tra hộp thư đến hoặc Spam.`
+      ...(exposePilotOtp ? { pilotOtp: otpCode } : {}),
+      message: effectiveChannel === 'zalo_pilot_sim'
+        ? 'Chế độ Pilot 0 đồng: đã tạo mã OTP Zalo mô phỏng (hiệu lực 15 phút). Vui lòng nhập mã để xác thực số điện thoại.'
+        : (effectiveChannel === 'zalo'
+            ? 'Đã gửi mã OTP 6 chữ số qua Zalo. Vui lòng nhập mã trong vòng 15 phút.'
+            : `Đã gửi mã OTP 6 chữ số tới ${email}. Vui lòng kiểm tra hộp thư đến hoặc Spam.`)
     });
   }
 
@@ -903,6 +1034,21 @@ export async function onRequestPost(context) {
     );
   }
 
+  if (challenge.activeNonce) {
+    const currentActiveNonce = await readActiveOtpNonce(env?.TT_SEC_KV, activeNonceKey, nowMs);
+    if (!currentActiveNonce || !timingSafeEqualStr(String(challenge.activeNonce), currentActiveNonce)) {
+      return jsonResponse(
+        {
+          ok: false,
+          verified: false,
+          error: 'OTP_SUPERSEDED',
+          message: 'Mã OTP cũ đã bị vô hiệu hóa do có mã mới hơn. Vui lòng nhập mã OTP mới nhất.'
+        },
+        401
+      );
+    }
+  }
+
   const candidateHash = await computeOtpCodeHash(targetHash, otpCode);
   if (!timingSafeEqualStr(candidateHash, String(challenge.otpHash || ''))) {
     const nextFails = state.verifyFailures + 1;
@@ -930,14 +1076,21 @@ export async function onRequestPost(context) {
 
   const resolvedCode = String(challenge.staffCode ?? challenge.inviteCode ?? '');
   const resolvedKind = String(challenge.staffCodeKind || (resolvedCode ? 'STAFF_CODE' : 'NO_STAFF_CODE'));
+  const resolvedChannel = String(challenge.channel || 'zalo');
+  const resolvedDeliveryMode = String(
+    challenge.deliveryMode
+    || (resolvedChannel === 'zalo_pilot_sim' ? 'PILOT_SIMULATED' : (resolvedChannel === 'zalo' ? 'ZALO_ZNS' : 'EMAIL'))
+  );
   const otpProofToken = await signHmacToken(
     {
       typ: 'otp_proof',
       verified: true,
+      phoneVerificationStatus: 'VERIFIED',
       targetHash,
       email,
       phone,
-      channel: String(challenge.channel || 'email'),
+      channel: resolvedChannel,
+      deliveryMode: resolvedDeliveryMode,
       staffCode: resolvedCode,
       staffCodeKind: resolvedKind,
       inviteCode: resolvedCode,
@@ -950,7 +1103,9 @@ export async function onRequestPost(context) {
   return jsonResponse({
     ok: true,
     verified: true,
-    channel: String(challenge.channel || 'email'),
+    phoneVerificationStatus: 'VERIFIED',
+    channel: resolvedChannel,
+    deliveryMode: resolvedDeliveryMode,
     staffCode: resolvedCode,
     staffCodeKind: resolvedKind,
     inviteCode: resolvedCode,

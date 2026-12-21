@@ -66,7 +66,7 @@
    </div>
   </form>
   <form id="tt-gate-signup" class="tt-gate-panel" hidden>
-   <label>Mã nhân viên giới thiệu (không bắt buộc)<input name="staffCode" id="gate-signup-staff-code" maxlength="32" autocomplete="off" spellcheck="false" placeholder="VD: SALES08 (để trống nếu chưa có nhân viên giới thiệu)"></label>
+   <label>Mã nhân viên giới thiệu (không bắt buộc)<input name="staffCode" id="gate-signup-staff-code" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Nhập mã giới thiệu nếu có"></label>
    <div class="p4grid">
     <label>Họ và tên<input name="fullName" maxlength="80" autocomplete="name" required></label>
     <label>Số điện thoại (SĐT / Zalo)<input name="phone" id="gate-signup-phone" type="tel" inputmode="tel" maxlength="24" autocomplete="tel" placeholder="VD: 0969024222" required></label>
@@ -79,9 +79,10 @@
    <div id="gate-signup-otp-box" class="tt-admin-card" hidden>
     <p id="gate-otp-status" class="p4note" role="status"></p>
     <div id="gate-otp-verify-row" class="p4controls">
-     <input name="otpCode" id="gate-signup-otp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="Nhập mã xác minh 6 số từ email">
+     <input name="otpCode" id="gate-signup-otp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="Nhập mã xác minh 6 số từ Zalo">
      <button type="button" class="action soft" id="gate-verify-otp-btn">Xác nhận mã</button>
      <button type="button" class="action soft" id="gate-resend-otp-btn" hidden>Gửi lại mã</button>
+     <button type="button" class="action soft" id="gate-change-phone-btn" hidden>Đổi số</button>
     </div>
    </div>
    <div id="tt-signup-turnstile-box" class="tt-turnstile-box"></div>

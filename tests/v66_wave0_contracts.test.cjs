@@ -31,7 +31,7 @@ test('v6.6 Wave 0 [1/5]: FirestoreCatalog Đà Nẵng 485 Trần Hưng Đạo + 
     canUnlockCtvVault
   } = await importEsm('src/FirestoreCatalog.js');
 
-  assert.equal(DEFAULT_PUBLIC_SIGNUP_CODE, 'TIMES160120');
+  assert.equal(DEFAULT_PUBLIC_SIGNUP_CODE, '');
   assert.equal(DEFAULT_COMPANY_DIRECTORY.offices[0].address, '415 Nguyễn Khang, Cầu Giấy, Hà Nội');
   assert.equal(DEFAULT_COMPANY_DIRECTORY.offices[1].address, 'LA18 Khu đô thị Thương Mại Việt Trì, Phú Thọ');
   assert.equal(DEFAULT_COMPANY_DIRECTORY.offices[2].address, '485 Trần Hưng Đạo, Phường An Hải, Đà Nẵng');

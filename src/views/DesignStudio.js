@@ -1,6 +1,6 @@
 /* TimesTravelCTV v3.0 | Thiết kế giao diện, Soạn bài Landtour/Tour, Duyệt CTV & Đơn hàng, Kết nối mọi AI & Email, và Phân quyền Nhân sự (5 vai trò / 10 quyền).
  * Chuẩn giao diện chữ thuần — 0 icon emoji. */
-import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, DEFAULT_PUBLIC_SIGNUP_CODE, STAFF_ROLES, STAFF_ROLE_LABELS, ADMIN_PERMISSIONS, DEFAULT_THEME, DEFAULT_INCENTIVES, defaultAdminPermissions, defaultPermsForRole, DEFAULT_COMPANY_DIRECTORY, getPortalStaffDirectoryV68 } from '../FirestoreCatalog.js';
+import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, STAFF_ROLES, STAFF_ROLE_LABELS, ADMIN_PERMISSIONS, DEFAULT_THEME, DEFAULT_INCENTIVES, defaultAdminPermissions, defaultPermsForRole, DEFAULT_COMPANY_DIRECTORY, getPortalStaffDirectoryV68 } from '../FirestoreCatalog.js';
 import { renderLandtourEditor } from './LandtourEditor.js';
 import { compressAndUploadMedia } from '../utils/MediaUploader.js';
 import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
@@ -1140,15 +1140,11 @@ export function renderDesignStudio(container, ctx) {
       inviteBox.setAttribute('data-ds-section', 'ctv-invites');
       const invHead = el('div', undefined, 'ds-sec-head');
       invHead.append(
-        el('h3', 'Quản lý Mã đăng ký & Mã mời CTV riêng'),
-        btn('Sao chép mã chung ' + DEFAULT_PUBLIC_SIGNUP_CODE, () => {
-          ctx.onCopy?.(DEFAULT_PUBLIC_SIGNUP_CODE);
-          setStatus('Đã sao chép mã đăng ký chung ' + DEFAULT_PUBLIC_SIGNUP_CODE + '.');
-        }, 'action soft')
+        el('h3', 'Quản lý Mã mời CTV riêng & Mã giới thiệu nhân viên')
       );
       inviteBox.append(
         invHead,
-        el('p', `Mã đăng ký CTV chung đang hoạt động: ${DEFAULT_PUBLIC_SIGNUP_CODE} (CTV dùng mã này bắt buộc xác thực SĐT + OTP và chờ duyệt mới xem được bảng giá). Ngoài ra, chị có thể tạo hoặc thu hồi Mã mời CTV riêng bên dưới:`, 'p4note')
+        el('p', 'CTV đăng ký bằng Mã giới thiệu nhân viên hợp lệ hoặc tạo hồ sơ chờ Quản trị viên duyệt mở quyền. Chị có thể tạo hoặc thu hồi Mã mời CTV riêng bên dưới:', 'p4note')
       );
 
       const invForm = el('form', undefined, 'p4grid');
@@ -1212,10 +1208,6 @@ export function renderDesignStudio(container, ctx) {
         ev.preventDefault();
         const cleanCode = iCode.value.trim().toUpperCase();
         if (!cleanCode) return;
-        if (cleanCode === DEFAULT_PUBLIC_SIGNUP_CODE) {
-          setStatus(`Mã ${DEFAULT_PUBLIC_SIGNUP_CODE} là mã đăng ký chung mặc định, vui lòng đặt tên mã mời riêng khác.`);
-          return;
-        }
         submitInvBtn.disabled = true;
         setStatus(`Đang lưu mã mời ${cleanCode}…`);
         try {
@@ -1364,21 +1356,23 @@ export function renderDesignStudio(container, ctx) {
           const tdPhone = el('td', ctv.phone || 'Chưa cập nhật');
           tdPhone.setAttribute('data-col', 'phone');
 
-          // Col 3: Mã đăng ký (TIMES160120 hoặc mã mời riêng)
+          // Col 3: Mã giới thiệu nhân viên / Mã mời CTV riêng
           const tdCode = el('td');
           tdCode.setAttribute('data-col', 'inviteCode');
-          tdCode.append(el('span', ctv.inviteCode || 'Tài khoản cũ', 'ds-code-pill'));
+          tdCode.append(el('span', ctv.inviteCode || 'Không có mã', 'ds-code-pill'));
 
-          // Col 4: OTP status ("Đã xác thực Email/Zalo" vs "Chờ đối chiếu SĐT/Zalo thủ công")
+          // Col 4: OTP status ("Đã xác thực Zalo" vs "Chờ xác thực số điện thoại")
           const tdOtp = el('td');
           tdOtp.setAttribute('data-col', 'otp');
-          const isOtpOk = Boolean(ctv.otpVerified) && !ctv.otpFallbackManual;
-          const chSuffix = isOtpOk && ctv.otpChannel
-            ? ` (${String(ctv.otpChannel).toLowerCase() === 'zalo' ? 'Zalo' : 'Email'})`
+          const isPendingPhone = ctv.phoneVerificationStatus === 'PENDING_PHONE_VERIFY' || Boolean(ctv.otpFallbackManual);
+          const isOtpOk = (ctv.phoneVerificationStatus === 'VERIFIED' || Boolean(ctv.otpVerified)) && !isPendingPhone;
+          const rawCh = String(ctv.otpChannel || '').toLowerCase();
+          const chSuffix = isOtpOk && rawCh
+            ? ` (${rawCh.startsWith('zalo') ? 'Zalo' : 'Email'})`
             : '';
           const otpBadge = el(
             'span',
-            isOtpOk ? `Đã xác thực Email/Zalo${chSuffix}` : 'Chờ đối chiếu SĐT/Zalo thủ công',
+            isOtpOk ? `Đã xác thực SĐT${chSuffix}` : 'Chờ xác thực số điện thoại',
             'ds-otp-badge ' + (isOtpOk ? 'ok' : 'manual')
           );
           tdOtp.append(otpBadge);

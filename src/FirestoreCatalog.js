@@ -92,7 +92,7 @@ export const DEFAULT_INCENTIVES = Object.freeze({
 });
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
-export const DEFAULT_PUBLIC_SIGNUP_CODE = 'TIMES160120';
+export const DEFAULT_PUBLIC_SIGNUP_CODE = '';
 
 export const QUOTE_STATUS = Object.freeze({
   INVALID_DATE_RANGE: 'INVALID_DATE_RANGE',
@@ -779,7 +779,21 @@ export class FirestoreCatalog {
         return null;
       }
       if (!res.ok) {
-        if (res.status === 403) {
+        if (res.status === 401) {
+          const errData = await res.json().catch(() => null);
+          if (errData?.error === 'QUICK_CODE_REVOKED') {
+            try {
+              if (globalThis.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+                globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-quick-code-revoked', {
+                  detail: {
+                    error: 'QUICK_CODE_REVOKED',
+                    message: errData?.message || 'Mã truy cập chung đã được thay đổi, vui lòng nhập mã mới.'
+                  }
+                }));
+              }
+            } catch (_) {}
+          }
+        } else if (res.status === 403) {
           const errData = await res.json().catch(() => null);
           if (errData?.error === 'ACCOUNT_LOGIN_LOCKED') {
             try {
@@ -815,6 +829,18 @@ export class FirestoreCatalog {
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || data?.ok === false) {
+      if (res.status === 401 && data?.error === 'QUICK_CODE_REVOKED') {
+        try {
+          if (globalThis.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+            globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-quick-code-revoked', {
+              detail: {
+                error: 'QUICK_CODE_REVOKED',
+                message: data?.message || 'Mã truy cập chung đã được thay đổi, vui lòng nhập mã mới.'
+              }
+            }));
+          }
+        } catch (_) {}
+      }
       if (res.status === 403 && data?.error === 'ACCOUNT_LOGIN_LOCKED') {
         try {
           if (globalThis.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
@@ -833,21 +859,23 @@ export class FirestoreCatalog {
     return data || { ok: true };
   }
 
-  async fetchUnifiedStamp(idToken = null, { force = false } = {}) {
+  async fetchUnifiedStamp(idToken = null, { force = false, fresh = true } = {}) {
     if (!this.edgeBase || this._edgeUnavailable) return null;
     const now = Date.now();
-    if (!force && this._unifiedStampCache && now - this._unifiedStampCache.at < 15_000) {
+    if (!force && this._unifiedStampCache && now - this._unifiedStampCache.at < 3_000) {
       return this._unifiedStampCache.data;
     }
-    const params = force ? { type: 'stamp', fresh: '1' } : { type: 'stamp' };
+    const params = (force || fresh) ? { type: 'stamp', fresh: '1' } : { type: 'stamp' };
     const data = await this._fetchEdgeJson(params, idToken);
     if (data) this._unifiedStampCache = { at: now, data };
     return data;
   }
 
-  async fetchHotelFullEdge(hotelId, { h = '', mh = '', idToken = null } = {}) {
+  async fetchHotelFullEdge(hotelId, { h = '', mh = '', idToken = null, fresh = false } = {}) {
     if (!hotelId || !this.edgeBase || this._edgeUnavailable) return null;
-    return this._fetchEdgeJson({ type: 'hotel_full', id: hotelId, h, mh }, idToken);
+    const params = { type: 'hotel_full', id: hotelId, h, mh };
+    if (fresh || !h) params.fresh = '1';
+    return this._fetchEdgeJson(params, idToken);
   }
 
   setAuthTokenProvider(fn) {
@@ -1089,9 +1117,6 @@ export class FirestoreCatalog {
   async validateCtvInviteCode(rawCode, idToken = null) {
     const code = String(rawCode || '').trim().toUpperCase();
     if (!code) return { valid: false, reason: 'EMPTY_CODE' };
-    if (code === DEFAULT_PUBLIC_SIGNUP_CODE) {
-      return { valid: true, code, kind: 'SHARED_SIGNUP', label: 'Mã đăng ký CTV chung Times Travel' };
-    }
     if (!/^[A-Z0-9_-]{4,32}$/.test(code)) {
       return { valid: false, reason: 'INVALID_FORMAT' };
     }
@@ -1339,9 +1364,9 @@ export class FirestoreCatalog {
   }
 
   /* ===== Vault Catalog, Stamp, Shadow Media & Ops Health ===== */
-  async fetchMetaStamp(vaultKey) {
+  async fetchMetaStamp(vaultKey, { force = false } = {}) {
     try {
-      const uni = await this.fetchUnifiedStamp();
+      const uni = await this.fetchUnifiedStamp(null, { force, fresh: true });
       if (uni?.metaStamp) return uni.metaStamp;
       const doc = await this._getDoc(`portal_vault/${vaultKey}/meta/stamp`);
       if (!doc) return null;
@@ -1360,8 +1385,8 @@ export class FirestoreCatalog {
     }
   }
 
-  async fetchIndex(vaultKey, { rev = '' } = {}) {
-    const edgeIdx = await this._fetchEdgeJson({ type: 'index', rev });
+  async fetchIndex(vaultKey, { rev = '', fresh = false } = {}) {
+    const edgeIdx = await this._fetchEdgeJson(fresh ? { type: 'index', rev, fresh: '1' } : { type: 'index', rev });
     if (edgeIdx && Array.isArray(edgeIdx.items)) {
       return {
         revision: String(edgeIdx.revision || edgeIdx.updatedAt || 'fs-1'),

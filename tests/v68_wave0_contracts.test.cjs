@@ -25,40 +25,44 @@ test('v6.8 Wave 0 [1/9]: edgeAuth revokes MAIHAIDANG, enables TIMES160120 quick 
     sha256HexEdge
   } = await import(__pUrl('functions', '_lib', 'edgeAuth.js'));
 
-  assert.deepEqual([...REVOKED_ACCESS_CODES], ['MAIHAIDANG']);
-  assert.equal(DEFAULT_QUICK_ACCESS_CODE, 'TIMES160120');
-  assert.equal(DEFAULT_PUBLIC_SIGNUP_CODE, 'TIMES160120');
+  assert.equal(REVOKED_ACCESS_CODES.includes('MAIHAIDANG'), true);
+  assert.equal(REVOKED_ACCESS_CODES.includes('TIMES160120'), true);
+  assert.equal(DEFAULT_QUICK_ACCESS_CODE, 'TIMESTRAVEL2027');
+  assert.equal(DEFAULT_PUBLIC_SIGNUP_CODE, '');
   assert.equal(FORBIDDEN_PRICE_SHEET_ID, '1pTQ6C0h9Mu8ArtsCKVUXrcj1RSpCAEAiS4uOLeoHUHY');
 
-  // Hard-block MAIHAIDANG even if explicitly active in config.codes
+  // Hard-block revoked codes even if explicitly active in config.codes
   const cfgWithMai = {
     epoch: 3,
     codes: {
       MAIHAIDANG: { group: 'legacy', status: 'active' },
+      TIMES160120: { group: 'quick', status: 'active' },
       TT2026: { group: 'general', status: 'active' }
     }
   };
   assert.equal(matchShortAccessCode('MAIHAIDANG', cfgWithMai), null);
   assert.equal(matchShortAccessCode('  maihaidang ', cfgWithMai), null);
+  assert.equal(matchShortAccessCode('TIMES160120', cfgWithMai), null);
 
-  // Case-insensitive TIMES160120 quick access when not revoked
-  for (const variant of ['TIMES160120', 'times160120', 'tiMEs160120', '  TiMeS160120  ']) {
+  // Case-insensitive current quick access code when not revoked
+  for (const variant of [DEFAULT_QUICK_ACCESS_CODE, DEFAULT_QUICK_ACCESS_CODE.toLowerCase(), '  TiMeStRaVeL2027  ']) {
     const matched = matchShortAccessCode(variant, cfgWithMai);
     assert.deepEqual(matched, {
-      code: 'TIMES160120',
+      code: DEFAULT_QUICK_ACCESS_CODE,
       group: 'quick',
       status: 'active',
       epoch: 3,
+      quickCodeEpoch: 2,
       isQuickCode: true
     });
   }
 
-  // Explicit revoke of TIMES160120 in config.codes blocks it
+  // Explicit revoke of current quick access code in config.codes blocks it
   const cfgRevokedQuick = {
     epoch: 4,
-    codes: { TIMES160120: { group: 'quick', status: 'revoked' } }
+    codes: { [DEFAULT_QUICK_ACCESS_CODE]: { group: 'quick', status: 'revoked' } }
   };
-  assert.equal(matchShortAccessCode('times160120', cfgRevokedQuick), null);
+  assert.equal(matchShortAccessCode(DEFAULT_QUICK_ACCESS_CODE.toLowerCase(), cfgRevokedQuick), null);
 
   // Forbidden sheet guard (raw ID, full URL, and SHA-256 hash)
   assert.equal(await isForbiddenTargetSheetId(FORBIDDEN_PRICE_SHEET_ID), true);

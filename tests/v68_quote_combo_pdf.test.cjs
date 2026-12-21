@@ -178,7 +178,7 @@ test('v6.8 INV-7 [1/6]: All 4/4 PDF types in Custom Brand mode have ZERO Times T
     assert.equal(comboRes.filename, 'Báo giá Minh Anh Luxury Travel - Radisson Blu Resort Phú Quốc - 20-12-2026.pdf');
     assert.doesNotMatch(comboRes.sheetText + comboRes.sheetHtml, /times\s*travel|timestravel\.vn|nâng\s*tầm\s*trải\s*nghiệm/i);
     assert.doesNotMatch(comboRes.sheetText, /ĐIỀU KIỆN ÁP DỤNG|Điều kiện áp dụng/i);
-    assert.match(comboRes.sheetText, /Tạm tính – chưa chốt chuyến bay/);
+    assert.match(comboRes.sheetText, /Giá tạm tính\. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt\./);
     assert.match(comboRes.sheetText, /8\.400\.000đ/);
 
     // 3. Ticket Quote PDF (custom brand)
@@ -551,7 +551,7 @@ test('v6.8 INV-7 [5/6]: ComboQuoteView 1-screen — 6 presets (data-combo-add-se
     assert.equal(host.querySelector('[data-combo-provisional-badge="1"]').textContent, 'Tạm tính – chưa chốt chuyến bay');
 
     await host.querySelector('[data-combo-copy-zalo="1"]').onclick();
-    assert.match(copiedText, /Tạm tính – chưa chốt chuyến bay/);
+    assert.match(copiedText, /Giá tạm tính\. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt\./);
     assert.match(copiedText, /6\.000\.000đ/);
     assert.doesNotMatch(copiedText, /4\.000\.000|200\.000|Lãi người lớn|Cộng lãi/i);
 

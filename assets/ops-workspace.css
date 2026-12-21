@@ -93,6 +93,12 @@
   -webkit-font-smoothing: antialiased;
 }
 
+#tt-ops-root main.ops-main {
+  display: block !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+}
+
 #tt-ops-root h1,
 #tt-ops-root h2,
 #tt-ops-root h3,

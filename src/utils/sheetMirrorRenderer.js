@@ -13,24 +13,25 @@
 const PRICE_LIKE_RE = /^[\s~<>±+-]*\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnđ|vnd|k))?$/i;
 const DATE_TOKEN_RE = /(?:\d{1,2}\+)*\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g;
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/gu;
+const LEADING_EMOJI_SEP_RE = /^[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]+[ \t]?/gu;
 const INVISIBLE_SPACE_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
 const SERIF_FONT_RE = /(?:times\s*new\s*roman|^times$|georgia|garamond|cambria|palatino|book\s*antiqua|merriweather|playfair|lora|spectral|baskerville|didot|bodoni|serif)/i;
 const MONO_FONT_RE = /(?:courier|consolas|monaco|menlo|inconsolata|fira\s*code|source\s*code|mono)/i;
 const CURSIVE_FONT_RE = /(?:comic\s*sans|pacifico|caveat|dancing\s*script|lobster|brush\s*script|cursive)/i;
 
 export function cleanSingleLine(s) {
-  return String(s ?? '').replace(EMOJI_RE, '').replace(INVISIBLE_SPACE_RE, '').replace(/\s+/g, ' ').trim();
+  return String(s ?? '').normalize('NFC').replace(EMOJI_RE, '').replace(INVISIBLE_SPACE_RE, '').replace(/\s+/g, ' ').trim();
 }
 
 export function cleanMultiline(s) {
-  return String(s ?? '')
-    .replace(EMOJI_RE, '')
+  const normalized = String(s ?? '')
+    .normalize('NFC')
     .replace(INVISIBLE_SPACE_RE, '')
     .replace(/\r\n?/g, '\n')
-    .replace(/[ \t\u00A0]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .replace(LEADING_EMOJI_SEP_RE, '')
+    .replace(EMOJI_RE, '');
+  if (!normalized.trim()) return '';
+  return normalized.replace(/^\n+|\n+$/g, '');
 }
 
 /**
@@ -879,12 +880,16 @@ export function normalizeSheetMirrorPayload(sheetMirror) {
     const adaptedRows = norm.rows.map((row, ri) =>
       row.map((cell) => {
         const isPrice = cell.m === 1 || isPriceLikeText(cell.t);
+        const rawAlign = String(cell.a || '').trim().toLowerCase();
+        const resolvedAlign = (rawAlign === 'l' || rawAlign === 'c' || rawAlign === 'r')
+          ? rawAlign
+          : ((ri < hr || isPrice) ? 'c' : '');
         const sIdx = internStyle({
           bg: cell.bg || '',
           fg: cell.fg || '',
           b: cell.b ? 1 : 0,
           i: cell.i ? 1 : 0,
-          a: cell.a || ((ri < hr || isPrice) ? 'c' : ''),
+          a: resolvedAlign,
           v: cell.v || '',
           fs: cell.fs,
           ff: cell.ff || cell.fontFamily || '',
@@ -922,11 +927,13 @@ function applyCellStyle(td, styleObj, resolvedFg, cellCtx = {}) {
   if (st.b) td.style.fontWeight = '700';
   if (st.i) td.style.fontStyle = 'italic';
 
-  // v6.0 4-state alignment contract ('l'|'c'|'r'|'' DEFAULT):
-  // Respect explicit Sheet alignment; for DEFAULT (''), center headers, prices & short dates/values <= 22 chars; left-align col 0 rooms & long text!
-  if (st.a === 'c') td.style.textAlign = 'center';
-  else if (st.a === 'r') td.style.textAlign = 'right';
-  else if (st.a === 'l') td.style.textAlign = 'left';
+  // v6.8.11 strict 4-state alignment contract ('l'|'c'|'r'|'' DEFAULT):
+  // Always honor explicit Sheet alignment ('l' -> left, 'c' -> center, 'r' -> right);
+  // for DEFAULT (''), center headers, prices & short dates/values <= 22 chars; left-align col 0 rooms & long text.
+  const align = String(st.a || '').trim().toLowerCase();
+  if (align === 'l') td.style.textAlign = 'left';
+  else if (align === 'c') td.style.textAlign = 'center';
+  else if (align === 'r') td.style.textAlign = 'right';
   else {
     const txt = String(cellCtx.text || '').trim();
     const isHdr = Boolean(cellCtx.isHeader);
@@ -935,6 +942,13 @@ function applyCellStyle(td, styleObj, resolvedFg, cellCtx = {}) {
     const isShortMeta = !isCol0Body && txt.length > 0 && txt.length <= 22;
     if (isHdr || isPrice || isShortMeta) td.style.textAlign = 'center';
     else td.style.textAlign = 'left';
+  }
+
+  // Preserve 100% of leading/consecutive spaces and line breaks from Google Sheets on text cells
+  if (!cellCtx.isPrice) {
+    td.style.whiteSpace = 'pre-wrap';
+    td.style.overflowWrap = 'break-word';
+    td.style.wordBreak = 'normal';
   }
 
   if (st.v === 't') td.style.verticalAlign = 'top';
@@ -1028,11 +1042,12 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
       });
 
       if (isNumericPrice) {
+        const cleanSf = cell.sf ? String(cell.sf).normalize('NFC') : '';
         td.classList.add('tt-m1-price');
         td.setAttribute('data-base-price', String(cell.n));
         if (cell.pt) td.setAttribute('data-price-type', String(cell.pt));
-        if (cell.sf) td.setAttribute('data-price-suffix', String(cell.sf));
-        td.textContent = formatVndDot(cell.n + markup) + (cell.sf || '');
+        if (cleanSf) td.setAttribute('data-price-suffix', cleanSf);
+        td.textContent = formatVndDot(cell.n + markup) + cleanSf;
       } else {
         appendProtectedDateNodes(doc, td, rawTxt);
         if (isPriceLikeText(rawTxt)) td.classList.add('tt-m1-price');
@@ -1170,8 +1185,9 @@ export function renderMirrorTextBlock(doc, lines = [], opts = {}) {
     if (!cleaned) continue;
     const p = d.createElement('p');
     const isSingleLine = !cleaned.includes('\n');
-    const isSubPlus = isSingleLine && /^\+\s/.test(cleaned);
-    const isDash = isSingleLine && /^[-•*]\s/.test(cleaned);
+    const trimmedStart = cleaned.trimStart();
+    const isSubPlus = isSingleLine && /^\+\s/.test(trimmedStart);
+    const isDash = isSingleLine && /^[-•*]\s/.test(trimmedStart);
     const condMatch = MIRROR_COND_HEADING_RX.exec(cleaned);
     const cls = ['tt-mt-line'];
     if (isSubPlus) cls.push('tt-mt-sub');

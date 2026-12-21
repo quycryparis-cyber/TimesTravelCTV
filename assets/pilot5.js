@@ -1,7 +1,7 @@
 import {RequestClient,requestConfig,requestIdOk} from '../src/RequestClient.js';
 import {DemoWorkflowClient} from '../src/DemoWorkflowAdapter.js';
 import {enablePush} from '../src/PushManager.js';
-import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,AUTH_APPROVAL_STATUS,DEFAULT_PUBLIC_SIGNUP_CODE,isCtvAccountApproved,canUnlockCtvVault,defaultAdminPermissions,DEFAULT_COMPANY_DIRECTORY,getPortalStaffDirectoryV68,computeRoomNights} from '../src/FirestoreCatalog.js';
+import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,AUTH_APPROVAL_STATUS,isCtvAccountApproved,canUnlockCtvVault,defaultAdminPermissions,DEFAULT_COMPANY_DIRECTORY,getPortalStaffDirectoryV68,computeRoomNights} from '../src/FirestoreCatalog.js';
 import {renderCtvDashboard} from '../src/views/CtvDashboard.js';
 import {renderSalesDashboard} from '../src/views/SalesDashboard.js';
 import {renderAdminDashboard} from '../src/views/AdminDashboard.js';
@@ -153,6 +153,7 @@ const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ
 let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false,gateUserInteracting=false;
 let activeGateTab='signin',lastAuthenticatedUid='',wasLastStateUnlocked=false,authBootDone=false;
 let lockedAccountHandlerRef=null,lockHandlingInProgress=false;
+let quickCodeRevokedHandlerRef=null,quickCodeRevokedInProgress=false;
 let fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
 const sharedIdbCache=createCacheStore();
 const FOUNDER_EMAILS=new Set([SUPER_ADMIN_EMAIL]);
@@ -494,7 +495,7 @@ function syncGate(){
     ctv?.fullName||'',
     adminAccess.email||client?.auth?.currentUser?.email||'',
     ctv?.phone||'',
-    ctv?.otpFallbackManual?'Chờ đối chiếu SĐT/Zalo thủ công':''
+    (ctv?.phoneVerificationStatus==='PENDING_PHONE_VERIFY'||ctv?.otpFallbackManual)?'Chờ xác thực số điện thoại':''
    ].filter(Boolean);
    say('gate-pending-meta',metaParts.join(' · '));
   }
@@ -859,7 +860,7 @@ export async function initP5(opts={}){
  const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code'),admin:$('tt-gate-admin')};
  let tsWidgetId=null, tsSignupWidgetId=null, tsScriptLoaded=false, cachedTurnstileSiteKey='';
  let otpCooldownTimer=null;
- const resetSignupOtpState=()=>({email:'',phone:'',staffCode:'',channel:'email',challengeToken:'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false});
+ const resetSignupOtpState=()=>({email:'',phone:'',staffCode:'',channel:'zalo',deliveryMode:'',expiresInSec:900,phoneVerificationStatus:'',challengeToken:'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false});
  let signupOtpState=resetSignupOtpState();
  const readSignupStaffCode=(f)=>String(text(f,'staffCode')||text(f,'inviteCode')||'').trim().toUpperCase();
  const cachedPendingProof=readPendingRegProof();
@@ -868,7 +869,10 @@ export async function initP5(opts={}){
    email:String(cachedPendingProof.email||'').toLowerCase(),
    phone:String(cachedPendingProof.phone||''),
    staffCode:String(cachedPendingProof.staffCode||'').toUpperCase(),
-   channel:'email',
+   channel:String(cachedPendingProof.otpChannel||'zalo'),
+   deliveryMode:String(cachedPendingProof.deliveryMode||''),
+   expiresInSec:900,
+   phoneVerificationStatus:cachedPendingProof.otpFallbackManual?'PENDING_PHONE_VERIFY':'VERIFIED',
    challengeToken:'',
    proofToken:String(cachedPendingProof.otpProofToken||''),
    fallbackToken:String(cachedPendingProof.fallbackToken||''),
@@ -955,6 +959,8 @@ export async function initP5(opts={}){
   if($('gate-signup-otp'))$('gate-signup-otp').value='';
   const resendBtn=$('gate-resend-otp-btn');
   if(resendBtn){resendBtn.disabled=false;resendBtn.textContent='Gửi lại mã';resendBtn.hidden=true;}
+  const changePhoneBtn=$('gate-change-phone-btn');
+  if(changePhoneBtn)changePhoneBtn.hidden=true;
   const legacySendBtn=$('gate-send-otp-btn');
   if(legacySendBtn){legacySendBtn.disabled=false;legacySendBtn.textContent='Gửi mã OTP';}
   if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
@@ -1009,7 +1015,7 @@ export async function initP5(opts={}){
   const fullName=text(f,'fullName');
   const normPhone=normalizeVnPhoneClient(text(f,'phone'));
   const normEmail=text(f,'email').toLowerCase();
-  const channel='email';
+  const channel='zalo';
   if(cleanStaffCode&&!/^[A-Z0-9_-]{2,32}$/.test(cleanStaffCode)){
    const msg='Mã nhân viên giới thiệu không đúng định dạng (2–32 ký tự chữ/số).';
    say('gate-otp-status',msg);say('tt-gate-status',msg);$('gate-signup-staff-code')?.focus();
@@ -1030,7 +1036,7 @@ export async function initP5(opts={}){
   const tsToken=f.querySelector('input[name="cf-turnstile-response"]')?.value||document.querySelector('input[name="cf-turnstile-response"]')?.value||'';
   const actionBtn=getOtpActionBtn();
   if(actionBtn)actionBtn.disabled=true;
-  say('gate-otp-status','Đang kiểm tra thông tin và gửi mã xác minh 6 số tới email…');
+  say('gate-otp-status','Đang kiểm tra thông tin và gửi mã OTP 6 số qua Zalo…');
   try{
    const res=await getFetcher()('/api/ctv-otp',{
     method:'POST',
@@ -1040,8 +1046,8 @@ export async function initP5(opts={}){
     body:JSON.stringify({action:'send',email:normEmail,phone:normPhone,fullName,staffCode:cleanStaffCode,channel,turnstileToken:tsToken})
    });
    if(res.status===404||res.status===405){
-    const fbMsg='Hệ thống gửi mã tự động đang bận. Bạn có thể hoàn tất gửi hồ sơ để Quản trị viên đối chiếu SĐT/Zalo và duyệt mở quyền.';
-    signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel,challengeToken:'',proofToken:'',fallbackToken:'static-fallback',verified:false,fallbackManual:true};
+    const fbMsg='Zalo hiện chưa gửi được mã OTP. Hồ sơ sẽ được lưu ở trạng thái "Chờ xác thực số điện thoại" để Quản trị viên xác minh và duyệt mở quyền.';
+    signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel,deliveryMode:'FALLBACK_PENDING_PHONE',expiresInSec:900,phoneVerificationStatus:'PENDING_PHONE_VERIFY',challengeToken:'',proofToken:'',fallbackToken:'static-fallback',verified:false,fallbackManual:true};
     if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
     if($('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=true;
     if($('gate-signup-otp'))$('gate-signup-otp').value='';
@@ -1057,36 +1063,48 @@ export async function initP5(opts={}){
    }
    if(!res.ok||!data?.ok){
     const msg=(data?.error==='INVALID_STAFF_CODE'||data?.error==='STAFF_CODE_CONFLICT')
-     ?(data?.message||'Mã nhân viên giới thiệu không tồn tại, đã nghỉ việc hoặc đang bị trùng. Vui lòng kiểm tra lại hoặc liên hệ Quản trị viên.')
-     :(data?.message||'Không gửi được mã OTP. Vui lòng kiểm tra lại thông tin.');
+     ?(data?.message||'Mã nhân viên giới thiệu không tồn tại, đã nghỉ việc hoặc đang bị trùng. Vui lòng kiểm tra lại hoặc để trống để gửi hồ sơ chờ duyệt.')
+     :(data?.message||'Không gửi được mã OTP qua Zalo. Vui lòng kiểm tra lại số điện thoại.');
     say('gate-otp-status',msg);say('tt-gate-status',msg);
     if(res.status===429&&data?.retryAfterSec)startOtpCooldownUi(Math.min(60,Number(data.retryAfterSec)));
     else if(actionBtn)actionBtn.disabled=false;
     return {ok:false};
    }
-   if(data.deliveryStatus==='FALLBACK_MANUAL_VERIFY'){
-    signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel:'email',challengeToken:'',proofToken:'',fallbackToken:data.fallbackToken||'fallback',verified:false,fallbackManual:true};
+   if(data.deliveryStatus==='FALLBACK_MANUAL_VERIFY'||data.phoneVerificationStatus==='PENDING_PHONE_VERIFY'){
+    const fbMsg=data.message||'Zalo hiện chưa gửi được mã OTP. Hồ sơ sẽ được lưu ở trạng thái "Chờ xác thực số điện thoại" để Quản trị viên xác minh và duyệt mở quyền.';
+    signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel:String(data.channel||'zalo'),deliveryMode:String(data.deliveryMode||'FALLBACK_PENDING_PHONE'),expiresInSec:900,phoneVerificationStatus:'PENDING_PHONE_VERIFY',challengeToken:'',proofToken:'',fallbackToken:data.fallbackToken||'fallback',verified:false,fallbackManual:true};
     if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
     if($('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=true;
     if($('gate-signup-otp'))$('gate-signup-otp').value='';
-    say('gate-otp-status',data.message);
-    say('tt-gate-status',data.message);
+    say('gate-otp-status',fbMsg);
+    say('tt-gate-status',fbMsg);
     if(actionBtn)actionBtn.disabled=false;
     return {ok:true,deliveryStatus:'FALLBACK_MANUAL_VERIFY'};
    }
-   signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel:'email',challengeToken:data.otpChallengeToken||'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false};
+   const resolvedChannel=String(data.channel||'zalo');
+   const deliveryMode=String(data.deliveryMode||'');
+   const expiresInSec=Number(data.expiresInSec||900);
+   const ttlMin=Math.max(1,Math.round(expiresInSec/60));
+   signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel:resolvedChannel,deliveryMode,expiresInSec,phoneVerificationStatus:'',challengeToken:data.otpChallengeToken||'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false};
    if($('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=false;
    if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=false;
    if($('gate-resend-otp-btn'))$('gate-resend-otp-btn').hidden=false;
-   const sentMsg='Đã gửi mã xác minh 6 số tới '+normEmail+'. Nhập mã rồi bấm Đăng ký tài khoản CTV.';
+   if($('gate-change-phone-btn'))$('gate-change-phone-btn').hidden=false;
+   let sentMsg='';
+   if(deliveryMode==='PILOT_SIMULATED'){
+    const pilotOtpHint=data.pilotOtp?(' Mã thử nghiệm Pilot 0đ: '+String(data.pilotOtp)+'.'):'';
+    sentMsg=data.message||('Chế độ Pilot 0đ (Zalo OTP mô phỏng): Đã tạo mã xác minh 6 số cho SĐT '+normPhone+' (hiệu lực '+ttlMin+' phút).'+pilotOtpHint+' Nhập mã rồi bấm Đăng ký tài khoản CTV.');
+   }else{
+    sentMsg=data.message||('Đã gửi mã xác minh 6 số qua Zalo tới SĐT '+normPhone+' (hiệu lực '+ttlMin+' phút). Nhập mã rồi bấm Đăng ký tài khoản CTV.');
+   }
    say('gate-otp-status',sentMsg);
    say('tt-gate-status',sentMsg);
    startOtpCooldownUi(data.cooldownSec||60);
    $('gate-signup-otp')?.focus();
-   return {ok:true,deliveryStatus:'SENT'};
+   return {ok:true,deliveryStatus:'SENT',deliveryMode};
   }catch(_){
-   const fbMsg='Hệ thống gửi mã tự động đang bận. Bạn có thể hoàn tất gửi hồ sơ để Quản trị viên đối chiếu SĐT/Zalo và duyệt mở quyền.';
-   signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel,challengeToken:'',proofToken:'',fallbackToken:'net-fallback',verified:false,fallbackManual:true};
+   const fbMsg='Zalo hiện chưa gửi được mã OTP. Hồ sơ sẽ được lưu ở trạng thái "Chờ xác thực số điện thoại" để Quản trị viên xác minh và duyệt mở quyền.';
+   signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel,deliveryMode:'FALLBACK_PENDING_PHONE',expiresInSec:900,phoneVerificationStatus:'PENDING_PHONE_VERIFY',challengeToken:'',proofToken:'',fallbackToken:'net-fallback',verified:false,fallbackManual:true};
    if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
    if($('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=true;
    if($('gate-signup-otp'))$('gate-signup-otp').value='';
@@ -1106,32 +1124,34 @@ export async function initP5(opts={}){
   const area=text(f,'area');
   const otpCode=String($('gate-signup-otp')?.value||text(f,'otpCode')||'').trim();
   if(!/^\d{6}$/.test(otpCode)){
-   const msg='Vui lòng nhập đúng 6 chữ số OTP vừa nhận.';
+   const msg='Vui lòng nhập đúng 6 chữ số OTP vừa nhận qua Zalo.';
    say('gate-otp-status',msg);say('tt-gate-status',msg);$('gate-signup-otp')?.focus();
    return false;
   }
   if(!signupOtpState.challengeToken){
-   say('gate-otp-status','Vui lòng bấm Đăng ký tài khoản CTV để nhận mã xác minh qua email trước.');
+   say('gate-otp-status','Vui lòng bấm Đăng ký tài khoản CTV để nhận mã xác minh 6 số qua Zalo trước.');
    return false;
   }
   const vBtn=$('gate-verify-otp-btn');
   if(vBtn)vBtn.disabled=true;
-  say('gate-otp-status','Đang kiểm tra mã OTP…');
+  say('gate-otp-status','Đang kiểm tra mã OTP Zalo…');
   try{
    const res=await getFetcher()('/api/ctv-otp',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
     credentials:isRoleplayTab()?'omit':'include',
     cache:'no-store',
-    body:JSON.stringify({action:'verify',email:normEmail,phone:normPhone,otpCode,otpChallengeToken:signupOtpState.challengeToken})
+    body:JSON.stringify({action:'verify',email:normEmail,phone:normPhone,otpCode,channel:signupOtpState.channel||'zalo',otpChallengeToken:signupOtpState.challengeToken})
    });
    const data=await res.json().catch(()=>null);
    if(!res.ok||!data?.ok||!data?.verified){
-    const msg=data?.message||'Mã OTP chưa đúng hoặc đã hết hạn.';
+    const msg=data?.message||'Mã OTP chưa đúng hoặc đã hết hạn (hiệu lực 15 phút).';
     say('gate-otp-status',msg);say('tt-gate-status',msg);
     return false;
    }
    signupOtpState.verified=true;
+   signupOtpState.phoneVerificationStatus='VERIFIED';
+   signupOtpState.channel=String(data.channel||signupOtpState.channel||'zalo');
    signupOtpState.proofToken=data.otpProofToken||'verified';
    savePendingRegProof({
     email:normEmail,
@@ -1140,16 +1160,17 @@ export async function initP5(opts={}){
     area,
     staffCode:cleanStaffCode,
     otpProofToken:signupOtpState.proofToken,
-    otpChannel:'email',
+    otpChannel:signupOtpState.channel,
+    deliveryMode:signupOtpState.deliveryMode||'',
     otpVerified:true,
     otpFallbackManual:false,
     ts:Date.now()
    });
-   say('gate-otp-status','Đã xác thực mã OTP thành công. Bấm Đăng ký tài khoản CTV để hoàn tất.');
+   say('gate-otp-status','Đã xác thực mã OTP Zalo thành công. Bấm Đăng ký tài khoản CTV để hoàn tất.');
    say('tt-gate-status','');
    return true;
   }catch(_){
-   say('gate-otp-status','Không kết nối được cổng xác thực OTP. Vui lòng thử lại.');
+   say('gate-otp-status','Không kết nối được cổng xác thực OTP Zalo. Vui lòng thử lại.');
    return false;
   }finally{
    if(vBtn)vBtn.disabled=false;
@@ -1159,6 +1180,13 @@ export async function initP5(opts={}){
  if($('gate-resend-otp-btn'))$('gate-resend-otp-btn').onclick=()=>requestSignupOtp();
  if($('gate-send-otp-btn'))$('gate-send-otp-btn').onclick=()=>requestSignupOtp();
  if($('gate-verify-otp-btn'))$('gate-verify-otp-btn').onclick=()=>verifySignupOtp();
+ if($('gate-change-phone-btn'))$('gate-change-phone-btn').onclick=()=>{
+  clearSignupOtpFlow({hideBox:true});
+  say('gate-otp-status','');
+  say('tt-gate-status','Nhập số điện thoại Zalo mới rồi bấm Đăng ký tài khoản CTV để nhận mã OTP.');
+  const phoneEl=$('gate-signup-phone');
+  if(phoneEl){phoneEl.focus();phoneEl.select?.();}
+ };
 
  const signupFormForListeners=$('tt-gate-signup');
  if(signupFormForListeners){
@@ -1176,6 +1204,37 @@ export async function initP5(opts={}){
    }
   }
  }
+
+ const QUICK_CODE_REVOKED_MSG='Mã truy cập chung đã được thay đổi, vui lòng nhập mã mới.';
+ const isQuickCodeUser=(u)=>Boolean(u&&String(u.uid||'').startsWith('ctv_code_'));
+ const isPersonalSignedInAccount=()=>{
+  const u=client?.auth?.currentUser;
+  return Boolean(u&&!isQuickCodeUser(u)&&String(u.email||'').trim());
+ };
+ const handleQuickCodeRevoked=async(detail={})=>{
+  if(quickCodeRevokedInProgress||isPersonalSignedInAccount())return;
+  quickCodeRevokedInProgress=true;
+  const msg=String(detail?.message||QUICK_CODE_REVOKED_MSG);
+  try{
+   codeUnlocked=false;
+   gateUserInteracting=false;
+   clearSessionHint();
+   if(!client?.auth?.currentUser||isQuickCodeUser(client.auth.currentUser)){
+    try{await client?.logout?.();}catch(_){}
+    profile=null;
+    lastAuthenticatedUid='';
+    wasLastStateUnlocked=false;
+   }
+   const rp=isRoleplayTab();
+   await purgeSensitivePricingCache({deleteCookie:!rp,dispatchEvent:true,roleplaySafe:rp});
+   showGateTab('code',{preserveStatus:true});
+   gateUserInteracting=false;
+   state();
+   say('tt-gate-status',msg);
+  }finally{
+   quickCodeRevokedInProgress=false;
+  }
+ };
 
  // Optimistic instant session unlock ONLY if NOT in roleplay tab AND NOT in /KLV entry AND valid APPROVED hint exists
  const hint=!inRoleplay&&!isKlvEntryRoute()?readSessionHint():null;
@@ -1235,9 +1294,33 @@ export async function initP5(opts={}){
    const hasRedirectPending=Boolean(sessionStorage.getItem('tt_google_mode'));
    const redir=hasRedirectPending?await client.finishGoogleRedirect?.():null;
    if(redir?.error)say('tt-gate-status',authError(redir.error));
-   if(!client.auth?.currentUser&&isEdgeOrigin()&&typeof client.refreshEdgeSession==='function'){
-    const edgeRef=await client.refreshEdgeSession();
-    if(isAccountLoginLockedError(edgeRef,edgeRef?.status)){
+   const shouldCheckEdgeRefresh=isEdgeOrigin()&&(!client.auth?.currentUser||isQuickCodeUser(client.auth.currentUser));
+   if(shouldCheckEdgeRefresh){
+    let edgeRef=null;
+    let quickCodeRevokedFromEdge=false;
+    if(!opts.client&&typeof getFetcher()==='function'){
+     try{
+      const r=await getFetcher()('/api/ctv-refresh',{method:'POST',credentials:'include',cache:'no-store'});
+      const d=await r.json().catch(()=>null);
+      if(r.status===401&&d?.error==='QUICK_CODE_REVOKED'){
+       quickCodeRevokedFromEdge=true;
+       edgeRef={ok:false,status:401,error:'QUICK_CODE_REVOKED',message:d?.message||QUICK_CODE_REVOKED_MSG};
+      }else if(r.status===403&&isAccountLoginLockedError(d,r.status)){
+       edgeRef={ok:false,status:403,error:'ACCOUNT_LOGIN_LOCKED',message:d?.message};
+      }else if(r.ok&&d?.ok&&d.customToken){
+       if(typeof client.signInWithCustomToken==='function')await client.signInWithCustomToken(d.customToken,{remember:true});
+       edgeRef=d;
+      }
+     }catch(_){}
+    }else if(!client.auth?.currentUser&&typeof client.refreshEdgeSession==='function'){
+     edgeRef=await client.refreshEdgeSession();
+     if(edgeRef&&(edgeRef.error==='QUICK_CODE_REVOKED'||(edgeRef.status===401&&edgeRef.data?.error==='QUICK_CODE_REVOKED'))){
+      quickCodeRevokedFromEdge=true;
+     }
+    }
+    if(quickCodeRevokedFromEdge){
+     await handleQuickCodeRevoked({message:edgeRef?.message||QUICK_CODE_REVOKED_MSG});
+    }else if(isAccountLoginLockedError(edgeRef,edgeRef?.status)){
      dispatchAccountLockedEvent(edgeRef?.message);
     }else if(edgeRef?.ok){
      if(edgeRef.kind!=='personal')codeUnlocked=true;
@@ -1360,6 +1443,11 @@ export async function initP5(opts={}){
   }
   lockedAccountHandlerRef=ev=>{handleAccountLockedSignOut(ev?.detail||{});};
   globalThis.window.addEventListener('times-account-locked',lockedAccountHandlerRef);
+  if(quickCodeRevokedHandlerRef&&typeof globalThis.window.removeEventListener==='function'){
+   globalThis.window.removeEventListener('times-quick-code-revoked',quickCodeRevokedHandlerRef);
+  }
+  quickCodeRevokedHandlerRef=ev=>{handleQuickCodeRevoked(ev?.detail||{});};
+  globalThis.window.addEventListener('times-quick-code-revoked',quickCodeRevokedHandlerRef);
  }
 
  const performFullLogout=async()=>{
@@ -1479,7 +1567,7 @@ export async function initP5(opts={}){
    }else if(signupOtpState.challengeToken){
     if($('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=false;
     if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=false;
-    const msg='Vui lòng nhập đủ 6 chữ số mã xác minh đã gửi tới '+normEmail+'.';
+    const msg='Vui lòng nhập đủ 6 chữ số mã xác minh đã gửi qua Zalo tới SĐT '+normPhone+'.';
     say('gate-otp-status',msg);say('tt-gate-status',msg);
     $('gate-signup-otp')?.focus();
     return;
@@ -1522,8 +1610,9 @@ export async function initP5(opts={}){
       otpProofToken:effectiveProofToken,
       fallbackToken:signupOtpState.fallbackToken||'',
       otpVerified:Boolean(signupOtpState.verified),
-      otpChannel:String(signupOtpState.channel||'email'),
-      otpFallbackManual:Boolean(signupOtpState.fallbackManual)
+      otpChannel:String(signupOtpState.channel||'zalo'),
+      otpFallbackManual:Boolean(signupOtpState.fallbackManual),
+      phoneVerificationStatus:signupOtpState.verified?'VERIFIED':'PENDING_PHONE_VERIFY'
      },tok);
     }catch(edgeErr){
      if(isAccountLoginLockedError(edgeErr)){
@@ -1539,7 +1628,7 @@ export async function initP5(opts={}){
       if(effectiveProofToken){
        savePendingRegProof({
         email:normEmail,phone:normPhone,fullName,area,staffCode:cleanStaffCode,
-        otpProofToken:effectiveProofToken,otpChannel:signupOtpState.channel||'email',
+        otpProofToken:effectiveProofToken,otpChannel:signupOtpState.channel||'zalo',
         otpVerified:Boolean(signupOtpState.verified),otpFallbackManual:Boolean(signupOtpState.fallbackManual),
         ts:Date.now()
        });
@@ -1578,15 +1667,16 @@ export async function initP5(opts={}){
     staffCode:cleanStaffCode,
     inviteCode:cleanStaffCode,
     otpVerified:Boolean(signupOtpState.verified),
-    otpChannel:String(signupOtpState.channel||'email'),
+    otpChannel:String(signupOtpState.channel||'zalo'),
     otpFallbackManual:Boolean(signupOtpState.fallbackManual),
+    phoneVerificationStatus:signupOtpState.verified?'VERIFIED':'PENDING_PHONE_VERIFY',
     approvalStatus:AUTH_APPROVAL_STATUS.PENDING_APPROVAL
    };
    if(!regResult&&u&&tok){
     try{
      const savedDoc=await fsAdminClient.createCtvAccount(u.uid,{
       email:normEmail,fullName,phone:normPhone,area,inviteCode:cleanStaffCode,
-      otpVerified:Boolean(signupOtpState.verified),otpChannel:String(signupOtpState.channel||'email'),
+      otpVerified:Boolean(signupOtpState.verified),otpChannel:String(signupOtpState.channel||'zalo'),
       otpFallbackManual:Boolean(signupOtpState.fallbackManual)
      },tok);
      if(savedDoc)adminAccess.ctvAccount=savedDoc;
@@ -1631,12 +1721,6 @@ export async function initP5(opts={}){
     if(tsWidgetId!==null&&typeof window.turnstile?.reset==='function'){try{window.turnstile.reset(tsWidgetId);}catch(_){}}
     say('tt-gate-status',err?.status===429?'Bạn đã nhập sai quá 5 lần. Vui lòng thử lại sau 30 phút.':'Mã truy cập chưa đúng hoặc chưa vượt xác minh bảo mật.');
    }finally{setGateLoading(false);}
-   return;
-  }
-  if(upperCode===DEFAULT_PUBLIC_SIGNUP_CODE){
-   gateUserInteracting=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');
-   document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'quick_code',source:'access_code',code:upperCode,remember}}));
-   state();
    return;
   }
   if(!/^[A-Za-z0-9_-]{24,160}$/.test(code)){say('tt-gate-status','Mã truy cập không hợp lệ. Vui lòng kiểm tra lại mã do Times Travel cung cấp.');return;}

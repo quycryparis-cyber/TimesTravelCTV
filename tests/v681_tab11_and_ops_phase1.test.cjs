@@ -73,7 +73,7 @@ test('v6.8.1 Tab 11 [2/6]: Combo Quote displays "Giá combo" & "Tổng tiền co
   assert.ok(!/CHI PHÍ THEO ĐẦU NGƯỜI/i.test(text), 'Old heading must be replaced');
   assert.ok(text.includes('Người lớn (2): 2.600.000đ/người'), 'Adult line with count>=2 must format as Người lớn (2): …đ/người');
   assert.ok(text.includes('Em bé: Miễn phí'), 'Zero-cost infant must display Miễn phí');
-  assert.ok(text.includes('Tổng tiền combo: 5.200.000đ'), 'Total line must use Tổng tiền combo');
+  assert.ok(text.includes('Tổng: 5.200.000đ'), 'Total line must use Tổng: (v6.8.11 Shilla Monogram template)');
   assert.ok(!text.includes('Trẻ em:'), 'Absent group must be hidden');
 });
 

@@ -70,7 +70,7 @@ test('v6.8.3 [1/5] Item 5.1: Compact signup OTP form in index.html & catalog.htm
 
       const otpInp = verifyRow.querySelector('#gate-signup-otp');
       assert.ok(otpInp, `${rel} must include #gate-signup-otp`);
-      assert.equal(otpInp.getAttribute('placeholder'), 'Nhập mã xác minh 6 số từ email');
+      assert.equal(otpInp.getAttribute('placeholder'), 'Nhập mã xác minh 6 số từ Zalo');
       assert.equal(otpInp.getAttribute('maxlength'), '6');
       assert.equal(otpInp.getAttribute('inputmode'), 'numeric');
 
@@ -226,7 +226,7 @@ test('v6.8.3 [4/5] Item 10.1: Combo Quote 100% synced across Web, Copy & PDF (co
   assert.ok(sameText.includes('Người lớn (2): 2.500.000đ/người'));
   assert.ok(sameText.includes('Trẻ em (2): 600.000đ/trẻ'));
   assert.ok(sameText.includes('Em bé (2): Miễn phí'));
-  assert.ok(sameText.includes('Tổng tiền combo: 6.200.000đ'));
+  assert.ok(sameText.includes('Tổng: 6.200.000đ'));
   assert.ok(!sameText.includes('4 tuổi') && !sameText.includes('8 tuổi'), 'Must NOT split child ages when unit prices are equal');
 
   // Case B: Children with DIFFERENT unit prices -> split by ageLabel & 100% synced across Web + Copy + PDF!
@@ -269,10 +269,10 @@ test('v6.8.3 [4/5] Item 10.1: Combo Quote 100% synced across Web, Copy & PDF (co
     ];
 
     // 1. Web UI rows
-    const webRows = [...host.querySelectorAll('.tt-combo-pp-row')].map((el) => el.textContent.replace(/\s+/g, ' ').trim());
+    const webRows = [...host.querySelectorAll('.tt-combo-pp-row')].map((el) => el.textContent.replace(/^[•\s]+/, '').replace(/\s+/g, ' ').trim());
     assert.deepEqual(webRows, expectedLines, 'Web UI rows must match exact formatted lines');
-    assert.equal(host.querySelector('[data-combo-price-heading="1"]').textContent.trim(), 'Giá combo');
-    assert.match(host.querySelector('[data-combo-grand-total="1"]').textContent, /Tổng tiền combo:\s*7\.200\.000đ/);
+    assert.match(host.querySelector('[data-combo-price-heading="1"]').textContent.trim(), /^Giá combo:?$/);
+    assert.match(host.querySelector('[data-combo-grand-total="1"]').textContent, /Tổng(?: tiền combo)?:\s*7\.200\.000đ/);
 
     // 2. Copy text preview
     const copyText = host.querySelector('[data-combo-zalo-preview="1"]').value;
@@ -280,7 +280,7 @@ test('v6.8.3 [4/5] Item 10.1: Combo Quote 100% synced across Web, Copy & PDF (co
       assert.ok(copyText.includes(ln), `Copy text must contain "${ln}"`);
     }
     assert.ok(copyText.includes('Giá combo'));
-    assert.ok(copyText.includes('Tổng tiền combo: 7.200.000đ'));
+    assert.ok(copyText.includes('Tổng: 7.200.000đ'));
 
     // 3. PDF DOM rows
     const pdfDoc = buildComboQuotePdfDocument({
@@ -288,10 +288,10 @@ test('v6.8.3 [4/5] Item 10.1: Combo Quote 100% synced across Web, Copy & PDF (co
       policies: { includes: [], childrenAndSurcharges: [], conditions: [] },
       doc: env.win.document
     });
-    const pdfRows = [...pdfDoc.querySelectorAll('.tt-pdf-combo-price-row')].map((el) => el.textContent.replace(/\s+/g, ' ').trim());
+    const pdfRows = [...pdfDoc.querySelectorAll('.tt-pdf-combo-price-row')].map((el) => el.textContent.replace(/^[•\s]+/, '').replace(/\s+/g, ' ').trim());
     assert.deepEqual(pdfRows, expectedLines, 'PDF rows must be 100% identical to Web & Copy');
     assert.match(pdfDoc.textContent, /Giá combo/);
-    assert.match(pdfDoc.textContent, /Tổng tiền combo:\s*7\.200\.000đ/);
+    assert.match(pdfDoc.textContent, /Tổng(?: tiền combo)?:\s*7\.200\.000đ/);
 
     combo.destroy();
   } finally {

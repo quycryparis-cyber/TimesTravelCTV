@@ -2411,9 +2411,18 @@ export function buildPublicQuoteViewModel({
   const validRoomTotal = effectiveStatus === 'EXACT'
     ? (hasCustomTotal ? customClientTotal : (Number.isSafeInteger(roomTotal) && roomTotal > 0 ? roomTotal : 0))
     : 0;
-  const validRoomPerNight = validRoomTotal > 0 && safeNights > 0
-    ? (Number.isSafeInteger(roomPerNight) && roomPerNight > 0 ? roomPerNight : Math.round(validRoomTotal / (safeRooms * safeNights)))
-    : 0;
+  const denomUnits = safeRooms * safeNights;
+  let validRoomPerNight = 0;
+  if (validRoomTotal > 0 && denomUnits > 0) {
+    if (hasCustomTotal) {
+      // Issue #10 Loi 1: Only emit derived unit rate when customClientTotal divides evenly; never round inaccurately!
+      validRoomPerNight = (validRoomTotal % denomUnits === 0) ? (validRoomTotal / denomUnits) : 0;
+    } else {
+      validRoomPerNight = Number.isSafeInteger(roomPerNight) && roomPerNight > 0
+        ? roomPerNight
+        : Math.round(validRoomTotal / denomUnits);
+    }
+  }
 
   const unit = isVilla ? 'villa/đêm' : 'phòng/đêm';
   const unitNoun = isVilla ? 'villa' : 'phòng';
@@ -2490,7 +2499,11 @@ export function buildPublicQuoteViewModel({
       const addMand = roomTotalIncludesMandatorySurcharges ? 0 : (resolvedMandatorySurchargeTotal || 0);
       const basePlusMandatory = validRoomTotal + addMand + extraBedTotal;
 
-      pricingLines.push(`Tiền phòng: ${fmtMoney(validRoomTotal)}`);
+      pricingLines.push(
+        hasCustomTotal && validRoomPerNight === 0 && safeNights > 0
+          ? `Tiền phòng (${safeNights} đêm): ${fmtMoney(validRoomTotal)}`
+          : `Tiền phòng: ${fmtMoney(validRoomTotal)}`
+      );
       if ((resolvedMandatorySurchargeTotal || 0) > 0 && !roomTotalIncludesMandatorySurcharges) {
         for (const item of mandatorySurchargeBreakdown) {
           pricingLines.push(`Phụ thu bắt buộc (${item.label}): ${fmtMoney(item.total)}`);

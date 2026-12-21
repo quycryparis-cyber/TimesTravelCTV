@@ -6,6 +6,7 @@
  */
 import {
   SESSION_TTL_SEC,
+  DEFAULT_QUICK_CODE_EPOCH,
   parseCtvCodesConfig,
   matchShortAccessCode,
   verifyTurnstile,
@@ -51,7 +52,7 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'TURNSTILE_FAILED', reason: ts.reason || 'BOT_CHECK_FAILED' }, 403);
   }
 
-  // 3. Timing-safe short access code verification (TIMES160120 instant quick code; MAIHAIDANG always revoked)
+  // 3. Timing-safe short access code verification (quick code & revoked codes enforced in edgeAuth)
   const cfg = parseCtvCodesConfig(env.CTV_CODES_JSON);
   const matched = matchShortAccessCode(body?.code, cfg);
   if (!matched) {
@@ -73,6 +74,9 @@ export async function onRequestPost(context) {
   const nowSec = Math.floor(Date.now() / 1000);
   const uid = `ctv_code_${matched.group}`;
   const isQuickCode = matched.isQuickCode === true;
+  const quickCodeEpoch = isQuickCode
+    ? Number(matched.quickCodeEpoch || DEFAULT_QUICK_CODE_EPOCH)
+    : 0;
   const customToken = await mintFirebaseCustomToken(env, uid, {
     role: 'ctv',
     ctvAccess: true,
@@ -80,7 +84,7 @@ export async function onRequestPost(context) {
     approvalStatus: 'APPROVED',
     group: matched.group,
     epoch: matched.epoch,
-    ...(isQuickCode ? { isQuickCode: true } : {})
+    ...(isQuickCode ? { isQuickCode: true, quickCodeEpoch } : {})
   });
 
   const cookiePayload = {
@@ -91,7 +95,7 @@ export async function onRequestPost(context) {
     ctvApproved: true,
     approvalStatus: 'APPROVED',
     epoch: matched.epoch,
-    ...(isQuickCode ? { isQuickCode: true } : {}),
+    ...(isQuickCode ? { isQuickCode: true, quickCodeEpoch } : {}),
     iat: nowSec,
     exp: nowSec + SESSION_TTL_SEC
   };
@@ -107,7 +111,7 @@ export async function onRequestPost(context) {
       group: matched.group,
       epoch: matched.epoch,
       expiresAt: (nowSec + SESSION_TTL_SEC) * 1000,
-      ...(isQuickCode ? { uid, isQuickCode: true } : {})
+      ...(isQuickCode ? { uid, isQuickCode: true, quickCodeEpoch } : {})
     },
     200,
     { 'Set-Cookie': buildSessionCookieHeader(cookieToken, { remember }) }

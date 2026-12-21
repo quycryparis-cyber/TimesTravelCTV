@@ -157,7 +157,7 @@ export async function onRequestPost(context) {
     ? body.staffCode
     : (Object.prototype.hasOwnProperty.call(body, 'inviteCode') ? body.inviteCode : (proof.staffCode || ''));
 
-  const staffLookup = await lookupStaffCodeEdge(rawStaffCode, env, fetcher, { allowSharedSignup: false });
+  const staffLookup = await lookupStaffCodeEdge(rawStaffCode, env, fetcher);
   if (!staffLookup.valid) {
     return jsonResponse(
       {
@@ -222,7 +222,13 @@ export async function onRequestPost(context) {
   const resolvedAssignedEmail = existingAssignedEmail || resolvedRefEmail;
   const resolvedAssignedName = existingAssignedName || resolvedRefName;
 
-  const willApprove = existingApproved || hasValidStaff;
+  const isPhoneVerified = Boolean(
+    existingAccount?.otpVerified === true
+    || String(existingAccount?.phoneVerificationStatus || '').trim().toUpperCase() === 'VERIFIED'
+    || isOtpProof
+  );
+  const phoneVerificationStatus = isPhoneVerified ? 'VERIFIED' : 'PENDING_PHONE_VERIFY';
+  const willApprove = existingApproved || (hasValidStaff && isPhoneVerified);
   const approvalStatus = willApprove ? 'APPROVED' : 'PENDING_APPROVAL';
   const ctvApproved = willApprove;
   const effectiveStaffCode = String(existingAccount?.staffCode || resolvedRefCode || '');
@@ -250,18 +256,20 @@ export async function onRequestPost(context) {
     phone: existingAccount?.phone || phone,
     area: existingAccount?.area || area,
     staffCode: effectiveStaffCode,
+    salesCode: effectiveStaffCode,
     inviteCode: effectiveStaffCode,
     approvalStatus,
     ctvApproved,
-    autoApprovedByStaffCode: existingAccount?.autoApprovedByStaffCode === true || hasValidStaff,
+    phoneVerificationStatus,
+    autoApprovedByStaffCode: existingAccount?.autoApprovedByStaffCode === true || (hasValidStaff && isPhoneVerified),
     referredBySalesCode: resolvedRefCode,
     referredBySalesEmail: resolvedRefEmail,
     referredBySalesName: resolvedRefName,
     assignedSalesCode: resolvedAssignedCode,
     assignedSalesEmail: resolvedAssignedEmail,
     assignedSalesName: resolvedAssignedName,
-    otpVerified: Boolean(existingAccount?.otpVerified || isOtpProof),
-    otpChannel: String(existingAccount?.otpChannel || proof.channel || 'email'),
+    otpVerified: isPhoneVerified,
+    otpChannel: String(existingAccount?.otpChannel || proof.channel || 'zalo'),
     otpFallbackManual: Boolean(isFallbackProof && !isOtpProof),
     approvedBy: willApprove ? String(existingAccount?.approvedBy || 'AUTO_STAFF_CODE') : '',
     approvedAt: willApprove ? String(existingAccount?.approvedAt || nowIso) : '',
@@ -403,10 +411,11 @@ export async function onRequestPost(context) {
     ctvAccess: ctvApproved,
     ctvApproved,
     approvalStatus,
+    phoneVerificationStatus,
     isSuperAdmin: false,
     isAdmin: false,
     isStaff: false,
-    ...(effectiveStaffCode ? { staffCode: effectiveStaffCode } : {})
+    ...(effectiveStaffCode ? { staffCode: effectiveStaffCode, salesCode: effectiveStaffCode } : {})
   };
   let claimsRes;
   try {
@@ -469,7 +478,9 @@ export async function onRequestPost(context) {
       email,
       approvalStatus,
       ctvApproved,
+      phoneVerificationStatus,
       staffCode: effectiveStaffCode,
+      salesCode: effectiveStaffCode,
       referredBySalesCode: resolvedRefCode,
       referredBySalesEmail: resolvedRefEmail,
       referredBySalesName: resolvedRefName,
