@@ -255,6 +255,17 @@ test('TC06 (v6.8.16): Admin-only 8 Google Sheets Hub card hidden for CTV, render
   assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(srcTxt), false, 'Zero Emoji allowed in AdminSheetSyncHubCard.js');
   assert.equal(/cdn\.jsdelivr|unpkg\.com|cdnjs\.cloudflare/i.test(srcTxt), false, 'Zero external CDN allowed');
 
+  // Verify v6.8.18: all 6 active sheets expose Sheet link, paste status, local .gs path, and step-by-step instructions
+  const activeSix = mod.SHEET_SYNC_REGISTRY_V6816.filter((s) => s.no <= 6);
+  assert.equal(activeSix.length, 6, 'Must have exactly 6 active synced Google Sheets');
+  for (const s of activeSix) {
+    assert.ok(s.links.some((l) => /Mở Google Sheet/i.test(l.label) && /^https:\/\/docs\.google\.com\/spreadsheets\/d\//.test(l.url)), `Sheet #${s.no} must have direct Google Sheet URL`);
+    assert.ok(typeof s.scriptPasteStatus === 'string' && s.scriptPasteStatus.length > 10, `Sheet #${s.no} must describe honest scriptPasteStatus`);
+    assert.ok(typeof s.localPath === 'string' && s.localPath.endsWith('.gs'), `Sheet #${s.no} must point to exact local .gs path`);
+    assert.ok(Array.isArray(s.steps) && s.steps.length >= 2, `Sheet #${s.no} must list >= 2 clear steps`);
+    assert.ok(typeof s.copyCmd === 'string' && s.copyCmd.length > 0, `Sheet #${s.no} must have copyable setup function`);
+  }
+
   // Verify live stats computation dynamically
   const stats = mod.summarizeCatalogSyncHealth(
     [

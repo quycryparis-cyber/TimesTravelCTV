@@ -13,30 +13,46 @@ export const SHEET_SYNC_REGISTRY_V6816 = Object.freeze([
     name: 'BÁO GIÁ TOÀN QUỐC (328+ KS, Landtour, Vé, Liên hệ)',
     sheetIdShort: '1pTQ6C0h…',
     scriptFile: '1_SheetBangGia_MergedCode_v6.8.15.gs',
-    defaultStatus: 'LIVE',
-    defaultTone: 'ok',
+    localPath: 'D:\\Antigravity Tổng\\làm web\\Goi_Tai_Ve_Va_Backup\\KetQua_XuLyTaiLieu\\TimesTravelCTV_The16_v6.8.13_Dot3\\1_SheetBangGia_MergedCode_v6.8.15.gs',
+    scriptPasteStatus: 'CHƯA dán bản v6.8.15 lên Apps Script (đang chạy code cũ + trigger cũ timesHourlySync_ lỗi 360s)',
+    defaultStatus: 'CẦN DÁN CODE & BẬT TRIGGER',
+    defaultTone: 'warn',
     syncMechanism: 'onEdit + onChange + Reconcile V4 + 1:1 Mirror Fallback + Edge Invalidate (chống timeout 150s)',
-    actionText: 'Dán MergedCode.gs đè lên dự án Apps Script → chạy SETUP_PHASE1_INIT_AND_AUTH (xóa timesHourlySync_ cũ) + RUN_FULL_SYNC_V6_NOW.',
+    steps: Object.freeze([
+      'Bước 1 (Dán code): Bấm "Mở Apps Script (Dán code)" → chọn hết code cũ (Ctrl+A) → dán đè nội dung tệp 1_SheetBangGia_MergedCode_v6.8.15.gs → bấm Lưu (Ctrl+S).',
+      'Bước 2 (Bật Trigger tức thời): Ở thanh chọn hàm trên cùng chọn SETUP_PHASE1_INIT_AND_AUTH → bấm Chạy (tự xóa timesHourlySync_ lỗi 360s, bật onEdit + onChange + 3 trigger nền).',
+      'Bước 3 (Đồng bộ 1 lượt 328 KS): Chọn hàm RUN_FULL_SYNC_V6_NOW → bấm Chạy (~60–90 giây) để bật 1:1 cho cả 5 KS đang kẹt Hỏi Sales và 3 KS thiếu giá sàn.'
+    ]),
     copyCmd: 'SETUP_PHASE1_INIT_AND_AUTH\nRUN_FULL_SYNC_V6_NOW',
     copyLabel: 'Copy tên 2 hàm',
     links: Object.freeze([
-      Object.freeze({ label: 'Mở Apps Script', url: 'https://script.google.com/u/5/home/projects/1QtEJfUOPaJFXSOCdMM1weHbzPPGMpkPv75BuQvJtr_SIJxvl-xtzImO5/edit' }),
-      Object.freeze({ label: 'Nhật ký chạy', url: 'https://script.google.com/u/5/home/projects/1QtEJfUOPaJFXSOCdMM1weHbzPPGMpkPv75BuQvJtr_SIJxvl-xtzImO5/executions' })
+      Object.freeze({ label: 'Mở Google Sheet', url: 'https://docs.google.com/spreadsheets/d/1pTQ6C0h9Mu8ArtsCKVUXrcj1RSpCAEAiS4uOLeoHUHY/edit', style: 'primary' }),
+      Object.freeze({ label: 'Mở Apps Script (Dán code)', url: 'https://script.google.com/u/5/home/projects/1QtEJfUOPaJFXSOCdMM1weHbzPPGMpkPv75BuQvJtr_SIJxvl-xtzImO5/edit', style: 'accent' }),
+      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/u/5/home/projects/1QtEJfUOPaJFXSOCdMM1weHbzPPGMpkPv75BuQvJtr_SIJxvl-xtzImO5/triggers', style: 'soft' }),
+      Object.freeze({ label: 'Nhật ký chạy', url: 'https://script.google.com/u/5/home/projects/1QtEJfUOPaJFXSOCdMM1weHbzPPGMpkPv75BuQvJtr_SIJxvl-xtzImO5/executions', style: 'soft' })
     ])
   }),
   Object.freeze({
     no: 2,
     key: 'allotment_sheet4',
     name: 'Sheet 4 — QUỸ ÔM TIMES TRAVEL',
-    sheetIdShort: 'Sheet 4 Quỹ Ôm',
+    sheetIdShort: '11_6FUnj…',
     scriptFile: '2_SheetQuyOm_Sheet4Standalone_v6.8.15.gs',
+    localPath: 'D:\\Antigravity Tổng\\làm web\\Goi_Tai_Ve_Va_Backup\\KetQua_XuLyTaiLieu\\TimesTravelCTV_The16_v6.8.13_Dot3\\2_SheetQuyOm_Sheet4Standalone_v6.8.15.gs',
+    scriptPasteStatus: 'CHƯA dán bản v6.8.15 (mới thêm onAllotmentSheetChange_ + Edge Invalidate) & đang lỗi quyền chia sẻ file',
     defaultStatus: 'CHỜ KIỂM TRA',
     defaultTone: 'warn',
-    syncMechanism: 'onEdit + onChange (mới v6.8.15) + 15 phút + Edge Invalidate',
-    actionText: 'Dán script v6.8.15 vào Apps Script của Sheet 4 Quỹ Ôm → chạy SETUP_SHEET4_ALLOTMENT_TRIGGERS và kiểm quyền chia sẻ file cho tài khoản chạy script.',
+    syncMechanism: 'onEdit + onChange (v6.8.15) + 15 phút + Edge Invalidate',
+    steps: Object.freeze([
+      'Bước 1 (Sửa lỗi quyền): Bấm "Mở Google Sheet" → bấm Chia sẻ (Share) cấp quyền Xem cho tài khoản Google đang chạy Apps Script của Sheet Bảng giá.',
+      'Bước 2 (Dán code): Ngay trên thanh menu của Sheet 4, vào Tiện ích mở rộng (Extensions) → Apps Script → dán đè tệp 2_SheetQuyOm_Sheet4Standalone_v6.8.15.gs → Lưu (Ctrl+S).',
+      'Bước 3 (Bật Trigger): Chọn hàm SETUP_SHEET4_ALLOTMENT_TRIGGERS → bấm Chạy (tự bật đủ 3 trigger: onEdit + onChange + 15 phút).'
+    ]),
     copyCmd: 'SETUP_SHEET4_ALLOTMENT_TRIGGERS',
     copyLabel: 'Copy tên hàm',
-    links: Object.freeze([])
+    links: Object.freeze([
+      Object.freeze({ label: 'Mở Google Sheet (vào Extensions → Apps Script)', url: 'https://docs.google.com/spreadsheets/d/11_6FUnjX3ovhRORyzfJ3FSYXh35FUxY6D0MLLjVl3CA/edit', style: 'primary' })
+    ])
   }),
   Object.freeze({
     no: 3,
@@ -44,14 +60,21 @@ export const SHEET_SYNC_REGISTRY_V6816 = Object.freeze([
     name: 'Ops #1 — Nhân sự & Phân quyền',
     sheetIdShort: '1juM5OYR…',
     scriptFile: '3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs',
-    defaultStatus: 'LIVE_READ_OK · CHỜ BẬT TRIGGER',
+    localPath: 'D:\\Antigravity Tổng\\làm web\\Goi_Tai_Ve_Va_Backup\\KetQua_XuLyTaiLieu\\TimesTravelCTV_The16_v6.8.13_Dot3\\3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs',
+    scriptPasteStatus: 'ĐÃ gắn OpsEdgeSheetBridge.gs + ĐÃ lưu 2 Properties từ trước; cần cập nhật thêm onBridgeChange & bật Trigger',
+    defaultStatus: 'ĐÃ DÁN CODE · CHỜ BẬT TRIGGER',
     defaultTone: 'warn',
     syncMechanism: 'onBridgeEdit + onBridgeChange (HMAC 4 lớp → /api/ops-sheet-bridge; cấm đọc tab THÔNG TIN)',
-    actionText: 'Mở Triggers và chạy setupBridgeTriggers() (hoặc thêm Trigger onBridgeEdit + onBridgeChange) rồi duyệt quyền 1 lần.',
+    steps: Object.freeze([
+      'Bước 1 (Cập nhật code có onChange): Bấm "Mở Apps Script (Dán code)" → dán đè 3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs → Ctrl+S (giữ nguyên 2 Script Properties đã lưu).',
+      'Bước 2 (Bật 2 Trigger): Chọn hàm setupBridgeTriggers → bấm Chạy (hoặc bấm "Mở Triggers" kiểm tra đã có đủ onBridgeEdit + onBridgeChange).'
+    ]),
     copyCmd: 'setupBridgeTriggers',
     copyLabel: 'Copy tên hàm',
     links: Object.freeze([
-      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/u/0/home/projects/18iBOMxJqDwRBve5V8xl-OEpSIJrZeCf9jXVteBYOeTjovesbeYWYZizJ/triggers' })
+      Object.freeze({ label: 'Mở Google Sheet', url: 'https://docs.google.com/spreadsheets/d/1juM5OYRNt3qdn-octltaa4UtN1662DtBv_aOslxO7R0/edit', style: 'primary' }),
+      Object.freeze({ label: 'Mở Apps Script (Dán code)', url: 'https://script.google.com/u/0/home/projects/18iBOMxJqDwRBve5V8xl-OEpSIJrZeCf9jXVteBYOeTjovesbeYWYZizJ/edit', style: 'accent' }),
+      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/u/0/home/projects/18iBOMxJqDwRBve5V8xl-OEpSIJrZeCf9jXVteBYOeTjovesbeYWYZizJ/triggers', style: 'soft' })
     ])
   }),
   Object.freeze({
@@ -60,15 +83,23 @@ export const SHEET_SYNC_REGISTRY_V6816 = Object.freeze([
     name: 'Ops #2 — Email Nhà cung cấp (Cột A..I)',
     sheetIdShort: '1q7UoFMx…',
     scriptFile: '3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs',
-    defaultStatus: 'LIVE_READ_OK · CHỜ LƯU PROPERTIES & TRIGGER',
+    localPath: 'D:\\Antigravity Tổng\\làm web\\Goi_Tai_Ve_Va_Backup\\KetQua_XuLyTaiLieu\\TimesTravelCTV_The16_v6.8.13_Dot3\\3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs',
+    scriptPasteStatus: 'ĐÃ gắn OpsEdgeSheetBridge.gs (onOpenBridgeMenu_); CHƯA lưu được 2 Properties vì ô trống TTNH3_INSTALL_BACKUP_ERROR & CHƯA bật Trigger',
+    defaultStatus: 'ĐÃ DÁN CODE · CHỜ LƯU PROPERTIES & TRIGGER',
     defaultTone: 'warn',
     syncMechanism: 'onBridgeEdit + onBridgeChange (chỉ đọc A..I, khóa chặn J..L)',
-    actionText: 'Vào Settings xóa hoặc điền NONE vào ô trống TTNH3_INSTALL_BACKUP_ERROR → Lưu 2 Script Properties → vào Triggers chạy setupBridgeTriggers().',
+    steps: Object.freeze([
+      'Bước 1 (Mở khóa Settings): Bấm "Mở Settings" → xóa hoặc điền NONE vào ô trống cũ TTNH3_INSTALL_BACKUP_ERROR → bấm Lưu 2 Script Properties.',
+      'Bước 2 (Cập nhật code có onChange): Bấm "Mở Apps Script (Dán code)" → cập nhật hàm onBridgeChange + setupBridgeTriggers từ tệp #3 (giữ tên onOpenBridgeMenu_ để không đụng menu cũ) → Ctrl+S.',
+      'Bước 3 (Bật Trigger): Chọn hàm setupBridgeTriggers → bấm Chạy (hoặc mở "Mở Triggers" thêm onBridgeEdit + onBridgeChange).'
+    ]),
     copyCmd: 'setupBridgeTriggers',
     copyLabel: 'Copy tên hàm',
     links: Object.freeze([
-      Object.freeze({ label: 'Mở Settings', url: 'https://script.google.com/u/0/home/projects/17aXnUSkOqlgVIjZKqDLfByYTY_xcEzKvdeDezaSPhKc2o2zN9xbOagLR/settings' }),
-      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/u/0/home/projects/17aXnUSkOqlgVIjZKqDLfByYTY_xcEzKvdeDezaSPhKc2o2zN9xbOagLR/triggers' })
+      Object.freeze({ label: 'Mở Google Sheet', url: 'https://docs.google.com/spreadsheets/d/1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20/edit', style: 'primary' }),
+      Object.freeze({ label: 'Mở Apps Script (Dán code)', url: 'https://script.google.com/u/0/home/projects/17aXnUSkOqlgVIjZKqDLfByYTY_xcEzKvdeDezaSPhKc2o2zN9xbOagLR/edit', style: 'accent' }),
+      Object.freeze({ label: 'Mở Settings', url: 'https://script.google.com/u/0/home/projects/17aXnUSkOqlgVIjZKqDLfByYTY_xcEzKvdeDezaSPhKc2o2zN9xbOagLR/settings', style: 'soft' }),
+      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/u/0/home/projects/17aXnUSkOqlgVIjZKqDLfByYTY_xcEzKvdeDezaSPhKc2o2zN9xbOagLR/triggers', style: 'soft' })
     ])
   }),
   Object.freeze({
@@ -77,14 +108,21 @@ export const SHEET_SYNC_REGISTRY_V6816 = Object.freeze([
     name: 'Ops #3 — Commit / Voucher 2027 (3 tab)',
     sheetIdShort: '10lXnOzD…',
     scriptFile: '3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs',
-    defaultStatus: 'LIVE_READ_OK · CHỜ BẬT TRIGGER',
+    localPath: 'D:\\Antigravity Tổng\\làm web\\Goi_Tai_Ve_Va_Backup\\KetQua_XuLyTaiLieu\\TimesTravelCTV_The16_v6.8.13_Dot3\\3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs',
+    scriptPasteStatus: 'ĐÃ gắn OpsEdgeSheetBridge.gs + ĐÃ lưu 2 Properties từ trước; cần cập nhật onBridgeChange & bật Trigger',
+    defaultStatus: 'ĐÃ DÁN CODE · CHỜ BẬT TRIGGER',
     defaultTone: 'warn',
     syncMechanism: 'onBridgeEdit + onBridgeChange (Tổng hợp / Theo tháng / Mốc HĐ; bỏ qua iPhone & Máy tính)',
-    actionText: 'Mở Triggers và chạy setupBridgeTriggers() để tự đẩy 3 tab Commit/Voucher 2027 sang /KLV.',
+    steps: Object.freeze([
+      'Bước 1 (Cập nhật code có onChange): Bấm "Mở Apps Script (Dán code)" → dán đè 3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs → Ctrl+S.',
+      'Bước 2 (Bật 2 Trigger): Chọn hàm setupBridgeTriggers → bấm Chạy (bật onBridgeEdit + onBridgeChange cho cả 3 tab).'
+    ]),
     copyCmd: 'setupBridgeTriggers',
     copyLabel: 'Copy tên hàm',
     links: Object.freeze([
-      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/u/0/home/projects/1aeGQNCYVYtg6u6NTvnYzccBWj-D6YdQSWZ9hTsfhrcRRPoR-1KkmKZ_N/triggers' })
+      Object.freeze({ label: 'Mở Google Sheet', url: 'https://docs.google.com/spreadsheets/d/10lXnOzDVFjl7C1ixXWYgkcK3vvDWp4Yd8izudN1olXQ/edit', style: 'primary' }),
+      Object.freeze({ label: 'Mở Apps Script (Dán code)', url: 'https://script.google.com/u/0/home/projects/1aeGQNCYVYtg6u6NTvnYzccBWj-D6YdQSWZ9hTsfhrcRRPoR-1KkmKZ_N/edit', style: 'accent' }),
+      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/u/0/home/projects/1aeGQNCYVYtg6u6NTvnYzccBWj-D6YdQSWZ9hTsfhrcRRPoR-1KkmKZ_N/triggers', style: 'soft' })
     ])
   }),
   Object.freeze({
@@ -93,14 +131,21 @@ export const SHEET_SYNC_REGISTRY_V6816 = Object.freeze([
     name: 'Ops #4 — KPI giao theo tháng (Nguồn IT)',
     sheetIdShort: '1LmMi5qy…',
     scriptFile: '3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs',
-    defaultStatus: 'LIVE_READ_OK · CHỜ BẬT TRIGGER',
+    localPath: 'D:\\Antigravity Tổng\\làm web\\Goi_Tai_Ve_Va_Backup\\KetQua_XuLyTaiLieu\\TimesTravelCTV_The16_v6.8.13_Dot3\\3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs',
+    scriptPasteStatus: 'ĐÃ gắn OpsEdgeSheetBridge.gs + ĐÃ lưu 2 Properties từ trước; cần cập nhật onBridgeChange & bật Trigger',
+    defaultStatus: 'ĐÃ DÁN CODE · CHỜ BẬT TRIGGER',
     defaultTone: 'warn',
     syncMechanism: 'onBridgeEdit + onBridgeChange (giữ nguyên số 0 đầu mã nhân viên)',
-    actionText: 'Mở Triggers và chạy setupBridgeTriggers() để đồng bộ KPI tháng tự động sang Dashboard /KLV.',
+    steps: Object.freeze([
+      'Bước 1 (Cập nhật code có onChange): Bấm "Mở Apps Script (Dán code)" → dán đè 3_BonSheetOps_OpsEdgeSheetBridge_v6.8.15.gs → Ctrl+S.',
+      'Bước 2 (Bật 2 Trigger): Chọn hàm setupBridgeTriggers → bấm Chạy (bật onBridgeEdit + onBridgeChange).'
+    ]),
     copyCmd: 'setupBridgeTriggers',
     copyLabel: 'Copy tên hàm',
     links: Object.freeze([
-      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/u/0/home/projects/1UR1gWvFAZZ-SIQttV-q5dwi-Cs3mPaiMh7c6qYwwG90vXPJWoBXxrr-A/triggers' })
+      Object.freeze({ label: 'Mở Google Sheet', url: 'https://docs.google.com/spreadsheets/d/1LmMi5qyHJkoZUDf1hsTeUXoEObHyZfpjHT3XgjrSzj0/edit', style: 'primary' }),
+      Object.freeze({ label: 'Mở Apps Script (Dán code)', url: 'https://script.google.com/u/0/home/projects/1UR1gWvFAZZ-SIQttV-q5dwi-Cs3mPaiMh7c6qYwwG90vXPJWoBXxrr-A/edit', style: 'accent' }),
+      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/u/0/home/projects/1UR1gWvFAZZ-SIQttV-q5dwi-Cs3mPaiMh7c6qYwwG90vXPJWoBXxrr-A/triggers', style: 'soft' })
     ])
   }),
   Object.freeze({
@@ -109,13 +154,17 @@ export const SHEET_SYNC_REGISTRY_V6816 = Object.freeze([
     name: 'File mẫu #5 — Xuất đơn Kiều Giang (23 cột)',
     sheetIdShort: '1Va-ROpy…',
     scriptFile: 'Chỉ tham chiếu bố cục (FORBIDDEN_INBOUND)',
+    localPath: '',
+    scriptPasteStatus: 'KHÔNG dán Apps Script (file mẫu tham chiếu cố định)',
     defaultStatus: 'KHÓA CHẶN INBOUND',
     defaultTone: 'muted',
     syncMechanism: 'Chỉ làm mẫu xuất Excel/Sheet 23 cột A..W — không đồng bộ ngược vào hệ thống',
-    actionText: 'Giữ nguyên trạng thái khóa an toàn; không cần cài đặt thêm.',
+    steps: Object.freeze(['Giữ nguyên trạng thái khóa an toàn; không cần dán script hay cài Trigger.']),
     copyCmd: '',
     copyLabel: '',
-    links: Object.freeze([])
+    links: Object.freeze([
+      Object.freeze({ label: 'Xem file mẫu', url: 'https://docs.google.com/spreadsheets/d/1Va-ROpyY1vH_UizSIiF3dku5yeMfdjwllgJ4Sd93JEI/edit', style: 'soft' })
+    ])
   }),
   Object.freeze({
     no: 8,
@@ -123,13 +172,17 @@ export const SHEET_SYNC_REGISTRY_V6816 = Object.freeze([
     name: 'File mẫu #6 — Đối soát Thanh toán Pilot (9 tab)',
     sheetIdShort: '1XWUPvPu…',
     scriptFile: 'Chỉ tham chiếu bố cục (FORBIDDEN_INBOUND)',
+    localPath: '',
+    scriptPasteStatus: 'KHÔNG dán Apps Script (file mẫu tham chiếu cố định)',
     defaultStatus: 'KHÓA CHẶN INBOUND',
     defaultTone: 'muted',
     syncMechanism: 'Chỉ làm mẫu đối soát Pilot — chờ file sao kê ngân hàng & vé máy bay thật',
-    actionText: 'Giữ nguyên trạng thái khóa an toàn cho tới khi chốt file sao kê thật.',
+    steps: Object.freeze(['Giữ nguyên trạng thái khóa an toàn cho tới khi chốt file sao kê thật.']),
     copyCmd: '',
     copyLabel: '',
-    links: Object.freeze([])
+    links: Object.freeze([
+      Object.freeze({ label: 'Xem file mẫu', url: 'https://docs.google.com/spreadsheets/d/1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc/edit', style: 'soft' })
+    ])
   })
 ]);
 
@@ -199,6 +252,8 @@ function ensureAdminSheetHubStyles(doc) {
 .tt-ash-kpi-lbl{display:block;font-size:11.5px;color:#4b635b;font-weight:600;margin-bottom:3px}
 .tt-ash-kpi-val{display:block;font-size:15px;font-weight:700;color:#102a22}
 .tt-ash-note{margin:0 0 12px;padding:9px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12.5px;line-height:1.5}
+.tt-ash-sec-hdr{margin:14px 0 8px;padding:6px 10px;border-left:3px solid #133c31;background:#f2f7f5;color:#133c31;font-size:12.5px;font-weight:700;border-radius:0 7px 7px 0}
+.tt-ash-sec-hdr.is-muted{border-left-color:#64748b;background:#f1f5f9;color:#475569}
 .tt-ash-list{display:flex;flex-direction:column;gap:10px}
 .tt-ash-row{border:1px solid #e2ebe6;border-radius:10px;padding:12px 14px;background:#fcfdfd}
 .tt-ash-row-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
@@ -208,13 +263,22 @@ function ensureAdminSheetHubStyles(doc) {
 .tt-ash-badge.warn{background:#fef3c7;color:#92400e}
 .tt-ash-badge.err{background:#fee2e2;color:#991b1b}
 .tt-ash-badge.muted{background:#e2e8f0;color:#475569}
-.tt-ash-meta{font-size:12px;color:#475569;margin:0 0 4px;line-height:1.45}
-.tt-ash-act-line{font-size:12.5px;color:#1e293b;margin:0 0 8px;line-height:1.5}
+.tt-ash-meta{font-size:12px;color:#475569;margin:0 0 6px;line-height:1.45}
+.tt-ash-paste-state{margin:0 0 7px;padding:7px 10px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;color:#0f172a;font-size:12px;line-height:1.45}
+.tt-ash-paste-state.is-warn{background:#fff7ed;border-color:#fed7aa;color:#9a3412}
+.tt-ash-paste-state.is-ok{background:#f0fdf4;border-color:#bbf7d0;color:#166534}
+.tt-ash-path-box{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 7px;padding:6px 9px;border-radius:7px;background:#f1f5f9;border:1px dashed #cbd5e1;font-size:11.5px;color:#334155}
+.tt-ash-path-code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;color:#0f172a;word-break:break-all;flex:1;min-width:180px}
+.tt-ash-steps{margin:0 0 9px;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
+.tt-ash-steps li{font-size:12.5px;color:#1e293b;line-height:1.5;padding-left:10px;border-left:2px solid #cbd5e1}
 .tt-ash-row-acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.tt-ash-link{display:inline-flex;align-items:center;padding:5px 10px;border-radius:7px;background:#133c31;color:#fff;text-decoration:none;font:600 12px/1.2 "Be Vietnam Pro",system-ui,sans-serif}
+.tt-ash-link{display:inline-flex;align-items:center;padding:6px 11px;border-radius:7px;background:#133c31;color:#fff;text-decoration:none;font:600 12px/1.2 "Be Vietnam Pro",system-ui,sans-serif}
 .tt-ash-link:hover{background:#1b5445}
+.tt-ash-link.accent{background:#c47b5b;color:#fff}
+.tt-ash-link.accent:hover{background:#ad6748}
 .tt-ash-link.soft{background:#eef4f1;color:#133c31;border:1px solid #c9dcd3}
-.tt-ash-copy{appearance:none;border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:7px;padding:5px 10px;font:600 12px/1.2 "Be Vietnam Pro",system-ui,sans-serif;cursor:pointer}
+.tt-ash-link.soft:hover{background:#ddeae4}
+.tt-ash-copy{appearance:none;border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:7px;padding:6px 10px;font:600 12px/1.2 "Be Vietnam Pro",system-ui,sans-serif;cursor:pointer}
 .tt-ash-copy:hover{background:#f1f5f9}
 .tt-ash-status-msg{font-size:12px;color:#0f766e;font-weight:600;margin:0 0 10px}
 @media(max-width:680px){.tt-ash-head{padding:12px}.tt-ash-body{padding:12px}.tt-ash-row{padding:10px 12px}}
@@ -346,78 +410,122 @@ export function renderAdminSheetSyncHubCard({
       ));
     }
 
-    const listEl = mk('div', undefined, 'tt-ash-list');
-    for (const item of SHEET_SYNC_REGISTRY_V6816) {
-      const row = mk('article', undefined, 'tt-ash-row');
-      row.setAttribute('data-sheet-key', item.key);
+    const doCopy = async (btn, text, origLabel) => {
+      try {
+        if (typeof onCopy === 'function') await onCopy(text);
+        else if (typeof navigator !== 'undefined' && navigator.clipboard) await navigator.clipboard.writeText(text);
+        btn.textContent = 'Đã copy';
+        setTimeout(() => { btn.textContent = origLabel; }, 1800);
+      } catch (_) {}
+    };
 
-      let badgeText = item.defaultStatus;
-      let badgeTone = item.defaultTone;
-      let dynamicDetail = '';
+    const renderGroup = (headingText, items, isMutedHeading = false) => {
+      body.append(mk('div', headingText, isMutedHeading ? 'tt-ash-sec-hdr is-muted' : 'tt-ash-sec-hdr'));
+      const listEl = mk('div', undefined, 'tt-ash-list');
+      for (const item of items) {
+        const row = mk('article', undefined, 'tt-ash-row');
+        row.setAttribute('data-sheet-key', item.key);
 
-      if (item.key === 'price_master') {
-        if (stats.contactSalesCount > 0) {
-          badgeText = `${stats.ready}/${stats.total} READY · ${stats.contactSalesCount} CẦN DÁN SCRIPT`;
-          badgeTone = 'warn';
-        } else if (stats.total > 0) {
-          badgeText = `${stats.total}/${stats.total} ĐỒNG BỘ 1:1 OK`;
-          badgeTone = 'ok';
-        }
-      } else if (item.key === 'allotment_sheet4' && stats.allotmentSync) {
-        if (stats.allotmentSync.ok === true) {
-          badgeText = `LIVE OK (${stats.allotmentSync.fundCount || 0} quỹ)`;
-          badgeTone = 'ok';
-        } else if (stats.allotmentSync.ok === false) {
-          badgeText = 'LỖI ĐỒNG BỘ / QUYỀN FILE';
-          badgeTone = 'err';
-          if (stats.allotmentSync.lastError) {
-            dynamicDetail = `Lỗi live ghi nhận: "${stats.allotmentSync.lastError}" (lần thử: ${formatShortVnTime(stats.allotmentSync.lastAttemptAt)}).`;
+        let badgeText = item.defaultStatus;
+        let badgeTone = item.defaultTone;
+        let dynamicDetail = '';
+
+        if (item.key === 'price_master') {
+          if (stats.contactSalesCount > 0) {
+            badgeText = `${stats.ready}/${stats.total} READY · ${stats.contactSalesCount} CẦN DÁN SCRIPT`;
+            badgeTone = 'warn';
+          } else if (stats.total > 0) {
+            badgeText = `${stats.total}/${stats.total} ĐỒNG BỘ 1:1 OK`;
+            badgeTone = 'ok';
+          }
+        } else if (item.key === 'allotment_sheet4' && stats.allotmentSync) {
+          if (stats.allotmentSync.ok === true) {
+            badgeText = `LIVE OK (${stats.allotmentSync.fundCount || 0} quỹ)`;
+            badgeTone = 'ok';
+          } else if (stats.allotmentSync.ok === false) {
+            badgeText = 'LỖI ĐỒNG BỘ / QUYỀN FILE';
+            badgeTone = 'err';
+            if (stats.allotmentSync.lastError) {
+              dynamicDetail = `Lỗi live ghi nhận: "${stats.allotmentSync.lastError}" (lần thử: ${formatShortVnTime(stats.allotmentSync.lastAttemptAt)}).`;
+            }
           }
         }
-      }
 
-      const top = mk('div', undefined, 'tt-ash-row-top');
-      top.append(
-        mk('div', `#${item.no}. ${item.name}`, 'tt-ash-row-name'),
-        mk('span', badgeText, `tt-ash-badge ${badgeTone}`)
-      );
-      row.append(top);
+        const top = mk('div', undefined, 'tt-ash-row-top');
+        top.append(
+          mk('div', `#${item.no}. ${item.name}`, 'tt-ash-row-name'),
+          mk('span', badgeText, `tt-ash-badge ${badgeTone}`)
+        );
+        row.append(top);
 
-      row.append(
-        mk('p', `Nguồn: ${item.sheetIdShort} · Tệp script: ${item.scriptFile} · Cơ chế: ${item.syncMechanism}`, 'tt-ash-meta'),
-        mk('p', `Hành động: ${item.actionText}`, 'tt-ash-act-line')
-      );
-      if (dynamicDetail) {
-        row.append(mk('p', dynamicDetail, 'tt-ash-note'));
-      }
+        row.append(mk('p', `Nguồn: ${item.sheetIdShort} · Tệp script: ${item.scriptFile} · Cơ chế: ${item.syncMechanism}`, 'tt-ash-meta'));
 
-      const acts = mk('div', undefined, 'tt-ash-row-acts');
-      for (let i = 0; i < item.links.length; i++) {
-        const lk = item.links[i];
-        const a = mk('a', lk.label, i === 0 ? 'tt-ash-link' : 'tt-ash-link soft');
-        a.href = lk.url;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        acts.append(a);
-      }
-      if (item.copyCmd) {
-        const cp = mk('button', item.copyLabel || 'Copy hàm', 'tt-ash-copy');
-        cp.type = 'button';
-        cp.onclick = async () => {
-          try {
-            if (typeof onCopy === 'function') await onCopy(item.copyCmd);
-            else if (typeof navigator !== 'undefined' && navigator.clipboard) await navigator.clipboard.writeText(item.copyCmd);
-            cp.textContent = 'Đã copy';
-            setTimeout(() => { cp.textContent = item.copyLabel || 'Copy hàm'; }, 1800);
-          } catch (_) {}
-        };
-        acts.append(cp);
-      }
-      if (acts.childNodes.length) row.append(acts);
-      listEl.append(row);
-    }
+        if (item.scriptPasteStatus) {
+          const isAlreadyPasted = /^ĐÃ\b/i.test(item.scriptPasteStatus);
+          const isNotPasted = /^CHƯA\b/i.test(item.scriptPasteStatus);
+          const stCls = isAlreadyPasted ? 'tt-ash-paste-state is-ok' : (isNotPasted ? 'tt-ash-paste-state is-warn' : 'tt-ash-paste-state');
+          row.append(mk('p', `Tình trạng dán Apps Script: ${item.scriptPasteStatus}`, stCls));
+        }
 
-    body.append(listEl);
+        if (item.localPath) {
+          const pathBox = mk('div', undefined, 'tt-ash-path-box');
+          pathBox.append(mk('span', 'Tệp .gs trên máy:', 'tt-ash-kpi-lbl'));
+          pathBox.append(mk('code', item.localPath, 'tt-ash-path-code'));
+          const cpPath = mk('button', 'Copy đường dẫn file .gs', 'tt-ash-copy');
+          cpPath.type = 'button';
+          cpPath.onclick = () => doCopy(cpPath, item.localPath, 'Copy đường dẫn file .gs');
+          pathBox.append(cpPath);
+          row.append(pathBox);
+        }
+
+        if (Array.isArray(item.steps) && item.steps.length) {
+          const ol = mk('ol', undefined, 'tt-ash-steps');
+          for (const stLine of item.steps) {
+            ol.append(mk('li', stLine));
+          }
+          row.append(ol);
+        }
+
+        if (dynamicDetail) {
+          row.append(mk('p', dynamicDetail, 'tt-ash-note'));
+        }
+
+        const acts = mk('div', undefined, 'tt-ash-row-acts');
+        for (let i = 0; i < item.links.length; i++) {
+          const lk = item.links[i];
+          const linkCls = lk.style === 'accent'
+            ? 'tt-ash-link accent'
+            : (lk.style === 'soft' ? 'tt-ash-link soft' : 'tt-ash-link');
+          const a = mk('a', lk.label, linkCls);
+          a.href = lk.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          acts.append(a);
+        }
+        if (item.copyCmd) {
+          const origLbl = item.copyLabel || 'Copy tên hàm';
+          const cp = mk('button', origLbl, 'tt-ash-copy');
+          cp.type = 'button';
+          cp.onclick = () => doCopy(cp, item.copyCmd, origLbl);
+          acts.append(cp);
+        }
+        if (acts.childNodes.length) row.append(acts);
+        listEl.append(row);
+      }
+      body.append(listEl);
+    };
+
+    renderGroup(
+      '6 Google Sheet đồng bộ chính (Mở Sheet · Mở Apps Script dán code · Bật Trigger)',
+      SHEET_SYNC_REGISTRY_V6816.filter((s) => s.no <= 6),
+      false
+    );
+    renderGroup(
+      '2 File mẫu tham chiếu bố cục (Khóa chặn đồng bộ ngược — Không dán Apps Script)',
+      SHEET_SYNC_REGISTRY_V6816.filter((s) => s.no > 6),
+      true
+    );
+
     sec.append(body);
   };
 
