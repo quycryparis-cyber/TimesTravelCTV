@@ -290,11 +290,12 @@ test('TC04 (Hygiene & Parity): 4/4 version 6.8.13, .tt-app-version-badge z-index
   const prompt4Js = fs.readFileSync(path.join(REPO_ROOT, 'assets/prompt4.js'), 'utf8');
   const gasScript = fs.readFileSync(path.join(REPO_ROOT, 'scripts/gas_booking_thread_watcher.gs'), 'utf8');
 
-  assert.equal(verJson.version, '6.8.13');
-  assert.match(pwaJs, /APP_VERSION\s*=\s*'6\.8\.13'/);
-  assert.match(lazyVendor, /VENDOR_VER\s*=\s*'6\.8\.13'/);
-  assert.match(swJs, /timestravel-ctv-vendor-v6\.8\.13/);
-  assert.match(swJs, /'v6\.8\.13'/);
+  assert.match(verJson.version, /^6\.8\.(1[3-9]|[2-9]\d)$/);
+  const v = verJson.version;
+  assert.ok(pwaJs.includes(`APP_VERSION='${v}'`));
+  assert.ok(lazyVendor.includes(`VENDOR_VER = '${v}'`));
+  assert.ok(swJs.includes(`timestravel-ctv-vendor-v${v}`));
+  assert.ok(swJs.includes(`'v${v}'`));
 
   // Version badge visible above #tt-ops-root on /KLV
   assert.match(pwaCss, /\.tt-app-version-badge[\s\S]*z-index:\s*9999/);

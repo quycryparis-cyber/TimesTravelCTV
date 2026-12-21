@@ -424,9 +424,10 @@ export async function onRequestGet(context) {
       const cacheKey = `index:${vaultKey.slice(0, 8)}:${rev || 'latest'}`;
       result = await readWithEdgeCache({
         cacheKey,
-        ttlSec: rev ? 3600 : 180,
-        swrSec: 600,
+        ttlSec: rev ? 3600 : 30,
+        swrSec: rev ? 600 : 60,
         edgeCache,
+        bypassRead: allowFreshBypass,
         loader: async () => {
           const sa = await getSa();
           const doc = await fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, sa, fetcher);

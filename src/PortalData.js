@@ -238,23 +238,33 @@ export class PortalSource {
    if(vk){
     try{
      const idbIdx=await this.idbCache.get('meta','index:'+vk);
-     if(idbIdx&&idbIdx.hash&&Array.isArray(idbIdx.payload)&&idbIdx.payload.length&&typeof this.firestore.fetchMetaStamp==='function'){
-      const stamp=await this.firestore.fetchMetaStamp(vk);
-      if(stamp&&stamp.indexHash&&idbIdx.hash===stamp.indexHash){
-       this.rev=idbIdx.rev||stamp.indexHash;
-       this.indexHash=stamp.indexHash;
-       this.items=this._normalizeCatalogItems(idbIdx.payload);
-       this.fastMode=true;
-       return this.items;
-      }
+     let stamp=null;
+     if((idbIdx||this.items)&&typeof this.firestore.fetchMetaStamp==='function'){
+      try{stamp=await this.firestore.fetchMetaStamp(vk);}catch(_){}
      }
-     const fsRes=await this.firestore.fetchIndex(vk);
+     if(idbIdx&&idbIdx.hash&&Array.isArray(idbIdx.payload)&&idbIdx.payload.length&&stamp&&stamp.indexHash&&idbIdx.hash===stamp.indexHash){
+      this.rev=idbIdx.rev||stamp.indexHash;
+      this.indexHash=stamp.indexHash;
+      this.items=this._normalizeCatalogItems(idbIdx.payload);
+      this.fastMode=true;
+      return this.items;
+     }
+     const fsRes=await this.firestore.fetchIndex(vk,stamp?.indexHash?{rev:stamp.indexHash}:{});
      if(fsRes&&Array.isArray(fsRes.items)){
       const prevById=new Map((this.items||[]).map(it=>[it.id,it]));
       const nextItems=this._normalizeCatalogItems(fsRes.items);
       for(const it of nextItems){
        const prev=prevById.get(it.id);
-       if(prev&&it.h&&prev.h&&it.h!==prev.h)this.cache.delete(it.id);
+       const hotelChanged=Boolean(prev&&(
+        (it.h&&prev.h&&it.h!==prev.h)
+        ||(it.h&&!prev.h)
+        ||(it.updatedAt&&prev.updatedAt&&it.updatedAt!==prev.updatedAt)
+        ||(it.pricingStatus!==prev.pricingStatus)
+       ));
+       if(hotelChanged){
+        this.cache.delete(it.id);
+        this.idbCache.del('hotels',it.id).catch(()=>{});
+       }
        if(prev&&it.mh&&prev.mh&&it.mh!==prev.mh)this.mediaCache.delete(it.id);
       }
       this.rev=fsRes.revision;
@@ -312,7 +322,7 @@ export class PortalSource {
   if(!fresh&&this.cache.has(id)){
    const mem=healHotelProgramsV68(this.cache.get(id));
    const memH=mem?.h||String(mem?.contentHash||'').slice(0,8);
-   if(!wantH||!memH||memH===wantH){
+   if(wantH&&memH&&memH===wantH){
     if(mem!==this.cache.get(id))this.cache.set(id,mem);
     return mem;
    }
@@ -320,7 +330,7 @@ export class PortalSource {
   if(!fresh){
    const idbRec=await this.idbCache.get('hotels',id);
    if(idbRec&&idbRec.payload&&Array.isArray(idbRec.payload.programs)){
-    const hashMatch=wantH?(idbRec.h===wantH):(!this.rev||idbRec.rev===this.rev);
+    const hashMatch=Boolean(wantH&&idbRec.h&&idbRec.h===wantH);
     if(hashMatch){
      const healed=healHotelProgramsV68(idbRec.payload);
      this.cache.set(id,healed);
@@ -328,7 +338,7 @@ export class PortalSource {
     }
    }
    const saved=this._readDetailCache(id);
-   if(saved&&(!wantH||!saved.h||saved.h===wantH)){
+   if(saved&&wantH&&saved.h&&saved.h===wantH){
     const healed=healHotelProgramsV68(saved);
     this.cache.set(id,healed);
     return healed;
@@ -340,11 +350,19 @@ export class PortalSource {
     try{
      const wantMh=base.mh||'';
      const edgeFull=typeof this.firestore.fetchHotelFullEdge==='function'
-      ? await this.firestore.fetchHotelFullEdge(id,{h:wantH,mh:wantMh})
+      ? await this.firestore.fetchHotelFullEdge(id,{h:wantH,mh:wantMh,fresh:fresh||!wantH})
       : null;
      if(edgeFull&&edgeFull.product&&Array.isArray(edgeFull.product.programs)){
       const prodH=wantH||String(edgeFull.product.contentHash||'').slice(0,8);
-      const product=healHotelProgramsV68({...edgeFull.product,...base,h:prodH,address:publicText(edgeFull.product.address)||base.address,updatedAt:edgeFull.product.updatedAt||base.updatedAt});
+      const product=healHotelProgramsV68({
+       ...base,
+       ...edgeFull.product,
+       h:prodH,
+       pricingStatus:edgeFull.product.pricingStatus||base.pricingStatus||'READY',
+       minPrice:edgeFull.product.minPrice??base.minPrice??null,
+       address:publicText(edgeFull.product.address)||base.address,
+       updatedAt:edgeFull.product.updatedAt||base.updatedAt
+      });
       this.cache.set(id,product);
       this.idbCache.put('hotels',{id,h:prodH,rev:this.rev||'',schemaVersion:CACHE_SCHEMA_VERSION,payload:product}).catch(()=>{});
       if(edgeFull.media){
@@ -356,7 +374,15 @@ export class PortalSource {
      const fsDet=await this.firestore.fetchHotel(vk,id,{h:wantH});
      if(fsDet&&fsDet.product&&Array.isArray(fsDet.product.programs)){
       const prodH=wantH||String(fsDet.product.contentHash||'').slice(0,8);
-      const product=healHotelProgramsV68({...fsDet.product,...base,h:prodH,address:publicText(fsDet.product.address)||base.address,updatedAt:fsDet.product.updatedAt||base.updatedAt});
+      const product=healHotelProgramsV68({
+       ...base,
+       ...fsDet.product,
+       h:prodH,
+       pricingStatus:fsDet.product.pricingStatus||base.pricingStatus||'READY',
+       minPrice:fsDet.product.minPrice??base.minPrice??null,
+       address:publicText(fsDet.product.address)||base.address,
+       updatedAt:fsDet.product.updatedAt||base.updatedAt
+      });
       this.cache.set(id,product);
       this.idbCache.put('hotels',{id,h:prodH,rev:this.rev||'',schemaVersion:CACHE_SCHEMA_VERSION,payload:product}).catch(()=>{});
       return product;

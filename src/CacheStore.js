@@ -1,5 +1,5 @@
 /* TimesTravelCTV v6.0 | Persistent IndexedDB CacheStore (times_ctv_db_v1) with Incognito RAM fallback & LRU eviction. */
-export const CACHE_SCHEMA_VERSION = 8;
+export const CACHE_SCHEMA_VERSION = 9;
 const DB_NAME = 'times_ctv_db_v1';
 const DB_VERSION = 2;
 const MAX_HOTEL_RECORDS = 400;

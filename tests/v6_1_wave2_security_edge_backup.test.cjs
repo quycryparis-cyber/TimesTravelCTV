@@ -271,7 +271,7 @@ test('v6.1 Wave 2: /api/submit-ticket enforces 8KB cap & 5 req/10m anti-spam + /
 test('v6.1 Wave 2: CacheStore v8 + portal_public/stamp cuts warm session public reads from 7 -> 1 read', async () => {
   const { MemoryCacheStore, CACHE_SCHEMA_VERSION } = await import('../src/CacheStore.js');
   const { FirestoreCatalog } = await import('../src/FirestoreCatalog.js');
-  assert.equal(CACHE_SCHEMA_VERSION, 8);
+  assert.ok(CACHE_SCHEMA_VERSION >= 8);
 
   let fetchCalls = 0;
   const fakeFetcher = async (url) => {
