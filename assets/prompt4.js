@@ -2822,6 +2822,29 @@ function ensureBenchmarkHubInstance(){
    benchmarkHub?.redraw();
   },
   onOpenCtvHub:tab=>openCtvHub(tab||'favorites'),
+  onCheckSheetSyncLive:async()=>{
+   const tok=await fbUserState.getToken().catch(()=>null);
+   const headers=tok?{Authorization:'Bearer '+tok}:{};
+   const [stampRes,indexRes]=await Promise.all([
+    fetch('/api/catalog-edge?type=stamp&fresh=1',{credentials:'include',cache:'no-store',headers}),
+    fetch('/api/catalog-edge?type=index&fresh=1',{credentials:'include',cache:'no-store',headers})
+   ]);
+   const stamp=stampRes.ok?await stampRes.json().catch(()=>null):null;
+   const index=indexRes.ok?await indexRes.json().catch(()=>null):null;
+   if(index&&Array.isArray(index.items)&&index.items.length){
+    list=source?._normalizeCatalogItems?source._normalizeCatalogItems(index.items):index.items;
+    window.__ttPortalCatalogHotels=list;
+    benchmarkHub?.setData?.({hotels:list});
+   }
+   return {stamp,index};
+  },
+  onClearLocalJsonCache:async()=>{
+   try{source?.clearPersistentCache?.();}catch(_){}
+   try{await source?.idbCache?.clearAll?.();}catch(_){}
+   try{source?.reset?.();}catch(_){}
+   try{benchmarkHub?.clearCache?.();}catch(_){}
+   await refresh({force:true});
+  },
   onOpenClientQuote:({hotel,detail,markup,mediaDoc})=>openClientQuoteModal({
    hotel,detail,initial:{markupPerNight:markup||0},
    mediaDoc:mediaDoc||source?.mediaCache?.get?.(hotel.id)||null,

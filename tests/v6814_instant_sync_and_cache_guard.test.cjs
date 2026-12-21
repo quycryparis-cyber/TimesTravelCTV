@@ -241,3 +241,34 @@ test('TC05 (v6.8.15): Fast-login localStorage JSON cache auto-evicts legacy sche
     assert.ok(br.includes('onBridgeChange') && br.includes('.onChange().create()'), '4 Ops Sheets bridge must support onChange trigger');
   }
 });
+
+test('TC06 (v6.8.16): Admin-only 8 Google Sheets Hub card hidden for CTV, renders all 8 sheets for Admin, 0 Emoji/CDN', async () => {
+  const mod = await loadMod('src/views/AdminSheetSyncHubCard.js');
+  assert.equal(mod.SHEET_SYNC_REGISTRY_V6816.length, 8, 'Must list all 8 Google Sheets');
+  assert.equal(mod.canViewAdminSheetHub(null), false);
+  assert.equal(mod.canViewAdminSheetHub({ isAdmin: false, isSuperAdmin: false }), false);
+  assert.equal(mod.canViewAdminSheetHub({ isAdmin: true }), true);
+  assert.equal(mod.canViewAdminSheetHub({ isSuperAdmin: true }), true);
+
+  // Zero Emoji / Zero CDN check on new module
+  const srcTxt = fs.readFileSync(path.join(REPO_ROOT, 'src/views/AdminSheetSyncHubCard.js'), 'utf8');
+  assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(srcTxt), false, 'Zero Emoji allowed in AdminSheetSyncHubCard.js');
+  assert.equal(/cdn\.jsdelivr|unpkg\.com|cdnjs\.cloudflare/i.test(srcTxt), false, 'Zero external CDN allowed');
+
+  // Verify live stats computation dynamically
+  const stats = mod.summarizeCatalogSyncHealth(
+    [
+      { id: 'h1', hotelName: 'KS A', pricingStatus: 'READY', minPrice: 2000000 },
+      { id: 'h2', hotelName: 'KS B', pricingStatus: 'CONTACT_SALES', minPrice: null }
+    ],
+    {
+      stamp: { metaStamp: { indexHash: 'abc123', updatedAt: '2026-12-21T06:00:00Z' }, allotmentSync: { ok: false, lastError: 'No access' } },
+      index: { indexHash: 'abc123' }
+    }
+  );
+  assert.equal(stats.total, 2);
+  assert.equal(stats.ready, 1);
+  assert.equal(stats.contactSalesCount, 1);
+  assert.equal(stats.hashSynced, true);
+  assert.equal(stats.allotmentSync.ok, false);
+});
