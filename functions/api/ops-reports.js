@@ -47,7 +47,10 @@ import {
   canActorViewOrder,
   stripActualPaidForActor,
   getGoogleSheetsDriveSaToken,
-  acquireOpsLeaseLockInTx
+  acquireOpsLeaseLockInTx,
+  FORBIDDEN_TEMPLATE_SHEET_IDS,
+  assertNotForbiddenTemplateSheet,
+  resolveSalesExportRootFolderId
 } from '../_lib/opsFirestore.js';
 import {
   VOUCHER_TYPES,
@@ -139,6 +142,25 @@ async function containsForbiddenPriceSheet(value, depth = 0) {
     for (const [k, v] of Object.entries(value)) {
       if (await containsForbiddenPriceSheet(k, depth + 1)) return true;
       if (await containsForbiddenPriceSheet(v, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+function containsForbiddenTemplateSheet(value, depth = 0) {
+  if (value === null || value === undefined || depth > 6) return false;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    return FORBIDDEN_TEMPLATE_SHEET_IDS.some((id) => trimmed.includes(id));
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => containsForbiddenTemplateSheet(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) {
+      if (containsForbiddenTemplateSheet(k, depth + 1)) return true;
+      if (containsForbiddenTemplateSheet(v, depth + 1)) return true;
     }
   }
   return false;
@@ -2189,10 +2211,359 @@ const MONTHLY_CURRENCY_KEYS = new Set([
   'totalReceivable',
   'actualReceived',
   'totalPayable',
+  'totalNet',
   'actualPaid',
+  'remainingPayable',
   'orderProfit',
   'remainingReceivable'
 ]);
+
+export const KIEU_GIANG_23_COLUMNS = Object.freeze([
+  { key: 'stt', header: 'STT', type: 'number', width: 8 },
+  { key: 'orderCode', header: 'Mã yêu cầu', type: 'string', width: 16 },
+  { key: 'bookingDate', header: 'Ngày đặt', type: 'date', width: 14 },
+  { key: 'checkIn', header: 'Ngày đi', type: 'date', width: 14 },
+  { key: 'checkOut', header: 'Ngày về', type: 'date', width: 14 },
+  { key: 'guestRepName', header: 'Khách hàng', type: 'string', width: 24, wrapText: true },
+  { key: 'guestPhone', header: 'Số điện thoại', type: 'string', width: 16 },
+  { key: 'ctvName', header: 'CTV / Nguồn', type: 'string', width: 20 },
+  { key: 'serviceName', header: 'Dịch vụ / Khách sạn', type: 'string', width: 30, wrapText: true },
+  { key: 'roomSummary', header: 'Hạng phòng / Chi tiết', type: 'string', width: 28, wrapText: true },
+  { key: 'supplierCodeRef', header: 'CODE NCC', type: 'string', width: 16 },
+  { key: 'qty', header: 'SL', type: 'number', width: 8 },
+  { key: 'roomNights', header: 'Đêm phòng', type: 'number', width: 12 },
+  { key: 'totalReceivable', header: 'Tổng thu', type: 'number', width: 18, sumFormula: true },
+  { key: 'actualReceived', header: 'Thực thu', type: 'number', width: 18, sumFormula: true },
+  { key: 'remainingReceivable', header: 'Còn phải thu', type: 'number', width: 18, sumFormula: true },
+  { key: 'totalNet', header: 'Tổng chi (NET)', type: 'number', width: 18, sumFormula: true },
+  { key: 'actualPaid', header: 'Thực chi', type: 'number', width: 18, sumFormula: true },
+  { key: 'remainingPayable', header: 'Còn phải chi', type: 'number', width: 18, sumFormula: true },
+  { key: 'orderProfit', header: 'Lợi nhuận', type: 'number', width: 18, sumFormula: true },
+  { key: 'creatorName', header: 'Người tạo', type: 'string', width: 20 },
+  { key: 'note', header: 'Ghi chú', type: 'string', width: 28, wrapText: true },
+  { key: 'operatorName', header: 'Nhân viên Điều hành', type: 'string', width: 20 }
+]);
+
+function normalizePureOrderCode(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const exact = s.match(/(TIMES(?:BK|TD|DVL)[A-Z0-9]+)/i);
+  if (exact) return exact[1].toUpperCase();
+  const firstLine = s.split(/\r?\n/)[0].replace(/^[^:]*:\s*/, '').trim();
+  return firstLine.toUpperCase();
+}
+
+function normalizeLeadingZeroPhoneText(raw) {
+  const s = String(raw ?? '').trim().replace(/^'+/, '');
+  return sanitizeOpsText(s, 32);
+}
+
+function computeOrderRoomNights(order = {}, activeItems = [], qty = 0) {
+  const direct = Number(order.roomNights ?? order.totalRoomNights);
+  if (Number.isFinite(direct) && direct >= 0) return Math.round(direct);
+  let fromItems = 0;
+  for (const it of activeItems) {
+    const rn = Number(it?.roomNights ?? it?.nights);
+    if (Number.isFinite(rn) && rn > 0) {
+      fromItems += Math.round(rn);
+    } else if (it?.checkIn && it?.checkOut) {
+      const a = Date.parse(String(it.checkIn).slice(0, 10));
+      const b = Date.parse(String(it.checkOut).slice(0, 10));
+      if (Number.isFinite(a) && Number.isFinite(b) && b > a) {
+        const nights = Math.round((b - a) / 86400000);
+        const itemQty = Math.max(1, Number(it.quantity ?? it.qty ?? it.rooms) || 1);
+        fromItems += nights * itemQty;
+      }
+    }
+  }
+  if (fromItems > 0) return fromItems;
+  const ci = Date.parse(String(order.checkIn || '').slice(0, 10));
+  const co = Date.parse(String(order.checkOut || '').slice(0, 10));
+  if (Number.isFinite(ci) && Number.isFinite(co) && co > ci) {
+    const nights = Math.round((co - ci) / 86400000);
+    return nights * Math.max(1, qty || 1);
+  }
+  return 0;
+}
+
+function stripViToFileSlug(raw = '') {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/[^A-Za-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .replace(/_+/g, '_');
+}
+
+export function buildSalesYearExportFileName({ staffId = '', staffName = '', year = '', month = '', ym = '' } = {}) {
+  const vnNow = getVnDateParts();
+  let yyyy = String(year || '').trim();
+  let mm = String(month || '').trim();
+  const cleanYm = String(ym || '').trim();
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanYm)) {
+    yyyy = cleanYm.slice(0, 4);
+    mm = cleanYm.slice(5, 7);
+  } else {
+    yyyy = /^\d{4}$/.test(yyyy) ? yyyy : String(vnNow.yyyy);
+    const mNum = Number(mm);
+    mm = (Number.isInteger(mNum) && mNum >= 1 && mNum <= 12) ? String(mNum).padStart(2, '0') : String(vnNow.mm).padStart(2, '0');
+  }
+  const cleanStaffId = cleanOpsDocId(String(staffId || 'NV000').trim().toUpperCase(), 16).replace(/[^A-Z0-9_-]/g, '') || 'NV000';
+  const asciiName = stripViToFileSlug(staffName || cleanStaffId) || cleanStaffId;
+  const sheetBaseName = `TimesTravel_DonHang_${cleanStaffId}_${asciiName}_${yyyy}`;
+  return {
+    yyyy,
+    mm,
+    ym: `${yyyy}-${mm}`,
+    staffId: cleanStaffId,
+    sheetBaseName,
+    xlsxFileName: `${sheetBaseName}_T${mm}.xlsx`,
+    tabName: `T${mm} EXPORT ${yyyy}`
+  };
+}
+
+export function buildKieuGiang23SheetValuesMatrix({ columns = KIEU_GIANG_23_COLUMNS, summaryTopRow = {}, rows = [] } = {}) {
+  const summaryValues = columns.map((col) => {
+    const rawVal = summaryTopRow?.[col.key];
+    if (rawVal && typeof rawVal === 'object' && typeof rawVal.formula === 'string' && /^SUM\([A-Z]+\d+:[A-Z]+\d+\)$/i.test(rawVal.formula.trim())) {
+      return `=${rawVal.formula.trim().toUpperCase()}`;
+    }
+    return '';
+  });
+  const headerValues = columns.map((col) => sanitizeExcelCellValue(col.header || col.key, 120));
+  const dataValues = (Array.isArray(rows) ? rows : []).map((row) => columns.map((col) => {
+    const rawVal = row?.[col.key];
+    if (rawVal === '' || rawVal === null || rawVal === undefined) return '';
+    if (col.type === 'number' && Number.isFinite(Number(rawVal))) {
+      return Number(rawVal);
+    }
+    const cleanStr = sanitizeExcelCellValue(rawVal, 400);
+    if (col.type === 'string' && /^0\d+$/.test(cleanStr)) {
+      return `'${cleanStr}`;
+    }
+    return cleanStr;
+  }));
+  return [summaryValues, headerValues, ...dataValues];
+}
+
+/**
+ * v6.8.25 (#17): Shared 23-column A-W Kiều Giang export model for BOTH .xlsx & Google Sheets.
+ * - Row 1: ONLY =SUM(...) formulas for money columns (0 'Còn X đơn Chờ NET' banner).
+ * - Row 2: Exact 23 headers A-W matching T11 EXPORT 2026.
+ * - Row 3+: Pure TIMESBKxxxx in Col B, leading-zero phone text in Col G, creatorName in Col U, operatorName in Col W ('' if unassigned).
+ * - RBAC Sales invariant: when !canSeeActualPaid, actualPaid (Col R) and remainingPayable (Col S) are strictly '' in both Row 1 and all data rows.
+ */
+export function buildKieuGiang23ExportModel(orders = [], {
+  actor = {},
+  year = '',
+  month = '',
+  ym = '',
+  itemsByOrder = new Map(),
+  existingManualNotesByOrderCode = {}
+} = {}) {
+  const vnNow = getVnDateParts();
+  let yyyy = String(year || '').trim();
+  let mm = String(month || '').trim();
+  const hasExplicitYm = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(ym || '').trim());
+  const hasExplicitYearMonth = /^\d{4}$/.test(yyyy) && Number(mm) >= 1 && Number(mm) <= 12;
+
+  if (hasExplicitYm) {
+    yyyy = String(ym).trim().slice(0, 4);
+    mm = String(ym).trim().slice(5, 7);
+  } else if (hasExplicitYearMonth) {
+    mm = String(Number(mm)).padStart(2, '0');
+  } else {
+    yyyy = /^\d{4}$/.test(yyyy) ? yyyy : String(vnNow.yyyy);
+    const mNum = Number(mm);
+    mm = (Number.isInteger(mNum) && mNum >= 1 && mNum <= 12) ? String(mNum).padStart(2, '0') : String(vnNow.mm).padStart(2, '0');
+  }
+  const targetYm = `${yyyy}-${mm}`;
+  const tabName = `T${mm} EXPORT ${yyyy}`;
+  const filterByTargetYm = hasExplicitYm || hasExplicitYearMonth;
+
+  const canSeeActualPaid = Boolean(
+    actor
+    && actor.canSeeActualPaid !== false
+    && (canActorSeeActualPaid(actor) || actor.canSeeActualPaid === true)
+  );
+  const notesMap = existingManualNotesByOrderCode && typeof existingManualNotesByOrderCode === 'object'
+    ? existingManualNotesByOrderCode
+    : {};
+
+  // Idempotent deduplication by pure orderCode (prevents duplicate rows on re-export)
+  const dedupedMap = new Map();
+  for (const raw of (Array.isArray(orders) ? orders : [])) {
+    if (!raw || raw.isDeleted === true || raw.status === 'deleted') continue;
+    const pureCode = normalizePureOrderCode(raw.orderCode || raw.code || '');
+    if (!pureCode) continue;
+    const bookedIso = extractOrderBookedIsoVn({
+      bookedDate: raw.bookedDate || raw.bookingDate || '',
+      bookedAt: raw.bookedAt || '',
+      createdAt: raw.createdAt || ''
+    });
+    if (filterByTargetYm && bookedIso && bookedIso.slice(0, 7) !== targetYm) continue;
+    dedupedMap.set(pureCode, { ...raw, _pureCode: pureCode, _bookedIso: bookedIso });
+  }
+
+  const sortedOrders = Array.from(dedupedMap.values())
+    .sort((a, b) => a._pureCode.localeCompare(b._pureCode));
+
+  let sumReceivable = 0;
+  let sumActualReceived = 0;
+  let sumRemainingReceivable = 0;
+  let sumNet = 0;
+  let sumActualPaid = 0;
+  let sumRemainingPayable = 0;
+  let sumProfit = 0;
+  let missingNetOrdersCount = 0;
+
+  const rows = sortedOrders.map((o, idx) => {
+    const code = o._pureCode;
+    const orderItems = itemsByOrder instanceof Map
+      ? (itemsByOrder.get(code) || [])
+      : (Array.isArray(itemsByOrder?.[code]) ? itemsByOrder[code] : (Array.isArray(o.items) ? o.items : []));
+    const activeItems = orderItems.filter((it) => it && it.itemStatus !== 'cancelled' && it.status !== 'cancelled');
+
+    const serviceName = activeItems.length
+      ? activeItems.map((it) => sanitizeOpsText(it.supplierName || it.serviceName || it.title || '', 80)).filter(Boolean).join(' · ')
+      : sanitizeOpsText(o.serviceName || o.primaryServiceName || o.orderTitle || '', 120);
+
+    const roomSummary = activeItems.length
+      ? activeItems.map((it) => sanitizeOpsText(it.roomSummary || it.roomType || it.roomName || it.detail || '', 80)).filter(Boolean).join(' · ')
+      : sanitizeOpsText(o.roomSummary || o.roomType || '', 120);
+
+    const itemCodes = Array.from(new Set(
+      activeItems.map((it) => sanitizeOpsText(it.supplierCodeRef || '', 40)).filter(Boolean)
+    ));
+    const supplierCodeRef = itemCodes.length
+      ? itemCodes.join(', ')
+      : sanitizeOpsText(o.supplierCodeRef || o.primarySupplierCodeRef || '', 80);
+
+    const qty = Math.max(0, Number(o.qty ?? o.totalRooms ?? o.quantity) || activeItems.length || 0);
+    const roomNights = computeOrderRoomNights(o, activeItems, qty);
+
+    const tr = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
+    const ar = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    const remRec = Math.max(0, Math.round(Number(o.remainingReceivable ?? Math.max(0, tr - ar)) || 0));
+
+    const hasMissingNet = Number(o.netMissingCount || 0) > 0
+      || (o.totalPayable === undefined && o.totalNet === undefined && (o.orderProfit === null || o.orderProfit === undefined));
+    const netNum = hasMissingNet ? '' : Math.max(0, Math.round(Number(o.totalNet ?? o.totalPayable) || 0));
+    const apNum = Math.max(0, Math.round(Number(o.actualPaid) || 0));
+    const actualPaid = canSeeActualPaid ? apNum : '';
+    const remainingPayable = canSeeActualPaid
+      ? (hasMissingNet ? '' : Math.max(0, Math.round(Number(o.remainingPayable ?? Math.max(0, Number(netNum) - apNum)) || 0)))
+      : '';
+    const orderProfit = hasMissingNet
+      ? ''
+      : Math.round(Number(o.orderProfit !== undefined && o.orderProfit !== null ? o.orderProfit : (tr - Number(netNum))) || 0);
+
+    sumReceivable += tr;
+    sumActualReceived += ar;
+    sumRemainingReceivable += remRec;
+    if (hasMissingNet) {
+      missingNetOrdersCount += 1;
+    } else {
+      sumNet += Number(netNum);
+      sumProfit += Number(orderProfit);
+      if (canSeeActualPaid && typeof remainingPayable === 'number') {
+        sumRemainingPayable += remainingPayable;
+      }
+    }
+    if (canSeeActualPaid) {
+      sumActualPaid += apNum;
+    }
+
+    const hasManualNoteKey = Object.prototype.hasOwnProperty.call(notesMap, code);
+    const note = hasManualNoteKey
+      ? sanitizeOpsText(notesMap[code] ?? '', 300)
+      : sanitizeOpsText(o.manualPrivateNote ?? o.note ?? '', 300);
+
+    const creatorName = sanitizeOpsText(
+      o.creatorName || o.createdByName || o.salesStaffName || o.salesName || '',
+      80
+    );
+    const operatorName = sanitizeOpsText(
+      o.operatorName || o.assignedOperatorName || '',
+      80
+    );
+
+    return {
+      stt: idx + 1,
+      orderCode: code,
+      bookingDate: o._bookedIso || String(o.bookingDate || o.bookedDate || '').slice(0, 10),
+      checkIn: String(o.checkIn || '').slice(0, 10),
+      checkOut: String(o.checkOut || '').slice(0, 10),
+      guestRepName: sanitizeOpsText(o.guestRepName || o.guestName || '', 80),
+      guestPhone: normalizeLeadingZeroPhoneText(o.guestPhone || ''),
+      ctvName: sanitizeOpsText(o.ctvName || o.customerSource || o.source || '', 60),
+      serviceName,
+      roomSummary,
+      supplierCodeRef,
+      qty,
+      roomNights,
+      totalReceivable: tr,
+      actualReceived: ar,
+      remainingReceivable: remRec,
+      totalNet: netNum,
+      actualPaid,
+      remainingPayable,
+      orderProfit,
+      creatorName,
+      note,
+      operatorName
+    };
+  });
+
+  const lastRow = Math.max(3, rows.length + 2);
+  const summaryTopRow = {};
+  KIEU_GIANG_23_COLUMNS.forEach((col, cIdx) => {
+    if (!col.sumFormula) {
+      summaryTopRow[col.key] = '';
+      return;
+    }
+    if (!canSeeActualPaid && (col.key === 'actualPaid' || col.key === 'remainingPayable')) {
+      summaryTopRow[col.key] = '';
+      return;
+    }
+    const letter = colIndexToSheetLetter(cIdx);
+    const sumVal = rows.reduce((acc, r) => {
+      const n = Number(r?.[col.key]);
+      return acc + (r?.[col.key] !== '' && Number.isFinite(n) ? n : 0);
+    }, 0);
+    summaryTopRow[col.key] = { formula: `SUM(${letter}3:${letter}${lastRow})`, value: Math.round(sumVal) };
+  });
+
+  const columns = KIEU_GIANG_23_COLUMNS.map((c) => ({ ...c }));
+  const sheetValuesMatrix = buildKieuGiang23SheetValuesMatrix({ columns, summaryTopRow, rows });
+
+  return {
+    format: 'kieu_giang_23',
+    ym: targetYm,
+    year: yyyy,
+    month: mm,
+    tabName,
+    canSeeActualPaid,
+    columnCount: columns.length,
+    columns,
+    headers: columns.map((c) => c.header),
+    summaryTopRow,
+    rows,
+    sheetValuesMatrix,
+    missingNetOrdersCount,
+    totals: {
+      orderCount: rows.length,
+      totalReceivable: sumReceivable,
+      actualReceived: sumActualReceived,
+      remainingReceivable: sumRemainingReceivable,
+      totalNet: sumNet,
+      ...(canSeeActualPaid ? { actualPaid: sumActualPaid, remainingPayable: sumRemainingPayable } : {}),
+      orderProfit: sumProfit
+    }
+  };
+}
 
 function colIndexToSheetLetter(idx) {
   let n = idx + 1;
@@ -2262,6 +2633,9 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
   tabName,
   yyyy,
   effectiveStaffId,
+  targetStaffEmail = '',
+  targetSpreadsheetId = '',
+  isKieuGiang23 = false,
   staffProfileSnap,
   matchedOrders,
   itemsByOrder,
@@ -2269,6 +2643,10 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
   ym,
   manualNotesPatch
 }) {
+  assertNotForbiddenTemplateSheet(driveFolderId);
+  if (targetSpreadsheetId) {
+    assertNotForbiddenTemplateSheet(targetSpreadsheetId);
+  }
   if (await containsForbiddenPriceSheet(driveFolderId)) {
     throw Object.assign(new Error('FORBIDDEN_PRICE_SHEET_ID'), { status: 403, code: 'FORBIDDEN_PRICE_SHEET_ID' });
   }
@@ -2280,12 +2658,13 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
     : {};
   const cachedEntry = existingSheetsCache[yyyy] || null;
 
-  let spreadsheetId = sanitizeOpsText(cachedEntry?.spreadsheetId || '', 120);
+  let spreadsheetId = sanitizeOpsText(targetSpreadsheetId || cachedEntry?.spreadsheetId || '', 120);
   let spreadsheetUrl = sanitizeOpsText(cachedEntry?.webViewLink || cachedEntry?.spreadsheetUrl || '', 300);
   let metaJson = null;
 
   // 1. Verify cached spreadsheetId if present
   if (spreadsheetId) {
+    assertNotForbiddenTemplateSheet(spreadsheetId);
     if (await isForbiddenTargetSheetId(spreadsheetId)) {
       throw Object.assign(new Error('FORBIDDEN_PRICE_SHEET_ID'), { status: 403, code: 'FORBIDDEN_PRICE_SHEET_ID' });
     }
@@ -2302,7 +2681,7 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
     }
   }
 
-  // 2. Search-Before-Create inside internal OPS_EXPORT_DRIVE_FOLDER_ID (0 anyoneWithLink!)
+  // 2. Search-Before-Create inside internal Sales Export Root Folder (0 anyoneWithLink, 0 cross-Sales sharing!)
   if (!spreadsheetId) {
     const safeName = sheetBaseName.replace(/'/g, '');
     const safeFolder = driveFolderId.replace(/'/g, '');
@@ -2336,12 +2715,30 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
       const created = await createRes.json().catch(() => ({}));
       spreadsheetId = String(created?.id || '');
       spreadsheetUrl = String(created?.webViewLink || (spreadsheetId ? `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit` : ''));
+
+      // Grant private per-Sales writer permission ONLY to this Sales's own email (0 anyoneWithLink, 0 peer Sales)
+      const ownEmail = String(targetStaffEmail || '').trim().toLowerCase();
+      if (isKieuGiang23 && spreadsheetId && ownEmail && ownEmail.includes('@')) {
+        await fetcher(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              type: 'user',
+              role: 'writer',
+              emailAddress: ownEmail
+            })
+          }
+        ).catch(() => null);
+      }
     }
   }
 
   if (!spreadsheetId) {
     throw Object.assign(new Error('MISSING_SPREADSHEET_ID'), { status: 502, code: 'DRIVE_CREATE_FAILED' });
   }
+  assertNotForbiddenTemplateSheet(spreadsheetId);
   if (await isForbiddenTargetSheetId(spreadsheetId)) {
     throw Object.assign(new Error('FORBIDDEN_PRICE_SHEET_ID'), { status: 403, code: 'FORBIDDEN_PRICE_SHEET_ID' });
   }
@@ -2400,12 +2797,12 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
         const headerRow = Array.isArray(rawValues[0]) ? rawValues[0] : [];
         let codeIdx = headerRow.findIndex((h) => {
           const fh = foldVi(h);
-          return fh === 'ma code' || fh === 'ma noi bo';
+          return fh === 'ma yeu cau' || fh === 'ma code' || fh === 'ma noi bo';
         });
         if (codeIdx < 0) codeIdx = 1; // Column B fallback
         const noteIdx = headerRow.findIndex((h) => {
           const fh = foldVi(h);
-          return fh === 'note' || fh.includes('ghi chu rieng');
+          return fh === 'ghi chu' || fh === 'note' || fh.includes('ghi chu rieng');
         });
         for (let r = 1; r < rawValues.length; r++) {
           const rowArr = Array.isArray(rawValues[r]) ? rawValues[r] : [];
@@ -2422,24 +2819,38 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
 
   // Merge existing sheet manual notes + explicit patch (preserves unpatched notes AND honors explicit '' deletes)
   const mergedNotes = { ...existingSheetNotes, ...manualNotesPatch };
-  const spec = buildMonthlyMyOrdersExportSpec({
-    orders: matchedOrders,
-    itemsByOrder,
-    actor: exportActor,
-    ym,
-    existingManualNotesByOrderCode: mergedNotes
-  });
+  const spec = isKieuGiang23
+    ? buildKieuGiang23ExportModel(matchedOrders, {
+      actor: exportActor,
+      ym,
+      itemsByOrder,
+      existingManualNotesByOrderCode: mergedNotes
+    })
+    : buildMonthlyMyOrdersExportSpec({
+      orders: matchedOrders,
+      itemsByOrder,
+      actor: exportActor,
+      ym,
+      existingManualNotesByOrderCode: mergedNotes
+    });
 
   const preservedManualNotesCount = spec.rows.reduce(
-    (cnt, r) => cnt + (String(r.manualPrivateNote || '').trim() ? 1 : 0),
+    (cnt, r) => cnt + (String(r.note ?? r.manualPrivateNote ?? '').trim() ? 1 : 0),
     0
   );
 
-  // 5. Build 2D RAW values matrix (Row 1 = Summary Top Row, Row 2 = Headers, Row 3+ = Data Rows)
-  const summaryValues = spec.columns.map((col) => toSheetRawCellValue(col, spec.summaryTopRow?.[col.key] ?? ''));
-  const headerValues = spec.columns.map((col) => sanitizeExcelCellValue(col.header || col.key, 120));
-  const dataValues = spec.rows.map((row) => spec.columns.map((col) => toSheetRawCellValue(col, row?.[col.key] ?? '')));
-  const valuesMatrix = [summaryValues, headerValues, ...dataValues];
+  // 5. Build 2D values matrix (Row 1 = Summary Top Row, Row 2 = Headers, Row 3+ = Data Rows)
+  let valuesMatrix;
+  let valueInputOption = 'RAW';
+  if (isKieuGiang23) {
+    valuesMatrix = spec.sheetValuesMatrix;
+    valueInputOption = 'USER_ENTERED';
+  } else {
+    const summaryValues = spec.columns.map((col) => toSheetRawCellValue(col, spec.summaryTopRow?.[col.key] ?? ''));
+    const headerValues = spec.columns.map((col) => sanitizeExcelCellValue(col.header || col.key, 120));
+    const dataValues = spec.rows.map((row) => spec.columns.map((col) => toSheetRawCellValue(col, row?.[col.key] ?? '')));
+    valuesMatrix = [summaryValues, headerValues, ...dataValues];
+  }
   const endColLetter = colIndexToSheetLetter(Math.max(0, spec.columns.length - 1));
 
   const writeRes = await fetcher(
@@ -2448,7 +2859,7 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({
-        valueInputOption: 'RAW',
+        valueInputOption,
         data: [
           {
             range: `'${tabName}'!A1:${endColLetter}${valuesMatrix.length}`,
@@ -2670,14 +3081,21 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   const [yyyy, mm] = ym.split('-');
   const ymCompact = `${yyyy}${mm}`;
 
+  const isKieuGiang23 = String(body?.format || body?.template || '').trim().toLowerCase() === 'kieu_giang_23';
+  const targetSpreadsheetId = sanitizeOpsText(body?.targetSpreadsheetId || body?.spreadsheetId || '', 120);
+  if (targetSpreadsheetId) {
+    assertNotForbiddenTemplateSheet(targetSpreadsheetId);
+  }
+
   // Live fail-closed check before heavy reads if mode === 'gsheet'
-  const driveFolderId = String(env?.OPS_EXPORT_DRIVE_FOLDER_ID || '').trim();
+  const driveFolderId = resolveSalesExportRootFolderId(env, config);
   if (mode === 'gsheet' && targetEnv === 'live' && !driveFolderId) {
     return jsonResponse(
       {
         ok: false,
-        error: 'MISSING_EXPORT_DRIVE_FOLDER',
-        message: 'Môi trường Live chưa cấu hình OPS_EXPORT_DRIVE_FOLDER_ID để lưu Google Trang tính nội bộ.'
+        error: 'EXPORT_DRIVE_FOLDER_NOT_CONFIGURED',
+        code: 'EXPORT_DRIVE_FOLDER_NOT_CONFIGURED',
+        message: 'Chưa cấu hình biến môi trường OPS_SALES_EXPORT_ROOT_FOLDER_ID (EXT6) để lưu Google Trang tính riêng theo từng Sales. Vui lòng nạp OPS_SALES_EXPORT_ROOT_FOLDER_ID trên Cloudflare Pages hoặc tiếp tục dùng nút Xuất Excel (.xlsx) 23 cột.'
       },
       503,
       corsHeaders
@@ -2704,14 +3122,22 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   const effectiveStaffName = requestedStaffId
     ? (targetStaffProfile?.fullName || targetStaffProfile?.name || targetStaffProfile?.displayName || (requestedStaffId === actorStaffId ? actor?.name : '') || effectiveStaffId)
     : (targetStaffProfile?.fullName || targetStaffProfile?.name || targetStaffProfile?.displayName || actor?.name || effectiveStaffId);
-  const { sheetBaseName, xlsxFileName, tabName } = buildMonthlyExportFileNames({
-    staffName: effectiveStaffName,
-    staffId: effectiveStaffId,
-    ym
-  });
+  const { sheetBaseName, xlsxFileName, tabName } = isKieuGiang23
+    ? buildSalesYearExportFileName({
+      staffId: effectiveStaffId,
+      staffName: effectiveStaffName,
+      ym
+    })
+    : buildMonthlyExportFileNames({
+      staffName: effectiveStaffName,
+      staffId: effectiveStaffId,
+      ym
+    });
 
   // Enforce Manager branch clamping if staffIdOverride targets another branch
-  let targetStaffEmail = '';
+  let targetStaffEmail = String(
+    targetStaffProfile?.email || targetStaffProfile?.staffEmail || (!requestedStaffId ? actor?.email : '') || ''
+  ).trim().toLowerCase();
   if (requestedStaffId) {
     targetStaffEmail = String(targetStaffProfile?.email || targetStaffProfile?.staffEmail || '').trim().toLowerCase();
     if (actor.isManager && !actor.canViewAllBranches && targetStaffProfile) {
@@ -2877,16 +3303,24 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
 
   // Mode 1: xlsx_data (returns spec for OpsXlsxBuilder with summaryTopRow & strict RBAC columns)
   if (mode === 'xlsx_data') {
-    const spec = buildMonthlyMyOrdersExportSpec({
-      orders: matchedOrders,
-      itemsByOrder,
-      actor: exportActor,
-      ym,
-      existingManualNotesByOrderCode: manualNotesPatch
-    });
+    const spec = isKieuGiang23
+      ? buildKieuGiang23ExportModel(matchedOrders, {
+        actor: exportActor,
+        ym,
+        itemsByOrder,
+        existingManualNotesByOrderCode: manualNotesPatch
+      })
+      : buildMonthlyMyOrdersExportSpec({
+        orders: matchedOrders,
+        itemsByOrder,
+        actor: exportActor,
+        ym,
+        existingManualNotesByOrderCode: manualNotesPatch
+      });
     return jsonResponse({
       ok: true,
       mode: 'xlsx_data',
+      format: isKieuGiang23 ? 'kieu_giang_23' : 'legacy_monthly',
       dataEnv: targetEnv,
       ym,
       staffId: effectiveStaffId,
@@ -2932,6 +3366,9 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
         tabName,
         yyyy,
         effectiveStaffId,
+        targetStaffEmail,
+        targetSpreadsheetId,
+        isKieuGiang23,
         staffProfileSnap,
         matchedOrders,
         itemsByOrder,
@@ -2942,6 +3379,7 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
       return jsonResponse({
         ok: true,
         mode: 'gsheet',
+        format: isKieuGiang23 ? 'kieu_giang_23' : 'legacy_monthly',
         driver: resA.driver,
         isPreviewOnly: false,
         dataEnv: targetEnv,
@@ -2990,19 +3428,26 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
     }
 
     const mergedNotes = { ...prevNotes, ...manualNotesPatch };
-    const spec = buildMonthlyMyOrdersExportSpec({
-      orders: matchedOrders,
-      itemsByOrder,
-      actor: exportActor,
-      ym,
-      existingManualNotesByOrderCode: mergedNotes
-    });
+    const spec = isKieuGiang23
+      ? buildKieuGiang23ExportModel(matchedOrders, {
+        actor: exportActor,
+        ym,
+        itemsByOrder,
+        existingManualNotesByOrderCode: mergedNotes
+      })
+      : buildMonthlyMyOrdersExportSpec({
+        orders: matchedOrders,
+        itemsByOrder,
+        actor: exportActor,
+        ym,
+        existingManualNotesByOrderCode: mergedNotes
+      });
 
     const nextTabNotes = { ...mergedNotes };
     let preservedManualNotesCount = 0;
     for (const r of spec.rows) {
       const oc = String(r.orderCode || '').toUpperCase();
-      const note = sanitizeOpsText(r.manualPrivateNote ?? '', 300);
+      const note = sanitizeOpsText(r.note ?? r.manualPrivateNote ?? '', 300);
       if (oc) {
         if (note || Object.prototype.hasOwnProperty.call(mergedNotes, oc)) {
           nextTabNotes[oc] = note;
@@ -3105,13 +3550,24 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
   }
 
-  // Hard guard: reject any reference to FORBIDDEN_PRICE_SHEET_ID across all input fields
+  // Hard guard: reject any reference to FORBIDDEN_PRICE_SHEET_ID or FORBIDDEN_TEMPLATE_SHEET_IDS across all input fields
   if (await containsForbiddenPriceSheet(body)) {
     return jsonResponse(
       {
         ok: false,
         error: 'FORBIDDEN_PRICE_SHEET_ID',
         message: 'Cam tuyet doi truy cap hoac xuat du lieu lien quan den Sheet Gia goc.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+  if (containsForbiddenTemplateSheet(body)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FORBIDDEN_TEMPLATE_SHEET_WRITE',
+        message: 'Cam tuyet doi ghi hoac chinh sua file Google Trang tinh mau goc Kieu Giang.'
       },
       403,
       corsHeaders
@@ -3141,6 +3597,17 @@ export async function onRequestPost(context) {
     }
     if (action === 'export_my_orders_monthly') {
       return await handleExportMyOrdersMonthly(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'export_my_orders_google_sheet' || action === 'save_orders_to_google_sheet') {
+      return await handleExportMyOrdersMonthly(
+        env,
+        auth.saToken,
+        auth.actor,
+        { ...body, mode: 'gsheet', format: 'kieu_giang_23' },
+        config,
+        fetcher,
+        corsHeaders
+      );
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

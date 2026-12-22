@@ -649,17 +649,19 @@ function buildFallbackExportNames(actorObj = {}, targetYm = '') {
   const safeYm = String(targetYm || getCurrentVnYm());
   const yyyy = safeYm.slice(0, 4);
   const mm = safeYm.slice(5, 7);
+  const staffId = String(actorObj?.staffId || 'NV000').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'NV000';
   const rawName = String(actorObj?.name || actorObj?.displayName || '').trim();
-  const displayName = (rawName && !rawName.includes('@')) ? rawName : String(actorObj?.staffId || 'NV').trim();
+  const displayName = (rawName && !rawName.includes('@')) ? rawName : staffId;
   const safeFile = displayName
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .replace(/[^A-Za-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '') || 'NV';
+    .replace(/^_+|_+$/g, '') || staffId;
+  const sheetBaseName = `TimesTravel_DonHang_${staffId}_${safeFile}_${yyyy}`;
   return {
-    sheetBaseName: `Booking _ ${displayName} _ ${yyyy}`,
-    xlsxFileName: `Booking_${safeFile}_${yyyy}_T${mm}.xlsx`,
+    sheetBaseName,
+    xlsxFileName: `${sheetBaseName}_T${mm}.xlsx`,
     tabName: `T${mm} EXPORT ${yyyy}`
   };
 }
@@ -1216,12 +1218,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const noteParts = [
       `Tab: ${tabName}`,
       `${rows.length} đơn`,
-      `Bảo toàn ${Number(resPayload?.preservedManualNotesCount) || 0} ghi chú riêng`,
-      spec.canSeeActualPaid === false ? '22 cột Sales (đã bỏ Thực chi)' : 'Đủ 23 cột chuẩn'
+      `Bảo toàn ${Number(resPayload?.preservedManualNotesCount) || 0} ghi chú`,
+      spec.canSeeActualPaid === false
+        ? '23 cột A–W mẫu Kiều Giang (Sales: để trống Thực chi)'
+        : 'Đủ 23 cột A–W mẫu Kiều Giang'
     ];
-    if (Number(spec.missingNetOrdersCount || 0) > 0) {
-      noteParts.push(`Còn ${spec.missingNetOrdersCount} đơn Chờ NET`);
-    }
     infoBox.textContent = noteParts.join(' · ');
     mBody.appendChild(infoBox);
 
@@ -1238,15 +1239,16 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       mBody.appendChild(linkRow);
     }
 
+    const readSumNum = (val) => (val && typeof val === 'object' ? Number(val.value) || 0 : Number(val) || 0);
     const sumRow = el(doc, 'div', 'tt-ol-mirror-summary');
-    sumRow.textContent = `Dòng 1 Tổng tháng ${targetYm}: Tổng thu ${formatVnd(summaryTop.totalReceivable || 0)} · Thực thu ${formatVnd(summaryTop.actualReceived || 0)} · Lợi nhuận ${formatVnd(summaryTop.orderProfit || 0)} · Còn nợ ${formatVnd(summaryTop.remainingReceivable || 0)}`;
+    sumRow.textContent = `Hàng 1 (=SUM) ${tabName}: Tổng thu ${formatVnd(readSumNum(summaryTop.totalReceivable))} · Thực thu ${formatVnd(readSumNum(summaryTop.actualReceived))} · Lợi nhuận ${formatVnd(readSumNum(summaryTop.orderProfit))} · Còn phải thu ${formatVnd(readSumNum(summaryTop.remainingReceivable))}`;
     mBody.appendChild(sumRow);
 
     const noteInputs = new Map();
     const tblWrap = el(doc, 'div', 'tt-ol-mirror-table-wrap');
     const tbl = el(doc, 'table', 'tt-ol-mirror-table');
     const thRow = doc.createElement('tr');
-    for (const h of ['Mã Code', 'Khách / Dịch vụ', 'Tổng thu', 'Lợi nhuận', 'Note (Cột 13 · Nhập tay)']) {
+    for (const h of ['Mã yêu cầu', 'Khách / Dịch vụ', 'Tổng thu', 'Lợi nhuận', 'Ghi chú (Cột V)']) {
       thRow.appendChild(el(doc, 'th', '', h));
     }
     const thead = doc.createElement('thead');
@@ -1263,19 +1265,15 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     } else {
       for (const r of rows) {
         const tr = doc.createElement('tr');
-        const combinedCodeText = r.combinedOrderCode
-          || (r.supplierCodeRefs
-            ? `Mã nội bộ: ${r.orderCode || ''}\nCODE NCC: ${r.supplierCodeRefs}`
-            : `Mã nội bộ: ${r.orderCode || ''}`);
-        tr.appendChild(el(doc, 'td', 'is-code is-multiline', combinedCodeText));
-        tr.appendChild(el(doc, 'td', '', `${r.guestRepName || ''} · ${r.serviceNames || ''}`));
+        tr.appendChild(el(doc, 'td', 'is-code', String(r.orderCode || '')));
+        tr.appendChild(el(doc, 'td', '', `${r.guestRepName || ''} · ${r.serviceName || r.serviceNames || ''}`));
         tr.appendChild(el(doc, 'td', 'is-num', formatVnd(r.totalReceivable || 0)));
-        tr.appendChild(el(doc, 'td', 'is-num', typeof r.orderProfit === 'number' ? formatVnd(r.orderProfit) : String(r.orderProfit || 'Chờ NET')));
+        tr.appendChild(el(doc, 'td', 'is-num', typeof r.orderProfit === 'number' ? formatVnd(r.orderProfit) : ''));
         const tdNote = doc.createElement('td');
         const inp = doc.createElement('input');
         inp.type = 'text';
         inp.className = 'tt-ol-input tt-ol-mirror-note-input';
-        inp.value = String(r.manualPrivateNote ?? r.note ?? '');
+        inp.value = String(r.note ?? r.manualPrivateNote ?? '');
         inp.disabled = roleFlags.isPersonaReadOnly;
         inp.placeholder = 'Ghi chú riêng (xóa trắng để bỏ ghi chú)...';
         inp.setAttribute('data-mirror-note-order', r.orderCode || '');
@@ -1312,6 +1310,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       try {
         const res2 = await client.exportMyOrdersMonthly({
           mode: 'gsheet',
+          format: 'kieu_giang_23',
           ym: targetYm,
           manualNotesPatch
         });
@@ -1351,30 +1350,40 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     syncSharedState(ctx, state);
     exportXlsxBtn.disabled = true;
     try {
-      const res = await client.exportMyOrdersMonthly({ mode: 'xlsx_data', ym });
+      const res = await client.exportMyOrdersMonthly({ mode: 'xlsx_data', format: 'kieu_giang_23', ym });
       const spec = res?.spec || {};
       const fallbackNames = buildFallbackExportNames(actor, ym);
-      const { buildOpsWorkbookXlsx, triggerXlsxDownload } = await import('../../utils/OpsXlsxBuilder.js');
-      const tabName = res?.tabName || fallbackNames.tabName;
+      const {
+        KIEU_GIANG_23_COLUMNS,
+        buildKieuGiang23SummaryRow,
+        buildOpsWorkbookXlsx,
+        triggerXlsxDownload
+      } = await import('../../utils/OpsXlsxBuilder.js');
+      const tabName = res?.tabName || spec.tabName || fallbackNames.tabName;
+      const exportColumns = Array.isArray(spec.columns) && spec.columns.length === 23
+        ? spec.columns
+        : KIEU_GIANG_23_COLUMNS;
+      const exportRows = Array.isArray(spec.rows) ? spec.rows : [];
+      const hideActualPaid = spec.canSeeActualPaid === false || !roleFlags.canSeeActualPaid;
+      const summaryTopRow = (spec.summaryTopRow && typeof spec.summaryTopRow === 'object')
+        ? spec.summaryTopRow
+        : buildKieuGiang23SummaryRow(exportRows, { hideActualPaid });
       const bytes = buildOpsWorkbookXlsx({
         sheets: [{
           name: tabName,
-          columns: spec.columns || [],
-          rows: spec.rows || [],
-          summaryTopRow: spec.summaryTopRow || null
+          columns: exportColumns,
+          rows: exportRows,
+          summaryTopRow
         }],
         canViewFinancialColumns: true,
         canViewNet: true,
         canViewCommission: true,
-        canViewActualPaid: spec.canSeeActualPaid === true
+        canViewActualPaid: true
       });
       const fileName = res?.xlsxFileName || res?.fileName || fallbackNames.xlsxFileName;
       triggerXlsxDownload(bytes, fileName);
-      const count = Array.isArray(spec.rows) ? spec.rows.length : 0;
-      const warnNet = Number(spec.missingNetOrdersCount || 0) > 0
-        ? ` (${spec.missingNetOrdersCount} đơn Chờ NET)`
-        : '';
-      ctx.onToast?.(`Đã xuất ${count} đơn tháng ${ym} ra ${fileName}${warnNet}.`, 'success');
+      const count = exportRows.length;
+      ctx.onToast?.(`Đã xuất ${count} đơn (${tabName}) ra ${fileName} theo mẫu 23 cột A–W.`, 'success');
     } catch (err) {
       ctx.onToast?.(err?.message || 'Không thể xuất file Excel tháng này.', 'error');
     } finally {
@@ -1392,7 +1401,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     syncSharedState(ctx, state);
     exportSheetBtn.disabled = true;
     try {
-      const res = await client.exportMyOrdersMonthly({ mode: 'gsheet', ym });
+      const res = await client.exportMyOrdersMonthly({ mode: 'gsheet', format: 'kieu_giang_23', ym });
       if (destroyed) return;
       const isLiveSheet = Boolean(
         res?.driver === 'google_sheets_api'
@@ -1406,7 +1415,15 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       }
       openPilotSheetMirrorModal(res, ym);
     } catch (err) {
-      ctx.onToast?.(err?.message || 'Không thể lưu sang Google Trang tính.', 'error');
+      const errCode = String(err?.code || err?.error || '');
+      if (errCode === 'EXPORT_DRIVE_FOLDER_NOT_CONFIGURED') {
+        ctx.onToast?.(
+          err?.message || 'Chưa cấu hình OPS_SALES_EXPORT_ROOT_FOLDER_ID. Vui lòng nạp biến trên Cloudflare hoặc dùng Xuất Excel (.xlsx) 23 cột.',
+          'warn'
+        );
+      } else {
+        ctx.onToast?.(err?.message || 'Không thể lưu sang Google Trang tính.', 'error');
+      }
     } finally {
       if (!destroyed) exportSheetBtn.disabled = false;
     }

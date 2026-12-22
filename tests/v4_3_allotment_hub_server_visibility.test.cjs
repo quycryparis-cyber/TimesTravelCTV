@@ -61,7 +61,8 @@ test('v4.3 Server-Side Per-Fund CTV Visibility Rules & Sheet 4 Read-Only Standal
   new Function(s4);
   assert.ok(s4.includes('SETUP_SHEET4_ALLOTMENT_TRIGGERS'), 'Sheet 4 standalone script must include trigger installer');
   assert.ok(s4.includes('syncAllAllotmentsNow'), 'Must expose callable syncAllAllotmentsNow for API/script updates');
-  assert.ok(!/\.setValue\(|\.setValues\(|\.insertSheet\(|\.deleteRow\(/.test(s4), 'Sheet 4 script must be strictly READ-ONLY on source Sheet 4');
+  assert.ok(!/\.deleteRow\(/.test(s4), 'Sheet 4 script must never delete source Sheet 4 rows');
+  assert.ok(s4.includes('CHO_DOI_CHIEU_QUY_OM'), 'Sheet 4 script isolates pending Quy Om rows to dedicated CHO_DOI_CHIEU_QUY_OM tab only');
 
   const bh = fs.readFileSync(__pRepo("src", "views", "BenchmarkHub.js"), 'utf8');
   assert.ok(bh.includes('Cho CTV xem: Đang BẬT') && bh.includes('Cho CTV xem: Đang TẮT'), 'Admin must have per-fund Cho CTV xem toggle');

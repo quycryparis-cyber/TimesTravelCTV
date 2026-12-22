@@ -33,6 +33,49 @@ const MAX_ORDERS_PER_CALL = 10;
 const MAX_DRAIN_ITERATIONS = 40;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+export const RECONCILE_2027_UI_SPEC = Object.freeze({
+  startDate: '2027-01-01',
+  maxRows: 5000,
+  warnThresholdRatio: 0.8,
+  warnRows: 4000,
+  companyPasteRange: 'A2:J5000',
+  phuongLinhPasteRange: 'A2:U5000',
+  companyConfirmCol: 'L',
+  phuongLinhConfirmCol: 'W',
+  companySuggestCol: 'Q',
+  phuongLinhSuggestCol: 'X',
+  companyReasonCol: 'R',
+  phuongLinhReasonCol: 'AA',
+  emailScanEnabled: false,
+  tourkitEnabled: false
+});
+
+export function computeReconcile2027BannerState(rowCount = 0) {
+  const currentRows = Math.max(0, Math.floor(Number(rowCount) || 0));
+  const maxRows = RECONCILE_2027_UI_SPEC.maxRows;
+  const warnRows = RECONCILE_2027_UI_SPEC.warnRows;
+  const ratio = maxRows > 0 ? currentRows / maxRows : 0;
+  const usagePct = Math.round(ratio * 1000) / 10;
+  const warnCapacity80 = currentRows >= warnRows;
+  const overCapacity = currentRows > maxRows;
+  const fmtInt = (n) => String(Math.max(0, Math.round(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return {
+    currentRows,
+    maxRows,
+    warnRows,
+    usagePct,
+    barWidthPct: Math.min(100, Math.max(0, usagePct)),
+    warnCapacity80,
+    overCapacity,
+    counterLabel: `${fmtInt(currentRows)} / ${fmtInt(maxRows)} dòng`,
+    warningText: overCapacity
+      ? `Cảnh báo vượt ngưỡng: Đã vượt giới hạn 5.000 dòng (${fmtInt(currentRows)} / 5.000 dòng). Vui lòng tách kỳ trước khi dán thêm.`
+      : (warnCapacity80
+          ? `Cảnh báo dung lượng >= 80%: Đã sử dụng ${fmtInt(currentRows)} / 5.000 dòng (${usagePct}%). Vui lòng chuẩn bị tách kỳ Đối soát 2027.`
+          : '')
+  };
+}
+
 const PILOT_SIM_SCENARIOS = Object.freeze([
   {
     id: 'exact_single',
@@ -477,6 +520,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   let fundLedgers = [];
   let reviewQueue = [];
   let pendingLoyaltyCount = 0;
+  let reconcile2027RowCount = 0;
 
   let loading = true;
   let loadError = '';
@@ -641,6 +685,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         ? txRes.transactions
         : (Array.isArray(txRes?.items) ? txRes.items : []);
       transactions = rawTxList.map(normalizeTx);
+      const apiCapRows = Number(txRes?.reconcile2027Capacity?.currentRows ?? 0);
+      reconcile2027RowCount = Math.max(transactions.length, Number.isFinite(apiCapRows) ? apiCapRows : 0);
 
       const topAllocs = Array.isArray(txRes?.allocations) ? txRes.allocations : [];
       const mergedAllocs = [];
@@ -2414,6 +2460,64 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     return card;
   }
 
+  function buildReconcile2027StatusStrip(rowCountOverride = null) {
+    const effectiveRows = rowCountOverride !== null
+      ? Math.max(0, Math.floor(Number(rowCountOverride) || 0))
+      : Math.max(reconcile2027RowCount, transactions.length);
+    const st = computeReconcile2027BannerState(effectiveRows);
+
+    const box = el(doc, 'section', 'ops-card ops-reconcile-2027-strip');
+    box.setAttribute('data-reconcile-2027-strip', 'true');
+    box.style.margin = '10px 0';
+    box.style.padding = '12px 14px';
+    box.style.borderLeft = st.warnCapacity80 ? '4px solid #b45309' : '4px solid #0f766e';
+    box.style.background = st.warnCapacity80 ? '#fffbeb' : '#f8fafc';
+
+    const headRow = el(doc, 'div', 'ops-fin-m-card-top');
+    headRow.append(
+      el(doc, 'strong', 'ops-fin-m-code', 'Đối soát 2027 (Tối đa 5.000 dòng)'),
+      el(doc, 'span', `ops-fin-pill-tag ${st.warnCapacity80 ? 'is-peach' : 'is-mint'}`, `${st.counterLabel} (${st.usagePct}%)`)
+    );
+    headRow.lastChild.setAttribute('data-reconcile-2027-counter', String(st.currentRows));
+    box.appendChild(headRow);
+
+    const track = el(doc, 'div', '');
+    track.style.height = '6px';
+    track.style.borderRadius = '999px';
+    track.style.background = '#e2e8f0';
+    track.style.margin = '8px 0';
+    track.style.overflow = 'hidden';
+    const fill = el(doc, 'div', '');
+    fill.style.height = '100%';
+    fill.style.width = `${st.barWidthPct}%`;
+    fill.style.background = st.overCapacity ? '#dc2626' : (st.warnCapacity80 ? '#d97706' : '#0f766e');
+    track.appendChild(fill);
+    box.appendChild(track);
+
+    if (st.warnCapacity80) {
+      const warnBar = el(doc, 'div', 'ops-alert ops-alert-amber', st.warningText);
+      warnBar.setAttribute('data-reconcile-2027-warn', 'true');
+      warnBar.style.margin = '6px 0 8px';
+      box.appendChild(warnBar);
+    }
+
+    const pasteNote = el(
+      doc,
+      'div',
+      'ops-help',
+      'Vùng dán sao kê 2027: TK Công ty dán A:J (A2:J5000, không đè cột K); TK Phương Linh dán A:U (A2:U5000, không đè cột V). Hỗ trợ dán vượt dòng 500 tới 5.000 dòng, cảnh báo từ 80% (4.000 dòng); không quét email, không dùng Tourkit, không đổi file 2026.'
+    );
+    const yellowNote = el(
+      doc,
+      'div',
+      'ops-help',
+      'Kích hoạt lập Phiếu thu: Chỉ ô vàng xác nhận L (TK Công ty) hoặc W (TK Phương Linh) mới tự lập/xuất Phiếu thu nguyên tử (cột gợi ý Q/X chỉ đọc). Hệ thống không tự gửi Phiếu thu cho khách và không tự tính VAT theo ngày tiền về.'
+    );
+    yellowNote.style.marginTop = '4px';
+    box.append(pasteNote, yellowNote);
+    return box;
+  }
+
   function buildImportSheetsPanel() {
     const card = el(doc, 'section', 'ops-card');
     card.appendChild(el(doc, 'h2', 'ops-section-title', 'Nhập File Đối soát / File Vé máy bay & Sao kê NH'));
@@ -2448,6 +2552,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     }
 
     if (importSubTab === 'reconcile_sheet' || importSubTab === 'flight_ticket_sheet') {
+      const stripHost = el(doc, 'div', '');
+      stripHost.appendChild(buildReconcile2027StatusStrip(Math.max(reconcile2027RowCount, transactions.length)));
+      card.appendChild(stripHost);
+
       const form = el(doc, 'form', 'ops-form-stack');
       const isFlight = importSubTab === 'flight_ticket_sheet';
 
@@ -2487,12 +2595,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
       const updatePrev = () => {
         const rows = parseReconcileSheetLines(area.value, { defaultAccountGroup: agSel.value });
+        const projectedRows = Math.max(rows.length, reconcile2027RowCount, transactions.length);
+        stripHost.innerHTML = '';
+        stripHost.appendChild(buildReconcile2027StatusStrip(projectedRows));
+        const capState = computeReconcile2027BannerState(rows.length);
         submitBtn.textContent = `${isFlight ? 'Nhập File Vé máy bay' : 'Nhập File Đối soát'} (${rows.length} dòng)`;
-        submitBtn.disabled = busy || rows.length === 0;
+        submitBtn.disabled = busy || rows.length === 0 || capState.overCapacity;
         const missingCode = rows.filter((r) => !r.orderCode).length;
         const fundRows = rows.filter((r) => r.statusColumnLabel).length;
+        const capSuffix = capState.overCapacity
+          ? ' · VƯỢT GIỚI HẠN 5.000 DÒNG (cần tách bớt).'
+          : (capState.warnCapacity80 ? ` · Cảnh báo >= 80% (${capState.counterLabel}).` : '');
         preview.textContent = rows.length
-          ? `Nhận diện ${rows.length} dòng · ${fundRows} dòng ghi Sổ quỹ Tình trạng · ${missingCode} dòng thiếu Mã đơn (sẽ đẩy vào Hàng chờ đối soát).`
+          ? `Nhận diện ${rows.length} dòng · ${fundRows} dòng ghi Sổ quỹ Tình trạng · ${missingCode} dòng thiếu Mã đơn (sẽ đẩy vào Hàng chờ đối soát)${capSuffix}`
           : 'Chưa có dòng dữ liệu hợp lệ.';
       };
       area.addEventListener('input', updatePrev);
@@ -3133,6 +3248,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
     kpi2.append(k1, k2);
     container.appendChild(kpi2);
+
+    // 3b. Reconcile 2027 Status Strip (X / 5.000 dòng, >= 80% warning, A:J / A:U & L/W rules)
+    container.appendChild(buildReconcile2027StatusStrip());
 
     // 4. Secondary Extended Tools Pill Strip (GD / CQ / Sổ quỹ / Hàng chờ / Nhập File)
     const utilPills = el(doc, 'div', 'ops-fin-pill-row');

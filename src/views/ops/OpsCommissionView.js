@@ -302,6 +302,11 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   let policiesList = [];
   let policyDraft = createBlankPolicyDraft(null);
 
+  // v6.8.25: 6-Pillar 2027 dry-run simulation state
+  let sim2027Loading = false;
+  let sim2027Result = null;
+  let sim2027Error = '';
+
   const now = new Date();
   const defaultMonth = params.month !== undefined
     ? String(params.month)
@@ -503,6 +508,128 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       savingPolicy = false;
       if (!destroyed) render();
     }
+  }
+
+  async function handleRunSimulation2027() {
+    if (sim2027Loading) return;
+    sim2027Loading = true;
+    sim2027Error = '';
+    render();
+    try {
+      let res = null;
+      if (ctx.client && typeof ctx.client.simulateCommission2027 === 'function') {
+        res = await ctx.client.simulateCommission2027({ mode: 'simulation' });
+      } else if (ctx.client && typeof ctx.client._request === 'function') {
+        res = await ctx.client._request('/api/ops-commissions', {
+          method: 'POST',
+          body: { action: 'simulate_commission_2027', mode: 'simulation' }
+        });
+      } else {
+        throw new Error('Chưa kết nối API chạy thử hoa hồng 2027.');
+      }
+      if (destroyed) return;
+      sim2027Result = res || null;
+      ctx.onToast?.('Đã chạy xong bộ dữ liệu giả nghiệm thu hoa hồng 2027 (6 trụ cột).', 'success');
+    } catch (err) {
+      if (destroyed) return;
+      sim2027Error = err?.message || 'Không thể chạy thử bộ dữ liệu giả 2027.';
+      ctx.onToast?.(sim2027Error, 'error');
+    } finally {
+      sim2027Loading = false;
+      if (!destroyed) render();
+    }
+  }
+
+  function buildCommission2027TableSection(rows, meta = {}) {
+    const sec = el(doc, 'section', 'ops-card ops-form-stack');
+    sec.setAttribute('data-panel', 'commission-2027-matrix');
+
+    const headRow = el(doc, 'div', 'ops-fin-card-top');
+    const titleWrap = el(doc, 'div', '');
+    titleWrap.append(
+      el(doc, 'h2', 'ops-section-title', 'Bảng đối soát Hoa hồng 6 Trụ cột 2027'),
+      el(
+        doc,
+        'p',
+        'ops-help',
+        meta.dryRun !== false
+          ? `Chế độ chạy thử nghiệm thu (Kỳ chi: ${meta.payoutPeriod || '2027-02'}) — Chỉ bật tính thật 2027 sau khi Kế toán nghiệm thu bộ dữ liệu giả.`
+          : `Chế độ tính thật 2027 (Kỳ chi: ${meta.payoutPeriod || '—'}) — Kế toán đã xác nhận nghiệm thu.`
+      )
+    );
+    headRow.appendChild(titleWrap);
+    sec.appendChild(headRow);
+
+    if (sim2027Error) {
+      sec.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', sim2027Error));
+    }
+
+    const tableWrap = el(doc, 'div', 'ops-table-wrap');
+    const table = el(doc, 'table', 'ops-table');
+    table.setAttribute('data-commission-2027-table', 'true');
+    const thead = doc.createElement('thead');
+    const htr = doc.createElement('tr');
+    [
+      'Mã NV',
+      'Quy chế',
+      'Tháng đặt',
+      'Lợi nhuận đơn',
+      'Nhóm KPI / Bậc toàn phần',
+      'Thưởng vượt / Hướng dẫn / QL VP',
+      'Giữ lại 5%',
+      'Thực chi kỳ này',
+      'Truy lĩnh / Điều chỉnh kỳ sau',
+      'Trạng thái'
+    ].forEach((colLabel) => {
+      htr.appendChild(el(doc, 'th', '', colLabel));
+    });
+    thead.appendChild(htr);
+    table.appendChild(thead);
+
+    const tbody = doc.createElement('tbody');
+    for (const r of rows) {
+      const tr = doc.createElement('tr');
+      tr.setAttribute('data-staff-id', String(r.staffId || ''));
+      const kpiAndTier = [r.kpiGroup || 'NO_KPI', r.tierLabel || (r.tierRatePct !== null && r.tierRatePct !== undefined ? `${r.tierRatePct}%` : '—')].join(' · ');
+      const bonusSummary = [
+        `Vượt: ${formatVnd(r.kpiBonusVnd || 0)}`,
+        `HD: ${formatVnd(r.mentorBonusVnd || 0)}`,
+        `QLVP: ${formatVnd(r.branchManagerBonusVnd || 0)}`
+      ].join(' / ');
+      const retroAndAdj = (Number(r.retroactiveAdjustmentVnd) || 0) + (Number(r.nextPeriodAdjustmentVnd) || 0);
+      const statusText = r.statusLabel || 'Chưa có quy tắc';
+      const isAlertStatus = ['RULE_MISSING', 'PENDING_CONFIRMATION', 'PENDING_DIRECTOR_DECISION'].includes(String(r.statusCode || ''));
+
+      tr.appendChild(el(doc, 'td', '', `${r.staffId || '—'}${r.staffName ? ` · ${r.staffName}` : ''}`));
+      tr.appendChild(el(doc, 'td', '', r.regimeLabel || (r.regime === 'LEGACY_2026' ? '2026 cũ' : '2027 mới')));
+      tr.appendChild(el(doc, 'td', '', r.bookingMonth || '—'));
+      tr.appendChild(el(doc, 'td', '', r.orderProfitVnd !== null && r.orderProfitVnd !== undefined ? formatVnd(r.orderProfitVnd) : '—'));
+      tr.appendChild(el(doc, 'td', '', kpiAndTier));
+      tr.appendChild(el(doc, 'td', '', bonusSummary));
+      tr.appendChild(el(doc, 'td', '', r.retained5PctVnd !== null && r.retained5PctVnd !== undefined ? formatVnd(r.retained5PctVnd) : '—'));
+      tr.appendChild(el(doc, 'td', '', r.netPayableThisPeriodVnd !== null && r.netPayableThisPeriodVnd !== undefined ? formatVnd(r.netPayableThisPeriodVnd) : '—'));
+      tr.appendChild(el(doc, 'td', '', formatVnd(retroAndAdj)));
+      const tdStatus = doc.createElement('td');
+      tdStatus.appendChild(el(doc, 'span', `ops-fin-pill-tag ${isAlertStatus ? 'is-peach' : 'is-mint'}`, statusText));
+      tr.appendChild(tdStatus);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    sec.appendChild(tableWrap);
+
+    if (Array.isArray(meta.adjustments) && meta.adjustments.length > 0) {
+      const adjBox = el(doc, 'div', 'ops-alert ops-alert-amber');
+      adjBox.appendChild(el(
+        doc,
+        'div',
+        '',
+        `Điều chỉnh kỳ sau (đơn hủy sau khi khóa kỳ): ${meta.adjustments.map((a) => `${a.orderCode} (${a.staffId}): ${formatVnd(a.deltaCommissionVnd)}`).join(' · ')}`
+      ));
+      sec.appendChild(adjBox);
+    }
+
+    return sec;
   }
 
   async function loadBoard() {
@@ -882,6 +1009,17 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     );
 
     const hRight = el(doc, 'div', 'ops-fin-m1-head-actions');
+    const sim2027Btn = el(
+      doc,
+      'button',
+      'ops-btn ops-btn-outline ops-btn-sm',
+      sim2027Loading ? 'Đang chạy thử 2027...' : 'Chạy thử nghiệm thu bộ dữ liệu giả 2027'
+    );
+    sim2027Btn.type = 'button';
+    sim2027Btn.setAttribute('data-action', 'simulate-commission-2027');
+    sim2027Btn.disabled = sim2027Loading;
+    sim2027Btn.addEventListener('click', () => handleRunSimulation2027());
+
     const policyBtn = el(
       doc,
       'button',
@@ -907,7 +1045,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       if (activeTab === 'policy') loadPolicies();
       else loadBoard();
     });
-    hRight.append(policyBtn, refreshBtn);
+    hRight.append(sim2027Btn, policyBtn, refreshBtn);
     head.append(hLeft, hRight);
     root.appendChild(head);
 
@@ -964,6 +1102,19 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     if (activeTab === 'policy') {
       root.appendChild(buildPolicyConfigPanel());
       return;
+    }
+
+    const commission2027Rows = Array.isArray(sim2027Result?.rows)
+      ? sim2027Result.rows
+      : (Array.isArray(boardResponse?.commission2027Rows) ? boardResponse.commission2027Rows : null);
+    if (commission2027Rows && commission2027Rows.length > 0) {
+      root.appendChild(buildCommission2027TableSection(commission2027Rows, {
+        dryRun: sim2027Result ? sim2027Result.dryRun : true,
+        payoutPeriod: sim2027Result?.payoutPeriod || boardResponse?.payoutPeriod || filters.month,
+        adjustments: sim2027Result?.adjustments || boardResponse?.commission2027Adjustments || []
+      }));
+    } else if (sim2027Error) {
+      root.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', sim2027Error));
     }
 
     // Flatten & compute order view models

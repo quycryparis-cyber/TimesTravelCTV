@@ -32,6 +32,9 @@ import {
   ALLOCATION_STATUSES,
   REVERSAL_MODES,
   assertFinanceWriteAllowed,
+  computeReconcileIdempotencyKeyAsync,
+  evaluatePendingReceiptAction,
+  normalizeReconcileTxRef,
   normalizeAccountGroup,
   buildCanonicalTxFingerprints,
   computeFundLedgerDelta,
@@ -71,9 +74,44 @@ const MAX_IMPORT_TX_PER_CALL = 100;
 const MAX_RECONCILE_ROWS_PER_CALL = 10;
 const MAX_RECONCILE_UNIQUE_ORDERS_PER_CALL = OPS_CONSTANTS.MAX_RECONCILE_ORDERS_PER_CALL;
 const MAX_RECONCILE_ALLOCATIONS_PER_CALL = 20;
+
+/**
+ * v6.8.25 (#3): Reconcile 2027 operational specification.
+ * - Up to 5,000 rows per sheet (beyond legacy 500-row ceiling) with >= 80% (4,000 rows) capacity warning.
+ * - No email scanning, no Tourkit dependency, 2026 files untouched.
+ * - Only yellow confirmation columns L (Company) / W (Phuong Linh) trigger atomic receipt issuance;
+ *   suggestion columns Q / X are strictly read-only.
+ */
+export const RECONCILE_2027_SPEC = Object.freeze({
+  startDate: '2027-01-01',
+  maxRows: 5000,
+  warnThresholdRatio: 0.8,
+  warnRows: 4000,
+  companyPasteRange: 'A2:J5000',
+  phuongLinhPasteRange: 'A2:U5000',
+  companyConfirmCol: 'L',
+  phuongLinhConfirmCol: 'W',
+  companySuggestCol: 'Q',
+  phuongLinhSuggestCol: 'X',
+  companyReasonCol: 'R',
+  phuongLinhReasonCol: 'AA',
+  emailScanEnabled: false,
+  tourkitEnabled: false
+});
+
+const YELLOW_CONFIRM_COLUMNS = new Set([
+  RECONCILE_2027_SPEC.companyConfirmCol,
+  RECONCILE_2027_SPEC.phuongLinhConfirmCol
+]);
+const SUGGESTION_READONLY_COLUMNS = new Set([
+  RECONCILE_2027_SPEC.companySuggestCol,
+  RECONCILE_2027_SPEC.phuongLinhSuggestCol
+]);
+
 const MUTATION_ACTIONS = new Set([
   'import_transactions',
   'import_reconcile_sheet',
+  'reconcile_confirm_yellow_cell',
   'simulate_pilot_bank_movement',
   'allocate',
   'reverse_allocation',
@@ -81,6 +119,201 @@ const MUTATION_ACTIONS = new Set([
   'drain_pending_loyalty',
   'resolve_grace_order'
 ]);
+
+export function evaluateReconcile2027Capacity(rowCount, spec = RECONCILE_2027_SPEC) {
+  const activeSpec = spec && typeof spec === 'object' ? spec : RECONCILE_2027_SPEC;
+  const currentRows = Math.max(0, Math.floor(Number(rowCount) || 0));
+  const maxRows = Math.max(1, Math.floor(Number(activeSpec.maxRows) || 5000));
+  const warnRows = Math.max(1, Math.floor(Number(activeSpec.warnRows) || Math.round(maxRows * (Number(activeSpec.warnThresholdRatio) || 0.8))));
+  const ratio = currentRows / maxRows;
+  const usagePct = Math.round(ratio * 1000) / 10;
+  const overCapacity = currentRows > maxRows;
+  const atCapacityLimit = currentRows >= maxRows;
+  const warnCapacity80 = currentRows >= warnRows;
+  const remainingRows = Math.max(0, maxRows - currentRows);
+  const status = overCapacity ? 'OVER_CAPACITY' : (warnCapacity80 ? 'WARNING_80' : 'OK');
+  const warningMessage = overCapacity
+    ? `Vuot gioi han ${maxRows.toLocaleString('vi-VN')} dong cua file Doi soat 2027 (hien tai: ${currentRows.toLocaleString('vi-VN')} dong).`
+    : (warnCapacity80
+        ? `Canh bao dung luong >= 80%: da dung ${currentRows.toLocaleString('vi-VN')} / ${maxRows.toLocaleString('vi-VN')} dong (${usagePct}%). Vui long chuan bi tach ky.`
+        : '');
+  return {
+    currentRows,
+    maxRows,
+    warnRows,
+    warnThresholdRatio: Number(activeSpec.warnThresholdRatio) || 0.8,
+    usagePct,
+    remainingRows,
+    exceedsLegacy500: currentRows > 500,
+    supportedBeyond500: !overCapacity,
+    warnCapacity80,
+    atCapacityLimit,
+    overCapacity,
+    status,
+    warningMessage,
+    spec: RECONCILE_2027_SPEC
+  };
+}
+
+export async function computeReconcile2027L1KeyAsync({
+  bankAccountKey = '',
+  txRefNormalized = '',
+  txDateIso = '',
+  direction = BANK_TX_DIRECTIONS.IN,
+  amountVnd = 0
+} = {}) {
+  const dir = normalizeDirection(direction);
+  const acct = String(bankAccountKey || '').trim().toUpperCase().replace(/\s+/g, '');
+  const ref = normalizeReconcileTxRef(txRefNormalized);
+  const dt = String(txDateIso || '').trim().slice(0, 10);
+  const amt = Math.max(0, Math.round(Number(amountVnd) || 0));
+  return computeReconcileIdempotencyKeyAsync({
+    bankAccountKey: `${acct}::${dir}`,
+    txRefNormalized: ref,
+    txDateIso: dt,
+    amountVnd: amt
+  });
+}
+
+export function parseYellowCellAllocations(input = {}, expectedAmountVnd = 0) {
+  const amount = Math.max(0, Math.round(Number(expectedAmountVnd) || 0));
+  if (Array.isArray(input?.allocations) && input.allocations.length > 0) {
+    const normalizedAllocs = input.allocations.map((entry) => ({
+      orderCode: entry?.orderCode,
+      amount: entry?.amountVnd !== undefined ? entry.amountVnd : entry?.amount
+    }));
+    return parseReconcileRowAllocationPlan({ allocations: normalizedAllocs }, amount);
+  }
+  const cellVal = input?.yellowCellValue
+    ?? input?.cellValue
+    ?? input?.allocationCell
+    ?? input?.confirmedAllocationCell
+    ?? input?.colL
+    ?? input?.colW
+    ?? input?.orderCode
+    ?? '';
+  return parseReconcileRowAllocationPlan({ allocationCell: cellVal }, amount);
+}
+
+export function evaluateYellowCellConfirmation(input = {}) {
+  const sourceColumn = String(input?.sourceColumn || input?.triggerColumn || input?.column || '').trim().toUpperCase();
+  if (SUGGESTION_READONLY_COLUMNS.has(sourceColumn)) {
+    return {
+      ok: false,
+      status: 400,
+      action: 'REJECT_SUGGESTION_COLUMN',
+      error: 'SUGGESTION_COLUMN_READONLY',
+      sourceColumn,
+      holdPending: false,
+      reopenedExisting: false,
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      partialWrites: 0,
+      message: `Cot goi y ${sourceColumn} chi de tham khao, khong kich hoat tu lap Phieu thu. Chi o vang xac nhan L/W moi kich hoat.`
+    };
+  }
+  if (!YELLOW_CONFIRM_COLUMNS.has(sourceColumn)) {
+    return {
+      ok: false,
+      status: 400,
+      action: 'REJECT_INVALID_COLUMN',
+      error: 'INVALID_CONFIRM_COLUMN',
+      sourceColumn,
+      holdPending: false,
+      reopenedExisting: false,
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      partialWrites: 0,
+      message: 'Chi chap nhan o vang xac nhan L (TK Cong ty) hoac W (TK Phuong Linh).'
+    };
+  }
+
+  const sheetRowIndex = Math.max(0, Math.floor(Number(input?.sheetRowIndex ?? input?.rowIndex) || 0));
+  const totalSheetRows = Math.max(sheetRowIndex, Math.floor(Number(input?.totalSheetRows) || 0));
+  const capacity = evaluateReconcile2027Capacity(totalSheetRows);
+  if (sheetRowIndex > RECONCILE_2027_SPEC.maxRows) {
+    return {
+      ok: false,
+      status: 400,
+      action: 'REJECT_ROW_LIMIT',
+      error: 'RECONCILE_2027_ROW_LIMIT_EXCEEDED',
+      sourceColumn,
+      holdPending: false,
+      reopenedExisting: false,
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      partialWrites: 0,
+      capacity,
+      message: `Dong ${sheetRowIndex} vuot gioi han ${RECONCILE_2027_SPEC.maxRows} dong cua file Doi soat 2027.`
+    };
+  }
+
+  const amountVnd = Math.round(Number(input?.amountVnd ?? input?.amount) || 0);
+  if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
+    return {
+      ok: true,
+      status: 200,
+      action: 'HOLD_PENDING',
+      reason: 'INVALID_AMOUNT',
+      sourceColumn,
+      holdPending: true,
+      reopenedExisting: false,
+      allocations: [],
+      allocatedTotalVnd: 0,
+      expectedAmountVnd: 0,
+      diffVnd: 0,
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      partialWrites: 0,
+      capacity,
+      message: 'So tien giao dich khong hop le — giu trang thai cho doi soat, khong ghi phieu thu.'
+    };
+  }
+
+  const plan = parseYellowCellAllocations(input, amountVnd);
+  if (!plan.ok || !plan.allocations.length || plan.totalAllocated !== amountVnd) {
+    const reason = plan.errorCode || (plan.totalAllocated !== amountVnd ? 'ALLOCATION_SUM_MISMATCH' : 'MISSING_ORDER_CODE');
+    return {
+      ok: true,
+      status: 200,
+      action: 'HOLD_PENDING',
+      reason,
+      sourceColumn,
+      holdPending: true,
+      reopenedExisting: false,
+      allocations: [],
+      candidateCodes: plan.candidateCodes || [],
+      allocatedTotalVnd: plan.totalAllocated || 0,
+      expectedAmountVnd: amountVnd,
+      diffVnd: (plan.totalAllocated || 0) - amountVnd,
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      partialWrites: 0,
+      capacity,
+      message: reason === 'ALLOCATION_SUM_MISMATCH'
+        ? `Tong phan bo (${(plan.totalAllocated || 0).toLocaleString('vi-VN')}d) lech so tien thuc nhan (${amountVnd.toLocaleString('vi-VN')}d) — giu cho doi soat, 0 ghi nua chung.`
+        : 'O vang L/W chua du ma don hop le — giu cho doi soat, 0 ghi phieu thu.'
+    };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    action: 'READY_TO_ISSUE',
+    reason: '',
+    sourceColumn,
+    holdPending: false,
+    reopenedExisting: false,
+    allocations: plan.allocations.map((a) => ({ orderCode: a.orderCode, amountVnd: a.amount, amount: a.amount })),
+    candidateCodes: plan.candidateCodes,
+    allocatedTotalVnd: plan.totalAllocated,
+    expectedAmountVnd: amountVnd,
+    diffVnd: 0,
+    autoVatFromPaymentDate: false,
+    autoSendToCustomer: false,
+    capacity
+  };
+}
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -760,7 +993,9 @@ async function handleListTransactions(env, saToken, actor, config, body, nowMs, 
     transactions,
     allocations,
     graceOrders,
-    pendingLoyaltyOrdersCount
+    pendingLoyaltyOrdersCount,
+    reconcile2027Spec: RECONCILE_2027_SPEC,
+    reconcile2027Capacity: evaluateReconcile2027Capacity(transactions.length)
   }, 200, corsHeaders);
 }
 
@@ -3155,6 +3390,464 @@ async function handleResolveGraceOrder(env, saToken, actor, body, nowIso, fetche
   }, 200, corsHeaders);
 }
 
+async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  const preCheck = evaluateYellowCellConfirmation(body);
+  if (!preCheck.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: preCheck.error,
+        action: preCheck.action,
+        sourceColumn: preCheck.sourceColumn,
+        autoVatFromPaymentDate: false,
+        autoSendToCustomer: false,
+        capacity: preCheck.capacity || evaluateReconcile2027Capacity(0),
+        message: preCheck.message
+      },
+      preCheck.status || 400,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const direction = normalizeDirection(body?.direction || BANK_TX_DIRECTIONS.IN);
+  const amountVnd = preCheck.expectedAmountVnd;
+  const txDateIso = sanitizeOpsText(body?.txDateIso || body?.txDate || body?.date || nowIso.slice(0, 10), 32).slice(0, 10);
+  const bankAccountKey = sanitizeOpsText(
+    body?.bankAccountKey || body?.bankAccount || (preCheck.sourceColumn === 'W' ? 'PHUONG_LINH_ACCOUNT' : 'COMPANY_ACCOUNT'),
+    160
+  );
+  const txRefRaw = sanitizeOpsText(body?.txRefNormalized || body?.txRef || body?.bankTxRef || body?.txKey || '', 120);
+  const txRefNormalized = normalizeReconcileTxRef(txRefRaw);
+  const description = sanitizeOpsText(body?.description || body?.memo || '', 500);
+  const defaultAccGroup = preCheck.sourceColumn === RECONCILE_2027_SPEC.phuongLinhConfirmCol
+    ? ACCOUNT_GROUPS.PERSONAL
+    : ACCOUNT_GROUPS.COMPANY;
+  const { accountGroup, bit: accountGroupBit } = resolveAccountGroupBit(body?.accountGroup || defaultAccGroup);
+
+  if (preCheck.holdPending) {
+    return jsonResponse({
+      ok: true,
+      dataEnv: targetEnv,
+      action: 'HOLD_PENDING',
+      holdPending: true,
+      reopenedExisting: false,
+      reason: preCheck.reason,
+      sourceColumn: preCheck.sourceColumn,
+      allocatedTotalVnd: preCheck.allocatedTotalVnd,
+      expectedAmountVnd: preCheck.expectedAmountVnd,
+      diffVnd: preCheck.diffVnd,
+      voucherNo: '',
+      voucherNos: [],
+      createdVouchers: [],
+      allocations: [],
+      orders: [],
+      partialWrites: 0,
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      capacity: preCheck.capacity,
+      message: preCheck.message
+    }, 200, corsHeaders);
+  }
+
+  const reconcileIdemKey = await computeReconcile2027L1KeyAsync({
+    bankAccountKey,
+    txRefNormalized: txRefNormalized || `YELLOW_${preCheck.sourceColumn}_${txDateIso}_${amountVnd}`,
+    txDateIso,
+    direction,
+    amountVnd
+  });
+  const legacyL1Key = direction === BANK_TX_DIRECTIONS.IN && txRefNormalized
+    ? await computeReconcileIdempotencyKeyAsync({
+        bankAccountKey,
+        txRefNormalized,
+        txDateIso,
+        amountVnd
+      })
+    : '';
+
+  const cfgPrefixPt = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT');
+  const l1LockDocId = cleanOpsDocId(`rec_l1_${targetEnv}_${reconcileIdemKey}`, 120);
+  const legacyLockDocId = legacyL1Key ? cleanOpsDocId(`rec_pt_${targetEnv}_${legacyL1Key}`, 120) : '';
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
+    const tx = createCoalescingTxProxy(rawTx, env);
+
+    const uniqueOrderCodes = Array.from(new Set(preCheck.allocations.map((a) => a.orderCode)));
+    const readNames = [
+      fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, l1LockDocId),
+      ...uniqueOrderCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.ORDERS, c)),
+      fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_GD`),
+      fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_${cfgPrefixPt}`)
+    ];
+    if (legacyLockDocId) {
+      readNames.push(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, legacyLockDocId));
+    }
+
+    const snapMap = await tx.batchGet(readNames);
+    const l1Snap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, l1LockDocId));
+    const legacySnap = legacyLockDocId
+      ? snapMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, legacyLockDocId))
+      : null;
+
+    const existingLock = (l1Snap?.exists && l1Snap.data)
+      ? l1Snap.data
+      : ((legacySnap?.exists && legacySnap.data) ? legacySnap.data : null);
+
+    if (existingLock) {
+      const existingVoucherNos = Array.isArray(existingLock.voucherNos) && existingLock.voucherNos.length
+        ? existingLock.voucherNos
+        : (existingLock.voucherNo ? [existingLock.voucherNo] : []);
+      tx.flush();
+      return {
+        action: 'REOPEN_EXISTING',
+        holdPending: false,
+        reopenedExisting: true,
+        reason: 'L1_IDEMPOTENCY_REOPEN',
+        reconcileIdemKey,
+        txId: String(existingLock.txId || ''),
+        voucherNo: existingVoucherNos[0] || '',
+        voucherNos: existingVoucherNos,
+        createdVouchers: [],
+        allocations: [],
+        orders: [],
+        partialWrites: 0,
+        preservedPriorReceipts: true,
+        message: 'Giao dich da co Phieu thu truoc do — mo lai phieu cu theo khoa L1, khong tao trung.'
+      };
+    }
+
+    // Atomic all-or-nothing validation across ALL split lines before ANY write
+    const existingOrders = [];
+    const evalOrders = new Map();
+    const writeOrders = new Map();
+    for (const code of uniqueOrderCodes) {
+      const snap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, code));
+      if (snap?.exists && snap.data) {
+        const cloned = { ...snap.data, orderCode: snap.data.orderCode || code };
+        existingOrders.push(cloned);
+        evalOrders.set(code, { ...cloned });
+        writeOrders.set(code, { ...cloned });
+      }
+    }
+
+    for (const line of preCheck.allocations) {
+      const ord = evalOrders.get(line.orderCode);
+      if (!ord || ord.isDeleted === true || ord.status === 'deleted') {
+        tx.flush();
+        return {
+          action: 'HOLD_PENDING',
+          holdPending: true,
+          reopenedExisting: false,
+          reason: 'ORDER_NOT_FOUND',
+          failedOrderCode: line.orderCode,
+          reconcileIdemKey,
+          txId: '',
+          voucherNo: '',
+          voucherNos: [],
+          createdVouchers: [],
+          allocations: [],
+          orders: [],
+          partialWrites: 0,
+          message: `Khong tim thay ma don ${line.orderCode} — giu trang thai cho doi soat, 0 ghi nua chung.`
+        };
+      }
+      if (ord.status === OPS_ITEM_STATUSES.CANCELLED) {
+        tx.flush();
+        return {
+          action: 'HOLD_PENDING',
+          holdPending: true,
+          reopenedExisting: false,
+          reason: 'ORDER_NOT_ELIGIBLE',
+          failedOrderCode: line.orderCode,
+          reconcileIdemKey,
+          txId: '',
+          voucherNo: '',
+          voucherNos: [],
+          createdVouchers: [],
+          allocations: [],
+          orders: [],
+          partialWrites: 0,
+          message: `Don ${line.orderCode} da huy — giu trang thai cho doi soat, 0 ghi nua chung.`
+        };
+      }
+      if ((ord.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+        tx.flush();
+        return {
+          action: 'HOLD_PENDING',
+          holdPending: true,
+          reopenedExisting: false,
+          reason: 'DATA_ENV_MISMATCH',
+          failedOrderCode: line.orderCode,
+          reconcileIdemKey,
+          txId: '',
+          voucherNo: '',
+          voucherNos: [],
+          createdVouchers: [],
+          allocations: [],
+          orders: [],
+          partialWrites: 0,
+          message: `Don ${line.orderCode} khong thuoc moi truong ${targetEnv} — giu trang thai cho doi soat.`
+        };
+      }
+      if (ord.isLocked === true) {
+        tx.flush();
+        return {
+          action: 'HOLD_PENDING',
+          holdPending: true,
+          reopenedExisting: false,
+          reason: 'ORDER_LOCKED',
+          failedOrderCode: line.orderCode,
+          reconcileIdemKey,
+          txId: '',
+          voucherNo: '',
+          voucherNos: [],
+          createdVouchers: [],
+          allocations: [],
+          orders: [],
+          partialWrites: 0,
+          message: `Don ${line.orderCode} da khoa — giu trang thai cho doi soat, 0 ghi nua chung.`
+        };
+      }
+
+      const evalRes = evaluatePendingReceiptAction({ order: ord, amountVnd: line.amountVnd });
+      if (evalRes.action !== 'ISSUE_RECEIPT') {
+        tx.flush();
+        return {
+          action: 'HOLD_PENDING',
+          holdPending: true,
+          reopenedExisting: false,
+          reason: evalRes.reason || 'OVERPAID_OR_MISMATCH',
+          failedOrderCode: line.orderCode,
+          reconcileIdemKey,
+          txId: '',
+          voucherNo: '',
+          voucherNos: [],
+          createdVouchers: [],
+          allocations: [],
+          orders: [],
+          partialWrites: 0,
+          message: evalRes.message || `Phan bo don ${line.orderCode} vuot con phai thu — giu cho doi soat.`
+        };
+      }
+      ord.actualReceived = Math.max(0, Math.round(Number(ord.actualReceived) || 0)) + line.amountVnd;
+      ord.remainingReceivable = evalRes.remainingAfter;
+    }
+
+    // All split lines validated -> commit atomically in 1 transaction
+    const idxNames = collectOrderIndexDocNames(env, existingOrders);
+    if (idxNames.length) await tx.batchGet(idxNames);
+
+    const gdCodes = await allocateCounterBatchInTx(tx, env, targetEnv, 'GD', 1, { defaultStart: 1, padWidth: 4 });
+    const ptCodes = await allocateCounterBatchInTx(tx, env, targetEnv, cfgPrefixPt, preCheck.allocations.length, { defaultStart: 1001 });
+    const gdCode = gdCodes[0];
+    const stamp = Date.now();
+    const createdVouchers = [];
+    const allocations = [];
+    const updatedOrders = [];
+    const allocatedOrderCodes = [];
+
+    for (let k = 0; k < preCheck.allocations.length; k++) {
+      const line = preCheck.allocations[k];
+      const ptNo = ptCodes[k];
+      allocatedOrderCodes.push(line.orderCode);
+
+      const curOrder = writeOrders.get(line.orderCode);
+      const totalRec = Math.max(0, Math.round(Number(curOrder.totalReceivable) || 0));
+      const actualReceivedBefore = Math.max(0, Math.round(Number(curOrder.actualReceived) || 0));
+      const refundPaid = Math.max(0, Math.round(Number(curOrder.customerRefundPaid) || 0));
+      const actualReceivedAfter = actualReceivedBefore + line.amountVnd;
+      const netRecAfter = Math.max(0, actualReceivedAfter - refundPaid);
+      const remainingReceivableAfter = Math.max(0, totalRec - netRecAfter);
+      const customerRefundRequired = Math.max(0, actualReceivedAfter - totalRec);
+      const customerRefundRemaining = Math.max(0, netRecAfter - totalRec);
+
+      const allocId = cleanOpsDocId(`alloc_${gdCode}_${line.orderCode}_${stamp}_${k}`, 120);
+      const allocDoc = {
+        allocationId: allocId,
+        txId: gdCode,
+        voucherNo: ptNo,
+        orderCode: line.orderCode,
+        dataEnv: targetEnv,
+        direction,
+        amount: line.amountVnd,
+        status: ALLOCATION_STATUSES.ACTIVE,
+        accountGroup,
+        bankAccount: bankAccountKey,
+        txRef: txRefNormalized,
+        txDate: txDateIso,
+        sourceType: 'reconcile_2027_yellow_cell',
+        sourceConfirmColumn: preCheck.sourceColumn,
+        reconcileIdemKey,
+        note: description || `Tu dong lap PT tu o vang ${preCheck.sourceColumn} (Doi soat 2027)`,
+        allocatedBy: actor.email,
+        allocatedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, allocDoc);
+      allocations.push(allocDoc);
+
+      const payerName = sanitizeOpsText(curOrder.guestRepName || curOrder.ctvName || '', 160);
+      const ptDoc = {
+        voucherNo: ptNo,
+        voucherType: VOUCHER_TYPES.RECEIPT,
+        voucherScope: VOUCHER_SCOPES.ORDER_PAYMENT,
+        businessCategory: BUSINESS_CATEGORIES.ORDER_RECEIPT,
+        accountGroup,
+        accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
+        dataEnv: targetEnv,
+        orderCode: line.orderCode,
+        orderGuestRepName: String(curOrder.guestRepName || ''),
+        salesEmail: String(curOrder.salesEmail || ''),
+        branch: String(curOrder.branch || actor.branch || ''),
+        bankTxId: gdCode,
+        linkedBankTxId: gdCode,
+        bankTxKey: reconcileIdemKey,
+        reconcileIdemKey,
+        sourceConfirmColumn: preCheck.sourceColumn,
+        autoVatFromPaymentDate: false,
+        autoSendToCustomer: false,
+        orderTotalReceivableAtIssue: totalRec,
+        actualReceivedBefore,
+        actualReceivedAfter,
+        remainingReceivableAfter,
+        amount: line.amountVnd,
+        signedAmount: line.amountVnd,
+        partyName: payerName,
+        payerName,
+        receiverName: '',
+        reason: `Thanh toán cho đơn hàng ${line.orderCode}`,
+        paymentMethod: 'bank_transfer',
+        bankAccount: bankAccountKey,
+        voucherDate: txDateIso,
+        txDate: txDateIso,
+        note: description || `Tự lập PT từ ô vàng ${preCheck.sourceColumn} (Đối soát 2027)`,
+        status: 'active',
+        appliedToOrderCash: true,
+        createdBy: actor.email,
+        createdByName: actor.name,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, ptNo, ptDoc);
+      createdVouchers.push(ptDoc);
+
+      const nextOrder = { ...curOrder };
+      const prevMask = Math.max(0, Math.min(63, Math.floor(Number(curOrder.confirmedAccountMask ?? curOrder.accountMask) || 0)));
+      nextOrder.actualReceived = actualReceivedAfter;
+      nextOrder.netCustomerReceived = netRecAfter;
+      nextOrder.remainingReceivable = remainingReceivableAfter;
+      nextOrder.customerRefundRequired = customerRefundRequired;
+      nextOrder.customerRefundRemaining = customerRefundRemaining;
+      nextOrder.confirmedAccountMask = prevMask | accountGroupBit;
+      if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRecAfter >= totalRec && customerRefundRemaining === 0) {
+        nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
+      }
+      const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
+      writeOrders.set(synced.orderCode, synced);
+      updatedOrders.push(synced);
+    }
+
+    const bankTxDoc = {
+      txId: gdCode,
+      canonicalTxCode: gdCode,
+      dataEnv: targetEnv,
+      direction,
+      amount: amountVnd,
+      allocatedAmount: amountVnd,
+      remainingAmount: 0,
+      status: 'allocated',
+      accountGroup,
+      bankAccount: bankAccountKey,
+      txRef: txRefNormalized,
+      txDate: txDateIso,
+      description,
+      sourceType: 'reconcile_2027_yellow_cell',
+      sourceConfirmColumn: preCheck.sourceColumn,
+      reconcileIdemKey,
+      orderCode: allocatedOrderCodes[0] || '',
+      allocatedOrderCodes,
+      linkedVoucherNo: ptCodes[0] || '',
+      linkedVoucherNos: ptCodes,
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      importedBy: actor.email,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, bankTxDoc);
+
+    tx.set(OPS_COLLECTIONS.IDEMPOTENCY, l1LockDocId, {
+      idempotencyKey: l1LockDocId,
+      reconcileIdemKey,
+      action: 'reconcile_confirm_yellow_cell',
+      dataEnv: targetEnv,
+      sourceConfirmColumn: preCheck.sourceColumn,
+      bankAccountKey,
+      txRefNormalized,
+      txDateIso,
+      direction,
+      amountVnd,
+      txId: gdCode,
+      voucherNo: ptCodes[0] || '',
+      voucherNos: ptCodes,
+      orderCodes: allocatedOrderCodes,
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      createdBy: actor.email,
+      createdAt: nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'reconcile_confirm_yellow_cell',
+      entityType: 'reconcile_2027',
+      entityId: gdCode,
+      dataEnv: targetEnv,
+      detail: {
+        sourceColumn: preCheck.sourceColumn,
+        reconcileIdemKey,
+        amountVnd,
+        voucherNos: ptCodes,
+        orderCodes: allocatedOrderCodes,
+        autoVatFromPaymentDate: false,
+        autoSendToCustomer: false
+      }
+    });
+
+    tx.flush();
+    return {
+      action: 'ISSUE_RECEIPT',
+      holdPending: false,
+      reopenedExisting: false,
+      reason: '',
+      reconcileIdemKey,
+      txId: gdCode,
+      voucherNo: ptCodes[0] || '',
+      voucherNos: ptCodes,
+      createdVouchers,
+      allocations,
+      orders: updatedOrders,
+      partialWrites: 0,
+      preservedPriorReceipts: true,
+      message: `Da lap ${ptCodes.length} Phieu thu (${ptCodes.join(', ')}) tu o vang ${preCheck.sourceColumn}. Khong tu gui cho khach va khong tu tinh VAT theo ngay tien ve.`
+    };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    sourceColumn: preCheck.sourceColumn,
+    ...txResult,
+    autoVatFromPaymentDate: false,
+    autoSendToCustomer: false,
+    capacity: preCheck.capacity
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -3246,6 +3939,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'import_reconcile_sheet') {
       return await handleImportReconcileSheet(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
+    }
+    if (action === 'reconcile_confirm_yellow_cell') {
+      return await handleConfirmYellowCell(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
     }
     if (action === 'simulate_pilot_bank_movement') {
       return await handleSimulatePilotBankMovement(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
