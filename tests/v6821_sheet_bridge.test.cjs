@@ -240,11 +240,12 @@ test('v6.8.21 [TC01] GAS OpsEdgeSheetBridge.gs: vm.Script syntax, WB1 Formula De
     activeSheetName: 'THÔNG TIN' // Even when active sheet is PII tab, onBridgeChange MUST still check NHÂN SỰ & PHÂN QUYỀN!
   });
 
-  // 1. setupBridgeTriggers installs Edit + Change + 15-min Formula Delta Check
+  // 1. setupBridgeTriggers installs version-stamped Edit + Change + 15-min Formula Delta Check (SwarmPro Rule #9)
   const trigRes = sb.setupBridgeTriggers();
   assert.equal(trigRes.ok, true);
-  assert.deepEqual(Array.from(trigRes.installed), ['onBridgeEdit', 'onBridgeChange', 'onBridgeFormulaDeltaCheck']);
-  assert.ok(sb.createdTriggers.some((t) => t.fnName === 'onBridgeFormulaDeltaCheck' && t.kind === 'timeBased' && t.minutes >= 15 && t.minutes <= 30));
+  assert.equal(trigRes.version, 'v6.8.21');
+  assert.deepEqual(Array.from(trigRes.installed), ['onBridgeEdit_v6_8_21', 'onBridgeChange_v6_8_21', 'onBridgeFormulaDeltaCheck_v6_8_21']);
+  assert.ok(sb.createdTriggers.some((t) => t.fnName === 'onBridgeFormulaDeltaCheck_v6_8_21' && t.kind === 'timeBased' && t.minutes >= 15 && t.minutes <= 30));
 
   // 2. onBridgeChange with EDIT / INSERT_ROW / OTHER works even when active sheet is 'THÔNG TIN'
   const ch1 = sb.onBridgeChange({ changeType: 'INSERT_ROW' });
