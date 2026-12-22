@@ -243,9 +243,10 @@ test('v6.8.21 [TC01] GAS OpsEdgeSheetBridge.gs: vm.Script syntax, WB1 Formula De
   // 1. setupBridgeTriggers installs version-stamped Edit + Change + 15-min Formula Delta Check (SwarmPro Rule #9)
   const trigRes = sb.setupBridgeTriggers();
   assert.equal(trigRes.ok, true);
-  assert.equal(trigRes.version, 'v6.8.21');
-  assert.deepEqual(Array.from(trigRes.installed), ['onBridgeEdit_v6_8_21', 'onBridgeChange_v6_8_21', 'onBridgeFormulaDeltaCheck_v6_8_21']);
-  assert.ok(sb.createdTriggers.some((t) => t.fnName === 'onBridgeFormulaDeltaCheck_v6_8_21' && t.kind === 'timeBased' && t.minutes >= 15 && t.minutes <= 30));
+  assert.match(String(trigRes.version || ''), /^v\d+\.\d+\.\d+$/);
+  const verSuffix = String(trigRes.version).replace(/\./g, '_');
+  assert.deepEqual(Array.from(trigRes.installed), [`onBridgeEdit_${verSuffix}`, `onBridgeChange_${verSuffix}`, `onBridgeFormulaDeltaCheck_${verSuffix}`]);
+  assert.ok(sb.createdTriggers.some((t) => t.fnName === `onBridgeFormulaDeltaCheck_${verSuffix}` && t.kind === 'timeBased' && t.minutes >= 15 && t.minutes <= 30));
 
   // 2. onBridgeChange with EDIT / INSERT_ROW / OTHER works even when active sheet is 'THÔNG TIN'
   const ch1 = sb.onBridgeChange({ changeType: 'INSERT_ROW' });

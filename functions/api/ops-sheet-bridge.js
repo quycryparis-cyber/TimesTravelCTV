@@ -25,6 +25,7 @@ import {
 import {
   COMMIT_2027_SHEET_ID,
   FORBIDDEN_PRICE_SHEET_SHA256,
+  NGUON_HANG_LIVE_SYNC_SPEC,
   OPS_COLLECTIONS,
   STAFF_ID_CANONICAL_RE,
   SUPPLIER_FUND_GROUP_KEYS,
@@ -36,6 +37,7 @@ import {
   normalizeCanonicalStaffId,
   normalizeCommit2027Unit,
   normalizeFundGroupTokenV6820,
+  normalizeShortSupplierCode,
   normalizeSupplierFundGroupsV6820,
   parseNullableCommitNumber,
   sanitizeOpsText
@@ -57,6 +59,8 @@ import {
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
 import {
+  buildNguonHangLiveSyncPayload,
+  buildUnpricedSuppliersSheetPayload,
   normalizeSupplierCcList,
   parseIntegratedEmailRows
 } from './ops-suppliers.js';
@@ -70,7 +74,9 @@ export const BRIDGE_DOMAINS = Object.freeze([
   'supplier_funds',
   'kpi_targets',
   'reconcile_import',
-  'staff_roster_staging'
+  'staff_roster_staging',
+  'nguon_hang_live_sync',
+  'unpriced_suppliers_sheet'
 ]);
 
 const BRIDGE_DOMAIN_SET = new Set(BRIDGE_DOMAINS);
@@ -208,7 +214,9 @@ const DOMAIN_HEADER_SIGNATURES = Object.freeze({
   ],
   staff_roster_staging: [
     ['email', 'ho ten', 'fullname', 'ma nv', 'staffid']
-  ]
+  ],
+  nguon_hang_live_sync: [],
+  unpriced_suppliers_sheet: []
 });
 
 export function validateBridgeHeaders(domain, headers) {
@@ -371,7 +379,10 @@ async function processSupplierEmailsDomain({ env, saToken, body, workbookId, non
   const byCode = new Map();
   for (const d of (Array.isArray(supplierDocs) ? supplierDocs : [])) {
     const code = cleanOpsDocId(d.id || d.data?.supplierCode || '', 40).toUpperCase();
-    if (code) byCode.set(code, { supplierCode: code, ...(d.data || {}) });
+    const record = { supplierCode: code, ...(d.data || {}) };
+    if (code) byCode.set(code, record);
+    const shortCode = normalizeShortSupplierCode(d.data?.shortSupplierCode);
+    if (shortCode && !byCode.has(shortCode)) byCode.set(shortCode, record);
   }
   const facilityOwnerById = new Map();
   for (const fd of (Array.isArray(facilityDocs) ? facilityDocs : [])) {
@@ -1873,6 +1884,153 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
   };
 }
 
+async function processNguonHangLiveSyncDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher }) {
+  if (dataEnv !== 'live') {
+    return {
+      status: 403,
+      payload: {
+        ok: false,
+        error: 'PILOT_SYNC_TO_LIVE_SHEET_BLOCKED',
+        domain: 'nguon_hang_live_sync',
+        dataEnv,
+        message: 'Chặn cứng đồng bộ ngược Nguồn hàng từ môi trường Pilot/nháp sang Sheet thật.'
+      }
+    };
+  }
+
+  const supplierDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.SUPPLIERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  );
+  const suppliers = (Array.isArray(supplierDocs) ? supplierDocs : []).map((d) => ({
+    supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+    ...(d?.data || {})
+  }));
+
+  const built = buildNguonHangLiveSyncPayload({
+    dataEnv: 'live',
+    suppliers,
+    catalogByFacilityId: body?.meta?.catalogByFacilityId || body?.catalogByFacilityId || null,
+    catalogHotels: body?.meta?.catalogHotels || body?.catalogHotels || null,
+    nowIso: body?.meta?.nowIso || ''
+  });
+  if (!built.ok) {
+    return {
+      status: built.status,
+      payload: {
+        ...built,
+        domain: 'nguon_hang_live_sync',
+        workbookId
+      }
+    };
+  }
+
+  await saveBridgeCursorAndAudit({
+    env,
+    saToken,
+    cursorId: 'bridge_cursor_nguon_hang_live_sync',
+    domain: 'nguon_hang_live_sync',
+    workbookId,
+    validCount: built.totalSuppliers,
+    nonce,
+    detail: {
+      writeMode: built.writeMode,
+      protectedColU: true,
+      targetTabs: NGUON_HANG_LIVE_SYNC_SPEC.tabs,
+      ksToanQuocCount: built.tabs['KS TOÀN QUỐC'].rowCount,
+      commitVoucherTopCount: built.tabs['COMMIT - VOUCHER - TOP ACCOUNT'].rowCount
+    },
+    dataEnv: 'live',
+    fetcher
+  });
+
+  return {
+    status: 200,
+    payload: {
+      ...built,
+      domain: 'nguon_hang_live_sync',
+      workbookId
+    }
+  };
+}
+
+async function processUnpricedSuppliersSheetDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher }) {
+  if (dataEnv !== 'live') {
+    return {
+      status: 403,
+      payload: {
+        ok: false,
+        error: 'PILOT_SYNC_TO_LIVE_SHEET_BLOCKED',
+        domain: 'unpriced_suppliers_sheet',
+        dataEnv,
+        message: 'Chặn cứng đồng bộ tab NCC CHƯA CÓ GIÁ từ môi trường Pilot/nháp.'
+      }
+    };
+  }
+
+  const supplierDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.SUPPLIERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  );
+  const suppliers = (Array.isArray(supplierDocs) ? supplierDocs : []).map((d) => ({
+    supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+    ...(d?.data || {})
+  }));
+
+  const built = buildUnpricedSuppliersSheetPayload({
+    dataEnv: 'live',
+    suppliers,
+    catalogByFacilityId: body?.meta?.catalogByFacilityId || body?.catalogByFacilityId || null,
+    catalogHotels: body?.meta?.catalogHotels || body?.catalogHotels || null,
+    existingUnpricedRows: Array.isArray(body?.rows) ? body.rows : [],
+    nowIso: body?.meta?.nowIso || ''
+  });
+  if (!built.ok) {
+    return {
+      status: built.status,
+      payload: {
+        ...built,
+        domain: 'unpriced_suppliers_sheet',
+        workbookId
+      }
+    };
+  }
+
+  await saveBridgeCursorAndAudit({
+    env,
+    saToken,
+    cursorId: 'bridge_cursor_unpriced_suppliers_sheet',
+    domain: 'unpriced_suppliers_sheet',
+    workbookId,
+    validCount: built.totalSuppliers,
+    nonce,
+    detail: {
+      tabName: built.tabName,
+      gid: built.gid,
+      pendingCount: built.pendingCount,
+      removedResolvedCount: built.removedResolvedCount,
+      preservedHistoryCount: built.preservedHistoryCount
+    },
+    dataEnv: 'live',
+    fetcher
+  });
+
+  return {
+    status: 200,
+    payload: {
+      ...built,
+      domain: 'unpriced_suppliers_sheet',
+      workbookId
+    }
+  };
+}
+
 /* ==================== MAIN POST ENTRYPOINT ==================== */
 
 export async function onRequestPost(context) {
@@ -2031,6 +2189,10 @@ export async function onRequestPost(context) {
       result = await processKpiTargetsDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher });
     } else if (domain === 'reconcile_import') {
       result = await processReconcileImportDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher });
+    } else if (domain === 'nguon_hang_live_sync') {
+      result = await processNguonHangLiveSyncDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher });
+    } else if (domain === 'unpriced_suppliers_sheet') {
+      result = await processUnpricedSuppliersSheetDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher });
     } else {
       result = await processStaffRosterStagingDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher });
     }

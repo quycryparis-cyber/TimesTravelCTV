@@ -25,12 +25,21 @@ import {
 } from '../_lib/edgeAuth.js';
 import {
   COMMIT_2027_SHEET_ID,
+  NGUON_HANG_LIVE_SYNC_SPEC,
   OPS_COLLECTIONS,
   OPS_NIGHT_DATE_BASIS,
   OPS_NIGHT_PERIOD_MODES,
+  SHORT_SUPPLIER_CODE_RE,
   SUPPLIER_FUND_GROUP_KEYS,
+  SUPPLIER_PRICE_SHEET_LABELS,
+  SUPPLIER_PRICE_SHEET_STATUSES,
   SUPPLIER_PUBLIC_COMMIT_VOUCHER_GROUPS,
   buildCommitDeductIdempotencyKey,
+  buildSupplierCodeMappingPreview,
+  evaluateSupplierPriceSheetStatus,
+  formatShortSupplierCodeV6826,
+  normalizeShortSupplierCode,
+  prefixForShortSupplierType,
   OPS_SERVICE_TYPES,
   SUPPLIER_TYPE_PREFIXES,
   buildCommit2027ViewModel,
@@ -664,6 +673,375 @@ function canManageSuppliers(actor) {
   return Boolean(actor?.isSuperAdmin || actor?.isManager || actor?.isProduct);
 }
 
+function canEditNoPriceNeeded(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  const role = String(actor.staffRole || '').toLowerCase();
+  return Boolean(
+    actor.isSuperAdmin
+    || actor.isManager
+    || actor.isProduct
+    || role === 'founder'
+    || role === 'director'
+    || role === 'agm'
+  );
+}
+
+export function mergeSupplierLegacyCodes(existingList = [], activeCode = '', ...extras) {
+  const activeUpper = cleanOpsDocId(activeCode || '', 40).toUpperCase();
+  const seen = new Set();
+  const out = [];
+  const pushCode = (raw) => {
+    const c = cleanOpsDocId(raw || '', 40).toUpperCase();
+    if (!c || c === activeUpper || seen.has(c)) return;
+    seen.add(c);
+    out.push(c);
+  };
+  if (Array.isArray(existingList)) {
+    for (const item of existingList) pushCode(item);
+  }
+  for (const item of extras) {
+    if (Array.isArray(item)) {
+      for (const sub of item) pushCode(sub);
+    } else {
+      pushCode(item);
+    }
+  }
+  return out;
+}
+
+function buildCatalogLookupMap(catalogInput = null) {
+  const map = new Map();
+  if (!catalogInput) return map;
+  if (Array.isArray(catalogInput)) {
+    for (const entry of catalogInput) {
+      if (!entry || typeof entry !== 'object') continue;
+      const fid = cleanOpsDocId(entry.facilityId || entry.id || entry.hotelId || entry.publicId || '', 96);
+      if (fid) map.set(fid, entry);
+    }
+  } else if (typeof catalogInput === 'object') {
+    for (const [k, v] of Object.entries(catalogInput)) {
+      const fid = cleanOpsDocId(k || v?.facilityId || v?.id || '', 96);
+      if (fid && v && typeof v === 'object') map.set(fid, v);
+    }
+  }
+  return map;
+}
+
+function resolveSupplierCatalogEntry(supplier = {}, catalogMap = null) {
+  const fid = cleanOpsDocId(supplier?.facilityId || supplier?.catalogHotelId || supplier?.hotelId || '', 96);
+  if (fid && catalogMap instanceof Map && catalogMap.has(fid)) {
+    return catalogMap.get(fid);
+  }
+  if (supplier?.priceSheetCatalogEntry && typeof supplier.priceSheetCatalogEntry === 'object') {
+    return supplier.priceSheetCatalogEntry;
+  }
+  if (Array.isArray(supplier?.priceSheetPeriods) && supplier.priceSheetPeriods.length > 0) {
+    return {
+      periods: supplier.priceSheetPeriods,
+      sheetUrl: sanitizeOpsText(supplier.priceSheetUrl || '', 400)
+    };
+  }
+  if (supplier?.priceSheetValidTo) {
+    return {
+      periods: [{ validTo: String(supplier.priceSheetValidTo).slice(0, 10) }],
+      sheetUrl: sanitizeOpsText(supplier.priceSheetUrl || '', 400)
+    };
+  }
+  return null;
+}
+
+export function resolveSupplierPriceSheetInfo(supplier = {}, catalogMap = null, nowIso = '') {
+  const cat = resolveSupplierCatalogEntry(supplier, catalogMap);
+  const ev = evaluateSupplierPriceSheetStatus(supplier, cat, nowIso);
+  return {
+    priceSheetStatus: ev.status,
+    priceSheetLabel: ev.label,
+    priceSheetNeedsCheck: Boolean(ev.needsCheck),
+    priceSheetUrl: String(ev.link || supplier?.priceSheetUrl || ''),
+    noPriceNeeded: ev.status === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED || supplier?.noPriceNeeded === true
+  };
+}
+
+const FUND_GROUP_DISPLAY_LABELS = Object.freeze({
+  commit: 'Commit',
+  voucher: 'Voucher',
+  top_account: 'Top Account',
+  quy_om: 'Quỹ Ôm'
+});
+
+function formatFundGroupsDisplayText(supplier = {}) {
+  const groups = Array.isArray(supplier.fundGroups) ? supplier.fundGroups : [];
+  const labels = [];
+  for (const g of SUPPLIER_FUND_GROUP_KEYS) {
+    if (groups.includes(g) && FUND_GROUP_DISPLAY_LABELS[g]) {
+      labels.push(FUND_GROUP_DISPLAY_LABELS[g]);
+    }
+  }
+  return labels.join(', ');
+}
+
+function deriveShortCodeForSupplier(supplier = {}) {
+  const explicitShort = normalizeShortSupplierCode(supplier.shortSupplierCode);
+  if (explicitShort) return explicitShort;
+  const fromCode = normalizeShortSupplierCode(supplier.supplierCode);
+  if (fromCode) return fromCode;
+  return cleanOpsDocId(supplier.supplierCode || '', 40).toUpperCase();
+}
+
+/**
+ * Pure v6.8.26 (#18 + #21): Build 1-way Web Live -> 2 Nguồn hàng tabs reverse-sync payload.
+ * - Hard-blocks Pilot/non-live environments (403 PILOT_SYNC_TO_LIVE_SHEET_BLOCKED)
+ * - Zero-Wipe guard on 0 active suppliers (409 ZERO_WIPE_EMPTY_CATALOG_ABORT)
+ * - Strictly outputs ONLY the 3 trailing columns (NEVER touches Col U MÃ NỘI BỘ, To/CC, link, assignee, notes)
+ */
+export function buildNguonHangLiveSyncPayload({
+  dataEnv = 'pilot',
+  suppliers = [],
+  catalogByFacilityId = null,
+  catalogHotels = null,
+  nowIso = ''
+} = {}) {
+  const envClean = String(dataEnv || '').trim().toLowerCase();
+  if (envClean !== 'live') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'PILOT_SYNC_TO_LIVE_SHEET_BLOCKED',
+      dataEnv: envClean || 'pilot',
+      message: 'Chặn cứng đồng bộ ngược từ môi trường Pilot/bản nháp sang Google Sheet Nguồn hàng thật.'
+    };
+  }
+
+  const activeList = (Array.isArray(suppliers) ? suppliers : []).filter(
+    (s) => s && typeof s === 'object' && s.isAliasRedirect !== true && s.active !== false
+  );
+  if (activeList.length < NGUON_HANG_LIVE_SYNC_SPEC.zeroWipeMinRows) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'ZERO_WIPE_EMPTY_CATALOG_ABORT',
+      dataEnv: 'live',
+      totalSuppliers: 0,
+      message: 'Danh sách NCC trống (0 bản ghi) — hủy đồng bộ ngược để bảo vệ Zero-Wipe.'
+    };
+  }
+
+  const catalogMap = buildCatalogLookupMap(catalogByFacilityId || catalogHotels);
+  const tsIso = String(nowIso || new Date().toISOString());
+  const ksToanQuocRows = [];
+  const commitVoucherTopRows = [];
+
+  for (const s of activeList) {
+    const supplierCode = cleanOpsDocId(s.supplierCode || s.id || '', 40).toUpperCase();
+    const shortSupplierCode = deriveShortCodeForSupplier(s);
+    const facilityId = cleanOpsDocId(s.facilityId || s.catalogHotelId || s.hotelId || '', 96);
+    const fundGroupsLabel = formatFundGroupsDisplayText(s);
+    const ps = resolveSupplierPriceSheetInfo(s, catalogMap, tsIso);
+    const rowPayload = {
+      supplierCode,
+      shortSupplierCode,
+      facilityId,
+      legacyCodes: mergeSupplierLegacyCodes(s.legacyCodes, shortSupplierCode, s.legacySupplierCode, supplierCode),
+      supplierName: sanitizeOpsText(s.name || s.supplierName || '', 160),
+      trailingColumns: {
+        'Mã NCC Web Live': shortSupplierCode,
+        'Nhóm Quỹ Web Live': fundGroupsLabel,
+        'Trạng thái Bảng giá': ps.priceSheetLabel
+      },
+      trailingValues: [shortSupplierCode, fundGroupsLabel, ps.priceSheetLabel],
+      priceSheetStatus: ps.priceSheetStatus
+    };
+
+    const svcType = normalizeServiceType(s.serviceType, 'hotel');
+    if (svcType === 'hotel') {
+      ksToanQuocRows.push(rowPayload);
+    }
+
+    const groups = Array.isArray(s.fundGroups) ? s.fundGroups : [];
+    const inCommitVoucherTop = Boolean(
+      s.hasCommit === true
+      || s.hasVoucher === true
+      || s.hasTopAccount === true
+      || s.hasCommitVoucher === true
+      || groups.includes('commit')
+      || groups.includes('voucher')
+      || groups.includes('top_account')
+    );
+    if (inCommitVoucherTop) {
+      commitVoucherTopRows.push(rowPayload);
+    }
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    dataEnv: 'live',
+    direction: 'web_live_to_sheet_one_way',
+    writeMode: 'trailing_3_cols_only',
+    targetTabs: [...NGUON_HANG_LIVE_SYNC_SPEC.tabs],
+    trailingColumns: [...NGUON_HANG_LIVE_SYNC_SPEC.trailingColumns],
+    protectedColumns: [...NGUON_HANG_LIVE_SYNC_SPEC.protectedColumns],
+    protectedColU: true,
+    totalSuppliers: activeList.length,
+    tabs: {
+      'KS TOÀN QUỐC': {
+        tabName: 'KS TOÀN QUỐC',
+        trailingColumns: [...NGUON_HANG_LIVE_SYNC_SPEC.trailingColumns],
+        rowCount: ksToanQuocRows.length,
+        rows: ksToanQuocRows
+      },
+      'COMMIT - VOUCHER - TOP ACCOUNT': {
+        tabName: 'COMMIT - VOUCHER - TOP ACCOUNT',
+        trailingColumns: [...NGUON_HANG_LIVE_SYNC_SPEC.trailingColumns],
+        rowCount: commitVoucherTopRows.length,
+        rows: commitVoucherTopRows
+      }
+    },
+    generatedAt: tsIso
+  };
+}
+
+/**
+ * Pure v6.8.26 (#21): Build sync payload for tab 'NCC CHƯA CÓ GIÁ' (gid=2026122206).
+ * - Hard-blocks Pilot/non-live (403 PILOT_SYNC_TO_LIVE_SHEET_BLOCKED)
+ * - Zero-Wipe guard on 0 active suppliers (409 ZERO_WIPE_EMPTY_CATALOG_ABORT)
+ * - Strictly 1 facility = 1 row for Live suppliers with canonical code but missing active price sheet
+ * - Auto-removes suppliers once matched to a valid price sheet (HAS_PRICE_SHEET) or marked NO_PRICE_NEEDED
+ * - Preserves prior assignee (Phụ trách), note (Ghi chú), and history (Lịch sử)
+ */
+export function buildUnpricedSuppliersSheetPayload({
+  dataEnv = 'pilot',
+  suppliers = [],
+  catalogByFacilityId = null,
+  catalogHotels = null,
+  existingUnpricedRows = [],
+  nowIso = ''
+} = {}) {
+  const envClean = String(dataEnv || '').trim().toLowerCase();
+  if (envClean !== 'live') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'PILOT_SYNC_TO_LIVE_SHEET_BLOCKED',
+      dataEnv: envClean || 'pilot',
+      message: 'Chặn cứng đồng bộ tab NCC CHƯA CÓ GIÁ từ môi trường Pilot/bản nháp.'
+    };
+  }
+
+  const activeList = (Array.isArray(suppliers) ? suppliers : []).filter(
+    (s) => s && typeof s === 'object' && s.isAliasRedirect !== true && s.active !== false
+  );
+  if (activeList.length < NGUON_HANG_LIVE_SYNC_SPEC.zeroWipeMinRows) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'ZERO_WIPE_EMPTY_CATALOG_ABORT',
+      dataEnv: 'live',
+      totalSuppliers: 0,
+      message: 'Danh sách NCC trống (0 bản ghi) — hủy đồng bộ tab NCC CHƯA CÓ GIÁ để bảo vệ Zero-Wipe.'
+    };
+  }
+
+  const catalogMap = buildCatalogLookupMap(catalogByFacilityId || catalogHotels);
+  const tsIso = String(nowIso || new Date().toISOString());
+
+  const prevByFacility = new Map();
+  const prevByCode = new Map();
+  for (const prev of (Array.isArray(existingUnpricedRows) ? existingUnpricedRows : [])) {
+    if (!prev || typeof prev !== 'object') continue;
+    const pfid = cleanOpsDocId(prev.facilityId || prev.idCoSo || '', 96);
+    const pcode = cleanOpsDocId(prev.shortSupplierCode || prev.supplierCode || prev.maNcc || '', 40).toUpperCase();
+    if (pfid && !prevByFacility.has(pfid)) prevByFacility.set(pfid, prev);
+    if (pcode && !prevByCode.has(pcode)) prevByCode.set(pcode, prev);
+  }
+
+  const seenFacilityKeys = new Set();
+  const rows = [];
+  const removedResolved = [];
+  let preservedHistoryCount = 0;
+
+  for (const s of activeList) {
+    const supplierCode = cleanOpsDocId(s.supplierCode || s.id || '', 40).toUpperCase();
+    const shortCode = deriveShortCodeForSupplier(s);
+    const hasCanonicalCode = Boolean(
+      SHORT_SUPPLIER_CODE_RE.test(shortCode)
+      || isValidSupplierCodeV684(supplierCode)
+    );
+    if (!hasCanonicalCode) continue;
+
+    const facilityId = cleanOpsDocId(s.facilityId || s.catalogHotelId || s.hotelId || '', 96);
+    const dedupeKey = facilityId || shortCode || supplierCode;
+    if (!dedupeKey || seenFacilityKeys.has(dedupeKey)) continue;
+    seenFacilityKeys.add(dedupeKey);
+
+    const ps = resolveSupplierPriceSheetInfo(s, catalogMap, tsIso);
+    const prev = (facilityId && prevByFacility.get(facilityId))
+      || prevByCode.get(shortCode)
+      || prevByCode.get(supplierCode)
+      || null;
+
+    const prevAssignee = sanitizeOpsText(prev?.assignee || prev?.phuTrach || s.priceAssignee || '', 120);
+    const prevNote = sanitizeOpsText(prev?.note || prev?.ghiChu || '', 400);
+    const prevHistory = sanitizeOpsText(prev?.history || prev?.lichSu || '', 600);
+    if (prev && (prevAssignee || prevNote || prevHistory)) {
+      preservedHistoryCount += 1;
+    }
+
+    const isResolvedOutOfQueue = (
+      ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.HAS_PRICE_SHEET
+      || ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED
+    );
+
+    if (isResolvedOutOfQueue) {
+      if (prev) {
+        const resolvedNote = `${prevHistory ? `${prevHistory} | ` : ''}[${tsIso.slice(0, 10)}] Tự rời danh sách chờ (${ps.priceSheetLabel})`;
+        removedResolved.push({
+          shortSupplierCode: shortCode,
+          supplierCode,
+          facilityId,
+          supplierName: sanitizeOpsText(s.name || s.supplierName || '', 160),
+          resolvedStatus: ps.priceSheetStatus,
+          resolvedLabel: ps.priceSheetLabel,
+          assignee: prevAssignee,
+          note: prevNote,
+          history: resolvedNote,
+          resolvedAt: tsIso
+        });
+      }
+      continue;
+    }
+
+    rows.push({
+      shortSupplierCode: shortCode,
+      supplierCode,
+      facilityId,
+      supplierName: sanitizeOpsText(s.name || s.supplierName || '', 160),
+      region: sanitizeOpsText(s.region || s.area || '', 80),
+      priceSheetStatus: ps.priceSheetStatus,
+      priceSheetLabel: ps.priceSheetLabel,
+      assignee: prevAssignee,
+      note: prevNote,
+      history: prevHistory || `[${tsIso.slice(0, 10)}] Đưa vào danh sách chờ làm giá`
+    });
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    dataEnv: 'live',
+    tabName: NGUON_HANG_LIVE_SYNC_SPEC.unpricedTab.title,
+    gid: NGUON_HANG_LIVE_SYNC_SPEC.unpricedTab.gid,
+    totalSuppliers: activeList.length,
+    pendingCount: rows.length,
+    removedResolvedCount: removedResolved.length,
+    preservedHistoryCount,
+    headers: ['Mã NCC Web Live', 'ID cơ sở', 'Tên cơ sở', 'Khu vực', 'Trạng thái Bảng giá', 'Phụ trách', 'Ghi chú', 'Lịch sử'],
+    rows,
+    removedResolved,
+    generatedAt: tsIso
+  };
+}
+
 function canMapCommit2027Product(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
   return Boolean(actor.isSuperAdmin || actor.isFounderViewer || actor.isManager || actor.isProduct);
@@ -1079,6 +1457,12 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
   const qFold = foldVi(body?.q || '');
   const svcFilter = String(body?.serviceType || '').trim().toLowerCase();
   const selectedFundGroups = normalizeFundGroupFilter(body?.fundGroup ?? body?.fundGroups);
+  const rawPriceFilter = body?.priceSheetStatus ?? body?.priceSheetStatuses ?? '';
+  const selectedPriceStatuses = Array.isArray(rawPriceFilter)
+    ? rawPriceFilter.map((v) => String(v || '').trim().toUpperCase()).filter((v) => Boolean(SUPPLIER_PRICE_SHEET_STATUSES[v]))
+    : String(rawPriceFilter || '').split(/[,;]/).map((v) => v.trim().toUpperCase()).filter((v) => Boolean(SUPPLIER_PRICE_SHEET_STATUSES[v]));
+  const catalogMap = buildCatalogLookupMap(body?.catalogByFacilityId || body?.catalogHotels || null);
+  const evalNowIso = String(body?.nowIso || new Date().toISOString());
   const hasEmailVerifiedFilter = body?.emailVerified !== undefined && body?.emailVerified !== null && body?.emailVerified !== '';
   const wantEmailVerified = body?.emailVerified === true || body?.emailVerified === 'true';
   const includeInactive = body?.includeInactive === true;
@@ -1092,8 +1476,18 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     const cleanFacId = cleanOpsDocId(base.facilityId || '', 96);
     const cleanCatId = cleanOpsDocId(base.catalogHotelId || '', 96);
     const facilityLinkStatus = (cleanFacId || cleanCatId) ? 'linked' : 'unlinked';
+    const shortSupplierCode = deriveShortCodeForSupplier(base);
+    const legacyCodes = mergeSupplierLegacyCodes(base.legacyCodes, shortSupplierCode, base.legacySupplierCode);
+    const priceInfo = resolveSupplierPriceSheetInfo({
+      ...base,
+      facilityId: cleanFacId,
+      catalogHotelId: cleanCatId,
+      shortSupplierCode
+    }, catalogMap, evalNowIso);
     return {
       ...base,
+      shortSupplierCode,
+      legacyCodes,
       facilityId: cleanFacId,
       catalogHotelId: cleanCatId,
       catalogHotelName: sanitizeOpsText(base.catalogHotelName || '', 160),
@@ -1107,7 +1501,12 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
       hasQuyOm: resolvedFunds.hasQuyOm,
       hasCommitVoucher: resolvedFunds.hasCommitVoucher,
       legacyCommitVoucherPending: resolvedFunds.legacyCommitVoucherPending,
-      isPendingAmbiguous: resolvedFunds.isPendingAmbiguous
+      isPendingAmbiguous: resolvedFunds.isPendingAmbiguous,
+      priceSheetStatus: priceInfo.priceSheetStatus,
+      priceSheetLabel: priceInfo.priceSheetLabel,
+      priceSheetNeedsCheck: priceInfo.priceSheetNeedsCheck,
+      priceSheetUrl: priceInfo.priceSheetUrl,
+      noPriceNeeded: priceInfo.noPriceNeeded
     };
   });
 
@@ -1120,6 +1519,11 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
   const codedCount = activeDirectory.filter((s) => isLegacyOrCanonicalSupplierCode(s.supplierCode)).length;
   const missingBookingEmailCount = activeDirectory.filter((s) => !normalizeEmail(s.bookingEmail)).length;
   const verifiedEmailCount = activeDirectory.filter((s) => s.emailVerified === true && Boolean(normalizeEmail(s.bookingEmail))).length;
+
+  const priceSheetStatusCounts = {};
+  for (const stKey of Object.values(SUPPLIER_PRICE_SHEET_STATUSES)) {
+    priceSheetStatusCounts[stKey] = activeDirectory.filter((s) => s.priceSheetStatus === stKey).length;
+  }
 
   const fundGroupCounts = {
     commit: activeDirectory.filter((s) => !s.isPendingAmbiguous && s.hasCommit).length,
@@ -1144,11 +1548,16 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
       if (s.isPendingAmbiguous) return false;
       if (!matchesSupplierFundGroupFilter(s, selectedFundGroups)) return false;
     }
+    if (selectedPriceStatuses.length > 0 && !selectedPriceStatuses.includes(s.priceSheetStatus)) {
+      return false;
+    }
     if (hasEmailVerifiedFilter && Boolean(s.emailVerified) !== wantEmailVerified) return false;
     if (qFold) {
       const hay = foldVi([
         s.supplierCode,
+        s.shortSupplierCode,
         s.legacySupplierCode,
+        Array.isArray(s.legacyCodes) ? s.legacyCodes.join(' ') : '',
         s.name,
         s.facilityId,
         s.catalogHotelId,
@@ -1184,7 +1593,10 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     missingBookingEmailCount,
     verifiedEmailCount,
     fundGroupCounts,
+    priceSheetStatusCounts,
+    priceSheetLabels: SUPPLIER_PRICE_SHEET_LABELS,
     appliedFundGroups: selectedFundGroups,
+    appliedPriceSheetStatuses: selectedPriceStatuses,
     nextPageToken: '',
     ambiguousSyncQueue,
     pendingAmbiguousCount: pendingQueue.length
@@ -1438,9 +1850,15 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
   const catalogHotelName = sanitizeOpsText(src?.catalogHotelName || '', 160);
   const facilityLinkStatus = (facilityId || catalogHotelId) ? 'linked' : 'unlinked';
   const customCode = cleanOpsDocId(src?.supplierCode || '', 40).toUpperCase();
-  if (customCode && !isValidSupplierCodeV684(customCode)) {
+  const useShortCodeV6826 = Boolean(
+    body?.codeFormat === 'short_v6826'
+    || src?.codeFormat === 'short_v6826'
+    || body?.useShortCode === true
+    || src?.useShortCode === true
+  );
+  if (customCode && !isValidSupplierCodeV684(customCode) && !SHORT_SUPPLIER_CODE_RE.test(customCode)) {
     return jsonResponse(
-      { ok: false, error: 'INVALID_SUPPLIER_CODE', message: 'Ma NCC phai theo dinh dang KS/XE/VE/MB/LT/KHAC + toi thieu 4 chu so (VD: KS0001).' },
+      { ok: false, error: 'INVALID_SUPPLIER_CODE', message: 'Ma NCC phai theo dinh dang KS/XE/VE/MB/LT/KHAC + toi thieu 3 chu so (VD: KS001 hoac KS0001).' },
       400,
       corsHeaders
     );
@@ -1573,11 +1991,17 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       env,
       'shared',
       prefix,
-      { minDigits: 4, defaultStart: 1, globalScope: true }
+      { minDigits: useShortCodeV6826 ? 3 : 4, defaultStart: 1, globalScope: true }
     );
+    const seqMatch = /([A-Z]+)(\d+)$/.exec(supplierCode);
+    const derivedShortCode = normalizeShortSupplierCode(src?.shortSupplierCode)
+      || (seqMatch ? formatShortSupplierCodeV6826(serviceType, Number(seqMatch[2])) : supplierCode);
+    const legacyCodes = mergeSupplierLegacyCodes(src?.legacyCodes, derivedShortCode, src?.legacySupplierCode);
 
     const doc = {
       supplierCode,
+      shortSupplierCode: derivedShortCode,
+      legacyCodes,
       facilityId,
       catalogHotelId,
       catalogHotelName,
@@ -1694,6 +2118,21 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     return jsonResponse({ ok: false, error: 'SUPPLIER_CODE_REQUIRED' }, 400, corsHeaders);
   }
   const patch = (body?.patch && typeof body.patch === 'object') ? body.patch : {};
+  const wantsNoPriceFlagChange = (
+    patch.noPriceNeeded !== undefined
+    || patch.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED
+  );
+  if (wantsNoPriceFlagChange && !canEditNoPriceNeeded(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FORBIDDEN_NO_PRICE_NEEDED_ROLE',
+        message: 'Chỉ Founder / Quản lý / Phòng Sản phẩm mới được sửa cờ Không cần bảng giá.'
+      },
+      403,
+      corsHeaders
+    );
+  }
   const nowIso = new Date().toISOString();
 
   const hasFundPatch = (
@@ -1745,6 +2184,24 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     if (patch.catalogHotelId !== undefined) next.catalogHotelId = cleanOpsDocId(patch.catalogHotelId, 96);
     if (patch.catalogHotelName !== undefined) next.catalogHotelName = sanitizeOpsText(patch.catalogHotelName, 160);
     if (patch.active !== undefined && canManageSuppliers(actor)) next.active = Boolean(patch.active);
+    if (patch.noPriceNeeded !== undefined && canEditNoPriceNeeded(actor)) {
+      next.noPriceNeeded = Boolean(patch.noPriceNeeded);
+      next.noPriceNeededUpdatedBy = actor.email;
+      next.noPriceNeededUpdatedAt = nowIso;
+    } else if (patch.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED && canEditNoPriceNeeded(actor)) {
+      next.noPriceNeeded = true;
+      next.noPriceNeededUpdatedBy = actor.email;
+      next.noPriceNeededUpdatedAt = nowIso;
+    }
+    if (patch.priceSheetUrl !== undefined && canEditNoPriceNeeded(actor)) {
+      next.priceSheetUrl = sanitizeOpsText(patch.priceSheetUrl, 400);
+    }
+    if (Array.isArray(patch.priceSheetPeriods) && canEditNoPriceNeeded(actor)) {
+      next.priceSheetPeriods = patch.priceSheetPeriods;
+    }
+    if (patch.hasUnlinkedPriceSheet !== undefined && canEditNoPriceNeeded(actor)) {
+      next.hasUnlinkedPriceSheet = Boolean(patch.hasUnlinkedPriceSheet);
+    }
 
     const emailChanged = patch.bookingEmail !== undefined
       && sanitizeOpsText(patch.bookingEmail, 240).toLowerCase() !== String(cur.bookingEmail || '').toLowerCase();
@@ -4685,6 +5142,257 @@ async function handleSyncCatalogToSuppliersPilot(env, saToken, actor, body, fetc
   }, 200, corsHeaders);
 }
 
+async function handleGetSupplier(env, saToken, body, fetcher, corsHeaders) {
+  const requestedCode = cleanOpsDocId(body?.supplierCode || body?.code || '', 40).toUpperCase();
+  if (!requestedCode) {
+    return jsonResponse({ ok: false, error: 'SUPPLIER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const doc = await resolveCanonicalSupplierDoc(env, saToken, requestedCode, fetcher);
+  if (!doc) {
+    return jsonResponse({ ok: false, error: 'SUPPLIER_NOT_FOUND' }, 404, corsHeaders);
+  }
+  const catalogMap = buildCatalogLookupMap(body?.catalogByFacilityId || body?.catalogHotels || null);
+  const evalNowIso = String(body?.nowIso || new Date().toISOString());
+  const shortSupplierCode = deriveShortCodeForSupplier(doc);
+  const legacyCodes = mergeSupplierLegacyCodes(doc.legacyCodes, shortSupplierCode, doc.legacySupplierCode);
+  const priceInfo = resolveSupplierPriceSheetInfo({ ...doc, shortSupplierCode }, catalogMap, evalNowIso);
+  return jsonResponse({
+    ok: true,
+    supplier: {
+      ...doc,
+      shortSupplierCode,
+      legacyCodes,
+      priceSheetStatus: priceInfo.priceSheetStatus,
+      priceSheetLabel: priceInfo.priceSheetLabel,
+      priceSheetNeedsCheck: priceInfo.priceSheetNeedsCheck,
+      priceSheetUrl: priceInfo.priceSheetUrl,
+      noPriceNeeded: priceInfo.noPriceNeeded
+    }
+  }, 200, corsHeaders);
+}
+
+/**
+ * v6.8.26 (#18): Preview short 3-digit supplier code mapping (ID co so <-> ma cu <-> ma moi).
+ * Strictly read-only (columnATouched: false — NEVER touches Column A of file Nguon hang).
+ */
+async function handlePreviewShortCodeMapping(env, saToken, body, fetcher, corsHeaders) {
+  let sourceList = Array.isArray(body?.suppliers) ? body.suppliers : null;
+  if (!sourceList) {
+    const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher);
+    sourceList = (Array.isArray(allDocs) ? allDocs : [])
+      .map((d) => ({
+        id: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+        supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+        ...(d?.data || {})
+      }))
+      .filter((s) => s.supplierCode && s.isAliasRedirect !== true && s.active !== false);
+  }
+  const preview = buildSupplierCodeMappingPreview(sourceList);
+  return jsonResponse({
+    ok: true,
+    ...preview,
+    columnATouched: false,
+    notice: 'Bảng xem trước ánh xạ mã NCC 3 chữ số (CHƯA đụng vào cột A file Nguồn hàng).'
+  }, 200, corsHeaders);
+}
+
+/**
+ * v6.8.26 (#18): Assign 3-digit short codes (KS001..KS999 -> KS1000, XE001, VE001, MB001, LT001, KHAC001)
+ * without resetting/reusing counters, preserving legacyCodes[], and NEVER reassigning already-mapped records.
+ */
+async function handleAssignShortCodesV6826(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder / Quản lý / Phòng Sản phẩm mới được cấp mã NCC 3 chữ số.' },
+      403,
+      corsHeaders
+    );
+  }
+  const dryRun = body?.dryRun !== false;
+  const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher);
+  const activeDocs = (Array.isArray(allDocs) ? allDocs : [])
+    .map((d) => ({
+      supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+      ...(d?.data || {})
+    }))
+    .filter((s) => s.supplierCode && s.isAliasRedirect !== true && s.active !== false)
+    .sort((a, b) => a.supplierCode.localeCompare(b.supplierCode));
+
+  const maxSeqByPrefix = new Map();
+  for (const s of activeDocs) {
+    const existingShort = normalizeShortSupplierCode(s.shortSupplierCode);
+    if (existingShort) {
+      const m = /^([A-Z]+)(\d+)$/.exec(existingShort);
+      if (m) {
+        maxSeqByPrefix.set(m[1], Math.max(maxSeqByPrefix.get(m[1]) || 0, Number(m[2])));
+      }
+    }
+  }
+
+  const planned = [];
+  const skippedAlreadyMapped = [];
+  for (const s of activeDocs) {
+    const existingShort = normalizeShortSupplierCode(s.shortSupplierCode);
+    if (existingShort) {
+      skippedAlreadyMapped.push({ supplierCode: s.supplierCode, shortSupplierCode: existingShort });
+      continue;
+    }
+    const svcType = normalizeServiceType(s.serviceType, 'hotel');
+    const prefix = prefixForShortSupplierType(svcType);
+    const nextSeq = (maxSeqByPrefix.get(prefix) || 0) + 1;
+    maxSeqByPrefix.set(prefix, nextSeq);
+    const newShortCode = formatShortSupplierCodeV6826(svcType, nextSeq);
+    const nextLegacyCodes = mergeSupplierLegacyCodes(s.legacyCodes, newShortCode, s.legacySupplierCode, s.supplierCode);
+    planned.push({
+      supplierCode: s.supplierCode,
+      shortSupplierCode: newShortCode,
+      legacyCodes: nextLegacyCodes,
+      serviceType: svcType,
+      prefix,
+      seq: nextSeq
+    });
+  }
+
+  if (dryRun || planned.length === 0) {
+    return jsonResponse({
+      ok: true,
+      dryRun,
+      columnATouched: false,
+      assignedCount: dryRun ? 0 : planned.length,
+      plannedCount: planned.length,
+      skippedAlreadyMappedCount: skippedAlreadyMapped.length,
+      planned: planned.slice(0, 500),
+      skippedAlreadyMapped: skippedAlreadyMapped.slice(0, 200)
+    }, 200, corsHeaders);
+  }
+
+  const nowIso = new Date().toISOString();
+  let writtenCount = 0;
+  for (let i = 0; i < planned.length; i += INTEGRATED_CHUNK_SIZE) {
+    const slice = planned.slice(i, i + INTEGRATED_CHUNK_SIZE);
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const item of slice) {
+        tx.set(OPS_COLLECTIONS.SUPPLIERS, item.supplierCode, {
+          shortSupplierCode: item.shortSupplierCode,
+          legacyCodes: item.legacyCodes,
+          shortCodeAssignedAt: nowIso,
+          shortCodeAssignedBy: actor.email,
+          updatedAt: nowIso
+        }, {
+          updateMask: ['shortSupplierCode', 'legacyCodes', 'shortCodeAssignedAt', 'shortCodeAssignedBy', 'updatedAt']
+        });
+        writtenCount += 1;
+      }
+      if (i + INTEGRATED_CHUNK_SIZE >= planned.length) {
+        for (const [pref, maxSeq] of maxSeqByPrefix.entries()) {
+          const cid = `global_short_${pref}`;
+          tx.set(OPS_COLLECTIONS.COUNTERS, cid, {
+            counterId: cid,
+            dataEnv: 'global',
+            prefix: pref,
+            minDigits: 3,
+            currentSeq: maxSeq,
+            updatedAt: nowIso
+          });
+        }
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'assign_short_codes_v6826',
+          entityType: 'supplier_batch',
+          entityId: `short_codes_${Date.now()}`,
+          dataEnv: 'shared',
+          detail: { assignedCount: writtenCount, skippedAlreadyMappedCount: skippedAlreadyMapped.length }
+        });
+      }
+    }, { fetcher });
+  }
+
+  return jsonResponse({
+    ok: true,
+    dryRun: false,
+    columnATouched: false,
+    assignedCount: writtenCount,
+    skippedAlreadyMappedCount: skippedAlreadyMapped.length,
+    assigned: planned.slice(0, 500)
+  }, 200, corsHeaders);
+}
+
+async function resolveEffectiveLiveSyncEnv(env, saToken, body, fetcher) {
+  const sysConfig = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+  const sysEnv = String(sysConfig?.activeDataEnv || 'pilot').trim().toLowerCase();
+  const reqEnv = body?.dataEnv !== undefined ? String(body.dataEnv || '').trim().toLowerCase() : sysEnv;
+  return (sysEnv === 'live' && reqEnv === 'live') ? 'live' : 'pilot';
+}
+
+async function handleBuildNguonHangLiveSyncPayload(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder / Quản lý / Phòng Sản phẩm mới được xuất payload đồng bộ Nguồn hàng Live.' },
+      403,
+      corsHeaders
+    );
+  }
+  const effectiveEnv = await resolveEffectiveLiveSyncEnv(env, saToken, body, fetcher);
+  if (effectiveEnv !== 'live') {
+    const blocked = buildNguonHangLiveSyncPayload({ dataEnv: effectiveEnv });
+    return jsonResponse(blocked, blocked.status, corsHeaders);
+  }
+
+  let suppliers = Array.isArray(body?.suppliers) ? body.suppliers : null;
+  if (!suppliers) {
+    const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher);
+    suppliers = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
+      supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+      ...(d?.data || {})
+    }));
+  }
+
+  const built = buildNguonHangLiveSyncPayload({
+    dataEnv: 'live',
+    suppliers,
+    catalogByFacilityId: body?.catalogByFacilityId || null,
+    catalogHotels: body?.catalogHotels || null,
+    nowIso: body?.nowIso || ''
+  });
+  return jsonResponse(built, built.status, corsHeaders);
+}
+
+async function handleBuildUnpricedSuppliersSheetPayload(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder / Quản lý / Phòng Sản phẩm mới được xuất payload tab NCC CHƯA CÓ GIÁ.' },
+      403,
+      corsHeaders
+    );
+  }
+  const effectiveEnv = await resolveEffectiveLiveSyncEnv(env, saToken, body, fetcher);
+  if (effectiveEnv !== 'live') {
+    const blocked = buildUnpricedSuppliersSheetPayload({ dataEnv: effectiveEnv });
+    return jsonResponse(blocked, blocked.status, corsHeaders);
+  }
+
+  let suppliers = Array.isArray(body?.suppliers) ? body.suppliers : null;
+  if (!suppliers) {
+    const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher);
+    suppliers = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
+      supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+      ...(d?.data || {})
+    }));
+  }
+
+  const built = buildUnpricedSuppliersSheetPayload({
+    dataEnv: 'live',
+    suppliers,
+    catalogByFacilityId: body?.catalogByFacilityId || null,
+    catalogHotels: body?.catalogHotels || null,
+    existingUnpricedRows: Array.isArray(body?.existingUnpricedRows) ? body.existingUnpricedRows : [],
+    nowIso: body?.nowIso || ''
+  });
+  return jsonResponse(built, built.status, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -4713,8 +5421,23 @@ export async function onRequestPost(context) {
   try {
     await assertNoForbiddenPriceSheet(body);
 
-    if (action === 'list') {
+    if (action === 'list' || action === 'list_suppliers') {
       return await handleList(env, auth.saToken, body, fetcher, corsHeaders);
+    }
+    if (action === 'get_supplier') {
+      return await handleGetSupplier(env, auth.saToken, body, fetcher, corsHeaders);
+    }
+    if (action === 'preview_short_code_mapping') {
+      return await handlePreviewShortCodeMapping(env, auth.saToken, body, fetcher, corsHeaders);
+    }
+    if (action === 'assign_short_codes_v6826') {
+      return await handleAssignShortCodesV6826(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'build_nguon_hang_live_sync_payload') {
+      return await handleBuildNguonHangLiveSyncPayload(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'build_unpriced_suppliers_sheet_payload') {
+      return await handleBuildUnpricedSuppliersSheetPayload(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'seed_facilities') {
       return await handleSeedFacilities(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

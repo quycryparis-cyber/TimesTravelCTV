@@ -36,7 +36,11 @@ import { collectDesignFontTokens, ensureFontsLoaded } from '../utils/FontRegistr
 import {
   filterVoucherCatalogHotels,
   isHotelExpiredOrPausedForCtv,
-  hasNativeVoucherSpecialType
+  hasNativeVoucherSpecialType,
+  VOUCHER_COMMIT_SECTION_TITLE,
+  matchFixed12VoucherCommitHotel,
+  hasRealVoucherTableInSource,
+  evaluateVoucherCommitCatalogV6826
 } from '../utils/VoucherCatalogManager.js';
 import {
   COVER_POSITION_PRESETS,
@@ -191,11 +195,51 @@ export function hasPublicFundGroupMembership(hotel) {
   return tokens.includes('commit_voucher');
 }
 
+export { VOUCHER_COMMIT_SECTION_TITLE };
+
+export function resolveVoucherCommitQuotaMeta(hotel) {
+  if (!hotel || typeof hotel !== 'object') {
+    return {
+      fixedSpec: null,
+      group: '',
+      countsTowardCommitQuota: false,
+      quotaLabel: ''
+    };
+  }
+  const fixed = matchFixed12VoucherCommitHotel(hotel);
+  if (!fixed) {
+    return {
+      fixedSpec: null,
+      group: hasRealVoucherTableInSource(hotel) ? 'voucher' : '',
+      countsTowardCommitQuota: false,
+      quotaLabel: ''
+    };
+  }
+  if (fixed.group === 'top_account') {
+    return {
+      fixedSpec: fixed,
+      group: 'top_account',
+      countsTowardCommitQuota: false,
+      quotaLabel: ''
+    };
+  }
+  const verifiedQuota = Number(hotel.commitQuotaTarget ?? hotel.commitQuota ?? hotel.verifiedCommitQuota);
+  const hasVerifiedQuota = Number.isFinite(verifiedQuota) && verifiedQuota > 0 && hotel.commitQuotaVerified !== false;
+  return {
+    fixedSpec: fixed,
+    group: 'commit',
+    countsTowardCommitQuota: true,
+    quotaLabel: hasVerifiedQuota ? '' : (fixed.unverifiedQuotaLabel || 'Chưa có chỉ tiêu')
+  };
+}
+
 export function resolveVoucherCatalogHotelsWithFundGroups(hotels = [], voucherCatalog = null, { isStaff = false, nowDate } = {}) {
   const arr = Array.isArray(hotels) ? hotels : [];
   if (!arr.length) return [];
   const cfg = normalizeVoucherCatalogConfig(voucherCatalog);
   const excludedSet = new Set(cfg.excludedIds);
+  const v6826List = evaluateVoucherCommitCatalogV6826(arr, cfg, { isStaff: Boolean(isStaff), nowDate });
+  const v6826ById = new Map(v6826List.map((h) => [String(h?.id || '').trim(), h]));
   const baseList = filterVoucherCatalogHotels(arr, cfg, { isStaff: Boolean(isStaff), nowDate });
   const baseIds = new Set(baseList.map((h) => String(h?.id || '').trim()).filter(Boolean));
   const seenIds = new Set();
@@ -204,6 +248,12 @@ export function resolveVoucherCatalogHotelsWithFundGroups(hotels = [], voucherCa
     if (!h || typeof h !== 'object') continue;
     const id = String(h.id || '').trim();
     if (!id || seenIds.has(id) || excludedSet.has(id)) continue;
+    const v6826Match = v6826ById.get(id);
+    if (v6826Match) {
+      seenIds.add(id);
+      out.push(v6826Match);
+      continue;
+    }
     if (baseIds.has(id)) {
       seenIds.add(id);
       out.push(h);
@@ -2511,7 +2561,7 @@ export function createBenchmarkHub(host, opts) {
     const dlg = el('dialog', undefined, 'compare-dialog tt-vc-mgr-dialog');
     dlg.id = 'tt-voucher-catalog-dialog';
     const hd = el('header', undefined, 'dialog-head');
-    hd.append(el('h2', 'Chỉnh danh mục khách sạn Voucher / Commit'));
+    hd.append(el('h2', `Chỉnh danh mục khách sạn ${VOUCHER_COMMIT_SECTION_TITLE}`));
     const topCloseBtn = btn('Đóng', () => dlg.close(), 'action soft');
     hd.append(topCloseBtn);
     dlg.append(hd);
@@ -2527,7 +2577,7 @@ export function createBenchmarkHub(host, opts) {
     const searchIn = el('input', undefined, 'tt-vc-mgr-search');
     searchIn.type = 'search';
     searchIn.placeholder = 'Tìm khách sạn theo tên hoặc tỉnh/thành (có dấu hoặc không dấu)...';
-    searchIn.setAttribute('aria-label', 'Tìm khách sạn để chỉnh danh mục Voucher/Commit');
+    searchIn.setAttribute('aria-label', `Tìm khách sạn để chỉnh danh mục ${VOUCHER_COMMIT_SECTION_TITLE}`);
 
     const filterBar = el('div', undefined, 'tt-vc-mgr-filters');
     const filterModes = [
@@ -2557,9 +2607,16 @@ export function createBenchmarkHub(host, opts) {
 
     const todayIso = todayVnIsoHub();
 
+    const isNativeVoucherEntry = (h) => (
+      hasNativeVoucherSpecialType(h)
+      || hasPublicFundGroupMembership(h)
+      || Boolean(matchFixed12VoucherCommitHotel(h))
+      || hasRealVoucherTableInSource(h)
+    );
+
     const isDraftShown = (h) => {
       if (draftExcluded.has(h.id)) return false;
-      return hasNativeVoucherSpecialType(h) || hasPublicFundGroupMembership(h) || draftIncluded.has(h.id);
+      return isNativeVoucherEntry(h) || draftIncluded.has(h.id);
     };
 
     const renderRows = () => {
@@ -2581,7 +2638,7 @@ export function createBenchmarkHub(host, opts) {
       }
 
       for (const h of filtered) {
-        const isNative = hasNativeVoucherSpecialType(h) || hasPublicFundGroupMembership(h);
+        const isNative = isNativeVoucherEntry(h);
         const isInc = draftIncluded.has(h.id);
         const isExc = draftExcluded.has(h.id);
         const isShown = isDraftShown(h);
@@ -2658,7 +2715,7 @@ export function createBenchmarkHub(host, opts) {
       });
       saveBtn.disabled = true;
       cancelBtn.disabled = true;
-      statEl.textContent = 'Đang lưu cấu hình danh mục Voucher / Commit…';
+      statEl.textContent = `Đang lưu cấu hình danh mục ${VOUCHER_COMMIT_SECTION_TITLE}…`;
       try {
         let savedRes = null;
         if (typeof opts.onSaveVoucherCatalog === 'function') {
@@ -2711,7 +2768,7 @@ export function createBenchmarkHub(host, opts) {
     const sec = el('section', undefined, 'tt-hot-section');
     sec.setAttribute('data-tt-scope', 'voucher');
     const head = el('div', undefined, 'ds-sec-head');
-    head.append(tagSlot(el('h2', `Danh mục Voucher / Commit (${list.length} khách sạn)`), 'sec-title'));
+    head.append(tagSlot(el('h2', `${VOUCHER_COMMIT_SECTION_TITLE} (${list.length} khách sạn)`), 'sec-title'));
     if (canManageVoucher()) {
       const manageBtn = tagSlot(btn('Chỉnh danh mục', () => openVoucherCatalogModal(), 'action p4primary tt-vc-manage-btn'), 'sec-admin-btn');
       manageBtn.setAttribute('data-tt-voucher-manage', '1');
@@ -2727,16 +2784,23 @@ export function createBenchmarkHub(host, opts) {
       const leftBox = el('div', undefined, 'tt-vc-left');
       // Rule [4.4] & #5: Multi-badge truthful rendering — never fabricate labels for legacy/manual items
       const fundBadges = resolveHotelFundBadges(h);
+      const quotaMeta = resolveVoucherCommitQuotaMeta(h);
+      row.setAttribute('data-tt-commit-quota-counted', quotaMeta.countsTowardCommitQuota ? '1' : '0');
       const regionLabel = h.province || h.area || '';
       leftBox.append(
         tagSlot(el('strong', h.hotelName), 'card-title'),
         tagSlot(el('small', regionLabel), 'card-desc')
       );
-      if (fundBadges.length) {
+      if (fundBadges.length || quotaMeta.quotaLabel) {
         const badgeRow = el('div', undefined, 'tt-lc-tags tt-vc-fund-badges');
         badgeRow.setAttribute('data-tt-fund-badges', '1');
         for (const fb of fundBadges) {
           badgeRow.append(createFundBadgePill(fb, false));
+        }
+        if (quotaMeta.quotaLabel) {
+          const qTag = el('span', quotaMeta.quotaLabel, 'tt-vc-quota-note');
+          qTag.setAttribute('data-tt-commit-quota-status', 'unverified');
+          badgeRow.append(qTag);
         }
         leftBox.append(badgeRow);
       }
@@ -2801,7 +2865,7 @@ export function createBenchmarkHub(host, opts) {
       wrap.append(otherBox);
     }
     if (!wrap.childElementCount) {
-      wrap.append(el('p', 'Không có khách sạn Voucher / Commit khớp bộ lọc hiện tại.', 'p4note'));
+      wrap.append(el('p', `Không có khách sạn ${VOUCHER_COMMIT_SECTION_TITLE} khớp bộ lọc hiện tại.`, 'p4note'));
     }
     sec.append(wrap, makeDynAnchor('voucher:bottom'));
     rightPane.append(sec);
@@ -5402,6 +5466,15 @@ export function createBenchmarkHub(host, opts) {
         const hFundBadges = resolveHotelFundBadges(h);
         for (const fb of hFundBadges) {
           tags.append(createFundBadgePill(fb, false));
+        }
+        if (state.tab === 'voucher') {
+          const cardQuotaMeta = resolveVoucherCommitQuotaMeta(h);
+          card.setAttribute('data-tt-commit-quota-counted', cardQuotaMeta.countsTowardCommitQuota ? '1' : '0');
+          if (cardQuotaMeta.quotaLabel) {
+            const qTag = el('span', cardQuotaMeta.quotaLabel, 'tt-vc-quota-note');
+            qTag.setAttribute('data-tt-commit-quota-status', 'unverified');
+            tags.append(qTag);
+          }
         }
         const hBonuses = matchingProductBonuses(state.siteContent.incentives, h.id);
         if (hBonuses.length) tags.append(tagSlot(el('span', 'Có thưởng thêm', 'tt-mini-bonus'), 'badge-bonus'));

@@ -1052,3 +1052,389 @@
     max-width: 100%;
   }
 }
+
+/* ==================== v6.8.26 (#18, #19, #21) PRICE SHEET BADGES & MOBILE V2 DETAIL ==================== */
+
+.tt-price-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tt-sup-card-price-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tt-price-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.tt-price-badge.is-has-price {
+  background: #ECFDF5;
+  color: #065F46;
+  border-color: #A7F3D0;
+}
+
+.tt-price-badge.is-not-priced {
+  background: #FEF2F2;
+  color: #991B1B;
+  border-color: #FECACA;
+}
+
+.tt-price-badge.is-unlinked {
+  background: #FFFBEB;
+  color: #92400E;
+  border-color: #FDE68A;
+}
+
+.tt-price-badge.is-expired {
+  background: #FFF7ED;
+  color: #9A3412;
+  border-color: #FED7AA;
+}
+
+.tt-price-badge.is-unknown {
+  background: #F5F3FF;
+  color: #5B21B6;
+  border-color: #DDD6FE;
+}
+
+.tt-price-badge.is-no-price {
+  background: #F3F4F6;
+  color: #4B5563;
+  border-color: #D1D5DB;
+}
+
+.tt-price-link {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #A3164B;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.tt-price-flag-btn {
+  border: 1px dashed #D1D5DB;
+  background: #FFFFFF;
+  color: #4B5563;
+  border-radius: 7px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tt-price-flag-btn:hover {
+  border-color: #A3164B;
+  color: #A3164B;
+}
+
+.tt-sup-detail-v2-modal .tt-ol-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tt-sup-v2-head {
+  padding: 12px;
+  border-radius: 12px;
+  background: #F8FAFC;
+  border: 1px solid #E5E7EB;
+  min-width: 0;
+}
+
+.tt-sup-v2-head-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tt-sup-v2-head-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.tt-sup-v2-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tt-sup-v2-region {
+  font-size: 12px;
+  font-weight: 600;
+  color: #4B5563;
+}
+
+.tt-sup-v2-email-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tt-sup-v2-email-lbl {
+  color: #6B7280;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.tt-sup-v2-email-val {
+  color: #111827;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tt-sup-v2-body {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  gap: 12px;
+}
+
+.tt-sup-v2-card {
+  border: 1px solid #E5E7EB;
+  border-radius: 12px;
+  background: #FFFFFF;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tt-sup-v2-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tt-sup-v2-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tt-sup-v2-custom-range {
+  flex: 1 1 190px;
+  min-width: 170px;
+}
+
+.tt-sup-v2-basis-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tt-sup-v2-basis-btn {
+  min-height: 34px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid #D1D5DB;
+  background: #F9FAFB;
+  color: #374151;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.tt-sup-v2-basis-btn.is-active {
+  background: #A3164B;
+  border-color: #A3164B;
+  color: #FFFFFF;
+}
+
+.tt-sup-v2-kpi-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tt-sup-v2-missing-box {
+  border: 1px solid #F59E0B;
+  border-radius: 10px;
+  background: #FFFBEB;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tt-sup-v2-fund-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tt-fund-3col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tt-fund-col {
+  border: 1px solid #E5E7EB;
+  border-radius: 10px;
+  background: #F8FAFC;
+  padding: 9px 10px;
+  min-width: 0;
+}
+
+.tt-fund-col.is-sold {
+  background: #ECFDF5;
+  border-color: #A7F3D0;
+}
+
+.tt-fund-col.is-holding {
+  background: #EFF6FF;
+  border-color: #BFDBFE;
+}
+
+.tt-fund-col.is-remaining {
+  background: #FFF1F5;
+  border-color: #FBCFE8;
+}
+
+.tt-fund-col.is-no-target {
+  background: #FFFBEB;
+  border-color: #FDE68A;
+}
+
+.tt-fund-col-k {
+  font-size: 11px;
+  font-weight: 600;
+  color: #4B5563;
+  margin-bottom: 3px;
+}
+
+.tt-fund-col-v {
+  font-size: 15px;
+  font-weight: 800;
+  color: #111827;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.tt-fund-pools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid #F1F5F9;
+  padding-top: 8px;
+}
+
+.tt-fund-pool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.tt-fund-pool-name {
+  font-weight: 700;
+  color: #111827;
+}
+
+.tt-fund-pool-vals {
+  color: #4B5563;
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-sup-v2-orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tt-sup-v2-order-row {
+  border: 1px solid #F1F5F9;
+  border-radius: 9px;
+  background: #F8FAFC;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tt-sup-v2-order-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tt-sup-v2-order-meta {
+  font-size: 12px;
+  color: #4B5563;
+  word-break: break-word;
+}
+
+.tt-sup-v2-link-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #A3164B;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tt-sup-v2-link-btn:hover {
+  text-decoration: underline;
+}
+
+.tt-sup-profile-fund-box {
+  margin-top: 6px;
+}
+
+@media (max-width: 430px) {
+  .tt-sup-v2-email-line {
+    white-space: normal;
+  }
+
+  .tt-fund-3col {
+    gap: 6px;
+  }
+
+  .tt-fund-col {
+    padding: 7px 8px;
+  }
+
+  .tt-fund-col-v {
+    font-size: 13.5px;
+  }
+}

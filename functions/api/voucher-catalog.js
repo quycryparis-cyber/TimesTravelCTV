@@ -20,6 +20,8 @@ const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const VOUCHER_ID_RE = /^[a-z0-9_-]{1,80}$/i;
 const MAX_IDS_PER_LIST = 200;
 const ALLOWED_DELEGATED_ROLES = new Set(['admin', 'product_staff']);
+const VOUCHER_COMMIT_SECTION_TITLE = 'Voucher – Commit';
+const FIXED_12_COUNT = 12;
 
 function getDefaultEdgeCache(context) {
   if (context?.edgeCache) return context.edgeCache;
@@ -76,12 +78,95 @@ export async function onRequestOptions(context) {
     ? {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Credentials': 'true',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type, Authorization',
         Vary: 'Origin'
       }
     : {};
   return new Response(null, { status: 204, headers });
+}
+
+export async function onRequestGet(context) {
+  const { env } = context || {};
+  const fetcher = context?.fetcher || fetch;
+  const defaultCatalog = { includedIds: [], excludedIds: [] };
+
+  if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+    return jsonResponse({
+      ok: true,
+      sectionTitle: VOUCHER_COMMIT_SECTION_TITLE,
+      fixed12Count: FIXED_12_COUNT,
+      voucherCatalog: defaultCatalog,
+      designRev: 1
+    }, 200);
+  }
+
+  const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+  const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
+  let saToken;
+  try {
+    saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+  } catch {
+    return jsonResponse({ ok: false, error: 'UPSTREAM_READ_FAILED' }, 503);
+  }
+
+  let designRes;
+  try {
+    designRes = await fetcher(`${fsBase}/portal_public/design`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${saToken}` }
+    });
+  } catch {
+    return jsonResponse({ ok: false, error: 'UPSTREAM_READ_FAILED' }, 503);
+  }
+
+  if (designRes.status === 404) {
+    return jsonResponse({
+      ok: true,
+      sectionTitle: VOUCHER_COMMIT_SECTION_TITLE,
+      fixed12Count: FIXED_12_COUNT,
+      voucherCatalog: defaultCatalog,
+      designRev: 1
+    }, 200);
+  }
+  if (!designRes.ok) {
+    return jsonResponse(
+      { ok: false, error: 'UPSTREAM_READ_FAILED', upstreamStatus: designRes.status },
+      503
+    );
+  }
+
+  const rawDoc = await designRes.json().catch(() => null);
+  const parsedDoc = parseFirestoreDoc(rawDoc);
+  if (!parsedDoc || typeof parsedDoc.json !== 'string' || !parsedDoc.json.trim()) {
+    return jsonResponse({ ok: false, error: 'CORRUPT_DESIGN_JSON' }, 500);
+  }
+  let baseDesign;
+  try {
+    baseDesign = JSON.parse(parsedDoc.json);
+  } catch {
+    return jsonResponse({ ok: false, error: 'CORRUPT_DESIGN_JSON' }, 500);
+  }
+  if (!baseDesign || typeof baseDesign !== 'object' || Array.isArray(baseDesign)) {
+    return jsonResponse({ ok: false, error: 'CORRUPT_DESIGN_JSON' }, 500);
+  }
+
+  const vc = baseDesign.voucherCatalog && typeof baseDesign.voucherCatalog === 'object'
+    ? {
+        includedIds: Array.isArray(baseDesign.voucherCatalog.includedIds) ? baseDesign.voucherCatalog.includedIds : [],
+        excludedIds: Array.isArray(baseDesign.voucherCatalog.excludedIds) ? baseDesign.voucherCatalog.excludedIds : [],
+        ...(baseDesign.voucherCatalog.updatedAt ? { updatedAt: baseDesign.voucherCatalog.updatedAt } : {}),
+        ...(baseDesign.voucherCatalog.updatedBy ? { updatedBy: baseDesign.voucherCatalog.updatedBy } : {})
+      }
+    : defaultCatalog;
+
+  return jsonResponse({
+    ok: true,
+    sectionTitle: VOUCHER_COMMIT_SECTION_TITLE,
+    fixed12Count: FIXED_12_COUNT,
+    voucherCatalog: vc,
+    designRev: Number(baseDesign.designRev || 1)
+  }, 200);
 }
 
 export async function onRequestPost(context) {
@@ -311,6 +396,8 @@ export async function onRequestPost(context) {
 
   return jsonResponse({
     ok: true,
+    sectionTitle: VOUCHER_COMMIT_SECTION_TITLE,
+    fixed12Count: FIXED_12_COUNT,
     voucherCatalog: nextDesign.voucherCatalog,
     designRev: nextDesign.designRev,
     publicHash

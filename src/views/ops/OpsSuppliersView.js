@@ -7,6 +7,7 @@
  */
 
 import { OPS_UI_CONTRACT_VER } from '../../utils/OpsClient.js';
+import { mountDateRangePicker } from '../../utils/DateRangePicker.js';
 import {
   createOpsPageSizeState,
   renderOpsPageSizeBar,
@@ -65,16 +66,384 @@ const FUND_GROUP_LABELS = Object.freeze({
 });
 
 const NIGHT_PERIOD_OPTIONS = Object.freeze([
-  { value: 'all_year', label: 'Tất cả năm' },
-  { value: 'month', label: 'Theo tháng' },
-  { value: 'quarter', label: 'Theo quý' }
+  { value: 'month', label: 'Tháng' },
+  { value: 'quarter', label: 'Quý' },
+  { value: 'all_year', label: 'Năm' },
+  { value: 'custom', label: 'Khoảng tùy chọn' }
 ]);
 
 const NIGHT_DATE_BASIS_OPTIONS = Object.freeze([
-  { value: 'check_in', label: 'Ngày nhận phòng (check-in)' },
-  { value: 'check_out', label: 'Ngày trả phòng (check-out)' },
-  { value: 'booking_date', label: 'Ngày đặt booking' }
+  { value: 'check_in', label: 'Check-in', fullLabel: 'Ngày nhận phòng (check-in)' },
+  { value: 'check_out', label: 'Check-out', fullLabel: 'Ngày trả phòng (check-out)' },
+  { value: 'booking_date', label: 'Ngày đặt', fullLabel: 'Ngày đặt booking' }
 ]);
+
+export const SUPPLIER_PRICE_SHEET_STATUSES = Object.freeze({
+  HAS_PRICE_SHEET: 'HAS_PRICE_SHEET',
+  NOT_PRICED_YET: 'NOT_PRICED_YET',
+  PRICED_UNLINKED: 'PRICED_UNLINKED',
+  PRICE_EXPIRED: 'PRICE_EXPIRED',
+  PRICE_SOURCE_UNKNOWN: 'PRICE_SOURCE_UNKNOWN',
+  NO_PRICE_NEEDED: 'NO_PRICE_NEEDED'
+});
+
+export const SUPPLIER_PRICE_SHEET_LABELS = Object.freeze({
+  HAS_PRICE_SHEET: 'Có bảng giá',
+  NOT_PRICED_YET: 'Chưa làm giá',
+  PRICED_UNLINKED: 'Đã có giá nhưng chưa ghép mã',
+  PRICE_EXPIRED: 'Giá đã hết hạn',
+  PRICE_SOURCE_UNKNOWN: 'Chưa xác định nguồn giá (Cần kiểm)',
+  NO_PRICE_NEEDED: 'Không cần bảng giá'
+});
+
+const PRICE_SHEET_BADGE_CLASSES = Object.freeze({
+  HAS_PRICE_SHEET: 'tt-price-badge is-has-price',
+  NOT_PRICED_YET: 'tt-price-badge is-not-priced',
+  PRICED_UNLINKED: 'tt-price-badge is-unlinked',
+  PRICE_EXPIRED: 'tt-price-badge is-expired',
+  PRICE_SOURCE_UNKNOWN: 'tt-price-badge is-unknown',
+  NO_PRICE_NEEDED: 'tt-price-badge is-no-price'
+});
+
+const SHORT_CODE_TYPE_PREFIXES = Object.freeze({
+  hotel: 'KS',
+  car: 'XE',
+  vehicle: 'XE',
+  ticket: 'VE',
+  flight: 'MB',
+  landtour: 'LT',
+  tour: 'LT',
+  restaurant: 'KHAC',
+  other: 'KHAC'
+});
+
+const SHORT_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|MB|LT|KHAC)\d{3,}$/;
+
+function isSafePriceSheetUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  return /^https?:\/\//i.test(s) || s.startsWith('/') || s.startsWith('./') || s.startsWith('#');
+}
+
+export function getDisplaySupplierCode(sup = {}) {
+  const shortRaw = String(sup?.shortSupplierCode || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+  if (SHORT_SUPPLIER_CODE_RE.test(shortRaw)) return shortRaw;
+  const codeRaw = String(sup?.supplierCode || sup?.code || '').trim().toUpperCase();
+  if (codeRaw) return codeRaw;
+  return '—';
+}
+
+export function resolveClientPriceSheetStatus(raw = {}) {
+  const sup = raw && typeof raw === 'object' ? raw : {};
+  const rawLink = String(sup.priceSheetUrl || sup.sheetUrl || '').trim();
+  const link = isSafePriceSheetUrl(rawLink) ? rawLink : '';
+  const statusRaw = String(sup.priceSheetStatus || '').trim().toUpperCase();
+  const hasFac = Boolean(String(sup.facilityId || sup.catalogHotelId || sup.hotelId || '').trim());
+
+  let status = '';
+  if (sup.noPriceNeeded === true || statusRaw === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED) {
+    status = SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED;
+  } else if (Object.prototype.hasOwnProperty.call(SUPPLIER_PRICE_SHEET_STATUSES, statusRaw)) {
+    status = statusRaw;
+  } else if (sup.hasPriceSheet === true || (link && hasFac)) {
+    status = SUPPLIER_PRICE_SHEET_STATUSES.HAS_PRICE_SHEET;
+  } else if (sup.hasUnlinkedPriceSheet === true || (link && !hasFac)) {
+    status = SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED;
+  } else {
+    status = SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET;
+  }
+
+  return {
+    status,
+    label: SUPPLIER_PRICE_SHEET_LABELS[status] || SUPPLIER_PRICE_SHEET_LABELS.NOT_PRICED_YET,
+    cls: PRICE_SHEET_BADGE_CLASSES[status] || PRICE_SHEET_BADGE_CLASSES.NOT_PRICED_YET,
+    needsCheck: status === SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED
+      || status === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_EXPIRED
+      || status === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN,
+    link: status === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED ? '' : link
+  };
+}
+
+export function buildClientSupplierCodeMappingPreview(list = []) {
+  const items = Array.isArray(list) ? list : [];
+  const nextSeqByPrefix = new Map();
+  const seenFacility = new Map();
+  const rows = [];
+
+  for (const s of items) {
+    const cleanShort = String(s?.shortSupplierCode || s?.supplierCode || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+    if (SHORT_SUPPLIER_CODE_RE.test(cleanShort)) {
+      const m = /^([A-Z]+)(\d+)$/.exec(cleanShort);
+      if (m) {
+        nextSeqByPrefix.set(m[1], Math.max(nextSeqByPrefix.get(m[1]) || 0, Number(m[2])));
+      }
+    }
+  }
+
+  for (const s of items) {
+    if (!s || typeof s !== 'object') continue;
+    const facId = String(s.facilityId || s.hotelId || '').trim();
+    const legacyCode = String(s.legacySupplierCode || s.supplierCode || '').trim().toUpperCase();
+    const existingRaw = String(s.shortSupplierCode || s.supplierCode || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+    const existingShort = SHORT_SUPPLIER_CODE_RE.test(existingRaw) ? existingRaw : '';
+    const prefix = SHORT_CODE_TYPE_PREFIXES[String(s.serviceType || 'other').toLowerCase()] || 'KHAC';
+    let proposedShortCode = existingShort;
+    let status = existingShort ? 'ALREADY_MAPPED' : 'READY_TO_ASSIGN';
+    if (!proposedShortCode) {
+      const next = (nextSeqByPrefix.get(prefix) || 0) + 1;
+      nextSeqByPrefix.set(prefix, next);
+      proposedShortCode = `${prefix}${String(next).padStart(3, '0')}`;
+    }
+    if (!facId) {
+      status = 'MISSING_FACILITY';
+    } else if (seenFacility.has(facId)) {
+      status = 'DUPLICATE_FACILITY';
+    } else {
+      seenFacility.set(facId, proposedShortCode);
+    }
+    rows.push({
+      supplierId: String(s.id || s.supplierCode || ''),
+      supplierName: String(s.name || s.supplierName || '').trim(),
+      facilityId: facId,
+      legacyCode,
+      proposedShortCode,
+      status
+    });
+  }
+
+  return {
+    total: rows.length,
+    duplicateCount: rows.filter((r) => r.status === 'DUPLICATE_FACILITY').length,
+    missingFacilityCount: rows.filter((r) => r.status === 'MISSING_FACILITY').length,
+    columnATouched: false,
+    rows
+  };
+}
+
+function parseIsoUtcMs(raw) {
+  const s = String(raw || '').trim().slice(0, 10);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  return dt.getTime();
+}
+
+/**
+ * Pure cross-period stay-night splitter matching functions/_lib/opsSchema.js splitSupplierOrderNightsByPeriod.
+ * Counts each actual stayed night (checkIn <= night < checkOut); checkout night is NEVER counted.
+ */
+export function splitClientOrderNightsByPeriod(items = [], periodStartIso = '', periodEndIso = '') {
+  const startMs = parseIsoUtcMs(periodStartIso);
+  const endMs = parseIsoUtcMs(periodEndIso);
+  if (startMs === null || endMs === null || endMs < startMs) {
+    return { totalNightsInPeriod: 0, orderIds: [], perItem: [] };
+  }
+  const orderSet = new Set();
+  const perItem = [];
+  let totalNightsInPeriod = 0;
+
+  for (const it of (Array.isArray(items) ? items : [])) {
+    if (!it || it.isDeleted === true || it.status === 'cancelled' || it.itemStatus === 'cancelled' || it.orderStatus === 'cancelled') {
+      continue;
+    }
+    const ciMs = parseIsoUtcMs(it.checkIn);
+    const coMs = parseIsoUtcMs(it.checkOut);
+    if (ciMs === null || coMs === null || coMs <= ciMs) continue;
+    const rooms = Math.max(1, Math.floor(Number(it.rooms ?? it.qty ?? 1) || 1));
+    let nightsIn = 0;
+    let cursor = ciMs;
+    let guard = 0;
+    while (cursor < coMs && guard < 366) {
+      if (cursor >= startMs && cursor <= endMs) nightsIn += 1;
+      cursor += 86400000;
+      guard += 1;
+    }
+    if (nightsIn > 0) {
+      const roomNights = nightsIn * rooms;
+      totalNightsInPeriod += roomNights;
+      if (it.orderCode) orderSet.add(String(it.orderCode));
+      perItem.push({
+        orderCode: String(it.orderCode || ''),
+        nightsInPeriod: nightsIn,
+        roomNightsInPeriod: roomNights
+      });
+    }
+  }
+  return { totalNightsInPeriod, orderIds: Array.from(orderSet), perItem };
+}
+
+/**
+ * Strictly strips NET prices, payment/bank info, and sensitive guest PII from supplier order previews.
+ */
+export function sanitizeSupplierOrderPreview(raw = {}) {
+  const rooms = Math.max(0, Math.floor(Number(raw?.rooms ?? raw?.qty ?? 0) || 0));
+  const checkIn = normalizeIsoDateClient(raw?.checkIn);
+  const checkOut = normalizeIsoDateClient(raw?.checkOut);
+  const nights = Math.max(0, Math.floor(Number(raw?.nights) || diffIsoNightsClient(checkIn, checkOut) || 0));
+  const roomNights = Math.max(0, Math.round(Number(raw?.roomNights) || (rooms * nights) || 0));
+  const supplierCodeRef = String(raw?.supplierCodeRef || '').trim().toUpperCase();
+  const hasCode = Boolean(raw?.hasCode === true || supplierCodeRef);
+  return {
+    itemId: String(raw?.itemId || ''),
+    orderCode: String(raw?.orderCode || ''),
+    roomName: String(raw?.roomName || ''),
+    checkIn,
+    checkOut,
+    bookingDate: normalizeIsoDateClient(raw?.bookingDate),
+    rooms,
+    nights,
+    roomNights,
+    supplierCodeRef,
+    hasCode,
+    status: String(raw?.status || ''),
+    isLock: Boolean(raw?.isLock)
+  };
+}
+
+export function computeClientFundPeriodSummary(boardData = {}, sup = {}, period = {}) {
+  const contract = boardData?.contract && typeof boardData.contract === 'object' ? boardData.contract : {};
+  const rec = boardData?.reconciliation && typeof boardData.reconciliation === 'object' ? boardData.reconciliation : {};
+  const nightOrders = Array.isArray(boardData?.nightTrackingOrders) ? boardData.nightTrackingOrders : [];
+  const lockBatches = Array.isArray(contract.lockBatches) ? contract.lockBatches : [];
+  const activeLocks = lockBatches.filter((b) => b && b.status !== 'cancelled' && b.status !== 'released');
+
+  const hasContractFlag = rec.hasCommitContract === true || contract.hasCommitContract === true;
+  const rawQuota = contract.totalCommitQuota ?? rec.totalCommitQuota;
+  const parsedQuota = rawQuota === null || rawQuota === undefined || rawQuota === '' ? null : Number(rawQuota);
+  const hasValidQuota = Number.isFinite(parsedQuota) && parsedQuota > 0;
+  const hasFundConfig = hasContractFlag || activeLocks.length > 0 || sup?.hasCommit === true || sup?.hasVoucher === true || sup?.hasQuyOm === true;
+
+  if (!hasFundConfig) {
+    return {
+      fundState: 'hidden',
+      hasFundBlock: false,
+      showTopAccountVolumeOnly: sup?.hasTopAccount === true,
+      topAccountSoldNights: Number(rec.actualSoldNights || 0),
+      periodStart: '',
+      periodEnd: '',
+      periodLabel: '',
+      soldNights: Number(rec.actualSoldNights || 0),
+      holdingNights: 0,
+      quota: null,
+      remainingNights: null,
+      remainingLabel: '',
+      pools: []
+    };
+  }
+
+  const now = new Date();
+  const curYear = now.getFullYear();
+  const curQuarter = Math.ceil((now.getMonth() + 1) / 3);
+  const mode = ['contract', 'quarter', 'month', 'year'].includes(period?.mode) ? period.mode : 'contract';
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const lastDay = (y, m) => new Date(Date.UTC(Number(y), Number(m), 0)).getUTCDate();
+  const roman = ['', 'I', 'II', 'III', 'IV'];
+
+  let periodStart = '';
+  let periodEnd = '';
+  let periodLabel = 'Kỳ hiệu lực hiện tại';
+
+  if (mode === 'contract') {
+    const vf = normalizeIsoDateClient(contract.validFrom);
+    const vt = normalizeIsoDateClient(contract.validTo);
+    if (vf && vt) {
+      periodStart = vf;
+      periodEnd = vt;
+      periodLabel = `Kỳ hiệu lực (${formatShortDateVi(vf)} – ${formatShortDateVi(vt)})`;
+    } else {
+      periodLabel = 'Toàn kỳ hiệu lực hiện tại';
+    }
+  } else if (mode === 'quarter') {
+    const y = /^\d{4}$/.test(String(period?.year || '')) ? String(period.year) : String(curYear);
+    const q = Math.min(4, Math.max(1, Math.floor(Number(period?.quarter) || curQuarter)));
+    const sM = (q - 1) * 3 + 1;
+    const eM = sM + 2;
+    periodStart = `${y}-${pad2(sM)}-01`;
+    periodEnd = `${y}-${pad2(eM)}-${pad2(lastDay(y, eM))}`;
+    periodLabel = `Quý ${roman[q]}/${y} (${formatShortDateVi(periodStart)} – ${formatShortDateVi(periodEnd)})`;
+  } else if (mode === 'month') {
+    const y = /^\d{4}$/.test(String(period?.year || '')) ? String(period.year) : String(curYear);
+    const m = Math.min(12, Math.max(1, Math.floor(Number(period?.month) || (now.getMonth() + 1))));
+    periodStart = `${y}-${pad2(m)}-01`;
+    periodEnd = `${y}-${pad2(m)}-${pad2(lastDay(y, m))}`;
+    periodLabel = `Tháng ${pad2(m)}/${y}`;
+  } else if (mode === 'year') {
+    const y = /^\d{4}$/.test(String(period?.year || '')) ? String(period.year) : String(curYear);
+    periodStart = `${y}-01-01`;
+    periodEnd = `${y}-12-31`;
+    periodLabel = `Năm ${y}`;
+  }
+
+  const confirmedOrders = nightOrders.filter((o) => o && (o.hasCode === true || String(o.supplierCodeRef || '').trim()));
+  let soldNights = 0;
+  let soldFromLockNights = 0;
+  let lockReservedNights = 0;
+  let holdingNights = 0;
+
+  if (periodStart && periodEnd) {
+    soldNights = splitClientOrderNightsByPeriod(confirmedOrders, periodStart, periodEnd).totalNightsInPeriod;
+    soldFromLockNights = splitClientOrderNightsByPeriod(confirmedOrders.filter((o) => o.isLock === true), periodStart, periodEnd).totalNightsInPeriod;
+    lockReservedNights = splitClientOrderNightsByPeriod(activeLocks, periodStart, periodEnd).totalNightsInPeriod;
+    holdingNights = Math.max(0, lockReservedNights - soldFromLockNights);
+  } else {
+    soldNights = Number(rec.actualSoldNights ?? splitClientOrderNightsByPeriod(confirmedOrders, '2000-01-01', '2099-12-31').totalNightsInPeriod);
+    soldFromLockNights = Number(rec.soldFromLockNights || 0);
+    lockReservedNights = Number(rec.lockReservedNights || 0);
+    holdingNights = Number(rec.lockUnsoldNights ?? Math.max(0, lockReservedNights - soldFromLockNights));
+  }
+
+  const hasTarget = hasValidQuota && contract.quotaStatus !== 'no_target';
+  const commitDeducted = soldNights + holdingNights;
+  const remainingNights = hasTarget
+    ? (mode === 'contract' && !periodStart && Number.isFinite(Number(rec.remainingCommitNights))
+      ? Number(rec.remainingCommitNights)
+      : Math.max(0, parsedQuota - commitDeducted))
+    : null;
+
+  const pools = [];
+  if (hasContractFlag || sup?.hasCommit === true || sup?.hasVoucher === true) {
+    pools.push({
+      key: 'commit',
+      label: sup?.hasVoucher && !sup?.hasCommit ? 'Quỹ Voucher' : 'Quỹ Commit',
+      sold: Math.max(0, soldNights - soldFromLockNights),
+      holding: 0,
+      quota: hasTarget ? parsedQuota : null,
+      remaining: hasTarget ? remainingNights : null,
+      remainingLabel: hasTarget ? `${remainingNights} đêm` : 'Chưa có chỉ tiêu'
+    });
+  }
+  if (activeLocks.length > 0 || sup?.hasQuyOm === true) {
+    pools.push({
+      key: 'lock',
+      label: 'Quỹ LOCK / Quỹ Ôm',
+      sold: soldFromLockNights,
+      holding: holdingNights,
+      quota: lockReservedNights > 0 ? lockReservedNights : null,
+      remaining: lockReservedNights > 0 ? holdingNights : null,
+      remainingLabel: lockReservedNights > 0 ? `${holdingNights} đêm` : 'Chưa có chỉ tiêu'
+    });
+  }
+
+  return {
+    fundState: hasTarget ? 'active' : 'no_target',
+    hasFundBlock: true,
+    showTopAccountVolumeOnly: false,
+    topAccountSoldNights: soldNights,
+    periodStart,
+    periodEnd,
+    periodLabel,
+    soldNights,
+    holdingNights,
+    quota: hasTarget ? parsedQuota : null,
+    remainingNights,
+    remainingLabel: hasTarget ? `${remainingNights} đêm` : 'Chưa có chỉ tiêu',
+    pools
+  };
+}
 
 const STRICT_CLIENT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -123,7 +492,9 @@ export function computeClientNightStats(orders = [], opts = {}) {
   const rawBasis = String(opts.dateBasis || 'check_in').trim().toLowerCase();
   const dateBasis = ['check_in', 'check_out', 'booking_date'].includes(rawBasis) ? rawBasis : 'check_in';
   const rawPeriod = String(opts.periodMode || 'all_year').trim().toLowerCase();
-  const periodMode = ['all_year', 'month', 'quarter'].includes(rawPeriod) ? rawPeriod : 'all_year';
+  const periodMode = ['all_year', 'month', 'quarter', 'custom'].includes(rawPeriod) ? rawPeriod : 'all_year';
+  const customFrom = normalizeIsoDateClient(opts.fromDate);
+  const customTo = normalizeIsoDateClient(opts.toDate);
 
   const yearStr = /^\d{4}$/.test(String(opts.year || '').trim()) ? String(opts.year).trim() : '';
   const rawMonthStr = String(opts.month || '').trim();
@@ -146,7 +517,21 @@ export function computeClientNightStats(orders = [], opts = {}) {
   let periodLabel = 'Tất cả năm';
   let periodBoundsLabel = 'Tất cả thời gian';
 
-  if (periodMode === 'month' && effectiveYear && monthNum >= 1 && monthNum <= 12) {
+  if (periodMode === 'custom') {
+    const start = customFrom || customTo;
+    const end = customTo || customFrom;
+    if (start && end) {
+      periodStart = start <= end ? start : end;
+      periodEnd = start <= end ? end : start;
+      periodLabel = periodStart === periodEnd
+        ? formatShortDateVi(periodStart)
+        : `${formatShortDateVi(periodStart)} – ${formatShortDateVi(periodEnd)}`;
+      periodBoundsLabel = `Khoảng tùy chọn = ${periodLabel}`;
+    } else {
+      periodLabel = 'Khoảng tùy chọn';
+      periodBoundsLabel = 'Khoảng tùy chọn (chưa chọn ngày)';
+    }
+  } else if (periodMode === 'month' && effectiveYear && monthNum >= 1 && monthNum <= 12) {
     const mm = pad2(monthNum);
     const ddEnd = pad2(lastDay(effectiveYear, monthNum));
     periodStart = `${effectiveYear}-${mm}-01`;
@@ -475,9 +860,14 @@ function normalizeSupplier(raw = {}) {
     || (bookingEmail && raw.emailVerified === true ? 'Đã xác minh' : (bookingEmail ? 'Chờ xác minh' : 'Chưa có email'))
   ).trim();
 
+  const priceSheetInfo = resolveClientPriceSheetStatus(raw);
+  const shortSupplierCode = String(raw.shortSupplierCode || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+
   return {
     ...raw,
     supplierCode: String(raw.supplierCode || raw.code || raw.id || '').trim().toUpperCase(),
+    shortSupplierCode: SHORT_SUPPLIER_CODE_RE.test(shortSupplierCode) ? shortSupplierCode : '',
+    legacySupplierCode: String(raw.legacySupplierCode || '').trim().toUpperCase(),
     facilityId,
     catalogHotelId,
     catalogHotelName: String(raw.catalogHotelName || '').trim(),
@@ -490,6 +880,11 @@ function normalizeSupplier(raw = {}) {
     bookingCcEmails,
     emailVerifiedStatus,
     emailVerified: Boolean(bookingEmail && (raw.emailVerified === true || normalizeFold(emailVerifiedStatus) === 'da xac minh')),
+    noPriceNeeded: raw.noPriceNeeded === true || priceSheetInfo.status === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED,
+    priceSheetStatus: priceSheetInfo.status,
+    priceSheetLabel: priceSheetInfo.label,
+    priceSheetUrl: priceSheetInfo.link,
+    priceSheetInfo,
     fundGroups: orderedFunds,
     hasCommit: orderedFunds.includes('commit'),
     hasVoucher: orderedFunds.includes('voucher'),
@@ -665,6 +1060,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     q: String(params?.q || ''),
     serviceType: String(params?.serviceType || 'all'),
     verifyFilter: String(params?.verifyFilter || 'all'),
+    priceSheetFilter: String(params?.priceSheetFilter || 'all'),
     fundGroups: parseInitialFundGroups(params?.fundGroup ?? params?.fundGroups),
     commitSubTab: 'summary',
     commitUnitFilter: 'all',
@@ -690,12 +1086,21 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   let commit2027LoadedOnce = false;
   let destroyed = false;
   let activeModal = null;
+  let activeDetailDatePicker = null;
 
   const toast = (msg, type = 'info') => {
     if (typeof ctx.onToast === 'function') ctx.onToast(msg, type);
   };
 
+  const destroyDetailDatePicker = () => {
+    if (activeDetailDatePicker && typeof activeDetailDatePicker.destroy === 'function') {
+      try { activeDetailDatePicker.destroy(); } catch (_) {}
+    }
+    activeDetailDatePicker = null;
+  };
+
   const closeModal = () => {
+    destroyDetailDatePicker();
     if (activeModal && activeModal.parentNode) {
       activeModal.parentNode.removeChild(activeModal);
     }
@@ -744,6 +1149,17 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   head.appendChild(headLeft);
 
   const headActions = el(doc, 'div', 'tt-sup-head-actions-v2');
+
+  const previewMapBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
+  previewMapBtn.type = 'button';
+  previewMapBtn.setAttribute('data-sup-action', 'preview-code-mapping');
+  previewMapBtn.appendChild(createSvgIcon(doc, 'tag'));
+  previewMapBtn.appendChild(doc.createTextNode('Xem trước ánh xạ mã NCC'));
+  previewMapBtn.addEventListener('click', () => {
+    closeOverflowMenu();
+    openCodeMappingPreviewModal();
+  });
+  headActions.appendChild(previewMapBtn);
 
   if (canEdit) {
     const pilotSyncBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
@@ -828,6 +1244,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     };
 
     addMenuItem('refresh', 'Tải lại danh mục', () => loadSuppliers());
+    addMenuItem('tag', 'Xem trước ánh xạ mã NCC', () => openCodeMappingPreviewModal());
     addMenuItem('tag', 'Xuất bảng ánh xạ 328 NCC', () => openExportFacilityMappingModal());
 
     if (canEdit) {
@@ -891,17 +1308,20 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       }
       const v = getVerificationStatus(sup).key;
       if (state.verifyFilter !== 'all' && v !== state.verifyFilter) return false;
+      const ps = sup.priceSheetInfo?.status || resolveClientPriceSheetStatus(sup).status;
+      if (state.priceSheetFilter !== 'all' && ps !== state.priceSheetFilter) return false;
       if (qFold) {
         const hay = normalizeFold([
+          sup.shortSupplierCode,
           sup.supplierCode,
           sup.legacySupplierCode,
           sup.name,
-          sup.facilityId,
           sup.ttksId,
           sup.location,
           sup.bookingEmail,
           Array.isArray(sup.bookingCcEmails) ? sup.bookingCcEmails.join(' ') : '',
-          SERVICE_TYPE_MAP[sup.serviceType] || ''
+          SERVICE_TYPE_MAP[sup.serviceType] || '',
+          sup.priceSheetLabel || ''
         ].join(' '));
         if (!hay.includes(qFold)) return false;
       }
@@ -1613,6 +2033,48 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     });
     row.appendChild(verSel);
 
+    // #21: Price Sheet 6-status filter + quick toggle "Chưa làm giá"
+    const priceSel = doc.createElement('select');
+    priceSel.className = 'tt-ol-select';
+    priceSel.setAttribute('aria-label', 'Lọc theo trạng thái Bảng giá');
+    priceSel.setAttribute('data-price-filter-select', 'true');
+    const allPriceOpt = doc.createElement('option');
+    allPriceOpt.value = 'all';
+    allPriceOpt.textContent = 'Tất cả Bảng giá';
+    priceSel.appendChild(allPriceOpt);
+    for (const key of Object.keys(SUPPLIER_PRICE_SHEET_STATUSES)) {
+      const o = doc.createElement('option');
+      o.value = key;
+      o.textContent = SUPPLIER_PRICE_SHEET_LABELS[key] || key;
+      if (state.priceSheetFilter === key) o.selected = true;
+      priceSel.appendChild(o);
+    }
+    priceSel.addEventListener('change', () => {
+      state.priceSheetFilter = priceSel.value;
+      pageState.resetVisibleLimit();
+      renderDirectoryFilters();
+      renderDirectoryList();
+    });
+    row.appendChild(priceSel);
+
+    const notPricedActive = state.priceSheetFilter === SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET;
+    const notPricedBtn = el(
+      doc,
+      'button',
+      `tt-ol-btn tt-ol-btn-sm ${notPricedActive ? 'tt-ol-btn-primary' : 'tt-ol-btn-soft'}`,
+      'Chưa làm giá'
+    );
+    notPricedBtn.type = 'button';
+    notPricedBtn.setAttribute('data-price-filter', SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET);
+    notPricedBtn.setAttribute('aria-pressed', notPricedActive ? 'true' : 'false');
+    notPricedBtn.addEventListener('click', () => {
+      state.priceSheetFilter = notPricedActive ? 'all' : SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET;
+      pageState.resetVisibleLimit();
+      renderDirectoryFilters();
+      renderDirectoryList();
+    });
+    row.appendChild(notPricedBtn);
+
     // Issue #4: Fund Group filter ("Nhóm quỹ": Tất cả | Commit/Voucher | Quỹ Ôm — multi-select union, zero duplicate rows)
     const fundWrap = el(doc, 'div', 'tt-sup-fund-filter');
     fundWrap.setAttribute('role', 'group');
@@ -1664,6 +2126,59 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     row.appendChild(fundWrap);
 
     filterSlot.appendChild(row);
+  }
+
+  async function quickToggleNoPriceNeeded(sup) {
+    if (!canEdit || !client) return;
+    const nextVal = !sup.noPriceNeeded;
+    try {
+      await client.updateSupplier(sup.supplierCode, {
+        noPriceNeeded: nextVal,
+        priceSheetStatus: nextVal ? SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED : ''
+      });
+      toast(
+        nextVal
+          ? `Đã đánh dấu "${SUPPLIER_PRICE_SHEET_LABELS.NO_PRICE_NEEDED}" cho ${getDisplaySupplierCode(sup)}.`
+          : `Đã bỏ cờ "${SUPPLIER_PRICE_SHEET_LABELS.NO_PRICE_NEEDED}" cho ${getDisplaySupplierCode(sup)}.`,
+        'success'
+      );
+      await loadSuppliers();
+    } catch (err) {
+      toast(err?.message || 'Không thể cập nhật trạng thái bảng giá.', 'error');
+    }
+  }
+
+  function buildPriceSheetBadgeEl(sup) {
+    const info = sup.priceSheetInfo || resolveClientPriceSheetStatus(sup);
+    const wrap = el(doc, 'div', 'tt-price-cell');
+    const badge = el(doc, 'span', info.cls, info.label);
+    badge.setAttribute('data-price-sheet-status', info.status);
+    wrap.appendChild(badge);
+    if (info.status === SUPPLIER_PRICE_SHEET_STATUSES.HAS_PRICE_SHEET && info.link) {
+      const a = el(doc, 'a', 'tt-price-link', 'Mở bảng giá');
+      a.href = info.link;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.setAttribute('data-price-sheet-link', 'true');
+      wrap.appendChild(a);
+    }
+    if (canEdit) {
+      const flagBtn = el(
+        doc,
+        'button',
+        'tt-price-flag-btn',
+        sup.noPriceNeeded ? 'Bỏ cờ không cần giá' : 'Không cần bảng giá'
+      );
+      flagBtn.type = 'button';
+      flagBtn.setAttribute('data-action', 'toggle-no-price-needed');
+      flagBtn.setAttribute('data-supplier-code', sup.supplierCode);
+      flagBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        quickToggleNoPriceNeeded(sup);
+      });
+      wrap.appendChild(flagBtn);
+    }
+    return wrap;
   }
 
   async function quickToggleVerify(sup) {
@@ -1747,19 +2262,19 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       return;
     }
 
-    // Mobile Cards
+    // Mobile Cards (#18: short code ONLY, hide long technical facilityId; #21: Bảng giá badge)
     const cardsWrap = el(doc, 'div', 'tt-sup-cards');
     for (const sup of pageRows) {
       const ver = getVerificationStatus(sup);
+      const shortCode = getDisplaySupplierCode(sup);
       const card = el(doc, 'article', 'tt-sup-card');
       card.setAttribute('data-supplier-code', sup.supplierCode);
+      card.setAttribute('data-short-code', shortCode);
 
       const cHead = el(doc, 'div', 'tt-sup-card-head');
       const leftHead = el(doc, 'div');
-      leftHead.appendChild(el(doc, 'span', 'tt-sup-code', sup.supplierCode));
-      if (sup.facilityId) {
-        leftHead.appendChild(el(doc, 'div', 'tt-sup-fid', `ID cơ sở: ${sup.facilityId}`));
-      } else if (sup.serviceType === 'hotel') {
+      leftHead.appendChild(el(doc, 'span', 'tt-sup-code', shortCode));
+      if (!sup.facilityId && sup.serviceType === 'hotel') {
         leftHead.appendChild(el(doc, 'div', 'tt-sup-fid', 'Chưa ghép cơ sở'));
       }
       cHead.appendChild(leftHead);
@@ -1778,12 +2293,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       }
 
       if (sup.bookingEmail) {
-        card.appendChild(el(doc, 'div', 'tt-sup-email', sup.bookingEmail));
+        const ccSuffix = Array.isArray(sup.bookingCcEmails) && sup.bookingCcEmails.length > 0
+          ? ` +${sup.bookingCcEmails.length} CC`
+          : '';
+        card.appendChild(el(doc, 'div', 'tt-sup-email', `${sup.bookingEmail}${ccSuffix}`));
       } else {
-        card.appendChild(el(doc, 'div', 'tt-sup-email-empty', 'Chưa có email đặt phòng riêng'));
-      }
-      if (Array.isArray(sup.bookingCcEmails) && sup.bookingCcEmails.length > 0) {
-        card.appendChild(el(doc, 'div', 'tt-ol-meta-hint', `CC NCC: ${sup.bookingCcEmails.join('; ')}`));
+        card.appendChild(el(doc, 'div', 'tt-sup-email-empty', 'Chưa có email đặt phòng'));
       }
       if ((Array.isArray(sup.fundGroups) && sup.fundGroups.length > 0) || sup.legacyCommitVoucherPending) {
         const fgRow = el(doc, 'div', 'tt-ol-head-actions');
@@ -1796,6 +2311,11 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         }
         card.appendChild(fgRow);
       }
+
+      const priceRow = el(doc, 'div', 'tt-sup-card-price-row');
+      priceRow.appendChild(el(doc, 'span', 'tt-ol-meta-hint', 'Bảng giá:'));
+      priceRow.appendChild(buildPriceSheetBadgeEl(sup));
+      card.appendChild(priceRow);
 
       const cFoot = el(doc, 'div', 'tt-sup-card-foot');
       cFoot.appendChild(el(doc, 'span', `tt-ol-badge ${ver.cls}`, ver.label));
@@ -1824,14 +2344,14 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
     bodySlot.appendChild(cardsWrap);
 
-    // Desktop Table
+    // Desktop Table (#18: short code ONLY, hide long technical facilityId; #21: Bảng giá column)
     const tableWrap = el(doc, 'div', 'tt-sup-table-wrap');
     const table = el(doc, 'table', 'tt-ol-table');
     table.setAttribute('aria-label', 'Bảng danh mục nhà cung cấp');
 
     const thead = doc.createElement('thead');
     const hr = doc.createElement('tr');
-    const headers = ['Mã NCC', 'Tên cơ sở / NCC', 'Loại dịch vụ', 'Email nhận booking', 'Trạng thái', 'Thao tác'];
+    const headers = ['Mã NCC', 'Tên cơ sở / NCC', 'Loại dịch vụ', 'Bảng giá', 'Email nhận booking', 'Trạng thái', 'Thao tác'];
     for (const h of headers) {
       const th = el(doc, 'th', '', h);
       th.scope = 'col';
@@ -1843,14 +2363,14 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     const tbody = doc.createElement('tbody');
     for (const sup of pageRows) {
       const ver = getVerificationStatus(sup);
+      const shortCode = getDisplaySupplierCode(sup);
       const tr = doc.createElement('tr');
       tr.setAttribute('data-supplier-code', sup.supplierCode);
+      tr.setAttribute('data-short-code', shortCode);
 
       const tdCode = doc.createElement('td');
-      tdCode.appendChild(el(doc, 'span', 'tt-sup-code', sup.supplierCode));
-      if (sup.facilityId) {
-        tdCode.appendChild(el(doc, 'div', 'tt-sup-fid', `ID: ${sup.facilityId}`));
-      } else if (sup.serviceType === 'hotel') {
+      tdCode.appendChild(el(doc, 'span', 'tt-sup-code', shortCode));
+      if (!sup.facilityId && sup.serviceType === 'hotel') {
         tdCode.appendChild(el(doc, 'div', 'tt-sup-fid', 'Chưa ghép cơ sở'));
       }
       tr.appendChild(tdCode);
@@ -1883,14 +2403,18 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       }
       tr.appendChild(tdSvc);
 
+      const tdPrice = doc.createElement('td');
+      tdPrice.appendChild(buildPriceSheetBadgeEl(sup));
+      tr.appendChild(tdPrice);
+
       const tdEmail = doc.createElement('td');
       if (sup.bookingEmail) {
-        tdEmail.appendChild(el(doc, 'div', 'tt-sup-email', sup.bookingEmail));
+        const ccSuffix = Array.isArray(sup.bookingCcEmails) && sup.bookingCcEmails.length > 0
+          ? ` +${sup.bookingCcEmails.length} CC`
+          : '';
+        tdEmail.appendChild(el(doc, 'div', 'tt-sup-email', `${sup.bookingEmail}${ccSuffix}`));
       } else {
-        tdEmail.appendChild(el(doc, 'div', 'tt-sup-email-empty', 'Chưa có email'));
-      }
-      if (Array.isArray(sup.bookingCcEmails) && sup.bookingCcEmails.length > 0) {
-        tdEmail.appendChild(el(doc, 'div', 'tt-ol-meta-hint', `CC: ${sup.bookingCcEmails.join('; ')}`));
+        tdEmail.appendChild(el(doc, 'div', 'tt-sup-email-empty', 'Chưa có email đặt phòng'));
       }
       tr.appendChild(tdEmail);
 
@@ -2087,23 +2611,25 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
   }
 
-  function buildModalShell(titleText, { wide = false } = {}) {
+  function buildModalShell(titleText, { wide = false, hideFooter = false, detailV2 = false } = {}) {
     closeModal();
     const backdrop = el(doc, 'div', 'tt-ol-modal-backdrop');
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) closeModal();
     });
 
-    const modal = el(doc, 'div', `tt-ol-modal${wide ? ' is-wide' : ''}`);
+    const modal = el(doc, 'div', `tt-ol-modal${wide ? ' is-wide' : ''}${detailV2 ? ' tt-sup-detail-v2-modal' : ''}`);
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', titleText);
+    if (detailV2) modal.setAttribute('data-sup-detail-modal-v2', 'true');
 
     const mHead = el(doc, 'div', 'tt-ol-modal-head');
     mHead.appendChild(el(doc, 'h2', 'tt-ol-modal-title', titleText));
-    const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm');
+    const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm tt-sup-modal-close-x');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Đóng hộp thoại');
+    closeBtn.setAttribute('data-sup-modal-close', 'true');
     closeBtn.appendChild(createSvgIcon(doc, 'close'));
     closeBtn.addEventListener('click', closeModal);
     mHead.appendChild(closeBtn);
@@ -2112,7 +2638,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     const mBody = el(doc, 'div', 'tt-ol-modal-body');
     const mFoot = el(doc, 'div', 'tt-ol-modal-foot');
     modal.appendChild(mBody);
-    modal.appendChild(mFoot);
+    if (!hideFooter) {
+      modal.appendChild(mFoot);
+    }
 
     backdrop.appendChild(modal);
     doc.body.appendChild(backdrop);
@@ -2120,93 +2648,223 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     return { backdrop, modal, mBody, mFoot };
   }
 
-  /* ==================== HOTEL DETAIL + COMMIT & LOCK 3-TIER PANEL (ISSUE #6) ==================== */
+  /* ==================== #18: CODE MAPPING PREVIEW MODAL (READ-ONLY, NEVER TOUCHES COL A) ==================== */
+
+  function openCodeMappingPreviewModal() {
+    const { modal, mBody, mFoot } = buildModalShell('Xem trước ánh xạ mã NCC', { wide: true });
+    modal.setAttribute('data-code-mapping-preview-modal', 'true');
+
+    mBody.appendChild(
+      el(
+        doc,
+        'div',
+        'tt-ol-note-box',
+        'Chế độ xem trước đối chiếu ID cơ sở <-> mã cũ <-> mã mới (KS001..KHAC001). CHƯA đụng cột A file Nguồn hàng (MÃ NỘI BỘ giữ nguyên 100%).'
+      )
+    );
+
+    const statusEl = el(doc, 'div', 'tt-ol-meta-count', 'Đang tạo bảng xem trước ánh xạ mã NCC...');
+    const tableHost = el(doc, 'div');
+    mBody.append(statusEl, tableHost);
+
+    const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Đóng');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeModal);
+    mFoot.appendChild(closeBtn);
+
+    const statusLabels = {
+      ALREADY_MAPPED: 'Đã có mã ngắn',
+      READY_TO_ASSIGN: 'Sẵn sàng cấp',
+      DUPLICATE_FACILITY: 'Trùng ID cơ sở',
+      MISSING_FACILITY: 'Thiếu ID cơ sở'
+    };
+
+    function renderPreviewTable(preview) {
+      const rows = Array.isArray(preview?.rows) ? preview.rows : [];
+      statusEl.textContent = `Tổng ${rows.length} NCC · Trùng ID cơ sở: ${preview?.duplicateCount || 0} · Thiếu ID cơ sở: ${preview?.missingFacilityCount || 0} · Cột A Nguồn hàng: Chưa đụng.`;
+      tableHost.innerHTML = '';
+
+      if (rows.length === 0) {
+        tableHost.appendChild(el(doc, 'div', 'tt-ol-state-box', 'Chưa có nhà cung cấp nào để xem trước ánh xạ.'));
+        return;
+      }
+
+      const wrap = el(doc, 'div', 'tt-import-preview-wrap');
+      const tbl = el(doc, 'table', 'tt-import-table');
+      tbl.setAttribute('data-code-mapping-table', 'true');
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+      for (const h of ['Tên cơ sở', 'ID cơ sở', 'Mã cũ', 'Mã mới', 'Trạng thái']) {
+        hr.appendChild(el(doc, 'th', '', h));
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+
+      const tb = doc.createElement('tbody');
+      for (const r of rows.slice(0, 200)) {
+        const tr = doc.createElement('tr');
+        tr.appendChild(el(doc, 'td', '', r.supplierName || '—'));
+        tr.appendChild(el(doc, 'td', '', r.facilityId || 'Chưa gắn'));
+        tr.appendChild(el(doc, 'td', '', r.legacyCode || '—'));
+        tr.appendChild(el(doc, 'td', 'tt-sup-code', r.proposedShortCode || '—'));
+        tr.appendChild(el(doc, 'td', '', statusLabels[r.status] || r.status || '—'));
+        tb.appendChild(tr);
+      }
+      tbl.appendChild(tb);
+      wrap.appendChild(tbl);
+      tableHost.appendChild(wrap);
+    }
+
+    (async () => {
+      try {
+        let preview = null;
+        if (client && typeof client.previewSupplierCodeMapping === 'function') {
+          preview = await client.previewSupplierCodeMapping({});
+        } else {
+          preview = buildClientSupplierCodeMappingPreview(suppliers);
+        }
+        if (destroyed || !activeModal) return;
+        renderPreviewTable(preview);
+      } catch (_) {
+        if (destroyed || !activeModal) return;
+        renderPreviewTable(buildClientSupplierCodeMappingPreview(suppliers));
+      }
+    })();
+  }
+
+  /* ==================== HOTEL DETAIL MOBILE V2 + INDEPENDENT FUND BLOCK (MỤC #19) ==================== */
 
   function openSupplierDetailModal(sup) {
-    const { mBody, mFoot } = buildModalShell(`${sup.supplierCode} · ${sup.name || 'Chi tiết NCC'}`, { wide: true });
+    const shortCode = getDisplaySupplierCode(sup);
+    // STRICTLY 1 close button (x) in header; hideFooter = true so NO duplicate "Đóng" button!
+    const { mBody } = buildModalShell(sup.name || 'Chi tiết nhà cung cấp', {
+      wide: true,
+      hideFooter: true,
+      detailV2: true
+    });
 
-    // Top metadata card
-    const metaBox = el(doc, 'div', 'tt-sup-detail-meta');
-    const ver = getVerificationStatus(sup);
-    const fundLabelList = [
-      ...(Array.isArray(sup.fundGroups) ? sup.fundGroups.map((g) => FUND_GROUP_LABELS[g] || g) : []),
-      ...(sup.legacyCommitVoucherPending ? ['Commit/Voucher (chờ đối chiếu)'] : [])
-    ];
-    const metaItems = [
-      ['Mã NCC', sup.supplierCode],
-      ['Loại dịch vụ', SERVICE_TYPE_MAP[sup.serviceType] || 'Khác'],
-      ['Nhóm quỹ', fundLabelList.length > 0 ? fundLabelList.join(', ') : 'Chưa gắn nhóm'],
-      ['Địa điểm', sup.location || 'Chưa cập nhật'],
-      ['Trạng thái cơ sở', sup.facilityId ? `Đã ghép (${sup.facilityId})` : 'Chưa ghép cơ sở'],
-      ['Email chính (To)', sup.bookingEmail || 'Chưa có email riêng'],
-      ['CC đặt phòng', Array.isArray(sup.bookingCcEmails) && sup.bookingCcEmails.length > 0 ? sup.bookingCcEmails.join('; ') : '—'],
-      ['Trạng thái email', ver.label]
-    ];
-    for (const [k, v] of metaItems) {
-      const cell = el(doc, 'div', 'tt-sup-detail-meta-item');
-      cell.appendChild(el(doc, 'span', 'tt-sup-detail-meta-k', k));
-      cell.appendChild(el(doc, 'span', 'tt-sup-detail-meta-v', v));
-      metaBox.appendChild(cell);
+    let latestBoardData = null;
+
+    // 1. Compact Mobile V2 Header (Short code, region, group badges, 1-line Email đặt phòng +n CC, Sửa hồ sơ; ZERO facilityId!)
+    const headCard = el(doc, 'div', 'tt-sup-v2-head');
+    headCard.setAttribute('data-sup-detail-v2-head', 'true');
+
+    const headTop = el(doc, 'div', 'tt-sup-v2-head-top');
+    const headInfo = el(doc, 'div', 'tt-sup-v2-head-info');
+
+    const badgeLine = el(doc, 'div', 'tt-sup-v2-badges');
+    const codeBadge = el(doc, 'span', 'tt-sup-code', shortCode);
+    codeBadge.setAttribute('data-sup-short-code', shortCode);
+    badgeLine.appendChild(codeBadge);
+    if (sup.location) {
+      badgeLine.appendChild(el(doc, 'span', 'tt-sup-v2-region', sup.location));
     }
-    mBody.appendChild(metaBox);
+    for (const fg of (Array.isArray(sup.fundGroups) ? sup.fundGroups : [])) {
+      badgeLine.appendChild(el(doc, 'span', 'tt-sup-svc-pill', FUND_GROUP_LABELS[fg] || fg));
+    }
+    if (sup.legacyCommitVoucherPending) {
+      badgeLine.appendChild(el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Commit/Voucher (chờ đối chiếu)'));
+    }
+    const psInfo = sup.priceSheetInfo || resolveClientPriceSheetStatus(sup);
+    const psBadge = el(doc, 'span', psInfo.cls, psInfo.label);
+    psBadge.setAttribute('data-price-sheet-status', psInfo.status);
+    badgeLine.appendChild(psBadge);
+    if (psInfo.status === SUPPLIER_PRICE_SHEET_STATUSES.HAS_PRICE_SHEET && psInfo.link) {
+      const psLink = el(doc, 'a', 'tt-price-link', 'Mở bảng giá');
+      psLink.href = psInfo.link;
+      psLink.target = '_blank';
+      psLink.rel = 'noopener noreferrer';
+      psLink.setAttribute('data-price-sheet-link', 'true');
+      badgeLine.appendChild(psLink);
+    }
+    headInfo.appendChild(badgeLine);
 
-    // Hotel Night Tracking (#6) & Commit / LOCK Ledger (Strictly Separate, 100% Client-Side Filtering)
+    // Strictly 1 single line for 'Email đặt phòng' + '+n CC' (or 'Chưa có email đặt phòng')
+    const ccCount = Array.isArray(sup.bookingCcEmails) ? sup.bookingCcEmails.length : 0;
+    const emailValue = sup.bookingEmail
+      ? `${sup.bookingEmail}${ccCount > 0 ? ` +${ccCount} CC` : ''}`
+      : 'Chưa có email đặt phòng';
+    const emailLine = el(doc, 'div', 'tt-sup-v2-email-line');
+    emailLine.setAttribute('data-sup-detail-email-line', 'true');
+    emailLine.appendChild(el(doc, 'span', 'tt-sup-v2-email-lbl', 'Email đặt phòng:'));
+    emailLine.appendChild(
+      el(doc, 'span', sup.bookingEmail ? 'tt-sup-v2-email-val' : 'tt-sup-email-empty', emailValue)
+    );
+    headInfo.appendChild(emailLine);
+    headTop.appendChild(headInfo);
+
+    if (canEdit) {
+      const editProfileBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm tt-sup-v2-edit-btn', 'Sửa hồ sơ');
+      editProfileBtn.type = 'button';
+      editProfileBtn.setAttribute('data-sup-detail-action', 'edit-profile');
+      editProfileBtn.addEventListener('click', () => {
+        openSupplierModal(sup, null, { boardData: latestBoardData });
+      });
+      headTop.appendChild(editProfileBtn);
+    }
+    headCard.appendChild(headTop);
+    mBody.appendChild(headCard);
+
+    // 2. Hotel Order Statistics + Independent Room Fund Block + Compact Orders in Period
     if (sup.serviceType === 'hotel') {
-      const commitSection = el(doc, 'section', 'tt-commit-section');
+      const commitSection = el(doc, 'section', 'tt-commit-section tt-sup-v2-body');
       commitSection.setAttribute('data-commit-board', sup.supplierCode);
       mBody.appendChild(commitSection);
 
       const curYearNum = new Date().getFullYear();
       const curMonthNum = new Date().getMonth() + 1;
       const curQuarterNum = Math.ceil(curMonthNum / 3);
-      let periodMode = 'all_year'; // 'all_year' | 'month' | 'quarter'
-      let filterYear = ''; // '' = Tất cả năm, or '2026' / '2027' ...
-      let filterMonth = curMonthNum; // 1..12
-      let filterQuarter = curQuarterNum; // 1..4
+
+      // Order Filter state (independent from Fund Period!)
+      let periodMode = 'all_year'; // 'month' | 'quarter' | 'all_year' | 'custom'
+      let filterYear = '';
+      let filterMonth = curMonthNum;
+      let filterQuarter = curQuarterNum;
+      let customFromDate = '';
+      let customToDate = '';
       let dateBasis = 'check_in'; // 'check_in' | 'check_out' | 'booking_date'
-      let selectedMonth = '';
       let showMissingOrders = false;
-      let selectedLedgerMonth = '';
-      let editorOpen = false;
+      let showAllOrders = false;
+
+      // Fund Period state (STRICTLY INDEPENDENT from Order Filter!)
+      let fundPeriodMode = 'contract'; // 'contract' | 'quarter' | 'month' | 'year'
+      let fundYear = String(curYearNum);
+      let fundQuarter = curQuarterNum;
+      let fundMonth = curMonthNum;
+
       let boardData = null;
 
       async function loadCommitBoard() {
         commitSection.innerHTML = '';
-        commitSection.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Đang tải bảng Theo dõi số đêm & Quỹ Commit/LOCK...'));
+        commitSection.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Đang tải thống kê đơn & quỹ phòng...'));
         try {
           if (!client || typeof client.getSupplierCommitBoard !== 'function') {
             throw new Error('OpsClient chưa hỗ trợ getSupplierCommitBoard.');
           }
-          // Load ONCE (uses single-field fsRunQuery on backend); all subsequent filter changes are 100% client-side (0 Firestore reads!)
           const res = await client.getSupplierCommitBoard(sup.supplierCode, {});
           if (destroyed || !activeModal) return;
           boardData = res;
+          latestBoardData = res;
           renderCommitBoard();
         } catch (err) {
           if (destroyed || !activeModal) return;
           commitSection.innerHTML = '';
           const errBox = el(doc, 'div', 'tt-ol-state-box is-error');
-          errBox.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Không thể tải dữ liệu Theo dõi số đêm'));
+          errBox.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Không thể tải dữ liệu thống kê đơn'));
           errBox.appendChild(el(doc, 'div', '', err?.message || 'Lỗi kết nối máy chủ.'));
           commitSection.appendChild(errBox);
         }
       }
 
-      function buildOrdersDrillTable(ordersList) {
-        const dWrap = el(doc, 'div', 'tt-commit-drill-wrap');
-        const dTable = el(doc, 'table', 'tt-commit-drill-table');
-        const dThead = doc.createElement('thead');
-        const dHr = doc.createElement('tr');
-        for (const h of ['Mã đơn', 'Khách', 'Hạng phòng', 'Phòng × Đêm', 'Nhận – Trả', 'Ngày đặt', 'CODE']) {
-          dHr.appendChild(el(doc, 'th', '', h));
-        }
-        dThead.appendChild(dHr);
-        dTable.appendChild(dThead);
+      // Sanitized compact order list (ONLY this supplier's service portion — ZERO NET/payment/sensitive guest PII!)
+      function buildCompactOrdersList(ordersList) {
+        const listWrap = el(doc, 'div', 'tt-sup-v2-orders-list');
+        for (const rawOrd of ordersList) {
+          const ord = sanitizeSupplierOrderPreview(rawOrd);
+          const row = el(doc, 'div', 'tt-sup-v2-order-row');
+          row.setAttribute('data-sup-order-row', ord.orderCode || ord.itemId || '');
 
-        const dTbody = doc.createElement('tbody');
-        for (const ord of ordersList) {
-          const otr = doc.createElement('tr');
-          const tdCode = doc.createElement('td');
+          const topLine = el(doc, 'div', 'tt-sup-v2-order-top');
           if (ord.orderCode && typeof ctx.onOpenOrderDetail === 'function') {
             const linkBtn = el(doc, 'button', 'tt-ol-code-link', ord.orderCode);
             linkBtn.type = 'button';
@@ -2214,70 +2872,67 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
               closeModal();
               ctx.onOpenOrderDetail(ord.orderCode);
             });
-            tdCode.appendChild(linkBtn);
+            topLine.appendChild(linkBtn);
           } else {
-            tdCode.textContent = ord.orderCode || '—';
+            topLine.appendChild(el(doc, 'strong', '', ord.orderCode || '—'));
           }
-          otr.appendChild(tdCode);
-          otr.appendChild(el(doc, 'td', '', ord.guestRepName || '—'));
-          otr.appendChild(el(doc, 'td', '', ord.roomName || '—'));
-          const rnText = ord.roomNights !== undefined
-            ? `${ord.rooms || 0}p × ${ord.nights || 0}đ (${ord.roomNights}đ)`
-            : String(ord.rooms || 0);
-          otr.appendChild(el(doc, 'td', '', rnText));
-          otr.appendChild(
-            el(doc, 'td', '', `${formatShortDateVi(ord.checkIn) || '—'} – ${formatShortDateVi(ord.checkOut) || '—'}`)
-          );
-          otr.appendChild(el(doc, 'td', '', ord.bookingDate ? formatShortDateVi(ord.bookingDate) : 'Thiếu ngày'));
-          const tdRef = doc.createElement('td');
+
           if (ord.supplierCodeRef) {
-            tdRef.appendChild(el(doc, 'span', 'tt-ol-badge st-confirmed', ord.supplierCodeRef));
+            topLine.appendChild(el(doc, 'span', 'tt-ol-badge st-confirmed', ord.supplierCodeRef));
           } else {
-            tdRef.appendChild(el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Chờ CODE'));
+            topLine.appendChild(el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Chờ CODE'));
           }
-          otr.appendChild(tdRef);
-          dTbody.appendChild(otr);
+          row.appendChild(topLine);
+
+          const detailLine = el(doc, 'div', 'tt-sup-v2-order-meta');
+          const roomTxt = ord.roomName || 'Dịch vụ phòng';
+          const stayTxt = `${formatShortDateVi(ord.checkIn) || 'Thiếu ngày'} – ${formatShortDateVi(ord.checkOut) || 'Thiếu ngày'}`;
+          const qtyTxt = `${ord.rooms}p × ${ord.nights}đ (${ord.roomNights} đêm)`;
+          detailLine.textContent = `${roomTxt} · ${stayTxt} · ${qtyTxt}`;
+          row.appendChild(detailLine);
+
+          listWrap.appendChild(row);
         }
-        dTable.appendChild(dTbody);
-        dWrap.appendChild(dTable);
-        return dWrap;
+        return listWrap;
       }
 
       function renderCommitBoard() {
+        destroyDetailDatePicker();
         commitSection.innerHTML = '';
-        const contract = boardData?.contract || {};
-        const rec = boardData?.reconciliation || {};
-        const nightOrders = Array.isArray(boardData?.nightTrackingOrders) ? boardData.nightTrackingOrders : [];
-        const hasCommit = rec.hasCommitContract === true;
-        const unitLabel = COMMIT_UNIT_LABELS[contract.unit] || rec.unit || 'Phòng';
 
-        // Compute 100% client-side night statistics (0 Firestore reads!)
+        const contract = boardData?.contract || {};
+        const nightOrders = Array.isArray(boardData?.nightTrackingOrders) ? boardData.nightTrackingOrders : [];
         const effYearForStats = periodMode === 'all_year' ? filterYear : (filterYear || String(curYearNum));
+
         const stats = computeClientNightStats(nightOrders, {
           periodMode,
           year: effYearForStats,
           month: periodMode === 'month' ? filterMonth : 0,
           quarter: periodMode === 'quarter' ? filterQuarter : 0,
+          fromDate: periodMode === 'custom' ? customFromDate : '',
+          toDate: periodMode === 'custom' ? customToDate : '',
           dateBasis
         });
 
-        // Header + 2 Visible Top Filters (Kỳ thống kê + Tính theo) + Edit Commit/LOCK Toggle (NEVER hidden behind "Lọc thêm")
-        const headBar = el(doc, 'div', 'tt-commit-head');
-        const titleGrp = el(doc, 'div', 'tt-commit-title-group');
-        titleGrp.appendChild(createSvgIcon(doc, 'calendar'));
-        titleGrp.appendChild(el(doc, 'h3', 'tt-commit-title', 'Theo dõi số đêm & Quỹ Commit / LOCK'));
-        if (hasCommit) {
-          const apStatus = String(contract.approvalStatus || 'approved');
-          const badgeCls = apStatus === 'approved' ? 'st-confirmed' : (apStatus === 'rejected' ? 'st-cancelled' : 'st-waiting_supplier');
-          const badgeTxt = apStatus === 'approved' ? 'Đã duyệt Commit' : (apStatus === 'rejected' ? 'Từ chối thay đổi' : 'Chờ Founder duyệt');
-          titleGrp.appendChild(el(doc, 'span', `tt-ol-badge ${badgeCls}`, badgeTxt));
-        }
-        headBar.appendChild(titleGrp);
+        const fundSummary = computeClientFundPeriodSummary(boardData, sup, {
+          mode: fundPeriodMode,
+          year: fundYear,
+          quarter: fundQuarter,
+          month: fundMonth
+        });
 
-        const controls = el(doc, 'div', 'tt-commit-controls');
-        controls.setAttribute('data-night-filter-bar', 'true');
+        // ===== BLOCK A: THỐNG KÊ ĐƠN =====
+        const statsSection = el(doc, 'div', 'tt-sup-v2-card');
+        statsSection.setAttribute('data-night-stats-section', 'true');
 
-        // Filter 1: Kỳ thống kê (Tất cả năm / Theo tháng / Theo quý) + Year + Month/Quarter pickers
+        const statsHead = el(doc, 'div', 'tt-sup-v2-card-head');
+        statsHead.appendChild(el(doc, 'h3', 'tt-commit-title', 'Thống kê đơn'));
+        statsSection.appendChild(statsHead);
+
+        // Filter Bar: 1 Kỳ selector + sub-controls (including 1-box DateRangePicker for Khoảng tùy chọn)
+        const filterRow = el(doc, 'div', 'tt-sup-v2-filter-row');
+        filterRow.setAttribute('data-night-filter-bar', 'true');
+
         const periodSel = doc.createElement('select');
         periodSel.className = 'tt-commit-year-sel';
         periodSel.setAttribute('aria-label', 'Kỳ thống kê');
@@ -2289,20 +2944,17 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           if (periodMode === po.value) o.selected = true;
           periodSel.appendChild(o);
         }
+        periodSel.value = periodMode;
         periodSel.addEventListener('change', () => {
           periodMode = periodSel.value;
-          if (periodMode !== 'all_year' && !filterYear) {
+          if ((periodMode === 'month' || periodMode === 'quarter') && !filterYear) {
             filterYear = String(curYearNum);
           }
-          selectedMonth = '';
+          showAllOrders = false;
           renderCommitBoard();
         });
-        controls.appendChild(periodSel);
+        filterRow.appendChild(periodSel);
 
-        const yearSel = doc.createElement('select');
-        yearSel.className = 'tt-commit-year-sel';
-        yearSel.setAttribute('aria-label', 'Chọn năm thống kê');
-        yearSel.setAttribute('data-night-filter', 'year');
         const availYears = new Set([curYearNum - 1, curYearNum, curYearNum + 1, curYearNum + 2]);
         for (const ord of nightOrders) {
           for (const d of [ord.checkIn, ord.checkOut, ord.bookingDate]) {
@@ -2310,294 +2962,165 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           }
         }
         const sortedYears = Array.from(availYears).filter(Number.isFinite).sort((a, b) => a - b);
-        if (periodMode === 'all_year') {
-          const optAll = doc.createElement('option');
-          optAll.value = '';
-          optAll.textContent = 'Tất cả năm';
-          if (filterYear === '') optAll.selected = true;
-          yearSel.appendChild(optAll);
-        }
-        for (const y of sortedYears) {
-          const o = doc.createElement('option');
-          o.value = String(y);
-          o.textContent = `Năm ${y}`;
-          if (effYearForStats === String(y)) o.selected = true;
-          yearSel.appendChild(o);
-        }
-        yearSel.addEventListener('change', () => {
-          filterYear = yearSel.value;
-          selectedMonth = '';
-          renderCommitBoard();
-        });
-        controls.appendChild(yearSel);
 
-        if (periodMode === 'month') {
-          const monthSel = doc.createElement('select');
-          monthSel.className = 'tt-commit-year-sel';
-          monthSel.setAttribute('aria-label', 'Chọn tháng');
-          monthSel.setAttribute('data-night-filter', 'month');
-          for (let m = 1; m <= 12; m++) {
-            const o = doc.createElement('option');
-            o.value = String(m);
-            o.textContent = `Tháng ${String(m).padStart(2, '0')}`;
-            if (filterMonth === m) o.selected = true;
-            monthSel.appendChild(o);
+        if (periodMode === 'custom') {
+          const customHost = el(doc, 'div', 'tt-sup-v2-custom-range');
+          customHost.setAttribute('data-night-custom-range-host', 'true');
+          filterRow.appendChild(customHost);
+          activeDetailDatePicker = mountDateRangePicker(customHost, {
+            doc,
+            allowSameDay: true,
+            fromDate: customFromDate,
+            toDate: customToDate,
+            placeholder: 'Chọn khoảng ngày',
+            onChange: ({ fromDate, toDate }) => {
+              customFromDate = fromDate || '';
+              customToDate = toDate || fromDate || '';
+              showAllOrders = false;
+              renderCommitBoard();
+            }
+          });
+        } else {
+          const yearSel = doc.createElement('select');
+          yearSel.className = 'tt-commit-year-sel';
+          yearSel.setAttribute('aria-label', 'Chọn năm thống kê');
+          yearSel.setAttribute('data-night-filter', 'year');
+          if (periodMode === 'all_year') {
+            const optAll = doc.createElement('option');
+            optAll.value = '';
+            optAll.textContent = 'Tất cả năm';
+            if (filterYear === '') optAll.selected = true;
+            yearSel.appendChild(optAll);
           }
-          monthSel.addEventListener('change', () => {
-            filterMonth = Number(monthSel.value) || 1;
-            selectedMonth = '';
+          for (const y of sortedYears) {
+            const o = doc.createElement('option');
+            o.value = String(y);
+            o.textContent = `Năm ${y}`;
+            if (effYearForStats === String(y)) o.selected = true;
+            yearSel.appendChild(o);
+          }
+          yearSel.addEventListener('change', () => {
+            filterYear = yearSel.value;
+            showAllOrders = false;
             renderCommitBoard();
           });
-          controls.appendChild(monthSel);
-        } else if (periodMode === 'quarter') {
-          const qSel = doc.createElement('select');
-          qSel.className = 'tt-commit-year-sel';
-          qSel.setAttribute('aria-label', 'Chọn quý');
-          qSel.setAttribute('data-night-filter', 'quarter');
-          const qLabels = [
-            [1, 'Quý I (01/01–31/03)'],
-            [2, 'Quý II (01/04–30/06)'],
-            [3, 'Quý III (01/07–30/09)'],
-            [4, 'Quý IV (01/10–31/12)']
-          ];
-          for (const [qv, ql] of qLabels) {
-            const o = doc.createElement('option');
-            o.value = String(qv);
-            o.textContent = ql;
-            if (filterQuarter === qv) o.selected = true;
-            qSel.appendChild(o);
-          }
-          qSel.addEventListener('change', () => {
-            filterQuarter = Number(qSel.value) || 1;
-            selectedMonth = '';
-            renderCommitBoard();
-          });
-          controls.appendChild(qSel);
-        }
+          filterRow.appendChild(yearSel);
 
-        // Filter 2: Tính theo (Ngày nhận phòng / Ngày trả phòng / Ngày đặt booking)
-        const basisSel = doc.createElement('select');
-        basisSel.className = 'tt-commit-year-sel';
-        basisSel.setAttribute('aria-label', 'Tính theo loại ngày');
-        basisSel.setAttribute('data-night-filter', 'dateBasis');
+          if (periodMode === 'month') {
+            const monthSel = doc.createElement('select');
+            monthSel.className = 'tt-commit-year-sel';
+            monthSel.setAttribute('aria-label', 'Chọn tháng');
+            monthSel.setAttribute('data-night-filter', 'month');
+            for (let m = 1; m <= 12; m++) {
+              const o = doc.createElement('option');
+              o.value = String(m);
+              o.textContent = `Tháng ${String(m).padStart(2, '0')}`;
+              if (filterMonth === m) o.selected = true;
+              monthSel.appendChild(o);
+            }
+            monthSel.addEventListener('change', () => {
+              filterMonth = Number(monthSel.value) || 1;
+              showAllOrders = false;
+              renderCommitBoard();
+            });
+            filterRow.appendChild(monthSel);
+          } else if (periodMode === 'quarter') {
+            const qSel = doc.createElement('select');
+            qSel.className = 'tt-commit-year-sel';
+            qSel.setAttribute('aria-label', 'Chọn quý');
+            qSel.setAttribute('data-night-filter', 'quarter');
+            const qLabels = [
+              [1, 'Quý I'],
+              [2, 'Quý II'],
+              [3, 'Quý III'],
+              [4, 'Quý IV']
+            ];
+            for (const [qv, ql] of qLabels) {
+              const o = doc.createElement('option');
+              o.value = String(qv);
+              o.textContent = ql;
+              if (filterQuarter === qv) o.selected = true;
+              qSel.appendChild(o);
+            }
+            qSel.addEventListener('change', () => {
+              filterQuarter = Number(qSel.value) || 1;
+              showAllOrders = false;
+              renderCommitBoard();
+            });
+            filterRow.appendChild(qSel);
+          }
+        }
+        statsSection.appendChild(filterRow);
+
+        // 3 Horizontal Visible Buttons: Check-in | Check-out | Ngày đặt (VN date fields, NEVER createdAt!)
+        const basisBar = el(doc, 'div', 'tt-sup-v2-basis-bar');
+        basisBar.setAttribute('role', 'group');
+        basisBar.setAttribute('aria-label', 'Tính theo loại ngày');
+        basisBar.setAttribute('data-night-filter', 'dateBasis');
         for (const bo of NIGHT_DATE_BASIS_OPTIONS) {
-          const o = doc.createElement('option');
-          o.value = bo.value;
-          o.textContent = `Tính theo: ${bo.label}`;
-          if (dateBasis === bo.value) o.selected = true;
-          basisSel.appendChild(o);
-        }
-        basisSel.addEventListener('change', () => {
-          dateBasis = basisSel.value;
-          selectedMonth = '';
-          renderCommitBoard();
-        });
-        controls.appendChild(basisSel);
-
-        if (boardData?.canEditCommit) {
-          const toggleEdBtn = el(
+          const isAct = dateBasis === bo.value;
+          const bBtn = el(
             doc,
             'button',
-            'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
-            editorOpen ? 'Ẩn cấu hình Commit/LOCK' : 'Cấu hình Commit / LOCK'
+            `tt-sup-v2-basis-btn${isAct ? ' is-active' : ''}`,
+            bo.label
           );
-          toggleEdBtn.type = 'button';
-          toggleEdBtn.addEventListener('click', () => {
-            editorOpen = !editorOpen;
+          bBtn.type = 'button';
+          bBtn.setAttribute('data-date-basis', bo.value);
+          bBtn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+          bBtn.addEventListener('click', () => {
+            if (dateBasis === bo.value) return;
+            dateBasis = bo.value;
+            showAllOrders = false;
             renderCommitBoard();
           });
-          controls.appendChild(toggleEdBtn);
+          basisBar.appendChild(bBtn);
         }
+        statsSection.appendChild(basisBar);
 
-        headBar.appendChild(controls);
-        commitSection.appendChild(headBar);
-
-        // Explicit Period Bounds Banner
-        const basisLabelObj = NIGHT_DATE_BASIS_OPTIONS.find((x) => x.value === dateBasis) || NIGHT_DATE_BASIS_OPTIONS[0];
-        const boundsBar = el(
+        const basisObj = NIGHT_DATE_BASIS_OPTIONS.find((x) => x.value === dateBasis) || NIGHT_DATE_BASIS_OPTIONS[0];
+        const boundsHint = el(
           doc,
           'div',
           'tt-ol-meta-hint',
-          `Mốc lọc: ${stats.periodBoundsLabel} · Tính theo: ${basisLabelObj.label} · Mỗi đơn chỉ tính 1 lần trong kỳ.`
+          `Mốc lọc: ${stats.periodBoundsLabel} · Theo ${basisObj.label} (giờ VN) · 1 đơn đếm 1 lần.`
         );
-        boundsBar.setAttribute('data-night-period-bounds', stats.periodBoundsLabel);
-        commitSection.appendChild(boundsBar);
+        boundsHint.setAttribute('data-night-period-bounds', stats.periodBoundsLabel);
+        statsSection.appendChild(boundsHint);
 
-        // Founder / Authorized Delegate Approval Bar
-        if (hasCommit && boardData?.canApproveCommit && contract.approvalStatus === 'pending_approval') {
-          const apBar = el(doc, 'div', 'tt-commit-approve-bar');
-          apBar.appendChild(
-            el(
-              doc,
-              'span',
-              '',
-              `Quỹ Commit (${rec.totalCommitQuota} ${unitLabel}) đang chờ Founder / người ủy quyền duyệt.`
-            )
-          );
-          const apActs = el(doc, 'div', 'tt-commit-approve-actions');
-          const approveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Duyệt quỹ Commit');
-          approveBtn.type = 'button';
-          approveBtn.setAttribute('data-commit-action', 'approve');
-          approveBtn.addEventListener('click', async () => {
-            approveBtn.disabled = true;
-            try {
-              await client.approveSupplierCommit(sup.supplierCode, { decision: 'approve' });
-              toast(`Đã duyệt quỹ Commit cho ${sup.supplierCode}.`, 'success');
-              await loadCommitBoard();
-            } catch (err) {
-              toast(err?.message || 'Không thể duyệt quỹ Commit.', 'error');
-              approveBtn.disabled = false;
-            }
-          });
-          const rejectBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Từ chối');
-          rejectBtn.type = 'button';
-          rejectBtn.addEventListener('click', async () => {
-            rejectBtn.disabled = true;
-            try {
-              await client.approveSupplierCommit(sup.supplierCode, { decision: 'reject' });
-              toast(`Đã từ chối thay đổi Commit của ${sup.supplierCode}.`, 'info');
-              await loadCommitBoard();
-            } catch (err) {
-              toast(err?.message || 'Không thể cập nhật trạng thái duyệt.', 'error');
-              rejectBtn.disabled = false;
-            }
-          });
-          apActs.append(approveBtn, rejectBtn);
-          apBar.appendChild(apActs);
-          commitSection.appendChild(apBar);
-        }
+        // 2 KPI Tiles: Đã có CODE | Chờ CODE
+        const kpiPair = el(doc, 'div', 'tt-sup-v2-kpi-pair');
 
-        // SECTION 1: Filtered Order & Night Statistics (changes dynamically with Kỳ thống kê & Tính theo — 0 reads)
-        const statsWrap = el(doc, 'div', 'tt-night-stats-section');
-        statsWrap.setAttribute('data-night-stats-section', 'true');
-        const statsKpis = el(doc, 'div', 'tt-commit-kpis');
-        const addStatKpi = (label, value, subText = '', cls = '', metricKey = '', onClick = null) => {
-          const box = el(doc, onClick ? 'button' : 'div', `tt-commit-kpi ${cls}`.trim());
-          if (onClick) {
-            box.type = 'button';
-            box.style.textAlign = 'left';
-            box.style.cursor = 'pointer';
-            box.addEventListener('click', onClick);
-          }
-          if (metricKey) box.setAttribute('data-night-metric', metricKey);
-          box.appendChild(el(doc, 'div', 'tt-commit-kpi-lbl', label));
-          box.appendChild(el(doc, 'div', 'tt-commit-kpi-val', String(value)));
-          if (subText) box.appendChild(el(doc, 'div', 'tt-commit-kpi-sub', subText));
-          statsKpis.appendChild(box);
-        };
+        const confirmedBox = el(doc, 'div', 'tt-commit-kpi is-green');
+        confirmedBox.setAttribute('data-night-metric', 'confirmedOrders');
+        confirmedBox.appendChild(el(doc, 'div', 'tt-commit-kpi-lbl', 'Đã có CODE'));
+        confirmedBox.appendChild(el(doc, 'div', 'tt-commit-kpi-val', `${stats.confirmedOrdersCount} đơn`));
+        confirmedBox.appendChild(el(doc, 'div', 'tt-commit-kpi-sub', `${stats.confirmedCodeNights} đêm`));
+        kpiPair.appendChild(confirmedBox);
 
-        addStatKpi('Đơn đã có CODE', stats.confirmedOrdersCount, `Theo ${basisLabelObj.label}`, 'is-green', 'confirmedOrders');
-        addStatKpi(
-          'Chờ xác nhận',
-          stats.pendingOrdersCount,
-          `${stats.pendingNights} đêm chưa có CODE`,
-          'is-amber',
-          'pendingOrders'
-        );
-        addStatKpi(
-          'Đêm của đơn có CODE',
-          stats.confirmedCodeNights,
-          stats.periodLabel,
-          '',
-          'confirmedCodeNights'
-        );
+        const pendingBox = el(doc, 'div', 'tt-commit-kpi is-amber');
+        pendingBox.setAttribute('data-night-metric', 'pendingOrders');
+        pendingBox.appendChild(el(doc, 'div', 'tt-commit-kpi-lbl', 'Chờ CODE'));
+        pendingBox.appendChild(el(doc, 'div', 'tt-commit-kpi-val', `${stats.pendingOrdersCount} đơn`));
+        pendingBox.appendChild(el(doc, 'div', 'tt-commit-kpi-sub', `${stats.pendingNights} đêm`));
+        kpiPair.appendChild(pendingBox);
+
+        statsSection.appendChild(kpiPair);
+
+        // Isolated Missing Data Warning (NEVER shows 0 for missing data, NEVER uses createdAt for bookingDate!)
         if (stats.missingDateOrdersCount > 0) {
-          addStatKpi(
-            'Thiếu ngày',
-            stats.missingDateOrdersCount,
-            `${stats.missingDateNights} đêm · Bấm xem đơn`,
-            'is-amber',
-            'missingDateOrders',
-            () => {
-              showMissingOrders = !showMissingOrders;
-              renderCommitBoard();
-            }
-          );
-        }
-        statsWrap.appendChild(statsKpis);
-
-        // Expandable Monthly Breakdown for the Selected Period & Date Basis
-        if (stats.months.length > 0) {
-          const mWrap = el(doc, 'div', 'tt-commit-month-wrap');
-          const mTable = el(doc, 'table', 'tt-commit-month-table');
-          mTable.setAttribute('data-night-monthly-table', 'true');
-          const mHead = doc.createElement('thead');
-          const mHr = doc.createElement('tr');
-          for (const c of ['Tháng (theo bộ lọc)', 'Đơn có CODE', 'Chờ XN', 'Đêm của đơn có CODE', 'Đêm chờ XN']) {
-            mHr.appendChild(el(doc, 'th', '', c));
-          }
-          mHead.appendChild(mHr);
-          mTable.appendChild(mHead);
-
-          const mBodyEl = doc.createElement('tbody');
-          for (const ym of stats.months) {
-            const mRec = stats.byMonth[ym] || {};
-            const tr = doc.createElement('tr');
-            tr.className = `tt-commit-month-row${selectedMonth === ym ? ' is-selected' : ''}`;
-            tr.setAttribute('data-night-month', ym);
-            tr.addEventListener('click', () => {
-              selectedMonth = selectedMonth === ym ? '' : ym;
-              renderCommitBoard();
-            });
-
-            const tdYm = doc.createElement('td');
-            const ymBtn = el(doc, 'button', 'tt-commit-month-btn');
-            ymBtn.type = 'button';
-            ymBtn.appendChild(createSvgIcon(doc, 'chevron'));
-            ymBtn.appendChild(doc.createTextNode(ym));
-            tdYm.appendChild(ymBtn);
-            tr.appendChild(tdYm);
-
-            tr.appendChild(el(doc, 'td', '', String(mRec.confirmedOrdersCount || 0)));
-            tr.appendChild(el(doc, 'td', '', String(mRec.pendingOrdersCount || 0)));
-            tr.appendChild(el(doc, 'td', '', String(mRec.confirmedCodeNights || 0)));
-            tr.appendChild(el(doc, 'td', '', String(mRec.pendingNights || 0)));
-            mBodyEl.appendChild(tr);
-          }
-          mTable.appendChild(mBodyEl);
-          mWrap.appendChild(mTable);
-          statsWrap.appendChild(mWrap);
-
-          if (selectedMonth && stats.byMonth[selectedMonth]) {
-            const drillOrders = Array.isArray(stats.byMonth[selectedMonth].orders) ? stats.byMonth[selectedMonth].orders : [];
-            const drillBox = el(doc, 'div', 'tt-commit-drilldown');
-            drillBox.setAttribute('data-night-drilldown', selectedMonth);
-            const dHead = el(doc, 'div', 'tt-commit-drill-head');
-            dHead.appendChild(el(doc, 'span', '', `Danh sách đơn gốc tháng ${selectedMonth} (${drillOrders.length} dòng · ${basisLabelObj.label})`));
-            const closeDrill = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Thu gọn');
-            closeDrill.type = 'button';
-            closeDrill.addEventListener('click', () => {
-              selectedMonth = '';
-              renderCommitBoard();
-            });
-            dHead.appendChild(closeDrill);
-            drillBox.appendChild(dHead);
-            drillBox.appendChild(buildOrdersDrillTable(drillOrders));
-            statsWrap.appendChild(drillBox);
-          }
-        } else {
-          const emptyStats = el(doc, 'div', 'tt-ol-state-box');
-          emptyStats.appendChild(el(doc, 'p', 'tt-ol-state-title', `Không có đơn nào trong ${stats.periodLabel}`));
-          emptyStats.appendChild(el(doc, 'div', '', `Thử đổi Kỳ thống kê hoặc loại ngày (${basisLabelObj.label}).`));
-          statsWrap.appendChild(emptyStats);
-        }
-
-        // Dedicated "Thiếu ngày" Section (strictly isolated, NEVER guessed from createdAt)
-        if (stats.missingDateOrdersCount > 0) {
-          const missBox = el(doc, 'div', 'tt-commit-drilldown');
+          const missBox = el(doc, 'div', 'tt-sup-v2-missing-box');
           missBox.setAttribute('data-night-missing-section', 'true');
-          missBox.style.borderColor = '#F59E0B';
-          missBox.style.background = '#FFFBEB';
           const mHead = el(doc, 'div', 'tt-commit-drill-head');
           mHead.appendChild(
             el(
               doc,
               'span',
               '',
-              `Thiếu ngày (${stats.missingDateOrdersCount} đơn · ${stats.missingDateNights} đêm) — tách riêng, không tự gán sang kỳ khác`
+              `Thiếu dữ liệu ngày (${stats.missingDateOrdersCount} đơn · ${stats.missingDateNights} đêm) — tách riêng, không ghi 0`
             )
           );
-          const toggleMiss = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', showMissingOrders ? 'Thu gọn' : 'Xem & bổ sung ngày');
+          const toggleMiss = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', showMissingOrders ? 'Thu gọn' : 'Xem đơn thiếu');
           toggleMiss.type = 'button';
           toggleMiss.addEventListener('click', () => {
             showMissingOrders = !showMissingOrders;
@@ -2610,382 +3133,232 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
               doc,
               'div',
               'tt-ol-meta-hint',
-              'Đơn cũ chưa có ngày tương ứng (ví dụ chưa có Ngày đặt booking) tuyệt đối không lấy ngày nhập hệ thống/ngày nhận CODE thay thế. Bấm mã đơn để mở chi tiết và bổ sung nếu có quyền sửa.'
+              'Đơn chưa có dữ liệu ngày tương ứng (tuyệt đối không lấy Ngày tạo thay Ngày đặt) được báo riêng để tránh sai số.'
             )
           );
           if (showMissingOrders) {
-            missBox.appendChild(buildOrdersDrillTable(stats.missingDateOrders));
+            missBox.appendChild(buildCompactOrdersList(stats.missingDateOrders));
           }
-          statsWrap.appendChild(missBox);
+          statsSection.appendChild(missBox);
         }
-        commitSection.appendChild(statsWrap);
 
-        // SECTION 2: Strictly Separate Commit / LOCK Stay-Night Ledger (INVARIANT when period/dateBasis filters change!)
-        const ledgerWrap = el(doc, 'div', 'tt-commit-ledger-section');
-        ledgerWrap.setAttribute('data-commit-ledger-section', 'true');
-        ledgerWrap.style.borderTop = '1px solid #E5E7EB';
-        ledgerWrap.style.paddingTop = '12px';
+        commitSection.appendChild(statsSection);
 
-        ledgerWrap.appendChild(el(doc, 'h4', 'tt-commit-title', 'Sổ cái Quỹ Commit / LOCK (theo từng đêm lưu trú thực ở)'));
-        ledgerWrap.appendChild(
-          el(
+        // ===== BLOCK B: KHỐI QUỸ PHÒNG ĐỘC LẬP (CHỈ HIỆN KHI CÓ CẤU HÌNH QUỸ THỰC TẾ) =====
+        if (fundSummary.hasFundBlock) {
+          const fundCard = el(doc, 'div', 'tt-sup-v2-card tt-sup-v2-fund-card');
+          fundCard.setAttribute('data-commit-ledger-section', 'true');
+          fundCard.setAttribute('data-fund-quota-block', 'true');
+          fundCard.setAttribute('data-fund-block-state', fundSummary.fundState);
+
+          const fundHead = el(doc, 'div', 'tt-sup-v2-card-head');
+          const fundTitleWrap = el(doc, 'div', 'tt-commit-title-group');
+          fundTitleWrap.appendChild(el(doc, 'h4', 'tt-commit-title', 'Quỹ phòng (Kỳ quỹ độc lập)'));
+          if (contract.approvalStatus === 'pending_approval') {
+            fundTitleWrap.appendChild(el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Chờ duyệt'));
+          }
+          fundHead.appendChild(fundTitleWrap);
+
+          // Independent Fund Period Selector (separate from Order Filter!)
+          const fundCtrl = el(doc, 'div', 'tt-sup-v2-fund-controls');
+          const fundModeSel = doc.createElement('select');
+          fundModeSel.className = 'tt-commit-year-sel';
+          fundModeSel.setAttribute('aria-label', 'Kỳ quỹ độc lập');
+          fundModeSel.setAttribute('data-fund-period-select', 'true');
+          for (const [val, lbl] of [
+            ['contract', 'Kỳ hiệu lực hiện tại'],
+            ['quarter', 'Theo quý'],
+            ['month', 'Theo tháng'],
+            ['year', 'Theo năm']
+          ]) {
+            const o = doc.createElement('option');
+            o.value = val;
+            o.textContent = lbl;
+            if (fundPeriodMode === val) o.selected = true;
+            fundModeSel.appendChild(o);
+          }
+          fundModeSel.value = fundPeriodMode;
+          fundModeSel.addEventListener('change', () => {
+            fundPeriodMode = fundModeSel.value;
+            renderCommitBoard();
+          });
+          fundCtrl.appendChild(fundModeSel);
+
+          if (fundPeriodMode !== 'contract') {
+            const fYearSel = doc.createElement('select');
+            fYearSel.className = 'tt-commit-year-sel';
+            fYearSel.setAttribute('aria-label', 'Năm kỳ quỹ');
+            fYearSel.setAttribute('data-fund-period-year', 'true');
+            for (const y of sortedYears) {
+              const o = doc.createElement('option');
+              o.value = String(y);
+              o.textContent = `Năm ${y}`;
+              if (fundYear === String(y)) o.selected = true;
+              fYearSel.appendChild(o);
+            }
+            fYearSel.addEventListener('change', () => {
+              fundYear = fYearSel.value;
+              renderCommitBoard();
+            });
+            fundCtrl.appendChild(fYearSel);
+
+            if (fundPeriodMode === 'quarter') {
+              const fQSel = doc.createElement('select');
+              fQSel.className = 'tt-commit-year-sel';
+              fQSel.setAttribute('aria-label', 'Quý kỳ quỹ');
+              fQSel.setAttribute('data-fund-period-quarter', 'true');
+              for (const [qv, ql] of [[1, 'Quý I'], [2, 'Quý II'], [3, 'Quý III'], [4, 'Quý IV']]) {
+                const o = doc.createElement('option');
+                o.value = String(qv);
+                o.textContent = ql;
+                if (fundQuarter === qv) o.selected = true;
+                fQSel.appendChild(o);
+              }
+              fQSel.addEventListener('change', () => {
+                fundQuarter = Number(fQSel.value) || 1;
+                renderCommitBoard();
+              });
+              fundCtrl.appendChild(fQSel);
+            } else if (fundPeriodMode === 'month') {
+              const fMSel = doc.createElement('select');
+              fMSel.className = 'tt-commit-year-sel';
+              fMSel.setAttribute('aria-label', 'Tháng kỳ quỹ');
+              fMSel.setAttribute('data-fund-period-month', 'true');
+              for (let m = 1; m <= 12; m++) {
+                const o = doc.createElement('option');
+                o.value = String(m);
+                o.textContent = `Tháng ${String(m).padStart(2, '0')}`;
+                if (fundMonth === m) o.selected = true;
+                fMSel.appendChild(o);
+              }
+              fMSel.addEventListener('change', () => {
+                fundMonth = Number(fMSel.value) || 1;
+                renderCommitBoard();
+              });
+              fundCtrl.appendChild(fMSel);
+            }
+          }
+          fundHead.appendChild(fundCtrl);
+          fundCard.appendChild(fundHead);
+
+          const fundPeriodNote = el(
             doc,
             'div',
             'tt-ol-meta-hint',
-            'Độc lập hoàn toàn với bộ lọc kỳ/loại ngày phía trên: luôn phân bổ theo từng đêm lưu trú thực ở, không tính đêm ngày trả phòng, chỉ trừ quỹ khi đã có CODE và không cộng LOCK chưa bán vào thực bán.'
-          )
-        );
-
-        const ledgerKpis = el(doc, 'div', 'tt-commit-kpis');
-        ledgerKpis.style.marginTop = '8px';
-        const addLedgerMetric = (label, value, subText = '', cls = '', metricKey = '') => {
-          const box = el(doc, 'div', `tt-commit-kpi ${cls}`.trim());
-          if (metricKey) box.setAttribute('data-commit-metric', metricKey);
-          box.appendChild(el(doc, 'div', 'tt-commit-kpi-lbl', label));
-          box.appendChild(el(doc, 'div', 'tt-commit-kpi-val', String(value)));
-          if (subText) box.appendChild(el(doc, 'div', 'tt-commit-kpi-sub', subText));
-          ledgerKpis.appendChild(box);
-        };
-
-        addLedgerMetric(
-          'Sản lượng đêm thực bán',
-          rec.actualSoldNights || 0,
-          'Đêm lưu trú có CODE · Không cộng LOCK chưa bán',
-          '',
-          'actualSoldNights'
-        );
-
-        // STRICT RULE: ONLY render Commit deduction & Remaining Commit when hasCommitContract === true
-        if (hasCommit) {
-          addLedgerMetric(
-            'Đêm đã trừ Commit',
-            rec.commitDeductedNights || 0,
-            `Hạn mức: ${rec.totalCommitQuota || 0} ${unitLabel}`,
-            'is-brand',
-            'commitDeductedNights'
+            `Kỳ quỹ: ${fundSummary.periodLabel} · Tách đêm thực ở qua ranh giới kỳ (không tính ngày trả phòng).`
           );
-          addLedgerMetric(
-            'Đêm còn lại',
-            rec.remainingCommitNights ?? 0,
-            contract.validFrom || contract.validTo
-              ? `Hiệu lực: ${formatShortDateVi(contract.validFrom) || '...'} – ${formatShortDateVi(contract.validTo) || '...'}`
-              : `Đơn vị: ${unitLabel}`,
-            'is-brand',
-            'remainingCommitNights'
-          );
-        }
-        ledgerWrap.appendChild(ledgerKpis);
+          fundPeriodNote.setAttribute('data-fund-period-label', fundSummary.periodLabel);
+          fundCard.appendChild(fundPeriodNote);
 
-        if (hasCommit) {
-          const lockStrip = el(doc, 'div', 'tt-commit-lock-strip');
-          lockStrip.style.marginTop = '8px';
-          const addLockCell = (k, v) => {
-            const c = el(doc, 'div', 'tt-commit-lock-item');
-            c.appendChild(el(doc, 'div', 'tt-commit-lock-k', k));
-            c.appendChild(el(doc, 'div', 'tt-commit-lock-v', `${v} đêm`));
-            lockStrip.appendChild(c);
-          };
-          addLockCell('LOCK đã giữ', rec.lockReservedNights || 0);
-          addLockCell('Đã bán từ LOCK', rec.soldFromLockNights || 0);
-          addLockCell('LOCK chưa bán', rec.lockUnsoldNights || 0);
-          ledgerWrap.appendChild(lockStrip);
-        } else {
-          const infoB = el(
-            doc,
-            'div',
-            'tt-commit-info-banner',
-            'Khách sạn không ký hợp đồng Commit — hệ thống chỉ theo dõi số đêm lưu trú thực bán và đơn chờ xác nhận.'
-          );
-          infoB.style.marginTop = '8px';
-          ledgerWrap.appendChild(infoB);
-        }
-
-        // Contract & LOCK Batches Editor (Product / Manager / Admin)
-        if (editorOpen && boardData?.canEditCommit) {
-          ledgerWrap.appendChild(buildCommitEditor(contract));
-        }
-
-        // Stay-Night Monthly Table from Commit/LOCK Ledger (always split by actual stayed nights!)
-        const ledgerMonths = Array.isArray(rec.months) ? rec.months : [];
-        if (ledgerMonths.length > 0) {
-          const lmWrap = el(doc, 'div', 'tt-commit-month-wrap');
-          lmWrap.style.marginTop = '8px';
-          const lmTable = el(doc, 'table', 'tt-commit-month-table');
-          lmTable.setAttribute('data-commit-ledger-table', 'true');
-          const lmHead = doc.createElement('thead');
-          const lmHr = doc.createElement('tr');
-          const lmCols = hasCommit
-            ? ['Tháng lưu trú thực ở', 'Đêm thực bán', 'Trừ Commit', 'LOCK (Giữ / Bán / Chưa bán)']
-            : ['Tháng lưu trú thực ở', 'Đêm thực bán', 'Đêm chờ XN'];
-          for (const c of lmCols) lmHr.appendChild(el(doc, 'th', '', c));
-          lmHead.appendChild(lmHr);
-          lmTable.appendChild(lmHead);
-
-          const lmBody = doc.createElement('tbody');
-          for (const ym of ledgerMonths) {
-            const mRec = rec.byMonth?.[ym] || {};
-            const tr = doc.createElement('tr');
-            tr.className = `tt-commit-month-row${selectedLedgerMonth === ym ? ' is-selected' : ''}`;
-            tr.setAttribute('data-commit-month', ym);
-            tr.addEventListener('click', () => {
-              selectedLedgerMonth = selectedLedgerMonth === ym ? '' : ym;
-              renderCommitBoard();
+          // Founder approval bar if pending
+          if (boardData?.canApproveCommit && contract.approvalStatus === 'pending_approval') {
+            const apBar = el(doc, 'div', 'tt-commit-approve-bar');
+            apBar.appendChild(el(doc, 'span', '', 'Cấu hình quỹ đang chờ Founder / người ủy quyền duyệt.'));
+            const apActs = el(doc, 'div', 'tt-commit-approve-actions');
+            const approveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Duyệt quỹ');
+            approveBtn.type = 'button';
+            approveBtn.addEventListener('click', async () => {
+              approveBtn.disabled = true;
+              try {
+                await client.approveSupplierCommit(sup.supplierCode, { decision: 'approve' });
+                toast(`Đã duyệt quỹ cho ${shortCode}.`, 'success');
+                await loadCommitBoard();
+              } catch (err) {
+                toast(err?.message || 'Không thể duyệt quỹ.', 'error');
+                approveBtn.disabled = false;
+              }
             });
-            const tdYm = doc.createElement('td');
-            const ymBtn = el(doc, 'button', 'tt-commit-month-btn');
-            ymBtn.type = 'button';
-            ymBtn.appendChild(createSvgIcon(doc, 'chevron'));
-            ymBtn.appendChild(doc.createTextNode(ym));
-            tdYm.appendChild(ymBtn);
-            tr.appendChild(tdYm);
+            apActs.appendChild(approveBtn);
+            apBar.appendChild(apActs);
+            fundCard.appendChild(apBar);
+          }
 
-            tr.appendChild(el(doc, 'td', '', String(mRec.actualSoldNights || 0)));
-            if (hasCommit) {
-              tr.appendChild(el(doc, 'td', '', String(mRec.commitDeductedNights || 0)));
-              tr.appendChild(
-                el(doc, 'td', '', `${mRec.lockReservedNights || 0} / ${mRec.soldFromLockNights || 0} / ${mRec.lockUnsoldNights || 0}`)
+          // 3 Columns: Đã bán | Đang giữ | Còn lại (NEVER cross-summing pools; no_target shows "Chưa có chỉ tiêu")
+          const threeCol = el(doc, 'div', 'tt-fund-3col');
+          threeCol.setAttribute('data-fund-3col', 'true');
+
+          const colSold = el(doc, 'div', 'tt-fund-col is-sold');
+          colSold.setAttribute('data-fund-col', 'sold');
+          colSold.appendChild(el(doc, 'div', 'tt-fund-col-k', 'Đã bán'));
+          colSold.appendChild(el(doc, 'div', 'tt-fund-col-v', `${fundSummary.soldNights} đêm`));
+          threeCol.appendChild(colSold);
+
+          const colHold = el(doc, 'div', 'tt-fund-col is-holding');
+          colHold.setAttribute('data-fund-col', 'holding');
+          colHold.appendChild(el(doc, 'div', 'tt-fund-col-k', 'Đang giữ'));
+          colHold.appendChild(el(doc, 'div', 'tt-fund-col-v', `${fundSummary.holdingNights} đêm`));
+          threeCol.appendChild(colHold);
+
+          const colRem = el(doc, 'div', `tt-fund-col ${fundSummary.fundState === 'no_target' ? 'is-no-target' : 'is-remaining'}`);
+          colRem.setAttribute('data-fund-col', 'remaining');
+          colRem.appendChild(el(doc, 'div', 'tt-fund-col-k', 'Còn lại'));
+          colRem.appendChild(el(doc, 'div', 'tt-fund-col-v', fundSummary.remainingLabel));
+          threeCol.appendChild(colRem);
+
+          fundCard.appendChild(threeCol);
+
+          // Separate Pool Breakdown (no cross-pool summing!)
+          if (fundSummary.pools.length > 1) {
+            const poolsWrap = el(doc, 'div', 'tt-fund-pools');
+            for (const p of fundSummary.pools) {
+              const pRow = el(doc, 'div', 'tt-fund-pool-row');
+              pRow.setAttribute('data-fund-pool-row', p.key);
+              pRow.appendChild(el(doc, 'span', 'tt-fund-pool-name', p.label));
+              pRow.appendChild(
+                el(doc, 'span', 'tt-fund-pool-vals', `Đã bán: ${p.sold} · Đang giữ: ${p.holding} · Còn lại: ${p.remainingLabel}`)
               );
-            } else {
-              tr.appendChild(el(doc, 'td', '', String(mRec.pendingConfirmationNights || 0)));
+              poolsWrap.appendChild(pRow);
             }
-            lmBody.appendChild(tr);
+            fundCard.appendChild(poolsWrap);
           }
-          lmTable.appendChild(lmBody);
-          lmWrap.appendChild(lmTable);
-          ledgerWrap.appendChild(lmWrap);
 
-          if (selectedLedgerMonth && rec.byMonth?.[selectedLedgerMonth]) {
-            const lOrders = Array.isArray(rec.byMonth[selectedLedgerMonth].orders) ? rec.byMonth[selectedLedgerMonth].orders : [];
-            const lDrill = el(doc, 'div', 'tt-commit-drilldown');
-            lDrill.setAttribute('data-commit-drilldown', selectedLedgerMonth);
-            const ldHead = el(doc, 'div', 'tt-commit-drill-head');
-            ldHead.appendChild(el(doc, 'span', '', `Chi tiết đêm lưu trú tháng ${selectedLedgerMonth} (${lOrders.length} dòng)`));
-            const closeLDrill = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Thu gọn');
-            closeLDrill.type = 'button';
-            closeLDrill.addEventListener('click', () => {
-              selectedLedgerMonth = '';
-              renderCommitBoard();
-            });
-            ldHead.appendChild(closeLDrill);
-            lDrill.appendChild(ldHead);
-            if (lOrders.length === 0) {
-              lDrill.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Tháng này chỉ có quỹ LOCK đã giữ, chưa phát sinh đơn khách lẻ.'));
-            } else {
-              lDrill.appendChild(buildOrdersDrillTable(lOrders));
-            }
-            ledgerWrap.appendChild(lDrill);
-          }
+          commitSection.appendChild(fundCard);
+        } else if (fundSummary.showTopAccountVolumeOnly) {
+          // Top Account without fund config: ONLY show volume (NO quota / remaining block!)
+          const topCard = el(doc, 'div', 'tt-sup-v2-card tt-sup-v2-top-volume');
+          topCard.setAttribute('data-top-account-volume', 'true');
+          topCard.appendChild(el(doc, 'div', 'tt-commit-kpi-lbl', 'Top Account · Sản lượng thực bán'));
+          topCard.appendChild(el(doc, 'div', 'tt-commit-kpi-val', `${fundSummary.topAccountSoldNights} đêm`));
+          topCard.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Cơ sở Top Account không cấu hình quỹ phòng — chỉ theo dõi sản lượng thực bán.'));
+          commitSection.appendChild(topCard);
         }
-        commitSection.appendChild(ledgerWrap);
-      }
 
-      function buildCommitEditor(contract) {
-        const box = el(doc, 'div', 'tt-commit-editor');
+        // ===== BLOCK C: ĐƠN TRONG KỲ GỌN + NÚT "XEM TẤT CẢ ĐƠN >" =====
+        const ordersCard = el(doc, 'div', 'tt-sup-v2-card');
+        ordersCard.setAttribute('data-sup-orders-in-period', 'true');
 
-        const hasRow = el(doc, 'label', 'tt-ol-checkbox-row');
-        const hasCb = doc.createElement('input');
-        hasCb.type = 'checkbox';
-        hasCb.checked = contract.hasCommitContract === true;
-        hasRow.append(hasCb, el(doc, 'span', '', 'Khách sạn có hợp đồng Commit / Quỹ phòng'));
-        box.appendChild(hasRow);
+        const ordHead = el(doc, 'div', 'tt-sup-v2-card-head');
+        ordHead.appendChild(el(doc, 'h4', 'tt-commit-title', `Đơn trong kỳ (${stats.matchedOrders.length})`));
 
-        const grid = el(doc, 'div', 'tt-commit-editor-grid');
-
-        const mkEdField = (labelText, inputEl) => {
-          const f = el(doc, 'label', 'tt-ol-field');
-          f.appendChild(el(doc, 'span', 'tt-ol-label', labelText));
-          f.appendChild(inputEl);
-          grid.appendChild(f);
-        };
-
-        const quotaInp = doc.createElement('input');
-        quotaInp.type = 'number';
-        quotaInp.min = '0';
-        quotaInp.className = 'tt-ol-input';
-        quotaInp.value = String(contract.totalCommitQuota || 0);
-        mkEdField('Hạn mức Commit (tổng đêm)', quotaInp);
-
-        const unitSel = doc.createElement('select');
-        unitSel.className = 'tt-ol-select';
-        for (const [val, lbl] of Object.entries(COMMIT_UNIT_LABELS)) {
-          const o = doc.createElement('option');
-          o.value = val;
-          o.textContent = lbl;
-          if ((contract.unit || 'room') === val) o.selected = true;
-          unitSel.appendChild(o);
-        }
-        mkEdField('Đơn vị tính', unitSel);
-
-        const fromInp = doc.createElement('input');
-        fromInp.type = 'date';
-        fromInp.className = 'tt-ol-input';
-        fromInp.value = contract.validFrom || '';
-        mkEdField('Hiệu lực từ ngày', fromInp);
-
-        const toInp = doc.createElement('input');
-        toInp.type = 'date';
-        toInp.className = 'tt-ol-input';
-        toInp.value = contract.validTo || '';
-        mkEdField('Hiệu lực đến ngày', toInp);
-
-        box.appendChild(grid);
-
-        const noteField = el(doc, 'label', 'tt-ol-field');
-        noteField.appendChild(el(doc, 'span', 'tt-ol-label', 'Ghi chú điều khoản Commit'));
-        const noteInp = doc.createElement('input');
-        noteInp.type = 'text';
-        noteInp.className = 'tt-ol-input';
-        noteInp.value = contract.notes || '';
-        noteInp.placeholder = 'VD: Áp dụng mùa hè 2026, chốt công nợ cuối tháng';
-        noteField.appendChild(noteInp);
-        box.appendChild(noteField);
-
-        // LOCK batches editor
-        const batches = (Array.isArray(contract.lockBatches) ? contract.lockBatches : []).map((b) => ({ ...b }));
-        const lockHead = el(doc, 'div', 'tt-commit-head');
-        lockHead.appendChild(el(doc, 'span', 'tt-ol-label', 'Danh sách lô LOCK đã giữ (tự đối soát 3 tầng, không trừ trùng Commit)'));
-        const addLockBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', '+ Thêm lô LOCK');
-        addLockBtn.type = 'button';
-        lockHead.appendChild(addLockBtn);
-        box.appendChild(lockHead);
-
-        const lockListEl = el(doc, 'div', 'tt-lock-batch-list');
-        box.appendChild(lockListEl);
-
-        function renderLockBatchRows() {
-          lockListEl.innerHTML = '';
-          if (batches.length === 0) {
-            lockListEl.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Chưa có lô LOCK nào. Nhấn "+ Thêm lô LOCK" nếu đã giữ phòng trước.'));
+        const viewAllBtn = el(doc, 'button', 'tt-sup-v2-link-btn', showAllOrders ? 'Thu gọn' : 'Xem tất cả đơn >');
+        viewAllBtn.type = 'button';
+        viewAllBtn.setAttribute('data-sup-action', 'view-all-orders');
+        viewAllBtn.addEventListener('click', () => {
+          if (typeof ctx.onNavigateOrders === 'function' && !showAllOrders) {
+            closeModal();
+            ctx.onNavigateOrders({ supplierCode: sup.supplierCode });
             return;
           }
-          batches.forEach((b, idx) => {
-            const card = el(doc, 'div', 'tt-lock-batch-card');
-            const mkSmall = (lbl, inp) => {
-              const f = el(doc, 'label', 'tt-ol-field');
-              f.appendChild(el(doc, 'span', 'tt-ol-label', lbl));
-              f.appendChild(inp);
-              card.appendChild(f);
-            };
+          showAllOrders = !showAllOrders;
+          renderCommitBoard();
+        });
+        ordHead.appendChild(viewAllBtn);
+        ordersCard.appendChild(ordHead);
 
-            const codeI = doc.createElement('input');
-            codeI.type = 'text';
-            codeI.className = 'tt-ol-input';
-            codeI.placeholder = 'CODE LOCK';
-            codeI.value = b.codeRef || '';
-            codeI.addEventListener('input', () => { b.codeRef = codeI.value.trim().toUpperCase(); });
-            mkSmall('CODE LOCK', codeI);
-
-            const roomI = doc.createElement('input');
-            roomI.type = 'text';
-            roomI.className = 'tt-ol-input';
-            roomI.placeholder = 'Hạng phòng';
-            roomI.value = b.roomName || '';
-            roomI.addEventListener('input', () => { b.roomName = roomI.value; });
-            mkSmall('Hạng phòng', roomI);
-
-            const qtyI = doc.createElement('input');
-            qtyI.type = 'number';
-            qtyI.min = '1';
-            qtyI.className = 'tt-ol-input';
-            qtyI.value = String(b.rooms || 1);
-            qtyI.addEventListener('input', () => { b.rooms = Math.max(1, Math.floor(Number(qtyI.value) || 1)); });
-            mkSmall('Số phòng', qtyI);
-
-            const ciI = doc.createElement('input');
-            ciI.type = 'date';
-            ciI.className = 'tt-ol-input';
-            ciI.value = b.checkIn || '';
-            ciI.addEventListener('change', () => { b.checkIn = ciI.value; });
-            mkSmall('Nhận phòng', ciI);
-
-            const coI = doc.createElement('input');
-            coI.type = 'date';
-            coI.className = 'tt-ol-input';
-            coI.value = b.checkOut || '';
-            coI.addEventListener('change', () => { b.checkOut = coI.value; });
-            mkSmall('Trả phòng', coI);
-
-            const stSel = doc.createElement('select');
-            stSel.className = 'tt-ol-select';
-            for (const [sv, sl] of [['active', 'Đang giữ'], ['released', 'Đã nhả'], ['cancelled', 'Đã hủy']]) {
-              const o = doc.createElement('option');
-              o.value = sv;
-              o.textContent = sl;
-              if ((b.status || 'active') === sv) o.selected = true;
-              stSel.appendChild(o);
-            }
-            stSel.addEventListener('change', () => { b.status = stSel.value; });
-            mkSmall('Trạng thái', stSel);
-
-            const delBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Xóa');
-            delBtn.type = 'button';
-            delBtn.addEventListener('click', () => {
-              batches.splice(idx, 1);
-              renderLockBatchRows();
-            });
-            card.appendChild(delBtn);
-            lockListEl.appendChild(card);
-          });
+        if (stats.matchedOrders.length === 0) {
+          ordersCard.appendChild(el(doc, 'div', 'tt-ol-meta-hint', `Chưa có đơn nào trong ${stats.periodLabel}.`));
+        } else {
+          const previewList = showAllOrders ? stats.matchedOrders : stats.matchedOrders.slice(0, 5);
+          ordersCard.appendChild(buildCompactOrdersList(previewList));
         }
 
-        addLockBtn.addEventListener('click', () => {
-          hasCb.checked = true;
-          batches.push({
-            lockId: `lock_${Date.now()}_${batches.length + 1}`,
-            codeRef: '',
-            roomName: '',
-            rooms: 1,
-            checkIn: '',
-            checkOut: '',
-            status: 'active',
-            confirmed: true
-          });
-          renderLockBatchRows();
-        });
-        renderLockBatchRows();
-
-        const saveEdBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Lưu hợp đồng & LOCK');
-        saveEdBtn.type = 'button';
-        saveEdBtn.addEventListener('click', async () => {
-          saveEdBtn.disabled = true;
-          try {
-            await client.upsertSupplierCommit(sup.supplierCode, {
-              hasCommitContract: hasCb.checked,
-              totalCommitQuota: Math.max(0, Math.round(Number(quotaInp.value) || 0)),
-              unit: unitSel.value,
-              validFrom: fromInp.value,
-              validTo: toInp.value,
-              notes: noteInp.value.trim(),
-              lockBatches: batches
-            });
-            toast(`Đã lưu cấu hình Commit/LOCK cho ${sup.supplierCode}.`, 'success');
-            editorOpen = false;
-            await loadCommitBoard();
-          } catch (err) {
-            toast(err?.message || 'Không thể lưu hợp đồng Commit.', 'error');
-            saveEdBtn.disabled = false;
-          }
-        });
-        box.appendChild(saveEdBtn);
-        return box;
+        commitSection.appendChild(ordersCard);
       }
 
       loadCommitBoard();
     } else if (sup.notes) {
       mBody.appendChild(el(doc, 'div', 'tt-ol-note-box', `Ghi chú nội bộ: ${sup.notes}`));
     }
-
-    if (canEdit) {
-      const editFromDetailBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Sửa hồ sơ NCC');
-      editFromDetailBtn.type = 'button';
-      editFromDetailBtn.addEventListener('click', () => openSupplierModal(sup));
-      mFoot.appendChild(editFromDetailBtn);
-    }
-
-    const doneBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Đóng');
-    doneBtn.type = 'button';
-    doneBtn.addEventListener('click', closeModal);
-    mFoot.appendChild(doneBtn);
   }
 
   /* ==================== ISSUE #1: EXPORT 328 MAPPING & INTEGRATED A..I EMAIL IMPORT ==================== */
@@ -3984,9 +4357,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     mFoot.appendChild(runBtn);
   }
 
-  /* ==================== CREATE / EDIT SUPPLIER MODAL (#5.1, #5.3) ==================== */
+  /* ==================== CREATE / EDIT SUPPLIER MODAL (#5.1, #5.3, #19 CẤU HÌNH QUỸ, #21) ==================== */
 
-  function openSupplierModal(existing = null, prefill = null) {
+  function openSupplierModal(existing = null, prefill = null, extraOpts = {}) {
     if (!canEdit) return;
     const isEdit = Boolean(existing);
     const seed = existing || prefill || {};
@@ -3998,19 +4371,16 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     let selectedCatalogHotelName = String(seed.catalogHotelName || '').trim();
 
     const { mBody, mFoot } = buildModalShell(
-      isEdit ? `Cập nhật NCC · ${existing.supplierCode}` : 'Thêm nhà cung cấp mới'
+      isEdit ? `Sửa hồ sơ · ${getDisplaySupplierCode(existing)}` : 'Thêm nhà cung cấp mới'
     );
 
     if (isEdit) {
-      const linkLabel = existing.facilityId
-        ? `Đã ghép cơ sở (${existing.facilityId})`
-        : 'Chưa ghép cơ sở';
       mBody.appendChild(
         el(
           doc,
           'div',
           'tt-ol-note-box',
-          `Mã NCC: ${existing.supplierCode} (giữ cố định, không cấp lại) · ${linkLabel}`
+          `Mã NCC: ${getDisplaySupplierCode(existing)} (giữ cố định, không cấp lại)`
         )
       );
     } else {
@@ -4260,11 +4630,107 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       if (!hasEmail) verifyCb.checked = false;
     });
 
+    const noPriceRow = el(doc, 'label', 'tt-ol-checkbox-row');
+    const noPriceCb = doc.createElement('input');
+    noPriceCb.type = 'checkbox';
+    noPriceCb.setAttribute('data-sup-field', 'noPriceNeeded');
+    noPriceCb.checked = seed.noPriceNeeded === true || seed.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED;
+    noPriceRow.appendChild(noPriceCb);
+    noPriceRow.appendChild(
+      el(doc, 'span', '', 'Không cần bảng giá (chỉ Founder / Quản lý / Sản phẩm thay đổi)')
+    );
+    mBody.appendChild(noPriceRow);
+
     const notesArea = doc.createElement('textarea');
     notesArea.className = 'tt-ol-textarea';
     notesArea.placeholder = 'Ghi chú nội bộ về quy cách đặt phòng / liên hệ...';
     notesArea.value = seed.notes || '';
     mkField('Ghi chú nội bộ', notesArea);
+
+    // #19: Embedded "Cấu hình quỹ" section inside "Sửa hồ sơ" for hotels
+    let fundCfgRefs = null;
+    if (isEdit && (seed.serviceType || 'hotel') === 'hotel') {
+      const contractSeed = extraOpts?.boardData?.contract || {};
+      const fundCfgBox = el(doc, 'div', 'tt-commit-editor tt-sup-profile-fund-box');
+      fundCfgBox.setAttribute('data-sup-profile-fund-config', 'true');
+      fundCfgBox.appendChild(el(doc, 'strong', 'tt-ol-label', 'Cấu hình quỹ'));
+
+      const hasContractRow = el(doc, 'label', 'tt-ol-checkbox-row');
+      const hasContractCb = doc.createElement('input');
+      hasContractCb.type = 'checkbox';
+      hasContractCb.setAttribute('data-fund-cfg-field', 'hasCommitContract');
+      hasContractCb.checked = contractSeed.hasCommitContract === true;
+      hasContractRow.append(hasContractCb, el(doc, 'span', '', 'Kích hoạt hợp đồng quỹ Commit / LOCK'));
+      fundCfgBox.appendChild(hasContractRow);
+
+      const cfgGrid = el(doc, 'div', 'tt-commit-editor-grid');
+      const quotaInp = doc.createElement('input');
+      quotaInp.type = 'number';
+      quotaInp.min = '0';
+      quotaInp.className = 'tt-ol-input';
+      quotaInp.placeholder = 'Để trống nếu chưa có chỉ tiêu';
+      quotaInp.value = contractSeed.totalCommitQuota ? String(contractSeed.totalCommitQuota) : '';
+      mkField('Chỉ tiêu quỹ (đêm)', quotaInp, cfgGrid);
+
+      const unitSel = doc.createElement('select');
+      unitSel.className = 'tt-ol-select';
+      for (const [val, lbl] of Object.entries(COMMIT_UNIT_LABELS)) {
+        const o = doc.createElement('option');
+        o.value = val;
+        o.textContent = lbl;
+        if ((contractSeed.unit || 'room') === val) o.selected = true;
+        unitSel.appendChild(o);
+      }
+      mkField('Đơn vị quỹ', unitSel, cfgGrid);
+
+      const vfInp = doc.createElement('input');
+      vfInp.type = 'date';
+      vfInp.className = 'tt-ol-input';
+      vfInp.value = contractSeed.validFrom || '';
+      mkField('Hiệu lực quỹ từ', vfInp, cfgGrid);
+
+      const vtInp = doc.createElement('input');
+      vtInp.type = 'date';
+      vtInp.className = 'tt-ol-input';
+      vtInp.value = contractSeed.validTo || '';
+      mkField('Hiệu lực quỹ đến', vtInp, cfgGrid);
+
+      fundCfgBox.appendChild(cfgGrid);
+
+      const saveFundBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Lưu cấu hình quỹ');
+      saveFundBtn.type = 'button';
+      saveFundBtn.setAttribute('data-fund-cfg-action', 'save');
+      saveFundBtn.addEventListener('click', async () => {
+        if (!client || typeof client.upsertSupplierCommit !== 'function') return;
+        saveFundBtn.disabled = true;
+        try {
+          await client.upsertSupplierCommit(existing.supplierCode, {
+            hasCommitContract: hasContractCb.checked,
+            totalCommitQuota: Math.max(0, Math.round(Number(quotaInp.value) || 0)),
+            unit: unitSel.value,
+            validFrom: vfInp.value,
+            validTo: vtInp.value,
+            notes: contractSeed.notes || '',
+            lockBatches: Array.isArray(contractSeed.lockBatches) ? contractSeed.lockBatches : []
+          });
+          toast(`Đã lưu cấu hình quỹ cho ${getDisplaySupplierCode(existing)}.`, 'success');
+        } catch (err) {
+          toast(err?.message || 'Không thể lưu cấu hình quỹ.', 'error');
+        } finally {
+          saveFundBtn.disabled = false;
+        }
+      });
+      fundCfgBox.appendChild(saveFundBtn);
+      mBody.appendChild(fundCfgBox);
+      fundCfgRefs = { fundCfgBox };
+      const syncFundCfgVisibility = () => {
+        if (fundCfgRefs?.fundCfgBox) {
+          fundCfgRefs.fundCfgBox.hidden = svcSel.value !== 'hotel';
+        }
+      };
+      svcSel.addEventListener('change', syncFundCfgVisibility);
+      syncFundCfgVisibility();
+    }
 
     const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Hủy');
     cancelBtn.type = 'button';
@@ -4314,6 +4780,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
             emailVerified: Boolean(cleanEmail && verifyCb.checked),
             fundGroups: selectedFunds,
             fundGroupsExplicit: true,
+            noPriceNeeded: Boolean(noPriceCb.checked),
+            priceSheetStatus: noPriceCb.checked ? SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED : (existing.noPriceNeeded ? '' : existing.priceSheetStatus),
             notes: notesArea.value.trim()
           });
           toast(`Đã cập nhật NCC ${existing.supplierCode}.`, 'success');
@@ -4329,6 +4797,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
             bookingCcEmails: ccCheck.ccList,
             emailVerified: Boolean(cleanEmail && verifyCb.checked),
             fundGroups: selectedFunds,
+            noPriceNeeded: Boolean(noPriceCb.checked),
             notes: notesArea.value.trim(),
             idempotencyKey: createIdempotencyKey
           };
