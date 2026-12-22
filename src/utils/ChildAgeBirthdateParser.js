@@ -351,6 +351,35 @@ export function stripBirthdatePiiForPublic(payload = {}) {
   return clone;
 }
 
+/**
+ * Unified helper (#10 Thẻ 18): when childrenCount drops to 0 (or invalid/empty),
+ * clears all child-age / birthdate fields from state object so stale ages never leak
+ * back into quotes, email previews, or payloads when re-incrementing later.
+ */
+export function clearChildAgesIfZero(childrenCount, targetState = null) {
+  const count = Math.max(0, Math.floor(Number(childrenCount) || 0));
+  const isZero = count <= 0;
+  const cleared = {
+    isZero,
+    children: count,
+    childAgesRaw: '',
+    childAgesText: '',
+    childAgesEntries: [],
+    childAgesPublic: [],
+    ages: [],
+    agesCsv: ''
+  };
+  if (isZero && targetState && typeof targetState === 'object') {
+    targetState.childAgesRaw = '';
+    if ('childAgesText' in targetState) targetState.childAgesText = '';
+    if ('childAgesEntries' in targetState) targetState.childAgesEntries = [];
+    if ('childAgesPublic' in targetState) targetState.childAgesPublic = [];
+    if ('childAges' in targetState) targetState.childAges = Array.isArray(targetState.childAges) ? [] : '';
+    if ('ages' in targetState) targetState.ages = [];
+  }
+  return cleared;
+}
+
 export const CHILD_AGE_INPUT_PLACEHOLDER = 'VD: 4, 8 hoặc 2-2-22 hoặc 4, 2-2-22';
 export const CHILD_AGE_INPUT_HINT = 'Nhập tuổi (0–17) hoặc ngày sinh ngày-tháng-năm, cách nhau dấu phẩy (có thể trộn lẫn).';
 

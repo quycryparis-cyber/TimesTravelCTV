@@ -9,6 +9,31 @@
 
 export const OFFLINE_COPY_NOTICE = 'Đã sao chép nội dung sạch (chưa có mã BG do mất mạng — có mạng bấm lại để cấp mã)';
 
+const CLIENT_QUOTE_ADVISORY_LINE_RE = /^\s*(?:tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ|liên\s*hệ\s*tư\s*vấn|hotline\s*(?:\/|&)?\s*zalo|zalo\s*\/\s*hotline|điện\s*thoại\s*liên\s*hệ|sđt\s*liên\s*hệ)\s*[:：\-]/iu;
+const CLIENT_QUOTE_PHONE_INLINE_RE = /(?:\+?\s*84[\s.\-()]*(?:\(0\)[\s.\-]*)?[1-9](?:[\s.\-]*\d){7,9}|(?<![\d.,:/-])0[1-9](?:[\s.\-]*\d){8,9}(?![\dđ₫%])|(?<![\d.,:/-])1[89]00[\s.\-]*\d{4,6}(?![\dđ₫%]))/giu;
+const CLIENT_QUOTE_CONTACT_PREFIX_RE = /(?:hotline|zalo|sđt|đt|tel|phone|liên\s*hệ|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-]?\s*$/iu;
+
+export function stripPhonesFromQuoteText(raw) {
+  const input = String(raw ?? '').replace(/\r\n/g, '\n');
+  if (!input) return '';
+  const out = [];
+  for (const rawLine of input.split('\n')) {
+    if (CLIENT_QUOTE_ADVISORY_LINE_RE.test(rawLine)) continue;
+    let line = rawLine.replace(CLIENT_QUOTE_PHONE_INLINE_RE, ' ');
+    if (line !== rawLine) {
+      line = line
+        .replace(/\b(?:hotline|zalo|sđt|điện\s*thoại|tel|phone|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-]?\s*(?:[·|•/\-]\s*)*/giu, '')
+        .replace(/\s*[·|•\-]\s*(?=$)/gu, '')
+        .replace(/^\s*[·|•\-:/]+\s*/gu, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      if (!line || CLIENT_QUOTE_CONTACT_PREFIX_RE.test(line)) continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export function isValidBgQuoteCode(raw) {
   return /^BG\d{6,}$/.test(String(raw || '').trim().toUpperCase());
 }
@@ -52,15 +77,32 @@ function defaultGetAuthToken() {
   return Promise.resolve('');
 }
 
-async function callQuoteShareApi(payload, { getToken = defaultGetAuthToken, transport = (...a) => globalThis.fetch(...a), baseUrl = '' } = {}) {
-  const token = await getToken();
-  if (!token) {
+function hasClientCookieSessionHint() {
+  try {
+    if (globalThis?.window?.__ttHasEdgeSession === true) return true;
+    const role = String(globalThis?.window?.__ttSessionRole || globalThis?.sessionStorage?.getItem('tt_access_mode') || '').trim();
+    if (role) return true;
+    const loc = globalThis?.window?.location;
+    if (loc && /^https?:$/i.test(String(loc.protocol || ''))) return true;
+  } catch (_) {}
+  return false;
+}
+
+async function callQuoteShareApi(payload, { getToken = defaultGetAuthToken, transport = (...a) => globalThis.fetch(...a), baseUrl = '', allowCookieAuth = true } = {}) {
+  let token = '';
+  try {
+    token = String((await getToken()) || '').trim();
+  } catch (_) {
+    token = '';
+  }
+  const canUseCookie = Boolean(allowCookieAuth && hasClientCookieSessionHint());
+  if (!token && !canUseCookie) {
     throw Object.assign(new Error('Vui lòng đăng nhập để tạo hoặc quản lý link báo giá.'), { status: 401, code: 'AUTH_REQUIRED' });
   }
   const headers = {
-    Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json'
   };
+  if (token) headers.Authorization = `Bearer ${token}`;
   try {
     const persona = String(globalThis?.sessionStorage?.getItem('tt_ops_pilot_persona') || '').trim().toLowerCase();
     if (persona) headers['X-TT-Pilot-Persona'] = persona;
@@ -68,7 +110,7 @@ async function callQuoteShareApi(payload, { getToken = defaultGetAuthToken, tran
   const res = await transport(`${String(baseUrl || '').replace(/\/$/, '')}/api/quote-share`, {
     method: 'POST',
     headers,
-    credentials: 'omit',
+    credentials: 'same-origin',
     cache: 'no-store',
     body: JSON.stringify(payload)
   });
@@ -99,7 +141,8 @@ export async function issueQuoteCode({
   getToken = defaultGetAuthToken,
   transport = (...a) => globalThis.fetch(...a),
   baseUrl = '',
-  timeoutMs = 4500
+  timeoutMs = 4500,
+  allowCookieAuth = true
 } = {}) {
   let token = '';
   try {
@@ -107,7 +150,8 @@ export async function issueQuoteCode({
   } catch (_) {
     token = '';
   }
-  if (!token) {
+  const canUseCookie = Boolean(allowCookieAuth && hasClientCookieSessionHint());
+  if (!token && !canUseCookie) {
     return { ok: false, offline: false, unauthenticated: true, quoteCode: '', shareToken: '', quoteVersion: 0, error: 'AUTH_REQUIRED' };
   }
   if (globalThis?.navigator && globalThis.navigator.onLine === false) {
@@ -115,9 +159,9 @@ export async function issueQuoteCode({
   }
 
   const headers = {
-    Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json'
   };
+  if (token) headers.Authorization = `Bearer ${token}`;
   try {
     const persona = String(globalThis?.sessionStorage?.getItem('tt_ops_pilot_persona') || '').trim().toLowerCase();
     if (persona) headers['X-TT-Pilot-Persona'] = persona;
@@ -135,7 +179,7 @@ export async function issueQuoteCode({
     const res = await transport(`${String(baseUrl || '').replace(/\/$/, '')}/api/quote-share`, {
       method: 'POST',
       headers,
-      credentials: 'omit',
+      credentials: 'same-origin',
       cache: 'no-store',
       ...(controller ? { signal: controller.signal } : {}),
       body: JSON.stringify({

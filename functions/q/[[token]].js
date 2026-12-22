@@ -7,9 +7,12 @@
  * - Expired / disabled / invalid token: HTTP 410 Gone with exact message & NO PDF download
  * - 0 external CDN, 0 Emoji Unicode
  */
-import { loadPublicSharedQuoteByToken, UNAVAILABLE_QUOTE_MESSAGE } from '../api/quote-share.js';
+import {
+  loadPublicSharedQuoteByToken,
+  stripPhonesFromQuoteText,
+  UNAVAILABLE_QUOTE_MESSAGE
+} from '../api/quote-share.js';
 
-const DEFAULT_CONTACT_PHONE = '0969 024 222';
 const FORBIDDEN_PUBLIC_RE = /(?<![\p{L}\p{N}_])(?:giá\s*ctv|giá\s*vốn|giá\s*gốc|giá\s*net|tiền\s*lãi|cộng\s*lãi|hoa\s*hồng|thực\s*chi|nội\s*bộ|chiết\s*khấu\s*ctv|markup|actual\s*paid|actualpaid|commission|profit|unit\s*net|unitnet|total\s*net|totalnet|\bnett?\b)(?![\p{L}\p{N}_])/iu;
 
 function escapeHtml(raw) {
@@ -22,7 +25,8 @@ function escapeHtml(raw) {
 }
 
 function scrubPublicLine(raw) {
-  const s = String(raw ?? '')
+  const s = stripPhonesFromQuoteText(String(raw ?? ''))
+    .replace(/\n+/g, ' ')
     .replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '')
     .replace(/(\d)\s+đ(?=[\s/.,;:)\]-]|$)/giu, '$1đ')
     .trim();
@@ -31,7 +35,7 @@ function scrubPublicLine(raw) {
 }
 
 function scrubPublicMultiline(raw) {
-  return String(raw ?? '')
+  return stripPhonesFromQuoteText(String(raw ?? ''))
     .replace(/\r\n/g, '\n')
     .split('\n')
     .filter((ln) => !FORBIDDEN_PUBLIC_RE.test(ln))
@@ -316,7 +320,9 @@ export async function onRequestGet(context) {
   const headers = {
     'Content-Type': 'text/html; charset=utf-8',
     'X-Robots-Tag': 'noindex, nofollow, noarchive',
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+    'CDN-Cache-Control': 'no-store',
+    Pragma: 'no-cache'
   };
 
   try {
@@ -336,7 +342,7 @@ export async function onRequestGet(context) {
 
     const q = res.quote;
     const snap = q.snapshot || {};
-    const ogTitle = snap.previewTitle || 'Báo giá du lịch';
+    const ogTitle = scrubPublicLine(snap.previewTitle) || 'Báo giá du lịch';
     const expiryText = formatViExpiry(q.expiresAt);
     const isStructuredCombo = snap.quoteType === 'combo' && (
       (Array.isArray(snap.perPersonLines) && snap.perPersonLines.some((r) => Number(r?.count || 0) > 0))
@@ -438,8 +444,6 @@ export async function onRequestGet(context) {
       const comboNote = hasFlight
         ? 'Giá tạm tính. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt.'
         : 'Giá tạm tính. Phòng sẽ được kiểm tra lại khi đặt.';
-      const contactPhone = scrubPublicLine(snap.senderPhone || snap.contactPhone || snap.brandHotline) || DEFAULT_CONTACT_PHONE;
-      const contactStr = [scrubPublicLine(snap.senderName), contactPhone].filter(Boolean).join(' - ');
 
       const html = buildHtmlPage({
         title: ogTitle,
@@ -457,7 +461,6 @@ export async function onRequestGet(context) {
             ${priceBlockHtml}
             ${totalHtml}
             <p class="q-note">${escapeHtml(comboNote)}</p>
-            <p class="q-contact">Tư vấn và đặt dịch vụ: ${escapeHtml(contactStr)}</p>
             ${expiryText ? `<p class="q-note">Hiệu lực báo giá đến: ${escapeHtml(expiryText)}</p>` : ''}
             <div class="q-actions">
               <button type="button" class="q-btn" data-action="print-quote-pdf" onclick="window.print()">Tải PDF</button>
@@ -472,8 +475,8 @@ export async function onRequestGet(context) {
     if (snap.dateRangeLabel) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Thời gian</div><div class="q-meta-val">${escapeHtml(scrubPublicLine(snap.dateRangeLabel))}</div></div>`);
     if (snap.paxSummary) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Số lượng khách</div><div class="q-meta-val">${escapeHtml(scrubPublicLine(snap.paxSummary))}</div></div>`);
     if (expiryText) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Hiệu lực báo giá đến</div><div class="q-meta-val">${escapeHtml(expiryText)}</div></div>`);
-    if (snap.senderName || snap.senderPhone) {
-      const contact = [scrubPublicLine(snap.senderName), scrubPublicLine(snap.senderPhone)].filter(Boolean).join(' · ');
+    if (snap.senderName) {
+      const contact = scrubPublicLine(snap.senderName);
       if (contact) metaCards.push(`<div class="q-meta-item"><div class="q-meta-lbl">Tư vấn phụ trách</div><div class="q-meta-val">${escapeHtml(contact)}</div></div>`);
     }
 

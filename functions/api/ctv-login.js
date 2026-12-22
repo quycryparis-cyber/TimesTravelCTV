@@ -77,6 +77,16 @@ export async function onRequestPost(context) {
   const quickCodeEpoch = isQuickCode
     ? Number(matched.quickCodeEpoch || DEFAULT_QUICK_CODE_EPOCH)
     : 0;
+  let sid = '';
+  if (isQuickCode) {
+    const sidBytes = new Uint8Array(16);
+    if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+      globalThis.crypto.getRandomValues(sidBytes);
+    } else {
+      for (let i = 0; i < sidBytes.length; i++) sidBytes[i] = Math.floor(Math.random() * 256);
+    }
+    sid = Array.from(sidBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
   const customToken = await mintFirebaseCustomToken(env, uid, {
     role: 'ctv',
     ctvAccess: true,
@@ -84,7 +94,7 @@ export async function onRequestPost(context) {
     approvalStatus: 'APPROVED',
     group: matched.group,
     epoch: matched.epoch,
-    ...(isQuickCode ? { isQuickCode: true, quickCodeEpoch } : {})
+    ...(isQuickCode ? { isQuickCode: true, quickCodeEpoch, sid } : {})
   });
 
   const cookiePayload = {
@@ -95,7 +105,7 @@ export async function onRequestPost(context) {
     ctvApproved: true,
     approvalStatus: 'APPROVED',
     epoch: matched.epoch,
-    ...(isQuickCode ? { isQuickCode: true, quickCodeEpoch } : {}),
+    ...(isQuickCode ? { isQuickCode: true, quickCodeEpoch, sid } : {}),
     iat: nowSec,
     exp: nowSec + SESSION_TTL_SEC
   };

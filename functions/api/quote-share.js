@@ -16,6 +16,11 @@ import {
   isAllowedOrigin,
   authenticateEdgeReader,
   getCachedGoogleSaAccessToken,
+  sha256HexEdge,
+  timingSafeEqualStr,
+  getClientIp,
+  checkRateLimit,
+  recordRateLimitHit,
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import {
@@ -42,6 +47,30 @@ export const MAX_QUOTE_TTL_DAYS = 30;
 
 const FORBIDDEN_SENSITIVE_KEY_RE = /(?:ctv|unitnet|totalnet|profit|markup|actualpaid|commission|roomcost|basecost|internalnote|purchase|wholesale|payable)|(?:^|_|(?=[A-Z]))(?:net|cost)(?:$|_|(?=[A-Z0-9]))/i;
 const FORBIDDEN_SENSITIVE_TEXT_RE = /(?<![\p{L}\p{N}_])(?:giá\s*ctv|giá\s*vốn|giá\s*gốc|giá\s*net|tiền\s*lãi|cộng\s*lãi|hoa\s*hồng|thực\s*chi|nội\s*bộ|chiết\s*khấu\s*ctv|markup|actual\s*paid|actualpaid|commission|profit|unit\s*net|unitnet|total\s*net|totalnet)(?![\p{L}\p{N}_])/iu;
+const QUOTE_ADVISORY_LINE_RE = /^\s*(?:tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ|liên\s*hệ\s*tư\s*vấn|hotline\s*(?:\/|&)?\s*zalo|zalo\s*\/\s*hotline|điện\s*thoại\s*liên\s*hệ|sđt\s*liên\s*hệ)\s*[:：\-]/iu;
+const QUOTE_PHONE_INLINE_RE = /(?:\+?\s*84[\s.\-()]*(?:\(0\)[\s.\-]*)?[1-9](?:[\s.\-]*\d){7,9}|(?<![\d.,:/-])0[1-9](?:[\s.\-]*\d){8,9}(?![\dđ₫%])|(?<![\d.,:/-])1[89]00[\s.\-]*\d{4,6}(?![\dđ₫%]))/giu;
+const QUOTE_CONTACT_PREFIX_RE = /(?:hotline|zalo|sđt|đt|tel|phone|liên\s*hệ|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-]?\s*$/iu;
+
+export function stripPhonesFromQuoteText(raw) {
+  const input = String(raw ?? '').replace(/\r\n/g, '\n');
+  if (!input) return '';
+  const out = [];
+  for (const rawLine of input.split('\n')) {
+    if (QUOTE_ADVISORY_LINE_RE.test(rawLine)) continue;
+    let line = rawLine.replace(QUOTE_PHONE_INLINE_RE, ' ');
+    if (line !== rawLine) {
+      line = line
+        .replace(/\b(?:hotline|zalo|sđt|điện\s*thoại|tel|phone|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-]?\s*(?:[·|•/\-]\s*)*/giu, '')
+        .replace(/\s*[·|•\-]\s*(?=$)/gu, '')
+        .replace(/^\s*[·|•\-:/]+\s*/gu, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      if (!line || QUOTE_CONTACT_PREFIX_RE.test(line)) continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -81,14 +110,15 @@ export function generateRandomShareToken() {
 }
 
 function scrubLineText(raw, maxLen = 400) {
-  const clean = sanitizeOpsText(raw || '', maxLen);
+  const clean = stripPhonesFromQuoteText(sanitizeOpsText(raw || '', maxLen)).replace(/\n+/g, ' ').trim();
   if (!clean) return '';
   if (FORBIDDEN_SENSITIVE_TEXT_RE.test(clean)) return '';
   return clean;
 }
 
 function scrubMultiLineQuoteText(raw) {
-  const lines = String(raw || '').replace(/\r\n/g, '\n').split('\n');
+  const noPhones = stripPhonesFromQuoteText(raw || '');
+  const lines = noPhones.replace(/\r\n/g, '\n').split('\n');
   const safe = [];
   for (const line of lines) {
     if (FORBIDDEN_SENSITIVE_TEXT_RE.test(line)) continue;
@@ -121,7 +151,7 @@ function stripForbiddenKeysDeep(value, depth = 0) {
 export function sanitizePublicQuoteSnapshot(raw = {}) {
   const src = stripForbiddenKeysDeep(raw && typeof raw === 'object' ? raw : {});
   const quoteType = String(src.quoteType || 'combo').trim().toLowerCase() === 'hotel' ? 'hotel' : 'combo';
-  const brandName = sanitizeOpsText(src.brandName || '', 80);
+  const brandName = scrubLineText(src.brandName || '', 80);
   const previewTitle = brandName || 'Báo giá du lịch';
 
   const rooms = (Array.isArray(src.rooms) ? src.rooms : [])
@@ -177,7 +207,7 @@ export function sanitizePublicQuoteSnapshot(raw = {}) {
     quoteType,
     previewTitle,
     brandName,
-    brandHotline: sanitizeOpsText(src.brandHotline || '', 40),
+    brandHotline: '',
     hotelName: scrubLineText(src.hotelName || src.title || '', 160),
     address: scrubLineText(src.address || '', 200),
     fromDate: sanitizeOpsText(src.fromDate || '', 24),
@@ -200,8 +230,8 @@ export function sanitizePublicQuoteSnapshot(raw = {}) {
       src.disclaimer || 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và dịch vụ tại thời điểm đặt.',
       300
     ) || 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và dịch vụ tại thời điểm đặt.',
-    senderName: sanitizeOpsText(src.senderName || '', 80),
-    senderPhone: sanitizeOpsText(src.senderPhone || '', 40),
+    senderName: scrubLineText(src.senderName || '', 80),
+    senderPhone: '',
     albumUrl: sanitizeOpsText(src.albumUrl || '', 300)
   };
 }
@@ -274,19 +304,22 @@ function sanitizeInternalQuoteMeta(rawMeta = {}, body = {}, snapshot = {}, user 
   }
 
   const rawChildAges = m.childAges !== undefined ? m.childAges : (body?.childAges !== undefined ? body.childAges : prev.childAges);
-  const childAges = sanitizeOpsText(
-    Array.isArray(rawChildAges) ? rawChildAges.join(',') : (rawChildAges ?? ''),
-    80
-  );
+  const childAgesTokens = (Array.isArray(rawChildAges) ? rawChildAges : String(rawChildAges ?? '').split(/[,;\r\n]+/))
+    .map((x) => String(x ?? '').trim())
+    .filter((x) => /^\d{1,2}$/.test(x) && Number(x) >= 0 && Number(x) <= 17);
+  const childAges = sanitizeOpsText(childAgesTokens.join(','), 80);
+  const isQuickCode = user?.isQuickCode === true;
 
   return {
     hotelId,
     baseCtvTotal,
     clientSellingTotal,
-    ctvUid: sanitizeOpsText(m.ctvUid || body?.ctvUid || prev.ctvUid || user.uid || '', 128),
-    ctvName: sanitizeOpsText(m.ctvName || body?.ctvName || prev.ctvName || user.name || '', 120),
-    ctvEmail: sanitizeOpsText(m.ctvEmail || body?.ctvEmail || prev.ctvEmail || user.email || '', 160).toLowerCase(),
-    ctvProfileCode: sanitizeOpsText(m.ctvProfileCode || body?.ctvProfileCode || prev.ctvProfileCode || '', 32).toUpperCase(),
+    sourceMode: isQuickCode ? 'quick_code' : (String(prev.sourceMode || 'authenticated')),
+    loyaltyEligible: isQuickCode ? false : (prev.loyaltyEligible !== false),
+    ctvUid: isQuickCode ? '' : sanitizeOpsText(m.ctvUid || body?.ctvUid || prev.ctvUid || user.uid || '', 128),
+    ctvName: isQuickCode ? '' : sanitizeOpsText(m.ctvName || body?.ctvName || prev.ctvName || user.name || '', 120),
+    ctvEmail: isQuickCode ? '' : sanitizeOpsText(m.ctvEmail || body?.ctvEmail || prev.ctvEmail || user.email || '', 160).toLowerCase(),
+    ctvProfileCode: isQuickCode ? '' : sanitizeOpsText(m.ctvProfileCode || body?.ctvProfileCode || prev.ctvProfileCode || '', 32).toUpperCase(),
     adults: Math.max(0, Math.min(200, Math.floor(Number(m.adults ?? body?.adults ?? prev.adults ?? 0) || 0))),
     children: Math.max(0, Math.min(100, Math.floor(Number(m.children ?? body?.children ?? prev.children ?? 0) || 0))),
     childAges,
@@ -448,6 +481,11 @@ export async function loadPublicSharedQuoteByToken(env, rawToken, fetcher = fetc
 function canOwnerMutateQuote(docData, authUser) {
   if (!docData || !authUser) return false;
   if (authUser.isSuperAdmin === true) return true;
+  if (authUser.isQuickCode === true || docData.sourceMode === 'quick_code') {
+    const docHash = String(docData.ownerSessionHash || '').trim();
+    const userHash = String(authUser.ownerSessionHash || '').trim();
+    return Boolean(docHash && userHash && timingSafeEqualStr(docHash, userHash));
+  }
   const ownerUid = String(docData.ownerUid || '').trim();
   const ownerEmail = String(docData.ownerEmail || '').trim().toLowerCase();
   if (ownerUid && authUser.uid && ownerUid === authUser.uid) return true;
@@ -580,34 +618,73 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: authRes.error || 'AUTH_REQUIRED' }, authRes.status || 401, corsHeaders);
   }
   const authGroup = String(authRes.group || authRes.user?.group || '').trim().toLowerCase();
+  const isQuickCode = authRes.isQuickCode === true || authGroup === 'quick' || String(authRes.uid || '') === 'ctv_code_quick';
+  const quickSessionId = isQuickCode ? String(authRes.quickSessionId || '').trim() : '';
+  const ownerSessionHash = isQuickCode && quickSessionId
+    ? (await sha256HexEdge(`qsid:${quickSessionId}`)).slice(0, 32)
+    : '';
   const user = {
-    uid: String(authRes.uid || authRes.user?.uid || ''),
-    email: String(authRes.email || authRes.user?.email || '').trim().toLowerCase(),
-    name: String(authRes.name || authRes.user?.name || authRes.email || ''),
+    uid: isQuickCode ? '' : String(authRes.uid || authRes.user?.uid || ''),
+    email: isQuickCode ? '' : String(authRes.email || authRes.user?.email || '').trim().toLowerCase(),
+    name: isQuickCode ? '' : String(authRes.name || authRes.user?.name || authRes.email || ''),
     group: authGroup,
-    isSuperAdmin: authGroup === 'super_admin' || authRes.isSuperAdmin === true || authRes.user?.isSuperAdmin === true
+    isQuickCode,
+    ownerSessionHash,
+    isSuperAdmin: !isQuickCode && (authGroup === 'super_admin' || authRes.isSuperAdmin === true || authRes.user?.isSuperAdmin === true)
   };
 
   // Respect Pilot Persona read-only header if Founder is previewing in Persona mode
   const personaHdr = String(request.headers.get('X-TT-Pilot-Persona') || '').trim().toLowerCase();
-  if (personaHdr && user.isSuperAdmin === true && action !== 'list_mine') {
-    return jsonResponse(
-      {
-        ok: false,
-        error: 'PERSONA_PREVIEW_READ_ONLY',
-        reason: 'PERSONA_PREVIEW_READ_ONLY',
-        message: 'Chế độ xem thử Pilot (Persona) chỉ xem, không tạo hoặc sửa link báo giá.'
-      },
-      403,
-      corsHeaders
-    );
-  }
 
   try {
     const saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
     const config = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
     const activeEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
+    const isPilotCtvPersonaIssueAllowed = Boolean(
+      personaHdr === 'ctv'
+      && user.isSuperAdmin === true
+      && activeEnv === 'pilot'
+      && action === 'issue_code'
+    );
+    if (personaHdr && user.isSuperAdmin === true && action !== 'list_mine' && !isPilotCtvPersonaIssueAllowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'PERSONA_PREVIEW_READ_ONLY',
+          reason: 'PERSONA_PREVIEW_READ_ONLY',
+          message: 'Chế độ xem thử Pilot (Persona) chỉ xem, không tạo hoặc sửa link báo giá.'
+        },
+        403,
+        corsHeaders
+      );
+    }
     const allowLiveQuoteShare = config?.allowLiveQuoteShare === true || String(env?.OPS_ALLOW_LIVE_QUOTE_SHARE || '').toLowerCase() === 'true';
+
+    const enforceQuickCodeRateLimitBeforeNewAlloc = async () => {
+      if (!user.isQuickCode || !env?.TT_SEC_KV) return { allowed: true };
+      const ip = getClientIp(request);
+      const ipHash = (await sha256HexEdge(`qip:${ip}`)).slice(0, 24);
+      const sessKey = `rl:qbg:s:${user.ownerSessionHash || ipHash}`;
+      const ipKey = `rl:qbg:ip:${ipHash}`;
+      const [rlSess, rlIp] = await Promise.all([
+        checkRateLimit(env.TT_SEC_KV, sessKey, { maxAttempts: 20, windowSec: 900 }),
+        checkRateLimit(env.TT_SEC_KV, ipKey, { maxAttempts: 40, windowSec: 3600 })
+      ]);
+      if (!rlSess.allowed || !rlIp.allowed) {
+        return {
+          allowed: false,
+          retryAfterSec: Math.max(rlSess.retryAfterSec || 0, rlIp.retryAfterSec || 0, 60)
+        };
+      }
+      return { allowed: true, sessKey, ipKey };
+    };
+    const recordQuickCodeRateLimitHit = async (rlInfo) => {
+      if (!user.isQuickCode || !env?.TT_SEC_KV || !rlInfo?.sessKey) return;
+      await Promise.all([
+        recordRateLimitHit(env.TT_SEC_KV, rlInfo.sessKey, { windowSec: 900 }).catch(() => {}),
+        recordRateLimitHit(env.TT_SEC_KV, rlInfo.ipKey, { windowSec: 3600 }).catch(() => {})
+      ]);
+    };
 
     const isPublicShareMutation = action === 'create_or_publish' || action === 'update_published' || action === 'extend_or_disable';
     if (activeEnv === 'live' && !allowLiveQuoteShare && isPublicShareMutation) {
@@ -641,8 +718,18 @@ export async function onRequestPost(context) {
       const nowIso = new Date(nowMs).toISOString();
       const expiresAt = computeExpiresAtIso(ttlDays, nowMs);
 
+      const rlCheck = await enforceQuickCodeRateLimitBeforeNewAlloc();
+      if (!rlCheck.allowed) {
+        return jsonResponse(
+          { ok: false, error: 'QUOTE_RATE_LIMITED', message: 'Bạn vừa tạo quá nhiều mã báo giá trong thời gian ngắn. Vui lòng thử lại sau ít phút.', retryAfterSec: rlCheck.retryAfterSec },
+          429,
+          { ...corsHeaders, 'Retry-After': String(rlCheck.retryAfterSec) }
+        );
+      }
+
       const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
-        const idemKeyId = idempotencyKey ? `qcode_${activeEnv}_${cleanOpsDocId(idempotencyKey, 88)}` : '';
+        const idemScope = user.isQuickCode ? (user.ownerSessionHash || 'quick') : (user.uid || 'auth');
+        const idemKeyId = idempotencyKey ? `qcode_${activeEnv}_${cleanOpsDocId(`${idemScope}_${idempotencyKey}`, 88)}` : '';
         const idem = idemKeyId
           ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
               action: 'quote_issue_code',
@@ -714,23 +801,27 @@ export async function onRequestPost(context) {
         const docPayload = {
           shareToken,
           quoteCode,
-          dataEnv: activeEnv,
+          dataEnv: isPilotCtvPersonaIssueAllowed ? 'pilot' : activeEnv,
+          ...(isPilotCtvPersonaIssueAllowed ? { isPilotTest: true } : {}),
+          sourceMode: user.isQuickCode ? 'quick_code' : 'authenticated',
+          loyaltyEligible: (user.isQuickCode || isPilotCtvPersonaIssueAllowed) ? false : true,
           status: 'code_only',
           version: 1,
           quoteVersion: 1,
           draftFingerprint,
           orderLocked: false,
           linkedOrderCode: '',
-          ownerUid: String(user.uid || ''),
-          ownerEmail: String(user.email || '').toLowerCase(),
-          ownerName: sanitizeOpsText(user.name || user.email || '', 80),
+          ownerUid: user.isQuickCode ? '' : String(user.uid || ''),
+          ownerEmail: user.isQuickCode ? '' : String(user.email || '').toLowerCase(),
+          ownerName: user.isQuickCode ? '' : sanitizeOpsText(user.name || user.email || '', 80),
+          ...(user.isQuickCode ? { ownerSessionHash: user.ownerSessionHash } : {}),
           ttlDays,
           expiresAt,
           publishedAt: nowIso,
           createdAt: nowIso,
           updatedAt: nowIso,
           snapshot,
-          internalMeta
+          internalMeta: isPilotCtvPersonaIssueAllowed ? { ...internalMeta, loyaltyEligible: false, isPilotTest: true } : internalMeta
         };
         tx.set(SHARED_QUOTES_COLLECTION, shareToken, docPayload);
         writeQuoteLookupIndexInTx(tx, docPayload, nowIso);
@@ -739,14 +830,21 @@ export async function onRequestPost(context) {
           quoteCode,
           shareToken,
           quoteVersion: 1,
-          dataEnv: activeEnv,
+          dataEnv: docPayload.dataEnv,
+          sourceMode: docPayload.sourceMode,
+          loyaltyEligible: docPayload.loyaltyEligible,
           status: 'code_only',
           expiresAt,
-          publishedAt: nowIso
+          publishedAt: nowIso,
+          newlyAllocated: true
         };
         if (idem && !idem.alreadyExists) idem.commitClaim(summary);
         return { ...summary, idempotentReplay: false };
       }, { fetcher });
+
+      if (txRes.newlyAllocated && !txRes.idempotentReplay) {
+        await recordQuickCodeRateLimitHit(rlCheck);
+      }
 
       return jsonResponse({
         ok: true,
@@ -756,6 +854,8 @@ export async function onRequestPost(context) {
         quoteVersion: txRes.quoteVersion || 1,
         version: txRes.quoteVersion || 1,
         dataEnv: txRes.dataEnv,
+        sourceMode: txRes.sourceMode || (user.isQuickCode ? 'quick_code' : 'authenticated'),
+        loyaltyEligible: txRes.loyaltyEligible !== false,
         status: txRes.status,
         expiresAt: txRes.expiresAt,
         publishedAt: txRes.publishedAt
@@ -780,8 +880,18 @@ export async function onRequestPost(context) {
       const nowIso = new Date(nowMs).toISOString();
       const expiresAt = computeExpiresAtIso(ttlDays, nowMs);
 
+      const rlShare = await enforceQuickCodeRateLimitBeforeNewAlloc();
+      if (!rlShare.allowed) {
+        return jsonResponse(
+          { ok: false, error: 'QUOTE_RATE_LIMITED', message: 'Bạn vừa tạo quá nhiều link báo giá trong thời gian ngắn. Vui lòng thử lại sau ít phút.', retryAfterSec: rlShare.retryAfterSec },
+          429,
+          { ...corsHeaders, 'Retry-After': String(rlShare.retryAfterSec) }
+        );
+      }
+
       const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
-        const idemKeyId = clientRequestId ? `qshare_${activeEnv}_${cleanOpsDocId(clientRequestId, 88)}` : '';
+        const idemScope = user.isQuickCode ? (user.ownerSessionHash || 'quick') : (user.uid || 'auth');
+        const idemKeyId = clientRequestId ? `qshare_${activeEnv}_${cleanOpsDocId(`${idemScope}_${clientRequestId}`, 88)}` : '';
         const idem = idemKeyId
           ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
               action: 'quote_share_create',
@@ -845,14 +955,17 @@ export async function onRequestPost(context) {
           shareToken,
           quoteCode,
           dataEnv: activeEnv,
+          sourceMode: user.isQuickCode ? 'quick_code' : 'authenticated',
+          loyaltyEligible: user.isQuickCode ? false : true,
           status: 'active',
           version: 1,
           quoteVersion: 1,
           orderLocked: false,
           linkedOrderCode: '',
-          ownerUid: String(user.uid || ''),
-          ownerEmail: String(user.email || '').toLowerCase(),
-          ownerName: sanitizeOpsText(user.name || user.email || '', 80),
+          ownerUid: user.isQuickCode ? '' : String(user.uid || ''),
+          ownerEmail: user.isQuickCode ? '' : String(user.email || '').toLowerCase(),
+          ownerName: user.isQuickCode ? '' : sanitizeOpsText(user.name || user.email || '', 80),
+          ...(user.isQuickCode ? { ownerSessionHash: user.ownerSessionHash } : {}),
           ttlDays,
           expiresAt,
           publishedAt: nowIso,
@@ -871,11 +984,16 @@ export async function onRequestPost(context) {
           status: 'active',
           version: 1,
           expiresAt,
-          publishedAt: nowIso
+          publishedAt: nowIso,
+          newlyAllocated: true
         };
         if (idem && !idem.alreadyExists) idem.commitClaim(summary);
         return { ...summary, idempotentReplay: false };
       }, { fetcher });
+
+      if (txRes.newlyAllocated && !txRes.idempotentReplay) {
+        await recordQuickCodeRateLimitHit(rlShare);
+      }
 
       return jsonResponse({
         ok: true,

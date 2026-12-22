@@ -897,8 +897,9 @@ export async function verifyFirebaseIdTokenEdge(idToken, projectId = 'timestrave
       ctvApproved: payload.ctvApproved === false ? false : true,
       approvalStatus,
       hasExplicitApprovalClaim,
-      isQuickCode: payload.isQuickCode === true || String(payload.role || '').toLowerCase() === 'quick',
+      isQuickCode: payload.isQuickCode === true || String(payload.role || '').toLowerCase() === 'quick' || String(payload.sub || '') === 'ctv_code_quick',
       quickCodeEpoch: Number(payload.quickCodeEpoch || 0),
+      sid: String(payload.sid || ''),
       epoch: Number(payload.epoch || 0)
     };
   } catch {
@@ -1022,6 +1023,9 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
                   email: String(sess.email || '').toLowerCase()
                 };
               }
+              const quickSessionId = sessIsQuick
+                ? (String(sess.sid || '').trim() || (await sha256HexEdge(rawSess)).slice(0, 24))
+                : '';
               return {
                 ok: true,
                 mode: 'cookie',
@@ -1029,7 +1033,9 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
                 group: sess.group,
                 email: String(sess.email || '').toLowerCase(),
                 approved: true,
-                approvalStatus: sessStatus || 'APPROVED'
+                approvalStatus: sessStatus || 'APPROVED',
+                isQuickCode: sessIsQuick,
+                quickSessionId
               };
             }
           }
@@ -1104,6 +1110,10 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
           email: verified.email
         };
       }
+      const bearerIsQuick = verified.isQuickCode === true || String(verified.uid || '') === 'ctv_code_quick';
+      const quickSessionId = bearerIsQuick
+        ? (String(verified.sid || '').trim() || (await sha256HexEdge(token)).slice(0, 24))
+        : '';
       return {
         ok: true,
         mode: 'bearer',
@@ -1111,7 +1121,9 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
         email: verified.email,
         group: verified.isSuperAdmin ? 'super_admin' : verified.role,
         approved: true,
-        approvalStatus: verified.approvalStatus || 'APPROVED'
+        approvalStatus: verified.approvalStatus || 'APPROVED',
+        isQuickCode: bearerIsQuick,
+        quickSessionId
       };
     }
   }
