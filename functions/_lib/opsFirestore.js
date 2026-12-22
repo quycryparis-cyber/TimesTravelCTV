@@ -1106,3 +1106,25 @@ export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false }
 
   return finalOrder;
 }
+
+export const FORBIDDEN_TEMPLATE_SHEET_IDS = Object.freeze([
+  '1Va-ROpyY1vH_UizSIiF3dku5yeMfdjwllgJ4Sd93JEI',
+  '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc'
+]);
+
+export function assertNotForbiddenTemplateSheet(sheetId) {
+  const clean = String(sheetId || '').trim();
+  if (clean && FORBIDDEN_TEMPLATE_SHEET_IDS.includes(clean)) {
+    throw Object.assign(new Error('FORBIDDEN_TEMPLATE_SHEET_WRITE'), { status: 403 });
+  }
+  return clean;
+}
+
+export function resolveSalesExportRootFolderId(env = {}, config = {}) {
+  return String(
+    env?.OPS_SALES_EXPORT_ROOT_FOLDER_ID
+    || config?.salesExportRootFolderId
+    || env?.OPS_EXPORT_DRIVE_FOLDER_ID
+    || ''
+  ).trim();
+}

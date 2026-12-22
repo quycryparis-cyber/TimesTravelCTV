@@ -89,11 +89,16 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = n
   const xmlRows = [];
   let nextRowNum = 1;
 
-  // Optional Row 1: Summary top row (e.g. Monthly "Đơn của tôi" full-month Totals)
+  // Optional Row 1: Summary top row (supports plain numbers, strings, OR { formula: 'SUM(...)', value } for Kiều Giang 23-col Row 1)
   if (summaryTopRow && typeof summaryTopRow === 'object') {
     const sumCells = columns.map((col, cIdx) => {
       const ref = `${colIndexToLetter(cIdx)}${nextRowNum}`;
       const rawVal = summaryTopRow[col.key];
+      if (rawVal && typeof rawVal === 'object' && typeof rawVal.formula === 'string' && /^SUM\([A-Z]+\d+:[A-Z]+\d+\)$/i.test(rawVal.formula.trim())) {
+        const safeF = xmlEscape(rawVal.formula.trim().toUpperCase());
+        const cached = Number.isFinite(Number(rawVal.value)) ? `<v>${Number(rawVal.value)}</v>` : '';
+        return `<c r="${ref}" s="7"><f>${safeF}</f>${cached}</c>`;
+      }
       if (col.type === 'number' && rawVal !== null && rawVal !== undefined && rawVal !== '' && Number.isFinite(Number(rawVal))) {
         return `<c r="${ref}" s="7"><v>${Number(rawVal)}</v></c>`;
       }
@@ -373,6 +378,55 @@ export function buildOpsWorkbookXlsx({
   });
 
   return buildZipStore(entries);
+}
+
+export const KIEU_GIANG_23_COLUMNS = Object.freeze([
+  { key: 'stt', header: 'STT', type: 'number', width: 8 },
+  { key: 'orderCode', header: 'Mã yêu cầu', type: 'string', width: 16 },
+  { key: 'bookingDate', header: 'Ngày đặt', type: 'date', width: 14 },
+  { key: 'checkIn', header: 'Ngày đi', type: 'date', width: 14 },
+  { key: 'checkOut', header: 'Ngày về', type: 'date', width: 14 },
+  { key: 'guestRepName', header: 'Khách hàng', type: 'string', width: 24, wrapText: true },
+  { key: 'guestPhone', header: 'Số điện thoại', type: 'string', width: 16 },
+  { key: 'ctvName', header: 'CTV / Nguồn', type: 'string', width: 20 },
+  { key: 'serviceName', header: 'Dịch vụ / Khách sạn', type: 'string', width: 30, wrapText: true },
+  { key: 'roomSummary', header: 'Hạng phòng / Chi tiết', type: 'string', width: 28, wrapText: true },
+  { key: 'supplierCodeRef', header: 'CODE NCC', type: 'string', width: 16 },
+  { key: 'qty', header: 'SL', type: 'number', width: 8 },
+  { key: 'roomNights', header: 'Đêm phòng', type: 'number', width: 12 },
+  { key: 'totalReceivable', header: 'Tổng thu', type: 'number', width: 18, sumFormula: true },
+  { key: 'actualReceived', header: 'Thực thu', type: 'number', width: 18, sumFormula: true },
+  { key: 'remainingReceivable', header: 'Còn phải thu', type: 'number', width: 18, sumFormula: true },
+  { key: 'totalNet', header: 'Tổng chi (NET)', type: 'number', width: 18, sumFormula: true },
+  { key: 'actualPaid', header: 'Thực chi', type: 'number', width: 18, sumFormula: true },
+  { key: 'remainingPayable', header: 'Còn phải chi', type: 'number', width: 18, sumFormula: true },
+  { key: 'orderProfit', header: 'Lợi nhuận', type: 'number', width: 18, sumFormula: true },
+  { key: 'creatorName', header: 'Người tạo', type: 'string', width: 20 },
+  { key: 'note', header: 'Ghi chú', type: 'string', width: 28, wrapText: true },
+  { key: 'operatorName', header: 'Nhân viên Điều hành', type: 'string', width: 20 }
+]);
+
+export function buildKieuGiang23SummaryRow(rows = [], { hideActualPaid = false } = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const lastRow = Math.max(3, list.length + 2);
+  const summary = {};
+  KIEU_GIANG_23_COLUMNS.forEach((col, cIdx) => {
+    if (!col.sumFormula) {
+      summary[col.key] = '';
+      return;
+    }
+    if (hideActualPaid && (col.key === 'actualPaid' || col.key === 'remainingPayable')) {
+      summary[col.key] = '';
+      return;
+    }
+    const letter = colIndexToLetter(cIdx);
+    const sumVal = list.reduce((acc, r) => {
+      const n = Number(r?.[col.key]);
+      return acc + (Number.isFinite(n) ? n : 0);
+    }, 0);
+    summary[col.key] = { formula: `SUM(${letter}3:${letter}${lastRow})`, value: Math.round(sumVal) };
+  });
+  return summary;
 }
 
 export function triggerXlsxDownload(uint8Bytes, fileName = 'TimesTravel_BaoCao.xlsx') {
