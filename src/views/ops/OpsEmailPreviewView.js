@@ -30,6 +30,7 @@ export function applyUrgentToSubject(subject, urgent) {
 
 const STATUS_LABELS = {
   draft_unsent: 'Chưa gửi',
+  pilot_simulated_sent: 'Đã mô phỏng gửi (Pilot)',
   waiting_supplier: 'Chờ NCC',
   confirmed: 'Đã xác nhận',
   completed: 'Đã hoàn thành',
@@ -261,8 +262,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       }
 
       const preview = previewRes?.preview || previewRes || {};
-      const itemStatus = preview.itemStatus || params.itemStatus || 'draft_unsent';
-      const statusText = STATUS_LABELS[itemStatus] || 'Chưa gửi';
+      const itemStatus = String(preview.itemStatus || params.itemStatus || 'draft_unsent').toLowerCase();
       const gmailSendMode = String(
         preview.gmailSendMode || ctx.bootstrap?.config?.gmailSendMode || 'preview_only'
       ).toLowerCase();
@@ -273,6 +273,14 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const supplierCode = String(preview.supplierCode || params.supplierCode || '').trim().toUpperCase();
       const dataEnv = String(preview.dataEnv || ctx.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase();
       const isPilotEnv = dataEnv !== 'live';
+      const isInitialPilotSim = isPilotEnv && (
+        itemStatus === 'pilot_simulated_sent'
+        || preview.pilotSimulated === true
+        || String(preview.deliveryMode || '').toUpperCase() === 'PILOT_SIMULATED'
+      );
+      const statusText = isInitialPilotSim
+        ? STATUS_LABELS.pilot_simulated_sent
+        : (STATUS_LABELS[itemStatus] || 'Chưa gửi');
       const initialTo = String(preview.to || '').trim().toLowerCase();
       const serverCc = Array.isArray(preview.cc) ? preview.cc : MANDATORY_CC;
       const initialSupplierCc = parseExtraCc(
@@ -296,6 +304,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       title.textContent = isThreadMode ? 'Xem & phản hồi email booking' : 'Xem trước email booking';
       const sub = doc.createElement('p');
       sub.className = 'ops-page-sub';
+      sub.setAttribute('data-email-status-label', statusText);
       sub.textContent = `${orderCode} · ${statusText}`;
       head.append(eyebrow, title, sub);
 
@@ -722,13 +731,21 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
                 mode: 'pilot_simulation'
               };
             }
-            updateItemStatusLocal(itemId, 'waiting_supplier');
+            const simLabel = STATUS_LABELS.pilot_simulated_sent;
+            updateItemStatusLocal(itemId, 'pilot_simulated_sent');
+            sub.textContent = `${orderCode} \u00b7 ${simLabel}`;
+            sub.setAttribute('data-email-status-label', simLabel);
+            feedbackBox.setAttribute('data-email-sent-banner', 'pilot_simulated');
+            const activeSwitchBtn = wrap.querySelector(`[data-switch-item-id="${itemId}"]`);
+            if (activeSwitchBtn) {
+              activeSwitchBtn.textContent = activeSwitchBtn.textContent.replace(/·\s*[^·]+$/, `\u00b7 ${simLabel}`);
+            }
             showFeedback(
               'blue',
-              res?.message || 'Mô phỏng gửi thành công (Pilot). Đã lưu lịch sử cho nút "Dùng email lần trước".',
+              res?.message || 'Đã mô phỏng gửi (Pilot) thành công — 0 Gmail thật. Đã lưu lịch sử cho nút "Dùng email lần trước".',
               { showOpenDetail: true }
             );
-            if (typeof ctx.onToast === 'function') ctx.onToast('Mô phỏng gửi thành công (Pilot).', 'success');
+            if (typeof ctx.onToast === 'function') ctx.onToast('Đã mô phỏng gửi (Pilot).', 'success');
           } else {
             showFeedback('amber', res?.message || 'Mô phỏng gửi lỗi (Pilot). Không lưu lịch sử người nhận.');
             if (typeof ctx.onToast === 'function') ctx.onToast('Mô phỏng gửi lỗi (không lưu lịch sử).', 'warn');
@@ -748,10 +765,15 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
 
       const footnote = doc.createElement('p');
       footnote.className = 'ops-help';
+      footnote.setAttribute('data-email-footnote', 'true');
       footnote.style.marginTop = '8px';
       footnote.textContent = isPersonaReadOnly
         ? 'Đang ở chế độ xem thử vai trò (chỉ đọc) — không thể gửi hoặc mô phỏng gửi email.'
-        : 'Bấm Gửi email là gửi ngay cho nhà cung cấp.';
+        : (isPilotEnv
+          ? 'Đang ở chế độ mô phỏng Pilot — thao tác gửi chỉ ghi nhận trạng thái kiểm thử trên Pilot, không gửi Gmail thật.'
+          : (gmailSendMode === 'preview_only'
+            ? 'Đang ở chế độ Xem trước (Preview Only) — bấm Gửi email chỉ lưu bản nháp kiểm thử, chưa gửi Gmail thật.'
+            : 'Bấm Gửi email là gửi ngay cho nhà cung cấp.'));
 
       function showFeedback(kind, msg, { showOpenDetail = false } = {}) {
         feedbackBox.hidden = false;
@@ -825,8 +847,10 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             || res?.simulated === true
             || sendStatus === 'pilot_simulated_sent';
           if (isPilotSimulated) {
-            updateItemStatusLocal(itemId, 'waiting_supplier');
-            sub.textContent = `${orderCode} \u00b7 ${STATUS_LABELS.waiting_supplier}`;
+            const simLabel = STATUS_LABELS.pilot_simulated_sent;
+            updateItemStatusLocal(itemId, 'pilot_simulated_sent');
+            sub.textContent = `${orderCode} \u00b7 ${simLabel}`;
+            sub.setAttribute('data-email-status-label', simLabel);
             feedbackBox.setAttribute('data-email-sent-banner', 'pilot_simulated');
             showFeedback(
               'blue',
@@ -835,9 +859,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             );
             const activeSwitchBtn = wrap.querySelector(`[data-switch-item-id="${itemId}"]`);
             if (activeSwitchBtn) {
-              activeSwitchBtn.textContent = activeSwitchBtn.textContent.replace(/·\s*[^·]+$/, `\u00b7 ${STATUS_LABELS.waiting_supplier}`);
+              activeSwitchBtn.textContent = activeSwitchBtn.textContent.replace(/·\s*[^·]+$/, `\u00b7 ${simLabel}`);
             }
-            if (typeof ctx.onToast === 'function') ctx.onToast(`Đã gửi mô phỏng Pilot cho ${to}.`, 'success');
+            if (typeof ctx.onToast === 'function') ctx.onToast(`Đã mô phỏng gửi (Pilot) cho ${to}.`, 'success');
             return;
           }
           if (sendStatus === 'preview_blocked' || res?.previewOnly === true) {

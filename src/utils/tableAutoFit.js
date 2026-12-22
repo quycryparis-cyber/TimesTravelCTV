@@ -23,6 +23,8 @@ const MONEY_SHORT_RE = /^[\s~<>±+-]*\d+(?:[.,]\d+)?\s*(?:tr|triệu|k)\b/i;
 const MONEY_UNIT_SPLIT_RE = /^([\s~<>±+-]*\d{1,3}(?:[.,]\d{3})+)\s+((?:đ|vnđ|vnd)(?:\/[^\s]+)?)$/i;
 const DATE_HDR_RE = /(thời\s*gian|giai\s*đoạn|áp\s*dụng|ngày|lưu\s*trú|date|period|stay|hiệu\s*lực)/i;
 const DATE_VAL_RE = /\d{1,2}[\/\-.]\d{1,2}(?:[\/\-.]\d{2,4})?|\b\d{1,2}(?:,\d{1,2}){2,}\b/;
+const HEADER_FULL_DATE_RE = /(?:\d{1,2}\+)*\d{1,2}\/\d{1,2}\/\d{4}/;
+const HEADER_FULL_DATE_G_RE = /((?:\d{1,2}\+)*\d{1,2}\/\d{1,2}\/)(\d{4})/g;
 const ROOM_HDR_RE = /(hạng\s*phòng|loại\s*phòng|room|villa|sản\s*phẩm|tuyến|tour|dịch\s*vụ|hạng\s*vé|đối\s*tượng)/i;
 const PRICE_EMPTY_PLACEHOLDER_RE = /^(-|–|—|n\/a|na|x|full|hết|hết\s*phòng|liên\s*hệ|theo\s*yêu\s*cầu|\*)$/i;
 
@@ -63,13 +65,18 @@ export function isPriceValueText(text) {
 
 /**
  * Safely escape HTML and inject <wbr> break hints aware of column type.
- * Never breaks inside numbers (1.030.800.000) or dd/mm/yyyy dates (01/11/2026).
+ * Never breaks inside numbers (1.030.800.000) or body dd/mm/yyyy dates (01/11/2026).
+ * For header date cells (`colType === 'HEADER_DATE'` or `opts.isHeader === true`), applies Hybrid 2-tier
+ * protection: `<wbr>` after range hyphens (-, –, —) plus `dd/mm/<wbr><span class="tt-date-year">yyyy</span>`
+ * so 4-digit years (e.g. 2026) wrap cleanly inside narrow mobile `thead th` without overlapping neighbor cols.
  */
-export function injectSafeWbr(rawText, colType = 'MIXED_GENERIC') {
+export function injectSafeWbr(rawText, colType = 'MIXED_GENERIC', opts = {}) {
   const text = String(rawText ?? '');
   if (!text) return '';
 
-  if (colType === 'MONEY_PRICE') {
+  const isHeaderDate = colType === 'HEADER_DATE' || Boolean(opts && opts.isHeader);
+
+  if (colType === 'MONEY_PRICE' && !isHeaderDate) {
     const trimmed = text.trim();
     const m = trimmed.match(MONEY_UNIT_SPLIT_RE);
     if (m) {
@@ -83,6 +90,18 @@ export function injectSafeWbr(rawText, colType = 'MIXED_GENERIC') {
 
   // Insert null-char sentinel BEFORE escapeHtml so HTML entities (&lt;, &amp;, &#39;) are never split by ';' rules!
   let marked = text;
+  if (isHeaderDate) {
+    marked = marked
+      .replace(/,(?!\s)(?!\d{3}(?:[,.]|$))/g, ',\u0000')
+      .replace(/;(?!\s)/g, ';\u0000')
+      .replace(/(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\s*([–—\-])\s*(\d{1,2}\/\d{1,2})/g, '$1 $2\u0000 $3')
+      .replace(/([–—\-])(?=\s*\d{1,2}\/\d{1,2})/g, '$1\u0000');
+    const escaped = escapeHtml(marked).replace(/\u0000+/g, '<wbr>').replace(/\n/g, '<br>');
+    return escaped.replace(
+      HEADER_FULL_DATE_G_RE,
+      '<span class="tt-date-token tt-hdr-date-token" style="white-space:normal;display:inline;overflow-wrap:break-word;max-width:100%">$1<wbr><span class="tt-date-year" style="white-space:nowrap;display:inline-block">$2</span></span>'
+    );
+  }
   if (colType === 'DATE_RANGE') {
     marked = marked
       .replace(/,(?!\s)(?!\d{3}(?:[,.]|$))/g, ',\u0000')
@@ -110,13 +129,26 @@ function splitAtomicTokens(text, colType) {
   const tokens = [];
   for (const part of s.split(/\s+/)) {
     if (!part) continue;
-    // Allow natural break after hyphen (Inter-connecting -> 'Inter-', 'connecting')
-    if (part.includes('-') && !/^\d+[-]\d+$/.test(part)) {
-      const subs = part.split('-');
+    // Allow natural break after hyphen or en-dash (Inter-connecting -> 'Inter-', 'connecting'; 01/04/2026–29/04/2026)
+    if (/[–—\-]/.test(part) && !/^\d+[-–—]\d+$/.test(part)) {
+      const subs = part.split(/([–—\-])/);
+      let acc = '';
       for (let i = 0; i < subs.length; i++) {
-        const piece = i < subs.length - 1 ? subs[i] + '-' : subs[i];
-        if (piece) tokens.push(piece);
+        const piece = subs[i];
+        if (!piece) continue;
+        if (piece === '-' || piece === '–' || piece === '—') {
+          if (acc) {
+            tokens.push(acc + piece);
+            acc = '';
+          } else {
+            tokens.push(piece);
+          }
+        } else {
+          if (acc) tokens.push(acc);
+          acc = piece;
+        }
       }
+      if (acc) tokens.push(acc);
     } else if (part.length > 16 && part.includes('/')) {
       const subs = part.split('/');
       for (let i = 0; i < subs.length; i++) {
@@ -323,7 +355,21 @@ export function analyzeTableSchema(tableModel, options = {}) {
     // Measure header and body token/line widths in px
     let maxHdrWordPx = 0;
     let maxHdrLinePx = 0;
+    let hasHdrFullDate = false;
+    let maxHdrDatePartPx = 0;
     for (const h of st.hdrSingleTexts) {
+      if (HEADER_FULL_DATE_RE.test(h)) {
+        hasHdrFullDate = true;
+        HEADER_FULL_DATE_G_RE.lastIndex = 0;
+        let dm;
+        while ((dm = HEADER_FULL_DATE_G_RE.exec(h)) !== null) {
+          maxHdrDatePartPx = Math.max(
+            maxHdrDatePartPx,
+            estimateTextWidthPx(dm[1], hdrFontSizePx, true),
+            estimateTextWidthPx(dm[2], hdrFontSizePx, true)
+          );
+        }
+      }
       for (const ln of h.split('\n')) {
         const lpx = estimateTextWidthPx(ln.trim(), hdrFontSizePx, true);
         if (lpx > maxHdrLinePx) maxHdrLinePx = lpx;
@@ -386,6 +432,12 @@ export function analyzeTableSchema(tableModel, options = {}) {
     } else {
       minWidthPx = Math.max(Math.min(maxAtomicTokenPx, 140) + pxOverhead, 135);
       idealWidthPx = Math.max(minWidthPx, Math.min(Math.max(p85LinePx, maxHdrLinePx) + pxOverhead, 290));
+    }
+
+    if (hasHdrFullDate) {
+      const hdrDateMin = Math.max(62, maxHdrDatePartPx + pxOverhead + 2);
+      minWidthPx = Math.max(minWidthPx, hdrDateMin);
+      idealWidthPx = Math.max(idealWidthPx, minWidthPx);
     }
 
     return {
@@ -692,6 +744,66 @@ export function enhanceDomTableAutoFit(tableEl, options = {}) {
           cellEl.setAttribute('data-sticky-col', '1');
         } else {
           cellEl.removeAttribute('data-sticky-col');
+        }
+        if (isHdr && cellEl.tagName === 'TH') {
+          const hdrTxt = String(cellEl.textContent || '').trim();
+          if (hdrTxt && HEADER_FULL_DATE_RE.test(hdrTxt)) {
+            cellEl.classList.add('tt-hdr-date-cell');
+            if (cellEl.style) {
+              cellEl.style.whiteSpace = 'normal';
+              cellEl.style.overflowWrap = 'break-word';
+              cellEl.style.wordBreak = 'normal';
+              cellEl.style.overflow = 'hidden';
+            }
+            const hasInteractiveChild = Boolean(cellEl.querySelector?.('button, input, select, textarea, a'));
+            if (!hasInteractiveChild && cellEl.getAttribute?.('data-tt-hdr-date-safe') !== '1') {
+              const doc = tableEl.ownerDocument || globalThis.document;
+              if (doc && typeof doc.createElement === 'function' && typeof doc.createTextNode === 'function') {
+                const rawLines = String(cellEl.textContent || '').replace(/\r\n?/g, '\n').split('\n');
+                cellEl.replaceChildren();
+                rawLines.forEach((ln, li) => {
+                  if (li > 0) cellEl.appendChild(doc.createElement('br'));
+                  let last = 0;
+                  HEADER_FULL_DATE_G_RE.lastIndex = 0;
+                  let m;
+                  const appendSeg = (seg) => {
+                    if (!seg) return;
+                    const parts = seg.split(/([-–—])/);
+                    for (const p of parts) {
+                      if (!p) continue;
+                      cellEl.appendChild(doc.createTextNode(p));
+                      if (p === '-' || p === '–' || p === '—') cellEl.appendChild(doc.createElement('wbr'));
+                    }
+                  };
+                  while ((m = HEADER_FULL_DATE_G_RE.exec(ln)) !== null) {
+                    if (m.index > last) appendSeg(ln.slice(last, m.index));
+                    const sp = doc.createElement('span');
+                    sp.className = 'tt-date-token tt-hdr-date-token';
+                    if (sp.style) {
+                      sp.style.whiteSpace = 'normal';
+                      sp.style.display = 'inline';
+                      sp.style.overflowWrap = 'break-word';
+                      sp.style.maxWidth = '100%';
+                    }
+                    sp.appendChild(doc.createTextNode(m[1]));
+                    sp.appendChild(doc.createElement('wbr'));
+                    const yr = doc.createElement('span');
+                    yr.className = 'tt-date-year';
+                    if (yr.style) {
+                      yr.style.whiteSpace = 'nowrap';
+                      yr.style.display = 'inline-block';
+                    }
+                    yr.textContent = m[2];
+                    sp.appendChild(yr);
+                    cellEl.appendChild(sp);
+                    last = m.index + m[0].length;
+                  }
+                  if (last < ln.length) appendSeg(ln.slice(last));
+                });
+                cellEl.setAttribute('data-tt-hdr-date-safe', '1');
+              }
+            }
+          }
         }
         if (!isHdr && colInfo?.type === 'MONEY_PRICE' && slot.cs === 1) {
           const txt = String(cellEl.textContent || '').trim();

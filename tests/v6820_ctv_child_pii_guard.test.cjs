@@ -135,6 +135,7 @@ test('v6.8.20 #4 [2/6]: CtvTools stay quote — ONE shared "Tuổi bé / Ngày s
     });
     const els = stayEls(env);
     assert.equal(els.agesInputs.length, 1, 'exactly one shared input (not one per child)');
+    assert.equal(els.summary, null, 'publicSummaryBox must be removed (#13)');
     assert.equal(els.agesWrap.hidden, false);
     assert.match(els.agesWrap.textContent, /Tuổi bé \/ Ngày sinh/);
     assert.equal(els.agesInput.value, '4, 21-12-2022');

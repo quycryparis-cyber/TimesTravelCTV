@@ -88,14 +88,13 @@ test('v6.6 [1/6] Mục 6: calcNights returns 0 for toDate <= fromDate and blocks
       initial: { fromDate: '2026-12-20', toDate: '2026-12-20', rooms: 1, adults: 2 }
     });
 
-    const summary = env.win.document.querySelector('[data-tt-quote-public-summary="1"]').textContent;
+    assert.equal(env.win.document.querySelector('[data-tt-quote-public-summary="1"]'), null, 'publicSummaryBox must be removed (#13)');
     const copyTa = env.win.document.querySelector('.tt-qb-stay-pane textarea');
     const copyBtn = env.win.document.querySelector('[data-tt-copy-quote-zalo="1"]');
     const pdfBtn = env.win.document.querySelector('[data-tt-export-quote-pdf="1"]');
 
-    assert.match(summary, /Ngày trả phòng phải sau ngày nhận phòng/);
     assert.equal(copyTa.value, 'Ngày trả phòng phải sau ngày nhận phòng');
-    assert.ok(!summary.includes('1.450.000'), 'Must hide room rate/total on invalid date range');
+    assert.ok(!copyTa.value.includes('1.450.000'), 'Must hide room rate/total on invalid date range');
     assert.equal(copyBtn.disabled, true);
     assert.equal(pdfBtn.disabled, true);
 
@@ -305,13 +304,12 @@ test('v6.6 [3/6] Mục 15, 7, 8, 11: Sheraton Auto-Rebind (Bay View 3.3M / Pool 
     iTo.value = '2027-01-20';
     iTo.onchange();
 
-    const screenBay = env.win.document.querySelector('[data-tt-quote-public-summary="1"]').textContent;
+    assert.equal(env.win.document.querySelector('[data-tt-quote-public-summary="1"]'), null, 'publicSummaryBox must be removed (#13)');
     const zaloBay = env.win.document.querySelector('.tt-qb-stay-pane textarea').value;
     const extraChipsBay = [...env.win.document.querySelectorAll('.tt-qb-multi-chip')].map((n) => n.textContent);
 
-    assert.ok(screenBay.includes('Tổng tiền trọn gói: 3.300.000đ'), `Expected 3.300.000 đ on screen:\n${screenBay}`);
     assert.ok(zaloBay.includes('Tổng tiền trọn gói: 3.300.000đ'), `Expected 3.300.000 đ in Zalo copy:\n${zaloBay}`);
-    assert.ok(screenBay.includes('Liên hệ Sales kiểm quỹ') && zaloBay.includes('Liên hệ Sales kiểm quỹ'));
+    assert.ok(zaloBay.includes('Liên hệ Sales kiểm quỹ'));
     assert.ok(!extraChipsBay.some((t) => t.includes('Deluxe Bay View')), 'Main room Deluxe Bay View MUST NOT appear in extra room checkboxes');
     assert.ok(extraChipsBay.some((t) => t.includes('Deluxe Pool View') && t.includes('3.600.000đ')));
 
@@ -322,7 +320,7 @@ test('v6.6 [3/6] Mục 15, 7, 8, 11: Sheraton Auto-Rebind (Bay View 3.3M / Pool 
     sRoom.value = poolOpt.value;
     sRoom.onchange();
 
-    const screenPool = env.win.document.querySelector('[data-tt-quote-public-summary="1"]').textContent;
+    assert.equal(env.win.document.querySelector('[data-tt-quote-public-summary="1"]'), null, 'publicSummaryBox must be removed (#13)');
     const zaloPool = env.win.document.querySelector('.tt-qb-stay-pane textarea').value;
     const { vm: poolVm, policies: poolPol } = buildClientQuoteModel({
       hotel: sheratonHotel,
@@ -338,7 +336,7 @@ test('v6.6 [3/6] Mục 15, 7, 8, 11: Sheraton Auto-Rebind (Bay View 3.3M / Pool 
       rateStatus: 'EXACT'
     });
     const pdfPool = buildClientQuotePdfNode({ vm: poolVm, policies: poolPol, doc: env.win.document }).textContent;
-    assert.ok(screenPool.includes('3.600.000đ') && zaloPool.includes('3.600.000đ') && pdfPool.includes('3.600.000đ'));
+    assert.ok(zaloPool.includes('3.600.000đ') && pdfPool.includes('3.600.000đ'));
 
     // Mục 8: Legacy Hội An Occupancy Gate (Superior Garden View Balcony: 2 NL + 2 TE -> 1 room 4 NL blocked; 2 rooms 4 NL = 7.000.000 đ)
     const legacyDetail = {
@@ -448,7 +446,8 @@ test('v6.6 [3/6] Mục 15, 7, 8, 11: Sheraton Auto-Rebind (Bay View 3.3M / Pool 
     bFrom.onchange();
     bTo.value = '2027-02-05';
     bTo.onchange();
-    const boScreen = env.win.document.querySelector('[data-tt-quote-public-summary="1"]').textContent;
+    assert.equal(env.win.document.querySelector('[data-tt-quote-public-summary="1"]'), null, 'publicSummaryBox must be removed (#13)');
+    const boScreen = env.win.document.querySelector('.tt-qb-stay-pane textarea').value;
     assert.match(boScreen, /không áp dụng|loại trừ/i);
     assert.ok(!boScreen.includes('3.200.000') && !boScreen.includes('6.400.000'), 'Blackout MUST NOT silently auto-rebind to another program');
   } finally {
@@ -589,7 +588,9 @@ test('v6.6 [4/6] Mục 17: QuotePdfBuilder Bliss Hội An A4 layout, VN filename
     assert.ok(outPdf.pageCount >= 2, '10 cost rows + policies must paginate into >= 2 A4 pages');
     assert.equal(embeddedJpgCount, outPdf.pageCount);
     assert.ok(capturedJpegOpts.every((c) => c.isA4Page && !c.insideDialog && c.scale === 2 && c.quality === 0.95 && c.backgroundColor === '#FFFFFF'));
-    assert.ok(outPdf.sheetText.includes('Liên hệ tư vấn: Nguyễn Minh - 0912.345.678'));
+    assert.ok(outPdf.sheetText.includes('Nguyễn Minh'), 'Sender name should be preserved cleanly');
+    assert.ok(!outPdf.sheetText.includes('0912.345.678'), 'Phone number must be stripped from PDF (#13)');
+    assert.ok(!outPdf.sheetText.includes('Liên hệ tư vấn:') && !outPdf.sheetText.includes('Tư vấn và đặt dịch vụ'), 'Advisory contact line must be removed (#13)');
     assert.ok(outPdf.sheetText.includes('01 / 02') || outPdf.sheetText.includes('01 / 03'));
   } finally {
     setVendorLoadersForTest(null);

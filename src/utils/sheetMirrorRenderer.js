@@ -12,6 +12,9 @@
 
 const PRICE_LIKE_RE = /^[\s~<>±+-]*\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnđ|vnd|k))?$/i;
 const DATE_TOKEN_RE = /(?:\d{1,2}\+)*\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g;
+const DATE_TOKEN_TEST_RE = /(?:\d{1,2}\+)*\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/;
+const DATE_FULL_YEAR_RE = /^((?:\d{1,2}\+)*\d{1,2}\/\d{1,2}\/)(\d{4})$/;
+const RANGE_HYPHEN_SPLIT_RE = /([-–—])/g;
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/gu;
 const LEADING_EMOJI_SEP_RE = /(^|\n)[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]+[ \t]?/gu;
 const INVISIBLE_SPACE_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
@@ -167,29 +170,77 @@ export function buildSafeExportPages(rows, hr = 0, { maxBodyPx = 2600, rowHeight
 }
 
 /**
- * Pure DOM text renderer (zero .innerHTML): preserves \n via <br> and wraps date tokens in nowrap spans.
+ * Pure DOM text renderer (zero .innerHTML): preserves \n via <br> and wraps date tokens.
+ * Hybrid 2-tier protection for header cells (`opts.isHeader === true`):
+ *  - Tier 1: inserts <wbr> after range hyphens (-, –, —) between/around date tokens so ranges wrap cleanly first.
+ *  - Tier 2: wraps full dd/mm/yyyy header tokens with `dd/mm/<wbr><span class="tt-date-year">yyyy</span>` and
+ *    allows safe wrapping inside the cell so 4-digit years (e.g. 2026) stay intact and never overlap adjacent columns.
+ * Body `td` cells keep the exact nowrap `.tt-date-token` behavior with 0 regression.
  */
-export function appendProtectedDateNodes(doc, container, rawText) {
+export function appendProtectedDateNodes(doc, container, rawText, opts = {}) {
   const txt = cleanMultiline(rawText);
   if (!txt) return;
+  const isHeader = Boolean(opts && opts.isHeader);
+  const appendHeaderPlainChunk = (chunk, hasDateOnLine) => {
+    if (!chunk) return;
+    if (!isHeader || !hasDateOnLine || !/[-–—]/.test(chunk)) {
+      container.appendChild(doc.createTextNode(chunk));
+      return;
+    }
+    const parts = chunk.split(RANGE_HYPHEN_SPLIT_RE);
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part) continue;
+      container.appendChild(doc.createTextNode(part));
+      if (part === '-' || part === '–' || part === '—') {
+        container.appendChild(doc.createElement('wbr'));
+      }
+    }
+  };
   const lines = txt.split('\n');
   lines.forEach((line, li) => {
     if (li > 0) container.appendChild(doc.createElement('br'));
+    const hasDateOnLine = DATE_TOKEN_TEST_RE.test(line);
     let last = 0;
     DATE_TOKEN_RE.lastIndex = 0;
     let m;
     while ((m = DATE_TOKEN_RE.exec(line)) !== null) {
       if (m.index > last) {
-        container.appendChild(doc.createTextNode(line.slice(last, m.index)));
+        appendHeaderPlainChunk(line.slice(last, m.index), hasDateOnLine);
       }
       const sp = doc.createElement('span');
-      sp.className = 'tt-date-token';
-      sp.textContent = m[0];
+      if (isHeader) {
+        sp.className = 'tt-date-token tt-hdr-date-token';
+        if (sp.style) {
+          sp.style.whiteSpace = 'normal';
+          sp.style.display = 'inline';
+          sp.style.overflowWrap = 'break-word';
+          sp.style.maxWidth = '100%';
+        }
+        const ym = DATE_FULL_YEAR_RE.exec(m[0]);
+        if (ym) {
+          sp.appendChild(doc.createTextNode(ym[1]));
+          sp.appendChild(doc.createElement('wbr'));
+          const yrSpan = doc.createElement('span');
+          yrSpan.className = 'tt-date-year';
+          if (yrSpan.style) {
+            yrSpan.style.whiteSpace = 'nowrap';
+            yrSpan.style.display = 'inline-block';
+          }
+          yrSpan.textContent = ym[2];
+          sp.appendChild(yrSpan);
+        } else {
+          sp.textContent = m[0];
+        }
+      } else {
+        sp.className = 'tt-date-token';
+        sp.textContent = m[0];
+      }
       container.appendChild(sp);
       last = m.index + m[0].length;
     }
     if (last < line.length) {
-      container.appendChild(doc.createTextNode(line.slice(last)));
+      appendHeaderPlainChunk(line.slice(last), hasDateOnLine);
     }
   });
 }
@@ -637,18 +688,24 @@ export function computeMirrorColWidths(rows, rawColWidths, containerWidth, opts 
     return Math.ceil(s.length * FONT_PX * (isNum ? 0.62 : (isBold ? 0.59 : 0.55)));
   };
 
+  const palette = Array.isArray(opts.palette) ? opts.palette : null;
+  const headerRowsCount = Math.max(0, Number(opts.headerRows || 0) || 0);
+
   const stats = Array.from({ length: numCols }, (_, j) => ({
     kind: 'filler',
     hasPrice: false,
     hasSingle: false,
+    hasHdrDate: false,
     maxPricePx: 0,
+    maxHdrDatePartPx: 0,
     maxWordPx: 0,
     maxLinePx: 0,
     maxLen: 0,
     sheetW: hasSheetWidths ? clamp(Number(rawColWidths[j]) || 90, 36, 320) : 0
   }));
 
-  for (const row of placed) {
+  placed.forEach((row, ri) => {
+    const isHdrRow = ri < headerRowsCount;
     for (const cell of row) {
       if ((cell.cs || 1) !== 1) continue;
       const st = stats[cell.c];
@@ -667,6 +724,24 @@ export function computeMirrorColWidths(rows, rawColWidths, containerWidth, opts 
         st.maxPricePx = Math.max(st.maxPricePx, estPx(text, true, true));
       }
 
+      if (isHdrRow && DATE_TOKEN_TEST_RE.test(text)) {
+        st.hasHdrDate = true;
+        const cellFsPt = Number(palette?.[cell.s || 0]?.fs || 0);
+        const effFontPx = Number.isFinite(cellFsPt) && cellFsPt > 0
+          ? clamp(Math.round(cellFsPt * 1.333), FONT_PX, 15)
+          : FONT_PX;
+        DATE_TOKEN_RE.lastIndex = 0;
+        let dm;
+        while ((dm = DATE_TOKEN_RE.exec(text)) !== null) {
+          const ym = DATE_FULL_YEAR_RE.exec(dm[0]);
+          const pieces = ym ? [ym[1], ym[2]] : [dm[0]];
+          for (const pc of pieces) {
+            const px = Math.ceil(pc.length * effFontPx * 0.62);
+            st.maxHdrDatePartPx = Math.max(st.maxHdrDatePartPx, px);
+          }
+        }
+      }
+
       for (const line of text.split('\n')) {
         st.maxLinePx = Math.max(st.maxLinePx, estPx(line, !!cell.b, false));
         for (const w of line.trim().split(/\s+/)) {
@@ -675,7 +750,7 @@ export function computeMirrorColWidths(rows, rawColWidths, containerWidth, opts 
         }
       }
     }
-  }
+  });
 
   const wHardMin = new Array(numCols).fill(42);
   const wCap = new Array(numCols).fill(180);
@@ -713,6 +788,12 @@ export function computeMirrorColWidths(rows, rawColWidths, containerWidth, opts 
       st.kind = 'filler';
       wHardMin[j] = 44;
       wCap[j] = isDenseMobile ? 82 : 108;
+    }
+
+    if (st.hasHdrDate) {
+      const hdrDateFloor = Math.max(62, st.maxHdrDatePartPx + CELL_PAD_X + 4);
+      wHardMin[j] = Math.max(wHardMin[j], hdrDateFloor);
+      wCap[j] = Math.max(wCap[j], wHardMin[j] + 6);
     }
 
     if (hasSheetWidths) {
@@ -944,11 +1025,23 @@ function applyCellStyle(td, styleObj, resolvedFg, cellCtx = {}) {
     else td.style.textAlign = 'left';
   }
 
-  // Preserve 100% of leading/consecutive spaces and line breaks from Google Sheets on text cells
+  // Preserve 100% of leading/consecutive spaces and line breaks from Google Sheets on text cells;
+  // for header cells (especially date headers on narrow mobile columns), enforce safe wrapping & overflow containment
+  // so 4-digit years (e.g. 2026) wrap cleanly inside the cell and never paint over adjacent columns.
   if (!cellCtx.isPrice) {
-    td.style.whiteSpace = 'pre-wrap';
+    const isHdr = Boolean(cellCtx.isHeader);
+    const hasHdrDate = isHdr && DATE_TOKEN_TEST_RE.test(String(cellCtx.text || ''));
+    td.style.whiteSpace = hasHdrDate ? 'normal' : 'pre-wrap';
     td.style.overflowWrap = 'break-word';
     td.style.wordBreak = 'normal';
+    if (isHdr) {
+      td.style.overflow = 'hidden';
+      td.style.boxSizing = 'border-box';
+      if (hasHdrDate) {
+        td.classList.add('tt-hdr-date-cell');
+        td.style.lineHeight = '1.25';
+      }
+    }
   }
 
   if (st.v === 't') td.style.verticalAlign = 'top';
@@ -1049,7 +1142,7 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
         if (cleanSf) td.setAttribute('data-price-suffix', cleanSf);
         td.textContent = formatVndDot(cell.n + markup) + cleanSf;
       } else {
-        appendProtectedDateNodes(doc, td, rawTxt);
+        appendProtectedDateNodes(doc, td, rawTxt, { isHeader: isHeaderStyleRow });
         if (isPriceLikeText(rawTxt)) td.classList.add('tt-m1-price');
       }
       tr.appendChild(td);
@@ -1075,7 +1168,10 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
 
   const syncLayout = (explicitVpW = null) => {
     const vpW = Math.max(300, Number(explicitVpW) || scroll.clientWidth || frame.clientWidth || initialWidth);
-    const { colWidths, naturalWidth, logicalCols } = computeMirrorColWidths(rows, rawCw, vpW);
+    const { colWidths, naturalWidth, logicalCols } = computeMirrorColWidths(rows, rawCw, vpW, {
+      headerRows: hr,
+      palette: resolvedPalette
+    });
     const { scale, scaledWidth, scrollable } = computeMirrorScale(naturalWidth, vpW, logicalCols);
 
     currentScale = scale;

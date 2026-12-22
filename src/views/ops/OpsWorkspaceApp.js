@@ -39,6 +39,50 @@ import {
 export { OPS_UI_CONTRACT_VER };
 
 const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+const PILOT_ENV_STORAGE_KEY = 'tt_ops_pilot_env';
+const PILOT_SAMPLE_REQUESTS_KEY = 'tt_pilot_sample_requests_v1';
+
+function persistOpsPilotEnvFlag(env) {
+  const cleanEnv = String(env || '').trim().toLowerCase();
+  try {
+    if (globalThis?.sessionStorage) {
+      if (cleanEnv === 'pilot') globalThis.sessionStorage.setItem(PILOT_ENV_STORAGE_KEY, 'pilot');
+      else globalThis.sessionStorage.removeItem(PILOT_ENV_STORAGE_KEY);
+    }
+  } catch (_) {}
+  try {
+    if (cleanEnv) globalThis.__TT_ACTIVE_OPS_DATA_ENV__ = cleanEnv;
+  } catch (_) {}
+}
+
+function createIsolatedPilotSampleRequest(env) {
+  if (String(env || '').trim().toLowerCase() !== 'pilot') {
+    return { ok: false, blocked: true, error: 'PILOT_ONLY_BLOCKED' };
+  }
+  const code = `TEST-PILOT-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+  const record = {
+    requestCode: code,
+    label: 'TEST',
+    dataEnv: 'pilot',
+    isPilotTest: true,
+    persona: 'ctv',
+    hotelName: '[TEST] Khách sạn mẫu Pilot',
+    summary: '[TEST · CTV Pilot] Yêu cầu mẫu kiểm thử trên Pilot (không chạm quỹ hay dữ liệu Live).',
+    createdAt: new Date().toISOString()
+  };
+  try {
+    const raw = globalThis?.sessionStorage?.getItem(PILOT_SAMPLE_REQUESTS_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const next = Array.isArray(list) ? [record, ...list].slice(0, 20) : [record];
+    globalThis?.sessionStorage?.setItem(PILOT_SAMPLE_REQUESTS_KEY, JSON.stringify(next));
+  } catch (_) {}
+  try {
+    if (globalThis?.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+      globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-pilot-sample-request-created', { detail: record }));
+    }
+  } catch (_) {}
+  return { ok: true, record };
+}
 
 const PRIMARY_NAV_SPECS = Object.freeze([
   { route: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
@@ -1050,13 +1094,23 @@ export async function openOpsWorkspace({
     } catch (err) {
       if (isClosed) return;
       if (nextPersona === 'ctv' && err?.status === 403) {
+        const curEnv = String(bootstrapData?.config?.activeDataEnv || 'pilot').toLowerCase();
+        persistOpsPilotEnvFlag(curEnv);
+        if (curEnv === 'pilot') {
+          setPilotPersona('ctv');
+        }
         updateHeaderAndBanner();
         viewHost.innerHTML = '';
         const box = doc.createElement('div');
         box.className = 'ops-card ops-persona-ctv-block';
+        box.setAttribute('data-pilot-ctv-persona-block', 'true');
         const alertEl = doc.createElement('div');
         alertEl.className = 'ops-alert ops-alert-red';
-        alertEl.textContent = 'Đang xem thử vai trò CTV (Pilot): Tài khoản CTV không có quyền truy cập Khu làm việc nội bộ (403 OPS_FORBIDDEN).';
+        alertEl.textContent = 'Đang chạy thử vai CTV Pilot (TEST): Tài khoản CTV không có quyền truy cập Khu làm việc nội bộ (403 OPS_FORBIDDEN). Bấm "Về Cổng CTV" để tiếp tục trải nghiệm vai CTV Pilot (TEST).';
+        const sampleFeedback = doc.createElement('div');
+        sampleFeedback.className = 'ops-alert ops-alert-blue';
+        sampleFeedback.setAttribute('data-pilot-sample-feedback', 'true');
+        sampleFeedback.hidden = true;
         const actions = doc.createElement('div');
         actions.className = 'ops-persona-ctv-acts';
         const resetBtn = doc.createElement('button');
@@ -1067,10 +1121,37 @@ export async function openOpsWorkspace({
         const backBtn = doc.createElement('button');
         backBtn.type = 'button';
         backBtn.className = 'ops-btn ops-btn-outline';
+        backBtn.setAttribute('data-action', 'return-portal-keep-ctv-persona');
         backBtn.textContent = 'Về Cổng CTV';
-        backBtn.addEventListener('click', () => closeWorkspace());
+        backBtn.addEventListener('click', () => {
+          if (curEnv === 'pilot') {
+            persistOpsPilotEnvFlag('pilot');
+            setPilotPersona('ctv');
+          }
+          closeWorkspace();
+        });
         actions.append(resetBtn, backBtn);
-        box.append(alertEl, actions);
+        if (curEnv === 'pilot') {
+          const sampleBtn = doc.createElement('button');
+          sampleBtn.type = 'button';
+          sampleBtn.className = 'ops-btn ops-btn-outline';
+          sampleBtn.setAttribute('data-action', 'create-pilot-sample-request');
+          sampleBtn.setAttribute('data-pilot-only', 'true');
+          sampleBtn.textContent = 'Tạo yêu cầu mẫu (TEST)';
+          sampleBtn.addEventListener('click', () => {
+            const liveCheckEnv = String(bootstrapData?.config?.activeDataEnv || 'pilot').toLowerCase();
+            const res = createIsolatedPilotSampleRequest(liveCheckEnv);
+            if (!res.ok) {
+              showToast('Chức năng Tạo yêu cầu mẫu (TEST) bị chặn trên Live.', 'error');
+              return;
+            }
+            sampleFeedback.hidden = false;
+            sampleFeedback.textContent = `Đã tạo yêu cầu mẫu (TEST) ${res.record.requestCode} trên Pilot — không chạm quỹ hay dữ liệu Live.`;
+            showToast(`Đã tạo yêu cầu mẫu (TEST): ${res.record.requestCode}`, 'success');
+          });
+          actions.appendChild(sampleBtn);
+        }
+        box.append(alertEl, sampleFeedback, actions);
         viewHost.appendChild(box);
         return;
       }
@@ -1081,6 +1162,7 @@ export async function openOpsWorkspace({
   function syncPilotPersonaBar() {
     const cfg = bootstrapData?.config || {};
     const env = String(cfg.activeDataEnv || 'pilot').toLowerCase();
+    persistOpsPilotEnvFlag(env);
     const activePersona = getPilotPersona() || String(effectiveActor?.pilotPersonaActive || '').toLowerCase();
     if (env === 'live') {
       if (activePersona) setPilotPersona('');
@@ -1650,6 +1732,19 @@ export async function openOpsWorkspace({
     if (activeWorkspaceHandle && activeWorkspaceHandle.rootEl === rootEl) {
       activeWorkspaceHandle = null;
     }
+    const closingEnv = String(bootstrapData?.config?.activeDataEnv || 'pilot').toLowerCase();
+    persistOpsPilotEnvFlag(closingEnv);
+    const preservedPersona = closingEnv === 'pilot' ? getPilotPersona() : '';
+    if (closingEnv === 'live' && getPilotPersona()) {
+      setPilotPersona('');
+    }
+    try {
+      if (globalThis.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+        globalThis.window.dispatchEvent(new globalThis.window.CustomEvent(OPS_UI_EVENTS.PILOT_PERSONA_CHANGED, {
+          detail: { persona: preservedPersona, env: closingEnv, source: 'ops_workspace_close' }
+        }));
+      }
+    } catch (_) {}
     if (typeof onClose === 'function') {
       try { onClose(); } catch {}
     }

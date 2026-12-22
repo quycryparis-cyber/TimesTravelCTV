@@ -376,6 +376,7 @@ test('v6.8.11 [TC05] #11 Shilla Monogram Combo Quote template identical across C
     assert.ok(pdfTxt.includes('Giá combo: 5.500.000đ/người (2 người lớn)'));
     assert.ok(pdfTxt.includes('Tổng: 11.000.000đ'));
     assert.equal(/giờ địa phương/i.test(pdfTxt), false);
+    assert.equal(/Tư vấn và đặt dịch vụ|0988\s*123\s*456|0969/i.test(pdfTxt), false, 'Combo PDF must strip advisory line & all phone numbers (#13)');
   } finally {
     env.cleanup();
   }

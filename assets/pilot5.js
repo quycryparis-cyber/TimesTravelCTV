@@ -15,6 +15,9 @@ export const PENDING_REG_PROOF_KEY='tt_pending_reg_proof_v1';
 export const ROLEPLAY_ACTIVE_KEY='tt_roleplay_active';
 export const ROLEPLAY_NONCE_KEY='tt_roleplay_nonce';
 const ROLEPLAY_HANDOFF_KEY='tt_roleplay_handoff_v1';
+export const OPS_PILOT_PERSONA_KEY='tt_ops_pilot_persona';
+export const OPS_PILOT_ENV_KEY='tt_ops_pilot_env';
+export const PILOT_SAMPLE_REQUESTS_KEY='tt_pilot_sample_requests_v1';
 export const KLV_PENDING_TARGET_KEY='tt_klv_pending_target_v1';
 const KLV_PENDING_MIRROR_KEY='tt_klv_pending_target_mirror_v1';
 const PWA_DRAFT_STORE_KEY='tt_pwa_draft_store_v1';
@@ -241,6 +244,7 @@ let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>
 let activeGateTab='signin',lastAuthenticatedUid='',wasLastStateUnlocked=false,authBootDone=false;
 let lockedAccountHandlerRef=null,lockHandlingInProgress=false;
 let quickCodeRevokedHandlerRef=null,quickCodeRevokedInProgress=false;
+let pilotPersonaChangedHandlerRef=null;
 let fsAdminClient=new FirestoreCatalog({projectId:'timestravelctv'});
 const sharedIdbCache=createCacheStore();
 const FOUNDER_EMAILS=new Set([SUPER_ADMIN_EMAIL]);
@@ -637,14 +641,161 @@ async function currentProfile(){
  }
 }
 
+export function getActiveOpsPilotEnv(){
+ const globalEnv=String(globalThis.__TT_ACTIVE_OPS_DATA_ENV__||'').trim().toLowerCase();
+ if(globalEnv==='live')return 'live';
+ if(globalEnv==='pilot')return 'pilot';
+ try{
+  const stored=String(globalThis.sessionStorage?.getItem(OPS_PILOT_ENV_KEY)||'').trim().toLowerCase();
+  if(stored==='live')return 'live';
+  if(stored==='pilot')return 'pilot';
+ }catch(_){}
+ return '';
+}
+
+export function getActiveOpsPilotPersona(){
+ try{
+  return String(globalThis.sessionStorage?.getItem(OPS_PILOT_PERSONA_KEY)||'').trim().toLowerCase();
+ }catch(_){
+  return '';
+ }
+}
+
+export function isPilotCtvPersonaActive(overrides=null){
+ const dataEnv=overrides&&typeof overrides.dataEnv==='string'
+  ?String(overrides.dataEnv).trim().toLowerCase()
+  :getActiveOpsPilotEnv();
+ if(dataEnv!=='pilot')return false;
+ const persona=overrides&&typeof overrides.persona==='string'
+  ?String(overrides.persona).trim().toLowerCase()
+  :getActiveOpsPilotPersona();
+ if(persona!=='ctv')return false;
+ const isFounder=overrides&&typeof overrides.isSuperAdmin==='boolean'
+  ?overrides.isSuperAdmin
+  :Boolean(
+   adminAccess?.isSuperAdmin===true
+   ||String(adminAccess?.email||client?.auth?.currentUser?.email||'').trim().toLowerCase()===SUPER_ADMIN_EMAIL
+  );
+ return isFounder;
+}
+
+export function createPilotSampleRequest({dataEnv=getActiveOpsPilotEnv(),persona=getActiveOpsPilotPersona(),isSuperAdmin=undefined}={}){
+ const normEnv=String(dataEnv||'').trim().toLowerCase();
+ if(normEnv!=='pilot'){
+  return {ok:false,blocked:true,error:'PILOT_ONLY_BLOCKED',message:'Nút Tạo yêu cầu mẫu (TEST) chỉ hoạt động trên môi trường Pilot.'};
+ }
+ const allowedFounder=typeof isSuperAdmin==='boolean'
+  ?isSuperAdmin
+  :Boolean(
+   adminAccess?.isSuperAdmin===true
+   ||String(adminAccess?.email||client?.auth?.currentUser?.email||'').trim().toLowerCase()===SUPER_ADMIN_EMAIL
+  );
+ if(!allowedFounder&&persona!=='ctv'){
+  return {ok:false,blocked:true,error:'PILOT_ROLE_REQUIRED',message:'Chỉ hỗ trợ tạo yêu cầu mẫu (TEST) trong chế độ thử nghiệm Pilot.'};
+ }
+ const code='TEST-PILOT-'+Date.now().toString(36).toUpperCase().slice(-6);
+ const record={
+  requestCode:code,
+  label:'TEST',
+  dataEnv:'pilot',
+  isPilotTest:true,
+  persona:persona||'ctv',
+  hotelName:'[TEST] Khách sạn mẫu Pilot',
+  summary:'[TEST · CTV Pilot] Yêu cầu mẫu kiểm thử trên Pilot (0 chạm quỹ và 0 chạm dữ liệu Live).',
+  createdAt:new Date().toISOString()
+ };
+ try{
+  const raw=globalThis.sessionStorage?.getItem(PILOT_SAMPLE_REQUESTS_KEY);
+  const prev=raw?JSON.parse(raw):[];
+  const next=Array.isArray(prev)?[record,...prev].slice(0,20):[record];
+  globalThis.sessionStorage?.setItem(PILOT_SAMPLE_REQUESTS_KEY,JSON.stringify(next));
+ }catch(_){}
+ try{
+  if(globalThis.window&&typeof globalThis.window.dispatchEvent==='function'&&typeof globalThis.window.CustomEvent==='function'){
+   globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-pilot-sample-request-created',{detail:record}));
+  }
+ }catch(_){}
+ return {ok:true,record};
+}
+
+function syncPilotCtvBanner(){
+ if(typeof document==='undefined'||!document.body)return;
+ const active=isPilotCtvPersonaActive();
+ let banner=$('tt-pilot-ctv-banner');
+ if(!active){
+  if(banner){
+   banner.hidden=true;
+   const sampleBtn=banner.querySelector('[data-action="create-pilot-sample-request"]');
+   if(sampleBtn)sampleBtn.hidden=true;
+  }
+  return;
+ }
+ if(!banner){
+  banner=document.createElement('div');
+  banner.id='tt-pilot-ctv-banner';
+  banner.className='tt-roleplay-banner tt-pilot-ctv-banner';
+  banner.setAttribute('data-pilot-ctv-banner','true');
+  banner.setAttribute('role','status');
+  banner.setAttribute('aria-live','polite');
+  const textSpan=document.createElement('span');
+  textSpan.id='tt-pilot-ctv-banner-text';
+  textSpan.textContent='Đang chạy thử vai CTV Pilot (TEST) — Môi trường Pilot độc lập, không chạm quỹ hay dữ liệu Live.';
+  const statusSpan=document.createElement('span');
+  statusSpan.id='tt-pilot-ctv-status';
+  statusSpan.className='p4note';
+  statusSpan.style.marginLeft='8px';
+  const sampleBtn=document.createElement('button');
+  sampleBtn.type='button';
+  sampleBtn.id='tt-pilot-sample-req-btn';
+  sampleBtn.className='action soft';
+  sampleBtn.setAttribute('data-action','create-pilot-sample-request');
+  sampleBtn.setAttribute('data-pilot-only','true');
+  sampleBtn.textContent='Tạo yêu cầu mẫu (TEST)';
+  sampleBtn.onclick=()=>{
+   const res=createPilotSampleRequest();
+   if(!res.ok){
+    statusSpan.textContent=res.message||'Bị chặn ngoài môi trường Pilot.';
+    return;
+   }
+   statusSpan.textContent='Đã tạo yêu cầu mẫu (TEST) '+res.record.requestCode+' trên Pilot (không chạm dữ liệu Live).';
+  };
+  const exitBtn=document.createElement('button');
+  exitBtn.type='button';
+  exitBtn.id='tt-pilot-ctv-exit-btn';
+  exitBtn.className='action soft';
+  exitBtn.setAttribute('data-action','exit-pilot-ctv-persona');
+  exitBtn.textContent='Thoát vai CTV Pilot';
+  exitBtn.onclick=()=>{
+   try{globalThis.sessionStorage?.removeItem(OPS_PILOT_PERSONA_KEY);}catch(_){}
+   try{
+    if(globalThis.window&&typeof globalThis.window.dispatchEvent==='function'&&typeof globalThis.window.CustomEvent==='function'){
+     globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('tt-ops-pilot-persona-changed',{detail:{persona:'',env:getActiveOpsPilotEnv()}}));
+    }
+   }catch(_){}
+   updateHeaderAndNav();
+   syncPilotCtvBanner();
+  };
+  banner.append(textSpan,sampleBtn,exitBtn,statusSpan);
+  const rpBanner=$('tt-roleplay-banner');
+  if(rpBanner&&rpBanner.parentNode)rpBanner.parentNode.insertBefore(banner,rpBanner.nextSibling);
+  else document.body.prepend(banner);
+ }
+ banner.hidden=false;
+ const sampleBtn=banner.querySelector('[data-action="create-pilot-sample-request"]');
+ if(sampleBtn)sampleBtn.hidden=getActiveOpsPilotEnv()!=='pilot';
+}
+
 function updateHeaderAndNav(){
  const logged=Boolean(client.auth?.currentUser);
  const unlocked=logged||codeUnlocked;
+ const pilotCtvActive=isPilotCtvPersonaActive();
  const btn=$('p5-account-open'), wsBtn=$('p5-workspace-open'), welcome=$('tt-welcome-cta'), logoutBtn=$('mast-logout-btn');
  if(btn){
   btn.hidden=false;
   btn.classList.toggle('signed',logged);
-  if(adminAccess.isSuperAdmin){
+  if(pilotCtvActive){
+   btn.textContent='CTV Pilot (TEST)';
+  } else if(adminAccess.isSuperAdmin){
    btn.textContent='Quản trị tối cao';
   } else if(adminAccess.isAdmin&&adminAccess.staffRole){
    btn.textContent=STAFF_ROLE_LABELS[adminAccess.staffRole]||'Quản trị viên';
@@ -662,6 +813,7 @@ function updateHeaderAndNav(){
  if(welcome)welcome.hidden=logged;
  const wsPush=$('p5-ws-push');
  if(wsPush)wsPush.hidden=!profile?.role||!client.config.vapidKey||profile.role==='guest_code';
+ syncPilotCtvBanner();
 }
 
 function state(){
@@ -728,6 +880,8 @@ function state(){
   accountDoc:adminAccess.ctvAccount||null,
   ctvAccount:adminAccess.ctvAccount||null,
   isRoleplay:isRoleplayTab(),
+  pilotPersonaActive:isPilotCtvPersonaActive()?'ctv':'',
+  isPilotCtvPersona:isPilotCtvPersonaActive(),
   permissions:adminAccess.permissions||{},
   user:client.auth?.currentUser||null,
   profile,
@@ -1560,8 +1714,11 @@ export async function initP5(opts={}){
    if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
    try{
     globalThis.sessionStorage?.removeItem(KLV_PENDING_TARGET_KEY);
-    globalThis.sessionStorage?.removeItem('tt_ops_pilot_persona');
+    globalThis.sessionStorage?.removeItem(OPS_PILOT_PERSONA_KEY);
+    globalThis.sessionStorage?.removeItem(OPS_PILOT_ENV_KEY);
+    globalThis.sessionStorage?.removeItem(PILOT_SAMPLE_REQUESTS_KEY);
    }catch(_){}
+   if($('tt-pilot-ctv-banner'))$('tt-pilot-ctv-banner').hidden=true;
    clearPwaDraftsAndKlvMirrorsSafe();
    clearSignupOtpFlow({hideBox:true});
    const rp=isRoleplayTab();
@@ -1593,12 +1750,36 @@ export async function initP5(opts={}){
   }
   quickCodeRevokedHandlerRef=ev=>{handleQuickCodeRevoked(ev?.detail||{});};
   globalThis.window.addEventListener('times-quick-code-revoked',quickCodeRevokedHandlerRef);
+  if(pilotPersonaChangedHandlerRef&&typeof globalThis.window.removeEventListener==='function'){
+   globalThis.window.removeEventListener('tt-ops-pilot-persona-changed',pilotPersonaChangedHandlerRef);
+  }
+  pilotPersonaChangedHandlerRef=ev=>{
+   const det=ev?.detail||{};
+   if(det.env==='live'){
+    try{
+     globalThis.sessionStorage?.removeItem(OPS_PILOT_PERSONA_KEY);
+     globalThis.sessionStorage?.removeItem(OPS_PILOT_ENV_KEY);
+    }catch(_){}
+    try{globalThis.__TT_ACTIVE_OPS_DATA_ENV__='live';}catch(_){}
+   }else if(det.env==='pilot'){
+    try{globalThis.sessionStorage?.setItem(OPS_PILOT_ENV_KEY,'pilot');}catch(_){}
+    try{globalThis.__TT_ACTIVE_OPS_DATA_ENV__='pilot';}catch(_){}
+   }
+   updateHeaderAndNav();
+   syncPilotCtvBanner();
+  };
+  globalThis.window.addEventListener('tt-ops-pilot-persona-changed',pilotPersonaChangedHandlerRef);
  }
 
  const performFullLogout=async()=>{
   clearSignupOtpFlow({hideBox:true});
   if($('tt-klv-denied-screen'))$('tt-klv-denied-screen').hidden=true;
-  try{globalThis.sessionStorage?.removeItem('tt_ops_pilot_persona');}catch(_){}
+  if($('tt-pilot-ctv-banner'))$('tt-pilot-ctv-banner').hidden=true;
+  try{
+   globalThis.sessionStorage?.removeItem(OPS_PILOT_PERSONA_KEY);
+   globalThis.sessionStorage?.removeItem(OPS_PILOT_ENV_KEY);
+   globalThis.sessionStorage?.removeItem(PILOT_SAMPLE_REQUESTS_KEY);
+  }catch(_){}
   clearPwaDraftsAndKlvMirrorsSafe();
   const rp=isRoleplayTab();
   if(!rp){

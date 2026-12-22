@@ -146,7 +146,7 @@ test('v6.8 INV-7 [1/6]: All 4/4 PDF types in Custom Brand mode have ZERO Times T
     assert.match(stayRes.sheetText, /5\.060\.000đ/);
     assert.doesNotMatch(stayRes.sheetText, /5\.060\.000 đ/);
     assert.match(stayRes.sheetText, /Minh Anh Luxury Travel/);
-    assert.match(stayRes.sheetText, /Zalo tư vấn: 0912\.888\.999/);
+    assert.doesNotMatch(stayRes.sheetText, /0912\.888\.999|Tư vấn và đặt dịch vụ/i, 'Hotel PDF must strip all phone numbers including custom contactFooter (#13)');
     assert.match(stayRes.sheetHtml, /object-fit:\s*contain/i);
 
     // 2. Combo Quote PDF (custom brand)

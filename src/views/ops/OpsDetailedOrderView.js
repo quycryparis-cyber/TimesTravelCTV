@@ -34,6 +34,7 @@ import {
 } from '../../utils/DateRangePicker.js';
 import {
   parseChildAgesAndBirthdates,
+  clearChildAgesIfZero,
   CHILD_AGE_INPUT_PLACEHOLDER,
   CHILD_AGE_INPUT_HINT
 } from '../../utils/ChildAgeBirthdateParser.js';
@@ -326,6 +327,11 @@ function createServiceDraft(overrides = {}) {
     || ''
   ).trim();
 
+  const childrenInit = Math.max(0, Math.floor(Number(overrides.children) || 0));
+  const childAgesInit = childrenInit > 0 && overrides.childAgesText !== undefined && overrides.childAgesText !== null
+    ? String(overrides.childAgesText)
+    : '';
+
   return {
     uid: nextUid('svc'),
     serviceType,
@@ -344,11 +350,9 @@ function createServiceDraft(overrides = {}) {
     checkOut,
     nights,
     adults: Math.max(1, Math.floor(Number(overrides.adults) || 2)),
-    children: Math.max(0, Math.floor(Number(overrides.children) || 0)),
+    children: childrenInit,
     infants: Math.max(0, Math.floor(Number(overrides.infants) || 0)),
-    childAgesText: overrides.childAgesText !== undefined && overrides.childAgesText !== null
-      ? String(overrides.childAgesText)
-      : '',
+    childAgesText: childAgesInit,
     roomOptions: Array.isArray(overrides.roomOptions) ? overrides.roomOptions : [],
     loadingRooms: false,
     roomLoadError: false,
@@ -1852,7 +1856,14 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       || (svc.serviceType === 'hotel' ? 'Chưa chọn khách sạn' : 'Chưa chọn nhà cung cấp');
     refs.titleEl.textContent = titleTxt;
     refs.summaryEl.textContent = formatServiceSummaryLine(svc);
-    refs.childAgeWrap.hidden = !(svc.children > 0);
+    const hasKids = Math.max(0, Math.floor(Number(svc.children) || 0)) > 0;
+    if (!hasKids) {
+      clearChildAgesIfZero(0, svc);
+      svc.childAgesText = '';
+    }
+    if (refs.childAgeWrap) {
+      refs.childAgeWrap.hidden = !hasKids;
+    }
     if (typeof refs.syncChildAges === 'function') refs.syncChildAges();
     refs.roomValEl.textContent = formatServiceRoomSummary(svc);
     if (svc.surcharges.length > 0) {
@@ -2315,7 +2326,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
       cardHead.append(titleBtn, headBtns);
 
-      // 2. Summary row + single compact "Tuổi bé" input (ONLY when children > 0)
+      // 2. Summary row (childAgeWrap is placed right below paxGrid inside editor so iOS mobile never hides/clips it)
       const summaryRow = doc.createElement('div');
       summaryRow.className = 'ops-do-svc-summary-row';
 
@@ -2344,7 +2355,12 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       childAgeHint.style.flexBasis = '100%';
 
       function syncChildAgesUi() {
-        if (!(svc.children > 0)) {
+        const kidsCount = Math.max(0, Math.floor(Number(svc.children) || 0));
+        if (kidsCount <= 0) {
+          clearChildAgesIfZero(0, svc);
+          svc.childAgesText = '';
+          childAgeWrap.hidden = true;
+          if (childAgeInput.value !== '') childAgeInput.value = '';
           childAgeInput.classList.remove('is-error');
           childAgeInput.removeAttribute('aria-invalid');
           childAgeInput.style.borderColor = '';
@@ -2352,6 +2368,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           childAgeHint.style.color = '';
           return;
         }
+        childAgeWrap.hidden = false;
         const info = describeChildAgesResult(evaluateServiceChildAges(svc));
         childAgeHint.textContent = info.text;
         childAgeHint.style.color = info.isError ? '#B91C1C' : '';
@@ -2361,11 +2378,13 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         else childAgeInput.removeAttribute('aria-invalid');
       }
 
-      childAgeInput.addEventListener('input', () => {
+      const handleChildAgeInput = () => {
         svc.childAgesText = childAgeInput.value;
         syncChildAgesUi();
         resetSubmissionKey();
-      });
+      };
+      childAgeInput.addEventListener('input', handleChildAgeInput);
+      childAgeInput.addEventListener('change', handleChildAgeInput);
 
       const childAgeOpt = doc.createElement('span');
       childAgeOpt.className = 'ops-do-child-age-opt';
@@ -2373,7 +2392,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
       childAgeWrap.style.flexWrap = 'wrap';
       childAgeWrap.append(childAgeLbl, childAgeInput, childAgeOpt, childAgeHint);
-      summaryRow.append(summaryEl, childAgeWrap);
+      summaryRow.append(summaryEl);
 
       // 3. 4-Column Metrics Row + "+ Thêm" menu (Mẫu A & Mẫu B)
       const metricsDivider = doc.createElement('hr');
@@ -2667,16 +2686,24 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           inp.className = 'ops-input';
           inp.setAttribute('data-field', key);
           inp.value = String(svc[key]);
-          inp.addEventListener('input', () => {
-            const v = Math.max(minVal, Math.floor(Number(inp.value) || 0));
+          const handlePaxChange = () => {
+            const rawStr = String(inp.value ?? '').trim();
+            const parsedNum = rawStr === '' ? minVal : Number(rawStr);
+            const v = Number.isFinite(parsedNum) ? Math.max(minVal, Math.floor(parsedNum)) : minVal;
             svc[key] = v;
-            if (key === 'children' && v === 0) {
-              svc.childAgesText = '';
-              childAgeInput.value = '';
+            if (key === 'children') {
+              const cleared = clearChildAgesIfZero(v, svc);
+              if (cleared.isZero) {
+                svc.childAgesText = '';
+                childAgeInput.value = '';
+              }
             }
             resetSubmissionKey();
             updateServiceLiveUi(svc);
-          });
+          };
+          inp.addEventListener('input', handlePaxChange);
+          inp.addEventListener('change', handlePaxChange);
+          inp.addEventListener('keyup', handlePaxChange);
           f.append(l, inp);
           return f;
         }
@@ -2689,6 +2716,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
         datePaxRow.append(dateField, paxGrid);
         editor.appendChild(datePaxRow);
+        // v6.8.22 (#10): Mount childAgeWrap right underneath paxGrid so iPhone Safari never hides/clips it
+        editor.appendChild(childAgeWrap);
 
         // Row C: Room Lines (#1)
         const roomsSec = doc.createElement('div');
@@ -3442,10 +3471,11 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         return { ok: false, message: `${supName}: ${childAgesRes.errors[0] || 'Tuổi bé / Ngày sinh chưa hợp lệ.'}` };
       }
       const childrenCount = Math.max(0, Math.floor(Number(svc.children) || 0));
-      const childAgesRaw = childrenCount > 0 ? childAgesRes.childAgesRaw : '';
-      const childAgesEntries = childrenCount > 0 ? childAgesRes.childAgesEntries : [];
-      const childAgesPublic = childrenCount > 0 ? childAgesRes.childAgesPublic : [];
-      const childAgesText = childrenCount > 0 ? childAgesRes.agesCsv : '';
+      const clearedIfZero = clearChildAgesIfZero(childrenCount, svc);
+      const childAgesRaw = clearedIfZero.isZero ? '' : childAgesRes.childAgesRaw;
+      const childAgesEntries = clearedIfZero.isZero ? [] : childAgesRes.childAgesEntries;
+      const childAgesPublic = clearedIfZero.isZero ? [] : childAgesRes.childAgesPublic;
+      const childAgesText = clearedIfZero.isZero ? '' : childAgesRes.agesCsv;
       const bookingEmail = String(svc.bookingEmail || '').trim().toLowerCase();
       const verifiedEmail = String(svc.verifiedSupplierEmail || '').trim().toLowerCase();
       const ccList = parseCcEmails(svc.bookingCcText, bookingEmail);

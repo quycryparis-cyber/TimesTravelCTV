@@ -9,7 +9,6 @@ import { canUnlockCtvVault } from '../FirestoreCatalog.js';
 import * as PricingMod from '../PricingEngine.js';
 import {
   COMBO_QUOTE_STATUS,
-  DEFAULT_COMBO_CONTACT_PHONE,
   parseVndInteger,
   formatVndDisplay,
   formatComboHeaderDateRange,
@@ -26,6 +25,7 @@ import {
   copyQuoteWithBgCode,
   createQuoteDraftFingerprint,
   createQuoteCodeIdempotencyKey,
+  stripPhonesFromQuoteText,
   OFFLINE_COPY_NOTICE
 } from '../utils/QuoteShareClient.js';
 import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
@@ -44,6 +44,7 @@ import {
 } from './QuotePdfBuilder.js';
 import {
   parseChildAgesAndBirthdates,
+  clearChildAgesIfZero,
   CHILD_AGE_INPUT_PLACEHOLDER,
   CHILD_AGE_INPUT_HINT
 } from '../utils/ChildAgeBirthdateParser.js';
@@ -767,7 +768,7 @@ function resolveOptionPerRoomCost(opt, initial = {}) {
   return null;
 }
 
-function buildInitialRooms(initial = {}, roomCatalog = []) {
+function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = false } = {}) {
   const selectedOpts = Array.isArray(initial.selectedRoomOptions) && initial.selectedRoomOptions.length > 0
     ? initial.selectedRoomOptions
     : (Array.isArray(initial.comboInitial?.selectedRoomOptions) && initial.comboInitial.selectedRoomOptions.length > 0
@@ -778,9 +779,12 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
     const rawEntries = parseInitialChildEntries(initial);
     const rawAges = rawEntries.map((e) => e.age);
     const totalKids = Math.max(rawAges.length, Math.max(0, Math.floor(Number(initial.children || 0))));
+    const defaultRoomsPerAlt = Math.max(1, Math.floor(Number(initial.searchedRoomsCount ?? initial.roomCount ?? 1) || 1));
     const list = selectedOpts.map((opt, idx) => {
       const explicitQty = Number(opt?.roomsCount ?? opt?.qty ?? opt?.rooms);
-      const roomsCount = Number.isInteger(explicitQty) && explicitQty >= 1 ? explicitQty : 1;
+      const roomsCount = Number.isInteger(explicitQty) && explicitQty >= 1
+        ? explicitQty
+        : (alternativeMode ? defaultRoomsPerAlt : 1);
       const roomName = String(opt?.roomName || opt?.room || roomCatalog[0]?.roomName || `Phòng ${idx + 1}`).trim();
       const programTitle = String(opt?.programTitle || opt?.program || '').trim();
       const programId = String(opt?.programId || '').trim();
@@ -808,6 +812,32 @@ function buildInitialRooms(initial = {}, roomCatalog = []) {
         infantDobs: []
       };
     });
+
+    if (alternativeMode) {
+      const altAdults = initial.adults !== undefined
+        ? Math.max(0, Math.floor(Number(initial.adults)))
+        : (2 * defaultRoomsPerAlt);
+      for (const rm of list) {
+        if (rm.adults === null) rm.adults = altAdults;
+        for (let k = 0; k < totalKids; k++) {
+          const ageVal = rawAges[k] !== undefined ? rawAges[k] : 6;
+          if (ageVal < 2) {
+            rm.infants += 1;
+            rm.infantDobs.push('');
+          } else {
+            rm.children.push({
+              rawToken: rawEntries[k]?.rawToken || '',
+              age: ageVal,
+              dob: '',
+              roomSurcharge: '0',
+              manualSurcharge: false,
+              chargedAsAdult: false
+            });
+          }
+        }
+      }
+      return finalizeRoomChildRaw(list);
+    }
 
     const hasAllExplicitAdults = list.every((r) => r.adults !== null);
     if (!hasAllExplicitAdults) {
@@ -987,6 +1017,21 @@ export function mountComboQuoteView(container, opts = {}) {
   } catch (_) {}
 
   const rawSearchedRooms = init.searchedRoomsCount ?? init.comboInitial?.searchedRoomsCount ?? 0;
+  const selectedOptsInit = Array.isArray(init.selectedRoomOptions) && init.selectedRoomOptions.length > 0
+    ? init.selectedRoomOptions
+    : (Array.isArray(init.comboInitial?.selectedRoomOptions) && init.comboInitial.selectedRoomOptions.length > 0
+      ? init.comboInitial.selectedRoomOptions
+      : []);
+  const hasExplicitAltFlag = init.alternativeOptionsMode === true
+    || init.comboInitial?.alternativeOptionsMode === true
+    || selectedOptsInit.some((o) => o?.optionMode === 'alternative' || o?.isAlternativeOption === true);
+  const isSingleRoomMultiOption = selectedOptsInit.length >= 2
+    && Number(rawSearchedRooms) === 1
+    && init.alternativeOptionsMode !== false
+    && init.comboInitial?.alternativeOptionsMode !== false;
+  const initialRoomCompareMode = (selectedOptsInit.length >= 2 && (hasExplicitAltFlag || isSingleRoomMultiOption))
+    ? 'alternative'
+    : 'combined';
 
   const state = {
     hotelId: String(currentHotel?.id || init.hotelId || ''),
@@ -994,7 +1039,9 @@ export function mountComboQuoteView(container, opts = {}) {
     fromDate: String(init.fromDate || todayVnIso(1)),
     toDate: String(init.toDate || todayVnIso(3)),
     searchedRoomsCount: Math.max(0, Math.floor(Number(rawSearchedRooms) || 0)),
-    rooms: buildInitialRooms(init, roomCatalog),
+    roomCompareMode: initialRoomCompareMode,
+    stayMarkupPerNight: Math.max(0, Number(init.stayMarkupPerNight || 0)),
+    rooms: buildInitialRooms(init, roomCatalog, { alternativeMode: initialRoomCompareMode === 'alternative' }),
     transfer: {
       enabled: Boolean(init.transfer?.enabled),
       direction: String(init.transfer?.direction || 'roundtrip'),
@@ -1098,12 +1145,13 @@ export function mountComboQuoteView(container, opts = {}) {
     0
   );
 
-  // #4: one shared "Tuổi bé / Ngày sinh" box per room. The birthdate text stays in rm.childAgesRaw
+  // #4 & #10: one shared "Tuổi bé / Ngày sinh" box per room. The birthdate text stays in rm.childAgesRaw
   // (UI-only). Only the completed integer age on check-in is copied into ch.age for pricing/output.
   const validateRoomChildAges = (rm) => {
     const count = Array.isArray(rm.children) ? rm.children.length : 0;
     rm.childAgesError = '';
     if (count === 0) {
+      clearChildAgesIfZero(0, rm);
       rm.childAgesRaw = '';
       return;
     }
@@ -1463,7 +1511,10 @@ export function mountComboQuoteView(container, opts = {}) {
   invalidRoomsBanner.hidden = true;
 
   const syncRoomAllocationAndInvalidBanners = () => {
-    if (state.searchedRoomsCount > 0) {
+    if (state.roomCompareMode === 'alternative' && state.rooms.length >= 2) {
+      allocationBanner.textContent = '';
+      allocationBanner.hidden = true;
+    } else if (state.searchedRoomsCount > 0) {
       const allocated = getAllocatedRoomsTotal();
       if (allocated < state.searchedRoomsCount) {
         const missing = state.searchedRoomsCount - allocated;
@@ -1520,7 +1571,10 @@ export function mountComboQuoteView(container, opts = {}) {
     let adults = 0;
     let children = 0;
     let infants = 0;
-    for (const rm of state.rooms) {
+    const roomsToCount = (state.roomCompareMode === 'alternative' && state.rooms.length > 0)
+      ? [state.rooms[0]]
+      : state.rooms;
+    for (const rm of roomsToCount) {
       adults += Math.max(0, Math.floor(Number(rm.adults || 0)));
       children += Array.isArray(rm.children) ? rm.children.length : 0;
       infants += Math.max(0, Math.floor(Number(rm.infants || 0)));
@@ -2158,17 +2212,52 @@ export function mountComboQuoteView(container, opts = {}) {
       roomNameCounts.set(c.roomName, (roomNameCounts.get(c.roomName) || 0) + 1);
     }
 
+    if (state.rooms.length >= 2) {
+      const compareBar = mk('div', undefined, 'tt-mode-switch-bar');
+      compareBar.setAttribute('data-combo-room-compare-bar', '1');
+      const altBtn = mkBtn(
+        'Tách phương án thay thế (chọn 1)',
+        () => {
+          state.roomCompareMode = 'alternative';
+          renderRoomsSection();
+          renderAddonsSection();
+          recalculate();
+        },
+        state.roomCompareMode === 'alternative' ? 'tt-mode-switch-btn is-active' : 'tt-mode-switch-btn'
+      );
+      altBtn.setAttribute('data-combo-room-mode-btn', 'alternative');
+      const combBtn = mkBtn(
+        'Đặt gộp nhiều phòng cùng lúc',
+        () => {
+          state.roomCompareMode = 'combined';
+          renderRoomsSection();
+          renderAddonsSection();
+          recalculate();
+        },
+        state.roomCompareMode !== 'alternative' ? 'tt-mode-switch-btn is-active' : 'tt-mode-switch-btn'
+      );
+      combBtn.setAttribute('data-combo-room-mode-btn', 'combined');
+      compareBar.append(altBtn, combBtn);
+      roomsListHost.append(compareBar);
+    } else if (state.roomCompareMode === 'alternative') {
+      state.roomCompareMode = 'combined';
+    }
+
     state.rooms.forEach((rm, rIdx) => {
       const roomNum = rIdx + 1;
       const isPrimary = rIdx === 0;
+      const isAlt = state.roomCompareMode === 'alternative' && state.rooms.length >= 2;
       const box = mk('div', undefined, 'tt-combo-room-box');
       box.setAttribute('data-combo-room-idx', String(rIdx));
       box.setAttribute('data-combo-room-role', isPrimary ? 'primary' : 'additional');
+      box.setAttribute('data-combo-room-mode', isAlt ? 'alternative' : 'combined');
 
       const rHead = mk('div', undefined, 'tt-combo-card-head');
-      const headingText = isPrimary
-        ? (state.rooms.length > 1 || state.searchedRoomsCount > 0 ? 'Phòng 1 — Hạng phòng chính' : 'Phòng 1')
-        : `Phòng bổ sung ${rIdx}`;
+      const headingText = isAlt
+        ? `Phương án ${roomNum} — ${rm.roomName || 'Hạng phòng'}`
+        : (isPrimary
+          ? (state.rooms.length > 1 || state.searchedRoomsCount > 0 ? 'Phòng 1 — Hạng phòng chính' : 'Phòng 1')
+          : `Phòng bổ sung ${rIdx}`);
       rHead.append(mk('h4', headingText));
       if (state.rooms.length > 1) {
         const rmBtn = mkBtn('Xóa phòng', () => {
@@ -2528,6 +2617,9 @@ export function mountComboQuoteView(container, opts = {}) {
 
         const delChBtn = mkBtn('Xóa', () => {
           rm.children.splice(cIdx, 1);
+          if (rm.children.length === 0) {
+            clearChildAgesIfZero(0, rm);
+          }
           validateRoomChildAges(rm);
           state.flight.staleAcknowledged = false;
           renderRoomsSection();
@@ -2757,6 +2849,63 @@ export function mountComboQuoteView(container, opts = {}) {
     });
   };
 
+  const buildCleanComboQuoteText = (sp) => {
+    if (!sp) return '';
+    const isAltMode = sp.roomCompareMode === 'alternative' && Array.isArray(sp.roomPricingLines) && sp.roomPricingLines.length >= 2;
+    const hasCustomRoomLines = Array.isArray(sp.roomPricingLines) && sp.roomPricingLines.length > 0;
+    if (isAltMode || (hasCustomRoomLines && !sp.isCombo)) {
+      const lines = [];
+      const heading = sp.isCombo ? 'BÁO GIÁ COMBO NGHỈ DƯỠNG' : 'BÁO GIÁ NGHỈ DƯỠNG';
+      const hotelUpper = String(sp.hotelName || 'TIMES TRAVEL').trim().toUpperCase();
+      const compactRange = String(sp.headerDateRange || formatComboHeaderDateRange(sp.fromDate, sp.toDate) || '').trim();
+      lines.push(heading);
+      lines.push(compactRange ? `${hotelUpper} | ${compactRange}` : hotelUpper);
+      lines.push('');
+      lines.push(sp.isCombo ? 'Kính gửi Quý khách, combo bao gồm:' : 'Kính gửi Quý khách, dịch vụ bao gồm:');
+      if (isAltMode) {
+        for (const rl of sp.roomPricingLines) {
+          lines.push(`• ${rl.scopeBullet || rl.label}`);
+        }
+      } else if (sp.roomsSummary) {
+        const hasNightsPrefix = /\b\d+\s*đêm\b/i.test(sp.roomsSummary);
+        lines.push(`• ${!hasNightsPrefix && Number(sp.nights) > 0 ? `${sp.nights} đêm ${sp.roomsSummary}` : sp.roomsSummary}`);
+      }
+      if (sp.hasFlight) {
+        lines.push(`• ${sp.flightBullet || 'Vé máy bay khứ hồi'}`);
+        for (const leg of (sp.flightLegLines || [])) {
+          const cleanLeg = String(leg || '').replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '').trim();
+          if (cleanLeg) lines.push(`  ${cleanLeg}`);
+        }
+      }
+      for (const item of (sp.extraServiceLabels || [])) {
+        if (item) lines.push(`• ${item}`);
+      }
+      lines.push('');
+      if (sp.canFinalizeClientQuote) {
+        lines.push(isAltMode ? 'Các phương án báo giá:' : 'Giá phòng:');
+        for (const rl of sp.roomPricingLines) {
+          lines.push(`• ${rl.label}: ${rl.displayTotal}`);
+        }
+        if (!isAltMode && sp.displayGrandTotal) {
+          lines.push(`Tổng: ${sp.displayGrandTotal}`);
+        }
+      } else {
+        lines.push('Tình trạng báo giá: Chưa đủ dữ liệu để chốt giá trọn gói.');
+        for (const msg of (sp.missingMessages || [])) lines.push(`• ${msg}`);
+        for (const msg of (sp.ageWarningMessages || [])) lines.push(`• ${msg}`);
+        for (const msg of (sp.staleMessages || [])) lines.push(`• ${msg}`);
+      }
+      lines.push('');
+      lines.push(
+        sp.hasFlight
+          ? 'Giá tạm tính. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt.'
+          : 'Giá tạm tính. Phòng sẽ được kiểm tra lại khi đặt.'
+      );
+      return stripPhonesFromQuoteText(lines.join('\n'));
+    }
+    return stripPhonesFromQuoteText(renderComboClientText(sp));
+  };
+
   const buildShareSnapshot = () => {
     const sp = latestSanitizedPayload || {};
     const nights = calcComboNights(state.fromDate, state.toDate);
@@ -2776,12 +2925,18 @@ export function mountComboQuoteView(container, opts = {}) {
     const cleanServices = Array.isArray(sp.extraServiceLabels)
       ? [...sp.extraServiceLabels]
       : (Array.isArray(sp.includedScope) ? [...sp.includedScope] : []);
-    const finalQuoteText = previewManuallyEdited ? previewArea.value : renderComboClientText(sp);
+    const finalQuoteText = stripPhonesFromQuoteText(
+      previewManuallyEdited ? previewArea.value : buildCleanComboQuoteText(sp)
+    );
+    const cleanBrandName = stripPhonesFromQuoteText(
+      opts.initialBranding?.mode === 'custom' ? String(opts.initialBranding.brandName || '').trim() : ''
+    );
 
     return {
       quoteType: 'combo',
-      brandName: opts.initialBranding?.mode === 'custom' ? String(opts.initialBranding.brandName || '').trim() : '',
-      brandHotline: opts.initialBranding?.mode === 'custom' ? String(opts.initialBranding.contactFooter || '').trim() : '',
+      previewTitle: cleanBrandName || 'Báo giá du lịch',
+      brandName: cleanBrandName,
+      brandHotline: '',
       hotelName: sp.hotelName || state.hotelName || 'Times Travel',
       address: String(currentHotel?.address || currentDetail?.address || '').trim(),
       fromDate: state.fromDate,
@@ -2790,6 +2945,7 @@ export function mountComboQuoteView(container, opts = {}) {
       dateRangeLabel: compactRange,
       paxSummary: paxParts.join(', '),
       roomsSummary: sp.roomsSummary || '',
+      roomCompareMode: state.roomCompareMode,
       rooms: state.rooms.map((rm) => ({
         roomName: rm.roomName,
         qty: Math.max(1, Math.floor(Number(rm.roomsCount || 1))),
@@ -2809,12 +2965,12 @@ export function mountComboQuoteView(container, opts = {}) {
         : [],
       includes: Array.isArray(policies.includes) ? [...policies.includes] : [],
       childPolicies: Array.isArray(policies.childrenAndSurcharges) ? [...policies.childrenAndSurcharges] : [],
-      grandTotal: sp.canFinalizeClientQuote ? sp.grandTotal : null,
-      displayGrandTotal: sp.displayGrandTotal || '',
+      grandTotal: sp.roomCompareMode === 'alternative' ? null : (sp.canFinalizeClientQuote ? sp.grandTotal : null),
+      displayGrandTotal: sp.roomCompareMode === 'alternative' ? '' : (sp.displayGrandTotal || ''),
       quoteText: finalQuoteText,
       disclaimer,
-      senderName: sp.senderName || '',
-      senderPhone: sp.senderPhone || ''
+      senderName: stripPhonesFromQuoteText(sp.senderName || ''),
+      senderPhone: ''
     };
   };
 
@@ -2893,7 +3049,8 @@ export function mountComboQuoteView(container, opts = {}) {
     }
     const snap = buildShareSnapshot();
     const internalMeta = buildComboInternalMeta();
-    const fp = createQuoteDraftFingerprint(snap) + `|${internalMeta.baseCtvTotal ?? ''}`;
+    const fpSnap = { ...snap, quoteText: String(snap.quoteText || '').replace(/\n?^Mã báo giá:\s*BG\d{6,}[^\r\n]*/gim, '').trim() };
+    const fp = createQuoteDraftFingerprint(fpSnap) + `|${internalMeta.baseCtvTotal ?? ''}`;
     if (shareStateRef.quoteCode && shareStateRef.issuedFingerprint === fp) {
       return {
         ok: true,
@@ -2932,9 +3089,9 @@ export function mountComboQuoteView(container, opts = {}) {
   // 1. Sao chép (chính) | 2. Gửi link báo giá (Share Sheet có Tải PDF) | 3. Hỏi Sales
   const copyBtn = mkBtn('Sao chép', async () => {
     if (!latestSanitizedPayload?.canFinalizeClientQuote) return;
-    const getCleanComboText = () => (previewManuallyEdited
+    const getCleanComboText = () => stripPhonesFromQuoteText(previewManuallyEdited
       ? previewArea.value
-      : renderComboClientText(latestSanitizedPayload));
+      : buildCleanComboQuoteText(latestSanitizedPayload));
     const { finalText, codeRes } = await copyQuoteWithBgCode({
       getCleanText: getCleanComboText,
       ensureCode: ensureComboQuoteCode,
@@ -2946,8 +3103,10 @@ export function mountComboQuoteView(container, opts = {}) {
       previewArea.value = finalText;
       statusLine.textContent = `Đã sao chép báo giá Combo (${codeRes.quoteCode} — 0 lộ giá vốn / lãi).`;
     } else if (codeRes?.offline) {
+      previewArea.value = finalText;
       statusLine.textContent = OFFLINE_COPY_NOTICE;
     } else {
+      previewArea.value = finalText;
       statusLine.textContent = 'Đã sao chép báo giá Combo gửi khách (0 lộ giá vốn / lãi).';
     }
   }, 'action p4primary');
@@ -2983,7 +3142,8 @@ export function mountComboQuoteView(container, opts = {}) {
         : { ok: false, offline: false, quoteCode: '' };
       const issuedCode = codeRes?.ok ? codeRes.quoteCode : (shareStateRef.quoteCode || '');
       const issuedVer = codeRes?.ok ? (codeRes.quoteVersion || 1) : (shareStateRef.quoteVersion || 1);
-      const finalQuoteText = issuedCode ? injectQuoteCodeIntoText(previewArea.value, issuedCode) : previewArea.value;
+      const cleanForSales = stripPhonesFromQuoteText(previewArea.value);
+      const finalQuoteText = issuedCode ? injectQuoteCodeIntoText(cleanForSales, issuedCode) : cleanForSales;
       await opts.onAskSales?.({
         clientRequestId,
         idempotencyKey: clientRequestId,
@@ -3027,7 +3187,46 @@ export function mountComboQuoteView(container, opts = {}) {
     }
 
     const engineInput = buildEngineInput();
-    const rawComboResult = computeComboQuote(engineInput);
+    const isAlternativeMode = state.roomCompareMode === 'alternative' && state.rooms.length >= 2;
+    const alternativeOptionResults = isAlternativeMode
+      ? engineInput.rooms.map((optRoom, optIdx) => ({
+        optIdx,
+        roomState: state.rooms[optIdx],
+        result: computeComboQuote({ ...engineInput, rooms: [optRoom] })
+      }))
+      : [];
+    const rawComboResult = isAlternativeMode
+      ? (() => {
+        const firstRes = alternativeOptionResults[0]?.result || computeComboQuote(engineInput);
+        const allMissing = [];
+        const allMissingCodes = new Set();
+        const allStale = [];
+        const allAgeWarnings = [];
+        let allCanFinalize = alternativeOptionResults.length > 0;
+        for (const item of alternativeOptionResults) {
+          if (!item.result.canFinalizeClientQuote) allCanFinalize = false;
+          for (const mf of (item.result.missingFields || [])) {
+            const key = `${item.optIdx}:${mf.code}`;
+            if (!allMissingCodes.has(key)) {
+              allMissingCodes.add(key);
+              allMissing.push({ ...mf, code: mf.code });
+            }
+          }
+          for (const sf of (item.result.staleFields || [])) allStale.push(sf);
+          for (const aw of (item.result.ageWarnings || [])) allAgeWarnings.push(aw);
+        }
+        const firstBlocked = alternativeOptionResults.find((it) => !it.result.canFinalizeClientQuote);
+        return {
+          ...firstRes,
+          status: allCanFinalize ? COMBO_QUOTE_STATUS.READY_CLIENT_QUOTE : (firstBlocked?.result?.status || firstRes.status),
+          canFinalizeClientQuote: allCanFinalize,
+          missingFields: allMissing,
+          missingFieldCodes: [...new Set(allMissing.map((m) => m.code))],
+          staleFields: allStale,
+          ageWarnings: allAgeWarnings
+        };
+      })()
+      : computeComboQuote(engineInput);
     const childAgeErrRooms = state.rooms.filter((r) => r.childAgesError);
     const blockingFields = [];
     if (invalidDates) {
@@ -3060,7 +3259,7 @@ export function mountComboQuoteView(container, opts = {}) {
         const rn = r.roomName || 'Phòng tiêu chuẩn';
         return qty > 1 ? `${qty}× ${rn}` : rn;
       })
-      .join('; ');
+      .join(isAlternativeMode ? ' / ' : '; ');
     const flightTripText = state.flight.tripType === 'oneway' ? 'một chiều' : 'khứ hồi';
     const flightParts = [
       `Vé máy bay ${flightTripText}`,
@@ -3072,7 +3271,7 @@ export function mountComboQuoteView(container, opts = {}) {
       ? `${state.transfer.direction === 'roundtrip' ? 'Xe đưa đón khứ hồi' : 'Xe đưa đón'}${state.transfer.route ? ` (${state.transfer.route})` : ''}`
       : '';
 
-    latestSanitizedPayload = toSanitizedClientQuotePayload(latestComboResult, {
+    const baseSanitized = toSanitizedClientQuotePayload(latestComboResult, {
       hotelName: state.hotelName || 'Times Travel',
       fromDate: state.fromDate,
       toDate: state.toDate,
@@ -3081,8 +3280,74 @@ export function mountComboQuoteView(container, opts = {}) {
       roomSummary: (!roomsSummary && nights > 0) ? `Lưu trú ${nights} đêm` : '',
       flightSummary,
       transferSummary,
-      senderName: state.senderName,
-      senderPhone: state.senderPhone
+      senderName: stripPhonesFromQuoteText(state.senderName),
+      senderPhone: ''
+    });
+
+    const adultLineCount = (baseSanitized.perPersonLines || []).filter((l) => l && l.group === 'adult' && Number(l.count) > 0).length;
+    const isRoomOnlyMultiOrPure = !baseSanitized.isCombo && (
+      state.rooms.length >= 2
+      || adultLineCount > 1
+      || ((baseSanitized.counts?.children || 0) === 0 && (baseSanitized.counts?.infants || 0) === 0)
+    );
+
+    let roomPricingLines = [];
+    if (isAlternativeMode) {
+      roomPricingLines = alternativeOptionResults.map(({ optIdx, roomState, result }) => {
+        const qty = Math.max(1, Math.floor(Number(roomState?.roomsCount || 1)));
+        const rn = roomState?.roomName || `Phương án ${optIdx + 1}`;
+        const safeNights = Math.max(1, nights || 1);
+        const optTotal = (result.canFinalizeClientQuote && Number.isFinite(result.grandTotal)) ? result.grandTotal : null;
+        return {
+          optionIndex: optIdx + 1,
+          isAlternative: true,
+          roomName: rn,
+          programTitle: roomState?.programTitle || '',
+          roomsCount: qty,
+          nights: safeNights,
+          label: `Phương án ${optIdx + 1} — ${rn} (${qty} phòng × ${safeNights} đêm)`,
+          scopeBullet: `Phương án ${optIdx + 1}: ${rn} (${qty} phòng × ${safeNights} đêm)${roomState?.programTitle ? ` · ${roomState.programTitle}` : ''}`,
+          total: optTotal,
+          displayTotal: optTotal !== null ? formatVndDisplay(optTotal) : 'Đang cập nhật'
+        };
+      });
+    } else if (isRoomOnlyMultiOrPure && baseSanitized.canFinalizeClientQuote && Number.isFinite(baseSanitized.grandTotal)) {
+      const adultMargin = parseVndInteger(state.profit.adult) ?? 0;
+      const childMargin = parseVndInteger(state.profit.child) ?? 0;
+      const infantMargin = parseVndInteger(state.profit.infant) ?? 0;
+      const safeNights = Math.max(1, nights || 1);
+      roomPricingLines = state.rooms.map((rm) => {
+        const qty = Math.max(1, Math.floor(Number(rm.roomsCount || 1)));
+        const rn = rm.roomName || 'Hạng phòng';
+        const baseCost = parseVndInteger(rm.roomCost) ?? 0;
+        const singleSup = rm.singleSupplementEnabled ? (parseVndInteger(rm.singleSupplement) ?? 0) : 0;
+        const childSurSum = (Array.isArray(rm.children) ? rm.children : []).reduce(
+          (acc, ch) => acc + (parseVndInteger(ch.roomSurcharge) ?? 0),
+          0
+        );
+        const rmProfit = (Math.max(0, Number(rm.adults || 0)) * adultMargin)
+          + ((Array.isArray(rm.children) ? rm.children.length : 0) * childMargin)
+          + (Math.max(0, Number(rm.infants || 0)) * infantMargin);
+        const roomTotal = baseCost + singleSup + childSurSum + rmProfit;
+        return {
+          isAlternative: false,
+          roomName: rn,
+          programTitle: rm.programTitle || '',
+          roomsCount: qty,
+          nights: safeNights,
+          label: `${rn} (${qty} phòng × ${safeNights} đêm)`,
+          total: roomTotal,
+          displayTotal: formatVndDisplay(roomTotal)
+        };
+      });
+    }
+
+    latestSanitizedPayload = Object.freeze({
+      ...baseSanitized,
+      senderName: stripPhonesFromQuoteText(state.senderName),
+      senderPhone: '',
+      roomCompareMode: state.roomCompareMode,
+      roomPricingLines
     });
 
     if (latestComboResult.staleFields.length > 0) {
@@ -3166,8 +3431,20 @@ export function mountComboQuoteView(container, opts = {}) {
     ppList.replaceChildren();
     const pricedRows = (Array.isArray(sp.perPersonLines) ? sp.perPersonLines : [])
       .filter((line) => line && Math.floor(Number(line.count || 0)) > 0);
-    if (sp.canFinalizeClientQuote && Number.isFinite(sp.grandTotal)) {
-      if (pricedRows.length === 1) {
+    const useRoomPricingPreview = Array.isArray(sp.roomPricingLines) && sp.roomPricingLines.length > 0;
+    if (sp.canFinalizeClientQuote && (useRoomPricingPreview || Number.isFinite(sp.grandTotal))) {
+      if (useRoomPricingPreview) {
+        priceHeading.textContent = sp.roomCompareMode === 'alternative' ? 'Các phương án báo giá:' : 'Giá phòng:';
+        priceHeading.hidden = false;
+        for (const rl of sp.roomPricingLines) {
+          const row = mk('div', undefined, 'tt-combo-pp-row');
+          const left = mk('div');
+          left.append(mk('strong', `• ${rl.label}: `));
+          const right = mk('div', rl.displayTotal, 'tt-combo-pp-unit');
+          row.append(left, right);
+          ppList.append(row);
+        }
+      } else if (pricedRows.length === 1) {
         priceHeading.hidden = true;
         const inlinePrice = formatComboGroupPriceLine(pricedRows[0], { singleInline: true });
         const row = mk('div', undefined, 'tt-combo-pp-row');
@@ -3192,9 +3469,14 @@ export function mountComboQuoteView(container, opts = {}) {
       } else {
         priceHeading.hidden = true;
       }
-      grandBar.hidden = false;
-      grandLabel.textContent = 'Tổng: ';
-      grandVal.textContent = sp.displayGrandTotal || formatVndDisplay(sp.grandTotal);
+      if (sp.roomCompareMode === 'alternative') {
+        grandBar.hidden = true;
+        grandVal.textContent = '';
+      } else {
+        grandBar.hidden = false;
+        grandLabel.textContent = 'Tổng: ';
+        grandVal.textContent = sp.displayGrandTotal || formatVndDisplay(sp.grandTotal);
+      }
     } else {
       priceHeading.hidden = true;
       grandBar.hidden = true;
@@ -3204,11 +3486,10 @@ export function mountComboQuoteView(container, opts = {}) {
     previewNoteEl.textContent = sp.hasFlight
       ? 'Giá tạm tính. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt.'
       : 'Giá tạm tính. Phòng sẽ được kiểm tra lại khi đặt.';
-    const previewPhone = String(sp.senderPhone || '').trim() || DEFAULT_COMBO_CONTACT_PHONE;
-    const previewContactParts = [String(sp.senderName || '').trim(), previewPhone].filter(Boolean);
-    previewContactEl.textContent = `Tư vấn và đặt dịch vụ: ${previewContactParts.join(' - ')}`;
+    previewContactEl.textContent = '';
+    previewContactEl.hidden = true;
 
-    const nextAutoText = renderComboClientText(latestSanitizedPayload);
+    const nextAutoText = buildCleanComboQuoteText(latestSanitizedPayload);
     if (!previewManuallyEdited || nextAutoText !== lastAutoPreviewText) {
       previewArea.value = nextAutoText;
       lastAutoPreviewText = nextAutoText;

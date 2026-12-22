@@ -16,7 +16,6 @@ import { normalizeSheetMirrorPayload, renderSheetMirrorTable, applyMarkupToMirro
 import { loadSortable } from '../utils/lazyVendor.js';
 import { mountLandtourDocViewer } from './LandtourDocViewer.js';
 import { renderHomeBannerGrid, resolveBannerImage4Tier, FALLBACK_BANNER_IMAGES, canManageHomeBanners, ensureHomeBannerEditStyles, classifyHeroSlideHyatt, applyBannerFieldStyle } from './HomeBannerGrid.js';
-import { renderAdminSheetSyncHubCard } from './AdminSheetSyncHubCard.js';
 import { mountHotelSearchPicker, filterHotelsByQuery, resolveHotelRegionLabel } from '../utils/HotelSearchPicker.js';
 import { createZoneContainer, renderZoneInto } from '../utils/ZoneRenderer.js';
 import { applyStructuralOverrides } from '../utils/LayerOverrides.js';
@@ -1202,17 +1201,6 @@ export function createBenchmarkHub(host, opts) {
         rightPane.append(supBlk);
       }
     }
-
-    // v6.8.16: Admin-only 8 Google Sheets Sync Status & Action Center right inside #hub (hidden 100% from CTVs)
-    const adminSheetCard = renderAdminSheetSyncHubCard({
-      doc: document,
-      userState: getEffectiveUser(),
-      hotels: state.hotels,
-      onCheckLive: opts.onCheckSheetSyncLive,
-      onClearLocalCache: opts.onClearLocalJsonCache,
-      onCopy: opts.onCopy
-    });
-    if (adminSheetCard) rightPane.append(adminSheetCard);
 
     // Zone 4: home_bottom + dynamic anchor home:bottom
     rightPane.append(createZoneContainer('home_bottom', zonesData, zOpts), makeDynAnchor('home:bottom'));

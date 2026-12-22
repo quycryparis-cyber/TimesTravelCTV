@@ -25,6 +25,7 @@ import {
 import {
   parseChildAgesAndBirthdates,
   formatChildrenEmailLine,
+  clearChildAgesIfZero,
   CHILD_AGE_INPUT_PLACEHOLDER,
   CHILD_AGE_INPUT_HINT
 } from '../../utils/ChildAgeBirthdateParser.js';
@@ -712,12 +713,17 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       if (fromDate) state.checkIn = fromDate;
       if (toDate) state.checkOut = toDate;
       if (Number.isFinite(Number(q.adults)) && Number(q.adults) > 0) state.adults = Math.max(1, Math.floor(Number(q.adults)));
-      if (Number.isFinite(Number(q.children)) && Number(q.children) >= 0) state.children = Math.max(0, Math.floor(Number(q.children)));
-      if (q.childAges !== undefined || q.childAgesText !== undefined) {
-        state.childAgesRaw = normalizeChildAgesText(q.childAgesText ?? q.childAges ?? '');
-        childAgesInput.value = state.childAgesRaw;
-        syncChildAgesVisibility();
+      if (Number.isFinite(Number(q.children)) && Number(q.children) >= 0) {
+        state.children = Math.max(0, Math.floor(Number(q.children)));
+        clearChildAgesIfZero(state.children, state);
       }
+      if (q.childAges !== undefined || q.childAgesText !== undefined) {
+        state.childAgesRaw = state.children > 0
+          ? normalizeChildAgesText(q.childAgesText ?? q.childAges ?? '')
+          : '';
+        childAgesInput.value = state.childAgesRaw;
+      }
+      syncChildAgesVisibility();
       const qRooms = Array.isArray(primaryHotel.rooms) && primaryHotel.rooms.length
         ? primaryHotel.rooms
         : (Array.isArray(q.rooms) ? q.rooms : []);
@@ -1472,8 +1478,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     inp.className = 'ops-input';
     inp.setAttribute('data-qty-field', key);
     inp.value = String(state[key]);
-    inp.addEventListener('input', () => {
-      const v = Math.max(minVal, Math.floor(Number(inp.value) || 0));
+    const handleQtyChange = () => {
+      const rawStr = String(inp.value ?? '').trim();
+      const parsedNum = rawStr === '' ? minVal : Number(rawStr);
+      const v = Number.isFinite(parsedNum) ? Math.max(minVal, Math.floor(parsedNum)) : minVal;
       state[key] = v;
       if (key === 'roomsCount' && state.orderType === 'BOOKING' && state.roomLines.length === 1) {
         state.roomLines[0].qty = Math.max(1, v);
@@ -1481,11 +1489,15 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         schedulePriceLookup();
       }
       if (key === 'children') {
+        clearChildAgesIfZero(v, state);
         syncChildAgesVisibility();
       }
       qtyTextSpan.textContent = formatQtySummary(state);
       resetSubmissionKey();
-    });
+    };
+    inp.addEventListener('input', handleQtyChange);
+    inp.addEventListener('change', handleQtyChange);
+    inp.addEventListener('keyup', handleQtyChange);
     if (key === 'roomsCount') roomsCountInputRef = inp;
     box.append(l, inp);
     return box;
@@ -1576,20 +1588,24 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   }
 
   function syncChildAgesVisibility() {
-    const hasChildren = state.children > 0;
+    const kidsCount = Math.max(0, Math.floor(Number(state.children) || 0));
+    const hasChildren = kidsCount > 0;
     childAgesField.hidden = !hasChildren;
     if (!hasChildren) {
+      clearChildAgesIfZero(0, state);
       state.childAgesRaw = '';
       childAgesInput.value = '';
     }
     renderChildAgesFeedback();
   }
 
-  childAgesInput.addEventListener('input', () => {
+  const handleChildAgesInput = () => {
     state.childAgesRaw = childAgesInput.value;
     renderChildAgesFeedback();
     resetSubmissionKey();
-  });
+  };
+  childAgesInput.addEventListener('input', handleChildAgesInput);
+  childAgesInput.addEventListener('change', handleChildAgesInput);
   childAgesField.append(childAgesLabel, childAgesInput, childAgesHint, childAgesError);
   syncChildAgesVisibility();
 
@@ -4007,10 +4023,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         nights,
         adults: state.adults,
         children: state.children,
-        childAgesRaw: childEval.childAgesRaw || '',
-        childAgesEntries: childEval.childAgesEntries || [],
-        childAgesText: childEval.agesCsv || '',
-        childAgesPublic: childEval.childAgesPublic || [],
+        childAgesRaw: state.children > 0 ? (childEval.childAgesRaw || '') : '',
+        childAgesEntries: state.children > 0 ? (childEval.childAgesEntries || []) : [],
+        childAgesText: state.children > 0 ? (childEval.agesCsv || '') : '',
+        childAgesPublic: state.children > 0 ? (childEval.childAgesPublic || []) : [],
         infants: state.infants,
         roomsCount: totalRoomsCount,
         roomSummary: roomSummaryText,

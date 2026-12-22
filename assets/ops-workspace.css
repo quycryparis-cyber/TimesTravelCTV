@@ -688,6 +688,10 @@
   min-width: 0;
 }
 
+.ops-field[hidden] {
+  display: none !important;
+}
+
 .ops-label {
   font-size: 12.5px;
   font-weight: 700;
@@ -3023,10 +3027,17 @@ body.tt-ops-modal-open,
 }
 
 .ops-do-child-age-wrap {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.ops-do-child-age-wrap[hidden],
+.ops-field[hidden] {
+  display: none !important;
 }
 
 .ops-do-child-age-lbl {
@@ -3036,14 +3047,17 @@ body.tt-ops-modal-open,
 }
 
 .ops-do-child-age-input {
-  width: 78px;
+  min-width: 180px;
+  flex: 1 1 220px;
+  width: auto;
+  max-width: 100%;
   border: 1px solid #E5D7DC;
   background: #FAF5F7;
   color: var(--ops-ink);
   border-radius: 8px;
-  padding: 5px 9px;
+  padding: 8px 10px;
   font-size: 13.5px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .ops-do-child-age-input:focus {
@@ -3491,6 +3505,18 @@ body.tt-ops-modal-open,
   .ops-do-date-pax-row,
   .ops-do-sc-grid {
     grid-template-columns: 1fr;
+  }
+
+  .ops-do-child-age-wrap {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .ops-do-child-age-input {
+    width: 100%;
+    min-width: 180px;
+    flex: 1 1 auto;
   }
 
   .ops-do-room-grid,

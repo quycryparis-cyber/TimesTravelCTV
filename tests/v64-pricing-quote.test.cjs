@@ -142,10 +142,10 @@ test('v6.4 Mục 12 [1/6]: Empty child age "" and incomplete ages NEVER coerce t
       detail,
       initial: { fromDate: '2026-08-10', toDate: '2026-08-12', rooms: 1, adults: 2, children: 1, childAges: '' }
     });
-    const summaryText = env.win.document.querySelector('[data-tt-quote-public-summary="1"]').textContent;
+    assert.equal(env.win.document.querySelector('[data-tt-quote-public-summary="1"]'), null, 'publicSummaryBox must be removed (#13)');
     const copyText = env.win.document.querySelector('#tt-quote-builder-body textarea').value;
 
-    for (const surface of [summaryText, copyText]) {
+    for (const surface of [copyText]) {
       assert.match(surface, /Tiền phòng:.*4\.300\.000đ/, `Expected room total on surface:\n${surface}`);
       assert.ok(surface.includes('Chưa gồm phụ thu trẻ em, nếu có'), `Expected unconfirmed child notice:\n${surface}`);
       assert.ok(!surface.includes('Tổng tiền trọn gói'), `FORBIDDEN phrase "Tổng tiền trọn gói" leaked:\n${surface}`);
@@ -340,7 +340,8 @@ test('v6.4 Mục 12 [3/6]: 3-surface parity (Screen / Copy / PDF) + ZERO NET/CTV
       onCopy: async (text) => { copiedPayload = text; }
     });
 
-    const screenText = env.win.document.querySelector('[data-tt-quote-public-summary="1"]').textContent;
+    assert.equal(env.win.document.querySelector('[data-tt-quote-public-summary="1"]'), null, 'publicSummaryBox must be removed (#13)');
+    const screenText = env.win.document.querySelector('[data-tt-quote-preview-area="1"]').value;
     const copyBtn = [...env.win.document.querySelectorAll('#tt-quote-builder-body button')]
       .find(b => b.textContent.includes('Sao chép báo giá'));
     const pdfBtn = env.win.document.querySelector('[data-tt-export-quote-pdf="1"]');
@@ -574,7 +575,8 @@ test('v6.4 Mục 13 [5/6]: PARTIAL, NO_RATE_FOR_DATES, CONFLICT, EXPIRED_PROGRAM
         initial: { fromDate: sc.fromDate, toDate: sc.toDate, rooms: 1, adults: 2 }
       });
 
-      const screenText = env.win.document.querySelector('[data-tt-quote-public-summary="1"]').textContent;
+      assert.equal(env.win.document.querySelector('[data-tt-quote-public-summary="1"]'), null, 'publicSummaryBox must be removed (#13)');
+      const screenText = env.win.document.querySelector('[data-tt-quote-preview-area="1"]').value;
       const copyText = env.win.document.querySelector('#tt-quote-builder-body textarea').value;
       const { vm, policies } = buildClientQuoteModel({
         hotel,

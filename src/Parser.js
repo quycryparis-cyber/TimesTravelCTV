@@ -117,6 +117,19 @@ const TimesSheet = (() => {
         used.push([m.index, nowOrUntil.lastIndex]);
       }
     }
+    const mRange = /(?:THANG|T)\s*(\d{1,2})\s*(?:-|DEN|TOI|TO)\s*(?:THANG|T)?\s*(\d{1,2})(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
+    const sNormLine = norm(s);
+    while ((m = mRange.exec(sNormLine))) {
+      const mo1 = +m[1], mo2 = +m[2], yy = m[3] ? expandYear(m[3]) : defaultYear;
+      if (yy && mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) {
+        const lastDay = new Date(Date.UTC(yy, mo2, 0)).getUTCDate();
+        const start = validIso(1, mo1, yy), end = validIso(lastDay, mo2, yy);
+        if (start && end) {
+          spans.push({ from: start, to: end, conflict: false });
+          if (seqState) { seqState.lastYear = yy; seqState.lastMonth = mo2; }
+        }
+      }
+    }
     const exact = /(?<!\d)(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|2\d|3\d)(?!\d)/g;
     while ((m = exact.exec(s))) {
       if (used.some(([l, u]) => m.index >= l && m.index < u)) continue;
@@ -228,13 +241,94 @@ const TimesSheet = (() => {
     return { minRooms, maxRooms, minLeadDays, maxLeadDays, mode, hasCondition };
   }
 
+  function stripBlackoutClausesForRule_(raw) {
+    const out = [];
+    for (const rawLine of String(raw ?? '').split(/\r?\n/)) {
+      const line = normalizeViDateText(rawLine);
+      if (!line.trim()) continue;
+      BLACKOUT_MARKER_RE.lastIndex = 0;
+      const matches = [...line.matchAll(BLACKOUT_MARKER_RE)];
+      if (!matches.length) { out.push(line); continue; }
+      let cursor = 0;
+      const keep = [];
+      for (let i = 0; i < matches.length; i++) {
+        const idx = matches[i].index;
+        const nextIdx = i + 1 < matches.length ? matches[i + 1].index : line.length;
+        const leftPart = line.slice(cursor, idx);
+        if (leftPart) keep.push(leftPart);
+        let endIdx = nextIdx;
+        if (leftPart.lastIndexOf('(') > leftPart.lastIndexOf(')')) {
+          const closePos = line.slice(idx, nextIdx).indexOf(')');
+          if (closePos >= 0) endIdx = idx + closePos + 1;
+        }
+        cursor = endIdx;
+      }
+      if (cursor < line.length) keep.push(line.slice(cursor));
+      out.push(keep.join(' '));
+    }
+    return out.join(' ');
+  }
+
+  function parseStayNightsRule(colLabel) {
+    const pos = stripBlackoutClausesForRule_(colLabel || '');
+    const s = norm(pos)
+      .replace(/\b\d{1,2}\s*N\s*\d{1,2}\s*D\b/g, ' ')
+      .replace(/\(\s*\d{1,2}\s*(?:DEM|NIGHTS?)\s*\)(?=\s*$)/g, (m) => {
+        // Keep standalone "(2 đêm)" / "(3 đêm)" if it's a rate-tier cue, not attached to a blackout date range
+        return m;
+      })
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!s) return null;
+
+    // 1. Explicit MINIMUM stay rules ("từ 3 đêm", "từ 3 đêm trở lên", "tối thiểu 3 đêm", "ít nhất 3 đêm", ">= 3 đêm", "3+ đêm", "3 đêm trở lên", "min 3 nights")
+    const minPatterns = [
+      /(?:TU|TOI\s*THIEU|IT\s*NHAT|MIN(?:IMUM)?(?:\s*STAY)?|AT\s*LEAST|FROM|>=)\s*0?(\d{1,2})\s*\+?\s*(?:DEM|NIGHTS?)(?:\s*(?:LIEN\s*TIEP|CONSECUTIVE))?(?:\s*TRO\s*LEN|\s*OR\s*MORE)?\b/,
+      /\b0?(\d{1,2})\s*\+\s*(?:DEM|NIGHTS?)\b/,
+      /\b0?(\d{1,2})\s*(?:DEM|NIGHTS?)(?:\s*(?:LIEN\s*TIEP|CONSECUTIVE))?\s*(?:TRO\s*LEN|OR\s*MORE|\+)/
+    ];
+    for (const rx of minPatterns) {
+      const m = rx.exec(s);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isSafeInteger(n) && n >= 1 && n <= 31) {
+          return { kind: 'min', minNights: n };
+        }
+      }
+    }
+
+    // 2. Explicit EXACT stay rules ("1 đêm", "2 đêm liên tiếp", "3 đêm liên tiếp", "ở 2 đêm", "2 consecutive nights")
+    const exactPatterns = [
+      /(?:^|[\s(·•|–—:,-])(?:O|LUU\s*TRU|STAY|AP\s*DUNG(?:\s*CHO)?|GIA)?\s*0?(\d{1,2})\s*(?:DEM|NIGHTS?)\s*(?:LIEN\s*TIEP|CONSECUTIVE)\b/,
+      /(?:^|[\s(·•|–—:,-])(?:O|LUU\s*TRU|STAY|AP\s*DUNG(?:\s*CHO)?)\s*0?(\d{1,2})\s*(?:DEM|NIGHTS?)\b(?!\s*(?:TRO\s*LEN|TRO\s*XUONG|OR\s*MORE|\+))/,
+      /(?:^|[\s(·•|–—:,-])0?(\d{1,2})\s*(?:DEM|NIGHTS?)\b(?!\s*(?:TRO\s*LEN|TRO\s*XUONG|OR\s*MORE|\+))/
+    ];
+    for (const rx of exactPatterns) {
+      const m = rx.exec(s);
+      if (m) {
+        const prefix = s.slice(0, m.index).trim();
+        if (/\/$/.test(prefix)) continue;
+        const n = Number(m[1]);
+        if (Number.isSafeInteger(n) && n >= 1 && n <= 31) {
+          return { kind: 'exact', nights: n };
+        }
+      }
+    }
+    return null;
+  }
+
   const detectedProgram = (head, row) => {
-    const cleanHead = String(head || '').replace(/^(?:(?:[IVX]+|\d+)[.)]\s*|PHAN\s+\d+\s*[:–—-]\s*)/, '').trim();
+    const cleanHead = String(head || '')
+      .replace(/^(?:(?:[IVX]+|\d+)[.)]\s*|PHAN\s+\d+\s*[:–—-]\s*)/, '')
+      .replace(/^CHUONG\s+TRINH\s+(?:GIA\s+)?/, '')
+      .trim();
     if (/^COMMIT\s*\/\s*TOP ACCOUNT$/.test(cleanHead) && row.filter(c=>c.text.trim()).length === 1) return 'placeholder';
-    if (/^(?:(?:BANG GIA\s+|GIA\s+)?(?:PROMO\b|PROMOTION RATES\b|OPENING OFFER\b|SPECIAL OFFER\b))/.test(cleanHead)) return 'promo';
+    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:PROMO\b|PROMOTION\b|CTKM\b|OPENING OFFER\b|SPECIAL OFFER\b))/.test(cleanHead)) return 'promo';
+    if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?(?:PROMO\b|PROMOTION\b)\s*20\d\d\b/.test(cleanHead)) return 'promo';
     if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:HOP DONG\b|CONTRACT RATES\b)|CHUONG TRINH BANG GIA 20\d\d\b)/.test(cleanHead)) return 'contract';
-    if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+)?(?:HOP DONG|CONTRACT)\s*20\d\d\b/.test(cleanHead)) return 'contract';
-    if (/^(?:(?:BANG GIA\s+|GIA\s+)?COMMIT(?:MENT)?\b)/.test(cleanHead)) return 'commit';
+    if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?(?:HOP DONG|CONTRACT)\s*20\d\d\b/.test(cleanHead)) return 'contract';
+    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?COMMIT(?:MENT)?\b)/.test(cleanHead)) return 'commit';
+    if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?COMMIT(?:MENT)?\s*20\d\d\b/.test(cleanHead)) return 'commit';
     if (/^(?:COMBO\b|PACKAGE\b|GOI PHONG\b)/.test(cleanHead)) return 'package';
     if (/^BANG GIA 20\d\d\b/.test(cleanHead)) return 'untyped';
     return null;
@@ -289,8 +383,19 @@ const TimesSheet = (() => {
       const k=classify(h);
       if (matrix && !k) {
         const pc=row.slice(1).filter(c=>Number.isSafeInteger(c.number)&&c.number>=100000&&c.number<=100000000);
-        if(text.trim() && pc.length){
-          matrix.rows.push({row:r+1,room:text,cells:pc.map(c=>({column:c.column,amount:c.number,source:c.column+(r+1)}))});push('rooms',r);continue;
+        const sc=row.slice(1).filter(c=>c.number===null&&/\b(?:CASE\s*BY\s*CASE|AP\s*GIA\s*HOP\s*DONG|THEO\s*GIA\s*HOP\s*DONG|STOP\s*SELL|DUNG\s*BAN|KHONG\s*AP\s*DUNG|LIEN\s*HE)\b/.test(norm(c.text)));
+        if(text.trim() && (pc.length || sc.length)){
+          const rowOut={row:r+1,room:text,cells:pc.map(c=>({column:c.column,amount:c.number,source:c.column+(r+1)}))};
+          if(sc.length){
+            rowOut.specialCells=sc.map(c=>({
+              column:c.column,
+              amount:null,
+              cellStatus:/\bCASE\s*BY\s*CASE\b/.test(norm(c.text))?'CASE_BY_CASE':(/\b(?:STOP\s*SELL|DUNG\s*BAN)\b/.test(norm(c.text))?'STOP_SELL':'NOT_APPLICABLE'),
+              displayText:c.text.trim(),
+              source:c.column+(r+1)
+            }));
+          }
+          matrix.rows.push(rowOut);push('rooms',r);continue;
         }
         if(!matrix.rows.length&&matrix.headerRows.length<4 && !pc.length) {matrix.headerRows.push(r+1);push('period',r);continue;}
         matrix=null;
@@ -307,12 +412,15 @@ const TimesSheet = (() => {
         const c0=idx(m[1]), c1=idx(m[3]);const r0=Number(m[2]),r1=Number(m[4]);
         return p.n>=r0&&p.n<=r1&&p.c>=c0&&p.c<=c1?{r:r0,c:c0}:null;
       };
-      return Array.from({length:maxLength},(_,c)=>({column:col(c),labels:[...new Set(headerRows.map(n=>{
-        const own=txt(rows,n-1,c);
-        if(own)return own;
-        const p=merges.map(a=>covering(a,{n,c})).find(Boolean);
-        return p?txt(rows,p.r-1,p.c):'';
-      }).filter(Boolean))]}));
+      return Array.from({length:maxLength},(_,c)=>{
+        const labels=[...new Set(headerRows.map(n=>{
+          const own=txt(rows,n-1,c);
+          if(own)return own;
+          const p=merges.map(a=>covering(a,{n,c})).find(Boolean);
+          return p?txt(rows,p.r-1,p.c):'';
+        }).filter(Boolean))];
+        return {column:col(c),labels,stayNightsRule:parseStayNightsRule(labels.join(' · '))};
+      });
     };
     for(const p of programs) {
       for(const m of p.prices) m.columns=sourceHeaders(m);
@@ -332,7 +440,8 @@ const TimesSheet = (() => {
     normalizeViDateText,
     parseFlexibleDateSpans,
     extractSemanticBlackouts,
-    parseRateColumnCondition
+    parseRateColumnCondition,
+    parseStayNightsRule
   });
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = TimesSheet;
