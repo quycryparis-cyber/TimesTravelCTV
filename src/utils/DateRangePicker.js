@@ -56,15 +56,24 @@ export function diffCalendarNights(fromIso, toIso) {
   return diff > 0 ? diff : 0;
 }
 
-export function formatCompactRangeLabel(fromIso, toIso, { singleDate = false } = {}) {
+export function formatCompactRangeLabel(fromIso, toIso, { singleDate = false, allowSameDay = false, placeholder = '' } = {}) {
   const f = parseIsoUtc(fromIso) ? String(fromIso).trim() : '';
   const t = parseIsoUtc(toIso) ? String(toIso).trim() : '';
   if (singleDate) {
-    return f ? formatDayMonthYear(f) : 'Chọn ngày đi';
+    return f ? formatDayMonthYear(f) : (placeholder || 'Chọn ngày đi');
   }
-  if (!f || !t) return 'Chọn ngày nhận – trả phòng';
+  if (allowSameDay) {
+    if (!f && !t) return placeholder || 'Chọn khoảng ngày';
+    const start = f || t;
+    const end = t || f;
+    if (start === end) return formatDayMonthYear(start);
+    const a = start <= end ? start : end;
+    const b = start <= end ? end : start;
+    return `${formatDayMonthYear(a)} → ${formatDayMonthYear(b)}`;
+  }
+  if (!f || !t) return placeholder || 'Chọn ngày nhận – trả phòng';
   const nights = diffCalendarNights(f, t);
-  if (nights <= 0) return 'Chọn ngày nhận – trả phòng';
+  if (nights <= 0) return placeholder || 'Chọn ngày nhận – trả phòng';
   return `${formatDayMonth(f)} → ${formatDayMonth(t)} · ${nights} đêm`;
 }
 
@@ -95,6 +104,9 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   if (!hostEl || !doc) throw new Error('DATE_RANGE_PICKER_HOST_REQUIRED');
 
   const singleDate = opts.singleDate === true;
+  const allowSameDay = !singleDate && opts.allowSameDay === true;
+  const clearCommits = opts.clearCommits !== undefined ? opts.clearCommits === true : allowSameDay;
+  const placeholder = String(opts.placeholder || '').trim();
   const minDate = parseIsoUtc(opts.minDate) ? String(opts.minDate).trim() : '';
   const onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
 
@@ -102,8 +114,20 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   let committedTo = singleDate
     ? committedFrom
     : (parseIsoUtc(opts.toDate) ? String(opts.toDate).trim() : '');
-  if (!singleDate && committedFrom && committedTo && diffCalendarNights(committedFrom, committedTo) <= 0) {
-    committedTo = addDaysIso(committedFrom, 1);
+  if (!singleDate && committedFrom && committedTo) {
+    if (allowSameDay) {
+      if (committedTo < committedFrom) {
+        const tmp = committedFrom;
+        committedFrom = committedTo;
+        committedTo = tmp;
+      }
+    } else if (diffCalendarNights(committedFrom, committedTo) <= 0) {
+      committedTo = addDaysIso(committedFrom, 1);
+    }
+  } else if (allowSameDay && committedFrom && !committedTo) {
+    committedTo = committedFrom;
+  } else if (allowSameDay && !committedFrom && committedTo) {
+    committedFrom = committedTo;
   }
 
   let draftFrom = committedFrom;
@@ -119,7 +143,7 @@ export function mountDateRangePicker(hostEl, opts = {}) {
 
   const root = doc.createElement('div');
   root.className = 'tt-drp';
-  root.setAttribute('data-tt-drp', singleDate ? 'single' : 'range');
+  root.setAttribute('data-tt-drp', singleDate ? 'single' : (allowSameDay ? 'filter-range' : 'range'));
 
   // Preserve 2 proxy <input type="date" class="sr-only" tabindex="-1" aria-hidden="true"> for v6.6 compatibility
   const fromInput = doc.createElement('input');
@@ -151,7 +175,7 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   const popover = doc.createElement('div');
   popover.className = 'tt-drp-popover';
   popover.setAttribute('role', 'dialog');
-  popover.setAttribute('aria-label', singleDate ? 'Chọn ngày' : 'Chọn ngày nhận và trả phòng');
+  popover.setAttribute('aria-label', singleDate ? 'Chọn ngày' : (allowSameDay ? 'Chọn khoảng ngày lọc' : 'Chọn ngày nhận và trả phòng'));
   popover.hidden = true;
 
   const header = doc.createElement('div');
@@ -202,7 +226,7 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   }
 
   function updateTriggerLabel() {
-    triggerText.textContent = formatCompactRangeLabel(committedFrom, committedTo, { singleDate });
+    triggerText.textContent = formatCompactRangeLabel(committedFrom, committedTo, { singleDate, allowSameDay, placeholder });
     triggerBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
   }
 
@@ -290,6 +314,14 @@ export function mountDateRangePicker(hostEl, opts = {}) {
 
     if (singleDate) {
       hintEl.textContent = draftFrom ? `Ngày đã chọn: ${formatDayMonthYear(draftFrom)}` : 'Chọn 1 ngày';
+    } else if (allowSameDay) {
+      if (pickingSecond && draftFrom) {
+        hintEl.textContent = `Từ ${formatDayMonthYear(draftFrom)} · Chọn ngày kết thúc (chạm lại để lọc 1 ngày)`;
+      } else if (draftFrom && draftTo) {
+        hintEl.textContent = formatCompactRangeLabel(draftFrom, draftTo, { allowSameDay: true, placeholder });
+      } else {
+        hintEl.textContent = 'Chọn ngày bắt đầu';
+      }
     } else if (pickingSecond && draftFrom) {
       hintEl.textContent = `Nhận ${formatDayMonth(draftFrom)} · Chọn ngày trả phòng`;
     } else if (draftFrom && draftTo) {
@@ -326,6 +358,21 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   function handleDayTap(iso) {
     if (singleDate) {
       commitRange(iso, iso, { silent: false, emitDom: true });
+      close({ restore: false });
+      return;
+    }
+    if (allowSameDay) {
+      if (!pickingSecond || !draftFrom || iso < draftFrom) {
+        draftFrom = iso;
+        draftTo = '';
+        pickingSecond = true;
+        renderCalendar();
+        return;
+      }
+      // Second tap >= draftFrom (including iso === draftFrom for single-day filter) -> commit & auto-close
+      draftTo = iso;
+      pickingSecond = false;
+      commitRange(draftFrom, draftTo, { silent: false, emitDom: true });
       close({ restore: false });
       return;
     }
@@ -382,10 +429,22 @@ export function mountDateRangePicker(hostEl, opts = {}) {
 
   function setRange(from, to, { silent = false } = {}) {
     if (isDispatchingInternal) return;
-    const f = parseIsoUtc(from) ? String(from).trim() : '';
+    let f = parseIsoUtc(from) ? String(from).trim() : '';
     let t = singleDate ? f : (parseIsoUtc(to) ? String(to).trim() : '');
-    if (!singleDate && f && t && diffCalendarNights(f, t) <= 0) {
-      t = addDaysIso(f, 1);
+    if (!singleDate && f && t) {
+      if (allowSameDay) {
+        if (t < f) {
+          const tmp = f;
+          f = t;
+          t = tmp;
+        }
+      } else if (diffCalendarNights(f, t) <= 0) {
+        t = addDaysIso(f, 1);
+      }
+    } else if (allowSameDay && f && !t) {
+      t = f;
+    } else if (allowSameDay && !f && t) {
+      f = t;
     }
     commitRange(f, t, { silent, emitDom: false });
     if (isOpen) renderCalendar();
@@ -418,6 +477,11 @@ export function mountDateRangePicker(hostEl, opts = {}) {
     draftFrom = '';
     draftTo = '';
     pickingSecond = false;
+    if (clearCommits) {
+      commitRange('', '', { silent: false, emitDom: true });
+      close({ restore: false });
+      return;
+    }
     renderCalendar();
   };
 
@@ -444,11 +508,27 @@ export function mountDateRangePicker(hostEl, opts = {}) {
 
   const syncFromProxyInputs = () => {
     if (isDispatchingInternal) return;
-    const f = parseIsoUtc(fromInput.value) ? String(fromInput.value).trim() : '';
+    let f = parseIsoUtc(fromInput.value) ? String(fromInput.value).trim() : '';
     let t = singleDate ? f : (parseIsoUtc(toInput.value) ? String(toInput.value).trim() : '');
-    if (!singleDate && f && t && diffCalendarNights(f, t) <= 0) {
-      t = addDaysIso(f, 1);
+    if (!singleDate && f && t) {
+      if (allowSameDay) {
+        if (t < f) {
+          const tmp = f;
+          f = t;
+          t = tmp;
+          fromInput.value = f;
+          toInput.value = t;
+        }
+      } else if (diffCalendarNights(f, t) <= 0) {
+        t = addDaysIso(f, 1);
+        toInput.value = t;
+      }
+    } else if (allowSameDay && f && !t) {
+      t = f;
       toInput.value = t;
+    } else if (allowSameDay && !f && t) {
+      f = t;
+      fromInput.value = f;
     }
     if (f === committedFrom && t === committedTo) return;
     committedFrom = f;

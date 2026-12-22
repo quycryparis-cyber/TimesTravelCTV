@@ -1342,3 +1342,164 @@ export function mergeKpiRowsPreservingValid(rawRows = [], existingDocsByYm = {})
     rejectedRows
   };
 }
+
+/**
+ * v6.8.23 (#4, #5 — Contract L1 & L4):
+ * - Founder Emergency Kill-Switches (2 independent brakes: Finance Write & Real Email Send)
+ * - Live All-Sales Access Policy (opens all authorized Sales on Live; keeps Accountant-only voucher authority)
+ * - Reconcile Idempotency Key (L1 shared between #5 Pending Receipt & #3 2027 Reconciliation)
+ */
+export const DEFAULT_FOUNDER_KILL_SWITCHES = Object.freeze({
+  killSwitchFinanceWrite: false,
+  killSwitchRealEmailSend: false
+});
+
+export function normalizeFounderKillSwitches(config = {}) {
+  const cfg = config && typeof config === 'object' ? config : {};
+  return {
+    killSwitchFinanceWrite: cfg.killSwitchFinanceWrite === true,
+    killSwitchRealEmailSend: cfg.killSwitchRealEmailSend === true,
+    killSwitchUpdatedAt: sanitizeOpsText(cfg.killSwitchUpdatedAt || '', 40),
+    killSwitchUpdatedBy: sanitizeOpsText(cfg.killSwitchUpdatedBy || '', 120),
+    killSwitchReason: sanitizeOpsText(cfg.killSwitchReason || '', 240)
+  };
+}
+
+export function assertFinanceWriteAllowed(config = {}) {
+  const ks = normalizeFounderKillSwitches(config);
+  if (ks.killSwitchFinanceWrite) {
+    return {
+      ok: false,
+      status: 423,
+      error: 'FOUNDER_KILL_SWITCH_FINANCE_WRITE',
+      message: 'Founder đang bật phanh khẩn cấp "Tạm khóa ghi thu/chi". Hiện chỉ cho phép xem và soạn nháp.'
+    };
+  }
+  return { ok: true };
+}
+
+export function assertRealEmailSendAllowed(config = {}) {
+  const ks = normalizeFounderKillSwitches(config);
+  if (ks.killSwitchRealEmailSend) {
+    return {
+      ok: false,
+      status: 423,
+      error: 'FOUNDER_KILL_SWITCH_REAL_EMAIL',
+      message: 'Founder đang bật phanh khẩn cấp "Tạm khóa gửi thư thật". Vẫn cho phép xem trước và soạn nháp.'
+    };
+  }
+  return { ok: true };
+}
+
+export function evaluateLiveAccessPolicy(config = {}) {
+  const cfg = config && typeof config === 'object' ? config : {};
+  const isLive = String(cfg.activeDataEnv || 'pilot').trim().toLowerCase() === 'live';
+  return {
+    activeDataEnv: isLive ? 'live' : 'pilot',
+    allAuthorizedSalesAllowed: true,
+    salesPilotCapDisabledOnLive: true,
+    accountantOnlyVoucherApproval: true,
+    founderReadOnlyOnVouchers: true,
+    salesHiddenFromActualPaid: true,
+    autoEmailNccEnabled: false,
+    vatIncludedInSalePrice: true,
+    separateCommissionToggleRemoved: true,
+    killSwitches: normalizeFounderKillSwitches(cfg)
+  };
+}
+
+export function normalizeReconcileTxRef(raw) {
+  return String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+export function buildReconcileIdempotencySeed({
+  bankAccountKey = '',
+  txRefNormalized = '',
+  txDateIso = '',
+  amountVnd = 0
+} = {}) {
+  const acct = String(bankAccountKey || '').trim().toUpperCase().replace(/\s+/g, '');
+  const ref = normalizeReconcileTxRef(txRefNormalized);
+  const dt = String(txDateIso || '').trim().slice(0, 10);
+  const amt = Math.max(0, Math.round(Number(amountVnd) || 0));
+  return `${acct}|${ref}|${dt}|${amt}`;
+}
+
+export async function computeReconcileIdempotencyKeyAsync(input = {}) {
+  const seed = buildReconcileIdempotencySeed(input);
+  const data = new TextEncoder().encode(seed);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+  const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `rec_${hex.slice(0, 32)}`;
+}
+
+export function evaluatePendingReceiptAction({
+  order = null,
+  amountVnd = 0,
+  existingVoucher = null
+} = {}) {
+  const amt = Math.round(Number(amountVnd) || 0);
+  if (existingVoucher && existingVoucher.status !== 'voided' && existingVoucher.status !== 'cancelled' && existingVoucher.voucherNo) {
+    return {
+      action: 'REOPEN_EXISTING',
+      voucherNo: String(existingVoucher.voucherNo).trim().toUpperCase(),
+      voucherId: String(existingVoucher.id || existingVoucher.voucherId || ''),
+      amountVnd: amt,
+      remainingBefore: null,
+      remainingAfter: null,
+      diffVnd: 0,
+      message: 'Bút toán đã được lập phiếu thu trước đó — mở lại phiếu cũ để tránh sinh trùng.'
+    };
+  }
+  if (!order || !order.orderCode) {
+    return {
+      action: 'HOLD_PENDING',
+      reason: 'MISSING_ORDER',
+      amountVnd: amt,
+      remainingBefore: 0,
+      remainingAfter: 0,
+      diffVnd: amt,
+      message: 'Chưa chọn đúng mã đơn hàng — giữ trạng thái chờ, chưa sinh phiếu thu.'
+    };
+  }
+  if (!Number.isFinite(amt) || amt <= 0) {
+    return {
+      action: 'HOLD_PENDING',
+      reason: 'INVALID_AMOUNT',
+      amountVnd: 0,
+      remainingBefore: Math.max(0, Math.round(Number(order.remainingReceivable ?? ((Number(order.totalReceivable) || 0) - (Number(order.actualReceived) || 0))) || 0)),
+      remainingAfter: Math.max(0, Math.round(Number(order.remainingReceivable ?? ((Number(order.totalReceivable) || 0) - (Number(order.actualReceived) || 0))) || 0)),
+      diffVnd: 0,
+      message: 'Số tiền thu chưa hợp lệ — giữ trạng thái chờ.'
+    };
+  }
+  const totalReceivable = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+  const actualReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+  const remainingBefore = order.remainingReceivable !== undefined && order.remainingReceivable !== null
+    ? Math.max(0, Math.round(Number(order.remainingReceivable) || 0))
+    : Math.max(0, totalReceivable - actualReceived);
+  const diffVnd = amt - remainingBefore;
+  if (remainingBefore <= 0 || diffVnd > 0) {
+    return {
+      action: 'HOLD_PENDING',
+      reason: 'OVERPAID_OR_MISMATCH',
+      amountVnd: amt,
+      remainingBefore,
+      remainingAfter: remainingBefore,
+      diffVnd,
+      message: `Số tiền vượt quá số còn phải thu (${remainingBefore.toLocaleString('vi-VN')}đ) — giữ trạng thái chờ đối soát, chưa sinh phiếu.`
+    };
+  }
+  const remainingAfter = Math.max(0, remainingBefore - amt);
+  return {
+    action: 'ISSUE_RECEIPT',
+    status: remainingAfter === 0 ? 'EXACT' : 'PARTIAL',
+    amountVnd: amt,
+    remainingBefore,
+    remainingAfter,
+    diffVnd,
+    message: remainingAfter === 0
+      ? 'Khớp đủ số còn phải thu — sẵn sàng xác nhận & lập phiếu thu.'
+      : `Thu một phần — còn phải thu sau phiếu này: ${remainingAfter.toLocaleString('vi-VN')}đ.`
+  };
+}
