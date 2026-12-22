@@ -133,3 +133,90 @@ export function resolveVoucherBadgeLabel(hotel) {
   }
   return labels.join(' · ');
 }
+
+/**
+ * v6.8.26 (#2): Canonical Voucher – Commit section title & fixed 12 hotels (10 Top Account + 2 Commit)
+ * plus hotels that actually carry a Voucher table in Sheet #1 (File Chuẩn).
+ */
+export const VOUCHER_COMMIT_SECTION_TITLE = 'Voucher – Commit';
+
+export const FIXED_12_VOUCHER_COMMIT_HOTELS = Object.freeze([
+  // 10 Top Account (NEVER counted toward Commit quota)
+  { key: 'park_hyatt_phu_quoc', name: 'Park Hyatt Phú Quốc', group: 'top_account', countsTowardCommitQuota: false, tokens: ['park hyatt', 'phu quoc'] },
+  { key: 'silk_path_grand_sapa', name: 'Silk Path Grand Sa Pa', group: 'top_account', countsTowardCommitQuota: false, tokens: ['silk path', 'sa pa'], altTokens: ['silk path', 'sapa'] },
+  { key: 'intercontinental_da_nang', name: 'InterContinental Đà Nẵng', group: 'top_account', countsTowardCommitQuota: false, tokens: ['intercontinental', 'da nang'] },
+  { key: 'moire_hoi_an', name: 'Moire Hội An', group: 'top_account', countsTowardCommitQuota: false, tokens: ['moire', 'hoi an'] },
+  { key: 'new_world_hoiana_hotel', name: 'New World Hoiana Hotel', group: 'top_account', countsTowardCommitQuota: false, tokens: ['new world hoiana hotel'], excludeTokens: ['beach resort'] },
+  { key: 'new_world_hoiana_beach_resort', name: 'New World Hoiana Beach Resort', group: 'top_account', countsTowardCommitQuota: false, tokens: ['new world hoiana', 'beach resort'] },
+  { key: 'hoi_an_marriott', name: 'Hoi An Marriott Resort & Spa', group: 'top_account', countsTowardCommitQuota: false, tokens: ['marriott', 'hoi an'] },
+  { key: 'zannier_bai_san_ho', name: 'Zannier Bãi San Hô', group: 'top_account', countsTowardCommitQuota: false, tokens: ['zannier'] },
+  { key: 'regent_phu_quoc', name: 'Regent Phú Quốc', group: 'top_account', countsTowardCommitQuota: false, tokens: ['regent', 'phu quoc'] },
+  { key: 'intercontinental_phu_quoc', name: 'InterContinental Phú Quốc', group: 'top_account', countsTowardCommitQuota: false, tokens: ['intercontinental', 'phu quoc'] },
+  // 2 Commit (when quota is unverified, show 'Chưa có chỉ tiêu', NEVER balance 0 or deduct)
+  { key: 'namia_river_retreat', name: 'Namia River Retreat Hội An', group: 'commit', countsTowardCommitQuota: true, unverifiedQuotaLabel: 'Chưa có chỉ tiêu', tokens: ['namia'] },
+  { key: 'silk_path_grand_hue', name: 'Silk Path Grand Huế', group: 'commit', countsTowardCommitQuota: true, unverifiedQuotaLabel: 'Chưa có chỉ tiêu', tokens: ['silk path', 'hue'] }
+]);
+
+function normVoucherHotelName(raw) {
+  return String(raw || '')
+    .replace(/Đ/g, 'D')
+    .replace(/đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function matchFixed12VoucherCommitHotel(hotel) {
+  const hay = normVoucherHotelName(typeof hotel === 'string' ? hotel : (hotel?.hotelName || hotel?.name || hotel?.title || ''));
+  if (!hay) return null;
+  for (const spec of FIXED_12_VOUCHER_COMMIT_HOTELS) {
+    if (Array.isArray(spec.excludeTokens) && spec.excludeTokens.some((ex) => hay.includes(ex))) continue;
+    const hitMain = spec.tokens.every((tk) => hay.includes(tk));
+    const hitAlt = Array.isArray(spec.altTokens) && spec.altTokens.every((tk) => hay.includes(tk));
+    if (hitMain || hitAlt) return spec;
+  }
+  return null;
+}
+
+export function hasRealVoucherTableInSource(hotel) {
+  if (!hotel || typeof hotel !== 'object') return false;
+  const types = Array.isArray(hotel.specialTypes) ? hotel.specialTypes.map((t) => String(t || '').trim().toLowerCase()) : [];
+  if (types.includes('voucher')) return true;
+  if (Array.isArray(hotel.programs)) {
+    for (const p of hotel.programs) {
+      const title = normVoucherHotelName(p?.title || p?.name || p?.programTitle || '');
+      if (/\bvoucher\b/.test(title) && p?.expired !== true) return true;
+    }
+  }
+  return false;
+}
+
+export function evaluateVoucherCommitCatalogV6826(hotels = [], voucherCatalog = null, { isStaff = false, nowDate } = {}) {
+  const arr = Array.isArray(hotels) ? hotels : [];
+  const cfg = normalizeVoucherCatalogConfig(voucherCatalog);
+  const excludedSet = new Set(cfg.excludedIds);
+  const includedSet = new Set(cfg.includedIds);
+  const todayIso = resolveTodayIso(nowDate);
+  const seenIds = new Set();
+  const out = [];
+  for (const h of arr) {
+    if (!h || typeof h !== 'object') continue;
+    const id = String(h.id || '').trim();
+    if (!id || seenIds.has(id) || excludedSet.has(id)) continue;
+    const fixed = matchFixed12VoucherCommitHotel(h);
+    const hasVoucher = hasRealVoucherTableInSource(h);
+    const isManual = includedSet.has(id);
+    if (!fixed && !hasVoucher && !isManual) continue;
+    if (!isStaff && isHotelExpiredOrPausedForCtv(h, todayIso)) continue;
+    seenIds.add(id);
+    out.push({
+      ...h,
+      voucherCommitMatch: fixed ? fixed.group : (hasVoucher ? 'voucher' : 'manual'),
+      countsTowardCommitQuota: fixed ? fixed.countsTowardCommitQuota : false,
+      unverifiedQuotaLabel: fixed?.unverifiedQuotaLabel || ''
+    });
+  }
+  return out;
+}

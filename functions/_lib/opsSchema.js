@@ -1478,3 +1478,244 @@ export function buildPendingLoyaltyIndexDocId(dataEnv, canonicalKey) {
   const key = cleanOpsDocId(String(canonicalKey || '').trim(), 96);
   return cleanOpsDocId(`loyalty_pending__${envTag}__${key}`, 128);
 }
+
+/**
+ * v6.8.26 (#18, #19, #21 — Contract L3):
+ * - Short 3-digit supplier codes (KS001..KS999 -> KS1000, no hyphen, no year, never reset)
+ * - 1-way Web Live -> 2 Nguồn hàng tabs (3 trailing columns only; never touches Col U or Pilot)
+ * - 6 canonical Supplier Price Sheet statuses + NCC CHƯA CÓ GIÁ tab (gid=2026122206)
+ * - Cross-period actual stay night splitter (checkIn <= night < checkOut)
+ */
+export const SHORT_SUPPLIER_TYPE_PREFIXES = Object.freeze({
+  hotel: 'KS',
+  car: 'XE',
+  vehicle: 'XE',
+  ticket: 'VE',
+  flight: 'MB',
+  landtour: 'LT',
+  tour: 'LT',
+  other: 'KHAC'
+});
+
+export const SHORT_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|MB|LT|KHAC)\d{3,}$/;
+
+export function prefixForShortSupplierType(serviceType) {
+  const key = String(serviceType || 'other').trim().toLowerCase();
+  return SHORT_SUPPLIER_TYPE_PREFIXES[key] || SHORT_SUPPLIER_TYPE_PREFIXES.other;
+}
+
+export function formatShortSupplierCodeV6826(serviceType, seq) {
+  const prefix = prefixForShortSupplierType(serviceType);
+  const num = Math.max(1, Math.floor(Number(seq) || 1));
+  return `${prefix}${String(num).padStart(3, '0')}`;
+}
+
+export function normalizeShortSupplierCode(raw) {
+  const clean = String(raw || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+  return SHORT_SUPPLIER_CODE_RE.test(clean) ? clean : '';
+}
+
+export const NGUON_HANG_LIVE_SYNC_SPEC = Object.freeze({
+  tabs: Object.freeze(['KS TOÀN QUỐC', 'COMMIT - VOUCHER - TOP ACCOUNT']),
+  trailingColumns: Object.freeze(['Mã NCC Web Live', 'Nhóm Quỹ Web Live', 'Trạng thái Bảng giá']),
+  protectedColumns: Object.freeze(['MÃ NỘI BỘ', 'Email đặt dịch vụ', 'CC', 'Link', 'Phụ trách', 'Ghi chú']),
+  pilotBlocked: true,
+  zeroWipeMinRows: 1,
+  unpricedTab: Object.freeze({ title: 'NCC CHƯA CÓ GIÁ', gid: 2026122206 })
+});
+
+export const SUPPLIER_PRICE_SHEET_STATUSES = Object.freeze({
+  HAS_PRICE_SHEET: 'HAS_PRICE_SHEET',
+  NOT_PRICED_YET: 'NOT_PRICED_YET',
+  PRICED_UNLINKED: 'PRICED_UNLINKED',
+  PRICE_EXPIRED: 'PRICE_EXPIRED',
+  PRICE_SOURCE_UNKNOWN: 'PRICE_SOURCE_UNKNOWN',
+  NO_PRICE_NEEDED: 'NO_PRICE_NEEDED'
+});
+
+export const SUPPLIER_PRICE_SHEET_LABELS = Object.freeze({
+  HAS_PRICE_SHEET: 'Có bảng giá',
+  NOT_PRICED_YET: 'Chưa làm giá',
+  PRICED_UNLINKED: 'Đã có giá nhưng chưa ghép mã',
+  PRICE_EXPIRED: 'Giá đã hết hạn',
+  PRICE_SOURCE_UNKNOWN: 'Chưa xác định nguồn giá',
+  NO_PRICE_NEEDED: 'Không cần bảng giá'
+});
+
+export function evaluateSupplierPriceSheetStatus(supplier = {}, catalogEntry = null, nowIso = '') {
+  const sup = supplier && typeof supplier === 'object' ? supplier : {};
+  const today = String(nowIso || getVnDateParts().isoDate).slice(0, 10);
+  if (sup.noPriceNeeded === true || sup.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED) {
+    return {
+      status: SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED,
+      label: SUPPLIER_PRICE_SHEET_LABELS.NO_PRICE_NEEDED,
+      needsCheck: false,
+      link: ''
+    };
+  }
+  const hasSupplierCode = Boolean(String(sup.shortSupplierCode || sup.supplierCode || '').trim());
+  const linkedFacilityId = String(sup.facilityId || sup.hotelId || '').trim();
+  const cat = catalogEntry && typeof catalogEntry === 'object' ? catalogEntry : null;
+
+  if (!cat) {
+    if (!linkedFacilityId && sup.hasUnlinkedPriceSheet === true) {
+      return {
+        status: SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED,
+        label: SUPPLIER_PRICE_SHEET_LABELS.PRICED_UNLINKED,
+        needsCheck: true,
+        link: String(sup.priceSheetUrl || '')
+      };
+    }
+    return {
+      status: SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET,
+      label: SUPPLIER_PRICE_SHEET_LABELS.NOT_PRICED_YET,
+      needsCheck: false,
+      link: ''
+    };
+  }
+
+  if (!hasSupplierCode || !linkedFacilityId) {
+    return {
+      status: SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED,
+      label: SUPPLIER_PRICE_SHEET_LABELS.PRICED_UNLINKED,
+      needsCheck: true,
+      link: String(cat.sheetUrl || sup.priceSheetUrl || '')
+    };
+  }
+
+  // Only mark PRICE_EXPIRED when evidence proves ALL periods are in the past and ZERO future periods exist
+  const periods = Array.isArray(cat.periods) ? cat.periods : (Array.isArray(cat.programs) ? cat.programs : []);
+  if (!periods.length) {
+    return {
+      status: SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN,
+      label: `${SUPPLIER_PRICE_SHEET_LABELS.PRICE_SOURCE_UNKNOWN} (Cần kiểm)`,
+      needsCheck: true,
+      link: String(cat.sheetUrl || sup.priceSheetUrl || '')
+    };
+  }
+
+  let validEndDates = 0;
+  let hasActiveOrFuture = false;
+  let hasUnreadableDate = false;
+  for (const p of periods) {
+    const endRaw = String(p?.validTo || p?.toDate || p?.expiresAt || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(endRaw)) {
+      hasUnreadableDate = true;
+      continue;
+    }
+    validEndDates += 1;
+    if (endRaw >= today) hasActiveOrFuture = true;
+  }
+
+  if (hasActiveOrFuture) {
+    return {
+      status: SUPPLIER_PRICE_SHEET_STATUSES.HAS_PRICE_SHEET,
+      label: SUPPLIER_PRICE_SHEET_LABELS.HAS_PRICE_SHEET,
+      needsCheck: false,
+      link: String(cat.sheetUrl || sup.priceSheetUrl || '')
+    };
+  }
+  if (validEndDates > 0 && !hasUnreadableDate) {
+    return {
+      status: SUPPLIER_PRICE_SHEET_STATUSES.PRICE_EXPIRED,
+      label: SUPPLIER_PRICE_SHEET_LABELS.PRICE_EXPIRED,
+      needsCheck: true,
+      link: String(cat.sheetUrl || sup.priceSheetUrl || '')
+    };
+  }
+  return {
+    status: SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN,
+    label: `${SUPPLIER_PRICE_SHEET_LABELS.PRICE_SOURCE_UNKNOWN} (Cần kiểm)`,
+    needsCheck: true,
+    link: String(cat.sheetUrl || sup.priceSheetUrl || '')
+  };
+}
+
+export function buildSupplierCodeMappingPreview(suppliers = []) {
+  const list = Array.isArray(suppliers) ? suppliers : [];
+  const nextSeqByPrefix = new Map();
+  const seenFacility = new Map();
+  const rows = [];
+
+  for (const s of list) {
+    const existingShort = normalizeShortSupplierCode(s?.shortSupplierCode || s?.supplierCode);
+    if (existingShort) {
+      const m = /^([A-Z]+)(\d+)$/.exec(existingShort);
+      if (m) {
+        const cur = nextSeqByPrefix.get(m[1]) || 0;
+        nextSeqByPrefix.set(m[1], Math.max(cur, Number(m[2])));
+      }
+    }
+  }
+
+  for (const s of list) {
+    if (!s || typeof s !== 'object') continue;
+    const facId = String(s.facilityId || s.hotelId || '').trim();
+    const legacyCode = String(s.legacySupplierCode || s.supplierCode || '').trim().toUpperCase();
+    const existingShort = normalizeShortSupplierCode(s.shortSupplierCode || s.supplierCode);
+    const prefix = prefixForShortSupplierType(s.serviceType || 'hotel');
+    let proposedShortCode = existingShort;
+    let status = existingShort ? 'ALREADY_MAPPED' : 'READY_TO_ASSIGN';
+    if (!proposedShortCode) {
+      const next = (nextSeqByPrefix.get(prefix) || 0) + 1;
+      nextSeqByPrefix.set(prefix, next);
+      proposedShortCode = formatShortSupplierCodeV6826(s.serviceType || 'hotel', next);
+    }
+    if (!facId) {
+      status = 'MISSING_FACILITY';
+    } else if (seenFacility.has(facId)) {
+      status = 'DUPLICATE_FACILITY';
+    } else {
+      seenFacility.set(facId, proposedShortCode);
+    }
+    rows.push({
+      supplierId: String(s.id || s.supplierCode || ''),
+      supplierName: sanitizeOpsText(s.name || s.supplierName || '', 120),
+      facilityId: facId,
+      legacyCode,
+      proposedShortCode,
+      legacyCodes: Array.isArray(s.legacyCodes) ? s.legacyCodes : (legacyCode && legacyCode !== proposedShortCode ? [legacyCode] : []),
+      status
+    });
+  }
+  return {
+    total: rows.length,
+    duplicateCount: rows.filter((r) => r.status === 'DUPLICATE_FACILITY').length,
+    missingFacilityCount: rows.filter((r) => r.status === 'MISSING_FACILITY').length,
+    columnATouched: false,
+    rows
+  };
+}
+
+export function splitSupplierOrderNightsByPeriod(items = [], periodStartIso = '', periodEndIso = '') {
+  const start = parseIsoDateParts(periodStartIso);
+  const end = parseIsoDateParts(periodEndIso);
+  if (!start || !end || end.ms < start.ms) {
+    return { totalNightsInPeriod: 0, orderIds: [], perItem: [] };
+  }
+  const orderSet = new Set();
+  const perItem = [];
+  let totalNightsInPeriod = 0;
+  for (const it of (Array.isArray(items) ? items : [])) {
+    if (!it || it.isDeleted === true || it.status === 'cancelled' || it.itemStatus === 'cancelled') continue;
+    const ci = parseIsoDateParts(it.checkIn);
+    const co = parseIsoDateParts(it.checkOut);
+    if (!ci || !co || co.ms <= ci.ms) continue;
+    const rooms = Math.max(1, Math.floor(Number(it.rooms ?? it.qty ?? 1) || 1));
+    let nightsIn = 0;
+    let cursor = ci.ms;
+    let guard = 0;
+    while (cursor < co.ms && guard < 366) {
+      if (cursor >= start.ms && cursor <= end.ms) nightsIn += 1;
+      cursor += 86400000;
+      guard += 1;
+    }
+    if (nightsIn > 0) {
+      const roomNights = nightsIn * rooms;
+      totalNightsInPeriod += roomNights;
+      if (it.orderCode) orderSet.add(String(it.orderCode));
+      perItem.push({ orderCode: String(it.orderCode || ''), nightsInPeriod: nightsIn, roomNightsInPeriod: roomNights });
+    }
+  }
+  return { totalNightsInPeriod, orderIds: Array.from(orderSet), perItem };
+}
