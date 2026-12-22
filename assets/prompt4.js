@@ -469,6 +469,16 @@ if($('tt-side-drawer'))$('tt-side-drawer').addEventListener('click',e=>{
  }
  if(e.target?.closest?.('.tt-drawer-item'))closeSideDrawer();
 });
+if($('tt-side-drawer'))$('tt-side-drawer').querySelectorAll('details.tt-drawer-acc').forEach(acc=>{
+ acc.addEventListener('toggle',()=>{
+  if(!acc.open)return;
+  const body=$('tt-side-drawer')?.querySelector?.('.tt-drawer-body');
+  if(!body)return;
+  requestAnimationFrame(()=>{
+   try{acc.scrollIntoView({block:'nearest',behavior:'smooth'});}catch(_){}
+  });
+ });
+});
 async function openVisualEditor({preserveCurrentView=false}={}){
  if(!canEditVisual())return;
  closeSideDrawer();
