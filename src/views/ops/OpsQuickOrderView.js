@@ -29,7 +29,11 @@ import {
   CHILD_AGE_INPUT_PLACEHOLDER,
   CHILD_AGE_INPUT_HINT
 } from '../../utils/ChildAgeBirthdateParser.js';
-import { lookupOpsRoomNightlySellPrice, createLookupSequencer } from '../../utils/OpsRoomPriceLookup.js';
+import {
+  lookupOpsRoomNightlySellPrice,
+  selectEligibleProgram,
+  createLookupSequencer
+} from '../../utils/OpsRoomPriceLookup.js';
 import {
   mountOpsSupplierPicker,
   extractVerifiedSupplierEmails
@@ -140,6 +144,20 @@ function todayIsoPlus(days = 1) {
 
 function getVnTodayIso() {
   return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+}
+
+function formatQuickDateVi(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim().slice(0, 10));
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+}
+
+function extractQuickVnDateIso(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const ts = Date.parse(s);
+  if (!Number.isFinite(ts)) return '';
+  return new Date(ts + 7 * 3600000).toISOString().slice(0, 10);
 }
 
 function toPositiveVnd(raw) {
@@ -288,6 +306,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     infants: Math.max(0, Number(params.infants) || 0),
     supplierNote: String(params.supplierNote || ''),
     bookingDate: /^\d{4}-\d{2}-\d{2}$/.test(String(params.bookingDate || '').trim()) ? String(params.bookingDate).trim() : getVnTodayIso(),
+    bookingDateEditorOpen: false,
+    createdDateVn: extractQuickVnDateIso(params.createdDateVn || params.createdAt || ''),
     totalReceivable: 0,
     receivableBase: Math.max(0, Math.round(Number(params.totalReceivable) || (params.sourceQuoteCode ? Number(params.quotedBaseCtvTotal) : 0) || 0)),
     receivableLocked: false,
@@ -2053,10 +2073,18 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       sellStaleBox.style.marginBottom = '0';
       sellStaleBox.hidden = true;
 
-      sellWrap.append(priceGrid, sellBadge, sellError, netError, sellBreakdown, sellLineTotal, sellStaleBox);
+      const sellProgramSlot = doc.createElement('div');
+      sellProgramSlot.setAttribute('data-ops-program-wrap', 'true');
+      sellProgramSlot.style.display = 'flex';
+      sellProgramSlot.style.flexWrap = 'wrap';
+      sellProgramSlot.style.alignItems = 'center';
+      sellProgramSlot.style.gap = '6px';
+      sellProgramSlot.hidden = true;
+
+      sellWrap.append(priceGrid, sellBadge, sellProgramSlot, sellError, netError, sellBreakdown, sellLineTotal, sellStaleBox);
       box.appendChild(sellWrap);
 
-      lineSellUi.set(line, { sellInput, netInput, sellBadge, sellError, netError, sellBreakdown, sellLineTotal, sellStaleBox });
+      lineSellUi.set(line, { sellInput, netInput, sellBadge, sellProgramSlot, sellError, netError, sellBreakdown, sellLineTotal, sellStaleBox });
 
       sellInput.addEventListener('input', () => {
         const parsed = parseStrictVndInput(sellInput.value, { allowEmpty: true });
@@ -2225,6 +2253,45 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     ui.sellBadge.textContent = badge;
     ui.sellBadge.hidden = !badge;
 
+    if (ui.sellProgramSlot) {
+      ui.sellProgramSlot.innerHTML = '';
+      if (!locked && lookup && lookup.ok && Array.isArray(lookup.eligiblePrograms) && lookup.eligiblePrograms.length > 1) {
+        const pLbl = doc.createElement('label');
+        pLbl.style.fontSize = '11.5px';
+        pLbl.style.fontWeight = '600';
+        pLbl.style.color = '#475569';
+        pLbl.textContent = 'Đổi chương trình:';
+        const pSel = doc.createElement('select');
+        pSel.className = 'ops-input';
+        pSel.setAttribute('data-ops-program-select', 'true');
+        pSel.style.fontSize = '12px';
+        pSel.style.minHeight = '34px';
+        pSel.style.width = 'auto';
+        pSel.style.maxWidth = '100%';
+        for (const p of lookup.eligiblePrograms) {
+          const opt = doc.createElement('option');
+          opt.value = p.key;
+          const totalForQty = Math.round((Number(p.totalPerRoom) || 0) * qty);
+          opt.textContent = `${p.title}${p.isLowest ? ' (Thấp nhất)' : ''} — ${formatQuickVnd(totalForQty)}`;
+          if (p.key === lookup.selectedProgramKey || p.selected) opt.selected = true;
+          pSel.appendChild(opt);
+        }
+        pSel.addEventListener('change', () => {
+          const nextLk = selectEligibleProgram(lookup, pSel.value);
+          if (!nextLk || !nextLk.ok) return;
+          line.selectedProgramKey = nextLk.selectedProgramKey || '';
+          applyLookupToLine(line, nextLk, meta?.sig || '');
+          updateLineSellUi(line);
+          syncReceivableUi();
+          resetSubmissionKey();
+        });
+        ui.sellProgramSlot.append(pLbl, pSel);
+        ui.sellProgramSlot.hidden = false;
+      } else {
+        ui.sellProgramSlot.hidden = true;
+      }
+    }
+
     ui.sellBreakdown.innerHTML = '';
     const addLine = (txt) => {
       const d = doc.createElement('div');
@@ -2318,6 +2385,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       ln.sellStale = false;
       const meta = lineSellMeta.get(ln);
       if (meta && meta.key !== key) {
+        ln.selectedProgramKey = '';
         if (ln.sellSource === 'auto') {
           ln.sellSource = '';
           ln.unitSell = null;
@@ -2379,10 +2447,12 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (lookup && lookup.ok) {
       line.sellSource = 'auto';
       line.manualSellOverride = false;
+      line.selectedProgramKey = lookup.selectedProgramKey || '';
       line.unitSell = lookup.isUniformRate ? lookup.unitSellPerNight : null;
     } else {
       line.sellSource = '';
       line.manualSellOverride = false;
+      line.selectedProgramKey = '';
       line.unitSell = null;
     }
   }
@@ -2452,7 +2522,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         checkIn: state.checkIn,
         checkOut: state.checkOut,
         rooms: Math.max(1, Math.floor(Number(ln.qty) || 1)),
-        bookingDate: state.bookingDate
+        bookingDate: state.bookingDate,
+        preferredProgramKey: ln.selectedProgramKey || undefined
       });
       applyLookupToLine(ln, lookup, sig);
     }
@@ -2869,10 +2940,41 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   noteHelp.textContent = 'Ghi chú sẽ tự hiện ở mục #Note của email.';
   noteField.append(noteLabel, noteTextarea, noteHelp);
 
-  // v6.8.20 (#6*): "Ngay dat booking" defaults to today (VN time), Sales can back-date when entering late bookings
+  // v6.8.20 (#6*) / v6.8.23 (#14): compact "Ngày đặt: DD/MM/YYYY [Chỉnh]" + read-only "Ngày tạo: DD/MM/YYYY" after save
   const bookingDateField = doc.createElement('div');
   bookingDateField.className = 'ops-field';
   bookingDateField.setAttribute('data-booking-date-box', 'true');
+
+  const bookingDateSummary = doc.createElement('div');
+  bookingDateSummary.setAttribute('data-booking-date-summary', 'true');
+  bookingDateSummary.style.display = 'flex';
+  bookingDateSummary.style.flexWrap = 'wrap';
+  bookingDateSummary.style.alignItems = 'center';
+  bookingDateSummary.style.gap = '6px';
+  bookingDateSummary.style.fontSize = '13px';
+  bookingDateSummary.style.color = '#475569';
+
+  const bookingDatePrefix = doc.createElement('span');
+  bookingDatePrefix.textContent = 'Ngày đặt:';
+  const bookingDateDisplay = doc.createElement('strong');
+  bookingDateDisplay.setAttribute('data-booking-date-display', 'true');
+  bookingDateDisplay.style.color = '#0F172A';
+  bookingDateDisplay.textContent = formatQuickDateVi(state.bookingDate) || 'Chưa chọn';
+  const bookingDateToggleBtn = doc.createElement('button');
+  bookingDateToggleBtn.type = 'button';
+  bookingDateToggleBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+  bookingDateToggleBtn.setAttribute('data-action', 'toggle-booking-date-edit');
+  bookingDateToggleBtn.style.minHeight = '28px';
+  bookingDateToggleBtn.style.padding = '2px 8px';
+  bookingDateToggleBtn.textContent = 'Chỉnh';
+  bookingDateSummary.append(bookingDatePrefix, bookingDateDisplay, bookingDateToggleBtn);
+
+  const bookingDateEditor = doc.createElement('div');
+  bookingDateEditor.setAttribute('data-booking-date-editor', 'true');
+  bookingDateEditor.style.marginTop = '8px';
+  bookingDateEditor.style.maxWidth = '260px';
+  bookingDateEditor.hidden = !state.bookingDateEditorOpen;
+
   const bookingDateLabel = doc.createElement('label');
   bookingDateLabel.className = 'ops-label';
   bookingDateLabel.textContent = 'Ngày đặt booking';
@@ -2884,14 +2986,43 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const bookingDateHelp = doc.createElement('p');
   bookingDateHelp.className = 'ops-help';
   bookingDateHelp.textContent = 'Mặc định là hôm nay (giờ Việt Nam). Sửa lại khi nhập bù đơn đã đặt từ ngày trước.';
+  bookingDateEditor.append(bookingDateLabel, bookingDateInput, bookingDateHelp);
+
+  const createdDateLine = doc.createElement('div');
+  createdDateLine.className = 'ops-help';
+  createdDateLine.setAttribute('data-created-date-vn', 'true');
+  createdDateLine.style.marginTop = '4px';
+  createdDateLine.hidden = true;
+
+  function syncBookingDateUi() {
+    bookingDateDisplay.textContent = formatQuickDateVi(state.bookingDate) || 'Chưa chọn';
+    bookingDateEditor.hidden = !state.bookingDateEditorOpen;
+    bookingDateToggleBtn.textContent = state.bookingDateEditorOpen ? 'Xong' : 'Chỉnh';
+    if (state.createdDateVn) {
+      createdDateLine.textContent = `Ngày tạo: ${formatQuickDateVi(state.createdDateVn)}`;
+      createdDateLine.hidden = false;
+    } else {
+      createdDateLine.textContent = '';
+      createdDateLine.hidden = true;
+    }
+  }
+
+  bookingDateToggleBtn.addEventListener('click', () => {
+    state.bookingDateEditorOpen = !state.bookingDateEditorOpen;
+    syncBookingDateUi();
+    if (state.bookingDateEditorOpen) bookingDateInput.focus();
+  });
+
   const onBookingDateChange = () => {
     state.bookingDate = bookingDateInput.value.trim();
+    syncBookingDateUi();
     resetSubmissionKey();
     schedulePriceLookup();
   };
   bookingDateInput.addEventListener('input', onBookingDateChange);
   bookingDateInput.addEventListener('change', onBookingDateChange);
-  bookingDateField.append(bookingDateLabel, bookingDateInput, bookingDateHelp);
+  bookingDateField.append(bookingDateSummary, bookingDateEditor, createdDateLine);
+  syncBookingDateUi();
 
   // v6.8.20 (#2/#9): total receivable comes from the room table (sell x rooms x nights) or the pasted BG quote.
   const receivableSection = doc.createElement('div');
@@ -3480,6 +3611,11 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     codeEl.style.letterSpacing = '0.02em';
     codeEl.style.overflowWrap = 'anywhere';
     const noteEl = mkEl('div', 'ops-help', 'Đơn đã được lưu. Bấm lại nút lưu sẽ không tạo đơn trùng; bấm "Tạo đơn mới" để nhập đơn khác.');
+    const createdDateStr = sv.createdDateVn || state.createdDateVn || '';
+    const savedCreatedEl = createdDateStr
+      ? mkEl('div', 'ops-help', `Ngày tạo: ${formatQuickDateVi(createdDateStr)}`)
+      : null;
+    if (savedCreatedEl) savedCreatedEl.setAttribute('data-saved-created-date-vn', 'true');
     const acts = mkEl('div');
     acts.style.display = 'flex';
     acts.style.flexWrap = 'wrap';
@@ -3514,7 +3650,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       }
     });
     acts.append(copyBtn, openBtn, newBtn);
-    savedBox.append(codeLabel, codeEl, noteEl, acts);
+    if (savedCreatedEl) savedBox.append(codeLabel, codeEl, savedCreatedEl, noteEl, acts);
+    else savedBox.append(codeLabel, codeEl, noteEl, acts);
   }
 
   function showPendingAttachDone(res) {
@@ -4113,12 +4250,16 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       const savedRemainingReceivable = Math.max(0, Math.round(Number(res?.order?.remainingReceivable ?? (savedTotalReceivable - (Number(res?.order?.actualReceived) || 0))) || 0));
 
       // Keep the idempotencyKey frozen (savedSuccess) so re-clicking can never create a duplicate order
+      const savedCreatedDateVn = extractQuickVnDateIso(res?.order?.createdDateVn || res?.order?.createdAt || '') || getVnTodayIso();
+      state.createdDateVn = savedCreatedDateVn;
       state.savedSuccess = {
         orderCode,
         idempotencyKey: payload.idempotencyKey,
         totalReceivable: savedTotalReceivable,
-        remainingReceivable: savedRemainingReceivable
+        remainingReceivable: savedRemainingReceivable,
+        createdDateVn: savedCreatedDateVn
       };
+      syncBookingDateUi();
       renderSavedSuccess();
       if (typeof savedBox.scrollIntoView === 'function') {
         try { savedBox.scrollIntoView({ block: 'nearest' }); } catch (_) { /* ignore */ }

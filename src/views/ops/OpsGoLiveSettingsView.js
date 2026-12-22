@@ -66,11 +66,18 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
   const actor = ctx.actor || {};
   const isPersonaReadOnly = Boolean(actor.pilotPersonaActive || actor.isPersonaReadOnly === true);
   const canEdit = !isPersonaReadOnly && Boolean(actor.isSuperAdmin === true || actor.isStrictAccountant === true || actor.isAccountant === true);
+  const canToggleKillSwitches = !isPersonaReadOnly && Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || String(actor.staffRole || '').trim().toLowerCase() === 'founder'
+  );
 
   let destroyed = false;
   let goLiveRes = null;
   let allowPreviewOnlyOnGoLive = false;
   let savingConfig = false;
+  let savingKillSwitch = false;
+  let killSwitchReasonDraft = '';
   let promoting = false;
   let seedingThe14 = false;
   let lastSeedResultText = '';
@@ -151,6 +158,10 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       if (destroyed) return;
       goLiveRes = statusData || {};
       const cfg = boot?.config || ctx.bootstrap?.config || statusData?.config || {};
+      const ksFromServer = statusData?.killSwitches || cfg?.killSwitches || {};
+      if (!preserveForm || !killSwitchReasonDraft) {
+        killSwitchReasonDraft = String(ksFromServer.killSwitchReason || cfg.killSwitchReason || '');
+      }
       if (!preserveForm || !formState) {
         hydrateFormState(cfg);
       }
@@ -167,6 +178,44 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       retry.textContent = 'Thử lại';
       retry.addEventListener('click', () => loadAll());
       root.append(errBox, retry);
+    }
+  }
+
+  async function handleToggleKillSwitch(field, nextValue) {
+    if (!canToggleKillSwitches || savingKillSwitch) return;
+    const payload = {
+      [field]: Boolean(nextValue),
+      killSwitchReason: String(killSwitchReasonDraft || '').trim()
+    };
+    savingKillSwitch = true;
+    render();
+    try {
+      let res;
+      if (typeof ctx.client?.setKillSwitches === 'function') {
+        res = await ctx.client.setKillSwitches(payload);
+      } else if (typeof ctx.client?._request === 'function') {
+        res = await ctx.client._request('/api/ops-config', {
+          method: 'POST',
+          body: { action: 'set_kill_switches', ...payload }
+        });
+      } else {
+        throw new Error('KILL_SWITCH_CLIENT_UNAVAILABLE');
+      }
+      if (res?.killSwitches) {
+        goLiveRes = {
+          ...(goLiveRes || {}),
+          killSwitches: res.killSwitches,
+          liveAccessPolicy: res.liveAccessPolicy || goLiveRes?.liveAccessPolicy
+        };
+      }
+      const label = field === 'killSwitchFinanceWrite' ? 'Tạm khóa ghi thu/chi' : 'Tạm khóa gửi thư thật';
+      ctx.onToast?.(`Đã ${nextValue ? 'BẬT' : 'TẮT'} phanh khẩn cấp "${label}".`, 'success');
+      savingKillSwitch = false;
+      await loadAll({ preserveForm: true });
+    } catch (err) {
+      savingKillSwitch = false;
+      ctx.onToast?.(`Không thể cập nhật phanh khẩn cấp: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+      render();
     }
   }
 
@@ -400,6 +449,120 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       root.appendChild(ro);
     }
 
+    // ==================== SECTION 0: FOUNDER EMERGENCY KILL-SWITCHES ====================
+    const ks = goLiveRes?.killSwitches || cfg?.killSwitches || {
+      killSwitchFinanceWrite: Boolean(cfg.killSwitchFinanceWrite),
+      killSwitchRealEmailSend: Boolean(cfg.killSwitchRealEmailSend),
+      killSwitchReason: String(cfg.killSwitchReason || ''),
+      killSwitchUpdatedAt: String(cfg.killSwitchUpdatedAt || ''),
+      killSwitchUpdatedBy: String(cfg.killSwitchUpdatedBy || '')
+    };
+
+    const ksSec = doc.createElement('section');
+    ksSec.className = 'ops-card ops-gl-section';
+    ksSec.setAttribute('data-section', 'founder-kill-switches');
+
+    const ksHead = doc.createElement('div');
+    ksHead.className = 'ops-gl-sec-head';
+    const ksTitleWrap = doc.createElement('div');
+    const ksTitle = doc.createElement('h2');
+    ksTitle.className = 'ops-section-title';
+    ksTitle.textContent = 'Phanh khẩn cấp Founder (Kill-Switch)';
+    const ksSub = doc.createElement('p');
+    ksSub.className = 'ops-help';
+    ksSub.textContent = canToggleKillSwitches
+      ? 'Duy nhất Founder / SuperAdmin được bật hoặc tắt 2 phanh độc lập dưới đây. Khi bật phanh, hệ thống vẫn cho phép xem dữ liệu, xem trước và lưu nháp.'
+      : 'Chỉ Founder / SuperAdmin mới có quyền bật hoặc tắt phanh khẩn cấp. Bạn đang xem trạng thái hiện hành.';
+    ksTitleWrap.append(ksTitle, ksSub);
+    ksHead.appendChild(ksTitleWrap);
+
+    const ksReasonRow = doc.createElement('div');
+    ksReasonRow.className = 'ops-gl-field-row';
+    ksReasonRow.style.marginBottom = '12px';
+    const ksReasonLbl = doc.createElement('label');
+    ksReasonLbl.className = 'ops-label';
+    ksReasonLbl.textContent = 'Lý do bật/tắt phanh (tùy chọn)';
+    const ksReasonInp = doc.createElement('input');
+    ksReasonInp.type = 'text';
+    ksReasonInp.className = 'ops-input';
+    ksReasonInp.maxLength = 240;
+    ksReasonInp.placeholder = 'VD: Đang đối soát cuối tháng hoặc kiểm tra hộp thư NCC...';
+    ksReasonInp.value = killSwitchReasonDraft;
+    ksReasonInp.disabled = !canToggleKillSwitches || savingKillSwitch;
+    ksReasonInp.setAttribute('data-field', 'kill-switch-reason');
+    ksReasonInp.addEventListener('input', () => {
+      killSwitchReasonDraft = ksReasonInp.value;
+    });
+    ksReasonRow.append(ksReasonLbl, ksReasonInp);
+
+    const ksGrid = doc.createElement('div');
+    ksGrid.className = 'ops-gl-gates-list';
+
+    const ksItems = [
+      {
+        key: 'finance_write',
+        field: 'killSwitchFinanceWrite',
+        label: 'Tạm khóa ghi thu/chi',
+        desc: 'Chặn mọi thao tác lập/duyệt/điều chỉnh phiếu thu/chi/PTC/CQ và phân bổ sao kê (HTTP 423). Vẫn cho phép xem sổ sách và lưu nháp.',
+        active: Boolean(ks.killSwitchFinanceWrite)
+      },
+      {
+        key: 'real_email_send',
+        field: 'killSwitchRealEmailSend',
+        label: 'Tạm khóa gửi thư thật',
+        desc: 'Chặn mọi lệnh gửi email thật ra ngoài qua Gmail API (HTTP 423). Vẫn cho phép xem trước (preview) và lưu bản nháp bình thường.',
+        active: Boolean(ks.killSwitchRealEmailSend)
+      }
+    ];
+
+    for (const item of ksItems) {
+      const row = doc.createElement('div');
+      row.className = `ops-gl-gate-row ${item.active ? 'is-fail' : 'is-pass'}`;
+      row.setAttribute('data-kill-switch-row', item.key);
+      row.setAttribute('data-kill-switch-active', item.active ? 'true' : 'false');
+
+      const left = doc.createElement('div');
+      left.className = 'ops-gl-gate-main';
+      const nameEl = doc.createElement('div');
+      nameEl.className = 'ops-gl-gate-label';
+      nameEl.textContent = item.label;
+      const descEl = doc.createElement('div');
+      descEl.className = 'ops-help';
+      descEl.textContent = item.desc;
+      left.append(nameEl, descEl);
+
+      const right = doc.createElement('div');
+      right.className = 'ops-gl-gate-meta';
+      const stateBadge = doc.createElement('span');
+      stateBadge.className = `ops-fin-badge ${item.active ? 'is-red' : 'is-green'}`;
+      stateBadge.textContent = item.active ? 'ĐANG BẬT PHANH' : 'ĐANG MỞ BÌNH THƯỜNG';
+      right.appendChild(stateBadge);
+
+      const toggleBtn = doc.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = `ops-btn ops-btn-sm ${item.active ? 'ops-btn-outline' : 'ops-btn-danger'}`;
+      toggleBtn.setAttribute('data-kill-switch', item.key);
+      toggleBtn.disabled = !canToggleKillSwitches || savingKillSwitch;
+      toggleBtn.textContent = savingKillSwitch
+        ? 'Đang lưu...'
+        : (item.active ? `Tắt "${item.label}"` : `Bật "${item.label}"`);
+      toggleBtn.addEventListener('click', () => handleToggleKillSwitch(item.field, !item.active));
+      right.appendChild(toggleBtn);
+
+      row.append(left, right);
+      ksGrid.appendChild(row);
+    }
+
+    const ksMeta = doc.createElement('p');
+    ksMeta.className = 'ops-help';
+    ksMeta.style.marginTop = '8px';
+    ksMeta.textContent = ks.killSwitchUpdatedAt
+      ? `Cập nhật gần nhất: ${formatDateTimeVi(ks.killSwitchUpdatedAt)} bởi ${ks.killSwitchUpdatedBy || 'Founder'}${ks.killSwitchReason ? ` · Lý do: ${ks.killSwitchReason}` : ''}.`
+      : 'Chưa có lịch sử bật/tắt phanh khẩn cấp.';
+
+    ksSec.append(ksHead, ksReasonRow, ksGrid, ksMeta);
+    root.appendChild(ksSec);
+
     // ==================== SECTION 1: 7-GATE GO-LIVE CHECKLIST ====================
     const gateSec = doc.createElement('section');
     gateSec.className = 'ops-card ops-gl-section';
@@ -430,6 +593,28 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     const preserveBox = doc.createElement('div');
     preserveBox.className = 'ops-gl-preserve-box';
     preserveBox.textContent = `Bảo toàn dữ liệu 100%: Chuyển sang Chạy Thật (Go-Live) giữ nguyên toàn bộ ${suppliersCount > 0 ? suppliersCount : 328} Nhà cung cấp (${verifiedEmailsCount} email NCC đã xác minh), ${activeMailboxesCount} hộp thư @timestravel.vn hoạt động, OPS_OAUTH_MASTER_KEY: ${hasOauthMasterKey ? 'Đã cấu hình' : 'Chưa cấu hình'}. Không xóa 328 NCC, điểm thưởng hay tài khoản CTV.`;
+
+    // Go-Live Policy Notes (signed off by Ms. Linh)
+    const policyNotesBox = doc.createElement('div');
+    policyNotesBox.className = 'ops-alert ops-alert-blue';
+    policyNotesBox.setAttribute('data-section', 'golive-policy-notes');
+    policyNotesBox.style.marginTop = '10px';
+    const pnTitle = doc.createElement('strong');
+    pnTitle.textContent = 'Quy chuẩn Go-Live đã chốt:';
+    const pnList = doc.createElement('ul');
+    pnList.style.margin = '6px 0 0 18px';
+    pnList.style.padding = '0';
+    const policyLines = [
+      'Mở toàn bộ Sales đang có quyền khi bật Live (không giới hạn 1 Sales; mỗi Sales dùng tài khoản thật của mình).',
+      '2 mẫu A4 Phiếu thu / Phiếu chi đang chờ đối chiếu bản mẫu riêng từ chị Linh trước khi chốt mẫu in chính thức.',
+      'VAT đã bao gồm trong giá bán (không cộng thêm vào giá bán, QR thanh toán hay phiếu thu) và không thêm nút tắt hoa hồng riêng.'
+    ];
+    for (const line of policyLines) {
+      const li = doc.createElement('li');
+      li.textContent = line;
+      pnList.appendChild(li);
+    }
+    policyNotesBox.append(pnTitle, pnList);
 
     // 7 Gates Table/List
     const gatesList = doc.createElement('div');
@@ -501,7 +686,7 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       }
       promoteBar.appendChild(promoteBtn);
     }
-    gateSec.append(gateHead, progressTrack, preserveBox, gatesList, promoteBar);
+    gateSec.append(gateHead, progressTrack, preserveBox, policyNotesBox, gatesList, promoteBar);
     root.appendChild(gateSec);
 
     // ==================== SECTION 1B: ZERO-TRUST SHEET BRIDGE & PILOT THẺ 14 SEED ====================

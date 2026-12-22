@@ -78,11 +78,36 @@ import {
   buildCommitDocIdCandidates,
   computeItemRoomNights
 } from './ops-suppliers.js';
+import { assertRealEmailSendAllowed } from '../_lib/opsFinanceSchema.js';
 import { formatChildrenEmailLine } from '../../src/utils/ChildAgeBirthdateParser.js';
 
 const COMPANY_DOMAIN = '@timestravel.vn';
 const STRICT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const MANDATORY_CC_SET = new Set(OPS_DEFAULT_CC.map((addr) => String(addr).trim().toLowerCase()));
+
+async function checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders = {}) {
+  const rawCfgDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  const rawCfg = rawCfgDoc?.data && typeof rawCfgDoc.data === 'object' ? rawCfgDoc.data : {};
+  const finCfg = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object' ? config.financeLiveConfig : {};
+  const ksCheck = assertRealEmailSendAllowed({
+    ...finCfg,
+    ...rawCfg,
+    killSwitchRealEmailSend: rawCfg.killSwitchRealEmailSend === true || finCfg.killSwitchRealEmailSend === true
+  });
+  if (!ksCheck.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: ksCheck.error,
+        message: ksCheck.message,
+        killSwitch: 'killSwitchRealEmailSend'
+      },
+      ksCheck.status || 423,
+      corsHeaders
+    );
+  }
+  return null;
+}
 const EMAIL_READ_ONLY_ACTIONS = new Set([
   'preview_booking_email',
   'get_last_sender_recipient',
@@ -1005,6 +1030,8 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
 
   // Mode 2 / 3: Real send firewall checks BEFORE touching Gmail
   if (sendMode === 'live') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
     enforcePilotFirewall(dataEnv, 'send_live_gmail');
     enforcePilotFirewall(config.activeDataEnv, 'send_live_gmail');
   } else if (sendMode === 'pilot_allowlist') {
@@ -1031,6 +1058,8 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
         });
       }
     }
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
     const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
     const disallowedRecipients = [toEmail, ...forcedCc].filter((addr) => addr && !allowlist.includes(addr));
     if (disallowedRecipients.length > 0) {
@@ -1422,9 +1451,13 @@ async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fet
   }
 
   if (sendMode === 'live') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
     enforcePilotFirewall(dataEnv, 'send_live_gmail');
     enforcePilotFirewall(config.activeDataEnv, 'send_live_gmail');
   } else if (sendMode === 'pilot_allowlist') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
     const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
     const disallowedRecipients = [toEmail, ...mergedCc].filter((addr) => addr && !allowlist.includes(addr));
     if (disallowedRecipients.length > 0) {
@@ -2701,6 +2734,8 @@ async function handleSendPendingAttachEmail({ env, saToken, actor, config, body,
     }
     useSimulation = true;
   } else if (sendMode === 'live') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
     enforcePilotFirewall(dataEnv, 'send_live_gmail');
     enforcePilotFirewall(config.activeDataEnv, 'send_live_gmail');
   } else if (sendMode === 'pilot_allowlist') {
@@ -2709,6 +2744,8 @@ async function handleSendPendingAttachEmail({ env, saToken, actor, config, body,
       if (!pilotCred || !pilotCred.encryptedTokens || !config.hasOauthMasterKey) useSimulation = true;
     }
     if (!useSimulation) {
+      const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+      if (ksBlocked) return ksBlocked;
       const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
       const disallowed = [toEmail, ...forcedCc].filter((addr) => addr && !allowlist.includes(addr));
       if (disallowed.length > 0) {

@@ -26,6 +26,7 @@ import {
 import {
   ACCOUNT_GROUPS,
   BUSINESS_CATEGORIES,
+  DEFAULT_FOUNDER_KILL_SWITCHES,
   EXTENDED_VOUCHER_TYPES,
   OPEX_GROUPS,
   OPEX_GROUP_LABELS,
@@ -33,7 +34,9 @@ import {
   VOUCHER_TYPES,
   computeFundLedgerDelta,
   evaluateGoLive7Gates,
-  normalizeCommissionPolicyPayload
+  evaluateLiveAccessPolicy,
+  normalizeCommissionPolicyPayload,
+  normalizeFounderKillSwitches
 } from '../_lib/opsFinanceSchema.js';
 import {
   SUPER_ADMIN_EMAIL,
@@ -67,6 +70,38 @@ export async function onRequestOptions(context) {
     return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
   }
   return new Response(null, { status: 204, headers: buildCorsHeaders(origin) });
+}
+
+function isStrictFounder(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || String(actor.staffRole || '').trim().toLowerCase() === 'founder'
+  );
+}
+
+function extractKillSwitchesFromDocs(config = {}, rawDocData = {}) {
+  const fin = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object'
+    ? config.financeLiveConfig
+    : {};
+  const raw = rawDocData && typeof rawDocData === 'object' ? rawDocData : {};
+  const merged = {
+    ...DEFAULT_FOUNDER_KILL_SWITCHES,
+    ...fin,
+    ...raw
+  };
+  if (typeof raw.killSwitchFinanceWrite === 'boolean') {
+    merged.killSwitchFinanceWrite = raw.killSwitchFinanceWrite;
+  } else if (typeof fin.killSwitchFinanceWrite === 'boolean') {
+    merged.killSwitchFinanceWrite = fin.killSwitchFinanceWrite;
+  }
+  if (typeof raw.killSwitchRealEmailSend === 'boolean') {
+    merged.killSwitchRealEmailSend = raw.killSwitchRealEmailSend;
+  } else if (typeof fin.killSwitchRealEmailSend === 'boolean') {
+    merged.killSwitchRealEmailSend = fin.killSwitchRealEmailSend;
+  }
+  return normalizeFounderKillSwitches(merged);
 }
 
 function canActorSendFromMailbox(actor, credDoc) {
@@ -118,11 +153,23 @@ function toSafeMailboxView(docId, credDoc, actor) {
 }
 
 async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
-  const [config, stampDoc, mailList] = await Promise.all([
+  const [config, rawCfgDoc, stampDoc, mailList] = await Promise.all([
     loadOpsSystemConfig(env, saToken, fetcher),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null),
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'index_stamp', fetcher).catch(() => null),
     fsListCollection(env, saToken, OPS_COLLECTIONS.MAIL_CREDENTIALS, { pageSize: 100 }, fetcher).catch(() => ({ docs: [] }))
   ]);
+
+  const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
+  const enrichedConfig = {
+    ...config,
+    ...killSwitches,
+    killSwitches,
+    liveAccessPolicy,
+    separateCommissionToggleRemoved: true,
+    vatIncludedInSalePrice: true
+  };
 
   const stampData = stampDoc?.data || {};
   const indexStamp = {
@@ -159,11 +206,40 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
   return jsonResponse({
     ok: true,
     actor,
-    config,
+    config: enrichedConfig,
+    killSwitches,
+    liveAccessPolicy,
+    separateCommissionToggleRemoved: true,
+    vatIncludedInSalePrice: true,
     indexStamp,
     allowedMailboxes,
     pilotEndToEndReady: true,
     pilotCapabilities
+  }, 200, corsHeaders);
+}
+
+async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
+  const [config, rawCfgDoc] = await Promise.all([
+    loadOpsSystemConfig(env, saToken, fetcher),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null)
+  ]);
+  const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
+  return jsonResponse({
+    ok: true,
+    actor,
+    config: {
+      ...config,
+      ...killSwitches,
+      killSwitches,
+      liveAccessPolicy,
+      separateCommissionToggleRemoved: true,
+      vatIncludedInSalePrice: true
+    },
+    killSwitches,
+    liveAccessPolicy,
+    separateCommissionToggleRemoved: true,
+    vatIncludedInSalePrice: true
   }, 200, corsHeaders);
 }
 
@@ -609,6 +685,29 @@ function validateAllowedMstLookupUrl(rawUrl, env = null) {
 async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, corsHeaders) {
   const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (personaBlock) return personaBlock;
+
+  const patch = (body?.financeLiveConfig && typeof body.financeLiveConfig === 'object')
+    ? body.financeLiveConfig
+    : (body || {});
+
+  const wantsKillSwitchMutation = (
+    body?.killSwitchFinanceWrite !== undefined
+    || body?.killSwitchRealEmailSend !== undefined
+    || patch?.killSwitchFinanceWrite !== undefined
+    || patch?.killSwitchRealEmailSend !== undefined
+  );
+  if (wantsKillSwitchMutation && !isStrictFounder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FOUNDER_ONLY_KILL_SWITCH',
+        message: 'Chi Founder / SuperAdmin moi co quyen bat/tat phanh khan cap.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
   if (!canManageFinanceConfig(actor)) {
     return jsonResponse(
       { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen cap nhat cau hinh tai chinh.' },
@@ -617,9 +716,6 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
     );
   }
 
-  const patch = (body?.financeLiveConfig && typeof body.financeLiveConfig === 'object')
-    ? body.financeLiveConfig
-    : (body || {});
   if (patch.mstLookupUrl !== undefined) {
     const check = validateAllowedMstLookupUrl(patch.mstLookupUrl, env);
     if (!check.ok) {
@@ -638,12 +734,37 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
     const existing = snapMap.get(cfgName)?.data || {};
     const nextFinanceCfg = normalizeFinanceLiveConfig(existing.financeLiveConfig, patch);
 
+    const prevKs = extractKillSwitchesFromDocs({ financeLiveConfig: existing.financeLiveConfig }, existing);
+    let nextKs = prevKs;
+    if (wantsKillSwitchMutation && isStrictFounder(actor)) {
+      const rawFinWrite = body?.killSwitchFinanceWrite !== undefined ? body.killSwitchFinanceWrite : patch?.killSwitchFinanceWrite;
+      const rawMailSend = body?.killSwitchRealEmailSend !== undefined ? body.killSwitchRealEmailSend : patch?.killSwitchRealEmailSend;
+      const rawReason = body?.killSwitchReason !== undefined
+        ? body.killSwitchReason
+        : (patch?.killSwitchReason !== undefined ? patch.killSwitchReason : prevKs.killSwitchReason);
+      nextKs = normalizeFounderKillSwitches({
+        killSwitchFinanceWrite: rawFinWrite !== undefined ? Boolean(rawFinWrite) : prevKs.killSwitchFinanceWrite,
+        killSwitchRealEmailSend: rawMailSend !== undefined ? Boolean(rawMailSend) : prevKs.killSwitchRealEmailSend,
+        killSwitchReason: sanitizeOpsText(rawReason || '', 240),
+        killSwitchUpdatedAt: nowIso,
+        killSwitchUpdatedBy: actor.email
+      });
+    }
+
+    const nextFinanceWithKs = {
+      ...nextFinanceCfg,
+      ...nextKs,
+      separateCommissionToggleRemoved: true
+    };
+
     tx.set(
       OPS_COLLECTIONS.SYSTEM_CONFIG,
       'default',
       {
         ...existing,
-        financeLiveConfig: nextFinanceCfg,
+        ...nextKs,
+        financeLiveConfig: nextFinanceWithKs,
+        separateCommissionToggleRemoved: true,
         updatedBy: actor.email,
         updatedAt: nowIso
       }
@@ -662,14 +783,116 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
         bankAccountsCount: nextFinanceCfg.bankAccounts.length,
         vatRuleConfigured: nextFinanceCfg.vatRuleConfigured,
         commissionRuleConfigured: nextFinanceCfg.commissionRuleConfigured,
-        lockApproversCount: nextFinanceCfg.lockApproverEmails.length
+        lockApproversCount: nextFinanceCfg.lockApproverEmails.length,
+        killSwitchFinanceWrite: nextKs.killSwitchFinanceWrite,
+        killSwitchRealEmailSend: nextKs.killSwitchRealEmailSend
       }
     });
 
-    return nextFinanceCfg;
+    return {
+      financeLiveConfig: nextFinanceWithKs,
+      killSwitches: nextKs,
+      activeDataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot'
+    };
   }, { fetcher });
 
-  return jsonResponse({ ok: true, financeLiveConfig: saved }, 200, corsHeaders);
+  return jsonResponse({
+    ok: true,
+    financeLiveConfig: saved.financeLiveConfig,
+    killSwitches: saved.killSwitches,
+    liveAccessPolicy: evaluateLiveAccessPolicy({ activeDataEnv: saved.activeDataEnv, ...saved.killSwitches }),
+    separateCommissionToggleRemoved: true,
+    vatIncludedInSalePrice: true
+  }, 200, corsHeaders);
+}
+
+async function handleSetKillSwitches(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+  if (!isStrictFounder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FOUNDER_ONLY_KILL_SWITCH',
+        message: 'Chi Founder / SuperAdmin moi co quyen bat/tat phanh khan cap.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const cfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default');
+    const snapMap = await tx.batchGet([cfgName]);
+    const existing = snapMap.get(cfgName)?.data || {};
+    const prevKs = extractKillSwitchesFromDocs({ financeLiveConfig: existing.financeLiveConfig }, existing);
+
+    const nextFinWrite = body?.killSwitchFinanceWrite !== undefined
+      ? Boolean(body.killSwitchFinanceWrite)
+      : prevKs.killSwitchFinanceWrite;
+    const nextRealEmail = body?.killSwitchRealEmailSend !== undefined
+      ? Boolean(body.killSwitchRealEmailSend)
+      : prevKs.killSwitchRealEmailSend;
+    const rawReason = body?.killSwitchReason !== undefined
+      ? body.killSwitchReason
+      : (body?.reason !== undefined ? body.reason : prevKs.killSwitchReason);
+
+    const nextKs = normalizeFounderKillSwitches({
+      killSwitchFinanceWrite: nextFinWrite,
+      killSwitchRealEmailSend: nextRealEmail,
+      killSwitchReason: sanitizeOpsText(rawReason || '', 240),
+      killSwitchUpdatedAt: nowIso,
+      killSwitchUpdatedBy: actor.email
+    });
+
+    const existingFin = existing.financeLiveConfig && typeof existing.financeLiveConfig === 'object'
+      ? existing.financeLiveConfig
+      : {};
+
+    tx.set(
+      OPS_COLLECTIONS.SYSTEM_CONFIG,
+      'default',
+      {
+        ...existing,
+        ...nextKs,
+        financeLiveConfig: {
+          ...existingFin,
+          ...nextKs,
+          separateCommissionToggleRemoved: true
+        },
+        separateCommissionToggleRemoved: true,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      }
+    );
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'set_kill_switches',
+      entityType: 'system_config',
+      entityId: 'default',
+      dataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot',
+      detail: {
+        killSwitchFinanceWrite: nextKs.killSwitchFinanceWrite,
+        killSwitchRealEmailSend: nextKs.killSwitchRealEmailSend,
+        killSwitchReason: nextKs.killSwitchReason
+      }
+    });
+
+    return {
+      killSwitches: nextKs,
+      activeDataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot'
+    };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    killSwitches: saved.killSwitches,
+    liveAccessPolicy: evaluateLiveAccessPolicy({ activeDataEnv: saved.activeDataEnv, ...saved.killSwitches }),
+    separateCommissionToggleRemoved: true,
+    vatIncludedInSalePrice: true
+  }, 200, corsHeaders);
 }
 
 async function handleUpdateCounterSeed(env, saToken, actor, body, fetcher, corsHeaders) {
@@ -769,12 +992,16 @@ async function handleUpdateCounterSeed(env, saToken, actor, body, fetcher, corsH
 }
 
 async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoLive = false } = {}) {
-  const [config, counterList, supplierList, mailList] = await Promise.all([
+  const [config, rawCfgDoc, counterList, supplierList, mailList] = await Promise.all([
     loadOpsSystemConfig(env, saToken, fetcher),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null),
     fsListCollection(env, saToken, OPS_COLLECTIONS.COUNTERS, { pageSize: 100 }, fetcher).catch(() => ({ docs: [] })),
     fsListCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 1000 }, fetcher).catch(() => ({ docs: [] })),
     fsListCollection(env, saToken, OPS_COLLECTIONS.MAIL_CREDENTIALS, { pageSize: 100 }, fetcher).catch(() => ({ docs: [] }))
   ]);
+
+  const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
 
   const liveCounters = [];
   for (const row of (counterList?.docs || [])) {
@@ -836,7 +1063,9 @@ async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoL
   });
 
   return {
-    config,
+    config: { ...config, ...killSwitches, killSwitches, liveAccessPolicy },
+    killSwitches,
+    liveAccessPolicy,
     liveCounters,
     metrics: {
       suppliersCount,
@@ -867,6 +1096,10 @@ async function handleGoLiveStatus(env, saToken, actor, body, fetcher, corsHeader
     activeDataEnv: status.config.activeDataEnv,
     counterMode: status.config.counterMode,
     goLiveVerifiedAt: status.config.goLiveVerifiedAt,
+    killSwitches: status.killSwitches,
+    liveAccessPolicy: status.liveAccessPolicy,
+    separateCommissionToggleRemoved: true,
+    vatIncludedInSalePrice: true,
     metrics: status.metrics,
     counters: status.liveCounters,
     financeLiveConfig: status.config.financeLiveConfig,
@@ -947,6 +1180,10 @@ async function handlePromotePilotToLive(env, saToken, actor, body, fetcher, cors
     activeDataEnv: 'live',
     counterMode: 'live_locked',
     goLiveVerifiedAt: nowIso,
+    killSwitches: status.killSwitches,
+    liveAccessPolicy: evaluateLiveAccessPolicy({ activeDataEnv: 'live', ...status.killSwitches }),
+    separateCommissionToggleRemoved: true,
+    vatIncludedInSalePrice: true,
     suppliersPreserved: status.metrics.suppliersCount,
     verifiedSupplierEmailsCount: status.metrics.verifiedSupplierEmailsCount,
     gates: status.evaluation.gates,
@@ -2636,11 +2873,17 @@ export async function onRequestPost(context) {
     if (action === 'bootstrap') {
       return await handleBootstrap(env, auth.saToken, auth.actor, fetcher, corsHeaders);
     }
+    if (action === 'get_config') {
+      return await handleGetConfig(env, auth.saToken, auth.actor, fetcher, corsHeaders);
+    }
     if (action === 'rebuild_order_index') {
       return await handleRebuildOrderIndex(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
-    if (action === 'save_finance_live_config') {
+    if (action === 'save_finance_live_config' || action === 'update_finance_config') {
       return await handleSaveFinanceLiveConfig(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'set_kill_switches') {
+      return await handleSetKillSwitches(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'update_counter_seed') {
       return await handleUpdateCounterSeed(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

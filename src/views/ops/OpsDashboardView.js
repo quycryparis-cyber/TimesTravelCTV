@@ -16,6 +16,7 @@
  *   unallocated confirmed cash notice, Excel export & quick-access Monthly My Orders export.
  */
 import { buildOpsWorkbookXlsx, triggerXlsxDownload } from '../../utils/OpsXlsxBuilder.js';
+import { mountDateRangePicker } from '../../utils/DateRangePicker.js';
 
 const BRANCH_OPTIONS = Object.freeze([
   { value: '', label: 'Tất cả chi nhánh' },
@@ -206,6 +207,7 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
   };
 
   let destroyed = false;
+  let activePeriodPicker = null;
   let dashData = null;
   let reportData = null;
   let roomNightsData = null;
@@ -616,33 +618,48 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
 
     if (state.mode === 'custom') {
       const rangeBox = el(doc, 'div', 'ops-dash-custom-range');
-      const inpFrom = doc.createElement('input');
-      inpFrom.type = 'date';
-      inpFrom.className = 'ops-input ops-dash-date-input';
-      inpFrom.value = state.fromIso;
-      inpFrom.setAttribute('aria-label', 'Từ ngày');
-      inpFrom.addEventListener('change', () => { state.fromIso = inpFrom.value; });
-
-      const sep = el(doc, 'span', 'ops-dash-date-sep', 'đến');
-
-      const inpTo = doc.createElement('input');
-      inpTo.type = 'date';
-      inpTo.className = 'ops-input ops-dash-date-input';
-      inpTo.value = state.toIso;
-      inpTo.setAttribute('aria-label', 'Đến ngày');
-      inpTo.addEventListener('change', () => { state.toIso = inpTo.value; });
+      const drpHost = el(doc, 'div', 'ops-dash-drp-host');
+      drpHost.setAttribute('data-dash-drp', 'custom-period');
+      if (activePeriodPicker) {
+        try { activePeriodPicker.destroy(); } catch (_) {}
+        activePeriodPicker = null;
+      }
+      activePeriodPicker = mountDateRangePicker(drpHost, {
+        doc,
+        allowSameDay: true,
+        placeholder: 'Chọn khoảng ngày',
+        fromDate: state.fromIso || '',
+        toDate: state.toIso || '',
+        fromInputAttrs: {
+          'data-dash-filter': 'fromIso',
+          'aria-label': 'Từ ngày'
+        },
+        toInputAttrs: {
+          'data-dash-filter': 'toIso',
+          'aria-label': 'Đến ngày'
+        },
+        onChange: (range) => {
+          state.fromIso = range?.fromDate || '';
+          state.toIso = range?.toDate || '';
+        }
+      });
 
       const applyBtn = el(doc, 'button', 'ops-btn ops-dash-btn-terracotta ops-btn-sm', 'Áp dụng');
       applyBtn.type = 'button';
       applyBtn.addEventListener('click', () => {
+        if (activePeriodPicker) {
+          const cur = activePeriodPicker.getRange();
+          state.fromIso = cur?.fromDate || '';
+          state.toIso = cur?.toDate || '';
+        }
         if (!state.fromIso || !state.toIso) {
-          ctx.onToast?.('Vui lòng chọn đủ ngày bắt đầu và kết thúc.', 'error');
+          ctx.onToast?.('Vui lòng chọn khoảng ngày cần xem.', 'error');
           return;
         }
         loadAll();
       });
 
-      rangeBox.append(inpFrom, sep, inpTo, applyBtn);
+      rangeBox.append(drpHost, applyBtn);
       bar.appendChild(rangeBox);
     }
 
@@ -1833,8 +1850,16 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     root.appendChild(buildMyOrdersMonthlyCard());
   }
 
+  function destroyActivePeriodPicker() {
+    if (activePeriodPicker) {
+      try { activePeriodPicker.destroy(); } catch (_) {}
+      activePeriodPicker = null;
+    }
+  }
+
   function render() {
     if (destroyed) return;
+    destroyActivePeriodPicker();
     root.innerHTML = '';
     if (state.surface === 'finance_report') {
       renderFinanceReportView();
@@ -1849,5 +1874,6 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
 
   return () => {
     destroyed = true;
+    destroyActivePeriodPicker();
   };
 }

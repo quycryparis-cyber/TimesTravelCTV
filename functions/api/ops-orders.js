@@ -940,10 +940,16 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     ? String(orderBase.bookedDate).slice(0, 10)
     : getVnDateParts(Number.isFinite(bookedTs) ? bookedTs : Date.now()).isoDate;
 
+  const createdTs = Date.parse(orderBase.createdAt || '');
+  const createdDateVn = /^\d{4}-\d{2}-\d{2}$/.test(String(orderBase.createdDateVn || ''))
+    ? String(orderBase.createdDateVn).slice(0, 10)
+    : (Number.isFinite(createdTs) ? getVnDateParts(createdTs).isoDate : '');
+
   const mergedOrder = {
     ...orderBase,
     status,
     bookedDate,
+    ...(createdDateVn ? { createdDateVn } : {}),
     itemIds: items.map((it) => it.itemId).filter(Boolean),
     itemCount: items.length,
     primaryServiceName: sanitizeOpsText(
@@ -1487,6 +1493,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       createdBy: actor.email,
       createdByName: actor.name,
       createdAt: nowIso,
+      createdDateVn: getVnDateParts(Date.parse(nowIso) || Date.now()).isoDate,
       updatedAt: nowIso
     };
 
@@ -1779,6 +1786,7 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       createdBy: actor.email,
       createdByName: actor.name,
       createdAt: nowIso,
+      createdDateVn: getVnDateParts(Date.parse(nowIso) || Date.now()).isoDate,
       updatedAt: nowIso
     };
 
@@ -1891,6 +1899,14 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
         throw Object.assign(new Error('INVALID_BOOKING_DATE'), { status: 400, code: 'INVALID_BOOKING_DATE' });
       }
       nextBase.bookingDate = bd.value;
+    }
+    // v6.8.23 (#14): NEVER overwrite createdAt or createdDateVn on update; NEVER substitute createdDateVn for bookingDate
+    if (cur.createdAt) nextBase.createdAt = cur.createdAt;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(cur.createdDateVn || ''))) {
+      nextBase.createdDateVn = String(cur.createdDateVn).slice(0, 10);
+    } else if (cur.createdAt) {
+      const curCreatedTs = Date.parse(cur.createdAt);
+      if (Number.isFinite(curCreatedTs)) nextBase.createdDateVn = getVnDateParts(curCreatedTs).isoDate;
     }
     if (patch.customerId !== undefined) nextBase.customerId = cleanOpsDocId(patch.customerId, 64);
     if (patch.customerType !== undefined) {
@@ -2987,6 +3003,7 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       createdBy: actor.email,
       createdByName: actor.name,
       createdAt: nowIso,
+      createdDateVn: getVnDateParts(Date.parse(nowIso) || Date.now()).isoDate,
       updatedAt: nowIso
     };
 
@@ -3692,6 +3709,7 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
       createdBy: actor.email,
       createdByName: actor.name,
       createdAt: nowIso,
+      createdDateVn: getVnDateParts(Date.parse(nowIso) || Date.now()).isoDate,
       updatedAt: nowIso
     };
 

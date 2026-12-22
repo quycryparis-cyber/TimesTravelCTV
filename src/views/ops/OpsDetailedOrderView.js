@@ -40,6 +40,7 @@ import {
 } from '../../utils/ChildAgeBirthdateParser.js';
 import {
   lookupOpsRoomNightlySellPrice,
+  selectEligibleProgram,
   createLookupSequencer
 } from '../../utils/OpsRoomPriceLookup.js';
 
@@ -183,6 +184,21 @@ function getVnTodayIso() {
   return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
 }
 
+function formatIsoDateVi(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim().slice(0, 10));
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+}
+
+function extractVnDateIso(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const direct = normalizeBookingDateIso(s);
+  if (direct && /^\d{4}-\d{2}-\d{2}$/.test(s)) return direct;
+  const ts = Date.parse(s);
+  if (!Number.isFinite(ts)) return '';
+  return new Date(ts + 7 * 3600000).toISOString().slice(0, 10);
+}
+
 function normalizeBookingDateIso(raw) {
   const s = String(raw || '').trim().slice(0, 10);
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
@@ -260,6 +276,7 @@ function createRoomLine(overrides = {}) {
     manualSellOverride,
     quoteSellLocked: !manualSellOverride && (overrides.quoteSellLocked === true || (prefilledSell && overrides.sellSource !== 'web')),
     sellSource: manualSellOverride ? 'manual' : (prefilledSell ? String(overrides.sellSource || 'quote') : ''),
+    selectedProgramKey: String(overrides.selectedProgramKey || ''),
     lookup: null,
     lookupKey: '',
     lookupLoading: false,
@@ -536,6 +553,13 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     allowReuseQuoteCode: false,
     orderName: initialOrderName,
     bookingDate: normalizeBookingDateIso(params.bookingDate) || getVnTodayIso(),
+    bookingDateEditorOpen: false,
+    createdDateVn: extractVnDateIso(params.createdDateVn || params.createdAt || ''),
+    savedOrderCode: String(params.orderCode || '').trim().toUpperCase(),
+    existingLookupText: String(params.existingOrderCode || ''),
+    existingOrderCode: String(params.existingOrderCode || '').trim().toUpperCase(),
+    attachLater: params.attachLater === true,
+    linkedOrder: null,
     orderNameLocked: Boolean(params.orderNameLocked || initialOrderName.trim()),
     internalNote: String(params.internalNote || ''),
     discountAmount: Math.round(Number(params.discountAmount) || 0),
@@ -1616,12 +1640,267 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
   guestEditor.append(custSearchWrap, gRow1, gRow2, gRow3, noteField);
 
-  // #6 Ngày đặt booking (mặc định hôm nay giờ VN, Sales sửa được khi nhập bù) — luôn hiển thị, không ẩn trong khung Chỉnh
+  // #14 Top card: Mã nội bộ (TIMESBK / Đã có đơn, gắn mã sau) + Dán mã báo giá (2 separate rows on mobile)
+  const internalCodeCard = doc.createElement('section');
+  internalCodeCard.className = 'ops-do-card ops-do-internal-code-card';
+  internalCodeCard.setAttribute('data-section', 'internal-code');
+
+  const existBox = doc.createElement('div');
+  existBox.className = 'ops-inline-panel';
+  existBox.setAttribute('data-existing-order-box', 'true');
+  existBox.style.padding = '10px 12px';
+  existBox.style.gap = '8px';
+
+  const savedBox = doc.createElement('div');
+  savedBox.className = 'ops-alert ops-alert-green';
+  savedBox.setAttribute('data-saved-success', 'true');
+  savedBox.style.marginBottom = '0';
+  savedBox.hidden = true;
+
+  const existField = doc.createElement('div');
+  existField.className = 'ops-field ops-combo-wrap';
+  const existLabel = doc.createElement('label');
+  existLabel.className = 'ops-label';
+  existLabel.textContent = 'Mã nội bộ';
+  const existInput = doc.createElement('input');
+  existInput.type = 'text';
+  existInput.className = 'ops-input';
+  existInput.autocomplete = 'off';
+  existInput.setAttribute('data-field', 'existingOrderLookup');
+  existInput.placeholder = 'Dán TIMESBK hoặc tìm đơn';
+  existInput.value = state.existingLookupText;
+  const existHelp = doc.createElement('p');
+  existHelp.className = 'ops-help';
+  existHelp.setAttribute('data-existing-help', 'true');
+  existHelp.textContent = 'Tìm bằng tên khách hoặc khách sạn';
+  const existDropdown = doc.createElement('div');
+  existDropdown.className = 'ops-combo-dropdown';
+  existDropdown.hidden = true;
+  existField.append(existLabel, existInput, existHelp, existDropdown);
+
+  const attachLabel = doc.createElement('label');
+  attachLabel.setAttribute('data-attach-later-label', 'true');
+  attachLabel.style.display = 'flex';
+  attachLabel.style.alignItems = 'center';
+  attachLabel.style.gap = '8px';
+  attachLabel.style.minHeight = '44px';
+  attachLabel.style.width = '100%';
+  attachLabel.style.boxSizing = 'border-box';
+  attachLabel.style.cursor = 'pointer';
+  attachLabel.style.fontWeight = '600';
+  attachLabel.style.fontSize = '13px';
+  const attachCheck = doc.createElement('input');
+  attachCheck.type = 'checkbox';
+  attachCheck.checked = state.attachLater === true;
+  attachCheck.setAttribute('data-field', 'attachLater');
+  attachLabel.append(attachCheck, doc.createTextNode('Đã có đơn, gắn mã sau'));
+
+  const existFeedback = doc.createElement('div');
+  existFeedback.setAttribute('data-existing-feedback', 'true');
+  existFeedback.style.display = 'flex';
+  existFeedback.style.flexDirection = 'column';
+  existFeedback.style.gap = '6px';
+  existFeedback.hidden = true;
+
+  existBox.append(savedBox, existField, attachLabel, existFeedback);
+
+  let existSearchTimer = null;
+  let existSearchSeq = 0;
+
+  function closeExistDropdown() {
+    existDropdown.hidden = true;
+    existDropdown.innerHTML = '';
+  }
+
+  function renderDetailedSavedBox() {
+    savedBox.innerHTML = '';
+    const code = state.savedOrderCode;
+    if (!code) {
+      savedBox.hidden = true;
+      return;
+    }
+    savedBox.hidden = false;
+    const lbl = doc.createElement('div');
+    lbl.className = 'ops-label';
+    lbl.textContent = 'Mã nội bộ';
+    const strong = doc.createElement('strong');
+    strong.setAttribute('data-saved-order-code', 'true');
+    strong.style.display = 'block';
+    strong.style.fontSize = '18px';
+    strong.textContent = code;
+    savedBox.append(lbl, strong);
+    if (state.createdDateVn) {
+      const cr = doc.createElement('div');
+      cr.className = 'ops-help';
+      cr.setAttribute('data-saved-created-date-vn', 'true');
+      cr.textContent = `Ngày tạo: ${formatIsoDateVi(state.createdDateVn)}`;
+      savedBox.appendChild(cr);
+    }
+  }
+
+  function renderExistFeedback() {
+    existFeedback.innerHTML = '';
+    if (state.attachLater) {
+      const info = doc.createElement('div');
+      info.className = 'ops-alert ops-alert-blue';
+      info.setAttribute('data-existing-state', 'pending-attach');
+      info.style.marginBottom = '0';
+      info.textContent = 'Đã chọn gắn mã sau: bạn có thể tạo hoặc gắn vào mã đơn có sẵn sau khi lưu.';
+      existFeedback.appendChild(info);
+      existFeedback.hidden = false;
+      return;
+    }
+    if (state.linkedOrder) {
+      const ord = state.linkedOrder;
+      const box = doc.createElement('div');
+      box.className = 'ops-alert ops-alert-blue';
+      box.setAttribute('data-existing-state', 'linked');
+      box.style.marginBottom = '0';
+      box.style.display = 'flex';
+      box.style.flexWrap = 'wrap';
+      box.style.alignItems = 'center';
+      box.style.gap = '8px';
+      const codeStrong = doc.createElement('strong');
+      codeStrong.textContent = ord.orderCode || state.existingOrderCode;
+      const metaSpan = doc.createElement('span');
+      metaSpan.textContent = [ord.guestRepName ? `Khách: ${ord.guestRepName}` : '', ord.orderName || ''].filter(Boolean).join(' · ');
+      const openBtn = doc.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      openBtn.textContent = 'Mở đơn này';
+      openBtn.addEventListener('click', () => {
+        const targetCode = ord.orderCode || state.existingOrderCode;
+        if (!targetCode) return;
+        if (typeof ctx.onOpenOrderDetail === 'function') ctx.onOpenOrderDetail(targetCode);
+        else if (typeof ctx.navigate === 'function') ctx.navigate('order-detail', { orderCode: targetCode });
+      });
+      const clearBtn = doc.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      clearBtn.textContent = 'Bỏ chọn';
+      clearBtn.addEventListener('click', () => {
+        state.linkedOrder = null;
+        state.existingOrderCode = '';
+        state.existingLookupText = '';
+        existInput.value = '';
+        renderExistFeedback();
+      });
+      box.append(codeStrong, metaSpan, openBtn, clearBtn);
+      existFeedback.appendChild(box);
+      existFeedback.hidden = false;
+      return;
+    }
+    existFeedback.hidden = true;
+  }
+
+  async function runExistSearch(raw) {
+    const seq = ++existSearchSeq;
+    const q = String(raw || '').trim();
+    if (!q) {
+      closeExistDropdown();
+      return;
+    }
+    const upper = q.toUpperCase();
+    try {
+      let matches = [];
+      if (/^TIMESBK\d{3,}$/i.test(upper) && typeof ctx.client?.getOrder === 'function') {
+        const res = await ctx.client.getOrder(upper);
+        if (destroyed || seq !== existSearchSeq) return;
+        if (res?.order) matches = [res.order];
+      } else if (typeof ctx.client?.listOrders === 'function') {
+        const res = await ctx.client.listOrders({ q, limit: 8 });
+        if (destroyed || seq !== existSearchSeq) return;
+        matches = Array.isArray(res?.orders) ? res.orders : (Array.isArray(res?.items) ? res.items : []);
+      }
+      existDropdown.innerHTML = '';
+      if (!matches.length) {
+        closeExistDropdown();
+        return;
+      }
+      for (const ord of matches.slice(0, 8)) {
+        const opt = doc.createElement('button');
+        opt.type = 'button';
+        opt.className = 'ops-combo-option';
+        opt.textContent = `${ord.orderCode || ''} — ${ord.guestRepName || 'Chưa rõ khách'}${ord.orderName ? ` (${ord.orderName})` : ''}`;
+        opt.addEventListener('click', () => {
+          state.linkedOrder = ord;
+          state.existingOrderCode = String(ord.orderCode || '').trim().toUpperCase();
+          state.existingLookupText = state.existingOrderCode;
+          existInput.value = state.existingOrderCode;
+          closeExistDropdown();
+          renderExistFeedback();
+        });
+        existDropdown.appendChild(opt);
+      }
+      existDropdown.hidden = false;
+    } catch (_) {
+      if (!destroyed && seq === existSearchSeq) closeExistDropdown();
+    }
+  }
+
+  existInput.addEventListener('input', () => {
+    const raw = existInput.value.trim();
+    state.existingLookupText = existInput.value;
+    state.linkedOrder = null;
+    state.existingOrderCode = /^TIMESBK\d{3,}$/i.test(raw) ? raw.toUpperCase() : '';
+    clearTimeout(existSearchTimer);
+    closeExistDropdown();
+    renderExistFeedback();
+    if (!raw) return;
+    existSearchTimer = setTimeout(() => runExistSearch(raw), 280);
+  });
+
+  attachCheck.addEventListener('change', () => {
+    state.attachLater = attachCheck.checked;
+    if (state.attachLater) {
+      state.linkedOrder = null;
+      state.existingOrderCode = '';
+      state.existingLookupText = '';
+      existInput.value = '';
+      closeExistDropdown();
+    }
+    existInput.disabled = state.attachLater || readOnly;
+    renderExistFeedback();
+  });
+  existInput.disabled = state.attachLater || readOnly;
+  attachCheck.disabled = readOnly;
+
+  internalCodeCard.append(existBox, quoteBar);
+
+  // #6 / #14 Ngày đặt (thu gọn 1 dòng: "Ngày đặt: DD/MM/YYYY [Chỉnh]") + Ngày tạo chỉ đọc giờ VN
   const bookingDateField = doc.createElement('div');
   bookingDateField.className = 'ops-field ops-do-booking-date-field';
   bookingDateField.setAttribute('data-booking-date-box', 'true');
   bookingDateField.style.marginTop = '10px';
-  bookingDateField.style.maxWidth = '260px';
+
+  const bookingDateSummary = doc.createElement('div');
+  bookingDateSummary.setAttribute('data-booking-date-summary', 'true');
+  bookingDateSummary.style.display = 'flex';
+  bookingDateSummary.style.flexWrap = 'wrap';
+  bookingDateSummary.style.alignItems = 'center';
+  bookingDateSummary.style.gap = '6px';
+  bookingDateSummary.style.fontSize = '13px';
+  bookingDateSummary.style.color = '#475569';
+
+  const bookingDatePrefix = doc.createElement('span');
+  bookingDatePrefix.textContent = 'Ngày đặt:';
+  const bookingDateDisplay = doc.createElement('strong');
+  bookingDateDisplay.setAttribute('data-booking-date-display', 'true');
+  bookingDateDisplay.style.color = '#0F172A';
+  bookingDateDisplay.textContent = formatIsoDateVi(state.bookingDate) || 'Chưa chọn';
+  const bookingDateToggleBtn = doc.createElement('button');
+  bookingDateToggleBtn.type = 'button';
+  bookingDateToggleBtn.className = 'ops-do-link-btn';
+  bookingDateToggleBtn.setAttribute('data-action', 'toggle-booking-date-edit');
+  bookingDateToggleBtn.textContent = 'Chỉnh';
+  bookingDateSummary.append(bookingDatePrefix, bookingDateDisplay, bookingDateToggleBtn);
+
+  const bookingDateEditor = doc.createElement('div');
+  bookingDateEditor.setAttribute('data-booking-date-editor', 'true');
+  bookingDateEditor.style.marginTop = '8px';
+  bookingDateEditor.style.maxWidth = '260px';
+  bookingDateEditor.hidden = !state.bookingDateEditorOpen;
+
   const bookingDateLbl = doc.createElement('label');
   bookingDateLbl.className = 'ops-label';
   bookingDateLbl.textContent = 'Ngày đặt booking';
@@ -1633,15 +1912,48 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   const bookingDateHint = doc.createElement('p');
   bookingDateHint.className = 'ops-help';
   bookingDateHint.textContent = 'Mặc định hôm nay (giờ Việt Nam). Sửa lại nếu nhập bù booking đã đặt ngày khác.';
-  bookingDateInput.addEventListener('input', () => {
+  bookingDateEditor.append(bookingDateLbl, bookingDateInput, bookingDateHint);
+
+  const createdDateLine = doc.createElement('div');
+  createdDateLine.className = 'ops-help';
+  createdDateLine.setAttribute('data-created-date-vn', 'true');
+  createdDateLine.style.marginTop = '4px';
+  createdDateLine.hidden = true;
+
+  function syncBookingDateUi() {
+    bookingDateDisplay.textContent = formatIsoDateVi(state.bookingDate) || 'Chưa chọn';
+    bookingDateEditor.hidden = !state.bookingDateEditorOpen;
+    bookingDateToggleBtn.textContent = state.bookingDateEditorOpen ? 'Xong' : 'Chỉnh';
+    if (state.createdDateVn) {
+      createdDateLine.textContent = `Ngày tạo: ${formatIsoDateVi(state.createdDateVn)}`;
+      createdDateLine.hidden = false;
+    } else {
+      createdDateLine.textContent = '';
+      createdDateLine.hidden = true;
+    }
+  }
+
+  bookingDateToggleBtn.addEventListener('click', () => {
+    state.bookingDateEditorOpen = !state.bookingDateEditorOpen;
+    syncBookingDateUi();
+    if (state.bookingDateEditorOpen) bookingDateInput.focus();
+  });
+
+  const onBookingDateChanged = () => {
     const v = normalizeBookingDateIso(bookingDateInput.value);
     state.bookingDate = v;
     bookingDateInput.classList.toggle('is-error', !v);
+    syncBookingDateUi();
     resetSubmissionKey();
     if (v) refreshAllRoomPriceLookups('booking-date');
-  });
-  bookingDateField.append(bookingDateLbl, bookingDateInput, bookingDateHint);
-  guestCard.append(guestSummaryRow, bookingDateField, quoteBar, guestEditor);
+  };
+  bookingDateInput.addEventListener('input', onBookingDateChanged);
+  bookingDateInput.addEventListener('change', onBookingDateChanged);
+  bookingDateField.append(bookingDateSummary, bookingDateEditor, createdDateLine);
+  syncBookingDateUi();
+  renderDetailedSavedBox();
+  renderExistFeedback();
+  guestCard.append(guestSummaryRow, bookingDateField, guestEditor);
 
   function syncGuestCardUi() {
     const guestTxt = state.guestRepName.trim() || 'Chưa nhập tên khách';
@@ -1697,7 +2009,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     updateTotalsUi();
   });
 
-  leftCol.append(guestCard, svcSecHead, servicesHost, addServiceBtn);
+  leftCol.append(internalCodeCard, guestCard, svcSecHead, servicesHost, addServiceBtn);
 
   // 3. Sticky Right Summary ("Tóm tắt tiền")
   const rightCol = doc.createElement('aside');
@@ -2084,6 +2396,53 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       if (lk.programBadgeText) {
         addLine(lk.programBadgeText, { 'data-program-badge': 'true' }, { fontSize: '11.5px', fontWeight: '700', color: '#7A1638' });
       }
+      if (lk.ok && Array.isArray(lk.eligiblePrograms) && lk.eligiblePrograms.length > 1) {
+        const progWrap = doc.createElement('div');
+        progWrap.setAttribute('data-ops-program-wrap', 'true');
+        progWrap.style.display = 'flex';
+        progWrap.style.flexWrap = 'wrap';
+        progWrap.style.alignItems = 'center';
+        progWrap.style.gap = '6px';
+        progWrap.style.margin = '4px 0';
+        const progLbl = doc.createElement('label');
+        progLbl.style.fontSize = '11.5px';
+        progLbl.style.fontWeight = '600';
+        progLbl.style.color = '#475569';
+        progLbl.textContent = 'Đổi chương trình:';
+        const progSel = doc.createElement('select');
+        progSel.className = 'ops-input';
+        progSel.setAttribute('data-ops-program-select', 'true');
+        progSel.style.fontSize = '12px';
+        progSel.style.minHeight = '34px';
+        progSel.style.width = 'auto';
+        progSel.style.maxWidth = '100%';
+        for (const p of lk.eligiblePrograms) {
+          const opt = doc.createElement('option');
+          opt.value = p.key;
+          const totalForQty = Math.round((Number(p.totalPerRoom) || 0) * qty);
+          opt.textContent = `${p.title}${p.isLowest ? ' (Thấp nhất)' : ''} — ${formatVnd(totalForQty)}`;
+          if (p.key === lk.selectedProgramKey || p.selected) opt.selected = true;
+          progSel.appendChild(opt);
+        }
+        progSel.addEventListener('change', () => {
+          const nextLk = selectEligibleProgram(lk, progSel.value);
+          if (!nextLk || !nextLk.ok) return;
+          rm.lookup = nextLk;
+          rm.selectedProgramKey = nextLk.selectedProgramKey || '';
+          rm.manualSellOverride = false;
+          rm.quoteSellLocked = false;
+          rm.keepPriceNotice = false;
+          rm.unitSell = nextLk.unitSellPerNight;
+          rm.sellSource = 'web';
+          syncRoomSellInput(svc, rm);
+          resetSubmissionKey();
+          updateServiceLiveUi(svc);
+          updateTotalsUi();
+        });
+        progWrap.append(progLbl, progSel);
+        noteEl.appendChild(progWrap);
+        noteEl.hidden = false;
+      }
       if (lk.ok) {
         if (lk.isUniformRate) {
           addLine(
@@ -2184,14 +2543,17 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       checkIn: svc.checkIn,
       checkOut: svc.checkOut,
       rooms: rm.qty,
-      bookingDate: state.bookingDate || undefined
+      bookingDate: state.bookingDate || undefined,
+      preferredProgramKey: rm.selectedProgramKey || undefined
     });
     rm.lookup = result;
     rm.lookupKey = buildRoomPriceKey(svc, rm);
     if (result.ok) {
+      rm.selectedProgramKey = result.selectedProgramKey || '';
       rm.unitSell = result.unitSellPerNight;
       rm.sellSource = 'web';
     } else {
+      rm.selectedProgramKey = '';
       rm.unitSell = null;
       rm.sellSource = '';
     }
@@ -2212,6 +2574,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       return;
     }
     rm.keepPriceNotice = false;
+    if (reason !== 'init') rm.selectedProgramKey = '';
     if (!isPriceContextComplete(svc, rm)) {
       rm.lookup = null;
       rm.lookupKey = '';
@@ -3739,6 +4102,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       if (!orderCode) {
         throw new Error('Máy chủ không trả về mã đơn hàng.');
       }
+      state.savedOrderCode = orderCode;
+      state.createdDateVn = extractVnDateIso(res?.order?.createdDateVn || res?.order?.createdAt || '') || getVnTodayIso();
+      syncBookingDateUi();
+      renderDetailedSavedBox();
 
       if (openEmailForIndex >= 0) {
         const targetItem = createdItems[openEmailForIndex] || createdItems[0] || null;
@@ -3830,6 +4197,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       closeDiscrepancyModal();
       if (customerSearchTimer) clearTimeout(customerSearchTimer);
       if (partnerSearchTimer) clearTimeout(partnerSearchTimer);
+      if (existSearchTimer) clearTimeout(existSearchTimer);
       doc.removeEventListener('click', onDocClick);
       doc.removeEventListener('keydown', onKeyDown);
       clearMountedWidgets(serviceWidgetCleanups);

@@ -540,7 +540,7 @@ test('v6.8.20 w1 [#6-b] detail view: legacy order shows "Thieu ngay", NEVER back
   const cell = env.host.querySelector('[data-order-info-field="bookingDate"]');
   assert.ok(cell, 'booking date cell rendered');
   assert.equal(cell.getAttribute('data-booking-date-missing'), 'true');
-  assert.match(cell.textContent, /Ngày đặt booking/);
+  assert.match(cell.textContent, /Ngày đặt/);
   assert.match(cell.textContent, /Thiếu ngày/);
   assert.equal(cell.textContent.includes(vnTodayIso().split('-').reverse().join('/')), false);
   assert.equal(cell.textContent.includes('01/12/2026'), false);

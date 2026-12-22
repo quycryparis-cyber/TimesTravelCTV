@@ -351,6 +351,125 @@ function formatVietnamOrderDateTime(raw) {
   return `${dd}/${mm}/${yyyy} · ${hh}:${mi}`;
 }
 
+function formatCreatedDateVnOnly(order) {
+  const pre = String(order?.createdDateVn || '').trim();
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(pre)) return pre;
+  if (/^\d{4}-\d{2}-\d{2}/.test(pre)) {
+    const f = formatDateDdMmYyyy(pre.slice(0, 10));
+    if (f) return f;
+  }
+  const raw = String(order?.createdAt || '').trim();
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return formatDateDdMmYyyy(raw);
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return '';
+  const vn = new Date(ms + 7 * 3600_000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = String(vn.getUTCFullYear());
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+function createCopyCodeSvg(doc, copied = false) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.6');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  if (copied) {
+    const p = doc.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M3.2 8.5l3 3 6.6-6.8');
+    svg.appendChild(p);
+  } else {
+    const rect = doc.createElementNS(ns, 'rect');
+    rect.setAttribute('x', '5.5');
+    rect.setAttribute('y', '5.5');
+    rect.setAttribute('width', '8');
+    rect.setAttribute('height', '8.5');
+    rect.setAttribute('rx', '1.5');
+    const back = doc.createElementNS(ns, 'path');
+    back.setAttribute('d', 'M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5');
+    svg.append(rect, back);
+  }
+  return svg;
+}
+
+async function copyOrderCodeToClipboard(doc, text) {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+  const nav = doc?.defaultView?.navigator || globalThis.navigator;
+  if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
+    try {
+      await nav.clipboard.writeText(clean);
+      return true;
+    } catch (_) {
+      // Fall through to execCommand fallback
+    }
+  }
+  if (!doc || typeof doc.execCommand !== 'function' || !doc.body) return false;
+  const ta = doc.createElement('textarea');
+  ta.value = clean;
+  ta.setAttribute('readonly', 'readonly');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  ta.style.pointerEvents = 'none';
+  ta.style.left = '-9999px';
+  doc.body.appendChild(ta);
+  try {
+    ta.focus();
+    ta.select();
+    if (typeof ta.setSelectionRange === 'function') {
+      ta.setSelectionRange(0, clean.length);
+    }
+    return Boolean(doc.execCommand('copy'));
+  } catch (_) {
+    return false;
+  } finally {
+    if (ta.parentNode) ta.parentNode.removeChild(ta);
+  }
+}
+
+function buildOrderCodeCopyButton(doc, order, onToast) {
+  const cleanCode = String(order?.orderCode || '').trim();
+  if (!cleanCode || order?.orderCodePending === true || order?.isPendingOrderCode === true) {
+    return null;
+  }
+  const btn = doc.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ops-copy-code-btn';
+  btn.setAttribute('aria-label', 'Sao chép mã nội bộ');
+  btn.setAttribute('title', 'Sao chép mã nội bộ');
+  btn.setAttribute('data-copy-order-code', cleanCode);
+  btn.appendChild(createCopyCodeSvg(doc, false));
+  let resetTimer = null;
+  btn.addEventListener('click', async (ev) => {
+    ev.stopPropagation();
+    ev.preventDefault();
+    const ok = await copyOrderCodeToClipboard(doc, cleanCode);
+    if (ok) {
+      btn.classList.add('is-copied');
+      btn.innerHTML = '';
+      btn.appendChild(createCopyCodeSvg(doc, true));
+      if (resetTimer) clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        btn.classList.remove('is-copied');
+        btn.innerHTML = '';
+        btn.appendChild(createCopyCodeSvg(doc, false));
+      }, 1600);
+      if (typeof onToast === 'function') onToast('Đã sao chép', 'success');
+    } else if (typeof onToast === 'function') {
+      onToast('Không thể sao chép mã nội bộ.', 'warn');
+    }
+  });
+  return btn;
+}
+
 function formatBranchOfficeLabel(branch, branchCode) {
   const raw = String(branch || branchCode || '').trim();
   if (!raw) return '';
@@ -2166,7 +2285,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
       const rBooked = doc.createElement('div');
       rBooked.className = 'ops-od-diff-row';
-      rBooked.innerHTML = '<span>Ngày đặt · giờ Việt Nam (không đổi)</span>';
+      rBooked.innerHTML = '<span>Ngày tạo · giờ Việt Nam (không đổi)</span>';
       const bookedStrong = doc.createElement('strong');
       bookedStrong.textContent = formatVietnamOrderDateTime(order.createdAt || order.bookedAt || order.orderDate);
       rBooked.appendChild(bookedStrong);
@@ -2174,7 +2293,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const ruleNote = doc.createElement('div');
       ruleNote.className = 'ops-help';
       ruleNote.style.marginTop = '4px';
-      ruleNote.textContent = 'Ngày đặt giữ theo lúc tạo đơn. Đổi ngày ở tại đúng dịch vụ, không ghi đè ngày của khách sạn khác.';
+      ruleNote.textContent = 'Ngày tạo giữ theo lúc tạo đơn. Đổi ngày ở tại đúng dịch vụ, không ghi đè ngày của khách sạn khác.';
       lockInfo.append(rCode, rBooked, ruleNote);
 
       const form = doc.createElement('div');
@@ -2835,15 +2954,20 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const idLeft = doc.createElement('div');
     idLeft.style.minWidth = '0';
     idLeft.style.flex = '1';
+    const codeRowWrap = doc.createElement('div');
+    codeRowWrap.className = 'ops-code-inline-wrap ops-od-code-row';
     const codeEyebrow = doc.createElement('p');
     codeEyebrow.className = 'ops-od-code-eyebrow';
     codeEyebrow.setAttribute('data-ops-order-code', order.orderCode);
     codeEyebrow.textContent = order.orderCode;
+    codeRowWrap.appendChild(codeEyebrow);
+    const copyCodeBtn = buildOrderCodeCopyButton(doc, order, ctx.onToast);
+    if (copyCodeBtn) codeRowWrap.appendChild(copyCodeBtn);
     const orderNameHeading = doc.createElement('h2');
     orderNameHeading.className = 'ops-od-order-name';
     orderNameHeading.setAttribute('data-ops-order-name', 'true');
     orderNameHeading.textContent = displayOrderName;
-    idLeft.append(codeEyebrow, orderNameHeading);
+    idLeft.append(codeRowWrap, orderNameHeading);
 
     const editOrderInfoBtn = doc.createElement('button');
     editOrderInfoBtn.type = 'button';
@@ -2897,25 +3021,31 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     const row2 = doc.createElement('div');
     row2.className = 'ops-od-info-row';
+    const bookingDateIsoView = normalizeBookingDateIso(order.bookingDate);
+    const bookingDateCell = mkInfoCell(
+      'Ngày đặt · giờ Việt Nam',
+      bookingDateIsoView ? (formatDateDdMmYyyy(bookingDateIsoView) || bookingDateIsoView) : 'Thiếu ngày',
+      'bookingDate'
+    );
+    bookingDateCell.setAttribute('data-booking-date-missing', bookingDateIsoView ? 'false' : 'true');
+    if (!bookingDateIsoView) bookingDateCell.classList.add('is-missing-date');
     row2.append(
-      mkInfoCell('Ngày đặt · giờ Việt Nam', formatVietnamOrderDateTime(order.createdAt || order.bookedAt || order.orderDate), 'bookedAt'),
+      bookingDateCell,
       mkInfoCell('Nhận phòng đầu tiên', formatDateDdMmYyyy(stayWin.firstCheckIn) || '—', 'firstCheckIn'),
       mkInfoCell('Trả phòng cuối cùng', formatDateDdMmYyyy(stayWin.lastCheckOut) || '—', 'lastCheckOut'),
       mkInfoCell('Thời gian lưu trú', stayWin.nights > 0 ? `${stayWin.nights} đêm` : '—', 'stayDuration')
     );
 
-    const row3 = doc.createElement('div');
-    row3.className = 'ops-od-info-row';
-    const bookingDateIsoView = normalizeBookingDateIso(order.bookingDate);
-    const bookingDateCell = mkInfoCell(
-      'Ngày đặt booking',
-      bookingDateIsoView ? (formatDateDdMmYyyy(bookingDateIsoView) || bookingDateIsoView) : 'Thiếu ngày',
-      'bookingDate'
-    );
-    bookingDateCell.setAttribute('data-booking-date-missing', bookingDateIsoView ? 'false' : 'true');
-    row3.append(bookingDateCell);
+    infoBox.append(row1, row2);
 
-    infoBox.append(row1, row2, row3);
+    const createdDateVnStr = formatCreatedDateVnOnly(order);
+    if (createdDateVnStr) {
+      const createdMeta = doc.createElement('div');
+      createdMeta.className = 'ops-od-created-meta';
+      createdMeta.setAttribute('data-order-info-field', 'createdDate');
+      createdMeta.textContent = `Ngày tạo: ${createdDateVnStr}`;
+      infoBox.appendChild(createdMeta);
+    }
 
     const orderNoteText = String(order.internalNote || '').trim();
     if (orderNoteText) {

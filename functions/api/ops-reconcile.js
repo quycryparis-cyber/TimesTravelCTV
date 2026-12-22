@@ -31,6 +31,7 @@ import {
   BANK_TX_DIRECTIONS,
   ALLOCATION_STATUSES,
   REVERSAL_MODES,
+  assertFinanceWriteAllowed,
   normalizeAccountGroup,
   buildCanonicalTxFingerprints,
   computeFundLedgerDelta,
@@ -3209,6 +3210,28 @@ export async function onRequestPost(context) {
 
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+    if (MUTATION_ACTIONS.has(action) && body?.saveAsDraft !== true) {
+      const rawCfgDoc = await fsGetDoc(env, auth.saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+      const rawCfg = rawCfgDoc?.data && typeof rawCfgDoc.data === 'object' ? rawCfgDoc.data : {};
+      const finCfg = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object' ? config.financeLiveConfig : {};
+      const ksCheck = assertFinanceWriteAllowed({
+        ...finCfg,
+        ...rawCfg,
+        killSwitchFinanceWrite: rawCfg.killSwitchFinanceWrite === true || finCfg.killSwitchFinanceWrite === true
+      });
+      if (!ksCheck.ok) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: ksCheck.error,
+            message: ksCheck.message,
+            killSwitch: 'killSwitchFinanceWrite'
+          },
+          ksCheck.status || 423,
+          corsHeaders
+        );
+      }
+    }
     if (action === 'list_transactions') {
       return await handleListTransactions(env, auth.saToken, auth.actor, config, body, nowMs, fetcher, corsHeaders);
     }

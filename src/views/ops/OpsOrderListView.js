@@ -10,6 +10,7 @@
  */
 
 import { OPS_UI_CONTRACT_VER, OPS_UI_EVENTS } from '../../utils/OpsClient.js';
+import { mountDateRangePicker } from '../../utils/DateRangePicker.js';
 import {
   createOpsPageSizeState,
   renderOpsPageSizeBar,
@@ -776,8 +777,17 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     win.addEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, handleCommentsUpdatedEvent);
   }
 
+  let activeFilterPickers = [];
+  const destroyFilterPickers = () => {
+    for (const p of activeFilterPickers) {
+      try { p.destroy(); } catch (_) {}
+    }
+    activeFilterPickers = [];
+  };
+
   const cleanup = () => {
     destroyed = true;
+    destroyFilterPickers();
     closeActionMenu();
     closeInlineModal();
     doc.removeEventListener('click', handleGlobalDocClick);
@@ -1569,6 +1579,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   });
 
   function renderFilterPanel() {
+    destroyFilterPickers();
     filterPanelSlot.innerHTML = '';
     if (!state.filterOpen) return;
 
@@ -1593,44 +1604,52 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     // 2-col Desktop, 1-col Mobile — shows ALL applicable fields in 1 click (NO "Lọc thêm")
     const grid = el(doc, 'div', 'tt-ol-filter-grid');
 
-    // 1. Ngày đặt booking (Từ ngày -> Đến ngày)
+    // 1. Ngày đặt booking — single-box DateRangePicker (allowSameDay: true)
     const fBooked = el(doc, 'div', 'tt-ol-field tt-ol-date-group');
     fBooked.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày đặt booking'));
-    const bookedPair = el(doc, 'div', 'tt-ol-date-pair');
-    const bookedFromInput = doc.createElement('input');
-    bookedFromInput.type = 'date';
-    bookedFromInput.className = 'tt-ol-input';
-    bookedFromInput.setAttribute('data-filter', 'bookedFrom');
-    bookedFromInput.setAttribute('aria-label', 'Ngày đặt booking từ ngày');
-    bookedFromInput.value = state.bookedFrom || '';
-    const bookedToInput = doc.createElement('input');
-    bookedToInput.type = 'date';
-    bookedToInput.className = 'tt-ol-input';
-    bookedToInput.setAttribute('data-filter', 'bookedTo');
-    bookedToInput.setAttribute('aria-label', 'Ngày đặt booking đến ngày');
-    bookedToInput.value = state.bookedTo || '';
-    bookedPair.append(bookedFromInput, el(doc, 'span', 'tt-ol-date-arrow', '\u2192'), bookedToInput);
-    fBooked.appendChild(bookedPair);
+    const bookedDrpHost = el(doc, 'div', 'tt-ol-drp-host');
+    bookedDrpHost.setAttribute('data-filter-drp', 'bookingDate');
+    const bookedPicker = mountDateRangePicker(bookedDrpHost, {
+      doc,
+      allowSameDay: true,
+      placeholder: 'Chọn khoảng ngày đặt',
+      fromDate: state.bookedFrom || '',
+      toDate: state.bookedTo || '',
+      fromInputAttrs: {
+        'data-filter': 'bookedFrom',
+        'aria-label': 'Ngày đặt booking từ ngày'
+      },
+      toInputAttrs: {
+        'data-filter': 'bookedTo',
+        'aria-label': 'Ngày đặt booking đến ngày'
+      }
+    });
+    activeFilterPickers.push(bookedPicker);
+    fBooked.appendChild(bookedDrpHost);
     grid.appendChild(fBooked);
 
-    // 2. Ngày lưu trú (check-in) (Từ ngày -> Đến ngày)
+    // 2. Ngày lưu trú (check-in) — single-box DateRangePicker (allowSameDay: true)
     const fStay = el(doc, 'div', 'tt-ol-field tt-ol-date-group');
     fStay.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày lưu trú (check-in)'));
-    const stayPair = el(doc, 'div', 'tt-ol-date-pair');
-    const fromInput = doc.createElement('input');
-    fromInput.type = 'date';
-    fromInput.className = 'tt-ol-input';
-    fromInput.setAttribute('data-filter', 'checkInFrom');
-    fromInput.setAttribute('aria-label', 'Ngày lưu trú check-in từ ngày');
-    fromInput.value = state.checkInFrom || state.dateFrom || '';
-    const toInput = doc.createElement('input');
-    toInput.type = 'date';
-    toInput.className = 'tt-ol-input';
-    toInput.setAttribute('data-filter', 'checkInTo');
-    toInput.setAttribute('aria-label', 'Ngày lưu trú check-in đến ngày');
-    toInput.value = state.checkInTo || state.dateTo || '';
-    stayPair.append(fromInput, el(doc, 'span', 'tt-ol-date-arrow', '\u2192'), toInput);
-    fStay.appendChild(stayPair);
+    const stayDrpHost = el(doc, 'div', 'tt-ol-drp-host');
+    stayDrpHost.setAttribute('data-filter-drp', 'checkInDate');
+    const stayPicker = mountDateRangePicker(stayDrpHost, {
+      doc,
+      allowSameDay: true,
+      placeholder: 'Chọn khoảng ngày lưu trú',
+      fromDate: state.checkInFrom || state.dateFrom || '',
+      toDate: state.checkInTo || state.dateTo || '',
+      fromInputAttrs: {
+        'data-filter': 'checkInFrom',
+        'aria-label': 'Ngày lưu trú check-in từ ngày'
+      },
+      toInputAttrs: {
+        'data-filter': 'checkInTo',
+        'aria-label': 'Ngày lưu trú check-in đến ngày'
+      }
+    });
+    activeFilterPickers.push(stayPicker);
+    fStay.appendChild(stayDrpHost);
     grid.appendChild(fStay);
 
     // 3. Trạng thái
@@ -1758,13 +1777,15 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const applyBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Áp dụng');
     applyBtn.type = 'button';
     applyBtn.addEventListener('click', () => {
+      const bkRange = bookedPicker.getRange();
+      const ciRange = stayPicker.getRange();
       state.status = statusSel.value;
-      state.bookedFrom = bookedFromInput.value;
-      state.bookedTo = bookedToInput.value;
-      state.checkInFrom = fromInput.value;
-      state.checkInTo = toInput.value;
-      state.dateFrom = fromInput.value;
-      state.dateTo = toInput.value;
+      state.bookedFrom = bkRange?.fromDate || '';
+      state.bookedTo = bkRange?.toDate || '';
+      state.checkInFrom = ciRange?.fromDate || '';
+      state.checkInTo = ciRange?.toDate || '';
+      state.dateFrom = state.checkInFrom;
+      state.dateTo = state.checkInTo;
       state.accountGroups = Array.from(draftAccSet);
       if (salesSel) state.salesEmail = salesSel.value;
       if (branchSel) state.branch = branchSel.value;
@@ -1853,12 +1874,117 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     uncSlot.appendChild(banner);
   }
 
+  function createCopyCodeSvg(copied = false) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = doc.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.6');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    if (copied) {
+      const p = doc.createElementNS(ns, 'path');
+      p.setAttribute('d', 'M3.2 8.5l3 3 6.6-6.8');
+      svg.appendChild(p);
+    } else {
+      const rect = doc.createElementNS(ns, 'rect');
+      rect.setAttribute('x', '5.5');
+      rect.setAttribute('y', '5.5');
+      rect.setAttribute('width', '8');
+      rect.setAttribute('height', '8.5');
+      rect.setAttribute('rx', '1.5');
+      const back = doc.createElementNS(ns, 'path');
+      back.setAttribute('d', 'M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5');
+      svg.append(rect, back);
+    }
+    return svg;
+  }
+
+  async function copyCodeToClipboard(text) {
+    const clean = String(text || '').trim();
+    if (!clean) return false;
+    const nav = doc?.defaultView?.navigator || globalThis.navigator;
+    if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
+      try {
+        await nav.clipboard.writeText(clean);
+        return true;
+      } catch (_) {
+        // Fall through to execCommand fallback
+      }
+    }
+    if (!doc || typeof doc.execCommand !== 'function' || !doc.body) return false;
+    const ta = doc.createElement('textarea');
+    ta.value = clean;
+    ta.setAttribute('readonly', 'readonly');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    ta.style.left = '-9999px';
+    doc.body.appendChild(ta);
+    try {
+      ta.focus();
+      ta.select();
+      if (typeof ta.setSelectionRange === 'function') {
+        ta.setSelectionRange(0, clean.length);
+      }
+      return Boolean(doc.execCommand('copy'));
+    } catch (_) {
+      return false;
+    } finally {
+      if (ta.parentNode) ta.parentNode.removeChild(ta);
+    }
+  }
+
+  function buildCopyOrderCodeButton(order) {
+    const cleanCode = String(order?.orderCode || '').trim();
+    if (!cleanCode || order?.orderCodePending === true || order?.isPendingOrderCode === true) {
+      return null;
+    }
+    const copyBtn = doc.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'ops-copy-code-btn';
+    copyBtn.setAttribute('aria-label', 'Sao chép mã nội bộ');
+    copyBtn.setAttribute('title', 'Sao chép mã nội bộ');
+    copyBtn.setAttribute('data-copy-order-code', cleanCode);
+    copyBtn.appendChild(createCopyCodeSvg(false));
+    let resetTimer = null;
+    copyBtn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const ok = await copyCodeToClipboard(cleanCode);
+      if (ok) {
+        copyBtn.classList.add('is-copied');
+        copyBtn.innerHTML = '';
+        copyBtn.appendChild(createCopyCodeSvg(true));
+        if (resetTimer) clearTimeout(resetTimer);
+        resetTimer = setTimeout(() => {
+          if (destroyed) return;
+          copyBtn.classList.remove('is-copied');
+          copyBtn.innerHTML = '';
+          copyBtn.appendChild(createCopyCodeSvg(false));
+        }, 1600);
+        ctx.onToast?.('Đã sao chép', 'success');
+      } else {
+        ctx.onToast?.('Không thể sao chép mã nội bộ.', 'warn');
+      }
+    });
+    return copyBtn;
+  }
+
   function buildOrderCodeButton(order) {
+    const wrap = el(doc, 'span', 'ops-code-inline-wrap');
     const btn = el(doc, 'button', 'tt-ol-code-link', order.orderCode);
     btn.type = 'button';
     btn.setAttribute('aria-label', `Mở chi tiết đơn ${order.orderCode}`);
     btn.addEventListener('click', () => openOrderDetail(order.orderCode));
-    return btn;
+    wrap.appendChild(btn);
+    const copyBtn = buildCopyOrderCodeButton(order);
+    if (copyBtn) wrap.appendChild(copyBtn);
+    return wrap;
   }
 
   function buildCommissionStatusBadge(order) {

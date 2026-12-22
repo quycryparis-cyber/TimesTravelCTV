@@ -2230,10 +2230,29 @@ body.tt-ops-modal-open,
 
 #tt-ops-root .tt-drp-footer {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-top: 10px;
   padding-top: 8px;
   border-top: 1px solid var(--ops-border);
+}
+
+#tt-ops-root .tt-drp-clear {
+  border: 1px solid var(--ops-border);
+  background: transparent;
+  color: var(--ops-muted);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#tt-ops-root .tt-drp-clear:hover {
+  border-color: var(--ops-brand);
+  color: var(--ops-brand);
+  background: var(--ops-brand-soft);
 }
 
 #tt-ops-root .tt-drp-cancel {
@@ -2244,6 +2263,7 @@ body.tt-ops-modal-open,
   padding: 6px 14px;
   font-size: 12.5px;
   font-weight: 700;
+  cursor: pointer;
 }
 
 #tt-ops-root .sr-only {
@@ -3569,5 +3589,147 @@ body.tt-ops-modal-open,
     padding: 10px 22px;
     border-radius: 12px;
     font-size: 14px;
+  }
+}
+
+/* ==================== v6.8.23 #14/#15/#16: CREATED META, FILTER DRP & COPY CODE ==================== */
+#tt-ops-root .ops-od-created-meta {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ops-border);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ops-muted);
+  line-height: 1.4;
+}
+
+#tt-ops-root .ops-od-info-cell.is-missing-date .ops-od-info-val {
+  color: #B45309;
+  font-weight: 700;
+}
+
+#tt-ops-root .ops-code-inline-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+#tt-ops-root .ops-od-code-row {
+  margin-bottom: 2px;
+}
+
+#tt-ops-root .ops-od-code-row .ops-od-code-eyebrow {
+  margin: 0;
+}
+
+#tt-ops-root .ops-copy-code-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  border-radius: 7px;
+  background: #FFFFFF;
+  color: #64748B;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+#tt-ops-root .ops-copy-code-btn:hover,
+#tt-ops-root .ops-copy-code-btn:focus-visible {
+  border-color: var(--ops-brand);
+  background: var(--ops-brand-soft);
+  color: var(--ops-brand);
+  outline: none;
+}
+
+#tt-ops-root .ops-copy-code-btn:active {
+  transform: scale(0.95);
+}
+
+#tt-ops-root .ops-copy-code-btn.is-copied {
+  border-color: #86EFAC;
+  background: #ECFDF5;
+  color: #15803D;
+}
+
+#tt-ops-root .ops-copy-code-btn svg {
+  display: block;
+  pointer-events: none;
+}
+
+/* Single-box DateRangePicker inside Order List filter panel & Dashboard toolbar */
+#tt-ops-root .tt-ol-filter-panel,
+#tt-ops-root .tt-ol-filter-grid,
+#tt-ops-root .tt-ol-date-group,
+#tt-ops-root .tt-ol-drp-host,
+#tt-ops-root .ops-dash-period-bar,
+#tt-ops-root .ops-dash-custom-range,
+#tt-ops-root .ops-dash-drp-host {
+  overflow: visible;
+}
+
+#tt-ops-root .tt-ol-drp-host {
+  width: 100%;
+  min-width: 0;
+}
+
+#tt-ops-root .tt-ol-drp-host .tt-drp-trigger {
+  min-height: 38px;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+
+#tt-ops-root .tt-ol-drp-host .tt-drp-popover {
+  left: 0;
+  right: auto;
+  z-index: 9998;
+}
+
+#tt-ops-root .ops-dash-custom-range {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-dash-drp-host {
+  min-width: 220px;
+  flex: 1 1 240px;
+  max-width: 300px;
+}
+
+#tt-ops-root .ops-dash-drp-host .tt-drp-trigger {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+#tt-ops-root .ops-dash-drp-host .tt-drp-popover {
+  left: 0;
+  right: auto;
+  z-index: 9998;
+}
+
+@media (max-width: 699px) {
+  #tt-ops-root .ops-dash-drp-host {
+    min-width: 0;
+    width: 100%;
+    max-width: none;
+    flex: 1 1 100%;
+  }
+
+  #tt-ops-root .tt-ol-drp-host .tt-drp-popover,
+  #tt-ops-root .ops-dash-drp-host .tt-drp-popover {
+    left: 10px;
+    right: 10px;
   }
 }

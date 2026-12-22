@@ -127,25 +127,57 @@ function buildStayMetrics(stay, rooms) {
   };
 }
 
-function buildEligibleProgramsList(rawEligible, rooms, selectedTitle, fallbackRoomName) {
+function makeProgramKey(programId, title) {
+  const id = String(programId || '').trim();
+  if (id) return id;
+  return normProgramKey(title);
+}
+
+function findMatchingEligibleProgram(eligiblePrograms, preferredKeyOrTitle) {
+  const raw = String(preferredKeyOrTitle || '').trim();
+  if (!raw || !Array.isArray(eligiblePrograms) || !eligiblePrograms.length) return null;
+  const rawLower = raw.toLowerCase();
+  const rawNorm = normProgramKey(raw);
+  return eligiblePrograms.find((p) => (
+    String(p.key || '').trim().toLowerCase() === rawLower
+    || (p.programId && String(p.programId).trim().toLowerCase() === rawLower)
+    || normProgramKey(p.programTitle || p.title) === rawNorm
+  )) || null;
+}
+
+function formatProgramBadgeText(programTitle, isLowest) {
+  const title = String(programTitle || '').trim();
+  if (!title) return 'Giá CTV tự lấy từ bảng giá web';
+  return isLowest
+    ? `Đang áp dụng · Chương trình: ${title} (Thấp nhất)`
+    : `Đang áp dụng · Chương trình: ${title}`;
+}
+
+function buildEligibleProgramsList(rawEligible, rooms, selectedKeyOrTitle, fallbackRoomName) {
   const list = Array.isArray(rawEligible) ? rawEligible : [];
-  const selectedNorm = normProgramKey(selectedTitle);
   const built = [];
 
   for (const cand of list) {
     const m = buildStayMetrics(cand?.stay, rooms);
     if (!m.hasAllPrices || !Number.isSafeInteger(m.totalForRooms) || m.totalForRooms <= 0) continue;
     const pTitle = String(cand?.programTitle || cand?.program?.title || '').trim();
+    const pId = String(cand?.program?.id || '').trim();
+    const key = makeProgramKey(pId, pTitle);
     built.push({
-      programId: String(cand?.program?.id || ''),
+      key,
+      title: pTitle,
+      programId: pId,
       programTitle: pTitle,
       programKind: String(cand?.program?.kind || ''),
       roomName: cand?.roomName || fallbackRoomName,
       rooms,
       nightsCount: m.nightsCount,
       isUniformRate: m.isUniformRate,
+      unitSell: m.unitSellPerNight,
       unitSellPerNight: m.unitSellPerNight,
+      nightlySell: m.nights,
       totalPerRoom: m.totalPerRoom,
+      totalSell: m.totalForRooms,
       totalForRooms: m.totalForRooms,
       segments: m.segments,
       nights: m.nights,
@@ -156,11 +188,53 @@ function buildEligibleProgramsList(rawEligible, rooms, selectedTitle, fallbackRo
   }
 
   built.sort((a, b) => a.totalForRooms - b.totalForRooms || a.programTitle.localeCompare(b.programTitle, 'vi'));
+  const matched = findMatchingEligibleProgram(built, selectedKeyOrTitle);
+  const matchedKey = matched ? matched.key : '';
   return built.map((item, idx) => ({
     ...item,
     isLowest: idx === 0,
-    selected: Boolean(selectedNorm && normProgramKey(item.programTitle) === selectedNorm)
+    selected: Boolean(matchedKey && item.key === matchedKey)
   }));
+}
+
+/**
+ * Pure helper (Contract L4): switch an existing lookup result to another eligible program
+ * without re-fetching hotel detail. Falls back to lookupResult if key is not found.
+ */
+export function selectEligibleProgram(lookupResult, preferredProgramKey) {
+  if (!lookupResult || !Array.isArray(lookupResult.eligiblePrograms) || !lookupResult.eligiblePrograms.length) {
+    return lookupResult;
+  }
+  const chosen = findMatchingEligibleProgram(lookupResult.eligiblePrograms, preferredProgramKey)
+    || lookupResult.eligiblePrograms[0];
+  if (!chosen) return lookupResult;
+  const nextEligible = lookupResult.eligiblePrograms.map((p) => ({
+    ...p,
+    selected: p.key === chosen.key
+  }));
+  return {
+    ...lookupResult,
+    ok: true,
+    status: 'EXACT',
+    sellSource: 'web',
+    programTitle: chosen.programTitle,
+    selectedProgramKey: chosen.key,
+    selectedProgramTitle: chosen.programTitle,
+    isLowestProgram: Boolean(chosen.isLowest),
+    roomName: chosen.roomName || lookupResult.roomName,
+    rooms: chosen.rooms,
+    nightsCount: chosen.nightsCount,
+    isUniformRate: chosen.isUniformRate,
+    unitSellPerNight: chosen.unitSellPerNight,
+    totalPerRoom: chosen.totalPerRoom,
+    totalForRooms: chosen.totalForRooms,
+    segments: chosen.segments,
+    nights: chosen.nights,
+    missingDates: [],
+    eligiblePrograms: nextEligible,
+    summaryText: chosen.summaryText,
+    programBadgeText: formatProgramBadgeText(chosen.programTitle, chosen.isLowest)
+  };
 }
 
 export function createLookupSequencer() {
@@ -197,12 +271,17 @@ export function lookupOpsRoomNightlySellPrice(hotelDetail, opts = {}) {
     ? String(opts.bookingDate).trim()
     : getVietnamTodayIso();
   const preferredProgramTitle = String(opts?.preferredProgramTitle || '').trim();
+  const preferredProgramKey = String(opts?.preferredProgramKey || '').trim();
   const market = String(opts?.market || '').trim();
 
   const emptyResult = (status, message) => ({
     ok: false,
     status,
+    sellSource: 'missing',
     programTitle: '',
+    selectedProgramKey: '',
+    selectedProgramTitle: '',
+    isLowestProgram: false,
     rebound: false,
     roomName,
     rooms,
@@ -246,12 +325,52 @@ export function lookupOpsRoomNightlySellPrice(hotelDetail, opts = {}) {
   }
 
   const metrics = buildStayMetrics(stay, rooms);
-  const eligiblePrograms = buildEligibleProgramsList(
+  const rawEligibleList = buildEligibleProgramsList(
     hit.eligiblePrograms,
     rooms,
-    metrics.hasAllPrices ? programTitle : '',
+    preferredProgramKey || preferredProgramTitle || (metrics.hasAllPrices ? programTitle : ''),
     hit.roomName || roomName
   );
+
+  // Contract L4:
+  // - If caller explicitly requested preferredProgramKey that exists in eligiblePrograms, return that exact eligible program.
+  // - Else if hit.stay has full prices and eligiblePrograms is non-empty, return matched or lowest totalSell (eligiblePrograms[0]).
+  // - Else (e.g. explicitly requested a program that has STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY or missing nights), preserve !ok while still exposing eligiblePrograms[].
+  const explicitPreferredMatch = preferredProgramKey
+    ? findMatchingEligibleProgram(rawEligibleList, preferredProgramKey)
+    : null;
+  if (explicitPreferredMatch || (metrics.hasAllPrices && rawEligibleList.length > 0)) {
+    const chosen = explicitPreferredMatch
+      || findMatchingEligibleProgram(rawEligibleList, preferredProgramTitle)
+      || rawEligibleList[0];
+    const eligiblePrograms = rawEligibleList.map((p) => ({
+      ...p,
+      selected: p.key === chosen.key
+    }));
+    return {
+      ok: true,
+      status: 'EXACT',
+      sellSource: 'web',
+      programTitle: chosen.programTitle,
+      selectedProgramKey: chosen.key,
+      selectedProgramTitle: chosen.programTitle,
+      isLowestProgram: Boolean(chosen.isLowest),
+      rebound: Boolean(hit.rebound),
+      roomName: chosen.roomName || hit.roomName || roomName,
+      rooms,
+      nightsCount: chosen.nightsCount,
+      isUniformRate: chosen.isUniformRate,
+      unitSellPerNight: chosen.unitSellPerNight,
+      totalPerRoom: chosen.totalPerRoom,
+      totalForRooms: chosen.totalForRooms,
+      segments: chosen.segments,
+      nights: chosen.nights,
+      missingDates: [],
+      eligiblePrograms,
+      summaryText: chosen.summaryText,
+      programBadgeText: formatProgramBadgeText(chosen.programTitle, chosen.isLowest)
+    };
+  }
 
   if (!metrics.hasAllPrices) {
     const statusMap = {
@@ -270,10 +389,14 @@ export function lookupOpsRoomNightlySellPrice(hotelDetail, opts = {}) {
     return {
       ok: false,
       status: normStatus,
+      sellSource: 'missing',
       ...(normStatus === 'STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY' && stay.maxSpecifiedStayNights != null
         ? { maxSpecifiedStayNights: stay.maxSpecifiedStayNights }
         : {}),
       programTitle,
+      selectedProgramKey: '',
+      selectedProgramTitle: '',
+      isLowestProgram: false,
       rebound: Boolean(hit.rebound),
       roomName: hit.roomName || roomName,
       rooms,
@@ -285,16 +408,46 @@ export function lookupOpsRoomNightlySellPrice(hotelDetail, opts = {}) {
       segments: metrics.segments,
       nights: metrics.nights,
       missingDates: metrics.missingDates,
-      eligiblePrograms,
+      eligiblePrograms: rawEligibleList,
       summaryText,
       programBadgeText: programTitle ? `Chương trình: ${programTitle}` : ''
     };
   }
 
+  const fallbackKey = makeProgramKey(hit.program?.id, programTitle);
+  const singleEligible = [{
+    key: fallbackKey,
+    title: programTitle,
+    programId: String(hit.program?.id || '').trim(),
+    programTitle,
+    programKind: String(hit.program?.kind || ''),
+    roomName: hit.roomName || roomName,
+    rooms,
+    nightsCount: metrics.nightsCount,
+    isUniformRate: metrics.isUniformRate,
+    unitSell: metrics.unitSellPerNight,
+    unitSellPerNight: metrics.unitSellPerNight,
+    nightlySell: metrics.nights,
+    totalPerRoom: metrics.totalPerRoom,
+    totalSell: metrics.totalForRooms,
+    totalForRooms: metrics.totalForRooms,
+    segments: metrics.segments,
+    nights: metrics.nights,
+    needsSalesAllotmentCheck: Boolean(stay?.needsSalesAllotmentCheck),
+    allotmentLabel: String(stay?.allotmentLabel || ''),
+    summaryText: metrics.summaryText,
+    isLowest: true,
+    selected: true
+  }];
+
   return {
     ok: true,
     status: 'EXACT',
+    sellSource: 'web',
     programTitle,
+    selectedProgramKey: fallbackKey,
+    selectedProgramTitle: programTitle,
+    isLowestProgram: true,
     rebound: Boolean(hit.rebound),
     roomName: hit.roomName || roomName,
     rooms,
@@ -306,8 +459,8 @@ export function lookupOpsRoomNightlySellPrice(hotelDetail, opts = {}) {
     segments: metrics.segments,
     nights: metrics.nights,
     missingDates: [],
-    eligiblePrograms,
+    eligiblePrograms: singleEligible,
     summaryText: metrics.summaryText,
-    programBadgeText: programTitle ? `Giá CTV tự lấy · Chương trình: ${programTitle}` : 'Giá CTV tự lấy từ bảng giá web'
+    programBadgeText: formatProgramBadgeText(programTitle, true)
   };
 }

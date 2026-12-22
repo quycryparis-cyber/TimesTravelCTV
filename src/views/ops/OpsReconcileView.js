@@ -900,9 +900,22 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const form = el(doc, 'form', 'ops-form-stack');
     form.setAttribute('data-convert-ptc-form', voucher.voucherNo);
 
+    // 3-step Pending Receipt workflow bar (Contract L1)
+    const stepsBar = el(doc, 'div', 'ops-inline-panel');
+    stepsBar.setAttribute('data-ptc-steps', '3-step');
+    stepsBar.append(
+      el(doc, 'strong', '', 'Quy trình xử lý Phiếu thu chờ (3 bước): '),
+      el(doc, 'span', 'ops-fin-pill-tag is-lavender', '1. Chọn/tìm mã đơn'),
+      el(doc, 'span', 'ops-help', ' -> '),
+      el(doc, 'span', 'ops-fin-pill-tag is-peach', '2. Xem phân bổ, chênh lệch và còn phải thu'),
+      el(doc, 'span', 'ops-help', ' -> '),
+      el(doc, 'span', 'ops-fin-pill-tag is-mint', '3. Xác nhận & lập phiếu')
+    );
+    form.appendChild(stepsBar);
+
     // Exact TIMESBK lookup bar
     const lookupPanel = el(doc, 'div', 'ops-inline-panel');
-    lookupPanel.appendChild(el(doc, 'span', 'ops-label', '1. Tra đúng mã đơn nội bộ tồn tại (TIMESBK / TIMESTD / TIMESDVL)'));
+    lookupPanel.appendChild(el(doc, 'span', 'ops-label', 'Bước 1 — Chọn/tìm mã đơn nội bộ tồn tại (TIMESBK / TIMESTD / TIMESDVL)'));
 
     const lookupRow = el(doc, 'div', 'ops-fin-inline-flex');
     lookupRow.style.marginTop = '6px';
@@ -926,6 +939,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
     const allocListWrap = el(doc, 'div', 'ops-form-stack');
     allocListWrap.setAttribute('data-ptc-allocations-list', 'true');
+    form.appendChild(el(doc, 'span', 'ops-label', 'Bước 2 — Xem phân bổ, chênh lệch và còn phải thu'));
     form.appendChild(allocListWrap);
 
     const liveSummary = el(doc, 'div', 'ops-alert ops-alert-blue');
@@ -955,7 +969,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const cancelBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Hủy');
     cancelBtn.type = 'button';
     cancelBtn.addEventListener('click', closeModal);
-    const submitBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Xác nhận chuyển sang đơn hàng');
+    const submitBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Bước 3: Xác nhận & lập phiếu');
     submitBtn.type = 'submit';
     submitBtn.setAttribute('data-action', 'submit-convert-ptc');
     actions.append(cancelBtn, submitBtn);

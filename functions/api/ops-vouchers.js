@@ -34,6 +34,9 @@ import {
   OPEX_GROUP_LABELS,
   ACCOUNTING_IMPACTS,
   ALLOCATION_STATUSES,
+  assertFinanceWriteAllowed,
+  computeReconcileIdempotencyKeyAsync,
+  evaluatePendingReceiptAction,
   normalizeVoucherType,
   normalizeAccountGroup,
   normalizeAccountingImpact,
@@ -80,6 +83,29 @@ const SALES_FORBIDDEN_CATEGORIES = new Set([
   BUSINESS_CATEGORIES.PERSONAL_ADVANCE_REIMBURSE,
   BUSINESS_CATEGORIES.INTERNAL_FUND_MOVE
 ]);
+
+const VOUCHER_WRITE_ACTIONS = new Set([
+  'create',
+  'create_receipt',
+  'approve_pending_receipt',
+  'confirm_pending_receipt',
+  'convert_pending_to_order',
+  'create_fund_transfer',
+  'create_adjustment',
+  'close_operating_period'
+]);
+
+async function loadFinanceKillSwitchConfig(env, saToken, config, fetcher) {
+  const rawDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  const raw = rawDoc?.data && typeof rawDoc.data === 'object' ? rawDoc.data : {};
+  const fin = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object' ? config.financeLiveConfig : {};
+  return {
+    ...fin,
+    ...raw,
+    killSwitchFinanceWrite: raw.killSwitchFinanceWrite === true || fin.killSwitchFinanceWrite === true,
+    killSwitchRealEmailSend: raw.killSwitchRealEmailSend === true || fin.killSwitchRealEmailSend === true
+  };
+}
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -998,6 +1024,7 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
   const note = sanitizeOpsText(body?.note || '', 500);
   const overrideOrderCode = cleanOpsDocId(body?.orderCode || '', 48).toUpperCase();
   const clientRequestId = sanitizeOpsText(body?.clientRequestId || body?.idempotencyKey || '', 120);
+  const confirmOverpayment = body?.confirmOverpayment === true;
 
   const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
     const ptcDocName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, ptcVoucherNo);
@@ -1028,6 +1055,11 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       try { snap = JSON.parse(idem.record?.responseSnapshotJson || 'null'); } catch {}
       return {
         idempotentReplay: true,
+        reopenedExisting: Boolean(snap?.receiptVoucher?.voucherNo),
+        holdPending: false,
+        action: snap?.receiptVoucher?.voucherNo ? 'REOPEN_EXISTING' : 'ISSUE_RECEIPT',
+        reconcileIdemKey: snap?.reconcileIdemKey || ptc.reconcileIdemKey || '',
+        evaluation: snap?.evaluation || null,
         pendingVoucher: snap?.pendingVoucher || ptc,
         receiptVoucher: snap?.receiptVoucher || null,
         bankTransaction: snap?.bankTransaction || null,
@@ -1035,6 +1067,81 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
         order: null,
         carryForward: snap?.carryForwardAdjustment || null
       };
+    }
+
+    const ptcTotal = Math.max(0, Math.round(Number(ptc.amount) || 0));
+    const ptcAllocatedBefore = Math.max(0, Math.round(Number(ptc.allocatedAmount) || 0));
+    const amount = ptc.remainingAmount !== undefined && ptc.remainingAmount !== null
+      ? Math.max(0, Math.round(Number(ptc.remainingAmount) || 0))
+      : Math.max(0, ptcTotal - ptcAllocatedBefore);
+    const bankAccount = overrideBankAccount || String(ptc.bankAccount || '');
+    const effectiveTxRef = bankTxRef || String(ptc.bankTxRef || ptc.txRef || ptc.linkedBankTxId || ptcVoucherNo);
+    const reconcileIdemKey = sanitizeOpsText(body?.reconcileIdemKey || ptc.reconcileIdemKey || '', 64)
+      || await computeReconcileIdempotencyKeyAsync({
+        bankAccountKey: bankAccount,
+        txRefNormalized: effectiveTxRef,
+        txDateIso: txDate || ptc.txDate || ptc.voucherDate || '',
+        amountVnd: amount || ptcTotal
+      });
+
+    // Contract L1: Reopen existing non-voided receipt voucher if PTC already approved or reconcileIdemKey matched
+    const prevApprovedNo = cleanOpsDocId(
+      ptc.approvedVoucherNo || (Array.isArray(ptc.approvedVoucherNos) ? ptc.approvedVoucherNos[0] : ''),
+      64
+    );
+    const recIdemDocId = `rec_pt_${dataEnv}_${cleanOpsDocId(reconcileIdemKey, 64)}`;
+    const recIdem = await checkAndClaimIdempotencyInTx(tx, env, recIdemDocId, () => ({
+      action: 'reconcile_ptc_receipt',
+      dataEnv,
+      ptcVoucherNo,
+      reconcileIdemKey,
+      actorEmail: actor.email
+    }));
+
+    let existingVoucher = null;
+    if (prevApprovedNo) {
+      const prevMap = await tx.batchGet([fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, prevApprovedNo)]);
+      const prevSnap = prevMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, prevApprovedNo));
+      if (prevSnap?.exists && prevSnap.data) {
+        existingVoucher = { ...prevSnap.data, id: prevApprovedNo, voucherNo: prevSnap.data.voucherNo || prevApprovedNo };
+      }
+    } else if (recIdem?.alreadyExists) {
+      let recSnap = null;
+      try { recSnap = JSON.parse(recIdem.record?.responseSnapshotJson || 'null'); } catch {}
+      const matchedNo = cleanOpsDocId(recSnap?.voucherNo || recSnap?.receiptVoucher?.voucherNo || '', 64);
+      if (matchedNo) {
+        const prevMap = await tx.batchGet([fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, matchedNo)]);
+        const prevSnap = prevMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, matchedNo));
+        if (prevSnap?.exists && prevSnap.data) {
+          existingVoucher = { ...prevSnap.data, id: matchedNo, voucherNo: prevSnap.data.voucherNo || matchedNo };
+        } else if (recSnap?.receiptVoucher) {
+          existingVoucher = { ...recSnap.receiptVoucher, id: matchedNo, voucherNo: matchedNo };
+        }
+      }
+    }
+
+    if (existingVoucher) {
+      const reopenEval = evaluatePendingReceiptAction({
+        order: null,
+        amountVnd: amount || ptcTotal,
+        existingVoucher
+      });
+      if (reopenEval.action === 'REOPEN_EXISTING') {
+        return {
+          idempotentReplay: true,
+          reopenedExisting: true,
+          holdPending: false,
+          action: 'REOPEN_EXISTING',
+          reconcileIdemKey,
+          evaluation: reopenEval,
+          pendingVoucher: ptc,
+          receiptVoucher: existingVoucher,
+          bankTransaction: null,
+          orderSnapshot: null,
+          order: null,
+          carryForward: null
+        };
+      }
     }
 
     if (String(ptc.status || '').toLowerCase() !== 'pending') {
@@ -1058,16 +1165,33 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       enforceOrderNotLocked(order);
     }
 
-    const ptcTotal = Math.max(0, Math.round(Number(ptc.amount) || 0));
-    const ptcAllocatedBefore = Math.max(0, Math.round(Number(ptc.allocatedAmount) || 0));
-    const amount = ptc.remainingAmount !== undefined && ptc.remainingAmount !== null
-      ? Math.max(0, Math.round(Number(ptc.remainingAmount) || 0))
-      : Math.max(0, ptcTotal - ptcAllocatedBefore);
+    // Contract L1: Evaluate pending receipt action (missing order or overpaid -> holdPending, no duplicate PT)
+    const l1Eval = evaluatePendingReceiptAction({
+      order,
+      amountVnd: amount,
+      existingVoucher: null
+    });
+    if (l1Eval.action === 'HOLD_PENDING' && !confirmOverpayment) {
+      return {
+        idempotentReplay: false,
+        reopenedExisting: false,
+        holdPending: true,
+        action: 'HOLD_PENDING',
+        reconcileIdemKey,
+        evaluation: l1Eval,
+        pendingVoucher: ptc,
+        receiptVoucher: null,
+        bankTransaction: null,
+        orderSnapshot: order ? toOrderFinanceSnapshot(order, actor) : null,
+        order,
+        carryForward: null
+      };
+    }
+
     const accountGroup = resolveDefaultAccountGroup(
       body?.accountGroup || ptc.accountGroup || '',
       ptc.paymentMethod || 'bank_transfer'
     );
-    const bankAccount = overrideBankAccount || String(ptc.bankAccount || '');
     const cfgPrefixPt = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT');
     const [ptVoucherNo] = await allocateCounterBatchInTx(tx, env, dataEnv, cfgPrefixPt, 1, { defaultStart: 1001 });
 
@@ -1105,6 +1229,7 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       remainingAmount: 0,
       approvedVoucherNo: ptVoucherNo,
       approvedVoucherNos: nextApprovedNos,
+      reconcileIdemKey,
       linkedBankTxId: gdTxId,
       bankTxId: gdTxId,
       approvedBy: actor.email,
@@ -1144,6 +1269,7 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       fundLabel: String(ptc.fundLabel || ''),
       supplierCode: String(ptc.supplierCode || ''),
       sourcePtcVoucherNo: ptcVoucherNo,
+      reconcileIdemKey,
       bankTxId: gdTxId,
       linkedBankTxId: gdTxId,
       ...receiptSnapshotFields,
@@ -1270,8 +1396,18 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
     }
 
     const orderSnap = toOrderFinanceSnapshot(updatedOrder, actor);
+    if (recIdem && !recIdem.alreadyExists) {
+      recIdem.commitClaim({
+        voucherNo: ptVoucherNo,
+        reconcileIdemKey,
+        receiptVoucher: receiptDoc,
+        pendingVoucher: updatedPtc
+      });
+    }
     if (idem && !idem.alreadyExists) {
       idem.commitClaim({
+        reconcileIdemKey,
+        evaluation: l1Eval,
         pendingVoucher: updatedPtc,
         receiptVoucher: receiptDoc,
         bankTransaction: bankTxDoc,
@@ -1293,12 +1429,18 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
         orderCode,
         amount,
         accountGroup,
+        reconcileIdemKey,
         carryForwardToPeriod: carryForward?.targetOpenPeriodYm || ''
       }
     });
 
     return {
       idempotentReplay: false,
+      reopenedExisting: false,
+      holdPending: false,
+      action: l1Eval.action,
+      reconcileIdemKey,
+      evaluation: l1Eval,
       pendingVoucher: updatedPtc,
       receiptVoucher: receiptDoc,
       bankTransaction: bankTxDoc,
@@ -1311,6 +1453,13 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
   return jsonResponse({
     ok: true,
     idempotentReplay: Boolean(txResult.idempotentReplay),
+    reopenedExisting: Boolean(txResult.reopenedExisting),
+    holdPending: Boolean(txResult.holdPending),
+    action: txResult.action || 'ISSUE_RECEIPT',
+    voucherNo: txResult.receiptVoucher?.voucherNo || '',
+    reconcileIdemKey: txResult.reconcileIdemKey || '',
+    evaluation: txResult.evaluation || null,
+    message: txResult.evaluation?.message || '',
     pendingVoucher: txResult.pendingVoucher,
     receiptVoucher: txResult.receiptVoucher,
     bankTransaction: txResult.bankTransaction,
@@ -2601,13 +2750,39 @@ export async function onRequestPost(context) {
   const action = String(body?.action || '').trim().toLowerCase();
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+
+    // Founder Emergency Kill-Switch (423) for all finance write actions (reads & drafts still allowed).
+    // Strict RBAC (403 ACCOUNTANT_ONLY_MUTATION) is enforced first so Founder/Sales never bypass RBAC.
+    if (VOUCHER_WRITE_ACTIONS.has(action) && body?.saveAsDraft !== true) {
+      if (!canActorMutateVouchers(auth.actor)) {
+        return forbiddenFinanceMutationResponse(auth.actor, corsHeaders);
+      }
+      const ksCfg = await loadFinanceKillSwitchConfig(env, auth.saToken, config, fetcher);
+      const ksCheck = assertFinanceWriteAllowed(ksCfg);
+      if (!ksCheck.ok) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: ksCheck.error,
+            message: ksCheck.message,
+            killSwitch: 'killSwitchFinanceWrite'
+          },
+          ksCheck.status || 423,
+          corsHeaders
+        );
+      }
+    }
+
     if (action === 'list') {
       return await handleListVouchers(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
-    if (action === 'create') {
-      return await handleCreateVoucher(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    if (action === 'create' || action === 'create_receipt') {
+      const effectiveBody = action === 'create_receipt'
+        ? { ...body, voucher: { ...(body?.voucher || body || {}), voucherType: VOUCHER_TYPES.RECEIPT } }
+        : body;
+      return await handleCreateVoucher(env, auth.saToken, auth.actor, config, effectiveBody, fetcher, corsHeaders);
     }
-    if (action === 'approve_pending_receipt') {
+    if (action === 'approve_pending_receipt' || action === 'confirm_pending_receipt') {
       return await handleApprovePendingReceipt(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     if (action === 'convert_pending_to_order') {

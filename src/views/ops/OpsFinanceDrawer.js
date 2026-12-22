@@ -915,6 +915,12 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       const ptcSec = el(doc, 'section', 'ops-fin-section');
       ptcSec.setAttribute('data-voucher-section', 'PTC');
       ptcSec.appendChild(el(doc, 'div', 'ops-fin-section-title', `PHIẾU THU CHỜ (PTC) \u00b7 ${ptcList.length} phiếu (chưa cộng Thực thu)`));
+      const ptcStepsHint = el(doc, 'div', 'ops-help');
+      ptcStepsHint.setAttribute('data-ptc-steps', '3-step');
+      ptcStepsHint.textContent = canCreate
+        ? 'Quy trình 3 bước: 1. Chọn/tìm mã đơn -> 2. Xem phân bổ, chênh lệch và còn phải thu -> 3. Xác nhận & lập phiếu.'
+        : 'Chế độ chỉ xem Phiếu thu chờ (chỉ Kế toán nghiệp vụ được xác nhận & lập phiếu thu).';
+      ptcSec.appendChild(ptcStepsHint);
       const ptcListEl = buildVoucherCompactList(ptcList, false, { isPtc: true });
       if (ptcListEl) ptcSec.appendChild(ptcListEl);
       bodySlot.appendChild(ptcSec);
