@@ -67,6 +67,7 @@ export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = 
   for (const key of Array.from(MEM_CACHE.keys())) {
     const isStampKey = key.startsWith('stamp:');
     const isPublicBundleKey = key.startsWith('public_bundle:');
+    const isAllotmentKey = key.startsWith('allotment_v2:');
     const isIndexKey = Boolean(allIndex && key.startsWith('index:'));
     const isHotelKey = Boolean(
       cleanHotelId && (
@@ -75,9 +76,9 @@ export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = 
         || key.startsWith(`media:${cleanHotelId}:`)
       )
     );
-    if (isStampKey || isPublicBundleKey || isIndexKey || isHotelKey) {
+    if (isStampKey || isPublicBundleKey || isAllotmentKey || isIndexKey || isHotelKey) {
       MEM_CACHE.delete(key);
-      if (allIndex || isHotelKey) clearedSet.add(key);
+      if (allIndex || isHotelKey || isAllotmentKey) clearedSet.add(key);
     }
   }
 
@@ -252,6 +253,54 @@ function cleanId(raw) {
   return String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96);
 }
 
+export function sanitizeAllotmentFundForCtv(fund = {}, visMeta = {}) {
+  if (!fund || typeof fund !== 'object') return null;
+  const rawNights = Array.isArray(fund.nights) ? fund.nights : [];
+  const nights = rawNights
+    .filter((n) => n && typeof n === 'object' && n.date)
+    .map((n) => {
+      const avail = (n.available !== null && n.available !== undefined && n.available !== '' && Number.isFinite(Number(n.available)))
+        ? Math.max(0, Math.floor(Number(n.available)))
+        : null;
+      const ctvPriceRaw = n.ctvPriceVnd ?? n.ctvPrice ?? n.sellPrice ?? null;
+      const ctvPriceVnd = (ctvPriceRaw !== null && ctvPriceRaw !== undefined && ctvPriceRaw !== '' && Number.isFinite(Number(ctvPriceRaw)) && Number(ctvPriceRaw) > 0)
+        ? Math.round(Number(ctvPriceRaw))
+        : null;
+      let status = String(n.status || '').toUpperCase();
+      if (!status) {
+        if (avail === null) status = 'NEED_SALES_CHECK';
+        else if (avail <= 0) status = 'SOLD_OUT';
+        else status = 'AVAILABLE';
+      }
+      return {
+        date: String(n.date).slice(0, 10),
+        roomType: String(n.roomType || fund.roomType || '').trim(),
+        available: avail,
+        status,
+        ctvPriceVnd
+      };
+    });
+  const ctvNote = String(visMeta?.ctvNote ?? fund.ctvNote ?? '').trim();
+  const occasionLabel = String(fund.occasionLabel || fund.occasion || '').trim();
+  const occasionType = String(fund.occasionType || (occasionLabel && !/^ng[aà]y\s*th[uư][oờ]ng$/i.test(occasionLabel) ? 'holiday' : 'weekday')).trim();
+  return {
+    fundId: String(fund.fundId || visMeta?.fundId || '').trim(),
+    hotelId: String(fund.hotelId || '').trim(),
+    hotelName: String(fund.hotelName || fund.fundName || '').trim(),
+    fundName: String(fund.fundName || fund.hotelName || '').trim(),
+    roomType: String(fund.roomType || (Array.isArray(fund.roomTypes) ? fund.roomTypes[0] : '') || '').trim(),
+    roomTypes: Array.isArray(fund.roomTypes) ? fund.roomTypes.map((r) => String(r || '').trim()).filter(Boolean) : [],
+    occasionLabel: occasionLabel || '',
+    occasionType,
+    checkIn: String(fund.checkIn || nights[0]?.date || '').slice(0, 10),
+    checkOut: String(fund.checkOut || '').slice(0, 10),
+    nights,
+    ctvNote,
+    ctvVisible: true,
+    updatedAt: String(fund.updatedAt || visMeta?.updatedAt || '')
+  };
+}
+
 export async function onRequestGet(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -262,7 +311,7 @@ export async function onRequestGet(context) {
   const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
   const vaultKey = String(env?.CTV_VAULT_KEY || '').trim();
 
-  if (!['stamp', 'public_bundle', 'index', 'hotel_full', 'hotel', 'media'].includes(type)) {
+  if (!['stamp', 'public_bundle', 'index', 'hotel_full', 'hotel', 'media', 'allotment_v2'].includes(type)) {
     return jsonResponse({ ok: false, error: 'INVALID_TYPE' }, 400);
   }
 
@@ -281,7 +330,7 @@ export async function onRequestGet(context) {
       auth.clearCookieHeader ? { 'Set-Cookie': auth.clearCookieHeader } : {}
     );
   }
-  const requiresStrictAuth = ['index', 'hotel_full', 'hotel', 'media'].includes(type);
+  const requiresStrictAuth = ['index', 'hotel_full', 'hotel', 'media', 'allotment_v2'].includes(type);
   if (requiresStrictAuth && !auth.ok) {
     const isPending = auth.status === 403;
     return jsonResponse(
@@ -419,6 +468,70 @@ export async function onRequestGet(context) {
           };
         }
       });
+    } else if (type === 'allotment_v2') {
+      const isStaff = STAFF_FRESH_GROUPS.has(String(auth.group || ''));
+      const roleScope = isStaff ? 'staff' : 'ctv';
+      const cacheKey = `allotment_v2:${roleScope}:${rev || 'latest'}`;
+      result = await readWithEdgeCache({
+        cacheKey,
+        ttlSec: 30,
+        swrSec: 60,
+        edgeCache,
+        bypassRead: allowFreshBypass,
+        loader: async () => {
+          const sa = await getSa();
+          const [alSyncDoc, alVisDocs, fundDocs] = await Promise.all([
+            fsGetDoc(fsBase, 'portal_public/allotment_sync_status', sa, fetcher),
+            fsListCollection(fsBase, 'portal_allotment_visibility', sa, fetcher, 100),
+            fsListCollection(fsBase, isStaff ? 'portal_allotment_staff' : 'portal_allotment_ctv', sa, fetcher, 100)
+          ]);
+          const visById = new Map();
+          for (const d of (alVisDocs || [])) {
+            const fid = String(d.fields?.fundId || d.id || '').trim();
+            if (fid) {
+              visById.set(fid, {
+                fundId: fid,
+                ctvVisible: d.fields?.ctvVisible === true,
+                ctvNote: String(d.fields?.ctvNote || '').trim(),
+                updatedBy: String(d.fields?.updatedBy || ''),
+                updatedAt: String(d.fields?.updatedAt || '')
+              });
+            }
+          }
+          const funds = [];
+          for (const d of (fundDocs || [])) {
+            const parsed = parseJsonField(d.fields, null);
+            const rawFund = parsed && typeof parsed === 'object' ? parsed : d.fields;
+            const fid = String(rawFund?.fundId || d.fields?.fundId || d.id || '').trim();
+            if (!fid) continue;
+            const vis = visById.get(fid) || { fundId: fid, ctvVisible: rawFund?.ctvVisible === true, ctvNote: '' };
+            if (!isStaff) {
+              if (!vis.ctvVisible) continue;
+              const safe = sanitizeAllotmentFundForCtv({ ...rawFund, fundId: fid }, vis);
+              if (safe) funds.push(safe);
+            } else {
+              funds.push({
+                ...rawFund,
+                fundId: fid,
+                ctvVisible: vis.ctvVisible === true,
+                ctvNote: String(vis.ctvNote || rawFund?.ctvNote || '').trim(),
+                internalNote: String(d.fields?.internalNote ?? rawFund?.internalNote ?? '').trim()
+              });
+            }
+          }
+          funds.sort((a, b) => String(a.hotelName || a.fundName || '').localeCompare(String(b.hotelName || b.fundName || ''), 'vi'));
+          return {
+            ok: true,
+            roleScope,
+            syncStatus: alSyncDoc ? {
+              ok: alSyncDoc.ok === true ? true : (alSyncDoc.ok === false ? false : null),
+              lastSuccessAt: String(alSyncDoc.lastSuccessAt || ''),
+              fundCount: Number(alSyncDoc.fundCount || 0)
+            } : null,
+            funds
+          };
+        }
+      });
     } else if (type === 'index') {
       if (!vaultKey) return jsonResponse({ ok: false, error: 'VAULT_NOT_CONFIGURED' }, 503);
       const cacheKey = `index:${vaultKey.slice(0, 8)}:${rev || 'latest'}`;
@@ -487,6 +600,9 @@ export async function onRequestGet(context) {
             photoMeta: (mediaDoc.photoMeta && typeof mediaDoc.photoMeta === 'object' && !Array.isArray(mediaDoc.photoMeta)) ? mediaDoc.photoMeta : {},
             coverFit: String(mediaDoc.coverFit || ''),
             coverPosition: String(mediaDoc.coverPosition || ''),
+            cardThumbUrl: String(mediaDoc.cardThumbUrl || ''),
+            cardThumbUpdatedAt: String(mediaDoc.cardThumbUpdatedAt || ''),
+            manualPhotoLock: mediaDoc.manualPhotoLock === true,
             mediaRev: mediaDoc.mediaRev !== undefined && mediaDoc.mediaRev !== null ? String(mediaDoc.mediaRev) : '',
             photoOrderUpdatedAt: String(mediaDoc.photoOrderUpdatedAt || '')
           } : null;

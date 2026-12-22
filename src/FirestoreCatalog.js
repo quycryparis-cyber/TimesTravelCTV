@@ -1536,6 +1536,9 @@ export class FirestoreCatalog {
         orderedUrls: Array.isArray(doc.orderedUrls) ? doc.orderedUrls : [],
         coverFit: String(doc.coverFit || ''),
         coverPosition: String(doc.coverPosition || ''),
+        cardThumbUrl: String(doc.cardThumbUrl || ''),
+        cardThumbUpdatedAt: String(doc.cardThumbUpdatedAt || ''),
+        manualPhotoLock: doc.manualPhotoLock === true,
         photoMeta: (doc.photoMeta && typeof doc.photoMeta === 'object') ? doc.photoMeta : {},
         photoOrderUpdatedAt: String(doc.photoOrderUpdatedAt || ''),
         mediaRev: doc.mediaRev !== undefined && doc.mediaRev !== null ? String(doc.mediaRev) : ''
@@ -1920,6 +1923,82 @@ export class FirestoreCatalog {
       await this._deleteDoc(`portal_allotment_ctv/${fid}`, idToken);
     }
     return { fundId: fundDoc.fundId, ctvVisible: Boolean(ctvVisible), updatedAt: now };
+  }
+
+  async fetchAllotmentFundsV2(idToken = null, { fresh = false } = {}) {
+    try {
+      const edge = await this._fetchEdgeJson({ type: 'allotment_v2', fresh: fresh ? '1' : '' });
+      if (edge && edge.ok && Array.isArray(edge.funds)) {
+        return {
+          roleScope: String(edge.roleScope || 'ctv'),
+          syncStatus: edge.syncStatus || null,
+          funds: edge.funds
+        };
+      }
+    } catch (_) {}
+    const funds = await this.fetchCtvVisibleAllotmentFunds(idToken);
+    return { roleScope: 'ctv', syncStatus: null, funds };
+  }
+
+  async saveAllotmentNotes(fundId, { internalNote, ctvNote } = {}, idToken = null, actorEmail = '') {
+    const cleanFid = String(fundId || '').trim();
+    const tok = await this._resolveAuthToken(idToken);
+    if (!cleanFid || !tok) throw Error('MISSING_AUTH_OR_FUND');
+    const fid = encodeURIComponent(cleanFid);
+    const now = new Date().toISOString();
+    const cleanCtvNote = typeof ctvNote === 'string' ? ctvNote.trim().slice(0, 500) : undefined;
+    const cleanInternalNote = typeof internalNote === 'string' ? internalNote.trim().slice(0, 1000) : undefined;
+
+    if (cleanCtvNote !== undefined) {
+      await this._patchDoc(`portal_allotment_visibility/${fid}`, {
+        fundId: cleanFid,
+        ctvNote: cleanCtvNote,
+        updatedBy: String(actorEmail || ''),
+        updatedAt: now
+      }, tok);
+    }
+    if (cleanInternalNote !== undefined) {
+      // Strictly staff-only collection: NEVER write internalNote to portal_allotment_ctv or visibility
+      await this._patchDoc(`portal_allotment_staff/${fid}`, {
+        fundId: cleanFid,
+        internalNote: cleanInternalNote,
+        updatedBy: String(actorEmail || ''),
+        updatedAt: now
+      }, tok);
+    }
+    return { fundId: cleanFid, ctvNote: cleanCtvNote, internalNote: cleanInternalNote, updatedAt: now };
+  }
+
+  async saveLandtourItineraryImage(tourKey, { url = '', rev = '', updatedBy = '' } = {}, idToken = null) {
+    const cleanKey = String(tourKey || '').trim().slice(0, 96);
+    const cleanUrl = String(url || '').trim();
+    if (!cleanKey) throw Error('MISSING_TOUR_KEY');
+    if (cleanUrl && /^data:/i.test(cleanUrl)) throw Error('BASE64_FORBIDDEN_IN_FIRESTORE');
+    const tok = await this._resolveAuthToken(idToken);
+    if (!tok) throw Error('MISSING_AUTH');
+    const currentDoc = await this._getDoc('portal_public/design', tok);
+    if (!currentDoc || typeof currentDoc.json !== 'string') throw Error('DESIGN_DOC_READ_FAILED');
+    const design = JSON.parse(currentDoc.json);
+    const map = (design.landtourItineraryImages && typeof design.landtourItineraryImages === 'object' && !Array.isArray(design.landtourItineraryImages))
+      ? { ...design.landtourItineraryImages }
+      : {};
+    const nextRev = String(rev || Date.now());
+    if (cleanUrl) {
+      map[cleanKey] = {
+        url: cleanUrl,
+        rev: nextRev,
+        updatedBy: String(updatedBy || ''),
+        updatedAt: new Date().toISOString()
+      };
+    } else {
+      delete map[cleanKey];
+    }
+    design.landtourItineraryImages = map;
+    await this._patchDoc('portal_public/design', {
+      json: JSON.stringify(design),
+      updatedAt: new Date().toISOString()
+    }, tok);
+    return { tourKey: cleanKey, entry: map[cleanKey] || null };
   }
 
   async fetchCtvProfile(uid, idToken) {
