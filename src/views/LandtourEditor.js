@@ -4,6 +4,12 @@ import { formatPrice, CLOSING } from '../PortalData.js';
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
 import { compressAndUploadMedia } from '../utils/MediaUploader.js';
 import { loadDomPurify } from '../utils/lazyVendor.js';
+import {
+  resolveLandtourItineraryKey,
+  resolveLandtourItineraryImage,
+  getRuntimeLandtourItineraryOverrides,
+  setRuntimeLandtourItineraryOverrides
+} from './LandtourDocViewer.js';
 
 let _domPurify = null;
 if (typeof window !== 'undefined') {
@@ -148,6 +154,265 @@ function makeEmptyTour() {
     notes: '',
     active: true
   };
+}
+
+const ALLOWED_ITINERARY_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const ALLOWED_ITINERARY_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
+
+export function canEditLandtourItineraryImage(ctx = {}) {
+  if (!ctx || typeof ctx !== 'object') return false;
+  if (ctx.canEdit === false || ctx.readOnly === true || ctx.isAdmin === false) return false;
+  const role = String(ctx.role || '').trim().toLowerCase();
+  if (role === 'ctv' || role === 'viewer' || role === 'guest') return false;
+  if (typeof ctx.canWriteContent === 'function') return Boolean(ctx.canWriteContent());
+  if (typeof ctx.canEditVisual === 'function') return Boolean(ctx.canEditVisual());
+  if (ctx.canEdit === true || ctx.isAdmin === true) return true;
+  return typeof ctx.getAdminToken === 'function';
+}
+
+function isSupportedItineraryImageFile(file) {
+  if (!file) return false;
+  const type = String(file.type || '').trim().toLowerCase();
+  if (type && ALLOWED_ITINERARY_IMAGE_MIMES.has(type)) return true;
+  const name = String(file.name || '').trim();
+  return ALLOWED_ITINERARY_IMAGE_EXT_RE.test(name);
+}
+
+/**
+ * Admin-only "Chương trình tour" itinerary image uploader/replacer panel.
+ * Strictly isolated from tour cover thumbnail, 0 Base64 to Firestore, Mobile/Desktop preview, Lưu/Hủy.
+ */
+export function createLandtourItineraryImagePanel(tour, ctx = {}) {
+  const canEdit = canEditLandtourItineraryImage(ctx);
+  const rawOverrides = ctx.designOverrides !== undefined
+    ? ctx.designOverrides
+    : (ctx.design?.landtourItineraryImages || getRuntimeLandtourItineraryOverrides() || {});
+  const overrides = (rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides))
+    ? (rawOverrides.landtourItineraryImages && typeof rawOverrides.landtourItineraryImages === 'object'
+        ? { ...rawOverrides.landtourItineraryImages }
+        : { ...rawOverrides })
+    : {};
+
+  const tourKey = resolveLandtourItineraryKey(tour) || String(tour?.tourKey || tour?.id || '').trim();
+  let savedInfo = resolveLandtourItineraryImage(tour, overrides);
+  let pendingFile = null;
+  let pendingPreviewUrl = '';
+  let previewMode = 'mobile';
+
+  const section = el('section', undefined, 'tt-admin-card tt-lt-itinerary-panel');
+  section.setAttribute('data-tt-itinerary-panel', '1');
+  section.setAttribute('data-tt-tour-key', tourKey);
+
+  const head = el('div', undefined, 'ds-sec-head');
+  const titleWrap = el('div');
+  titleWrap.append(
+    el('h3', 'Chương trình tour'),
+    el('p', `Ảnh lịch trình dọc theo tourKey (${tourKey || 'chưa định danh'}) — tách riêng hoàn toàn với ảnh bìa tour.`, 'p4note')
+  );
+
+  const modeBar = el('div', undefined, 'p4controls');
+  const btnPrevMobile = el('button', 'Mobile', 'action p4primary');
+  btnPrevMobile.type = 'button';
+  btnPrevMobile.setAttribute('data-tt-preview-toggle', 'mobile');
+  const btnPrevDesktop = el('button', 'Desktop', 'action soft');
+  btnPrevDesktop.type = 'button';
+  btnPrevDesktop.setAttribute('data-tt-preview-toggle', 'desktop');
+  modeBar.append(btnPrevMobile, btnPrevDesktop);
+  head.append(titleWrap, modeBar);
+  section.append(head);
+
+  const panelStatus = el('p', '', 'p4note');
+  panelStatus.setAttribute('role', 'status');
+  panelStatus.setAttribute('data-tt-itinerary-status', '1');
+  const setPanelStatus = (msg) => {
+    panelStatus.textContent = String(msg || '');
+    ctx.onStatus?.(msg);
+  };
+
+  const previewFrame = el('div', undefined, 'tt-lt-itinerary-preview-frame');
+  previewFrame.setAttribute('data-tt-preview-frame', '1');
+  previewFrame.setAttribute('data-tt-preview-mode', previewMode);
+  previewFrame.style.cssText = 'width:100%;max-width:360px;margin:8px auto;border:1px solid #d7dfd9;border-radius:10px;padding:8px;background:#ffffff;overflow-x:hidden;';
+
+  const previewImg = el('img', undefined, 'tt-lt-itinerary-preview-img');
+  previewImg.setAttribute('data-tt-itinerary-preview', '1');
+  previewImg.alt = `Xem trước chương trình tour ${tour?.title || tour?.name || ''}`;
+  previewImg.style.cssText = 'width:100%;height:auto;display:block;border-radius:6px;';
+
+  const emptyNote = el('p', 'Tour này chưa có ảnh lịch trình — đang dùng khung PDF dự phòng.', 'p4note');
+  emptyNote.setAttribute('data-tt-itinerary-empty', '1');
+
+  previewFrame.append(previewImg, emptyNote);
+
+  const applyPreviewMode = (mode) => {
+    previewMode = mode === 'desktop' ? 'desktop' : 'mobile';
+    previewFrame.setAttribute('data-tt-preview-mode', previewMode);
+    previewFrame.style.maxWidth = previewMode === 'desktop' ? '720px' : '360px';
+    btnPrevMobile.className = previewMode === 'mobile' ? 'action p4primary' : 'action soft';
+    btnPrevDesktop.className = previewMode === 'desktop' ? 'action p4primary' : 'action soft';
+  };
+  btnPrevMobile.onclick = () => applyPreviewMode('mobile');
+  btnPrevDesktop.onclick = () => applyPreviewMode('desktop');
+
+  const revokePendingUrl = () => {
+    if (pendingPreviewUrl && pendingPreviewUrl.startsWith('blob:')) {
+      try { URL.revokeObjectURL(pendingPreviewUrl); } catch (_) {}
+    }
+    pendingPreviewUrl = '';
+  };
+
+  let uploadBtn = null;
+  let saveBtn = null;
+  let cancelBtn = null;
+  let fileInput = null;
+
+  const refreshView = () => {
+    const activeUrl = pendingPreviewUrl || savedInfo?.url || '';
+    if (activeUrl) {
+      previewImg.src = activeUrl;
+      previewImg.hidden = false;
+      emptyNote.hidden = true;
+    } else {
+      previewImg.removeAttribute('src');
+      previewImg.hidden = true;
+      emptyNote.hidden = false;
+    }
+    if (uploadBtn) {
+      uploadBtn.textContent = savedInfo?.url ? 'Thay ảnh' : 'Tải ảnh lên';
+    }
+    if (saveBtn) saveBtn.disabled = !pendingFile;
+    if (cancelBtn) cancelBtn.disabled = !pendingFile;
+  };
+
+  if (!canEdit) {
+    const roNote = el('p', 'Chế độ chỉ xem: Chỉ Quản trị viên có quyền tải hoặc thay ảnh chương trình tour.', 'p4note');
+    roNote.setAttribute('data-tt-itinerary-readonly', '1');
+    section.append(previewFrame, roNote, panelStatus);
+    refreshView();
+    return section;
+  }
+
+  fileInput = el('input');
+  fileInput.type = 'file';
+  fileInput.accept = 'image/png,image/jpeg,image/webp';
+  fileInput.hidden = true;
+  fileInput.setAttribute('data-tt-itinerary-file', '1');
+
+  uploadBtn = btn(savedInfo?.url ? 'Thay ảnh' : 'Tải ảnh lên', () => fileInput.click(), 'action p4primary');
+  uploadBtn.setAttribute('data-tt-itinerary-upload', '1');
+
+  saveBtn = btn('Lưu', async () => {
+    if (!pendingFile) return;
+    if (!tourKey) {
+      setPanelStatus('Chưa xác định tourKey cho tour này.');
+      return;
+    }
+    saveBtn.disabled = true;
+    cancelBtn.disabled = true;
+    uploadBtn.disabled = true;
+    setPanelStatus('Đang tải ảnh lịch trình lên máy chủ ảnh…');
+    try {
+      const tok = await ctx.getAdminToken?.();
+      if (!tok) throw new Error('Vui lòng đăng nhập Quản trị viên để lưu ảnh chương trình tour.');
+
+      const uploadOpts = {
+        preset: 'tour',
+        maxDim: 1600,
+        maxBytes: 420 * 1024,
+        folder: 'landtour-itineraries',
+        idToken: tok,
+        getAdminToken: ctx.getAdminToken,
+        webhookUrl: ctx.webhookUrl || '',
+        firestore: ctx.firestore || null,
+        fetcher: ctx.fetcher,
+        allowTinyInlineFallback: false,
+        onProgress: (m) => setPanelStatus(m)
+      };
+
+      const up = typeof ctx.uploader === 'function'
+        ? await ctx.uploader(pendingFile, uploadOpts)
+        : await compressAndUploadMedia(pendingFile, uploadOpts);
+
+      const uploadedUrl = String(up?.url || '').trim();
+      if (!uploadedUrl || /^data:/i.test(uploadedUrl)) {
+        throw new Error('BASE64_FORBIDDEN_IN_FIRESTORE');
+      }
+
+      if (!ctx.firestore || typeof ctx.firestore.saveLandtourItineraryImage !== 'function') {
+        throw new Error('FIRESTORE_SAVE_ITINERARY_UNAVAILABLE');
+      }
+
+      const rev = String(ctx.revFactory ? ctx.revFactory() : Date.now());
+      const updatedBy = String(ctx.actorEmail || '');
+      await ctx.firestore.saveLandtourItineraryImage(tourKey, { url: uploadedUrl, rev, updatedBy }, tok);
+
+      const entry = {
+        url: uploadedUrl,
+        rev,
+        updatedBy,
+        updatedAt: new Date().toISOString()
+      };
+      overrides[tourKey] = entry;
+      setRuntimeLandtourItineraryOverrides(overrides);
+      savedInfo = resolveLandtourItineraryImage(tour, overrides);
+      revokePendingUrl();
+      pendingFile = null;
+      fileInput.value = '';
+      setPanelStatus(`Đã lưu ảnh chương trình tour (${tourKey}, rev ${rev}).`);
+      ctx.onItineraryImageSaved?.({
+        tourKey,
+        url: uploadedUrl,
+        rev,
+        cacheBustedUrl: savedInfo?.url || uploadedUrl,
+        entry,
+        overrides: { ...overrides }
+      });
+    } catch (err) {
+      setPanelStatus('Chưa lưu được ảnh chương trình tour: ' + (err?.message || 'Lỗi kết nối.'));
+    } finally {
+      uploadBtn.disabled = false;
+      refreshView();
+    }
+  }, 'action p4primary');
+  saveBtn.setAttribute('data-tt-itinerary-save', '1');
+  saveBtn.disabled = true;
+
+  cancelBtn = btn('Hủy', () => {
+    revokePendingUrl();
+    pendingFile = null;
+    fileInput.value = '';
+    setPanelStatus('Đã hủy thay đổi — giữ nguyên ảnh chương trình tour cũ.');
+    refreshView();
+  }, 'action soft');
+  cancelBtn.setAttribute('data-tt-itinerary-cancel', '1');
+  cancelBtn.disabled = true;
+
+  fileInput.onchange = () => {
+    const f = fileInput.files?.[0];
+    if (!f) return;
+    if (!isSupportedItineraryImageFile(f)) {
+      fileInput.value = '';
+      setPanelStatus('Chỉ hỗ trợ ảnh định dạng PNG, JPG hoặc WebP.');
+      return;
+    }
+    revokePendingUrl();
+    pendingFile = f;
+    try {
+      pendingPreviewUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL(f)
+        : '';
+    } catch (_) {
+      pendingPreviewUrl = '';
+    }
+    setPanelStatus(`Đã chọn "${f.name || 'ảnh mới'}". Xem trước Mobile/Desktop rồi bấm "Lưu" hoặc "Hủy".`);
+    refreshView();
+  };
+
+  const ctrlRow = el('div', undefined, 'p4controls');
+  ctrlRow.append(uploadBtn, saveBtn, cancelBtn, fileInput);
+  section.append(ctrlRow, previewFrame, panelStatus);
+  refreshView();
+  return section;
 }
 
 export function renderLandtourEditor(container, ctx) {
@@ -404,6 +669,16 @@ export function renderLandtourEditor(container, ctx) {
     renderPriceRows();
     priceSec.append(priceList);
     form.append(priceSec);
+
+    // Admin-only "Chương trình tour" vertical itinerary image section (isolated from tour thumbnail)
+    const itineraryPanel = createLandtourItineraryImagePanel(editing, {
+      ...ctx,
+      designOverrides: ctx.designOverrides !== undefined
+        ? ctx.designOverrides
+        : (ctx.design?.landtourItineraryImages || getRuntimeLandtourItineraryOverrides() || {}),
+      onStatus: setStatus
+    });
+    form.append(itineraryPanel);
 
     // Word-like Rich Text Editor (Bold, Italic, Underline, H3, List, Insert Table, Insert Image)
     form.append(el('h3', 'Nội dung chi tiết & Lịch trình chương trình (trình soạn thảo kiểu Word)'));

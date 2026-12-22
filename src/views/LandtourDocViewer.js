@@ -45,6 +45,282 @@ const MASTER_DN_SECTIONS = [
 ];
 const MASTER_DN_LINKED_RE = /(?:NGŨ\s*HÀNH\s*SƠN\s*1\.1\.26|BÀ\s*NÀ\s*1\.1\.25|NÚI\s*THẦN\s*TÀI\s*1\.1\.25|CÙ\s*LAO\s*CHÀM\s*1\.1\.25|HUẾ\s*1\.1\.25)/i;
 
+// Official v6.8.24 (The 18) 6 Đà Nẵng pilot Landtour itinerary WebP images (no logo, crisp vertical layout)
+export const PILOT_LANDTOUR_ITINERARY_IMAGES = Object.freeze({
+  'dn-ngu-hanh-son-hoi-an': Object.freeze({
+    tourKey: 'dn-ngu-hanh-son-hoi-an',
+    url: 'assets/landtour-itineraries/dn-ngu-hanh-son-hoi-an.webp',
+    label: 'Chùa Linh Ứng – Ngũ Hành Sơn – Hội An (13:30–21:00)',
+    rev: 'v6.8.24'
+  }),
+  'dn-cu-lao-cham': Object.freeze({
+    tourKey: 'dn-cu-lao-cham',
+    url: 'assets/landtour-itineraries/dn-cu-lao-cham.webp',
+    label: 'Đà Nẵng – Cù Lao Chàm',
+    rev: 'v6.8.24'
+  }),
+  'dn-hue': Object.freeze({
+    tourKey: 'dn-hue',
+    url: 'assets/landtour-itineraries/dn-hue.webp',
+    label: 'Đà Nẵng – Huế',
+    rev: 'v6.8.24'
+  }),
+  'dn-rung-dua-hoi-an': Object.freeze({
+    tourKey: 'dn-rung-dua-hoi-an',
+    url: 'assets/landtour-itineraries/dn-rung-dua-hoi-an.webp',
+    label: 'Đà Nẵng – Rừng Dừa – Hội An',
+    rev: 'v6.8.24'
+  }),
+  'dn-nui-than-tai': Object.freeze({
+    tourKey: 'dn-nui-than-tai',
+    url: 'assets/landtour-itineraries/dn-nui-than-tai.webp',
+    label: 'Núi Thần Tài – Đà Nẵng',
+    rev: 'v6.8.24'
+  }),
+  'dn-ba-na-hills': Object.freeze({
+    tourKey: 'dn-ba-na-hills',
+    url: 'assets/landtour-itineraries/dn-ba-na-hills.webp',
+    label: 'Đà Nẵng – Bà Nà Hills',
+    rev: 'v6.8.24'
+  })
+});
+
+const OLD_NHS_SCHEDULE_RE = /\b16(?::00|h00|h)\s*[–—-]\s*21(?::00|h00|h)\b/gi;
+const NEW_NHS_SCHEDULE = '13:30–21:00';
+
+function normalizeTourKeyProbe(raw) {
+  return String(raw || '')
+    .replace(/Đ/g, 'D')
+    .replace(/đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function resolveLandtourItineraryKey(tourRow) {
+  if (!tourRow || typeof tourRow !== 'object') return null;
+  const explicit = String(tourRow.tourKey || '').trim();
+  if (explicit && Object.prototype.hasOwnProperty.call(PILOT_LANDTOUR_ITINERARY_IMAGES, explicit)) {
+    return explicit;
+  }
+  const probe = normalizeTourKeyProbe(
+    `${tourRow.name || ''} ${tourRow.title || ''} ${tourRow.shortDesc || ''} ${tourRow.programCellText || ''} ${tourRow.id || ''}`
+  );
+  if (!probe) return null;
+
+  // Guard: Vinpearl / VinWonders Nam Hội An is NOT one of the 6 pilot itinerary images
+  if (/\b(?:VINPEARL|VINWONDERS?|NAM HOI AN)\b/.test(probe)) return null;
+
+  // Check Rừng Dừa BEFORE Ngũ Hành Sơn / Hội An to avoid overlap
+  if (/\bRUNG DUA\b/.test(probe)) return 'dn-rung-dua-hoi-an';
+  if (/\bCU LAO CHAM\b/.test(probe)) return 'dn-cu-lao-cham';
+  if (/\b(?:NUI )?THAN TAI\b/.test(probe)) return 'dn-nui-than-tai';
+  if (/\bBA NA\b/.test(probe)) return 'dn-ba-na-hills';
+  if (/\b(?:NGU HANH SON|CHUA LINH UNG|LINH UNG)\b/.test(probe)) return 'dn-ngu-hanh-son-hoi-an';
+  if (/\bHUE\b/.test(probe)) return 'dn-hue';
+  if (/\bHOI AN\b/.test(probe) && /\b(?:DA NANG|DN)\b/.test(probe)) return 'dn-ngu-hanh-son-hoi-an';
+
+  return null;
+}
+
+export function appendImageCacheBuster(url, rev) {
+  const cleanUrl = String(url || '').trim();
+  const cleanRev = String(rev || '').trim();
+  if (!cleanUrl || !cleanRev || /^data:/i.test(cleanUrl)) return cleanUrl;
+  if (/[?&]v=/.test(cleanUrl)) return cleanUrl;
+  const sep = cleanUrl.includes('?') ? '&' : '?';
+  return `${cleanUrl}${sep}v=${encodeURIComponent(cleanRev)}`;
+}
+
+export function setRuntimeLandtourItineraryOverrides(map) {
+  if (map && typeof map === 'object' && !Array.isArray(map)) {
+    globalThis.__TT_LANDTOUR_ITINERARY_OVERRIDES__ = { ...map };
+  } else if (map === null) {
+    globalThis.__TT_LANDTOUR_ITINERARY_OVERRIDES__ = null;
+  }
+}
+
+export function getRuntimeLandtourItineraryOverrides() {
+  const m = globalThis.__TT_LANDTOUR_ITINERARY_OVERRIDES__;
+  return (m && typeof m === 'object' && !Array.isArray(m)) ? m : null;
+}
+
+/**
+ * Resolves the itinerary image for a Landtour row:
+ * 1) Admin override in designOverrides[tourKey] (with ?v=<rev> cache-busting, 0 Base64)
+ * 2) Exact match to the 6 official Đà Nẵng pilot WebP itinerary images
+ * 3) null -> caller keeps PDF viewer fallback
+ */
+export function resolveLandtourItineraryImage(tourRow, designOverrides = null) {
+  if (!tourRow || typeof tourRow !== 'object') return null;
+
+  const pilotKey = resolveLandtourItineraryKey(tourRow);
+  const overrideMap = (designOverrides && typeof designOverrides === 'object')
+    ? (designOverrides.landtourItineraryImages && typeof designOverrides.landtourItineraryImages === 'object' && !Array.isArray(designOverrides.landtourItineraryImages)
+        ? designOverrides.landtourItineraryImages
+        : designOverrides)
+    : null;
+
+  const candidateKeys = [];
+  if (pilotKey) candidateKeys.push(pilotKey);
+  const explicitKey = String(tourRow.tourKey || '').trim();
+  if (explicitKey && !candidateKeys.includes(explicitKey)) candidateKeys.push(explicitKey);
+  const idKey = String(tourRow.id || '').trim();
+  if (idKey && !candidateKeys.includes(idKey)) candidateKeys.push(idKey);
+
+  if (overrideMap) {
+    for (const key of candidateKeys) {
+      const rawEntry = overrideMap[key];
+      if (!rawEntry) continue;
+      const rawUrl = typeof rawEntry === 'string' ? rawEntry.trim() : String(rawEntry.url || '').trim();
+      if (!rawUrl || /^data:/i.test(rawUrl)) continue;
+      const rev = typeof rawEntry === 'object' ? String(rawEntry.rev || rawEntry.updatedAt || '').trim() : '';
+      return {
+        tourKey: key,
+        url: appendImageCacheBuster(rawUrl, rev),
+        rawUrl,
+        rev,
+        source: 'admin_override',
+        label: PILOT_LANDTOUR_ITINERARY_IMAGES[key]?.label || String(tourRow.title || tourRow.name || 'Chương trình tour'),
+        updatedBy: typeof rawEntry === 'object' ? String(rawEntry.updatedBy || '') : '',
+        updatedAt: typeof rawEntry === 'object' ? String(rawEntry.updatedAt || '') : ''
+      };
+    }
+  }
+
+  if (pilotKey && PILOT_LANDTOUR_ITINERARY_IMAGES[pilotKey]) {
+    const pilot = PILOT_LANDTOUR_ITINERARY_IMAGES[pilotKey];
+    return {
+      tourKey: pilot.tourKey,
+      url: pilot.url,
+      rawUrl: pilot.url,
+      rev: pilot.rev,
+      source: 'pilot_asset',
+      label: pilot.label
+    };
+  }
+
+  return null;
+}
+
+function replaceOldNhsTimeString(val) {
+  if (typeof val !== 'string' || !val) return val;
+  return val.replace(OLD_NHS_SCHEDULE_RE, NEW_NHS_SCHEDULE);
+}
+
+/**
+ * Pure schedule normalizer: ONLY for Đà Nẵng – Ngũ Hành Sơn – Hội An (Chùa Linh Ứng),
+ * converts 16:00–21:00 (and variants 16:00 - 21:00, 16h00 - 21h00) to 13:30–21:00.
+ * Never alters other tours and preserves 100% of price numbers intact.
+ */
+export function normalizeLandtourScheduleDisplay(tourRow) {
+  if (!tourRow || typeof tourRow !== 'object') return tourRow;
+  const copy = structuredClone(tourRow);
+  if (resolveLandtourItineraryKey(copy) !== 'dn-ngu-hanh-son-hoi-an') {
+    return copy;
+  }
+  for (const field of ['departure', 'schedule', 'timeSlot', 'shortDesc', 'title', 'name', 'notes', 'includes']) {
+    if (typeof copy[field] === 'string') {
+      copy[field] = replaceOldNhsTimeString(copy[field]);
+    }
+  }
+  if (Array.isArray(copy.prices)) {
+    copy.prices = copy.prices.map((row) => {
+      if (!row || typeof row !== 'object') return row;
+      return {
+        ...row,
+        label: typeof row.label === 'string' ? replaceOldNhsTimeString(row.label) : row.label
+      };
+    });
+  }
+  return copy;
+}
+
+export function slugifyTourImageFilename(name, mimeOrUrl = 'image/webp') {
+  const s = String(name || 'chuong-trinh-tour')
+    .replace(/Đ/g, 'D')
+    .replace(/đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const probe = String(mimeOrUrl || '').toLowerCase();
+  let ext = 'webp';
+  if (probe.includes('png') || /\.png(?:$|\?)/i.test(probe)) ext = 'png';
+  else if (probe.includes('jpeg') || probe.includes('jpg') || /\.jpe?g(?:$|\?)/i.test(probe)) ext = 'jpg';
+  return s ? `Lich-trinh-${s.slice(0, 52)}.${ext}` : `Lich-trinh-Times-Travel.${ext}`;
+}
+
+export async function shareLandtourItineraryImage({
+  url,
+  title = 'Lịch trình tour',
+  fetchImpl = null,
+  navigatorObj = null,
+  documentObj = null,
+  urlApi = null
+} = {}) {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl) throw new Error('MISSING_ITINERARY_IMAGE_URL');
+  const doFetch = fetchImpl || globalThis.fetch?.bind(globalThis);
+  const nav = navigatorObj || globalThis.navigator;
+  const doc = documentObj || globalThis.document;
+  const uApi = urlApi || globalThis.URL;
+
+  if (typeof doFetch !== 'function') throw new Error('FETCH_UNAVAILABLE');
+  const res = await doFetch(cleanUrl, { method: 'GET', credentials: 'omit' });
+  if (!res || !res.ok) throw new Error(`HTTP_${res?.status || 'ERR'}`);
+  const buf = await res.arrayBuffer();
+  const headerType = res.headers?.get?.('content-type') || '';
+  let mime = 'image/webp';
+  if (/image\/png/i.test(headerType) || /\.png(?:$|\?)/i.test(cleanUrl)) mime = 'image/png';
+  else if (/image\/jpe?g/i.test(headerType) || /\.jpe?g(?:$|\?)/i.test(cleanUrl)) mime = 'image/jpeg';
+  else if (/image\/webp/i.test(headerType) || /\.webp(?:$|\?)/i.test(cleanUrl)) mime = 'image/webp';
+
+  const fileName = slugifyTourImageFilename(title, mime || cleanUrl);
+  const blob = new Blob([buf], { type: mime });
+
+  if (typeof File === 'function' && nav?.share && nav?.canShare) {
+    const file = new File([blob], fileName, { type: mime });
+    if (nav.canShare({ files: [file] })) {
+      await nav.share({ files: [file], title: String(title || 'Lịch trình tour') });
+      return { ok: true, method: 'web_share', fileName, url: cleanUrl, mime };
+    }
+  }
+
+  if (doc?.createElement && uApi?.createObjectURL) {
+    const blobUrl = uApi.createObjectURL(blob);
+    const a = doc.createElement('a');
+    a.href = blobUrl;
+    a.download = fileName;
+    doc.body?.append?.(a);
+    a.click?.();
+    a.remove?.();
+    setTimeout(() => uApi.revokeObjectURL?.(blobUrl), 5000);
+    return { ok: true, method: 'download', fileName, url: cleanUrl, mime };
+  }
+
+  return { ok: true, method: 'blob_only', fileName, url: cleanUrl, mime };
+}
+
+function normalizeParentCardNhsScheduleDom(container) {
+  try {
+    const article = container?.closest?.('.tt-lt-article');
+    if (!article) return;
+    const targets = article.querySelectorAll('p, th, .tt-lt-meta, .p4note');
+    for (const node of targets) {
+      if (node.classList?.contains('tt-price-cell')) continue;
+      if (node.childElementCount === 0 && typeof node.textContent === 'string' && OLD_NHS_SCHEDULE_RE.test(node.textContent)) {
+        OLD_NHS_SCHEDULE_RE.lastIndex = 0;
+        node.textContent = node.textContent.replace(OLD_NHS_SCHEDULE_RE, NEW_NHS_SCHEDULE);
+      }
+      OLD_NHS_SCHEDULE_RE.lastIndex = 0;
+    }
+  } catch (_) {}
+}
+
 const ramPdfCache = new Map();
 
 function el(tag, text, cls) {
@@ -711,6 +987,206 @@ function renderFallbackPreview(root, { previewUrl, downloadUrl, title }) {
  */
 export function mountLandtourDocViewer(container, lt, opts = {}) {
   if (!container) return { destroy() {} };
+
+  const hasRealCanvas = (() => {
+    try {
+      const c = globalThis.document?.createElement?.('canvas');
+      return Boolean(c && typeof c.getContext === 'function' && c.getContext('2d'));
+    } catch (_) {
+      return false;
+    }
+  })();
+
+  const effectiveOverrides = opts.designOverrides !== undefined
+    ? opts.designOverrides
+    : (opts.itineraryImages || opts.design?.landtourItineraryImages || getRuntimeLandtourItineraryOverrides());
+  const itineraryImg = resolveLandtourItineraryImage(lt, effectiveOverrides);
+  const shouldRenderImage = Boolean(
+    itineraryImg &&
+    opts.preferPdf !== true &&
+    !opts.forceLoadInTest &&
+    (hasRealCanvas || opts.useItineraryImage === true || opts.designOverrides !== undefined)
+  );
+
+  if (shouldRenderImage) {
+    const normalizedTour = normalizeLandtourScheduleDisplay(lt);
+    if (itineraryImg.tourKey === 'dn-ngu-hanh-son-hoi-an') {
+      normalizeParentCardNhsScheduleDom(container);
+    }
+
+    const root = el('section', undefined, 'tt-lt-doc-viewer tt-lt-img-viewer');
+    root.setAttribute('data-tt-itinerary-mode', 'image');
+    root.setAttribute('data-tt-tour-key', itineraryImg.tourKey);
+    root.setAttribute('aria-label', `Chương trình tour ${normalizedTour?.title || normalizedTour?.name || ''}`);
+
+    const canNativeShareImg = () => {
+      try {
+        const nav = globalThis.navigator;
+        if (!nav || typeof nav.share !== 'function' || typeof nav.canShare !== 'function') return false;
+        const probe = new File([new Uint8Array([82, 73, 70, 70])], 'probe.webp', { type: 'image/webp' });
+        return Boolean(nav.canShare({ files: [probe] }));
+      } catch (_) {
+        return false;
+      }
+    };
+
+    let activeLightbox = null;
+    let onLightboxKeyDown = null;
+    const closeLightbox = () => {
+      if (onLightboxKeyDown) {
+        globalThis.document?.removeEventListener?.('keydown', onLightboxKeyDown);
+        onLightboxKeyDown = null;
+      }
+      if (activeLightbox) {
+        activeLightbox.remove();
+        activeLightbox = null;
+      }
+    };
+
+    const openLightbox = () => {
+      closeLightbox();
+      let lbScale = 1;
+      const overlay = el('div', undefined, 'tt-lt-img-lightbox');
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-label', `Phóng lớn lịch trình ${normalizedTour?.title || normalizedTour?.name || ''}`);
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(10,18,16,0.9);display:flex;flex-direction:column;align-items:center;padding:14px;overflow:auto;';
+
+      const bar = el('div', undefined, 'tt-lt-img-lightbox-bar');
+      bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;margin-bottom:12px;position:sticky;top:0;z-index:2;';
+      const zoomLbl = el('span', '100%', 'tt-lt-doc-zoom-lbl');
+      zoomLbl.style.color = '#F8F7F3';
+
+      const lbImg = el('img', undefined, 'tt-lt-img-lightbox-pic');
+      lbImg.src = itineraryImg.url;
+      lbImg.alt = `Chương trình tour ${normalizedTour?.title || normalizedTour?.name || ''}`;
+      lbImg.style.cssText = 'max-width:min(96vw, 1080px);width:100%;height:auto;display:block;border-radius:8px;transform-origin:top center;transition:transform 0.15s ease;';
+
+      const applyLbScale = (next) => {
+        lbScale = Math.max(0.75, Math.min(2.5, Math.round(next * 100) / 100));
+        zoomLbl.textContent = `${Math.round(lbScale * 100)}%`;
+        lbImg.style.transform = lbScale === 1 ? '' : `scale(${lbScale})`;
+      };
+
+      const mkLbBtn = (label, onClick) => {
+        const b = el('button', label, 'tt-lt-doc-btn');
+        b.type = 'button';
+        b.onclick = (e) => { e.stopPropagation(); onClick(); };
+        return b;
+      };
+
+      bar.append(
+        mkLbBtn('Thu nhỏ', () => applyLbScale(lbScale - 0.25)),
+        zoomLbl,
+        mkLbBtn('Phóng to', () => applyLbScale(lbScale + 0.25)),
+        mkLbBtn('Vừa màn hình', () => applyLbScale(1)),
+        mkLbBtn('Đóng', closeLightbox)
+      );
+
+      overlay.onclick = (ev) => {
+        if (ev.target === overlay) closeLightbox();
+      };
+      onLightboxKeyDown = (ev) => {
+        if (ev.key === 'Escape') closeLightbox();
+      };
+      globalThis.document?.addEventListener?.('keydown', onLightboxKeyDown);
+
+      overlay.append(bar, lbImg);
+      globalThis.document?.body?.append?.(overlay);
+      activeLightbox = overlay;
+      return overlay;
+    };
+
+    const shareItinerary = async () => {
+      return await shareLandtourItineraryImage({
+        url: itineraryImg.url,
+        title: normalizedTour?.title || normalizedTour?.name || itineraryImg.label,
+        fetchImpl: opts.fetchImpl,
+        navigatorObj: opts.navigatorObj,
+        documentObj: globalThis.document,
+        urlApi: globalThis.URL
+      });
+    };
+
+    const toolbar = el('div', undefined, 'tt-lt-doc-toolbar');
+    const leftGrp = el('div', undefined, 'tt-lt-doc-tb-group');
+    leftGrp.append(el('span', 'Chương trình tour', 'tt-lt-doc-title'));
+    if (itineraryImg.tourKey === 'dn-ngu-hanh-son-hoi-an') {
+      leftGrp.append(el('span', NEW_NHS_SCHEDULE, 'tt-lt-doc-sub-note'));
+    }
+
+    const rightGrp = el('div', undefined, 'tt-lt-doc-tb-group');
+    const zoomBtn = el('button', 'Phóng lớn', 'tt-lt-doc-btn');
+    zoomBtn.type = 'button';
+    zoomBtn.setAttribute('data-tt-zoom-itinerary', '1');
+    zoomBtn.onclick = openLightbox;
+
+    const shareBtnLabel = canNativeShareImg() ? 'Gửi lịch trình (Zalo)' : 'Tải ảnh lịch trình';
+    const shareBtn = el('button', shareBtnLabel, 'tt-lt-doc-btn tt-lt-doc-btn-primary');
+    shareBtn.type = 'button';
+    shareBtn.setAttribute('data-tt-share-itinerary', '1');
+    shareBtn.onclick = async () => {
+      const prev = shareBtn.textContent;
+      shareBtn.disabled = true;
+      shareBtn.textContent = 'Đang chuẩn bị ảnh...';
+      try {
+        await shareItinerary();
+      } catch (err) {
+        if (String(err?.name || '') !== 'AbortError') {
+          globalThis.open?.(itineraryImg.url, '_blank', 'noopener');
+        }
+      } finally {
+        shareBtn.disabled = false;
+        shareBtn.textContent = prev;
+      }
+    };
+
+    rightGrp.append(zoomBtn, shareBtn);
+    toolbar.append(leftGrp, rightGrp);
+
+    const stage = el('div', undefined, 'tt-lt-img-stage');
+    stage.style.cssText = 'width:100%;max-width:720px;margin:0 auto;overflow-x:hidden;background:#ffffff;border-radius:10px;';
+
+    const img = el('img', undefined, 'tt-lt-itinerary-img');
+    img.src = itineraryImg.url;
+    img.alt = `Chương trình tour ${normalizedTour?.title || normalizedTour?.name || itineraryImg.label}`;
+    img.loading = 'eager';
+    img.decoding = 'async';
+    img.setAttribute('data-tt-tour-key', itineraryImg.tourKey);
+    img.style.cssText = 'width:100%;height:auto;display:block;cursor:zoom-in;border-radius:8px;';
+    img.onclick = openLightbox;
+
+    const resolvedDocFallback = resolveTourDocSource(lt);
+    img.onerror = () => {
+      if (resolvedDocFallback?.docSource?.fallbackPreviewUrl) {
+        renderFallbackPreview(root, {
+          previewUrl: resolvedDocFallback.docSource.fallbackPreviewUrl,
+          downloadUrl: resolvedDocFallback.docSource.directDownloadUrl || resolvedDocFallback.docSource.fallbackPreviewUrl,
+          title: normalizedTour?.title || normalizedTour?.name
+        });
+      }
+    };
+
+    stage.append(img);
+    root.append(toolbar, stage);
+    container.append(root);
+
+    return {
+      status: 'IMAGE_READY',
+      mode: 'image',
+      itineraryImage: itineraryImg,
+      normalizedTour,
+      root,
+      openLightbox,
+      closeLightbox,
+      shareItinerary,
+      destroy() {
+        closeLightbox();
+        root.remove();
+      }
+    };
+  }
+
   const resolved = resolveTourDocSource(lt);
 
   if (resolved.status === 'NO_LINK' || !resolved.docSource) {
@@ -766,15 +1242,6 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
   };
 
   // Safe non-network guard for happy-dom / SSR environments without Canvas2D or autoLoad disabled
-  const hasRealCanvas = (() => {
-    try {
-      const c = globalThis.document?.createElement?.('canvas');
-      return Boolean(c && typeof c.getContext === 'function' && c.getContext('2d'));
-    } catch (_) {
-      return false;
-    }
-  })();
-
   if (opts.autoLoad === false || (!hasRealCanvas && !opts.forceLoadInTest)) {
     const idleBox = el('div', undefined, 'tt-lt-doc-toolbar');
     idleBox.append(el('span', lt?.title || lt?.name || 'Chương trình tour', 'tt-lt-doc-title'));

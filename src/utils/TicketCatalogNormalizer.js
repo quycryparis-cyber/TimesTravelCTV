@@ -1,13 +1,11 @@
-/* TimesTravelCTV v6.8.10 — Ticket Catalog Normalizer (Mục 2, 5, 17, #18)
- * - Strips date tokens before price parsing & blocks DDMMYYYY dates masquerading as VND prices (e.g. 5012026, 15012026)
- * - Preserves all legitimate round-thousand ticket prices (e.g. 1012000, 500000, 850000)
- * - Deduplicates & merges fragmented/sub-ticket rows (e.g. 'Cáp treo khứ hồi' 526.000) into 1 canonical card per amusement park
- * - Filters out orphan sub-row / price-only entries so park counter only counts real parks
- * - Preserves blank cells as 0 -> rendered as '—' (NEVER fabricates 0đ / Miễn phí or copies retail into blank CTV)
+/* TimesTravelCTV v6.8.24 — Ticket Catalog Normalizer (Mục 2, 5, 17, #18, #20 V2)
+ * - Strips date, height & opening-hour tokens before price parsing & blocks DDMMYYYY dates & anomalous prices (e.g. 5012026, 15012026, 30000031, 31114)
+ * - Classifies QR/height/age/opening-hour/policy rows into conditions[] / notes[], NEVER into sellable ticket prices
+ * - Distinguishes explicit free (0đ) vs blank/unparseable -> ctvPrice: null, priceStatus: 'CONFIRM_SALES' ('Chờ Sales xác nhận')
+ * - Separates ctvPrice (Giá CTV) vs publicPrice (Giá công bố) & NEVER adds publicPrice into CTV total
+ * - Flags requiresUseDate: true for date/weekday/weekend/holiday-dependent tickets
+ * - Preserves all legitimate round-thousand / 500đ ticket prices (e.g. 1012000, 500000, 850000)
  * - Strictly strips any NET/cost price fields (0 lộ giá NET)
- * - Extracts structured Mobile parallel price rows (Giá CTV | Giá công bố) from 1:1 Sheet Mirror blocks
- * - Picks Fansipan main Cable Car price (excluding Muong Hoa funicular / standalone meals)
- * - Strips hardcoded QR/no-refund fallback boilerplate when Sheet provided no actual note
  * - Strictly idempotent: normalizeTicketsCatalogV68(normalizeTicketsCatalogV68(x)) deep-equals normalizeTicketsCatalogV68(x)
  * - Zero-Emoji, Zero-CDN, ESLint clean
  */
@@ -61,6 +59,151 @@ export function isDateMasqueradingAsPrice(n) {
   if (ymd) return true;
 
   return false;
+}
+
+const CONDITION_ROW_PREFIX_RE = /^(?:luu\s*y|dieu\s*kien|quy\s*dinh|chu\s*y|ghi\s*chu|chinh\s*sach|huong\s*dan|gio\s*mo\s*cua|thoi\s*gian\s*(?:mo\s*cua|hoat\s*dong|ap\s*dung)|thoi\s*han|ve\s*qr|ma\s*qr|xuat\s*ve|hoan\s*huy|khong\s*hoan|ap\s*dung\s*(?:tu|cho|ngay)|chieu\s*cao|do\s*tuoi|tre\s*em\s*(?:duoi|<)\s*1\s*m|duoi\s*1\s*m|<=\s*1\s*m|<\s*1\s*m|1\s*m\s*[-–~]\s*1\s*m\s*4|>=\s*1\s*m\s*4)\b/;
+const CONDITION_KEYWORD_RE = /\b(?:qr\s*code|ma\s*qr|xuat\s*ve|hoan\s*huy|khong\s*hoan|gio\s*mo\s*cua|thoi\s*gian\s*(?:mo\s*cua|hoat\s*dong)|quy\s*dinh|dieu\s*kien|luu\s*y|chieu\s*cao|do\s*tuoi|mang\s*theo\s*cccd|giay\s*khai\s*sinh)\b/;
+const EXPLICIT_FREE_RE = /\b(?:mien\s*phi|free)\b/;
+const USE_DATE_REQUIRED_RE = /\b(?:cuoi\s*tuan|ngay\s*thuong|t2\s*[-–~]\s*t6|t7|chu\s*nhat|\bcn\b|thu\s*[2-7]|ngay\s*le|le\s*tet|cao\s*diem|thap\s*diem|theo\s*ngay|ngay\s*su\s*dung|weekday|weekend|holiday|peak\s*season)\b/;
+const SELLABLE_TICKET_NOUN_RE = /\b(?:ve\s+(?:vao|cap|cong|vui|tham|tron|combo|show|buffet|nguoi|tre)|cap\s*treo|combo|buffet|vao\s*cong|tham\s*quan|tron\s*goi|tau\s*hoa|xe\s*truot|show|thuy\s*cung|safari|aquatopia|kiss\s*of\s*the\s*sea|cau\s*hon|bao\s*tang|vong\s*quay|nguoi\s*lon|tre\s*em|nguoi\s*(?:cao|lon)\s*tuoi)\b/;
+
+export function isTicketConditionOrNoteText(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return false;
+  if (isBoilerplateNote(s)) return true;
+  const norm = stripDiacritics(s);
+  if (!norm) return false;
+  if (CONDITION_ROW_PREFIX_RE.test(norm)) return true;
+  // Pure opening-hours line like "08:00 - 17:30 hàng ngày" or "8h00 - 18h00"
+  if (/\b\d{1,2}\s*[:h]\s*\d{2}\s*[-–~]\s*\d{1,2}\s*[:h]\s*\d{2}\b/.test(norm) && !SELLABLE_TICKET_NOUN_RE.test(norm)) {
+    return true;
+  }
+  // Pure height/age policy statement (e.g. "Trẻ em dưới 1m miễn phí; 1m - 1m4 tính vé trẻ em; >= 1m4 tính người lớn")
+  if (/(?:<\s*1\s*m|duoi\s*1\s*m|1\s*m\s*[-–~]\s*1\s*m\s*4|>=\s*1\s*m\s*4|\b\d{2,3}\s*[-–~]\s*\d{2,3}\s*cm\b)/.test(norm)) {
+    const hasPolicyVerb = /\b(?:mien\s*phi|tinh\s*ve|ap\s*dung|quy\s*dinh|chieu\s*cao|do\s*tuoi|duoi\s*\d+\s*tuoi)\b/.test(norm);
+    if (hasPolicyVerb && !/^(?:ve|cap\s*treo|combo|buffet)\b/.test(norm)) return true;
+  }
+  // Long explanatory note containing QR/policy keywords without being a concise ticket SKU
+  if (CONDITION_KEYWORD_RE.test(norm) && !/^(?:ve|cap\s*treo|combo|buffet|goi)\b/.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+export function isExplicitFreePrice(rawPrice, contextText = '') {
+  const ctxNorm = stripDiacritics(contextText || '');
+  const rawStr = String(rawPrice ?? '').trim();
+  const rawNorm = stripDiacritics(rawStr);
+  if (EXPLICIT_FREE_RE.test(rawNorm)) return true;
+  if ((rawPrice === 0 || /^0\s*(?:d|đ|vnd|vnđ)?$/i.test(rawStr)) && EXPLICIT_FREE_RE.test(ctxNorm)) {
+    return true;
+  }
+  return false;
+}
+
+export function isAnomalousTicketPrice(n, contextText = '') {
+  const num = typeof n === 'number' ? n : Number(String(n ?? '').replace(/[^\d]/g, ''));
+  if (!Number.isSafeInteger(num) || num <= 0) return false;
+  if (isDateMasqueradingAsPrice(num)) return true;
+  // Reject absurdly large single-ticket numbers (> 20M VND) or non-500đ tail artifacts (e.g. 30.000.031, 31.114)
+  if (num > 20000000) return true;
+  if (num % 500 !== 0) return true;
+  // Reject tiny numbers < 10.000đ when paired with condition/height/QR context (e.g. 1000 from "1m" or "100cm")
+  if (num < 10000 && CONDITION_KEYWORD_RE.test(stripDiacritics(contextText || ''))) return true;
+  return false;
+}
+
+export function detectTicketRequiresUseDate(ticketOrRow) {
+  if (!ticketOrRow || typeof ticketOrRow !== 'object') return false;
+  if (ticketOrRow.requiresUseDate === true) return true;
+  const parts = [
+    ticketOrRow.title,
+    ticketOrRow.group,
+    ticketOrRow.label,
+    ticketOrRow.condition,
+    ticketOrRow.shortDesc,
+    ...(Array.isArray(ticketOrRow.notes) ? ticketOrRow.notes : []),
+    ...(Array.isArray(ticketOrRow.conditions) ? ticketOrRow.conditions : []),
+    ...(Array.isArray(ticketOrRow.prices) ? ticketOrRow.prices.flatMap((p) => [p?.group, p?.label, p?.condition]) : [])
+  ].filter(Boolean).join(' ');
+  return USE_DATE_REQUIRED_RE.test(stripDiacritics(parts));
+}
+
+export function extractAudienceThreshold(label = '', condition = '') {
+  const hay = `${label || ''} ${condition || ''}`.trim();
+  const norm = stripDiacritics(hay);
+  if (!norm) return '';
+  const heightRange = hay.match(/(?:>=|<=|>|<|từ|dưới|trên)?\s*\d(?:[.,]\d{1,2})?\s*m\d?(?:\s*[-–~]\s*\d(?:[.,]\d{1,2})?\s*m\d?)?|\b\d{2,3}\s*[-–~]\s*\d{2,3}\s*cm\b|(?:>=|<=|>|<)\s*\d{2,3}\s*cm\b/i);
+  if (heightRange) return heightRange[0].replace(/\s+/g, ' ').trim();
+  const ageRange = hay.match(/(?:>=|<=|>|<|từ|dưới|trên)?\s*\d{1,2}\s*(?:[-–~]\s*\d{1,2}\s*)?(?:tuổi|t\b)/i);
+  if (ageRange) return ageRange[0].replace(/\s+/g, ' ').trim();
+  if (/\bnguoi\s*(?:cao|lon)\s*tuoi\b|\bnct\b/.test(norm)) return '>= 60 tuổi';
+  if (/\btre\s*em\b|\bte\b/.test(norm)) return '1m – 1m4';
+  if (/\bnguoi\s*lon\b|\bnl\b/.test(norm)) return '>= 1m4';
+  return '';
+}
+
+export function computeTicketCartSummary(selectedItems = [], { markup = 0 } = {}) {
+  const extra = Math.max(0, Math.round(Number(markup) || 0));
+  let confirmedTotal = 0;
+  let hasPriced = false;
+  let hasUnpriced = false;
+  let unpricedCount = 0;
+  let totalQty = 0;
+  let missingUseDate = false;
+  const lines = [];
+
+  for (const item of (Array.isArray(selectedItems) ? selectedItems : [])) {
+    if (!item || typeof item !== 'object') continue;
+    const qty = Math.max(0, Math.floor(Number(item.qty || 0)));
+    if (qty <= 0) continue;
+    totalQty += qty;
+    const needsDate = Boolean(item.requiresUseDate);
+    const useDate = String(item.useDate || '').trim();
+    if (needsDate && !useDate) missingUseDate = true;
+
+    const isFree = item.priceStatus === 'FREE' || (item.isFree === true && item.ctvPrice === 0);
+    // STRICT: Only use ctvPrice (NEVER fall back to publicPrice / retailPrice for CTV total!)
+    const rawCtv = item.ctvPrice !== undefined ? item.ctvPrice : (item.agencyPrice > 0 ? item.agencyPrice : null);
+    const validCtv = (rawCtv !== null && rawCtv !== undefined && Number.isSafeInteger(Number(rawCtv)) && Number(rawCtv) > 0 && !isAnomalousTicketPrice(Number(rawCtv)))
+      ? Number(rawCtv)
+      : null;
+
+    if (isFree) {
+      hasPriced = true;
+      lines.push({ ...item, qty, unitCtvPrice: 0, lineTotal: 0, priceStatus: 'FREE' });
+    } else if (validCtv !== null) {
+      hasPriced = true;
+      const unitCtvPrice = validCtv + extra;
+      const lineTotal = unitCtvPrice * qty;
+      confirmedTotal += lineTotal;
+      lines.push({ ...item, qty, unitCtvPrice, lineTotal, priceStatus: 'CONFIRMED' });
+    } else {
+      hasUnpriced = true;
+      unpricedCount += qty;
+      lines.push({ ...item, qty, unitCtvPrice: null, lineTotal: null, priceStatus: 'CONFIRM_SALES' });
+    }
+  }
+
+  let summaryLabel = 'Tổng tạm tính';
+  if (missingUseDate) {
+    summaryLabel = 'Chọn ngày sử dụng để tính tổng';
+  } else if (hasPriced && hasUnpriced) {
+    summaryLabel = 'Tạm tính phần đã có giá';
+  } else if (!hasPriced && hasUnpriced) {
+    summaryLabel = 'Chờ Sales xác nhận';
+  }
+
+  return {
+    confirmedTotal: missingUseDate ? null : confirmedTotal,
+    hasPriced,
+    hasUnpriced,
+    unpricedCount,
+    totalQty,
+    missingUseDate,
+    summaryLabel,
+    lines
+  };
 }
 
 const CANONICAL_PARKS = [
@@ -130,18 +273,38 @@ export function canonicalParkGroupKey(ticket) {
   return destSlug && !slug.includes(destSlug) ? `${slug}_${destSlug}` : (slug || 'ticket');
 }
 
-function sanitizeSinglePrice(raw) {
+function sanitizeSinglePrice(raw, contextText = '') {
   if (raw === null || raw === undefined || raw === '') return 0;
   let num = 0;
   if (typeof raw === 'number') {
     num = Number.isFinite(raw) ? Math.round(raw) : 0;
   } else {
-    const cleaned = stripDateTokensBeforePriceParse(String(raw));
-    const digits = cleaned.replace(/[^\d]/g, '');
-    num = digits ? Number(digits) : 0;
+    let cleaned = stripDateTokensBeforePriceParse(String(raw));
+    // Strip height/age/time tokens before extracting currency digits to avoid concatenation (e.g. 31.114, 30.000.031)
+    cleaned = cleaned
+      .replace(/\b\d{1,2}\s*[:h]\s*\d{2}\b/gi, ' ')
+      .replace(/(?:>=|<=|>|<)?\s*\d(?:[.,]\d{1,2})?\s*m\d?\b/gi, ' ')
+      .replace(/\b\d{2,3}\s*cm\b/gi, ' ')
+      .replace(/\b\d{1,2}\s*(?:tuổi|tuoi)\b/gi, ' ');
+    // Extract individual formatted number tokens instead of merging unrelated numbers across the string
+    const tokens = cleaned.match(/\d{1,3}(?:[.,]\d{3})+|\d{4,9}/g) || [];
+    if (tokens.length === 1) {
+      num = Number(tokens[0].replace(/[^\d]/g, ''));
+    } else if (tokens.length > 1) {
+      // Pick first valid non-anomalous currency token; if none valid, reject as 0
+      for (const tok of tokens) {
+        const cand = Number(tok.replace(/[^\d]/g, ''));
+        if (Number.isSafeInteger(cand) && cand >= 10000 && !isAnomalousTicketPrice(cand, contextText)) {
+          num = cand;
+          break;
+        }
+      }
+    } else {
+      num = 0;
+    }
   }
   if (!Number.isSafeInteger(num) || num <= 0) return 0;
-  if (isDateMasqueradingAsPrice(num)) return 0;
+  if (isAnomalousTicketPrice(num, contextText)) return 0;
   return num;
 }
 
@@ -216,46 +379,95 @@ export function countTicketsByDestination(tickets = []) {
   return counts;
 }
 
-function sanitizePriceRow(pr, fallbackLabel = '') {
+function sanitizePriceRow(pr, fallbackLabel = '', collectedConditions = null) {
   if (!pr || typeof pr !== 'object') return null;
-  const retailPrice = sanitizeSinglePrice(pr.retailPrice);
-  const agencyPrice = sanitizeSinglePrice(pr.agencyPrice);
-  if (retailPrice <= 0 && agencyPrice <= 0) return null;
   const rawLbl = cleanTicketTitle(pr.label || '');
+  const rawCond = String(pr.condition || pr.note || pr.audience || '').trim();
   const useFallback = (!rawLbl || /^gi[aá]\s*v[eé]$/i.test(rawLbl)) && fallbackLabel && !PURE_PRICE_OR_TOKEN_RE.test(stripDiacritics(fallbackLabel));
   const label = (useFallback ? fallbackLabel : (rawLbl || String(pr.label || 'Giá vé').trim())) || 'Giá vé';
+
+  const contextText = `${label} ${rawCond}`;
+  const explicitFree = pr.isFree === true
+    || pr.priceStatus === 'FREE'
+    || isExplicitFreePrice(pr.ctvPrice ?? pr.agencyPrice, contextText);
+
+  // Block QR / height / age / opening-hours / policy rows from ever becoming sellable ticket items
+  // (Explicit free ticket rows marked isFree/FREE remain valid 0đ rows)
+  if (!explicitFree && isTicketConditionOrNoteText(label)) {
+    if (Array.isArray(collectedConditions) && !isBoilerplateNote(label)) {
+      collectedConditions.push(label);
+    }
+    return null;
+  }
+
+  const rawCtvInput = pr.ctvPrice !== undefined ? pr.ctvPrice : pr.agencyPrice;
+  const rawPubInput = pr.publicPrice !== undefined ? pr.publicPrice : pr.retailPrice;
+  const hadRawCtvDigits = rawCtvInput !== null && rawCtvInput !== undefined && String(rawCtvInput).replace(/[^\d]/g, '').length > 0;
+  const hadRawPubDigits = rawPubInput !== null && rawPubInput !== undefined && String(rawPubInput).replace(/[^\d]/g, '').length > 0;
+
+  const retailPrice = sanitizeSinglePrice(rawPubInput, contextText);
+  const agencyPrice = sanitizeSinglePrice(rawCtvInput, contextText);
+
+  // If raw inputs had corrupt/anomalous numbers (e.g. 5012026, 15012026, 30000031, 31114) and both sanitized to 0 -> drop row
+  const explicitConfirmSales = pr.priceStatus === 'CONFIRM_SALES' || pr.confirmSales === true;
+  if (!explicitFree && retailPrice <= 0 && agencyPrice <= 0) {
+    if (!explicitConfirmSales) return null;
+    if (hadRawCtvDigits && !explicitConfirmSales) return null;
+    if (hadRawPubDigits && !explicitConfirmSales) return null;
+  }
+
+  const ctvPrice = explicitFree ? 0 : (agencyPrice > 0 ? agencyPrice : null);
+  const publicPrice = retailPrice > 0 ? retailPrice : null;
+  const priceStatus = explicitFree
+    ? 'FREE'
+    : (ctvPrice !== null ? 'CONFIRMED' : 'CONFIRM_SALES');
+  const requiresUseDate = detectTicketRequiresUseDate({ label, group: pr.group || pr.groupName || '', condition: rawCond, requiresUseDate: pr.requiresUseDate });
+  const audienceThreshold = String(pr.audienceThreshold || extractAudienceThreshold(label, rawCond) || '').trim();
+
   const cleanRow = {
     label,
     retailPrice,
     agencyPrice,
+    ctvPrice,
+    publicPrice,
+    priceStatus,
+    requiresUseDate,
     unit: String(pr.unit || 'vé').trim() || 'vé'
   };
+  if (audienceThreshold) cleanRow.audienceThreshold = audienceThreshold;
   const group = String(pr.group || pr.groupName || pr.category || '').trim();
-  const condition = String(pr.condition || pr.note || pr.audience || '').trim();
+  const condition = rawCond;
   if (group) cleanRow.group = group;
   if (condition && !isBoilerplateNote(condition)) cleanRow.condition = condition;
+  if (explicitFree) cleanRow.isFree = true;
   return cleanRow;
 }
 
-function extractCleanPricesFromRaw(raw, fallbackLabel = '') {
+function extractCleanPricesFromRaw(raw, fallbackLabel = '', collectedConditions = null) {
   const out = [];
   if (Array.isArray(raw.prices) && raw.prices.length) {
     for (const pr of raw.prices) {
-      const row = sanitizePriceRow(pr, fallbackLabel);
+      const row = sanitizePriceRow(pr, fallbackLabel, collectedConditions);
       if (row) out.push(row);
     }
   } else {
-    const topRetail = sanitizeSinglePrice(raw.retailPrice);
-    const topAgency = sanitizeSinglePrice(raw.agencyPrice);
-    if (topRetail > 0 || topAgency > 0) {
+    const topRetail = sanitizeSinglePrice(raw.publicPrice ?? raw.retailPrice, fallbackLabel);
+    const topAgency = sanitizeSinglePrice(raw.ctvPrice ?? raw.agencyPrice, fallbackLabel);
+    const explicitFree = raw.isFree === true || isExplicitFreePrice(raw.ctvPrice ?? raw.agencyPrice, fallbackLabel);
+    if (topRetail > 0 || topAgency > 0 || explicitFree || raw.priceStatus === 'CONFIRM_SALES') {
       const row = sanitizePriceRow({
         label: fallbackLabel || raw.label || 'Giá vé',
         retailPrice: topRetail,
         agencyPrice: topAgency,
+        ctvPrice: explicitFree ? 0 : (topAgency > 0 ? topAgency : null),
+        publicPrice: topRetail > 0 ? topRetail : null,
+        isFree: explicitFree,
+        priceStatus: raw.priceStatus,
+        requiresUseDate: raw.requiresUseDate,
         unit: raw.unit || 'vé',
         group: raw.group || raw.groupName || '',
         condition: raw.condition || ''
-      }, fallbackLabel);
+      }, fallbackLabel, collectedConditions);
       if (row) out.push(row);
     }
   }
@@ -270,12 +482,18 @@ function extractCleanNotesFromRaw(raw) {
       if (s && !isBoilerplateNote(s)) rawNotes.push(s);
     }
   }
+  if (Array.isArray(raw.conditions)) {
+    for (const c of raw.conditions) {
+      const s = String(c || '').trim();
+      if (s && !isBoilerplateNote(s)) rawNotes.push(s);
+    }
+  }
   return rawNotes;
 }
 
-function appendPricesAndNotesToBucket(bucket, cleanPrices, rawNotes) {
+function appendPricesAndNotesToBucket(bucket, cleanPrices, rawNotes, extraConditions = []) {
   for (const pr of cleanPrices) {
-    const pKey = `${stripDiacritics(pr.group || '')}|${stripDiacritics(pr.label)}|${pr.retailPrice}|${pr.agencyPrice}|${pr.unit}`;
+    const pKey = `${stripDiacritics(pr.group || '')}|${stripDiacritics(pr.label)}|${pr.retailPrice}|${pr.agencyPrice}|${pr.priceStatus}|${pr.unit}`;
     if (bucket._priceSeen.has(pKey)) continue;
     bucket._priceSeen.add(pKey);
     bucket.prices.push(pr);
@@ -285,6 +503,16 @@ function appendPricesAndNotesToBucket(bucket, cleanPrices, rawNotes) {
     if (bucket._noteSeen.has(nKey)) continue;
     bucket._noteSeen.add(nKey);
     bucket.notes.push(n);
+  }
+  for (const c of extraConditions) {
+    const cKey = stripDiacritics(c);
+    if (!cKey || bucket._condSeen.has(cKey)) continue;
+    bucket._condSeen.add(cKey);
+    bucket.conditions.push(c);
+    if (!bucket._noteSeen.has(cKey)) {
+      bucket._noteSeen.add(cKey);
+      bucket.notes.push(c);
+    }
   }
 }
 
@@ -327,16 +555,18 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
     const cleanedTitle = cleanTicketTitle(raw.title || raw.name || '') || String(raw.title || '').trim();
     const rawDest = String(raw.destination || raw.province || '').trim();
     const matchedCanonical = CANONICAL_PARKS.find((p) => p.rx.test(stripDiacritics(`${cleanedTitle} ${rawDest}`)));
-    const isSubRow = !matchedCanonical && isTicketSubRowTitle(cleanedTitle);
+    const isCondRow = !matchedCanonical && isTicketConditionOrNoteText(cleanedTitle);
+    const isSubRow = isCondRow || (!matchedCanonical && isTicketSubRowTitle(cleanedTitle));
 
     if (isSubRow) {
-      const cleanPrices = extractCleanPricesFromRaw(raw, cleanedTitle);
+      const collectedConds = isCondRow && !isBoilerplateNote(cleanedTitle) ? [cleanedTitle] : [];
+      const cleanPrices = isCondRow ? [] : extractCleanPricesFromRaw(raw, cleanedTitle, collectedConds);
       const rawNotes = extractCleanNotesFromRaw(raw);
       const parentKey = resolveExistingParentKey(raw, rawDest);
       if (parentKey && grouped.has(parentKey)) {
-        appendPricesAndNotesToBucket(grouped.get(parentKey), cleanPrices, rawNotes);
-      } else if (cleanPrices.length || rawNotes.length) {
-        deferredSubRows.push({ raw, destination: rawDest, cleanPrices, rawNotes });
+        appendPricesAndNotesToBucket(grouped.get(parentKey), cleanPrices, rawNotes, collectedConds);
+      } else if (cleanPrices.length || rawNotes.length || collectedConds.length) {
+        deferredSubRows.push({ raw, destination: rawDest, cleanPrices, rawNotes, collectedConds });
       }
       continue;
     }
@@ -344,7 +574,8 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
     const groupKey = canonicalParkGroupKey(raw);
     const parkMeta = matchedCanonical || CANONICAL_PARKS.find((p) => p.key === groupKey);
     const destination = String(rawDest || parkMeta?.dest || 'Khác').trim() || 'Khác';
-    const cleanPrices = extractCleanPricesFromRaw(raw);
+    const collectedConds = [];
+    const cleanPrices = extractCleanPricesFromRaw(raw, '', collectedConds);
     const rawNotes = extractCleanNotesFromRaw(raw);
     const rawShort = String(raw.shortDesc || '').trim();
     const cleanShort = isBoilerplateNote(rawShort) ? '' : rawShort;
@@ -363,10 +594,13 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
         contactPhone: String(raw.contactPhone || '').trim(),
         prices: [],
         notes: [],
+        conditions: [],
+        requiresUseDate: false,
         active: true,
         updatedAt: String(raw.updatedAt || '').trim(),
         _priceSeen: new Set(),
-        _noteSeen: new Set()
+        _noteSeen: new Set(),
+        _condSeen: new Set()
       });
     }
 
@@ -377,8 +611,10 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
     if (!bucket.contactName && raw.contactName) bucket.contactName = String(raw.contactName).trim();
     if (!bucket.contactPhone && raw.contactPhone) bucket.contactPhone = String(raw.contactPhone).trim();
     if (!bucket.updatedAt && raw.updatedAt) bucket.updatedAt = String(raw.updatedAt).trim();
+    if (raw.requiresUseDate === true) bucket.requiresUseDate = true;
 
-    appendPricesAndNotesToBucket(bucket, cleanPrices, rawNotes);
+    const existingConds = Array.isArray(raw.conditions) ? raw.conditions.map((c) => String(c || '').trim()).filter((c) => c && !isBoilerplateNote(c)) : [];
+    appendPricesAndNotesToBucket(bucket, cleanPrices, rawNotes, [...existingConds, ...collectedConds]);
 
     lastParentKey = groupKey;
     const destNorm = stripDiacritics(destination);
@@ -395,7 +631,7 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
       || (tabNorm && lastParentByTab.get(tabNorm))
       || '';
     if (targetKey && grouped.has(targetKey)) {
-      appendPricesAndNotesToBucket(grouped.get(targetKey), sub.cleanPrices, sub.rawNotes);
+      appendPricesAndNotesToBucket(grouped.get(targetKey), sub.cleanPrices, sub.rawNotes, sub.collectedConds || []);
     }
   }
 
@@ -403,7 +639,9 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
   for (const bucket of grouped.values()) {
     delete bucket._priceSeen;
     delete bucket._noteSeen;
+    delete bucket._condSeen;
     bucket.cardFromPrice = pickTicketCardFromPrice(bucket);
+    bucket.requiresUseDate = bucket.requiresUseDate || detectTicketRequiresUseDate(bucket);
     out.push(bucket);
   }
   return out;
@@ -608,22 +846,34 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
       if (!anyPrice) continue;
 
       const rawLabel = cleanTicketTitle(row[typeCol] || '');
-      if (!rawLabel || PURE_PRICE_OR_TOKEN_RE.test(stripDiacritics(rawLabel))) continue;
+      if (!rawLabel || PURE_PRICE_OR_TOKEN_RE.test(stripDiacritics(rawLabel)) || isTicketConditionOrNoteText(rawLabel)) continue;
       const condRaw = noteCol >= 0 ? String(row[noteCol] || '').trim() : '';
       const condition = condRaw && !isBoilerplateNote(condRaw) ? condRaw : '';
 
       for (const pair of pairs) {
-        const agencyPrice = pair.ctvCol >= 0 ? sanitizeSinglePrice(row[pair.ctvCol]) : 0;
-        const retailPrice = pair.retailCol >= 0 ? sanitizeSinglePrice(row[pair.retailCol]) : 0;
-        if (agencyPrice <= 0 && retailPrice <= 0) continue;
+        const rawCtvCell = pair.ctvCol >= 0 ? row[pair.ctvCol] : '';
+        const rawRtCell = pair.retailCol >= 0 ? row[pair.retailCol] : '';
+        const ctx = `${rawLabel} ${pair.audience || ''} ${condition}`;
+        const explicitFree = isExplicitFreePrice(rawCtvCell, ctx);
+        const agencyPrice = pair.ctvCol >= 0 ? sanitizeSinglePrice(rawCtvCell, ctx) : 0;
+        const retailPrice = pair.retailCol >= 0 ? sanitizeSinglePrice(rawRtCell, ctx) : 0;
+        if (!explicitFree && agencyPrice <= 0 && retailPrice <= 0) continue;
         const fullLabel = pair.audience && !stripDiacritics(rawLabel).includes(stripDiacritics(pair.audience))
           ? `${rawLabel} (${pair.audience})`
           : rawLabel;
+        const ctvPrice = explicitFree ? 0 : (agencyPrice > 0 ? agencyPrice : null);
+        const publicPrice = retailPrice > 0 ? retailPrice : null;
+        const priceStatus = explicitFree ? 'FREE' : (ctvPrice !== null ? 'CONFIRMED' : 'CONFIRM_SALES');
         extracted.push({
           group: currentGroup,
           label: fullLabel,
           agencyPrice,
           retailPrice,
+          ctvPrice,
+          publicPrice,
+          priceStatus,
+          requiresUseDate: detectTicketRequiresUseDate({ group: currentGroup, label: fullLabel, condition }),
+          audienceThreshold: extractAudienceThreshold(fullLabel, condition),
           condition
         });
       }
@@ -640,6 +890,11 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
       label: pr.label || 'Giá vé',
       agencyPrice: pr.agencyPrice || 0,
       retailPrice: pr.retailPrice || 0,
+      ctvPrice: pr.ctvPrice ?? null,
+      publicPrice: pr.publicPrice ?? null,
+      priceStatus: pr.priceStatus || (pr.agencyPrice > 0 ? 'CONFIRMED' : 'CONFIRM_SALES'),
+      requiresUseDate: Boolean(pr.requiresUseDate),
+      audienceThreshold: pr.audienceThreshold || '',
       condition: pr.condition || ''
     }));
 }

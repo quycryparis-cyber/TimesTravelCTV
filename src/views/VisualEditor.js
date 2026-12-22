@@ -52,6 +52,15 @@ import {
   decorateDynamicAnchors
 } from './ve/MarqueeInserter.js';
 import { openMediaBlockModal } from './ve/MediaBlockModal.js';
+import {
+  PILOT_LANDTOUR_ITINERARY_IMAGES,
+  resolveLandtourItineraryKey,
+  setRuntimeLandtourItineraryOverrides
+} from './LandtourDocViewer.js';
+import {
+  createLandtourItineraryImagePanel,
+  canEditLandtourItineraryImage
+} from './LandtourEditor.js';
 
 export const LOCAL_DRAFT_KEY = 'tt_visual_editor_draft_v62';
 export const AUTOSAVE_JOURNAL_KEY = 'tt_ve_autosave_v65';
@@ -150,7 +159,12 @@ function compactDesignSnapshot(design) {
     heroEnabled: design?.heroEnabled !== false,
     heroEffect: design?.heroEffect || 'slide',
     heroAutoplayMs: Number(design?.heroAutoplayMs ?? 5000),
-    heroSlides: structuredClone(Array.isArray(design?.heroSlides) ? design.heroSlides : [])
+    heroSlides: structuredClone(Array.isArray(design?.heroSlides) ? design.heroSlides : []),
+    landtourItineraryImages: structuredClone(
+      design?.landtourItineraryImages && typeof design.landtourItineraryImages === 'object' && !Array.isArray(design.landtourItineraryImages)
+        ? design.landtourItineraryImages
+        : {}
+    )
   };
 }
 
@@ -234,6 +248,9 @@ export function restoreFromHistorySnapshot(currentDesign, historyEntry, actorEma
     heroEffect: snap.heroEffect || 'slide',
     heroAutoplayMs: Number(snap.heroAutoplayMs ?? 5000),
     heroSlides: Array.isArray(snap.heroSlides) ? snap.heroSlides : [],
+    landtourItineraryImages: (snap.landtourItineraryImages && typeof snap.landtourItineraryImages === 'object' && !Array.isArray(snap.landtourItineraryImages))
+      ? snap.landtourItineraryImages
+      : (currentDesign?.landtourItineraryImages && typeof currentDesign.landtourItineraryImages === 'object' ? structuredClone(currentDesign.landtourItineraryImages) : {}),
     designRev: curRev + 1,
     publishedBy: String(actorEmail || 'Quản trị viên'),
     publishNote: `Khôi phục từ phiên bản #${historyEntry.rev || '?'}`,
@@ -556,6 +573,10 @@ export function mountVisualEditor(ctx = {}) {
 
   // Check if an unsaved local draft exists (v6.5 journal first, fallback to legacy v6.2 key)
   let workingDesign = structuredClone(baseDesign);
+  if (!workingDesign.landtourItineraryImages || typeof workingDesign.landtourItineraryImages !== 'object' || Array.isArray(workingDesign.landtourItineraryImages)) {
+    workingDesign.landtourItineraryImages = {};
+  }
+  setRuntimeLandtourItineraryOverrides(workingDesign.landtourItineraryImages);
   try {
     const savedRaw = localStorage.getItem(AUTOSAVE_JOURNAL_KEY) || localStorage.getItem(LOCAL_DRAFT_KEY);
     if (savedRaw) {
@@ -1859,6 +1880,92 @@ export function mountVisualEditor(ctx = {}) {
     });
   };
 
+  /* ----- Landtour Itinerary Image Drawer (Admin-only upload/replace by tourKey, 0 Base64) ----- */
+  const openLandtourItineraryDrawer = (selectedTourKeyOrId = null) => {
+    const rawTours = typeof ctx.getLandtours === 'function' ? ctx.getLandtours() : [];
+    const pilotFallbackTours = Object.values(PILOT_LANDTOUR_ITINERARY_IMAGES).map((p) => ({
+      id: p.tourKey,
+      tourKey: p.tourKey,
+      title: p.label,
+      destination: 'Đà Nẵng'
+    }));
+    const tourList = (Array.isArray(rawTours) && rawTours.length) ? rawTours : pilotFallbackTours;
+
+    let currentTour = tourList[0] || pilotFallbackTours[0];
+    if (selectedTourKeyOrId) {
+      const targetStr = String(selectedTourKeyOrId).trim();
+      const matched = tourList.find((t) =>
+        String(t?.id || '') === targetStr ||
+        String(t?.tourKey || '') === targetStr ||
+        resolveLandtourItineraryKey(t) === targetStr
+      );
+      if (matched) currentTour = matched;
+    }
+
+    openDrawer('Chương trình tour (Ảnh lịch trình)', (bd) => {
+      const selLabel = el('label', 'Chọn Landtour cần cập nhật ảnh chương trình tour');
+      const sel = el('select');
+      sel.setAttribute('data-tt-ve-landtour-select', '1');
+      for (let i = 0; i < tourList.length; i++) {
+        const t = tourList[i];
+        const key = resolveLandtourItineraryKey(t) || String(t?.id || `tour_${i}`);
+        const opt = el('option', `${t?.title || t?.name || key} (${key})`);
+        opt.value = String(i);
+        sel.append(opt);
+      }
+      const initialIdx = Math.max(0, tourList.indexOf(currentTour));
+      sel.value = String(initialIdx);
+      selLabel.append(sel);
+      bd.append(selLabel);
+
+      const panelHost = el('div');
+      bd.append(panelHost);
+
+      const mountSelectedPanel = () => {
+        const idx = Math.max(0, Math.min(tourList.length - 1, Number(sel.value) || 0));
+        const activeTour = tourList[idx] || currentTour;
+        const canEdit = canEditLandtourItineraryImage({
+          canEdit: ctx.canEdit,
+          readOnly: ctx.readOnly,
+          isAdmin: ctx.isAdmin,
+          role: ctx.role,
+          canWriteContent: ctx.canWriteContent,
+          canEditVisual: ctx.canEditVisual,
+          getAdminToken: ctx.getAdminToken
+        });
+        const panel = createLandtourItineraryImagePanel(activeTour, {
+          canEdit,
+          isAdmin: ctx.isAdmin,
+          role: ctx.role,
+          canWriteContent: ctx.canWriteContent,
+          canEditVisual: ctx.canEditVisual,
+          designOverrides: workingDesign.landtourItineraryImages || {},
+          firestore: ctx.firestore,
+          getAdminToken: ctx.getAdminToken,
+          webhookUrl: ctx.webhookUrl || '',
+          actorEmail: ctx.actorEmail || '',
+          uploader: ctx.landtourItineraryUploader || ctx.uploader,
+          fetcher: ctx.fetcher,
+          revFactory: ctx.revFactory,
+          onStatus: (m) => setStatus(m),
+          onItineraryImageSaved: ({ tourKey, cacheBustedUrl, entry, overrides }) => {
+            workingDesign.landtourItineraryImages = { ...(workingDesign.landtourItineraryImages || {}), ...overrides };
+            setRuntimeLandtourItineraryOverrides(workingDesign.landtourItineraryImages);
+            for (const imgEl of document.querySelectorAll(`img.tt-lt-itinerary-img[data-tt-tour-key="${tourKey}"]`)) {
+              imgEl.src = cacheBustedUrl;
+            }
+            ctx.onPreviewDesign?.(structuredClone(workingDesign), { full: false });
+            setStatus(`Đã cập nhật ảnh chương trình tour ${tourKey} (rev ${entry.rev}).`);
+          }
+        });
+        panelHost.replaceChildren(panel);
+      };
+
+      sel.onchange = mountSelectedPanel;
+      mountSelectedPanel();
+    });
+  };
+
   /* ----- 1-Click 5-Tab Layer Inspector Opener ----- */
   const armFormatPainterFromLayer = (styleObj, sourceLayerInfo = null) => {
     if (!styleObj || Object.keys(styleObj).length === 0) {
@@ -2437,6 +2544,18 @@ export function mountVisualEditor(ctx = {}) {
       openHeroSliderDrawer();
       return;
     }
+    const ltViewerEl = ev.target.closest('.tt-lt-doc-viewer, .tt-lt-doc-host');
+    if (ltViewerEl) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const articleEl = ltViewerEl.closest('.tt-lt-article');
+      const tourKeyOrId = ltViewerEl.getAttribute('data-tt-tour-key')
+        || ltViewerEl.querySelector?.('[data-tt-tour-key]')?.getAttribute?.('data-tt-tour-key')
+        || articleEl?.getAttribute?.('data-tt-entity-id')
+        || null;
+      openLandtourItineraryDrawer(tourKeyOrId);
+      return;
+    }
     const bannerEl = ev.target.closest('[data-tt-banner-slot]');
     if (bannerEl) {
       ev.preventDefault();
@@ -2633,6 +2752,8 @@ export function mountVisualEditor(ctx = {}) {
   const btnRedo = btn('Làm lại', handleRedo, 'tt-ve-btn tt-ve-dock-extra');
   const btnTheme = btn('Màu & Logo', openThemeDrawer, 'tt-ve-btn tt-ve-dock-extra');
   const btnSlider = btn('Hero Slider', openHeroSliderDrawer, 'tt-ve-btn tt-ve-dock-extra');
+  const btnLandtourImg = btn('Ảnh Landtour', () => openLandtourItineraryDrawer(), 'tt-ve-btn tt-ve-dock-extra');
+  btnLandtourImg.setAttribute('data-ve-action', 'landtour-itinerary');
   const btnHist = btn('Lịch sử', openHistoryDrawer, 'tt-ve-btn tt-ve-dock-extra');
   const btnDraft = btn('Lưu nháp', () => {
     clearTimeout(autosaveTimer);
@@ -2699,7 +2820,7 @@ export function mountVisualEditor(ctx = {}) {
   const gLeft = el('div', undefined, 'tt-ve-dock-group tt-ve-dock-extra');
   gLeft.append(btnModeEdit, btnModeView, btnDesktop, btnMobile);
   const gMid = el('div', undefined, 'tt-ve-dock-group tt-ve-dock-mid');
-  gMid.append(statusPill, btnUndo, btnRedo, btnTheme, btnSlider);
+  gMid.append(statusPill, btnUndo, btnRedo, btnTheme, btnSlider, btnLandtourImg);
   const gRight = el('div', undefined, 'tt-ve-dock-group tt-ve-dock-right');
   gRight.append(btnHist, btnDraft, btnPub, btnExit, btnDockCollapse);
   dock.append(gLeft, gMid, gRight);
@@ -2766,6 +2887,7 @@ export function mountVisualEditor(ctx = {}) {
     setEditMode,
     togglePauseBrowse,
     refreshOverlays,
+    openLandtourItineraryDrawer,
     destroy
   };
 }

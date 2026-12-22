@@ -257,8 +257,8 @@ test('v6.5 MediaZoneRuntime & BenchmarkHub: 8 responsive media blocks, tickets:a
     // Resetting item override immediately restores group/original behavior without F5
     const cleared = { groups: {}, items: {} };
     applyStructuralOverrides(host, cleared, { scope: 'tickets' });
-    assert.equal(btn1.textContent.trim(), 'Xem bảng giá vé 1:1');
-    assert.equal(btn2.textContent.trim(), 'Xem bảng giá vé 1:1');
+    assert.equal(btn1.textContent.trim(), 'Chọn vé');
+    assert.equal(btn2.textContent.trim(), 'Chọn vé');
 
     // preDisposeMediaInPane releases video decoder src
     const vid = win.document.createElement('video');

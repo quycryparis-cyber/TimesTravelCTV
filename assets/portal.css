@@ -712,6 +712,112 @@ section.tt-stay-card-v68 .tt-stay-card-cta .tt-stay-quote-btn{min-height:44px;wh
 #tt-hotel-rates-anchor,
 [data-hotel-rates-anchor="1"]{scroll-margin-top:84px}
 
+/* v6.8.24 Mục #20: Vé vui chơi V2 (phạm vi riêng .tt-tkv2-*, không ảnh hưởng mục khác) */
+.tt-tkv2-toolbar{display:flex;flex-direction:column;gap:10px;margin:10px 0 12px}
+.tt-tkv2-search{width:100%;max-width:100%;box-sizing:border-box}
+.tt-tkv2-dest-bar{display:flex;flex-wrap:wrap;gap:6px}
+.tt-tkv2-pill{padding:6px 12px;border-radius:999px;border:1px solid #CBD5E1;background:#FFFFFF;color:#1E293B;font-size:.82rem;font-weight:700;cursor:pointer;line-height:1.2}
+.tt-tkv2-pill.active{background:#133C31;border-color:#133C31;color:#FFFFFF}
+.tt-tkv2-layout{display:grid;grid-template-columns:minmax(250px,320px) minmax(0,1fr);gap:14px;align-items:start}
+.tt-tkv2-park-list{display:flex;flex-direction:column;gap:8px;min-width:0}
+.tt-tkv2-park-card{border:1px solid #DCE6E1;border-radius:12px;background:#FFFFFF;overflow:hidden}
+.tt-tkv2-park-card.active{border-color:#133C31;box-shadow:0 0 0 2px rgba(19,60,49,.12)}
+.tt-tkv2-park-trigger{width:100%;text-align:left;background:transparent;border:0;padding:11px 12px;display:flex;flex-direction:column;gap:4px;cursor:pointer;color:#0F172A}
+.tt-tkv2-park-top{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:.74rem}
+.tt-tkv2-park-dest{font-weight:800;color:#133C31;text-transform:uppercase;letter-spacing:.03em}
+.tt-tkv2-park-count{color:#64748B;font-weight:600}
+.tt-tkv2-park-picked{background:#DCFCE7;color:#166534;padding:2px 7px;border-radius:999px;font-weight:800}
+.tt-tkv2-park-name{font-size:.94rem;font-weight:800;line-height:1.3;color:#0F172A}
+.tt-tkv2-park-from{font-size:.82rem;font-weight:700;color:#9F1239}
+.tt-tkv2-detail-col{border:1px solid #DCE6E1;border-radius:12px;background:#FFFFFF;padding:14px;min-width:0}
+.tt-tkv2-park-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.tt-tkv2-park-title{margin:2px 0 0;font-size:1.05rem;font-weight:800;color:#0F172A}
+.tt-tkv2-date-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 11px;border-radius:10px;background:#FFFBEB;border:1px solid #FDE68A;margin-bottom:10px}
+.tt-tkv2-date-lbl{font-size:.84rem;font-weight:700;color:#92400E}
+.tt-tkv2-date-input{padding:6px 10px;border-radius:8px;border:1px solid #D97706;background:#FFFFFF;font-size:.86rem}
+.tt-tkv2-rows{display:flex;flex-direction:column;gap:8px}
+.tt-tkv2-group-hdr{margin-top:6px;font-size:.8rem;font-weight:800;color:#133C31;text-transform:uppercase;letter-spacing:.03em;padding:4px 0;border-bottom:1px solid #E2E8F0}
+.tt-tkv2-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(170px,1fr) auto;gap:10px;align-items:center;padding:10px 11px;border:1px solid #E2E8F0;border-radius:10px;background:#FFFFFF}
+.tt-tkv2-row.selected{border-color:#133C31;background:#F3FAF6}
+.tt-tkv2-row-title{font-size:.9rem;font-weight:750;color:#0F172A;line-height:1.3}
+.tt-tkv2-row-meta{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}
+.tt-tkv2-tag{font-size:.72rem;font-weight:700;padding:2px 7px;border-radius:999px;background:#F1F5F9;color:#334155}
+.tt-tkv2-tag.warn{background:#FEF3C7;color:#92400E}
+.tt-tkv2-row-cond{margin:4px 0 0;font-size:.78rem;color:#475569;line-height:1.35}
+.tt-tkv2-price-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.tt-tkv2-price-col{padding:6px 8px;border-radius:8px;border:1px solid #DDE7E2;display:flex;flex-direction:column;gap:2px;min-width:0}
+.tt-tkv2-price-col.ctv{background:#F3FAF6;border-color:#CBE2D6}
+.tt-tkv2-price-col.pub{background:#FFF8FA;border-color:#F0D6DF}
+.tt-tkv2-price-lbl{font-size:.7rem;font-weight:700;color:#52635D}
+.tt-tkv2-price-val{font-size:.88rem;font-weight:800;color:#133C31;font-variant-numeric:tabular-nums}
+.tt-tkv2-price-val.pending{color:#B45309;font-size:.78rem}
+.tt-tkv2-price-col.pub .tt-tkv2-price-val{color:#9F1239}
+.tt-tkv2-qty-ctrl{display:inline-flex;align-items:center;gap:6px}
+.tt-tkv2-qty-btn{width:32px;height:32px;border-radius:8px;border:1px solid #CBD5E1;background:#FFFFFF;font-size:1rem;font-weight:800;cursor:pointer;color:#0F172A}
+.tt-tkv2-qty-btn:disabled{opacity:.4;cursor:not-allowed}
+.tt-tkv2-qty-val{min-width:22px;text-align:center;font-weight:800;font-variant-numeric:tabular-nums}
+.tt-tkv2-notes-box{margin-top:12px;padding:10px 12px;border-radius:10px;background:#F8FAFC;border:1px solid #E2E8F0}
+.tt-tkv2-notes-box h4{margin:0 0 6px;font-size:.86rem;color:#133C31}
+.tt-tkv2-cart-bar{position:sticky;bottom:8px;margin-top:12px;padding:11px 14px;border-radius:12px;background:#133C31;color:#FFFFFF;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;box-shadow:0 8px 24px rgba(15,23,42,.18)}
+.tt-tkv2-cart-info{display:flex;flex-direction:column;gap:2px}
+.tt-tkv2-cart-lbl{font-size:.8rem;color:#D1FAE5}
+.tt-tkv2-cart-total{font-size:1.05rem;font-weight:800;color:#FFFFFF}
+.tt-tkv2-preview{display:flex;flex-direction:column;gap:12px}
+.tt-tkv2-prev-lines{display:flex;flex-direction:column;gap:8px}
+.tt-tkv2-prev-item{padding:10px 12px;border:1px solid #DDE7E2;border-radius:10px;background:#F8FBFA;display:flex;flex-direction:column;gap:6px}
+.tt-tkv2-prev-item-top{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.tt-tkv2-prev-item-price{text-align:right;display:flex;flex-direction:column;gap:2px}
+.tt-tkv2-note-toggle{background:transparent;border:0;color:#133C31;font-weight:700;font-size:.8rem;cursor:pointer;padding:0}
+.tt-tkv2-note-input{width:100%;max-width:100%;box-sizing:border-box;padding:7px 9px;border-radius:8px;border:1px solid #CBD5E1;margin-top:4px;font-size:.84rem}
+.tt-tkv2-prev-total{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:10px;background:#F3FAF6;border:1px solid #CBE2D6}
+.tt-tkv2-summary-lbl{font-weight:700;color:#133C31}
+.tt-tkv2-summary-val{font-size:1.08rem;font-weight:800;color:#133C31}
+.tt-tkv2-mobile-drawer{border-top:1px solid #E2E8F0;padding:10px 11px;background:#FAFDFC}
+@media(max-width:768px){
+ .tt-tkv2-layout{grid-template-columns:minmax(0,1fr)}
+ .tt-tkv2-row{grid-template-columns:minmax(0,1fr);gap:8px}
+ .tt-tkv2-qty-ctrl{justify-content:flex-end}
+}
+
+/* v6.8.24 Mục #23: Quỹ phòng sẵn V2 (mobile gọn, không cuộn ngang) */
+.tt-allotv2-occ-bar{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 10px}
+.tt-allotv2-pill{padding:6px 12px;border-radius:999px;border:1px solid #CBD5E1;background:#FFFFFF;color:#1E293B;font-size:.82rem;font-weight:700;cursor:pointer}
+.tt-allotv2-pill.active{background:#133C31;border-color:#133C31;color:#FFFFFF}
+.tt-allotv2-cards{display:grid;gap:12px}
+.tt-allotv2-card{display:flex;flex-direction:column;gap:10px}
+.tt-allotv2-badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.tt-allotv2-occ-badge{font-size:.74rem;font-weight:800;padding:2px 8px;border-radius:999px;background:#E2E8F0;color:#1E293B}
+.tt-allotv2-occ-badge.holiday{background:#FEF3C7;color:#92400E}
+.tt-allotv2-room-badge{font-size:.74rem;font-weight:700;padding:2px 8px;border-radius:999px;background:#F1F5F9;color:#334155}
+.tt-allotv2-vis{font-size:.72rem;font-weight:800;padding:2px 8px;border-radius:999px}
+.tt-allotv2-vis.on{background:#DCFCE7;color:#166534}
+.tt-allotv2-vis.off{background:#FEE2E2;color:#991B1B}
+.tt-allotv2-staff-ops{font-size:.8rem;color:#334155;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:7px 10px}
+.tt-allotv2-nights{display:flex;flex-direction:column;gap:6px}
+.tt-allotv2-night-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:8px 10px;border-radius:8px;border:1px solid #E2E8F0;background:#FFFFFF}
+.tt-allotv2-n-date{display:flex;flex-direction:column;min-width:0}
+.tt-allotv2-n-date small{font-size:.74rem;color:#64748B}
+.tt-allotv2-n-status{font-size:.76rem;font-weight:800;padding:3px 8px;border-radius:999px;white-space:nowrap}
+.tt-allotv2-n-status.avail{background:#DCFCE7;color:#166534}
+.tt-allotv2-n-status.sold{background:#FEE2E2;color:#991B1B}
+.tt-allotv2-n-status.check{background:#FEF3C7;color:#92400E}
+.tt-allotv2-n-price{font-size:.86rem;font-weight:800;color:#133C31;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tt-allotv2-ctv-note{margin:0;font-size:.82rem;color:#334155;background:#F8FBFA;border-left:3px solid #133C31;padding:6px 10px;border-radius:6px}
+.tt-allotv2-notes-editor{display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:10px;background:#F8FAFC;border:1px solid #E2E8F0}
+.tt-allotv2-note-lbl{font-size:.78rem;font-weight:700;color:#334155}
+.tt-allotv2-note-ta{width:100%;max-width:100%;box-sizing:border-box;padding:7px 9px;border-radius:8px;border:1px solid #CBD5E1;font-size:.84rem}
+
+/* v6.8.24 Mục #7: Ảnh nhỏ trên thẻ trong trình chỉnh ảnh */
+.tt-pm-cardthumb-box{padding:10px;border-radius:10px;border:1px solid #DDE7E2;background:#F8FBFA;display:flex;flex-direction:column;gap:8px}
+.tt-pm-cardthumb-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.tt-pm-cardthumb-square{width:76px;height:76px;border-radius:10px;overflow:hidden;border:1px solid #CBD5E1;background:#E2E8F0;display:flex;align-items:center;justify-content:center;flex:0 0 76px}
+.tt-pm-cardthumb-square img{width:100%;height:100%;object-fit:cover;display:block}
+.tt-pm-cardthumb-pk-acts{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.tt-pm-cardthumb-pk-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(58px,1fr));gap:6px}
+.tt-pm-cardthumb-pk-item{width:100%;aspect-ratio:1/1;padding:0;border:2px solid transparent;border-radius:8px;overflow:hidden;cursor:pointer;background:#E2E8F0}
+.tt-pm-cardthumb-pk-item:hover{border-color:#133C31}
+.tt-pm-cardthumb-pk-item img{width:100%;height:100%;object-fit:cover;display:block}
+
 @media print{
  body.tt-printing-quote>*:not(.tt-quote-print-host){display:none!important}
  body.tt-printing-quote>.tt-quote-print-host{display:block!important;position:static;width:100%}

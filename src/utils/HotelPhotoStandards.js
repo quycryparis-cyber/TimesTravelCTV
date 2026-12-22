@@ -240,7 +240,7 @@ function parseMediaFreshness(obj) {
     if (m) return Number(m[1]);
     return 1;
   }
-  const ts = Date.parse(String(obj.photoOrderUpdatedAt || obj.updatedAt || ''));
+  const ts = Date.parse(String(obj.cardThumbUpdatedAt || obj.photoOrderUpdatedAt || obj.updatedAt || ''));
   return Number.isFinite(ts) && ts > 0 ? ts : 0;
 }
 
@@ -417,4 +417,389 @@ export function resolveOrderedHotelPhotos({
     verifiedRoomLabel: getVerifiedRoomLabel(mergedPhotoMeta, p.url),
     slotStandard: getPhotoSlotStandard(idx)
   }));
+}
+
+function foldVietnameseText(input) {
+  return String(input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+const PEOPLE_SUBJECT_TYPES = new Set([
+  'people', 'person', 'portrait', 'selfie', 'group', 'guest', 'guests', 'team', 'crowd', 'human'
+]);
+
+const PEOPLE_TOKEN_RE = /(?:^|[^a-z0-9])(selfie|portrait|chan[-_\s]?dung|people|person|human|crowd|guests?(?!\s*[-_]?\s*room\b)|group|team(?:[-_\s]?building)?|doan(?:[-_\s]?khach)?|du[-_\s]?khach|khach[-_\s]?hang|khach(?!\s*[-_]?\s*san\b)|check[-_\s]?in|tao[-_\s]?dang|posing|pose|nhan[-_\s]?vien|family|gia[-_\s]?dinh|couple|cap[-_\s]?doi)(?:[^a-z0-9]|$)/i;
+
+const TIER1_OVERVIEW_RE = /(?:^|[^a-z0-9])(flycam|drone|aerial|toan[-_\s]?canh|overview|exterior|facade|mat[-_\s]?tien|panorama|khu[-_\s]?nghi|resort[-_\s]?view|building|du[-_\s]?thuyen|cruise|yacht|cover|hero|tong[-_\s]?the)(?:[^a-z0-9]|$)/i;
+const TIER2_AMENITY_RE = /(?:^|[^a-z0-9])(pool|ho[-_\s]?boi|be[-_\s]?boi|beach|bai[-_\s]?bien|restaurant|nha[-_\s]?hang|dining|buffet|bar|lounge|spa|wellness|lobby|sanh|gym|fitness|jacuzzi|sundeck|amenity|tien[-_\s]?ich|garden|vuon)(?:[^a-z0-9]|$)/i;
+const TIER3_ROOM_VIEW_RE = /(?:^|[^a-z0-9])(room|phong|bedroom|suite|villa|bungalow|cabin|bed|giuong|bath|bon[-_\s]?tam|bathroom|balcony|ban[-_\s]?cong|view|tam[-_\s]?nhin|deluxe|premier|superior|executive|penthouse|interior|guest[-_\s]?room)(?:[^a-z0-9]|$)/i;
+
+function extractPhotoTextForClassification(photoOrMeta) {
+  if (!photoOrMeta) return '';
+  if (typeof photoOrMeta === 'string') return photoOrMeta;
+  if (typeof photoOrMeta !== 'object') return '';
+  const parts = [
+    photoOrMeta.name,
+    photoOrMeta.fileName,
+    photoOrMeta.filename,
+    photoOrMeta.title,
+    photoOrMeta.caption,
+    photoOrMeta.label,
+    photoOrMeta.roomLabel,
+    photoOrMeta.roomName,
+    photoOrMeta.group,
+    photoOrMeta.tag,
+    photoOrMeta.category,
+    photoOrMeta.subjectType,
+    photoOrMeta.url,
+    photoOrMeta.thumb,
+    photoOrMeta.alt
+  ];
+  if (Array.isArray(photoOrMeta.tags)) {
+    parts.push(photoOrMeta.tags.join(' '));
+  } else if (typeof photoOrMeta.tags === 'string') {
+    parts.push(photoOrMeta.tags);
+  }
+  return parts.filter(Boolean).join(' ');
+}
+
+function getRawPhotoUrl(item) {
+  if (!item) return '';
+  if (typeof item === 'string') return item.trim();
+  if (typeof item === 'object') {
+    return String(item.url || item.src || item.thumb || '').trim();
+  }
+  return '';
+}
+
+function isUsablePhotoUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return false;
+  if (/^(?:data:|javascript:|vbscript:)/i.test(s)) return false;
+  return /^(?:https?:\/\/|\.{0,2}\/)/i.test(s);
+}
+
+function isBrokenOrHiddenPhoto(item, hiddenSet = null, photoMeta = null) {
+  if (!item) return true;
+  const rawUrl = getRawPhotoUrl(item);
+  if (!isUsablePhotoUrl(rawUrl)) return true;
+  if (typeof item === 'object') {
+    if (item.hidden === true || item.broken === true || item.error === true || item.failed === true) return true;
+    if (String(item.status || '').toLowerCase() === 'error') return true;
+    if (hiddenSet && item.id && hiddenSet.has(String(item.id))) return true;
+  }
+  const key = canonicalPhotoDedupeKey(rawUrl);
+  if (hiddenSet && (hiddenSet.has(rawUrl) || (key && hiddenSet.has(key)))) return true;
+  if (photoMeta && typeof photoMeta === 'object') {
+    const meta = photoMeta[rawUrl] || (key && photoMeta[key]) || null;
+    if (meta && (meta.hidden === true || meta.broken === true || meta.error === true)) return true;
+  }
+  return false;
+}
+
+/**
+ * Pure predicate: returns true if a photo or its metadata indicates people / group / selfie / portrait subject.
+ */
+export function isPeopleSubjectPhoto(photoOrMeta) {
+  if (!photoOrMeta) return false;
+  if (typeof photoOrMeta === 'object') {
+    if (photoOrMeta.hasPeople === true) return true;
+    const subj = foldVietnameseText(photoOrMeta.subjectType || '').trim();
+    if (subj && PEOPLE_SUBJECT_TYPES.has(subj)) return true;
+  }
+  const folded = foldVietnameseText(extractPhotoTextForClassification(photoOrMeta))
+    .replace(/phong[-_\s]?khach/g, 'livingroom')
+    .replace(/khach[-_\s]?san/g, 'hotel');
+  if (!folded) return false;
+  return PEOPLE_TOKEN_RE.test(folded);
+}
+
+function classifyPhotoTier(item, metaEntry = null) {
+  const combinedText = foldVietnameseText(
+    `${extractPhotoTextForClassification(item)} ${extractPhotoTextForClassification(metaEntry)}`
+  );
+  const w = Number(item?.width || metaEntry?.width || 0);
+  const h = Number(item?.height || metaEntry?.height || 0);
+  const isPortraitRatio = (w > 0 && h > 0 && h > w)
+    || String(item?.orientation || metaEntry?.orientation || '').toLowerCase() === 'portrait';
+
+  if (TIER1_OVERVIEW_RE.test(combinedText)) return isPortraitRatio ? 1.5 : 1;
+  if (TIER2_AMENITY_RE.test(combinedText)) return 2;
+  if (TIER3_ROOM_VIEW_RE.test(combinedText)) return 3;
+  return isPortraitRatio ? 4.5 : 4;
+}
+
+function lookupPhotoMetaRaw(photoMeta, url) {
+  if (!photoMeta || typeof photoMeta !== 'object' || !url) return null;
+  const key = canonicalPhotoDedupeKey(url);
+  if (photoMeta[url]) return photoMeta[url];
+  if (key && photoMeta[key]) return photoMeta[key];
+  if (key) {
+    for (const [k, v] of Object.entries(photoMeta)) {
+      if (canonicalPhotoDedupeKey(k) === key) return v;
+    }
+  }
+  return null;
+}
+
+/**
+ * Selects up to 5 non-people hotel photos in priority order:
+ *   1. Horizontal overview / flycam / exterior
+ *   2. Signature amenities (pool / beach / restaurant / spa / lobby)
+ *   3. Room / suite / villa / view
+ * Never backfills with people photos if fewer than 5 valid photos exist.
+ *
+ * Manual-lock invariant (The Secret Côn Đảo protection):
+ *   If mediaDoc.manualPhotoLock === true OR admin-ordered URLs/pinnedOrder/photoOrderUpdatedAt exist
+ *   and opts.forceAdminManualRun !== true, NEVER replace manually chosen photos.
+ *   Only fills empty slots (< limit) from valid non-people photos when opts.fillMissingOnly === true.
+ */
+export function selectTopFiveNoPeoplePhotos(photos = [], opts = {}) {
+  const safeOpts = (opts && typeof opts === 'object') ? opts : {};
+  const limit = Math.max(1, Math.min(5, Number(safeOpts.limit || 5)));
+  const mediaDoc = (safeOpts.mediaDoc && typeof safeOpts.mediaDoc === 'object') ? safeOpts.mediaDoc : null;
+  const hm = (safeOpts.hm && typeof safeOpts.hm === 'object')
+    ? safeOpts.hm
+    : ((safeOpts.designHotelMedia && typeof safeOpts.designHotelMedia === 'object') ? safeOpts.designHotelMedia : null);
+  const photoMeta = safeOpts.photoMeta || mediaDoc?.photoMeta || hm?.photoMeta || null;
+  const hiddenSet = new Set(Array.isArray(mediaDoc?.hiddenIds) ? mediaDoc.hiddenIds.map(String) : []);
+
+  const inputList = Array.isArray(photos) ? photos : [];
+  const inputIsString = inputList.length > 0 && typeof inputList[0] === 'string';
+
+  const byKey = new Map();
+  const byId = new Map();
+  for (const item of inputList) {
+    const rawUrl = getRawPhotoUrl(item);
+    if (!rawUrl) continue;
+    const key = canonicalPhotoDedupeKey(rawUrl);
+    if (key && !byKey.has(key)) byKey.set(key, item);
+    if (item && typeof item === 'object' && item.id && !byId.has(String(item.id))) {
+      byId.set(String(item.id), item);
+    }
+  }
+
+  const mediaOrdered = Array.isArray(mediaDoc?.orderedUrls)
+    ? mediaDoc.orderedUrls.map((u) => String(u || '').trim()).filter(Boolean)
+    : [];
+  const hmOrdered = Array.isArray(hm?.orderedUrls)
+    ? hm.orderedUrls.map((u) => String(u || '').trim()).filter(Boolean)
+    : [];
+  const pinnedOrder = Array.isArray(mediaDoc?.pinnedOrder)
+    ? mediaDoc.pinnedOrder.map((u) => String(u || '').trim()).filter(Boolean)
+    : [];
+
+  const hasManualLock = Boolean(
+    mediaDoc?.manualPhotoLock === true
+    || hm?.manualPhotoLock === true
+    || mediaOrdered.length > 0
+    || hmOrdered.length > 0
+    || pinnedOrder.length > 0
+    || mediaDoc?.photoOrderUpdatedAt
+    || hm?.photoOrderUpdatedAt
+  );
+
+  // Build valid non-people candidate pool ordered by Tier 1 -> Tier 2 -> Tier 3 -> Tier 4
+  const validCandidates = [];
+  const seenCandidateKeys = new Set();
+  inputList.forEach((item, idx) => {
+    const rawUrl = getRawPhotoUrl(item);
+    if (!rawUrl || isBrokenOrHiddenPhoto(item, hiddenSet, photoMeta)) return;
+    const key = canonicalPhotoDedupeKey(rawUrl);
+    if (!key || seenCandidateKeys.has(key)) return;
+    const metaEntry = lookupPhotoMetaRaw(photoMeta, rawUrl);
+    if (isPeopleSubjectPhoto(item) || (metaEntry && isPeopleSubjectPhoto(metaEntry))) return;
+    seenCandidateKeys.add(key);
+    validCandidates.push({
+      item,
+      key,
+      tier: classifyPhotoTier(item, metaEntry),
+      origIdx: idx
+    });
+  });
+
+  validCandidates.sort((a, b) => (a.tier - b.tier) || (a.origIdx - b.origIdx));
+
+  if (hasManualLock && safeOpts.forceAdminManualRun !== true) {
+    const manualKeys = new Set();
+    const manualSelected = [];
+    const pushManual = (item) => {
+      const rawUrl = getRawPhotoUrl(item);
+      if (!rawUrl) return;
+      const key = canonicalPhotoDedupeKey(rawUrl);
+      if (!key || manualKeys.has(key)) return;
+      manualKeys.add(key);
+      manualSelected.push(item);
+    };
+
+    const mediaFresh = parseMediaFreshness(mediaDoc);
+    const hmFresh = parseMediaFreshness(hm);
+    const preferredOrdered = (mediaOrdered.length > 0 && (hmOrdered.length === 0 || mediaFresh >= hmFresh))
+      ? mediaOrdered
+      : (hmOrdered.length > 0 ? hmOrdered : []);
+
+    if (preferredOrdered.length > 0) {
+      for (const u of preferredOrdered) {
+        const k = canonicalPhotoDedupeKey(u);
+        const matched = (k && byKey.get(k)) || null;
+        if (matched) {
+          pushManual(matched);
+        } else if (isUsablePhotoUrl(u)) {
+          const norm = normalizeMediaUrl(u) || u;
+          pushManual(inputIsString ? norm : { id: norm, url: norm, thumb: norm });
+        }
+        if (manualSelected.length >= limit) break;
+      }
+    } else if (pinnedOrder.length > 0) {
+      for (const idOrUrl of pinnedOrder) {
+        const k = canonicalPhotoDedupeKey(idOrUrl);
+        const matched = byId.get(idOrUrl) || (k && byKey.get(k)) || null;
+        if (matched) {
+          pushManual(matched);
+        } else if (isUsablePhotoUrl(idOrUrl)) {
+          const norm = normalizeMediaUrl(idOrUrl) || idOrUrl;
+          pushManual(inputIsString ? norm : { id: norm, url: norm, thumb: norm });
+        }
+        if (manualSelected.length >= limit) break;
+      }
+    } else {
+      // manualPhotoLock or photoOrderUpdatedAt set on input photos directly: preserve input order untouched
+      for (const item of inputList) {
+        pushManual(item);
+        if (manualSelected.length >= limit) break;
+      }
+    }
+
+    if (safeOpts.fillMissingOnly === true && manualSelected.length < limit) {
+      for (const cand of validCandidates) {
+        if (manualSelected.length >= limit) break;
+        if (manualKeys.has(cand.key)) continue;
+        manualKeys.add(cand.key);
+        manualSelected.push(cand.item);
+      }
+    }
+    return manualSelected.slice(0, limit);
+  }
+
+  return validCandidates.slice(0, limit).map((c) => c.item);
+}
+
+/**
+ * Resolves the square card thumbnail URL for a hotel product card on CTV Portal:
+ *   1. Manually chosen cardThumbUrl (latest by mediaRev between mediaDoc & designHotelMedia, then hotel.cardThumbUrl)
+ *   2. Valid cover photo (coverUrl / first valid non-hidden photo in orderedUrls / coverId / thumbnail)
+ *   3. Next valid non-hidden/non-broken photo in album (customUploads / drivePhotos / photos / gallery)
+ *   4. '' (empty string -> UI renders fallback star icon e.g. 5★)
+ */
+export function resolveCardThumbUrl(hotel, mediaDoc = null, designHotelMedia = null) {
+  const safeHotel = (hotel && typeof hotel === 'object') ? hotel : {};
+  const safeMedia = (mediaDoc && typeof mediaDoc === 'object') ? mediaDoc : null;
+  const safeDesign = (designHotelMedia && typeof designHotelMedia === 'object') ? designHotelMedia : null;
+
+  const hiddenSet = new Set(Array.isArray(safeMedia?.hiddenIds) ? safeMedia.hiddenIds.map(String) : []);
+  const mediaFresh = parseMediaFreshness(safeMedia);
+  const designFresh = parseMediaFreshness(safeDesign);
+  const mergedPhotoMeta = (mediaFresh >= designFresh)
+    ? { ...(safeDesign?.photoMeta || {}), ...(safeMedia?.photoMeta || {}) }
+    : { ...(safeMedia?.photoMeta || {}), ...(safeDesign?.photoMeta || {}) };
+
+  const normalizeValid = (raw) => {
+    if (!raw) return '';
+    const rawUrl = getRawPhotoUrl(raw);
+    if (!isUsablePhotoUrl(rawUrl)) return '';
+    if (typeof raw === 'object' && isBrokenOrHiddenPhoto(raw, hiddenSet, mergedPhotoMeta)) return '';
+    return normalizeMediaUrl(rawUrl) || rawUrl;
+  };
+
+  // Priority 1: Manually chosen cardThumbUrl (latest by mediaRev)
+  const mediaCardThumb = normalizeValid(safeMedia?.cardThumbUrl);
+  const designCardThumb = normalizeValid(safeDesign?.cardThumbUrl);
+  const hotelCardThumb = normalizeValid(safeHotel.cardThumbUrl);
+
+  if (mediaCardThumb && designCardThumb) {
+    return designFresh > mediaFresh ? designCardThumb : mediaCardThumb;
+  }
+  if (mediaCardThumb) return mediaCardThumb;
+  if (designCardThumb) return designCardThumb;
+  if (hotelCardThumb) return hotelCardThumb;
+
+  const normalizeVisible = (raw) => {
+    if (!raw) return '';
+    if (isBrokenOrHiddenPhoto(raw, hiddenSet, mergedPhotoMeta)) return '';
+    const rawUrl = getRawPhotoUrl(raw);
+    return normalizeMediaUrl(rawUrl) || rawUrl;
+  };
+
+  // Priority 2: Valid coverUrl / first valid non-hidden ordered photo / coverId / thumbnail
+  const orderedPrimary = (mediaFresh >= designFresh && Array.isArray(safeMedia?.orderedUrls) && safeMedia.orderedUrls.length)
+    ? safeMedia.orderedUrls
+    : (Array.isArray(safeDesign?.orderedUrls) && safeDesign.orderedUrls.length
+        ? safeDesign.orderedUrls
+        : (Array.isArray(safeMedia?.orderedUrls) ? safeMedia.orderedUrls : []));
+
+  for (const u of orderedPrimary) {
+    const valid = normalizeVisible(u);
+    if (valid) return valid;
+  }
+
+  // Check explicit coverId in mediaDoc album
+  if (safeMedia?.coverId) {
+    const targetId = String(safeMedia.coverId).trim();
+    const targetKey = canonicalPhotoDedupeKey(targetId);
+    const mediaPool = [
+      ...(Array.isArray(safeMedia.customUploads) ? safeMedia.customUploads : []),
+      ...(Array.isArray(safeMedia.drivePhotos) ? safeMedia.drivePhotos : [])
+    ];
+    const matchedCover = mediaPool.find((p) => {
+      if (!p) return false;
+      const pid = typeof p === 'object' ? String(p.id || '') : '';
+      const purl = getRawPhotoUrl(p);
+      return pid === targetId || purl === targetId || (targetKey && canonicalPhotoDedupeKey(purl) === targetKey);
+    });
+    const validCover = normalizeVisible(matchedCover);
+    if (validCover) return validCover;
+  }
+
+  const coverCandidates = [
+    safeMedia?.coverUrl,
+    safeDesign?.coverUrl,
+    safeDesign?.thumbnail,
+    safeHotel.coverUrl,
+    safeHotel.cover,
+    safeHotel.thumbnail,
+    safeHotel.image,
+    safeHotel.img,
+    safeHotel.thumb
+  ];
+  for (const c of coverCandidates) {
+    const valid = normalizeVisible(c);
+    if (valid) return valid;
+  }
+
+  // Priority 3: Next valid photo in album (customUploads / drivePhotos / photos / gallery)
+  const albumLists = [
+    safeMedia?.customUploads,
+    safeMedia?.drivePhotos,
+    safeDesign?.customUploads,
+    safeDesign?.drivePhotos,
+    safeDesign?.gallery,
+    safeHotel.customUploads,
+    safeHotel.drivePhotos,
+    safeHotel.photos,
+    safeHotel.gallery,
+    safeHotel.images
+  ];
+  for (const list of albumLists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const valid = normalizeVisible(item);
+      if (valid) return valid;
+    }
+  }
+
+  // Priority 4: Empty string -> UI falls back to star badge
+  return '';
 }

@@ -283,40 +283,29 @@ test('v6.8 Mục 2, 5, 17: BenchmarkHub Tickets heading, Fansipan Cable Car pric
     assert.ok(heading, 'Tickets view must render heading');
     assert.equal(heading.textContent.trim(), 'Bảng giá vé vui chơi & cáp treo Times Travel');
 
-    // Grouped 1 card per park (2 cards total, not 3)
-    const cards = [...host.querySelectorAll('.tt-ticket-card')];
+    // Grouped 1 card per park (2 cards total, not 3) — Tickets V2 (v6.8.24 #20)
+    const cards = [...host.querySelectorAll('.tt-tkv2-park-card')];
     assert.equal(cards.length, 2, 'Duplicate Fansipan entries must be grouped into 1 card');
 
     const fanCard = cards.find((c) => c.textContent.includes('Fansipan'));
     assert.ok(fanCard, 'Fansipan card must exist');
     assert.match(fanCard.textContent, /800\.000đ/, 'Fansipan card must show Cable Car price 800.000đ, not 180.000đ Mường Hoa train');
-    assert.ok(fanCard.querySelector('.tt-ticket-badge-row .tt-ticket-pill-brand'), 'Sun World brand badge must be inside inline .tt-ticket-badge-row');
 
-    // "Danh mục vé" dropdown opens, shows destination counts, filters to Sa Pa
-    const catBtn = host.querySelector('.tt-ticket-cat-btn');
-    assert.ok(catBtn, 'Must render "Danh mục vé" button');
-    catBtn.click();
-    const catItems = [...host.querySelectorAll('.tt-ticket-cat-item')];
-    assert.ok(catItems.some((el) => el.textContent.includes('Sa Pa') && el.textContent.includes('1')), 'Destination menu must show Sa Pa (1)');
-    const sapaItem = catItems.find((el) => el.textContent.includes('Sa Pa'));
-    sapaItem.click();
-    assert.equal(host.querySelectorAll('.tt-ticket-card').length, 1, 'Filtering by Sa Pa must leave 1 park card');
+    // Destination filter bar filters directly to Sa Pa (no extra "Danh mục vé" dropdown or "Xem bảng giá" gate)
+    const destBar = host.querySelector('[data-tt-tkv2-dest-bar="1"]');
+    assert.ok(destBar, 'Must render destination filter bar');
+    const sapaPill = [...destBar.querySelectorAll('button')].find((el) => el.textContent.includes('Sa Pa'));
+    assert.ok(sapaPill, 'Destination bar must include Sa Pa pill');
+    sapaPill.click();
+    assert.equal(host.querySelectorAll('.tt-tkv2-park-card').length, 1, 'Filtering by Sa Pa must leave 1 park card');
 
-    // Open Fansipan detail -> verify high-contrast table, real note, CurrencyMarkupInput, and filter preserved on Back
-    const openDetailBtn = host.querySelector('.tt-ticket-card [data-tt-slot="card-cta"]');
-    assert.ok(openDetailBtn, 'Ticket card must have detail CTA button');
-    openDetailBtn.click();
-    const tbl = host.querySelector('.tt-ticket-tbl-v68');
-    assert.ok(tbl, 'Ticket detail must render .tt-ticket-tbl-v68');
-    assert.ok(tbl.querySelector('th.tt-ticket-col-type'), 'Ticket table must render .tt-ticket-col-type header');
+    // Select Fansipan park directly -> verify real program notes, conditions text & CurrencyMarkupInput
+    const openParkBtn = host.querySelector('.tt-tkv2-park-card .tt-tkv2-park-trigger');
+    assert.ok(openParkBtn, 'Ticket card must have direct trigger button');
+    openParkBtn.click();
     assert.match(host.textContent, /Quét mã QR trực tiếp tại cổng cáp treo/, 'Must show real program note');
     assert.match(host.textContent, /07:30 - 16:30/, 'Must show condition text');
-    assert.ok(host.querySelector('[data-tt-cmi="1"]'), 'Ticket detail must mount CurrencyMarkupInput');
-
-    const backBtn = host.querySelector('[data-tt-slot="detail-back"]');
-    assert.ok(backBtn, 'Ticket detail must have Back button');
-    backBtn.click();
-    assert.equal(host.querySelectorAll('.tt-ticket-card').length, 1, 'Going back from ticket detail must preserve Sa Pa destination filter');
+    assert.ok(host.querySelector('[data-tt-cmi="1"]'), 'Tickets V2 must mount CurrencyMarkupInput');
 
     // Verify CSS contrast for .tt-ticket-tbl-v68
     const css = fs.readFileSync(path.join(ROOT, 'assets/prompt4.css'), 'utf8');

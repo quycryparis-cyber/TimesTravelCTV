@@ -52,6 +52,26 @@ function hasHotelMediaPerm(adminDoc) {
   );
 }
 
+function containsDataUri(val, depth = 0) {
+  if (depth > 8 || val === null || val === undefined) return false;
+  if (typeof val === 'string') {
+    return /^data:/i.test(val.trim());
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      if (containsDataUri(item, depth + 1)) return true;
+    }
+    return false;
+  }
+  if (typeof val === 'object') {
+    for (const [k, v] of Object.entries(val)) {
+      if (/^data:/i.test(String(k || '').trim())) return true;
+      if (containsDataUri(v, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
 function sanitizeUrlList(raw, maxLen = 80) {
   if (!Array.isArray(raw)) return [];
   const out = [];
@@ -60,7 +80,7 @@ function sanitizeUrlList(raw, maxLen = 80) {
     if (typeof item !== 'string') continue;
     const url = item.trim();
     if (!url || url.length > 1000) continue;
-    if (!/^https?:\/\//i.test(url) && !url.startsWith('data:image/')) continue;
+    if (!/^https?:\/\//i.test(url)) continue;
     if (seen.has(url)) continue;
     seen.add(url);
     out.push(url);
@@ -95,8 +115,12 @@ function sanitizePhotoMeta(raw) {
     const clean = {};
     if (v.caption !== undefined) clean.caption = String(v.caption || '').trim().slice(0, 180);
     if (v.roomName !== undefined) clean.roomName = String(v.roomName || '').trim().slice(0, 120);
+    if (v.roomLabel !== undefined) clean.roomLabel = String(v.roomLabel || '').trim().slice(0, 120);
+    if (v.roomLabelVerified !== undefined) clean.roomLabelVerified = Boolean(v.roomLabelVerified);
     if (v.tag !== undefined) clean.tag = String(v.tag || '').trim().slice(0, 60);
     if (v.hidden !== undefined) clean.hidden = Boolean(v.hidden);
+    if (v.hasPeople !== undefined) clean.hasPeople = Boolean(v.hasPeople);
+    if (v.subjectType !== undefined) clean.subjectType = String(v.subjectType || '').trim().slice(0, 40);
     if (v.fit !== undefined) clean.fit = String(v.fit || '').trim().slice(0, 20);
     if (v.position !== undefined) clean.position = String(v.position || '').trim().slice(0, 40);
     out[key] = clean;
@@ -113,19 +137,35 @@ function toFsFields(obj) {
   return fields;
 }
 
-function buildSlimHotelMediaEntry({ thumbnail = '', coverFit = '', coverPosition = '', mediaRev = '' } = {}) {
+function buildSlimHotelMediaEntry({
+  thumbnail = '',
+  coverFit = '',
+  coverPosition = '',
+  mediaRev = '',
+  cardThumbUrl = '',
+  manualPhotoLock = false
+} = {}) {
   const slim = {};
   const thumb = String(thumbnail || '').trim();
   const fit = String(coverFit || '').trim().slice(0, 20);
   const pos = String(coverPosition || '').trim().slice(0, 40);
   const rev = String(mediaRev || '').trim().slice(0, 40);
+  const cThumb = String(cardThumbUrl || '').trim();
   // Keep slim entry strictly < 200 B: omit data URLs or excessively long thumbnails from design index
-  if (thumb && !thumb.startsWith('data:') && thumb.length <= 140) {
+  if (thumb && !/^data:/i.test(thumb) && thumb.length <= 140) {
     slim.thumbnail = thumb;
   }
   if (fit) slim.coverFit = fit;
   if (pos) slim.coverPosition = pos;
   if (rev) slim.mediaRev = rev;
+  if (manualPhotoLock === true && utf8ByteLength(JSON.stringify({ ...slim, manualPhotoLock: true })) < 200) {
+    slim.manualPhotoLock = true;
+  }
+  if (cThumb && /^https?:\/\//i.test(cThumb) && cThumb.length <= 140) {
+    if (utf8ByteLength(JSON.stringify({ ...slim, cardThumbUrl: cThumb })) < 200) {
+      slim.cardThumbUrl = cThumb;
+    }
+  }
   return slim;
 }
 
@@ -272,6 +312,22 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'INVALID_HOTEL_ID' }, 400);
   }
 
+  // Strictly forbid storing data: Base64 URIs in Firestore
+  if (containsDataUri(body)) {
+    return jsonResponse({ ok: false, error: 'BASE64_FORBIDDEN' }, 400);
+  }
+
+  let cardThumbUrl;
+  if (body.cardThumbUrl !== undefined) {
+    const rawCardThumb = String(body.cardThumbUrl || '').trim();
+    if (rawCardThumb) {
+      if (!/^https?:\/\//i.test(rawCardThumb) || rawCardThumb.length > 1000) {
+        return jsonResponse({ ok: false, error: 'INVALID_CARD_THUMB_URL' }, 400);
+      }
+    }
+    cardThumbUrl = rawCardThumb;
+  }
+
   const nowMs = Number(context.nowMs || Date.now());
   const nowIso = new Date(nowMs).toISOString();
   const mediaRev = String(body.mediaRev || `mrev-${nowMs}`);
@@ -287,14 +343,26 @@ export async function onRequestPost(context) {
   const coverPosition = body.coverPosition !== undefined ? String(body.coverPosition || '').trim().slice(0, 40) : undefined;
   const coverId = body.coverId !== undefined ? String(body.coverId || '').trim().slice(0, 120) : undefined;
 
+  const hasOrderOrCoverUpdate = (
+    orderedUrls !== undefined
+    || pinnedOrder !== undefined
+    || hiddenIds !== undefined
+    || customUploads !== undefined
+    || photoMeta !== undefined
+    || coverFit !== undefined
+    || coverPosition !== undefined
+    || coverId !== undefined
+  );
+
   // 4. Write full media document to portal_media/{hotelId}
+  //    Updating ONLY cardThumbUrl preserves existing orderedUrls / coverId / photoOrderUpdatedAt untouched.
   const mediaPatch = {
     hotelId,
     mediaRev,
-    photoOrderUpdatedAt: nowIso,
     updatedBy: emailLower,
     updatedAt: nowIso
   };
+  if (hasOrderOrCoverUpdate) mediaPatch.photoOrderUpdatedAt = nowIso;
   if (orderedUrls !== undefined) mediaPatch.orderedUrls = orderedUrls;
   if (pinnedOrder !== undefined) mediaPatch.pinnedOrder = pinnedOrder;
   if (hiddenIds !== undefined) mediaPatch.hiddenIds = hiddenIds;
@@ -303,6 +371,21 @@ export async function onRequestPost(context) {
   if (coverFit !== undefined) mediaPatch.coverFit = coverFit;
   if (coverPosition !== undefined) mediaPatch.coverPosition = coverPosition;
   if (coverId !== undefined) mediaPatch.coverId = coverId;
+  if (cardThumbUrl !== undefined) {
+    mediaPatch.cardThumbUrl = cardThumbUrl;
+    mediaPatch.cardThumbUpdatedAt = nowIso;
+  }
+  if (body.manualPhotoLock === false) {
+    mediaPatch.manualPhotoLock = false;
+  } else if (
+    body.manualPhotoLock === true
+    || orderedUrls !== undefined
+    || pinnedOrder !== undefined
+    || coverId !== undefined
+    || cardThumbUrl !== undefined
+  ) {
+    mediaPatch.manualPhotoLock = true;
+  }
 
   let mediaSave;
   try {
@@ -381,11 +464,20 @@ export async function onRequestPost(context) {
       || ''
     ).trim();
 
+    const resolvedCardThumb = cardThumbUrl !== undefined
+      ? cardThumbUrl
+      : String(mediaSave.doc?.cardThumbUrl || prevTarget.cardThumbUrl || '').trim();
+    const resolvedManualLock = body.manualPhotoLock === false
+      ? false
+      : Boolean(mediaSave.doc?.manualPhotoLock === true || prevTarget.manualPhotoLock === true);
+
     const slimEntry = buildSlimHotelMediaEntry({
       thumbnail: resolvedThumb,
       coverFit: coverFit !== undefined ? coverFit : (prevTarget.coverFit || ''),
       coverPosition: coverPosition !== undefined ? coverPosition : (prevTarget.coverPosition || ''),
-      mediaRev
+      mediaRev,
+      cardThumbUrl: resolvedCardThumb,
+      manualPhotoLock: resolvedManualLock
     });
 
     const nextHotelMedia = { ...prevMap, [hotelId]: slimEntry };
@@ -426,6 +518,13 @@ export async function onRequestPost(context) {
         if (entry.coverFit) spillPatch.coverFit = String(entry.coverFit).trim().slice(0, 20);
         if (entry.coverPosition) spillPatch.coverPosition = String(entry.coverPosition).trim().slice(0, 40);
         if (entry.coverId) spillPatch.coverId = String(entry.coverId).trim().slice(0, 120);
+        if (entry.cardThumbUrl && /^https?:\/\//i.test(String(entry.cardThumbUrl).trim())) {
+          spillPatch.cardThumbUrl = String(entry.cardThumbUrl).trim().slice(0, 1000);
+        }
+        if (entry.cardThumbUpdatedAt) {
+          spillPatch.cardThumbUpdatedAt = String(entry.cardThumbUpdatedAt).trim().slice(0, 40);
+        }
+        if (entry.manualPhotoLock === true) spillPatch.manualPhotoLock = true;
 
         try {
           const res = await upsertPortalMediaDoc(fsBase, cid, spillPatch, saToken, fetcher);
@@ -447,7 +546,9 @@ export async function onRequestPost(context) {
             thumbnail: thumb,
             coverFit: r.entry.coverFit || '',
             coverPosition: r.entry.coverPosition || '',
-            mediaRev: r.spillRev
+            mediaRev: r.spillRev,
+            cardThumbUrl: r.entry.cardThumbUrl || '',
+            manualPhotoLock: r.entry.manualPhotoLock === true
           });
           slimmedIds.push(r.cid);
         } else {
@@ -550,6 +651,9 @@ export async function onRequestPost(context) {
     ok: true,
     hotelId,
     mediaRev,
+    cardThumbUrl: mediaSave.doc?.cardThumbUrl || '',
+    cardThumbUpdatedAt: mediaSave.doc?.cardThumbUpdatedAt || '',
+    manualPhotoLock: mediaSave.doc?.manualPhotoLock === true,
     entry: finalSlimEntry,
     designRev: finalDesignRev,
     publicHash,

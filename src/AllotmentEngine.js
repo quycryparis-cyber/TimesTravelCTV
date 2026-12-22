@@ -285,3 +285,176 @@ export function sanitizeAllotmentExport(doc) {
     }))
   };
 }
+
+/**
+ * Extract unique occasion filter options directly from source funds without fabricating labels.
+ */
+export function extractAllotmentOccasions(funds = [], { isStaff = false } = {}) {
+  const seen = new Map();
+  let hasWeekday = false;
+  for (const f of (Array.isArray(funds) ? funds : [])) {
+    if (!f || typeof f !== 'object') continue;
+    if (!isStaff && f.ctvVisible === false) continue;
+    const rawLabel = String(f.occasionLabel || f.occasion || '').trim();
+    const isWeekday = !rawLabel || /^ng[aà]y\s*th[uư][oờ]ng$/i.test(rawLabel) || f.occasionType === 'weekday';
+    if (isWeekday && !rawLabel) {
+      hasWeekday = true;
+    } else if (/^ng[aà]y\s*th[uư][oờ]ng$/i.test(rawLabel)) {
+      hasWeekday = true;
+    } else if (rawLabel) {
+      const k = normKey(rawLabel);
+      if (!seen.has(k)) seen.set(k, rawLabel);
+    }
+  }
+  const options = [{ key: 'all', label: 'Tất cả' }];
+  if (hasWeekday) options.push({ key: 'weekday', label: 'Ngày thường' });
+  for (const [k, label] of seen.entries()) {
+    options.push({ key: k, label });
+  }
+  return options;
+}
+
+/**
+ * Allotment V2 Card Normalizer (Mục #23):
+ * - Default filter 'all' shows both 'Ngày thường' and source-defined occasions (never guesses missing occasion labels)
+ * - Same hotel with multiple funds/occasions stays as SEPARATE cards (NEVER cross-summed)
+ * - Only counts stay nights (excludes checkOut date when provided); >3 nights shows 3 first + hiddenNightsCount
+ * - Strict RBAC:
+ *   - CTV (isStaff === false): only ctvVisible !== false; night statuses: missing -> 'Cần Sales kiểm',
+ *     available === 0 -> 'Hết quỹ Times', >0 -> available + ctvPriceVnd; ZERO leak of totalQuota/sold/held/releaseDate/internalNote/netPrice;
+ *     blank ctvNote -> showCtvNote: false (hidden)
+ *   - Staff (isStaff === true): full operational stats + unpublished funds + internalNote & ctvNote
+ */
+export function buildAllotmentCardsV2(funds = [], { isStaff = false, filterOccasion = 'all', todayIso = '' } = {}) {
+  const list = Array.isArray(funds) ? funds : [];
+  const filterNorm = normKey(filterOccasion || 'all');
+  const today = /^\d{4}-\d{2}-\d{2}$/.test(String(todayIso || '')) ? String(todayIso) : '';
+  const cards = [];
+
+  for (let idx = 0; idx < list.length; idx++) {
+    const fund = list[idx];
+    if (!fund || typeof fund !== 'object') continue;
+    if (!isStaff && fund.ctvVisible === false) continue;
+
+    const rawOccasion = String(fund.occasionLabel || fund.occasion || '').trim();
+    const isExplicitWeekday = /^ng[aà]y\s*th[uư][oờ]ng$/i.test(rawOccasion);
+    const occasionType = isExplicitWeekday
+      ? 'weekday'
+      : (rawOccasion ? String(fund.occasionType || 'holiday') : (fund.occasionType === 'holiday' ? 'holiday' : 'weekday'));
+    // Never invent a holiday label when source omits occasionLabel
+    const occasionLabel = rawOccasion || (occasionType === 'weekday' ? 'Ngày thường' : '');
+
+    if (filterNorm && filterNorm !== 'ALL') {
+      if (filterNorm === 'WEEKDAY' || filterNorm === 'NGAY THUONG') {
+        if (occasionType !== 'weekday') continue;
+      } else if (normKey(occasionLabel) !== filterNorm) {
+        continue;
+      }
+    }
+
+    const checkOut = /^\d{4}-\d{2}-\d{2}$/.test(String(fund.checkOut || '').slice(0, 10))
+      ? String(fund.checkOut).slice(0, 10)
+      : '';
+    const rawNights = Array.isArray(fund.nights) ? fund.nights : [];
+    const nights = [];
+    for (const n of rawNights) {
+      if (!n || !n.date) continue;
+      const dt = String(n.date).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
+      // Only stay nights: strictly exclude check-out date!
+      if (checkOut && dt >= checkOut) continue;
+      if (today && dt < today) continue;
+
+      const availRaw = n.available;
+      const hasAvailInt = availRaw !== null && availRaw !== undefined && availRaw !== '' && Number.isInteger(Number(availRaw)) && Number(availRaw) >= 0;
+      const avail = hasAvailInt ? Number(availRaw) : null;
+      const rawStatus = String(n.status || '').toUpperCase();
+
+      let status = 'NEED_SALES_CHECK';
+      let statusLabel = 'Cần Sales kiểm';
+      if (rawStatus === 'NEED_SALES_CHECK' || avail === null) {
+        status = 'NEED_SALES_CHECK';
+        statusLabel = 'Cần Sales kiểm';
+      } else if (rawStatus === 'SOLD_OUT' || avail === 0) {
+        status = 'SOLD_OUT';
+        statusLabel = 'Hết quỹ Times';
+      } else {
+        status = 'AVAILABLE';
+        statusLabel = `Còn ${avail} phòng`;
+      }
+
+      const ctvPriceRaw = n.ctvPriceVnd ?? n.ctvPrice ?? n.sellPrice ?? n.price ?? null;
+      const ctvPriceVnd = (ctvPriceRaw !== null && ctvPriceRaw !== undefined && ctvPriceRaw !== '' && Number.isFinite(Number(ctvPriceRaw)) && Number(ctvPriceRaw) > 0)
+        ? Math.round(Number(ctvPriceRaw))
+        : null;
+
+      const baseNight = {
+        date: dt,
+        roomType: String(n.roomType || fund.roomType || '').trim(),
+        available: status === 'NEED_SALES_CHECK' ? null : (status === 'SOLD_OUT' ? 0 : avail),
+        status,
+        statusLabel,
+        ctvPriceVnd
+      };
+
+      if (isStaff) {
+        const staffNight = { ...baseNight };
+        if (n.totalQuota !== undefined) staffNight.totalQuota = Number.isFinite(Number(n.totalQuota)) ? Number(n.totalQuota) : null;
+        if (n.sold !== undefined) staffNight.sold = Number.isFinite(Number(n.sold)) ? Number(n.sold) : null;
+        if (n.held !== undefined) staffNight.held = Number.isFinite(Number(n.held)) ? Number(n.held) : null;
+        if (n.releaseDate !== undefined) staffNight.releaseDate = n.releaseDate ? String(n.releaseDate).slice(0, 10) : null;
+        if (n.netPrice !== undefined) staffNight.netPrice = Number.isFinite(Number(n.netPrice)) ? Math.round(Number(n.netPrice)) : null;
+        if (n.poolCode !== undefined) staffNight.poolCode = String(n.poolCode || '');
+        if (n.benefits !== undefined) staffNight.benefits = String(n.benefits || '');
+        nights.push(staffNight);
+      } else {
+        nights.push(baseNight);
+      }
+    }
+
+    nights.sort((a, b) => a.date.localeCompare(b.date) || a.roomType.localeCompare(b.roomType, 'vi'));
+
+    const visibleNights = nights.length > 3 ? nights.slice(0, 3) : nights.slice();
+    const hiddenNightsCount = nights.length > 3 ? (nights.length - 3) : 0;
+    const ctvNote = String(fund.ctvNote || '').trim();
+
+    const baseCard = {
+      fundId: String(fund.fundId || `${fund.hotelId || fund.hotelCode || 'fund'}_${idx}`).trim(),
+      hotelId: String(fund.hotelId || '').trim(),
+      hotelName: String(fund.hotelName || fund.fundName || '').trim(),
+      fundName: String(fund.fundName || fund.hotelName || '').trim(),
+      roomType: String(fund.roomType || (Array.isArray(fund.roomTypes) ? fund.roomTypes[0] : '') || nights[0]?.roomType || '').trim(),
+      roomTypes: Array.isArray(fund.roomTypes) && fund.roomTypes.length
+        ? [...new Set(fund.roomTypes.map((r) => String(r || '').trim()).filter(Boolean))]
+        : [...new Set(nights.map((n) => n.roomType).filter(Boolean))],
+      occasionLabel,
+      occasionType,
+      checkIn: String(fund.checkIn || nights[0]?.date || '').slice(0, 10),
+      checkOut,
+      nights,
+      visibleNights,
+      hiddenNightsCount,
+      hasMoreNights: hiddenNightsCount > 0,
+      ctvNote,
+      showCtvNote: Boolean(ctvNote),
+      updatedAt: String(fund.updatedAt || '')
+    };
+
+    if (isStaff) {
+      cards.push({
+        ...baseCard,
+        ctvVisible: fund.ctvVisible === true,
+        internalNote: String(fund.internalNote || '').trim(),
+        totalQuota: fund.totalQuota !== undefined && Number.isFinite(Number(fund.totalQuota)) ? Number(fund.totalQuota) : null,
+        sold: fund.sold !== undefined && Number.isFinite(Number(fund.sold)) ? Number(fund.sold) : null,
+        held: fund.held !== undefined && Number.isFinite(Number(fund.held)) ? Number(fund.held) : null,
+        releaseDate: fund.releaseDate ? String(fund.releaseDate).slice(0, 10) : null,
+        netPrice: fund.netPrice !== undefined && Number.isFinite(Number(fund.netPrice)) ? Math.round(Number(fund.netPrice)) : null
+      });
+    } else {
+      cards.push(baseCard);
+    }
+  }
+
+  return cards;
+}
