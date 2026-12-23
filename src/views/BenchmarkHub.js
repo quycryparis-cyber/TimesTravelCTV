@@ -11,6 +11,7 @@ import { renderSupportHomeBlock } from './SupportIntake.js';
 import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay, sanitizeCtvAllotmentExport, buildAllotmentCardsV2, extractAllotmentOccasions, filterCtvSellableAllotment } from '../AllotmentEngine.js';
 import { computeSafeMinRoomPrice, computeActiveMinRoomPrice, normalizeRoomKey, resolveRoomRatesForStay } from '../PricingEngine.js';
 import { compressImageFile, packImageBatches } from '../utils/ImageCompressor.js';
+import { compressAndUploadMedia, importDriveImageToMedia, deleteUploadedR2Media } from '../utils/MediaUploader.js';
 import { enhanceDomTableAutoFit } from '../utils/tableAutoFit.js';
 import { normalizeSheetMirrorPayload, renderSheetMirrorTable, applyMarkupToMirrorContainer, cleanMultiline, renderMirrorTextBlock } from '../utils/sheetMirrorRenderer.js';
 import { loadSortable } from '../utils/lazyVendor.js';
@@ -2495,7 +2496,24 @@ export function createBenchmarkHub(host, opts) {
       const parkNeedsDate = Boolean(tk.requiresUseDate) || rows.some((r) => Boolean(r.requiresUseDate) || detectTicketRequiresUseDate(r));
 
       const pHead = el('div', undefined, 'tt-tkv2-park-head');
-      const pInfo = el('div');
+      const pInfo = el('div', undefined, 'tt-tkv2-park-info');
+      const tkThumbUrl = normalizeMediaUrl(tk.thumbnail || '');
+      if (tkThumbUrl) {
+        const tkThumbWrap = el('div', undefined, 'tt-tkv2-park-thumb');
+        const tkImg = el('img');
+        tkImg.src = tkThumbUrl;
+        tkImg.alt = tk.title || 'Ảnh vé vui chơi';
+        tkImg.loading = 'lazy';
+        tkImg.decoding = 'async';
+        tkImg.style.width = '88px';
+        tkImg.style.height = '60px';
+        tkImg.style.objectFit = 'cover';
+        tkImg.style.borderRadius = '8px';
+        tkImg.style.marginBottom = '6px';
+        tkImg.onerror = () => { tkThumbWrap.remove(); };
+        tkThumbWrap.append(tkImg);
+        pInfo.append(tkThumbWrap);
+      }
       pInfo.append(
         el('span', tk.destination || 'VÉ VUI CHƠI', 'tt-eyebrow-dark'),
         el('h3', tk.title || 'Bảng giá vé', 'tt-tkv2-park-title')
@@ -4827,6 +4845,65 @@ export function createBenchmarkHub(host, opts) {
       }, 'action p4primary');
       topBar.append(fileIn, uploadBtn, aiBtn, saveOrderBtn);
 
+      // v6.8.32: Direct Drive / HTTPS image import into Cloudflare R2 right inside Hotel Photo Editor
+      const driveImportBar = el('div', undefined, 'p4controls tt-pm-drive-import');
+      driveImportBar.style.marginTop = '8px';
+      const driveLinkIn = el('input');
+      driveLinkIn.type = 'url';
+      driveLinkIn.placeholder = 'Dán link file ảnh Google Drive hoặc link ảnh HTTPS để nhập trực tiếp vào kho R2…';
+      driveLinkIn.setAttribute('data-tt-pm-drive-input', '1');
+      driveLinkIn.style.flex = '1';
+      driveLinkIn.style.minWidth = '240px';
+      const driveImportBtn = btn('Nhập link Drive vào R2', async () => {
+        const rawLink = String(driveLinkIn.value || '').trim();
+        if (!rawLink) {
+          stat.textContent = 'Vui lòng dán đường dẫn file ảnh Google Drive hoặc HTTPS.';
+          return;
+        }
+        driveImportBtn.disabled = true;
+        uploadBtn.disabled = true;
+        saveOrderBtn.disabled = true;
+        stat.textContent = 'Đang kéo ảnh từ Google Drive / HTTPS lưu vào Cloudflare R2…';
+        try {
+          const imported = await importDriveImageToMedia(rawLink, {
+            folder: `hotels_${String(hotelObj.id || '').slice(0, 12) || 'misc'}`,
+            fileName: hotelObj.hotelName || 'hotel',
+            getAdminToken: opts.getAdminToken
+          });
+          const importedUrl = imported?.url || '';
+          if (!importedUrl) throw new Error('Không nhận được đường dẫn ảnh R2 sau khi nhập.');
+          const existingKeys = new Set(working.map(w => canonicalPhotoDedupeKey(w.url || w.id)));
+          const aKey = canonicalPhotoDedupeKey(importedUrl);
+          if (!aKey || !existingKeys.has(aKey)) {
+            working.push({
+              id: imported.key || importedUrl,
+              url: importedUrl,
+              thumb: importedUrl,
+              name: imported.driveId ? `Drive ${imported.driveId.slice(0, 8)}` : 'Ảnh nhập R2',
+              group: 'Ảnh nhập R2'
+            });
+          }
+          const entryPatch = buildEntryPatch();
+          if (typeof opts.onSaveHotelPhotoOrder === 'function') {
+            await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
+            commitLocalHotelMedia(entryPatch);
+          }
+          driveLinkIn.value = '';
+          stat.textContent = `Đã nhập ảnh từ Drive vào Cloudflare R2 (${Math.round((imported.byteSize || 0) / 1024)} KB) và lưu vào Album.`;
+          drawGrid();
+          renderHotelDetail(rightPane, hotelObj);
+        } catch (err) {
+          stat.textContent = 'Chưa nhập được ảnh Drive: ' + (err?.message || 'Kiểm tra quyền chia sẻ công khai của file Drive.');
+        } finally {
+          driveImportBtn.disabled = false;
+          uploadBtn.disabled = false;
+          saveOrderBtn.disabled = false;
+        }
+      }, 'action soft');
+      driveImportBtn.setAttribute('data-tt-pm-drive-import-btn', '1');
+      driveImportBar.append(driveLinkIn, driveImportBtn);
+      topBar.append(driveImportBar);
+
       // Mobile Preview 2 Frames + Cover Focal Point Controls
       const previewSec = el('section', undefined, 'tt-pm-preview-section');
       previewSec.setAttribute('data-tt-mobile-preview', '1');
@@ -4925,24 +5002,39 @@ export function createBenchmarkHub(host, opts) {
         const file = cardThumbFileIn.files?.[0];
         cardThumbFileIn.value = '';
         if (!file) return;
-        cardThumbStatus.textContent = 'Đang nén và tải ảnh nhỏ lên…';
+        cardThumbStatus.textContent = 'Đang nén WebP và tải ảnh nhỏ lên Cloudflare R2…';
         try {
-          const compressed = await compressImageFile(file, { maxSide: 900, quality: 0.84 });
+          if (typeof opts.getAdminToken === 'function') {
+            const uploaded = await compressAndUploadMedia(file, {
+              preset: 'card',
+              folder: `hotels_${String(hotelObj.id || '').slice(0, 12) || 'misc'}`,
+              getAdminToken: opts.getAdminToken,
+              webhookUrl: opts.webhookUrl || '',
+              firestore: opts.firestore || null,
+              allowTinyInlineFallback: false,
+              onProgress: (m) => { cardThumbStatus.textContent = m; }
+            });
+            if (uploaded?.url && !/^data:/i.test(uploaded.url)) {
+              cardThumbPicker.hidden = true;
+              await saveCardThumbOnly(uploaded.url);
+              return;
+            }
+          }
+          const compressed = await compressImageFile(file, { maxDim: 900, quality: 0.84 });
           if (typeof opts.onManageHotelPhoto === 'function') {
             const up = await opts.onManageHotelPhoto({
-              action: 'upload',
+              mode: 'upload_batch',
               hotelId: hotelObj.id,
-              files: [{ name: compressed.name, mimeType: compressed.mimeType, base64: compressed.base64 }]
+              files: [{ fileName: compressed.fileName, dataUrl: compressed.dataUrl }]
             });
-            const uploadedUrl = up?.uploaded?.[0]?.url || up?.albumPhotos?.[0]?.url || '';
+            const uploadedUrl = up?.uploadedFile?.url || up?.uploaded?.[0]?.url || up?.albumPhotos?.[0]?.url || '';
             if (uploadedUrl) {
               cardThumbPicker.hidden = true;
               await saveCardThumbOnly(uploadedUrl);
               return;
             }
           }
-          cardThumbPicker.hidden = true;
-          await saveCardThumbOnly(`data:${compressed.mimeType};base64,${compressed.base64}`);
+          throw new Error('Không tải được ảnh lên máy chủ lưu trữ (R2/Drive). Vui lòng thử lại.');
         } catch (err) {
           cardThumbStatus.textContent = 'Chưa tải được ảnh nhỏ: ' + (err?.message || 'Lỗi tải ảnh.');
         }
@@ -5141,21 +5233,30 @@ export function createBenchmarkHub(host, opts) {
             );
           }
           const delBtn = btn('Xóa', async () => {
-            if (!window.confirm('Xóa ảnh này khỏi Web và chuyển file trên Google Drive (nếu có) vào Thùng rác?')) return;
+            if (!window.confirm('Xóa ảnh này khỏi Web (và xóa file trên R2 / chuyển Thùng rác Drive nếu có)?')) return;
             delBtn.disabled = true;
-            stat.textContent = 'Đang xóa ảnh trên Web & Google Drive…';
+            stat.textContent = 'Đang xóa ảnh trên Web & kho lưu trữ…';
             try {
-              const isDriveOrUrl = Boolean(p.id || p.url);
-              if (isDriveOrUrl && typeof opts.onManageHotelPhoto === 'function') {
-                const res = await opts.onManageHotelPhoto({
-                  hotelId: hotelObj.id,
-                  mode: 'delete',
-                  fileId: p.id || '',
-                  photoUrl: p.url || ''
-                });
-                if (Array.isArray(res?.albumPhotos)) {
-                  fullObj.albumPhotos = res.albumPhotos;
-                  fullObj.thumbnail = res.thumbnail || res.albumPhotos[0]?.thumb || null;
+              const isR2Photo = /\/api\/media-img\?(?:[^#]*&)?k=/i.test(String(p.url || ''));
+              if (isR2Photo) {
+                await deleteUploadedR2Media(p.url, { getAdminToken: opts.getAdminToken }).catch(() => {});
+              } else {
+                const isDriveOrUrl = Boolean(p.id || p.url);
+                if (isDriveOrUrl && typeof opts.onManageHotelPhoto === 'function') {
+                  try {
+                    const res = await opts.onManageHotelPhoto({
+                      hotelId: hotelObj.id,
+                      mode: 'delete',
+                      fileId: p.id || '',
+                      photoUrl: p.url || ''
+                    });
+                    if (Array.isArray(res?.albumPhotos)) {
+                      fullObj.albumPhotos = res.albumPhotos;
+                      fullObj.thumbnail = res.thumbnail || res.albumPhotos[0]?.thumb || null;
+                    }
+                  } catch (_) {
+                    // Do not block removing photo from Web order if Drive file is viewer-only
+                  }
                 }
               }
               working = working.filter((_, wi) => wi !== idx);
@@ -5168,7 +5269,7 @@ export function createBenchmarkHub(host, opts) {
                 await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
                 commitLocalHotelMedia(entryPatch);
               }
-              stat.textContent = 'Đã xóa ảnh (file Drive đã chuyển vào Thùng rác 30 ngày).';
+              stat.textContent = isR2Photo ? 'Đã xóa ảnh khỏi Web và kho Cloudflare R2.' : 'Đã xóa ảnh khỏi Web (file Drive đã chuyển vào Thùng rác nếu có quyền).';
               drawGrid();
               renderHotelDetail(rightPane, hotelObj);
             } catch (err) {
@@ -5238,50 +5339,86 @@ export function createBenchmarkHub(host, opts) {
         uploadBtn.disabled = true;
         saveOrderBtn.disabled = true;
         try {
-          stat.textContent = `Đang nén ${files.length} ảnh sang WebP (<=1600px)…`;
-          const compressed = [];
-          for (let fi = 0; fi < files.length; fi++) {
-            stat.textContent = `Đang nén ảnh ${fi + 1}/${files.length}…`;
-            try {
-              compressed.push(await compressImageFile(files[fi], { maxDim: 1600, quality: 0.82 }));
-            } catch (_) {
-              const fallbackUrl = await readAndCompressImage(files[fi]);
-              compressed.push({ fileName: files[fi].name || hotelObj.hotelName, dataUrl: fallbackUrl, byteSize: Math.round((fallbackUrl.length * 3) / 4) });
-            }
-          }
-          const batches = packImageBatches(compressed, { maxPerBatch: 3, maxRawBytes: 800 * 1024 });
-          let uploadedTotal = 0;
           const existingKeys = new Set(working.map(w => canonicalPhotoDedupeKey(w.url || w.id)));
-          for (let bi = 0; bi < batches.length; bi++) {
-            const batch = batches[bi];
-            stat.textContent = `Đang tải lô ${bi + 1}/${batches.length} (${batch.length} ảnh) vào kho TimesTravel_Web_Media…`;
-            const out = await opts.onManageHotelPhoto?.({
-              hotelId: hotelObj.id,
-              mode: 'upload_batch',
-              files: batch.map(b => ({ dataUrl: b.dataUrl, fileName: b.fileName })),
-              albumUrl: fullObj.albumUrl || ''
-            });
-            const rawAdded = Array.isArray(out?.albumPhotos) && out.albumPhotos.length
-              ? out.albumPhotos
-              : (out?.uploadedFile?.url ? [out.uploadedFile] : []);
-            for (const added of rawAdded) {
-              if (!added || !added.url) continue;
-              const aKey = canonicalPhotoDedupeKey(added.url || added.id);
-              if (aKey && existingKeys.has(aKey)) continue;
-              if (aKey) existingKeys.add(aKey);
-              working.push(added);
-              uploadedTotal++;
+          let uploadedTotal = 0;
+
+          if (typeof opts.getAdminToken === 'function') {
+            // v6.8.32 Primary path: Upload compressed WebP directly to Cloudflare R2 (/api/media-upload)
+            const folder = `hotels_${String(hotelObj.id || '').slice(0, 12) || 'misc'}`;
+            for (let fi = 0; fi < files.length; fi++) {
+              const f = files[fi];
+              stat.textContent = `Đang nén & tải ảnh ${fi + 1}/${files.length} lên Cloudflare R2…`;
+              const up = await compressAndUploadMedia(f, {
+                preset: 'hotel',
+                folder,
+                getAdminToken: opts.getAdminToken,
+                webhookUrl: opts.webhookUrl || '',
+                firestore: opts.firestore || null,
+                allowTinyInlineFallback: false,
+                onProgress: (m) => { stat.textContent = `[${fi + 1}/${files.length}] ${m}`; }
+              });
+              if (!up?.url || /^data:/i.test(String(up.url))) {
+                throw new Error('Máy chủ không trả về URL ảnh hợp lệ.');
+              }
+              const aKey = canonicalPhotoDedupeKey(up.url);
+              if (!aKey || !existingKeys.has(aKey)) {
+                if (aKey) existingKeys.add(aKey);
+                working.push({
+                  id: up.url,
+                  url: up.url,
+                  thumb: up.url,
+                  name: String(f.name || hotelObj.hotelName || 'Ảnh khách sạn').replace(/\.[^.]+$/, '').slice(0, 80),
+                  group: 'Ảnh tải lên R2'
+                });
+                uploadedTotal++;
+              }
             }
-            if (Array.isArray(out?.albumPhotos)) {
-              fullObj.albumPhotos = out.albumPhotos;
+          } else {
+            // Legacy/mock fallback when getAdminToken is absent (e.g. unit test mocks)
+            stat.textContent = `Đang nén ${files.length} ảnh sang WebP (<=1600px)…`;
+            const compressed = [];
+            for (let fi = 0; fi < files.length; fi++) {
+              stat.textContent = `Đang nén ảnh ${fi + 1}/${files.length}…`;
+              try {
+                compressed.push(await compressImageFile(files[fi], { maxDim: 1600, quality: 0.82 }));
+              } catch (_) {
+                const fallbackUrl = await readAndCompressImage(files[fi]);
+                compressed.push({ fileName: files[fi].name || hotelObj.hotelName, dataUrl: fallbackUrl, byteSize: Math.round((fallbackUrl.length * 3) / 4) });
+              }
+            }
+            const batches = packImageBatches(compressed, { maxPerBatch: 3, maxRawBytes: 800 * 1024 });
+            for (let bi = 0; bi < batches.length; bi++) {
+              const batch = batches[bi];
+              stat.textContent = `Đang tải lô ${bi + 1}/${batches.length} (${batch.length} ảnh) vào kho TimesTravel_Web_Media…`;
+              const out = await opts.onManageHotelPhoto?.({
+                hotelId: hotelObj.id,
+                mode: 'upload_batch',
+                files: batch.map(b => ({ dataUrl: b.dataUrl, fileName: b.fileName })),
+                albumUrl: fullObj.albumUrl || ''
+              });
+              const rawAdded = Array.isArray(out?.albumPhotos) && out.albumPhotos.length
+                ? out.albumPhotos
+                : (out?.uploadedFile?.url ? [out.uploadedFile] : []);
+              for (const added of rawAdded) {
+                if (!added || !added.url) continue;
+                const aKey = canonicalPhotoDedupeKey(added.url || added.id);
+                if (aKey && existingKeys.has(aKey)) continue;
+                if (aKey) existingKeys.add(aKey);
+                working.push(added);
+                uploadedTotal++;
+              }
+              if (Array.isArray(out?.albumPhotos)) {
+                fullObj.albumPhotos = out.albumPhotos;
+              }
             }
           }
+
           const entryPatch = buildEntryPatch();
           if (typeof opts.onSaveHotelPhotoOrder === 'function') {
             await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
             commitLocalHotelMedia(entryPatch);
           }
-          stat.textContent = `Đã tải xong ${uploadedTotal || compressed.length} ảnh WebP vào cuối Album (giữ nguyên Ảnh Bìa #1).`;
+          stat.textContent = `Đã tải xong ${uploadedTotal || files.length} ảnh WebP lên Cloudflare R2 & lưu vào cuối Album (giữ nguyên Ảnh Bìa #1).`;
           drawGrid();
           renderHotelDetail(rightPane, hotelObj);
         } catch (err) {

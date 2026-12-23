@@ -8,14 +8,13 @@ pages_build_output_dir = "."
 binding = "TT_SEC_KV"
 id = "699271a05fbe4b6682d141cb354be780"
 
-# Optional Dual-Storage R2 Binding (Decision A2/W2-A3: keep commented for 0-Card mode;
-# uncomment & set MEDIA_DRIVER="r2" or "dual" in Cloudflare Secrets whenever R2 10GB is activated)
-# [[r2_buckets]]
-# binding = "TT_MEDIA_R2"
-# bucket_name = "timestravel-media"
+# Cloudflare R2 Media Storage Binding (v6.8.32 — 10GB free, zero egress, APAC)
+[[r2_buckets]]
+binding = "TT_MEDIA_R2"
+bucket_name = "timestravel-media"
 
 [vars]
 PUBLIC_ORIGIN = "https://ctv.timestravel.vn"
 FIREBASE_PROJECT_ID = "timestravelctv"
-MEDIA_DRIVER = "gdrive"
-R2_PUBLIC_BASE = "https://media.timestravel.vn"
+MEDIA_DRIVER = "r2"
+R2_PUBLIC_BASE = "https://ctv.timestravel.vn/api/media-img"

@@ -1551,7 +1551,7 @@ export function renderDesignStudio(container, ctx) {
       const fA = el('label', 'Giá Đại lý / CTV (VNĐ)'); const iA = el('input'); iA.type = 'number'; iA.value = String(p0.agencyPrice || 0); iA.oninput = () => { p0.agencyPrice = Number(iA.value || 0); }; fA.append(iA);
       g.append(fT, fD, fR, fA);
       card.append(g);
-      const tkThumb = makeMediaPicker('Ảnh bìa vé vui chơi (Thumbnail)', tk.thumbnail || '', val => { tk.thumbnail = val; draw(); });
+      const tkThumb = makeMediaPicker('Ảnh bìa vé vui chơi (Thumbnail)', tk.thumbnail || '', val => { tk.thumbnail = val; draw(); }, uploadCtxFor('ticket'));
       card.append(tkThumb.wrap);
       if (tk.thumbnail) {
         const tim = el('img', undefined, 'ds-thumb-preview');

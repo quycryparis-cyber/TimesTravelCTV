@@ -3006,6 +3006,9 @@ function ensureBenchmarkHubInstance(){
    return tok?fsClient.fetchPilotAllotment(id,tok):null;
   },
   onOpenAiPhotoHelper:({hotel,currentCount,currentPhotos,existingAlbumUrl})=>openAiPhotoHelperForHotel(hotel,currentCount,existingAlbumUrl,currentPhotos),
+  getAdminToken:fbUserState.getToken,
+  webhookUrl:source?.url||'',
+  firestore:fsClient,
   onManageHotelPhoto:async payload=>{
    const tok=await fbUserState.getToken();
    if(!tok)throw Error('Vui lòng đăng nhập lại bằng tài khoản quản trị hoặc nhân sự được cấp quyền.');

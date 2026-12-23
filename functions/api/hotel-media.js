@@ -77,8 +77,9 @@ function sanitizeUrlList(raw, maxLen = 80) {
   const out = [];
   const seen = new Set();
   for (const item of raw) {
-    if (typeof item !== 'string') continue;
-    const url = item.trim();
+    const url = typeof item === 'string'
+      ? item.trim()
+      : (item && typeof item === 'object' ? String(item.url || item.thumb || '').trim() : '');
     if (!url || url.length > 1000) continue;
     if (!/^https?:\/\//i.test(url)) continue;
     if (seen.has(url)) continue;
@@ -151,18 +152,18 @@ function buildSlimHotelMediaEntry({
   const pos = String(coverPosition || '').trim().slice(0, 40);
   const rev = String(mediaRev || '').trim().slice(0, 40);
   const cThumb = String(cardThumbUrl || '').trim();
-  // Keep slim entry strictly < 200 B: omit data URLs or excessively long thumbnails from design index
-  if (thumb && !/^data:/i.test(thumb) && thumb.length <= 140) {
+  // Keep slim entry strictly compact (< 460 B): omit data URLs or excessively long thumbnails from design index
+  if (thumb && !/^data:/i.test(thumb) && thumb.length <= 280) {
     slim.thumbnail = thumb;
   }
   if (fit) slim.coverFit = fit;
   if (pos) slim.coverPosition = pos;
   if (rev) slim.mediaRev = rev;
-  if (manualPhotoLock === true && utf8ByteLength(JSON.stringify({ ...slim, manualPhotoLock: true })) < 200) {
+  if (manualPhotoLock === true && utf8ByteLength(JSON.stringify({ ...slim, manualPhotoLock: true })) < 460) {
     slim.manualPhotoLock = true;
   }
-  if (cThumb && /^https?:\/\//i.test(cThumb) && cThumb.length <= 140) {
-    if (utf8ByteLength(JSON.stringify({ ...slim, cardThumbUrl: cThumb })) < 200) {
+  if (cThumb && /^https?:\/\//i.test(cThumb) && cThumb.length <= 280) {
+    if (utf8ByteLength(JSON.stringify({ ...slim, cardThumbUrl: cThumb })) < 460) {
       slim.cardThumbUrl = cThumb;
     }
   }
