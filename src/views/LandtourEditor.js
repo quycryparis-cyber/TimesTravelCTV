@@ -7,8 +7,11 @@ import { loadDomPurify } from '../utils/lazyVendor.js';
 import {
   resolveLandtourItineraryKey,
   resolveLandtourItineraryImage,
+  resolveLandtourCoverImage,
   getRuntimeLandtourItineraryOverrides,
-  setRuntimeLandtourItineraryOverrides
+  setRuntimeLandtourItineraryOverrides,
+  getRuntimeLandtourCoverOverrides,
+  setRuntimeLandtourCoverOverrides
 } from './LandtourDocViewer.js';
 
 let _domPurify = null;
@@ -142,7 +145,9 @@ function makeEmptyTour() {
     title: '',
     destination: 'Đà Nẵng',
     keywords: '',
+    coverUrl: '',
     thumbnail: '',
+    scheduleImageUrl: '',
     shortDesc: '',
     departure: '',
     validPeriod: '',
@@ -415,6 +420,247 @@ export function createLandtourItineraryImagePanel(tour, ctx = {}) {
   return section;
 }
 
+/**
+ * Admin-only "Ảnh bìa thẻ Landtour" (`coverUrl`) panel, strictly isolated from vertical `scheduleImageUrl`.
+ * Falls back visually to top-cropped landscape from the 6 official WebP itinerary images when no custom cover is set.
+ */
+export function createLandtourCoverImagePanel(tour, ctx = {}) {
+  const canEdit = canEditLandtourItineraryImage(ctx);
+  const tourKey = resolveLandtourItineraryKey(tour) || String(tour?.tourKey || tour?.id || '').trim();
+  const designCtx = ctx.designOverrides !== undefined
+    ? ctx.designOverrides
+    : {
+        landtourItineraryImages: ctx.design?.landtourItineraryImages || getRuntimeLandtourItineraryOverrides() || {},
+        landtourCoverImages: ctx.design?.landtourCoverImages || getRuntimeLandtourCoverOverrides() || {}
+      };
+
+  let savedCoverInfo = resolveLandtourCoverImage(tour, designCtx);
+  let pendingFile = null;
+  let pendingPreviewUrl = '';
+
+  const section = el('section', undefined, 'tt-admin-card tt-lt-cover-panel');
+  section.setAttribute('data-tt-cover-panel', '1');
+  section.setAttribute('data-tt-tour-key', tourKey);
+
+  const head = el('div', undefined, 'ds-sec-head');
+  const titleWrap = el('div');
+  titleWrap.append(
+    el('h3', 'Ảnh bìa thẻ danh mục (16:9 / Vuông Mobile)'),
+    el('p', 'Tách biệt hoàn toàn với ảnh lịch trình dọc. Khi để trống, hệ thống tự cắt lấy phần ảnh phong cảnh phía trên của ảnh lịch trình WebP.', 'p4note')
+  );
+  head.append(titleWrap);
+  section.append(head);
+
+  const panelStatus = el('p', '', 'p4note');
+  panelStatus.setAttribute('role', 'status');
+  panelStatus.setAttribute('data-tt-cover-status', '1');
+  const setPanelStatus = (msg) => {
+    panelStatus.textContent = String(msg || '');
+    ctx.onStatus?.(msg);
+  };
+
+  const previewBox = el('div', undefined, 'tt-ltv2-cover-preview');
+  previewBox.style.cssText = 'width:100%;max-width:340px;height:140px;border-radius:10px;overflow:hidden;border:1px solid #d7dfd9;background:#f4f1ec;margin:8px 0;position:relative;';
+
+  const previewImg = el('img', undefined, 'tt-ltv2-cover-preview-img');
+  previewImg.setAttribute('data-tt-cover-preview', '1');
+  previewImg.alt = `Ảnh bìa ${tour?.title || tour?.name || 'Landtour'}`;
+  previewImg.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+
+  const sourceNote = el('p', '', 'p4note');
+  sourceNote.setAttribute('data-tt-cover-source-note', '1');
+
+  previewBox.append(previewImg);
+
+  const revokePending = () => {
+    if (pendingPreviewUrl && pendingPreviewUrl.startsWith('blob:')) {
+      try { URL.revokeObjectURL(pendingPreviewUrl); } catch (_) {}
+    }
+    pendingPreviewUrl = '';
+  };
+
+  let uploadBtn = null;
+  let saveBtn = null;
+  let resetBtn = null;
+  let cancelBtn = null;
+  let fileInput = null;
+
+  const refreshView = () => {
+    const activeUrl = pendingPreviewUrl || savedCoverInfo?.url || '';
+    const isCrop = !pendingPreviewUrl && Boolean(savedCoverInfo?.isCroppedFromItinerary);
+    if (activeUrl) {
+      previewImg.src = activeUrl;
+      previewImg.hidden = false;
+      previewImg.style.objectPosition = isCrop ? 'top center' : 'center';
+      previewImg.setAttribute('data-tt-is-itinerary-crop', isCrop ? '1' : '0');
+    } else {
+      previewImg.removeAttribute('src');
+      previewImg.hidden = true;
+    }
+    if (pendingPreviewUrl) {
+      sourceNote.textContent = 'Đang xem trước ảnh bìa mới — bấm "Lưu ảnh bìa" để áp dụng.';
+    } else if (isCrop) {
+      sourceNote.textContent = 'Đang dùng ảnh bìa tự cắt từ phần phong cảnh phía trên của ảnh lịch trình WebP.';
+    } else if (activeUrl) {
+      sourceNote.textContent = 'Đang dùng ảnh bìa tùy chỉnh riêng (tách biệt với ảnh lịch trình dọc).';
+    } else {
+      sourceNote.textContent = 'Chưa có ảnh bìa riêng.';
+    }
+    if (uploadBtn) {
+      uploadBtn.textContent = (!isCrop && activeUrl) ? 'Thay ảnh bìa' : 'Thêm ảnh bìa';
+    }
+    if (saveBtn) saveBtn.disabled = !pendingFile;
+    if (cancelBtn) cancelBtn.disabled = !pendingFile;
+    if (resetBtn) resetBtn.disabled = Boolean(isCrop || !activeUrl);
+  };
+
+  if (!canEdit) {
+    const roNote = el('p', 'Chế độ chỉ xem: Chỉ Quản trị viên có quyền thêm hoặc thay ảnh bìa Landtour.', 'p4note');
+    roNote.setAttribute('data-tt-cover-readonly', '1');
+    section.append(previewBox, sourceNote, roNote, panelStatus);
+    refreshView();
+    return section;
+  }
+
+  fileInput = el('input');
+  fileInput.type = 'file';
+  fileInput.accept = 'image/png,image/jpeg,image/webp';
+  fileInput.hidden = true;
+  fileInput.setAttribute('data-tt-cover-file', '1');
+
+  uploadBtn = btn('Thêm ảnh bìa', () => fileInput.click(), 'action p4primary');
+  uploadBtn.setAttribute('data-tt-cover-upload', '1');
+
+  saveBtn = btn('Lưu ảnh bìa', async () => {
+    if (!pendingFile) return;
+    saveBtn.disabled = true;
+    cancelBtn.disabled = true;
+    uploadBtn.disabled = true;
+    setPanelStatus('Đang tải ảnh bìa riêng lên máy chủ ảnh…');
+    try {
+      const tok = await ctx.getAdminToken?.();
+      if (!tok) throw new Error('Vui lòng đăng nhập Quản trị viên để lưu ảnh bìa.');
+
+      const uploadOpts = {
+        preset: 'tour',
+        maxDim: 1200,
+        maxBytes: 260 * 1024,
+        folder: 'landtour-covers',
+        idToken: tok,
+        getAdminToken: ctx.getAdminToken,
+        webhookUrl: ctx.webhookUrl || '',
+        firestore: ctx.firestore || null,
+        fetcher: ctx.fetcher,
+        allowTinyInlineFallback: false,
+        onProgress: (m) => setPanelStatus(m)
+      };
+
+      const up = typeof ctx.uploader === 'function'
+        ? await ctx.uploader(pendingFile, uploadOpts)
+        : await compressAndUploadMedia(pendingFile, uploadOpts);
+
+      const uploadedUrl = String(up?.url || '').trim();
+      if (!uploadedUrl || /^data:/i.test(uploadedUrl)) {
+        throw new Error('BASE64_FORBIDDEN_IN_FIRESTORE');
+      }
+
+      const rev = String(ctx.revFactory ? ctx.revFactory() : Date.now());
+      const updatedBy = String(ctx.actorEmail || '');
+
+      if (tour && typeof tour === 'object') {
+        tour.coverUrl = uploadedUrl;
+        tour.coverRev = rev;
+      }
+
+      if (ctx.firestore && typeof ctx.firestore.saveLandtourCoverImage === 'function' && tourKey) {
+        await ctx.firestore.saveLandtourCoverImage(tourKey, { url: uploadedUrl, rev, updatedBy }, tok);
+      }
+
+      const coverMap = { ...(getRuntimeLandtourCoverOverrides() || {}) };
+      if (tourKey) {
+        coverMap[tourKey] = { url: uploadedUrl, rev, updatedBy, updatedAt: new Date().toISOString() };
+        setRuntimeLandtourCoverOverrides(coverMap);
+      }
+
+      savedCoverInfo = resolveLandtourCoverImage(tour, { ...designCtx, landtourCoverImages: coverMap });
+      revokePending();
+      pendingFile = null;
+      fileInput.value = '';
+      setPanelStatus('Đã lưu ảnh bìa riêng thành công (giữ nguyên ảnh lịch trình dọc).');
+      ctx.onCoverImageSaved?.({
+        tourKey,
+        coverUrl: uploadedUrl,
+        rev,
+        scheduleImageUrl: tour?.scheduleImageUrl || ''
+      });
+    } catch (err) {
+      setPanelStatus('Chưa lưu được ảnh bìa: ' + (err?.message || 'Lỗi kết nối.'));
+    } finally {
+      uploadBtn.disabled = false;
+      refreshView();
+    }
+  }, 'action p4primary');
+  saveBtn.setAttribute('data-tt-cover-save', '1');
+  saveBtn.disabled = true;
+
+  resetBtn = btn('Dùng ảnh cắt lịch trình', () => {
+    revokePending();
+    pendingFile = null;
+    fileInput.value = '';
+    if (tour && typeof tour === 'object') {
+      tour.coverUrl = '';
+      tour.coverRev = '';
+    }
+    const coverMap = { ...(getRuntimeLandtourCoverOverrides() || {}) };
+    if (tourKey && Object.prototype.hasOwnProperty.call(coverMap, tourKey)) {
+      delete coverMap[tourKey];
+      setRuntimeLandtourCoverOverrides(coverMap);
+    }
+    savedCoverInfo = resolveLandtourCoverImage({ ...tour, coverUrl: '', thumbnail: '' }, { ...designCtx, landtourCoverImages: coverMap });
+    setPanelStatus('Đã chuyển về ảnh bìa tự cắt từ phần phong cảnh phía trên của ảnh lịch trình WebP.');
+    ctx.onCoverImageSaved?.({ tourKey, coverUrl: '', rev: '', resetToItineraryCrop: true });
+    refreshView();
+  }, 'action soft');
+  resetBtn.setAttribute('data-tt-cover-reset', '1');
+
+  cancelBtn = btn('Hủy', () => {
+    revokePending();
+    pendingFile = null;
+    fileInput.value = '';
+    setPanelStatus('Đã hủy thay đổi ảnh bìa.');
+    refreshView();
+  }, 'action soft');
+  cancelBtn.setAttribute('data-tt-cover-cancel', '1');
+  cancelBtn.disabled = true;
+
+  fileInput.onchange = () => {
+    const f = fileInput.files?.[0];
+    if (!f) return;
+    if (!isSupportedItineraryImageFile(f)) {
+      fileInput.value = '';
+      setPanelStatus('Chỉ hỗ trợ ảnh định dạng PNG, JPG hoặc WebP.');
+      return;
+    }
+    revokePending();
+    pendingFile = f;
+    try {
+      pendingPreviewUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL(f)
+        : '';
+    } catch (_) {
+      pendingPreviewUrl = '';
+    }
+    setPanelStatus(`Đã chọn ảnh bìa "${f.name || 'ảnh mới'}". Bấm "Lưu ảnh bìa" hoặc "Hủy".`);
+    refreshView();
+  };
+
+  const ctrlRow = el('div', undefined, 'p4controls');
+  ctrlRow.append(uploadBtn, saveBtn, resetBtn, cancelBtn, fileInput);
+  section.append(ctrlRow, previewBox, sourceNote, panelStatus);
+  refreshView();
+  return section;
+}
+
 export function renderLandtourEditor(container, ctx) {
   container.replaceChildren();
   let items = structuredClone(ctx.landtours || []);
@@ -433,12 +679,17 @@ export function renderLandtourEditor(container, ctx) {
     try {
       const tok = await ctx.getAdminToken();
       if (!tok) throw Error('Vui lòng đăng nhập bằng tài khoản được cấp quyền viết bài.');
+      const cleanCover = normalizeMediaUrl(tour.coverUrl) || String(tour.coverUrl || '').trim();
+      const cleanThumb = normalizeMediaUrl(tour.thumbnail) || String(tour.thumbnail || '').trim();
+      const cleanSchedule = normalizeMediaUrl(tour.scheduleImageUrl) || String(tour.scheduleImageUrl || '').trim();
       const cleanTour = {
         ...tour,
         title: String(tour.title || '').trim(),
         destination: String(tour.destination || '').trim(),
         keywords: String(tour.keywords || '').trim(),
-        thumbnail: normalizeMediaUrl(tour.thumbnail) || String(tour.thumbnail || '').trim(),
+        coverUrl: cleanCover,
+        thumbnail: cleanThumb || cleanCover,
+        scheduleImageUrl: cleanSchedule,
         shortDesc: String(tour.shortDesc || '').trim(),
         departure: String(tour.departure || '').trim(),
         validPeriod: String(tour.validPeriod || '').trim(),
@@ -575,10 +826,10 @@ export function renderLandtourEditor(container, ctx) {
     g1.append(lKind, lTitle, lDest, lKw, lDep, lVal);
     form.append(g1);
 
-    // Thumbnail picker (auto-uploads HD cover to Drive when webhook available, else adaptive <=34KB JPEG!)
-    const lThumb = el('label', 'Ảnh bìa bài viết (Thumbnail hiển thị ngoài danh sách & đầu bài)');
+    // Cover URL picker (`coverUrl`, isolated from vertical `scheduleImageUrl`)
+    const lThumb = el('label', 'Ảnh bìa thẻ danh mục (`coverUrl` — tách riêng với ảnh lịch trình dọc)');
     const tRow = el('div', undefined, 'ds-media-row');
-    const iThumb = el('input'); iThumb.type = 'text'; iThumb.value = editing.thumbnail || ''; iThumb.placeholder = 'Dán đường dẫn ảnh, link Google Drive hoặc bấm Tải ảnh từ máy…';
+    const iThumb = el('input'); iThumb.type = 'text'; iThumb.value = editing.coverUrl || editing.thumbnail || ''; iThumb.placeholder = 'Để trống để tự cắt phong cảnh từ ảnh lịch trình WebP, hoặc dán link / tải ảnh bìa riêng…';
     const thumbPreview = el('img', undefined, 'ds-thumb-preview');
     thumbPreview.alt = 'Ảnh bìa bài viết';
     thumbPreview.onerror = () => {
@@ -586,14 +837,39 @@ export function renderLandtourEditor(container, ctx) {
       setStatus('Đường dẫn ảnh bìa không tải được (nếu là link Google Drive, hãy chia sẻ chế độ "Bất kỳ ai có đường liên kết").');
     };
     const refreshThumb = () => {
-      const u = normalizeMediaUrl(editing.thumbnail);
-      thumbPreview.hidden = !u;
-      if (u) thumbPreview.src = u;
+      const explicitCover = normalizeMediaUrl(editing.coverUrl || editing.thumbnail);
+      if (explicitCover) {
+        thumbPreview.hidden = false;
+        thumbPreview.src = explicitCover;
+        thumbPreview.style.objectFit = 'cover';
+        thumbPreview.style.objectPosition = 'center';
+        return;
+      }
+      const autoCrop = resolveLandtourCoverImage(editing, ctx.designOverrides || ctx.design || null);
+      if (autoCrop?.url) {
+        thumbPreview.hidden = false;
+        thumbPreview.src = autoCrop.url;
+        thumbPreview.style.objectFit = 'cover';
+        thumbPreview.style.objectPosition = autoCrop.isCroppedFromItinerary ? 'top center' : 'center';
+      } else {
+        thumbPreview.hidden = true;
+      }
     };
-    iThumb.oninput = () => { editing.thumbnail = iThumb.value.trim(); refreshThumb(); };
-    const tFile = el('input'); tFile.type = 'file'; tFile.accept = 'image/*'; tFile.hidden = true;
-    const tBtn = btn('Tải ảnh từ máy', () => tFile.click(), 'action p4primary');
-    const tClear = btn('Xóa ảnh bìa', () => { editing.thumbnail = ''; iThumb.value = ''; refreshThumb(); }, 'action soft');
+    iThumb.oninput = () => {
+      const val = iThumb.value.trim();
+      editing.coverUrl = val;
+      editing.thumbnail = val;
+      refreshThumb();
+    };
+    const tFile = el('input'); tFile.type = 'file'; tFile.accept = 'image/png,image/jpeg,image/webp'; tFile.hidden = true;
+    const tBtn = btn('Thêm / Thay ảnh bìa', () => tFile.click(), 'action p4primary');
+    tBtn.setAttribute('data-tt-editor-cover-upload', '1');
+    const tClear = btn('Dùng ảnh cắt lịch trình', () => {
+      editing.coverUrl = '';
+      editing.thumbnail = '';
+      iThumb.value = '';
+      refreshThumb();
+    }, 'action soft');
     tFile.onchange = async () => {
       const f = tFile.files?.[0]; if (!f) return;
       tBtn.disabled = true; tBtn.textContent = 'Đang nén WebP…';
@@ -607,10 +883,13 @@ export function renderLandtourEditor(container, ctx) {
           onProgress: (m) => { tBtn.textContent = m; }
         });
         const finalUrl = up.url;
-        editing.thumbnail = finalUrl; iThumb.value = finalUrl; refreshThumb();
-        setStatus(`Đã tải ảnh bìa WebP (${Math.round((up.byteSize || 0) / 1024)} KB) thành công. Bấm "Lưu & Đăng lên web" để hoàn tất.`);
+        editing.coverUrl = finalUrl;
+        editing.thumbnail = finalUrl;
+        iThumb.value = finalUrl;
+        refreshThumb();
+        setStatus(`Đã tải ảnh bìa WebP (${Math.round((up.byteSize || 0) / 1024)} KB) thành công (giữ nguyên ảnh lịch trình dọc). Bấm "Lưu & Đăng lên web" để hoàn tất.`);
       } catch (e) { setStatus(e.message || 'Không đọc được ảnh.'); }
-      finally { tBtn.disabled = false; tBtn.textContent = 'Tải ảnh từ máy'; tFile.value = ''; }
+      finally { tBtn.disabled = false; tBtn.textContent = 'Thêm / Thay ảnh bìa'; tFile.value = ''; }
     };
     tRow.append(iThumb, tBtn, tClear, tFile);
     lThumb.append(tRow);

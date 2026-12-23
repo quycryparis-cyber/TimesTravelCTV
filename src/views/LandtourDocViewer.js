@@ -148,11 +148,106 @@ export function getRuntimeLandtourItineraryOverrides() {
   return (m && typeof m === 'object' && !Array.isArray(m)) ? m : null;
 }
 
+export function setRuntimeLandtourCoverOverrides(map) {
+  if (map && typeof map === 'object' && !Array.isArray(map)) {
+    globalThis.__TT_LANDTOUR_COVER_OVERRIDES__ = { ...map };
+  } else if (map === null) {
+    globalThis.__TT_LANDTOUR_COVER_OVERRIDES__ = null;
+  }
+}
+
+export function getRuntimeLandtourCoverOverrides() {
+  const m = globalThis.__TT_LANDTOUR_COVER_OVERRIDES__;
+  return (m && typeof m === 'object' && !Array.isArray(m)) ? m : null;
+}
+
+/**
+ * Resolves the Landtour card cover image (`coverUrl`) separately from the vertical schedule image (`scheduleImageUrl`):
+ * 1) Explicit `tourRow.coverUrl`
+ * 2) Admin cover override in `designOverrides.landtourCoverImages[tourKey]` (0 Base64)
+ * 3) Legacy `tourRow.thumbnail`
+ * 4) Default crop from the 6 official vertical WebP itinerary images (`isCroppedFromItinerary: true`)
+ */
+export function resolveLandtourCoverImage(tourRow, designOverrides = null) {
+  if (!tourRow || typeof tourRow !== 'object') return null;
+
+  const pilotKey = resolveLandtourItineraryKey(tourRow);
+  const candidateKeys = [];
+  if (pilotKey) candidateKeys.push(pilotKey);
+  const explicitKey = String(tourRow.tourKey || '').trim();
+  if (explicitKey && !candidateKeys.includes(explicitKey)) candidateKeys.push(explicitKey);
+  const idKey = String(tourRow.id || '').trim();
+  if (idKey && !candidateKeys.includes(idKey)) candidateKeys.push(idKey);
+
+  const directCover = String(tourRow.coverUrl || '').trim();
+  if (directCover) {
+    return {
+      tourKey: pilotKey || explicitKey || idKey,
+      url: directCover,
+      rawUrl: directCover,
+      rev: String(tourRow.coverRev || ''),
+      source: 'tour_cover',
+      isCroppedFromItinerary: false
+    };
+  }
+
+  const coverMap = (designOverrides && typeof designOverrides === 'object')
+    ? (designOverrides.landtourCoverImages && typeof designOverrides.landtourCoverImages === 'object' && !Array.isArray(designOverrides.landtourCoverImages)
+        ? designOverrides.landtourCoverImages
+        : null)
+    : getRuntimeLandtourCoverOverrides();
+
+  if (coverMap) {
+    for (const key of candidateKeys) {
+      const rawEntry = coverMap[key];
+      if (!rawEntry) continue;
+      const rawUrl = typeof rawEntry === 'string' ? rawEntry.trim() : String(rawEntry.url || '').trim();
+      if (!rawUrl || /^data:/i.test(rawUrl)) continue;
+      const rev = typeof rawEntry === 'object' ? String(rawEntry.rev || rawEntry.updatedAt || '').trim() : '';
+      return {
+        tourKey: key,
+        url: appendImageCacheBuster(rawUrl, rev),
+        rawUrl,
+        rev,
+        source: 'admin_cover_override',
+        isCroppedFromItinerary: false
+      };
+    }
+  }
+
+  const legacyThumb = String(tourRow.thumbnail || '').trim();
+  if (legacyThumb) {
+    return {
+      tourKey: pilotKey || explicitKey || idKey,
+      url: legacyThumb,
+      rawUrl: legacyThumb,
+      rev: '',
+      source: 'tour_thumbnail',
+      isCroppedFromItinerary: false
+    };
+  }
+
+  const scheduleImg = resolveLandtourItineraryImage(tourRow, designOverrides);
+  if (scheduleImg && scheduleImg.url) {
+    return {
+      tourKey: scheduleImg.tourKey,
+      url: scheduleImg.url,
+      rawUrl: scheduleImg.rawUrl || scheduleImg.url,
+      rev: scheduleImg.rev || '',
+      source: 'itinerary_crop',
+      isCroppedFromItinerary: true
+    };
+  }
+
+  return null;
+}
+
 /**
  * Resolves the itinerary image for a Landtour row:
  * 1) Admin override in designOverrides[tourKey] (with ?v=<rev> cache-busting, 0 Base64)
- * 2) Exact match to the 6 official Đà Nẵng pilot WebP itinerary images
- * 3) null -> caller keeps PDF viewer fallback
+ * 2) Explicit `tourRow.scheduleImageUrl` (0 Base64)
+ * 3) Exact match to the 6 official Đà Nẵng pilot WebP itinerary images
+ * 4) null -> caller keeps PDF viewer fallback
  */
 export function resolveLandtourItineraryImage(tourRow, designOverrides = null) {
   if (!tourRow || typeof tourRow !== 'object') return null;
@@ -189,6 +284,18 @@ export function resolveLandtourItineraryImage(tourRow, designOverrides = null) {
         updatedAt: typeof rawEntry === 'object' ? String(rawEntry.updatedAt || '') : ''
       };
     }
+  }
+
+  const explicitScheduleUrl = String(tourRow.scheduleImageUrl || '').trim();
+  if (explicitScheduleUrl && !/^data:/i.test(explicitScheduleUrl)) {
+    return {
+      tourKey: pilotKey || explicitKey || idKey,
+      url: explicitScheduleUrl,
+      rawUrl: explicitScheduleUrl,
+      rev: String(tourRow.scheduleImageRev || ''),
+      source: 'tour_schedule_url',
+      label: PILOT_LANDTOUR_ITINERARY_IMAGES[pilotKey]?.label || String(tourRow.title || tourRow.name || 'Chương trình tour')
+    };
   }
 
   if (pilotKey && PILOT_LANDTOUR_ITINERARY_IMAGES[pilotKey]) {
