@@ -1,8 +1,26 @@
-/* Prompt 5/RC3 + v6.1 Wave 2 browser adapter. Self-hosted Firebase Auth (0 gstatic.com script loads) + Edge Short-Code Custom Token Auth. */
+/* Prompt 5/RC3 + v6.1 Wave 2 + v6.8.29 browser adapter. Self-hosted Firebase Auth (0 gstatic.com script loads) + Edge Short-Code Custom Token Auth + Shared Booking Request Forwarding. */
 import { loadFirebaseAuth } from './utils/lazyVendor.js';
 export const SDK='https://www.gstatic.com/firebasejs/11.10.0/';
 const appId=/^[a-z0-9][a-z0-9-]{3,62}$/;
 const idPattern=/^[a-zA-Z0-9_-]{12,100}$/;
+const validEntryPoints=new Set(['hotel','combo','allotment','commit_voucher','landtour','ticket','flight','ctv_corner']);
+const validChannels=new Set(['web','email','zalo']);
+function normalizeBookingForwardFields(src){
+ if(!src||typeof src!=='object')return {};
+ const out={};
+ if(typeof src.entryPoint==='string'&&validEntryPoints.has(src.entryPoint.trim().toLowerCase())){
+  out.entryPoint=src.entryPoint.trim().toLowerCase();
+ }
+ if(typeof src.channel==='string'&&validChannels.has(src.channel.trim().toLowerCase())){
+  out.channel=src.channel.trim().toLowerCase();
+ }
+ const cid=String(src.clientRequestId||src.idempotencyKey||'').trim();
+ if(cid)out.clientRequestId=cid;
+ if(typeof src.manualEditDiverged==='boolean')out.manualEditDiverged=src.manualEditDiverged;
+ const qCode=String(src.quoteCode||'').trim().toUpperCase();
+ if(qCode)out.quoteCode=qCode;
+ return out;
+}
 export function requestConfig(value){
  if(value?.enabled!==true)return null;
  const app=value?.app, project=app?.projectId;
@@ -182,11 +200,53 @@ export class RequestClient {
   return payload;
  }
  async create(request){
-  const intent=JSON.stringify(request);
-  if(!this.pending||this.pending.intent!==intent)this.pending={intent,key:globalThis.crypto.randomUUID()};
+  const forwarded=normalizeBookingForwardFields(request);
+  const cleanRequest=request&&typeof request==='object'?{...request,...forwarded}:request;
+  const intent=JSON.stringify(cleanRequest);
+  const preferredKey=forwarded.clientRequestId||'';
+  if(!this.pending||this.pending.intent!==intent){
+   this.pending={intent,key:preferredKey||globalThis.crypto.randomUUID()};
+  }else if(preferredKey){
+   this.pending.key=preferredKey;
+  }
   const slot=this.pending;
   if(slot.inflight)return slot.inflight;
-  slot.inflight=this.rpc('createRequest',{request,idempotencyKey:slot.key},{includePriceCode:true}).finally(()=>{slot.inflight=null;});
+  slot.inflight=this.rpc(
+   'createRequest',
+   {request:cleanRequest,idempotencyKey:slot.key,...forwarded},
+   {includePriceCode:true}
+  ).finally(()=>{slot.inflight=null;});
   return slot.inflight;
+ }
+ async submitBookingRequest(request={},options={}){
+  const forwarded=normalizeBookingForwardFields(request);
+  const payload={
+   ...(request&&typeof request==='object'?request:{}),
+   ...forwarded,
+   ...(forwarded.clientRequestId?{idempotencyKey:forwarded.clientRequestId}:{})
+  };
+  const headers={'Content-Type':'application/json'};
+  const u=this.auth?.currentUser;
+  if(u&&!options.guest){
+   headers.Authorization='Bearer '+await u.getIdToken(options.refresh===true);
+  }
+  let response;
+  try{
+   response=await this.transport(options.endpoint||'/api/submit-ticket',{
+    method:'POST',
+    headers,
+    credentials:this.roleplay?'omit':'include',
+    cache:'no-store',
+    body:JSON.stringify(payload),
+    signal:AbortSignal.timeout(13000)
+   });
+  }catch{
+   throw Error('REQUEST_NETWORK');
+  }
+  const data=await response.json().catch(()=>null);
+  if(!response.ok||!data?.ok){
+   throw Object.assign(Error(data?.message||data?.error||'REQUEST_DENIED'),{status:response.status,reason:data?.error??null});
+  }
+  return data;
  }
 }

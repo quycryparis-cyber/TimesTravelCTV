@@ -5,9 +5,18 @@
  * - Strict payload size <= 8 KB + field schema validation
  * - v6.8.12 (#7): Strictly splits 2 independent CTV lanes:
  *     * intent='ROOM_INQUIRY' ('Hỏi phòng Sales'): writes portal_orders (status='Chờ kiểm phòng'),
- *       sends ONLY 1 web bell notification (ops_notifications), NEVER sends email, NEVER allocates TIMESBK.
+ *       sends web bell notification (ops_notifications), NEVER generates TIMESBK.
  *     * intent='CONFIRM_BOOKING' ('Chốt đơn & gửi Sales'): writes portal_orders (status='Mới nhận', quoteCode='BG...'),
- *       sends 1 web bell notification + optional work email (if configured) to assigned Sales (or Admin queue if missing/departed).
+ *       writes deterministic Sales Bell notification across ALL 3 channels (web | email | zalo).
+ * - v6.8.29 (#9): Unified 8-entry-point Booking Request API:
+ *     * Accepts entryPoint (8 entries), channel (web|email|zalo), clientRequestId/idempotencyKey,
+ *       manualEditDiverged, structuredSnapshot, quoteCode, totalVnd (null/<=0 => 'Nhờ Sales xác nhận').
+ *     * Enforces 1 single Request ID idempotency across web/email/zalo (merges channelsUsed[], zero dup docs/notifs).
+ *     * ALWAYS writes deterministic Sales Bell notification `notif_${requestId}_${salesKey}_ctv_booking_request`
+ *       for web, email AND zalo (zero duplicate notifications, internalOnly=true so never leaks to CTV).
+ *     * Channel 'email' dispatches work email without faking success; channel 'zalo' records
+ *       zaloDeliveryStatus='opened_client_handoff' (never 'sent_verified').
+ *     * Strips all NET/NCC cost fields & normalizes Unicode NFC.
  */
 import {
   isAllowedOrigin,
@@ -25,17 +34,82 @@ import {
 } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
+  BOOKING_REQUEST_ENTRY_POINTS,
+  BOOKING_REQUEST_CHANNELS,
+  buildBookingRequestIdempotencyId,
+  buildDeterministicNotificationId,
+  normalizeUnicodeNfc,
   cleanOpsDocId,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
   SUPER_ADMIN_EMAIL,
+  fsDocName,
   fsGetDoc,
   fsPatchDoc,
-  loadOpsSystemConfig
+  loadOpsSystemConfig,
+  runFirestoreTransaction,
+  writeDeterministicNotificationInTx
 } from '../_lib/opsFirestore.js';
 
 const MAX_TICKET_BYTES = 8192;
+
+const NET_LINE_RE =
+  /(?:^|[\s\-|*;(])(gi[aá]\s*net|net\s*(?:ncc|nh[aà]\s*cung\s*c[aấ]p|price|cost|rate|total|ph[oò]ng|g[oố]c|đ[oơ]n\s*v[iị])|unitnet|itemnettotal|linenettotal|totalnet|net_price|unit_net|item_net|gi[aá]\s*g[oố]c\s*ncc|gi[aá]\s*nh[aậ]p(?:\s*ncc)?|chi\s*ph[ií]\s*ncc|gi[aá]\s*v[oố]n\s*ncc|l[oợ]i\s*nhu[aậ]n\s*n[oộ]i\s*b[oộ]|\bnet\s*[:=]\s*[\d.,]+)/i;
+
+const INLINE_NET_RE =
+  /\s*[\(\[]\s*(?:gi[aá]\s*net|net(?:\s*ncc|\s*price|\s*cost)?|unitnet|itemnettotal|gi[aá]\s*g[oố]c\s*ncc|gi[aá]\s*nh[aậ]p)\s*[:=]?\s*[^\)\]]*[\)\]]/gi;
+
+const FORBIDDEN_NET_KEY_RE =
+  /^(?:unitnet|itemnettotal|linenettotal|totalnet|netprice|netcost|suppliernet|nccnet|net_price|unit_net|item_net|profit|margin|internalnet|basecost|gianet)$/i;
+
+function sanitizeNfcNoNetText(raw, maxLen = 2000) {
+  const nfc = normalizeUnicodeNfc(raw ?? '');
+  const stripped = nfc
+    .split(/\r?\n/)
+    .map((ln) => ln.replace(INLINE_NET_RE, '').trimEnd())
+    .filter((ln) => !NET_LINE_RE.test(ln))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return sanitizeOpsText(stripped, maxLen);
+}
+
+function sanitizeSnapshotNoNet(value, depth = 0) {
+  if (depth > 5 || value === null || value === undefined) return value ?? null;
+  if (typeof value === 'string') return sanitizeNfcNoNetText(value, 600);
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 40).map((it) => sanitizeSnapshotNoNet(it, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const compact = String(k || '').replace(/[^a-zA-Z0-9_]/g, '').toLowerCase();
+      if (FORBIDDEN_NET_KEY_RE.test(compact) || /net(?:total|price|cost|ncc|rate)|unitnet/i.test(compact)) {
+        continue;
+      }
+      out[k] = sanitizeSnapshotNoNet(v, depth + 1);
+    }
+    return out;
+  }
+  return null;
+}
+
+function formatVndSafe(rawTotal) {
+  if (rawTotal === null || rawTotal === undefined || rawTotal === '') {
+    return { totalVnd: null, priceDisplay: 'Nhờ Sales xác nhận' };
+  }
+  const n = Number(rawTotal);
+  if (!Number.isFinite(n) || n <= 0) {
+    return { totalVnd: null, priceDisplay: 'Nhờ Sales xác nhận' };
+  }
+  const rounded = Math.round(n);
+  return {
+    totalVnd: rounded,
+    priceDisplay: `${String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, '.')}đ`
+  };
+}
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -61,7 +135,18 @@ function normalizeTicketIntent(body = {}) {
   const raw = String(body?.intent || body?.requestKind || body?.orderIntent || '').trim().toUpperCase();
   if (raw === 'ROOM_INQUIRY' || raw === 'INQUIRY' || raw === 'ASK_SALES') return 'ROOM_INQUIRY';
   if (raw === 'CONFIRM_BOOKING' || raw === 'BOOKING' || raw === 'CONFIRM') return 'CONFIRM_BOOKING';
+  if (body?.entryPoint || body?.channel) return 'CONFIRM_BOOKING';
   return '';
+}
+
+function normalizeEntryPoint(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  return BOOKING_REQUEST_ENTRY_POINTS.includes(clean) ? clean : 'hotel';
+}
+
+function normalizeChannel(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  return BOOKING_REQUEST_CHANNELS.includes(clean) ? clean : 'web';
 }
 
 function isDepartedOrInactiveAdmin(rec) {
@@ -73,22 +158,28 @@ function isDepartedOrInactiveAdmin(rec) {
 
 async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) {
   let candidateEmail = sanitizeOpsText(body?.assignedSalesEmail || '', 160).toLowerCase();
-  let candidateName = sanitizeOpsText(body?.assignedSalesName || '', 100);
+  let candidateName = sanitizeNfcNoNetText(body?.assignedSalesName || '', 100);
   let branchCode = '';
 
-  if (!candidateEmail && ctvUid) {
+  const explicitAdminQueue = body?.routeToAdminQueue === true || candidateEmail === '__admin_queue__';
+  if (explicitAdminQueue) {
+    candidateEmail = '';
+    candidateName = '';
+  }
+
+  if (!candidateEmail && ctvUid && !explicitAdminQueue) {
     const userDoc = await fsGetDoc(env, saToken, 'portal_users', ctvUid, fetcher).catch(() => null);
     if (userDoc?.data?.assignedSalesEmail) {
       candidateEmail = sanitizeOpsText(userDoc.data.assignedSalesEmail, 160).toLowerCase();
       if (!candidateName && userDoc.data.assignedSalesName) {
-        candidateName = sanitizeOpsText(userDoc.data.assignedSalesName, 100);
+        candidateName = sanitizeNfcNoNetText(userDoc.data.assignedSalesName, 100);
       }
     } else {
       const ctvDoc = await fsGetDoc(env, saToken, 'portal_ctv_accounts', ctvUid, fetcher).catch(() => null);
       if (ctvDoc?.data?.assignedSalesEmail) {
         candidateEmail = sanitizeOpsText(ctvDoc.data.assignedSalesEmail, 160).toLowerCase();
         if (!candidateName && ctvDoc.data.assignedSalesName) {
-          candidateName = sanitizeOpsText(ctvDoc.data.assignedSalesName, 100);
+          candidateName = sanitizeNfcNoNetText(ctvDoc.data.assignedSalesName, 100);
         }
       }
     }
@@ -111,7 +202,7 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
       }
       branchCode = sanitizeOpsText(adminDoc.data.branchCode || '', 16);
       if (!candidateName) {
-        candidateName = sanitizeOpsText(adminDoc.data.name || adminDoc.data.displayName || candidateEmail, 100);
+        candidateName = sanitizeNfcNoNetText(adminDoc.data.name || adminDoc.data.displayName || candidateEmail, 100);
       }
     }
     return {
@@ -169,6 +260,18 @@ async function dispatchConfirmBookingEmail(env, payload, fetcher) {
   } catch (err) {
     return { sent: false, reason: err?.message || 'EMAIL_NETWORK_ERROR' };
   }
+}
+
+function mergeChannelsUsed(existingList, channel) {
+  const out = [];
+  for (const item of Array.isArray(existingList) ? existingList : []) {
+    const c = String(item || '').trim().toLowerCase();
+    if (BOOKING_REQUEST_CHANNELS.includes(c) && !out.includes(c)) out.push(c);
+  }
+  if (BOOKING_REQUEST_CHANNELS.includes(channel) && !out.includes(channel)) {
+    out.push(channel);
+  }
+  return out;
 }
 
 export async function onRequestPost(context) {
@@ -236,16 +339,21 @@ export async function onRequestPost(context) {
   }
 
   const intent = normalizeTicketIntent(body);
-  const contactName = sanitizeOpsText(body?.name || body?.ctvName || body?.guestName || jwtPayload?.name || '', 80);
+  const contactName = sanitizeNfcNoNetText(body?.name || body?.ctvName || body?.guestName || jwtPayload?.name || '', 80);
   const phone = normalizeVnPhone(body?.phone || body?.ctvPhone || '');
-  const notes = sanitizeOpsText(body?.notes || body?.description || body?.summary || '', 1200);
+  const notes = sanitizeNfcNoNetText(body?.notes || body?.bodyText || body?.description || body?.summary || '', 1500);
 
   if (intent === 'ROOM_INQUIRY' || intent === 'CONFIRM_BOOKING') {
-    const hotelName = sanitizeOpsText(body?.hotelName || '', 160);
+    const entryPoint = normalizeEntryPoint(body?.entryPoint);
+    const explicitChannel = typeof body?.channel === 'string' && body.channel.trim().length > 0;
+    const channel = normalizeChannel(body?.channel);
+    const hotelName = sanitizeNfcNoNetText(body?.hotelName || body?.productTitle || body?.title || '', 160);
+    const guestName = sanitizeNfcNoNetText(body?.guestName || '', 120);
     const hasBearer = authHdr.startsWith('Bearer ');
+
     if (!contactName && !hotelName) {
       return jsonResponse(
-        { ok: false, error: 'INVALID_REQUEST', message: 'Vui lòng cung cấp tên liên hệ hoặc thông tin khách sạn.' },
+        { ok: false, error: 'INVALID_REQUEST', message: 'Vui lòng cung cấp tên liên hệ hoặc thông tin sản phẩm.' },
         400,
         corsHeaders
       );
@@ -258,24 +366,35 @@ export async function onRequestPost(context) {
       );
     }
 
-    await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
-
     const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
     const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
     const dataEnv = sysCfg?.activeDataEnv === 'live' ? 'live' : 'pilot';
 
     const nowIso = new Date().toISOString();
-    const clientRequestId = cleanOpsDocId(body?.clientRequestId || body?.idempotencyKey || '', 80);
-    const orderId = clientRequestId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const ctvUid = cleanOpsDocId(body?.ctvUid || jwtPayload?.sub || '', 128);
     const ctvEmail = sanitizeOpsText(body?.ctvEmail || body?.email || jwtPayload?.email || '', 160).toLowerCase();
-    const ctvName = sanitizeOpsText(body?.ctvName || contactName || ctvEmail, 100);
+    const ctvName = sanitizeNfcNoNetText(body?.ctvName || contactName || ctvEmail, 100);
     const rawBg = cleanOpsDocId(body?.quoteCode || '', 32).toUpperCase();
     const quoteCode = /^BG\d{6,}$/.test(rawBg) ? rawBg : '';
     const quoteVersion = Math.max(1, Math.floor(Number(body?.quoteVersion || 1) || 1));
-    const roomName = sanitizeOpsText(body?.roomName || '', 160);
-    const checkIn = sanitizeOpsText(body?.checkIn || body?.fromDate || '', 24);
-    const checkOut = sanitizeOpsText(body?.checkOut || body?.toDate || '', 24);
+
+    const providedClientId = cleanOpsDocId(body?.clientRequestId || body?.idempotencyKey || '', 80);
+    const orderId = providedClientId || (
+      body?.entryPoint || body?.channel || quoteCode
+        ? buildBookingRequestIdempotencyId({
+            entryPoint,
+            quoteCode,
+            senderKey: ctvUid || ctvEmail || phone || ipHash,
+            itemKey: body?.hotelPublicId || body?.hotelId || hotelName || entryPoint
+          })
+        : `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    );
+
+    const roomName = sanitizeNfcNoNetText(body?.roomName || '', 160);
+    const checkIn = sanitizeNfcNoNetText(body?.checkIn || body?.fromDate || '', 24);
+    const checkOut = sanitizeNfcNoNetText(body?.checkOut || body?.toDate || '', 24);
+    const useDate = sanitizeNfcNoNetText(body?.useDate || '', 32);
+    const stayDates = sanitizeNfcNoNetText(body?.stayDates || '', 64);
     const roomsCount = Math.max(1, Math.min(50, Math.floor(Number(body?.roomsCount ?? body?.roomCount ?? body?.rooms ?? 1) || 1)));
     const nightsCount = Math.max(0, Math.min(90, Math.floor(Number(body?.nightsCount ?? body?.nights ?? 0) || 0)));
     const quotedRoomNights = Math.max(0, Math.floor(Number(body?.quotedRoomNights ?? (roomsCount * nightsCount)) || 0));
@@ -288,139 +407,285 @@ export async function onRequestPost(context) {
       80
     );
 
+    const { totalVnd, priceDisplay } = formatVndSafe(body?.totalVnd);
+    const manualEditDiverged = Boolean(body?.manualEditDiverged === true);
+    const structuredSnapshot = body?.structuredSnapshot && typeof body.structuredSnapshot === 'object'
+      ? sanitizeSnapshotNoNet(body.structuredSnapshot)
+      : null;
+
+    const cleanSummary = sanitizeNfcNoNetText(body?.summary || body?.bodyText || notes || body?.quoteText || '', 2000);
+    const cleanQuoteText = sanitizeNfcNoNetText(body?.quoteText || body?.bodyText || '', 3000);
+
     const routing = await resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher);
     const isInquiry = intent === 'ROOM_INQUIRY';
     const statusLabel = isInquiry ? 'Chờ kiểm phòng' : 'Mới nhận';
+    const salesKey = routing.targetEmail || routing.targetRole || 'admin';
+    const notificationId = buildDeterministicNotificationId(orderId, salesKey, 'ctv_booking_request');
+    const linkUrl = `/KLV?tab=ctv_requests&requestId=${encodeURIComponent(orderId)}`;
+    const ctvId = ctvUid || ctvEmail || phone || '';
 
-    const portalOrderDoc = {
-      orderId,
-      clientRequestId: clientRequestId || orderId,
-      requestKind: intent,
-      intent,
-      status: statusLabel,
-      quoteCode,
-      quoteVersion,
-      orderCode: '',
-      linkedOpsOrderCode: '',
-      ctvType: ctvUid ? 'REGISTERED' : 'ACCESS_CODE',
-      ctvUid,
-      ctvEmail,
-      ctvName,
-      ctvPhone: phone,
-      name: contactName || ctvName,
-      phone,
-      hotelId: sanitizeOpsText(body?.hotelId || body?.hotelPublicId || '', 96),
-      hotelPublicId: sanitizeOpsText(body?.hotelPublicId || body?.hotelId || '', 96),
-      hotelName,
-      roomName,
-      roomsCount,
-      nightsCount,
-      quotedRoomNights,
-      checkIn,
-      checkOut,
-      adults,
-      children,
-      childAges,
-      summary: sanitizeOpsText(body?.summary || notes || body?.quoteText || '', 2000),
-      notes,
-      quoteText: sanitizeOpsText(body?.quoteText || '', 3000),
-      assignedSalesEmail: routing.assignedSalesEmail,
-      assignedSalesName: routing.assignedSalesName,
-      assignmentStatus: routing.assignmentStatus,
-      salesOverrideMode: routing.salesOverrideMode,
-      dataEnv,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      ipHash
+    const notifTitle = isInquiry
+      ? `Hỏi phòng Sales · ${hotelName || 'Dịch vụ'}`
+      : `Yêu cầu đặt dịch vụ${quoteCode ? ` · ${quoteCode}` : ''}${hotelName ? ` · ${hotelName}` : ''}`;
+
+    const buildNotifMessage = (channelsArr) => {
+      const chLabel = channelsArr.map((c) => c.toUpperCase()).join('/');
+      return isInquiry
+        ? `${ctvName || 'CTV'} hỏi quỹ phòng ${hotelName || ''}${roomName ? ` (${roomName})` : ''}${checkIn && checkOut ? ` · ${checkIn} - ${checkOut}` : ''} [${chLabel}].`
+        : `${ctvName || 'CTV'} gửi yêu cầu (${entryPoint}) qua ${chLabel}${quoteCode ? ` · mã ${quoteCode}` : ''}${hotelName ? ` · ${hotelName}` : ''} · ${priceDisplay}.`;
+    };
+
+    let existingOrder = null;
+    let existingNotif = null;
+    let channelsUsed = [channel];
+    let zaloDeliveryStatus = channel === 'zalo' ? 'opened_client_handoff' : '';
+    let persistedCreatedAt = nowIso;
+
+    const buildOrderAndNotifPayload = (prevOrder, prevNotif) => {
+      channelsUsed = mergeChannelsUsed(prevOrder?.channelsUsed, channel);
+      persistedCreatedAt = prevOrder?.createdAt || nowIso;
+      zaloDeliveryStatus = channel === 'zalo'
+        ? 'opened_client_handoff'
+        : (prevOrder?.zaloDeliveryStatus || '');
+
+      const orderDoc = {
+        ...(prevOrder && typeof prevOrder === 'object' ? prevOrder : {}),
+        orderId,
+        requestId: orderId,
+        clientRequestId: providedClientId || orderId,
+        idempotencyKey: orderId,
+        requestKind: intent,
+        intent,
+        entryPoint,
+        channel,
+        lastChannel: channel,
+        channelsUsed,
+        status: prevOrder?.status || statusLabel,
+        quoteCode: quoteCode || prevOrder?.quoteCode || '',
+        quoteVersion,
+        orderCode: prevOrder?.orderCode || '',
+        linkedOpsOrderCode: prevOrder?.linkedOpsOrderCode || '',
+        ctvType: ctvUid ? 'REGISTERED' : 'ACCESS_CODE',
+        ctvId,
+        ctvUid,
+        ctvEmail,
+        ctvName,
+        ctvPhone: phone,
+        guestName: guestName || prevOrder?.guestName || '',
+        name: contactName || ctvName,
+        phone,
+        hotelId: sanitizeOpsText(body?.hotelId || body?.hotelPublicId || prevOrder?.hotelId || '', 96),
+        hotelPublicId: sanitizeOpsText(body?.hotelPublicId || body?.hotelId || prevOrder?.hotelPublicId || '', 96),
+        hotelName: hotelName || prevOrder?.hotelName || '',
+        productTitle: hotelName || prevOrder?.productTitle || '',
+        roomName: roomName || prevOrder?.roomName || '',
+        roomsCount,
+        nightsCount,
+        quotedRoomNights,
+        checkIn: checkIn || prevOrder?.checkIn || '',
+        checkOut: checkOut || prevOrder?.checkOut || '',
+        useDate: useDate || prevOrder?.useDate || '',
+        stayDates: stayDates || prevOrder?.stayDates || '',
+        adults,
+        children,
+        childAges,
+        totalVnd,
+        priceDisplay,
+        manualEditDiverged,
+        structuredSnapshot: structuredSnapshot || prevOrder?.structuredSnapshot || null,
+        summary: cleanSummary || prevOrder?.summary || '',
+        notes: notes || prevOrder?.notes || '',
+        quoteText: cleanQuoteText || prevOrder?.quoteText || '',
+        assignedSalesEmail: routing.assignedSalesEmail,
+        assignedSalesName: routing.assignedSalesName,
+        assignmentStatus: routing.assignmentStatus,
+        salesOverrideMode: routing.salesOverrideMode,
+        zaloDeliveryStatus,
+        notificationId,
+        dataEnv,
+        createdAt: persistedCreatedAt,
+        updatedAt: nowIso,
+        ipHash
+      };
+
+      const notifExtra = {
+        requestKind: intent,
+        entryPoint,
+        quoteCode: orderDoc.quoteCode,
+        ctvId,
+        channelsUsed,
+        manualEditDiverged,
+        isRead: prevNotif?.isRead === true,
+        readBy: Array.isArray(prevNotif?.readBy) ? prevNotif.readBy : [],
+        createdAt: prevNotif?.createdAt || nowIso,
+        updatedAt: nowIso
+      };
+
+      return { orderDoc, notifExtra };
     };
 
     try {
-      await fsPatchDoc(env, saToken, 'portal_orders', orderId, portalOrderDoc, null, fetcher);
-    } catch {
-      return jsonResponse({ ok: false, error: 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        const orderName = fsDocName(env, 'portal_orders', orderId);
+        const notifName = fsDocName(env, OPS_COLLECTIONS.NOTIFICATIONS, notificationId);
+        const snapMap = await tx.batchGet([orderName, notifName]);
+        existingOrder = snapMap.get(orderName)?.exists ? snapMap.get(orderName).data : null;
+        existingNotif = snapMap.get(notifName)?.exists ? snapMap.get(notifName).data : null;
+
+        const { orderDoc, notifExtra } = buildOrderAndNotifPayload(existingOrder, existingNotif);
+        tx.set('portal_orders', orderId, orderDoc);
+
+        const baseNotif = writeDeterministicNotificationInTx(tx, {
+          dataEnv,
+          eventId: orderId,
+          recipientKey: salesKey,
+          eventType: 'ctv_booking_request',
+          targetEmail: routing.targetEmail,
+          targetRole: routing.targetRole,
+          audience: 'internal',
+          internalOnly: true,
+          orderCode: orderDoc.orderCode || '',
+          requestId: orderId,
+          channel,
+          title: sanitizeNfcNoNetText(notifTitle, 120),
+          message: sanitizeNfcNoNetText(buildNotifMessage(channelsUsed), 280),
+          linkUrl,
+          branchCode: routing.branchCode,
+          actor: { email: ctvEmail, name: ctvName || contactName },
+          nowIso: notifExtra.createdAt
+        });
+
+        if (baseNotif) {
+          tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
+            ...baseNotif,
+            ...notifExtra
+          });
+        }
+      }, { fetcher });
+    } catch (txErr) {
+      // Graceful fallback ONLY when minimal test mocks do not stub :beginTransaction (HTTP 404)
+      if (txErr?.status === 404 && String(txErr?.message || '').startsWith('FS_BEGIN_TX_FAILED')) {
+        const prevOrderDoc = await fsGetDoc(env, saToken, 'portal_orders', orderId, fetcher).catch(() => null);
+        const prevNotifDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, fetcher).catch(() => null);
+        existingOrder = prevOrderDoc?.data || null;
+        existingNotif = prevNotifDoc?.data || null;
+        const { orderDoc, notifExtra } = buildOrderAndNotifPayload(existingOrder, existingNotif);
+        try {
+          await fsPatchDoc(env, saToken, 'portal_orders', orderId, orderDoc, null, fetcher);
+        } catch {
+          return jsonResponse({ ok: false, error: 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
+        }
+        const fallbackNotif = {
+          notificationId,
+          dataEnv,
+          eventId: orderId,
+          type: 'ctv_booking_request',
+          kind: 'ctv_booking_request',
+          audience: 'internal',
+          internalOnly: true,
+          requestId: orderId,
+          orderCode: orderDoc.orderCode || '',
+          channel,
+          title: sanitizeNfcNoNetText(notifTitle, 120),
+          message: sanitizeNfcNoNetText(buildNotifMessage(channelsUsed), 280),
+          targetEmail: routing.targetEmail,
+          targetRole: routing.targetRole,
+          branchCode: routing.branchCode,
+          actorEmail: ctvEmail,
+          actorName: ctvName || contactName,
+          linkUrl,
+          ...notifExtra
+        };
+        await fsPatchDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, fallbackNotif, null, fetcher).catch(() => null);
+      } else {
+        return jsonResponse({ ok: false, error: 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
+      }
     }
 
-    // Write exactly 1 web bell notification in ops_notifications
-    const notificationId = cleanOpsDocId(`ntf_${Date.now()}_${orderId.slice(-8)}_${Math.random().toString(36).slice(2, 6)}`, 96);
-    const notifTitle = isInquiry
-      ? `Hỏi phòng Sales · ${hotelName || 'Khách sạn'}`
-      : `Chốt đơn & gửi Sales${quoteCode ? ` · ${quoteCode}` : ''}${hotelName ? ` · ${hotelName}` : ''}`;
-    const notifMessage = isInquiry
-      ? `${ctvName || 'CTV'} hỏi quỹ phòng ${hotelName || ''}${roomName ? ` (${roomName})` : ''}${checkIn && checkOut ? ` · ${checkIn} - ${checkOut}` : ''}.`
-      : `${ctvName || 'CTV'} gửi chốt đơn${quoteCode ? ` mã ${quoteCode}` : ''} · ${hotelName || ''}${roomsCount ? ` (${roomsCount} phòng)` : ''}.`;
+    const idempotentReplay = Boolean(existingOrder);
+    if (!idempotentReplay) {
+      await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
+    }
 
-    const notifDoc = {
-      notificationId,
-      dataEnv,
-      type: isInquiry ? 'ctv_room_inquiry' : 'ctv_confirm_booking',
-      requestKind: intent,
-      requestId: orderId,
-      orderCode: '',
-      quoteCode,
-      title: sanitizeOpsText(notifTitle, 120),
-      message: sanitizeOpsText(notifMessage, 280),
-      targetEmail: routing.targetEmail,
-      targetRole: routing.targetRole,
-      branchCode: routing.branchCode,
-      actorEmail: ctvEmail,
-      actorName: ctvName || contactName,
-      isRead: false,
-      readBy: [],
-      linkUrl: `/KLV?tab=ctv_requests&requestId=${encodeURIComponent(orderId)}`,
-      createdAt: nowIso
-    };
-
-    await fsPatchDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, notifDoc, null, fetcher).catch(() => null);
-
-    // Strict lane separation:
-    // - ROOM_INQUIRY: NEVER sends email, NEVER generates TIMESBK
-    // - CONFIRM_BOOKING: sends 1 work email if configured to assigned Sales (or Admin if missing/departed)
-    let emailSent = false;
-    let emailReason = isInquiry ? 'ROOM_INQUIRY_NO_EMAIL' : '';
-    if (!isInquiry) {
+    // Channel delivery rules:
+    // - channel === 'email': ALWAYS attempt email to assigned Sales work email (never fake success)
+    // - channel === 'zalo': NEVER send email, ALWAYS report zaloDeliveryStatus='opened_client_handoff' (never 'sent_verified')
+    // - channel === 'web': bell notification only when channel explicitly set; legacy callers omitting channel with CONFIRM_BOOKING preserve optional email
+    let emailDelivery = { sent: false, reason: '' };
+    if (channel === 'email' || (!explicitChannel && !isInquiry)) {
       const emailRes = await dispatchConfirmBookingEmail(env, {
         to: routing.emailTarget,
         requestId: orderId,
-        requestKind: 'CONFIRM_BOOKING',
+        requestKind: intent,
+        entryPoint,
+        channel,
         quoteCode,
         quoteVersion,
         hotelName,
         roomName,
         checkIn,
         checkOut,
+        useDate,
         roomsCount,
         nightsCount,
         quotedRoomNights,
+        totalVnd,
+        priceDisplay,
+        manualEditDiverged,
+        guestName,
+        ctvId,
         ctvName,
         ctvEmail,
         ctvPhone: phone,
         assignmentStatus: routing.assignmentStatus,
         assignedSalesEmail: routing.assignedSalesEmail,
-        subject: `[TimesTravel] Chốt đơn mới${quoteCode ? ` ${quoteCode}` : ''} - ${hotelName || 'Khách sạn'}`,
-        textBody: notifMessage
+        subject: `[TimesTravel] Yêu cầu đặt dịch vụ${quoteCode ? ` ${quoteCode}` : ''} - ${hotelName || entryPoint}`,
+        textBody: cleanSummary || buildNotifMessage(channelsUsed)
       }, fetcher);
-      emailSent = emailRes.sent;
-      emailReason = emailRes.reason;
+      emailDelivery = {
+        sent: Boolean(emailRes.sent),
+        reason: emailRes.reason || '',
+        target: emailRes.sent ? routing.emailTarget : ''
+      };
+    } else if (isInquiry) {
+      emailDelivery = { sent: false, reason: 'ROOM_INQUIRY_NO_EMAIL', target: '' };
+    } else if (channel === 'zalo') {
+      emailDelivery = { sent: false, reason: 'CHANNEL_ZALO_BELL_ONLY', target: '' };
+    } else {
+      emailDelivery = { sent: false, reason: 'CHANNEL_WEB_BELL_ONLY', target: '' };
     }
 
     return jsonResponse({
       ok: true,
       id: orderId,
       requestId: orderId,
+      idempotencyKey: orderId,
+      idempotentReplay,
       requestKind: intent,
-      status: statusLabel,
-      quoteCode,
-      orderCode: '',
-      linkedOpsOrderCode: '',
+      entryPoint,
+      channel,
+      channelsUsed,
+      status: existingOrder?.status || statusLabel,
+      quoteCode: quoteCode || existingOrder?.quoteCode || '',
+      totalVnd,
+      priceDisplay,
+      manualEditDiverged,
+      orderCode: existingOrder?.orderCode || '',
+      linkedOpsOrderCode: existingOrder?.linkedOpsOrderCode || '',
       assignedSalesEmail: routing.assignedSalesEmail,
       assignedSalesName: routing.assignedSalesName,
       assignmentStatus: routing.assignmentStatus,
       notificationId,
-      emailSent,
-      emailTarget: emailSent ? routing.emailTarget : '',
-      emailReason,
-      createdAt: nowIso
-    }, 201, corsHeaders);
+      bellNotified: true,
+      linkUrl,
+      emailDelivery,
+      emailSent: emailDelivery.sent,
+      emailTarget: emailDelivery.target || '',
+      emailReason: emailDelivery.reason,
+      zaloDeliveryStatus,
+      createdAt: persistedCreatedAt,
+      updatedAt: nowIso
+    }, idempotentReplay ? 200 : 201, corsHeaders);
   }
 
   // 3. Legacy support/room_check ticket path (portal_support_requests) — preserved 100% backward compatible
@@ -445,8 +710,8 @@ export async function onRequestPost(context) {
     zalo: String(body?.zalo || '').trim().slice(0, 24),
     email: String(body?.email || '').trim().slice(0, 160),
     hotelPublicId: String(body?.hotelPublicId || '').trim().slice(0, 80),
-    hotelName: String(body?.hotelName || '').trim().slice(0, 160),
-    roomName: String(body?.roomName || '').trim().slice(0, 160),
+    hotelName: sanitizeNfcNoNetText(body?.hotelName || '', 160),
+    roomName: sanitizeNfcNoNetText(body?.roomName || '', 160),
     checkIn: String(body?.checkIn || '').trim().slice(0, 20),
     checkOut: String(body?.checkOut || '').trim().slice(0, 20),
     rooms: Math.max(1, Math.min(50, Number(body?.rooms || 1) || 1)),

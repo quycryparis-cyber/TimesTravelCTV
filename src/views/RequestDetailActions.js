@@ -2,13 +2,89 @@ import {el,control,asyncButton,outLabel} from './DashboardCommon.js';
 const uid=/^[a-zA-Z0-9_-]{1,128}$/;
 const numeric=(v,min,max)=>/^\d+$/.test(v)&&+v>=min&&+v<=max;
 const input=(type,value='')=>{const x=el('input');x.type=type;x.value=value??'';return x;};
+
+const ENTRY_POINT_LABELS=Object.freeze({
+ hotel:'Khách sạn & Resort',
+ combo:'Combo du lịch',
+ allotment:'Quỹ phòng / Quỹ Ôm',
+ commit_voucher:'Commit / Voucher',
+ landtour:'Landtour',
+ ticket:'Vé vui chơi',
+ flight:'Vé máy bay',
+ ctv_corner:'Góc CTV'
+});
+
+const CHANNEL_LABELS=Object.freeze({
+ web:'Web',
+ email:'Email',
+ zalo:'Zalo'
+});
+
+const CANONICAL_ORIGIN='https://ctv.timestravel.vn';
+
+export function buildRequestDeepLink(row,role='ctv'){
+ const reqId=String(row?.requestId??row?.id??row?.orderId??'').trim();
+ if(!reqId||!uid.test(reqId))return '';
+ const isInternal=role==='sales'||role==='admin'||role==='manager'||role==='super_admin';
+ if(isInternal){
+  return `${CANONICAL_ORIGIN}/KLV?tab=ctv_requests&requestId=${encodeURIComponent(reqId)}`;
+ }
+ return `${CANONICAL_ORIGIN}/?view=request&id=${encodeURIComponent(reqId)}`;
+}
+
+function renderRequestMetaSummary(host,row,role){
+ const reqId=String(row?.requestId??row?.id??row?.orderId??'').trim();
+ const entryKey=String(row?.entryPoint||'').trim().toLowerCase();
+ const entryLabel=ENTRY_POINT_LABELS[entryKey]||'';
+ const channelsRaw=Array.isArray(row?.channelsUsed)&&row.channelsUsed.length
+  ? row.channelsUsed
+  : (row?.channel?[row.channel]:[]);
+ const channelLabels=[...new Set(channelsRaw.map(c=>CHANNEL_LABELS[String(c||'').trim().toLowerCase()]).filter(Boolean))];
+ const quoteCode=String(row?.quoteCode||'').trim().toUpperCase();
+ const deepLink=buildRequestDeepLink(row,role);
+ const hasMeta=Boolean(entryLabel||channelLabels.length||quoteCode||row?.manualEditDiverged||deepLink);
+ if(!hasMeta)return;
+
+ const meta=el('div',undefined,'tt-req-meta');
+ meta.dataset.ttRequestId=reqId;
+ if(entryKey)meta.dataset.entryPoint=entryKey;
+ if(quoteCode)meta.dataset.quoteCode=quoteCode;
+
+ const parts=[];
+ if(entryLabel)parts.push(`Nguồn: ${entryLabel}`);
+ if(channelLabels.length)parts.push(`Kênh gửi: ${channelLabels.join(' + ')}`);
+ if(quoteCode)parts.push(`Mã báo giá: ${quoteCode}`);
+ if(parts.length){
+  const summary=el('p',parts.join(' · '),'p4note tt-req-meta-line');
+  summary.dataset.ttReqMeta='summary';
+  meta.append(summary);
+ }
+ if(row?.manualEditDiverged===true){
+  const warn=el('p','Nội dung chỉnh tay khác dữ liệu báo giá gốc — Sales cần đối chiếu lại trước khi chốt.','quote-alert tt-req-meta-warn');
+  warn.dataset.ttReqMeta='diverged';
+  meta.append(warn);
+ }
+ if(deepLink){
+  const linkRow=el('div',undefined,'tt-req-deeplink-row');
+  const anchor=el('a','Mở liên kết trực tiếp','tt-req-deeplink');
+  anchor.href=deepLink;
+  anchor.dataset.deepLink=deepLink;
+  anchor.rel='noopener';
+  linkRow.append(anchor);
+  meta.append(linkRow);
+ }
+ host.append(meta);
+}
+
 function mutation(host,title,label,fn){
  const d=el('details'),status=outLabel();d.append(el('summary',title));
  const submit=invoke=>d.append(asyncButton(label,invoke,status,true),status);
  host.append(d);fn(d,submit);
 }
 export function renderRequestDetailActions(host,row,{role,edit,cancel,confirm,complete}={}){
- if(!row||!uid.test(row.requestId??row.id??''))return;
+ const reqId=String(row?.requestId??row?.id??row?.orderId??'');
+ if(!row||!uid.test(reqId))return;
+ renderRequestMetaSummary(host,row,role);
  if(role==='ctv'&&['Mới nhận','Đang xử lý'].includes(row.status)&&typeof edit==='function'){
   mutation(host,'Sửa yêu cầu','Lưu thay đổi',(d,submit)=>{
    const ci=input('date',row.checkIn),co=input('date',row.checkOut),rooms=input('number',row.roomCount),adults=input('number',row.adults);
