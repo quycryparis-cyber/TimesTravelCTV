@@ -47,7 +47,14 @@ export const OPS_COLLECTIONS = Object.freeze({
   RECONCILE_REVIEW_QUEUE: 'ops_reconcile_review_queue',
   COMMISSION_POLICIES: 'ops_commission_policies',
   PILOT_SHEET_MIRRORS: 'ops_pilot_sheet_mirrors',
-  LOOKUP_INDEX: 'ops_lookup_index'
+  LOOKUP_INDEX: 'ops_lookup_index',
+  SALES_POINTS_LEDGER: 'ops_sales_points_ledger',
+  SALES_POINTS_SUMMARY: 'ops_sales_points_summary',
+  SALES_POINTS_PAYOUTS: 'ops_sales_points_payouts',
+  VOUCHER_CAMPAIGNS: 'ops_voucher_campaigns',
+  CTV_VOUCHERS: 'ctv_vouchers',
+  VOUCHER_HOLDS: 'voucher_holds',
+  DEAL_PROGRAMS: 'ops_deal_programs'
 });
 
 export const FORBIDDEN_PRICE_SHEET_SHA256 = '7d4eb14915a5a1eb9c1d5cb932ca838c5b98a93ab17d8f73ac3c3cf560c7921a';

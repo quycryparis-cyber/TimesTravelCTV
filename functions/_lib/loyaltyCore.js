@@ -622,3 +622,314 @@ export async function maturePendingLoyaltyInTx(tx, env, {
     nextPending
   };
 }
+
+/* ============================================================================
+ * Batch 3 (v6.8.30 — Thẻ 19 #2, #3, #16, #17) Pure Shared Engines
+ * ============================================================================ */
+
+export const SALES_POINTS_RULES = Object.freeze({
+  REFERRAL_CTV_VERIFIED: 5,
+  FIRST_WEB_ORDER: 20,
+  NEXT_WEB_ORDER: 5,
+  OUTSIDE_WEB_ORDER: 1,
+  QR_AUTO_PAID: 1,
+  POINT_VALUE_VND: 1000,
+  PAYOUT_MULTIPLE_VND: 100000,
+  PAYOUT_MULTIPLE_POINTS: 100,
+  MILESTONE_100_CTV_COUNT: 100,
+  MILESTONE_100_CTV_BONUS_VND: 1000000,
+  ACCOUNTING_EXPENSE_GROUP: 'MARKETING_EXPENSE'
+});
+
+export const CTV_POINTS_CHANNEL_RATES = Object.freeze({
+  WEB_POINTS_PER_ROOM_NIGHT: 2,
+  OUTSIDE_WEB_POINTS_PER_ROOM_NIGHT: 1,
+  POINT_VALUE_VND: 1000
+});
+
+export const VOUCHER_PROGRAM_DEFAULTS = Object.freeze({
+  WELCOME: Object.freeze({
+    id: 'voucher_welcome_200k',
+    sourceType: 'WELCOME',
+    title: 'Voucher Chào mừng CTV mới 200.000đ',
+    valueVnd: 200000,
+    expiryDays: 60,
+    maxRedemptions: 100,
+    budgetVnd: 20000000,
+    productScope: 'COMMIT_VOUCHER_ONLY',
+    firstWebOrderOnly: true,
+    enabled: false,
+    expenseGroup: 'MARKETING_EXPENSE',
+    policyVersion: 1
+  }),
+  POINT_REDEEM: Object.freeze({
+    id: 'voucher_point_redeem',
+    sourceType: 'POINT_REDEEM',
+    title: 'Đổi điểm lấy Voucher Times Travel',
+    tiers: Object.freeze([
+      Object.freeze({ points: 50, valueVnd: 50000 }),
+      Object.freeze({ points: 100, valueVnd: 100000 }),
+      Object.freeze({ points: 150, valueVnd: 150000 }),
+      Object.freeze({ points: 200, valueVnd: 200000 })
+    ]),
+    expiryDays: 180,
+    productScope: 'ALL_SYSTEM',
+    holdHours: 24,
+    enabled: false,
+    expenseGroup: 'MARKETING_EXPENSE',
+    policyVersion: 1
+  })
+});
+
+export const DEAL_HOT_DEFAULT_TEMPLATES = Object.freeze([
+  Object.freeze({
+    id: 'deal_hot_weekly',
+    templateKey: 'WEEKLY_DEAL_HOT',
+    title: 'Deal Hot tuần này',
+    subtitle: 'Ưu đãi chọn lọc mở bán trong tuần',
+    enabled: false,
+    scheduleType: 'weekly',
+    startDayOfWeekVn: 1,
+    startHourVn: 9,
+    endDayOfWeekVn: 0,
+    endHourVn: 23,
+    timezone: 'Asia/Ho_Chi_Minh',
+    products: Object.freeze([]),
+    maxQuota: 0,
+    budgetVnd: 0,
+    bannerDesktopUrl: '',
+    bannerMobileUrl: ''
+  }),
+  Object.freeze({
+    id: 'deal_hot_weekend',
+    templateKey: 'WEEKEND_DEAL',
+    title: 'Deal cuối tuần',
+    subtitle: 'Thứ 6 09:00 đến Chủ nhật (giờ Việt Nam)',
+    enabled: false,
+    scheduleType: 'weekend_fri9_sun',
+    startDayOfWeekVn: 5,
+    startHourVn: 9,
+    endDayOfWeekVn: 0,
+    endHourVn: 23,
+    timezone: 'Asia/Ho_Chi_Minh',
+    products: Object.freeze([]),
+    maxQuota: 0,
+    budgetVnd: 0,
+    bannerDesktopUrl: '',
+    bannerMobileUrl: ''
+  }),
+  Object.freeze({
+    id: 'deal_hot_flash',
+    templateKey: 'FLASH_DEAL',
+    title: 'Flash Deal',
+    subtitle: 'Mở bán khung giờ ngắn — số lượng có hạn',
+    enabled: false,
+    scheduleType: 'fixed_window',
+    startIsoVn: '',
+    endIsoVn: '',
+    timezone: 'Asia/Ho_Chi_Minh',
+    products: Object.freeze([]),
+    maxQuota: 0,
+    budgetVnd: 0,
+    bannerDesktopUrl: '',
+    bannerMobileUrl: ''
+  })
+]);
+
+/**
+ * 4 atomic anti-duplicate keys for Sales Points Ledger (#2):
+ *   REFERRAL+CTV_ID | FIRST_WEB_ORDER+CTV_ID | NEXT_ORDER+ROOT_ORDER_CODE | QR_PAID+ROOT_ORDER_CODE
+ */
+export function buildSalesPointDedupKey(eventType, entityId) {
+  const t = String(eventType || '').trim().toUpperCase();
+  const id = cleanLoyaltyDocId(String(entityId || '').trim().toUpperCase());
+  const allowed = new Set(['REFERRAL', 'FIRST_WEB_ORDER', 'NEXT_ORDER', 'QR_PAID']);
+  if (!allowed.has(t) || !id) return '';
+  return `${t}__${id}`;
+}
+
+/**
+ * Net payable after voucher discount (#2): e.g. 5,000,000 - 200,000 = 4,800,000.
+ * Reaching 100% of netPayable qualifies immediately for Sales points without waiting for check-out.
+ */
+export function isOrderPaidEnoughAfterVoucher(order = {}) {
+  const gross = Math.max(0, Number(order.totalReceivable ?? order.grossTotal ?? 0) || 0);
+  const voucherDiscount = Math.max(0, Number(order.voucherDiscountVnd ?? 0) || 0);
+  const netPayable = Math.max(0, gross - voucherDiscount);
+  const actualReceived = Math.max(0, Number(order.actualReceived ?? order.netCustomerReceived ?? 0) || 0);
+  if (netPayable <= 0) return false;
+  return actualReceived >= netPayable;
+}
+
+/**
+ * Sales period payout in strict multiples of 100,000 VND (100 points), carrying remainder forward (#16).
+ */
+export function computeSalesPayoutClosure(availablePoints = 0) {
+  const pts = Math.max(0, Math.floor(Number(availablePoints) || 0));
+  const payoutUnits = Math.floor(pts / SALES_POINTS_RULES.PAYOUT_MULTIPLE_POINTS);
+  const pointsRedeemed = payoutUnits * SALES_POINTS_RULES.PAYOUT_MULTIPLE_POINTS;
+  const payoutVnd = payoutUnits * SALES_POINTS_RULES.PAYOUT_MULTIPLE_VND;
+  const carriedForwardPoints = pts - pointsRedeemed;
+  return {
+    availablePoints: pts,
+    pointsRedeemed,
+    payoutVnd,
+    carriedForwardPoints,
+    expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+    deductedFromCommission: false
+  };
+}
+
+/**
+ * CTV points calculator (#3): Hotel/Villa room-nights only; Web = 2 pts/night, Outside Web = 1 pt/night.
+ */
+export function computeCtvPointsForOrder(items = [], sourceChannel = 'web') {
+  const roomNights = computeEligibleHotelRoomNights(items);
+  const isWeb = String(sourceChannel || '').trim().toLowerCase() === 'web';
+  const rate = isWeb
+    ? CTV_POINTS_CHANNEL_RATES.WEB_POINTS_PER_ROOM_NIGHT
+    : CTV_POINTS_CHANNEL_RATES.OUTSIDE_WEB_POINTS_PER_ROOM_NIGHT;
+  return {
+    roomNights,
+    ratePerNight: rate,
+    points: roomNights * rate,
+    valueVnd: roomNights * rate * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
+    sourceChannel: isWeb ? 'web' : 'outside_web'
+  };
+}
+
+/**
+ * Canonical C/D/K customer/CTV code formatter (#3.2):
+ * C0001..C9999 -> C10000 (CTV), D0001.. (Agency/Đại lý), K0001.. (Retail/Khách lẻ), never resets yearly.
+ */
+export function formatCanonicalCdkCode(customerType = 'ctv', seq = 1) {
+  const t = String(customerType || 'ctv').trim().toLowerCase();
+  let prefix = 'C';
+  if (t === 'agency' || t === 'dai_ly' || t === 'd') prefix = 'D';
+  else if (t === 'retail' || t === 'khach_le' || t === 'k') prefix = 'K';
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  const digits = n >= 10000 ? String(n) : String(n).padStart(4, '0');
+  return `${prefix}${digits}`;
+}
+
+export function isCanonicalCdkCode(raw) {
+  return /^[CDK]\d{4,}$/.test(String(raw || '').trim().toUpperCase());
+}
+
+/**
+ * 7 server-side anti-fraud rules Q1-Q7 (#3.4):
+ *   Q1: Unique verified phone (duplicate phone blocked/quarantined)
+ *   Q2: Valid OTP & approved CTV before any referral/order point credit
+ *   Q3: Self-referral / staff own-phone blocked
+ *   Q4: Split-order / duplicate root order code blocked
+ *   Q5: Unpaid / underpaid (< 100% net payable after voucher) blocked
+ *   Q6: Cancelled / refunded order triggers next-period reversal (blocks positive credit)
+ *   Q7: Negative point balance / point debt blocks voucher redemption until offset
+ */
+export function evaluateLoyaltyAntiFraudQ1ToQ7(ctx = {}) {
+  const violations = [];
+  if (ctx.duplicatePhone === true) violations.push('Q1_DUPLICATE_PHONE');
+  if (ctx.otpVerified === false || ctx.ctvApproved === false) violations.push('Q2_UNVERIFIED_OR_UNAPPROVED_CTV');
+  if (ctx.isSelfReferral === true) violations.push('Q3_SELF_REFERRAL_BLOCKED');
+  if (ctx.duplicateRootOrder === true) violations.push('Q4_DUPLICATE_ROOT_ORDER');
+  if (ctx.paidInFull === false) violations.push('Q5_NOT_PAID_100PCT');
+  if (ctx.isCancelledOrRefunded === true) violations.push('Q6_CANCELLED_ORDER_REVERSAL_ONLY');
+  if (Number(ctx.pointDebt || 0) > 0 && ctx.actionType === 'redeem_voucher') violations.push('Q7_NEGATIVE_BALANCE_REDEEM_LOCKED');
+  return {
+    ok: violations.length === 0,
+    violations
+  };
+}
+
+/**
+ * Voucher hold expiry (24 hours) & cancellation return policy (#16.4):
+ * - Auto-releases hold after 24h ONLY if no order created & no deposit paid.
+ * - Full cancel returns exact same voucher code if unexpired (NEVER refunds extra points); expired -> EXPIRED.
+ */
+export function evaluateVoucherCancelReturn(voucher = {}, { nowMs = Date.now(), isFullCancel = true } = {}) {
+  if (!isFullCancel) {
+    return { action: 'KEEP_USED_PARTIAL_CANCEL', nextStatus: voucher.status || 'USED', refundPoints: 0 };
+  }
+  const expMs = Date.parse(String(voucher.expiresAt || ''));
+  const stillValid = Number.isFinite(expMs) && expMs > nowMs;
+  if (stillValid) {
+    return {
+      action: 'RETURN_EXACT_VOUCHER_CODE',
+      nextStatus: 'AVAILABLE',
+      voucherCode: String(voucher.voucherCode || ''),
+      refundPoints: 0
+    };
+  }
+  return {
+    action: 'MARK_EXPIRED_NO_POINT_REFUND',
+    nextStatus: 'EXPIRED',
+    voucherCode: String(voucher.voucherCode || ''),
+    refundPoints: 0
+  };
+}
+
+/**
+ * Deal Hot UTC+7 scheduler & pre-publish validator (#17):
+ * - Default OFF 100%; never displays when disabled or 0 valid/in-stock products.
+ * - Pre-publish validator flags products whose rate expiry date < todayVnIso.
+ */
+export function evaluateDealHotScheduleVn(program = {}, nowMs = Date.now()) {
+  if (!program || program.enabled !== true) {
+    return { active: false, reason: 'DISABLED_DEFAULT_OFF', validProducts: [] };
+  }
+  const todayVn = getVnTodayIso(nowMs);
+  const vnDate = new Date(Number(nowMs) + 7 * 3600 * 1000);
+  const dow = vnDate.getUTCDay(); // 0=Sun, 5=Fri, 6=Sat
+  const hour = vnDate.getUTCHours();
+
+  let inWindow = true;
+  if (program.scheduleType === 'weekend_fri9_sun') {
+    inWindow = (dow === 5 && hour >= 9) || dow === 6 || dow === 0;
+  } else if (program.scheduleType === 'fixed_window') {
+    const startMs = Date.parse(String(program.startIsoVn || ''));
+    const endMs = Date.parse(String(program.endIsoVn || ''));
+    if (Number.isFinite(startMs) && nowMs < startMs) inWindow = false;
+    if (Number.isFinite(endMs) && nowMs > endMs) inWindow = false;
+  }
+  if (!inWindow) {
+    return { active: false, reason: 'OUTSIDE_VN_WINDOW', validProducts: [] };
+  }
+  const products = Array.isArray(program.products) ? program.products : [];
+  const validProducts = products.filter((p) => {
+    if (!p || p.disabled === true) return false;
+    const stock = p.remainingQuota === undefined || p.remainingQuota === null ? 1 : Number(p.remainingQuota);
+    if (stock <= 0) return false;
+    const exp = String(p.rateValidTo || p.validTo || '').trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(exp) && exp < todayVn) return false;
+    return true;
+  });
+  return {
+    active: validProducts.length > 0,
+    reason: validProducts.length > 0 ? 'ACTIVE' : 'NO_VALID_PRODUCTS',
+    validProducts
+  };
+}
+
+export function validateDealHotPrePublish(program = {}, nowMs = Date.now()) {
+  const todayVn = getVnTodayIso(nowMs);
+  const warnings = [];
+  const products = Array.isArray(program?.products) ? program.products : [];
+  for (const p of products) {
+    if (!p || typeof p !== 'object') continue;
+    const exp = String(p.rateValidTo || p.validTo || '').trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(exp) && exp < todayVn) {
+      warnings.push({
+        code: 'EXPIRED_PRODUCT_PRICE',
+        productId: String(p.hotelId || p.id || ''),
+        productName: String(p.title || p.hotelName || ''),
+        rateValidTo: exp,
+        message: `Sản phẩm "${p.title || p.hotelName || p.id}" đã hết hạn giá (${exp}) — không tự dùng lại cho lịch lặp.`
+      });
+    }
+  }
+  return {
+    ok: warnings.length === 0,
+    todayVn,
+    warnings
+  };
+}
