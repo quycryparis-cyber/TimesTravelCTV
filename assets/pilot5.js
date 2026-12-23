@@ -241,7 +241,127 @@ const allowedActions=['Mới nhận','Đang xử lý','Đã báo giá','Đã xá
 const ROLE_LABELS={ctv:'CTV',sales:'Sales',product_staff:'Phòng Sản phẩm',cskh:'CSKH',team_lead:'Trưởng nhóm',admin:'Quản trị viên',super_admin:'Quản trị viên tối cao'};
 const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ hoặc đã thu hồi.':e?.message==='REQUEST_NETWORK'?'Chưa kết nối được. Bấm thử lại, hệ thống giữ mã chống gửi trùng.':'Chưa xử lý được. Vui lòng kiểm tra thông tin hoặc hỏi Times.';
 let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false,gateUserInteracting=false;
-let activeGateTab='signin',lastAuthenticatedUid='',wasLastStateUnlocked=false,authBootDone=false;
+export function getDefaultGateTab(){
+ return isKlvEntryRoute()?'signin':'code';
+}
+
+const PW_EYE_SVG_SHOW='<svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+const PW_EYE_SVG_HIDE='<svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10.94 10.94 0 0 1 12 5c7 0 11 7 11 7a21.8 21.8 0 0 1-3.17 4.27"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+function ensurePwEyeStyles(doc=globalThis.document){
+ if(!doc||!doc.head||doc.getElementById('tt-pw-eye-style'))return;
+ const st=doc.createElement('style');
+ st.id='tt-pw-eye-style';
+ st.textContent='.pw-toggle{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;line-height:1}.pw-toggle svg{display:block;pointer-events:none}';
+ doc.head.appendChild(st);
+}
+
+function renderPwToggleButtonState(btn,isVisible){
+ if(!btn)return;
+ const visible=Boolean(isVisible);
+ const label=visible?'Ẩn mật khẩu':'Hiện mật khẩu';
+ btn.type='button';
+ btn.setAttribute('aria-label',label);
+ btn.setAttribute('aria-pressed',String(visible));
+ btn.setAttribute('title',label);
+ btn.dataset.pwVisible=visible?'true':'false';
+ btn.innerHTML=visible?PW_EYE_SVG_HIDE:PW_EYE_SVG_SHOW;
+}
+
+function bindPasswordEyeToggleElement(inp,btn){
+ if(!inp||!btn)return btn;
+ btn.type='button';
+ btn.classList.add('pw-toggle');
+ renderPwToggleButtonState(btn,inp.type!=='password');
+ btn.onmousedown=e=>{
+  try{e.preventDefault();}catch(_){}
+ };
+ btn.onclick=e=>{
+  if(e&&typeof e.preventDefault==='function')e.preventDefault();
+  if(e&&typeof e.stopPropagation==='function')e.stopPropagation();
+  const doc=inp.ownerDocument||globalThis.document;
+  const wasFocused=Boolean(doc&&doc.activeElement===inp);
+  const prevVal=inp.value;
+  let selStart=null,selEnd=null,selDir='none';
+  try{
+   if(typeof inp.selectionStart==='number'&&typeof inp.selectionEnd==='number'){
+    selStart=inp.selectionStart;
+    selEnd=inp.selectionEnd;
+    selDir=inp.selectionDirection||'none';
+   }
+  }catch(_){}
+  const show=inp.type==='password';
+  inp.type=show?'text':'password';
+  if(inp.value!==prevVal)inp.value=prevVal;
+  renderPwToggleButtonState(btn,show);
+  try{
+   if(wasFocused&&typeof inp.focus==='function'){
+    try{inp.focus({preventScroll:true});}catch(_){inp.focus();}
+   }
+   if(typeof selStart==='number'&&typeof selEnd==='number'&&typeof inp.setSelectionRange==='function'){
+    inp.setSelectionRange(selStart,selEnd,selDir);
+   }
+  }catch(_){}
+ };
+ return btn;
+}
+
+export function initPasswordEyeToggles(root=globalThis.document){
+ const doc=root?.ownerDocument||root||globalThis.document;
+ if(!doc)return [];
+ ensurePwEyeStyles(doc);
+ const bound=[];
+ const seenInputs=new Set();
+ const explicitPairs=[
+  ['gate-toggle-pw','gate-password'],
+  ['gate-signup-toggle-pw','gate-signup-password'],
+  ['gate-code-toggle-pw','gate-access-code'],
+  ['gate-admin-toggle-pw','gate-admin-password'],
+  ['access-code-toggle-pw','access-code'],
+  ['p5-toggle-pw','p5-password'],
+  ['p6-revoke-toggle-pw','p6-revoke-code']
+ ];
+ for(const [btnId,inpId] of explicitPairs){
+  const btn=doc.getElementById(btnId);
+  const inp=doc.getElementById(inpId);
+  if(btn&&inp){
+   bindPasswordEyeToggleElement(inp,btn);
+   seenInputs.add(inp);
+   bound.push({input:inp,button:btn});
+  }
+ }
+ const scopes=['tt-auth-gate','p5-account','access-form','p6-admin']
+  .map(id=>doc.getElementById(id))
+  .filter(Boolean);
+ for(const scope of scopes){
+  const pwInputs=scope.querySelectorAll('input[type="password"]');
+  for(const inp of pwInputs){
+   if(seenInputs.has(inp))continue;
+   seenInputs.add(inp);
+   let wrap=inp.closest?.('.pw-wrap')||null;
+   let btn=wrap?wrap.querySelector('button.pw-toggle'):null;
+   if(!wrap&&inp.parentNode){
+    wrap=doc.createElement('span');
+    wrap.className='pw-wrap';
+    inp.parentNode.insertBefore(wrap,inp);
+    wrap.appendChild(inp);
+   }
+   if(!btn&&wrap){
+    btn=doc.createElement('button');
+    btn.type='button';
+    btn.className='pw-toggle';
+    wrap.appendChild(btn);
+   }
+   if(btn){
+    bindPasswordEyeToggleElement(inp,btn);
+    bound.push({input:inp,button:btn});
+   }
+  }
+ }
+ return bound;
+}
+
+let activeGateTab='code',lastAuthenticatedUid='',wasLastStateUnlocked=false,authBootDone=false;
 let lockedAccountHandlerRef=null,lockHandlingInProgress=false;
 let quickCodeRevokedHandlerRef=null,quickCodeRevokedInProgress=false;
 let pilotPersonaChangedHandlerRef=null;
@@ -536,6 +656,18 @@ function savedAccessCode(){
  }
  return false;
 }
+function syncGateTabUi(gate,tabName){
+ if(!gate)return;
+ const target=tabName||getDefaultGateTab();
+ const tabs=gate.querySelectorAll('[data-gate-tab]');
+ for(const b of tabs){
+  b.setAttribute('aria-selected',String(b.dataset.gateTab===target));
+ }
+ for(const pid of ['tt-gate-signin','tt-gate-signup','tt-gate-code','tt-gate-admin']){
+  const p=$(pid);
+  if(p)p.hidden=pid!==('tt-gate-'+target);
+ }
+}
 function syncGate(){
  const gate=$('tt-auth-gate');
  if(!gate)return;
@@ -552,12 +684,10 @@ function syncGate(){
   }else{
    gate.hidden=false;
    document.body.classList.add('auth-locked');
-   if(activeGateTab==='signup'||activeGateTab==='code'){
+   if(!activeGateTab||activeGateTab==='signup'||activeGateTab==='code'){
     activeGateTab='signin';
-    for(const pid of ['tt-gate-signin','tt-gate-signup','tt-gate-code','tt-gate-admin']){
-     const p=$(pid);if(p)p.hidden=pid!=='tt-gate-signin';
-    }
    }
+   syncGateTabUi(gate,activeGateTab);
   }
   if($('gate-demo-roles'))$('gate-demo-roles').hidden=!client?.isDemo;
   return;
@@ -595,12 +725,14 @@ function syncGate(){
  }
  if(pendingBox&&!pendingBox.hidden){
   pendingBox.hidden=true;
-  if(tabStrip)tabStrip.hidden=false;
-  const activePanel=$('tt-gate-'+(activeGateTab||'signin'))||$('tt-gate-signin');
-  for(const pid of panelIds){const p=$(pid);if(p)p.hidden=p!==activePanel;}
- }else if(tabStrip){
+ }
+ if(tabStrip){
   tabStrip.hidden=false;
  }
+ if(!activeGateTab){
+  activeGateTab=getDefaultGateTab();
+ }
+ syncGateTabUi(gate,activeGateTab);
  // STRICT v6.6 GATE LOCK: Never unlock while user is interacting with gate tabs/inputs,
  // never unlock for PENDING_APPROVAL/REJECTED CTVs, and never unlock from unverified localStorage strings!
  const unlocked=!gateUserInteracting&&((Boolean(client?.auth?.currentUser)&&!adminAccess.pendingVerify&&ap.ctvApproved)||codeUnlocked);
@@ -1063,6 +1195,9 @@ async function triggerPush(statusId){
 export async function initP5(opts={}){
  initOpts=opts;readGuest=opts.readGuest??(()=>null);
  authBootDone=false;
+ gateUserInteracting=false;
+ codeUnlocked=false;
+ activeGateTab=getDefaultGateTab();
  const inRoleplay=detectAndPersistRoleplayFlag();
  if(opts.fsClient)fsAdminClient=opts.fsClient;
  if(inRoleplay)fsAdminClient.roleplay=true;
@@ -1211,15 +1346,14 @@ export async function initP5(opts={}){
  }
  const showGateTab=(tab,{prefillInvite='',preserveStatus=false}={})=>{
   gateUserInteracting=true;
-  activeGateTab=tab||'signin';
+  activeGateTab=tab||getDefaultGateTab();
   if($('tt-gate-pending-box'))$('tt-gate-pending-box').hidden=true;
   const tabStrip=$('tt-auth-gate')?.querySelector?.('[role="tablist"]');
   if(tabStrip)tabStrip.hidden=false;
-  for(const b of gateTabs)b.setAttribute('aria-selected',String(b.dataset.gateTab===tab));
-  for(const [k,p] of Object.entries(gatePanels))if(p)p.hidden=k!==tab;
+  syncGateTabUi($('tt-auth-gate'),activeGateTab);
   if(!preserveStatus)say('tt-gate-status','');
-  if(tab==='code')mountTurnstileIfNeeded('tt-turnstile-box');
-  if(tab==='signup'){
+  if(activeGateTab==='code')mountTurnstileIfNeeded('tt-turnstile-box');
+  if(activeGateTab==='signup'){
    if(prefillInvite&&$('tt-gate-signup')){
     if(publicField($('tt-gate-signup'),'staffCode'))set($('tt-gate-signup'),'staffCode',prefillInvite);
     else set($('tt-gate-signup'),'inviteCode',prefillInvite);
@@ -1227,25 +1361,15 @@ export async function initP5(opts={}){
    mountTurnstileIfNeeded('tt-signup-turnstile-box');
   }
  };
+ activeGateTab=getDefaultGateTab();
+ syncGateTabUi($('tt-auth-gate'),activeGateTab);
  for(const b of gateTabs)b.onclick=e=>{e.preventDefault();e.stopPropagation();showGateTab(b.dataset.gateTab);};
  const gateRoot=$('tt-auth-gate');
  if(gateRoot){
   gateRoot.addEventListener('focusin',()=>{if(!computeApprovalState().isBlockedPendingOrRejected)gateUserInteracting=true;});
   gateRoot.addEventListener('pointerdown',e=>{if(!computeApprovalState().isBlockedPendingOrRejected&&e.target?.closest?.('input,select,textarea,[data-gate-tab]'))gateUserInteracting=true;});
  }
- const bindPwToggle=(btnId,inpId)=>{
-  const t=$(btnId), inp=$(inpId);
-  if(t&&inp){
-   t.onclick=()=>{
-    const show=inp.type==='password';
-    inp.type=show?'text':'password';
-    t.textContent=show?'Ẩn':'Hiện';
-   };
-  }
- };
- bindPwToggle('gate-toggle-pw','gate-password');
- bindPwToggle('gate-signup-toggle-pw','gate-signup-password');
- bindPwToggle('gate-admin-toggle-pw','gate-admin-password');
+ initPasswordEyeToggles(document);
 
  const getOtpActionBtn=()=>$('gate-resend-otp-btn')||$('gate-send-otp-btn');
 
@@ -1650,6 +1774,9 @@ export async function initP5(opts={}){
   setGateLoading(false);
  }
  state();
+ if(!isKlvEntryRoute()&&activeGateTab==='code'&&$('tt-auth-gate')&&!$('tt-auth-gate').hidden){
+  mountTurnstileIfNeeded('tt-turnstile-box');
+ }
 
  const handleGoogleSignIn=async({adminOnly=false,remember=false,statusId='tt-gate-status'}={})=>{
   if(isEmbeddedWebView()){
@@ -1794,6 +1921,7 @@ export async function initP5(opts={}){
   }
   try{await client.logout();}catch(_){}
   tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;
+  activeGateTab=getDefaultGateTab();
   lastAuthenticatedUid='';wasLastStateUnlocked=false;
   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
   await purgeSensitivePricingCache({deleteCookie:!rp,dispatchEvent:true,roleplaySafe:rp});
@@ -2167,15 +2295,8 @@ export async function initP5(opts={}){
  if($('p5-ws-account'))$('p5-ws-account').onclick=()=>$('p5-account-open').click();
  if($('p5-ws-push'))$('p5-ws-push').onclick=async e=>{e.currentTarget.disabled=true;await triggerPush('p5-ws-status');e.currentTarget.disabled=false;};
 
- // Show/Hide password toggle
- const pwToggle=$('p5-toggle-pw'), pwInput=$('p5-password');
- if(pwToggle&&pwInput){
-  pwToggle.onclick=()=>{
-   const show=pwInput.type==='password';
-   pwInput.type=show?'text':'password';
-   pwToggle.textContent=show?'Ẩn':'Hiện';
-  };
- }
+ // Show/Hide password toggles (already bound synchronously via initPasswordEyeToggles)
+ initPasswordEyeToggles(document);
 
  // Forgot password button
  if($('p5-forgot-btn'))$('p5-forgot-btn').onclick=async()=>{
