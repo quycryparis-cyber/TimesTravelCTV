@@ -170,9 +170,45 @@ function hasZaloLiveCredentials(env) {
   );
 }
 
-function isZaloPilotSimEnabled(request, env, rawChannel = '') {
-  // Hard production guard: NEVER simulate or expose OTP when ZALO_ZNS_ACCESS_TOKEN is configured
+export function resolveOtpDataEnv(request, env) {
+  const rawEnvVals = [env?.DATA_ENV, env?.APP_ENV, env?.ENVIRONMENT]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (rawEnvVals.some((v) => v === 'live' || v === 'production' || v === 'prod')) {
+    return 'live';
+  }
+  if (rawEnvVals.some((v) => ['pilot', 'dev', 'development', 'preview', 'staging', 'test'].includes(v))) {
+    return 'pilot';
+  }
+  const gmailMode = String(env?.OPS_GMAIL_SEND_MODE || '').trim().toLowerCase();
+  if (gmailMode === 'preview_only' || gmailMode === 'pilot') {
+    return 'pilot';
+  }
+  const explicitPilot = String(env?.ZALO_OTP_PILOT_MODE || env?.OTP_PILOT_MODE || '').trim().toLowerCase();
+  if (['1', 'true', 'pilot', 'sim'].includes(explicitPilot)) {
+    return 'pilot';
+  }
+  try {
+    const host = new URL(request.url).hostname.toLowerCase();
+    if (host === 'ctv.timestravel.vn' || host.endsWith('.timestravel.vn')) {
+      return 'live';
+    }
+    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.pages.dev')) {
+      return 'pilot';
+    }
+  } catch {
+    // Ignore invalid URL
+  }
+  return 'pilot';
+}
+
+export function isZaloPilotSimEnabled(request, env, rawChannel = '') {
+  // Hard production guard (#3.1 B): NEVER simulate or expose OTP when ZALO_ZNS_ACCESS_TOKEN is configured
   if (String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()) {
+    return false;
+  }
+  // Hard Fail-Closed on Live: NEVER allow pilot_sim on Live, EVEN IF client sends channel='zalo_pilot_sim'
+  if (resolveOtpDataEnv(request, env) === 'live') {
     return false;
   }
   const explicitFlag = String(env?.ZALO_OTP_PILOT_MODE || env?.OTP_PILOT_MODE || '').trim().toLowerCase();
@@ -759,6 +795,7 @@ export async function onRequestGet(context) {
   if (action !== 'capabilities') {
     return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
   }
+  const dataEnv = resolveOtpDataEnv(request, env);
   const zaloLive = hasZaloLiveCredentials(env);
   const zaloPilotSim = isZaloPilotSimEnabled(request, env, 'zalo');
   return jsonResponse({
@@ -766,6 +803,8 @@ export async function onRequestGet(context) {
     email: true,
     zalo: zaloLive,
     zaloPilotSim,
+    dataEnv,
+    pilotSimBannedOnLive: dataEnv === 'live',
     challengeTtlSec: OTP_CHALLENGE_TTL_SEC,
     cooldownSec: OTP_COOLDOWN_SEC
   });
@@ -814,6 +853,7 @@ export async function onRequestPost(context) {
   if (action === 'send') {
     const fullName = String(body?.fullName || '').trim();
     const rawChannel = String(body?.channel || 'zalo').trim().toLowerCase();
+    const dataEnv = resolveOtpDataEnv(request, env);
     const isZaloFlow = rawChannel === 'zalo' || rawChannel === 'zalo_pilot_sim';
     const zaloLive = hasZaloLiveCredentials(env);
     const pilotSimAllowed = isZaloFlow && isZaloPilotSimEnabled(request, env, rawChannel);
@@ -832,6 +872,20 @@ export async function onRequestPost(context) {
       return jsonResponse(
         { ok: false, error: inv.error, reason: inv.reason, message: inv.message },
         inv.status || 400
+      );
+    }
+
+    // 1b. Hard Fail-Closed Zalo OA/ZNS Production Guard (#3.1 B):
+    // NEVER simulate or leak OTP on Live when Production ZNS credentials are missing!
+    if (isZaloFlow && dataEnv === 'live' && !zaloLive) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'ZALO_ZNS_NOT_CONFIGURED_ON_LIVE',
+          pilotSimBannedOnLive: true,
+          message: 'Kênh Zalo ZNS OTP đang chờ cấu hình khóa Production.'
+        },
+        503
       );
     }
 
@@ -968,7 +1022,8 @@ export async function onRequestPost(context) {
     await writeActiveOtpNonce(env?.TT_SEC_KV, activeNonceKey, activeNonce, nowMs);
 
     const exposePilotOtp = Boolean(
-      effectiveChannel === 'zalo_pilot_sim'
+      dataEnv !== 'live'
+      && effectiveChannel === 'zalo_pilot_sim'
       && delivery.simulated === true
       && !String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()
     );

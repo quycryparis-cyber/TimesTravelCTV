@@ -27,9 +27,17 @@ import {
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import {
-  allocatePaddedCounterInTx,
+  fsDocName,
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
+import {
+  formatCanonicalCdkCode,
+  isCanonicalCdkCode,
+  evaluateLoyaltyAntiFraudQ1ToQ7
+} from '../_lib/loyaltyCore.js';
+import {
+  OPS_COLLECTIONS
+} from '../_lib/opsSchema.js';
 import {
   computeOtpTargetHash,
   lookupStaffCodeEdge
@@ -37,6 +45,62 @@ import {
 
 function getOtpSecret(env) {
   return String(env?.OTP_HMAC_SECRET || env?.SESSION_HMAC_SECRET || env?.FB_SA_PRIVATE_KEY || '');
+}
+
+async function allocateCanonicalCtvCodeInTx(tx, env, dataEnv = 'global') {
+  const counterId = `${dataEnv}_PROFILE_C`;
+  const docName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+  const snap = await tx.batchGet([docName]);
+  const cur = snap.get(docName)?.exists ? snap.get(docName).data : {};
+  const startNum = Math.max(1, Number(cur.startNumber) || 1);
+  const prevSeq = Number(cur.currentSeq);
+  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+  const nowIso = new Date().toISOString();
+  tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+    counterId,
+    dataEnv,
+    prefix: 'PROFILE_C',
+    startNumber: startNum,
+    currentSeq: nextSeq,
+    isLockedByAccountant: Boolean(cur.isLockedByAccountant),
+    updatedAt: nowIso
+  });
+  return formatCanonicalCdkCode('ctv', nextSeq);
+}
+
+function collectLegacyCodes(existingList = [], candidateCode = '') {
+  const out = [];
+  const seen = new Set();
+  for (const item of (Array.isArray(existingList) ? existingList : [])) {
+    const clean = String(item || '').trim().toUpperCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  const cand = String(candidateCode || '').trim().toUpperCase();
+  if (cand && !isCanonicalCdkCode(cand) && !seen.has(cand)) {
+    seen.add(cand);
+    out.push(cand);
+  }
+  return out;
+}
+
+function findOtherActiveCtvUidInPhoneIndex(phoneIdxDoc, currentUid) {
+  if (!phoneIdxDoc || typeof phoneIdxDoc !== 'object') return '';
+  if (phoneIdxDoc.active === false) return '';
+  const st = String(phoneIdxDoc.status || 'ACTIVE').trim().toUpperCase();
+  if (st === 'INACTIVE' || st === 'DELETED' || st === 'REJECTED') return '';
+  const directUid = String(phoneIdxDoc.ctvUid || phoneIdxDoc.activeCtvUid || phoneIdxDoc.ownerUid || '').trim();
+  if (directUid && directUid !== currentUid) return directUid;
+  if (Array.isArray(phoneIdxDoc.profiles)) {
+    for (const p of phoneIdxDoc.profiles) {
+      if (!p || typeof p !== 'object' || p.active === false) continue;
+      const pUid = String(p.ctvUid || p.uid || '').trim();
+      if (pUid && pUid !== currentUid) return pUid;
+    }
+  }
+  return '';
 }
 
 function buildUpdateMaskQuery(keys) {
@@ -186,7 +250,7 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'UPSTREAM_AUTH_FAILED' }, 503);
   }
 
-  // 4. Read existing portal_ctv_accounts/{uid} for idempotent Orphan CTV retry & immutable referredBy*
+  // 4. Read existing portal_ctv_accounts/{uid}, phone lookup index (Q1) & referring staff profile (Q3)
   let existingAccount = null;
   try {
     const getAccRes = await fetcher(`${fsBase}/portal_ctv_accounts/${encodeURIComponent(uid)}`, {
@@ -208,8 +272,8 @@ export async function onRequestPost(context) {
   const hasValidStaff = Boolean(staffLookup.code && (staffLookup.kind === 'STAFF_CODE' || staffLookup.kind === 'PERSONAL_INVITE'));
 
   // Never overwrite existing referredBy* fields of an existing CTV!
-  const existingRefCode = String(existingAccount?.referredBySalesCode || '').trim();
-  const existingRefEmail = String(existingAccount?.referredBySalesEmail || '').trim().toLowerCase();
+  const existingRefCode = String(existingAccount?.referredByStaffCode || existingAccount?.referredBySalesCode || '').trim();
+  const existingRefEmail = String(existingAccount?.referredByEmail || existingAccount?.referredBySalesEmail || '').trim().toLowerCase();
   const existingRefName = String(existingAccount?.referredBySalesName || '').trim();
   const existingAssignedEmail = String(existingAccount?.assignedSalesEmail || '').trim().toLowerCase();
   const existingAssignedName = String(existingAccount?.assignedSalesName || '').trim();
@@ -222,6 +286,124 @@ export async function onRequestPost(context) {
   const resolvedAssignedEmail = existingAssignedEmail || resolvedRefEmail;
   const resolvedAssignedName = existingAssignedName || resolvedRefName;
 
+  // 4b. Q3 Anti-Fraud Guard: Block self-referral when CTV email or phone matches referring staff's email/phone
+  if (hasValidStaff && resolvedRefEmail) {
+    let staffAdminDoc = null;
+    try {
+      const stRes = await fetcher(`${fsBase}/portal_admins/${encodeURIComponent(resolvedRefEmail)}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${saToken}` }
+      });
+      if (stRes.ok) {
+        staffAdminDoc = parseFirestoreDoc(await stRes.json().catch(() => null));
+      }
+    } catch {
+      staffAdminDoc = null;
+    }
+    const staffPhoneCandidates = [
+      matchedStaff?.phone,
+      staffAdminDoc?.phone,
+      staffAdminDoc?.phoneNumber,
+      staffAdminDoc?.mobile,
+      staffAdminDoc?.zaloPhone
+    ]
+      .map((p) => normalizeVnPhone(p || ''))
+      .filter((p) => isValidVnPhone(p));
+    const isSelfRefEmail = Boolean(email && resolvedRefEmail && email === resolvedRefEmail);
+    const isSelfRefPhone = Boolean(phone && staffPhoneCandidates.includes(phone));
+    if (isSelfRefEmail || isSelfRefPhone) {
+      const q3Eval = evaluateLoyaltyAntiFraudQ1ToQ7({ isSelfReferral: true });
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'Q3_SELF_REFERRAL_BLOCKED',
+          violations: q3Eval.violations,
+          referralEligibleForSalesPoint: false,
+          message: 'Không thể tự giới thiệu bằng email hoặc số điện thoại của chính nhân viên.'
+        },
+        403
+      );
+    }
+  }
+
+  // 4c. Q1 Anti-Fraud Guard: Unique verified phone via ops_lookup_index/phone__{normalizedPhone}
+  const normalizedPhone = normalizeVnPhone(existingAccount?.phone || phone);
+  const phoneLookupId = `phone__${normalizedPhone}`;
+  let existingPhoneIdx = null;
+  try {
+    const phRes = await fetcher(
+      `${fsBase}/${OPS_COLLECTIONS.LOOKUP_INDEX}/${encodeURIComponent(phoneLookupId)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${saToken}` }
+      }
+    );
+    if (phRes.ok) {
+      existingPhoneIdx = parseFirestoreDoc(await phRes.json().catch(() => null));
+    }
+  } catch {
+    existingPhoneIdx = null;
+  }
+
+  // Also catch Q3 if the phone index itself belongs to the referring staff
+  if (hasValidStaff && resolvedRefEmail && existingPhoneIdx) {
+    const idxStaffEmail = String(existingPhoneIdx.staffEmail || '').trim().toLowerCase();
+    if (idxStaffEmail && idxStaffEmail === resolvedRefEmail) {
+      const q3Eval = evaluateLoyaltyAntiFraudQ1ToQ7({ isSelfReferral: true });
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'Q3_SELF_REFERRAL_BLOCKED',
+          violations: q3Eval.violations,
+          referralEligibleForSalesPoint: false,
+          message: 'Không thể tự giới thiệu bằng số điện thoại của chính nhân viên.'
+        },
+        403
+      );
+    }
+  }
+
+  const otherActiveCtvUid = findOtherActiveCtvUidInPhoneIndex(existingPhoneIdx, uid);
+  if (otherActiveCtvUid) {
+    const q1Eval = evaluateLoyaltyAntiFraudQ1ToQ7({ duplicatePhone: true });
+    const prevAttempts = Array.isArray(existingPhoneIdx?.duplicateAttemptUids)
+      ? existingPhoneIdx.duplicateAttemptUids.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+    const nextAttempts = prevAttempts.includes(uid) ? prevAttempts : [...prevAttempts, uid].slice(0, 20);
+    const quarantinePatch = {
+      quarantineStatus: 'DUPLICATE_PHONE_REVIEW',
+      quarantineReason: 'DUPLICATE_PHONE',
+      duplicateAttemptUids: nextAttempts,
+      updatedAt: nowIso
+    };
+    const qMask = buildUpdateMaskQuery(Object.keys(quarantinePatch));
+    await fetcher(
+      `${fsBase}/${OPS_COLLECTIONS.LOOKUP_INDEX}/${encodeURIComponent(phoneLookupId)}?${qMask}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${saToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(toFsDocBody(quarantinePatch))
+      }
+    ).catch(() => null);
+
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'DUPLICATE_PHONE_BLOCKED',
+        quarantineStatus: 'DUPLICATE_PHONE_REVIEW',
+        quarantineReason: 'DUPLICATE_PHONE',
+        violations: q1Eval.violations,
+        existingCtvUid: otherActiveCtvUid,
+        referralEligibleForSalesPoint: false,
+        message: 'Số điện thoại này đã được đăng ký cho một tài khoản CTV khác. Hồ sơ đã được đánh dấu kiểm tra trùng lặp và không cộng điểm giới thiệu.'
+      },
+      409
+    );
+  }
+
   const isPhoneVerified = Boolean(
     existingAccount?.otpVerified === true
     || String(existingAccount?.phoneVerificationStatus || '').trim().toUpperCase() === 'VERIFIED'
@@ -230,17 +412,32 @@ export async function onRequestPost(context) {
   const phoneVerificationStatus = isPhoneVerified ? 'VERIFIED' : 'PENDING_PHONE_VERIFY';
   const willApprove = existingApproved || (hasValidStaff && isPhoneVerified);
   const approvalStatus = willApprove ? 'APPROVED' : 'PENDING_APPROVAL';
+  const adminQueueStatus = willApprove ? 'APPROVED' : 'PENDING_ADMIN_APPROVAL';
+  const routingQueue = willApprove ? 'DIRECT_APPROVED' : 'ADMIN_APPROVAL_QUEUE';
   const ctvApproved = willApprove;
   const effectiveStaffCode = String(existingAccount?.staffCode || resolvedRefCode || '');
 
-  // Allocate additive CTV display code (CTV0001..) when creating a new CTV profile while preserving Firebase uid
-  let resolvedCtvCode = String(existingAccount?.ctvCode || '').trim().toUpperCase();
+  // Q2 Anti-Fraud Guard: referralEligibleForSalesPoint is ONLY true after verified OTP + approval + valid staff referral
+  const q2Eval = evaluateLoyaltyAntiFraudQ1ToQ7({
+    duplicatePhone: false,
+    otpVerified: isPhoneVerified,
+    ctvApproved,
+    isSelfReferral: false
+  });
+  const referralEligibleForSalesPoint = Boolean(
+    hasValidStaff && resolvedRefCode && resolvedRefEmail && isPhoneVerified && willApprove && q2Eval.ok
+  );
+
+  // Allocate canonical atomic C0001..C9999 -> C10000 code while preserving any legacy CTV code in legacyCustomerCodes[]
+  const existingCodeRaw = String(existingAccount?.profileCode || existingAccount?.ctvCode || '').trim().toUpperCase();
+  const legacyCustomerCodes = collectLegacyCodes(existingAccount?.legacyCustomerCodes, existingCodeRaw);
+  let resolvedCtvCode = isCanonicalCdkCode(existingCodeRaw) ? existingCodeRaw : '';
   if (!resolvedCtvCode) {
     try {
       resolvedCtvCode = await runFirestoreTransaction(
         env,
         saToken,
-        async (tx) => allocatePaddedCounterInTx(tx, env, 'global', 'CTV', { minDigits: 4, defaultStart: 1, globalScope: true }),
+        async (tx) => allocateCanonicalCtvCodeInTx(tx, env, 'global'),
         { fetcher }
       );
     } catch {
@@ -250,7 +447,8 @@ export async function onRequestPost(context) {
 
   const accountDoc = {
     uid,
-    ...(resolvedCtvCode ? { ctvCode: resolvedCtvCode } : {}),
+    ...(resolvedCtvCode ? { ctvCode: resolvedCtvCode, profileCode: resolvedCtvCode, customerCode: resolvedCtvCode } : {}),
+    legacyCustomerCodes,
     email,
     fullName: existingAccount?.fullName || fullName,
     phone: existingAccount?.phone || phone,
@@ -259,15 +457,20 @@ export async function onRequestPost(context) {
     salesCode: effectiveStaffCode,
     inviteCode: effectiveStaffCode,
     approvalStatus,
+    adminQueueStatus,
+    routingQueue,
     ctvApproved,
     phoneVerificationStatus,
     autoApprovedByStaffCode: existingAccount?.autoApprovedByStaffCode === true || (hasValidStaff && isPhoneVerified),
+    referredByStaffCode: resolvedRefCode,
+    referredByEmail: resolvedRefEmail,
     referredBySalesCode: resolvedRefCode,
     referredBySalesEmail: resolvedRefEmail,
     referredBySalesName: resolvedRefName,
     assignedSalesCode: resolvedAssignedCode,
     assignedSalesEmail: resolvedAssignedEmail,
     assignedSalesName: resolvedAssignedName,
+    referralEligibleForSalesPoint,
     otpVerified: isPhoneVerified,
     otpChannel: String(existingAccount?.otpChannel || proof.channel || 'zalo'),
     otpFallbackManual: Boolean(isFallbackProof && !isOtpProof),
@@ -296,6 +499,39 @@ export async function onRequestPost(context) {
   if (!accWriteRes.ok) {
     return jsonResponse({ ok: false, error: 'ACCOUNT_WRITE_FAILED', upstreamStatus: accWriteRes.status }, 503);
   }
+
+  // 5b. Write unique phone lookup index ops_lookup_index/phone__{normalizedPhone}
+  const phoneIndexDoc = {
+    indexId: phoneLookupId,
+    kind: 'phone',
+    normalizedPhone,
+    phone: normalizedPhone,
+    ctvUid: uid,
+    ctvCode: resolvedCtvCode,
+    profileCode: resolvedCtvCode,
+    customerCode: resolvedCtvCode,
+    email,
+    fullName: accountDoc.fullName,
+    approvalStatus,
+    adminQueueStatus,
+    active: true,
+    quarantineStatus: String(existingPhoneIdx?.quarantineStatus || ''),
+    quarantineReason: String(existingPhoneIdx?.quarantineReason || ''),
+    createdAt: String(existingPhoneIdx?.createdAt || nowIso),
+    updatedAt: nowIso
+  };
+  const phMask = buildUpdateMaskQuery(Object.keys(phoneIndexDoc));
+  await fetcher(
+    `${fsBase}/${OPS_COLLECTIONS.LOOKUP_INDEX}/${encodeURIComponent(phoneLookupId)}?${phMask}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${saToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(toFsDocBody(phoneIndexDoc))
+    }
+  ).catch(() => null);
 
   let rewardsInitialized = false;
   let salesActivationRewardId = '';
@@ -363,7 +599,7 @@ export async function onRequestPost(context) {
     }
 
     // 6b. Create portal_sales_rewards/sales_act_{uid} idempotently (default amountVnd: 0, configured: false, status: 'PENDING_CONFIG')
-    if (resolvedRefEmail) {
+    if (resolvedRefEmail && referralEligibleForSalesPoint) {
       const actRewardId = `sales_act_${uid}`;
       const actRewardDoc = {
         rewardId: actRewardId,
@@ -474,13 +710,19 @@ export async function onRequestPost(context) {
     {
       ok: true,
       uid,
-      ...(resolvedCtvCode ? { ctvCode: resolvedCtvCode } : {}),
+      ...(resolvedCtvCode ? { ctvCode: resolvedCtvCode, profileCode: resolvedCtvCode, customerCode: resolvedCtvCode } : {}),
+      legacyCustomerCodes,
       email,
       approvalStatus,
+      adminQueueStatus,
+      routingQueue,
       ctvApproved,
       phoneVerificationStatus,
+      referralEligibleForSalesPoint,
       staffCode: effectiveStaffCode,
       salesCode: effectiveStaffCode,
+      referredByStaffCode: resolvedRefCode,
+      referredByEmail: resolvedRefEmail,
       referredBySalesCode: resolvedRefCode,
       referredBySalesEmail: resolvedRefEmail,
       referredBySalesName: resolvedRefName,
