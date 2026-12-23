@@ -2,7 +2,15 @@
  * Times Travel CTV v6.8.29 — Shared Booking Request Modal (Mục 09 Thẻ 19)
  * Single unified modal across all 8 CTV entry points:
  *   hotel | combo | allotment | commit_voucher | landtour | ticket | flight | ctv_corner
- * Wave 0 Contract Stub (full UI & 3-channel dispatch owned by w2d-booking-modal-api).
+ * Features:
+ *   - 1 deterministic Request ID across Web / Email / Zalo (zero duplicate requests)
+ *   - Sales selector (pre-selects CTV assigned active Sales, switchable to any active Sales or Admin queue)
+ *   - Optional Guest Name input with live sync into editable mail-style textarea
+ *   - Line 1 `MÃ BÁO GIÁ: BG000xxx` when present; `'Nhờ Sales xác nhận'` instead of fake `'0đ'`
+ *   - Strict NET / NCC cost firewall (0 NET leakage)
+ *   - Non-blocking manual-edit mismatch warning against structured quote snapshot
+ *   - Honest Zalo handoff status (never fakes `'sent_verified'`)
+ *   - Zero Unicode Emoji (clean inline SVG icons only), responsive Desktop & Mobile
  */
 
 export const SHARED_BOOKING_ENTRY_POINTS = Object.freeze([
@@ -18,6 +26,42 @@ export const SHARED_BOOKING_ENTRY_POINTS = Object.freeze([
 
 export const SHARED_BOOKING_CHANNELS = Object.freeze(['web', 'email', 'zalo']);
 
+export const ENTRY_POINT_LABELS = Object.freeze({
+  hotel: 'Khách sạn & Resort',
+  combo: 'Combo du lịch',
+  allotment: 'Quỹ phòng / Quỹ Ôm',
+  commit_voucher: 'Commit / Voucher',
+  landtour: 'Landtour',
+  ticket: 'Vé vui chơi',
+  flight: 'Vé máy bay',
+  ctv_corner: 'Góc CTV'
+});
+
+export const CHANNEL_LABELS = Object.freeze({
+  web: 'Gửi trên Web',
+  email: 'Gửi Email Sales',
+  zalo: 'Gửi qua Zalo'
+});
+
+export const MANUAL_EDIT_MISMATCH_WARNING =
+  'Nội dung chỉnh tay khác dữ liệu báo giá gốc — Sales sẽ kiểm tra lại trước khi chốt';
+
+export const ZALO_HANDOFF_HONEST_STATUS =
+  'Đã tạo mã yêu cầu trên Web & mở Zalo — vui lòng bấm Gửi trong Zalo';
+
+const ADMIN_QUEUE_VALUE = '__ADMIN_QUEUE__';
+const MODAL_STYLE_ID = 'tt-shared-booking-modal-styles';
+const MODAL_DOM_ID = 'tt-shared-booking-request-modal';
+
+const NET_LINE_PATTERN =
+  /(?:^|[\s\-|*;(])(gi[aá]\s*net|net\s*(?:ncc|nh[aà]\s*cung\s*c[aấ]p|price|cost|rate|total|ph[oò]ng|g[oố]c|đ[oơ]n\s*v[iị])|unitnet|itemnettotal|linenettotal|totalnet|net_price|unit_net|item_net|gi[aá]\s*g[oố]c\s*ncc|gi[aá]\s*nh[aậ]p(?:\s*ncc)?|chi\s*ph[ií]\s*ncc|gi[aá]\s*v[oố]n\s*ncc|l[oợ]i\s*nhu[aậ]n\s*n[oộ]i\s*b[oộ]|\bnet\s*[:=]\s*[\d.,]+)/i;
+
+const INLINE_NET_CLAUSE_PATTERN =
+  /\s*[\(\[]\s*(?:gi[aá]\s*net|net(?:\s*ncc|\s*price|\s*cost)?|unitnet|itemnettotal|gi[aá]\s*g[oố]c\s*ncc|gi[aá]\s*nh[aậ]p)\s*[:=]?\s*[^\)\]]*[\)\]]/gi;
+
+const FORBIDDEN_NET_OBJECT_KEY =
+  /^(?:unitnet|itemnettotal|linenettotal|totalnet|netprice|netcost|suppliernet|nccnet|net_price|unit_net|item_net|profit|margin|internalnet|basecost|gianet)$/i;
+
 export function normalizeBookingTextNfc(raw) {
   return String(raw ?? '').normalize('NFC');
 }
@@ -25,45 +69,1082 @@ export function normalizeBookingTextNfc(raw) {
 export function stripNetPriceLinesFromBookingText(raw) {
   return normalizeBookingTextNfc(raw)
     .split(/\r?\n/)
-    .filter((line) => !/\b(gia\s*net|giá\s*net|unitnet|itemnettotal|net\s*ncc|net\s*nha\s*cung\s*cap)\b/i.test(line))
+    .map((line) => line.replace(INLINE_NET_CLAUSE_PATTERN, '').trimEnd())
+    .filter((line) => !NET_LINE_PATTERN.test(line))
     .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+export function sanitizeBookingSnapshotNoNet(value, depth = 0) {
+  if (depth > 5 || value === null || value === undefined) return value ?? null;
+  if (typeof value === 'string') return stripNetPriceLinesFromBookingText(value);
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 40).map((item) => sanitizeBookingSnapshotNoNet(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const compactKey = String(k || '').replace(/[^a-zA-Z0-9_]/g, '').toLowerCase();
+      if (FORBIDDEN_NET_OBJECT_KEY.test(compactKey) || /net(?:total|price|cost|ncc|rate)|unitnet/i.test(compactKey)) {
+        continue;
+      }
+      out[k] = sanitizeBookingSnapshotNoNet(v, depth + 1);
+    }
+    return out;
+  }
+  return null;
+}
+
+export function buildClientBookingRequestId({
+  entryPoint = 'hotel',
+  quoteCode = '',
+  senderKey = '',
+  itemKey = '',
+  hourBucket = ''
+} = {}) {
+  const bucket = hourBucket || new Date().toISOString().slice(0, 13);
+  const raw = [
+    String(entryPoint || 'hotel').trim().toLowerCase(),
+    String(quoteCode || '').trim().toUpperCase(),
+    String(senderKey || 'anon').trim().toLowerCase(),
+    String(itemKey || '').trim().toLowerCase().slice(0, 80),
+    bucket
+  ].join('|');
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `REQ-${(h >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}
+
+function formatVndPrice(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n) || n <= 0) return 'Nhờ Sales xác nhận';
+  const rounded = Math.round(n);
+  return `${String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, '.')}đ`;
+}
+
+function normalizePhoneDigits(raw) {
+  const digits = String(raw || '').replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('84') && digits.length >= 10) return '0' + digits.slice(2);
+  return digits;
+}
+
+function normalizeSalesList(activeSalesList, assignedSalesEmail = '', assignedSalesName = '') {
+  const seen = new Set();
+  const out = [];
+  const pushEntry = (item, isDefault = false) => {
+    if (!item) return;
+    if (typeof item === 'string') {
+      const email = normalizeBookingTextNfc(item).trim().toLowerCase();
+      if (!email || !email.includes('@') || seen.has(email)) return;
+      seen.add(email);
+      out.push({ email, name: email.split('@')[0], zaloPhone: '', phone: '', isDefault });
+      return;
+    }
+    if (typeof item !== 'object') return;
+    if (item.active === false || item.departed === true) return;
+    const st = String(item.status || '').trim().toUpperCase();
+    if (st === 'INACTIVE' || st === 'DEPARTED' || st === 'REVOKED' || st === 'LEFT') return;
+    const email = normalizeBookingTextNfc(item.email || item.salesEmail || '').trim().toLowerCase();
+    if (!email || !email.includes('@') || seen.has(email)) return;
+    seen.add(email);
+    const name = normalizeBookingTextNfc(item.name || item.displayName || item.salesName || email.split('@')[0]).trim();
+    const zaloPhone = normalizePhoneDigits(item.zaloPhone || item.zalo || item.phone || '');
+    out.push({
+      email,
+      name: name || email,
+      zaloPhone,
+      phone: normalizePhoneDigits(item.phone || item.zaloPhone || ''),
+      branchCode: normalizeBookingTextNfc(item.branchCode || '').trim(),
+      isDefault
+    });
+  };
+
+  const normAssigned = normalizeBookingTextNfc(assignedSalesEmail || '').trim().toLowerCase();
+  const rawList = Array.isArray(activeSalesList) ? activeSalesList : [];
+  let assignedFoundActive = false;
+
+  for (const s of rawList) {
+    const sEmail = typeof s === 'string'
+      ? s.trim().toLowerCase()
+      : String(s?.email || s?.salesEmail || '').trim().toLowerCase();
+    const isMatch = Boolean(normAssigned && sEmail === normAssigned);
+    if (isMatch) {
+      const inactive = typeof s === 'object' && (
+        s.active === false
+        || s.departed === true
+        || ['INACTIVE', 'DEPARTED', 'REVOKED', 'LEFT'].includes(String(s.status || '').trim().toUpperCase())
+      );
+      if (!inactive) assignedFoundActive = true;
+    }
+    pushEntry(s, isMatch);
+  }
+
+  if (normAssigned && normAssigned.includes('@') && !seen.has(normAssigned)) {
+    // Only inject assignedSalesEmail if it was not explicitly excluded as inactive in activeSalesList
+    const explicitlyInactive = rawList.some((s) => {
+      if (!s || typeof s !== 'object') return false;
+      const e = String(s.email || s.salesEmail || '').trim().toLowerCase();
+      if (e !== normAssigned) return false;
+      const st = String(s.status || '').trim().toUpperCase();
+      return s.active === false || s.departed === true || ['INACTIVE', 'DEPARTED', 'REVOKED', 'LEFT'].includes(st);
+    });
+    if (!explicitlyInactive) {
+      out.unshift({
+        email: normAssigned,
+        name: normalizeBookingTextNfc(assignedSalesName || normAssigned.split('@')[0]).trim() || normAssigned,
+        zaloPhone: '',
+        phone: '',
+        branchCode: '',
+        isDefault: true
+      });
+      assignedFoundActive = true;
+    }
+  }
+
+  return {
+    sales: out,
+    defaultSelectedEmail: assignedFoundActive ? normAssigned : (out[0]?.email || ADMIN_QUEUE_VALUE),
+    hasAssignedActiveSales: assignedFoundActive
+  };
+}
+
+export function syncGuestNameInBookingText(currentText, guestName) {
+  const cleanGuest = stripNetPriceLinesFromBookingText(guestName || '').replace(/\r?\n/g, ' ').trim();
+  const text = normalizeBookingTextNfc(currentText || '');
+  const lines = text ? text.split(/\r?\n/) : [];
+  const guestIdx = lines.findIndex((ln) => /^\s*T[eê]n\s*kh[aá]ch\s*:/i.test(ln));
+
+  if (!cleanGuest) {
+    if (guestIdx >= 0) lines.splice(guestIdx, 1);
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  const nextLine = `Tên khách: ${cleanGuest}`;
+  if (guestIdx >= 0) {
+    lines[guestIdx] = nextLine;
+    return lines.join('\n').trim();
+  }
+
+  const totalIdx = lines.findIndex((ln) => /^\s*T[oổ]ng\s*ti[eề]n\s*d[uự]\s*ki[eế]n\s*:/i.test(ln));
+  if (totalIdx >= 0) {
+    lines.splice(totalIdx, 0, nextLine);
+  } else {
+    lines.push(nextLine);
+  }
+  return lines.join('\n').trim();
+}
+
+function normalizeForCompare(str) {
+  return normalizeBookingTextNfc(str || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function detectManualEditMismatch(editedText, structuredSnapshot = {}) {
+  const snap = structuredSnapshot && typeof structuredSnapshot === 'object' ? structuredSnapshot : {};
+  const text = normalizeBookingTextNfc(editedText || '');
+  const normText = normalizeForCompare(text);
+  const reasons = [];
+
+  const quoteCode = String(snap.quoteCode || '').trim().toUpperCase();
+  if (quoteCode && !text.toUpperCase().includes(quoteCode)) {
+    reasons.push('quoteCode');
+  }
+
+  const productTitle = normalizeForCompare(snap.productTitle || '');
+  if (productTitle && !normText.includes(productTitle)) {
+    reasons.push('productTitle');
+  }
+
+  const dateText = normalizeForCompare(snap.stayDates || snap.useDate || '');
+  if (dateText && !normText.includes(dateText)) {
+    reasons.push('date');
+  }
+
+  const paxText = normalizeForCompare(snap.paxSummary || '');
+  if (paxText && !normText.includes(paxText)) {
+    reasons.push('pax');
+  }
+
+  const totalVnd = Number(snap.totalVnd);
+  if (Number.isFinite(totalVnd) && totalVnd > 0) {
+    const rounded = Math.round(totalVnd);
+    const dotFmt = String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const commaFmt = String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const plainFmt = String(rounded);
+    const hasExpectedPrice =
+      text.includes(dotFmt) || text.includes(commaFmt) || text.includes(plainFmt);
+    if (!hasExpectedPrice) {
+      reasons.push('totalVnd');
+    } else {
+      const totalLine = text.split(/\r?\n/).find((ln) => /^\s*T[oổ]ng\s*ti[eề]n\s*d[uự]\s*ki[eế]n\s*:/i.test(ln));
+      if (totalLine) {
+        const digitsOnly = totalLine.replace(/[^\d]/g, '');
+        if (digitsOnly && Number(digitsOnly) !== rounded) {
+          reasons.push('totalVnd');
+        }
+      }
+    }
+  } else {
+    const totalLine = text.split(/\r?\n/).find((ln) => /^\s*T[oổ]ng\s*ti[eề]n\s*d[uự]\s*ki[eế]n\s*:/i.test(ln));
+    if (totalLine && /\d{4,}/.test(totalLine.replace(/[.,\s]/g, ''))) {
+      reasons.push('totalVnd');
+    }
+  }
+
+  const diverged = reasons.length > 0;
+  return {
+    diverged,
+    reasons,
+    warningText: diverged ? MANUAL_EDIT_MISMATCH_WARNING : ''
+  };
 }
 
 export function buildSharedBookingRequestDraft(input = {}) {
   const src = input && typeof input === 'object' ? input : {};
   const entryPoint = SHARED_BOOKING_ENTRY_POINTS.includes(src.entryPoint) ? src.entryPoint : 'hotel';
-  const quoteCode = String(src.quoteCode || '').trim().toUpperCase();
-  const productTitle = normalizeBookingTextNfc(src.productTitle || src.hotelName || src.title || '').trim();
-  const guestName = normalizeBookingTextNfc(src.guestName || '').trim();
-  const totalVnd = Number(src.totalVnd || 0);
-  const priceText = totalVnd > 0
-    ? `${Math.round(totalVnd).toLocaleString('vi-VN')}đ`
-    : 'Nhờ Sales xác nhận';
+  const entryPointLabel = ENTRY_POINT_LABELS[entryPoint] || ENTRY_POINT_LABELS.hotel;
+  const quoteCode = normalizeBookingTextNfc(src.quoteCode || '').trim().toUpperCase();
+  const productTitle = stripNetPriceLinesFromBookingText(src.productTitle || src.hotelName || src.title || '');
+  const roomName = stripNetPriceLinesFromBookingText(src.roomName || '');
+  const stayDatesRaw = normalizeBookingTextNfc(
+    src.stayDates || ([src.checkIn || src.fromDate, src.checkOut || src.toDate].filter(Boolean).join(' - '))
+  ).trim();
+  const useDate = normalizeBookingTextNfc(src.useDate || '').trim();
+  const dateLabel = stayDatesRaw || useDate;
+  const paxSummary = normalizeBookingTextNfc(
+    src.paxSummary || (
+      src.adults
+        ? `${src.adults} người lớn${Number(src.children || 0) > 0 ? `, ${src.children} trẻ em` : ''}${Number(src.roomsCount || src.rooms || 0) > 0 ? ` (${src.roomsCount || src.rooms} phòng)` : ''}`
+        : ''
+    )
+  ).trim();
+  const pickupPoint = stripNetPriceLinesFromBookingText(src.pickupPoint || '');
+  const priceGroup = stripNetPriceLinesFromBookingText(src.priceGroup || '');
+  const guestName = stripNetPriceLinesFromBookingText(src.guestName || '').replace(/\r?\n/g, ' ').trim();
+
+  const rawTotal = src.totalVnd === null || src.totalVnd === undefined || src.totalVnd === ''
+    ? NaN
+    : Number(src.totalVnd);
+  const totalVnd = Number.isFinite(rawTotal) && rawTotal > 0 ? Math.round(rawTotal) : null;
+  const priceText = formatVndPrice(totalVnd);
+
   const lines = [];
   if (quoteCode) lines.push(`MÃ BÁO GIÁ: ${quoteCode}`);
+  lines.push(`Phân hệ: ${entryPointLabel}`);
   if (productTitle) lines.push(`Sản phẩm: ${productTitle}`);
-  if (src.stayDates || src.useDate) lines.push(`Thời gian: ${normalizeBookingTextNfc(src.stayDates || src.useDate)}`);
-  if (src.paxSummary) lines.push(`Số lượng: ${normalizeBookingTextNfc(src.paxSummary)}`);
+  if (roomName && !productTitle.toLowerCase().includes(roomName.toLowerCase())) {
+    lines.push(`Hạng phòng / Dịch vụ: ${roomName}`);
+  }
+  if (stayDatesRaw) {
+    lines.push(`Thời gian: ${stayDatesRaw}`);
+  } else if (useDate) {
+    lines.push(`Ngày sử dụng: ${useDate}`);
+  }
+  if (pickupPoint) lines.push(`Điểm đón: ${pickupPoint}`);
+  if (priceGroup) lines.push(`Nhóm giá: ${priceGroup}`);
+  if (paxSummary) lines.push(`Số lượng: ${paxSummary}`);
   if (guestName) lines.push(`Tên khách: ${guestName}`);
   lines.push(`Tổng tiền dự kiến: ${priceText}`);
-  if (src.extraBody) lines.push(stripNetPriceLinesFromBookingText(src.extraBody));
+  if (src.extraBody) {
+    const cleanExtra = stripNetPriceLinesFromBookingText(src.extraBody);
+    if (cleanExtra) lines.push(cleanExtra);
+  }
+
   const bodyText = stripNetPriceLinesFromBookingText(lines.join('\n'));
-  return {
+  const explicitReqId = String(src.clientRequestId || src.idempotencyKey || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 80);
+  const requestId = explicitReqId || buildClientBookingRequestId({
+    entryPoint,
+    quoteCode,
+    senderKey: src.ctvUid || src.ctvEmail || src.ctvPhone || src.phone || 'ctv',
+    itemKey: src.hotelPublicId || src.hotelId || productTitle || entryPoint,
+    hourBucket: src.hourBucket || ''
+  });
+
+  const structuredSnapshot = sanitizeBookingSnapshotNoNet({
     entryPoint,
     quoteCode,
     productTitle,
-    guestName,
-    totalVnd: totalVnd > 0 ? Math.round(totalVnd) : null,
+    roomName,
+    stayDates: stayDatesRaw,
+    useDate,
+    dateLabel,
+    paxSummary,
+    pickupPoint,
+    priceGroup,
+    totalVnd,
     priceText,
-    bodyText
+    checkIn: src.checkIn || src.fromDate || '',
+    checkOut: src.checkOut || src.toDate || '',
+    roomsCount: Number(src.roomsCount || src.rooms || 0) || null,
+    nightsCount: Number(src.nightsCount || src.nights || 0) || null,
+    adults: Number(src.adults || 0) || null,
+    children: Number(src.children || 0) || null
+  });
+
+  return {
+    entryPoint,
+    entryPointLabel,
+    quoteCode,
+    productTitle,
+    roomName,
+    stayDates: stayDatesRaw,
+    useDate,
+    paxSummary,
+    guestName,
+    totalVnd,
+    priceText,
+    bodyText,
+    requestId,
+    idempotencyKey: requestId,
+    structuredSnapshot
   };
 }
 
-export function openSharedBookingRequestModal(options = {}) {
-  const draft = buildSharedBookingRequestDraft(options);
-  if (typeof options.onFallback === 'function') {
-    return options.onFallback(draft);
+const MODAL_CSS = `
+dialog.tt-sbm-dialog {
+  width: min(620px, calc(100vw - 24px));
+  max-width: 100%;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid #d4e1db;
+  border-radius: 16px;
+  background: #ffffff;
+  color: #162621;
+  box-shadow: 0 20px 50px rgba(15, 36, 30, 0.24);
+  overflow: hidden;
+  font-family: inherit;
+}
+dialog.tt-sbm-dialog::backdrop {
+  background: rgba(15, 36, 30, 0.48);
+  backdrop-filter: blur(2px);
+}
+.tt-sbm-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 24px);
+}
+.tt-sbm-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  background: #f3f8f6;
+  border-bottom: 1px solid #dce8e2;
+}
+.tt-sbm-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #12332b;
+  line-height: 1.3;
+}
+.tt-sbm-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.tt-sbm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: #e2efe9;
+  color: #163a32;
+}
+.tt-sbm-badge--quote {
+  background: #fef3c7;
+  color: #92400e;
+}
+.tt-sbm-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid #cbd9d2;
+  background: #ffffff;
+  color: #314b43;
+  cursor: pointer;
+}
+.tt-sbm-body {
+  padding: 14px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tt-sbm-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+@media (max-width: 600px) {
+  .tt-sbm-grid { grid-template-columns: 1fr; }
+  dialog.tt-sbm-dialog {
+    width: calc(100vw - 12px);
+    max-height: calc(100dvh - 12px);
+    border-radius: 14px;
   }
-  return draft;
+}
+.tt-sbm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #254038;
+}
+.tt-sbm-field input,
+.tt-sbm-field select,
+.tt-sbm-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #c6d7cf;
+  border-radius: 10px;
+  padding: 9px 11px;
+  font: inherit;
+  font-weight: 400;
+  font-size: 0.9rem;
+  color: #162621;
+  background: #ffffff;
+}
+.tt-sbm-field textarea {
+  min-height: 168px;
+  resize: vertical;
+  line-height: 1.48;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+}
+.tt-sbm-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: #4f6b62;
+}
+.tt-sbm-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+.tt-sbm-warning[hidden] { display: none; }
+.tt-sbm-status {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  background: #eef6f2;
+  border: 1px solid #bdd8cb;
+  color: #143a30;
+}
+.tt-sbm-status[hidden] { display: none; }
+.tt-sbm-status.is-error {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+.tt-sbm-status.is-warn {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+.tt-sbm-footer {
+  padding: 12px 18px 16px;
+  border-top: 1px solid #dce8e2;
+  background: #fafcfb;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tt-sbm-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 600px) {
+  .tt-sbm-actions { grid-template-columns: 1fr; }
+}
+.tt-sbm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid #c6d7cf;
+  background: #ffffff;
+  color: #163a32;
+  font: inherit;
+  font-size: 0.87rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tt-sbm-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.tt-sbm-btn--web {
+  background: #163a32;
+  border-color: #163a32;
+  color: #ffffff;
+}
+.tt-sbm-btn--email {
+  background: #edf5f1;
+  border-color: #9fc2b3;
+  color: #12332b;
+}
+.tt-sbm-btn--zalo {
+  background: #0068ff;
+  border-color: #0068ff;
+  color: #ffffff;
+}
+.tt-sbm-secondary-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tt-sbm-copy-btn {
+  border: 0;
+  background: transparent;
+  color: #1d5748;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 2px;
+  text-decoration: underline;
+}
+`;
+
+function ensureModalStyles(doc) {
+  if (!doc || !doc.head || doc.getElementById(MODAL_STYLE_ID)) return;
+  const st = doc.createElement('style');
+  st.id = MODAL_STYLE_ID;
+  st.textContent = MODAL_CSS;
+  doc.head.appendChild(st);
+}
+
+function makeSvgIcon(doc, kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const add = (tag, attrs) => {
+    const node = doc.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    svg.appendChild(node);
+  };
+  if (kind === 'close') {
+    add('line', { x1: '18', y1: '6', x2: '6', y2: '18' });
+    add('line', { x1: '6', y1: '6', x2: '18', y2: '18' });
+  } else if (kind === 'warn') {
+    add('path', { d: 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z' });
+    add('line', { x1: '12', y1: '9', x2: '12', y2: '13' });
+    add('line', { x1: '12', y1: '17', x2: '12.01', y2: '17' });
+  } else if (kind === 'web') {
+    add('line', { x1: '22', y1: '2', x2: '11', y2: '13' });
+    add('polygon', { points: '22 2 15 22 11 13 2 9 22 2' });
+  } else if (kind === 'email') {
+    add('rect', { x: '2', y: '4', width: '20', height: '16', rx: '2' });
+    add('path', { d: 'm22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7' });
+  } else if (kind === 'zalo') {
+    add('path', { d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' });
+  }
+  return svg;
+}
+
+function buildZaloDeepLink(salesRecord) {
+  const phone = normalizePhoneDigits(salesRecord?.zaloPhone || salesRecord?.phone || '');
+  if (phone && phone.length >= 9) return `https://zalo.me/${encodeURIComponent(phone)}`;
+  return 'https://chat.zalo.me/';
+}
+
+export function openSharedBookingRequestModal(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const draft = buildSharedBookingRequestDraft(opts);
+
+  if (typeof document === 'undefined' || opts.headless === true || opts.forceFallback === true) {
+    if (typeof opts.onFallback === 'function') {
+      return opts.onFallback(draft);
+    }
+    return draft;
+  }
+
+  const doc = opts.document || document;
+  ensureModalStyles(doc);
+
+  const prev = doc.getElementById(MODAL_DOM_ID);
+  if (prev) prev.remove();
+
+  const salesState = normalizeSalesList(
+    opts.activeSalesList,
+    opts.assignedSalesEmail || '',
+    opts.assignedSalesName || ''
+  );
+
+  const state = {
+    requestId: draft.requestId,
+    idempotencyKey: draft.idempotencyKey,
+    entryPoint: draft.entryPoint,
+    quoteCode: draft.quoteCode,
+    guestName: draft.guestName,
+    bodyText: draft.bodyText,
+    selectedSalesEmail: salesState.defaultSelectedEmail,
+    manualEditDiverged: false,
+    mismatchReasons: [],
+    channelsDispatched: [],
+    submitting: false,
+    lastResponse: null
+  };
+
+  const dialog = doc.createElement('dialog');
+  dialog.id = MODAL_DOM_ID;
+  dialog.className = 'tt-sbm-dialog';
+  dialog.dataset.entryPoint = draft.entryPoint;
+  dialog.dataset.requestId = state.requestId;
+  dialog.setAttribute('aria-label', `Gửi yêu cầu đặt dịch vụ - ${draft.entryPointLabel}`);
+
+  const shell = doc.createElement('div');
+  shell.className = 'tt-sbm-shell';
+
+  // Header
+  const header = doc.createElement('div');
+  header.className = 'tt-sbm-header';
+  const headLeft = doc.createElement('div');
+  const titleEl = doc.createElement('h3');
+  titleEl.className = 'tt-sbm-title';
+  titleEl.textContent = `Gửi yêu cầu đặt dịch vụ · ${draft.entryPointLabel}`;
+  const badges = doc.createElement('div');
+  badges.className = 'tt-sbm-badges';
+  const reqBadge = doc.createElement('span');
+  reqBadge.className = 'tt-sbm-badge';
+  reqBadge.dataset.ttSbm = 'request-id-badge';
+  reqBadge.textContent = `Mã YC: ${state.requestId}`;
+  badges.appendChild(reqBadge);
+  if (draft.quoteCode) {
+    const quoteBadge = doc.createElement('span');
+    quoteBadge.className = 'tt-sbm-badge tt-sbm-badge--quote';
+    quoteBadge.dataset.ttSbm = 'quote-code-badge';
+    quoteBadge.textContent = `Báo giá: ${draft.quoteCode}`;
+    badges.appendChild(quoteBadge);
+  }
+  headLeft.append(titleEl, badges);
+
+  const closeBtn = doc.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'tt-sbm-close';
+  closeBtn.setAttribute('aria-label', 'Đóng');
+  closeBtn.appendChild(makeSvgIcon(doc, 'close'));
+  header.append(headLeft, closeBtn);
+
+  // Body
+  const body = doc.createElement('div');
+  body.className = 'tt-sbm-body';
+
+  const topGrid = doc.createElement('div');
+  topGrid.className = 'tt-sbm-grid';
+
+  // Sales Selector
+  const salesField = doc.createElement('label');
+  salesField.className = 'tt-sbm-field';
+  salesField.textContent = 'Sales tiếp nhận';
+  const salesSelect = doc.createElement('select');
+  salesSelect.dataset.ttSbm = 'sales-select';
+  for (const s of salesState.sales) {
+    const opt = doc.createElement('option');
+    opt.value = s.email;
+    opt.textContent = s.isDefault ? `${s.name} (Sales phụ trách)` : `${s.name} (${s.email})`;
+    salesSelect.appendChild(opt);
+  }
+  const adminOpt = doc.createElement('option');
+  adminOpt.value = ADMIN_QUEUE_VALUE;
+  adminOpt.textContent = 'Hàng chờ Quản trị (Admin phân công Sales)';
+  salesSelect.appendChild(adminOpt);
+  salesSelect.value = state.selectedSalesEmail;
+  salesField.appendChild(salesSelect);
+  const salesHint = doc.createElement('p');
+  salesHint.className = 'tt-sbm-hint';
+  salesHint.textContent = salesState.hasAssignedActiveSales
+    ? 'Mặc định gửi Sales phụ trách của bạn; có thể đổi sang Sales khác.'
+    : 'Chưa gán Sales cố định — chọn Sales phụ trách hoặc Hàng chờ Quản trị.';
+  salesField.appendChild(salesHint);
+
+  // Optional Guest Name
+  const guestField = doc.createElement('label');
+  guestField.className = 'tt-sbm-field';
+  guestField.textContent = 'Tên khách (không bắt buộc)';
+  const guestInput = doc.createElement('input');
+  guestInput.type = 'text';
+  guestInput.maxLength = 120;
+  guestInput.value = state.guestName;
+  guestInput.placeholder = 'VD: Anh Nguyễn Minh Quân';
+  guestInput.dataset.ttSbm = 'guest-name';
+  guestField.appendChild(guestInput);
+  const guestHint = doc.createElement('p');
+  guestHint.className = 'tt-sbm-hint';
+  guestHint.textContent = 'Tự động cập nhật vào nội dung yêu cầu bên dưới.';
+  guestField.appendChild(guestHint);
+
+  topGrid.append(salesField, guestField);
+
+  // Editable Mail-Style Textarea
+  const textField = doc.createElement('label');
+  textField.className = 'tt-sbm-field';
+  textField.textContent = 'Nội dung gửi Sales (có thể chỉnh sửa trước khi gửi)';
+  const textarea = doc.createElement('textarea');
+  textarea.dataset.ttSbm = 'body-textarea';
+  textarea.maxLength = 3000;
+  textarea.value = state.bodyText;
+  textField.appendChild(textarea);
+
+  // Manual-Edit Mismatch Warning (non-blocking)
+  const warnBox = doc.createElement('div');
+  warnBox.className = 'tt-sbm-warning';
+  warnBox.dataset.ttSbm = 'mismatch-warning';
+  warnBox.setAttribute('role', 'alert');
+  warnBox.hidden = true;
+  const warnTextEl = doc.createElement('span');
+  warnTextEl.textContent = MANUAL_EDIT_MISMATCH_WARNING;
+  warnBox.append(makeSvgIcon(doc, 'warn'), warnTextEl);
+
+  // Delivery Status Box
+  const statusBox = doc.createElement('div');
+  statusBox.className = 'tt-sbm-status';
+  statusBox.dataset.ttSbm = 'status-box';
+  statusBox.setAttribute('role', 'status');
+  statusBox.hidden = true;
+
+  body.append(topGrid, textField, warnBox, statusBox);
+
+  // Footer with 3 delivery channel buttons
+  const footer = doc.createElement('div');
+  footer.className = 'tt-sbm-footer';
+  const actionsRow = doc.createElement('div');
+  actionsRow.className = 'tt-sbm-actions';
+
+  const makeChannelBtn = (channel, label, cls) => {
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = `tt-sbm-btn ${cls}`;
+    btn.dataset.ttSbm = `btn-${channel}`;
+    btn.dataset.channel = channel;
+    const span = doc.createElement('span');
+    span.textContent = label;
+    btn.append(makeSvgIcon(doc, channel), span);
+    return btn;
+  };
+
+  const btnWeb = makeChannelBtn('web', CHANNEL_LABELS.web, 'tt-sbm-btn--web');
+  const btnEmail = makeChannelBtn('email', CHANNEL_LABELS.email, 'tt-sbm-btn--email');
+  const btnZalo = makeChannelBtn('zalo', CHANNEL_LABELS.zalo, 'tt-sbm-btn--zalo');
+  actionsRow.append(btnWeb, btnEmail, btnZalo);
+
+  const secondaryRow = doc.createElement('div');
+  secondaryRow.className = 'tt-sbm-secondary-row';
+  const idHint = doc.createElement('span');
+  idHint.className = 'tt-sbm-hint';
+  idHint.textContent = 'Cả 3 kênh dùng chung 1 Mã yêu cầu & đều bật chuông thông báo cho Sales.';
+  const copyBtn = doc.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'tt-sbm-copy-btn';
+  copyBtn.dataset.ttSbm = 'btn-copy';
+  copyBtn.textContent = 'Sao chép nội dung';
+  secondaryRow.append(idHint, copyBtn);
+
+  footer.append(actionsRow, secondaryRow);
+  shell.append(header, body, footer);
+  dialog.appendChild(shell);
+
+  const updateMismatchUi = () => {
+    const res = detectManualEditMismatch(textarea.value, draft.structuredSnapshot);
+    state.manualEditDiverged = res.diverged;
+    state.mismatchReasons = res.reasons;
+    warnBox.hidden = !res.diverged;
+    if (res.diverged) warnTextEl.textContent = res.warningText;
+  };
+
+  const showStatus = (msg, tone = 'ok') => {
+    statusBox.hidden = false;
+    statusBox.className = `tt-sbm-status${tone === 'error' ? ' is-error' : (tone === 'warn' ? ' is-warn' : '')}`;
+    statusBox.textContent = normalizeBookingTextNfc(msg);
+  };
+
+  const setButtonsDisabled = (flag) => {
+    btnWeb.disabled = flag;
+    btnEmail.disabled = flag;
+    btnZalo.disabled = flag;
+  };
+
+  const getSelectedSalesRecord = () => {
+    const val = salesSelect.value;
+    if (!val || val === ADMIN_QUEUE_VALUE) {
+      return { email: '', name: 'Chờ Quản trị phân công', zaloPhone: '', phone: '', isAdminQueue: true };
+    }
+    const found = salesState.sales.find((s) => s.email === val);
+    return found ? { ...found, isAdminQueue: false } : { email: val, name: val, zaloPhone: '', phone: '', isAdminQueue: false };
+  };
+
+  const buildPayloadForChannel = (channel) => {
+    const cleanBody = stripNetPriceLinesFromBookingText(textarea.value);
+    const salesRec = getSelectedSalesRecord();
+    const cleanGuest = stripNetPriceLinesFromBookingText(guestInput.value).replace(/\r?\n/g, ' ').trim();
+    const mismatch = detectManualEditMismatch(cleanBody, draft.structuredSnapshot);
+    state.manualEditDiverged = mismatch.diverged;
+    state.mismatchReasons = mismatch.reasons;
+
+    return {
+      intent: opts.intent || opts.requestKind || 'CONFIRM_BOOKING',
+      requestKind: opts.intent || opts.requestKind || 'CONFIRM_BOOKING',
+      entryPoint: draft.entryPoint,
+      channel,
+      clientRequestId: state.requestId,
+      idempotencyKey: state.idempotencyKey,
+      quoteCode: draft.quoteCode,
+      quoteVersion: Number(opts.quoteVersion || 1) || 1,
+      hotelId: String(opts.hotelId || opts.hotelPublicId || '').trim(),
+      hotelPublicId: String(opts.hotelPublicId || opts.hotelId || '').trim(),
+      hotelName: draft.productTitle,
+      productTitle: draft.productTitle,
+      roomName: draft.roomName,
+      checkIn: String(opts.checkIn || opts.fromDate || '').trim(),
+      checkOut: String(opts.checkOut || opts.toDate || '').trim(),
+      useDate: draft.useDate,
+      stayDates: draft.stayDates,
+      roomsCount: Number(opts.roomsCount || opts.rooms || 1) || 1,
+      nightsCount: Number(opts.nightsCount || opts.nights || 0) || 0,
+      quotedRoomNights: Number(opts.quotedRoomNights || 0) || 0,
+      adults: Number(opts.adults || 2) || 2,
+      children: Number(opts.children || 0) || 0,
+      childAges: opts.childAges || opts.childrenAges || '',
+      guestName: cleanGuest,
+      name: normalizeBookingTextNfc(opts.name || opts.ctvName || cleanGuest || '').trim(),
+      ctvUid: String(opts.ctvUid || '').trim(),
+      ctvEmail: String(opts.ctvEmail || '').trim(),
+      ctvName: normalizeBookingTextNfc(opts.ctvName || opts.name || '').trim(),
+      phone: String(opts.phone || opts.ctvPhone || '').trim(),
+      assignedSalesEmail: salesRec.email,
+      assignedSalesName: salesRec.name,
+      routeToAdminQueue: salesRec.isAdminQueue === true,
+      totalVnd: draft.totalVnd,
+      priceText: draft.priceText,
+      manualEditDiverged: mismatch.diverged,
+      structuredSnapshot: draft.structuredSnapshot,
+      summary: cleanBody,
+      notes: cleanBody,
+      quoteText: cleanBody,
+      bodyText: cleanBody
+    };
+  };
+
+  const copyTextSafe = async (txt) => {
+    const clean = stripNetPriceLinesFromBookingText(txt);
+    try {
+      if (typeof navigator !== 'undefined' && navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(clean);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  };
+
+  const submitChannel = async (channel) => {
+    if (!SHARED_BOOKING_CHANNELS.includes(channel) || state.submitting) return null;
+    state.submitting = true;
+    setButtonsDisabled(true);
+    updateMismatchUi();
+
+    const payload = buildPayloadForChannel(channel);
+    const salesRec = getSelectedSalesRecord();
+    let result = null;
+
+    try {
+      if (typeof opts.onSubmit === 'function') {
+        const customRes = await opts.onSubmit(payload);
+        result = customRes && typeof customRes === 'object'
+          ? { ok: customRes.ok !== false, requestId: customRes.requestId || state.requestId, ...customRes }
+          : { ok: true, requestId: state.requestId };
+      } else {
+        const transport = typeof opts.transport === 'function' ? opts.transport : globalThis.fetch;
+        if (typeof transport !== 'function') {
+          throw new Error('Không tìm thấy kết nối mạng để gửi yêu cầu.');
+        }
+        const headers = { 'Content-Type': 'application/json' };
+        if (typeof opts.getAuthToken === 'function') {
+          const tok = await opts.getAuthToken().catch(() => '');
+          if (tok) headers.Authorization = `Bearer ${tok}`;
+        }
+        const res = await transport(opts.endpoint || '/api/submit-ticket', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload)
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.ok) {
+          throw new Error(json?.message || json?.error || `Lỗi gửi yêu cầu (HTTP ${res.status})`);
+        }
+        result = json;
+      }
+
+      if (result.requestId) {
+        state.requestId = String(result.requestId);
+        state.idempotencyKey = state.requestId;
+        dialog.dataset.requestId = state.requestId;
+        reqBadge.textContent = `Mã YC: ${state.requestId}`;
+      }
+      if (!state.channelsDispatched.includes(channel)) {
+        state.channelsDispatched.push(channel);
+      }
+      state.lastResponse = result;
+
+      if (channel === 'web') {
+        showStatus(`Đã gửi yêu cầu trên Web & bật chuông Sales · Mã YC: ${state.requestId}`, 'ok');
+      } else if (channel === 'email') {
+        const emailSent = Boolean(result?.emailDelivery?.sent ?? result?.emailSent);
+        const emailReason = String(result?.emailDelivery?.reason || result?.emailReason || '').trim();
+        if (emailSent) {
+          showStatus(`Đã gửi Email cho Sales & bật chuông thông báo · Mã YC: ${state.requestId}`, 'ok');
+        } else {
+          showStatus(
+            `Đã tạo mã YC ${state.requestId} & bật chuông Sales (Email chưa gửi được${emailReason ? `: ${emailReason}` : ''}).`,
+            'warn'
+          );
+        }
+      } else if (channel === 'zalo') {
+        const copied = await copyTextSafe(payload.bodyText);
+        const zaloUrl = buildZaloDeepLink(salesRec);
+        if (typeof opts.openUrl === 'function') {
+          opts.openUrl(zaloUrl);
+        } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
+          try { window.open(zaloUrl, '_blank', 'noopener,noreferrer'); } catch (_) {}
+        }
+        result.zaloUrl = zaloUrl;
+        result.copiedText = copied;
+        result.zaloDeliveryStatus = 'opened_client_handoff';
+        showStatus(
+          `${ZALO_HANDOFF_HONEST_STATUS} (Mã YC: ${state.requestId}${copied ? ', đã sao chép nội dung' : ''})`,
+          'warn'
+        );
+      }
+
+      if (typeof opts.onSuccess === 'function') {
+        opts.onSuccess(result, payload);
+      }
+      return result;
+    } catch (err) {
+      showStatus(err?.message || 'Chưa gửi được yêu cầu. Vui lòng thử lại.', 'error');
+      return { ok: false, error: err?.message || 'SUBMIT_FAILED' };
+    } finally {
+      state.submitting = false;
+      setButtonsDisabled(false);
+    }
+  };
+
+  salesSelect.addEventListener('change', () => {
+    state.selectedSalesEmail = salesSelect.value;
+  });
+
+  guestInput.addEventListener('input', () => {
+    state.guestName = normalizeBookingTextNfc(guestInput.value).trim();
+    const synced = syncGuestNameInBookingText(textarea.value, state.guestName);
+    textarea.value = synced;
+    state.bodyText = synced;
+    updateMismatchUi();
+  });
+
+  textarea.addEventListener('input', () => {
+    state.bodyText = normalizeBookingTextNfc(textarea.value);
+    updateMismatchUi();
+  });
+
+  btnWeb.addEventListener('click', () => { submitChannel('web'); });
+  btnEmail.addEventListener('click', () => { submitChannel('email'); });
+  btnZalo.addEventListener('click', () => { submitChannel('zalo'); });
+
+  copyBtn.addEventListener('click', async () => {
+    const ok = await copyTextSafe(textarea.value);
+    showStatus(ok ? 'Đã sao chép nội dung yêu cầu (đã lọc 100% giá NET).' : 'Không thể sao chép tự động — vui lòng bôi đen nội dung ở trên.', ok ? 'ok' : 'warn');
+  });
+
+  const close = () => {
+    try {
+      if (typeof dialog.close === 'function') dialog.close();
+    } catch (_) {}
+    dialog.removeAttribute('open');
+    if (dialog.parentNode) dialog.parentNode.removeChild(dialog);
+    if (typeof opts.onClose === 'function') opts.onClose({ ...state });
+  };
+
+  closeBtn.addEventListener('click', close);
+  dialog.addEventListener('cancel', (ev) => {
+    ev.preventDefault();
+    close();
+  });
+
+  const mountHost = opts.mountHost || doc.body;
+  if (mountHost) mountHost.appendChild(dialog);
+  try {
+    if (typeof dialog.showModal === 'function') {
+      dialog.showModal();
+    } else {
+      dialog.setAttribute('open', '');
+    }
+  } catch (_) {
+    dialog.setAttribute('open', '');
+  }
+
+  return {
+    ...draft,
+    dialog,
+    close,
+    submitChannel,
+    getState: () => ({
+      ...state,
+      selectedSales: getSelectedSalesRecord(),
+      bodyText: textarea.value
+    }),
+    setGuestName: (name) => {
+      guestInput.value = String(name ?? '');
+      guestInput.dispatchEvent(new Event('input', { bubbles: true }));
+    },
+    setBodyText: (txt) => {
+      textarea.value = String(txt ?? '');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    },
+    selectSales: (emailOrQueue) => {
+      salesSelect.value = emailOrQueue || ADMIN_QUEUE_VALUE;
+      salesSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  };
 }
