@@ -24,15 +24,24 @@ import {
 } from '../_lib/edgeAuth.js';
 import {
   COMMIT_2027_SHEET_ID,
+  FILE_CHUAN_CONTACT_TAB_GID,
+  FILE_CHUAN_CONTACT_TAB_NAME,
   FORBIDDEN_PRICE_SHEET_SHA256,
   NGUON_HANG_LIVE_SYNC_SPEC,
   OPS_COLLECTIONS,
+  PHAN_QUYEN_DETAIL_FLAGS,
+  PHAN_QUYEN_GROUP_COLS,
+  PHAN_QUYEN_TAB_GID,
+  PHAN_QUYEN_TAB_NAME,
+  PHAN_QUYEN_WORK_DIRECTORY_FIELDS,
   STAFF_ID_CANONICAL_RE,
   SUPPLIER_FUND_GROUP_KEYS,
+  buildCleanWorkDirectoryEntry,
   cleanOpsDocId,
   formatCanonicalBranchCode,
   isCanonicalStaffId,
   isLegacyOrCanonicalSupplierCode,
+  isTimesCompanyDomainEmail,
   isValidSupplierCodeV684,
   normalizeCanonicalStaffId,
   normalizeCommit2027Unit,
@@ -40,6 +49,7 @@ import {
   normalizeShortSupplierCode,
   normalizeSupplierFundGroupsV6820,
   parseNullableCommitNumber,
+  resolveEffectivePhanQuyenPermissions,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
@@ -76,7 +86,8 @@ export const BRIDGE_DOMAINS = Object.freeze([
   'reconcile_import',
   'staff_roster_staging',
   'nguon_hang_live_sync',
-  'unpriced_suppliers_sheet'
+  'unpriced_suppliers_sheet',
+  'work_directory_snapshot'
 ]);
 
 const BRIDGE_DOMAIN_SET = new Set(BRIDGE_DOMAINS);
@@ -216,7 +227,8 @@ const DOMAIN_HEADER_SIGNATURES = Object.freeze({
     ['email', 'ho ten', 'fullname', 'ma nv', 'staffid']
   ],
   nguon_hang_live_sync: [],
-  unpriced_suppliers_sheet: []
+  unpriced_suppliers_sheet: [],
+  work_directory_snapshot: []
 });
 
 export function validateBridgeHeaders(domain, headers) {
@@ -1646,6 +1658,344 @@ export function detectForbiddenStaffPayload(body) {
   return null;
 }
 
+const PHAN_QUYEN_GROUP_COL_SET = new Set(PHAN_QUYEN_GROUP_COLS.map((g) => g.col));
+const PHAN_QUYEN_DETAIL_COL_MAP = new Map(PHAN_QUYEN_DETAIL_FLAGS.map((d) => [d.col, d]));
+const PHAN_QUYEN_DETAIL_KEY_MAP = new Map(PHAN_QUYEN_DETAIL_FLAGS.map((d) => [d.key.toLowerCase(), d]));
+
+function colIndexToLetter(idx) {
+  let n = Math.floor(Number(idx) || 0);
+  if (n < 0) return '';
+  let out = '';
+  while (n >= 0) {
+    out = String.fromCharCode((n % 26) + 65) + out;
+    n = Math.floor(n / 26) - 1;
+  }
+  return out;
+}
+
+function parseOptionalSheetBool(val) {
+  if (val === true) return true;
+  if (val === false) return false;
+  if (val === null || val === undefined || val === '') return undefined;
+  const s = foldVi(val);
+  if (['true', '1', 'yes', 'x', 'co'].includes(s)) return true;
+  if (['false', '0', 'no', 'khong'].includes(s)) return false;
+  return undefined;
+}
+
+function isHistoricalStableKey(key) {
+  return /^HIST:/i.test(String(key || '').trim());
+}
+
+/**
+ * Enforces single source tab `PHÂN QUYỀN` (gid=2026122219) for staff_roster_staging.
+ * Rejects legacy / vertical / hidden tabs with 400 LEGACY_STAFF_TAB_DISABLED while
+ * remaining backward-compatible when both sourceTabGid and sourceTabName are omitted.
+ */
+export function validatePhanQuyenSourceTab(body = {}) {
+  const b = body && typeof body === 'object' ? body : {};
+  const meta = b.meta && typeof b.meta === 'object' ? b.meta : {};
+  const rawGid = b.sourceTabGid ?? b.tabGid ?? b.gid ?? meta.sourceTabGid ?? meta.tabGid ?? meta.gid;
+  const rawName = b.sourceTabName ?? b.tabName ?? b.sheetName ?? b.sourceTab
+    ?? meta.sourceTabName ?? meta.tabName ?? meta.sheetName ?? meta.sourceTab;
+
+  const gidStr = rawGid !== undefined && rawGid !== null ? String(rawGid).trim() : '';
+  const nameStr = rawName !== undefined && rawName !== null ? sanitizeOpsText(rawName, 120) : '';
+
+  if (!gidStr && !nameStr) {
+    return { ok: true, omitted: true, sourceTabGid: PHAN_QUYEN_TAB_GID, sourceTabName: PHAN_QUYEN_TAB_NAME };
+  }
+
+  if (gidStr && gidStr !== PHAN_QUYEN_TAB_GID) {
+    return {
+      ok: false,
+      error: 'LEGACY_STAFF_TAB_DISABLED',
+      message: `Chỉ chấp nhận nguồn duy nhất tab ${PHAN_QUYEN_TAB_NAME} (gid=${PHAN_QUYEN_TAB_GID}); các tab cũ/dọc/ẩn đã khóa.`,
+      expectedTabGid: PHAN_QUYEN_TAB_GID,
+      expectedTabName: PHAN_QUYEN_TAB_NAME,
+      receivedTabGid: gidStr,
+      receivedTabName: nameStr
+    };
+  }
+
+  if (nameStr) {
+    const folded = foldVi(nameStr).replace(/\s+/g, ' ');
+    if (folded !== foldVi(PHAN_QUYEN_TAB_NAME)) {
+      return {
+        ok: false,
+        error: 'LEGACY_STAFF_TAB_DISABLED',
+        message: `Tab nguồn "${nameStr}" đã ngừng dùng; chỉ chấp nhận tab chuẩn ${PHAN_QUYEN_TAB_NAME} (gid=${PHAN_QUYEN_TAB_GID}).`,
+        expectedTabGid: PHAN_QUYEN_TAB_GID,
+        expectedTabName: PHAN_QUYEN_TAB_NAME,
+        receivedTabGid: gidStr,
+        receivedTabName: nameStr
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    omitted: false,
+    sourceTabGid: gidStr || PHAN_QUYEN_TAB_GID,
+    sourceTabName: nameStr || PHAN_QUYEN_TAB_NAME
+  };
+}
+
+function mapPhanQuyenHeaderToField(headerText, colLetter) {
+  const f = foldVi(headerText || '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const upperCol = String(colLetter || '').toUpperCase();
+
+  // Exact column-letter group & detail flags take highest precision
+  if (PHAN_QUYEN_GROUP_COL_SET.has(upperCol)) return { kind: 'group', col: upperCol };
+  if (PHAN_QUYEN_DETAIL_COL_MAP.has(upperCol)) return { kind: 'detail', col: upperCol, def: PHAN_QUYEN_DETAIL_COL_MAP.get(upperCol) };
+  if (upperCol === 'R' || f === 'r' || f.includes('chot quyen') || f === 'approvedr') return { kind: 'field', field: 'approvedR' };
+  if (upperCol === 'AK' || f === 'ak' || f.includes('stable key') || f.includes('khoa on dinh') || f.includes('ma khoa')) return { kind: 'field', field: 'stableKey' };
+
+  // Header-name matching for flexible A:BJ column resolution
+  if (f === 'ma nv' || f === 'ma nhan vien' || f === 'staffid' || upperCol === 'B') return { kind: 'field', field: 'staffId' };
+  if (f === 'ho ten' || f === 'ho va ten' || f === 'fullname' || f === 'name' || upperCol === 'C') return { kind: 'field', field: 'fullName' };
+  if (f === 'van phong' || f === 'chi nhanh' || f === 'branch' || f === 'branchcode' || upperCol === 'D') return { kind: 'field', field: 'branch' };
+  if (f === 'trang thai' || f === 'status' || upperCol === 'E') return { kind: 'field', field: 'status' };
+  if (f.includes('chuc vu') || f === 'title' || f === 'position') return { kind: 'field', field: 'title' };
+  if (f.includes('vai tro') || f === 'role' || f === 'staffrole') return { kind: 'field', field: 'role' };
+  if (f.includes('email cong viec') || f.includes('email cong ty') || f === 'workemail' || f === 'companyemail') return { kind: 'field', field: 'workEmail' };
+  if (f.includes('email dang nhap') || f === 'loginemail' || f === 'email') return { kind: 'field', field: 'email' };
+  if (f.includes('sdt cong viec') || f.includes('dien thoai cong viec') || f === 'workphone' || f === 'companyphone') return { kind: 'field', field: 'workPhone' };
+  if (f.includes('zalo cong viec') || f === 'workzalo' || f === 'companyzalo') return { kind: 'field', field: 'workZalo' };
+  if (f.includes('ma gioi thieu') || f === 'referralcode' || f === 'staffcode') return { kind: 'field', field: 'referralCode' };
+  if (f.includes('cho duyet vai tro') || f.includes('pending role') || f === 'pendingroleverification') return { kind: 'field', field: 'pendingRoleVerification' };
+
+  const compact = f.replace(/\s+/g, '');
+  if (PHAN_QUYEN_DETAIL_KEY_MAP.has(compact)) {
+    const def = PHAN_QUYEN_DETAIL_KEY_MAP.get(compact);
+    return { kind: 'detail', col: def.col, def };
+  }
+  return null;
+}
+
+/**
+ * Parses and normalizes a 62-column horizontal PHÂN QUYỀN (A:BJ) row (object or array + headers)
+ * using header name + column letter + stable key AK (preserving HIST:NV024:29), and evaluates
+ * all 19 granular detail flags AL:BD via resolveEffectivePhanQuyenPermissions.
+ */
+export function parsePhanQuyenHorizontalRow(rawRow, { headers = null, rowNumber = 4 } = {}) {
+  const groups = {};
+  const detailFlags = {};
+  const extracted = {};
+
+  if (Array.isArray(rawRow)) {
+    const hdrList = Array.isArray(headers) ? headers : [];
+    const maxLen = Math.max(rawRow.length, hdrList.length);
+    for (let i = 0; i < maxLen; i++) {
+      const colLetter = colIndexToLetter(i);
+      const val = rawRow[i];
+      const mapped = mapPhanQuyenHeaderToField(hdrList[i] || '', colLetter);
+      if (!mapped) continue;
+      if (mapped.kind === 'group') {
+        const b = parseOptionalSheetBool(val);
+        if (b !== undefined) groups[mapped.col] = b;
+      } else if (mapped.kind === 'detail') {
+        const b = parseOptionalSheetBool(val);
+        if (b !== undefined) detailFlags[mapped.col] = b;
+      } else if (mapped.kind === 'field') {
+        if (extracted[mapped.field] === undefined || extracted[mapped.field] === '') {
+          extracted[mapped.field] = val;
+        }
+      }
+    }
+  } else if (rawRow && typeof rawRow === 'object') {
+    Object.assign(extracted, rawRow);
+    if (rawRow.groups && typeof rawRow.groups === 'object') {
+      for (const [k, v] of Object.entries(rawRow.groups)) {
+        const col = String(k || '').trim().toUpperCase();
+        const b = parseOptionalSheetBool(v);
+        if (PHAN_QUYEN_GROUP_COL_SET.has(col) && b !== undefined) groups[col] = b;
+      }
+    }
+    if (rawRow.detailFlags && typeof rawRow.detailFlags === 'object') {
+      for (const [k, v] of Object.entries(rawRow.detailFlags)) {
+        const col = String(k || '').trim().toUpperCase();
+        const b = parseOptionalSheetBool(v);
+        if (b === undefined) continue;
+        if (PHAN_QUYEN_DETAIL_COL_MAP.has(col)) {
+          detailFlags[col] = b;
+        } else {
+          const byKey = PHAN_QUYEN_DETAIL_KEY_MAP.get(String(k || '').trim().toLowerCase());
+          if (byKey) detailFlags[byKey.col] = b;
+        }
+      }
+    }
+    for (const [k, v] of Object.entries(rawRow)) {
+      const upper = String(k || '').trim().toUpperCase();
+      if (PHAN_QUYEN_GROUP_COL_SET.has(upper)) {
+        const b = parseOptionalSheetBool(v);
+        if (b !== undefined) groups[upper] = b;
+      } else if (PHAN_QUYEN_DETAIL_COL_MAP.has(upper)) {
+        const b = parseOptionalSheetBool(v);
+        if (b !== undefined) detailFlags[upper] = b;
+      } else if (upper.startsWith('COL_') && PHAN_QUYEN_GROUP_COL_SET.has(upper.slice(4))) {
+        const b = parseOptionalSheetBool(v);
+        if (b !== undefined) groups[upper.slice(4)] = b;
+      } else if (upper.startsWith('COL_') && PHAN_QUYEN_DETAIL_COL_MAP.has(upper.slice(4))) {
+        const b = parseOptionalSheetBool(v);
+        if (b !== undefined) detailFlags[upper.slice(4)] = b;
+      } else {
+        const byKey = PHAN_QUYEN_DETAIL_KEY_MAP.get(String(k || '').trim().toLowerCase());
+        if (byKey) {
+          const b = parseOptionalSheetBool(v);
+          if (b !== undefined) detailFlags[byKey.col] = b;
+        } else {
+          const mapped = mapPhanQuyenHeaderToField(k, '');
+          if (mapped?.kind === 'field' && (extracted[mapped.field] === undefined || extracted[mapped.field] === '')) {
+            extracted[mapped.field] = v;
+          }
+        }
+      }
+    }
+  }
+
+  const rawStaffId = sanitizeOpsText(extracted.staffId ?? extracted.maNv ?? extracted.maNV ?? extracted.B ?? '', 40);
+  const canonicalStaffId = normalizeCanonicalStaffId(rawStaffId);
+  const staffIdValid = isCanonicalStaffId(rawStaffId);
+  const fullName = sanitizeOpsText(extracted.fullName ?? extracted.name ?? extracted.hoTen ?? extracted.C ?? '', 120);
+  const loginEmail = normalizeEmail(extracted.email ?? extracted.loginEmail ?? '');
+  const workEmail = normalizeEmail(extracted.workEmail ?? extracted.companyEmail ?? '');
+  const primaryEmail = loginEmail || workEmail;
+  const branchRaw = sanitizeOpsText(extracted.branch ?? extracted.office ?? extracted.branchCode ?? extracted.D ?? '', 60);
+  const branchCode = formatCanonicalBranchCode(extracted.branchCode || branchRaw);
+  const statusRaw = sanitizeOpsText(extracted.status ?? extracted.trangThai ?? extracted.E ?? 'ACTIVE', 40);
+  const title = sanitizeOpsText(extracted.title ?? extracted.position ?? extracted.chucVu ?? '', 100);
+  const role = sanitizeOpsText(extracted.role ?? extracted.staffRole ?? 'sales', 40).toLowerCase() || 'sales';
+  const workPhone = sanitizeOpsText(extracted.workPhone ?? extracted.companyPhone ?? '', 40);
+  const workZalo = sanitizeOpsText(extracted.workZalo ?? extracted.companyZalo ?? '', 60);
+  const referralCode = sanitizeOpsText(extracted.referralCode ?? extracted.staffCode ?? '', 16).toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  const rawStableKey = sanitizeOpsText(
+    extracted.stableKey ?? extracted.colAK ?? extracted.AK ?? canonicalStaffId ?? rawStaffId,
+    80
+  );
+  const stableKey = rawStableKey || canonicalStaffId || rawStaffId.toUpperCase() || primaryEmail;
+  const isHistoricalKey = isHistoricalStableKey(stableKey);
+
+  const rawApprovedR = extracted.approvedR !== undefined
+    ? extracted.approvedR
+    : (extracted.R !== undefined ? extracted.R : extracted.chotQuyen);
+  const approvedRBool = parseOptionalSheetBool(rawApprovedR);
+  const hasExplicitPhanQuyenCols = Object.keys(groups).length > 0
+    || Object.keys(detailFlags).length > 0
+    || rawApprovedR !== undefined
+    || extracted.AK !== undefined
+    || extracted.colAK !== undefined
+    || extracted.stableKey !== undefined
+    || extracted.pendingRoleVerification !== undefined;
+
+  const permEval = resolveEffectivePhanQuyenPermissions({
+    staffId: canonicalStaffId || rawStaffId,
+    stableKey,
+    email: primaryEmail,
+    workEmail,
+    status: statusRaw,
+    approvedR: approvedRBool === true,
+    pendingRoleVerification: parseOptionalSheetBool(extracted.pendingRoleVerification) === true,
+    groups,
+    detailFlags
+  });
+
+  // Safety guard: never allow non-@timestravel.vn email to hold canSendSupplierEmail
+  if (!isTimesCompanyDomainEmail(primaryEmail)) {
+    permEval.effective.canSendSupplierEmail = false;
+  }
+
+  return {
+    rowNumber: Math.max(1, Math.floor(Number(extracted.sheetRowNumber ?? extracted.rowNumber ?? rowNumber) || 4)),
+    staffId: canonicalStaffId || rawStaffId.toUpperCase(),
+    rawStaffId,
+    canonicalStaffId,
+    staffIdValid,
+    stableKey,
+    isHistoricalKey,
+    fullName,
+    title,
+    role,
+    branch: branchRaw || branchCode,
+    branchCode,
+    email: primaryEmail,
+    workEmail: workEmail || (isTimesCompanyDomainEmail(primaryEmail) ? primaryEmail : ''),
+    workPhone,
+    workZalo,
+    referralCode,
+    status: statusRaw.toUpperCase(),
+    statusRaw,
+    isWorking: permEval.isWorking,
+    approvedR: permEval.isApprovedR,
+    isPendingRole: permEval.isPendingRole,
+    hasExplicitPhanQuyenCols,
+    groups,
+    detailFlags,
+    effectivePermissions: permEval.effective,
+    explicitFalseKeys: permEval.explicitFalseKeys
+  };
+}
+
+/**
+ * Clean 6-field Work Directory builder for File Chuẩn > THÔNG TIN LIÊN HỆ (gid=2026072701).
+ * Includes ONLY active (ĐANG LÀM) non-historical staff with strictly 6 fields:
+ * name, title, branch, workEmail, workPhone, workZalo.
+ * Preserves top hotline/Zalo block metadata and strips permissions, salary, personal login emails & PII.
+ */
+export function buildWorkDirectorySnapshot(staffRows = [], options = {}) {
+  const list = Array.isArray(staffRows) ? staffRows : [];
+  const entries = [];
+  let excludedInactiveCount = 0;
+
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const stableKey = String(raw.stableKey || raw.AK || raw.colAK || '').trim();
+    if (isHistoricalStableKey(stableKey) || raw.isHistoricalKey === true || raw.loginLocked === true) {
+      excludedInactiveCount += 1;
+      continue;
+    }
+    const clean = buildCleanWorkDirectoryEntry(raw);
+    if (!clean) {
+      excludedInactiveCount += 1;
+      continue;
+    }
+    // Strictly enforce exact 6-field whitelist (0 PII, 0 permissions, 0 salary, 0 personal login email)
+    const strictEntry = {};
+    for (const field of PHAN_QUYEN_WORK_DIRECTORY_FIELDS) {
+      strictEntry[field] = clean[field] || '';
+    }
+    if (!strictEntry.name && !strictEntry.workEmail && !strictEntry.workPhone) continue;
+    entries.push(strictEntry);
+  }
+
+  const topBlockIn = options?.topHotlineBlock && typeof options.topHotlineBlock === 'object'
+    ? options.topHotlineBlock
+    : {};
+  const topHotlineBlock = {
+    preserveTopBlock: true,
+    startRow: Math.max(2, Math.floor(Number(topBlockIn.startRow) || 6)),
+    hotlineLabel: sanitizeOpsText(topBlockIn.hotlineLabel || 'Hotline & Zalo CSKH Times Travel (giữ nguyên đầu bảng)', 160),
+    hotlines: Array.isArray(topBlockIn.hotlines)
+      ? topBlockIn.hotlines.map((x) => sanitizeOpsText(x, 80)).filter(Boolean)
+      : [],
+    officialZalo: sanitizeOpsText(topBlockIn.officialZalo || '', 120)
+  };
+
+  return {
+    ok: true,
+    targetTabGid: FILE_CHUAN_CONTACT_TAB_GID,
+    targetTabName: FILE_CHUAN_CONTACT_TAB_NAME,
+    fields: [...PHAN_QUYEN_WORK_DIRECTORY_FIELDS],
+    preserveTopHotlineBlock: true,
+    topHotlineBlock,
+    activeCount: entries.length,
+    excludedInactiveCount,
+    entries,
+    generatedAt: new Date().toISOString()
+  };
+}
+
 async function processStaffRosterStagingDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher }) {
   // 1. Hard-block PII tab "THÔNG TIN" and Col F commission ("Cách tính hoa hồng" / commissionRuleColF / cachTinhHoaHong)
   const forbiddenHit = detectForbiddenStaffPayload(body);
@@ -1661,7 +2011,21 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
     };
   }
 
+  // 1b. Enforce single source tab PHÂN QUYỀN (gid=2026122219); reject legacy/vertical/hidden tabs
+  const sourceTabCheck = validatePhanQuyenSourceTab(body);
+  if (!sourceTabCheck.ok) {
+    return {
+      status: 400,
+      payload: {
+        ok: false,
+        domain: 'staff_roster_staging',
+        ...sourceTabCheck
+      }
+    };
+  }
+
   const rows = Array.isArray(body.rows) ? body.rows : [];
+  const headers = Array.isArray(body.headers) ? body.headers : null;
 
   // 2. Fail-Closed HTTP 413 if row count exceeds 1000 (NEVER silently slice/truncate!)
   if (rows.length > MAX_STAFF_ROSTER_STAGING_ROWS) {
@@ -1684,40 +2048,64 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
 
   for (let idx = 0; idx < rows.length; idx++) {
     const r = rows[idx];
-    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
-    const rowNumber = Math.max(1, Math.floor(Number(r.sheetRowNumber ?? r.rowNumber) || (idx + 4)));
-    const fullName = sanitizeOpsText(r.fullName || r.name || '', 120);
-    const email = normalizeEmail(r.email || r.workEmail || '');
-    const rawStaffId = sanitizeOpsText(r.staffId ?? r.maNv ?? r.maNV ?? '', 40);
-    if (!fullName && !email && !rawStaffId) continue;
+    if (!r || (typeof r !== 'object' && !Array.isArray(r))) continue;
+    const parsed = parsePhanQuyenHorizontalRow(r, { headers, rowNumber: idx + 4 });
+    if (!parsed.fullName && !parsed.email && !parsed.rawStaffId && !parsed.isHistoricalKey) continue;
 
-    const canonicalStaffId = normalizeCanonicalStaffId(rawStaffId);
-    const staffIdValid = isCanonicalStaffId(rawStaffId);
     const reconcileReasons = [];
 
-    if (!rawStaffId) {
-      reconcileReasons.push('MISSING_STAFF_ID');
-      missingStaffIdRows.push({ rowNumber, staffId: '', fullName, email, reason: 'MISSING_STAFF_ID' });
-    } else if (!staffIdValid) {
-      reconcileReasons.push('INVALID_STAFF_ID_FORMAT');
-      invalidStaffIdRows.push({ rowNumber, staffId: rawStaffId, fullName, email, reason: 'INVALID_STAFF_ID_FORMAT' });
-    } else {
-      validStaffIdCounts.set(canonicalStaffId, (validStaffIdCounts.get(canonicalStaffId) || 0) + 1);
+    if (!parsed.isHistoricalKey) {
+      if (!parsed.rawStaffId) {
+        reconcileReasons.push('MISSING_STAFF_ID');
+        missingStaffIdRows.push({
+          rowNumber: parsed.rowNumber,
+          staffId: '',
+          fullName: parsed.fullName,
+          email: parsed.email,
+          reason: 'MISSING_STAFF_ID'
+        });
+      } else if (!parsed.staffIdValid) {
+        reconcileReasons.push('INVALID_STAFF_ID_FORMAT');
+        invalidStaffIdRows.push({
+          rowNumber: parsed.rowNumber,
+          staffId: parsed.rawStaffId,
+          fullName: parsed.fullName,
+          email: parsed.email,
+          reason: 'INVALID_STAFF_ID_FORMAT'
+        });
+      } else {
+        validStaffIdCounts.set(parsed.canonicalStaffId, (validStaffIdCounts.get(parsed.canonicalStaffId) || 0) + 1);
+      }
     }
 
     staged.push({
-      rowNumber,
-      staffId: canonicalStaffId || rawStaffId.toUpperCase(),
-      rawStaffId,
-      staffIdValid,
+      rowNumber: parsed.rowNumber,
+      staffId: parsed.staffId,
+      rawStaffId: parsed.rawStaffId,
+      staffIdValid: parsed.isHistoricalKey ? true : parsed.staffIdValid,
+      stableKey: parsed.stableKey,
+      isHistoricalKey: parsed.isHistoricalKey,
       isDuplicateStaffId: false,
       needsReconcile: reconcileReasons.length > 0,
       reconcileReasons,
-      fullName,
-      email,
-      branchCode: formatCanonicalBranchCode(r.branchCode || r.branch || ''),
-      role: sanitizeOpsText(r.role || r.staffRole || 'sales', 40).toLowerCase(),
-      status: sanitizeOpsText(r.status || 'ACTIVE', 32).toUpperCase()
+      fullName: parsed.fullName,
+      title: parsed.title,
+      email: parsed.email,
+      workEmail: parsed.workEmail,
+      workPhone: parsed.workPhone,
+      workZalo: parsed.workZalo,
+      referralCode: parsed.referralCode,
+      branchCode: parsed.branchCode,
+      branch: parsed.branch,
+      role: parsed.role,
+      status: parsed.status,
+      isWorking: parsed.isWorking,
+      approvedR: parsed.approvedR,
+      isPendingRole: parsed.isPendingRole,
+      groups: parsed.groups,
+      detailFlags: parsed.detailFlags,
+      effectivePermissions: parsed.effectivePermissions,
+      explicitFalseKeys: parsed.explicitFalseKeys
     });
   }
 
@@ -1734,10 +2122,10 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
     };
   }
 
-  // Second pass: mark duplicate canonical staffIds across the batch
+  // Second pass: mark duplicate canonical staffIds across active (non-HIST) rows in the batch
   const duplicateStaffIdRows = [];
   for (const item of staged) {
-    if (item.staffIdValid && (validStaffIdCounts.get(item.staffId) || 0) > 1) {
+    if (!item.isHistoricalKey && item.staffIdValid && (validStaffIdCounts.get(item.staffId) || 0) > 1) {
       item.isDuplicateStaffId = true;
       item.needsReconcile = true;
       if (!item.reconcileReasons.includes('DUPLICATE_STAFF_ID')) {
@@ -1755,6 +2143,10 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
 
   const validStaffIdCount = staged.filter((item) => item.staffIdValid && !item.isDuplicateStaffId).length;
   const reconcileRequiredCount = staged.filter((item) => item.needsReconcile).length;
+  const pendingRoleCount = staged.filter((item) => !item.isHistoricalKey && item.isPendingRole).length;
+  const verifiedActiveCount = staged.filter((item) => !item.isHistoricalKey && item.isWorking && item.approvedR).length;
+  const departedCount = staged.filter((item) => !item.isWorking || item.isHistoricalKey).length;
+  const historicalKeyCount = staged.filter((item) => item.isHistoricalKey).length;
 
   // 3. Zero-Wipe guard on empty / structurally invalid payloads (keeps last good snapshot intact!)
   const wipeCheck = await checkZeroWipeGuard({
@@ -1796,6 +2188,8 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
         ok: true,
         domain: 'staff_roster_staging',
         workbookId,
+        sourceTabGid: sourceTabCheck.sourceTabGid,
+        sourceTabName: sourceTabCheck.sourceTabName,
         stagedCount: 0,
         validStaffIdCount: 0,
         preservedExisting: true,
@@ -1822,14 +2216,25 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
   }
 
   const nowIso = new Date().toISOString();
+  const workDirectorySnapshot = buildWorkDirectorySnapshot(staged, {
+    topHotlineBlock: body?.meta?.topHotlineBlock
+  });
+
   // Strictly stage for Admin 4-bucket approval (<= 1000 rows, ZERO silent truncation); NEVER mutate portal_admins directly
   await runFirestoreTransaction(env, saToken, async (tx) => {
     tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'staff_roster_staging', {
       dataEnv,
       workbookId,
+      sourceTabGid: sourceTabCheck.sourceTabGid,
+      sourceTabName: sourceTabCheck.sourceTabName,
+      schemaVersion: 'phan_quyen_62col_a_bj',
       rowCount: staged.length,
       validStaffIdCount,
       reconcileRequiredCount,
+      verifiedActiveCount,
+      pendingRoleCount,
+      departedCount,
+      historicalKeyCount,
       strictRequireStaffId: true,
       staffIdPattern: STAFF_ID_CANONICAL_RE.source,
       invalidStaffIdRows,
@@ -1838,6 +2243,12 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
       excludedTabs: ['THÔNG TIN', 'Cách tính hoa hồng'],
       excludedCommissionColF: true,
       rows: staged,
+      workDirectoryMeta: {
+        targetTabGid: workDirectorySnapshot.targetTabGid,
+        targetTabName: workDirectorySnapshot.targetTabName,
+        activeCount: workDirectorySnapshot.activeCount,
+        excludedInactiveCount: workDirectorySnapshot.excludedInactiveCount
+      },
       requiresAdmin4BucketApproval: true,
       stagedAt: nowIso,
       updatedAt: nowIso
@@ -1853,9 +2264,15 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
     validCount: validStaffIdCount,
     nonce,
     detail: {
+      sourceTabGid: sourceTabCheck.sourceTabGid,
+      sourceTabName: sourceTabCheck.sourceTabName,
       stagedCount: staged.length,
       validStaffIdCount,
       reconcileRequiredCount,
+      verifiedActiveCount,
+      pendingRoleCount,
+      departedCount,
+      historicalKeyCount,
       invalidStaffIdCount: invalidStaffIdRows.length,
       duplicateStaffIdCount: duplicateStaffIdRows.length,
       missingStaffIdCount: missingStaffIdRows.length
@@ -1870,16 +2287,73 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
       ok: true,
       domain: 'staff_roster_staging',
       workbookId,
+      sourceTabGid: sourceTabCheck.sourceTabGid,
+      sourceTabName: sourceTabCheck.sourceTabName,
+      schemaVersion: 'phan_quyen_62col_a_bj',
       stagedCount: staged.length,
       validStaffIdCount,
       reconcileRequiredCount,
+      verifiedActiveCount,
+      pendingRoleCount,
+      departedCount,
+      historicalKeyCount,
       strictRequireStaffId: true,
       maxRows: MAX_STAFF_ROSTER_STAGING_ROWS,
       invalidStaffIdRows,
       duplicateStaffIdRows,
       missingStaffIdRows,
+      workDirectorySnapshot,
       requiresAdmin4BucketApproval: true,
       previousRowCount: wipeCheck.previousRowCount
+    }
+  };
+}
+
+async function processWorkDirectorySnapshotDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher }) {
+  const inputRows = Array.isArray(body?.rows) && body.rows.length > 0 ? body.rows : null;
+  let sourceStaff = inputRows;
+  if (!sourceStaff) {
+    const docs = await fsDrainCollection(
+      env,
+      saToken,
+      OPS_COLLECTIONS.STAFF_PROFILES,
+      { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+      fetcher
+    ).catch(() => []);
+    sourceStaff = (Array.isArray(docs) ? docs : [])
+      .map((d) => ({ staffId: d?.id || d?.data?.staffId || '', ...(d?.data || {}) }))
+      .filter((s) => (s.dataEnv === 'live' ? 'live' : 'pilot') === dataEnv);
+  }
+
+  const snapshot = buildWorkDirectorySnapshot(sourceStaff, {
+    topHotlineBlock: body?.meta?.topHotlineBlock || body?.topHotlineBlock
+  });
+
+  await saveBridgeCursorAndAudit({
+    env,
+    saToken,
+    cursorId: 'bridge_cursor_work_directory_snapshot',
+    domain: 'work_directory_snapshot',
+    workbookId,
+    validCount: snapshot.activeCount,
+    nonce,
+    detail: {
+      targetTabGid: snapshot.targetTabGid,
+      targetTabName: snapshot.targetTabName,
+      activeCount: snapshot.activeCount,
+      excludedInactiveCount: snapshot.excludedInactiveCount,
+      preserveTopHotlineBlock: snapshot.preserveTopHotlineBlock
+    },
+    dataEnv,
+    fetcher
+  });
+
+  return {
+    status: 200,
+    payload: {
+      ...snapshot,
+      domain: 'work_directory_snapshot',
+      workbookId
     }
   };
 }
@@ -2172,7 +2646,7 @@ export async function onRequestPost(context) {
         corsHeaders
       );
     }
-    if (!Array.isArray(body.rows)) {
+    if (domain !== 'work_directory_snapshot' && !Array.isArray(body.rows)) {
       return jsonResponse({ ok: false, error: 'ROWS_ARRAY_REQUIRED' }, 400, corsHeaders);
     }
 
@@ -2193,6 +2667,8 @@ export async function onRequestPost(context) {
       result = await processNguonHangLiveSyncDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher });
     } else if (domain === 'unpriced_suppliers_sheet') {
       result = await processUnpricedSuppliersSheetDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher });
+    } else if (domain === 'work_directory_snapshot') {
+      result = await processWorkDirectorySnapshotDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher });
     } else {
       result = await processStaffRosterStagingDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher });
     }

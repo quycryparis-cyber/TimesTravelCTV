@@ -21,6 +21,7 @@
 import {
   AUTO_REVOKE_PROTECTED_EMAILS,
   EXPLICIT_STAFF_REFERRAL_CODE7_BY_EMAIL,
+  FOUNDER_PAIR_EMAILS,
   deriveStaffCodeFromEmail,
   invalidateAccountLockCache,
   isAllowedOrigin,
@@ -28,17 +29,26 @@ import {
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import {
+  FILE_CHUAN_CONTACT_TAB_GID,
+  FILE_CHUAN_CONTACT_TAB_NAME,
   OPS_COLLECTIONS,
+  PHAN_QUYEN_DETAIL_FLAGS,
+  PHAN_QUYEN_GROUP_COLS,
+  PHAN_QUYEN_TAB_GID,
+  PHAN_QUYEN_TAB_NAME,
+  PHAN_QUYEN_WORK_DIRECTORY_FIELDS,
   STAFF_ID_CANONICAL_RE,
+  buildCleanWorkDirectoryEntry,
   cleanOpsDocId,
   formatCanonicalBranchCode,
   formatStaffInternalId,
   isCanonicalStaffId,
+  isTimesCompanyDomainEmail,
   normalizeCanonicalStaffId,
+  resolveEffectivePhanQuyenPermissions,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
-  SUPER_ADMIN_EMAIL,
   allocatePaddedCounterInTx,
   appendOpsAuditInTx,
   fsDocName,
@@ -49,7 +59,14 @@ import {
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
 
-export { AUTO_REVOKE_PROTECTED_EMAILS, STAFF_ID_CANONICAL_RE, isAutoRevokeProtectedEmail, isCanonicalStaffId, normalizeCanonicalStaffId };
+export {
+  AUTO_REVOKE_PROTECTED_EMAILS,
+  FOUNDER_PAIR_EMAILS,
+  STAFF_ID_CANONICAL_RE,
+  isAutoRevokeProtectedEmail,
+  isCanonicalStaffId,
+  normalizeCanonicalStaffId
+};
 
 export const STAFF_STAGING_DOC_ID = 'staff_roster_staging';
 export const STAFF_SYNC_MAX_ROWS = 1000;
@@ -645,6 +662,366 @@ export function classifyStaffImportRows(inputRows = [], existingProfiles = [], o
   };
 }
 
+/**
+ * Strictly enforces AUTO_REVOKE_PROTECTED_EMAILS (3 accounts: Founder, Book, Quý).
+ * NEVER auto-adds other exceptions and NEVER auto-grants superAdmin just by matching email.
+ */
+export function evaluateProtectedAccountPolicy(email, profile = {}) {
+  const normEmail = String(email || profile?.email || '').trim().toLowerCase();
+  const isProtectedFromAutoRevoke = isAutoRevokeProtectedEmail(normEmail);
+  const isFounderPair = FOUNDER_PAIR_EMAILS.includes(normEmail);
+  return {
+    email: normEmail,
+    isProtectedFromAutoRevoke,
+    isFounderPair,
+    autoGrantsSuperAdmin: false,
+    allowedProtectedCount: AUTO_REVOKE_PROTECTED_EMAILS.length
+  };
+}
+
+function buildMinimalSuggestedPhanQuyenFlags(role, email) {
+  const normRole = String(role || 'sales').trim().toLowerCase();
+  const companyDomainOk = isTimesCompanyDomainEmail(email);
+  const groups = {};
+  for (const g of PHAN_QUYEN_GROUP_COLS) {
+    groups[g.col] = false;
+  }
+  groups.F = true; // Basic KLV access suggestion (still inactive until Founder ticks R=TRUE)
+  if (normRole === 'sales' || normRole === 'team_lead') {
+    groups.H = true;
+    groups.G = companyDomainOk;
+  } else if (normRole === 'ops_manager' || normRole === 'manager' || normRole === 'director') {
+    groups.H = true;
+    groups.I = true;
+    groups.G = companyDomainOk;
+  } else if (normRole === 'ops_accountant' || normRole === 'accountant') {
+    groups.J = true;
+  } else if (normRole === 'ops_product' || normRole === 'product') {
+    groups.N = true;
+  } else if (normRole === 'ops_operator' || normRole === 'operator') {
+    groups.O = true;
+    groups.G = companyDomainOk;
+  }
+  // NEVER auto-suggest Q (admin/RBAC) or P (IT/AI/Gmail) on newly created profiles
+
+  const detailFlags = {};
+  for (const d of PHAN_QUYEN_DETAIL_FLAGS) {
+    const grpOn = Boolean(groups[d.groupCol]);
+    const domainOk = d.requireCompanyDomain ? companyDomainOk : true;
+    detailFlags[d.col] = Boolean(grpOn && domainOk);
+  }
+  return { groups, detailFlags };
+}
+
+/**
+ * Builds the PHÂN QUYỀN (A:BJ, gid=2026122219) writeback row for a newly created staff profile.
+ * Always initializes approvedR / CHỐT QUYỀN R = FALSE so zero unverified permissions take effect
+ * until Founder explicitly reviews and ticks R = TRUE on the Sheet.
+ */
+export function buildPhanQuyenWritebackRow(profile = {}) {
+  const p = profile && typeof profile === 'object' ? profile : {};
+  const staffId = normalizeCanonicalStaffId(p.staffId || '') || String(p.staffId || '').trim().toUpperCase();
+  const email = String(p.email || '').trim().toLowerCase();
+  const workEmail = String(p.workEmail || (isTimesCompanyDomainEmail(email) ? email : '')).trim().toLowerCase();
+  const suggested = buildMinimalSuggestedPhanQuyenFlags(p.role || p.staffRole || 'sales', email);
+  const groups = { ...suggested.groups, ...(p.suggestedGroups && typeof p.suggestedGroups === 'object' ? p.suggestedGroups : {}) };
+  // Never auto-enable admin/RBAC group Q in writeback suggestion
+  groups.Q = false;
+  if (!isTimesCompanyDomainEmail(email)) groups.G = false;
+
+  const detailFlags = {
+    ...suggested.detailFlags,
+    ...(p.suggestedDetailFlags && typeof p.suggestedDetailFlags === 'object' ? p.suggestedDetailFlags : {})
+  };
+  if (!isTimesCompanyDomainEmail(email)) detailFlags.AO = false;
+
+  const evalRes = resolveEffectivePhanQuyenPermissions({
+    staffId,
+    stableKey: staffId,
+    email,
+    workEmail,
+    status: 'ĐANG LÀM',
+    approvedR: false,
+    pendingRoleVerification: true,
+    groups,
+    detailFlags
+  });
+
+  return {
+    targetTabGid: PHAN_QUYEN_TAB_GID,
+    targetTabName: PHAN_QUYEN_TAB_NAME,
+    schemaVersion: 'phan_quyen_62col_a_bj',
+    staffId,
+    stableKey: staffId,
+    colAK: staffId,
+    fullName: sanitizeOpsText(p.fullName || '', 120),
+    title: sanitizeOpsText(p.title || '', 100),
+    branch: sanitizeOpsText(p.branch || p.branchCode || '', 60),
+    branchCode: formatCanonicalBranchCode(p.branchCode || p.branch || ''),
+    status: 'ĐANG LÀM',
+    email,
+    workEmail,
+    workPhone: sanitizeOpsText(p.workPhone || '', 40),
+    workZalo: sanitizeOpsText(p.workZalo || '', 60),
+    referralCode: sanitizeOpsText(p.referralCode || '', 16).toUpperCase(),
+    approvedR: false,
+    R: false,
+    chotQuyen: false,
+    awaitingFounderApproval: true,
+    groups,
+    detailFlags,
+    effectivePermissions: evalRes.effective
+  };
+}
+
+/**
+ * Maintains immutable start/end timeline for 7-char referral codes (including handover between staff).
+ */
+export function updateReferralCodeHistory(
+  prevHistory = [],
+  { staffId = '', nextCode = '', nowIso = new Date().toISOString(), reason = 'update', handedOverFromStaffId = '', handedOverToStaffId = '', closeOnly = false } = {}
+) {
+  const history = Array.isArray(prevHistory)
+    ? prevHistory.map((e) => (e && typeof e === 'object' ? { ...e } : null)).filter(Boolean)
+    : [];
+  const cleanCode = sanitizeOpsText(nextCode || '', 16).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const valid7 = /^[A-Z0-9]{7}$/.test(cleanCode) ? cleanCode : '';
+  const openIdx = history.findIndex((e) => !e.endedAt);
+  const openEntry = openIdx >= 0 ? history[openIdx] : null;
+
+  if (closeOnly) {
+    if (openEntry) {
+      history[openIdx] = {
+        ...openEntry,
+        endedAt: nowIso,
+        endReason: sanitizeOpsText(reason || 'closed', 80),
+        ...(handedOverToStaffId ? { handedOverToStaffId } : {})
+      };
+    }
+    return history;
+  }
+
+  if (!valid7) return history;
+
+  if (openEntry && openEntry.code === valid7) {
+    return history;
+  }
+
+  if (openEntry) {
+    history[openIdx] = {
+      ...openEntry,
+      endedAt: nowIso,
+      endReason: sanitizeOpsText(reason || 'replaced', 80),
+      ...(handedOverToStaffId ? { handedOverToStaffId } : {})
+    };
+  }
+
+  history.push({
+    code: valid7,
+    staffId: String(staffId || '').trim().toUpperCase(),
+    startedAt: nowIso,
+    endedAt: null,
+    reason: sanitizeOpsText(reason || 'assigned', 80),
+    ...(handedOverFromStaffId ? { handedOverFromStaffId: String(handedOverFromStaffId).trim().toUpperCase() } : {})
+  });
+  return history;
+}
+
+function computeBranchScopeFromEffective(effective = {}, branchCode = '', isWorking = true, approvedR = false) {
+  if (!isWorking) return 'none_departed';
+  if (!approvedR) return 'none_pending_approval';
+  if (effective.canViewAllBranches) return 'all_branches';
+  if (effective.canViewBranchOrders) {
+    return branchCode ? `branch_only:${branchCode}` : 'branch_unassigned_fail_closed';
+  }
+  return branchCode ? `own_only:${branchCode}` : 'own_only';
+}
+
+/**
+ * Pure PHÂN QUYỀN (A:BJ) per-row diff preview:
+ * Classifies verified active vs pending-role vs departed/HIST vs needs_reconcile,
+ * computes branchScope & effective permission delta before Live apply.
+ */
+export function buildPhanQuyenDiffPreview(incomingRows = [], existingProfiles = []) {
+  const rowsIn = Array.isArray(incomingRows) ? incomingRows : [];
+  const existingList = Array.isArray(existingProfiles) ? existingProfiles : [];
+  const existingById = new Map();
+  for (const prof of existingList) {
+    if (!prof || typeof prof !== 'object') continue;
+    const sid = normalizeCanonicalStaffId(prof.staffId || prof.id || '')
+      || String(prof.staffId || prof.id || '').trim().toUpperCase();
+    if (sid) existingById.set(sid, prof);
+  }
+
+  const diffRows = [];
+  const summary = {
+    total: 0,
+    verifiedActive: 0,
+    pendingRole: 0,
+    departed: 0,
+    needsReconcile: 0,
+    awaitingFounderRCount: 0,
+    historicalKeyCount: 0
+  };
+
+  for (let idx = 0; idx < rowsIn.length; idx++) {
+    const raw = stripForbiddenStaffFields(rowsIn[idx] && typeof rowsIn[idx] === 'object' ? rowsIn[idx] : {});
+    const rawSid = sanitizeOpsText(raw.staffId ?? raw.maNv ?? raw.maNV ?? '', 40);
+    const canonicalSid = normalizeCanonicalStaffId(rawSid);
+    const stableKey = sanitizeOpsText(raw.stableKey ?? raw.colAK ?? raw.AK ?? canonicalSid ?? rawSid, 80);
+    const isHistoricalKey = /^HIST:/i.test(stableKey);
+    const email = String(raw.email || raw.workEmail || '').trim().toLowerCase();
+    const fullName = sanitizeOpsText(raw.fullName || raw.name || '', 120);
+    const branchCode = formatCanonicalBranchCode(raw.branchCode || raw.branch || raw.office || '');
+
+    const permEval = resolveEffectivePhanQuyenPermissions({
+      ...raw,
+      staffId: canonicalSid || rawSid,
+      stableKey,
+      email
+    });
+
+    const needsReconcile = !isHistoricalKey && (!canonicalSid || raw.needsReconcile === true || raw.isDuplicateStaffId === true);
+    let category = 'verified_active';
+    if (needsReconcile) {
+      category = 'needs_reconcile';
+      summary.needsReconcile += 1;
+    } else if (!permEval.isWorking || isHistoricalKey) {
+      category = 'departed';
+      summary.departed += 1;
+    } else if (permEval.isPendingRole || !permEval.isApprovedR) {
+      category = 'pending_role';
+      summary.pendingRole += 1;
+      summary.awaitingFounderRCount += 1;
+    } else {
+      category = 'verified_active';
+      summary.verifiedActive += 1;
+    }
+    if (isHistoricalKey) summary.historicalKeyCount += 1;
+
+    const existing = (!isHistoricalKey && canonicalSid) ? existingById.get(canonicalSid) : null;
+    const changedFields = [];
+    const permissionDiff = { added: [], removed: [] };
+
+    if (existing) {
+      if (fullName && fullName !== sanitizeOpsText(existing.fullName || '', 120)) changedFields.push('fullName');
+      if (branchCode !== formatCanonicalBranchCode(existing.branchCode || existing.branch || '')) changedFields.push('branchCode');
+      if (email && email !== String(existing.email || '').trim().toLowerCase()) changedFields.push('email');
+      const prevEff = existing.effectivePermissions && typeof existing.effectivePermissions === 'object'
+        ? existing.effectivePermissions
+        : {};
+      for (const def of PHAN_QUYEN_DETAIL_FLAGS) {
+        const before = Boolean(prevEff[def.key]);
+        const after = Boolean(permEval.effective[def.key]);
+        if (!before && after) permissionDiff.added.push(def.key);
+        if (before && !after) permissionDiff.removed.push(def.key);
+      }
+      if (permissionDiff.added.length || permissionDiff.removed.length) {
+        changedFields.push('effectivePermissions');
+      }
+    }
+
+    const isProtected = isAutoRevokeProtectedEmail(email);
+    let changeType = 'unchanged';
+    if (needsReconcile) {
+      changeType = 'needs_reconcile';
+    } else if (category === 'departed') {
+      changeType = existing && !existing.loginLocked && !isProtected ? 'departed_lock_candidate' : 'departed_preserved';
+    } else if (category === 'pending_role') {
+      changeType = 'pending_approval';
+    } else if (!existing) {
+      changeType = 'new';
+    } else if (changedFields.length > 0) {
+      changeType = 'updated';
+    }
+
+    const grantedKeys = PHAN_QUYEN_DETAIL_FLAGS
+      .filter((d) => permEval.effective[d.key] === true)
+      .map((d) => d.key);
+
+    diffRows.push({
+      rowNumber: Math.max(1, Math.floor(Number(raw.rowNumber) || (idx + 4))),
+      staffId: canonicalSid || rawSid.toUpperCase(),
+      stableKey,
+      isHistoricalKey,
+      fullName,
+      email,
+      branchCode,
+      branchScope: computeBranchScopeFromEffective(permEval.effective, branchCode, permEval.isWorking, permEval.isApprovedR),
+      status: permEval.isWorking ? 'ĐANG LÀM' : 'ĐÃ NGHỈ',
+      isWorking: permEval.isWorking,
+      approvedR: permEval.isApprovedR,
+      isPendingRole: permEval.isPendingRole,
+      awaitingFounderApproval: permEval.isWorking && !permEval.isApprovedR,
+      category,
+      changeType,
+      changedFields,
+      permissionDiff,
+      grantedCount: grantedKeys.length,
+      grantedKeys,
+      effectivePermissions: permEval.effective,
+      explicitFalseKeys: permEval.explicitFalseKeys,
+      isAutoRevokeProtected: isProtected,
+      autoGrantsSuperAdmin: false
+    });
+  }
+
+  summary.total = diffRows.length;
+  return {
+    sourceTabGid: PHAN_QUYEN_TAB_GID,
+    sourceTabName: PHAN_QUYEN_TAB_NAME,
+    summary,
+    rows: diffRows
+  };
+}
+
+/**
+ * Clean 6-field Work Directory exporter for File Chuẩn > THÔNG TIN LIÊN HỆ (gid=2026072701).
+ * Strictly active staff ONLY; strictly 6 fields (name, title, branch, workEmail, workPhone, workZalo).
+ * Zero PII, zero permissions, zero salary, zero personal login emails.
+ */
+export function exportCleanWorkDirectory(profiles = [], options = {}) {
+  const list = Array.isArray(profiles) ? profiles : [];
+  const entries = [];
+  let excludedCount = 0;
+
+  for (const prof of list) {
+    if (!prof || typeof prof !== 'object') continue;
+    const stableKey = String(prof.stableKey || prof.AK || '').trim();
+    if (/^HIST:/i.test(stableKey) || prof.isHistoricalKey === true || prof.loginLocked === true) {
+      excludedCount += 1;
+      continue;
+    }
+    const clean = buildCleanWorkDirectoryEntry(prof);
+    if (!clean) {
+      excludedCount += 1;
+      continue;
+    }
+    const strictRow = {};
+    for (const key of PHAN_QUYEN_WORK_DIRECTORY_FIELDS) {
+      strictRow[key] = clean[key] || '';
+    }
+    if (!strictRow.name && !strictRow.workEmail && !strictRow.workPhone) continue;
+    entries.push(strictRow);
+  }
+
+  const topIn = options?.topHotlineBlock && typeof options.topHotlineBlock === 'object' ? options.topHotlineBlock : {};
+  return {
+    targetTabGid: FILE_CHUAN_CONTACT_TAB_GID,
+    targetTabName: FILE_CHUAN_CONTACT_TAB_NAME,
+    fields: [...PHAN_QUYEN_WORK_DIRECTORY_FIELDS],
+    preserveTopHotlineBlock: true,
+    topHotlineBlock: {
+      preserveTopBlock: true,
+      startRow: Math.max(2, Math.floor(Number(topIn.startRow) || 6)),
+      hotlineLabel: sanitizeOpsText(topIn.hotlineLabel || 'Giữ nguyên khối Hotline & Zalo CSKH đầu tab THÔNG TIN LIÊN HỆ', 160)
+    },
+    totalActive: entries.length,
+    excludedCount,
+    entries
+  };
+}
+
 function mergeProfileWithLockRegistry(profile, lockRegistry) {
   const byEmail = lockRegistry?.byEmail && typeof lockRegistry.byEmail === 'object' ? lockRegistry.byEmail : {};
   const byUid = lockRegistry?.byUid && typeof lockRegistry.byUid === 'object' ? lockRegistry.byUid : {};
@@ -1085,6 +1462,14 @@ async function handleSyncFromStagingNow(env, saToken, actor, config, body, fetch
   }
 
   const existingMap = new Map(existingProfiles.map((p) => [p.staffId, p]));
+  const rawStagingById = new Map();
+  for (const sr of stagingRows) {
+    if (!sr || typeof sr !== 'object') continue;
+    const sid = extractCanonicalStaffIdStrict(sr.staffId || sr.maNv || sr.maNV || '');
+    if (sid && !/^HIST:/i.test(String(sr.stableKey || sr.AK || ''))) {
+      rawStagingById.set(sid, stripForbiddenStaffFields(sr));
+    }
+  }
   const committedIds = {
     keep_code: [],
     issue_new: [],
@@ -1102,6 +1487,17 @@ async function handleSyncFromStagingNow(env, saToken, actor, config, body, fetch
     const n = item.normalized;
     const sid = n.staffId;
     if (!isValidStaffId(sid)) continue;
+    const rawMeta = rawStagingById.get(sid) || {};
+    const permMeta = rawMeta.effectivePermissions && typeof rawMeta.effectivePermissions === 'object'
+      ? {
+          stableKey: sanitizeOpsText(rawMeta.stableKey || sid, 80),
+          approvedR: rawMeta.approvedR === true,
+          isPendingRole: rawMeta.isPendingRole === true,
+          awaitingFounderApproval: rawMeta.isPendingRole === true || rawMeta.approvedR === false,
+          effectivePermissions: rawMeta.effectivePermissions,
+          explicitFalseKeys: Array.isArray(rawMeta.explicitFalseKeys) ? rawMeta.explicitFalseKeys : []
+        }
+      : { stableKey: sid };
     highestSeqSeen = Math.max(highestSeqSeen, parseStaffIdNum(sid));
     writeOps.push({
       kind: 'keep_code',
@@ -1110,16 +1506,22 @@ async function handleSyncFromStagingNow(env, saToken, actor, config, body, fetch
         staffId: sid,
         dataEnv,
         fullName: n.fullName,
+        title: sanitizeOpsText(rawMeta.title || '', 100),
         role: n.role,
         staffRole: n.role,
         branch: n.branch || n.branchCode || '',
         office: n.branch || n.branchCode || '',
         branchCode: n.branchCode || '',
         email: n.email,
+        workEmail: sanitizeOpsText(rawMeta.workEmail || (isTimesCompanyDomainEmail(n.email) ? n.email : ''), 160).toLowerCase(),
+        workPhone: sanitizeOpsText(rawMeta.workPhone || '', 40),
+        workZalo: sanitizeOpsText(rawMeta.workZalo || '', 60),
         linkedEmails: n.linkedEmails,
         linkedUids: [],
         referralCode: n.referralCode,
+        referralCodeHistory: updateReferralCodeHistory([], { staffId: sid, nextCode: n.referralCode, nowIso, reason: 'sheet_staging_sync' }),
         status: n.status || 'active',
+        ...permMeta,
         emailVerified: true,
         isSharedMailbox: false,
         isPilotDummy: dataEnv === 'pilot' ? Boolean(n.isPilotDummy) : false,
@@ -1137,7 +1539,18 @@ async function handleSyncFromStagingNow(env, saToken, actor, config, body, fetch
     const sid = n.staffId;
     if (!isValidStaffId(sid)) continue;
     const existing = existingMap.get(sid) || {};
+    const rawMeta = rawStagingById.get(sid) || {};
     const mergedEmails = normalizeEmailArray(n.email, [...(existing.linkedEmails || []), n.email]);
+    const permMeta = rawMeta.effectivePermissions && typeof rawMeta.effectivePermissions === 'object'
+      ? {
+          stableKey: sanitizeOpsText(rawMeta.stableKey || existing.stableKey || sid, 80),
+          approvedR: rawMeta.approvedR === true,
+          isPendingRole: rawMeta.isPendingRole === true,
+          awaitingFounderApproval: rawMeta.isPendingRole === true || rawMeta.approvedR === false,
+          effectivePermissions: rawMeta.effectivePermissions,
+          explicitFalseKeys: Array.isArray(rawMeta.explicitFalseKeys) ? rawMeta.explicitFalseKeys : []
+        }
+      : {};
     writeOps.push({
       kind: 'update_profile',
       staffId: sid,
@@ -1146,16 +1559,21 @@ async function handleSyncFromStagingNow(env, saToken, actor, config, body, fetch
         staffId: sid,
         dataEnv,
         fullName: n.fullName || existing.fullName || '',
+        title: sanitizeOpsText(rawMeta.title || existing.title || '', 100),
         role: n.role || existing.role || 'sales',
         staffRole: n.role || existing.staffRole || existing.role || 'sales',
         branch: n.branch || existing.branch || '',
         office: n.branch || existing.office || existing.branch || '',
         branchCode: n.branchCode || existing.branchCode || '',
         email: n.email || existing.email || '',
+        workEmail: sanitizeOpsText(rawMeta.workEmail || existing.workEmail || '', 160).toLowerCase(),
+        workPhone: sanitizeOpsText(rawMeta.workPhone || existing.workPhone || '', 40),
+        workZalo: sanitizeOpsText(rawMeta.workZalo || existing.workZalo || '', 60),
         linkedEmails: mergedEmails,
         linkedUids: Array.isArray(existing.linkedUids) ? existing.linkedUids : [],
         referralCode: resolveReferralCode7(n.email || existing.email, existing.referralCode || n.referralCode || ''),
         status: n.status || existing.status || 'active',
+        ...permMeta,
         syncSource: 'sheet_staging_1way',
         updatedAt: nowIso,
         updatedBy: actor.email
@@ -1290,15 +1708,24 @@ async function handleUpsert(env, saToken, actor, config, body, fetcher, corsHead
   const rawInput = stripForbiddenStaffFields(
     body?.profile && typeof body.profile === 'object' ? body.profile : (body || {})
   );
-  const requestedStaffId = String(rawInput.staffId || '').trim().toUpperCase();
+  const emailChangeMode = String(rawInput.emailChangeMode || body?.emailChangeMode || '').trim().toLowerCase();
+  const handoverFromStaffId = normalizeCanonicalStaffId(rawInput.handoverFromStaffId || body?.handoverFromStaffId || '');
+  const referralCodeHandoverFromStaffId = normalizeCanonicalStaffId(
+    rawInput.referralCodeHandoverFromStaffId || body?.referralCodeHandoverFromStaffId || ''
+  );
+
+  // If handing over an email to a NEW person, force new atomic NV allocation (never reuse old staffId!)
+  const requestedStaffId = emailChangeMode === 'handover_to_new_person'
+    ? ''
+    : String(rawInput.staffId || '').trim().toUpperCase();
   const fullName = sanitizeOpsText(rawInput.fullName || rawInput.name || '', 120);
   if (!fullName) {
     return jsonResponse({ ok: false, error: 'FULL_NAME_REQUIRED', message: 'Vui long nhap ho ten nhan vien.' }, 400, corsHeaders);
   }
 
   const primaryEmailRaw = String(rawInput.email || '').trim().toLowerCase();
-  const linkedEmails = normalizeEmailArray(primaryEmailRaw, rawInput.linkedEmails);
-  const primaryEmail = linkedEmails[0] || '';
+  const linkedEmailsInput = normalizeEmailArray(primaryEmailRaw, rawInput.linkedEmails);
+  const primaryEmail = linkedEmailsInput[0] || '';
   if (!primaryEmail) {
     return jsonResponse({ ok: false, error: 'VALID_EMAIL_REQUIRED', message: 'Can toi thieu 1 email lam viec hop le.' }, 400, corsHeaders);
   }
@@ -1306,24 +1733,50 @@ async function handleUpsert(env, saToken, actor, config, body, fetcher, corsHead
   const linkedUids = normalizeUidArray(rawInput.linkedUids);
   const branchRaw = sanitizeOpsText(rawInput.branch || rawInput.office || '', 60);
   const branchCode = formatCanonicalBranchCode(rawInput.branchCode || branchRaw) || '';
+  // NEVER auto-grant super_admin just because email is in AUTO_REVOKE_PROTECTED_EMAILS
   const role = sanitizeOpsText(rawInput.role || rawInput.staffRole || 'sales', 60).toLowerCase() || 'sales';
+  const title = sanitizeOpsText(rawInput.title || rawInput.position || rawInput.chucVu || '', 100);
+  const workEmailRaw = String(rawInput.workEmail || rawInput.companyEmail || '').trim().toLowerCase();
+  const workEmail = isBasicValidEmail(workEmailRaw) ? workEmailRaw : '';
+  const workPhone = sanitizeOpsText(rawInput.workPhone || rawInput.companyPhone || '', 40);
+  const workZalo = sanitizeOpsText(rawInput.workZalo || rawInput.companyZalo || '', 60);
   const statusRaw = String(rawInput.status || 'active').trim().toLowerCase();
   const status = ['active', 'inactive', 'departed'].includes(statusRaw) ? statusRaw : 'active';
   const emailVerified = rawInput.emailVerified !== false;
-  const isSharedMailbox = rawInput.isSharedMailbox === true || linkedEmails.some((e) => isGenericSharedMailboxEmail(e));
+  const isSharedMailbox = rawInput.isSharedMailbox === true || linkedEmailsInput.some((e) => isGenericSharedMailboxEmail(e));
   const nowIso = new Date().toISOString();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const regDocId = getLockRegistryDocId(dataEnv);
 
-  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
     let staffId = requestedStaffId;
     let existing = null;
+    let handoverPrevProfile = null;
+    let refHandoverPrevProfile = null;
+    let lockRegistryDirty = false;
 
+    const preloadNames = [];
     if (staffId) {
       if (!isValidStaffId(staffId)) {
         throw Object.assign(new Error('INVALID_STAFF_ID'), { status: 400, code: 'INVALID_STAFF_ID' });
       }
+      preloadNames.push(fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, staffId));
+    }
+    if (handoverFromStaffId && handoverFromStaffId !== staffId) {
+      preloadNames.push(fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, handoverFromStaffId));
+    }
+    if (referralCodeHandoverFromStaffId && referralCodeHandoverFromStaffId !== staffId && referralCodeHandoverFromStaffId !== handoverFromStaffId) {
+      preloadNames.push(fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, referralCodeHandoverFromStaffId));
+    }
+    if (status === 'departed') {
+      preloadNames.push(fsDocName(env, OPS_COLLECTIONS.ACCOUNT_LOCKS, regDocId));
+    }
+
+    const preloadedMap = preloadNames.length ? await tx.batchGet(preloadNames) : new Map();
+
+    if (staffId) {
       const docName = fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, staffId);
-      const snapMap = await tx.batchGet([docName]);
-      const found = snapMap.get(docName);
+      const found = preloadedMap.get(docName);
       if (!found?.exists) {
         throw Object.assign(new Error('STAFF_NOT_FOUND'), { status: 404, code: 'STAFF_NOT_FOUND' });
       }
@@ -1341,28 +1794,207 @@ async function handleUpsert(env, saToken, actor, config, body, fetcher, corsHead
       });
     }
 
+    if (handoverFromStaffId) {
+      const hName = fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, handoverFromStaffId);
+      const hSnap = preloadedMap.get(hName);
+      if (hSnap?.exists) handoverPrevProfile = hSnap.data || null;
+    }
+    if (referralCodeHandoverFromStaffId) {
+      const rName = fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, referralCodeHandoverFromStaffId);
+      const rSnap = preloadedMap.get(rName);
+      if (rSnap?.exists) refHandoverPrevProfile = rSnap.data || null;
+    }
+
+    // Departure guard: protected accounts (Founder, Book, Quý) cannot be auto-locked/revoked
+    const becameDeparted = status === 'departed' && existing?.status !== 'departed';
+    if (becameDeparted && existing && isProfileFounderOrSelf(existing, actor)) {
+      throw Object.assign(
+        new Error('Không được phép đánh dấu nghỉ việc / tự khóa tài khoản nằm trong danh sách bảo vệ (Founder, Book, Quý).'),
+        { status: 403, code: 'CANNOT_LOCK_SELF_OR_FOUNDER' }
+      );
+    }
+
     const isPilotDummy = dataEnv === 'pilot'
       ? (rawInput.isPilotDummy !== undefined
           ? Boolean(rawInput.isPilotDummy)
-          : (existing ? Boolean(existing.isPilotDummy) : linkedEmails.every((e) => e.endsWith('@pilot.timestravel.test'))))
+          : (existing ? Boolean(existing.isPilotDummy) : linkedEmailsInput.every((e) => e.endsWith('@pilot.timestravel.test'))))
       : false;
+
+    // Preserve previous emails on same-person email change (keeps same staffId & history)
+    const prevPrimaryEmail = String(existing?.email || '').trim().toLowerCase();
+    const linkedEmails = existing
+      ? normalizeEmailArray(primaryEmail, [...(existing.linkedEmails || []), ...linkedEmailsInput])
+      : linkedEmailsInput;
+
+    const emailHistory = Array.isArray(existing?.emailHistory) ? existing.emailHistory.slice() : [];
+    if (existing && prevPrimaryEmail && prevPrimaryEmail !== primaryEmail) {
+      emailHistory.push({
+        email: prevPrimaryEmail,
+        replacedBy: primaryEmail,
+        changedAt: nowIso,
+        mode: 'same_person',
+        staffId
+      });
+    } else if (!existing && handoverFromStaffId) {
+      emailHistory.push({
+        email: primaryEmail,
+        mode: 'handover_received',
+        fromStaffId: handoverFromStaffId,
+        handoverAt: nowIso,
+        staffId
+      });
+    }
+
+    // Handle email handover release from previous staffId (keeps separate history on both staffIds)
+    if (!existing && handoverPrevProfile && handoverFromStaffId) {
+      const prevHist = Array.isArray(handoverPrevProfile.emailHistory) ? handoverPrevProfile.emailHistory.slice() : [];
+      prevHist.push({
+        email: primaryEmail,
+        mode: 'handover_released',
+        toStaffId: staffId,
+        handoverAt: nowIso,
+        staffId: handoverFromStaffId
+      });
+      const remainingLinked = (Array.isArray(handoverPrevProfile.linkedEmails) ? handoverPrevProfile.linkedEmails : [])
+        .filter((em) => String(em || '').trim().toLowerCase() !== primaryEmail);
+      const prevEmailNext = String(handoverPrevProfile.email || '').trim().toLowerCase() === primaryEmail
+        ? (remainingLinked[0] || '')
+        : String(handoverPrevProfile.email || '').trim().toLowerCase();
+      tx.set(OPS_COLLECTIONS.STAFF_PROFILES, handoverFromStaffId, {
+        ...stripForbiddenStaffFields(handoverPrevProfile),
+        staffId: handoverFromStaffId,
+        email: prevEmailNext,
+        linkedEmails: remainingLinked,
+        previousEmails: Array.from(new Set([...(handoverPrevProfile.previousEmails || []), primaryEmail])),
+        emailHistory: prevHist,
+        updatedAt: nowIso,
+        updatedBy: actor.email
+      });
+    }
+
+    // 7-char referral code & handover history with start/end timestamps
+    const nextReferralCode = resolveReferralCode7(primaryEmail, rawInput.referralCode || existing?.referralCode || '');
+    const referralCodeHistory = status === 'departed'
+      ? updateReferralCodeHistory(existing?.referralCodeHistory || [], {
+          staffId,
+          nowIso,
+          reason: 'staff_departed',
+          closeOnly: true
+        })
+      : updateReferralCodeHistory(existing?.referralCodeHistory || [], {
+          staffId,
+          nextCode: nextReferralCode,
+          nowIso,
+          reason: !existing
+            ? (referralCodeHandoverFromStaffId ? 'handover_received' : 'initial_assignment')
+            : 'referral_code_updated',
+          handedOverFromStaffId: referralCodeHandoverFromStaffId
+        });
+
+    if (referralCodeHandoverFromStaffId && refHandoverPrevProfile && nextReferralCode) {
+      const closedPrevRefHist = updateReferralCodeHistory(refHandoverPrevProfile.referralCodeHistory || [], {
+        staffId: referralCodeHandoverFromStaffId,
+        nowIso,
+        reason: 'handover_released',
+        handedOverToStaffId: staffId,
+        closeOnly: true
+      });
+      tx.set(OPS_COLLECTIONS.STAFF_PROFILES, referralCodeHandoverFromStaffId, {
+        ...stripForbiddenStaffFields(refHandoverPrevProfile),
+        staffId: referralCodeHandoverFromStaffId,
+        referralCode: refHandoverPrevProfile.referralCode === nextReferralCode ? '' : (refHandoverPrevProfile.referralCode || ''),
+        referralCodeHistory: closedPrevRefHist,
+        updatedAt: nowIso,
+        updatedBy: actor.email
+      });
+    }
+
+    // New staff always start with PHÂN QUYỀN writeback row & approvedR = FALSE (CHỐT QUYỀN R = FALSE)
+    const sheetWritebackRow = !existing
+      ? buildPhanQuyenWritebackRow({
+          staffId,
+          fullName,
+          title,
+          role,
+          branch: branchRaw,
+          branchCode,
+          email: primaryEmail,
+          workEmail,
+          workPhone,
+          workZalo,
+          referralCode: nextReferralCode
+        })
+      : null;
+
+    // Departure auto-lock & immediate session revocation (for live or Pilot dummy profiles)
+    let departureLocked = Boolean(existing?.loginLocked);
+    let departureLockMinIatSec = Number(existing?.lockMinIatSec || 0);
+    if (becameDeparted && (dataEnv === 'live' || isPilotDummy)) {
+      const regName = fsDocName(env, OPS_COLLECTIONS.ACCOUNT_LOCKS, regDocId);
+      const prevReg = preloadedMap.get(regName)?.data || {};
+      const byEmail = { ...(prevReg.byEmail && typeof prevReg.byEmail === 'object' ? prevReg.byEmail : {}) };
+      const byUid = { ...(prevReg.byUid && typeof prevReg.byUid === 'object' ? prevReg.byUid : {}) };
+      const lockEntry = {
+        locked: true,
+        staffId,
+        reason: 'Nhân sự đã nghỉ việc — khóa đăng nhập và thu hồi phiên tự động',
+        lockedBy: actor.email,
+        lockedAt: nowIso,
+        minIatSec: nowSec
+      };
+      for (const em of linkedEmails) byEmail[em] = lockEntry;
+      for (const uid of (linkedUids.length ? linkedUids : (Array.isArray(existing?.linkedUids) ? existing.linkedUids : []))) {
+        byUid[uid] = lockEntry;
+      }
+      tx.set(OPS_COLLECTIONS.ACCOUNT_LOCKS, regDocId, {
+        registryId: regDocId,
+        dataEnv,
+        byEmail,
+        byUid,
+        updatedAt: nowIso,
+        updatedBy: actor.email
+      });
+      departureLocked = true;
+      departureLockMinIatSec = nowSec;
+      lockRegistryDirty = true;
+    }
 
     // STRICT Firewall: NEVER persist PII or Column F commission rule fields!
     const nextDoc = {
       ...(existing ? stripForbiddenStaffFields(existing) : {}),
       staffId,
+      stableKey: sanitizeOpsText(existing?.stableKey || staffId, 80),
       dataEnv,
       fullName,
+      title: title || existing?.title || '',
       role,
       staffRole: role,
       branch: branchRaw || existing?.branch || '',
       office: branchRaw || existing?.office || existing?.branch || '',
       branchCode: branchCode || formatCanonicalBranchCode(existing?.branchCode || existing?.branch || '') || '',
       email: primaryEmail,
+      workEmail: workEmail || existing?.workEmail || '',
+      workPhone: workPhone || existing?.workPhone || '',
+      workZalo: workZalo || existing?.workZalo || '',
       linkedEmails,
       linkedUids: linkedUids.length ? linkedUids : (Array.isArray(existing?.linkedUids) ? existing.linkedUids : []),
-      referralCode: resolveReferralCode7(primaryEmail, rawInput.referralCode || existing?.referralCode || ''),
+      emailHistory,
+      ...(handoverFromStaffId ? { handoverFromStaffId } : {}),
+      referralCode: status === 'departed' ? (existing?.referralCode || '') : nextReferralCode,
+      referralCodeHistory,
       status,
+      ...(becameDeparted ? { departedAt: nowIso } : {}),
+      ...(departureLocked ? { loginLocked: true, lockMinIatSec: departureLockMinIatSec, lockUpdatedAt: nowIso, lockUpdatedBy: actor.email } : {}),
+      approvedR: status === 'departed'
+        ? false
+        : (!existing ? false : Boolean(existing.approvedR)),
+      awaitingFounderApproval: status === 'departed'
+        ? false
+        : (!existing ? true : Boolean(existing.awaitingFounderApproval)),
+      pendingRoleVerification: status === 'departed'
+        ? false
+        : (!existing ? true : Boolean(existing.pendingRoleVerification)),
+      ...(sheetWritebackRow ? { effectivePermissions: sheetWritebackRow.effectivePermissions } : {}),
       emailVerified,
       isSharedMailbox,
       isPilotDummy,
@@ -1376,7 +2008,7 @@ async function handleUpsert(env, saToken, actor, config, body, fetcher, corsHead
 
     appendOpsAuditInTx(tx, {
       actor,
-      action: existing ? 'update_staff_profile' : 'create_staff_profile',
+      action: existing ? (becameDeparted ? 'depart_staff_profile' : 'update_staff_profile') : 'create_staff_profile',
       entityType: 'staff_profile',
       entityId: staffId,
       dataEnv,
@@ -1385,18 +2017,164 @@ async function handleUpsert(env, saToken, actor, config, body, fetcher, corsHead
         role,
         branchCode,
         status,
+        approvedR: nextDoc.approvedR,
+        awaitingFounderApproval: nextDoc.awaitingFounderApproval,
+        handoverFromStaffId: handoverFromStaffId || '',
+        referralCodeHandoverFromStaffId: referralCodeHandoverFromStaffId || '',
+        departureLocked: lockRegistryDirty,
         linkedEmailsCount: linkedEmails.length,
         isPilotDummy
       }
     });
 
-    return nextDoc;
+    return { nextDoc, sheetWritebackRow, lockRegistryDirty };
+  }, { fetcher });
+
+  if (txResult.lockRegistryDirty) {
+    invalidateAccountLockCache(dataEnv);
+  }
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    staff: sanitizeStaffProfileForActor(txResult.nextDoc, actor),
+    ...(txResult.sheetWritebackRow ? { sheetWritebackRow: txResult.sheetWritebackRow } : {}),
+    sessionRevoked: txResult.lockRegistryDirty
+  }, 200, corsHeaders);
+}
+
+async function handlePreviewPhanQuyenDiff(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const dataEnv = resolveTargetEnv(body, config);
+  const existingProfiles = await loadEnvStaffDocs(env, saToken, dataEnv, fetcher);
+
+  let incomingRows = Array.isArray(body?.rows) ? body.rows : null;
+  let sourceWorkbookId = '';
+  let stagedAt = '';
+  if (!incomingRows) {
+    const stagingDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, STAFF_STAGING_DOC_ID, fetcher).catch(() => null);
+    incomingRows = Array.isArray(stagingDoc?.data?.rows) ? stagingDoc.data.rows : [];
+    sourceWorkbookId = sanitizeOpsText(stagingDoc?.data?.workbookId || '', 96);
+    stagedAt = sanitizeOpsText(stagingDoc?.data?.stagedAt || stagingDoc?.data?.updatedAt || '', 64);
+  }
+
+  if (incomingRows.length > STAFF_SYNC_MAX_ROWS) {
+    return jsonResponse({
+      ok: false,
+      error: 'IMPORT_ROW_LIMIT_EXCEEDED',
+      maxRows: STAFF_SYNC_MAX_ROWS,
+      actualRows: incomingRows.length
+    }, 413, corsHeaders);
+  }
+
+  const diff = buildPhanQuyenDiffPreview(incomingRows, existingProfiles);
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    sourceWorkbookId,
+    stagedAt,
+    ...diff
+  }, 200, corsHeaders);
+}
+
+async function handleExportWorkDirectory(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const dataEnv = resolveTargetEnv(body, config);
+  const regDocId = getLockRegistryDocId(dataEnv);
+  const [profiles, lockDoc] = await Promise.all([
+    loadEnvStaffDocs(env, saToken, dataEnv, fetcher),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.ACCOUNT_LOCKS, regDocId, fetcher).catch(() => null)
+  ]);
+  const lockRegistry = lockDoc?.data || { byEmail: {}, byUid: {} };
+  const mergedProfiles = profiles.map((p) => mergeProfileWithLockRegistry(p, lockRegistry));
+  const exported = exportCleanWorkDirectory(mergedProfiles, {
+    topHotlineBlock: body?.topHotlineBlock
+  });
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    ...exported
+  }, 200, corsHeaders);
+}
+
+async function handleHandoverReferralCode(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  if (actor?.isPersonaReadOnly === true || actor?.readOnly === true) {
+    return jsonResponse({ ok: false, error: 'OPS_READ_ONLY_PERSONA', message: 'Chế độ chỉ đọc không cho phép bàn giao mã giới thiệu.' }, 403, corsHeaders);
+  }
+  const dataEnv = resolveTargetEnv(body, config);
+  const fromStaffId = normalizeCanonicalStaffId(body?.fromStaffId || '');
+  const toStaffId = normalizeCanonicalStaffId(body?.toStaffId || '');
+  const code = sanitizeOpsText(body?.referralCode || body?.code || '', 16).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!fromStaffId || !toStaffId || fromStaffId === toStaffId) {
+    return jsonResponse({ ok: false, error: 'INVALID_HANDOVER_STAFF_IDS' }, 400, corsHeaders);
+  }
+  if (!/^[A-Z0-9]{7}$/.test(code)) {
+    return jsonResponse({ ok: false, error: 'INVALID_REFERRAL_CODE_7' }, 400, corsHeaders);
+  }
+  const reason = sanitizeOpsText(body?.reason || 'Bàn giao mã giới thiệu 7 ký tự', 120);
+  const nowIso = new Date().toISOString();
+
+  const out = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const fromName = fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, fromStaffId);
+    const toName = fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, toStaffId);
+    const snapMap = await tx.batchGet([fromName, toName]);
+    const fromSnap = snapMap.get(fromName);
+    const toSnap = snapMap.get(toName);
+    if (!fromSnap?.exists || !toSnap?.exists) {
+      throw Object.assign(new Error('STAFF_NOT_FOUND'), { status: 404, code: 'STAFF_NOT_FOUND' });
+    }
+    const fromData = fromSnap.data || {};
+    const toData = toSnap.data || {};
+
+    const nextFromHistory = updateReferralCodeHistory(fromData.referralCodeHistory || [], {
+      staffId: fromStaffId,
+      nowIso,
+      reason,
+      handedOverToStaffId: toStaffId,
+      closeOnly: true
+    });
+    const nextToHistory = updateReferralCodeHistory(toData.referralCodeHistory || [], {
+      staffId: toStaffId,
+      nextCode: code,
+      nowIso,
+      reason,
+      handedOverFromStaffId: fromStaffId
+    });
+
+    const nextFrom = {
+      ...stripForbiddenStaffFields(fromData),
+      staffId: fromStaffId,
+      referralCode: fromData.referralCode === code ? '' : (fromData.referralCode || ''),
+      referralCodeHistory: nextFromHistory,
+      updatedAt: nowIso,
+      updatedBy: actor.email
+    };
+    const nextTo = {
+      ...stripForbiddenStaffFields(toData),
+      staffId: toStaffId,
+      referralCode: code,
+      referralCodeHistory: nextToHistory,
+      updatedAt: nowIso,
+      updatedBy: actor.email
+    };
+
+    tx.set(OPS_COLLECTIONS.STAFF_PROFILES, fromStaffId, nextFrom);
+    tx.set(OPS_COLLECTIONS.STAFF_PROFILES, toStaffId, nextTo);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'handover_referral_code',
+      entityType: 'staff_profile',
+      entityId: toStaffId,
+      dataEnv,
+      detail: { code, fromStaffId, toStaffId, reason }
+    });
+    return { fromStaff: nextFrom, toStaff: nextTo };
   }, { fetcher });
 
   return jsonResponse({
     ok: true,
     dataEnv,
-    staff: sanitizeStaffProfileForActor(saved, actor)
+    referralCode: code,
+    fromStaff: sanitizeStaffProfileForActor(out.fromStaff, actor),
+    toStaff: sanitizeStaffProfileForActor(out.toStaff, actor)
   }, 200, corsHeaders);
 }
 
@@ -1883,6 +2661,15 @@ export async function onRequestPost(context) {
     }
     if (action === 'unlock_login') {
       return await handleToggleLoginLock(env, auth.saToken, auth.actor, config, body, false, fetcher, corsHeaders);
+    }
+    if (action === 'preview_phan_quyen_diff') {
+      return await handlePreviewPhanQuyenDiff(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'export_work_directory') {
+      return await handleExportWorkDirectory(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'handover_referral_code') {
+      return await handleHandoverReferralCode(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
