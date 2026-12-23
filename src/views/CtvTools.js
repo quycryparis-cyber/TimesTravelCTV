@@ -45,6 +45,10 @@ import {
 } from '../utils/QuoteShareClient.js';
 import { mountComboQuoteView, ensureComboViewStyles } from './ComboQuoteView.js';
 import {
+  openSharedBookingRequestModal,
+  normalizeBookingTextNfc
+} from './SharedBookingRequestModal.js';
+import {
   parseChildAgesAndBirthdates,
   formatPublicChildAgesLabel,
   stripBirthdatePiiForPublic,
@@ -173,12 +177,18 @@ const QUOTE_MODAL_V68_CSS = `
   width: 100%;
   box-sizing: border-box;
 }
-.tt-qb-actions-v68 {
+.tt-quote-cta-bar {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   align-items: stretch;
+  width: 100%;
 }
+.tt-quote-cta-bar > .tt-qb-actions-v68,
+.tt-quote-cta-bar > .tt-qb-share-bar {
+  display: contents;
+}
+.tt-quote-cta-bar button,
 .tt-qb-actions-v68 button {
   width: 100%;
   display: inline-flex;
@@ -191,6 +201,23 @@ const QUOTE_MODAL_V68_CSS = `
   text-overflow: clip;
   line-height: 1.25;
 }
+.tt-quote-cta-primary {
+  grid-column: span 2;
+  min-height: 46px;
+  font-weight: 750;
+}
+.tt-quote-cta-secondary {
+  grid-column: span 1;
+  min-height: 40px;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+.tt-qb-actions-v68 {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  align-items: stretch;
+}
 .tt-qb-confirm-btn {
   background: #8E2C4D;
   color: #FFFFFF;
@@ -202,7 +229,7 @@ const QUOTE_MODAL_V68_CSS = `
 }
 .tt-qb-share-link-btn {
   width: 100%;
-  min-height: 44px;
+  min-height: 40px;
   border: 1.5px solid #7A1638;
   background: #FFF1F5;
   color: #7A1638;
@@ -281,11 +308,20 @@ const QUOTE_MODAL_V68_CSS = `
     width: 100%;
     box-sizing: border-box;
   }
+  .tt-quote-cta-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .tt-quote-cta-primary {
+    grid-column: span 1;
+    min-height: 44px;
+  }
+  .tt-quote-cta-secondary {
+    grid-column: span 1;
+    min-height: 38px;
+  }
   .tt-qb-actions-v68 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .tt-qb-actions-v68 [data-tt-copy-quote-zalo="1"] {
-    grid-column: 1 / -1;
   }
 }
 `;
@@ -305,9 +341,15 @@ export const QUOTE_PDF_VENDOR_LOADERS = Object.freeze({
   loadPdfLib
 });
 
+export function normalizeHotelPromoTextNfc(raw) {
+  return normalizeBookingTextNfc(raw)
+    .replace(/đưọc/g, 'được')
+    .replace(/Đưọc/g, 'Được');
+}
+
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
-  if (text !== undefined && text !== null) n.textContent = String(text);
+  if (text !== undefined && text !== null) n.textContent = normalizeHotelPromoTextNfc(text);
   if (cls) n.className = cls;
   return n;
 };
@@ -318,8 +360,8 @@ const btn = (label, onClick, cls = 'action soft') => {
   return b;
 };
 const money = (n) => Number.isSafeInteger(n) ? formatVndDot(n) : 'Liên hệ';
-const normalizeMoneyDisplay = (raw) => String(raw ?? '').replace(/(\d)\s+đ(?=[\s/.,;:)\]-]|$)/giu, '$1đ');
-const lineText = (x) => publicText(typeof x === 'string' ? x : x?.text);
+const normalizeMoneyDisplay = (raw) => normalizeHotelPromoTextNfc(raw).replace(/(\d)\s+đ(?=[\s/.,;:)\]-]|$)/giu, '$1đ');
+const lineText = (x) => normalizeHotelPromoTextNfc(publicText(typeof x === 'string' ? x : x?.text));
 
 const normFold = (s) => String(s ?? '')
   .normalize('NFD')
@@ -356,14 +398,14 @@ const stripLeadingBullets = (s) => String(s || '')
   .trim();
 
 export function formatHotelTitleOnce(hotelName, stars) {
-  const name = String(hotelName || 'Khách sạn').trim();
+  const name = normalizeHotelPromoTextNfc(hotelName || 'Khách sạn').trim();
   if (!stars) return name;
   if (/(?:\b[1-5]\s*(?:\*|sao|star)|\u2605)/i.test(name)) return name;
   return `${name} ${stars} sao`;
 }
 
 export function cleanRoomNameForQuote(rawRoom) {
-  const s = String(rawRoom || '').trim();
+  const s = normalizeHotelPromoTextNfc(rawRoom || '').trim();
   if (!s) return '';
   return s.replace(/\(([^()]*)\)/g, (_, inner) => {
     const areaMatch = String(inner).match(/(\d+(?:[.,]\d+)?(?:\s*[-–—]\s*\d+(?:[.,]\d+)?)?\s*(?:m²|m2|sqm))/i);
@@ -436,8 +478,7 @@ export function filterPromotionBenefitsByStay(lines = [], { stayNights = 0, room
   const cleanRoom = canonicalRoomKey(roomName);
   const isVillaSelected = /\bVILLA\b/.test(cleanRoom);
 
-  return list.filter((line) => {
-    const txt = String(line || '').trim();
+  return list.map((line) => normalizeHotelPromoTextNfc(line).trim()).filter((txt) => {
     if (!txt) return false;
     if (nights > 0) {
       const isPerkLine = !onlyBenefitPerks
@@ -596,7 +637,7 @@ export function extractPoliciesForQuote(detail, opts = '') {
 
   return {
     programId: prog?.id || '',
-    programTitle: publicText(prog?.title) || resolvedProgTitle,
+    programTitle: normalizeHotelPromoTextNfc(publicText(prog?.title) || resolvedProgTitle),
     programYear: targetYear,
     includes: dedupe(filteredIncludes, 8),
     childrenAndSurcharges: dedupe(rawChildSur, 18),
@@ -1585,7 +1626,7 @@ export function renderClientQuoteText({
   } else {
     lines.push('', closing || CLOSING);
   }
-  return stripPhonesFromQuoteText(lines.join('\n'));
+  return normalizeHotelPromoTextNfc(stripPhonesFromQuoteText(lines.join('\n')));
 }
 
 export function buildClientQuoteText(opts = {}) {
@@ -1802,6 +1843,9 @@ export function openClientQuoteModal({
   hotels = [],
   loadDetail = null,
   authState = null,
+  assignedSalesEmail = '',
+  activeSalesList = [],
+  openBookingModal = null,
   canManageProfit = undefined,
   initialBranding = null,
   onSaveBranding = null,
@@ -1820,7 +1864,7 @@ export function openClientQuoteModal({
 
   ensureComboViewStyles(document);
   ensureQuoteModalV68Styles(document);
-  const hotelLabel = hotel ? (hotel.fullHotelName || hotel.hotelName || '') : '';
+  const hotelLabel = normalizeHotelPromoTextNfc(hotel ? (hotel.fullHotelName || hotel.hotelName || '') : '');
   if (titleEl) {
     titleEl.textContent = hotelLabel
       ? `Tra kỳ nghỉ & Tạo báo giá · ${hotelLabel}`
@@ -1864,8 +1908,8 @@ export function openClientQuoteModal({
           if (isNonRoomRowName(r?.room)) continue;
           const validRates = (r.rates || []).filter((x) => x && Number.isSafeInteger(x.amount) && x.amount >= 250000);
           if (!validRates.length) continue;
-          const rn = publicText(r.room);
-          const progTitle = publicText(p.title);
+          const rn = normalizeHotelPromoTextNfc(publicText(r.room));
+          const progTitle = normalizeHotelPromoTextNfc(publicText(p.title));
           const isVilla = /\b(?:villa|biệt\s*thự|pool\s*villa)\b/i.test(rn);
           const market = typeof PricingMod.detectRowOrProgramMarket === 'function'
             ? PricingMod.detectRowOrProgramMarket({ program: p, row: r, tableTitle: tbl?.title || tbl?.label || '' })
@@ -2436,8 +2480,8 @@ export function openClientQuoteModal({
     return inFlightCodeIssue;
   };
 
-  // Mục 20.1 B: Copy Zalo STRICTLY copies text ONLY (NEVER dispatches times-request-draft or sends any hidden order!)
-  const copyBtn = btn('Sao chép báo giá gửi Zalo', async () => {
+  // Mục 20.1 B & v6.8.29 #9.3: Copy Zalo STRICTLY copies text ONLY (Primary CTA #2)
+  const copyBtn = btn('Sao chép gửi khách', async () => {
     if (copyBtn.disabled || currentQuoteState?.vm?.hasUnconfirmedMandatorySurcharge || currentQuoteState?.vm?.blockQuoteActions) {
       if (currentQuoteState?.vm?.hasUnconfirmedMandatorySurcharge) {
         statLine.textContent = currentQuoteState.vm.unconfirmedReason || 'Cần Sales kiểm phụ thu';
@@ -2459,8 +2503,9 @@ export function openClientQuoteModal({
       previewArea.value = finalText;
       statLine.textContent = 'Đã sao chép báo giá gửi khách (đã ẩn giá CTV). Dán thẳng vào Zalo khách nhé.';
     }
-  }, 'action p4primary');
+  }, 'action p4primary tt-quote-cta-primary');
   copyBtn.setAttribute('data-tt-copy-quote-zalo', '1');
+  copyBtn.setAttribute('aria-label', 'Sao chép báo giá gửi khách');
 
   const openStayPdfPreview = () => {
     if (!currentQuoteState?.vm || pdfBtn.disabled || currentQuoteState.vm.hasUnconfirmedMandatorySurcharge || currentQuoteState.vm.blockQuoteActions) {
@@ -2492,8 +2537,9 @@ export function openClientQuoteModal({
     });
   };
 
-  const pdfBtn = btn('Lưu báo giá PDF', openStayPdfPreview, 'action soft');
+  const pdfBtn = btn('Xuất PDF', openStayPdfPreview, 'action soft tt-quote-cta-secondary');
   pdfBtn.setAttribute('data-tt-export-quote-pdf', '1');
+  pdfBtn.setAttribute('aria-label', 'Xuất báo giá PDF');
 
   const getSingleQuoteShareSnapshot = () => {
     const vm = currentQuoteState?.vm || null;
@@ -2576,7 +2622,7 @@ export function openClientQuoteModal({
     });
   };
 
-  const shareLinkBtn = btn('Gửi link báo giá', () => {
+  const shareLinkBtn = btn('Gửi link', () => {
     if (!currentQuoteState?.vm || shareLinkBtn.disabled || currentQuoteState.vm.hasUnconfirmedMandatorySurcharge || currentQuoteState.vm.blockQuoteActions) {
       if (currentQuoteState?.vm?.hasUnconfirmedMandatorySurcharge) {
         statLine.textContent = currentQuoteState.vm.unconfirmedReason || 'Cần Sales kiểm phụ thu';
@@ -2591,8 +2637,9 @@ export function openClientQuoteModal({
       stateRef: quoteShareStateRef,
       ...(quoteShareOptions || {})
     });
-  }, 'action soft tt-qb-share-link-btn');
+  }, 'action soft tt-qb-share-link-btn tt-quote-cta-secondary');
   shareLinkBtn.setAttribute('data-tt-share-quote-link', '1');
+  shareLinkBtn.setAttribute('aria-label', 'Gửi link báo giá');
 
   // Mục 20.1 B: Explicit "Chốt đơn & gửi Sales" confirmation flow with roomsCount, nightsCount, quotedRoomNights, orderIntent
   const confirmPanel = el('div', undefined, 'tt-qb-confirm-panel');
@@ -2665,37 +2712,73 @@ export function openClientQuoteModal({
         quoteText: finalQuoteText
       };
 
-      const CustomEvCtor = document?.defaultView?.CustomEvent || CustomEvent;
-      document.dispatchEvent(new CustomEvCtor('times-request-draft', { detail: bookingDetail }));
+      const runLegacyDispatch = (modalPayload = null) => {
+        const CustomEvCtor = document?.defaultView?.CustomEvent || CustomEvent;
+        document.dispatchEvent(new CustomEvCtor('times-request-draft', { detail: bookingDetail }));
 
-      confirmPanel.hidden = true;
-      statLine.textContent = `Đã xác nhận chốt đơn${issuedCode ? ` (${issuedCode})` : ''} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) và chuyển sang Sales.`;
+        confirmPanel.hidden = true;
+        statLine.textContent = `Đã xác nhận chốt đơn${issuedCode ? ` (${issuedCode})` : ''} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) và chuyển sang Sales.`;
 
-      if (typeof onAskSales === 'function') {
-        if (dlg.open) dlg.close();
-        onAskSales({
-          ...(hotel || {}),
-          hotelName: bookingDetail.hotelName,
-          roomsCount,
-          nightsCount,
-          quotedRoomNights,
-          orderIntent: 'CONFIRM_BOOKING',
-          intent: 'CONFIRM_BOOKING',
-          requestKind: 'CONFIRM_BOOKING',
-          quoteCode: issuedCode,
-          quoteVersion: issuedVer,
-          prefillStay: {
-            fromDate: st.fromDate,
-            toDate: st.toDate,
-            rooms: roomsCount,
-            nights: nightsCount,
+        if (typeof onAskSales === 'function') {
+          if (dlg.open) dlg.close();
+          onAskSales({
+            ...(hotel || {}),
+            hotelName: bookingDetail.hotelName,
+            roomsCount,
+            nightsCount,
             quotedRoomNights,
-            adults: st.adults,
-            children: st.children,
-            roomName: ro?.room || ''
-          }
-        });
-      }
+            orderIntent: 'CONFIRM_BOOKING',
+            intent: 'CONFIRM_BOOKING',
+            requestKind: 'CONFIRM_BOOKING',
+            quoteCode: issuedCode,
+            quoteVersion: issuedVer,
+            bookingRequest: modalPayload || null,
+            prefillStay: {
+              fromDate: st.fromDate,
+              toDate: st.toDate,
+              rooms: roomsCount,
+              nights: nightsCount,
+              quotedRoomNights,
+              adults: st.adults,
+              children: st.children,
+              roomName: ro?.room || ''
+            }
+          });
+        }
+      };
+
+      const modalOpener = typeof openBookingModal === 'function'
+        ? openBookingModal
+        : openSharedBookingRequestModal;
+      const effectiveSalesEmail = String(
+        assignedSalesEmail || authState?.assignedSalesEmail || authState?.user?.assignedSalesEmail || ''
+      ).trim();
+      const effectiveSalesList = Array.isArray(activeSalesList) && activeSalesList.length
+        ? activeSalesList
+        : (Array.isArray(authState?.activeSalesList) ? authState.activeSalesList : []);
+      const totalVnd = (vm?.showGrandTotal && Number.isSafeInteger(vm?.grandTotal))
+        ? vm.grandTotal
+        : (vm?.showRoomTotal && Number.isSafeInteger(vm?.roomTotal) ? vm.roomTotal : null);
+      let dispatchedOnce = false;
+      const guardedDispatch = (payload) => {
+        if (dispatchedOnce) return;
+        dispatchedOnce = true;
+        return runLegacyDispatch(payload);
+      };
+
+      modalOpener({
+        entryPoint: 'hotel',
+        quoteCode: issuedCode,
+        productTitle: normalizeHotelPromoTextNfc(`${bookingDetail.hotelName}${ro?.room ? ` · ${ro.room}` : ''}`),
+        stayDates: `${viDate(st.fromDate)} – ${viDate(st.toDate)} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng)`,
+        paxSummary: `${st.adults} NL${st.children ? `, ${st.children} TE` : ''}${parsedAges.length ? ` (${parsedAges.join(', ')} tuổi)` : ''} · ${roomsCount} phòng`,
+        totalVnd,
+        assignedSalesEmail: effectiveSalesEmail,
+        activeSalesList: effectiveSalesList,
+        extraBody: finalQuoteText,
+        onSubmit: guardedDispatch,
+        onFallback: guardedDispatch
+      });
     };
 
     const submitConfirmBtn = btn('Xác nhận chốt đơn & gửi Sales', () => {
@@ -2719,28 +2802,25 @@ export function openClientQuoteModal({
     confirmPanel.hidden = false;
   };
 
-  const confirmBookingBtn = btn('Chốt đơn & gửi Sales', openConfirmBookingStep, 'action tt-qb-confirm-btn');
+  const confirmBookingBtn = btn('Chốt đơn & gửi Sales', openConfirmBookingStep, 'action tt-qb-confirm-btn tt-quote-cta-primary');
   confirmBookingBtn.setAttribute('data-tt-confirm-booking-sales', '1');
+  confirmBookingBtn.setAttribute('data-tt-booking-entry', 'hotel');
 
-  const switchComboBtn = btn('Chuyển sang Tính combo', () => {
+  const switchComboBtn = btn('Tính Combo', () => {
     setModalMode('combo', true);
-  }, 'action soft');
+  }, 'action soft tt-quote-cta-secondary');
   switchComboBtn.setAttribute('data-tt-switch-to-combo', '1');
+  switchComboBtn.setAttribute('aria-label', 'Chuyển sang Tính Combo');
 
   const winRef = document?.defaultView || globalThis.window;
   const mobileComboMq = typeof winRef?.matchMedia === 'function'
     ? winRef.matchMedia('(max-width: 768px)')
     : null;
-  const syncSwitchComboLabel = (ev = null) => {
-    const isMobile = typeof ev?.matches === 'boolean'
-      ? ev.matches
-      : ((mobileComboMq && typeof mobileComboMq.matches === 'boolean')
-        ? mobileComboMq.matches
-        : (Number(winRef?.innerWidth || 1024) > 0 && Number(winRef?.innerWidth || 1024) <= 768));
-    switchComboBtn.textContent = isMobile ? 'Chuyển sang combo' : 'Chuyển sang Tính combo';
+  const syncSwitchComboLabel = () => {
+    switchComboBtn.textContent = 'Tính Combo';
   };
   syncSwitchComboLabel();
-  const onSwitchComboViewportChange = (ev) => syncSwitchComboLabel(ev);
+  const onSwitchComboViewportChange = () => syncSwitchComboLabel();
   if (mobileComboMq) {
     if (typeof mobileComboMq.addEventListener === 'function') {
       mobileComboMq.addEventListener('change', onSwitchComboViewportChange);
@@ -2795,7 +2875,7 @@ export function openClientQuoteModal({
       : (codeRes?.offline
         ? 'Đã lưu báo giá (chưa có mã BG do mất mạng — có mạng bấm lại để cấp mã).'
         : 'Đã lưu vào mục "Báo giá đã lưu" trong Góc CTV.');
-  }, 'action soft');
+  }, 'action soft tt-quote-cta-secondary');
   saveQuoteBtn.setAttribute('data-tt-save-quote', '1');
 
   let currentQuoteState = null;
@@ -3122,23 +3202,26 @@ export function openClientQuoteModal({
     }
   };
 
-  // Mục 11.4: Exactly 5 bottom buttons (Mobile 3 rows / Desktop 1 horizontal row)
+  // v6.8.29 #9.3: Hotel Quote 2 Primary + 4 Secondary CTA Hierarchy (preserves [data-tt-quote-actions] & [data-tt-quote-share-bar])
+  const ctaBar = el('div', undefined, 'tt-quote-cta-bar');
+  ctaBar.setAttribute('data-tt-quote-cta-bar', '1');
   const actions = el('div', undefined, 'p4controls tt-qb-actions-v68');
   actions.setAttribute('data-tt-quote-actions', '1');
   actions.append(
-    copyBtn,
-    pdfBtn,
     confirmBookingBtn,
-    switchComboBtn,
-    saveQuoteBtn
+    copyBtn,
+    saveQuoteBtn,
+    pdfBtn,
+    switchComboBtn
   );
 
-  // Mục #17: Customer Share Link bar right beneath action buttons
   const shareBar = el('div', undefined, 'tt-qb-share-bar');
   shareBar.setAttribute('data-tt-quote-share-bar', '1');
   shareBar.append(shareLinkBtn);
 
-  stayPane.append(progChipBar, grid, multiRoomWrap, priceBox, surchargeLockBanner, previewLabel, actions, shareBar, confirmPanel, statLine);
+  ctaBar.append(actions, shareBar);
+
+  stayPane.append(progChipBar, grid, multiRoomWrap, priceBox, surchargeLockBanner, previewLabel, ctaBar, confirmPanel, statLine);
   syncRoomDropdownLabels();
   recalc(false);
 
@@ -3266,6 +3349,9 @@ export function openClientQuoteModal({
         hotels,
         loadDetail,
         authState,
+        assignedSalesEmail,
+        activeSalesList,
+        openBookingModal,
         canManageProfit,
         initialBranding,
         onSaveBranding,

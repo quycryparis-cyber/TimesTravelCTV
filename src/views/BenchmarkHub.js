@@ -15,6 +15,10 @@ import { enhanceDomTableAutoFit } from '../utils/tableAutoFit.js';
 import { normalizeSheetMirrorPayload, renderSheetMirrorTable, applyMarkupToMirrorContainer, cleanMultiline, renderMirrorTextBlock } from '../utils/sheetMirrorRenderer.js';
 import { loadSortable } from '../utils/lazyVendor.js';
 import { mountLandtourDocViewer } from './LandtourDocViewer.js';
+import {
+  openSharedBookingRequestModal,
+  normalizeBookingTextNfc
+} from './SharedBookingRequestModal.js';
 import { renderHomeBannerGrid, resolveBannerImage4Tier, FALLBACK_BANNER_IMAGES, canManageHomeBanners, ensureHomeBannerEditStyles, classifyHeroSlideHyatt, applyBannerFieldStyle } from './HomeBannerGrid.js';
 import { mountHotelSearchPicker, filterHotelsByQuery, resolveHotelRegionLabel } from '../utils/HotelSearchPicker.js';
 import { createZoneContainer, renderZoneInto } from '../utils/ZoneRenderer.js';
@@ -627,9 +631,15 @@ export function extractStructuredIncludesAndOffers(prog) {
   return { packages: packages.filter(p => p.groups.length || p.offers.length), commonOffers: [...new Set(commonOffers)] };
 }
 
+export function normalizeHotelPromoTextNfc(raw) {
+  return normalizeBookingTextNfc(raw)
+    .replace(/đưọc/g, 'được')
+    .replace(/Đưọc/g, 'Được');
+}
+
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
-  if (text !== undefined && text !== null) n.textContent = String(text);
+  if (text !== undefined && text !== null) n.textContent = normalizeHotelPromoTextNfc(text);
   if (cls) n.className = cls;
   return n;
 };
@@ -653,8 +663,8 @@ const guardPrice = (node) => {
 };
 const shortMoney = (n) => Number.isSafeInteger(n) ? new Intl.NumberFormat('vi-VN').format(n) : '';
 const unitLabel = u => ({ 'VND/room/night': 'VNĐ/phòng/đêm', 'VND/villa/night': 'VNĐ/villa/đêm', 'VND/room/package': 'VNĐ/gói', 'VND/child/night': 'VNĐ/trẻ/đêm', 'VND/package': 'VNĐ/gói', 'VND/person/night': 'VNĐ/khách/đêm', 'VND/person/meal': 'VNĐ/khách/bữa' })[u] || publicText(u) || 'VNĐ/phòng/đêm';
-const lineText = x => publicText(typeof x === 'string' ? x : x?.text);
-const stripLeadingBullet = s => String(s || '').replace(/^(?:\s*(?:[\u2022\u25AA\u25AB\u25CF\u25E6\u25C6\u25C7\u25A0\u25A1\u2713\u2714\u27A4\u27A2\u25B8\u25BA*]+|[-–—]+|\+(?=\s))\s*)+/, '').trim();
+const lineText = x => normalizeHotelPromoTextNfc(publicText(typeof x === 'string' ? x : x?.text));
+const stripLeadingBullet = s => normalizeHotelPromoTextNfc(s).replace(/^(?:\s*(?:[\u2022\u25AA\u25AB\u25CF\u25E6\u25C6\u25C7\u25A0\u25A1\u2713\u2714\u27A4\u27A2\u25B8\u25BA*]+|[-–—]+|\+(?=\s))\s*)+/, '').trim();
 
 function periodLabel(r) {
   const q = r.period || {};
@@ -725,7 +735,7 @@ export function applyMarkupToTables(tables, markup) {
   }));
 }
 
-const cleanUi = s => String(s ?? '').normalize('NFC').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/gu, '').replace(/\s+/g, ' ').trim();
+const cleanUi = s => normalizeHotelPromoTextNfc(s).replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/gu, '').replace(/\s+/g, ' ').trim();
 const colHeaderLabel = r => {
   const raw = cleanUi(r.colLabel || '');
   if (raw) {
@@ -817,6 +827,43 @@ export function buildRateTables(part) {
 }
 
 export function createBenchmarkHub(host, opts) {
+  const resolveHubSalesContext = () => {
+    const u = (typeof opts.getUser === 'function' ? opts.getUser() : null) || {};
+    const assignedSalesEmail = String(opts.assignedSalesEmail || u.assignedSalesEmail || '').trim();
+    const activeSalesList = Array.isArray(opts.activeSalesList) && opts.activeSalesList.length
+      ? opts.activeSalesList
+      : (Array.isArray(u.activeSalesList) ? u.activeSalesList : []);
+    const quoteCode = typeof opts.getQuoteCode === 'function' ? String(opts.getQuoteCode() || '').trim() : '';
+    return { assignedSalesEmail, activeSalesList, quoteCode };
+  };
+
+  const openHubBookingModal = (ctx = {}, fallbackHandler = null) => {
+    const salesCtx = resolveHubSalesContext();
+    const modalOpener = typeof opts.openBookingModal === 'function'
+      ? opts.openBookingModal
+      : openSharedBookingRequestModal;
+    let invoked = false;
+    const runFallbackOnce = async (payload) => {
+      if (invoked) return;
+      invoked = true;
+      if (typeof fallbackHandler === 'function') return fallbackHandler(payload);
+      return payload;
+    };
+    return modalOpener({
+      quoteCode: salesCtx.quoteCode,
+      assignedSalesEmail: salesCtx.assignedSalesEmail,
+      activeSalesList: salesCtx.activeSalesList,
+      ...ctx,
+      productTitle: normalizeHotelPromoTextNfc(ctx.productTitle || ''),
+      stayDates: normalizeHotelPromoTextNfc(ctx.stayDates || ''),
+      useDate: normalizeHotelPromoTextNfc(ctx.useDate || ''),
+      paxSummary: normalizeHotelPromoTextNfc(ctx.paxSummary || ''),
+      extraBody: normalizeHotelPromoTextNfc(ctx.extraBody || ''),
+      onSubmit: runFallbackOnce,
+      onFallback: runFallbackOnce
+    });
+  };
+
   let state = {
     tab: 'hotels', // hotels | inventory | voucher | landtours | tickets | flights_link
     landtourFilter: 'all', // all | landtour | package
@@ -2600,11 +2647,23 @@ export function createBenchmarkHub(host, opts) {
         submitBtn.disabled = true;
         statusMsg.textContent = 'Đang gửi yêu cầu vé vui chơi về Sales…';
         try {
-          if (typeof opts.onSubmitTicketInquiry === 'function') {
-            await opts.onSubmitTicketInquiry(payload);
-          } else if (typeof opts.onAskSales === 'function') {
-            await opts.onAskSales(payload);
-          }
+          const paxSummary = `${verifiedSummary.totalQty} vé (${verifiedSummary.lines.map((l) => `${l.qty}× ${l.label}`).join(', ')})`;
+          await openHubBookingModal({
+            entryPoint: 'ticket',
+            quoteCode: payload.quoteCode,
+            productTitle: firstPark?.title || 'Yêu cầu Vé vui chơi',
+            useDate: sharedUseDate,
+            stayDates: sharedUseDate ? viDate(sharedUseDate) : '',
+            paxSummary,
+            totalVnd: verifiedSummary.hasPriced ? Math.round(verifiedSummary.confirmedTotal) : null,
+            extraBody: message
+          }, async () => {
+            if (typeof opts.onSubmitTicketInquiry === 'function') {
+              await opts.onSubmitTicketInquiry(payload);
+            } else if (typeof opts.onAskSales === 'function') {
+              await opts.onAskSales(payload);
+            }
+          });
           statusMsg.textContent = 'Đã chuyển yêu cầu vé vui chơi đến Sales phụ trách.';
         } catch (err) {
           statusMsg.textContent = 'Chưa gửi được yêu cầu: ' + (err?.message || 'Vui lòng thử lại.');
@@ -2614,6 +2673,7 @@ export function createBenchmarkHub(host, opts) {
         }
       }, 'action p4primary tt-tkv2-submit-btn');
       submitBtn.setAttribute('data-tt-tkv2-submit', '1');
+      submitBtn.setAttribute('data-tt-booking-entry', 'ticket');
       if (summary.missingUseDate) submitBtn.disabled = true;
 
       const footActs = el('div', undefined, 'p4controls tt-tkv2-prev-acts');
@@ -2764,11 +2824,23 @@ export function createBenchmarkHub(host, opts) {
     const acts = tagSlot(el('div', undefined, 'p4controls'), 'callout-bar');
     const openWeb = tagSlot(el('a', 'Mở hệ thống combovere.net', 'action p4primary'), 'flight-web-cta');
     openWeb.href = 'https://combovere.net'; openWeb.target = '_blank'; openWeb.rel = 'noopener';
+    const flightReqBtn = tagSlot(btn('Gửi yêu cầu Vé máy bay nội bộ', () => openHubBookingModal({
+      entryPoint: 'flight',
+      productTitle: 'Yêu cầu báo giá / đặt Vé máy bay nội bộ',
+      extraBody: 'Đầu mối Ticketing nội bộ: Ms. Hoa (0356.529.628) · Hệ thống combovere.net'
+    }, () => opts.onAskSales?.({
+      entryPoint: 'flight',
+      id: 'flight-internal',
+      hotelName: '[Vé máy bay] Yêu cầu báo giá / xuất vé nội bộ',
+      province: ''
+    })), 'action p4primary tt-flight-booking-cta'), 'flight-book-cta');
+    flightReqBtn.setAttribute('data-tt-flight-booking-cta', '1');
+    flightReqBtn.setAttribute('data-tt-booking-entry', 'flight');
     const zaloHoa = tagSlot(el('a', 'Chat Zalo Ms. Hoa (Ticketing)', 'action soft'), 'callout-zalo');
     zaloHoa.href = 'https://zalo.me/0356529628'; zaloHoa.target = '_blank'; zaloHoa.rel = 'noopener';
     const callHoa = tagSlot(el('a', 'Gọi Ms. Hoa · 0356.529.628', 'action soft'), 'callout-phone');
     callHoa.href = 'tel:0356529628';
-    acts.append(openWeb, zaloHoa, callHoa);
+    acts.append(openWeb, flightReqBtn, zaloHoa, callHoa);
     sec.append(acts, makeDynAnchor('flights:top'));
     rightPane.append(sec);
     hydratePaneOverrides(rightPane, 'flights');
@@ -2995,11 +3067,26 @@ export function createBenchmarkHub(host, opts) {
     sec.setAttribute('data-tt-scope', 'voucher');
     const head = el('div', undefined, 'ds-sec-head');
     head.append(tagSlot(el('h2', `${VOUCHER_COMMIT_SECTION_TITLE} (${list.length} khách sạn)`), 'sec-title'));
+    const headActs = el('div', undefined, 'p4controls');
+    const voucherBookBtn = tagSlot(btn('Yêu cầu đặt Commit / Voucher', () => openHubBookingModal({
+      entryPoint: 'commit_voucher',
+      productTitle: VOUCHER_COMMIT_SECTION_TITLE,
+      extraBody: `Yêu cầu kiểm tra quỹ & đặt phòng nhóm ${VOUCHER_COMMIT_SECTION_TITLE} (${list.length} khách sạn đang mở bán).`
+    }, () => opts.onAskSales?.({
+      entryPoint: 'commit_voucher',
+      id: 'commit-voucher',
+      hotelName: `[Commit / Voucher] ${VOUCHER_COMMIT_SECTION_TITLE}`,
+      province: ''
+    })), 'action soft tt-vc-book-cta'), 'voucher-book-cta');
+    voucherBookBtn.setAttribute('data-tt-voucher-booking-cta', '1');
+    voucherBookBtn.setAttribute('data-tt-booking-entry', 'commit_voucher');
+    headActs.append(voucherBookBtn);
     if (canManageVoucher()) {
       const manageBtn = tagSlot(btn('Chỉnh danh mục', () => openVoucherCatalogModal(), 'action p4primary tt-vc-manage-btn'), 'sec-admin-btn');
       manageBtn.setAttribute('data-tt-voucher-manage', '1');
-      head.append(manageBtn);
+      headActs.append(manageBtn);
     }
+    head.append(headActs);
     sec.append(head, makeDynAnchor('voucher:top'));
 
     const buildVoucherRow = (h) => {
@@ -3186,15 +3273,27 @@ export function createBenchmarkHub(host, opts) {
         draw();
       }, 'action soft');
       gotoHotelsBtn.setAttribute('data-tt-allot-goto-hotels', '1');
-      const askSalesBtn = tagSlot(btn('Hỏi Sales', () => opts.onAskSales?.({
-        id: 'allotment',
-        hotelName: 'Kiểm quỹ phòng Times Travel',
-        province: '',
-        checkIn: allotmentFilter.from || '',
-        checkOut: allotmentFilter.to || '',
-        roomsNeeded: allotmentFilter.rooms || 1
-      }), 'action p4primary'), 'card-ask');
+      const askSalesBtn = tagSlot(btn('Hỏi Sales', () => {
+        const stayStr = (allotmentFilter.from && allotmentFilter.to)
+          ? `${viDate(allotmentFilter.from)} – ${viDate(allotmentFilter.to)}`
+          : '';
+        return openHubBookingModal({
+          entryPoint: 'allotment',
+          productTitle: 'Kiểm quỹ phòng Times Travel',
+          stayDates: stayStr,
+          paxSummary: `${allotmentFilter.rooms || 1} phòng`,
+          extraBody: stayStr ? `Kỳ lưu trú cần kiểm quỹ: ${stayStr} · ${allotmentFilter.rooms || 1} phòng` : ''
+        }, () => opts.onAskSales?.({
+          id: 'allotment',
+          hotelName: 'Kiểm quỹ phòng Times Travel',
+          province: '',
+          checkIn: allotmentFilter.from || '',
+          checkOut: allotmentFilter.to || '',
+          roomsNeeded: allotmentFilter.rooms || 1
+        }));
+      }, 'action p4primary'), 'card-ask');
       askSalesBtn.setAttribute('data-tt-allot-empty-ask', '1');
+      askSalesBtn.setAttribute('data-tt-booking-entry', 'allotment');
       emptyActs.append(gotoHotelsBtn, askSalesBtn);
       emptyBox.append(emptyActs);
       targetEl.append(emptyBox);
@@ -3260,9 +3359,14 @@ export function createBenchmarkHub(host, opts) {
       body.replaceChildren();
       if (!allCards.length) {
         if (isStaff) {
+          const staffAskBtn = tagSlot(btn('Hỏi Sales', () => openHubBookingModal({
+            entryPoint: 'allotment',
+            productTitle: 'Kiểm quỹ phòng Times Travel'
+          }, () => opts.onAskSales?.({ id: 'allotment', hotelName: 'Kiểm quỹ phòng Times Travel', province: '' })), 'action p4primary'), 'card-ask');
+          staffAskBtn.setAttribute('data-tt-booking-entry', 'allotment');
           body.append(
             el('p', 'Chưa có dữ liệu quỹ đồng bộ từ Sheet QUỸ ÔM TIMES TRAVEL.', 'p4note'),
-            tagSlot(btn('Hỏi Sales', () => opts.onAskSales?.({ id: 'allotment', hotelName: 'Kiểm quỹ phòng Times Travel', province: '' }), 'action p4primary'), 'card-ask')
+            staffAskBtn
           );
         } else {
           renderCtvAllotmentEmptyState(body);
@@ -3551,12 +3655,35 @@ export function createBenchmarkHub(host, opts) {
 
           // Footer: CTV has ONLY 'Hỏi Sales' (no 'Xem quỹ' button!)
           const footActs = el('div', undefined, 'p4controls tt-allot-foot-acts');
-          const askBtn = tagSlot(btn('Hỏi Sales', () => opts.onAskSales?.({
-            id: fund.hotelId || fund.fundId,
-            hotelName: `[Quỹ sẵn${fund.occasionLabel ? ` · ${fund.occasionLabel}` : ''}] ${fund.hotelName || fund.fundName || ''}`,
-            province: ''
-          }), 'action p4primary'), 'card-ask');
+          const askBtn = tagSlot(btn('Hỏi Sales', () => {
+            const availNights = (fund.nights || []).filter((n) => n.status === 'AVAILABLE');
+            const stayStr = (allotmentFilter.from && allotmentFilter.to)
+              ? `${viDate(allotmentFilter.from)} – ${viDate(allotmentFilter.to)}`
+              : (availNights.length ? `${viDate(availNights[0].date)}${availNights.length > 1 ? ` – ${viDate(availNights[availNights.length - 1].date)}` : ''}` : '');
+            const minPrice = availNights
+              .map((n) => Number(n.ctvPriceVnd || 0))
+              .filter((p) => Number.isFinite(p) && p > 0);
+            const unitPrice = minPrice.length ? Math.min(...minPrice) + allotmentFilter.markup : null;
+            const fundTitle = `[Quỹ sẵn${fund.occasionLabel ? ` · ${fund.occasionLabel}` : ''}] ${fund.hotelName || fund.fundName || ''}`;
+            return openHubBookingModal({
+              entryPoint: 'allotment',
+              productTitle: fundTitle,
+              stayDates: stayStr,
+              paxSummary: `${allotmentFilter.rooms || 1} phòng${fund.roomType ? ` · ${fund.roomType}` : ''}`,
+              totalVnd: unitPrice,
+              extraBody: [
+                fund.roomType ? `Hạng phòng: ${fund.roomType}` : '',
+                fund.occasionLabel ? `Dịp quỹ: ${fund.occasionLabel}` : '',
+                stayStr ? `Giai đoạn: ${stayStr}` : ''
+              ].filter(Boolean).join('\n')
+            }, () => opts.onAskSales?.({
+              id: fund.hotelId || fund.fundId,
+              hotelName: fundTitle,
+              province: ''
+            }));
+          }, 'action p4primary'), 'card-ask');
           askBtn.setAttribute('data-tt-allot-ask-sales', String(fund.fundId));
+          askBtn.setAttribute('data-tt-booking-entry', 'allotment');
           footActs.append(askBtn);
           card.append(footActs);
 
@@ -3711,10 +3838,16 @@ export function createBenchmarkHub(host, opts) {
         grid.append(el('p', 'Chưa có bài viết Landtour / Tour trọn gói nào khớp bộ lọc.', 'p4note'));
       }
     };
+    const hubSales = resolveHubSalesContext();
     const ltFacadeOpts = {
       onSelect: ltSelectHandler,
       onSelectLandtour: ltSelectHandler,
       onEditLandtour: (id) => opts.onOpenLandtourEditor?.(id),
+      onAskSales: opts.onAskSales,
+      openBookingModal: opts.openBookingModal,
+      assignedSalesEmail: hubSales.assignedSalesEmail,
+      activeSalesList: hubSales.activeSalesList,
+      quoteCode: hubSales.quoteCode,
       canWriteContent: Boolean(opts.canWriteContent?.()),
       normalizeMediaUrl,
       formatPrice,
@@ -3788,10 +3921,17 @@ export function createBenchmarkHub(host, opts) {
       });
     }, 'action soft'), 'detail-pdf-btn');
     btnLtPdf.setAttribute('data-tt-export-landtour-pdf', '1');
+    const ltAskBtn = tagSlot(btn('Hỏi phòng Sale / Đặt tour', () => openHubBookingModal({
+      entryPoint: 'landtour',
+      productTitle: '[Tour] ' + (lt.title || ''),
+      stayDates: lt.departure || '',
+      extraBody: [lt.destination ? `Điểm đến: ${lt.destination}` : '', lt.departure ? `Khởi hành: ${lt.departure}` : ''].filter(Boolean).join('\n')
+    }, () => opts.onAskSales?.({ id: lt.id, hotelName: '[Tour] ' + lt.title, province: lt.destination || '' })), 'action p4primary'), 'card-ask');
+    ltAskBtn.setAttribute('data-tt-booking-entry', 'landtour');
     acts.append(
       tagSlot(btn('Tạo bài gửi khách', () => openPostModal('Bài gửi khách · ' + lt.title, buildLandtourPostText(lt, state.markup)), 'action p4primary'), 'detail-post-btn'),
       btnLtPdf,
-      tagSlot(btn('Hỏi phòng Sale / Đặt tour', () => opts.onAskSales({ id: lt.id, hotelName: '[Tour] ' + lt.title, province: lt.destination || '' }), 'action p4primary'), 'card-ask'),
+      ltAskBtn,
       tagSlot(btn('Sao chép liên kết', () => {
         const url = buildCanonicalProductUrl('landtours', lt.id) || location.href;
         opts.onCopy?.(url);
@@ -3836,7 +3976,16 @@ export function createBenchmarkHub(host, opts) {
     // Embedded 1:1 Google Doc Program Viewer (PA5+ Zero-PAT) immediately below Landtour title & rate table
     const docHost = el('div', undefined, 'tt-lt-doc-host');
     card.append(docHost);
-    mountLandtourDocViewer(docHost, lt, { gasExecUrl: opts.gasExecUrl || '' });
+    const ltSales = resolveHubSalesContext();
+    mountLandtourDocViewer(docHost, lt, {
+      gasExecUrl: opts.gasExecUrl || '',
+      markup: state.markup,
+      quoteCode: ltSales.quoteCode,
+      assignedSalesEmail: ltSales.assignedSalesEmail,
+      activeSalesList: ltSales.activeSalesList,
+      openBookingModal: opts.openBookingModal,
+      onAskSales: opts.onAskSales
+    });
 
     if (lt.contentHtml) {
       const rich = el('div', undefined, 'tt-lt-richtext');
@@ -4074,7 +4223,19 @@ export function createBenchmarkHub(host, opts) {
       });
     }, 'action p4primary tt-desktop-quote-btn');
     tagSlot(btnClientQuote, 'quote-cta');
-    const btnAsk = tagSlot(btn('Hỏi phòng Sales', () => opts.onAskSales({ ...hotel, hotelName: state.detailCache.get(hotel.id)?.fullHotelName || hotel.fullHotelName || hotel.hotelName }), 'action soft tt-btn-ask-compact'), 'ask-cta');
+    const hotelFundBadges = resolveHotelFundBadges(hotel);
+    const isCommitOrVoucherHotel = state.tab === 'voucher'
+      || hotelFundBadges.some((b) => b.key === 'commit' || b.key === 'voucher');
+    const hotelAskEntryPoint = isCommitOrVoucherHotel ? 'commit_voucher' : 'hotel';
+    const btnAsk = tagSlot(btn('Hỏi phòng Sales', () => {
+      const resolvedName = normalizeHotelPromoTextNfc(state.detailCache.get(hotel.id)?.fullHotelName || hotel.fullHotelName || hotel.hotelName);
+      return openHubBookingModal({
+        entryPoint: hotelAskEntryPoint,
+        productTitle: resolvedName,
+        extraBody: hotelFundBadges.length ? `Nhóm sản phẩm: ${hotelFundBadges.map((b) => b.label).join(' · ')}` : ''
+      }, () => opts.onAskSales?.({ ...hotel, hotelName: resolvedName }));
+    }, 'action soft tt-btn-ask-compact'), 'ask-cta');
+    btnAsk.setAttribute('data-tt-booking-entry', hotelAskEntryPoint);
 
     const moreDet = el('details', undefined, 'tt-more-actions tt-more-wrap');
     const moreSum = tagSlot(el('summary', 'Thao tác khác', 'action soft tt-more-sum'), 'more-cta');
@@ -4284,8 +4445,9 @@ export function createBenchmarkHub(host, opts) {
       const viewCtx = buildHotelViewContext(hotel, full, mediaDoc);
       const { canManagePhotos, isStaffViewer, albumPhotos, hasAlbum, mediaStatus, effectiveAlbumUrl, updatedStamp } = viewCtx;
 
-      if (full.fullHotelName && full.fullHotelName !== hdH1.textContent) {
-        hdH1.textContent = full.fullHotelName;
+      const normalizedFullHotelName = normalizeHotelPromoTextNfc(full.fullHotelName || '');
+      if (normalizedFullHotelName && normalizedFullHotelName !== hdH1.textContent) {
+        hdH1.textContent = normalizedFullHotelName;
       }
       const verifiedEval = computeUnifiedCardPrice(full, todayIso, { skipMemo: true });
       const verifiedMin = verifiedEval.status === 'ACTIVE' ? verifiedEval.amount : null;

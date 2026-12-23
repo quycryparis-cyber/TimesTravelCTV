@@ -4,6 +4,11 @@
  * - Tự điền KS / báo giá đang xem, khóa chống trùng idempotencyKey, trạng thái chuẩn & câu chữ chính xác 100% PDF */
 
 import { viDate } from '../PortalData.js';
+import {
+  openSharedBookingRequestModal,
+  buildSharedBookingRequestDraft,
+  normalizeBookingTextNfc
+} from './SharedBookingRequestModal.js';
 
 export const SUPPORT_PRIMARY_TYPES = Object.freeze([
   { id: 'add_price', label: 'Thêm giá khách sạn mình cần', ownerTeam: 'product', ownerLabel: 'Phòng Sản phẩm' },
@@ -91,6 +96,74 @@ const btn = (label, onClick, cls = 'action soft') => {
   return b;
 };
 
+export function openFlightBookingRequest({
+  quoteCode = '',
+  productTitle = 'Yêu cầu báo giá / đặt Vé máy bay nội bộ',
+  stayDates = '',
+  useDate = '',
+  paxSummary = '',
+  totalVnd = null,
+  assignedSalesEmail = '',
+  activeSalesList = [],
+  extraBody = '',
+  onSubmit,
+  onFallback,
+  openBookingModal
+} = {}) {
+  const modalOpener = typeof openBookingModal === 'function'
+    ? openBookingModal
+    : openSharedBookingRequestModal;
+  return modalOpener({
+    entryPoint: 'flight',
+    quoteCode,
+    productTitle: normalizeBookingTextNfc(productTitle || 'Vé máy bay nội bộ'),
+    stayDates: normalizeBookingTextNfc(stayDates || useDate || ''),
+    useDate: normalizeBookingTextNfc(useDate || stayDates || ''),
+    paxSummary: normalizeBookingTextNfc(paxSummary || ''),
+    totalVnd: Number.isFinite(Number(totalVnd)) && Number(totalVnd) > 0 ? Math.round(Number(totalVnd)) : null,
+    assignedSalesEmail: String(assignedSalesEmail || '').trim(),
+    activeSalesList: Array.isArray(activeSalesList) ? activeSalesList : [],
+    extraBody: normalizeBookingTextNfc(extraBody || ''),
+    onSubmit,
+    onFallback
+  });
+}
+
+export function openCtvCornerBookingRequest({
+  quoteCode = '',
+  productTitle = 'Yêu cầu đặt dịch vụ từ Góc CTV',
+  stayDates = '',
+  useDate = '',
+  paxSummary = '',
+  totalVnd = null,
+  assignedSalesEmail = '',
+  activeSalesList = [],
+  extraBody = '',
+  onSubmit,
+  onFallback,
+  openBookingModal
+} = {}) {
+  const modalOpener = typeof openBookingModal === 'function'
+    ? openBookingModal
+    : openSharedBookingRequestModal;
+  return modalOpener({
+    entryPoint: 'ctv_corner',
+    quoteCode,
+    productTitle: normalizeBookingTextNfc(productTitle || 'Yêu cầu đặt dịch vụ từ Góc CTV'),
+    stayDates: normalizeBookingTextNfc(stayDates || useDate || ''),
+    useDate: normalizeBookingTextNfc(useDate || stayDates || ''),
+    paxSummary: normalizeBookingTextNfc(paxSummary || ''),
+    totalVnd: Number.isFinite(Number(totalVnd)) && Number(totalVnd) > 0 ? Math.round(Number(totalVnd)) : null,
+    assignedSalesEmail: String(assignedSalesEmail || '').trim(),
+    activeSalesList: Array.isArray(activeSalesList) ? activeSalesList : [],
+    extraBody: normalizeBookingTextNfc(extraBody || ''),
+    onSubmit,
+    onFallback
+  });
+}
+
+export { buildSharedBookingRequestDraft };
+
 export function renderSupportHomeBlock(onOpen) {
   const sec = el('section', undefined, 'tt-support-home-card');
   const copy = el('div', undefined, 'tt-support-home-copy');
@@ -113,7 +186,10 @@ export function openSupportModal({
   hotel = null,
   quoteSummary = '',
   user = null,
+  assignedSalesEmail = '',
+  activeSalesList = [],
   onCheckRoomBridge,
+  openBookingModal,
   onSubmit
 }) {
   const dlg = document.getElementById('tt-support-modal');
@@ -143,9 +219,28 @@ export function openSupportModal({
 
   const allChoiceBtns = [];
   const selectType = (id) => {
-    if (id === 'check_room' && typeof onCheckRoomBridge === 'function') {
+    if (id === 'check_room') {
+      const effectiveSales = String(assignedSalesEmail || user?.assignedSalesEmail || '').trim();
+      const effectiveSalesList = Array.isArray(activeSalesList) && activeSalesList.length
+        ? activeSalesList
+        : (Array.isArray(user?.activeSalesList) ? user.activeSalesList : []);
       if (dlg.open) dlg.close();
-      onCheckRoomBridge(hotel);
+      openCtvCornerBookingRequest({
+        productTitle: hotel ? normalizeBookingTextNfc(hotel.hotelName || '') : 'Kiểm tra phòng & đặt dịch vụ',
+        assignedSalesEmail: effectiveSales,
+        activeSalesList: effectiveSalesList,
+        extraBody: quoteSummary ? normalizeBookingTextNfc(quoteSummary) : '',
+        openBookingModal,
+        onSubmit: async (modalPayload) => {
+          if (typeof onCheckRoomBridge === 'function') return onCheckRoomBridge(hotel, modalPayload);
+          if (typeof onSubmit === 'function') return onSubmit(modalPayload);
+          return modalPayload;
+        },
+        onFallback: () => {
+          if (typeof onCheckRoomBridge === 'function') return onCheckRoomBridge(hotel);
+          return null;
+        }
+      });
       return;
     }
     selectedType = id;

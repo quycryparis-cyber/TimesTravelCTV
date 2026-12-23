@@ -8,6 +8,10 @@ import { computeMilestoneProgress } from './CtvTools.js';
 import { SUPPORT_STATUS_LABELS } from './SupportIntake.js';
 import { DEFAULT_LOYALTY_CONFIG, resolveCtvTier } from '../FirestoreCatalog.js';
 import { formatVndDot } from '../utils/CurrencyMarkupInput.js';
+import {
+  openSharedBookingRequestModal,
+  normalizeBookingTextNfc
+} from './SharedBookingRequestModal.js';
 
 export const FAVORITE_COPY = Object.freeze({
   empty: 'Thả tim khách sạn bạn hay xem, Times sẽ giúp bạn theo dõi cập nhật nhé.',
@@ -213,16 +217,73 @@ export function renderCtvCorner(host, {
   remoteRequests = [],
   loyaltyDetail = null,
   user = {},
+  assignedSalesEmail = '',
+  activeSalesList = [],
   initialTab = 'favorites',
   onOpenHotel,
   onEditQuote,
   onCopy,
   onOpenSupport,
+  onAskSales,
+  onSubmitBooking,
+  openBookingModal,
   onEnablePush,
   onSyncProfile
 }) {
   if (!host || !store) return;
   let activeTab = initialTab;
+
+  const effectiveSalesEmail = String(assignedSalesEmail || user?.assignedSalesEmail || '').trim();
+  const effectiveSalesList = Array.isArray(activeSalesList) && activeSalesList.length
+    ? activeSalesList
+    : (Array.isArray(user?.activeSalesList) ? user.activeSalesList : []);
+  const modalOpener = typeof openBookingModal === 'function'
+    ? openBookingModal
+    : openSharedBookingRequestModal;
+
+  const triggerCtvCornerBooking = (ctx = {}) => {
+    const productTitle = normalizeBookingTextNfc(ctx.productTitle || 'Yêu cầu đặt dịch vụ từ Góc CTV');
+    const stayDates = normalizeBookingTextNfc(ctx.stayDates || '');
+    const paxSummary = normalizeBookingTextNfc(ctx.paxSummary || '');
+    const quoteCode = String(ctx.quoteCode || '').trim();
+    const totalVnd = Number.isFinite(Number(ctx.totalVnd)) && Number(ctx.totalVnd) > 0
+      ? Math.round(Number(ctx.totalVnd))
+      : null;
+    const extraBody = normalizeBookingTextNfc(ctx.extraBody || '');
+    const fallbackPayload = {
+      entryPoint: 'ctv_corner',
+      quoteCode,
+      hotelName: productTitle,
+      productTitle,
+      stayDates,
+      paxSummary,
+      totalVnd,
+      quoteText: extraBody
+    };
+    return modalOpener({
+      entryPoint: 'ctv_corner',
+      quoteCode,
+      productTitle,
+      stayDates,
+      paxSummary,
+      totalVnd,
+      assignedSalesEmail: effectiveSalesEmail,
+      activeSalesList: effectiveSalesList,
+      extraBody,
+      onSubmit: async (modalPayload) => {
+        if (typeof onSubmitBooking === 'function') return onSubmitBooking(modalPayload);
+        if (typeof onAskSales === 'function') return onAskSales({ ...fallbackPayload, ...(modalPayload || {}) });
+        if (typeof onOpenSupport === 'function') return onOpenSupport({ typeId: 'check_room', quoteSummary: extraBody || productTitle });
+        return modalPayload;
+      },
+      onFallback: (draft) => {
+        if (typeof onSubmitBooking === 'function') return onSubmitBooking({ ...fallbackPayload, draft });
+        if (typeof onAskSales === 'function') return onAskSales({ ...fallbackPayload, draft });
+        if (typeof onOpenSupport === 'function') return onOpenSupport({ typeId: 'check_room', quoteSummary: draft?.bodyText || extraBody || productTitle });
+        return draft;
+      }
+    });
+  };
 
   const draw = () => {
     host.replaceChildren();
@@ -238,7 +299,12 @@ export function renderCtvCorner(host, {
     const headingEl = el('h2', 'Góc làm việc của CTV', 'tt-hub-mobile-dup');
     const supportBtn = btn('Muốn Times làm gì cho bạn?', () => onOpenSupport?.({ typeId: 'add_price' }), 'action p4primary tt-hub-cta-full');
     supportBtn.setAttribute('data-ctv-hub-support-cta', '1');
-    head.append(headingEl, supportBtn);
+    const ctvBookingBtn = btn('Gửi yêu cầu đặt dịch vụ', () => triggerCtvCornerBooking({
+      productTitle: 'Yêu cầu đặt dịch vụ từ Góc CTV'
+    }), 'action soft tt-ctv-hub-booking-cta');
+    ctvBookingBtn.setAttribute('data-ctv-hub-booking-cta', '1');
+    ctvBookingBtn.setAttribute('data-tt-booking-entry', 'ctv_corner');
+    head.append(headingEl, supportBtn, ctvBookingBtn);
     host.append(head);
 
     const tabs = [
@@ -330,8 +396,19 @@ export function renderCtvCorner(host, {
           el('p', `Tổng giá báo khách: ${q.sellingTotal ? formatPrice(q.sellingTotal) : 'Liên hệ'}`, 'tt-quote-total-line')
         );
         const acts = el('div', undefined, 'p4controls');
+        const bookSavedBtn = btn('Chốt đơn & gửi Sales', () => triggerCtvCornerBooking({
+          quoteCode: q.quoteCode || '',
+          productTitle: `${q.hotelName || 'Khách sạn'}${q.roomName ? ` · ${q.roomName}` : ''}`,
+          stayDates: (q.fromDate && q.toDate) ? `${viDate(q.fromDate)} – ${viDate(q.toDate)}` : '',
+          paxSummary: `${q.rooms || 1} phòng · ${q.adults || 2} NL${q.children ? ` · ${q.children} TE` : ''}`,
+          totalVnd: Number(q.sellingTotal || 0) || null,
+          extraBody: q.quoteText || ''
+        }), 'action p4primary');
+        bookSavedBtn.setAttribute('data-tt-booking-entry', 'ctv_corner');
+        bookSavedBtn.setAttribute('data-ctv-saved-quote-book', String(q.id || ''));
         acts.append(
-          btn('Sao chép lại gửi Zalo', () => onCopy?.(q.quoteText), 'action p4primary'),
+          bookSavedBtn,
+          btn('Sao chép lại gửi Zalo', () => onCopy?.(q.quoteText), 'action soft'),
           btn('Sửa ngày / số phòng', () => onEditQuote?.(q), 'action soft'),
           btn('Xóa', () => { store.deleteSavedQuote(q.id); onSyncProfile?.(); draw(); }, 'action soft')
         );
@@ -377,7 +454,7 @@ export function renderCtvCorner(host, {
       const ordList = Array.isArray(bookings) ? bookings : [];
       panel.append(el('h3', `Đơn hàng của tôi (${ordList.length})`));
       if (!ordList.length) {
-        panel.append(el('p', 'Bạn chưa có đơn hàng nào gửi qua hệ thống. Bấm "Chốt đơn & gửi Sales" tại bảng giá khách sạn để tạo đơn và tích điểm (1 điểm/đêm phòng).', 'p4note'));
+        panel.append(el('p', 'Bạn chưa có đơn hàng nào gửi qua hệ thống. Bấm "Chốt đơn & gửi Sales" tại bảng giá khách sạn để tạo đơn và tích điểm (2 điểm / đêm phòng cho đơn đặt qua Web; 1 điểm / đêm phòng cho đơn đặt ngoài Web — chỉ tính phòng khách sạn/villa).', 'p4note'));
         return;
       }
       for (const ord of ordList) {
@@ -431,9 +508,21 @@ export function renderCtvCorner(host, {
       walletCard.setAttribute('data-ctv-loyalty-wallet', '1');
       walletCard.append(
         el('div', `${tierInfo.label} · ${usablePoints} điểm khả dụng`, 'tt-loyalty-wallet-head'),
-        el('p', `Giá trị quy đổi: ${formatVndDot(usablePoints * pointValue)} (1 điểm = ${formatVndDot(pointValue)} · Tích 1 điểm / đêm phòng hoàn tất & đối soát thu đủ).`, 'p4note'),
+        el('p', `Giá trị quy đổi: ${formatVndDot(usablePoints * pointValue)} (1 điểm = ${formatVndDot(pointValue)} · Tích 2 điểm / đêm phòng cho đơn đặt qua Web và 1 điểm / đêm phòng cho đơn đặt ngoài Web — chỉ tính phòng khách sạn/villa sau khi hoàn tất & đối soát thu đủ).`, 'p4note'),
         el('p', `Điểm xét hạng: ${tierPoints} điểm (${tierRuleText || 'Hạng Bạc: 0 điểm'}).`, 'p4note')
       );
+      const pointsGuideBox = el('div', undefined, 'tt-loyalty-points-guide');
+      pointsGuideBox.setAttribute('data-ctv-loyalty-points-guide', '1');
+      pointsGuideBox.style.cssText = 'border:1px solid #E8E2DA;border-radius:10px;padding:10px 12px;background:#FAF8F5;margin:8px 0';
+      const pointsGuideTitle = el('strong', 'Quy tắc tích điểm CTV');
+      const pointsGuideList = el('ul', undefined, 'tt-policy-list');
+      pointsGuideList.append(
+        el('li', 'Đơn đặt qua Web: 2 điểm / đêm phòng (chỉ tính phòng khách sạn/villa).'),
+        el('li', 'Đơn đặt ngoài Web: 1 điểm / đêm phòng (chỉ tính phòng khách sạn/villa).'),
+        el('li', `Quy đổi giá trị tham chiếu: 1 điểm = ${formatVndDot(pointValue)}.`)
+      );
+      pointsGuideBox.append(pointsGuideTitle, pointsGuideList);
+      walletCard.append(pointsGuideBox);
       const statGrid = el('div', undefined, 'tt-loyalty-stats');
       statGrid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:10px 0';
       for (const [statKey, statLabel, statValue] of [
