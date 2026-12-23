@@ -31,6 +31,226 @@ const PROPOSAL_STATUS_LABEL = Object.freeze({
   REJECTED: 'Đã từ chối'
 });
 
+export const OPS_VOUCHER_PROGRAM_DEFAULTS = Object.freeze({
+  WELCOME: Object.freeze({
+    id: 'voucher_welcome_200k',
+    sourceType: 'WELCOME',
+    title: 'Voucher Chào mừng CTV mới 200.000đ',
+    valueVnd: 200000,
+    expiryDays: 60,
+    maxRedemptions: 100,
+    budgetVnd: 20000000,
+    productScope: 'COMMIT_VOUCHER_ONLY',
+    firstWebOrderOnly: true,
+    conditions: 'Áp dụng đơn Web hợp lệ đầu tiên của CTV mới thuộc Quỹ Commit / Voucher; không cộng dồn; không hồi tố voucher thật đã phát.',
+    bannerDesktopUrl: '',
+    bannerMobileUrl: '',
+    enabled: false,
+    expenseGroup: 'MARKETING_EXPENSE',
+    policyVersion: 1
+  }),
+  POINT_REDEEM: Object.freeze({
+    id: 'voucher_point_redeem',
+    sourceType: 'POINT_REDEEM',
+    title: 'Đổi điểm lấy Voucher Times Travel',
+    tiers: Object.freeze([
+      Object.freeze({ points: 50, valueVnd: 50000 }),
+      Object.freeze({ points: 100, valueVnd: 100000 }),
+      Object.freeze({ points: 150, valueVnd: 150000 }),
+      Object.freeze({ points: 200, valueVnd: 200000 })
+    ]),
+    expiryDays: 180,
+    productScope: 'ALL_SYSTEM',
+    holdHours: 24,
+    budgetVnd: 0,
+    conditions: 'Đổi theo 4 mức 50/100/150/200 điểm = 50k/100k/150k/200k; dùng toàn hệ thống; giữ mã 24 giờ; khóa đổi khi nợ điểm (Q7).',
+    bannerDesktopUrl: '',
+    bannerMobileUrl: '',
+    enabled: false,
+    expenseGroup: 'MARKETING_EXPENSE',
+    policyVersion: 1
+  })
+});
+
+export const OPS_DEAL_HOT_DEFAULT_TEMPLATES = Object.freeze([
+  Object.freeze({
+    id: 'deal_hot_weekly',
+    templateKey: 'WEEKLY_DEAL_HOT',
+    title: 'Deal Hot tuần này',
+    subtitle: 'Ưu đãi chọn lọc mở bán trong tuần',
+    enabled: false,
+    scheduleType: 'weekly',
+    startHourVn: 9,
+    endHourVn: 23,
+    startIsoVn: '',
+    endIsoVn: '',
+    timezone: 'Asia/Ho_Chi_Minh',
+    products: Object.freeze([]),
+    maxQuota: 0,
+    budgetVnd: 0,
+    bannerDesktopUrl: '',
+    bannerMobileUrl: ''
+  }),
+  Object.freeze({
+    id: 'deal_hot_weekend',
+    templateKey: 'WEEKEND_DEAL',
+    title: 'Deal cuối tuần T6 09:00–CN giờ VN',
+    subtitle: 'Thứ 6 09:00 đến Chủ nhật (giờ Việt Nam)',
+    enabled: false,
+    scheduleType: 'weekend_fri9_sun',
+    startDayOfWeekVn: 5,
+    startHourVn: 9,
+    endDayOfWeekVn: 0,
+    endHourVn: 23,
+    startIsoVn: '',
+    endIsoVn: '',
+    timezone: 'Asia/Ho_Chi_Minh',
+    products: Object.freeze([]),
+    maxQuota: 0,
+    budgetVnd: 0,
+    bannerDesktopUrl: '',
+    bannerMobileUrl: ''
+  }),
+  Object.freeze({
+    id: 'deal_hot_flash',
+    templateKey: 'FLASH_DEAL',
+    title: 'Flash Deal',
+    subtitle: 'Mở bán khung giờ ngắn — số lượng có hạn',
+    enabled: false,
+    scheduleType: 'fixed_window',
+    startIsoVn: '',
+    endIsoVn: '',
+    timezone: 'Asia/Ho_Chi_Minh',
+    products: Object.freeze([]),
+    maxQuota: 0,
+    budgetVnd: 0,
+    bannerDesktopUrl: '',
+    bannerMobileUrl: ''
+  })
+]);
+
+export const Q1_TO_Q7_RULE_LABELS = Object.freeze({
+  Q1_DUPLICATE_PHONE: 'Q1: Trùng số điện thoại đã đăng ký',
+  Q2_UNVERIFIED_OR_UNAPPROVED_CTV: 'Q2: CTV chưa xác thực OTP hoặc chưa được duyệt',
+  Q3_SELF_REFERRAL_BLOCKED: 'Q3: Chặn tự giới thiệu bằng SĐT/Email nhân sự',
+  Q4_DUPLICATE_ROOT_ORDER: 'Q4: Chặn tách đơn / trùng mã đơn gốc',
+  Q5_NOT_PAID_100PCT: 'Q5: Đơn chưa thu đủ 100% giá trị sau trừ voucher',
+  Q6_CANCELLED_ORDER_REVERSAL_ONLY: 'Q6: Đơn hủy/hoàn chỉ sinh bút toán đảo kỳ sau',
+  Q7_NEGATIVE_BALANCE_REDEEM_LOCKED: 'Q7: Đang nợ điểm âm — khóa đổi voucher'
+});
+
+export const ANTI_FRAUD_8_LAYERS = Object.freeze([
+  'Lớp 1: Khớp chủ sở hữu mã CTV (ctvId)',
+  'Lớp 2: Đúng phạm vi sản phẩm (Quỹ Commit/Voucher vs Toàn hệ thống)',
+  'Lớp 3: Kiểm tra hạn dùng thực tế (60 ngày / 180 ngày)',
+  'Lớp 4: Chặn voucher đang giữ 24h hoặc đã sử dụng',
+  'Lớp 5: Kiểm soát hạn mức suất và ngân sách chiến dịch',
+  'Lớp 6: Chặn khi chiến dịch đang Tắt (mặc định OFF)',
+  'Lớp 7: Khóa đổi thưởng khi tồn tại nợ điểm âm (Q7)',
+  'Lớp 8: Chống gửi lặp bằng khóa Idempotency nguyên tử'
+]);
+
+export function computeSalesPayoutClosureClient(availablePoints = 0) {
+  const pts = Math.max(0, Math.floor(Number(availablePoints) || 0));
+  const payoutUnits = Math.floor(pts / 100);
+  const pointsRedeemed = payoutUnits * 100;
+  const payoutVnd = payoutUnits * 100000;
+  const carriedForwardPoints = pts - pointsRedeemed;
+  return {
+    availablePoints: pts,
+    payoutUnits,
+    pointsRedeemed,
+    payoutVnd,
+    carriedForwardPoints,
+    expenseGroup: 'MARKETING_EXPENSE',
+    deductedFromCommission: false
+  };
+}
+
+export function getOpsVnTodayIso(nowMs = Date.now()) {
+  const vnMs = Number(nowMs) + 7 * 3600 * 1000;
+  const d = new Date(vnMs);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function validateDealHotPrePublishClient(program = {}, nowMs = Date.now()) {
+  const todayVn = getOpsVnTodayIso(nowMs);
+  const warnings = [];
+  const products = Array.isArray(program?.products) ? program.products : [];
+  for (const p of products) {
+    if (!p || typeof p !== 'object') continue;
+    const exp = String(p.rateValidTo || p.validTo || '').trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(exp) && exp < todayVn) {
+      warnings.push({
+        code: 'EXPIRED_PRODUCT_PRICE',
+        productId: String(p.hotelId || p.id || ''),
+        productName: String(p.title || p.hotelName || p.id || 'Sản phẩm'),
+        rateValidTo: exp,
+        message: `Sản phẩm "${p.title || p.hotelName || p.id || 'Sản phẩm'}" đã hết hạn giá (${exp}) — không tự dùng lại cho lịch lặp.`
+      });
+    }
+  }
+  return { ok: warnings.length === 0, todayVn, warnings };
+}
+
+function mergeOpsVoucherCampaigns(raw) {
+  const base = {
+    WELCOME: { ...OPS_VOUCHER_PROGRAM_DEFAULTS.WELCOME },
+    POINT_REDEEM: {
+      ...OPS_VOUCHER_PROGRAM_DEFAULTS.POINT_REDEEM,
+      tiers: OPS_VOUCHER_PROGRAM_DEFAULTS.POINT_REDEEM.tiers.map((t) => ({ ...t }))
+    }
+  };
+  if (!raw) return base;
+  const list = Array.isArray(raw) ? raw : Object.values(raw);
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const st = String(item.sourceType || '').toUpperCase();
+    if (st === 'WELCOME' || item.id === 'voucher_welcome_200k') {
+      base.WELCOME = { ...base.WELCOME, ...item, enabled: item.enabled === true };
+    } else if (st === 'POINT_REDEEM' || item.id === 'voucher_point_redeem') {
+      base.POINT_REDEEM = {
+        ...base.POINT_REDEEM,
+        ...item,
+        enabled: item.enabled === true,
+        tiers: Array.isArray(item.tiers) && item.tiers.length
+          ? item.tiers.map((t) => ({ points: Math.max(1, Number(t.points) || 50), valueVnd: Math.max(0, Number(t.valueVnd) || 0) }))
+          : base.POINT_REDEEM.tiers
+      };
+    }
+  }
+  return base;
+}
+
+function mergeOpsDealTemplates(raw) {
+  const base = OPS_DEAL_HOT_DEFAULT_TEMPLATES.map((t) => ({
+    ...t,
+    products: Array.isArray(t.products) ? t.products.map((p) => ({ ...p })) : []
+  }));
+  if (!Array.isArray(raw) || !raw.length) return base;
+  const byId = new Map(base.map((d) => [d.id, d]));
+  const byKey = new Map(base.map((d) => [d.templateKey, d]));
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const target = byId.get(item.id) || byKey.get(item.templateKey);
+    if (target) {
+      Object.assign(target, item, {
+        enabled: item.enabled === true,
+        products: Array.isArray(item.products) ? item.products.map((p) => ({ ...p })) : []
+      });
+    }
+  }
+  return base;
+}
+
+function fmtVndDot(v) {
+  const n = Math.max(0, Math.round(Number(v) || 0));
+  return `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.')}đ`;
+}
+
 const nf = new Intl.NumberFormat('vi-VN');
 function fmtNum(v) {
   const n = Number(v);
@@ -126,11 +346,16 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
   ensureScopedStyles(doc);
 
   const bootEnv = ctx.bootstrap?.config?.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const validTabs = new Set(['ctv', 'sales_points', 'orders', 'proposals', 'offers', 'config']);
+  const initialTab = validTabs.has(String(params?.tab || '')) ? String(params.tab) : 'ctv';
   const state = {
-    tab: 'ctv',
+    tab: initialTab,
     loading: false,
     error: '',
     board: null,
+    salesPointsBoard: null,
+    voucherCampaigns: mergeOpsVoucherCampaigns(params?.voucherCampaigns || ctx.voucherCampaigns),
+    dealPrograms: mergeOpsDealTemplates(params?.dealPrograms || ctx.dealPrograms),
     saving: false,
     filters: {
       q: String(params?.q || ''),
@@ -253,6 +478,34 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       const res = await client.getOpsLoyaltyBoard(buildFilterPayload());
       if (destroyed) return;
       state.board = res || null;
+      if (res?.salesPointsBoard) {
+        state.salesPointsBoard = res.salesPointsBoard;
+      } else if (typeof client?.getAccountantSalesPointsBoard === 'function') {
+        const spRes = await client.getAccountantSalesPointsBoard({ dataEnv: state.filters.dataEnv, period: state.filters.period }).catch(() => null);
+        if (!destroyed && spRes) state.salesPointsBoard = spRes;
+      } else if (typeof client?._request === 'function') {
+        const spRes = await client._request('/api/loyalty-ledger', {
+          method: 'POST',
+          body: { action: 'accountant_sales_points_board', dataEnv: state.filters.dataEnv, period: state.filters.period }
+        }).catch(() => null);
+        if (!destroyed && spRes?.ok !== false && spRes) state.salesPointsBoard = spRes;
+      }
+      if (res?.voucherCampaigns) {
+        state.voucherCampaigns = mergeOpsVoucherCampaigns(res.voucherCampaigns);
+      } else if (typeof client?.getVoucherCampaigns === 'function') {
+        const cRes = await client.getVoucherCampaigns({ dataEnv: state.filters.dataEnv }).catch(() => null);
+        if (!destroyed && (cRes?.campaigns || cRes?.voucherCampaigns)) {
+          state.voucherCampaigns = mergeOpsVoucherCampaigns(cRes.campaigns || cRes.voucherCampaigns);
+        }
+      }
+      if (Array.isArray(res?.dealPrograms)) {
+        state.dealPrograms = mergeOpsDealTemplates(res.dealPrograms);
+      } else if (typeof client?.getDealPrograms === 'function') {
+        const dRes = await client.getDealPrograms().catch(() => null);
+        if (!destroyed && Array.isArray(dRes?.dealPrograms || dRes?.programs)) {
+          state.dealPrograms = mergeOpsDealTemplates(dRes.dealPrograms || dRes.programs);
+        }
+      }
     } catch (err) {
       if (destroyed) return;
       state.error = describeError(err);
@@ -451,7 +704,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
 
   function td(label, content, cls = '') {
     const cell = h('td', { 'data-label': label, class: cls });
-    if (content instanceof Node) cell.appendChild(content);
+    if (content && typeof content === 'object' && typeof content.nodeType === 'number') cell.appendChild(content);
     else cell.textContent = content === undefined || content === null || content === '' ? '—' : String(content);
     return cell;
   }
@@ -612,6 +865,546 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     return wrap;
   }
 
+  function resolveOpsRoles(board) {
+    const actorRole = String(board?.actorRole || ctx.actor?.staffRole || '').trim().toLowerCase();
+    const perms = board?.permissions || {};
+    const isFounderOrAdmin = actorRole === 'founder_admin' || actorRole === 'super_admin' || perms.canSaveConfig === true || ctx.actor?.isSuperAdmin === true;
+    const isManager = actorRole === 'manager' || actorRole === 'team_lead' || ctx.actor?.isManager === true;
+    const isAccountant = ['accountant', 'ops_accountant', 'payment_accountant'].includes(actorRole) || ctx.actor?.isAccountant === true;
+    return {
+      isFounderOrAdmin,
+      isManager,
+      isAccountant,
+      canCloseSalesPayout: Boolean(perms.canCloseSalesPayout ?? (isAccountant || isFounderOrAdmin)),
+      canApproveMilestone: Boolean(perms.canApproveMilestone ?? (isManager || isFounderOrAdmin)),
+      canEditOffers: Boolean(perms.canSaveConfig ?? isFounderOrAdmin)
+    };
+  }
+
+  function createSvgIcon(kind) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = doc.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 20 20');
+    svg.setAttribute('width', '16');
+    svg.setAttribute('height', '16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.75');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const paths = kind === 'shield'
+      ? ['M10 2.5L4 5v5c0 3.8 2.6 6.7 6 7.5 3.4-.8 6-3.7 6-7.5V5l-6-2.5z', 'M7.5 10l1.8 1.8 3.2-3.6']
+      : (kind === 'warn'
+        ? ['M10 3L2.5 16.5h15L10 3z', 'M10 8v4', 'M10 14.5h.01']
+        : ['M10 12.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9z', 'M7.5 11.8L6.5 18l3.5-2 3.5 2-1-6.2']);
+    for (const d of paths) {
+      const p = doc.createElementNS(ns, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    }
+    return svg;
+  }
+
+  async function invokeLoyaltyAction(actionName, payload = {}, dedicatedMethod = '') {
+    if (dedicatedMethod && typeof client?.[dedicatedMethod] === 'function') {
+      return client[dedicatedMethod](payload);
+    }
+    if (typeof client?._request === 'function') {
+      return client._request('/api/loyalty-ledger', {
+        method: 'POST',
+        body: { action: actionName, ...payload }
+      });
+    }
+    throw new Error(`Chưa cấu hình kết nối API cho thao tác ${actionName}.`);
+  }
+
+  function openCloseSalesPayoutModal(row, calc, periodKey) {
+    const noteInput = h('textarea', { class: 'ops-loy-textarea', placeholder: 'Ghi chú chốt kỳ quy đổi (tùy chọn)' });
+    openModal(`Chốt kỳ quy đổi Điểm thưởng Sales — ${row.staffId}`, [
+      h('p', { class: 'ops-loy-muted', text: `Nhân sự: ${row.staffName || row.salesEmail || row.staffId} · Kỳ: ${periodKey || 'Hiện tại'}` }),
+      h('p', { text: `Điểm khả dụng: ${fmtNum(calc.availablePoints)} điểm · Quy đổi bội số 100.000đ: ${fmtVndDot(calc.payoutVnd)} (${fmtNum(calc.pointsRedeemed)} điểm) · Điểm dư chuyển kỳ sau: ${fmtNum(calc.carriedForwardPoints)} điểm.` }),
+      h('div', { class: 'ops-loy-banner', 'data-expense-group': 'MARKETING_EXPENSE', text: 'Hạch toán: Chi phí Marketing (không trừ hoa hồng Sales). Hoàn/hủy phát sinh sau khi khóa kỳ sẽ tạo bút toán đảo kỳ sau.' }),
+      fieldBlock('Ghi chú Kế toán', noteInput)
+    ], {
+      confirmLabel: 'Xác nhận Chốt kỳ quy đổi',
+      onConfirm: async () => {
+        await invokeLoyaltyAction('close_sales_points_payout', {
+          staffId: row.staffId,
+          salesEmail: row.salesEmail || '',
+          periodKey: periodKey || '',
+          availablePoints: calc.availablePoints,
+          pointsRedeemed: calc.pointsRedeemed,
+          payoutVnd: calc.payoutVnd,
+          carriedForwardPoints: calc.carriedForwardPoints,
+          expenseGroup: 'MARKETING_EXPENSE',
+          deductedFromCommission: false,
+          note: noteInput.value.trim(),
+          dataEnv: state.filters.dataEnv
+        }, 'closeSalesPointsPayout');
+        toast(`Đã chốt kỳ quy đổi ${fmtVndDot(calc.payoutVnd)} cho ${row.staffId} (Chi phí Marketing).`, 'success');
+        await loadBoard();
+      }
+    });
+  }
+
+  function openApproveMilestoneModal(cand) {
+    const noteInput = h('textarea', { class: 'ops-loy-textarea', placeholder: 'Ghi chú duyệt thưởng mốc 100 CTV (tùy chọn)' });
+    openModal(`Duyệt thưởng mốc 100 CTV — ${cand.staffId}`, [
+      h('p', { class: 'ops-loy-muted', text: `Nhân sự: ${cand.staffName || cand.staffId} · ${fmtNum(cand.verifiedCtvCount)} / 100 CTV hợp lệ · Mức thưởng nóng: 1.000.000đ (Chi phí Marketing, không trừ hoa hồng Sales).` }),
+      fieldBlock('Ghi chú Quản lý/Founder', noteInput)
+    ], {
+      confirmLabel: 'Duyệt thưởng mốc 100 CTV',
+      onConfirm: async () => {
+        await invokeLoyaltyAction('approve_100ctv_milestone', {
+          staffId: cand.staffId,
+          salesEmail: cand.salesEmail || '',
+          milestoneId: cand.milestoneId || `milestone_100ctv_${cand.staffId}`,
+          bonusVnd: 1000000,
+          expenseGroup: 'MARKETING_EXPENSE',
+          deductedFromCommission: false,
+          note: noteInput.value.trim(),
+          dataEnv: state.filters.dataEnv
+        }, 'approve100CtvMilestone');
+        toast(`Đã duyệt thưởng nóng 1.000.000đ mốc 100 CTV cho ${cand.staffId}.`, 'success');
+        await loadBoard();
+      }
+    });
+  }
+
+  function renderSalesPointsPayoutPanel(board) {
+    const roles = resolveOpsRoles(board);
+    const sp = state.salesPointsBoard || board?.salesPointsBoard || {};
+    const salesRows = Array.isArray(sp.salesRows || sp.rows) ? (sp.salesRows || sp.rows) : [];
+    const candidates = Array.isArray(sp.milestoneCandidates || sp.milestone100CtvCandidates)
+      ? (sp.milestoneCandidates || sp.milestone100CtvCandidates)
+      : [];
+    const af = sp.antiFraudSummary || board?.antiFraudSummary || {};
+    const periodKey = String(sp.periodKey || state.filters.period || getOpsVnTodayIso(ctx.nowMs || Date.now()).slice(0, 7));
+
+    const wrap = h('div', { class: 'ops-loy-page', 'data-ops-sales-points-view': '1' });
+
+    wrap.appendChild(h('div', { class: 'ops-loy-banner', 'data-expense-group': 'MARKETING_EXPENSE' },
+      h('strong', { text: 'Điểm thưởng Sales — Chốt kỳ quy đổi theo bội số 100.000đ · ' }),
+      h('span', { class: 'ops-loy-pill is-info', text: 'Chi phí Marketing (không trừ hoa hồng Sales)' }),
+      h('div', { class: 'ops-loy-muted', text: `Kỳ đối chiếu: ${periodKey}. Công thức: floor(Điểm khả dụng / 100) × 100.000đ, phần điểm dư tự chuyển kỳ sau. Sổ điểm Sales tách biệt hoàn toàn với Điểm CTV và Hoa hồng Sales.` })
+    ));
+
+    // 1. Accountant Sales Payout Closure Table
+    const payoutCard = h('div', { class: 'ops-loy-card' });
+    payoutCard.appendChild(h('h3', { class: 'ops-loy-title', text: 'Bảng chốt kỳ quy đổi Điểm thưởng Sales' }));
+    if (!salesRows.length) {
+      payoutCard.appendChild(h('div', { class: 'ops-loy-empty', text: 'Chưa có dữ liệu điểm thưởng Sales trong kỳ này.' }));
+    } else {
+      const head = h('thead', {}, h('tr', {}, [
+        'Mã NV (staffId)', 'Nhân sự Sales', 'Điểm khả dụng', 'Quy đổi bội số 100.000đ',
+        'Điểm dư sang kỳ sau', 'Bút toán đảo kỳ sau', 'Hạch toán', 'Trạng thái kỳ', 'Thao tác'
+      ].map((t) => h('th', { text: t }))));
+      const body = h('tbody', {}, salesRows.map((row) => {
+        const calc = computeSalesPayoutClosureClient(row.availablePoints ?? row.usablePoints ?? 0);
+        const revPts = Math.max(0, Math.floor(Number(row.nextPeriodReversalPoints || 0)));
+        const isClosed = row.periodClosed === true || String(row.payoutStatus || '').toUpperCase() === 'CLOSED';
+        const actions = h('div', { class: 'ops-loy-row-actions' });
+        if (isClosed) {
+          actions.appendChild(h('span', { class: 'ops-loy-pill is-ok', text: 'Đã chốt kỳ' }));
+        } else if (roles.canCloseSalesPayout) {
+          const closeBtn = h('button', {
+            type: 'button',
+            class: 'ops-loy-btn is-sm is-primary',
+            'data-loy-action': 'close_sales_points_payout',
+            'data-staff-id': String(row.staffId || ''),
+            disabled: calc.payoutVnd <= 0,
+            text: 'Chốt kỳ quy đổi',
+            onclick: () => openCloseSalesPayoutModal(row, calc, periodKey)
+          });
+          actions.appendChild(closeBtn);
+        } else {
+          actions.appendChild(h('span', { class: 'ops-loy-muted', text: 'Chỉ Kế toán / Founder chốt kỳ' }));
+        }
+        return h('tr', { 'data-sales-staff-id': String(row.staffId || '') },
+          td('Mã NV (staffId)', h('span', { class: 'ops-loy-mono', text: row.staffId || '—' })),
+          td('Nhân sự Sales', row.staffName || row.salesEmail || '—'),
+          td('Điểm khả dụng', `${fmtNum(calc.availablePoints)} điểm`, 'ops-loy-num'),
+          td('Quy đổi bội số 100.000đ', h('strong', { 'data-sales-payout-vnd': String(calc.payoutVnd), text: fmtVndDot(calc.payoutVnd) }), 'ops-loy-num'),
+          td('Điểm dư sang kỳ sau', h('span', { 'data-sales-carryover-pts': String(calc.carriedForwardPoints), text: `${fmtNum(calc.carriedForwardPoints)} điểm` }), 'ops-loy-num'),
+          td('Bút toán đảo kỳ sau', revPts > 0 ? h('span', { class: 'ops-loy-pill is-warn', text: `-${fmtNum(revPts)} điểm` }) : '0 điểm', 'ops-loy-num'),
+          td('Hạch toán', h('span', { class: 'ops-loy-pill is-info', 'data-expense-group': 'MARKETING_EXPENSE', text: 'Chi phí Marketing (không trừ hoa hồng Sales)' })),
+          td('Trạng thái kỳ', isClosed ? h('span', { class: 'ops-loy-pill is-ok', text: 'Đã khóa kỳ' }) : h('span', { class: 'ops-loy-pill is-warn', text: 'Chờ chốt kỳ' })),
+          td('Thao tác', actions)
+        );
+      }));
+      payoutCard.appendChild(h('div', { class: 'ops-loy-table-wrap' }, h('table', { class: 'ops-loy-table', 'data-loy-table': 'sales-points' }, head, body)));
+    }
+    wrap.appendChild(payoutCard);
+
+    // 2. Thưởng nóng mốc 100 CTV (1.000.000đ) — Manager/Founder approval gate before Accountant disbursement
+    const msCard = h('div', { class: 'ops-loy-card', 'data-sales-milestone-section': '1' });
+    const msTitle = h('h3', { class: 'ops-loy-title' }, createSvgIcon('award'), ' Thưởng nóng mốc 100 CTV (1.000.000đ)');
+    msCard.appendChild(msTitle);
+    msCard.appendChild(h('p', { class: 'ops-loy-sub', text: 'Quy trình bắt buộc: Quản lý / Founder duyệt mốc 100 CTV hợp lệ trước khi Kế toán giải ngân 1.000.000đ (Chi phí Marketing, không trừ hoa hồng Sales).' }));
+
+    if (!candidates.length) {
+      msCard.appendChild(h('div', { class: 'ops-loy-empty', text: 'Chưa có nhân sự Sales đạt mốc 100 CTV hợp lệ trong danh sách chờ duyệt.' }));
+    } else {
+      const mHead = h('thead', {}, h('tr', {}, ['Mã NV', 'Nhân sự Sales', 'CTV hợp lệ', 'Thời điểm đạt mốc', 'Mức thưởng', 'Hạch toán', 'Trạng thái duyệt', 'Thao tác'].map((t) => h('th', { text: t }))));
+      const mBody = h('tbody', {}, candidates.map((cand) => {
+        const st = String(cand.status || 'ELIGIBLE_PENDING_APPROVAL').toUpperCase();
+        const actions = h('div', { class: 'ops-loy-row-actions' });
+        if (st === 'DISBURSED') {
+          actions.appendChild(h('span', { class: 'ops-loy-pill is-ok', text: 'Đã chi 1.000.000đ' }));
+        } else if (st === 'APPROVED_BY_MANAGER') {
+          if (roles.canCloseSalesPayout) {
+            actions.appendChild(h('button', {
+              type: 'button',
+              class: 'ops-loy-btn is-sm is-primary',
+              'data-loy-action': 'disburse_100ctv_milestone',
+              text: 'Xác nhận chi 1.000.000đ',
+              onclick: async () => {
+                try {
+                  await invokeLoyaltyAction('disburse_100ctv_milestone', {
+                    staffId: cand.staffId,
+                    milestoneId: cand.milestoneId || `milestone_100ctv_${cand.staffId}`,
+                    bonusVnd: 1000000,
+                    expenseGroup: 'MARKETING_EXPENSE',
+                    dataEnv: state.filters.dataEnv
+                  }, 'disburse100CtvMilestone');
+                  toast(`Đã ghi nhận chi thưởng 1.000.000đ cho ${cand.staffId}.`, 'success');
+                  await loadBoard();
+                } catch (err) {
+                  toast(describeError(err), 'error');
+                }
+              }
+            }));
+          } else {
+            actions.appendChild(h('span', { class: 'ops-loy-pill is-info', text: 'Quản lý đã duyệt — Chờ Kế toán chi' }));
+          }
+        } else if (roles.canApproveMilestone) {
+          actions.appendChild(h('button', {
+            type: 'button',
+            class: 'ops-loy-btn is-sm is-primary',
+            'data-loy-action': 'approve_100ctv_milestone',
+            'data-staff-id': String(cand.staffId || ''),
+            text: 'Duyệt thưởng mốc 100 CTV',
+            onclick: () => openApproveMilestoneModal(cand)
+          }));
+        } else {
+          actions.appendChild(h('span', { class: 'ops-loy-pill is-warn', 'data-milestone-gate': 'manager_required', text: 'Chờ Quản lý/Founder duyệt trước khi chi' }));
+        }
+        return h('tr', { 'data-milestone-staff-id': String(cand.staffId || '') },
+          td('Mã NV', h('span', { class: 'ops-loy-mono', text: cand.staffId || '—' })),
+          td('Nhân sự Sales', cand.staffName || cand.salesEmail || '—'),
+          td('CTV hợp lệ', `${fmtNum(cand.verifiedCtvCount || 0)} / 100`, 'ops-loy-num'),
+          td('Thời điểm đạt mốc', cand.reachedAt ? fmtDateVi(cand.reachedAt) : '—'),
+          td('Mức thưởng', fmtVndDot(cand.bonusVnd || 1000000), 'ops-loy-num'),
+          td('Hạch toán', h('span', { class: 'ops-loy-pill is-info', text: 'Chi phí Marketing (không trừ hoa hồng Sales)' })),
+          td('Trạng thái duyệt', h('span', { class: `ops-loy-pill ${st === 'DISBURSED' ? 'is-ok' : (st === 'APPROVED_BY_MANAGER' ? 'is-info' : 'is-warn')}`, text: st === 'DISBURSED' ? 'Đã chi thưởng' : (st === 'APPROVED_BY_MANAGER' ? 'Quản lý đã duyệt' : 'Chờ Quản lý duyệt') })),
+          td('Thao tác', actions)
+        );
+      }));
+      msCard.appendChild(h('div', { class: 'ops-loy-table-wrap' }, h('table', { class: 'ops-loy-table', 'data-loy-table': 'milestone-100ctv' }, mHead, mBody)));
+    }
+    wrap.appendChild(msCard);
+
+    // 3. 8-Layer Anti-Fraud & Exception Watch Summary (Q1-Q7 / Quarantined Duplicate Phones / Expired Holds)
+    const afCard = h('div', { class: 'ops-loy-card', 'data-ops-antifraud-summary': '1' });
+    const qViolations = Array.isArray(af.qViolations) ? af.qViolations : [];
+    const quarantinedPhones = Array.isArray(af.quarantinedDuplicatePhones) ? af.quarantinedDuplicatePhones : [];
+    const expiredHoldsCount = Math.max(0, Math.floor(Number(af.expiredHoldsCount ?? (Array.isArray(af.expiredHolds) ? af.expiredHolds.length : 0)) || 0));
+
+    const afHead = h('div', { class: 'ops-loy-head' },
+      h('div', {},
+        h('h3', { class: 'ops-loy-title' }, createSvgIcon('shield'), ' Giám sát chống gian lận 8 lớp & Ngoại lệ (Q1–Q7)'),
+        h('p', { class: 'ops-loy-sub', text: 'Theo dõi vi phạm Q1–Q7, hồ sơ cách ly trùng số điện thoại (DUPLICATE_PHONE_REVIEW) và mã voucher giữ quá 24 giờ.' })
+      ),
+      roles.canCloseSalesPayout
+        ? h('button', {
+          type: 'button',
+          class: 'ops-loy-btn is-sm',
+          'data-loy-action': 'release_expired_voucher_holds',
+          text: `Giải phóng giữ mã quá 24h (${fmtNum(expiredHoldsCount)})`,
+          onclick: async () => {
+            try {
+              const r = await invokeLoyaltyAction('release_expired_voucher_holds', { dataEnv: state.filters.dataEnv }, 'releaseExpiredVoucherHolds');
+              toast(`Đã kiểm tra và giải phóng ${fmtNum(r?.releasedCount ?? 0)} giữ mã quá 24 giờ.`, 'success');
+              await loadBoard();
+            } catch (err) {
+              toast(describeError(err), 'error');
+            }
+          }
+        })
+        : null
+    );
+    afCard.appendChild(afHead);
+
+    const afKpis = h('div', { class: 'ops-loy-kpis' }, [
+      ['Lớp bảo vệ máy chủ', '8 lớp'],
+      ['Vi phạm Q1–Q7', fmtNum(af.qViolationCount ?? qViolations.length)],
+      ['Cách ly trùng SĐT', fmtNum(af.quarantinedPhonesCount ?? quarantinedPhones.length)],
+      ['Giữ mã quá 24h', fmtNum(expiredHoldsCount)],
+      ['Chặn nợ điểm Q7', fmtNum(af.q7LockedCount ?? qViolations.filter((v) => v.code === 'Q7_NEGATIVE_BALANCE_REDEEM_LOCKED').length)],
+      ['Trạng thái hệ thống', (qViolations.length + quarantinedPhones.length + expiredHoldsCount) > 0 ? 'Cần rà soát' : 'An toàn']
+    ].map(([lbl, val]) => h('div', { class: 'ops-loy-kpi' },
+      h('div', { class: 'ops-loy-kpi-label', text: lbl }),
+      h('div', { class: 'ops-loy-kpi-value', text: String(val) }))));
+    afCard.appendChild(afKpis);
+
+    const layerChips = h('div', { class: 'ops-loy-chips' }, ANTI_FRAUD_8_LAYERS.map((txt) => h('span', { class: 'ops-loy-pill', text: txt })));
+    afCard.appendChild(layerChips);
+
+    if (qViolations.length || quarantinedPhones.length) {
+      const exList = h('div', { class: 'ops-loy-table-wrap', style: 'margin-top:10px' });
+      const exRows = [
+        ...qViolations.map((v) => ({
+          kind: Q1_TO_Q7_RULE_LABELS[v.code] || v.code || 'Q1–Q7',
+          ref: v.entityId || v.orderCode || v.ctvId || '—',
+          detail: v.message || v.reason || 'Đã chặn tự động tại máy chủ'
+        })),
+        ...quarantinedPhones.map((q) => ({
+          kind: 'DUPLICATE_PHONE_REVIEW',
+          ref: q.phone || q.normalizedPhone || '—',
+          detail: `Cách ly ${fmtNum(q.profileCount || (q.profileIds?.length || 2))} hồ sơ trùng SĐT — không tự gộp`
+        }))
+      ];
+      const eHead = h('thead', {}, h('tr', {}, ['Loại cảnh báo', 'Đối tượng / SĐT', 'Chi tiết xử lý'].map((t) => h('th', { text: t }))));
+      const eBody = h('tbody', {}, exRows.map((er) => h('tr', {},
+        td('Loại cảnh báo', h('span', { class: 'ops-loy-pill is-bad', text: er.kind })),
+        td('Đối tượng / SĐT', h('span', { class: 'ops-loy-mono', text: er.ref })),
+        td('Chi tiết xử lý', er.detail)
+      )));
+      exList.appendChild(h('table', { class: 'ops-loy-table', 'data-loy-table': 'antifraud-exceptions' }, eHead, eBody));
+      afCard.appendChild(exList);
+    } else {
+      afCard.appendChild(h('p', { class: 'ops-loy-perm', text: 'Hiện chưa ghi nhận vi phạm Q1–Q7 hay hồ sơ cách ly trùng số điện thoại cần xử lý.' }));
+    }
+    wrap.appendChild(afCard);
+    return wrap;
+  }
+
+  function renderOffersAndDealHotPanel(board) {
+    const roles = resolveOpsRoles(board);
+    const canEdit = roles.canEditOffers;
+    const nowMs = typeof ctx.nowMs === 'number' ? ctx.nowMs : Date.now();
+    const wrap = h('div', { class: 'ops-loy-page', 'data-ops-offers-editor': '1' });
+
+    wrap.appendChild(h('div', { class: 'ops-loy-banner' },
+      h('strong', { text: 'Admin > Kho ưu đãi & 3 Mẫu Deal Hot (Cấu hình động — mặc định TẮT 100%) · ' }),
+      h('span', { class: 'ops-loy-pill is-warn', text: 'Không hồi tố voucher thật đã phát' }),
+      h('div', { class: 'ops-loy-muted', text: 'Chỉnh sửa tiêu đề, banner Desktop/Mobile, giá trị, điều kiện, phạm vi, hạn dùng, quỹ suất, ngân sách không cần sửa code. Chi phí hạch toán vào Chi phí Marketing.' })
+    ));
+
+    const makeInput = (type, value, attrs = {}, onChange) => {
+      const inp = h('input', { class: 'ops-loy-input', type, value: value ?? '', disabled: !canEdit, ...attrs });
+      if (typeof onChange === 'function') {
+        inp.addEventListener('input', () => onChange(type === 'number' ? Math.max(0, Math.round(Number(inp.value || 0))) : inp.value));
+      }
+      return inp;
+    };
+
+    // 1. Voucher Chào mừng 200.000đ
+    const wCamp = state.voucherCampaigns.WELCOME;
+    const wToggle = h('input', { type: 'checkbox', disabled: !canEdit, 'data-campaign-enabled': 'WELCOME' });
+    wToggle.checked = wCamp.enabled === true;
+    wToggle.addEventListener('change', () => { wCamp.enabled = wToggle.checked; });
+    const wScope = h('select', { class: 'ops-loy-select', disabled: !canEdit, 'data-campaign-scope': 'WELCOME' },
+      h('option', { value: 'COMMIT_VOUCHER_ONLY', text: 'Chỉ Quỹ Commit / Voucher (COMMIT_VOUCHER_ONLY)' }),
+      h('option', { value: 'ALL_SYSTEM', text: 'Toàn hệ thống (ALL_SYSTEM)' }));
+    wScope.value = wCamp.productScope || 'COMMIT_VOUCHER_ONLY';
+    wScope.addEventListener('change', () => { wCamp.productScope = wScope.value; });
+    const wCond = h('textarea', { class: 'ops-loy-textarea', disabled: !canEdit, 'data-campaign-conditions': 'WELCOME' });
+    wCond.value = String(wCamp.conditions || '');
+    wCond.addEventListener('input', () => { wCamp.conditions = wCond.value; });
+
+    const wSaveBtn = h('button', {
+      type: 'button',
+      class: 'ops-loy-btn is-primary',
+      disabled: !canEdit,
+      'data-campaign-save': 'WELCOME',
+      text: 'Lưu Voucher Chào mừng',
+      onclick: async () => {
+        try {
+          await invokeLoyaltyAction('save_voucher_campaign', {
+            campaign: { ...wCamp, sourceType: 'WELCOME', expenseGroup: 'MARKETING_EXPENSE', noRetroactiveExistingVouchers: true },
+            dataEnv: state.filters.dataEnv
+          }, 'saveVoucherCampaign');
+          toast('Đã lưu cấu hình Voucher Chào mừng 200.000đ (không hồi tố voucher thật đã phát).', 'success');
+        } catch (err) {
+          toast(describeError(err), 'error');
+        }
+      }
+    });
+
+    wrap.appendChild(h('div', { class: 'ops-loy-card', 'data-campaign-editor': 'WELCOME' },
+      h('div', { class: 'ops-loy-head' },
+        h('div', {},
+          h('h3', { class: 'ops-loy-title', text: '1. Voucher Chào mừng 200.000đ' }),
+          h('p', { class: 'ops-loy-sub', text: 'Mặc định: Tắt · 60 ngày · 100 suất · Ngân sách 20.000.000đ · Quỹ Commit / Voucher · Không hồi tố voucher thật đã phát.' })
+        ),
+        h('label', { class: 'ops-loy-check' }, wToggle, 'Bật chương trình')
+      ),
+      h('div', { class: 'ops-loy-filters' },
+        fieldBlock('Tiêu đề', makeInput('text', wCamp.title, { 'data-campaign-title': 'WELCOME' }, (v) => { wCamp.title = v; })),
+        fieldBlock('Giá trị (VNĐ)', makeInput('number', String(wCamp.valueVnd ?? 200000), { 'data-campaign-value': 'WELCOME' }, (v) => { wCamp.valueVnd = v; })),
+        fieldBlock('Hạn dùng (ngày)', makeInput('number', String(wCamp.expiryDays ?? 60), { 'data-campaign-expiry': 'WELCOME' }, (v) => { wCamp.expiryDays = v; })),
+        fieldBlock('Số suất tối đa', makeInput('number', String(wCamp.maxRedemptions ?? 100), { 'data-campaign-quota': 'WELCOME' }, (v) => { wCamp.maxRedemptions = v; })),
+        fieldBlock('Ngân sách (VNĐ)', makeInput('number', String(wCamp.budgetVnd ?? 20000000), { 'data-campaign-budget': 'WELCOME' }, (v) => { wCamp.budgetVnd = v; })),
+        fieldBlock('Phạm vi sản phẩm', wScope),
+        fieldBlock('Banner Desktop URL', makeInput('text', wCamp.bannerDesktopUrl || '', { 'data-campaign-banner-desktop': 'WELCOME' }, (v) => { wCamp.bannerDesktopUrl = v; })),
+        fieldBlock('Banner Mobile URL', makeInput('text', wCamp.bannerMobileUrl || '', { 'data-campaign-banner-mobile': 'WELCOME' }, (v) => { wCamp.bannerMobileUrl = v; }))
+      ),
+      fieldBlock('Điều kiện áp dụng', wCond),
+      h('div', { class: 'ops-loy-chips' }, wSaveBtn, h('span', { class: 'ops-loy-muted', text: 'Không hồi tố voucher thật đã phát · Hạch toán Chi phí Marketing' }))
+    ));
+
+    // 2. Voucher Đổi điểm
+    const rCamp = state.voucherCampaigns.POINT_REDEEM;
+    const rToggle = h('input', { type: 'checkbox', disabled: !canEdit, 'data-campaign-enabled': 'POINT_REDEEM' });
+    rToggle.checked = rCamp.enabled === true;
+    rToggle.addEventListener('change', () => { rCamp.enabled = rToggle.checked; });
+    const rScope = h('select', { class: 'ops-loy-select', disabled: !canEdit, 'data-campaign-scope': 'POINT_REDEEM' },
+      h('option', { value: 'ALL_SYSTEM', text: 'Toàn hệ thống (ALL_SYSTEM)' }),
+      h('option', { value: 'COMMIT_VOUCHER_ONLY', text: 'Chỉ Quỹ Commit / Voucher (COMMIT_VOUCHER_ONLY)' }));
+    rScope.value = rCamp.productScope || 'ALL_SYSTEM';
+    rScope.addEventListener('change', () => { rCamp.productScope = rScope.value; });
+
+    const rTiersGrid = h('div', { class: 'ops-loy-filters', 'data-redeem-tiers-grid': '1' },
+      (rCamp.tiers || []).map((tObj, idx) => h('div', { class: 'ops-loy-tier-row', 'data-redeem-tier-row': String(idx) },
+        h('strong', { text: `Mốc ${idx + 1}: ${tObj.points} điểm = ${fmtVndDot(tObj.valueVnd)}` }),
+        fieldBlock('Điểm đổi', makeInput('number', String(tObj.points), { 'data-redeem-tier-points': String(idx) }, (v) => { tObj.points = Math.max(1, v); })),
+        fieldBlock('Giá trị VNĐ', makeInput('number', String(tObj.valueVnd), { 'data-redeem-tier-vnd': String(idx) }, (v) => { tObj.valueVnd = v; }))
+      )));
+
+    const rSaveBtn = h('button', {
+      type: 'button',
+      class: 'ops-loy-btn is-primary',
+      disabled: !canEdit,
+      'data-campaign-save': 'POINT_REDEEM',
+      text: 'Lưu Voucher Đổi điểm',
+      onclick: async () => {
+        try {
+          await invokeLoyaltyAction('save_voucher_campaign', {
+            campaign: { ...rCamp, sourceType: 'POINT_REDEEM', expenseGroup: 'MARKETING_EXPENSE', noRetroactiveExistingVouchers: true },
+            dataEnv: state.filters.dataEnv
+          }, 'saveVoucherCampaign');
+          toast('Đã lưu cấu hình Voucher Đổi điểm (không hồi tố voucher thật đã phát).', 'success');
+        } catch (err) {
+          toast(describeError(err), 'error');
+        }
+      }
+    });
+
+    wrap.appendChild(h('div', { class: 'ops-loy-card', 'data-campaign-editor': 'POINT_REDEEM' },
+      h('div', { class: 'ops-loy-head' },
+        h('div', {},
+          h('h3', { class: 'ops-loy-title', text: '2. Voucher Đổi điểm (50/100/150/200 điểm = 50k/100k/150k/200k)' }),
+          h('p', { class: 'ops-loy-sub', text: 'Mặc định: Tắt · 180 ngày · Toàn hệ thống · Giữ mã 24 giờ · Ngân sách riêng · Không hồi tố voucher thật đã phát.' })
+        ),
+        h('label', { class: 'ops-loy-check' }, rToggle, 'Bật chương trình')
+      ),
+      h('div', { class: 'ops-loy-filters' },
+        fieldBlock('Tiêu đề', makeInput('text', rCamp.title, { 'data-campaign-title': 'POINT_REDEEM' }, (v) => { rCamp.title = v; })),
+        fieldBlock('Hạn dùng (ngày)', makeInput('number', String(rCamp.expiryDays ?? 180), { 'data-campaign-expiry': 'POINT_REDEEM' }, (v) => { rCamp.expiryDays = v; })),
+        fieldBlock('Giữ mã (giờ)', makeInput('number', String(rCamp.holdHours ?? 24), { 'data-campaign-hold-hours': 'POINT_REDEEM' }, (v) => { rCamp.holdHours = v; })),
+        fieldBlock('Ngân sách riêng (VNĐ)', makeInput('number', String(rCamp.budgetVnd ?? 0), { 'data-campaign-budget': 'POINT_REDEEM' }, (v) => { rCamp.budgetVnd = v; })),
+        fieldBlock('Phạm vi sản phẩm', rScope),
+        fieldBlock('Banner Desktop URL', makeInput('text', rCamp.bannerDesktopUrl || '', { 'data-campaign-banner-desktop': 'POINT_REDEEM' }, (v) => { rCamp.bannerDesktopUrl = v; })),
+        fieldBlock('Banner Mobile URL', makeInput('text', rCamp.bannerMobileUrl || '', { 'data-campaign-banner-mobile': 'POINT_REDEEM' }, (v) => { rCamp.bannerMobileUrl = v; }))
+      ),
+      rTiersGrid,
+      h('div', { class: 'ops-loy-chips' }, rSaveBtn, h('span', { class: 'ops-loy-muted', text: 'Khóa đổi khi CTV đang nợ điểm (Q7) · Ngân sách tách biệt' }))
+    ));
+
+    // 3. Ba mẫu Deal Hot (mặc định TẮT + Pre-Publish Validator warning)
+    const dealsSection = h('div', { class: 'ops-loy-card', 'data-deal-hot-editor': '1' },
+      h('h3', { class: 'ops-loy-title', text: '3. Ba mẫu Deal Hot (Tất cả mặc định TẮT)' }),
+      h('p', { class: 'ops-loy-sub', text: 'Deal Hot tuần này · Deal cuối tuần T6 09:00–CN giờ VN · Flash Deal. Pre-Publish Validator tự cảnh báo sản phẩm hết hạn giá trước khi bật.' })
+    );
+
+    for (const prog of state.dealPrograms) {
+      const check = validateDealHotPrePublishClient(prog, nowMs);
+      const dToggle = h('input', { type: 'checkbox', disabled: !canEdit, 'data-deal-enabled': prog.id });
+      dToggle.checked = prog.enabled === true;
+      dToggle.addEventListener('change', () => {
+        const recheck = validateDealHotPrePublishClient(prog, nowMs);
+        if (dToggle.checked && !recheck.ok) {
+          prog.enabled = false;
+          dToggle.checked = false;
+          toast(`Chặn bật "${prog.title}": có ${recheck.warnings.length} sản phẩm đã hết hạn giá.`, 'error');
+          render();
+          return;
+        }
+        prog.enabled = dToggle.checked;
+      });
+      const schedSel = h('select', { class: 'ops-loy-select', disabled: !canEdit, 'data-deal-schedule': prog.id },
+        h('option', { value: 'weekly', text: 'Hàng tuần (Deal Hot tuần này)' }),
+        h('option', { value: 'weekend_fri9_sun', text: 'Cuối tuần T6 09:00–CN giờ VN' }),
+        h('option', { value: 'fixed_window', text: 'Khung giờ cố định (Flash Deal)' }));
+      schedSel.value = prog.scheduleType || 'weekly';
+      schedSel.addEventListener('change', () => { prog.scheduleType = schedSel.value; });
+
+      const warnNode = !check.ok
+        ? h('div', { class: 'ops-loy-banner is-error', role: 'alert', 'data-deal-prepublish-warning': prog.id },
+          h('strong', {}, createSvgIcon('warn'), ` Cảnh báo trước khi bật (${check.warnings.length} sản phẩm hết hạn giá tính đến ${check.todayVn}): `),
+          h('div', { text: check.warnings.map((w) => w.message).join(' | ') }))
+        : null;
+
+      const dSaveBtn = h('button', {
+        type: 'button',
+        class: 'ops-loy-btn is-sm is-primary',
+        disabled: !canEdit,
+        'data-deal-save': prog.id,
+        text: `Lưu ${prog.title}`,
+        onclick: async () => {
+          const pre = validateDealHotPrePublishClient(prog, nowMs);
+          if (prog.enabled && !pre.ok) {
+            toast(`Chặn bật "${prog.title}": ${pre.warnings[0].message}`, 'error');
+            render();
+            return;
+          }
+          try {
+            if (typeof client?.saveDealPrograms === 'function') {
+              await client.saveDealPrograms({ dealPrograms: state.dealPrograms, program: prog });
+            } else if (typeof client?._request === 'function') {
+              await client._request('/api/voucher-catalog', { method: 'POST', body: { action: 'save_deal_programs', dealPrograms: state.dealPrograms } });
+            }
+            toast(`Đã lưu mẫu Deal Hot "${prog.title}".`, 'success');
+          } catch (err) {
+            toast(describeError(err), 'error');
+          }
+        }
+      });
+
+      const prodItems = Array.isArray(prog.products) ? prog.products : [];
+      const prodNode = prodItems.length
+        ? h('div', { class: 'ops-loy-chips', 'data-deal-products': prog.id }, prodItems.map((pr) => {
+          const exp = String(pr.rateValidTo || pr.validTo || '').slice(0, 10);
+          const isExp = /^\d{4}-\d{2}-\d{2}$/.test(exp) && exp < check.todayVn;
+          return h('span', { class: `ops-loy-pill ${isExp ? 'is-bad' : 'is-ok'}`, text: `${pr.title || pr.hotelName || pr.id} · Hạn giá: ${exp || '—'} · Còn ${fmtNum(pr.remainingQuota ?? 0)} suất` });
+        }))
+        : h('p', { class: 'ops-loy-muted', text: 'Chưa gắn sản phẩm.' });
+
+      dealsSection.appendChild(h('div', { class: 'ops-loy-tier-row', 'data-deal-hot-card': prog.id, style: 'margin-top:10px' },
+        h('div', { class: 'ops-loy-head' },
+          h('strong', { text: `${prog.title} (${prog.templateKey})` }),
+          h('label', { class: 'ops-loy-check' }, dToggle, 'Bật mẫu Deal Hot (mặc định Tắt)')
+        ),
+        warnNode,
+        h('div', { class: 'ops-loy-filters' },
+          fieldBlock('Tiêu đề', makeInput('text', prog.title, { 'data-deal-title': prog.id }, (v) => { prog.title = v; })),
+          fieldBlock('Lịch chạy (giờ VN)', schedSel),
+          fieldBlock('Banner Desktop URL', makeInput('text', prog.bannerDesktopUrl || '', { 'data-deal-banner-desktop': prog.id }, (v) => { prog.bannerDesktopUrl = v; })),
+          fieldBlock('Banner Mobile URL', makeInput('text', prog.bannerMobileUrl || '', { 'data-deal-banner-mobile': prog.id }, (v) => { prog.bannerMobileUrl = v; })),
+          fieldBlock('Quỹ suất', makeInput('number', String(prog.maxQuota ?? 0), { 'data-deal-quota': prog.id }, (v) => { prog.maxQuota = v; })),
+          fieldBlock('Ngân sách (VNĐ)', makeInput('number', String(prog.budgetVnd ?? 0), { 'data-deal-budget': prog.id }, (v) => { prog.budgetVnd = v; }))
+        ),
+        prodNode,
+        h('div', { class: 'ops-loy-chips' }, dSaveBtn)
+      ));
+    }
+
+    wrap.appendChild(dealsSection);
+    return wrap;
+  }
+
   function permissionNote(board) {
     const p = board?.permissions || {};
     const parts = [];
@@ -648,7 +1441,14 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     root.appendChild(renderKpis(board));
     root.appendChild(renderFilters(board));
 
-    const tabs = [['ctv', 'Bảng điểm CTV'], ['orders', 'Lịch sử theo đơn'], ['proposals', 'Đề xuất điều chỉnh'], ['config', 'Cấu hình hạng']];
+    const tabs = [
+      ['ctv', 'Bảng điểm CTV'],
+      ['sales_points', 'Điểm thưởng Sales'],
+      ['orders', 'Lịch sử theo đơn'],
+      ['proposals', 'Đề xuất điều chỉnh'],
+      ['offers', 'Kho ưu đãi & Deal Hot'],
+      ['config', 'Cấu hình hạng']
+    ];
     root.appendChild(h('div', { class: 'ops-loy-tabs', role: 'tablist' }, tabs.map(([key, label]) => {
       const b = h('button', { type: 'button', role: 'tab', 'data-loy-tab': key, class: `ops-loy-tab${state.tab === key ? ' is-active' : ''}`, 'aria-selected': String(state.tab === key), text: label });
       b.addEventListener('click', () => { state.tab = key; render(); });
@@ -658,8 +1458,10 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     let panel;
     if (state.loading && !board) panel = h('div', { class: 'ops-loy-empty', text: 'Đang tải dữ liệu Điểm & Hạng...' });
     else if (!board) panel = h('div', { class: 'ops-loy-empty', text: 'Chưa có dữ liệu.' });
+    else if (state.tab === 'sales_points') panel = renderSalesPointsPayoutPanel(board);
     else if (state.tab === 'orders') panel = h('div', { class: 'ops-loy-card' }, renderOrderTable(board));
     else if (state.tab === 'proposals') panel = h('div', { class: 'ops-loy-card' }, renderProposalTable(board));
+    else if (state.tab === 'offers') panel = renderOffersAndDealHotPanel(board);
     else if (state.tab === 'config') panel = renderConfigPanel(board);
     else panel = h('div', { class: 'ops-loy-card' }, renderCtvTable(board));
     root.appendChild(panel);
