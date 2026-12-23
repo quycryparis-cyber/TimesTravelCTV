@@ -8,10 +8,13 @@
  * - Fallback (`FALLBACK_MANUAL_VERIFY` + `phoneVerificationStatus: 'PENDING_PHONE_VERIFY'` + cooldown refund) when Zalo ZNS delivery fails
  */
 import {
+  AUTO_REVOKE_PROTECTED_EMAILS,
   DEFAULT_QUICK_ACCESS_CODE,
+  FOUNDER_PAIR_EMAILS,
   REVOKED_ACCESS_CODES,
   deriveStaffCodeFromEmail,
   deriveLegacyStaffCode8FromEmail,
+  isAutoRevokeProtectedEmail,
   isValidPrimaryStaffReferralCode7,
   resolveStaffCodeAssignments,
   normalizeStaffCodeInput,
@@ -30,10 +33,11 @@ import {
   jsonResponse
 } from '../_lib/edgeAuth.js';
 
+export { AUTO_REVOKE_PROTECTED_EMAILS, FOUNDER_PAIR_EMAILS, isAutoRevokeProtectedEmail };
 export const REVOKED_STAFF_CODES = new Set(['DDOMICE', 'DDOMICEH']);
 
 const DEPARTED_STAFF_EMAILS = new Set(['ddomicehn@timestravel.vn']);
-const FOUNDER_EMAILS_LOCAL = new Set(['book.timestravel@gmail.com', 'founder@timestravel.vn']);
+const FOUNDER_PAIR_SET = new Set(FOUNDER_PAIR_EMAILS);
 
 export const DEFAULT_ACTIVE_STAFF_CODES = Object.freeze({
   BOOKTIM: Object.freeze({ code: 'BOOKTIM', legacyCode: 'BOOKTIME', email: 'book.timestravel@gmail.com', name: 'Mai Khánh Linh', role: 'Founder & DOS' }),
@@ -329,11 +333,14 @@ export async function lookupStaffCodeEdge(rawCode, env, fetcher = fetch) {
           const docEmail = String(doc.email || doc.staffEmail || '').trim().toLowerCase();
           const docStatus = String(doc.status || 'ACTIVE').trim().toUpperCase();
           if (
-            doc.active === false
-            || doc.departed === true
-            || docStatus === 'REVOKED'
-            || docStatus === 'INACTIVE'
-            || DEPARTED_STAFF_EMAILS.has(docEmail)
+            !isAutoRevokeProtectedEmail(docEmail)
+            && (
+              doc.active === false
+              || doc.departed === true
+              || docStatus === 'REVOKED'
+              || docStatus === 'INACTIVE'
+              || DEPARTED_STAFF_EMAILS.has(docEmail)
+            )
           ) {
             return {
               valid: false,
@@ -410,8 +417,9 @@ export async function lookupStaffCodeEdge(rawCode, env, fetcher = fetch) {
         for (const doc of parsedAdmins) {
           const docEmail = doc.email;
           if (!docEmail) continue;
-          const ownerKey = FOUNDER_EMAILS_LOCAL.has(docEmail) ? '__founder_pair__' : docEmail;
-          const isInactiveOrDeparted = doc.active === false || doc.departed === true || DEPARTED_STAFF_EMAILS.has(docEmail);
+          const ownerKey = FOUNDER_PAIR_SET.has(docEmail) ? '__founder_pair__' : docEmail;
+          const isInactiveOrDeparted = !isAutoRevokeProtectedEmail(docEmail)
+            && (doc.active === false || doc.departed === true || DEPARTED_STAFF_EMAILS.has(docEmail));
           const isVerified = doc.emailVerified !== false;
           const resolvedRec = resolvedByEmail.get(docEmail) || null;
           const explicitCode = normalizeStaffCodeInput(doc.staffCode || '');

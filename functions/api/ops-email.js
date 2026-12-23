@@ -37,6 +37,7 @@ import {
   diffIsoNights,
   enforceMandatoryCc,
   extractSupplierCodeSuggestion,
+  formatCanonicalBranchCode,
   normalizeBedType,
   normalizeChildAgesText,
   sanitizeOpsText
@@ -44,6 +45,7 @@ import {
 import {
   appendOpsAuditInTx,
   assertNotReadOnlyPersona,
+  canActorViewScopedRecord,
   enforceOrderNotLocked,
   enforcePilotFirewall,
   fsBaseUrl,
@@ -264,27 +266,39 @@ function evaluateVerifiedSupplierRecipient(supplier) {
   };
 }
 
-function normalizeBranch(raw) {
-  return String(raw || '').trim().toLowerCase();
+function isBranchScopedManager(actor) {
+  return Boolean(
+    actor
+    && actor.isManager
+    && !actor.isSuperAdmin
+    && !actor.isAccountant
+    && !actor.canViewAllBranches
+    && !actor.isOperator
+  );
 }
 
-export function canActorAccessOrder(actor, order) {
+async function loadStaffBranchByEmail(env, saToken, fetcher) {
+  const map = {};
+  const [adminsRes, profilesRes] = await Promise.all([
+    fsListCollection(env, saToken, 'portal_admins', { pageSize: 300 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 300 }, fetcher).catch(() => ({ docs: [] }))
+  ]);
+  for (const doc of [...(adminsRes?.docs || []), ...(profilesRes?.docs || [])]) {
+    const rec = doc?.data;
+    if (!rec || typeof rec !== 'object') continue;
+    const email = normalizeValidEmail(rec.email || rec.loginEmail || (String(doc?.id || '').includes('@') ? doc.id : ''));
+    const bc = formatCanonicalBranchCode(rec.branchCode || rec.branch || rec.office || '');
+    if (email && bc) map[email] = bc;
+  }
+  return map;
+}
+
+export function canActorAccessOrder(actor, order, opts = {}) {
   if (!actor || !order) return false;
-  if (actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches) return true;
-  const actorEmail = String(actor.email || '').toLowerCase();
-  const salesEmail = String(order.salesEmail || '').toLowerCase();
-  const createdByEmail = String(order.createdBy || order.createdByEmail || '').toLowerCase();
-  if (actorEmail && (actorEmail === salesEmail || actorEmail === createdByEmail)) {
-    return true;
-  }
-  if (actor.isManager || actor.isOperator || actor.isProduct) {
-    const actorBranch = normalizeBranch(actor.branch);
-    const orderBranch = normalizeBranch(order.branch);
-    if (!orderBranch || (actorBranch && actorBranch === orderBranch)) {
-      return true;
-    }
-  }
-  return false;
+  const normalized = order.createdByEmail || !order.createdBy
+    ? order
+    : { ...order, createdByEmail: order.createdBy };
+  return canActorViewScopedRecord(actor, normalized, opts);
 }
 
 function isMailboxAuthorizedForActor(cred, actor) {
@@ -424,7 +438,11 @@ function requireOAuthMasterKey(env) {
 async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fetcher }) {
   const { order, targetItem } = await loadOrderAndItems(env, saToken, body.orderCode, body.itemId, fetcher);
   if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
-  if (!canActorAccessOrder(actor, order)) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
+  const staffBranchByEmail = isBranchScopedManager(actor)
+    && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
+  if (!canActorAccessOrder(actor, order, { staffBranchByEmail })) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
   if (!targetItem) return jsonResponse({ ok: false, error: 'ORDER_ITEM_NOT_FOUND' }, 404);
 
   const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
@@ -580,7 +598,11 @@ async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetc
     order = loaded.order;
     targetItem = loaded.targetItem;
     if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
-    if (!canActorAccessOrder(actor, order)) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
+    const simStaffBranchByEmail = isBranchScopedManager(actor)
+      && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+      ? await loadStaffBranchByEmail(env, saToken, fetcher)
+      : null;
+    if (!canActorAccessOrder(actor, order, { staffBranchByEmail: simStaffBranchByEmail })) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
     if (order.dataEnv === 'live') {
       return jsonResponse({ ok: false, error: 'PILOT_ONLY_SIMULATION', message: 'Không được mô phỏng trên đơn Live.' }, 403);
     }
@@ -922,7 +944,11 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
   if (roBlock) return roBlock;
   const { order, items, targetItem } = await loadOrderAndItems(env, saToken, body.orderCode, body.itemId, fetcher);
   if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
-  if (!canActorAccessOrder(actor, order)) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
+  const sendStaffBranchByEmail = isBranchScopedManager(actor)
+    && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
+  if (!canActorAccessOrder(actor, order, { staffBranchByEmail: sendStaffBranchByEmail })) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
   if (!targetItem) return jsonResponse({ ok: false, error: 'ORDER_ITEM_NOT_FOUND' }, 404);
 
   enforceOrderNotLocked(order);
@@ -1320,7 +1346,11 @@ async function handleSendCancelReplyAll({ env, saToken, actor, config, body, fet
   if (roBlock) return roBlock;
   const { order, targetItem } = await loadOrderAndItems(env, saToken, body.orderCode, body.itemId, fetcher);
   if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
-  if (!canActorAccessOrder(actor, order)) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
+  const cancelStaffBranchByEmail = isBranchScopedManager(actor)
+    && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
+  if (!canActorAccessOrder(actor, order, { staffBranchByEmail: cancelStaffBranchByEmail })) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
   if (!targetItem) return jsonResponse({ ok: false, error: 'ORDER_ITEM_NOT_FOUND' }, 404);
 
   enforceOrderNotLocked(order);
@@ -1729,11 +1759,13 @@ function resolveItemCodeSource(item) {
   return src === 'email_suggested' || src === 'email_auto' ? 'email_suggested' : 'manual';
 }
 
-function canActorAccessPendingThread(actor, thread) {
+function canActorAccessPendingThread(actor, thread, opts = {}) {
   if (!actor || !thread) return false;
-  if (actor.isSuperAdmin || actor.isAccountant || actor.isManager || actor.canViewAllBranches) return true;
-  const owner = String(thread.salesEmail || thread.actualActorLoginEmail || '').trim().toLowerCase();
-  return Boolean(owner && owner === String(actor.email || '').trim().toLowerCase());
+  const normalized = {
+    ...thread,
+    createdByEmail: thread.createdByEmail || thread.actualActorLoginEmail || ''
+  };
+  return canActorViewScopedRecord(actor, normalized, opts);
 }
 
 function isSimulatedThread(thread) {
@@ -2421,13 +2453,18 @@ async function handleSyncSupplierReplies({ env, saToken, actor, config, body, fe
   const hasScopeFilter = Boolean(filterOrderCode || filterItemIds.size > 0 || filterThreadDocIds.size > 0);
 
   const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, { pageSize: 200 }, fetcher);
+  const needsSyncBranchLookup = isBranchScopedManager(actor)
+    && (listed.docs || []).some((d) => isPendingAttachThread(d?.data) && !formatCanonicalBranchCode(d?.data?.branchCode || d?.data?.branch || ''));
+  const syncStaffBranchByEmail = needsSyncBranchLookup
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
   const allCandidates = [];
   for (const doc of (listed.docs || [])) {
     const t = { threadDocId: doc.id, ...(doc.data || {}) };
     if (!t.gmailThreadId) continue;
     const pending = isPendingAttachThread(t);
     if (pending) {
-      if (!canActorAccessPendingThread(actor, t)) continue;
+      if (!canActorAccessPendingThread(actor, t, { staffBranchByEmail: syncStaffBranchByEmail })) continue;
       if (filterOrderCode || filterItemIds.size > 0) continue;
       if (filterThreadDocIds.size > 0 && !filterThreadDocIds.has(t.threadDocId)) continue;
       if (simulateSpec && !hasScopeFilter && String(t.salesEmail || t.actualActorLoginEmail || '').toLowerCase() !== actor.email) continue;
@@ -2851,6 +2888,8 @@ async function handleSendPendingAttachEmail({ env, saToken, actor, config, body,
       roomName,
       salesEmail: actor.email,
       salesName: actor.name || '',
+      branch: actor.branch || '',
+      branchCode: actor.branchCode || '',
       gmailThreadId,
       lastGmailMessageId: gmailMessageId,
       lastRfcMessageId: `<${gmailMessageId}@${simulated ? 'pilot.timestravel.vn' : 'mail.gmail.com'}>`,
@@ -2941,12 +2980,17 @@ async function handleSendPendingAttachEmail({ env, saToken, actor, config, body,
 async function handleListPendingAttachThreads({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
   const targetDataEnv = body.dataEnv === 'live' ? 'live' : config.activeDataEnv;
   const listed = await fsListCollection(env, saToken, OPS_COLLECTIONS.EMAIL_THREADS, { pageSize: 300 }, fetcher);
+  const needsPendingBranchLookup = isBranchScopedManager(actor)
+    && (listed.docs || []).some((d) => d?.data?.pendingAttach === true && !d?.data?.attachedOrderCode && !formatCanonicalBranchCode(d?.data?.branchCode || d?.data?.branch || ''));
+  const pendingStaffBranchByEmail = needsPendingBranchLookup
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
   const threads = [];
   for (const doc of (listed.docs || [])) {
     const t = { threadDocId: doc.id, ...(doc.data || {}) };
     if (t.pendingAttach !== true || t.attachedOrderCode) continue;
     if ((t.dataEnv === 'live' ? 'live' : 'pilot') !== targetDataEnv) continue;
-    if (!canActorAccessPendingThread(actor, t)) continue;
+    if (!canActorAccessPendingThread(actor, t, { staffBranchByEmail: pendingStaffBranchByEmail })) continue;
     const mark = t.commitDeduction && typeof t.commitDeduction === 'object' ? t.commitDeduction : null;
     threads.push({
       threadDocId: t.threadDocId,
@@ -2985,7 +3029,11 @@ async function handleListPendingAttachThreads({ env, saToken, actor, config, bod
 async function handleGetThread({ env, saToken, actor, body, fetcher }) {
   const { order, targetItem } = await loadOrderAndItems(env, saToken, body.orderCode, body.itemId, fetcher);
   if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
-  if (!canActorAccessOrder(actor, order)) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
+  const threadStaffBranchByEmail = isBranchScopedManager(actor)
+    && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
+  if (!canActorAccessOrder(actor, order, { staffBranchByEmail: threadStaffBranchByEmail })) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
 
   const itemId = targetItem?.itemId || cleanOpsDocId(body.itemId, 96);
   const threadDocId = targetItem?.emailThreadDocId || buildThreadDocId(order.orderCode, itemId);

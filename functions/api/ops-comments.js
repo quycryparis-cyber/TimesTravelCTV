@@ -20,16 +20,18 @@ import {
   OPS_COLLECTIONS,
   buildCommentDocId,
   cleanOpsDocId,
+  formatCanonicalBranchCode,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
   resolveOpsActor,
   loadOpsSystemConfig,
   fsGetDoc,
+  fsListCollection,
   fsDrainCollection,
   fsDocName,
   runFirestoreTransaction,
-  canActorViewOrder,
+  canActorViewScopedRecord,
   stripActualPaidForActor,
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
@@ -62,9 +64,43 @@ export async function onRequestOptions(context) {
   return new Response(null, { status: 204, headers: buildCorsHeaders(origin) });
 }
 
-function canActorViewOrderWithCreator(actor, order) {
-  if (canActorViewOrder(actor, order)) return true;
-  if (!actor || !order || order.isDeleted === true || order.status === 'deleted') return false;
+function isBranchScopedManager(actor) {
+  return Boolean(
+    actor
+    && actor.isManager
+    && !actor.isSuperAdmin
+    && !actor.isAccountant
+    && !actor.canViewAllBranches
+    && !actor.isOperator
+  );
+}
+
+async function loadStaffBranchByEmail(env, saToken, fetcher) {
+  const map = {};
+  const [adminsRes, profilesRes] = await Promise.all([
+    fsListCollection(env, saToken, 'portal_admins', { pageSize: 300 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 300 }, fetcher).catch(() => ({ docs: [] }))
+  ]);
+  for (const doc of [...(adminsRes?.docs || []), ...(profilesRes?.docs || [])]) {
+    const rec = doc?.data;
+    if (!rec || typeof rec !== 'object') continue;
+    const rawEmail = sanitizeOpsText(rec.email || rec.loginEmail || (String(doc?.id || '').includes('@') ? doc.id : ''), 200).toLowerCase();
+    const email = rawEmail && rawEmail.includes('@') ? rawEmail : '';
+    const bc = formatCanonicalBranchCode(rec.branchCode || rec.branch || rec.office || '');
+    if (email && bc) map[email] = bc;
+  }
+  return map;
+}
+
+function canActorViewOrderWithCreator(actor, order, opts = {}) {
+  if (!actor || !order) return false;
+  const normalized = order.createdByEmail || !order.createdBy
+    ? order
+    : { ...order, createdByEmail: order.createdBy };
+  if (canActorViewScopedRecord(actor, normalized, opts)) return true;
+  // FAIL-CLOSED: branch-scoped managers NEVER bypass branch isolation via createdBy
+  if (actor.isManager) return false;
+  if (opts.allowDeleted !== true && (order.isDeleted === true || order.status === 'deleted')) return false;
   const creator = String(order.createdBy || '').trim().toLowerCase();
   return Boolean(creator && creator === String(actor.email || '').trim().toLowerCase());
 }
@@ -196,10 +232,15 @@ async function handleListComments(env, saToken, actor, body, config, fetcher, co
     return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404, corsHeaders);
   }
   const order = { orderCode, ...orderDoc.data };
-  if ((order.status === 'deleted' || order.isDeleted === true) && !actor.isSuperAdmin && !actor.isAccountant) {
+  const allowDeleted = Boolean(actor.isSuperAdmin || actor.isAccountant);
+  if ((order.status === 'deleted' || order.isDeleted === true) && !allowDeleted) {
     return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404, corsHeaders);
   }
-  if (!canActorViewOrderWithCreator(actor, order)) {
+  const staffBranchByEmail = isBranchScopedManager(actor)
+    && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
+  if (!canActorViewOrderWithCreator(actor, order, { allowDeleted, staffBranchByEmail })) {
     return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Bạn không có quyền xem bình luận của đơn hàng này.' }, 403, corsHeaders);
   }
 
@@ -258,10 +299,15 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const order = { orderCode, ...existing.data };
-    if ((order.status === 'deleted' || order.isDeleted === true) && !actor.isSuperAdmin && !actor.isAccountant) {
+    const allowDeleted = Boolean(actor.isSuperAdmin || actor.isAccountant);
+    if ((order.status === 'deleted' || order.isDeleted === true) && !allowDeleted) {
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
-    if (!canActorViewOrderWithCreator(actor, order)) {
+    const staffBranchByEmail = isBranchScopedManager(actor)
+      && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+      ? await loadStaffBranchByEmail(env, saToken, fetcher)
+      : null;
+    if (!canActorViewOrderWithCreator(actor, order, { allowDeleted, staffBranchByEmail })) {
       throw Object.assign(
         new Error('Bạn không có quyền trao đổi bình luận trên đơn hàng này.'),
         { status: 403, code: 'FORBIDDEN' }
@@ -385,10 +431,15 @@ async function handleUpdateEditRequest(env, saToken, actor, body, config, fetche
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const order = { orderCode, ...existing.data };
-    if ((order.status === 'deleted' || order.isDeleted === true) && !actor.isSuperAdmin && !actor.isAccountant) {
+    const allowDeleted = Boolean(actor.isSuperAdmin || actor.isAccountant);
+    if ((order.status === 'deleted' || order.isDeleted === true) && !allowDeleted) {
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
-    if (!canActorViewOrderWithCreator(actor, order)) {
+    const staffBranchByEmail = isBranchScopedManager(actor)
+      && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+      ? await loadStaffBranchByEmail(env, saToken, fetcher)
+      : null;
+    if (!canActorViewOrderWithCreator(actor, order, { allowDeleted, staffBranchByEmail })) {
       throw Object.assign(
         new Error('Bạn không có quyền thao tác trên đơn hàng này.'),
         { status: 403, code: 'FORBIDDEN' }
