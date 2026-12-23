@@ -3507,6 +3507,7 @@ export function mountComboQuoteView(container, opts = {}) {
           return finalizeComboBooking(payload);
         };
 
+        confirmPanel.hidden = true;
         await modalOpener({
           entryPoint: 'combo',
           quoteCode: issuedCode,

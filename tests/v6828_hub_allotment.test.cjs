@@ -461,6 +461,12 @@ test('v6.8.28 W1B [5/6]: Ticket Preview always exposes dedicated Ngày sử dụ
 
   host.querySelector('[data-tt-tkv2-submit="1"]').click();
   await new Promise((r) => setTimeout(r, 20));
+  // Updated for Thẻ 19 #9: ticket CTA opens unified SharedBookingRequestModal; click Web submit to dispatch
+  const sbmWebBtn = dom.doc.querySelector('[data-tt-sbm="btn-web"]');
+  if (sbmWebBtn) {
+    sbmWebBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+  }
 
   assert.equal(sent.length, 1);
   assert.equal(sent[0].useDate, '2027-02-14');

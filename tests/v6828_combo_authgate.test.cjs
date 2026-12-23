@@ -367,6 +367,12 @@ test('v6.8.28 [W1D-4] #18 P2 ([18.2]): Combo displays BG000xxx on preview identi
 
     await host.querySelector('[data-combo-confirm-booking-submit="1"]').onclick();
     assert.equal(confirmPanel.hidden, true, 'Confirmation panel closes after submit');
+    // Updated for Thẻ 19 #9: clicking Chốt đơn opens unified SharedBookingRequestModal; click Web submit to dispatch
+    const sbmWebBtn = win.document.querySelector('[data-tt-sbm="btn-web"]');
+    if (sbmWebBtn) {
+      sbmWebBtn.click();
+      await new Promise((r) => setTimeout(r, 20));
+    }
     assert.equal(draftEvents.length, 1, 'Confirming must dispatch 1 times-request-draft event');
     assert.equal(draftEvents[0].orderIntent, 'CONFIRM_BOOKING');
     assert.equal(draftEvents[0].quoteCode, 'BG000928');

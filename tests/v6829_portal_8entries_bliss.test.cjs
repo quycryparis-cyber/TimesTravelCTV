@@ -157,7 +157,13 @@ test('v6.8.29 [1/5] #9.1: All 8 CTV entry points route to openSharedBookingReque
   const capturedCalls = [];
   const spyModal = (opts) => {
     capturedCalls.push(opts);
-    return openSharedBookingRequestModal(opts);
+    const handle = openSharedBookingRequestModal(opts);
+    if (handle && typeof handle.submitChannel === 'function') {
+      // Trigger real Web submission inside the live SharedBookingRequestModal to verify end-to-end callback wiring
+      handle.submitChannel('web');
+      handle.close?.();
+    }
+    return handle;
   };
   const salesEmail = 'sales.linh@timestravel.vn';
   const salesList = [{ email: salesEmail, name: 'Linh Sales' }];
