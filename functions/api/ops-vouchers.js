@@ -16,6 +16,10 @@ import {
   OPS_COLLECTIONS,
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
+  OPS_FUND_ACCOUNT_GROUPS,
+  normalizeFundAccountGroup,
+  isQrEligibleAccountGroup,
+  normalizeCanonicalStaffId,
   cleanOpsDocId,
   computeOrderNetAndProfit,
   decodeOrderIndexEntry,
@@ -28,6 +32,7 @@ import {
   computeActiveOrderMetricsForReporting,
   computeLockCommissionCombo
 } from '../_lib/opsSchema.js';
+import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
 import {
   VOUCHER_TYPES,
   EXTENDED_VOUCHER_TYPES,
@@ -293,11 +298,47 @@ function normalizeBusinessCategory(raw, fallback = '') {
   return fallback;
 }
 
+const CANONICAL_FUND_ACCOUNT_GROUP_KEYS = new Set(Object.keys(OPS_FUND_ACCOUNT_GROUPS));
+
+function resolveCanonicalFundAccountGroup(rawAccountGroup, paymentMethod = '') {
+  const upper = String(rawAccountGroup || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (CANONICAL_FUND_ACCOUNT_GROUP_KEYS.has(upper)) return upper;
+  if (!upper || upper === 'COMPANY_ACCOUNT' || upper === 'COMPANY' || upper === 'TK_CONG_TY') {
+    return paymentMethod === 'cash' ? 'OTHER_SOURCE' : 'COMPANY_BANK';
+  }
+  if (upper === 'PL' || upper === 'TK_PL' || upper === 'PL_ACCOUNT') return 'PL_ACCOUNT';
+  if (upper === 'NTS' || upper === 'TK_NTS' || upper === 'NTS_ACCOUNT') return 'NTS_ACCOUNT';
+  return normalizeFundAccountGroup(upper);
+}
+
 function resolveDefaultAccountGroup(rawAccountGroup, paymentMethod) {
+  const upper = String(rawAccountGroup || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (CANONICAL_FUND_ACCOUNT_GROUP_KEYS.has(upper)) return upper;
   const norm = normalizeAccountGroup(rawAccountGroup);
   if (norm) return norm;
   if (paymentMethod === 'cash') return ACCOUNT_GROUPS.CASH;
   return ACCOUNT_GROUPS.COMPANY;
+}
+
+function matchesAccountGroupFilter(record, filterRaw) {
+  const f = String(filterRaw || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (!f || f === 'ALL') return true;
+  const recFund = resolveCanonicalFundAccountGroup(record?.fundAccountGroup || record?.accountGroup || '', record?.paymentMethod || '');
+  const recLegacy = normalizeAccountGroup(record?.accountGroup || '');
+  if (CANONICAL_FUND_ACCOUNT_GROUP_KEYS.has(f)) {
+    return recFund === f;
+  }
+  const normLegacyFilter = normalizeAccountGroup(f);
+  if (normLegacyFilter === ACCOUNT_GROUPS.COMPANY) {
+    return recLegacy === ACCOUNT_GROUPS.COMPANY || recFund === 'COMPANY_BANK';
+  }
+  if (normLegacyFilter) return recLegacy === normLegacyFilter;
+  return recFund === normalizeFundAccountGroup(f);
+}
+
+function isQrAutoReceiptVoucher(v) {
+  if (!v || typeof v !== 'object') return false;
+  return String(v.sourceTag || '').trim().toUpperCase() === 'QR_AUTO_RECEIPT' || v.isVerifiedDynamicQr === true;
 }
 
 function resolveNextOpenPeriodYm(closedYm) {
@@ -471,7 +512,8 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   const filterScope = String(body?.voucherScope || '').trim().toLowerCase();
   const filterOpexGroup = String(body?.opexGroup || '').trim().toUpperCase();
   const filterCategory = String(body?.businessCategory || '').trim().toUpperCase();
-  const filterAccountGroup = normalizeAccountGroup(body?.accountGroup || '');
+  const rawAccountGroupFilter = String(body?.fundAccountGroup || body?.accountGroup || '').trim().toUpperCase();
+  const filterVoucherPreset = String(body?.voucherFilter || '').trim().toLowerCase();
   const filterStatus = String(body?.status || '').trim().toLowerCase();
   const filterMonth = String(body?.month || '').trim().slice(0, 7);
   const includeClosures = body?.includeClosures === true;
@@ -510,6 +552,8 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   const vouchers = [];
   let pendingReceiptCount = 0;
   let totalPendingReceiptAmount = 0;
+  let qrAutoReceiptCount = 0;
+  let totalQrAutoReceiptAmount = 0;
   let receiptCount = 0;
   let paymentCount = 0;
   let adjustmentCount = 0;
@@ -537,10 +581,13 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
           ? VOUCHER_SCOPES.ORDER_PAYMENT
           : (vt === VOUCHER_TYPES.PAYMENT ? VOUCHER_SCOPES.ORDER_PAYMENT : 'general_receipt'))
     );
+    const fundAccountGroup = resolveCanonicalFundAccountGroup(v.fundAccountGroup || v.accountGroup || '', v.paymentMethod || '');
     const enriched = {
       ...v,
       voucherType: vt,
       voucherScope: effectiveScope,
+      fundAccountGroup,
+      qrEligibleAccountGroup: isQrEligibleAccountGroup(fundAccountGroup),
       exportablePdf: computeVoucherExportablePdf({ ...v, voucherType: vt })
     };
 
@@ -549,10 +596,12 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
 
     if (filterOrderCode && String(enriched.orderCode || '').toUpperCase() !== filterOrderCode) continue;
     if (filterType && vt !== filterType) continue;
+    if (filterVoucherPreset === 'qr_auto_receipt' && !(vt === VOUCHER_TYPES.RECEIPT && isQrAutoReceiptVoucher(enriched))) continue;
+    if (filterVoucherPreset === 'pending_ptc' && !(vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT && String(enriched.status || 'pending').toLowerCase() === 'pending')) continue;
     if (filterScope && effectiveScope !== filterScope) continue;
     if (filterOpexGroup && String(enriched.opexGroup || '').toUpperCase() !== filterOpexGroup) continue;
     if (filterCategory && String(enriched.businessCategory || '').toUpperCase() !== filterCategory) continue;
-    if (filterAccountGroup && normalizeAccountGroup(enriched.accountGroup) !== filterAccountGroup) continue;
+    if (rawAccountGroupFilter && !matchesAccountGroupFilter(enriched, rawAccountGroupFilter)) continue;
     if (filterStatus && String(enriched.status || 'active').toLowerCase() !== filterStatus) continue;
     if (filterMonth) {
       const vDate = normalizeIsoDate(enriched.voucherDate || enriched.createdAt || '', '');
@@ -571,6 +620,10 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
       } else if (vt === VOUCHER_TYPES.RECEIPT) {
         receiptCount += 1;
         totalReceiptAmount += amt;
+        if (isQrAutoReceiptVoucher(enriched)) {
+          qrAutoReceiptCount += 1;
+          totalQrAutoReceiptAmount += amt;
+        }
       } else if (vt === VOUCHER_TYPES.PAYMENT && canSeeActual) {
         paymentCount += 1;
         totalPaymentAmount += amt;
@@ -605,6 +658,8 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     totalCount: vouchers.length,
     pendingReceiptCount,
     totalPendingReceiptAmount,
+    qrAutoReceiptCount,
+    totalQrAutoReceiptAmount,
     receiptCount,
     adjustmentCount,
     totalReceiptAmount
@@ -672,7 +727,8 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   const rawCategory = String(raw.businessCategory || body?.businessCategory || '').trim().toUpperCase();
   const rawMethod = String(raw.paymentMethod || 'bank_transfer').trim().toLowerCase();
   const paymentMethod = VALID_PAYMENT_METHODS.has(rawMethod) ? rawMethod : 'bank_transfer';
-  const accountGroup = resolveDefaultAccountGroup(raw.accountGroup || body?.accountGroup || '', paymentMethod);
+  const accountGroup = resolveDefaultAccountGroup(raw.fundAccountGroup || raw.accountGroup || body?.fundAccountGroup || body?.accountGroup || '', paymentMethod);
+  const fundAccountGroup = resolveCanonicalFundAccountGroup(raw.fundAccountGroup || raw.accountGroup || body?.fundAccountGroup || body?.accountGroup || accountGroup, paymentMethod);
   const fundLabel = sanitizeOpsText(raw.fundLabel || raw.statusColumnLabel || body?.fundLabel || '', 120);
   const supplierCode = cleanOpsDocId(raw.supplierCode || body?.supplierCode || '', 24).toUpperCase();
   const bankTxId = cleanOpsDocId(raw.bankTxId || raw.linkedTxId || body?.bankTxId || body?.linkedTxId || '', 96);
@@ -993,6 +1049,7 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       opexGroup,
       businessCategory,
       accountGroup,
+      fundAccountGroup,
       accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
       dataEnv,
       orderCode: order ? order.orderCode : '',
@@ -2940,13 +2997,18 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
   ]);
 
   let pendingPtcCount = 0;
+  let qrAutoReceiptCount = 0;
   const pendingPtcNos = new Set();
   const linkedGdIdsOfPendingPtc = new Set();
   for (const row of (voucherList?.docs || [])) {
     const v = row?.data || {};
     const vNo = String(v.voucherNo || row.id || '').trim();
     if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
-    if (normalizeVoucherType(v.voucherType) !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) continue;
+    const vt = normalizeVoucherType(v.voucherType);
+    if (vt === VOUCHER_TYPES.RECEIPT && String(v.status || 'active').toLowerCase() !== 'voided' && isQrAutoReceiptVoucher(v)) {
+      if (canActorViewVoucher(actor, v, scopeOpts)) qrAutoReceiptCount += 1;
+    }
+    if (vt !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) continue;
     if (String(v.status || '').toLowerCase() !== 'pending') continue;
     if (!canActorViewVoucher(actor, v, scopeOpts)) continue;
     pendingPtcCount += 1;
@@ -3092,6 +3154,11 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     branch: requestedBranchCode
   };
 
+  const sysRawSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  const sysRaw = sysRawSnap?.data && typeof sysRawSnap.data === 'object' ? sysRawSnap.data : {};
+  const mbAutoReceiptLiveEnabled = sysRaw.mbAutoReceiptLiveEnabled === true
+    || config?.financeLiveConfig?.mbAutoReceiptLiveEnabled === true;
+
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
@@ -3102,8 +3169,11 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     canSeeActualPaid: canSeeActual,
     isFounderViewer: Boolean(actor.isFounderViewer),
     isStrictAccountant: Boolean(actor.isStrictAccountant),
+    mbAutoReceiptLiveEnabled,
+    accountGroups: OPS_FUND_ACCOUNT_GROUPS,
     summary: {
       pendingPtcCount,
+      qrAutoReceiptCount,
       unallocatedGdCount,
       reconcileReviewCount,
       pendingVatCount,
@@ -3112,10 +3182,12 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
       openEditRequestsCount,
       pendingRefundOrdersCount,
       pendingCancelApprovalCount,
-      totalMyTasks
+      totalMyTasks,
+      mbAutoReceiptLiveEnabled
     },
     cancelledOrdersSummary,
     pendingPtcCount,
+    qrAutoReceiptCount,
     unallocatedGdCount,
     reconcileReviewCount,
     pendingVatCount,
@@ -3124,6 +3196,146 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     openEditRequestsCount,
     pendingRefundOrdersCount,
     totalMyTasks
+  }, 200, corsHeaders);
+}
+
+/**
+ * Dedicated per-Sales QR Points summary (`Điểm QR nhân sự`) for OpsFinanceHubView & OpsReconcileView.
+ */
+async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const filterMonth = String(body?.month || body?.periodKey || '').trim().slice(0, 7);
+  const filterStaffId = normalizeCanonicalStaffId(body?.staffId || '');
+  const canViewAll = Boolean(
+    actor?.isSuperAdmin || actor?.isAccountant || actor?.isFounderViewer || actor?.isManager || actor?.canViewAllBranches
+  );
+  const actorStaffId = normalizeCanonicalStaffId(actor?.staffId || '');
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+
+  const [ledgerRes, voucherRes, sysRawSnap] = await Promise.all([
+    fsListCollection(env, saToken, OPS_COLLECTIONS.SALES_POINTS_LEDGER, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null)
+  ]);
+
+  const sysRaw = sysRawSnap?.data && typeof sysRawSnap.data === 'object' ? sysRawSnap.data : {};
+  const mbAutoReceiptLiveEnabled = sysRaw.mbAutoReceiptLiveEnabled === true
+    || config?.financeLiveConfig?.mbAutoReceiptLiveEnabled === true;
+
+  const amountByOrder = new Map();
+  for (const row of (voucherRes?.docs || [])) {
+    const v = row?.data || {};
+    if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (String(v.status || 'active').toLowerCase() === 'voided') continue;
+    if (normalizeVoucherType(v.voucherType) !== VOUCHER_TYPES.RECEIPT) continue;
+    if (!isQrAutoReceiptVoucher(v)) continue;
+    const oc = String(v.orderCode || '').trim().toUpperCase();
+    if (!oc) continue;
+    amountByOrder.set(oc, (amountByOrder.get(oc) || 0) + Math.max(0, Math.round(Number(v.amount) || 0)));
+  }
+
+  const byStaff = new Map();
+  for (const row of (ledgerRes?.docs || [])) {
+    const entry = row?.data || {};
+    if (String(entry.eventType || '').trim().toUpperCase() !== 'QR_PAID') continue;
+    if (entry.dataEnv && (entry.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (filterMonth) {
+      const pk = String(entry.periodKey || entry.createdAt || '').slice(0, 7);
+      if (pk && pk !== filterMonth) continue;
+    }
+    const staffId = normalizeCanonicalStaffId(entry.staffId || '') || String(entry.staffId || '').trim().toUpperCase();
+    if (!staffId) continue;
+    if (filterStaffId && staffId !== filterStaffId) continue;
+    const entryEmail = String(entry.salesEmail || '').trim().toLowerCase();
+    if (!canViewAll && staffId !== actorStaffId && (!actorEmail || entryEmail !== actorEmail)) continue;
+
+    if (!byStaff.has(staffId)) {
+      byStaff.set(staffId, {
+        staffId,
+        salesName: sanitizeOpsText(entry.salesName || staffId, 120),
+        salesEmail: entryEmail,
+        qrPointsTotal: 0,
+        qrPointsValueVnd: 0,
+        qrAutoReceiptAmountVnd: 0,
+        expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+        deductedFromCommission: false,
+        orderPointsMap: new Map(),
+        orders: []
+      });
+    }
+    const rec = byStaff.get(staffId);
+    const delta = Math.round(Number(entry.pointsDelta) || 0);
+    rec.qrPointsTotal += delta;
+    const oc = String(entry.rootOrderCode || entry.orderCode || '').trim().toUpperCase();
+    if (oc) {
+      rec.orderPointsMap.set(oc, (rec.orderPointsMap.get(oc) || 0) + delta);
+      rec.orders.push({
+        orderCode: String(entry.orderCode || oc),
+        rootOrderCode: oc,
+        voucherNo: String(entry.voucherNo || ''),
+        pointsDelta: delta,
+        type: String(entry.type || 'CREDIT'),
+        amountVnd: amountByOrder.get(oc) || 0,
+        createdAt: String(entry.createdAt || '')
+      });
+    }
+  }
+
+  const rows = [];
+  let totalPoints = 0;
+  let totalOrders = 0;
+  let totalValueVnd = 0;
+
+  for (const rec of byStaff.values()) {
+    const netPoints = Math.max(0, rec.qrPointsTotal);
+    let activeOrderCount = 0;
+    let totalQrAmt = 0;
+    for (const [oc, pts] of rec.orderPointsMap.entries()) {
+      if (pts > 0) {
+        activeOrderCount += 1;
+        totalQrAmt += amountByOrder.get(oc) || 0;
+      }
+    }
+    const valVnd = netPoints * SALES_POINTS_RULES.POINT_VALUE_VND;
+    totalPoints += netPoints;
+    totalOrders += activeOrderCount;
+    totalValueVnd += valVnd;
+    rows.push({
+      staffId: rec.staffId,
+      salesName: rec.salesName,
+      salesEmail: rec.salesEmail,
+      qrAutoPaidOrdersCount: activeOrderCount,
+      qrPointsTotal: netPoints,
+      qrPointsValueVnd: valVnd,
+      qrAutoReceiptAmountVnd: totalQrAmt,
+      expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+      expenseGroupLabel: 'Chi phí Marketing',
+      deductedFromCommission: false,
+      orders: rec.orders
+    });
+  }
+
+  rows.sort((a, b) => b.qrPointsTotal - a.qrPointsTotal || a.staffId.localeCompare(b.staffId));
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    month: filterMonth,
+    mbAutoReceiptLiveEnabled,
+    manualTransferEarnsQrPoints: false,
+    expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+    expenseGroupLabel: 'Chi phí Marketing',
+    deductedFromCommission: false,
+    accountGroups: OPS_FUND_ACCOUNT_GROUPS,
+    rows,
+    totals: {
+      staffCount: rows.length,
+      qrAutoPaidOrdersCount: totalOrders,
+      qrPointsTotal: totalPoints,
+      qrPointsValueVnd: totalValueVnd
+    }
   }, 200, corsHeaders);
 }
 
@@ -3206,6 +3418,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'finance_hub_summary') {
       return await handleFinanceHubSummary(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'qr_staff_points_summary') {
+      return await handleQrStaffPointsSummary(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
