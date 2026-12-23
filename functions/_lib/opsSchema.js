@@ -54,7 +54,12 @@ export const OPS_COLLECTIONS = Object.freeze({
   VOUCHER_CAMPAIGNS: 'ops_voucher_campaigns',
   CTV_VOUCHERS: 'ctv_vouchers',
   VOUCHER_HOLDS: 'voucher_holds',
-  DEAL_PROGRAMS: 'ops_deal_programs'
+  DEAL_PROGRAMS: 'ops_deal_programs',
+  ALLOTMENT_SPLITS: 'ops_allotment_splits',
+  ALLOTMENT_NIGHTS: 'ops_allotment_nights',
+  ALLOTMENT_EVENTS: 'ops_allotment_events',
+  QR_WEBHOOK_EVENTS: 'ops_qr_webhook_events',
+  TEST_CLEANUP_BACKUPS: 'ops_test_cleanup_backups'
 });
 
 export const FORBIDDEN_PRICE_SHEET_SHA256 = '7d4eb14915a5a1eb9c1d5cb932ca838c5b98a93ab17d8f73ac3c3cf560c7921a';
@@ -2155,4 +2160,84 @@ export function buildBookingRequestIdempotencyId({ entryPoint = 'hotel', quoteCo
     h = Math.imul(h, 16777619);
   }
   return `REQ-${(h >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}
+
+/* ============================================================================
+ * Batch 4 (v6.8.31 — Thẻ 19 #5 Quỹ Ôm, #1 MB VietQR & Go-Live Cleanup) Contracts
+ * ============================================================================ */
+
+export const OPS_FUND_ACCOUNT_GROUPS = Object.freeze({
+  COMPANY_BANK: Object.freeze({ key: 'COMPANY_BANK', label: 'TK Công ty', qrCtvAllowed: true }),
+  PL_ACCOUNT: Object.freeze({ key: 'PL_ACCOUNT', label: 'TK PL', qrCtvAllowed: false }),
+  NTS_ACCOUNT: Object.freeze({ key: 'NTS_ACCOUNT', label: 'TK NTS', qrCtvAllowed: false }),
+  OTHER_SOURCE: Object.freeze({ key: 'OTHER_SOURCE', label: 'Nguồn khác', qrCtvAllowed: false })
+});
+
+export function normalizeFundAccountGroup(raw) {
+  const s = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (!s || s === 'COMPANY_BANK' || s === 'TK_CONG_TY' || s === 'CONGTY' || s === 'COMPANY') return 'COMPANY_BANK';
+  if (s === 'PL_ACCOUNT' || s === 'TK_PL' || s === 'PL') return 'PL_ACCOUNT';
+  if (s === 'NTS_ACCOUNT' || s === 'TK_NTS' || s === 'NTS') return 'NTS_ACCOUNT';
+  return 'OTHER_SOURCE';
+}
+
+export function isQrEligibleAccountGroup(groupKey) {
+  return normalizeFundAccountGroup(groupKey) === 'COMPANY_BANK';
+}
+
+export function buildQrBankEventLockKey(bankAccount, bankRef) {
+  const acc = cleanOpsDocId(String(bankAccount || '').trim().replace(/[^a-zA-Z0-9]/g, ''), 40);
+  const ref = cleanOpsDocId(String(bankRef || '').trim().replace(/[^a-zA-Z0-9._-]/g, ''), 64);
+  if (!acc || !ref) return '';
+  return cleanOpsDocId(`qr_${acc}__${ref}`, 120);
+}
+
+export const QUY_OM_TRIGGER_KEYWORDS = Object.freeze(['QUỸ ÔM', 'QUỸ LOCK', 'LOCK QUỸ', 'ÔM QUỸ']);
+
+function foldQuyOmText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+export function detectQuyOmKeywords(text) {
+  const folded = foldQuyOmText(text);
+  const patterns = [
+    { keyword: 'QUỸ ÔM', needle: 'quy om' },
+    { keyword: 'QUỸ LOCK', needle: 'quy lock' },
+    { keyword: 'LOCK QUỸ', needle: 'lock quy' },
+    { keyword: 'ÔM QUỸ', needle: 'om quy' }
+  ];
+  const matched = patterns.filter((p) => folded.includes(p.needle)).map((p) => p.keyword);
+  return {
+    matched: matched.length > 0,
+    keywords: matched
+  };
+}
+
+export function extractParentSplitCode(text) {
+  const s = String(text || '');
+  const m = /t[aáàảãạăắằẳẵặâấầẩẫậ]ch\s*t[uúùủũụưứừửữự]\s*code\s*[:：\-]?\s*\[?([A-Za-z0-9._/-]{2,40})\]?/i.exec(s);
+  return m ? String(m[1]).trim().toUpperCase() : '';
+}
+
+export function buildAllotmentNightKey({ supplierCode = '', batchId = '', parentCode = '', roomKey = '', isoDate = '' } = {}) {
+  const sup = cleanOpsDocId(String(supplierCode || '').trim().toUpperCase(), 32);
+  const batch = cleanOpsDocId(String(batchId || '').trim().toUpperCase(), 32);
+  const parent = cleanOpsDocId(String(parentCode || '').trim().toUpperCase(), 32);
+  const room = cleanOpsDocId(foldQuyOmText(roomKey).replace(/[^a-z0-9]+/g, '_'), 40);
+  const dt = String(isoDate || '').trim().slice(0, 10);
+  if (!sup || !batch || !parent || !room || !/^\d{4}-\d{2}-\d{2}$/.test(dt)) return '';
+  return cleanOpsDocId(`${sup}__${batch}__${parent}__${room}__${dt}`, 160);
+}
+
+export function buildAllotmentEventDedupKey({ supplierCode = '', eventType = '', code = '', isoDate = '', fingerprint = '' } = {}) {
+  const sup = cleanOpsDocId(String(supplierCode || 'SUP').trim().toUpperCase(), 24);
+  const evt = cleanOpsDocId(String(eventType || 'EVT').trim().toUpperCase(), 32);
+  const cd = cleanOpsDocId(String(code || 'NOCODE').trim().toUpperCase(), 32);
+  const dt = cleanOpsDocId(String(isoDate || 'NODATE').trim().slice(0, 10), 16);
+  const fp = cleanOpsDocId(String(fingerprint || '').trim(), 40);
+  return cleanOpsDocId(`qoe_${sup}_${evt}_${cd}_${dt}_${fp}`, 140);
 }
