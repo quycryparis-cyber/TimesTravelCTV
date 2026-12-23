@@ -17,6 +17,25 @@ const COUNTER_SPECS = [
   { prefix: 'PC', label: 'Phiếu chi (PC)', requiredForGate1: false }
 ];
 
+const DEFAULT_NOTIFICATION_THRESHOLDS = Object.freeze({
+  unassignedRequestMinutes: 30,
+  voucherExpiryDays: 3,
+  depositReminderHours: 24
+});
+
+function normalizeThresholdInputs(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const clamp = (v, min, max, fallback) => {
+    const n = Math.floor(Number(v));
+    return Number.isFinite(n) && n >= min && n <= max ? n : fallback;
+  };
+  return {
+    unassignedRequestMinutes: clamp(src.unassignedRequestMinutes, 5, 1440, DEFAULT_NOTIFICATION_THRESHOLDS.unassignedRequestMinutes),
+    voucherExpiryDays: clamp(src.voucherExpiryDays, 1, 60, DEFAULT_NOTIFICATION_THRESHOLDS.voucherExpiryDays),
+    depositReminderHours: clamp(src.depositReminderHours, 1, 168, DEFAULT_NOTIFICATION_THRESHOLDS.depositReminderHours)
+  };
+}
+
 function parseLinesOrComma(raw) {
   return String(raw || '')
     .split(/[\n,;]+/)
@@ -76,6 +95,7 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
   let goLiveRes = null;
   let allowPreviewOnlyOnGoLive = false;
   let savingConfig = false;
+  let savingThresholds = false;
   let savingKillSwitch = false;
   let killSwitchReasonDraft = '';
   let promoting = false;
@@ -128,6 +148,12 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       ? String(fin.companyRetainPct)
       : '';
 
+    const rawThresholds = cfg?.notificationThresholds
+      || goLiveRes?.notificationThresholds
+      || fin?.notificationThresholds
+      || DEFAULT_NOTIFICATION_THRESHOLDS;
+    const normThresholds = normalizeThresholdInputs(rawThresholds);
+
     formState = {
       voucherPrefixPt: String(fin.voucherPrefixPt || 'PT'),
       voucherPrefixPc: String(fin.voucherPrefixPc || 'PC'),
@@ -141,7 +167,10 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       salesCommissionRatePct: salesRateVal,
       companyRetainPct: retainVal,
       expenseCategoriesText: Array.isArray(fin.expenseCategories) ? fin.expenseCategories.join('\n') : '',
-      mstLookupUrl: String(fin.mstLookupUrl || '')
+      mstLookupUrl: String(fin.mstLookupUrl || ''),
+      unassignedRequestMinutes: String(normThresholds.unassignedRequestMinutes),
+      voucherExpiryDays: String(normThresholds.voucherExpiryDays),
+      depositReminderHours: String(normThresholds.depositReminderHours)
     };
   }
 
@@ -296,16 +325,67 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       mstLookupUrl: String(formState.mstLookupUrl || '').trim()
     };
 
+    const notificationThresholds = normalizeThresholdInputs({
+      unassignedRequestMinutes: formState.unassignedRequestMinutes,
+      voucherExpiryDays: formState.voucherExpiryDays,
+      depositReminderHours: formState.depositReminderHours
+    });
+
     savingConfig = true;
     render();
     try {
-      await ctx.client.saveFinanceLiveConfig(payload);
+      await ctx.client.saveFinanceLiveConfig(payload, { notificationThresholds });
       ctx.onToast?.('Đã lưu cấu hình Tài chính Live (OPS_FINANCE_LIVE_CONFIG) và kiểm tra lại 7 cổng Go-Live.', 'success');
       savingConfig = false;
       await loadAll({ preserveForm: false });
     } catch (err) {
       savingConfig = false;
       ctx.onToast?.(`Lưu cấu hình thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+      render();
+    }
+  }
+
+  async function handleSaveNotificationThresholds() {
+    if (!canEdit || savingThresholds || !formState) return;
+    const minVal = Math.floor(Number(formState.unassignedRequestMinutes));
+    const dayVal = Math.floor(Number(formState.voucherExpiryDays));
+    const hrVal = Math.floor(Number(formState.depositReminderHours));
+    if (!Number.isFinite(minVal) || minVal < 5 || minVal > 1440) {
+      ctx.onToast?.('Ngưỡng yêu cầu CTV chưa nhận báo Quản lý phải từ 5 đến 1440 phút.', 'error');
+      return;
+    }
+    if (!Number.isFinite(dayVal) || dayVal < 1 || dayVal > 60) {
+      ctx.onToast?.('Ngưỡng nhắc CTV trước hạn Voucher phải từ 1 đến 60 ngày.', 'error');
+      return;
+    }
+    if (!Number.isFinite(hrVal) || hrVal < 1 || hrVal > 168) {
+      ctx.onToast?.('Ngưỡng nhắc Kế toán thanh toán trước hạn cọc/TT phải từ 1 đến 168 giờ.', 'error');
+      return;
+    }
+    const notificationThresholds = {
+      unassignedRequestMinutes: minVal,
+      voucherExpiryDays: dayVal,
+      depositReminderHours: hrVal
+    };
+    savingThresholds = true;
+    render();
+    try {
+      if (typeof ctx.client?.saveSystemConfig === 'function') {
+        await ctx.client.saveSystemConfig({ notificationThresholds });
+      } else if (typeof ctx.client?._request === 'function') {
+        await ctx.client._request('/api/ops-config', {
+          method: 'POST',
+          body: { action: 'save_system_config', notificationThresholds }
+        });
+      } else {
+        throw new Error('SAVE_SYSTEM_CONFIG_UNAVAILABLE');
+      }
+      ctx.onToast?.('Đã lưu 3 ngưỡng chuông thông báo hệ thống.', 'success');
+      savingThresholds = false;
+      await loadAll({ preserveForm: false });
+    } catch (err) {
+      savingThresholds = false;
+      ctx.onToast?.(`Lưu ngưỡng thông báo thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
       render();
     }
   }
@@ -1196,6 +1276,92 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     }
 
     root.appendChild(cfgSec);
+
+    // ==================== SECTION 4: NOTIFICATION THRESHOLDS (30m / 3d / 24h) ====================
+    const thSec = doc.createElement('section');
+    thSec.className = 'ops-card ops-gl-section';
+    thSec.setAttribute('data-section', 'notification-thresholds');
+
+    const thHead = doc.createElement('div');
+    thHead.className = 'ops-gl-sec-head';
+    const thTitleWrap = doc.createElement('div');
+    const thTitle = doc.createElement('h2');
+    thTitle.className = 'ops-section-title';
+    thTitle.textContent = 'Cấu hình Ngưỡng Chuông Thông báo (3 mốc tự động)';
+    const thSub = doc.createElement('p');
+    thSub.className = 'ops-help';
+    thSub.textContent = 'Quản trị tùy chỉnh 3 mốc nhắc tự động không cần sửa mã nguồn. Mặc định: 30 phút (Quản lý), 3 ngày (Voucher CTV), 24 giờ (Kế toán thanh toán; chặn cứng với Sales và Kế toán nội bộ).';
+    thTitleWrap.append(thTitle, thSub);
+    thHead.appendChild(thTitleWrap);
+
+    const thGrid = doc.createElement('div');
+    thGrid.className = 'ops-grid-2';
+
+    const thSpecs = [
+      {
+        field: 'unassignedRequestMinutes',
+        dataField: 'threshold-unassigned-minutes',
+        label: 'Yêu cầu CTV chưa nhận báo Quản lý (phút)',
+        min: '5',
+        max: '1440',
+        placeholder: '30'
+      },
+      {
+        field: 'voucherExpiryDays',
+        dataField: 'threshold-voucher-days',
+        label: 'Nhắc CTV trước hạn Voucher (ngày)',
+        min: '1',
+        max: '60',
+        placeholder: '3'
+      },
+      {
+        field: 'depositReminderHours',
+        dataField: 'threshold-deposit-hours',
+        label: 'Nhắc Kế toán thanh toán trước hạn cọc/TT (giờ)',
+        min: '1',
+        max: '168',
+        placeholder: '24'
+      }
+    ];
+
+    for (const spec of thSpecs) {
+      const fWrap = doc.createElement('div');
+      fWrap.className = 'ops-field';
+      const lbl = doc.createElement('label');
+      lbl.className = 'ops-label';
+      lbl.textContent = spec.label;
+      const inp = doc.createElement('input');
+      inp.type = 'number';
+      inp.min = spec.min;
+      inp.max = spec.max;
+      inp.step = '1';
+      inp.className = 'ops-input';
+      inp.placeholder = spec.placeholder;
+      inp.value = String(formState[spec.field] ?? spec.placeholder);
+      inp.disabled = !canEdit || savingThresholds;
+      inp.setAttribute('data-field', spec.dataField);
+      inp.addEventListener('input', () => {
+        formState[spec.field] = inp.value;
+      });
+      fWrap.append(lbl, inp);
+      thGrid.appendChild(fWrap);
+    }
+
+    thSec.append(thHead, thGrid);
+    if (!isPersonaReadOnly) {
+      const thFoot = doc.createElement('div');
+      thFoot.className = 'ops-gl-save-bar';
+      const saveThBtn = doc.createElement('button');
+      saveThBtn.type = 'button';
+      saveThBtn.className = 'ops-btn ops-btn-primary';
+      saveThBtn.setAttribute('data-action', 'save-notification-thresholds');
+      saveThBtn.disabled = !canEdit || savingThresholds;
+      saveThBtn.textContent = savingThresholds ? 'Đang lưu ngưỡng...' : 'Lưu ngưỡng thông báo';
+      saveThBtn.addEventListener('click', () => handleSaveNotificationThresholds());
+      thFoot.appendChild(saveThBtn);
+      thSec.appendChild(thFoot);
+    }
+    root.appendChild(thSec);
   }
 
   await loadAll();

@@ -300,7 +300,12 @@ function normalizeNotificationList(raw) {
   const items = arr.filter(Boolean).map((n) => ({
     id: String(n.id || n.notificationId || ''),
     orderCode: String(n.orderCode || ''),
+    requestId: String(n.requestId || ''),
     commentId: String(n.commentId || ''),
+    channel: String(n.channel || ''),
+    audience: String(n.audience || 'internal'),
+    branchCode: String(n.branchCode || ''),
+    linkUrl: String(n.linkUrl || ''),
     kind: String(n.kind || n.type || 'comment'),
     title: String(n.title || ''),
     message: String(n.message || n.body || n.preview || n.summary || ''),
@@ -312,6 +317,20 @@ function normalizeNotificationList(raw) {
     ? Math.max(0, Number(raw.unreadCount))
     : items.filter((x) => !x.read).length;
   return { items, unreadCount };
+}
+
+function getOpsNotificationTagMeta(kind) {
+  const k = String(kind || 'comment').trim().toLowerCase();
+  if (k === 'edit_request_open' || k === 'needs_edit') return { label: 'Cần sửa', cls: ' is-edit' };
+  if (k === 'edit_request_recheck' || k.includes('recheck')) return { label: 'Chờ kiểm lại', cls: ' is-recheck' };
+  if (k === 'edit_request_resolved' || k.includes('resolved')) return { label: 'Đã xử lý', cls: '' };
+  if (k === 'deposit_reminder' || k === 'payment_reminder') return { label: 'Hạn cọc / TT', cls: ' is-edit' };
+  if (k === 'unassigned_request_escalation') return { label: 'Quá hạn nhận', cls: ' is-edit' };
+  if (k === 'ctv_booking_request') return { label: 'Yêu cầu CTV', cls: ' is-recheck' };
+  if (k === 'qr_auto_match' || k === 'qr_confirmed') return { label: 'Khớp QR', cls: '' };
+  if (k === 'code_verification') return { label: 'Xác nhận CODE', cls: '' };
+  if (k === 'points_credited') return { label: 'Điểm thưởng', cls: '' };
+  return { label: 'Bình luận', cls: '' };
 }
 
 function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
@@ -540,6 +559,7 @@ export async function openOpsWorkspace({
   let isClosed = false;
   let routeSeq = 0;
   let notiState = { items: [], unreadCount: 0 };
+  let notiShowAll = false;
   let pwaDraftRestoredOnce = false;
   let unregisterOpsDraftProvider = null;
 
@@ -775,12 +795,25 @@ export async function openOpsWorkspace({
   notiMarkAllBtn.type = 'button';
   notiMarkAllBtn.className = 'ops-noti-mark-all';
   notiMarkAllBtn.setAttribute('data-ops-noti-mark-all', 'true');
-  notiMarkAllBtn.textContent = 'Đọc tất cả';
+  notiMarkAllBtn.textContent = 'Đánh dấu đã đọc tất cả';
   notiHead.append(notiHeadTitle, notiMarkAllBtn);
 
   const notiList = doc.createElement('div');
   notiList.className = 'ops-noti-list';
-  notiPop.append(notiHead, notiList);
+
+  const notiFoot = doc.createElement('div');
+  notiFoot.className = 'ops-noti-foot';
+  notiFoot.style.display = 'flex';
+  notiFoot.style.justifyContent = 'center';
+  notiFoot.style.paddingTop = '8px';
+  const notiViewAllBtn = doc.createElement('button');
+  notiViewAllBtn.type = 'button';
+  notiViewAllBtn.className = 'ops-noti-mark-all';
+  notiViewAllBtn.setAttribute('data-ops-noti-view-all', 'true');
+  notiViewAllBtn.textContent = 'Xem tất cả';
+  notiFoot.appendChild(notiViewAllBtn);
+
+  notiPop.append(notiHead, notiList, notiFoot);
   notiWrap.append(notiBtn, notiPop);
 
   // Issue #6: Topbar "Quan ly" dropdown menu (Chi tieu KPI, Cai dat & Go-Live, Nhan vien)
@@ -935,10 +968,14 @@ export async function openOpsWorkspace({
     } catch (_) {}
   }
 
-  async function markNotificationsRead(ids = []) {
-    const idList = Array.isArray(ids) ? ids.filter(Boolean) : [];
+  async function markNotificationsRead(idsOrOpts = []) {
+    const isAllFlag = idsOrOpts === 'all'
+      || (idsOrOpts && typeof idsOrOpts === 'object' && !Array.isArray(idsOrOpts) && idsOrOpts.all === true);
+    const idList = Array.isArray(idsOrOpts)
+      ? idsOrOpts.filter(Boolean)
+      : (Array.isArray(idsOrOpts?.ids) ? idsOrOpts.ids.filter(Boolean) : []);
     const idSet = new Set(idList);
-    const markAll = idList.length === 0;
+    const markAll = isAllFlag || (!Array.isArray(idsOrOpts) ? false : idList.length === 0);
     notiState = {
       items: notiState.items.map((n) => (markAll || idSet.has(n.id) ? { ...n, read: true } : n)),
       unreadCount: markAll ? 0 : notiState.items.filter((n) => !n.read && !idSet.has(n.id)).length
@@ -947,72 +984,126 @@ export async function openOpsWorkspace({
     broadcastNotificationsSync('ops_workspace');
     try {
       if (typeof client.markOpsNotificationsRead === 'function') {
-        await client.markOpsNotificationsRead(idList);
+        await client.markOpsNotificationsRead(markAll ? { all: true } : idList);
       }
     } catch (_) {}
+  }
+
+  function routeNotificationDeepLink(item) {
+    if (!item || typeof item !== 'object') return;
+    let orderCode = String(item.orderCode || '').trim();
+    let commentId = String(item.commentId || '').trim();
+    let requestId = String(item.requestId || '').trim();
+    if ((!orderCode && !requestId) && item.linkUrl) {
+      try {
+        const parsed = new URL(item.linkUrl, 'https://ctv.timestravel.vn');
+        orderCode = orderCode || String(parsed.searchParams.get('order') || '').trim();
+        commentId = commentId || String(parsed.searchParams.get('comment') || '').trim();
+        requestId = requestId || String(parsed.searchParams.get('requestId') || '').trim();
+      } catch (_) {}
+    }
+    if (orderCode) {
+      navigate('order-detail', {
+        orderCode,
+        commentId,
+        openComments: Boolean(commentId || String(item.kind || '').includes('comment') || String(item.kind || '').includes('edit_request'))
+      });
+    } else if (requestId) {
+      navigate('orders', {
+        requestId,
+        openCtvRequestId: requestId,
+        tab: 'ctv_requests'
+      });
+    }
   }
 
   function renderNotificationsUi() {
     const unread = Math.max(0, Number(notiState.unreadCount) || 0);
     notiBadge.hidden = unread <= 0;
     notiBadge.textContent = unread > 99 ? '99+' : String(unread);
+    notiMarkAllBtn.disabled = unread <= 0;
+    notiViewAllBtn.textContent = notiShowAll ? 'Thu gọn' : 'Xem tất cả';
+    notiViewAllBtn.hidden = notiState.items.length === 0;
 
     notiList.innerHTML = '';
     if (!notiState.items.length) {
       const empty = doc.createElement('p');
       empty.className = 'ops-noti-empty';
-      empty.textContent = 'Chưa có thông báo bình luận hay yêu cầu sửa mới.';
+      empty.textContent = 'Chưa có thông báo bình luận hay yêu cầu mới.';
       notiList.appendChild(empty);
       return;
     }
 
-    for (const item of notiState.items.slice(0, 20)) {
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = `ops-noti-item${item.read ? '' : ' is-unread'}`;
-      btn.setAttribute('data-ops-noti-id', item.id);
+    const visibleItems = notiShowAll ? notiState.items : notiState.items.slice(0, 10);
+    for (const item of visibleItems) {
+      const card = doc.createElement('div');
+      card.className = `ops-noti-item${item.read ? '' : ' is-unread'}`;
+      card.setAttribute('role', 'button');
+      card.setAttribute('tabindex', '0');
+      card.setAttribute('data-ops-noti-id', item.id);
+      if (item.linkUrl) card.setAttribute('data-ops-noti-link', item.linkUrl);
 
       const topRow = doc.createElement('div');
       topRow.className = 'ops-noti-item-top';
-      const kind = String(item.kind || 'comment').toLowerCase();
+      const tagMeta = getOpsNotificationTagMeta(item.kind);
       const tag = doc.createElement('span');
-      tag.className = `ops-noti-tag${kind.includes('edit_request') || kind === 'needs_edit' ? ' is-edit' : (kind.includes('recheck') ? ' is-recheck' : '')}`;
-      tag.textContent = kind.includes('edit_request') || kind === 'needs_edit'
-        ? 'Cần sửa'
-        : (kind.includes('recheck') ? 'Chờ kiểm lại' : (kind.includes('resolved') ? 'Đã xử lý' : 'Bình luận'));
+      tag.className = `ops-noti-tag${tagMeta.cls}`;
+      tag.textContent = tagMeta.label;
 
       const codeEl = doc.createElement('strong');
       codeEl.className = 'ops-noti-code';
-      codeEl.textContent = item.orderCode || item.title || 'Đơn hàng';
+      codeEl.textContent = item.orderCode || item.requestId || item.title || 'Thông báo';
       topRow.append(tag, codeEl);
+
+      if (item.channel) {
+        const chTag = doc.createElement('span');
+        chTag.className = 'ops-noti-tag';
+        chTag.textContent = String(item.channel).toUpperCase();
+        topRow.appendChild(chTag);
+      }
+
+      if (!item.read && item.id) {
+        const markOneBtn = doc.createElement('button');
+        markOneBtn.type = 'button';
+        markOneBtn.className = 'ops-noti-mark-all';
+        markOneBtn.style.marginLeft = 'auto';
+        markOneBtn.setAttribute('data-ops-noti-mark-one', item.id);
+        markOneBtn.textContent = 'Đã đọc';
+        markOneBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          markNotificationsRead([item.id]);
+        });
+        topRow.appendChild(markOneBtn);
+      }
 
       const msgEl = doc.createElement('div');
       msgEl.className = 'ops-noti-msg';
-      msgEl.textContent = item.message || 'Có trao đổi mới trên đơn hàng.';
+      msgEl.textContent = item.message || item.title || 'Có cập nhật mới.';
 
       const metaEl = doc.createElement('div');
       metaEl.className = 'ops-noti-meta';
       metaEl.textContent = [item.authorName, formatShortTime(item.createdAt)].filter(Boolean).join(' \u00b7 ');
 
-      btn.append(topRow, msgEl, metaEl);
-      btn.addEventListener('click', () => {
+      const openItem = () => {
         closeTopPopovers();
         if (item.id && !item.read) {
           markNotificationsRead([item.id]);
         }
-        if (item.orderCode) {
-          navigate('order-detail', {
-            orderCode: item.orderCode,
-            commentId: item.commentId || '',
-            openComments: true
-          });
+        routeNotificationDeepLink(item);
+      };
+      card.append(topRow, msgEl, metaEl);
+      card.addEventListener('click', openItem);
+      card.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openItem();
         }
       });
-      notiList.appendChild(btn);
+      notiList.appendChild(card);
     }
   }
 
-  async function refreshOpsNotifications() {
+  async function refreshOpsNotifications({ limit } = {}) {
     if (isClosed) return;
     if (getPilotPersona() === 'ctv') {
       notiState = { items: [], unreadCount: 0 };
@@ -1021,7 +1112,8 @@ export async function openOpsWorkspace({
     }
     if (typeof client.listOpsNotifications !== 'function') return;
     try {
-      const res = await client.listOpsNotifications({ limit: 25 });
+      const effectiveLimit = Number(limit) || (notiShowAll ? 100 : 25);
+      const res = await client.listOpsNotifications({ limit: effectiveLimit });
       if (isClosed || !res?.ok) return;
       notiState = normalizeNotificationList(res);
       renderNotificationsUi();
@@ -1040,8 +1132,16 @@ export async function openOpsWorkspace({
 
   notiMarkAllBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    const unreadIds = notiState.items.filter((n) => !n.read && n.id).map((n) => n.id);
-    markNotificationsRead(unreadIds);
+    markNotificationsRead({ all: true });
+  });
+
+  notiViewAllBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    notiShowAll = !notiShowAll;
+    renderNotificationsUi();
+    if (notiShowAll) {
+      refreshOpsNotifications({ limit: 100 });
+    }
   });
 
   manageBtn.addEventListener('click', (ev) => {
@@ -1687,7 +1787,7 @@ export async function openOpsWorkspace({
   };
   const onExternalNotiSync = (ev) => {
     const det = ev?.detail || {};
-    if (det.source === 'ops_workspace') return;
+    if (det.source === 'ops_workspace' || det.audience === 'ctv') return;
     if (Array.isArray(det.items) || Array.isArray(det.notifications) || Number.isFinite(Number(det.unreadCount))) {
       notiState = normalizeNotificationList(det);
       renderNotificationsUi();

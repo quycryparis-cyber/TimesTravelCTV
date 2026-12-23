@@ -14,6 +14,7 @@ import {
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
   OPS_ORDER_TYPES,
+  DEFAULT_NOTIFICATION_THRESHOLDS,
   buildCommentDocId,
   buildSenderHistoryDocId,
   buildVatDocId,
@@ -21,6 +22,7 @@ import {
   encodeOrderIndexEntry,
   getVnDateParts,
   hashOrderCode,
+  normalizeNotificationThresholds,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
@@ -104,6 +106,23 @@ function extractKillSwitchesFromDocs(config = {}, rawDocData = {}) {
   return normalizeFounderKillSwitches(merged);
 }
 
+function extractNotificationThresholdsFromDocs(config = {}, rawDocData = {}) {
+  const raw = rawDocData && typeof rawDocData === 'object' ? rawDocData : {};
+  const fin = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object'
+    ? config.financeLiveConfig
+    : {};
+  const candidate = (raw.notificationThresholds && typeof raw.notificationThresholds === 'object')
+    ? raw.notificationThresholds
+    : ((config?.notificationThresholds && typeof config.notificationThresholds === 'object')
+      ? config.notificationThresholds
+      : ((raw.financeLiveConfig?.notificationThresholds && typeof raw.financeLiveConfig.notificationThresholds === 'object')
+        ? raw.financeLiveConfig.notificationThresholds
+        : ((fin.notificationThresholds && typeof fin.notificationThresholds === 'object')
+          ? fin.notificationThresholds
+          : DEFAULT_NOTIFICATION_THRESHOLDS)));
+  return normalizeNotificationThresholds(candidate);
+}
+
 function canActorSendFromMailbox(actor, credDoc) {
   if (!credDoc || typeof credDoc !== 'object') return false;
   if (credDoc.active === false || credDoc.verified === false) return false;
@@ -161,11 +180,13 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
   ]);
 
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
   const enrichedConfig = {
     ...config,
     ...killSwitches,
     killSwitches,
+    notificationThresholds,
     liveAccessPolicy,
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true
@@ -208,6 +229,7 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
     actor,
     config: enrichedConfig,
     killSwitches,
+    notificationThresholds,
     liveAccessPolicy,
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true,
@@ -224,6 +246,7 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null)
   ]);
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
   return jsonResponse({
     ok: true,
@@ -232,11 +255,13 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
       ...config,
       ...killSwitches,
       killSwitches,
+      notificationThresholds,
       liveAccessPolicy,
       separateCommissionToggleRemoved: true,
       vatIncludedInSalePrice: true
     },
     killSwitches,
+    notificationThresholds,
     liveAccessPolicy,
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true
@@ -756,6 +781,10 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
       ...nextKs,
       separateCommissionToggleRemoved: true
     };
+    const rawThresholds = body?.notificationThresholds !== undefined
+      ? body.notificationThresholds
+      : (patch?.notificationThresholds !== undefined ? patch.notificationThresholds : existing.notificationThresholds);
+    const nextNotificationThresholds = normalizeNotificationThresholds(rawThresholds || DEFAULT_NOTIFICATION_THRESHOLDS);
 
     tx.set(
       OPS_COLLECTIONS.SYSTEM_CONFIG,
@@ -763,6 +792,7 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
       {
         ...existing,
         ...nextKs,
+        notificationThresholds: nextNotificationThresholds,
         financeLiveConfig: nextFinanceWithKs,
         separateCommissionToggleRemoved: true,
         updatedBy: actor.email,
@@ -785,13 +815,15 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
         commissionRuleConfigured: nextFinanceCfg.commissionRuleConfigured,
         lockApproversCount: nextFinanceCfg.lockApproverEmails.length,
         killSwitchFinanceWrite: nextKs.killSwitchFinanceWrite,
-        killSwitchRealEmailSend: nextKs.killSwitchRealEmailSend
+        killSwitchRealEmailSend: nextKs.killSwitchRealEmailSend,
+        notificationThresholds: nextNotificationThresholds
       }
     });
 
     return {
       financeLiveConfig: nextFinanceWithKs,
       killSwitches: nextKs,
+      notificationThresholds: nextNotificationThresholds,
       activeDataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot'
     };
   }, { fetcher });
@@ -800,9 +832,91 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
     ok: true,
     financeLiveConfig: saved.financeLiveConfig,
     killSwitches: saved.killSwitches,
+    notificationThresholds: saved.notificationThresholds,
     liveAccessPolicy: evaluateLiveAccessPolicy({ activeDataEnv: saved.activeDataEnv, ...saved.killSwitches }),
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true
+  }, 200, corsHeaders);
+}
+
+async function handleSaveSystemConfig(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+
+  if (!canManageFinanceConfig(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'SYSTEM_CONFIG_FORBIDDEN', message: 'Chi Quan tri hoac Ke toan moi co quyen cap nhat cau hinh he thong va nguong thong bao.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const rawThresholdsInput = body?.notificationThresholds && typeof body.notificationThresholds === 'object'
+    ? body.notificationThresholds
+    : (body?.config?.notificationThresholds && typeof body.config.notificationThresholds === 'object'
+      ? body.config.notificationThresholds
+      : null);
+
+  const nowIso = new Date().toISOString();
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const cfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default');
+    const snapMap = await tx.batchGet([cfgName]);
+    const existing = snapMap.get(cfgName)?.data || {};
+
+    const prevThresholds = extractNotificationThresholdsFromDocs({}, existing);
+    const nextNotificationThresholds = rawThresholdsInput
+      ? normalizeNotificationThresholds({ ...prevThresholds, ...rawThresholdsInput })
+      : prevThresholds;
+
+    const nextDoc = {
+      ...existing,
+      notificationThresholds: nextNotificationThresholds,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    if (body?.financeLiveConfig && typeof body.financeLiveConfig === 'object') {
+      nextDoc.financeLiveConfig = normalizeFinanceLiveConfig(existing.financeLiveConfig, body.financeLiveConfig);
+    }
+
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', nextDoc);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_notification_thresholds',
+      entityType: 'system_config',
+      entityId: 'default',
+      dataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot',
+      detail: { notificationThresholds: nextNotificationThresholds }
+    });
+
+    return {
+      doc: nextDoc,
+      notificationThresholds: nextNotificationThresholds,
+      activeDataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot'
+    };
+  }, { fetcher });
+
+  const [config, rawCfgDoc] = await Promise.all([
+    loadOpsSystemConfig(env, saToken, fetcher),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null)
+  ]);
+  const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || saved.doc);
+  const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
+
+  return jsonResponse({
+    ok: true,
+    notificationThresholds: saved.notificationThresholds,
+    config: {
+      ...config,
+      ...killSwitches,
+      killSwitches,
+      notificationThresholds: saved.notificationThresholds,
+      liveAccessPolicy,
+      separateCommissionToggleRemoved: true,
+      vatIncludedInSalePrice: true
+    },
+    killSwitches,
+    liveAccessPolicy
   }, 200, corsHeaders);
 }
 
@@ -1001,6 +1115,7 @@ async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoL
   ]);
 
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
 
   const liveCounters = [];
@@ -1063,8 +1178,9 @@ async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoL
   });
 
   return {
-    config: { ...config, ...killSwitches, killSwitches, liveAccessPolicy },
+    config: { ...config, ...killSwitches, killSwitches, notificationThresholds, liveAccessPolicy },
     killSwitches,
+    notificationThresholds,
     liveAccessPolicy,
     liveCounters,
     metrics: {
@@ -1097,6 +1213,8 @@ async function handleGoLiveStatus(env, saToken, actor, body, fetcher, corsHeader
     counterMode: status.config.counterMode,
     goLiveVerifiedAt: status.config.goLiveVerifiedAt,
     killSwitches: status.killSwitches,
+    notificationThresholds: status.notificationThresholds,
+    config: status.config,
     liveAccessPolicy: status.liveAccessPolicy,
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true,
@@ -2873,8 +2991,11 @@ export async function onRequestPost(context) {
     if (action === 'bootstrap') {
       return await handleBootstrap(env, auth.saToken, auth.actor, fetcher, corsHeaders);
     }
-    if (action === 'get_config') {
+    if (action === 'get_config' || action === 'get') {
       return await handleGetConfig(env, auth.saToken, auth.actor, fetcher, corsHeaders);
+    }
+    if (action === 'save_system_config' || action === 'update' || action === 'update_config' || action === 'save_notification_thresholds' || action === 'update_notification_thresholds') {
+      return await handleSaveSystemConfig(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'rebuild_order_index') {
       return await handleRebuildOrderIndex(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

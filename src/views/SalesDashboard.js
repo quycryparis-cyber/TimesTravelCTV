@@ -1,5 +1,148 @@
 import {el,action,tabs,control,select,date,empty,fillList,requestCard,asyncButton,outLabel} from './DashboardCommon.js';
 const roles=['sales','cskh','team_lead','admin'];
+const SALES_BLOCKED_NOTI_TYPES=new Set(['deposit_reminder','payment_reminder']);
+const SALES_NOTI_LABELS={
+ ctv_booking_request:'Yêu cầu CTV',
+ code_verification:'Xác nhận CODE',
+ points_credited:'Cộng điểm',
+ qr_confirmed:'Xác nhận QR',
+ order_comment:'Bình luận Kế toán',
+ edit_request_open:'Cần sửa',
+ edit_request_recheck:'Chờ kiểm lại',
+ edit_request_resolved:'Đã xử lý'
+};
+export function isSalesAllowedNotification(notif){
+ if(!notif||typeof notif!=='object')return false;
+ const t=String(notif.type||notif.kind||'').trim().toLowerCase();
+ // HARD BLOCK: Sales NEVER receives deposit/payment deadline reminders
+ if(SALES_BLOCKED_NOTI_TYPES.has(t))return false;
+ if(String(notif.audience||'').trim().toLowerCase()==='ctv')return false;
+ return true;
+}
+export function filterSalesNotifications(list){
+ if(!Array.isArray(list))return [];
+ return list.filter(isSalesAllowedNotification).map((n)=>({
+  id:String(n.id||n.notificationId||''),
+  type:String(n.type||n.kind||'order_comment').trim().toLowerCase(),
+  channel:String(n.channel||'').trim().toLowerCase(),
+  title:String(n.title||'Thông báo Sales'),
+  message:String(n.message||n.body||n.summary||''),
+  requestId:String(n.requestId||''),
+  orderCode:String(n.orderCode||''),
+  commentId:String(n.commentId||''),
+  linkUrl:String(n.linkUrl||''),
+  createdAt:String(n.createdAt||''),
+  read:Boolean(n.read??n.isRead)
+ }));
+}
+function createSalesBellSvg(){
+ const ns='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(ns,'svg');
+ svg.setAttribute('viewBox','0 0 20 20');svg.setAttribute('width','18');svg.setAttribute('height','18');
+ svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.75');
+ svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');svg.setAttribute('aria-hidden','true');
+ for(const d of ['M15 7a5 5 0 0 0-10 0c0 5-2 6.5-2 6.5h14s-2-1.5-2-6.5','M11.6 16.3a1.8 1.8 0 0 1-3.2 0']){
+  const p=document.createElementNS(ns,'path');p.setAttribute('d',d);svg.appendChild(p);
+ }
+ return svg;
+}
+function renderSalesNotificationBell(host,data,actions){
+ if(typeof host.__ttSalesNotiCleanup==='function'){try{host.__ttSalesNotiCleanup();}catch(_){}}
+ let items=filterSalesNotifications(data?.notifications);
+ let showAll=false;
+ const wrap=el('div',undefined,'tt-sales-noti-wrap');
+ const btn=el('button',undefined,'action soft');
+ btn.type='button';btn.setAttribute('data-sales-noti-bell','true');btn.setAttribute('aria-label','Thông báo Sales');btn.setAttribute('aria-expanded','false');
+ btn.append(createSalesBellSvg(),el('span',' Thông báo'));
+ const badge=el('span','0','tt-tab-badge');badge.setAttribute('data-sales-noti-badge','true');badge.hidden=true;
+ btn.append(' ',badge);
+ const panel=el('section',undefined,'catalog-card');
+ panel.setAttribute('data-sales-noti-panel','true');panel.hidden=true;
+ const head=el('div',undefined,'p4controls');
+ const headTitle=el('strong','Thông báo Sales');
+ const markAllBtn=action('Đánh dấu đã đọc tất cả',()=>{markRead({all:true});});
+ markAllBtn.setAttribute('data-sales-noti-mark-all','true');
+ head.append(headTitle,markAllBtn);
+ const listHost=el('div',undefined,'tt-sales-noti-list');
+ const viewAllBtn=action('Xem tất cả',()=>{showAll=!showAll;draw();});
+ viewAllBtn.setAttribute('data-sales-noti-view-all','true');
+ panel.append(head,listHost,viewAllBtn);
+ function broadcastSync(){
+  try{
+   if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){
+    window.dispatchEvent(new CustomEvent('tt-ops-notifications-sync',{
+     detail:{items,notifications:items,unreadCount:items.filter(x=>!x.read).length,source:'sales_dashboard'}
+    }));
+   }
+  }catch(_){}
+ }
+ function markRead(arg){
+  const isAll=arg==='all'||(arg&&arg.all===true);
+  const idSet=new Set(Array.isArray(arg)?arg:[]);
+  items=items.map(n=>(isAll||idSet.has(n.id)?{...n,read:true}:n));
+  draw();broadcastSync();
+  if(typeof actions?.markNotificationsRead==='function'){
+   try{actions.markNotificationsRead(isAll?{all:true}:Array.from(idSet));}catch(_){}
+  }
+ }
+ function openDeepLink(item){
+  if(item.id&&!item.read)markRead([item.id]);
+  if(typeof actions?.openNotification==='function')return actions.openNotification(item);
+  if(item.orderCode&&typeof actions?.openOrder==='function')return actions.openOrder(item.orderCode,item.commentId);
+  if(item.requestId&&typeof actions?.openRequest==='function')return actions.openRequest(item.requestId);
+ }
+ function draw(){
+  const unread=items.filter(x=>!x.read).length;
+  badge.hidden=unread<=0;badge.textContent=unread>99?'99+':String(unread);
+  markAllBtn.disabled=unread<=0;
+  viewAllBtn.hidden=items.length===0;viewAllBtn.textContent=showAll?'Thu gọn':'Xem tất cả';
+  listHost.replaceChildren();
+  if(!items.length){listHost.append(el('p','Chưa có thông báo mới cho Sales.','p4note'));return;}
+  const visible=showAll?items:items.slice(0,10);
+  for(const item of visible){
+   const card=el('article',undefined,'catalog-card');
+   card.setAttribute('data-sales-noti-id',item.id);
+   card.setAttribute('data-sales-noti-type',item.type);
+   card.setAttribute('data-sales-noti-read',item.read?'true':'false');
+   if(item.channel)card.setAttribute('data-sales-noti-channel',item.channel);
+   if(item.linkUrl)card.setAttribute('data-sales-noti-link',item.linkUrl);
+   const label=SALES_NOTI_LABELS[item.type]||'Thông báo';
+   const metaParts=[label,item.channel?item.channel.toUpperCase():'',item.orderCode||item.requestId,item.createdAt?date(item.createdAt):''].filter(Boolean);
+   card.append(el('p',metaParts.join(' · '),'p4note'),el('strong',item.title));
+   if(item.message)card.append(el('p',item.message,'p4text'));
+   const bar=el('div',undefined,'p4controls');
+   const openBtn=action('Mở ngay',()=>openDeepLink(item),!item.read);
+   openBtn.setAttribute('data-sales-noti-open',item.id);
+   bar.append(openBtn);
+   if(!item.read&&item.id){
+    const mBtn=action('Đã đọc',()=>markRead([item.id]));
+    mBtn.setAttribute('data-sales-noti-mark-one',item.id);
+    bar.append(mBtn);
+   }
+   card.append(bar);
+   listHost.append(card);
+  }
+ }
+ btn.onclick=()=>{
+  panel.hidden=!panel.hidden;
+  btn.setAttribute('aria-expanded',String(!panel.hidden));
+ };
+ const onSync=(ev)=>{
+  const det=ev?.detail||{};
+  if(det.source==='sales_dashboard'||det.audience==='ctv')return;
+  if(Array.isArray(det.items)||Array.isArray(det.notifications)){
+   items=filterSalesNotifications(det.items||det.notifications);
+   draw();
+  }
+ };
+ if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
+  window.addEventListener('tt-ops-notifications-sync',onSync);
+  host.__ttSalesNotiCleanup=()=>window.removeEventListener('tt-ops-notifications-sync',onSync);
+ }
+ draw();
+ wrap.append(btn,panel);
+ return wrap;
+}
 function quoteForm(id,fn){
  const b=el('details'), sm=el('summary','Gửi báo giá nhanh');b.append(sm);
  const amount=el('input'),note=el('textarea');amount.type='number';amount.min='1';amount.max='1000000000';amount.step='1';amount.required=true;
@@ -77,7 +220,9 @@ export function renderSalesDashboard(host,{data,actions={}}={}){
  const tickets=Array.isArray(data.tickets)?data.tickets:[];
  const people=Array.isArray(data.people)?data.people:[];
  const role=data.role, cards=(p,found)=>fillList(p,found,r=>staffCard(r,role,actions),'Không có hồ sơ trong mục này.');
- host.append(el('h2',role==='cskh'?'Trang chăm sóc khách hàng':'Trang phụ trách Sales'));
+ const topRow=el('div',undefined,'p4controls');
+ topRow.append(el('h2',role==='cskh'?'Trang chăm sóc khách hàng':'Trang phụ trách Sales'),renderSalesNotificationBell(host,data,actions));
+ host.append(topRow);
  const queues=rows.filter(r=>r.assignmentStatus==='UNASSIGNED_QUEUE');
  const newly=rows.filter(r=>r.status==='Mới nhận');
  const working=rows.filter(r=>r.status==='Đang xử lý');

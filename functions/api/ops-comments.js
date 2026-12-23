@@ -14,16 +14,25 @@
  */
 import {
   isAllowedOrigin,
-  jsonResponse
+  jsonResponse,
+  verifyFirebaseIdTokenEdge
 } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
+  DEFAULT_NOTIFICATION_THRESHOLDS,
   buildCommentDocId,
+  buildDeterministicNotificationId,
+  canReceiveDepositReminder,
   cleanOpsDocId,
   formatCanonicalBranchCode,
+  isLanAnhInternalAccountant,
+  isNotificationVisibleToCtv,
+  normalizeNotificationThresholds,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
+  getProjectId,
+  getSaToken,
   resolveOpsActor,
   loadOpsSystemConfig,
   fsGetDoc,
@@ -35,13 +44,25 @@ import {
   stripActualPaidForActor,
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
-  assertNotReadOnlyPersona
+  assertNotReadOnlyPersona,
+  writeDeterministicNotificationInTx
 } from '../_lib/opsFirestore.js';
 
 const COMMENT_MUTATION_ACTIONS = new Set([
   'add',
   'update_edit_request',
-  'mark_notifications_read'
+  'mark_notifications_read',
+  'mark_ctv_notifications_read',
+  'run_threshold_sweep',
+  'evaluate_thresholds'
+]);
+
+const DEPOSIT_NOTIFICATION_TYPES = new Set(['deposit_reminder', 'payment_reminder']);
+const SELF_ECHO_SUPPRESSED_TYPES = new Set([
+  'order_comment',
+  'edit_request_open',
+  'edit_request_recheck',
+  'edit_request_resolved'
 ]);
 
 function buildCorsHeaders(origin) {
@@ -161,65 +182,118 @@ async function allocateNextCommentIdInTx(tx, env, dataEnv, orderCode) {
   return { commentId: chosenId, seq: chosenSeq };
 }
 
-function buildNotificationDoc({
-  dataEnv,
-  type,
-  orderCode,
-  commentId = '',
-  title = '',
-  message = '',
-  targetEmail = '',
-  targetRole = '',
-  branchCode = '',
-  actor,
-  nowIso
-}) {
-  const rand = Math.random().toString(36).slice(2, 8);
-  const notificationId = cleanOpsDocId(`ntf_${Date.now()}_${orderCode}_${rand}`, 96);
-  const qOrder = encodeURIComponent(orderCode);
-  const qCmt = commentId ? `&comment=${encodeURIComponent(commentId)}` : '';
-  return {
-    notificationId,
-    dataEnv,
-    type: sanitizeOpsText(type || 'order_comment', 40),
-    orderCode,
-    commentId,
-    title: sanitizeOpsText(title, 120),
-    message: sanitizeOpsText(message, 280),
-    targetEmail: String(targetEmail || '').trim().toLowerCase(),
-    targetRole: String(targetRole || '').trim().toLowerCase(),
-    branchCode: sanitizeOpsText(branchCode || '', 16),
-    actorEmail: String(actor?.email || '').trim().toLowerCase(),
-    actorName: sanitizeOpsText(actor?.name || actor?.email || '', 80),
-    isRead: false,
-    readBy: [],
-    linkUrl: `/KLV?order=${qOrder}${qCmt}`,
-    createdAt: nowIso
-  };
+function normalizeNotificationLinkUrl(notif = {}) {
+  const explicit = sanitizeOpsText(notif.linkUrl || '', 240);
+  if (explicit) return explicit;
+  const orderCode = cleanOpsDocId(notif.orderCode || '', 48).toUpperCase();
+  const commentId = cleanOpsDocId(notif.commentId || '', 64);
+  const requestId = cleanOpsDocId(notif.requestId || '', 64);
+  if (orderCode) {
+    const qCmt = commentId ? `&comment=${encodeURIComponent(commentId)}` : '';
+    return `/KLV?order=${encodeURIComponent(orderCode)}${qCmt}`;
+  }
+  if (requestId) {
+    return `/KLV?tab=orders&requestId=${encodeURIComponent(requestId)}`;
+  }
+  return '';
 }
 
-function isNotificationTargetedToActor(notif, actor, dataEnv) {
-  if (!notif || typeof notif !== 'object') return false;
+async function loadNotificationThresholds(env, saToken, fetcher) {
+  const doc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  const raw = doc?.data?.notificationThresholds || doc?.data?.financeLiveConfig?.notificationThresholds || DEFAULT_NOTIFICATION_THRESHOLDS;
+  return normalizeNotificationThresholds(raw);
+}
+
+export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) {
+  if (!notif || typeof notif !== 'object' || !actor || typeof actor !== 'object') return false;
   if (notif.dataEnv && dataEnv && notif.dataEnv !== dataEnv) return false;
-  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+
+  const type = String(notif.type || notif.kind || '').trim().toLowerCase();
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const actorRole = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const targetEmail = String(notif.targetEmail || '').trim().toLowerCase();
   const targetRole = String(notif.targetRole || '').trim().toLowerCase();
   const notifActor = String(notif.actorEmail || '').trim().toLowerCase();
+  const audience = String(notif.audience || '').trim().toLowerCase();
+  const audienceMode = String(opts.audience || '').trim().toLowerCase();
 
+  // 1. CTV audience / CTV actor: ZERO leakage of internal comments or internal ops events!
+  if (audienceMode === 'ctv' || actor.isCtv === true || actorRole === 'ctv') {
+    if (!isNotificationVisibleToCtv(notif)) return false;
+    const targetCtvEmail = String(opts.ctvEmail || actorEmail || '').trim().toLowerCase();
+    if (targetEmail) {
+      return Boolean(targetCtvEmail && targetEmail === targetCtvEmail);
+    }
+    return targetRole === 'ctv' || audience === 'ctv';
+  }
+
+  // Internal ops bell never mixes CTV-only portal notifications
+  if (audience === 'ctv') return false;
+
+  // 2. HARD BLOCK: Deposit / Payment deadline reminders -> NEVER for Lan Anh, NEVER for Sales!
+  if (DEPOSIT_NOTIFICATION_TYPES.has(type)) {
+    if (isLanAnhInternalAccountant(actor)) return false;
+    if (!canReceiveDepositReminder(actor)) return false;
+    if (targetEmail && targetEmail === actorEmail) return true;
+    return targetRole === 'payment_accountant' || targetRole === 'accountant';
+  }
+
+  // 3. HARD BLOCK: Lan Anh (Internal Accountant) NEVER receives qr_auto_match notifications!
+  if (type === 'qr_auto_match' && isLanAnhInternalAccountant(actor)) {
+    return false;
+  }
+
+  // 4. FAIL-CLOSED Branch Isolation for Manager escalations (unassigned_request_escalation / targetRole='manager')
+  if (type === 'unassigned_request_escalation' || targetRole === 'manager') {
+    if (actor.isSuperAdmin === true) return true;
+    if (actor.isManager === true) {
+      if (actor.canViewAllBranches === true) return true;
+      const actorBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+      const notifBranch = formatCanonicalBranchCode(notif.branchCode || notif.branch || '');
+      if (!actorBranch || !notifBranch || actorBranch !== notifBranch) return false;
+      return true;
+    }
+    if (targetEmail && targetEmail === actorEmail) return true;
+    return false;
+  }
+
+  // 5. Direct email target (after all hard exclusions above)
   if (targetEmail && targetEmail === actorEmail) return true;
-  if (targetRole === 'accountant' && (actor?.isStrictAccountant === true || actor?.isAccountant === true)) {
-    if (notifActor && notifActor === actorEmail) return false;
+
+  // 6. Suppress self-echo only on user-authored comment/edit-request events
+  if (SELF_ECHO_SUPPRESSED_TYPES.has(type) && notifActor && notifActor === actorEmail) {
+    return false;
+  }
+
+  // 7. Role-based queues
+  if (targetRole === 'payment_accountant') {
+    return canReceiveDepositReminder(actor);
+  }
+  if (targetRole === 'accountant') {
+    return Boolean(actor.isStrictAccountant === true || actor.isAccountant === true);
+  }
+  if (targetRole === 'sales') {
+    const isSalesActor = actorRole === 'sales'
+      || (!actor.isAccountant && !actor.isManager && !actor.isSuperAdmin && !actor.isProduct);
+    if (!isSalesActor) return false;
+    const notifBranch = formatCanonicalBranchCode(notif.branchCode || notif.branch || '');
+    const actorBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+    if (notif.branchScoped === true && notifBranch && actorBranch && notifBranch !== actorBranch) {
+      return false;
+    }
     return true;
   }
+
   return false;
 }
 
-function isNotificationReadByActor(notif, actorEmail) {
+export function isNotificationReadByActor(notif, actorEmail) {
   if (!notif) return true;
-  if (notif.targetEmail && String(notif.targetEmail).toLowerCase() === actorEmail && notif.isRead === true) {
+  const email = String(actorEmail || '').trim().toLowerCase();
+  if (notif.targetEmail && String(notif.targetEmail).toLowerCase() === email && notif.isRead === true) {
     return true;
   }
-  return Array.isArray(notif.readBy) && notif.readBy.includes(actorEmail);
+  return Array.isArray(notif.readBy) && notif.readBy.includes(email);
 }
 
 async function handleListComments(env, saToken, actor, body, config, fetcher, corsHeaders) {
@@ -334,40 +408,50 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
     };
     tx.set(OPS_COLLECTIONS.ORDER_COMMENTS, commentId, commentDoc);
 
-    // Web-only notifications (0 emails)
+    // Web-only deterministic notifications (0 emails, strictly internalOnly=true -> 0 CTV leakage)
     const notificationsCreated = [];
     const salesEmail = String(order.salesEmail || '').trim().toLowerCase();
+    const commentLink = `/KLV?order=${encodeURIComponent(orderCode)}&comment=${encodeURIComponent(commentId)}`;
     if (salesEmail && salesEmail !== actor.email) {
-      const nSales = buildNotificationDoc({
+      const nSales = writeDeterministicNotificationInTx(tx, {
         dataEnv,
-        type: 'order_comment',
+        eventId: commentId,
+        recipientKey: salesEmail,
+        eventType: 'order_comment',
+        targetEmail: salesEmail,
+        targetRole: 'sales',
+        audience: 'internal',
+        internalOnly: true,
         orderCode,
         commentId,
         title: `Bình luận mới · ${orderCode}`,
         message: `${actor.name || actor.email}: ${text.slice(0, 140)}`,
-        targetEmail: salesEmail,
+        linkUrl: commentLink,
         branchCode: order.branchCode || '',
         actor,
         nowIso
       });
-      tx.set(OPS_COLLECTIONS.NOTIFICATIONS, nSales.notificationId, nSales);
-      notificationsCreated.push(nSales.notificationId);
+      if (nSales?.notificationId) notificationsCreated.push(nSales.notificationId);
     }
     if (!actor.isStrictAccountant) {
-      const nAcc = buildNotificationDoc({
+      const nAcc = writeDeterministicNotificationInTx(tx, {
         dataEnv,
-        type: 'order_comment',
+        eventId: commentId,
+        recipientKey: 'role_accountant',
+        eventType: 'order_comment',
+        targetRole: 'accountant',
+        audience: 'internal',
+        internalOnly: true,
         orderCode,
         commentId,
         title: `Bình luận mới · ${orderCode}`,
         message: `${actor.name || actor.email}: ${text.slice(0, 140)}`,
-        targetRole: 'accountant',
+        linkUrl: commentLink,
         branchCode: order.branchCode || '',
         actor,
         nowIso
       });
-      tx.set(OPS_COLLECTIONS.NOTIFICATIONS, nAcc.notificationId, nAcc);
-      notificationsCreated.push(nAcc.notificationId);
+      if (nAcc?.notificationId) notificationsCreated.push(nAcc.notificationId);
     }
 
     appendOpsAuditInTx(tx, {
@@ -499,52 +583,67 @@ async function handleUpdateEditRequest(env, saToken, actor, body, config, fetche
     tx.set(OPS_COLLECTIONS.ORDER_COMMENTS, commentId, commentDoc);
 
     const salesEmail = String(order.salesEmail || '').trim().toLowerCase();
+    const editLink = `/KLV?order=${encodeURIComponent(orderCode)}&comment=${encodeURIComponent(commentId)}`;
     const notificationsCreated = [];
     if (nextState === 'open' && salesEmail && salesEmail !== actor.email) {
-      const nSales = buildNotificationDoc({
+      const nSales = writeDeterministicNotificationInTx(tx, {
         dataEnv,
-        type: 'edit_request_open',
+        eventId: commentId,
+        recipientKey: salesEmail,
+        eventType: 'edit_request_open',
+        targetEmail: salesEmail,
+        targetRole: 'sales',
+        audience: 'internal',
+        internalOnly: true,
         orderCode,
         commentId,
         title: `Cần sửa · ${orderCode}`,
         message: statusText,
-        targetEmail: salesEmail,
+        linkUrl: editLink,
         branchCode: order.branchCode || '',
         actor,
         nowIso
       });
-      tx.set(OPS_COLLECTIONS.NOTIFICATIONS, nSales.notificationId, nSales);
-      notificationsCreated.push(nSales.notificationId);
+      if (nSales?.notificationId) notificationsCreated.push(nSales.notificationId);
     } else if (nextState === 'submitted_recheck') {
-      const nAcc = buildNotificationDoc({
+      const nAcc = writeDeterministicNotificationInTx(tx, {
         dataEnv,
-        type: 'edit_request_recheck',
+        eventId: commentId,
+        recipientKey: 'role_accountant',
+        eventType: 'edit_request_recheck',
+        targetRole: 'accountant',
+        audience: 'internal',
+        internalOnly: true,
         orderCode,
         commentId,
         title: `Chờ kiểm lại · ${orderCode}`,
         message: statusText,
-        targetRole: 'accountant',
+        linkUrl: editLink,
         branchCode: order.branchCode || '',
         actor,
         nowIso
       });
-      tx.set(OPS_COLLECTIONS.NOTIFICATIONS, nAcc.notificationId, nAcc);
-      notificationsCreated.push(nAcc.notificationId);
+      if (nAcc?.notificationId) notificationsCreated.push(nAcc.notificationId);
     } else if (nextState === 'resolved' && salesEmail && salesEmail !== actor.email) {
-      const nSales = buildNotificationDoc({
+      const nSales = writeDeterministicNotificationInTx(tx, {
         dataEnv,
-        type: 'edit_request_resolved',
+        eventId: commentId,
+        recipientKey: salesEmail,
+        eventType: 'edit_request_resolved',
+        targetEmail: salesEmail,
+        targetRole: 'sales',
+        audience: 'internal',
+        internalOnly: true,
         orderCode,
         commentId,
         title: `Đã xử lý · ${orderCode}`,
         message: statusText,
-        targetEmail: salesEmail,
+        linkUrl: editLink,
         branchCode: order.branchCode || '',
         actor,
         nowIso
       });
-      tx.set(OPS_COLLECTIONS.NOTIFICATIONS, nSales.notificationId, nSales);
-      notificationsCreated.push(nSales.notificationId);
+      if (nSales?.notificationId) notificationsCreated.push(nSales.notificationId);
     }
 
     appendOpsAuditInTx(tx, {
@@ -569,11 +668,17 @@ async function handleUpdateEditRequest(env, saToken, actor, body, config, fetche
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
 }
 
-async function handleListNotifications(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleListNotifications(env, saToken, actor, body, config, fetcher, corsHeaders, opts = {}) {
   const dataEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const audienceMode = opts.forceCtvAudience === true || String(body?.audience || '').trim().toLowerCase() === 'ctv' || actor?.isCtv === true
+    ? 'ctv'
+    : 'internal';
   const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const ctvEmail = audienceMode === 'ctv'
+    ? String((actor?.isSuperAdmin && body?.ctvEmail) ? body.ctvEmail : actorEmail).trim().toLowerCase()
+    : '';
   const limit = Math.min(100, Math.max(1, Math.floor(Number(body?.limit) || 40)));
   const unreadOnly = body?.unreadOnly === true;
 
@@ -583,10 +688,14 @@ async function handleListNotifications(env, saToken, actor, body, config, fetche
 
   for (const d of docs) {
     const n = { notificationId: d.id, ...d.data };
-    if (!isNotificationTargetedToActor(n, actor, dataEnv)) continue;
-    const read = isNotificationReadByActor(n, actorEmail);
+    if (!isNotificationTargetedToActor(n, actor, dataEnv, { audience: audienceMode, ctvEmail })) continue;
+    const read = isNotificationReadByActor(n, ctvEmail || actorEmail);
     if (!read) unreadCount += 1;
-    matched.push({ ...n, isRead: read });
+    matched.push({
+      ...n,
+      linkUrl: normalizeNotificationLinkUrl(n),
+      isRead: read
+    });
   }
 
   matched.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -595,44 +704,58 @@ async function handleListNotifications(env, saToken, actor, body, config, fetche
   return jsonResponse({
     ok: true,
     dataEnv,
+    audience: audienceMode,
     notifications: items,
     unreadCount,
     total: matched.length
   }, 200, corsHeaders);
 }
 
-async function handleMarkNotificationsRead(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleMarkNotificationsRead(env, saToken, actor, body, config, fetcher, corsHeaders, opts = {}) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
   const dataEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const audienceMode = opts.forceCtvAudience === true || String(body?.audience || '').trim().toLowerCase() === 'ctv' || actor?.isCtv === true
+    ? 'ctv'
+    : 'internal';
   const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const ctvEmail = audienceMode === 'ctv' ? actorEmail : '';
   const idsArg = body?.ids;
   const idsObj = idsArg && typeof idsArg === 'object' && !Array.isArray(idsArg) ? idsArg : null;
   const markAll = body?.all === true || idsArg === 'all' || idsObj?.all === true;
   const targetOrderCode = cleanOpsDocId(body?.orderCode || idsObj?.orderCode || '', 40).toUpperCase();
+  const targetRequestId = cleanOpsDocId(body?.requestId || idsObj?.requestId || '', 64);
   const rawIdList = Array.isArray(idsArg) ? idsArg : (Array.isArray(idsObj?.ids) ? idsObj.ids : []);
   const idSet = new Set(
-    rawIdList.map((x) => cleanOpsDocId(x, 96)).filter(Boolean)
+    rawIdList.map((x) => cleanOpsDocId(x, 120)).filter(Boolean)
   );
 
-  if (!markAll && !targetOrderCode && idSet.size === 0) {
-    return jsonResponse({ ok: true, markedCount: 0 }, 200, corsHeaders);
+  if (!markAll && !targetOrderCode && !targetRequestId && idSet.size === 0) {
+    return jsonResponse({ ok: true, dataEnv, audience: audienceMode, markedCount: 0 }, 200, corsHeaders);
   }
 
   const docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher);
   const toUpdate = [];
+  let totalUnreadBefore = 0;
   for (const d of docs) {
     const n = { notificationId: d.id, ...d.data };
-    if (!isNotificationTargetedToActor(n, actor, dataEnv)) continue;
+    if (!isNotificationTargetedToActor(n, actor, dataEnv, { audience: audienceMode, ctvEmail })) continue;
     if (isNotificationReadByActor(n, actorEmail)) continue;
-    if (markAll || (targetOrderCode && String(n.orderCode || '').toUpperCase() === targetOrderCode) || idSet.has(n.notificationId)) {
+    totalUnreadBefore += 1;
+    if (
+      markAll
+      || (targetOrderCode && String(n.orderCode || '').toUpperCase() === targetOrderCode)
+      || (targetRequestId && String(n.requestId || '') === targetRequestId)
+      || idSet.has(n.notificationId)
+    ) {
       toUpdate.push(n);
     }
   }
 
-  if (toUpdate.length > 0) {
+  const markedCount = Math.min(toUpdate.length, 60);
+  if (markedCount > 0) {
     const chunk = toUpdate.slice(0, 60);
     const nowIso = new Date().toISOString();
     await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -652,8 +775,275 @@ async function handleMarkNotificationsRead(env, saToken, actor, body, config, fe
   return jsonResponse({
     ok: true,
     dataEnv,
-    markedCount: Math.min(toUpdate.length, 60)
+    audience: audienceMode,
+    markedCount,
+    unreadCount: Math.max(0, totalUnreadBefore - markedCount)
   }, 200, corsHeaders);
+}
+
+async function handleRunThresholdSweep(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!actor.isSuperAdmin && !actor.isAccountant && !actor.isManager) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chi Quan tri, Quan ly hoac Ke toan moi duoc chay quet nguong thong bao.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const thresholds = await loadNotificationThresholds(env, saToken, fetcher);
+  const parsedNow = body?.nowIso ? Date.parse(body.nowIso) : NaN;
+  const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const [portalOrdersRes, voucherGrantsRes, opsOrdersRes] = await Promise.all([
+    fsListCollection(env, saToken, 'portal_orders', { pageSize: 250 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, 'voucher_grants', { pageSize: 250 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.ORDERS, { pageSize: 250 }, fetcher).catch(() => ({ docs: [] }))
+  ]);
+
+  const requestRows = [
+    ...(portalOrdersRes?.docs || []).map((d) => ({ requestId: d.id, ...d.data })),
+    ...(Array.isArray(body?.requests) ? body.requests : [])
+  ];
+  const voucherRows = [
+    ...(voucherGrantsRes?.docs || []).map((d) => ({ voucherId: d.id, ...d.data })),
+    ...(Array.isArray(body?.vouchers) ? body.vouchers : [])
+  ];
+  const orderRows = [
+    ...(opsOrdersRes?.docs || []).map((d) => ({ orderCode: d.id, ...d.data })),
+    ...(Array.isArray(body?.orders) ? body.orders : [])
+  ];
+
+  const candidatesById = new Map();
+  const systemActor = { email: 'system@timestravel.vn', name: 'Hệ thống Times Travel' };
+
+  // 1. Manager escalation: CTV request unclaimed >= unassignedRequestMinutes (default 30m), branch-scoped (Fail-Closed)
+  const unassignedMs = thresholds.unassignedRequestMinutes * 60_000;
+  const closedReqStatuses = new Set(['cancelled', 'deleted', 'completed', 'huy', 'hủy', 'hoan tat', 'hoàn tất', 'da kiem phong', 'đã kiểm phòng']);
+  for (const r of requestRows) {
+    if (!r || typeof r !== 'object' || r.isDeleted === true || r.convertedOrderCode) continue;
+    if (r.dataEnv && r.dataEnv !== dataEnv) continue;
+    const st = String(r.status || '').trim().toLowerCase();
+    if (closedReqStatuses.has(st)) continue;
+    const hasOwner = Boolean(
+      String(r.assignedSalesEmail || '').trim()
+      || String(r.claimedBy || '').trim()
+      || String(r.claimedByEmail || '').trim()
+      || (String(r.assignedSalesUid || '').trim() && String(r.assignmentStatus || '').toUpperCase() !== 'UNASSIGNED_QUEUE')
+    );
+    if (hasOwner) continue;
+    const createdMs = Date.parse(r.createdAt || '');
+    if (!Number.isFinite(createdMs) || (nowMs - createdMs) < unassignedMs) continue;
+    const reqId = cleanOpsDocId(r.requestId || r.id || r.requestCode || '', 64);
+    if (!reqId) continue;
+    const branchCode = formatCanonicalBranchCode(r.branchCode || r.branch || '');
+    const channel = sanitizeOpsText(r.channel || 'web', 24).toLowerCase();
+    const recipientKey = branchCode ? `manager_${branchCode}` : 'manager_unscoped';
+    const notifId = buildDeterministicNotificationId(reqId, recipientKey, 'unassigned_request_escalation');
+    if (!candidatesById.has(notifId)) {
+      const elapsedMin = Math.max(thresholds.unassignedRequestMinutes, Math.floor((nowMs - createdMs) / 60_000));
+      candidatesById.set(notifId, {
+        category: 'unassignedEscalations',
+        notificationId: notifId,
+        payload: {
+          dataEnv,
+          eventId: reqId,
+          recipientKey,
+          eventType: 'unassigned_request_escalation',
+          targetRole: 'manager',
+          audience: 'internal',
+          internalOnly: true,
+          requestId: reqId,
+          channel,
+          branchCode,
+          title: `Yêu cầu CTV quá ${thresholds.unassignedRequestMinutes} phút chưa nhận`,
+          message: `${sanitizeOpsText(r.hotelName || r.requestCode || reqId, 100)} (${channel.toUpperCase()}) chờ tiếp nhận ${elapsedMin} phút.`,
+          linkUrl: `/KLV?tab=orders&requestId=${encodeURIComponent(reqId)}`,
+          actor: systemActor,
+          nowIso
+        }
+      });
+    }
+  }
+
+  // 2. CTV voucher expiry reminder: expiring within voucherExpiryDays (default 3d)
+  const voucherWindowMs = thresholds.voucherExpiryDays * 86_400_000;
+  const inactiveVoucherStates = new Set(['used', 'redeemed', 'expired', 'revoked', 'cancelled', 'deleted']);
+  for (const v of voucherRows) {
+    if (!v || typeof v !== 'object') continue;
+    if (v.dataEnv && v.dataEnv !== dataEnv) continue;
+    const st = String(v.state || v.status || 'active').trim().toLowerCase();
+    if (inactiveVoucherStates.has(st)) continue;
+    const expMs = Date.parse(v.expiresAt || v.validUntil || '');
+    if (!Number.isFinite(expMs)) continue;
+    const remMs = expMs - nowMs;
+    if (remMs <= 0 || remMs > voucherWindowMs) continue;
+    const voucherId = cleanOpsDocId(v.voucherId || v.id || v.code || '', 64);
+    const ctvEmail = String(v.ctvEmail || v.ownerEmail || v.email || '').trim().toLowerCase();
+    if (!voucherId || !ctvEmail) continue;
+    const notifId = buildDeterministicNotificationId(voucherId, ctvEmail, 'ctv_voucher_expiring');
+    if (!candidatesById.has(notifId)) {
+      const remDays = Math.max(1, Math.ceil(remMs / 86_400_000));
+      candidatesById.set(notifId, {
+        category: 'voucherExpiryAlerts',
+        notificationId: notifId,
+        payload: {
+          dataEnv,
+          eventId: voucherId,
+          recipientKey: ctvEmail,
+          eventType: 'ctv_voucher_expiring',
+          targetEmail: ctvEmail,
+          targetRole: 'ctv',
+          audience: 'ctv',
+          internalOnly: false,
+          title: `Voucher sắp hết hạn (còn ${remDays} ngày)`,
+          message: `Mã ưu đãi ${sanitizeOpsText(v.code || v.title || voucherId, 80)} sẽ hết hạn trong ${remDays} ngày tới.`,
+          linkUrl: `/?tab=ctv-vouchers&voucherId=${encodeURIComponent(voucherId)}`,
+          actor: systemActor,
+          nowIso
+        }
+      });
+    }
+  }
+
+  // 3. Payment Accountant deposit/payment deadline reminder: within depositReminderHours (default 24h)
+  //    Strictly routed to targetRole='payment_accountant' (HARD-BLOCKED for Sales & Lan Anh!)
+  const depositWindowMs = thresholds.depositReminderHours * 3_600_000;
+  for (const o of orderRows) {
+    if (!o || typeof o !== 'object' || o.isDeleted === true) continue;
+    const orderEnv = o.dataEnv === 'live' ? 'live' : 'pilot';
+    if (orderEnv !== dataEnv) continue;
+    const st = String(o.status || '').trim().toLowerCase();
+    if (st === 'cancelled' || st === 'deleted' || st === 'completed') continue;
+    const payStatus = String(o.paymentStatus || '').trim().toLowerCase();
+    if (payStatus === 'paid' || o.isDepositPaid === true) continue;
+    const totalPayable = Number(o.totalPayable ?? o.totalNet ?? 0);
+    const actualPaid = Number(o.actualPaid ?? 0);
+    if (Number.isFinite(totalPayable) && totalPayable > 0 && Number.isFinite(actualPaid) && actualPaid >= totalPayable) {
+      continue;
+    }
+    const deadlineRaw = o.depositDeadline || o.paymentDeadline || o.codeReturnPaymentDeadline || o.supplierPaymentDeadline || '';
+    const deadlineMs = Date.parse(deadlineRaw);
+    if (!Number.isFinite(deadlineMs)) continue;
+    const remMs = deadlineMs - nowMs;
+    if (remMs <= 0 || remMs > depositWindowMs) continue;
+    const orderCode = cleanOpsDocId(o.orderCode || '', 48).toUpperCase();
+    if (!orderCode) continue;
+    const eventType = o.depositDeadline ? 'deposit_reminder' : 'payment_reminder';
+    const recipientKey = 'role_payment_accountant';
+    const notifId = buildDeterministicNotificationId(orderCode, recipientKey, eventType);
+    if (!candidatesById.has(notifId)) {
+      const remHours = Math.max(1, Math.ceil(remMs / 3_600_000));
+      candidatesById.set(notifId, {
+        category: 'depositReminders',
+        notificationId: notifId,
+        payload: {
+          dataEnv,
+          eventId: orderCode,
+          recipientKey,
+          eventType,
+          targetRole: 'payment_accountant',
+          audience: 'internal',
+          internalOnly: true,
+          orderCode,
+          branchCode: formatCanonicalBranchCode(o.branchCode || o.branch || ''),
+          title: `Nhắc hạn cọc / thanh toán · ${orderCode}`,
+          message: `Đơn ${orderCode} (${sanitizeOpsText(o.primaryServiceName || o.guestRepName || 'NCC', 80)}) đến hạn thanh toán trong ${remHours} giờ.`,
+          linkUrl: `/KLV?order=${encodeURIComponent(orderCode)}`,
+          actor: systemActor,
+          nowIso
+        }
+      });
+    }
+  }
+
+  const candidates = Array.from(candidatesById.values()).slice(0, 120);
+  const createdIds = [];
+  let skippedExisting = 0;
+  const summary = {
+    unassignedEscalations: 0,
+    voucherExpiryAlerts: 0,
+    depositReminders: 0
+  };
+
+  if (candidates.length > 0) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      const docNames = candidates.map((c) => fsDocName(env, OPS_COLLECTIONS.NOTIFICATIONS, c.notificationId));
+      const snapMap = await tx.batchGet(docNames);
+      for (const c of candidates) {
+        const docName = fsDocName(env, OPS_COLLECTIONS.NOTIFICATIONS, c.notificationId);
+        if (snapMap.get(docName)?.exists === true) {
+          skippedExisting += 1;
+          continue;
+        }
+        const written = writeDeterministicNotificationInTx(tx, c.payload);
+        if (written?.notificationId) {
+          createdIds.push(written.notificationId);
+          summary[c.category] = (summary[c.category] || 0) + 1;
+        }
+      }
+      if (createdIds.length > 0) {
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'run_threshold_sweep',
+          entityType: 'notifications',
+          entityId: `sweep_${nowIso.slice(0, 16)}`,
+          dataEnv,
+          detail: { thresholds, createdCount: createdIds.length, skippedExisting, summary }
+        });
+      }
+    }, { fetcher });
+  }
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    thresholds,
+    evaluatedAt: nowIso,
+    createdCount: createdIds.length,
+    skippedExisting,
+    createdIds,
+    summary
+  }, 200, corsHeaders);
+}
+
+async function resolveCtvOrOpsActor(request, env, fetcher) {
+  const opsAuth = await resolveOpsActor(request, env, fetcher);
+  if (opsAuth.ok) return opsAuth;
+  if (opsAuth.error !== 'OPS_FORBIDDEN' && opsAuth.error !== 'OPS_ACCESS_DENIED') {
+    return opsAuth;
+  }
+  const authHdr = request.headers.get('Authorization') || '';
+  if (!authHdr.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'AUTH_REQUIRED' };
+  }
+  const token = authHdr.slice(7).trim();
+  const verified = await verifyFirebaseIdTokenEdge(token, getProjectId(env), fetcher);
+  if (!verified || !verified.email) {
+    return { ok: false, status: 401, error: 'INVALID_TOKEN' };
+  }
+  const saToken = await getSaToken(env, fetcher);
+  return {
+    ok: true,
+    saToken,
+    actor: {
+      uid: verified.uid,
+      email: verified.email.toLowerCase(),
+      name: sanitizeOpsText(verified.name || verified.email.split('@')[0], 80),
+      staffRole: 'ctv',
+      role: 'ctv',
+      isCtv: true,
+      isSuperAdmin: false,
+      isAccountant: false,
+      isStrictAccountant: false,
+      isManager: false
+    }
+  };
 }
 
 export async function onRequestPost(context) {
@@ -672,14 +1062,21 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
   }
 
-  const auth = await resolveOpsActor(request, env, fetcher);
+  const action = String(body?.action || '').trim().toLowerCase();
+  const isCtvSafeAction = (
+    action === 'list_ctv_notifications'
+    || action === 'mark_ctv_notifications_read'
+    || ((action === 'list_notifications' || action === 'mark_notifications_read') && String(body?.audience || '').trim().toLowerCase() === 'ctv')
+  );
+  const auth = isCtvSafeAction
+    ? await resolveCtvOrOpsActor(request, env, fetcher)
+    : await resolveOpsActor(request, env, fetcher);
   if (!auth.ok) {
     const errHeaders = { ...corsHeaders };
     if (auth.clearCookieHeader) errHeaders['Set-Cookie'] = auth.clearCookieHeader;
     return jsonResponse({ ok: false, error: auth.error, message: auth.message || auth.error }, auth.status, errHeaders);
   }
 
-  const action = String(body?.action || '').trim().toLowerCase();
   if (COMMENT_MUTATION_ACTIONS.has(action)) {
     const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
     if (roBlock) return roBlock;
@@ -698,8 +1095,17 @@ export async function onRequestPost(context) {
     if (action === 'list_notifications') {
       return await handleListNotifications(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
+    if (action === 'list_ctv_notifications') {
+      return await handleListNotifications(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { forceCtvAudience: true });
+    }
     if (action === 'mark_notifications_read') {
       return await handleMarkNotificationsRead(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'mark_ctv_notifications_read') {
+      return await handleMarkNotificationsRead(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { forceCtvAudience: true });
+    }
+    if (action === 'run_threshold_sweep' || action === 'evaluate_thresholds') {
+      return await handleRunThresholdSweep(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
