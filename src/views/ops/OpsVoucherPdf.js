@@ -190,15 +190,97 @@ function parseVoucherDateParts(rawDate) {
   };
 }
 
-function normalizeVoucherInput(raw) {
+const NON_EXPORTABLE_VOUCHER_STATUSES = Object.freeze(new Set([
+  'pending',
+  'pending_confirm',
+  'waiting',
+  'waiting_confirm',
+  'draft',
+  'voided',
+  'cancelled',
+  'canceled',
+  'deleted',
+  'rejected'
+]));
+
+const EXPORTABLE_VOUCHER_TYPES = Object.freeze(new Set([
+  'PT',
+  'RECEIPT',
+  'PC',
+  'PAYMENT',
+  'ADJ',
+  'ADJUSTMENT'
+]));
+
+function resolveVoucherRecord(raw) {
   const payload = raw && typeof raw === 'object' ? raw : {};
-  const receipt = payload.receipt && typeof payload.receipt === 'object' ? payload.receipt : null;
-  const v = receipt || (payload.voucher && typeof payload.voucher === 'object' ? payload.voucher : payload);
+  const receipt = payload.receipt && typeof payload.receipt === 'object'
+    ? payload.receipt
+    : (payload.receiptPdf && typeof payload.receiptPdf === 'object' ? payload.receiptPdf : null);
+  const voucherObj = payload.voucher && typeof payload.voucher === 'object' ? payload.voucher : null;
+  const v = receipt || voucherObj || payload;
+  return { payload, receipt, voucherObj, v };
+}
+
+/**
+ * Strictly determine whether a cash voucher is allowed to be exported as PDF.
+ * Blocks PTC (Pending Receipt), pending/draft/voided/cancelled/deleted vouchers,
+ * explicit exportablePdf === false, and unknown/missing voucher types (NO '|| PT' fallback).
+ */
+export function isVoucherPdfExportable(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  const { payload, voucherObj, v } = resolveVoucherRecord(raw);
+  if (v.exportablePdf === false || voucherObj?.exportablePdf === false || payload.exportablePdf === false) {
+    return false;
+  }
+  if (
+    v.isVoided === true || v.isCancelled === true || v.isDeleted === true
+    || voucherObj?.isVoided === true || voucherObj?.isCancelled === true || voucherObj?.isDeleted === true
+    || payload.isVoided === true || payload.isCancelled === true || payload.isDeleted === true
+  ) {
+    return false;
+  }
+
+  const statuses = [v.status, voucherObj?.status, payload.status]
+    .map((s) => String(s || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (statuses.some((s) => NON_EXPORTABLE_VOUCHER_STATUSES.has(s))) {
+    return false;
+  }
+
+  const voucherNo = String(v.voucherNo || v.id || voucherObj?.voucherNo || payload.voucherNo || '').trim().toUpperCase();
+  if (/^PTC/i.test(voucherNo)) return false;
+
+  const rawType = String(
+    v.voucherType || v.type || voucherObj?.voucherType || voucherObj?.type || payload.voucherType || payload.type || ''
+  ).trim().toUpperCase();
+  if (!rawType || rawType === 'PTC' || rawType === 'PENDING_RECEIPT') return false;
+  return EXPORTABLE_VOUCHER_TYPES.has(rawType);
+}
+
+function normalizeVoucherInput(raw) {
+  if (!isVoucherPdfExportable(raw)) {
+    throw Object.assign(
+      new Error('VOUCHER_NOT_EXPORTABLE: Không thể xuất PDF cho phiếu thu chờ (PTC), phiếu chờ xác nhận hoặc phiếu đã hủy.'),
+      { code: 'VOUCHER_NOT_EXPORTABLE' }
+    );
+  }
+  const { payload, voucherObj, v } = resolveVoucherRecord(raw);
   const order = payload.order && typeof payload.order === 'object' ? payload.order : {};
-  const rawType = String(v.voucherType || v.type || 'PT').trim().toUpperCase();
-  const voucherType = rawType === 'PC' || rawType === 'PAYMENT'
+  const rawType = String(
+    v.voucherType || v.type || voucherObj?.voucherType || voucherObj?.type || payload.voucherType || payload.type || ''
+  ).trim().toUpperCase();
+  const voucherType = (rawType === 'PC' || rawType === 'PAYMENT')
     ? 'PC'
-    : (rawType === 'ADJ' || rawType === 'ADJUSTMENT' ? 'ADJ' : 'PT');
+    : ((rawType === 'ADJ' || rawType === 'ADJUSTMENT')
+      ? 'ADJ'
+      : ((rawType === 'PT' || rawType === 'RECEIPT') ? 'PT' : ''));
+  if (!voucherType) {
+    throw Object.assign(
+      new Error('VOUCHER_NOT_EXPORTABLE: Loại chứng từ không được phép xuất PDF.'),
+      { code: 'VOUCHER_NOT_EXPORTABLE' }
+    );
+  }
 
   const rawAmount = voucherType === 'ADJ'
     ? Number(v.signedAmount ?? v.amount ?? 0)
@@ -293,7 +375,13 @@ function normalizeVoucherInput(raw) {
  */
 export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperSize = 'A4' } = {}) {
   const v = normalizeVoucherInput(voucherData);
-  const meta = VOUCHER_META[v.voucherType] || VOUCHER_META.PT;
+  const meta = VOUCHER_META[v.voucherType];
+  if (!meta) {
+    throw Object.assign(
+      new Error('VOUCHER_NOT_EXPORTABLE: Loại chứng từ không có mẫu in hợp lệ.'),
+      { code: 'VOUCHER_NOT_EXPORTABLE' }
+    );
+  }
   const apiProfile = voucherData?.companyProfile && typeof voucherData.companyProfile === 'object'
     ? voucherData.companyProfile
     : {};

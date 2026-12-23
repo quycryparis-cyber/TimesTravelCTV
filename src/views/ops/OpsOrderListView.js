@@ -77,6 +77,8 @@ function createDefaultState() {
     bookedTo: '',
     checkInFrom: '',
     checkInTo: '',
+    checkOutFrom: '',
+    checkOutTo: '',
     dateFrom: '',
     dateTo: '',
     accountGroups: [],
@@ -307,15 +309,37 @@ function normalizeOrderRow(raw = {}) {
   const orderType = String(raw.orderType || 'BOOKING').toUpperCase();
   const status = String(raw.status || 'draft_unsent').toLowerCase();
   const checkIn = String(raw.checkIn || '').slice(0, 10);
+  const checkOut = String(raw.checkOut || '').slice(0, 10);
   const activeHotelCheckIns = Array.isArray(raw.activeHotelCheckIns)
     ? raw.activeHotelCheckIns.map((d) => String(d || '').slice(0, 10)).filter(Boolean)
     : (checkIn ? [checkIn] : []);
-  const activeHotelCheckOuts = Array.isArray(raw.activeHotelCheckOuts)
-    ? raw.activeHotelCheckOuts.map((d) => String(d || '').slice(0, 10)).filter(Boolean)
-    : [];
+  const hasExplicitActiveCheckOuts = Array.isArray(raw.activeHotelCheckOuts);
+  const itemsArr = Array.isArray(raw.items) ? raw.items : [];
+  const activeHotelCheckOuts = hasExplicitActiveCheckOuts
+    ? raw.activeHotelCheckOuts.map((d) => String(d || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    : (itemsArr.length > 0
+      ? Array.from(new Set(itemsArr
+        .filter((it) => {
+          if (!it || typeof it !== 'object') return false;
+          const st = String(it.itemStatus || it.status || '').trim().toLowerCase();
+          if (st === 'cancelled' || st === 'deleted') return false;
+          const svc = String(it.serviceType || 'hotel').trim().toLowerCase();
+          return !svc || svc === 'hotel' || svc === 'room' || svc === 'resort' || svc === 'villa' || svc === 'combo';
+        })
+        .map((it) => String(it.checkOut || '').slice(0, 10))
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))).sort()
+      : (status !== 'cancelled' && /^\d{4}-\d{2}-\d{2}$/.test(checkOut) ? [checkOut] : []));
   const cancelledHotelCheckIns = Array.isArray(raw.cancelledHotelCheckIns)
     ? raw.cancelledHotelCheckIns.map((d) => String(d || '').slice(0, 10)).filter(Boolean)
     : [];
+  const cancelledHotelCheckOuts = Array.isArray(raw.cancelledHotelCheckOuts)
+    ? raw.cancelledHotelCheckOuts.map((d) => String(d || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    : (itemsArr.length > 0
+      ? Array.from(new Set(itemsArr
+        .filter((it) => it && String(it.itemStatus || it.status || '').trim().toLowerCase() === 'cancelled')
+        .map((it) => String(it.checkOut || '').slice(0, 10))
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))).sort()
+      : (status === 'cancelled' && /^\d{4}-\d{2}-\d{2}$/.test(checkOut) ? [checkOut] : []));
 
   return {
     ...raw,
@@ -337,12 +361,14 @@ function normalizeOrderRow(raw = {}) {
     itemCount: Math.max(1, Number(raw.itemCount) || 1),
     bookedDate: String(raw.bookedDate || '').slice(0, 10),
     checkIn,
-    checkOut: String(raw.checkOut || '').slice(0, 10),
+    checkOut,
     hotelCheckInMin: String(raw.hotelCheckInMin || '').slice(0, 10),
     hotelCheckOutMax: String(raw.hotelCheckOutMax || '').slice(0, 10),
     activeHotelCheckIns,
     activeHotelCheckOuts,
     cancelledHotelCheckIns,
+    cancelledHotelCheckOuts,
+    _hasExplicitActiveCheckOuts: hasExplicitActiveCheckOuts,
     confirmedAccountMask: Math.max(0, Math.min(63, Number(raw.confirmedAccountMask) || 0)),
     editRequestState: String(raw.editRequestState || '').trim().toLowerCase(),
     commentCount: Math.max(0, Number(raw.commentCount ?? raw.commentsCount) || 0),
@@ -469,6 +495,7 @@ function countActiveAdvancedFilters(state, roleFlags) {
   let n = 0;
   if (state.bookedFrom || state.bookedTo) n += 1;
   if (state.checkInFrom || state.checkInTo || state.dateFrom || state.dateTo) n += 1;
+  if (state.checkOutFrom || state.checkOutTo) n += 1;
   if (state.status) n += 1;
   if (roleFlags.canFilterBranch && state.branch) n += 1;
   if (roleFlags.canFilterSales && state.salesEmail) n += 1;
@@ -481,6 +508,8 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
   const qFold = normalizeFold(state.q);
   const checkInFrom = state.checkInFrom || state.dateFrom || '';
   const checkInTo = state.checkInTo || state.dateTo || '';
+  const checkOutFrom = state.checkOutFrom || '';
+  const checkOutTo = state.checkOutTo || '';
   const bookedFrom = state.bookedFrom || '';
   const bookedTo = state.bookedTo || '';
   const accountGroups = Array.isArray(state.accountGroups) ? state.accountGroups : [];
@@ -493,6 +522,8 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
     if (!opt) continue;
     reqAccountMask |= canSeePaid ? (opt.bit | (opt.bit << 3)) : opt.bit;
   }
+
+  const seenOrderCodes = new Set();
 
   return orders.filter((ord) => {
     if (state.orderType && state.orderType !== 'ALL' && ord.orderType !== state.orderType) {
@@ -536,6 +567,26 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
       const matched = dates.some((d) => (!checkInFrom || d >= checkInFrom) && (!checkInTo || d <= checkInTo));
       if (!matched) return false;
     }
+    if (checkOutFrom || checkOutTo) {
+      if (ord.orderType === 'RETAIL_SERVICE' && (!Array.isArray(ord.activeHotelCheckOuts) || ord.activeHotelCheckOuts.length === 0)) {
+        return false;
+      }
+      let outDates = [];
+      if (ord.status === 'cancelled') {
+        if (!isFilteringCancelled) return false;
+        outDates = Array.from(new Set([
+          ...(Array.isArray(ord.cancelledHotelCheckOuts) ? ord.cancelledHotelCheckOuts : []),
+          ...(ord.checkOut ? [ord.checkOut] : [])
+        ]));
+      } else {
+        const activeOuts = Array.isArray(ord.activeHotelCheckOuts) ? ord.activeHotelCheckOuts : [];
+        outDates = activeOuts.length > 0
+          ? activeOuts
+          : (ord._hasExplicitActiveCheckOuts ? [] : (ord.checkOut ? [ord.checkOut] : []));
+      }
+      const matchedOut = outDates.some((d) => (!checkOutFrom || d >= checkOutFrom) && (!checkOutTo || d <= checkOutTo));
+      if (!matchedOut) return false;
+    }
     if (reqAccountMask > 0) {
       const rawMask = Math.max(0, Math.min(63, Number(ord.confirmedAccountMask) || 0));
       const effMask = canSeePaid ? rawMask : (rawMask & 7);
@@ -553,6 +604,11 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
         ord.branch
       ].join(' '));
       if (!hay.includes(qFold)) return false;
+    }
+    const dedupeCode = String(ord.orderCode || '').trim().toUpperCase();
+    if (dedupeCode) {
+      if (seenOrderCodes.has(dedupeCode)) return false;
+      seenOrderCodes.add(dedupeCode);
     }
     return true;
   });
@@ -686,6 +742,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
     if (typeof params.q === 'string') state.q = params.q;
     if (typeof params.status === 'string') state.status = params.status;
+    if (typeof params.checkOutFrom === 'string') state.checkOutFrom = params.checkOutFrom;
+    if (typeof params.checkOutTo === 'string') state.checkOutTo = params.checkOutTo;
     if (typeof params.needFixOnly === 'boolean') state.needFixOnly = params.needFixOnly;
     syncSharedState(ctx, state);
   }
@@ -1439,6 +1497,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     state.bookedTo = '';
     state.checkInFrom = '';
     state.checkInTo = '';
+    state.checkOutFrom = '';
+    state.checkOutTo = '';
     state.dateFrom = '';
     state.dateTo = '';
     state.accountGroups = [];
@@ -1500,6 +1560,16 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
           state.checkInTo = '';
           state.dateFrom = '';
           state.dateTo = '';
+        }
+      });
+    }
+    if (state.checkOutFrom || state.checkOutTo) {
+      chips.push({
+        key: 'checkout',
+        label: formatDateChipRange('Trả phòng', state.checkOutFrom, state.checkOutTo),
+        clear: () => {
+          state.checkOutFrom = '';
+          state.checkOutTo = '';
         }
       });
     }
@@ -1669,6 +1739,30 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     fStay.appendChild(stayDrpHost);
     grid.appendChild(fStay);
 
+    // 2b. Ngày trả phòng (check-out) — single-box DateRangePicker (allowSameDay: true), ngay dưới check-in
+    const fCheckOut = el(doc, 'div', 'tt-ol-field tt-ol-date-group');
+    fCheckOut.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày trả phòng (check-out)'));
+    const checkOutDrpHost = el(doc, 'div', 'tt-ol-drp-host');
+    checkOutDrpHost.setAttribute('data-filter-drp', 'checkOutDate');
+    const checkOutPicker = mountDateRangePicker(checkOutDrpHost, {
+      doc,
+      allowSameDay: true,
+      placeholder: 'Chọn khoảng ngày trả phòng',
+      fromDate: state.checkOutFrom || '',
+      toDate: state.checkOutTo || '',
+      fromInputAttrs: {
+        'data-filter': 'checkOutFrom',
+        'aria-label': 'Ngày trả phòng check-out từ ngày'
+      },
+      toInputAttrs: {
+        'data-filter': 'checkOutTo',
+        'aria-label': 'Ngày trả phòng check-out đến ngày'
+      }
+    });
+    activeFilterPickers.push(checkOutPicker);
+    fCheckOut.appendChild(checkOutDrpHost);
+    grid.appendChild(fCheckOut);
+
     // 3. Trạng thái
     const fStatus = el(doc, 'label', 'tt-ol-field');
     fStatus.appendChild(el(doc, 'span', 'tt-ol-label', 'Trạng thái'));
@@ -1796,11 +1890,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     applyBtn.addEventListener('click', () => {
       const bkRange = bookedPicker.getRange();
       const ciRange = stayPicker.getRange();
+      const coRange = checkOutPicker.getRange();
       state.status = statusSel.value;
       state.bookedFrom = bkRange?.fromDate || '';
       state.bookedTo = bkRange?.toDate || '';
       state.checkInFrom = ciRange?.fromDate || '';
       state.checkInTo = ciRange?.toDate || '';
+      state.checkOutFrom = coRange?.fromDate || '';
+      state.checkOutTo = coRange?.toDate || '';
       state.dateFrom = state.checkInFrom;
       state.dateTo = state.checkInTo;
       state.accountGroups = Array.from(draftAccSet);
@@ -3460,6 +3557,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         bookedTo: state.bookedTo || '',
         checkInFrom: state.checkInFrom || state.dateFrom || '',
         checkInTo: state.checkInTo || state.dateTo || '',
+        checkOutFrom: state.checkOutFrom || '',
+        checkOutTo: state.checkOutTo || '',
         dateFrom: state.checkInFrom || state.dateFrom || '',
         dateTo: state.checkInTo || state.dateTo || '',
         ...(Array.isArray(state.accountGroups) && state.accountGroups.length > 0 ? { accountGroup: state.accountGroups } : {}),

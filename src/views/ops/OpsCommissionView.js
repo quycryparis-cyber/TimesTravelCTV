@@ -291,8 +291,12 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   let busyOrderCode = '';
 
   // Tabs matching Mockup Image 05 + Policy Config tab
-  const initTab = String(params?.tab || '').toLowerCase();
-  let activeTab = ['pending', 'approved', 'paid', 'policy'].includes(initTab) ? initTab : 'approved';
+  // Accept status | commissionTab | tab from Dashboard filterParams so "Chờ chốt hoa hồng" opens directly on 'pending'
+  const rawInitTab = String(params?.status || params?.commissionTab || params?.tab || '').trim().toLowerCase();
+  const normalizedInitTab = rawInitTab === 'waiting' || rawInitTab === 'pending_commission'
+    ? 'pending'
+    : (rawInitTab === 'locked' ? 'approved' : rawInitTab);
+  let activeTab = ['pending', 'approved', 'paid', 'policy'].includes(normalizedInitTab) ? normalizedInitTab : 'approved';
   let filterOpen = false;
 
   // Policy config state
@@ -308,14 +312,22 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   let sim2027Error = '';
 
   const now = new Date();
-  const defaultMonth = params.month !== undefined
-    ? String(params.month)
-    : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const defaultMonth = params?.ym !== undefined
+    ? String(params.ym)
+    : (params?.month !== undefined
+      ? String(params.month)
+      : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+
+  const initialBranch = params?.branchCode !== undefined
+    ? String(params.branchCode || '').trim()
+    : (params?.branch !== undefined
+      ? String(params.branch || '').trim()
+      : (canViewAllBranches ? '' : String(actor.branchCode || actor.branch || '').trim()));
 
   const filters = {
     month: defaultMonth,
-    branch: params.branch || (canViewAllBranches ? '' : (actor.branch || '')),
-    salesEmail: params.salesEmail || '',
+    branch: initialBranch,
+    salesEmail: params?.salesEmail || '',
     lockFilter: 'all',
     query: ''
   };
@@ -637,8 +649,14 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     root.innerHTML = '<div class="ops-loading-box">Đang tải bảng hoa hồng & đối soát kỳ...</div>';
     try {
       const reqFilter = {};
-      if (filters.month) reqFilter.month = filters.month;
-      if (filters.branch) reqFilter.branch = filters.branch;
+      if (filters.month) {
+        reqFilter.month = filters.month;
+        reqFilter.ym = filters.month;
+      }
+      if (filters.branch) {
+        reqFilter.branch = filters.branch;
+        reqFilter.branchCode = filters.branch;
+      }
       if (filters.salesEmail) reqFilter.salesEmail = filters.salesEmail;
       boardResponse = await ctx.client.getCommissionBoard(reqFilter);
       if (destroyed) return;
@@ -989,6 +1007,9 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   function render() {
     if (destroyed) return;
     root.innerHTML = '';
+    root.setAttribute('data-active-comm-tab', activeTab);
+    root.setAttribute('data-comm-month', filters.month || '');
+    root.setAttribute('data-comm-branch', filters.branch || '');
 
     const cfg = ctx.bootstrap?.config || {};
     const finCfg = cfg.financeLiveConfig || {};

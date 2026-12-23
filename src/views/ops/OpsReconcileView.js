@@ -21,7 +21,7 @@
  *     hides/locks all mutation actions and shows "Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu)".
  *   - Zero Emoji/Dingbats Unicode, Zero external CDN.
  */
-import { exportOpsVoucherPdf } from './OpsVoucherPdf.js';
+import { exportOpsVoucherPdf, isVoucherPdfExportable } from './OpsVoucherPdf.js';
 import { bindVndMoneyInput, parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
 import {
   createOpsPageSizeState,
@@ -241,12 +241,26 @@ function normalizeDirection(raw, amountHint = 0) {
 }
 
 function normalizeVoucherType(v) {
-  const u = String(v?.voucherType || v?.type || 'PT').trim().toUpperCase();
-  if (u === 'PTC' || u === 'PENDING_RECEIPT') return 'PTC';
-  if (u === 'CQ' || u === 'FUND_TRANSFER') return 'CQ';
-  if (u === 'PC' || u === 'PAYMENT') return 'PC';
-  if (u === 'ADJ' || u === 'ADJUSTMENT') return 'ADJ';
-  return 'PT';
+  const no = String(v?.voucherNo || '').trim().toUpperCase();
+  const u = String(v?.voucherType || v?.type || '').trim().toUpperCase();
+  if (u === 'PTC' || u === 'PENDING_RECEIPT' || /^PTC/i.test(no)) return 'PTC';
+  if (u === 'CQ' || u === 'FUND_TRANSFER' || /^CQ/i.test(no)) return 'CQ';
+  if (u === 'PC' || u === 'PAYMENT' || /^PC/i.test(no)) return 'PC';
+  if (u === 'ADJ' || u === 'ADJUSTMENT' || /^ADJ/i.test(no)) return 'ADJ';
+  if (u === 'PT' || u === 'RECEIPT' || /^PT\d/i.test(no)) return 'PT';
+  return u || '';
+}
+
+function extractPendingPtcNosFromPayload(info = {}) {
+  const raw = info?.pendingPtcNos
+    || info?.conflictingPtcNos
+    || info?.matchingPtcNos
+    || info?.ptcVoucherNos
+    || (info?.ptcVoucherNo ? [info.ptcVoucherNo] : []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((x) => String(typeof x === 'string' ? x : (x?.voucherNo || '')).trim().toUpperCase())
+    .filter(Boolean);
 }
 
 function canActorMutateFinanceVouchers(actor = {}) {
@@ -816,6 +830,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
   async function handleExportVoucherPdf(v) {
     if (!v?.voucherNo || busy) return;
+    if (!isVoucherPdfExportable(v)) {
+      toast('Không thể xuất PDF cho phiếu thu chờ (PTC), phiếu chờ xác nhận hoặc phiếu đã hủy.', 'error');
+      return;
+    }
     if (!ctx.client || typeof ctx.client.getVoucherPdfData !== 'function') {
       toast('Chưa kết nối API xuất phiếu.', 'error');
       return;
@@ -1659,6 +1677,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     overpaymentBox.setAttribute('data-overpayment-confirm', 'true');
     form.appendChild(overpaymentBox);
 
+    const ptcDupGuardBox = el(doc, 'div', 'ops-fin-overpayment-box');
+    ptcDupGuardBox.hidden = true;
+    ptcDupGuardBox.setAttribute('data-ptc-duplicate-guard', 'true');
+    form.appendChild(ptcDupGuardBox);
+
     function syncCategoriesByType() {
       const t = typeSel.value;
       const list = BUSINESS_CATEGORIES_BY_TYPE[t] || BUSINESS_CATEGORIES_BY_TYPE.PT;
@@ -1689,10 +1712,13 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     let pendingCreatePayload = null;
     let createReqId = `vreq_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
-    async function executeCreateVoucher(payloadObj, confirmOverpayment = false) {
+    async function executeCreateVoucher(payloadObj, confirmOverpayment = false, extraOpts = {}) {
       saveBtn.disabled = true;
       errBox.hidden = true;
       overpaymentBox.hidden = true;
+      ptcDupGuardBox.hidden = true;
+      const isIndep = extraOpts?.confirmIndependentInstallment === true;
+      const indepReason = String(extraOpts?.independentInstallmentReason || '').trim();
       try {
         if (payloadObj.voucherType === 'CQ') {
           if (typeof ctx.client.createFundTransfer !== 'function') {
@@ -1704,17 +1730,141 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           await ctx.client.createVoucher({
             ...payloadObj,
             confirmOverpayment: Boolean(confirmOverpayment),
-            clientRequestId: confirmOverpayment
-              ? `vreq_ovp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-              : createReqId
+            ...(isIndep
+              ? {
+                  confirmIndependentInstallment: true,
+                  independentInstallmentReason: indepReason,
+                  reason: indepReason
+                    ? `${payloadObj.reason || ''} [Xác nhận đợt thu độc lập: ${indepReason}]`.trim()
+                    : payloadObj.reason
+                }
+              : {}),
+            clientRequestId: isIndep
+              ? `vreq_ind_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+              : (confirmOverpayment
+                ? `vreq_ovp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+                : createReqId)
           });
           toast(`Đã tạo chứng từ ${payloadObj.voucherType} thành công.`, 'success');
         }
         closeModal();
         await loadAllData();
       } catch (err) {
-        const errCode = err?.code || err?.payload?.error || '';
-        if (payloadObj.voucherType === 'PT' && (err?.status === 409 || errCode === 'OVERPAYMENT_CONFIRMATION_REQUIRED')) {
+        const errCode = String(err?.code || err?.payload?.error || '').trim().toUpperCase();
+        if (payloadObj.voucherType === 'PT' && errCode === 'PENDING_PTC_DUPLICATE_GUARD') {
+          const info = err?.payload || {};
+          const ptcNos = extractPendingPtcNosFromPayload(info);
+          const primaryPtcNo = ptcNos[0] || '';
+          const ptcText = ptcNos.length > 0 ? ptcNos.join(', ') : 'PTC đang chờ xác nhận';
+          const oc = info.orderCode || payloadObj.orderCode || '';
+          pendingCreatePayload = payloadObj;
+
+          ptcDupGuardBox.innerHTML = '';
+          ptcDupGuardBox.append(
+            el(doc, 'div', 'ops-fin-overpayment-title', `Cảnh báo trùng Phiếu thu chờ (${ptcText})`),
+            el(
+              doc,
+              'div',
+              'ops-fin-overpayment-desc',
+              `Đơn ${oc} đang có phiếu thu chờ ${ptcText} trùng số tiền ${formatVnd(payloadObj.amount)}. Nên xác nhận chuyển đổi từ ${primaryPtcNo || 'PTC'} sang đơn hàng để tránh cấp đúp phiếu thu. Chỉ lập PT mới nếu đây là đợt thu độc lập khác.`
+            )
+          );
+
+          const indepWrap = el(doc, 'div', 'ops-form-stack');
+          indepWrap.style.marginTop = '8px';
+          const chkLbl = el(doc, 'label', 'ops-fin-inline-flex');
+          chkLbl.style.cursor = 'pointer';
+          const indepChk = doc.createElement('input');
+          indepChk.type = 'checkbox';
+          indepChk.setAttribute('data-field', 'confirm-independent-installment');
+          chkLbl.append(
+            indepChk,
+            el(doc, 'span', '', `Tôi xác nhận đây là đợt thu độc lập khác (không trùng ${ptcText})`)
+          );
+
+          const indepReasonInp = doc.createElement('input');
+          indepReasonInp.type = 'text';
+          indepReasonInp.className = 'ops-input';
+          indepReasonInp.placeholder = 'Nhập lý do xác nhận đợt thu độc lập (bắt buộc)...';
+          indepReasonInp.setAttribute('data-field', 'independent-installment-reason');
+          indepReasonInp.disabled = true;
+
+          const indepErr = el(doc, 'div', 'ops-fin-vnd-err');
+          indepErr.hidden = true;
+          indepWrap.append(chkLbl, indepReasonInp, indepErr);
+          ptcDupGuardBox.appendChild(indepWrap);
+
+          const guardBtns = el(doc, 'div', 'ops-fin-modal-actions');
+          guardBtns.style.marginTop = '8px';
+
+          const convertBtn = el(
+            doc,
+            'button',
+            'ops-btn ops-fin-btn-terracotta ops-btn-sm',
+            primaryPtcNo ? `Chuyển từ ${primaryPtcNo} sang đơn hàng` : 'Chuyển từ PTC sang đơn hàng'
+          );
+          convertBtn.type = 'button';
+          convertBtn.setAttribute('data-action', 'switch-to-convert-ptc');
+          convertBtn.addEventListener('click', () => {
+            const matched = primaryPtcNo
+              ? vouchers.find((x) => String(x?.voucherNo || '').trim().toUpperCase() === primaryPtcNo)
+              : null;
+            if (matched) {
+              openConvertPtcToOrderModal(matched);
+            } else if (primaryPtcNo) {
+              openConvertPtcToOrderModal({
+                voucherNo: primaryPtcNo,
+                voucherType: 'PTC',
+                orderCode: oc,
+                amount: payloadObj.amount,
+                remainingAmount: payloadObj.amount
+              });
+            } else {
+              closeModal();
+              thuchiTab = 'PTC';
+              render();
+            }
+          });
+
+          const confirmIndepBtn = el(doc, 'button', 'ops-btn ops-btn-primary ops-btn-sm', 'Xác nhận lập đợt thu độc lập');
+          confirmIndepBtn.type = 'button';
+          confirmIndepBtn.disabled = true;
+          confirmIndepBtn.setAttribute('data-action', 'confirm-independent-installment');
+
+          indepChk.addEventListener('change', () => {
+            indepReasonInp.disabled = !indepChk.checked;
+            confirmIndepBtn.disabled = !indepChk.checked;
+            indepErr.hidden = true;
+            if (indepChk.checked) indepReasonInp.focus();
+          });
+
+          confirmIndepBtn.addEventListener('click', () => {
+            const reasonVal = indepReasonInp.value.trim();
+            if (!indepChk.checked || reasonVal.length < 3) {
+              indepErr.textContent = 'Vui lòng tích xác nhận và nhập lý do đợt thu độc lập (tối thiểu 3 ký tự).';
+              indepErr.hidden = false;
+              indepReasonInp.focus();
+              return;
+            }
+            if (pendingCreatePayload) {
+              executeCreateVoucher(pendingCreatePayload, false, {
+                confirmIndependentInstallment: true,
+                independentInstallmentReason: reasonVal
+              });
+            }
+          });
+
+          const dismissBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Đóng cảnh báo');
+          dismissBtn.type = 'button';
+          dismissBtn.addEventListener('click', () => {
+            ptcDupGuardBox.hidden = true;
+            pendingCreatePayload = null;
+          });
+
+          guardBtns.append(dismissBtn, convertBtn, confirmIndepBtn);
+          ptcDupGuardBox.appendChild(guardBtns);
+          ptcDupGuardBox.hidden = false;
+        } else if (payloadObj.voucherType === 'PT' && (errCode === 'OVERPAYMENT_CONFIRMATION_REQUIRED' || (err?.status === 409 && !errCode))) {
           const info = err?.payload || {};
           const oc = info.orderCode || payloadObj.orderCode || '';
           const rem = Number(info.remainingReceivable ?? 0);
@@ -1759,6 +1909,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       ev.preventDefault();
       errBox.hidden = true;
       overpaymentBox.hidden = true;
+      ptcDupGuardBox.hidden = true;
       const vt = typeSel.value;
       const parsedAmt = parseStrictVndInput(amtInp.value, { allowEmpty: false });
       if (!parsedAmt.ok) {
@@ -3510,10 +3661,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const meta = el(doc, 'div', 'ops-fin-m-meta', `${accLbl} \u00b7 ${formatDateVi(v.voucherDate || v.createdAt)} \u00b7 ${v.partyName || v.payerName || v.receiverName || '—'}`);
           const foot = el(doc, 'div', 'ops-fin-m-card-foot');
           foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', v.reason || 'Chứng từ đã xác nhận'));
-          const pdfBtn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', 'Xuất PDF');
-          pdfBtn.type = 'button';
-          pdfBtn.addEventListener('click', () => handleExportVoucherPdf(v));
-          foot.appendChild(pdfBtn);
+          if (isVoucherPdfExportable(v)) {
+            const pdfBtn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', 'Xuất PDF');
+            pdfBtn.type = 'button';
+            pdfBtn.addEventListener('click', () => handleExportVoucherPdf(v));
+            foot.appendChild(pdfBtn);
+          }
           card.append(top, codeRow, meta, foot);
           wrap.appendChild(card);
         }

@@ -24,6 +24,7 @@ import {
   CHILD_AGE_INPUT_PLACEHOLDER,
   CHILD_AGE_INPUT_HINT
 } from '../../utils/ChildAgeBirthdateParser.js';
+import { isVoucherPdfExportable } from './OpsVoucherPdf.js';
 
 const BED_TYPE_OPTIONS = [
   { value: 'Double', label: 'Double (1 giường đôi)' },
@@ -2066,6 +2067,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
   async function openLinkedVoucherPdf(voucher) {
     if (!voucher?.voucherNo) return;
+    if (!isVoucherPdfExportable(voucher)) {
+      ctx.onToast?.('Không thể xuất PDF cho phiếu thu chờ (PTC), phiếu chờ xác nhận hoặc phiếu đã hủy.', 'error');
+      return;
+    }
     try {
       const [{ exportOpsVoucherPdf }, pdfRes] = await Promise.all([
         import('./OpsVoucherPdf.js'),
@@ -2225,7 +2230,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
         const acts = doc.createElement('div');
         acts.className = 'ops-linked-v-acts';
-        if (vt === 'PT' || vt === 'PC' || vt === 'ADJ') {
+        if ((vt === 'PT' || vt === 'PC' || vt === 'ADJ') && isVoucherPdfExportable(v)) {
           const pdfBtn = doc.createElement('button');
           pdfBtn.type = 'button';
           pdfBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';

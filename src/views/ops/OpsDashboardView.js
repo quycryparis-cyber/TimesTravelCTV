@@ -892,7 +892,18 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     schedHead.appendChild(el(doc, 'h2', 'ops-dash-card-title', 'Lịch & hoa hồng'));
     const commBtn = el(doc, 'button', 'ops-fin-link-btn', 'Xem bảng hoa hồng');
     commBtn.type = 'button';
-    commBtn.addEventListener('click', () => ctx.navigate?.('finance', { subTab: 'commissions' }));
+    commBtn.addEventListener('click', () => {
+      const resolvedYm = dashData?.ym
+        || (state.mode === 'custom' && state.fromIso ? String(state.fromIso).slice(0, 7) : todayLocalIso().slice(0, 7));
+      const resolvedBranch = state.branch || actorInfo.branchCode || actor.branchCode || '';
+      ctx.navigate?.('finance', {
+        subTab: 'commissions',
+        ym: resolvedYm,
+        month: resolvedYm,
+        branchCode: resolvedBranch,
+        branch: resolvedBranch
+      });
+    });
     schedHead.appendChild(commBtn);
     schedCard.appendChild(schedHead);
 
@@ -1219,12 +1230,44 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = `ops-dash-att-row is-${item.tone || 'neutral'}`;
+      if (item.key) btn.setAttribute('data-attention-key', String(item.key));
       btn.append(
         el(doc, 'span', 'ops-dash-att-lbl', item.label || ''),
         el(doc, 'strong', 'ops-dash-att-count', String(Number(item.count) || 0))
       );
       btn.addEventListener('click', () => {
-        ctx.navigate?.(item.targetRoute || 'orders', item.filterParams || {});
+        const navParams = item.filterParams && typeof item.filterParams === 'object'
+          ? { ...item.filterParams }
+          : {};
+        const isCommissionCard = item.key === 'pending_commission'
+          || navParams.subTab === 'commissions'
+          || /hoa hồng/i.test(String(item.label || ''));
+        if (isCommissionCard) {
+          const resolvedYm = String(
+            navParams.ym
+            || navParams.month
+            || dashData?.ym
+            || (state.mode === 'custom' && state.fromIso ? String(state.fromIso).slice(0, 7) : todayLocalIso().slice(0, 7))
+          ).trim();
+          const resolvedStatus = String(
+            navParams.status || navParams.commissionTab || navParams.tab || 'pending'
+          ).trim().toLowerCase();
+          const resolvedBranch = navParams.branchCode !== undefined
+            ? String(navParams.branchCode || '').trim()
+            : (navParams.branch !== undefined
+              ? String(navParams.branch || '').trim()
+              : (canViewAllBranches
+                ? String(state.branch || '').trim()
+                : String(state.branch || actor.branchCode || '').trim()));
+          navParams.subTab = 'commissions';
+          navParams.ym = resolvedYm;
+          navParams.month = resolvedYm;
+          navParams.status = resolvedStatus;
+          navParams.tab = resolvedStatus;
+          navParams.branchCode = resolvedBranch;
+          navParams.branch = resolvedBranch;
+        }
+        ctx.navigate?.(item.targetRoute || 'orders', navParams);
       });
       attList.appendChild(btn);
     }
