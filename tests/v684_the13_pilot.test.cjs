@@ -432,7 +432,8 @@ test('v6.8.4 [#7, #8, #10, #11] Sales Dashboard zero-peer-leak, OpEx anti-double
     fetcher: plat.fetcher
   });
   assert.equal(salesDel.status, 403);
-  assert.equal((await salesDel.json()).error, 'ORDER_DELETE_FORBIDDEN');
+  // Updated for Thẻ 19 #7.1: soft_delete / confirm_delete_order returns Admin-only guard SOFT_DELETE_ADMIN_ONLY
+  assert.ok(['ORDER_DELETE_FORBIDDEN', 'SOFT_DELETE_ADMIN_ONLY'].includes((await salesDel.json()).error));
 
   // 6. Pilot dummy-only staff lock blocks non-dummy live staff profiles
   const superJwt = await mintJwt(edgeAuth, pem, kid, { uid: 'u_sa', email: 'book.timestravel@gmail.com', role: 'super_admin', isSuperAdmin: true });

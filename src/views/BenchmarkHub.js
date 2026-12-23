@@ -2645,10 +2645,10 @@ export function createBenchmarkHub(host, opts) {
 
         ticketInquiryInFlight = true;
         submitBtn.disabled = true;
-        statusMsg.textContent = 'Đang gửi yêu cầu vé vui chơi về Sales…';
+        statusMsg.textContent = 'Đang mở cửa sổ gửi yêu cầu vé vui chơi về Sales…';
         try {
           const paxSummary = `${verifiedSummary.totalQty} vé (${verifiedSummary.lines.map((l) => `${l.qty}× ${l.label}`).join(', ')})`;
-          await openHubBookingModal({
+          const handle = openHubBookingModal({
             entryPoint: 'ticket',
             quoteCode: payload.quoteCode,
             productTitle: firstPark?.title || 'Yêu cầu Vé vui chơi',
@@ -2656,18 +2656,35 @@ export function createBenchmarkHub(host, opts) {
             stayDates: sharedUseDate ? viDate(sharedUseDate) : '',
             paxSummary,
             totalVnd: verifiedSummary.hasPriced ? Math.round(verifiedSummary.confirmedTotal) : null,
-            extraBody: message
+            extraBody: message,
+            onClose: () => {
+              ticketInquiryInFlight = false;
+              submitBtn.disabled = false;
+              if (statusMsg.textContent.startsWith('Đang mở')) statusMsg.textContent = '';
+            }
           }, async () => {
-            if (typeof opts.onSubmitTicketInquiry === 'function') {
-              await opts.onSubmitTicketInquiry(payload);
-            } else if (typeof opts.onAskSales === 'function') {
-              await opts.onAskSales(payload);
+            statusMsg.textContent = 'Đang gửi yêu cầu vé vui chơi về Sales…';
+            try {
+              if (typeof opts.onSubmitTicketInquiry === 'function') {
+                await opts.onSubmitTicketInquiry(payload);
+              } else if (typeof opts.onAskSales === 'function') {
+                await opts.onAskSales(payload);
+              }
+              statusMsg.textContent = 'Đã chuyển yêu cầu vé vui chơi đến Sales phụ trách.';
+            } catch (err) {
+              statusMsg.textContent = 'Chưa gửi được yêu cầu: ' + (err?.message || 'Vui lòng thử lại.');
+              throw err;
+            } finally {
+              ticketInquiryInFlight = false;
+              submitBtn.disabled = false;
             }
           });
-          statusMsg.textContent = 'Đã chuyển yêu cầu vé vui chơi đến Sales phụ trách.';
+          if (!handle || !handle.dialog) {
+            ticketInquiryInFlight = false;
+            submitBtn.disabled = false;
+          }
         } catch (err) {
           statusMsg.textContent = 'Chưa gửi được yêu cầu: ' + (err?.message || 'Vui lòng thử lại.');
-        } finally {
           ticketInquiryInFlight = false;
           submitBtn.disabled = false;
         }

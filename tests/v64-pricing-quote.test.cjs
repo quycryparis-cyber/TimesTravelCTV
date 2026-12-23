@@ -342,8 +342,10 @@ test('v6.4 Mục 12 [3/6]: 3-surface parity (Screen / Copy / PDF) + ZERO NET/CTV
 
     assert.equal(env.win.document.querySelector('[data-tt-quote-public-summary="1"]'), null, 'publicSummaryBox must be removed (#13)');
     const screenText = env.win.document.querySelector('[data-tt-quote-preview-area="1"]').value;
-    const copyBtn = [...env.win.document.querySelectorAll('#tt-quote-builder-body button')]
-      .find(b => b.textContent.includes('Sao chép báo giá'));
+    // Updated for Thẻ 19 #9.3: Hotel Quote primary copy button label is "Sao chép gửi khách"
+    const copyBtn = env.win.document.querySelector('[data-tt-copy-quote-zalo="1"]')
+      || [...env.win.document.querySelectorAll('#tt-quote-builder-body button')]
+        .find(b => b.textContent.includes('Sao chép gửi khách') || b.textContent.includes('Sao chép báo giá'));
     const pdfBtn = env.win.document.querySelector('[data-tt-export-quote-pdf="1"]');
     assert.ok(copyBtn && pdfBtn, 'Modal must render both Copy Zalo and Export PDF buttons');
 

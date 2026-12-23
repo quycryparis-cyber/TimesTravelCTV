@@ -471,9 +471,14 @@ test('v6.8 [4/6]: CtvTools 5 bottom buttons — Copy Zalo NEVER fires booking ev
     assert.match(confirmPanel.textContent, /2 phòng × 3 đêm = 6 đêm phòng/);
     assert.equal(draftEvents.length, 0, 'Opening confirmation step must not dispatch event yet');
 
-    // Step 3: Click "Xác nhận chốt đơn & gửi Sales" -> dispatches CustomEvent with quotedRoomNights = 6 & orderIntent = CONFIRM_BOOKING
+    // Step 3: Click "Xác nhận chốt đơn & gửi Sales" -> opens SharedBookingRequestModal (#9.1), click Web submit -> dispatches CustomEvent
     const submitBtn = env.win.document.querySelector('[data-tt-confirm-booking-submit="1"]');
     submitBtn.onclick();
+    const sbmWebBtn = env.win.document.querySelector('[data-tt-sbm="btn-web"]');
+    if (sbmWebBtn) {
+      sbmWebBtn.click();
+      await new Promise((r) => setTimeout(r, 20));
+    }
     assert.equal(draftEvents.length, 1);
     assert.equal(draftEvents[0].roomsCount, 2);
     assert.equal(draftEvents[0].nightsCount, 3);

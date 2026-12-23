@@ -22,15 +22,17 @@ test('v6.8.27: side drawer & expanded accordion tabs scroll cleanly without clip
   assert.match(block, /\.tt-drawer-acc-list\s+\.tt-drawer-item\{[^}]*flex-shrink:0/, 'drawer sub-tab buttons must not shrink');
 });
 
-test('v6.8.27: 4 version files synced to 6.8.27', () => {
+test('v6.8.27+: 4 version files synced together (>= 6.8.27)', () => {
   const vj = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8'));
   const pwa = fs.readFileSync(path.join(ROOT, 'assets', 'pwa.js'), 'utf8');
   const lazy = fs.readFileSync(path.join(ROOT, 'src', 'utils', 'lazyVendor.js'), 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  const ver = String(vj.version || '').trim();
+  const esc = ver.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  assert.equal(vj.version, '6.8.27');
-  assert.match(pwa, /const APP_VERSION='6\.8\.27';/);
-  assert.match(lazy, /export const VENDOR_VER = '6\.8\.27';/);
-  assert.match(sw, /VENDOR_CACHE='timestravel-ctv-vendor-v6\.8\.27'/);
-  assert.match(sw, /'v6\.8\.27','v6\.8\.27-pro'/);
+  assert.match(ver, /^6\.8\.(?:2[7-9]|[3-9]\d|\d{3,})$/, `version.json must be >= 6.8.27 (got ${ver})`);
+  assert.match(pwa, new RegExp(`const APP_VERSION='${esc}';`));
+  assert.match(lazy, new RegExp(`export const VENDOR_VER = '${esc}';`));
+  assert.match(sw, new RegExp(`VENDOR_CACHE='timestravel-ctv-vendor-v${esc}'`));
+  assert.match(sw, new RegExp(`'v${esc}','v${esc}-pro'`));
 });

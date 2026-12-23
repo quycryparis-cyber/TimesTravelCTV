@@ -205,10 +205,16 @@ test('v6.8.24 Mục #20 [2/7]: BenchmarkHub Tickets V2 renders immediately witho
   noteInput.value = 'Xuất QR trước 8h sáng';
   noteInput.dispatchEvent(new dom.win.Event('input', { bubbles: true }));
 
-  // Submit twice rapidly -> inFlight lock blocks duplicate submission, and payload forbids TIMESBK
+  // Submit twice rapidly -> opens SharedBookingRequestModal (#9.1); clicking Web submit twice locks inFlight and forbids TIMESBK
   const submitBtn = preview.querySelector('[data-tt-tkv2-submit="1"]');
   submitBtn.click();
   submitBtn.click();
+  const sbmWebBtn = dom.doc.querySelector('[data-tt-sbm="btn-web"]');
+  if (sbmWebBtn) {
+    sbmWebBtn.click();
+    sbmWebBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+  }
   assert.equal(submitted.length, 1, 'inFlight lock must prevent duplicate submit');
   assert.equal(submitted[0].productKind, 'ticket');
   assert.equal(submitted[0].noTimesBk, true);
