@@ -384,11 +384,31 @@ export class OpsClient {
     return data;
   }
 
-  // Config & Index + Go-Live 7 Gates (v6.8.2)
+  // Config & Index + Go-Live 7 Gates (v6.8.2 / v6.8.29 notificationThresholds)
   getBootstrap() { return this._request('/api/ops-config', { method: 'POST', body: { action: 'bootstrap' } }); }
+  getSystemConfig() { return this._request('/api/ops-config', { method: 'POST', body: { action: 'get_config' } }); }
+  saveSystemConfig(configPatch = {}) {
+    const payload = configPatch && typeof configPatch === 'object' ? { ...configPatch } : {};
+    return this._request('/api/ops-config', {
+      method: 'POST',
+      body: {
+        action: 'save_system_config',
+        ...payload,
+        ...(payload.notificationThresholds ? { notificationThresholds: payload.notificationThresholds } : {})
+      }
+    });
+  }
   rebuildOrderIndex(opts = {}) { return this._request('/api/ops-config', { method: 'POST', body: { action: 'rebuild_order_index', ...opts } }); }
-  saveFinanceLiveConfig(financeLiveConfig) {
-    return this._request('/api/ops-config', { method: 'POST', body: { action: 'save_finance_live_config', financeLiveConfig } });
+  saveFinanceLiveConfig(financeLiveConfig, extra = {}) {
+    const thresholds = extra?.notificationThresholds || financeLiveConfig?.notificationThresholds;
+    return this._request('/api/ops-config', {
+      method: 'POST',
+      body: {
+        action: 'save_finance_live_config',
+        financeLiveConfig,
+        ...(thresholds ? { notificationThresholds: thresholds } : {})
+      }
+    });
   }
   updateCounterSeed({ prefix, startNumber, lockByAccountant = false }) {
     return this._request('/api/ops-config', { method: 'POST', body: { action: 'update_counter_seed', prefix, startNumber, lockByAccountant } });
@@ -642,7 +662,17 @@ export class OpsClient {
   addOrderComment(payload = {}) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'add', ...payload } }); }
   updateEditRequestState(payload = {}) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'update_edit_request', ...payload } }); }
   listOpsNotifications(opts = {}) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'list_notifications', ...opts } }); }
-  markOpsNotificationsRead(ids = []) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'mark_notifications_read', ids } }); }
+  listCtvNotifications(opts = {}) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'list_ctv_notifications', ...opts } }); }
+  markOpsNotificationsRead(idsOrOpts = []) {
+    if (idsOrOpts === 'all') {
+      return this._request('/api/ops-comments', { method: 'POST', body: { action: 'mark_notifications_read', all: true } });
+    }
+    if (idsOrOpts && typeof idsOrOpts === 'object' && !Array.isArray(idsOrOpts)) {
+      return this._request('/api/ops-comments', { method: 'POST', body: { action: 'mark_notifications_read', ...idsOrOpts } });
+    }
+    return this._request('/api/ops-comments', { method: 'POST', body: { action: 'mark_notifications_read', ids: Array.isArray(idsOrOpts) ? idsOrOpts : [] } });
+  }
+  runNotificationThresholdSweep(opts = {}) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'run_threshold_sweep', ...opts } }); }
 
   getFinanceHubSummary(filter = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'finance_hub_summary', ...filter } }); }
   approvePendingReceipt(voucherNo, payload = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'approve_pending_receipt', voucherNo, ...payload } }); }
