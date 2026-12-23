@@ -18,7 +18,8 @@ import {
   sanitizeOpsText,
   hashOrderCode,
   decodeOrderIndexEntry,
-  buildPendingLoyaltyIndexDocId
+  buildPendingLoyaltyIndexDocId,
+  mergeActivePendingPtcNos
 } from '../_lib/opsSchema.js';
 import {
   VOUCHER_TYPES,
@@ -46,6 +47,7 @@ import {
   fsGetDoc,
   fsBatchGetDocs,
   fsListCollection,
+  fsRunQuery,
   fsDocName,
   runFirestoreTransaction,
   allocateCounterBatchInTx,
@@ -54,6 +56,7 @@ import {
   appendOpsAuditInTx,
   enforceOrderNotLocked,
   canActorMutateVouchers,
+  buildOrderActivePtcHydration,
   isPilotPersonaReadOnly,
   assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
@@ -1399,6 +1402,46 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
   }
 
   const cfgPrefixPt = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT');
+  const confirmIndependentInstallment = body?.confirmIndependentInstallment === true;
+  const independentInstallmentReason = sanitizeOpsText(
+    body?.independentInstallmentReason || body?.reason || '',
+    400
+  );
+
+  // Lazy Pre-flight Hydration (Pilot Bug B): fetch any legacy pending PTCs for involved IN orders before TX
+  const preflightOrderCodes = [];
+  const preflightCodeSet = new Set();
+  for (const r of acceptedRows) {
+    if (r.direction !== BANK_TX_DIRECTIONS.IN) continue;
+    for (const a of r.allocPlan.allocations) {
+      if (a.orderCode && !preflightCodeSet.has(a.orderCode)) {
+        preflightCodeSet.add(a.orderCode);
+        preflightOrderCodes.push(a.orderCode);
+      }
+    }
+  }
+  const preflightPtcsByOrder = new Map();
+  if (preflightOrderCodes.length > 0) {
+    const qRes = await fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.VOUCHERS_CASH,
+      { fieldPath: 'orderCode', op: 'IN', values: preflightOrderCodes, limit: 200, fallbackToBounded: true, maxFallbackDocs: 600 },
+      fetcher
+    ).catch(() => ({ docs: [] }));
+    for (const row of (qRes?.docs || [])) {
+      const v = { ...(row?.data || {}), voucherNo: String(row?.data?.voucherNo || row?.id || '').trim().toUpperCase() };
+      const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
+      if (vEnv !== targetEnv) continue;
+      const vt = String(v.voucherType || '').trim().toUpperCase();
+      if (vt !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT && !v.voucherNo.startsWith('PTC')) continue;
+      if (String(v.status || 'pending').trim().toLowerCase() !== 'pending') continue;
+      const oc = String(v.orderCode || '').trim().toUpperCase();
+      if (!oc) continue;
+      if (!preflightPtcsByOrder.has(oc)) preflightPtcsByOrder.set(oc, []);
+      preflightPtcsByOrder.get(oc).push({ ...v, voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT });
+    }
+  }
 
   const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
     const tx = createCoalescingTxProxy(rawTx, env);
@@ -1412,6 +1455,11 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         if (r.direction === BANK_TX_DIRECTIONS.IN) {
           const k = buildTxAllocIdemKey(targetEnv, r.txKey, a.orderCode);
           if (k) txAllocDocNames.add(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, k));
+        }
+      }
+      if (Array.isArray(r.candidateCodes)) {
+        for (const c of r.candidateCodes) {
+          if (c) uniqueOrderCodeSet.add(c);
         }
       }
       if (r.cleanOrderCode) uniqueOrderCodeSet.add(r.cleanOrderCode);
@@ -1429,6 +1477,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
     const existingOrders = [];
     const evalOrderState = new Map();
     const writeOrderState = new Map();
+    const allCandidatePtcNos = new Set();
+    const preHydrationByOrder = new Map();
     for (const c of uniqueOrderCodes) {
       const snap = initialSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
       if (snap?.exists && snap.data) {
@@ -1436,10 +1486,34 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         existingOrders.push(cloned);
         evalOrderState.set(c, { ...cloned });
         writeOrderState.set(c, { ...cloned });
+        const preH = buildOrderActivePtcHydration(cloned, preflightPtcsByOrder.get(c) || []);
+        preHydrationByOrder.set(c, preH);
+        for (const no of preH.activePendingPtcNos) allCandidatePtcNos.add(no);
       }
     }
     const idxNames = collectOrderIndexDocNames(env, existingOrders);
-    if (idxNames.length) await tx.batchGet(idxNames);
+    const ptcDocNames = Array.from(allCandidatePtcNos).map((no) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
+    const secondaryBatch = [...idxNames, ...ptcDocNames];
+    const secondarySnapMap = secondaryBatch.length ? await tx.batchGet(secondaryBatch) : new Map();
+
+    const activePendingPtcsByOrder = new Map();
+    for (const [c, preH] of preHydrationByOrder.entries()) {
+      const freshDocs = [];
+      for (const no of preH.activePendingPtcNos) {
+        const snap = secondarySnapMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
+        if (snap?.exists && snap.data) {
+          const rawSt = String(snap.data.status || 'pending').trim().toLowerCase();
+          const normSt = rawSt === 'approved' ? 'converted' : rawSt;
+          freshDocs.push({ ...snap.data, voucherNo: snap.data.voucherNo || no, status: normSt });
+        } else {
+          freshDocs.push({ voucherNo: no, voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT, status: 'deleted' });
+        }
+      }
+      const postH = buildOrderActivePtcHydration(evalOrderState.get(c), freshDocs);
+      activePendingPtcsByOrder.set(c, postH);
+      const wOrd = writeOrderState.get(c);
+      if (wOrd) wOrd.activePendingPtcNos = postH.activePendingPtcNos;
+    }
 
     // Pass 1: Evaluate all rows All-or-Nothing (7 conditions for IN) to compute exact counter batch sizes
     const claimedTxAllocInBatch = new Set();
@@ -1492,6 +1566,36 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
             if (line.amount > remRec) {
               failReason = 'EXCEEDS_REMAINING_RECEIVABLE';
               break;
+            }
+            // Pilot Bug B Hybrid Lock Guard: block duplicate PT creation when matching pending PTC exists on order
+            const orderPtcHydration = activePendingPtcsByOrder.get(line.orderCode);
+            if (orderPtcHydration && orderPtcHydration.activeRecords.length > 0) {
+              const matchingPtcs = orderPtcHydration.activeRecords.filter((p) => {
+                const pEnv = p.dataEnv === 'live' ? 'live' : 'pilot';
+                if (pEnv !== targetEnv) return false;
+                if (String(p.status || 'pending').trim().toLowerCase() !== 'pending') return false;
+                const pendingAmt = p.remainingAmount !== undefined && p.remainingAmount !== null
+                  ? Math.max(0, Math.round(Number(p.remainingAmount) || 0))
+                  : Math.max(0, Math.round(Number(p.amount) || 0));
+                return pendingAmt === line.amount;
+              });
+              if (matchingPtcs.length > 0 && !(confirmIndependentInstallment && independentInstallmentReason.length >= 3)) {
+                const matchingNos = matchingPtcs.map((p) => String(p.voucherNo || '').trim().toUpperCase()).filter(Boolean);
+                throw Object.assign(
+                  new Error(`Đơn ${line.orderCode} đang có Phiếu thu chờ (${matchingNos.join(', ')}) cùng số tiền ${line.amount}đ. Vui lòng chuyển đổi từ PTC hoặc xác nhận thu độc lập đợt 2 kèm lý do.`),
+                  {
+                    status: 409,
+                    code: 'PENDING_PTC_DUPLICATE_GUARD',
+                    payload: {
+                      orderCode: line.orderCode,
+                      requestedAmount: line.amount,
+                      pendingPtcNos: matchingNos,
+                      allActivePendingPtcNos: orderPtcHydration.activePendingPtcNos,
+                      requiresIndependentConfirmation: true
+                    }
+                  }
+                );
+              }
             }
           }
         }
@@ -1638,7 +1742,12 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
             txDate: r.txDate,
             note: r.description || `Tự động đối soát (${r.sourceType})`,
             status: 'active',
+            exportablePdf: true,
             appliedToOrderCash: true,
+            ...(confirmIndependentInstallment && independentInstallmentReason.length >= 3 ? {
+              independentInstallmentConfirmed: true,
+              independentInstallmentReason
+            } : {}),
             createdBy: actor.email,
             createdByName: actor.name,
             createdAt: nowIso,
@@ -1746,16 +1855,27 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, bankTxDoc);
         transactions.push(bankTxDoc);
 
+        const matchedExistingOrders = [];
+        const ptcOrderCodeCandidates = new Set([
+          ...(Array.isArray(r.allocPlan?.allocations) ? r.allocPlan.allocations.map((a) => a.orderCode) : []),
+          ...(Array.isArray(r.allocPlan?.candidateCodes) ? r.allocPlan.candidateCodes : []),
+          ...(r.cleanOrderCode ? [r.cleanOrderCode] : [])
+        ]);
+        for (const c of ptcOrderCodeCandidates) {
+          if (c && writeOrderState.has(c)) matchedExistingOrders.push(c);
+        }
+        const linkedSingleOrderCode = matchedExistingOrders.length === 1 ? matchedExistingOrders[0] : '';
+
         const ptcDoc = {
           voucherNo: ptcNo,
           voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT,
-          voucherScope: 'general_receipt',
+          voucherScope: linkedSingleOrderCode ? VOUCHER_SCOPES.ORDER_PAYMENT : 'general_receipt',
           businessCategory: BUSINESS_CATEGORIES.ORDER_RECEIPT,
           accountGroup: r.accountGroup,
           accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
           dataEnv: targetEnv,
-          orderCode: '',
-          branch: String(actor.branch || ''),
+          orderCode: linkedSingleOrderCode,
+          branch: linkedSingleOrderCode ? String(writeOrderState.get(linkedSingleOrderCode)?.branch || actor.branch || '') : String(actor.branch || ''),
           fundLabel: r.statusColumnLabel,
           supplierCode: r.supplierCode,
           bankTxId: gdCode,
@@ -1780,6 +1900,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           txDate: r.txDate,
           note: r.description || r.rawOrderCodeStr,
           status: 'pending',
+          exportablePdf: false,
           appliedToOrderCash: false,
           sourceType: r.sourceType,
           createdBy: actor.email,
@@ -1789,6 +1910,19 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         };
         tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, ptcNo, ptcDoc);
         pendingReceipts.push(ptcDoc);
+
+        // Hybrid Lock Sync (Pilot Bug B): keep order.activePendingPtcNos synced on every referenced existing order
+        for (const ordCode of matchedExistingOrders) {
+          const curOrder = writeOrderState.get(ordCode);
+          if (!curOrder) continue;
+          const nextOrder = {
+            ...curOrder,
+            activePendingPtcNos: mergeActivePendingPtcNos(curOrder.activePendingPtcNos, { add: ptcNo })
+          };
+          const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
+          writeOrderState.set(synced.orderCode, synced);
+          updatedOrdersByCode.set(synced.orderCode, synced);
+        }
       } else if (planItem.kind === 'FUND_ONLY_IN') {
         const bankTxDoc = {
           txId: gdCode,
@@ -3472,6 +3606,30 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
   const l1LockDocId = cleanOpsDocId(`rec_l1_${targetEnv}_${reconcileIdemKey}`, 120);
   const legacyLockDocId = legacyL1Key ? cleanOpsDocId(`rec_pt_${targetEnv}_${legacyL1Key}`, 120) : '';
 
+  const yellowUniqueOrderCodes = Array.from(new Set(preCheck.allocations.map((a) => a.orderCode)));
+  const yellowPreflightPtcsByOrder = new Map();
+  if (direction === BANK_TX_DIRECTIONS.IN && yellowUniqueOrderCodes.length > 0) {
+    const qRes = await fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.VOUCHERS_CASH,
+      { fieldPath: 'orderCode', op: 'IN', values: yellowUniqueOrderCodes, limit: 100, fallbackToBounded: true, maxFallbackDocs: 600 },
+      fetcher
+    ).catch(() => ({ docs: [] }));
+    for (const row of (qRes?.docs || [])) {
+      const v = { ...(row?.data || {}), voucherNo: String(row?.data?.voucherNo || row?.id || '').trim().toUpperCase() };
+      const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
+      if (vEnv !== targetEnv) continue;
+      const vt = String(v.voucherType || '').trim().toUpperCase();
+      if (vt !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT && !v.voucherNo.startsWith('PTC')) continue;
+      if (String(v.status || 'pending').trim().toLowerCase() !== 'pending') continue;
+      const oc = String(v.orderCode || '').trim().toUpperCase();
+      if (!oc) continue;
+      if (!yellowPreflightPtcsByOrder.has(oc)) yellowPreflightPtcsByOrder.set(oc, []);
+      yellowPreflightPtcsByOrder.get(oc).push({ ...v, voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT });
+    }
+  }
+
   const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
     const tx = createCoalescingTxProxy(rawTx, env);
 
@@ -3632,6 +3790,52 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
           message: evalRes.message || `Phan bo don ${line.orderCode} vuot con phai thu — giu cho doi soat.`
         };
       }
+      // Pilot Bug B Hybrid Lock + Lazy Pre-flight Hydration Guard on yellow-cell confirmation
+      const confirmIndependent = body?.confirmIndependentInstallment === true;
+      const independentReason = sanitizeOpsText(body?.independentInstallmentReason || body?.reason || '', 400);
+      const yellowPtcHydration = buildOrderActivePtcHydration(ord, yellowPreflightPtcsByOrder.get(line.orderCode) || []);
+      if (yellowPtcHydration.activePendingPtcNos.length > 0) {
+        const yPtcNames = yellowPtcHydration.activePendingPtcNos.map((no) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
+        const yPtcMap = await tx.batchGet(yPtcNames);
+        const yFreshDocs = [];
+        for (const no of yellowPtcHydration.activePendingPtcNos) {
+          const s = yPtcMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
+          if (s?.exists && s.data) {
+            const rawSt = String(s.data.status || 'pending').trim().toLowerCase();
+            const normSt = rawSt === 'approved' ? 'converted' : rawSt;
+            yFreshDocs.push({ ...s.data, voucherNo: s.data.voucherNo || no, status: normSt });
+          } else {
+            yFreshDocs.push({ voucherNo: no, voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT, status: 'deleted' });
+          }
+        }
+        const postY = buildOrderActivePtcHydration(ord, yFreshDocs);
+        const matchingY = postY.activeRecords.filter((p) => {
+          const pEnv = p.dataEnv === 'live' ? 'live' : 'pilot';
+          if (pEnv !== targetEnv) return false;
+          if (String(p.status || 'pending').trim().toLowerCase() !== 'pending') return false;
+          const pendingAmt = p.remainingAmount !== undefined && p.remainingAmount !== null
+            ? Math.max(0, Math.round(Number(p.remainingAmount) || 0))
+            : Math.max(0, Math.round(Number(p.amount) || 0));
+          return pendingAmt === line.amountVnd;
+        });
+        if (matchingY.length > 0 && !(confirmIndependent && independentReason.length >= 3)) {
+          const matchingNos = matchingY.map((p) => String(p.voucherNo || '').trim().toUpperCase()).filter(Boolean);
+          throw Object.assign(
+            new Error(`Đơn ${line.orderCode} đang có Phiếu thu chờ (${matchingNos.join(', ')}) cùng số tiền ${line.amountVnd}đ. Vui lòng chuyển đổi từ PTC hoặc xác nhận thu độc lập đợt 2 kèm lý do.`),
+            {
+              status: 409,
+              code: 'PENDING_PTC_DUPLICATE_GUARD',
+              payload: {
+                orderCode: line.orderCode,
+                requestedAmount: line.amountVnd,
+                pendingPtcNos: matchingNos,
+                allActivePendingPtcNos: postY.activePendingPtcNos,
+                requiresIndependentConfirmation: true
+              }
+            }
+          );
+        }
+      }
       ord.actualReceived = Math.max(0, Math.round(Number(ord.actualReceived) || 0)) + line.amountVnd;
       ord.remainingReceivable = evalRes.remainingAfter;
     }
@@ -3726,6 +3930,7 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
         txDate: txDateIso,
         note: description || `Tự lập PT từ ô vàng ${preCheck.sourceColumn} (Đối soát 2027)`,
         status: 'active',
+        exportablePdf: true,
         appliedToOrderCash: true,
         createdBy: actor.email,
         createdByName: actor.name,
@@ -3964,8 +4169,9 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
+    const extra = (err?.payload && typeof err.payload === 'object') ? err.payload : {};
     return jsonResponse(
-      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
+      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
       status >= 400 && status < 600 ? status : 500,
       corsHeaders
     );

@@ -25,6 +25,8 @@ import {
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
   canActorMutateVouchers,
+  canActorViewScopedRecord,
+  resolveScopedRecordBranchCode,
   isPilotPersonaReadOnly,
   assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
@@ -94,21 +96,30 @@ function resolveActorScope(actor) {
   return 'self';
 }
 
-function isOrderInCommissionScope(actor, order, scope) {
+function toVnIsoDate(raw) {
+  const s = String(raw || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const ts = Date.parse(s);
+  if (Number.isFinite(ts)) return getVnDateParts(ts).isoDate;
+  return normalizeIsoDate(s);
+}
+
+function isOrderPendingCommission(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (order.isDeleted === true) return false;
+  const st = String(order.status || '').trim().toLowerCase();
+  if (st === OPS_ITEM_STATUSES.CANCELLED || st === 'deleted') return false;
+  if (order.isLocked === true) return false;
+  const cs = String(order.commissionStatus || 'pending').trim().toLowerCase();
+  if (cs === 'approved' || cs === 'locked' || cs === 'rejected') return false;
+  return true;
+}
+
+function isOrderInCommissionScope(actor, order, scope, opts = {}) {
   if (!actor || !order) return false;
   if (scope === 'company') return true;
-  const orderSales = String(order.salesEmail || '').trim().toLowerCase();
-  const orderCreator = String(order.createdBy || '').trim().toLowerCase();
-  const isOwn = (orderSales && orderSales === actor.email) || (!orderSales && orderCreator === actor.email);
-  if (scope === 'self') return isOwn;
-  if (scope === 'branch') {
-    if (isOwn) return true;
-    const actorBranch = foldVi(actor.branch || '');
-    const orderBranch = foldVi(order.branch || '');
-    if (!actorBranch || !orderBranch) return true;
-    return actorBranch === orderBranch;
-  }
-  return false;
+  const normalized = { ...order, createdByEmail: order.createdByEmail || order.createdBy || '' };
+  return canActorViewScopedRecord(actor, normalized, opts);
 }
 
 function isLoyaltyUnresolvedForLock(order) {
@@ -147,27 +158,42 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
   const scope = resolveActorScope(actor);
   const finCfg = config.financeLiveConfig || {};
 
-  // Strictly clamp requested filters to RBAC scope
+  // Strictly clamp requested filters to RBAC scope (Fail-Closed canonical branchCode)
   const reqSalesEmail = scope === 'self'
     ? actor.email
     : String(body?.salesEmail || '').trim().toLowerCase();
-  const reqBranchFold = scope === 'branch'
-    ? foldVi(actor.branch || '')
-    : foldVi(body?.branch || '');
+  const reqBranchCode = scope === 'branch'
+    ? formatCanonicalBranchCode(actor.branchCode || actor.branch || '')
+    : formatCanonicalBranchCode(body?.branchCode || body?.branch || '');
 
-  const monthFilter = String(body?.month || '').trim(); // YYYY-MM
+  const monthFilter = String(body?.month || body?.ym || '').trim(); // YYYY-MM
   const yearFilter = String(body?.year || '').trim(); // YYYY
   const dateFrom = normalizeIsoDate(body?.dateFrom || '');
   const dateTo = normalizeIsoDate(body?.dateTo || '');
   const lockFilter = String(body?.lockState || 'all').trim().toLowerCase(); // all | locked | unlocked
+  const rawStatusFilter = String(body?.status || body?.commissionStatus || body?.approvalStatus || '').trim().toLowerCase();
+  const statusFilter = ['pending', 'approved', 'rejected'].includes(rawStatusFilter) ? rawStatusFilter : '';
   const includeCancelled = body?.includeCancelled === true;
+  const needsStaffBranchLookup = scope === 'branch' || Boolean(reqBranchCode);
 
-  const [orderRows, closureRows, commRows, policyRows] = await Promise.all([
+  const [orderRows, closureRows, commRows, policyRows, staffRows] = await Promise.all([
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.OPERATING_CLOSURES, fetcher, 2, 200).catch(() => []),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSIONS, fetcher, 3, 400).catch(() => []),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 2, 100).catch(() => [])
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 2, 100).catch(() => []),
+    needsStaffBranchLookup
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => [])
+      : Promise.resolve([])
   ]);
+
+  const staffBranchByEmail = {};
+  for (const sRow of staffRows) {
+    const sd = sRow?.data || {};
+    const email = String(sd.email || sd.staffEmail || sRow.id || '').trim().toLowerCase();
+    const bc = formatCanonicalBranchCode(sd.branchCode || sd.branch || sd.office || '');
+    if (email && bc) staffBranchByEmail[email] = bc;
+  }
+  const scopeOpts = needsStaffBranchLookup ? { staffBranchByEmail } : {};
 
   const closedPeriodsByYm = new Map();
   const carryForwardByOrder = new Map();
@@ -213,6 +239,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
   let totalLockedOrders = 0;
   let totalLockableOrders = 0;
   let totalBlockedOrders = 0;
+  let pendingCommissionCount = 0;
   let totalBaseProfit = 0;
   let totalSalesCommission = 0;
   let totalCompanyRetained = 0;
@@ -228,20 +255,30 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
     if (!includeCancelled && d.status === OPS_ITEM_STATUSES.CANCELLED) continue;
 
     const order = { ...d, orderCode, dataEnv: recEnv };
-    if (!isOrderInCommissionScope(actor, order, scope)) continue;
+    if (!isOrderInCommissionScope(actor, order, scope, scopeOpts)) continue;
 
     const orderSales = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
     if (reqSalesEmail && orderSales !== reqSalesEmail) continue;
-    if (reqBranchFold && foldVi(order.branch || '') && foldVi(order.branch || '') !== reqBranchFold) continue;
+    const orderBranchCode = resolveScopedRecordBranchCode(order, scopeOpts);
+    if (reqBranchCode && orderBranchCode !== reqBranchCode) continue;
 
     if (lockFilter === 'locked' && order.isLocked !== true) continue;
     if (lockFilter === 'unlocked' && order.isLocked === true) continue;
 
-    const refDate = normalizeIsoDate(order.checkIn || order.createdAt || '');
-    if (monthFilter && refDate && !refDate.startsWith(monthFilter)) continue;
-    if (yearFilter && refDate && !refDate.startsWith(yearFilter)) continue;
-    if (dateFrom && refDate && refDate < dateFrom) continue;
-    if (dateTo && refDate && refDate > dateTo) continue;
+    const refDate = toVnIsoDate(order.bookedDate || order.createdAt || order.orderDate || order.checkIn || '');
+    if (monthFilter && (!refDate || !refDate.startsWith(monthFilter))) continue;
+    if (yearFilter && (!refDate || !refDate.startsWith(yearFilter))) continue;
+    if (dateFrom && (!refDate || refDate < dateFrom)) continue;
+    if (dateTo && (!refDate || refDate > dateTo)) continue;
+
+    const rawCommStatus = String(order.commissionStatus || '').trim().toLowerCase();
+    const orderApprovalStatus = rawCommStatus === 'rejected'
+      ? 'rejected'
+      : ((rawCommStatus === 'approved' || rawCommStatus === 'locked' || order.isLocked === true) ? 'approved' : 'pending');
+    if (statusFilter && orderApprovalStatus !== statusFilter) continue;
+    if (isOrderPendingCommission(order)) {
+      pendingCommissionCount += 1;
+    }
 
     const calc = computeCommissionForOrder(order, finCfg);
     const staffKey = orderSales || 'unassigned';
@@ -325,7 +362,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
       status: order.status || '',
       guestRepName: order.guestRepName || '',
       primaryServiceName: order.primaryServiceName || '',
-      branchCode: formatCanonicalBranchCode(order.branchCode || order.branch || ''),
+      branchCode: orderBranchCode,
       checkIn: order.checkIn || '',
       checkOut: order.checkOut || '',
       totalReceivable: tr,
@@ -337,9 +374,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
       lockedAt: order.lockedAt || '',
       commissionId: order.commissionId || buildCommissionDocId(orderCode),
       commissionStatus: order.commissionStatus || (order.isLocked === true ? 'approved' : 'pending'),
-      approvalStatus: order.commissionStatus === 'rejected'
-        ? 'rejected'
-        : (order.commissionStatus === 'approved' || order.isLocked === true ? 'approved' : 'pending'),
+      approvalStatus: orderApprovalStatus,
       payoutStatus: order.commissionPayoutStatus || 'unpaid',
       postClosureModified: modifiedAfterClosure,
       hasCarryForwardAdjustment,
@@ -371,10 +406,15 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
       : null,
     staffBoards,
     activePolicy,
+    ym: monthFilter,
+    branchCode: reqBranchCode,
+    statusFilter: statusFilter || 'all',
+    pendingCommissionCount,
     totalOrders,
     summary: {
       staffCount: staffBoards.length,
       totalOrders,
+      pendingCommissionCount,
       totalLockedOrders,
       totalLockableOrders,
       totalBlockedOrders,
