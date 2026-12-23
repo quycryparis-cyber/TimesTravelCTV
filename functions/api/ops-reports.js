@@ -45,6 +45,8 @@ import {
   appendOpsAuditInTx,
   canActorSeeActualPaid,
   canActorViewOrder,
+  canActorViewScopedRecord,
+  resolveScopedRecordBranchCode,
   stripActualPaidForActor,
   getGoogleSheetsDriveSaToken,
   acquireOpsLeaseLockInTx,
@@ -188,51 +190,69 @@ function resolveFinancialPermissions(actor) {
   };
 }
 
+function isOrderPendingCommission(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (order.isDeleted === true) return false;
+  const st = String(order.status || '').trim().toLowerCase();
+  if (st === OPS_ITEM_STATUSES.CANCELLED || st === 'deleted') return false;
+  if (order.isLocked === true) return false;
+  const cs = String(order.commissionStatus || 'pending').trim().toLowerCase();
+  if (cs === 'approved' || cs === 'locked' || cs === 'rejected') return false;
+  return true;
+}
+
 function resolveClampedFilters(actor, body) {
   const scope = resolveActorScope(actor);
   if (scope === 'self') {
     return {
       scope,
       branchFilter: '',
+      branchCode: '',
       branchFold: '',
       salesEmailFilter: String(actor?.email || '').trim().toLowerCase()
     };
   }
   if (scope === 'branch') {
-    const forcedBranch = sanitizeOpsText(actor?.branch || '', 40);
+    const forcedBranch = sanitizeOpsText(actor?.branchCode || actor?.branch || '', 40);
+    const forcedCode = formatCanonicalBranchCode(forcedBranch);
     return {
       scope,
-      branchFilter: forcedBranch,
+      branchFilter: forcedCode || forcedBranch,
+      branchCode: forcedCode,
       branchFold: foldVi(forcedBranch),
       salesEmailFilter: String(body?.salesEmail || '').trim().toLowerCase()
     };
   }
-  const reqBranch = sanitizeOpsText(body?.branch || '', 40);
+  const reqBranch = sanitizeOpsText(body?.branchCode || body?.branch || '', 40);
+  const reqCode = formatCanonicalBranchCode(reqBranch);
   return {
     scope,
-    branchFilter: reqBranch,
+    branchFilter: reqCode || reqBranch,
+    branchCode: reqCode,
     branchFold: foldVi(reqBranch),
     salesEmailFilter: String(body?.salesEmail || '').trim().toLowerCase()
   };
 }
 
-function matchesActorAndFilters(actor, rec, clamped) {
-  const recSales = String(rec?.salesEmail || rec?.createdBy || '').trim().toLowerCase();
-  const recBranchFold = foldVi(rec?.branch || '');
+function matchesActorAndFilters(actor, rec, clamped, opts = {}) {
+  if (!actor || !rec) return false;
+  const normalizedRec = { ...rec, createdByEmail: rec.createdByEmail || rec.createdBy || '' };
+  const recSales = String(normalizedRec.salesEmail || normalizedRec.createdByEmail || '').trim().toLowerCase();
 
-  if (clamped.scope === 'self') {
-    return Boolean(recSales && recSales === actor.email);
+  if (!canActorViewScopedRecord(actor, normalizedRec, opts)) {
+    return false;
   }
+  if (clamped.scope === 'self') {
+    return Boolean(recSales && recSales === String(actor.email || '').trim().toLowerCase());
+  }
+  const recBranchCode = resolveScopedRecordBranchCode(normalizedRec, opts);
   if (clamped.scope === 'branch') {
-    const isOwn = Boolean(recSales && recSales === actor.email);
-    const branchMatch = !clamped.branchFold || !recBranchFold || recBranchFold === clamped.branchFold;
-    if (!isOwn && !branchMatch) return false;
+    if (!clamped.branchCode || !recBranchCode || recBranchCode !== clamped.branchCode) return false;
     if (clamped.salesEmailFilter && recSales !== clamped.salesEmailFilter) return false;
     return true;
   }
-  // company scope
-  if (clamped.branchFold && recBranchFold && recBranchFold !== clamped.branchFold) return false;
-  if (clamped.branchFold && !recBranchFold) return false;
+  // company scope with explicit branch filter (Fail-Closed when branch is requested)
+  if (clamped.branchCode && recBranchCode !== clamped.branchCode) return false;
   if (clamped.salesEmailFilter && recSales !== clamped.salesEmailFilter) return false;
   return true;
 }
@@ -336,9 +356,8 @@ function isOrderInactive(order) {
     || order.isDeleted === true;
 }
 
-function resolveOrderBranchCode(order) {
-  const bc = formatCanonicalBranchCode(order?.branchCode || order?.branch || '');
-  return bc || 'VPĐN';
+function resolveOrderBranchCode(order, staffBranchByEmail = null) {
+  return resolveScopedRecordBranchCode(order, staffBranchByEmail ? { staffBranchByEmail } : {});
 }
 
 function collectItemsByOrder(itemRows = []) {
@@ -1679,10 +1698,17 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
   const [orderRows, voucherRows, kpiSnap, staffRows, closureRows, customerRows = [], ctvRows = []] = await Promise.all(reads);
 
   const staffLookup = buildStaffLookups(staffRows);
+  const staffBranchByEmail = {};
+  for (const [emailKey, sp] of staffLookup.byEmail.entries()) {
+    const bc = formatCanonicalBranchCode(sp?.branchCode || sp?.branch || '');
+    if (emailKey && bc) staffBranchByEmail[emailKey] = bc;
+  }
+  const scopeOpts = { staffBranchByEmail };
   const kpiTargets = normalizeKpiTargetsToMap(kpiSnap?.data?.targets, ym);
 
   // Collect all active (non-cancelled, non-deleted) orders in targetEnv
   const activeOrders = [];
+  const orderBranchByCode = new Map();
   for (const row of orderRows) {
     const d = row?.data || {};
     const orderCode = String(d.orderCode || row.id || '').trim().toUpperCase();
@@ -1691,8 +1717,9 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     if (recEnv !== targetEnv) continue;
     const order = { ...d, orderCode, dataEnv: recEnv };
     if (isOrderInactive(order)) continue;
-    order._dateIso = toVnIsoDate(order.createdAt || order.orderDate || order.checkIn || '');
-    order._branchCode = resolveOrderBranchCode(order);
+    order._dateIso = toVnIsoDate(order.bookedDate || order.createdAt || order.orderDate || order.checkIn || '');
+    order._branchCode = resolveOrderBranchCode(order, staffBranchByEmail);
+    if (order._branchCode) orderBranchByCode.set(orderCode, order._branchCode);
     activeOrders.push(order);
   }
 
@@ -1822,7 +1849,7 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     for (const o of myOrdersCurr) {
       if (o.isLocked === true || String(o.commissionStatus || '').toLowerCase() === 'approved') {
         commissionApprovedCount += 1;
-      } else {
+      } else if (isOrderPendingCommission(o)) {
         commissionPendingCount += 1;
       }
       if (estimatedCommissionVnd !== null) {
@@ -1885,9 +1912,11 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
 
   /* ---------- CASE B: MANAGER / SUPERADMIN / ACCOUNTANT VIEW ---------- */
   const clamped = resolveClampedFilters(actor, body);
-  const clampedBranchCode = clamped.branchFilter ? formatCanonicalBranchCode(clamped.branchFilter) : '';
+  const clampedBranchCode = clamped.branchCode || (clamped.branchFilter ? formatCanonicalBranchCode(clamped.branchFilter) : '');
 
   const scopedOrdersAll = activeOrders.filter((o) => {
+    const normalized = { ...o, createdByEmail: o.createdByEmail || o.createdBy || '' };
+    if (!canActorViewScopedRecord(actor, normalized, scopeOpts)) return false;
     if (clampedBranchCode && o._branchCode !== clampedBranchCode) return false;
     return true;
   });
@@ -1902,9 +1931,17 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     if (v.status === 'voided') continue;
     const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
     if (vEnv !== targetEnv) continue;
-    if (clampedBranchCode && v.branch) {
-      const vb = formatCanonicalBranchCode(v.branch);
-      if (vb && vb !== clampedBranchCode) continue;
+    const linkedOrderCode = String(v.orderCode || '').trim().toUpperCase();
+    const inheritedBranch = linkedOrderCode ? (orderBranchByCode.get(linkedOrderCode) || '') : '';
+    const vForScope = {
+      ...v,
+      branchCode: v.branchCode || formatCanonicalBranchCode(v.branch || '') || inheritedBranch,
+      createdByEmail: v.createdByEmail || v.createdBy || ''
+    };
+    if (!canActorViewScopedRecord(actor, vForScope, scopeOpts)) continue;
+    if (clampedBranchCode) {
+      const vb = resolveScopedRecordBranchCode(vForScope, scopeOpts);
+      if (!vb || vb !== clampedBranchCode) continue;
     }
     const vDate = toVnIsoDate(v.voucherDate || v.createdAt || '');
     if (!vDate) continue;
@@ -2056,10 +2093,25 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     const st = String(o.status || '').toLowerCase();
     if (st === OPS_ITEM_STATUSES.WAITING_SUPPLIER) waitingCodeCount += 1;
     if (st === OPS_ITEM_STATUSES.DRAFT_UNSENT || st === OPS_ITEM_STATUSES.SEND_ERROR) unsentOrdersCount += 1;
-    if (o.isLocked !== true && String(o.commissionStatus || '').toLowerCase() !== 'approved') pendingCommissionCount += 1;
     if (o.deleteRequested === true) pendingDeleteRequestsCount += 1;
     if (UNRESOLVED_LOYALTY_STATES.includes(o.loyaltySyncState)) allUnresolvedLoyalty += 1;
   }
+
+  // Pilot Bug C fix: unify pendingCommissionCount strictly to current selected period (ordersCurr / ym) + Fail-Closed branch + pending status
+  for (const o of ordersCurr) {
+    if (isOrderPendingCommission(o)) pendingCommissionCount += 1;
+  }
+
+  const pendingCommissionFilterParams = {
+    subTab: 'commissions',
+    tab: 'pending',
+    commissionTab: 'pending',
+    status: 'pending',
+    ym,
+    month: ym,
+    branchCode: clampedBranchCode,
+    branch: clampedBranchCode
+  };
 
   const attentionPoints = {
     missingNetCount,
@@ -2074,7 +2126,7 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
       { key: 'overdue_debt', label: 'Công nợ quá hạn check-in', count: overdueDebtCount, tone: overdueDebtCount > 0 ? 'danger' : 'ok', targetRoute: 'orders', filterParams: {} },
       { key: 'waiting_code', label: 'Chờ NCC trả CODE', count: waitingCodeCount, tone: waitingCodeCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { status: 'waiting_supplier' } },
       { key: 'unsent_orders', label: 'Đơn nháp chưa gửi / lỗi gửi', count: unsentOrdersCount, tone: unsentOrdersCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { status: 'draft_unsent' } },
-      { key: 'pending_commission', label: 'Chờ chốt hoa hồng', count: pendingCommissionCount, tone: pendingCommissionCount > 0 ? 'neutral' : 'ok', targetRoute: 'finance', filterParams: { subTab: 'commissions' } },
+      { key: 'pending_commission', label: 'Chờ chốt hoa hồng', count: pendingCommissionCount, tone: pendingCommissionCount > 0 ? 'neutral' : 'ok', targetRoute: 'finance', filterParams: pendingCommissionFilterParams },
       { key: 'pending_delete', label: 'Yêu cầu xóa đơn chờ duyệt', count: pendingDeleteRequestsCount, tone: pendingDeleteRequestsCount > 0 ? 'danger' : 'ok', targetRoute: 'orders', filterParams: {} }
     ]
   };

@@ -20,7 +20,9 @@ import {
   computeOrderNetAndProfit,
   decodeOrderIndexEntry,
   deriveOrderStatusFromItems,
+  formatCanonicalBranchCode,
   getVnDateParts,
+  mergeActivePendingPtcNos,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
@@ -49,6 +51,7 @@ import {
   fsGetDoc,
   fsBatchGetDocs,
   fsListCollection,
+  fsRunQuery,
   listCollectionBounded,
   fsDocName,
   runFirestoreTransaction,
@@ -60,6 +63,9 @@ import {
   enforceOrderNotLocked,
   canActorMutateVouchers,
   canActorSeeActualPaid,
+  canActorViewScopedRecord,
+  resolveScopedRecordBranchCode,
+  buildOrderActivePtcHydration,
   isPilotPersonaReadOnly,
   assertNotReadOnlyPersona
 } from '../_lib/opsFirestore.js';
@@ -90,6 +96,8 @@ const VOUCHER_WRITE_ACTIONS = new Set([
   'approve_pending_receipt',
   'confirm_pending_receipt',
   'convert_pending_to_order',
+  'void_voucher',
+  'cancel_pending_receipt',
   'create_fund_transfer',
   'create_adjustment',
   'close_operating_period'
@@ -179,34 +187,93 @@ function isPaymentSensitiveVoucher(voucher) {
   return false;
 }
 
-function canActorViewOrder(actor, order) {
-  if (!actor || !order) return false;
-  if (actor.isSuperAdmin || actor.isAccountant || actor.isFounderViewer || actor.canViewAllBranches) return true;
-  const orderSales = String(order.salesEmail || '').trim().toLowerCase();
-  const orderCreator = String(order.createdBy || order.createdByEmail || '').trim().toLowerCase();
-  if (orderSales && orderSales === actor.email) return true;
-  if (orderCreator && orderCreator === actor.email) return true;
-  if (actor.isManager || actor.isOperator) {
-    const actorBranch = foldVi(actor.branch || '');
-    const orderBranch = foldVi(order.branch || '');
-    if (!actorBranch || !orderBranch || actorBranch === orderBranch) return true;
-  }
-  return false;
+function computeVoucherExportablePdf(voucher) {
+  if (!voucher || typeof voucher !== 'object') return false;
+  const vt = normalizeVoucherType(voucher.voucherType);
+  const vNo = String(voucher.voucherNo || '').trim().toUpperCase();
+  const st = String(voucher.status || 'active').trim().toLowerCase();
+  if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || vNo.startsWith('PTC')) return false;
+  if (st === 'pending' || st === 'voided' || st === 'cancelled' || st === 'deleted') return false;
+  return true;
 }
 
-function canActorViewVoucher(actor, voucher) {
+function isOrderPendingCommission(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (order.isDeleted === true) return false;
+  const st = String(order.status || '').trim().toLowerCase();
+  if (st === OPS_ITEM_STATUSES.CANCELLED || st === 'deleted') return false;
+  if (order.isLocked === true) return false;
+  const cs = String(order.commissionStatus || 'pending').trim().toLowerCase();
+  if (cs === 'approved' || cs === 'locked' || cs === 'rejected') return false;
+  return true;
+}
+
+function toVnIsoDate(raw) {
+  const s = String(raw || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const ts = Date.parse(s);
+  if (Number.isFinite(ts)) return getVnDateParts(ts).isoDate;
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  return m ? m[1] : '';
+}
+
+async function loadStaffBranchByEmailMap(env, saToken, actor, fetcher) {
+  if (!actor || !actor.isManager || actor.isSuperAdmin || actor.isAccountant || actor.isFounderViewer || actor.canViewAllBranches) {
+    return null;
+  }
+  const rows = await listCollectionBounded(
+    env,
+    saToken,
+    OPS_COLLECTIONS.STAFF_PROFILES,
+    { maxPages: 2, pageSize: 250, maxDocs: 500 },
+    fetcher
+  ).catch(() => []);
+  const map = {};
+  for (const row of rows) {
+    const d = row?.data || {};
+    const email = String(d.email || d.staffEmail || row.id || '').trim().toLowerCase();
+    const bc = formatCanonicalBranchCode(d.branchCode || d.branch || d.office || '');
+    if (email && bc) map[email] = bc;
+  }
+  return map;
+}
+
+async function preflightQueryPendingPtcsForOrder(env, saToken, orderCode, dataEnv, fetcher) {
+  const cleanCode = cleanOpsDocId(orderCode || '', 48).toUpperCase();
+  if (!cleanCode) return [];
+  const qRes = await fsRunQuery(
+    env,
+    saToken,
+    OPS_COLLECTIONS.VOUCHERS_CASH,
+    { fieldPath: 'orderCode', op: 'EQUAL', value: cleanCode, limit: 100, fallbackToBounded: true, maxFallbackDocs: 600 },
+    fetcher
+  ).catch(() => ({ docs: [] }));
+  const out = [];
+  for (const row of (qRes?.docs || [])) {
+    const v = { ...(row?.data || {}), voucherNo: String(row?.data?.voucherNo || row?.id || '').trim().toUpperCase() };
+    const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
+    if (vEnv !== dataEnv) continue;
+    const vt = normalizeVoucherType(v.voucherType);
+    if (vt !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT && !v.voucherNo.startsWith('PTC')) continue;
+    const st = String(v.status || 'pending').trim().toLowerCase();
+    if (st !== 'pending') continue;
+    out.push({ ...v, voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT });
+  }
+  return out;
+}
+
+function canActorViewOrder(actor, order, opts = {}) {
+  if (!actor || !order) return false;
+  if (actor.isSuperAdmin || actor.isAccountant || actor.isFounderViewer || actor.canViewAllBranches) return true;
+  const normalized = { ...order, createdByEmail: order.createdByEmail || order.createdBy || '' };
+  return canActorViewScopedRecord(actor, normalized, opts);
+}
+
+function canActorViewVoucher(actor, voucher, opts = {}) {
   if (!actor || !voucher) return false;
   if (actor.isSuperAdmin || actor.isAccountant || actor.isFounderViewer || actor.canViewAllBranches) return true;
-  const vSales = String(voucher.salesEmail || '').trim().toLowerCase();
-  const vCreator = String(voucher.createdBy || '').trim().toLowerCase();
-  if (vSales && vSales === actor.email) return true;
-  if (vCreator && vCreator === actor.email) return true;
-  if (actor.isManager || actor.isOperator) {
-    const actorBranch = foldVi(actor.branch || '');
-    const vBranch = foldVi(voucher.branch || '');
-    if (!actorBranch || !vBranch || actorBranch === vBranch) return true;
-  }
-  return false;
+  const normalized = { ...voucher, createdByEmail: voucher.createdByEmail || voucher.createdBy || '' };
+  return canActorViewScopedRecord(actor, normalized, opts);
 }
 
 function normalizeIsoDate(raw, fallbackIso) {
@@ -357,6 +424,7 @@ function toOrderFinanceSnapshot(order, actor = null) {
     customerRefundRemaining,
     totalPayable: tp,
     confirmedAccountMask: canSeeActual ? rawMask : (rawMask & 7),
+    activePendingPtcNos: Array.isArray(order.activePendingPtcNos) ? order.activePendingPtcNos : [],
     isLocked: order.isLocked === true
   };
   if (canSeeActual) {
@@ -395,13 +463,15 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   const filterMonth = String(body?.month || '').trim().slice(0, 7);
   const includeClosures = body?.includeClosures === true;
   const canSeeActual = canActorSeeActualPaid(actor);
+  const staffBranchByEmail = await loadStaffBranchByEmailMap(env, saToken, actor, fetcher);
+  const scopeOpts = staffBranchByEmail ? { staffBranchByEmail } : {};
 
   let orderObj = null;
   if (filterOrderCode) {
     const orderSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, filterOrderCode, fetcher).catch(() => null);
     if (orderSnap?.data) {
       orderObj = { ...orderSnap.data, orderCode: orderSnap.data.orderCode || filterOrderCode };
-      if (!canActorViewOrder(actor, orderObj)) {
+      if (!canActorViewOrder(actor, orderObj, scopeOpts)) {
         return jsonResponse(
           { ok: false, error: 'FORBIDDEN', message: 'Ban khong co quyen xem chung tu cua don hang nay.' },
           403,
@@ -454,7 +524,12 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
           ? VOUCHER_SCOPES.ORDER_PAYMENT
           : (vt === VOUCHER_TYPES.PAYMENT ? VOUCHER_SCOPES.ORDER_PAYMENT : 'general_receipt'))
     );
-    const enriched = { ...v, voucherType: vt, voucherScope: effectiveScope };
+    const enriched = {
+      ...v,
+      voucherType: vt,
+      voucherScope: effectiveScope,
+      exportablePdf: computeVoucherExportablePdf({ ...v, voucherType: vt })
+    };
 
     // Backdoor #2 guard: completely strip PC, CQ, COST_ADJUST, operating_expense for Sales
     if (!canSeeActual && isPaymentSensitiveVoucher(enriched)) continue;
@@ -470,7 +545,7 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
       const vDate = normalizeIsoDate(enriched.voucherDate || enriched.createdAt || '', '');
       if (!vDate || !vDate.startsWith(filterMonth)) continue;
     }
-    if (!filterOrderCode && !canActorViewVoucher(actor, enriched)) continue;
+    if (!filterOrderCode && !canActorViewVoucher(actor, enriched, scopeOpts)) continue;
 
     vouchers.push(enriched);
     if (enriched.status !== 'voided') {
@@ -668,6 +743,11 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     120
   );
   const confirmOverpayment = raw.confirmOverpayment === true || body?.confirmOverpayment === true;
+  const confirmIndependentInstallment = raw.confirmIndependentInstallment === true || body?.confirmIndependentInstallment === true;
+  const independentInstallmentReason = sanitizeOpsText(
+    raw.independentInstallmentReason || body?.independentInstallmentReason || raw.reason || body?.reason || '',
+    400
+  );
 
   // PTC NEVER mutates order cash; PT/PC linked to an order (order_payment) and CUSTOMER_REFUND apply to order cash by default unless explicitly opted out
   const explicitOptOut = raw.applyToOrderCash === false || body?.applyToOrderCash === false;
@@ -678,6 +758,12 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     || isCustomerRefund
   );
   const applyToOrderCash = Boolean(requestedApplyCash && orderCode && voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE);
+
+  // Lazy Pre-flight Hydration (Pilot Bug B): collect any legacy pending PTCs for this order (even without bankTxId or activePendingPtcNos)
+  const preflightEnvGuess = raw.dataEnv === 'live' ? 'live' : (raw.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const preflightPtcs = (!isPendingReceipt && voucherType === VOUCHER_TYPES.RECEIPT && orderCode)
+    ? await preflightQueryPendingPtcsForOrder(env, saToken, orderCode, preflightEnvGuess, fetcher)
+    : [];
 
   const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
     let order = null;
@@ -723,6 +809,83 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
 
     if (order) {
       enforceOrderNotLocked(order);
+    }
+
+    // Hybrid Lock + Lazy Pre-flight Hydration (Pilot Bug B): prevent duplicate PT when matching pending PTC exists
+    let hydratedActivePendingPtcNos = null;
+    let coexistingPendingPtcNos = [];
+    if (!isPendingReceipt && voucherType === VOUCHER_TYPES.RECEIPT && order) {
+      const preHydration = buildOrderActivePtcHydration(order, preflightPtcs);
+      let authoritativePtcDocs = preHydration.activeRecords;
+      if (preHydration.activePendingPtcNos.length > 0) {
+        const ptcDocNames = preHydration.activePendingPtcNos.map((no) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
+        const ptcSnapMap = await tx.batchGet(ptcDocNames);
+        const freshDocs = [];
+        for (const no of preHydration.activePendingPtcNos) {
+          const snap = ptcSnapMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
+          if (snap?.exists && snap.data) {
+            const rawSt = String(snap.data.status || 'pending').trim().toLowerCase();
+            const normSt = rawSt === 'approved' ? 'converted' : rawSt;
+            freshDocs.push({ ...snap.data, voucherNo: snap.data.voucherNo || no, status: normSt });
+          } else {
+            freshDocs.push({ voucherNo: no, voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT, status: 'deleted' });
+          }
+        }
+        const postHydration = buildOrderActivePtcHydration(order, freshDocs);
+        hydratedActivePendingPtcNos = postHydration.activePendingPtcNos;
+        authoritativePtcDocs = postHydration.activeRecords;
+      } else {
+        hydratedActivePendingPtcNos = [];
+      }
+
+      const matchingPendingPtcs = authoritativePtcDocs.filter((p) => {
+        const pEnv = p.dataEnv === 'live' ? 'live' : 'pilot';
+        if (pEnv !== dataEnv) return false;
+        const st = String(p.status || 'pending').trim().toLowerCase();
+        if (st !== 'pending') return false;
+        const pendingAmt = p.remainingAmount !== undefined && p.remainingAmount !== null
+          ? Math.max(0, Math.round(Number(p.remainingAmount) || 0))
+          : Math.max(0, Math.round(Number(p.amount) || 0));
+        return pendingAmt === amount;
+      });
+
+      if (matchingPendingPtcs.length > 0) {
+        coexistingPendingPtcNos = matchingPendingPtcs
+          .map((p) => String(p.voucherNo || '').trim().toUpperCase())
+          .filter(Boolean);
+        const allowIndependent = confirmIndependentInstallment === true && independentInstallmentReason.length >= 3;
+        if (!allowIndependent) {
+          throw Object.assign(
+            new Error(
+              confirmIndependentInstallment === true
+                ? `Cần nhập lý do rõ ràng (>= 3 ký tự) khi xác nhận thu độc lập đợt 2 trùng số tiền với PTC (${coexistingPendingPtcNos.join(', ')}).`
+                : `Đơn ${order.orderCode} đang có Phiếu thu chờ (${coexistingPendingPtcNos.join(', ')}) cùng số tiền ${amount}đ. Vui lòng chuyển đổi từ PTC thay vì lập PT mới để tránh cấp đúp, hoặc xác nhận thu độc lập đợt 2 kèm lý do.`
+            ),
+            {
+              status: 409,
+              code: 'PENDING_PTC_DUPLICATE_GUARD',
+              payload: {
+                orderCode: order.orderCode,
+                requestedAmount: amount,
+                pendingPtcNos: coexistingPendingPtcNos,
+                allActivePendingPtcNos: hydratedActivePendingPtcNos,
+                pendingPtcs: matchingPendingPtcs.map((p) => ({
+                  voucherNo: String(p.voucherNo || '').trim().toUpperCase(),
+                  amount: Math.max(0, Math.round(Number(p.amount) || 0)),
+                  remainingAmount: p.remainingAmount !== undefined && p.remainingAmount !== null
+                    ? Math.max(0, Math.round(Number(p.remainingAmount) || 0))
+                    : Math.max(0, Math.round(Number(p.amount) || 0)),
+                  voucherDate: String(p.voucherDate || p.txDate || ''),
+                  bankTxId: String(p.bankTxId || p.linkedBankTxId || ''),
+                  status: String(p.status || 'pending'),
+                  exportablePdf: false
+                })),
+                requiresIndependentConfirmation: true
+              }
+            }
+          );
+        }
+      }
     }
 
     // Tier-2 Overpayment guard when Accountant manually creates PT exceeding remainingReceivable
@@ -846,7 +1009,13 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       voucherDate,
       note,
       status: isPendingReceipt ? 'pending' : 'active',
+      exportablePdf: !isPendingReceipt,
       appliedToOrderCash: applyToOrderCash,
+      ...(coexistingPendingPtcNos.length > 0 && confirmIndependentInstallment ? {
+        independentInstallmentConfirmed: true,
+        independentInstallmentReason,
+        coexistingPendingPtcNos
+      } : {}),
       isCarryForwardAdjustment: Boolean(carryForward),
       carryForwardFromPeriod: carryForward?.sourcePeriodYm || '',
       carryForwardToPeriod: carryForward?.targetOpenPeriodYm || '',
@@ -903,8 +1072,17 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     }
 
     let updatedOrder = order;
-    if (applyToOrderCash && order) {
+    if (isPendingReceipt && order) {
+      const nextOrder = {
+        ...order,
+        activePendingPtcNos: mergeActivePendingPtcNos(order.activePendingPtcNos, { add: voucherNo })
+      };
+      updatedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
+    } else if (applyToOrderCash && order) {
       const nextOrder = { ...order };
+      if (Array.isArray(hydratedActivePendingPtcNos)) {
+        nextOrder.activePendingPtcNos = hydratedActivePendingPtcNos;
+      }
       const groupBit = ACCOUNT_GROUP_BITS[accountGroup] || 0;
       const prevMask = Math.max(0, Math.min(63, Math.floor(Number(order.confirmedAccountMask ?? order.accountMask) || 0)));
 
@@ -985,6 +1163,11 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
         orderCode: voucherDoc.orderCode,
         amount,
         appliedToOrderCash: applyToOrderCash,
+        ...(coexistingPendingPtcNos.length > 0 && confirmIndependentInstallment ? {
+          confirmIndependentInstallment: true,
+          independentInstallmentReason,
+          coexistingPendingPtcNos
+        } : {}),
         carryForwardToPeriod: carryForward?.targetOpenPeriodYm || ''
       }
     });
@@ -1225,6 +1408,7 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
     const updatedPtc = {
       ...ptc,
       status: 'approved',
+      exportablePdf: false,
       allocatedAmount: ptcTotal,
       remainingAmount: 0,
       approvedVoucherNo: ptVoucherNo,
@@ -1285,6 +1469,7 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       txDate,
       note: note || String(ptc.note || ''),
       status: 'active',
+      exportablePdf: true,
       appliedToOrderCash: Boolean(order),
       isCarryForwardAdjustment: Boolean(carryForward),
       carryForwardFromPeriod: carryForward?.sourcePeriodYm || '',
@@ -1385,6 +1570,7 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       nextOrder.customerRefundRequired = Math.max(0, nextReceived - tr);
       nextOrder.customerRefundRemaining = Math.max(0, netRec - tr);
       nextOrder.confirmedAccountMask = prevMask | groupBit;
+      nextOrder.activePendingPtcNos = mergeActivePendingPtcNos(order.activePendingPtcNos, { remove: ptcVoucherNo });
 
       const items = await loadOrderItemsInTx(tx, env, nextOrder);
       if (items.length > 0) {
@@ -1740,6 +1926,7 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
     const updatedOrderSnapshots = [];
     const carryForwards = [];
     const stamp = Date.now();
+    const willExhaustPtc = Math.max(0, ptcTotal - (ptcAllocatedBefore + batchTotal)) === 0;
 
     for (let i = 0; i < loadedEntries.length; i++) {
       const { alloc, order } = loadedEntries[i];
@@ -1806,6 +1993,7 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
         txDate,
         note: note || String(ptc.note || ''),
         status: 'active',
+        exportablePdf: true,
         appliedToOrderCash: true,
         overpaymentConfirmed: Boolean(confirmOverpayment && customerRefundRemaining > 0),
         isCarryForwardAdjustment: Boolean(carryForward),
@@ -1865,6 +2053,9 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
       nextOrder.customerRefundRequired = customerRefundRequired;
       nextOrder.customerRefundRemaining = customerRefundRemaining;
       nextOrder.confirmedAccountMask = prevMask | groupBit;
+      if (willExhaustPtc) {
+        nextOrder.activePendingPtcNos = mergeActivePendingPtcNos(order.activePendingPtcNos, { remove: ptcVoucherNo });
+      }
 
       const items = await loadOrderItemsInTx(tx, env, nextOrder);
       if (items.length > 0) {
@@ -1945,6 +2136,7 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
     const updatedPtc = {
       ...ptc,
       status: nextPtcStatus,
+      exportablePdf: false,
       allocatedAmount: nextPtcAllocated,
       remainingAmount: nextPtcRemaining,
       approvedVoucherNo: nextApprovedNos[nextApprovedNos.length - 1] || '',
@@ -2305,6 +2497,101 @@ async function handleCreateAdjustmentVoucher(env, saToken, actor, config, body, 
   }, 200, corsHeaders);
 }
 
+async function handleVoidVoucher(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  if (!canActorMutateVouchers(actor)) {
+    return forbiddenFinanceMutationResponse(
+      actor,
+      corsHeaders,
+      'Chi Ke toan nghiep vu moi co quyen huy phieu thu cho (PTC) hoac chung tu.'
+    );
+  }
+
+  const voucherNo = cleanOpsDocId(body?.voucherNo || body?.ptcVoucherNo || '', 64);
+  if (!voucherNo) {
+    return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_NO', message: 'Thieu ma phieu can huy.' }, 400, corsHeaders);
+  }
+  const voidReason = sanitizeOpsText(body?.reason || body?.note || '', 400);
+  const nowIso = new Date().toISOString();
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const vDocName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, voucherNo);
+    const vMap = await tx.batchGet([vDocName]);
+    const vSnap = vMap.get(vDocName);
+    if (!vSnap?.exists || !vSnap.data) {
+      throw Object.assign(new Error('VOUCHER_NOT_FOUND'), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+    }
+    const existing = { ...vSnap.data, voucherNo: vSnap.data.voucherNo || voucherNo };
+    const vt = normalizeVoucherType(existing.voucherType);
+    const dataEnv = existing.dataEnv === 'live' ? 'live' : 'pilot';
+
+    if (String(existing.status || '').toLowerCase() === 'voided') {
+      return { alreadyVoided: true, voucher: { ...existing, exportablePdf: false }, orders: [] };
+    }
+
+    const candidateOrderCodes = new Set();
+    const primaryOrderCode = cleanOpsDocId(existing.orderCode || '', 48).toUpperCase();
+    if (primaryOrderCode) candidateOrderCodes.add(primaryOrderCode);
+    if (Array.isArray(existing.suggestedOrderCodes)) {
+      for (const c of existing.suggestedOrderCodes) {
+        const clean = cleanOpsDocId(c || '', 48).toUpperCase();
+        if (clean) candidateOrderCodes.add(clean);
+      }
+    }
+
+    const orderCodes = Array.from(candidateOrderCodes);
+    const updatedOrders = [];
+    if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT && orderCodes.length > 0) {
+      const ordSnapMap = await tx.batchGet(orderCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.ORDERS, c)));
+      for (const c of orderCodes) {
+        const oSnap = ordSnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
+        if (!oSnap?.exists || !oSnap.data) continue;
+        const ord = { ...oSnap.data, orderCode: oSnap.data.orderCode || c };
+        const nextPtcNos = mergeActivePendingPtcNos(ord.activePendingPtcNos, { remove: voucherNo });
+        const synced = await syncOrderAndIndexInTx(tx, env, { ...ord, activePendingPtcNos: nextPtcNos });
+        updatedOrders.push(toOrderFinanceSnapshot(synced, actor));
+      }
+    }
+
+    const voidedVoucher = {
+      ...existing,
+      status: 'voided',
+      exportablePdf: false,
+      voidReason,
+      voidedBy: actor.email,
+      voidedByName: actor.name,
+      voidedAt: nowIso,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, voucherNo, voidedVoucher);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT ? 'cancel_pending_receipt' : 'voucher_void',
+      entityType: 'voucher',
+      entityId: voucherNo,
+      dataEnv,
+      detail: {
+        voucherNo,
+        voucherType: vt,
+        orderCodes,
+        voidReason
+      }
+    });
+
+    return { alreadyVoided: false, voucher: voidedVoucher, orders: updatedOrders };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    alreadyVoided: Boolean(txResult.alreadyVoided),
+    voucherNo,
+    voucher: txResult.voucher,
+    orders: txResult.orders,
+    order: txResult.orders[0] || null
+  }, 200, corsHeaders);
+}
+
 /**
  * 100% READ-ONLY PDF payload fetcher: ZERO Firestore writes, ZERO mutation to actualReceived/actualPaid.
  * Backdoor #3 guard: hard 403 VOUCHER_FORBIDDEN for Sales requesting PC/CQ/COST_ADJUST/operating_expense PDF;
@@ -2330,6 +2617,7 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
   }
 
   const voucher = { ...voucherSnap.data, voucherNo: voucherSnap.data.voucherNo || voucherNo };
+  const vt = normalizeVoucherType(voucher.voucherType);
   if (!canActorSeeActualPaid(actor) && isPaymentSensitiveVoucher(voucher)) {
     return jsonResponse(
       {
@@ -2342,27 +2630,45 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
     );
   }
 
+  const staffBranchByEmail = await loadStaffBranchByEmailMap(env, saToken, actor, fetcher);
+  const scopeOpts = staffBranchByEmail ? { staffBranchByEmail } : {};
+
   let orderObj = null;
   if (voucher.orderCode) {
     const orderCode = cleanOpsDocId(voucher.orderCode).toUpperCase();
     const orderSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, orderCode, fetcher).catch(() => null);
     if (orderSnap?.data) {
       orderObj = { ...orderSnap.data, orderCode: orderSnap.data.orderCode || orderCode };
-      if (!canActorViewOrder(actor, orderObj)) {
+      if (!canActorViewOrder(actor, orderObj, scopeOpts)) {
         return jsonResponse(
           { ok: false, error: 'FORBIDDEN', message: 'Ban khong co quyen xuat phieu cua don hang nay.' },
           403,
           corsHeaders
         );
       }
-    } else if (!canActorViewVoucher(actor, voucher)) {
+    } else if (!canActorViewVoucher(actor, voucher, scopeOpts)) {
       return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403, corsHeaders);
     }
-  } else if (!canActorViewVoucher(actor, voucher)) {
+  } else if (!canActorViewVoucher(actor, voucher, scopeOpts)) {
     return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403, corsHeaders);
   }
 
-  const vt = normalizeVoucherType(voucher.voucherType);
+  if (!computeVoucherExportablePdf({ ...voucher, voucherType: vt })) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'VOUCHER_NOT_EXPORTABLE',
+        exportablePdf: false,
+        voucherNo: voucher.voucherNo,
+        voucherType: vt,
+        status: String(voucher.status || ''),
+        message: 'Phiếu thu chờ (PTC), phiếu chưa xác nhận hoặc phiếu đã hủy không được phép xuất PDF.'
+      },
+      409,
+      corsHeaders
+    );
+  }
+
   if (vt === VOUCHER_TYPES.RECEIPT) {
     const receiptPdf = sanitizeReceiptPdfPayload(voucher, orderObj, {
       companyName: 'CÔNG TY TNHH DU LỊCH TIMES TRAVEL',
@@ -2390,7 +2696,8 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
       createdByName: receiptPdf.issuedByName,
       issuedByName: receiptPdf.issuedByName,
       vatDisclaimer: receiptPdf.vatDisclaimer,
-      status: String(voucher.status || 'active')
+      status: String(voucher.status || 'active'),
+      exportablePdf: true
     };
     const safeOrder = orderObj
       ? {
@@ -2407,6 +2714,7 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
     return jsonResponse({
       ok: true,
       readOnly: true,
+      exportablePdf: true,
       voucher: safeVoucher,
       receiptPdf,
       remainingReceivableAfter: receiptPdf.remainingReceivableAfter,
@@ -2431,7 +2739,8 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
   return jsonResponse({
     ok: true,
     readOnly: true,
-    voucher,
+    exportablePdf: true,
+    voucher: { ...voucher, exportablePdf: true },
     order: toOrderFinanceSnapshot(orderObj, actor),
     companyProfile: {
       name: 'CONG TY TNHH DU LICH TIMES TRAVEL',
@@ -2581,6 +2890,16 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const canSeeActual = canActorSeeActualPaid(actor);
+  const rawYm = String(body?.ym || body?.month || '').trim();
+  const targetYm = /^\d{4}-\d{2}$/.test(rawYm) ? rawYm : getVnDateParts().ym;
+  const isBranchScopedManager = Boolean(
+    actor?.isManager && !actor?.isSuperAdmin && !actor?.isAccountant && !actor?.isFounderViewer && !actor?.canViewAllBranches
+  );
+  const requestedBranchCode = isBranchScopedManager
+    ? formatCanonicalBranchCode(actor.branchCode || actor.branch || '')
+    : formatCanonicalBranchCode(body?.branchCode || body?.branch || '');
+  const staffBranchByEmail = await loadStaffBranchByEmailMap(env, saToken, actor, fetcher);
+  const scopeOpts = staffBranchByEmail ? { staffBranchByEmail } : {};
 
   const activeBucketNames = [];
   for (let i = 0; i < OPS_CONSTANTS.ACTIVE_BUCKETS_COUNT; i++) {
@@ -2616,7 +2935,7 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
     if (normalizeVoucherType(v.voucherType) !== EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) continue;
     if (String(v.status || '').toLowerCase() !== 'pending') continue;
-    if (!canActorViewVoucher(actor, v)) continue;
+    if (!canActorViewVoucher(actor, v, scopeOpts)) continue;
     pendingPtcCount += 1;
     if (vNo) pendingPtcNos.add(vNo);
     const linkedGd = String(v.linkedBankTxId || v.bankTxId || '').trim();
@@ -2653,7 +2972,7 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     if ((inv.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
     const st = String(inv.status || '').toLowerCase();
     if (st !== 'requested' && st !== 'verified') continue;
-    if (!canActorViewOrder(actor, inv)) continue;
+    if (!canActorViewOrder(actor, inv, scopeOpts)) continue;
     pendingVatCount += 1;
   }
 
@@ -2668,8 +2987,11 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     for (const rawVal of Object.values(entries)) {
       const dec = decodeOrderIndexEntry(rawVal);
       if (!dec || dec.isDeleted) continue;
-      if (!canActorViewOrder(actor, dec)) continue;
-      if (dec.status !== OPS_ITEM_STATUSES.CANCELLED && dec.isLocked !== true && dec.commissionStatus !== 'approved') {
+      if (!canActorViewOrder(actor, dec, scopeOpts)) continue;
+      if (requestedBranchCode && resolveScopedRecordBranchCode(dec, scopeOpts) !== requestedBranchCode) continue;
+      const decDateIso = toVnIsoDate(dec.bookedDate || dec.createdAt || dec.checkIn || '');
+      const matchesCommissionYm = body?.allMonths === true || (decDateIso && decDateIso.startsWith(targetYm));
+      if (matchesCommissionYm && isOrderPendingCommission(dec)) {
         pendingCommissionCount += 1;
       }
       if (dec.hasPendingRefund === true) {
@@ -2696,9 +3018,23 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     + recheckCommentsCount
     + pendingRefundOrdersCount;
 
+  const commissionFilterParams = {
+    subTab: 'commissions',
+    tab: 'pending',
+    commissionTab: 'pending',
+    status: 'pending',
+    ym: targetYm,
+    month: targetYm,
+    branchCode: requestedBranchCode,
+    branch: requestedBranchCode
+  };
+
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
+    ym: targetYm,
+    branchCode: requestedBranchCode,
+    commissionFilterParams,
     canMutateVouchers: canActorMutateVouchers(actor),
     canSeeActualPaid: canSeeActual,
     isFounderViewer: Boolean(actor.isFounderViewer),
@@ -2787,6 +3123,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'convert_pending_to_order') {
       return await handleConvertPendingToOrder(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'void_voucher' || action === 'cancel_pending_receipt') {
+      return await handleVoidVoucher(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     if (action === 'create_fund_transfer') {
       return await handleCreateFundTransfer(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
