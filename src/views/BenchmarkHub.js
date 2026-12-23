@@ -1439,10 +1439,10 @@ export function createBenchmarkHub(host, opts) {
       if (!applyStopModule(syncMod)) {
         renderStopFallback(false);
         loadStopSalesBannerModule(opts.stopSalesBannerView).then((mod) => {
-          if (alertBox.isConnected && applyStopModule(mod)) {
+          if (typeof document !== 'undefined' && alertBox.isConnected && applyStopModule(mod)) {
             hydratePaneOverrides(alertBox, 'home', { notifyZones: false });
           }
-        });
+        }).catch(() => {});
       }
       rightPane.append(alertBox);
     }
@@ -3734,10 +3734,10 @@ export function createBenchmarkHub(host, opts) {
     if (!applyLtModule(syncLtMod)) {
       renderLtFallback();
       loadLandtourGridModule(opts.landtourGridView).then((mod) => {
-        if (grid.isConnected && applyLtModule(mod)) {
+        if (typeof document !== 'undefined' && grid.isConnected && applyLtModule(mod)) {
           hydratePaneOverrides(rightPane, 'landtours', { notifyZones: false });
         }
-      });
+      }).catch(() => {});
     }
     sec.append(grid, makeDynAnchor('landtours:bottom'));
     rightPane.append(sec);

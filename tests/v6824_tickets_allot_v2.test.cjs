@@ -337,9 +337,11 @@ test('v6.8.24 Mục #23 [4/7]: BenchmarkHub Allotment V2 hides "Xem quỹ" for C
       held: 1,
       netPrice: 2500000,
       nights: [
+        // Updated per The 19 (#14): CTV Allotment only displays verified AVAILABLE (> 0) nights;
+        // 5 AVAILABLE nights preserve the >3-nights collapse/expand test while #14 filtering is tested in v6828_hub_allotment.test.cjs.
         { date: '2026-12-26', roomType: 'Deluxe Ocean', available: 4, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
-        { date: '2026-12-27', roomType: 'Deluxe Ocean', available: 0, status: 'SOLD_OUT', ctvPriceVnd: 3200000 },
-        { date: '2026-12-28', roomType: 'Deluxe Ocean', available: null, status: 'NEED_SALES_CHECK', ctvPriceVnd: null },
+        { date: '2026-12-27', roomType: 'Deluxe Ocean', available: 2, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
+        { date: '2026-12-28', roomType: 'Deluxe Ocean', available: 1, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
         { date: '2026-12-29', roomType: 'Deluxe Ocean', available: 6, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
         { date: '2026-12-30', roomType: 'Deluxe Ocean', available: 3, status: 'AVAILABLE', ctvPriceVnd: 3200000 }
       ]
