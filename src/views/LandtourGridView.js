@@ -1,0 +1,628 @@
+/* TimesTravelCTV v6.8.28 | Landtour V2 Compact Catalog Grid & Data Normalizer (#11 + #18 P1)
+ * - Desktop: 3-column grid (>= 1200px), 2-column tablet, 16:9 cover (125-150px, ~250px total card height)
+ * - Mobile: 1-column compact horizontal rows (90-110px square thumb left, info/price right, 120-140px tall, >= 3 cards in 390x844)
+ * - Default cover crops top scenic photo from the 6 official WebP itinerary images via CSS object-fit: cover; object-position: top center
+ * - Admin custom cover button isolated from vertical scheduleImageUrl
+ * - Ba Na Hills 4-group price splitter (strips 'BÀ NÀ 1.1.25' & glued audience strings from title)
+ * - Linh Ung - Ngu Hanh Son - Hoi An (13:30-21:00) cleanly separated from DN - Ngu Hanh Son - Hoi An
+ * - Rung Dua - Hoi An strictly shows 'Cần kiểm giá' (never auto-attaches 750.000đ) unless priceVerified === true
+ * - Zero Unicode Emoji
+ */
+
+import { formatPrice } from '../PortalData.js';
+import {
+  resolveLandtourItineraryKey,
+  resolveLandtourItineraryImage,
+  resolveLandtourCoverImage,
+  getRuntimeLandtourItineraryOverrides,
+  getRuntimeLandtourCoverOverrides
+} from './LandtourDocViewer.js';
+
+const VERSION_LABEL_RE = /\b(?:BÀ\s*NÀ|BA\s*NA|NGŨ\s*HÀNH\s*SƠN|NGU\s*HANH\s*SON|NÚI\s*THẦN\s*TÀI|NUI\s*THAN\s*TAI|CÙ\s*LAO\s*CHÀM|CU\s*LAO\s*CHAM|HUẾ|HUE|RỪNG\s*DỪA|RUNG\s*DUA)\s*\d{1,2}\.\d{1,2}\.\d{2,4}\b/giu;
+const STANDALONE_VER_DATE_RE = /\s*(?:[-–—|/·]?\s*)?\b\d{1,2}\.\d{1,2}\.\d{2,4}\b/g;
+const GLUED_AUDIENCE_RE = /\s*(?:[-–—|/·:]*\s*)?(?:Khách\s+Việt\s+Nam|Khách\s+Quốc\s+tế|Khách\s+Đà\s+Nẵng|Khách\s+nước\s+ngoài|Người\s+lớn|Trẻ\s+em|Có\s+buffet|Không\s+buffet)\b[\s\S]*$/iu;
+const OLD_NHS_TIME_RE = /\b16(?::00|h00|h)\s*[–—-]\s*21(?::00|h00|h)\b/gi;
+const LINH_UNG_TIME = '13:30–21:00';
+const LEADING_BULLET_RE = /^(?:\s*(?:[\u2022\u25AA\u25AB\u25CF\u25E6\u25C6\u25C7\u25A0\u25A1\u2713\u2714\u27A4\u27A2\u25B8\u25BA*]+|[-–—]+|\+(?=\s))\s*)+/;
+
+const TOUR_NOTE_SIGNATURES = Object.freeze([
+  { key: 'dn-ba-na-hills', rx: /\b(?:BA\s+NA|CAU\s+VANG|SUN\s+WORLD\s+BA\s+NA)\b/i },
+  { key: 'dn-cu-lao-cham', rx: /\b(?:CU\s+LAO\s+CHAM|CANO\s+CAO\s+TOC|LAN\s+NGAM\s+SAN\s+HO)\b/i },
+  { key: 'dn-nui-than-tai', rx: /\b(?:NUI\s+THAN\s+TAI|THAN\s+TAI|SUOI\s+KHOANG\s+NONG)\b/i },
+  { key: 'dn-hue', rx: /\b(?:CO\s+DO\s+HUE|DAI\s+NOI|LANG\s+KHAI\s+DINH|TOUR\s+HUE|DI\s+HUE|CHUA\s+THIEN\s+MU)\b/i },
+  { key: 'dn-rung-dua-hoi-an', rx: /\b(?:RUNG\s+DUA|BAY\s+MAU|THUYEN\s+THUNG)\b/i },
+  { key: 'dn-ngu-hanh-son-hoi-an', rx: /\b(?:NGU\s+HANH\s+SON|LINH\s+UNG|CHUA\s+LINH\s+UNG)\b/i },
+  { key: 'dn-vinpearl', rx: /\b(?:VINPEARL|VINWONDERS?|NAM\s+HOI\s+AN)\b/i }
+]);
+
+const BA_NA_GROUP_DEFS = Object.freeze([
+  { key: 'vn_buffet', label: 'Khách Việt Nam (Có Buffet)', market: 'vn', buffet: true },
+  { key: 'vn_no_buffet', label: 'Khách Việt Nam (Không Buffet)', market: 'vn', buffet: false },
+  { key: 'intl_buffet', label: 'Khách Quốc tế (Có Buffet)', market: 'intl', buffet: true },
+  { key: 'intl_no_buffet', label: 'Khách Quốc tế (Không Buffet)', market: 'intl', buffet: false }
+]);
+
+function foldAscii(raw) {
+  return String(raw || '')
+    .normalize('NFC')
+    .replace(/Đ/g, 'D')
+    .replace(/đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripVersionLabels(raw) {
+  return String(raw || '')
+    .normalize('NFC')
+    .replace(VERSION_LABEL_RE, ' ')
+    .replace(STANDALONE_VER_DATE_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[-–—|/·:\s]+|[-–—|/·:\s]+$/g, '')
+    .trim();
+}
+
+function cleanShortTourTitle(rawTitle) {
+  let s = String(rawTitle || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (!s) return 'Chương trình tour';
+  s = s.replace(GLUED_AUDIENCE_RE, '').trim();
+  s = stripVersionLabels(s);
+  s = s.replace(/\s{2,}/g, ' ').replace(/[-–—|/·:\s]+$/g, '').trim();
+  return s || 'Chương trình tour';
+}
+
+function parseVndNumber(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.round(raw));
+  const s = String(raw || '').trim();
+  if (!s) return 0;
+  // Exclude date tokens like 1.1.25 / 20.09.2026 before reading currency
+  const noDates = s.replace(/\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g, ' ');
+  const m = noDates.match(/\b(\d{1,3}(?:[.,]\d{3})+|\d{5,8})\b/);
+  if (!m) return 0;
+  const n = Number(m[1].replace(/[.,]/g, ''));
+  return Number.isFinite(n) && n >= 10000 ? Math.round(n) : 0;
+}
+
+function classifyBaNaRow(label) {
+  const f = foldAscii(label);
+  const isIntl = /\b(?:QUOC\s+TE|NUOC\s+NGOAI|INBOUND|FOREIGN|FOREIGNER|QT)\b/.test(f);
+  const isLocalDn = /\b(?:NGUOI\s+DA\s+NANG|KHACH\s+DA\s+NANG|NOI\s+TINH)\b/.test(f);
+  const isVn = !isIntl && (/\b(?:VIET\s+NAM|NOI\s+DIA|VN|DOMESTIC)\b/.test(f) || isLocalDn);
+  const isNoBuffet = /\b(?:KHONG\s+(?:AN\s+)?BUFFET|KO\s+BUFFET|CHUA\s+BUFFET|NO\s+BUFFET|KHONG\s+AN\s+TRUA)\b/.test(f);
+  const isBuffet = !isNoBuffet && /\b(?:CO\s+(?:AN\s+)?BUFFET|BUFFET|AN\s+TRUA|TRON\s+GOI)\b/.test(f);
+  const isChild = /\b(?:TRE\s+EM|TE|1M\s*[-–]?\s*1M4|CHILD)\b/.test(f);
+
+  let groupKey = 'other';
+  if (isIntl && isNoBuffet) groupKey = 'intl_no_buffet';
+  else if (isIntl) groupKey = 'intl_buffet';
+  else if (isVn && isNoBuffet) groupKey = 'vn_no_buffet';
+  else if (isVn) groupKey = 'vn_buffet';
+  else if (isNoBuffet) groupKey = 'vn_no_buffet';
+  else if (isBuffet) groupKey = 'vn_buffet';
+
+  return { groupKey, isIntl, isVn, isBuffet, isNoBuffet, isChild };
+}
+
+function splitGluedBaNaText(text) {
+  const s = String(text || '').normalize('NFC').replace(VERSION_LABEL_RE, ' ').trim();
+  if (!s) return [];
+  const segRegex = /(Khách\s+Việt\s+Nam|Khách\s+Quốc\s+tế|Khách\s+nước\s+ngoài|Khách\s+Đà\s+Nẵng|Trẻ\s+em(?:\s*1m\s*[-–]\s*1m4)?|Người\s+lớn)/giu;
+  const matches = [...s.matchAll(segRegex)];
+  if (!matches.length) return [];
+
+  const rows = [];
+  for (let i = 0; i < matches.length; i++) {
+    const start = matches[i].index;
+    const end = i + 1 < matches.length ? matches[i + 1].index : s.length;
+    const chunk = s.slice(start, end).replace(/^[|·/;\-\s]+|[|·/;\-\s]+$/g, '').trim();
+    if (!chunk) continue;
+    const price = parseVndNumber(chunk);
+    const label = chunk
+      .replace(/[:\-–—]?\s*\d{1,3}(?:[.,]\d{3})+\s*(?:đ|vnd|vnđ)?(?:\s*\/\s*khách)?/giu, '')
+      .replace(/\s+/g, ' ')
+      .replace(/[-–—:|/\s]+$/g, '')
+      .trim();
+    if (!label) continue;
+    rows.push({
+      label,
+      retailPrice: price,
+      agencyPrice: price,
+      unit: 'khách'
+    });
+  }
+  return rows;
+}
+
+/**
+ * Splits & normalizes ĐN – Bà Nà Hills title and 4 clean price groups:
+ * 1. Khách Việt Nam (Có Buffet)
+ * 2. Khách Việt Nam (Không Buffet)
+ * 3. Khách Quốc tế (Có Buffet)
+ * 4. Khách Quốc tế (Không Buffet)
+ * Strips version markers like 'BÀ NÀ 1.1.25' and glued audience strings from the title.
+ */
+export function splitBaNaPriceGroups(rawTitle, rawPrices = []) {
+  const cleanTitle = cleanShortTourTitle(rawTitle);
+  const inputPrices = Array.isArray(rawPrices) ? rawPrices : [];
+
+  let flatRows = [];
+  for (const row of inputPrices) {
+    if (!row || typeof row !== 'object') continue;
+    const rawLabel = String(row.label || '').normalize('NFC').replace(VERSION_LABEL_RE, ' ').replace(/\s+/g, ' ').trim();
+    const retailPrice = parseVndNumber(row.retailPrice);
+    const agencyPrice = parseVndNumber(row.agencyPrice);
+    const unit = String(row.unit || 'khách').trim() || 'khách';
+
+    // If a single row glued multiple audience segments together without explicit distinct prices, split it
+    const multiAudience = (rawLabel.match(/(?:Khách\s+Việt\s+Nam|Khách\s+Quốc\s+tế|Khách\s+nước\s+ngoài)/giu) || []).length > 1;
+    if (multiAudience) {
+      const splitRows = splitGluedBaNaText(rawLabel);
+      if (splitRows.length) {
+        flatRows.push(...splitRows);
+        continue;
+      }
+    }
+
+    flatRows.push({
+      label: rawLabel || 'Tiêu chuẩn',
+      retailPrice,
+      agencyPrice,
+      unit
+    });
+  }
+
+  // Also rescue glued segments from rawTitle ONLY if inputPrices was empty
+  if (!flatRows.length && typeof rawTitle === 'string') {
+    const m = rawTitle.match(GLUED_AUDIENCE_RE);
+    if (m && m[0]) {
+      flatRows = splitGluedBaNaText(m[0]);
+    }
+  }
+
+  const buckets = new Map();
+  for (const def of BA_NA_GROUP_DEFS) {
+    buckets.set(def.key, {
+      key: def.key,
+      label: def.label,
+      market: def.market,
+      buffet: def.buffet,
+      rows: [],
+      minAgencyPrice: null,
+      minRetailPrice: null
+    });
+  }
+  const extraRows = [];
+
+  // Track last market context for child rows like "Trẻ em 1m-1m4" following a market row
+  let lastGroupKey = 'vn_buffet';
+
+  for (const r of flatRows) {
+    const cls = classifyBaNaRow(r.label);
+    let targetKey = cls.groupKey;
+    if (targetKey === 'other' && cls.isChild) {
+      targetKey = lastGroupKey;
+    }
+    if (buckets.has(targetKey)) {
+      lastGroupKey = targetKey;
+      const b = buckets.get(targetKey);
+      b.rows.push(r);
+      const effAgency = r.agencyPrice > 0 ? r.agencyPrice : r.retailPrice;
+      if (effAgency > 0 && (b.minAgencyPrice === null || effAgency < b.minAgencyPrice)) {
+        b.minAgencyPrice = effAgency;
+      }
+      if (r.retailPrice > 0 && (b.minRetailPrice === null || r.retailPrice < b.minRetailPrice)) {
+        b.minRetailPrice = r.retailPrice;
+      }
+    } else {
+      extraRows.push(r);
+    }
+  }
+
+  const groups = [...buckets.values()].filter((g) => g.rows.length > 0);
+  if (extraRows.length) {
+    const agencyNums = extraRows.map((x) => x.agencyPrice || x.retailPrice).filter((n) => n > 0);
+    const retailNums = extraRows.map((x) => x.retailPrice).filter((n) => n > 0);
+    groups.push({
+      key: 'other',
+      label: 'Tùy chọn khác',
+      market: 'other',
+      buffet: null,
+      rows: extraRows,
+      minAgencyPrice: agencyNums.length ? Math.min(...agencyNums) : null,
+      minRetailPrice: retailNums.length ? Math.min(...retailNums) : null
+    });
+  }
+
+  return {
+    cleanTitle,
+    groups,
+    prices: flatRows
+  };
+}
+
+function detectMentionedTourKeys(lineText) {
+  const f = foldAscii(lineText);
+  if (!f) return [];
+  const hits = [];
+  for (const sig of TOUR_NOTE_SIGNATURES) {
+    if (sig.rx.test(f)) hits.push(sig.key);
+  }
+  return hits;
+}
+
+/**
+ * Filters mixed Landtour notes / child policy lines so ONLY notes belonging to `tourName`
+ * (or tour-agnostic general notes) are kept; notes naming a different tour are excluded.
+ */
+export function filterTourNotesForTour(tourName, allNotes) {
+  const rawList = Array.isArray(allNotes)
+    ? allNotes
+    : (typeof allNotes === 'string' && allNotes.trim() ? allNotes.split(/\r?\n/) : []);
+
+  if (!rawList.length) return [];
+
+  const targetKey = resolveLandtourItineraryKey({ title: tourName });
+  const out = [];
+  const seen = new Set();
+
+  for (const entry of rawList) {
+    const rawStr = typeof entry === 'string' ? entry : String(entry?.text || entry?.note || '');
+    const parts = rawStr.normalize('NFC').split(/\r?\n/);
+    for (const part of parts) {
+      const rawLine = part.replace(LEADING_BULLET_RE, '').trim();
+      if (!rawLine) continue;
+
+      // Detect tour mentions BEFORE stripping version labels (e.g. 'Bà Nà 1.1.25')
+      const mentioned = detectMentionedTourKeys(rawLine);
+      if (mentioned.length > 0 && targetKey) {
+        if (!mentioned.includes(targetKey)) continue;
+      }
+
+      const cleaned = rawLine
+        .replace(STANDALONE_VER_DATE_RE, ' ')
+        .replace(/\s+:/g, ':')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!cleaned) continue;
+
+      const dedupeKey = cleaned.toLowerCase();
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push(cleaned);
+    }
+  }
+
+  return out;
+}
+
+function detectLinhUngVsNhsVariant(lt) {
+  const fTitle = foldAscii(`${lt?.title || ''} ${lt?.name || ''}`);
+  const fAll = foldAscii(`${lt?.title || ''} ${lt?.name || ''} ${lt?.shortDesc || ''} ${lt?.programCellText || ''}`);
+  if (/\bLINH\s+UNG\b/.test(fTitle) || /\bCHUA\s+LINH\s+UNG\b/.test(fAll) || String(lt?.tourKey || '').trim() === 'dn-linh-ung-nhs-hoi-an') {
+    return 'linh-ung-nhs-hoi-an';
+  }
+  if (/\bNGU\s+HANH\s+SON\b/.test(fTitle)) {
+    return 'nhs-hoi-an';
+  }
+  return '';
+}
+
+function resolveKindBadgeLabel(lt) {
+  if (lt?.kind === 'package') return 'Tour trọn gói';
+  const f = foldAscii(`${lt?.title || ''} ${lt?.shortDesc || ''} ${lt?.departure || ''}`);
+  if (/\b(?:BA\s+NA|NUI\s+THAN\s+TAI|THAN\s+TAI|HUE)\b/.test(f)) return 'Tour trong ngày';
+  return 'Tour ghép';
+}
+
+/**
+ * Pure Landtour V2 normalizer (#11 + #18 P1):
+ * - Separates Linh Ung - Ngu Hanh Son - Hoi An (13:30-21:00) from DN - Ngu Hanh Son - Hoi An
+ * - Splits Ba Na Hills 4 price groups & strips 'BÀ NÀ 1.1.25' / glued audience strings
+ * - Guards Rung Dua - Hoi An -> 'Cần kiểm giá' unless priceVerified === true (never auto-attaches 750.000đ)
+ * - Resolves coverUrl separately from vertical scheduleImageUrl (auto-crops top scenic photo from 6 official WebP itineraries)
+ * - Filters tour notes/childPolicy to only notes matching this tour
+ */
+export function normalizeLandtourItemV2(lt, opts = {}) {
+  if (!lt || typeof lt !== 'object') {
+    return {
+      id: '',
+      kind: 'landtour',
+      tourKey: '',
+      tourVariant: '',
+      title: 'Chương trình tour',
+      rawTitle: '',
+      destination: '',
+      departure: '',
+      badgeLabel: 'Tour ghép',
+      shortDesc: '',
+      coverUrl: '',
+      coverSource: 'none',
+      isCroppedFromItinerary: false,
+      scheduleImageUrl: '',
+      prices: [],
+      priceGroups: [],
+      minAgencyPrice: null,
+      priceStatus: 'CONTACT',
+      priceDisplay: 'Liên hệ',
+      canBookDirect: true,
+      childPolicyLines: [],
+      noteLines: []
+    };
+  }
+
+  const designOverrides = opts.designOverrides !== undefined
+    ? opts.designOverrides
+    : (opts.design || {
+        landtourItineraryImages: getRuntimeLandtourItineraryOverrides() || {},
+        landtourCoverImages: getRuntimeLandtourCoverOverrides() || {}
+      });
+
+  const rawTitle = String(lt.title || lt.name || '').normalize('NFC').trim();
+  const tourKey = resolveLandtourItineraryKey(lt) || String(lt.tourKey || '').trim();
+  const isBaNa = tourKey === 'dn-ba-na-hills';
+  const isRungDua = tourKey === 'dn-rung-dua-hoi-an';
+  const nhsVariant = detectLinhUngVsNhsVariant(lt);
+
+  let cleanTitle = cleanShortTourTitle(rawTitle);
+  let normalizedPrices = Array.isArray(lt.prices)
+    ? lt.prices.map((r) => ({
+        label: stripVersionLabels(r?.label || 'Tiêu chuẩn') || 'Tiêu chuẩn',
+        retailPrice: parseVndNumber(r?.retailPrice),
+        agencyPrice: parseVndNumber(r?.agencyPrice),
+        unit: String(r?.unit || 'khách').trim() || 'khách'
+      }))
+    : [];
+  let priceGroups = [];
+
+  if (isBaNa) {
+    const baNa = splitBaNaPriceGroups(rawTitle, lt.prices);
+    cleanTitle = baNa.cleanTitle;
+    normalizedPrices = baNa.prices;
+    priceGroups = baNa.groups;
+  }
+
+  // Departure time handling: strictly separate Linh Ung (13:30–21:00) vs plain Ngu Hanh Son – Hoi An
+  let departure = String(lt.departure || lt.schedule || lt.timeSlot || '').normalize('NFC').trim();
+  if (nhsVariant === 'linh-ung-nhs-hoi-an') {
+    if (!departure || OLD_NHS_TIME_RE.test(departure)) {
+      OLD_NHS_TIME_RE.lastIndex = 0;
+      departure = departure ? departure.replace(OLD_NHS_TIME_RE, LINH_UNG_TIME) : LINH_UNG_TIME;
+    }
+    OLD_NHS_TIME_RE.lastIndex = 0;
+    cleanTitle = cleanTitle.replace(OLD_NHS_TIME_RE, LINH_UNG_TIME);
+    OLD_NHS_TIME_RE.lastIndex = 0;
+  }
+
+  const cleanShortDesc = stripVersionLabels(lt.shortDesc || '');
+  const scheduleImg = resolveLandtourItineraryImage(lt, designOverrides);
+  const coverImg = resolveLandtourCoverImage(lt, designOverrides);
+
+  // Price computation + Rừng Dừa strict 'Cần kiểm giá' guard (NEVER auto-attach 750.000đ)
+  let minAgencyPrice = null;
+  let priceStatus = 'CONTACT';
+  let priceDisplay = 'Liên hệ';
+  let canBookDirect = true;
+
+  if (isRungDua && lt.priceVerified !== true) {
+    // Strip any unverified / mismatched 750.000đ price from display until verified on File Chuẩn
+    normalizedPrices = [];
+    priceGroups = [];
+    minAgencyPrice = null;
+    priceStatus = 'NEEDS_PRICE_CHECK';
+    priceDisplay = 'Cần kiểm giá';
+    canBookDirect = false;
+  } else {
+    const candidateNums = normalizedPrices
+      .map((p) => (p.agencyPrice > 0 ? p.agencyPrice : p.retailPrice))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    if (candidateNums.length) {
+      minAgencyPrice = Math.min(...candidateNums);
+      priceStatus = 'OK';
+      priceDisplay = formatPrice(minAgencyPrice);
+    }
+  }
+
+  const childPolicyLines = filterTourNotesForTour(cleanTitle, lt.childPolicy);
+  const noteLines = filterTourNotesForTour(cleanTitle, lt.notes);
+
+  return {
+    ...lt,
+    id: String(lt.id || ''),
+    kind: lt.kind === 'package' ? 'package' : 'landtour',
+    tourKey,
+    tourVariant: nhsVariant || tourKey,
+    title: cleanTitle,
+    rawTitle,
+    destination: String(lt.destination || 'Đà Nẵng').normalize('NFC').trim(),
+    departure: departure || 'Theo lịch trình',
+    badgeLabel: resolveKindBadgeLabel(lt),
+    shortDesc: cleanShortDesc,
+    coverUrl: coverImg?.url || '',
+    coverSource: coverImg?.source || 'none',
+    isCroppedFromItinerary: Boolean(coverImg?.isCroppedFromItinerary),
+    scheduleImageUrl: scheduleImg?.url || String(lt.scheduleImageUrl || '').trim(),
+    prices: normalizedPrices,
+    priceGroups,
+    minAgencyPrice,
+    priceStatus,
+    priceDisplay,
+    canBookDirect,
+    childPolicyLines,
+    noteLines
+  };
+}
+
+function el(tag, text, cls) {
+  const n = globalThis.document.createElement(tag);
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  if (cls) n.className = cls;
+  return n;
+}
+
+function createClockSvg() {
+  const doc = globalThis.document;
+  if (!doc || typeof doc.createElementNS !== 'function') return null;
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '13');
+  svg.setAttribute('height', '13');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.setAttribute('class', 'tt-ltv2-clock-ico');
+  const circle = doc.createElementNS(ns, 'circle');
+  circle.setAttribute('cx', '8');
+  circle.setAttribute('cy', '8');
+  circle.setAttribute('r', '6.5');
+  circle.setAttribute('fill', 'none');
+  circle.setAttribute('stroke', 'currentColor');
+  circle.setAttribute('stroke-width', '1.4');
+  const hand = doc.createElementNS(ns, 'path');
+  hand.setAttribute('d', 'M8 4.5V8l2.5 1.5');
+  hand.setAttribute('fill', 'none');
+  hand.setAttribute('stroke', 'currentColor');
+  hand.setAttribute('stroke-width', '1.4');
+  hand.setAttribute('stroke-linecap', 'round');
+  hand.setAttribute('stroke-linejoin', 'round');
+  svg.append(circle, hand);
+  return svg;
+}
+
+/**
+ * Renders the compact Landtour V2 catalog grid:
+ * - Desktop: 3 columns (>= 1200px), 2 columns tablet, 16:9 cover (125-150px), ~250px total height
+ * - Mobile: 1 column horizontal compact cards (90-110px square thumb left, info/price/CTA right, 120-140px tall)
+ * - No pink TIMES TRAVEL watermark frame
+ * - Supports both `renderLandtourGridV2(container, items, opts)` and `renderLandtourGridV2(items, opts)`
+ */
+export function renderLandtourGridV2(container, items, opts = {}) {
+  let hostEl = container;
+  let list = items;
+  let options = opts;
+  if (Array.isArray(container)) {
+    hostEl = null;
+    list = container;
+    options = items && typeof items === 'object' ? items : {};
+  }
+
+  const safeList = Array.isArray(list) ? list : [];
+  const canEditCover = Boolean(options.canEditCover || options.isAdmin || options.canWriteContent);
+  const grid = el('div', undefined, 'tt-ltv2-grid tt-lt-grid');
+  grid.setAttribute('data-tt-landtour-grid', 'v2');
+
+  if (!safeList.length) {
+    grid.append(el('p', 'Chưa có bài viết Landtour / Tour trọn gói nào khớp bộ lọc.', 'p4note tt-ltv2-empty'));
+    if (hostEl && typeof hostEl.append === 'function') {
+      if (options.clearContainer) hostEl.replaceChildren(grid);
+      else hostEl.append(grid);
+    }
+    return grid;
+  }
+
+  for (const rawItem of safeList) {
+    if (!rawItem || rawItem.active === false) continue;
+    const item = normalizeLandtourItemV2(rawItem, options);
+
+    const card = el('article', undefined, 'tt-ltv2-card tt-lt-card');
+    card.setAttribute('data-tt-slot', 'card');
+    card.setAttribute('data-tt-entity-id', item.id);
+    if (item.tourKey) card.setAttribute('data-tt-tour-key', item.tourKey);
+    if (item.tourVariant) card.setAttribute('data-tt-tour-variant', item.tourVariant);
+    card.setAttribute('data-tt-price-status', item.priceStatus);
+
+    const thumb = el('div', undefined, 'tt-ltv2-thumb');
+    if (item.coverUrl) {
+      const img = el('img', undefined, 'tt-ltv2-thumb-img' + (item.isCroppedFromItinerary ? ' is-itinerary-crop' : ''));
+      img.src = item.coverUrl;
+      img.alt = item.title;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.setAttribute('data-tt-slot', 'card-thumb');
+      img.setAttribute('data-tt-cover-source', item.coverSource);
+      img.onerror = () => {
+        img.remove();
+        thumb.classList.add('is-fallback');
+      };
+      thumb.append(img);
+    } else {
+      thumb.classList.add('is-fallback');
+      thumb.append(el('span', item.destination || 'Landtour', 'tt-ltv2-thumb-fallback'));
+    }
+
+    const badge = el('span', item.badgeLabel, 'tt-ltv2-badge' + (item.kind === 'package' ? ' is-package' : ''));
+    badge.setAttribute('data-tt-slot', 'card-badge');
+    thumb.append(badge);
+
+    if (canEditCover) {
+      const editCoverBtn = el('button', item.coverSource === 'custom_cover' || item.coverSource === 'admin_cover_override' || item.coverSource === 'tour_cover' ? 'Đổi ảnh bìa' : 'Thêm ảnh bìa', 'tt-ltv2-cover-btn');
+      editCoverBtn.type = 'button';
+      editCoverBtn.setAttribute('data-tt-edit-cover', '1');
+      editCoverBtn.setAttribute('data-tt-tour-key', item.tourKey || item.id);
+      editCoverBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        options.onEditCover?.(item, rawItem);
+      };
+      thumb.append(editCoverBtn);
+    }
+
+    const body = el('div', undefined, 'tt-ltv2-body');
+    const metaText = item.kind === 'package'
+      ? [item.badgeLabel, item.destination].filter(Boolean).join(' · ')
+      : [item.destination, 'Khởi hành hằng ngày'].filter(Boolean).join(' · ');
+    const meta = el('p', metaText, 'tt-ltv2-meta');
+    meta.setAttribute('data-tt-slot', 'card-meta');
+
+    const title = el('h3', item.title, 'tt-ltv2-title');
+    title.setAttribute('data-tt-slot', 'card-title');
+
+    const timeRow = el('p', undefined, 'tt-ltv2-time');
+    timeRow.setAttribute('data-tt-slot', 'card-time');
+    const clockSvg = createClockSvg();
+    if (clockSvg) timeRow.append(clockSvg);
+    timeRow.append(el('span', item.departure, 'tt-ltv2-time-text'));
+
+    const foot = el('div', undefined, 'tt-ltv2-foot');
+    const priceWrap = el('div', undefined, 'tt-ltv2-price-wrap');
+    priceWrap.setAttribute('data-tt-price-guard', '1');
+    if (item.priceStatus === 'NEEDS_PRICE_CHECK') {
+      priceWrap.append(
+        el('span', 'Giá CTV từ', 'tt-ltv2-price-label'),
+        el('strong', 'Cần kiểm giá', 'tt-ltv2-price is-check-price')
+      );
+    } else if (item.minAgencyPrice && item.minAgencyPrice > 0) {
+      priceWrap.append(
+        el('span', 'Giá CTV từ', 'tt-ltv2-price-label'),
+        el('strong', item.priceDisplay, 'tt-ltv2-price')
+      );
+    } else {
+      priceWrap.append(
+        el('span', 'Giá CTV', 'tt-ltv2-price-label'),
+        el('strong', 'Liên hệ', 'tt-ltv2-price is-contact')
+      );
+    }
+
+    const cta = el('span', 'Xem tour →', 'tt-ltv2-cta');
+    cta.setAttribute('data-tt-slot', 'card-cta');
+
+    foot.append(priceWrap, cta);
+    body.append(meta, title, timeRow, foot);
+    card.append(thumb, body);
+
+    card.onclick = () => {
+      options.onSelect?.(item, rawItem);
+    };
+
+    grid.append(card);
+  }
+
+  if (hostEl && typeof hostEl.append === 'function') {
+    if (options.clearContainer) hostEl.replaceChildren(grid);
+    else hostEl.append(grid);
+  }
+  return grid;
+}
+
+export const renderLandtourGridCompact = renderLandtourGridV2;
