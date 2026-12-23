@@ -39,7 +39,8 @@ const STATUS_META = Object.freeze({
   waiting_supplier: { label: 'Chờ NCC', cls: 'st-waiting_supplier' },
   draft_unsent: { label: 'Chưa gửi', cls: 'st-draft_unsent' },
   completed: { label: 'Đã hoàn thành', cls: 'st-completed' },
-  cancelled: { label: 'Đã hủy', cls: 'st-cancelled' },
+  partially_cancelled: { label: 'HỦY MỘT PHẦN', cls: 'st-partially_cancelled' },
+  cancelled: { label: 'ĐÃ HỦY', cls: 'st-cancelled' },
   send_error: { label: 'Cần xử lý', cls: 'st-send_error' }
 });
 
@@ -49,6 +50,7 @@ const STATUS_OPTIONS = Object.freeze([
   { value: 'waiting_supplier', label: 'Chờ NCC' },
   { value: 'confirmed', label: 'Đã xác nhận' },
   { value: 'completed', label: 'Đã hoàn thành' },
+  { value: 'partially_cancelled', label: 'Hủy một phần' },
   { value: 'cancelled', label: 'Đã hủy' },
   { value: 'send_error', label: 'Cần xử lý / Gửi lỗi' }
 ]);
@@ -276,8 +278,30 @@ function resolveCustomerLineText(order) {
 function resolveCommissionStatus(order) {
   const raw = String(order?.commissionStatus || '').trim().toLowerCase();
   if (raw === 'rejected') return 'rejected';
-  if (raw === 'approved' || raw === 'locked' || order?.isLocked === true) return 'approved';
+  if (raw === 'approved' || raw === 'paid') return 'approved';
   return 'pending';
+}
+
+function isOrderCancelledOrPartial(order) {
+  const st = String(order?.status || '').trim().toLowerCase();
+  return st === 'cancelled' || st === 'partially_cancelled';
+}
+
+function isAdminSoftDeleteEligible(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (order.isDeleted === true || order.status === 'deleted') return false;
+  if (order.supplierCodeConfirmed === true) return false;
+  if (String(order.primarySupplierCodeRef || '').trim()) return false;
+  if (String(order.supplierCodeRef || '').trim()) return false;
+  if (Array.isArray(order.items) && order.items.some((it) => String(it?.supplierCodeRef || '').trim())) {
+    return false;
+  }
+  const actualReceived = Math.max(0, Number(order.actualReceived) || 0);
+  const actualPaid = Math.max(0, Number(order.actualPaid) || 0);
+  if (actualReceived > 0 || actualPaid > 0) return false;
+  if (order.hasActiveVouchers === true) return false;
+  if (Array.isArray(order.activePendingPtcNos) && order.activePendingPtcNos.length > 0) return false;
+  return true;
 }
 
 const COMMISSION_STATUS_META = Object.freeze({
@@ -388,7 +412,11 @@ function normalizeOrderRow(raw = {}) {
     ...(actualPaid !== undefined ? { actualPaid } : {}),
     isLocked: raw.isLocked === true,
     isDeleted: raw.isDeleted === true || status === 'deleted',
-    commissionStatus: String(raw.commissionStatus || (raw.isLocked === true ? 'approved' : 'pending')).toLowerCase(),
+    cancelRequestStatus: String(raw.cancelRequestStatus || '').trim().toLowerCase(),
+    supplierCodeConfirmed: raw.supplierCodeConfirmed === true,
+    hasActiveVouchers: raw.hasActiveVouchers === true,
+    activePendingPtcNos: Array.isArray(raw.activePendingPtcNos) ? raw.activePendingPtcNos : [],
+    commissionStatus: String(raw.commissionStatus || 'pending').toLowerCase(),
     invoiceStatus: String(raw.invoiceStatus || '').toLowerCase(),
     deleteRequested: raw.deleteRequested === true,
     netMissingCount: Math.max(0, Number(raw.netMissingCount) || 0),
@@ -657,7 +685,10 @@ function resolveRoleContext(actor = {}) {
   const canApproveCommission = !isPersonaReadOnly && showCommissionButtons && Boolean(
     isSuperAdmin || actor.canApproveCommission === true || actor.isAccountant === true || actor.permissions?.ops_commissions === true
   );
-  const canDeleteOrder = !isPersonaReadOnly && Boolean(isSuperAdmin || actor.canDeleteOrder === true);
+  const canAdminSoftDelete = !isPersonaReadOnly && Boolean(
+    isSuperAdmin || actor.canAdminSoftDelete === true || actor.permissions?.canAdminSoftDelete === true
+  );
+  const canDeleteOrder = canAdminSoftDelete;
   const branchText = String(actor.branchCode || actor.branch || '').trim();
   const branchScopeLabel = canViewAllBranches
     ? 'Tất cả chi nhánh'
@@ -688,6 +719,7 @@ function resolveRoleContext(actor = {}) {
     canShowActionMenu,
     showCommissionButtons,
     canApproveCommission,
+    canAdminSoftDelete,
     canDeleteOrder,
     canFilterSales: !isSalesOnly,
     canFilterBranch: !isSalesOnly && canViewAllBranches,
@@ -911,14 +943,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         allOrders[idx] = normalizeOrderRow({
           ...allOrders[idx],
           ...updated,
-          isLocked: decision === 'approved',
+          isLocked: updated.isLocked !== undefined ? updated.isLocked === true : allOrders[idx].isLocked === true,
           commissionStatus: decision
         });
       }
       ctx.onToast?.(
         decision === 'approved'
-          ? `Đã duyệt hoa hồng & khóa đơn ${order.orderCode}.`
-          : `Đã chuyển Không duyệt hoa hồng & mở khóa đơn ${order.orderCode}.`,
+          ? `Đã duyệt hoa hồng đơn ${order.orderCode}.`
+          : `Đã chuyển Không duyệt hoa hồng đơn ${order.orderCode}.`,
         'success'
       );
     } catch (err) {
@@ -963,10 +995,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     ));
 
     const fReason = el(doc, 'label', 'tt-ol-field');
-    fReason.appendChild(el(doc, 'span', 'tt-ol-label', isConfirm ? 'Lý do xóa mềm (tùy chọn)' : 'Lý do yêu cầu xóa *'));
+    fReason.appendChild(el(doc, 'span', 'tt-ol-label', isConfirm ? 'Lý do xóa mềm đơn nháp (tối thiểu 3 ký tự) *' : 'Lý do yêu cầu xóa *'));
     const ta = doc.createElement('textarea');
     ta.className = 'tt-ol-textarea';
-    ta.placeholder = 'VD: Tạo nhầm đơn trùng, khách đổi kế hoạch trước khi đặt phòng...';
+    ta.setAttribute('data-field', 'softDeleteReason');
+    ta.placeholder = 'VD: Tạo nhầm đơn trùng, chưa có CODE NCC và chưa phát sinh thu/chi...';
     fReason.appendChild(ta);
     body.appendChild(fReason);
 
@@ -979,6 +1012,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     okBtn.type = 'button';
     okBtn.addEventListener('click', async () => {
       const reason = ta.value.trim();
+      if (isConfirm && reason.length < 3) {
+        ctx.onToast?.('Vui lòng nhập lý do xóa mềm tối thiểu 3 ký tự để ghi nhật ký kiểm toán.', 'warn');
+        ta.focus();
+        return;
+      }
       if (!isConfirm && !reason) {
         ctx.onToast?.('Vui lòng nhập lý do yêu cầu xóa đơn.', 'warn');
         ta.focus();
@@ -2183,48 +2221,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       menu.appendChild(finBtn);
     }
 
-    const isOwner = String(order.salesEmail || '').toLowerCase() === String(actor.email || '').toLowerCase();
-    if (roleFlags.canDeleteOrder) {
-      const delBtn = el(doc, 'button', 'tt-ol-action-item is-danger', 'Xóa mềm đơn hàng');
-      delBtn.type = 'button';
-      delBtn.setAttribute('role', 'menuitem');
-      delBtn.setAttribute('data-menu-action', 'confirm-delete');
-      delBtn.addEventListener('click', () => openDeleteActionModal(order, 'confirm'));
-      menu.appendChild(delBtn);
-
-      if (order.deleteRequested) {
-        const rejDelBtn = el(doc, 'button', 'tt-ol-action-item', 'Từ chối yêu cầu xóa');
-        rejDelBtn.type = 'button';
-        rejDelBtn.setAttribute('role', 'menuitem');
-        rejDelBtn.setAttribute('data-menu-action', 'reject-delete');
-        rejDelBtn.addEventListener('click', async () => {
-          closeActionMenu();
-          try {
-            await client.rejectDeleteOrder(order.orderCode, '');
-            const idx = allOrders.findIndex((o) => o.orderCode === order.orderCode);
-            if (idx >= 0) allOrders[idx] = { ...allOrders[idx], deleteRequested: false };
-            ctx.onToast?.(`Đã từ chối yêu cầu xóa đơn ${order.orderCode}.`, 'info');
-            renderResults();
-          } catch (err) {
-            ctx.onToast?.(err?.message || 'Không thể từ chối yêu cầu xóa.', 'error');
-          }
-        });
-        menu.appendChild(rejDelBtn);
-      }
-    } else if (!roleFlags.isPersonaReadOnly && !order.isLocked && (isOwner || roleFlags.isManager)) {
-      const reqDelBtn = el(
-        doc,
-        'button',
-        'tt-ol-action-item is-danger',
-        order.deleteRequested ? 'Đã gửi yêu cầu xóa' : 'Yêu cầu xóa đơn'
-      );
-      reqDelBtn.type = 'button';
-      reqDelBtn.disabled = order.deleteRequested === true;
-      reqDelBtn.setAttribute('role', 'menuitem');
-      reqDelBtn.setAttribute('data-menu-action', 'request-delete');
-      reqDelBtn.addEventListener('click', () => openDeleteActionModal(order, 'request'));
-      menu.appendChild(reqDelBtn);
-    }
+    // #7.1: Soft-delete is NEVER shown inside the regular row action menu (Admin-only cleanup zone only).
 
     const wrap = anchorBtn.parentElement;
     if (wrap) {
@@ -2250,7 +2247,115 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   function buildStatusBadge(status) {
     const meta = STATUS_META[status] || STATUS_META.draft_unsent;
-    return el(doc, 'span', `tt-ol-badge ${meta.cls}`, meta.label);
+    const badge = el(doc, 'span', `tt-ol-badge ${meta.cls}`, meta.label);
+    if (status === 'cancelled' || status === 'partially_cancelled') {
+      badge.setAttribute('data-cancel-badge', status);
+      badge.style.background = '#FFE4E6';
+      badge.style.color = '#9F1239';
+      badge.style.border = '1px solid #FDA4AF';
+      badge.style.fontWeight = '700';
+    }
+    return badge;
+  }
+
+  function buildCancelPendingBadge(order) {
+    if (order?.status === 'cancelled') return null;
+    if (String(order?.cancelRequestStatus || '').toLowerCase() !== 'pending_approval') return null;
+    const badge = el(doc, 'span', 'tt-ol-badge tt-ol-badge-cancel-pending', 'CHỜ DUYỆT HỦY');
+    badge.setAttribute('data-cancel-badge', 'pending_approval');
+    badge.style.background = '#FEF3C7';
+    badge.style.color = '#92400E';
+    badge.style.border = '1px solid #FCD34D';
+    badge.style.fontWeight = '700';
+    return badge;
+  }
+
+  function buildLockIconIndicator(order) {
+    if (order?.isLocked !== true) return null;
+    const tip = 'Đơn đã khóa — chỉ Kế toán có quyền Mở khóa mới sửa được';
+    const wrap = el(doc, 'span', 'tt-ol-lock-icon');
+    wrap.setAttribute('data-order-locked', 'true');
+    wrap.setAttribute('role', 'img');
+    wrap.setAttribute('aria-label', tip);
+    wrap.setAttribute('title', tip);
+    wrap.style.display = 'inline-flex';
+    wrap.style.alignItems = 'center';
+    wrap.style.color = '#9F1239';
+    wrap.style.verticalAlign = 'middle';
+    wrap.appendChild(createSvgIcon(doc, 'lock'));
+    return wrap;
+  }
+
+  function buildAdminSoftDeleteZone(ordersList) {
+    if (!roleFlags.canAdminSoftDelete) return null;
+    const eligible = (Array.isArray(ordersList) ? ordersList : []).filter(isAdminSoftDeleteEligible);
+    const details = el(doc, 'details', 'tt-ol-admin-cleanup-zone');
+    details.setAttribute('data-admin-soft-delete-zone', 'true');
+    details.style.marginTop = '16px';
+    details.style.padding = '12px 14px';
+    details.style.border = '1px dashed #FDA4AF';
+    details.style.borderRadius = '12px';
+    details.style.background = '#FFF1F2';
+
+    const summary = el(
+      doc,
+      'summary',
+      'tt-ol-admin-cleanup-summary',
+      `Khu vực dọn đơn nháp (Chỉ Admin) · ${eligible.length} đơn đủ điều kiện xóa mềm`
+    );
+    summary.style.cursor = 'pointer';
+    summary.style.fontWeight = '700';
+    summary.style.fontSize = '13px';
+    summary.style.color = '#9F1239';
+    details.appendChild(summary);
+
+    const hint = el(
+      doc,
+      'p',
+      'tt-ol-meta-hint',
+      'Chỉ cho phép xóa mềm đơn nháp chưa có CODE NCC và chưa phát sinh thu/chi. Đơn đã có CODE hoặc có thanh toán phải đi quy trình Yêu cầu hủy / Duyệt hủy.'
+    );
+    hint.style.margin = '8px 0';
+    details.appendChild(hint);
+
+    if (eligible.length === 0) {
+      details.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Không có đơn nháp nào đủ điều kiện xóa mềm trong danh sách hiện tại.'));
+      return details;
+    }
+
+    const list = el(doc, 'div', 'tt-ol-admin-cleanup-list');
+    list.style.display = 'flex';
+    list.style.flexDirection = 'column';
+    list.style.gap = '6px';
+    for (const ord of eligible) {
+      const row = el(doc, 'div', 'tt-ol-admin-cleanup-row');
+      row.setAttribute('data-admin-cleanup-order', ord.orderCode);
+      row.style.display = 'flex';
+      row.style.alignItems = 'center';
+      row.style.justifyContent = 'space-between';
+      row.style.gap = '8px';
+      row.style.padding = '6px 10px';
+      row.style.background = '#FFFFFF';
+      row.style.border = '1px solid #FECDD3';
+      row.style.borderRadius = '8px';
+
+      const info = el(
+        doc,
+        'span',
+        '',
+        `${ord.orderCode} · ${ord.orderName || ord.primaryServiceName || 'Đơn nháp'} · ${resolveCustomerLineText(ord)}`
+      );
+      info.style.fontSize = '13px';
+      const delBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm is-danger', 'Xóa mềm đơn nháp');
+      delBtn.type = 'button';
+      delBtn.setAttribute('data-action', 'admin-soft-delete');
+      delBtn.setAttribute('data-order-code', ord.orderCode);
+      delBtn.addEventListener('click', () => openDeleteActionModal(ord, 'confirm'));
+      row.append(info, delBtn);
+      list.appendChild(row);
+    }
+    details.appendChild(list);
+    return details;
   }
 
   function buildEditRequestBadge(order) {
@@ -2353,21 +2458,23 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   function buildMobileCard(order) {
     const meta = STATUS_META[order.status] || STATUS_META.draft_unsent;
-    const card = el(doc, 'article', `tt-ol-card ${meta.cls}`);
+    const isCancelBorder = isOrderCancelledOrPartial(order);
+    const card = el(doc, 'article', `tt-ol-card ${meta.cls}${isCancelBorder ? ' tt-ops-card-cancelled' : ''}`);
     card.setAttribute('data-order-code', order.orderCode);
+    if (isCancelBorder) {
+      card.style.borderLeft = '3px solid #9f1239';
+    }
 
-    // Row 1: Order Code + optional Quỹ ôm / Locked + ... button
+    // Row 1: Order Code + optional Quỹ ôm / Locked Icon (no badge when unlocked) + ... button
     const top = el(doc, 'div', 'tt-ol-card-top');
     const topLeft = el(doc, 'div', 'tt-ol-card-top-left');
     topLeft.appendChild(buildOrderCodeButton(order));
     if (order.allotmentTag) {
       topLeft.appendChild(el(doc, 'span', 'tt-ol-tag-allotment', 'Quỹ ôm'));
     }
-    if (order.isLocked) {
-      const lockBadge = el(doc, 'span', 'tt-ol-tag-locked');
-      lockBadge.appendChild(createSvgIcon(doc, 'lock'));
-      lockBadge.appendChild(doc.createTextNode('Đã khóa'));
-      topLeft.appendChild(lockBadge);
+    const lockInd = buildLockIconIndicator(order);
+    if (lockInd) {
+      topLeft.appendChild(lockInd);
     }
     top.appendChild(topLeft);
     top.appendChild(buildMoreButton(order));
@@ -2466,10 +2573,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     finGrid.append(colLeft, colRight);
     card.appendChild(finGrid);
 
-    // Row 7: Badges row (Send Status + Approval Status + Bình luận/Cần sửa) + Accountant Duyệt/K.duyệt
+    // Row 7: Badges row (Send Status + Cancel Pending + Approval Status + Bình luận/Cần sửa) + Accountant Duyệt/K.duyệt
     const footArea = el(doc, 'div', 'tt-ol-card-foot-area');
     const badgesRow = el(doc, 'div', 'tt-ol-card-badges');
     badgesRow.appendChild(buildStatusBadge(order.status));
+    const cancelPendingBadge = buildCancelPendingBadge(order);
+    if (cancelPendingBadge) badgesRow.appendChild(cancelPendingBadge);
     const commBadge = buildCommissionStatusBadge(order);
     if (commBadge) badgesRow.appendChild(commBadge);
     const commentPill = buildCommentOrEditPill(order, { desktop: false });
@@ -2526,22 +2635,28 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
     const tbody = doc.createElement('tbody');
     for (const order of orders) {
+      const isCancelBorder = isOrderCancelledOrPartial(order);
       const tr = doc.createElement('tr');
       tr.setAttribute('data-order-code', order.orderCode);
+      if (isCancelBorder) {
+        tr.classList.add('tt-ops-card-cancelled');
+        tr.style.borderLeft = '3px solid #9f1239';
+      }
 
       // Col 1: Mã đơn / Dịch vụ / Khách
       const tdOrder = el(doc, 'td', 'is-order');
+      if (isCancelBorder) {
+        tdOrder.style.borderLeft = '3px solid #9f1239';
+      }
       const box = el(doc, 'div', 'tt-ol-td-order');
       const codeRow = el(doc, 'div', 'tt-ol-td-code-row');
       codeRow.appendChild(buildOrderCodeButton(order));
       if (order.allotmentTag) {
         codeRow.appendChild(el(doc, 'span', 'tt-ol-tag-allotment', 'Quỹ ôm'));
       }
-      if (order.isLocked) {
-        const lockBadge = el(doc, 'span', 'tt-ol-tag-locked');
-        lockBadge.appendChild(createSvgIcon(doc, 'lock'));
-        lockBadge.appendChild(doc.createTextNode('Đã khóa'));
-        codeRow.appendChild(lockBadge);
+      const lockInd = buildLockIconIndicator(order);
+      if (lockInd) {
+        codeRow.appendChild(lockInd);
       }
       box.appendChild(codeRow);
       const svcBase = order.orderName || order.primaryServiceName || 'Dịch vụ chưa cập nhật';
@@ -2605,6 +2720,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
       const badgeLine = el(doc, 'div', 'tt-ol-td-badge-row');
       badgeLine.appendChild(buildStatusBadge(order.status));
+      const cancelPendingBadge = buildCancelPendingBadge(order);
+      if (cancelPendingBadge) badgeLine.appendChild(cancelPendingBadge);
       const editReqBadge = buildEditRequestBadge(order);
       const commBadge = buildCommissionStatusBadge(order);
       if (editReqBadge) {
@@ -3534,6 +3651,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       });
       if (moreBtn) resultsSlot.appendChild(moreBtn);
     }
+
+    // #7.1 Admin-only soft-delete cleanup zone (clean drafts without CODE and without payments only)
+    const adminZone = buildAdminSoftDeleteZone(filtered);
+    if (adminZone) resultsSlot.appendChild(adminZone);
   }
 
   async function loadData({ keepScroll = true, silent = false } = {}) {

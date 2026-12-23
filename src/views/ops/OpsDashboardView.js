@@ -163,6 +163,59 @@ function sortStaffRows(rows = [], sortBy = 'kpi') {
   return list;
 }
 
+function buildCancelledOrdersSummaryCard(doc, summary, { showPaid = true } = {}) {
+  if (!summary || typeof summary !== 'object') return null;
+  const cancelledCount = Math.max(0, Number(summary.cancelledCount ?? summary.fullCancelledCount ?? summary.count ?? 0) || 0);
+  const partialCount = Math.max(0, Number(summary.partiallyCancelledCount ?? summary.partialCancelledCount ?? 0) || 0);
+  const feeSup = Math.max(0, Math.round(Number(summary.cancelFeeSupplierVnd ?? summary.totalCancelFeeSupplierVnd ?? summary.supplierCancelFeeVnd ?? 0) || 0));
+  const feeCust = Math.max(0, Math.round(Number(summary.cancelFeeCustomerVnd ?? summary.totalCancelFeeCustomerVnd ?? summary.customerCancelFeeVnd ?? 0) || 0));
+  const refundReq = Math.max(0, Math.round(Number(summary.customerRefundRequired ?? summary.totalCustomerRefundRequired ?? summary.pendingRefundVnd ?? 0) || 0));
+  const actualRec = Math.max(0, Math.round(Number(summary.actualReceived ?? summary.totalActualReceived ?? 0) || 0));
+  const actualPaid = Math.max(0, Math.round(Number(summary.actualPaid ?? summary.totalActualPaid ?? 0) || 0));
+
+  const card = el(doc, 'section', 'ops-dash-card tt-ops-card-cancelled');
+  card.setAttribute('data-cancelled-orders-summary', 'true');
+  card.style.borderLeft = '3px solid #9f1239';
+
+  const head = el(doc, 'div', 'ops-dash-card-head');
+  head.appendChild(el(doc, 'h2', 'ops-dash-card-title', 'Đơn hủy & Khoản chờ hoàn (Theo dõi riêng)'));
+  const countTxt = partialCount > 0
+    ? `${cancelledCount} đơn đã hủy \u00b7 ${partialCount} hủy một phần`
+    : `${cancelledCount} đơn đã hủy`;
+  head.appendChild(el(doc, 'span', 'ops-fin-badge is-red', countTxt));
+  card.appendChild(head);
+
+  const note = el(
+    doc,
+    'p',
+    'ops-dash-card-sub',
+    'Các đơn ĐÃ HỦY và phần hủy của đơn HỦY MỘT PHẦN đã được loại trừ khỏi Doanh thu, NET, Lợi nhuận và Đêm phòng. Phí hủy và khoản chờ hoàn khách được theo dõi riêng tại đây.'
+  );
+  note.setAttribute('data-cancelled-exclusion-note', 'true');
+  card.appendChild(note);
+
+  const strip = el(doc, 'div', 'ops-dash-mini-strip');
+  const metrics = [
+    ['Phí hủy NCC', formatVnd(feeSup), 'cancelFeeSupplierVnd'],
+    ['Phí hủy thu khách', formatVnd(feeCust), 'cancelFeeCustomerVnd'],
+    ['Khoản chờ hoàn khách', formatVnd(refundReq), 'customerRefundRequired']
+  ];
+  if (actualRec > 0) {
+    metrics.push(['Thực thu lịch sử (đơn hủy)', formatVnd(actualRec), 'actualReceived']);
+  }
+  if (showPaid && actualPaid > 0) {
+    metrics.push(['Thực chi lịch sử (đơn hủy)', formatVnd(actualPaid), 'actualPaid']);
+  }
+  for (const [label, val, key] of metrics) {
+    const stat = el(doc, 'div', 'ops-dash-mini-stat');
+    stat.setAttribute('data-cancelled-metric', key);
+    stat.append(el(doc, 'span', '', label), el(doc, 'strong', '', val));
+    strip.appendChild(stat);
+  }
+  card.appendChild(strip);
+  return card;
+}
+
 export async function renderOpsFinanceReportView(hostEl, ctx, params = {}) {
   return renderOpsDashboardView(hostEl, ctx, { ...params, mode: 'finance_report' });
 }
@@ -843,6 +896,10 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     );
     rankCard.append(rankLeft, rankVal);
     myResSec.appendChild(rankCard);
+    const salesCancelledCard = buildCancelledOrdersSummaryCard(doc, dashData?.cancelledOrdersSummary, { showPaid: false });
+    if (salesCancelledCard) {
+      myResSec.appendChild(salesCancelledCard);
+    }
     root.appendChild(myResSec);
 
     // Section 3: Theo dõi thanh toán & Lịch & hoa hồng (2-col grid)
@@ -1181,6 +1238,11 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     finGrid.append(card1, card2, card3, card4);
     finSec.appendChild(finGrid);
     root.appendChild(finSec);
+
+    const mgrCancelledCard = buildCancelledOrdersSummaryCard(doc, dashData?.cancelledOrdersSummary, { showPaid: canSeeActualPaid });
+    if (mgrCancelledCard) {
+      root.appendChild(mgrCancelledCard);
+    }
 
     // Mid Row: Lãi theo chi nhánh + Điểm cần xử lý
     const midGrid = el(doc, 'div', 'ops-dash-two-col');
@@ -1886,6 +1948,10 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       );
       unallocCard.append(uTitle, uDesc);
       noticesSec.appendChild(unallocCard);
+    }
+    const repCancelledCard = buildCancelledOrdersSummaryCard(doc, rep.cancelledOrdersSummary, { showPaid: allowPaid });
+    if (repCancelledCard) {
+      noticesSec.appendChild(repCancelledCard);
     }
     root.appendChild(noticesSec);
 
