@@ -93,6 +93,34 @@ const INVALIDATE_NONCE_CACHE = new Map();
 const INVALIDATE_REPLAY_WINDOW_SEC = 300;
 const MAX_NONCE_CACHE_ENTRIES = 500;
 const STAFF_FRESH_GROUPS = new Set(['super_admin', 'admin', 'product_staff', 'sales']);
+const GLOBAL_EPOCH_KV_KEY = 'catalog_edge_epoch:v1';
+const GLOBAL_EPOCH_RAM_TTL_MS = 2000;
+let GLOBAL_EPOCH_RAM = { value: '0', expMs: 0 };
+
+async function readGlobalCatalogEpoch(kv) {
+  const now = Date.now();
+  if (now < GLOBAL_EPOCH_RAM.expMs) return GLOBAL_EPOCH_RAM.value;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const val = String((await kv.get(GLOBAL_EPOCH_KV_KEY)) || '0').trim() || '0';
+      GLOBAL_EPOCH_RAM = { value: val, expMs: now + GLOBAL_EPOCH_RAM_TTL_MS };
+      return val;
+    } catch {}
+  }
+  GLOBAL_EPOCH_RAM = { value: '0', expMs: now + GLOBAL_EPOCH_RAM_TTL_MS };
+  return '0';
+}
+
+async function bumpGlobalCatalogEpoch(kv, nowMs = Date.now()) {
+  const nextEpoch = String(Math.max(1, Math.floor(Number(nowMs) || Date.now())));
+  GLOBAL_EPOCH_RAM = { value: nextEpoch, expMs: Date.now() + GLOBAL_EPOCH_RAM_TTL_MS };
+  if (kv && typeof kv.put === 'function') {
+    try {
+      await kv.put(GLOBAL_EPOCH_KV_KEY, nextEpoch);
+    } catch {}
+  }
+  return nextEpoch;
+}
 
 function buildSyntheticCacheRequest(cacheKey) {
   return new Request(`https://tt-edge-cache.internal/v62/${encodeURIComponent(cacheKey)}`);
@@ -102,6 +130,7 @@ export function clearCatalogEdgeCacheForTest() {
   MEM_CACHE.clear();
   IN_FLIGHT.clear();
   INVALIDATE_NONCE_CACHE.clear();
+  GLOBAL_EPOCH_RAM = { value: '0', expMs: 0 };
 }
 
 export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = '', hotelId = '', allIndex = false } = {}) {
@@ -414,12 +443,14 @@ export async function onRequestGet(context) {
   const allowFreshBypass = wantsFresh
     && auth.ok
     && STAFF_FRESH_GROUPS.has(String(auth.group || ''));
+  const globalEpoch = await readGlobalCatalogEpoch(env?.TT_SEC_KV);
+  const epochSuffix = globalEpoch && globalEpoch !== '0' ? `:e${globalEpoch}` : '';
 
   try {
     let result;
 
     if (type === 'stamp') {
-      const cacheKey = auth.ok ? `stamp:authed:${vaultKey.slice(0, 8)}` : 'stamp:anon';
+      const cacheKey = (auth.ok ? `stamp:authed:${vaultKey.slice(0, 8)}` : 'stamp:anon') + epochSuffix;
       result = await readWithEdgeCache({
         cacheKey,
         ttlSec: 5,
@@ -474,7 +505,7 @@ export async function onRequestGet(context) {
         }
       });
     } else if (type === 'public_bundle') {
-      const cacheKey = `public_bundle:${auth.ok ? 'authed' : 'anon'}:${rev || 'latest'}`;
+      const cacheKey = `public_bundle:${auth.ok ? 'authed' : 'anon'}:${rev || 'latest'}${epochSuffix}`;
       result = await readWithEdgeCache({
         cacheKey,
         ttlSec: rev ? 1800 : 120,
@@ -537,7 +568,7 @@ export async function onRequestGet(context) {
     } else if (type === 'allotment_v2') {
       const isStaff = STAFF_FRESH_GROUPS.has(String(auth.group || ''));
       const roleScope = isStaff ? 'staff' : 'ctv';
-      const cacheKey = `allotment_v2:${roleScope}:${rev || 'latest'}`;
+      const cacheKey = `allotment_v2:${roleScope}:${rev || 'latest'}${epochSuffix}`;
       result = await readWithEdgeCache({
         cacheKey,
         ttlSec: 30,
@@ -624,7 +655,7 @@ export async function onRequestGet(context) {
       }
     } else if (type === 'index') {
       if (!vaultKey) return jsonResponse({ ok: false, error: 'VAULT_NOT_CONFIGURED' }, 503);
-      const cacheKey = `index:${vaultKey.slice(0, 8)}:${rev || 'latest'}`;
+      const cacheKey = `index:${vaultKey.slice(0, 8)}:${rev || 'latest'}${epochSuffix}`;
       result = await readWithEdgeCache({
         cacheKey,
         ttlSec: rev ? 3600 : 30,
@@ -654,7 +685,7 @@ export async function onRequestGet(context) {
       }
       const hHash = cleanRev(url.searchParams.get('h'));
       const mhHash = cleanRev(url.searchParams.get('mh'));
-      const cacheKey = `${type}:${hotelId}:${hHash || '0'}:${mhHash || '0'}`;
+      const cacheKey = `${type}:${hotelId}:${hHash || '0'}:${mhHash || '0'}${epochSuffix}`;
       result = await readWithEdgeCache({
         cacheKey,
         ttlSec: (hHash || mhHash) ? 3600 : 180,
@@ -841,16 +872,20 @@ export async function onRequestPost(context) {
 
   const vaultKey = String(env?.CTV_VAULT_KEY || '').trim();
   const hotelId = cleanId(body.hotelId || body.id || '');
-  const { clearedKeys } = await invalidatePublicEdgeCaches({
-    edgeCache,
-    vaultKey,
-    hotelId,
-    allIndex: true
-  });
+  const [{ clearedKeys }, edgeEpoch] = await Promise.all([
+    invalidatePublicEdgeCaches({
+      edgeCache,
+      vaultKey,
+      hotelId,
+      allIndex: true
+    }),
+    bumpGlobalCatalogEpoch(env?.TT_SEC_KV, nowMs)
+  ]);
 
   return jsonResponse({
     ok: true,
     invalidated: true,
+    edgeEpoch,
     clearedKeys
   });
 }

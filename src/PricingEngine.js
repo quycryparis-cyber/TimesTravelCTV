@@ -104,10 +104,21 @@ export function isSurchargeColumn(colLabel, rate) {
   if (rate && rate.unit === 'VND/person/meal') return true;
   const t = normFold(colLabel ?? rate?.colLabel);
   if (!t) return false;
-  const isStayNightsRateHeader = /\b(?:MIN(?:IMUM)?\s*STAY\s*\d+|(?:TU|TOI\s*THIEU|IT\s*NHAT|>=)\s*0?\d{1,2}\s*(?:DEM|NIGHTS?)|0?\d{1,2}\s*(?:DEM|NIGHTS?)\s*(?:LIEN\s*TIEP|TRO\s*LEN|CONSECUTIVE))\b/.test(t);
-  if (!isStayNightsRateHeader && /\b(?:CUT[\s-]*OFF|RELEASE DAY|HAN BAO|HAN CHOT|THOI HAN HUY|GIAI DOAN PHU THU|MUC UU DAI|SOFA BED|SO LUONG|SO KHACH|SO DEM|SUC CHUA|DIEN TICH|MIN STAY|TRE DUOI \d+|NGUOI LON\s*\(TU \d+ TUOI|MOI NGUOI)\b|\/\s*(?:NGUOI|PAX|KHACH|TRE|BE)\b/.test(t)) return true;
-  return /\b(?:PHU THU|SURCHARGE|GIUONG PHU|EXTRA BED|EX+E*TRA BED|GALA|BUA AN|AN SANG DAT THEM|MEAL|TRE EM|CHILD|NGUOI THU 3|TIN DUNG|CREDIT|F&?B CREDIT|GIAM TRUC TIEP|PHI DICH VU|NET)\b/.test(t)
-    && !/(?:GOI PHONG|PACKAGE|N\d+D|BAO GOM PHU THU)/.test(t);
+  // Strip parenthetical / inline market surcharge notes (e.g. "COMMIT 2026 ... (khách inbound phụ thu thêm 100,000vnd/phòng/đêm ...)")
+  // so room-rate columns with an inbound/weekend surcharge footnote are NEVER misclassified as surcharge-only columns!
+  const primary = t
+    .replace(/\([^)]*(?:PHU\s*THU|SURCHARGE|INBOUND|YEU\s*CAU\s*TOI\s*THIEU|MIN(?:IMUM)?\s*STAY)[^)]*\)/g, ' ')
+    .replace(/\bKHACH\s+(?:INBOUND|NUOC\s+NGOAI|QUOC\s+TE)\s+PHU\s+THU\b[^·|;\n]*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!primary) return false;
+  const isStayNightsRateHeader = /\b(?:MIN(?:IMUM)?\s*STAY\s*\d+|(?:TU|TOI\s*THIEU|IT\s*NHAT|>=)\s*0?\d{1,2}\s*(?:DEM|NIGHTS?)|0?\d{1,2}\s*(?:DEM|NIGHTS?)\s*(?:LIEN\s*TIEP|TRO\s*LEN|CONSECUTIVE))\b/.test(primary);
+  const isExplicitRoomRateHeader = /\b(?:COMMIT(?:MENT)?|PROMO(?:TION)?|HOP\s*DONG|CONTRACT|GIA\s*TU|BANG\s*GIA|GIA\s*NGAY\s*DAC\s*BIET|KHUYEN\s*MAI\s*O\s*TU|TRONG\s*TUAN|NGAY\s*THUONG|CUOI\s*TUAN|LE\s*TET|CN\s*-\s*T[2-7])\b/.test(primary)
+    && !/^(?:PHU\s*THU|SURCHARGE|GIUONG\s*PHU|EXTRA\s*BED|GALA|BUA\s*AN|MEAL|TRE\s*EM|CHILD)\b/.test(primary);
+  if (!isStayNightsRateHeader && !isExplicitRoomRateHeader && /\b(?:CUT[\s-]*OFF|RELEASE DAY|HAN BAO|HAN CHOT|THOI HAN HUY|GIAI DOAN PHU THU|MUC UU DAI|SOFA BED|SO LUONG|SO KHACH|SO DEM|SUC CHUA|DIEN TICH|MIN STAY|TRE DUOI \d+|NGUOI LON\s*\(TU \d+ TUOI|MOI NGUOI)\b|\/\s*(?:NGUOI|PAX|KHACH|TRE|BE)\b/.test(primary)) return true;
+  if (isExplicitRoomRateHeader) return false;
+  return /\b(?:PHU THU|SURCHARGE|GIUONG PHU|EXTRA BED|EX+E*TRA BED|GALA|BUA AN|AN SANG DAT THEM|MEAL|TRE EM|CHILD|NGUOI THU 3|TIN DUNG|CREDIT|F&?B CREDIT|GIAM TRUC TIEP|PHI DICH VU|NET)\b/.test(primary)
+    && !/(?:GOI PHONG|PACKAGE|N\d+D|BAO GOM PHU THU)/.test(primary);
 }
 
 export function isNonRoomRowName(room) {
@@ -516,14 +527,14 @@ export function parseFlexibleDateSpans(text, opts = {}) {
       }
     }
 
-    // 5. Explicit day lists: 01,02/09/2026 or 24,31/12/2026
-    const dayListRx = /(?<![\d/.])((?:\d{1,2}\s*,\s*)+\d{1,2})[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?(?!\d)/g;
+    // 5. Explicit day lists: 01,02/09/2026, 24,31/12/2026, or 29+30+31/8
+    const dayListRx = /(?<![\d/.])((?:\d{1,2}\s*[,+]\s*)+\d{1,2})[/.](\d{1,2})(?:[/.](20\d{2}|2\d|3\d))?(?!\d)/g;
     while ((mm = dayListRx.exec(lbl))) {
       if (used.some(([l, u]) => mm.index >= l && mm.index < u)) continue;
       const mo = +mm[2];
       const yy = mm[3] ? expandYearToken(mm[3]) : (defY || seq.lastYear);
       if (!yy || mo < 1 || mo > 12) continue;
-      for (const item of mm[1].split(',')) {
+      for (const item of mm[1].split(/[,+]/)) {
         const dNum = Number(item.trim());
         const dt = validIsoStr(dNum, mo, yy);
         if (dt) inferred.push({ from: dt, to: dt, conflict: false });
@@ -531,6 +542,22 @@ export function parseFlexibleDateSpans(text, opts = {}) {
       seq.lastYear = yy;
       seq.lastMonth = mo;
       used.push([mm.index, dayListRx.lastIndex]);
+    }
+
+    // 5b. English abbreviated month day lists: "AUG: 29+30+31 SEP: 01 DEC: 31" (with Y-2026 / defY)
+    const engMonthMap = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, SEPT: 9, OCT: 10, NOV: 11, DEC: 12 };
+    const engMonthRx = /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEPT?|OCT|NOV|DEC)\s*[:.]?\s*((?:\d{1,2}(?:\s*[,+&]\s*\d{1,2})*))\b/g;
+    while ((mm = engMonthRx.exec(sNorm))) {
+      const mo = engMonthMap[mm[1]];
+      const yy = defY || seq.lastYear;
+      if (!mo || !yy) continue;
+      for (const item of mm[2].split(/[,+&]/)) {
+        const dNum = Number(item.trim());
+        const dt = validIsoStr(dNum, mo, yy);
+        if (dt) inferred.push({ from: dt, to: dt, conflict: false });
+      }
+      seq.lastYear = yy;
+      seq.lastMonth = mo;
     }
 
     // 6. Single explicit dates dd/mm/yyyy or dd.mm.yy
@@ -1388,29 +1415,39 @@ function extractProgramsFromMirrorForRecovery(hotel, hotelStayWins) {
       continue;
     }
     if (blk.type !== 'table') continue;
-    if (isNonRoomProgram({ title: currentHeading })) continue;
-    if (isMismatchedBranchProgram(hotel, currentHeading)) continue;
-    const headingYears = extractYearsFromText(currentHeading);
+    const hdrRowCells = (blk.rows?.[0] || []).slice(1).map(c => String(c?.t ?? c?.text ?? '').trim()).filter(Boolean);
+    const inlineProgCell = hdrRowCells.find(txt => {
+      const n = normFold(txt);
+      return /\b(?:COMMIT(?:MENT)?|PROMO(?:TION)?|HOP\s*DONG|CONTRACT|VOUCHER|TOP\s*ACCOUNT)\b/.test(n)
+        && !/^(?:SO\s*KHACH|SO\s*NGUOI|SUC\s*CHUA|PHU\s*THU|GIUONG\s*PHU)\b/.test(n);
+    }) || '';
+    const effectiveHeading = inlineProgCell
+      ? inlineProgCell.split(/\r?\n/)[0].trim().slice(0, 120)
+      : currentHeading;
+    if (isNonRoomProgram({ title: effectiveHeading })) continue;
+    if (isMismatchedBranchProgram(hotel, effectiveHeading)) continue;
+    const headingYears = extractYearsFromText(effectiveHeading);
     const tblTextSample = (blk.rows || []).slice(0, 4).flatMap(rw => (rw || []).map(c => c?.t || '')).join(' ');
     const tblYears = extractYearsFromText(tblTextSample);
     const allYears = [...new Set([...headingYears, ...tblYears])];
     const has2027Plus = allYears.some(y => y >= 2027);
-    const isCommitBlock = /\bCOMMIT(?:MENT)?\b/.test(normFold(currentHeading));
-    if (!has2027Plus && !isAngDha && !isCommitBlock) continue;
+    const effNorm = normFold(effectiveHeading + ' ' + tblTextSample);
+    const isCommitOrPromoBlock = /\b(?:COMMIT(?:MENT)?|PROMO(?:TION)?|KHUYEN\s*MAI|UU\s*DAI)\b/.test(effNorm);
+    if (!has2027Plus && !isAngDha && !isCommitOrPromoBlock) continue;
     const fallbackYear = headingYears.length === 1
       ? headingYears[0]
-      : (tblYears.length === 1 ? tblYears[0] : (allYears.length ? Math.max(...allYears) : 2027));
-    const titleWins = extractExplicitWindows(currentHeading);
+      : (tblYears.length === 1 ? tblYears[0] : (allYears.length ? Math.max(...allYears) : 2026));
+    const titleWins = extractExplicitWindows(effectiveHeading);
     const stayWins = titleWins.length ? titleWins : filterStayWindowsForProgramYear(hotelStayWins, fallbackYear, headingYears.length === 1);
-    const parsedTbl = buildProgramPriceTableFromMirrorTable(blk, currentHeading || `Hợp đồng ${fallbackYear}`, fallbackYear, stayWins);
+    const parsedTbl = buildProgramPriceTableFromMirrorTable(blk, effectiveHeading || `Hợp đồng ${fallbackYear}`, fallbackYear, stayWins);
     if (!parsedTbl || !parsedTbl.rows.length) continue;
 
-    const blockTag = isAngDha ? (currentTag || classifyAngsanaDhawaTag(currentHeading, [parsedTbl])) : null;
+    const blockTag = isAngDha ? (currentTag || classifyAngsanaDhawaTag(effectiveHeading, [parsedTbl])) : null;
     const title = isAngDha && blockTag === 'angsana'
       ? ANGSANA_PROGRAM_TITLE_2027
       : (isAngDha && blockTag === 'dhawa'
         ? DHAWA_PROGRAM_TITLE_2027
-        : (currentHeading || `Hợp đồng ${fallbackYear}`));
+        : (effectiveHeading || `Hợp đồng ${fallbackYear}`));
 
     // Merge consecutive tables belonging to the exact same recovered title/tag
     const existing = recovered.find(p => (blockTag && p._v68SplitTag === blockTag) || (!blockTag && normFold(p.title) === normFold(title)));
@@ -1573,17 +1610,20 @@ export function healHotelProgramsV68(hotel) {
         const epTitleNorm = normFold(ep.title || ep.label || '');
         if (epTitleNorm === mpTitleNorm) return true;
         const epYears = extractYearsFromText(ep.title || ep.label || '');
-        const sameYear = mpYears.length > 0 && mpYears.some(y => epYears.includes(y));
+        const sameYear = (mpYears.length > 0 && mpYears.some(y => epYears.includes(y)))
+          || mpYears.length === 0
+          || epYears.length === 0;
         if (!sameYear) return false;
         const epRoomSigs = new Set(
           (ep.prices || []).flatMap(t => (t?.rows || []).flatMap(r =>
             (r?.rates || []).map(rt => `${normalizeRoomKey(r.room)}|${rt.amount}`)
           ))
         );
+        let overlap = 0;
         for (const sig of mpRoomSigs) {
-          if (epRoomSigs.has(sig)) return true;
+          if (epRoomSigs.has(sig)) overlap++;
         }
-        return false;
+        return overlap > 0 && (mpYears.length > 0 && epYears.length > 0 ? true : overlap * 2 >= mpRoomSigs.size);
       });
       if (!alreadyExists) {
         nextProgs = nextProgs.filter(p => !isPlaceholderProgram(p));
