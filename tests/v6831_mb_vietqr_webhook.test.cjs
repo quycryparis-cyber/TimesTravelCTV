@@ -883,6 +883,18 @@ test('v6.8.31 [TC10] Finance Hub & Reconcile UI quick filters, 4 account groups,
   cleanupRec();
   await win2.happyDOM.close();
 
+  // 2B) Production OpsClient contract: real OpsClient.prototype.getQrStaffPointsSummary routes to /api/ops-vouchers
+  const { OpsClient } = await import(repoFileUrl('src', 'utils', 'OpsClient.js'));
+  assert.equal(typeof OpsClient.prototype.getQrStaffPointsSummary, 'function', 'OpsClient must expose getQrStaffPointsSummary');
+  let capturedReq = null;
+  const fakeOpsClient = Object.create(OpsClient.prototype);
+  fakeOpsClient._request = async (url, opts) => { capturedReq = { url, opts }; return qrSummaryFixture; };
+  const clientRes = await fakeOpsClient.getQrStaffPointsSummary({ ym: '2026-12' });
+  assert.equal(capturedReq.url, '/api/ops-vouchers');
+  assert.equal(capturedReq.opts.body.action, 'qr_staff_points_summary');
+  assert.equal(capturedReq.opts.body.ym, '2026-12');
+  assert.equal(clientRes.rows.length, 1);
+
   // 3) Zero Unicode Emoji & Zero hardcoded secrets hygiene across all 6 owned JS files
   const strictEmojiRe = /\p{Extended_Pictographic}|[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
   const ownedFiles = [

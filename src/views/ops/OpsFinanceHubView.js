@@ -274,7 +274,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           ? ctx.client.getQrStaffPointsSummary({}).catch(() => null)
           : (ctx.client && typeof ctx.client.listQrStaffPoints === 'function'
               ? ctx.client.listQrStaffPoints({}).catch(() => null)
-              : Promise.resolve(null))
+              : (ctx.client && typeof ctx.client._request === 'function'
+                  ? ctx.client._request('/api/ops-vouchers', { method: 'POST', body: { action: 'qr_staff_points_summary' } }).catch(() => null)
+                  : Promise.resolve(null)))
       ]);
       if (destroyed) return;
       summary = normalizeHubSummary(sumRes);

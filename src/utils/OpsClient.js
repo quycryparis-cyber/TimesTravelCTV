@@ -675,6 +675,7 @@ export class OpsClient {
   runNotificationThresholdSweep(opts = {}) { return this._request('/api/ops-comments', { method: 'POST', body: { action: 'run_threshold_sweep', ...opts } }); }
 
   getFinanceHubSummary(filter = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'finance_hub_summary', ...filter } }); }
+  getQrStaffPointsSummary(filter = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'qr_staff_points_summary', ...filter } }); }
   approvePendingReceipt(voucherNo, payload = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'approve_pending_receipt', voucherNo, ...payload } }); }
   createFundTransfer(payload = {}) { return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'create_fund_transfer', ...payload } }); }
   importReconcileSheetRows(payload = {}) { return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'import_reconcile_sheet', ...payload } }); }

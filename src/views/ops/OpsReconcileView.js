@@ -726,7 +726,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           ? ctx.client.getQrStaffPointsSummary({}).catch(() => null)
           : (typeof ctx.client.listQrStaffPoints === 'function'
               ? ctx.client.listQrStaffPoints({}).catch(() => null)
-              : Promise.resolve(null))
+              : (typeof ctx.client._request === 'function'
+                  ? ctx.client._request('/api/ops-vouchers', { method: 'POST', body: { action: 'qr_staff_points_summary' } }).catch(() => null)
+                  : Promise.resolve(null)))
       ]);
       if (destroyed) return;
 
