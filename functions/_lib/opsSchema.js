@@ -1786,3 +1786,366 @@ export function mergeActivePendingPtcNos(existing = [], { add = '', remove = '' 
   if (remClean) set.delete(remClean);
   return Array.from(set).sort().slice(0, 40);
 }
+
+/* ============================================================================
+ * Batch 2 (v6.8.29 — Thẻ 19 #6/#8/#10, #7, #9, #13) Shared Contracts
+ * ============================================================================ */
+
+export const PHAN_QUYEN_TAB_GID = '2026122219';
+export const PHAN_QUYEN_TAB_NAME = 'PHÂN QUYỀN';
+export const FILE_CHUAN_CONTACT_TAB_GID = '2026072701';
+export const FILE_CHUAN_CONTACT_TAB_NAME = 'THÔNG TIN LIÊN HỆ';
+
+export const PHAN_QUYEN_GROUP_COLS = Object.freeze([
+  { col: 'F', key: 'grp_ops_access', label: 'Truy cập KLV' },
+  { col: 'G', key: 'grp_send_supplier_email', label: 'Gửi email NCC (@timestravel.vn)', requireCompanyDomain: true },
+  { col: 'H', key: 'grp_sales_orders', label: 'Đơn hàng Sales' },
+  { col: 'I', key: 'grp_manager_branch', label: 'Quản lý chi nhánh' },
+  { col: 'J', key: 'grp_accounting_collect', label: 'Kế toán Thu / Đối soát' },
+  { col: 'K', key: 'grp_accounting_pay', label: 'Kế toán Chi / Thanh toán' },
+  { col: 'L', key: 'grp_commission_approve', label: 'Duyệt hoa hồng' },
+  { col: 'M', key: 'grp_cancel_approve', label: 'Duyệt hủy booking' },
+  { col: 'N', key: 'grp_product_suppliers', label: 'Sản phẩm / NCC' },
+  { col: 'O', key: 'grp_operator', label: 'Điều hành' },
+  { col: 'P', key: 'grp_it_ai_gmail', label: 'IT / AI / Gmail' },
+  { col: 'Q', key: 'grp_admin_rbac', label: 'Quản trị / Phân quyền' }
+]);
+
+export const PHAN_QUYEN_DETAIL_FLAGS = Object.freeze([
+  { col: 'AL', key: 'canCreateOrder', groupCol: 'H' },
+  { col: 'AM', key: 'canEditOwnOrder', groupCol: 'H' },
+  { col: 'AN', key: 'canRequestCancel', groupCol: 'H' },
+  { col: 'AO', key: 'canSendSupplierEmail', groupCol: 'G', requireCompanyDomain: true },
+  { col: 'AP', key: 'canViewBranchOrders', groupCol: 'I' },
+  { col: 'AQ', key: 'canViewAllBranches', groupCol: 'Q' },
+  { col: 'AR', key: 'canCollectReconcile', groupCol: 'J' },
+  { col: 'AS', key: 'canDisbursePayment', groupCol: 'K' },
+  { col: 'AT', key: 'canApproveCancel', groupCol: 'M' },
+  { col: 'AU', key: 'canLockOrder', groupCol: 'J' },
+  { col: 'AV', key: 'canApproveCommission', groupCol: 'L' },
+  { col: 'AW', key: 'canManageSuppliers', groupCol: 'N' },
+  { col: 'AX', key: 'canEditCatalogSync', groupCol: 'N' },
+  { col: 'AY', key: 'canManageRequests', groupCol: 'O' },
+  { col: 'AZ', key: 'canUseAiGmail', groupCol: 'P' },
+  { col: 'BA', key: 'canViewStaff', groupCol: 'Q' },
+  { col: 'BB', key: 'canManageRbac', groupCol: 'Q' },
+  { col: 'BC', key: 'canAdminSoftDelete', groupCol: 'Q' },
+  { col: 'BD', key: 'canViewFinanceReports', groupCol: 'J' }
+]);
+
+export const PHAN_QUYEN_WORK_DIRECTORY_FIELDS = Object.freeze([
+  'name',
+  'title',
+  'branch',
+  'workEmail',
+  'workPhone',
+  'workZalo'
+]);
+
+function parseSheetBoolStrict(val) {
+  if (val === true) return true;
+  if (val === false || val === null || val === undefined) return false;
+  const s = String(val).trim().toLowerCase();
+  return s === 'true' || s === '1' || s === 'yes' || s === 'x' || s === 'co' || s === 'có';
+}
+
+function isExplicitSheetFalse(val) {
+  if (val === false) return true;
+  if (val === null || val === undefined || val === '') return false;
+  const s = String(val).trim().toLowerCase();
+  return s === 'false' || s === '0' || s === 'no' || s === 'khong' || s === 'không';
+}
+
+export function isTimesCompanyDomainEmail(email) {
+  return /@timestravel\.vn$/i.test(String(email || '').trim());
+}
+
+/**
+ * Evaluates effective 19 granular permissions from a 62-column PHÂN QUYỀN (A:BJ) row.
+ * Formula: AND(groupFlag, detailFlag, activeStatus E, approvedR, optional @timestravel.vn for G/AO).
+ * NEVER re-enables an explicit FALSE override; preserves AK stable key (e.g. HIST:NV024:29).
+ */
+export function resolveEffectivePhanQuyenPermissions(row = {}) {
+  const src = row && typeof row === 'object' ? row : {};
+  const email = String(src.email || src.loginEmail || src.workEmail || '').trim().toLowerCase();
+  const staffId = normalizeCanonicalStaffId(src.staffId || src.maNv || '') || String(src.staffId || src.maNv || '').trim().toUpperCase();
+  const stableKey = sanitizeOpsText(src.stableKey || src.colAK || src.AK || staffId || email, 80);
+  const rawStatus = String(src.status || src.trangThai || src.E || '').trim().toLowerCase();
+  const isWorking = rawStatus === ''
+    ? (src.active !== false && src.departed !== true)
+    : (rawStatus.includes('dang lam') || rawStatus.includes('đang làm') || rawStatus === 'active');
+  const isApprovedR = src.approvedR !== undefined
+    ? parseSheetBoolStrict(src.approvedR)
+    : (src.R !== undefined ? parseSheetBoolStrict(src.R) : (src.chotQuyen !== undefined ? parseSheetBoolStrict(src.chotQuyen) : false));
+  const isPendingRole = Boolean(src.pendingRoleVerification === true || (!isApprovedR && isWorking));
+  const groups = (src.groups && typeof src.groups === 'object') ? src.groups : {};
+  const details = (src.detailFlags && typeof src.detailFlags === 'object') ? src.detailFlags : {};
+
+  const effective = {};
+  const explicitFalseKeys = [];
+  for (const def of PHAN_QUYEN_DETAIL_FLAGS) {
+    const rawGroup = groups[def.groupCol] ?? src[def.groupCol] ?? src[`col_${def.groupCol}`];
+    const rawDetail = details[def.col] ?? details[def.key] ?? src[def.col] ?? src[def.key];
+    const detailExplicitFalse = isExplicitSheetFalse(rawDetail);
+    if (detailExplicitFalse) explicitFalseKeys.push(def.key);
+    const groupOn = parseSheetBoolStrict(rawGroup);
+    const detailOn = rawDetail === undefined || rawDetail === '' ? groupOn : parseSheetBoolStrict(rawDetail);
+    const domainOk = def.requireCompanyDomain ? isTimesCompanyDomainEmail(email) : true;
+    // Strict AND rule: never grant when inactive, unapproved (R=FALSE), explicit FALSE override, or wrong domain
+    effective[def.key] = Boolean(isWorking && isApprovedR && groupOn && detailOn && !detailExplicitFalse && domainOk);
+  }
+
+  // Hard rule (#6): NV002 keeps AI/Gmail = FALSE if AZ is explicitly FALSE (already covered by detailExplicitFalse, double-enforced)
+  if (isExplicitSheetFalse(details.AZ ?? details.canUseAiGmail ?? src.AZ ?? src.canUseAiGmail)) {
+    effective.canUseAiGmail = false;
+  }
+
+  return {
+    staffId,
+    stableKey,
+    email,
+    isWorking,
+    isApprovedR,
+    isPendingRole,
+    effective,
+    explicitFalseKeys
+  };
+}
+
+export function buildCleanWorkDirectoryEntry(staff = {}) {
+  const s = staff && typeof staff === 'object' ? staff : {};
+  const rawStatus = String(s.status || s.trangThai || '').trim().toLowerCase();
+  const isWorking = rawStatus
+    ? (rawStatus.includes('dang lam') || rawStatus.includes('đang làm') || rawStatus === 'active')
+    : (s.active !== false && s.departed !== true);
+  if (!isWorking) return null;
+  return {
+    name: sanitizeOpsText(s.name || s.fullName || s.hoTen || '', 100),
+    title: sanitizeOpsText(s.title || s.position || s.chucVu || '', 100),
+    branch: sanitizeOpsText(s.branch || s.office || s.branchCode || '', 60),
+    workEmail: sanitizeOpsText(s.workEmail || s.companyEmail || '', 160).toLowerCase(),
+    workPhone: sanitizeOpsText(s.workPhone || s.companyPhone || '', 40),
+    workZalo: sanitizeOpsText(s.workZalo || s.companyZalo || s.workPhone || '', 60)
+  };
+}
+
+export function isOrderExcludedFromReporting(order = {}) {
+  if (!order || typeof order !== 'object') return true;
+  if (order.isDeleted === true) return true;
+  const st = String(order.status || '').trim().toLowerCase();
+  return st === 'cancelled' || st === 'deleted';
+}
+
+export function computeActiveOrderMetricsForReporting(order = {}, items = null) {
+  if (!order || typeof order !== 'object') {
+    return {
+      excluded: true,
+      receivable: 0,
+      payable: 0,
+      revenue: 0,
+      net: 0,
+      profit: 0,
+      nights: 0,
+      actualReceived: 0,
+      actualPaid: 0,
+      cancelFeeSupplierVnd: 0,
+      cancelFeeCustomerVnd: 0,
+      customerRefundRequired: 0
+    };
+  }
+  const st = String(order.status || '').trim().toLowerCase();
+  const actualReceived = Number(order.actualReceived ?? order.netCustomerReceived ?? 0) || 0;
+  const actualPaid = Number(order.actualPaid ?? 0) || 0;
+  const cancelFeeSupplierVnd = Number(order.cancelFeeSupplierVnd ?? order.supplierCancelFeeVnd ?? 0) || 0;
+  const cancelFeeCustomerVnd = Number(order.cancelFeeCustomerVnd ?? order.customerCancelFeeVnd ?? 0) || 0;
+  const customerRefundRequired = Number(order.customerRefundRequired ?? order.customerRefundRemaining ?? 0) || 0;
+
+  if (isOrderExcludedFromReporting(order)) {
+    return {
+      excluded: true,
+      receivable: 0,
+      payable: 0,
+      revenue: 0,
+      net: 0,
+      profit: 0,
+      nights: 0,
+      actualReceived,
+      actualPaid,
+      cancelFeeSupplierVnd,
+      cancelFeeCustomerVnd,
+      customerRefundRequired
+    };
+  }
+
+  const list = Array.isArray(items) && items.length > 0
+    ? items
+    : (Array.isArray(order.items) ? order.items : []);
+  if (st === 'partially_cancelled' && list.length > 0) {
+    let receivable = 0;
+    let net = 0;
+    let nights = 0;
+    for (const it of list) {
+      if (!it || typeof it !== 'object') continue;
+      const itSt = String(it.itemStatus || it.status || '').trim().toLowerCase();
+      if (itSt === 'cancelled' || itSt === 'deleted') continue;
+      receivable += Number(it.lineSellTotal ?? it.sellTotal ?? it.totalSell ?? it.amount ?? 0) || 0;
+      net += Number(it.itemNetTotal ?? it.lineNetTotal ?? it.netTotal ?? 0) || 0;
+      const n = Number(it.nights || 0) || 0;
+      const r = Math.max(1, Number(it.rooms ?? it.qty ?? 1) || 1);
+      if (n > 0) nights += n * r;
+    }
+    return {
+      excluded: false,
+      receivable,
+      payable: net,
+      revenue: receivable,
+      net,
+      profit: receivable - net,
+      nights,
+      actualReceived,
+      actualPaid,
+      cancelFeeSupplierVnd,
+      cancelFeeCustomerVnd,
+      customerRefundRequired
+    };
+  }
+
+  const receivable = Number(order.totalReceivable ?? order.totalSell ?? order.revenue ?? 0) || 0;
+  const net = Number(order.totalNet ?? order.totalPayable ?? 0) || 0;
+  const payable = Number(order.totalPayable ?? net) || 0;
+  const profit = Number(order.profit ?? (receivable - net)) || 0;
+  const nights = Number(order.totalRoomNights ?? order.roomNights ?? order.nights ?? 0) || 0;
+  return {
+    excluded: false,
+    receivable,
+    payable,
+    revenue: receivable,
+    net,
+    profit,
+    nights,
+    actualReceived,
+    actualPaid,
+    cancelFeeSupplierVnd,
+    cancelFeeCustomerVnd,
+    customerRefundRequired
+  };
+}
+
+export function computeLockCommissionCombo(order = {}) {
+  const isLocked = order?.isLocked === true;
+  const rawComm = String(order?.commissionStatus || 'pending').trim().toLowerCase();
+  const commissionApproved = rawComm === 'approved' || rawComm === 'paid';
+  const comboCode = `${isLocked ? 'LOCKED' : 'UNLOCKED'}__${commissionApproved ? 'COMM_APPROVED' : 'COMM_UNAPPROVED'}`;
+  return {
+    isLocked,
+    commissionStatus: rawComm || 'pending',
+    commissionApproved,
+    comboCode
+  };
+}
+
+export const DEFAULT_NOTIFICATION_THRESHOLDS = Object.freeze({
+  unassignedRequestMinutes: 30,
+  voucherExpiryDays: 3,
+  depositReminderHours: 24
+});
+
+export function normalizeNotificationThresholds(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const clamp = (v, min, max, fallback) => {
+    const n = Math.floor(Number(v));
+    return Number.isFinite(n) && n >= min && n <= max ? n : fallback;
+  };
+  return {
+    unassignedRequestMinutes: clamp(src.unassignedRequestMinutes, 5, 1440, DEFAULT_NOTIFICATION_THRESHOLDS.unassignedRequestMinutes),
+    voucherExpiryDays: clamp(src.voucherExpiryDays, 1, 60, DEFAULT_NOTIFICATION_THRESHOLDS.voucherExpiryDays),
+    depositReminderHours: clamp(src.depositReminderHours, 1, 168, DEFAULT_NOTIFICATION_THRESHOLDS.depositReminderHours)
+  };
+}
+
+export function buildDeterministicNotificationId(eventId, recipientKey, eventType) {
+  const e = cleanOpsDocId(String(eventId || 'evt'), 48);
+  const r = cleanOpsDocId(String(recipientKey || 'rcp').toLowerCase().replace(/[^a-z0-9]+/g, '_'), 48);
+  const t = cleanOpsDocId(String(eventType || 'generic').toLowerCase(), 32);
+  return cleanOpsDocId(`notif_${e}_${r}_${t}`, 120);
+}
+
+export const LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
+
+export function isLanAnhInternalAccountant(actorOrEmail) {
+  const email = typeof actorOrEmail === 'string'
+    ? actorOrEmail.trim().toLowerCase()
+    : String(actorOrEmail?.email || '').trim().toLowerCase();
+  if (email === LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL) return true;
+  if (actorOrEmail && typeof actorOrEmail === 'object') {
+    if (actorOrEmail.isInternalAccountantNoDeposit === true) return true;
+    const roleText = String(actorOrEmail.title || actorOrEmail.accountantSubtype || '').toLowerCase();
+    if (roleText.includes('noi bo') || roleText.includes('nội bộ')) return true;
+  }
+  return false;
+}
+
+export function canReceiveDepositReminder(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  // HARD BLOCK (#13): Lan Anh (internal accountant) & Sales NEVER receive deposit/payment deadline reminders
+  if (isLanAnhInternalAccountant(actor)) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (role === 'sales' || role === 'ctv') return false;
+  if (actor.canDisbursePayment === true) return true;
+  if (actor.permissions && actor.permissions.canDisbursePayment === true) return true;
+  if (actor.permissions && actor.permissions.canDisbursePayment === false) return false;
+  return Boolean(actor.isStrictAccountant === true && !isLanAnhInternalAccountant(actor));
+}
+
+export function isNotificationVisibleToCtv(notif) {
+  if (!notif || typeof notif !== 'object') return false;
+  if (notif.internalOnly === true || notif.audience === 'internal') return false;
+  const t = String(notif.type || notif.kind || '').trim().toLowerCase();
+  const forbiddenCtvTypes = new Set([
+    'order_comment',
+    'edit_request_open',
+    'edit_request_recheck',
+    'edit_request_resolved',
+    'deposit_reminder',
+    'payment_reminder',
+    'qr_auto_match',
+    'unassigned_request_escalation',
+    'cancel_requested_internal'
+  ]);
+  if (forbiddenCtvTypes.has(t)) return false;
+  return notif.audience === 'ctv' || t.startsWith('ctv_');
+}
+
+export const BOOKING_REQUEST_ENTRY_POINTS = Object.freeze([
+  'hotel',
+  'combo',
+  'allotment',
+  'commit_voucher',
+  'landtour',
+  'ticket',
+  'flight',
+  'ctv_corner'
+]);
+
+export const BOOKING_REQUEST_CHANNELS = Object.freeze(['web', 'email', 'zalo']);
+
+export function normalizeUnicodeNfc(str) {
+  return String(str ?? '').normalize('NFC');
+}
+
+export function buildBookingRequestIdempotencyId({ entryPoint = 'hotel', quoteCode = '', senderKey = '', itemKey = '', hourBucket = '' } = {}) {
+  const bucket = hourBucket || new Date().toISOString().slice(0, 13);
+  const raw = [
+    String(entryPoint || 'hotel').trim().toLowerCase(),
+    String(quoteCode || '').trim().toUpperCase(),
+    String(senderKey || 'anon').trim().toLowerCase(),
+    String(itemKey || '').trim().toLowerCase().slice(0, 80),
+    bucket
+  ].join('|');
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `REQ-${(h >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}

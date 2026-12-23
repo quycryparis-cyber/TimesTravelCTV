@@ -1763,7 +1763,7 @@ body.prompt4.auth-locked > main{display:none!important}
   --tt-muted-ql:#556660;
   --tt-line-ql:#E3DFD7;
   --tt-sage-soft:#EEF3EF;
-  --tt-serif:'Playfair Display',Georgia,'Times New Roman',serif;
+  --tt-serif:'Be Vietnam Pro',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
   --tt-sans:'Be Vietnam Pro',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
 }
 

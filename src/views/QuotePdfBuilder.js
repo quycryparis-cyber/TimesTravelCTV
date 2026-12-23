@@ -80,7 +80,7 @@ export const SCOPED_PDF_CSS = `
 }
 .tt-pdf-brand-title {
   margin: 0;
-  font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
   font-size: 23px;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -142,7 +142,7 @@ export const SCOPED_PDF_CSS = `
 }
 .tt-pdf-hero-title {
   margin: 0;
-  font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
   font-size: 25px;
   font-weight: 700;
   line-height: 1.24;
@@ -329,7 +329,7 @@ export const SCOPED_PDF_CSS = `
 }
 .tt-pdf-total-val {
   margin: 0;
-  font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
   font-size: 24px;
   font-weight: 700;
   color: #163A32;

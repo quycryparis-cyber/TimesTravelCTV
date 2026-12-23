@@ -18,11 +18,16 @@ import {
   OPS_COLLECTIONS,
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
+  buildDeterministicNotificationId,
+  canReceiveDepositReminder,
   encodeOrderIndexEntry,
   formatBookingOrderCode,
   formatCanonicalBranchCode,
   formatShortProfileCode,
+  isLanAnhInternalAccountant,
+  isTimesCompanyDomainEmail,
   normalizeCustomerTypeV6812,
+  normalizeNotificationThresholds,
   getVnDateParts,
   hashOrderCode,
   cleanOpsDocId,
@@ -522,9 +527,29 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     isOperator,
     canViewAllBranches: isSuperAdmin || isAccountant || staffRole === 'agm' || staffRole === 'director' || staffRole === 'founder',
     canViewFinancialColumns: isSuperAdmin || isAccountant || isManager,
-    canLockOrder: isSuperAdmin || perms.ops_commissions === true || canApproveCommission,
+    canLockOrder: isSuperAdmin || perms.canLockOrder === true || perms.ops_commissions === true || canApproveCommission,
     canApproveCommission,
+    canApproveCancel: isSuperAdmin || perms.canApproveCancel === true || isRealAccountantStaff,
+    canRequestCancel: isSuperAdmin || perms.canRequestCancel !== false,
+    canSendSupplierEmail: Boolean(
+      (isSuperAdmin || perms.canSendSupplierEmail === true || (perms.canSendSupplierEmail !== false && (isManager || isOperator || staffRole === 'sales')))
+      && (isSuperAdmin || isTimesCompanyDomainEmail(email))
+    ),
+    canManageSuppliers: Boolean(isSuperAdmin || perms.canManageSuppliers === true || (isProduct && perms.canManageSuppliers !== false)),
+    canUseAiGmail: Boolean(
+      perms.canUseAiGmail === false
+        ? false
+        : (isSuperAdmin || perms.canUseAiGmail === true || staffRole === 'it' || staffRole === 'admin')
+    ),
+    canDisbursePayment: Boolean(
+      isLanAnhInternalAccountant(email)
+        ? false
+        : (perms.canDisbursePayment === true || (isStrictAccountant && perms.canDisbursePayment !== false))
+    ),
+    canCollectReconcile: Boolean(isSuperAdmin || perms.canCollectReconcile === true || isRealAccountantStaff),
+    isInternalAccountantNoDeposit: isLanAnhInternalAccountant({ email, title: rec?.title || rec?.position || '' }),
     canDeleteOrder,
+    canAdminSoftDelete: Boolean(isSuperAdmin || perms.canAdminSoftDelete === true),
     canViewStaff,
     canViewStaffSensitive,
     pilotPersonaActive: '',
@@ -808,8 +833,95 @@ export function canActorEditOrder(actor, order) {
 
 export function canActorDeleteOrder(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
-  return Boolean(actor.isSuperAdmin || actor.canDeleteOrder === true);
+  return Boolean(actor.isSuperAdmin || actor.canAdminSoftDelete === true || actor.canDeleteOrder === true);
 }
+
+export function assertActorPermissionOr403(actor, permKey, corsHeaders = {}, message = '') {
+  if (!actor) {
+    return new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    });
+  }
+  const hasPerm = actor.isSuperAdmin === true || actor[permKey] === true || actor.permissions?.[permKey] === true;
+  if (hasPerm) return null;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'RBAC_PERMISSIONS_UPDATED',
+      missingPermission: String(permKey || ''),
+      preserveDraft: true,
+      message: message || 'Quyền tài khoản của bạn đã thay đổi hoặc chưa được cấp thao tác này. Nháp đang nhập vẫn được giữ an toàn.'
+    }),
+    {
+      status: 403,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    }
+  );
+}
+
+export function writeDeterministicNotificationInTx(tx, {
+  dataEnv = 'pilot',
+  eventId,
+  recipientKey,
+  eventType,
+  targetEmail = '',
+  targetRole = '',
+  audience = 'internal',
+  internalOnly = true,
+  orderCode = '',
+  requestId = '',
+  commentId = '',
+  channel = '',
+  title = '',
+  message = '',
+  linkUrl = '',
+  branchCode = '',
+  actor = null,
+  recipientActor = null,
+  nowIso = new Date().toISOString()
+} = {}) {
+  const normType = String(eventType || 'generic').trim().toLowerCase();
+  const isDepositLike = normType === 'deposit_reminder' || normType === 'payment_reminder';
+  if (isDepositLike) {
+    const checkTarget = recipientActor || { email: targetEmail, staffRole: targetRole };
+    if (!canReceiveDepositReminder(checkTarget) && targetRole !== 'payment_accountant') {
+      return null;
+    }
+  }
+  if (normType === 'qr_auto_match' && isLanAnhInternalAccountant(targetEmail)) {
+    return null;
+  }
+  const notificationId = buildDeterministicNotificationId(eventId, recipientKey || targetEmail || targetRole, normType);
+  const doc = {
+    notificationId,
+    dataEnv,
+    eventId: sanitizeOpsText(eventId || '', 64),
+    type: sanitizeOpsText(normType, 48),
+    kind: sanitizeOpsText(normType, 48),
+    audience: audience === 'ctv' ? 'ctv' : 'internal',
+    internalOnly: audience === 'ctv' ? false : internalOnly !== false,
+    orderCode: sanitizeOpsText(orderCode || '', 48),
+    requestId: sanitizeOpsText(requestId || '', 64),
+    commentId: sanitizeOpsText(commentId || '', 64),
+    channel: sanitizeOpsText(channel || '', 24),
+    title: sanitizeOpsText(title || '', 140),
+    message: sanitizeOpsText(message || '', 320),
+    targetEmail: String(targetEmail || '').trim().toLowerCase(),
+    targetRole: String(targetRole || '').trim().toLowerCase(),
+    branchCode: sanitizeOpsText(branchCode || '', 16),
+    actorEmail: String(actor?.email || '').trim().toLowerCase(),
+    actorName: sanitizeOpsText(actor?.name || actor?.email || '', 80),
+    isRead: false,
+    readBy: [],
+    linkUrl: sanitizeOpsText(linkUrl || (orderCode ? `/KLV?order=${encodeURIComponent(orderCode)}` : ''), 240),
+    createdAt: nowIso
+  };
+  tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notificationId, doc);
+  return doc;
+}
+
+export { normalizeNotificationThresholds };
 
 /**
  * 3-Layer Pilot Firewall enforcement.
