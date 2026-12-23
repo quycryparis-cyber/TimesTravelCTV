@@ -1,4 +1,44 @@
 import {el,action,tabs,control,date,empty,fillList,requestCard,asyncButton,outLabel} from './DashboardCommon.js';
+import {
+ renderCtvVoucherVaultPanel,
+ resolveVoucherDisplayState,
+ DEFAULT_CTV_VOUCHER_PROGRAMS
+} from './CtvHub.js';
+export function formatCtvTierPointsLabel(summary={}){
+ const usable=Math.max(0,Math.floor(Number(summary?.usablePoints??summary?.points??0)||0));
+ const tierLabel=String(summary?.tierLabel||'Hạng Bạc').trim()||'Hạng Bạc';
+ return `${tierLabel} · ${usable} điểm`;
+}
+export function createCtvTierPointsPill(summary={},opts={}){
+ const d=opts.doc||globalThis.document;
+ const b=d.createElement('button');
+ b.type='button';
+ b.className='action soft tt-ctv-tier-points-pill';
+ b.textContent=formatCtvTierPointsLabel(summary);
+ b.setAttribute('data-ctv-tier-points-pill','1');
+ b.setAttribute('aria-label','Hạng và điểm khả dụng CTV');
+ if(opts.rightAligned){b.style.marginLeft='auto';}
+ if(typeof opts.onClick==='function')b.onclick=opts.onClick;
+ return b;
+}
+export function renderCtvMobileCompactRow(host,{summary={},staffCount=23,onOpenContacts,onOpenRewards,doc}={}){
+ const d=doc||host?.ownerDocument||globalThis.document;
+ const row=d.createElement('div');
+ row.className='tt-ctv-mobile-compact-row';
+ row.setAttribute('data-ctv-mobile-compact-row','1');
+ row.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;flex-wrap:nowrap';
+ const count=Math.max(0,Math.floor(Number(staffCount??23)||0));
+ const contactBtn=d.createElement('button');
+ contactBtn.type='button';
+ contactBtn.className='action soft tt-mobile-contact-btn';
+ contactBtn.textContent=`Liên hệ (${count})`;
+ contactBtn.setAttribute('data-mobile-contact-compact','1');
+ if(typeof onOpenContacts==='function')contactBtn.onclick=onOpenContacts;
+ const pill=createCtvTierPointsPill(summary,{onClick:onOpenRewards,doc:d,rightAligned:true});
+ row.append(contactBtn,pill);
+ if(host&&typeof host.append==='function')host.append(row);
+ return row;
+}
 const steps=['Mới nhận','Đang xử lý','Đã báo giá','Đã xác nhận','Hoàn tất'];
 const CTV_FORBIDDEN_NOTI_TYPES=new Set([
  'order_comment',
@@ -182,39 +222,54 @@ function ctvRequest(r,actions){
  if(r.bookingConfirmed&&typeof actions.setConsent==='function')a.append(consentBox(r,actions.setConsent));
  return a;
 }
-function voucher(v){
- const a=el('article',undefined,'catalog-card');
- const expMs=v.expiresAt?Date.parse(v.expiresAt)-Date.now():NaN;
- const soon=Number.isFinite(expMs)&&expMs>0&&expMs<7*86400000;
- a.append(el('h3',v.title||v.name||'Ưu đãi'));
- const stText=(v.state||v.status||'Chưa rõ trạng thái')+(soon?' · Sắp hết hạn':'');
- a.append(el('p',stText,soon?'quote-alert':'p4note'));
- if(v.code){
-  const row=el('div',undefined,'p4controls');
-  row.append(el('span',v.code,'tt-voucher-code'));
-  const st=outLabel();
-  row.append(action('Sao chép mã',async()=>{
-   try{await navigator.clipboard?.writeText(v.code);st.textContent='Đã sao chép mã '+v.code;}
-   catch{st.textContent='Mã ưu đãi: '+v.code;}
-  }));
-  a.append(row,st);
- }
- if(v.expiresAt)a.append(el('p','Hạn dùng: '+date(v.expiresAt),'p4note'));
- if(v.conditions||v.terms)a.append(el('p',v.conditions||v.terms,'p4text'));
- return a;
-}
 export function renderCtvDashboard(host,{data,actions={}}={}){
  host.replaceChildren();
  if(data?.role!=='ctv')return empty(host,'Cần tài khoản CTV hợp lệ để mở mục này.');
- const topRow=el('div',undefined,'p4controls');
- topRow.append(el('h2','Trang Cộng tác viên'),renderCtvNotificationBell(host,data,actions));
+ const loyaltySummary=data.loyaltySummary||data.loyalty||data.rewards||{};
+ const topRow=el('div',undefined,'p4controls tt-ctv-dashboard-head');
+ const headRight=el('div',undefined,'p4controls tt-ctv-dashboard-head-right');
+ headRight.setAttribute('data-ctv-header-actions','1');
+ const bellEl=renderCtvNotificationBell(host,data,actions);
+ const tierPill=createCtvTierPointsPill(loyaltySummary,{
+  onClick:()=>{
+   if(typeof actions.openVoucherVault==='function')return actions.openVoucherVault();
+   const tabBtn=[...host.querySelectorAll('[role="group"] button')].find((b)=>b.textContent.includes('Kho ưu đãi'));
+   tabBtn?.click?.();
+  }
+ });
+ headRight.append(bellEl,tierPill);
+ topRow.append(el('h2','Trang Cộng tác viên'),headRight);
  host.append(topRow);
+ if(data.isMobile===true){
+  renderCtvMobileCompactRow(host,{
+   summary:loyaltySummary,
+   staffCount:data.staffCount??23,
+   onOpenContacts:actions.openContacts,
+   onOpenRewards:actions.openVoucherVault
+  });
+ }
  const list=Array.isArray(data.requests)?data.requests:[],grants=Array.isArray(data.vouchers)?data.vouchers:[];
- const activeVouchers=grants.filter(v=>(v.state||v.status)==='ACTIVE').length;
+ const nowMs=Number.isFinite(Number(data.nowMs))?Number(data.nowMs):Date.now();
+ const activeVouchers=grants.filter((v)=>{
+  const st=resolveVoucherDisplayState(v,nowMs).statusKey;
+  return st==='AVAILABLE'||st==='HELD';
+ }).length;
  tabs(host,[
   ['Đơn của tôi',p=>fillList(p,list,r=>ctvRequest(r,actions),'Chưa có yêu cầu trong tài khoản này.'),list.length],
   ['Gửi yêu cầu',p=>{p.append(el('p','Chọn khách sạn, kỳ ở và hạng phòng trước khi gửi. Xem giá bằng mã vẫn không cần đăng ký. Yêu cầu sẽ tự động chuyển về đúng Sales phụ trách.'),action('Chọn khách sạn để gửi yêu cầu',actions.openPrices,true));}],
-  ['Voucher & ưu đãi',p=>fillList(p,grants,voucher,'Chưa thấy ưu đãi đã cấp trong tài khoản này.'),activeVouchers],
+  ['Kho ưu đãi',p=>{
+   renderCtvVoucherVaultPanel(p,{
+    loyaltySummary,
+    loyaltyConfig:data.loyaltyConfig||null,
+    voucherPrograms:data.voucherPrograms||DEFAULT_CTV_VOUCHER_PROGRAMS,
+    vouchers:grants,
+    nowMs,
+    onRedeemVoucher:actions.redeemVoucher,
+    onClaimWelcome:actions.claimWelcomeVoucher,
+    onCopyCode:actions.copyCode,
+    showPointCounters:true
+   });
+  },activeVouchers],
   ['Tra cứu giá & quỹ',p=>{p.append(el('p','Tra cứu theo phạm vi được Times cấp; không xác nhận còn phòng nếu chưa có nguồn quỹ.'),action('Mở tra cứu giá',actions.openPrices,true));}],
   ['Liên hệ Sales',p=>{
    const s=data.assignedSales;

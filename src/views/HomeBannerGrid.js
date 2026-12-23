@@ -11,6 +11,7 @@ import { resolveFontFamilyStack, collectDesignFontTokens, ensureFontsLoaded } fr
 
 export const HOME_BANNER_HEADING = 'Khách sạn và ưu đãi nổi bật hôm nay';
 export const HOME_BANNER_EDIT_STYLE_ID = 'tt-home-banner-edit-styles';
+export const DEAL_HOT_MOUNT_ANCHOR_BEFORE_GRID = 'deal-hot-below-stop-sales';
 
 export const FALLBACK_BANNER_IMAGES = Object.freeze({
   island: './assets/fallback-banners/island.webp',
@@ -846,6 +847,7 @@ export function renderHomeBannerGrid({
 
   const sec = makeEl(d, 'section', undefined, 'tt-hybrid-banners-sec');
   sec.setAttribute('data-tt-banner-grid', '6');
+  sec.setAttribute('data-tt-after-deal-hot', DEAL_HOT_MOUNT_ANCHOR_BEFORE_GRID);
 
   const flushOpenCardForm = () => {
     if (!editState.editingSlotId || !editState.pendingFormValues) return;

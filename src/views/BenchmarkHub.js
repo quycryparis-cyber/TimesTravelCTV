@@ -65,6 +65,7 @@ const UNIFIED_CARD_PRICE_MEMO = new WeakMap();
 
 let _w1cStopSalesMod = null;
 let _w1cLandtourGridMod = null;
+let _w3cDealHotMod = null;
 function loadStopSalesBannerModule(injected = null) {
   if (injected && typeof injected === 'object') return Promise.resolve(injected);
   if (_w1cStopSalesMod !== null) return Promise.resolve(_w1cStopSalesMod);
@@ -78,6 +79,140 @@ function loadLandtourGridModule(injected = null) {
   return import('./LandtourGridView.js')
     .then((m) => { _w1cLandtourGridMod = m || false; return _w1cLandtourGridMod; })
     .catch(() => { _w1cLandtourGridMod = false; return false; });
+}
+function loadDealHotBannerModule(injected = null) {
+  if (injected && typeof injected === 'object') return Promise.resolve(injected);
+  if (_w3cDealHotMod !== null) return Promise.resolve(_w3cDealHotMod);
+  return import('./DealHotBannerView.js')
+    .then((m) => { _w3cDealHotMod = m || false; return _w3cDealHotMod; })
+    .catch(() => { _w3cDealHotMod = false; return false; });
+}
+
+/**
+ * v6.8.30 (#16.3): Formats & syncs CTV Header Tier + Points pill next to the notification bell
+ * on Desktop, and shortens the Mobile compact header bar to 'Liên hệ (23)' with the Tier+Points
+ * pill right-aligned on the same row so it stays visible even when collapsed.
+ */
+export function formatCtvHeaderTierPoints(loyaltySummary = {}) {
+  const usable = Math.max(0, Math.floor(Number(loyaltySummary?.usablePoints ?? loyaltySummary?.points ?? 0) || 0));
+  const tierLabel = String(loyaltySummary?.tierLabel || 'Hạng Bạc').trim() || 'Hạng Bạc';
+  return `${tierLabel} · ${usable} điểm`;
+}
+
+export function syncCtvHeaderLoyaltyAndMobileBar({
+  doc = globalThis.document,
+  loyaltySummary = null,
+  staffCount = 23,
+  isMobile = false,
+  onOpenRewards = null,
+  onOpenContacts = null
+} = {}) {
+  if (!doc || !loyaltySummary || typeof loyaltySummary !== 'object') return null;
+  const pillText = formatCtvHeaderTierPoints(loyaltySummary);
+  const safeCount = Math.max(0, Math.floor(Number(staffCount ?? 23) || 0));
+
+  // 1. Desktop header pill next to notification bell (#tt-ctv-header-bar / #tt-hdr-points-btn)
+  let desktopPill = doc.getElementById?.('tt-hdr-points-btn') || null;
+  if (desktopPill) {
+    desktopPill.textContent = pillText;
+    desktopPill.setAttribute('data-ctv-tier-points-pill', '1');
+    if (typeof onOpenRewards === 'function') desktopPill.onclick = onOpenRewards;
+  }
+
+  // 2. Mobile compact header bar: shorten contact label to 'Liên hệ (23)' + right-aligned Tier+Points pill on same row
+  let mobileContactBtn = doc.getElementById?.('tt-cs-dir-open') || null;
+  let mobilePill = null;
+  if (mobileContactBtn) {
+    if (isMobile) {
+      mobileContactBtn.textContent = `Liên hệ (${safeCount})`;
+      mobileContactBtn.setAttribute('data-mobile-contact-compact', '1');
+      if (typeof onOpenContacts === 'function') mobileContactBtn.onclick = onOpenContacts;
+      const stripRow = mobileContactBtn.parentElement;
+      if (stripRow) {
+        stripRow.style.display = 'flex';
+        stripRow.style.alignItems = 'center';
+        stripRow.style.justifyContent = 'space-between';
+        mobilePill = stripRow.querySelector('[data-ctv-mobile-tier-pill="1"]');
+        if (!mobilePill) {
+          mobilePill = doc.createElement('button');
+          mobilePill.type = 'button';
+          mobilePill.className = 'tt-hdr-chip tt-hdr-points-btn tt-mobile-tier-pill';
+          mobilePill.setAttribute('data-ctv-tier-points-pill', '1');
+          mobilePill.setAttribute('data-ctv-mobile-tier-pill', '1');
+          mobilePill.style.marginLeft = 'auto';
+          stripRow.appendChild(mobilePill);
+        }
+        mobilePill.hidden = false;
+        mobilePill.textContent = pillText;
+        if (typeof onOpenRewards === 'function') mobilePill.onclick = onOpenRewards;
+      }
+    } else {
+      const stripRow = mobileContactBtn.parentElement;
+      const existingMobPill = stripRow?.querySelector?.('[data-ctv-mobile-tier-pill="1"]');
+      if (existingMobPill) existingMobPill.hidden = true;
+    }
+  }
+
+  return { pillText, desktopPill, mobileContactBtn, mobilePill };
+}
+
+export function renderCtvCompactHeaderBar({
+  doc = globalThis.document,
+  loyaltySummary = {},
+  staffCount = 23,
+  isMobile = false,
+  onOpenRewards = null,
+  onOpenContacts = null,
+  onOpenNotifications = null
+} = {}) {
+  const pillText = formatCtvHeaderTierPoints(loyaltySummary);
+  const safeCount = Math.max(0, Math.floor(Number(staffCount ?? 23) || 0));
+  const bar = doc.createElement('div');
+  bar.className = isMobile ? 'tt-hub-compact-header is-mobile' : 'tt-hub-compact-header is-desktop';
+  bar.setAttribute('data-tt-slot', 'ctv-header-compact');
+  bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border:1px solid #e8e2da;border-radius:10px;background:#faf8f5;margin-bottom:10px';
+
+  if (isMobile) {
+    const contactBtn = doc.createElement('button');
+    contactBtn.type = 'button';
+    contactBtn.className = 'action soft tt-mobile-contact-btn';
+    contactBtn.textContent = `Liên hệ (${safeCount})`;
+    contactBtn.setAttribute('data-mobile-contact-compact', '1');
+    if (typeof onOpenContacts === 'function') contactBtn.onclick = onOpenContacts;
+
+    const pill = doc.createElement('button');
+    pill.type = 'button';
+    pill.className = 'action soft tt-hdr-points-btn';
+    pill.textContent = pillText;
+    pill.setAttribute('data-ctv-tier-points-pill', '1');
+    pill.setAttribute('data-ctv-mobile-tier-pill', '1');
+    pill.style.marginLeft = 'auto';
+    if (typeof onOpenRewards === 'function') pill.onclick = onOpenRewards;
+
+    bar.append(contactBtn, pill);
+    return bar;
+  }
+
+  const bellBtn = doc.createElement('button');
+  bellBtn.type = 'button';
+  bellBtn.className = 'action soft tt-hdr-bell-btn';
+  bellBtn.setAttribute('data-ctv-noti-bell', 'true');
+  bellBtn.setAttribute('aria-label', 'Thông báo CTV');
+  bellBtn.textContent = 'Thông báo';
+  if (typeof onOpenNotifications === 'function') bellBtn.onclick = onOpenNotifications;
+
+  const pill = doc.createElement('button');
+  pill.type = 'button';
+  pill.className = 'action soft tt-hdr-points-btn';
+  pill.textContent = pillText;
+  pill.setAttribute('data-ctv-tier-points-pill', '1');
+  if (typeof onOpenRewards === 'function') pill.onclick = onOpenRewards;
+
+  const rightGroup = doc.createElement('div');
+  rightGroup.style.cssText = 'display:flex;align-items:center;gap:8px;margin-left:auto';
+  rightGroup.append(bellBtn, pill);
+  bar.append(rightGroup);
+  return bar;
 }
 
 function getDefaultVnTodayIso() {
@@ -1400,6 +1535,32 @@ export function createBenchmarkHub(host, opts) {
     // Zone 1: home_top + dynamic anchor home:top
     rightPane.append(createZoneContainer('home_top', zonesData, zOpts), makeDynAnchor('home:top'));
 
+    // v6.8.30 (#16.3): Sync CTV Header Tier+Points pill & Mobile 'Liên hệ (23)' compact bar when loyaltySummary is present
+    const effLoyalty = state.loyaltySummary || opts.loyaltySummary || null;
+    if (effLoyalty && typeof effLoyalty === 'object') {
+      const mobileNow = isHubMobileViewport();
+      const staffCountNow = opts.staffCount ?? 23;
+      const synced = syncCtvHeaderLoyaltyAndMobileBar({
+        doc: document,
+        loyaltySummary: effLoyalty,
+        staffCount: staffCountNow,
+        isMobile: mobileNow,
+        onOpenRewards: () => opts.onOpenCtvHub?.('rewards'),
+        onOpenContacts: () => opts.onOpenContacts?.()
+      });
+      if (!synced?.desktopPill && !synced?.mobileContactBtn) {
+        rightPane.append(renderCtvCompactHeaderBar({
+          doc: document,
+          loyaltySummary: effLoyalty,
+          staffCount: staffCountNow,
+          isMobile: mobileNow,
+          onOpenRewards: () => opts.onOpenCtvHub?.('rewards'),
+          onOpenContacts: () => opts.onOpenContacts?.(),
+          onOpenNotifications: () => opts.onOpenNotifications?.()
+        }));
+      }
+    }
+
     // 0. Favorite Hotels & Watched-Destination Quick Strip (PDF 2.1 + Image 5)
     const favIds = opts.ctvStore?.favoriteIds?.() || [];
     if (favIds.length) {
@@ -1438,12 +1599,7 @@ export function createBenchmarkHub(host, opts) {
     // Zone 2: home_after_hero + dynamic anchor home:after-hero
     rightPane.append(createZoneContainer('home_after_hero', zonesData, zOpts), makeDynAnchor('home:after-hero'));
 
-    // v6.2 + v6.6: 6 Fixed Hybrid Home Banners (Cluster 1) with 4-tier Image Auto-Fallback & Inline Draft Editor
-    rightPane.append(annotateHomeBannerGridSlots(renderHomeBannerGrid(buildHomeBannerGridProps())));
-
-    // Zone 3: home_after_banners + dynamic anchor home:after-banners
-    rightPane.append(createZoneContainer('home_after_banners', zonesData, zOpts), makeDynAnchor('home:after-banners'));
-
+    // Stop Sales banner (StopSalesBannerView) placed directly below Hero Slider
     const deals = (state.siteContent.deals || []).filter(d => d && d.active !== false);
     const stopAlerts = deals.filter(d => d.kind === 'STOP_SALES');
 
@@ -1493,6 +1649,51 @@ export function createBenchmarkHub(host, opts) {
       }
       rightPane.append(alertBox);
     }
+
+    // v6.8.30 (#17): Deal Hot Banner container STRICTLY BELOW Stop Sales & ABOVE Home Banner Grid / Featured Promotions
+    const dealHotBox = tagSlot(el('section', undefined, 'tt-dealhot-host'), 'deal-hot-below-stop-sales');
+    dealHotBox.hidden = true;
+    const dealPrograms = Array.isArray(state.siteContent?.design?.dealPrograms)
+      ? state.siteContent.design.dealPrograms
+      : (Array.isArray(state.siteContent?.dealPrograms) ? state.siteContent.dealPrograms : []);
+    const dealHotNowMs = typeof opts.getNowMs === 'function'
+      ? Number(opts.getNowMs())
+      : (Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now());
+    const dealHotOpts = {
+      nowMs: dealHotNowMs,
+      isMobile: isHubMobileViewport(),
+      onSelectHotel: (id) => selectHotel(id),
+      onBookDeal: (product, program) => {
+        const title = normalizeHotelPromoTextNfc(product?.title || product?.hotelName || program?.title || 'Deal Hot');
+        const priceNum = Number(product?.priceVnd ?? product?.dealPriceVnd ?? 0);
+        return openHubBookingModal({
+          entryPoint: 'deal_hot',
+          productTitle: title,
+          totalVnd: Number.isFinite(priceNum) && priceNum > 0 ? Math.round(priceNum) : null,
+          extraBody: `Chương trình: ${program?.title || 'Deal Hot'}\nSản phẩm: ${title}${product?.rateValidTo ? `\nHSD giá: ${product.rateValidTo}` : ''}`
+        }, (payload) => opts.onAskSales?.({ entryPoint: 'deal_hot', product, program, ...(payload || {}) }));
+      }
+    };
+    const applyDealHotMod = (mod) => {
+      if (!mod || typeof mod.renderDealHotBanner !== 'function') return false;
+      mod.renderDealHotBanner(dealHotBox, dealPrograms, dealHotOpts);
+      return true;
+    };
+    const syncDealHotMod = opts.dealHotBannerView || (_w3cDealHotMod && _w3cDealHotMod !== false ? _w3cDealHotMod : null);
+    if (!applyDealHotMod(syncDealHotMod) && dealPrograms.some((p) => p && p.enabled === true)) {
+      loadDealHotBannerModule(opts.dealHotBannerView).then((mod) => {
+        if (typeof document !== 'undefined' && dealHotBox.isConnected && applyDealHotMod(mod)) {
+          hydratePaneOverrides(dealHotBox, 'home', { notifyZones: false });
+        }
+      }).catch(() => {});
+    }
+    rightPane.append(dealHotBox);
+
+    // v6.2 + v6.6: 6 Fixed Hybrid Home Banners (Cluster 1) with 4-tier Image Auto-Fallback & Inline Draft Editor
+    rightPane.append(annotateHomeBannerGridSlots(renderHomeBannerGrid(buildHomeBannerGridProps())));
+
+    // Zone 3: home_after_banners + dynamic anchor home:after-banners
+    rightPane.append(createZoneContainer('home_after_banners', zonesData, zOpts), makeDynAnchor('home:after-banners'));
 
     // Active product push bonuses strip (Incentive Engine)
     const activeBonuses = (state.siteContent.incentives?.pushBonuses || []).filter(b => b && b.active !== false);
@@ -6257,6 +6458,20 @@ export function createBenchmarkHub(host, opts) {
       }
       draw();
       return true;
+    },
+    setLoyaltySummary(summary) {
+      state.loyaltySummary = summary && typeof summary === 'object' ? summary : null;
+      if (state.loyaltySummary) {
+        syncCtvHeaderLoyaltyAndMobileBar({
+          doc: document,
+          loyaltySummary: state.loyaltySummary,
+          staffCount: opts.staffCount ?? 23,
+          isMobile: isHubMobileViewport(),
+          onOpenRewards: () => opts.onOpenCtvHub?.('rewards'),
+          onOpenContacts: () => opts.onOpenContacts?.()
+        });
+      }
+      draw();
     },
     getState() { return { tab: state.tab, selectedId: state.selectedId, selectedItemKind: state.selectedItemKind, ticketSelectedId, detailView: state.detailView, q: state.q, province: state.province }; },
     clearCache() { state.detailCache.clear(); state.mediaCache.clear(); state.ticketMirrorCache.clear(); },
