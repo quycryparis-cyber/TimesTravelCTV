@@ -38,8 +38,22 @@ import {
   adjustCtvLoyaltyDeltaInTx,
   isOrderCheckedOutVn,
   getVnTodayIso,
-  buildPilotIsolatedDocId
+  buildPilotIsolatedDocId,
+  SALES_POINTS_RULES,
+  CTV_POINTS_CHANNEL_RATES,
+  VOUCHER_PROGRAM_DEFAULTS,
+  buildSalesPointDedupKey,
+  isOrderPaidEnoughAfterVoucher,
+  computeSalesPayoutClosure,
+  computeCtvPointsForOrder,
+  evaluateLoyaltyAntiFraudQ1ToQ7,
+  evaluateVoucherCancelReturn
 } from '../_lib/loyaltyCore.js';
+import {
+  OPS_COLLECTIONS,
+  normalizeCanonicalStaffId,
+  getVnDateParts
+} from '../_lib/opsSchema.js';
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 export const DEFAULT_FOUNDER_STAFF_CODE = 'BOOKTIM';
@@ -945,6 +959,127 @@ function validateTiersForSave(tiers) {
   return configured.every((t) => t.key === 'SILVER' || t.minPoints > 0);
 }
 
+/* ===== Batch 3 (v6.8.30 — The 19 #2, #3, #16): Sales Points Ledger, Q1-Q7 & 2-Source Voucher Helpers ===== */
+const VOUCHER_HOLD_MS = 24 * 3600 * 1000;
+const MILESTONE_100_CTV_DOC_ID = 'milestone_100ctv_winner';
+
+export function resolvePeriodKeyVn(raw, nowMs = Date.now()) {
+  const s = String(raw || '').trim();
+  if (/^\d{4}-\d{2}$/.test(s)) return s;
+  return getVnDateParts(nowMs).ym;
+}
+
+export function getNextPeriodKey(ym, nowMs = Date.now()) {
+  const base = resolvePeriodKeyVn(ym, nowMs);
+  const [yStr, mStr] = base.split('-');
+  let y = Number(yStr);
+  let m = Number(mStr) + 1;
+  if (m > 12) {
+    m = 1;
+    y += 1;
+  }
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+export function formatVoucherCodeV6830(seq = 1) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `VC${String(n).padStart(6, '0')}`;
+}
+
+export function normalizeVoucherCampaignDoc(sourceType, rawDoc = null) {
+  const upper = String(sourceType || '').trim().toUpperCase() === 'POINT_REDEEM' ? 'POINT_REDEEM' : 'WELCOME';
+  const def = upper === 'POINT_REDEEM' ? VOUCHER_PROGRAM_DEFAULTS.POINT_REDEEM : VOUCHER_PROGRAM_DEFAULTS.WELCOME;
+  const src = rawDoc && typeof rawDoc === 'object' ? rawDoc : {};
+  const tiers = upper === 'POINT_REDEEM'
+    ? (Array.isArray(src.tiers) && src.tiers.length
+        ? src.tiers
+            .filter((t) => t && Number(t.points) > 0 && Number(t.valueVnd) > 0)
+            .map((t) => ({ points: Math.floor(Number(t.points)), valueVnd: Math.floor(Number(t.valueVnd)) }))
+            .sort((a, b) => a.points - b.points)
+        : def.tiers.map((t) => ({ ...t })))
+    : undefined;
+  return {
+    id: def.id,
+    sourceType: upper,
+    title: String(src.title || def.title).trim().slice(0, 160),
+    ...(upper === 'WELCOME'
+      ? {
+          valueVnd: Math.max(0, Math.floor(Number(src.valueVnd ?? def.valueVnd) || def.valueVnd)),
+          firstWebOrderOnly: src.firstWebOrderOnly !== false
+        }
+      : {
+          tiers,
+          holdHours: Math.max(1, Math.floor(Number(src.holdHours ?? def.holdHours) || 24))
+        }),
+    expiryDays: Math.max(1, Math.floor(Number(src.expiryDays ?? def.expiryDays) || def.expiryDays)),
+    maxRedemptions: Math.max(0, Math.floor(Number(src.maxRedemptions ?? def.maxRedemptions ?? 0) || 0)),
+    budgetVnd: Math.max(0, Math.floor(Number(src.budgetVnd ?? def.budgetVnd ?? 0) || 0)),
+    redeemedCount: Math.max(0, Math.floor(Number(src.redeemedCount) || 0)),
+    spentVnd: Math.max(0, Math.floor(Number(src.spentVnd) || 0)),
+    productScope: String(src.productScope || def.productScope).trim().toUpperCase(),
+    enabled: src.enabled === true,
+    expenseGroup: 'MARKETING_EXPENSE',
+    deductedFromCommission: false,
+    retroactiveAllowed: false,
+    policyVersion: Math.max(1, Math.floor(Number(src.policyVersion ?? def.policyVersion) || 1)),
+    bannerDesktopUrl: String(src.bannerDesktopUrl || '').trim().slice(0, 500),
+    bannerMobileUrl: String(src.bannerMobileUrl || '').trim().slice(0, 500),
+    conditionsText: String(src.conditionsText || '').trim().slice(0, 1000),
+    updatedBy: String(src.updatedBy || ''),
+    updatedAt: String(src.updatedAt || '')
+  };
+}
+
+export function isProductScopeEligibleForVoucher(voucherScope, ctx = {}) {
+  const scope = String(voucherScope || 'ALL_SYSTEM').trim().toUpperCase();
+  if (scope === 'ALL_SYSTEM') return true;
+  if (scope === 'COMMIT_VOUCHER_ONLY') {
+    if (ctx.hasCommitVoucher === true || ctx.hasCommit === true || ctx.hasVoucher === true || ctx.hasTopAccount === true) {
+      return true;
+    }
+    if (String(ctx.productScope || '').trim().toUpperCase() === 'COMMIT_VOUCHER_ONLY') return true;
+    const grp = String(ctx.productGroup || ctx.fundGroup || '').trim().toLowerCase().replace(/[\s/-]+/g, '_');
+    if (['commit', 'voucher', 'top_account', 'commit_voucher'].includes(grp)) return true;
+    if (Array.isArray(ctx.fundGroups)) {
+      return ctx.fundGroups.some((g) => ['commit', 'voucher', 'top_account', 'commit_voucher'].includes(String(g || '').trim().toLowerCase().replace(/[\s/-]+/g, '_')));
+    }
+    return false;
+  }
+  return false;
+}
+
+function normalizeRootOrderCode(rawOrderCode, rawRootOrderCode = '') {
+  const explicitRoot = cleanDocId(String(rawRootOrderCode || '').trim().toUpperCase());
+  if (explicitRoot) return explicitRoot;
+  const raw = cleanDocId(String(rawOrderCode || '').trim().toUpperCase());
+  return raw;
+}
+
+function buildEmptySalesPointsSummary(staffId, salesEmail = '', salesName = '', nowIso = '') {
+  return {
+    staffId,
+    salesEmail: String(salesEmail || '').trim().toLowerCase(),
+    salesName: String(salesName || '').trim(),
+    availablePoints: 0,
+    pendingReversalDebt: 0,
+    lifetimeEarnedPoints: 0,
+    lifetimeReversedPoints: 0,
+    lifetimeRedeemedPoints: 0,
+    lifetimePayoutVnd: 0,
+    verifiedCtvCount: 0,
+    referralPoints: 0,
+    firstWebOrderPoints: 0,
+    nextWebOrderPoints: 0,
+    outsideWebOrderPoints: 0,
+    qrPaidPoints: 0,
+    lastClosedPeriodKey: '',
+    expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+    deductedFromCommission: false,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+
 export async function onRequestOptions(context) {
   const { request, env } = context || {};
   const origin = request?.headers?.get('Origin') || '';
@@ -1695,26 +1830,87 @@ export async function onRequestPost(context) {
             }
           }
 
-          // Compute verifiedRoomNights = rooms x nights
-          let verifiedRoomNights = Math.floor(Number(body.verifiedRoomNights || 0));
-          if (verifiedRoomNights <= 0 && (body.roomsCount || body.nightsCount)) {
-            const r = Math.max(1, Math.floor(Number(body.roomsCount || order.roomsCount || 1)));
-            const n = Math.max(0, Math.floor(Number(body.nightsCount || order.nightsCount || 0)));
-            verifiedRoomNights = r * n;
+          // Batch 3 (#3.4): Server-side Q1-Q7 Anti-Fraud Guard
+          const hasPaidAmounts = order.totalReceivable !== undefined
+            || order.grossTotal !== undefined
+            || body.totalReceivable !== undefined
+            || body.grossTotal !== undefined;
+          const afCheck = evaluateLoyaltyAntiFraudQ1ToQ7({
+            duplicatePhone: Boolean(body.duplicatePhone || ctvDoc.duplicatePhone || ctvDoc.quarantineStatus === 'DUPLICATE_PHONE_REVIEW'),
+            otpVerified: body.otpVerified !== undefined ? body.otpVerified : (ctvDoc.otpVerified !== false),
+            ctvApproved: body.ctvApproved !== undefined
+              ? body.ctvApproved
+              : (ctvDoc.approvalStatus ? String(ctvDoc.approvalStatus).toUpperCase() === 'APPROVED' : true),
+            isSelfReferral: Boolean(body.isSelfReferral || order.isSelfReferral || ctvDoc.isSelfReferral),
+            duplicateRootOrder: Boolean(body.duplicateRootOrder),
+            paidInFull: body.paidInFull !== undefined
+              ? body.paidInFull
+              : (hasPaidAmounts ? isOrderPaidEnoughAfterVoucher({ ...order, ...body }) : true),
+            isCancelledOrRefunded: Boolean(
+              body.isCancelledOrRefunded
+              || order.loyaltyReversed === true
+              || ['Đã hủy', 'cancelled', 'refunded'].includes(String(order.status || ''))
+            )
+          });
+          if (!afCheck.ok) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                {
+                  ok: false,
+                  error: afCheck.violations[0],
+                  violations: afCheck.violations,
+                  message: 'Đơn hàng không đạt kiểm tra chống gian lận Q1-Q7.'
+                },
+                400
+              )
+            };
           }
-          if (verifiedRoomNights <= 0) {
-            verifiedRoomNights = computeRoomNights(
-              body.checkIn || order.checkIn,
-              body.checkOut || order.checkOut,
-              body.roomsCount || order.roomsCount || 1
-            );
+
+          const config = normalizeLoyaltyConfig(configSnap?.data);
+          const channelItems = Array.isArray(body.items) ? body.items : (Array.isArray(order.items) ? order.items : null);
+          const explicitChannelRaw = body.sourceChannel || order.sourceChannel || '';
+          const useChannelAware = Boolean(channelItems || explicitChannelRaw || body.useChannelRates === true || order.useChannelRates === true);
+
+          let verifiedRoomNights = 0;
+          let effectiveRate = config.pointsPerRoomNight;
+          let effectiveSourceChannel = 'legacy';
+
+          if (channelItems) {
+            const ctvCalc = computeCtvPointsForOrder(channelItems, explicitChannelRaw || 'web');
+            verifiedRoomNights = ctvCalc.roomNights;
+            effectiveRate = Number(body.pointsPerRoomNight) > 0 ? Number(body.pointsPerRoomNight) : ctvCalc.ratePerNight;
+            effectiveSourceChannel = ctvCalc.sourceChannel;
+          } else {
+            // Compute verifiedRoomNights = rooms x nights
+            verifiedRoomNights = Math.floor(Number(body.verifiedRoomNights || 0));
+            if (verifiedRoomNights <= 0 && (body.roomsCount || body.nightsCount)) {
+              const r = Math.max(1, Math.floor(Number(body.roomsCount || order.roomsCount || 1)));
+              const n = Math.max(0, Math.floor(Number(body.nightsCount || order.nightsCount || 0)));
+              verifiedRoomNights = r * n;
+            }
+            if (verifiedRoomNights <= 0) {
+              verifiedRoomNights = computeRoomNights(
+                body.checkIn || order.checkIn,
+                body.checkOut || order.checkOut,
+                body.roomsCount || order.roomsCount || 1
+              );
+            }
+            if (verifiedRoomNights <= 0) {
+              verifiedRoomNights = Math.floor(Number(order.quotedRoomNights || order.verifiedRoomNights || 0));
+            }
+            if (verifiedRoomNights <= 0 && Number(order.roomsCount) > 0 && Number(order.nightsCount) > 0) {
+              verifiedRoomNights = Math.floor(Number(order.roomsCount)) * Math.floor(Number(order.nightsCount));
+            }
+            if (useChannelAware) {
+              const isWebCh = String(explicitChannelRaw || 'web').trim().toLowerCase() === 'web';
+              effectiveSourceChannel = isWebCh ? 'web' : 'outside_web';
+              effectiveRate = Number(body.pointsPerRoomNight) > 0
+                ? Number(body.pointsPerRoomNight)
+                : (isWebCh ? CTV_POINTS_CHANNEL_RATES.WEB_POINTS_PER_ROOM_NIGHT : CTV_POINTS_CHANNEL_RATES.OUTSIDE_WEB_POINTS_PER_ROOM_NIGHT);
+            }
           }
-          if (verifiedRoomNights <= 0) {
-            verifiedRoomNights = Math.floor(Number(order.quotedRoomNights || order.verifiedRoomNights || 0));
-          }
-          if (verifiedRoomNights <= 0 && Number(order.roomsCount) > 0 && Number(order.nightsCount) > 0) {
-            verifiedRoomNights = Math.floor(Number(order.roomsCount)) * Math.floor(Number(order.nightsCount));
-          }
+
           if (verifiedRoomNights <= 0) {
             return {
               abort: true,
@@ -1725,8 +1921,7 @@ export async function onRequestPost(context) {
             };
           }
 
-          const config = normalizeLoyaltyConfig(configSnap?.data);
-          const earnedPoints = verifiedRoomNights * config.pointsPerRoomNight;
+          const earnedPoints = verifiedRoomNights * effectiveRate;
 
           const rewards = rewardsSnap?.exists && rewardsSnap.data ? rewardsSnap.data : {};
           const curUsable = Math.max(0, Number(rewards.usablePoints || 0));
@@ -1758,8 +1953,10 @@ export async function onRequestPost(context) {
             ctvUid,
             ctvEmail,
             verifiedRoomNights,
-            pointsPerRoomNight: config.pointsPerRoomNight,
+            pointsPerRoomNight: effectiveRate,
+            sourceChannel: effectiveSourceChannel,
             earnedPoints,
+            earnedValueVnd: earnedPoints * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
             debtOffset,
             usableDelta,
             tierDelta: earnedPoints,
@@ -1782,7 +1979,10 @@ export async function onRequestPost(context) {
               orderId,
               orderCode,
               verifiedRoomNights,
+              ratePerNight: effectiveRate,
+              sourceChannel: effectiveSourceChannel,
               earnedPoints,
+              earnedValueVnd: earnedPoints * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
               debtOffset,
               usableDelta,
               tierDelta: earnedPoints,
@@ -1954,7 +2154,10 @@ export async function onRequestPost(context) {
               orderId,
               ctvUid,
               verifiedRoomNights,
+              ratePerNight: effectiveRate,
+              sourceChannel: effectiveSourceChannel,
               earnedPoints,
+              earnedValueVnd: earnedPoints * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
               debtOffset,
               usableDelta,
               tierUpgraded,
@@ -2927,6 +3130,1841 @@ export async function onRequestPost(context) {
       },
       200
     );
+  }
+
+  /* ============================================================================
+   * Batch 3 (v6.8.30 — The 19 #2): Isolated Sales Points Ledger (4-Key Engine)
+   * Keyed strictly by staffId (NV...), 100% isolated from CTV points & Commission
+   * ============================================================================ */
+
+  /* ===== 11. credit_sales_points ===== */
+  if (rawAction === 'credit_sales_points') {
+    if (!actor.isAdmin && !actor.isSuperAdmin && !actor.canReconcileOrders) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
+    }
+    if (rbac.readOnly) return denyReadOnlyPersona();
+
+    const staffId = normalizeCanonicalStaffId(body.staffId);
+    if (!staffId) {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_STAFF_ID', message: 'Mã nhân sự Sales phải theo chuẩn NV... (ví dụ NV001).' },
+        400
+      );
+    }
+
+    const rawEvent = String(body.eventType || '').trim().toUpperCase();
+    if (!['REFERRAL', 'FIRST_WEB_ORDER', 'NEXT_ORDER', 'QR_PAID', 'ORDER'].includes(rawEvent)) {
+      return jsonResponse({ ok: false, error: 'INVALID_SALES_POINT_EVENT' }, 400);
+    }
+
+    const ctvId = cleanDocId(String(body.ctvId || body.ctvUid || body.order?.ctvId || body.order?.ctvUid || '').trim().toUpperCase());
+    const rootOrderCode = normalizeRootOrderCode(
+      body.orderCode || body.order?.orderCode,
+      body.rootOrderCode || body.order?.rootOrderCode
+    );
+    const periodKey = resolvePeriodKeyVn(body.periodKey, nowMs);
+    const salesEmail = String(body.salesEmail || '').trim().toLowerCase();
+    const salesName = String(body.salesName || '').trim();
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const summaryPath = `${OPS_COLLECTIONS.SALES_POINTS_SUMMARY}/${staffId}`;
+          const payoutPath = `${OPS_COLLECTIONS.SALES_POINTS_PAYOUTS}/${staffId}__${periodKey}`;
+          const milestonePath = `${OPS_COLLECTIONS.SALES_POINTS_PAYOUTS}/${MILESTONE_100_CTV_DOC_ID}`;
+          const firstWebKey = ctvId ? buildSalesPointDedupKey('FIRST_WEB_ORDER', ctvId) : '';
+          const firstWebPath = firstWebKey ? `${OPS_COLLECTIONS.SALES_POINTS_LEDGER}/${firstWebKey}` : '';
+          const orderPath = rootOrderCode ? `${OPS_COLLECTIONS.ORDERS}/${rootOrderCode}` : '';
+
+          const initialPaths = [summaryPath, payoutPath, milestonePath];
+          if (firstWebPath) initialPaths.push(firstWebPath);
+          if (orderPath) initialPaths.push(orderPath);
+
+          const snap1 = await batchGet(initialPaths);
+          const summarySnap = snap1.get(summaryPath);
+          const payoutSnap = snap1.get(payoutPath);
+          const milestoneSnap = snap1.get(milestonePath);
+          const firstWebSnap = firstWebPath ? snap1.get(firstWebPath) : null;
+          const orderSnap = orderPath ? snap1.get(orderPath) : null;
+
+          if (payoutSnap?.exists && payoutSnap.data?.locked === true) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'PERIOD_LOCKED', periodKey, message: `Kỳ ${periodKey} đã khóa sổ chi trả.` },
+                409
+              )
+            };
+          }
+
+          const orderData = {
+            ...(orderSnap?.data || {}),
+            ...(body.order && typeof body.order === 'object' ? body.order : {}),
+            ...(body.totalReceivable !== undefined ? { totalReceivable: body.totalReceivable } : {}),
+            ...(body.grossTotal !== undefined ? { grossTotal: body.grossTotal } : {}),
+            ...(body.voucherDiscountVnd !== undefined ? { voucherDiscountVnd: body.voucherDiscountVnd } : {}),
+            ...(body.actualReceived !== undefined ? { actualReceived: body.actualReceived } : {}),
+            ...(body.netCustomerReceived !== undefined ? { netCustomerReceived: body.netCustomerReceived } : {}),
+            ...(body.sourceChannel !== undefined ? { sourceChannel: body.sourceChannel } : {}),
+            ...(body.paidViaQr !== undefined ? { paidViaQr: body.paidViaQr } : {}),
+            ...(body.status !== undefined ? { status: body.status } : {})
+          };
+
+          const channelNorm = String(orderData.sourceChannel || '').trim().toLowerCase();
+          const isWebChannel = channelNorm === 'web';
+
+          let eventType = rawEvent;
+          if (eventType === 'ORDER') {
+            eventType = isWebChannel && ctvId && !firstWebSnap?.exists ? 'FIRST_WEB_ORDER' : 'NEXT_ORDER';
+          }
+
+          const entityId = (eventType === 'REFERRAL' || eventType === 'FIRST_WEB_ORDER') ? ctvId : rootOrderCode;
+          const dedupKey = buildSalesPointDedupKey(eventType, entityId);
+          if (!dedupKey) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'MISSING_DEDUP_ENTITY', eventType, message: 'Thiếu mã CTV hoặc mã đơn gốc để định danh chống cộng trùng.' },
+                400
+              )
+            };
+          }
+
+          const ledgerPath = `${OPS_COLLECTIONS.SALES_POINTS_LEDGER}/${dedupKey}`;
+          const snap2 = await batchGet([ledgerPath]);
+          const existingEntrySnap = snap2.get(ledgerPath);
+          if (existingEntrySnap?.exists && existingEntrySnap.data) {
+            return {
+              abort: true,
+              response: jsonResponse({
+                ok: true,
+                idempotent: true,
+                duplicateBlocked: true,
+                dedupKey,
+                entry: existingEntrySnap.data
+              })
+            };
+          }
+
+          let pointsAwarded = 0;
+          if (eventType === 'REFERRAL') {
+            const selfRef = Boolean(
+              body.isSelfReferral
+              || (body.salesPhone && body.ctvPhone && String(body.salesPhone).trim() === String(body.ctvPhone).trim())
+              || (salesEmail && body.ctvEmail && salesEmail === String(body.ctvEmail).trim().toLowerCase())
+            );
+            const af = evaluateLoyaltyAntiFraudQ1ToQ7({
+              duplicatePhone: Boolean(body.duplicatePhone),
+              otpVerified: body.otpVerified !== false,
+              ctvApproved: body.ctvApproved !== false,
+              isSelfReferral: selfRef,
+              paidInFull: true,
+              isCancelledOrRefunded: false
+            });
+            if (!af.ok) {
+              return {
+                abort: true,
+                response: jsonResponse({ ok: false, error: af.violations[0], violations: af.violations }, 400)
+              };
+            }
+            pointsAwarded = SALES_POINTS_RULES.REFERRAL_CTV_VERIFIED;
+          } else {
+            if ((eventType === 'FIRST_WEB_ORDER' || eventType === 'NEXT_ORDER') && !ctvId) {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  { ok: false, error: 'CTV_ID_REQUIRED', message: 'Đơn hàng phải gắn ID CTV hợp lệ để tính điểm thưởng Sales.' },
+                  400
+                )
+              };
+            }
+            if (eventType === 'FIRST_WEB_ORDER' && !isWebChannel) {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  { ok: false, error: 'WEB_CHANNEL_REQUIRED', message: 'Thưởng +20 điểm chỉ áp dụng cho đơn đầu tiên đặt qua Web của CTV.' },
+                  400
+                )
+              };
+            }
+            if (eventType === 'QR_PAID' && (body.paidViaQr === false || orderData.paidViaQr === false)) {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  { ok: false, error: 'QR_PAYMENT_REQUIRED', message: 'Thưởng +1 điểm QR chỉ áp dụng khi thanh toán qua QR tự động.' },
+                  400
+                )
+              };
+            }
+
+            const sameRootAsFirstWeb = eventType === 'NEXT_ORDER'
+              && firstWebSnap?.exists
+              && rootOrderCode
+              && String(firstWebSnap.data?.rootOrderCode || '').toUpperCase() === rootOrderCode;
+            const paidEnough = isOrderPaidEnoughAfterVoucher(orderData);
+            const isCancelled = Boolean(
+              body.isCancelledOrRefunded
+              || ['Đã hủy', 'cancelled', 'refunded'].includes(String(orderData.status || ''))
+            );
+
+            const af = evaluateLoyaltyAntiFraudQ1ToQ7({
+              duplicatePhone: Boolean(body.duplicatePhone),
+              otpVerified: body.otpVerified !== false,
+              ctvApproved: body.ctvApproved !== false,
+              isSelfReferral: Boolean(body.isSelfReferral),
+              duplicateRootOrder: Boolean(body.duplicateRootOrder || sameRootAsFirstWeb),
+              paidInFull: paidEnough,
+              isCancelledOrRefunded: isCancelled
+            });
+            if (!af.ok) {
+              const status = af.violations.includes('Q4_DUPLICATE_ROOT_ORDER') ? 409 : 400;
+              return {
+                abort: true,
+                response: jsonResponse({ ok: false, error: af.violations[0], violations: af.violations }, status)
+              };
+            }
+
+            if (eventType === 'FIRST_WEB_ORDER') {
+              pointsAwarded = SALES_POINTS_RULES.FIRST_WEB_ORDER;
+            } else if (eventType === 'NEXT_ORDER') {
+              pointsAwarded = isWebChannel
+                ? SALES_POINTS_RULES.NEXT_WEB_ORDER
+                : SALES_POINTS_RULES.OUTSIDE_WEB_ORDER;
+            } else {
+              pointsAwarded = SALES_POINTS_RULES.QR_AUTO_PAID;
+            }
+          }
+
+          const prevSum = summarySnap?.exists && summarySnap.data
+            ? summarySnap.data
+            : buildEmptySalesPointsSummary(staffId, salesEmail, salesName, nowIso);
+
+          const curAvailable = Math.max(0, Number(prevSum.availablePoints) || 0);
+          const curDebt = Math.max(0, Number(prevSum.pendingReversalDebt) || 0);
+          const debtOffset = Math.min(pointsAwarded, curDebt);
+          const netAdded = pointsAwarded - debtOffset;
+          const nextDebt = curDebt - debtOffset;
+          const nextAvailable = curAvailable + netAdded;
+          const nextVerifiedCtvCount = Math.max(0, Number(prevSum.verifiedCtvCount) || 0) + (eventType === 'REFERRAL' ? 1 : 0);
+
+          const entryDoc = {
+            entryId: dedupKey,
+            dedupKey,
+            type: 'CREDIT',
+            eventType,
+            staffId,
+            salesEmail: salesEmail || String(prevSum.salesEmail || ''),
+            salesName: salesName || String(prevSum.salesName || ''),
+            ctvId,
+            rootOrderCode,
+            sourceChannel: eventType === 'REFERRAL' ? 'referral' : (isWebChannel ? 'web' : 'outside_web'),
+            periodKey,
+            pointsDelta: pointsAwarded,
+            debtOffset,
+            netAvailableDelta: netAdded,
+            amountVndEquivalent: pointsAwarded * SALES_POINTS_RULES.POINT_VALUE_VND,
+            paidAfterVoucherQualified: eventType !== 'REFERRAL',
+            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+            deductedFromCommission: false,
+            actorEmail: actor.email,
+            note: sanitizeReason(body.note),
+            createdAt: nowIso
+          };
+
+          const nextSum = {
+            ...prevSum,
+            staffId,
+            salesEmail: salesEmail || String(prevSum.salesEmail || ''),
+            salesName: salesName || String(prevSum.salesName || ''),
+            availablePoints: nextAvailable,
+            pendingReversalDebt: nextDebt,
+            lifetimeEarnedPoints: Math.max(0, Number(prevSum.lifetimeEarnedPoints) || 0) + pointsAwarded,
+            verifiedCtvCount: nextVerifiedCtvCount,
+            referralPoints: Math.max(0, Number(prevSum.referralPoints) || 0) + (eventType === 'REFERRAL' ? pointsAwarded : 0),
+            firstWebOrderPoints: Math.max(0, Number(prevSum.firstWebOrderPoints) || 0) + (eventType === 'FIRST_WEB_ORDER' ? pointsAwarded : 0),
+            nextWebOrderPoints: Math.max(0, Number(prevSum.nextWebOrderPoints) || 0) + (eventType === 'NEXT_ORDER' && isWebChannel ? pointsAwarded : 0),
+            outsideWebOrderPoints: Math.max(0, Number(prevSum.outsideWebOrderPoints) || 0) + (eventType === 'NEXT_ORDER' && !isWebChannel ? pointsAwarded : 0),
+            qrPaidPoints: Math.max(0, Number(prevSum.qrPaidPoints) || 0) + (eventType === 'QR_PAID' ? pointsAwarded : 0),
+            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+            deductedFromCommission: false,
+            updatedAt: nowIso
+          };
+
+          const writes = [
+            makeUpdateWrite(dbName, ledgerPath, entryDoc, { currentDocument: { exists: false } }),
+            makeUpdateWrite(
+              dbName,
+              summaryPath,
+              nextSum,
+              {
+                currentDocument: summarySnap?.exists
+                  ? (summarySnap.updateTime ? { updateTime: summarySnap.updateTime } : { exists: true })
+                  : { exists: false }
+              }
+            )
+          ];
+
+          // 100-CTV Milestone (1,000,000 VND): first Sales to reach 100 verified CTVs by server timestamp;
+          // requires Manager/Founder approval via approve_100ctv_milestone before disbursement!
+          let milestoneTriggered = null;
+          if (
+            eventType === 'REFERRAL'
+            && nextVerifiedCtvCount >= SALES_POINTS_RULES.MILESTONE_100_CTV_COUNT
+            && !milestoneSnap?.exists
+          ) {
+            const msDoc = {
+              milestoneId: MILESTONE_100_CTV_DOC_ID,
+              staffId,
+              salesEmail: nextSum.salesEmail,
+              salesName: nextSum.salesName,
+              verifiedCtvCount: nextVerifiedCtvCount,
+              bonusVnd: SALES_POINTS_RULES.MILESTONE_100_CTV_BONUS_VND,
+              reachedAt: nowIso,
+              reachedAtMs: nowMs,
+              status: 'PENDING_MANAGER_APPROVAL',
+              readyForAccountantDisbursement: false,
+              expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+              deductedFromCommission: false,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            };
+            writes.push(makeUpdateWrite(dbName, milestonePath, msDoc, { currentDocument: { exists: false } }));
+            milestoneTriggered = msDoc;
+          }
+
+          return {
+            writes,
+            result: {
+              ok: true,
+              idempotent: false,
+              dedupKey,
+              eventType,
+              staffId,
+              pointsAwarded,
+              debtOffset,
+              netAdded,
+              periodKey,
+              expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+              deductedFromCommission: false,
+              entry: entryDoc,
+              summary: nextSum,
+              payoutPreview: computeSalesPayoutClosure(nextAvailable),
+              milestoneTriggered
+            }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'SALES_POINT_CREDIT_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 12. reverse_sales_points (Next-Period Reversal — NEVER mutates closed/locked period) ===== */
+  if (rawAction === 'reverse_sales_points') {
+    const canReverseSales = actor.isSuperAdmin
+      || actor.canReconcileOrders
+      || rbac.role === 'founder_admin'
+      || rbac.role === 'manager'
+      || rbac.role === 'accountant';
+    if (!canReverseSales || rbac.readOnly) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN_SALES_REVERSAL' }, 403);
+    }
+
+    const explicitOrig = cleanDocId(body.originalEntryId || body.dedupKey);
+    const derivedOrig = buildSalesPointDedupKey(
+      body.eventType,
+      body.entityId || body.ctvId || body.rootOrderCode || body.orderCode
+    );
+    const originalEntryId = explicitOrig || derivedOrig;
+    if (!originalEntryId) {
+      return jsonResponse({ ok: false, error: 'MISSING_ORIGINAL_ENTRY_ID' }, 400);
+    }
+    const reason = sanitizeReason(body.reason || 'Hoàn/hủy đơn phát sinh bút toán đảo kỳ sau');
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const origPath = `${OPS_COLLECTIONS.SALES_POINTS_LEDGER}/${originalEntryId}`;
+          const revId = cleanDocId(`REV__${originalEntryId}`);
+          const revPath = `${OPS_COLLECTIONS.SALES_POINTS_LEDGER}/${revId}`;
+
+          const snap1 = await batchGet([origPath, revPath]);
+          const origSnap = snap1.get(origPath);
+          const revSnap = snap1.get(revPath);
+
+          if (!origSnap?.exists || !origSnap.data) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'SALES_LEDGER_ENTRY_NOT_FOUND' }, 404) };
+          }
+          if (revSnap?.exists) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'ALREADY_REVERSED', reversalEntryId: revId, reversal: revSnap.data },
+                409
+              )
+            };
+          }
+
+          const origDoc = origSnap.data;
+          const staffId = normalizeCanonicalStaffId(origDoc.staffId || body.staffId);
+          if (!staffId) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'INVALID_STAFF_ID' }, 400) };
+          }
+
+          const origPeriod = resolvePeriodKeyVn(origDoc.periodKey, nowMs);
+          let nextPeriod = resolvePeriodKeyVn(body.reversalPeriodKey || getNextPeriodKey(origPeriod, nowMs), nowMs);
+          if (nextPeriod <= origPeriod) {
+            nextPeriod = getNextPeriodKey(origPeriod, nowMs);
+          }
+
+          const summaryPath = `${OPS_COLLECTIONS.SALES_POINTS_SUMMARY}/${staffId}`;
+          const nextPayoutPath = `${OPS_COLLECTIONS.SALES_POINTS_PAYOUTS}/${staffId}__${nextPeriod}`;
+          const snap2 = await batchGet([summaryPath, nextPayoutPath]);
+          const summarySnap = snap2.get(summaryPath);
+          const nextPayoutSnap = snap2.get(nextPayoutPath);
+
+          if (nextPayoutSnap?.exists && nextPayoutSnap.data?.locked === true) {
+            nextPeriod = getNextPeriodKey(nextPeriod, nowMs);
+          }
+
+          const absPoints = Math.abs(Math.floor(Number(origDoc.pointsDelta) || 0));
+          const prevSum = summarySnap?.exists && summarySnap.data
+            ? summarySnap.data
+            : buildEmptySalesPointsSummary(staffId, origDoc.salesEmail, origDoc.salesName, nowIso);
+          const curAvailable = Math.max(0, Number(prevSum.availablePoints) || 0);
+          const curDebt = Math.max(0, Number(prevSum.pendingReversalDebt) || 0);
+          const shortfall = Math.max(0, absPoints - curAvailable);
+          const nextAvailable = Math.max(0, curAvailable - absPoints);
+          const nextDebt = curDebt + shortfall;
+
+          const revDoc = {
+            entryId: revId,
+            type: 'REVERSAL',
+            refEntryId: originalEntryId,
+            eventType: String(origDoc.eventType || ''),
+            staffId,
+            salesEmail: String(origDoc.salesEmail || prevSum.salesEmail || ''),
+            salesName: String(origDoc.salesName || prevSum.salesName || ''),
+            ctvId: String(origDoc.ctvId || ''),
+            rootOrderCode: String(origDoc.rootOrderCode || ''),
+            originalPeriodKey: origPeriod,
+            periodKey: nextPeriod,
+            pointsDelta: -absPoints,
+            shortfallDebtAdded: shortfall,
+            amountVndDelta: -(absPoints * SALES_POINTS_RULES.POINT_VALUE_VND),
+            reason,
+            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+            deductedFromCommission: false,
+            actorEmail: actor.email,
+            createdAt: nowIso
+          };
+
+          const nextSum = {
+            ...prevSum,
+            availablePoints: nextAvailable,
+            pendingReversalDebt: nextDebt,
+            lifetimeReversedPoints: Math.max(0, Number(prevSum.lifetimeReversedPoints) || 0) + absPoints,
+            verifiedCtvCount: origDoc.eventType === 'REFERRAL'
+              ? Math.max(0, (Number(prevSum.verifiedCtvCount) || 0) - 1)
+              : Math.max(0, Number(prevSum.verifiedCtvCount) || 0),
+            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+            deductedFromCommission: false,
+            updatedAt: nowIso
+          };
+
+          // Original ledger doc and any closed period payout doc are NEVER touched!
+          const writes = [
+            makeUpdateWrite(dbName, revPath, revDoc, { currentDocument: { exists: false } }),
+            makeUpdateWrite(
+              dbName,
+              summaryPath,
+              nextSum,
+              {
+                currentDocument: summarySnap?.exists
+                  ? (summarySnap.updateTime ? { updateTime: summarySnap.updateTime } : { exists: true })
+                  : { exists: false }
+              }
+            )
+          ];
+
+          return {
+            writes,
+            result: {
+              ok: true,
+              reversalEntryId: revId,
+              originalEntryId,
+              staffId,
+              originalPeriodKey: origPeriod,
+              periodKey: nextPeriod,
+              pointsReversed: absPoints,
+              shortfallDebtAdded: shortfall,
+              expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+              deductedFromCommission: false,
+              reversal: revDoc,
+              summary: nextSum
+            }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'SALES_REVERSAL_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 13. sales_points_dashboard ===== */
+  if (rawAction === 'sales_points_dashboard') {
+    if (!rbac.canView && !actor.isAdmin) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
+    }
+    const ownStaffId = normalizeCanonicalStaffId(actor.adminDoc?.staffId || actor.adminDoc?.internalId || '');
+    const requestedStaffId = normalizeCanonicalStaffId(body.staffId);
+    let targetStaffId = requestedStaffId || ownStaffId;
+
+    if (rbac.role === 'sales') {
+      if (ownStaffId && requestedStaffId && requestedStaffId !== ownStaffId) {
+        return jsonResponse({ ok: false, error: 'OUT_OF_SCOPE' }, 403);
+      }
+      targetStaffId = ownStaffId || requestedStaffId;
+    }
+
+    const [allSummaries, allLedger, allPayouts, msSnap] = await Promise.all([
+      fsListCollection(fsBase, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, saToken, fetcher, 200),
+      fsListCollection(fsBase, OPS_COLLECTIONS.SALES_POINTS_LEDGER, saToken, fetcher, 400),
+      fsListCollection(fsBase, OPS_COLLECTIONS.SALES_POINTS_PAYOUTS, saToken, fetcher, 200),
+      fsGetDoc(fsBase, `${OPS_COLLECTIONS.SALES_POINTS_PAYOUTS}/${MILESTONE_100_CTV_DOC_ID}`, saToken, fetcher).catch(() => null)
+    ]);
+
+    if (!targetStaffId && actor.email) {
+      const hit = allSummaries.find((s) => String(s.data?.salesEmail || '').toLowerCase() === actor.email);
+      if (hit) targetStaffId = normalizeCanonicalStaffId(hit.data?.staffId || hit.id);
+    }
+    if (!targetStaffId) {
+      return jsonResponse({ ok: false, error: 'INVALID_STAFF_ID' }, 400);
+    }
+
+    const sumRow = allSummaries.find((s) => s.id === targetStaffId);
+    const summary = sumRow?.data || buildEmptySalesPointsSummary(targetStaffId, actor.email, '', nowIso);
+    const entries = allLedger
+      .filter((r) => String(r.data?.staffId || '').toUpperCase() === targetStaffId)
+      .map((r) => ({ id: r.id, ...r.data }))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    const payouts = allPayouts
+      .filter((p) => p.id !== MILESTONE_100_CTV_DOC_ID && String(p.data?.staffId || '').toUpperCase() === targetStaffId)
+      .map((p) => ({ id: p.id, ...p.data }))
+      .sort((a, b) => String(b.periodKey || '').localeCompare(String(a.periodKey || '')));
+
+    const verifiedCtvCount = Math.max(0, Number(summary.verifiedCtvCount) || 0);
+    const milestoneDoc = msSnap?.data || null;
+
+    return jsonResponse({
+      ok: true,
+      staffId: targetStaffId,
+      summary,
+      payoutPreview: computeSalesPayoutClosure(summary.availablePoints),
+      milestone100Ctv: {
+        targetCount: SALES_POINTS_RULES.MILESTONE_100_CTV_COUNT,
+        currentCount: verifiedCtvCount,
+        remainingCount: Math.max(0, SALES_POINTS_RULES.MILESTONE_100_CTV_COUNT - verifiedCtvCount),
+        bonusVnd: SALES_POINTS_RULES.MILESTONE_100_CTV_BONUS_VND,
+        winner: milestoneDoc,
+        isWinner: Boolean(milestoneDoc && milestoneDoc.staffId === targetStaffId),
+        expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+        deductedFromCommission: false
+      },
+      recentEntries: entries.slice(0, 100),
+      payouts,
+      rules: SALES_POINTS_RULES,
+      expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+      deductedFromCommission: false
+    });
+  }
+
+  /* ===== 14. accountant_sales_points_board ===== */
+  if (rawAction === 'accountant_sales_points_board') {
+    const canViewBoard = actor.isSuperAdmin
+      || actor.canReconcileOrders
+      || rbac.role === 'founder_admin'
+      || rbac.role === 'manager'
+      || rbac.role === 'accountant';
+    if (!canViewBoard) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
+    }
+
+    const periodKey = resolvePeriodKeyVn(body.periodKey, nowMs);
+    const [allSummaries, allPayouts, msSnap] = await Promise.all([
+      fsListCollection(fsBase, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, saToken, fetcher, 300),
+      fsListCollection(fsBase, OPS_COLLECTIONS.SALES_POINTS_PAYOUTS, saToken, fetcher, 300),
+      fsGetDoc(fsBase, `${OPS_COLLECTIONS.SALES_POINTS_PAYOUTS}/${MILESTONE_100_CTV_DOC_ID}`, saToken, fetcher).catch(() => null)
+    ]);
+
+    const payoutByKey = new Map();
+    const payoutHistory = [];
+    for (const p of allPayouts) {
+      if (p.id === MILESTONE_100_CTV_DOC_ID) continue;
+      payoutByKey.set(p.id, p.data);
+      payoutHistory.push({ id: p.id, ...p.data });
+    }
+
+    const rows = allSummaries
+      .map((s) => {
+        const d = s.data || {};
+        const staffId = normalizeCanonicalStaffId(d.staffId || s.id) || s.id;
+        const preview = computeSalesPayoutClosure(d.availablePoints);
+        const periodDoc = payoutByKey.get(`${staffId}__${periodKey}`) || null;
+        return {
+          staffId,
+          salesEmail: String(d.salesEmail || ''),
+          salesName: String(d.salesName || ''),
+          availablePoints: Math.max(0, Number(d.availablePoints) || 0),
+          pendingReversalDebt: Math.max(0, Number(d.pendingReversalDebt) || 0),
+          verifiedCtvCount: Math.max(0, Number(d.verifiedCtvCount) || 0),
+          lifetimeEarnedPoints: Math.max(0, Number(d.lifetimeEarnedPoints) || 0),
+          lifetimeReversedPoints: Math.max(0, Number(d.lifetimeReversedPoints) || 0),
+          lifetimePayoutVnd: Math.max(0, Number(d.lifetimePayoutVnd) || 0),
+          payoutPreview: preview,
+          periodLocked: Boolean(periodDoc?.locked === true),
+          periodPayout: periodDoc,
+          expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+          deductedFromCommission: false
+        };
+      })
+      .sort((a, b) => (b.availablePoints - a.availablePoints) || a.staffId.localeCompare(b.staffId));
+
+    const totals = {
+      staffCount: rows.length,
+      totalAvailablePoints: rows.reduce((acc, r) => acc + r.availablePoints, 0),
+      totalEligiblePayoutVnd: rows.reduce((acc, r) => acc + r.payoutPreview.payoutVnd, 0),
+      totalCarriedForwardPoints: rows.reduce((acc, r) => acc + r.payoutPreview.carriedForwardPoints, 0),
+      totalHistoricalPayoutVnd: payoutHistory.reduce((acc, p) => acc + Math.max(0, Number(p.payoutVnd) || 0), 0),
+      expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+      deductedFromCommission: false
+    };
+
+    return jsonResponse({
+      ok: true,
+      periodKey,
+      rows,
+      milestone100Ctv: msSnap?.data || null,
+      payouts: payoutHistory.sort((a, b) => String(b.closedAt || '').localeCompare(String(a.closedAt || ''))),
+      totals,
+      rules: SALES_POINTS_RULES
+    });
+  }
+
+  /* ===== 15. close_sales_points_payout (Accountant 100k multiple closure + carry-over + lock) ===== */
+  if (rawAction === 'close_sales_points_payout') {
+    const canClosePayout = actor.isSuperAdmin
+      || actor.canReconcileOrders
+      || rbac.role === 'founder_admin'
+      || rbac.role === 'accountant';
+    if (!canClosePayout || rbac.readOnly) {
+      return jsonResponse({ ok: false, error: 'ACCOUNTANT_OR_ADMIN_REQUIRED' }, 403);
+    }
+
+    const staffId = normalizeCanonicalStaffId(body.staffId);
+    if (!staffId) return jsonResponse({ ok: false, error: 'INVALID_STAFF_ID' }, 400);
+    const periodKey = resolvePeriodKeyVn(body.periodKey, nowMs);
+    const nextPeriodKey = getNextPeriodKey(periodKey, nowMs);
+    const note = sanitizeReason(body.note);
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const summaryPath = `${OPS_COLLECTIONS.SALES_POINTS_SUMMARY}/${staffId}`;
+          const payoutId = `${staffId}__${periodKey}`;
+          const payoutPath = `${OPS_COLLECTIONS.SALES_POINTS_PAYOUTS}/${payoutId}`;
+          const payoutLedgerId = `PAYOUT__${staffId}__${periodKey}`;
+          const payoutLedgerPath = `${OPS_COLLECTIONS.SALES_POINTS_LEDGER}/${payoutLedgerId}`;
+
+          const snap = await batchGet([summaryPath, payoutPath]);
+          const summarySnap = snap.get(summaryPath);
+          const payoutSnap = snap.get(payoutPath);
+
+          if (payoutSnap?.exists && payoutSnap.data?.locked === true) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'PERIOD_ALREADY_CLOSED', payoutId, payout: payoutSnap.data },
+                409
+              )
+            };
+          }
+
+          const prevSum = summarySnap?.exists && summarySnap.data
+            ? summarySnap.data
+            : buildEmptySalesPointsSummary(staffId, '', '', nowIso);
+          const closure = computeSalesPayoutClosure(prevSum.availablePoints);
+
+          const payoutDoc = {
+            payoutId,
+            staffId,
+            salesEmail: String(prevSum.salesEmail || ''),
+            salesName: String(prevSum.salesName || ''),
+            periodKey,
+            nextPeriodKey,
+            openingPoints: closure.availablePoints,
+            pointsRedeemed: closure.pointsRedeemed,
+            payoutVnd: closure.payoutVnd,
+            carriedForwardPoints: closure.carriedForwardPoints,
+            locked: true,
+            status: closure.payoutVnd > 0 ? 'CLOSED_READY_FOR_DISBURSEMENT' : 'CLOSED_CARRIED_FORWARD',
+            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+            deductedFromCommission: false,
+            closedBy: actor.email,
+            closedAt: nowIso,
+            note
+          };
+
+          const nextSum = {
+            ...prevSum,
+            availablePoints: closure.carriedForwardPoints,
+            lifetimeRedeemedPoints: Math.max(0, Number(prevSum.lifetimeRedeemedPoints) || 0) + closure.pointsRedeemed,
+            lifetimePayoutVnd: Math.max(0, Number(prevSum.lifetimePayoutVnd) || 0) + closure.payoutVnd,
+            lastClosedPeriodKey: periodKey,
+            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+            deductedFromCommission: false,
+            updatedAt: nowIso
+          };
+
+          const writes = [
+            makeUpdateWrite(dbName, payoutPath, payoutDoc, { currentDocument: { exists: false } }),
+            makeUpdateWrite(
+              dbName,
+              summaryPath,
+              nextSum,
+              {
+                currentDocument: summarySnap?.exists
+                  ? (summarySnap.updateTime ? { updateTime: summarySnap.updateTime } : { exists: true })
+                  : { exists: false }
+              }
+            )
+          ];
+
+          if (closure.pointsRedeemed > 0) {
+            writes.push(
+              makeUpdateWrite(
+                dbName,
+                payoutLedgerPath,
+                {
+                  entryId: payoutLedgerId,
+                  type: 'PAYOUT_CLOSURE',
+                  staffId,
+                  periodKey,
+                  pointsDelta: -closure.pointsRedeemed,
+                  payoutVnd: closure.payoutVnd,
+                  carriedForwardPoints: closure.carriedForwardPoints,
+                  expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+                  deductedFromCommission: false,
+                  actorEmail: actor.email,
+                  createdAt: nowIso
+                },
+                { currentDocument: { exists: false } }
+              )
+            );
+          }
+
+          return {
+            writes,
+            result: {
+              ok: true,
+              payoutId,
+              staffId,
+              periodKey,
+              nextPeriodKey,
+              ...closure,
+              locked: true,
+              payout: payoutDoc,
+              summary: nextSum
+            }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'PAYOUT_CLOSURE_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 16. approve_100ctv_milestone (Manager/Founder approval gate before disbursement) ===== */
+  if (rawAction === 'approve_100ctv_milestone') {
+    const canApproveMilestone = !rbac.readOnly && (rbac.role === 'founder_admin' || rbac.role === 'manager');
+    if (!canApproveMilestone) {
+      return jsonResponse(
+        { ok: false, error: 'MANAGER_OR_FOUNDER_REQUIRED', message: 'Chỉ Quản lý hoặc Founder được duyệt thưởng nóng mốc 100 CTV.' },
+        403
+      );
+    }
+
+    const decision = String(body.decision || 'approve').trim().toLowerCase() === 'reject' ? 'reject' : 'approve';
+    const expectedStaffId = body.staffId ? normalizeCanonicalStaffId(body.staffId) : '';
+    const note = sanitizeReason(body.note);
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const msPath = `${OPS_COLLECTIONS.SALES_POINTS_PAYOUTS}/${MILESTONE_100_CTV_DOC_ID}`;
+          const snap = await batchGet([msPath]);
+          const msSnap = snap.get(msPath);
+          if (!msSnap?.exists || !msSnap.data) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'MILESTONE_NOT_REACHED' }, 404) };
+          }
+          const cur = msSnap.data;
+          if (expectedStaffId && cur.staffId !== expectedStaffId) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'MILESTONE_WINNER_MISMATCH', winnerStaffId: cur.staffId },
+                409
+              )
+            };
+          }
+          const wantedStatus = decision === 'reject' ? 'REJECTED' : 'APPROVED';
+          if (cur.status === wantedStatus) {
+            return { abort: true, response: jsonResponse({ ok: true, idempotent: true, milestone: cur }) };
+          }
+          const updated = {
+            ...cur,
+            status: wantedStatus,
+            readyForAccountantDisbursement: wantedStatus === 'APPROVED',
+            approvedBy: actor.email,
+            approvedByRole: rbac.role,
+            approvedAt: nowIso,
+            decisionNote: note,
+            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+            deductedFromCommission: false,
+            updatedAt: nowIso
+          };
+          return {
+            writes: [
+              makeUpdateWrite(
+                dbName,
+                msPath,
+                updated,
+                { currentDocument: msSnap.updateTime ? { updateTime: msSnap.updateTime } : { exists: true } }
+              )
+            ],
+            result: { ok: true, idempotent: false, milestone: updated }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'MILESTONE_APPROVE_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ============================================================================
+   * Batch 3 (v6.8.30 — The 19 #16): 2-Source Voucher Engine, 24h Hold & Campaigns
+   * ============================================================================ */
+
+  /* ===== 17. get_voucher_campaigns (Default OFF 100%) ===== */
+  if (rawAction === 'get_voucher_campaigns') {
+    const [welcomeSnap, redeemSnap] = await Promise.all([
+      fsGetDoc(fsBase, `${OPS_COLLECTIONS.VOUCHER_CAMPAIGNS}/${VOUCHER_PROGRAM_DEFAULTS.WELCOME.id}`, saToken, fetcher).catch(() => null),
+      fsGetDoc(fsBase, `${OPS_COLLECTIONS.VOUCHER_CAMPAIGNS}/${VOUCHER_PROGRAM_DEFAULTS.POINT_REDEEM.id}`, saToken, fetcher).catch(() => null)
+    ]);
+    const welcome = normalizeVoucherCampaignDoc('WELCOME', welcomeSnap?.data);
+    const pointRedeem = normalizeVoucherCampaignDoc('POINT_REDEEM', redeemSnap?.data);
+    return jsonResponse({
+      ok: true,
+      campaigns: {
+        WELCOME: welcome,
+        POINT_REDEEM: pointRedeem
+      },
+      list: [welcome, pointRedeem]
+    });
+  }
+
+  /* ===== 18. save_voucher_campaign (Founder/Admin only; bumps policyVersion; 0 retroactive mutation) ===== */
+  if (rawAction === 'save_voucher_campaign') {
+    if (rbac.role !== 'founder_admin' || rbac.readOnly) {
+      return jsonResponse({ ok: false, error: 'FOUNDER_ADMIN_ONLY' }, 403);
+    }
+    const rawSrc = String(body.sourceType || body.campaign?.sourceType || '').trim().toUpperCase();
+    const rawId = String(body.campaignId || body.campaign?.id || '').trim();
+    const sourceType = rawSrc === 'POINT_REDEEM' || rawId === VOUCHER_PROGRAM_DEFAULTS.POINT_REDEEM.id
+      ? 'POINT_REDEEM'
+      : 'WELCOME';
+    const def = sourceType === 'POINT_REDEEM' ? VOUCHER_PROGRAM_DEFAULTS.POINT_REDEEM : VOUCHER_PROGRAM_DEFAULTS.WELCOME;
+    const docPath = `${OPS_COLLECTIONS.VOUCHER_CAMPAIGNS}/${def.id}`;
+    const prevSnap = await fsGetDoc(fsBase, docPath, saToken, fetcher).catch(() => null);
+    const prevNorm = normalizeVoucherCampaignDoc(sourceType, prevSnap?.data);
+    const patchIn = (body.campaign && typeof body.campaign === 'object') ? body.campaign : body;
+
+    const merged = normalizeVoucherCampaignDoc(sourceType, {
+      ...prevNorm,
+      ...patchIn,
+      redeemedCount: prevNorm.redeemedCount,
+      spentVnd: prevNorm.spentVnd,
+      policyVersion: prevNorm.policyVersion + 1,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    });
+
+    const saveRes = await fsPatchDoc(fsBase, docPath, merged, saToken, fetcher, { merge: false });
+    if (!saveRes.ok) {
+      return jsonResponse({ ok: false, error: 'CAMPAIGN_SAVE_FAILED' }, 502);
+    }
+    return jsonResponse({
+      ok: true,
+      sourceType,
+      campaign: merged,
+      retroactiveAlteredCount: 0
+    });
+  }
+
+  /* ===== 19. issue_welcome_voucher (200k / 60d / COMMIT_VOUCHER_ONLY / Default OFF / 100 max / 20M budget) ===== */
+  if (rawAction === 'issue_welcome_voucher') {
+    const targetCtvUid = cleanDocId(actor.isAdmin && (body.ctvUid || body.uid) ? (body.ctvUid || body.uid) : actor.uid);
+    if (!targetCtvUid || targetCtvUid.startsWith('ctv_code_')) {
+      return jsonResponse({ ok: false, error: 'CTV_UID_REQUIRED' }, 400);
+    }
+    const idempotencyKey = cleanDocId(body.idempotencyKey || '');
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const campPath = `${OPS_COLLECTIONS.VOUCHER_CAMPAIGNS}/${VOUCHER_PROGRAM_DEFAULTS.WELCOME.id}`;
+          const accPath = `portal_ctv_accounts/${targetCtvUid}`;
+          const lockPath = `${OPS_COLLECTIONS.IDEMPOTENCY}/welcome_vc__${targetCtvUid}`;
+          const counterPath = `${OPS_COLLECTIONS.COUNTERS}/ctv_voucher_seq`;
+
+          const snap = await batchGet([campPath, accPath, lockPath, counterPath]);
+          const campSnap = snap.get(campPath);
+          const accSnap = snap.get(accPath);
+          const lockSnap = snap.get(lockPath);
+          const counterSnap = snap.get(counterPath);
+
+          // Layer 8: Replay / 1-per-CTV idempotency
+          if (lockSnap?.exists && lockSnap.data) {
+            if (idempotencyKey && lockSnap.data.idempotencyKey === idempotencyKey) {
+              return {
+                abort: true,
+                response: jsonResponse({
+                  ok: true,
+                  idempotent: true,
+                  voucherCode: lockSnap.data.voucherCode,
+                  voucher: lockSnap.data.voucherSnapshot || null
+                })
+              };
+            }
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'WELCOME_VOUCHER_ALREADY_ISSUED', voucherCode: lockSnap.data.voucherCode },
+                409
+              )
+            };
+          }
+
+          // Layer 6: Campaign disabled by default
+          const campaign = normalizeVoucherCampaignDoc('WELCOME', campSnap?.data);
+          if (campaign.enabled !== true) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'VOUCHER_CAMPAIGN_DISABLED', sourceType: 'WELCOME' },
+                403
+              )
+            };
+          }
+
+          // Q1-Q3 anti-fraud
+          const accData = accSnap?.data || {};
+          const af = evaluateLoyaltyAntiFraudQ1ToQ7({
+            duplicatePhone: Boolean(body.duplicatePhone || accData.duplicatePhone || accData.quarantineStatus === 'DUPLICATE_PHONE_REVIEW'),
+            otpVerified: body.otpVerified !== undefined ? body.otpVerified : (accData.otpVerified !== false),
+            ctvApproved: body.ctvApproved !== undefined
+              ? body.ctvApproved
+              : (accData.approvalStatus ? String(accData.approvalStatus).toUpperCase() === 'APPROVED' : true),
+            isSelfReferral: Boolean(body.isSelfReferral || accData.isSelfReferral)
+          });
+          if (!af.ok) {
+            return {
+              abort: true,
+              response: jsonResponse({ ok: false, error: af.violations[0], violations: af.violations }, 400)
+            };
+          }
+
+          // Layer 5: Budget / quota check
+          if (
+            (campaign.maxRedemptions > 0 && campaign.redeemedCount + 1 > campaign.maxRedemptions)
+            || (campaign.budgetVnd > 0 && campaign.spentVnd + campaign.valueVnd > campaign.budgetVnd)
+          ) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'VOUCHER_BUDGET_OR_QUOTA_EXCEEDED', sourceType: 'WELCOME' },
+                409
+              )
+            };
+          }
+
+          const nextSeq = Math.max(0, Math.floor(Number(counterSnap?.data?.seq) || 0)) + 1;
+          const voucherCode = formatVoucherCodeV6830(nextSeq);
+          const expiresAt = new Date(nowMs + campaign.expiryDays * 86400 * 1000).toISOString();
+          const ctvId = cleanDocId(String(body.ctvId || accData.ctvShortCode || accData.shortCode || targetCtvUid).toUpperCase());
+
+          const voucherDoc = {
+            voucherCode,
+            ctvUid: targetCtvUid,
+            ctvId,
+            sourceType: 'WELCOME',
+            campaignId: campaign.id,
+            policyVersion: campaign.policyVersion,
+            valueVnd: campaign.valueVnd,
+            expiryDays: campaign.expiryDays,
+            productScope: campaign.productScope,
+            firstWebOrderOnly: campaign.firstWebOrderOnly !== false,
+            status: 'AVAILABLE',
+            expenseGroup: 'MARKETING_EXPENSE',
+            deductedFromCommission: false,
+            issuedAt: nowIso,
+            expiresAt,
+            issuedBy: actor.email,
+            updatedAt: nowIso
+          };
+
+          const updatedCamp = {
+            ...campaign,
+            redeemedCount: campaign.redeemedCount + 1,
+            spentVnd: campaign.spentVnd + campaign.valueVnd,
+            updatedAt: nowIso
+          };
+
+          const writes = [
+            makeUpdateWrite(
+              dbName,
+              counterPath,
+              { seq: nextSeq, updatedAt: nowIso },
+              {
+                currentDocument: counterSnap?.exists
+                  ? (counterSnap.updateTime ? { updateTime: counterSnap.updateTime } : { exists: true })
+                  : { exists: false }
+              }
+            ),
+            makeUpdateWrite(dbName, `${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`, voucherDoc, { currentDocument: { exists: false } }),
+            makeUpdateWrite(
+              dbName,
+              campPath,
+              updatedCamp,
+              {
+                currentDocument: campSnap?.exists
+                  ? (campSnap.updateTime ? { updateTime: campSnap.updateTime } : { exists: true })
+                  : { exists: false }
+              }
+            ),
+            makeUpdateWrite(
+              dbName,
+              lockPath,
+              {
+                voucherCode,
+                ctvUid: targetCtvUid,
+                idempotencyKey: idempotencyKey || voucherCode,
+                voucherSnapshot: voucherDoc,
+                createdAt: nowIso
+              },
+              { currentDocument: { exists: false } }
+            )
+          ];
+
+          return {
+            writes,
+            result: { ok: true, idempotent: false, voucherCode, voucher: voucherDoc }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'ISSUE_WELCOME_VOUCHER_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 20. redeem_points_for_voucher (50/100/150/200 pts -> 50k/100k/150k/200k, 180d, ALL_SYSTEM, Q7 lock) ===== */
+  if (rawAction === 'redeem_points_for_voucher') {
+    const targetCtvUid = cleanDocId(actor.isAdmin && (body.ctvUid || body.uid) ? (body.ctvUid || body.uid) : actor.uid);
+    if (!targetCtvUid || targetCtvUid.startsWith('ctv_code_')) {
+      return jsonResponse({ ok: false, error: 'CTV_UID_REQUIRED' }, 400);
+    }
+    const requestedPoints = Math.floor(Number(body.points || body.pointsCost || 0));
+    const idempotencyKey = cleanDocId(body.idempotencyKey || '');
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const campPath = `${OPS_COLLECTIONS.VOUCHER_CAMPAIGNS}/${VOUCHER_PROGRAM_DEFAULTS.POINT_REDEEM.id}`;
+          const rewardsPath = `portal_ctv_rewards/${targetCtvUid}`;
+          const accPath = `portal_ctv_accounts/${targetCtvUid}`;
+          const counterPath = `${OPS_COLLECTIONS.COUNTERS}/ctv_voucher_seq`;
+          const idemPath = idempotencyKey ? `${OPS_COLLECTIONS.IDEMPOTENCY}/redeem_vc__${targetCtvUid}__${idempotencyKey}` : '';
+
+          const paths = [campPath, rewardsPath, accPath, counterPath];
+          if (idemPath) paths.push(idemPath);
+          const snap = await batchGet(paths);
+
+          const campSnap = snap.get(campPath);
+          const rewardsSnap = snap.get(rewardsPath);
+          const accSnap = snap.get(accPath);
+          const counterSnap = snap.get(counterPath);
+          const idemSnap = idemPath ? snap.get(idemPath) : null;
+
+          // Layer 8: Replay idempotency
+          if (idemSnap?.exists && idemSnap.data) {
+            return {
+              abort: true,
+              response: jsonResponse({
+                ok: true,
+                idempotent: true,
+                voucherCode: idemSnap.data.voucherCode,
+                voucher: idemSnap.data.voucherSnapshot || null
+              })
+            };
+          }
+
+          // Layer 6: Campaign disabled by default
+          const campaign = normalizeVoucherCampaignDoc('POINT_REDEEM', campSnap?.data);
+          if (campaign.enabled !== true) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'VOUCHER_CAMPAIGN_DISABLED', sourceType: 'POINT_REDEEM' },
+                403
+              )
+            };
+          }
+
+          const rewards = rewardsSnap?.exists && rewardsSnap.data ? rewardsSnap.data : {};
+          const accData = accSnap?.data || {};
+          const pointDebt = Math.max(0, Number(rewards.pointDebt) || 0);
+          const usablePoints = Math.max(0, Number(rewards.usablePoints) || 0);
+
+          // Layer 7: Q7 negative balance / pointDebt blocks redeem!
+          const af = evaluateLoyaltyAntiFraudQ1ToQ7({
+            duplicatePhone: Boolean(body.duplicatePhone || accData.duplicatePhone || accData.quarantineStatus === 'DUPLICATE_PHONE_REVIEW'),
+            otpVerified: body.otpVerified !== undefined ? body.otpVerified : (accData.otpVerified !== false),
+            ctvApproved: body.ctvApproved !== undefined
+              ? body.ctvApproved
+              : (accData.approvalStatus ? String(accData.approvalStatus).toUpperCase() === 'APPROVED' : true),
+            pointDebt,
+            actionType: 'redeem_voucher'
+          });
+          if (!af.ok) {
+            const status = af.violations.includes('Q7_NEGATIVE_BALANCE_REDEEM_LOCKED') ? 403 : 400;
+            return {
+              abort: true,
+              response: jsonResponse({ ok: false, error: af.violations[0], violations: af.violations }, status)
+            };
+          }
+
+          const tier = (campaign.tiers || []).find((t) => Number(t.points) === requestedPoints);
+          if (!tier) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'INVALID_REDEEM_TIER', allowedTiers: campaign.tiers },
+                400
+              )
+            };
+          }
+
+          if (usablePoints < tier.points) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'INSUFFICIENT_POINTS', usablePoints, requiredPoints: tier.points },
+                400
+              )
+            };
+          }
+
+          // Layer 5: Separate budget/quota guard
+          if (
+            (campaign.maxRedemptions > 0 && campaign.redeemedCount + 1 > campaign.maxRedemptions)
+            || (campaign.budgetVnd > 0 && campaign.spentVnd + tier.valueVnd > campaign.budgetVnd)
+          ) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'VOUCHER_BUDGET_OR_QUOTA_EXCEEDED', sourceType: 'POINT_REDEEM' },
+                409
+              )
+            };
+          }
+
+          const nextSeq = Math.max(0, Math.floor(Number(counterSnap?.data?.seq) || 0)) + 1;
+          const voucherCode = formatVoucherCodeV6830(nextSeq);
+          const expiresAt = new Date(nowMs + campaign.expiryDays * 86400 * 1000).toISOString();
+          const ctvId = cleanDocId(String(body.ctvId || accData.ctvShortCode || accData.shortCode || targetCtvUid).toUpperCase());
+          const nextUsablePoints = usablePoints - tier.points;
+
+          const voucherDoc = {
+            voucherCode,
+            ctvUid: targetCtvUid,
+            ctvId,
+            sourceType: 'POINT_REDEEM',
+            campaignId: campaign.id,
+            policyVersion: campaign.policyVersion,
+            pointsCost: tier.points,
+            valueVnd: tier.valueVnd,
+            expiryDays: campaign.expiryDays,
+            productScope: campaign.productScope,
+            firstWebOrderOnly: false,
+            status: 'AVAILABLE',
+            expenseGroup: 'MARKETING_EXPENSE',
+            deductedFromCommission: false,
+            issuedAt: nowIso,
+            expiresAt,
+            issuedBy: actor.email,
+            updatedAt: nowIso
+          };
+
+          const updatedCamp = {
+            ...campaign,
+            redeemedCount: campaign.redeemedCount + 1,
+            spentVnd: campaign.spentVnd + tier.valueVnd,
+            updatedAt: nowIso
+          };
+
+          const nextRewardsDoc = {
+            ...rewards,
+            uid: targetCtvUid,
+            usablePoints: nextUsablePoints,
+            updatedAt: nowIso
+          };
+
+          const redeemLedgerId = `redeem_${voucherCode}`;
+          const writes = [
+            makeUpdateWrite(
+              dbName,
+              counterPath,
+              { seq: nextSeq, updatedAt: nowIso },
+              {
+                currentDocument: counterSnap?.exists
+                  ? (counterSnap.updateTime ? { updateTime: counterSnap.updateTime } : { exists: true })
+                  : { exists: false }
+              }
+            ),
+            makeUpdateWrite(dbName, `${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`, voucherDoc, { currentDocument: { exists: false } }),
+            makeUpdateWrite(
+              dbName,
+              rewardsPath,
+              nextRewardsDoc,
+              {
+                currentDocument: rewardsSnap?.exists
+                  ? (rewardsSnap.updateTime ? { updateTime: rewardsSnap.updateTime } : { exists: true })
+                  : { exists: false }
+              }
+            ),
+            makeUpdateWrite(
+              dbName,
+              `portal_loyalty_ledger/${redeemLedgerId}`,
+              {
+                ledgerId: redeemLedgerId,
+                type: 'REDEEM_VOUCHER',
+                ctvUid: targetCtvUid,
+                voucherCode,
+                pointsDelta: -tier.points,
+                valueVnd: tier.valueVnd,
+                usablePointsAfter: nextUsablePoints,
+                expenseGroup: 'MARKETING_EXPENSE',
+                deductedFromCommission: false,
+                actorEmail: actor.email,
+                createdAt: nowIso
+              },
+              { currentDocument: { exists: false } }
+            ),
+            makeUpdateWrite(
+              dbName,
+              campPath,
+              updatedCamp,
+              {
+                currentDocument: campSnap?.exists
+                  ? (campSnap.updateTime ? { updateTime: campSnap.updateTime } : { exists: true })
+                  : { exists: false }
+              }
+            )
+          ];
+
+          if (idemPath) {
+            writes.push(
+              makeUpdateWrite(
+                dbName,
+                idemPath,
+                { voucherCode, ctvUid: targetCtvUid, idempotencyKey, voucherSnapshot: voucherDoc, createdAt: nowIso },
+                { currentDocument: { exists: false } }
+              )
+            );
+          }
+
+          return {
+            writes,
+            result: {
+              ok: true,
+              idempotent: false,
+              voucherCode,
+              voucher: voucherDoc,
+              usablePointsAfter: nextUsablePoints
+            }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'REDEEM_VOUCHER_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 21. hold_voucher (24h Hold + 8-Layer Server Anti-Fraud) ===== */
+  if (rawAction === 'hold_voucher') {
+    const voucherCode = cleanDocId(String(body.voucherCode || '').trim().toUpperCase());
+    if (!voucherCode) return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_CODE' }, 400);
+    const callerCtvUid = cleanDocId(actor.isAdmin && (body.ctvUid || body.uid) ? (body.ctvUid || body.uid) : actor.uid);
+    const callerCtvId = cleanDocId(String(body.ctvId || '').trim().toUpperCase());
+    const requestId = cleanDocId(body.requestId || body.bookingRequestId || '');
+    const idempotencyKey = cleanDocId(body.idempotencyKey || '');
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`;
+          const holdPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${voucherCode}`;
+          const snap = await batchGet([vcPath, holdPath]);
+          const vcSnap = snap.get(vcPath);
+          const holdSnap = snap.get(holdPath);
+
+          if (!vcSnap?.exists || !vcSnap.data) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_NOT_FOUND' }, 404) };
+          }
+          const vc = vcSnap.data;
+
+          // Layer 1: Wrong CTV owner
+          const ownerMatch = (callerCtvUid && vc.ctvUid === callerCtvUid)
+            || (callerCtvId && String(vc.ctvId || '').toUpperCase() === callerCtvId);
+          if (!ownerMatch) {
+            return {
+              abort: true,
+              response: jsonResponse({ ok: false, error: 'VOUCHER_WRONG_CTV_OWNER' }, 403)
+            };
+          }
+
+          // Layer 8: Replay idempotency on same hold
+          if (
+            vc.status === 'HELD'
+            && holdSnap?.exists
+            && idempotencyKey
+            && holdSnap.data?.idempotencyKey === idempotencyKey
+          ) {
+            return {
+              abort: true,
+              response: jsonResponse({ ok: true, idempotent: true, voucherCode, hold: holdSnap.data, voucher: vc })
+            };
+          }
+
+          // Layer 3: Expired
+          const expMs = Date.parse(String(vc.expiresAt || ''));
+          if (vc.status === 'EXPIRED' || !Number.isFinite(expMs) || expMs <= nowMs) {
+            return {
+              abort: true,
+              response: jsonResponse({ ok: false, error: 'VOUCHER_EXPIRED' }, 400)
+            };
+          }
+
+          // Layer 4: Already used or actively held
+          if (vc.status === 'USED') {
+            return {
+              abort: true,
+              response: jsonResponse({ ok: false, error: 'VOUCHER_ALREADY_USED' }, 409)
+            };
+          }
+          if (vc.status === 'HELD') {
+            const hData = holdSnap?.data || {};
+            const holdExpMs = Date.parse(String(hData.holdExpiresAt || vc.holdExpiresAt || ''));
+            const canAutoRelease = Number.isFinite(holdExpMs)
+              && holdExpMs <= nowMs
+              && hData.orderCreated !== true
+              && hData.depositPaid !== true;
+            if (!canAutoRelease) {
+              return {
+                abort: true,
+                response: jsonResponse({ ok: false, error: 'VOUCHER_ALREADY_HELD' }, 409)
+              };
+            }
+          }
+
+          // Layer 2: Product scope & Welcome first-Web-order check
+          if (!isProductScopeEligibleForVoucher(vc.productScope, body)) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'VOUCHER_PRODUCT_SCOPE_MISMATCH', requiredScope: vc.productScope },
+                400
+              )
+            };
+          }
+          if (vc.sourceType === 'WELCOME' && vc.firstWebOrderOnly !== false) {
+            const ch = String(body.sourceChannel || 'web').trim().toLowerCase();
+            if (ch !== 'web' || body.isFirstWebOrder === false) {
+              return {
+                abort: true,
+                response: jsonResponse({ ok: false, error: 'WELCOME_VOUCHER_FIRST_WEB_ORDER_ONLY' }, 400)
+              };
+            }
+          }
+
+          const holdExpiresAt = new Date(nowMs + VOUCHER_HOLD_MS).toISOString();
+          const holdDoc = {
+            holdId: voucherCode,
+            voucherCode,
+            ctvUid: vc.ctvUid,
+            ctvId: vc.ctvId || '',
+            requestId,
+            orderCode: cleanDocId(String(body.orderCode || '').toUpperCase()),
+            holdHours: 24,
+            heldAt: nowIso,
+            holdExpiresAt,
+            orderCreated: Boolean(body.orderCreated),
+            depositPaid: Boolean(body.depositPaid),
+            status: 'HELD',
+            idempotencyKey: idempotencyKey || `${voucherCode}_${nowMs}`,
+            updatedAt: nowIso
+          };
+
+          const nextVc = {
+            ...vc,
+            status: 'HELD',
+            heldAt: nowIso,
+            holdExpiresAt,
+            holdRequestId: requestId,
+            updatedAt: nowIso
+          };
+
+          const writes = [
+            makeUpdateWrite(
+              dbName,
+              vcPath,
+              nextVc,
+              { currentDocument: vcSnap.updateTime ? { updateTime: vcSnap.updateTime } : { exists: true } }
+            ),
+            makeUpdateWrite(dbName, holdPath, holdDoc)
+          ];
+
+          return {
+            writes,
+            result: { ok: true, idempotent: false, voucherCode, hold: holdDoc, voucher: nextVc }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'HOLD_VOUCHER_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 22. release_expired_voucher_holds (Auto-release >24h ONLY if !orderCreated && !depositPaid) ===== */
+  if (rawAction === 'release_expired_voucher_holds') {
+    if (!actor.isAdmin && !actor.isSuperAdmin && !actor.canReconcileOrders) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
+    }
+    const targetCode = cleanDocId(String(body.voucherCode || '').trim().toUpperCase());
+    let holdsList = [];
+    if (targetCode) {
+      const oneHold = await fsGetDoc(fsBase, `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${targetCode}`, saToken, fetcher).catch(() => null);
+      if (oneHold?.data) holdsList = [{ id: targetCode, data: oneHold.data }];
+    } else {
+      holdsList = await fsListCollection(fsBase, OPS_COLLECTIONS.VOUCHER_HOLDS, saToken, fetcher, 300);
+    }
+
+    const releasedCodes = [];
+    const skippedOrderLifecycleCodes = [];
+    const activeUnexpiredCodes = [];
+
+    for (const row of holdsList) {
+      const h = row.data || {};
+      if (h.status !== 'HELD') continue;
+      const vcCode = cleanDocId(h.voucherCode || row.id);
+      const holdExpMs = Date.parse(String(h.holdExpiresAt || ''));
+      if (!Number.isFinite(holdExpMs) || holdExpMs > nowMs) {
+        activeUnexpiredCodes.push(vcCode);
+        continue;
+      }
+      // Once order created OR deposit paid, hold MUST NOT auto-release; follows order lifecycle!
+      if (h.orderCreated === true || h.depositPaid === true) {
+        skippedOrderLifecycleCodes.push(vcCode);
+        continue;
+      }
+      try {
+        const txRes = await runFirestoreTransaction(
+          { projectId, saToken, fetcher, maxRetries: 2, retryDelayMs: context._txRetryDelayMs ?? 5 },
+          async ({ batchGet, dbName }) => {
+            const hPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${vcCode}`;
+            const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${vcCode}`;
+            const m = await batchGet([hPath, vcPath]);
+            const hSnap = m.get(hPath);
+            const vcSnap = m.get(vcPath);
+            if (!hSnap?.exists || hSnap.data?.status !== 'HELD') return { abort: true, released: false };
+            if (hSnap.data.orderCreated === true || hSnap.data.depositPaid === true) {
+              return { abort: true, skippedLifecycle: true };
+            }
+            const curVc = vcSnap?.data || {};
+            const vcExpMs = Date.parse(String(curVc.expiresAt || ''));
+            const nextStatus = Number.isFinite(vcExpMs) && vcExpMs > nowMs ? 'AVAILABLE' : 'EXPIRED';
+            const writes = [
+              makeUpdateWrite(
+                dbName,
+                hPath,
+                { ...hSnap.data, status: 'RELEASED_EXPIRED', releasedAt: nowIso, updatedAt: nowIso },
+                { currentDocument: hSnap.updateTime ? { updateTime: hSnap.updateTime } : { exists: true } }
+              )
+            ];
+            if (vcSnap?.exists) {
+              writes.push(
+                makeUpdateWrite(
+                  dbName,
+                  vcPath,
+                  { ...curVc, status: nextStatus, holdExpiresAt: '', holdRequestId: '', updatedAt: nowIso },
+                  { currentDocument: vcSnap.updateTime ? { updateTime: vcSnap.updateTime } : { exists: true } }
+                )
+              );
+            }
+            return { writes, result: { released: true, nextStatus } };
+          }
+        );
+        if (txRes.committed && txRes.result?.released) releasedCodes.push(vcCode);
+        else if (txRes.skippedLifecycle) skippedOrderLifecycleCodes.push(vcCode);
+      } catch { /* best-effort per hold */ }
+    }
+
+    return jsonResponse({
+      ok: true,
+      scanned: holdsList.length,
+      releasedCount: releasedCodes.length,
+      releasedCodes,
+      skippedOrderLifecycleCount: skippedOrderLifecycleCodes.length,
+      skippedOrderLifecycleCodes,
+      activeUnexpiredCount: activeUnexpiredCodes.length
+    });
+  }
+
+  /* ===== 23. consume_voucher (Bind voucher to order + 8-layer anti-fraud) ===== */
+  if (rawAction === 'consume_voucher') {
+    const voucherCode = cleanDocId(String(body.voucherCode || '').trim().toUpperCase());
+    const orderCode = cleanDocId(String(body.orderCode || '').trim().toUpperCase());
+    if (!voucherCode || !orderCode) {
+      return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_OR_ORDER_CODE' }, 400);
+    }
+    const callerCtvUid = cleanDocId(actor.isAdmin && (body.ctvUid || body.uid) ? (body.ctvUid || body.uid) : actor.uid);
+    const callerCtvId = cleanDocId(String(body.ctvId || '').trim().toUpperCase());
+    const idempotencyKey = cleanDocId(body.idempotencyKey || '');
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`;
+          const holdPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${voucherCode}`;
+          const snap = await batchGet([vcPath, holdPath]);
+          const vcSnap = snap.get(vcPath);
+          const holdSnap = snap.get(holdPath);
+
+          if (!vcSnap?.exists || !vcSnap.data) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_NOT_FOUND' }, 404) };
+          }
+          const vc = vcSnap.data;
+
+          // Layer 1: Wrong CTV owner
+          const ownerMatch = (callerCtvUid && vc.ctvUid === callerCtvUid)
+            || (callerCtvId && String(vc.ctvId || '').toUpperCase() === callerCtvId);
+          if (!ownerMatch) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_WRONG_CTV_OWNER' }, 403) };
+          }
+
+          // Layer 8: Replay idempotency on same order
+          if (
+            vc.status === 'USED'
+            && (vc.usedOrderCode === orderCode || (idempotencyKey && vc.consumeIdempotencyKey === idempotencyKey))
+          ) {
+            return {
+              abort: true,
+              response: jsonResponse({
+                ok: true,
+                idempotent: true,
+                voucherCode,
+                orderCode: vc.usedOrderCode,
+                discountVnd: vc.valueVnd,
+                voucher: vc
+              })
+            };
+          }
+
+          // Layer 4: Already used on another order
+          if (vc.status === 'USED') {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_ALREADY_USED' }, 409) };
+          }
+
+          // Layer 3: Expired
+          const expMs = Date.parse(String(vc.expiresAt || ''));
+          if (vc.status === 'EXPIRED' || !Number.isFinite(expMs) || expMs <= nowMs) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_EXPIRED' }, 400) };
+          }
+
+          // Layer 2: Product scope & Welcome first-Web-order check
+          if (!isProductScopeEligibleForVoucher(vc.productScope, body)) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'VOUCHER_PRODUCT_SCOPE_MISMATCH', requiredScope: vc.productScope },
+                400
+              )
+            };
+          }
+          if (vc.sourceType === 'WELCOME' && vc.firstWebOrderOnly !== false) {
+            const ch = String(body.sourceChannel || 'web').trim().toLowerCase();
+            if (ch !== 'web' || body.isFirstWebOrder === false) {
+              return {
+                abort: true,
+                response: jsonResponse({ ok: false, error: 'WELCOME_VOUCHER_FIRST_WEB_ORDER_ONLY' }, 400)
+              };
+            }
+          }
+
+          const nextVc = {
+            ...vc,
+            status: 'USED',
+            usedAt: nowIso,
+            usedOrderCode: orderCode,
+            consumeIdempotencyKey: idempotencyKey || orderCode,
+            expenseGroup: 'MARKETING_EXPENSE',
+            deductedFromCommission: false,
+            updatedAt: nowIso
+          };
+
+          const writes = [
+            makeUpdateWrite(
+              dbName,
+              vcPath,
+              nextVc,
+              { currentDocument: vcSnap.updateTime ? { updateTime: vcSnap.updateTime } : { exists: true } }
+            )
+          ];
+
+          if (holdSnap?.exists && holdSnap.data) {
+            writes.push(
+              makeUpdateWrite(
+                dbName,
+                holdPath,
+                {
+                  ...holdSnap.data,
+                  status: 'CONSUMED',
+                  orderCreated: true,
+                  orderCode,
+                  depositPaid: Boolean(body.depositPaid || holdSnap.data.depositPaid),
+                  consumedAt: nowIso,
+                  updatedAt: nowIso
+                },
+                { currentDocument: holdSnap.updateTime ? { updateTime: holdSnap.updateTime } : { exists: true } }
+              )
+            );
+          }
+
+          return {
+            writes,
+            result: {
+              ok: true,
+              idempotent: false,
+              voucherCode,
+              orderCode,
+              discountVnd: vc.valueVnd,
+              sourceType: vc.sourceType,
+              policyVersion: vc.policyVersion,
+              expenseGroup: 'MARKETING_EXPENSE',
+              deductedFromCommission: false,
+              voucher: nextVc
+            }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'CONSUME_VOUCHER_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 24. return_voucher_on_cancel (Uses evaluateVoucherCancelReturn: exact code back or EXPIRED, 0 extra pts) ===== */
+  if (rawAction === 'return_voucher_on_cancel') {
+    if ((!actor.isAdmin && !actor.isSuperAdmin && !actor.canReconcileOrders) || rbac.readOnly) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
+    }
+    const voucherCode = cleanDocId(String(body.voucherCode || '').trim().toUpperCase());
+    if (!voucherCode) return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_CODE' }, 400);
+    const isFullCancel = body.isFullCancel !== false;
+    const orderCode = cleanDocId(String(body.orderCode || '').trim().toUpperCase());
+    const reason = sanitizeReason(body.reason || 'Hủy đơn hoàn lại trạng thái voucher');
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`;
+          const holdPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${voucherCode}`;
+          const snap = await batchGet([vcPath, holdPath]);
+          const vcSnap = snap.get(vcPath);
+          const holdSnap = snap.get(holdPath);
+          if (!vcSnap?.exists || !vcSnap.data) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_NOT_FOUND' }, 404) };
+          }
+          const vc = vcSnap.data;
+          const evalRes = evaluateVoucherCancelReturn(vc, { nowMs, isFullCancel });
+          const nextVc = {
+            ...vc,
+            status: evalRes.nextStatus,
+            ...(evalRes.nextStatus === 'AVAILABLE' ? { usedOrderCode: '', usedAt: '', holdExpiresAt: '', holdRequestId: '' } : {}),
+            lastCancelAction: evalRes.action,
+            lastCancelOrderCode: orderCode || vc.usedOrderCode || '',
+            lastCancelReason: reason,
+            updatedAt: nowIso
+          };
+
+          const writes = [
+            makeUpdateWrite(
+              dbName,
+              vcPath,
+              nextVc,
+              { currentDocument: vcSnap.updateTime ? { updateTime: vcSnap.updateTime } : { exists: true } }
+            )
+          ];
+
+          if (holdSnap?.exists && holdSnap.data) {
+            const nextHoldStatus = evalRes.nextStatus === 'AVAILABLE'
+              ? 'RELEASED_ORDER_CANCELLED'
+              : (evalRes.nextStatus === 'EXPIRED' ? 'EXPIRED' : 'CONSUMED');
+            writes.push(
+              makeUpdateWrite(
+                dbName,
+                holdPath,
+                { ...holdSnap.data, status: nextHoldStatus, updatedAt: nowIso },
+                { currentDocument: holdSnap.updateTime ? { updateTime: holdSnap.updateTime } : { exists: true } }
+              )
+            );
+          }
+
+          return {
+            writes,
+            result: {
+              ok: true,
+              voucherCode,
+              orderCode: orderCode || vc.usedOrderCode || '',
+              isFullCancel,
+              ...evalRes,
+              refundPoints: 0,
+              voucher: nextVc
+            }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'RETURN_VOUCHER_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 25. list_ctv_vouchers ===== */
+  if (rawAction === 'list_ctv_vouchers') {
+    const targetCtvUid = actor.isAdmin && body.ctvUid !== undefined
+      ? cleanDocId(body.ctvUid)
+      : (actor.isAdmin && body.all === true ? '' : actor.uid);
+    const allVcs = await fsListCollection(fsBase, OPS_COLLECTIONS.CTV_VOUCHERS, saToken, fetcher, 300);
+    const vouchers = allVcs
+      .map((r) => {
+        const d = r.data || {};
+        const expMs = Date.parse(String(d.expiresAt || ''));
+        const effectiveStatus = (d.status === 'AVAILABLE' && Number.isFinite(expMs) && expMs <= nowMs)
+          ? 'EXPIRED'
+          : String(d.status || 'AVAILABLE');
+        return { id: r.id, ...d, effectiveStatus };
+      })
+      .filter((v) => !targetCtvUid || v.ctvUid === targetCtvUid)
+      .sort((a, b) => String(b.issuedAt || '').localeCompare(String(a.issuedAt || '')));
+
+    const counts = {
+      available: vouchers.filter((v) => v.effectiveStatus === 'AVAILABLE').length,
+      held: vouchers.filter((v) => v.effectiveStatus === 'HELD').length,
+      used: vouchers.filter((v) => v.effectiveStatus === 'USED').length,
+      expired: vouchers.filter((v) => v.effectiveStatus === 'EXPIRED').length
+    };
+
+    return jsonResponse({ ok: true, ctvUid: targetCtvUid, vouchers, counts });
   }
 
   return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action: rawAction }, 400);
