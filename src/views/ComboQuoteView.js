@@ -22,6 +22,7 @@ import {
   openQuoteShareSheet,
   issueQuoteCode,
   injectQuoteCodeIntoText,
+  isValidBgQuoteCode,
   copyQuoteWithBgCode,
   createQuoteDraftFingerprint,
   createQuoteCodeIdempotencyKey,
@@ -37,17 +38,43 @@ import {
   MARKUP_PRESETS_ROOM
 } from '../utils/CurrencyMarkupInput.js';
 import {
-  buildComboQuotePdfDocument,
-  exportComboQuotePdf,
-  openPdfBrandPreviewModal,
-  formatQuotePdfFilename
-} from './QuotePdfBuilder.js';
-import {
   parseChildAgesAndBirthdates,
   clearChildAgesIfZero,
   CHILD_AGE_INPUT_PLACEHOLDER,
   CHILD_AGE_INPUT_HINT
 } from '../utils/ChildAgeBirthdateParser.js';
+
+let cachedQuotePdfBuilderPromise = null;
+function loadQuotePdfBuilder() {
+  if (!cachedQuotePdfBuilderPromise) {
+    cachedQuotePdfBuilderPromise = import('./QuotePdfBuilder.js');
+  }
+  return cachedQuotePdfBuilderPromise;
+}
+
+function sanitizePdfFilenamePart(raw) {
+  return String(raw || '')
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatComboPdfFilename(hotelName, createdAt = new Date(), branding = null) {
+  const dt = createdAt instanceof Date ? createdAt : new Date(createdAt || Date.now());
+  const vnMs = dt.getTime() + (7 * 3600000);
+  const vn = new Date(Number.isFinite(vnMs) ? vnMs : Date.now());
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = String(vn.getUTCFullYear());
+  const dash = `${dd}-${mm}-${yyyy}`;
+  const isCustom = branding && typeof branding === 'object' && branding.mode === 'custom' && String(branding.brandName || '').trim();
+  const cleanHotel = sanitizePdfFilenamePart(hotelName) || 'Dịch vụ';
+  if (isCustom) {
+    const cleanBrand = sanitizePdfFilenamePart(branding.brandName) || 'Thương hiệu';
+    return `Báo giá ${cleanBrand} - ${cleanHotel} - ${dash}.pdf`;
+  }
+  return `Báo giá Times Travel - ${cleanHotel} - ${dash}.pdf`;
+}
 
 const COMBO_STYLE_ID = 'tt-combo-view-styles';
 
@@ -339,6 +366,23 @@ const COMBO_VIEW_CSS = `
   font-weight: 700;
   color: #2B453C;
 }
+.tt-combo-preview-code {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #E8F2EE;
+  border: 1px solid #BCD4CA;
+  color: #163A32;
+  font-size: 0.78rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+.tt-combo-preview-code[hidden] {
+  display: none;
+}
 .tt-combo-preview-intro {
   margin: 2px 0 0;
   font-size: 0.88rem;
@@ -444,6 +488,34 @@ const COMBO_VIEW_CSS = `
   line-height: 1.25;
   font-size: 0.88rem;
   box-sizing: border-box;
+}
+.tt-combo-actions-secondary {
+  margin-top: 2px;
+}
+.tt-combo-confirm-btn {
+  background: #7A1638;
+  border-color: #7A1638;
+  color: #FFFFFF;
+}
+.tt-combo-confirm-panel {
+  background: #FFF9F5;
+  border: 1.5px solid #D9B7C2;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: #2B1F24;
+  font-size: 0.86rem;
+}
+.tt-combo-confirm-panel[hidden] {
+  display: none;
+}
+.tt-combo-confirm-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
 }
 .tt-combo-alloc-banner {
   background: #FFF9E6;
@@ -1107,19 +1179,22 @@ export function mountComboQuoteView(container, opts = {}) {
   const shareStateRef = {
     shareToken: '',
     codeShareToken: '',
-    quoteCode: '',
+    quoteCode: isValidBgQuoteCode(init.quoteCode) ? String(init.quoteCode).trim().toUpperCase() : '',
     shareUrl: '',
     status: '',
     version: 0,
-    quoteVersion: 0,
+    quoteVersion: Number(init.quoteVersion) > 0 ? Math.floor(Number(init.quoteVersion)) : 0,
     expiresAt: '',
     publishedFingerprint: '',
     issuedFingerprint: '',
     pendingClientRequestId: ''
   };
   let inFlightComboCodeIssue = null;
+  let autoIssueAttemptedFp = '';
   const submittedSalesIds = new Set();
+  const submittedConfirmBookingIds = new Set();
   let salesSubmitting = false;
+  let confirmBookingSubmitting = false;
   let pickerInst = null;
   let datePickerInst = null;
   let profitCmiInsts = [];
@@ -2785,7 +2860,10 @@ export function mountComboQuoteView(container, opts = {}) {
   previewTitleEl.setAttribute('data-combo-preview-heading', '1');
   const previewSubEl = mk('p', '', 'tt-combo-preview-sub');
   previewSubEl.setAttribute('data-combo-preview-sub', '1');
-  previewHead.append(previewTitleEl, previewSubEl);
+  const previewCodeEl = mk('div', '', 'tt-combo-preview-code');
+  previewCodeEl.setAttribute('data-combo-preview-code', '1');
+  previewCodeEl.hidden = true;
+  previewHead.append(previewTitleEl, previewSubEl, previewCodeEl);
 
   const previewIntroEl = mk('p', 'Kính gửi Quý khách, combo bao gồm:', 'tt-combo-preview-intro');
   const previewBulletsEl = mk('ul', undefined, 'tt-combo-preview-bullets');
@@ -2825,22 +2903,87 @@ export function mountComboQuoteView(container, opts = {}) {
   statusLine.setAttribute('role', 'status');
   statusLine.setAttribute('data-combo-status', '1');
 
-  const openComboPdfExportModal = () => {
-    if (!latestSanitizedPayload?.canFinalizeClientQuote) return;
+  const hasComboQuoteAuthOrTransport = () => {
+    const qOpts = opts.quoteShareOptions;
+    if (qOpts && (typeof qOpts.getToken === 'function' || typeof qOpts.transport === 'function')) {
+      return true;
+    }
+    try {
+      const u = globalThis?.window?.__ttCurrentAuthUser || globalThis?.window?.firebaseAuth?.currentUser || null;
+      if (u && typeof u.getIdToken === 'function') return true;
+      if (typeof globalThis?.window?.__ttGetFirebaseIdToken === 'function') return true;
+      if (globalThis?.window?.__ttHasEdgeSession === true) return true;
+      const role = String(globalThis?.window?.__ttSessionRole || globalThis?.sessionStorage?.getItem('tt_access_mode') || '').trim();
+      if (role) return true;
+      const quickCode = String(
+        globalThis?.sessionStorage?.getItem('ctv_access_code')
+        || globalThis?.localStorage?.getItem('ctv_access_code')
+        || globalThis?.sessionStorage?.getItem('tt_p4_access_code')
+        || globalThis?.localStorage?.getItem('tt_p4_access_code')
+        || ''
+      ).trim();
+      if (quickCode) return true;
+      if (opts.authState && (opts.authState.unlocked === true || opts.authState.mode === 'quick_code' || opts.authState.source === 'access_code' || opts.authState.hasEdgeSession === true)) {
+        return true;
+      }
+      const docCookie = String(doc?.cookie || globalThis?.document?.cookie || '');
+      if (/(?:^|;\s*)tt_ctv_sess=/.test(docCookie)) return true;
+    } catch (_) {}
+    return false;
+  };
+
+  const syncPreviewQuoteCode = (codeOverride = '') => {
+    const candidate = isValidBgQuoteCode(codeOverride)
+      ? String(codeOverride).trim().toUpperCase()
+      : (isValidBgQuoteCode(shareStateRef.quoteCode) ? String(shareStateRef.quoteCode).trim().toUpperCase() : '');
+    if (candidate) {
+      shareStateRef.quoteCode = candidate;
+    }
+    const canShow = Boolean(candidate && latestSanitizedPayload?.canFinalizeClientQuote);
+    if (canShow) {
+      previewCodeEl.textContent = `Mã báo giá: ${candidate}`;
+      previewCodeEl.hidden = false;
+      const currentVal = String(previewArea.value || '');
+      if (currentVal.trim()) {
+        const nextWithCode = injectQuoteCodeIntoText(stripPhonesFromQuoteText(currentVal), candidate);
+        previewArea.value = nextWithCode;
+        if (!previewManuallyEdited) {
+          lastAutoPreviewText = nextWithCode;
+        }
+      }
+    } else {
+      previewCodeEl.textContent = '';
+      previewCodeEl.hidden = true;
+    }
+  };
+
+  const openComboPdfExportModal = async () => {
+    if (!latestSanitizedPayload?.canFinalizeClientQuote) return null;
+    if (hasComboQuoteAuthOrTransport() && !isValidBgQuoteCode(shareStateRef.quoteCode)) {
+      await ensureComboQuoteCode().catch(() => {});
+    }
+    const {
+      buildComboQuotePdfDocument,
+      exportComboQuotePdf,
+      openPdfBrandPreviewModal
+    } = await loadQuotePdfBuilder();
     const policies = opts.policies || { includes: [], childrenAndSurcharges: [], conditions: [] };
-    openPdfBrandPreviewModal({
+    const payloadForPdf = isValidBgQuoteCode(shareStateRef.quoteCode)
+      ? { ...latestSanitizedPayload, quoteCode: shareStateRef.quoteCode }
+      : latestSanitizedPayload;
+    return openPdfBrandPreviewModal({
       title: `Xuất PDF Combo · ${state.hotelName || 'Combo du lịch'}`,
       initialBranding: opts.initialBranding || null,
       onSaveBranding: opts.onSaveBranding || null,
       doc,
       buildDocumentFn: (branding, d) => buildComboQuotePdfDocument({
-        sanitizedPayload: latestSanitizedPayload,
+        sanitizedPayload: payloadForPdf,
         policies,
         branding,
         doc: d
       }),
       exportFn: (branding) => exportComboQuotePdf({
-        sanitizedPayload: latestSanitizedPayload,
+        sanitizedPayload: payloadForPdf,
         policies,
         branding,
         doc,
@@ -3077,6 +3220,7 @@ export function mountComboQuoteView(container, opts = {}) {
         if (res.shareToken) shareStateRef.codeShareToken = res.shareToken;
         shareStateRef.quoteVersion = res.quoteVersion || 1;
         shareStateRef.issuedFingerprint = fp;
+        syncPreviewQuoteCode(res.quoteCode);
       }
       return res;
     }).finally(() => {
@@ -3085,8 +3229,39 @@ export function mountComboQuoteView(container, opts = {}) {
     return inFlightComboCodeIssue;
   };
 
-  // Mục #16 & #17: Bỏ hẳn nút "Thêm" / khung mở rộng; đặt đúng 1 hàng 3 nút >= 44px:
-  // 1. Sao chép (chính) | 2. Gửi link báo giá (Share Sheet có Tải PDF) | 3. Hỏi Sales
+  const resolveCtvHubStorageKey = () => {
+    const authUser = opts.authState?.user || opts.authState || globalThis?.window?.__ttCurrentAuthUser || null;
+    const uid = String(authUser?.uid || '').trim();
+    return `tt_ctv_hub_v4:${uid ? `u:${uid}` : 'guest'}`;
+  };
+
+  const persistComboRecordToCtvHubStore = (fieldName, record, { dedupeBy = 'id', maxItems = 40 } = {}) => {
+    try {
+      const storage = doc?.defaultView?.localStorage || globalThis.localStorage;
+      if (!storage) return false;
+      const key = resolveCtvHubStorageKey();
+      const raw = storage.getItem(key);
+      const parsed = raw ? (JSON.parse(raw) || {}) : {};
+      const list = Array.isArray(parsed[fieldName]) ? parsed[fieldName] : [];
+      const keyVal = record?.[dedupeBy];
+      const next = keyVal
+        ? [record, ...list.filter((item) => item?.[dedupeBy] !== keyVal)].slice(0, maxItems)
+        : [record, ...list].slice(0, maxItems);
+      parsed[fieldName] = next;
+      storage.setItem(key, JSON.stringify(parsed));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  // Mục #16 & #17 + Thẻ 19 #18 P2 ([18.2]):
+  // Hàng 1 ([data-combo-actions-row="1"]): 3 nút chính (Sao chép | Gửi link báo giá | Hỏi Sales)
+  // Hàng 2 ([data-combo-actions-secondary="1"]): 3 nút đủ như màn Khách sạn (Chốt đơn & gửi Sales | Lưu báo giá | Xuất PDF)
+  // Phân tách nghiêm 3 trạng thái:
+  // 1. Sao chép / Gửi link / Xuất PDF: CHỈ cấp/gắn mã BG (0 lưu Góc CTV, 0 gửi Sales)
+  // 2. Lưu báo giá: lưu vào Góc CTV -> Báo giá đã lưu (0 gửi Sales)
+  // 3. Chốt đơn & gửi Sales: gửi yêu cầu về Sales & ghi vào Góc CTV -> Yêu cầu (0 tăng Báo giá đã lưu)
   const copyBtn = mkBtn('Sao chép', async () => {
     if (!latestSanitizedPayload?.canFinalizeClientQuote) return;
     const getCleanComboText = () => stripPhonesFromQuoteText(previewManuallyEdited
@@ -3101,12 +3276,14 @@ export function mountComboQuoteView(container, opts = {}) {
     });
     if (codeRes?.ok && codeRes.quoteCode) {
       previewArea.value = finalText;
+      syncPreviewQuoteCode(codeRes.quoteCode);
       statusLine.textContent = `Đã sao chép báo giá Combo (${codeRes.quoteCode} — 0 lộ giá vốn / lãi).`;
     } else if (codeRes?.offline) {
       previewArea.value = finalText;
       statusLine.textContent = OFFLINE_COPY_NOTICE;
     } else {
       previewArea.value = finalText;
+      syncPreviewQuoteCode();
       statusLine.textContent = 'Đã sao chép báo giá Combo gửi khách (0 lộ giá vốn / lãi).';
     }
   }, 'action p4primary');
@@ -3116,7 +3293,12 @@ export function mountComboQuoteView(container, opts = {}) {
     if (!latestSanitizedPayload?.canFinalizeClientQuote) return;
     openQuoteShareSheet({
       doc,
-      getSnapshot: buildShareSnapshot,
+      getSnapshot: () => {
+        if (isValidBgQuoteCode(shareStateRef.quoteCode)) {
+          syncPreviewQuoteCode(shareStateRef.quoteCode);
+        }
+        return buildShareSnapshot();
+      },
       getInternalMeta: buildComboInternalMeta,
       onDownloadPdf: openComboPdfExportModal,
       stateRef: shareStateRef,
@@ -3137,11 +3319,12 @@ export function mountComboQuoteView(container, opts = {}) {
     salesSubmitting = true;
     salesBtn.disabled = true;
     try {
-      const codeRes = latestSanitizedPayload?.canFinalizeClientQuote
+      const codeRes = (latestSanitizedPayload?.canFinalizeClientQuote && hasComboQuoteAuthOrTransport())
         ? await ensureComboQuoteCode()
         : { ok: false, offline: false, quoteCode: '' };
       const issuedCode = codeRes?.ok ? codeRes.quoteCode : (shareStateRef.quoteCode || '');
       const issuedVer = codeRes?.ok ? (codeRes.quoteVersion || 1) : (shareStateRef.quoteVersion || 1);
+      if (issuedCode) syncPreviewQuoteCode(issuedCode);
       const cleanForSales = stripPhonesFromQuoteText(previewArea.value);
       const finalQuoteText = issuedCode ? injectQuoteCodeIntoText(cleanForSales, issuedCode) : cleanForSales;
       await opts.onAskSales?.({
@@ -3168,10 +3351,216 @@ export function mountComboQuoteView(container, opts = {}) {
   }, 'action soft');
   salesBtn.setAttribute('data-combo-ask-sales', '1');
 
+  const confirmPanel = mk('div', undefined, 'tt-combo-confirm-panel');
+  confirmPanel.setAttribute('data-combo-confirm-booking-panel', '1');
+  confirmPanel.hidden = true;
+
+  const openConfirmBookingStep = () => {
+    if (!latestSanitizedPayload?.canFinalizeClientQuote) {
+      statusLine.textContent = 'Vui lòng hoàn thiện đầy đủ thông tin báo giá Combo trước khi chốt đơn.';
+      return;
+    }
+    const nightsCount = calcComboNights(state.fromDate, state.toDate);
+    if (nightsCount <= 0) {
+      statusLine.textContent = 'Ngày trả phòng phải sau ngày nhận phòng trước khi chốt đơn.';
+      return;
+    }
+    if (hasComboQuoteAuthOrTransport() && !isValidBgQuoteCode(shareStateRef.quoteCode)) {
+      ensureComboQuoteCode().catch(() => {});
+    }
+    const roomsCount = Math.max(1, getAllocatedRoomsTotal());
+    const quotedRoomNights = roomsCount * nightsCount;
+    const sp = latestSanitizedPayload;
+    const totalHint = sp.roomCompareMode === 'alternative'
+      ? `${(sp.roomPricingLines || []).length} phương án báo giá`
+      : (sp.displayGrandTotal || (Number.isFinite(sp.grandTotal) ? formatVndDisplay(sp.grandTotal) : 'Xác nhận với Sales'));
+    const codeTag = isValidBgQuoteCode(shareStateRef.quoteCode) ? ` · Mã BG: ${shareStateRef.quoteCode}` : '';
+    const dateRangeTxt = sp.headerDateRange || formatComboHeaderDateRange(state.fromDate, state.toDate);
+
+    confirmPanel.replaceChildren();
+    confirmPanel.append(
+      mk('strong', 'Xác nhận chốt đơn Combo & gửi yêu cầu về phòng Sales'),
+      mk(
+        'div',
+        `${sp.hotelName || state.hotelName || 'Combo Times Travel'} · ${dateRangeTxt} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) · Tổng dự kiến: ${totalHint}${codeTag}`
+      ),
+      mk('div', 'Chỉ khi bạn bấm "Xác nhận chốt đơn & gửi Sales", yêu cầu mới được gửi tới Sales và ghi vào Góc CTV -> Yêu cầu.', 'p4note')
+    );
+
+    const panelActs = mk('div', undefined, 'tt-combo-confirm-panel-actions');
+    const submitConfirmBtn = mkBtn('Xác nhận chốt đơn & gửi Sales', async () => {
+      if (confirmBookingSubmitting || !latestComboResult || !latestSanitizedPayload?.canFinalizeClientQuote) return;
+      const sigPayload = `CONFIRM::${latestComboResult.signature}::${JSON.stringify(state.services.filter((s) => s.enabled))}`;
+      const clientRequestId = createDeterministicClientRequestId(sigPayload);
+      if (submittedConfirmBookingIds.has(clientRequestId)) {
+        statusLine.textContent = `Đơn chốt này đã được gửi Sales (Mã: ${clientRequestId}) — chống gửi trùng đơn.`;
+        confirmPanel.hidden = true;
+        return;
+      }
+      confirmBookingSubmitting = true;
+      submitConfirmBtn.disabled = true;
+      try {
+        const codeRes = hasComboQuoteAuthOrTransport()
+          ? await ensureComboQuoteCode()
+          : { ok: false, offline: false, quoteCode: '' };
+        const issuedCode = codeRes?.ok ? codeRes.quoteCode : (shareStateRef.quoteCode || '');
+        const issuedVer = codeRes?.ok ? (codeRes.quoteVersion || 1) : (shareStateRef.quoteVersion || 1);
+        if (issuedCode) syncPreviewQuoteCode(issuedCode);
+        const cleanText = stripPhonesFromQuoteText(previewManuallyEdited ? previewArea.value : buildCleanComboQuoteText(latestSanitizedPayload));
+        const finalQuoteText = issuedCode ? injectQuoteCodeIntoText(cleanText, issuedCode) : cleanText;
+        if (issuedCode) previewArea.value = finalQuoteText;
+        const counts = latestSanitizedPayload.counts || getPassengerCountsNow();
+        const childAgesList = [];
+        for (const rm of state.rooms) {
+          for (const ch of (Array.isArray(rm.children) ? rm.children : [])) {
+            if (ch && Number.isFinite(Number(ch.age))) childAgesList.push(Math.floor(Number(ch.age)));
+          }
+        }
+        const bookingDetail = {
+          demo: currentHotel?.demo === true,
+          clientRequestId,
+          idempotencyKey: clientRequestId,
+          hotelPublicId: String(state.hotelId || currentHotel?.id || ''),
+          hotelId: String(state.hotelId || currentHotel?.id || ''),
+          hotel: currentHotel || { id: state.hotelId, hotelName: state.hotelName },
+          hotelName: String(latestSanitizedPayload.hotelName || state.hotelName || 'Combo Times Travel'),
+          productKind: 'combo',
+          roomName: String(latestSanitizedPayload.roomsSummary || state.rooms[0]?.roomName || 'Combo'),
+          roomCount: roomsCount,
+          roomsCount,
+          nightsCount,
+          quotedRoomNights,
+          checkIn: state.fromDate,
+          checkOut: state.toDate,
+          fromDate: state.fromDate,
+          toDate: state.toDate,
+          adults: Math.max(0, Number(counts.adults || 0)),
+          children: Math.max(0, Number(counts.children || 0) + Number(counts.infants || 0)),
+          childrenAges: childAgesList,
+          orderIntent: 'CONFIRM_BOOKING',
+          intent: 'CONFIRM_BOOKING',
+          requestKind: 'CONFIRM_BOOKING',
+          quoteCode: issuedCode,
+          quoteVersion: issuedVer,
+          comboResult: latestComboResult,
+          sanitizedPayload: latestSanitizedPayload,
+          quoteText: finalQuoteText
+        };
+        const CustomEvCtor = doc?.defaultView?.CustomEvent || globalThis.CustomEvent;
+        if (typeof CustomEvCtor === 'function') {
+          doc.dispatchEvent(new CustomEvCtor('times-request-draft', { detail: bookingDetail }));
+        }
+        const reqRecord = {
+          idempotencyKey: clientRequestId,
+          requestCode: clientRequestId,
+          typeId: 'combo_booking',
+          typeLabel: 'Chốt đơn Combo',
+          status: 'NEW',
+          quoteCode: issuedCode,
+          hotelId: bookingDetail.hotelId,
+          hotelName: bookingDetail.hotelName,
+          fromDate: state.fromDate,
+          toDate: state.toDate,
+          roomsCount,
+          nightsCount,
+          quotedRoomNights,
+          summary: finalQuoteText,
+          createdAt: new Date().toISOString()
+        };
+        if (typeof opts.onRecordRequest === 'function') {
+          await opts.onRecordRequest(reqRecord);
+        } else {
+          persistComboRecordToCtvHubStore('supportRequests', reqRecord, { dedupeBy: 'idempotencyKey', maxItems: 60 });
+        }
+        if (typeof opts.onAskSales === 'function') {
+          await opts.onAskSales(bookingDetail);
+        }
+        submittedConfirmBookingIds.add(clientRequestId);
+        confirmPanel.hidden = true;
+        statusLine.textContent = `Đã xác nhận chốt đơn Combo${issuedCode ? ` (${issuedCode})` : ''} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) và gửi về Sales.`;
+      } finally {
+        confirmBookingSubmitting = false;
+        submitConfirmBtn.disabled = false;
+      }
+    }, 'action tt-combo-confirm-btn');
+    submitConfirmBtn.setAttribute('data-combo-confirm-booking-submit', '1');
+
+    const cancelConfirmBtn = mkBtn('Hủy', () => {
+      confirmPanel.hidden = true;
+    }, 'action soft');
+    cancelConfirmBtn.setAttribute('data-combo-confirm-booking-cancel', '1');
+
+    panelActs.append(submitConfirmBtn, cancelConfirmBtn);
+    confirmPanel.append(panelActs);
+    confirmPanel.hidden = false;
+  };
+
+  const confirmBookingBtn = mkBtn('Chốt đơn & gửi Sales', openConfirmBookingStep, 'action tt-combo-confirm-btn');
+  confirmBookingBtn.setAttribute('data-combo-confirm-booking-sales', '1');
+
+  const saveQuoteBtn = mkBtn('Lưu báo giá', async () => {
+    if (!latestSanitizedPayload?.canFinalizeClientQuote) return;
+    const codeRes = hasComboQuoteAuthOrTransport()
+      ? await ensureComboQuoteCode()
+      : { ok: false, offline: false, quoteCode: '' };
+    const issuedCode = codeRes?.ok ? codeRes.quoteCode : (shareStateRef.quoteCode || '');
+    const issuedVer = codeRes?.ok ? (codeRes.quoteVersion || 1) : (shareStateRef.quoteVersion || 1);
+    if (issuedCode) syncPreviewQuoteCode(issuedCode);
+    const cleanText = stripPhonesFromQuoteText(previewManuallyEdited ? previewArea.value : buildCleanComboQuoteText(latestSanitizedPayload));
+    const savedQuoteText = issuedCode ? injectQuoteCodeIntoText(cleanText, issuedCode) : cleanText;
+    if (issuedCode) previewArea.value = savedQuoteText;
+    const nights = calcComboNights(state.fromDate, state.toDate);
+    const counts = latestSanitizedPayload.counts || getPassengerCountsNow();
+    const roomsTotal = Math.max(1, getAllocatedRoomsTotal());
+    const savedRecord = {
+      id: `q-combo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      quoteType: 'combo',
+      isCombo: true,
+      quoteCode: issuedCode,
+      quoteVersion: issuedVer,
+      hotelId: String(state.hotelId || currentHotel?.id || ''),
+      hotelName: String(latestSanitizedPayload.hotelName || state.hotelName || 'Combo Times Travel'),
+      province: String(currentHotel?.province || currentDetail?.province || ''),
+      roomName: String(latestSanitizedPayload.roomsSummary || state.rooms[0]?.roomName || 'Combo'),
+      fromDate: state.fromDate,
+      toDate: state.toDate,
+      nights,
+      rooms: roomsTotal,
+      adults: Math.max(0, Number(counts.adults || 0)),
+      children: Math.max(0, Number(counts.children || 0) + Number(counts.infants || 0)),
+      sellingTotal: Number.isFinite(Number(latestSanitizedPayload.grandTotal)) ? Math.round(Number(latestSanitizedPayload.grandTotal)) : 0,
+      quoteText: savedQuoteText,
+      savedAt: new Date().toISOString()
+    };
+    if (typeof opts.onSaveQuote === 'function') {
+      await opts.onSaveQuote(savedRecord);
+    } else {
+      persistComboRecordToCtvHubStore('savedQuotes', savedRecord, { dedupeBy: 'id', maxItems: 40 });
+    }
+    const CustomEvCtor = doc?.defaultView?.CustomEvent || globalThis.CustomEvent;
+    if (typeof CustomEvCtor === 'function') {
+      try { doc.dispatchEvent(new CustomEvCtor('times-ctv-quote-saved', { detail: savedRecord })); } catch (_) {}
+    }
+    statusLine.textContent = issuedCode
+      ? `Đã lưu báo giá Combo (${issuedCode}) vào mục "Báo giá đã lưu" trong Góc CTV.`
+      : (codeRes?.offline
+        ? 'Đã lưu báo giá Combo (chưa có mã BG do mất mạng — có mạng bấm lại để cấp mã).'
+        : 'Đã lưu báo giá Combo vào mục "Báo giá đã lưu" trong Góc CTV.');
+  }, 'action soft');
+  saveQuoteBtn.setAttribute('data-combo-save-quote', '1');
+
+  const pdfBtn = mkBtn('Xuất PDF', () => openComboPdfExportModal(), 'action soft');
+  pdfBtn.setAttribute('data-combo-export-pdf', '1');
+
   const actionsRow = mk('div', undefined, 'tt-combo-actions-3');
   actionsRow.setAttribute('data-combo-actions-row', '1');
   actionsRow.append(copyBtn, shareBtn, salesBtn);
-  resultCard.append(resultHead, alertBox, previewCard, previewField, actionsRow, statusLine);
+
+  const actionsRowSecondary = mk('div', undefined, 'tt-combo-actions-3 tt-combo-actions-secondary');
+  actionsRowSecondary.setAttribute('data-combo-actions-secondary', '1');
+  actionsRowSecondary.append(confirmBookingBtn, saveQuoteBtn, pdfBtn);
+
+  resultCard.append(resultHead, alertBox, previewCard, previewField, actionsRow, actionsRowSecondary, confirmPanel, statusLine);
 
   function recalculate() {
     refreshAllRoomChildAges();
@@ -3489,14 +3878,31 @@ export function mountComboQuoteView(container, opts = {}) {
     previewContactEl.textContent = '';
     previewContactEl.hidden = true;
 
-    const nextAutoText = buildCleanComboQuoteText(latestSanitizedPayload);
+    const baseAutoText = buildCleanComboQuoteText(latestSanitizedPayload);
+    const nextAutoText = (latestSanitizedPayload.canFinalizeClientQuote && isValidBgQuoteCode(shareStateRef.quoteCode))
+      ? injectQuoteCodeIntoText(baseAutoText, shareStateRef.quoteCode)
+      : baseAutoText;
     if (!previewManuallyEdited || nextAutoText !== lastAutoPreviewText) {
       previewArea.value = nextAutoText;
       lastAutoPreviewText = nextAutoText;
       previewManuallyEdited = false;
     }
-    copyBtn.disabled = !latestSanitizedPayload.canFinalizeClientQuote;
-    shareBtn.disabled = !latestSanitizedPayload.canFinalizeClientQuote;
+    syncPreviewQuoteCode();
+    const canFinalize = Boolean(latestSanitizedPayload.canFinalizeClientQuote);
+    copyBtn.disabled = !canFinalize;
+    shareBtn.disabled = !canFinalize;
+    confirmBookingBtn.disabled = !canFinalize;
+    saveQuoteBtn.disabled = !canFinalize;
+    pdfBtn.disabled = !canFinalize;
+    if (!canFinalize) {
+      confirmPanel.hidden = true;
+    } else if (!isValidBgQuoteCode(shareStateRef.quoteCode) && hasComboQuoteAuthOrTransport()) {
+      const fpCheck = `${latestComboResult.signature}|${state.hotelId}|${state.fromDate}|${state.toDate}`;
+      if (autoIssueAttemptedFp !== fpCheck) {
+        autoIssueAttemptedFp = fpCheck;
+        ensureComboQuoteCode().catch(() => {});
+      }
+    }
 
     const sigPayload = `${latestComboResult.signature}::${JSON.stringify(state.services.filter((s) => s.enabled))}`;
     const currentReqId = createDeterministicClientRequestId(sigPayload);
@@ -3534,7 +3940,7 @@ export function mountComboQuoteView(container, opts = {}) {
     openPdfExport: openComboPdfExportModal,
     getComboResult: () => latestComboResult,
     getSanitizedPayload: () => latestSanitizedPayload,
-    getExpectedPdfFilename: (dateArg = new Date(), branding = null) => formatQuotePdfFilename(state.hotelName || 'Times Travel', dateArg, branding),
+    getExpectedPdfFilename: (dateArg = new Date(), branding = null) => formatComboPdfFilename(state.hotelName || 'Times Travel', dateArg, branding),
     destroy() {
       pickerInst?.destroy?.();
       datePickerInst?.destroy?.();
