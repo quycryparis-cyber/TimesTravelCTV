@@ -75,6 +75,46 @@ const ZERO_WIPE_REASON_LABELS = Object.freeze({
   ABNORMAL_SHRINK_ZERO_WIPE: 'Số lượng hồ sơ hợp lệ sụt giảm bất thường (>50%)'
 });
 
+const PHAN_QUYEN_CATEGORY_LABELS = Object.freeze({
+  verified_active: 'Đã chốt (R=TRUE)',
+  pending_role: 'Chờ duyệt vai trò (R=FALSE)',
+  departed: 'Đã nghỉ / Lịch sử',
+  needs_reconcile: 'Cần đối soát'
+});
+
+const PHAN_QUYEN_CHANGE_LABELS = Object.freeze({
+  new: 'Hồ sơ mới',
+  updated: 'Có cập nhật',
+  unchanged: 'Không đổi',
+  pending_approval: 'Chờ Founder tick R=TRUE',
+  departed_lock_candidate: 'Đã nghỉ — đề xuất khóa',
+  departed_preserved: 'Đã nghỉ / Giữ lịch sử',
+  needs_reconcile: 'Khóa ghép — cần đối soát'
+});
+
+const WORK_DIRECTORY_COLUMNS = Object.freeze([
+  { key: 'name', label: 'Họ tên' },
+  { key: 'title', label: 'Chức vụ' },
+  { key: 'branch', label: 'Chi nhánh' },
+  { key: 'workEmail', label: 'Email công việc' },
+  { key: 'workPhone', label: 'SĐT công việc' },
+  { key: 'workZalo', label: 'Zalo công việc' }
+]);
+
+export function formatWorkDirectoryTsv(entries = []) {
+  const header = WORK_DIRECTORY_COLUMNS.map((c) => c.label).join('\t');
+  const lines = [header];
+  for (const row of (Array.isArray(entries) ? entries : [])) {
+    if (!row || typeof row !== 'object') continue;
+    lines.push(
+      WORK_DIRECTORY_COLUMNS
+        .map((c) => String(row[c.key] ?? '').replace(/[\t\r\n]+/g, ' ').trim())
+        .join('\t')
+    );
+  }
+  return lines.join('\n');
+}
+
 const SAMPLE_IMPORT_TSV = [
   'staffId\tfullName\temail\tbranch\trole\tstatus',
   'NV901\tNguyễn Minh Thử (Pilot)\tnv901.sales@pilot.timestravel.test\tVPĐN\tsales\tactive',
@@ -102,6 +142,12 @@ function svgIcon(kind) {
   }
   if (kind === 'shield') {
     return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+  }
+  if (kind === 'list') {
+    return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>';
+  }
+  if (kind === 'copy') {
+    return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   }
   return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';
 }
@@ -437,6 +483,308 @@ export async function mountOpsStaffView(container, ctx = {}) {
     throw new Error('Phiên bản máy khách chưa hỗ trợ thao tác Đồng bộ ngay.');
   }
 
+  async function invokePreviewPhanQuyenDiff() {
+    if (typeof ctx.client?.previewPhanQuyenDiff === 'function') {
+      return ctx.client.previewPhanQuyenDiff();
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-staff', {
+        method: 'POST',
+        body: { action: 'preview_phan_quyen_diff' }
+      });
+    }
+    throw new Error('Phiên bản máy khách chưa hỗ trợ Đối chiếu PHÂN QUYỀN (A:BJ).');
+  }
+
+  async function invokeExportWorkDirectory() {
+    if (typeof ctx.client?.exportWorkDirectory === 'function') {
+      return ctx.client.exportWorkDirectory();
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-staff', {
+        method: 'POST',
+        body: { action: 'export_work_directory' }
+      });
+    }
+    throw new Error('Phiên bản máy khách chưa hỗ trợ xuất Danh bạ liên hệ 6 cột.');
+  }
+
+  function openPhanQuyenDiffModal() {
+    openModal('Đối chiếu PHÂN QUYỀN (A:BJ · gid=2026122219)', (body) => {
+      const intro = doc.createElement('div');
+      intro.className = 'ops-staff-policy-bar';
+      intro.style.marginBottom = '12px';
+      intro.textContent = 'Nguồn duy nhất tab PHÂN QUYỀN (A:BJ, 62 cột · 19 cờ chi tiết AL:BD · khóa ổn định AK). Quyền hiệu lực chỉ kích hoạt khi đồng thời ĐANG LÀM (E), CHỐT QUYỀN R = TRUE và không bị ghi đè FALSE.';
+      body.appendChild(intro);
+
+      const host = doc.createElement('div');
+      host.textContent = 'Đang tải bảng đối chiếu PHÂN QUYỀN (A:BJ)...';
+      body.appendChild(host);
+
+      const foot = doc.createElement('div');
+      foot.className = 'ops-staff-modal-foot';
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-staff-btn';
+      closeBtn.textContent = 'Đóng';
+      closeBtn.addEventListener('click', closeModal);
+      foot.appendChild(closeBtn);
+      body.appendChild(foot);
+
+      invokePreviewPhanQuyenDiff().then((res) => {
+        if (destroyed) return;
+        host.innerHTML = '';
+        const sum = res?.summary || {};
+        const rows = Array.isArray(res?.rows) ? res.rows : [];
+
+        const grid = doc.createElement('div');
+        grid.className = 'ops-staff-bucket-grid';
+        for (const sp of [
+          { key: 'verified_active', label: 'Đã chốt (R=TRUE)', cls: 'is-new', count: sum.verifiedActive || 0 },
+          { key: 'pending_role', label: 'Chờ duyệt (R=FALSE)', cls: 'is-upd', count: sum.pendingRole || 0 },
+          { key: 'departed', label: 'Đã nghỉ / Lịch sử', cls: 'is-keep', count: sum.departed || 0 },
+          { key: 'needs_reconcile', label: 'Cần đối soát', cls: 'is-rec', count: sum.needsReconcile || 0 }
+        ]) {
+          const card = doc.createElement('div');
+          card.className = `ops-staff-bucket ${sp.cls}`;
+          card.setAttribute('data-phan-quyen-summary', sp.key);
+          const num = doc.createElement('div');
+          num.className = 'ops-staff-bucket-num';
+          num.textContent = String(sp.count);
+          const lbl = doc.createElement('div');
+          lbl.className = 'ops-staff-bucket-lbl';
+          lbl.textContent = sp.label;
+          card.append(num, lbl);
+          grid.appendChild(card);
+        }
+        host.appendChild(grid);
+
+        if (!rows.length) {
+          const empty = doc.createElement('div');
+          empty.style.color = 'var(--ops-muted)';
+          empty.style.fontSize = '13px';
+          empty.textContent = 'Chưa có dòng dữ liệu staging từ tab PHÂN QUYỀN (A:BJ).';
+          host.appendChild(empty);
+          return;
+        }
+
+        const wrap = doc.createElement('div');
+        wrap.className = 'ops-staff-table-wrap';
+        const tbl = doc.createElement('table');
+        tbl.className = 'ops-staff-table';
+        tbl.setAttribute('data-ops-phan-quyen-diff-table', 'true');
+        tbl.style.minWidth = '640px';
+        tbl.innerHTML = '<thead><tr><th>Mã NV / Khóa AK</th><th>Họ tên & Email</th><th>Phạm vi chi nhánh</th><th>CHỐT QUYỀN (R)</th><th>Quyền hiệu lực (AL:BD)</th><th>Trạng thái đối chiếu</th></tr></thead>';
+        const tbody = doc.createElement('tbody');
+
+        for (const r of rows) {
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-diff-category', r.category || '');
+          tr.setAttribute('data-diff-key', r.stableKey || r.staffId || '');
+
+          const tdKey = doc.createElement('td');
+          const idBadge = doc.createElement('span');
+          idBadge.className = 'ops-staff-pill is-id';
+          idBadge.textContent = r.staffId || '(Thiếu mã)';
+          tdKey.appendChild(idBadge);
+          if (r.stableKey && r.stableKey !== r.staffId) {
+            const akDiv = doc.createElement('div');
+            akDiv.style.fontSize = '11.5px';
+            akDiv.style.color = 'var(--ops-muted)';
+            akDiv.style.marginTop = '3px';
+            akDiv.textContent = `AK: ${r.stableKey}`;
+            tdKey.appendChild(akDiv);
+          }
+
+          const tdWho = doc.createElement('td');
+          const nDiv = doc.createElement('div');
+          nDiv.style.fontWeight = '700';
+          nDiv.textContent = r.fullName || '—';
+          const eDiv = doc.createElement('div');
+          eDiv.style.fontSize = '12px';
+          eDiv.style.color = 'var(--ops-muted)';
+          eDiv.style.wordBreak = 'break-word';
+          eDiv.textContent = r.email || '—';
+          tdWho.append(nDiv, eDiv);
+
+          const tdBranch = doc.createElement('td');
+          const brPill = doc.createElement('span');
+          brPill.className = 'ops-staff-pill is-branch';
+          brPill.textContent = r.branchCode || 'Chưa gán';
+          const scopeDiv = doc.createElement('div');
+          scopeDiv.style.fontSize = '11.5px';
+          scopeDiv.style.color = 'var(--ops-muted)';
+          scopeDiv.style.marginTop = '3px';
+          scopeDiv.textContent = r.branchScope || '';
+          tdBranch.append(brPill, scopeDiv);
+
+          const tdR = doc.createElement('td');
+          const rPill = doc.createElement('span');
+          if (r.approvedR) {
+            rPill.className = 'ops-staff-pill is-active';
+            rPill.textContent = 'R = TRUE · Đã chốt';
+          } else if (r.isWorking) {
+            rPill.className = 'ops-staff-pill is-dummy';
+            rPill.setAttribute('data-diff-r-pending', 'true');
+            rPill.textContent = 'CHỐT QUYỀN (R) = FALSE';
+          } else {
+            rPill.className = 'ops-staff-pill is-code';
+            rPill.textContent = 'ĐÃ NGHỈ · R = FALSE';
+          }
+          tdR.appendChild(rPill);
+
+          const tdPerms = doc.createElement('td');
+          const cntDiv = doc.createElement('div');
+          cntDiv.style.fontWeight = '700';
+          cntDiv.textContent = `${Number(r.grantedCount || 0)}/19 quyền`;
+          tdPerms.appendChild(cntDiv);
+          if (Array.isArray(r.explicitFalseKeys) && r.explicitFalseKeys.length > 0) {
+            const ovDiv = doc.createElement('div');
+            ovDiv.style.fontSize = '11.5px';
+            ovDiv.style.color = 'var(--ops-red-ink)';
+            ovDiv.textContent = `Khóa cứng FALSE: ${r.explicitFalseKeys.join(', ')}`;
+            tdPerms.appendChild(ovDiv);
+          }
+
+          const tdCat = doc.createElement('td');
+          const cPill = doc.createElement('span');
+          cPill.className = `ops-staff-pill ${
+            r.category === 'verified_active'
+              ? 'is-active'
+              : (r.category === 'pending_role' ? 'is-dummy' : (r.category === 'needs_reconcile' ? 'is-locked' : 'is-code'))
+          }`;
+          cPill.textContent = PHAN_QUYEN_CATEGORY_LABELS[r.category] || r.category || '';
+          const chgDiv = doc.createElement('div');
+          chgDiv.style.fontSize = '11.5px';
+          chgDiv.style.color = 'var(--ops-muted)';
+          chgDiv.style.marginTop = '3px';
+          chgDiv.textContent = PHAN_QUYEN_CHANGE_LABELS[r.changeType] || r.changeType || '';
+          tdCat.append(cPill, chgDiv);
+
+          tr.append(tdKey, tdWho, tdBranch, tdR, tdPerms, tdCat);
+          tbody.appendChild(tr);
+        }
+
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        host.appendChild(wrap);
+      }).catch((err) => {
+        if (destroyed) return;
+        host.innerHTML = '';
+        const errEl = doc.createElement('div');
+        errEl.className = 'ops-alert ops-alert-red';
+        errEl.textContent = err?.message || 'Không thể tải bảng đối chiếu PHÂN QUYỀN (A:BJ).';
+        host.appendChild(errEl);
+      });
+    });
+  }
+
+  function openWorkDirectoryModal() {
+    openModal('Danh bạ liên hệ sạch (6 cột · THÔNG TIN LIÊN HỆ)', (body) => {
+      const notice = doc.createElement('div');
+      notice.className = 'ops-staff-policy-bar';
+      notice.style.marginBottom = '12px';
+      notice.textContent = 'File Chuẩn > THÔNG TIN LIÊN HỆ (gid=2026072701): chỉ xuất nhân sự ĐANG LÀM với đúng 6 trường sạch (Họ tên, Chức vụ, Chi nhánh, Email công việc, SĐT công việc, Zalo công việc). Giữ nguyên khối Hotline/Zalo đầu bảng; 0 PII, 0 lương, 0 phân quyền.';
+      body.appendChild(notice);
+
+      let latestEntries = [];
+      const host = doc.createElement('div');
+      host.textContent = 'Đang tạo danh bạ liên hệ 6 cột...';
+      body.appendChild(host);
+
+      const foot = doc.createElement('div');
+      foot.className = 'ops-staff-modal-foot';
+
+      const copyBtn = doc.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'ops-staff-btn is-primary';
+      copyBtn.setAttribute('data-ops-work-directory-copy', 'true');
+      copyBtn.disabled = true;
+      copyBtn.innerHTML = `${svgIcon('copy')}<span>Sao chép TSV (6 cột)</span>`;
+      copyBtn.addEventListener('click', async () => {
+        const tsv = formatWorkDirectoryTsv(latestEntries);
+        try {
+          if (globalThis.navigator?.clipboard?.writeText) {
+            await globalThis.navigator.clipboard.writeText(tsv);
+          }
+          ctx.onToast?.(`Đã sao chép ${latestEntries.length} dòng Danh bạ liên hệ (6 cột sạch).`, 'success');
+        } catch {
+          ctx.onToast?.('Không thể truy cập clipboard tự động; hãy sao chép từ ô xem trước.', 'warning');
+        }
+      });
+
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-staff-btn';
+      closeBtn.textContent = 'Đóng';
+      closeBtn.addEventListener('click', closeModal);
+
+      foot.append(copyBtn, closeBtn);
+      body.appendChild(foot);
+
+      invokeExportWorkDirectory().then((res) => {
+        if (destroyed) return;
+        host.innerHTML = '';
+        latestEntries = Array.isArray(res?.entries) ? res.entries : [];
+        copyBtn.disabled = latestEntries.length === 0;
+
+        const metaRow = doc.createElement('div');
+        metaRow.style.display = 'flex';
+        metaRow.style.flexWrap = 'wrap';
+        metaRow.style.gap = '8px';
+        metaRow.style.marginBottom = '10px';
+        const activePill = doc.createElement('span');
+        activePill.className = 'ops-staff-pill is-active';
+        activePill.textContent = `Đang làm việc: ${latestEntries.length}`;
+        const exclPill = doc.createElement('span');
+        exclPill.className = 'ops-staff-pill is-code';
+        exclPill.textContent = `Đã loại nghỉ/khóa: ${Number(res?.excludedCount || 0)}`;
+        const topPill = doc.createElement('span');
+        topPill.className = 'ops-staff-pill is-branch';
+        topPill.textContent = `Giữ khối Hotline đầu bảng (từ dòng ${Number(res?.topHotlineBlock?.startRow || 6)})`;
+        metaRow.append(activePill, exclPill, topPill);
+        host.appendChild(metaRow);
+
+        if (!latestEntries.length) {
+          const empty = doc.createElement('div');
+          empty.style.color = 'var(--ops-muted)';
+          empty.style.fontSize = '13px';
+          empty.textContent = 'Chưa có nhân sự ĐANG LÀM nào để xuất danh bạ.';
+          host.appendChild(empty);
+          return;
+        }
+
+        const wrap = doc.createElement('div');
+        wrap.className = 'ops-staff-table-wrap';
+        const tbl = doc.createElement('table');
+        tbl.className = 'ops-staff-table';
+        tbl.setAttribute('data-ops-work-directory-table', 'true');
+        tbl.style.minWidth = '600px';
+        tbl.innerHTML = '<thead><tr><th>Họ tên</th><th>Chức vụ</th><th>Chi nhánh</th><th>Email công việc</th><th>SĐT công việc</th><th>Zalo công việc</th></tr></thead>';
+        const tbody = doc.createElement('tbody');
+        for (const row of latestEntries) {
+          const tr = doc.createElement('tr');
+          for (const col of WORK_DIRECTORY_COLUMNS) {
+            const td = doc.createElement('td');
+            td.textContent = row[col.key] || '—';
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        host.appendChild(wrap);
+      }).catch((err) => {
+        if (destroyed) return;
+        host.innerHTML = '';
+        const errEl = doc.createElement('div');
+        errEl.className = 'ops-alert ops-alert-red';
+        errEl.textContent = err?.message || 'Không thể tải danh bạ liên hệ 6 cột.';
+        host.appendChild(errEl);
+      });
+    });
+  }
+
   async function handleSyncNowClick() {
     if (destroyed || syncingNow || !canSyncStaff || isReadOnly) return;
     syncingNow = true;
@@ -535,6 +883,13 @@ export async function mountOpsStaffView(container, ctx = {}) {
         idRead.value = `${prof.staffId} (Mã NV chính thức bất biến · không dùng email làm khóa)`;
         idRead.disabled = true;
         grid.appendChild(makeField('Mã nhân viên chính thức', idRead, true));
+      } else {
+        const rNotice = doc.createElement('div');
+        rNotice.className = 'ops-staff-banner';
+        rNotice.style.gridColumn = '1 / -1';
+        rNotice.setAttribute('data-new-staff-r-false-notice', 'true');
+        rNotice.textContent = 'Tạo mới nhân sự sẽ cấp Mã NV nguyên tử (NV001..NV999 -> NV1000) và sinh dòng ghi ngược sang tab PHÂN QUYỀN với trạng thái CHỐT QUYỀN (R) = FALSE để Founder rà soát và tick duyệt trước khi quyền có hiệu lực.';
+        grid.appendChild(rNotice);
       }
 
       const nameIn = doc.createElement('input');
@@ -543,6 +898,12 @@ export async function mountOpsStaffView(container, ctx = {}) {
       nameIn.value = prof.fullName || '';
       nameIn.placeholder = 'Ví dụ: Nguyễn Minh Thử (Pilot)';
       grid.appendChild(makeField('Họ và tên *', nameIn));
+
+      const titleIn = doc.createElement('input');
+      titleIn.className = 'ops-staff-input';
+      titleIn.value = prof.title || '';
+      titleIn.placeholder = 'Ví dụ: Chuyên viên kinh doanh (hiển thị trên Danh bạ 6 cột)';
+      grid.appendChild(makeField('Chức vụ (Danh bạ liên hệ)', titleIn));
 
       const roleSel = doc.createElement('select');
       roleSel.className = 'ops-staff-select';
@@ -594,6 +955,25 @@ export async function mountOpsStaffView(container, ctx = {}) {
       linkedIn.value = Array.isArray(prof.linkedEmails) ? prof.linkedEmails.join(', ') : '';
       linkedIn.placeholder = 'Nhiều email cá nhân phân cách bởi dấu phẩy (tùy chọn)';
       grid.appendChild(makeField('Danh sách email liên kết (cùng 1 mã NV)', linkedIn, true));
+
+      const workEmailIn = doc.createElement('input');
+      workEmailIn.type = 'email';
+      workEmailIn.className = 'ops-staff-input';
+      workEmailIn.value = prof.workEmail || '';
+      workEmailIn.placeholder = 'sales01@timestravel.vn (dùng cho Danh bạ 6 cột)';
+      grid.appendChild(makeField('Email công việc (Danh bạ liên hệ)', workEmailIn));
+
+      const workPhoneIn = doc.createElement('input');
+      workPhoneIn.className = 'ops-staff-input';
+      workPhoneIn.value = prof.workPhone || '';
+      workPhoneIn.placeholder = 'SĐT công việc công khai';
+      grid.appendChild(makeField('SĐT công việc (Danh bạ liên hệ)', workPhoneIn));
+
+      const workZaloIn = doc.createElement('input');
+      workZaloIn.className = 'ops-staff-input';
+      workZaloIn.value = prof.workZalo || '';
+      workZaloIn.placeholder = 'Zalo công việc công khai';
+      grid.appendChild(makeField('Zalo công việc (Danh bạ liên hệ)', workZaloIn, true));
 
       let dummyChk = null;
       if (activeDataEnv === 'pilot') {
@@ -653,7 +1033,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
         saveBtn.textContent = isEdit ? 'Lưu thay đổi' : 'Cấp mã NV mới';
         foot.appendChild(saveBtn);
       } else {
-        for (const el of [nameIn, roleSel, branchSel, statusSel, emailIn, linkedIn, dummyChk]) {
+        for (const el of [nameIn, titleIn, roleSel, branchSel, statusSel, emailIn, linkedIn, workEmailIn, workPhoneIn, workZaloIn, dummyChk]) {
           if (el) el.disabled = true;
         }
       }
@@ -672,17 +1052,22 @@ export async function mountOpsStaffView(container, ctx = {}) {
           const payload = {
             ...(isEdit ? { staffId: prof.staffId } : {}),
             fullName: nameIn.value.trim(),
+            title: titleIn.value.trim(),
             role: roleSel.value,
             branchCode: branchSel.value,
             branch: branchSel.value,
             status: statusSel.value,
             email: emailIn.value.trim().toLowerCase(),
             linkedEmails: linkedArr,
+            workEmail: workEmailIn.value.trim().toLowerCase(),
+            workPhone: workPhoneIn.value.trim(),
+            workZalo: workZaloIn.value.trim(),
             ...(dummyChk ? { isPilotDummy: dummyChk.checked } : {})
           };
           const res = await ctx.client.upsertStaffProfile(payload);
           const sid = res?.staff?.staffId || prof.staffId || '';
-          ctx.onToast?.(isEdit ? `Đã cập nhật hồ sơ ${sid}.` : `Đã cấp mã nhân viên ${sid}.`, 'success');
+          const rFalseMsg = res?.sheetWritebackRow ? ' · Đã tạo dòng PHÂN QUYỀN với CHỐT QUYỀN (R) = FALSE chờ Founder duyệt.' : '';
+          ctx.onToast?.(isEdit ? `Đã cập nhật hồ sơ ${sid}.` : `Đã cấp mã nhân viên ${sid}${rFalseMsg}`, 'success');
           closeModal();
           await loadStaff();
         } catch (err) {
@@ -980,13 +1365,27 @@ export async function mountOpsStaffView(container, ctx = {}) {
       actions.append(addBtn, importBtn);
     }
 
+    const diffBtn = doc.createElement('button');
+    diffBtn.type = 'button';
+    diffBtn.className = 'ops-staff-btn';
+    diffBtn.setAttribute('data-ops-staff-phan-quyen-diff', 'true');
+    diffBtn.innerHTML = `${svgIcon('shield')}<span>Đối chiếu PHÂN QUYỀN (A:BJ)</span>`;
+    diffBtn.addEventListener('click', () => openPhanQuyenDiffModal());
+
+    const dirBtn = doc.createElement('button');
+    dirBtn.type = 'button';
+    dirBtn.className = 'ops-staff-btn';
+    dirBtn.setAttribute('data-ops-staff-work-directory', 'true');
+    dirBtn.innerHTML = `${svgIcon('list')}<span>Danh bạ liên hệ (6 cột)</span>`;
+    dirBtn.addEventListener('click', () => openWorkDirectoryModal());
+
     const refreshBtn = doc.createElement('button');
     refreshBtn.type = 'button';
     refreshBtn.className = 'ops-staff-btn';
     refreshBtn.innerHTML = `${svgIcon('refresh')}<span>Tải lại</span>`;
     refreshBtn.addEventListener('click', () => loadStaff());
 
-    actions.appendChild(refreshBtn);
+    actions.append(diffBtn, dirBtn, refreshBtn);
     head.append(titleWrap, actions);
     root.appendChild(head);
 
@@ -1335,6 +1734,17 @@ export async function mountOpsStaffView(container, ctx = {}) {
       lockBadge.className = `ops-staff-pill ${prof.loginLocked ? 'is-locked' : 'is-active'}`;
       lockBadge.textContent = prof.loginLocked ? 'Đã khóa đăng nhập' : 'Đang hoạt động';
       tdLock.appendChild(lockBadge);
+      const isAwaitingR = prof.approvedR === false || prof.awaitingFounderApproval === true || prof.isPendingRole === true;
+      if (isAwaitingR && String(prof.status || 'active').toLowerCase() !== 'departed') {
+        const rWait = doc.createElement('div');
+        rWait.style.marginTop = '4px';
+        const rPill = doc.createElement('span');
+        rPill.className = 'ops-staff-pill is-dummy';
+        rPill.setAttribute('data-staff-r-pending', prof.staffId);
+        rPill.textContent = 'CHỐT QUYỀN (R) = FALSE · Chờ Founder duyệt';
+        rWait.appendChild(rPill);
+        tdLock.appendChild(rWait);
+      }
 
       const tdAct = doc.createElement('td');
       const actWrap = doc.createElement('div');
@@ -1415,7 +1825,17 @@ export async function mountOpsStaffView(container, ctx = {}) {
         mActs.appendChild(mLockBtn);
       }
 
-      mcard.append(mHead, mName, mMeta, mActs);
+      mcard.append(mHead, mName, mMeta);
+      if (isAwaitingR && String(prof.status || 'active').toLowerCase() !== 'departed') {
+        const mR = doc.createElement('div');
+        const mRPill = doc.createElement('span');
+        mRPill.className = 'ops-staff-pill is-dummy';
+        mRPill.setAttribute('data-staff-r-pending-mobile', prof.staffId);
+        mRPill.textContent = 'CHỐT QUYỀN (R) = FALSE · Chờ Founder duyệt';
+        mR.appendChild(mRPill);
+        mcard.appendChild(mR);
+      }
+      mcard.appendChild(mActs);
       mobileCards.appendChild(mcard);
     }
 
