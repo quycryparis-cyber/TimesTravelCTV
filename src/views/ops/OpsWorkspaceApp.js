@@ -102,6 +102,7 @@ const FINANCE_SUBTAB_SPECS = Object.freeze([
 ]);
 
 const MANAGEMENT_MENU_SPECS = Object.freeze([
+  { route: 'allotment-rooming', label: 'Quỹ Ôm & Rooming' },
   { route: 'kpi', label: 'Chỉ tiêu KPI' },
   { route: 'go-live', label: 'Cài đặt & Go-Live' },
   { route: 'staff', label: 'Nhân viên' },
@@ -136,7 +137,8 @@ const ALL_OPS_ROUTES = new Set([
   'reports',
   'kpi',
   'go-live',
-  'loyalty'
+  'loyalty',
+  'allotment-rooming'
 ]);
 
 function canAccessFinanceSubTab(subTab, actor) {
@@ -149,6 +151,18 @@ function canAccessFinanceSubTab(subTab, actor) {
 
 function canAccessManagementRoute(route, actor) {
   const r = String(route || '').toLowerCase();
+  if (r === 'allotment-rooming') {
+    // v6.8.31: Quỹ Ôm & Rooming List accessible to internal staff on /KLV (Sales, Operator, Product, Manager, Accountant, Founder).
+    return Boolean(
+      actor?.email
+      || actor?.isSuperAdmin
+      || actor?.isFounderViewer
+      || actor?.isManager
+      || actor?.isAccountant
+      || actor?.isProduct
+      || actor?.isOperator
+    );
+  }
   if (r === 'loyalty') {
     // v6.8.13 (#9): menu visible to every internal staff actor; the API applies RBAC 3 tiers (Sales self / Manager branch / Founder-Admin all).
     return Boolean(actor?.email || actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isManager || actor?.isAccountant);
@@ -289,6 +303,8 @@ function createNavIconSvg(doc, kind) {
     addPath('M6 8l4 4 4-4');
   } else if (kind === 'back') {
     addPath('M15 10H5M9.5 5.5L5 10l4.5 4.5');
+  } else if (kind === 'allotment-rooming') {
+    addPath('M3 6.5h14M3 10.5h14M3 14.5h9M5 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z');
   }
   return svg;
 }
@@ -437,6 +453,9 @@ function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
 function normalizeRoute(route) {
   const r = String(route || 'dashboard').trim().toLowerCase();
   if (r === 'settings') return 'go-live';
+  if (r === 'quy-om' || r === 'quyom' || r === 'rooming' || r === 'allotment' || r === 'allotment-rooming') {
+    return 'allotment-rooming';
+  }
   if (ALL_OPS_ROUTES.has(r)) return r;
   return 'dashboard';
 }
@@ -1712,6 +1731,28 @@ export async function openOpsWorkspace({
         const mod = await import('./OpsLoyaltyView.js');
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsLoyaltyView(viewHost, ctx, routeParams);
+      } else if (currentRoute === 'allotment-rooming') {
+        // v6.8.31: lazy dynamic import only (0 KB static bloat on CTV portal) with graceful fallback if unavailable.
+        doc.body.classList?.remove?.('auth-locked');
+        try {
+          const mod = await import('./OpsAllotmentRoomingView.js');
+          if (seq !== routeSeq || isClosed) return;
+          const fn = mod?.renderOpsAllotmentRoomingView || mod?.mountOpsAllotmentRoomingView || mod?.default;
+          if (typeof fn === 'function') {
+            maybeCleanup = await fn(viewHost, ctx, routeParams);
+          } else {
+            throw new Error('ALLOTMENT_ROOMING_VIEW_UNAVAILABLE');
+          }
+        } catch (roomingErr) {
+          if (seq !== routeSeq || isClosed) return;
+          viewHost.innerHTML = '';
+          const fallback = doc.createElement('div');
+          fallback.className = 'ops-alert ops-alert-amber';
+          fallback.setAttribute('data-allotment-rooming-fallback', 'true');
+          fallback.textContent = `Phân hệ Quỹ Ôm & Rooming đang được đồng bộ (${roomingErr?.message || 'module tạm thời chưa sẵn sàng'}).`;
+          viewHost.appendChild(fallback);
+          return;
+        }
       } else if (currentRoute === 'staff') {
         try {
           const { mountOpsStaffView } = await import('./OpsStaffView.js');
