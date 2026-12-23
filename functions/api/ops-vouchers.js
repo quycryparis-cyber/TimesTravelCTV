@@ -23,7 +23,10 @@ import {
   formatCanonicalBranchCode,
   getVnDateParts,
   mergeActivePendingPtcNos,
-  sanitizeOpsText
+  sanitizeOpsText,
+  isOrderExcludedFromReporting,
+  computeActiveOrderMetricsForReporting,
+  computeLockCommissionCombo
 } from '../_lib/opsSchema.js';
 import {
   VOUCHER_TYPES,
@@ -199,9 +202,7 @@ function computeVoucherExportablePdf(voucher) {
 
 function isOrderPendingCommission(order) {
   if (!order || typeof order !== 'object') return false;
-  if (order.isDeleted === true) return false;
-  const st = String(order.status || '').trim().toLowerCase();
-  if (st === OPS_ITEM_STATUSES.CANCELLED || st === 'deleted') return false;
+  if (isOrderExcludedFromReporting(order)) return false;
   if (order.isLocked === true) return false;
   const cs = String(order.commissionStatus || 'pending').trim().toLowerCase();
   if (cs === 'approved' || cs === 'locked' || cs === 'rejected') return false;
@@ -391,14 +392,20 @@ async function recordCarryForwardIfClosedInTx(tx, env, {
 function toOrderFinanceSnapshot(order, actor = null) {
   if (!order) return null;
   const canSeeActual = canActorSeeActualPaid(actor);
-  const tr = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+  const excluded = isOrderExcludedFromReporting(order);
+  const activeMetrics = computeActiveOrderMetricsForReporting(order);
+  const tr = excluded ? 0 : Math.max(0, Math.round(Number(activeMetrics.receivable) || 0));
   const ar = Math.max(0, Math.round(Number(order.actualReceived) || 0));
   const refundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
   const netCustomerReceived = Math.max(0, ar - refundPaid);
-  const remainingReceivable = Math.max(0, tr - netCustomerReceived);
-  const customerRefundRequired = Math.max(0, ar - tr);
-  const customerRefundRemaining = Math.max(0, netCustomerReceived - tr);
-  const tp = Math.max(0, Math.round(Number(order.totalPayable ?? order.totalNet) || 0));
+  const remainingReceivable = excluded ? 0 : Math.max(0, tr - netCustomerReceived);
+  const cancelFeeSupplierVnd = Math.max(0, Math.round(Number(activeMetrics.cancelFeeSupplierVnd) || 0));
+  const cancelFeeCustomerVnd = Math.max(0, Math.round(Number(activeMetrics.cancelFeeCustomerVnd) || 0));
+  const customerRefundRequired = excluded
+    ? Math.max(0, Math.round(Number(order.customerRefundRequired ?? Math.max(0, ar - cancelFeeCustomerVnd)) || 0))
+    : Math.max(0, Math.round(Number(order.customerRefundRequired ?? Math.max(0, ar - tr)) || 0));
+  const customerRefundRemaining = Math.max(0, customerRefundRequired - refundPaid);
+  const tp = excluded ? 0 : Math.max(0, Math.round(Number(activeMetrics.payable) || 0));
   const ap = Math.max(0, Math.round(Number(order.actualPaid) || 0));
   const rawMask = Math.max(0, Math.min(63, Math.floor(Number(order.confirmedAccountMask ?? order.accountMask) || 0)));
 
@@ -406,6 +413,9 @@ function toOrderFinanceSnapshot(order, actor = null) {
     orderCode: String(order.orderCode || ''),
     orderType: String(order.orderType || ''),
     status: String(order.status || ''),
+    cancelRequestStatus: String(order.cancelRequestStatus || ''),
+    refundTaskStatus: String(order.refundTaskStatus || ''),
+    supplierRoomReleased: order.supplierRoomReleased === true,
     guestRepName: String(order.guestRepName || ''),
     guestPhone: String(order.guestPhone || ''),
     ctvName: String(order.ctvName || ''),
@@ -420,12 +430,15 @@ function toOrderFinanceSnapshot(order, actor = null) {
     customerRefundPaid: refundPaid,
     netCustomerReceived,
     remainingReceivable,
+    cancelFeeSupplierVnd,
+    cancelFeeCustomerVnd,
     customerRefundRequired,
     customerRefundRemaining,
     totalPayable: tp,
     confirmedAccountMask: canSeeActual ? rawMask : (rawMask & 7),
     activePendingPtcNos: Array.isArray(order.activePendingPtcNos) ? order.activePendingPtcNos : [],
-    isLocked: order.isLocked === true
+    isLocked: order.isLocked === true,
+    lockCommissionCombo: computeLockCommissionCombo(order)
   };
   if (canSeeActual) {
     snap.actualPaid = ap;
@@ -2912,7 +2925,7 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     reviewQueueList,
     invoiceList,
     activeIndexMap,
-    commentsList
+    orderDocsList
   ] = await Promise.all([
     fsListCollection(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
     canSeeActual
@@ -2923,7 +2936,7 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
       : Promise.resolve({ docs: [] }),
     fsListCollection(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, { pageSize: 400 }, fetcher).catch(() => ({ docs: [] })),
     fsBatchGetDocs(env, saToken, activeBucketNames, null, fetcher).catch(() => new Map()),
-    fsListCollection(env, saToken, OPS_COLLECTIONS.ORDER_COMMENTS, { pageSize: 400 }, fetcher).catch(() => ({ docs: [] }))
+    fsListCollection(env, saToken, OPS_COLLECTIONS.ORDERS, { pageSize: 400 }, fetcher).catch(() => ({ docs: [] }))
   ]);
 
   let pendingPtcCount = 0;
@@ -2977,7 +2990,7 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
   }
 
   let pendingCommissionCount = 0;
-  let pendingRefundOrdersCount = 0;
+  const pendingRefundOrderCodes = new Set();
   const recheckOrderCodes = new Set();
   const openEditOrderCodes = new Set();
 
@@ -2991,11 +3004,11 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
       if (requestedBranchCode && resolveScopedRecordBranchCode(dec, scopeOpts) !== requestedBranchCode) continue;
       const decDateIso = toVnIsoDate(dec.bookedDate || dec.createdAt || dec.checkIn || '');
       const matchesCommissionYm = body?.allMonths === true || (decDateIso && decDateIso.startsWith(targetYm));
-      if (matchesCommissionYm && isOrderPendingCommission(dec)) {
+      if (!isOrderExcludedFromReporting(dec) && matchesCommissionYm && isOrderPendingCommission(dec)) {
         pendingCommissionCount += 1;
       }
       if (dec.hasPendingRefund === true) {
-        pendingRefundOrdersCount += 1;
+        pendingRefundOrderCodes.add(dec.orderCode);
       }
       if (dec.editRequestState === 'submitted_recheck') {
         recheckOrderCodes.add(dec.orderCode);
@@ -3005,8 +3018,58 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     }
   }
 
-  // Use strictly the RBAC-filtered active order index state (`editRequestState`) so resolved orders are never resurrected from historical comments.
-  void commentsList;
+  // Track cancelled & partially_cancelled financial/refund totals separately without leaking into active KPIs
+  let cancelledCount = 0;
+  let partiallyCancelledCount = 0;
+  let pendingCancelApprovalCount = 0;
+  let cancelledActualReceived = 0;
+  let cancelledActualPaid = 0;
+  let cancelledFeeSupplierVnd = 0;
+  let cancelledFeeCustomerVnd = 0;
+  let cancelledRefundRequiredVnd = 0;
+
+  for (const row of (orderDocsList?.docs || [])) {
+    const o = row?.data || {};
+    const orderCode = String(o.orderCode || row.id || '').trim().toUpperCase();
+    if (!orderCode) continue;
+    if ((o.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (o.isDeleted === true || String(o.status || '').toLowerCase() === 'deleted') continue;
+    const ord = { ...o, orderCode };
+    if (!canActorViewOrder(actor, ord, scopeOpts)) continue;
+    if (requestedBranchCode && resolveScopedRecordBranchCode(ord, scopeOpts) !== requestedBranchCode) continue;
+
+    if (String(ord.cancelRequestStatus || '').toLowerCase() === 'pending_approval') {
+      pendingCancelApprovalCount += 1;
+    }
+    const st = String(ord.status || '').trim().toLowerCase();
+    if (st === OPS_ITEM_STATUSES.CANCELLED || st === 'partially_cancelled') {
+      const m = computeActiveOrderMetricsForReporting(ord);
+      if (st === OPS_ITEM_STATUSES.CANCELLED) cancelledCount += 1;
+      else partiallyCancelledCount += 1;
+      cancelledActualReceived += Math.max(0, Math.round(Number(m.actualReceived) || 0));
+      if (canSeeActual) {
+        cancelledActualPaid += Math.max(0, Math.round(Number(m.actualPaid) || 0));
+      }
+      cancelledFeeSupplierVnd += Math.max(0, Math.round(Number(m.cancelFeeSupplierVnd) || 0));
+      cancelledFeeCustomerVnd += Math.max(0, Math.round(Number(m.cancelFeeCustomerVnd) || 0));
+      cancelledRefundRequiredVnd += Math.max(0, Math.round(Number(m.customerRefundRequired) || 0));
+      if (ord.refundTaskStatus === 'pending_disbursement' || Number(ord.customerRefundRemaining || 0) > 0) {
+        pendingRefundOrderCodes.add(orderCode);
+      }
+    }
+  }
+
+  const pendingRefundOrdersCount = pendingRefundOrderCodes.size;
+  const cancelledOrdersSummary = {
+    cancelledCount,
+    partiallyCancelledCount,
+    pendingCancelApprovalCount,
+    totalActualReceived: cancelledActualReceived,
+    ...(canSeeActual ? { totalActualPaid: cancelledActualPaid } : {}),
+    totalCancelFeeSupplierVnd: cancelledFeeSupplierVnd,
+    totalCancelFeeCustomerVnd: cancelledFeeCustomerVnd,
+    totalCustomerRefundRequired: cancelledRefundRequiredVnd
+  };
 
   const recheckCommentsCount = recheckOrderCodes.size;
   const openEditRequestsCount = openEditOrderCodes.size;
@@ -3048,8 +3111,10 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
       recheckCommentsCount,
       openEditRequestsCount,
       pendingRefundOrdersCount,
+      pendingCancelApprovalCount,
       totalMyTasks
     },
+    cancelledOrdersSummary,
     pendingPtcCount,
     unallocatedGdCount,
     reconcileReviewCount,

@@ -29,7 +29,9 @@ import {
   decodeOrderIndexEntry,
   formatCanonicalBranchCode,
   getVnDateParts,
-  sanitizeOpsText
+  sanitizeOpsText,
+  isOrderExcludedFromReporting,
+  computeActiveOrderMetricsForReporting
 } from '../_lib/opsSchema.js';
 import {
   resolveOpsActor,
@@ -350,10 +352,125 @@ function addDaysIso(isoDate, deltaDays) {
 }
 
 function isOrderInactive(order) {
-  if (!order) return true;
-  return order.status === OPS_ITEM_STATUSES.CANCELLED
-    || order.status === 'deleted'
-    || order.isDeleted === true;
+  return isOrderExcludedFromReporting(order);
+}
+
+function normalizeItemsForReporting(rawItems = []) {
+  return (Array.isArray(rawItems) ? rawItems : []).map((it) => {
+    if (!it || typeof it !== 'object') return it;
+    return {
+      ...it,
+      lineSellTotal: it.lineSellTotal ?? it.sellTotal ?? it.totalSell ?? it.sellingAmount ?? it.amount,
+      rooms: it.rooms ?? it.qty ?? it.totalRooms ?? it.roomsCount ?? 1
+    };
+  });
+}
+
+function buildReportingDataset(orders = [], itemsByOrder = null, canSeeActualPaid = false) {
+  const activeReportingOrders = [];
+  const summaryOrders = [];
+  let cancelledCount = 0;
+  let partiallyCancelledCount = 0;
+  let totalActualReceived = 0;
+  let totalActualPaid = 0;
+  let totalCancelFeeSupplierVnd = 0;
+  let totalCancelFeeCustomerVnd = 0;
+  let totalCustomerRefundRequired = 0;
+
+  for (const order of (Array.isArray(orders) ? orders : [])) {
+    if (!order || typeof order !== 'object') continue;
+    if (order.isDeleted === true || String(order.status || '').trim().toLowerCase() === 'deleted') {
+      continue;
+    }
+
+    if (isOrderExcludedFromReporting(order)) {
+      const m = computeActiveOrderMetricsForReporting(order);
+      cancelledCount += 1;
+      totalActualReceived += Math.max(0, Math.round(Number(m.actualReceived) || 0));
+      if (canSeeActualPaid) {
+        totalActualPaid += Math.max(0, Math.round(Number(m.actualPaid) || 0));
+      }
+      totalCancelFeeSupplierVnd += Math.max(0, Math.round(Number(m.cancelFeeSupplierVnd) || 0));
+      totalCancelFeeCustomerVnd += Math.max(0, Math.round(Number(m.cancelFeeCustomerVnd) || 0));
+      totalCustomerRefundRequired += Math.max(0, Math.round(Number(m.customerRefundRequired) || 0));
+      summaryOrders.push({
+        orderCode: String(order.orderCode || ''),
+        status: 'cancelled',
+        actualReceived: Math.max(0, Math.round(Number(m.actualReceived) || 0)),
+        ...(canSeeActualPaid ? { actualPaid: Math.max(0, Math.round(Number(m.actualPaid) || 0)) } : {}),
+        cancelFeeSupplierVnd: Math.max(0, Math.round(Number(m.cancelFeeSupplierVnd) || 0)),
+        cancelFeeCustomerVnd: Math.max(0, Math.round(Number(m.cancelFeeCustomerVnd) || 0)),
+        customerRefundRequired: Math.max(0, Math.round(Number(m.customerRefundRequired) || 0)),
+        refundTaskStatus: order.refundTaskStatus || (m.customerRefundRequired > 0 ? 'pending_disbursement' : 'not_required')
+      });
+      continue;
+    }
+
+    const st = String(order.status || '').trim().toLowerCase();
+    if (st === 'partially_cancelled') {
+      const rawItems = (itemsByOrder && itemsByOrder.get(order.orderCode)) || order.items || [];
+      const normItems = normalizeItemsForReporting(rawItems);
+      const m = computeActiveOrderMetricsForReporting(order, normItems.length > 0 ? normItems : null);
+      const activeItems = normItems.filter((it) => {
+        if (!it || typeof it !== 'object') return false;
+        const itSt = String(it.itemStatus || it.status || '').trim().toLowerCase();
+        return itSt !== 'cancelled' && itSt !== 'deleted';
+      });
+      const anyActiveSell = activeItems.some((it) => Number(it.lineSellTotal || 0) > 0);
+      const activeReceivable = (normItems.length > 0 && !anyActiveSell && Number(order.totalReceivable || 0) > 0)
+        ? Math.max(0, Math.round(Number(order.totalReceivable) || 0))
+        : Math.max(0, Math.round(Number(m.receivable) || 0));
+      const activeNet = Math.max(0, Math.round(Number(m.net) || 0));
+      const activePayable = Math.max(0, Math.round(Number(m.payable) || 0));
+      const activeNights = Math.max(0, Number(m.nights || 0));
+      const hasMissingNet = Number(order.netMissingCount || 0) > 0 || (order.orderProfit === null && normItems.length === 0);
+
+      activeReportingOrders.push({
+        ...order,
+        totalReceivable: activeReceivable,
+        totalNet: activeNet,
+        totalPayable: activePayable,
+        orderProfit: hasMissingNet ? null : (activeReceivable - activeNet),
+        totalRoomNights: activeNights
+      });
+
+      partiallyCancelledCount += 1;
+      totalActualReceived += Math.max(0, Math.round(Number(m.actualReceived) || 0));
+      if (canSeeActualPaid) {
+        totalActualPaid += Math.max(0, Math.round(Number(m.actualPaid) || 0));
+      }
+      totalCancelFeeSupplierVnd += Math.max(0, Math.round(Number(m.cancelFeeSupplierVnd) || 0));
+      totalCancelFeeCustomerVnd += Math.max(0, Math.round(Number(m.cancelFeeCustomerVnd) || 0));
+      totalCustomerRefundRequired += Math.max(0, Math.round(Number(m.customerRefundRequired) || 0));
+      summaryOrders.push({
+        orderCode: String(order.orderCode || ''),
+        status: 'partially_cancelled',
+        actualReceived: Math.max(0, Math.round(Number(m.actualReceived) || 0)),
+        ...(canSeeActualPaid ? { actualPaid: Math.max(0, Math.round(Number(m.actualPaid) || 0)) } : {}),
+        cancelFeeSupplierVnd: Math.max(0, Math.round(Number(m.cancelFeeSupplierVnd) || 0)),
+        cancelFeeCustomerVnd: Math.max(0, Math.round(Number(m.cancelFeeCustomerVnd) || 0)),
+        customerRefundRequired: Math.max(0, Math.round(Number(m.customerRefundRequired) || 0)),
+        refundTaskStatus: order.refundTaskStatus || (m.customerRefundRequired > 0 ? 'pending_disbursement' : 'not_required')
+      });
+      continue;
+    }
+
+    activeReportingOrders.push(order);
+  }
+
+  return {
+    activeReportingOrders,
+    cancelledOrdersSummary: {
+      cancelledCount,
+      partiallyCancelledCount,
+      totalActualReceived,
+      ...(canSeeActualPaid ? { totalActualPaid } : {}),
+      totalCancelFeeSupplierVnd,
+      totalCancelFeeCustomerVnd,
+      totalCustomerRefundRequired,
+      orders: summaryOrders
+    }
+  };
 }
 
 function resolveOrderBranchCode(order, staffBranchByEmail = null) {
@@ -495,7 +612,17 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
     }
   }
 
-  const rawMetrics = computeThreeFinancialMetrics(filteredOrders, filteredVouchers, finCfg);
+  const hasAnyPartial = filteredOrders.some((o) => String(o.status || '').trim().toLowerCase() === 'partially_cancelled');
+  const finItemsByOrder = hasAnyPartial
+    ? collectItemsByOrder(await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 3, 300).catch(() => []))
+    : null;
+  const { activeReportingOrders, cancelledOrdersSummary } = buildReportingDataset(
+    filteredOrders,
+    finItemsByOrder,
+    perms.canSeeActualPaid
+  );
+
+  const rawMetrics = computeThreeFinancialMetrics(activeReportingOrders, filteredVouchers, finCfg);
 
   // Confirmed but unallocated bank/fund transactions (counted once at company treasury level, never on order PnL)
   let unallocatedConfirmedIn = 0;
@@ -652,7 +779,7 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
   let lockedOrdersCount = 0;
   let activeOrdersCount = 0;
 
-  for (const o of filteredOrders) {
+  for (const o of activeReportingOrders) {
     if (isOrderInactive(o)) continue;
     activeOrdersCount += 1;
     if (o.isLocked === true) lockedOrdersCount += 1;
@@ -795,6 +922,7 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
     metrics,
     confirmedCashFlow,
     businessPnl,
+    cancelledOrdersSummary,
     closureStatus,
     carryForwardAdjustments,
     expenseCategories: configuredCats,
@@ -846,7 +974,17 @@ async function handleHotelRoomNights(env, saToken, actor, body, config, fetcher,
   }
 
   const itemsByOrder = collectItemsByOrder(itemRows);
-  const aggregated = aggregateHotelRoomNightsByMonth(filteredOrders, itemsByOrder, {
+  for (const ord of filteredOrders) {
+    if (!itemsByOrder.has(ord.orderCode) && Array.isArray(ord.items) && ord.items.length > 0) {
+      itemsByOrder.set(ord.orderCode, ord.items);
+    }
+  }
+  const { activeReportingOrders, cancelledOrdersSummary } = buildReportingDataset(
+    filteredOrders,
+    itemsByOrder,
+    canActorSeeActualPaid(actor)
+  );
+  const aggregated = aggregateHotelRoomNightsByMonth(activeReportingOrders, itemsByOrder, {
     yearFilter,
     monthFilter
   });
@@ -866,7 +1004,8 @@ async function handleHotelRoomNights(env, saToken, actor, body, config, fetcher,
     rows: aggregated.rows,
     months: aggregated.months,
     monthTotals: aggregated.monthTotals,
-    totalRoomNights
+    totalRoomNights,
+    cancelledOrdersSummary
   }, 200, corsHeaders);
 }
 
@@ -994,11 +1133,21 @@ async function handleExcelExportData(env, saToken, actor, body, config, fetcher,
 
   // Sheet 2: Hotel Room-Nights by actual stayed month
   const itemsByOrder = collectItemsByOrder(itemRows);
+  for (const ord of filteredOrders) {
+    if (!itemsByOrder.has(ord.orderCode) && Array.isArray(ord.items) && ord.items.length > 0) {
+      itemsByOrder.set(ord.orderCode, ord.items);
+    }
+  }
+  const { activeReportingOrders: activeExcelOrders, cancelledOrdersSummary } = buildReportingDataset(
+    filteredOrders,
+    itemsByOrder,
+    perms.canSeeActualPaid
+  );
   const yearFilter = period.year ? String(period.year) : '';
   const monthFilter = period.periodType === 'month' && period.year && period.month
     ? `${period.year}-${String(period.month).padStart(2, '0')}`
     : '';
-  const rnAgg = aggregateHotelRoomNightsByMonth(filteredOrders, itemsByOrder, { yearFilter, monthFilter });
+  const rnAgg = aggregateHotelRoomNightsByMonth(activeExcelOrders, itemsByOrder, { yearFilter, monthFilter });
 
   const rnColumns = [
     makeCol('supplierCode', 'Ma NCC', { width: 16 }),
@@ -1048,7 +1197,7 @@ async function handleExcelExportData(env, saToken, actor, body, config, fetcher,
       filteredVouchers.push({ voucherId: d.voucherId || row.id, ...d });
     }
 
-    const finMetrics = computeThreeFinancialMetrics(filteredOrders, filteredVouchers, finCfg);
+    const finMetrics = computeThreeFinancialMetrics(activeExcelOrders, filteredVouchers, finCfg);
     sheets.push({
       name: 'TongHopTaiChinh',
       columns: [
@@ -1101,7 +1250,8 @@ async function handleExcelExportData(env, saToken, actor, body, config, fetcher,
     scope: clamped.scope,
     permissions: perms,
     fileName,
-    sheets
+    sheets,
+    cancelledOrdersSummary
   }, 200, corsHeaders);
 }
 
@@ -1706,22 +1856,35 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
   const scopeOpts = { staffBranchByEmail };
   const kpiTargets = normalizeKpiTargetsToMap(kpiSnap?.data?.targets, ym);
 
-  // Collect all active (non-cancelled, non-deleted) orders in targetEnv
-  const activeOrders = [];
+  // Collect all non-deleted orders in targetEnv (keeping cancelled for cancelledOrdersSummary, excluding them from all active KPIs)
+  const allEnvOrders = [];
   const orderBranchByCode = new Map();
+  let hasAnyPartialInDash = false;
   for (const row of orderRows) {
     const d = row?.data || {};
     const orderCode = String(d.orderCode || row.id || '').trim().toUpperCase();
     if (!orderCode) continue;
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
+    if (d.isDeleted === true || String(d.status || '').trim().toLowerCase() === 'deleted') continue;
     const order = { ...d, orderCode, dataEnv: recEnv };
-    if (isOrderInactive(order)) continue;
     order._dateIso = toVnIsoDate(order.bookedDate || order.createdAt || order.orderDate || order.checkIn || '');
     order._branchCode = resolveOrderBranchCode(order, staffBranchByEmail);
     if (order._branchCode) orderBranchByCode.set(orderCode, order._branchCode);
-    activeOrders.push(order);
+    if (String(order.status || '').trim().toLowerCase() === 'partially_cancelled') {
+      hasAnyPartialInDash = true;
+    }
+    allEnvOrders.push(order);
   }
+
+  const dashItemsByOrder = hasAnyPartialInDash
+    ? collectItemsByOrder(await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 3, 300).catch(() => []))
+    : null;
+  const { activeReportingOrders: activeOrders } = buildReportingDataset(
+    allEnvOrders,
+    dashItemsByOrder,
+    canActorSeeActualPaid(actor)
+  );
 
   /* ---------- CASE A: SALES PRIVACY-GUARDED VIEW ---------- */
   if (!isManagerView) {
@@ -1858,6 +2021,13 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
       }
     }
 
+    const myAllEnvCurr = allEnvOrders.filter((o) => isMyOrder(o) && o._dateIso && o._dateIso >= periods.currStart && o._dateIso <= periods.currEnd);
+    const { cancelledOrdersSummary: myCancelledOrdersSummary } = buildReportingDataset(
+      myAllEnvCurr,
+      dashItemsByOrder,
+      false
+    );
+
     return jsonResponse({
       ok: true,
       viewMode: 'sales',
@@ -1906,7 +2076,8 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
         commissionPendingCount,
         estimatedCommissionVnd,
         commissionRuleConfigured: finCfg.commissionRuleConfigured === true
-      }
+      },
+      cancelledOrdersSummary: myCancelledOrdersSummary
     }, 200, corsHeaders);
   }
 
@@ -2240,6 +2411,18 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
   const topCustomers = Array.from(custAgg.values())
     .sort((a, b) => (b.totalSpend - a.totalSpend) || (b.completedOrdersCount - a.completedOrdersCount));
 
+  const scopedAllEnvCurr = allEnvOrders.filter((o) => {
+    const normalized = { ...o, createdByEmail: o.createdByEmail || o.createdBy || '' };
+    if (!canActorViewScopedRecord(actor, normalized, scopeOpts)) return false;
+    if (clampedBranchCode && o._branchCode !== clampedBranchCode) return false;
+    return Boolean(o._dateIso && o._dateIso >= periods.currStart && o._dateIso <= periods.currEnd);
+  });
+  const { cancelledOrdersSummary: mgrCancelledOrdersSummary } = buildReportingDataset(
+    scopedAllEnvCurr,
+    dashItemsByOrder,
+    canActorSeeActualPaid(actor)
+  );
+
   return jsonResponse({
     ok: true,
     viewMode: 'manager',
@@ -2253,7 +2436,8 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     branchProfitBreakdown,
     attentionPoints,
     topStaff,
-    topCustomers
+    topCustomers,
+    cancelledOrdersSummary: mgrCancelledOrdersSummary
   }, 200, corsHeaders);
 }
 
