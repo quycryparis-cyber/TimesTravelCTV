@@ -23,6 +23,29 @@ const DEFAULT_NOTIFICATION_THRESHOLDS = Object.freeze({
   depositReminderHours: 24
 });
 
+const BATCH4_ROLE_CHECKLIST_SPECS = Object.freeze([
+  {
+    key: 'ctv_real',
+    roleLabel: 'CTV thật',
+    scope: 'Đăng nhập bằng tài khoản/mã CTV thật, tra giá công khai, gửi yêu cầu đặt phòng, theo dõi điểm/hạng CTV và xác nhận 0 rò rỉ giá NET hay bình luận nội bộ.'
+  },
+  {
+    key: 'sales',
+    roleLabel: 'Sales',
+    scope: 'Tạo đơn nhanh/chi tiết, xem trước & gửi email đặt phòng, thao tác Quỹ Ôm & Rooming List sạch (0 NET, 0 TIMESBK, 0 SĐT CTV), nhận chuông yêu cầu CTV và bị chặn nhắc hạn cọc.'
+  },
+  {
+    key: 'payment_accountant_lan_anh',
+    roleLabel: 'Kế toán thanh toán + Lan Anh',
+    scope: 'Kế toán thanh toán duyệt thu/chi, đối soát 4 nhóm tài khoản, nhận nhắc hạn cọc & tự khớp QR; Lan Anh (Kế toán nội bộ) kiểm tra sổ sách/bình luận và bị chặn cứng nhắc hạn cọc & tự khớp QR.'
+  },
+  {
+    key: 'branch_manager',
+    roleLabel: 'Quản lý chi nhánh',
+    scope: 'Xem đơn hàng & KPI đúng chi nhánh phụ trách (Fail-Closed chi nhánh), nhận cảnh báo yêu cầu CTV quá 30 phút chưa có người nhận và duyệt mốc thưởng Sales.'
+  }
+]);
+
 function normalizeThresholdInputs(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const clamp = (v, min, max, fallback) => {
@@ -97,6 +120,20 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
   let savingConfig = false;
   let savingThresholds = false;
   let savingKillSwitch = false;
+  let savingBatch4Switch = false;
+  let cleanupDryRunBusy = false;
+  let cleanupDryRunResult = null;
+  let cleanupBackupBusy = false;
+  let cleanupBackupResult = null;
+  let cleanupExecBusy = false;
+  let cleanupExecResult = null;
+  let cleanupConfirmPhrase = '';
+  const roleChecklistState = {
+    ctv_real: false,
+    sales: false,
+    payment_accountant_lan_anh: false,
+    branch_manager: false
+  };
   let killSwitchReasonDraft = '';
   let promoting = false;
   let seedingThe14 = false;
@@ -245,6 +282,118 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       savingKillSwitch = false;
       ctx.onToast?.(`Không thể cập nhật phanh khẩn cấp: ${err?.message || 'Lỗi máy chủ'}`, 'error');
       render();
+    }
+  }
+
+  async function callOpsConfigAction(action, payload = {}) {
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-config', {
+        method: 'POST',
+        body: { action, ...payload }
+      });
+    }
+    throw new Error('OPS_CONFIG_CLIENT_UNAVAILABLE');
+  }
+
+  async function handleToggleBatch4SafetySwitch(field, nextValue) {
+    if (!canToggleKillSwitches || savingBatch4Switch) return;
+    savingBatch4Switch = true;
+    render();
+    try {
+      const res = await callOpsConfigAction('set_batch4_safety_switches', { [field]: Boolean(nextValue) });
+      if (res?.ok) {
+        goLiveRes = {
+          ...(goLiveRes || {}),
+          quyOmMailWatcherEnabled: res.quyOmMailWatcherEnabled === true,
+          mbAutoReceiptLiveEnabled: res.mbAutoReceiptLiveEnabled === true,
+          batch4SafetySwitches: res.batch4SafetySwitches || {
+            quyOmMailWatcherEnabled: res.quyOmMailWatcherEnabled === true,
+            mbAutoReceiptLiveEnabled: res.mbAutoReceiptLiveEnabled === true
+          }
+        };
+      }
+      const label = field === 'quyOmMailWatcherEnabled' ? 'Quét mail Quỹ Ôm' : 'Ghi thu tự động MB VietQR';
+      ctx.onToast?.(`Đã ${nextValue ? 'BẬT' : 'TẮT'} công tắc "${label}".`, 'success');
+      savingBatch4Switch = false;
+      await loadAll({ preserveForm: true });
+    } catch (err) {
+      savingBatch4Switch = false;
+      ctx.onToast?.(`Không thể cập nhật công tắc an toàn: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+      render();
+    }
+  }
+
+  async function handleCleanupDryRun() {
+    if (!canToggleKillSwitches || cleanupDryRunBusy) return;
+    cleanupDryRunBusy = true;
+    render();
+    try {
+      const res = await callOpsConfigAction('inventory_test_data_dry_run', {});
+      cleanupDryRunResult = res || null;
+      ctx.onToast?.(
+        `Đã kiểm kê Dry-Run: ${Number(res?.deletableCount) || 0} bản ghi TEST (bảo vệ ${Number(res?.realDataProtectedCount) || 0} dữ liệu thật, ${Number(res?.commitVoucherProtectedCount) || 0} quỹ Commit/Voucher).`,
+        'success'
+      );
+    } catch (err) {
+      ctx.onToast?.(`Kiểm kê Dry-Run thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+    } finally {
+      cleanupDryRunBusy = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleCleanupBackupSha256() {
+    if (!canToggleKillSwitches || cleanupBackupBusy) return;
+    cleanupBackupBusy = true;
+    render();
+    try {
+      const res = await callOpsConfigAction('backup_test_data_sha256', {});
+      cleanupBackupResult = res || null;
+      cleanupExecResult = null;
+      ctx.onToast?.(
+        `Đã sao lưu snapshot ${res?.backupId || ''} (${Number(res?.recordCount) || 0} bản ghi TEST) kèm checksum SHA-256.`,
+        'success'
+      );
+    } catch (err) {
+      ctx.onToast?.(`Sao lưu SHA-256 thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+    } finally {
+      cleanupBackupBusy = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleCleanupExecute() {
+    if (!canToggleKillSwitches || cleanupExecBusy) return;
+    const backupId = String(cleanupBackupResult?.backupId || '').trim();
+    const backupSha256 = String(cleanupBackupResult?.backupSha256 || '').trim();
+    const confirmPhrase = String(cleanupConfirmPhrase || '').trim();
+    if (!backupId || !/^[a-f0-9]{64}$/i.test(backupSha256)) {
+      ctx.onToast?.('Vui lòng hoàn tất Bước 2 (Sao lưu snapshot SHA-256) trước khi dọn dữ liệu TEST.', 'error');
+      return;
+    }
+    if (confirmPhrase !== 'XOA DU LIEU TEST') {
+      ctx.onToast?.('Vui lòng nhập chính xác cụm từ xác nhận: XOA DU LIEU TEST', 'error');
+      return;
+    }
+    cleanupExecBusy = true;
+    render();
+    try {
+      const res = await callOpsConfigAction('execute_test_data_cleanup', {
+        backupId,
+        backupSha256,
+        confirmPhrase
+      });
+      cleanupExecResult = res || null;
+      cleanupConfirmPhrase = '';
+      ctx.onToast?.(
+        `Đã dọn sạch ${Number(res?.deletedCount) || 0} bản ghi TEST (còn lại ${Number(res?.remainingTestRecords) || 0}). Dữ liệu thật, Quỹ Commit/Voucher và mẫu cấu hình còn nguyên 100%.`,
+        'success'
+      );
+    } catch (err) {
+      ctx.onToast?.(`Dọn dữ liệu TEST thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+    } finally {
+      cleanupExecBusy = false;
+      if (!destroyed) render();
     }
   }
 
@@ -1362,6 +1511,300 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       thSec.appendChild(thFoot);
     }
     root.appendChild(thSec);
+
+    // ==================== SECTION 5: BATCH 4 GO-LIVE SAFETY SWITCHES, SHA-256 CLEANUP & 4-ROLE CHECKLIST ====================
+    const b4Panel = doc.createElement('section');
+    b4Panel.className = 'ops-card ops-gl-section';
+    b4Panel.setAttribute('data-section', 'golive-batch4-safety-cleanup');
+    b4Panel.setAttribute('data-golive-batch4-panel', '1');
+
+    const b4Head = doc.createElement('div');
+    b4Head.className = 'ops-gl-sec-head';
+    const b4TitleWrap = doc.createElement('div');
+    const b4Title = doc.createElement('h2');
+    b4Title.className = 'ops-section-title';
+    b4Title.textContent = 'An toàn Go-Live Batch 4, Dọn sạch 100% Dữ liệu TEST & Nghiệm thu 4 Vai trò';
+    const b4Sub = doc.createElement('p');
+    b4Sub.className = 'ops-help';
+    b4Sub.textContent = 'Kiểm soát 2 công tắc mặc định TẮT (Quét mail Quỹ Ôm & Ghi thu tự động MB VietQR), dọn sạch 100% dữ liệu TEST theo 3 bước có khóa SHA-256 và bảng nghiệm thu 4 vai trò trước Go-Live.';
+    b4TitleWrap.append(b4Title, b4Sub);
+    b4Head.appendChild(b4TitleWrap);
+    b4Panel.appendChild(b4Head);
+
+    // 5A: 2 Batch 4 Default-OFF Safety Switches
+    const b4SwitchesWrap = doc.createElement('div');
+    b4SwitchesWrap.className = 'ops-gl-gates-list';
+    b4SwitchesWrap.setAttribute('data-batch4-safety-switches', '1');
+
+    const quyOmEnabled = Boolean(
+      goLiveRes?.quyOmMailWatcherEnabled
+      ?? goLiveRes?.batch4SafetySwitches?.quyOmMailWatcherEnabled
+      ?? cfg?.quyOmMailWatcherEnabled
+      ?? false
+    );
+    const mbAutoEnabled = Boolean(
+      goLiveRes?.mbAutoReceiptLiveEnabled
+      ?? goLiveRes?.batch4SafetySwitches?.mbAutoReceiptLiveEnabled
+      ?? cfg?.mbAutoReceiptLiveEnabled
+      ?? false
+    );
+
+    const b4SwitchSpecs = [
+      {
+        field: 'quyOmMailWatcherEnabled',
+        label: 'Quét mail Quỹ Ôm',
+        desc: 'Mặc định TẮT. Chỉ bật sau khi nghiệm thu xong 20 ca Quỹ Ôm & Rooming List và hoàn tất hộp thư riêng.',
+        enabled: quyOmEnabled
+      },
+      {
+        field: 'mbAutoReceiptLiveEnabled',
+        label: 'Ghi thu tự động MB VietQR',
+        desc: 'Mặc định TẮT. Chặn tự lập phiếu thu trên Live cho tới khi hoàn tất ký số MB Paygate và nghiệm thu đối soát.',
+        enabled: mbAutoEnabled
+      }
+    ];
+
+    for (const sw of b4SwitchSpecs) {
+      const row = doc.createElement('div');
+      row.className = `ops-gl-gate-row ${sw.enabled ? 'is-fail' : 'is-pass'}`;
+      row.setAttribute('data-batch4-switch', sw.field);
+      row.setAttribute('data-batch4-switch-enabled', sw.enabled ? 'true' : 'false');
+
+      const left = doc.createElement('div');
+      left.className = 'ops-gl-gate-main';
+      const lblEl = doc.createElement('div');
+      lblEl.className = 'ops-gl-gate-label';
+      lblEl.textContent = sw.label;
+      const descEl = doc.createElement('div');
+      descEl.className = 'ops-help';
+      descEl.textContent = sw.desc;
+      left.append(lblEl, descEl);
+
+      const right = doc.createElement('div');
+      right.className = 'ops-gl-gate-meta';
+      const stBadge = doc.createElement('span');
+      stBadge.className = `ops-fin-badge ${sw.enabled ? 'is-amber' : 'is-green'}`;
+      stBadge.textContent = sw.enabled ? 'ĐANG BẬT' : 'TẮT (Mặc định)';
+      right.appendChild(stBadge);
+
+      if (!isPersonaReadOnly) {
+        const swBtn = doc.createElement('button');
+        swBtn.type = 'button';
+        swBtn.className = `ops-btn ops-btn-sm ${sw.enabled ? 'ops-btn-danger' : 'ops-btn-outline'}`;
+        swBtn.setAttribute('data-action', `toggle-${sw.field}`);
+        swBtn.disabled = !canToggleKillSwitches || savingBatch4Switch;
+        swBtn.textContent = savingBatch4Switch
+          ? 'Đang lưu...'
+          : (sw.enabled ? `Tắt "${sw.label}"` : `Bật "${sw.label}"`);
+        swBtn.addEventListener('click', () => handleToggleBatch4SafetySwitch(sw.field, !sw.enabled));
+        right.appendChild(swBtn);
+      }
+
+      row.append(left, right);
+      b4SwitchesWrap.appendChild(row);
+    }
+    b4Panel.appendChild(b4SwitchesWrap);
+
+    // 5B: 3-Step Guided TEST Data Cleanup Flow
+    const cleanupBox = doc.createElement('div');
+    cleanupBox.className = 'ops-gl-subblock';
+    cleanupBox.style.marginTop = '16px';
+    cleanupBox.setAttribute('data-test-cleanup-flow', '1');
+
+    const cleanupTitle = doc.createElement('h3');
+    cleanupTitle.className = 'ops-gl-sub-title';
+    cleanupTitle.textContent = 'Quy trình 3 bước Sao lưu SHA-256 & Dọn sạch 100% Dữ liệu TEST';
+
+    const protectBanner = doc.createElement('div');
+    protectBanner.className = 'ops-alert ops-alert-blue';
+    protectBanner.setAttribute('data-cleanup-protection-note', '1');
+    protectBanner.textContent = 'Cam kết bảo vệ 100%: Toàn bộ dữ liệu thật (Live), Quỹ Commit/Voucher (ops_supplier_commits, ops_fund_ledgers, portal_public/voucher*) và mẫu cấu hình chương trình (ops_system_config, ops_voucher_campaigns, ops_deal_programs) được bảo vệ 100%, tuyệt đối không bao giờ bị xóa.';
+
+    const stepRow = doc.createElement('div');
+    stepRow.className = 'ops-gl-gates-list';
+
+    // Step 1: Dry-Run
+    const step1Card = doc.createElement('div');
+    step1Card.className = 'ops-gl-gate-row';
+    step1Card.setAttribute('data-cleanup-step', '1');
+    const step1Main = doc.createElement('div');
+    step1Main.className = 'ops-gl-gate-main';
+    const step1Lbl = doc.createElement('div');
+    step1Lbl.className = 'ops-gl-gate-label';
+    step1Lbl.textContent = 'Bước 1: Kiểm kê Dry-Run TEST';
+    const step1Desc = doc.createElement('div');
+    step1Desc.className = 'ops-help';
+    step1Desc.textContent = cleanupDryRunResult
+      ? `Phát hiện ${Number(cleanupDryRunResult.deletableCount) || 0} bản ghi TEST sẽ dọn · Đã khóa bảo vệ ${Number(cleanupDryRunResult.realDataProtectedCount) || 0} dữ liệu thật, ${Number(cleanupDryRunResult.commitVoucherProtectedCount) || 0} quỹ Commit/Voucher và ${Number(cleanupDryRunResult.templatesProtectedCount) || 0} mẫu cấu hình (0 bản ghi bị sửa/xóa).`
+      : 'Quét chỉ đọc toàn bộ bảng tác nghiệp để phân tách bản ghi TEST và danh sách dữ liệu thật được bảo vệ (0 ghi/xóa).';
+    step1Main.append(step1Lbl, step1Desc);
+
+    const step1Meta = doc.createElement('div');
+    step1Meta.className = 'ops-gl-gate-meta';
+    const step1Btn = doc.createElement('button');
+    step1Btn.type = 'button';
+    step1Btn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+    step1Btn.setAttribute('data-action', 'cleanup-step1-dry-run');
+    step1Btn.disabled = !canToggleKillSwitches || cleanupDryRunBusy;
+    step1Btn.textContent = cleanupDryRunBusy ? 'Đang kiểm kê...' : 'Bước 1: Kiểm kê Dry-Run TEST';
+    step1Btn.addEventListener('click', () => handleCleanupDryRun());
+    step1Meta.appendChild(step1Btn);
+    step1Card.append(step1Main, step1Meta);
+
+    // Step 2: SHA-256 Backup
+    const step2Card = doc.createElement('div');
+    step2Card.className = 'ops-gl-gate-row';
+    step2Card.setAttribute('data-cleanup-step', '2');
+    const step2Main = doc.createElement('div');
+    step2Main.className = 'ops-gl-gate-main';
+    const step2Lbl = doc.createElement('div');
+    step2Lbl.className = 'ops-gl-gate-label';
+    step2Lbl.textContent = 'Bước 2: Sao lưu snapshot SHA-256';
+    const step2Desc = doc.createElement('div');
+    step2Desc.className = 'ops-help';
+    step2Desc.textContent = cleanupBackupResult?.backupSha256
+      ? `Mã sao lưu: ${cleanupBackupResult.backupId} (${Number(cleanupBackupResult.recordCount) || 0} bản ghi TEST) · SHA-256: `
+      : 'Tạo bản chụp JSON chuẩn hóa của dữ liệu TEST, tính mã kiểm định SHA-256 và lưu biên nhận bất biến vào ops_test_cleanup_backups.';
+    if (cleanupBackupResult?.backupSha256) {
+      const shaCode = doc.createElement('code');
+      shaCode.setAttribute('data-cleanup-backup-sha256', '1');
+      shaCode.textContent = String(cleanupBackupResult.backupSha256);
+      step2Desc.appendChild(shaCode);
+    }
+    step2Main.append(step2Lbl, step2Desc);
+
+    const step2Meta = doc.createElement('div');
+    step2Meta.className = 'ops-gl-gate-meta';
+    const step2Btn = doc.createElement('button');
+    step2Btn.type = 'button';
+    step2Btn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+    step2Btn.setAttribute('data-action', 'cleanup-step2-backup');
+    step2Btn.disabled = !canToggleKillSwitches || cleanupBackupBusy;
+    step2Btn.textContent = cleanupBackupBusy ? 'Đang sao lưu SHA-256...' : 'Bước 2: Sao lưu snapshot SHA-256';
+    step2Btn.addEventListener('click', () => handleCleanupBackupSha256());
+    step2Meta.appendChild(step2Btn);
+    step2Card.append(step2Main, step2Meta);
+
+    // Step 3: Execute Cleanup (Fail-Closed 3-Factor Guard)
+    const hasValidBackupSha = Boolean(
+      cleanupBackupResult?.backupId
+      && /^[a-f0-9]{64}$/i.test(String(cleanupBackupResult?.backupSha256 || ''))
+    );
+    const hasValidConfirmPhrase = String(cleanupConfirmPhrase || '').trim() === 'XOA DU LIEU TEST';
+    const canExecuteCleanup = canToggleKillSwitches && hasValidBackupSha && hasValidConfirmPhrase && !cleanupExecBusy;
+
+    const step3Card = doc.createElement('div');
+    step3Card.className = 'ops-gl-gate-row';
+    step3Card.setAttribute('data-cleanup-step', '3');
+    const step3Main = doc.createElement('div');
+    step3Main.className = 'ops-gl-gate-main';
+    const step3Lbl = doc.createElement('div');
+    step3Lbl.className = 'ops-gl-gate-label';
+    step3Lbl.textContent = 'Bước 3: Dọn sạch 100% dữ liệu TEST';
+    const step3Desc = doc.createElement('div');
+    step3Desc.className = 'ops-help';
+    step3Desc.textContent = cleanupExecResult?.ok
+      ? `Hoàn tất: đã xóa ${Number(cleanupExecResult.deletedCount) || 0} bản ghi TEST · Còn lại: ${Number(cleanupExecResult.remainingTestRecords) || 0} · Dữ liệu thật, Quỹ Commit/Voucher và mẫu cấu hình được bảo vệ 100%.`
+      : 'Khóa 3 lớp: chỉ mở khi đã có checksum SHA-256 từ Bước 2 và Founder/SuperAdmin gõ chính xác "XOA DU LIEU TEST".';
+
+    const phraseInput = doc.createElement('input');
+    phraseInput.type = 'text';
+    phraseInput.className = 'ops-input';
+    phraseInput.style.marginTop = '8px';
+    phraseInput.style.maxWidth = '320px';
+    phraseInput.placeholder = 'Gõ chính xác: XOA DU LIEU TEST';
+    phraseInput.value = cleanupConfirmPhrase;
+    phraseInput.disabled = !canToggleKillSwitches || !hasValidBackupSha || cleanupExecBusy;
+    phraseInput.setAttribute('data-field', 'cleanup-confirm-phrase');
+    phraseInput.addEventListener('input', () => {
+      cleanupConfirmPhrase = phraseInput.value;
+      const nowReady = canToggleKillSwitches
+        && hasValidBackupSha
+        && String(cleanupConfirmPhrase || '').trim() === 'XOA DU LIEU TEST'
+        && !cleanupExecBusy;
+      step3Btn.disabled = !nowReady;
+    });
+    step3Main.append(step3Lbl, step3Desc, phraseInput);
+
+    const step3Meta = doc.createElement('div');
+    step3Meta.className = 'ops-gl-gate-meta';
+    const step3Btn = doc.createElement('button');
+    step3Btn.type = 'button';
+    step3Btn.className = 'ops-btn ops-btn-danger ops-btn-sm';
+    step3Btn.setAttribute('data-action', 'cleanup-step3-execute');
+    step3Btn.disabled = !canExecuteCleanup;
+    step3Btn.textContent = cleanupExecBusy ? 'Đang dọn dữ liệu TEST...' : 'Bước 3: Dọn sạch 100% dữ liệu TEST';
+    step3Btn.addEventListener('click', () => handleCleanupExecute());
+    step3Meta.appendChild(step3Btn);
+    step3Card.append(step3Main, step3Meta);
+
+    stepRow.append(step1Card, step2Card, step3Card);
+    cleanupBox.append(cleanupTitle, protectBanner, stepRow);
+    b4Panel.appendChild(cleanupBox);
+
+    // 5C: 4-Role Go-Live Acceptance Checklist Table
+    const roleBox = doc.createElement('div');
+    roleBox.className = 'ops-gl-subblock';
+    roleBox.style.marginTop = '16px';
+    roleBox.setAttribute('data-golive-4role-checklist', '1');
+
+    const checkedRolesCount = BATCH4_ROLE_CHECKLIST_SPECS.filter((r) => roleChecklistState[r.key] === true).length;
+    const roleTitle = doc.createElement('h3');
+    roleTitle.className = 'ops-gl-sub-title';
+    roleTitle.textContent = `Bảng Nghiệm thu 4 Vai Trò Go-Live (${checkedRolesCount}/${BATCH4_ROLE_CHECKLIST_SPECS.length} đã xác nhận)`;
+
+    const roleTable = doc.createElement('table');
+    roleTable.className = 'ops-table';
+    roleTable.style.width = '100%';
+    roleTable.style.marginTop = '8px';
+
+    const thead = doc.createElement('thead');
+    const hRow = doc.createElement('tr');
+    for (const hText of ['Vai trò nghiệm thu', 'Hạng mục kiểm thử bắt buộc', 'Trạng thái']) {
+      const th = doc.createElement('th');
+      th.textContent = hText;
+      hRow.appendChild(th);
+    }
+    thead.appendChild(hRow);
+
+    const tbody = doc.createElement('tbody');
+    for (const rSpec of BATCH4_ROLE_CHECKLIST_SPECS) {
+      const tr = doc.createElement('tr');
+      tr.setAttribute('data-golive-role-row', rSpec.key);
+
+      const tdRole = doc.createElement('td');
+      const strongRole = doc.createElement('strong');
+      strongRole.textContent = rSpec.roleLabel;
+      tdRole.appendChild(strongRole);
+
+      const tdScope = doc.createElement('td');
+      tdScope.textContent = rSpec.scope;
+
+      const tdState = doc.createElement('td');
+      const chkLbl = doc.createElement('label');
+      chkLbl.className = 'ops-gl-inline-check';
+      const chk = doc.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = roleChecklistState[rSpec.key] === true;
+      chk.disabled = !canEdit;
+      chk.setAttribute('data-golive-role-check', rSpec.key);
+      chk.addEventListener('change', () => {
+        roleChecklistState[rSpec.key] = chk.checked;
+        render();
+      });
+      const chkTxt = doc.createElement('span');
+      chkTxt.textContent = roleChecklistState[rSpec.key] ? 'Đã nghiệm thu' : 'Chờ nghiệm thu';
+      chkLbl.append(chk, chkTxt);
+      tdState.appendChild(chkLbl);
+
+      tr.append(tdRole, tdScope, tdState);
+      tbody.appendChild(tr);
+    }
+    roleTable.append(thead, tbody);
+    roleBox.append(roleTitle, roleTable);
+    b4Panel.appendChild(roleBox);
+
+    root.appendChild(b4Panel);
   }
 
   await loadAll();

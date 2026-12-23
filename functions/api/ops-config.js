@@ -8,7 +8,7 @@
  *   - golive_status: aggregates live counters, suppliers, mailboxes & config and evaluates Go-Live 7 Gates
  *   - promote_pilot_to_live: enforces 7/7 gates (412 PRECONDITION_FAILED if any fails), promotes pilot -> live preserving 100% suppliers
  */
-import { isAllowedOrigin, jsonResponse } from '../_lib/edgeAuth.js';
+import { isAllowedOrigin, jsonResponse, sha256HexEdge, timingSafeEqualStr } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
   OPS_CONSTANTS,
@@ -48,6 +48,7 @@ import {
   loadOpsSystemConfig,
   fsGetDoc,
   fsListCollection,
+  fsDrainCollection,
   fsDocName,
   runFirestoreTransaction,
   syncOrderAndIndexInTx,
@@ -123,6 +124,32 @@ function extractNotificationThresholdsFromDocs(config = {}, rawDocData = {}) {
   return normalizeNotificationThresholds(candidate);
 }
 
+export const DEFAULT_BATCH4_SAFETY_SWITCHES = Object.freeze({
+  quyOmMailWatcherEnabled: false,
+  mbAutoReceiptLiveEnabled: false
+});
+
+function extractBatch4SafetySwitchesFromDocs(config = {}, rawDocData = {}) {
+  const fin = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object'
+    ? config.financeLiveConfig
+    : {};
+  const raw = rawDocData && typeof rawDocData === 'object' ? rawDocData : {};
+  const quyOmRaw = raw.quyOmMailWatcherEnabled !== undefined
+    ? raw.quyOmMailWatcherEnabled
+    : (config?.quyOmMailWatcherEnabled !== undefined
+      ? config.quyOmMailWatcherEnabled
+      : fin.quyOmMailWatcherEnabled);
+  const mbRaw = raw.mbAutoReceiptLiveEnabled !== undefined
+    ? raw.mbAutoReceiptLiveEnabled
+    : (config?.mbAutoReceiptLiveEnabled !== undefined
+      ? config.mbAutoReceiptLiveEnabled
+      : fin.mbAutoReceiptLiveEnabled);
+  return {
+    quyOmMailWatcherEnabled: quyOmRaw === undefined ? DEFAULT_BATCH4_SAFETY_SWITCHES.quyOmMailWatcherEnabled : quyOmRaw === true,
+    mbAutoReceiptLiveEnabled: mbRaw === undefined ? DEFAULT_BATCH4_SAFETY_SWITCHES.mbAutoReceiptLiveEnabled : mbRaw === true
+  };
+}
+
 function canActorSendFromMailbox(actor, credDoc) {
   if (!credDoc || typeof credDoc !== 'object') return false;
   if (credDoc.active === false || credDoc.verified === false) return false;
@@ -181,11 +208,14 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
 
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
   const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
+  const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
   const enrichedConfig = {
     ...config,
     ...killSwitches,
+    ...batch4SafetySwitches,
     killSwitches,
+    batch4SafetySwitches,
     notificationThresholds,
     liveAccessPolicy,
     separateCommissionToggleRemoved: true,
@@ -229,6 +259,8 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
     actor,
     config: enrichedConfig,
     killSwitches,
+    ...batch4SafetySwitches,
+    batch4SafetySwitches,
     notificationThresholds,
     liveAccessPolicy,
     separateCommissionToggleRemoved: true,
@@ -247,6 +279,7 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
   ]);
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
   const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
+  const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
   return jsonResponse({
     ok: true,
@@ -254,13 +287,17 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
     config: {
       ...config,
       ...killSwitches,
+      ...batch4SafetySwitches,
       killSwitches,
+      batch4SafetySwitches,
       notificationThresholds,
       liveAccessPolicy,
       separateCommissionToggleRemoved: true,
       vatIncludedInSalePrice: true
     },
     killSwitches,
+    ...batch4SafetySwitches,
+    batch4SafetySwitches,
     notificationThresholds,
     liveAccessPolicy,
     separateCommissionToggleRemoved: true,
@@ -733,6 +770,24 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
     );
   }
 
+  const wantsBatch4SafetyMutation = (
+    body?.quyOmMailWatcherEnabled !== undefined
+    || body?.mbAutoReceiptLiveEnabled !== undefined
+    || patch?.quyOmMailWatcherEnabled !== undefined
+    || patch?.mbAutoReceiptLiveEnabled !== undefined
+  );
+  if (wantsBatch4SafetyMutation && !isStrictFounder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SUPER_ADMIN_REQUIRED',
+        message: 'Chi Founder / SuperAdmin moi co quyen thay doi cong tac an toan Go-Live (Quy Om / MB VietQR).'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
   if (!canManageFinanceConfig(actor)) {
     return jsonResponse(
       { ok: false, error: 'FINANCE_CONFIG_FORBIDDEN', message: 'Chi Ke toan hoac SuperAdmin moi co quyen cap nhat cau hinh tai chinh.' },
@@ -776,9 +831,26 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
       });
     }
 
+    const prevBatch4Safety = extractBatch4SafetySwitchesFromDocs({ financeLiveConfig: existing.financeLiveConfig }, existing);
+    const nextBatch4Safety = wantsBatch4SafetyMutation && isStrictFounder(actor)
+      ? {
+          quyOmMailWatcherEnabled: (body?.quyOmMailWatcherEnabled !== undefined
+            ? Boolean(body.quyOmMailWatcherEnabled)
+            : (patch?.quyOmMailWatcherEnabled !== undefined
+              ? Boolean(patch.quyOmMailWatcherEnabled)
+              : prevBatch4Safety.quyOmMailWatcherEnabled)),
+          mbAutoReceiptLiveEnabled: (body?.mbAutoReceiptLiveEnabled !== undefined
+            ? Boolean(body.mbAutoReceiptLiveEnabled)
+            : (patch?.mbAutoReceiptLiveEnabled !== undefined
+              ? Boolean(patch.mbAutoReceiptLiveEnabled)
+              : prevBatch4Safety.mbAutoReceiptLiveEnabled))
+        }
+      : prevBatch4Safety;
+
     const nextFinanceWithKs = {
       ...nextFinanceCfg,
       ...nextKs,
+      ...nextBatch4Safety,
       separateCommissionToggleRemoved: true
     };
     const rawThresholds = body?.notificationThresholds !== undefined
@@ -792,6 +864,7 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
       {
         ...existing,
         ...nextKs,
+        ...nextBatch4Safety,
         notificationThresholds: nextNotificationThresholds,
         financeLiveConfig: nextFinanceWithKs,
         separateCommissionToggleRemoved: true,
@@ -823,6 +896,7 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
     return {
       financeLiveConfig: nextFinanceWithKs,
       killSwitches: nextKs,
+      batch4SafetySwitches: nextBatch4Safety,
       notificationThresholds: nextNotificationThresholds,
       activeDataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot'
     };
@@ -832,6 +906,8 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
     ok: true,
     financeLiveConfig: saved.financeLiveConfig,
     killSwitches: saved.killSwitches,
+    ...saved.batch4SafetySwitches,
+    batch4SafetySwitches: saved.batch4SafetySwitches,
     notificationThresholds: saved.notificationThresholds,
     liveAccessPolicy: evaluateLiveAccessPolicy({ activeDataEnv: saved.activeDataEnv, ...saved.killSwitches }),
     separateCommissionToggleRemoved: true,
@@ -842,6 +918,20 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
 async function handleSaveSystemConfig(env, saToken, actor, body, fetcher, corsHeaders) {
   const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (personaBlock) return personaBlock;
+
+  const wantsBatch4SafetyMutation = (
+    body?.quyOmMailWatcherEnabled !== undefined
+    || body?.mbAutoReceiptLiveEnabled !== undefined
+    || body?.config?.quyOmMailWatcherEnabled !== undefined
+    || body?.config?.mbAutoReceiptLiveEnabled !== undefined
+  );
+  if (wantsBatch4SafetyMutation && !isStrictFounder(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'SUPER_ADMIN_REQUIRED', message: 'Chi Founder / SuperAdmin moi co quyen thay doi cong tac an toan Go-Live.' },
+      403,
+      corsHeaders
+    );
+  }
 
   if (!canManageFinanceConfig(actor)) {
     return jsonResponse(
@@ -868,8 +958,21 @@ async function handleSaveSystemConfig(env, saToken, actor, body, fetcher, corsHe
       ? normalizeNotificationThresholds({ ...prevThresholds, ...rawThresholdsInput })
       : prevThresholds;
 
+    const prevSafety = extractBatch4SafetySwitchesFromDocs({}, existing);
+    const rawQuyOm = body?.quyOmMailWatcherEnabled !== undefined
+      ? body.quyOmMailWatcherEnabled
+      : body?.config?.quyOmMailWatcherEnabled;
+    const rawMb = body?.mbAutoReceiptLiveEnabled !== undefined
+      ? body.mbAutoReceiptLiveEnabled
+      : body?.config?.mbAutoReceiptLiveEnabled;
+    const nextSafety = {
+      quyOmMailWatcherEnabled: rawQuyOm !== undefined ? Boolean(rawQuyOm) : prevSafety.quyOmMailWatcherEnabled,
+      mbAutoReceiptLiveEnabled: rawMb !== undefined ? Boolean(rawMb) : prevSafety.mbAutoReceiptLiveEnabled
+    };
+
     const nextDoc = {
       ...existing,
+      ...nextSafety,
       notificationThresholds: nextNotificationThresholds,
       updatedBy: actor.email,
       updatedAt: nowIso
@@ -886,12 +989,16 @@ async function handleSaveSystemConfig(env, saToken, actor, body, fetcher, corsHe
       entityType: 'system_config',
       entityId: 'default',
       dataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot',
-      detail: { notificationThresholds: nextNotificationThresholds }
+      detail: {
+        notificationThresholds: nextNotificationThresholds,
+        ...nextSafety
+      }
     });
 
     return {
       doc: nextDoc,
       notificationThresholds: nextNotificationThresholds,
+      batch4SafetySwitches: nextSafety,
       activeDataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot'
     };
   }, { fetcher });
@@ -901,15 +1008,20 @@ async function handleSaveSystemConfig(env, saToken, actor, body, fetcher, corsHe
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null)
   ]);
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || saved.doc);
+  const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || saved.doc);
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
 
   return jsonResponse({
     ok: true,
     notificationThresholds: saved.notificationThresholds,
+    ...batch4SafetySwitches,
+    batch4SafetySwitches,
     config: {
       ...config,
       ...killSwitches,
+      ...batch4SafetySwitches,
       killSwitches,
+      batch4SafetySwitches,
       notificationThresholds: saved.notificationThresholds,
       liveAccessPolicy,
       separateCommissionToggleRemoved: true,
@@ -1116,6 +1228,7 @@ async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoL
 
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
   const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
+  const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
 
   const liveCounters = [];
@@ -1178,8 +1291,17 @@ async function gatherGoLiveStatus(env, saToken, fetcher, { allowPreviewOnlyOnGoL
   });
 
   return {
-    config: { ...config, ...killSwitches, killSwitches, notificationThresholds, liveAccessPolicy },
+    config: {
+      ...config,
+      ...killSwitches,
+      ...batch4SafetySwitches,
+      killSwitches,
+      batch4SafetySwitches,
+      notificationThresholds,
+      liveAccessPolicy
+    },
     killSwitches,
+    batch4SafetySwitches,
     notificationThresholds,
     liveAccessPolicy,
     liveCounters,
@@ -1213,6 +1335,8 @@ async function handleGoLiveStatus(env, saToken, actor, body, fetcher, corsHeader
     counterMode: status.config.counterMode,
     goLiveVerifiedAt: status.config.goLiveVerifiedAt,
     killSwitches: status.killSwitches,
+    ...status.batch4SafetySwitches,
+    batch4SafetySwitches: status.batch4SafetySwitches,
     notificationThresholds: status.notificationThresholds,
     config: status.config,
     liveAccessPolicy: status.liveAccessPolicy,
@@ -1266,11 +1390,14 @@ async function handlePromotePilotToLive(env, saToken, actor, body, fetcher, cors
     const existing = snapMap.get(cfgName)?.data || {};
 
     // Strictly update ops_system_config/default ONLY — 100% of ops_suppliers (328 NCC + emailVerified) remain untouched!
+    // Batch 4 Go-Live Safety Switches ALWAYS remain OFF unless explicitly enabled by Founder.
     tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', {
       ...existing,
       activeDataEnv: 'live',
       counterMode: 'live_locked',
       gmailSendMode: canSendLiveMail ? (existing.gmailSendMode || 'preview_only') : 'preview_only',
+      quyOmMailWatcherEnabled: existing.quyOmMailWatcherEnabled === true,
+      mbAutoReceiptLiveEnabled: existing.mbAutoReceiptLiveEnabled === true,
       goLiveVerifiedAt: nowIso,
       goLivePromotedBy: actor.email,
       updatedBy: actor.email,
@@ -1299,6 +1426,8 @@ async function handlePromotePilotToLive(env, saToken, actor, body, fetcher, cors
     counterMode: 'live_locked',
     goLiveVerifiedAt: nowIso,
     killSwitches: status.killSwitches,
+    ...status.batch4SafetySwitches,
+    batch4SafetySwitches: status.batch4SafetySwitches,
     liveAccessPolicy: evaluateLiveAccessPolicy({ activeDataEnv: 'live', ...status.killSwitches }),
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true,
@@ -2962,6 +3091,534 @@ async function handleSeedPilotThe14(env, saToken, actor, fetcher, corsHeaders) {
   }, 200, corsHeaders);
 }
 
+// ==================== BATCH 4 (v6.8.31): GO-LIVE SAFETY SWITCHES + SHA-256 BACKUP & 100% TEST DATA CLEANUP ====================
+
+const OPERATIONAL_CLEANUP_COLLECTIONS = Object.freeze([
+  OPS_COLLECTIONS.ORDERS,
+  OPS_COLLECTIONS.ORDER_ITEMS,
+  OPS_COLLECTIONS.VOUCHERS_CASH,
+  OPS_COLLECTIONS.BANK_TRANSACTIONS,
+  OPS_COLLECTIONS.PAYMENT_ALLOCATIONS,
+  OPS_COLLECTIONS.INVOICE_REQUESTS,
+  OPS_COLLECTIONS.COMMISSIONS,
+  OPS_COLLECTIONS.ORDER_COMMENTS,
+  OPS_COLLECTIONS.NOTIFICATIONS,
+  OPS_COLLECTIONS.ORDER_INDEX,
+  OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE,
+  OPS_COLLECTIONS.PILOT_SHEET_MIRRORS,
+  OPS_COLLECTIONS.STAFF_PROFILES,
+  OPS_COLLECTIONS.SALES_POINTS_LEDGER,
+  OPS_COLLECTIONS.SALES_POINTS_SUMMARY,
+  OPS_COLLECTIONS.SALES_POINTS_PAYOUTS,
+  OPS_COLLECTIONS.ALLOTMENT_SPLITS,
+  OPS_COLLECTIONS.ALLOTMENT_NIGHTS,
+  OPS_COLLECTIONS.ALLOTMENT_EVENTS,
+  OPS_COLLECTIONS.QR_WEBHOOK_EVENTS,
+  'portal_orders',
+  'portal_admins',
+  OPS_COLLECTIONS.CTV_VOUCHERS,
+  OPS_COLLECTIONS.VOUCHER_HOLDS
+]);
+
+const COMMIT_VOUCHER_PROTECTED_COLLECTIONS = new Set([
+  OPS_COLLECTIONS.SUPPLIER_COMMITS,
+  OPS_COLLECTIONS.FUND_LEDGERS
+]);
+
+const TEMPLATE_CONFIG_PROTECTED_COLLECTIONS = new Set([
+  OPS_COLLECTIONS.SYSTEM_CONFIG,
+  OPS_COLLECTIONS.VOUCHER_CAMPAIGNS,
+  OPS_COLLECTIONS.DEAL_PROGRAMS
+]);
+
+const NEVER_DELETE_IMMUTABLE_COLLECTIONS = new Set([
+  OPS_COLLECTIONS.TEST_CLEANUP_BACKUPS,
+  OPS_COLLECTIONS.AUDIT_LOGS,
+  OPS_COLLECTIONS.MAIL_CREDENTIALS,
+  OPS_COLLECTIONS.SUPPLIERS,
+  OPS_COLLECTIONS.FACILITIES,
+  OPS_COLLECTIONS.COMMISSION_POLICIES
+]);
+
+const PROTECTED_SCAN_COLLECTIONS = Object.freeze([
+  OPS_COLLECTIONS.SUPPLIER_COMMITS,
+  OPS_COLLECTIONS.FUND_LEDGERS,
+  'portal_public',
+  OPS_COLLECTIONS.SYSTEM_CONFIG,
+  OPS_COLLECTIONS.VOUCHER_CAMPAIGNS,
+  OPS_COLLECTIONS.DEAL_PROGRAMS
+]);
+
+function isHardProtectedTarget(collection, docId) {
+  const col = String(collection || '').trim();
+  const id = String(docId || '').trim();
+  if (!col || !id) return true;
+  if (COMMIT_VOUCHER_PROTECTED_COLLECTIONS.has(col)) return true;
+  if (TEMPLATE_CONFIG_PROTECTED_COLLECTIONS.has(col)) return true;
+  if (NEVER_DELETE_IMMUTABLE_COLLECTIONS.has(col)) return true;
+  if (col === 'portal_public') return true;
+  return false;
+}
+
+function getDeletableTestReason(collection, docId, data = {}, actor = null) {
+  if (isHardProtectedTarget(collection, docId)) return '';
+  const col = String(collection || '').trim();
+  const idClean = String(docId || '').trim();
+  const idLower = idClean.toLowerCase();
+  const actorEmailLower = String(actor?.email || '').trim().toLowerCase();
+  if (col === 'portal_admins' && (idLower === SUPER_ADMIN_EMAIL || (actorEmailLower && idLower === actorEmailLower))) {
+    return '';
+  }
+
+  const d = data && typeof data === 'object' ? data : {};
+  const envStr = String(d.dataEnv || '').trim().toLowerCase();
+  const isTestFlag = d.isTest === true;
+  const isTestCtvAdminFlag = d.isTestCtvAdmin === true;
+  const isPilotDummyFlag = d.isPilotDummy === true;
+  const idUpper = idClean.toUpperCase();
+  const orderCodeUpper = String(d.orderCode || '').trim().toUpperCase();
+  const isKnownPilotConflict = (idUpper === 'TIMESBK9126' || orderCodeUpper === 'TIMESBK9126') && envStr !== 'live';
+
+  // Real Live operational records are strictly protected unless explicitly flagged as TEST
+  if (envStr === 'live' && !isTestFlag && !isTestCtvAdminFlag && !isPilotDummyFlag) {
+    return '';
+  }
+
+  if (envStr === 'pilot') return 'dataEnv_pilot';
+  if (isTestFlag) return 'isTest_true';
+  if (isTestCtvAdminFlag) return 'isTestCtvAdmin_true';
+  if (isPilotDummyFlag) return 'isPilotDummy_true';
+  if (isKnownPilotConflict) return 'pilot_conflict_TIMESBK9126';
+  return '';
+}
+
+function classifyProtectionCategory(collection, docId) {
+  const col = String(collection || '').trim();
+  const id = String(docId || '').trim();
+  if (COMMIT_VOUCHER_PROTECTED_COLLECTIONS.has(col) || (col === 'portal_public' && /^voucher/i.test(id))) {
+    return 'commit_voucher';
+  }
+  if (TEMPLATE_CONFIG_PROTECTED_COLLECTIONS.has(col) || col === 'portal_public') {
+    return 'template_config';
+  }
+  return 'real_live_data';
+}
+
+function canonicalizeForSha256(value) {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeForSha256(item)).join(',')}]`;
+  }
+  const keys = Object.keys(value).sort();
+  const parts = [];
+  for (const k of keys) {
+    if (value[k] === undefined) continue;
+    parts.push(`${JSON.stringify(k)}:${canonicalizeForSha256(value[k])}`);
+  }
+  return `{${parts.join(',')}}`;
+}
+
+async function scanTestCleanupInventory(env, saToken, actor, fetcher) {
+  const allCollections = [...OPERATIONAL_CLEANUP_COLLECTIONS, ...PROTECTED_SCAN_COLLECTIONS];
+  const results = await Promise.all(
+    allCollections.map(async (col) => {
+      const docs = await fsDrainCollection(env, saToken, col, { pageSize: 300, maxDocs: 600, maxPages: 2 }, fetcher).catch(() => []);
+      return { col, docs: Array.isArray(docs) ? docs : [] };
+    })
+  );
+
+  const deletableTestRecords = [];
+  const protectedSkippedRecords = [];
+  const deletableByCollection = {};
+  let realDataProtectedCount = 0;
+  let commitVoucherProtectedCount = 0;
+  let templatesProtectedCount = 0;
+
+  for (const { col, docs } of results) {
+    for (const row of docs) {
+      const docId = String(row?.id || '').trim();
+      if (!docId) continue;
+      const data = row?.data && typeof row.data === 'object' ? row.data : {};
+      const pathStr = `${col}/${docId}`;
+      const deleteReason = getDeletableTestReason(col, docId, data, actor);
+      if (deleteReason) {
+        deletableTestRecords.push({
+          collection: col,
+          docId,
+          path: pathStr,
+          matchedReason: deleteReason,
+          dataEnv: String(data.dataEnv || ''),
+          data
+        });
+        deletableByCollection[col] = (deletableByCollection[col] || 0) + 1;
+      } else {
+        const protectionCategory = classifyProtectionCategory(col, docId);
+        if (protectionCategory === 'commit_voucher') {
+          commitVoucherProtectedCount += 1;
+        } else if (protectionCategory === 'template_config') {
+          templatesProtectedCount += 1;
+        } else {
+          realDataProtectedCount += 1;
+        }
+        protectedSkippedRecords.push({
+          collection: col,
+          docId,
+          path: pathStr,
+          protectionCategory,
+          dataEnv: String(data.dataEnv || '')
+        });
+      }
+    }
+  }
+
+  deletableTestRecords.sort((a, b) => a.path.localeCompare(b.path));
+  protectedSkippedRecords.sort((a, b) => a.path.localeCompare(b.path));
+
+  return {
+    deletableTestRecords,
+    deletableByCollection,
+    protectedSkippedRecords,
+    realDataProtectedCount,
+    commitVoucherProtectedCount,
+    templatesProtectedCount
+  };
+}
+
+async function handleSetBatch4SafetySwitches(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+  if (!isStrictFounder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SUPER_ADMIN_REQUIRED',
+        message: 'Chi Founder / SuperAdmin moi co quyen bat/tat cong tac an toan Go-Live.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const cfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default');
+    const snapMap = await tx.batchGet([cfgName]);
+    const existing = snapMap.get(cfgName)?.data || {};
+    const prev = extractBatch4SafetySwitchesFromDocs({ financeLiveConfig: existing.financeLiveConfig }, existing);
+    const next = {
+      quyOmMailWatcherEnabled: body?.quyOmMailWatcherEnabled !== undefined
+        ? Boolean(body.quyOmMailWatcherEnabled)
+        : prev.quyOmMailWatcherEnabled,
+      mbAutoReceiptLiveEnabled: body?.mbAutoReceiptLiveEnabled !== undefined
+        ? Boolean(body.mbAutoReceiptLiveEnabled)
+        : prev.mbAutoReceiptLiveEnabled
+    };
+    const existingFin = existing.financeLiveConfig && typeof existing.financeLiveConfig === 'object'
+      ? existing.financeLiveConfig
+      : {};
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', {
+      ...existing,
+      ...next,
+      financeLiveConfig: {
+        ...existingFin,
+        ...next
+      },
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    });
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'set_batch4_safety_switches',
+      entityType: 'system_config',
+      entityId: 'default',
+      dataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot',
+      detail: { ...next }
+    });
+    return next;
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    ...saved,
+    batch4SafetySwitches: saved,
+    updatedAt: nowIso,
+    updatedBy: actor.email
+  }, 200, corsHeaders);
+}
+
+async function handleInventoryTestDataDryRun(env, saToken, actor, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+  if (!isStrictFounder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SUPER_ADMIN_REQUIRED',
+        message: 'Chi Founder / SuperAdmin moi co quyen kiem ke du lieu TEST.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const inv = await scanTestCleanupInventory(env, saToken, actor, fetcher);
+  const deletablePreview = inv.deletableTestRecords.slice(0, 200).map((r) => ({
+    collection: r.collection,
+    docId: r.docId,
+    path: r.path,
+    matchedReason: r.matchedReason,
+    dataEnv: r.dataEnv
+  }));
+  const protectedPreview = inv.protectedSkippedRecords.slice(0, 200);
+
+  return jsonResponse({
+    ok: true,
+    dryRun: true,
+    deletableCount: inv.deletableTestRecords.length,
+    deletableByCollection: inv.deletableByCollection,
+    deletableTestRecords: deletablePreview,
+    idsPreview: deletablePreview.map((r) => r.path),
+    protectedSkippedCount: inv.protectedSkippedRecords.length,
+    protectedSkippedRecords: protectedPreview,
+    realDataProtectedCount: inv.realDataProtectedCount,
+    commitVoucherProtectedCount: inv.commitVoucherProtectedCount,
+    templatesProtectedCount: inv.templatesProtectedCount
+  }, 200, corsHeaders);
+}
+
+async function handleBackupTestDataSha256(env, saToken, actor, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+  if (!isStrictFounder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SUPER_ADMIN_REQUIRED',
+        message: 'Chi Founder / SuperAdmin moi co quyen sao luu snapshot du lieu TEST.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const inv = await scanTestCleanupInventory(env, saToken, actor, fetcher);
+  const snapshotPayload = {
+    schemaVersion: 'v6.8.31-test-cleanup-backup-v1',
+    recordCount: inv.deletableTestRecords.length,
+    records: inv.deletableTestRecords.map((r) => ({
+      collection: r.collection,
+      docId: r.docId,
+      path: r.path,
+      matchedReason: r.matchedReason,
+      data: r.data
+    }))
+  };
+  const canonicalJson = canonicalizeForSha256(snapshotPayload);
+  const backupSha256 = await sha256HexEdge(canonicalJson);
+  const nowIso = new Date().toISOString();
+  const vn = getVnDateParts();
+  const backupId = `BKP_TEST_${vn.isoDate.replace(/-/g, '')}_${backupSha256.slice(0, 12).toUpperCase()}`;
+
+  const backupReceipt = {
+    backupId,
+    backupSha256,
+    recordCount: inv.deletableTestRecords.length,
+    collectionsSummary: inv.deletableByCollection,
+    recordPaths: inv.deletableTestRecords.slice(0, 1000).map((r) => r.path),
+    realDataProtectedCount: inv.realDataProtectedCount,
+    commitVoucherProtectedCount: inv.commitVoucherProtectedCount,
+    templatesProtectedCount: inv.templatesProtectedCount,
+    snapshotBytes: canonicalJson.length,
+    createdAt: nowIso,
+    actorEmail: actor.email,
+    immutable: true
+  };
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    tx.set(OPS_COLLECTIONS.TEST_CLEANUP_BACKUPS, backupId, backupReceipt);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'backup_test_data_sha256',
+      entityType: 'test_cleanup_backup',
+      entityId: backupId,
+      dataEnv: 'pilot',
+      detail: {
+        backupId,
+        backupSha256,
+        recordCount: inv.deletableTestRecords.length,
+        realDataProtectedCount: inv.realDataProtectedCount,
+        commitVoucherProtectedCount: inv.commitVoucherProtectedCount,
+        templatesProtectedCount: inv.templatesProtectedCount
+      }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    backupId,
+    backupSha256,
+    recordCount: inv.deletableTestRecords.length,
+    createdAt: nowIso,
+    actorEmail: actor.email,
+    collectionsSummary: inv.deletableByCollection,
+    realDataProtectedCount: inv.realDataProtectedCount,
+    commitVoucherProtectedCount: inv.commitVoucherProtectedCount,
+    templatesProtectedCount: inv.templatesProtectedCount
+  }, 200, corsHeaders);
+}
+
+async function handleExecuteTestDataCleanup(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+
+  // Factor 1: SuperAdmin / Founder RBAC
+  if (!isStrictFounder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SUPER_ADMIN_REQUIRED',
+        message: 'Chi Founder / SuperAdmin moi co quyen don sach du lieu TEST.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  // Factor 2: Valid backupId in ops_test_cleanup_backups AND exact matching backupSha256
+  const backupId = cleanOpsDocId(body?.backupId || '', 96);
+  const providedSha256 = String(body?.backupSha256 || '').trim().toLowerCase();
+  if (!backupId || !/^[a-f0-9]{64}$/.test(providedSha256)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'BACKUP_SHA256_REQUIRED_OR_MISMATCH',
+        message: 'Bat buoc phai co backupId va ma kiem dinh SHA-256 hop le truoc khi don du lieu TEST.'
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  const backupDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.TEST_CLEANUP_BACKUPS, backupId, fetcher).catch(() => null);
+  const storedSha256 = String(backupDoc?.data?.backupSha256 || '').trim().toLowerCase();
+  if (!backupDoc || !backupDoc.data || !/^[a-f0-9]{64}$/.test(storedSha256) || !timingSafeEqualStr(storedSha256, providedSha256)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'BACKUP_SHA256_REQUIRED_OR_MISMATCH',
+        message: 'Ban sao luu SHA-256 khong ton tai hoac khong khop trong ops_test_cleanup_backups.'
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  // Factor 3: Explicit confirmPhrase === 'XOA DU LIEU TEST'
+  const confirmPhrase = String(body?.confirmPhrase || '').trim();
+  if (confirmPhrase !== 'XOA DU LIEU TEST') {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'CONFIRM_PHRASE_REQUIRED',
+        message: 'Vui long nhap chinh xac cum tu xac nhan "XOA DU LIEU TEST".'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const inv = await scanTestCleanupInventory(env, saToken, actor, fetcher);
+  const nowIso = new Date().toISOString();
+  const verifiedToDelete = [];
+  const deletedByCollection = {};
+
+  for (const rec of inv.deletableTestRecords) {
+    // Re-check hard protection & strict test predicate before every single delete
+    if (isHardProtectedTarget(rec.collection, rec.docId)) continue;
+    const verifiedReason = getDeletableTestReason(rec.collection, rec.docId, rec.data, actor);
+    if (!verifiedReason) continue;
+    verifiedToDelete.push(rec);
+    deletedByCollection[rec.collection] = (deletedByCollection[rec.collection] || 0) + 1;
+  }
+
+  const CHUNK_SIZE = 180;
+  let deletedCount = 0;
+
+  if (verifiedToDelete.length === 0) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'execute_test_data_cleanup',
+        entityType: 'test_cleanup_backup',
+        entityId: backupId,
+        dataEnv: 'pilot',
+        detail: {
+          backupId,
+          backupSha256: storedSha256,
+          deletedCount: 0,
+          remainingTestRecords: 0,
+          realDataProtectedCount: inv.realDataProtectedCount,
+          commitVoucherProtectedCount: inv.commitVoucherProtectedCount,
+          templatesProtectedCount: inv.templatesProtectedCount
+        }
+      });
+    }, { fetcher });
+  } else {
+    for (let i = 0; i < verifiedToDelete.length; i += CHUNK_SIZE) {
+      const chunk = verifiedToDelete.slice(i, i + CHUNK_SIZE);
+      const isLastChunk = i + CHUNK_SIZE >= verifiedToDelete.length;
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        for (const rec of chunk) {
+          if (isHardProtectedTarget(rec.collection, rec.docId)) continue;
+          if (!getDeletableTestReason(rec.collection, rec.docId, rec.data, actor)) continue;
+          tx.delete(rec.collection, rec.docId);
+          deletedCount += 1;
+        }
+        if (isLastChunk) {
+          appendOpsAuditInTx(tx, {
+            actor,
+            action: 'execute_test_data_cleanup',
+            entityType: 'test_cleanup_backup',
+            entityId: backupId,
+            dataEnv: 'pilot',
+            detail: {
+              backupId,
+              backupSha256: storedSha256,
+              deletedCount,
+              deletedByCollection,
+              remainingTestRecords: Math.max(0, inv.deletableTestRecords.length - deletedCount),
+              realDataProtectedCount: inv.realDataProtectedCount,
+              commitVoucherProtectedCount: inv.commitVoucherProtectedCount,
+              templatesProtectedCount: inv.templatesProtectedCount
+            }
+          });
+        }
+      }, { fetcher });
+    }
+  }
+
+  const remainingTestRecords = Math.max(0, inv.deletableTestRecords.length - deletedCount);
+
+  return jsonResponse({
+    ok: true,
+    deletedCount,
+    deletedByCollection,
+    remainingTestRecords,
+    realDataUntouched: true,
+    commitVoucherUntouched: true,
+    templatesUntouched: true,
+    realDataProtectedCount: inv.realDataProtectedCount,
+    commitVoucherProtectedCount: inv.commitVoucherProtectedCount,
+    templatesProtectedCount: inv.templatesProtectedCount,
+    backupId,
+    backupSha256: storedSha256,
+    executedAt: nowIso,
+    actorEmail: actor.email
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -3005,6 +3662,18 @@ export async function onRequestPost(context) {
     }
     if (action === 'set_kill_switches') {
       return await handleSetKillSwitches(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'set_batch4_safety_switches' || action === 'set_safety_switches') {
+      return await handleSetBatch4SafetySwitches(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'inventory_test_data_dry_run') {
+      return await handleInventoryTestDataDryRun(env, auth.saToken, auth.actor, fetcher, corsHeaders);
+    }
+    if (action === 'backup_test_data_sha256') {
+      return await handleBackupTestDataSha256(env, auth.saToken, auth.actor, fetcher, corsHeaders);
+    }
+    if (action === 'execute_test_data_cleanup') {
+      return await handleExecuteTestDataCleanup(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'update_counter_seed') {
       return await handleUpdateCounterSeed(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
