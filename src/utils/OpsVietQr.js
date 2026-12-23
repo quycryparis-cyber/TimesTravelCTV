@@ -6,11 +6,42 @@
  */
 import { bindVndMoneyInput, formatVndDot } from './CurrencyMarkupInput.js';
 
+export const VIETQR_FUND_ACCOUNT_GROUPS = Object.freeze({
+  COMPANY_BANK: Object.freeze({ key: 'COMPANY_BANK', label: 'TK Công ty', qrCtvAllowed: true }),
+  PL_ACCOUNT: Object.freeze({ key: 'PL_ACCOUNT', label: 'TK PL', qrCtvAllowed: false }),
+  NTS_ACCOUNT: Object.freeze({ key: 'NTS_ACCOUNT', label: 'TK NTS', qrCtvAllowed: false }),
+  OTHER_SOURCE: Object.freeze({ key: 'OTHER_SOURCE', label: 'Nguồn khác', qrCtvAllowed: false })
+});
+
+export function normalizeVietQrAccountGroup(raw) {
+  const s = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (!s || s === 'COMPANY_BANK' || s === 'COMPANY_ACCOUNT' || s === 'TK_CONG_TY' || s === 'CONGTY' || s === 'COMPANY') {
+    return 'COMPANY_BANK';
+  }
+  if (s === 'PL_ACCOUNT' || s === 'TK_PL' || s === 'PL') return 'PL_ACCOUNT';
+  if (s === 'NTS_ACCOUNT' || s === 'TK_NTS' || s === 'NTS') return 'NTS_ACCOUNT';
+  return 'OTHER_SOURCE';
+}
+
+export function isQrCtvEligibleAccount(bankAccountOrGroup) {
+  if (typeof bankAccountOrGroup === 'string') {
+    return normalizeVietQrAccountGroup(bankAccountOrGroup) === 'COMPANY_BANK';
+  }
+  if (!bankAccountOrGroup || typeof bankAccountOrGroup !== 'object') return true;
+  const raw = bankAccountOrGroup.fundAccountGroup ?? bankAccountOrGroup.accountGroup ?? '';
+  return normalizeVietQrAccountGroup(raw) === 'COMPANY_BANK';
+}
+
+export function filterQrEligibleBankAccounts(bankAccounts = []) {
+  return (Array.isArray(bankAccounts) ? bankAccounts : []).filter((acc) => acc && isQrCtvEligibleAccount(acc));
+}
+
 export const PILOT_MOCK_BANK_ACCOUNT = Object.freeze({
   bankBin: '970400',
   bankName: 'NGÂN HÀNG MẪU TEST PILOT',
   accountNumber: '000000000000',
-  accountHolder: 'MAU TEST PILOT TIMES TRAVEL'
+  accountHolder: 'MAU TEST PILOT TIMES TRAVEL',
+  accountGroup: 'COMPANY_BANK'
 });
 
 function tlv(id, value) {
@@ -44,6 +75,7 @@ function normalizeMemoAscii(raw) {
 export function buildVietQrPayload({
   dataEnv = 'pilot',
   bankAccount = null,
+  accountGroup = '',
   amount = 0,
   orderCode = '',
   remainingReceivable = null,
@@ -52,6 +84,17 @@ export function buildVietQrPayload({
   const cleanCode = String(orderCode || '').trim().toUpperCase();
   if (!cleanCode) {
     return { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Gắn mã nội bộ để tạo QR.' };
+  }
+  // Strict 4-account-group policy: VietQR & CTV transfers ONLY permit COMPANY_BANK (TK Công ty)
+  const rawGroup = accountGroup || bankAccount?.fundAccountGroup || bankAccount?.accountGroup || '';
+  const resolvedAccountGroup = normalizeVietQrAccountGroup(rawGroup);
+  if (resolvedAccountGroup !== 'COMPANY_BANK') {
+    return {
+      ok: false,
+      error: 'QR_ACCOUNT_GROUP_NOT_COMPANY_BANK',
+      accountGroup: resolvedAccountGroup,
+      message: 'Mã VietQR và chuyển khoản CTV chỉ được phép dùng Tài khoản Công ty (TK Công ty). Không dùng TK PL, TK NTS hoặc Nguồn khác.'
+    };
   }
   const intAmount = Math.round(Number(amount) || 0);
   const hasRemCheck = remainingReceivable !== null && remainingReceivable !== undefined && remainingReceivable !== '';
@@ -90,7 +133,7 @@ export function buildVietQrPayload({
         message: 'Chưa cấu hình tài khoản ngân hàng công ty hợp lệ (BIN 6 số + STK) trong Cài đặt Tài chính.'
       };
     }
-    bankUsed = { bankBin: bin, bankName: bName, accountNumber: acc, accountHolder: holder };
+    bankUsed = { bankBin: bin, bankName: bName, accountNumber: acc, accountHolder: holder, accountGroup: 'COMPANY_BANK' };
     isPilotMock = false;
   }
 
@@ -116,6 +159,8 @@ export function buildVietQrPayload({
     ok: true,
     isPilotMock,
     pilotBannerText: isPilotMock ? 'MẪU TEST PILOT — DỮ LIỆU GIẢ, KHÔNG CHUYỂN TIỀN THẬT' : '',
+    accountGroup: 'COMPANY_BANK',
+    isQrEligibleAccountGroup: true,
     bankAccountUsed: bankUsed,
     amount: intAmount,
     memo,
@@ -501,7 +546,8 @@ export function openOrderPaymentQrModal({
   if (!doc) return null;
   const orderCode = String(order.orderCode || '').trim().toUpperCase();
   const remaining = Math.max(0, Math.round(Number(order.remainingReceivable ?? Math.max(0, (Number(order.totalReceivable) || 0) - (Number(order.actualReceived) || 0))) || 0));
-  const defaultBank = Array.isArray(bankAccounts) && bankAccounts.length ? bankAccounts[0] : null;
+  const companyBanks = filterQrEligibleBankAccounts(bankAccounts);
+  const defaultBank = companyBanks.length ? companyBanks[0] : null;
   const isLive = String(dataEnv || 'pilot').toLowerCase() === 'live';
 
   const backdrop = doc.createElement('div');
@@ -575,7 +621,8 @@ export function mountInlineOrderPaymentQr({
   const orderCode = String(order.orderCode || '').trim().toUpperCase();
   const isPendingAttach = Boolean(pendingAttach || order.pendingAttach || !orderCode || /^PENDING/i.test(orderCode));
   const remaining = Math.max(0, Math.round(Number(order.remainingReceivable ?? Math.max(0, (Number(order.totalReceivable) || 0) - (Number(order.actualReceived) || 0))) || 0));
-  const defaultBank = Array.isArray(bankAccounts) && bankAccounts.length ? bankAccounts[0] : null;
+  const companyBanks = filterQrEligibleBankAccounts(bankAccounts);
+  const defaultBank = companyBanks.length ? companyBanks[0] : null;
   const isLive = String(dataEnv || 'pilot').toLowerCase() === 'live';
 
   const root = doc.createElement('div');

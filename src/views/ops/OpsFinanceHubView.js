@@ -115,6 +115,16 @@ function normalizeHubSummary(res = {}) {
     ?? counts.pendingPtcCount
     ?? 0
   ) || 0);
+  const qrAutoReceiptCount = Math.max(0, Number(
+    counts.qrAutoReceiptCount
+    ?? s.qrAutoReceiptCount
+    ?? 0
+  ) || 0);
+  const mbAutoReceiptLiveEnabled = Boolean(
+    s.mbAutoReceiptLiveEnabled === true
+    || counts.mbAutoReceiptLiveEnabled === true
+    || res?.mbAutoReceiptLiveEnabled === true
+  );
   const unallocatedTxCount = Math.max(0, Number(
     counts.unallocatedTxCount
     ?? counts.unallocatedGdCount
@@ -174,6 +184,8 @@ function normalizeHubSummary(res = {}) {
     totalPendingTasks,
     recheckOrdersCount,
     pendingReceiptsCount,
+    qrAutoReceiptCount,
+    mbAutoReceiptLiveEnabled,
     unallocatedTxCount,
     unallocatedAmount,
     reviewQueueCount,
@@ -183,6 +195,13 @@ function normalizeHubSummary(res = {}) {
     customerRefundOrdersCount
   };
 }
+
+const HUB_FUND_ACCOUNT_GROUP_CHIPS = Object.freeze([
+  { key: 'COMPANY_BANK', label: 'TK Công ty' },
+  { key: 'PL_ACCOUNT', label: 'TK PL' },
+  { key: 'NTS_ACCOUNT', label: 'TK NTS' },
+  { key: 'OTHER_SOURCE', label: 'Nguồn khác' }
+]);
 
 const SECTION_META = Object.freeze({
   thuchi: { label: 'Thu/Chi', route: 'reconcile', mode: 'thuchi' },
@@ -218,6 +237,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   let loadingSummary = true;
   let summaryError = '';
   let summary = normalizeHubSummary({});
+  let qrStaffPointsSummary = {
+    rows: [],
+    totals: { staffCount: 0, qrAutoPaidOrdersCount: 0, qrPointsTotal: 0, qrPointsValueVnd: 0 },
+    mbAutoReceiptLiveEnabled: false
+  };
   let tasksExpanded = false;
   let seeding = false;
 
@@ -242,12 +266,34 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     if (activeSection === 'hub') renderHub();
 
     try {
-      if (ctx.client && typeof ctx.client.getFinanceHubSummary === 'function') {
-        const res = await ctx.client.getFinanceHubSummary({});
-        if (destroyed) return;
-        summary = normalizeHubSummary(res);
+      const [sumRes, qrPtsRes] = await Promise.all([
+        ctx.client && typeof ctx.client.getFinanceHubSummary === 'function'
+          ? ctx.client.getFinanceHubSummary({})
+          : Promise.resolve({}),
+        ctx.client && typeof ctx.client.getQrStaffPointsSummary === 'function'
+          ? ctx.client.getQrStaffPointsSummary({}).catch(() => null)
+          : (ctx.client && typeof ctx.client.listQrStaffPoints === 'function'
+              ? ctx.client.listQrStaffPoints({}).catch(() => null)
+              : Promise.resolve(null))
+      ]);
+      if (destroyed) return;
+      summary = normalizeHubSummary(sumRes);
+      if (qrPtsRes && Array.isArray(qrPtsRes.rows)) {
+        qrStaffPointsSummary = {
+          rows: qrPtsRes.rows,
+          totals: qrPtsRes.totals || {
+            staffCount: qrPtsRes.rows.length,
+            qrAutoPaidOrdersCount: qrPtsRes.rows.reduce((s, r) => s + (Number(r.qrAutoPaidOrdersCount) || 0), 0),
+            qrPointsTotal: qrPtsRes.rows.reduce((s, r) => s + (Number(r.qrPointsTotal) || 0), 0),
+            qrPointsValueVnd: qrPtsRes.rows.reduce((s, r) => s + (Number(r.qrPointsValueVnd) || 0), 0)
+          },
+          mbAutoReceiptLiveEnabled: qrPtsRes.mbAutoReceiptLiveEnabled === true
+        };
       } else {
-        summary = normalizeHubSummary({});
+        qrStaffPointsSummary = {
+          ...qrStaffPointsSummary,
+          mbAutoReceiptLiveEnabled: summary.mbAutoReceiptLiveEnabled === true
+        };
       }
     } catch (err) {
       if (destroyed) return;
@@ -636,6 +682,118 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     }
 
     root.appendChild(navList);
+
+    // 3b. Quick Filters: QR tự lập phiếu | Phiếu thu chờ & 4 Account Groups (TK Công ty / TK PL / TK NTS / Nguồn khác)
+    const qrQuickBar = el(doc, 'section', 'ops-card');
+    qrQuickBar.setAttribute('data-finance-hub-qr-filters', 'true');
+    qrQuickBar.style.marginTop = '12px';
+    qrQuickBar.appendChild(el(doc, 'div', 'ops-fin-m1-sec-label', 'BỘ LỌC NHANH VIETQR & 4 NHÓM TÀI KHOẢN'));
+
+    const quickRow = el(doc, 'div', 'ops-fin-pill-row');
+    quickRow.style.margin = '8px 0';
+    const qrAutoBtn = el(
+      doc,
+      'button',
+      'ops-fin-pill-btn',
+      `QR tự lập phiếu${summary.qrAutoReceiptCount > 0 ? ` (${summary.qrAutoReceiptCount})` : ''}`
+    );
+    qrAutoBtn.type = 'button';
+    qrAutoBtn.setAttribute('data-quick-filter', 'qr_auto_receipt');
+    qrAutoBtn.addEventListener('click', () => openSection('thuchi', { tab: 'PT', voucherFilter: 'qr_auto_receipt', qrAutoOnly: true }));
+
+    const ptcQuickBtn = el(
+      doc,
+      'button',
+      'ops-fin-pill-btn',
+      `Phiếu thu chờ${summary.pendingReceiptsCount > 0 ? ` (${summary.pendingReceiptsCount})` : ''}`
+    );
+    ptcQuickBtn.type = 'button';
+    ptcQuickBtn.setAttribute('data-quick-filter', 'pending_ptc');
+    ptcQuickBtn.addEventListener('click', () => openSection('thuchi', { tab: 'PTC', voucherFilter: 'pending_ptc' }));
+    quickRow.append(qrAutoBtn, ptcQuickBtn);
+
+    const groupRow = el(doc, 'div', 'ops-fin-pill-row');
+    for (const g of HUB_FUND_ACCOUNT_GROUP_CHIPS) {
+      const gb = el(doc, 'button', 'ops-fin-pill-btn', g.label);
+      gb.type = 'button';
+      gb.setAttribute('data-account-group-chip', g.key);
+      gb.addEventListener('click', () => openSection('thuchi', { tab: 'PT', accountGroup: g.key }));
+      groupRow.appendChild(gb);
+    }
+    qrQuickBar.append(quickRow, groupRow);
+    root.appendChild(qrQuickBar);
+
+    // 3c. Dedicated Separated Table: Điểm QR nhân sự (+1 QR point -> Chi phí Marketing; Manual CK = 0; Live OFF by default)
+    const qrSection = el(doc, 'section', 'ops-card');
+    qrSection.setAttribute('data-qr-staff-points-section', 'true');
+    qrSection.style.marginTop = '12px';
+
+    const qrHead = el(doc, 'div', 'ops-fin-m-card-top');
+    qrHead.append(
+      el(doc, 'h2', 'ops-section-title', 'Điểm QR nhân sự'),
+      el(
+        doc,
+        'span',
+        `ops-fin-pill-tag ${qrStaffPointsSummary.mbAutoReceiptLiveEnabled ? 'is-mint' : 'is-peach'}`,
+        qrStaffPointsSummary.mbAutoReceiptLiveEnabled
+          ? 'Tự lập phiếu QR Live: ĐANG BẬT'
+          : 'Tự lập phiếu QR Live: ĐANG TẮT (chờ chứng nhận MB Bank)'
+      )
+    );
+    qrSection.appendChild(qrHead);
+
+    qrSection.appendChild(el(
+      doc,
+      'p',
+      'ops-help',
+      'Bảng tách riêng điểm QR theo nhân sự (staffId): +1 điểm/đơn thanh toán đủ 100% qua VietQR động vào TK Công ty (Chi phí Marketing, không trừ hoa hồng). Chuyển khoản tay được 0 điểm QR.'
+    ));
+
+    const qrTableWrap = el(doc, 'div', 'ops-table-wrap');
+    const qrTable = el(doc, 'table', 'ops-table');
+    qrTable.setAttribute('data-qr-staff-points-table', 'true');
+    const thead = doc.createElement('thead');
+    const trHead = doc.createElement('tr');
+    ['Mã NV', 'Nhân sự', 'Đơn QR tự lập phiếu', 'Điểm QR (+1/đơn)', 'Chi phí Marketing'].forEach((h) => {
+      const th = doc.createElement('th');
+      th.textContent = h;
+      trHead.appendChild(th);
+    });
+    thead.appendChild(trHead);
+    qrTable.appendChild(thead);
+
+    const tbody = doc.createElement('tbody');
+    const qrRows = Array.isArray(qrStaffPointsSummary.rows) ? qrStaffPointsSummary.rows : [];
+    if (!qrRows.length) {
+      const tr = doc.createElement('tr');
+      const td = doc.createElement('td');
+      td.colSpan = 5;
+      td.className = 'ops-help';
+      td.textContent = 'Chưa có đơn hàng thanh toán tự động qua VietQR động (chuyển khoản tay được 0 điểm QR).';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const r of qrRows) {
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-qr-staff-row', String(r.staffId || ''));
+        [
+          String(r.staffId || '—'),
+          String(r.salesName || r.salesEmail || '—'),
+          String(Number(r.qrAutoPaidOrdersCount) || 0),
+          `+${Number(r.qrPointsTotal) || 0} điểm`,
+          `${formatVnd(Number(r.qrPointsValueVnd) || (Number(r.qrPointsTotal) || 0) * 1000)} (Chi phí Marketing)`
+        ].forEach((val) => {
+          const td = doc.createElement('td');
+          td.textContent = val;
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      }
+    }
+    qrTable.appendChild(tbody);
+    qrTableWrap.appendChild(qrTable);
+    qrSection.appendChild(qrTableWrap);
+    root.appendChild(qrSection);
 
     // 4. Bottom Soft Mint Note Box (Mẫu 1)
     const noteBox = el(doc, 'div', 'ops-fin-mint-note');

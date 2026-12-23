@@ -139,18 +139,49 @@ const PENDING_REASON_LABELS = Object.freeze({
 });
 
 const ACCOUNT_GROUP_OPTIONS = Object.freeze([
-  { value: 'COMPANY_ACCOUNT', label: 'Tài khoản công ty' },
+  { value: 'COMPANY_BANK', label: 'TK Công ty' },
+  { value: 'PL_ACCOUNT', label: 'TK PL' },
+  { value: 'NTS_ACCOUNT', label: 'TK NTS' },
+  { value: 'OTHER_SOURCE', label: 'Nguồn khác' },
+  { value: 'COMPANY_ACCOUNT', label: 'Tài khoản công ty (mặc định cũ)' },
   { value: 'PERSONAL_ACCOUNT', label: 'Tài khoản cá nhân' },
   { value: 'CASH', label: 'Tiền mặt' },
   { value: 'SUPPLIER_FUND_OFFSET', label: 'Bù trừ Quỹ / Công nợ NCC' }
 ]);
 
+const FUND_ACCOUNT_GROUP_CHIPS = Object.freeze([
+  { value: 'ALL', label: 'Tất cả TK' },
+  { value: 'COMPANY_BANK', label: 'TK Công ty' },
+  { value: 'PL_ACCOUNT', label: 'TK PL' },
+  { value: 'NTS_ACCOUNT', label: 'TK NTS' },
+  { value: 'OTHER_SOURCE', label: 'Nguồn khác' }
+]);
+
 const ACCOUNT_GROUP_SHORT = Object.freeze({
-  COMPANY_ACCOUNT: 'TK công ty',
+  COMPANY_BANK: 'TK Công ty',
+  PL_ACCOUNT: 'TK PL',
+  NTS_ACCOUNT: 'TK NTS',
+  OTHER_SOURCE: 'Nguồn khác',
+  COMPANY_ACCOUNT: 'TK Công ty',
   PERSONAL_ACCOUNT: 'TK cá nhân',
   CASH: 'Tiền mặt',
   SUPPLIER_FUND_OFFSET: 'Quỹ NCC'
 });
+
+function resolveUiFundAccountGroup(item) {
+  const raw = String(item?.fundAccountGroup || item?.accountGroup || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (!raw || raw === 'COMPANY_BANK' || raw === 'COMPANY_ACCOUNT' || raw === 'TK_CONG_TY' || raw === 'COMPANY') {
+    return 'COMPANY_BANK';
+  }
+  if (raw === 'PL_ACCOUNT' || raw === 'TK_PL' || raw === 'PL') return 'PL_ACCOUNT';
+  if (raw === 'NTS_ACCOUNT' || raw === 'TK_NTS' || raw === 'NTS') return 'NTS_ACCOUNT';
+  return 'OTHER_SOURCE';
+}
+
+function isVoucherQrAutoReceipt(v) {
+  if (!v || typeof v !== 'object') return false;
+  return String(v.sourceTag || '').trim().toUpperCase() === 'QR_AUTO_RECEIPT' || v.isVerifiedDynamicQr === true;
+}
 
 const BUSINESS_CATEGORIES_BY_TYPE = Object.freeze({
   PTC: [
@@ -513,11 +544,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   // Top mode: 'thuchi' (Mẫu 2) | 'congno' (Mẫu 3)
   let activeMode = String(params?.mode || '').toLowerCase() === 'congno' ? 'congno' : 'thuchi';
 
-  // Thu/Chi primary tabs: 'PTC' | 'PT' | 'PC' | 'UNALLOCATED' | 'CQ' | 'FUND_LEDGER' | 'REVIEW_QUEUE' | 'IMPORT_SHEET'
+  // Thu/Chi primary tabs: 'PTC' | 'PT' | 'PC' | 'UNALLOCATED' | 'CQ' | 'FUND_LEDGER' | 'REVIEW_QUEUE' | 'IMPORT_SHEET' | 'QR_STAFF_POINTS'
   const initTab = String(params?.tab || '').toUpperCase();
-  let thuchiTab = ['PTC', 'PT', 'PC', 'UNALLOCATED', 'CQ', 'FUND_LEDGER', 'REVIEW_QUEUE', 'IMPORT_SHEET'].includes(initTab)
+  let thuchiTab = ['PTC', 'PT', 'PC', 'UNALLOCATED', 'CQ', 'FUND_LEDGER', 'REVIEW_QUEUE', 'IMPORT_SHEET', 'QR_STAFF_POINTS'].includes(initTab)
     ? initTab
-    : 'PTC';
+    : (params?.qrAutoOnly === true || String(params?.voucherFilter || '').toLowerCase() === 'qr_auto_receipt' ? 'PT' : 'PTC');
   if (!canSeeActualPaid && thuchiTab === 'PC') thuchiTab = 'PTC';
 
   // Công nợ tabs: 'RECEIVABLE' | 'PAYABLE'
@@ -533,6 +564,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   let graceOrders = [];
   let fundLedgers = [];
   let reviewQueue = [];
+  let qrStaffPointsData = {
+    rows: [],
+    totals: { staffCount: 0, qrAutoPaidOrdersCount: 0, qrPointsTotal: 0, qrPointsValueVnd: 0 },
+    mbAutoReceiptLiveEnabled: false
+  };
   let pendingLoyaltyCount = 0;
   let reconcile2027RowCount = 0;
 
@@ -543,7 +579,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   // Filters
   let searchQuery = '';
   let filterPanelOpen = false;
-  let accountGroupFilter = 'ALL';
+  let voucherFilter = String(params?.voucherFilter || (params?.qrAutoOnly === true ? 'qr_auto_receipt' : 'ALL')).trim().toLowerCase();
+  if (!['all', 'qr_auto_receipt', 'pending_ptc'].includes(voucherFilter)) voucherFilter = 'all';
+  let accountGroupFilter = String(params?.accountGroup || params?.fundAccountGroup || 'ALL').trim().toUpperCase() || 'ALL';
   let monthFilter = '';
   let debtFilter = 'ALL'; // 'ALL' | 'OVERDUE' | 'REFUND'
   let fundLabelFilter = 'ALL';
@@ -668,7 +706,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     loadError = '';
     render();
     try {
-      const [vRes, txRes, ordRes, flRes, rqRes] = await Promise.all([
+      const [vRes, txRes, ordRes, flRes, rqRes, qrPtsRes] = await Promise.all([
         typeof ctx.client.listVouchers === 'function'
           ? ctx.client.listVouchers({ includeClosures: true }).catch(() => ({ vouchers: [] }))
           : Promise.resolve({ vouchers: [] }),
@@ -683,7 +721,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           : Promise.resolve({ ledgers: [] }),
         typeof ctx.client.listReconcileReviewQueue === 'function'
           ? ctx.client.listReconcileReviewQueue({}).catch(() => ({ items: [] }))
-          : Promise.resolve({ items: [] })
+          : Promise.resolve({ items: [] }),
+        typeof ctx.client.getQrStaffPointsSummary === 'function'
+          ? ctx.client.getQrStaffPointsSummary({}).catch(() => null)
+          : (typeof ctx.client.listQrStaffPoints === 'function'
+              ? ctx.client.listQrStaffPoints({}).catch(() => null)
+              : Promise.resolve(null))
       ]);
       if (destroyed) return;
 
@@ -734,6 +777,64 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       reviewQueue = Array.isArray(rqRes?.items)
         ? rqRes.items
         : (Array.isArray(rqRes?.queue) ? rqRes.queue : []);
+
+      if (qrPtsRes && Array.isArray(qrPtsRes.rows)) {
+        qrStaffPointsData = {
+          rows: qrPtsRes.rows,
+          totals: qrPtsRes.totals || {
+            staffCount: qrPtsRes.rows.length,
+            qrAutoPaidOrdersCount: qrPtsRes.rows.reduce((s, r) => s + (Number(r.qrAutoPaidOrdersCount) || 0), 0),
+            qrPointsTotal: qrPtsRes.rows.reduce((s, r) => s + (Number(r.qrPointsTotal) || 0), 0),
+            qrPointsValueVnd: qrPtsRes.rows.reduce((s, r) => s + (Number(r.qrPointsValueVnd) || 0), 0)
+          },
+          mbAutoReceiptLiveEnabled: qrPtsRes.mbAutoReceiptLiveEnabled === true
+        };
+      } else {
+        // Fallback summary derived from verified QR auto-receipt vouchers when API mock omits getQrStaffPointsSummary
+        const byStaff = new Map();
+        for (const v of vouchers) {
+          if (normalizeVoucherType(v) !== 'PT' || v.status === 'voided' || !isVoucherQrAutoReceipt(v)) continue;
+          const sid = String(v.salesStaffId || v.staffId || v.salesEmail || '').trim().toUpperCase();
+          if (!sid) continue;
+          if (!byStaff.has(sid)) {
+            byStaff.set(sid, {
+              staffId: sid,
+              salesName: String(v.salesName || sid),
+              salesEmail: String(v.salesEmail || ''),
+              orderSet: new Set(),
+              qrAutoReceiptAmountVnd: 0
+            });
+          }
+          const rec = byStaff.get(sid);
+          if (v.orderCode) rec.orderSet.add(String(v.orderCode).toUpperCase());
+          rec.qrAutoReceiptAmountVnd += Math.max(0, Math.round(Number(v.amount) || 0));
+        }
+        const rows = Array.from(byStaff.values()).map((rec) => {
+          const cnt = rec.orderSet.size;
+          return {
+            staffId: rec.staffId,
+            salesName: rec.salesName,
+            salesEmail: rec.salesEmail,
+            qrAutoPaidOrdersCount: cnt,
+            qrPointsTotal: cnt,
+            qrPointsValueVnd: cnt * 1000,
+            qrAutoReceiptAmountVnd: rec.qrAutoReceiptAmountVnd,
+            expenseGroup: 'MARKETING_EXPENSE',
+            expenseGroupLabel: 'Chi phí Marketing',
+            deductedFromCommission: false
+          };
+        });
+        qrStaffPointsData = {
+          rows,
+          totals: {
+            staffCount: rows.length,
+            qrAutoPaidOrdersCount: rows.reduce((s, r) => s + r.qrAutoPaidOrdersCount, 0),
+            qrPointsTotal: rows.reduce((s, r) => s + r.qrPointsTotal, 0),
+            qrPointsValueVnd: rows.reduce((s, r) => s + r.qrPointsValueVnd, 0)
+          },
+          mbAutoReceiptLiveEnabled: ctx.bootstrap?.config?.financeLiveConfig?.mbAutoReceiptLiveEnabled === true
+        };
+      }
 
       const graceMap = new Map();
       const apiGrace = Array.isArray(txRes?.graceOrders)
@@ -3226,19 +3327,103 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     return card;
   }
 
+  function buildQrStaffPointsPanel() {
+    const card = el(doc, 'section', 'ops-card');
+    card.setAttribute('data-panel', 'qr-staff-points');
+    card.setAttribute('data-qr-staff-points-section', 'true');
+
+    const headRow = el(doc, 'div', 'ops-fin-m-card-top');
+    headRow.append(
+      el(doc, 'h2', 'ops-section-title', 'Điểm QR nhân sự'),
+      el(
+        doc,
+        'span',
+        `ops-fin-pill-tag ${qrStaffPointsData.mbAutoReceiptLiveEnabled ? 'is-mint' : 'is-peach'}`,
+        qrStaffPointsData.mbAutoReceiptLiveEnabled
+          ? 'Tự lập phiếu QR Live: ĐANG BẬT'
+          : 'Tự lập phiếu QR Live: ĐANG TẮT (chờ chứng nhận MB Bank)'
+      )
+    );
+    card.appendChild(headRow);
+
+    const policyNote = el(
+      doc,
+      'div',
+      'ops-alert ops-alert-blue',
+      'Quy tắc điểm QR (+1 điểm/đơn): Chỉ cộng khi đơn thanh toán đủ 100% qua VietQR động vào TK Công ty (Chi phí Marketing, không trừ hoa hồng). Chuyển khoản tay không qua QR động được 0 điểm QR.'
+    );
+    policyNote.style.margin = '8px 0 12px';
+    card.appendChild(policyNote);
+
+    const rows = Array.isArray(qrStaffPointsData.rows) ? qrStaffPointsData.rows : [];
+    const tableWrap = el(doc, 'div', 'ops-table-wrap');
+    const table = el(doc, 'table', 'ops-table');
+    table.setAttribute('data-qr-staff-points-table', 'true');
+    const thead = doc.createElement('thead');
+    const trHead = doc.createElement('tr');
+    ['Mã NV', 'Nhân sự', 'Đơn QR tự lập phiếu', 'Điểm QR (+1/đơn)', 'Chi phí Marketing'].forEach((h) => {
+      const th = doc.createElement('th');
+      th.textContent = h;
+      trHead.appendChild(th);
+    });
+    thead.appendChild(trHead);
+    table.appendChild(thead);
+
+    const tbody = doc.createElement('tbody');
+    if (!rows.length) {
+      const tr = doc.createElement('tr');
+      const td = doc.createElement('td');
+      td.colSpan = 5;
+      td.className = 'ops-help';
+      td.textContent = 'Chưa có đơn hàng thanh toán đủ 100% qua VietQR động trong kỳ này (chuyển khoản tay được 0 điểm QR).';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const r of rows) {
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-qr-staff-row', String(r.staffId || ''));
+        const cells = [
+          String(r.staffId || '—'),
+          String(r.salesName || r.salesEmail || '—'),
+          String(Number(r.qrAutoPaidOrdersCount) || 0),
+          `+${Number(r.qrPointsTotal) || 0} điểm`,
+          `${formatVnd(Number(r.qrPointsValueVnd) || (Number(r.qrPointsTotal) || 0) * 1000)} (Chi phí Marketing)`
+        ];
+        cells.forEach((txt) => {
+          const td = doc.createElement('td');
+          td.textContent = txt;
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      }
+    }
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    card.appendChild(tableWrap);
+    return card;
+  }
+
   function renderThuChiMode() {
     const q = searchQuery.trim().toLowerCase();
     const matchesCommonFilters = (item) => {
       if (accountGroupFilter !== 'ALL') {
-        const ag = String(item?.accountGroup || 'COMPANY_ACCOUNT').toUpperCase();
-        if (ag !== accountGroupFilter) return false;
+        const rawFilter = String(accountGroupFilter || '').toUpperCase();
+        const fundGrp = resolveUiFundAccountGroup(item);
+        const rawItemGrp = String(item?.accountGroup || 'COMPANY_ACCOUNT').toUpperCase();
+        if (['COMPANY_BANK', 'PL_ACCOUNT', 'NTS_ACCOUNT', 'OTHER_SOURCE'].includes(rawFilter)) {
+          if (fundGrp !== rawFilter) return false;
+        } else if (rawFilter === 'COMPANY_ACCOUNT') {
+          if (rawItemGrp !== 'COMPANY_ACCOUNT' && fundGrp !== 'COMPANY_BANK') return false;
+        } else if (rawItemGrp !== rawFilter) {
+          return false;
+        }
       }
       if (monthFilter) {
         const dt = String(item?.voucherDate || item?.txDate || item?.createdAt || '').slice(0, 7);
         if (dt && dt !== monthFilter) return false;
       }
       if (q) {
-        const hay = `${item?.voucherNo || ''} ${item?.gdCode || ''} ${item?.txRef || ''} ${item?.orderCode || ''} ${item?.partyName || ''} ${item?.payerName || ''} ${item?.receiverName || ''} ${item?.description || ''} ${item?.reason || ''} ${item?.salesName || ''}`.toLowerCase();
+        const hay = `${item?.voucherNo || ''} ${item?.gdCode || ''} ${item?.txRef || ''} ${item?.orderCode || ''} ${item?.partyName || ''} ${item?.payerName || ''} ${item?.receiverName || ''} ${item?.description || ''} ${item?.reason || ''} ${item?.salesName || ''} ${item?.qrRef || ''} ${item?.bankRef || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -3248,10 +3433,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       vouchers.filter((v) => normalizeVoucherType(v) === 'PTC' && v.status !== 'approved' && v.status !== 'voided').filter(matchesCommonFilters),
       (v) => v?.voucherNo || v?.voucherId || v?.id
     );
-    const ptList = dedupeByKey(
+    const allPtList = dedupeByKey(
       vouchers.filter((v) => normalizeVoucherType(v) === 'PT' && v.status !== 'voided').filter(matchesCommonFilters),
       (v) => v?.voucherNo || v?.voucherId || v?.id
     );
+    const qrAutoPtCount = allPtList.filter(isVoucherQrAutoReceipt).length;
+    const ptList = voucherFilter === 'qr_auto_receipt'
+      ? allPtList.filter(isVoucherQrAutoReceipt)
+      : allPtList;
     const pcList = canSeeActualPaid
       ? dedupeByKey(
           vouchers.filter((v) => (normalizeVoucherType(v) === 'PC' || normalizeVoucherType(v) === 'ADJ') && v.status !== 'voided').filter(matchesCommonFilters),
@@ -3403,10 +3592,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     // 3b. Reconcile 2027 Status Strip (X / 5.000 dòng, >= 80% warning, A:J / A:U & L/W rules)
     container.appendChild(buildReconcile2027StatusStrip());
 
-    // 4. Secondary Extended Tools Pill Strip (GD / CQ / Sổ quỹ / Hàng chờ / Nhập File)
+    // 4. Secondary Extended Tools Pill Strip (GD / CQ / Sổ quỹ / Hàng chờ / Nhập File / Điểm QR nhân sự)
     const utilPills = el(doc, 'div', 'ops-fin-pill-row');
     const extraTabs = [
-      { key: 'UNALLOCATED', label: `Chưa phân bổ GD (${unallocTxs.length})` }
+      { key: 'UNALLOCATED', label: `Chưa phân bổ GD (${unallocTxs.length})` },
+      { key: 'QR_STAFF_POINTS', label: `Điểm QR nhân sự (${qrStaffPointsData.totals?.qrPointsTotal || 0})` }
     ];
     if (canSeeActualPaid) {
       extraTabs.push({ key: 'CQ', label: `Chuyển quỹ nội bộ CQ (${cqList.length})` });
@@ -3425,6 +3615,44 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       utilPills.appendChild(p);
     }
     container.appendChild(utilPills);
+
+    // 4b. Quick Filter Chips: QR tự lập phiếu | Phiếu thu chờ + 4 Account Groups (TK Công ty / TK PL / TK NTS / Nguồn khác)
+    const qrChipRow = el(doc, 'div', 'ops-fin-pill-row');
+    qrChipRow.setAttribute('data-reconcile-qr-chips', 'true');
+    [
+      { key: 'all', label: 'Tất cả phiếu', targetTab: null },
+      { key: 'qr_auto_receipt', label: `QR tự lập phiếu (${qrAutoPtCount})`, targetTab: 'PT' },
+      { key: 'pending_ptc', label: `Phiếu thu chờ (${ptcList.length})`, targetTab: 'PTC' }
+    ].forEach((chip) => {
+      const isAct = voucherFilter === chip.key && (!chip.targetTab || thuchiTab === chip.targetTab);
+      const b = el(doc, 'button', `ops-fin-pill-btn${isAct ? ' is-active' : ''}`, chip.label);
+      b.type = 'button';
+      b.setAttribute('data-voucher-filter', chip.key);
+      b.addEventListener('click', () => {
+        voucherFilter = chip.key;
+        if (chip.targetTab) thuchiTab = chip.targetTab;
+        resetAllVisibleLimits();
+        render();
+      });
+      qrChipRow.appendChild(b);
+    });
+    container.appendChild(qrChipRow);
+
+    const fundGrpRow = el(doc, 'div', 'ops-fin-pill-row');
+    fundGrpRow.setAttribute('data-fund-account-group-filter', 'true');
+    for (const grp of FUND_ACCOUNT_GROUP_CHIPS) {
+      const isAct = accountGroupFilter === grp.value;
+      const b = el(doc, 'button', `ops-fin-pill-btn${isAct ? ' is-active' : ''}`, grp.label);
+      b.type = 'button';
+      b.setAttribute('data-account-group-filter', grp.value);
+      b.addEventListener('click', () => {
+        accountGroupFilter = grp.value;
+        resetAllVisibleLimits();
+        render();
+      });
+      fundGrpRow.appendChild(b);
+    }
+    container.appendChild(fundGrpRow);
 
     // 5. Search + Filter Bar (Mẫu 2)
     const searchBar = el(doc, 'div', 'ops-fin-search-row');
@@ -3655,9 +3883,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const codeRow = el(doc, 'div', 'ops-fin-m-code-row');
           codeRow.append(
             el(doc, 'strong', 'ops-fin-m-code', v.voucherNo || vt),
-            el(doc, 'span', 'ops-fin-m-subcode', v.orderCode ? `Đơn ${v.orderCode}` : (v.fundLabel || v.statusColumnLabel || 'Ngoài booking'))
+            el(doc, 'span', 'ops-fin-m-subcode', v.orderCode ? `Đơn ${v.orderCode}` : (v.fundLabel || v.statusColumnLabel || 'Ngoài booking')),
+            ...(isVoucherQrAutoReceipt(v) ? [el(doc, 'span', 'ops-fin-pill-tag is-lavender', 'QR tự lập phiếu')] : [])
           );
-          const accLbl = ACCOUNT_GROUP_SHORT[String(v.accountGroup || 'COMPANY_ACCOUNT').toUpperCase()] || 'TK công ty';
+          const accLbl = ACCOUNT_GROUP_SHORT[resolveUiFundAccountGroup(v)] || ACCOUNT_GROUP_SHORT[String(v.accountGroup || 'COMPANY_ACCOUNT').toUpperCase()] || 'TK Công ty';
           const meta = el(doc, 'div', 'ops-fin-m-meta', `${accLbl} \u00b7 ${formatDateVi(v.voucherDate || v.createdAt)} \u00b7 ${v.partyName || v.payerName || v.receiverName || '—'}`);
           const foot = el(doc, 'div', 'ops-fin-m-card-foot');
           foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', v.reason || 'Chứng từ đã xác nhận'));
@@ -3827,6 +4056,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       container.appendChild(buildReviewQueuePanel());
     } else if (thuchiTab === 'IMPORT_SHEET') {
       container.appendChild(buildImportSheetsPanel());
+    } else if (thuchiTab === 'QR_STAFF_POINTS') {
+      container.appendChild(buildQrStaffPointsPanel());
     }
   }
 
