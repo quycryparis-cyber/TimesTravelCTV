@@ -15,8 +15,19 @@ const HARDCODED_BOILERPLATE_RE = [
   /^v[eé]\s+qr\s+code\s+vinwonders\s+qua\s+c[oổ]ng\s+tr[uự]c\s+ti[eế]p\s*[—–-]\s*kh[oô]ng\s+ho[aà]n\/h[uủ]y\/[đd][oổ]i\.?$/i
 ];
 
+export function normalizeTicketDisplayText(raw) {
+  const s = String(raw ?? '').normalize('NFC');
+  if (!s) return '';
+  return s
+    .replace(/đưọc/g, 'được')
+    .replace(/Đưọc/g, 'Được')
+    .replace(/ĐƯỌC/g, 'ĐƯỢC')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function stripDiacritics(raw) {
-  return String(raw || '')
+  return normalizeTicketDisplayText(raw)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
@@ -363,10 +374,12 @@ export function pickTicketCardFromPrice(ticket) {
 }
 
 function cleanTicketTitle(title) {
-  return stripDateTokensBeforePriceParse(title)
-    .replace(/\s*\(\s*\)\s*/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizeTicketDisplayText(
+    stripDateTokensBeforePriceParse(title)
+      .replace(/\s*\(\s*\)\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
 }
 
 export function countTicketsByDestination(tickets = []) {
@@ -379,12 +392,25 @@ export function countTicketsByDestination(tickets = []) {
   return counts;
 }
 
+function isPurePriceCellValue(raw) {
+  const s = normalizeTicketDisplayText(raw);
+  if (!s) return false;
+  if (PURE_PRICE_OR_TOKEN_RE.test(stripDiacritics(s))) return true;
+  if (sanitizeSinglePrice(s) >= 10000) {
+    const leftover = s.replace(/[\d.,\sđdvndVNĐkK/–—-]+/g, '').trim();
+    if (leftover.length <= 2) return true;
+  }
+  return false;
+}
+
 function sanitizePriceRow(pr, fallbackLabel = '', collectedConditions = null) {
   if (!pr || typeof pr !== 'object') return null;
   const rawLbl = cleanTicketTitle(pr.label || '');
-  const rawCond = String(pr.condition || pr.note || pr.audience || '').trim();
+  const rawCondRaw = normalizeTicketDisplayText(pr.condition || pr.note || pr.audience || '');
+  const rawCond = isPurePriceCellValue(rawCondRaw) ? '' : rawCondRaw;
   const useFallback = (!rawLbl || /^gi[aá]\s*v[eé]$/i.test(rawLbl)) && fallbackLabel && !PURE_PRICE_OR_TOKEN_RE.test(stripDiacritics(fallbackLabel));
-  const label = (useFallback ? fallbackLabel : (rawLbl || String(pr.label || 'Giá vé').trim())) || 'Giá vé';
+  const label = normalizeTicketDisplayText((useFallback ? fallbackLabel : (rawLbl || String(pr.label || '').trim())));
+  if (!label || isPurePriceCellValue(label)) return null;
 
   const contextText = `${label} ${rawCond}`;
   const explicitFree = pr.isFree === true
@@ -405,11 +431,20 @@ function sanitizePriceRow(pr, fallbackLabel = '', collectedConditions = null) {
   const hadRawCtvDigits = rawCtvInput !== null && rawCtvInput !== undefined && String(rawCtvInput).replace(/[^\d]/g, '').length > 0;
   const hadRawPubDigits = rawPubInput !== null && rawPubInput !== undefined && String(rawPubInput).replace(/[^\d]/g, '').length > 0;
 
-  const retailPrice = sanitizeSinglePrice(rawPubInput, contextText);
-  const agencyPrice = sanitizeSinglePrice(rawCtvInput, contextText);
+  let retailPrice = sanitizeSinglePrice(rawPubInput, contextText);
+  let agencyPrice = sanitizeSinglePrice(rawCtvInput, contextText);
+  let pricePairAnomaly = Boolean(pr.pricePairAnomaly);
+  let priceGuardReason = String(pr.priceGuardReason || '').trim();
+
+  // Price Pair Guard: CTV/agency price must NEVER exceed public/retail price
+  if (!explicitFree && agencyPrice > 0 && retailPrice > 0 && agencyPrice > retailPrice) {
+    pricePairAnomaly = true;
+    priceGuardReason = priceGuardReason || 'CTV_EXCEEDS_PUBLIC';
+    agencyPrice = 0;
+  }
 
   // If raw inputs had corrupt/anomalous numbers (e.g. 5012026, 15012026, 30000031, 31114) and both sanitized to 0 -> drop row
-  const explicitConfirmSales = pr.priceStatus === 'CONFIRM_SALES' || pr.confirmSales === true;
+  const explicitConfirmSales = pr.priceStatus === 'CONFIRM_SALES' || pr.confirmSales === true || pricePairAnomaly;
   if (!explicitFree && retailPrice <= 0 && agencyPrice <= 0) {
     if (!explicitConfirmSales) return null;
     if (hadRawCtvDigits && !explicitConfirmSales) return null;
@@ -422,7 +457,8 @@ function sanitizePriceRow(pr, fallbackLabel = '', collectedConditions = null) {
     ? 'FREE'
     : (ctvPrice !== null ? 'CONFIRMED' : 'CONFIRM_SALES');
   const requiresUseDate = detectTicketRequiresUseDate({ label, group: pr.group || pr.groupName || '', condition: rawCond, requiresUseDate: pr.requiresUseDate });
-  const audienceThreshold = String(pr.audienceThreshold || extractAudienceThreshold(label, rawCond) || '').trim();
+  const audienceThreshold = normalizeTicketDisplayText(pr.audienceThreshold || extractAudienceThreshold(label, rawCond) || '');
+  const useDate = String(pr.useDate || '').trim();
 
   const cleanRow = {
     label,
@@ -432,14 +468,19 @@ function sanitizePriceRow(pr, fallbackLabel = '', collectedConditions = null) {
     publicPrice,
     priceStatus,
     requiresUseDate,
-    unit: String(pr.unit || 'vé').trim() || 'vé'
+    unit: normalizeTicketDisplayText(pr.unit || 'vé') || 'vé'
   };
+  if (useDate) cleanRow.useDate = useDate;
   if (audienceThreshold) cleanRow.audienceThreshold = audienceThreshold;
-  const group = String(pr.group || pr.groupName || pr.category || '').trim();
+  const group = normalizeTicketDisplayText(pr.group || pr.groupName || pr.category || '');
   const condition = rawCond;
   if (group) cleanRow.group = group;
   if (condition && !isBoilerplateNote(condition)) cleanRow.condition = condition;
   if (explicitFree) cleanRow.isFree = true;
+  if (pricePairAnomaly) {
+    cleanRow.pricePairAnomaly = true;
+    cleanRow.priceGuardReason = priceGuardReason;
+  }
   return cleanRow;
 }
 
@@ -478,14 +519,14 @@ function extractCleanNotesFromRaw(raw) {
   const rawNotes = [];
   if (Array.isArray(raw.notes)) {
     for (const n of raw.notes) {
-      const s = String(n || '').trim();
-      if (s && !isBoilerplateNote(s)) rawNotes.push(s);
+      const s = normalizeTicketDisplayText(n);
+      if (s && !isBoilerplateNote(s) && !isPurePriceCellValue(s)) rawNotes.push(s);
     }
   }
   if (Array.isArray(raw.conditions)) {
     for (const c of raw.conditions) {
-      const s = String(c || '').trim();
-      if (s && !isBoilerplateNote(s)) rawNotes.push(s);
+      const s = normalizeTicketDisplayText(c);
+      if (s && !isBoilerplateNote(s) && !isPurePriceCellValue(s)) rawNotes.push(s);
     }
   }
   return rawNotes;
@@ -577,7 +618,7 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
     const collectedConds = [];
     const cleanPrices = extractCleanPricesFromRaw(raw, '', collectedConds);
     const rawNotes = extractCleanNotesFromRaw(raw);
-    const rawShort = String(raw.shortDesc || '').trim();
+    const rawShort = normalizeTicketDisplayText(raw.shortDesc || '');
     const cleanShort = isBoilerplateNote(rawShort) ? '' : rawShort;
 
     if (!grouped.has(groupKey)) {
@@ -613,7 +654,9 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
     if (!bucket.updatedAt && raw.updatedAt) bucket.updatedAt = String(raw.updatedAt).trim();
     if (raw.requiresUseDate === true) bucket.requiresUseDate = true;
 
-    const existingConds = Array.isArray(raw.conditions) ? raw.conditions.map((c) => String(c || '').trim()).filter((c) => c && !isBoilerplateNote(c)) : [];
+    const existingConds = Array.isArray(raw.conditions)
+      ? raw.conditions.map((c) => normalizeTicketDisplayText(c)).filter((c) => c && !isBoilerplateNote(c) && !isPurePriceCellValue(c))
+      : [];
     appendPricesAndNotesToBucket(bucket, cleanPrices, rawNotes, [...existingConds, ...collectedConds]);
 
     lastParentKey = groupKey;
@@ -656,21 +699,30 @@ const MIRROR_AREA_COL_RE = /\b(?:khu\s*vuc|nhom\s*ve|nhom|diem\s*den|co\s*so|stt
 
 function normalizeAudienceTag(rawHeader) {
   let cleaned = stripDiacritics(rawHeader || '')
+    .replace(/\([^)]*\)/g, ' ')
     .replace(/\b(?:gia|bang\s*gia|cong\s*bo|niem\s*yet|ban\s*le|retail|public|tai\s*quay|khach\s*le|dai\s*ly|dl|ctv|cong\s*tac\s*vien|vnd|vnđ)\b/g, ' ')
     .replace(/[·•|:/\\-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  if (!cleaned) {
+    // Retry keeping parenthetical threshold info (e.g. "(>=1m4)", "(1m-1m4)", "(>=60t)")
+    cleaned = stripDiacritics(rawHeader || '')
+      .replace(/\b(?:gia|bang\s*gia|cong\s*bo|niem\s*yet|ban\s*le|retail|public|tai\s*quay|khach\s*le|dai\s*ly|dl|ctv|cong\s*tac\s*vien|vnd|vnđ)\b/g, ' ')
+      .replace(/[·•|:/\\()\-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
   if (!cleaned) return { key: 'default', label: '' };
-  if (/^(?:nl|nguoi\s*lon)$/.test(cleaned)) return { key: 'nl', label: 'Người lớn' };
-  if (/^(?:te|tre\s*em)$/.test(cleaned)) return { key: 'te', label: 'Trẻ em' };
-  if (/^(?:nct|nguoi\s*(?:cao|lon)\s*tuoi|>=?\s*60\s*t?)$/.test(cleaned)) return { key: 'nct', label: 'Người lớn tuổi' };
+  if (/^(?:nl|nguoi\s*lon)(?:\s+.*)?$/.test(cleaned)) return { key: 'nl', label: 'Người lớn' };
+  if (/^(?:te|tre\s*em)(?:\s+.*)?$/.test(cleaned)) return { key: 'te', label: 'Trẻ em' };
+  if (/^(?:nct|nguoi\s*(?:cao|lon)\s*tuoi|>=?\s*60\s*t?)(?:\s+.*)?$/.test(cleaned)) return { key: 'nct', label: 'Người lớn tuổi' };
   if (/^(?:>=?\s*140\s*cm?|>=?\s*1m4|>?\s*1\.4\s*m|nguoi\s*lon\s*>=?\s*140\s*cm?)$/.test(cleaned)) return { key: 'ge140', label: 'Người lớn (>=1m4)' };
   if (/^(?:100\s*140\s*cm?|1m\s*1m4|tre\s*em\s*100\s*140|tre\s*em\s*1m\s*1m4)$/.test(cleaned)) return { key: '100_140', label: 'Trẻ em (1m–1m4)' };
-  const pretty = String(rawHeader || '')
-    .replace(/(?:giá|bảng\s*giá|công\s*bố|niêm\s*yết|bán\s*lẻ|tại\s*quầy|đại\s*lý|đl|ctv|cộng\s*tác\s*viên)/gi, '')
-    .replace(/^[\s·•|:/\\-]+|[\s·•|:/\\-]+$/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const pretty = normalizeTicketDisplayText(
+    String(rawHeader || '')
+      .replace(/(?:giá|bảng\s*giá|công\s*bố|niêm\s*yết|bán\s*lẻ|tại\s*quầy|đại\s*lý|đl|ctv|cộng\s*tác\s*viên)/gi, '')
+      .replace(/^[\s·•|:/\\-]+|[\s·•|:/\\-]+$/g, '')
+  );
   return { key: cleaned.replace(/[^a-z0-9]+/g, '_'), label: pretty || cleaned };
 }
 
@@ -703,6 +755,51 @@ function expandMirrorTableGrid(rows) {
   return { grid, colCount: maxCols };
 }
 
+function trimEmptyGridColumns(grid, colCount) {
+  const activeCols = [];
+  for (let c = 0; c < colCount; c++) {
+    let nonEmpty = false;
+    for (let r = 0; r < grid.length; r++) {
+      if (String(grid[r]?.[c] || '').trim()) {
+        nonEmpty = true;
+        break;
+      }
+    }
+    if (nonEmpty) activeCols.push(c);
+  }
+  if (!activeCols.length) return { grid: [], colCount: 0 };
+  const nextGrid = grid.map((row) => activeCols.map((c) => String(row?.[c] || '').trim()));
+  return { grid: nextGrid, colCount: activeCols.length };
+}
+
+function profileMirrorColumn(grid, c, hr) {
+  let nonEmpty = 0;
+  let priceHits = 0;
+  let textHits = 0;
+  let condHits = 0;
+  for (let r = hr; r < grid.length; r++) {
+    const val = normalizeTicketDisplayText(grid[r]?.[c] || '');
+    if (!val) continue;
+    nonEmpty++;
+    if (isPurePriceCellValue(val)) {
+      priceHits++;
+    } else if (isTicketConditionOrNoteText(val)) {
+      condHits++;
+    } else if (val.length >= 3 && !/^\d{1,3}$/.test(val)) {
+      textHits++;
+    }
+  }
+  return {
+    nonEmpty,
+    priceHits,
+    textHits,
+    condHits,
+    priceRatio: nonEmpty ? priceHits / nonEmpty : 0,
+    textRatio: nonEmpty ? textHits / nonEmpty : 0,
+    noteRatio: nonEmpty ? condHits / nonEmpty : 0
+  };
+}
+
 export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket = null) {
   const blocks = Array.isArray(mirrorPayload?.blocks)
     ? mirrorPayload.blocks
@@ -714,23 +811,39 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
     if (!blk || typeof blk !== 'object') continue;
     if (blk.type === 'program_banner' || blk.type === 'section_header') {
       const heading = cleanTicketTitle(blk.text || '');
-      if (heading) currentGroup = heading;
+      if (heading && !isPurePriceCellValue(heading)) currentGroup = heading;
       continue;
     }
     if (blk.type !== 'table' || !Array.isArray(blk.rows) || !blk.rows.length) continue;
 
-    const { grid, colCount } = expandMirrorTableGrid(blk.rows);
+    const expanded = expandMirrorTableGrid(blk.rows);
+    const { grid, colCount } = trimEmptyGridColumns(expanded.grid, expanded.colCount);
     if (!grid.length || colCount < 2) continue;
 
-    const hr = Math.max(1, Math.min(Number(blk.hr ?? blk.headerRows ?? 1) || 1, grid.length - 1));
+    let hr = Math.max(1, Math.min(Number(blk.hr ?? blk.headerRows ?? 1) || 1, grid.length - 1));
+    // Auto-detect multi-row subheaders (e.g. Sun World Ba Na Hills B:G with NL/TE/NCT on row 2)
+    const SUB_HEADER_CUE_RE = /\b(?:nl|te|nct|nguoi\s*lon|tre\s*em|nguoi\s*(?:cao|lon)\s*tuoi|cong\s*bo|dai\s*ly|ctv|niem\s*yet|>=?\s*1m4|1m\s*[-–~]\s*1m4|>=?\s*60)\b/;
+    while (hr < Math.min(3, grid.length - 1)) {
+      const rowCells = (grid[hr] || []).map((v) => String(v || '').trim()).filter(Boolean);
+      const hasAnyPrice = rowCells.some((v) => isPurePriceCellValue(v));
+      const cueHits = rowCells.filter((v) => SUB_HEADER_CUE_RE.test(stripDiacritics(v))).length;
+      if (!hasAnyPrice && cueHits >= 2) {
+        hr++;
+      } else {
+        break;
+      }
+    }
+
     const colHeaders = [];
+    const colProfiles = [];
     for (let c = 0; c < colCount; c++) {
       const parts = [];
       for (let r = 0; r < hr; r++) {
-        const val = String(grid[r]?.[c] || '').trim();
+        const val = normalizeTicketDisplayText(grid[r]?.[c] || '');
         if (val && !parts.includes(val)) parts.push(val);
       }
       colHeaders.push(parts.join(' · '));
+      colProfiles.push(profileMirrorColumn(grid, c, hr));
     }
 
     let typeCol = -1;
@@ -742,6 +855,7 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
 
     for (let c = 0; c < colCount; c++) {
       const normH = stripDiacritics(colHeaders[c]);
+      const prof = colProfiles[c];
       if (MIRROR_NET_COL_RE.test(normH)) continue; // Strictly block any NET column
       if (MIRROR_CTV_COL_RE.test(normH)) {
         ctvCols.push({ c, ...normalizeAudienceTag(colHeaders[c]) });
@@ -751,24 +865,20 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
         retailCols.push({ c, ...normalizeAudienceTag(colHeaders[c]) });
         continue;
       }
-      if (typeCol < 0 && MIRROR_TYPE_COL_RE.test(normH)) {
-        typeCol = c;
+      if (MIRROR_TYPE_COL_RE.test(normH)) {
+        if (typeCol < 0 && prof.priceRatio < 0.8) typeCol = c;
         continue;
       }
-      if (noteCol < 0 && MIRROR_NOTE_COL_RE.test(normH)) {
-        noteCol = c;
+      if (MIRROR_NOTE_COL_RE.test(normH)) {
+        if (noteCol < 0 && prof.priceRatio < 0.8) noteCol = c;
         continue;
       }
-      if (MIRROR_AREA_COL_RE.test(normH)) {
+      if (MIRROR_AREA_COL_RE.test(normH) && prof.priceRatio < 0.8) {
         areaCols.add(c);
         continue;
       }
-      // Check if column holds prices in body rows (e.g. VinWonders ">=140cm", "100-140", ">=60t")
-      let priceHits = 0;
-      for (let r = hr; r < grid.length; r++) {
-        if (sanitizeSinglePrice(grid[r]?.[c]) > 0) priceHits++;
-      }
-      if (priceHits > 0) {
+      // Profile-scored numeric price column (e.g. VinWonders ">=140cm", "100-140", ">=60t" or unlabeled price col)
+      if (prof.priceHits > 0 && prof.priceRatio >= 0.4) {
         unknownNumericCols.push({ c, ...normalizeAudienceTag(colHeaders[c]) });
       }
     }
@@ -784,15 +894,38 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
       }
     }
 
+    // Profile-driven typeCol fallback: pick highest textRatio non-price column (NEVER blindly fall back to numeric col 0!)
     if (typeCol < 0) {
+      let bestC = -1;
+      let bestScore = -1;
       for (let c = 0; c < colCount; c++) {
         if (areaCols.has(c) || c === noteCol) continue;
         if (ctvCols.some((x) => x.c === c) || retailCols.some((x) => x.c === c)) continue;
         if (MIRROR_NET_COL_RE.test(stripDiacritics(colHeaders[c]))) continue;
-        typeCol = c;
-        break;
+        const prof = colProfiles[c];
+        if (prof.priceRatio >= 0.3 || prof.textHits <= 0) continue;
+        const score = prof.textRatio * 10 + (prof.textHits > 0 ? 1 : 0) - prof.noteRatio * 2;
+        if (score > bestScore) {
+          bestScore = score;
+          bestC = c;
+        }
       }
-      if (typeCol < 0) typeCol = 0;
+      typeCol = bestC;
+    }
+    if (typeCol < 0) continue;
+
+    // Profile-driven noteCol fallback if a dedicated non-price condition column exists
+    if (noteCol < 0) {
+      for (let c = 0; c < colCount; c++) {
+        if (c === typeCol || areaCols.has(c)) continue;
+        if (ctvCols.some((x) => x.c === c) || retailCols.some((x) => x.c === c)) continue;
+        if (MIRROR_NET_COL_RE.test(stripDiacritics(colHeaders[c]))) continue;
+        const prof = colProfiles[c];
+        if (prof.priceRatio < 0.2 && prof.noteRatio >= 0.5) {
+          noteCol = c;
+          break;
+        }
+      }
     }
 
     // Build paired (ctvCol, retailCol) specs preserving Sheet order
@@ -831,14 +964,30 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
     }
     if (!pairs.length) continue;
 
+    // Pre-scan pair inversion across table rows (Price Pair Guard)
+    const pairGuardStats = pairs.map((pair) => {
+      let compared = 0;
+      let inverted = 0;
+      for (let r = hr; r < grid.length; r++) {
+        const row = grid[r] || [];
+        const ag = pair.ctvCol >= 0 ? sanitizeSinglePrice(row[pair.ctvCol]) : 0;
+        const rt = pair.retailCol >= 0 ? sanitizeSinglePrice(row[pair.retailCol]) : 0;
+        if (ag > 0 && rt > 0) {
+          compared++;
+          if (ag > rt) inverted++;
+        }
+      }
+      return { compared, inverted, tableMisaligned: compared > 0 && inverted / compared > 0.5 };
+    });
+
     for (let r = hr; r < grid.length; r++) {
       const row = grid[r] || [];
       // Detect full-width group divider row inside table
-      const distinctVals = [...new Set(row.map((x) => String(x || '').trim()).filter(Boolean))];
+      const distinctVals = [...new Set(row.map((x) => normalizeTicketDisplayText(x)).filter(Boolean))];
       const anyPrice = pairs.some((p) => (p.ctvCol >= 0 && sanitizeSinglePrice(row[p.ctvCol]) > 0) || (p.retailCol >= 0 && sanitizeSinglePrice(row[p.retailCol]) > 0));
       if (!anyPrice && distinctVals.length === 1) {
         const gTitle = cleanTicketTitle(distinctVals[0]);
-        if (gTitle && !PURE_PRICE_OR_TOKEN_RE.test(stripDiacritics(gTitle))) {
+        if (gTitle && !isPurePriceCellValue(gTitle)) {
           currentGroup = gTitle;
         }
         continue;
@@ -846,25 +995,38 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
       if (!anyPrice) continue;
 
       const rawLabel = cleanTicketTitle(row[typeCol] || '');
-      if (!rawLabel || PURE_PRICE_OR_TOKEN_RE.test(stripDiacritics(rawLabel)) || isTicketConditionOrNoteText(rawLabel)) continue;
-      const condRaw = noteCol >= 0 ? String(row[noteCol] || '').trim() : '';
-      const condition = condRaw && !isBoilerplateNote(condRaw) ? condRaw : '';
+      if (!rawLabel || isPurePriceCellValue(rawLabel) || isTicketConditionOrNoteText(rawLabel)) continue;
+      const condRaw = noteCol >= 0 ? normalizeTicketDisplayText(row[noteCol] || '') : '';
+      const condition = condRaw && !isBoilerplateNote(condRaw) && !isPurePriceCellValue(condRaw) ? condRaw : '';
 
-      for (const pair of pairs) {
+      for (let pi = 0; pi < pairs.length; pi++) {
+        const pair = pairs[pi];
+        const guardStat = pairGuardStats[pi];
         const rawCtvCell = pair.ctvCol >= 0 ? row[pair.ctvCol] : '';
         const rawRtCell = pair.retailCol >= 0 ? row[pair.retailCol] : '';
         const ctx = `${rawLabel} ${pair.audience || ''} ${condition}`;
         const explicitFree = isExplicitFreePrice(rawCtvCell, ctx);
-        const agencyPrice = pair.ctvCol >= 0 ? sanitizeSinglePrice(rawCtvCell, ctx) : 0;
+        let agencyPrice = pair.ctvCol >= 0 ? sanitizeSinglePrice(rawCtvCell, ctx) : 0;
         const retailPrice = pair.retailCol >= 0 ? sanitizeSinglePrice(rawRtCell, ctx) : 0;
         if (!explicitFree && agencyPrice <= 0 && retailPrice <= 0) continue;
-        const fullLabel = pair.audience && !stripDiacritics(rawLabel).includes(stripDiacritics(pair.audience))
-          ? `${rawLabel} (${pair.audience})`
-          : rawLabel;
+
+        let pricePairAnomaly = false;
+        let priceGuardReason = '';
+        if (!explicitFree && ((agencyPrice > 0 && retailPrice > 0 && agencyPrice > retailPrice) || (guardStat.tableMisaligned && agencyPrice > 0))) {
+          pricePairAnomaly = true;
+          priceGuardReason = 'CTV_EXCEEDS_PUBLIC';
+          agencyPrice = 0;
+        }
+
+        const fullLabel = normalizeTicketDisplayText(
+          pair.audience && !stripDiacritics(rawLabel).includes(stripDiacritics(pair.audience))
+            ? `${rawLabel} (${pair.audience})`
+            : rawLabel
+        );
         const ctvPrice = explicitFree ? 0 : (agencyPrice > 0 ? agencyPrice : null);
         const publicPrice = retailPrice > 0 ? retailPrice : null;
         const priceStatus = explicitFree ? 'FREE' : (ctvPrice !== null ? 'CONFIRMED' : 'CONFIRM_SALES');
-        extracted.push({
+        const outRow = {
           group: currentGroup,
           label: fullLabel,
           agencyPrice,
@@ -873,9 +1035,15 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
           publicPrice,
           priceStatus,
           requiresUseDate: detectTicketRequiresUseDate({ group: currentGroup, label: fullLabel, condition }),
+          useDate: '',
           audienceThreshold: extractAudienceThreshold(fullLabel, condition),
           condition
-        });
+        };
+        if (pricePairAnomaly) {
+          outRow.pricePairAnomaly = true;
+          outRow.priceGuardReason = priceGuardReason;
+        }
+        extracted.push(outRow);
       }
     }
   }
@@ -894,7 +1062,9 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
       publicPrice: pr.publicPrice ?? null,
       priceStatus: pr.priceStatus || (pr.agencyPrice > 0 ? 'CONFIRMED' : 'CONFIRM_SALES'),
       requiresUseDate: Boolean(pr.requiresUseDate),
+      useDate: String(pr.useDate || '').trim(),
       audienceThreshold: pr.audienceThreshold || '',
-      condition: pr.condition || ''
+      condition: pr.condition || '',
+      ...(pr.pricePairAnomaly ? { pricePairAnomaly: true, priceGuardReason: pr.priceGuardReason || 'CTV_EXCEEDS_PUBLIC' } : {})
     }));
 }

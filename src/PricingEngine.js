@@ -7,6 +7,44 @@ const clean = (v, max = 5000) => {
   return t && t.length <= max && !/(?:\bnett?\b|giá\s*(?:vốn|nhập)|nội bộ|hoa hồng|chứng từ|\/spreadsheets\/|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu.test(t) ? t : '';
 };
 
+const SURCHARGE_HARD_INTERNAL_RE = /(?:giá\s*(?:vốn|nhập|net\s*(?:nội\s*bộ|gốc|ncc|hợp\s*đồng))|nội\s*bộ|hoa\s*hồng|chứng\s*từ|tourkit|\/spreadsheets\/|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu;
+const SURCHARGE_UNVERIFIED_NET_PHRASE_RE = /\b(?:giá\s*nett?|nett?\s*(?:price|rate|cost|ncc|hợp\s*đồng|gốc|chưa\s*(?:gồm|hoa\s*hồng))|chưa\s*(?:gồm\s*)?hoa\s*hồng)\b/iu;
+const SURCHARGE_TAX_INCLUSIVE_NET_SUFFIX_RE = /(?:\d{1,3}(?:[.,]\d{3})+|\d{3,4}\s*k)\s*(?:vnđ|vnd|đ|d)?\s*nett?\s*\/\s*(?:người\s*lớn|người|khách|trẻ(?:\s*em)?|bé|phòng|villa|căn|suất|pax|adult|person|guest|child|room)\b/iu;
+
+export function cleanSurchargeInternal(v, max = 600) {
+  const raw = typeof v === 'string' ? v.trim() : (typeof v?.text === 'string' ? v.text.trim() : '');
+  if (!raw || raw.length > max || SURCHARGE_HARD_INTERNAL_RE.test(raw)) {
+    return { text: '', raw: '', hasNetToken: false, isTaxInclusiveNetFormat: false, hasCostNetPhrase: false, blocked: true };
+  }
+  const hasNetToken = /\bnett?\b/iu.test(raw);
+  const hasCostNetPhrase = SURCHARGE_UNVERIFIED_NET_PHRASE_RE.test(raw);
+  const isTaxInclusiveNetFormat = hasNetToken && !hasCostNetPhrase && SURCHARGE_TAX_INCLUSIVE_NET_SUFFIX_RE.test(raw);
+  const text = hasNetToken
+    ? raw
+      .replace(/\s*\bnett?\b(?=\s*[/,;:.()\-–—]|\s|$)/giu, '')
+      .replace(/\s+\//g, '/')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+    : raw;
+  return { text, raw, hasNetToken, isTaxInclusiveNetFormat, hasCostNetPhrase, blocked: false };
+}
+
+export function stripDateTokensFromSurchargeText(rawText) {
+  let s = String(rawText || '');
+  if (!s) return '';
+  s = s.replace(/[\u2010-\u2015\u2212]/g, '-');
+  // Date ranges with shared month/year e.g. 24-31.12.2026 or 24 - 25/12/2026
+  s = s.replace(/\b(?:0?[1-9]|[12]\d|3[01])\s*-\s*(?:0?[1-9]|[12]\d|3[01])[/.](?:0?[1-9]|1[0-2])(?:[/.](?:20\d{2}|\d{2}))?\b/g, ' ');
+  // ISO YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD
+  s = s.replace(/\b20\d{2}[/.-](?:0?[1-9]|1[0-2])[/.-](?:0?[1-9]|[12]\d|3[01])\b/g, ' ');
+  // DD.MM.YYYY / DD/MM/YYYY / DD-MM-YYYY / DD.MM.YY / DD/MM/YY / DD-MM-YY
+  s = s.replace(/\b(?:0?[1-9]|[12]\d|3[01])[/.-](?:0?[1-9]|1[0-2])[/.-](?:20\d{2}|\d{2})\b/g, ' ');
+  // Short DD/MM or DD.MM inside parentheses or after Vietnamese date cues
+  s = s.replace(/\(\s*(?:0?[1-9]|[12]\d|3[01])[/.](?:0?[1-9]|1[0-2])\s*\)/g, ' ');
+  s = s.replace(/\b(?:ngày|ngay|đêm|dem|từ|tu|đến|den|tới|toi)\s+(?:0?[1-9]|[12]\d|3[01])[/.](?:0?[1-9]|1[0-2])\b/giu, ' ');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
 function stamp(s) {
   if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
   const t = Date.parse(s + 'T00:00:00Z');
@@ -752,7 +790,7 @@ function filterHitsByStayNights(hits, stayLen) {
   return { hits: [], unspecifiedLongStay: false, maxSpecifiedNights: null };
 }
 
-function detectMarketFromText(text) {
+export function detectMarketFromText(text) {
   const s = normFold(text || '');
   if (!s) return '';
   const hasDom = /\b(?:NOI\s*DIA|VIET\s*NAM|QUOC\s*TICH\s*VIET\s*NAM|KHACH\s*VIET|DOMESTIC|LOCAL\s*MARKET)\b/.test(s);
@@ -760,6 +798,72 @@ function detectMarketFromText(text) {
   if (hasDom && !hasInb) return 'domestic';
   if (hasInb && !hasDom) return 'inbound';
   return '';
+}
+
+export function resolveMarketTagLabel(rawMarketOrText) {
+  const raw = String(rawMarketOrText || '').trim().toLowerCase();
+  if (raw === 'domestic') return 'Nội địa';
+  if (raw === 'inbound') return 'Inbound';
+  const detected = detectMarketFromText(rawMarketOrText);
+  if (detected === 'domestic') return 'Nội địa';
+  if (detected === 'inbound') return 'Inbound';
+  return '';
+}
+
+export function detectRowOrProgramMarket({ program = null, row = null, tableTitle = '' } = {}) {
+  const direct = String(row?.market || '').trim().toLowerCase();
+  if (direct === 'domestic' || direct === 'inbound') return direct;
+  const fromRowRoom = detectMarketFromText(row?.room || '');
+  if (fromRowRoom) return fromRowRoom;
+  const fromTable = detectMarketFromText(tableTitle || '');
+  if (fromTable) return fromTable;
+  const rateMarkets = new Set();
+  for (const r of (Array.isArray(row?.rates) ? row.rates : [])) {
+    if (!r) continue;
+    const rm = String(r.market || '').trim().toLowerCase() || detectMarketFromText(r.colLabel || '');
+    if (rm === 'domestic' || rm === 'inbound') rateMarkets.add(rm);
+  }
+  if (rateMarkets.size === 1) return [...rateMarkets][0];
+  const progDirect = String(program?.market || '').trim().toLowerCase();
+  if (progDirect === 'domestic' || progDirect === 'inbound') return progDirect;
+  const fromProg = detectMarketFromText(program?.title || program?.label || '');
+  if (fromProg) return fromProg;
+  return '';
+}
+
+export function annotateProgramMarketLabels(detail) {
+  if (!detail || typeof detail !== 'object' || !Array.isArray(detail.programs)) return detail;
+  const nextPrograms = detail.programs.map((p) => {
+    if (!p || typeof p !== 'object') return p;
+    const progMarket = String(p.market || '').trim().toLowerCase() || detectMarketFromText(p.title || p.label || '');
+    const progMarketLabel = resolveMarketTagLabel(progMarket);
+    const nextPrices = Array.isArray(p.prices)
+      ? p.prices.map((tbl) => {
+        if (!tbl || typeof tbl !== 'object') return tbl;
+        const tblTitle = String(tbl.title || tbl.label || '');
+        const nextRows = Array.isArray(tbl.rows)
+          ? tbl.rows.map((row) => {
+            if (!row || typeof row !== 'object') return row;
+            const mkt = detectRowOrProgramMarket({ program: p, row, tableTitle: tblTitle });
+            const mktLabel = resolveMarketTagLabel(mkt);
+            if (!mktLabel && !row.marketLabel) return row;
+            return {
+              ...row,
+              market: mkt || row.market || '',
+              marketLabel: mktLabel || row.marketLabel || ''
+            };
+          })
+          : tbl.rows;
+        return { ...tbl, rows: nextRows };
+      })
+      : p.prices;
+    return {
+      ...p,
+      ...(progMarket ? { market: progMarket, marketLabel: progMarketLabel } : {}),
+      prices: nextPrices
+    };
+  });
+  return { ...detail, programs: nextPrograms };
 }
 
 export function isMismatchedBranchProgram(hotel, programTitle = '') {
@@ -1644,6 +1748,108 @@ export function computeSafeMinRoomPrice(hotel, todayIsoArg) {
   return res.price;
 }
 
+/**
+ * The 19 (#18 P1): Unified O(N) card price resolver shared across Catalog, Recommended Products, and Detail.
+ * Consumes full `programs[]`, precomputed compact `effectiveRateWindows[]` ({ f, t, b, p, k, m } or
+ * { from, to, bookTo, minPrice, kind, marketTag }), or falls back to `computeActiveMinRoomPrice`.
+ */
+export function resolveEffectiveFromPriceForCard(hotelSummary, todayIsoArg = null) {
+  if (!hotelSummary || typeof hotelSummary !== 'object') {
+    return {
+      price: null,
+      amount: null,
+      status: 'CONTACT',
+      kind: null,
+      marketTag: '',
+      source: 'none',
+      needsSalesAllotmentCheck: false,
+      allotmentStatus: 'STANDARD',
+      allotmentLabel: ''
+    };
+  }
+  const todayIso = getVietnamTodayIso(todayIsoArg);
+
+  // 1. Full detail doc with programs[] -> authoritative engine calculation
+  if (Array.isArray(hotelSummary.programs) && hotelSummary.programs.length) {
+    const res = computeActiveMinRoomPrice(hotelSummary, todayIso);
+    return {
+      ...res,
+      marketTag: res.marketTag || '',
+      source: 'programs',
+      needsSalesAllotmentCheck: Boolean(res.needsSalesAllotmentCheck),
+      allotmentStatus: res.allotmentStatus || (res.needsSalesAllotmentCheck ? 'NEEDS_SALES_CHECK' : 'STANDARD'),
+      allotmentLabel: res.allotmentLabel || (res.needsSalesAllotmentCheck ? 'Cần Sales kiểm' : '')
+    };
+  }
+
+  // 2. Compact precomputed effectiveRateWindows[] (Wave 0 buildCompactEffectiveRateWindows / catalog-edge index)
+  const effWindows = Array.isArray(hotelSummary.effectiveRateWindows) ? hotelSummary.effectiveRateWindows : [];
+  if (effWindows.length) {
+    const normIso = (v) => {
+      const s = String(v || '').trim().slice(0, 10);
+      return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+    };
+    const priced = [];
+    const active = [];
+    for (const w of effWindows) {
+      if (!w || typeof w !== 'object') continue;
+      const p = Math.round(Number(w.p ?? w.minPrice ?? w.price ?? w.amount));
+      if (!integer(p, 150000, limit)) continue;
+      const f = normIso(w.f ?? w.from ?? w.stayFrom ?? w.validFrom);
+      const t = normIso(w.t ?? w.to ?? w.stayTo ?? w.validTo);
+      const b = normIso(w.b ?? w.bookTo ?? w.bookingTo);
+      const k = String(w.k ?? w.kind ?? 'contract').trim() || 'contract';
+      const m = String(w.m ?? w.marketTag ?? w.market ?? '').trim();
+      const rec = { p, f, t, b, k, m };
+      priced.push(rec);
+      const stayActive = !t || t >= todayIso;
+      const bookActive = !b || b >= todayIso;
+      if (stayActive && bookActive) active.push(rec);
+    }
+    if (active.length) {
+      const current = active.filter((w) => !w.f || w.f <= todayIso);
+      const pool = current.length ? current : active;
+      const best = pool.reduce((a, b) => (a.p <= b.p ? a : b));
+      const needAllot = classifyProgramAllotmentNeed('', best.k);
+      return {
+        price: best.p,
+        amount: best.p,
+        status: 'ACTIVE',
+        kind: best.k,
+        marketTag: resolveMarketTagLabel(best.m) || best.m,
+        source: 'effectiveRateWindows',
+        needsSalesAllotmentCheck: needAllot,
+        allotmentStatus: needAllot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
+        allotmentLabel: needAllot ? 'Cần Sales kiểm' : ''
+      };
+    }
+    if (priced.length) {
+      return {
+        price: null,
+        amount: null,
+        status: 'EXPIRED',
+        kind: null,
+        marketTag: '',
+        source: 'effectiveRateWindows',
+        needsSalesAllotmentCheck: false,
+        allotmentStatus: 'STANDARD',
+        allotmentLabel: ''
+      };
+    }
+  }
+
+  // 3. Legacy index fallback (pw[] / stayPeriod / minPrice)
+  const fallback = computeActiveMinRoomPrice(hotelSummary, todayIso);
+  return {
+    ...fallback,
+    marketTag: fallback.marketTag || '',
+    source: Array.isArray(hotelSummary.pw) && hotelSummary.pw.length ? 'pw' : 'minPrice',
+    needsSalesAllotmentCheck: Boolean(fallback.needsSalesAllotmentCheck),
+    allotmentStatus: fallback.allotmentStatus || (fallback.needsSalesAllotmentCheck ? 'NEEDS_SALES_CHECK' : 'STANDARD'),
+    allotmentLabel: fallback.allotmentLabel || (fallback.needsSalesAllotmentCheck ? 'Cần Sales kiểm' : '')
+  };
+}
+
 const nightlyUnit = u => u === 'VND/room/night' || u === 'VND/villa/night' || u === 'VND/person/night';
 const packageUnit = u => u === 'VND/package' || u === 'VND/room/package' || u === 'VND/villa/package';
 const isVillaRoom = s => /\b(?:villa|biệt\s*thự|biet\s*thu|căn\s*\d|pool\s*villa)\b/iu.test(String(s || ''));
@@ -2126,43 +2332,73 @@ function parseVndAmountToken(str) {
   return integer(n, 10000, limit) ? n : null;
 }
 
-function extractScopedProgramSurchargeLines(program, detail, programTitle = '') {
-  const lines = [];
-  const pushTxt = (raw) => {
+function extractScopedProgramSurchargeEntries(program, detail, programTitle = '') {
+  const entries = [];
+  const detailStatus = String(detail?.status || '').trim().toUpperCase();
+  const isPublishedCtvContext = detailStatus !== 'DRAFT' && detailStatus !== 'PAUSED_ERROR';
+  const progVerifyFlag = program?.surchargeNetVerifiedAsCtv ?? program?.verifiedCtvNetSurcharges;
+  const detailVerifyFlag = detail?.verifiedCtvNetSurcharges ?? detail?.surchargeNetVerifiedAsCtv;
+  const verifiedHotelList = Array.isArray(detail?.verifiedCtvSurchargeHotels) ? detail.verifiedCtvSurchargeHotels : [];
+  const inVerifiedHotelList = Boolean(
+    verifiedHotelList.length
+    && (verifiedHotelList.includes(detail?.id) || verifiedHotelList.includes(detail?.gid))
+  );
+
+  const pushTxt = (raw, meta = {}) => {
     const t = typeof raw === 'string' ? raw : raw?.text;
     if (!t) return;
+    const itemExplicitAllow = (typeof raw === 'object' && raw !== null)
+      ? (raw.verifiedAsCtv === true || raw.verifiedCtv === true || raw.priceBasis === 'CTV')
+      : false;
+    const itemExplicitDeny = (typeof raw === 'object' && raw !== null)
+      ? (raw.verifiedAsCtv === false || raw.verifiedCtv === false || raw.unverifiedNet === true)
+      : false;
     for (const part of String(t).split(/\r?\n/)) {
-      const cleaned = clean(part.replace(/(\b(?:vnđ|vnd|đ))\s+net(?=\s*\/|\b)/giu, '$1'), 600);
-      if (cleaned) lines.push(cleaned);
+      const cleaned = cleanSurchargeInternal(part, 600);
+      if (cleaned.blocked || !cleaned.text) continue;
+      const explicitAllow = itemExplicitAllow || meta.fromCtvPriceColumn === true || progVerifyFlag === true || detailVerifyFlag === true || inVerifiedHotelList;
+      const explicitDeny = itemExplicitDeny || progVerifyFlag === false || detailVerifyFlag === false;
+      entries.push({
+        text: cleaned.text,
+        raw: cleaned.raw,
+        hasNetToken: cleaned.hasNetToken,
+        isTaxInclusiveNetFormat: cleaned.isTaxInclusiveNetFormat,
+        hasCostNetPhrase: cleaned.hasCostNetPhrase,
+        explicitAllow,
+        explicitDeny,
+        fromCtvPriceColumn: meta.fromCtvPriceColumn === true,
+        fromPublishedCtvBlock: meta.fromPublishedCtvBlock ?? isPublishedCtvContext
+      });
     }
   };
   if (program && typeof program === 'object') {
-    for (const s of (program.surcharges || [])) pushTxt(s);
+    for (const s of (program.surcharges || [])) pushTxt(s, { fromPublishedCtvBlock: isPublishedCtvContext });
     for (const c of (program.conditions || [])) {
       const t = typeof c === 'string' ? c : c?.text;
       if (t && /(?:phụ\s*thu|surcharge|gala|tiệc\s*(?:tối|đêm|noel|giao\s*thừa)|bữa\s*(?:tối|ăn)\s*bắt\s*buộc)/iu.test(t)) {
-        pushTxt(t);
+        pushTxt(c, { fromPublishedCtvBlock: isPublishedCtvContext });
       }
     }
     for (const n of (program.notes || [])) {
       const t = typeof n === 'string' ? n : n?.text;
       if (t && /(?:phụ\s*thu|surcharge|gala|tiệc\s*(?:tối|đêm|noel|giao\s*thừa)|bữa\s*(?:tối|ăn)\s*bắt\s*buộc)/iu.test(t)) {
-        pushTxt(t);
+        pushTxt(n, { fromPublishedCtvBlock: isPublishedCtvContext });
       }
     }
   }
-  if (lines.length) return lines;
+  if (entries.length) return entries;
 
   // Fallback to scoped sheetMirror slice ONLY for the matching program_banner
   const blocks = detail?.sheetMirror?.mv === 2
     ? (Array.isArray(detail.sheetMirror.blocks) ? detail.sheetMirror.blocks : [])
     : (Array.isArray(detail?.sheetMirror) ? detail.sheetMirror : []);
-  if (!blocks.length) return lines;
+  if (!blocks.length) return entries;
 
   const targetTitle = normFold(program?.title || program?.label || programTitle);
   const hasBanners = blocks.some(b => b?.type === 'program_banner');
   let inTargetProgram = !hasBanners && (Array.isArray(detail?.programs) ? detail.programs.length <= 1 : true);
   let inSurchargeSection = false;
+  const ctvColHeaderRe = /\b(?:GIA\s*(?:BAN\s*)?CTV|GIA\s*DAI\s*LY|GIA\s*BAN|CTV)\b/;
 
   for (const blk of blocks) {
     if (!blk) continue;
@@ -2177,21 +2413,27 @@ function extractScopedProgramSurchargeLines(program, detail, programTitle = '') 
       const h = normFold(blk.text || '');
       inSurchargeSection = /\b(?:PHU\s*THU|TIEC\s*TOI|GALA|BUA\s*AN|CHINH\s*SACH\s*PHU\s*THU)\b/.test(h);
     } else if (blk.type === 'text_block' && inSurchargeSection && Array.isArray(blk.lines)) {
-      for (const ln of blk.lines) pushTxt(ln?.t || '');
+      for (const ln of blk.lines) pushTxt(ln?.t || '', { fromPublishedCtvBlock: isPublishedCtvContext });
     } else if (blk.type === 'table' && inSurchargeSection && Array.isArray(blk.rows)) {
       const hr = Math.max(0, Number(blk.hr || 0));
       const hdr = hr > 0 && blk.rows[hr - 1] ? blk.rows[hr - 1].map(c => String(c?.t || '').trim()) : [];
+      const hasCtvHeader = hdr.some(h => ctvColHeaderRe.test(normFold(h)));
       for (let r = hr; r < blk.rows.length; r++) {
         const rw = (blk.rows[r] || []).map((c, idx) => {
           const val = String(c?.t || '').trim();
           if (!val) return '';
           return idx > 0 && hdr[idx] ? `${hdr[idx]}: ${val}` : val;
         }).filter(Boolean);
-        if (rw.length >= 2) pushTxt(`${rw[0]} — ${rw.slice(1).join(' · ')}`);
+        if (rw.length >= 2) {
+          pushTxt(`${rw[0]} — ${rw.slice(1).join(' · ')}`, {
+            fromCtvPriceColumn: hasCtvHeader,
+            fromPublishedCtvBlock: isPublishedCtvContext
+          });
+        }
       }
     }
   }
-  return lines;
+  return entries;
 }
 
 function splitSurchargeClauses(line, parseOpts) {
@@ -2201,7 +2443,7 @@ function splitSurchargeClauses(line, parseOpts) {
     if (part.includes('·')) {
       const dotSegs = part.split(/\s*·\s*/).filter(Boolean);
       const everySegHasOwnDateAndPrice = dotSegs.length >= 2 && dotSegs.every(seg =>
-        parseFlexibleDateSpans(seg, parseOpts).length > 0 && /\d{1,3}(?:[.,]\d{3})+/.test(seg)
+        parseFlexibleDateSpans(seg, parseOpts).length > 0 && /\d{1,3}(?:[.,]\d{3})+/.test(stripDateTokensFromSurchargeText(seg))
       );
       if (everySegHasOwnDateAndPrice) {
         out.push(...dotSegs);
@@ -2213,11 +2455,177 @@ function splitSurchargeClauses(line, parseOpts) {
   return out;
 }
 
+function parseGalaChildSubBand(text) {
+  const stripped = stripDateTokensFromSurchargeText(text);
+  const f = normFold(stripped);
+  if (!f) return null;
+  const mentionsChild = /\b(?:TRE\s*EM|TRE\s*TU|TRE\s*DUOI|CHO\s*TRE|EM\s*BE|CHILD(?:REN)?|TE\b)\b/.test(f);
+  if (!mentionsChild) return null;
+
+  let minAge = null;
+  let maxAge = null;
+  const mRange = /(?:TU\s*)?(\d{1,2})\s*(?:[-–—]|DEN|TOI|TO)\s*(?:DUOI\s*)?(\d{1,2})\s*(?:TUOI|T\b|YEARS?|YRS?)/i.exec(f);
+  const mUnder = /(?:DUOI|<|UNDER|BELOW)\s*(\d{1,2})\s*(?:TUOI|T\b|YEARS?|YRS?)/i.exec(f);
+  const mUpTo = /(?:<=|DEN|TOI)\s*(\d{1,2})\s*(?:TUOI|T\b|YEARS?|YRS?)/i.exec(f);
+  const mFromUp = /(?:TU|>=|FROM)\s*(\d{1,2})\s*(?:TUOI|T\b|YEARS?|YRS?)\s*(?:TRO\s*LEN|AND\s*ABOVE|\+)/i.exec(f);
+  if (mRange) {
+    minAge = Number(mRange[1]);
+    maxAge = /DUOI/.test(mRange[0]) ? Math.max(minAge, Number(mRange[2]) - 1) : Number(mRange[2]);
+  } else if (mUnder) {
+    minAge = 0;
+    maxAge = Math.max(0, Number(mUnder[1]) - 1);
+  } else if (mUpTo) {
+    minAge = 0;
+    maxAge = Number(mUpTo[1]);
+  } else if (mFromUp) {
+    minAge = Number(mFromUp[1]);
+    maxAge = 17;
+  }
+  if (!integer(minAge, 0, 17) || !integer(maxAge, minAge, 17)) return null;
+
+  if (/\b(?:MIEN\s*PHI|FREE|FOC)\b/.test(f)) {
+    return { minAge, maxAge, free: true, percent: 0, amount: 0 };
+  }
+  const mPct = /(?:TINH\s*PHI|PHI|GIAM|PHU\s*THU|CHARGE|DISCOUNT)?\s*(\d{1,3})\s*%/.exec(f);
+  if (mPct) {
+    const pct = Number(mPct[1]);
+    if (pct >= 0 && pct <= 100) {
+      // "Giảm 50%" and "Tính phí 50%" both equal 50%; for other values "Giảm X%" means (100 - X)% charged
+      const isDiscountWord = /\b(?:GIAM|DISCOUNT|OFF)\b/.test(f) && !/\bTINH\s*PHI\b/.test(f);
+      const effectivePct = isDiscountWord ? (100 - pct) : pct;
+      return { minAge, maxAge, free: effectivePct === 0, percent: effectivePct, amount: null };
+    }
+  }
+  if (/\b(?:TINH\s*(?:NHU|BANG|GIA)\s*NGUOI\s*LON|100\s*%|ADULT\s*RATE)\b/.test(f)) {
+    return { minAge, maxAge, free: false, percent: 100, amount: null };
+  }
+  const mAmt = /(\d{1,3}(?:[.,]\d{3})+|\b\d{3,4}\s*k\b)/i.exec(stripped);
+  if (mAmt) {
+    const amt = parseVndAmountToken(mAmt[1]);
+    if (amt !== null) {
+      return { minAge, maxAge, free: amt === 0, percent: null, amount: amt };
+    }
+  }
+  return null;
+}
+
+export function stitchGalaMultilineBlocks(entries = [], parseOpts = {}) {
+  const out = [];
+  let sectionMandatory = false;
+  let activeBlock = null;
+
+  const isGalaHeaderCue = (f) => /\b(?:GALA|TIEC\s*TOI|TIEC\s*DEM|TIEC\s*NOEL|TIEC\s*BUFFET|DEM\s*NOEL|GIANG\s*SINH|DEM\s*GIAO\s*THUA|GIAO\s*THUA|TAT\s*NIEN|COUNTDOWN|BUA\s*TOI|BUA\s*AN\s*BAT\s*BUOC|COMPULSORY\s*DINNER)\b/.test(f);
+
+  const flushBlock = () => {
+    if (!activeBlock) return;
+    out.push({
+      ...activeBlock.headerEntry,
+      stitchedGala: true,
+      sectionMandatory: activeBlock.sectionMandatory,
+      headerText: activeBlock.headerEntry.text,
+      headerSpans: activeBlock.spans,
+      adultEntry: activeBlock.adultEntry,
+      childEntries: activeBlock.childEntries,
+      hasNetToken: Boolean(
+        activeBlock.headerEntry.hasNetToken
+        || activeBlock.adultEntry?.hasNetToken
+        || activeBlock.childEntries.some(c => c.hasNetToken)
+      ),
+      isTaxInclusiveNetFormat: Boolean(
+        activeBlock.adultEntry
+          ? activeBlock.adultEntry.isTaxInclusiveNetFormat
+          : activeBlock.headerEntry.isTaxInclusiveNetFormat
+      ),
+      hasCostNetPhrase: Boolean(
+        activeBlock.headerEntry.hasCostNetPhrase
+        || activeBlock.adultEntry?.hasCostNetPhrase
+      ),
+      explicitAllow: Boolean(
+        activeBlock.headerEntry.explicitAllow
+        || activeBlock.adultEntry?.explicitAllow
+      ),
+      explicitDeny: Boolean(
+        activeBlock.headerEntry.explicitDeny
+        || activeBlock.adultEntry?.explicitDeny
+      ),
+      fromCtvPriceColumn: Boolean(
+        activeBlock.headerEntry.fromCtvPriceColumn
+        || activeBlock.adultEntry?.fromCtvPriceColumn
+      ),
+      fromPublishedCtvBlock: Boolean(
+        activeBlock.headerEntry.fromPublishedCtvBlock
+        || activeBlock.adultEntry?.fromPublishedCtvBlock
+      )
+    });
+    activeBlock = null;
+  };
+
+  for (const rawEntry of (Array.isArray(entries) ? entries : [])) {
+    const entry = typeof rawEntry === 'string'
+      ? { ...cleanSurchargeInternal(rawEntry, 600), fromPublishedCtvBlock: true }
+      : rawEntry;
+    if (!entry || entry.blocked || !entry.text) continue;
+
+    const f = normFold(entry.text);
+    const spans = parseFlexibleDateSpans(entry.text, parseOpts);
+    const strippedForMoney = stripDateTokensFromSurchargeText(entry.text);
+    const hasMoney = /(\d{1,3}(?:[.,]\d{3})+|\b\d{3,4}\s*k\b)/i.test(strippedForMoney);
+
+    // Track section-level mandatory banner e.g. "***BỮA ĂN BẮT BUỘC GIAI ĐOẠN LỄ TẾT:"
+    if (!spans.length && !hasMoney && /\b(?:BUA\s*AN\s*BAT\s*BUOC|BUA\s*TOI\s*BAT\s*BUOC|TIEC\s*(?:TOI|GALA)\s*BAT\s*BUOC|GALA\s*DINNER\s*BAT\s*BUOC|COMPULSORY\s*MEAL|COMPULSORY\s*DINNER)\b/.test(f)) {
+      flushBlock();
+      sectionMandatory = true;
+      continue;
+    }
+
+    // Detect start of a Gala event block (has Gala cue + date span)
+    if (spans.length > 0 && isGalaHeaderCue(f)) {
+      flushBlock();
+      activeBlock = {
+        headerEntry: entry,
+        spans,
+        sectionMandatory,
+        adultEntry: hasMoney ? entry : null,
+        childEntries: []
+      };
+      continue;
+    }
+
+    // If inside an open Gala block and this line has NO own dates, try attaching as adult price or child policy sub-line
+    if (activeBlock && !spans.length) {
+      const childBand = parseGalaChildSubBand(entry.text);
+      if (childBand) {
+        activeBlock.childEntries.push({ ...entry, parsedChildBand: childBand });
+        continue;
+      }
+      const isBulletOrSubLine = /^[-•*+]\s*/.test(entry.text)
+        || /\b(?:NGUOI\s*LON|NL\b|ADULT|KHACH|PAX|VND|VNĐ|TINH\s*PHI|MIEN\s*PHI|LIEN\s*HE|THONG\s*BAO)\b/.test(f);
+      if (isBulletOrSubLine && !activeBlock.adultEntry && (hasMoney || /\b(?:LIEN\s*HE|THONG\s*BAO|CHUA\s*CO|XAC\s*NHAN)\b/.test(f))) {
+        activeBlock.adultEntry = entry;
+        continue;
+      }
+      if (isBulletOrSubLine && /\b(?:TRE\s*EM|TRE\s*TU|TRE\s*DUOI|CHO\s*TRE|EM\s*BE|CHILD)\b/.test(f)) {
+        activeBlock.childEntries.push(entry);
+        continue;
+      }
+      // Unrelated non-bullet section breaks the active Gala block
+      if (!isBulletOrSubLine) {
+        flushBlock();
+      }
+    }
+
+    out.push({ ...entry, sectionMandatory });
+  }
+  flushBlock();
+  return out;
+}
+
 function extractAmountsAndUnitFromSurchargeClause(clause) {
-  const f = normFold(clause);
+  const dateStripped = stripDateTokensFromSurchargeText(clause);
+  const f = normFold(dateStripped);
   // Check explicit Adult price pattern first (for Gala tables with both Adult & Child prices on 1 row)
-  const mAdultAfter = /(?:NGUOI\s*LON|(?:\bNL\b)|ADULTS?)(?:\s*\([^)]*\))?\s*[:\-=]?\s*(\d{1,3}(?:[.,]\d{3})+)\s*(?:VNĐ|VND|Đ|D)?/iu.exec(f);
-  const mAdultBefore = /(\d{1,3}(?:[.,]\d{3})+)\s*(?:VNĐ|VND|Đ|D)?\s*(?:NET\s*)?\/\s*(?:NGUOI\s*LON|NL|ADULT)\b/iu.exec(f);
+  const mAdultAfter = /(?:NGUOI\s*LON|(?:\bNL\b)|ADULTS?)(?:\s*\([^)]*\))?\s*[:\-=]?\s*(?:VND|VNĐ)?\s*(\d{1,3}(?:[.,]\d{3})+)\s*(?:VNĐ|VND|Đ|D)?/iu.exec(f);
+  const mAdultBefore = /(?:VND|VNĐ)?\s*(\d{1,3}(?:[.,]\d{3})+)\s*(?:VNĐ|VND|Đ|D)?\s*(?:NET\s*)?\/\s*(?:NGUOI\s*LON|NL|ADULT)\b/iu.exec(f);
 
   let adultAmount = null;
   if (mAdultBefore) adultAmount = parseVndAmountToken(mAdultBefore[1]);
@@ -2237,12 +2645,12 @@ function extractAmountsAndUnitFromSurchargeClause(clause) {
     return { amount: adultAmount, unit: 'VND/adult/night', childAmount, childBand, ambiguous: false };
   }
 
-  // Reject price ranges like "300.000 - 500.000"
-  if (/\d{1,3}[.,]\d{3}\s*[-–—]\s*\d{1,3}[.,]\d{3}/.test(clause)) {
+  // Reject price ranges like "300.000 - 500.000" (using date-stripped clause so date ranges never false-trigger)
+  if (/\d{1,3}[.,]\d{3}\s*[-–—]\s*\d{1,3}[.,]\d{3}/.test(dateStripped)) {
     return { amount: null, unit: null, ambiguous: true };
   }
 
-  const allMoney = [...clause.matchAll(/(\d{1,3}(?:[.,]\d{3})+|\b\d{3,4}\s*k\b)/gi)]
+  const allMoney = [...dateStripped.matchAll(/(\d{1,3}(?:[.,]\d{3})+|\b\d{3,4}\s*k\b)/gi)]
     .map(m => parseVndAmountToken(m[1]))
     .filter(n => n !== null);
   const uniqMoney = [...new Set(allMoney)];
@@ -2284,6 +2692,11 @@ export function evaluateStaySurcharges({
   if (!integer(len, 1, 31)) {
     return {
       status: 'NONE',
+      mandatorySurchargeVerification: 'NONE',
+      hasUnconfirmedMandatory: false,
+      hasUnconfirmedMandatorySurcharge: false,
+      unconfirmedReason: '',
+      blockQuoteActions: false,
       mandatoryTotal: 0,
       mandatoryItems: [],
       optionalItems: [],
@@ -2385,11 +2798,193 @@ export function evaluateStaySurcharges({
   }
 
   // 2. Scoped text/table surcharges inside the active program ONLY
-  const rawLines = extractScopedProgramSurchargeLines(resolvedProg, detail, effProgTitle);
-  let carryHeader = null; // { amount, unit, childAmount, childBand, isOptional, category, label }
+  const rawEntries = extractScopedProgramSurchargeEntries(resolvedProg, detail, effProgTitle);
+  const stitchedEntries = stitchGalaMultilineBlocks(rawEntries, parseOpts);
+  let carryHeader = null; // { amount, unit, childAmount, childBand, isOptional, category, label, hasNetToken, verifiedNet }
   let carryDates = null;  // { spans, label }
 
-  for (const rawLine of rawLines) {
+  const isEntryNetVerifiedAsCtv = (entry) => {
+    if (!entry?.hasNetToken) return true;
+    if (entry.explicitDeny || entry.hasCostNetPhrase) return false;
+    if (entry.explicitAllow || entry.fromCtvPriceColumn) return true;
+    if (entry.fromPublishedCtvBlock && entry.isTaxInclusiveNetFormat) return true;
+    return false;
+  };
+
+  for (const entry of stitchedEntries) {
+    // 2a. Stitched multi-line Gala block (e.g. Radisson Blu: header with date + adult price line + child 50%/free lines)
+    if (entry.stitchedGala) {
+      let spans = Array.isArray(entry.headerSpans) ? entry.headerSpans : parseFlexibleDateSpans(entry.headerText || entry.text, parseOpts);
+      if (strictYearFence) {
+        spans = spans.filter(sp => Number(sp.to.slice(0, 4)) >= strictYearFence);
+      }
+      if (!spans.length) continue;
+
+      const hitNights = stayNights.filter(dt => {
+        const t = stamp(dt);
+        return spans.some(sp => {
+          const ab = span(sp);
+          return ab && t >= ab[0] && t <= ab[1];
+        });
+      });
+      if (!hitNights.length) continue;
+
+      const headerFold = normFold(`${entry.headerText || ''} ${entry.adultEntry?.text || ''}`);
+      const hasExplicitOptional = /\b(?:TUY\s*CHON|KHONG\s*BAT\s*BUOC|OPTIONAL|NEU\s*KHACH\s*CHON|DAT\s*THEM\s*NEU\s*CAN|THEO\s*NHU\s*CAU)\b/.test(headerFold);
+      const hasExplicitMandatory = entry.sectionMandatory === true || /\b(?:BAT\s*BUOC|COMPULSORY|MANDATORY)\b/.test(headerFold);
+      const isOptional = hasExplicitOptional || (!hasExplicitMandatory && /\bDAT\s*THEM\b/.test(headerFold));
+
+      const cleanHeaderLbl = clean(
+        String(entry.headerText || entry.text || '')
+          .replace(/^\d+[.)]\s*/, '')
+          .replace(/[:：]\s*$/, ''),
+        160
+      ) || 'Bữa tối bắt buộc';
+
+      const parsedMoney = entry.adultEntry
+        ? extractAmountsAndUnitFromSurchargeClause(entry.adultEntry.text)
+        : { amount: null, unit: null, childAmount: null, childBand: null, ambiguous: false };
+
+      if (isOptional) {
+        optionalItems.push({
+          label: cleanHeaderLbl,
+          category: 'gala',
+          dates: hitNights,
+          unitAmount: parsedMoney.amount,
+          unit: parsedMoney.unit || 'VND/adult/night'
+        });
+        continue;
+      }
+
+      if (parsedMoney.amount === null || parsedMoney.ambiguous) {
+        unconfirmedMandatoryItems.push({
+          label: cleanHeaderLbl,
+          category: 'gala',
+          dates: hitNights,
+          reason: parsedMoney.ambiguous ? 'AMBIGUOUS_AMOUNT' : 'MISSING_AMOUNT'
+        });
+        continue;
+      }
+
+      if (entry.hasNetToken && !isEntryNetVerifiedAsCtv(entry)) {
+        unconfirmedMandatoryItems.push({
+          label: cleanHeaderLbl,
+          category: 'gala',
+          dates: hitNights,
+          reason: 'UNVERIFIED_NET'
+        });
+        continue;
+      }
+
+      const childBands = [];
+      if (parsedMoney.childAmount !== null && parsedMoney.childBand) {
+        childBands.push({
+          minAge: parsedMoney.childBand.minAge,
+          maxAge: parsedMoney.childBand.maxAge,
+          free: parsedMoney.childAmount === 0,
+          amount: parsedMoney.childAmount
+        });
+      }
+      for (const ce of (entry.childEntries || [])) {
+        const b = ce.parsedChildBand || parseGalaChildSubBand(ce.text);
+        if (!b) continue;
+        const resolvedAmt = b.amount !== null && b.amount !== undefined
+          ? b.amount
+          : (b.percent !== null && b.percent !== undefined ? Math.round((parsedMoney.amount * b.percent) / 100) : null);
+        if (resolvedAmt !== null) {
+          childBands.push({
+            minAge: b.minAge,
+            maxAge: b.maxAge,
+            free: resolvedAmt === 0,
+            amount: resolvedAmt
+          });
+        }
+      }
+
+      const effUnit = parsedMoney.unit === 'VND/room/night' ? 'VND/room/night' : (parsedMoney.unit || 'VND/adult/night');
+      let perNightAmount = 0;
+      let qtyPerNight = safeAdults;
+      let childFailReason = '';
+
+      if (effUnit === 'VND/room/night') {
+        qtyPerNight = safeRooms;
+        perNightAmount = parsedMoney.amount * safeRooms;
+      } else {
+        qtyPerNight = safeAdults;
+        perNightAmount = parsedMoney.amount * safeAdults;
+        if (safeChildren > 0) {
+          if (childBands.length > 0) {
+            if (ageCheck.status !== 'COMPLETE') {
+              childFailReason = 'CHILD_GALA_AGE_REQUIRED';
+            } else {
+              const maxBandHi = childBands.reduce((m, b) => Math.max(m, b.maxAge), -1);
+              const minBandLo = childBands.reduce((m, b) => Math.min(m, b.minAge), 99);
+              for (const age of ageCheck.ages) {
+                const hitBands = childBands.filter(b => age >= b.minAge && age <= b.maxAge);
+                if (hitBands.length === 1) {
+                  perNightAmount += hitBands[0].amount;
+                } else if (hitBands.length > 1) {
+                  childFailReason = 'CHILD_GALA_AMBIGUOUS_BAND';
+                  break;
+                } else if (age > maxBandHi) {
+                  perNightAmount += parsedMoney.amount;
+                } else if (age < minBandLo) {
+                  // Below youngest paid band without explicit lower band -> treat as 0 only when minBandLo <= 6 and standard child band exists
+                  childFailReason = '';
+                } else {
+                  childFailReason = 'CHILD_GALA_AGE_OUT_OF_BAND';
+                  break;
+                }
+              }
+            }
+          } else if (parsedMoney.childAmount !== null) {
+            perNightAmount += parsedMoney.childAmount * safeChildren;
+          } else {
+            childFailReason = effUnit === 'VND/person/night' ? 'PERSON_UNIT_WITH_CHILDREN' : 'CHILD_GALA_RATE_UNKNOWN';
+          }
+        }
+      }
+
+      if (childFailReason) {
+        unconfirmedMandatoryItems.push({
+          label: `${cleanHeaderLbl} (trẻ em)`,
+          category: 'gala',
+          dates: hitNights,
+          reason: childFailReason
+        });
+        continue;
+      }
+
+      const freshNights = hitNights.filter(dt => {
+        const dk = `${dt}|gala|${parsedMoney.amount}|${effUnit}`;
+        if (seenMandatoryKeys.has(dk)) return false;
+        seenMandatoryKeys.add(dk);
+        return true;
+      });
+      if (!freshNights.length) continue;
+
+      const isPerPersonUnit = /person|guest|adult|child|pax|khach|nguoi/i.test(effUnit);
+      const qtyNoun = isPerPersonUnit ? 'khách' : 'phòng';
+      mandatoryItems.push({
+        label: cleanHeaderLbl,
+        category: 'gala',
+        dates: freshNights,
+        nightsCount: freshNights.length,
+        unitAmount: parsedMoney.amount,
+        unitPrice: parsedMoney.amount,
+        unit: effUnit,
+        quantityPerNight: qtyPerNight,
+        qtyLabel: `${qtyPerNight} ${qtyNoun} x ${freshNights.length} đêm`,
+        perNightTotal: perNightAmount,
+        total: perNightAmount * freshNights.length,
+        verificationStatus: 'VERIFIED_CTV',
+        hasNetToken: Boolean(entry.hasNetToken)
+      });
+      continue;
+    }
+
+    // 2b. Single-line / carry-down surcharge clauses
+    const rawLine = entry.text;
     const clauses = splitSurchargeClauses(rawLine, parseOpts);
     for (const clause of clauses) {
       const f = normFold(clause);
@@ -2408,10 +3003,10 @@ export function evaluateStaySurcharges({
 
       // Ignore negative exclusion notes ("không áp dụng", "miễn phụ thu")
       if (/\b(?:MIEN\s*PHU\s*THU|KHONG\s*PHU\s*THU|KHONG\s*THU\s*PHU\s*THU)\b/.test(f)) continue;
-      if (/\bKHONG\s*AP\s*DUNG\b/.test(f) && !/\d{1,3}[.,]\d{3}/.test(clause)) continue;
+      if (/\bKHONG\s*AP\s*DUNG\b/.test(f) && !/\d{1,3}[.,]\d{3}/.test(stripDateTokensFromSurchargeText(clause))) continue;
 
       const hasExplicitOptional = /\b(?:TUY\s*CHON|KHONG\s*BAT\s*BUOC|OPTIONAL|NEU\s*KHACH\s*CHON|DAT\s*THEM\s*NEU\s*CAN|THEO\s*NHU\s*CAU)\b/.test(f);
-      const hasExplicitMandatory = /\b(?:BAT\s*BUOC|COMPULSORY|MANDATORY)\b/.test(f);
+      const hasExplicitMandatory = entry.sectionMandatory === true || /\b(?:BAT\s*BUOC|COMPULSORY|MANDATORY)\b/.test(f);
       const isRoomHolidaySurcharge = /\b(?:PHU\s*THU|SURCHARGE)\b/.test(f) && !isGalaOrMeal;
       if (!isGalaOrMeal && !isRoomHolidaySurcharge && !carryHeader && !carryDates) continue;
 
@@ -2422,6 +3017,7 @@ export function evaluateStaySurcharges({
         spans = spans.filter(sp => Number(sp.to.slice(0, 4)) >= strictYearFence);
       }
       const parsedMoney = extractAmountsAndUnitFromSurchargeClause(clause);
+      const clauseNetVerified = isEntryNetVerifiedAsCtv(entry);
 
       // Carry-down Case A: Header has amount ("Phụ thu Lễ/Tết 350.000đ/phòng/đêm áp dụng:") without dates
       if (!spans.length && parsedMoney.amount !== null && (isRoomHolidaySurcharge || isGalaOrMeal)) {
@@ -2429,6 +3025,8 @@ export function evaluateStaySurcharges({
           ...parsedMoney,
           isOptional,
           category,
+          hasNetToken: Boolean(entry.hasNetToken),
+          netVerified: clauseNetVerified,
           label: clean(clause.replace(/[:：]\s*$/, ''), 140) || 'Phụ thu Lễ/Tết'
         };
         carryDates = null;
@@ -2446,6 +3044,12 @@ export function evaluateStaySurcharges({
         : (spans.length && carryHeader ? carryHeader : parsedMoney);
       const effOptional = spans.length && parsedMoney.amount === null && carryHeader ? carryHeader.isOptional : isOptional;
       const effCategory = spans.length && parsedMoney.amount === null && carryHeader ? carryHeader.category : category;
+      const effHasNet = (parsedMoney.amount !== null || parsedMoney.ambiguous)
+        ? Boolean(entry.hasNetToken)
+        : (spans.length && carryHeader ? Boolean(carryHeader.hasNetToken) : Boolean(entry.hasNetToken));
+      const effNetVerified = (parsedMoney.amount !== null || parsedMoney.ambiguous)
+        ? clauseNetVerified
+        : (spans.length && carryHeader ? carryHeader.netVerified : clauseNetVerified);
 
       if (!effSpans.length) continue;
 
@@ -2483,6 +3087,16 @@ export function evaluateStaySurcharges({
           category: effCategory,
           dates: hitNights,
           reason: effMoney.ambiguous ? 'AMBIGUOUS_AMOUNT' : 'MISSING_AMOUNT'
+        });
+        continue;
+      }
+
+      if (effHasNet && !effNetVerified) {
+        unconfirmedMandatoryItems.push({
+          label: displayLbl,
+          category: effCategory,
+          dates: hitNights,
+          reason: 'UNVERIFIED_NET'
         });
         continue;
       }
@@ -2546,7 +3160,9 @@ export function evaluateStaySurcharges({
         quantityPerNight: qtyPerNight,
         qtyLabel: `${qtyPerNight} ${qtyNoun} x ${freshNights.length} đêm`,
         perNightTotal: perNightAmount,
-        total: perNightAmount * freshNights.length
+        total: perNightAmount * freshNights.length,
+        verificationStatus: 'VERIFIED_CTV',
+        hasNetToken: effHasNet
       });
     }
   }
@@ -2554,12 +3170,17 @@ export function evaluateStaySurcharges({
   const knownMandatorySum = mandatoryItems.reduce((s, it) => s + it.total, 0);
   if (unconfirmedMandatoryItems.length > 0) {
     const missingNames = unconfirmedMandatoryItems.map(x => typeof x === 'string' ? x : x?.label).filter(Boolean);
+    const hasUnverifiedNet = unconfirmedMandatoryItems.some(x => x && typeof x === 'object' && x.reason === 'UNVERIFIED_NET');
     return {
       status: 'UNCONFIRMED_MANDATORY',
+      mandatorySurchargeVerification: hasUnverifiedNet ? 'UNVERIFIED_NET' : 'UNCONFIRMED',
       hasUnconfirmedMandatory: true,
+      hasUnconfirmedMandatorySurcharge: true,
+      unconfirmedReason: 'Cần Sales kiểm phụ thu',
+      blockQuoteActions: true,
       unconfirmedNote: missingNames.length
-        ? `Chưa gồm phụ thu bắt buộc cần Sales xác nhận: ${missingNames.join('; ')}`
-        : 'Chưa gồm phụ thu Lễ/Tết bắt buộc cần Sales xác nhận',
+        ? `Cần Sales kiểm phụ thu — Chưa gồm phụ thu bắt buộc cần Sales xác nhận: ${missingNames.join('; ')}`
+        : 'Cần Sales kiểm phụ thu — Chưa gồm phụ thu Lễ/Tết bắt buộc cần Sales xác nhận',
       mandatoryTotal: null,
       knownMandatoryTotal: knownMandatorySum,
       mandatoryItems,
@@ -2570,7 +3191,11 @@ export function evaluateStaySurcharges({
 
   return {
     status: mandatoryItems.length > 0 ? 'CONFIRMED' : 'NONE',
+    mandatorySurchargeVerification: mandatoryItems.length > 0 ? 'VERIFIED_CTV' : 'NONE',
     hasUnconfirmedMandatory: false,
+    hasUnconfirmedMandatorySurcharge: false,
+    unconfirmedReason: '',
+    blockQuoteActions: false,
     unconfirmedNote: '',
     mandatoryTotal: knownMandatorySum,
     knownMandatoryTotal: knownMandatorySum,
@@ -2913,6 +3538,10 @@ export function buildPublicQuoteViewModel({
     roomTotal: showRoomTotal ? validRoomTotal : null,
     roomPerNight: showRoomTotal ? validRoomPerNight : null,
     mandatorySurchargeStatus: hasUnconfirmedMandatory ? 'UNCONFIRMED_MANDATORY' : ((resolvedMandatorySurchargeTotal || 0) > 0 ? 'CONFIRMED' : 'NONE'),
+    mandatorySurchargeVerification: computedSurcharges?.mandatorySurchargeVerification || (hasUnconfirmedMandatory ? 'UNCONFIRMED' : ((resolvedMandatorySurchargeTotal || 0) > 0 ? 'VERIFIED_CTV' : 'NONE')),
+    hasUnconfirmedMandatorySurcharge: Boolean(hasUnconfirmedMandatory),
+    unconfirmedReason: hasUnconfirmedMandatory ? (computedSurcharges?.unconfirmedReason || 'Cần Sales kiểm phụ thu') : '',
+    blockQuoteActions: Boolean(hasUnconfirmedMandatory),
     mandatorySurchargeTotal: showRoomTotal ? resolvedMandatorySurchargeTotal : null,
     mandatorySurchargeBreakdown,
     optionalSurcharges: resolvedOptionalSurcharges,

@@ -380,7 +380,13 @@ export function cleanRoomNameForQuote(rawRoom) {
 const scrubCustomerNetWord = (s) => {
   const t = String(s || '').trim();
   if (!t) return '';
-  const normalized = t.replace(/(\b(?:vnđ|vnd|đ))\s+net(?=\s*\/|\b)/giu, '$1').replace(/\s{2,}/g, ' ').trim();
+  // Preserve public hospitality tax-inclusive suffix (e.g. "VND 2,650,000 Net/người lớn") with "Net" stripped cleanly
+  const normalized = t
+    .replace(/(\b(?:vnđ|vnd|đ))\s+nett?(?=\s*\/|\b)/giu, '$1')
+    .replace(/(\d{1,3}(?:[.,]\d{3})+|\d{3,4}\s*k)\s*(vnđ|vnd|đ|d)?\s*nett?(?=\s*\/)/giu, (_, amt, cur) => `${amt}${cur ? ` ${cur}` : ''}`)
+    .replace(/\s+\//g, '/')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
   if (/(?:\bnett?\b|\bctv\b|giá\s*(?:vốn|nhập|ctv|đại\s*lý|ta|sỉ|gốc)|lãi\s*(?:ctv|dự\s*kiến)|nội\s*bộ|hoa\s*hồng|chứng\s*từ|\/spreadsheets\/|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu.test(normalized)) {
     return '';
   }
@@ -519,7 +525,7 @@ export function extractPoliciesForQuote(detail, opts = '') {
       if (blk.type === 'section_header') {
         const h = normFold(blk.text || '');
         if (/\b(?:GIA BAO GOM|GIA PHONG BAO GOM|QUYEN LOI BAO GOM|QUYEN LOI|UU DAI|INCLUSIONS)\b/.test(h)) curBucket = 'inc';
-        else if (/\b(?:CHINH SACH TRE EM|TRE EM|PHU THU|GIUONG PHU|EXTRA BED|TIEC TOI|GALA)\b/.test(h)) curBucket = 'child';
+        else if (/\b(?:CHINH SACH TRE EM|TRE EM|PHU THU|GIUONG PHU|EXTRA BED|TIEC TOI|GALA|BUA AN BAT BUOC|BUA TOI|BUA AN)\b/.test(h)) curBucket = 'child';
         else if (/\b(?:DIEU KIEN|DIEU KHOAN|NHAN PHONG|TRA PHONG|THONG TIN LUU TRU|HUY PHONG|LUU Y)\b/.test(h)) curBucket = 'cond';
         else curBucket = '';
       } else if (blk.type === 'text_block' && curBucket && Array.isArray(blk.lines)) {
@@ -795,6 +801,7 @@ function evaluateStayWithViewFallback(ro, fromDate, toDate, {
   }
 
   const baseOpts = {
+    program: ro.prog || null,
     programTitle: ro.program,
     programKind: ro.programKind,
     expired: ro.expired,
@@ -803,7 +810,8 @@ function evaluateStayWithViewFallback(ro, fromDate, toDate, {
     rooms,
     adults,
     children,
-    bookingDateIso
+    bookingDateIso,
+    market: ro.market || ''
   };
 
   let res = resolveRoomRatesForStay(ro.rates, fromDate, toDate, baseOpts);
@@ -1294,11 +1302,12 @@ export function buildClientQuoteModel({
     ? 0
     : (Number.isSafeInteger(customClientTotal) && customClientTotal > 0 ? customClientTotal : 0);
 
-  // 3. Evaluate Mandatory vs Optional Holiday/Meal Surcharges (Mục 6)
+  // 3. Evaluate Mandatory vs Optional Holiday/Meal Surcharges (Mục 6 & Thẻ 19 #18)
   let mandatorySurchargeTotal = 0;
   let mandatorySurchargeLines = [];
   let hasUnconfirmedMandatory = false;
   let unconfirmedMandatoryNote = '';
+  let unconfirmedReason = '';
   let optionalSurchargeNotes = [];
   let evaluatedStaySurcharges = null;
 
@@ -1330,17 +1339,19 @@ export function buildClientQuoteModel({
           }
           if (
             surOut.hasUnconfirmedMandatory
+            || surOut.hasUnconfirmedMandatorySurcharge
             || surOut.status === 'UNCONFIRMED_MANDATORY'
             || (Array.isArray(surOut.unconfirmedMandatoryItems) && surOut.unconfirmedMandatoryItems.length > 0)
           ) {
             hasUnconfirmedMandatory = true;
+            unconfirmedReason = surOut.unconfirmedReason || 'Cần Sales kiểm phụ thu';
             const missingNames = (surOut.unconfirmedMandatoryItems || [])
               .map((x) => typeof x === 'string' ? x : x?.label)
               .filter(Boolean);
             unconfirmedMandatoryNote = surOut.unconfirmedNote
               || (missingNames.length
-                ? `Chưa gồm phụ thu bắt buộc cần Sales xác nhận: ${missingNames.join('; ')}`
-                : 'Còn khoản phụ thu Lễ/Tết bắt buộc chưa đủ căn cứ tự tính — vui lòng liên hệ Sales xác nhận.');
+                ? `${unconfirmedReason} — Chưa gồm phụ thu bắt buộc cần Sales xác nhận: ${missingNames.join('; ')}`
+                : `${unconfirmedReason} — Còn khoản phụ thu Lễ/Tết bắt buộc chưa đủ căn cứ tự tính — vui lòng liên hệ Sales xác nhận.`);
           }
           if (Array.isArray(surOut.optionalItems) && surOut.optionalItems.length) {
             optionalSurchargeNotes = surOut.optionalItems
@@ -1436,6 +1447,11 @@ export function buildClientQuoteModel({
   vm.isUniformRate = !normalizedNb.isMultiRate;
   vm.mandatorySurchargeTotal = hasUnconfirmedMandatory ? null : mandatorySurchargeTotal;
   vm.mandatorySurchargeLines = mandatorySurchargeLines;
+  vm.hasUnconfirmedMandatorySurcharge = Boolean(hasUnconfirmedMandatory);
+  vm.unconfirmedReason = hasUnconfirmedMandatory ? (unconfirmedReason || 'Cần Sales kiểm phụ thu') : '';
+  vm.blockQuoteActions = Boolean(hasUnconfirmedMandatory);
+  vm.mandatorySurchargeVerification = evaluatedStaySurcharges?.mandatorySurchargeVerification
+    || (hasUnconfirmedMandatory ? 'UNCONFIRMED' : (mandatorySurchargeTotal > 0 ? 'VERIFIED_CTV' : 'NONE'));
   vm.optionalSurchargeNotes = optionalSurchargeNotes;
   vm.blackoutNights = Array.isArray(blackoutNights) ? [...blackoutNights] : [];
 
@@ -1766,6 +1782,18 @@ if (typeof globalThis.document !== 'undefined' && globalThis.document?.getElemen
   try { mountInlineStayComboModeSwitch(); } catch (_) {}
 }
 
+export function formatRoomOptionMarketLabel(ro, { isDuplicateRoomName = false, isDuplicateProgRoom = false, hasMixedMarkets = false } = {}) {
+  const progNote = isDuplicateRoomName && ro?.program ? ` — ${ro.program}` : '';
+  const marketLabel = ro?.marketLabel
+    || (typeof PricingMod.resolveMarketTagLabel === 'function' ? PricingMod.resolveMarketTagLabel(ro?.market || '') : '');
+  const baseText = `${ro?.room || ''}${progNote}`;
+  const alreadyHasMarket = marketLabel && new RegExp(marketLabel, 'iu').test(baseText);
+  const marketBadge = marketLabel && !alreadyHasMarket && (isDuplicateRoomName || isDuplicateProgRoom || hasMixedMarkets)
+    ? ` [${marketLabel}]`
+    : '';
+  return `${baseText}${marketBadge}`;
+}
+
 export function openClientQuoteModal({
   hotel,
   detail,
@@ -1839,11 +1867,19 @@ export function openClientQuoteModal({
           const rn = publicText(r.room);
           const progTitle = publicText(p.title);
           const isVilla = /\b(?:villa|biệt\s*thự|pool\s*villa)\b/i.test(rn);
+          const market = typeof PricingMod.detectRowOrProgramMarket === 'function'
+            ? PricingMod.detectRowOrProgramMarket({ program: p, row: r, tableTitle: tbl?.title || tbl?.label || '' })
+            : String(r.market || p.market || '').trim().toLowerCase();
+          const marketLabel = typeof PricingMod.resolveMarketTagLabel === 'function'
+            ? PricingMod.resolveMarketTagLabel(market)
+            : (market === 'domestic' ? 'Nội địa' : (market === 'inbound' ? 'Inbound' : ''));
           out.push({
             room: rn,
             program: progTitle,
             programId: p.id || '',
             programKind: p.kind || '',
+            market,
+            marketLabel,
             expired: p.expired === true,
             rates: r.rates || [],
             row: r,
@@ -1863,9 +1899,15 @@ export function openClientQuoteModal({
   const activeRooms = collectRoomOptions(false);
   const roomOptions = activeRooms.length ? activeRooms : collectRoomOptions(true);
   const roomNameCounts = new Map();
+  const roomProgCounts = new Map();
+  const marketSet = new Set();
   for (const ro of roomOptions) {
     roomNameCounts.set(ro.room, (roomNameCounts.get(ro.room) || 0) + 1);
+    const rpKey = `${ro.room}::${ro.program}`;
+    roomProgCounts.set(rpKey, (roomProgCounts.get(rpKey) || 0) + 1);
+    if (ro.market) marketSet.add(ro.market);
   }
+  const hasMixedMarkets = marketSet.size > 1;
   if (!roomOptions.length) {
     roomOptions.push({
       room: initial.roomName || 'Hạng phòng tiêu chuẩn',
@@ -1998,8 +2040,12 @@ export function openClientQuoteModal({
 
     filtered.forEach(({ ro, idx }) => {
       const res = evalRoStay(ro);
-      // Keep full room name separated from program name (no truncation!)
-      const progNote = (roomNameCounts.get(ro.room) || 0) > 1 && ro.program ? ` — ${ro.program}` : '';
+      // Keep full room name separated from program name + explicit market label (Nội địa / Inbound) for duplicate rows
+      const displayOptionName = formatRoomOptionMarketLabel(ro, {
+        isDuplicateRoomName: (roomNameCounts.get(ro.room) || 0) > 1,
+        isDuplicateProgRoom: (roomProgCounts.get(`${ro.room}::${ro.program}`) || 0) > 1,
+        hasMixedMarkets
+      });
       let priceHint = ' (Chưa có giá ngày chọn)';
       if (res.status === 'EXACT') {
         priceHint = res.isUniformRate
@@ -2016,14 +2062,15 @@ export function openClientQuoteModal({
       } else if (res.status === 'INVALID_DATES') {
         priceHint = ' (Kiểm tra lại ngày nhận - trả)';
       }
-      const o = el('option', `${ro.room}${progNote}${priceHint}`);
+      const o = el('option', `${displayOptionName}${priceHint}`);
       o.value = String(idx);
+      if (ro.marketLabel) o.setAttribute('data-market', ro.marketLabel);
       sRoom.append(o);
 
       // Mục 15 & Mục 11: Exclude main room (index + canonical name) and group extra rooms by program (1 program header/group)
       const roKey = canonicalRoomKey(ro.room);
-      if (idx !== st.roomIdx && roKey !== mainRoomKey && res.status === 'EXACT' && !seenExtraKeys.has(`${roKey}::${ro.program}`)) {
-        seenExtraKeys.add(`${roKey}::${ro.program}`);
+      if (idx !== st.roomIdx && roKey !== mainRoomKey && res.status === 'EXACT' && !seenExtraKeys.has(`${roKey}::${ro.program}::${ro.market || ''}`)) {
+        seenExtraKeys.add(`${roKey}::${ro.program}::${ro.market || ''}`);
         const groupName = ro.program || 'Chương trình áp dụng';
         if (!extraGroups.has(groupName)) extraGroups.set(groupName, []);
         extraGroups.get(groupName).push({ ro, idx, res });
@@ -2238,6 +2285,13 @@ export function openClientQuoteModal({
   const statLine = el('p', '', 'p4note');
   statLine.setAttribute('role', 'status');
 
+  const surchargeLockBanner = el('div', '', 'p4note tt-qb-surcharge-lock-banner');
+  surchargeLockBanner.setAttribute('data-tt-surcharge-lock-banner', '1');
+  surchargeLockBanner.setAttribute('role', 'alert');
+  surchargeLockBanner.style.color = '#B91C1C';
+  surchargeLockBanner.style.fontWeight = '600';
+  surchargeLockBanner.hidden = true;
+
   const quoteShareStateRef = {
     shareToken: '',
     codeShareToken: '',
@@ -2384,7 +2438,12 @@ export function openClientQuoteModal({
 
   // Mục 20.1 B: Copy Zalo STRICTLY copies text ONLY (NEVER dispatches times-request-draft or sends any hidden order!)
   const copyBtn = btn('Sao chép báo giá gửi Zalo', async () => {
-    if (copyBtn.disabled) return;
+    if (copyBtn.disabled || currentQuoteState?.vm?.hasUnconfirmedMandatorySurcharge || currentQuoteState?.vm?.blockQuoteActions) {
+      if (currentQuoteState?.vm?.hasUnconfirmedMandatorySurcharge) {
+        statLine.textContent = currentQuoteState.vm.unconfirmedReason || 'Cần Sales kiểm phụ thu';
+      }
+      return;
+    }
     const { finalText, codeRes } = await copyQuoteWithBgCode({
       getCleanText: () => stripPhonesFromQuoteText(previewArea.value),
       ensureCode: ensureSingleQuoteCode,
@@ -2404,7 +2463,12 @@ export function openClientQuoteModal({
   copyBtn.setAttribute('data-tt-copy-quote-zalo', '1');
 
   const openStayPdfPreview = () => {
-    if (!currentQuoteState?.vm || pdfBtn.disabled) return;
+    if (!currentQuoteState?.vm || pdfBtn.disabled || currentQuoteState.vm.hasUnconfirmedMandatorySurcharge || currentQuoteState.vm.blockQuoteActions) {
+      if (currentQuoteState?.vm?.hasUnconfirmedMandatorySurcharge) {
+        statLine.textContent = currentQuoteState.vm.unconfirmedReason || 'Cần Sales kiểm phụ thu';
+      }
+      return;
+    }
     openPdfBrandPreviewModal({
       title: `Xem trước & Tải PDF · ${hotelLabel || 'Báo giá nghỉ dưỡng'}`,
       initialBranding,
@@ -2513,7 +2577,12 @@ export function openClientQuoteModal({
   };
 
   const shareLinkBtn = btn('Gửi link báo giá', () => {
-    if (!currentQuoteState?.vm || shareLinkBtn.disabled) return;
+    if (!currentQuoteState?.vm || shareLinkBtn.disabled || currentQuoteState.vm.hasUnconfirmedMandatorySurcharge || currentQuoteState.vm.blockQuoteActions) {
+      if (currentQuoteState?.vm?.hasUnconfirmedMandatorySurcharge) {
+        statLine.textContent = currentQuoteState.vm.unconfirmedReason || 'Cần Sales kiểm phụ thu';
+      }
+      return;
+    }
     openQuoteShareSheet({
       doc: document,
       getSnapshot: getSingleQuoteShareSnapshot,
@@ -2531,6 +2600,12 @@ export function openClientQuoteModal({
   confirmPanel.hidden = true;
 
   const openConfirmBookingStep = () => {
+    if (confirmBookingBtn.disabled || currentQuoteState?.vm?.hasUnconfirmedMandatorySurcharge || currentQuoteState?.vm?.blockQuoteActions) {
+      if (currentQuoteState?.vm?.hasUnconfirmedMandatorySurcharge) {
+        statLine.textContent = currentQuoteState.vm.unconfirmedReason || 'Cần Sales kiểm phụ thu';
+      }
+      return;
+    }
     const nightsCount = calcNights(st.fromDate, st.toDate);
     if (nightsCount <= 0) {
       statLine.textContent = 'Vui lòng chọn ngày trả phòng sau ngày nhận phòng trước khi chốt đơn.';
@@ -2868,6 +2943,26 @@ export function openClientQuoteModal({
     const vm = mainModel.vm;
     const displayRoomSelling = vm.showRoomTotal ? vm.roomTotal : 0;
 
+    // The 19 (#18 P0 Fail-Closed): Lock all 4 quote action buttons when mandatory surcharge is unconfirmed/unverified NET
+    const surchargeLocked = Boolean(
+      vm?.hasUnconfirmedMandatorySurcharge
+      || vm?.blockQuoteActions
+      || vm?.mandatorySurchargeStatus === 'UNCONFIRMED_MANDATORY'
+    );
+    if (surchargeLocked) {
+      const lockLabel = vm?.unconfirmedReason || 'Cần Sales kiểm phụ thu';
+      copyBtn.disabled = true;
+      pdfBtn.disabled = true;
+      shareLinkBtn.disabled = true;
+      confirmBookingBtn.disabled = true;
+      confirmPanel.hidden = true;
+      surchargeLockBanner.textContent = lockLabel;
+      surchargeLockBanner.hidden = false;
+    } else {
+      surchargeLockBanner.textContent = '';
+      surchargeLockBanner.hidden = true;
+    }
+
     if (markupInputCtrl.getValue() !== st.markupPerNight) {
       markupInputCtrl.setValue(st.markupPerNight, { silent: true });
     }
@@ -3043,7 +3138,7 @@ export function openClientQuoteModal({
   shareBar.setAttribute('data-tt-quote-share-bar', '1');
   shareBar.append(shareLinkBtn);
 
-  stayPane.append(progChipBar, grid, multiRoomWrap, priceBox, previewLabel, actions, shareBar, confirmPanel, statLine);
+  stayPane.append(progChipBar, grid, multiRoomWrap, priceBox, surchargeLockBanner, previewLabel, actions, shareBar, confirmPanel, statLine);
   syncRoomDropdownLabels();
   recalc(false);
 
