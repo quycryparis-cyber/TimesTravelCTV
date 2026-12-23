@@ -15,13 +15,136 @@ import {
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import { invalidatePublicEdgeCaches } from './catalog-edge.js';
+import {
+  DEAL_HOT_DEFAULT_TEMPLATES,
+  VOUCHER_PROGRAM_DEFAULTS,
+  validateDealHotPrePublish
+} from '../_lib/loyaltyCore.js';
 
 const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const VOUCHER_ID_RE = /^[a-z0-9_-]{1,80}$/i;
 const MAX_IDS_PER_LIST = 200;
+const MAX_DEAL_PROGRAMS = 20;
+const MAX_DEAL_PRODUCTS_PER_PROGRAM = 100;
 const ALLOWED_DELEGATED_ROLES = new Set(['admin', 'product_staff']);
 const VOUCHER_COMMIT_SECTION_TITLE = 'Voucher – Commit';
 const FIXED_12_COUNT = 12;
+
+export function cloneDefaultDealPrograms() {
+  return DEAL_HOT_DEFAULT_TEMPLATES.map((tpl) => ({
+    ...tpl,
+    enabled: false,
+    products: Array.isArray(tpl.products) ? tpl.products.map((p) => ({ ...p })) : []
+  }));
+}
+
+function sanitizeDealProduct(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const hotelId = String(raw.hotelId || '').trim().slice(0, 80);
+  const id = String(raw.id || hotelId || `deal_item_${idx + 1}`).trim().slice(0, 80);
+  const title = String(raw.title || raw.hotelName || '').trim().slice(0, 180);
+  const hotelName = String(raw.hotelName || title).trim().slice(0, 180);
+  const remainingQuota = raw.remainingQuota === undefined || raw.remainingQuota === null
+    ? 1
+    : Math.max(0, Math.floor(Number(raw.remainingQuota) || 0));
+  const rateValidTo = String(raw.rateValidTo || raw.validTo || '').trim().slice(0, 10);
+  const out = {
+    id,
+    hotelId,
+    title: title || hotelName || id,
+    hotelName: hotelName || title || id,
+    province: String(raw.province || '').trim().slice(0, 80),
+    remainingQuota,
+    rateValidTo,
+    validTo: rateValidTo,
+    disabled: raw.disabled === true
+  };
+  if (Number.isFinite(Number(raw.priceVnd)) && Number(raw.priceVnd) > 0) {
+    out.priceVnd = Math.round(Number(raw.priceVnd));
+  }
+  if (Number.isFinite(Number(raw.originalPriceVnd)) && Number(raw.originalPriceVnd) > 0) {
+    out.originalPriceVnd = Math.round(Number(raw.originalPriceVnd));
+  }
+  if (raw.badge) out.badge = String(raw.badge).trim().slice(0, 60);
+  if (raw.ctaText) out.ctaText = String(raw.ctaText).trim().slice(0, 60);
+  if (raw.imageUrl) out.imageUrl = String(raw.imageUrl).trim().slice(0, 500);
+  return out;
+}
+
+export function normalizeDealPrograms(rawPrograms) {
+  const defaults = cloneDefaultDealPrograms();
+  if (!Array.isArray(rawPrograms) || !rawPrograms.length) return defaults;
+
+  const byId = new Map();
+  const extras = [];
+  for (const raw of rawPrograms) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const id = String(raw.id || '').trim();
+    if (!id) continue;
+    const isDefault = defaults.some((d) => d.id === id);
+    if (isDefault) byId.set(id, raw);
+    else if (extras.length + defaults.length < MAX_DEAL_PROGRAMS) extras.push(raw);
+  }
+
+  const normalizeOne = (raw, base = null) => {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const productsRaw = Array.isArray(src.products) ? src.products : (base?.products || []);
+    const products = productsRaw
+      .slice(0, MAX_DEAL_PRODUCTS_PER_PROGRAM)
+      .map((p, idx) => sanitizeDealProduct(p, idx))
+      .filter(Boolean);
+    return {
+      ...(base || {}),
+      id: String(src.id || base?.id || '').trim().slice(0, 80),
+      templateKey: String(src.templateKey || base?.templateKey || 'CUSTOM_DEAL_HOT').trim().slice(0, 60),
+      title: String(src.title || base?.title || 'Deal Hot').trim().slice(0, 120),
+      subtitle: String(src.subtitle ?? base?.subtitle ?? '').trim().slice(0, 200),
+      enabled: src.enabled === true,
+      scheduleType: String(src.scheduleType || base?.scheduleType || 'weekly').trim().slice(0, 40),
+      startDayOfWeekVn: Number.isInteger(Number(src.startDayOfWeekVn)) ? Number(src.startDayOfWeekVn) : (base?.startDayOfWeekVn ?? 1),
+      startHourVn: Number.isInteger(Number(src.startHourVn)) ? Number(src.startHourVn) : (base?.startHourVn ?? 9),
+      endDayOfWeekVn: Number.isInteger(Number(src.endDayOfWeekVn)) ? Number(src.endDayOfWeekVn) : (base?.endDayOfWeekVn ?? 0),
+      endHourVn: Number.isInteger(Number(src.endHourVn)) ? Number(src.endHourVn) : (base?.endHourVn ?? 23),
+      startIsoVn: String(src.startIsoVn ?? base?.startIsoVn ?? '').trim().slice(0, 40),
+      endIsoVn: String(src.endIsoVn ?? base?.endIsoVn ?? '').trim().slice(0, 40),
+      timezone: 'Asia/Ho_Chi_Minh',
+      products,
+      maxQuota: Math.max(0, Math.floor(Number(src.maxQuota ?? base?.maxQuota ?? 0) || 0)),
+      budgetVnd: Math.max(0, Math.round(Number(src.budgetVnd ?? base?.budgetVnd ?? 0) || 0)),
+      bannerDesktopUrl: String(src.bannerDesktopUrl ?? base?.bannerDesktopUrl ?? '').trim().slice(0, 500),
+      bannerMobileUrl: String(src.bannerMobileUrl ?? base?.bannerMobileUrl ?? '').trim().slice(0, 500)
+    };
+  };
+
+  const merged = defaults.map((def) => normalizeOne(byId.get(def.id), def));
+  for (const ex of extras) merged.push(normalizeOne(ex, null));
+  return merged;
+}
+
+export function validateDealProgramsPrePublish(dealPrograms = [], nowMs = Date.now()) {
+  const list = Array.isArray(dealPrograms) ? dealPrograms : [];
+  const warnings = [];
+  let todayVn = '';
+  for (const prog of list) {
+    if (!prog || typeof prog !== 'object') continue;
+    const res = validateDealHotPrePublish(prog, nowMs);
+    if (!todayVn && res.todayVn) todayVn = res.todayVn;
+    for (const w of (res.warnings || [])) {
+      warnings.push({
+        ...w,
+        programId: String(prog.id || ''),
+        programTitle: String(prog.title || ''),
+        scheduleType: String(prog.scheduleType || ''),
+        enabled: prog.enabled === true
+      });
+    }
+  }
+  return {
+    ok: warnings.length === 0,
+    todayVn,
+    warnings
+  };
+}
 
 function getDefaultEdgeCache(context) {
   if (context?.edgeCache) return context.edgeCache;
@@ -97,6 +220,8 @@ export async function onRequestGet(context) {
       sectionTitle: VOUCHER_COMMIT_SECTION_TITLE,
       fixed12Count: FIXED_12_COUNT,
       voucherCatalog: defaultCatalog,
+      dealPrograms: cloneDefaultDealPrograms(),
+      voucherPrograms: VOUCHER_PROGRAM_DEFAULTS,
       designRev: 1
     }, 200);
   }
@@ -126,6 +251,8 @@ export async function onRequestGet(context) {
       sectionTitle: VOUCHER_COMMIT_SECTION_TITLE,
       fixed12Count: FIXED_12_COUNT,
       voucherCatalog: defaultCatalog,
+      dealPrograms: cloneDefaultDealPrograms(),
+      voucherPrograms: VOUCHER_PROGRAM_DEFAULTS,
       designRev: 1
     }, 200);
   }
@@ -165,6 +292,8 @@ export async function onRequestGet(context) {
     sectionTitle: VOUCHER_COMMIT_SECTION_TITLE,
     fixed12Count: FIXED_12_COUNT,
     voucherCatalog: vc,
+    dealPrograms: normalizeDealPrograms(baseDesign.dealPrograms),
+    voucherPrograms: baseDesign.voucherPrograms || VOUCHER_PROGRAM_DEFAULTS,
     designRev: Number(baseDesign.designRev || 1)
   }, 200);
 }
@@ -258,21 +387,42 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
   }
 
-  const incCheck = validateIdArray(body.includedIds, 'includedIds');
-  if (!incCheck.ok) {
-    return jsonResponse({ ok: false, error: incCheck.error, message: incCheck.message }, 400);
-  }
-  const excCheck = validateIdArray(body.excludedIds, 'excludedIds');
-  if (!excCheck.ok) {
-    return jsonResponse({ ok: false, error: excCheck.error, message: excCheck.message }, 400);
+  const hasVoucherCatalogPatch = ('includedIds' in body) || ('excludedIds' in body);
+  const hasDealProgramsPatch = ('dealPrograms' in body);
+
+  let includedIds = [];
+  let excludedIds = [];
+  if (hasVoucherCatalogPatch || !hasDealProgramsPatch) {
+    const incCheck = validateIdArray(body.includedIds, 'includedIds');
+    if (!incCheck.ok) {
+      return jsonResponse({ ok: false, error: incCheck.error, message: incCheck.message }, 400);
+    }
+    const excCheck = validateIdArray(body.excludedIds, 'excludedIds');
+    if (!excCheck.ok) {
+      return jsonResponse({ ok: false, error: excCheck.error, message: excCheck.message }, 400);
+    }
+
+    includedIds = incCheck.ids;
+    excludedIds = excCheck.ids;
+    const incSet = new Set(includedIds);
+    const overlappingIds = excludedIds.filter((id) => incSet.has(id));
+    if (overlappingIds.length > 0) {
+      return jsonResponse({ ok: false, error: 'OVERLAPPING_VOUCHER_IDS', overlappingIds }, 400);
+    }
   }
 
-  const includedIds = incCheck.ids;
-  const excludedIds = excCheck.ids;
-  const incSet = new Set(includedIds);
-  const overlappingIds = excludedIds.filter((id) => incSet.has(id));
-  if (overlappingIds.length > 0) {
-    return jsonResponse({ ok: false, error: 'OVERLAPPING_VOUCHER_IDS', overlappingIds }, 400);
+  let normalizedDealPrograms = null;
+  let prePublishValidation = { ok: true, todayVn: '', warnings: [] };
+  if (hasDealProgramsPatch) {
+    if (!Array.isArray(body.dealPrograms) || body.dealPrograms.length > MAX_DEAL_PROGRAMS) {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_DEAL_PROGRAMS', message: `dealPrograms must be an array with at most ${MAX_DEAL_PROGRAMS} items.` },
+        400
+      );
+    }
+    normalizedDealPrograms = normalizeDealPrograms(body.dealPrograms);
+    const nowMs = Number.isFinite(Number(context?.nowMs)) ? Number(context.nowMs) : Date.now();
+    prePublishValidation = validateDealProgramsPrePublish(normalizedDealPrograms, nowMs);
   }
 
   // 5. Zero-Wipe Read-Merge-Write on portal_public/design
@@ -323,15 +473,26 @@ export async function onRequestPost(context) {
   const nowIso = new Date().toISOString();
   const prevRev = Number(baseDesign.designRev || 0);
   const nextDesignRev = Number.isFinite(prevRev) && prevRev >= 1 ? Math.floor(prevRev) + 1 : 2;
-  const voucherCatalog = {
-    includedIds,
-    excludedIds,
-    updatedAt: nowIso,
-    updatedBy: emailLower
-  };
+  const existingVoucherCatalog = baseDesign.voucherCatalog && typeof baseDesign.voucherCatalog === 'object'
+    ? {
+        includedIds: Array.isArray(baseDesign.voucherCatalog.includedIds) ? baseDesign.voucherCatalog.includedIds : [],
+        excludedIds: Array.isArray(baseDesign.voucherCatalog.excludedIds) ? baseDesign.voucherCatalog.excludedIds : [],
+        ...(baseDesign.voucherCatalog.updatedAt ? { updatedAt: baseDesign.voucherCatalog.updatedAt } : {}),
+        ...(baseDesign.voucherCatalog.updatedBy ? { updatedBy: baseDesign.voucherCatalog.updatedBy } : {})
+      }
+    : { includedIds: [], excludedIds: [] };
+  const voucherCatalog = (hasVoucherCatalogPatch || !hasDealProgramsPatch)
+    ? {
+        includedIds,
+        excludedIds,
+        updatedAt: nowIso,
+        updatedBy: emailLower
+      }
+    : existingVoucherCatalog;
   const nextDesign = {
     ...baseDesign,
     voucherCatalog,
+    ...(hasDealProgramsPatch ? { dealPrograms: normalizedDealPrograms } : {}),
     designRev: nextDesignRev,
     updatedAt: nowIso
   };
@@ -399,6 +560,9 @@ export async function onRequestPost(context) {
     sectionTitle: VOUCHER_COMMIT_SECTION_TITLE,
     fixed12Count: FIXED_12_COUNT,
     voucherCatalog: nextDesign.voucherCatalog,
+    dealPrograms: normalizeDealPrograms(nextDesign.dealPrograms),
+    prePublishValidation,
+    warnings: prePublishValidation.warnings,
     designRev: nextDesign.designRev,
     publicHash
   }, 200);
