@@ -17,6 +17,10 @@ import {
   getRuntimeLandtourItineraryOverrides,
   getRuntimeLandtourCoverOverrides
 } from './LandtourDocViewer.js';
+import {
+  openSharedBookingRequestModal,
+  normalizeBookingTextNfc
+} from './SharedBookingRequestModal.js';
 
 const VERSION_LABEL_RE = /\b(?:BÀ\s*NÀ|BA\s*NA|NGŨ\s*HÀNH\s*SƠN|NGU\s*HANH\s*SON|NÚI\s*THẦN\s*TÀI|NUI\s*THAN\s*TAI|CÙ\s*LAO\s*CHÀM|CU\s*LAO\s*CHAM|HUẾ|HUE|RỪNG\s*DỪA|RUNG\s*DUA)\s*\d{1,2}\.\d{1,2}\.\d{2,4}\b/giu;
 const STANDALONE_VER_DATE_RE = /\s*(?:[-–—|/·]?\s*)?\b\d{1,2}\.\d{1,2}\.\d{2,4}\b/g;
@@ -455,6 +459,70 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
   };
 }
 
+export function openLandtourBookingRequest(item, bookingCtx = {}, opts = {}) {
+  const norm = item && typeof item === 'object' ? item : {};
+  const ctx = bookingCtx && typeof bookingCtx === 'object' ? bookingCtx : {};
+  const modalOpener = typeof opts.openBookingModal === 'function'
+    ? opts.openBookingModal
+    : openSharedBookingRequestModal;
+  const departureDate = normalizeBookingTextNfc(ctx.departureDate || ctx.useDate || ctx.stayDates || '').trim();
+  const pickup = normalizeBookingTextNfc(ctx.pickup || '').trim();
+  const pax = Math.max(1, Math.floor(Number(ctx.pax || 1)));
+  const priceGroupLabel = normalizeBookingTextNfc(ctx.priceGroupLabel || '').trim();
+  const unitPrice = Number.isFinite(Number(ctx.unitPrice)) && Number(ctx.unitPrice) > 0
+    ? Math.round(Number(ctx.unitPrice))
+    : (norm.canBookDirect !== false && Number.isFinite(Number(norm.minAgencyPrice)) && Number(norm.minAgencyPrice) > 0
+      ? Math.round(Number(norm.minAgencyPrice))
+      : null);
+  const totalVnd = Number.isFinite(Number(ctx.totalVnd)) && Number(ctx.totalVnd) > 0
+    ? Math.round(Number(ctx.totalVnd))
+    : (unitPrice !== null ? unitPrice * pax : null);
+  const productTitle = normalizeBookingTextNfc(`[Tour] ${norm.title || norm.name || 'Landtour'}`).trim();
+  const extraLines = [
+    norm.destination ? `Điểm đến: ${normalizeBookingTextNfc(norm.destination)}` : '',
+    norm.departure ? `Khởi hành: ${normalizeBookingTextNfc(norm.departure)}` : '',
+    departureDate ? `Ngày đi: ${departureDate}` : '',
+    pickup ? `Điểm đón: ${pickup}` : '',
+    `Số khách: ${pax} khách`,
+    priceGroupLabel ? `Nhóm giá: ${priceGroupLabel}` : ''
+  ].filter(Boolean);
+  const extraBody = extraLines.join('\n');
+  const fallbackPayload = {
+    entryPoint: 'landtour',
+    id: norm.id || '',
+    hotelName: productTitle,
+    province: norm.destination || '',
+    departureDate,
+    pickup,
+    pax,
+    priceGroupLabel,
+    totalVnd,
+    extraBody
+  };
+  return modalOpener({
+    entryPoint: 'landtour',
+    quoteCode: String(ctx.quoteCode || opts.quoteCode || '').trim(),
+    productTitle,
+    stayDates: departureDate || normalizeBookingTextNfc(norm.departure || ''),
+    useDate: departureDate,
+    paxSummary: `${pax} khách${priceGroupLabel ? ` · ${priceGroupLabel}` : ''}`,
+    totalVnd,
+    assignedSalesEmail: String(opts.assignedSalesEmail || '').trim(),
+    activeSalesList: Array.isArray(opts.activeSalesList) ? opts.activeSalesList : [],
+    extraBody,
+    onSubmit: async (modalPayload) => {
+      if (typeof opts.onBookTour === 'function') return opts.onBookTour({ ...fallbackPayload, ...(modalPayload || {}) }, norm);
+      if (typeof opts.onAskSales === 'function') return opts.onAskSales({ ...fallbackPayload, ...(modalPayload || {}) });
+      return modalPayload;
+    },
+    onFallback: (draft) => {
+      if (typeof opts.onBookTour === 'function') return opts.onBookTour({ ...fallbackPayload, draft }, norm);
+      if (typeof opts.onAskSales === 'function') return opts.onAskSales({ ...fallbackPayload, draft });
+      return draft;
+    }
+  });
+}
+
 function el(tag, text, cls) {
   const n = globalThis.document.createElement(tag);
   if (text !== undefined && text !== null) n.textContent = String(text);
@@ -604,10 +672,35 @@ export function renderLandtourGridV2(container, items, opts = {}) {
       );
     }
 
+    const ctaWrap = el('div', undefined, 'tt-ltv2-cta-wrap');
+    const bookBtn = el('button', 'Đặt tour', 'tt-ltv2-book-btn');
+    bookBtn.type = 'button';
+    bookBtn.setAttribute('data-tt-booking-entry', 'landtour');
+    bookBtn.setAttribute('data-tt-landtour-book', item.id || item.tourKey || '1');
+    bookBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      const firstGroup = Array.isArray(item.priceGroups) && item.priceGroups.length
+        ? item.priceGroups[0]
+        : null;
+      const firstPriceRow = Array.isArray(item.prices) && item.prices.length
+        ? item.prices[0]
+        : null;
+      const defaultGroupLabel = firstGroup?.label || firstPriceRow?.label || '';
+      const defaultUnitPrice = item.canBookDirect
+        ? (firstGroup?.minAgencyPrice || firstPriceRow?.agencyPrice || firstPriceRow?.retailPrice || item.minAgencyPrice || null)
+        : null;
+      openLandtourBookingRequest(item, {
+        pax: 2,
+        priceGroupLabel: defaultGroupLabel,
+        unitPrice: defaultUnitPrice
+      }, options);
+    };
+
     const cta = el('span', 'Xem tour →', 'tt-ltv2-cta');
     cta.setAttribute('data-tt-slot', 'card-cta');
+    ctaWrap.append(bookBtn, cta);
 
-    foot.append(priceWrap, cta);
+    foot.append(priceWrap, ctaWrap);
     body.append(meta, title, timeRow, foot);
     card.append(thumb, body);
 

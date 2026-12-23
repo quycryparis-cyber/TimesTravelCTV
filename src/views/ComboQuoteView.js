@@ -43,6 +43,10 @@ import {
   CHILD_AGE_INPUT_PLACEHOLDER,
   CHILD_AGE_INPUT_HINT
 } from '../utils/ChildAgeBirthdateParser.js';
+import {
+  openSharedBookingRequestModal,
+  normalizeBookingTextNfc
+} from './SharedBookingRequestModal.js';
 
 let cachedQuotePdfBuilderPromise = null;
 function loadQuotePdfBuilder() {
@@ -3446,38 +3450,76 @@ export function mountComboQuoteView(container, opts = {}) {
           sanitizedPayload: latestSanitizedPayload,
           quoteText: finalQuoteText
         };
-        const CustomEvCtor = doc?.defaultView?.CustomEvent || globalThis.CustomEvent;
-        if (typeof CustomEvCtor === 'function') {
-          doc.dispatchEvent(new CustomEvCtor('times-request-draft', { detail: bookingDetail }));
-        }
-        const reqRecord = {
-          idempotencyKey: clientRequestId,
-          requestCode: clientRequestId,
-          typeId: 'combo_booking',
-          typeLabel: 'Chốt đơn Combo',
-          status: 'NEW',
-          quoteCode: issuedCode,
-          hotelId: bookingDetail.hotelId,
-          hotelName: bookingDetail.hotelName,
-          fromDate: state.fromDate,
-          toDate: state.toDate,
-          roomsCount,
-          nightsCount,
-          quotedRoomNights,
-          summary: finalQuoteText,
-          createdAt: new Date().toISOString()
+        const finalizeComboBooking = async (modalPayload = null) => {
+          const CustomEvCtor = doc?.defaultView?.CustomEvent || globalThis.CustomEvent;
+          if (typeof CustomEvCtor === 'function') {
+            doc.dispatchEvent(new CustomEvCtor('times-request-draft', { detail: bookingDetail }));
+          }
+          const reqRecord = {
+            idempotencyKey: clientRequestId,
+            requestCode: clientRequestId,
+            typeId: 'combo_booking',
+            typeLabel: 'Chốt đơn Combo',
+            status: 'NEW',
+            quoteCode: issuedCode,
+            hotelId: bookingDetail.hotelId,
+            hotelName: bookingDetail.hotelName,
+            fromDate: state.fromDate,
+            toDate: state.toDate,
+            roomsCount,
+            nightsCount,
+            quotedRoomNights,
+            summary: finalQuoteText,
+            createdAt: new Date().toISOString()
+          };
+          if (typeof opts.onRecordRequest === 'function') {
+            await opts.onRecordRequest(reqRecord);
+          } else {
+            persistComboRecordToCtvHubStore('supportRequests', reqRecord, { dedupeBy: 'idempotencyKey', maxItems: 60 });
+          }
+          if (typeof opts.onAskSales === 'function') {
+            await opts.onAskSales({
+              ...bookingDetail,
+              ...(modalPayload && typeof modalPayload === 'object' ? { bookingRequest: modalPayload } : {})
+            });
+          }
+          submittedConfirmBookingIds.add(clientRequestId);
+          confirmPanel.hidden = true;
+          statusLine.textContent = `Đã xác nhận chốt đơn Combo${issuedCode ? ` (${issuedCode})` : ''} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) và gửi về Sales.`;
         };
-        if (typeof opts.onRecordRequest === 'function') {
-          await opts.onRecordRequest(reqRecord);
-        } else {
-          persistComboRecordToCtvHubStore('supportRequests', reqRecord, { dedupeBy: 'idempotencyKey', maxItems: 60 });
-        }
-        if (typeof opts.onAskSales === 'function') {
-          await opts.onAskSales(bookingDetail);
-        }
-        submittedConfirmBookingIds.add(clientRequestId);
-        confirmPanel.hidden = true;
-        statusLine.textContent = `Đã xác nhận chốt đơn Combo${issuedCode ? ` (${issuedCode})` : ''} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) và gửi về Sales.`;
+
+        const modalOpener = typeof opts.openBookingModal === 'function'
+          ? opts.openBookingModal
+          : openSharedBookingRequestModal;
+        const effectiveSalesEmail = String(
+          opts.assignedSalesEmail || opts.authState?.assignedSalesEmail || opts.authState?.user?.assignedSalesEmail || ''
+        ).trim();
+        const effectiveSalesList = Array.isArray(opts.activeSalesList) && opts.activeSalesList.length
+          ? opts.activeSalesList
+          : (Array.isArray(opts.authState?.activeSalesList) ? opts.authState.activeSalesList : []);
+        const totalVnd = Number.isFinite(Number(latestSanitizedPayload.grandTotal))
+          ? Math.round(Number(latestSanitizedPayload.grandTotal))
+          : null;
+        let comboSubmittedOnce = false;
+        const guardedFinalizeCombo = async (payload) => {
+          if (comboSubmittedOnce) return;
+          comboSubmittedOnce = true;
+          return finalizeComboBooking(payload);
+        };
+
+        await modalOpener({
+          entryPoint: 'combo',
+          quoteCode: issuedCode,
+          productTitle: normalizeBookingTextNfc(bookingDetail.hotelName),
+          stayDates: dateRangeTxt,
+          paxSummary: `${bookingDetail.adults} NL${bookingDetail.children ? `, ${bookingDetail.children} TE` : ''} · ${roomsCount} phòng × ${nightsCount} đêm`,
+          totalVnd,
+          assignedSalesEmail: effectiveSalesEmail,
+          activeSalesList: effectiveSalesList,
+          extraBody: finalQuoteText,
+          onSubmit: guardedFinalizeCombo,
+          onFallback: guardedFinalizeCombo
+        });
       } finally {
         confirmBookingSubmitting = false;
         submitConfirmBtn.disabled = false;
@@ -3497,6 +3539,7 @@ export function mountComboQuoteView(container, opts = {}) {
 
   const confirmBookingBtn = mkBtn('Chốt đơn & gửi Sales', openConfirmBookingStep, 'action tt-combo-confirm-btn');
   confirmBookingBtn.setAttribute('data-combo-confirm-booking-sales', '1');
+  confirmBookingBtn.setAttribute('data-tt-booking-entry', 'combo');
 
   const saveQuoteBtn = mkBtn('Lưu báo giá', async () => {
     if (!latestSanitizedPayload?.canFinalizeClientQuote) return;
