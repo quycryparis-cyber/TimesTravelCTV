@@ -458,3 +458,72 @@ export function buildAllotmentCardsV2(funds = [], { isStaff = false, filterOccas
 
   return cards;
 }
+
+/**
+ * The 19 (#14): Strict multi-layer CTV Allotment filter.
+ * - Keeps ONLY nights with verified status === 'AVAILABLE' and integer available >= roomsNeeded (> 0).
+ * - If checkIn & checkOut are supplied, keeps ONLY room categories that have >= roomsNeeded on EVERY night of the stay.
+ * - Automatically hides 0-room categories, empty pools, and empty hotels on CTV view.
+ * - Never modifies Sales/Admin full inventory views.
+ */
+export function filterCtvSellableAllotment(cards = [], { checkIn = '', checkOut = '', roomsNeeded = 1, todayIso = '' } = {}) {
+  const list = Array.isArray(cards) ? cards : [];
+  const needRooms = Math.max(1, Math.floor(Number(roomsNeeded) || 1));
+  const stayNights = (checkIn && checkOut) ? listStayDates(checkIn, checkOut) : [];
+  const hasStayRange = stayNights.length > 0;
+  const staySet = hasStayRange ? new Set(stayNights) : null;
+  const today = String(todayIso || '').slice(0, 10);
+
+  const out = [];
+  for (const card of list) {
+    if (!card || typeof card !== 'object') continue;
+    if (card.syncHealthy === false) continue;
+    const rawNights = Array.isArray(card.nights) ? card.nights : [];
+    const sellableNights = rawNights.filter((n) => {
+      if (!n || !n.date) return false;
+      const dt = String(n.date).slice(0, 10);
+      if (today && dt < today) return false;
+      if (staySet && !staySet.has(dt)) return false;
+      const st = String(n.status || '').toUpperCase();
+      const avail = Number(n.available);
+      return st === 'AVAILABLE' && Number.isInteger(avail) && avail >= needRooms;
+    });
+    if (!sellableNights.length) continue;
+
+    // Group by roomType to ensure multi-night range covers ALL nights per room category
+    const byRoom = new Map();
+    for (const n of sellableNights) {
+      const rt = String(n.roomType || card.roomType || '').trim();
+      if (!byRoom.has(rt)) byRoom.set(rt, []);
+      byRoom.get(rt).push(n);
+    }
+
+    const keptNights = [];
+    const keptRoomTypes = [];
+    for (const [rt, rNights] of byRoom.entries()) {
+      if (hasStayRange) {
+        const coveredDates = new Set(rNights.map((x) => String(x.date).slice(0, 10)));
+        const coversAll = stayNights.every((d) => coveredDates.has(d));
+        if (!coversAll) continue;
+      }
+      keptRoomTypes.push(rt);
+      keptNights.push(...rNights);
+    }
+    if (!keptNights.length) continue;
+
+    keptNights.sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.roomType || '').localeCompare(String(b.roomType || ''), 'vi'));
+    const visibleNights = keptNights.length > 3 ? keptNights.slice(0, 3) : keptNights.slice();
+    const hiddenNightsCount = keptNights.length > 3 ? (keptNights.length - 3) : 0;
+
+    out.push({
+      ...card,
+      roomType: keptRoomTypes[0] || card.roomType || '',
+      roomTypes: keptRoomTypes.filter(Boolean),
+      nights: keptNights,
+      visibleNights,
+      hiddenNightsCount,
+      hasMoreNights: hiddenNightsCount > 0
+    });
+  }
+  return out;
+}

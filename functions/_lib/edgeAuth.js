@@ -36,7 +36,18 @@ export const EXPLICIT_STAFF_REFERRAL_CODE7_BY_EMAIL = Object.freeze({
   'smhn@timestravel.vn': 'TRANGHN'
 });
 
-const FOUNDER_EMAILS_SET = new Set(['book.timestravel@gmail.com', 'founder@timestravel.vn']);
+export const FOUNDER_PAIR_EMAILS = Object.freeze(['book.timestravel@gmail.com', 'founder@timestravel.vn']);
+export const AUTO_REVOKE_PROTECTED_EMAILS = Object.freeze([
+  'book.timestravel@gmail.com',
+  'founder@timestravel.vn',
+  'quycryparis@gmail.com'
+]);
+const FOUNDER_EMAILS_SET = new Set(FOUNDER_PAIR_EMAILS);
+const AUTO_REVOKE_PROTECTED_SET = new Set(AUTO_REVOKE_PROTECTED_EMAILS);
+
+export function isAutoRevokeProtectedEmail(email) {
+  return AUTO_REVOKE_PROTECTED_SET.has(String(email || '').trim().toLowerCase());
+}
 
 export function deriveStaffCodeFromEmail(email) {
   const raw = String(email || '').trim().toLowerCase();

@@ -2317,3 +2317,36 @@ export function youtubeEmbedUrl(raw) {
   const m = /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([a-zA-Z0-9_-]{11})/.exec(s);
   return m ? `https://www.youtube.com/embed/${m[1]}?autoplay=0&rel=0` : '';
 }
+
+/**
+ * The 19 (#18 P1): Precompute compact effectiveRateWindows for hotel index items
+ * so Catalog, Recommended Products, and Detail share one date-aware price source (O(N), 0 extra subrequests).
+ */
+export function buildCompactEffectiveRateWindows(hotelDetail = {}) {
+  const programs = Array.isArray(hotelDetail?.ratePrograms) ? hotelDetail.ratePrograms : [];
+  const out = [];
+  for (const prog of programs) {
+    if (!prog || typeof prog !== 'object') continue;
+    const rows = Array.isArray(prog.rows) ? prog.rows : [];
+    let minPrice = Infinity;
+    for (const row of rows) {
+      const rates = Array.isArray(row?.rates) ? row.rates : [];
+      for (const r of rates) {
+        const amt = Number(r?.amount);
+        if (Number.isFinite(amt) && amt >= 150000 && amt < minPrice) minPrice = amt;
+      }
+    }
+    if (!Number.isFinite(minPrice) || minPrice === Infinity) continue;
+    const stayFrom = String(prog.stayFrom || prog.validFrom || '').slice(0, 10);
+    const stayTo = String(prog.stayTo || prog.validTo || '').slice(0, 10);
+    const bookTo = String(prog.bookTo || prog.bookingTo || '').slice(0, 10);
+    out.push({
+      f: /^\d{4}-\d{2}-\d{2}$/.test(stayFrom) ? stayFrom : '',
+      t: /^\d{4}-\d{2}-\d{2}$/.test(stayTo) ? stayTo : '',
+      b: /^\d{4}-\d{2}-\d{2}$/.test(bookTo) ? bookTo : '',
+      p: Math.round(minPrice)
+    });
+    if (out.length >= 12) break;
+  }
+  return out;
+}

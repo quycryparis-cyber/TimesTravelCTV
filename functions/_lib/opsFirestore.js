@@ -703,15 +703,67 @@ export function canActorMutateVouchers(actor) {
   );
 }
 
-export function canActorViewOrder(actor, order) {
-  if (!actor || !order) return false;
-  if (order.isDeleted === true || order.status === 'deleted') return false;
+export function resolveScopedRecordBranchCode(record, opts = {}) {
+  if (!record || typeof record !== 'object') return '';
+  const direct = formatCanonicalBranchCode(record.branchCode || record.branch || '');
+  if (direct) return direct;
+  const emailMap = opts && opts.staffBranchByEmail && typeof opts.staffBranchByEmail === 'object'
+    ? opts.staffBranchByEmail
+    : null;
+  if (emailMap) {
+    const ownerEmail = String(record.salesEmail || record.ownerEmail || record.createdByEmail || '').trim().toLowerCase();
+    if (ownerEmail && emailMap[ownerEmail]) {
+      return formatCanonicalBranchCode(emailMap[ownerEmail]);
+    }
+  }
+  return '';
+}
+
+export function canActorViewScopedRecord(actor, record, opts = {}) {
+  if (!actor || !record) return false;
+  if (opts.allowDeleted !== true && (record.isDeleted === true || record.status === 'deleted')) return false;
   if (actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches || actor.isOperator) return true;
   if (actor.isManager) {
-    const orderBranch = formatCanonicalBranchCode(order.branchCode || order.branch || '');
-    return !orderBranch || !actor.branchCode || orderBranch === actor.branchCode;
+    const actorBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+    const recordBranch = resolveScopedRecordBranchCode(record, opts);
+    // FAIL-CLOSED (The 19 Pilot Fix A): NEVER allow a branch-scoped manager to view records with missing or mismatched branchCode.
+    if (!actorBranch || !recordBranch) return false;
+    return recordBranch === actorBranch;
   }
-  return String(order.salesEmail || '').toLowerCase() === String(actor.email || '').toLowerCase();
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  if (!actorEmail) return false;
+  const ownerEmail = String(record.salesEmail || record.ownerEmail || record.createdByEmail || '').trim().toLowerCase();
+  return Boolean(ownerEmail && ownerEmail === actorEmail);
+}
+
+export function canActorViewOrder(actor, order, opts = {}) {
+  return canActorViewScopedRecord(actor, order, opts);
+}
+
+export function buildOrderActivePtcHydration(orderDoc = {}, queriedPtcs = []) {
+  const existing = Array.isArray(orderDoc?.activePendingPtcNos) ? orderDoc.activePendingPtcNos : [];
+  const merged = new Set();
+  for (const code of existing) {
+    const c = String(code || '').trim().toUpperCase();
+    if (/^PTC\d{3,}$/i.test(c)) merged.add(c);
+  }
+  const activeRecords = [];
+  for (const v of (Array.isArray(queriedPtcs) ? queriedPtcs : [])) {
+    if (!v || typeof v !== 'object') continue;
+    const vt = String(v.voucherType || '').trim().toUpperCase();
+    const st = String(v.status || '').trim().toLowerCase();
+    const no = String(v.voucherNo || '').trim().toUpperCase();
+    if (vt === 'PTC' && st !== 'voided' && st !== 'converted' && st !== 'cancelled' && st !== 'deleted') {
+      if (no) merged.add(no);
+      activeRecords.push(v);
+    } else if (no && (st === 'voided' || st === 'converted' || st === 'cancelled' || st === 'deleted')) {
+      merged.delete(no);
+    }
+  }
+  return {
+    activePendingPtcNos: Array.from(merged).sort().slice(0, 40),
+    activeRecords
+  };
 }
 
 export function stripActualPaidForActor(obj, actor) {

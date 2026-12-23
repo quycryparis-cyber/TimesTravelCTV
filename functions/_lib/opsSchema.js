@@ -1297,6 +1297,14 @@ export function encodeOrderIndexEntry(order = {}) {
       : '');
   if (xdStr) entry.xd = xdStr;
 
+  const coCompact = entry.co || '';
+  const hoStr = typeof order.hotelCheckOutDeltas === 'string' && order.hotelCheckOutDeltas
+    ? order.hotelCheckOutDeltas.slice(0, 16)
+    : (Array.isArray(order.activeHotelCheckOuts) && order.activeHotelCheckOuts.length > 0 && coCompact
+      ? encodeHotelCheckInDeltas(coCompact, order.activeHotelCheckOuts, 5)
+      : '');
+  if (hoStr && hoStr !== '0') entry.ho = hoStr;
+
   const amMask = Math.max(0, Math.min(63, Math.floor(Number(order.confirmedAccountMask ?? order.accountMask) || 0)));
   if (amMask > 0) entry.am = amMask;
 
@@ -1362,9 +1370,13 @@ export function decodeOrderIndexEntry(raw) {
   const cmKey = fl.length >= 5 && fl[4] !== '_' ? fl[4] : '';
   const hasPendingRefund = fl.length >= 6 ? fl[5] === '1' : false;
   const checkInIso = expandCompactIso(e.ci || '');
+  const checkOutIso = expandCompactIso(e.co || '');
   const activeHotelCheckIns = e.hd
     ? decodeHotelCheckInDeltas(checkInIso, e.hd)
     : (checkInIso ? [checkInIso] : []);
+  const activeHotelCheckOuts = e.ho && checkOutIso
+    ? decodeHotelCheckInDeltas(checkOutIso, e.ho)
+    : (checkOutIso ? [checkOutIso] : []);
   const cancelledHotelCheckIns = e.xd
     ? decodeHotelCheckInDeltas(checkInIso, e.xd).filter((d, idx) => !(checkInIso && idx === 0 && !String(e.xd).split(',').includes('0')))
     : [];
@@ -1385,8 +1397,9 @@ export function decodeOrderIndexEntry(raw) {
     itemCount: Number(e.ic) || 0,
     bookedDate: expandCompactIso(e.bd || ''),
     checkIn: checkInIso,
-    checkOut: expandCompactIso(e.co || ''),
+    checkOut: checkOutIso,
     activeHotelCheckIns,
+    activeHotelCheckOuts,
     cancelledHotelCheckIns,
     confirmedAccountMask: Math.max(0, Math.min(63, Number(e.am) || 0)),
     editRequestState: COMMENT_EDIT_SHORT_REV[cmKey] || '',
@@ -1718,4 +1731,58 @@ export function splitSupplierOrderNightsByPeriod(items = [], periodStartIso = ''
     }
   }
   return { totalNightsInPeriod, orderIds: Array.from(orderSet), perItem };
+}
+
+export function extractActiveHotelCheckOuts(order = {}, items = []) {
+  const list = Array.isArray(items) && items.length > 0 ? items : (Array.isArray(order.items) ? order.items : []);
+  const dates = new Set();
+  for (const it of list) {
+    if (!it || typeof it !== 'object') continue;
+    const st = String(it.itemStatus || it.status || '').trim().toLowerCase();
+    if (st === 'cancelled' || st === 'deleted') continue;
+    const svc = String(it.serviceType || 'hotel').trim().toLowerCase();
+    if (svc && svc !== 'hotel' && svc !== 'room' && svc !== 'resort' && svc !== 'villa' && svc !== 'combo') continue;
+    const co = String(it.checkOut || '').trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(co)) dates.add(co);
+  }
+  if (!dates.size && String(order.status || '').toLowerCase() !== 'cancelled') {
+    const rawArr = Array.isArray(order.activeHotelCheckOuts) ? order.activeHotelCheckOuts : [];
+    for (const d of rawArr) {
+      const co = String(d || '').trim().slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(co)) dates.add(co);
+    }
+    const topCo = String(order.checkOut || '').trim().slice(0, 10);
+    if (!dates.size && /^\d{4}-\d{2}-\d{2}$/.test(topCo)) dates.add(topCo);
+  }
+  return Array.from(dates).sort();
+}
+
+export function extractCancelledHotelCheckOuts(order = {}, items = []) {
+  const list = Array.isArray(items) && items.length > 0 ? items : (Array.isArray(order.items) ? order.items : []);
+  const dates = new Set();
+  for (const it of list) {
+    if (!it || typeof it !== 'object') continue;
+    const st = String(it.itemStatus || it.status || '').trim().toLowerCase();
+    if (st !== 'cancelled') continue;
+    const co = String(it.checkOut || '').trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(co)) dates.add(co);
+  }
+  if (!dates.size && String(order.status || '').toLowerCase() === 'cancelled') {
+    const topCo = String(order.checkOut || '').trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(topCo)) dates.add(topCo);
+  }
+  return Array.from(dates).sort();
+}
+
+export function mergeActivePendingPtcNos(existing = [], { add = '', remove = '' } = {}) {
+  const set = new Set(
+    (Array.isArray(existing) ? existing : [])
+      .map((x) => String(x || '').trim().toUpperCase())
+      .filter((x) => /^PTC\d{3,}$/i.test(x))
+  );
+  const addClean = String(add || '').trim().toUpperCase();
+  if (/^PTC\d{3,}$/i.test(addClean)) set.add(addClean);
+  const remClean = String(remove || '').trim().toUpperCase();
+  if (remClean) set.delete(remClean);
+  return Array.from(set).sort().slice(0, 40);
 }
