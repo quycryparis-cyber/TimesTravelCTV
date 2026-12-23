@@ -782,7 +782,19 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
           const payload = { ...wCamp, sourceType: 'WELCOME', expenseGroup: 'MARKETING_EXPENSE', noRetroactiveExistingVouchers: true };
           if (typeof ctx.onSaveVoucherCampaign === 'function') await ctx.onSaveVoucherCampaign(payload, tok);
           else if (typeof ctx.firestore?.saveVoucherCampaignEdge === 'function') await ctx.firestore.saveVoucherCampaignEdge(payload, tok);
-          else if (typeof ctx.firestore?.saveLoyaltyConfigEdge === 'function') await ctx.firestore.saveLoyaltyConfigEdge({ ...state.config, voucherCampaigns: state.voucherCampaigns }, tok);
+          else {
+            const transport = typeof ctx.fetchFn === 'function' ? ctx.fetchFn : globalThis.fetch;
+            if (typeof transport !== 'function') throw new Error('Không tìm thấy kết nối mạng.');
+            const headers = { 'Content-Type': 'application/json' };
+            if (tok) headers.Authorization = `Bearer ${tok}`;
+            const resp = await transport('/api/loyalty-ledger', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ action: 'save_voucher_campaign', sourceType: 'WELCOME', campaign: payload })
+            });
+            const j = await resp.json().catch(() => null);
+            if (!resp.ok || j?.ok === false) throw new Error(j?.message || j?.error || `HTTP ${resp.status}`);
+          }
           setStatus('Đã lưu cấu hình Voucher Chào mừng (không hồi tố voucher thật đã phát).');
         } catch (err) {
           setStatus('Chưa lưu được Voucher Chào mừng: ' + (err?.message || 'Lỗi kết nối.'));
@@ -886,7 +898,19 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
           const payload = { ...rCamp, sourceType: 'POINT_REDEEM', expenseGroup: 'MARKETING_EXPENSE', noRetroactiveExistingVouchers: true };
           if (typeof ctx.onSaveVoucherCampaign === 'function') await ctx.onSaveVoucherCampaign(payload, tok);
           else if (typeof ctx.firestore?.saveVoucherCampaignEdge === 'function') await ctx.firestore.saveVoucherCampaignEdge(payload, tok);
-          else if (typeof ctx.firestore?.saveLoyaltyConfigEdge === 'function') await ctx.firestore.saveLoyaltyConfigEdge({ ...state.config, voucherCampaigns: state.voucherCampaigns }, tok);
+          else {
+            const transport = typeof ctx.fetchFn === 'function' ? ctx.fetchFn : globalThis.fetch;
+            if (typeof transport !== 'function') throw new Error('Không tìm thấy kết nối mạng.');
+            const headers = { 'Content-Type': 'application/json' };
+            if (tok) headers.Authorization = `Bearer ${tok}`;
+            const resp = await transport('/api/loyalty-ledger', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ action: 'save_voucher_campaign', sourceType: 'POINT_REDEEM', campaign: payload })
+            });
+            const j = await resp.json().catch(() => null);
+            if (!resp.ok || j?.ok === false) throw new Error(j?.message || j?.error || `HTTP ${resp.status}`);
+          }
           setStatus('Đã lưu cấu hình Voucher Đổi điểm (không hồi tố voucher thật đã phát).');
         } catch (err) {
           setStatus('Chưa lưu được Voucher Đổi điểm: ' + (err?.message || 'Lỗi kết nối.'));
@@ -1030,6 +1054,19 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
             const tok = await ctx.getAdminToken?.();
             if (typeof ctx.onSaveDealProgram === 'function') await ctx.onSaveDealProgram({ ...prog }, tok);
             else if (typeof ctx.firestore?.saveDealProgramsEdge === 'function') await ctx.firestore.saveDealProgramsEdge(state.dealPrograms, tok);
+            else {
+              const transport = typeof ctx.fetchFn === 'function' ? ctx.fetchFn : globalThis.fetch;
+              if (typeof transport !== 'function') throw new Error('Không tìm thấy kết nối mạng.');
+              const headers = { 'Content-Type': 'application/json' };
+              if (tok) headers.Authorization = `Bearer ${tok}`;
+              const resp = await transport('/api/voucher-catalog', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ dealPrograms: state.dealPrograms })
+              });
+              const j = await resp.json().catch(() => null);
+              if (!resp.ok || j?.ok === false) throw new Error(j?.message || j?.error || `HTTP ${resp.status}`);
+            }
             setStatus(`Đã lưu mẫu Deal Hot "${prog.title}".`);
           } catch (err) {
             setStatus('Chưa lưu được Deal Hot: ' + (err?.message || 'Lỗi kết nối.'));

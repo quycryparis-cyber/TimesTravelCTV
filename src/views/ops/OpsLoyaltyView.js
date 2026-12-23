@@ -497,11 +497,24 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
         if (!destroyed && (cRes?.campaigns || cRes?.voucherCampaigns)) {
           state.voucherCampaigns = mergeOpsVoucherCampaigns(cRes.campaigns || cRes.voucherCampaigns);
         }
+      } else if (typeof client?._request === 'function') {
+        const cRes = await client._request('/api/loyalty-ledger', {
+          method: 'POST',
+          body: { action: 'get_voucher_campaigns', dataEnv: state.filters.dataEnv }
+        }).catch(() => null);
+        if (!destroyed && (cRes?.campaigns || cRes?.voucherCampaigns)) {
+          state.voucherCampaigns = mergeOpsVoucherCampaigns(cRes.campaigns || cRes.voucherCampaigns);
+        }
       }
       if (Array.isArray(res?.dealPrograms)) {
         state.dealPrograms = mergeOpsDealTemplates(res.dealPrograms);
       } else if (typeof client?.getDealPrograms === 'function') {
         const dRes = await client.getDealPrograms().catch(() => null);
+        if (!destroyed && Array.isArray(dRes?.dealPrograms || dRes?.programs)) {
+          state.dealPrograms = mergeOpsDealTemplates(dRes.dealPrograms || dRes.programs);
+        }
+      } else if (typeof client?._request === 'function') {
+        const dRes = await client._request('/api/voucher-catalog', { method: 'GET' }).catch(() => null);
         if (!destroyed && Array.isArray(dRes?.dealPrograms || dRes?.programs)) {
           state.dealPrograms = mergeOpsDealTemplates(dRes.dealPrograms || dRes.programs);
         }
@@ -978,7 +991,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     const salesRows = Array.isArray(sp.salesRows || sp.rows) ? (sp.salesRows || sp.rows) : [];
     const candidates = Array.isArray(sp.milestoneCandidates || sp.milestone100CtvCandidates)
       ? (sp.milestoneCandidates || sp.milestone100CtvCandidates)
-      : [];
+      : (sp.milestone100Ctv && typeof sp.milestone100Ctv === 'object' ? [sp.milestone100Ctv] : []);
     const af = sp.antiFraudSummary || board?.antiFraudSummary || {};
     const periodKey = String(sp.periodKey || state.filters.period || getOpsVnTodayIso(ctx.nowMs || Date.now()).slice(0, 7));
 
@@ -1002,8 +1015,8 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       ].map((t) => h('th', { text: t }))));
       const body = h('tbody', {}, salesRows.map((row) => {
         const calc = computeSalesPayoutClosureClient(row.availablePoints ?? row.usablePoints ?? 0);
-        const revPts = Math.max(0, Math.floor(Number(row.nextPeriodReversalPoints || 0)));
-        const isClosed = row.periodClosed === true || String(row.payoutStatus || '').toUpperCase() === 'CLOSED';
+        const revPts = Math.max(0, Math.floor(Number(row.nextPeriodReversalPoints ?? row.pendingReversalDebt ?? 0)));
+        const isClosed = row.periodLocked === true || row.periodClosed === true || String(row.payoutStatus || '').toUpperCase() === 'CLOSED';
         const actions = h('div', { class: 'ops-loy-row-actions' });
         if (isClosed) {
           actions.appendChild(h('span', { class: 'ops-loy-pill is-ok', text: 'Đã chốt kỳ' }));
@@ -1023,7 +1036,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
         }
         return h('tr', { 'data-sales-staff-id': String(row.staffId || '') },
           td('Mã NV (staffId)', h('span', { class: 'ops-loy-mono', text: row.staffId || '—' })),
-          td('Nhân sự Sales', row.staffName || row.salesEmail || '—'),
+          td('Nhân sự Sales', row.staffName || row.salesName || row.salesEmail || '—'),
           td('Điểm khả dụng', `${fmtNum(calc.availablePoints)} điểm`, 'ops-loy-num'),
           td('Quy đổi bội số 100.000đ', h('strong', { 'data-sales-payout-vnd': String(calc.payoutVnd), text: fmtVndDot(calc.payoutVnd) }), 'ops-loy-num'),
           td('Điểm dư sang kỳ sau', h('span', { 'data-sales-carryover-pts': String(calc.carriedForwardPoints), text: `${fmtNum(calc.carriedForwardPoints)} điểm` }), 'ops-loy-num'),
@@ -1052,7 +1065,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
         const actions = h('div', { class: 'ops-loy-row-actions' });
         if (st === 'DISBURSED') {
           actions.appendChild(h('span', { class: 'ops-loy-pill is-ok', text: 'Đã chi 1.000.000đ' }));
-        } else if (st === 'APPROVED_BY_MANAGER') {
+        } else if (st === 'APPROVED_BY_MANAGER' || st === 'APPROVED') {
           if (roles.canCloseSalesPayout) {
             actions.appendChild(h('button', {
               type: 'button',

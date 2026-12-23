@@ -65,7 +65,7 @@ export function computeEligibleHotelRoomNights(items = []) {
   for (const it of items) {
     if (!it || typeof it !== 'object') continue;
     const svcType = String(it.serviceType || 'hotel').trim().toLowerCase();
-    if (svcType !== 'hotel') continue;
+    if (svcType !== 'hotel' && svcType !== 'villa') continue;
     const st = String(it.itemStatus || '').trim().toLowerCase();
     if (st === 'cancelled' || st === 'no_show' || it.noShow === true || it.isCancelled === true) continue;
 

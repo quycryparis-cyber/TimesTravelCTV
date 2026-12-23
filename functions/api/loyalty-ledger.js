@@ -3729,18 +3729,24 @@ export async function onRequestPost(context) {
         const staffId = normalizeCanonicalStaffId(d.staffId || s.id) || s.id;
         const preview = computeSalesPayoutClosure(d.availablePoints);
         const periodDoc = payoutByKey.get(`${staffId}__${periodKey}`) || null;
+        const isLocked = Boolean(periodDoc?.locked === true);
+        const pendingRev = Math.max(0, Number(d.pendingReversalDebt) || 0);
         return {
           staffId,
           salesEmail: String(d.salesEmail || ''),
           salesName: String(d.salesName || ''),
+          staffName: String(d.salesName || d.staffName || ''),
           availablePoints: Math.max(0, Number(d.availablePoints) || 0),
-          pendingReversalDebt: Math.max(0, Number(d.pendingReversalDebt) || 0),
+          pendingReversalDebt: pendingRev,
+          nextPeriodReversalPoints: pendingRev,
           verifiedCtvCount: Math.max(0, Number(d.verifiedCtvCount) || 0),
           lifetimeEarnedPoints: Math.max(0, Number(d.lifetimeEarnedPoints) || 0),
           lifetimeReversedPoints: Math.max(0, Number(d.lifetimeReversedPoints) || 0),
           lifetimePayoutVnd: Math.max(0, Number(d.lifetimePayoutVnd) || 0),
           payoutPreview: preview,
-          periodLocked: Boolean(periodDoc?.locked === true),
+          periodLocked: isLocked,
+          periodClosed: isLocked,
+          payoutStatus: isLocked ? 'CLOSED' : 'OPEN',
           periodPayout: periodDoc,
           expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
           deductedFromCommission: false
@@ -3758,11 +3764,14 @@ export async function onRequestPost(context) {
       deductedFromCommission: false
     };
 
+    const msData = msSnap?.data || null;
     return jsonResponse({
       ok: true,
       periodKey,
       rows,
-      milestone100Ctv: msSnap?.data || null,
+      salesRows: rows,
+      milestone100Ctv: msData,
+      milestoneCandidates: msData ? [msData] : [],
       payouts: payoutHistory.sort((a, b) => String(b.closedAt || '').localeCompare(String(a.closedAt || ''))),
       totals,
       rules: SALES_POINTS_RULES
@@ -3984,6 +3993,86 @@ export async function onRequestPost(context) {
       return jsonResponse(txOut.result, 200);
     } catch (err) {
       return jsonResponse({ ok: false, error: err?.message || 'MILESTONE_APPROVE_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 16B. disburse_100ctv_milestone (Accountant disbursement AFTER Manager/Founder approval) ===== */
+  if (rawAction === 'disburse_100ctv_milestone') {
+    const canDisburse = !rbac.readOnly && (
+      actor.isSuperAdmin
+      || actor.canReconcileOrders
+      || rbac.role === 'founder_admin'
+      || rbac.role === 'accountant'
+    );
+    if (!canDisburse) {
+      return jsonResponse(
+        { ok: false, error: 'ACCOUNTANT_OR_ADMIN_REQUIRED', message: 'Chỉ Kế toán hoặc Founder được xác nhận chi thưởng mốc 100 CTV.' },
+        403
+      );
+    }
+    const expectedStaffId = body.staffId ? normalizeCanonicalStaffId(body.staffId) : '';
+    const note = sanitizeReason(body.note);
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const msPath = `${OPS_COLLECTIONS.SALES_POINTS_PAYOUTS}/${MILESTONE_100_CTV_DOC_ID}`;
+          const snap = await batchGet([msPath]);
+          const msSnap = snap.get(msPath);
+          if (!msSnap?.exists || !msSnap.data) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'MILESTONE_NOT_REACHED' }, 404) };
+          }
+          const cur = msSnap.data;
+          if (expectedStaffId && cur.staffId !== expectedStaffId) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'MILESTONE_WINNER_MISMATCH', winnerStaffId: cur.staffId }, 409) };
+          }
+          if (cur.status === 'DISBURSED') {
+            return { abort: true, response: jsonResponse({ ok: true, idempotent: true, milestone: cur }) };
+          }
+          if (cur.status !== 'APPROVED' && cur.status !== 'APPROVED_BY_MANAGER') {
+            return {
+              abort: true,
+              response: jsonResponse(
+                { ok: false, error: 'MANAGER_APPROVAL_REQUIRED_BEFORE_DISBURSE', status: cur.status },
+                409
+              )
+            };
+          }
+          const updated = {
+            ...cur,
+            status: 'DISBURSED',
+            disbursedBy: actor.email,
+            disbursedAt: nowIso,
+            disbursementNote: note,
+            bonusVnd: SALES_POINTS_RULES.MILESTONE_100_CTV_BONUS_VND,
+            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+            deductedFromCommission: false,
+            updatedAt: nowIso
+          };
+          return {
+            writes: [
+              makeUpdateWrite(
+                dbName,
+                msPath,
+                updated,
+                { currentDocument: msSnap.updateTime ? { updateTime: msSnap.updateTime } : { exists: true } }
+              )
+            ],
+            result: { ok: true, idempotent: false, milestone: updated }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'MILESTONE_DISBURSE_FAILED' }, err?.status || 502);
     }
   }
 
