@@ -104,6 +104,8 @@ function createCommSvgIcon(doc, kind) {
     addPath('M3 5h14M5 10h10M8 15h4');
   } else if (kind === 'lock') {
     addPath('M6 9V6.5a4 4 0 0 1 8 0V9M5 9h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z');
+  } else if (kind === 'unlock') {
+    addPath('M6 9V6.5a4 4 0 0 1 7.6-1.6M5 9h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z');
   }
   return svg;
 }
@@ -177,7 +179,11 @@ function normalizeStaffGroups(boardRes) {
 
 function computeOrderViewModel(raw, ruleConfigured) {
   const orderCode = String(raw.orderCode || '');
-  const isLocked = raw.isLocked === true || raw.status === 'locked' || Boolean(raw.lockedAt && raw.isLocked !== false);
+  const orderStatus = String(raw.status || '').trim().toLowerCase();
+  const isCancelled = orderStatus === 'cancelled' || orderStatus === 'deleted' || raw.isDeleted === true;
+  const isPartiallyCancelled = orderStatus === 'partially_cancelled';
+  // #7.5 Independent Lock vs Commission: NEVER couple isLocked to approvalStatus!
+  const isLocked = raw.isLocked === true;
   const blockers = Array.isArray(raw.blockers) ? raw.blockers.map((x) => String(x)) : [];
   const warnings = Array.isArray(raw.warnings) ? raw.warnings.map((x) => String(x)) : blockers;
   const baseProfit = raw.baseProfit !== undefined && raw.baseProfit !== null
@@ -192,20 +198,23 @@ function computeOrderViewModel(raw, ruleConfigured) {
   const canLock = raw.canLock !== undefined
     ? Boolean(raw.canLock) && !isLocked
     : (!isLocked && blockers.length === 0 && baseProfit !== null);
-  const rawApproval = String(raw.approvalStatus || raw.commissionStatus || (isLocked ? 'approved' : 'pending')).toLowerCase();
+  const rawApproval = String(raw.approvalStatus || raw.commissionStatus || 'pending').trim().toLowerCase();
   const approvalStatus = rawApproval === 'rejected'
     ? 'rejected'
-    : (rawApproval === 'approved' || rawApproval === 'locked' || isLocked ? 'approved' : 'pending');
+    : ((rawApproval === 'approved' || rawApproval === 'paid') ? 'approved' : 'pending');
   const calcStatus = String(raw.calcStatus || (baseProfit !== null && ruleConfigured && salesCommissionAmount !== null ? 'ready' : 'missing_data')).toLowerCase();
   const payoutStatus = String(raw.payoutStatus || raw.commissionPayoutStatus || 'unpaid').toLowerCase();
   const unlockHistory = Array.isArray(raw.unlockHistory) ? raw.unlockHistory : [];
+  const comboCode = `${isLocked ? 'LOCKED' : 'UNLOCKED'}__${approvalStatus === 'approved' ? 'COMM_APPROVED' : 'COMM_UNAPPROVED'}`;
 
   return {
     raw,
     orderCode,
     guestRepName: String(raw.guestRepName || ''),
     primaryServiceName: String(raw.primaryServiceName || ''),
-    status: String(raw.status || ''),
+    status: orderStatus,
+    isCancelled,
+    isPartiallyCancelled,
     branch: String(raw.branch || raw.branchCode || ''),
     salesEmail: String(raw.salesEmail || ''),
     salesName: String(raw.salesName || ''),
@@ -221,6 +230,7 @@ function computeOrderViewModel(raw, ruleConfigured) {
     lockedAt: String(raw.lockedAt || ''),
     commissionId: String(raw.commissionId || ''),
     approvalStatus,
+    comboCode,
     calcStatus,
     payoutStatus,
     warnings,
@@ -424,6 +434,32 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     ta.focus();
   }
 
+  async function handleLockOrder(orderVm) {
+    if (!canMutate || busyOrderCode || !orderVm.orderCode) return;
+    busyOrderCode = orderVm.orderCode;
+    render();
+    try {
+      if (typeof ctx.client?.lockOrder === 'function') {
+        await ctx.client.lockOrder(orderVm.orderCode, '');
+      } else if (typeof ctx.client?._request === 'function') {
+        await ctx.client._request('/api/ops-orders', {
+          method: 'POST',
+          body: { action: 'lock_order', orderCode: orderVm.orderCode }
+        });
+      } else {
+        throw new Error('Chưa kết nối API khóa đơn độc lập.');
+      }
+      ctx.onToast?.(`Đã khóa đơn ${orderVm.orderCode} (độc lập với trạng thái duyệt hoa hồng).`, 'success');
+      busyOrderCode = '';
+      await loadBoard();
+    } catch (err) {
+      busyOrderCode = '';
+      const code = String(err?.code || '').toUpperCase();
+      ctx.onToast?.(BLOCKER_MESSAGES[code] || err?.message || 'Không thể khóa đơn.', 'error');
+      render();
+    }
+  }
+
   async function handleCommissionDecision(orderVm, decision) {
     if (!canMutate || busyOrderCode || !orderVm.orderCode) return;
     busyOrderCode = orderVm.orderCode;
@@ -432,8 +468,8 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       await ctx.client.setCommissionDecision(orderVm.orderCode, decision);
       ctx.onToast?.(
         decision === 'approved'
-          ? `Đã duyệt hoa hồng & khóa đơn ${orderVm.orderCode}.`
-          : `Đã chuyển Không duyệt hoa hồng & mở khóa đơn ${orderVm.orderCode}.`,
+          ? `Đã duyệt hoa hồng đơn ${orderVm.orderCode} (không thay đổi trạng thái Khóa đơn).`
+          : `Đã chuyển Không duyệt hoa hồng đơn ${orderVm.orderCode} (không thay đổi trạng thái Khóa đơn).`,
         'success'
       );
       busyOrderCode = '';
@@ -1138,7 +1174,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       root.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', sim2027Error));
     }
 
-    // Flatten & compute order view models
+    // Flatten & compute order view models; EXCLUDE full cancelled orders from active commission payout summary totals
     const rawGroups = normalizeStaffGroups(boardResponse || {});
     const allVms = [];
     for (const grp of rawGroups) {
@@ -1150,14 +1186,18 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       }
     }
 
-    const approvedUnpaidSum = allVms
+    const activeVms = allVms.filter((vm) => !vm.isCancelled);
+    const cancelledExcludedCount = allVms.length - activeVms.length;
+
+    const approvedUnpaidSum = activeVms
       .filter((vm) => vm.approvalStatus === 'approved' && vm.payoutStatus !== 'paid' && vm.salesCommissionAmount !== null)
       .reduce((s, vm) => s + vm.salesCommissionAmount, 0);
-    const missingDataCount = allVms.filter((vm) => vm.calcStatus === 'missing_data' || vm.baseProfit === null).length;
+    const missingDataCount = activeVms.filter((vm) => vm.calcStatus === 'missing_data' || vm.baseProfit === null).length;
 
     // 3. 2-Column KPI Summary Cards (Mẫu 5: ĐÃ CHỐT, CHƯA CHI | CHỜ TÍNH SỐ TIỀN)
     const kpi2 = el(doc, 'div', 'ops-fin-m-kpi-2');
     const k1 = el(doc, 'div', 'ops-fin-m-kpi-card');
+    k1.setAttribute('data-comm-summary-approved-unpaid', String(approvedUnpaidSum));
     k1.append(
       el(doc, 'div', 'ops-fin-m-kpi-lbl', 'ĐÃ CHỐT, CHƯA CHI'),
       el(doc, 'div', 'ops-fin-m-kpi-val', ruleConfigured ? formatVnd(approvedUnpaidSum) : 'Chờ công thức')
@@ -1169,6 +1209,17 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     );
     kpi2.append(k1, k2);
     root.appendChild(kpi2);
+
+    if (cancelledExcludedCount > 0) {
+      const cancelExclNote = el(
+        doc,
+        'div',
+        'ops-alert ops-alert-amber',
+        `Đã loại trừ ${cancelledExcludedCount} đơn ĐÃ HỦY khỏi tổng hoa hồng chi trả (đơn hủy một phần chỉ tính trên phần dịch vụ còn hiệu lực).`
+      );
+      cancelExclNote.setAttribute('data-cancelled-excluded-note', String(cancelledExcludedCount));
+      root.appendChild(cancelExclNote);
+    }
 
     if (!ruleConfigured) {
       const warnCard = el(doc, 'div', 'ops-fin-banner-warn');
@@ -1226,6 +1277,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       [
         { v: 'all', t: 'Tất cả đơn' },
         { v: 'locked', t: 'Đã khóa' },
+        { v: 'unlocked', t: 'Đang mở' },
         { v: 'blocked', t: 'Thiếu NET / cảnh báo' }
       ].forEach((opt) => {
         const o = doc.createElement('option');
@@ -1253,10 +1305,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       root.appendChild(filterCard);
     }
 
-    // 5. Filter orders by activeTab + query
+    // 5. Filter active (non-full-cancelled) orders by activeTab + query
     const qLower = filters.query.trim().toLowerCase();
     const seenComm = new Set();
-    const visibleVms = allVms.filter((vm) => {
+    const visibleVms = activeVms.filter((vm) => {
       const dedupeKey = String(vm.orderCode || vm.commissionId || '').trim().toUpperCase();
       if (dedupeKey) {
         if (seenComm.has(dedupeKey)) return false;
@@ -1266,6 +1318,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       if (activeTab === 'approved' && (vm.approvalStatus !== 'approved' || vm.payoutStatus === 'paid')) return false;
       if (activeTab === 'paid' && vm.payoutStatus !== 'paid') return false;
       if (filters.lockFilter === 'locked' && !vm.isLocked) return false;
+      if (filters.lockFilter === 'unlocked' && vm.isLocked) return false;
       if (filters.lockFilter === 'blocked' && vm.blockers.length === 0 && vm.baseProfit !== null) return false;
       if (qLower) {
         const hay = `${vm.orderCode} ${vm.salesName} ${vm.salesEmail} ${vm.branch} ${vm.guestRepName}`.toLowerCase();
@@ -1298,10 +1351,17 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       const cardsWrap = el(doc, 'div', 'ops-form-stack');
       for (const vm of sliced.items) {
         const isMissing = vm.baseProfit === null || vm.calcStatus === 'missing_data';
-        const card = el(doc, 'article', 'ops-fin-m-card');
+        const card = el(doc, 'article', `ops-fin-m-card${vm.isPartiallyCancelled ? ' tt-ops-card-cancelled' : ''}`);
         card.setAttribute('data-order-code', vm.orderCode);
+        card.setAttribute('data-order-locked', vm.isLocked ? 'true' : 'false');
+        card.setAttribute('data-commission-status', vm.approvalStatus);
+        card.setAttribute('data-lock-comm-combo', vm.comboCode);
+        if (vm.isPartiallyCancelled) {
+          card.style.borderLeft = '3px solid #9f1239';
+        }
 
         const top = el(doc, 'div', 'ops-fin-m-card-top');
+        const topTags = el(doc, 'div', 'ops-fin-inline-flex');
         let badgeTxt = 'CHỜ DUYỆT';
         let badgeCls = 'is-peach';
         if (vm.payoutStatus === 'paid') {
@@ -1314,7 +1374,15 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           badgeTxt = 'KHÔNG DUYỆT';
           badgeCls = 'is-peach';
         }
-        top.appendChild(el(doc, 'span', `ops-fin-pill-tag ${badgeCls}`, badgeTxt));
+        topTags.appendChild(el(doc, 'span', `ops-fin-pill-tag ${badgeCls}`, badgeTxt));
+        if (vm.isPartiallyCancelled) {
+          const partBadge = el(doc, 'span', 'ops-fin-pill-tag', 'HỦY MỘT PHẦN');
+          partBadge.setAttribute('data-cancel-badge', 'partially_cancelled');
+          partBadge.style.background = '#FFE4E6';
+          partBadge.style.color = '#9F1239';
+          topTags.appendChild(partBadge);
+        }
+        top.appendChild(topTags);
 
         if (vm.salesCommissionAmount !== null && Number.isFinite(vm.salesCommissionAmount)) {
           top.appendChild(el(doc, 'strong', 'ops-fin-m-amount', formatVnd(vm.salesCommissionAmount)));
@@ -1345,14 +1413,85 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           card.appendChild(warnWrap);
         }
 
-        const foot = el(doc, 'div', 'ops-fin-m-card-foot');
-        const statusPieces = [];
-        statusPieces.push(vm.isLocked ? 'Đơn đã khóa' : 'Đơn đang mở');
-        if (vm.baseProfit === null) statusPieces.push('Thiếu NET');
-        else statusPieces.push(vm.payoutStatus === 'paid' ? 'Đã chi trả' : 'Chưa chi');
-        foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', statusPieces.join(' \u00b7 ')));
+        // #7.5 Two separate independent columns/controls: Khóa đơn vs Duyệt hoa hồng (4 combinations supported)
+        const ctrlCols = el(doc, 'div', 'ops-comm-independent-cols');
+        ctrlCols.setAttribute('data-independent-controls', 'true');
+        ctrlCols.style.display = 'grid';
+        ctrlCols.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
+        ctrlCols.style.gap = '10px';
+        ctrlCols.style.marginTop = '10px';
+        ctrlCols.style.padding = '8px 10px';
+        ctrlCols.style.borderRadius = '10px';
+        ctrlCols.style.background = '#FAF8F5';
+        ctrlCols.style.border = '1px solid #EAE2E5';
 
-        const actWrap = el(doc, 'div', 'ops-fin-inline-flex');
+        // Column 1: Khóa đơn (independent inline SVG lock icon + lock/unlock control)
+        const lockCol = el(doc, 'div', 'ops-comm-col-lock');
+        lockCol.setAttribute('data-control-col', 'order-lock');
+        lockCol.style.display = 'flex';
+        lockCol.style.flexDirection = 'column';
+        lockCol.style.gap = '6px';
+        lockCol.appendChild(el(doc, 'span', 'ops-label', 'Khóa đơn'));
+
+        const lockStateRow = el(doc, 'div', 'ops-fin-inline-flex');
+        lockStateRow.style.alignItems = 'center';
+        lockStateRow.style.gap = '6px';
+        if (vm.isLocked) {
+          const lockTip = 'Đơn đã khóa — chỉ Kế toán có quyền Mở khóa mới sửa được';
+          const lockInd = el(doc, 'span', 'ops-comm-lock-indicator');
+          lockInd.setAttribute('data-order-locked', 'true');
+          lockInd.setAttribute('title', lockTip);
+          lockInd.setAttribute('aria-label', lockTip);
+          lockInd.style.display = 'inline-flex';
+          lockInd.style.alignItems = 'center';
+          lockInd.style.gap = '4px';
+          lockInd.style.color = '#9F1239';
+          lockInd.style.fontWeight = '700';
+          lockInd.style.fontSize = '12.5px';
+          lockInd.append(createCommSvgIcon(doc, 'lock'), el(doc, 'span', '', 'Đã khóa'));
+          lockStateRow.appendChild(lockInd);
+        } else {
+          const openTxt = el(doc, 'span', 'ops-help', 'Đang mở');
+          openTxt.setAttribute('data-order-locked', 'false');
+          lockStateRow.appendChild(openTxt);
+        }
+        if (canLockOrder) {
+          if (vm.isLocked) {
+            const unlockBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Mở khóa đơn');
+            unlockBtn.type = 'button';
+            unlockBtn.setAttribute('data-action', 'unlock-order');
+            unlockBtn.disabled = busyOrderCode === vm.orderCode;
+            unlockBtn.addEventListener('click', () => openUnlockModal(vm));
+            lockStateRow.appendChild(unlockBtn);
+          } else {
+            const lockBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Khóa đơn');
+            lockBtn.type = 'button';
+            lockBtn.setAttribute('data-action', 'lock-order');
+            lockBtn.disabled = busyOrderCode === vm.orderCode;
+            lockBtn.addEventListener('click', () => handleLockOrder(vm));
+            lockStateRow.appendChild(lockBtn);
+          }
+        }
+        lockCol.appendChild(lockStateRow);
+
+        // Column 2: Duyệt hoa hồng (independent commission approval status + controls)
+        const commCol = el(doc, 'div', 'ops-comm-col-approval');
+        commCol.setAttribute('data-control-col', 'commission-approval');
+        commCol.style.display = 'flex';
+        commCol.style.flexDirection = 'column';
+        commCol.style.gap = '6px';
+        commCol.appendChild(el(doc, 'span', 'ops-label', 'Duyệt hoa hồng'));
+
+        const commStateRow = el(doc, 'div', 'ops-fin-inline-flex');
+        commStateRow.style.alignItems = 'center';
+        commStateRow.style.gap = '6px';
+        const commStateLabel = vm.approvalStatus === 'approved'
+          ? 'Đã duyệt'
+          : (vm.approvalStatus === 'rejected' ? 'Không duyệt' : 'Chờ duyệt');
+        const commStateEl = el(doc, 'span', 'ops-help', commStateLabel);
+        commStateEl.setAttribute('data-comm-approval-state', vm.approvalStatus);
+        commStateRow.appendChild(commStateEl);
+
         if (canApproveCommission) {
           const approveBtn = el(doc, 'button', `tt-ol-comm-btn is-approve${vm.approvalStatus === 'approved' ? ' is-active' : ''}`);
           approveBtn.type = 'button';
@@ -1368,16 +1507,20 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           rejectBtn.append(createCommSvgIcon(doc, 'x'), doc.createTextNode('K.duyệt'));
           rejectBtn.addEventListener('click', () => handleCommissionDecision(vm, 'rejected'));
 
-          actWrap.append(approveBtn, rejectBtn);
-          if (vm.isLocked && canLockOrder) {
-            const unlockBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Mở khóa');
-            unlockBtn.type = 'button';
-            unlockBtn.setAttribute('data-action', 'unlock-order');
-            unlockBtn.addEventListener('click', () => openUnlockModal(vm));
-            actWrap.appendChild(unlockBtn);
-          }
+          commStateRow.append(approveBtn, rejectBtn);
         }
+        commCol.appendChild(commStateRow);
 
+        ctrlCols.append(lockCol, commCol);
+        card.appendChild(ctrlCols);
+
+        const foot = el(doc, 'div', 'ops-fin-m-card-foot');
+        const statusPieces = [];
+        if (vm.baseProfit === null) statusPieces.push('Thiếu NET');
+        else statusPieces.push(vm.payoutStatus === 'paid' ? 'Đã chi trả' : 'Chưa chi');
+        foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', statusPieces.join(' \u00b7 ')));
+
+        const actWrap = el(doc, 'div', 'ops-fin-inline-flex');
         const detailBtn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', isMissing ? 'Xem dữ liệu' : 'Xem chi tiết');
         detailBtn.type = 'button';
         detailBtn.addEventListener('click', () => ctx.onOpenOrderDetail?.(vm.orderCode));

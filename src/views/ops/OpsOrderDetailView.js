@@ -106,6 +106,12 @@ function createDetailSvgIcon(doc, kind) {
     addPath('M12.5 5l-5 5 5 5');
   } else if (kind === 'comment') {
     addPath('M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v6.5a1.5 1.5 0 0 1-1.5 1.5H9l-3.5 3v-3H5.5A1.5 1.5 0 0 1 4 12V5.5z');
+  } else if (kind === 'lock') {
+    addPath('M6 9V6.8a4 4 0 0 1 8 0V9');
+    addPath('M5 9h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z');
+  } else if (kind === 'unlock') {
+    addPath('M6 9V6.8a4 4 0 0 1 7.6-1.6');
+    addPath('M5 9h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z');
   } else if (kind === 'more') {
     for (const cy of ['4.5', '10', '15.5']) {
       const dot = doc.createElementNS(ns, 'circle');
@@ -136,7 +142,8 @@ const STATUS_LABELS = {
   confirmed: 'Đã xác nhận',
   completed: 'Đã hoàn thành',
   send_error: 'Gửi lỗi',
-  cancelled: 'Đã hủy'
+  partially_cancelled: 'HỦY MỘT PHẦN',
+  cancelled: 'ĐÃ HỦY'
 };
 
 const MAX_UNC_BYTES = 4 * 1024 * 1024;
@@ -1207,6 +1214,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   let linkedVouchersLoading = false;
   let linkedVouchersLoaded = false;
   let linkedVouchersSlotRef = null;
+  let rbacBannerSlotRef = null;
+  let lockActionBusy = false;
   const vndControllers = [];
   const modalVndControllers = [];
   const inlineDrps = [];
@@ -1653,10 +1662,174 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     );
   }
 
-  function canConfirmCancel() {
+  const LOCKED_TOOLTIP = 'Đơn đã khóa — chỉ Kế toán có quyền Mở khóa mới sửa được';
+
+  function isRbacPermissionsUpdatedError(err) {
+    if (!err) return false;
+    const status = Number(err.status || err.payload?.status || 0);
+    const code = String(err.code || err.payload?.error || err.payload?.code || '').trim().toUpperCase();
+    return code === 'RBAC_PERMISSIONS_UPDATED'
+      || (status === 403 && /RBAC_PERMISSIONS_UPDATED/i.test(String(err.message || err.payload?.message || '')));
+  }
+
+  function showRbacPermissionsUpdatedBanner(err, modalHost = null) {
+    const msg = 'Quyền thao tác của tài khoản vừa được cập nhật (403). Bản nháp bạn đang nhập vẫn được giữ nguyên trên màn hình — vui lòng kiểm tra lại quyền trước khi tải lại trang.';
+    const detailMsg = String(err?.message || '').trim();
+    const fullText = detailMsg && !/RBAC_PERMISSIONS_UPDATED/i.test(detailMsg) ? `${msg} (${detailMsg})` : msg;
+
+    const mountInto = (container) => {
+      if (!container) return;
+      let banner = container.querySelector('[data-rbac-permissions-updated="true"]');
+      if (!banner) {
+        banner = doc.createElement('div');
+        banner.className = 'ops-alert ops-alert-amber';
+        banner.setAttribute('role', 'alert');
+        banner.setAttribute('data-rbac-permissions-updated', 'true');
+        banner.style.marginBottom = '10px';
+        if (container.firstChild) container.insertBefore(banner, container.firstChild);
+        else container.appendChild(banner);
+      }
+      banner.textContent = fullText;
+    };
+
+    if (rbacBannerSlotRef) {
+      rbacBannerSlotRef.innerHTML = '';
+      mountInto(rbacBannerSlotRef);
+    }
+    if (modalHost) {
+      mountInto(modalHost);
+    }
+    ctx.onToast(msg, 'warn');
+  }
+
+  function canApproveOrRejectCancel() {
     if (isPersonaReadOnlyActor()) return false;
     const a = ctx.actor || ctx.bootstrap?.actor || {};
-    return Boolean(a.isSuperAdmin || a.isOperator || a.isAccountant || a.isManager);
+    return Boolean(
+      a.isSuperAdmin === true
+      || a.isAccountant === true
+      || a.isStrictAccountant === true
+      || a.canApproveCancel === true
+      || a.permissions?.canApproveCancel === true
+    );
+  }
+
+  function canConfirmCancel() {
+    if (canApproveOrRejectCancel()) return true;
+    if (isPersonaReadOnlyActor()) return false;
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    return Boolean(a.isOperator || a.isManager);
+  }
+
+  function canToggleOrderLock() {
+    if (isPersonaReadOnlyActor()) return false;
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    return Boolean(
+      a.isSuperAdmin === true
+      || a.isAccountant === true
+      || a.isStrictAccountant === true
+      || a.canLockOrder === true
+      || a.permissions?.canLockOrder === true
+    );
+  }
+
+  function isAdminSoftDeleteEligibleOrder() {
+    if (!order || order.isDeleted === true || order.status === 'deleted') return false;
+    if (order.supplierCodeConfirmed === true) return false;
+    if (String(order.primarySupplierCodeRef || '').trim() || String(order.supplierCodeRef || '').trim()) return false;
+    if (Array.isArray(items) && items.some((it) => String(it?.supplierCodeRef || '').trim())) return false;
+    const actualRec = Math.max(0, Number(order.actualReceived) || 0);
+    const actualPaid = Math.max(0, Number(order.actualPaid) || 0);
+    if (actualRec > 0 || actualPaid > 0) return false;
+    if (order.hasActiveVouchers === true) return false;
+    if (Array.isArray(order.activePendingPtcNos) && order.activePendingPtcNos.length > 0) return false;
+    if (Array.isArray(linkedVouchers) && linkedVouchers.some((v) => !['voided', 'cancelled', 'deleted'].includes(String(v?.status || '').toLowerCase()))) {
+      return false;
+    }
+    return true;
+  }
+
+  async function callRequestCancelApi(payload) {
+    if (typeof ctx.client?.requestCancelOrder === 'function') {
+      return ctx.client.requestCancelOrder(payload);
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: 'request_cancel', ...payload }
+      });
+    }
+    if (typeof ctx.client?.requestCancelItem === 'function') {
+      return ctx.client.requestCancelItem(
+        payload.orderCode,
+        payload.itemId || (Array.isArray(payload.itemIds) ? payload.itemIds[0] : '') || '',
+        payload.reason,
+        payload
+      );
+    }
+    throw new Error('Chưa kết nối API yêu cầu hủy đơn.');
+  }
+
+  async function callApproveCancelApi(payload) {
+    if (typeof ctx.client?.approveCancelOrder === 'function') {
+      return ctx.client.approveCancelOrder(payload);
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: 'confirm_cancel', ...payload }
+      });
+    }
+    if (typeof ctx.client?.confirmCancelItem === 'function') {
+      return ctx.client.confirmCancelItem(
+        payload.orderCode,
+        payload.itemId || (Array.isArray(payload.itemIds) ? payload.itemIds[0] : '') || '',
+        payload
+      );
+    }
+    throw new Error('Chưa kết nối API duyệt hủy đơn.');
+  }
+
+  async function callRejectCancelApi(payload) {
+    if (typeof ctx.client?.rejectCancelOrder === 'function') {
+      return ctx.client.rejectCancelOrder(payload);
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: 'reject_cancel', ...payload }
+      });
+    }
+    throw new Error('Chưa kết nối API từ chối hủy đơn.');
+  }
+
+  async function callLockOrderApi(targetOrderCode, reason = '') {
+    if (typeof ctx.client?.lockOrder === 'function') {
+      return ctx.client.lockOrder(targetOrderCode, reason);
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: 'lock_order', orderCode: targetOrderCode, reason }
+      });
+    }
+    throw new Error('Chưa kết nối API khóa đơn.');
+  }
+
+  async function callUnlockOrderApi(targetOrderCode, reason) {
+    if (typeof ctx.client?.unlockOrderOnly === 'function') {
+      return ctx.client.unlockOrderOnly(targetOrderCode, reason);
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: 'unlock_order', orderCode: targetOrderCode, reason }
+      });
+    }
+    if (typeof ctx.client?.unlockOrder === 'function') {
+      return ctx.client.unlockOrder(targetOrderCode, reason);
+    }
+    throw new Error('Chưa kết nối API mở khóa đơn.');
   }
 
   function canViewFinance() {
@@ -2028,7 +2201,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   function canDeleteOrderActor() {
     if (isPersonaReadOnlyActor()) return false;
     const a = ctx.actor || ctx.bootstrap?.actor || {};
-    return Boolean(a.isSuperAdmin || a.canDeleteOrder === true);
+    const isAdmin = Boolean(
+      a.isSuperAdmin === true
+      || a.canAdminSoftDelete === true
+      || a.permissions?.canAdminSoftDelete === true
+    );
+    return isAdmin && isAdminSoftDeleteEligibleOrder();
   }
 
   function getVisibleLinkedVouchers() {
@@ -2485,7 +2663,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           ctx.onToast('Đã cập nhật thông tin đơn hàng.', 'success');
           await fetchDetail();
         } catch (err) {
-          ctx.onToast(err?.message || 'Không thể lưu thông tin đơn.', 'error');
+          if (isRbacPermissionsUpdatedError(err)) {
+            showRbacPermissionsUpdatedBanner(err, modal);
+          } else {
+            ctx.onToast(err?.message || 'Không thể lưu thông tin đơn.', 'error');
+          }
           saveInfoBtn.disabled = false;
           saveInfoBtn.textContent = 'Lưu thông tin đơn';
         }
@@ -2825,10 +3007,20 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     const isLocked = order.isLocked === true;
     const isReadOnly = isLocked || isPersonaReadOnlyActor();
+    const orderStatusNorm = String(order.status || '').trim().toLowerCase();
+    const cancelReqStatus = String(order.cancelRequestStatus || '').trim().toLowerCase();
+    const isCancelledOrPartial = orderStatusNorm === 'cancelled' || orderStatusNorm === 'partially_cancelled';
     const showNet = canViewNet();
     const calc = computeOrderLive(order, items);
     const stayWin = computeOrderStayWindow(order, items);
     const displayOrderName = resolveDisplayOrderName(order, items, cachedSuppliers);
+
+    // 0. RBAC Permissions Updated banner slot (preserves unsaved drafts on 403)
+    const rbacSlot = doc.createElement('div');
+    rbacSlot.className = 'ops-rbac-banner-slot';
+    rbacSlot.setAttribute('data-rbac-banner-slot', 'true');
+    rbacBannerSlotRef = rbacSlot;
+    wrap.appendChild(rbacSlot);
 
     // 1. Page Header (IMG_17)
     const header = doc.createElement('div');
@@ -2846,6 +3038,63 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     topRight.style.alignItems = 'center';
     topRight.style.flexWrap = 'wrap';
     topRight.style.gap = '8px';
+
+    if (canToggleOrderLock()) {
+      const lockBtn = doc.createElement('button');
+      lockBtn.type = 'button';
+      lockBtn.className = isLocked ? 'ops-btn ops-btn-outline ops-btn-sm' : 'ops-btn ops-btn-neutral ops-btn-sm';
+      lockBtn.style.display = 'inline-flex';
+      lockBtn.style.alignItems = 'center';
+      lockBtn.style.gap = '5px';
+      lockBtn.setAttribute('data-action', 'toggle-order-lock');
+      lockBtn.setAttribute('data-lock-state', isLocked ? 'locked' : 'unlocked');
+      lockBtn.title = 'Khóa/Mở khóa đơn độc lập với trạng thái duyệt hoa hồng';
+      lockBtn.disabled = lockActionBusy;
+      lockBtn.appendChild(createDetailSvgIcon(doc, isLocked ? 'unlock' : 'lock'));
+      lockBtn.appendChild(doc.createTextNode(isLocked ? 'Mở khóa đơn' : 'Khóa đơn'));
+      lockBtn.addEventListener('click', () => {
+        if (isLocked) {
+          openUnlockOrderModal();
+        } else {
+          handleLockOrderDirect();
+        }
+      });
+      topRight.appendChild(lockBtn);
+    }
+
+    if (orderStatusNorm !== 'cancelled' && orderStatusNorm !== 'deleted' && order.isDeleted !== true && !isPersonaReadOnlyActor()) {
+      const reqCancelTopBtn = doc.createElement('button');
+      reqCancelTopBtn.type = 'button';
+      reqCancelTopBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
+      reqCancelTopBtn.setAttribute('data-action', 'open-request-cancel-modal');
+      reqCancelTopBtn.textContent = 'Yêu cầu hủy';
+      if (isLocked) {
+        reqCancelTopBtn.disabled = true;
+        reqCancelTopBtn.title = LOCKED_TOOLTIP;
+      }
+      reqCancelTopBtn.addEventListener('click', () => openCancelRequestModal(null));
+      topRight.appendChild(reqCancelTopBtn);
+    }
+
+    if (canApproveOrRejectCancel() && orderStatusNorm !== 'cancelled' && orderStatusNorm !== 'deleted' && order.isDeleted !== true) {
+      const approveCancelBtn = doc.createElement('button');
+      approveCancelBtn.type = 'button';
+      approveCancelBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      approveCancelBtn.setAttribute('data-action', 'open-approve-cancel-modal');
+      approveCancelBtn.textContent = 'Duyệt hủy';
+      approveCancelBtn.addEventListener('click', () => openConfirmCancelModal(null));
+      topRight.appendChild(approveCancelBtn);
+
+      if (cancelReqStatus === 'pending_approval') {
+        const rejectCancelBtn = doc.createElement('button');
+        rejectCancelBtn.type = 'button';
+        rejectCancelBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        rejectCancelBtn.setAttribute('data-action', 'open-reject-cancel-modal');
+        rejectCancelBtn.textContent = 'Từ chối hủy';
+        rejectCancelBtn.addEventListener('click', () => openRejectCancelModal());
+        topRight.appendChild(rejectCancelBtn);
+      }
+    }
 
     if (canViewFinance()) {
       const finBtn = doc.createElement('button');
@@ -2927,10 +3176,41 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       titleRow.appendChild(reqPill);
     }
 
+    if (orderStatusNorm === 'cancelled' || orderStatusNorm === 'partially_cancelled') {
+      const cancelBadge = doc.createElement('span');
+      cancelBadge.className = `ops-status-badge ops-status-${orderStatusNorm}`;
+      cancelBadge.setAttribute('data-cancel-badge', orderStatusNorm);
+      cancelBadge.style.background = '#FFE4E6';
+      cancelBadge.style.color = '#9F1239';
+      cancelBadge.style.border = '1px solid #FDA4AF';
+      cancelBadge.style.fontWeight = '700';
+      cancelBadge.textContent = orderStatusNorm === 'cancelled' ? 'ĐÃ HỦY' : 'HỦY MỘT PHẦN';
+      titleRow.appendChild(cancelBadge);
+    }
+
+    if (cancelReqStatus === 'pending_approval' && orderStatusNorm !== 'cancelled') {
+      const pendBadge = doc.createElement('span');
+      pendBadge.className = 'ops-status-badge ops-status-cancel-pending';
+      pendBadge.setAttribute('data-cancel-badge', 'pending_approval');
+      pendBadge.style.background = '#FEF3C7';
+      pendBadge.style.color = '#92400E';
+      pendBadge.style.border = '1px solid #FCD34D';
+      pendBadge.style.fontWeight = '700';
+      pendBadge.textContent = 'CHỜ DUYỆT HỦY';
+      titleRow.appendChild(pendBadge);
+    }
+
     if (isLocked) {
       const lockBadge = doc.createElement('span');
       lockBadge.className = 'ops-lock-badge';
-      lockBadge.textContent = 'Đã khóa sổ · Chỉ đọc';
+      lockBadge.setAttribute('data-order-locked', 'true');
+      lockBadge.setAttribute('title', LOCKED_TOOLTIP);
+      lockBadge.setAttribute('aria-label', LOCKED_TOOLTIP);
+      lockBadge.style.display = 'inline-flex';
+      lockBadge.style.alignItems = 'center';
+      lockBadge.style.gap = '4px';
+      lockBadge.appendChild(createDetailSvgIcon(doc, 'lock'));
+      lockBadge.appendChild(doc.createTextNode('Đã khóa'));
       titleRow.appendChild(lockBadge);
     }
 
@@ -2950,7 +3230,46 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     // 2. Main Unified Order Detail Shell Card (IMG_17)
     const shellCard = doc.createElement('div');
-    shellCard.className = 'ops-od-shell-card';
+    shellCard.className = `ops-od-shell-card${isCancelledOrPartial ? ' tt-ops-card-cancelled' : ''}`;
+    if (isCancelledOrPartial) {
+      shellCard.style.borderLeft = '3px solid #9f1239';
+    }
+
+    if (cancelReqStatus === 'pending_approval' && orderStatusNorm !== 'cancelled') {
+      const pendingBanner = doc.createElement('div');
+      pendingBanner.className = 'ops-alert ops-alert-amber';
+      pendingBanner.setAttribute('data-pending-cancel-banner', 'true');
+      pendingBanner.style.marginBottom = '0';
+      const lastReq = Array.isArray(order.cancelHistory) && order.cancelHistory.length
+        ? order.cancelHistory[order.cancelHistory.length - 1]
+        : null;
+      const pTxt = doc.createElement('div');
+      const reasonTxt = lastReq?.reason || order.cancelRequestReason || '';
+      const evRef = lastReq?.supplierEvidenceRef || order.supplierEvidenceRef || '';
+      pTxt.textContent = `Đơn đang ở trạng thái CHỜ DUYỆT HỦY (chưa trừ doanh thu, tồn quỹ hay điểm).${reasonTxt ? ` Lý do: ${reasonTxt}.` : ''}${evRef ? ` Bằng chứng NCC: ${evRef}.` : ''}`;
+      pendingBanner.appendChild(pTxt);
+      if (canApproveOrRejectCancel()) {
+        const bRow = doc.createElement('div');
+        bRow.style.display = 'flex';
+        bRow.style.gap = '8px';
+        bRow.style.marginTop = '8px';
+        const bApp = doc.createElement('button');
+        bApp.type = 'button';
+        bApp.className = 'ops-btn ops-btn-primary ops-btn-sm';
+        bApp.setAttribute('data-action', 'banner-approve-cancel');
+        bApp.textContent = 'Duyệt hủy';
+        bApp.addEventListener('click', () => openConfirmCancelModal(null));
+        const bRej = doc.createElement('button');
+        bRej.type = 'button';
+        bRej.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        bRej.setAttribute('data-action', 'banner-reject-cancel');
+        bRej.textContent = 'Từ chối hủy';
+        bRej.addEventListener('click', () => openRejectCancelModal());
+        bRow.append(bApp, bRej);
+        pendingBanner.appendChild(bRow);
+      }
+      shellCard.appendChild(pendingBanner);
+    }
 
     // 2a. Order Identity Header (Mã đơn + Tên đơn + Sửa thông tin đơn)
     const idRow = doc.createElement('div');
@@ -2981,7 +3300,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     editOrderInfoBtn.textContent = 'Sửa thông tin đơn';
     editOrderInfoBtn.disabled = isReadOnly;
     if (isLocked) {
-      editOrderInfoBtn.title = 'Đơn đã khóa sổ — chỉ sửa được khi Kế toán mở khóa';
+      editOrderInfoBtn.title = LOCKED_TOOLTIP;
     }
     editOrderInfoBtn.addEventListener('click', () => openEditOrderInfoModal());
 
@@ -3153,7 +3472,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           renderAll();
           fetchComments({ markRead: commentsOpen });
         } catch (err) {
-          ctx.onToast(err?.message || 'Không thể cập nhật Tổng thu.', 'error');
+          if (isRbacPermissionsUpdatedError(err)) {
+            showRbacPermissionsUpdatedBanner(err, null);
+          } else {
+            ctx.onToast(err?.message || 'Không thể cập nhật Tổng thu.', 'error');
+          }
           recSave.disabled = false;
         }
       });
@@ -3373,13 +3696,20 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       }
     }
 
-    if (!isReadOnly) {
+    if (!isPersonaReadOnlyActor()) {
       const addSvcBtn = doc.createElement('button');
       addSvcBtn.type = 'button';
       addSvcBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
       addSvcBtn.setAttribute('data-action', 'add-service');
       addSvcBtn.textContent = '+ Thêm dịch vụ';
-      addSvcBtn.addEventListener('click', () => openAddServiceModal());
+      if (isLocked) {
+        addSvcBtn.disabled = true;
+        addSvcBtn.title = LOCKED_TOOLTIP;
+      }
+      addSvcBtn.addEventListener('click', () => {
+        if (isLocked) return;
+        openAddServiceModal();
+      });
       svcHeadRight.appendChild(addSvcBtn);
     }
 
@@ -3486,29 +3816,24 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       wrap.appendChild(delBanner);
     }
 
-    // 6. Bottom Order Actions: Delete Request / Confirm Soft-Delete RBAC
+    // 6. Bottom Order Actions: Admin-Only Soft-Delete Cleanup (ONLY when Admin + clean draft with no CODE & no payments)
     const footerActions = doc.createElement('div');
     footerActions.className = 'ops-detail-footer-actions';
 
-    const actor = ctx.actor || ctx.bootstrap?.actor || {};
-    const isOwnerSales = String(order.salesEmail || '').toLowerCase() === String(actor.email || '').toLowerCase();
     if (canDeleteOrderActor()) {
+      const adminBox = doc.createElement('div');
+      adminBox.setAttribute('data-admin-soft-delete-zone', 'true');
+      adminBox.style.display = 'flex';
+      adminBox.style.alignItems = 'center';
+      adminBox.style.gap = '10px';
       const delBtn = doc.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
       delBtn.setAttribute('data-action', 'confirm-delete-order');
-      delBtn.textContent = 'Xóa mềm đơn hàng';
+      delBtn.textContent = 'Xóa mềm đơn nháp (Chỉ Admin)';
       delBtn.addEventListener('click', () => openDeleteOrderModal('confirm'));
-      footerActions.appendChild(delBtn);
-    } else if (!isReadOnly && (isOwnerSales || actor.isManager)) {
-      const reqDelBtn = doc.createElement('button');
-      reqDelBtn.type = 'button';
-      reqDelBtn.className = 'ops-btn ops-btn-danger-soft ops-btn-sm';
-      reqDelBtn.setAttribute('data-action', 'request-delete-order');
-      reqDelBtn.disabled = order.deleteRequested === true;
-      reqDelBtn.textContent = order.deleteRequested === true ? 'Đã gửi yêu cầu xóa' : 'Yêu cầu xóa đơn';
-      reqDelBtn.addEventListener('click', () => openDeleteOrderModal('request'));
-      footerActions.appendChild(reqDelBtn);
+      adminBox.appendChild(delBtn);
+      footerActions.appendChild(adminBox);
     }
 
     if (footerActions.childNodes.length > 0) {
@@ -3600,7 +3925,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       barRight.appendChild(netTotalEl);
     }
 
-    if (!isLocked && st !== 'cancelled') {
+    if (st !== 'cancelled') {
       if (!isEditing) {
         const editBtn = doc.createElement('button');
         editBtn.type = 'button';
@@ -3608,7 +3933,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         editBtn.setAttribute('data-action', 'edit-service');
         editBtn.setAttribute('data-item-id', item.itemId);
         editBtn.textContent = 'Sửa';
-        editBtn.addEventListener('click', () => startEditingServiceItem(item));
+        if (isLocked) {
+          editBtn.disabled = true;
+          editBtn.title = LOCKED_TOOLTIP;
+        }
+        editBtn.addEventListener('click', () => {
+          if (isLocked) return;
+          startEditingServiceItem(item);
+        });
         barRight.appendChild(editBtn);
       } else {
         const closeEditBtn = doc.createElement('button');
@@ -4926,7 +5258,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             }
           });
         } catch (err) {
-          ctx.onToast(err?.message || 'Không thể lưu thẻ dịch vụ.', 'error');
+          if (isRbacPermissionsUpdatedError(err)) {
+            showRbacPermissionsUpdatedBanner(err, null);
+          } else {
+            ctx.onToast(err?.message || 'Không thể lưu thẻ dịch vụ.', 'error');
+          }
           saveBtn.disabled = false;
           saveBtn.textContent = 'Lưu thay đổi *';
         }
@@ -5519,49 +5855,253 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     });
   }
 
-  function openCancelRequestModal(item) {
-    if (!order || order.isLocked === true || isPersonaReadOnlyActor()) {
-      ctx.onToast('Đơn đã khóa sổ — không thể gửi yêu cầu hủy khi chưa được Kế toán mở khóa.', 'warn');
-      return;
+  async function handleLockOrderDirect() {
+    if (!order || lockActionBusy || !canToggleOrderLock()) return;
+    lockActionBusy = true;
+    try {
+      await callLockOrderApi(order.orderCode, '');
+      if (destroyed) return;
+      order.isLocked = true;
+      ctx.onToast(`Đã khóa đơn ${order.orderCode} (độc lập với trạng thái hoa hồng).`, 'success');
+      renderAll();
+    } catch (err) {
+      if (!destroyed) {
+        if (isRbacPermissionsUpdatedError(err)) showRbacPermissionsUpdatedBanner(err, null);
+        else ctx.onToast(err?.message || 'Không thể khóa đơn.', 'error');
+      }
+    } finally {
+      lockActionBusy = false;
+      if (!destroyed) renderAll();
     }
+  }
+
+  function openUnlockOrderModal() {
+    if (!order || !canToggleOrderLock()) return;
     showModal((modal, close) => {
-      modal.setAttribute('data-ops-cancel-modal-item-id', String(item.itemId || ''));
+      modal.setAttribute('data-modal', 'unlock-order');
       const head = doc.createElement('div');
       head.className = 'ops-modal-head';
       const title = doc.createElement('h3');
       title.className = 'ops-modal-title';
-      title.textContent = `Yêu cầu hủy (#HUY) · ${item.supplierName || item.itemId}`;
+      title.textContent = `Mở khóa đơn · ${order.orderCode}`;
       const closeBtn = doc.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'ops-modal-close';
-      closeBtn.textContent = '×';
+      closeBtn.textContent = '\u00d7';
       closeBtn.addEventListener('click', close);
       head.append(title, closeBtn);
 
       const note = doc.createElement('div');
       note.className = 'ops-alert ops-alert-amber';
       note.style.marginBottom = '0';
-      note.textContent = `Yêu cầu hủy (#HUY) chỉ áp dụng riêng cho dịch vụ "${item.supplierName || item.itemId}" (không hủy cả đơn hay dịch vụ khác, không tự hoàn tiền / tạo phiếu / sửa quỹ). Gửi Reply All luôn giữ founder@timestravel.vn trong CC; dịch vụ chỉ chuyển Đã hủy sau khi Điều hành / Kế toán xác minh phí và xác nhận.`;
+      note.textContent = 'Mở khóa đơn chỉ mở quyền chỉnh sửa đơn (không làm thay đổi trạng thái duyệt hoa hồng) và ghi vết vào nhật ký kiểm toán.';
 
       const reasonField = doc.createElement('div');
       reasonField.className = 'ops-field';
       const lbl = doc.createElement('label');
       lbl.className = 'ops-label';
-      lbl.textContent = 'Lý do hủy dịch vụ *';
+      lbl.textContent = 'Lý do mở khóa đơn (tối thiểu 5 ký tự) *';
       const ta = doc.createElement('textarea');
       ta.className = 'ops-textarea';
+      ta.setAttribute('data-field', 'unlockReason');
+      ta.placeholder = 'VD: Cập nhật bổ sung phụ thu từ khách sạn...';
+      reasonField.append(lbl, ta);
+
+      const btns = doc.createElement('div');
+      btns.className = 'ops-action-row';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-btn ops-btn-outline';
+      cancelBtn.textContent = 'Đóng';
+      cancelBtn.addEventListener('click', close);
+
+      const okBtn = doc.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'ops-btn ops-btn-primary';
+      okBtn.setAttribute('data-action', 'submit-unlock-order');
+      okBtn.textContent = 'Xác nhận mở khóa đơn';
+      okBtn.addEventListener('click', async () => {
+        const reason = ta.value.trim();
+        if (reason.length < 5) {
+          ctx.onToast('Vui lòng nhập lý do mở khóa tối thiểu 5 ký tự.', 'warn');
+          ta.focus();
+          return;
+        }
+        okBtn.disabled = true;
+        try {
+          await callUnlockOrderApi(order.orderCode, reason);
+          order.isLocked = false;
+          close();
+          ctx.onToast(`Đã mở khóa đơn ${order.orderCode}.`, 'success');
+          renderAll();
+        } catch (err) {
+          if (isRbacPermissionsUpdatedError(err)) showRbacPermissionsUpdatedBanner(err, modal);
+          else ctx.onToast(err?.message || 'Không thể mở khóa đơn.', 'error');
+          okBtn.disabled = false;
+        }
+      });
+      btns.append(cancelBtn, okBtn);
+      modal.append(head, note, reasonField, btns);
+    });
+  }
+
+  function openCancelRequestModal(item = null) {
+    if (!order || order.isLocked === true || isPersonaReadOnlyActor()) {
+      ctx.onToast(LOCKED_TOOLTIP, 'warn');
+      return;
+    }
+    const activeItems = items.filter((it) => it && String(it.itemStatus || '').toLowerCase() !== 'cancelled');
+    const initialScope = item ? 'partial' : (activeItems.length > 1 ? 'full' : 'full');
+
+    showModal((modal, close) => {
+      modal.setAttribute('data-modal', 'request-cancel');
+      if (item?.itemId) {
+        modal.setAttribute('data-ops-cancel-modal-item-id', String(item.itemId));
+      }
+      const head = doc.createElement('div');
+      head.className = 'ops-modal-head';
+      const title = doc.createElement('h3');
+      title.className = 'ops-modal-title';
+      title.textContent = item
+        ? `Yêu cầu hủy (#HUY) · ${item.supplierName || item.itemId}`
+        : `Yêu cầu hủy đơn · ${order.orderCode}`;
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-modal-close';
+      closeBtn.textContent = '\u00d7';
+      closeBtn.addEventListener('click', close);
+      head.append(title, closeBtn);
+
+      const note = doc.createElement('div');
+      note.className = 'ops-alert ops-alert-amber';
+      note.style.marginBottom = '0';
+      note.textContent = 'Gửi Yêu cầu hủy sẽ gắn nhãn CHỜ DUYỆT HỦY tới Kế toán, KHÔNG tự trừ tiền, không thay đổi tổng doanh thu, tồn quỹ hay điểm thưởng cho tới khi Kế toán duyệt.';
+
+      // Scope selector: full vs partial
+      const scopeField = doc.createElement('div');
+      scopeField.className = 'ops-field';
+      const scopeLbl = doc.createElement('label');
+      scopeLbl.className = 'ops-label';
+      scopeLbl.textContent = 'Phạm vi hủy';
+      const scopeSel = doc.createElement('select');
+      scopeSel.className = 'ops-select';
+      scopeSel.setAttribute('data-field', 'cancelScope');
+      for (const opt of [
+        { value: 'full', label: 'Hủy toàn bộ đơn hàng' },
+        { value: 'partial', label: 'Hủy một phần (chọn dịch vụ / số phòng / ngày)' }
+      ]) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (opt.value === initialScope) o.selected = true;
+        scopeSel.appendChild(o);
+      }
+      scopeField.append(scopeLbl, scopeSel);
+
+      // Partial details container (service items + room qty + dates)
+      const partialWrap = doc.createElement('div');
+      partialWrap.setAttribute('data-cancel-partial-section', 'true');
+      partialWrap.style.display = 'flex';
+      partialWrap.style.flexDirection = 'column';
+      partialWrap.style.gap = '8px';
+
+      const selectedItemCheckboxes = [];
+      if (activeItems.length > 0) {
+        const itemsField = doc.createElement('div');
+        itemsField.className = 'ops-field';
+        const itemsLbl = doc.createElement('span');
+        itemsLbl.className = 'ops-label';
+        itemsLbl.textContent = 'Dịch vụ cần hủy';
+        itemsField.appendChild(itemsLbl);
+
+        for (const it of activeItems) {
+          const row = doc.createElement('label');
+          row.style.display = 'flex';
+          row.style.alignItems = 'center';
+          row.style.gap = '8px';
+          row.style.fontSize = '13px';
+          const cb = doc.createElement('input');
+          cb.type = 'checkbox';
+          cb.value = it.itemId;
+          cb.setAttribute('data-field', 'cancelItemId');
+          cb.checked = item ? (it.itemId === item.itemId) : true;
+          selectedItemCheckboxes.push(cb);
+          row.append(cb, doc.createTextNode(`${it.supplierName || it.title || it.itemId}${it.supplierCodeRef ? ` (CODE: ${it.supplierCodeRef})` : ''}`));
+          itemsField.appendChild(row);
+        }
+        partialWrap.appendChild(itemsField);
+      }
+
+      const partialGrid = doc.createElement('div');
+      partialGrid.className = 'ops-grid-2';
+
+      const qtyField = doc.createElement('div');
+      qtyField.className = 'ops-field';
+      const qtyLbl = doc.createElement('label');
+      qtyLbl.className = 'ops-label';
+      qtyLbl.textContent = 'Số phòng hủy (nếu hủy một phần)';
+      const qtyInp = doc.createElement('input');
+      qtyInp.type = 'number';
+      qtyInp.min = '0';
+      qtyInp.className = 'ops-input';
+      qtyInp.setAttribute('data-field', 'cancelRoomQty');
+      qtyInp.placeholder = 'VD: 1';
+      qtyField.append(qtyLbl, qtyInp);
+
+      const datesField = doc.createElement('div');
+      datesField.className = 'ops-field';
+      const datesLbl = doc.createElement('label');
+      datesLbl.className = 'ops-label';
+      datesLbl.textContent = 'Ngày hủy / giai đoạn hủy';
+      const datesInp = doc.createElement('input');
+      datesInp.type = 'text';
+      datesInp.className = 'ops-input';
+      datesInp.setAttribute('data-field', 'cancelDates');
+      datesInp.placeholder = 'VD: 14/12/2026 - 15/12/2026';
+      datesField.append(datesLbl, datesInp);
+
+      partialGrid.append(qtyField, datesField);
+      partialWrap.appendChild(partialGrid);
+
+      const syncScopeUi = () => {
+        const isPartial = scopeSel.value === 'partial';
+        partialWrap.hidden = !isPartial;
+      };
+      scopeSel.addEventListener('change', syncScopeUi);
+      syncScopeUi();
+
+      const reasonField = doc.createElement('div');
+      reasonField.className = 'ops-field';
+      const lbl = doc.createElement('label');
+      lbl.className = 'ops-label';
+      lbl.textContent = 'Lý do hủy *';
+      const ta = doc.createElement('textarea');
+      ta.className = 'ops-textarea';
+      ta.setAttribute('data-field', 'cancelReason');
       ta.placeholder = 'Nhập lý do khách yêu cầu hủy, mốc thời gian báo hủy...';
       reasonField.append(lbl, ta);
 
+      const evField = doc.createElement('div');
+      evField.className = 'ops-field';
+      const evLbl = doc.createElement('label');
+      evLbl.className = 'ops-label';
+      evLbl.textContent = 'Bằng chứng / mã xác nhận trao đổi NCC (tùy chọn)';
+      const evInp = doc.createElement('input');
+      evInp.type = 'text';
+      evInp.className = 'ops-input';
+      evInp.setAttribute('data-field', 'supplierEvidenceRef');
+      evInp.placeholder = 'VD: Email xác nhận hủy từ KS ngày 10/12 hoặc mã ticket NCC';
+      evField.append(evLbl, evInp);
+
       const sendReplyWrap = doc.createElement('label');
-      sendReplyWrap.style.display = 'inline-flex';
+      sendReplyWrap.style.display = item ? 'inline-flex' : 'none';
       sendReplyWrap.style.alignItems = 'center';
       sendReplyWrap.style.gap = '8px';
       sendReplyWrap.style.fontSize = '13px';
       sendReplyWrap.style.fontWeight = '600';
       const sendReplyChk = doc.createElement('input');
       sendReplyChk.type = 'checkbox';
-      sendReplyChk.checked = item.itemStatus !== 'draft_unsent';
+      sendReplyChk.checked = Boolean(item && item.itemStatus !== 'draft_unsent');
       sendReplyWrap.append(sendReplyChk, doc.createTextNode('Gửi kèm email Reply All (#HUY) tới NCC & giữ Founder CC'));
 
       const btns = doc.createElement('div');
@@ -5575,7 +6115,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const submitBtn = doc.createElement('button');
       submitBtn.type = 'button';
       submitBtn.className = 'ops-btn ops-btn-primary';
-      submitBtn.textContent = 'Ghi nhận yêu cầu hủy';
+      submitBtn.setAttribute('data-action', 'submit-request-cancel');
+      submitBtn.textContent = 'Gửi yêu cầu hủy';
       submitBtn.addEventListener('click', async () => {
         const reason = ta.value.trim();
         if (!reason) {
@@ -5583,11 +6124,26 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           ta.focus();
           return;
         }
+        const cancelScope = scopeSel.value === 'partial' ? 'partial' : 'full';
+        const pickedItemIds = cancelScope === 'partial'
+          ? selectedItemCheckboxes.filter((c) => c.checked).map((c) => c.value)
+          : activeItems.map((it) => it.itemId);
+        const roomCountNum = Number(qtyInp.value);
+        const payload = {
+          orderCode: order.orderCode,
+          cancelScope,
+          itemId: item?.itemId || pickedItemIds[0] || '',
+          itemIds: pickedItemIds,
+          roomCount: Number.isFinite(roomCountNum) && roomCountNum > 0 ? Math.floor(roomCountNum) : undefined,
+          dates: datesInp.value.trim() || undefined,
+          reason,
+          supplierEvidenceRef: evInp.value.trim() || undefined
+        };
         submitBtn.disabled = true;
         submitBtn.textContent = 'Đang xử lý...';
         try {
-          await ctx.client.requestCancelItem(order.orderCode, item.itemId, reason);
-          if (sendReplyChk.checked) {
+          await callRequestCancelApi(payload);
+          if (item && sendReplyChk.checked && typeof ctx.client?.sendCancelReplyAll === 'function') {
             await ctx.client.sendCancelReplyAll({
               orderCode: order.orderCode,
               itemId: item.itemId,
@@ -5596,18 +6152,101 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
               ctx.onToast(`Đã ghi yêu cầu #HUY; email Reply All: ${err?.message || 'chế độ xem trước'}`, 'warn');
             });
           }
+          order.cancelRequestStatus = 'pending_approval';
+          order.cancelRequestReason = reason;
+          if (payload.supplierEvidenceRef) order.supplierEvidenceRef = payload.supplierEvidenceRef;
           close();
-          ctx.onToast('Đã ghi nhận yêu cầu hủy (#HUY). Trạng thái chờ xác nhận phù hợp.', 'success');
-          await fetchDetail();
+          ctx.onToast('Đã gửi Yêu cầu hủy — đơn chuyển trạng thái CHỜ DUYỆT HỦY.', 'success');
+          renderAll();
         } catch (err) {
-          ctx.onToast(err?.message || 'Không thể ghi nhận yêu cầu hủy.', 'error');
+          if (isRbacPermissionsUpdatedError(err)) {
+            showRbacPermissionsUpdatedBanner(err, modal);
+          } else {
+            ctx.onToast(err?.message || 'Không thể ghi nhận yêu cầu hủy.', 'error');
+          }
           submitBtn.disabled = false;
-          submitBtn.textContent = 'Ghi nhận yêu cầu hủy';
+          submitBtn.textContent = 'Gửi yêu cầu hủy';
         }
       });
       btns.append(backBtn, submitBtn);
 
-      modal.append(head, note, reasonField, sendReplyWrap, btns);
+      modal.append(head, note, scopeField, partialWrap, reasonField, evField, sendReplyWrap, btns);
+    });
+  }
+
+  function openRejectCancelModal() {
+    if (!order || !canApproveOrRejectCancel()) return;
+    showModal((modal, close) => {
+      modal.setAttribute('data-modal', 'reject-cancel');
+      const head = doc.createElement('div');
+      head.className = 'ops-modal-head';
+      const title = doc.createElement('h3');
+      title.className = 'ops-modal-title';
+      title.textContent = `Từ chối hủy đơn · ${order.orderCode}`;
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-modal-close';
+      closeBtn.textContent = '\u00d7';
+      closeBtn.addEventListener('click', close);
+      head.append(title, closeBtn);
+
+      const note = doc.createElement('div');
+      note.className = 'ops-alert ops-alert-amber';
+      note.style.marginBottom = '0';
+      note.textContent = 'Từ chối yêu cầu hủy sẽ giữ nguyên trạng thái hoạt động của đơn và gửi thông báo lý do cho Sales.';
+
+      const reasonField = doc.createElement('div');
+      reasonField.className = 'ops-field';
+      const lbl = doc.createElement('label');
+      lbl.className = 'ops-label';
+      lbl.textContent = 'Lý do từ chối hủy (bắt buộc) *';
+      const ta = doc.createElement('textarea');
+      ta.className = 'ops-textarea';
+      ta.setAttribute('data-field', 'rejectCancelReason');
+      ta.placeholder = 'VD: Chưa có email xác nhận miễn phí hủy từ khách sạn...';
+      const errEl = doc.createElement('span');
+      errEl.className = 'ops-help';
+      errEl.style.color = '#DC2626';
+      errEl.hidden = true;
+      reasonField.append(lbl, ta, errEl);
+
+      const btns = doc.createElement('div');
+      btns.className = 'ops-action-row';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-btn ops-btn-outline';
+      cancelBtn.textContent = 'Đóng';
+      cancelBtn.addEventListener('click', close);
+
+      const okBtn = doc.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'ops-btn ops-btn-primary';
+      okBtn.setAttribute('data-action', 'submit-reject-cancel');
+      okBtn.textContent = 'Xác nhận từ chối hủy';
+      okBtn.addEventListener('click', async () => {
+        const reason = ta.value.trim();
+        if (reason.length < 3) {
+          errEl.textContent = 'Vui lòng nhập lý do từ chối hủy tối thiểu 3 ký tự.';
+          errEl.hidden = false;
+          ta.focus();
+          return;
+        }
+        errEl.hidden = true;
+        okBtn.disabled = true;
+        try {
+          await callRejectCancelApi({ orderCode: order.orderCode, reason });
+          order.cancelRequestStatus = 'rejected';
+          close();
+          ctx.onToast(`Đã từ chối yêu cầu hủy đơn ${order.orderCode}.`, 'info');
+          renderAll();
+        } catch (err) {
+          if (isRbacPermissionsUpdatedError(err)) showRbacPermissionsUpdatedBanner(err, modal);
+          else ctx.onToast(err?.message || 'Không thể từ chối yêu cầu hủy.', 'error');
+          okBtn.disabled = false;
+        }
+      });
+      btns.append(cancelBtn, okBtn);
+      modal.append(head, note, reasonField, btns);
     });
   }
 
@@ -5687,44 +6326,131 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     });
   }
 
-  function openConfirmCancelModal(item) {
+  function openConfirmCancelModal(item = null) {
+    const activeItems = items.filter((it) => it && String(it.itemStatus || '').toLowerCase() !== 'cancelled');
+    const actualReceived = Math.max(0, Math.round(Number(order?.actualReceived) || 0));
+    const defaultScope = item ? 'partial' : 'full';
+
     showModal((modal, close) => {
+      modal.setAttribute('data-modal', 'approve-cancel');
       const head = doc.createElement('div');
       head.className = 'ops-modal-head';
       const title = doc.createElement('h3');
       title.className = 'ops-modal-title';
-      title.textContent = `Xác nhận hủy dịch vụ · ${item.supplierName || item.itemId}`;
+      title.textContent = item
+        ? `Duyệt hủy dịch vụ · ${item.supplierName || item.itemId}`
+        : `Duyệt hủy đơn hàng · ${order.orderCode}`;
       const closeBtn = doc.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'ops-modal-close';
-      closeBtn.textContent = '×';
+      closeBtn.textContent = '\u00d7';
       closeBtn.addEventListener('click', close);
       head.append(title, closeBtn);
 
-      const feeField = doc.createElement('div');
-      feeField.className = 'ops-field';
-      const feeLbl = doc.createElement('label');
-      feeLbl.className = 'ops-label';
-      feeLbl.textContent = 'Phí hủy NCC xác nhận (đ)';
-      const feeInp = doc.createElement('input');
-      feeInp.type = 'text';
-      feeInp.inputMode = 'numeric';
-      feeInp.className = 'ops-input';
-      feeInp.value = '0';
-      const feeErr = doc.createElement('span');
-      feeErr.className = 'ops-help';
-      feeErr.style.color = '#DC2626';
-      feeErr.hidden = true;
-      modalVndControllers.push(bindVndMoneyInput(feeInp, { allowEmpty: true, errorEl: feeErr }));
-      feeField.append(feeLbl, feeInp, feeErr);
+      const scopeField = doc.createElement('div');
+      scopeField.className = 'ops-field';
+      const scopeLbl = doc.createElement('label');
+      scopeLbl.className = 'ops-label';
+      scopeLbl.textContent = 'Kết quả duyệt hủy';
+      const scopeSel = doc.createElement('select');
+      scopeSel.className = 'ops-select';
+      scopeSel.setAttribute('data-field', 'approveCancelScope');
+      for (const opt of [
+        { value: 'full', label: 'Hủy toàn bộ đơn (ĐÃ HỦY)' },
+        { value: 'partial', label: 'Hủy một phần (HỦY MỘT PHẦN)' }
+      ]) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (opt.value === defaultScope) o.selected = true;
+        scopeSel.appendChild(o);
+      }
+      scopeField.append(scopeLbl, scopeSel);
+
+      const feeGrid = doc.createElement('div');
+      feeGrid.className = 'ops-grid-2';
+
+      const supFeeField = doc.createElement('div');
+      supFeeField.className = 'ops-field';
+      const supFeeLbl = doc.createElement('label');
+      supFeeLbl.className = 'ops-label';
+      supFeeLbl.textContent = 'Phí hủy NCC (đ)';
+      const supFeeInp = doc.createElement('input');
+      supFeeInp.type = 'text';
+      supFeeInp.inputMode = 'numeric';
+      supFeeInp.className = 'ops-input';
+      supFeeInp.setAttribute('data-field', 'cancelFeeSupplierVnd');
+      supFeeInp.value = '0';
+      const supFeeErr = doc.createElement('span');
+      supFeeErr.className = 'ops-help';
+      supFeeErr.style.color = '#DC2626';
+      supFeeErr.hidden = true;
+      modalVndControllers.push(bindVndMoneyInput(supFeeInp, { allowEmpty: true, errorEl: supFeeErr }));
+      supFeeField.append(supFeeLbl, supFeeInp, supFeeErr);
+
+      const custFeeField = doc.createElement('div');
+      custFeeField.className = 'ops-field';
+      const custFeeLbl = doc.createElement('label');
+      custFeeLbl.className = 'ops-label';
+      custFeeLbl.textContent = 'Phí hủy thu khách (đ)';
+      const custFeeInp = doc.createElement('input');
+      custFeeInp.type = 'text';
+      custFeeInp.inputMode = 'numeric';
+      custFeeInp.className = 'ops-input';
+      custFeeInp.setAttribute('data-field', 'cancelFeeCustomerVnd');
+      custFeeInp.value = '0';
+      const custFeeErr = doc.createElement('span');
+      custFeeErr.className = 'ops-help';
+      custFeeErr.style.color = '#DC2626';
+      custFeeErr.hidden = true;
+      custFeeField.append(custFeeLbl, custFeeInp, custFeeErr);
+
+      feeGrid.append(supFeeField, custFeeField);
+
+      const releaseWrap = doc.createElement('label');
+      releaseWrap.style.display = 'flex';
+      releaseWrap.style.alignItems = 'center';
+      releaseWrap.style.gap = '8px';
+      releaseWrap.style.fontSize = '13px';
+      releaseWrap.style.fontWeight = '600';
+      const releaseChk = doc.createElement('input');
+      releaseChk.type = 'checkbox';
+      releaseChk.setAttribute('data-field', 'supplierRoomReleased');
+      releaseWrap.append(releaseChk, doc.createTextNode('NCC đã xác nhận trả phòng để hoàn tồn'));
+
+      const refundNotice = doc.createElement('div');
+      refundNotice.className = 'ops-alert ops-alert-amber';
+      refundNotice.setAttribute('data-refund-task-notice', 'true');
+      refundNotice.style.marginBottom = '0';
+
+      const updateRefundNotice = () => {
+        const parsedCust = parseOptionalNetInput(custFeeInp.value);
+        const custFee = parsedCust.invalid ? 0 : (parsedCust.unitNet ?? 0);
+        const refundAmt = Math.max(0, actualReceived - custFee);
+        if (actualReceived > custFee) {
+          refundNotice.setAttribute('data-needs-refund', 'true');
+          refundNotice.textContent = `Cần lập phiếu chi hoàn: ${formatVnd(refundAmt)} (Thực thu ${formatVnd(actualReceived)} - Phí hủy thu khách ${formatVnd(custFee)}). Toàn bộ lịch sử phiếu thu/chi (PT/PC) cũ được bảo toàn nguyên vẹn; hệ thống không tự chuyển tiền.`;
+        } else {
+          refundNotice.setAttribute('data-needs-refund', 'false');
+          refundNotice.textContent = `Không phát sinh khoản hoàn khách (Thực thu ${formatVnd(actualReceived)}, Phí hủy thu khách ${formatVnd(custFee)}). Toàn bộ lịch sử PT/PC cũ được bảo toàn nguyên vẹn.`;
+        }
+      };
+      modalVndControllers.push(bindVndMoneyInput(custFeeInp, {
+        allowEmpty: true,
+        errorEl: custFeeErr,
+        onValidChange: () => updateRefundNotice()
+      }));
+      custFeeInp.addEventListener('input', updateRefundNotice);
+      updateRefundNotice();
 
       const noteField = doc.createElement('div');
       noteField.className = 'ops-field';
       const noteLbl = doc.createElement('label');
       noteLbl.className = 'ops-label';
-      noteLbl.textContent = 'Ghi chú xác minh phí / hoàn cấn trừ *';
+      noteLbl.textContent = 'Ghi chú xác minh phí / hoàn cấn trừ';
       const noteTa = doc.createElement('textarea');
       noteTa.className = 'ops-textarea';
+      noteTa.setAttribute('data-field', 'resolutionNote');
       noteTa.placeholder = 'VD: NCC đồng ý hủy miễn phí theo email ngày...';
       noteField.append(noteLbl, noteTa);
 
@@ -5739,30 +6465,59 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const okBtn = doc.createElement('button');
       okBtn.type = 'button';
       okBtn.className = 'ops-btn ops-btn-primary';
-      okBtn.textContent = 'Xác nhận Đã hủy';
+      okBtn.setAttribute('data-action', 'submit-approve-cancel');
+      okBtn.textContent = 'Xác nhận duyệt hủy';
       okBtn.addEventListener('click', async () => {
-        const parsedFee = parseOptionalNetInput(feeInp.value);
-        if (parsedFee.invalid) {
-          ctx.onToast(parsedFee.message || 'Phí hủy chưa đúng định dạng số nguyên VND.', 'error');
-          feeInp.focus();
+        const parsedSup = parseOptionalNetInput(supFeeInp.value);
+        if (parsedSup.invalid) {
+          ctx.onToast(parsedSup.message || 'Phí hủy NCC chưa đúng định dạng số nguyên VND.', 'error');
+          supFeeInp.focus();
           return;
         }
+        const parsedCust = parseOptionalNetInput(custFeeInp.value);
+        if (parsedCust.invalid) {
+          ctx.onToast(parsedCust.message || 'Phí hủy thu khách chưa đúng định dạng số nguyên VND.', 'error');
+          custFeeInp.focus();
+          return;
+        }
+        const cancelScope = scopeSel.value === 'partial' ? 'partial' : 'full';
+        const cancelFeeSupplierVnd = parsedSup.unitNet ?? 0;
+        const cancelFeeCustomerVnd = parsedCust.unitNet ?? 0;
         okBtn.disabled = true;
         try {
-          await ctx.client.confirmCancelItem(order.orderCode, item.itemId, {
-            cancelFee: parsedFee.unitNet ?? 0,
+          await callApproveCancelApi({
+            orderCode: order.orderCode,
+            itemId: item?.itemId || (cancelScope === 'partial' ? activeItems[0]?.itemId : '') || '',
+            itemIds: item?.itemId ? [item.itemId] : activeItems.map((it) => it.itemId),
+            cancelScope,
+            cancelFee: cancelFeeSupplierVnd,
+            cancelFeeSupplierVnd,
+            cancelFeeCustomerVnd,
+            supplierRoomReleased: releaseChk.checked === true,
             resolutionNote: noteTa.value.trim()
           });
+          order.status = cancelScope === 'partial' ? 'partially_cancelled' : 'cancelled';
+          order.cancelRequestStatus = 'approved';
+          order.cancelFeeSupplierVnd = cancelFeeSupplierVnd;
+          order.cancelFeeCustomerVnd = cancelFeeCustomerVnd;
+          order.supplierRoomReleased = releaseChk.checked === true;
+          order.customerRefundRequired = Math.max(0, actualReceived - cancelFeeCustomerVnd);
           close();
-          ctx.onToast('Đã chuyển dịch vụ sang trạng thái Đã hủy.', 'success');
+          ctx.onToast(
+            cancelScope === 'partial'
+              ? 'Đã duyệt HỦY MỘT PHẦN và bảo toàn lịch sử chứng từ PT/PC.'
+              : 'Đã duyệt ĐÃ HỦY đơn hàng và bảo toàn lịch sử chứng từ PT/PC.',
+            'success'
+          );
           await fetchDetail();
         } catch (err) {
-          ctx.onToast(err?.message || 'Không thể xác nhận hủy.', 'error');
+          if (isRbacPermissionsUpdatedError(err)) showRbacPermissionsUpdatedBanner(err, modal);
+          else ctx.onToast(err?.message || 'Không thể xác nhận duyệt hủy.', 'error');
           okBtn.disabled = false;
         }
       });
       btns.append(cancelBtn, okBtn);
-      modal.append(head, feeField, noteField, btns);
+      modal.append(head, scopeField, feeGrid, releaseWrap, refundNotice, noteField, btns);
     });
   }
 
