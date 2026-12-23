@@ -49,7 +49,9 @@ import {
   buildCodeReturnTemplate,
   buildGasWatchIndexDocId,
   getVnDateParts,
-  formatVndOps
+  formatVndOps,
+  computeActiveOrderMetricsForReporting,
+  computeLockCommissionCombo
 } from '../_lib/opsSchema.js';
 import {
   ACCOUNT_GROUP_BITS,
@@ -61,6 +63,7 @@ import {
   fsGetDoc,
   fsBatchGetDocs,
   fsListCollection,
+  fsRunQuery,
   fsDocName,
   runFirestoreTransaction,
   nextOpsCounterInTx,
@@ -74,7 +77,10 @@ import {
   appendOpsAuditInTx,
   enforceOrderNotLocked,
   enforcePilotFirewall,
-  assertNotReadOnlyPersona
+  assertNotReadOnlyPersona,
+  assertActorPermissionOr403,
+  writeDeterministicNotificationInTx,
+  isPilotPersonaReadOnly
 } from '../_lib/opsFirestore.js';
 import { buildCanonicalLoyaltyKey } from '../_lib/loyaltyCore.js';
 import { parseChildAgesAndBirthdates } from '../../src/utils/ChildAgeBirthdateParser.js';
@@ -230,7 +236,89 @@ function canActorViewOrder(actor, order, opts = {}) {
 }
 
 function canActorConfirmCancel(actor) {
-  return Boolean(actor?.isSuperAdmin || actor?.isOperator || actor?.isAccountant || actor?.isManager);
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.canApproveCancel === true
+    || actor.permissions?.canApproveCancel === true
+    || actor.isAccountant === true
+  );
+}
+
+function canActorLockOrder(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.canLockOrder === true
+    || actor.permissions?.canLockOrder === true
+    || actor.isAccountant === true
+  );
+}
+
+function canActorAdminSoftDelete(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.canAdminSoftDelete === true
+    || actor.permissions?.canAdminSoftDelete === true
+  );
+}
+
+function hasAnySupplierConfirmCode(order = {}, items = []) {
+  if (order?.supplierCodeConfirmed === true) return true;
+  if (String(order?.primarySupplierCodeRef || order?.supplierCodeRef || '').trim()) return true;
+  const list = Array.isArray(items) && items.length > 0
+    ? items
+    : (Array.isArray(order?.items) ? order.items : []);
+  return list.some((it) => Boolean(it && (it.supplierCodeConfirmed === true || String(it.supplierCodeRef || '').trim())));
+}
+
+async function hasActiveVouchersForOrder(env, saToken, orderCode, dataEnv, fetcher) {
+  const cleanCode = cleanOpsDocId(orderCode || '', 48).toUpperCase();
+  if (!cleanCode) return false;
+  const qRes = await fsRunQuery(
+    env,
+    saToken,
+    OPS_COLLECTIONS.VOUCHERS_CASH,
+    { fieldPath: 'orderCode', op: 'EQUAL', value: cleanCode, limit: 50, fallbackToBounded: true, maxFallbackDocs: 600 },
+    fetcher
+  ).catch(() => ({ docs: [] }));
+  for (const row of (qRes?.docs || [])) {
+    const v = row?.data || {};
+    const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
+    if (dataEnv && vEnv !== dataEnv) continue;
+    const st = String(v.status || 'active').trim().toLowerCase();
+    if (st !== 'voided' && st !== 'cancelled' && st !== 'deleted') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function assertActorCanEditAndNotLocked(actor, order) {
+  if (!canActorEditOrder(actor, { ...order, isLocked: false })) {
+    throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
+  }
+  enforceOrderNotLocked(order);
+}
+
+function enumerateIsoNightsForRelease(checkIn, checkOut) {
+  const ci = normalizeIsoDate(checkIn);
+  const co = normalizeIsoDate(checkOut);
+  if (!ci || !co || co <= ci) return [];
+  const start = Date.parse(`${ci}T00:00:00Z`);
+  const end = Date.parse(`${co}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
+  const out = [];
+  let cursor = start;
+  let guard = 0;
+  while (cursor < end && guard < 366) {
+    const d = new Date(cursor);
+    out.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`);
+    cursor += 86400000;
+    guard += 1;
+  }
+  return out;
 }
 
 function isUsableStaffDisplayName(rawName, email = '') {
@@ -1974,10 +2062,7 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const cur = { orderCode, ...existing.data };
-    if (!canActorEditOrder(actor, cur)) {
-      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
-    }
-    enforceOrderNotLocked(cur);
+    assertActorCanEditAndNotLocked(actor, cur);
 
     const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
     const nextBase = { ...cur };
@@ -2101,10 +2186,7 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const cur = { orderCode, ...existing.data };
-    if (!canActorEditOrder(actor, cur)) {
-      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
-    }
-    enforceOrderNotLocked(cur);
+    assertActorCanEditAndNotLocked(actor, cur);
 
     const supplierLookup = new Map();
     if (supCode) {
@@ -2202,10 +2284,7 @@ async function handleSetSupplierCode(env, saToken, actor, body, fetcher, corsHea
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const cur = { orderCode, ...existing.data };
-    if (!canActorEditOrder(actor, cur)) {
-      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
-    }
-    enforceOrderNotLocked(cur);
+    assertActorCanEditAndNotLocked(actor, cur);
 
     const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
     const idx = items.findIndex((it) => it.itemId === itemId);
@@ -2714,14 +2793,173 @@ async function handleAttachPendingThread(env, saToken, actor, body, fetcher, cor
 }
 
 async function handleRequestCancel(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (actor?.canRequestCancel === false) {
+    return assertActorPermissionOr403(
+      actor,
+      'canRequestCancel',
+      corsHeaders,
+      'Tài khoản không có quyền gửi yêu cầu hủy booking.'
+    );
+  }
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
-  const itemId = cleanOpsDocId(body?.itemId || '', 96);
+  const singleItemId = cleanOpsDocId(body?.itemId || '', 96);
+  const rawItemIds = Array.isArray(body?.itemIds)
+    ? body.itemIds.map((x) => cleanOpsDocId(x, 96)).filter(Boolean)
+    : [];
+  const requestedItemIds = rawItemIds.length > 0
+    ? Array.from(new Set(rawItemIds))
+    : (singleItemId ? [singleItemId] : []);
   if (!orderCode) {
     return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
   }
   const reason = sanitizeOpsText(body?.reason || '', 600);
   if (!reason) {
-    return jsonResponse({ ok: false, error: 'CANCEL_REASON_REQUIRED', message: 'Vui long nhap ly do yeu cau huy (#HUY).' }, 400, corsHeaders);
+    return jsonResponse({ ok: false, error: 'CANCEL_REASON_REQUIRED', message: 'Vui lòng nhập lý do yêu cầu hủy (#HUY).' }, 400, corsHeaders);
+  }
+  const roomCount = Math.max(0, Math.floor(Number(body?.roomCount ?? body?.cancelRoomCount ?? 0) || 0));
+  const rawDates = body?.dates ?? body?.cancelDates ?? [];
+  const cancelDates = (Array.isArray(rawDates) ? rawDates : String(rawDates || '').split(/[,;]/))
+    .map((d) => normalizeIsoDate(d))
+    .filter(Boolean);
+  const supplierEvidenceRef = sanitizeOpsText(body?.supplierEvidenceRef || body?.evidenceRef || '', 240);
+  const rawScope = String(body?.cancelScope ?? body?.cancelType ?? '').trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    assertActorCanEditAndNotLocked(actor, cur);
+
+    const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
+    for (const tid of requestedItemIds) {
+      if (!items.some((it) => it.itemId === tid)) {
+        throw Object.assign(new Error('ITEM_NOT_FOUND'), { status: 404, code: 'ITEM_NOT_FOUND' });
+      }
+    }
+
+    const isPartialScope = rawScope === 'partial'
+      || roomCount > 0
+      || cancelDates.length > 0
+      || (requestedItemIds.length > 0 && items.length > 0 && requestedItemIds.length < items.length);
+    const cancelScope = isPartialScope ? 'partial' : 'full';
+
+    const cancelRequest = {
+      requestId: `huy_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      action: 'request_cancel',
+      tag: '#HUY',
+      cancelScope,
+      itemId: requestedItemIds[0] || '',
+      itemIds: requestedItemIds,
+      roomCount: roomCount > 0 ? roomCount : null,
+      dates: cancelDates,
+      reason,
+      supplierEvidenceRef,
+      requestedBy: actor.email,
+      requestedByName: actor.name,
+      requestedAt: nowIso,
+      status: 'pending_approval'
+    };
+
+    const targetIdSet = new Set(requestedItemIds);
+    const nextItems = items.slice();
+    let updatedItem = null;
+    for (let i = 0; i < nextItems.length; i++) {
+      if (targetIdSet.size > 0 && !targetIdSet.has(nextItems[i].itemId)) continue;
+      if (targetIdSet.size === 0) continue;
+      const prevItem = nextItems[i];
+      // IMPORTANT: NEVER change itemStatus to 'cancelled' or deduct inventory/money/points on request_cancel
+      const nextIt = {
+        ...prevItem,
+        cancelRequested: true,
+        cancelRequestStatus: 'pending_approval',
+        cancelRequestedAt: nowIso,
+        cancelReason: reason,
+        supplierEvidenceRef: supplierEvidenceRef || prevItem.supplierEvidenceRef || '',
+        cancelHistory: [...(Array.isArray(prevItem.cancelHistory) ? prevItem.cancelHistory : []), cancelRequest],
+        updatedAt: nowIso
+      };
+      nextItems[i] = nextIt;
+      if (!updatedItem) updatedItem = nextIt;
+      tx.set(OPS_COLLECTIONS.ORDER_ITEMS, nextIt.itemId, nextIt);
+    }
+
+    const orderCancelHistory = [...(Array.isArray(cur.cancelHistory) ? cur.cancelHistory : []), cancelRequest];
+    // Preserve current order.status, money, inventory, and loyalty 100% untouched until Accountant approves cancel
+    const nextOrder = {
+      ...cur,
+      cancelRequestStatus: 'pending_approval',
+      pendingCancelRequest: cancelRequest,
+      cancelHistory: orderCancelHistory,
+      hasPendingCancelRequest: true,
+      supplierEvidenceRef: supplierEvidenceRef || cur.supplierEvidenceRef || '',
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    writeDeterministicNotificationInTx(tx, {
+      dataEnv: finalOrder.dataEnv,
+      eventId: cancelRequest.requestId,
+      recipientKey: 'accountant',
+      eventType: 'cancel_requested_internal',
+      targetRole: 'accountant',
+      orderCode,
+      title: `Yêu cầu hủy đơn · ${orderCode}`,
+      message: `${actor.name || actor.email} gửi yêu cầu hủy (${cancelScope === 'partial' ? 'một phần' : 'toàn phần'}): ${reason}`,
+      branchCode: finalOrder.branchCode || '',
+      actor,
+      nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'request_cancel',
+      entityType: requestedItemIds.length === 1 ? 'order_item' : 'order',
+      entityId: requestedItemIds.length === 1 ? requestedItemIds[0] : orderCode,
+      dataEnv: finalOrder.dataEnv,
+      detail: {
+        orderCode,
+        cancelScope,
+        itemIds: requestedItemIds,
+        roomCount,
+        dates: cancelDates,
+        supplierEvidenceRef,
+        tag: '#HUY',
+        reason
+      }
+    });
+
+    return { order: stripActualPaidForActor(finalOrder, actor), item: updatedItem, items: nextItems, cancelRequest };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+async function handleRejectCancel(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canActorConfirmCancel(actor)) {
+    return assertActorPermissionOr403(
+      actor,
+      'canApproveCancel',
+      corsHeaders,
+      'Chỉ Kế toán có quyền duyệt hủy booking mới được từ chối yêu cầu hủy.'
+    );
+  }
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const reason = sanitizeOpsText(body?.reason || '', 600);
+  if (!reason) {
+    return jsonResponse(
+      { ok: false, error: 'CANCEL_REJECT_REASON_REQUIRED', message: 'Bắt buộc nhập lý do từ chối yêu cầu hủy booking.' },
+      400,
+      corsHeaders
+    );
   }
   const nowIso = new Date().toISOString();
 
@@ -2733,69 +2971,84 @@ async function handleRequestCancel(env, saToken, actor, body, fetcher, corsHeade
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const cur = { orderCode, ...existing.data };
-    if (!canActorEditOrder(actor, cur)) {
-      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
-    }
-    enforceOrderNotLocked(cur);
-
     const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
-    let targetIdx = -1;
-    if (itemId) {
-      targetIdx = items.findIndex((it) => it.itemId === itemId);
-      if (targetIdx < 0) {
-        throw Object.assign(new Error('ITEM_NOT_FOUND'), { status: 404, code: 'ITEM_NOT_FOUND' });
-      }
-    }
 
-    const cancelRequest = {
-      requestId: `huy_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      tag: '#HUY',
-      itemId: itemId || '',
+    const rejectRecord = {
+      requestId: `huy_rej_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      action: 'reject_cancel',
+      tag: '#HUY_REJECTED',
       reason,
-      requestedBy: actor.email,
-      requestedByName: actor.name,
-      requestedAt: nowIso,
-      status: 'pending_confirmation'
+      rejectedBy: actor.email,
+      rejectedByName: actor.name,
+      rejectedAt: nowIso,
+      status: 'rejected'
     };
 
-    const nextItems = items.slice();
-    let updatedItem = null;
-    if (targetIdx >= 0) {
-      const prevItem = nextItems[targetIdx];
-      // IMPORTANT: NEVER change itemStatus to 'cancelled' just from sending a #HUY request
-      updatedItem = {
-        ...prevItem,
-        cancelRequested: true,
-        cancelRequestedAt: nowIso,
-        cancelReason: reason,
-        cancelHistory: [...(Array.isArray(prevItem.cancelHistory) ? prevItem.cancelHistory : []), cancelRequest],
+    const nextItems = items.map((it) => {
+      if (!it || it.cancelRequested !== true) return it;
+      const updated = {
+        ...it,
+        cancelRequested: false,
+        cancelRequestStatus: 'rejected',
+        cancelRejectReason: reason,
+        cancelHistory: [...(Array.isArray(it.cancelHistory) ? it.cancelHistory : []), rejectRecord],
         updatedAt: nowIso
       };
-      nextItems[targetIdx] = updatedItem;
-      tx.set(OPS_COLLECTIONS.ORDER_ITEMS, updatedItem.itemId, updatedItem);
-    }
+      tx.set(OPS_COLLECTIONS.ORDER_ITEMS, updated.itemId, updated);
+      return updated;
+    });
 
-    const orderCancelHistory = [...(Array.isArray(cur.cancelHistory) ? cur.cancelHistory : []), cancelRequest];
-    // Preserve current order.status (never switch to 'cancelled' until confirm_cancel)
-    const nextOrderBase = {
+    const updatedOrderHistory = (Array.isArray(cur.cancelHistory) ? cur.cancelHistory : []).map((h) => {
+      if (h && (h.status === 'pending_approval' || h.status === 'pending_confirmation')) {
+        return { ...h, status: 'rejected', rejectedBy: actor.email, rejectedAt: nowIso, rejectReason: reason };
+      }
+      return h;
+    });
+    updatedOrderHistory.push(rejectRecord);
+
+    // Leave order.status and financials untouched
+    const nextOrder = {
       ...cur,
-      cancelHistory: orderCancelHistory,
-      hasPendingCancelRequest: true,
-      updatedBy: actor.email
+      cancelRequestStatus: 'rejected',
+      hasPendingCancelRequest: false,
+      pendingCancelRequest: null,
+      cancelRejectReason: reason,
+      cancelRejectedBy: actor.email,
+      cancelRejectedByName: actor.name,
+      cancelRejectedAt: nowIso,
+      cancelHistory: updatedOrderHistory,
+      updatedBy: actor.email,
+      updatedAt: nowIso
     };
-    const { order: computedOrder, items: computedItems } = buildOrderWithSummary(nextOrderBase, nextItems);
-    const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    const salesEmail = normalizeEmail(finalOrder.salesEmail || '');
+    if (salesEmail) {
+      writeDeterministicNotificationInTx(tx, {
+        dataEnv: finalOrder.dataEnv,
+        eventId: rejectRecord.requestId,
+        recipientKey: salesEmail,
+        eventType: 'cancel_rejected',
+        targetEmail: salesEmail,
+        orderCode,
+        title: `Từ chối yêu cầu hủy · ${orderCode}`,
+        message: `${actor.name || actor.email} từ chối yêu cầu hủy: ${reason}`,
+        branchCode: finalOrder.branchCode || '',
+        actor,
+        nowIso
+      });
+    }
 
     appendOpsAuditInTx(tx, {
       actor,
-      action: 'request_cancel',
-      entityType: itemId ? 'order_item' : 'order',
-      entityId: itemId || orderCode,
+      action: 'reject_cancel',
+      entityType: 'order',
+      entityId: orderCode,
       dataEnv: finalOrder.dataEnv,
-      detail: { orderCode, itemId, tag: '#HUY', reason }
+      detail: { orderCode, reason }
     });
 
-    return { order: stripActualPaidForActor(finalOrder, actor), item: updatedItem, items: computedItems, cancelRequest };
+    return { order: stripActualPaidForActor(finalOrder, actor), items: nextItems, rejectRecord };
   }, { fetcher });
 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
@@ -2803,20 +3056,44 @@ async function handleRequestCancel(env, saToken, actor, body, fetcher, corsHeade
 
 async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeaders) {
   if (!canActorConfirmCancel(actor)) {
-    return jsonResponse(
-      { ok: false, error: 'FORBIDDEN', message: 'Chi Dieu hanh, Quan tri hoac Ke toan moi co quyen xac nhan huy don/dich vu.' },
-      403,
-      corsHeaders
+    return assertActorPermissionOr403(
+      actor,
+      'canApproveCancel',
+      corsHeaders,
+      'Chỉ Kế toán có quyền duyệt hủy booking hoặc Quản trị cấp cao mới được xác nhận hủy đơn.'
     );
   }
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
-  const itemId = cleanOpsDocId(body?.itemId || '', 96);
+  const singleItemId = cleanOpsDocId(body?.itemId || '', 96);
+  const rawItemIds = Array.isArray(body?.itemIds)
+    ? body.itemIds.map((x) => cleanOpsDocId(x, 96)).filter(Boolean)
+    : [];
+  const requestedItemIds = rawItemIds.length > 0
+    ? Array.from(new Set(rawItemIds))
+    : (singleItemId ? [singleItemId] : []);
   if (!orderCode) {
     return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
   }
 
-  const cancelFeeVnd = Math.max(0, Math.round(Number(body?.cancelFeeVnd ?? body?.cancellationFee ?? 0) || 0));
-  const refundAmountVnd = Math.max(0, Math.round(Number(body?.refundAmountVnd ?? 0) || 0));
+  const cancelFeeSupplierVnd = Math.max(
+    0,
+    Math.round(Number(body?.cancelFeeSupplierVnd ?? body?.supplierCancelFeeVnd ?? body?.cancelFeeVnd ?? body?.cancellationFee ?? 0) || 0)
+  );
+  const cancelFeeCustomerVnd = Math.max(
+    0,
+    Math.round(Number(body?.cancelFeeCustomerVnd ?? body?.customerCancelFeeVnd ?? body?.cancelFeeVnd ?? body?.cancellationFee ?? 0) || 0)
+  );
+  const supplierRoomReleased = body?.supplierRoomReleased === true;
+  const inventoryReleaseSource = sanitizeOpsText(
+    body?.inventoryReleaseSource || body?.roomReleaseSource || (supplierRoomReleased ? 'supplier_confirmed' : 'none'),
+    64
+  );
+  const cancelRoomCount = Math.max(0, Math.floor(Number(body?.roomCount ?? body?.cancelRoomCount ?? 0) || 0));
+  const rawDates = body?.dates ?? body?.cancelDates ?? [];
+  const cancelDates = (Array.isArray(rawDates) ? rawDates : String(rawDates || '').split(/[,;]/))
+    .map((d) => normalizeIsoDate(d))
+    .filter(Boolean);
+  const explicitScope = String(body?.cancelScope ?? body?.cancelType ?? '').trim().toLowerCase();
   const refundNote = sanitizeOpsText(body?.refundNote || body?.note || '', 800);
   const reason = sanitizeOpsText(body?.reason || '', 600);
   const nowIso = new Date().toISOString();
@@ -2832,36 +3109,133 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
     enforceOrderNotLocked(cur);
 
     const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
-    if (itemId && !items.some((it) => it.itemId === itemId)) {
-      throw Object.assign(new Error('ITEM_NOT_FOUND'), { status: 404, code: 'ITEM_NOT_FOUND' });
+    for (const tid of requestedItemIds) {
+      if (!items.some((it) => it.itemId === tid)) {
+        throw Object.assign(new Error('ITEM_NOT_FOUND'), { status: 404, code: 'ITEM_NOT_FOUND' });
+      }
     }
+
+    const activeItemsBefore = items.filter((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
+    const targetIdSet = new Set(requestedItemIds);
+    const isItemSubsetPartial = requestedItemIds.length > 0
+      && items.length > 0
+      && activeItemsBefore.some((it) => !targetIdSet.has(it.itemId));
+    const isWithinItemPartial = (cancelRoomCount > 0 || cancelDates.length > 0) && !isItemSubsetPartial;
+    const isPartialCancel = explicitScope === 'partial' || isItemSubsetPartial || isWithinItemPartial;
+
+    // Collect inventory release per-night metadata
+    const perNightRelease = [];
+    let releasedNightsTotal = 0;
+    const recordNightsFromItem = (it, roomsOverride = null) => {
+      const nightsList = cancelDates.length > 0
+        ? cancelDates
+        : enumerateIsoNightsForRelease(it.checkIn, it.checkOut);
+      const qty = roomsOverride !== null
+        ? Math.max(1, roomsOverride)
+        : Math.max(1, Number(it.totalRooms || it.roomsCount || 1) || 1);
+      for (const nDate of nightsList) {
+        perNightRelease.push({
+          itemId: it.itemId || '',
+          supplierCode: it.supplierCode || '',
+          date: nDate,
+          rooms: qty,
+          source: inventoryReleaseSource
+        });
+        releasedNightsTotal += qty;
+      }
+    };
 
     const confirmRecord = {
       requestId: `huy_ok_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      action: 'confirm_cancel',
       tag: '#HUY_CONFIRMED',
-      itemId: itemId || '',
+      cancelScope: isPartialCancel ? 'partial' : 'full',
+      itemId: requestedItemIds[0] || '',
+      itemIds: requestedItemIds,
+      roomCount: cancelRoomCount > 0 ? cancelRoomCount : null,
+      dates: cancelDates,
       reason,
-      cancelFeeVnd,
-      refundAmountVnd,
+      cancelFeeVnd: cancelFeeCustomerVnd,
+      cancelFeeSupplierVnd,
+      cancelFeeCustomerVnd,
+      supplierRoomReleased,
+      inventoryReleaseSource,
       refundNote,
       confirmedBy: actor.email,
       confirmedByName: actor.name,
       confirmedAt: nowIso,
-      status: 'confirmed'
+      status: 'approved'
     };
 
     const nextItems = items.map((it) => {
-      const shouldCancel = itemId ? it.itemId === itemId : true;
-      if (!shouldCancel) return it;
+      const isTargeted = requestedItemIds.length > 0 ? targetIdSet.has(it.itemId) : true;
+      if (!isTargeted) return it;
+
+      if (isWithinItemPartial && !isItemSubsetPartial) {
+        // Partial cancel within an item (e.g., cancelling some rooms or dates while keeping rest active)
+        const origRooms = Math.max(1, Number(it.totalRooms || it.roomsCount || 1) || 1);
+        const roomsToCancel = cancelRoomCount > 0 ? Math.min(origRooms - 1, cancelRoomCount) : 0;
+        const origNights = Math.max(1, Number(it.nights) || diffIsoNights(it.checkIn, it.checkOut) || 1);
+        const nightsToCancel = cancelDates.length > 0 ? Math.min(origNights - 1, cancelDates.length) : 0;
+        const remainingRooms = Math.max(1, origRooms - roomsToCancel);
+        const remainingNights = Math.max(1, origNights - nightsToCancel);
+        recordNightsFromItem(it, roomsToCancel > 0 ? roomsToCancel : origRooms);
+
+        const nextRoomLines = Array.isArray(it.roomLines) && it.roomLines.length > 0
+          ? it.roomLines.map((rl, idx) => {
+              if (idx !== 0) return rl;
+              const rlQty = Math.max(1, Number(rl.qty ?? rl.rooms ?? 1) || 1);
+              const nextQty = roomsToCancel > 0 ? Math.max(1, rlQty - roomsToCancel) : rlQty;
+              const rlNights = Math.max(1, Number(rl.nights) || origNights);
+              const nextNights = nightsToCancel > 0 ? Math.max(1, rlNights - nightsToCancel) : rlNights;
+              return { ...rl, qty: nextQty, nights: nextNights };
+            })
+          : it.roomLines;
+
+        const ratio = (remainingRooms * remainingNights) / Math.max(1, origRooms * origNights);
+        const origSell = Number(it.lineSellTotal ?? it.sellTotal ?? it.sellingAmount ?? 0) || 0;
+        const nextSell = origSell > 0 ? Math.round(origSell * ratio) : origSell;
+        const updated = {
+          ...it,
+          roomsCount: remainingRooms,
+          rooms: remainingRooms,
+          nights: remainingNights,
+          roomLines: nextRoomLines,
+          sellingAmount: nextSell,
+          lineSellTotal: nextSell,
+          cancelRequested: false,
+          cancelRequestStatus: 'approved',
+          partialCancelMeta: {
+            cancelledRooms: roomsToCancel,
+            cancelledDates: cancelDates,
+            cancelledNights: nightsToCancel,
+            cancelFeeSupplierVnd,
+            cancelFeeCustomerVnd,
+            supplierRoomReleased,
+            approvedAt: nowIso,
+            approvedBy: actor.email
+          },
+          cancelHistory: [...(Array.isArray(it.cancelHistory) ? it.cancelHistory : []), confirmRecord],
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.ORDER_ITEMS, updated.itemId, updated);
+        return updated;
+      }
+
+      // Full item cancellation (either all items or subset of items)
+      recordNightsFromItem(it);
       const updated = {
         ...it,
         itemStatus: OPS_ITEM_STATUSES.CANCELLED,
         cancelRequested: false,
+        cancelRequestStatus: 'approved',
         cancelledAt: nowIso,
         cancelledBy: actor.email,
-        cancelFeeVnd,
-        supplierCancelFeeVnd: Math.max(0, Math.round(Number(body?.supplierCancelFeeVnd ?? cancelFeeVnd) || 0)),
-        refundAmountVnd,
+        cancelFeeVnd: cancelFeeCustomerVnd,
+        cancelFeeSupplierVnd,
+        cancelFeeCustomerVnd,
+        supplierCancelFeeVnd: cancelFeeSupplierVnd,
+        supplierRoomReleased,
         refundNote,
         cancelHistory: [...(Array.isArray(it.cancelHistory) ? it.cancelHistory : []), confirmRecord],
         updatedAt: nowIso
@@ -2870,31 +3244,159 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       return updated;
     });
 
+    if (items.length === 0 && supplierRoomReleased && (cancelDates.length > 0 || cancelRoomCount > 0)) {
+      const qty = Math.max(1, cancelRoomCount || Number(cur.totalRooms || 1) || 1);
+      const datesList = cancelDates.length > 0 ? cancelDates : enumerateIsoNightsForRelease(cur.checkIn, cur.checkOut);
+      for (const nDate of datesList) {
+        perNightRelease.push({ itemId: '', supplierCode: '', date: nDate, rooms: qty, source: inventoryReleaseSource });
+        releasedNightsTotal += qty;
+      }
+    }
+
+    const inventoryReleaseMeta = {
+      supplierRoomReleased,
+      source: inventoryReleaseSource,
+      releasedNights: supplierRoomReleased ? releasedNightsTotal : 0,
+      perNight: supplierRoomReleased ? perNightRelease : [],
+      recordedAt: nowIso,
+      recordedBy: actor.email
+    };
+
     const updatedOrderHistory = (Array.isArray(cur.cancelHistory) ? cur.cancelHistory : []).map((h) => {
-      if (h && h.status === 'pending_confirmation' && (!itemId || !h.itemId || h.itemId === itemId)) {
-        return { ...h, status: 'confirmed', confirmedBy: actor.email, confirmedAt: nowIso };
+      if (h && (h.status === 'pending_approval' || h.status === 'pending_confirmation') && (!requestedItemIds.length || !h.itemId || targetIdSet.has(h.itemId))) {
+        return { ...h, status: 'approved', confirmedBy: actor.email, confirmedAt: nowIso };
       }
       return h;
     });
     updatedOrderHistory.push(confirmRecord);
-    const hasPendingCancelRequest = updatedOrderHistory.some((h) => h && h.status === 'pending_confirmation');
+    const hasPendingCancelRequest = updatedOrderHistory.some((h) => h && (h.status === 'pending_approval' || h.status === 'pending_confirmation'));
+
+    // Preserve ALL prior cash receipt / payment history (NEVER auto-transfer or deduct actualReceived/actualPaid!)
+    const actualReceived = Math.max(0, Math.round(Number(cur.actualReceived) || 0));
+    const actualPaid = Math.max(0, Math.round(Number(cur.actualPaid) || 0));
+    const customerRefundPaid = Math.max(0, Math.round(Number(cur.customerRefundPaid) || 0));
+
+    const prevCancelFeeSup = Math.max(0, Math.round(Number(cur.cancelFeeSupplierVnd) || 0));
+    const prevCancelFeeCus = Math.max(0, Math.round(Number(cur.cancelFeeCustomerVnd) || 0));
+    const totalCancelFeeSupplierVnd = prevCancelFeeSup + cancelFeeSupplierVnd;
+    const totalCancelFeeCustomerVnd = prevCancelFeeCus + cancelFeeCustomerVnd;
 
     const { order: computedOrder, items: computedItems } = buildOrderWithSummary(
       {
         ...cur,
+        actualReceived,
+        actualPaid,
+        customerRefundPaid,
         cancelHistory: updatedOrderHistory,
         hasPendingCancelRequest,
-        cancelFeeVnd: Math.max(0, Number(cur.cancelFeeVnd || 0)) + cancelFeeVnd,
+        cancelFeeVnd: totalCancelFeeCustomerVnd,
         refundNote: refundNote || cur.refundNote || '',
         updatedBy: actor.email
       },
       nextItems
     );
 
-    // If order has no items at all and full order cancel was confirmed, explicitly set cancelled
-    if (computedItems.length === 0) {
-      computedOrder.status = OPS_ITEM_STATUSES.CANCELLED;
+    const anyRemainingActive = computedItems.some((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
+    const effectivePartial = isPartialCancel && (computedItems.length === 0 || anyRemainingActive);
+    const finalStatus = effectivePartial ? 'partially_cancelled' : OPS_ITEM_STATUSES.CANCELLED;
+
+    // For partial cancel, calculate active non-cancelled receivable/net/nights cleanly
+    let activeReceivable = 0;
+    let activeNet = 0;
+    let activeRoomNights = 0;
+    if (effectivePartial) {
+      const normItemsForMetrics = computedItems.map((it) => ({
+        ...it,
+        lineSellTotal: it.lineSellTotal ?? it.sellTotal ?? it.totalSell ?? it.sellingAmount ?? it.amount ?? 0,
+        rooms: it.rooms ?? it.totalRooms ?? it.roomsCount ?? 1
+      }));
+      const activeItemsOnly = normItemsForMetrics.filter((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
+      const anyItemHasSell = activeItemsOnly.some((it) => Number(it.lineSellTotal || 0) > 0);
+      const activeMetrics = computeActiveOrderMetricsForReporting(
+        { ...computedOrder, status: 'partially_cancelled' },
+        normItemsForMetrics
+      );
+
+      if (body?.activeTotalReceivable !== undefined) {
+        activeReceivable = Math.max(0, Math.round(Number(body.activeTotalReceivable) || 0));
+      } else if (body?.cancelledReceivableVnd !== undefined) {
+        activeReceivable = Math.max(0, Math.round(Number(cur.totalReceivable || 0)) - Math.max(0, Math.round(Number(body.cancelledReceivableVnd) || 0)));
+      } else if (anyItemHasSell) {
+        activeReceivable = Math.max(0, Math.round(activeMetrics.receivable));
+      } else {
+        const origNights = Math.max(0, Number(cur.totalRoomNights || 0));
+        const nextNights = Math.max(0, Number(computedOrder.totalRoomNights || 0));
+        activeReceivable = (origNights > 0 && nextNights < origNights)
+          ? Math.round((Number(cur.totalReceivable || 0) * nextNights) / origNights)
+          : Math.max(0, Math.round(Number(cur.totalReceivable || 0)));
+      }
+      // Active NET strictly excludes supplierCancelFeeVnd of cancelled items (tracked separately in cancelFeeSupplierVnd)
+      activeNet = activeItemsOnly.reduce((s, it) => s + Math.max(0, Math.round(Number(it.itemNetTotal || 0))), 0);
+      if (computedItems.length === 0) {
+        activeNet = body?.activeTotalNet !== undefined
+          ? Math.max(0, Math.round(Number(body.activeTotalNet) || 0))
+          : Math.max(0, Math.round(Number(cur.totalNet || 0)) - Math.max(0, Math.round(Number(body?.cancelledNetVnd || 0))));
+      }
+      activeRoomNights = computedItems.length > 0
+        ? Math.max(0, Number(computedOrder.totalRoomNights || activeMetrics.nights || 0))
+        : Math.max(0, Number(cur.totalRoomNights || 0) - releasedNightsTotal);
+
+      computedOrder.originalTotalReceivable = cur.originalTotalReceivable ?? Math.max(0, Math.round(Number(cur.totalReceivable) || 0));
+      computedOrder.originalTotalNet = cur.originalTotalNet ?? Math.max(0, Math.round(Number(cur.totalNet) || 0));
+      computedOrder.originalRoomNights = cur.originalRoomNights ?? Math.max(0, Number(cur.totalRoomNights || 0));
+      computedOrder.totalReceivable = activeReceivable;
+      computedOrder.totalNet = activeNet;
+      computedOrder.totalPayable = activeNet;
+      computedOrder.orderProfit = computedOrder.hasCompleteNet ? (activeReceivable - activeNet) : null;
+      computedOrder.totalRoomNights = activeRoomNights;
+      computedOrder.remainingReceivable = Math.max(0, activeReceivable - Math.max(0, actualReceived - customerRefundPaid));
     }
+
+    // Compute customerRefundRequired = Math.max(0, actualReceived - cancelFeeCustomerVnd) for full cancel,
+    // or excess over (activeReceivable + cancelFeeCustomerVnd) for partial cancel
+    const customerRefundRequired = body?.customerRefundRequired !== undefined
+      ? Math.max(0, Math.round(Number(body.customerRefundRequired) || 0))
+      : (effectivePartial
+        ? Math.max(0, actualReceived - activeReceivable - totalCancelFeeCustomerVnd)
+        : Math.max(0, actualReceived - totalCancelFeeCustomerVnd));
+    const customerRefundRemaining = Math.max(0, customerRefundRequired - customerRefundPaid);
+    const refundTaskStatus = customerRefundRequired > 0 ? 'pending_disbursement' : 'not_required';
+    const refundTask = customerRefundRequired > 0
+      ? {
+          taskId: `ref_${orderCode}_${Date.now()}`,
+          orderCode,
+          status: 'pending_disbursement',
+          amountVnd: customerRefundRequired,
+          remainingVnd: customerRefundRemaining,
+          cancelFeeCustomerVnd: totalCancelFeeCustomerVnd,
+          cancelFeeSupplierVnd: totalCancelFeeSupplierVnd,
+          actualReceivedSnapshot: actualReceived,
+          actualPaidSnapshot: actualPaid,
+          autoTransferred: false,
+          note: refundNote || reason,
+          createdAt: nowIso,
+          createdBy: actor.email
+        }
+      : null;
+
+    computedOrder.status = finalStatus;
+    computedOrder.cancelRequestStatus = 'approved';
+    computedOrder.pendingCancelRequest = null;
+    computedOrder.hasPendingCancelRequest = hasPendingCancelRequest;
+    computedOrder.cancelFeeSupplierVnd = totalCancelFeeSupplierVnd;
+    computedOrder.cancelFeeCustomerVnd = totalCancelFeeCustomerVnd;
+    computedOrder.supplierRoomReleased = supplierRoomReleased;
+    computedOrder.inventoryReleaseMeta = inventoryReleaseMeta;
+    computedOrder.actualReceived = actualReceived;
+    computedOrder.actualPaid = actualPaid;
+    computedOrder.customerRefundPaid = customerRefundPaid;
+    computedOrder.customerRefundRequired = customerRefundRequired;
+    computedOrder.customerRefundRemaining = customerRefundRemaining;
+    computedOrder.refundTaskStatus = refundTaskStatus;
+    computedOrder.refundTask = refundTask;
+    computedOrder.hasPendingRefund = customerRefundRemaining > 0;
+    computedOrder.cancelledAt = nowIso;
+    computedOrder.cancelledBy = actor.email;
 
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
 
@@ -2904,21 +3406,213 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       nextOrder: finalOrder,
       prevItems: items,
       nextItems: computedItems,
-      affectedItemId: itemId || '',
+      affectedItemId: requestedItemIds[0] || '',
       actionHint: 'confirm_cancel',
       nowIso
     });
 
+    const salesEmail = normalizeEmail(finalOrder.salesEmail || '');
+    if (salesEmail) {
+      writeDeterministicNotificationInTx(tx, {
+        dataEnv: finalOrder.dataEnv,
+        eventId: confirmRecord.requestId,
+        recipientKey: salesEmail,
+        eventType: 'cancel_approved',
+        targetEmail: salesEmail,
+        orderCode,
+        title: `Đã duyệt hủy đơn · ${orderCode}`,
+        message: `Kế toán đã duyệt hủy (${effectivePartial ? 'một phần' : 'toàn phần'}). Hoàn khách chờ chi: ${formatVndOps(customerRefundRequired)}.`,
+        branchCode: finalOrder.branchCode || '',
+        actor,
+        nowIso
+      });
+    }
+    if (customerRefundRequired > 0) {
+      writeDeterministicNotificationInTx(tx, {
+        dataEnv: finalOrder.dataEnv,
+        eventId: `${confirmRecord.requestId}_refund`,
+        recipientKey: 'payment_accountant',
+        eventType: 'refund_task_created',
+        targetRole: 'payment_accountant',
+        orderCode,
+        title: `Chờ chi hoàn khách · ${orderCode}`,
+        message: `Đơn ${orderCode} cần chi hoàn khách ${formatVndOps(customerRefundRequired)} (đã thu ${formatVndOps(actualReceived)}, phí hủy khách ${formatVndOps(totalCancelFeeCustomerVnd)}).`,
+        branchCode: finalOrder.branchCode || '',
+        actor,
+        nowIso
+      });
+    }
+
     appendOpsAuditInTx(tx, {
       actor,
       action: 'confirm_cancel',
-      entityType: itemId ? 'order_item' : 'order',
-      entityId: itemId || orderCode,
+      entityType: requestedItemIds.length === 1 ? 'order_item' : 'order',
+      entityId: requestedItemIds.length === 1 ? requestedItemIds[0] : orderCode,
       dataEnv: finalOrder.dataEnv,
-      detail: { orderCode, itemId, cancelFeeVnd, refundAmountVnd, refundNote, orderStatus: finalOrder.status, autoDiffCommentId: autoDiffComment?.commentId || '' }
+      detail: {
+        orderCode,
+        cancelScope: effectivePartial ? 'partial' : 'full',
+        itemIds: requestedItemIds,
+        cancelFeeSupplierVnd,
+        cancelFeeCustomerVnd,
+        supplierRoomReleased,
+        releasedNights: inventoryReleaseMeta.releasedNights,
+        customerRefundRequired,
+        refundTaskStatus,
+        refundNote,
+        orderStatus: finalOrder.status,
+        autoDiffCommentId: autoDiffComment?.commentId || ''
+      }
     });
 
-    return { order: stripActualPaidForActor(finalOrder, actor), items: computedItems, autoDiffComment };
+    return {
+      order: stripActualPaidForActor(finalOrder, actor),
+      items: computedItems,
+      refundTask,
+      inventoryReleaseMeta,
+      autoDiffComment
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+async function handleLockOrder(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canActorLockOrder(actor)) {
+    return assertActorPermissionOr403(
+      actor,
+      'canLockOrder',
+      corsHeaders,
+      'Chỉ Kế toán có quyền khóa đơn hoặc Quản trị cấp cao mới được khóa đơn hàng.'
+    );
+  }
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const reason = sanitizeOpsText(body?.reason ?? body?.note ?? '', 600);
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    if (cur.isDeleted === true || cur.status === 'deleted') {
+      throw Object.assign(new Error('ORDER_ALREADY_DELETED'), { status: 409, code: 'ORDER_ALREADY_DELETED' });
+    }
+
+    // Decoupled 100%: locking MUST NEVER overwrite commissionStatus!
+    const preservedCommissionStatus = cur.commissionStatus !== undefined ? cur.commissionStatus : 'pending';
+    const nextOrder = {
+      ...cur,
+      isLocked: true,
+      lockedBy: actor.email,
+      lockedByName: actor.name,
+      lockedAt: nowIso,
+      lockNote: reason,
+      commissionStatus: preservedCommissionStatus,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'lock_order',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv: finalOrder.dataEnv,
+      detail: {
+        orderCode,
+        reason,
+        preservedCommissionStatus
+      }
+    });
+
+    return {
+      order: stripActualPaidForActor(finalOrder, actor),
+      lockCommissionCombo: computeLockCommissionCombo(finalOrder)
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+async function handleUnlockOrderInOrders(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canActorLockOrder(actor)) {
+    return assertActorPermissionOr403(
+      actor,
+      'canLockOrder',
+      corsHeaders,
+      'Chỉ Kế toán có quyền khóa/mở khóa hoặc Quản trị cấp cao mới được mở khóa đơn hàng.'
+    );
+  }
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const reason = sanitizeOpsText(body?.reason ?? body?.note ?? '', 600);
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    if (cur.isLocked !== true) {
+      throw Object.assign(new Error('Đơn hàng hiện không ở trạng thái khóa.'), { status: 409, code: 'ORDER_NOT_LOCKED' });
+    }
+
+    // Decoupled 100%: unlocking MUST NEVER overwrite commissionStatus!
+    const preservedCommissionStatus = cur.commissionStatus !== undefined ? cur.commissionStatus : 'pending';
+    const unlockHistory = Array.isArray(cur.unlockHistory) ? [...cur.unlockHistory] : [];
+    unlockHistory.push({
+      unlockedBy: actor.email,
+      unlockedByName: actor.name,
+      unlockedAt: nowIso,
+      reason,
+      previousLockedBy: cur.lockedBy || '',
+      previousLockedAt: cur.lockedAt || ''
+    });
+
+    const nextOrder = {
+      ...cur,
+      isLocked: false,
+      unlockedBy: actor.email,
+      unlockedByName: actor.name,
+      unlockedAt: nowIso,
+      lastUnlockReason: reason,
+      unlockHistory,
+      commissionStatus: preservedCommissionStatus,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'unlock_order',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv: finalOrder.dataEnv,
+      detail: {
+        orderCode,
+        reason,
+        preservedCommissionStatus
+      }
+    });
+
+    return {
+      order: stripActualPaidForActor(finalOrder, actor),
+      lockCommissionCombo: computeLockCommissionCombo(finalOrder)
+    };
   }, { fetcher });
 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
@@ -3424,9 +4118,13 @@ async function handleRejectDeleteOrder(env, saToken, actor, body, fetcher, corsH
 }
 
 async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, corsHeaders) {
-  if (!canActorDeleteOrder(actor)) {
+  if (!canActorAdminSoftDelete(actor)) {
     return jsonResponse(
-      { ok: false, error: 'ORDER_DELETE_FORBIDDEN', message: 'Chỉ Kế toán được phân quyền hoặc Quản trị cấp cao mới có quyền xóa đơn hàng.' },
+      {
+        ok: false,
+        error: 'SOFT_DELETE_ADMIN_ONLY',
+        message: 'Chỉ Quản trị viên (Admin) có quyền xóa mềm mới được phép xóa đơn nháp/tạo nhầm.'
+      },
       403,
       corsHeaders
     );
@@ -3436,7 +4134,21 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
     return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
   }
   const reason = sanitizeOpsText(body?.reason || '', 600);
+  if (reason.length < 3) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SOFT_DELETE_REASON_REQUIRED',
+        message: 'Bắt buộc nhập lý do xóa mềm (tối thiểu 3 ký tự) để lưu nhật ký kiểm toán.'
+      },
+      400,
+      corsHeaders
+    );
+  }
   const nowIso = new Date().toISOString();
+
+  // Pre-flight check for any active financial vouchers linked to this order
+  const hasActiveVouchersPreflight = await hasActiveVouchersForOrder(env, saToken, orderCode, '', fetcher);
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
     const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
@@ -3457,6 +4169,15 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
       throw Object.assign(new Error('Đơn hàng đã bị xóa trước đó.'), { status: 409, code: 'ORDER_ALREADY_DELETED' });
     }
 
+    const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
+    // (a) Must be draft/mistaken order with NO supplier confirmation code
+    if (hasAnySupplierConfirmCode(cur, items)) {
+      throw Object.assign(
+        new Error('Đơn hàng đã có CODE xác nhận nhà cung cấp — không thể xóa mềm, vui lòng dùng quy trình Hủy booking.'),
+        { status: 409, code: 'SOFT_DELETE_BLOCKED_HAS_SUPPLIER_CODE' }
+      );
+    }
+
     const extraReads = [];
     const legacyVatId = cleanOpsDocId(cur.invoiceRequestId || '', 96);
     const legacyCommId = cleanOpsDocId(cur.commissionId || '', 96);
@@ -3473,6 +4194,9 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
 
     const hasReceived = Number(cur.actualReceived || 0) > 0;
     const hasPaid = Number(cur.actualPaid || 0) > 0;
+    const hasRefundPaid = Number(cur.customerRefundPaid || 0) > 0;
+    const hasPendingPtc = Array.isArray(cur.activePendingPtcNos) && cur.activePendingPtcNos.length > 0;
+    const hasAccountMask = Number(cur.confirmedAccountMask || cur.accountMask || 0) > 0;
     const hasIssuedInvoice = (
       String(cur.invoiceStatus || '').toLowerCase() === 'issued'
       || String(vatSnap?.data?.status || '').toLowerCase() === 'issued'
@@ -3484,10 +4208,11 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
       || String(legacyCommSnap?.data?.payoutStatus || '').toLowerCase() === 'paid'
     );
 
-    if (hasReceived || hasPaid || hasIssuedInvoice || hasPaidCommission) {
+    // (b) Must have NO financial receipts/payments or active vouchers
+    if (hasReceived || hasPaid || hasRefundPaid || hasActiveVouchersPreflight || hasPendingPtc || hasAccountMask || hasIssuedInvoice || hasPaidCommission) {
       throw Object.assign(
-        new Error('Đơn hàng đã có phát sinh thu/chi, hóa đơn đã xuất hoặc hoa hồng đã chi trả — không thể xóa mềm.'),
-        { status: 409, code: 'ORDER_HAS_FINANCIAL_SETTLEMENT' }
+        new Error('Đơn hàng đã có phát sinh thu/chi, chứng từ tài chính, hóa đơn đã xuất hoặc hoa hồng đã chi trả — không thể xóa mềm.'),
+        { status: 409, code: 'SOFT_DELETE_BLOCKED_HAS_FINANCE' }
       );
     }
 
@@ -3558,7 +4283,7 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
 
     appendOpsAuditInTx(tx, {
       actor,
-      action: 'confirm_delete_order',
+      action: 'soft_delete',
       entityType: 'order',
       entityId: orderCode,
       dataEnv,
@@ -4211,10 +4936,7 @@ async function handleMarkCodeReturned(env, saToken, actor, body, fetcher, corsHe
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const cur = { orderCode, ...existing.data };
-    if (!canActorEditOrder(actor, cur)) {
-      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
-    }
-    enforceOrderNotLocked(cur);
+    assertActorCanEditAndNotLocked(actor, cur);
 
     const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
     const idx = items.findIndex((it) => it.itemId === itemId);
@@ -4294,10 +5016,15 @@ const ORDER_MUTATION_ACTIONS = new Set([
   'respond_ctv_inquiry',
   'deduct_supplier_commit',
   'attach_pending_thread',
+  'reject_cancel',
+  'approve_cancel',
+  'lock_order',
+  'unlock_order',
   'request_delete_order',
   'reject_delete_order',
   'confirm_delete_order',
-  'delete_order'
+  'delete_order',
+  'soft_delete'
 ]);
 
 export async function onRequestPost(context) {
@@ -4361,8 +5088,17 @@ export async function onRequestPost(context) {
     if (action === 'request_cancel') {
       return await handleRequestCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
-    if (action === 'confirm_cancel') {
+    if (action === 'reject_cancel') {
+      return await handleRejectCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'confirm_cancel' || action === 'approve_cancel') {
       return await handleConfirmCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'lock_order') {
+      return await handleLockOrder(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'unlock_order') {
+      return await handleUnlockOrderInOrders(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'convert_ctv_request') {
       return await handleConvertCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
@@ -4385,7 +5121,7 @@ export async function onRequestPost(context) {
     if (action === 'reject_delete_order') {
       return await handleRejectDeleteOrder(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
-    if (action === 'confirm_delete_order' || action === 'delete_order') {
+    if (action === 'confirm_delete_order' || action === 'delete_order' || action === 'soft_delete') {
       return await handleConfirmDeleteOrder(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
