@@ -19,6 +19,72 @@ import {
   timingSafeEqualStr,
   jsonResponse
 } from '../_lib/edgeAuth.js';
+import { filterCtvSellableAllotment } from '../../src/AllotmentEngine.js';
+
+function todayVnIsoEdge() {
+  return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+}
+
+const ISO_DATE_RX = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The 19 (#18 P1): Normalize compact effectiveRateWindows on index items (0 extra subrequests)
+ * and align minPrice with active non-expired windows (filtering bookTo < today or stayTo < today).
+ */
+export function normalizeIndexItemsWithEffectiveWindows(items = [], todayIso = todayVnIsoEdge()) {
+  if (!Array.isArray(items)) return [];
+  const today = ISO_DATE_RX.test(String(todayIso || '').slice(0, 10)) ? String(todayIso).slice(0, 10) : todayVnIsoEdge();
+  return items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const rawWin = Array.isArray(item.effectiveRateWindows) && item.effectiveRateWindows.length
+      ? item.effectiveRateWindows
+      : (Array.isArray(item.erw) && item.erw.length
+        ? item.erw
+        : (Array.isArray(item.pw) && item.pw.length ? item.pw : null));
+    if (!rawWin) return item;
+
+    const compact = [];
+    for (const w of rawWin) {
+      if (!w || typeof w !== 'object') continue;
+      const p = Math.round(Number(w.p ?? w.minPrice ?? w.price));
+      if (!Number.isFinite(p) || p < 150000 || p > 500000000) continue;
+      const f = String(w.f || w.stayFrom || w.validFrom || w.from || '').slice(0, 10);
+      const t = String(w.t || w.stayTo || w.validTo || w.to || '').slice(0, 10);
+      const b = String(w.b || w.bookTo || w.bookingTo || '').slice(0, 10);
+      const entry = {
+        f: ISO_DATE_RX.test(f) ? f : '',
+        t: ISO_DATE_RX.test(t) ? t : '',
+        b: ISO_DATE_RX.test(b) ? b : '',
+        p
+      };
+      if (w.k) entry.k = String(w.k).slice(0, 24);
+      compact.push(entry);
+      if (compact.length >= 12) break;
+    }
+    if (!compact.length) return item;
+
+    const active = compact.filter((w) => (!w.b || w.b >= today) && (!w.t || w.t >= today));
+    if (active.length) {
+      const current = active.filter((w) => !w.f || w.f <= today);
+      const pool = current.length ? current : active;
+      let bestPrice = Infinity;
+      for (const w of pool) {
+        if (w.p < bestPrice) bestPrice = w.p;
+      }
+      return {
+        ...item,
+        effectiveRateWindows: compact,
+        minPrice: Number.isFinite(bestPrice) ? bestPrice : item.minPrice
+      };
+    }
+    const hasExplicitErw = Array.isArray(item.effectiveRateWindows) && item.effectiveRateWindows.length > 0;
+    return {
+      ...item,
+      effectiveRateWindows: compact,
+      ...(hasExplicitErw ? { minPrice: null } : {})
+    };
+  });
+}
 
 const MEM_CACHE = new Map();
 const MAX_MEM_ENTRIES = 160;
@@ -498,7 +564,7 @@ export async function onRequestGet(context) {
               });
             }
           }
-          const funds = [];
+          const rawFunds = [];
           for (const d of (fundDocs || [])) {
             const parsed = parseJsonField(d.fields, null);
             const rawFund = parsed && typeof parsed === 'object' ? parsed : d.fields;
@@ -508,9 +574,9 @@ export async function onRequestGet(context) {
             if (!isStaff) {
               if (!vis.ctvVisible) continue;
               const safe = sanitizeAllotmentFundForCtv({ ...rawFund, fundId: fid }, vis);
-              if (safe) funds.push(safe);
+              if (safe) rawFunds.push(safe);
             } else {
-              funds.push({
+              rawFunds.push({
                 ...rawFund,
                 fundId: fid,
                 ctvVisible: vis.ctvVisible === true,
@@ -519,6 +585,11 @@ export async function onRequestGet(context) {
               });
             }
           }
+          const funds = !isStaff
+            ? (alSyncDoc?.ok === false
+              ? []
+              : filterCtvSellableAllotment(rawFunds, { todayIso: todayVnIsoEdge(), roomsNeeded: 1 }))
+            : rawFunds;
           funds.sort((a, b) => String(a.hotelName || a.fundName || '').localeCompare(String(b.hotelName || b.fundName || ''), 'vi'));
           return {
             ok: true,
@@ -532,6 +603,25 @@ export async function onRequestGet(context) {
           };
         }
       });
+      if (!isStaff) {
+        const qCheckIn = String(url.searchParams.get('checkIn') || '').slice(0, 10);
+        const qCheckOut = String(url.searchParams.get('checkOut') || '').slice(0, 10);
+        const qRooms = Math.max(1, Math.floor(Number(url.searchParams.get('roomsNeeded') || 1) || 1));
+        if ((ISO_DATE_RX.test(qCheckIn) && ISO_DATE_RX.test(qCheckOut)) || qRooms > 1) {
+          try {
+            const parsedRes = JSON.parse(result.body);
+            if (parsedRes && Array.isArray(parsedRes.funds)) {
+              parsedRes.funds = filterCtvSellableAllotment(parsedRes.funds, {
+                checkIn: ISO_DATE_RX.test(qCheckIn) ? qCheckIn : '',
+                checkOut: ISO_DATE_RX.test(qCheckOut) ? qCheckOut : '',
+                roomsNeeded: qRooms,
+                todayIso: todayVnIsoEdge()
+              });
+              result = { ...result, body: JSON.stringify(parsedRes) };
+            }
+          } catch {}
+        }
+      }
     } else if (type === 'index') {
       if (!vaultKey) return jsonResponse({ ok: false, error: 'VAULT_NOT_CONFIGURED' }, 503);
       const cacheKey = `index:${vaultKey.slice(0, 8)}:${rev || 'latest'}`;
@@ -545,13 +635,14 @@ export async function onRequestGet(context) {
           const sa = await getSa();
           const doc = await fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, sa, fetcher);
           if (!doc || typeof doc.itemsJson !== 'string') return { ok: false, error: 'INDEX_EMPTY' };
+          const rawItems = JSON.parse(doc.itemsJson);
           return {
             ok: true,
             revision: String(doc.revision || doc.updatedAt || 'fs-1'),
             indexHash: String(doc.indexHash || doc.revision || doc.updatedAt || ''),
             schemaVersion: Number(doc.schemaVersion || 0),
             updatedAt: doc.updatedAt || null,
-            items: JSON.parse(doc.itemsJson)
+            items: normalizeIndexItemsWithEffectiveWindows(rawItems, todayVnIsoEdge())
           };
         }
       });

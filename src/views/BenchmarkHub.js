@@ -8,7 +8,7 @@ import { bindTableImageButton, bindMirrorTableImageButton } from '../TableImageE
 import { sanitizeRichHtml, buildLandtourPostText } from './LandtourEditor.js';
 import { matchingProductBonuses, openIncentiveDetailModal, formatHotelTitleOnce } from './CtvTools.js';
 import { renderSupportHomeBlock } from './SupportIntake.js';
-import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay, sanitizeCtvAllotmentExport, buildAllotmentCardsV2, extractAllotmentOccasions } from '../AllotmentEngine.js';
+import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay, sanitizeCtvAllotmentExport, buildAllotmentCardsV2, extractAllotmentOccasions, filterCtvSellableAllotment } from '../AllotmentEngine.js';
 import { computeSafeMinRoomPrice, computeActiveMinRoomPrice, normalizeRoomKey, resolveRoomRatesForStay } from '../PricingEngine.js';
 import { compressImageFile, packImageBatches } from '../utils/ImageCompressor.js';
 import { enhanceDomTableAutoFit } from '../utils/tableAutoFit.js';
@@ -54,6 +54,137 @@ import {
 } from '../utils/HotelPhotoStandards.js';
 
 export const MOBILE_HOME_HOTEL_LIMIT = 5;
+
+const ISO_DAY_RX = /^\d{4}-\d{2}-\d{2}$/;
+const UNIFIED_PRICE_LIMIT = 500000000;
+const UNIFIED_CARD_PRICE_MEMO = new WeakMap();
+
+let _w1cStopSalesMod = null;
+let _w1cLandtourGridMod = null;
+function loadStopSalesBannerModule(injected = null) {
+  if (injected && typeof injected === 'object') return Promise.resolve(injected);
+  if (_w1cStopSalesMod !== null) return Promise.resolve(_w1cStopSalesMod);
+  return import('./StopSalesBannerView.js')
+    .then((m) => { _w1cStopSalesMod = m || false; return _w1cStopSalesMod; })
+    .catch(() => { _w1cStopSalesMod = false; return false; });
+}
+function loadLandtourGridModule(injected = null) {
+  if (injected && typeof injected === 'object') return Promise.resolve(injected);
+  if (_w1cLandtourGridMod !== null) return Promise.resolve(_w1cLandtourGridMod);
+  return import('./LandtourGridView.js')
+    .then((m) => { _w1cLandtourGridMod = m || false; return _w1cLandtourGridMod; })
+    .catch(() => { _w1cLandtourGridMod = false; return false; });
+}
+
+function getDefaultVnTodayIso() {
+  return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+}
+
+function filterProgramsByBookTo(hotelObj, todayIso) {
+  if (!hotelObj || !Array.isArray(hotelObj.programs) || !hotelObj.programs.length) return hotelObj;
+  let hasBookTo = false;
+  for (const p of hotelObj.programs) {
+    if (p && (p.bookTo || p.bookingTo || p.stayTo)) { hasBookTo = true; break; }
+  }
+  if (!hasBookTo) return hotelObj;
+  let hadExpired = false;
+  const activeProgs = [];
+  for (const p of hotelObj.programs) {
+    if (!p) continue;
+    const bt = String(p.bookTo || p.bookingTo || '').slice(0, 10);
+    const st = String(p.stayTo || '').slice(0, 10);
+    if ((ISO_DAY_RX.test(bt) && bt < todayIso) || (ISO_DAY_RX.test(st) && st < todayIso)) {
+      hadExpired = true;
+      continue;
+    }
+    activeProgs.push(p);
+  }
+  if (!hadExpired) return hotelObj;
+  return { ...hotelObj, programs: activeProgs, _hadBookToExpired: true };
+}
+
+/**
+ * The 19 (#18 P1): Unified O(N) memoized hotel card/detail price resolver.
+ * Priority: detailCache/programs -> effectiveRateWindows -> legacy pw/minPrice.
+ * Filters out expired windows where bookTo < todayIso or stayTo < todayIso so
+ * Catalog, Recommended Products, Favorites, Voucher, and Detail match identically from first render.
+ */
+export function computeUnifiedCardPrice(hotel, todayIsoArg = '', { detailCache = null, skipMemo = false } = {}) {
+  if (!hotel || typeof hotel !== 'object') return { price: null, amount: null, status: 'CONTACT', kind: null };
+  const todayIso = ISO_DAY_RX.test(String(todayIsoArg || '').slice(0, 10))
+    ? String(todayIsoArg).slice(0, 10)
+    : getDefaultVnTodayIso();
+  const cachedDetail = (detailCache && hotel.id && typeof detailCache.get === 'function')
+    ? detailCache.get(hotel.id)
+    : null;
+  const target = (cachedDetail && typeof cachedDetail === 'object') ? cachedDetail : hotel;
+
+  const erwArr = Array.isArray(target.effectiveRateWindows) && target.effectiveRateWindows.length
+    ? target.effectiveRateWindows
+    : (Array.isArray(hotel.effectiveRateWindows) && hotel.effectiveRateWindows.length
+      ? hotel.effectiveRateWindows
+      : (Array.isArray(target.erw) && target.erw.length ? target.erw : null));
+  const memoKey = `${todayIso}|${cachedDetail ? 1 : 0}|${erwArr ? erwArr.length : 0}|${target.updatedAt || ''}|${target.minPrice ?? ''}`;
+  if (!skipMemo) {
+    const prev = UNIFIED_CARD_PRICE_MEMO.get(hotel);
+    if (prev && prev.key === memoKey) return prev.val;
+  }
+
+  let res = null;
+  const hasPrograms = Array.isArray(target.programs) && target.programs.length > 0;
+  if (hasPrograms) {
+    const filtered = filterProgramsByBookTo(target, todayIso);
+    if (filtered.programs.length > 0) {
+      res = computeActiveMinRoomPrice(filtered, todayIso);
+    } else if (filtered._hadBookToExpired) {
+      res = { price: null, amount: null, status: 'EXPIRED', kind: null };
+    }
+  }
+
+  if (!res) {
+    const windows = erwArr || (Array.isArray(target.pw) && target.pw.length ? target.pw : null);
+    if (windows && windows.length) {
+      const priced = [];
+      const active = [];
+      for (const w of windows) {
+        if (!w || typeof w !== 'object') continue;
+        const p = Math.round(Number(w.p ?? w.minPrice ?? w.price));
+        if (!Number.isSafeInteger(p) || p < 150000 || p > UNIFIED_PRICE_LIMIT) continue;
+        const f = String(w.f || w.stayFrom || w.validFrom || w.from || '').slice(0, 10);
+        const t = String(w.t || w.stayTo || w.validTo || w.to || '').slice(0, 10);
+        const b = String(w.b || w.bookTo || w.bookingTo || '').slice(0, 10);
+        const item = { p, f: ISO_DAY_RX.test(f) ? f : '', t: ISO_DAY_RX.test(t) ? t : '', b: ISO_DAY_RX.test(b) ? b : '', k: w.k || 'contract' };
+        priced.push(item);
+        if ((!item.b || item.b >= todayIso) && (!item.t || item.t >= todayIso)) {
+          active.push(item);
+        }
+      }
+      if (active.length) {
+        const current = active.filter((w) => !w.f || w.f <= todayIso);
+        const pool = current.length ? current : active;
+        let best = pool[0];
+        for (let i = 1; i < pool.length; i++) {
+          if (pool[i].p < best.p) best = pool[i];
+        }
+        res = { price: best.p, amount: best.p, status: 'ACTIVE', kind: best.k || 'contract' };
+      } else if (priced.length) {
+        res = erwArr
+          ? { price: null, amount: null, status: 'EXPIRED', kind: null }
+          : computeActiveMinRoomPrice(target, todayIso);
+      }
+    }
+  }
+
+  if (!res) {
+    res = computeActiveMinRoomPrice(target, todayIso);
+  }
+  if (!skipMemo) {
+    UNIFIED_CARD_PRICE_MEMO.set(hotel, { key: memoKey, val: res });
+  }
+  return res;
+}
+
+export { computeUnifiedCardPrice as resolveEffectiveFromPriceForCard };
 
 function isValidCardImageUrl(url) {
   const s = String(url || '').trim();
@@ -303,7 +434,7 @@ function isEligibleForMobileVoucherPin(hotel, hasSpecialTypesInList, effToday) {
   if (hasSpecialTypesInList) {
     if (!hasPublicFundGroupMembership(hotel)) return false;
   }
-  const evalPrice = computeActiveMinRoomPrice(hotel, effToday || undefined);
+  const evalPrice = computeUnifiedCardPrice(hotel, effToday || undefined);
   if (evalPrice && evalPrice.status === 'EXPIRED') return false;
   return true;
 }
@@ -558,10 +689,13 @@ export function buildCustomerPostText(hotel, detail, markupPerNight = 0) {
       lines.push('', 'Bao gồm:');
       for (const item of inc) lines.push('  - ' + item);
     }
-  } else if (Number.isSafeInteger(hotel.minPrice)) {
-    lines.push(`Giá tham khảo từ ${formatPrice(hotel.minPrice + markupPerNight)}/phòng/đêm`);
   } else {
-    lines.push('Nhắn em ngày nhận/trả phòng và số khách để em kiểm quỹ & báo giá tốt nhất ạ.');
+    const unified = computeUnifiedCardPrice(hotel);
+    if (unified.status === 'ACTIVE' && Number.isSafeInteger(unified.amount)) {
+      lines.push(`Giá tham khảo từ ${formatPrice(unified.amount + markupPerNight)}/phòng/đêm`);
+    } else {
+      lines.push('Nhắn em ngày nhận/trả phòng và số khách để em kiểm quỹ & báo giá tốt nhất ạ.');
+    }
   }
   lines.push('', CLOSING);
   return lines.join('\n');
@@ -964,6 +1098,7 @@ export function createBenchmarkHub(host, opts) {
       q: state.q,
       province: state.province,
       selectedTitle: resolveSelectedTitle(),
+      allotmentLoading: !allotmentLoaded,
       counts: computeNavCounts()
     });
   };
@@ -1233,10 +1368,14 @@ export function createBenchmarkHub(host, opts) {
         const fRow = el('div', undefined, 'tt-home-fav-row');
         for (const fh of favHotels) {
           const unread = opts.ctvStore?.hasUnreadUpdate?.(fh.id);
+          const fhEval = computeUnifiedCardPrice(fh, todayVnIsoHub(), { detailCache: state.detailCache });
+          const fhPriceTxt = (fhEval.status === 'ACTIVE' && Number.isSafeInteger(fhEval.amount))
+            ? 'từ ' + shortMoney(fhEval.amount) + 'đ'
+            : (fhEval.status === 'EXPIRED' ? 'Hết hạn' : null);
           const chip = tagSlot(btn('', () => { opts.ctvStore?.markHotelRead?.(fh); selectHotel(fh.id); }, 'tt-home-fav-chip'), 'fav-chip', fh.id);
           chip.append(
             tagSlot(el('strong', fh.hotelName), 'fav-title'),
-            guardPrice(el('small', [fh.province, Number.isSafeInteger(fh.minPrice) ? 'từ ' + shortMoney(fh.minPrice) + 'đ' : null].filter(Boolean).join(' · ')))
+            guardPrice(el('small', [fh.province, fhPriceTxt].filter(Boolean).join(' · ')))
           );
           if (unread) chip.append(el('span', 'Có cập nhật mới', 'tt-update-pill'));
           fRow.append(chip);
@@ -1263,15 +1402,47 @@ export function createBenchmarkHub(host, opts) {
 
     if (stopAlerts.length) {
       const alertBox = tagSlot(el('section', undefined, 'tt-stop-strip'), 'stop-strip');
-      alertBox.append(tagSlot(el('h3', 'Cảnh báo Stop Sales / Dừng bán mới nhất'), 'sec-title', 'home-stop-head'));
-      for (const st of stopAlerts) {
-        const row = tagSlot(el('div', undefined, 'tt-stop-row'), 'stop-row', st.id || st.hotelId || '');
-        row.append(
-          tagSlot(el('strong', st.title || 'Thông báo Stop Sales'), 'stop-title'),
-          tagSlot(el('span', st.stopDates ? `Ngày: ${st.stopDates}` : (st.summary || ''), 'p4note'), 'stop-desc'),
-          st.hotelId ? tagSlot(btn('Xem khách sạn', () => selectHotel(st.hotelId), 'action soft'), 'deal-cta') : el('span', '')
-        );
-        alertBox.append(row);
+      const stopFacadeOpts = {
+        onSelectHotel: (id) => selectHotel(id),
+        tagSlot,
+        el,
+        btn
+      };
+      const renderStopFallback = (expanded = false) => {
+        alertBox.replaceChildren();
+        alertBox.append(tagSlot(el('h3', 'Cảnh báo Stop Sales / Dừng bán mới nhất'), 'sec-title', 'home-stop-head'));
+        const showList = (!expanded && stopAlerts.length >= 3) ? stopAlerts.slice(0, 2) : stopAlerts;
+        for (const st of showList) {
+          const row = tagSlot(el('div', undefined, 'tt-stop-row'), 'stop-row', st.id || st.hotelId || '');
+          row.append(
+            tagSlot(el('strong', st.title || 'Thông báo Stop Sales'), 'stop-title'),
+            tagSlot(el('span', st.stopDates ? `Ngày: ${st.stopDates}` : (st.summary || ''), 'p4note'), 'stop-desc'),
+            st.hotelId ? tagSlot(btn('Xem khách sạn', () => selectHotel(st.hotelId), 'action soft'), 'deal-cta') : el('span', '')
+          );
+          alertBox.append(row);
+        }
+        if (!expanded && stopAlerts.length >= 3) {
+          const moreBtn = btn(`Xem thêm (+${stopAlerts.length - 2})`, () => renderStopFallback(true), 'action soft tt-stop-more-btn');
+          moreBtn.setAttribute('data-tt-stop-more', '1');
+          alertBox.append(moreBtn);
+        }
+      };
+      const applyStopModule = (mod) => {
+        const fn = mod && (mod.renderStopSalesBannerCompact || mod.renderStopSalesBanner);
+        if (typeof fn !== 'function') return false;
+        alertBox.replaceChildren();
+        fn(alertBox, stopAlerts, stopFacadeOpts);
+        tagSlot(alertBox, 'stop-strip');
+        return true;
+      };
+      const syncMod = opts.stopSalesBannerView || (_w1cStopSalesMod && _w1cStopSalesMod !== false ? _w1cStopSalesMod : null);
+      if (!applyStopModule(syncMod)) {
+        renderStopFallback(false);
+        loadStopSalesBannerModule(opts.stopSalesBannerView).then((mod) => {
+          if (alertBox.isConnected && applyStopModule(mod)) {
+            hydratePaneOverrides(alertBox, 'home', { notifyZones: false });
+          }
+        });
       }
       rightPane.append(alertBox);
     }
@@ -1941,10 +2112,25 @@ export function createBenchmarkHub(host, opts) {
       return { ctvPrice: null, priceStatus: 'CONFIRM_SALES' };
     };
 
+    const resolveTicketCtvMeta = () => {
+      const u = (typeof opts.getUser === 'function' ? opts.getUser() : null) || getEffectiveUser() || {};
+      const ctvId = String(u.ctvCode || u.staffCode || u.code || u.uid || u.email || '').trim();
+      const quoteCode = String((typeof opts.getQuoteCode === 'function' ? opts.getQuoteCode() : '') || '').trim();
+      return { ctvId, quoteCode };
+    };
+
     const buildTicketInquiryMessage = (summary) => {
+      const { ctvId, quoteCode } = resolveTicketCtvMeta();
+      const destinations = [...new Set(summary.lines.map((l) => String(l.destination || '').trim()).filter(Boolean))];
+      const useDates = [...new Set(summary.lines.map((l) => String(l.useDate || '').trim()).filter(Boolean))];
       const lines = ['YÊU CẦU HỎI / ĐẶT VÉ VUI CHƠI · TIMES TRAVEL'];
+      if (ctvId) lines.push(`ID CTV: ${ctvId}`);
+      if (quoteCode && !/^TIMESBK/i.test(quoteCode)) lines.push(`Mã báo giá: ${quoteCode}`);
+      if (destinations.length) lines.push(`Địa điểm: ${destinations.join(', ')}`);
+      if (useDates.length) lines.push(`Ngày sử dụng vé: ${useDates.map((d) => viDate(d)).join(', ')}`);
       for (const ln of summary.lines) {
         const metaParts = [
+          ln.destination ? `Địa điểm: ${ln.destination}` : '',
           ln.group ? `Nhóm: ${ln.group}` : '',
           ln.audienceThreshold ? `Đối tượng: ${ln.audienceThreshold}` : '',
           ln.useDate ? `Ngày SD: ${viDate(ln.useDate)}` : '',
@@ -1953,7 +2139,8 @@ export function createBenchmarkHub(host, opts) {
         const unitTxt = ln.priceStatus === 'FREE'
           ? 'Miễn phí (0đ)'
           : (ln.unitCtvPrice !== null ? `${formatVndDot(ln.unitCtvPrice)}/vé` : 'Chờ Sales xác nhận');
-        lines.push(`- ${ln.parkTitle} | ${ln.label}${metaParts.length ? ` (${metaParts.join(' · ')})` : ''} × ${ln.qty} — ${unitTxt}`);
+        const subTotalTxt = ln.lineTotal !== null ? ` = ${formatVndDot(ln.lineTotal)}` : '';
+        lines.push(`- ${ln.parkTitle} | ${ln.label}${metaParts.length ? ` (${metaParts.join(' · ')})` : ''} × ${ln.qty} — ${unitTxt}${subTotalTxt}`);
         if (ln.note) lines.push(`  Ghi chú vé: ${ln.note}`);
       }
       if (summary.confirmedTotal !== null) {
@@ -2274,6 +2461,40 @@ export function createBenchmarkHub(host, opts) {
         return;
       }
 
+      // The 19 (#18 P1): Always provide a dedicated Ngày sử dụng vé picker inside Ticket Preview
+      const curUseDate = summary.lines.find((l) => l.useDate)?.useDate || '';
+      const prevDateWrap = el('div', undefined, 'tt-tkv2-date-wrap tt-tkv2-prev-date-wrap');
+      const prevDateLbl = el('label', 'Ngày sử dụng vé:', 'tt-tkv2-date-lbl');
+      const prevDateIn = el('input', undefined, 'tt-tkv2-date-input');
+      prevDateIn.type = 'date';
+      prevDateIn.setAttribute('data-tt-tkv2-preview-use-date', '1');
+      prevDateIn.setAttribute('aria-label', 'Ngày sử dụng vé');
+      prevDateIn.value = curUseDate;
+      prevDateIn.onchange = () => {
+        const nextDate = String(prevDateIn.value || '').trim();
+        for (const item of ticketCart.values()) {
+          item.useDate = nextDate;
+          if (item.parkId) ticketParkUseDate.set(item.parkId, nextDate);
+        }
+        renderPreviewMode();
+      };
+      prevDateWrap.append(prevDateLbl, prevDateIn);
+      prevWrap.append(prevDateWrap);
+
+      const { ctvId: prevCtvId, quoteCode: prevQuoteCode } = resolveTicketCtvMeta();
+      const prevDestinations = [...new Set(summary.lines.map((l) => String(l.destination || '').trim()).filter(Boolean))];
+      const prevMetaBits = [
+        prevDestinations.length ? `Địa điểm: ${prevDestinations.join(', ')}` : '',
+        curUseDate ? `Ngày sử dụng: ${viDate(curUseDate)}` : '',
+        prevCtvId ? `ID CTV: ${prevCtvId}` : '',
+        (prevQuoteCode && !/^TIMESBK/i.test(prevQuoteCode)) ? `Mã BG: ${prevQuoteCode}` : ''
+      ].filter(Boolean);
+      if (prevMetaBits.length) {
+        const metaBar = el('p', prevMetaBits.join(' · '), 'p4note tt-tkv2-prev-meta');
+        metaBar.setAttribute('data-tt-tkv2-prev-meta', '1');
+        prevWrap.append(metaBar);
+      }
+
       const linesList = el('div', undefined, 'tt-tkv2-prev-lines');
       for (const ln of summary.lines) {
         const itemBox = el('div', undefined, 'tt-tkv2-prev-item');
@@ -2354,6 +2575,8 @@ export function createBenchmarkHub(host, opts) {
         const message = buildTicketInquiryMessage(verifiedSummary);
         const firstLine = verifiedSummary.lines[0];
         const firstPark = normalizedTickets.find((t) => t.id === firstLine?.parkId) || normalizedTickets[0];
+        const { ctvId, quoteCode } = resolveTicketCtvMeta();
+        const sharedUseDate = verifiedSummary.lines.find((l) => l.useDate)?.useDate || '';
         const payload = {
           kind: 'ticket',
           productKind: 'ticket',
@@ -2364,6 +2587,9 @@ export function createBenchmarkHub(host, opts) {
           hotelName: firstPark?.title || 'Yêu cầu Vé vui chơi',
           destination: firstPark?.destination || '',
           province: firstPark?.destination || '',
+          useDate: sharedUseDate,
+          ctvId,
+          quoteCode: (quoteCode && !/^TIMESBK/i.test(quoteCode)) ? quoteCode : '',
           ticket: firstPark || null,
           items: verifiedSummary.lines,
           summary: verifiedSummary,
@@ -2813,7 +3039,7 @@ export function createBenchmarkHub(host, opts) {
         statusLbl = 'Tạm dừng báo giá';
         statusCls = 'tt-vc-stat warn';
       } else {
-        const ev = computeActiveMinRoomPrice(h, todayIso);
+        const ev = computeUnifiedCardPrice(h, todayIso, { detailCache: state.detailCache });
         if (ev?.status === 'ACTIVE' && Number.isSafeInteger(ev.amount)) {
           statusLbl = `Từ ${shortMoney(ev.amount)}đ`;
           statusCls = 'tt-vc-stat ok';
@@ -2882,7 +3108,10 @@ export function createBenchmarkHub(host, opts) {
   let allotmentHubCache = null;
   let allotmentFilter = { from: '', to: '', rooms: 1, markup: 0, occasion: 'all' };
   let allotmentFundCount = 0;
+  let allotmentLoaded = false;
   const allotmentExpandedFunds = new Set();
+
+  const CTV_ALLOTMENT_EMPTY_MSG = 'Hiện chưa có quỹ phòng giữ chỗ phù hợp trong khoảng ngày bạn chọn. Bạn có thể tra giá đặt phòng trực tiếp tại mục Khách sạn hoặc bấm Hỏi Sales để được kiểm tra quỹ mới nhất';
 
   function todayVnIsoHub() {
     const vnNow = new Date(Date.now() + 7 * 3600000);
@@ -2935,10 +3164,41 @@ export function createBenchmarkHub(host, opts) {
 
     const statusBar = el('div', undefined, 'tt-allot-sync-bar');
     const body = el('div', undefined, 'tt-allot-hub-body');
-    body.append(el('p', 'Đang tải dữ liệu quỹ phòng…', 'p4note'));
+    if (!allotmentHubCache) {
+      const loadingLbl = el('strong', 'Đang tải...');
+      loadingLbl.setAttribute('data-tt-allot-loading', '1');
+      statusBar.append(loadingLbl);
+      body.append(el('p', 'Đang tải...', 'p4note'));
+    }
     sec.append(statusBar, body, makeDynAnchor('inventory:bottom'));
     rightPane.append(sec);
     hydratePaneOverrides(rightPane, 'inventory', { notifyZones: false });
+
+    const renderCtvAllotmentEmptyState = (targetEl) => {
+      const emptyBox = el('div', undefined, 'tt-allotv2-empty');
+      emptyBox.setAttribute('data-tt-allot-empty', '1');
+      emptyBox.append(el('p', CTV_ALLOTMENT_EMPTY_MSG, 'p4note'));
+      const emptyActs = el('div', undefined, 'p4controls');
+      const gotoHotelsBtn = btn('Tra giá Khách sạn', () => {
+        state.tab = 'hotels';
+        state.selectedId = null;
+        state.selectedItemKind = null;
+        draw();
+      }, 'action soft');
+      gotoHotelsBtn.setAttribute('data-tt-allot-goto-hotels', '1');
+      const askSalesBtn = tagSlot(btn('Hỏi Sales', () => opts.onAskSales?.({
+        id: 'allotment',
+        hotelName: 'Kiểm quỹ phòng Times Travel',
+        province: '',
+        checkIn: allotmentFilter.from || '',
+        checkOut: allotmentFilter.to || '',
+        roomsNeeded: allotmentFilter.rooms || 1
+      }), 'action p4primary'), 'card-ask');
+      askSalesBtn.setAttribute('data-tt-allot-empty-ask', '1');
+      emptyActs.append(gotoHotelsBtn, askSalesBtn);
+      emptyBox.append(emptyActs);
+      targetEl.append(emptyBox);
+    };
 
     const loadAllotmentBundleV2 = async () => {
       const catalog = (typeof opts.getCatalog === 'function' ? opts.getCatalog() : null) || getHubCatalog();
@@ -2974,8 +3234,13 @@ export function createBenchmarkHub(host, opts) {
         return vis ? { ...f, ctvVisible: vis.ctvVisible ?? f.ctvVisible, ctvNote: vis.ctvNote ?? f.ctvNote } : f;
       });
 
-      const allCards = buildAllotmentCardsV2(mergedFunds, { isStaff, filterOccasion: 'all', todayIso });
-      const occasionOpts = extractAllotmentOccasions(mergedFunds, { isStaff });
+      const rawCardsAll = buildAllotmentCardsV2(mergedFunds, { isStaff, filterOccasion: 'all', todayIso });
+      const allCards = isStaff
+        ? rawCardsAll
+        : (syncStatus.ok === false
+          ? []
+          : filterCtvSellableAllotment(rawCardsAll, { todayIso, roomsNeeded: 1 }));
+      const occasionOpts = extractAllotmentOccasions(isStaff ? mergedFunds : allCards, { isStaff });
 
       statusBar.replaceChildren();
       if (syncStatus.ok === false) {
@@ -2994,13 +3259,60 @@ export function createBenchmarkHub(host, opts) {
 
       body.replaceChildren();
       if (!allCards.length) {
-        body.append(
-          el('p', isStaff ? 'Chưa có dữ liệu quỹ đồng bộ từ Sheet QUỸ ÔM TIMES TRAVEL.' : 'Hiện chưa có quỹ phòng mở trực tiếp. Nhắn Sales kiểm tra quỹ nhanh.', 'p4note'),
-          tagSlot(btn('Hỏi Sales', () => opts.onAskSales?.({ id: 'allotment', hotelName: 'Kiểm quỹ phòng Times Travel', province: '' }), 'action p4primary'), 'card-ask')
-        );
+        if (isStaff) {
+          body.append(
+            el('p', 'Chưa có dữ liệu quỹ đồng bộ từ Sheet QUỸ ÔM TIMES TRAVEL.', 'p4note'),
+            tagSlot(btn('Hỏi Sales', () => opts.onAskSales?.({ id: 'allotment', hotelName: 'Kiểm quỹ phòng Times Travel', province: '' }), 'action p4primary'), 'card-ask')
+          );
+        } else {
+          renderCtvAllotmentEmptyState(body);
+        }
         hydratePaneOverrides(rightPane, 'inventory');
         return;
       }
+
+      // The 19 (#14): Stay period & room-count filter for strict CTV sellable (>0) check
+      const stayBar = el('div', undefined, 'tt-allotment-ctrl tt-allotv2-stay-bar p4input');
+      stayBar.setAttribute('data-tt-allot-stay-bar', '1');
+      const inFrom = el('input', undefined, 'tt-allotv2-date-in');
+      inFrom.type = 'date';
+      inFrom.value = allotmentFilter.from || '';
+      inFrom.setAttribute('aria-label', 'Ngày nhận phòng');
+      inFrom.setAttribute('data-tt-allot-checkin', '1');
+      const inTo = el('input', undefined, 'tt-allotv2-date-in');
+      inTo.type = 'date';
+      inTo.value = allotmentFilter.to || '';
+      inTo.setAttribute('aria-label', 'Ngày trả phòng');
+      inTo.setAttribute('data-tt-allot-checkout', '1');
+      const inRooms = el('input', undefined, 'tt-allotv2-rooms-in');
+      inRooms.type = 'number';
+      inRooms.min = '1';
+      inRooms.max = '20';
+      inRooms.value = String(allotmentFilter.rooms || 1);
+      inRooms.setAttribute('aria-label', 'Số phòng cần');
+      inRooms.setAttribute('data-tt-allot-rooms', '1');
+      const clearStayBtn = btn('Xóa lọc ngày', () => {
+        allotmentFilter.from = '';
+        allotmentFilter.to = '';
+        allotmentFilter.rooms = 1;
+        inFrom.value = '';
+        inTo.value = '';
+        inRooms.value = '1';
+        renderCards();
+      }, 'action soft');
+      clearStayBtn.setAttribute('data-tt-allot-clear-stay', '1');
+      inFrom.onchange = () => { allotmentFilter.from = inFrom.value || ''; renderCards(); };
+      inTo.onchange = () => { allotmentFilter.to = inTo.value || ''; renderCards(); };
+      inRooms.oninput = () => { allotmentFilter.rooms = Math.max(1, Math.floor(Number(inRooms.value) || 1)); renderCards(); };
+      stayBar.append(
+        el('span', 'Kỳ lưu trú:', 'tt-markup-lbl'),
+        inFrom,
+        inTo,
+        el('span', 'Số phòng:', 'tt-markup-lbl'),
+        inRooms,
+        clearStayBtn
+      );
+      body.append(stayBar);
 
       // Occasion filter bar (default: 'all' = Tất cả)
       const occBar = el('div', undefined, 'tt-allotv2-occ-bar');
@@ -3042,17 +3354,30 @@ export function createBenchmarkHub(host, opts) {
       const renderCards = () => {
         listWrap.replaceChildren();
         const qk = normalize(state.q);
-        const filteredCards = buildAllotmentCardsV2(mergedFunds, {
+        const builtCards = buildAllotmentCardsV2(mergedFunds, {
           isStaff,
           filterOccasion: allotmentFilter.occasion || 'all',
           todayIso
-        }).filter((c) => {
+        });
+        const scopedCards = isStaff
+          ? builtCards
+          : filterCtvSellableAllotment(builtCards, {
+            checkIn: allotmentFilter.from || '',
+            checkOut: allotmentFilter.to || '',
+            roomsNeeded: allotmentFilter.rooms || 1,
+            todayIso
+          });
+        const filteredCards = scopedCards.filter((c) => {
           if (qk && !normalize([c.fundName, c.hotelName, c.occasionLabel, c.roomType].filter(Boolean).join(' ')).includes(qk)) return false;
           return true;
         });
 
         if (!filteredCards.length) {
-          listWrap.append(el('p', 'Không có quỹ khớp bộ lọc hiện tại.', 'p4note'));
+          if (isStaff) {
+            listWrap.append(el('p', 'Không có quỹ khớp bộ lọc hiện tại.', 'p4note'));
+          } else {
+            renderCtvAllotmentEmptyState(listWrap);
+          }
           hydratePaneOverrides(rightPane, 'inventory');
           return;
         }
@@ -3244,18 +3569,24 @@ export function createBenchmarkHub(host, opts) {
     };
 
     if (allotmentHubCache) {
+      allotmentLoaded = true;
       drawFunds(allotmentHubCache);
       return;
     }
     Promise.resolve(loadAllotmentBundleV2()).then(bundle => {
+      allotmentLoaded = true;
       allotmentHubCache = bundle || { syncStatus: { ok: false }, funds: [], visibility: {} };
-      const cnt = Array.isArray(allotmentHubCache.funds) ? allotmentHubCache.funds.length : 0;
+      const rawCntList = Array.isArray(allotmentHubCache.funds) ? allotmentHubCache.funds : [];
+      const cnt = isStaff
+        ? rawCntList.length
+        : filterCtvSellableAllotment(buildAllotmentCardsV2(rawCntList, { isStaff: false, filterOccasion: 'all', todayIso }), { todayIso, roomsNeeded: 1 }).length;
       if (cnt !== allotmentFundCount) {
         allotmentFundCount = cnt;
         emitStateChange();
       }
       drawFunds(allotmentHubCache);
     }).catch(() => {
+      allotmentLoaded = true;
       drawFunds({ syncStatus: { ok: false, lastError: 'LOAD_ERROR' }, funds: [], visibility: {} });
     });
   }
@@ -3334,39 +3665,79 @@ export function createBenchmarkHub(host, opts) {
 
     const items = getFilteredLandtours();
     const grid = el('div', undefined, 'tt-lt-grid');
-    for (const lt of items) {
-      const card = el('article', undefined, 'tt-lt-card');
-      card.setAttribute('data-tt-entity-id', String(lt.id || ''));
-      card.setAttribute('data-tt-slot', 'card');
-      const thumb = el('div', undefined, 'tt-lt-thumb');
-      const imgUrl = normalizeMediaUrl(lt.thumbnail);
-      if (imgUrl) {
-        const im = tagSlot(el('img'), 'card-thumb'); im.src = imgUrl; im.alt = lt.title || 'Landtour'; im.loading = 'lazy';
-        im.onerror = () => { im.remove(); thumb.prepend(el('span', 'TIMES TRAVEL', 'tt-deal-wm')); };
-        thumb.append(im);
-      } else {
-        thumb.append(el('span', 'TIMES TRAVEL', 'tt-deal-wm'));
-      }
-      thumb.append(tagSlot(el('span', lt.kind === 'package' ? 'TOUR TRỌN GÓI' : 'LANDTOUR', 'tt-lt-kind' + (lt.kind === 'package' ? ' package' : '')), 'card-badge'));
+    const ltSelectHandler = (ltOrId) => {
+      const targetId = typeof ltOrId === 'string' ? ltOrId : ltOrId?.id;
+      if (!targetId) return;
+      state.selectedItemKind = 'landtour';
+      state.selectedId = targetId;
+      state.markup = 0;
+      state.customMarkup = '';
+      draw();
+    };
+    const renderLtFallback = () => {
+      grid.replaceChildren();
+      for (const lt of items) {
+        const card = el('article', undefined, 'tt-lt-card');
+        card.setAttribute('data-tt-entity-id', String(lt.id || ''));
+        card.setAttribute('data-tt-slot', 'card');
+        const thumb = el('div', undefined, 'tt-lt-thumb');
+        const imgUrl = normalizeMediaUrl(lt.coverUrl || lt.thumbnail);
+        if (imgUrl) {
+          const im = tagSlot(el('img'), 'card-thumb'); im.src = imgUrl; im.alt = lt.title || 'Landtour'; im.loading = 'lazy';
+          im.onerror = () => { im.remove(); thumb.prepend(el('span', 'TIMES TRAVEL', 'tt-deal-wm')); };
+          thumb.append(im);
+        } else {
+          thumb.append(el('span', 'TIMES TRAVEL', 'tt-deal-wm'));
+        }
+        thumb.append(tagSlot(el('span', lt.kind === 'package' ? 'TOUR TRỌN GÓI' : 'LANDTOUR', 'tt-lt-kind' + (lt.kind === 'package' ? ' package' : '')), 'card-badge'));
 
-      const body = el('div', undefined, 'tt-lt-body');
-      body.append(tagSlot(el('h3', lt.title || 'Chương trình tour'), 'card-title'));
-      const meta = [lt.destination, lt.departure].filter(Boolean).join(' · ');
-      if (meta) body.append(tagSlot(el('p', meta, 'tt-lt-meta'), 'card-meta'));
-      if (lt.shortDesc) body.append(tagSlot(el('p', lt.shortDesc, 'tt-lt-desc'), 'card-desc'));
-      const prices = (lt.prices || []).map(p => Number(p.agencyPrice || p.retailPrice || 0)).filter(n => n > 0);
-      const foot = el('div', undefined, 'tt-lt-foot');
-      foot.append(
-        guardPrice(el('span', prices.length ? 'Đại lý từ ' + formatPrice(Math.min(...prices)) : 'Liên hệ báo giá', 'tt-lt-price')),
-        tagSlot(el('span', 'Xem chi tiết →', 'tt-deal-link'), 'card-cta')
-      );
-      body.append(foot);
-      card.append(thumb, body);
-      card.onclick = () => { state.selectedItemKind = 'landtour'; state.selectedId = lt.id; state.markup = 0; state.customMarkup = ''; draw(); };
-      grid.append(card);
-    }
-    if (!items.length) {
-      grid.append(el('p', 'Chưa có bài viết Landtour / Tour trọn gói nào khớp bộ lọc.', 'p4note'));
+        const body = el('div', undefined, 'tt-lt-body');
+        body.append(tagSlot(el('h3', lt.title || 'Chương trình tour'), 'card-title'));
+        const meta = [lt.destination, lt.departure].filter(Boolean).join(' · ');
+        if (meta) body.append(tagSlot(el('p', meta, 'tt-lt-meta'), 'card-meta'));
+        if (lt.shortDesc) body.append(tagSlot(el('p', lt.shortDesc, 'tt-lt-desc'), 'card-desc'));
+        const prices = (lt.prices || []).map(p => Number(p.agencyPrice || p.retailPrice || 0)).filter(n => n > 0);
+        const foot = el('div', undefined, 'tt-lt-foot');
+        foot.append(
+          guardPrice(el('span', prices.length ? 'Đại lý từ ' + formatPrice(Math.min(...prices)) : 'Liên hệ báo giá', 'tt-lt-price')),
+          tagSlot(el('span', 'Xem chi tiết →', 'tt-deal-link'), 'card-cta')
+        );
+        body.append(foot);
+        card.append(thumb, body);
+        card.onclick = () => ltSelectHandler(lt);
+        grid.append(card);
+      }
+      if (!items.length) {
+        grid.append(el('p', 'Chưa có bài viết Landtour / Tour trọn gói nào khớp bộ lọc.', 'p4note'));
+      }
+    };
+    const ltFacadeOpts = {
+      onSelect: ltSelectHandler,
+      onSelectLandtour: ltSelectHandler,
+      onEditLandtour: (id) => opts.onOpenLandtourEditor?.(id),
+      canWriteContent: Boolean(opts.canWriteContent?.()),
+      normalizeMediaUrl,
+      formatPrice,
+      tagSlot,
+      guardPrice,
+      el,
+      btn
+    };
+    const applyLtModule = (mod) => {
+      const fn = mod && (mod.renderLandtourGridV2 || mod.renderLandtourGridCompact);
+      if (typeof fn !== 'function') return false;
+      grid.replaceChildren();
+      fn(grid, items, ltFacadeOpts);
+      return true;
+    };
+    const syncLtMod = opts.landtourGridView || (_w1cLandtourGridMod && _w1cLandtourGridMod !== false ? _w1cLandtourGridMod : null);
+    if (!applyLtModule(syncLtMod)) {
+      renderLtFallback();
+      loadLandtourGridModule(opts.landtourGridView).then((mod) => {
+        if (grid.isConnected && applyLtModule(mod)) {
+          hydratePaneOverrides(rightPane, 'landtours', { notifyZones: false });
+        }
+      });
     }
     sec.append(grid, makeDynAnchor('landtours:bottom'));
     rightPane.append(sec);
@@ -3645,7 +4016,11 @@ export function createBenchmarkHub(host, opts) {
     const startUnit = isVillaHotel ? 'VNĐ/villa/đêm' : 'VNĐ/phòng/đêm';
     const cachedDetail = state.detailCache.get(hotel.id) || null;
     const todayIso = todayVnIsoHub();
-    const initialEval = cachedDetail ? computeActiveMinRoomPrice(cachedDetail, todayIso) : null;
+    const initialEval = cachedDetail
+      ? computeUnifiedCardPrice(cachedDetail, todayIso)
+      : ((Array.isArray(hotel.effectiveRateWindows) && hotel.effectiveRateWindows.length)
+        ? computeUnifiedCardPrice(hotel, todayIso, { detailCache: state.detailCache })
+        : null);
     const formatStartLabel = (ev) => {
       if (!ev) return 'Đang kiểm tra giá…';
       if (ev.status === 'ACTIVE' && Number.isSafeInteger(ev.amount)) {
@@ -3912,9 +4287,10 @@ export function createBenchmarkHub(host, opts) {
       if (full.fullHotelName && full.fullHotelName !== hdH1.textContent) {
         hdH1.textContent = full.fullHotelName;
       }
-      const verifiedEval = computeActiveMinRoomPrice(full, todayIso);
+      const verifiedEval = computeUnifiedCardPrice(full, todayIso, { skipMemo: true });
       const verifiedMin = verifiedEval.status === 'ACTIVE' ? verifiedEval.amount : null;
       if (verifiedMin !== hotel.minPrice) hotel.minPrice = verifiedMin;
+      UNIFIED_CARD_PRICE_MEMO.delete(hotel);
       hdStartEl.textContent = formatStartLabel(verifiedEval);
       mobPriceStrong.textContent = formatShortStart(verifiedEval);
       if (mobLeft.firstChild) mobLeft.firstChild.textContent = verifiedEval.status === 'ACTIVE' ? 'Giá CTV từ' : 'Giá phòng';
@@ -4596,8 +4972,11 @@ export function createBenchmarkHub(host, opts) {
       };
       const renderHotelAllotmentBox = (bundle) => {
         if (mySeq !== detailRenderSeq || state.selectedId !== hotel.id) return;
-        const matched = matchHotelFunds(bundle);
+        const rawMatched = matchHotelFunds(bundle);
         const syncStatus = bundle?.syncStatus || null;
+        const matched = isStaffViewer
+          ? rawMatched
+          : (syncStatus?.ok === false ? [] : filterCtvSellableAllotment(rawMatched, { todayIso }));
         if (!matched.length) {
           allotBox.hidden = true;
           return;
@@ -5485,7 +5864,7 @@ export function createBenchmarkHub(host, opts) {
         if (tags.childElementCount) info.append(tags);
 
         const priceCol = el('div', undefined, 'tt-lc-price');
-        const cardPriceEval = computeActiveMinRoomPrice(h, todayVnIsoHub());
+        const cardPriceEval = computeUnifiedCardPrice(h, todayIso, { detailCache: state.detailCache });
         if (cardPriceEval.status === 'ACTIVE' && Number.isSafeInteger(cardPriceEval.amount)) {
           priceCol.append(guardPrice(el('small', 'từ')), guardPrice(el('strong', shortMoney(cardPriceEval.amount))));
         } else if (cardPriceEval.status === 'EXPIRED') {
@@ -5559,15 +5938,31 @@ export function createBenchmarkHub(host, opts) {
 
   return {
     setData({ hotels, siteContent, allotmentCount }) {
-      if (Array.isArray(hotels)) state.hotels = hotels;
+      if (Array.isArray(hotels)) {
+        const todayIsoNow = todayVnIsoHub();
+        for (const h of hotels) {
+          if (!h || typeof h !== 'object') continue;
+          if (Array.isArray(h.effectiveRateWindows) && h.effectiveRateWindows.length) {
+            const ev = computeUnifiedCardPrice(h, todayIsoNow, { detailCache: state.detailCache });
+            h.minPrice = ev.status === 'ACTIVE' ? ev.amount : null;
+          }
+        }
+        state.hotels = hotels;
+      }
       if (siteContent) state.siteContent = siteContent;
-      if (Number.isInteger(allotmentCount) && allotmentCount >= 0) allotmentFundCount = allotmentCount;
+      if (Number.isInteger(allotmentCount) && allotmentCount >= 0) {
+        allotmentFundCount = allotmentCount;
+        allotmentLoaded = true;
+      }
       draw();
     },
     setAllotmentCount(n) {
-      if (Number.isInteger(n) && n >= 0 && n !== allotmentFundCount) {
-        allotmentFundCount = n;
-        emitStateChange();
+      if (Number.isInteger(n) && n >= 0) {
+        allotmentLoaded = true;
+        if (n !== allotmentFundCount) {
+          allotmentFundCount = n;
+          emitStateChange();
+        }
       }
     },
     openHotel(id) {
