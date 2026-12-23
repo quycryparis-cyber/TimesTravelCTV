@@ -1,6 +1,17 @@
 import {el,action,tabs,control,select,date,empty,fillList,requestCard,asyncButton,outLabel} from './DashboardCommon.js';
 const roles=['sales','cskh','team_lead','admin'];
 const SALES_BLOCKED_NOTI_TYPES=new Set(['deposit_reminder','payment_reminder']);
+export const SALES_POINTS_RULE_DEFS=Object.freeze([
+ Object.freeze({key:'REFERRAL',points:5,label:'+5 điểm — Giới thiệu CTV hợp lệ (xác thực OTP & đã duyệt)'}),
+ Object.freeze({key:'FIRST_WEB_ORDER',points:20,label:'+20 điểm — Đơn Web đầu tiên của CTV'}),
+ Object.freeze({key:'NEXT_WEB_ORDER',points:5,label:'+5 điểm — Đơn Web tiếp theo của CTV'}),
+ Object.freeze({key:'OUTSIDE_WEB_ORDER',points:1,label:'+1 điểm — Đơn ngoài Web gắn ID CTV'}),
+ Object.freeze({key:'QR_PAID',points:1,label:'+1 điểm — QR thanh toán (dòng song song đơn gốc)'})
+]);
+const SALES_MILESTONE_TARGET_CTV=100;
+const SALES_MILESTONE_BONUS_VND=1000000;
+const SALES_PAYOUT_UNIT_POINTS=100;
+const SALES_PAYOUT_UNIT_VND=100000;
 const SALES_NOTI_LABELS={
  ctv_booking_request:'Yêu cầu CTV',
  code_verification:'Xác nhận CODE',
@@ -11,6 +22,161 @@ const SALES_NOTI_LABELS={
  edit_request_recheck:'Chờ kiểm lại',
  edit_request_resolved:'Đã xử lý'
 };
+function fmtVndDotSales(amount){
+ const n=Math.max(0,Math.round(Number(amount)||0));
+ return `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g,'.')}đ`;
+}
+function fmtIntSales(val){
+ const n=Math.max(0,Math.floor(Number(val)||0));
+ return String(n).replace(/\B(?=(\d{3})+(?!\d))/g,'.');
+}
+export function computeSalesPointsPreview(summary={}){
+ const src=summary&&typeof summary==='object'?summary:{};
+ const availablePoints=Math.max(0,Math.floor(Number(src.availablePoints??src.usablePoints??0)||0));
+ const payoutUnits=Math.floor(availablePoints/SALES_PAYOUT_UNIT_POINTS);
+ const pointsRedeemed=payoutUnits*SALES_PAYOUT_UNIT_POINTS;
+ const estimatedPayoutVnd=payoutUnits*SALES_PAYOUT_UNIT_VND;
+ const carryOverPoints=availablePoints-pointsRedeemed;
+ const reversals=Array.isArray(src.nextPeriodReversals)?src.nextPeriodReversals:[];
+ const nextPeriodReversalPoints=Math.max(
+  0,
+  Math.floor(Number(src.nextPeriodReversalPoints??reversals.reduce((acc,r)=>acc+Math.abs(Number(r?.pointsDelta??r?.points??0)||0),0))||0)
+ );
+ const verifiedCtvCount=Math.max(0,Math.floor(Number(src.verifiedCtvCount??src.validCtvCount??0)||0));
+ const milestoneRemaining=Math.max(0,SALES_MILESTONE_TARGET_CTV-verifiedCtvCount);
+ const milestonePercent=Math.min(100,Math.round((verifiedCtvCount/SALES_MILESTONE_TARGET_CTV)*100));
+ const rawMilestoneStatus=String(src.milestoneStatus||(verifiedCtvCount>=SALES_MILESTONE_TARGET_CTV?'ELIGIBLE_PENDING_APPROVAL':'IN_PROGRESS')).toUpperCase();
+ const rawBreakdown=src.breakdown&&typeof src.breakdown==='object'?src.breakdown:{};
+ const rules=SALES_POINTS_RULE_DEFS.map((rule)=>{
+  const entry=rawBreakdown[rule.key]||rawBreakdown[rule.key.toLowerCase()]||{};
+  const countVal=Math.max(0,Math.floor(Number(typeof entry==='number'?entry:(entry.count??0))||0));
+  const pointsVal=typeof entry==='object'&&entry&&entry.points!==undefined
+   ?Math.max(0,Math.floor(Number(entry.points)||0))
+   :countVal*rule.points;
+  return {...rule,count:countVal,earnedPoints:pointsVal};
+ });
+ return {
+  staffId:String(src.staffId||src.staffCode||''),
+  periodKey:String(src.periodKey||''),
+  availablePoints,
+  payoutUnits,
+  pointsRedeemed,
+  estimatedPayoutVnd,
+  carryOverPoints,
+  nextPeriodReversalPoints,
+  nextPeriodReversals:reversals,
+  verifiedCtvCount,
+  milestoneTarget:SALES_MILESTONE_TARGET_CTV,
+  milestoneBonusVnd:SALES_MILESTONE_BONUS_VND,
+  milestoneRemaining,
+  milestonePercent,
+  milestoneStatus:rawMilestoneStatus,
+  rules,
+  expenseGroup:'MARKETING_EXPENSE',
+  deductedFromCommission:false
+ };
+}
+function createSalesAwardSvg(){
+ const ns='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(ns,'svg');
+ svg.setAttribute('viewBox','0 0 20 20');svg.setAttribute('width','18');svg.setAttribute('height','18');
+ svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.75');
+ svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');svg.setAttribute('aria-hidden','true');
+ for(const d of ['M10 12.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9z','M7.5 11.8L6.5 18l3.5-2 3.5 2-1-6.2']){
+  const p=document.createElementNS(ns,'path');p.setAttribute('d',d);svg.appendChild(p);
+ }
+ return svg;
+}
+function milestoneStatusLabel(status){
+ if(status==='DISBURSED')return 'Đã chi thưởng nóng 1.000.000đ';
+ if(status==='APPROVED_BY_MANAGER')return 'Quản lý đã duyệt — Chờ Kế toán chi 1.000.000đ';
+ if(status==='ELIGIBLE_PENDING_APPROVAL'||status==='PENDING_MANAGER_APPROVAL')return 'Đã đạt mốc 100 CTV — Chờ Quản lý duyệt';
+ return 'Đang tích lũy mốc 100 CTV hợp lệ';
+}
+export function renderSalesPointsCard(salesPointsData={}){
+ const pv=computeSalesPointsPreview(salesPointsData);
+ const sec=el('section',undefined,'catalog-card tt-sales-points-card');
+ sec.setAttribute('data-sales-points-dashboard','1');
+ sec.setAttribute('data-expense-group','MARKETING_EXPENSE');
+ const head=el('div',undefined,'p4controls');
+ const titleWrap=el('h3');
+ titleWrap.append(createSalesAwardSvg(),el('span',' Điểm thưởng của tôi'));
+ head.append(titleWrap);
+ if(pv.staffId){
+  const staffBadge=el('span',`Mã NV: ${pv.staffId}`,'tt-tab-badge');
+  staffBadge.setAttribute('data-sales-pts-staff-id',pv.staffId);
+  head.append(staffBadge);
+ }
+ sec.append(
+  head,
+  el('p','Sổ điểm Sales tách biệt hoàn toàn với Điểm CTV và Hoa hồng Sales. Chi phí quy đổi hạch toán vào Chi phí Marketing (không trừ hoa hồng Sales).','p4note')
+ );
+ const kpiGrid=el('div',undefined,'p4grid tt-sales-pts-kpis');
+ const makeKpi=(label,value,attr)=>{
+  const box=el('div',undefined,'catalog-card');
+  box.setAttribute(attr,'1');
+  box.append(el('div',label,'p4note'),el('strong',value,'p4total'));
+  return box;
+ };
+ kpiGrid.append(
+  makeKpi('Điểm khả dụng',`${fmtIntSales(pv.availablePoints)} điểm`,'data-sales-pts-available'),
+  makeKpi('Quy đổi dự kiến (bội số 100.000đ)',fmtVndDotSales(pv.estimatedPayoutVnd),'data-sales-pts-payout-preview'),
+  makeKpi('Điểm dư chuyển kỳ sau',`${fmtIntSales(pv.carryOverPoints)} điểm`,'data-sales-pts-carryover')
+ );
+ if(pv.nextPeriodReversalPoints>0||pv.nextPeriodReversals.length>0){
+  const revBox=el('div',undefined,'catalog-card quote-alert');
+  revBox.setAttribute('data-sales-pts-reversal','1');
+  revBox.append(
+   el('div','Bút toán đảo kỳ sau','p4note'),
+   el('strong',`-${fmtIntSales(pv.nextPeriodReversalPoints)} điểm`),
+   el('p','Hoàn/hủy sau chốt kỳ sinh bút toán đảo sang kỳ sau — không sửa kỳ đã khóa.','p4note')
+  );
+  kpiGrid.append(revBox);
+ }
+ sec.append(kpiGrid);
+ const rulesWrap=el('div',undefined,'tt-sales-pts-rules');
+ rulesWrap.setAttribute('data-sales-pts-rules','1');
+ rulesWrap.append(
+  el('h4','Chi tiết cộng điểm theo quy tắc'),
+  el('p','Đơn thu đủ 100% sau trừ voucher (ví dụ 5.000.000đ − 200.000đ = 4.800.000đ) đủ điều kiện cộng điểm ngay.','p4note')
+ );
+ const tbl=el('table',undefined,'p4table');
+ const th=el('thead'),hr=el('tr');
+ for(const col of ['Quy tắc tính điểm Sales','Số lượt','Điểm đã ghi nhận'])hr.append(el('th',col));
+ th.append(hr);tbl.append(th);
+ const tb=el('tbody');
+ for(const r of pv.rules){
+  const tr=el('tr');
+  tr.setAttribute('data-sales-rule',r.key);
+  tr.append(
+   el('td',r.label),
+   el('td',`${fmtIntSales(r.count)} lượt`),
+   el('td',`+${fmtIntSales(r.earnedPoints)} điểm`)
+  );
+  tb.append(tr);
+ }
+ tbl.append(tb);
+ rulesWrap.append(tbl);
+ sec.append(rulesWrap);
+ const msWrap=el('div',undefined,'catalog-card tt-sales-pts-milestone');
+ msWrap.setAttribute('data-sales-pts-milestone','1');
+ msWrap.append(
+  el('h4','Mốc 100 CTV hợp lệ (Thưởng nóng 1.000.000đ — Quản lý duyệt)'),
+  el('p',`${fmtIntSales(pv.verifiedCtvCount)} / ${pv.milestoneTarget} CTV hợp lệ (${pv.milestonePercent}%) · ${pv.milestoneRemaining>0?`Còn ${fmtIntSales(pv.milestoneRemaining)} CTV hợp lệ nữa`:'Đã chạm mốc 100 CTV hợp lệ'}`,'p4text')
+ );
+ const progBar=el('div',undefined,'tt-sales-pts-progress');
+ progBar.setAttribute('role','progressbar');
+ progBar.setAttribute('aria-label','Tiến độ mốc 100 CTV hợp lệ');
+ progBar.setAttribute('aria-valuemin','0');
+ progBar.setAttribute('aria-valuemax',String(pv.milestoneTarget));
+ progBar.setAttribute('aria-valuenow',String(Math.min(pv.milestoneTarget,pv.verifiedCtvCount)));
+ const fill=el('div',`${pv.milestonePercent}%`,'tt-sales-pts-progress-fill');
+ fill.style.width=`${pv.milestonePercent}%`;
+ progBar.append(fill);
+ msWrap.append(progBar,el('p',`Trạng thái mốc thưởng: ${milestoneStatusLabel(pv.milestoneStatus)}`,'p4note'));
+ sec.append(msWrap);
+ return sec;
+}
 export function isSalesAllowedNotification(notif){
  if(!notif||typeof notif!=='object')return false;
  const t=String(notif.type||notif.kind||'').trim().toLowerCase();
@@ -223,6 +389,9 @@ export function renderSalesDashboard(host,{data,actions={}}={}){
  const topRow=el('div',undefined,'p4controls');
  topRow.append(el('h2',role==='cskh'?'Trang chăm sóc khách hàng':'Trang phụ trách Sales'),renderSalesNotificationBell(host,data,actions));
  host.append(topRow);
+ if(role!=='cskh'||data.salesPoints||data.salesPointsSummary){
+  host.append(renderSalesPointsCard(data.salesPoints||data.salesPointsSummary||{}));
+ }
  const queues=rows.filter(r=>r.assignmentStatus==='UNASSIGNED_QUEUE');
  const newly=rows.filter(r=>r.status==='Mới nhận');
  const working=rows.filter(r=>r.status==='Đang xử lý');

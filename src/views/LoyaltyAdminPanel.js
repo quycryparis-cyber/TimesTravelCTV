@@ -1,9 +1,231 @@
-/* TimesTravelCTV v6.8.0 — Lazy-Loaded Loyalty, Sales Milestones, CTVAdmin Roleplay & Internal Sheet Export Panel
+/* TimesTravelCTV v6.8.30 — Lazy-Loaded Loyalty, Kho Ưu Đãi Dynamic Config, Deal Hot 3 Templates, Sales Milestones & CTVAdmin Panel
  * Zero-KB CTV Isolation: NEVER statically imported by CTV bundle (only dynamic import() from DesignStudio.js).
  * Zero-Emoji, Zero-CDN, ESLint clean.
  */
 import { DEFAULT_LOYALTY_CONFIG, computeRoomNights } from '../FirestoreCatalog.js';
 import { formatVndDot } from '../utils/CurrencyMarkupInput.js';
+
+export const DEFAULT_VOUCHER_CAMPAIGNS = Object.freeze({
+  WELCOME: Object.freeze({
+    id: 'voucher_welcome_200k',
+    sourceType: 'WELCOME',
+    title: 'Voucher Chào mừng CTV mới 200.000đ',
+    valueVnd: 200000,
+    expiryDays: 60,
+    maxRedemptions: 100,
+    budgetVnd: 20000000,
+    productScope: 'COMMIT_VOUCHER_ONLY',
+    firstWebOrderOnly: true,
+    conditions: 'Áp dụng đơn Web hợp lệ đầu tiên của CTV mới trong Quỹ Commit / Voucher; không cộng dồn; không hồi tố voucher thật đã phát.',
+    bannerDesktopUrl: '',
+    bannerMobileUrl: '',
+    enabled: false,
+    expenseGroup: 'MARKETING_EXPENSE',
+    policyVersion: 1
+  }),
+  POINT_REDEEM: Object.freeze({
+    id: 'voucher_point_redeem',
+    sourceType: 'POINT_REDEEM',
+    title: 'Đổi điểm lấy Voucher Times Travel',
+    tiers: Object.freeze([
+      Object.freeze({ points: 50, valueVnd: 50000 }),
+      Object.freeze({ points: 100, valueVnd: 100000 }),
+      Object.freeze({ points: 150, valueVnd: 150000 }),
+      Object.freeze({ points: 200, valueVnd: 200000 })
+    ]),
+    expiryDays: 180,
+    productScope: 'ALL_SYSTEM',
+    holdHours: 24,
+    budgetVnd: 0,
+    conditions: 'Đổi theo 4 mức 50/100/150/200 điểm = 50k/100k/150k/200k; dùng toàn hệ thống; giữ mã tối đa 24 giờ; khóa đổi khi CTV đang nợ điểm (Q7).',
+    bannerDesktopUrl: '',
+    bannerMobileUrl: '',
+    enabled: false,
+    expenseGroup: 'MARKETING_EXPENSE',
+    policyVersion: 1
+  })
+});
+
+export const DEFAULT_DEAL_HOT_TEMPLATES = Object.freeze([
+  Object.freeze({
+    id: 'deal_hot_weekly',
+    templateKey: 'WEEKLY_DEAL_HOT',
+    title: 'Deal Hot tuần này',
+    subtitle: 'Ưu đãi chọn lọc mở bán trong tuần',
+    enabled: false,
+    scheduleType: 'weekly',
+    startDayOfWeekVn: 1,
+    startHourVn: 9,
+    endDayOfWeekVn: 0,
+    endHourVn: 23,
+    startIsoVn: '',
+    endIsoVn: '',
+    timezone: 'Asia/Ho_Chi_Minh',
+    products: Object.freeze([]),
+    maxQuota: 0,
+    budgetVnd: 0,
+    bannerDesktopUrl: '',
+    bannerMobileUrl: ''
+  }),
+  Object.freeze({
+    id: 'deal_hot_weekend',
+    templateKey: 'WEEKEND_DEAL',
+    title: 'Deal cuối tuần T6 09:00–CN giờ VN',
+    subtitle: 'Thứ 6 09:00 đến Chủ nhật (giờ Việt Nam)',
+    enabled: false,
+    scheduleType: 'weekend_fri9_sun',
+    startDayOfWeekVn: 5,
+    startHourVn: 9,
+    endDayOfWeekVn: 0,
+    endHourVn: 23,
+    startIsoVn: '',
+    endIsoVn: '',
+    timezone: 'Asia/Ho_Chi_Minh',
+    products: Object.freeze([]),
+    maxQuota: 0,
+    budgetVnd: 0,
+    bannerDesktopUrl: '',
+    bannerMobileUrl: ''
+  }),
+  Object.freeze({
+    id: 'deal_hot_flash',
+    templateKey: 'FLASH_DEAL',
+    title: 'Flash Deal',
+    subtitle: 'Mở bán khung giờ ngắn — số lượng có hạn',
+    enabled: false,
+    scheduleType: 'fixed_window',
+    startDayOfWeekVn: 0,
+    startHourVn: 0,
+    endDayOfWeekVn: 0,
+    endHourVn: 23,
+    startIsoVn: '',
+    endIsoVn: '',
+    timezone: 'Asia/Ho_Chi_Minh',
+    products: Object.freeze([]),
+    maxQuota: 0,
+    budgetVnd: 0,
+    bannerDesktopUrl: '',
+    bannerMobileUrl: ''
+  })
+]);
+
+export function getVnTodayIsoClient(nowMs = Date.now()) {
+  const vnMs = Number(nowMs) + 7 * 3600 * 1000;
+  const d = new Date(vnMs);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function validateDealHotPrePublishClient(program = {}, nowMs = Date.now()) {
+  const todayVn = getVnTodayIsoClient(nowMs);
+  const warnings = [];
+  const products = Array.isArray(program?.products) ? program.products : [];
+  for (const p of products) {
+    if (!p || typeof p !== 'object') continue;
+    const exp = String(p.rateValidTo || p.validTo || '').trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(exp) && exp < todayVn) {
+      warnings.push({
+        code: 'EXPIRED_PRODUCT_PRICE',
+        productId: String(p.hotelId || p.id || ''),
+        productName: String(p.title || p.hotelName || p.id || 'Sản phẩm'),
+        rateValidTo: exp,
+        message: `Sản phẩm "${p.title || p.hotelName || p.id || 'Sản phẩm'}" đã hết hạn giá (${exp}) — không tự dùng lại cho lịch lặp.`
+      });
+    }
+  }
+  return {
+    ok: warnings.length === 0,
+    todayVn,
+    warnings
+  };
+}
+
+function cloneDefaultCampaigns() {
+  return {
+    WELCOME: { ...DEFAULT_VOUCHER_CAMPAIGNS.WELCOME },
+    POINT_REDEEM: {
+      ...DEFAULT_VOUCHER_CAMPAIGNS.POINT_REDEEM,
+      tiers: DEFAULT_VOUCHER_CAMPAIGNS.POINT_REDEEM.tiers.map((t) => ({ ...t }))
+    }
+  };
+}
+
+function cloneDefaultDeals() {
+  return DEFAULT_DEAL_HOT_TEMPLATES.map((tpl) => ({
+    ...tpl,
+    products: Array.isArray(tpl.products) ? tpl.products.map((p) => ({ ...p })) : []
+  }));
+}
+
+function mergeCampaigns(raw) {
+  const base = cloneDefaultCampaigns();
+  if (!raw) return base;
+  const list = Array.isArray(raw) ? raw : Object.values(raw);
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const st = String(item.sourceType || '').toUpperCase();
+    if (st === 'WELCOME' || item.id === 'voucher_welcome_200k') {
+      base.WELCOME = {
+        ...base.WELCOME,
+        ...item,
+        enabled: item.enabled === true
+      };
+    } else if (st === 'POINT_REDEEM' || item.id === 'voucher_point_redeem') {
+      base.POINT_REDEEM = {
+        ...base.POINT_REDEEM,
+        ...item,
+        enabled: item.enabled === true,
+        tiers: Array.isArray(item.tiers) && item.tiers.length
+          ? item.tiers.map((t) => ({ points: Math.max(1, Number(t.points) || 50), valueVnd: Math.max(0, Number(t.valueVnd) || 0) }))
+          : base.POINT_REDEEM.tiers
+      };
+    }
+  }
+  return base;
+}
+
+function mergeDeals(raw) {
+  const base = cloneDefaultDeals();
+  if (!Array.isArray(raw) || !raw.length) return base;
+  const byId = new Map(base.map((d) => [d.id, d]));
+  const byKey = new Map(base.map((d) => [d.templateKey, d]));
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const target = byId.get(item.id) || byKey.get(item.templateKey);
+    if (target) {
+      Object.assign(target, item, {
+        enabled: item.enabled === true,
+        products: Array.isArray(item.products) ? item.products.map((p) => ({ ...p })) : []
+      });
+    }
+  }
+  return base;
+}
+
+function createAdminIconSvg(kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.75');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const paths = kind === 'warn'
+    ? ['M10 3L2.5 16.5h15L10 3z', 'M10 8v4', 'M10 14.5h.01']
+    : ['M3 7h14v9H3z', 'M3 7l2-3h10l2 3', 'M10 7v9'];
+  for (const d of paths) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
 
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -65,7 +287,9 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
     config: structuredClone(DEFAULT_LOYALTY_CONFIG),
     orders: [],
     salesRewards: [],
-    ctvSummaries: []
+    ctvSummaries: [],
+    voucherCampaigns: mergeCampaigns(ctx.voucherCampaigns),
+    dealPrograms: mergeDeals(ctx.dealPrograms)
   };
 
   const setStatus = (msg) => {
@@ -100,6 +324,22 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
         state.orders = Array.isArray(res?.orders) ? res.orders : [];
         state.salesRewards = Array.isArray(res?.salesRewards) ? res.salesRewards : [];
         state.ctvSummaries = Array.isArray(res?.ctvSummaries) ? res.ctvSummaries : [];
+        if (res?.voucherCampaigns) {
+          state.voucherCampaigns = mergeCampaigns(res.voucherCampaigns);
+        } else if (typeof ctx.firestore?.getVoucherCampaignsEdge === 'function') {
+          const campRes = await ctx.firestore.getVoucherCampaignsEdge(tok).catch(() => null);
+          if (campRes?.campaigns || campRes?.voucherCampaigns) {
+            state.voucherCampaigns = mergeCampaigns(campRes.campaigns || campRes.voucherCampaigns);
+          }
+        }
+        if (Array.isArray(res?.dealPrograms)) {
+          state.dealPrograms = mergeDeals(res.dealPrograms);
+        } else if (typeof ctx.firestore?.getDealProgramsEdge === 'function') {
+          const dealRes = await ctx.firestore.getDealProgramsEdge(tok).catch(() => null);
+          if (Array.isArray(dealRes?.dealPrograms || dealRes?.programs)) {
+            state.dealPrograms = mergeDeals(dealRes.dealPrograms || dealRes.programs);
+          }
+        }
       } else if (tok && typeof ctx.firestore?.listPortalOrders === 'function') {
         state.orders = await ctx.firestore.listPortalOrders(tok).catch(() => []);
       }
@@ -449,6 +689,358 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
         rwCard.append(row);
       }
       root.append(rwCard);
+    }
+
+    // 5. Kho ưu đãi Dynamic Program & 3 Deal Hot Templates Editor (#16.2, #17 — ALL OFF by default)
+    if (isSuper || Boolean(ctx.canEditOffers || ctx.permissions?.manage_ctv_vouchers)) {
+      const nowMs = typeof ctx.nowMs === 'number' ? ctx.nowMs : Date.now();
+      const offersCard = el('section', undefined, 'tt-admin-card tt-la-offers-editor');
+      offersCard.setAttribute('data-kho-uu-dai-editor', '1');
+      const offersHead = el('h3');
+      offersHead.append(createAdminIconSvg('offer'), el('span', ' Kho ưu đãi — Cấu hình Chương trình Voucher & 3 Mẫu Deal Hot'));
+      offersCard.append(
+        offersHead,
+        el('p', 'Mặc định TẮT 100% cho tới khi Quản trị viên chủ động bật. Chỉnh sửa tiêu đề, banner, giá trị, điều kiện, phạm vi, hạn dùng, quỹ suất, ngân sách trực tiếp không cần sửa code. Lưu ý bắt buộc: Không hồi tố voucher thật đã phát. Chi phí hạch toán vào Chi phí Marketing (không trừ hoa hồng Sales).', 'p4note')
+      );
+
+      // 5A. Voucher Chào mừng 200.000đ (60 ngày, 100 suất, 20.000.000đ, COMMIT_VOUCHER_ONLY, default OFF)
+      const wCamp = state.voucherCampaigns.WELCOME;
+      const wForm = el('form', undefined, 'tt-admin-card tt-la-campaign-card');
+      wForm.setAttribute('data-campaign-editor', 'WELCOME');
+      const wTitleRow = el('div', undefined, 'ds-sec-head');
+      wTitleRow.append(el('h4', '1. Voucher Chào mừng 200.000đ (Quỹ Commit / Voucher)'));
+      const wToggleLbl = el('label', undefined, 'tt-check-row');
+      const wToggle = el('input');
+      wToggle.type = 'checkbox';
+      wToggle.checked = wCamp.enabled === true;
+      wToggle.setAttribute('data-campaign-enabled', 'WELCOME');
+      wToggle.onchange = () => { wCamp.enabled = wToggle.checked; };
+      wToggleLbl.append(wToggle, el('span', 'Bật chương trình Voucher Chào mừng (mặc định Tắt)'));
+      wTitleRow.append(wToggleLbl);
+      wForm.append(
+        wTitleRow,
+        el('p', 'Không hồi tố voucher thật đã phát — sửa đổi chỉ áp dụng cho voucher phát mới từ phiên bản kế tiếp. Áp dụng đơn Web hợp lệ đầu tiên của CTV mới.', 'p4note')
+      );
+
+      const wGrid = el('div', undefined, 'p4grid');
+      const addTextField = (grid, labelTxt, val, attrName, attrVal, onChange, type = 'text') => {
+        const l = el('label', labelTxt);
+        const inp = el('input');
+        inp.type = type;
+        if (type === 'number') inp.min = '0';
+        inp.value = val !== undefined && val !== null ? String(val) : '';
+        if (attrName) inp.setAttribute(attrName, attrVal);
+        inp.oninput = () => onChange(type === 'number' ? Math.max(0, Math.round(Number(inp.value || 0))) : inp.value);
+        l.append(inp);
+        grid.append(l);
+        return inp;
+      };
+      addTextField(wGrid, 'Tiêu đề chương trình', wCamp.title, 'data-campaign-title', 'WELCOME', (v) => { wCamp.title = v; });
+      addTextField(wGrid, 'Giá trị voucher (VNĐ)', wCamp.valueVnd, 'data-campaign-value', 'WELCOME', (v) => { wCamp.valueVnd = v; }, 'number');
+      addTextField(wGrid, 'Hạn dùng (ngày)', wCamp.expiryDays, 'data-campaign-expiry', 'WELCOME', (v) => { wCamp.expiryDays = v; }, 'number');
+      addTextField(wGrid, 'Số suất tối đa', wCamp.maxRedemptions, 'data-campaign-quota', 'WELCOME', (v) => { wCamp.maxRedemptions = v; }, 'number');
+      addTextField(wGrid, 'Ngân sách tối đa (VNĐ)', wCamp.budgetVnd, 'data-campaign-budget', 'WELCOME', (v) => { wCamp.budgetVnd = v; }, 'number');
+
+      const wScopeLbl = el('label', 'Phạm vi sản phẩm');
+      const wScopeSel = el('select');
+      wScopeSel.setAttribute('data-campaign-scope', 'WELCOME');
+      for (const [sVal, sText] of [['COMMIT_VOUCHER_ONLY', 'Chỉ Quỹ Commit / Voucher (COMMIT_VOUCHER_ONLY)'], ['ALL_SYSTEM', 'Toàn hệ thống (ALL_SYSTEM)']]) {
+        const opt = el('option', sText);
+        opt.value = sVal;
+        wScopeSel.append(opt);
+      }
+      wScopeSel.value = wCamp.productScope || 'COMMIT_VOUCHER_ONLY';
+      wScopeSel.onchange = () => { wCamp.productScope = wScopeSel.value; };
+      wScopeLbl.append(wScopeSel);
+      wGrid.append(wScopeLbl);
+
+      addTextField(wGrid, 'Banner Desktop URL', wCamp.bannerDesktopUrl || '', 'data-campaign-banner-desktop', 'WELCOME', (v) => { wCamp.bannerDesktopUrl = v; });
+      addTextField(wGrid, 'Banner Mobile URL', wCamp.bannerMobileUrl || '', 'data-campaign-banner-mobile', 'WELCOME', (v) => { wCamp.bannerMobileUrl = v; });
+      wForm.append(wGrid);
+
+      const wCondLbl = el('label', 'Điều kiện áp dụng');
+      const wCondArea = el('textarea');
+      wCondArea.rows = 2;
+      wCondArea.value = String(wCamp.conditions || '');
+      wCondArea.setAttribute('data-campaign-conditions', 'WELCOME');
+      wCondArea.oninput = () => { wCamp.conditions = wCondArea.value; };
+      wCondLbl.append(wCondArea);
+      wForm.append(wCondLbl);
+
+      const wSaveBtn = el('button', 'Lưu Voucher Chào mừng (không hồi tố)', 'action p4primary');
+      wSaveBtn.type = 'submit';
+      wSaveBtn.setAttribute('data-campaign-save', 'WELCOME');
+      const wActBar = el('div', undefined, 'p4controls');
+      wActBar.append(wSaveBtn, el('span', `Ngân sách hiện tại: ${formatVndDot(wCamp.budgetVnd || 0)} · Chi phí Marketing`, 'p4note'));
+      wForm.append(wActBar);
+      wForm.onsubmit = async (ev) => {
+        ev.preventDefault();
+        wSaveBtn.disabled = true;
+        setStatus('Đang lưu cấu hình Voucher Chào mừng 200.000đ…');
+        try {
+          const tok = await ctx.getAdminToken?.();
+          const payload = { ...wCamp, sourceType: 'WELCOME', expenseGroup: 'MARKETING_EXPENSE', noRetroactiveExistingVouchers: true };
+          if (typeof ctx.onSaveVoucherCampaign === 'function') await ctx.onSaveVoucherCampaign(payload, tok);
+          else if (typeof ctx.firestore?.saveVoucherCampaignEdge === 'function') await ctx.firestore.saveVoucherCampaignEdge(payload, tok);
+          else if (typeof ctx.firestore?.saveLoyaltyConfigEdge === 'function') await ctx.firestore.saveLoyaltyConfigEdge({ ...state.config, voucherCampaigns: state.voucherCampaigns }, tok);
+          setStatus('Đã lưu cấu hình Voucher Chào mừng (không hồi tố voucher thật đã phát).');
+        } catch (err) {
+          setStatus('Chưa lưu được Voucher Chào mừng: ' + (err?.message || 'Lỗi kết nối.'));
+        } finally {
+          wSaveBtn.disabled = false;
+        }
+      };
+      offersCard.append(wForm);
+
+      // 5B. Voucher Đổi điểm (180 ngày, 50/100/150/200 điểm = 50k/100k/150k/200k, ALL_SYSTEM, hold 24h, default OFF)
+      const rCamp = state.voucherCampaigns.POINT_REDEEM;
+      const rForm = el('form', undefined, 'tt-admin-card tt-la-campaign-card');
+      rForm.setAttribute('data-campaign-editor', 'POINT_REDEEM');
+      const rTitleRow = el('div', undefined, 'ds-sec-head');
+      rTitleRow.append(el('h4', '2. Voucher Đổi điểm (50/100/150/200 điểm = 50k/100k/150k/200k)'));
+      const rToggleLbl = el('label', undefined, 'tt-check-row');
+      const rToggle = el('input');
+      rToggle.type = 'checkbox';
+      rToggle.checked = rCamp.enabled === true;
+      rToggle.setAttribute('data-campaign-enabled', 'POINT_REDEEM');
+      rToggle.onchange = () => { rCamp.enabled = rToggle.checked; };
+      rToggleLbl.append(rToggle, el('span', 'Bật chương trình Voucher Đổi điểm (mặc định Tắt)'));
+      rTitleRow.append(rToggleLbl);
+      rForm.append(
+        rTitleRow,
+        el('p', 'Hạn dùng 180 ngày · Phạm vi toàn hệ thống · Giữ mã 24 giờ khi chưa tạo đơn/cọc · Ngân sách riêng · Không hồi tố voucher thật đã phát.', 'p4note')
+      );
+
+      const rGrid = el('div', undefined, 'p4grid');
+      addTextField(rGrid, 'Tiêu đề chương trình', rCamp.title, 'data-campaign-title', 'POINT_REDEEM', (v) => { rCamp.title = v; });
+      addTextField(rGrid, 'Hạn dùng (ngày)', rCamp.expiryDays, 'data-campaign-expiry', 'POINT_REDEEM', (v) => { rCamp.expiryDays = v; }, 'number');
+      addTextField(rGrid, 'Thời gian giữ mã (giờ)', rCamp.holdHours ?? 24, 'data-campaign-hold-hours', 'POINT_REDEEM', (v) => { rCamp.holdHours = v; }, 'number');
+      addTextField(rGrid, 'Ngân sách riêng (VNĐ)', rCamp.budgetVnd ?? 0, 'data-campaign-budget', 'POINT_REDEEM', (v) => { rCamp.budgetVnd = v; }, 'number');
+
+      const rScopeLbl = el('label', 'Phạm vi sản phẩm');
+      const rScopeSel = el('select');
+      rScopeSel.setAttribute('data-campaign-scope', 'POINT_REDEEM');
+      for (const [sVal, sText] of [['ALL_SYSTEM', 'Toàn hệ thống (ALL_SYSTEM)'], ['COMMIT_VOUCHER_ONLY', 'Chỉ Quỹ Commit / Voucher (COMMIT_VOUCHER_ONLY)']]) {
+        const opt = el('option', sText);
+        opt.value = sVal;
+        rScopeSel.append(opt);
+      }
+      rScopeSel.value = rCamp.productScope || 'ALL_SYSTEM';
+      rScopeSel.onchange = () => { rCamp.productScope = rScopeSel.value; };
+      rScopeLbl.append(rScopeSel);
+      rGrid.append(rScopeLbl);
+      addTextField(rGrid, 'Banner Desktop URL', rCamp.bannerDesktopUrl || '', 'data-campaign-banner-desktop', 'POINT_REDEEM', (v) => { rCamp.bannerDesktopUrl = v; });
+      addTextField(rGrid, 'Banner Mobile URL', rCamp.bannerMobileUrl || '', 'data-campaign-banner-mobile', 'POINT_REDEEM', (v) => { rCamp.bannerMobileUrl = v; });
+      rForm.append(rGrid);
+
+      const rTierWrap = el('div', undefined, 'p4grid');
+      rTierWrap.setAttribute('data-redeem-tiers-grid', '1');
+      for (let idx = 0; idx < (rCamp.tiers || []).length; idx++) {
+        const tierObj = rCamp.tiers[idx];
+        const tBox = el('div', undefined, 'tt-la-ms-box');
+        tBox.setAttribute('data-redeem-tier-row', String(idx));
+        const pLbl = el('label', `Mốc ${idx + 1}: Điểm đổi`);
+        const pInp = el('input');
+        pInp.type = 'number';
+        pInp.min = '1';
+        pInp.value = String(tierObj.points ?? 50);
+        pInp.setAttribute('data-redeem-tier-points', String(idx));
+        pInp.oninput = () => { tierObj.points = Math.max(1, Math.round(Number(pInp.value || 0))); };
+        pLbl.append(pInp);
+
+        const vLbl = el('label', `Giá trị quy đổi (VNĐ)`);
+        const vInp = el('input');
+        vInp.type = 'number';
+        vInp.min = '0';
+        vInp.step = '10000';
+        vInp.value = String(tierObj.valueVnd ?? 50000);
+        vInp.setAttribute('data-redeem-tier-vnd', String(idx));
+        vInp.oninput = () => { tierObj.valueVnd = Math.max(0, Math.round(Number(vInp.value || 0))); };
+        vLbl.append(vInp);
+        tBox.append(pLbl, vLbl);
+        rTierWrap.append(tBox);
+      }
+      rForm.append(rTierWrap);
+
+      const rCondLbl = el('label', 'Điều kiện áp dụng');
+      const rCondArea = el('textarea');
+      rCondArea.rows = 2;
+      rCondArea.value = String(rCamp.conditions || '');
+      rCondArea.setAttribute('data-campaign-conditions', 'POINT_REDEEM');
+      rCondArea.oninput = () => { rCamp.conditions = rCondArea.value; };
+      rCondLbl.append(rCondArea);
+      rForm.append(rCondLbl);
+
+      const rSaveBtn = el('button', 'Lưu Voucher Đổi điểm (không hồi tố)', 'action p4primary');
+      rSaveBtn.type = 'submit';
+      rSaveBtn.setAttribute('data-campaign-save', 'POINT_REDEEM');
+      const rActBar = el('div', undefined, 'p4controls');
+      rActBar.append(rSaveBtn, el('span', 'Ngân sách riêng biệt · Chi phí Marketing', 'p4note'));
+      rForm.append(rActBar);
+      rForm.onsubmit = async (ev) => {
+        ev.preventDefault();
+        rSaveBtn.disabled = true;
+        setStatus('Đang lưu cấu hình Voucher Đổi điểm…');
+        try {
+          const tok = await ctx.getAdminToken?.();
+          const payload = { ...rCamp, sourceType: 'POINT_REDEEM', expenseGroup: 'MARKETING_EXPENSE', noRetroactiveExistingVouchers: true };
+          if (typeof ctx.onSaveVoucherCampaign === 'function') await ctx.onSaveVoucherCampaign(payload, tok);
+          else if (typeof ctx.firestore?.saveVoucherCampaignEdge === 'function') await ctx.firestore.saveVoucherCampaignEdge(payload, tok);
+          else if (typeof ctx.firestore?.saveLoyaltyConfigEdge === 'function') await ctx.firestore.saveLoyaltyConfigEdge({ ...state.config, voucherCampaigns: state.voucherCampaigns }, tok);
+          setStatus('Đã lưu cấu hình Voucher Đổi điểm (không hồi tố voucher thật đã phát).');
+        } catch (err) {
+          setStatus('Chưa lưu được Voucher Đổi điểm: ' + (err?.message || 'Lỗi kết nối.'));
+        } finally {
+          rSaveBtn.disabled = false;
+        }
+      };
+      offersCard.append(rForm);
+
+      // 5C. 3 Mẫu Deal Hot (Tất cả mặc định TẮT + Cảnh báo Pre-Publish Validator khi sản phẩm hết hạn giá)
+      const dealWrap = el('div', undefined, 'tt-admin-card tt-la-deal-hot-section');
+      dealWrap.setAttribute('data-deal-hot-editor', '1');
+      dealWrap.append(
+        el('h4', '3. Ba mẫu Deal Hot (Tất cả mặc định TẮT — kiểm tra hạn giá trước khi bật)'),
+        el('p', 'Deal Hot hiển thị dưới Stop Sales và trên Khuyến mãi nổi bật trên Trang chủ. Hệ thống tự kiểm tra hạn giá sản phẩm (Pre-Publish Validator) trước khi cho phép bật chạy.', 'p4note')
+      );
+
+      for (const prog of state.dealPrograms) {
+        const dForm = el('form', undefined, 'tt-admin-card tt-la-deal-card');
+        dForm.setAttribute('data-deal-hot-card', prog.id);
+        const validation = validateDealHotPrePublishClient(prog, nowMs);
+
+        const dHead = el('div', undefined, 'ds-sec-head');
+        dHead.append(el('strong', `${prog.title} (${prog.templateKey})`));
+        const dToggleLbl = el('label', undefined, 'tt-check-row');
+        const dToggle = el('input');
+        dToggle.type = 'checkbox';
+        dToggle.checked = prog.enabled === true;
+        dToggle.setAttribute('data-deal-enabled', prog.id);
+        dToggle.onchange = () => {
+          const check = validateDealHotPrePublishClient(prog, nowMs);
+          if (dToggle.checked && !check.ok) {
+            prog.enabled = false;
+            dToggle.checked = false;
+            setStatus(`Không thể bật "${prog.title}": có ${check.warnings.length} sản phẩm đã hết hạn giá — vui lòng cập nhật trước khi bật.`);
+            draw();
+            return;
+          }
+          prog.enabled = dToggle.checked;
+        };
+        dToggleLbl.append(dToggle, el('span', 'Bật mẫu Deal Hot (mặc định Tắt)'));
+        dHead.append(dToggleLbl);
+        dForm.append(dHead);
+
+        // Pre-Publish Validator Warning Box
+        if (!validation.ok) {
+          const warnBox = el('div', undefined, 'quote-alert tt-deal-prepublish-warn');
+          warnBox.setAttribute('data-deal-prepublish-warning', prog.id);
+          warnBox.setAttribute('role', 'alert');
+          const warnHead = el('strong');
+          warnHead.append(createAdminIconSvg('warn'), el('span', ` Cảnh báo trước khi bật (${validation.warnings.length} sản phẩm hết hạn giá tính đến ${validation.todayVn}):`));
+          warnBox.append(warnHead);
+          const ul = el('ul');
+          for (const w of validation.warnings) {
+            ul.append(el('li', w.message));
+          }
+          warnBox.append(ul);
+          dForm.append(warnBox);
+        }
+
+        const dGrid = el('div', undefined, 'p4grid');
+        addTextField(dGrid, 'Tiêu đề Deal Hot', prog.title, 'data-deal-title', prog.id, (v) => { prog.title = v; });
+        addTextField(dGrid, 'Mô tả ngắn', prog.subtitle || '', 'data-deal-subtitle', prog.id, (v) => { prog.subtitle = v; });
+        addTextField(dGrid, 'Banner Desktop URL', prog.bannerDesktopUrl || '', 'data-deal-banner-desktop', prog.id, (v) => { prog.bannerDesktopUrl = v; });
+        addTextField(dGrid, 'Banner Mobile URL', prog.bannerMobileUrl || '', 'data-deal-banner-mobile', prog.id, (v) => { prog.bannerMobileUrl = v; });
+        addTextField(dGrid, 'Quỹ suất tối đa', prog.maxQuota ?? 0, 'data-deal-quota', prog.id, (v) => { prog.maxQuota = v; }, 'number');
+        addTextField(dGrid, 'Ngân sách (VNĐ)', prog.budgetVnd ?? 0, 'data-deal-budget', prog.id, (v) => { prog.budgetVnd = v; }, 'number');
+
+        const schedLbl = el('label', 'Lịch chạy (giờ VN)');
+        const schedSel = el('select');
+        schedSel.setAttribute('data-deal-schedule', prog.id);
+        for (const [sv, st] of [
+          ['weekly', 'Hàng tuần (Deal Hot tuần này)'],
+          ['weekend_fri9_sun', 'Cuối tuần T6 09:00–CN giờ VN'],
+          ['fixed_window', 'Khung giờ cố định (Flash Deal)']
+        ]) {
+          const opt = el('option', st);
+          opt.value = sv;
+          schedSel.append(opt);
+        }
+        schedSel.value = prog.scheduleType || 'weekly';
+        schedSel.onchange = () => { prog.scheduleType = schedSel.value; };
+        schedLbl.append(schedSel);
+        dGrid.append(schedLbl);
+        if (prog.scheduleType === 'fixed_window') {
+          addTextField(dGrid, 'Bắt đầu (ISO giờ VN)', prog.startIsoVn || '', 'data-deal-start-iso', prog.id, (v) => { prog.startIsoVn = v; });
+          addTextField(dGrid, 'Kết thúc (ISO giờ VN)', prog.endIsoVn || '', 'data-deal-end-iso', prog.id, (v) => { prog.endIsoVn = v; });
+        }
+        dForm.append(dGrid);
+
+        // Products sub-list with rateValidTo & remainingQuota
+        const prodSec = el('div', undefined, 'tt-la-deal-products');
+        prodSec.setAttribute('data-deal-products', prog.id);
+        const prodList = Array.isArray(prog.products) ? prog.products : [];
+        if (prodList.length) {
+          for (let pi = 0; pi < prodList.length; pi++) {
+            const pr = prodList[pi];
+            const pRow = el('div', undefined, 'p4controls');
+            pRow.setAttribute('data-deal-product-row', String(pi));
+            const exp = String(pr.rateValidTo || pr.validTo || '').slice(0, 10);
+            const isExp = /^\d{4}-\d{2}-\d{2}$/.test(exp) && exp < validation.todayVn;
+            pRow.append(
+              el('span', `${pr.title || pr.hotelName || pr.id || 'Sản phẩm'} · Hạn giá: ${exp || 'Chưa đặt'} · Còn: ${pr.remainingQuota ?? 0} suất${isExp ? ' [HẾT HẠN GIÁ]' : ''}`, isExp ? 'quote-alert' : 'p4note'),
+              btn('Xóa', () => { prog.products.splice(pi, 1); draw(); }, 'action soft')
+            );
+            prodSec.append(pRow);
+          }
+        } else {
+          prodSec.append(el('p', 'Chưa gắn sản phẩm nào cho mẫu Deal Hot này.', 'p4note'));
+        }
+        const addProdBtn = btn('Thêm sản phẩm mẫu', () => {
+          prog.products ||= [];
+          prog.products.push({
+            id: `prod_${Date.now()}`,
+            title: 'Khách sạn ưu đãi mới',
+            rateValidTo: validation.todayVn,
+            remainingQuota: 10
+          });
+          draw();
+        }, 'action soft');
+        prodSec.append(addProdBtn);
+        dForm.append(prodSec);
+
+        const dSaveBtn = el('button', `Lưu ${prog.title}`, 'action p4primary');
+        dSaveBtn.type = 'submit';
+        dSaveBtn.setAttribute('data-deal-save', prog.id);
+        const dAct = el('div', undefined, 'p4controls');
+        dAct.append(dSaveBtn);
+        dForm.append(dAct);
+        dForm.onsubmit = async (ev) => {
+          ev.preventDefault();
+          const preCheck = validateDealHotPrePublishClient(prog, nowMs);
+          if (prog.enabled && !preCheck.ok) {
+            setStatus(`Chặn bật "${prog.title}": ${preCheck.warnings[0].message}`);
+            draw();
+            return;
+          }
+          dSaveBtn.disabled = true;
+          setStatus(`Đang lưu mẫu Deal Hot "${prog.title}"…`);
+          try {
+            const tok = await ctx.getAdminToken?.();
+            if (typeof ctx.onSaveDealProgram === 'function') await ctx.onSaveDealProgram({ ...prog }, tok);
+            else if (typeof ctx.firestore?.saveDealProgramsEdge === 'function') await ctx.firestore.saveDealProgramsEdge(state.dealPrograms, tok);
+            setStatus(`Đã lưu mẫu Deal Hot "${prog.title}".`);
+          } catch (err) {
+            setStatus('Chưa lưu được Deal Hot: ' + (err?.message || 'Lỗi kết nối.'));
+          } finally {
+            dSaveBtn.disabled = false;
+          }
+        };
+        dealWrap.append(dForm);
+      }
+      offersCard.append(dealWrap);
+      root.append(offersCard);
     }
 
     host.append(root);
