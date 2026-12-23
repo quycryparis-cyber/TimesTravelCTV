@@ -11,6 +11,7 @@ import {
   OPS_COLLECTIONS,
   buildVatDocId,
   cleanOpsDocId,
+  formatCanonicalBranchCode,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
@@ -19,6 +20,7 @@ import {
   fsListCollection,
   fsDocName,
   runFirestoreTransaction,
+  canActorViewScopedRecord,
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
   isPilotPersonaReadOnly,
@@ -87,20 +89,42 @@ function isValidTaxCode(raw) {
   return /^\d{10}(?:-\d{1,3}|\d{1,4})?$/.test(cleaned);
 }
 
-function canActorViewOrderOrRequest(actor, rec) {
-  if (!actor || !rec) return false;
-  if (actor.isSuperAdmin || actor.isAccountant || actor.isFounderViewer || actor.canViewAllBranches) return true;
-  const salesEmail = String(rec.salesEmail || '').trim().toLowerCase();
-  const creatorEmail = String(rec.requestedBy || rec.createdBy || '').trim().toLowerCase();
-  if (salesEmail && salesEmail === actor.email) return true;
-  if (creatorEmail && creatorEmail === actor.email) return true;
-  if (actor.isManager || actor.isOperator) {
-    const actorBranch = foldVi(actor.branch || '');
-    const recBranch = foldVi(rec.branch || '');
-    if (!actorBranch || !recBranch || actorBranch === recBranch) return true;
-    return false;
+function isBranchScopedManager(actor) {
+  return Boolean(
+    actor
+    && actor.isManager
+    && !actor.isSuperAdmin
+    && !actor.isAccountant
+    && !actor.isFounderViewer
+    && !actor.canViewAllBranches
+    && !actor.isOperator
+  );
+}
+
+async function loadStaffBranchByEmail(env, saToken, fetcher) {
+  const map = {};
+  const [adminsRes, profilesRes] = await Promise.all([
+    fsListCollection(env, saToken, 'portal_admins', { pageSize: 300 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 300 }, fetcher).catch(() => ({ docs: [] }))
+  ]);
+  for (const doc of [...(adminsRes?.docs || []), ...(profilesRes?.docs || [])]) {
+    const rec = doc?.data;
+    if (!rec || typeof rec !== 'object') continue;
+    const email = normalizeEmail(rec.email || rec.loginEmail || (String(doc?.id || '').includes('@') ? doc.id : ''));
+    const bc = formatCanonicalBranchCode(rec.branchCode || rec.branch || rec.office || '');
+    if (email && bc) map[email] = bc;
   }
-  return false;
+  return map;
+}
+
+function canActorViewOrderOrRequest(actor, rec, opts = {}) {
+  if (!actor || !rec) return false;
+  if (actor.isFounderViewer) return true;
+  const normalized = {
+    ...rec,
+    createdByEmail: rec.createdByEmail || rec.requestedBy || rec.createdBy || ''
+  };
+  return canActorViewScopedRecord(actor, normalized, opts);
 }
 
 function canActorVerifyOrIssueInvoice(actor) {
@@ -136,6 +160,11 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
   const limit = Math.min(300, Math.max(1, Math.floor(Number(body?.limit) || 100)));
 
   const rows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher);
+  const needsBranchLookup = isBranchScopedManager(actor)
+    && rows.some((r) => !formatCanonicalBranchCode(r?.data?.branchCode || r?.data?.branch || ''));
+  const staffBranchByEmail = needsBranchLookup
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
   const summary = {
     requested: 0,
     verified: 0,
@@ -155,7 +184,7 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
       status: String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase()
     };
     if (reqObj.status === 'voided' && body?.includeVoided !== true) continue;
-    if (!canActorViewOrderOrRequest(actor, reqObj)) continue;
+    if (!canActorViewOrderOrRequest(actor, reqObj, { staffBranchByEmail })) continue;
 
     if (reqObj.status in summary) {
       summary[reqObj.status] += 1;
@@ -203,6 +232,11 @@ async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, 
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const rows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher);
+  const needsBranchLookup = isBranchScopedManager(actor)
+    && rows.some((r) => !formatCanonicalBranchCode(r?.data?.branchCode || r?.data?.branch || ''));
+  const staffBranchByEmail = needsBranchLookup
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
   const summary = {
     requested: 0,
     verified: 0,
@@ -215,7 +249,7 @@ async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, 
     if (recEnv !== targetEnv) continue;
     const st = String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase();
     if (st === 'voided') continue;
-    if (!canActorViewOrderOrRequest(actor, d)) continue;
+    if (!canActorViewOrderOrRequest(actor, d, { staffBranchByEmail })) continue;
     if (st in summary) summary[st] += 1;
   }
   const pendingVatCount = summary.requested + summary.verified;
@@ -261,7 +295,11 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
     }
 
     const order = { ...orderSnap.data, orderCode };
-    if (!canActorViewOrderOrRequest(actor, order)) {
+    const reqStaffBranchByEmail = isBranchScopedManager(actor)
+      && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+      ? await loadStaffBranchByEmail(env, saToken, fetcher)
+      : null;
+    if (!canActorViewOrderOrRequest(actor, order, { staffBranchByEmail: reqStaffBranchByEmail })) {
       throw Object.assign(new Error('ORDER_FORBIDDEN'), { status: 403, code: 'ORDER_FORBIDDEN' });
     }
     // VAT request is independent of commission lock (order.isLocked); block ONLY cancelled or deleted orders
@@ -349,6 +387,7 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       salesEmail: String(order.salesEmail || actor.email || '').toLowerCase(),
       salesName: sanitizeOpsText(order.salesName || actor.name || '', 80),
       branch: sanitizeOpsText(order.branch || actor.branch || '', 40),
+      branchCode: formatCanonicalBranchCode(order.branchCode || order.branch || actor.branchCode || actor.branch || ''),
       guestRepName: sanitizeOpsText(order.guestRepName || '', 120),
       totalReceivable: Math.max(0, Math.round(Number(order.totalReceivable) || 0)),
       taxCode,

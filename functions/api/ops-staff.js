@@ -19,10 +19,12 @@
  *     and ALL Column F commission rule fields (commissionRuleColF, commissionRuleText, ...) on ingress, storage & egress.
  */
 import {
+  AUTO_REVOKE_PROTECTED_EMAILS,
   EXPLICIT_STAFF_REFERRAL_CODE7_BY_EMAIL,
   deriveStaffCodeFromEmail,
   invalidateAccountLockCache,
   isAllowedOrigin,
+  isAutoRevokeProtectedEmail,
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import {
@@ -47,17 +49,12 @@ import {
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
 
-export { STAFF_ID_CANONICAL_RE, isCanonicalStaffId, normalizeCanonicalStaffId };
+export { AUTO_REVOKE_PROTECTED_EMAILS, STAFF_ID_CANONICAL_RE, isAutoRevokeProtectedEmail, isCanonicalStaffId, normalizeCanonicalStaffId };
 
 export const STAFF_STAGING_DOC_ID = 'staff_roster_staging';
 export const STAFF_SYNC_MAX_ROWS = 1000;
 export const STAFF_SYNC_CHUNK_SIZE = 160;
 export const COL_F_DEFERRED_POLICY_NOTE = 'Quy tắc hoa hồng cột F đang được Kế toán quản lý trên Sheet, chưa mở hiển thị trên web ở đợt này.';
-
-const FOUNDER_EMAILS = new Set([
-  SUPER_ADMIN_EMAIL.toLowerCase(),
-  'founder@timestravel.vn'
-]);
 
 const STRIPPED_SOURCE_LINK_KEYS = Object.freeze([
   'sourceSheetUrl',
@@ -720,7 +717,7 @@ function isProfileFounderOrSelf(profile, actor) {
   const actorEmail = String(actor?.email || '').trim().toLowerCase();
   const emails = normalizeEmailArray(profile?.email, profile?.linkedEmails);
   for (const em of emails) {
-    if (em === actorEmail || FOUNDER_EMAILS.has(em)) return true;
+    if (em === actorEmail || isAutoRevokeProtectedEmail(em)) return true;
   }
   const role = String(profile?.role || profile?.staffRole || '').trim().toLowerCase();
   if (role === 'super_admin' || role === 'founder') return true;
@@ -1115,9 +1112,9 @@ async function handleSyncFromStagingNow(env, saToken, actor, config, body, fetch
         fullName: n.fullName,
         role: n.role,
         staffRole: n.role,
-        branch: n.branch || n.branchCode || 'Đà Nẵng',
-        office: n.branch || n.branchCode || 'Đà Nẵng',
-        branchCode: n.branchCode || 'VPĐN',
+        branch: n.branch || n.branchCode || '',
+        office: n.branch || n.branchCode || '',
+        branchCode: n.branchCode || '',
         email: n.email,
         linkedEmails: n.linkedEmails,
         linkedUids: [],
@@ -1151,9 +1148,9 @@ async function handleSyncFromStagingNow(env, saToken, actor, config, body, fetch
         fullName: n.fullName || existing.fullName || '',
         role: n.role || existing.role || 'sales',
         staffRole: n.role || existing.staffRole || existing.role || 'sales',
-        branch: n.branch || existing.branch || 'Đà Nẵng',
-        office: n.branch || existing.office || existing.branch || 'Đà Nẵng',
-        branchCode: n.branchCode || existing.branchCode || 'VPĐN',
+        branch: n.branch || existing.branch || '',
+        office: n.branch || existing.office || existing.branch || '',
+        branchCode: n.branchCode || existing.branchCode || '',
         email: n.email || existing.email || '',
         linkedEmails: mergedEmails,
         linkedUids: Array.isArray(existing.linkedUids) ? existing.linkedUids : [],
@@ -1307,8 +1304,8 @@ async function handleUpsert(env, saToken, actor, config, body, fetcher, corsHead
   }
 
   const linkedUids = normalizeUidArray(rawInput.linkedUids);
-  const branchRaw = sanitizeOpsText(rawInput.branch || rawInput.office || 'Đà Nẵng', 60);
-  const branchCode = formatCanonicalBranchCode(rawInput.branchCode || branchRaw) || 'VPĐN';
+  const branchRaw = sanitizeOpsText(rawInput.branch || rawInput.office || '', 60);
+  const branchCode = formatCanonicalBranchCode(rawInput.branchCode || branchRaw) || '';
   const role = sanitizeOpsText(rawInput.role || rawInput.staffRole || 'sales', 60).toLowerCase() || 'sales';
   const statusRaw = String(rawInput.status || 'active').trim().toLowerCase();
   const status = ['active', 'inactive', 'departed'].includes(statusRaw) ? statusRaw : 'active';
@@ -1358,9 +1355,9 @@ async function handleUpsert(env, saToken, actor, config, body, fetcher, corsHead
       fullName,
       role,
       staffRole: role,
-      branch: branchRaw,
-      office: branchRaw,
-      branchCode,
+      branch: branchRaw || existing?.branch || '',
+      office: branchRaw || existing?.office || existing?.branch || '',
+      branchCode: branchCode || formatCanonicalBranchCode(existing?.branchCode || existing?.branch || '') || '',
       email: primaryEmail,
       linkedEmails,
       linkedUids: linkedUids.length ? linkedUids : (Array.isArray(existing?.linkedUids) ? existing.linkedUids : []),
@@ -1504,9 +1501,9 @@ async function handleCommitImport(env, saToken, actor, config, body, fetcher, co
           fullName: n.fullName,
           role: n.role,
           staffRole: n.role,
-          branch: n.branch || n.branchCode || 'Đà Nẵng',
-          office: n.branch || n.branchCode || 'Đà Nẵng',
-          branchCode: n.branchCode || 'VPĐN',
+          branch: n.branch || n.branchCode || '',
+          office: n.branch || n.branchCode || '',
+          branchCode: n.branchCode || '',
           email: n.email,
           linkedEmails: n.linkedEmails,
           linkedUids: [],
@@ -1537,9 +1534,9 @@ async function handleCommitImport(env, saToken, actor, config, body, fetcher, co
           fullName: n.fullName,
           role: n.role,
           staffRole: n.role,
-          branch: n.branch || n.branchCode || 'Đà Nẵng',
-          office: n.branch || n.branchCode || 'Đà Nẵng',
-          branchCode: n.branchCode || 'VPĐN',
+          branch: n.branch || n.branchCode || '',
+          office: n.branch || n.branchCode || '',
+          branchCode: n.branchCode || '',
           email: n.email,
           linkedEmails: n.linkedEmails,
           linkedUids: [],
@@ -1571,9 +1568,9 @@ async function handleCommitImport(env, saToken, actor, config, body, fetcher, co
           fullName: n.fullName || existing.fullName || '',
           role: n.role || existing.role || 'sales',
           staffRole: n.role || existing.staffRole || existing.role || 'sales',
-          branch: n.branch || existing.branch || 'Đà Nẵng',
-          office: n.branch || existing.office || existing.branch || 'Đà Nẵng',
-          branchCode: n.branchCode || existing.branchCode || 'VPĐN',
+          branch: n.branch || existing.branch || '',
+          office: n.branch || existing.office || existing.branch || '',
+          branchCode: n.branchCode || existing.branchCode || '',
           email: n.email || existing.email || '',
           linkedEmails: mergedEmails,
           referralCode: resolveReferralCode7(n.email || existing.email, existing.referralCode || n.referralCode || ''),

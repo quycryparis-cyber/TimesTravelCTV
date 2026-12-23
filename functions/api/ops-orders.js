@@ -39,6 +39,8 @@ import {
   decodeOrderIndexEntry,
   computeUncReminders,
   formatCanonicalBranchCode,
+  extractActiveHotelCheckOuts,
+  extractCancelledHotelCheckOuts,
   buildVatDocId,
   buildCommissionDocId,
   buildDeleteRequestDocId,
@@ -63,6 +65,7 @@ import {
   runFirestoreTransaction,
   nextOpsCounterInTx,
   allocateBookingOrderCodeInTx,
+  canActorViewScopedRecord,
   canActorEditOrder,
   canActorDeleteOrder,
   canActorSeeActualPaid,
@@ -197,20 +200,33 @@ function normalizeIsoDate(raw) {
   return m ? m[1] : '';
 }
 
-function canActorViewOrder(actor, order) {
-  if (!actor || !order) return false;
-  if (actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches) return true;
-  const orderSales = String(order.salesEmail || '').trim().toLowerCase();
-  const orderCreator = String(order.createdBy || '').trim().toLowerCase();
-  if (orderSales && orderSales === actor.email) return true;
-  if (orderCreator && orderCreator === actor.email) return true;
-  if (actor.isManager || actor.isOperator) {
-    const actorBranch = foldVi(actor.branch || '');
-    const orderBranch = foldVi(order.branch || '');
-    if (!actorBranch || !orderBranch || actorBranch === orderBranch) return true;
-    return false;
+function buildStaffBranchByEmailMap(staffDirectory) {
+  const out = {};
+  if (staffDirectory?.byEmail instanceof Map) {
+    for (const [email, entry] of staffDirectory.byEmail.entries()) {
+      if (email && entry?.branchCode) out[email] = entry.branchCode;
+    }
   }
-  return false;
+  return out;
+}
+
+function isBranchScopedManager(actor) {
+  return Boolean(
+    actor
+    && actor.isManager
+    && !actor.isSuperAdmin
+    && !actor.isAccountant
+    && !actor.canViewAllBranches
+    && !actor.isOperator
+  );
+}
+
+function canActorViewOrder(actor, order, opts = {}) {
+  if (!actor || !order) return false;
+  const normalized = order.createdByEmail || !order.createdBy
+    ? order
+    : { ...order, createdByEmail: order.createdBy };
+  return canActorViewScopedRecord(actor, normalized, opts);
 }
 
 function canActorConfirmCancel(actor) {
@@ -288,7 +304,7 @@ function hydrateOrderStaffFields(order, staffDirectory) {
   const salesStaffName = profile?.fullName || '';
   const resolvedStaffId = staffId || profile?.staffId || '';
   const branchCode = formatCanonicalBranchCode(
-    profile?.branchCode || order.branchCode || order.branch || ''
+    order.branchCode || order.branch || profile?.branchCode || ''
   );
 
   return {
@@ -935,6 +951,31 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     items
   );
 
+  const activeCoSet = new Set(
+    extractActiveHotelCheckOuts(items.length > 0 ? { status } : { ...orderBase, status }, items)
+  );
+  const cancelledCoSet = new Set(
+    extractCancelledHotelCheckOuts(items.length > 0 ? { status } : { ...orderBase, status }, items)
+  );
+  for (const it of items) {
+    if (!it || String(it.serviceType || 'hotel').toLowerCase() !== 'hotel') continue;
+    const targetCoSet = it.itemStatus === OPS_ITEM_STATUSES.CANCELLED ? cancelledCoSet : activeCoSet;
+    if (Array.isArray(it.roomLines)) {
+      for (const rl of it.roomLines) {
+        const rlCo = normalizeIsoDate(rl?.checkOut);
+        if (rlCo) targetCoSet.add(rlCo);
+      }
+    }
+  }
+  const activeHotelCheckOuts = Array.from(activeCoSet).sort();
+  const cancelledHotelCheckOuts = Array.from(cancelledCoSet).sort();
+  const resolvedCheckOut = status === OPS_ITEM_STATUSES.CANCELLED
+    ? (cancelledHotelCheckOuts[cancelledHotelCheckOuts.length - 1] || normalizeIsoDate(orderBase.checkOut) || '')
+    : (activeHotelCheckOuts[activeHotelCheckOuts.length - 1]
+      || checkOuts[checkOuts.length - 1]
+      || (items.length === 0 ? normalizeIsoDate(orderBase.checkOut) : '')
+      || '');
+
   const bookedTs = Date.parse(orderBase.bookedAt || orderBase.createdAt || '');
   const bookedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(orderBase.bookedDate || ''))
     ? String(orderBase.bookedDate).slice(0, 10)
@@ -958,9 +999,11 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     ),
     primarySupplierCodeRef: sanitizeOpsText(supplierCodes[0] || '', 24),
     checkIn: activeHotelCheckIns[0] || checkIns[0] || cancelledHotelCheckIns[0] || normalizeIsoDate(orderBase.checkIn) || '',
-    checkOut: checkOuts[checkOuts.length - 1] || normalizeIsoDate(orderBase.checkOut) || '',
+    checkOut: resolvedCheckOut,
     activeHotelCheckIns,
     cancelledHotelCheckIns,
+    activeHotelCheckOuts,
+    cancelledHotelCheckOuts,
     totalReceivable: fin.totalReceivable,
     actualReceived: fin.actualReceived,
     customerRefundPaid: fin.customerRefundPaid,
@@ -1017,6 +1060,8 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
   const bookedTo = normalizeIsoDate(body?.bookedTo || '');
   const checkInFrom = normalizeIsoDate(body?.checkInFrom || body?.dateFrom || '');
   const checkInTo = normalizeIsoDate(body?.checkInTo || body?.dateTo || '');
+  const checkOutFrom = normalizeIsoDate(body?.checkOutFrom || '');
+  const checkOutTo = normalizeIsoDate(body?.checkOutTo || '');
   const accountGroups = normalizeRequestedAccountGroups(body);
   const statusList = Array.isArray(body?.status)
     ? body.status.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
@@ -1030,6 +1075,8 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
     || bookedTo
     || checkInFrom
     || checkInTo
+    || checkOutFrom
+    || checkOutTo
     || accountGroups.length > 0
     || hasHistoricalStatus
   );
@@ -1070,6 +1117,16 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
       }
       const endCiYm = checkInTo ? `${checkInTo.slice(0, 4)}${checkInTo.slice(5, 7)}` : '';
       const candidateManifest = endCiYm ? manifestMonths.filter((ym) => ym <= endCiYm) : manifestMonths;
+      for (const ym of candidateManifest.slice(-12)) {
+        targetMonthSet.add(ym);
+      }
+    }
+    if (checkOutFrom || checkOutTo) {
+      for (const ym of collectMonthKeysInRange(checkOutFrom, checkOutTo, '', { lookbackMonths: 2 })) {
+        targetMonthSet.add(ym);
+      }
+      const endCoYm = checkOutTo ? `${checkOutTo.slice(0, 4)}${checkOutTo.slice(5, 7)}` : '';
+      const candidateManifest = endCoYm ? manifestMonths.filter((ym) => ym <= endCoYm) : manifestMonths;
       for (const ym of candidateManifest.slice(-12)) {
         targetMonthSet.add(ym);
       }
@@ -1143,6 +1200,8 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
   const bookedTo = normalizeIsoDate(body?.bookedTo || '');
   const checkInFrom = normalizeIsoDate(body?.checkInFrom || body?.dateFrom || '');
   const checkInTo = normalizeIsoDate(body?.checkInTo || body?.dateTo || '');
+  const checkOutFrom = normalizeIsoDate(body?.checkOutFrom || '');
+  const checkOutTo = normalizeIsoDate(body?.checkOutTo || '');
   const accountGroups = normalizeRequestedAccountGroups(body);
   const salesEmailFilter = (actor.isSuperAdmin || actor.isAccountant || actor.isManager || actor.canViewAllBranches)
     ? normalizeEmail(body?.salesEmail || '')
@@ -1151,6 +1210,7 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
     ? foldVi(String(body?.branch || '').replace(/^VP\s+/i, ''))
     : '';
 
+  const staffBranchByEmail = buildStaffBranchByEmailMap(staffDirectory);
   const canSeePaid = canActorSeeActualPaid(actor);
   let requestedAccountMask = 0;
   for (const grp of accountGroups) {
@@ -1163,7 +1223,7 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
     .map((o) => hydrateOrderStaffFields(o, staffDirectory))
     .filter((o) => {
       if (!allowIncludeDeleted && (o.status === 'deleted' || o.isDeleted === true)) return false;
-      if (!canActorViewOrder(actor, o)) return false;
+      if (!canActorViewOrder(actor, o, { allowDeleted: allowIncludeDeleted, staffBranchByEmail })) return false;
       if (orderTypeFilter && o.orderType !== orderTypeFilter) return false;
       if (statusList.length > 0 && !statusList.includes(String(o.status || '').toLowerCase())) return false;
       if (salesEmailFilter && String(o.salesEmail || '').toLowerCase() !== salesEmailFilter) return false;
@@ -1209,6 +1269,35 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
           return true;
         });
         if (!hasMatch) return false;
+      }
+
+      // Filter 2b: Hotel check-out date (#15 — active hotel services only; cancelled ONLY when status === 'cancelled')
+      if (checkOutFrom || checkOutTo) {
+        if (o.orderType === OPS_ORDER_TYPES.RETAIL_SERVICE) return false;
+        let candidateCheckOuts = [];
+        if (o.status === 'cancelled') {
+          if (!isFilteringCancelled) return false;
+          candidateCheckOuts = Array.from(new Set([
+            ...(Array.isArray(o.cancelledHotelCheckOuts) ? o.cancelledHotelCheckOuts : []),
+            ...(o.checkOut ? [o.checkOut] : [])
+          ]));
+        } else {
+          candidateCheckOuts = Array.isArray(o.activeHotelCheckOuts) && o.activeHotelCheckOuts.length > 0
+            ? o.activeHotelCheckOuts.slice()
+            : (o.checkOut ? [o.checkOut] : []);
+          if (isFilteringCancelled && Array.isArray(o.cancelledHotelCheckOuts)) {
+            for (const cd of o.cancelledHotelCheckOuts) {
+              if (cd && !candidateCheckOuts.includes(cd)) candidateCheckOuts.push(cd);
+            }
+          }
+        }
+        const hasCoMatch = candidateCheckOuts.some((d) => {
+          if (!d) return false;
+          if (checkOutFrom && d < checkOutFrom) return false;
+          if (checkOutTo && d > checkOutTo) return false;
+          return true;
+        });
+        if (!hasCoMatch) return false;
       }
 
       // Filter 3: Confirmed Account Group bitmask (Sales strictly restricted to Receipt bits 0..2: am & 7)
@@ -1266,16 +1355,23 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404, corsHeaders);
   }
   const rawOrder = { orderCode, ...orderDoc.data };
-  if ((rawOrder.status === 'deleted' || rawOrder.isDeleted === true) && !actor.isSuperAdmin && !actor.isAccountant) {
+  const allowDeletedDetail = Boolean(actor.isSuperAdmin || actor.isAccountant);
+  if ((rawOrder.status === 'deleted' || rawOrder.isDeleted === true) && !allowDeletedDetail) {
     return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND', message: 'Đơn hàng đã bị xóa mềm.' }, 404, corsHeaders);
   }
-  if (!canActorViewOrder(actor, rawOrder)) {
+  const needsBranchLookup = isBranchScopedManager(actor)
+    && !formatCanonicalBranchCode(rawOrder.branchCode || rawOrder.branch || '');
+  const staffDirectoryPromise = loadStaffDirectoryForHydration(env, saToken, fetcher);
+  const staffBranchByEmail = needsBranchLookup
+    ? buildStaffBranchByEmailMap(await staffDirectoryPromise)
+    : null;
+  if (!canActorViewOrder(actor, rawOrder, { allowDeleted: allowDeletedDetail, staffBranchByEmail })) {
     return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Ban khong co quyen xem don hang nay.' }, 403, corsHeaders);
   }
 
   const [items, staffDirectory] = await Promise.all([
     loadOrderItemsFromSnap(env, saToken, rawOrder, fetcher, null),
-    loadStaffDirectoryForHydration(env, saToken, fetcher)
+    staffDirectoryPromise
   ]);
   const order = stripActualPaidForActor(hydrateOrderStaffFields(rawOrder, staffDirectory), actor);
   const uncReminders = computeUncReminders(order, items);
@@ -2215,11 +2311,13 @@ async function handleSetSupplierCode(env, saToken, actor, body, fetcher, corsHea
 
 /* ==================== v6.8.13 (#13): COMMIT DEDUCTION + PENDING-ATTACH THREAD ==================== */
 
-function canActorAccessPendingThread(actor, thread) {
+function canActorAccessPendingThread(actor, thread, opts = {}) {
   if (!actor || !thread) return false;
-  if (actor.isSuperAdmin || actor.isAccountant || actor.isManager || actor.canViewAllBranches) return true;
-  const owner = String(thread.salesEmail || thread.actualActorLoginEmail || '').trim().toLowerCase();
-  return Boolean(owner && owner === String(actor.email || '').trim().toLowerCase());
+  const normalized = {
+    ...thread,
+    createdByEmail: thread.createdByEmail || thread.actualActorLoginEmail || ''
+  };
+  return canActorViewScopedRecord(actor, normalized, opts);
 }
 
 async function handleDeductSupplierCommit(env, saToken, actor, body, fetcher, corsHeaders) {
@@ -2294,7 +2392,11 @@ async function handleDeductSupplierCommit(env, saToken, actor, body, fetcher, co
     const tMap = await tx.batchGet([threadName]);
     const thread = tMap.get(threadName)?.exists ? tMap.get(threadName).data : null;
     if (!thread) throw Object.assign(new Error('THREAD_NOT_FOUND'), { status: 404, code: 'THREAD_NOT_FOUND' });
-    if (!canActorAccessPendingThread(actor, thread)) {
+    const threadStaffBranchByEmail = isBranchScopedManager(actor)
+      && !formatCanonicalBranchCode(thread.branchCode || thread.branch || '')
+      ? buildStaffBranchByEmailMap(await loadStaffDirectoryForHydration(env, saToken, fetcher))
+      : null;
+    if (!canActorAccessPendingThread(actor, thread, { staffBranchByEmail: threadStaffBranchByEmail })) {
       throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
     }
     if (thread.pendingAttach !== true || thread.attachedOrderCode) {
@@ -2378,7 +2480,11 @@ async function handleAttachPendingThread(env, saToken, actor, body, fetcher, cor
       throw Object.assign(new Error('THREAD_NOT_FOUND'), { status: 404, code: 'THREAD_NOT_FOUND' });
     }
     const thread = threadSnap.data;
-    if (!canActorAccessPendingThread(actor, thread)) {
+    const threadStaffBranchByEmail = isBranchScopedManager(actor)
+      && !formatCanonicalBranchCode(thread.branchCode || thread.branch || '')
+      ? buildStaffBranchByEmailMap(await loadStaffDirectoryForHydration(env, saToken, fetcher))
+      : null;
+    if (!canActorAccessPendingThread(actor, thread, { staffBranchByEmail: threadStaffBranchByEmail })) {
       throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
     }
     const orderSnap = snapMap.get(orderName);
@@ -3088,19 +3194,32 @@ async function handleUncAlerts(env, saToken, actor, body, config, fetcher, corsH
   }
   const bucketMap = await fsBatchGetDocs(env, saToken, bucketNames, null, fetcher);
 
-  const activeEntries = [];
-  const seenCodes = new Set();
+  const decodedBucketEntries = [];
+  let needsUncBranchLookup = false;
   for (const name of bucketNames) {
     const snap = bucketMap.get(name);
     if (!snap?.exists || !snap.data?.entries) continue;
     for (const rawVal of Object.values(snap.data.entries)) {
       const e = decodeOrderIndexEntry(rawVal);
-      if (!e || !e.orderCode || seenCodes.has(e.orderCode)) continue;
+      if (!e || !e.orderCode) continue;
       if (e.status === OPS_ITEM_STATUSES.CANCELLED || e.status === 'deleted' || e.isDeleted === true) continue;
-      if (!canActorViewOrder(actor, e)) continue;
-      seenCodes.add(e.orderCode);
-      activeEntries.push(e);
+      if (isBranchScopedManager(actor) && !formatCanonicalBranchCode(e.branchCode || e.branch || '')) {
+        needsUncBranchLookup = true;
+      }
+      decodedBucketEntries.push(e);
     }
+  }
+  const uncStaffBranchByEmail = needsUncBranchLookup
+    ? buildStaffBranchByEmailMap(await loadStaffDirectoryForHydration(env, saToken, fetcher))
+    : null;
+
+  const activeEntries = [];
+  const seenCodes = new Set();
+  for (const e of decodedBucketEntries) {
+    if (seenCodes.has(e.orderCode)) continue;
+    if (!canActorViewOrder(actor, e, { staffBranchByEmail: uncStaffBranchByEmail })) continue;
+    seenCodes.add(e.orderCode);
+    activeEntries.push(e);
   }
 
   if (!activeEntries.length) {
