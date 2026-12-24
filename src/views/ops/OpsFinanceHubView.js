@@ -731,9 +731,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
             const totalInterestIn = Math.max(0, Math.round(Number(p.totalInterestIn ?? p.interestIn) || 0));
             const totalInterestOut = Math.max(0, Math.round(Number(p.totalInterestOut ?? p.interestOut) || 0));
             return {
-              partyId: String(p.partyId || p.id || p.partyName || ''),
+              partyId: String(p.partyId || p.id || p.partyKey || p.partyName || p.name || ''),
               partyName: String(p.partyName || p.name || ''),
-              active: p.active !== false && p.isHidden !== true,
+              active: p.active !== false && p.isHidden !== true && p.hidden !== true,
               openingBalance,
               openingStatus: String(p.openingStatus || p.openingBalanceStatus || 'PENDING_VERIFICATION').toUpperCase(),
               totalPrincipalIn,
@@ -870,15 +870,32 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         if (typeof ctx.client?.recordDirectorDebtMovement !== 'function') {
           throw new Error('Chưa kết nối API ghi nhận Công nợ Giám đốc.');
         }
-        await ctx.client.recordDirectorDebtMovement({
+        const basePayload = {
           partyName: party.partyName,
+          directorParty: party.partyName,
           direction,
-          principalAmount,
-          interestAmount,
           accountGroup: srcSel.value,
           loanCode: loanInp.value.trim().toUpperCase(),
           note: noteInp.value.trim()
-        });
+        };
+        if (principalAmount > 0) {
+          await ctx.client.recordDirectorDebtMovement({
+            ...basePayload,
+            amount: principalAmount,
+            isInterest: false,
+            principalAmount,
+            interestAmount: 0
+          });
+        }
+        if (interestAmount > 0) {
+          await ctx.client.recordDirectorDebtMovement({
+            ...basePayload,
+            amount: interestAmount,
+            isInterest: true,
+            principalAmount: 0,
+            interestAmount
+          });
+        }
         toast(`Đã ghi nhận ${isIn ? 'Thu' : 'Chi'} Công nợ Giám đốc (${party.partyName}).`, 'success');
         closeModal();
         await onRefresh();
@@ -986,8 +1003,10 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         }
         await ctx.client.setDirectorOpeningBalance({
           partyName: party.partyName,
+          directorParty: party.partyName,
           openingDate: '2027-01-01',
           openingBalance,
+          openingBalanceStatus: statusSel.value,
           openingStatus: statusSel.value,
           reason: reasonInp.value.trim(),
           noFakeCashTx: true
@@ -1115,8 +1134,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
             try {
               if (typeof ctx.client?.manageDirectorParty === 'function') {
                 await ctx.client.manageDirectorParty({
-                  operation: party.active ? 'hide' : 'show',
-                  partyName: party.partyName
+                  operation: party.active ? 'hide' : 'unhide',
+                  partyName: party.partyName,
+                  directorParty: party.partyName
                 });
               }
               party.active = !party.active;
@@ -1366,6 +1386,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
               allocationPeriods: periods,
               allocationStartMonth: startInp.value || '2027-01',
               benefitMonth: startInp.value || '2027-01',
+              branchOffice: officeSel.value,
               officeCode: officeSel.value,
               partyName: 'Nhà cung cấp dịch vụ định kỳ',
               reason: reasonInp.value.trim() || selectedPreset.sampleReason
@@ -1403,15 +1424,26 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           : Promise.resolve(null)
       ]);
       if (destroyed) return;
-      if (rfRes && Array.isArray(rfRes.items) && rfRes.items.length > 0) {
+      const rfItems = Array.isArray(rfRes?.summary?.items)
+        ? rfRes.summary.items
+        : (Array.isArray(rfRes?.items) ? rfRes.items : []);
+      if (rfItems.length > 0) {
         reportsReadOnlyState.reserveFunds = {
-          items: rfRes.items,
-          totals: rfRes.totals || reportsReadOnlyState.reserveFunds.totals
+          items: rfItems.map((it) => ({
+            code: String(it.code || ''),
+            label: String(it.label || it.code || ''),
+            budgetConfigured: it.budgetConfigured === true || (it.annualBudget !== null && it.annualBudget !== undefined) || (it.plannedBudget !== null && it.plannedBudget !== undefined && Number(it.plannedBudget) > 0),
+            plannedBudget: Number(it.plannedBudget ?? it.annualBudget ?? 0) || 0,
+            actualIn: Number(it.actualIn ?? it.actualRefund ?? 0) || 0,
+            actualOut: Number(it.actualOut ?? it.actualSpend ?? it.actualOutNet ?? 0) || 0,
+            remainingBudget: Number(it.remainingBudget ?? it.remaining ?? 0) || 0
+          })),
+          totals: rfRes?.summary?.totals || rfRes?.totals || reportsReadOnlyState.reserveFunds.totals
         };
       }
       if (repRes && Array.isArray(repRes.groups) && repRes.groups.length > 0) {
         reportsReadOnlyState.report2027 = {
-          formulaPendingLanAnh: repRes.formulaPendingLanAnh !== false,
+          formulaPendingLanAnh: repRes.formulaPendingLanAnh !== false && repRes.formulaStatus !== 'CONFIRMED',
           bannerText: String(repRes.bannerText || 'Chờ Lan Anh xác nhận công thức chính thức'),
           groups: repRes.groups
         };
@@ -1537,12 +1569,13 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       repTable.appendChild(rThead);
 
       const rTbody = doc.createElement('tbody');
+      const activeModeField = reportsReadOnlyState.mode === 'PLANNED' ? 'planned' : 'actual';
       for (const g of (reportsReadOnlyState.report2027.groups || REPORT_2027_GROUPS_7_UI)) {
         const tr = doc.createElement('tr');
         tr.setAttribute('data-report-group', g.id);
         tr.appendChild(el(doc, 'td', '', `${g.order ? `${g.order}. ` : ''}${g.label}`));
         for (const col of REPORT_2027_COLS_5_UI) {
-          const val = Number(g[col.key] ?? g.columns?.[col.key] ?? 0) || 0;
+          const val = Number(g?.[activeModeField]?.[col.key] ?? g[col.key] ?? g.columns?.[col.key] ?? 0) || 0;
           tr.appendChild(el(doc, 'td', col.isTotal ? 'is-num' : '', formatVnd(val)));
         }
         rTbody.appendChild(tr);

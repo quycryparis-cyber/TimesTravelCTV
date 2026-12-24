@@ -1184,7 +1184,7 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     raw.recipientName || body?.recipientName || (voucherType === VOUCHER_TYPES.PAYMENT ? (raw.receiverName || partyName) : partyName) || '',
     160
   );
-  const explicitBranchOffice = normalizeBranchOffice2027(raw.branchOffice || body?.branchOffice || raw.branch || '');
+  const explicitBranchOffice = normalizeBranchOffice2027(raw.branchOffice || body?.branchOffice || raw.officeCode || body?.officeCode || raw.branch || '');
   const reason = sanitizeOpsText(raw.reason || raw.description || '', 500);
   const bankAccount = sanitizeOpsText(raw.bankAccount || '', 160);
   const expenseCategory = sanitizeOpsText(raw.expenseCategory || category30Label || (opexGroup ? OPEX_GROUP_LABELS[opexGroup] : ''), 120);
@@ -4458,12 +4458,14 @@ async function handleRecordDirectorDebtMovement(env, saToken, actor, config, bod
     return jsonResponse({ ok: false, error: 'INVALID_DIRECTION', message: 'direction phải là IN (Thu) hoặc OUT (Chi).' }, 400, corsHeaders);
   }
 
-  const amount = Math.round(Number(body?.amount ?? body?.amountVnd) || 0);
+  const rawPrincipal = Math.max(0, Math.round(Number(body?.principalAmount) || 0));
+  const rawInterest = Math.max(0, Math.round(Number(body?.interestAmount) || 0));
+  const amount = Math.round(Number(body?.amount ?? body?.amountVnd ?? (rawPrincipal > 0 ? rawPrincipal : rawInterest)) || 0);
   if (!Number.isSafeInteger(amount) || amount <= 0) {
     return jsonResponse({ ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền phải lớn hơn 0.' }, 400, corsHeaders);
   }
 
-  const isInterest = body?.isInterest === true;
+  const isInterest = body?.isInterest === true || (body?.amount === undefined && body?.amountVnd === undefined && rawPrincipal <= 0 && rawInterest > 0);
   const createLoanCode = body?.createLoanCode === true;
   const explicitLoanCode = sanitizeOpsText(body?.loanCode || '', 32).toUpperCase();
   const dualPostingOrderCode = cleanOpsDocId(body?.dualPostingOrderCode || '', 48).toUpperCase();
@@ -4647,7 +4649,7 @@ async function handleSetDirectorOpeningBalance(env, saToken, actor, config, body
   }
   const openingBalance = Math.round(rawBalance);
 
-  const rawStatus = String(body?.openingBalanceStatus || '').trim().toUpperCase();
+  const rawStatus = String(body?.openingBalanceStatus || body?.openingStatus || '').trim().toUpperCase();
   const openingBalanceStatus = rawStatus === OPENING_BALANCE_STATUSES.VERIFIED || body?.verified === true
     ? OPENING_BALANCE_STATUSES.VERIFIED
     : OPENING_BALANCE_STATUSES.PENDING_VERIFICATION;
@@ -4882,7 +4884,7 @@ async function handleManageDirectorParty(env, saToken, actor, config, body, fetc
       return { party: newParty, parties: nextParties };
     }
 
-    if (operation === 'hide' || operation === 'unhide' || operation === 'toggle_hidden' || operation === 'set_hidden') {
+    if (operation === 'hide' || operation === 'unhide' || operation === 'show' || operation === 'toggle_hidden' || operation === 'set_hidden') {
       const idx = meta.parties.findIndex((p) => p.partyKey === partyKeyInput);
       if (idx < 0) {
         throw Object.assign(new Error('DIRECTOR_PARTY_NOT_FOUND'), { status: 404, code: 'DIRECTOR_PARTY_NOT_FOUND' });
@@ -4890,7 +4892,7 @@ async function handleManageDirectorParty(env, saToken, actor, config, body, fetc
       const prev = meta.parties[idx];
       let nextHidden = prev.hidden === true;
       if (operation === 'hide') nextHidden = true;
-      else if (operation === 'unhide') nextHidden = false;
+      else if (operation === 'unhide' || operation === 'show') nextHidden = false;
       else if (operation === 'set_hidden') nextHidden = body?.hidden === true;
       else nextHidden = !prev.hidden;
 
@@ -4987,6 +4989,7 @@ async function handleListReserveFunds(env, saToken, actor, config, body, fetcher
   const effectiveMonth = targetMonth || `${year}-01`;
   const monthlySummary = computeReserveFundSummary(monthlyBudgets, reserveTxRows, effectiveMonth);
 
+  const activeSummary = targetMonth ? monthlySummary : ytdSummary;
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
@@ -4995,7 +4998,9 @@ async function handleListReserveFunds(env, saToken, actor, config, body, fetcher
     codes: RESERVE_FUND_CODES_5,
     budgets: annualBudgets,
     monthlyBudgets,
-    summary: targetMonth ? monthlySummary : ytdSummary,
+    items: activeSummary.items,
+    totals: activeSummary.totals,
+    summary: activeSummary,
     monthlySummary,
     ytdSummary,
     transactions: reserveTxRows,

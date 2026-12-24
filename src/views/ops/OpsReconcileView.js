@@ -3211,9 +3211,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         const rows = Array.isArray(res?.rows)
           ? res.rows
           : (Array.isArray(res?.transactions) ? res.transactions : (Array.isArray(res?.items) ? res.items : []));
-        const totalRows = Math.max(rows.length, Math.floor(Number(res?.totalRows ?? res?.total ?? rows.length) || 0));
-        const combinedTotalRows = Math.max(totalRows, Math.floor(Number(res?.combinedTotalRows ?? res?.summaryTotalRows ?? totalRows) || 0));
-        const totalPages = Math.max(1, Math.ceil(totalRows / serverPageState.pageSize));
+        const totalRows = Math.max(rows.length, Math.floor(Number(res?.totalItems ?? res?.totalRows ?? res?.total ?? rows.length) || 0));
+        const combinedTotalRows = Math.max(totalRows, Math.floor(Number(res?.capacity?.summaryCurrentRows ?? res?.combinedTotalRows ?? res?.summaryTotalRows ?? totalRows) || 0));
+        const totalPages = Math.max(1, Math.floor(Number(res?.totalPages) || 0) || Math.ceil(totalRows / serverPageState.pageSize));
         serverPageState = {
           ...serverPageState,
           rows,
@@ -3425,13 +3425,16 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             accountGroup: multiCodeState.accountGroup,
             category30: multiCodeState.category30
           });
+          const rawErrs = Array.isArray(res?.errors) ? res.errors : (res?.error ? [res.message || res.error] : []);
+          const formattedErrs = rawErrs.map((e) => (typeof e === 'string' ? e : (e?.message || e?.code || String(e)))).filter(Boolean);
+          const surplusVal = Math.max(0, Math.round(Number(res?.surplusAmount ?? res?.surplusToPendingVnd ?? res?.surplusVnd ?? res?.pendingAmountVnd) || 0));
           multiCodeState.preview = {
-            ok: res?.ok !== false && (!Array.isArray(res?.errors) || res.errors.length === 0),
+            ok: res?.ok !== false && formattedErrs.length === 0,
             allocations: Array.isArray(res?.allocations) ? res.allocations : (Array.isArray(res?.lines) ? res.lines : []),
-            allocatedTotal: Math.max(0, Math.round(Number(res?.allocatedTotal ?? res?.allocatedVnd) || 0)),
-            surplusToPendingVnd: Math.max(0, Math.round(Number(res?.surplusToPendingVnd ?? res?.surplusVnd ?? res?.pendingAmountVnd) || 0)),
-            errors: Array.isArray(res?.errors) ? res.errors : (res?.error ? [res.message || res.error] : []),
-            rowColor: res?.rowColor || (res?.ok === false ? 'red' : (Number(res?.surplusToPendingVnd ?? res?.surplusVnd ?? 0) > 0 ? 'white' : 'green'))
+            allocatedTotal: Math.max(0, Math.round(Number(res?.totalAllocated ?? res?.allocatedTotal ?? res?.allocatedVnd) || 0)),
+            surplusToPendingVnd: surplusVal,
+            errors: formattedErrs,
+            rowColor: res?.rowColorState || res?.rowColor || (res?.ok === false ? 'red' : (surplusVal > 0 ? 'green_partial_surplus' : 'green'))
           };
         } else {
           multiCodeState.preview = parseMultiCodeAllocationLocal(multiCodeState.rawCell, amountVnd);
@@ -3638,11 +3641,16 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           }
           syncBtn.disabled = true;
           try {
+            const grp = resolveUiFundAccountGroup(row);
+            const codeText = row.confirmedCodeCell || row.orderCode || '';
             await ctx.client.syncReconcile2027SheetRow({
               txId: row.txId || row.gdCode,
-              sheetRowIndex: row.sheetRowIndex || null,
-              accountGroup: resolveUiFundAccountGroup(row),
-              confirmedCodeCell: row.confirmedCodeCell || row.orderCode || '',
+              rowIndex: Math.max(2, Math.floor(Number(row.sheetRowIndex || row.rowIndex) || 2)),
+              sheetRowIndex: Math.max(2, Math.floor(Number(row.sheetRowIndex || row.rowIndex) || 2)),
+              fundAccountGroup: grp,
+              accountGroup: grp,
+              confirmedCode: codeText,
+              confirmedCodeCell: codeText,
               category30: row.category30 || '',
               note: row.note || '',
               directorParty: row.directorParty || '',
@@ -3737,8 +3745,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           }
           const res = await ctx.client.createPeriodAdjustment({
             closedPeriodKey: closedInp.value,
+            targetOpenPeriodKey: openInp.value,
             openPeriodKey: openInp.value,
             amount: amt,
+            signedAmount: amt,
+            beforeSnapshot: { closedPeriodKey: closedInp.value, amount: 0 },
+            afterSnapshot: { targetOpenPeriodKey: openInp.value, amount: amt, reason },
             reason
           });
           periodAdjustments.unshift({

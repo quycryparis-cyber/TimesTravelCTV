@@ -1760,6 +1760,7 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
           documentDate: dateInp.value || todayIso(),
           paymentDate: payDateInp.value || dateInp.value || todayIso(),
           benefitMonth: benefitMoInp.value || currentYmIso(),
+          branchOffice: officeSel.value || 'VPDN',
           officeCode: officeSel.value || 'VPDN',
           allocationPeriods: Math.max(1, Math.min(36, Math.floor(Number(periodsInp.value) || 1))),
           allocationStartMonth: startMoInp.value || benefitMoInp.value || currentYmIso(),

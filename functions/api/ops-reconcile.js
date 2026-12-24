@@ -5628,7 +5628,9 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const dryRun = body?.dryRun === true;
 
-  const rawSheetId = sanitizeOpsText(body?.sheetId || '', 128) || resolveReconcile2027SheetId(env, config);
+  const expectedEnvSheetId = resolveReconcile2027SheetId(env, config);
+  const requestedSheetId = sanitizeOpsText(body?.sheetId || '', 128);
+  const rawSheetId = requestedSheetId || expectedEnvSheetId;
   if (!rawSheetId) {
     return jsonResponse(
       { ok: false, error: 'MISSING_RECONCILE_2027_SHEET_ID', message: 'Chua cau hinh RECONCILE_2027_SHEET_ID.' },
@@ -5637,8 +5639,19 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     );
   }
   const sheetId = assertNotForbiddenTemplateSheet(rawSheetId, env);
+  if (expectedEnvSheetId && requestedSheetId && requestedSheetId !== expectedEnvSheetId) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'UNAUTHORIZED_RECONCILE_SHEET_ID',
+        message: 'sheetId khong khop voi RECONCILE_2027_SHEET_ID da cau hinh tren he thong.'
+      },
+      403,
+      corsHeaders
+    );
+  }
 
-  const tabMeta = resolveReconcile2027TabMeta(body?.sheetTab || body?.tabName || body?.sourceGroup || body?.fundAccountGroup || '');
+  const tabMeta = resolveReconcile2027TabMeta(body?.sheetTab || body?.tabName || body?.sourceGroup || body?.fundAccountGroup || body?.accountGroup || '');
   if (!tabMeta) {
     return jsonResponse(
       {
@@ -5716,8 +5729,10 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
   }
 
   // Also map semantic fields onto the tab's editable columns
-  if (body?.confirmedCode !== undefined || body?.normalizedCellText !== undefined) {
-    const codeVal = body.normalizedCellText !== undefined ? body.normalizedCellText : body.confirmedCode;
+  if (body?.confirmedCode !== undefined || body?.normalizedCellText !== undefined || body?.confirmedCodeCell !== undefined) {
+    const codeVal = body.normalizedCellText !== undefined
+      ? body.normalizedCellText
+      : (body.confirmedCode !== undefined ? body.confirmedCode : body.confirmedCodeCell);
     cellsToWrite.set(tabLayout.confirmCol, sanitizeOpsText(codeVal ?? '', 1000));
   }
   if (body?.category30 !== undefined) {
