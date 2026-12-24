@@ -40,7 +40,8 @@ import {
 } from '../_lib/opsSchema.js';
 import {
   computeOtpTargetHash,
-  lookupStaffCodeEdge
+  lookupStaffCodeEdge,
+  resolveOtpDataEnv
 } from './ctv-otp.js';
 
 function getOtpSecret(env) {
@@ -209,6 +210,29 @@ export async function onRequestPost(context) {
     return jsonResponse(
       { ok: false, error: 'OTP_TARGET_MISMATCH', message: 'Email hoặc SĐT không khớp với mã OTP đã xác thực.' },
       401
+    );
+  }
+
+  const rawProofChannel = String(proof.channel || 'zalo').trim().toLowerCase();
+  const rawProofDelivery = String(proof.deliveryMode || '').trim().toUpperCase();
+  const otpVerificationOrigin = String(
+    proof.otpVerificationOrigin
+    || (rawProofChannel === 'zalo_pilot_sim' || rawProofDelivery === 'PILOT_SIMULATED'
+      ? 'zalo_pilot_sim'
+      : (rawProofChannel === 'zalo' ? 'zalo_zns_live' : 'email_otp'))
+  ).trim();
+
+  // Fail-Closed on Live (#9.3): NEVER allow a Pilot-simulated OTP proof to register/approve on Live!
+  const regDataEnv = resolveOtpDataEnv(request, env);
+  if (regDataEnv === 'live' && otpVerificationOrigin === 'zalo_pilot_sim') {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'ZALO_ZNS_NOT_CONFIGURED_ON_LIVE',
+        pilotSimBannedOnLive: true,
+        message: 'Chưa cấu hình token Zalo ZNS trên Live — không thể gửi OTP thật'
+      },
+      503
     );
   }
 
@@ -417,6 +441,33 @@ export async function onRequestPost(context) {
   const ctvApproved = willApprove;
   const effectiveStaffCode = String(existingAccount?.staffCode || resolvedRefCode || '');
 
+  // Detect & strictly preserve any legacy pre-OTP profile history (NEVER overwrite or delete!)
+  const hasLegacyPreOtpHistory = Boolean(
+    existingAccount
+    && (
+      existingAccount.legacyPreOtp === true
+      || existingAccount.migratedFromLegacy === true
+      || String(existingAccount.profileType || '').toUpperCase() === 'LEGACY_PRE_OTP_HISTORY'
+      || (existingApproved && existingAccount.otpVerified !== true && !existingAccount.otpChallengeId)
+    )
+  );
+  const autoApprovedByReferral = Boolean(
+    existingAccount?.autoApprovedByReferral === true
+    || existingAccount?.autoApprovedByStaffCode === true
+    || (hasValidStaff && isPhoneVerified)
+  );
+  const resolvedProfileType = hasLegacyPreOtpHistory && existingAccount?.otpVerified !== true && !isOtpProof
+    ? 'LEGACY_PRE_OTP_HISTORY'
+    : (autoApprovedByReferral && willApprove
+      ? 'AUTO_APPROVED_REFERRAL'
+      : (!willApprove && isPhoneVerified
+        ? 'PENDING_APPROVAL_WITH_OTP'
+        : (isPhoneVerified ? 'OTP_REGISTERED' : String(existingAccount?.profileType || 'PENDING_OTP'))));
+  const resolvedOtpOrigin = String(
+    existingAccount?.otpVerificationOrigin
+    || (isOtpProof ? otpVerificationOrigin : (hasLegacyPreOtpHistory ? 'legacy_pre_otp' : otpVerificationOrigin))
+  );
+
   // Q2 Anti-Fraud Guard: referralEligibleForSalesPoint is ONLY true after verified OTP + approval + valid staff referral
   const q2Eval = evaluateLoyaltyAntiFraudQ1ToQ7({
     duplicatePhone: false,
@@ -456,12 +507,24 @@ export async function onRequestPost(context) {
     staffCode: effectiveStaffCode,
     salesCode: effectiveStaffCode,
     inviteCode: effectiveStaffCode,
+    referralCode: effectiveStaffCode,
     approvalStatus,
     adminQueueStatus,
     routingQueue,
     ctvApproved,
     phoneVerificationStatus,
+    profileType: resolvedProfileType,
+    otpVerificationOrigin: resolvedOtpOrigin,
+    autoApprovedByReferral,
     autoApprovedByStaffCode: existingAccount?.autoApprovedByStaffCode === true || (hasValidStaff && isPhoneVerified),
+    ...(hasLegacyPreOtpHistory ? {
+      legacyPreOtp: existingAccount?.legacyPreOtp === true,
+      migratedFromLegacy: existingAccount?.migratedFromLegacy === true,
+      legacyHistoryPreserved: true,
+      ...(existingAccount?.legacyHistory !== undefined ? { legacyHistory: existingAccount.legacyHistory } : {}),
+      ...(existingAccount?.legacyApprovedAt ? { legacyApprovedAt: existingAccount.legacyApprovedAt } : {}),
+      ...(existingAccount?.legacySource ? { legacySource: existingAccount.legacySource } : {})
+    } : {}),
     referredByStaffCode: resolvedRefCode,
     referredByEmail: resolvedRefEmail,
     referredBySalesCode: resolvedRefCode,
@@ -718,6 +781,10 @@ export async function onRequestPost(context) {
       routingQueue,
       ctvApproved,
       phoneVerificationStatus,
+      profileType: resolvedProfileType,
+      otpVerificationOrigin: resolvedOtpOrigin,
+      autoApprovedByReferral,
+      legacyHistoryPreserved: hasLegacyPreOtpHistory,
       referralEligibleForSalesPoint,
       staffCode: effectiveStaffCode,
       salesCode: effectiveStaffCode,

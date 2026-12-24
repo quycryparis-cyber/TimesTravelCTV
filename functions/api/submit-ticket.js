@@ -37,6 +37,8 @@ import {
   CTV_REQUEST_CATEGORIES,
   buildBookingRequestIdempotencyId,
   buildDeterministicNotificationId,
+  formatCtvBookingRequestCode,
+  isYcRequestCode,
   normalizeUnicodeNfc,
   cleanOpsDocId,
   sanitizeOpsText
@@ -285,6 +287,56 @@ function generateSupportRequestCode(nowMs = Date.now()) {
   return `TT-${tail.slice(-4)}${rand}`;
 }
 
+function ycCounterDocId(dataEnv) {
+  return `yc_request_${dataEnv === 'live' ? 'live' : 'pilot'}`;
+}
+
+function allocateYcRequestCodeFromCounterSnap(tx, dataEnv, counterSnap, nowIso) {
+  const counterId = ycCounterDocId(dataEnv);
+  const cur = counterSnap?.exists && counterSnap.data ? counterSnap.data : {};
+  const startNum = Math.max(1, Number(cur.startNumber) || 1);
+  const prevSeq = Number(cur.currentSeq);
+  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+  const code = formatCtvBookingRequestCode(nextSeq);
+  tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+    counterId,
+    dataEnv: dataEnv === 'live' ? 'live' : 'pilot',
+    prefix: 'YC',
+    startNumber: startNum,
+    currentSeq: nextSeq,
+    updatedAt: nowIso
+  });
+  return code;
+}
+
+async function allocateYcRequestCodeFallback(env, saToken, dataEnv, nowIso, fetcher) {
+  const counterId = ycCounterDocId(dataEnv);
+  const curDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.COUNTERS, counterId, fetcher).catch(() => null);
+  const cur = curDoc?.data && typeof curDoc.data === 'object' ? curDoc.data : {};
+  const startNum = Math.max(1, Number(cur.startNumber) || 1);
+  const prevSeq = Number(cur.currentSeq);
+  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+  const code = formatCtvBookingRequestCode(nextSeq);
+  await fsPatchDoc(env, saToken, OPS_COLLECTIONS.COUNTERS, counterId, {
+    counterId,
+    dataEnv: dataEnv === 'live' ? 'live' : 'pilot',
+    prefix: 'YC',
+    startNumber: startNum,
+    currentSeq: nextSeq,
+    updatedAt: nowIso
+  }, null, fetcher).catch(() => null);
+  return code;
+}
+
+function sanitizePilotRequestForCtv(reqObj) {
+  if (!reqObj || typeof reqObj !== 'object') return reqObj;
+  const copy = { ...reqObj };
+  // Never expose internal staff notes to CTV
+  delete copy.internalNotes;
+  delete copy.internalNote;
+  return copy;
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -350,7 +402,7 @@ export async function onRequestPost(context) {
     const limit = Math.min(200, Math.max(1, Math.floor(Number(body?.limit) || 100)));
 
     const requests = docs
-      .map((d) => ({ requestId: d.id, ...(d.data || {}) }))
+      .map((d) => sanitizePilotRequestForCtv({ requestId: d.id, ...(d.data || {}) }))
       .filter((r) => {
         if (r.isDeleted === true) return false;
         const rUid = String(r.ctvUid || '').trim();
@@ -444,9 +496,11 @@ export async function onRequestPost(context) {
     const linkUrl = `/KLV?tab=ctv_requests&requestId=${encodeURIComponent(requestId)}`;
     const category = isInquiry ? CTV_REQUEST_CATEGORIES.ROOM_INQUIRY : CTV_REQUEST_CATEGORIES.BOOKING_REQUEST;
 
-    const pilotDoc = {
+    const ctvZalo = sanitizeOpsText(body?.ctvZalo || body?.zalo || phone, 32);
+    const pilotDocBase = {
       orderId: requestId,
       requestId,
+      legacyRequestId: requestId,
       requestCode: requestId,
       requestCategory: category,
       category,
@@ -465,6 +519,7 @@ export async function onRequestPost(context) {
       ctvEmail,
       ctvName,
       ctvPhone: phone,
+      ctvZalo,
       guestRepName: guestName,
       guestName,
       name: ctvName,
@@ -488,17 +543,39 @@ export async function onRequestPost(context) {
       salesOverrideMode: routing.salesOverrideMode,
       branchCode: routing.branchCode || '',
       linkedOpsOrderCode: '',
+      linkedOrderCode: '',
       claimedBySalesEmail: '',
+      publicReplies: [],
+      internalNotes: [],
       notificationId,
       createdAt: nowIso,
       updatedAt: nowIso,
       ipHash
     };
 
+    let pilotDoc = { ...pilotDocBase };
+    const ycCounterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, ycCounterDocId('pilot'));
+    const pilotDocName = fsDocName(env, OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId);
+
     try {
       await runFirestoreTransaction(env, saToken, async (tx) => {
+        const snapMap = await tx.batchGet([pilotDocName, ycCounterName]);
+        const existingPilot = snapMap.get(pilotDocName)?.exists ? snapMap.get(pilotDocName).data : null;
+        const allocatedCode = isYcRequestCode(existingPilot?.requestCode)
+          ? String(existingPilot.requestCode).trim().toUpperCase()
+          : allocateYcRequestCodeFromCounterSnap(tx, 'pilot', snapMap.get(ycCounterName), nowIso);
+
+        pilotDoc = {
+          ...(existingPilot && typeof existingPilot === 'object' ? existingPilot : {}),
+          ...pilotDocBase,
+          requestCode: allocatedCode,
+          createdAt: existingPilot?.createdAt || nowIso,
+          updatedAt: nowIso
+        };
+
         tx.set(OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, pilotDoc);
-        writeDeterministicNotificationInTx(tx, {
+        let capturedPilotNotif = null;
+        writeDeterministicNotificationInTx({ set: (_c, _id, doc) => { capturedPilotNotif = doc; } }, {
           dataEnv: 'pilot',
           eventId: requestId,
           recipientKey: salesKey,
@@ -509,16 +586,27 @@ export async function onRequestPost(context) {
           internalOnly: true,
           requestId,
           channel,
-          title: `[PILOT TEST] ${isInquiry ? 'Hỏi phòng' : 'Yêu cầu đặt dịch vụ'} · ${hotelName}`,
-          message: `${ctvName} gửi yêu cầu mẫu Pilot${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Hàng chờ Quản lý)'} · ${priceDisplay}.`,
+          title: `[PILOT TEST] ${allocatedCode} · ${isInquiry ? 'Hỏi phòng' : 'Yêu cầu đặt dịch vụ'} · ${hotelName}`,
+          message: `${ctvName} gửi yêu cầu mẫu Pilot (${allocatedCode})${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Hàng chờ Quản lý)'} · ${priceDisplay}.`,
           linkUrl,
           branchCode: routing.branchCode || '',
           actor: { email: ctvEmail, name: ctvName },
           nowIso
         });
+        if (capturedPilotNotif) {
+          tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
+            ...capturedPilotNotif,
+            requestCode: allocatedCode
+          });
+        }
       }, { fetcher });
     } catch (txErr) {
       if (txErr?.status === 404 && String(txErr?.message || '').startsWith('FS_BEGIN_TX_FAILED')) {
+        const existingPilotDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, fetcher).catch(() => null);
+        const allocatedCode = isYcRequestCode(existingPilotDoc?.data?.requestCode)
+          ? String(existingPilotDoc.data.requestCode).trim().toUpperCase()
+          : await allocateYcRequestCodeFallback(env, saToken, 'pilot', nowIso, fetcher);
+        pilotDoc = { ...pilotDocBase, requestCode: allocatedCode };
         await fsPatchDoc(env, saToken, OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, pilotDoc, null, fetcher);
         await fsPatchDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
           notificationId,
@@ -529,9 +617,10 @@ export async function onRequestPost(context) {
           audience: 'internal',
           internalOnly: true,
           requestId,
+          requestCode: allocatedCode,
           channel,
-          title: `[PILOT TEST] ${isInquiry ? 'Hỏi phòng' : 'Yêu cầu đặt dịch vụ'} · ${hotelName}`,
-          message: `${ctvName} gửi yêu cầu mẫu Pilot${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Hàng chờ Quản lý)'} · ${priceDisplay}.`,
+          title: `[PILOT TEST] ${allocatedCode} · ${isInquiry ? 'Hỏi phòng' : 'Yêu cầu đặt dịch vụ'} · ${hotelName}`,
+          message: `${ctvName} gửi yêu cầu mẫu Pilot (${allocatedCode})${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Hàng chờ Quản lý)'} · ${priceDisplay}.`,
           targetEmail: routing.targetEmail,
           targetRole,
           branchCode: routing.branchCode || '',
@@ -553,6 +642,7 @@ export async function onRequestPost(context) {
       ok: true,
       id: requestId,
       requestId,
+      requestCode: pilotDoc.requestCode,
       dataEnv: 'pilot',
       collection: OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS,
       isPilotTest: true,
@@ -565,7 +655,7 @@ export async function onRequestPost(context) {
       notificationId,
       bellNotified: true,
       linkUrl,
-      request: pilotDoc,
+      request: sanitizePilotRequestForCtv(pilotDoc),
       createdAt: nowIso
     }, 201, corsHeaders);
   }
@@ -884,21 +974,27 @@ export async function onRequestPost(context) {
 
     let existingOrder = null;
     let existingNotif = null;
+    let allocatedRequestCode = '';
     let channelsUsed = [channel];
     let zaloDeliveryStatus = channel === 'zalo' ? 'opened_client_handoff' : '';
     let persistedCreatedAt = nowIso;
+    const ctvZalo = sanitizeOpsText(body?.ctvZalo || body?.zalo || phone, 32);
 
-    const buildOrderAndNotifPayload = (prevOrder, prevNotif) => {
+    const buildOrderAndNotifPayload = (prevOrder, prevNotif, reqCode) => {
       channelsUsed = mergeChannelsUsed(prevOrder?.channelsUsed, channel);
       persistedCreatedAt = prevOrder?.createdAt || nowIso;
       zaloDeliveryStatus = channel === 'zalo'
         ? 'opened_client_handoff'
         : (prevOrder?.zaloDeliveryStatus || '');
+      const resolvedRequestCode = reqCode || prevOrder?.requestCode || orderId;
+      allocatedRequestCode = resolvedRequestCode;
 
       const orderDoc = {
         ...(prevOrder && typeof prevOrder === 'object' ? prevOrder : {}),
         orderId,
         requestId: orderId,
+        legacyRequestId: orderId,
+        requestCode: resolvedRequestCode,
         clientRequestId: providedClientId || orderId,
         idempotencyKey: orderId,
         requestKind: intent,
@@ -912,12 +1008,14 @@ export async function onRequestPost(context) {
         quoteVersion,
         orderCode: prevOrder?.orderCode || '',
         linkedOpsOrderCode: prevOrder?.linkedOpsOrderCode || '',
+        linkedOrderCode: prevOrder?.linkedOrderCode || prevOrder?.linkedOpsOrderCode || '',
         ctvType: ctvUid ? 'REGISTERED' : 'ACCESS_CODE',
         ctvId,
         ctvUid,
         ctvEmail,
         ctvName,
         ctvPhone: phone,
+        ctvZalo: ctvZalo || prevOrder?.ctvZalo || '',
         guestName: guestName || prevOrder?.guestName || '',
         name: contactName || ctvName,
         phone,
@@ -948,6 +1046,8 @@ export async function onRequestPost(context) {
         assignmentStatus: routing.assignmentStatus,
         salesOverrideMode: routing.salesOverrideMode,
         zaloDeliveryStatus,
+        publicReplies: Array.isArray(prevOrder?.publicReplies) ? prevOrder.publicReplies : [],
+        internalNotes: Array.isArray(prevOrder?.internalNotes) ? prevOrder.internalNotes : [],
         notificationId,
         dataEnv,
         createdAt: persistedCreatedAt,
@@ -956,6 +1056,7 @@ export async function onRequestPost(context) {
       };
 
       const notifExtra = {
+        requestCode: resolvedRequestCode,
         requestKind: intent,
         entryPoint,
         quoteCode: orderDoc.quoteCode,
@@ -971,18 +1072,25 @@ export async function onRequestPost(context) {
       return { orderDoc, notifExtra };
     };
 
+    const ycCounterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, ycCounterDocId(dataEnv));
+
     try {
       await runFirestoreTransaction(env, saToken, async (tx) => {
         const orderName = fsDocName(env, 'portal_orders', orderId);
         const notifName = fsDocName(env, OPS_COLLECTIONS.NOTIFICATIONS, notificationId);
-        const snapMap = await tx.batchGet([orderName, notifName]);
+        const snapMap = await tx.batchGet([orderName, notifName, ycCounterName]);
         existingOrder = snapMap.get(orderName)?.exists ? snapMap.get(orderName).data : null;
         existingNotif = snapMap.get(notifName)?.exists ? snapMap.get(notifName).data : null;
 
-        const { orderDoc, notifExtra } = buildOrderAndNotifPayload(existingOrder, existingNotif);
+        const reqCode = isYcRequestCode(existingOrder?.requestCode)
+          ? String(existingOrder.requestCode).trim().toUpperCase()
+          : allocateYcRequestCodeFromCounterSnap(tx, dataEnv, snapMap.get(ycCounterName), nowIso);
+
+        const { orderDoc, notifExtra } = buildOrderAndNotifPayload(existingOrder, existingNotif, reqCode);
         tx.set('portal_orders', orderId, orderDoc);
 
-        const baseNotif = writeDeterministicNotificationInTx(tx, {
+        let baseNotif = null;
+        writeDeterministicNotificationInTx({ set: (_c, _id, doc) => { baseNotif = doc; } }, {
           dataEnv,
           eventId: orderId,
           recipientKey: salesKey,
@@ -1016,7 +1124,10 @@ export async function onRequestPost(context) {
         const prevNotifDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, fetcher).catch(() => null);
         existingOrder = prevOrderDoc?.data || null;
         existingNotif = prevNotifDoc?.data || null;
-        const { orderDoc, notifExtra } = buildOrderAndNotifPayload(existingOrder, existingNotif);
+        const reqCode = isYcRequestCode(existingOrder?.requestCode)
+          ? String(existingOrder.requestCode).trim().toUpperCase()
+          : await allocateYcRequestCodeFallback(env, saToken, dataEnv, nowIso, fetcher);
+        const { orderDoc, notifExtra } = buildOrderAndNotifPayload(existingOrder, existingNotif, reqCode);
         try {
           await fsPatchDoc(env, saToken, 'portal_orders', orderId, orderDoc, null, fetcher);
         } catch {
@@ -1106,6 +1217,7 @@ export async function onRequestPost(context) {
       ok: true,
       id: orderId,
       requestId: orderId,
+      requestCode: allocatedRequestCode || existingOrder?.requestCode || orderId,
       idempotencyKey: orderId,
       idempotentReplay,
       requestKind: intent,
