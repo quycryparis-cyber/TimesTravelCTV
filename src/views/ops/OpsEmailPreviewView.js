@@ -950,6 +950,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             bankAccounts: Array.isArray(bankAccounts) ? bankAccounts : [],
             allowOverRemaining: true,
             pendingAttach: params.pendingAttach === true || detailOrder.pendingAttach === true || !qrOrderCode || /^PENDING/i.test(qrOrderCode),
+            opsClient: ctx.client,
+            payerType: String(detailOrder.customerType || '').trim().toUpperCase() === 'CTV' ? 'CTV' : 'CUSTOMER',
+            touchpoint: 'quick_order_email_preview',
             doc,
             onToast: typeof ctx.onToast === 'function' ? ctx.onToast : null
           });

@@ -952,4 +952,30 @@ export class OpsClient {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'tag_commit_pool_bank_tx', ...p } });
   }
+
+  // v6.8.39 (Tingee Dynamic VietQR + Pay by Bank + Webhook Integration)
+  getTingeeConfigStatus(opts = {}) {
+    const p = opts && typeof opts === 'object' ? { ...opts } : {};
+    return this._request('/api/tingee-payment', { method: 'POST', body: { action: 'config_status', ...p } });
+  }
+  createTingeeDynamicQr(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/tingee-payment', { method: 'POST', body: { action: 'create_dynamic_qr', ...p } });
+  }
+  getTingeeQrStatus(paymentIntentId, opts = {}) {
+    const p = opts && typeof opts === 'object' ? { ...opts } : {};
+    return this._request('/api/tingee-payment', { method: 'POST', body: { action: 'get_qr_status', paymentIntentId, ...p } });
+  }
+  cancelTingeeQr(paymentIntentId, opts = {}) {
+    const p = opts && typeof opts === 'object' ? { ...opts } : {};
+    return this._request('/api/tingee-payment', { method: 'POST', body: { action: 'cancel_qr', paymentIntentId, ...p } });
+  }
+  listOrderTingeeQrs(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/tingee-payment', { method: 'POST', body: { action: 'list_order_qr_intents', ...f } });
+  }
+  syncTingeePagingTransactions(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/tingee-payment', { method: 'POST', body: { action: 'sync_paging_transactions', ...p } });
+  }
 }

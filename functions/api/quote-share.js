@@ -144,11 +144,66 @@ function stripForbiddenKeysDeep(value, depth = 0) {
   return value;
 }
 
+function sanitizePaymentQrBlock(rawQr, allowPaymentQr = false) {
+  if (!allowPaymentQr || !rawQr || typeof rawQr !== 'object' || rawQr.enabled !== true) return null;
+  const amount = Math.round(Number(rawQr.amount) || 0);
+  const qrCode = sanitizeOpsText(rawQr.qrCode || rawQr.qrPayload || '', 600);
+  if (amount <= 0 || !qrCode) return null;
+  const rawImg = String(rawQr.qrCodeImage || '').trim();
+  const safeImg = (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]{16,160000}$/.test(rawImg) || /^https:\/\/[^\s"'<>]{8,400}$/i.test(rawImg))
+    ? rawImg
+    : '';
+  const safeApps = (Array.isArray(rawQr.deeplinks?.apps) ? rawQr.deeplinks.apps : [])
+    .slice(0, 10)
+    .map((app) => ({
+      id: sanitizeOpsText(app?.id || '', 24),
+      code: sanitizeOpsText(app?.code || '', 16),
+      name: sanitizeOpsText(app?.name || '', 40),
+      url: /^https:\/\/[^\s"'<>]{8,1200}$/i.test(String(app?.url || '').trim()) ? String(app.url).trim() : ''
+    }))
+    .filter((a) => a.name && a.url);
+  const universalUrl = /^https:\/\/[^\s"'<>]{8,1200}$/i.test(String(rawQr.deeplinks?.universalUrl || '').trim())
+    ? String(rawQr.deeplinks.universalUrl).trim()
+    : '';
+
+  return {
+    enabled: true,
+    provider: 'TINGEE',
+    paymentIntentId: sanitizeOpsText(rawQr.paymentIntentId || '', 96),
+    orderCode: sanitizeOpsText(rawQr.orderCode || '', 48).toUpperCase(),
+    quoteCode: sanitizeOpsText(rawQr.quoteCode || '', 48).toUpperCase(),
+    amount,
+    displayAmount: sanitizeOpsText(rawQr.displayAmount || `${amount.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')}đ`, 60),
+    memo: sanitizeOpsText(rawQr.memo || '', 60),
+    bankName: sanitizeOpsText(rawQr.bankName || 'MB Bank (Ngân hàng Quân đội)', 64),
+    bankBin: sanitizeOpsText(rawQr.bankBin || '970422', 16),
+    accountNumber: sanitizeOpsText(rawQr.accountNumber || '9991995119999', 32),
+    accountHolder: sanitizeOpsText(rawQr.accountHolder || 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM', 80),
+    qrCode,
+    qrCodeImage: safeImg,
+    expiresAt: sanitizeOpsText(rawQr.expiresAt || '', 40),
+    simulatedUat: rawQr.simulatedUat === true,
+    deeplinks: (universalUrl || safeApps.length) ? { universalUrl, apps: safeApps } : null
+  };
+}
+
+function canUserAttachPaymentQr(user = null) {
+  if (!user || user.isQuickCode === true || user.isCtv === true) return false;
+  const role = String(user.staffRole || user.role || '').trim().toLowerCase();
+  if (role === 'ctv') return false;
+  return Boolean(
+    user.isSuperAdmin === true
+    || user.isAdmin === true
+    || user.canAccessOps === true
+    || ['super_admin', 'admin', 'manager', 'sales', 'accountant', 'ops', 'product'].includes(role)
+  );
+}
+
 /**
  * Strictly whitelist & freeze ONLY customer-safe selling quote fields.
  * Guarantees 0 leakage of CTV price, NET, profit, markup, actualPaid, or internal notes.
  */
-export function sanitizePublicQuoteSnapshot(raw = {}) {
+export function sanitizePublicQuoteSnapshot(raw = {}, { allowPaymentQr = false } = {}) {
   const src = stripForbiddenKeysDeep(raw && typeof raw === 'object' ? raw : {});
   const quoteType = String(src.quoteType || 'combo').trim().toLowerCase() === 'hotel' ? 'hotel' : 'combo';
   const brandName = scrubLineText(src.brandName || '', 80);
@@ -257,7 +312,8 @@ export function sanitizePublicQuoteSnapshot(raw = {}) {
     ) || 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và dịch vụ tại thời điểm đặt.',
     senderName: scrubLineText(src.senderName || '', 80),
     senderPhone: '',
-    albumUrl: sanitizeOpsText(src.albumUrl || '', 300)
+    albumUrl: sanitizeOpsText(src.albumUrl || '', 300),
+    paymentQr: sanitizePaymentQrBlock(raw?.paymentQr, allowPaymentQr)
   };
 }
 
@@ -742,7 +798,7 @@ export async function onRequestPost(context) {
     }
 
     if (action === 'issue_code') {
-      const snapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {});
+      const snapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {}, { allowPaymentQr: canUserAttachPaymentQr(user) });
       const internalMeta = sanitizeInternalQuoteMeta(body?.internalMeta || body?.meta, body, snapshot, user);
       if (!snapshot.quoteText && !snapshot.hotelName && !snapshot.rooms.length && !internalMeta.hotels.length) {
         return jsonResponse(
@@ -905,7 +961,7 @@ export async function onRequestPost(context) {
     }
 
     if (action === 'create_or_publish') {
-      const snapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {});
+      const snapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {}, { allowPaymentQr: canUserAttachPaymentQr(user) });
       const internalMeta = sanitizeInternalQuoteMeta(body?.internalMeta || body?.meta, body, snapshot, user);
       if (!snapshot.quoteText && !snapshot.hotelName && !snapshot.rooms.length) {
         return jsonResponse(
@@ -1058,7 +1114,7 @@ export async function onRequestPost(context) {
       if (!shareToken) {
         return jsonResponse({ ok: false, error: 'SHARE_TOKEN_REQUIRED' }, 400, corsHeaders);
       }
-      const nextSnapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {});
+      const nextSnapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {}, { allowPaymentQr: canUserAttachPaymentQr(user) });
       const nowIso = new Date().toISOString();
 
       const updated = await runFirestoreTransaction(env, saToken, async (tx) => {

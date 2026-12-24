@@ -156,6 +156,51 @@ export const SCOPED_PDF_CSS = `
   font-size: 11.5px;
   color: #CFE0DA;
 }
+.tt-pdf-top-payqr {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #FFFDF7;
+  border: 1.5px solid #D97706;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.tt-pdf-top-payqr-img {
+  flex: 0 0 auto;
+  padding: 6px;
+  background: #FFFFFF;
+  border: 1px solid #E5E7EB;
+  border-radius: 8px;
+  line-height: 0;
+}
+.tt-pdf-top-payqr-img img, .tt-pdf-top-payqr-img svg {
+  display: block;
+  width: 118px;
+  height: 118px;
+}
+.tt-pdf-top-payqr-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  color: #1F2937;
+  line-height: 1.45;
+}
+.tt-pdf-top-payqr-eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #9A3412;
+}
+.tt-pdf-top-payqr-amount {
+  font-size: 19px;
+  font-weight: 800;
+  color: #7A1638;
+  margin: 2px 0 5px;
+  font-variant-numeric: tabular-nums;
+}
 .tt-pdf-sec {
   display: flex;
   flex-direction: column;
@@ -1174,6 +1219,38 @@ function normalizeStayPdfNightBreakdown(vm) {
  * Builds paginated A4 DOM container for Room Stay Quote (Mục 8, 9, 11).
  * Mục 11.3: Omits "ĐIỀU KIỆN ÁP DỤNG" column completely.
  */
+function buildPdfTopPaymentQrNode(doc, paymentQr) {
+  if (!paymentQr || paymentQr.enabled !== true || !paymentQr.qrCode) return null;
+  const amount = Math.round(Number(paymentQr.amount) || 0);
+  if (amount <= 0) return null;
+  const mk = createDomHelper(doc);
+  const box = mk('div', undefined, 'tt-pdf-top-payqr');
+  box.setAttribute('data-pdf-top-payment-qr', '1');
+
+  const imgWrap = mk('div', undefined, 'tt-pdf-top-payqr-img');
+  if (paymentQr.qrCodeImage) {
+    const img = doc.createElement('img');
+    img.src = String(paymentQr.qrCodeImage);
+    img.alt = 'Mã VietQR thanh toán';
+    imgWrap.append(img);
+  } else if (paymentQr.qrSvg && /^<svg[\s>]/i.test(String(paymentQr.qrSvg).trim())) {
+    imgWrap.innerHTML = String(paymentQr.qrSvg).trim();
+  } else {
+    return null;
+  }
+
+  const info = mk('div', undefined, 'tt-pdf-top-payqr-info');
+  info.append(
+    mk('div', 'THANH TOÁN NHANH QUA VIETQR', 'tt-pdf-top-payqr-eyebrow'),
+    mk('div', String(paymentQr.displayAmount || formatVndDot(amount)), 'tt-pdf-top-payqr-amount'),
+    mk('div', `Ngân hàng: ${paymentQr.bankName || 'MB Bank (Ngân hàng Quân đội)'} · STK: ${paymentQr.accountNumber || '9991995119999'}`),
+    mk('div', `Chủ tài khoản: ${paymentQr.accountHolder || 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM'}`),
+    paymentQr.memo ? mk('div', `Nội dung chuyển khoản: ${paymentQr.memo}`) : null
+  );
+  box.append(imgWrap, info);
+  return box;
+}
+
 export function buildStayQuotePdfDocument({
   vm,
   policies = { includes: [], childrenAndSurcharges: [], conditions: [] },
@@ -1181,6 +1258,7 @@ export function buildStayQuotePdfDocument({
   senderName = '',
   senderPhone = '',
   branding = null,
+  paymentQr = null,
   createdAt = new Date(),
   doc = globalThis.document
 } = {}) {
@@ -1488,7 +1566,8 @@ export function buildStayQuotePdfDocument({
   }
 
   const pageBlocksList = [];
-  const firstPageBlocks = [sec01];
+  const topQrNode = buildPdfTopPaymentQrNode(doc, paymentQr);
+  const firstPageBlocks = topQrNode ? [topQrNode, sec01] : [sec01];
 
   if (rowChunks.length <= 1) {
     const sec02 = makeSection(doc, '02', 'Chi tiết chi phí');
@@ -1572,6 +1651,7 @@ export function buildComboQuotePdfDocument({
   sanitizedPayload,
   policies = { includes: [], childrenAndSurcharges: [], conditions: [] },
   branding = null,
+  paymentQr = null,
   createdAt = null,
   doc = globalThis.document
 } = {}) {
@@ -1773,16 +1853,17 @@ export function buildComboQuotePdfDocument({
     ? 'Các phương án báo giá:'
     : (useRoomPricingRows && !p.isCombo ? 'Giá phòng:' : (isSinglePricedGroup ? 'Giá combo' : 'Giá combo:'));
   const pageBlocksList = [];
+  const topComboQrNode = buildPdfTopPaymentQrNode(doc, paymentQr || p.paymentQr || null);
   if (rowChunks.length <= 1) {
     const sec02 = makeSection(doc, '02', sec02Title);
     if (rowChunks.length === 1) sec02.append(buildComboPriceListNode(rowChunks[0]));
     const totalNode = buildComboTotalNode();
     if (totalNode) sec02.append(totalNode);
-    pageBlocksList.push([sec01, sec02]);
+    pageBlocksList.push(topComboQrNode ? [topComboQrNode, sec01, sec02] : [sec01, sec02]);
   } else {
     const sec02First = makeSection(doc, '02', sec02Title);
     sec02First.append(buildComboPriceListNode(rowChunks[0]));
-    pageBlocksList.push([sec01, sec02First]);
+    pageBlocksList.push(topComboQrNode ? [topComboQrNode, sec01, sec02First] : [sec01, sec02First]);
     for (let i = 1; i < rowChunks.length; i++) {
       const sec02Cont = makeSection(doc, '02', 'Giá combo (tiếp)');
       sec02Cont.append(buildComboPriceListNode(rowChunks[i]));
@@ -1837,6 +1918,7 @@ export function buildGenericServiceQuotePdfDocument({
   rows = [],
   notes = [],
   branding = null,
+  paymentQr = null,
   senderName = '',
   senderPhone = '',
   createdAt = new Date(),
@@ -1974,6 +2056,7 @@ export function buildGenericServiceQuotePdfDocument({
   wrapper.append(mk('style', SCOPED_PDF_CSS, 'tt-pdf-scoped-css'));
 
   const totalPages = pageBlocksList.length;
+  const topGenericQrNode = buildPdfTopPaymentQrNode(doc, paymentQr);
   pageBlocksList.forEach((blocks, idx) => {
     const { page, main } = buildPageShell(doc, {
       docKind,
@@ -1988,6 +2071,7 @@ export function buildGenericServiceQuotePdfDocument({
       pageIndex: idx + 1,
       totalPages
     });
+    if (idx === 0 && topGenericQrNode) main.append(topGenericQrNode);
     for (const blk of blocks) main.append(blk);
     wrapper.append(page);
   });
@@ -2226,6 +2310,7 @@ export async function exportStayQuotePdf({
   senderName = '',
   senderPhone = '',
   branding = null,
+  paymentQr = null,
   filename = '',
   createdAt = new Date(),
   onStatus = null,
@@ -2240,6 +2325,7 @@ export async function exportStayQuotePdf({
     senderName,
     senderPhone,
     branding,
+    paymentQr,
     createdAt,
     doc
   });
@@ -2258,6 +2344,7 @@ export async function exportComboQuotePdf({
   sanitizedPayload,
   policies = { includes: [], childrenAndSurcharges: [], conditions: [] },
   branding = null,
+  paymentQr = null,
   filename = '',
   createdAt = null,
   onStatus = null,
@@ -2269,6 +2356,7 @@ export async function exportComboQuotePdf({
     sanitizedPayload,
     policies,
     branding,
+    paymentQr,
     createdAt: effDate,
     doc
   });
@@ -2294,6 +2382,7 @@ export async function exportGenericServiceQuotePdf({
   rows = [],
   notes = [],
   branding = null,
+  paymentQr = null,
   senderName = '',
   senderPhone = '',
   filename = '',
@@ -2310,6 +2399,7 @@ export async function exportGenericServiceQuotePdf({
     rows,
     notes,
     branding,
+    paymentQr,
     senderName,
     senderPhone,
     createdAt,

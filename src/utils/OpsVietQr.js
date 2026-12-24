@@ -36,6 +36,14 @@ export function filterQrEligibleBankAccounts(bankAccounts = []) {
   return (Array.isArray(bankAccounts) ? bankAccounts : []).filter((acc) => acc && isQrCtvEligibleAccount(acc));
 }
 
+export const OFFICIAL_COMPANY_MB_ACCOUNT = Object.freeze({
+  bankBin: '970422',
+  bankName: 'MB Bank (Ngân hàng Quân đội)',
+  accountNumber: '9991995119999',
+  accountHolder: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM',
+  accountGroup: 'COMPANY_BANK'
+});
+
 export const PILOT_MOCK_BANK_ACCOUNT = Object.freeze({
   bankBin: '970400',
   bankName: 'NGÂN HÀNG MẪU TEST PILOT',
@@ -43,6 +51,64 @@ export const PILOT_MOCK_BANK_ACCOUNT = Object.freeze({
   accountHolder: 'MAU TEST PILOT TIMES TRAVEL',
   accountGroup: 'COMPANY_BANK'
 });
+
+/**
+ * Checks whether the current browser session belongs to Sales / Internal Staff (NOT CTV / quick code).
+ * Rule #2 & #4: CTV NEVER sees or triggers QR creation controls.
+ */
+export function isSalesQrCreatorSession(explicitRole = '') {
+  const roleStr = String(explicitRole || '').trim().toLowerCase();
+  if (roleStr) {
+    if (roleStr === 'ctv' || roleStr === 'quick_code' || roleStr === 'guest') return false;
+    return ['super_admin', 'admin', 'manager', 'sales', 'accountant', 'ops', 'product', 'staff'].includes(roleStr);
+  }
+  try {
+    const win = globalThis?.window;
+    if (!win) return false;
+    if (win.__ttIsCtvSession === true) return false;
+    const mode = String(win.__ttSessionRole || globalThis?.sessionStorage?.getItem('tt_access_mode') || '').trim().toLowerCase();
+    if (mode === 'ctv' || mode === 'quick_code' || mode === 'access_code' || mode === 'guest') return false;
+    if (['admin', 'super_admin', 'manager', 'sales', 'accountant', 'ops', 'product', 'staff'].includes(mode)) return true;
+    const roleObj = win.__ttCurrentStaffRole || win.__ttOpsActor?.staffRole || '';
+    const r = String(roleObj || '').trim().toLowerCase();
+    if (r && r !== 'ctv') return ['super_admin', 'admin', 'manager', 'sales', 'accountant', 'ops', 'product'].includes(r);
+  } catch (_) {}
+  return false;
+}
+
+export function buildClientPayByBankDeeplinks({
+  bankBin = OFFICIAL_COMPANY_MB_ACCOUNT.bankBin,
+  accountNumber = OFFICIAL_COMPANY_MB_ACCOUNT.accountNumber,
+  accountHolder = OFFICIAL_COMPANY_MB_ACCOUNT.accountHolder,
+  amount = 0,
+  memo = ''
+} = {}) {
+  const cleanBin = String(bankBin || OFFICIAL_COMPANY_MB_ACCOUNT.bankBin).replace(/\D/g, '');
+  const cleanAcc = String(accountNumber || OFFICIAL_COMPANY_MB_ACCOUNT.accountNumber).replace(/\s+/g, '');
+  const intAmt = Math.max(0, Math.round(Number(amount) || 0));
+  const cleanMemo = normalizeMemoAscii(memo).replace(/\s+/g, '');
+  const params = new URLSearchParams({
+    ba: `${cleanAcc}@${cleanBin}`,
+    am: String(intAmt),
+    tn: cleanMemo,
+    bn: String(accountHolder || OFFICIAL_COMPANY_MB_ACCOUNT.accountHolder).slice(0, 64)
+  });
+  const banks = [
+    { id: 'mb', code: 'MBB', name: 'MB Bank' },
+    { id: 'vcb', code: 'VCB', name: 'Vietcombank' },
+    { id: 'tcb', code: 'TCB', name: 'Techcombank' },
+    { id: 'acb', code: 'ACB', name: 'ACB ONE' },
+    { id: 'bidv', code: 'BIDV', name: 'BIDV' },
+    { id: 'vpb', code: 'VPB', name: 'VPBank' }
+  ];
+  return {
+    universalUrl: `https://dl.vietqr.io/pay?app=mb&${params.toString()}`,
+    apps: banks.map((b) => ({
+      ...b,
+      url: `https://dl.vietqr.io/pay?app=${encodeURIComponent(b.id)}&${params.toString()}`
+    }))
+  };
+}
 
 function tlv(id, value) {
   const s = String(value ?? '');
@@ -122,10 +188,13 @@ export function buildVietQrPayload({
   let isPilotMock = true;
 
   if (isLive) {
-    const bin = String(bankAccount?.bankBin || bankAccount?.bin || '').replace(/\D/g, '').slice(0, 6);
-    const acc = String(bankAccount?.accountNumber || bankAccount?.accountNo || '').replace(/\s+/g, '').slice(0, 24);
-    const holder = String(bankAccount?.accountHolder || bankAccount?.ownerName || 'TIMES TRAVEL').trim().slice(0, 64);
-    const bName = String(bankAccount?.bankName || 'Ngân hàng công ty').trim().slice(0, 64);
+    const resolvedSrc = (bankAccount && (bankAccount.bankBin || bankAccount.bin) && (bankAccount.accountNumber || bankAccount.accountNo))
+      ? bankAccount
+      : OFFICIAL_COMPANY_MB_ACCOUNT;
+    const bin = String(resolvedSrc.bankBin || resolvedSrc.bin || '').replace(/\D/g, '').slice(0, 6);
+    const acc = String(resolvedSrc.accountNumber || resolvedSrc.accountNo || '').replace(/\s+/g, '').slice(0, 24);
+    const holder = String(resolvedSrc.accountHolder || resolvedSrc.ownerName || OFFICIAL_COMPANY_MB_ACCOUNT.accountHolder).trim().slice(0, 64);
+    const bName = String(resolvedSrc.bankName || OFFICIAL_COMPANY_MB_ACCOUNT.bankName).trim().slice(0, 64);
     if (bin.length !== 6 || !acc) {
       return {
         ok: false,
@@ -540,15 +609,16 @@ export function openOrderPaymentQrModal({
   dataEnv = 'pilot',
   bankAccounts = [],
   allowOverRemaining = false,
+  opsClient = null,
+  payerType = '',
+  touchpoint = 'order_detail',
   doc = globalThis.document,
   onToast = null
 } = {}) {
   if (!doc) return null;
   const orderCode = String(order.orderCode || '').trim().toUpperCase();
-  const remaining = Math.max(0, Math.round(Number(order.remainingReceivable ?? Math.max(0, (Number(order.totalReceivable) || 0) - (Number(order.actualReceived) || 0))) || 0));
   const companyBanks = filterQrEligibleBankAccounts(bankAccounts);
-  const defaultBank = companyBanks.length ? companyBanks[0] : null;
-  const isLive = String(dataEnv || 'pilot').toLowerCase() === 'live';
+  const defaultBank = companyBanks.length ? companyBanks[0] : OFFICIAL_COMPANY_MB_ACCOUNT;
 
   const backdrop = doc.createElement('div');
   backdrop.className = 'tt-ol-modal-backdrop';
@@ -558,13 +628,16 @@ export function openOrderPaymentQrModal({
 
   const modal = doc.createElement('div');
   modal.className = 'tt-ol-modal';
-  modal.style.maxWidth = '460px';
+  modal.style.maxWidth = '500px';
 
   const head = doc.createElement('div');
   head.className = 'tt-ol-modal-head';
   const title = doc.createElement('h3');
   title.className = 'tt-ol-modal-title';
-  title.textContent = `QR thanh toán · ${orderCode || 'Chờ gắn mã'}`;
+  const isCtvPricing = String(payerType || order.customerType || '').trim().toUpperCase() === 'CTV';
+  title.textContent = isCtvPricing
+    ? `QR Tingee (giá CTV) · ${orderCode || 'Chờ gắn mã'}`
+    : `QR thanh toán Tingee · ${orderCode || 'Chờ gắn mã'}`;
   const closeBtn = doc.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'ops-btn ops-btn-ghost ops-btn-sm';
@@ -581,9 +654,12 @@ export function openOrderPaymentQrModal({
     container: body,
     order,
     dataEnv,
-    bankAccounts: defaultBank ? [defaultBank] : [],
+    bankAccounts: defaultBank ? [defaultBank] : [OFFICIAL_COMPANY_MB_ACCOUNT],
     allowOverRemaining: Boolean(allowOverRemaining),
     hideHeader: true,
+    opsClient,
+    payerType: isCtvPricing ? 'CTV' : 'CUSTOMER',
+    touchpoint,
     doc,
     onToast
   });
@@ -614,6 +690,9 @@ export function mountInlineOrderPaymentQr({
   allowOverRemaining = false,
   pendingAttach = false,
   hideHeader = false,
+  opsClient = null,
+  payerType = 'CUSTOMER',
+  touchpoint = 'order_detail',
   doc = globalThis.document,
   onToast = null
 } = {}) {
@@ -703,8 +782,23 @@ export function mountInlineOrderPaymentQr({
   qrInfo.dataset.qrInfoLine = '1';
   qrInfo.style.cssText = 'font-size:12.5px;color:#374151;text-align:center;line-height:1.5;';
 
+  const tingeeStatusLine = doc.createElement('div');
+  tingeeStatusLine.dataset.tingeeStatusLine = '1';
+  tingeeStatusLine.className = 'ops-help';
+  tingeeStatusLine.style.cssText = 'text-align:center;color:#0F766E;font-weight:600;';
+  tingeeStatusLine.hidden = true;
+
+  const deeplinkRow = doc.createElement('div');
+  deeplinkRow.dataset.payByBankRow = '1';
+  deeplinkRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;justify-content:center;';
+
   const actions = doc.createElement('div');
   actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;';
+  const issueTingeeBtn = doc.createElement('button');
+  issueTingeeBtn.type = 'button';
+  issueTingeeBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+  issueTingeeBtn.dataset.tingeeCreateDynamicQr = '1';
+  issueTingeeBtn.textContent = 'Tạo QR động Tingee';
   const copyMemoBtn = doc.createElement('button');
   copyMemoBtn.type = 'button';
   copyMemoBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
@@ -712,23 +806,44 @@ export function mountInlineOrderPaymentQr({
   copyMemoBtn.textContent = 'Sao chép nội dung CK';
   const dlPngBtn = doc.createElement('button');
   dlPngBtn.type = 'button';
-  dlPngBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+  dlPngBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
   dlPngBtn.dataset.qrDownloadPng = '1';
   dlPngBtn.textContent = 'Tải ảnh QR (PNG)';
-  actions.append(copyMemoBtn, dlPngBtn);
+  if (opsClient && typeof opsClient.createTingeeDynamicQr === 'function') {
+    actions.append(issueTingeeBtn, copyMemoBtn, dlPngBtn);
+  } else {
+    actions.append(copyMemoBtn, dlPngBtn);
+  }
 
   const note = doc.createElement('div');
   note.className = 'ops-help';
-  note.textContent = 'Lưu ý: Tạo hoặc quét mã QR không đồng nghĩa hệ thống đã ghi nhận thu tiền và không tự đính kèm vào email NCC. Kế toán chỉ lập Phiếu thu sau khi xác minh tiền thực vào tài khoản.';
+  note.textContent = 'Lưu ý: Tài khoản nhận cố định MB Bank 9991995119999 — CÔNG TY TNHH TIMES TRAVEL VIỆT NAM. Đổi số tiền sẽ tự hủy QR cũ và tạo QR mới (không làm thay đổi Tổng phải thu đơn). Không tự đính kèm QR này vào email gửi NCC.';
 
-  root.append(amtWrap, bankWrap, qrHost, qrInfo, actions, note);
+  root.append(amtWrap, bankWrap, qrHost, qrInfo, tingeeStatusLine, deeplinkRow, actions, note);
   container.appendChild(root);
 
   let currentResult = null;
+  let activeTingeeIntent = null;
+
+  const renderDeeplinks = (dlObj) => {
+    deeplinkRow.innerHTML = '';
+    const apps = Array.isArray(dlObj?.apps) ? dlObj.apps.slice(0, 6) : [];
+    for (const app of apps) {
+      const a = doc.createElement('a');
+      a.href = app.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.className = 'ops-btn ops-btn-ghost ops-btn-sm';
+      a.style.cssText = 'font-size:12px;padding:4px 9px;border:1px solid #D1D5DB;border-radius:8px;text-decoration:none;';
+      a.textContent = `Mở ${app.name}`;
+      deeplinkRow.appendChild(a);
+    }
+  };
+
   const renderQr = (val) => {
     const built = buildVietQrPayload({
       dataEnv,
-      bankAccount: defaultBank,
+      bankAccount: defaultBank || OFFICIAL_COMPANY_MB_ACCOUNT,
       amount: val ?? 0,
       orderCode,
       remainingReceivable: allowOverRemaining ? null : remaining,
@@ -740,15 +855,75 @@ export function mountInlineOrderPaymentQr({
       amtErr.hidden = false;
       qrHost.innerHTML = '';
       qrInfo.textContent = built.message;
+      deeplinkRow.innerHTML = '';
       dlPngBtn.disabled = true;
+      issueTingeeBtn.disabled = true;
       return;
     }
     amtErr.hidden = true;
     bankInp.value = `${built.bankAccountUsed.bankName} · ${built.bankAccountUsed.accountNumber} (${built.bankAccountUsed.accountHolder})`;
     qrHost.innerHTML = renderVietQrSvg(built.qrPayload, { sizePx: 224, quietModules: 4 });
     qrInfo.textContent = `Số tiền: ${formatVndDot(built.amount)} · Nội dung CK: ${built.memo}`;
+    renderDeeplinks(buildClientPayByBankDeeplinks({
+      bankBin: built.bankAccountUsed.bankBin,
+      accountNumber: built.bankAccountUsed.accountNumber,
+      accountHolder: built.bankAccountUsed.accountHolder,
+      amount: built.amount,
+      memo: built.memo
+    }));
     dlPngBtn.disabled = false;
+    issueTingeeBtn.disabled = false;
   };
+
+  issueTingeeBtn.addEventListener('click', async () => {
+    if (!currentResult?.ok || !opsClient || typeof opsClient.createTingeeDynamicQr !== 'function') return;
+    issueTingeeBtn.disabled = true;
+    issueTingeeBtn.textContent = 'Đang tạo QR Tingee...';
+    try {
+      const res = await opsClient.createTingeeDynamicQr({
+        orderCode,
+        amount: currentResult.amount,
+        payerType,
+        touchpoint,
+        dataEnv,
+        ...(activeTingeeIntent?.paymentIntentId ? { replaceIntentId: activeTingeeIntent.paymentIntentId } : {})
+      });
+      activeTingeeIntent = res;
+      const qrStr = String(res.qrCode || currentResult.qrPayload || '');
+      if (qrStr) {
+        currentResult = {
+          ...currentResult,
+          qrPayload: qrStr,
+          amount: Math.round(Number(res.amount) || currentResult.amount),
+          memo: res.memo || currentResult.memo,
+          paymentIntentId: res.paymentIntentId || '',
+          billId: res.billId || '',
+          tingeeEnv: res.tingeeEnv || 'uat',
+          simulatedUat: res.simulatedUat === true
+        };
+        qrHost.innerHTML = res.qrCodeImage
+          ? `<img src="${res.qrCodeImage}" alt="Mã VietQR Tingee" style="width:224px;height:224px;display:block;">`
+          : renderVietQrSvg(qrStr, { sizePx: 224, quietModules: 4 });
+      }
+      if (res.companyAccount) {
+        bankInp.value = `${res.companyAccount.bankDisplayName || res.companyAccount.bankName || 'MB Bank'} · ${res.qrAccount || res.companyAccount.accountNumber} (${res.companyAccount.accountHolder || OFFICIAL_COMPANY_MB_ACCOUNT.accountHolder})`;
+      }
+      if (res.deeplinks) renderDeeplinks(res.deeplinks);
+      const replacedNote = Array.isArray(res.replacedIntentIds) && res.replacedIntentIds.length
+        ? ` · Đã hủy ${res.replacedIntentIds.length} mã QR cũ`
+        : '';
+      tingeeStatusLine.textContent = `QR Tingee (${res.simulatedUat ? 'UAT mô phỏng' : String(res.tingeeEnv || 'UAT').toUpperCase()}) · Mã: ${res.billId || res.paymentIntentId}${replacedNote}`;
+      tingeeStatusLine.hidden = false;
+      onToast?.(`Đã tạo mã QR Tingee ${formatVndDot(res.amount || currentResult.amount)} cho đơn ${orderCode}.`, 'success');
+    } catch (err) {
+      amtErr.textContent = err?.message || 'Không tạo được mã QR Tingee.';
+      amtErr.hidden = false;
+      onToast?.(amtErr.textContent, 'error');
+    } finally {
+      issueTingeeBtn.disabled = false;
+      issueTingeeBtn.textContent = activeTingeeIntent ? 'Đổi số tiền / Tạo QR mới' : 'Tạo QR động Tingee';
+    }
+  });
 
   const vndCtrl = bindVndMoneyInput(amtInp, {
     allowEmpty: allowOverRemaining,
@@ -833,6 +1008,260 @@ export function mountInlineOrderPaymentQr({
       vndCtrl.destroy();
       root.remove();
     },
-    getResult: () => currentResult
+    getResult: () => currentResult,
+    getActiveIntent: () => activeTingeeIntent
+  };
+}
+
+/**
+ * Reusable Sales-Only Opt-In Tingee QR Control for Quote / Combo / Share Link touchpoints.
+ * Rule #2, #3, #4:
+ *   - Hidden completely (returns null) when user is CTV / quick_code.
+ *   - Default UNCHECKED (OFF) -> no QR shown on preview, PDF or share link.
+ *   - When checked -> validates amount > 0 && <= maxAmount, renders Amount + VietQR AT THE TOP,
+ *     supports editing deposit amount (replaces old QR cleanly without changing quote/order total).
+ */
+export function mountSalesOptInQrControl({
+  container,
+  doc = globalThis.document,
+  staffRole = '',
+  touchpoint = 'quote',
+  getReferenceCode = () => '',
+  getMaxAmount = () => 0,
+  onCreateServerQr = null,
+  onChange = null
+} = {}) {
+  if (!doc || !container) return null;
+  if (!isSalesQrCreatorSession(staffRole)) return null;
+
+  let enabled = false;
+  let customAmount = null;
+  let activePaymentQr = null;
+  let lastIntentId = '';
+
+  const wrap = doc.createElement('div');
+  wrap.className = 'tt-sales-optin-qr-box';
+  wrap.setAttribute('data-sales-optin-qr', '1');
+  wrap.setAttribute('data-qr-touchpoint', touchpoint);
+  wrap.style.cssText = 'margin:0 0 12px;padding:10px 12px;border-radius:12px;border:1px solid #E5E0D8;background:#FFFDF9;';
+
+  const toggleLbl = doc.createElement('label');
+  toggleLbl.style.cssText = 'display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:700;color:#7A1638;';
+  const chk = doc.createElement('input');
+  chk.type = 'checkbox';
+  chk.checked = false;
+  chk.setAttribute('data-sales-qr-toggle', '1');
+  const lblText = doc.createElement('span');
+  lblText.textContent = 'Kèm mã VietQR thanh toán trên đầu báo giá / PDF / link (chỉ Sales — MB 9991995119999)';
+  toggleLbl.append(chk, lblText);
+
+  const panel = doc.createElement('div');
+  panel.setAttribute('data-sales-qr-panel', '1');
+  panel.hidden = true;
+  panel.style.cssText = 'margin-top:10px;display:flex;flex-direction:column;gap:10px;';
+
+  const amtRow = doc.createElement('div');
+  amtRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;';
+  const amtLbl = doc.createElement('label');
+  amtLbl.style.cssText = 'font-size:12.5px;font-weight:600;color:#374151;';
+  amtLbl.textContent = 'Số tiền QR (mặc định bằng số còn phải thu):';
+  const amtInp = doc.createElement('input');
+  amtInp.type = 'text';
+  amtInp.setAttribute('data-sales-qr-amount', '1');
+  amtInp.style.cssText = 'width:180px;padding:7px 10px;border:1px solid #D1D5DB;border-radius:8px;font-size:13px;font-weight:700;';
+  const genBtn = doc.createElement('button');
+  genBtn.type = 'button';
+  genBtn.setAttribute('data-sales-qr-refresh', '1');
+  genBtn.textContent = 'Tạo / Đổi QR';
+  genBtn.style.cssText = 'padding:7px 12px;border-radius:8px;border:1px solid #7A1638;background:#7A1638;color:#FFFFFF;font-size:12.5px;font-weight:700;cursor:pointer;';
+  amtRow.append(amtLbl, amtInp, genBtn);
+
+  const errEl = doc.createElement('div');
+  errEl.setAttribute('data-sales-qr-error', '1');
+  errEl.style.cssText = 'font-size:12px;color:#DC2626;font-weight:600;';
+  errEl.hidden = true;
+
+  const topPreview = doc.createElement('div');
+  topPreview.setAttribute('data-top-payment-qr-preview', '1');
+  topPreview.style.cssText = 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-radius:10px;border:1px solid #F59E0B;background:#FFFBEB;';
+
+  panel.append(amtRow, errEl, topPreview);
+  wrap.append(toggleLbl, panel);
+  container.appendChild(wrap);
+
+  function buildLocalQrSnapshot(amount, refCode) {
+    const cleanRef = String(refCode || 'TIMESQUOTE').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'TIMESQUOTE';
+    const built = buildVietQrPayload({
+      dataEnv: 'live',
+      bankAccount: OFFICIAL_COMPANY_MB_ACCOUNT,
+      amount,
+      orderCode: cleanRef,
+      allowOverRemaining: true
+    });
+    if (!built.ok) return null;
+    const dl = buildClientPayByBankDeeplinks({
+      bankBin: OFFICIAL_COMPANY_MB_ACCOUNT.bankBin,
+      accountNumber: OFFICIAL_COMPANY_MB_ACCOUNT.accountNumber,
+      accountHolder: OFFICIAL_COMPANY_MB_ACCOUNT.accountHolder,
+      amount: built.amount,
+      memo: built.memo
+    });
+    return {
+      enabled: true,
+      provider: 'TINGEE',
+      paymentIntentId: lastIntentId || '',
+      orderCode: /^(?:TIMESBK|TIMESDVL|TIMESTD)/i.test(cleanRef) ? cleanRef : '',
+      quoteCode: /^BG\d+/i.test(cleanRef) ? cleanRef : '',
+      amount: built.amount,
+      displayAmount: formatVndDot(built.amount),
+      memo: built.memo,
+      bankName: OFFICIAL_COMPANY_MB_ACCOUNT.bankName,
+      bankBin: OFFICIAL_COMPANY_MB_ACCOUNT.bankBin,
+      accountNumber: OFFICIAL_COMPANY_MB_ACCOUNT.accountNumber,
+      accountHolder: OFFICIAL_COMPANY_MB_ACCOUNT.accountHolder,
+      qrCode: built.qrPayload,
+      qrSvg: renderVietQrSvg(built.qrPayload, { sizePx: 140, quietModules: 4 }),
+      qrCodeImage: '',
+      simulatedUat: true,
+      deeplinks: dl
+    };
+  }
+
+  function renderTopPreview(qrObj) {
+    topPreview.innerHTML = '';
+    if (!qrObj || !qrObj.qrCode) {
+      topPreview.hidden = true;
+      return;
+    }
+    topPreview.hidden = false;
+    const svgWrap = doc.createElement('div');
+    svgWrap.style.cssText = 'background:#FFFFFF;padding:6px;border-radius:8px;border:1px solid #E5E7EB;line-height:0;';
+    svgWrap.innerHTML = qrObj.qrCodeImage
+      ? `<img src="${qrObj.qrCodeImage}" alt="VietQR" style="width:116px;height:116px;display:block;">`
+      : renderVietQrSvg(qrObj.qrCode, { sizePx: 116, quietModules: 4 });
+    const info = doc.createElement('div');
+    info.style.cssText = 'flex:1 1 200px;font-size:12.5px;line-height:1.5;color:#1F2937;';
+    info.innerHTML = `<div style="font-size:11px;font-weight:800;color:#9A3412;letter-spacing:0.06em;">SỐ TIỀN & VIETQR (HIỆN TRÊN ĐẦU)</div>
+      <div style="font-size:18px;font-weight:800;color:#7A1638;margin:2px 0 4px;">${qrObj.displayAmount}</div>
+      <div><strong>${qrObj.bankName}</strong> · STK: <strong>${qrObj.accountNumber}</strong></div>
+      <div>${qrObj.accountHolder}</div>
+      <div>Nội dung CK: <strong>${qrObj.memo}</strong></div>`;
+    topPreview.append(svgWrap, info);
+  }
+
+  async function refreshQr({ callServer = false } = {}) {
+    if (!enabled) {
+      activePaymentQr = null;
+      topPreview.innerHTML = '';
+      topPreview.hidden = true;
+      errEl.hidden = true;
+      onChange?.(null);
+      return null;
+    }
+    const maxAmt = Math.max(0, Math.round(Number(getMaxAmount()) || 0));
+    const parsedVal = customAmount !== null ? Math.round(Number(customAmount) || 0) : maxAmt;
+    if (parsedVal <= 0) {
+      activePaymentQr = null;
+      errEl.textContent = 'Số tiền tạo mã QR phải lớn hơn 0đ.';
+      errEl.hidden = false;
+      renderTopPreview(null);
+      onChange?.(null);
+      return null;
+    }
+    if (maxAmt > 0 && parsedVal > maxAmt) {
+      activePaymentQr = null;
+      errEl.textContent = `Số tiền QR (${formatVndDot(parsedVal)}) không được vượt quá số còn phải thu (${formatVndDot(maxAmt)}).`;
+      errEl.hidden = false;
+      renderTopPreview(null);
+      onChange?.(null);
+      return null;
+    }
+    errEl.hidden = true;
+    const refCode = String(getReferenceCode() || '').trim().toUpperCase();
+    let qrObj = buildLocalQrSnapshot(parsedVal, refCode);
+    if (callServer && typeof onCreateServerQr === 'function' && refCode) {
+      try {
+        genBtn.disabled = true;
+        const srv = await onCreateServerQr({
+          amount: parsedVal,
+          refCode,
+          maxPayableAmount: maxAmt,
+          replaceIntentId: lastIntentId,
+          touchpoint
+        });
+        if (srv && srv.ok && srv.qrCode) {
+          lastIntentId = srv.paymentIntentId || lastIntentId;
+          qrObj = {
+            enabled: true,
+            provider: 'TINGEE',
+            paymentIntentId: srv.paymentIntentId || '',
+            orderCode: srv.orderCode || '',
+            quoteCode: srv.quoteCode || '',
+            amount: Math.round(Number(srv.amount) || parsedVal),
+            displayAmount: formatVndDot(srv.amount || parsedVal),
+            memo: srv.memo || refCode,
+            bankName: srv.companyAccount?.bankDisplayName || OFFICIAL_COMPANY_MB_ACCOUNT.bankName,
+            bankBin: srv.companyAccount?.bankBin || OFFICIAL_COMPANY_MB_ACCOUNT.bankBin,
+            accountNumber: srv.qrAccount || srv.companyAccount?.accountNumber || OFFICIAL_COMPANY_MB_ACCOUNT.accountNumber,
+            accountHolder: srv.companyAccount?.accountHolder || OFFICIAL_COMPANY_MB_ACCOUNT.accountHolder,
+            qrCode: srv.qrCode,
+            qrSvg: renderVietQrSvg(srv.qrCode, { sizePx: 140, quietModules: 4 }),
+            qrCodeImage: srv.qrCodeImage || '',
+            expiresAt: srv.expiresAt || '',
+            simulatedUat: srv.simulatedUat === true,
+            deeplinks: srv.deeplinks || qrObj?.deeplinks || null
+          };
+        }
+      } catch (err) {
+        errEl.textContent = err?.message || 'Không gọi được máy chủ Tingee, đang hiển thị bản xem trước QR công ty.';
+        errEl.hidden = false;
+      } finally {
+        genBtn.disabled = false;
+      }
+    }
+    activePaymentQr = qrObj;
+    renderTopPreview(qrObj);
+    onChange?.(qrObj);
+    return qrObj;
+  }
+
+  const vndCtrl = bindVndMoneyInput(amtInp, {
+    allowEmpty: false,
+    errorEl: errEl,
+    onValidChange: (val) => {
+      customAmount = val;
+      refreshQr({ callServer: false });
+    }
+  });
+
+  chk.addEventListener('change', () => {
+    enabled = Boolean(chk.checked);
+    panel.hidden = !enabled;
+    if (enabled && customAmount === null) {
+      const defAmt = Math.max(0, Math.round(Number(getMaxAmount()) || 0));
+      if (defAmt > 0) amtInp.value = formatVndDot(defAmt).replace(/đ$/i, '').trim();
+    }
+    refreshQr({ callServer: enabled && typeof onCreateServerQr === 'function' });
+  });
+
+  genBtn.addEventListener('click', () => {
+    refreshQr({ callServer: true });
+  });
+
+  return {
+    root: wrap,
+    isEnabled: () => enabled,
+    getPaymentQr: () => (enabled ? activePaymentQr : null),
+    syncDefaults: () => {
+      if (enabled && customAmount === null) {
+        const defAmt = Math.max(0, Math.round(Number(getMaxAmount()) || 0));
+        if (defAmt > 0) amtInp.value = formatVndDot(defAmt).replace(/đ$/i, '').trim();
+        refreshQr({ callServer: false });
+      }
+    },
+    destroy: () => {
+      vndCtrl.destroy();
+      wrap.remove();
+    }
   };
 }

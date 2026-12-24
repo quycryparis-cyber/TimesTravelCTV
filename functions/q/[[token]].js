@@ -12,6 +12,7 @@ import {
   stripPhonesFromQuoteText,
   UNAVAILABLE_QUOTE_MESSAGE
 } from '../api/quote-share.js';
+import { renderQrSvgEdge } from '../_lib/qrSvgEdge.js';
 
 const FORBIDDEN_PUBLIC_RE = /(?<![\p{L}\p{N}_])(?:giá\s*ctv|giá\s*vốn|giá\s*gốc|giá\s*net|tiền\s*lãi|cộng\s*lãi|hoa\s*hồng|thực\s*chi|nội\s*bộ|chiết\s*khấu\s*ctv|markup|actual\s*paid|actualpaid|commission|profit|unit\s*net|unitnet|total\s*net|totalnet|\bnett?\b)(?![\p{L}\p{N}_])/iu;
 
@@ -319,10 +320,84 @@ function buildHtmlPage({ title, ogTitle, bodyHtml, isUnavailable = false }) {
     margin: 0;
     padding-left: 18px;
   }
+  .q-payqr-top {
+    margin: 0 0 18px;
+    padding: 16px;
+    border-radius: 14px;
+    background: linear-gradient(180deg, #FFFDF9 0%, #FFF7ED 100%);
+    border: 1.5px solid #D97706;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .q-payqr-code {
+    flex: 0 0 auto;
+    padding: 8px;
+    background: #FFFFFF;
+    border: 1px solid #E5E7EB;
+    border-radius: 10px;
+    line-height: 0;
+  }
+  .q-payqr-code img, .q-payqr-code svg {
+    display: block;
+    width: 168px;
+    height: 168px;
+  }
+  .q-payqr-info {
+    flex: 1 1 240px;
+    min-width: 0;
+  }
+  .q-payqr-eyebrow {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #9A3412;
+  }
+  .q-payqr-amount {
+    margin: 4px 0 8px;
+    font-size: 22px;
+    font-weight: 800;
+    color: #7A1638;
+    font-variant-numeric: tabular-nums;
+  }
+  .q-payqr-meta {
+    font-size: 13px;
+    color: #1F2937;
+    line-height: 1.5;
+  }
+  .q-payqr-uat {
+    margin: 0 0 8px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: #FEF2F2;
+    border: 1px solid #DC2626;
+    color: #991B1B;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .q-payqr-banks {
+    margin-top: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .q-payqr-bank-btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 7px 12px;
+    border-radius: 8px;
+    background: #163A32;
+    color: #FFFFFF;
+    text-decoration: none;
+    font-size: 12.5px;
+    font-weight: 700;
+  }
   @media print {
     body { background: #FFFFFF; padding: 0; }
     .q-shell { box-shadow: none; border: 0; max-width: 100%; }
-    .q-actions { display: none !important; }
+    .q-actions, .q-payqr-banks { display: none !important; }
   }
 </style>
 </head>
@@ -348,6 +423,45 @@ function buildUnavailablePageHtml(reason = '') {
       <p class="q-unavail-sub">${escapeHtml(subHint)}</p>
     </div>`
   });
+}
+
+function buildTopPaymentQrHtml(paymentQr) {
+  if (!paymentQr || paymentQr.enabled !== true || !paymentQr.qrCode) return '';
+  const amount = Math.round(Number(paymentQr.amount) || 0);
+  if (amount <= 0) return '';
+  const displayAmt = scrubPublicLine(paymentQr.displayAmount || formatVndSimple(amount));
+  const qrVisual = paymentQr.qrCodeImage
+    ? `<img src="${escapeHtml(paymentQr.qrCodeImage)}" alt="Mã VietQR thanh toán">`
+    : renderQrSvgEdge(paymentQr.qrCode, { sizePx: 168, quietModules: 4 });
+  if (!qrVisual) return '';
+
+  const bankName = scrubPublicLine(paymentQr.bankName || 'MB Bank') || 'MB Bank';
+  const accNo = scrubPublicLine(paymentQr.accountNumber || '9991995119999') || '9991995119999';
+  const accHolder = scrubPublicLine(paymentQr.accountHolder || 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM') || 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM';
+  const memo = scrubPublicLine(paymentQr.memo || paymentQr.orderCode || paymentQr.quoteCode || '');
+  const uatNotice = paymentQr.simulatedUat === true
+    ? '<div class="q-payqr-uat">MẪU TEST UAT — CHƯA KÍCH HOẠT THANH TOÁN LIVE</div>'
+    : '';
+  const bankApps = Array.isArray(paymentQr.deeplinks?.apps) ? paymentQr.deeplinks.apps.slice(0, 6) : [];
+  const deeplinksHtml = bankApps.length
+    ? `<div class="q-payqr-banks" data-pay-by-bank="1">${bankApps.map((b) => `<a class="q-payqr-bank-btn" href="${escapeHtml(b.url)}" rel="noopener noreferrer">${escapeHtml(`Mở ${b.name}`)}</a>`).join('')}</div>`
+    : '';
+
+  return `<section class="q-payqr-top" data-top-payment-qr="1" aria-label="Thông tin thanh toán VietQR">
+    <div class="q-payqr-code">${qrVisual}</div>
+    <div class="q-payqr-info">
+      ${uatNotice}
+      <div class="q-payqr-eyebrow">THANH TOÁN NHANH QUA VIETQR</div>
+      <div class="q-payqr-amount" data-top-payment-qr-amount="1">${escapeHtml(displayAmt)}</div>
+      <div class="q-payqr-meta">
+        <div><strong>Ngân hàng:</strong> ${escapeHtml(bankName)}</div>
+        <div><strong>Số tài khoản:</strong> ${escapeHtml(accNo)}</div>
+        <div><strong>Chủ tài khoản:</strong> ${escapeHtml(accHolder)}</div>
+        ${memo ? `<div><strong>Nội dung chuyển khoản:</strong> ${escapeHtml(memo)}</div>` : ''}
+      </div>
+      ${deeplinksHtml}
+    </div>
+  </section>`;
 }
 
 function buildGalaNotesHtml(galaNotes) {
@@ -488,6 +602,7 @@ export async function onRequestGet(context) {
         : 'Giá tạm tính. Phòng sẽ được kiểm tra lại khi đặt.';
 
       const galaHtml = buildGalaNotesHtml(snap.galaNotes);
+      const topQrHtml = buildTopPaymentQrHtml(snap.paymentQr);
 
       const html = buildHtmlPage({
         title: ogTitle,
@@ -500,6 +615,7 @@ export async function onRequestGet(context) {
             <p class="q-sub">${escapeHtml(subLine)}</p>
           </header>
           <section class="q-body">
+            ${topQrHtml}
             <p class="q-combo-intro">Kính gửi Quý khách, combo bao gồm:</p>
             ${bulletsHtml}
             ${priceBlockHtml}
@@ -530,6 +646,7 @@ export async function onRequestGet(context) {
       ? `<div class="q-total-box"><span class="q-total-lbl">Tổng tiền trọn gói</span><span class="q-total-val">${escapeHtml(cleanGrand)}</span></div>`
       : '';
     const galaHtml = buildGalaNotesHtml(snap.galaNotes);
+    const topQrHtml = buildTopPaymentQrHtml(snap.paymentQr);
 
     const html = buildHtmlPage({
       title: ogTitle,
@@ -542,6 +659,7 @@ export async function onRequestGet(context) {
           ${snap.address ? `<p class="q-sub">${escapeHtml(scrubPublicLine(snap.address))}</p>` : ''}
         </header>
         <section class="q-body">
+          ${topQrHtml}
           ${metaCards.length ? `<div class="q-meta-grid">${metaCards.join('')}</div>` : ''}
           <div class="q-text">${escapeHtml(scrubPublicMultiline(snap.quoteText || ''))}</div>
           ${totalHtml}

@@ -3750,15 +3750,46 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       return b;
     };
     const copyBtn = mkAct('Sao chép', 'copy-order-code');
+    const qrBtn = mkAct('Tạo QR Tingee', 'open-quick-order-qr');
     const openBtn = mkAct('Mở chi tiết', 'open-saved-order');
     const newBtn = mkAct('Tạo đơn mới', 'new-order');
     newBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
     copyBtn.disabled = !sv.orderCode;
+    qrBtn.disabled = !sv.orderCode || (Number(sv.remainingReceivable) || 0) <= 0;
     openBtn.disabled = !sv.orderCode;
     copyBtn.addEventListener('click', async () => {
       const ok = await copyTextToClipboard(sv.orderCode);
       if (destroyed) return;
       ctx.onToast?.(ok ? `Đã sao chép mã ${sv.orderCode}.` : 'Không sao chép được, vui lòng chép thủ công.', ok ? 'success' : 'warn');
+    });
+    qrBtn.addEventListener('click', async () => {
+      try {
+        const { openOrderPaymentQrModal } = await import('../../utils/OpsVietQr.js');
+        if (destroyed) return;
+        const dataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase();
+        const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
+          || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
+          || [];
+        openOrderPaymentQrModal({
+          order: {
+            orderCode: sv.orderCode,
+            totalReceivable: sv.totalReceivable,
+            actualReceived: Math.max(0, (Number(sv.totalReceivable) || 0) - (Number(sv.remainingReceivable) || 0)),
+            remainingReceivable: sv.remainingReceivable,
+            customerType: state.customerType
+          },
+          dataEnv,
+          bankAccounts,
+          allowOverRemaining: false,
+          opsClient: ctx.client,
+          payerType: state.customerType === 'CTV' ? 'CTV' : 'CUSTOMER',
+          touchpoint: 'quick_order',
+          doc,
+          onToast: ctx.onToast
+        });
+      } catch (err) {
+        ctx.onToast?.(err?.message || 'Không thể mở QR Tingee.', 'error');
+      }
     });
     openBtn.addEventListener('click', () => {
       if (typeof ctx.onOpenOrderDetail === 'function') ctx.onOpenOrderDetail(sv.orderCode);
@@ -3769,7 +3800,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         hooks.onResetForNewOrder({ orderType: state.orderType, serviceType: state.orderType === 'RETAIL_SERVICE' ? state.serviceType : undefined });
       }
     });
-    acts.append(copyBtn, openBtn, newBtn);
+    acts.append(copyBtn, qrBtn, openBtn, newBtn);
     if (savedCreatedEl) savedBox.append(codeLabel, codeEl, savedCreatedEl, noteEl, acts);
     else savedBox.append(codeLabel, codeEl, noteEl, acts);
   }

@@ -2344,10 +2344,30 @@ export function openClientQuoteModal({
   const previewLabel = el('label', undefined, 'tt-qb-field-v68 tt-qb-preview-field');
   previewLabel.setAttribute('data-tt-quote-preview-wrap', '1');
   previewLabel.append(el('span', 'Nội dung báo giá gửi khách'));
+  const salesQrHost = el('div', undefined, 'tt-sales-quote-qr-host');
+  salesQrHost.setAttribute('data-stay-sales-qr-host', '1');
+  let staySalesQrCtrl = null;
+
   const previewArea = el('textarea');
   previewArea.rows = 11;
   previewArea.setAttribute('data-tt-quote-preview-area', '1');
-  previewLabel.append(previewArea);
+  previewLabel.append(salesQrHost, previewArea);
+
+  import('../utils/OpsVietQr.js')
+    .then(({ mountSalesOptInQrControl }) => {
+      if (!previewLabel.contains(salesQrHost)) return;
+      staySalesQrCtrl = mountSalesOptInQrControl({
+        container: salesQrHost,
+        doc: document,
+        touchpoint: 'stay_quote',
+        getReferenceCode: () => quoteShareStateRef.quoteCode || '',
+        getMaxAmount: () => {
+          const vm = currentQuoteState?.vm;
+          return Math.max(0, Math.round(Number(vm?.grandTotal ?? vm?.roomTotal ?? 0) || 0));
+        }
+      });
+    })
+    .catch(() => {});
 
   const statLine = el('p', '', 'p4note');
   statLine.setAttribute('role', 'status');
@@ -2530,13 +2550,14 @@ export function openClientQuoteModal({
   copyBtn.setAttribute('data-tt-copy-quote-zalo', '1');
   copyBtn.setAttribute('aria-label', 'Sao chép báo giá gửi khách');
 
-  const openStayPdfPreview = () => {
+  const openStayPdfPreview = (overridePaymentQr = null) => {
     if (!currentQuoteState?.vm || pdfBtn.disabled || currentQuoteState.vm.hasUnconfirmedMandatorySurcharge || currentQuoteState.vm.blockQuoteActions) {
       if (currentQuoteState?.vm?.hasUnconfirmedMandatorySurcharge) {
         statLine.textContent = currentQuoteState.vm.unconfirmedReason || 'Cần Sales kiểm phụ thu';
       }
       return;
     }
+    const activeQr = (overridePaymentQr && overridePaymentQr.enabled) ? overridePaymentQr : (staySalesQrCtrl?.getPaymentQr?.() || null);
     openPdfBrandPreviewModal({
       title: `Xem trước & Tải PDF · ${hotelLabel || 'Báo giá nghỉ dưỡng'}`,
       initialBranding,
@@ -2547,6 +2568,7 @@ export function openClientQuoteModal({
         policies: currentQuoteState.policies,
         extraRoomModels: currentQuoteState.extraRoomModels,
         branding,
+        paymentQr: activeQr,
         doc: d
       }),
       exportFn: (branding) => exportStayQuotePdf({
@@ -2554,6 +2576,7 @@ export function openClientQuoteModal({
         policies: currentQuoteState.policies,
         extraRoomModels: currentQuoteState.extraRoomModels,
         branding,
+        paymentQr: activeQr,
         doc: document,
         onStatus: (msg) => { statLine.textContent = msg; }
       })
@@ -2641,7 +2664,8 @@ export function openClientQuoteModal({
       disclaimer: 'Chưa giữ phòng, vui lòng xác nhận với Sales tại thời điểm đặt.',
       senderName,
       senderPhone: '',
-      albumUrl: safeAlbumUrl || ''
+      albumUrl: safeAlbumUrl || '',
+      ...(staySalesQrCtrl?.getPaymentQr?.() ? { paymentQr: staySalesQrCtrl.getPaymentQr() } : {})
     });
   };
 

@@ -2959,12 +2959,29 @@ export function mountComboQuoteView(container, opts = {}) {
 
   const previewField = mk('label', undefined, 'tt-combo-field');
   previewField.append(mk('span', 'Nội dung báo giá gửi khách'));
+  const comboSalesQrHost = mk('div', undefined, 'tt-sales-combo-qr-host');
+  comboSalesQrHost.setAttribute('data-combo-sales-qr-host', '1');
+  let comboSalesQrCtrl = null;
+
   const previewArea = mk('textarea', undefined, 'tt-combo-textarea');
   previewArea.setAttribute('data-combo-zalo-preview', '1');
   previewArea.oninput = () => {
     previewManuallyEdited = previewArea.value !== lastAutoPreviewText;
   };
-  previewField.append(previewArea);
+  previewField.append(comboSalesQrHost, previewArea);
+
+  import('../utils/OpsVietQr.js')
+    .then(({ mountSalesOptInQrControl }) => {
+      if (!previewField.contains(comboSalesQrHost)) return;
+      comboSalesQrCtrl = mountSalesOptInQrControl({
+        container: comboSalesQrHost,
+        doc,
+        touchpoint: 'combo_quote',
+        getReferenceCode: () => shareStateRef.quoteCode || '',
+        getMaxAmount: () => Math.max(0, Math.round(Number(latestSanitizedPayload?.grandTotal || 0) || 0))
+      });
+    })
+    .catch(() => {});
 
   const statusLine = mk('p', '', 'p4note');
   statusLine.setAttribute('role', 'status');
@@ -3024,7 +3041,7 @@ export function mountComboQuoteView(container, opts = {}) {
     }
   };
 
-  const openComboPdfExportModal = async () => {
+  const openComboPdfExportModal = async (overridePaymentQr = null) => {
     if (!latestSanitizedPayload?.canFinalizeClientQuote) return null;
     if (hasComboQuoteAuthOrTransport() && !isValidBgQuoteCode(shareStateRef.quoteCode)) {
       await ensureComboQuoteCode().catch(() => {});
@@ -3035,6 +3052,7 @@ export function mountComboQuoteView(container, opts = {}) {
       openPdfBrandPreviewModal
     } = await loadQuotePdfBuilder();
     const policies = opts.policies || { includes: [], childrenAndSurcharges: [], conditions: [] };
+    const activeQr = (overridePaymentQr && overridePaymentQr.enabled) ? overridePaymentQr : (comboSalesQrCtrl?.getPaymentQr?.() || null);
     const payloadForPdf = isValidBgQuoteCode(shareStateRef.quoteCode)
       ? { ...latestSanitizedPayload, quoteCode: shareStateRef.quoteCode }
       : latestSanitizedPayload;
@@ -3047,12 +3065,14 @@ export function mountComboQuoteView(container, opts = {}) {
         sanitizedPayload: payloadForPdf,
         policies,
         branding,
+        paymentQr: activeQr,
         doc: d
       }),
       exportFn: (branding) => exportComboQuotePdf({
         sanitizedPayload: payloadForPdf,
         policies,
         branding,
+        paymentQr: activeQr,
         doc,
         onStatus: (msg) => { statusLine.textContent = msg; }
       })
@@ -3386,7 +3406,9 @@ export function mountComboQuoteView(container, opts = {}) {
         if (isValidBgQuoteCode(shareStateRef.quoteCode)) {
           syncPreviewQuoteCode(shareStateRef.quoteCode);
         }
-        return buildShareSnapshot();
+        const base = buildShareSnapshot();
+        const activeQr = comboSalesQrCtrl?.getPaymentQr?.() || null;
+        return activeQr ? { ...base, paymentQr: activeQr } : base;
       },
       getInternalMeta: buildComboInternalMeta,
       onDownloadPdf: openComboPdfExportModal,

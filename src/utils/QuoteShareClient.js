@@ -9,6 +9,29 @@
 
 export const OFFLINE_COPY_NOTICE = 'Đã sao chép nội dung sạch (chưa có mã BG do mất mạng — có mạng bấm lại để cấp mã)';
 
+async function createServerTingeeQrViaFetch({ amount, refCode, maxPayableAmount, replaceIntentId, touchpoint }, { getToken, transport, baseUrl }) {
+  let token = '';
+  try { token = String((await getToken()) || '').trim(); } catch (_) {}
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const isOrderCode = /^(?:TIMESBK|TIMESDVL|TIMESTD)/i.test(String(refCode || ''));
+  const res = await transport(`${String(baseUrl || '').replace(/\/$/, '')}/api/tingee-payment`, {
+    method: 'POST',
+    headers,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    body: JSON.stringify({
+      action: 'create_dynamic_qr',
+      ...(isOrderCode ? { orderCode: refCode } : { quoteCode: refCode }),
+      amount,
+      maxPayableAmount,
+      ...(replaceIntentId ? { replaceIntentId } : {}),
+      touchpoint: touchpoint || 'quote_share'
+    })
+  });
+  return res.json().catch(() => null);
+}
+
 const CLIENT_QUOTE_ADVISORY_LINE_RE = /^\s*(?:tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ|liên\s*hệ\s*tư\s*vấn|hotline\s*(?:\/|&)?\s*zalo|zalo\s*\/\s*hotline|điện\s*thoại\s*liên\s*hệ|sđt\s*liên\s*hệ)\s*[:：\-]/iu;
 const CLIENT_QUOTE_PHONE_INLINE_RE = /(?:\+?\s*84[\s.\-()]*(?:\(0\)[\s.\-]*)?[1-9](?:[\s.\-]*\d){7,9}|(?<![\d.,:/-])0[1-9](?:[\s.\-]*\d){8,9}(?![\dđ₫%])|(?<![\d.,:/-])1[89]00[\s.\-]*\d{4,6}(?![\dđ₫%]))/giu;
 const CLIENT_QUOTE_CONTACT_PREFIX_RE = /(?:hotline|zalo|sđt|đt|tel|phone|liên\s*hệ|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-]?\s*$/iu;
@@ -382,6 +405,7 @@ export function openQuoteShareSheet({
   getInternalMeta = null,
   onDownloadPdf = null,
   stateRef = null,
+  staffRole = '',
   getToken = defaultGetAuthToken,
   transport = (...a) => globalThis.fetch(...a),
   baseUrl = ''
@@ -437,6 +461,20 @@ export function openQuoteShareSheet({
   statusBox.setAttribute('data-share-status', '1');
   statusBox.style.cssText = 'font-size:13px;margin-bottom:10px;';
 
+  const salesQrHost = doc.createElement('div');
+  salesQrHost.setAttribute('data-share-sales-qr-host', '1');
+  let salesQrCtrl = null;
+
+  const getEffectiveSnapshot = () => {
+    const base = getSnapshot() || {};
+    const optInQr = salesQrCtrl?.getPaymentQr?.() || base.paymentQr || null;
+    if (optInQr && optInQr.enabled === true && optInQr.qrCode) {
+      return { ...base, paymentQr: optInQr };
+    }
+    const { paymentQr: _omit, ...rest } = base;
+    return rest;
+  };
+
   const previewBox = doc.createElement('pre');
   previewBox.setAttribute('data-share-preview', '1');
   previewBox.style.cssText = 'margin:0 0 12px;padding:12px 14px;background:#FAF8F5;border:1px solid #E5E0D8;border-radius:10px;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:13px;line-height:1.5;max-height:220px;overflow-y:auto;';
@@ -457,6 +495,7 @@ export function openQuoteShareSheet({
   msgLine.style.cssText = 'margin-top:10px;font-size:13px;font-weight:600;color:#047857;min-height:18px;';
 
   function closeSheet() {
+    try { salesQrCtrl?.destroy?.(); } catch (_) {}
     if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
   }
 
@@ -476,7 +515,7 @@ export function openQuoteShareSheet({
   }
 
   function renderBody() {
-    const latestSnap = getSnapshot() || {};
+    const latestSnap = getEffectiveSnapshot();
     const latestFp = createQuoteDraftFingerprint(latestSnap);
     previewBox.textContent = String(latestSnap.quoteText || '');
 
@@ -526,7 +565,7 @@ export function openQuoteShareSheet({
       }
       createBtn.addEventListener('click', async () => {
         if (busy) return;
-        const snap = getSnapshot() || {};
+        const snap = getEffectiveSnapshot();
         if (!hasValidQuotePriceForShare(snap)) {
           msgLine.style.color = '#B91C1C';
           msgLine.textContent = 'Chưa đủ dữ liệu giá hợp lệ để tạo link báo giá.';
@@ -571,7 +610,7 @@ export function openQuoteShareSheet({
 
       if (typeof onDownloadPdf === 'function') {
         const pdfBtn = mkBtn('Tải PDF', false, 'download-pdf');
-        pdfBtn.addEventListener('click', () => onDownloadPdf());
+        pdfBtn.addEventListener('click', () => onDownloadPdf(getEffectiveSnapshot().paymentQr || null));
         actionRow.appendChild(pdfBtn);
       }
     } else {
@@ -609,7 +648,7 @@ export function openQuoteShareSheet({
       actionRow.append(copyBtn, nativeShareBtn);
       if (typeof onDownloadPdf === 'function') {
         const pdfBtn = mkBtn('Tải PDF', false, 'download-pdf');
-        pdfBtn.addEventListener('click', () => onDownloadPdf());
+        pdfBtn.addEventListener('click', () => onDownloadPdf(getEffectiveSnapshot().paymentQr || null));
         actionRow.appendChild(pdfBtn);
       }
 
@@ -621,7 +660,7 @@ export function openQuoteShareSheet({
           busy = true;
           renderBody();
           try {
-            const snap = getSnapshot() || {};
+            const snap = getEffectiveSnapshot();
             const internalMeta = typeof getInternalMeta === 'function' ? getInternalMeta() : null;
             const res = await callQuoteShareApi({
               action: 'update_published',
@@ -700,9 +739,30 @@ export function openQuoteShareSheet({
     }
   }
 
-  panel.append(head, statusBox, previewBox, linkRow, actionRow, manageRow, msgLine);
+  panel.append(head, statusBox, salesQrHost, previewBox, linkRow, actionRow, manageRow, msgLine);
   backdrop.appendChild(panel);
   doc.body.appendChild(backdrop);
+
+  // Lazy-mount Sales-only opt-in Tingee QR toggle above quote preview (0 KB for CTV, hidden for CTV)
+  import('./OpsVietQr.js')
+    .then(({ mountSalesOptInQrControl }) => {
+      if (!backdrop.parentNode) return;
+      salesQrCtrl = mountSalesOptInQrControl({
+        container: salesQrHost,
+        doc,
+        staffRole,
+        touchpoint: 'quote_share',
+        getReferenceCode: () => shareState.quoteCode || '',
+        getMaxAmount: () => {
+          const s = getSnapshot() || {};
+          return Math.max(0, Math.round(Number(s.grandTotal) || 0));
+        },
+        onCreateServerQr: (p) => createServerTingeeQrViaFetch(p, { getToken, transport, baseUrl }),
+        onChange: () => renderBody()
+      });
+    })
+    .catch(() => {});
+
   renderBody();
 
   return {

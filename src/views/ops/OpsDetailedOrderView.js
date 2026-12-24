@@ -1779,6 +1779,46 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       cr.textContent = `Ngày tạo: ${formatIsoDateVi(state.createdDateVn)}`;
       savedBox.appendChild(cr);
     }
+    const qrRow = doc.createElement('div');
+    qrRow.style.cssText = 'margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;';
+    const qrBtn = doc.createElement('button');
+    qrBtn.type = 'button';
+    qrBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+    qrBtn.setAttribute('data-action', 'open-detailed-order-qr');
+    qrBtn.textContent = 'Tạo QR Tingee';
+    qrBtn.addEventListener('click', async () => {
+      try {
+        const { openOrderPaymentQrModal } = await import('../../utils/OpsVietQr.js');
+        if (destroyed) return;
+        const totals = computeOrderTotals();
+        const rem = Math.max(0, Math.round(Number(totals.totalReceivable) || 0));
+        const dataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase();
+        const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
+          || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
+          || [];
+        openOrderPaymentQrModal({
+          order: {
+            orderCode: code,
+            totalReceivable: rem,
+            actualReceived: 0,
+            remainingReceivable: rem,
+            customerType: state.customerType
+          },
+          dataEnv,
+          bankAccounts,
+          allowOverRemaining: false,
+          opsClient: ctx.client,
+          payerType: state.customerType === 'CTV' ? 'CTV' : 'CUSTOMER',
+          touchpoint: 'detailed_order',
+          doc,
+          onToast: ctx.onToast
+        });
+      } catch (err) {
+        ctx.onToast?.(err?.message || 'Không thể mở QR Tingee.', 'error');
+      }
+    });
+    qrRow.appendChild(qrBtn);
+    savedBox.appendChild(qrRow);
   }
 
   function renderExistFeedback() {

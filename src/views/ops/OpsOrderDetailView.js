@@ -3718,6 +3718,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             dataEnv,
             bankAccounts,
             allowOverRemaining: false,
+            opsClient: ctx.client,
+            payerType: String(order.customerType || '').trim().toUpperCase() === 'CTV' ? 'CTV' : 'CUSTOMER',
+            touchpoint: 'order_detail',
             doc,
             onToast: ctx.onToast
           });
