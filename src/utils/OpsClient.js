@@ -601,11 +601,11 @@ export class OpsClient {
   getUncAlerts() { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'unc_alerts' } }); }
 
   // 2-Way Email Bridge (@timestravel.vn)
-  previewBookingEmail({ orderCode, itemId, urgent = false, customNote = '' }) {
-    return this._request('/api/ops-email', { method: 'POST', body: { action: 'preview_booking_email', orderCode, itemId, urgent, customNote } });
+  previewBookingEmail({ orderCode, itemId, urgent = false, customNote = '', ...rest } = {}) {
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'preview_booking_email', orderCode, itemId, urgent, customNote, ...rest } });
   }
-  sendItemEmail({ orderCode, itemId, to, cc, subject, bodyText, senderCompanyEmail }) {
-    return this._request('/api/ops-email', { method: 'POST', body: { action: 'send_item_email', orderCode, itemId, to, cc, subject, bodyText, senderCompanyEmail } });
+  sendItemEmail({ orderCode, itemId, to, cc, subject, bodyText, senderCompanyEmail, ...rest } = {}) {
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'send_item_email', orderCode, itemId, to, cc, subject, bodyText, senderCompanyEmail, ...rest } });
   }
   sendCancelReplyAll({ orderCode, itemId, reason, senderCompanyEmail }) {
     return this._request('/api/ops-email', { method: 'POST', body: { action: 'send_cancel_reply_all', orderCode, itemId, reason, senderCompanyEmail } });
@@ -977,5 +977,37 @@ export class OpsClient {
   syncTingeePagingTransactions(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/tingee-payment', { method: 'POST', body: { action: 'sync_paging_transactions', ...p } });
+  }
+
+  // v6.8.41 (Đợt 1 — Quick Order v9 Lookup, Customer Email Tab + CID QR & Staff Email Signature)
+  lookupOrderOrQuote(params = {}) {
+    const p = typeof params === 'string'
+      ? { code: params }
+      : (params && typeof params === 'object' ? { ...params } : {});
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'lookup_order_or_quote', ...p } });
+  }
+  previewCustomerEmail(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'preview_customer_email', ...p } });
+  }
+  sendCustomerEmail(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'send_customer_email', ...p } });
+  }
+  getEmailSignature(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'get_email_signature', ...p } });
+  }
+  saveEmailSignature(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'save_email_signature', ...p } });
+  }
+  uploadSignatureImage(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'upload_signature_image', ...p } });
+  }
+  sendTestSignatureEmail(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'send_test_signature_email', ...p } });
   }
 }

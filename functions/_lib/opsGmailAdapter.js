@@ -245,10 +245,89 @@ function normalizeMessageIdHeader(raw) {
   return `<${clean.replace(/[<>]/g, '')}>`;
 }
 
+function wrapBase64Lines(b64, lineLen = 76) {
+  const clean = String(b64 || '').replace(/\s+/g, '');
+  if (!clean) return '';
+  const chunks = [];
+  for (let i = 0; i < clean.length; i += lineLen) {
+    chunks.push(clean.slice(i, i + lineLen));
+  }
+  return chunks.join('\r\n');
+}
+
+function escapePlainTextToSimpleHtml(text) {
+  const escaped = String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  return `<div style="font-family: Arial, sans-serif; font-size: 14px; line-height: 1.5; color: #111827;">${escaped.replace(/\n/g, '<br>')}</div>`;
+}
+
+function generateMimeBoundary(prefix = 'tt_mime') {
+  const bytes = new Uint8Array(9);
+  crypto.getRandomValues(bytes);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return `==${prefix}_${hex}==`;
+}
+
+const ALLOWED_INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+function normalizeInlineImages(inlineImages = []) {
+  if (!Array.isArray(inlineImages) || inlineImages.length === 0) return [];
+  const out = [];
+  for (let i = 0; i < inlineImages.length; i += 1) {
+    const item = inlineImages[i];
+    if (!item || typeof item !== 'object') continue;
+    const rawCid = sanitizeHeaderValue(item.cid || '', 128).replace(/[<>]/g, '').replace(/\s+/g, '');
+    if (!rawCid) continue;
+    const rawMime = sanitizeHeaderValue(item.mimeType || 'image/png', 64).toLowerCase().split(';')[0].trim();
+    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    if (!ALLOWED_INLINE_IMAGE_MIMES.has(mimeType)) continue;
+
+    let b64 = '';
+    if (typeof item.bytesBase64 === 'string' && item.bytesBase64.trim()) {
+      b64 = item.bytesBase64.replace(/\s+/g, '');
+    } else if (item.bytes instanceof Uint8Array && item.bytes.byteLength > 0) {
+      b64 = toStandardBase64(item.bytes);
+    } else if (item.bytes instanceof ArrayBuffer && item.bytes.byteLength > 0) {
+      b64 = toStandardBase64(new Uint8Array(item.bytes));
+    }
+    if (!b64) continue;
+
+    const ext = mimeType === 'image/jpeg' ? 'jpg' : (mimeType === 'image/webp' ? 'webp' : (mimeType === 'image/gif' ? 'gif' : 'png'));
+    const fallbackName = `${rawCid.split('@')[0].replace(/[^a-zA-Z0-9._-]/g, '_') || `inline_${i + 1}`}.${ext}`;
+    const filename = sanitizeHeaderValue(item.filename || fallbackName, 120).replace(/["\\\/]/g, '_') || fallbackName;
+    out.push({
+      cid: rawCid,
+      mimeType,
+      bytesBase64: b64,
+      filename
+    });
+  }
+  return out;
+}
+
+function normalizeReplyToHeader(rawReplyTo) {
+  const raw = sanitizeHeaderValue(rawReplyTo || '', 254);
+  if (!raw) return '';
+  const angleMatch = /<([^<>]+)>/.exec(raw);
+  if (angleMatch) {
+    const addr = normalizeEmailToken(angleMatch[1]);
+    return addr || '';
+  }
+  return normalizeEmailToken(raw);
+}
+
 /**
  * Build a UTF-8 RFC 2822 email encoded as base64url for Gmail REST API (`raw`).
- * Supports In-Reply-To, References, UTF-8 MIME encoded-word Subject, and ALWAYS enforces
- * founder@timestravel.vn in the Cc header server-side.
+ * Supports In-Reply-To, References, Reply-To, UTF-8 MIME encoded-word Subject, HTML body,
+ * and 2-level RFC 2387/2046 MIME (multipart/alternative -> multipart/related CID inline images).
+ * ALWAYS enforces founder@timestravel.vn in the Cc header server-side.
  */
 export function buildRfc2822RawEmail({
   from = '',
@@ -257,6 +336,8 @@ export function buildRfc2822RawEmail({
   replyTo = '',
   subject = '',
   bodyText = '',
+  bodyHtml = '',
+  inlineImages = [],
   inReplyTo = '',
   references = ''
 } = {}) {
@@ -269,7 +350,7 @@ export function buildRfc2822RawEmail({
   }
   const finalCc = ensureFounderInCc(cc);
   const cleanFrom = sanitizeHeaderValue(from, 254);
-  const cleanReplyTo = normalizeEmailToken(replyTo);
+  const cleanReplyTo = normalizeReplyToHeader(replyTo);
   const cleanSubject = sanitizeHeaderValue(subject, 500);
   const encodedSubject = encodeMimeUtf8Word(cleanSubject);
   const cleanInReplyTo = normalizeMessageIdHeader(inReplyTo);
@@ -290,11 +371,61 @@ export function buildRfc2822RawEmail({
   if (cleanInReplyTo) headers.push(`In-Reply-To: ${cleanInReplyTo}`);
   if (cleanRefs) headers.push(`References: ${cleanRefs}`);
   headers.push('MIME-Version: 1.0');
-  headers.push('Content-Type: text/plain; charset="UTF-8"');
-  headers.push('Content-Transfer-Encoding: 8bit');
 
-  const normalizedBody = String(bodyText ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\r\n');
-  const mimeText = `${headers.join('\r\n')}\r\n\r\n${normalizedBody}`;
+  const normalizedPlain = String(bodyText ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\r\n');
+  const validInlineImages = normalizeInlineImages(inlineImages);
+  const hasHtmlBody = Boolean(String(bodyHtml || '').trim());
+
+  let mimeText = '';
+  if (validInlineImages.length > 0) {
+    // 2-level RFC 2387/2046 MIME:
+    //   Outer: multipart/alternative (Part 1: text/plain Base64, Part 2: multipart/related)
+    //   Inner: multipart/related; type="text/html" (Part 2a: text/html Base64, Part 2b..n: inline CID images)
+    const altBoundary = generateMimeBoundary('tt_alt');
+    const relBoundary = generateMimeBoundary('tt_rel');
+    const htmlContent = hasHtmlBody ? String(bodyHtml) : escapePlainTextToSimpleHtml(bodyText);
+    const plainB64 = wrapBase64Lines(toStandardBase64(enc.encode(normalizedPlain)));
+    const htmlB64 = wrapBase64Lines(toStandardBase64(enc.encode(htmlContent)));
+
+    headers.push(`Content-Type: multipart/alternative; boundary="${altBoundary}"`);
+    const relatedParts = [
+      `--${relBoundary}\r\nContent-Type: text/html; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${htmlB64}`
+    ];
+    for (const img of validInlineImages) {
+      relatedParts.push(
+        `--${relBoundary}\r\n`
+        + `Content-Type: ${img.mimeType}; name="${img.filename}"\r\n`
+        + `Content-ID: <${img.cid}>\r\n`
+        + `Content-Disposition: inline; filename="${img.filename}"\r\n`
+        + `Content-Transfer-Encoding: base64\r\n\r\n`
+        + `${wrapBase64Lines(img.bytesBase64)}`
+      );
+    }
+    relatedParts.push(`--${relBoundary}--`);
+
+    const bodyParts = [
+      `--${altBoundary}\r\nContent-Type: text/plain; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${plainB64}`,
+      `--${altBoundary}\r\nContent-Type: multipart/related; type="text/html"; boundary="${relBoundary}"\r\n\r\n${relatedParts.join('\r\n')}`,
+      `--${altBoundary}--`
+    ];
+    mimeText = `${headers.join('\r\n')}\r\n\r\n${bodyParts.join('\r\n')}`;
+  } else if (hasHtmlBody) {
+    const altBoundary = generateMimeBoundary('tt_alt');
+    const plainB64 = wrapBase64Lines(toStandardBase64(enc.encode(normalizedPlain)));
+    const htmlB64 = wrapBase64Lines(toStandardBase64(enc.encode(String(bodyHtml))));
+    headers.push(`Content-Type: multipart/alternative; boundary="${altBoundary}"`);
+    const bodyParts = [
+      `--${altBoundary}\r\nContent-Type: text/plain; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${plainB64}`,
+      `--${altBoundary}\r\nContent-Type: text/html; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${htmlB64}`,
+      `--${altBoundary}--`
+    ];
+    mimeText = `${headers.join('\r\n')}\r\n\r\n${bodyParts.join('\r\n')}`;
+  } else {
+    headers.push('Content-Type: text/plain; charset="UTF-8"');
+    headers.push('Content-Transfer-Encoding: 8bit');
+    mimeText = `${headers.join('\r\n')}\r\n\r\n${normalizedPlain}`;
+  }
+
   const raw = b64uEncodeBytes(enc.encode(mimeText));
 
   return {
@@ -302,9 +433,11 @@ export function buildRfc2822RawEmail({
     mimeText,
     to: toList,
     cc: finalCc,
+    replyTo: cleanReplyTo,
     subject: cleanSubject,
     inReplyTo: cleanInReplyTo,
-    references: cleanRefs
+    references: cleanRefs,
+    inlineImageCount: validInlineImages.length
   };
 }
 

@@ -216,15 +216,41 @@ export function matchesSupplierFundGroupFilter(supplier = {}, selectedFilters = 
   });
 }
 
+export const OPS_CANONICAL_BRANCH_CODES = Object.freeze(['HQ', 'VPHN', 'VPĐN', 'VPPT', 'ONLINE']);
+
+export const OPS_BRANCH_LABELS = Object.freeze({
+  HQ: 'Trụ sở',
+  VPHN: 'VP Hà Nội',
+  'VPĐN': 'VP Đà Nẵng',
+  VPPT: 'VP Phú Thọ',
+  ONLINE: 'Online'
+});
+
+export const OPS_CANONICAL_BRANCHES = Object.freeze([
+  Object.freeze({ code: 'HQ', label: 'Trụ sở' }),
+  Object.freeze({ code: 'VPHN', label: 'VP Hà Nội' }),
+  Object.freeze({ code: 'VPĐN', label: 'VP Đà Nẵng' }),
+  Object.freeze({ code: 'VPPT', label: 'VP Phú Thọ' }),
+  Object.freeze({ code: 'ONLINE', label: 'Online' })
+]);
+
 export function formatCanonicalBranchCode(rawBranch) {
   const raw = sanitizeOpsText(rawBranch || '', 60);
   if (!raw) return '';
   const folded = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (folded === 'ONLINE') return 'ONLINE';
+  // Strictly keep ONLINE separate from HQ (Trụ sở)
+  if (folded === 'ONLINE' || folded === 'ONL' || folded === 'VPONLINE') return 'ONLINE';
+  if (folded === 'HQ' || folded === 'HO' || folded === 'HEADOFFICE' || folded === 'TRUSO' || folded.includes('TRUSO')) return 'HQ';
   if (folded === 'VPDN' || folded === 'DN' || folded.includes('DANANG')) return 'VPĐN';
   if (folded === 'VPPT' || folded === 'PT' || folded.includes('PHUTHO') || folded.includes('VIETTRI')) return 'VPPT';
   if (folded === 'VPHN' || folded === 'HN' || folded.includes('HANOI')) return 'VPHN';
   return raw.toUpperCase();
+}
+
+export function formatBranchDisplayLabel(rawBranch) {
+  const code = formatCanonicalBranchCode(rawBranch);
+  if (!code) return '';
+  return OPS_BRANCH_LABELS[code] || code;
 }
 
 export function getVnDateParts(nowMs = Date.now()) {
@@ -2361,9 +2387,23 @@ export function isOrderHasCodeUnreturned(order, items = null) {
 }
 
 export function formatPublicStaffTitle(rawTitle, staffRole = '') {
-  const original = sanitizeOpsText(rawTitle || '', 120);
+  const original = sanitizeOpsText(rawTitle || '', 120).normalize('NFC');
   const role = String(staffRole || '').trim().toLowerCase();
   const isSalesRole = role === 'sales' || role === 'ops_sales' || role === 'sale';
+  const roleFallbackMap = {
+    accountant: 'Kế toán',
+    ops_accountant: 'Kế toán',
+    ke_toan: 'Kế toán',
+    product: 'Sản phẩm',
+    product_staff: 'Sản phẩm',
+    ops_product: 'Sản phẩm',
+    operator: 'Điều hành',
+    ops_operator: 'Điều hành',
+    marketing: 'Marketing',
+    hr: 'Nhân sự',
+    admin: 'Hành chính',
+    it: 'IT'
+  };
   if (!original) return isSalesRole ? 'Sales' : '';
 
   const folded = original
@@ -2371,14 +2411,33 @@ export function formatPublicStaffTitle(rawTitle, staffRole = '') {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase();
-  const isProbation = /\b(?:thu\s*viec|probation|thuc\s*tap|intern)\b/.test(folded);
+  const isProbation = /\b(?:thu\s*viec|probation(?:ary)?|thuc\s*tap(?:\s*sinh)?|intern(?:ship)?)\b/.test(folded);
+  if (!isProbation) {
+    return original;
+  }
+
   const mentionsSales = /\b(?:sales?|nvkd|kinh\s*doanh|tu\s*van)\b/.test(folded);
+  const mentionsOtherDept = /\b(?:ke\s*toan|accountant|accounting|tai\s*chinh|san\s*pham|nguon\s*hang|product|dieu\s*hanh|operator|operation|marketing|mkt|truyen\s*thong|content|thiet\s*ke|design|media|hanh\s*chinh|nhan\s*su|tuyen\s*dung|hr|it|ky\s*thuat|cong\s*nghe|cskh|cham\s*soc\s*khach\s*hang|phap\s*che)\b/.test(folded);
   const isManagerTitle = /\b(?:truong|manager|lead|leader|giam\s*doc|pho\s*phong|director|head|agm|ceo|founder)\b/.test(folded);
 
-  if (isProbation && !isManagerTitle && (mentionsSales || isSalesRole)) {
+  // Sales probation (non-manager) or generic probation without another clear department -> 'Sales'
+  if (!mentionsOtherDept && !isManagerTitle && (mentionsSales || isSalesRole || !roleFallbackMap[role])) {
     return 'Sales';
   }
-  return original;
+
+  // Strip all probation / internship words cleanly so ZERO "thử việc" / "thực tập" / "intern" leaks externally
+  let cleaned = original
+    .replace(/\(\s*(?:nhân\s*viên\s*|nhan\s*vien\s*)?(?:thử\s*việc|thu\s*viec|probation(?:ary)?|thực\s*tập(?:\s*sinh)?|thuc\s*tap(?:\s*sinh)?|intern(?:ship)?)\s*\)/gi, ' ')
+    .replace(/(?:^|[\s\-–—\/,|·:()]+)(?:thử\s*việc|thu\s*viec|probation(?:ary)?|thực\s*tập\s*sinh|thực\s*tập|thuc\s*tap\s*sinh|thuc\s*tap|intern(?:ship)?)(?=$|[\s\-–—\/,|·:()]+)/gi, ' ')
+    .replace(/\(\s*\)/g, ' ')
+    .replace(/^[\s\-–—\/,|·:]+|[\s\-–—\/,|·:]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (!cleaned || /^(?:nhân\s*viên|nhan\s*vien|staff|nv)$/i.test(cleaned)) {
+    return roleFallbackMap[role] || 'Sales';
+  }
+  return cleaned;
 }
 
 export function classifyDueStatusVn(dueDateIso, nowMs = Date.now()) {
@@ -3330,4 +3389,388 @@ export function formatKpiStatusLabel(kpiTargetVnd, achievedVnd = 0) {
     percent,
     label: `${percent}%`
   };
+}
+
+/* ============================================================================
+ * v6.8.41 (Đợt 1 — Wave 0 Core Contracts):
+ * - Quick Order optional sell price: ORDER_PRICING_STATUSES, hasValidSellPrice, computeOrderPricingStatus (NEVER coerces null -> 0)
+ * - Sales Email Signature HTML Sanitizer (XSS / SVG / data: / url() / on* blocker)
+ * - Real Image Magic Bytes Validator (PNG / JPEG / WebP / GIF only, blocks SVG / HTML polyglot)
+ * ============================================================================ */
+
+export const ORDER_PRICING_STATUSES = Object.freeze({
+  PENDING_PRICE: 'PENDING_PRICE',
+  PARTIAL_PRICE: 'PARTIAL_PRICE',
+  COMPLETE: 'COMPLETE'
+});
+
+/**
+ * Checks whether an order has a genuine positive sell price.
+ * Strictly preserves null / undefined / '' as missing (NEVER coerces null -> 0).
+ */
+export function hasValidSellPrice(order) {
+  if (!order || typeof order !== 'object') return false;
+  const raw = order.totalReceivable !== undefined
+    ? order.totalReceivable
+    : (order.totalSell !== undefined ? order.totalSell : order.sellPrice);
+  if (raw === null || raw === undefined) return false;
+  if (typeof raw === 'string' && raw.trim() === '') return false;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0;
+}
+
+/**
+ * Compute canonical pricing status for Quick / Detailed orders without coercing null to 0:
+ *   - PENDING_PRICE: sell price is null/undefined/missing (or <= 0) and no priced active items
+ *   - PARTIAL_PRICE: sell price exists but NET cost is missing (or only partial item pricing exists)
+ *   - COMPLETE: valid sell price and complete NET pricing
+ */
+export function computeOrderPricingStatus(order, items = null) {
+  if (!order || typeof order !== 'object') {
+    return ORDER_PRICING_STATUSES.PENDING_PRICE;
+  }
+  const itemList = Array.isArray(items) && items.length > 0
+    ? items
+    : (Array.isArray(order.items) ? order.items : []);
+  const activeItems = itemList.filter((it) => {
+    if (!it || typeof it !== 'object' || it.isDeleted === true) return false;
+    const st = String(it.itemStatus || it.status || '').trim().toLowerCase();
+    return st !== 'cancelled' && st !== 'deleted';
+  });
+
+  const hasSell = hasValidSellPrice(order);
+  if (!hasSell) {
+    const anyItemPriced = activeItems.some((it) => {
+      const rawItemSell = it.lineSellTotal ?? it.sellTotal ?? it.totalSell ?? it.sellPrice;
+      if (rawItemSell === null || rawItemSell === undefined || String(rawItemSell).trim() === '') return false;
+      const n = Number(rawItemSell);
+      return Number.isFinite(n) && n > 0;
+    });
+    return anyItemPriced ? ORDER_PRICING_STATUSES.PARTIAL_PRICE : ORDER_PRICING_STATUSES.PENDING_PRICE;
+  }
+
+  let hasMissingNet = false;
+  if (order.netMissingCount !== undefined && order.netMissingCount !== null) {
+    hasMissingNet = Number(order.netMissingCount) > 0;
+  } else if (order.hasCompleteNet === false) {
+    hasMissingNet = true;
+  } else if (activeItems.length > 0) {
+    hasMissingNet = activeItems.some((it) => {
+      if (Number(it.netMissingCount) > 0) return true;
+      if (String(it.netStatus || '').trim().toLowerCase() === 'missing') return true;
+      const roomLines = Array.isArray(it.roomLines) ? it.roomLines : [];
+      if (roomLines.length > 0) {
+        return roomLines.some((rl) => rl && (rl.netStatus === 'missing' || rl.unitNet === null || rl.unitNet === undefined || rl.unitNet === ''));
+      }
+      const rawNet = it.itemNetTotal ?? it.netAmount ?? it.unitNet;
+      return rawNet === null || rawNet === undefined || String(rawNet).trim() === '';
+    });
+  } else if (order.totalNet === null || order.totalNet === undefined || String(order.totalNet).trim() === '') {
+    hasMissingNet = true;
+  }
+
+  const anyItemPendingSell = activeItems.some((it) => String(it.pricingStatus || '').trim().toUpperCase() === ORDER_PRICING_STATUSES.PENDING_PRICE);
+  if (hasMissingNet || anyItemPendingSell) {
+    return ORDER_PRICING_STATUSES.PARTIAL_PRICE;
+  }
+  return ORDER_PRICING_STATUSES.COMPLETE;
+}
+
+const EMAIL_SIG_ALLOWED_TAGS = new Set([
+  'p', 'br', 'div', 'span', 'strong', 'b', 'em', 'i', 'u',
+  'a', 'img', 'table', 'tr', 'td', 'ul', 'ol', 'li'
+]);
+
+const EMAIL_SIG_VOID_TAGS = new Set(['br', 'img']);
+
+const EMAIL_SIG_ALLOWED_CSS_PROPS = new Set([
+  'color', 'font-family', 'font-size', 'font-weight', 'font-style',
+  'text-decoration', 'text-align', 'line-height', 'margin', 'padding',
+  'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+  'padding-top', 'padding-right', 'padding-bottom', 'padding-left'
+]);
+
+function decodeBasicHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10FFFF ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);?/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10FFFF ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;/gi, '\t')
+    .replace(/&newline;/gi, '\n')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>');
+}
+
+function escapeHtmlAttrValue(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function sanitizeSignatureStyleAttr(rawStyle) {
+  const decoded = decodeBasicHtmlEntities(rawStyle).replace(/[\x00-\x1F\x7F]/g, '');
+  if (!decoded.trim()) return '';
+  const safePairs = [];
+  for (const decl of decoded.split(';')) {
+    const colonIdx = decl.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+    if (!EMAIL_SIG_ALLOWED_CSS_PROPS.has(prop)) continue;
+    const val = decl.slice(colonIdx + 1).trim();
+    if (!val || val.length > 160) continue;
+    const valLower = val.toLowerCase().replace(/\s+/g, '');
+    if (
+      valLower.includes('url(')
+      || valLower.includes('expression(')
+      || valLower.includes('javascript:')
+      || valLower.includes('vbscript:')
+      || valLower.includes('data:')
+      || valLower.includes('@import')
+      || valLower.includes('behavior')
+      || valLower.includes('-moz-binding')
+      || val.includes('\\')
+      || val.includes('/*')
+      || val.includes('*/')
+      || val.includes('<')
+      || val.includes('>')
+    ) {
+      continue;
+    }
+    if (!/^[a-zA-Z0-9\s#(),.%'"\-+]+$/.test(val)) continue;
+    safePairs.push(`${prop}: ${val}`);
+  }
+  return safePairs.join('; ');
+}
+
+function sanitizeSignatureHref(rawHref) {
+  const trimmed = decodeBasicHtmlEntities(rawHref).replace(/[\x00-\x1F\x7F\s]+/g, '').trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('https://')
+    || lower.startsWith('http://')
+    || lower.startsWith('mailto:')
+    || lower.startsWith('tel:')
+  ) {
+    return trimmed.slice(0, 500);
+  }
+  return '';
+}
+
+function sanitizeSignatureImgSrc(rawSrc) {
+  const trimmed = decodeBasicHtmlEntities(rawSrc).replace(/[\x00-\x1F\x7F]+/g, '').trim();
+  if (!trimmed) return '';
+  const compactLower = trimmed.replace(/\s+/g, '').toLowerCase();
+  if (
+    compactLower.startsWith('javascript:')
+    || compactLower.startsWith('vbscript:')
+    || compactLower.startsWith('data:')
+    || compactLower.includes('url(')
+    || /\.svg(?:$|[?#])/i.test(compactLower)
+    || compactLower.includes('image/svg')
+  ) {
+    return '';
+  }
+  if (compactLower.startsWith('cid:')) {
+    return /^cid:[a-zA-Z0-9._@+-]{1,128}$/.test(trimmed) ? trimmed : '';
+  }
+  if (trimmed.startsWith('/api/media-img')) {
+    return trimmed.slice(0, 500);
+  }
+  if (compactLower.startsWith('https://')) {
+    return trimmed.slice(0, 500);
+  }
+  return '';
+}
+
+function parseTagAttributes(attrText) {
+  const attrs = [];
+  const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m;
+  while ((m = re.exec(attrText)) !== null) {
+    const name = String(m[1] || '').toLowerCase();
+    const val = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : ''));
+    attrs.push([name, val]);
+  }
+  return attrs;
+}
+
+/**
+ * Pure zero-dependency HTML sanitizer for Sales email signatures.
+ * Allowlist tags: p, br, div, span, strong, b, em, i, u, a[href], img[src|alt|width|height], table, tr, td, ul, ol, li.
+ * Allowlist CSS: color, font-family, font-size, font-weight, font-style, text-decoration, text-align, line-height, margin, padding.
+ * Strictly blocks <script>, <svg>, <style>, <iframe>, on*, javascript:, data: (except cid:), url(...), SVG images.
+ */
+export function sanitizeEmailSignatureHtml(rawHtml) {
+  let html = String(rawHtml ?? '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').slice(0, 20000);
+  if (!html.trim()) return '';
+
+  // Remove dangerous container blocks (loop until fixed-point to defeat nested tag tricks)
+  const dangerousBlockRe = /<(script|style|svg|iframe|object|embed|form|math|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+  let prev = '';
+  let guard = 0;
+  while (html !== prev && guard < 6) {
+    prev = html;
+    html = html
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(dangerousBlockRe, '')
+      .replace(/<(script|style|svg|iframe|object|embed)\b[\s\S]*$/gi, '');
+    guard += 1;
+  }
+
+  // Filter every remaining tag strictly against allowlist
+  return html.replace(/<\/?([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>/g, (full, rawTagName, rawAttrStr) => {
+    const tag = String(rawTagName || '').toLowerCase();
+    const isClosing = full.startsWith('</');
+    if (!EMAIL_SIG_ALLOWED_TAGS.has(tag)) return '';
+    if (isClosing) {
+      return EMAIL_SIG_VOID_TAGS.has(tag) ? '' : `</${tag}>`;
+    }
+
+    const attrs = parseTagAttributes(rawAttrStr || '');
+    const outAttrs = [];
+    let safeImgSrc = '';
+    let hasBlankTarget = false;
+
+    for (const [name, value] of attrs) {
+      if (!name || name.startsWith('on')) continue;
+      if (name === 'style') {
+        const cleanStyle = sanitizeSignatureStyleAttr(value);
+        if (cleanStyle) outAttrs.push(`style="${escapeHtmlAttrValue(cleanStyle)}"`);
+        continue;
+      }
+      if (tag === 'a') {
+        if (name === 'href') {
+          const cleanHref = sanitizeSignatureHref(value);
+          if (cleanHref) outAttrs.push(`href="${escapeHtmlAttrValue(cleanHref)}"`);
+        } else if (name === 'target' && String(value || '').trim().toLowerCase() === '_blank') {
+          hasBlankTarget = true;
+          outAttrs.push('target="_blank"');
+        }
+        continue;
+      }
+      if (tag === 'img') {
+        if (name === 'src') {
+          safeImgSrc = sanitizeSignatureImgSrc(value);
+          if (safeImgSrc) outAttrs.push(`src="${escapeHtmlAttrValue(safeImgSrc)}"`);
+        } else if (name === 'alt') {
+          const cleanAlt = sanitizeOpsText(decodeBasicHtmlEntities(value), 200);
+          outAttrs.push(`alt="${escapeHtmlAttrValue(cleanAlt)}"`);
+        } else if (name === 'width' || name === 'height') {
+          const num = Math.floor(Number(String(value || '').replace(/px$/i, '').trim()));
+          if (Number.isFinite(num) && num >= 1 && num <= 1200) {
+            outAttrs.push(`${name}="${num}"`);
+          }
+        }
+      }
+    }
+
+    if (tag === 'a' && hasBlankTarget) {
+      outAttrs.push('rel="noopener noreferrer"');
+    }
+    if (tag === 'img' && !safeImgSrc) {
+      return '';
+    }
+    if (tag === 'br') return '<br>';
+    return outAttrs.length ? `<${tag} ${outAttrs.join(' ')}>` : `<${tag}>`;
+  }).trim();
+}
+
+/**
+ * Validate real binary image magic bytes (PNG / JPEG / WebP / GIF only).
+ * Hard-blocks SVG, HTML, XML, and SVG/HTML polyglot payloads disguised as image/*.
+ */
+export function validateImageMagicBytes(input, opts = {}) {
+  let bytes = null;
+  if (input instanceof Uint8Array) {
+    bytes = input;
+  } else if (input instanceof ArrayBuffer) {
+    bytes = new Uint8Array(input);
+  } else if (ArrayBuffer.isView(input)) {
+    bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  if (!bytes || bytes.byteLength < 12) {
+    return { ok: false, mime: '', ext: '', error: 'EMPTY_OR_TOO_SMALL' };
+  }
+  const maxBytes = Math.floor(Number(opts?.maxBytes) || 0);
+  if (maxBytes > 0 && bytes.byteLength > maxBytes) {
+    return { ok: false, mime: '', ext: '', error: 'IMAGE_TOO_LARGE', maxBytes };
+  }
+  const declaredMime = String(opts?.declaredMime || '').trim().toLowerCase();
+  if (declaredMime.includes('svg') || declaredMime.includes('html') || declaredMime.includes('xml')) {
+    return { ok: false, mime: '', ext: '', error: 'SVG_OR_HTML_FORBIDDEN' };
+  }
+
+  // Decode head & tail chunks as ASCII/Latin-1 to reject SVG/HTML and polyglot payloads
+  const sliceToAsciiLower = (start, end) => {
+    let s = '';
+    const stop = Math.min(bytes.byteLength, end);
+    for (let i = Math.max(0, start); i < stop; i += 1) {
+      s += String.fromCharCode(bytes[i]);
+    }
+    return s.toLowerCase();
+  };
+  const headText = sliceToAsciiLower(0, 512);
+  const tailText = bytes.byteLength > 512 ? sliceToAsciiLower(bytes.byteLength - 512, bytes.byteLength) : '';
+  const combinedInspect = `${headText}\n${tailText}`;
+  const trimmedHead = headText.replace(/^\u00ef\u00bb\u00bf/, '').trimStart();
+
+  if (
+    trimmedHead.startsWith('<svg')
+    || trimmedHead.startsWith('<?xml')
+    || trimmedHead.startsWith('<!doctype')
+    || trimmedHead.startsWith('<html')
+    || trimmedHead.startsWith('<script')
+    || /<(?:svg|script|iframe|html)\b|<!doctype\s+html|<\/(?:svg|script)>/i.test(combinedInspect)
+  ) {
+    return { ok: false, mime: '', ext: '', error: 'SVG_OR_HTML_POLYGLOT_FORBIDDEN' };
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89
+    && bytes[1] === 0x50
+    && bytes[2] === 0x4E
+    && bytes[3] === 0x47
+    && bytes[4] === 0x0D
+    && bytes[5] === 0x0A
+    && bytes[6] === 0x1A
+    && bytes[7] === 0x0A
+  ) {
+    return { ok: true, mime: 'image/png', ext: 'png', byteLength: bytes.byteLength };
+  }
+
+  // JPEG: FF D8 FF [marker >= 0xC0]
+  if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF && bytes[3] >= 0xC0) {
+    return { ok: true, mime: 'image/jpeg', ext: 'jpg', byteLength: bytes.byteLength };
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return { ok: true, mime: 'image/webp', ext: 'webp', byteLength: bytes.byteLength };
+  }
+
+  // GIF: GIF87a / GIF89a
+  if (
+    bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
+    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61
+  ) {
+    return { ok: true, mime: 'image/gif', ext: 'gif', byteLength: bytes.byteLength };
+  }
+
+  return { ok: false, mime: '', ext: '', error: 'INVALID_IMAGE_SIGNATURE' };
 }

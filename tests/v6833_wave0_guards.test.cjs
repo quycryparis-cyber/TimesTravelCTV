@@ -398,7 +398,8 @@ test('v6.8.33 Wave 0 [5/8]: isOrderHasCodeUnreturned, formatPublicStaffTitle, cl
   assert.equal(guards.formatPublicStaffTitle('Thử việc - Sales', 'sales'), 'Sales');
   assert.equal(guards.formatPublicStaffTitle('Sales (Thử việc)', ''), 'Sales');
   assert.equal(guards.formatPublicStaffTitle('Nhân viên kinh doanh thử việc', 'sales'), 'Sales');
-  assert.equal(guards.formatPublicStaffTitle('Kế toán thử việc', 'accountant'), 'Kế toán thử việc');
+  // v6.8.41 (T22-M01E [4.1]): Non-Sales probation strips "thử việc", showing actual department
+  assert.equal(guards.formatPublicStaffTitle('Kế toán thử việc', 'accountant'), 'Kế toán');
   assert.equal(guards.formatPublicStaffTitle('Trưởng phòng Sales', 'manager'), 'Trưởng phòng Sales');
 
   // VN UTC+7 due status classification (#14): 2026-12-24T17:30:00Z = 2026-12-25 00:30 VN

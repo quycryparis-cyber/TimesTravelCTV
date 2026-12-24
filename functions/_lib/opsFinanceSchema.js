@@ -2230,3 +2230,153 @@ export const REPORT_2027_7GROUPS_5COLS_SPEC = Object.freeze({
     })
   ])
 });
+
+/* ============================================================================
+ * v6.8.41 (Đợt 1 — Wave 0 P0 Voucher Verification & Official Receipt PDF Lock)
+ * Two-prong positive verification rule:
+ *   - Hard-blocks PTC, pending/unverified/draft/void/cancelled/deleted/rejected,
+ *     isVerified === false, exportablePdf === false, and unverified PT1000 (UNC without bank proof)
+ *   - Preserves valid legacy PT with bankTxId / linkedBankTxId / reconcileIdemKey /
+ *     sourcePtcVoucherNo / isVerifiedDynamicQr / isVerified === true / approved cash with createdBy
+ * ============================================================================ */
+
+export const UNVERIFIED_RECEIPT_PDF_REASON = 'UNVERIFIED_OR_PENDING_RECEIPT';
+
+const BLOCKED_CASH_VOUCHER_STATUSES = new Set([
+  'pending',
+  'pending_verify',
+  'pending_confirm',
+  'unverified',
+  'draft',
+  'void',
+  'voided',
+  'cancelled',
+  'deleted',
+  'rejected'
+]);
+
+const BLOCKED_VERIFICATION_STATUSES = new Set([
+  'pending',
+  'pending_verify',
+  'pending_confirm',
+  'unverified',
+  'rejected'
+]);
+
+function unwrapVoucherRecord(raw) {
+  if (!raw || typeof raw !== 'object') return { v: null, outerBlocked: true };
+  const outerBlocked = raw.exportablePdf === false || raw.isVerified === false;
+  const v = (raw.voucher && typeof raw.voucher === 'object' && !raw.voucherType && !raw.voucherNo)
+    ? raw.voucher
+    : raw;
+  return { v, outerBlocked };
+}
+
+function isStrictBlockedVoucherBase(v, outerBlocked = false) {
+  if (!v || typeof v !== 'object' || outerBlocked) return true;
+  if (v.isDeleted === true || v.isVerified === false || v.exportablePdf === false) return true;
+  const statusLower = String(v.status || '').trim().toLowerCase();
+  if (statusLower && BLOCKED_CASH_VOUCHER_STATUSES.has(statusLower)) return true;
+  const verifyLower = String(v.verificationStatus || '').trim().toLowerCase();
+  if (verifyLower && BLOCKED_VERIFICATION_STATUSES.has(verifyLower)) return true;
+  const approvalLower = String(v.approvalStatus || '').trim().toLowerCase();
+  if (approvalLower && BLOCKED_CASH_VOUCHER_STATUSES.has(approvalLower)) return true;
+  const voucherNo = String(v.voucherNo || '').trim().toUpperCase();
+  if (/^PTC/i.test(voucherNo)) return true;
+  const rawType = String(v.voucherType || '').trim().toUpperCase();
+  if (!rawType || rawType === 'PTC' || rawType === 'PENDING_RECEIPT') return true;
+  return false;
+}
+
+/**
+ * Positive 2-prong verification for real cash vouchers (PT / PC).
+ * Blocks unverified PT1000 (customer UNC without bank proof) while keeping valid legacy PT intact.
+ */
+export function isVerifiedCashVoucher(raw) {
+  const { v, outerBlocked } = unwrapVoucherRecord(raw);
+  if (isStrictBlockedVoucherBase(v, outerBlocked)) return false;
+
+  const vt = normalizeVoucherType(v.voucherType);
+  if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || vt === EXTENDED_VOUCHER_TYPES.FUND_TRANSFER) {
+    return false;
+  }
+  if (vt === VOUCHER_TYPES.PAYMENT) {
+    return true;
+  }
+  if (vt !== VOUCHER_TYPES.RECEIPT) {
+    return false;
+  }
+
+  // Prong A: Verified money-in proof (bank statement / Tingee QR / PTC conversion / verified flag / approved cash with creator)
+  const pm = String(v.paymentMethod || '').trim().toLowerCase();
+  const statusLower = String(v.status || '').trim().toLowerCase();
+  const approvalLower = String(v.approvalStatus || '').trim().toLowerCase();
+  const sourceTagUpper = String(v.sourceTag || '').trim().toUpperCase();
+  const hasCreator = Boolean(String(v.createdBy || v.createdByEmail || v.approvedBy || '').trim());
+  const isCashApproved = (pm === 'cash' || pm === 'tien_mat')
+    && hasCreator
+    && (
+      approvalLower === 'approved'
+      || approvalLower === 'confirmed'
+      || statusLower === 'approved'
+      || statusLower === 'confirmed'
+    );
+
+  const hasMoneyProof = Boolean(
+    v.bankTxId
+    || v.linkedBankTxId
+    || v.reconcileTxId
+    || v.reconcileIdemKey
+    || v.sourcePtcVoucherNo
+    || v.isVerifiedDynamicQr === true
+    || sourceTagUpper === 'QR_AUTO_RECEIPT'
+    || v.isVerified === true
+    || isCashApproved
+  );
+  if (!hasMoneyProof) return false;
+
+  // Prong B: Valid order allocation or confirmed state when attached to an order
+  const hasOrderCode = Boolean(String(v.orderCode || '').trim());
+  if (hasOrderCode) {
+    const allocStatus = String(v.allocationStatus || '').trim().toLowerCase();
+    if (allocStatus === 'unallocated' || allocStatus === 'pending_allocation') {
+      return false;
+    }
+    const hasAllocationOrConfirmed = Boolean(
+      v.appliedToOrderCash === true
+      || Number(v.allocatedAmount) > 0
+      || Number(v.actualReceivedAfter) > 0
+      || v.isVerified === true
+      || v.isVerifiedDynamicQr === true
+      || sourceTagUpper === 'QR_AUTO_RECEIPT'
+      || v.reconcileIdemKey
+      || v.bankTxId
+      || v.linkedBankTxId
+      || v.reconcileTxId
+      || v.sourcePtcVoucherNo
+      || isCashApproved
+    );
+    if (!hasAllocationOrConfirmed) return false;
+  }
+
+  return true;
+}
+
+/**
+ * Single source of truth for whether an official receipt/payment PDF may be exported.
+ * - PT: MUST pass isVerifiedCashVoucher(v) (2-prong positive rule; locks PT1000 fail-closed)
+ * - PC: Allowed when not voided/pending/unverified/deleted/exportablePdf=false
+ * - PTC / CQ / ADJ / missing type: Strictly FALSE
+ */
+export function canExportOfficialReceiptPdf(raw) {
+  const { v, outerBlocked } = unwrapVoucherRecord(raw);
+  if (isStrictBlockedVoucherBase(v, outerBlocked)) return false;
+  const rawType = String(v.voucherType || '').trim().toUpperCase();
+  if (rawType === 'PT' || rawType === 'RECEIPT') {
+    return isVerifiedCashVoucher(v);
+  }
+  if (rawType === 'PC' || rawType === 'PAYMENT') {
+    return isVerifiedCashVoucher(v);
+  }
+  return false;
+}

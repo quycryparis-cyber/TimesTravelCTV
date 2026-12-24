@@ -152,6 +152,81 @@ function normalizeMemoAscii(raw) {
     .slice(0, 50);
 }
 
+export function hasValidOrderSellPriceForQr(order = {}) {
+  if (!order || typeof order !== 'object') return false;
+  const pricingStatus = String(order.pricingStatus || '').trim().toUpperCase();
+  const rawTotal = order.totalReceivable !== undefined
+    ? order.totalReceivable
+    : (order.totalSell !== undefined ? order.totalSell : order.sellPrice);
+  if (pricingStatus === 'PENDING_PRICE') return false;
+  if (rawTotal === null || (typeof rawTotal === 'string' && rawTotal.trim() === '')) return false;
+  if (rawTotal === undefined) {
+    const rawRem = order.remainingReceivable;
+    if (rawRem === null || rawRem === undefined || String(rawRem).trim() === '') return false;
+    return Number.isFinite(Number(rawRem)) && Number(rawRem) > 0;
+  }
+  const num = Number(rawTotal);
+  return Number.isFinite(num) && num > 0;
+}
+
+/**
+ * v6.8.41: Single client-side eligibility guard for displaying/creating customer VietQR.
+ * Blocks when pricingStatus === 'PENDING_PRICE', !hasValidSellPrice, remainingReceivable <= 0,
+ * amount <= 0, or amount > remainingReceivable.
+ */
+export function canGenerateOrderPaymentQr(order = {}, { amount = null, allowOverRemaining = false } = {}) {
+  if (!order || typeof order !== 'object') {
+    return { ok: false, allowed: false, error: 'ORDER_REQUIRED', message: 'Thiếu thông tin đơn hàng để tạo QR.' };
+  }
+  const pricingStatus = String(order.pricingStatus || '').trim().toUpperCase();
+  if (pricingStatus === 'PENDING_PRICE' || !hasValidOrderSellPriceForQr(order)) {
+    return {
+      ok: false,
+      allowed: false,
+      error: 'ORDER_PENDING_PRICE',
+      message: 'Đơn hàng đang ở trạng thái Chờ giá bán, chưa thể tạo hoặc hiển thị mã QR thanh toán.'
+    };
+  }
+  const hasExplicitRem = order.remainingReceivable !== null && order.remainingReceivable !== undefined && String(order.remainingReceivable).trim() !== '';
+  const totalRec = Math.max(0, Math.round(Number(order.totalReceivable ?? order.totalSell ?? 0) || 0));
+  const actualRec = Math.max(0, Math.round(Number(order.actualReceived ?? 0) || 0));
+  const remaining = hasExplicitRem
+    ? Math.max(0, Math.round(Number(order.remainingReceivable) || 0))
+    : Math.max(0, totalRec - actualRec);
+
+  if (!allowOverRemaining && remaining <= 0) {
+    return {
+      ok: false,
+      allowed: false,
+      error: 'ORDER_ALREADY_PAID',
+      message: 'Đơn hàng đã thu đủ (còn phải thu 0đ), không tạo thêm mã QR.'
+    };
+  }
+
+  if (amount !== null && amount !== undefined && String(amount).trim() !== '') {
+    const intAmount = Math.round(Number(amount) || 0);
+    if (!Number.isSafeInteger(intAmount) || intAmount <= 0) {
+      return {
+        ok: false,
+        allowed: false,
+        error: 'INVALID_QR_AMOUNT',
+        message: 'Số tiền tạo mã QR phải lớn hơn 0đ.'
+      };
+    }
+    if (!allowOverRemaining && intAmount > remaining) {
+      return {
+        ok: false,
+        allowed: false,
+        error: 'AMOUNT_EXCEEDS_REMAINING',
+        message: `Số tiền tạo QR (${formatVndDot(intAmount)}) không được vượt quá số còn phải thu (${formatVndDot(remaining)}).`
+      };
+    }
+    return { ok: true, allowed: true, error: '', message: '', remainingReceivable: remaining, amount: intAmount };
+  }
+
+  return { ok: true, allowed: true, error: '', message: '', remainingReceivable: remaining, amount: remaining };
+}
+
 export function buildVietQrPayload({
   dataEnv = 'pilot',
   bankAccount = null,
@@ -159,11 +234,21 @@ export function buildVietQrPayload({
   amount = 0,
   orderCode = '',
   remainingReceivable = null,
-  allowOverRemaining = false
+  allowOverRemaining = false,
+  pricingStatus = '',
+  order = null
 } = {}) {
-  const cleanCode = String(orderCode || '').trim().toUpperCase();
+  const cleanCode = String(orderCode || order?.orderCode || '').trim().toUpperCase();
   if (!cleanCode) {
     return { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Gắn mã nội bộ để tạo QR.' };
+  }
+  const resolvedPricingStatus = String(pricingStatus || order?.pricingStatus || '').trim().toUpperCase();
+  if (resolvedPricingStatus === 'PENDING_PRICE' || (order && !hasValidOrderSellPriceForQr(order))) {
+    return {
+      ok: false,
+      error: 'ORDER_PENDING_PRICE',
+      message: 'Đơn hàng đang ở trạng thái Chờ giá bán, chưa thể tạo mã QR thanh toán.'
+    };
   }
   // Strict 4-account-group policy: VietQR & CTV transfers ONLY permit COMPANY_BANK (TK Công ty)
   const rawGroup = accountGroup || bankAccount?.fundAccountGroup || bankAccount?.accountGroup || '';
@@ -757,6 +842,22 @@ export function mountInlineOrderPaymentQr({
       root,
       destroy: () => root.remove(),
       getResult: () => ({ ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Gắn mã nội bộ để tạo QR.' })
+    };
+  }
+
+  const isPendingPrice = String(order?.pricingStatus || '').trim().toUpperCase() === 'PENDING_PRICE'
+    || order?.totalReceivable === null;
+  if (isPendingPrice) {
+    const blocked = doc.createElement('div');
+    blocked.dataset.qrPendingPriceBlocked = '1';
+    blocked.style.cssText = 'padding:12px;border-radius:10px;background:#FFFBEB;border:1px solid #F59E0B;color:#92400E;font-size:13px;font-weight:600;';
+    blocked.textContent = 'Đơn hàng đang ở trạng thái Chờ giá bán — chưa thể tạo hoặc hiển thị mã QR thanh toán.';
+    root.appendChild(blocked);
+    container.appendChild(root);
+    return {
+      root,
+      destroy: () => root.remove(),
+      getResult: () => ({ ok: false, error: 'ORDER_PENDING_PRICE', message: 'Đơn hàng đang ở trạng thái Chờ giá bán, chưa thể tạo mã QR thanh toán.' })
     };
   }
 

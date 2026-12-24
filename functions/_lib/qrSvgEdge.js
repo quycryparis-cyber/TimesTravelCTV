@@ -223,10 +223,71 @@ function penaltyScore(mod, size) {
   return score;
 }
 
-export function renderQrSvgEdge(text, { sizePx = 196, quietModules = 4 } = {}) {
+export const OFFICIAL_COMPANY_PAYMENT_ACCOUNT = Object.freeze({
+  bankBin: '970422',
+  bankName: 'MB Bank',
+  accountNumber: '9991995119999',
+  accountName: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM',
+  accountHolder: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM'
+});
+
+function tlv(id, value) {
+  const s = String(value ?? '');
+  return `${id}${String(s.length).padStart(2, '0')}${s}`;
+}
+
+function computeCrc16CcittEdge(str) {
+  const bytes = new TextEncoder().encode(String(str ?? ''));
+  let crc = 0xffff;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc ^= bytes[i] << 8;
+    for (let b = 0; b < 8; b += 1) {
+      crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc.toString(16).toUpperCase().padStart(4, '0');
+}
+
+function normalizePurposeAsciiEdge(raw) {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'D')
+    .replace(/[^A-Za-z0-9 _-]/g, '')
+    .trim()
+    .slice(0, 50);
+}
+
+/**
+ * Build server-authoritative EMVCo VietQR payload strictly locked to OFFICIAL_COMPANY_PAYMENT_ACCOUNT
+ * (MB Bank 970422 / 9991995119999 — CÔNG TY TNHH TIMES TRAVEL VIỆT NAM).
+ */
+export function buildCompanyVietQrPayloadEdge({ amount = 0, purpose = '', orderCode = '', memo = '' } = {}) {
+  const intAmount = Math.round(Number(amount) || 0);
+  if (!Number.isSafeInteger(intAmount) || intAmount <= 0) return '';
+  const cleanPurpose = normalizePurposeAsciiEdge(purpose || orderCode || memo || '');
+  const beneficiary = tlv('00', OFFICIAL_COMPANY_PAYMENT_ACCOUNT.bankBin)
+    + tlv('01', OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber);
+  const merchantAcc = tlv('00', 'A000000727') + tlv('01', beneficiary) + tlv('02', 'QRIBFTTA');
+  const additionalData = cleanPurpose ? tlv('08', cleanPurpose) : '';
+  const body = [
+    tlv('00', '01'),
+    tlv('01', '12'),
+    tlv('38', merchantAcc),
+    tlv('53', '704'),
+    tlv('54', String(intAmount)),
+    tlv('58', 'VN'),
+    ...(additionalData ? [tlv('62', additionalData)] : []),
+    '6304'
+  ].join('');
+  return `${body}${computeCrc16CcittEdge(body)}`;
+}
+
+export function encodeQrMatrixEdge(text) {
   const bytes = new TextEncoder().encode(String(text || ''));
+  if (!bytes.length) return null;
   const version = pickVersion(bytes.length);
-  if (!version) return '';
+  if (!version) return null;
   const [, , ecPerBlock, g1Blocks, g1DataCw, g2Blocks, g2DataCw] = QR_M_SPECS[version];
   const dataCw = buildBitStream(bytes, version);
   const dataBlocks = [];
@@ -279,6 +340,13 @@ export function renderQrSvgEdge(text, { sizePx = 196, quietModules = 4 } = {}) {
       bestMod = cand;
     }
   }
+  return { version, size, mod: bestMod };
+}
+
+export function renderQrSvgEdge(text, { sizePx = 196, quietModules = 4 } = {}) {
+  const qr = encodeQrMatrixEdge(text);
+  if (!qr) return '';
+  const { size, mod: bestMod } = qr;
   const total = size + quietModules * 2;
   const rects = [];
   for (let r = 0; r < size; r++) {
@@ -287,4 +355,139 @@ export function renderQrSvgEdge(text, { sizePx = 196, quietModules = 4 } = {}) {
     }
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${sizePx}" height="${sizePx}" role="img" aria-label="Mã VietQR thanh toán" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#FFFFFF"/><path d="${rects.join('')}" fill="#111827"/></svg>`;
+}
+
+const PNG_CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    tbl[n] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function pngCrc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) {
+    c = PNG_CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngAdler32(bytes) {
+  let s1 = 1;
+  let s2 = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    s1 = (s1 + bytes[i]) % 65521;
+    s2 = (s2 + s1) % 65521;
+  }
+  return (((s2 << 16) | s1) >>> 0);
+}
+
+function writeUint32Be(arr, offset, val) {
+  arr[offset] = (val >>> 24) & 0xff;
+  arr[offset + 1] = (val >>> 16) & 0xff;
+  arr[offset + 2] = (val >>> 8) & 0xff;
+  arr[offset + 3] = val & 0xff;
+}
+
+function buildPngChunk(typeAscii, dataBytes) {
+  const data = dataBytes instanceof Uint8Array ? dataBytes : new Uint8Array(0);
+  const chunk = new Uint8Array(12 + data.length);
+  writeUint32Be(chunk, 0, data.length);
+  chunk[4] = typeAscii.charCodeAt(0);
+  chunk[5] = typeAscii.charCodeAt(1);
+  chunk[6] = typeAscii.charCodeAt(2);
+  chunk[7] = typeAscii.charCodeAt(3);
+  chunk.set(data, 8);
+  const crc = pngCrc32(chunk.subarray(4, 8 + data.length));
+  writeUint32Be(chunk, 8 + data.length, crc);
+  return chunk;
+}
+
+function wrapZlibStoredBlocks(raw) {
+  const maxBlock = 65535;
+  const blockCount = Math.max(1, Math.ceil(raw.length / maxBlock));
+  const out = new Uint8Array(2 + blockCount * 5 + raw.length + 4);
+  // RFC 1950 zlib header: CMF=0x78 (deflate 32K), FLG=0x01 (check bits valid, no dict)
+  out[0] = 0x78;
+  out[1] = 0x01;
+  let dst = 2;
+  let src = 0;
+  for (let b = 0; b < blockCount; b += 1) {
+    const len = Math.min(maxBlock, raw.length - src);
+    const isFinal = (src + len >= raw.length) ? 1 : 0;
+    const nlen = (~len) & 0xffff;
+    out[dst++] = isFinal; // BFINAL | BTYPE=00 (uncompressed stored block)
+    out[dst++] = len & 0xff;
+    out[dst++] = (len >>> 8) & 0xff;
+    out[dst++] = nlen & 0xff;
+    out[dst++] = (nlen >>> 8) & 0xff;
+    if (len > 0) {
+      out.set(raw.subarray(src, src + len), dst);
+      dst += len;
+      src += len;
+    }
+  }
+  writeUint32Be(out, dst, pngAdler32(raw));
+  return out;
+}
+
+/**
+ * Pure zero-dependency Edge PNG encoder for QR codes (1-bit Grayscale PNG, RFC 1950/1951 zlib stored blocks).
+ * Produces ~6-12 KB valid PNG Uint8Array in < 2 ms CPU, ideal for Gmail MIME CID inline attachments.
+ */
+export function renderQrPngBytesEdge(qrPayloadText, { moduleSize = 5, quietModules = 4 } = {}) {
+  const qr = encodeQrMatrixEdge(qrPayloadText);
+  if (!qr) return new Uint8Array(0);
+  const { size, mod } = qr;
+  const modPx = Math.max(1, Math.min(16, Math.floor(Number(moduleSize) || 5)));
+  const quiet = Math.max(0, Math.min(12, Math.floor(Number(quietModules) || 4)));
+  const totalModules = size + quiet * 2;
+  const width = totalModules * modPx;
+  const height = width;
+  const rowBytes = Math.ceil(width / 8);
+  const stride = 1 + rowBytes;
+  const raw = new Uint8Array(height * stride);
+
+  // Build 1-bit grayscale scanlines (bit 1 = white, bit 0 = black; filter byte = 0)
+  for (let y = 0; y < height; y += 1) {
+    const rowOff = y * stride;
+    raw[rowOff] = 0; // PNG Filter type 0 (None)
+    raw.fill(0xff, rowOff + 1, rowOff + stride);
+    const mr = Math.floor(y / modPx) - quiet;
+    if (mr < 0 || mr >= size) continue;
+    const modRow = mod[mr];
+    for (let x = 0; x < width; x += 1) {
+      const mc = Math.floor(x / modPx) - quiet;
+      if (mc >= 0 && mc < size && modRow[mc] === 1) {
+        raw[rowOff + 1 + (x >> 3)] &= ~(0x80 >> (x & 7));
+      }
+    }
+  }
+
+  const ihdrData = new Uint8Array(13);
+  writeUint32Be(ihdrData, 0, width);
+  writeUint32Be(ihdrData, 4, height);
+  ihdrData[8] = 1; // bitDepth = 1-bit
+  ihdrData[9] = 0; // colorType = 0 (Grayscale)
+  ihdrData[10] = 0; // compression = deflate
+  ihdrData[11] = 0; // filter = adaptive
+  ihdrData[12] = 0; // interlace = none
+
+  const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = buildPngChunk('IHDR', ihdrData);
+  const idat = buildPngChunk('IDAT', wrapZlibStoredBlocks(raw));
+  const iend = buildPngChunk('IEND', new Uint8Array(0));
+
+  const png = new Uint8Array(sig.length + ihdr.length + idat.length + iend.length);
+  let p = 0;
+  png.set(sig, p); p += sig.length;
+  png.set(ihdr, p); p += ihdr.length;
+  png.set(idat, p); p += idat.length;
+  png.set(iend, p);
+  return png;
 }

@@ -25,7 +25,9 @@ import {
   resolveSupportSlaAndOwner,
   stampImmutableBookingDate,
   computeOrderCodeReturnState,
-  formatPaymentMethodVi
+  formatPaymentMethodVi,
+  sanitizeEmailSignatureHtml,
+  validateImageMagicBytes
 } from './opsSchema.js';
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
@@ -637,6 +639,248 @@ export function assertPilotCommentPersonaMutationAllowed({ actor, activeDataEnv,
   };
 }
 
+const SIGNATURE_ALLOWED_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
+const SIGNATURE_INTERNAL_STAFF_ROLES = new Set([
+  'super_admin',
+  'admin',
+  'founder',
+  'director',
+  'manager',
+  'ops_manager',
+  'sales',
+  'ops_sales',
+  'sale',
+  'accountant',
+  'ops_accountant',
+  'ke_toan',
+  'product',
+  'product_staff',
+  'ops_product',
+  'operator',
+  'ops_operator',
+  'ops',
+  'staff',
+  'marketing',
+  'hr',
+  'it'
+]);
+const SIGNATURE_INACTIVE_STATUSES = new Set([
+  'inactive',
+  'departed',
+  'resigned',
+  'locked',
+  'deleted',
+  'disabled',
+  'nghi viec',
+  'nghỉ việc',
+  'da nghi',
+  'đã nghỉ'
+]);
+
+/**
+ * Build locked R2 key for Sales/Staff email signature image: signatures/<staffId>/slot_{1|2}.<ext>
+ */
+export function buildSignatureImageR2Key(targetStaffId, slotIndex, ext) {
+  const cleanStaffId = String(targetStaffId || '').trim();
+  if (!/^[A-Za-z0-9._@-]{2,64}$/.test(cleanStaffId) || cleanStaffId.includes('..')) {
+    return '';
+  }
+  const slotNum = Number(slotIndex);
+  if (slotNum !== 1 && slotNum !== 2) return '';
+  const rawExt = String(ext || '').trim().toLowerCase().replace(/^\./, '');
+  if (!SIGNATURE_ALLOWED_EXTS.has(rawExt)) return '';
+  const normExt = rawExt === 'jpeg' ? 'jpg' : rawExt;
+  return `signatures/${cleanStaffId}/slot_${slotNum}.${normExt}`;
+}
+
+/**
+ * 6. v6.8.41: Staff Email Signature Image Write Guard (Anti-IDOR + CTV Hard Block + R2 Slot Prefix Lock).
+ * - Allows active internal staff (Sales, Accountant, Manager, Founder, Product, Operator) to write
+ *   ONLY into their own signatures/<staffId>/slot_{1|2}.<ext>.
+ * - Allows Founder / Admin to manage company branding or another staff member's signature.
+ * - HARD BLOCKS CTV, CTV Pilot Persona, inactive/departed staff, path traversal, and cross-staff IDOR.
+ */
+export function assertSignatureImageWriteAuthorized(actor, targetStaffId, opts = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return {
+      ok: false,
+      status: 401,
+      error: 'AUTH_REQUIRED',
+      message: 'Vui lòng đăng nhập để tải ảnh chữ ký email.'
+    };
+  }
+
+  const pilotPersona = String(actor.pilotPersonaActive || actor.persona || '').trim().toLowerCase();
+  const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (
+    pilotPersona === 'ctv'
+    || actor.isCtv === true
+    || role === 'ctv'
+    || role === 'quick_code'
+    || role === 'access_code'
+    || role === 'guest'
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN',
+      reason: 'CTV_SIGNATURE_WRITE_FORBIDDEN',
+      message: 'Tài khoản CTV không được phép tải ảnh chữ ký email nhân sự.'
+    };
+  }
+
+  const actorStatus = String(actor.status || actor.trangThai || '').trim().toLowerCase();
+  if (
+    actor.active === false
+    || actor.departed === true
+    || actor.isDeleted === true
+    || actor.loginLocked === true
+    || (actorStatus && SIGNATURE_INACTIVE_STATUSES.has(actorStatus))
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN',
+      reason: 'INACTIVE_STAFF',
+      message: 'Tài khoản nhân sự không còn hoạt động nên không thể cập nhật chữ ký email.'
+    };
+  }
+
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const isInternalStaff = Boolean(
+    SIGNATURE_INTERNAL_STAFF_ROLES.has(role)
+    || actor.isSuperAdmin === true
+    || actor.isAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+    || actor.isManager === true
+    || actor.isAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isProduct === true
+    || actor.isOperator === true
+    || actor.isSales === true
+    || actorEmail === SUPER_ADMIN_EMAIL
+  );
+  if (!isInternalStaff) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN',
+      reason: 'NOT_INTERNAL_STAFF',
+      message: 'Chỉ nhân sự nội bộ đang hoạt động mới được tải ảnh chữ ký email.'
+    };
+  }
+
+  const cleanTargetId = String(targetStaffId || '').trim();
+  if (
+    !cleanTargetId
+    || cleanTargetId.includes('..')
+    || cleanTargetId.includes('/')
+    || cleanTargetId.includes('\\')
+    || !/^[A-Za-z0-9._@-]{2,64}$/.test(cleanTargetId)
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'INVALID_TARGET_STAFF_ID',
+      message: 'Mã nhân sự đích không hợp lệ.'
+    };
+  }
+
+  const isFounderOrAdmin = Boolean(
+    !(actor.isPersonaReadOnly === true && pilotPersona)
+    && (
+      actor.isSuperAdmin === true
+      || actor.isAdmin === true
+      || actor.isFounder === true
+      || actorEmail === SUPER_ADMIN_EMAIL
+      || role === 'super_admin'
+      || role === 'admin'
+      || role === 'founder'
+    )
+  );
+
+  const actorStaffId = String(actor.staffId || actor.maNv || actor.uid || '').trim();
+  const targetUpper = cleanTargetId.toUpperCase();
+  const isCompanyTarget = targetUpper === 'COMPANY' || targetUpper === 'COMPANY_DEFAULT';
+  const ownsTarget = Boolean(
+    !isCompanyTarget
+    && (
+      (actorStaffId && actorStaffId.toUpperCase() === targetUpper)
+      || (actorEmail && actorEmail === cleanTargetId.toLowerCase())
+    )
+  );
+
+  if (isCompanyTarget && !isFounderOrAdmin) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN',
+      reason: 'COMPANY_BRANDING_ADMIN_ONLY',
+      message: 'Chỉ Founder hoặc Quản trị viên mới được cập nhật ảnh nhận diện chữ ký công ty.'
+    };
+  }
+
+  if (!ownsTarget && !isFounderOrAdmin) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN',
+      reason: 'SIGNATURE_IDOR_BLOCKED',
+      message: 'Nhân sự chỉ được phép cập nhật ảnh chữ ký cho đúng mã nhân sự của chính mình.'
+    };
+  }
+
+  const allowedPrefix = `signatures/${cleanTargetId}/`;
+  let r2Key = '';
+  if (opts && (opts.slot !== undefined || opts.ext !== undefined)) {
+    const slotNum = Number(opts.slot);
+    if (slotNum !== 1 && slotNum !== 2) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_SIGNATURE_SLOT',
+        message: 'Chỉ hỗ trợ tối đa 2 vị trí ảnh chữ ký (slot 1 hoặc slot 2).'
+      };
+    }
+    const rawExt = String(opts.ext || '').trim().toLowerCase().replace(/^\./, '');
+    if (!SIGNATURE_ALLOWED_EXTS.has(rawExt)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_IMAGE_SIGNATURE',
+        message: 'Chỉ hỗ trợ định dạng ảnh PNG, JPG, WebP hoặc GIF cho chữ ký email.'
+      };
+    }
+    r2Key = buildSignatureImageR2Key(cleanTargetId, slotNum, rawExt);
+  }
+
+  if (opts?.r2Key !== undefined && opts.r2Key !== '') {
+    const candidateKey = String(opts.r2Key || '').trim();
+    const escapedTarget = cleanTargetId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const strictKeyRe = new RegExp(`^signatures/${escapedTarget}/slot_[12]\\.(?:png|jpg|webp|gif)$`);
+    if (!strictKeyRe.test(candidateKey)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'INVALID_SIGNATURE_R2_KEY',
+        reason: 'SIGNATURE_R2_PREFIX_MISMATCH',
+        message: 'Đường dẫn lưu ảnh chữ ký không đúng chuẩn thư mục nhân sự.'
+      };
+    }
+    r2Key = candidateKey;
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    targetStaffId: cleanTargetId,
+    allowedPrefix,
+    ...(r2Key ? { r2Key } : {}),
+    isCompanyAdminOverride: !ownsTarget && isFounderOrAdmin
+  };
+}
+
 export {
   isOrderHasCodeUnreturned,
   formatPublicStaffTitle,
@@ -646,5 +890,7 @@ export {
   resolveSupportSlaAndOwner,
   stampImmutableBookingDate,
   computeOrderCodeReturnState,
-  formatPaymentMethodVi
+  formatPaymentMethodVi,
+  sanitizeEmailSignatureHtml,
+  validateImageMagicBytes
 };
