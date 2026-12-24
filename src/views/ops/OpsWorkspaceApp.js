@@ -212,6 +212,38 @@ const ALL_OPS_ROUTES = new Set([
   'allotment-rooming'
 ]);
 
+export function formatUnifiedCtvReqBadgeCount(counts) {
+  const raw = counts && typeof counts === 'object'
+    ? (counts.actionableCount ?? counts.counts?.actionableCount ?? counts.pendingCount ?? 0)
+    : Number(counts || 0);
+  const n = Math.max(0, Math.floor(Number(raw) || 0));
+  if (n <= 0) return '';
+  return n > 99 ? '99+' : String(n);
+}
+
+export function canCheckOverdueCtvRequests30m(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona) {
+    if (persona === 'sales' || persona === 'ctv' || persona === 'accountant' || persona === 'product' || persona === 'operator') {
+      return false;
+    }
+    if (persona === 'manager' || persona === 'founder') {
+      return true;
+    }
+  }
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isManager === true) {
+    return true;
+  }
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return role === 'super_admin'
+    || role === 'founder'
+    || role === 'director'
+    || role === 'agm'
+    || role === 'manager'
+    || role === 'ops_manager';
+}
+
 /**
  * Strict RBAC guard for Công nợ Giám đốc (#19/#21):
  * Strictly blocks Sales & CTV (and Managers/Operators) — only Accountant / Founder / SuperAdmin allowed.
@@ -794,6 +826,15 @@ export async function openOpsWorkspace({
   let routeSeq = 0;
   let notiState = { items: [], unreadCount: 0 };
   let notiShowAll = false;
+  let unifiedCtvCounts = {
+    actionableCount: 0,
+    unassignedCount: 0,
+    overdue30mCount: 0,
+    ycCount: 0,
+    ttCount: 0,
+    totalCount: 0
+  };
+  let overdue30mEscalationCount = 0;
   let pwaDraftRestoredOnce = false;
   let unregisterOpsDraftProvider = null;
 
@@ -996,6 +1037,47 @@ export async function openOpsWorkspace({
   const topbarRight = doc.createElement('div');
   topbarRight.className = 'ops-topbar-right';
 
+  // Batch 3 (#9): Unified /KLV Yêu cầu CTV badge synced 1:1 with Cổng CTV Sales menu (2 lối vào 1 số đếm)
+  const ctvReqQuickBtn = doc.createElement('button');
+  ctvReqQuickBtn.type = 'button';
+  ctvReqQuickBtn.className = 'ops-nav-btn ops-ctv-req-nav-btn';
+  ctvReqQuickBtn.setAttribute('data-klv-ctv-req-entry', '1');
+  ctvReqQuickBtn.setAttribute('aria-label', 'Yêu cầu CTV');
+  const ctvReqQuickLbl = doc.createElement('span');
+  ctvReqQuickLbl.textContent = 'Yêu cầu CTV';
+  const ctvReqBadge = doc.createElement('span');
+  ctvReqBadge.className = 'ops-noti-badge ops-ctv-req-badge';
+  ctvReqBadge.setAttribute('data-klv-ctv-req-badge', '1');
+  ctvReqBadge.setAttribute('data-actionable-count', '0');
+  ctvReqBadge.hidden = true;
+  ctvReqBadge.textContent = '';
+  ctvReqQuickBtn.append(ctvReqQuickLbl, ctvReqBadge);
+  ctvReqQuickBtn.addEventListener('click', () => {
+    navigate('orders', { tab: 'ctv_requests', orderType: 'CTV_REQUESTS' });
+  });
+
+  // Batch 3 (#9): 30-minute overdue Manager escalation Bell indicator
+  const overdue30mBtn = doc.createElement('button');
+  overdue30mBtn.type = 'button';
+  overdue30mBtn.className = 'ops-noti-badge ops-overdue-30m-pill';
+  overdue30mBtn.setAttribute('data-ops-overdue-30m-indicator', '1');
+  overdue30mBtn.setAttribute('data-overdue-30m-count', '0');
+  overdue30mBtn.setAttribute('aria-label', 'Cảnh báo yêu cầu CTV quá 30 phút chưa tiếp nhận');
+  overdue30mBtn.style.background = '#FEF3C7';
+  overdue30mBtn.style.color = '#92400E';
+  overdue30mBtn.style.border = '1px solid #F59E0B';
+  overdue30mBtn.style.borderRadius = '999px';
+  overdue30mBtn.style.padding = '2px 8px';
+  overdue30mBtn.style.fontSize = '11px';
+  overdue30mBtn.style.fontWeight = '700';
+  overdue30mBtn.style.cursor = 'pointer';
+  overdue30mBtn.hidden = true;
+  overdue30mBtn.textContent = '';
+  overdue30mBtn.addEventListener('click', () => {
+    closeTopPopovers();
+    navigate('orders', { tab: 'ctv_requests', orderType: 'CTV_REQUESTS', statusFilter: 'overdue_30m' });
+  });
+
   // Issue #5: Workspace Notification Bell (inline SVG, 0 emoji, 2-way synced via tt-ops-notifications-sync)
   const notiWrap = doc.createElement('div');
   notiWrap.className = 'ops-noti-wrap';
@@ -1032,6 +1114,16 @@ export async function openOpsWorkspace({
   notiMarkAllBtn.textContent = 'Đánh dấu đã đọc tất cả';
   notiHead.append(notiHeadTitle, notiMarkAllBtn);
 
+  const notiOverdueBanner = doc.createElement('div');
+  notiOverdueBanner.className = 'ops-alert ops-alert-amber';
+  notiOverdueBanner.setAttribute('data-ops-overdue-30m-banner', '1');
+  notiOverdueBanner.style.margin = '8px 0';
+  notiOverdueBanner.style.display = 'flex';
+  notiOverdueBanner.style.alignItems = 'center';
+  notiOverdueBanner.style.justifyContent = 'space-between';
+  notiOverdueBanner.style.gap = '8px';
+  notiOverdueBanner.hidden = true;
+
   const notiList = doc.createElement('div');
   notiList.className = 'ops-noti-list';
 
@@ -1047,7 +1139,7 @@ export async function openOpsWorkspace({
   notiViewAllBtn.textContent = 'Xem tất cả';
   notiFoot.appendChild(notiViewAllBtn);
 
-  notiPop.append(notiHead, notiList, notiFoot);
+  notiPop.append(notiHead, notiOverdueBanner, notiList, notiFoot);
   notiWrap.append(notiBtn, notiPop);
 
   // Issue #6: Topbar "Quan ly" dropdown menu (Chi tieu KPI, Cai dat & Go-Live, Nhan vien)
@@ -1092,7 +1184,7 @@ export async function openOpsWorkspace({
   exitBtn.appendChild(exitLbl);
   exitBtn.addEventListener('click', () => closeWorkspace());
 
-  topbarRight.append(notiWrap, manageWrap, actorChip, exitBtn);
+  topbarRight.append(ctvReqQuickBtn, overdue30mBtn, notiWrap, manageWrap, actorChip, exitBtn);
   topbar.append(brandWrap, desktopNav, topbarRight);
 
   // 2. Pilot / Preview Banner
@@ -1342,6 +1434,106 @@ export async function openOpsWorkspace({
     }
   }
 
+  function renderUnifiedCtvReqBadgeUi() {
+    const actionable = Math.max(0, Math.floor(Number(unifiedCtvCounts?.actionableCount) || 0));
+    const badgeTxt = formatUnifiedCtvReqBadgeCount(unifiedCtvCounts);
+    ctvReqBadge.setAttribute('data-actionable-count', String(actionable));
+    ctvReqBadge.textContent = badgeTxt;
+    ctvReqBadge.hidden = !badgeTxt;
+
+    const showManagerOverdue = canCheckOverdueCtvRequests30m(effectiveActor);
+    const overdueCount = showManagerOverdue
+      ? Math.max(
+        Math.max(0, Math.floor(Number(unifiedCtvCounts?.overdue30mCount) || 0)),
+        Math.max(0, Math.floor(Number(overdue30mEscalationCount) || 0))
+      )
+      : 0;
+
+    overdue30mBtn.setAttribute('data-overdue-30m-count', String(overdueCount));
+    overdue30mBtn.textContent = overdueCount > 0 ? `Quá 30p: ${overdueCount}` : '';
+    overdue30mBtn.hidden = overdueCount <= 0;
+
+    notiOverdueBanner.innerHTML = '';
+    if (overdueCount > 0) {
+      notiOverdueBanner.hidden = false;
+      const msg = doc.createElement('span');
+      msg.textContent = `Cảnh báo Quản lý: ${overdueCount} yêu cầu CTV quá 30 phút chưa tiếp nhận.`;
+      const openBtn = doc.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'ops-noti-mark-all';
+      openBtn.setAttribute('data-action', 'open-overdue-30m');
+      openBtn.textContent = 'Xem ngay';
+      openBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeTopPopovers();
+        navigate('orders', { tab: 'ctv_requests', orderType: 'CTV_REQUESTS', statusFilter: 'overdue_30m' });
+      });
+      notiOverdueBanner.append(msg, openBtn);
+    } else {
+      notiOverdueBanner.hidden = true;
+    }
+  }
+
+  async function refreshUnifiedCtvReqBadge() {
+    if (isClosed) return;
+    if (getPilotPersona() === 'ctv') {
+      unifiedCtvCounts = { actionableCount: 0, unassignedCount: 0, overdue30mCount: 0, ycCount: 0, ttCount: 0, totalCount: 0 };
+      overdue30mEscalationCount = 0;
+      renderUnifiedCtvReqBadgeUi();
+      return;
+    }
+    try {
+      let res = null;
+      if (typeof client.listUnifiedCtvRequests === 'function') {
+        res = await client.listUnifiedCtvRequests({ statusFilter: 'actionable', limit: 1 });
+      } else if (typeof client.listCtvRequests === 'function') {
+        res = await client.listCtvRequests({ status: 'pending', limit: 1 });
+      }
+      if (isClosed) return;
+      if (res && typeof res === 'object') {
+        const c = res.counts && typeof res.counts === 'object' ? res.counts : null;
+        const arr = Array.isArray(res.items) ? res.items : (Array.isArray(res.requests) ? res.requests : []);
+        const fallbackActionable = Number.isFinite(Number(res.pendingCount))
+          ? Math.max(0, Number(res.pendingCount))
+          : arr.length;
+        unifiedCtvCounts = {
+          actionableCount: Number.isFinite(Number(c?.actionableCount)) ? Math.max(0, Number(c.actionableCount)) : fallbackActionable,
+          unassignedCount: Number.isFinite(Number(c?.unassignedCount)) ? Math.max(0, Number(c.unassignedCount)) : 0,
+          overdue30mCount: Number.isFinite(Number(c?.overdue30mCount)) ? Math.max(0, Number(c.overdue30mCount)) : 0,
+          ycCount: Number.isFinite(Number(c?.ycCount)) ? Math.max(0, Number(c.ycCount)) : 0,
+          ttCount: Number.isFinite(Number(c?.ttCount)) ? Math.max(0, Number(c.ttCount)) : 0,
+          totalCount: Number.isFinite(Number(c?.totalCount)) ? Math.max(0, Number(c.totalCount)) : arr.length
+        };
+      }
+    } catch (_) {}
+
+    if (!isClosed && canCheckOverdueCtvRequests30m(effectiveActor) && typeof client.checkOverdueCtvRequests30m === 'function') {
+      try {
+        const overRes = await client.checkOverdueCtvRequests30m({});
+        if (!isClosed && overRes && typeof overRes === 'object') {
+          const ovCount = Number(
+            overRes.overdueCount
+            ?? overRes.overdue30mCount
+            ?? overRes.escalatedCount
+            ?? (Array.isArray(overRes.items) ? overRes.items.length : 0)
+          );
+          if (Number.isFinite(ovCount) && ovCount >= 0) {
+            overdue30mEscalationCount = ovCount;
+          }
+          if (Number(overRes.escalatedCount) > 0 || Number(overRes.notificationsCreated) > 0) {
+            refreshOpsNotifications();
+          }
+        }
+      } catch (_) {}
+    } else if (!canCheckOverdueCtvRequests30m(effectiveActor)) {
+      overdue30mEscalationCount = 0;
+    }
+
+    if (!isClosed) {
+      renderUnifiedCtvReqBadgeUi();
+    }
+  }
+
   async function refreshOpsNotifications({ limit } = {}) {
     if (isClosed) return;
     if (getPilotPersona() === 'ctv') {
@@ -1428,6 +1620,7 @@ export async function openOpsWorkspace({
       if (isClosed) return;
       showToast(`Chế độ xem thử Pilot: ${label}`, 'info');
       refreshOpsNotifications();
+      refreshUnifiedCtvReqBadge();
       const targetRoute = canAccessOpsRoute(currentRoute, effectiveActor) ? currentRoute : 'dashboard';
       await navigate(targetRoute, {});
     } catch (err) {
@@ -2136,6 +2329,13 @@ export async function openOpsWorkspace({
       renderNotificationsUi();
     }
   };
+  const onUnifiedCtvCountsSync = (ev) => {
+    const det = ev?.detail || {};
+    if (det.counts && typeof det.counts === 'object') {
+      unifiedCtvCounts = { ...unifiedCtvCounts, ...det.counts };
+      renderUnifiedCtvReqBadgeUi();
+    }
+  };
   const onOpsForceLogoutCleanup = () => {
     clearAllPwaDraftsOnLogout();
   };
@@ -2146,6 +2346,7 @@ export async function openOpsWorkspace({
   if (globalThis.window && typeof globalThis.window.addEventListener === 'function') {
     globalThis.window.addEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, onCommentsUpdated);
     globalThis.window.addEventListener(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, onExternalNotiSync);
+    globalThis.window.addEventListener('tt-ops-ctv-req-counts-sync', onUnifiedCtvCountsSync);
     globalThis.window.addEventListener('times-account-locked', onOpsForceLogoutCleanup);
   }
 
@@ -2168,6 +2369,7 @@ export async function openOpsWorkspace({
     if (globalThis.window && typeof globalThis.window.removeEventListener === 'function') {
       globalThis.window.removeEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, onCommentsUpdated);
       globalThis.window.removeEventListener(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, onExternalNotiSync);
+      globalThis.window.removeEventListener('tt-ops-ctv-req-counts-sync', onUnifiedCtvCountsSync);
       globalThis.window.removeEventListener('times-account-locked', onOpsForceLogoutCleanup);
     }
     if (rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
@@ -2215,11 +2417,13 @@ export async function openOpsWorkspace({
     onExitToPortal: () => closeWorkspace(),
     onToast: (message, type = 'info') => showToast(message, type),
     onRefreshBootstrap: () => refreshBootstrap(),
-    onRefreshNotifications: () => refreshOpsNotifications()
+    onRefreshNotifications: () => refreshOpsNotifications(),
+    onRefreshUnifiedCtvReqBadge: () => refreshUnifiedCtvReqBadge()
   };
 
   updateHeaderAndBanner();
   renderNotificationsUi();
+  renderUnifiedCtvReqBadgeUi();
 
   syncOpsDraftContextGlobals();
   unregisterOpsDraftProvider = registerPwaDraftProvider('ops_workspace', {
@@ -2305,7 +2509,8 @@ export async function openOpsWorkspace({
     ctx,
     navigate,
     close: closeWorkspace,
-    refreshNotifications: refreshOpsNotifications
+    refreshNotifications: refreshOpsNotifications,
+    refreshUnifiedCtvReqBadge
   };
   activeWorkspaceHandle = handle;
 
@@ -2320,6 +2525,7 @@ export async function openOpsWorkspace({
     }
     if (!isClosed) {
       refreshOpsNotifications();
+      refreshUnifiedCtvReqBadge();
       ensureCatalogHotelsLoaded();
       const restored = await tryRestoreOpsPwaSnapshot();
       if (!restored && !isClosed) {

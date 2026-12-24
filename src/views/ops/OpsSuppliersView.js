@@ -119,6 +119,47 @@ const SHORT_CODE_TYPE_PREFIXES = Object.freeze({
 
 const SHORT_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|MB|LT|KHAC)\d{3,}$/;
 
+export const SUPPLIER_4TAB_TARGETS = Object.freeze([
+  { key: 'KS_TOAN_QUOC', tabName: 'KS TOÀN QUỐC', gid: '1901000001' },
+  { key: 'COMMIT_VOUCHER_TOP_ACCOUNT', tabName: 'COMMIT - VOUCHER - TOP ACCOUNT', gid: '1901000002' },
+  { key: 'EMAIL_NHA_CUNG_CAP', tabName: 'EMAIL NHÀ CUNG CẤP', gid: '2026122007' },
+  { key: 'NCC_CHUA_CO_GIA', tabName: 'NCC CHƯA CÓ GIÁ', gid: '2026122206' }
+]);
+
+export function buildLocalSupplierPrefixAudit(list = []) {
+  const items = Array.isArray(list) ? list : [];
+  const byPrefix = new Map();
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const code = String(raw.shortSupplierCode || raw.supplierCode || raw.code || '').trim().toUpperCase();
+    if (!code) continue;
+    const m = /^([A-Z]+)(?:-)?(\d+)$/.exec(code);
+    const prefix = m ? m[1] : 'KHAC';
+    const isNoDash = Boolean(m && !code.includes('-'));
+    if (!byPrefix.has(prefix)) {
+      byPrefix.set(prefix, { prefix, count: 0, noDashCount: 0, sampleCodes: [], sampleNames: [] });
+    }
+    const bucket = byPrefix.get(prefix);
+    bucket.count += 1;
+    if (isNoDash) bucket.noDashCount += 1;
+    if (bucket.sampleCodes.length < 5) {
+      bucket.sampleCodes.push(code);
+      bucket.sampleNames.push(String(raw.name || raw.supplierName || '').trim() || code);
+    }
+  }
+  const prefixes = Array.from(byPrefix.values()).sort((a, b) => b.count - a.count || a.prefix.localeCompare(b.prefix));
+  const summaryLines = [
+    `Đối chiếu tiền tố Mã NCC (${items.length} cơ sở — giữ nguyên mã không gạch ngang như KS001 & toàn bộ mã đang chạy Live, không tự đánh số lại):`,
+    ...prefixes.map((p) => `- ${p.prefix}: ${p.count} mã (${p.noDashCount} không gạch ngang) · Mẫu: ${p.sampleCodes.join(', ')}`)
+  ];
+  return {
+    totalSuppliers: items.length,
+    preserveNoDashCodes: true,
+    prefixes,
+    summaryText: summaryLines.join('\n')
+  };
+}
+
 function isSafePriceSheetUrl(raw) {
   const s = String(raw || '').trim();
   if (!s) return false;
@@ -893,6 +934,7 @@ function normalizeSupplier(raw = {}) {
     hasCommitVoucher: hasExplicitPublic || legacyCommitVoucherPending,
     legacyCommitVoucherPending,
     isPendingAmbiguous,
+    catalogHidden: Boolean(raw.catalogHidden === true || raw.isHiddenOnMasterSheet === true || raw.hiddenOnCatalog === true),
     notes: String(raw.notes || '').trim(),
     updatedAt: String(raw.updatedAt || raw.createdAt || '').trim()
   };
@@ -1051,7 +1093,16 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   ensureCommitStylesheet(doc);
   const actor = ctx?.bootstrap?.actor || ctx?.actor || {};
   const client = ctx?.client || null;
+  const isPersonaReadOnly = Boolean(
+    actor.isPilotPersonaReadOnly === true
+    || actor.isPersonaReadOnly === true
+    || actor.pilotPersonaActive === 'accountant'
+    || actor.pilotPersonaActive === 'founder'
+    || actor.pilotPersonaActive === 'sales'
+    || actor.pilotPersonaActive === 'ctv'
+  );
   const canEdit = canManageSuppliers(actor);
+  const canSync4TabSheet = canEdit && !isPersonaReadOnly;
 
   const state = {
     mode: params?.mode === 'ambiguous'
@@ -1161,6 +1212,17 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   });
   headActions.appendChild(previewMapBtn);
 
+  const prefixAuditBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
+  prefixAuditBtn.type = 'button';
+  prefixAuditBtn.setAttribute('data-sup-action', 'prefix-audit');
+  prefixAuditBtn.appendChild(createSvgIcon(doc, 'tag'));
+  prefixAuditBtn.appendChild(doc.createTextNode('Đối chiếu tiền tố Mã NCC'));
+  prefixAuditBtn.addEventListener('click', () => {
+    closeOverflowMenu();
+    openPrefixAuditPanel();
+  });
+  headActions.appendChild(prefixAuditBtn);
+
   if (canEdit) {
     const pilotSyncBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
     pilotSyncBtn.type = 'button';
@@ -1244,6 +1306,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     };
 
     addMenuItem('refresh', 'Tải lại danh mục', () => loadSuppliers());
+    addMenuItem('tag', 'Đối chiếu tiền tố Mã NCC', () => openPrefixAuditPanel());
     addMenuItem('tag', 'Xem trước ánh xạ mã NCC', () => openCodeMappingPreviewModal());
     addMenuItem('tag', 'Xuất bảng ánh xạ 328 NCC', () => openExportFacilityMappingModal());
 
@@ -1260,6 +1323,378 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   // 3 Summary KPI badges slot (Tổng cơ sở | Đã có mã | Thiếu email đặt phòng riêng)
   const kpiSlot = el(doc, 'div', 'tt-sup-kpis tt-sup-kpis-3');
   root.appendChild(kpiSlot);
+
+  // Batch 3 (#3): Prefix Audit panel & 2-Way 4-Tab Sheet Sync panel
+  const prefixAuditSlot = el(doc, 'section', 'tt-ol-surface tt-sup-prefix-audit-panel');
+  prefixAuditSlot.setAttribute('data-supplier-prefix-audit', '1');
+  prefixAuditSlot.hidden = true;
+  prefixAuditSlot.style.marginBottom = '12px';
+  prefixAuditSlot.style.padding = '12px 14px';
+  root.appendChild(prefixAuditSlot);
+
+  const sync4TabSlot = el(doc, 'section', 'tt-ol-surface tt-sup-4tab-sync-panel');
+  sync4TabSlot.setAttribute('data-supplier-4tab-sync', '1');
+  sync4TabSlot.style.marginBottom = '12px';
+  sync4TabSlot.style.padding = '12px 14px';
+  root.appendChild(sync4TabSlot);
+
+  let prefixAuditState = { open: false, loading: false, error: '', data: null };
+  let sync4TabState = { loading: false, mode: '', error: '', result: null };
+
+  async function copyPlainText(text, successMsg) {
+    const clean = String(text || '');
+    if (!clean) return;
+    try {
+      if (globalThis.navigator?.clipboard && typeof globalThis.navigator.clipboard.writeText === 'function') {
+        await globalThis.navigator.clipboard.writeText(clean);
+        toast(successMsg, 'success');
+        return;
+      }
+    } catch (_) {}
+    try {
+      const ta = doc.createElement('textarea');
+      ta.value = clean;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      doc.body.appendChild(ta);
+      ta.select();
+      doc.execCommand?.('copy');
+      if (ta.parentNode) ta.parentNode.removeChild(ta);
+      toast(successMsg, 'success');
+    } catch (_) {
+      toast('Không thể sao chép tự động — vui lòng chọn thủ công.', 'warning');
+    }
+  }
+
+  function renderPrefixAuditPanel() {
+    prefixAuditSlot.innerHTML = '';
+    prefixAuditSlot.hidden = !prefixAuditState.open;
+    if (!prefixAuditState.open) return;
+
+    const headRow = el(doc, 'div', 'tt-ol-head-actions');
+    headRow.style.justifyContent = 'space-between';
+    headRow.style.alignItems = 'center';
+    headRow.style.marginBottom = '8px';
+
+    const titleWrap = el(doc, 'div');
+    titleWrap.appendChild(el(doc, 'strong', '', 'Đối chiếu tiền tố Mã NCC'));
+    headRow.appendChild(titleWrap);
+
+    const actionsWrap = el(doc, 'div', 'tt-ol-head-actions');
+    if (prefixAuditState.data?.summaryText) {
+      const copyBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Sao chép tóm tắt cho Chị Linh');
+      copyBtn.type = 'button';
+      copyBtn.setAttribute('data-action', 'copy-prefix-audit-summary');
+      copyBtn.addEventListener('click', () => {
+        copyPlainText(prefixAuditState.data.summaryText, 'Đã sao chép bảng đối chiếu tiền tố Mã NCC cho Chị Linh.');
+      });
+      actionsWrap.appendChild(copyBtn);
+    }
+    const closePanelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+    closePanelBtn.type = 'button';
+    closePanelBtn.setAttribute('data-action', 'close-prefix-audit');
+    closePanelBtn.addEventListener('click', () => {
+      prefixAuditState.open = false;
+      renderPrefixAuditPanel();
+    });
+    actionsWrap.appendChild(closePanelBtn);
+    headRow.appendChild(actionsWrap);
+    prefixAuditSlot.appendChild(headRow);
+
+    if (prefixAuditState.loading) {
+      prefixAuditSlot.appendChild(el(doc, 'div', 'tt-ol-note-box', 'Đang đối chiếu tiền tố Mã NCC từ dữ liệu Live...'));
+      return;
+    }
+    if (prefixAuditState.error) {
+      const errBox = el(doc, 'div', 'tt-ol-note-box', prefixAuditState.error);
+      errBox.style.color = '#B91C1C';
+      prefixAuditSlot.appendChild(errBox);
+      return;
+    }
+
+    const d = prefixAuditState.data || {};
+    const prefixes = Array.isArray(d.prefixes) ? d.prefixes : [];
+    const preserveNoDash = d.preserveNoDashCodes !== false;
+
+    const proofBox = el(
+      doc,
+      'div',
+      'tt-ol-note-box',
+      `Tổng ${Number(d.totalSuppliers ?? suppliers.length)} NCC · ${preserveNoDash ? 'Bảo toàn 100% mã không gạch ngang (KS001...) & toàn bộ mã đang chạy Live — tuyệt đối không tự đánh số lại.' : 'Đang đối chiếu mã NCC.'}`
+    );
+    proofBox.setAttribute('data-prefix-audit-preserve-proof', preserveNoDash ? '1' : '0');
+    proofBox.style.marginBottom = '8px';
+    prefixAuditSlot.appendChild(proofBox);
+
+    if (prefixes.length > 0) {
+      const tblWrap = el(doc, 'div', 'tt-import-preview-wrap');
+      const tbl = el(doc, 'table', 'tt-ol-table');
+      tbl.setAttribute('data-prefix-audit-table', '1');
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+      for (const h of ['Tiền tố', 'Tổng số mã', 'Không gạch ngang (KS001)', 'Mã mẫu', 'Tên cơ sở mẫu']) {
+        hr.appendChild(el(doc, 'th', '', h));
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+
+      const tbody = doc.createElement('tbody');
+      for (const p of prefixes) {
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-prefix-row', String(p.prefix || ''));
+        tr.appendChild(el(doc, 'td', 'tt-sup-code', String(p.prefix || '—')));
+        tr.appendChild(el(doc, 'td', '', String(Number(p.count) || 0)));
+        tr.appendChild(el(doc, 'td', '', String(Number(p.noDashCount) || 0)));
+        tr.appendChild(el(doc, 'td', '', Array.isArray(p.sampleCodes) && p.sampleCodes.length ? p.sampleCodes.join(', ') : '—'));
+        tr.appendChild(el(doc, 'td', '', Array.isArray(p.sampleNames) && p.sampleNames.length ? p.sampleNames.join(', ') : '—'));
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      tblWrap.appendChild(tbl);
+      prefixAuditSlot.appendChild(tblWrap);
+    }
+
+    if (d.summaryText) {
+      const sumPre = el(doc, 'pre', 'tt-ol-note-box', String(d.summaryText));
+      sumPre.setAttribute('data-prefix-audit-summary', '1');
+      sumPre.style.whiteSpace = 'pre-wrap';
+      sumPre.style.marginTop = '8px';
+      sumPre.style.fontFamily = 'inherit';
+      prefixAuditSlot.appendChild(sumPre);
+    }
+  }
+
+  async function openPrefixAuditPanel() {
+    prefixAuditState = { open: true, loading: true, error: '', data: null };
+    renderPrefixAuditPanel();
+    try {
+      let res = null;
+      if (client && typeof client.exportSupplierPrefixAudit === 'function') {
+        res = await client.exportSupplierPrefixAudit({});
+      } else {
+        res = buildLocalSupplierPrefixAudit(suppliers);
+      }
+      if (destroyed) return;
+      prefixAuditState = {
+        open: true,
+        loading: false,
+        error: '',
+        data: {
+          totalSuppliers: Number(res?.totalSuppliers ?? suppliers.length),
+          preserveNoDashCodes: res?.preserveNoDashCodes !== false,
+          prefixes: Array.isArray(res?.prefixes) ? res.prefixes : [],
+          summaryText: String(res?.summaryText || '')
+        }
+      };
+      renderPrefixAuditPanel();
+    } catch (err) {
+      if (destroyed) return;
+      prefixAuditState = {
+        open: true,
+        loading: false,
+        error: err?.message || 'Không thể tải bảng đối chiếu tiền tố Mã NCC.',
+        data: null
+      };
+      renderPrefixAuditPanel();
+    }
+  }
+
+  function normalize4TabSyncResults(res) {
+    const byName = new Map();
+    const rawTabs = res?.tabs || res?.tabResults || res?.results || [];
+    if (Array.isArray(rawTabs)) {
+      for (const t of rawTabs) {
+        if (!t || typeof t !== 'object') continue;
+        const name = String(t.tabName || t.name || t.title || t.key || '').trim();
+        if (name) {
+          byName.set(name.toUpperCase(), {
+            tabName: name,
+            matchedCount: Number(t.matchedCount ?? t.matched ?? 0) || 0,
+            updateCount: Number(t.updateCount ?? t.updatedCount ?? t.updated ?? 0) || 0,
+            skippedCount: Number(t.skippedCount ?? t.skipped ?? 0) || 0
+          });
+        }
+      }
+    } else if (rawTabs && typeof rawTabs === 'object') {
+      for (const [k, v] of Object.entries(rawTabs)) {
+        if (!v || typeof v !== 'object') continue;
+        const name = String(v.tabName || v.name || k).trim();
+        byName.set(name.toUpperCase(), {
+          tabName: name,
+          matchedCount: Number(v.matchedCount ?? v.matched ?? 0) || 0,
+          updateCount: Number(v.updateCount ?? v.updatedCount ?? v.updated ?? 0) || 0,
+          skippedCount: Number(v.skippedCount ?? v.skipped ?? 0) || 0
+        });
+      }
+    }
+    return SUPPLIER_4TAB_TARGETS.map((spec) => {
+      const hit = byName.get(spec.tabName.toUpperCase()) || byName.get(spec.key.toUpperCase());
+      return {
+        key: spec.key,
+        tabName: spec.tabName,
+        gid: spec.gid,
+        matchedCount: hit ? hit.matchedCount : 0,
+        updateCount: hit ? hit.updateCount : 0,
+        skippedCount: hit ? hit.skippedCount : 0,
+        hasMetrics: Boolean(hit)
+      };
+    });
+  }
+
+  async function run4TabSyncAction(dryRun) {
+    if (sync4TabState.loading) return;
+    if (!dryRun && !canSync4TabSheet) {
+      toast('Tài khoản chỉ xem / Sales không có quyền ghi đồng bộ lên Sheet 4 tab.', 'warning');
+      return;
+    }
+    const fn = dryRun ? client?.previewSupplier4TabSync : client?.syncSupplier4TabToSheet;
+    if (!client || typeof fn !== 'function') {
+      sync4TabState = {
+        loading: false,
+        mode: dryRun ? 'preview' : 'sync',
+        error: 'Chưa kết nối API đồng bộ Sheet 4 tab.',
+        result: null
+      };
+      render4TabSyncPanel();
+      return;
+    }
+    sync4TabState = { loading: true, mode: dryRun ? 'preview' : 'sync', error: '', result: sync4TabState.result };
+    render4TabSyncPanel();
+    try {
+      const res = await fn.call(client, { dryRun: Boolean(dryRun) });
+      if (destroyed) return;
+      sync4TabState = {
+        loading: false,
+        mode: dryRun ? 'preview' : 'sync',
+        error: '',
+        result: res || { ok: true }
+      };
+      render4TabSyncPanel();
+      toast(
+        dryRun
+          ? 'Đã hoàn tất xem trước đồng bộ 4 tab File Nguồn Hàng (chưa ghi Sheet).'
+          : 'Đã đồng bộ dữ liệu NCC lên Sheet 4 tab thành công.',
+        'success'
+      );
+    } catch (err) {
+      if (destroyed) return;
+      sync4TabState = {
+        loading: false,
+        mode: dryRun ? 'preview' : 'sync',
+        error: err?.message || 'Không thể thực hiện đồng bộ Sheet 4 tab.',
+        result: null
+      };
+      render4TabSyncPanel();
+    }
+  }
+
+  function render4TabSyncPanel() {
+    sync4TabSlot.innerHTML = '';
+
+    const topRow = el(doc, 'div', 'tt-ol-head-actions');
+    topRow.style.justifyContent = 'space-between';
+    topRow.style.alignItems = 'center';
+    topRow.style.flexWrap = 'wrap';
+    topRow.style.gap = '8px';
+
+    const titleBlock = el(doc, 'div');
+    const titleEl = el(doc, 'strong', '', 'Đồng bộ 2 chiều File Nguồn Hàng (4 tab)');
+    titleBlock.appendChild(titleEl);
+    topRow.appendChild(titleBlock);
+
+    const btnRow = el(doc, 'div', 'tt-ol-head-actions');
+    const preview4Btn = el(
+      doc,
+      'button',
+      'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+      sync4TabState.loading && sync4TabState.mode === 'preview' ? 'Đang xem trước...' : 'Xem trước đồng bộ 4 tab'
+    );
+    preview4Btn.type = 'button';
+    preview4Btn.disabled = sync4TabState.loading;
+    preview4Btn.setAttribute('data-sup-action', 'preview-4tab-sync');
+    preview4Btn.addEventListener('click', () => run4TabSyncAction(true));
+
+    const sync4Btn = el(
+      doc,
+      'button',
+      'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm',
+      sync4TabState.loading && sync4TabState.mode === 'sync' ? 'Đang đồng bộ...' : 'Đồng bộ lên Sheet 4 tab'
+    );
+    sync4Btn.type = 'button';
+    sync4Btn.disabled = !canSync4TabSheet || sync4TabState.loading;
+    sync4Btn.setAttribute('data-sup-action', 'sync-4tab-sheet');
+    if (!canSync4TabSheet) {
+      sync4Btn.setAttribute('title', 'Chỉ tài khoản có quyền quản lý NCC (không phải chế độ chỉ xem / Sales) mới được ghi lên Sheet 4 tab.');
+    }
+    sync4Btn.addEventListener('click', () => run4TabSyncAction(false));
+
+    btnRow.append(preview4Btn, sync4Btn);
+    topRow.appendChild(btnRow);
+    sync4TabSlot.appendChild(topRow);
+
+    const safetyNotice = el(
+      doc,
+      'div',
+      'tt-ol-note-box',
+      'An toàn đồng bộ: Không ghi đè cột To/CC/Trạng thái, link hay công thức. Chỉ khớp theo facilityId ổn định và bổ sung cột cuối khi cần.'
+    );
+    safetyNotice.setAttribute('data-4tab-safety-notice', '1');
+    safetyNotice.style.marginTop = '8px';
+    sync4TabSlot.appendChild(safetyNotice);
+
+    const tabGrid = el(doc, 'div', 'tt-ol-head-actions');
+    tabGrid.setAttribute('data-4tab-target-list', '1');
+    tabGrid.style.marginTop = '8px';
+    tabGrid.style.flexWrap = 'wrap';
+    tabGrid.style.gap = '6px';
+
+    const parsedTabs = sync4TabState.result ? normalize4TabSyncResults(sync4TabState.result) : null;
+    for (let i = 0; i < SUPPLIER_4TAB_TARGETS.length; i += 1) {
+      const spec = SUPPLIER_4TAB_TARGETS[i];
+      const metric = parsedTabs ? parsedTabs[i] : null;
+      const chip = el(doc, 'div', 'tt-sup-svc-pill');
+      chip.setAttribute('data-4tab-target', spec.tabName);
+      chip.style.display = 'inline-flex';
+      chip.style.alignItems = 'center';
+      chip.style.gap = '6px';
+      chip.style.padding = '4px 10px';
+      chip.appendChild(el(doc, 'strong', '', spec.tabName));
+      if (metric) {
+        const mSpan = el(doc, 'span', '', `Khớp: ${metric.matchedCount} · Cập nhật: ${metric.updateCount}`);
+        mSpan.setAttribute('data-tab-matched', String(metric.matchedCount));
+        mSpan.setAttribute('data-tab-updated', String(metric.updateCount));
+        chip.appendChild(mSpan);
+      }
+      tabGrid.appendChild(chip);
+    }
+    sync4TabSlot.appendChild(tabGrid);
+
+    if (!canSync4TabSheet) {
+      const roNote = el(
+        doc,
+        'div',
+        'tt-ol-meta-hint',
+        'Chế độ chỉ xem / Sales: có thể Xem trước đồng bộ 4 tab, nút Đồng bộ lên Sheet 4 tab đã khóa.'
+      );
+      roNote.style.marginTop = '6px';
+      sync4TabSlot.appendChild(roNote);
+    }
+
+    if (sync4TabState.error) {
+      const errEl = el(doc, 'div', 'tt-ol-note-box', sync4TabState.error);
+      errEl.style.marginTop = '8px';
+      errEl.style.color = '#B91C1C';
+      sync4TabSlot.appendChild(errEl);
+    } else if (sync4TabState.result) {
+      const resLabel = sync4TabState.mode === 'sync'
+        ? 'Đã hoàn tất đồng bộ lên Sheet 4 tab.'
+        : 'Kết quả Xem trước đồng bộ 4 tab (dryRun — chưa ghi thay đổi lên Sheet).';
+      const resBox = el(doc, 'div', 'tt-ol-meta-hint', resLabel);
+      resBox.setAttribute('data-4tab-sync-status', sync4TabState.mode || 'preview');
+      resBox.style.marginTop = '6px';
+      sync4TabSlot.appendChild(resBox);
+    }
+  }
 
   // Surface
   const surface = el(doc, 'div', 'tt-ol-surface');
@@ -2318,7 +2753,14 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       card.appendChild(priceRow);
 
       const cFoot = el(doc, 'div', 'tt-sup-card-foot');
-      cFoot.appendChild(el(doc, 'span', `tt-ol-badge ${ver.cls}`, ver.label));
+      const statusWrap = el(doc, 'div', 'tt-ol-head-actions');
+      statusWrap.appendChild(el(doc, 'span', `tt-ol-badge ${ver.cls}`, ver.label));
+      if (sup.catalogHidden === true) {
+        const hiddenBadge = el(doc, 'span', 'tt-ol-badge st-draft_unsent tt-sup-catalog-hidden-badge', 'Đang ẩn trên File Chuẩn');
+        hiddenBadge.setAttribute('data-catalog-hidden-badge', '1');
+        statusWrap.appendChild(hiddenBadge);
+      }
+      cFoot.appendChild(statusWrap);
 
       const actWrap = el(doc, 'div', 'tt-ol-head-actions');
       const detailBtn = el(
@@ -2420,6 +2862,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
       const tdVer = doc.createElement('td');
       tdVer.appendChild(el(doc, 'span', `tt-ol-badge ${ver.cls}`, ver.label));
+      if (sup.catalogHidden === true) {
+        const hiddenBadge = el(doc, 'span', 'tt-ol-badge st-draft_unsent tt-sup-catalog-hidden-badge', 'Đang ẩn trên File Chuẩn');
+        hiddenBadge.setAttribute('data-catalog-hidden-badge', '1');
+        hiddenBadge.style.marginLeft = '4px';
+        tdVer.appendChild(hiddenBadge);
+      }
       tr.appendChild(tdVer);
 
       const tdAct = doc.createElement('td');
@@ -2597,6 +3045,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   function renderAll() {
     renderOverflowMenu();
     renderKpis();
+    renderPrefixAuditPanel();
+    render4TabSyncPanel();
     renderModeBar();
     renderDirectoryFilters();
     renderCommit2027Panel();
@@ -2764,6 +3214,11 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
     if (sup.legacyCommitVoucherPending) {
       badgeLine.appendChild(el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Commit/Voucher (chờ đối chiếu)'));
+    }
+    if (sup.catalogHidden === true) {
+      const hiddenBadge = el(doc, 'span', 'tt-ol-badge st-draft_unsent tt-sup-catalog-hidden-badge', 'Đang ẩn trên File Chuẩn');
+      hiddenBadge.setAttribute('data-catalog-hidden-badge', '1');
+      badgeLine.appendChild(hiddenBadge);
     }
     const psInfo = sup.priceSheetInfo || resolveClientPriceSheetStatus(sup);
     const psBadge = el(doc, 'span', psInfo.cls, psInfo.label);
