@@ -15,6 +15,9 @@ import {
   OPS_ITEM_STATUSES,
   OPS_LOYALTY_STATES,
   OPS_FUND_ACCOUNT_GROUPS,
+  COMMIT_POOL_SHEET_PLAN_B,
+  RECONCILE_SPECIAL_SCENARIOS,
+  classifyReconcileSpecialScenario,
   normalizeFundAccountGroup,
   isQrEligibleAccountGroup,
   normalizeCanonicalStaffId,
@@ -45,7 +48,6 @@ import {
   normalizeAccountGroup,
   buildCanonicalTxFingerprints,
   computeFundLedgerDelta,
-  parseMultiOrderAllocationCell,
   normalizeReconcile2027Category,
   validateReconcile2027CategoryDirection,
   evaluateDirectorBookingReceiptException,
@@ -894,8 +896,328 @@ function buildTxAllocIdemKey(dataEnv, txKey, orderCode) {
   return cleanOpsDocId(`txalloc_${dataEnv}_${cleanTx}__${cleanOrd}`, 120);
 }
 
+export const MULTI_TYPE_ORDER_CODE_RE = /^(?:TIMES(?:BK|TD|DVL)|BOOKING|TOUR|LT|LANDTOUR|VE|VMB|AIR|MB|XE)[A-Z0-9_-]*\d+[A-Z0-9_-]*$/i;
+
+export function classifyOrderCodeServiceKind(rawOrderCode) {
+  const code = String(rawOrderCode || '').trim().toUpperCase();
+  if (!code) return 'OTHER';
+  if (/^(?:TIMESBK|BOOKING)/.test(code)) return 'BOOKING';
+  if (/^(?:TIMESTD|TOUR)/.test(code)) return 'TOUR_GROUP';
+  if (/^TIMESDVL/.test(code)) return 'RETAIL_SERVICE';
+  if (/^(?:AIR|VMB|MB)/.test(code)) return 'AIR';
+  if (/^(?:LT|LANDTOUR)/.test(code)) return 'LANDTOUR';
+  if (/^VE/.test(code)) return 'TICKET';
+  if (/^XE/.test(code)) return 'CAR';
+  return 'OTHER';
+}
+
+export function classifyBankTxSpecialScenario(rawInput) {
+  let candidate = '';
+  if (typeof rawInput === 'string') {
+    candidate = rawInput;
+  } else if (rawInput && typeof rawInput === 'object') {
+    const probes = [
+      rawInput.specialScenario,
+      rawInput.specialScenarioCode,
+      rawInput.category30,
+      rawInput.category30Label,
+      rawInput.category30Id,
+      rawInput.category,
+      rawInput.statusColumnLabel,
+      rawInput.fundLabel,
+      rawInput.description
+    ];
+    for (const p of probes) {
+      if (!p) continue;
+      const found = classifyReconcileSpecialScenario(p);
+      if (found) {
+        candidate = p;
+        break;
+      }
+    }
+  }
+  const base = classifyReconcileSpecialScenario(candidate);
+  if (!base) return null;
+  const code = base.code || base.scenario;
+  return {
+    ...base,
+    code,
+    scenario: code,
+    isBankInterest: code === RECONCILE_SPECIAL_SCENARIOS.BANK_INTEREST,
+    isSupplierRefund: code === RECONCILE_SPECIAL_SCENARIOS.SUPPLIER_REFUND,
+    isPendingSettlement: code === RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND,
+    separatedFromSupplierRefund: code === RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND,
+    isInternalTransferNeutral: code === RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER,
+    isNonOrderServiceFee: code === RECONCILE_SPECIAL_SCENARIOS.NON_ORDER_SERVICE_FEE
+  };
+}
+
+export function parseMultiTypeOrderAllocationCell(rawCell, opts = {}) {
+  const allowPartialSurplus = opts && opts.allowPartialSurplus === true;
+  const text = String(rawCell ?? '').trim();
+  if (!text) {
+    return {
+      ok: false,
+      allocations: [],
+      totalAllocated: 0,
+      hasDuplicateOrder: false,
+      invalidLines: [],
+      orderKinds: [],
+      isMixedOrderTypes: false,
+      errorCode: 'EMPTY_ALLOCATION_CELL',
+      ...(allowPartialSurplus ? { isPartialSurplus: false, surplusAmount: 0, rowColorState: 'red' } : {})
+    };
+  }
+
+  // Try legacy parser first if every line is standard TIMES(BK|TD|DVL)
+  const lines = text.split(/\r?\n|;/).map((l) => l.trim()).filter(Boolean);
+  const allocations = [];
+  const invalidLines = [];
+  const seen = new Set();
+  let hasDuplicateOrder = false;
+  let totalAllocated = 0;
+
+  for (const line of lines) {
+    const m = line.match(/^([A-Z0-9_-]+)\s*[:=\-\u2013\u2014]\s*([0-9.,\s]+?)\s*(?:đ|vnd)?$/i);
+    if (!m || !MULTI_TYPE_ORDER_CODE_RE.test(m[1])) {
+      invalidLines.push(line);
+      continue;
+    }
+    const orderCode = m[1].toUpperCase();
+    const rawNum = m[2].replace(/\s+/g, '');
+    if (/\d[.,]\d{1,2}$/.test(rawNum) && !/^\d{1,3}(?:[.,]\d{3})+$/.test(rawNum)) {
+      invalidLines.push(line);
+      continue;
+    }
+    const amount = Number(rawNum.replace(/[.,]/g, ''));
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      invalidLines.push(line);
+      continue;
+    }
+    if (seen.has(orderCode)) hasDuplicateOrder = true;
+    seen.add(orderCode);
+    const orderKind = classifyOrderCodeServiceKind(orderCode);
+    allocations.push({ orderCode, orderKind, amount, rawLine: line });
+    totalAllocated += amount;
+  }
+
+  const orderKinds = Array.from(new Set(allocations.map((a) => a.orderKind)));
+  const isMixedOrderTypes = orderKinds.length > 1;
+
+  if (invalidLines.length > 0) {
+    return {
+      ok: false,
+      allocations,
+      totalAllocated,
+      hasDuplicateOrder,
+      invalidLines,
+      orderKinds,
+      isMixedOrderTypes,
+      errorCode: 'INVALID_ALLOCATION_LINE',
+      ...(allowPartialSurplus ? { isPartialSurplus: false, surplusAmount: 0, rowColorState: 'red' } : {})
+    };
+  }
+  if (hasDuplicateOrder) {
+    return {
+      ok: false,
+      allocations,
+      totalAllocated,
+      hasDuplicateOrder,
+      invalidLines,
+      orderKinds,
+      isMixedOrderTypes,
+      errorCode: 'DUPLICATE_ORDER_IN_CELL',
+      ...(allowPartialSurplus ? { isPartialSurplus: false, surplusAmount: 0, rowColorState: 'red' } : {})
+    };
+  }
+  if (!allocations.length) {
+    return {
+      ok: false,
+      allocations,
+      totalAllocated,
+      hasDuplicateOrder,
+      invalidLines,
+      orderKinds,
+      isMixedOrderTypes,
+      errorCode: 'EMPTY_ALLOCATION_CELL',
+      ...(allowPartialSurplus ? { isPartialSurplus: false, surplusAmount: 0, rowColorState: 'red' } : {})
+    };
+  }
+
+  const expectedAmount = Number(opts.expectedAmount || 0);
+  if (allowPartialSurplus) {
+    if (expectedAmount > 0) {
+      const expected = Math.round(expectedAmount);
+      if (totalAllocated > expected) {
+        return {
+          ok: false,
+          allocations,
+          totalAllocated,
+          hasDuplicateOrder: false,
+          invalidLines: [],
+          orderKinds,
+          isMixedOrderTypes,
+          errorCode: 'ALLOCATION_EXCEEDS_AMOUNT',
+          isPartialSurplus: false,
+          surplusAmount: 0,
+          excessAmount: totalAllocated - expected,
+          rowColorState: 'red'
+        };
+      }
+      if (totalAllocated < expected) {
+        return {
+          ok: true,
+          allocations,
+          totalAllocated,
+          hasDuplicateOrder: false,
+          invalidLines: [],
+          orderKinds,
+          isMixedOrderTypes,
+          errorCode: '',
+          isPartialSurplus: true,
+          surplusAmount: expected - totalAllocated,
+          rowColorState: 'green_partial_surplus'
+        };
+      }
+    }
+    return {
+      ok: true,
+      allocations,
+      totalAllocated,
+      hasDuplicateOrder: false,
+      invalidLines: [],
+      orderKinds,
+      isMixedOrderTypes,
+      errorCode: '',
+      isPartialSurplus: false,
+      surplusAmount: 0,
+      rowColorState: 'white'
+    };
+  }
+
+  if (expectedAmount > 0 && Math.round(expectedAmount) !== totalAllocated) {
+    return {
+      ok: false,
+      allocations,
+      totalAllocated,
+      hasDuplicateOrder: false,
+      invalidLines: [],
+      orderKinds,
+      isMixedOrderTypes,
+      errorCode: 'ALLOCATION_SUM_MISMATCH'
+    };
+  }
+
+  return {
+    ok: true,
+    allocations,
+    totalAllocated,
+    hasDuplicateOrder: false,
+    invalidLines: [],
+    orderKinds,
+    isMixedOrderTypes,
+    errorCode: ''
+  };
+}
+
+export function evaluateCommitPoolBankTxPlanB(input = {}) {
+  const src = input && typeof input === 'object' ? input : {};
+  if (src.insertColumns === true || src.allowInsertColumn === true) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'COMMIT_PLAN_B_NO_COLUMN_INSERT',
+      reserveFundColumnsPreserved: COMMIT_POOL_SHEET_PLAN_B.reserveFundColumnsPreserved,
+      columnsInserted: false,
+      message: 'Phương án B tuyệt đối không chèn thêm cột vào Sheet Đối soát 2027 (bảo toàn AJ:AM cho Quỹ Dự phòng).'
+    };
+  }
+
+  const allowedCols = [COMMIT_POOL_SHEET_PLAN_B.receiptColumn, COMMIT_POOL_SHEET_PLAN_B.paymentColumn];
+  const rawExplicitCol = String(src.sheetColumn || src.targetColumn || '').trim().toUpperCase();
+  if (rawExplicitCol && !allowedCols.includes(rawExplicitCol)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'COMMIT_PLAN_B_COLUMN_FORBIDDEN',
+      blockedColumn: rawExplicitCol,
+      allowedColumns: allowedCols,
+      reserveFundColumnsPreserved: COMMIT_POOL_SHEET_PLAN_B.reserveFundColumnsPreserved,
+      columnsInserted: false,
+      message: `Phương án B chỉ được ghi mục Commit vào cột ${allowedCols.join('/')} và tuyệt đối bảo toàn ${COMMIT_POOL_SHEET_PLAN_B.reserveFundColumnsPreserved} cho Quỹ Dự phòng.`
+    };
+  }
+
+  const tabMeta = resolveReconcile2027TabMeta(src.sheetTab || src.tabName || src.fundAccountGroup || src.accountGroup || 'COMPANY_BANK');
+  const direction = normalizeDirection(src.direction || BANK_TX_DIRECTIONS.IN);
+  let targetColumn = rawExplicitCol;
+  if (!targetColumn) {
+    targetColumn = tabMeta?.columnLayout === 'PL'
+      ? COMMIT_POOL_SHEET_PLAN_B.paymentColumn
+      : COMMIT_POOL_SHEET_PLAN_B.receiptColumn;
+  }
+
+  const rawCatInput = String(src.commitCategory || src.categoryKey || src.category || '').trim();
+  const normCatKey = rawCatInput
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toUpperCase()
+    .replace(/[\s/-]+/g, '_');
+
+  let commitCategoryKey = '';
+  let commitCategoryLabel = '';
+  if (
+    normCatKey === 'PARTNER_DEPOSIT_IN'
+    || normCatKey.includes('NHAN_COC_DOI_TAC')
+  ) {
+    commitCategoryKey = 'PARTNER_DEPOSIT_IN';
+    commitCategoryLabel = COMMIT_POOL_SHEET_PLAN_B.categories.PARTNER_DEPOSIT_IN;
+  } else if (
+    normCatKey === 'PARTNER_DEPOSIT_REFUND'
+    || normCatKey.includes('HOAN_COC_DOI_TAC')
+  ) {
+    commitCategoryKey = 'PARTNER_DEPOSIT_REFUND';
+    commitCategoryLabel = COMMIT_POOL_SHEET_PLAN_B.categories.PARTNER_DEPOSIT_REFUND;
+  } else if (
+    normCatKey === 'SUPPLIER_COMMIT_DEPOSIT'
+    || normCatKey.includes('COC_TRA_TRUOC_NCC')
+    || normCatKey.includes('TRA_TRUOC_NCC')
+  ) {
+    commitCategoryKey = 'SUPPLIER_COMMIT_DEPOSIT';
+    commitCategoryLabel = COMMIT_POOL_SHEET_PLAN_B.categories.SUPPLIER_COMMIT_DEPOSIT;
+  } else if (direction === BANK_TX_DIRECTIONS.OUT) {
+    commitCategoryKey = 'SUPPLIER_COMMIT_DEPOSIT';
+    commitCategoryLabel = COMMIT_POOL_SHEET_PLAN_B.categories.SUPPLIER_COMMIT_DEPOSIT;
+  } else {
+    commitCategoryKey = 'PARTNER_DEPOSIT_IN';
+    commitCategoryLabel = COMMIT_POOL_SHEET_PLAN_B.categories.PARTNER_DEPOSIT_IN;
+  }
+
+  const commitContractId = cleanOpsDocId(String(src.commitContractId || src.contractId || '').trim(), 96);
+  const partnerName = sanitizeOpsText(src.partnerName || src.commitPartnerName || '', 120);
+  const commitSyncStatus = (commitContractId && partnerName) ? 'LINKED_READY_SYNC' : 'PENDING_COMMIT_LINK';
+
+  return {
+    ok: true,
+    status: 200,
+    mode: COMMIT_POOL_SHEET_PLAN_B.mode,
+    targetColumn,
+    allowedColumns: allowedCols,
+    reserveFundColumnsPreserved: COMMIT_POOL_SHEET_PLAN_B.reserveFundColumnsPreserved,
+    columnsInserted: false,
+    direction,
+    commitCategoryKey,
+    commitCategoryLabel,
+    commitContractId,
+    partnerName,
+    commitSyncStatus,
+    sheetPlanB: COMMIT_POOL_SHEET_PLAN_B
+  };
+}
+
 function extractSuggestedOrderCodes(text) {
-  const matches = String(text || '').match(/TIMES(?:BK|TD|DVL)[A-Z0-9_-]+/gi) || [];
+  const matches = String(text || '').match(/\b(?:TIMES(?:BK|TD|DVL)|BOOKING|TOUR|LT|LANDTOUR|VE|VMB|AIR|MB|XE)[A-Z0-9_-]*\d+[A-Z0-9_-]*/gi) || [];
   return Array.from(new Set(matches.map((m) => m.toUpperCase())));
 }
 
@@ -911,13 +1233,15 @@ function parseReconcileRowAllocationPlan(raw, amount, opts = {}) {
       const code = cleanOpsDocId(entry?.orderCode || '', 48).toUpperCase();
       const amt = Math.round(Number(entry?.amount) || 0);
       rawLines.push(`${code}: ${amt}`);
-      if (!/^TIMES(?:BK|TD|DVL)[A-Z0-9_-]+$/i.test(code) || !Number.isSafeInteger(amt) || amt <= 0) {
+      if (!MULTI_TYPE_ORDER_CODE_RE.test(code) || !Number.isSafeInteger(amt) || amt <= 0) {
         return {
           ok: false,
           allocations,
           totalAllocated,
           candidateCodes: extractSuggestedOrderCodes(rawLines.join('\n')),
           rawLines,
+          orderKinds: Array.from(new Set(allocations.map((a) => a.orderKind))),
+          isMixedOrderTypes: false,
           isPartialSurplus: false,
           surplusAmount: 0,
           errorCode: 'INVALID_ALLOCATION_LINE'
@@ -925,16 +1249,18 @@ function parseReconcileRowAllocationPlan(raw, amount, opts = {}) {
       }
       if (seen.has(code)) hasDuplicateOrder = true;
       seen.add(code);
-      allocations.push({ orderCode: code, amount: amt, rawLine: `${code}: ${amt}` });
+      allocations.push({ orderCode: code, orderKind: classifyOrderCodeServiceKind(code), amount: amt, rawLine: `${code}: ${amt}` });
       totalAllocated += amt;
     }
     const candidateCodes = Array.from(seen);
+    const orderKinds = Array.from(new Set(allocations.map((a) => a.orderKind)));
+    const isMixedOrderTypes = orderKinds.length > 1;
     if (hasDuplicateOrder) {
-      return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, isPartialSurplus: false, surplusAmount: 0, errorCode: 'DUPLICATE_ORDER_IN_CELL' };
+      return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, orderKinds, isMixedOrderTypes, isPartialSurplus: false, surplusAmount: 0, errorCode: 'DUPLICATE_ORDER_IN_CELL' };
     }
     if (allowPartialSurplus) {
       if (amount > 0 && totalAllocated > amount) {
-        return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, isPartialSurplus: false, surplusAmount: 0, errorCode: 'ALLOCATION_EXCEEDS_AMOUNT' };
+        return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, orderKinds, isMixedOrderTypes, isPartialSurplus: false, surplusAmount: 0, errorCode: 'ALLOCATION_EXCEEDS_AMOUNT' };
       }
       const surplusAmount = amount > 0 ? Math.max(0, amount - totalAllocated) : 0;
       return {
@@ -943,15 +1269,17 @@ function parseReconcileRowAllocationPlan(raw, amount, opts = {}) {
         totalAllocated,
         candidateCodes,
         rawLines,
+        orderKinds,
+        isMixedOrderTypes,
         isPartialSurplus: surplusAmount > 0,
         surplusAmount,
         errorCode: ''
       };
     }
     if (totalAllocated !== amount) {
-      return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, isPartialSurplus: false, surplusAmount: 0, errorCode: 'ALLOCATION_SUM_MISMATCH' };
+      return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, orderKinds, isMixedOrderTypes, isPartialSurplus: false, surplusAmount: 0, errorCode: 'ALLOCATION_SUM_MISMATCH' };
     }
-    return { ok: true, allocations, totalAllocated, candidateCodes, rawLines, isPartialSurplus: false, surplusAmount: 0, errorCode: '' };
+    return { ok: true, allocations, totalAllocated, candidateCodes, rawLines, orderKinds, isMixedOrderTypes, isPartialSurplus: false, surplusAmount: 0, errorCode: '' };
   }
 
   const explicitCell = raw?.allocationCell
@@ -968,26 +1296,29 @@ function parseReconcileRowAllocationPlan(raw, amount, opts = {}) {
   const cellText = String(explicitCell || '').trim() || fallbackOrderStr;
 
   if (!cellText) {
-    return { ok: false, allocations: [], totalAllocated: 0, candidateCodes: [], rawLines: [], isPartialSurplus: false, surplusAmount: 0, errorCode: 'MISSING_ORDER_CODE' };
+    return { ok: false, allocations: [], totalAllocated: 0, candidateCodes: [], rawLines: [], orderKinds: [], isMixedOrderTypes: false, isPartialSurplus: false, surplusAmount: 0, errorCode: 'MISSING_ORDER_CODE' };
   }
 
   const rawLines = cellText.split(/\r?\n|;/).map((l) => l.trim()).filter(Boolean);
-  const singleBareMatch = /^TIMES(?:BK|TD|DVL)[A-Z0-9_-]+$/i.test(cellText);
+  const singleBareMatch = MULTI_TYPE_ORDER_CODE_RE.test(cellText);
   if (singleBareMatch) {
     const code = cellText.toUpperCase();
+    const orderKind = classifyOrderCodeServiceKind(code);
     return {
       ok: true,
-      allocations: [{ orderCode: code, amount, rawLine: `${code}: ${amount}` }],
+      allocations: [{ orderCode: code, orderKind, amount, rawLine: `${code}: ${amount}` }],
       totalAllocated: amount,
       candidateCodes: [code],
       rawLines: [code],
+      orderKinds: [orderKind],
+      isMixedOrderTypes: false,
       isPartialSurplus: false,
       surplusAmount: 0,
       errorCode: ''
     };
   }
 
-  const parsed = parseMultiOrderAllocationCell(cellText, { expectedAmount: amount, allowPartialSurplus });
+  const parsed = parseMultiTypeOrderAllocationCell(cellText, { expectedAmount: amount, allowPartialSurplus });
   const candidateCodes = Array.from(new Set([
     ...parsed.allocations.map((a) => a.orderCode),
     ...extractSuggestedOrderCodes(cellText)
@@ -998,6 +1329,8 @@ function parseReconcileRowAllocationPlan(raw, amount, opts = {}) {
     totalAllocated: parsed.totalAllocated,
     candidateCodes,
     rawLines,
+    orderKinds: parsed.orderKinds || [],
+    isMixedOrderTypes: Boolean(parsed.isMixedOrderTypes),
     isPartialSurplus: Boolean(parsed.isPartialSurplus),
     surplusAmount: Math.max(0, Math.round(Number(parsed.surplusAmount) || 0)),
     errorCode: parsed.errorCode || ''
@@ -1284,6 +1617,10 @@ async function handleListTransactions(env, saToken, actor, config, body, nowMs, 
     t.remainingAmount = remainingAmount;
     t.fundAccountGroup = resolveCanonicalFundAccountGroup(t.fundAccountGroup || t.accountGroup || '');
     t.qrEligibleAccountGroup = isQrEligibleAccountGroup(t.fundAccountGroup);
+    if (!t.specialScenario) {
+      const detectedScenario = classifyBankTxSpecialScenario(t);
+      if (detectedScenario) t.specialScenario = detectedScenario;
+    }
     if (filterDir && t.direction !== filterDir) continue;
     if (unallocatedOnly && remainingAmount <= 0) continue;
     if (filterAccountGroup && !matchesTxAccountGroupFilter(t, filterAccountGroup)) continue;
@@ -1428,6 +1765,7 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
         txId = cleanOpsDocId(`tx_${targetEnv}_${Date.now()}_${idx}_${rand}`, 96);
       }
     }
+    const specialScenario = classifyBankTxSpecialScenario(row);
     normalized.push({
       txId,
       dataEnv: targetEnv,
@@ -1443,6 +1781,12 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
       txDate,
       description,
       sourceType,
+      ...(specialScenario ? {
+        specialScenario,
+        specialScenarioCode: specialScenario.code,
+        accountingBucket: specialScenario.accountingBucket,
+        accountingBucketLabel: specialScenario.accountingBucketLabel
+      } : {}),
       tier1RefKey: fp.tier1RefKey,
       tier2BatchKey: fp.tier2BatchKey,
       tier3CrossSourceKey: fp.tier3CrossSourceKey,
@@ -3563,6 +3907,9 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
   const runnableCandidates = isPilotAllocEnv
     ? phase1.loyaltyCandidates.filter((c) => c.pilotAllowed === true)
     : phase1.loyaltyCandidates;
+  const allocatedOrderKinds = Array.from(new Set(
+    (Array.isArray(phase1.allocations) ? phase1.allocations : []).map((a) => classifyOrderCodeServiceKind(a.orderCode))
+  ));
   if (runnableCandidates.length === 0) {
     return jsonResponse({
       ok: true,
@@ -3570,6 +3917,8 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       transaction: phase1.transaction,
       allocations: phase1.allocations,
       orders: phase1.orders,
+      orderKinds: allocatedOrderKinds,
+      isMixedOrderTypes: allocatedOrderKinds.length > 1,
       surplusPendingVoucher: phase1.surplusPendingVoucher,
       directorDebtEntry: phase1.directorDebtEntry,
       reversedPriorAllocations: phase1.reversedPriorAllocations,
@@ -3634,6 +3983,8 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     transaction: phase1.transaction,
     allocations: phase1.allocations,
     orders: Array.from(finalOrdersByCode.values()),
+    orderKinds: allocatedOrderKinds,
+    isMixedOrderTypes: allocatedOrderKinds.length > 1,
     loyalty: {
       processedGroups,
       creditedOrders,
@@ -5456,10 +5807,17 @@ async function handlePreviewMultiCodeAllocation(env, saToken, config, body, fetc
     rowColorState: 'white'
   };
 
+  const specialScenario = classifyBankTxSpecialScenario({
+    specialScenario: body?.specialScenario,
+    category30: rawCategory30,
+    statusColumnLabel: body?.statusColumnLabel || body?.fundLabel || '',
+    description: body?.description || ''
+  });
+
   if (rawCell) {
-    const bareMatch = /^TIMES(?:BK|TD|DVL)[A-Z0-9]+$/i.test(rawCell);
+    const bareMatch = MULTI_TYPE_ORDER_CODE_RE.test(rawCell);
     const cellForParse = bareMatch && expectedAmount > 0 ? `${rawCell.toUpperCase()}: ${expectedAmount}` : rawCell;
-    parsed = parseMultiOrderAllocationCell(cellForParse, { expectedAmount, allowPartialSurplus: true });
+    parsed = parseMultiTypeOrderAllocationCell(cellForParse, { expectedAmount, allowPartialSurplus: true });
     if (!parsed.ok) {
       errors.push({
         code: parsed.errorCode || 'INVALID_ALLOCATION_CELL',
@@ -5584,7 +5942,7 @@ async function handlePreviewMultiCodeAllocation(env, saToken, config, body, fetc
   if (errors.length > 0) {
     rowColorState = 'red';
   } else if (!rawCell) {
-    if (categoryValidation?.ok && expectedAmount > 0 && (directorException.reduceDirectorDebt || !['THANH_TOAN_NCC', 'HOAN_TIEN_KHACH'].includes(categoryValidation.category.id))) {
+    if ((categoryValidation?.ok || Boolean(specialScenario)) && expectedAmount > 0 && (directorException.reduceDirectorDebt || !['THANH_TOAN_NCC', 'HOAN_TIEN_KHACH'].includes(categoryValidation?.category?.id || ''))) {
       rowColorState = 'green';
     } else {
       rowColorState = 'white';
@@ -5607,6 +5965,9 @@ async function handlePreviewMultiCodeAllocation(env, saToken, config, body, fetc
     fundAccountGroup,
     rowColorState,
     allocations: parsed.allocations,
+    orderKinds: parsed.orderKinds || [],
+    isMixedOrderTypes: Boolean(parsed.isMixedOrderTypes),
+    specialScenario,
     totalAllocated: parsed.totalAllocated,
     expectedAmount,
     isPartialSurplus: Boolean(parsed.isPartialSurplus),
@@ -6034,6 +6395,131 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
   }, 200, corsHeaders);
 }
 
+function canTagCommitPoolBankTx(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  return Boolean(actor.isAccountant === true || actor.isSuperAdmin === true || actor.isManager === true);
+}
+
+async function handleTagCommitPoolBankTx(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  if (isPilotPersonaReadOnly(actor)) {
+    return assertNotReadOnlyPersona(actor, corsHeaders, {
+      errorCode: 'RECONCILE_FORBIDDEN',
+      message: 'Chế độ xem thử vai trò (Persona) không được gắn thẻ giao dịch Cọc chung Commit.'
+    });
+  }
+  if (!canTagCommitPoolBankTx(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'RECONCILE_FORBIDDEN', message: 'Chỉ Kế toán / Quản lý / SuperAdmin mới được gắn thẻ giao dịch Commit PA-B.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const txId = cleanOpsDocId(body?.txId || '', 96);
+  if (!txId) {
+    return jsonResponse({ ok: false, error: 'MISSING_TX_ID', message: 'Thiếu mã giao dịch sao kê (txId).' }, 400, corsHeaders);
+  }
+
+  const evalRes = evaluateCommitPoolBankTxPlanB(body);
+  if (!evalRes.ok) {
+    return jsonResponse(evalRes, evalRes.status || 400, corsHeaders);
+  }
+
+  const specialScenario = classifyBankTxSpecialScenario(body);
+  const note = sanitizeOpsText(body?.note || '', 400);
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const txDocName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId);
+    const snapMap = await tx.batchGet([txDocName]);
+    const txSnap = snapMap.get(txDocName);
+    if (!txSnap?.exists || !txSnap.data) {
+      throw Object.assign(new Error('BANK_TX_NOT_FOUND'), { status: 404, code: 'BANK_TX_NOT_FOUND' });
+    }
+    const bankTx = { ...txSnap.data, txId: txSnap.data.txId || txId };
+    const dataEnv = bankTx.dataEnv === 'live' ? 'live' : (body?.dataEnv === 'live' ? 'live' : (config?.activeDataEnv === 'live' ? 'live' : 'pilot'));
+
+    const effectivePlan = evaluateCommitPoolBankTxPlanB({
+      ...body,
+      direction: body?.direction || bankTx.direction,
+      fundAccountGroup: body?.fundAccountGroup || body?.accountGroup || bankTx.fundAccountGroup || bankTx.accountGroup
+    });
+    if (!effectivePlan.ok) {
+      throw Object.assign(new Error(effectivePlan.message || effectivePlan.error), {
+        status: effectivePlan.status || 400,
+        code: effectivePlan.error,
+        payload: effectivePlan
+      });
+    }
+
+    const updatedTx = {
+      ...bankTx,
+      txId,
+      dataEnv,
+      commitPoolTagged: true,
+      commitSheetPlan: effectivePlan.mode,
+      commitSheetColumn: effectivePlan.targetColumn,
+      reserveFundColumnsPreserved: effectivePlan.reserveFundColumnsPreserved,
+      columnsInserted: false,
+      commitCategoryKey: effectivePlan.commitCategoryKey,
+      commitCategoryLabel: effectivePlan.commitCategoryLabel,
+      commitContractId: effectivePlan.commitContractId,
+      partnerName: effectivePlan.partnerName,
+      commitPartnerName: effectivePlan.partnerName,
+      commitSyncStatus: effectivePlan.commitSyncStatus,
+      ...(specialScenario ? {
+        specialScenario,
+        specialScenarioCode: specialScenario.code,
+        accountingBucket: specialScenario.accountingBucket,
+        accountingBucketLabel: specialScenario.accountingBucketLabel
+      } : {}),
+      commitTagNote: note,
+      commitTaggedBy: actor.email,
+      commitTaggedByName: actor.name,
+      commitTaggedAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, updatedTx);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'tag_commit_pool_bank_tx',
+      entityType: 'bank_tx',
+      entityId: txId,
+      dataEnv,
+      detail: {
+        txId,
+        commitSheetPlan: effectivePlan.mode,
+        targetColumn: effectivePlan.targetColumn,
+        reserveFundColumnsPreserved: effectivePlan.reserveFundColumnsPreserved,
+        commitCategoryKey: effectivePlan.commitCategoryKey,
+        commitContractId: effectivePlan.commitContractId,
+        partnerName: effectivePlan.partnerName,
+        commitSyncStatus: effectivePlan.commitSyncStatus
+      }
+    });
+
+    return { plan: effectivePlan, transaction: updatedTx };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    txId,
+    commitSheetPlan: txResult.plan.mode,
+    sheetPlanB: COMMIT_POOL_SHEET_PLAN_B,
+    targetColumn: txResult.plan.targetColumn,
+    allowedColumns: txResult.plan.allowedColumns,
+    reserveFundColumnsPreserved: txResult.plan.reserveFundColumnsPreserved,
+    columnsInserted: false,
+    commitCategoryKey: txResult.plan.commitCategoryKey,
+    commitCategoryLabel: txResult.plan.commitCategoryLabel,
+    commitContractId: txResult.plan.commitContractId,
+    partnerName: txResult.plan.partnerName,
+    commitSyncStatus: txResult.plan.commitSyncStatus,
+    specialScenario: txResult.transaction.specialScenario || null,
+    transaction: txResult.transaction
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -6076,7 +6562,7 @@ export async function onRequestPost(context) {
     );
   }
 
-  if (!canReconcile(auth.actor)) {
+  if (action !== 'tag_commit_pool_bank_tx' && !canReconcile(auth.actor)) {
     return jsonResponse(
       { ok: false, error: 'RECONCILE_FORBIDDEN', message: 'Chi Ke toan hoac Founder moi co quyen xem doi soat sao ke.' },
       403,
@@ -6089,7 +6575,7 @@ export async function onRequestPost(context) {
 
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
-    if (MUTATION_ACTIONS.has(action) && body?.saveAsDraft !== true) {
+    if ((MUTATION_ACTIONS.has(action) || action === 'tag_commit_pool_bank_tx') && body?.saveAsDraft !== true) {
       const rawCfgDoc = await fsGetDoc(env, auth.saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
       const rawCfg = rawCfgDoc?.data && typeof rawCfgDoc.data === 'object' ? rawCfgDoc.data : {};
       const finCfg = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object' ? config.financeLiveConfig : {};
@@ -6110,6 +6596,9 @@ export async function onRequestPost(context) {
           corsHeaders
         );
       }
+    }
+    if (action === 'tag_commit_pool_bank_tx') {
+      return await handleTagCommitPoolBankTx(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
     }
     if (action === 'list_transactions') {
       return await handleListTransactions(env, auth.saToken, auth.actor, config, body, nowMs, fetcher, corsHeaders);
