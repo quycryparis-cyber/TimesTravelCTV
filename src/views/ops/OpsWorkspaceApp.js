@@ -159,6 +159,7 @@ const FINANCE_FALLBACK_4ZONE_SPECS = Object.freeze([
 export const OPS_FINANCE_4ZONE_DEEP_LINKS = Object.freeze({
   invoices: Object.freeze({ section: 'reconcile', subTab: 'vat', embeddedInReconcile: true, readOnly: false, fallbackSubTab: 'invoices' }),
   vat: Object.freeze({ section: 'reconcile', subTab: 'vat', embeddedInReconcile: true, readOnly: false, fallbackSubTab: 'invoices' }),
+  debts: Object.freeze({ section: 'debts', subTab: 'debts', readOnly: false }),
   director_debt: Object.freeze({ section: 'congno', subTab: 'director_debt', readOnly: false, requiresDirectorDebtRbac: true }),
   reserve_funds: Object.freeze({ section: 'reports', subTab: 'reserve_funds', readOnly: true, requiresReportsRbac: true })
 });
@@ -183,6 +184,7 @@ const FINANCE_SUBTAB_SET = new Set(FINANCE_SUBTAB_SPECS.map((t) => t.key));
 const FINANCE_ROUTE_HIGHLIGHT_SET = new Set([
   ...FINANCE_SUBTAB_SET,
   'vat',
+  'debts',
   'director_debt',
   'reserve_funds'
 ]);
@@ -202,6 +204,7 @@ const ALL_OPS_ROUTES = new Set([
   'reconcile',
   'invoices',
   'vat',
+  'debts',
   'director_debt',
   'reserve_funds',
   'commissions',
@@ -321,6 +324,15 @@ export function resolveFinanceDeepLink(route, routeParams = {}) {
     };
   }
 
+  if (r === 'debts' || r === 'congno') {
+    return {
+      kind: 'finance_hub',
+      section: 'debts',
+      subTab: sub || 'debts',
+      params: { ...p, section: 'debts', zone: 'debts', subTab: sub || 'debts' }
+    };
+  }
+
   if (r === 'reserve_funds' || r === 'reserve-funds') {
     return {
       kind: 'finance_hub',
@@ -357,6 +369,14 @@ export function resolveFinanceDeepLink(route, routeParams = {}) {
         subTab: 'director_debt',
         params: { ...p, section: 'congno', subTab: 'director_debt' },
         requiresDirectorDebtRbac: true
+      };
+    }
+    if (sub === 'debts' || sub === 'congno' || sec === 'debts' || sec === 'congno') {
+      return {
+        kind: 'finance_hub',
+        section: 'debts',
+        subTab: sub || 'debts',
+        params: { ...p, section: 'debts', zone: 'debts', subTab: sub || 'debts' }
       };
     }
     if (sub === 'reserve_funds' || sub === 'reserve-funds' || sec === 'reserve_funds' || sec === 'reserve-funds') {
@@ -418,6 +438,9 @@ function canAccessOpsRoute(route, actor) {
   const r = String(route || '').toLowerCase();
   if (r === 'director_debt' || r === 'director-debt') {
     return canAccessDirectorDebtRoute(actor);
+  }
+  if (r === 'debts' || r === 'congno') {
+    return canAccessFinanceSubTab('congno', actor);
   }
   if (r === 'reserve_funds' || r === 'reserve-funds') {
     return canAccessFinanceSubTab('reports', actor);
@@ -1986,6 +2009,13 @@ export async function openOpsWorkspace({
     } else {
       viewHost.removeAttribute('data-ops-finance-subtab');
     }
+    if (hubParams.branch) viewHost.setAttribute('data-ops-filter-branch', String(hubParams.branch));
+    else viewHost.removeAttribute('data-ops-filter-branch');
+    if (hubParams.fundAccountGroup) viewHost.setAttribute('data-ops-filter-fund-group', String(hubParams.fundAccountGroup));
+    else viewHost.removeAttribute('data-ops-filter-fund-group');
+    if (hubParams.period) viewHost.setAttribute('data-ops-filter-period', String(hubParams.period));
+    else viewHost.removeAttribute('data-ops-filter-period');
+    sharedUiState.lastFinanceParams = { ...hubParams };
     try {
       const mod = await import('./OpsFinanceHubView.js');
       if (seq !== routeSeq || isClosed) return null;
@@ -2132,8 +2162,17 @@ export async function openOpsWorkspace({
       viewHost.removeAttribute('data-ops-finance-section');
       viewHost.removeAttribute('data-ops-finance-subtab');
     }
+    if (currentRoute !== 'suppliers') {
+      viewHost.removeAttribute('data-ops-suppliers-subview');
+    }
+    if (currentRouteParams?.branch) viewHost.setAttribute('data-ops-filter-branch', String(currentRouteParams.branch));
+    else viewHost.removeAttribute('data-ops-filter-branch');
+    if (currentRouteParams?.fundAccountGroup) viewHost.setAttribute('data-ops-filter-fund-group', String(currentRouteParams.fundAccountGroup));
+    else viewHost.removeAttribute('data-ops-filter-fund-group');
+    if (currentRouteParams?.period) viewHost.setAttribute('data-ops-filter-period', String(currentRouteParams.period));
+    else viewHost.removeAttribute('data-ops-filter-period');
 
-    // Pre-apply optional staff/branch/todoFilter/category filters onto shared OpsOrderListView state
+    // Pre-apply optional staff/branch/todoFilter/category/period/fundAccountGroup filters onto shared OpsOrderListView state
     if (currentRoute === 'orders' && routeParams && typeof routeParams === 'object') {
       if (!ctx.__opsOrderListState || typeof ctx.__opsOrderListState !== 'object') {
         ctx.__opsOrderListState = {
@@ -2144,6 +2183,8 @@ export async function openOpsWorkspace({
           ctvCategory: 'all',
           dateFrom: '',
           dateTo: '',
+          period: '',
+          fundAccountGroup: '',
           salesEmail: '',
           branch: '',
           filterOpen: false,
@@ -2153,6 +2194,11 @@ export async function openOpsWorkspace({
       if (typeof routeParams.salesEmail === 'string') ctx.__opsOrderListState.salesEmail = routeParams.salesEmail;
       if (typeof routeParams.branch === 'string') ctx.__opsOrderListState.branch = routeParams.branch;
       if (typeof routeParams.status === 'string') ctx.__opsOrderListState.status = routeParams.status;
+      if (typeof routeParams.dateFrom === 'string') ctx.__opsOrderListState.dateFrom = routeParams.dateFrom;
+      if (typeof routeParams.dateTo === 'string') ctx.__opsOrderListState.dateTo = routeParams.dateTo;
+      if (typeof routeParams.period === 'string') ctx.__opsOrderListState.period = routeParams.period;
+      if (typeof routeParams.fundAccountGroup === 'string') ctx.__opsOrderListState.fundAccountGroup = routeParams.fundAccountGroup;
+      if (typeof routeParams.excludeCancelled === 'boolean') ctx.__opsOrderListState.excludeCancelled = routeParams.excludeCancelled;
       if (typeof routeParams.todoFilter === 'string') {
         ctx.__opsOrderListState.todoFilter = routeParams.todoFilter;
         if (routeParams.todoFilter && routeParams.status === undefined) {
@@ -2168,6 +2214,7 @@ export async function openOpsWorkspace({
         ctx.__opsOrderListState.orderType = 'CTV_REQUESTS';
       }
       if (typeof routeParams.needFixOnly === 'boolean') ctx.__opsOrderListState.needFixOnly = routeParams.needFixOnly;
+      sharedUiState.ordersFilter = { ...ctx.__opsOrderListState };
     }
 
     viewHost.innerHTML = '<div class="ops-loading-box">Đang tải màn hình...</div>';
@@ -2191,9 +2238,15 @@ export async function openOpsWorkspace({
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsOrderListView(viewHost, ctx, routeParams);
       } else if (currentRoute === 'suppliers') {
+        if (routeParams?.subview) {
+          viewHost.setAttribute('data-ops-suppliers-subview', String(routeParams.subview));
+        } else {
+          viewHost.removeAttribute('data-ops-suppliers-subview');
+        }
+        sharedUiState.lastSupplierParams = { ...currentRouteParams };
         const mod = await import('./OpsSuppliersView.js');
         if (seq !== routeSeq || isClosed) return;
-        maybeCleanup = await mod.renderOpsSuppliersView(viewHost, ctx, routeParams);
+        maybeCleanup = await mod.renderOpsSuppliersView(viewHost, ctx, { ...currentRouteParams });
       } else if (financeDeepLink) {
         if (financeDeepLink.kind === 'standalone_subview') {
           maybeCleanup = await mountFinanceSubView(financeDeepLink.subTab, financeDeepLink.params, seq);

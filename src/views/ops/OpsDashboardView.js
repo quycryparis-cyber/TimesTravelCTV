@@ -44,6 +44,532 @@ const REPORT_PERIOD_MODES = Object.freeze([
   { key: 'year', label: 'Năm' }
 ]);
 
+export const SMART_DASHBOARD_ROLES = Object.freeze({
+  FOUNDER: 'founder',
+  ACCOUNTANT: 'accountant',
+  SALES: 'sales'
+});
+
+export const SMART_ROLE_TABS = Object.freeze([
+  { key: 'founder', label: 'Founder' },
+  { key: 'accountant', label: 'Kế toán' },
+  { key: 'sales', label: 'Sales' }
+]);
+
+export const SMART_FUND_ACCOUNT_GROUPS = Object.freeze([
+  { value: '', label: 'Tất cả nguồn tiền' },
+  { value: 'COMPANY_BANK', label: 'TK Công ty' },
+  { value: 'PERSONAL_DIRECTOR', label: 'TK Giám đốc / Cá nhân' },
+  { value: 'CASH', label: 'Tiền mặt' },
+  { value: 'SUPPLIER_FUND', label: 'Quỹ NCC' }
+]);
+
+export const SMART_CHART_GRANULARITIES = Object.freeze([
+  { key: 'day', label: 'Ngày', defaultPeriods: 7, periodOptions: Object.freeze([7, 14, 30]) },
+  { key: 'month', label: 'Tháng', defaultPeriods: 3, periodOptions: Object.freeze([3, 6, 12]) },
+  { key: 'year', label: 'Năm', defaultPeriods: 3, periodOptions: Object.freeze([3, 5]) }
+]);
+
+export function formatSmartKpiStatus(kpiTargetVnd, achievedVnd = 0) {
+  if (kpiTargetVnd === null || kpiTargetVnd === undefined || kpiTargetVnd === '') {
+    return { hasKpi: false, percent: null, label: 'Chưa giao KPI' };
+  }
+  const target = Number(kpiTargetVnd);
+  if (!Number.isFinite(target) || target <= 0) {
+    return { hasKpi: false, percent: null, label: 'Chưa giao KPI' };
+  }
+  const achievedNum = Number(achievedVnd);
+  const achieved = Number.isFinite(achievedNum) ? achievedNum : 0;
+  const percent = Math.round((achieved / target) * 1000) / 10;
+  return { hasKpi: true, percent, label: `${percent}%` };
+}
+
+export function resolveSmartRoleView(actor = {}, fallbackViewMode = '') {
+  if (!actor || typeof actor !== 'object') {
+    return fallbackViewMode === 'manager' ? SMART_DASHBOARD_ROLES.FOUNDER : SMART_DASHBOARD_ROLES.SALES;
+  }
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'sales' || persona === 'ctv') return SMART_DASHBOARD_ROLES.SALES;
+  if (persona === 'accountant') return SMART_DASHBOARD_ROLES.ACCOUNTANT;
+  if (persona === 'founder') return SMART_DASHBOARD_ROLES.FOUNDER;
+
+  const roleStr = String(actor.smartDashboardRole || actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (
+    actor.isStrictAccountant === true
+    || ['accountant', 'ops_accountant', 'payment_accountant', 'internal_accountant', 'ke_toan', 'ketoan', 'finance'].includes(roleStr)
+  ) {
+    return SMART_DASHBOARD_ROLES.ACCOUNTANT;
+  }
+  if (
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || ['founder', 'super_admin', 'superadmin', 'director', 'ceo', 'agm'].includes(roleStr)
+  ) {
+    return SMART_DASHBOARD_ROLES.FOUNDER;
+  }
+  if (actor.isAccountant === true) {
+    return SMART_DASHBOARD_ROLES.ACCOUNTANT;
+  }
+  if (actor.isManager === true || ['manager', 'ops_manager', 'admin'].includes(roleStr) || fallbackViewMode === 'manager') {
+    return SMART_DASHBOARD_ROLES.FOUNDER;
+  }
+  return SMART_DASHBOARD_ROLES.SALES;
+}
+
+export function canActorSeeDirectorDebt(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona) {
+    if (persona === 'founder' || persona === 'accountant') return true;
+    return false;
+  }
+  const roleStr = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (
+    (roleStr === 'sales' || roleStr === 'ctv' || actor.isSales === true || actor.isCtv === true)
+    && actor.isSuperAdmin !== true
+    && actor.isFounderViewer !== true
+    && actor.isFounder !== true
+    && actor.isAccountant !== true
+    && actor.isStrictAccountant !== true
+  ) {
+    return false;
+  }
+  if (
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || actor.isAccountant === true
+    || actor.isStrictAccountant === true
+  ) {
+    return true;
+  }
+  return [
+    'super_admin', 'superadmin', 'founder', 'director', 'ceo',
+    'accountant', 'ops_accountant', 'payment_accountant', 'internal_accountant'
+  ].includes(roleStr);
+}
+
+export function canActorManageSmartKpi(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona) {
+    if (persona === 'sales' || persona === 'ctv' || persona === 'accountant') return false;
+    if (persona === 'founder' || persona === 'manager') return true;
+  }
+  const roleStr = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (
+    (roleStr === 'sales' || roleStr === 'ctv' || actor.isSales === true || actor.isCtv === true)
+    && actor.isSuperAdmin !== true
+    && actor.isManager !== true
+    && actor.isAdmin !== true
+    && actor.isFounderViewer !== true
+    && actor.isFounder !== true
+  ) {
+    return false;
+  }
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isManager === true
+    || actor.isAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || ['super_admin', 'superadmin', 'admin', 'founder', 'director', 'agm', 'manager', 'ops_manager'].includes(roleStr)
+  );
+}
+
+function canActorSwitchSmartRole(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona && persona !== 'founder') return false;
+  const roleStr = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || ['super_admin', 'superadmin', 'founder', 'director', 'ceo'].includes(roleStr)
+  );
+}
+
+function formatCompactVndAxis(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || Math.abs(n) < 1) return '0';
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  if (abs >= 1_000_000_000) {
+    const b = Math.round((abs / 1_000_000_000) * 10) / 10;
+    return `${sign}${String(b).replace('.', ',')}ty`;
+  }
+  if (abs >= 1_000_000) {
+    const m = Math.round((abs / 1_000_000) * 10) / 10;
+    return `${sign}${String(m).replace('.', ',')}tr`;
+  }
+  if (abs >= 1_000) {
+    const k = Math.round(abs / 1_000);
+    return `${sign}${k}k`;
+  }
+  return `${sign}${Math.round(abs)}`;
+}
+
+function getSmartChartMetricsForRole(roleView) {
+  const r = String(roleView || 'founder').toLowerCase();
+  if (r === 'accountant') {
+    return [
+      { key: 'revenueVnd', label: 'Doanh thu', color: '#12263A' },
+      { key: 'actualReceivedVnd', label: 'Thực thu', color: '#0F766E' },
+      { key: 'actualPaidVnd', label: 'Thực chi', color: '#64748B' },
+      { key: 'profitVnd', label: 'Lợi nhuận', color: '#D96B27', negativeColor: '#B91C1C' }
+    ];
+  }
+  if (r === 'sales') {
+    return [
+      { key: 'revenueVnd', label: 'Doanh thu', color: '#12263A' },
+      { key: 'profitVnd', label: 'Lãi đơn', color: '#D96B27', negativeColor: '#B91C1C' }
+    ];
+  }
+  return [
+    { key: 'revenueVnd', label: 'Doanh thu', color: '#12263A' },
+    { key: 'costVnd', label: 'Chi phí', color: '#64748B' },
+    { key: 'profitVnd', label: 'Lợi nhuận', color: '#D96B27', negativeColor: '#B91C1C' }
+  ];
+}
+
+function normalizeSmartChartPoint(raw = {}, idx = 0) {
+  const p = raw && typeof raw === 'object' ? raw : {};
+  const revenueVnd = Number(p.revenueVnd ?? p.revenue ?? p.totalReceivable ?? 0) || 0;
+  const costVnd = Number(p.costVnd ?? p.cost ?? p.totalCostVnd ?? p.totalPayable ?? p.totalNet ?? 0) || 0;
+  const profitVnd = Number(p.profitVnd ?? p.profit ?? p.netProfitVnd ?? p.orderProfitVnd ?? p.orderProfit ?? (revenueVnd - costVnd)) || 0;
+  const actualReceivedVnd = Number(p.actualReceivedVnd ?? p.actualReceived ?? 0) || 0;
+  const actualPaidVnd = Number(p.actualPaidVnd ?? p.actualPaid ?? 0) || 0;
+  const periodKey = String(p.periodKey || p.key || p.ym || p.date || p.year || `P${idx + 1}`);
+  const label = String(p.label || p.periodLabel || (p.ym ? formatMonthLabel(p.ym) : periodKey));
+  return {
+    periodKey,
+    label,
+    revenueVnd: Math.round(revenueVnd),
+    costVnd: Math.round(costVnd),
+    profitVnd: Math.round(profitVnd),
+    actualReceivedVnd: Math.round(actualReceivedVnd),
+    actualPaidVnd: Math.round(actualPaidVnd)
+  };
+}
+
+function buildFallbackChartSeries(granularity = 'month', count = 3, coreSummary = {}) {
+  const vn = getVnCurrentYm();
+  const n = Math.max(1, Math.min(31, Number(count) || 3));
+  const out = [];
+  if (granularity === 'year') {
+    for (let i = n - 1; i >= 0; i -= 1) {
+      const yr = vn.year - i;
+      const isCur = i === 0;
+      out.push(normalizeSmartChartPoint({
+        periodKey: String(yr),
+        label: String(yr),
+        revenueVnd: isCur ? (coreSummary.revenueVnd || 0) : 0,
+        costVnd: isCur ? (coreSummary.costVnd || 0) : 0,
+        profitVnd: isCur ? (coreSummary.profitVnd || 0) : 0,
+        actualReceivedVnd: isCur ? (coreSummary.actualReceivedVnd || 0) : 0,
+        actualPaidVnd: isCur ? (coreSummary.actualPaidVnd || 0) : 0
+      }));
+    }
+    return out;
+  }
+  if (granularity === 'day') {
+    const baseMs = Date.now() + 7 * 3600_000;
+    for (let i = n - 1; i >= 0; i -= 1) {
+      const d = new Date(baseMs - i * 86400_000);
+      const iso = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+      const isCur = i === 0;
+      out.push(normalizeSmartChartPoint({
+        periodKey: iso,
+        label: `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}`,
+        revenueVnd: isCur ? (coreSummary.revenueVnd || 0) : 0,
+        costVnd: isCur ? (coreSummary.costVnd || 0) : 0,
+        profitVnd: isCur ? (coreSummary.profitVnd || 0) : 0,
+        actualReceivedVnd: isCur ? (coreSummary.actualReceivedVnd || 0) : 0,
+        actualPaidVnd: isCur ? (coreSummary.actualPaidVnd || 0) : 0
+      }));
+    }
+    return out;
+  }
+  // Default: month
+  for (let i = n - 1; i >= 0; i -= 1) {
+    let m = vn.month - i;
+    let y = vn.year;
+    while (m <= 0) {
+      m += 12;
+      y -= 1;
+    }
+    const ym = `${y}-${String(m).padStart(2, '0')}`;
+    const isCur = i === 0;
+    out.push(normalizeSmartChartPoint({
+      periodKey: ym,
+      label: formatMonthLabel(ym),
+      revenueVnd: isCur ? (coreSummary.revenueVnd || 0) : 0,
+      costVnd: isCur ? (coreSummary.costVnd || 0) : 0,
+      profitVnd: isCur ? (coreSummary.profitVnd || 0) : 0,
+      actualReceivedVnd: isCur ? (coreSummary.actualReceivedVnd || 0) : 0,
+      actualPaidVnd: isCur ? (coreSummary.actualPaidVnd || 0) : 0
+    }));
+  }
+  return out;
+}
+
+/**
+ * Pure SVG Multi-Period Grouped Bar Chart (0 external CDN / 0 chart libs).
+ * Supports positive and negative values cleanly around y = zeroY, with horizontal scroll on Mobile <= 767px.
+ */
+export function renderSmartMultiPeriodBarChart(doc, {
+  series = [],
+  roleView = 'founder',
+  granularity = 'month',
+  periodsCount = 3,
+  onGranularityChange = null,
+  onPeriodsCountChange = null,
+  onBarClick = null
+} = {}) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const gran = ['day', 'month', 'year'].includes(String(granularity || '').toLowerCase())
+    ? String(granularity).toLowerCase()
+    : 'month';
+  const granSpec = SMART_CHART_GRANULARITIES.find((g) => g.key === gran) || SMART_CHART_GRANULARITIES[1];
+  const activeCount = Math.max(1, Number(periodsCount) || granSpec.defaultPeriods);
+  const metricDefs = getSmartChartMetricsForRole(roleView);
+  const items = Array.isArray(series) && series.length > 0
+    ? series.map((pt, idx) => normalizeSmartChartPoint(pt, idx))
+    : buildFallbackChartSeries(gran, activeCount);
+
+  const wrap = el(doc, 'section', 'ops-smart-chart-wrap');
+  wrap.setAttribute('data-smart-chart', '1');
+  wrap.setAttribute('data-chart-granularity-active', gran);
+  wrap.setAttribute('data-chart-periods-active', String(activeCount));
+
+  // Header + Granularity & Period Count Controls
+  const head = el(doc, 'div', 'ops-smart-chart-head');
+  const titleBox = el(doc, 'div', '');
+  titleBox.appendChild(el(doc, 'h2', 'ops-smart-chart-title', 'Biểu đồ cột so sánh nhiều kỳ'));
+  const metricNames = metricDefs.map((m) => m.label).join(' \u00b7 ');
+  titleBox.appendChild(el(
+    doc,
+    'p',
+    'ops-smart-chart-sub',
+    `${metricNames} (Loại 100% đơn hủy \u00b7 Vuốt ngang trên điện thoại)`
+  ));
+
+  const controls = el(doc, 'div', 'ops-smart-chart-controls');
+
+  const granPills = el(doc, 'div', 'ops-smart-chart-pills');
+  granPills.setAttribute('role', 'tablist');
+  granPills.setAttribute('aria-label', 'Độ phân giải biểu đồ');
+  granPills.setAttribute('data-smart-chart-granularity-group', '1');
+  for (const gSpec of SMART_CHART_GRANULARITIES) {
+    const btn = el(doc, 'button', `ops-smart-chart-pill${gran === gSpec.key ? ' is-active' : ''}`, gSpec.label);
+    btn.type = 'button';
+    btn.setAttribute('data-chart-granularity', gSpec.key);
+    btn.setAttribute('aria-pressed', gran === gSpec.key ? 'true' : 'false');
+    btn.addEventListener('click', () => {
+      if (gran === gSpec.key) return;
+      onGranularityChange?.(gSpec.key, gSpec.defaultPeriods);
+    });
+    granPills.appendChild(btn);
+  }
+
+  const periodPills = el(doc, 'div', 'ops-smart-chart-pills');
+  periodPills.setAttribute('role', 'group');
+  periodPills.setAttribute('aria-label', 'Số kỳ hiển thị');
+  periodPills.setAttribute('data-smart-chart-periods-group', '1');
+  for (const pNum of granSpec.periodOptions) {
+    const pLabel = pNum === 3 ? '3 kỳ gần nhất' : `${pNum} kỳ`;
+    const btn = el(doc, 'button', `ops-smart-chart-pill is-accent${activeCount === pNum ? ' is-active' : ''}`, pLabel);
+    btn.type = 'button';
+    btn.setAttribute('data-chart-periods', String(pNum));
+    btn.setAttribute('aria-pressed', activeCount === pNum ? 'true' : 'false');
+    btn.addEventListener('click', () => {
+      if (activeCount === pNum) return;
+      onPeriodsCountChange?.(pNum);
+    });
+    periodPills.appendChild(btn);
+  }
+
+  controls.append(granPills, periodPills);
+  head.append(titleBox, controls);
+  wrap.appendChild(head);
+
+  // Compute min/max across all visible metric values
+  let maxVal = 0;
+  let minVal = 0;
+  let hasNegative = false;
+  for (const pt of items) {
+    for (const m of metricDefs) {
+      const v = Number(pt[m.key]) || 0;
+      if (v > maxVal) maxVal = v;
+      if (v < minVal) minVal = v;
+      if (v < 0) hasNegative = true;
+    }
+  }
+
+  // Legend
+  const legend = el(doc, 'div', 'ops-smart-chart-legend');
+  for (const m of metricDefs) {
+    const li = el(doc, 'span', 'ops-smart-legend-item');
+    const dot = el(doc, 'span', 'ops-smart-legend-dot');
+    dot.style.backgroundColor = m.color;
+    li.append(dot, el(doc, 'span', '', m.label));
+    legend.appendChild(li);
+  }
+  if (hasNegative) {
+    const negLegend = el(doc, 'span', 'ops-smart-legend-item');
+    const negDot = el(doc, 'span', 'ops-smart-legend-dot');
+    negDot.style.backgroundColor = '#B91C1C';
+    negLegend.append(negDot, el(doc, 'span', '', 'Giá trị âm (dưới trục 0)'));
+    legend.appendChild(negLegend);
+  }
+  wrap.appendChild(legend);
+
+  // SVG Geometry with exact zeroY split for negative bars
+  const padTop = 28;
+  const padBottom = hasNegative ? 48 : 38;
+  const padLeft = 64;
+  const padRight = 20;
+  const svgHeight = hasNegative ? 290 : 256;
+  const plotHeight = svgHeight - padTop - padBottom;
+
+  const posSpan = maxVal > 0 ? maxVal * 1.12 : (minVal < 0 ? Math.abs(minVal) * 0.25 : 1);
+  const negSpan = minVal < 0 ? Math.abs(minVal) * 1.18 : 0;
+  const totalSpan = Math.max(1, posSpan + negSpan);
+  const zeroY = Math.round((padTop + (posSpan / totalSpan) * plotHeight) * 100) / 100;
+
+  const barWidth = 18;
+  const barGap = 5;
+  const groupInnerW = metricDefs.length * barWidth + Math.max(0, metricDefs.length - 1) * barGap;
+  const groupStep = Math.max(88, groupInnerW + 34);
+  const svgWidth = Math.max(520, padLeft + padRight + items.length * groupStep);
+
+  const scrollBox = el(doc, 'div', 'ops-smart-chart-scroll');
+  scrollBox.setAttribute('data-smart-chart-scroll', '1');
+
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'ops-smart-chart-svg');
+  svg.setAttribute('data-smart-chart-svg', '1');
+  svg.setAttribute('data-granularity', gran);
+  svg.setAttribute('data-periods-count', String(items.length));
+  svg.setAttribute('data-zero-y', String(zeroY));
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', `Biểu đồ cột so sánh ${items.length} kỳ theo ${granSpec.label}`);
+  svg.setAttribute('width', String(svgWidth));
+  svg.setAttribute('height', String(svgHeight));
+  svg.setAttribute('viewBox', `0 0 ${svgWidth} ${svgHeight}`);
+  svg.style.minWidth = `${svgWidth}px`;
+
+  // Horizontal grid lines (top, mid-positive, zero, and min-negative if negative exists)
+  const gridTicks = [
+    { val: posSpan, y: padTop },
+    { val: posSpan / 2, y: padTop + (posSpan / 2 / totalSpan) * plotHeight },
+    { val: 0, y: zeroY }
+  ];
+  if (negSpan > 0) {
+    gridTicks.push({ val: -negSpan, y: padTop + plotHeight });
+  }
+
+  for (const tk of gridTicks) {
+    const isZero = tk.val === 0;
+    const line = doc.createElementNS(ns, 'line');
+    line.setAttribute('x1', String(padLeft));
+    line.setAttribute('x2', String(svgWidth - padRight));
+    line.setAttribute('y1', String(Math.round(tk.y * 100) / 100));
+    line.setAttribute('y2', String(Math.round(tk.y * 100) / 100));
+    line.setAttribute('stroke', isZero ? '#12263A' : '#DDD4C6');
+    line.setAttribute('stroke-width', isZero ? '2' : '1');
+    if (!isZero) line.setAttribute('stroke-dasharray', '3 3');
+    if (isZero) {
+      line.setAttribute('class', 'ops-smart-chart-zero-axis');
+      line.setAttribute('data-zero-axis', '1');
+    }
+    svg.appendChild(line);
+
+    const lbl = doc.createElementNS(ns, 'text');
+    lbl.setAttribute('x', String(padLeft - 8));
+    lbl.setAttribute('y', String(Math.round(tk.y * 100) / 100 + 4));
+    lbl.setAttribute('text-anchor', 'end');
+    lbl.setAttribute('font-size', '11');
+    lbl.setAttribute('font-weight', isZero ? '700' : '500');
+    lbl.setAttribute('fill', isZero ? '#12263A' : '#5B6777');
+    lbl.textContent = formatCompactVndAxis(tk.val);
+    svg.appendChild(lbl);
+  }
+
+  // Grouped Bars
+  items.forEach((pt, pIdx) => {
+    const groupCenterX = padLeft + pIdx * groupStep + groupStep / 2;
+    const groupStartX = groupCenterX - groupInnerW / 2;
+
+    metricDefs.forEach((m, mIdx) => {
+      const val = Number(pt[m.key]) || 0;
+      const isNegative = val < 0;
+      const rawH = (Math.abs(val) / totalSpan) * plotHeight;
+      const barH = val === 0 ? 1 : Math.max(4, Math.round(rawH * 100) / 100);
+      const barX = Math.round((groupStartX + mIdx * (barWidth + barGap)) * 100) / 100;
+      const barY = isNegative
+        ? zeroY
+        : Math.round((zeroY - barH) * 100) / 100;
+
+      const rect = doc.createElementNS(ns, 'rect');
+      rect.setAttribute('class', `ops-smart-chart-bar${isNegative ? ' is-negative' : ''}`);
+      rect.setAttribute('x', String(barX));
+      rect.setAttribute('y', String(barY));
+      rect.setAttribute('width', String(barWidth));
+      rect.setAttribute('height', String(barH));
+      rect.setAttribute('rx', '3');
+      rect.setAttribute('fill', isNegative ? (m.negativeColor || '#B91C1C') : m.color);
+      rect.setAttribute('data-bar-period', pt.periodKey);
+      rect.setAttribute('data-bar-metric', m.key);
+      rect.setAttribute('data-bar-value', String(val));
+      rect.setAttribute('data-negative-bar', isNegative ? '1' : '0');
+
+      const titleNode = doc.createElementNS(ns, 'title');
+      titleNode.textContent = `${pt.label} \u00b7 ${m.label}: ${formatVnd(val)}`;
+      rect.appendChild(titleNode);
+
+      if (typeof onBarClick === 'function') {
+        rect.addEventListener('click', () => onBarClick({
+          periodKey: pt.periodKey,
+          label: pt.label,
+          metricKey: m.key,
+          value: val
+        }));
+      }
+      svg.appendChild(rect);
+
+      if (isNegative) {
+        const negValTxt = doc.createElementNS(ns, 'text');
+        negValTxt.setAttribute('x', String(barX + barWidth / 2));
+        negValTxt.setAttribute('y', String(Math.min(svgHeight - 24, barY + barH + 12)));
+        negValTxt.setAttribute('text-anchor', 'middle');
+        negValTxt.setAttribute('font-size', '10');
+        negValTxt.setAttribute('font-weight', '700');
+        negValTxt.setAttribute('fill', '#B91C1C');
+        negValTxt.textContent = formatCompactVndAxis(val);
+        svg.appendChild(negValTxt);
+      }
+    });
+
+    // X-axis period label cleanly at bottom
+    const xLbl = doc.createElementNS(ns, 'text');
+    xLbl.setAttribute('x', String(Math.round(groupCenterX * 100) / 100));
+    xLbl.setAttribute('y', String(svgHeight - 10));
+    xLbl.setAttribute('text-anchor', 'middle');
+    xLbl.setAttribute('font-size', '11.5');
+    xLbl.setAttribute('font-weight', '700');
+    xLbl.setAttribute('fill', '#12263A');
+    xLbl.textContent = pt.label;
+    svg.appendChild(xLbl);
+  });
+
+  scrollBox.appendChild(svg);
+  wrap.appendChild(scrollBox);
+  return wrap;
+}
+
 function getVnCurrentYm() {
   const vn = new Date(Date.now() + 7 * 3600_000);
   const y = vn.getUTCFullYear();
@@ -233,15 +759,37 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     || params.subTab === 'reports'
     || params.view === 'finance_report';
   const vnNow = getVnCurrentYm();
+  const canSwitchSmartRole = canActorSwitchSmartRole(actor);
+  const canManageKpi = canActorManageSmartKpi(actor);
+  const actorCanSeeDirectorDebt = canActorSeeDirectorDebt(actor);
+
+  const initialChartGran = ['day', 'month', 'year'].includes(String(params.chartGranularity || '').toLowerCase())
+    ? String(params.chartGranularity).toLowerCase()
+    : 'month';
+  const initialGranSpec = SMART_CHART_GRANULARITIES.find((g) => g.key === initialChartGran) || SMART_CHART_GRANULARITIES[1];
 
   const state = {
     surface: isInitialReportMode ? 'finance_report' : 'dashboard',
+    roleView: ['founder', 'accountant', 'sales'].includes(String(params.roleView || '').toLowerCase())
+      ? String(params.roleView).toLowerCase()
+      : resolveSmartRoleView(actor),
+    userSwitchedRole: Boolean(params.roleView),
     mode: (!isInitialReportMode && params.mode) ? params.mode : 'this_month',
-    fromIso: params.fromIso || monthStartLocalIso(),
-    toIso: params.toIso || todayLocalIso(),
+    fromIso: params.fromIso || params.dateFrom || monthStartLocalIso(),
+    toIso: params.toIso || params.dateTo || todayLocalIso(),
     branch: params.branch || (canViewAllBranches ? '' : (actor.branchCode || '')),
+    fundAccountGroup: String(params.fundAccountGroup || '').trim(),
+    chartGranularity: initialChartGran,
+    chartPeriods: Math.max(1, Number(params.chartPeriods) || initialGranSpec.defaultPeriods),
     staffSort: 'kpi',
     showRoomNights: false,
+    // Single KPI modal state (1 nơi nhập KPI duy nhất trên Web)
+    kpiModalOpen: false,
+    kpiModalYm: /^\d{4}-\d{2}$/.test(String(params.ym || '')) ? String(params.ym) : vnNow.ym,
+    kpiModalLoading: false,
+    kpiModalSaving: false,
+    kpiModalError: '',
+    kpiModalRows: [],
     // Mẫu 6 Báo cáo state
     reportPeriodMode: ['month', 'quarter', 'year'].includes(String(params.periodMode || '').toLowerCase())
       ? String(params.periodMode).toLowerCase()
@@ -262,15 +810,21 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
   let destroyed = false;
   let activePeriodPicker = null;
   let dashData = null;
+  let smartData = null;
   let reportData = null;
   let roomNightsData = null;
   let exporting = false;
   let loadError = '';
   let selectedStaff = null;
 
+  function callNavigate(route, navParams = {}) {
+    const fn = typeof ctx.onNavigate === 'function' ? ctx.onNavigate : ctx.navigate;
+    if (typeof fn === 'function') fn(route, navParams);
+  }
+
   hostEl.innerHTML = '';
   const root = doc.createElement('div');
-  root.className = 'ops-dash-page';
+  root.className = state.surface === 'finance_report' ? 'ops-dash-page' : 'ops-dash-page ops-smart-dash';
   root.setAttribute('data-ops-view', state.surface === 'finance_report' ? 'finance-report' : 'dashboard');
   hostEl.appendChild(root);
 
@@ -283,7 +837,963 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     if (state.branch && canViewAllBranches) {
       out.branch = state.branch;
     }
+    if (state.fundAccountGroup) {
+      out.fundAccountGroup = state.fundAccountGroup;
+    }
     return out;
+  }
+
+  function buildSmartDashboardPayload() {
+    const out = {
+      roleView: state.roleView,
+      period: state.mode,
+      chartGranularity: state.chartGranularity,
+      chartPeriods: state.chartPeriods,
+      granularity: state.chartGranularity,
+      count: state.chartPeriods
+    };
+    if (state.mode === 'custom') {
+      out.dateFrom = state.fromIso;
+      out.dateTo = state.toIso;
+    }
+    if (state.branch) {
+      out.branch = state.branch;
+    }
+    if (state.fundAccountGroup) {
+      out.fundAccountGroup = state.fundAccountGroup;
+    }
+    return out;
+  }
+
+  function buildSmartDrilldownFilter(extra = {}) {
+    const out = {
+      period: state.mode,
+      excludeCancelled: true,
+      ...extra
+    };
+    if (state.mode === 'custom') {
+      if (state.fromIso) out.dateFrom = state.fromIso;
+      if (state.toIso) out.dateTo = state.toIso;
+    }
+    if (state.branch) out.branch = state.branch;
+    if (state.fundAccountGroup) out.fundAccountGroup = state.fundAccountGroup;
+    return out;
+  }
+
+  function getEffectiveRoleView() {
+    if (!canSwitchSmartRole) {
+      const base = resolveSmartRoleView(actor, dashData?.viewMode || '');
+      if (dashData?.viewMode === 'sales' && !actorCanSeeDirectorDebt && !isManagerRole) {
+        return SMART_DASHBOARD_ROLES.SALES;
+      }
+      return base;
+    }
+    return ['founder', 'accountant', 'sales'].includes(state.roleView)
+      ? state.roleView
+      : SMART_DASHBOARD_ROLES.FOUNDER;
+  }
+
+  function buildNormalizedSmartState(activeRoleView) {
+    const sd = smartData && typeof smartData === 'object' ? smartData : null;
+    const wd = dashData && typeof dashData === 'object' ? dashData : {};
+    const f4 = wd.finance4Groups || {};
+    const g1 = f4.group1OnOrders || {};
+    const g2 = f4.group2CashAndDebt || {};
+    const g3 = f4.group3OperatingExpenses || {};
+    const myM = wd.myMetrics || {};
+    const sum = sd?.summary || sd?.coreMetrics || sd?.metrics || sd?.kpis || {};
+    const isSales = activeRoleView === SMART_DASHBOARD_ROLES.SALES;
+
+    const revenueVnd = Math.round(Number(
+      sum.revenueVnd ?? sum.revenue ?? (isSales ? myM.totalReceivable : g1.totalReceivable) ?? 0
+    ) || 0);
+    const costVnd = isSales
+      ? 0
+      : Math.round(Number(sum.costVnd ?? sum.cost ?? sum.totalCostVnd ?? g1.totalPayable ?? 0) || 0);
+    const profitVnd = Math.round(Number(
+      sum.profitVnd ?? sum.profit ?? sum.netProfitVnd
+      ?? (isSales ? myM.orderProfit : (wd.heroOrderProfit?.value ?? g1.orderProfitOperational))
+      ?? 0
+    ) || 0);
+    const actualReceivedVnd = Math.round(Number(
+      sum.actualReceivedVnd ?? sum.actualReceived ?? (isSales ? myM.actualReceived : g2.actualReceived) ?? 0
+    ) || 0);
+    const actualPaidVnd = isSales
+      ? 0
+      : Math.round(Number(sum.actualPaidVnd ?? sum.actualPaid ?? g2.actualPaid ?? 0) || 0);
+    const remainingReceivableVnd = Math.round(Number(
+      sum.remainingReceivableVnd ?? sum.remainingReceivable ?? (isSales ? myM.remainingReceivable : g2.remainingReceivable) ?? 0
+    ) || 0);
+    const opexVnd = isSales
+      ? 0
+      : Math.round(Number(sum.opexVnd ?? sum.operatingExpenseVnd ?? g3.totalOpex ?? 0) || 0);
+    const unreconciledCount = Math.max(0, Math.round(Number(
+      sum.unreconciledCount ?? sum.pendingReconcileCount ?? sd?.reconcileSummary?.unreconciledCount ?? 0
+    ) || 0));
+    const supplierFundBalanceVnd = isSales
+      ? 0
+      : Math.round(Number(
+        sum.supplierFundBalanceVnd ?? sd?.supplierFundSummary?.totalBalanceVnd ?? 0
+      ) || 0);
+    const supplierVoucherAvailableCount = isSales
+      ? 0
+      : Math.max(0, Math.round(Number(
+        sum.supplierVoucherAvailableCount ?? sd?.supplierFundSummary?.availableVoucherCount ?? 0
+      ) || 0));
+
+    const kpiRaw = sd?.myKpi || sd?.kpiSummary || {};
+    const rawTarget = kpiRaw.kpiTargetVnd !== undefined
+      ? kpiRaw.kpiTargetVnd
+      : (sum.kpiTargetVnd !== undefined ? sum.kpiTargetVnd : myM.myKpiTargetVnd);
+    const rawAchieved = kpiRaw.achievedVnd !== undefined
+      ? kpiRaw.achievedVnd
+      : (sum.kpiAchievedVnd !== undefined ? sum.kpiAchievedVnd : profitVnd);
+    const myKpiStatus = formatSmartKpiStatus(rawTarget, rawAchieved);
+
+    const debtsRaw = sd?.businessDebt || sd?.debts || sd?.debtSummary || sd?.debtTable || {};
+    const businessDebts = {
+      customerReceivableVnd: Math.round(Number(
+        debtsRaw.customerReceivableVnd ?? debtsRaw.business?.customerReceivableVnd ?? remainingReceivableVnd
+      ) || 0),
+      supplierPayableVnd: isSales
+        ? 0
+        : Math.round(Number(
+          debtsRaw.supplierPayableVnd ?? debtsRaw.business?.supplierPayableVnd ?? g2.remainingPayable ?? 0
+        ) || 0),
+      staffAdvanceVnd: Math.round(Number(
+        debtsRaw.staffAdvanceVnd ?? debtsRaw.business?.staffAdvanceVnd ?? 0
+      ) || 0)
+    };
+
+    const showDirectorDebtRow = actorCanSeeDirectorDebt
+      && (activeRoleView === SMART_DASHBOARD_ROLES.FOUNDER || activeRoleView === SMART_DASHBOARD_ROLES.ACCOUNTANT);
+    const dirRaw = sd?.directorDebtRow || sd?.directorDebt || sd?.directorDebtSummary || debtsRaw.directorDebt || {};
+    const directorDebt = showDirectorDebtRow
+      ? {
+        balanceVnd: Math.round(Number(
+          dirRaw.netDirectorBalanceVnd ?? dirRaw.balanceVnd ?? dirRaw.netBalanceVnd ?? dirRaw.closingBalance ?? dirRaw.closingBalanceVnd
+          ?? debtsRaw.directorDebtVnd ?? 0
+        ) || 0),
+        partyCount: Math.max(0, Number(dirRaw.partiesCount ?? dirRaw.partyCount ?? 0) || 0),
+        label: String(dirRaw.label || 'Công nợ Giám đốc')
+      }
+      : null;
+
+    const rawChartSeries = sd?.multiPeriodSeries
+      || sd?.chart?.series
+      || sd?.chart?.periods
+      || sd?.multiPeriodChart?.series
+      || sd?.multiPeriodChart?.periods
+      || sd?.chartSeries
+      || sd?.series
+      || [];
+    const chartSeries = Array.isArray(rawChartSeries) && rawChartSeries.length > 0
+      ? rawChartSeries.map((pt, idx) => normalizeSmartChartPoint(pt, idx))
+      : buildFallbackChartSeries(state.chartGranularity, state.chartPeriods, {
+        revenueVnd,
+        costVnd,
+        profitVnd,
+        actualReceivedVnd,
+        actualPaidVnd
+      });
+
+    return {
+      core: {
+        revenueVnd,
+        costVnd,
+        profitVnd,
+        actualReceivedVnd,
+        actualPaidVnd,
+        remainingReceivableVnd,
+        opexVnd,
+        unreconciledCount,
+        supplierFundBalanceVnd,
+        supplierVoucherAvailableCount,
+        myKpiTargetVnd: rawTarget ?? null,
+        myKpiStatus
+      },
+      businessDebts,
+      directorDebt,
+      showDirectorDebtRow,
+      chartSeries,
+      ym: String(sd?.ym || wd?.ym || vnNow.ym)
+    };
+  }
+
+  async function openSmartKpiModal() {
+    if (!canManageKpi) return;
+    state.kpiModalOpen = true;
+    state.kpiModalError = '';
+    state.kpiModalYm = String(smartData?.ym || dashData?.ym || state.kpiModalYm || vnNow.ym);
+    state.kpiModalLoading = true;
+    render();
+    try {
+      let rows = [];
+      if (typeof ctx.client?.listKpiTargets === 'function') {
+        const res = await ctx.client.listKpiTargets({ ym: state.kpiModalYm });
+        if (destroyed) return;
+        const targetsMap = res?.targets && typeof res.targets === 'object' ? res.targets : {};
+        const staffList = Array.isArray(res?.staffList) ? res.staffList : [];
+        const seen = new Set();
+        for (const s of staffList) {
+          const sid = String(s?.staffId || '').trim();
+          if (!sid || seen.has(sid)) continue;
+          seen.add(sid);
+          const t = targetsMap[sid] || targetsMap[sid.toUpperCase()] || {};
+          rows.push({
+            staffId: sid,
+            staffName: String(s?.name || s?.staffName || t.staffName || ''),
+            staffEmail: String(s?.email || s?.staffEmail || t.staffEmail || ''),
+            branchCode: String(t.branchCode || s?.branchCode || state.branch || 'VPĐN'),
+            kpiTargetVnd: t.kpiTargetVnd !== undefined && t.kpiTargetVnd !== null ? String(t.kpiTargetVnd) : ''
+          });
+        }
+        for (const [sid, t] of Object.entries(targetsMap)) {
+          if (!sid || seen.has(sid)) continue;
+          seen.add(sid);
+          rows.push({
+            staffId: sid,
+            staffName: String(t?.staffName || ''),
+            staffEmail: String(t?.staffEmail || ''),
+            branchCode: String(t?.branchCode || t?.branch || state.branch || 'VPĐN'),
+            kpiTargetVnd: t?.kpiTargetVnd !== undefined && t?.kpiTargetVnd !== null ? String(t.kpiTargetVnd) : ''
+          });
+        }
+      }
+      if (!rows.length) {
+        const fallbackStaff = Array.isArray(smartData?.staffKpis)
+          ? smartData.staffKpis
+          : (Array.isArray(dashData?.topStaff) ? dashData.topStaff : []);
+        rows = fallbackStaff.map((s, idx) => ({
+          staffId: String(s?.staffId || `NV${String(idx + 1).padStart(3, '0')}`),
+          staffName: String(s?.staffName || s?.name || ''),
+          staffEmail: String(s?.staffEmail || s?.email || ''),
+          branchCode: String(s?.branchCode || state.branch || 'VPĐN'),
+          kpiTargetVnd: s?.kpiTargetVnd !== undefined && s?.kpiTargetVnd !== null ? String(s.kpiTargetVnd) : ''
+        }));
+      }
+      if (!rows.length) {
+        rows.push({
+          staffId: '',
+          staffName: '',
+          staffEmail: '',
+          branchCode: state.branch || 'VPĐN',
+          kpiTargetVnd: ''
+        });
+      }
+      state.kpiModalRows = rows;
+    } catch (err) {
+      if (destroyed) return;
+      state.kpiModalError = err?.message || 'Không tải được danh sách chỉ tiêu KPI.';
+      if (!state.kpiModalRows.length) {
+        state.kpiModalRows = [{ staffId: '', staffName: '', staffEmail: '', branchCode: state.branch || 'VPĐN', kpiTargetVnd: '' }];
+      }
+    } finally {
+      state.kpiModalLoading = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleSaveSmartKpiModal() {
+    if (!canManageKpi || state.kpiModalSaving) return;
+    const cleanedTargets = [];
+    for (const row of state.kpiModalRows) {
+      const sid = String(row?.staffId || '').trim();
+      if (!sid) continue;
+      const rawVal = String(row?.kpiTargetVnd ?? '').replace(/[.,\sđvnd]/gi, '').trim();
+      const numVal = rawVal ? Number(rawVal) : NaN;
+      if (!Number.isFinite(numVal) || numVal <= 0) continue;
+      cleanedTargets.push({
+        staffId: sid,
+        staffName: String(row?.staffName || '').trim(),
+        staffEmail: String(row?.staffEmail || '').trim(),
+        branchCode: String(row?.branchCode || 'VPĐN').trim(),
+        branch: String(row?.branchCode || 'VPĐN').trim(),
+        kpiTargetVnd: Math.round(numVal),
+        targetProfitVnd: Math.round(numVal)
+      });
+    }
+    if (!cleanedTargets.length) {
+      state.kpiModalError = 'Vui lòng nhập ít nhất 1 dòng có Mã NV và Chỉ tiêu KPI (> 0).';
+      render();
+      return;
+    }
+    state.kpiModalSaving = true;
+    state.kpiModalError = '';
+    render();
+    try {
+      if (typeof ctx.client?.saveKpiTargets !== 'function') {
+        throw new Error('Chưa kết nối API lưu chỉ tiêu KPI (saveKpiTargets).');
+      }
+      await ctx.client.saveKpiTargets({
+        ym: state.kpiModalYm,
+        targets: cleanedTargets
+      });
+      if (destroyed) return;
+      state.kpiModalOpen = false;
+      ctx.onToast?.(`Đã lưu chỉ tiêu KPI tháng ${state.kpiModalYm} (${cleanedTargets.length} nhân sự).`, 'success');
+      await loadAll();
+    } catch (err) {
+      if (destroyed) return;
+      state.kpiModalError = err?.message || 'Lưu chỉ tiêu KPI thất bại.';
+      ctx.onToast?.(state.kpiModalError, 'error');
+    } finally {
+      state.kpiModalSaving = false;
+      if (!destroyed) render();
+    }
+  }
+
+  function renderSmartKpiModal() {
+    if (!state.kpiModalOpen || !canManageKpi) return null;
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop');
+    backdrop.setAttribute('data-smart-kpi-backdrop', '1');
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) {
+        state.kpiModalOpen = false;
+        render();
+      }
+    });
+
+    const modal = el(doc, 'div', 'ops-modal ops-smart-kpi-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-label', 'Thiết lập KPI tháng');
+    modal.setAttribute('data-smart-kpi-modal', '1');
+
+    const head = el(doc, 'div', 'ops-modal-head');
+    const titleWrap = el(doc, 'div', '');
+    titleWrap.appendChild(el(doc, 'h3', 'ops-modal-title', 'Thiết lập KPI tháng (1 nơi nhập duy nhất trên Web)'));
+    titleWrap.appendChild(el(
+      doc,
+      'p',
+      'ops-dash-card-sub',
+      'Nhập theo (Mã NV, Văn phòng, Kỳ tháng). Nhân sự chưa có mục tiêu sẽ hiển thị "Chưa giao KPI" (không tự suy theo chức danh).'
+    ));
+    const closeBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Đóng');
+    closeBtn.addEventListener('click', () => {
+      state.kpiModalOpen = false;
+      render();
+    });
+    head.append(titleWrap, closeBtn);
+    modal.appendChild(head);
+
+    const monthRow = el(doc, 'div', 'ops-dash-inline-btns');
+    monthRow.style.alignItems = 'center';
+    const ymLbl = el(doc, 'label', '', 'Kỳ tháng:');
+    const ymInp = doc.createElement('input');
+    ymInp.type = 'month';
+    ymInp.className = 'ops-input';
+    ymInp.value = state.kpiModalYm;
+    ymInp.setAttribute('data-kpi-modal-ym', '1');
+    ymInp.addEventListener('change', () => {
+      if (/^\d{4}-\d{2}$/.test(ymInp.value)) {
+        state.kpiModalYm = ymInp.value;
+        openSmartKpiModal();
+      }
+    });
+    monthRow.append(ymLbl, ymInp);
+    modal.appendChild(monthRow);
+
+    if (state.kpiModalError) {
+      modal.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', state.kpiModalError));
+    }
+
+    if (state.kpiModalLoading) {
+      modal.appendChild(el(doc, 'div', 'ops-loading-box', 'Đang tải bảng chỉ tiêu KPI...'));
+    } else {
+      const rowsWrap = el(doc, 'div', 'ops-smart-kpi-modal-rows');
+      state.kpiModalRows.forEach((row, idx) => {
+        const line = el(doc, 'div', 'ops-smart-kpi-modal-row');
+        line.setAttribute('data-kpi-modal-row', String(idx));
+
+        const inpId = doc.createElement('input');
+        inpId.type = 'text';
+        inpId.className = 'ops-input';
+        inpId.placeholder = 'Mã NV (vd: NV001)';
+        inpId.value = row.staffId || '';
+        inpId.setAttribute('data-kpi-field', 'staffId');
+        inpId.addEventListener('input', () => { row.staffId = inpId.value; });
+
+        const inpName = doc.createElement('input');
+        inpName.type = 'text';
+        inpName.className = 'ops-input';
+        inpName.placeholder = 'Họ tên nhân viên';
+        inpName.value = row.staffName || '';
+        inpName.setAttribute('data-kpi-field', 'staffName');
+        inpName.addEventListener('input', () => { row.staffName = inpName.value; });
+
+        const selBranch = doc.createElement('select');
+        selBranch.className = 'ops-select';
+        selBranch.setAttribute('data-kpi-field', 'branchCode');
+        for (const bOpt of BRANCH_OPTIONS.filter((b) => b.value)) {
+          const o = doc.createElement('option');
+          o.value = bOpt.value;
+          o.textContent = bOpt.value;
+          if ((row.branchCode || 'VPĐN') === bOpt.value) o.selected = true;
+          selBranch.appendChild(o);
+        }
+        selBranch.addEventListener('change', () => { row.branchCode = selBranch.value; });
+
+        const inpTarget = doc.createElement('input');
+        inpTarget.type = 'number';
+        inpTarget.min = '0';
+        inpTarget.step = '100000';
+        inpTarget.className = 'ops-input';
+        inpTarget.placeholder = 'Chưa giao KPI';
+        inpTarget.value = row.kpiTargetVnd || '';
+        inpTarget.setAttribute('data-kpi-field', 'kpiTargetVnd');
+        inpTarget.addEventListener('input', () => { row.kpiTargetVnd = inpTarget.value; });
+
+        const delBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Xóa');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => {
+          state.kpiModalRows.splice(idx, 1);
+          render();
+        });
+
+        line.append(inpId, inpName, selBranch, inpTarget, delBtn);
+        rowsWrap.appendChild(line);
+      });
+      modal.appendChild(rowsWrap);
+    }
+
+    const foot = el(doc, 'div', 'ops-dash-inline-btns');
+    foot.style.justifyContent = 'space-between';
+
+    const addRowBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', '+ Thêm dòng NV');
+    addRowBtn.type = 'button';
+    addRowBtn.setAttribute('data-action', 'add-smart-kpi-row');
+    addRowBtn.addEventListener('click', () => {
+      state.kpiModalRows.push({
+        staffId: '',
+        staffName: '',
+        staffEmail: '',
+        branchCode: state.branch || 'VPĐN',
+        kpiTargetVnd: ''
+      });
+      render();
+    });
+
+    const rightBtns = el(doc, 'div', 'ops-dash-inline-btns');
+    rightBtns.style.marginTop = '0';
+    const cancelBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', () => {
+      state.kpiModalOpen = false;
+      render();
+    });
+    const saveBtn = el(
+      doc,
+      'button',
+      'ops-smart-btn-primary',
+      state.kpiModalSaving ? 'Đang lưu...' : 'Lưu chỉ tiêu KPI'
+    );
+    saveBtn.type = 'button';
+    saveBtn.disabled = state.kpiModalSaving;
+    saveBtn.setAttribute('data-action', 'save-smart-kpi-modal');
+    saveBtn.addEventListener('click', () => handleSaveSmartKpiModal());
+
+    rightBtns.append(cancelBtn, saveBtn);
+    foot.append(addRowBtn, rightBtns);
+    modal.appendChild(foot);
+    backdrop.appendChild(modal);
+    return backdrop;
+  }
+
+  function renderSmartDashboardSection(activeRoleView) {
+    const smart = buildNormalizedSmartState(activeRoleView);
+    const { core, businessDebts, directorDebt, showDirectorDebtRow, chartSeries } = smart;
+
+    root.setAttribute('data-smart-dashboard', '1');
+    root.setAttribute('data-smart-role-view', activeRoleView);
+
+    // 1. Smart Header (Navy #12263A + Terracotta #D96B27)
+    const header = el(doc, 'header', 'ops-smart-header');
+    const hLeft = el(doc, 'div', 'ops-smart-header-left');
+    const roleLabelMap = { founder: 'Founder', accountant: 'Kế toán', sales: 'Sales' };
+    hLeft.appendChild(el(doc, 'p', 'ops-smart-eyebrow', `DASHBOARD SMART \u00b7 GÓC NHÌN ${String(roleLabelMap[activeRoleView] || 'Sales').toUpperCase()}`));
+    const titleText = activeRoleView === SMART_DASHBOARD_ROLES.ACCOUNTANT
+      ? 'Đối soát, Dòng tiền & Công nợ (Kế toán)'
+      : (activeRoleView === SMART_DASHBOARD_ROLES.SALES
+        ? (dashData?.actorSummary?.name || actor.name || 'Kết quả Kinh doanh (Sales)')
+        : 'Điều hành Kinh doanh & Tài chính (Founder)');
+    hLeft.appendChild(el(doc, 'h1', 'ops-smart-title', titleText));
+    hLeft.appendChild(el(
+      doc,
+      'p',
+      'ops-smart-subtitle',
+      activeRoleView === SMART_DASHBOARD_ROLES.SALES
+        ? 'Theo dõi doanh thu, lãi đơn, tiến độ KPI tháng & danh sách công nợ cá nhân (loại 100% đơn hủy).'
+        : 'Số liệu lõi Founder & Kế toán đồng bộ 100% trên cùng bộ lọc \u00b7 Loại 100% đơn hủy \u00b7 Bấm thẻ để mở danh sách lọc.'
+    ));
+
+    const hRight = el(doc, 'div', 'ops-smart-header-right');
+    if (canSwitchSmartRole) {
+      const switcher = el(doc, 'div', 'ops-smart-role-switcher');
+      switcher.setAttribute('role', 'tablist');
+      switcher.setAttribute('aria-label', 'Chuyển nhanh góc nhìn theo vai');
+      switcher.setAttribute('data-smart-role-switcher', '1');
+      for (const tab of SMART_ROLE_TABS) {
+        const rb = el(doc, 'button', `ops-smart-role-btn${activeRoleView === tab.key ? ' is-active' : ''}`, tab.label);
+        rb.type = 'button';
+        rb.setAttribute('data-smart-role-btn', tab.key);
+        rb.setAttribute('aria-pressed', activeRoleView === tab.key ? 'true' : 'false');
+        rb.addEventListener('click', () => {
+          if (state.roleView === tab.key) return;
+          state.roleView = tab.key;
+          state.userSwitchedRole = true;
+          loadAll();
+        });
+        switcher.appendChild(rb);
+      }
+      hRight.appendChild(switcher);
+    }
+
+    if (canManageKpi && activeRoleView !== SMART_DASHBOARD_ROLES.SALES) {
+      const kpiBtn = el(doc, 'button', 'ops-smart-btn-primary', 'Thiết lập KPI tháng');
+      kpiBtn.type = 'button';
+      kpiBtn.setAttribute('data-action', 'open-smart-kpi-modal');
+      kpiBtn.addEventListener('click', () => openSmartKpiModal());
+      hRight.appendChild(kpiBtn);
+    }
+
+    if (activeRoleView === SMART_DASHBOARD_ROLES.SALES) {
+      const addBtn = el(doc, 'button', 'ops-smart-btn-primary', '+ Thêm đơn nhanh');
+      addBtn.type = 'button';
+      addBtn.addEventListener('click', () => callNavigate('quick-order', {}));
+      hRight.appendChild(addBtn);
+    } else {
+      const repBtn = el(doc, 'button', 'ops-smart-btn-ghost', 'Báo cáo (Mẫu 6)');
+      repBtn.type = 'button';
+      repBtn.setAttribute('data-action', 'open-finance-report');
+      repBtn.addEventListener('click', () => {
+        state.surface = 'finance_report';
+        loadAll();
+      });
+      const expBtn = el(doc, 'button', 'ops-smart-btn-ghost', exporting ? 'Đang xuất...' : 'Xuất Excel (.xlsx)');
+      expBtn.type = 'button';
+      expBtn.setAttribute('data-action', 'export-xlsx');
+      expBtn.disabled = exporting;
+      expBtn.addEventListener('click', () => handleExportExcel());
+      hRight.append(repBtn, expBtn);
+    }
+
+    const myExpBtn = el(doc, 'button', 'ops-smart-btn-ghost', 'Xuất đơn của tôi');
+    myExpBtn.type = 'button';
+    myExpBtn.setAttribute('data-action', 'toggle-my-orders-export');
+    myExpBtn.addEventListener('click', () => {
+      state.myExportOpen = !state.myExportOpen;
+      render();
+    });
+    const refreshBtn = el(doc, 'button', 'ops-smart-btn-ghost', 'Làm mới');
+    refreshBtn.type = 'button';
+    refreshBtn.addEventListener('click', () => loadAll());
+    hRight.append(myExpBtn, refreshBtn);
+
+    header.append(hLeft, hRight);
+    root.appendChild(header);
+
+    if (state.myExportOpen) {
+      root.appendChild(buildMyOrdersMonthlyCard());
+    }
+
+    // 2. Smart Filter Toolbar (Period + Branch + Fund Account Group)
+    const toolbar = el(doc, 'div', 'ops-smart-toolbar');
+    toolbar.appendChild(buildPeriodToolbar());
+
+    const filters = el(doc, 'div', 'ops-smart-filters');
+    if (canViewAllBranches && activeRoleView !== SMART_DASHBOARD_ROLES.SALES) {
+      const brSelect = doc.createElement('select');
+      brSelect.className = 'ops-smart-select';
+      brSelect.setAttribute('aria-label', 'Lọc theo chi nhánh');
+      brSelect.setAttribute('data-smart-filter', 'branch');
+      for (const opt of BRANCH_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (state.branch === opt.value) o.selected = true;
+        brSelect.appendChild(o);
+      }
+      brSelect.addEventListener('change', () => {
+        state.branch = brSelect.value;
+        loadAll();
+      });
+      filters.appendChild(brSelect);
+    }
+
+    if (activeRoleView !== SMART_DASHBOARD_ROLES.SALES) {
+      const fundSelect = doc.createElement('select');
+      fundSelect.className = 'ops-smart-select';
+      fundSelect.setAttribute('aria-label', 'Lọc theo nguồn tiền');
+      fundSelect.setAttribute('data-smart-filter', 'fundAccountGroup');
+      for (const opt of SMART_FUND_ACCOUNT_GROUPS) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (state.fundAccountGroup === opt.value) o.selected = true;
+        fundSelect.appendChild(o);
+      }
+      fundSelect.addEventListener('change', () => {
+        state.fundAccountGroup = fundSelect.value;
+        loadAll();
+      });
+      filters.appendChild(fundSelect);
+    }
+    if (filters.childNodes.length > 0) toolbar.appendChild(filters);
+    root.appendChild(toolbar);
+
+    // 3. Smart KPI Grid (all cards have data-drilldown-key & click -> onNavigate)
+    const kpiGrid = el(doc, 'section', 'ops-smart-kpi-grid');
+    kpiGrid.setAttribute('data-smart-kpi-grid', '1');
+    kpiGrid.setAttribute('aria-label', 'Chỉ số KPI chính');
+
+    const kpiSpecs = activeRoleView === SMART_DASHBOARD_ROLES.SALES
+      ? [
+        {
+          key: 'sales_revenue',
+          label: 'Doanh thu của tôi',
+          value: formatVnd(core.revenueVnd),
+          sub: 'Loại 100% đơn hủy',
+          action: 'Mở đơn hàng đã lọc',
+          variant: 'is-hero',
+          nav: ['orders', buildSmartDrilldownFilter({ scope: 'mine', metric: 'revenue' })]
+        },
+        {
+          key: 'sales_profit',
+          label: 'Lãi đơn của tôi',
+          value: formatVnd(core.profitVnd),
+          isNegative: core.profitVnd < 0,
+          sub: 'Chỉ tính đơn đủ giá NET',
+          action: 'Xem chi tiết đơn',
+          variant: 'is-accent',
+          nav: ['orders', buildSmartDrilldownFilter({ scope: 'mine', metric: 'profit' })]
+        },
+        {
+          key: 'sales_kpi',
+          label: 'Chỉ tiêu KPI tháng',
+          value: core.myKpiStatus.hasKpi ? core.myKpiStatus.label : 'Chưa giao KPI',
+          sub: core.myKpiStatus.hasKpi
+            ? `Mục tiêu: ${formatVnd(core.myKpiTargetVnd)}`
+            : 'Chưa giao KPI (không tự suy theo chức danh)',
+          action: 'Xem đơn trong kỳ',
+          nav: ['orders', buildSmartDrilldownFilter({ scope: 'mine' })]
+        },
+        {
+          key: 'sales_unpaid',
+          label: 'Khách còn phải thu',
+          value: formatVnd(core.remainingReceivableVnd),
+          sub: `Thực thu kỳ này: ${formatVnd(core.actualReceivedVnd)}`,
+          action: 'Mở đơn còn công nợ',
+          nav: ['orders', buildSmartDrilldownFilter({ todoFilter: 'unpaid', scope: 'mine' })]
+        }
+      ]
+      : (activeRoleView === SMART_DASHBOARD_ROLES.ACCOUNTANT
+        ? [
+          {
+            key: 'revenue',
+            label: 'Doanh thu (Khớp Founder)',
+            value: formatVnd(core.revenueVnd),
+            sub: 'Loại 100% đơn hủy',
+            action: 'Mở danh sách đơn',
+            variant: 'is-hero',
+            nav: ['orders', buildSmartDrilldownFilter({ metric: 'revenue' })]
+          },
+          {
+            key: 'actual_received',
+            label: 'Thực thu đã xác nhận',
+            value: formatVnd(core.actualReceivedVnd),
+            sub: 'Khớp sao kê & Phiếu thu',
+            action: 'Mở Đối soát thu',
+            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reconcile', direction: 'in' })]
+          },
+          {
+            key: 'actual_paid',
+            label: 'Thực chi đã xác nhận',
+            value: formatVnd(core.actualPaidVnd),
+            sub: 'Đã tách chuyển quỹ nội bộ',
+            action: 'Mở Đối soát chi',
+            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reconcile', direction: 'out' })]
+          },
+          {
+            key: 'profit',
+            label: 'Lợi nhuận (Khớp Founder)',
+            value: formatVnd(core.profitVnd),
+            isNegative: core.profitVnd < 0,
+            sub: `CP vận hành: ${formatVnd(core.opexVnd)}`,
+            action: 'Mở Báo cáo chi tiết',
+            variant: 'is-accent',
+            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reports', metric: 'profit' })]
+          },
+          {
+            key: 'unreconciled_tx',
+            label: 'GD chưa đối soát / PTC',
+            value: `${core.unreconciledCount} giao dịch`,
+            sub: 'Cần khớp mã đơn / kiểm tra',
+            action: 'Mở Đối soát 2027',
+            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reconcile', todoFilter: 'unreconciled' })]
+          },
+          {
+            key: 'supplier_fund',
+            label: 'Quỹ & Kho Voucher NCC',
+            value: formatVnd(core.supplierFundBalanceVnd),
+            sub: `${core.supplierVoucherAvailableCount} mã Voucher sẵn sàng`,
+            action: 'Mở Quỹ & Kho Voucher',
+            nav: ['suppliers', buildSmartDrilldownFilter({ subview: 'fund_voucher' })]
+          }
+        ]
+        : [
+          {
+            key: 'revenue',
+            label: 'Doanh thu (Khớp Kế toán)',
+            value: formatVnd(core.revenueVnd),
+            sub: 'Loại 100% đơn hủy',
+            action: 'Mở danh sách đơn',
+            variant: 'is-hero',
+            nav: ['orders', buildSmartDrilldownFilter({ metric: 'revenue' })]
+          },
+          {
+            key: 'cost',
+            label: 'Chi phí / Giá vốn NET',
+            value: formatVnd(core.costVnd),
+            sub: `CP vận hành: ${formatVnd(core.opexVnd)}`,
+            action: 'Xem chi phí trên đơn',
+            nav: ['orders', buildSmartDrilldownFilter({ metric: 'cost' })]
+          },
+          {
+            key: 'profit',
+            label: 'Lợi nhuận (Khớp Kế toán)',
+            value: formatVnd(core.profitVnd),
+            isNegative: core.profitVnd < 0,
+            sub: 'Đồng bộ 100% giữa Founder & Kế toán',
+            action: 'Mở Báo cáo lợi nhuận',
+            variant: 'is-accent',
+            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reports', metric: 'profit' })]
+          },
+          {
+            key: 'actual_received',
+            label: 'Thực thu',
+            value: formatVnd(core.actualReceivedVnd),
+            sub: `Còn phải thu: ${formatVnd(core.remainingReceivableVnd)}`,
+            action: 'Mở Đối soát thu',
+            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reconcile', direction: 'in' })]
+          },
+          {
+            key: 'actual_paid',
+            label: 'Thực chi',
+            value: formatVnd(core.actualPaidVnd),
+            sub: 'Dòng tiền chi thực tế',
+            action: 'Mở Đối soát chi',
+            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reconcile', direction: 'out' })]
+          },
+          {
+            key: 'supplier_fund',
+            label: 'Quỹ & Kho Voucher NCC',
+            value: formatVnd(core.supplierFundBalanceVnd),
+            sub: `${core.supplierVoucherAvailableCount} mã Voucher sẵn sàng`,
+            action: 'Mở Quỹ & Kho Voucher',
+            nav: ['suppliers', buildSmartDrilldownFilter({ subview: 'fund_voucher' })]
+          }
+        ]);
+
+    for (const spec of kpiSpecs) {
+      const card = doc.createElement('button');
+      card.type = 'button';
+      card.className = `ops-smart-kpi-card${spec.variant ? ` ${spec.variant}` : ''}`;
+      card.setAttribute('data-drilldown-key', spec.key);
+      card.appendChild(el(doc, 'span', 'ops-smart-kpi-lbl', spec.label));
+      const valNode = el(doc, 'strong', `ops-smart-kpi-val${spec.isNegative ? ' is-negative' : ''}`, spec.value);
+      card.appendChild(valNode);
+      card.appendChild(el(doc, 'span', 'ops-smart-kpi-sub', spec.sub));
+      card.appendChild(el(doc, 'span', 'ops-smart-kpi-action', spec.action));
+      card.addEventListener('click', () => callNavigate(spec.nav[0], spec.nav[1]));
+      kpiGrid.appendChild(card);
+    }
+    root.appendChild(kpiGrid);
+
+    // 4. Multi-Period Grouped Bar Chart (Pure SVG)
+    const chartEl = renderSmartMultiPeriodBarChart(doc, {
+      series: chartSeries,
+      roleView: activeRoleView,
+      granularity: state.chartGranularity,
+      periodsCount: state.chartPeriods,
+      onGranularityChange: (nextGran, nextDefaultCount) => {
+        state.chartGranularity = nextGran;
+        state.chartPeriods = nextDefaultCount;
+        loadAll();
+      },
+      onPeriodsCountChange: (nextCount) => {
+        state.chartPeriods = nextCount;
+        loadAll();
+      },
+      onBarClick: ({ periodKey, metricKey }) => {
+        if (metricKey === 'actualReceivedVnd' || metricKey === 'actualPaidVnd') {
+          callNavigate('finance', buildSmartDrilldownFilter({
+            subTab: 'reconcile',
+            periodKey,
+            direction: metricKey === 'actualReceivedVnd' ? 'in' : 'out'
+          }));
+        } else {
+          callNavigate('orders', buildSmartDrilldownFilter({
+            periodKey,
+            metric: metricKey
+          }));
+        }
+      }
+    });
+    root.appendChild(chartEl);
+
+    // 5. Separated Debt Card (.ops-smart-debt-card / .ops-smart-debt-table)
+    const debtCard = el(doc, 'section', 'ops-smart-debt-card');
+    debtCard.setAttribute('data-smart-debt-card', '1');
+    const debtHead = el(doc, 'div', 'ops-dash-card-head');
+    const debtTitleBox = el(doc, 'div', '');
+    debtTitleBox.appendChild(el(
+      doc,
+      'h2',
+      'ops-smart-chart-title',
+      showDirectorDebtRow ? 'Bảng Công nợ (Tách riêng Công nợ kinh doanh & Giám đốc)' : 'Bảng Công nợ kinh doanh'
+    ));
+    debtTitleBox.appendChild(el(
+      doc,
+      'p',
+      'ops-smart-chart-sub',
+      'Bấm từng dòng công nợ để mở đúng danh sách đã lọc (loại 100% đơn hủy).'
+    ));
+    debtHead.appendChild(debtTitleBox);
+    debtCard.appendChild(debtHead);
+
+    const tblWrap = el(doc, 'div', 'ops-smart-debt-table-wrap');
+    const tbl = el(doc, 'table', 'ops-smart-debt-table');
+    tbl.setAttribute('data-smart-debt-table', '1');
+
+    const thead = doc.createElement('thead');
+    const hRow = doc.createElement('tr');
+    ['Hạng mục công nợ', 'Phạm vi', 'Số dư hiện tại', 'Thao tác'].forEach((h, idx) => {
+      hRow.appendChild(el(doc, 'th', idx === 2 ? 'is-num' : '', h));
+    });
+    thead.appendChild(hRow);
+    tbl.appendChild(thead);
+
+    // Business debt tbody
+    const bizBody = doc.createElement('tbody');
+    bizBody.setAttribute('data-smart-business-debt-group', '1');
+    const bizHdr = doc.createElement('tr');
+    bizHdr.className = 'ops-smart-debt-group-hdr';
+    const bizHdrTd = el(doc, 'td', '', 'Khu công nợ kinh doanh');
+    bizHdrTd.colSpan = 4;
+    bizHdr.appendChild(bizHdrTd);
+    bizBody.appendChild(bizHdr);
+
+    const bizRows = [
+      {
+        key: 'debt_customer_receivable',
+        label: 'Phải thu khách hàng',
+        scope: activeRoleView === SMART_DASHBOARD_ROLES.SALES ? 'Đơn tôi phụ trách' : 'Toàn phạm vi lọc',
+        amountVnd: businessDebts.customerReceivableVnd,
+        action: 'Xem danh sách',
+        nav: activeRoleView === SMART_DASHBOARD_ROLES.SALES
+          ? ['orders', buildSmartDrilldownFilter({ todoFilter: 'unpaid', scope: 'mine' })]
+          : ['finance', buildSmartDrilldownFilter({ section: 'debts', subTab: 'debts', debtType: 'customer_receivable' })]
+      }
+    ];
+    if (activeRoleView !== SMART_DASHBOARD_ROLES.SALES) {
+      bizRows.push({
+        key: 'debt_supplier_payable',
+        label: 'Phải trả NCC',
+        scope: 'Đối chiếu dịch vụ NCC',
+        amountVnd: businessDebts.supplierPayableVnd,
+        action: 'Mở công nợ NCC',
+        nav: ['finance', buildSmartDrilldownFilter({ section: 'debts', subTab: 'debts', debtType: 'supplier_payable' })]
+      });
+    }
+    bizRows.push({
+      key: 'debt_staff_advance',
+      label: 'Tạm ứng nhân viên',
+      scope: 'Tạm ứng & hoàn ứng vận hành',
+      amountVnd: businessDebts.staffAdvanceVnd,
+      action: 'Mở danh sách',
+      nav: activeRoleView === SMART_DASHBOARD_ROLES.SALES
+        ? ['orders', buildSmartDrilldownFilter({ todoFilter: 'staff_advance', scope: 'mine' })]
+        : ['finance', buildSmartDrilldownFilter({ section: 'debts', subTab: 'debts', debtType: 'staff_advance' })]
+    });
+
+    for (const rSpec of bizRows) {
+      const tr = doc.createElement('tr');
+      tr.className = 'ops-smart-debt-row';
+      tr.setAttribute('data-drilldown-key', rSpec.key);
+      tr.setAttribute('tabindex', '0');
+      const tdLbl = el(doc, 'td', '');
+      tdLbl.appendChild(el(doc, 'strong', '', rSpec.label));
+      const tdScope = el(doc, 'td', '', rSpec.scope);
+      const tdAmt = el(doc, 'td', 'is-num', formatVnd(rSpec.amountVnd));
+      const tdAct = doc.createElement('td');
+      const actBtn = el(doc, 'button', 'ops-fin-link-btn', rSpec.action);
+      actBtn.type = 'button';
+      actBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        callNavigate(rSpec.nav[0], rSpec.nav[1]);
+      });
+      tdAct.appendChild(actBtn);
+      tr.append(tdLbl, tdScope, tdAmt, tdAct);
+      tr.addEventListener('click', () => callNavigate(rSpec.nav[0], rSpec.nav[1]));
+      bizBody.appendChild(tr);
+    }
+    tbl.appendChild(bizBody);
+
+    // Separate Director Debt tbody — STRICTLY Founder & Accountant ONLY; NEVER rendered for Sales!
+    if (showDirectorDebtRow && directorDebt) {
+      const dirBody = doc.createElement('tbody');
+      dirBody.setAttribute('data-smart-director-debt-section', '1');
+
+      const dirHdr = doc.createElement('tr');
+      dirHdr.className = 'ops-smart-debt-group-hdr';
+      const dirHdrTd = el(doc, 'td', '', 'Khu tách riêng: Công nợ Giám đốc (Không gộp vào công nợ kinh doanh)');
+      dirHdrTd.colSpan = 4;
+      dirHdr.appendChild(dirHdrTd);
+      dirBody.appendChild(dirHdr);
+
+      const dirRow = doc.createElement('tr');
+      dirRow.className = 'ops-smart-director-row';
+      dirRow.setAttribute('data-smart-director-debt-row', '1');
+      dirRow.setAttribute('data-drilldown-key', 'director_debt');
+      dirRow.setAttribute('tabindex', '0');
+
+      const tdName = doc.createElement('td');
+      tdName.appendChild(el(doc, 'strong', '', 'Công nợ Giám đốc'));
+      tdName.appendChild(el(doc, 'span', 'ops-smart-director-badge', 'Chỉ Founder & Kế toán'));
+
+      const tdMeta = el(
+        doc,
+        'td',
+        '',
+        directorDebt.partyCount > 0 ? `${directorDebt.partyCount} đối tượng theo dõi riêng` : 'Sổ công nợ tách riêng'
+      );
+      const tdBal = el(doc, 'td', 'is-num', formatVnd(directorDebt.balanceVnd));
+      const tdOpen = doc.createElement('td');
+      const openDirBtn = el(doc, 'button', 'ops-fin-link-btn', 'Mở sổ Công nợ GĐ');
+      openDirBtn.type = 'button';
+      openDirBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        callNavigate('finance', buildSmartDrilldownFilter({ section: 'congno', subTab: 'director_debt' }));
+      });
+      tdOpen.appendChild(openDirBtn);
+
+      dirRow.append(tdName, tdMeta, tdBal, tdOpen);
+      dirRow.addEventListener('click', () => {
+        callNavigate('finance', buildSmartDrilldownFilter({ section: 'congno', subTab: 'director_debt' }));
+      });
+      dirBody.appendChild(dirRow);
+      tbl.appendChild(dirBody);
+    }
+
+    tblWrap.appendChild(tbl);
+    debtCard.appendChild(tblWrap);
+    root.appendChild(debtCard);
+
+    // 6. Single KPI Setup Modal (when opened by Manager/Admin/SuperAdmin)
+    const modalNode = renderSmartKpiModal();
+    if (modalNode) root.appendChild(modalNode);
   }
 
   function buildReportPayload() {
@@ -338,17 +1848,44 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     root.innerHTML = '<div class="ops-loading-box">Đang tổng hợp Dashboard điều hành & chỉ số kinh doanh...</div>';
     try {
       const payload = buildDashboardPayload();
-      const tasks = [ctx.client.getWorkspaceDashboard(payload)];
-      if (isManagerRole) {
+      const smartPayload = buildSmartDashboardPayload();
+      const hasSmartApi = typeof ctx.client?.getSmartDashboard === 'function';
+      const hasLegacyApi = typeof ctx.client?.getWorkspaceDashboard === 'function';
+
+      let smartErr = null;
+      let dashErr = null;
+      const smartTask = hasSmartApi
+        ? Promise.resolve().then(() => ctx.client.getSmartDashboard(smartPayload)).catch((e) => { smartErr = e; return null; })
+        : Promise.resolve(null);
+      const dashTask = hasLegacyApi
+        ? Promise.resolve().then(() => ctx.client.getWorkspaceDashboard(payload)).catch((e) => { dashErr = e; return null; })
+        : Promise.resolve(null);
+      let rnTask = Promise.resolve(null);
+      if (isManagerRole && typeof ctx.client?.getHotelRoomNightsReport === 'function') {
         const refYear = String((state.mode === 'custom' ? state.toIso : todayLocalIso()).slice(0, 4));
         const rnFilter = { yearFilter: refYear };
         if (state.branch && canViewAllBranches) rnFilter.branch = state.branch;
-        tasks.push(ctx.client.getHotelRoomNightsReport(rnFilter).catch(() => null));
+        rnTask = Promise.resolve().then(() => ctx.client.getHotelRoomNightsReport(rnFilter)).catch(() => null);
       }
-      const [dash, rn = null] = await Promise.all(tasks);
+
+      const [smartRes, dashRes, rn = null] = await Promise.all([smartTask, dashTask, rnTask]);
       if (destroyed) return;
-      dashData = dash || {};
+
+      if (!smartRes && !dashRes && (smartErr || dashErr)) {
+        throw smartErr || dashErr;
+      }
+
+      smartData = smartRes && smartRes.ok !== false ? smartRes : null;
+      dashData = dashRes && typeof dashRes === 'object' ? dashRes : {};
       roomNightsData = rn;
+
+      const serverRoleRaw = smartData?.smartRole || smartData?.roleView;
+      if (!state.userSwitchedRole && serverRoleRaw && ['founder', 'accountant', 'sales'].includes(String(serverRoleRaw).toLowerCase())) {
+        const serverRole = String(serverRoleRaw).toLowerCase();
+        if (canSwitchSmartRole || serverRole === resolveSmartRoleView(actor, dashData?.viewMode || '')) {
+          state.roleView = serverRole;
+        }
+      }
       render();
     } catch (err) {
       if (destroyed) return;
@@ -744,40 +2281,6 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     const pay = dashData?.paymentTracking || {};
     const sched = dashData?.scheduleAndCommission || {};
 
-    // Header
-    const header = el(doc, 'header', 'ops-dash-header');
-    const headLeft = el(doc, 'div', 'ops-dash-head-left');
-    headLeft.appendChild(el(doc, 'p', 'ops-dash-eyebrow', 'DASHBOARD CÁ NHÂN'));
-    const titleRow = el(doc, 'div', 'ops-dash-title-row');
-    titleRow.appendChild(el(doc, 'h1', 'ops-dash-title', actorInfo.name || actor.name || 'Kết quả của tôi'));
-    if (actorInfo.branchCode) {
-      titleRow.appendChild(el(doc, 'span', 'ops-dash-branch-pill', actorInfo.branchCode));
-    }
-    headLeft.appendChild(titleRow);
-
-    const headRight = el(doc, 'div', 'ops-dash-head-actions');
-    const addBtn = el(doc, 'button', 'ops-btn ops-dash-btn-terracotta ops-btn-sm', '+ Thêm đơn nhanh');
-    addBtn.type = 'button';
-    addBtn.addEventListener('click', () => ctx.navigate?.('quick-order', {}));
-    const myExpBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Xuất đơn của tôi');
-    myExpBtn.type = 'button';
-    myExpBtn.setAttribute('data-action', 'toggle-my-orders-export');
-    myExpBtn.addEventListener('click', () => {
-      state.myExportOpen = !state.myExportOpen;
-      render();
-    });
-    const refreshBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Làm mới');
-    refreshBtn.type = 'button';
-    refreshBtn.addEventListener('click', () => loadAll());
-    headRight.append(addBtn, myExpBtn, refreshBtn);
-
-    header.append(headLeft, headRight);
-    root.appendChild(header);
-
-    if (state.myExportOpen) {
-      root.appendChild(buildMyOrdersMonthlyCard());
-    }
-
     // Section 1: Việc cần làm (clickable cards -> orders with pre-applied status filter)
     const todoSec = el(doc, 'section', 'ops-dash-section');
     todoSec.setAttribute('data-sales-section', 'todo');
@@ -821,9 +2324,9 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       card.append(num, lbl, sub);
       card.addEventListener('click', () => {
         if (item.todoFilter) {
-          ctx.navigate?.('orders', { todoFilter: item.todoFilter, status: '' });
+          callNavigate('orders', { todoFilter: item.todoFilter, status: '' });
         } else {
-          ctx.navigate?.('orders', { status: item.status, todoFilter: '' });
+          callNavigate('orders', { status: item.status, todoFilter: '' });
         }
       });
       todoGrid.appendChild(card);
@@ -831,11 +2334,10 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     todoSec.appendChild(todoGrid);
     root.appendChild(todoSec);
 
-    // Section 2: KẾT QUẢ CỦA TÔI + Period Switcher
+    // Section 2: KẾT QUẢ CỦA TÔI
     const myResSec = el(doc, 'section', 'ops-dash-section');
     myResSec.setAttribute('data-sales-section', 'my-results');
     myResSec.appendChild(el(doc, 'h2', 'ops-dash-sec-title', 'KẾT QUẢ CỦA TÔI'));
-    myResSec.appendChild(buildPeriodToolbar());
 
     const kpiGrid = el(doc, 'div', 'ops-dash-sales-kpi-grid');
 
@@ -856,7 +2358,8 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       doc,
       'div',
       'ops-dash-kpi-foot',
-      myM.myKpiPercent !== null && myM.myKpiPercent !== undefined
+      myM.myKpiTargetVnd !== null && myM.myKpiTargetVnd !== undefined && Number(myM.myKpiTargetVnd) > 0
+        && myM.myKpiPercent !== null && myM.myKpiPercent !== undefined
         ? `Đạt ${myM.myKpiLabel} chỉ tiêu tháng (${formatVnd(myM.myKpiTargetVnd)})`
         : 'Chỉ tiêu KPI tháng: Chưa giao KPI'
     );
@@ -1029,68 +2532,6 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     const attention = dashData?.attentionPoints || {};
     const topStaffRaw = Array.isArray(dashData?.topStaff) ? dashData.topStaff : [];
     const topCustomers = Array.isArray(dashData?.topCustomers) ? dashData.topCustomers : [];
-
-    // Header
-    const header = el(doc, 'header', 'ops-dash-header');
-    const headLeft = el(doc, 'div', 'ops-dash-head-left');
-    headLeft.appendChild(el(doc, 'p', 'ops-dash-eyebrow', 'DASHBOARD ĐIỀU HÀNH'));
-    headLeft.appendChild(el(doc, 'h1', 'ops-dash-title', 'Tổng quan Kinh doanh & Tài chính'));
-
-    const headRight = el(doc, 'div', 'ops-dash-head-actions');
-    if (canViewAllBranches) {
-      const brSelect = doc.createElement('select');
-      brSelect.className = 'ops-select ops-dash-branch-select';
-      brSelect.setAttribute('aria-label', 'Lọc theo chi nhánh');
-      for (const opt of BRANCH_OPTIONS) {
-        const o = doc.createElement('option');
-        o.value = opt.value;
-        o.textContent = opt.label;
-        if (state.branch === opt.value) o.selected = true;
-        brSelect.appendChild(o);
-      }
-      brSelect.addEventListener('change', () => {
-        state.branch = brSelect.value;
-        loadAll();
-      });
-      headRight.appendChild(brSelect);
-    }
-
-    const repBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Báo cáo (Mẫu 6)');
-    repBtn.type = 'button';
-    repBtn.setAttribute('data-action', 'open-finance-report');
-    repBtn.addEventListener('click', () => {
-      state.surface = 'finance_report';
-      loadAll();
-    });
-
-    const myExpBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Xuất đơn của tôi');
-    myExpBtn.type = 'button';
-    myExpBtn.setAttribute('data-action', 'toggle-my-orders-export');
-    myExpBtn.addEventListener('click', () => {
-      state.myExportOpen = !state.myExportOpen;
-      render();
-    });
-
-    const expBtn = el(doc, 'button', 'ops-btn ops-dash-btn-terracotta ops-btn-sm', exporting ? 'Đang xuất...' : 'Xuất Excel (.xlsx)');
-    expBtn.type = 'button';
-    expBtn.setAttribute('data-action', 'export-xlsx');
-    expBtn.disabled = exporting;
-    expBtn.addEventListener('click', () => handleExportExcel());
-
-    const refreshBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Làm mới');
-    refreshBtn.type = 'button';
-    refreshBtn.addEventListener('click', () => loadAll());
-
-    headRight.append(repBtn, myExpBtn, expBtn, refreshBtn);
-    header.append(headLeft, headRight);
-    root.appendChild(header);
-
-    if (state.myExportOpen) {
-      root.appendChild(buildMyOrdersMonthlyCard());
-    }
-
-    // Period Toolbar
-    root.appendChild(buildPeriodToolbar());
 
     // Dark Charcoal Hero Card (#1E242B) — Lãi đơn hàng
     const heroCard = el(doc, 'section', 'ops-dash-hero-dark');
@@ -1403,8 +2844,9 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
         tdName.append(nameBtn, meta);
 
         const tdKpi = el(doc, 'td', 'is-num');
-        if (s.kpiPercent === null || s.kpiPercent === undefined) {
-          tdKpi.appendChild(el(doc, 'span', 'ops-fin-badge is-neutral', 'Chưa giao KPI'));
+        const rowKpiTarget = s.kpiTargetVnd !== undefined ? s.kpiTargetVnd : (s.kpiPercent !== null && s.kpiPercent !== undefined ? 1 : null);
+        if (rowKpiTarget === null || rowKpiTarget === undefined || Number(rowKpiTarget) <= 0 || s.kpiPercent === null || s.kpiPercent === undefined) {
+          tdKpi.appendChild(el(doc, 'span', 'ops-fin-badge is-neutral ops-smart-kpi-empty-tag', 'Chưa giao KPI'));
         } else {
           const pctTone = s.kpiPercent >= 100 ? 'is-green' : (s.kpiPercent >= 70 ? 'is-amber' : 'is-red');
           tdKpi.appendChild(el(doc, 'span', `ops-fin-badge ${pctTone}`, `${s.kpiPercent}%`));
@@ -1441,23 +2883,25 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
         doc,
         'div',
         'ops-dash-cell-sub',
-        `Lãi: ${formatVnd(selectedStaff.orderProfit)} \u00b7 Doanh thu: ${formatVnd(selectedStaff.totalReceivable)} \u00b7 ${selectedStaff.ordersCount} đơn \u00b7 KPI: ${selectedStaff.kpiLabel}`
+        `Lãi: ${formatVnd(selectedStaff.orderProfit)} \u00b7 Doanh thu: ${formatVnd(selectedStaff.totalReceivable)} \u00b7 ${selectedStaff.ordersCount} đơn \u00b7 KPI: ${selectedStaff.kpiPercent !== null && selectedStaff.kpiPercent !== undefined ? (selectedStaff.kpiLabel || `${selectedStaff.kpiPercent}%`) : 'Chưa giao KPI'}`
       );
       const openOrdersBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Xem đơn hàng của nhân viên này');
       openOrdersBtn.type = 'button';
       openOrdersBtn.addEventListener('click', () => {
-        ctx.navigate?.('orders', { salesEmail: selectedStaff.staffEmail || '' });
+        callNavigate('orders', { salesEmail: selectedStaff.staffEmail || '' });
       });
       pop.append(popHead, popMeta, openOrdersBtn);
       staffCard.appendChild(pop);
     }
 
-    const kpiLinkRow = el(doc, 'div', 'ops-dash-card-foot-row');
-    const kpiLink = el(doc, 'button', 'ops-fin-link-btn', 'Thiết lập chỉ tiêu KPI theo Mã NV');
-    kpiLink.type = 'button';
-    kpiLink.addEventListener('click', () => ctx.navigate?.('finance', { subTab: 'kpi', ym: dashData?.ym }));
-    kpiLinkRow.appendChild(kpiLink);
-    staffCard.appendChild(kpiLinkRow);
+    if (canManageKpi) {
+      const kpiLinkRow = el(doc, 'div', 'ops-dash-card-foot-row');
+      const kpiLink = el(doc, 'button', 'ops-fin-link-btn', 'Thiết lập chỉ tiêu KPI theo Mã NV');
+      kpiLink.type = 'button';
+      kpiLink.addEventListener('click', () => openSmartKpiModal());
+      kpiLinkRow.appendChild(kpiLink);
+      staffCard.appendChild(kpiLinkRow);
+    }
 
     // Table 2: Khách hàng tiêu biểu (KHxxxx / CTVxxxx, phone hidden, completed non-cancelled orders only)
     const custCard = el(doc, 'section', 'ops-dash-card');
@@ -1977,8 +3421,15 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     destroyActivePeriodPicker();
     root.innerHTML = '';
     if (state.surface === 'finance_report') {
+      root.className = 'ops-dash-page';
+      root.removeAttribute('data-smart-dashboard');
       renderFinanceReportView();
-    } else if (dashData?.viewMode === 'sales') {
+      return;
+    }
+    root.className = 'ops-dash-page ops-smart-dash';
+    const activeRoleView = getEffectiveRoleView();
+    renderSmartDashboardSection(activeRoleView);
+    if (activeRoleView === SMART_DASHBOARD_ROLES.SALES) {
       renderSalesDashboard();
     } else {
       renderManagerDashboard();
