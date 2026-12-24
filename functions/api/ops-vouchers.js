@@ -48,12 +48,25 @@ import {
   OPEX_GROUP_LABELS,
   ACCOUNTING_IMPACTS,
   ALLOCATION_STATUSES,
+  RECONCILE_2027_CATEGORIES_30,
+  RECONCILE_2027_V23_1_MAPPING,
+  DIRECTOR_DEBT_DEFAULT_PARTIES,
+  OPENING_BALANCE_STATUSES,
+  RESERVE_FUND_CODES_5,
   assertFinanceWriteAllowed,
   computeReconcileIdempotencyKeyAsync,
   evaluatePendingReceiptAction,
   normalizeVoucherType,
   normalizeAccountGroup,
   normalizeAccountingImpact,
+  normalizeReconcile2027Category,
+  validateReconcile2027CategoryDirection,
+  computeDirectorDebtBalance,
+  formatDirectorLoanCode,
+  evaluateDirectorBookingReceiptException,
+  normalizeReserveFundCode,
+  computeReserveFundSummary,
+  validateReserveFundSplit,
   computeFundLedgerDelta,
   sanitizeReceiptPdfPayload
 } from '../_lib/opsFinanceSchema.js';
@@ -112,8 +125,183 @@ const VOUCHER_WRITE_ACTIONS = new Set([
   'cancel_pending_receipt',
   'create_fund_transfer',
   'create_adjustment',
-  'close_operating_period'
+  'close_operating_period',
+  'create_period_adjustment',
+  'record_director_debt_movement',
+  'split_reserve_fund_tx'
 ]);
+
+const VALID_APPROVAL_STATUSES = new Set(['draft', 'pending_approval', 'approved', 'rejected']);
+
+function canActorActAsFounder(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor) || actor.pilotPersonaActive) return false;
+  return Boolean(actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.staffRole === 'founder');
+}
+
+function canActorViewDirectorDebt(actor) {
+  if (!actor) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.staffRole === 'founder'
+    || actor.isAccountant === true
+    || actor.isStrictAccountant === true
+  );
+}
+
+function normalizeMonthYm(raw, fallbackYm = '') {
+  const s = String(raw || '').trim();
+  const m = /^(\d{4})[-/]?(\d{2})/.exec(s);
+  if (m) {
+    const mo = Number(m[2]);
+    if (mo >= 1 && mo <= 12) return `${m[1]}-${m[2]}`;
+  }
+  return fallbackYm || getVnDateParts().ym;
+}
+
+function normalizeBranchOffice2027(raw) {
+  const s = sanitizeOpsText(raw || '', 48);
+  if (!s) return '';
+  const f = foldVi(s).replace(/[^a-z0-9]+/g, ' ').trim();
+  if (f === 'hq' || f === 'tru so' || f === 'truso' || f === 'headquarters' || f === 'head office') return 'Trụ sở';
+  const canon = formatCanonicalBranchCode(s);
+  if (canon) return canon;
+  return s;
+}
+
+function addMonthsYm(startYm, offset) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(startYm || ''));
+  if (!m) return '';
+  const totalMonths = Number(m[1]) * 12 + (Number(m[2]) - 1) + Number(offset || 0);
+  const y = Math.floor(totalMonths / 12);
+  const mo = (totalMonths % 12) + 1;
+  return `${y}-${String(mo).padStart(2, '0')}`;
+}
+
+function buildAllocationSchedule(totalAmount, periods, startYm) {
+  const n = Math.max(1, Math.min(60, Math.floor(Number(periods) || 1)));
+  const total = Math.max(0, Math.round(Number(totalAmount) || 0));
+  if (n <= 1 || !startYm) return [];
+  const base = Math.floor(total / n);
+  const schedule = [];
+  let allocated = 0;
+  for (let i = 0; i < n; i++) {
+    const amt = i === n - 1 ? (total - allocated) : base;
+    allocated += amt;
+    schedule.push({
+      periodIndex: i + 1,
+      ym: addMonthsYm(startYm, i),
+      amount: amt
+    });
+  }
+  return schedule;
+}
+
+function normalizeDirectorPartyKey(raw) {
+  return foldVi(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+}
+
+function ensureDirectorDebtMetaDefaults(rawDoc, dataEnv) {
+  const doc = rawDoc && typeof rawDoc === 'object' ? rawDoc : {};
+  const existingParties = Array.isArray(doc.parties) ? doc.parties : [];
+  const byKey = new Map();
+  const ordered = [];
+
+  for (const p of existingParties) {
+    if (!p || typeof p !== 'object') continue;
+    const name = sanitizeOpsText(p.name || p.partyName || '', 120);
+    const key = normalizeDirectorPartyKey(p.partyKey || name);
+    if (!name || !key || byKey.has(key)) continue;
+    const normalized = {
+      partyKey: key,
+      name,
+      hidden: p.hidden === true,
+      isDefault: p.isDefault === true || DIRECTOR_DEBT_DEFAULT_PARTIES.some((d) => normalizeDirectorPartyKey(d) === key),
+      openingBalance: Math.round(Number(p.openingBalance) || 0),
+      openingBalanceStatus: p.openingBalanceStatus === OPENING_BALANCE_STATUSES.VERIFIED
+        ? OPENING_BALANCE_STATUSES.VERIFIED
+        : OPENING_BALANCE_STATUSES.PENDING_VERIFICATION,
+      openingBalanceDate: '2027-01-01',
+      openingBalanceSetAt: String(p.openingBalanceSetAt || ''),
+      openingBalanceSetBy: String(p.openingBalanceSetBy || ''),
+      openingBalanceApprovedBy: String(p.openingBalanceApprovedBy || ''),
+      openingBalanceHistory: Array.isArray(p.openingBalanceHistory) ? p.openingBalanceHistory : [],
+      pendingOpeningBalanceEdit: p.pendingOpeningBalanceEdit && typeof p.pendingOpeningBalanceEdit === 'object'
+        ? p.pendingOpeningBalanceEdit
+        : null,
+      createdAt: String(p.createdAt || ''),
+      createdBy: String(p.createdBy || 'system')
+    };
+    byKey.set(key, normalized);
+    ordered.push(normalized);
+  }
+
+  for (const defName of DIRECTOR_DEBT_DEFAULT_PARTIES) {
+    const key = normalizeDirectorPartyKey(defName);
+    if (!byKey.has(key)) {
+      const defParty = {
+        partyKey: key,
+        name: defName,
+        hidden: false,
+        isDefault: true,
+        openingBalance: 0,
+        openingBalanceStatus: OPENING_BALANCE_STATUSES.PENDING_VERIFICATION,
+        openingBalanceDate: '2027-01-01',
+        openingBalanceSetAt: '',
+        openingBalanceSetBy: '',
+        openingBalanceApprovedBy: '',
+        openingBalanceHistory: [],
+        pendingOpeningBalanceEdit: null,
+        createdAt: '',
+        createdBy: 'system'
+      };
+      byKey.set(key, defParty);
+      ordered.push(defParty);
+    }
+  }
+
+  return {
+    metaId: `director_debt_meta_${dataEnv}`,
+    dataEnv,
+    openingBalanceDate: '2027-01-01',
+    parties: ordered,
+    updatedAt: String(doc.updatedAt || ''),
+    updatedBy: String(doc.updatedBy || '')
+  };
+}
+
+function isLegacyLinhHuyLedgerRecord(doc) {
+  if (!doc || typeof doc !== 'object') return false;
+  if (String(doc.ledgerType || '').toUpperCase() === 'DIRECTOR_DEBT') return false;
+  const fLabel = foldVi(doc.fundLabel || doc.statusColumnLabel || '');
+  const fKey = String(doc.fundKey || '').trim().toUpperCase();
+  const fCat = foldVi(doc.category30 || '');
+  return fLabel.includes('cong no linh huy')
+    || fKey.includes('CONG_NO_LINH_HUY')
+    || fCat.includes('cong no linh huy');
+}
+
+async function checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders) {
+  const ksCfg = await loadFinanceKillSwitchConfig(env, saToken, config, fetcher);
+  const ksCheck = assertFinanceWriteAllowed(ksCfg);
+  if (!ksCheck.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: ksCheck.error,
+        message: ksCheck.message,
+        killSwitch: 'killSwitchFinanceWrite'
+      },
+      ksCheck.status || 423,
+      corsHeaders
+    );
+  }
+  return null;
+}
 
 async function loadFinanceKillSwitchConfig(env, saToken, config, fetcher) {
   const rawDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
@@ -604,6 +792,10 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   const filterScope = String(body?.voucherScope || '').trim().toLowerCase();
   const filterOpexGroup = String(body?.opexGroup || '').trim().toUpperCase();
   const filterCategory = String(body?.businessCategory || '').trim().toUpperCase();
+  const filterCategory30Raw = body?.category30 || '';
+  const filterCategory30Obj = filterCategory30Raw ? normalizeReconcile2027Category(filterCategory30Raw) : null;
+  const filterCategory30Id = filterCategory30Obj ? filterCategory30Obj.id : String(filterCategory30Raw || '').trim().toUpperCase();
+  const filterBranchOffice = normalizeBranchOffice2027(body?.branchOffice || '');
   const rawAccountGroupFilter = String(body?.fundAccountGroup || body?.accountGroup || '').trim().toUpperCase();
   const filterVoucherPreset = String(body?.voucherFilter || '').trim().toLowerCase();
   const filterStatus = String(body?.status || '').trim().toLowerCase();
@@ -709,6 +901,8 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     if (filterScope && effectiveScope !== filterScope) continue;
     if (filterOpexGroup && String(enriched.opexGroup || '').toUpperCase() !== filterOpexGroup) continue;
     if (filterCategory && String(enriched.businessCategory || '').toUpperCase() !== filterCategory) continue;
+    if (filterCategory30Id && String(enriched.category30 || '').toUpperCase() !== filterCategory30Id) continue;
+    if (filterBranchOffice && normalizeBranchOffice2027(enriched.branchOffice || enriched.branch || '') !== filterBranchOffice) continue;
     if (rawAccountGroupFilter && !matchesAccountGroupFilter(enriched, rawAccountGroupFilter)) continue;
     if (filterStatus && String(enriched.status || 'active').toLowerCase() !== filterStatus) continue;
     if (filterMonth) {
@@ -833,24 +1027,90 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   const rawScope = String(raw.voucherScope || body?.voucherScope || '').trim().toLowerCase();
   const rawOpexGroup = String(raw.opexGroup || body?.opexGroup || '').trim().toUpperCase();
   const rawCategory = String(raw.businessCategory || body?.businessCategory || '').trim().toUpperCase();
+  const rawCategory30Input = raw.category30 !== undefined ? raw.category30 : (body?.category30 !== undefined ? body.category30 : '');
+  const voucherDirection = voucherType === VOUCHER_TYPES.PAYMENT ? 'OUT' : 'IN';
+  let category30 = '';
+  let category30Label = '';
+  let category30Meta = null;
+  if (rawCategory30Input !== '' && rawCategory30Input !== null && rawCategory30Input !== undefined) {
+    const catValidation = validateReconcile2027CategoryDirection(rawCategory30Input, voucherDirection);
+    if (!catValidation.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: catValidation.errorCode || 'INVALID_RECONCILE_2027_CATEGORY',
+          direction: voucherDirection,
+          message: catValidation.errorCode === 'CATEGORY_DIRECTION_MISMATCH'
+            ? `Mục thu/chi "${catValidation.category?.label || rawCategory30Input}" không hợp lệ cho chiều ${voucherDirection === 'IN' ? 'Thu (IN)' : 'Chi (OUT)'}.`
+            : `Mục thu/chi 2027 "${String(rawCategory30Input)}" không nằm trong danh mục 30 mục chuẩn.`
+        },
+        400,
+        corsHeaders
+      );
+    }
+    category30 = catValidation.category.id;
+    category30Label = catValidation.category.label;
+    category30Meta = catValidation.category;
+  }
+
   const rawMethod = String(raw.paymentMethod || 'bank_transfer').trim().toLowerCase();
   const paymentMethod = VALID_PAYMENT_METHODS.has(rawMethod) ? rawMethod : 'bank_transfer';
-  const accountGroup = resolveDefaultAccountGroup(raw.fundAccountGroup || raw.accountGroup || body?.fundAccountGroup || body?.accountGroup || '', paymentMethod);
-  const fundAccountGroup = resolveCanonicalFundAccountGroup(raw.fundAccountGroup || raw.accountGroup || body?.fundAccountGroup || body?.accountGroup || accountGroup, paymentMethod);
+  const explicitAccountGroupRaw = raw.fundAccountGroup || raw.accountGroup || body?.fundAccountGroup || body?.accountGroup || '';
+  const defaultOffsetRaw = (!explicitAccountGroupRaw && category30Meta?.isOffset) ? OPS_SUPPLIER_FUND_OFFSET_GROUP.key : explicitAccountGroupRaw;
+  const accountGroup = resolveDefaultAccountGroup(defaultOffsetRaw, paymentMethod);
+  const fundAccountGroup = resolveCanonicalFundAccountGroup(defaultOffsetRaw || accountGroup, paymentMethod);
+
+  if (
+    (raw.isVerifiedDynamicQr === true || raw.qrChannel === true || String(raw.sourceTag || '').trim().toUpperCase() === 'QR_AUTO_RECEIPT')
+    && !isQrEligibleAccountGroup(fundAccountGroup)
+  ) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'QR_REQUIRES_COMPANY_BANK',
+        message: 'Giao dịch QR / CTV chỉ được phép sử dụng nguồn tiền TK Công ty (COMPANY_BANK).'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const rawAllocPeriods = raw.allocationPeriods !== undefined
+    ? raw.allocationPeriods
+    : body?.allocationPeriods;
+  let allocationPeriods = 1;
+  if (rawAllocPeriods !== undefined && rawAllocPeriods !== null && String(rawAllocPeriods).trim() !== '') {
+    const parsedPeriods = Number(rawAllocPeriods);
+    if (!Number.isInteger(parsedPeriods) || parsedPeriods < 1 || parsedPeriods > 60) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'INVALID_ALLOCATION_PERIODS',
+          message: 'Số kỳ phân bổ (allocationPeriods) phải là số nguyên từ 1 đến 60 tháng.'
+        },
+        400,
+        corsHeaders
+      );
+    }
+    allocationPeriods = parsedPeriods;
+  }
+
   const fundLabel = sanitizeOpsText(raw.fundLabel || raw.statusColumnLabel || body?.fundLabel || '', 120);
   const supplierCode = cleanOpsDocId(raw.supplierCode || body?.supplierCode || '', 24).toUpperCase();
   const bankTxId = cleanOpsDocId(raw.bankTxId || raw.linkedTxId || body?.bankTxId || body?.linkedTxId || '', 96);
 
   const isPendingReceipt = voucherType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT;
-  const isOpexCategory = Boolean(OPEX_GROUP_LABELS[rawCategory]);
-  const isCustomerRefund = voucherType === VOUCHER_TYPES.PAYMENT && rawCategory === BUSINESS_CATEGORIES.CUSTOMER_REFUND;
+  const isOpexCategory = Boolean(OPEX_GROUP_LABELS[rawCategory] || (category30Meta && category30Meta.opexGroup));
+  const isCustomerRefund = voucherType === VOUCHER_TYPES.PAYMENT && (
+    rawCategory === BUSINESS_CATEGORIES.CUSTOMER_REFUND || category30 === 'HOAN_TIEN_KHACH'
+  );
 
   let voucherScope = VOUCHER_SCOPES.ORDER_PAYMENT;
   let opexGroup = '';
   let businessCategory = '';
 
   if (voucherType === VOUCHER_TYPES.PAYMENT) {
-    if (rawScope === VOUCHER_SCOPES.OPERATING_EXPENSE || (isOpexCategory && !orderCode)) {
+    if (rawScope === VOUCHER_SCOPES.OPERATING_EXPENSE || (isOpexCategory && !orderCode && !rawScope)) {
       if (orderCode) {
         return jsonResponse(
           {
@@ -862,7 +1122,7 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
           corsHeaders
         );
       }
-      const chosenOpex = rawOpexGroup || (isOpexCategory ? rawCategory : OPEX_GROUPS.OTHER);
+      const chosenOpex = rawOpexGroup || (OPEX_GROUP_LABELS[rawCategory] ? rawCategory : (category30Meta?.opexGroup || OPEX_GROUPS.OTHER));
       if (chosenOpex && !OPEX_GROUP_LABELS[chosenOpex]) {
         return jsonResponse(
           {
@@ -893,27 +1153,41 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     } else {
       voucherScope = rawScope || VOUCHER_SCOPES.ORDER_PAYMENT;
       businessCategory = normalizeBusinessCategory(
-        rawCategory,
+        rawCategory || (category30Meta?.legacyBusinessCategory || ''),
         isCustomerRefund ? BUSINESS_CATEGORIES.CUSTOMER_REFUND : BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT
       );
     }
   } else {
     voucherScope = orderCode ? VOUCHER_SCOPES.ORDER_PAYMENT : 'general_receipt';
     businessCategory = normalizeBusinessCategory(
-      rawCategory,
+      rawCategory || (category30Meta?.legacyBusinessCategory || ''),
       orderCode ? BUSINESS_CATEGORIES.ORDER_RECEIPT : BUSINESS_CATEGORIES.OTHER_INCOME
     );
   }
 
   const nowIso = new Date().toISOString();
   const voucherDate = normalizeIsoDate(raw.voucherDate, nowIso);
+  const paymentDate = normalizeIsoDate(raw.paymentDate || body?.paymentDate || voucherDate, nowIso);
+  const benefitMonth = normalizeMonthYm(raw.benefitMonth || body?.benefitMonth, voucherDate.slice(0, 7));
+  const allocationStartMonth = normalizeMonthYm(raw.allocationStartMonth || body?.allocationStartMonth || benefitMonth, voucherDate.slice(0, 7));
+  const allocationSchedule = allocationPeriods > 1 ? buildAllocationSchedule(amount, allocationPeriods, allocationStartMonth) : [];
+  const allocationMonthlyAmount = allocationPeriods > 1 ? Math.round(amount / allocationPeriods) : amount;
+  const rawApprovalStatus = String(raw.approvalStatus || body?.approvalStatus || '').trim().toLowerCase();
+  const approvalStatus = VALID_APPROVAL_STATUSES.has(rawApprovalStatus)
+    ? rawApprovalStatus
+    : (isPendingReceipt ? 'pending_approval' : 'approved');
   const partyName = sanitizeOpsText(
-    raw.partyName || (voucherType === VOUCHER_TYPES.PAYMENT ? raw.receiverName : raw.payerName) || raw.counterpartyName || '',
+    raw.partyName || (voucherType === VOUCHER_TYPES.PAYMENT ? raw.receiverName : raw.payerName) || raw.recipientName || raw.counterpartyName || '',
     160
   );
+  const recipientName = sanitizeOpsText(
+    raw.recipientName || body?.recipientName || (voucherType === VOUCHER_TYPES.PAYMENT ? (raw.receiverName || partyName) : partyName) || '',
+    160
+  );
+  const explicitBranchOffice = normalizeBranchOffice2027(raw.branchOffice || body?.branchOffice || raw.branch || '');
   const reason = sanitizeOpsText(raw.reason || raw.description || '', 500);
   const bankAccount = sanitizeOpsText(raw.bankAccount || '', 160);
-  const expenseCategory = sanitizeOpsText(raw.expenseCategory || (opexGroup ? OPEX_GROUP_LABELS[opexGroup] : ''), 120);
+  const expenseCategory = sanitizeOpsText(raw.expenseCategory || category30Label || (opexGroup ? OPEX_GROUP_LABELS[opexGroup] : ''), 120);
   const note = sanitizeOpsText(raw.note || '', 500);
   const clientRequestId = sanitizeOpsText(
     raw.clientRequestId || body?.clientRequestId || raw.idempotencyKey || body?.idempotencyKey || '',
@@ -1150,20 +1424,25 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     }
 
     const finalPartyName = partyName || (order ? sanitizeOpsText(order.guestRepName || order.ctvName || '', 160) : '');
+    const finalBranchOffice = explicitBranchOffice || normalizeBranchOffice2027(order ? String(order.branch || '') : String(actor.branch || ''));
     const voucherDoc = {
       voucherNo,
       voucherType,
       voucherScope,
       opexGroup,
       businessCategory,
+      category30,
+      category30Label,
       accountGroup,
       fundAccountGroup,
+      qrEligibleAccountGroup: isQrEligibleAccountGroup(fundAccountGroup),
       accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
       dataEnv,
       orderCode: order ? order.orderCode : '',
       orderGuestRepName: order ? String(order.guestRepName || '') : '',
       salesEmail: order ? String(order.salesEmail || '') : '',
       branch: order ? String(order.branch || '') : String(actor.branch || ''),
+      branchOffice: finalBranchOffice,
       supplierCode,
       fundLabel,
       bankTxId,
@@ -1172,8 +1451,9 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       amount,
       signedAmount,
       partyName: finalPartyName,
+      recipientName: recipientName || finalPartyName,
       payerName: voucherType === VOUCHER_TYPES.PAYMENT ? '' : finalPartyName,
-      receiverName: voucherType === VOUCHER_TYPES.PAYMENT ? finalPartyName : '',
+      receiverName: voucherType === VOUCHER_TYPES.PAYMENT ? (recipientName || finalPartyName) : '',
       reason: reason || (voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE
         ? `Chi phi van hanh (${OPEX_GROUP_LABELS[opexGroup] || 'Khac'})`
         : (isPendingReceipt
@@ -1185,6 +1465,13 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       bankAccount,
       expenseCategory,
       voucherDate,
+      paymentDate,
+      benefitMonth,
+      approvalStatus,
+      allocationPeriods,
+      allocationStartMonth,
+      allocationMonthlyAmount,
+      allocationSchedule,
       note,
       status: isPendingReceipt ? 'pending' : 'active',
       exportablePdf: !isPendingReceipt,
@@ -3505,6 +3792,1499 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
   }, 200, corsHeaders);
 }
 
+/**
+ * #1.3 Closed-Period Adjustment: Accountant creates adjustment in an OPEN period referencing a CLOSED period.
+ * NEVER mutates the closed period snapshot; awaits Founder approval.
+ */
+async function handleCreatePeriodAdjustment(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  if (!canActorMutateVouchers(actor)) {
+    return forbiddenFinanceMutationResponse(
+      actor,
+      corsHeaders,
+      'Chỉ Kế toán nghiệp vụ mới được lập bút toán điều chỉnh kỳ đã khóa.'
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const closedPeriodKey = sanitizeOpsText(body?.closedPeriodKey || body?.sourceClosedPeriod || body?.periodKey || '', 32);
+  if (!/^\d{4}-\d{2}(?:-\d{2})?$/.test(closedPeriodKey)) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_CLOSED_PERIOD_KEY', message: 'Kỳ đã khóa (closedPeriodKey) phải đúng định dạng YYYY-MM hoặc YYYY-MM-DD.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const targetOpenPeriodKey = sanitizeOpsText(
+    body?.targetOpenPeriodKey || body?.openPeriodKey || resolveNextOpenPeriodYm(closedPeriodKey.slice(0, 7)),
+    32
+  );
+  if (!/^\d{4}-\d{2}$/.test(targetOpenPeriodKey) || targetOpenPeriodKey === closedPeriodKey) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_TARGET_OPEN_PERIOD', message: 'Kỳ mở nhận điều chỉnh (targetOpenPeriodKey) phải khác kỳ đã khóa và đúng định dạng YYYY-MM.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const reason = sanitizeOpsText(body?.reason || body?.description || '', 500);
+  if (reason.length < 3) {
+    return jsonResponse(
+      { ok: false, error: 'REASON_REQUIRED', message: 'Bắt buộc nhập lý do điều chỉnh kỳ đã khóa (tối thiểu 3 ký tự).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const beforeSnapshot = body?.beforeSnapshot && typeof body.beforeSnapshot === 'object' ? body.beforeSnapshot : null;
+  const afterSnapshot = body?.afterSnapshot && typeof body.afterSnapshot === 'object' ? body.afterSnapshot : null;
+  if (!beforeSnapshot || !afterSnapshot) {
+    return jsonResponse(
+      { ok: false, error: 'SNAPSHOT_REQUIRED', message: 'Bắt buộc cung cấp đầy đủ beforeSnapshot và afterSnapshot.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const signedAmount = Math.round(Number(body?.signedAmount ?? body?.amount) || 0);
+  const rawImpact = String(body?.accountingImpact || ACCOUNTING_IMPACTS.CASH_ONLY).trim().toUpperCase();
+  const accountingImpact = VALID_IMPACTS.has(rawImpact) ? rawImpact : ACCOUNTING_IMPACTS.CASH_ONLY;
+  const cat30Obj = body?.category30 ? normalizeReconcile2027Category(body.category30) : null;
+  if (body?.category30 && !cat30Obj) {
+    return jsonResponse(
+      { ok: false, error: 'UNKNOWN_RECONCILE_2027_CATEGORY', message: 'Mục thu/chi 2027 không hợp lệ.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const refVoucherNo = cleanOpsDocId(body?.refVoucherNo || '', 64);
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 48).toUpperCase();
+  const clientRequestId = sanitizeOpsText(body?.clientRequestId || body?.idempotencyKey || '', 120);
+  const nowIso = new Date().toISOString();
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKeyId = clientRequestId ? `padj_${targetEnv}_${cleanOpsDocId(clientRequestId, 90)}` : '';
+    const idem = idemKeyId
+      ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
+          action: 'create_period_adjustment',
+          dataEnv: targetEnv,
+          actorEmail: actor.email,
+          clientRequestId
+        }))
+      : null;
+    if (idem?.alreadyExists) {
+      let snap = null;
+      try { snap = JSON.parse(idem.record?.responseSnapshotJson || 'null'); } catch {}
+      return {
+        idempotentReplay: true,
+        adjustmentId: snap?.adjustmentId || '',
+        adjustment: snap?.adjustment || null
+      };
+    }
+
+    const closedType = closedPeriodKey.length === 10 ? 'day' : 'period';
+    const closedDocId = cleanOpsDocId(`${targetEnv}_${closedType}_${closedPeriodKey}`, 64);
+    const targetClosedDocId = cleanOpsDocId(`${targetEnv}_period_${targetOpenPeriodKey}`, 64);
+    const cfDocId = cleanOpsDocId(`${targetEnv}_carry_forward_${targetOpenPeriodKey}`, 64);
+
+    const closedDocName = fsDocName(env, OPS_COLLECTIONS.OPERATING_CLOSURES, closedDocId);
+    const targetClosedDocName = fsDocName(env, OPS_COLLECTIONS.OPERATING_CLOSURES, targetClosedDocId);
+    const cfDocName = fsDocName(env, OPS_COLLECTIONS.OPERATING_CLOSURES, cfDocId);
+    const snapMap = await tx.batchGet([closedDocName, targetClosedDocName, cfDocName]);
+
+    const closedSnap = snapMap.get(closedDocName);
+    if (!closedSnap?.exists || closedSnap.data?.status !== 'closed') {
+      throw Object.assign(
+        new Error(`Kỳ ${closedPeriodKey} chưa được chốt sổ nên không cần tạo bút toán điều chỉnh kỳ đã khóa.`),
+        { status: 409, code: 'PERIOD_NOT_CLOSED' }
+      );
+    }
+
+    const targetClosedSnap = snapMap.get(targetClosedDocName);
+    if (targetClosedSnap?.exists && targetClosedSnap.data?.status === 'closed') {
+      throw Object.assign(
+        new Error(`Kỳ đích ${targetOpenPeriodKey} đã bị khóa, hãy chọn một kỳ đang mở.`),
+        { status: 409, code: 'TARGET_PERIOD_CLOSED' }
+      );
+    }
+
+    const adjustmentId = await allocatePaddedCounterInTx(tx, env, targetEnv, 'PADJ', { minDigits: 4, defaultStart: 1 });
+    const adjustmentDoc = {
+      voucherNo: adjustmentId,
+      adjustmentId,
+      voucherType: VOUCHER_TYPES.ADJUSTMENT,
+      adjustmentKind: 'PERIOD_ADJUSTMENT',
+      accountingImpact,
+      dataEnv: targetEnv,
+      closedPeriodKey,
+      sourceClosedPeriod: closedPeriodKey,
+      targetOpenPeriodKey,
+      targetPeriod: targetOpenPeriodKey,
+      refVoucherNo,
+      orderCode,
+      category30: cat30Obj ? cat30Obj.id : '',
+      category30Label: cat30Obj ? cat30Obj.label : '',
+      signedAmount,
+      amount: Math.abs(signedAmount),
+      beforeSnapshot,
+      afterSnapshot,
+      reason,
+      voucherDate: `${targetOpenPeriodKey}-01`,
+      status: 'PENDING_FOUNDER_APPROVAL',
+      exportablePdf: false,
+      appliedToOrderCash: false,
+      isCarryForwardAdjustment: false,
+      carryForwardFromPeriod: closedPeriodKey,
+      carryForwardToPeriod: targetOpenPeriodKey,
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, adjustmentId, adjustmentDoc);
+
+    // Record reference in OPEN period carry-forward ledger (NEVER mutates closed period doc!)
+    const existingCf = snapMap.get(cfDocName)?.data || {};
+    const prevPending = Array.isArray(existingCf.pendingPeriodAdjustments) ? existingCf.pendingPeriodAdjustments : [];
+    const nextPending = [
+      ...prevPending,
+      {
+        adjustmentId,
+        sourceClosedPeriod: closedPeriodKey,
+        targetPeriod: targetOpenPeriodKey,
+        signedAmount,
+        reason,
+        beforeSnapshot,
+        afterSnapshot,
+        status: 'PENDING_FOUNDER_APPROVAL',
+        createdBy: actor.email,
+        createdAt: nowIso
+      }
+    ];
+    tx.set(OPS_COLLECTIONS.OPERATING_CLOSURES, cfDocId, {
+      ...existingCf,
+      closureId: cfDocId,
+      dataEnv: targetEnv,
+      closureType: 'carry_forward',
+      periodKey: targetOpenPeriodKey,
+      status: 'open',
+      carryForwardAdjustments: Array.isArray(existingCf.carryForwardAdjustments) ? existingCf.carryForwardAdjustments : [],
+      pendingPeriodAdjustments: nextPending,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'create_period_adjustment',
+      entityType: 'period_adjustment',
+      entityId: adjustmentId,
+      dataEnv: targetEnv,
+      detail: {
+        adjustmentId,
+        closedPeriodKey,
+        targetOpenPeriodKey,
+        signedAmount,
+        reason,
+        beforeSnapshot,
+        afterSnapshot,
+        status: 'PENDING_FOUNDER_APPROVAL'
+      }
+    });
+
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({ adjustmentId, adjustment: adjustmentDoc });
+    }
+
+    return { idempotentReplay: false, adjustmentId, adjustment: adjustmentDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
+    adjustmentId: txResult.adjustmentId,
+    status: txResult.adjustment?.status || 'PENDING_FOUNDER_APPROVAL',
+    adjustment: txResult.adjustment,
+    closedPeriodUntouched: true
+  }, 200, corsHeaders);
+}
+
+/**
+ * #1.3 Closed-Period Adjustment Approval: Founder / SuperAdmin ONLY approves or rejects pending adjustment.
+ * Applies approved adjustment safely in OPEN period without ever mutating the closed period snapshot.
+ */
+async function handleApprovePeriodAdjustment(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const personaErr = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+    message: 'Chế độ xem thử vai trò (Persona) không được phép duyệt bút toán điều chỉnh kỳ.'
+  });
+  if (personaErr) return personaErr;
+
+  if (!canActorActAsFounder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FOUNDER_ONLY_ACTION',
+        message: 'Chỉ Founder / SuperAdmin mới có quyền duyệt hoặc từ chối bút toán điều chỉnh kỳ đã khóa.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
+  const adjustmentId = cleanOpsDocId(body?.adjustmentId || body?.voucherNo || '', 64);
+  if (!adjustmentId) {
+    return jsonResponse({ ok: false, error: 'MISSING_ADJUSTMENT_ID', message: 'Thiếu mã bút toán điều chỉnh (adjustmentId).' }, 400, corsHeaders);
+  }
+
+  const rawDecision = String(body?.decision || (body?.approved === false ? 'REJECT' : 'APPROVE')).trim().toUpperCase();
+  let decision = '';
+  if (rawDecision === 'APPROVE' || rawDecision === 'APPROVED') decision = 'APPROVED';
+  else if (rawDecision === 'REJECT' || rawDecision === 'REJECTED') decision = 'REJECTED';
+  if (!decision) {
+    return jsonResponse({ ok: false, error: 'INVALID_DECISION', message: 'decision phải là APPROVE hoặc REJECT.' }, 400, corsHeaders);
+  }
+
+  const note = sanitizeOpsText(body?.note || body?.approvalNote || body?.rejectReason || '', 400);
+  const nowIso = new Date().toISOString();
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const adjDocName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, adjustmentId);
+    const adjMap = await tx.batchGet([adjDocName]);
+    const adjSnap = adjMap.get(adjDocName);
+    if (!adjSnap?.exists || !adjSnap.data) {
+      throw Object.assign(new Error('ADJUSTMENT_NOT_FOUND'), { status: 404, code: 'ADJUSTMENT_NOT_FOUND' });
+    }
+
+    const existing = { ...adjSnap.data, adjustmentId: adjSnap.data.adjustmentId || adjustmentId };
+    if (existing.adjustmentKind !== 'PERIOD_ADJUSTMENT') {
+      throw Object.assign(new Error('NOT_PERIOD_ADJUSTMENT'), { status: 400, code: 'NOT_PERIOD_ADJUSTMENT' });
+    }
+    if (existing.status !== 'PENDING_FOUNDER_APPROVAL') {
+      throw Object.assign(
+        new Error(`Bút toán điều chỉnh ${adjustmentId} đã được xử lý (${existing.status}).`),
+        { status: 409, code: 'ADJUSTMENT_ALREADY_PROCESSED' }
+      );
+    }
+
+    const dataEnv = existing.dataEnv === 'live' ? 'live' : 'pilot';
+    const targetOpenPeriodKey = String(existing.targetOpenPeriodKey || existing.targetPeriod || '').trim();
+    const closedPeriodKey = String(existing.closedPeriodKey || existing.sourceClosedPeriod || '').trim();
+
+    const targetClosedDocId = cleanOpsDocId(`${dataEnv}_period_${targetOpenPeriodKey}`, 64);
+    const cfDocId = cleanOpsDocId(`${dataEnv}_carry_forward_${targetOpenPeriodKey}`, 64);
+    const targetClosedName = fsDocName(env, OPS_COLLECTIONS.OPERATING_CLOSURES, targetClosedDocId);
+    const cfName = fsDocName(env, OPS_COLLECTIONS.OPERATING_CLOSURES, cfDocId);
+    const pMap = await tx.batchGet([targetClosedName, cfName]);
+
+    if (decision === 'APPROVED' && pMap.get(targetClosedName)?.data?.status === 'closed') {
+      throw Object.assign(
+        new Error(`Kỳ mở ${targetOpenPeriodKey} đã bị khóa trước khi duyệt.`),
+        { status: 409, code: 'TARGET_PERIOD_CLOSED' }
+      );
+    }
+
+    const updatedAdjustment = {
+      ...existing,
+      status: decision,
+      isCarryForwardAdjustment: decision === 'APPROVED',
+      ...(decision === 'APPROVED'
+        ? {
+            approvedBy: actor.email,
+            approvedByName: actor.name,
+            approvedAt: nowIso,
+            approvalNote: note,
+            appliedToOpenPeriod: targetOpenPeriodKey
+          }
+        : {
+            rejectedBy: actor.email,
+            rejectedByName: actor.name,
+            rejectedAt: nowIso,
+            rejectReason: note
+          }),
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, adjustmentId, updatedAdjustment);
+
+    // Update OPEN period carry-forward doc ONLY (closed period snapshot remains 100% immutable!)
+    const existingCf = pMap.get(cfName)?.data || {};
+    const prevPending = Array.isArray(existingCf.pendingPeriodAdjustments) ? existingCf.pendingPeriodAdjustments : [];
+    const nextPending = prevPending.map((item) => (
+      item && item.adjustmentId === adjustmentId
+        ? { ...item, status: decision, resolvedBy: actor.email, resolvedAt: nowIso, resolveNote: note }
+        : item
+    ));
+    const prevApplied = Array.isArray(existingCf.carryForwardAdjustments) ? existingCf.carryForwardAdjustments : [];
+    const nextApplied = decision === 'APPROVED'
+      ? [
+          ...prevApplied.filter((item) => item?.adjustmentId !== adjustmentId),
+          {
+            adjustmentId,
+            voucherNo: adjustmentId,
+            sourceClosedPeriod: closedPeriodKey,
+            targetPeriod: targetOpenPeriodKey,
+            orderCode: existing.orderCode || '',
+            accountingImpact: existing.accountingImpact || ACCOUNTING_IMPACTS.CASH_ONLY,
+            signedAmount: Math.round(Number(existing.signedAmount) || 0),
+            beforeSnapshot: existing.beforeSnapshot || null,
+            afterSnapshot: existing.afterSnapshot || null,
+            reason: existing.reason || '',
+            status: 'APPROVED',
+            approvedBy: actor.email,
+            approvedAt: nowIso,
+            createdBy: existing.createdBy || '',
+            createdAt: existing.createdAt || nowIso
+          }
+        ]
+      : prevApplied;
+
+    tx.set(OPS_COLLECTIONS.OPERATING_CLOSURES, cfDocId, {
+      ...existingCf,
+      closureId: cfDocId,
+      dataEnv,
+      closureType: 'carry_forward',
+      periodKey: targetOpenPeriodKey,
+      status: 'open',
+      carryForwardAdjustments: nextApplied,
+      carryForwardCount: nextApplied.length,
+      pendingPeriodAdjustments: nextPending,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: decision === 'APPROVED' ? 'approve_period_adjustment' : 'reject_period_adjustment',
+      entityType: 'period_adjustment',
+      entityId: adjustmentId,
+      dataEnv,
+      detail: {
+        adjustmentId,
+        decision,
+        closedPeriodKey,
+        targetOpenPeriodKey,
+        signedAmount: existing.signedAmount,
+        beforeSnapshot: existing.beforeSnapshot,
+        afterSnapshot: existing.afterSnapshot,
+        approver: actor.email,
+        timestamp: nowIso,
+        note
+      }
+    });
+
+    return { adjustment: updatedAdjustment };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    adjustmentId,
+    status: txResult.adjustment.status,
+    adjustment: txResult.adjustment,
+    closedPeriodUntouched: true
+  }, 200, corsHeaders);
+}
+
+/**
+ * #19 & #22 Director Debt: Strictly Accountant & Founder ONLY (403 for Sales/Manager/CTV).
+ * Lists active & hidden parties, 01/01/2027 opening balances, principal/interest totals, loan codes,
+ * and migrated legacy 'Công nợ Linh Huy' history.
+ */
+async function handleListDirectorDebt(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  if (!canActorViewDirectorDebt(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'DIRECTOR_DEBT_FORBIDDEN',
+        message: 'Chỉ Kế toán và Founder mới có quyền truy cập dữ liệu Công nợ Giám đốc.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const filterPartyKey = body?.partyKey
+    ? normalizeDirectorPartyKey(body.partyKey)
+    : (body?.directorParty || body?.partyName ? normalizeDirectorPartyKey(body.directorParty || body.partyName) : '');
+  const metaDocId = cleanOpsDocId(`director_debt_meta_${targetEnv}`, 64);
+
+  const [metaSnap, ledgerRows] = await Promise.all([
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId, fetcher).catch(() => null),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, { maxPages: 4, pageSize: 300, maxDocs: 1200 }, fetcher).catch(() => [])
+  ]);
+
+  const meta = ensureDirectorDebtMetaDefaults(metaSnap?.data, targetEnv);
+  const partyMap = new Map();
+  for (const p of meta.parties) {
+    partyMap.set(p.partyKey, {
+      ...p,
+      totalPrincipalIn: 0,
+      totalPrincipalOut: 0,
+      totalInterestIn: 0,
+      totalInterestOut: 0,
+      loanCodesSet: new Set(),
+      movements: []
+    });
+  }
+
+  const allMovements = [];
+  const legacyMigratedRecords = [];
+  const allLoanCodesSet = new Set();
+  let legacyUnassignedPrincipalIn = 0;
+  let legacyUnassignedPrincipalOut = 0;
+  let legacyUnassignedInterestIn = 0;
+  let legacyUnassignedInterestOut = 0;
+
+  const inferLegacyPartyKey = (doc) => {
+    if (doc.directorParty) {
+      const k = normalizeDirectorPartyKey(doc.directorParty);
+      if (partyMap.has(k)) return k;
+    }
+    const hint = foldVi(`${doc.partyName || ''} ${doc.note || ''} ${doc.reason || ''}`);
+    const hasLinh = /\blinh\b/.test(hint);
+    const hasHuy = /\bhuy\b/.test(hint);
+    if (hasLinh && !hasHuy && partyMap.has('MAI_KHANH_LINH')) return 'MAI_KHANH_LINH';
+    if (hasHuy && !hasLinh && partyMap.has('PHAM_QUANG_HUY')) return 'PHAM_QUANG_HUY';
+    return '';
+  };
+
+  for (const row of ledgerRows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    if (String(d.status || 'active').toLowerCase() === 'voided') continue;
+
+    const isNative = String(d.ledgerType || '').toUpperCase() === 'DIRECTOR_DEBT';
+    const isLegacy = !isNative && isLegacyLinhHuyLedgerRecord(d);
+    if (!isNative && !isLegacy) continue;
+
+    const dir = String(d.direction || 'IN').trim().toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+    const amount = Math.max(0, Math.round(Number(d.amount) || 0));
+    const isInterest = d.isInterest === true;
+    const loanCode = sanitizeOpsText(d.loanCode || '', 32).toUpperCase();
+    if (loanCode) allLoanCodesSet.add(loanCode);
+
+    let resolvedPartyKey = '';
+    if (isNative) {
+      resolvedPartyKey = normalizeDirectorPartyKey(d.partyKey || d.directorParty || '');
+    } else {
+      resolvedPartyKey = inferLegacyPartyKey(d);
+    }
+
+    const matchedParty = resolvedPartyKey ? partyMap.get(resolvedPartyKey) : null;
+    const movement = {
+      ledgerEntryId: String(d.ledgerEntryId || row.id || ''),
+      ledgerType: 'DIRECTOR_DEBT',
+      dataEnv: recEnv,
+      partyKey: matchedParty ? matchedParty.partyKey : (resolvedPartyKey || 'LEGACY_LINH_HUY'),
+      directorParty: matchedParty ? matchedParty.name : sanitizeOpsText(d.directorParty || 'Công nợ Linh Huy (Lịch sử cũ)', 120),
+      direction: dir,
+      amount,
+      isInterest,
+      principalAmount: isInterest ? 0 : amount,
+      interestAmount: isInterest ? amount : 0,
+      loanCode,
+      dualPostingOrderCode: String(d.dualPostingOrderCode || d.orderCode || '').trim().toUpperCase(),
+      isException21_5: d.isException21_5 === true || Boolean(d.dualPostingOrderCode),
+      accountGroup: String(d.accountGroup || ''),
+      voucherNo: String(d.voucherNo || ''),
+      bankTxId: String(d.bankTxId || ''),
+      entryDate: String(d.entryDate || d.txDate || d.createdAt || '').slice(0, 10),
+      note: sanitizeOpsText(d.note || '', 400),
+      migratedFromLegacy: isLegacy,
+      legacyLabel: isLegacy ? sanitizeOpsText(d.fundLabel || 'Công nợ Linh Huy', 120) : '',
+      category30: 'CONG_NO_GIAM_DOC',
+      category30Label: 'Công nợ Giám đốc',
+      createdBy: String(d.createdBy || ''),
+      createdAt: String(d.createdAt || '')
+    };
+
+    if (isLegacy) {
+      legacyMigratedRecords.push(movement);
+    }
+
+    if (matchedParty) {
+      if (isInterest) {
+        if (dir === 'IN') matchedParty.totalInterestIn += amount;
+        else matchedParty.totalInterestOut += amount;
+      } else {
+        if (dir === 'IN') matchedParty.totalPrincipalIn += amount;
+        else matchedParty.totalPrincipalOut += amount;
+      }
+      if (loanCode) matchedParty.loanCodesSet.add(loanCode);
+      matchedParty.movements.push(movement);
+    } else if (isLegacy) {
+      if (isInterest) {
+        if (dir === 'IN') legacyUnassignedInterestIn += amount;
+        else legacyUnassignedInterestOut += amount;
+      } else {
+        if (dir === 'IN') legacyUnassignedPrincipalIn += amount;
+        else legacyUnassignedPrincipalOut += amount;
+      }
+    }
+
+    if (!filterPartyKey || movement.partyKey === filterPartyKey) {
+      allMovements.push(movement);
+    }
+  }
+
+  allMovements.sort((a, b) => String(b.entryDate || b.createdAt || '').localeCompare(String(a.entryDate || a.createdAt || '')));
+  legacyMigratedRecords.sort((a, b) => String(b.entryDate || b.createdAt || '').localeCompare(String(a.entryDate || a.createdAt || '')));
+
+  let grandOpening = 0;
+  let grandPrincipalIn = legacyUnassignedPrincipalIn;
+  let grandPrincipalOut = legacyUnassignedPrincipalOut;
+  let grandInterestIn = legacyUnassignedInterestIn;
+  let grandInterestOut = legacyUnassignedInterestOut;
+
+  const parties = [];
+  for (const p of partyMap.values()) {
+    if (filterPartyKey && p.partyKey !== filterPartyKey) continue;
+    const bal = computeDirectorDebtBalance({
+      openingBalance: p.openingBalance,
+      totalPrincipalIn: p.totalPrincipalIn,
+      totalPrincipalOut: p.totalPrincipalOut,
+      totalInterestIn: p.totalInterestIn,
+      totalInterestOut: p.totalInterestOut
+    });
+    grandOpening += bal.openingBalance;
+    grandPrincipalIn += bal.totalPrincipalIn;
+    grandPrincipalOut += bal.totalPrincipalOut;
+    grandInterestIn += bal.totalInterestIn;
+    grandInterestOut += bal.totalInterestOut;
+
+    p.movements.sort((a, b) => String(b.entryDate || b.createdAt || '').localeCompare(String(a.entryDate || a.createdAt || '')));
+    parties.push({
+      partyKey: p.partyKey,
+      name: p.name,
+      hidden: p.hidden === true,
+      isDefault: p.isDefault === true,
+      openingBalanceDate: '2027-01-01',
+      openingBalance: bal.openingBalance,
+      openingBalanceStatus: p.openingBalanceStatus,
+      openingBalanceSetAt: p.openingBalanceSetAt,
+      openingBalanceSetBy: p.openingBalanceSetBy,
+      openingBalanceApprovedBy: p.openingBalanceApprovedBy,
+      pendingOpeningBalanceEdit: p.pendingOpeningBalanceEdit,
+      totalPrincipalIn: bal.totalPrincipalIn,
+      totalPrincipalOut: bal.totalPrincipalOut,
+      totalInterestIn: bal.totalInterestIn,
+      totalInterestOut: bal.totalInterestOut,
+      closingBalance: bal.closingBalance,
+      closingPrincipalBalance: bal.closingPrincipalBalance,
+      netInterest: bal.netInterest,
+      interestSeparated: true,
+      loanCodes: Array.from(p.loanCodesSet).sort(),
+      movementsCount: p.movements.length,
+      movements: p.movements
+    });
+  }
+
+  const totals = computeDirectorDebtBalance({
+    openingBalance: grandOpening,
+    totalPrincipalIn: grandPrincipalIn,
+    totalPrincipalOut: grandPrincipalOut,
+    totalInterestIn: grandInterestIn,
+    totalInterestOut: grandInterestOut
+  });
+
+  const legacyUnassignedBalance = computeDirectorDebtBalance({
+    openingBalance: 0,
+    totalPrincipalIn: legacyUnassignedPrincipalIn,
+    totalPrincipalOut: legacyUnassignedPrincipalOut,
+    totalInterestIn: legacyUnassignedInterestIn,
+    totalInterestOut: legacyUnassignedInterestOut
+  });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    openingBalanceDate: '2027-01-01',
+    canMutate: canActorMutateVouchers(actor),
+    canManageParties: canActorActAsFounder(actor),
+    parties,
+    activeParties: parties.filter((p) => !p.hidden),
+    hiddenParties: parties.filter((p) => p.hidden),
+    movements: allMovements,
+    loanCodes: Array.from(allLoanCodesSet).sort(),
+    legacyMigratedRecords,
+    legacyMigratedSummary: {
+      count: legacyMigratedRecords.length,
+      unassignedBalance: legacyUnassignedBalance
+    },
+    totals
+  }, 200, corsHeaders);
+}
+
+/**
+ * #19 Director Debt Movement: Strict Accountant ONLY (blocks Founder, Sales, Pilot Persona read-only).
+ * Records simple IN (Thu) / OUT (Chi), separates interest vs principal, supports optional sequential VAY000001
+ * and Exception 21.5 dualPostingOrderCode metadata.
+ */
+async function handleRecordDirectorDebtMovement(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  if (!canActorMutateVouchers(actor)) {
+    return forbiddenFinanceMutationResponse(
+      actor,
+      corsHeaders,
+      'Chỉ Kế toán nghiệp vụ mới được ghi nhận phát sinh Công nợ Giám đốc.'
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rawParty = sanitizeOpsText(body?.directorParty || body?.partyName || '', 120);
+  const partyKeyInput = normalizeDirectorPartyKey(body?.partyKey || rawParty);
+  if (!partyKeyInput) {
+    return jsonResponse({ ok: false, error: 'DIRECTOR_PARTY_REQUIRED', message: 'Bắt buộc chọn đối tượng Giám đốc.' }, 400, corsHeaders);
+  }
+
+  const rawDir = foldVi(body?.direction || '').toUpperCase();
+  let direction = '';
+  if (rawDir === 'IN' || rawDir === 'THU') direction = 'IN';
+  else if (rawDir === 'OUT' || rawDir === 'CHI') direction = 'OUT';
+  if (!direction) {
+    return jsonResponse({ ok: false, error: 'INVALID_DIRECTION', message: 'direction phải là IN (Thu) hoặc OUT (Chi).' }, 400, corsHeaders);
+  }
+
+  const amount = Math.round(Number(body?.amount ?? body?.amountVnd) || 0);
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    return jsonResponse({ ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền phải lớn hơn 0.' }, 400, corsHeaders);
+  }
+
+  const isInterest = body?.isInterest === true;
+  const createLoanCode = body?.createLoanCode === true;
+  const explicitLoanCode = sanitizeOpsText(body?.loanCode || '', 32).toUpperCase();
+  const dualPostingOrderCode = cleanOpsDocId(body?.dualPostingOrderCode || '', 48).toUpperCase();
+  const accountGroup = resolveCanonicalFundAccountGroup(body?.accountGroup || body?.fundAccountGroup || 'OTHER_SOURCE', 'bank_transfer');
+  const nowIso = new Date().toISOString();
+  const entryDate = normalizeIsoDate(body?.entryDate || body?.txDate || body?.voucherDate, nowIso);
+  const note = sanitizeOpsText(body?.note || body?.reason || '', 500);
+  const bankTxId = cleanOpsDocId(body?.bankTxId || '', 96);
+  const voucherNo = cleanOpsDocId(body?.voucherNo || '', 64);
+  const clientRequestId = sanitizeOpsText(body?.clientRequestId || body?.idempotencyKey || '', 120);
+  const metaDocId = cleanOpsDocId(`director_debt_meta_${targetEnv}`, 64);
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKeyId = clientRequestId ? `ddbt_${targetEnv}_${cleanOpsDocId(clientRequestId, 90)}` : '';
+    const idem = idemKeyId
+      ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
+          action: 'record_director_debt_movement',
+          dataEnv: targetEnv,
+          actorEmail: actor.email,
+          clientRequestId
+        }))
+      : null;
+    if (idem?.alreadyExists) {
+      let snap = null;
+      try { snap = JSON.parse(idem.record?.responseSnapshotJson || 'null'); } catch {}
+      return {
+        idempotentReplay: true,
+        entryId: snap?.entryId || '',
+        movement: snap?.movement || null,
+        loanCode: snap?.loanCode || ''
+      };
+    }
+
+    const metaDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId);
+    const metaMap = await tx.batchGet([metaDocName]);
+    const meta = ensureDirectorDebtMetaDefaults(metaMap.get(metaDocName)?.data, targetEnv);
+    const matchedParty = meta.parties.find((p) => p.partyKey === partyKeyInput);
+    if (!matchedParty) {
+      throw Object.assign(
+        new Error(`Đối tượng Giám đốc "${rawParty || partyKeyInput}" không tồn tại trong danh sách.`),
+        { status: 400, code: 'UNKNOWN_DIRECTOR_PARTY' }
+      );
+    }
+    if (matchedParty.hidden === true) {
+      throw Object.assign(
+        new Error(`Đối tượng Giám đốc "${matchedParty.name}" đang ở trạng thái Ẩn, không thể ghi nhận phát sinh mới.`),
+        { status: 409, code: 'DIRECTOR_PARTY_HIDDEN' }
+      );
+    }
+
+    let loanCode = explicitLoanCode;
+    if (createLoanCode) {
+      const [allocatedLoan] = await allocateCounterBatchInTx(tx, env, targetEnv, 'VAY', 1, {
+        defaultStart: 1,
+        formatFn: (seq) => formatDirectorLoanCode(seq)
+      });
+      loanCode = allocatedLoan;
+    }
+
+    const entryId = await allocatePaddedCounterInTx(tx, env, targetEnv, 'DDEB', { minDigits: 4, defaultStart: 1 });
+    const exceptionEval = evaluateDirectorBookingReceiptException({
+      accountGroup,
+      category30: 'CONG_NO_GIAM_DOC',
+      directorParty: matchedParty.name,
+      confirmedCodeCell: dualPostingOrderCode,
+      direction,
+      amountVnd: amount
+    });
+
+    const movementDoc = {
+      ledgerEntryId: entryId,
+      ledgerType: 'DIRECTOR_DEBT',
+      dataEnv: targetEnv,
+      fundKey: 'CONG_NO_GIAM_DOC',
+      fundLabel: 'Công nợ Giám đốc',
+      category30: 'CONG_NO_GIAM_DOC',
+      category30Label: 'Công nợ Giám đốc',
+      partyKey: matchedParty.partyKey,
+      directorParty: matchedParty.name,
+      direction,
+      amount,
+      signedDelta: direction === 'IN' ? amount : -amount,
+      isInterest,
+      principalAmount: isInterest ? 0 : amount,
+      interestAmount: isInterest ? amount : 0,
+      loanCode,
+      dualPostingOrderCode,
+      isException21_5: Boolean(dualPostingOrderCode) || exceptionEval.isDualPosting === true,
+      exception21_5Reason: exceptionEval.reason,
+      accountGroup,
+      bankTxId,
+      voucherNo,
+      orderCode: dualPostingOrderCode,
+      entryDate,
+      note,
+      status: 'active',
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, entryId, movementDoc);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'record_director_debt_movement',
+      entityType: 'director_debt',
+      entityId: entryId,
+      dataEnv: targetEnv,
+      detail: {
+        entryId,
+        directorParty: matchedParty.name,
+        direction,
+        amount,
+        isInterest,
+        loanCode,
+        dualPostingOrderCode,
+        accountGroup,
+        entryDate
+      }
+    });
+
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({ entryId, movement: movementDoc, loanCode });
+    }
+
+    return { idempotentReplay: false, entryId, movement: movementDoc, loanCode };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
+    entryId: txResult.entryId,
+    loanCode: txResult.loanCode,
+    movement: txResult.movement
+  }, 200, corsHeaders);
+}
+
+/**
+ * #19 Director Opening Balance (01/01/2027): Accountant or Founder sets initial balance;
+ * editing an already-set balance requires Founder approval & records full before-after audit.
+ * NEVER creates any fake cash voucher or bank transaction!
+ */
+async function handleSetDirectorOpeningBalance(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const personaErr = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+    message: 'Chế độ xem thử vai trò (Persona) không được phép sửa số dư đầu kỳ.'
+  });
+  if (personaErr) return personaErr;
+
+  const isFounder = canActorActAsFounder(actor);
+  const isStrictAcc = canActorMutateVouchers(actor);
+  if (!isFounder && !isStrictAcc) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'DIRECTOR_DEBT_FORBIDDEN',
+        message: 'Chỉ Kế toán nghiệp vụ hoặc Founder mới được thiết lập số dư đầu kỳ Công nợ Giám đốc.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rawParty = sanitizeOpsText(body?.directorParty || body?.partyName || '', 120);
+  const partyKeyInput = normalizeDirectorPartyKey(body?.partyKey || rawParty);
+  if (!partyKeyInput) {
+    return jsonResponse({ ok: false, error: 'DIRECTOR_PARTY_REQUIRED', message: 'Bắt buộc chọn đối tượng Giám đốc.' }, 400, corsHeaders);
+  }
+
+  const rawBalance = Number(body?.openingBalance ?? body?.balance ?? 0);
+  if (!Number.isFinite(rawBalance)) {
+    return jsonResponse({ ok: false, error: 'INVALID_OPENING_BALANCE', message: 'Số dư đầu kỳ không hợp lệ.' }, 400, corsHeaders);
+  }
+  const openingBalance = Math.round(rawBalance);
+
+  const rawStatus = String(body?.openingBalanceStatus || '').trim().toUpperCase();
+  const openingBalanceStatus = rawStatus === OPENING_BALANCE_STATUSES.VERIFIED || body?.verified === true
+    ? OPENING_BALANCE_STATUSES.VERIFIED
+    : OPENING_BALANCE_STATUSES.PENDING_VERIFICATION;
+  const reason = sanitizeOpsText(body?.reason || body?.note || '', 400);
+  const requestFounderApproval = body?.requestFounderApproval === true;
+  const nowIso = new Date().toISOString();
+  const metaDocId = cleanOpsDocId(`director_debt_meta_${targetEnv}`, 64);
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const metaDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId);
+    const metaMap = await tx.batchGet([metaDocName]);
+    const meta = ensureDirectorDebtMetaDefaults(metaMap.get(metaDocName)?.data, targetEnv);
+    const idx = meta.parties.findIndex((p) => p.partyKey === partyKeyInput);
+    if (idx < 0) {
+      throw Object.assign(
+        new Error(`Không tìm thấy đối tượng Giám đốc "${rawParty || partyKeyInput}".`),
+        { status: 404, code: 'DIRECTOR_PARTY_NOT_FOUND' }
+      );
+    }
+
+    const prevParty = meta.parties[idx];
+    const alreadySet = Boolean(prevParty.openingBalanceSetAt);
+    const before = {
+      openingBalance: prevParty.openingBalance,
+      openingBalanceStatus: prevParty.openingBalanceStatus,
+      openingBalanceSetAt: prevParty.openingBalanceSetAt,
+      openingBalanceSetBy: prevParty.openingBalanceSetBy
+    };
+
+    if (alreadySet && !isFounder) {
+      if (!requestFounderApproval) {
+        throw Object.assign(
+          new Error('Số dư đầu kỳ 01/01/2027 đã được thiết lập. Chỉnh sửa lại số dư đầu kỳ yêu cầu Founder phê duyệt.'),
+          {
+            status: 403,
+            code: 'FOUNDER_APPROVAL_REQUIRED',
+            payload: { requiresFounderApproval: true, partyKey: prevParty.partyKey }
+          }
+        );
+      }
+
+      const pendingEdit = {
+        openingBalance,
+        openingBalanceStatus,
+        reason,
+        requestedBy: actor.email,
+        requestedByName: actor.name,
+        requestedAt: nowIso
+      };
+      const updatedParty = {
+        ...prevParty,
+        pendingOpeningBalanceEdit: pendingEdit
+      };
+      const nextParties = meta.parties.map((p, i) => (i === idx ? updatedParty : p));
+      tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId, {
+        ...meta,
+        parties: nextParties,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      });
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'request_director_opening_balance_edit',
+        entityType: 'director_debt_meta',
+        entityId: `${metaDocId}:${prevParty.partyKey}`,
+        dataEnv: targetEnv,
+        detail: { partyKey: prevParty.partyKey, directorParty: prevParty.name, before, requestedAfter: pendingEdit }
+      });
+      return { pendingFounderApproval: true, party: updatedParty, before, after: before };
+    }
+
+    const after = {
+      openingBalance,
+      openingBalanceStatus,
+      openingBalanceDate: '2027-01-01',
+      openingBalanceSetAt: nowIso,
+      openingBalanceSetBy: actor.email,
+      openingBalanceApprovedBy: isFounder ? actor.email : (prevParty.openingBalanceApprovedBy || '')
+    };
+
+    const historyEntry = {
+      changedAt: nowIso,
+      changedBy: actor.email,
+      changedByRole: actor.staffRole || '',
+      approvedBy: isFounder ? actor.email : '',
+      reason,
+      before,
+      after: {
+        openingBalance: after.openingBalance,
+        openingBalanceStatus: after.openingBalanceStatus
+      }
+    };
+
+    const updatedParty = {
+      ...prevParty,
+      ...after,
+      pendingOpeningBalanceEdit: null,
+      openingBalanceHistory: [...(Array.isArray(prevParty.openingBalanceHistory) ? prevParty.openingBalanceHistory : []), historyEntry]
+    };
+    const nextParties = meta.parties.map((p, i) => (i === idx ? updatedParty : p));
+
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId, {
+      ...meta,
+      parties: nextParties,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: alreadySet ? 'edit_director_opening_balance' : 'set_director_opening_balance',
+      entityType: 'director_debt_meta',
+      entityId: `${metaDocId}:${prevParty.partyKey}`,
+      dataEnv: targetEnv,
+      detail: {
+        partyKey: prevParty.partyKey,
+        directorParty: prevParty.name,
+        openingBalanceDate: '2027-01-01',
+        before,
+        after,
+        reason,
+        fakeTransactionsCreated: 0
+      }
+    });
+
+    return { pendingFounderApproval: false, party: updatedParty, before, after };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    pendingFounderApproval: Boolean(txResult.pendingFounderApproval),
+    status: txResult.pendingFounderApproval ? 'PENDING_FOUNDER_APPROVAL' : txResult.party.openingBalanceStatus,
+    openingBalanceDate: '2027-01-01',
+    party: txResult.party,
+    before: txResult.before,
+    after: txResult.after,
+    fakeTransactionsCreated: 0
+  }, 200, corsHeaders);
+}
+
+/**
+ * #19 Director Party Management: Founder / SuperAdmin ONLY can add new party or toggle hidden.
+ * NEVER deletes a party or its ledger history!
+ */
+async function handleManageDirectorParty(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const personaErr = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+    message: 'Chế độ xem thử vai trò (Persona) không được phép quản trị danh sách Giám đốc.'
+  });
+  if (personaErr) return personaErr;
+
+  if (!canActorActAsFounder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FOUNDER_ONLY_ACTION',
+        message: 'Chỉ Founder / SuperAdmin mới có quyền thêm hoặc ẩn đối tượng Công nợ Giám đốc.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
+  const operation = String(body?.operation || body?.op || body?.mode || 'add').trim().toLowerCase();
+  if (operation === 'delete' || operation === 'remove' || body?.delete === true) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'DIRECTOR_PARTY_DELETE_FORBIDDEN',
+        message: 'Không được phép xóa đối tượng Công nợ Giám đốc hoặc lịch sử giao dịch — chỉ được chuyển trạng thái Ẩn (hidden: true).'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rawName = sanitizeOpsText(body?.partyName || body?.directorParty || body?.name || '', 120);
+  const partyKeyInput = normalizeDirectorPartyKey(body?.partyKey || rawName);
+  if (!partyKeyInput || (operation === 'add' && rawName.length < 2)) {
+    return jsonResponse({ ok: false, error: 'INVALID_PARTY_NAME', message: 'Tên đối tượng Giám đốc phải có ít nhất 2 ký tự.' }, 400, corsHeaders);
+  }
+
+  const nowIso = new Date().toISOString();
+  const metaDocId = cleanOpsDocId(`director_debt_meta_${targetEnv}`, 64);
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const metaDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId);
+    const metaMap = await tx.batchGet([metaDocName]);
+    const meta = ensureDirectorDebtMetaDefaults(metaMap.get(metaDocName)?.data, targetEnv);
+
+    if (operation === 'add') {
+      if (meta.parties.some((p) => p.partyKey === partyKeyInput)) {
+        throw Object.assign(new Error(`Đối tượng "${rawName}" đã tồn tại.`), { status: 409, code: 'DIRECTOR_PARTY_EXISTS' });
+      }
+      const newParty = {
+        partyKey: partyKeyInput,
+        name: rawName,
+        hidden: false,
+        isDefault: false,
+        openingBalance: 0,
+        openingBalanceStatus: OPENING_BALANCE_STATUSES.PENDING_VERIFICATION,
+        openingBalanceDate: '2027-01-01',
+        openingBalanceSetAt: '',
+        openingBalanceSetBy: '',
+        openingBalanceApprovedBy: '',
+        openingBalanceHistory: [],
+        pendingOpeningBalanceEdit: null,
+        createdAt: nowIso,
+        createdBy: actor.email
+      };
+      const nextParties = [...meta.parties, newParty];
+      tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId, {
+        ...meta,
+        parties: nextParties,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      });
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'director_party_add',
+        entityType: 'director_debt_meta',
+        entityId: `${metaDocId}:${newParty.partyKey}`,
+        dataEnv: targetEnv,
+        detail: { partyKey: newParty.partyKey, name: newParty.name }
+      });
+      return { party: newParty, parties: nextParties };
+    }
+
+    if (operation === 'hide' || operation === 'unhide' || operation === 'toggle_hidden' || operation === 'set_hidden') {
+      const idx = meta.parties.findIndex((p) => p.partyKey === partyKeyInput);
+      if (idx < 0) {
+        throw Object.assign(new Error('DIRECTOR_PARTY_NOT_FOUND'), { status: 404, code: 'DIRECTOR_PARTY_NOT_FOUND' });
+      }
+      const prev = meta.parties[idx];
+      let nextHidden = prev.hidden === true;
+      if (operation === 'hide') nextHidden = true;
+      else if (operation === 'unhide') nextHidden = false;
+      else if (operation === 'set_hidden') nextHidden = body?.hidden === true;
+      else nextHidden = !prev.hidden;
+
+      const updatedParty = { ...prev, hidden: nextHidden, updatedAt: nowIso, updatedBy: actor.email };
+      const nextParties = meta.parties.map((p, i) => (i === idx ? updatedParty : p));
+      tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId, {
+        ...meta,
+        parties: nextParties,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      });
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: nextHidden ? 'director_party_hide' : 'director_party_unhide',
+        entityType: 'director_debt_meta',
+        entityId: `${metaDocId}:${updatedParty.partyKey}`,
+        dataEnv: targetEnv,
+        detail: { partyKey: updatedParty.partyKey, name: updatedParty.name, hiddenBefore: prev.hidden, hiddenAfter: nextHidden }
+      });
+      return { party: updatedParty, parties: nextParties };
+    }
+
+    throw Object.assign(new Error('INVALID_OPERATION'), { status: 400, code: 'INVALID_OPERATION' });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    party: txResult.party,
+    parties: txResult.parties
+  }, 200, corsHeaders);
+}
+
+/**
+ * #21 Reserve Fund 5 DP Codes: lists all 5 codes, budgets (default null = 0 virtual cost),
+ * monthly & YTD accrual vs actual bank spend, with affectsAccountingProfit: false & affectsLanAnhCommission: false.
+ */
+async function handleListReserveFunds(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  if (!canActorSeeActualPaid(actor) && !canActorViewDirectorDebt(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'RESERVE_FUND_FORBIDDEN',
+        message: 'Bạn không có quyền xem dữ liệu Quỹ dự phòng nội bộ.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const year = /^\d{4}$/.test(String(body?.year || '').trim()) ? String(body.year).trim() : '2027';
+  const targetMonth = /^\d{4}-\d{2}$/.test(String(body?.month || body?.targetMonth || '').trim())
+    ? String(body.month || body.targetMonth).trim()
+    : '';
+  const cfgDocId = cleanOpsDocId(`reserve_fund_2027_${targetEnv}`, 64);
+
+  const [cfgSnap, ledgerRows] = await Promise.all([
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, cfgDocId, fetcher).catch(() => null),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, { maxPages: 4, pageSize: 300, maxDocs: 1200 }, fetcher).catch(() => [])
+  ]);
+
+  const rawBudgets = cfgSnap?.data?.budgets && typeof cfgSnap.data.budgets === 'object' ? cfgSnap.data.budgets : {};
+  const annualBudgets = {};
+  const monthlyBudgets = {};
+  for (const def of RESERVE_FUND_CODES_5) {
+    const val = rawBudgets[def.code];
+    if (val === null || val === undefined || val === '') {
+      annualBudgets[def.code] = null;
+      monthlyBudgets[def.code] = null;
+    } else {
+      const n = Math.max(0, Math.round(Number(val) || 0));
+      annualBudgets[def.code] = n;
+      monthlyBudgets[def.code] = Math.round(n / 12);
+    }
+  }
+
+  const reserveTxRows = [];
+  for (const row of ledgerRows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    if (String(d.ledgerType || '').toUpperCase() !== 'RESERVE_FUND_DP') continue;
+    if (String(d.status || 'active').toLowerCase() === 'voided') continue;
+    reserveTxRows.push({
+      ledgerEntryId: String(d.ledgerEntryId || row.id || ''),
+      ...d
+    });
+  }
+  reserveTxRows.sort((a, b) => String(b.txDate || b.entryDate || b.createdAt || '').localeCompare(String(a.txDate || a.entryDate || a.createdAt || '')));
+
+  const ytdSummary = computeReserveFundSummary(annualBudgets, reserveTxRows, year);
+  const effectiveMonth = targetMonth || `${year}-01`;
+  const monthlySummary = computeReserveFundSummary(monthlyBudgets, reserveTxRows, effectiveMonth);
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    year,
+    targetMonth,
+    codes: RESERVE_FUND_CODES_5,
+    budgets: annualBudgets,
+    monthlyBudgets,
+    summary: targetMonth ? monthlySummary : ytdSummary,
+    monthlySummary,
+    ytdSummary,
+    transactions: reserveTxRows,
+    affectsAccountingProfit: false,
+    affectsLanAnhCommission: false,
+    virtualCostWhenEmpty: 0
+  }, 200, corsHeaders);
+}
+
+/**
+ * #21 Reserve Fund Annual Budget Save: Founder or Accountant (blocks Pilot Persona read-only & Sales).
+ * Accepts null/empty per DP code to keep blank with 0 virtual cost.
+ */
+async function handleSaveReserveFundBudget(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const personaErr = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+    message: 'Chế độ xem thử vai trò (Persona) không được phép lưu ngân sách Quỹ dự phòng.'
+  });
+  if (personaErr) return personaErr;
+
+  if (!canActorMutateVouchers(actor) && !canActorActAsFounder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'RESERVE_FUND_FORBIDDEN',
+        message: 'Chỉ Kế toán nghiệp vụ hoặc Founder mới có quyền cập nhật kế hoạch Quỹ dự phòng.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const year = /^\d{4}$/.test(String(body?.year || '').trim()) ? String(body.year).trim() : '2027';
+  const cfgDocId = cleanOpsDocId(`reserve_fund_2027_${targetEnv}`, 64);
+
+  const patchEntries = [];
+  if (Array.isArray(body?.budgets)) {
+    for (const item of body.budgets) {
+      if (!item || typeof item !== 'object') continue;
+      patchEntries.push([item.code || item.reserveFundCode || '', item.annualBudget ?? item.budgetAmount ?? item.amount]);
+    }
+  } else if (body?.budgets && typeof body.budgets === 'object') {
+    for (const [k, v] of Object.entries(body.budgets)) {
+      const val = (v && typeof v === 'object') ? (v.annualBudget ?? v.budgetAmount ?? v.amount) : v;
+      patchEntries.push([k, val]);
+    }
+  } else if (body?.code || body?.reserveFundCode) {
+    patchEntries.push([body.code || body.reserveFundCode, body.annualBudget ?? body.budgetAmount ?? body.amount]);
+  } else {
+    return jsonResponse({ ok: false, error: 'BUDGETS_REQUIRED', message: 'Thiếu dữ liệu ngân sách Quỹ dự phòng.' }, 400, corsHeaders);
+  }
+
+  const validatedPatch = {};
+  for (const [rawCode, rawVal] of patchEntries) {
+    const code = normalizeReserveFundCode(rawCode);
+    if (!code) {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_RESERVE_FUND_CODE', message: `Mã Quỹ dự phòng "${String(rawCode)}" không thuộc 5 mã chuẩn.` },
+        400,
+        corsHeaders
+      );
+    }
+    if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') {
+      validatedPatch[code] = null;
+    } else {
+      const num = Number(rawVal);
+      if (!Number.isFinite(num) || num < 0) {
+        return jsonResponse(
+          { ok: false, error: 'INVALID_BUDGET_AMOUNT', message: `Ngân sách mã ${code} phải >= 0 hoặc để trống.` },
+          400,
+          corsHeaders
+        );
+      }
+      validatedPatch[code] = Math.round(num);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const cfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, cfgDocId);
+    const snapMap = await tx.batchGet([cfgName]);
+    const prevDoc = snapMap.get(cfgName)?.data || {};
+    const prevBudgets = prevDoc.budgets && typeof prevDoc.budgets === 'object' ? prevDoc.budgets : {};
+
+    const nextBudgets = {};
+    for (const def of RESERVE_FUND_CODES_5) {
+      if (Object.prototype.hasOwnProperty.call(validatedPatch, def.code)) {
+        nextBudgets[def.code] = validatedPatch[def.code];
+      } else if (Object.prototype.hasOwnProperty.call(prevBudgets, def.code)) {
+        nextBudgets[def.code] = prevBudgets[def.code];
+      } else {
+        nextBudgets[def.code] = null;
+      }
+    }
+
+    const nextDoc = {
+      configId: cfgDocId,
+      dataEnv: targetEnv,
+      year,
+      budgets: nextBudgets,
+      affectsAccountingProfit: false,
+      affectsLanAnhCommission: false,
+      updatedBy: actor.email,
+      updatedByName: actor.name,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, cfgDocId, nextDoc);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_reserve_fund_budget',
+      entityType: 'reserve_fund_config',
+      entityId: cfgDocId,
+      dataEnv: targetEnv,
+      detail: { year, beforeBudgets: prevBudgets, afterBudgets: nextBudgets }
+    });
+
+    return { budgets: nextBudgets };
+  }, { fetcher });
+
+  const ytdSummary = computeReserveFundSummary(txResult.budgets, [], year);
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    year,
+    budgets: txResult.budgets,
+    ytdSummary,
+    affectsAccountingProfit: false,
+    affectsLanAnhCommission: false,
+    virtualCostWhenEmpty: 0
+  }, 200, corsHeaders);
+}
+
+/**
+ * #21 Split 1 Bank Transaction across multiple DP Reserve Fund codes atomically on Web.
+ * Strict Accountant ONLY (blocks Founder, Sales, Pilot Persona read-only).
+ */
+async function handleSplitReserveFundTx(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  if (!canActorMutateVouchers(actor)) {
+    return forbiddenFinanceMutationResponse(
+      actor,
+      corsHeaders,
+      'Chỉ Kế toán nghiệp vụ mới được tách giao dịch Quỹ dự phòng theo mã DP.'
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const totalAmount = Math.round(Number(body?.totalAmount ?? body?.amount) || 0);
+  const splits = Array.isArray(body?.splits) ? body.splits : [];
+  const validation = validateReserveFundSplit(totalAmount, splits);
+  if (!validation.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: validation.errorCode,
+        validation,
+        message: 'Phân tách mã Quỹ dự phòng không khớp tổng số tiền hoặc mã DP không hợp lệ.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const rawDir = foldVi(body?.direction || 'OUT').toUpperCase();
+  const direction = (rawDir === 'IN' || rawDir === 'THU') ? 'IN' : 'OUT';
+  const nowIso = new Date().toISOString();
+  const txDate = normalizeIsoDate(body?.txDate || body?.entryDate || body?.voucherDate, nowIso);
+  const bankTxId = cleanOpsDocId(body?.bankTxId || '', 96);
+  const voucherNo = cleanOpsDocId(body?.voucherNo || '', 64);
+  const accountGroup = resolveCanonicalFundAccountGroup(body?.accountGroup || body?.fundAccountGroup || 'COMPANY_BANK', 'bank_transfer');
+  const note = sanitizeOpsText(body?.note || '', 500);
+  const clientRequestId = sanitizeOpsText(body?.clientRequestId || body?.idempotencyKey || '', 120);
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKeyId = clientRequestId ? `rfsp_${targetEnv}_${cleanOpsDocId(clientRequestId, 90)}` : '';
+    const idem = idemKeyId
+      ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
+          action: 'split_reserve_fund_tx',
+          dataEnv: targetEnv,
+          actorEmail: actor.email,
+          clientRequestId
+        }))
+      : null;
+    if (idem?.alreadyExists) {
+      let snap = null;
+      try { snap = JSON.parse(idem.record?.responseSnapshotJson || 'null'); } catch {}
+      return {
+        idempotentReplay: true,
+        entryId: snap?.entryId || '',
+        splitTx: snap?.splitTx || null
+      };
+    }
+
+    let linkedBankTx = null;
+    if (bankTxId) {
+      const btName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, bankTxId);
+      const btMap = await tx.batchGet([btName]);
+      const btSnap = btMap.get(btName);
+      if (btSnap?.exists && btSnap.data) {
+        linkedBankTx = btSnap.data;
+      }
+    }
+
+    const entryId = await allocatePaddedCounterInTx(tx, env, targetEnv, 'RFDP', { minDigits: 4, defaultStart: 1 });
+    const splitCodes = validation.splits.map((s) => s.code);
+    const splitDoc = {
+      ledgerEntryId: entryId,
+      ledgerType: 'RESERVE_FUND_DP',
+      dataEnv: targetEnv,
+      fundKey: 'QUY_DU_PHONG',
+      fundLabel: 'Quỹ dự phòng',
+      category30: 'QUY_DU_PHONG',
+      category30Label: 'Quỹ dự phòng',
+      direction,
+      amount: validation.totalAmount,
+      totalAmount: validation.totalAmount,
+      splits: validation.splits,
+      splitCodes,
+      bankTxId,
+      voucherNo,
+      accountGroup,
+      txDate,
+      entryDate: txDate,
+      ym: txDate.slice(0, 7),
+      note,
+      affectsAccountingProfit: false,
+      affectsLanAnhCommission: false,
+      status: 'active',
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, entryId, splitDoc);
+
+    if (linkedBankTx && bankTxId) {
+      tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, bankTxId, {
+        ...linkedBankTx,
+        category30: linkedBankTx.category30 || 'QUY_DU_PHONG',
+        reserveFundSplitId: entryId,
+        reserveFundCodes: splitCodes,
+        updatedAt: nowIso
+      });
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'split_reserve_fund_tx',
+      entityType: 'reserve_fund_tx',
+      entityId: entryId,
+      dataEnv: targetEnv,
+      detail: {
+        entryId,
+        bankTxId,
+        voucherNo,
+        direction,
+        totalAmount: validation.totalAmount,
+        splits: validation.splits,
+        txDate
+      }
+    });
+
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({ entryId, splitTx: splitDoc });
+    }
+
+    return { idempotentReplay: false, entryId, splitTx: splitDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
+    entryId: txResult.entryId,
+    splitTx: txResult.splitTx,
+    validation,
+    affectsAccountingProfit: false,
+    affectsLanAnhCommission: false
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -3587,6 +5367,33 @@ export async function onRequestPost(context) {
     }
     if (action === 'qr_staff_points_summary') {
       return await handleQrStaffPointsSummary(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'create_period_adjustment') {
+      return await handleCreatePeriodAdjustment(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'approve_period_adjustment') {
+      return await handleApprovePeriodAdjustment(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'list_director_debt') {
+      return await handleListDirectorDebt(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'record_director_debt_movement') {
+      return await handleRecordDirectorDebtMovement(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'set_director_opening_balance') {
+      return await handleSetDirectorOpeningBalance(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'manage_director_party') {
+      return await handleManageDirectorParty(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'list_reserve_funds') {
+      return await handleListReserveFunds(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'save_reserve_fund_budget') {
+      return await handleSaveReserveFundBudget(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'split_reserve_fund_tx') {
+      return await handleSplitReserveFundTx(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
