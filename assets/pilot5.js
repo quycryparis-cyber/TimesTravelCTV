@@ -811,7 +811,60 @@ export function isPilotCtvPersonaActive(overrides=null){
  return isFounder;
 }
 
-export function createPilotSampleRequest({dataEnv=getActiveOpsPilotEnv(),persona=getActiveOpsPilotPersona(),isSuperAdmin=undefined}={}){
+const PILOT_BANNER_DEFAULT_H=48;
+let pilotBannerResizeObserver=null;
+let pilotBannerResizeWinBound=false;
+
+export function syncPilotBannerCssOffset(doc=globalThis.document){
+ if(!doc||!doc.documentElement)return 0;
+ const banner=doc.getElementById('tt-pilot-ctv-banner');
+ const rpBanner=doc.getElementById('tt-roleplay-banner');
+ let totalH=0;
+ for(const el of [rpBanner,banner]){
+  if(!el||el.hidden)continue;
+  const rect=typeof el.getBoundingClientRect==='function'?el.getBoundingClientRect():null;
+  const measured=Number(rect?.height||el.offsetHeight||0);
+  totalH+=measured>0?Math.ceil(measured):PILOT_BANNER_DEFAULT_H;
+ }
+ doc.documentElement.style.setProperty('--tt-pilot-banner-h',`${totalH}px`);
+ if(doc.body)doc.body.classList.toggle('tt-has-pilot-banner',totalH>0);
+ return totalH;
+}
+
+function getPilotSampleSalesOptions(){
+ try{
+  const list=getPortalStaffDirectoryV68(DEFAULT_COMPANY_DIRECTORY.staff||[]);
+  return list.filter(s=>
+   Boolean(s?.email)
+   &&s.active!==false
+   &&!s.departed
+   &&s.portalGroupKey==='sales'
+  );
+ }catch(_){
+  return [];
+ }
+}
+
+export async function createPilotSampleRequest({
+ dataEnv=getActiveOpsPilotEnv(),
+ persona=getActiveOpsPilotPersona(),
+ isSuperAdmin=undefined,
+ assignedSalesEmail='',
+ assignedSalesName='',
+ salesOverrideEmail='',
+ hotelName='[TEST] Khách sạn mẫu Pilot',
+ notes='',
+ summary='',
+ requestKind='ROOM_INQUIRY',
+ checkIn='',
+ checkOut='',
+ roomsCount=1,
+ adults=2,
+ opsClient=null,
+ getToken=null,
+ transport=null,
+ baseUrl=''
+}={}){
  const normEnv=String(dataEnv||'').trim().toLowerCase();
  if(normEnv!=='pilot'){
   return {ok:false,blocked:true,error:'PILOT_ONLY_BLOCKED',message:'Nút Tạo yêu cầu mẫu (TEST) chỉ hoạt động trên môi trường Pilot.'};
@@ -825,29 +878,106 @@ export function createPilotSampleRequest({dataEnv=getActiveOpsPilotEnv(),persona
  if(!allowedFounder&&persona!=='ctv'){
   return {ok:false,blocked:true,error:'PILOT_ROLE_REQUIRED',message:'Chỉ hỗ trợ tạo yêu cầu mẫu (TEST) trong chế độ thử nghiệm Pilot.'};
  }
- const code='TEST-PILOT-'+Date.now().toString(36).toUpperCase().slice(-6);
+ const chosenSalesEmail=String(salesOverrideEmail||assignedSalesEmail||'').trim().toLowerCase();
+ let chosenSalesName=String(assignedSalesName||'').trim();
+ if(chosenSalesEmail&&!chosenSalesName){
+  const hit=getPilotSampleSalesOptions().find(s=>String(s.email||'').trim().toLowerCase()===chosenSalesEmail);
+  chosenSalesName=hit?.name||chosenSalesEmail;
+ }
+ const assignmentStatus=chosenSalesEmail?'ASSIGNED':'UNASSIGNED';
+ const clientRequestId='pilot_req_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8);
+ const nowIso=new Date().toISOString();
+ const cleanHotel=String(hotelName||'[TEST] Khách sạn mẫu Pilot').trim();
+ const cleanSummary=String(
+  summary
+  ||notes
+  ||(chosenSalesEmail
+   ?`[TEST · CTV Pilot] Yêu cầu mẫu gán Sales ${chosenSalesName||chosenSalesEmail} trên Pilot (0 chạm quỹ và 0 chạm dữ liệu Live).`
+   :'[TEST · CTV Pilot] Yêu cầu mẫu chưa phân Sales (về hàng chờ Quản lý) trên Pilot (0 chạm quỹ và 0 chạm dữ liệu Live).')
+ ).trim();
+ const requestPayload={
+  clientRequestId,
+  requestKind:String(requestKind||'ROOM_INQUIRY').trim().toUpperCase(),
+  entryPoint:'pilot_ctv_banner',
+  channel:'web',
+  isPilotTest:true,
+  dataEnv:'pilot',
+  persona:persona||'ctv',
+  hotelName:cleanHotel,
+  name:String(profile?.fullName||adminAccess?.ctvAccount?.fullName||'CTV Pilot (TEST)').trim(),
+  phone:String(profile?.phone||adminAccess?.ctvAccount?.phone||'0969024222').trim(),
+  ctvName:String(profile?.fullName||adminAccess?.ctvAccount?.fullName||'CTV Pilot (TEST)').trim(),
+  ctvPhone:String(profile?.phone||adminAccess?.ctvAccount?.phone||'0969024222').trim(),
+  checkIn:String(checkIn||'').trim(),
+  checkOut:String(checkOut||'').trim(),
+  roomsCount:Math.max(1,Math.floor(Number(roomsCount||1)||1)),
+  adults:Math.max(1,Math.floor(Number(adults||2)||2)),
+  assignedSalesEmail:chosenSalesEmail,
+  assignedSalesName:chosenSalesEmail?chosenSalesName:'',
+  salesOverrideEmail:chosenSalesEmail,
+  assignmentStatus,
+  summary:cleanSummary,
+  notes:cleanSummary
+ };
+ let apiClient=opsClient;
+ if(!apiClient){
+  const tokenFn=typeof getToken==='function'
+   ?getToken
+   :async()=>{
+    try{return await client?.auth?.currentUser?.getIdToken?.()||null;}catch(_){return null;}
+   };
+  const { OpsClient } = await import('../src/utils/OpsClient.js');
+  apiClient=new OpsClient({
+   getToken:tokenFn,
+   ...(typeof transport==='function'?{transport}:{}),
+   ...(baseUrl?{baseUrl}:{})
+  });
+ }
+ let apiRes=null;
+ try{
+  apiRes=await apiClient.createPilotSampleRequest(requestPayload);
+ }catch(err){
+  const code=String(err?.code||err?.payload?.error||'PILOT_SAMPLE_API_FAILED');
+  const status=Number(err?.status||0);
+  const message=code==='AUTH_REQUIRED'||status===401
+   ?'Chưa xác thực phiên đăng nhập để lưu yêu cầu mẫu lên máy chủ Pilot.'
+   :(code==='PILOT_ONLY_BLOCKED'||status===403
+    ?(err?.message||'Máy chủ từ chối tạo yêu cầu mẫu (chỉ hoạt động trên môi trường Pilot).')
+    :(err?.message||'Chưa lưu được yêu cầu mẫu (TEST) lên máy chủ Pilot. Vui lòng thử lại.'));
+  return {ok:false,blocked:status===403,status,error:code,message};
+ }
+ const requestId=String(apiRes?.requestId||apiRes?.id||'').trim();
+ if(!apiRes?.ok||!requestId){
+  return {
+   ok:false,
+   error:'MISSING_REQUEST_ID',
+   message:'Máy chủ chưa trả về mã requestId hợp lệ. Chưa xác nhận tạo yêu cầu mẫu (TEST).'
+  };
+ }
+ const requestCode=String(apiRes.requestCode||apiRes.orderCode||requestId).trim();
  const record={
-  requestCode:code,
+  requestId,
+  id:requestId,
+  requestCode,
   label:'TEST',
   dataEnv:'pilot',
   isPilotTest:true,
   persona:persona||'ctv',
-  hotelName:'[TEST] Khách sạn mẫu Pilot',
-  summary:'[TEST · CTV Pilot] Yêu cầu mẫu kiểm thử trên Pilot (0 chạm quỹ và 0 chạm dữ liệu Live).',
-  createdAt:new Date().toISOString()
+  hotelName:cleanHotel,
+  summary:cleanSummary,
+  assignedSalesEmail:String(apiRes.assignedSalesEmail??chosenSalesEmail).trim().toLowerCase(),
+  assignedSalesName:String(apiRes.assignedSalesName??(chosenSalesEmail?chosenSalesName:'Chờ phân công')).trim(),
+  assignmentStatus:String(apiRes.assignmentStatus||assignmentStatus).trim().toUpperCase(),
+  status:String(apiRes.status||'Mới nhận').trim(),
+  bellNotified:Boolean(apiRes.bellNotified),
+  createdAt:String(apiRes.createdAt||nowIso)
  };
- try{
-  const raw=globalThis.sessionStorage?.getItem(PILOT_SAMPLE_REQUESTS_KEY);
-  const prev=raw?JSON.parse(raw):[];
-  const next=Array.isArray(prev)?[record,...prev].slice(0,20):[record];
-  globalThis.sessionStorage?.setItem(PILOT_SAMPLE_REQUESTS_KEY,JSON.stringify(next));
- }catch(_){}
  try{
   if(globalThis.window&&typeof globalThis.window.dispatchEvent==='function'&&typeof globalThis.window.CustomEvent==='function'){
    globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-pilot-sample-request-created',{detail:record}));
   }
  }catch(_){}
- return {ok:true,record};
+ return {ok:true,requestId,record,response:apiRes};
 }
 
 function syncPilotCtvBanner(){
@@ -860,6 +990,11 @@ function syncPilotCtvBanner(){
    const sampleBtn=banner.querySelector('[data-action="create-pilot-sample-request"]');
    if(sampleBtn)sampleBtn.hidden=true;
   }
+  if(pilotBannerResizeObserver){
+   try{pilotBannerResizeObserver.disconnect();}catch(_){}
+   pilotBannerResizeObserver=null;
+  }
+  syncPilotBannerCssOffset(document);
   return;
  }
  if(!banner){
@@ -876,6 +1011,20 @@ function syncPilotCtvBanner(){
   statusSpan.id='tt-pilot-ctv-status';
   statusSpan.className='p4note';
   statusSpan.style.marginLeft='8px';
+  const salesSelect=document.createElement('select');
+  salesSelect.id='tt-pilot-sample-sales-select';
+  salesSelect.className='tt-pilot-sales-select';
+  salesSelect.setAttribute('aria-label','Chọn Sales nhận yêu cầu mẫu Pilot');
+  const unassignedOpt=document.createElement('option');
+  unassignedOpt.value='';
+  unassignedOpt.textContent='Chưa phân Sales (Hàng chờ Quản lý)';
+  salesSelect.append(unassignedOpt);
+  for(const s of getPilotSampleSalesOptions()){
+   const opt=document.createElement('option');
+   opt.value=String(s.email).trim().toLowerCase();
+   opt.textContent='Gán Sales: '+s.name;
+   salesSelect.append(opt);
+  }
   const sampleBtn=document.createElement('button');
   sampleBtn.type='button';
   sampleBtn.id='tt-pilot-sample-req-btn';
@@ -883,13 +1032,25 @@ function syncPilotCtvBanner(){
   sampleBtn.setAttribute('data-action','create-pilot-sample-request');
   sampleBtn.setAttribute('data-pilot-only','true');
   sampleBtn.textContent='Tạo yêu cầu mẫu (TEST)';
-  sampleBtn.onclick=()=>{
-   const res=createPilotSampleRequest();
-   if(!res.ok){
-    statusSpan.textContent=res.message||'Bị chặn ngoài môi trường Pilot.';
-    return;
+  sampleBtn.onclick=async()=>{
+   if(sampleBtn.disabled)return;
+   sampleBtn.disabled=true;
+   statusSpan.textContent='Đang lưu yêu cầu mẫu (TEST) lên máy chủ Pilot…';
+   try{
+    const selectedEmail=String(salesSelect.value||'').trim().toLowerCase();
+    const res=await createPilotSampleRequest({assignedSalesEmail:selectedEmail});
+    if(!res.ok){
+     statusSpan.textContent=res.message||'Chưa tạo được yêu cầu mẫu (TEST) trên Pilot.';
+     return;
+    }
+    const routeLabel=res.record.assignedSalesEmail
+     ?('gán Sales '+(res.record.assignedSalesName||res.record.assignedSalesEmail))
+     :'về hàng chờ Quản lý (chưa phân Sales)';
+    statusSpan.textContent='Đã lưu yêu cầu mẫu (TEST) '+res.record.requestCode+' (ID: '+res.requestId+') '+routeLabel+' trên máy chủ Pilot.';
+   }finally{
+    sampleBtn.disabled=false;
+    syncPilotBannerCssOffset(document);
    }
-   statusSpan.textContent='Đã tạo yêu cầu mẫu (TEST) '+res.record.requestCode+' trên Pilot (không chạm dữ liệu Live).';
   };
   const exitBtn=document.createElement('button');
   exitBtn.type='button';
@@ -906,8 +1067,9 @@ function syncPilotCtvBanner(){
    }catch(_){}
    updateHeaderAndNav();
    syncPilotCtvBanner();
+   state();
   };
-  banner.append(textSpan,sampleBtn,exitBtn,statusSpan);
+  banner.append(textSpan,salesSelect,sampleBtn,exitBtn,statusSpan);
   const rpBanner=$('tt-roleplay-banner');
   if(rpBanner&&rpBanner.parentNode)rpBanner.parentNode.insertBefore(banner,rpBanner.nextSibling);
   else document.body.prepend(banner);
@@ -915,6 +1077,20 @@ function syncPilotCtvBanner(){
  banner.hidden=false;
  const sampleBtn=banner.querySelector('[data-action="create-pilot-sample-request"]');
  if(sampleBtn)sampleBtn.hidden=getActiveOpsPilotEnv()!=='pilot';
+ syncPilotBannerCssOffset(document);
+ if(typeof globalThis.requestAnimationFrame==='function'){
+  globalThis.requestAnimationFrame(()=>syncPilotBannerCssOffset(document));
+ }
+ if(!pilotBannerResizeObserver&&typeof globalThis.ResizeObserver==='function'){
+  try{
+   pilotBannerResizeObserver=new globalThis.ResizeObserver(()=>syncPilotBannerCssOffset(document));
+   pilotBannerResizeObserver.observe(banner);
+  }catch(_){}
+ }
+ if(!pilotBannerResizeWinBound&&globalThis.window&&typeof globalThis.window.addEventListener==='function'){
+  pilotBannerResizeWinBound=true;
+  globalThis.window.addEventListener('resize',()=>syncPilotBannerCssOffset(document),{passive:true});
+ }
 }
 
 function updateHeaderAndNav(){
@@ -941,7 +1117,7 @@ function updateHeaderAndNav(){
   }
  }
  if(logoutBtn)logoutBtn.hidden=!unlocked;
- if(wsBtn)wsBtn.hidden=!profile?.role||!client.config.workflow;
+ if(wsBtn)wsBtn.hidden=pilotCtvActive||isRoleplayTab()||!profile?.role||!client.config.workflow;
  if(welcome)welcome.hidden=logged;
  const wsPush=$('p5-ws-push');
  if(wsPush)wsPush.hidden=!profile?.role||!client.config.vapidKey||profile.role==='guest_code';
@@ -1894,6 +2070,7 @@ export async function initP5(opts={}){
    }
    updateHeaderAndNav();
    syncPilotCtvBanner();
+   state();
   };
   globalThis.window.addEventListener('tt-ops-pilot-persona-changed',pilotPersonaChangedHandlerRef);
  }

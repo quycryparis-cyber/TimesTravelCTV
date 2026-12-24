@@ -1,12 +1,13 @@
 /* TimesTravelCTV v6.7 | Ultra-fast Firestore REST client + 5-Role / 11-Permission RBAC + CTV Approval + Orders + Landtours + 2-Way Sheet Sync + Zero-Wipe Design Patch. */
 
 export const CANONICAL_PORTAL_ORIGIN = 'https://ctv.timestravel.vn';
+export const CANONICAL_COMPANY_WEBSITE = 'https://timestravel.vn';
 
 export const DEFAULT_COMPANY_DIRECTORY = Object.freeze({
   companyName: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM',
   slogan: 'Times Travel – Giá tốt nhất, hỗ trợ nhanh, cập nhật sản phẩm liên tục',
   hotline: '0969.024.222',
-  website: 'https://www.timestravel.vn',
+  website: CANONICAL_COMPANY_WEBSITE,
   flightWeb: 'http://combovere.net/',
   facebook: 'https://www.facebook.com/timestravel.com.vn',
   zaloGroup: 'https://zalo.me/g/hhqzzj354',
@@ -112,6 +113,44 @@ export const AUTH_APPROVAL_STATUS = Object.freeze({
 
 const DANANG_CANONICAL_ADDRESS = '485 Trần Hưng Đạo, Phường An Hải, Đà Nẵng';
 
+export function normalizeCompanyWebsiteUrl(raw) {
+  const str = String(raw ?? '');
+  if (!str) return str;
+  return str.replace(/https?:\/\/www\.timestravel\.vn(?=[/?#"'<\s]|$)/gi, CANONICAL_COMPANY_WEBSITE);
+}
+
+function sanitizeLegacyCompanyUrlsDeep(value, depth = 0) {
+  if (depth > 14 || value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return /www\.timestravel\.vn/i.test(value) ? normalizeCompanyWebsiteUrl(value) : value;
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const mapped = value.map((item) => {
+      const next = sanitizeLegacyCompanyUrlsDeep(item, depth + 1);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? mapped : value;
+  }
+  if (typeof value === 'object') {
+    let changed = false;
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const next = sanitizeLegacyCompanyUrlsDeep(v, depth + 1);
+      if (next !== v) changed = true;
+      out[k] = next;
+    }
+    return changed ? out : value;
+  }
+  return value;
+}
+
+export function sanitizeDesignOnRead(design) {
+  if (!design || typeof design !== 'object' || Array.isArray(design)) return design;
+  return sanitizeLegacyCompanyUrlsDeep(design, 0);
+}
+
 export function sanitizeCompanyDirectory(dir) {
   if (!dir || typeof dir !== 'object') return DEFAULT_COMPANY_DIRECTORY;
   const rawOffices = Array.isArray(dir.offices) && dir.offices.length
@@ -128,7 +167,8 @@ export function sanitizeCompanyDirectory(dir) {
     }
     return { ...off };
   });
-  return { ...dir, offices };
+  const website = normalizeCompanyWebsiteUrl(dir.website || DEFAULT_COMPANY_DIRECTORY.website) || CANONICAL_COMPANY_WEBSITE;
+  return { ...dir, website, offices };
 }
 
 export function isCtvAccountApproved(accountDoc, roleInfo = {}) {
@@ -1430,6 +1470,16 @@ export class FirestoreCatalog {
     return doc;
   }
 
+  async listMyPilotRequests(idToken = null, filter = {}) {
+    const res = await this._postEdgeJson(
+      '/api/submit-ticket',
+      { action: 'list_my_pilot_requests', ...(filter && typeof filter === 'object' ? filter : {}) },
+      idToken,
+      { requireAuth: true }
+    );
+    return Array.isArray(res?.requests) ? res.requests : [];
+  }
+
   async listPortalOrders(idToken) {
     if (!idToken) return [];
     const res = await this.fetcher(`${this.base}/portal_orders?pageSize=120`, {
@@ -1654,6 +1704,7 @@ export class FirestoreCatalog {
         if (cached && cached.payload && remoteStamp?.publicHash && cached.hash === remoteStamp.publicHash && (!tok || cached.authed === true)) {
           cached.payload.directory = sanitizeCompanyDirectory(cached.payload.directory || DEFAULT_COMPANY_DIRECTORY);
           if (cached.payload.design && typeof cached.payload.design === 'object') {
+            cached.payload.design = sanitizeDesignOnRead(cached.payload.design);
             cached.payload.design.voucherCatalog = normalizeVoucherCatalogConfig(cached.payload.design.voucherCatalog);
             cached.payload.design.hotelMedia = normalizeHotelMediaMap(cached.payload.design.hotelMedia);
           }
@@ -1670,7 +1721,7 @@ export class FirestoreCatalog {
       : { type: 'public_bundle', rev: stamp?.publicHash || '' };
     const edgeBundle = await this._fetchEdgeJson(edgeParams, tok);
     if (edgeBundle) {
-      const baseDesign = edgeBundle.design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
+      const baseDesign = sanitizeDesignOnRead(edgeBundle.design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } });
       baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
       baseDesign.homeBanners = Array.isArray(baseDesign.homeBanners) ? baseDesign.homeBanners : [];
       baseDesign.hotelMedia = normalizeHotelMediaMap(baseDesign.hotelMedia);
@@ -1722,7 +1773,7 @@ export class FirestoreCatalog {
         return parseJsonDoc('portal_public/directory', null, tok);
       })()
     ]);
-    const baseDesign = design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } };
+    const baseDesign = sanitizeDesignOnRead(design || { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, aiMailConfig: { enabled: false, provider: 'manual' } });
     baseDesign.theme = { ...DEFAULT_THEME, ...(baseDesign.theme || {}) };
     baseDesign.homeBanners = Array.isArray(baseDesign.homeBanners) ? baseDesign.homeBanners : [];
     baseDesign.hotelMedia = normalizeHotelMediaMap(baseDesign.hotelMedia);

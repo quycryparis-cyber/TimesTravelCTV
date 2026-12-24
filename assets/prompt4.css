@@ -84,10 +84,12 @@ body.prompt4{
   text-align:center;
 }
 
+:root{--tt-pilot-banner-h:0px}
+
 /* Header with top-left Times Travel Logo */
 .prompt4 .mast{
   position:sticky;
-  top:0;
+  top:var(--tt-pilot-banner-h, 0px);
   z-index:20;
   background:rgba(255,255,255,.94);
   backdrop-filter:blur(10px);
@@ -95,6 +97,34 @@ body.prompt4{
   border-top:3px solid var(--tt-rose);
   border-bottom:1px solid var(--tt-border);
   box-shadow:var(--tt-shadow-sm);
+}
+body.tt-has-pilot-banner .prompt4 .mast,
+body.tt-has-pilot-banner .mast{
+  top:calc(var(--tt-pilot-banner-h, 0px) + env(safe-area-inset-top, 0px));
+}
+body.tt-has-pilot-banner .tt-sticky-backbar{
+  top:calc(68px + var(--tt-pilot-banner-h, 0px) + env(safe-area-inset-top, 0px));
+}
+@media(max-width:650px){
+  body.tt-has-pilot-banner .tt-sticky-backbar{
+    top:calc(58px + var(--tt-pilot-banner-h, 0px) + env(safe-area-inset-top, 0px));
+  }
+}
+@media(max-width:768px){
+  body.tt-has-pilot-banner .tt-hdr-noti-pop{
+    top:calc(var(--tt-noti-top, 64px) + var(--tt-pilot-banner-h, 0px) + env(safe-area-inset-top, 0px));
+  }
+}
+.tt-stay-drp-err{
+  color:#B91C1C !important;
+  font-size:.82rem;
+  font-weight:650;
+  margin:.3rem 0 0;
+}
+.tt-stay-drp-err[hidden]{display:none !important}
+.tt-stay-drp-field .tt-drp-trigger[aria-invalid="true"]{
+  border-color:#DC2626 !important;
+  box-shadow:0 0 0 2px rgba(220,38,38,.18);
 }
 .prompt4 .mast .wrap.mast-inner{
   min-height:68px;
@@ -4758,7 +4788,7 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
 /* Mục 20: Roleplay Banner, CTV Header Bar (Đơn hàng | Chuông | X điểm · Hạng), Wallet & Admin Panel */
 .tt-roleplay-banner{
   position:sticky;
-  top:0;
+  top:env(safe-area-inset-top, 0px);
   z-index:10100;
   display:flex;
   flex-wrap:wrap;
@@ -4770,6 +4800,18 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
   color:#FFFBEB;
   border-bottom:2px solid #F59E0B;
   font-size:.84rem;
+}
+.tt-pilot-ctv-banner .tt-pilot-sales-select{
+  min-height:32px;
+  padding:.2rem .55rem;
+  border-radius:8px;
+  border:1px solid rgba(254,243,199,.65);
+  background:#FFFBEB;
+  color:#7C2D12;
+  font:inherit;
+  font-size:.78rem;
+  font-weight:650;
+  max-width:260px;
 }
 .tt-roleplay-banner[hidden]{display:none !important}
 .tt-roleplay-exit-btn{

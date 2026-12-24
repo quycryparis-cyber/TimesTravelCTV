@@ -250,6 +250,26 @@ const isRoleplaySessionActive=()=>{
  try{if(sessionStorage.getItem('tt_roleplay_active')==='1')return true;}catch(_){}
  return /[?&]roleplay=1(?:&|$|#)/.test(String(location.search||'')+String(location.hash||''));
 };
+const isPilotCtvPersonaActive=()=>{
+ try{
+  if(fbUserState?.isPilotCtvPersona===true)return true;
+  const pFromState=String(fbUserState?.pilotPersonaActive||'').trim().toLowerCase();
+  if(pFromState==='ctv')return true;
+  const envFromGlobal=String(globalThis.__TT_ACTIVE_OPS_DATA_ENV__||'').trim().toLowerCase();
+  const envFromStore=String(sessionStorage.getItem('tt_ops_pilot_env')||'').trim().toLowerCase();
+  const dataEnv=envFromGlobal==='live'||envFromGlobal==='pilot'?envFromGlobal:(envFromStore==='live'||envFromStore==='pilot'?envFromStore:'');
+  if(dataEnv!=='pilot')return false;
+  return String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase()==='ctv';
+ }catch(_){
+  return Boolean(fbUserState?.isPilotCtvPersona===true);
+ }
+};
+const isEffectiveAdminSession=()=>Boolean(
+ fbUserState?.logged
+ &&!fbUserState?.isRoleplay
+ &&!isRoleplaySessionActive()
+ &&!isPilotCtvPersonaActive()
+);
 const $=id=>document.getElementById(id);
 const fsClient=new FirestoreCatalog({projectId:'timestravelctv',roleplay:isRoleplaySessionActive()});
 const ctvStore=createCtvStore();
@@ -261,20 +281,26 @@ let fbUserState={logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',p
 fsClient.setAuthTokenProvider(async()=>{try{return (await fbUserState.getToken?.())||null;}catch(_){return null;}});
 let benchmarkHub=null;
 let visualEditorInst=null;
-const canAccessDesign=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.design_media||fbUserState.permissions?.deals_stopsales||fbUserState.permissions?.inventory_flights)));
-const canEditVisual=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.design_media));
-const canAccessAiMail=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.ai_email_connect));
-const canWriteContent=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.write_content));
-const canEditHotel=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.edit_hotel_sync));
-const canEditDirectory=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.staffRole==='admin'));
-const canCtvOrders=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.approve_ctv||fbUserState.permissions?.manage_requests||fbUserState.staffRole==='sales')));
-const canDeals=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.deals_stopsales));
-const canIncentives=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.deals_stopsales||fbUserState.permissions?.manage_ctv_vouchers)));
-const canLoyaltyAdmin=()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.manage_ctv_vouchers));
-const canManagePhotos=()=>Boolean(fbUserState.isSuperAdmin||fbUserState.isAdmin||fbUserState.staffRole==='sales'||fbUserState.staffRole==='product_staff');
+const canAccessDesign=()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.design_media||fbUserState.permissions?.deals_stopsales||fbUserState.permissions?.inventory_flights))));
+const canEditVisual=()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.design_media)));
+const canAccessAiMail=()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.ai_email_connect)));
+const canWriteContent=()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.write_content)));
+const canEditHotel=()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.edit_hotel_sync)));
+const canEditDirectory=()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.staffRole==='admin')));
+const canCtvOrders=()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.approve_ctv||fbUserState.permissions?.manage_requests||fbUserState.staffRole==='sales'))));
+const canDeals=()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.deals_stopsales)));
+const canIncentives=()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&(fbUserState.permissions?.deals_stopsales||fbUserState.permissions?.manage_ctv_vouchers))));
+const canLoyaltyAdmin=()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.manage_ctv_vouchers)));
+const canManagePhotos=()=>Boolean(
+ isEffectiveAdminSession()
+ &&(
+  fbUserState.isSuperAdmin
+  ||(fbUserState.isAdmin&&fbUserState.staffRole!=='sales'&&(fbUserState.staffRole==='admin'||fbUserState.permissions?.design_media||fbUserState.permissions?.edit_hotel_sync))
+  ||(fbUserState.staffRole==='product_staff'&&(fbUserState.permissions?.design_media||fbUserState.permissions?.edit_hotel_sync))
+ )
+);
 const canOpenOpsWorkspace=()=>Boolean(
- fbUserState.logged
- &&!fbUserState.isRoleplay
+ isEffectiveAdminSession()
  &&(
   fbUserState.isSuperAdmin
   ||fbUserState.isAdmin
@@ -314,6 +340,9 @@ function syncVeFabState(detail={}){
 }
 function syncAdminNavButtons(){
  const unlocked=Boolean(source&&(source.code||source.vaultKey||mode==='demo'));
+ const effectiveAdmin=isEffectiveAdminSession();
+ const effSuperAdmin=Boolean(effectiveAdmin&&fbUserState.isSuperAdmin);
+ const effAdmin=Boolean(effectiveAdmin&&fbUserState.isAdmin);
  if($('tt-landtour-write-open'))$('tt-landtour-write-open').hidden=!canWriteContent();
  if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').hidden=!canCtvOrders();
  if($('tt-deals-open'))$('tt-deals-open').hidden=!canDeals();
@@ -323,7 +352,7 @@ function syncAdminNavButtons(){
  if($('tt-visual-editor-open'))$('tt-visual-editor-open').hidden=!canEditVisual();
  if($('tt-ve-fab'))$('tt-ve-fab').hidden=!canEditVisual()||isAdminFloatingModalOpen();
  if($('tt-ai-connect-open'))$('tt-ai-connect-open').hidden=!canAccessAiMail();
- if($('tt-admins-open'))$('tt-admins-open').hidden=!fbUserState.isSuperAdmin;
+ if($('tt-admins-open'))$('tt-admins-open').hidden=!effSuperAdmin;
  if($('p4-edit-hotel'))$('p4-edit-hotel').hidden=!canEditHotel();
  if($('mast-refresh-btn'))$('mast-refresh-btn').hidden=!unlocked;
  if($('mast-logout-btn'))$('mast-logout-btn').hidden=!unlocked&&!fbUserState.logged;
@@ -333,9 +362,10 @@ function syncAdminNavButtons(){
  if($('tt-drawer-ops-group'))$('tt-drawer-ops-group').hidden=!showOpsBtns;
  if($('tt-drawer-ops-quick-mobile-btn'))$('tt-drawer-ops-quick-mobile-btn').hidden=!showOpsBtns;
  if($('tt-drawer-ops-work-mobile-btn'))$('tt-drawer-ops-work-mobile-btn').hidden=!showOpsBtns;
+ if(!effectiveAdmin&&$('p5-workspace-open'))$('p5-workspace-open').hidden=true;
  const admGrp=$('tt-drawer-admin-group');
  if(admGrp){
-  const anyAdm=canWriteContent()||canCtvOrders()||canDeals()||canIncentives()||canLoyaltyAdmin()||canAccessAiMail()||fbUserState.isSuperAdmin||($('p5-workspace-open')&&!$('p5-workspace-open').hidden);
+  const anyAdm=effectiveAdmin&&(canWriteContent()||canCtvOrders()||canDeals()||canIncentives()||canLoyaltyAdmin()||canAccessAiMail()||effSuperAdmin||($('p5-workspace-open')&&!$('p5-workspace-open').hidden));
   admGrp.hidden=!anyAdm;
  }
  const uLbl=$('tt-drawer-user-label');
@@ -348,8 +378,8 @@ function syncAdminNavButtons(){
  }
  const roleBadge=$('tt-drawer-role-badge');
  if(roleBadge){
-  const rKey=fbUserState.isSuperAdmin?'super_admin':(fbUserState.isAdmin?(fbUserState.staffRole||'admin'):(fbUserState.staffRole||'ctv'));
-  const rLabel=STAFF_ROLE_LABELS[rKey]||'Cộng tác viên';
+  const rKey=effSuperAdmin?'super_admin':(effAdmin?(fbUserState.staffRole||'admin'):(effectiveAdmin?(fbUserState.staffRole||'ctv'):'ctv'));
+  const rLabel=isPilotCtvPersonaActive()?'CTV Pilot (TEST)':(STAFF_ROLE_LABELS[rKey]||'Cộng tác viên');
   roleBadge.textContent=`${rLabel} · Xem chi tiết quyền ›`;
  }
 }
@@ -357,8 +387,11 @@ function openRolePermissionsModal(){
  const dlg=$('tt-role-perms-modal'), body=$('tt-role-perms-body');
  if(!dlg||!body)return;
  body.replaceChildren();
- const rKey=fbUserState.isSuperAdmin?'super_admin':(fbUserState.isAdmin?(fbUserState.staffRole||'admin'):(fbUserState.staffRole||'ctv'));
- const rLabel=STAFF_ROLE_LABELS[rKey]||'Cộng tác viên';
+ const effectiveAdmin=isEffectiveAdminSession();
+ const effSuperAdmin=Boolean(effectiveAdmin&&fbUserState.isSuperAdmin);
+ const effAdmin=Boolean(effectiveAdmin&&fbUserState.isAdmin);
+ const rKey=effSuperAdmin?'super_admin':(effAdmin?(fbUserState.staffRole||'admin'):(effectiveAdmin?(fbUserState.staffRole||'ctv'):'ctv'));
+ const rLabel=isPilotCtvPersonaActive()?'CTV Pilot (TEST)':(STAFF_ROLE_LABELS[rKey]||'Cộng tác viên');
  const top=node('div',undefined,'tt-rp-summary');
  top.append(
   node('p',fbUserState.email||'Phiên Cộng tác viên (Mã truy cập)','tt-rp-email'),
@@ -367,7 +400,7 @@ function openRolePermissionsModal(){
  body.append(top);
  const granted=[], locked=[];
  for(const p of ADMIN_PERMISSIONS){
-  const has=Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.[p.key]));
+  const has=Boolean(effSuperAdmin||(effAdmin&&fbUserState.permissions?.[p.key]));
   if(has)granted.push(p);
   else locked.push(p);
  }
@@ -383,7 +416,7 @@ function openRolePermissionsModal(){
   }
   body.append(sec);
  };
- if(fbUserState.isSuperAdmin||fbUserState.isAdmin){
+ if(effSuperAdmin||effAdmin){
   renderGroup('Quyền bạn đang sở hữu',granted,'granted');
   renderGroup('Quyền chưa được cấp',locked,'locked');
  }else{
@@ -642,7 +675,7 @@ function applyDesignHeader(){
   $('tt-brand-sub').textContent=`${list.length} khách sạn · ${provCount} điểm đến`;
  }
  if($('tt-cs-hotline')&&dir.hotline){$('tt-cs-hotline').textContent=dir.hotline;$('tt-cs-hotline').href='tel:'+String(dir.hotline).replace(/[^\d+]/g,'');}
- if($('tt-cs-web')&&dir.website){$('tt-cs-web').textContent=String(dir.website).replace(/^https?:\/\/(?:www\.)?/i,'').replace(/\/$/,'');$('tt-cs-web').href=dir.website;}
+ if($('tt-cs-web')&&dir.website){const cleanWeb=String(dir.website).replace(/^https?:\/\/www\.timestravel\.vn(?=[/?#]|$)/i,'https://timestravel.vn');$('tt-cs-web').textContent=cleanWeb.replace(/^https?:\/\/(?:www\.)?/i,'').replace(/\/$/,'');$('tt-cs-web').href=cleanWeb;}
  if($('tt-cs-flight')&&dir.flightWeb)$('tt-cs-flight').href=dir.flightWeb;
  if($('tt-cs-zalo')&&dir.zaloGroup)$('tt-cs-zalo').href=dir.zaloGroup;
  if($('tt-cs-offices')&&Array.isArray(dir.offices)&&dir.offices.length)$('tt-cs-offices').textContent=dir.offices.map(o=>o.city).join(' · ');
@@ -738,7 +771,7 @@ function renderCtvHeaderBar(){
  const ptsBtn=$('tt-hdr-points-btn');
  if(ptsBtn)ptsBtn.textContent=`${usable} điểm · ${tierLabel}`;
  if(drawerPtsBtn)drawerPtsBtn.textContent=`Điểm & hạng (${usable} điểm · ${tierLabel})`;
- const opsAllowed=canOpenOpsWorkspace();
+ const opsAllowed=isEffectiveAdminSession()&&canOpenOpsWorkspace();
  const opsItems=opsAllowed&&Array.isArray(opsNotiState.items)?opsNotiState.items:[];
  const opsUnread=opsAllowed?Math.max(0,Number(opsNotiState.unreadCount??0)):0;
  const unread=Math.max(0,Number(ctvLoyaltyState.unreadCount??0))+opsUnread;
@@ -874,10 +907,31 @@ async function markOpsNotificationsReadFromPortal(ids=[]){
 window.addEventListener(OPS_NOTI_SYNC_EVENT,ev=>{
  const det=ev?.detail||{};
  if(det.source==='ctv_portal')return;
+ if(!isEffectiveAdminSession()||!canOpenOpsWorkspace()){
+  opsNotiState={items:[],unreadCount:0};
+  renderCtvHeaderBar();
+  return;
+ }
  if(Array.isArray(det.items)||Array.isArray(det.notifications)||Number.isFinite(Number(det.unreadCount))){
   opsNotiState=normalizeOpsNotificationItems(det);
   renderCtvHeaderBar();
  }
+});
+window.addEventListener('tt-ops-pilot-persona-changed',()=>{
+ if(!isEffectiveAdminSession()){
+  opsNotiState={items:[],unreadCount:0};
+  if(visualEditorInst?.isActive?.()){
+   try{visualEditorInst.destroy();}catch(_){}
+   visualEditorInst=null;
+   syncVeFabState({active:false,editMode:false});
+  }
+  closeAdminFloatingModals();
+ }else if(canOpenOpsWorkspace()){
+  refreshOpsNotificationsForStaff();
+ }
+ syncAdminNavButtons();
+ renderCtvHeaderBar();
+ if(benchmarkHub)benchmarkHub.redraw();
 });
 async function refreshCtvLoyaltyHeader(){
  if(!fbUserState.logged||!canUnlockCtvVault(fbUserState))return;
@@ -1441,7 +1495,7 @@ export function openContactModal(ctx=null){
    for(const ofx of dir.offices)meta.append(node('p','VP '+ofx.city+': '+ofx.address));
   }
   const linksRow=node('div',undefined,'tt-contact-links');
-  if(dir.website){const a=node('a','Website: timestravel.vn','action soft');a.href=dir.website;a.target='_blank';a.rel='noopener';linksRow.append(a);}
+  if(dir.website){const a=node('a','Website: timestravel.vn','action soft');a.href=String(dir.website).replace(/^https?:\/\/www\.timestravel\.vn(?=[/?#]|$)/i,'https://timestravel.vn');a.target='_blank';a.rel='noopener';linksRow.append(a);}
   if(dir.flightWeb){const a=node('a','Web vé máy bay','action soft');a.href=dir.flightWeb;a.target='_blank';a.rel='noopener';linksRow.append(a);}
   if(dir.zaloGroup){const a=node('a','Nhóm Zalo CTV','action soft');a.href=dir.zaloGroup;a.target='_blank';a.rel='noopener';linksRow.append(a);}
   if(dir.facebook){const a=node('a','Facebook Times Travel','action soft');a.href=dir.facebook;a.target='_blank';a.rel='noopener';linksRow.append(a);}
@@ -1817,14 +1871,67 @@ async function openCtvHub(initialTab='favorites'){
   try{
    const tok=await fbUserState.getToken();
    if(tok){
-    const [reqs, ords, loy]=await Promise.all([
+    const pilotActive=(()=>{
+     if(isPilotCtvPersonaActive())return true;
+     try{
+      const g=String(globalThis.__TT_ACTIVE_OPS_DATA_ENV__||'').trim().toLowerCase();
+      const s=String(sessionStorage.getItem('tt_ops_pilot_env')||'').trim().toLowerCase();
+      return g==='pilot'||(!g&&s==='pilot');
+     }catch(_){return false;}
+    })();
+    const [reqs, ords, loy, pilotReqs]=await Promise.all([
      fsClient.listSupportRequests(tok),
      fsClient.listPortalOrders(tok).catch(()=>[]),
-     typeof fsClient.fetchLoyaltyCtvDetail==='function'?fsClient.fetchLoyaltyCtvDetail(tok).catch(()=>null):Promise.resolve(null)
+     typeof fsClient.fetchLoyaltyCtvDetail==='function'?fsClient.fetchLoyaltyCtvDetail(tok).catch(()=>null):Promise.resolve(null),
+     pilotActive
+      ?(async()=>{
+       try{
+        const { OpsClient } = await import('../src/utils/OpsClient.js');
+        const opsCli=new OpsClient({getToken:async()=>tok});
+        const res=await opsCli.listMyPilotRequests();
+        return Array.isArray(res?.requests)?res.requests:[];
+       }catch(_){
+        return typeof fsClient.listMyPilotRequests==='function'?fsClient.listMyPilotRequests(tok).catch(()=>[]):[];
+       }
+      })()
+      :Promise.resolve([])
     ]);
     const myEmail=String(fbUserState.email||'').toLowerCase();
-    remoteRequests=reqs.filter(r=>String(r.senderEmail||'').toLowerCase()===myEmail);
-    bookings=ords.filter(o=>String(o.ctvEmail||'').toLowerCase()===myEmail);
+    const myUid=String(fbUserState.uid||'').trim();
+    const mappedPilotReqs=(Array.isArray(pilotReqs)?pilotReqs:[]).map(pr=>({
+     id:pr.requestId||pr.id||pr.orderId||'',
+     idempotencyKey:pr.requestId||pr.id||pr.orderId||'',
+     requestCode:pr.requestCode||pr.orderCode||pr.requestId||'TEST',
+     typeLabel:pr.requestKind==='CONFIRM_BOOKING'?'Đặt dịch vụ mẫu (TEST Pilot)':'Yêu cầu mẫu (TEST Pilot)',
+     hotelName:pr.hotelName||'[TEST] Khách sạn mẫu Pilot',
+     content:pr.summary||pr.notes||'[TEST · CTV Pilot] Yêu cầu mẫu trên Pilot.',
+     ownerLabel:pr.assignedSalesName||(pr.assignedSalesEmail||'Hàng chờ Quản lý (Chưa phân Sales)'),
+     status:pr.status||'Mới nhận',
+     replyText:pr.inquiryReplyText||pr.replyText||'',
+     createdAt:pr.createdAt||pr.updatedAt||'',
+     isPilotTest:true,
+     dataEnv:'pilot'
+    }));
+    remoteRequests=[
+     ...mappedPilotReqs,
+     ...reqs.filter(r=>String(r.senderEmail||'').toLowerCase()===myEmail)
+    ];
+    const mappedPilotOrders=(Array.isArray(pilotReqs)?pilotReqs:[])
+     .filter(pr=>pr&&(pr.requestId||pr.id))
+     .map(pr=>({
+      orderId:pr.requestId||pr.id,
+      orderCode:pr.linkedOpsOrderCode||pr.requestCode||pr.orderCode||pr.requestId,
+      hotelName:pr.hotelName||'[TEST] Khách sạn mẫu Pilot',
+      status:pr.status||'Mới nhận',
+      assignedSalesName:pr.assignedSalesName||(pr.assignedSalesEmail?'':'Chờ phân công (Quản lý)'),
+      assignedSalesEmail:pr.assignedSalesEmail||'',
+      summary:pr.summary||pr.notes||'',
+      createdAt:pr.createdAt||'',
+      isPilotTest:true,
+      dataEnv:'pilot'
+     }));
+    const liveOrders=ords.filter(o=>String(o.ctvEmail||'').toLowerCase()===myEmail||(myUid&&String(o.ctvUid||'')===myUid));
+    bookings=pilotActive?[...mappedPilotOrders,...liveOrders]:liveOrders;
     loyaltyDetail=loy;
    }
   }catch(_){}
@@ -2018,6 +2125,7 @@ $('access-form').onsubmit=async e=>{
  await submitAccessCode(raw,remember);
 };
 function openDesignStudio(initialTab='landtours', extraOpts={}){
+ if(!isEffectiveAdminSession())return;
  if(initialTab==='banners'){openVisualEditor({preserveCurrentView:true});return;}
  const ds=$('tt-design-studio');if(!ds)return;
  if(initialTab==='admins'&&!fbUserState.isSuperAdmin)return;
@@ -2961,9 +3069,9 @@ function ensureBenchmarkHubInstance(){
   canWriteContent:()=>canWriteContent(),
   canEditHotel:()=>canEditHotel(),
   canManagePhotos:()=>canManagePhotos(),
-  canManageVoucherCatalog:()=>canManageVoucherCatalog(fbUserState),
+  canManageVoucherCatalog:()=>isEffectiveAdminSession()&&canManageVoucherCatalog(fbUserState),
   canViewPilotAllotment:()=>canManagePhotos(),
-  canManageAllotmentVisibility:()=>Boolean(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.inventory_flights)),
+  canManageAllotmentVisibility:()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.inventory_flights))),
   onSaveVoucherCatalog:async(cfg)=>{
    const tok=await fbUserState.getToken();
    if(!tok)throw Error('Vui lòng đăng nhập lại bằng tài khoản được cấp quyền chỉnh danh mục Commit / Voucher.');
@@ -3549,8 +3657,21 @@ function fitSummary(){
 for(const s of ['kids','units','adults'])$(s).onchange=fitSummary;
 fitSummary();
 
-// Mục 1 & 9: Mount single-box DateRangePicker (preserving proxy #ci & #co) + CurrencyMarkupInput for Stay #margin
+// Mục 1 & 9: Mount single-box DateRangePicker (preserving proxy #ci & #co without native `required`) + CurrencyMarkupInput for Stay #margin
 let stayDatePicker=null;
+function setStayDateInlineError(message=''){
+ const errEl=$('tt-stay-drp-err');
+ const trig=$('tt-stay-drp-host')?.querySelector?.('.tt-drp-trigger');
+ const msg=String(message||'').trim();
+ if(errEl){
+  errEl.textContent=msg;
+  errEl.hidden=!msg;
+ }
+ if(trig){
+  if(msg)trig.setAttribute('aria-invalid','true');
+  else trig.removeAttribute('aria-invalid');
+ }
+}
 const stayDrpHost=$('tt-stay-drp-host');
 if(stayDrpHost){
  const initFrom=localIsoDate(1);
@@ -3560,15 +3681,20 @@ if(stayDrpHost){
  stayDatePicker=mountDateRangePicker(stayDrpHost,{
   fromDate:initFrom,
   toDate:initTo,
-  fromInputAttrs:{id:'ci',required:'required'},
-  toInputAttrs:{id:'co',required:'required'},
-  onChange:()=>{syncDateLabels();validateStayChildAgesInline();}
+  fromInputAttrs:{id:'ci'},
+  toInputAttrs:{id:'co'},
+  onChange:()=>{setStayDateInlineError('');syncDateLabels();validateStayChildAgesInline();}
  });
+ const existingErr=$('tt-stay-drp-err');
+ if(existingErr)stayDrpHost.append(existingErr);
 }else if($('ci')&&$('co')){
+ $('ci').removeAttribute('required');
+ $('co').removeAttribute('required');
  $('ci').value=localIsoDate(1);
  $('co').value=localIsoDate(2);
  syncDateLabels();
  $('ci').addEventListener('change',()=>{
+  setStayDateInlineError('');
   const ciVal=$('ci').value, coVal=$('co').value;
   if(ciVal&&(!coVal||coVal<=ciVal)){
    const next=new Date(Date.parse(ciVal+'T00:00:00Z')+86400000);
@@ -3576,9 +3702,9 @@ if(stayDrpHost){
   }
   syncDateLabels();
  });
- $('ci').addEventListener('input',syncDateLabels);
- $('co').addEventListener('change',syncDateLabels);
- $('co').addEventListener('input',syncDateLabels);
+ $('ci').addEventListener('input',()=>{setStayDateInlineError('');syncDateLabels();});
+ $('co').addEventListener('change',()=>{setStayDateInlineError('');syncDateLabels();});
+ $('co').addEventListener('input',()=>{setStayDateInlineError('');syncDateLabels();});
 }
 if($('margin')&&$('margin').parentElement){
  const origMargin=$('margin');
@@ -3668,7 +3794,10 @@ if(queryInput&&sugBox){
  });
 }
 function jobFrom(){
- const from=$('ci').value,to=$('co').value,rooms=Number($('units').value),adults=Number($('adults').value);
+ const pickerRange=stayDatePicker&&typeof stayDatePicker.getRange==='function'?stayDatePicker.getRange():null;
+ const from=String(pickerRange?.fromDate||$('ci')?.value||'').trim();
+ const to=String(pickerRange?.toDate||$('co')?.value||'').trim();
+ const rooms=Number($('units').value),adults=Number($('adults').value);
  const kids=Math.max(0,Number($('kids')?.value||0));
  const parsed=validateStayChildAgesInline();
  // STRICT PII FIREWALL (#4): only integer childAgesPublic (0..17) is passed to quoteStay/quoteText
@@ -3691,7 +3820,23 @@ $('form').onsubmit=async e=>{
  if(!source)return;
  const seq=++renderSeq, job=jobFrom(),root=$('p4-quotes');
  const dates=dateList(job.from,job.to);job.dates=dates;
- if(!dates.length){quoteView=null;root.replaceChildren(node('p','Ngày trả phải sau ngày nhận. Tối đa 31 đêm mỗi lượt.','p4block'));return;}
+ if(!job.from||!job.to){
+  quoteView=null;
+  const msg='Vui lòng chọn ngày nhận và trả phòng trước khi tính giá.';
+  setStayDateInlineError(msg);
+  root.replaceChildren(node('p',msg,'p4block'));
+  $('tt-stay-drp-host')?.querySelector?.('.tt-drp-trigger')?.focus?.();
+  return;
+ }
+ if(!dates.length){
+  quoteView=null;
+  const msg='Ngày trả phải sau ngày nhận. Tối đa 31 đêm mỗi lượt.';
+  setStayDateInlineError(msg);
+  root.replaceChildren(node('p',msg,'p4block'));
+  $('tt-stay-drp-host')?.querySelector?.('.tt-drp-trigger')?.focus?.();
+  return;
+ }
+ setStayDateInlineError('');
  if(job.kids>0&&!job.childAgesValid){quoteView=null;root.replaceChildren(node('p',job.childAgesErrors?.[0]||'Tuổi bé / Ngày sinh chưa hợp lệ.','p4block'));return;}
  const {id}=routeFrom(), q=$('query').value;
  const selected=id&&list.find(x=>id===x.id);
