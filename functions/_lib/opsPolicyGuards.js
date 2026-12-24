@@ -1,0 +1,650 @@
+/**
+ * Times Travel CTV v6.8.33 (Wave 0 — Server-Only Policy & Security Guards)
+ * Single source of truth shared across Cloudflare Pages Functions:
+ *   - Strict RS256 Firebase Bearer verification (blocks forged tokens like "Bearer x" -> 401)
+ *   - Real-time Media Write RBAC + X-TT-Pilot-Persona guard (blocks CTV/Sales/Persona -> 403, missing SA -> 503)
+ *   - SSRF-safe public HTTPS image fetcher with hop-by-hop redirect validation (allows Google Drive -> *.googleusercontent.com)
+ *   - CTV request visibility policy for Sales vs Manager/Admin
+ *   - 4-condition AND Accountant Pilot Persona comment guard
+ *   - Unified unreturned-CODE detector, public Sales title normalizer, VN UTC+7 due classifier & Support SLA router
+ */
+import {
+  verifyFirebaseIdTokenEdge,
+  assertNotLoginLockedEdge,
+  getCachedGoogleSaAccessToken,
+  parseFirestoreDoc,
+  readPilotPersonaHeader
+} from './edgeAuth.js';
+import {
+  formatCanonicalBranchCode,
+  isOrderHasCodeUnreturned,
+  formatPublicStaffTitle,
+  classifyDueStatusVn,
+  computeDebtDueStatusVn,
+  SUPPORT_ROUTING_SLA_MINUTES,
+  resolveSupportSlaAndOwner,
+  stampImmutableBookingDate,
+  computeOrderCodeReturnState,
+  formatPaymentMethodVi
+} from './opsSchema.js';
+
+export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+const DEFAULT_IMAGE_MIMES = new Set(['image/webp', 'image/jpeg', 'image/png', 'image/gif']);
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function resolveProjectId(env = {}) {
+  return String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv').trim() || 'timestravelctv';
+}
+
+/**
+ * 1. Strict RS256 Firebase Bearer verification (zero bypass for unsigned/fake JWTs).
+ * Accepts either options object `{ verifyFn, fetcher, bypassLockCache, dataEnv }` or a bare `fetcher` function.
+ */
+export async function verifyStrictFirebaseBearer(request, env = {}, optsOrFetcher = {}) {
+  const opts = typeof optsOrFetcher === 'function' ? { fetcher: optsOrFetcher } : (optsOrFetcher || {});
+  const fetcher = typeof opts.fetcher === 'function' ? opts.fetcher : fetch;
+  const verifyFn = typeof opts.verifyFn === 'function' ? opts.verifyFn : null;
+  const bypassLockCache = opts.bypassLockCache !== false;
+  const dataEnv = opts.dataEnv === 'live' ? 'live' : 'pilot';
+
+  const authHdr = request?.headers?.get?.('Authorization') || '';
+  if (!authHdr.startsWith('Bearer ')) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'AUTH_REQUIRED',
+      message: 'Vui lòng đăng nhập để tiếp tục.'
+    };
+  }
+  const token = authHdr.slice(7).trim();
+  if (!token || token.split('.').length !== 3) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'INVALID_AUTH_TOKEN',
+      message: 'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.'
+    };
+  }
+
+  const projectId = resolveProjectId(env);
+  let verified = null;
+  try {
+    verified = verifyFn
+      ? await verifyFn(token, projectId, fetcher)
+      : await verifyFirebaseIdTokenEdge(token, projectId, fetcher);
+  } catch {
+    verified = null;
+  }
+  if (!verified || typeof verified !== 'object' || (!verified.uid && !verified.sub)) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'INVALID_AUTH_TOKEN',
+      message: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.'
+    };
+  }
+
+  const uid = String(verified.uid || verified.sub || '').trim();
+  const email = String(verified.email || '').trim().toLowerCase();
+  const iatSec = Number(verified.iat || 0);
+
+  if (env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY) {
+    const lockCheck = await assertNotLoginLockedEdge(
+      env,
+      { email, uid, iatSec, dataEnv, bypassCache: bypassLockCache },
+      fetcher
+    );
+    if (lockCheck.locked) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'ACCOUNT_LOGIN_LOCKED',
+        message: lockCheck.reason,
+        clearCookieHeader: lockCheck.clearCookieHeader
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    token,
+    uid,
+    email,
+    verified: {
+      ...verified,
+      uid,
+      email,
+      isSuperAdmin: verified.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL
+    }
+  };
+}
+
+/**
+ * 2. Media & Web Write RBAC Guard:
+ * - Real RS256 Firebase ID Token via verifyStrictFirebaseBearer
+ * - Blocks X-TT-Pilot-Persona (ctv / sales / preview personas -> 403 FORBIDDEN)
+ * - Missing Service Account without explicit test bypass -> 503 EDGE_SA_NOT_CONFIGURED
+ * - Allows ONLY: isSuperAdmin, role === 'admin', or product_staff with design_media / edit_hotel_sync
+ * - HARD BLOCKS sales, ctv, inactive admins -> 403 FORBIDDEN
+ */
+export async function assertMediaWriteAuthorized(request, env = {}, optsOrFetcher = {}) {
+  const opts = typeof optsOrFetcher === 'function' ? { fetcher: optsOrFetcher } : (optsOrFetcher || {});
+  const fetcher = typeof opts.fetcher === 'function' ? opts.fetcher : fetch;
+  const loadAdminFn = typeof opts.loadAdminFn === 'function' ? opts.loadAdminFn : null;
+  const verifyFn = typeof opts.verifyFn === 'function' ? opts.verifyFn : null;
+  const allowTestBypass = opts.allowTestBypass === true || env?.TT_ALLOW_MEDIA_NO_SA_TEST === '1';
+  const requiredPermissions = Array.isArray(opts.requiredPermissions) && opts.requiredPermissions.length
+    ? opts.requiredPermissions
+    : ['design_media', 'edit_hotel_sync'];
+
+  // Step 1: Strict RS256 Firebase Bearer verification
+  const auth = await verifyStrictFirebaseBearer(request, env, { verifyFn, fetcher });
+  if (!auth.ok) return auth;
+
+  // Step 2: Block Pilot Persona preview headers (ctv, sales, or any active preview persona -> 403)
+  const pilotPersona = readPilotPersonaHeader(request);
+  if (pilotPersona) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN',
+      reason: 'PILOT_PERSONA_MEDIA_BLOCKED',
+      pilotPersonaActive: pilotPersona,
+      message: 'Vai trò xem thử hiện tại không có quyền tải lên hoặc chỉnh sửa ảnh/nội dung web.'
+    };
+  }
+
+  // Step 3: Fail-closed 503 if Service Account credentials are missing and no test hook/flag is present
+  const hasSa = Boolean(env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY);
+  if (!loadAdminFn && !hasSa && !allowTestBypass) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'EDGE_SA_NOT_CONFIGURED',
+      message: 'Dịch vụ xác thực quản trị chưa được cấu hình trên máy chủ.'
+    };
+  }
+
+  const email = auth.email;
+  const isSuperAdmin = auth.verified.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL;
+  if (isSuperAdmin) {
+    return {
+      ok: true,
+      status: 200,
+      actor: {
+        uid: auth.uid,
+        email,
+        role: 'super_admin',
+        staffRole: 'super_admin',
+        isSuperAdmin: true,
+        permissions: { design_media: true, edit_hotel_sync: true }
+      }
+    };
+  }
+
+  if (!email) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN',
+      message: 'Tài khoản không có quyền tải lên hoặc chỉnh sửa ảnh sản phẩm.'
+    };
+  }
+
+  // Step 4: Load portal_admins/{email}
+  let adminDoc = null;
+  if (loadAdminFn) {
+    try {
+      adminDoc = await loadAdminFn(email, env);
+    } catch {
+      return {
+        ok: false,
+        status: 503,
+        error: 'UPSTREAM_READ_FAILED',
+        message: 'Không thể kiểm tra quyền quản trị lúc này. Vui lòng thử lại.'
+      };
+    }
+  } else if (hasSa) {
+    const projectId = resolveProjectId(env);
+    let saToken;
+    try {
+      saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+    } catch {
+      return {
+        ok: false,
+        status: 503,
+        error: 'UPSTREAM_READ_FAILED',
+        message: 'Không thể kết nối dịch vụ xác thực quyền quản trị.'
+      };
+    }
+    let adminRes;
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/portal_admins/${encodeURIComponent(email)}`;
+      adminRes = await fetcher(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${saToken}` }
+      });
+    } catch {
+      return {
+        ok: false,
+        status: 503,
+        error: 'UPSTREAM_READ_FAILED',
+        message: 'Không thể kiểm tra quyền quản trị lúc này.'
+      };
+    }
+    if (adminRes.status === 404) {
+      adminDoc = null;
+    } else if (!adminRes.ok) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'UPSTREAM_READ_FAILED',
+        upstreamStatus: adminRes.status,
+        message: 'Không thể kiểm tra quyền quản trị lúc này.'
+      };
+    } else {
+      const raw = await adminRes.json().catch(() => null);
+      adminDoc = raw && raw.fields ? parseFirestoreDoc(raw) : raw;
+    }
+  }
+
+  if (!adminDoc || typeof adminDoc !== 'object' || adminDoc.active === false) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN',
+      message: 'Tài khoản không có quyền tải lên hoặc chỉnh sửa ảnh sản phẩm.'
+    };
+  }
+
+  const role = String(adminDoc.staffRole || adminDoc.role || '').trim().toLowerCase();
+  const hasExplicitPerm = requiredPermissions.some((k) => Boolean(
+    adminDoc.permissions?.[k] === true
+    || adminDoc[`perm_${k}`] === true
+    || adminDoc[k] === true
+  ));
+
+  const isAuthorized = role === 'super_admin'
+    || role === 'admin'
+    || ((role === 'product_staff' || role === 'ops_product' || role === 'product') && hasExplicitPerm);
+
+  if (!isAuthorized) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN',
+      message: 'Chỉ Quản trị viên hoặc nhân sự Sản phẩm được cấp quyền mới được sửa/tải ảnh.'
+    };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    actor: {
+      uid: auth.uid,
+      email,
+      role,
+      staffRole: role,
+      isSuperAdmin: role === 'super_admin',
+      permissions: adminDoc.permissions && typeof adminDoc.permissions === 'object' ? adminDoc.permissions : {},
+      adminDoc
+    }
+  };
+}
+
+function isPrivateOrReservedIpv4(host) {
+  // Reject dotted-quad IPv4 in private/loopback/link-local/CGNAT/reserved ranges
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmark
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true; // Multicast & reserved/broadcast
+  return false;
+}
+
+function isObfuscatedNumericIp(host) {
+  if (/^\d+$/.test(host)) return true; // decimal integer IP e.g. 2130706433
+  if (/^0x[0-9a-f]+$/i.test(host)) return true; // hex IP
+  // Octal/hex dotted notation e.g. 0177.0.0.1 or 0x7f.0.0.1
+  const parts = host.split('.');
+  if (parts.length >= 2 && parts.length <= 4 && parts.every((p) => /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(p))) {
+    if (parts.length < 4 || parts.some((p) => /^0x/i.test(p) || (p.length > 1 && p.startsWith('0')))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure SSRF validator for public HTTPS image URLs.
+ */
+export function isSafePublicHttpsUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return { ok: false, reason: 'EMPTY_URL' };
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    return { ok: false, reason: 'MALFORMED_URL' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'HTTPS_REQUIRED' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: 'CREDENTIALS_FORBIDDEN' };
+  }
+  if (parsed.port && parsed.port !== '443') {
+    return { ok: false, reason: 'NON_STANDARD_PORT_FORBIDDEN' };
+  }
+  const host = String(parsed.hostname || '').trim().toLowerCase().replace(/\.+$/, '');
+  if (!host) return { ok: false, reason: 'EMPTY_HOST' };
+  // Block raw IPv6 literals ([::1], [fe80::1], [::ffff:127.0.0.1], etc.)
+  if (host.startsWith('[') || host.endsWith(']') || host.includes(':')) {
+    return { ok: false, reason: 'IPV6_LITERAL_BLOCKED' };
+  }
+  if (
+    host === 'localhost'
+    || host.endsWith('.localhost')
+    || host.endsWith('.local')
+    || host.endsWith('.internal')
+    || host === 'metadata.google.internal'
+    || host === 'metadata.goog'
+    || !host.includes('.')
+  ) {
+    return { ok: false, reason: 'INTERNAL_HOST_BLOCKED' };
+  }
+  if (isObfuscatedNumericIp(host) || isPrivateOrReservedIpv4(host)) {
+    return { ok: false, reason: 'PRIVATE_IP_BLOCKED' };
+  }
+  return { ok: true, url: parsed.toString(), hostname: host };
+}
+
+/**
+ * 3. SSRF-safe public image fetcher with manual hop-by-hop redirect validation.
+ * Allows legitimate public redirects such as drive.google.com -> *.googleusercontent.com.
+ */
+export async function fetchSafePublicImage(
+  rawUrl,
+  { fetchFn = fetch, maxRedirects = 3, maxBytes = 12 * 1024 * 1024, allowedMimes = DEFAULT_IMAGE_MIMES } = {}
+) {
+  const initialCheck = isSafePublicHttpsUrl(rawUrl);
+  if (!initialCheck.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'SSRF_URL_BLOCKED',
+      reason: initialCheck.reason,
+      message: 'Liên kết ảnh không hợp lệ hoặc bị chặn vì lý do bảo mật (chỉ chấp nhận HTTPS công khai).'
+    };
+  }
+
+  let currentUrl = initialCheck.url;
+  const maxHops = Math.max(0, Math.min(10, Math.floor(Number(maxRedirects) || 0)));
+  const byteCap = Math.max(1024, Math.floor(Number(maxBytes) || 12 * 1024 * 1024));
+  let hops = 0;
+
+  while (true) {
+    let res;
+    try {
+      res = await fetchFn(currentUrl, { method: 'GET', redirect: 'manual' });
+    } catch {
+      return {
+        ok: false,
+        status: 502,
+        error: 'UPSTREAM_IMAGE_FETCH_FAILED',
+        message: 'Không thể tải ảnh từ đường dẫn đã cung cấp.'
+      };
+    }
+
+    if (REDIRECT_STATUSES.has(Number(res?.status))) {
+      const loc = String(res.headers?.get?.('location') || res.headers?.get?.('Location') || '').trim();
+      if (!loc) {
+        return {
+          ok: false,
+          status: 502,
+          error: 'INVALID_REDIRECT',
+          message: 'Đường dẫn ảnh chuyển hướng thiếu địa chỉ đích.'
+        };
+      }
+      if (hops >= maxHops) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'TOO_MANY_REDIRECTS',
+          message: 'Đường dẫn ảnh chuyển hướng quá nhiều lần.'
+        };
+      }
+      let nextUrl = '';
+      try {
+        nextUrl = new URL(loc, currentUrl).toString();
+      } catch {
+        return {
+          ok: false,
+          status: 400,
+          error: 'SSRF_URL_BLOCKED',
+          reason: 'MALFORMED_REDIRECT_URL',
+          message: 'Địa chỉ chuyển hướng không hợp lệ.'
+        };
+      }
+      const nextCheck = isSafePublicHttpsUrl(nextUrl);
+      if (!nextCheck.ok) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'SSRF_URL_BLOCKED',
+          reason: nextCheck.reason,
+          message: 'Đường dẫn chuyển hướng trỏ về địa chỉ không an toàn nên đã bị chặn.'
+        };
+      }
+      currentUrl = nextCheck.url;
+      hops += 1;
+      continue;
+    }
+
+    if (!res || !res.ok) {
+      return {
+        ok: false,
+        status: 502,
+        error: 'UPSTREAM_IMAGE_FETCH_FAILED',
+        upstreamStatus: Number(res?.status || 0),
+        message: 'Không tải được ảnh từ nguồn ngoài (kiểm tra quyền chia sẻ công khai).'
+      };
+    }
+
+    const ctRaw = String(res.headers?.get?.('content-type') || '').toLowerCase().split(';')[0].trim();
+    const mime = ctRaw === 'image/jpg' ? 'image/jpeg' : ctRaw;
+    if (!allowedMimes.has(mime)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'UNSUPPORTED_IMAGE_FORMAT',
+        contentType: ctRaw,
+        message: 'Định dạng tệp tải về không phải ảnh hợp lệ (chỉ hỗ trợ WebP, JPEG, PNG, GIF).'
+      };
+    }
+
+    const clHeader = Number(res.headers?.get?.('content-length') || 0);
+    if (Number.isFinite(clHeader) && clHeader > byteCap) {
+      return {
+        ok: false,
+        status: 413,
+        error: 'IMAGE_TOO_LARGE',
+        maxBytes: byteCap,
+        message: 'Dung lượng ảnh vượt quá giới hạn cho phép.'
+      };
+    }
+
+    let buf;
+    try {
+      buf = await res.arrayBuffer();
+    } catch {
+      return {
+        ok: false,
+        status: 502,
+        error: 'UPSTREAM_IMAGE_FETCH_FAILED',
+        message: 'Không thể đọc dữ liệu ảnh từ nguồn ngoài.'
+      };
+    }
+    const bytes = new Uint8Array(buf || new ArrayBuffer(0));
+    if (bytes.byteLength < 32) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'EMPTY_IMAGE_BODY',
+        message: 'Tệp ảnh tải về bị trống hoặc không hợp lệ.'
+      };
+    }
+    if (bytes.byteLength > byteCap) {
+      return {
+        ok: false,
+        status: 413,
+        error: 'IMAGE_TOO_LARGE',
+        maxBytes: byteCap,
+        message: 'Dung lượng ảnh vượt quá giới hạn cho phép.'
+      };
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      bytes,
+      mime,
+      contentType: mime,
+      byteLength: bytes.byteLength,
+      finalUrl: currentUrl,
+      redirectCount: hops
+    };
+  }
+}
+
+/**
+ * 4. CTV Request visibility guard for Sales vs Manager/Admin/Founder:
+ * - Normal Sales sees ONLY requests explicitly assigned to (or claimed by) their own email.
+ *   Unassigned requests and requests claimed/assigned to another Sales are strictly hidden.
+ * - SuperAdmin / Founder / All-branch viewer / Operator see all.
+ * - Branch Manager sees requests matching their branch (and unassigned requests without branchCode yet).
+ */
+export function isCtvRequestVisibleToSales(reqDoc, actor) {
+  if (!reqDoc || typeof reqDoc !== 'object' || !actor || typeof actor !== 'object') return false;
+  if (reqDoc.isDeleted === true || String(reqDoc.status || '').toLowerCase() === 'deleted') return false;
+
+  if (actor.isSuperAdmin || actor.isFounderViewer || actor.canViewAllBranches || actor.isOperator) {
+    return true;
+  }
+
+  if (actor.isManager) {
+    const reqBranch = formatCanonicalBranchCode(reqDoc.branchCode || reqDoc.branch || '');
+    const actorBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+    if (!reqBranch) return true; // Unassigned / branchless incoming request stays visible to Manager queue
+    if (!actorBranch) return false;
+    return reqBranch === actorBranch;
+  }
+
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  if (!actorEmail) return false;
+
+  const claimedEmail = String(reqDoc.claimedBySalesEmail || '').trim().toLowerCase();
+  if (claimedEmail) {
+    return claimedEmail === actorEmail;
+  }
+
+  const assignedEmail = String(reqDoc.assignedSalesEmail || '').trim().toLowerCase();
+  if (!assignedEmail) return false;
+  return assignedEmail === actorEmail;
+}
+
+/**
+ * 5. 4-condition AND guard allowing Accountant Pilot Persona to post isolated 2-way comments
+ * on Pilot orders ONLY (NEVER touches Live orders, NEVER fires emails).
+ */
+export function canAccountantPersonaCommentOnPilotOrder({ actor, activeDataEnv, order } = {}) {
+  if (!actor || typeof actor !== 'object' || !order || typeof order !== 'object') return false;
+  const isPersonaPreview = actor.isPersonaPreview !== undefined
+    ? actor.isPersonaPreview === true
+    : actor.isPersonaReadOnly === true;
+  const persona = String(actor.pilotPersonaActive || actor.persona || '').trim().toLowerCase();
+  const envNorm = String(activeDataEnv || '').trim().toLowerCase();
+  const orderEnv = String(order.dataEnv || '').trim().toLowerCase();
+
+  return Boolean(
+    isPersonaPreview === true
+    && persona === 'accountant'
+    && envNorm === 'pilot'
+    && orderEnv === 'pilot'
+  );
+}
+
+/**
+ * Convenience HTTP guard for ops-comments.js combining canAccountantPersonaCommentOnPilotOrder
+ * with read-only persona enforcement.
+ */
+export function assertPilotCommentPersonaMutationAllowed({ actor, activeDataEnv, order, corsHeaders = {} } = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return {
+      allowed: false,
+      isPilotPersonaComment: false,
+      status: 401,
+      error: 'AUTH_REQUIRED',
+      response: new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+      })
+    };
+  }
+  const isReadOnlyPersona = Boolean(
+    actor.isPersonaReadOnly === true
+    || actor.pilotPersonaActive === 'accountant'
+    || actor.pilotPersonaActive === 'founder'
+  );
+  if (!isReadOnlyPersona) {
+    return { allowed: true, isPilotPersonaComment: false, suppressEmail: false, response: null };
+  }
+  if (canAccountantPersonaCommentOnPilotOrder({ actor, activeDataEnv, order })) {
+    return { allowed: true, isPilotPersonaComment: true, suppressEmail: true, response: null };
+  }
+  return {
+    allowed: false,
+    isPilotPersonaComment: false,
+    status: 403,
+    error: 'PERSONA_PREVIEW_READ_ONLY',
+    response: new Response(
+      JSON.stringify({
+        ok: false,
+        error: 'PERSONA_PREVIEW_READ_ONLY',
+        reason: 'PERSONA_PREVIEW_READ_ONLY',
+        message: 'Chế độ xem thử vai trò chỉ cho phép bình luận trên đơn hàng thuộc môi trường Pilot.'
+      }),
+      {
+        status: 403,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+      }
+    )
+  };
+}
+
+export {
+  isOrderHasCodeUnreturned,
+  formatPublicStaffTitle,
+  classifyDueStatusVn,
+  computeDebtDueStatusVn,
+  SUPPORT_ROUTING_SLA_MINUTES,
+  resolveSupportSlaAndOwner,
+  stampImmutableBookingDate,
+  computeOrderCodeReturnState,
+  formatPaymentMethodVi
+};

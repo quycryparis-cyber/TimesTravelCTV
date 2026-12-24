@@ -12,7 +12,9 @@ import {
   assertNotLoginLockedEdge,
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
-  toFirestoreValue
+  toFirestoreValue,
+  isAllowedPilotPersona,
+  readPilotPersonaHeader
 } from './edgeAuth.js';
 import {
   OPS_COLLECTIONS,
@@ -33,6 +35,8 @@ import {
   cleanOpsDocId,
   sanitizeOpsText
 } from './opsSchema.js';
+
+export { OPS_COLLECTIONS };
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 export const PILOT_ONLY_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
@@ -464,6 +468,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         isManager: false,
         isAccountant: true,
         isStrictAccountant: true,
+        isPersonaPreview: false,
         isPersonaReadOnly: false,
         canMutateFinanceVouchers: true,
         canResolveAccountingEditRequest: true,
@@ -519,6 +524,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     isManager,
     isAccountant,
     isStrictAccountant,
+    isPersonaPreview: false,
     isPersonaReadOnly: false,
     canMutateFinanceVouchers: isStrictAccountant,
     canResolveAccountingEditRequest: isStrictAccountant,
@@ -558,7 +564,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
 
   // v6.8.5 / v6.8.6 (#7, #28): Lazy Config Read for X-TT-Pilot-Persona (0 extra subrequests for normal traffic; hard-disabled on Live).
   // STRICT READ-ONLY GUARD: Persona preview for 'accountant' or 'founder' NEVER grants mutation/write privileges!
-  const rawPersona = String(request.headers.get('X-TT-Pilot-Persona') || '').trim().toLowerCase();
+  const rawPersona = readPilotPersonaHeader(request);
   if (rawPersona) {
     if (!isSuperAdmin) {
       return { ok: false, status: 403, error: 'PILOT_PERSONA_FORBIDDEN' };
@@ -567,8 +573,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     if (sysCfg.activeDataEnv === 'live') {
       return { ok: false, status: 403, error: 'PILOT_PERSONA_DISABLED_ON_LIVE' };
     }
-    const allowedPersonas = new Set(['founder', 'accountant', 'manager', 'operator', 'product', 'sales', 'ctv']);
-    if (!allowedPersonas.has(rawPersona)) {
+    if (!isAllowedPilotPersona(rawPersona)) {
       return { ok: false, status: 400, error: 'INVALID_PILOT_PERSONA' };
     }
     if (rawPersona === 'ctv') {
@@ -583,6 +588,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         isManager: false,
         isAccountant: true,
         isStrictAccountant: false,
+        isPersonaPreview: true,
         isPersonaReadOnly: true,
         canMutateFinanceVouchers: false,
         canResolveAccountingEditRequest: false,
@@ -601,6 +607,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         isSuperAdmin: false,
         isFounderViewer: true,
         isStrictAccountant: false,
+        isPersonaPreview: true,
         isPersonaReadOnly: true,
         canMutateFinanceVouchers: false,
         canResolveAccountingEditRequest: false,
@@ -621,6 +628,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         isManager: true,
         isAccountant: false,
         isStrictAccountant: false,
+        isPersonaPreview: true,
         canMutateFinanceVouchers: false,
         canResolveAccountingEditRequest: false,
         canSeeActualPaid: true,
@@ -638,6 +646,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         isManager: false,
         isAccountant: false,
         isStrictAccountant: false,
+        isPersonaPreview: true,
         canMutateFinanceVouchers: false,
         canResolveAccountingEditRequest: false,
         canSeeActualPaid: false,
@@ -659,6 +668,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         isManager: false,
         isAccountant: false,
         isStrictAccountant: false,
+        isPersonaPreview: true,
         canMutateFinanceVouchers: false,
         canResolveAccountingEditRequest: false,
         canSeeActualPaid: false,

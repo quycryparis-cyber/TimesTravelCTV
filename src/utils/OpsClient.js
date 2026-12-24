@@ -434,7 +434,18 @@ export class OpsClient {
   lookupQuoteByCode(quoteCode) { return this._request('/api/quote-share', { method: 'POST', body: { action: 'lookup_by_code', quoteCode } }); }
 
   // Orders & Items
-  listOrders(filter = {}) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'list', ...filter } }); }
+  listOrders(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: {
+        action: 'list',
+        ...f,
+        ...(f.todoFilter ? { todoFilter: String(f.todoFilter).trim() } : {}),
+        ...(f.category ? { category: String(f.category).trim() } : {})
+      }
+    });
+  }
   getOrderDetail(orderCode) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'detail', orderCode } }); }
   createQuickOrder(payload) {
     const idempotencyKey = (payload && payload.idempotencyKey)
@@ -452,9 +463,12 @@ export class OpsClient {
     const token = await this.getToken();
     if (!token) return [];
     const url = `${this.baseUrl}/api/catalog-edge?type=index`;
+    const headers = { Authorization: `Bearer ${token}` };
+    const activePersona = getPilotPersona();
+    if (activePersona) headers['X-TT-Pilot-Persona'] = activePersona;
     const res = await this.transport(url, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
+      headers,
       credentials: 'omit',
       cache: 'default'
     });
@@ -471,9 +485,12 @@ export class OpsClient {
     const token = await this.getToken();
     if (!token) return null;
     const url = `${this.baseUrl}/api/catalog-edge?type=hotel_full&id=${encodeURIComponent(cleanId)}`;
+    const headers = { Authorization: `Bearer ${token}` };
+    const activePersona = getPilotPersona();
+    if (activePersona) headers['X-TT-Pilot-Persona'] = activePersona;
     const res = await this.transport(url, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
+      headers,
       credentials: 'omit',
       cache: 'default'
     });
@@ -502,13 +519,74 @@ export class OpsClient {
     return this._request('/api/ops-orders', { method: 'POST', body: { action: 'claim_ctv_request', requestId, ...payload } });
   }
   listCtvRequests(filter = {}) {
-    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'list_ctv_requests', ...filter } });
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: {
+        action: 'list_ctv_requests',
+        ...f,
+        ...(f.category ? { category: String(f.category).trim() } : {}),
+        ...(f.todoFilter ? { todoFilter: String(f.todoFilter).trim() } : {})
+      }
+    });
   }
   respondCtvInquiry(requestId, payload = {}) {
     return this._request('/api/ops-orders', { method: 'POST', body: { action: 'respond_ctv_inquiry', requestId, ...payload } });
   }
   markItemCodeReturned(orderCode, itemId, payload = {}) {
     return this._request('/api/ops-orders', { method: 'POST', body: { action: 'mark_code_returned', orderCode, itemId, ...payload } });
+  }
+  markCodeReturned(orderCodeOrPayload, itemId = '', payload = {}) {
+    if (orderCodeOrPayload && typeof orderCodeOrPayload === 'object') {
+      const { orderCode, itemId: idFromObj, ...rest } = orderCodeOrPayload;
+      return this.markItemCodeReturned(orderCode, idFromObj, rest);
+    }
+    return this.markItemCodeReturned(orderCodeOrPayload, itemId, payload);
+  }
+  // v6.8.33 (Thẻ 20 Batch 1): Pilot CTV Sample Requests & Support Intake / Ticket Workflows
+  createPilotSampleRequest(payload = {}) {
+    const body = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/submit-ticket', {
+      method: 'POST',
+      body: {
+        ...body,
+        isPilotTest: true
+      }
+    });
+  }
+  listMyPilotRequests(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/submit-ticket', {
+      method: 'POST',
+      body: { action: 'list_my_pilot_requests', ...f }
+    });
+  }
+  submitSupportIntake(payload = {}) {
+    const body = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/submit-ticket', {
+      method: 'POST',
+      body: { action: 'submit_support_intake', ...body }
+    });
+  }
+  respondSupportTicket(requestIdOrPayload, payload = {}) {
+    if (requestIdOrPayload && typeof requestIdOrPayload === 'object') {
+      const { requestId, action, ...rest } = requestIdOrPayload;
+      return this._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: action || 'reply_support_ticket', requestId, ...rest }
+      });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: p.action || 'reply_support_ticket', requestId: requestIdOrPayload, ...p }
+    });
+  }
+  claimSupportTicket(requestId, payload = {}) {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'claim_support_ticket', requestId, ...payload } });
+  }
+  resolveSupportTicket(requestId, payload = {}) {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'resolve_support_ticket', requestId, ...payload } });
   }
   getUncAlerts() { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'unc_alerts' } }); }
 
@@ -552,7 +630,10 @@ export class OpsClient {
     const token = await this.getToken();
     if (!token) throw Object.assign(new Error('AUTH_REQUIRED'), { status: 401 });
     const url = `${this.baseUrl}/api/ops-media?orderCode=${encodeURIComponent(orderCode)}&fileId=${encodeURIComponent(fileId)}`;
-    const res = await this.transport(url, { method: 'GET', headers: { Authorization: `Bearer ${token}` }, credentials: 'omit', cache: 'no-store' });
+    const headers = { Authorization: `Bearer ${token}` };
+    const activePersona = getPilotPersona();
+    if (activePersona) headers['X-TT-Pilot-Persona'] = activePersona;
+    const res = await this.transport(url, { method: 'GET', headers, credentials: 'omit', cache: 'no-store' });
     if (!res.ok) throw Object.assign(new Error(`UNC_FETCH_${res.status}`), { status: res.status });
     const blob = await res.blob();
     return URL.createObjectURL(blob);

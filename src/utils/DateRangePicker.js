@@ -77,10 +77,11 @@ export function formatCompactRangeLabel(fromIso, toIso, { singleDate = false, al
   return `${formatDayMonth(f)} → ${formatDayMonth(t)} · ${nights} đêm`;
 }
 
-function applyAttrs(el, attrs) {
+function applyAttrs(el, attrs, { stripRequired = false } = {}) {
   if (!el || !attrs || typeof attrs !== 'object') return;
   for (const [k, v] of Object.entries(attrs)) {
     if (v === undefined || v === null) continue;
+    if (stripRequired && k.toLowerCase() === 'required') continue;
     if (k === 'className' || k === 'class') {
       const extra = String(v).trim();
       if (extra) el.className = `${el.className} ${extra}`.trim();
@@ -145,13 +146,16 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   root.className = 'tt-drp';
   root.setAttribute('data-tt-drp', singleDate ? 'single' : (allowSameDay ? 'filter-range' : 'range'));
 
-  // Preserve 2 proxy <input type="date" class="sr-only" tabindex="-1" aria-hidden="true"> for v6.6 compatibility
+  // Preserve 2 proxy <input type="date" class="sr-only" tabindex="-1" aria-hidden="true"> for v6.6 compatibility.
+  // Never keep native `required` on sr-only proxy inputs (iOS Safari / Zalo WebView blocks form submit silently on hidden controls).
   const fromInput = doc.createElement('input');
   fromInput.type = 'date';
   fromInput.className = 'sr-only';
   fromInput.tabIndex = -1;
   fromInput.setAttribute('aria-hidden', 'true');
-  applyAttrs(fromInput, opts.fromInputAttrs);
+  applyAttrs(fromInput, opts.fromInputAttrs, { stripRequired: true });
+  fromInput.required = false;
+  fromInput.removeAttribute('required');
   fromInput.value = committedFrom;
 
   const toInput = doc.createElement('input');
@@ -159,7 +163,9 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   toInput.className = 'sr-only';
   toInput.tabIndex = -1;
   toInput.setAttribute('aria-hidden', 'true');
-  applyAttrs(toInput, opts.toInputAttrs);
+  applyAttrs(toInput, opts.toInputAttrs, { stripRequired: true });
+  toInput.required = false;
+  toInput.removeAttribute('required');
   toInput.value = singleDate ? committedFrom : committedTo;
 
   const triggerBtn = doc.createElement('button');
@@ -420,6 +426,44 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   }
 
   function getRange() {
+    const proxyFrom = parseIsoUtc(fromInput.value) ? String(fromInput.value).trim() : '';
+    const proxyTo = singleDate
+      ? proxyFrom
+      : (parseIsoUtc(toInput.value) ? String(toInput.value).trim() : '');
+
+    // Reconcile if proxy inputs were populated programmatically without firing change/input events
+    if (!committedFrom && proxyFrom) {
+      committedFrom = proxyFrom;
+      committedTo = singleDate ? proxyFrom : proxyTo;
+      if (!singleDate && committedFrom) {
+        if (allowSameDay) {
+          if (!committedTo) committedTo = committedFrom;
+          else if (committedTo < committedFrom) {
+            const tmp = committedFrom;
+            committedFrom = committedTo;
+            committedTo = tmp;
+          }
+        } else if (!committedTo || diffCalendarNights(committedFrom, committedTo) <= 0) {
+          committedTo = addDaysIso(committedFrom, 1);
+        }
+      }
+      draftFrom = committedFrom;
+      draftTo = committedTo;
+      syncInputsFromCommitted({ emitDom: false });
+      updateTriggerLabel();
+    } else if (committedFrom) {
+      // Auto-heal check-out if invalid and re-sync proxy inputs if cleared (e.g., form.reset())
+      if (!singleDate && !allowSameDay && (!committedTo || diffCalendarNights(committedFrom, committedTo) <= 0)) {
+        committedTo = addDaysIso(committedFrom, 1);
+        draftTo = committedTo;
+        updateTriggerLabel();
+      }
+      const expectedTo = singleDate ? committedFrom : committedTo;
+      if (fromInput.value !== committedFrom || toInput.value !== expectedTo) {
+        syncInputsFromCommitted({ emitDom: false });
+      }
+    }
+
     return {
       fromDate: committedFrom,
       toDate: singleDate ? committedFrom : committedTo,
@@ -545,6 +589,8 @@ export function mountDateRangePicker(hostEl, opts = {}) {
   nextBtn.addEventListener('click', onNextClick);
   clearBtn.addEventListener('click', onClearClick);
   cancelBtn.addEventListener('click', onCancelClick);
+  fromInput.addEventListener('input', syncFromProxyInputs);
+  toInput.addEventListener('input', syncFromProxyInputs);
   fromInput.addEventListener('change', syncFromProxyInputs);
   toInput.addEventListener('change', syncFromProxyInputs);
   doc.addEventListener('click', onDocClick);
@@ -560,6 +606,8 @@ export function mountDateRangePicker(hostEl, opts = {}) {
     nextBtn.removeEventListener('click', onNextClick);
     clearBtn.removeEventListener('click', onClearClick);
     cancelBtn.removeEventListener('click', onCancelClick);
+    fromInput.removeEventListener('input', syncFromProxyInputs);
+    toInput.removeEventListener('input', syncFromProxyInputs);
     fromInput.removeEventListener('change', syncFromProxyInputs);
     toInput.removeEventListener('change', syncFromProxyInputs);
     doc.removeEventListener('click', onDocClick);

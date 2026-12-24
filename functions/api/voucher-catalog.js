@@ -12,7 +12,9 @@ import {
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
   isAllowedOrigin,
-  jsonResponse
+  jsonResponse,
+  readPilotPersonaHeader,
+  DEFAULT_CORS_ALLOW_HEADERS
 } from '../_lib/edgeAuth.js';
 import { invalidatePublicEdgeCaches } from './catalog-edge.js';
 import {
@@ -202,7 +204,7 @@ export async function onRequestOptions(context) {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Credentials': 'true',
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Access-Control-Allow-Headers': DEFAULT_CORS_ALLOW_HEADERS,
         Vary: 'Origin'
       }
     : {};
@@ -308,6 +310,20 @@ export async function onRequestPost(context) {
   const idToken = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
   if (!idToken) {
     return jsonResponse({ ok: false, error: 'AUTH_REQUIRED' }, 401);
+  }
+
+  // 1b. Block Pilot Persona preview headers (ctv / sales / preview personas cannot mutate catalog)
+  const pilotPersona = readPilotPersonaHeader(request);
+  if (pilotPersona) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FORBIDDEN_VOUCHER_CATALOG',
+        reason: 'PILOT_PERSONA_FORBIDDEN',
+        message: 'Vai trò xem thử hiện tại không có quyền chỉnh sửa danh mục Voucher/Deal.'
+      },
+      403
+    );
   }
 
   const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');

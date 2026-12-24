@@ -59,7 +59,9 @@ export const OPS_COLLECTIONS = Object.freeze({
   ALLOTMENT_NIGHTS: 'ops_allotment_nights',
   ALLOTMENT_EVENTS: 'ops_allotment_events',
   QR_WEBHOOK_EVENTS: 'ops_qr_webhook_events',
-  TEST_CLEANUP_BACKUPS: 'ops_test_cleanup_backups'
+  TEST_CLEANUP_BACKUPS: 'ops_test_cleanup_backups',
+  OPS_PILOT_CTV_REQUESTS: 'ops_pilot_ctv_requests',
+  PILOT_CTV_REQUESTS: 'ops_pilot_ctv_requests'
 });
 
 export const FORBIDDEN_PRICE_SHEET_SHA256 = '7d4eb14915a5a1eb9c1d5cb932ca838c5b98a93ab17d8f73ac3c3cf560c7921a';
@@ -1330,6 +1332,11 @@ export function encodeOrderIndexEntry(order = {}) {
   if (packedFlags !== '0P_0_0') entry.fl = packedFlags;
   const nm = Math.max(0, Number(order.netMissingCount) || 0);
   if (nm > 0) entry.nm = nm;
+  if (order.codeReturnedToCustomer === true) entry.cr = 1;
+  if (order.unreturnedCodeItemsCount !== undefined && order.unreturnedCodeItemsCount !== null) {
+    const uc = Math.max(0, Math.floor(Number(order.unreturnedCodeItemsCount) || 0));
+    if (uc > 0) entry.uc = uc;
+  }
 
   // Hard UTF-8 <= 335B cap guard (trims non-key display text gracefully on worst-case multi-byte Vietnamese)
   let serialized = JSON.stringify(entry);
@@ -1429,6 +1436,8 @@ export function decodeOrderIndexEntry(raw) {
     invoiceStatus: INV_SHORT_REV[ivKey] || '',
     deleteRequested,
     netMissingCount: Number(e.nm) || 0,
+    codeReturnedToCustomer: e.cr === 1,
+    ...(e.uc !== undefined ? { unreturnedCodeItemsCount: Math.max(0, Number(e.uc) || 0) } : {}),
     loyaltySyncState: lsRev[e.ls] || 'NONE',
     allotmentTag: e.at || '',
     updatedAtEpoch: Number(e.u) || 0
@@ -2173,12 +2182,367 @@ export const OPS_FUND_ACCOUNT_GROUPS = Object.freeze({
   OTHER_SOURCE: Object.freeze({ key: 'OTHER_SOURCE', label: 'Nguồn khác', qrCtvAllowed: false })
 });
 
+export const OPS_SUPPLIER_FUND_OFFSET_GROUP = Object.freeze({
+  key: 'SUPPLIER_FUND_OFFSET',
+  label: 'Bù trừ Quỹ/Công nợ NCC',
+  qrCtvAllowed: false,
+  isCashFlow: false
+});
+
 export function normalizeFundAccountGroup(raw) {
-  const s = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  const s = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s/-]+/g, '_')
+    .replace(/[^A-Z0-9_]/g, '');
   if (!s || s === 'COMPANY_BANK' || s === 'TK_CONG_TY' || s === 'CONGTY' || s === 'COMPANY') return 'COMPANY_BANK';
   if (s === 'PL_ACCOUNT' || s === 'TK_PL' || s === 'PL') return 'PL_ACCOUNT';
   if (s === 'NTS_ACCOUNT' || s === 'TK_NTS' || s === 'NTS') return 'NTS_ACCOUNT';
+  if (
+    s === 'SUPPLIER_FUND_OFFSET'
+    || s === 'BU_TRU_QUY'
+    || s === 'BU_TRU_QUY_NCC'
+    || s === 'BU_TRU_CONG_NO_NCC'
+    || s === 'OFFSET_NCC'
+    || s === 'SUPPLIER_OFFSET'
+    || s === 'QUY_NCC_OFFSET'
+  ) {
+    return 'SUPPLIER_FUND_OFFSET';
+  }
   return 'OTHER_SOURCE';
+}
+
+export function formatPaymentMethodVi(paymentMethod, fundAccountGroup = '', bankAccount = '') {
+  const pm = String(paymentMethod || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const rawGroup = String(fundAccountGroup || '').trim();
+  const group = rawGroup ? normalizeFundAccountGroup(rawGroup) : '';
+
+  if (
+    group === 'SUPPLIER_FUND_OFFSET'
+    || pm === 'supplier_fund_offset'
+    || pm === 'supplier_fund'
+    || pm === 'bu_tru_quy'
+    || pm === 'offset_ncc'
+  ) {
+    return 'Bù trừ Quỹ/Công nợ NCC';
+  }
+  if (pm === 'voucher_ncc' || pm === 'supplier_voucher') {
+    return 'Voucher NCC';
+  }
+  if (pm === 'cash' || pm === 'tien_mat') {
+    return 'Tiền mặt';
+  }
+  if (pm === 'card' || pm === 'the' || pm === 'credit_card') {
+    return 'Thẻ';
+  }
+  if (!pm || pm === 'bank_transfer' || pm === 'transfer' || pm === 'chuyen_khoan' || pm === 'vietqr' || pm === 'qr') {
+    const groupLabel = group && OPS_FUND_ACCOUNT_GROUPS[group]
+      ? OPS_FUND_ACCOUNT_GROUPS[group].label
+      : (rawGroup ? sanitizeOpsText(rawGroup, 60) : '');
+    const bankLabel = sanitizeOpsText(bankAccount || '', 80);
+    if (groupLabel) {
+      return `Chuyển khoản / ${groupLabel}`;
+    }
+    if (bankLabel) {
+      return `Chuyển khoản (${bankLabel})`;
+    }
+    return 'Chuyển khoản ngân hàng';
+  }
+  return sanitizeOpsText(paymentMethod, 80);
+}
+
+/* ============================================================================
+ * Thẻ 20 Batch 1 (v6.8.33) — Shared Schema & Policy Pure Helpers
+ * ============================================================================ */
+
+export const CTV_REQUEST_CATEGORIES = Object.freeze({
+  BOOKING_REQUEST: 'booking_request',
+  ROOM_INQUIRY: 'room_inquiry',
+  SUPPORT_FEEDBACK: 'support_feedback'
+});
+
+export function normalizeCtvRequestCategory(raw, fallback = CTV_REQUEST_CATEGORIES.BOOKING_REQUEST) {
+  const s = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (s === 'support_feedback' || s === 'support' || s === 'feedback' || s === 'support_intake') {
+    return CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK;
+  }
+  if (s === 'room_inquiry' || s === 'check_room' || s === 'inquiry') {
+    return CTV_REQUEST_CATEGORIES.ROOM_INQUIRY;
+  }
+  if (s === 'booking_request' || s === 'confirm_booking' || s === 'booking') {
+    return CTV_REQUEST_CATEGORIES.BOOKING_REQUEST;
+  }
+  return fallback;
+}
+
+export function normalizeBackfillReferenceDate(raw) {
+  const p = parseIsoDateParts(raw);
+  return p ? p.iso : '';
+}
+
+export function stampImmutableBookingDate(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const vn = getVnDateParts(ms);
+  const vnDt = new Date(ms + 7 * 3600_000);
+  const hh = String(vnDt.getUTCHours()).padStart(2, '0');
+  const mi = String(vnDt.getUTCMinutes()).padStart(2, '0');
+  const ss = String(vnDt.getUTCSeconds()).padStart(2, '0');
+  return {
+    bookedAt: new Date(ms).toISOString(),
+    bookedDate: vn.isoDate,
+    bookingDate: vn.isoDate,
+    bookedDateTimeVn: `${vn.dd}/${vn.mm}/${vn.yyyy} ${hh}:${mi}`,
+    bookedIsoVn: `${vn.isoDate}T${hh}:${mi}:${ss}+07:00`,
+    ym: vn.ym,
+    yy: vn.yy
+  };
+}
+
+export function computeOrderCodeReturnState(items = [], { nowIso = '', actorEmail = '', prevOrder = null } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  let codedItemsCount = 0;
+  let unreturnedCodeItemsCount = 0;
+  for (const it of list) {
+    if (!it || typeof it !== 'object') continue;
+    const st = String(it.itemStatus || it.status || '').trim().toLowerCase();
+    if (st === 'cancelled' || st === 'deleted' || it.isDeleted === true) continue;
+    const codeRef = String(it.supplierCodeRef || '').trim();
+    if (!codeRef) continue;
+    codedItemsCount += 1;
+    const returned = it.codeReturnedToCtv === true || it.codeReturnedToCustomer === true;
+    if (!returned) unreturnedCodeItemsCount += 1;
+  }
+  const codeReturnedToCustomer = codedItemsCount > 0 && unreturnedCodeItemsCount === 0;
+  return {
+    codedItemsCount,
+    unreturnedCodeItemsCount,
+    codeReturnedToCustomer,
+    codeReturnedAt: codeReturnedToCustomer
+      ? String(nowIso || prevOrder?.codeReturnedAt || '')
+      : (codedItemsCount === 0 ? '' : String(prevOrder?.codeReturnedAt || '')),
+    codeReturnedBy: codeReturnedToCustomer
+      ? String(actorEmail || prevOrder?.codeReturnedBy || '').trim().toLowerCase()
+      : (codedItemsCount === 0 ? '' : String(prevOrder?.codeReturnedBy || '').trim().toLowerCase())
+  };
+}
+
+export function isOrderHasCodeUnreturned(order, items = null) {
+  if (!order || typeof order !== 'object') return false;
+  if (order.isDeleted === true) return false;
+  const st = String(order.status || '').trim().toLowerCase();
+  if (st === 'cancelled' || st === 'deleted') return false;
+
+  const itemList = Array.isArray(items) && items.length > 0
+    ? items
+    : (Array.isArray(order.items) && order.items.length > 0 ? order.items : null);
+  if (itemList) {
+    const state = computeOrderCodeReturnState(itemList);
+    return state.unreturnedCodeItemsCount > 0;
+  }
+
+  if (order.unreturnedCodeItemsCount !== undefined && order.unreturnedCodeItemsCount !== null) {
+    const cnt = Number(order.unreturnedCodeItemsCount);
+    if (Number.isFinite(cnt)) return cnt > 0;
+  }
+
+  const hasCode = Boolean(String(order.primarySupplierCodeRef || order.supplierCodeRef || '').trim());
+  if (!hasCode) return false;
+  const returned = order.codeReturnedToCustomer === true || order.codeReturnedToCtv === true;
+  return !returned;
+}
+
+export function formatPublicStaffTitle(rawTitle, staffRole = '') {
+  const original = sanitizeOpsText(rawTitle || '', 120);
+  const role = String(staffRole || '').trim().toLowerCase();
+  const isSalesRole = role === 'sales' || role === 'ops_sales' || role === 'sale';
+  if (!original) return isSalesRole ? 'Sales' : '';
+
+  const folded = original
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+  const isProbation = /\b(?:thu\s*viec|probation|thuc\s*tap|intern)\b/.test(folded);
+  const mentionsSales = /\b(?:sales?|nvkd|kinh\s*doanh|tu\s*van)\b/.test(folded);
+  const isManagerTitle = /\b(?:truong|manager|lead|leader|giam\s*doc|pho\s*phong|director|head|agm|ceo|founder)\b/.test(folded);
+
+  if (isProbation && !isManagerTitle && (mentionsSales || isSalesRole)) {
+    return 'Sales';
+  }
+  return original;
+}
+
+export function classifyDueStatusVn(dueDateIso, nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const todayVn = getVnDateParts(ms).isoDate;
+  const todayParts = parseIsoDateParts(todayVn);
+  const raw = String(dueDateIso || '').trim();
+  if (!raw || !todayParts) {
+    return { status: 'none', label: 'Chưa đặt hạn', daysRemaining: null, dueDateVn: '', todayVn };
+  }
+
+  let dueDateVn = '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    dueDateVn = raw;
+  } else {
+    const parsedMs = Date.parse(raw);
+    if (Number.isFinite(parsedMs)) {
+      dueDateVn = getVnDateParts(parsedMs).isoDate;
+    } else {
+      const p = parseIsoDateParts(raw);
+      if (p) dueDateVn = p.iso;
+    }
+  }
+  const dueParts = parseIsoDateParts(dueDateVn);
+  if (!dueParts) {
+    return { status: 'none', label: 'Chưa đặt hạn', daysRemaining: null, dueDateVn: '', todayVn };
+  }
+
+  const daysRemaining = Math.round((dueParts.ms - todayParts.ms) / 86400000);
+  if (daysRemaining < 0) {
+    return { status: 'overdue', label: 'Quá hạn', daysRemaining, dueDateVn, todayVn };
+  }
+  if (daysRemaining <= 3) {
+    return { status: 'due_soon', label: 'Sắp đến hạn', daysRemaining, dueDateVn, todayVn };
+  }
+  return { status: 'upcoming', label: 'Chưa đến hạn', daysRemaining, dueDateVn, todayVn };
+}
+
+export const computeDebtDueStatusVn = classifyDueStatusVn;
+
+export const SUPPORT_ROUTING_SLA_MINUTES = Object.freeze({
+  check_room: 30,
+  better_price: 30,
+  check_policy: 30,
+  other_support: 30,
+  add_price: 240,
+  feedback_web: 1440,
+  report_bug: 1440
+});
+
+export function resolveSupportSlaAndOwner(typeId, ctvAssignedSales = null, nowMs = Date.now()) {
+  const rawType = String(typeId || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const aliasMap = {
+    room_inquiry: 'check_room',
+    hoi_phong: 'check_room',
+    check_room: 'check_room',
+    better_price: 'better_price',
+    check_policy: 'check_policy',
+    other_support: 'other_support',
+    support: 'other_support',
+    ho_tro: 'other_support',
+    booking_support: 'other_support',
+    add_price: 'add_price',
+    add_hotel_price: 'add_price',
+    add_hotel: 'add_price',
+    missing_hotel: 'add_price',
+    them_gia_ks: 'add_price',
+    feedback_web: 'feedback_web',
+    web_feedback: 'feedback_web',
+    feedback: 'feedback_web',
+    gop_y: 'feedback_web',
+    report_bug: 'report_bug',
+    bug_report: 'report_bug',
+    bao_loi: 'report_bug'
+  };
+  const canonicalTypeId = aliasMap[rawType] || 'other_support';
+  const assignedEmail = typeof ctvAssignedSales === 'string'
+    ? ctvAssignedSales.trim().toLowerCase()
+    : String(ctvAssignedSales?.email || ctvAssignedSales?.salesEmail || '').trim().toLowerCase();
+  const baseMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const slaMinutes = SUPPORT_ROUTING_SLA_MINUTES[canonicalTypeId] || 30;
+  const slaDueAt = new Date(baseMs + slaMinutes * 60_000).toISOString();
+
+  // Strictly ONE single primary owner/recipientKey (ZERO duplicate bells)
+  if (canonicalTypeId === 'add_price') {
+    return {
+      typeId: canonicalTypeId,
+      category: CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK,
+      ownerTeam: 'product',
+      assignedOwnerEmail: '',
+      targetRole: 'ops_product',
+      recipientKey: 'role_ops_product',
+      ownerLabel: 'Phòng Sản phẩm',
+      slaMinutes,
+      slaDueAt
+    };
+  }
+  if (canonicalTypeId === 'feedback_web' || canonicalTypeId === 'report_bug') {
+    return {
+      typeId: canonicalTypeId,
+      category: CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK,
+      ownerTeam: 'web_admin',
+      assignedOwnerEmail: '',
+      targetRole: 'super_admin',
+      recipientKey: 'role_super_admin',
+      ownerLabel: 'Quản trị web / IT',
+      slaMinutes,
+      slaDueAt
+    };
+  }
+  if (canonicalTypeId === 'check_policy') {
+    if (assignedEmail) {
+      return {
+        typeId: canonicalTypeId,
+        category: CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK,
+        ownerTeam: 'sales',
+        assignedOwnerEmail: assignedEmail,
+        targetRole: 'sales',
+        recipientKey: assignedEmail,
+        ownerLabel: 'Sales phụ trách',
+        slaMinutes,
+        slaDueAt
+      };
+    }
+    return {
+      typeId: canonicalTypeId,
+      category: CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK,
+      ownerTeam: 'product',
+      assignedOwnerEmail: '',
+      targetRole: 'ops_product',
+      recipientKey: 'role_ops_product',
+      ownerLabel: 'Phòng Sản phẩm',
+      slaMinutes,
+      slaDueAt
+    };
+  }
+
+  const category = canonicalTypeId === 'check_room'
+    ? CTV_REQUEST_CATEGORIES.ROOM_INQUIRY
+    : CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK;
+  if (assignedEmail) {
+    return {
+      typeId: canonicalTypeId,
+      category,
+      ownerTeam: 'sales',
+      assignedOwnerEmail: assignedEmail,
+      targetRole: 'sales',
+      recipientKey: assignedEmail,
+      ownerLabel: 'Sales phụ trách',
+      slaMinutes,
+      slaDueAt
+    };
+  }
+  return {
+    typeId: canonicalTypeId,
+    category,
+    ownerTeam: 'manager_queue',
+    assignedOwnerEmail: '',
+    targetRole: 'ops_manager',
+    recipientKey: 'role_ops_manager',
+    ownerLabel: 'Hàng chờ Quản lý / CSKH',
+    slaMinutes,
+    slaDueAt
+  };
 }
 
 export function isQrEligibleAccountGroup(groupKey) {

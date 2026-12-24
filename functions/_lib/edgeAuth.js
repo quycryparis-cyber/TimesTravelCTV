@@ -4,6 +4,42 @@
  */
 
 export const PROD_ORIGIN = 'https://ctv.timestravel.vn';
+export const PILOT_PERSONA_HEADER = 'X-TT-Pilot-Persona';
+export const ALLOWED_PILOT_PERSONAS = Object.freeze([
+  'founder',
+  'accountant',
+  'manager',
+  'operator',
+  'product',
+  'sales',
+  'ctv'
+]);
+export const DEFAULT_CORS_ALLOW_HEADERS = 'Content-Type, Authorization, X-TT-Pilot-Persona';
+
+export function normalizePilotPersona(raw) {
+  return String(raw || '').trim().toLowerCase();
+}
+
+export function isAllowedPilotPersona(raw) {
+  const norm = normalizePilotPersona(raw);
+  return Boolean(norm && ALLOWED_PILOT_PERSONAS.includes(norm));
+}
+
+export function readPilotPersonaHeader(request) {
+  if (!request || typeof request.headers?.get !== 'function') return '';
+  return normalizePilotPersona(request.headers.get(PILOT_PERSONA_HEADER) || '');
+}
+
+export function buildStandardCorsHeaders(origin, methods = 'GET, POST, OPTIONS') {
+  if (!origin) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': methods,
+    'Access-Control-Allow-Headers': DEFAULT_CORS_ALLOW_HEADERS,
+    Vary: 'Origin'
+  };
+}
 export const SESSION_COOKIE_NAME = 'tt_ctv_sess';
 export const SESSION_TTL_SEC = 90 * 24 * 3600; // 90 days (Safari ITP safe via server HttpOnly cookie)
 export const REVOKED_ACCESS_CODES = Object.freeze(['MAIHAIDANG', 'TIMES160120']);
@@ -917,6 +953,8 @@ export async function verifyFirebaseIdTokenEdge(idToken, projectId = 'timestrave
     return null;
   }
 }
+
+export const verifyFirebaseIdToken = verifyFirebaseIdTokenEdge;
 
 async function resolveBearerCtvApprovalFromFirestore(uid, env, fetcher = fetch) {
   if (!uid || !env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {

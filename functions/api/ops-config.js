@@ -76,12 +76,30 @@ export async function onRequestOptions(context) {
 }
 
 function isStrictFounder(actor) {
-  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  if (!actor || isPilotPersonaReadOnly(actor) || actor.pilotPersonaActive) return false;
   return Boolean(
     actor.isSuperAdmin === true
     || actor.isFounderViewer === true
     || String(actor.staffRole || '').trim().toLowerCase() === 'founder'
   );
+}
+
+function assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders = {}) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (actor && (actor.pilotPersonaActive || actor.isPersonaPreview === true)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'PILOT_PERSONA_CONFIG_WRITE_FORBIDDEN',
+        reason: 'PERSONA_PREVIEW_READ_ONLY',
+        message: 'Chế độ xem thử vai trò (Persona) không được phép thay đổi cấu hình hệ thống.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+  return null;
 }
 
 function extractKillSwitchesFromDocs(config = {}, rawDocData = {}) {
@@ -316,7 +334,7 @@ function resolveOrderVnBookingInfo(order, nowIso, forceRealign = false) {
 }
 
 async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsHeaders) {
-  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
   if (personaBlock) return personaBlock;
   if (!actor.isSuperAdmin && !actor.isManager) {
     return jsonResponse(
@@ -589,7 +607,7 @@ async function handleRebuildOrderIndex(env, saToken, actor, body, fetcher, corsH
 }
 
 function canManageFinanceConfig(actor) {
-  return Boolean(actor && !isPilotPersonaReadOnly(actor) && (actor.isSuperAdmin || actor.isAccountant));
+  return Boolean(actor && !isPilotPersonaReadOnly(actor) && !actor.pilotPersonaActive && (actor.isSuperAdmin || actor.isAccountant));
 }
 
 function canViewFinanceConfig(actor) {
@@ -745,7 +763,7 @@ function validateAllowedMstLookupUrl(rawUrl, env = null) {
 }
 
 async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, corsHeaders) {
-  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
   if (personaBlock) return personaBlock;
 
   const patch = (body?.financeLiveConfig && typeof body.financeLiveConfig === 'object')
@@ -916,7 +934,7 @@ async function handleSaveFinanceLiveConfig(env, saToken, actor, body, fetcher, c
 }
 
 async function handleSaveSystemConfig(env, saToken, actor, body, fetcher, corsHeaders) {
-  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
   if (personaBlock) return personaBlock;
 
   const wantsBatch4SafetyMutation = (
@@ -1122,7 +1140,7 @@ async function handleSetKillSwitches(env, saToken, actor, body, fetcher, corsHea
 }
 
 async function handleUpdateCounterSeed(env, saToken, actor, body, fetcher, corsHeaders) {
-  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
   if (personaBlock) return personaBlock;
   if (!canManageFinanceConfig(actor)) {
     return jsonResponse(
@@ -1351,7 +1369,7 @@ async function handleGoLiveStatus(env, saToken, actor, body, fetcher, corsHeader
 }
 
 async function handlePromotePilotToLive(env, saToken, actor, body, fetcher, corsHeaders) {
-  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
   if (personaBlock) return personaBlock;
   if (!canManageFinanceConfig(actor)) {
     return jsonResponse(
@@ -1439,7 +1457,7 @@ async function handlePromotePilotToLive(env, saToken, actor, body, fetcher, cors
 }
 
 async function handleSeedPilotV684Demo(env, saToken, actor, fetcher, corsHeaders) {
-  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
   if (personaBlock) return personaBlock;
   const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher);
   if (sysCfg.activeDataEnv !== 'pilot') {
@@ -1784,7 +1802,7 @@ async function handleSeedPilotV684Demo(env, saToken, actor, fetcher, corsHeaders
  * - Deterministic 9xxx IDs written directly via tx.set (0 calls to nextOpsCounterInTx, 0 duplicate docs across 2-10 runs, < 16 subrequests)
  */
 async function handleSeedPilotThe14(env, saToken, actor, fetcher, corsHeaders) {
-  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
   if (personaBlock) return personaBlock;
   const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher);
   if (sysCfg.activeDataEnv !== 'pilot') {
