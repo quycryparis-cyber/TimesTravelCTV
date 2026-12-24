@@ -25,6 +25,9 @@ import {
   OPS_COLLECTIONS,
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
+  OPS_FUND_ACCOUNT_GROUPS,
+  OPS_SUPPLIER_FUND_OFFSET_GROUP,
+  normalizeFundAccountGroup,
   cleanOpsDocId,
   decodeOrderIndexEntry,
   formatCanonicalBranchCode,
@@ -33,6 +36,7 @@ import {
   isOrderExcludedFromReporting,
   computeActiveOrderMetricsForReporting
 } from '../_lib/opsSchema.js';
+import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
 import { isOrderHasCodeUnreturned } from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
@@ -65,7 +69,15 @@ import {
   OPEX_GROUP_LABELS,
   ACCOUNTING_IMPACTS,
   UNRESOLVED_LOYALTY_STATES,
+  RECONCILE_2027_V23_1_MAPPING,
+  DIRECTOR_DEBT_DEFAULT_PARTIES,
+  OPENING_BALANCE_STATUSES,
+  RESERVE_FUND_CODES_5,
+  REPORT_2027_7GROUPS_5COLS_SPEC,
   normalizeVoucherType,
+  normalizeReconcile2027Category,
+  computeDirectorDebtBalance,
+  computeReserveFundSummary,
   sanitizeExcelCellValue,
   computeThreeFinancialMetrics,
   computeCommissionForOrder,
@@ -511,6 +523,173 @@ function isPendingReceiptVoucher(v) {
   return code.startsWith('PTC');
 }
 
+function canActorViewDirectorDebt(actor) {
+  if (!actor) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.staffRole === 'founder'
+    || actor.isAccountant === true
+    || actor.isStrictAccountant === true
+  );
+}
+
+const REPORT_2027_REAL_SOURCE_IDS = Object.freeze(['COMPANY_BANK', 'PL_ACCOUNT', 'NTS_ACCOUNT', 'OTHER_SOURCE']);
+
+function resolveReportAccountGroupKey(record = {}) {
+  const raw = String(record.fundAccountGroup || record.accountGroup || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (raw === OPS_SUPPLIER_FUND_OFFSET_GROUP.key || raw === 'BU_TRU_QUY' || raw === 'BU_TRU_CONG_NO_QUY') {
+    return OPS_SUPPLIER_FUND_OFFSET_GROUP.key;
+  }
+  const cat30 = normalizeReconcile2027Category(record.category30 || '');
+  if (!raw && cat30?.isOffset) return OPS_SUPPLIER_FUND_OFFSET_GROUP.key;
+  const pmLower = String(record.paymentMethod || '').trim().toLowerCase();
+  if (pmLower === 'supplier_fund' || pmLower === 'supplier_fund_offset' || pmLower === 'bu_tru_quy') {
+    return OPS_SUPPLIER_FUND_OFFSET_GROUP.key;
+  }
+  if (REPORT_2027_REAL_SOURCE_IDS.includes(raw)) return raw;
+  if (!raw || raw === 'COMPANY_ACCOUNT' || raw === 'COMPANY' || raw === 'TK_CONG_TY') {
+    return pmLower === 'cash' ? 'OTHER_SOURCE' : 'COMPANY_BANK';
+  }
+  if (raw === 'PL' || raw === 'TK_PL') return 'PL_ACCOUNT';
+  if (raw === 'NTS' || raw === 'TK_NTS') return 'NTS_ACCOUNT';
+  const norm = normalizeFundAccountGroup(raw);
+  return REPORT_2027_REAL_SOURCE_IDS.includes(norm) ? norm : 'OTHER_SOURCE';
+}
+
+function buildAccountGroupBreakdown(vouchers = []) {
+  const realSources = {};
+  for (const src of RECONCILE_2027_V23_1_MAPPING.realSources) {
+    realSources[src.id] = {
+      id: src.id,
+      label: src.label,
+      allowQrAndQuote: src.allowQrAndQuote === true,
+      totalIn: 0,
+      totalOut: 0,
+      netFlow: 0,
+      count: 0
+    };
+  }
+  const supplierFundOffset = {
+    id: OPS_SUPPLIER_FUND_OFFSET_GROUP.key,
+    label: OPS_SUPPLIER_FUND_OFFSET_GROUP.label,
+    isBankSource: false,
+    excludedFromBankBalance: true,
+    totalIn: 0,
+    totalOut: 0,
+    netFlow: 0,
+    count: 0
+  };
+
+  for (const v of (Array.isArray(vouchers) ? vouchers : [])) {
+    if (!v || v.status === 'voided' || isFundTransferVoucher(v) || isPendingReceiptVoucher(v)) continue;
+    const vt = normalizeVoucherType(v.voucherType);
+    if (vt !== VOUCHER_TYPES.RECEIPT && vt !== VOUCHER_TYPES.PAYMENT) continue;
+    const amt = Math.max(0, Math.round(Number(v.amount) || 0));
+    if (amt <= 0) continue;
+    const grpKey = resolveReportAccountGroupKey(v);
+    const bucket = grpKey === OPS_SUPPLIER_FUND_OFFSET_GROUP.key
+      ? supplierFundOffset
+      : (realSources[grpKey] || realSources.OTHER_SOURCE);
+    if (vt === VOUCHER_TYPES.RECEIPT) bucket.totalIn += amt;
+    else bucket.totalOut += amt;
+    bucket.netFlow = bucket.totalIn - bucket.totalOut;
+    bucket.count += 1;
+  }
+
+  let realTotalIn = 0;
+  let realTotalOut = 0;
+  let realCount = 0;
+  for (const id of REPORT_2027_REAL_SOURCE_IDS) {
+    realTotalIn += realSources[id].totalIn;
+    realTotalOut += realSources[id].totalOut;
+    realCount += realSources[id].count;
+  }
+
+  return {
+    realSourceIds: [...REPORT_2027_REAL_SOURCE_IDS],
+    realSources,
+    realSourcesTotal: {
+      totalIn: realTotalIn,
+      totalOut: realTotalOut,
+      netFlow: realTotalIn - realTotalOut,
+      count: realCount
+    },
+    supplierFundOffset,
+    offsetSeparatedFromRealSources: true
+  };
+}
+
+function mapBranchTo2027Col(rawBranch) {
+  const s = String(rawBranch || '').trim();
+  if (!s) return 'HQ';
+  const f = foldVi(s).replace(/[^a-z0-9]+/g, ' ').trim();
+  if (f === 'hq' || f === 'tru so' || f === 'truso' || f === 'online') return 'HQ';
+  const canon = formatCanonicalBranchCode(s);
+  if (canon === 'VPPT') return 'VPPT';
+  if (canon === 'VPĐN') return 'VPDN';
+  if (canon === 'VPHN') return 'VPHN';
+  if (f.includes('phu tho') || f === 'vppt') return 'VPPT';
+  if (f.includes('da nang') || f === 'vpdn') return 'VPDN';
+  if (f.includes('ha noi') || f === 'vphn') return 'VPHN';
+  return 'HQ';
+}
+
+function makeEmptyFiveColRow() {
+  return { VPPT: 0, VPDN: 0, VPHN: 0, HQ: 0, TOTAL: 0 };
+}
+
+function addToFiveColRow(row, colKey, amount) {
+  const key = (colKey === 'VPPT' || colKey === 'VPDN' || colKey === 'VPHN' || colKey === 'HQ') ? colKey : 'HQ';
+  const amt = Math.round(Number(amount) || 0);
+  row[key] += amt;
+  row.TOTAL = row.VPPT + row.VPDN + row.VPHN + row.HQ;
+}
+
+function resolveVoucherAmountForPeriod2027(v, period) {
+  const amt = Math.max(0, Math.round(Number(v.amount) || 0));
+  if (amt <= 0) return 0;
+  const schedule = Array.isArray(v.allocationSchedule) && v.allocationSchedule.length > 1
+    ? v.allocationSchedule
+    : null;
+  if (schedule && period && period.periodType !== 'all') {
+    let sliceTotal = 0;
+    for (const item of schedule) {
+      const ym = String(item?.ym || '').trim();
+      if (!ym) continue;
+      if (matchesPeriod(`${ym}-01`, period)) {
+        sliceTotal += Math.max(0, Math.round(Number(item.amount) || 0));
+      }
+    }
+    return sliceTotal;
+  }
+  const refDate = toVnIsoDate(v.benefitMonth ? `${String(v.benefitMonth).slice(0, 7)}-01` : (v.voucherDate || v.createdAt || ''));
+  return matchesPeriod(refDate, period) ? amt : 0;
+}
+
+function resolveCategory30IdForReport(v) {
+  const explicit = normalizeReconcile2027Category(v.category30 || '');
+  if (explicit) return explicit.id;
+  const bc = String(v.businessCategory || '').trim().toUpperCase();
+  const og = String(v.opexGroup || '').trim().toUpperCase();
+  if (bc === 'OPEX_MARKETING' || og === OPEX_GROUPS.MARKETING) return 'MARKETING';
+  if (bc === 'OPEX_SALARY' || og === OPEX_GROUPS.SALARY) return 'LUONG_BAO_HIEM';
+  if (bc === 'OPEX_OFFICE' || og === OPEX_GROUPS.OFFICE) return 'VAN_PHONG_DICH_VU';
+  if (bc === 'OPEX_OTHER' || og === OPEX_GROUPS.OTHER) return 'CHI_PHI_KHAC';
+  if (bc === 'CUSTOMER_REFUND') return 'HOAN_TIEN_KHACH';
+  if (bc === 'ORDER_SUPPLIER_PAYMENT') return 'THANH_TOAN_NCC';
+  if (bc === 'SUPPLIER_REFUND') return 'HOAN_TIEN_NCC';
+  return '';
+}
+
+function normalizeDirectorPartyKeyReport(raw) {
+  return foldVi(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+}
+
 function periodKeyMatchesFilter(rawPeriodKey, period) {
   if (!period || period.periodType === 'all') return true;
   const key = String(rawPeriodKey || '').trim().toUpperCase();
@@ -899,6 +1078,10 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
       accountingGrossProfit: null
     };
 
+  const accountGroupBreakdown = (perms.canViewFinancialColumns && perms.canSeeActualPaid)
+    ? buildAccountGroupBreakdown(filteredVouchers)
+    : null;
+
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
@@ -923,6 +1106,7 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
     metrics,
     confirmedCashFlow,
     businessPnl,
+    accountGroupBreakdown,
     cancelledOrdersSummary,
     closureStatus,
     carryForwardAdjustments,
@@ -3769,6 +3953,373 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   }
 }
 
+/**
+ * v6.8.36 (Batch 2): Read-only 7-group x 5-office (VPPT, VPĐN, VPHN, Trụ sở, Tổng cộng) x planned/actual 2027 Report.
+ * Rules:
+ *   - Marketing aggregates Voucher + CTV/Sales points + MARKETING vouchers and EXPLICITLY excludes commissions.
+ *   - Reserve Fund accruals shown in separate read-only reserveFundsSummary and STRICTLY excluded from accounting profit & 1% Lan Anh commission.
+ *   - Marks formulaStatus: 'PENDING_LAN_ANH_CONFIRMATION' (awaiting EXT6 sign-off).
+ *   - RBAC: Sales/CTV receive 403 when requesting Director Debt details and stripped directorDebtSummary: null.
+ */
+async function handleReport2027SevenGroups(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const canViewDirectorDebt = canActorViewDirectorDebt(actor);
+  if (
+    !canViewDirectorDebt
+    && (
+      body?.includeDirectorDebtDetails === true
+      || String(body?.section || '').trim().toLowerCase() === 'director_debt'
+    )
+  ) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'DIRECTOR_DEBT_FORBIDDEN',
+        message: 'Vai trò Sales/CTV không có quyền xem chi tiết Công nợ Giám đốc.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const clamped = resolveClampedFilters(actor, body);
+  const perms = resolveFinancialPermissions(actor);
+  const period = parsePeriodFilter(body);
+  const yearStr = period.year ? String(period.year) : '2027';
+  const monthFilterStr = (period.periodType === 'month' && period.year && period.month)
+    ? `${period.year}-${String(period.month).padStart(2, '0')}`
+    : '';
+
+  const reserveCfgDocId = cleanOpsDocId(`reserve_fund_2027_${targetEnv}`, 64);
+  const directorMetaDocId = cleanOpsDocId(`director_debt_meta_${targetEnv}`, 64);
+
+  const [
+    orderRows,
+    voucherRows,
+    fundLedgerRows,
+    salesPointsRows,
+    reserveCfgSnap,
+    directorMetaSnap
+  ] = await Promise.all([
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
+    perms.canViewFinancialColumns
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher)
+      : Promise.resolve([]),
+    perms.canViewFinancialColumns
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, fetcher, 3, 300).catch(() => [])
+      : Promise.resolve([]),
+    perms.canViewFinancialColumns
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.SALES_POINTS_LEDGER, fetcher, 3, 300).catch(() => [])
+      : Promise.resolve([]),
+    perms.canViewFinancialColumns
+      ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, reserveCfgDocId, fetcher).catch(() => null)
+      : Promise.resolve(null),
+    canViewDirectorDebt
+      ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, directorMetaDocId, fetcher).catch(() => null)
+      : Promise.resolve(null)
+  ]);
+
+  const groupRowsMap = new Map();
+  const categoryToGroupId = new Map();
+  for (const g of REPORT_2027_7GROUPS_5COLS_SPEC.groups) {
+    groupRowsMap.set(g.id, {
+      id: g.id,
+      order: g.order,
+      label: g.label,
+      categoryIds: [...g.categoryIds],
+      ...(g.excludesCommissions ? { excludesCommissions: true } : {}),
+      ...(g.reserveAffectsAccountingProfit === false ? { reserveAffectsAccountingProfit: false } : {}),
+      planned: makeEmptyFiveColRow(),
+      actual: makeEmptyFiveColRow()
+    });
+    for (const cid of g.categoryIds) {
+      categoryToGroupId.set(cid, g.id);
+    }
+  }
+
+  // Optional planned numbers from body.plannedByGroup or config
+  const plannedInput = (body?.plannedByGroup && typeof body.plannedByGroup === 'object')
+    ? body.plannedByGroup
+    : (config?.financeLiveConfig?.report2027PlannedByGroup || {});
+  for (const [gId, colMap] of Object.entries(plannedInput)) {
+    const gRec = groupRowsMap.get(gId);
+    if (!gRec || !colMap || typeof colMap !== 'object') continue;
+    for (const colKey of ['VPPT', 'VPDN', 'VPHN', 'HQ']) {
+      if (colMap[colKey] !== undefined && colMap[colKey] !== null) {
+        addToFiveColRow(gRec.planned, colKey, Math.max(0, Math.round(Number(colMap[colKey]) || 0)));
+      }
+    }
+  }
+
+  // 1. Orders: Revenue & Gross Profit + Voucher/CTV discounts (Marketing)
+  const filteredOrders = [];
+  let voucherDiscountVnd = 0;
+  let ctvLoyaltyPointsVnd = 0;
+  let totalOrderGrossProfit = 0;
+
+  for (const row of orderRows) {
+    const d = row?.data || {};
+    const orderCode = String(d.orderCode || row.id || '').trim().toUpperCase();
+    if (!orderCode) continue;
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    const order = { ...d, orderCode, dataEnv: recEnv };
+    if (!matchesActorAndFilters(actor, order, clamped)) continue;
+    if (isOrderInactive(order)) continue;
+    const refDate = toVnIsoDate(order.checkIn || order.bookedDate || order.createdAt || '');
+    if (!matchesPeriod(refDate, period)) continue;
+    filteredOrders.push(order);
+
+    const colKey = mapBranchTo2027Col(order.branchCode || order.branch || '');
+    const gp = (Number(order.netMissingCount || 0) === 0 && order.orderProfit !== null && order.orderProfit !== undefined)
+      ? Math.round(Number(order.orderProfit) || 0)
+      : 0;
+    if (perms.canViewFinancialColumns) {
+      addToFiveColRow(groupRowsMap.get('REVENUE_AND_GROSS_PROFIT').actual, colKey, gp);
+      totalOrderGrossProfit += gp;
+    }
+
+    const vDisc = Math.max(0, Math.round(Number(order.voucherDiscountVnd ?? order.voucherDiscount ?? 0) || 0));
+    if (perms.canViewFinancialColumns && vDisc > 0) {
+      voucherDiscountVnd += vDisc;
+      addToFiveColRow(groupRowsMap.get('MARKETING').actual, colKey, vDisc);
+    }
+    const ctvPtsVnd = Math.max(0, Math.round(Number(order.ctvPointsValueVnd ?? order.loyaltyPointsCostVnd ?? 0) || 0));
+    if (perms.canViewFinancialColumns && ctvPtsVnd > 0) {
+      ctvLoyaltyPointsVnd += ctvPtsVnd;
+      addToFiveColRow(groupRowsMap.get('MARKETING').actual, colKey, ctvPtsVnd);
+    }
+  }
+
+  // 2. Sales QR / CTV points ledger -> Group 4 MARKETING (never commissions)
+  let salesQrPointsVnd = 0;
+  if (perms.canViewFinancialColumns) {
+    for (const row of salesPointsRows) {
+      const e = row?.data || {};
+      if (e.dataEnv && (e.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      const refDate = toVnIsoDate(e.periodKey ? `${String(e.periodKey).slice(0, 7)}-01` : (e.createdAt || ''));
+      if (!matchesPeriod(refDate, period)) continue;
+      const ptsDelta = Math.round(Number(e.pointsDelta) || 0);
+      if (ptsDelta === 0) continue;
+      const valVnd = ptsDelta * SALES_POINTS_RULES.POINT_VALUE_VND;
+      salesQrPointsVnd += valVnd;
+      const colKey = mapBranchTo2027Col(e.branchCode || e.branch || '');
+      addToFiveColRow(groupRowsMap.get('MARKETING').actual, colKey, valVnd);
+    }
+  }
+
+  // 3. Vouchers -> Groups 2..7 + accountGroupBreakdown (explicitly keeping COMMISSIONS separate from MARKETING & excluding RESERVE_FUND from accounting profit)
+  const confirmedVouchersInPeriod = [];
+  let marketingVouchersVnd = 0;
+  let commissionsTotalVnd = 0;
+  let operatingExpenseExclReserve = 0;
+
+  if (perms.canViewFinancialColumns) {
+    for (const row of voucherRows) {
+      const v = { voucherId: row.id, ...(row?.data || {}) };
+      const recEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
+      if (recEnv !== targetEnv || v.status === 'voided') continue;
+      if (isFundTransferVoucher(v) || isPendingReceiptVoucher(v)) continue;
+      if (v.adjustmentKind === 'PERIOD_ADJUSTMENT' && v.status !== 'APPROVED') continue;
+
+      const effectiveAmt = resolveVoucherAmountForPeriod2027(v, period);
+      if (effectiveAmt <= 0) continue;
+      confirmedVouchersInPeriod.push(v);
+
+      const cat30Id = resolveCategory30IdForReport(v);
+      if (!cat30Id) continue;
+      // Reserve fund vouchers NEVER affect accounting profit or 1% Lan Anh commission
+      if (cat30Id === 'QUY_DU_PHONG') continue;
+
+      const colKey = mapBranchTo2027Col(v.branchOffice || v.branch || '');
+      if (cat30Id === 'HOA_HONG_SALES_CTV') {
+        commissionsTotalVnd += effectiveAmt;
+        addToFiveColRow(groupRowsMap.get('COMMISSIONS').actual, colKey, effectiveAmt);
+        operatingExpenseExclReserve += effectiveAmt;
+        continue;
+      }
+      if (cat30Id === 'MARKETING') {
+        marketingVouchersVnd += effectiveAmt;
+        addToFiveColRow(groupRowsMap.get('MARKETING').actual, colKey, effectiveAmt);
+        operatingExpenseExclReserve += effectiveAmt;
+        continue;
+      }
+
+      const targetGroupId = categoryToGroupId.get(cat30Id);
+      if (targetGroupId && targetGroupId !== 'REVENUE_AND_GROSS_PROFIT') {
+        addToFiveColRow(groupRowsMap.get(targetGroupId).actual, colKey, effectiveAmt);
+        if (['PAYROLL_AND_INSURANCE', 'OFFICE_AND_OPERATIONS', 'FINANCE_TAX_AND_OTHER'].includes(targetGroupId)) {
+          const vt = normalizeVoucherType(v.voucherType);
+          if (vt === VOUCHER_TYPES.PAYMENT) {
+            operatingExpenseExclReserve += effectiveAmt;
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Reserve Fund (5 DP codes) — strictly read-only management block, EXCLUDED from accounting profit & 1% Lan Anh commission
+  let reserveFundsSummary = null;
+  if (perms.canViewFinancialColumns) {
+    const rawBudgets = reserveCfgSnap?.data?.budgets && typeof reserveCfgSnap.data.budgets === 'object'
+      ? reserveCfgSnap.data.budgets
+      : {};
+    const annualBudgets = {};
+    for (const def of RESERVE_FUND_CODES_5) {
+      const val = rawBudgets[def.code];
+      annualBudgets[def.code] = (val === null || val === undefined || val === '') ? null : Math.max(0, Math.round(Number(val) || 0));
+    }
+    const reserveTxRows = [];
+    for (const row of fundLedgerRows) {
+      const d = row?.data || {};
+      const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+      if (recEnv !== targetEnv) continue;
+      if (String(d.ledgerType || '').toUpperCase() !== 'RESERVE_FUND_DP') continue;
+      if (String(d.status || 'active').toLowerCase() === 'voided') continue;
+      reserveTxRows.push({ ledgerEntryId: String(d.ledgerEntryId || row.id || ''), ...d });
+    }
+    reserveFundsSummary = computeReserveFundSummary(annualBudgets, reserveTxRows, monthFilterStr || yearStr);
+    // Reflect actual reserve spend in Group 7 management display ONLY (never deducted from accounting profit!)
+    if (reserveFundsSummary.totals.totalActualNetSpend > 0) {
+      addToFiveColRow(
+        groupRowsMap.get('RESERVE_AND_PARTNER_SETTLEMENT').actual,
+        'HQ',
+        reserveFundsSummary.totals.totalActualNetSpend
+      );
+    }
+  }
+
+  // 5. Director Debt summary — strictly Accountant & Founder ONLY; NULL for Sales/Manager/CTV
+  let directorDebtSummary = null;
+  if (canViewDirectorDebt) {
+    const metaPartiesRaw = Array.isArray(directorMetaSnap?.data?.parties) ? directorMetaSnap.data.parties : [];
+    const partyMetaByKey = new Map();
+    for (const p of metaPartiesRaw) {
+      if (!p || typeof p !== 'object') continue;
+      const key = normalizeDirectorPartyKeyReport(p.partyKey || p.name || '');
+      if (key) partyMetaByKey.set(key, p);
+    }
+    for (const defName of DIRECTOR_DEBT_DEFAULT_PARTIES) {
+      const key = normalizeDirectorPartyKeyReport(defName);
+      if (!partyMetaByKey.has(key)) {
+        partyMetaByKey.set(key, {
+          partyKey: key,
+          name: defName,
+          hidden: false,
+          openingBalance: 0,
+          openingBalanceStatus: OPENING_BALANCE_STATUSES.PENDING_VERIFICATION
+        });
+      }
+    }
+
+    let totalOpening = 0;
+    let totalPrincipalIn = 0;
+    let totalPrincipalOut = 0;
+    let totalInterestIn = 0;
+    let totalInterestOut = 0;
+    for (const p of partyMetaByKey.values()) {
+      totalOpening += Math.round(Number(p.openingBalance) || 0);
+    }
+    for (const row of fundLedgerRows) {
+      const d = row?.data || {};
+      const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+      if (recEnv !== targetEnv || String(d.status || 'active').toLowerCase() === 'voided') continue;
+      const isDir = String(d.ledgerType || '').toUpperCase() === 'DIRECTOR_DEBT'
+        || foldVi(d.fundLabel || '').includes('cong no linh huy');
+      if (!isDir) continue;
+      const amt = Math.max(0, Math.round(Number(d.amount) || 0));
+      const dir = String(d.direction || 'IN').trim().toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+      if (d.isInterest === true) {
+        if (dir === 'IN') totalInterestIn += amt;
+        else totalInterestOut += amt;
+      } else {
+        if (dir === 'IN') totalPrincipalIn += amt;
+        else totalPrincipalOut += amt;
+      }
+    }
+    const bal = computeDirectorDebtBalance({
+      openingBalance: totalOpening,
+      totalPrincipalIn,
+      totalPrincipalOut,
+      totalInterestIn,
+      totalInterestOut
+    });
+    directorDebtSummary = {
+      partyCount: partyMetaByKey.size,
+      ...bal
+    };
+  }
+
+  const groups = REPORT_2027_7GROUPS_5COLS_SPEC.groups.map((g) => {
+    const rec = groupRowsMap.get(g.id);
+    const variance = {
+      VPPT: rec.actual.VPPT - rec.planned.VPPT,
+      VPDN: rec.actual.VPDN - rec.planned.VPDN,
+      VPHN: rec.actual.VPHN - rec.planned.VPHN,
+      HQ: rec.actual.HQ - rec.planned.HQ,
+      TOTAL: rec.actual.TOTAL - rec.planned.TOTAL
+    };
+    return { ...rec, variance };
+  });
+
+  const totalMarketingVnd = marketingVouchersVnd + voucherDiscountVnd + salesQrPointsVnd + ctvLoyaltyPointsVnd;
+  const operatingProfitBeforeReserve = perms.canViewFinancialColumns
+    ? (totalOrderGrossProfit - operatingExpenseExclReserve - voucherDiscountVnd - salesQrPointsVnd - ctvLoyaltyPointsVnd)
+    : null;
+  const accountingProfitSummary = perms.canViewFinancialColumns
+    ? {
+        orderGrossProfit: totalOrderGrossProfit,
+        operatingExpenseExclReserve: operatingExpenseExclReserve + voucherDiscountVnd + salesQrPointsVnd + ctvLoyaltyPointsVnd,
+        operatingProfitBeforeReserve,
+        reservePlannedAccrualExcluded: reserveFundsSummary?.totals?.totalPlannedBudget || 0,
+        reserveActualSpendExcluded: reserveFundsSummary?.totals?.totalActualNetSpend || 0,
+        accountingProfit: operatingProfitBeforeReserve,
+        lanAnhCommissionBase: operatingProfitBeforeReserve,
+        lanAnhCommissionRatePct: 1,
+        lanAnhCommissionEstimated: operatingProfitBeforeReserve > 0 ? Math.round(operatingProfitBeforeReserve * 0.01) : 0,
+        reserveExcludedFromProfitAndLanAnh: true
+      }
+    : null;
+
+  const accountGroupBreakdown = (perms.canViewFinancialColumns && perms.canSeeActualPaid)
+    ? buildAccountGroupBreakdown(confirmedVouchersInPeriod)
+    : null;
+
+  return jsonResponse({
+    ok: true,
+    readOnly: true,
+    dataEnv: targetEnv,
+    scope: clamped.scope,
+    permissions: perms,
+    period,
+    specVersion: REPORT_2027_7GROUPS_5COLS_SPEC.version,
+    formulaStatus: 'PENDING_LAN_ANH_CONFIRMATION',
+    marketingExcludesCommissions: true,
+    reserveExcludedFromProfitAndLanAnh: true,
+    columns: REPORT_2027_7GROUPS_5COLS_SPEC.columns,
+    modes: REPORT_2027_7GROUPS_5COLS_SPEC.modes,
+    modeLabels: REPORT_2027_7GROUPS_5COLS_SPEC.modeLabels,
+    groups,
+    marketingBreakdown: perms.canViewFinancialColumns
+      ? {
+          marketingVouchersVnd,
+          voucherDiscountVnd,
+          salesQrPointsVnd,
+          ctvLoyaltyPointsVnd,
+          totalMarketingVnd,
+          commissionsExcludedVnd: commissionsTotalVnd,
+          marketingExcludesCommissions: true
+        }
+      : null,
+    accountingProfitSummary,
+    reserveFundsSummary,
+    directorDebtSummary,
+    accountGroupBreakdown
+  }, 200, corsHeaders);
+}
+
 /* ==================== ENTRYPOINT ==================== */
 
 export async function onRequestPost(context) {
@@ -3850,6 +4401,9 @@ export async function onRequestPost(context) {
         fetcher,
         corsHeaders
       );
+    }
+    if (action === 'report_2027_seven_groups') {
+      return await handleReport2027SevenGroups(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
