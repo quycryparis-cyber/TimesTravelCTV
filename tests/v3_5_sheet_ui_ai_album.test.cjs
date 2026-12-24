@@ -87,7 +87,8 @@ test('v3.5 AI Photo Helper (0đ): Prompt frame, 5 multi-AI targets, URL parser, 
   const html = read(__pRepo("index.html"));
   // v4.8 Mục #21: AI photo prompt banner removed from hotel detail page; AI helper stays in DesignStudio/Admin only
   assert.doesNotMatch(bh, /Bạn có muốn bổ sung ảnh vào album không/);
-  assert.match(p4, /canManagePhotos=\(\)=>Boolean\(fbUserState\.isSuperAdmin\|\|fbUserState\.isAdmin\|\|fbUserState\.staffRole==='sales'\|\|fbUserState\.staffRole==='product_staff'\)/);
+  // Updated per The 20 #8/#13.1: canManagePhotos requires isEffectiveAdminSession(), revokes sales, requires explicit design_media/edit_hotel_sync for product_staff
+  assert.match(p4, /const canManagePhotos=\(\)=>Boolean\([\s\S]*?isEffectiveAdminSession\(\)[\s\S]*?fbUserState\.staffRole!=='sales'[\s\S]*?fbUserState\.staffRole==='product_staff'/);
   assert.match(ds, /Chỉ hiện KS thiếu ảnh \(<3 ảnh/);
   assert.match(html, /id="tt-ai-photo-modal"/);
 });

@@ -1309,7 +1309,7 @@ export function mountVisualEditor(ctx = {}) {
         };
         bd.append(btn('+ Thêm nút bấm', () => {
           if (blk.buttons.length >= 4) return;
-          blk.buttons.push({ label: 'Nút hành động mới', style: 'soft', actionType: 'url', value: 'https://www.timestravel.vn' });
+          blk.buttons.push({ label: 'Nút hành động mới', style: 'soft', actionType: 'url', value: 'https://timestravel.vn' });
           saveZone();
           drawBtns();
         }, 'action p4primary'));

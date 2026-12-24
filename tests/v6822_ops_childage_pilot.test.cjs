@@ -437,17 +437,36 @@ test('v6.8.22 [B1-OPS-5] OpsWorkspaceApp preserves CTV persona on Pilot exit and
   assert.equal(win.sessionStorage.getItem('tt_ops_pilot_env'), 'pilot');
   assert.equal(events.some((e) => e && e.persona === 'ctv' && e.env === 'pilot'), true);
 
-  // pilot5.js helpers recognize CTV Pilot persona & allow sample request ONLY on Pilot
+  // Updated per The 20 #8/#13.1: pilot5.js createPilotSampleRequest calls real API via OpsClient and only succeeds after receiving a real server requestId
   assert.equal(pilotMod.isPilotCtvPersonaActive({ dataEnv: 'pilot', persona: 'ctv', isSuperAdmin: true }), true);
-  const okSample = pilotMod.createPilotSampleRequest({ dataEnv: 'pilot', persona: 'ctv', isSuperAdmin: true });
+  const okSample = await pilotMod.createPilotSampleRequest({
+    dataEnv: 'pilot',
+    persona: 'ctv',
+    isSuperAdmin: true,
+    opsClient: {
+      async createPilotSampleRequest(payload) {
+        return {
+          ok: true,
+          requestId: 'pilot_req_real_001',
+          requestCode: 'TEST-PILOT-001',
+          assignedSalesEmail: payload.assignedSalesEmail || '',
+          assignedSalesName: payload.assignedSalesName || 'Chờ phân công',
+          assignmentStatus: payload.assignmentStatus || 'UNASSIGNED',
+          status: 'Mới nhận',
+          bellNotified: true
+        };
+      }
+    }
+  });
   assert.equal(okSample.ok, true);
+  assert.equal(okSample.requestId, 'pilot_req_real_001');
   assert.equal(okSample.record.label, 'TEST');
   assert.equal(okSample.record.dataEnv, 'pilot');
   assert.equal(okSample.record.isPilotTest, true);
 
   // Live environment: persona cleared/ignored & sample request strictly blocked!
   assert.equal(pilotMod.isPilotCtvPersonaActive({ dataEnv: 'live', persona: 'ctv', isSuperAdmin: true }), false);
-  const blockedLive = pilotMod.createPilotSampleRequest({ dataEnv: 'live', persona: 'ctv', isSuperAdmin: true });
+  const blockedLive = await pilotMod.createPilotSampleRequest({ dataEnv: 'live', persona: 'ctv', isSuperAdmin: true });
   assert.equal(blockedLive.ok, false);
   assert.equal(blockedLive.blocked, true);
   assert.equal(blockedLive.error, 'PILOT_ONLY_BLOCKED');

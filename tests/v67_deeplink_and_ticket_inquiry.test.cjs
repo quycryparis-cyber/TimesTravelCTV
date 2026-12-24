@@ -480,10 +480,10 @@ test('v6.7 [12/15]: Sticky Backbar & exitGuard wire ticketSelectedId and tryStep
 
 test('v6.7 [13/15]: 5 Callbacks & canManagePhotos contract preserved verbatim in prompt4.js', () => {
   const p4 = readText('assets', 'prompt4.js');
-  // 1. Protect v3_5_sheet_ui_ai_album.test.cjs:90 exact expression
-  assert.match(p4, /const canManagePhotos=\(\)=>Boolean\(fbUserState\.isSuperAdmin\|\|fbUserState\.isAdmin\|\|fbUserState\.staffRole==='sales'\|\|fbUserState\.staffRole==='product_staff'\);/);
-  // 2. canManageVoucherCatalog
-  assert.match(p4, /canManageVoucherCatalog:\(\)=>canManageVoucherCatalog\(fbUserState\)/);
+  // Updated per The 20 #8/#13.1: canManagePhotos locks out CTV Pilot/roleplay via isEffectiveAdminSession(), revokes sales, requires explicit design_media/edit_hotel_sync for product_staff
+  assert.match(p4, /const canManagePhotos=\(\)=>Boolean\([\s\S]*?isEffectiveAdminSession\(\)[\s\S]*?fbUserState\.staffRole!=='sales'[\s\S]*?fbUserState\.staffRole==='product_staff'/);
+  // 2. canManageVoucherCatalog (Updated per The 20 #8/#13.1: gated by isEffectiveAdminSession())
+  assert.match(p4, /canManageVoucherCatalog:\(\)=>isEffectiveAdminSession\(\)&&canManageVoucherCatalog\(fbUserState\)/);
   // 3. onSaveVoucherCatalog calls fsClient.saveVoucherCatalog + refresh({force:true})
   assert.match(p4, /onSaveVoucherCatalog:async\(cfg\)=>\{[\s\S]*?fsClient\.saveVoucherCatalog\(cfg,tok\)[\s\S]*?await refresh\(\{force:true\}\)/);
   // 4. onSaveHotelPhotoOrder uses Zero-Wipe patchHotelMediaEntry + refresh({force:true}) + 403 Vietnamese error for sales

@@ -226,7 +226,7 @@ export function buildActionPickerControl({
       targetSlot.append(l);
     } else {
       const metaMap = {
-        url: ['Đường dẫn Web', 'https://www.timestravel.vn'],
+        url: ['Đường dẫn Web', 'https://timestravel.vn'],
         zalo: ['Số Zalo hoặc link zalo.me', '0969024222 hoặc https://zalo.me/...'],
         tel: ['Số điện thoại gọi nhanh', '0969024222'],
         copy: ['Nội dung sao chép khi bấm', 'Nhập mã ưu đãi hoặc thông tin…']
