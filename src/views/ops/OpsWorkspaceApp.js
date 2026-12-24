@@ -166,10 +166,11 @@ export const OPS_FINANCE_4ZONE_DEEP_LINKS = Object.freeze({
 
 const MANAGEMENT_MENU_SPECS = Object.freeze([
   { route: 'allotment-rooming', label: 'Quỹ Ôm & Rooming' },
-  { route: 'kpi', label: 'Chỉ tiêu KPI' },
+  { route: 'kpi', label: 'Thiết lập KPI tháng' },
   { route: 'go-live', label: 'Cài đặt & Go-Live' },
   { route: 'staff', label: 'Nhân viên' },
-  { route: 'loyalty', label: 'Điểm & Hạng CTV' }
+  { route: 'loyalty', label: 'Điểm & Hạng CTV' },
+  { route: 'email-signature', label: 'Chữ ký email', group: 'Cài đặt cá nhân' }
 ]);
 
 const PILOT_PERSONA_SPECS = Object.freeze([
@@ -212,7 +213,8 @@ const ALL_OPS_ROUTES = new Set([
   'kpi',
   'go-live',
   'loyalty',
-  'allotment-rooming'
+  'allotment-rooming',
+  'email-signature'
 ]);
 
 export function formatUnifiedCtvReqBadgeCount(counts) {
@@ -404,8 +406,42 @@ function canAccessFinanceSubTab(subTab, actor) {
   return true;
 }
 
+export function canAccessKpiMenuRoute(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona) {
+    if (persona === 'accountant' || persona === 'sales' || persona === 'ctv' || persona === 'product' || persona === 'operator') {
+      return false;
+    }
+    if (persona === 'founder' || persona === 'manager') {
+      return true;
+    }
+  }
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (
+    (actor.isStrictAccountant === true || role === 'accountant' || role === 'ops_accountant' || role === 'payment_accountant' || role === 'internal_accountant' || role === 'sales' || role === 'ctv')
+    && actor.isSuperAdmin !== true
+    && actor.isFounderViewer !== true
+    && actor.isFounder !== true
+    && actor.isManager !== true
+    && actor.isAdmin !== true
+  ) {
+    return false;
+  }
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || actor.isManager === true
+    || actor.isAdmin === true
+    || ['super_admin', 'superadmin', 'founder', 'director', 'ceo', 'agm', 'manager', 'ops_manager', 'admin'].includes(role)
+  );
+}
+
 function canAccessManagementRoute(route, actor) {
   const r = String(route || '').toLowerCase();
+  const persona = String(actor?.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'ctv') return false;
   if (r === 'allotment-rooming') {
     // v6.8.31: Quỹ Ôm & Rooming List accessible to internal staff on /KLV (Sales, Operator, Product, Manager, Accountant, Founder).
     return Boolean(
@@ -422,6 +458,19 @@ function canAccessManagementRoute(route, actor) {
     // v6.8.13 (#9): menu visible to every internal staff actor; the API applies RBAC 3 tiers (Sales self / Manager branch / Founder-Admin all).
     return Boolean(actor?.email || actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isManager || actor?.isAccountant);
   }
+  if (r === 'email-signature') {
+    // v6.8.41 (T22-M04): Cài đặt cá nhân -> Chữ ký email accessible to every authenticated internal staff member
+    return Boolean(
+      actor?.email
+      || actor?.isSuperAdmin
+      || actor?.isFounderViewer
+      || actor?.isManager
+      || actor?.isAccountant
+      || actor?.isSales
+      || actor?.isProduct
+      || actor?.isOperator
+    );
+  }
   if (r === 'staff') {
     return actor?.canViewStaff === true;
   }
@@ -429,7 +478,7 @@ function canAccessManagementRoute(route, actor) {
     return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isFounderViewer);
   }
   if (r === 'kpi') {
-    return Boolean(actor?.isSuperAdmin || actor?.isManager || actor?.isAccountant || actor?.isFounderViewer);
+    return canAccessKpiMenuRoute(actor);
   }
   return false;
 }
@@ -510,10 +559,15 @@ function makeCssKey(href) {
     .replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
+const OPS_WORKSPACE_LAZY_CSS_URLS = Object.freeze([
+  ...OPS_STYLESHEET_URLS,
+  './assets/ops-quick-v9.css'
+]);
+
 function ensureOpsStylesheets(doc) {
   const head = doc.head || doc.getElementsByTagName('head')[0];
   if (!head) return;
-  for (const href of OPS_STYLESHEET_URLS) {
+  for (const href of OPS_WORKSPACE_LAZY_CSS_URLS) {
     const key = makeCssKey(href);
     const existing = head.querySelector(`link[data-tt-ops-css="${key}"]`)
       || head.querySelector(`link[rel="stylesheet"][href="${href}"]`);
@@ -726,6 +780,7 @@ function normalizeRoute(route) {
   }
   if (r === 'director-debt') return 'director_debt';
   if (r === 'reserve-funds') return 'reserve_funds';
+  if (r === 'email-signature' || r === 'email_signature' || r === 'chu-ky-email') return 'email-signature';
   if (ALL_OPS_ROUTES.has(r)) return r;
   return 'dashboard';
 }
@@ -836,6 +891,8 @@ export async function openOpsWorkspace({
   let currentRouteParams = params && typeof params === 'object' ? { ...params } : {};
   let activeFinanceSubTab = 'vouchers';
   let currentCleanup = null;
+  const navHistoryStack = [];
+  let hasMountedInitialRoute = false;
   let bootstrapData = preloadedBootstrap && typeof preloadedBootstrap === 'object' ? preloadedBootstrap : null;
   let effectiveActor = actor && typeof actor === 'object' ? { ...actor } : {};
   if (bootstrapData?.actor && typeof bootstrapData.actor === 'object') {
@@ -984,7 +1041,7 @@ export async function openOpsWorkspace({
 
   function hasDirtyOpsWork() {
     if (isClosed) return false;
-    const isFormRoute = ['quick-order', 'create-order', 'email-preview', 'order-detail'].includes(currentRoute);
+    const isFormRoute = ['quick-order', 'create-order', 'email-preview', 'order-detail', 'email-signature'].includes(currentRoute);
     const hasOpenModal = Boolean(rootEl.querySelector('.ops-modal'));
     if (!isFormRoute && !hasOpenModal) return false;
     const fields = collectOpsDomFormFields(viewHost);
@@ -1026,9 +1083,28 @@ export async function openOpsWorkspace({
     doc.body.classList?.remove?.('auth-locked');
   }
 
-  // 1. Topbar
+  // 1. Topbar (v6.8.41 T21-M13: Back button sát trái thanh /KLV)
   const topbar = doc.createElement('header');
   topbar.className = 'ops-topbar';
+
+  const topbarLeft = doc.createElement('div');
+  topbarLeft.className = 'ops-topbar-left';
+
+  const topbarBackBtn = doc.createElement('button');
+  topbarBackBtn.type = 'button';
+  topbarBackBtn.className = 'ops-topbar-back-btn';
+  topbarBackBtn.setAttribute('data-ops-back-btn', 'true');
+  topbarBackBtn.setAttribute('aria-label', 'Quay lại');
+  topbarBackBtn.disabled = true;
+  topbarBackBtn.hidden = true;
+  topbarBackBtn.appendChild(createNavIconSvg(doc, 'back'));
+  const topbarBackLbl = doc.createElement('span');
+  topbarBackLbl.className = 'ops-topbar-back-lbl';
+  topbarBackLbl.textContent = 'Quay lại';
+  topbarBackBtn.appendChild(topbarBackLbl);
+  topbarBackBtn.addEventListener('click', () => {
+    handleGoBack();
+  });
 
   const brandWrap = doc.createElement('div');
   brandWrap.className = 'ops-brand-wrap';
@@ -1039,6 +1115,7 @@ export async function openOpsWorkspace({
   brandSub.className = 'ops-brand-sub';
   brandSub.textContent = 'KHU LÀM VIỆC';
   brandWrap.append(brandMark, brandSub);
+  topbarLeft.append(topbarBackBtn, brandWrap);
 
   // Uniform 5-item Desktop Primary Nav (exact order: Dashboard -> Nha cung cap -> Don hang -> Them don -> Tai chinh)
   const desktopNav = doc.createElement('nav');
@@ -1208,7 +1285,7 @@ export async function openOpsWorkspace({
   exitBtn.addEventListener('click', () => closeWorkspace());
 
   topbarRight.append(ctvReqQuickBtn, overdue30mBtn, notiWrap, manageWrap, actorChip, exitBtn);
-  topbar.append(brandWrap, desktopNav, topbarRight);
+  topbar.append(topbarLeft, desktopNav, topbarRight);
 
   // 2. Pilot / Preview Banner
   const pilotBanner = doc.createElement('div');
@@ -1606,6 +1683,98 @@ export async function openOpsWorkspace({
     manageBtn.setAttribute('aria-expanded', String(nextOpen));
   });
 
+  function syncBackButtonState() {
+    const empty = navHistoryStack.length === 0;
+    topbarBackBtn.disabled = empty;
+    topbarBackBtn.hidden = empty;
+    topbarBackBtn.setAttribute('data-history-depth', String(navHistoryStack.length));
+  }
+
+  function ensureBottomNavIntegrity() {
+    if (isClosed) return;
+    if (bottomNav.parentNode !== rootEl || bottomNav.previousSibling !== mainEl) {
+      if (toastStack.parentNode === rootEl) {
+        rootEl.insertBefore(bottomNav, toastStack);
+      } else {
+        rootEl.appendChild(bottomNav);
+      }
+    }
+    bottomNav.hidden = false;
+    if (bottomNav.style.display === 'none') bottomNav.style.removeProperty('display');
+    if (bottomNav.style.visibility === 'hidden') bottomNav.style.removeProperty('visibility');
+  }
+
+  function cloneHistoryParams(obj) {
+    if (!obj || typeof obj !== 'object') return {};
+    try {
+      return JSON.parse(JSON.stringify(obj));
+    } catch (_) {
+      return { ...obj };
+    }
+  }
+
+  function serializeNavKey(route, routeParams) {
+    try {
+      return `${normalizeRoute(route)}::${JSON.stringify(routeParams || {})}`;
+    } catch (_) {
+      return normalizeRoute(route);
+    }
+  }
+
+  function closeTopmostModalIfOpen() {
+    const backdrops = rootEl.querySelectorAll('.ops-modal-backdrop, .tt-ol-modal-backdrop');
+    if (!backdrops.length) return false;
+    const topBackdrop = backdrops[backdrops.length - 1];
+    const closeCtrl = topBackdrop.querySelector('.ops-modal-close, [data-action="close-modal"], [data-action="close-ctv-reply-modal"]');
+    if (closeCtrl && typeof closeCtrl.click === 'function') {
+      closeCtrl.click();
+    } else if (topBackdrop.parentNode) {
+      topBackdrop.parentNode.removeChild(topBackdrop);
+    }
+    return true;
+  }
+
+  async function handleGoBack() {
+    if (isClosed) return false;
+    // 1. Close open top popovers first
+    if (!notiPop.hidden || !managePop.hidden) {
+      closeTopPopovers();
+      return true;
+    }
+    // 2. Close open modal before popping navigation history
+    if (closeTopmostModalIfOpen()) {
+      return true;
+    }
+    if (navHistoryStack.length === 0) {
+      syncBackButtonState();
+      return false;
+    }
+    // 3. Dirty-guard warning when leaving form with unsaved input
+    if (hasDirtyOpsWork()) {
+      const confirmFn = typeof ctx.confirmDiscardChanges === 'function'
+        ? ctx.confirmDiscardChanges
+        : (typeof globalThis?.window?.confirm === 'function'
+          ? (msg) => globalThis.window.confirm(msg)
+          : null);
+      if (confirmFn) {
+        const confirmed = Boolean(confirmFn('Bạn đang có dữ liệu chưa lưu. Bạn có chắc muốn quay lại và bỏ các thay đổi chưa lưu?'));
+        if (!confirmed) return false;
+      }
+    }
+    const prev = navHistoryStack.pop();
+    syncBackButtonState();
+    if (!prev) return false;
+    if (prev.ordersFilter && typeof prev.ordersFilter === 'object') {
+      ctx.__opsOrderListState = { ...prev.ordersFilter };
+      sharedUiState.ordersFilter = { ...prev.ordersFilter };
+    }
+    await navigate(prev.route, prev.params || {}, {
+      isBack: true,
+      restoreScrollTop: Number(prev.scrollTop) || 0
+    });
+    return true;
+  }
+
   function syncManagementMenu() {
     managePop.innerHTML = '';
     const allowedItems = MANAGEMENT_MENU_SPECS.filter((spec) => canAccessManagementRoute(spec.route, effectiveActor));
@@ -1615,7 +1784,16 @@ export async function openOpsWorkspace({
       manageBtn.setAttribute('aria-expanded', 'false');
       return;
     }
+    let lastGroup = '';
     for (const spec of allowedItems) {
+      if (spec.group && spec.group !== lastGroup) {
+        lastGroup = spec.group;
+        const grpLbl = doc.createElement('div');
+        grpLbl.className = 'ops-manage-group-lbl';
+        grpLbl.setAttribute('data-manage-group', spec.group);
+        grpLbl.textContent = spec.group;
+        managePop.appendChild(grpLbl);
+      }
       const itemBtn = doc.createElement('button');
       itemBtn.type = 'button';
       itemBtn.setAttribute('role', 'menuitem');
@@ -1791,6 +1969,7 @@ export async function openOpsWorkspace({
 
     syncManagementMenu();
     syncPilotPersonaBar();
+    ensureBottomNavIntegrity();
 
     for (const [r, btn] of desktopNavBtns.entries()) {
       btn.hidden = !canAccessOpsRoute(r, effectiveActor);
@@ -2115,10 +2294,31 @@ export async function openOpsWorkspace({
     return maybeCleanup;
   }
 
-  async function navigate(route, routeParams = {}) {
+  async function navigate(route, routeParams = {}, navOpts = {}) {
     if (isClosed) return;
     const seq = ++routeSeq;
     closeTopPopovers();
+
+    const nextRoute = normalizeRoute(route);
+    const nextParams = routeParams && typeof routeParams === 'object' ? { ...routeParams } : {};
+
+    // Push previous screen onto navHistoryStack unless going back or replacing initial screen
+    if (hasMountedInitialRoute && !navOpts?.isBack && !navOpts?.replaceHistory) {
+      const prevKey = serializeNavKey(currentRoute, currentRouteParams);
+      const nextKey = serializeNavKey(nextRoute, nextParams);
+      if (prevKey !== nextKey) {
+        navHistoryStack.push({
+          route: currentRoute,
+          params: cloneHistoryParams(currentRouteParams),
+          activeFinanceSubTab,
+          ordersFilter: ctx.__opsOrderListState
+            ? { ...ctx.__opsOrderListState }
+            : (sharedUiState.ordersFilter ? { ...sharedUiState.ordersFilter } : null),
+          scrollTop: mainEl.scrollTop || 0
+        });
+        if (navHistoryStack.length > 30) navHistoryStack.shift();
+      }
+    }
 
     // Save scroll position when leaving orders list so returning restores exact view
     if (currentRoute === 'orders') {
@@ -2126,8 +2326,11 @@ export async function openOpsWorkspace({
     }
 
     runCleanup();
-    currentRoute = normalizeRoute(route);
-    currentRouteParams = routeParams && typeof routeParams === 'object' ? { ...routeParams } : {};
+    currentRoute = nextRoute;
+    currentRouteParams = nextParams;
+    hasMountedInitialRoute = true;
+    syncBackButtonState();
+    ensureBottomNavIntegrity();
     updateActiveNav(currentRoute);
 
     const financeDeepLink = resolveFinanceDeepLink(currentRoute, currentRouteParams);
@@ -2301,6 +2504,28 @@ export async function openOpsWorkspace({
           viewHost.appendChild(fallback);
           return;
         }
+      } else if (currentRoute === 'email-signature') {
+        // v6.8.41 (T22-M04): lazy dynamic import only (0 KB in CTV portal) with safe try/catch fallback
+        doc.body.classList?.remove?.('auth-locked');
+        try {
+          const mod = await import('./OpsEmailSignatureView.js');
+          if (seq !== routeSeq || isClosed) return;
+          const fn = mod?.renderOpsEmailSignatureView || mod?.mountOpsEmailSignatureView || mod?.default;
+          if (typeof fn === 'function') {
+            maybeCleanup = await fn(viewHost, ctx, routeParams);
+          } else {
+            throw new Error('EMAIL_SIGNATURE_VIEW_UNAVAILABLE');
+          }
+        } catch (sigErr) {
+          if (seq !== routeSeq || isClosed) return;
+          viewHost.innerHTML = '';
+          const fallback = doc.createElement('div');
+          fallback.className = 'ops-alert ops-alert-amber';
+          fallback.setAttribute('data-email-signature-fallback', 'true');
+          fallback.textContent = `Trình cài đặt Chữ ký email đang được đồng bộ (${sigErr?.message || 'module tạm thời chưa sẵn sàng'}).`;
+          viewHost.appendChild(fallback);
+          return;
+        }
       } else if (currentRoute === 'staff') {
         try {
           const { mountOpsStaffView } = await import('./OpsStaffView.js');
@@ -2333,11 +2558,19 @@ export async function openOpsWorkspace({
       }
 
       currentCleanup = cleanupFn;
+      ensureBottomNavIntegrity();
 
-      if (currentRoute === 'orders' && sharedUiState.ordersScrollTop > 0) {
-        requestAnimationFrame(() => {
-          mainEl.scrollTop = sharedUiState.ordersScrollTop;
-        });
+      const targetScroll = navOpts?.isBack && Number.isFinite(Number(navOpts.restoreScrollTop))
+        ? Math.max(0, Number(navOpts.restoreScrollTop))
+        : (currentRoute === 'orders' && sharedUiState.ordersScrollTop > 0 ? sharedUiState.ordersScrollTop : 0);
+
+      if (targetScroll > 0) {
+        mainEl.scrollTop = targetScroll;
+        if (typeof globalThis.requestAnimationFrame === 'function') {
+          globalThis.requestAnimationFrame(() => {
+            if (!isClosed) mainEl.scrollTop = targetScroll;
+          });
+        }
       } else {
         mainEl.scrollTop = 0;
       }
@@ -2392,6 +2625,9 @@ export async function openOpsWorkspace({
   const onOpsForceLogoutCleanup = () => {
     clearAllPwaDraftsOnLogout();
   };
+  const onViewportChange = () => {
+    ensureBottomNavIntegrity();
+  };
 
   doc.addEventListener('keydown', onKeyDown);
   doc.addEventListener('click', onDocClick);
@@ -2402,6 +2638,8 @@ export async function openOpsWorkspace({
     globalThis.window.addEventListener('tt-ops-ctv-req-counts-sync', onUnifiedCtvCountsSync);
     globalThis.window.addEventListener('tt-ctv-requests-count-sync', onUnifiedCtvCountsSync);
     globalThis.window.addEventListener('times-account-locked', onOpsForceLogoutCleanup);
+    globalThis.window.addEventListener('resize', onViewportChange);
+    globalThis.window.addEventListener('orientationchange', onViewportChange);
   }
 
   function closeWorkspace() {
@@ -2426,6 +2664,8 @@ export async function openOpsWorkspace({
       globalThis.window.removeEventListener('tt-ops-ctv-req-counts-sync', onUnifiedCtvCountsSync);
       globalThis.window.removeEventListener('tt-ctv-requests-count-sync', onUnifiedCtvCountsSync);
       globalThis.window.removeEventListener('times-account-locked', onOpsForceLogoutCleanup);
+      globalThis.window.removeEventListener('resize', onViewportChange);
+      globalThis.window.removeEventListener('orientationchange', onViewportChange);
     }
     if (rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
     doc.body.style.overflow = prevBodyOverflow;
@@ -2463,6 +2703,8 @@ export async function openOpsWorkspace({
     getHotelRoomTypes,
     navigate,
     onNavigate: navigate,
+    goBack: handleGoBack,
+    getNavHistoryLength: () => navHistoryStack.length,
     onOpenOrderDetail: (orderCode, extra = {}) => navigate('order-detail', { orderCode, ...extra }),
     onOpenDetailedOrder: (prefill = {}) => navigate('create-order', prefill),
     onHandoffToDetailed: (prefill = {}) => navigate('create-order', prefill),
@@ -2563,6 +2805,8 @@ export async function openOpsWorkspace({
     rootEl,
     ctx,
     navigate,
+    goBack: handleGoBack,
+    getNavHistoryLength: () => navHistoryStack.length,
     close: closeWorkspace,
     refreshNotifications: refreshOpsNotifications,
     refreshUnifiedCtvReqBadge

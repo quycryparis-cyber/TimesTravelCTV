@@ -152,10 +152,13 @@ test('v6.8.38 [1/5] Smart Dashboard 3 roles: Founder & Accountant see separated 
   });
   await tick(60);
 
-  // Founder view renders Smart Dashboard, switcher, business debts & separated Công nợ Giám đốc
+  // Founder view renders compact Dashboard (no big navy banner, no dark hero), lens dropdown, business debts & separated Công nợ Giám đốc
   assert.ok(founderHost.querySelector('[data-smart-dashboard="1"]'));
   assert.equal(founderHost.querySelector('[data-smart-dashboard="1"]').getAttribute('data-smart-role-view'), 'founder');
-  assert.ok(founderHost.querySelector('[data-smart-role-switcher="1"]'), 'Founder sees 3-role quick switcher');
+  assert.equal(founderHost.querySelector('.ops-smart-header'), null, 'Big navy banner removed in v6.8.41 T22-M02');
+  assert.equal(founderHost.querySelector('.ops-dash-hero-dark'), null, 'Duplicate dark hero removed in v6.8.41 T22-M02');
+  const lensSelect = founderHost.querySelector('select[data-smart-role-switcher="1"]');
+  assert.ok(lensSelect, 'Founder sees compact 3-role lens dropdown');
   assert.ok(founderHost.querySelector('[data-smart-business-debt-group="1"]'), 'Business debt group rendered');
   const dirRowFounder = founderHost.querySelector('[data-smart-director-debt-row="1"]');
   assert.ok(dirRowFounder, 'Founder MUST see separated Công nợ Giám đốc row');
@@ -164,8 +167,9 @@ test('v6.8.38 [1/5] Smart Dashboard 3 roles: Founder & Accountant see separated 
   const founderRevText = founderHost.querySelector('[data-drilldown-key="revenue"] .ops-smart-kpi-val').textContent.trim();
   const founderProfitText = founderHost.querySelector('[data-drilldown-key="profit"] .ops-smart-kpi-val').textContent.trim();
 
-  // Switch Founder -> Accountant: core numbers match 100% and Công nợ Giám đốc stays visible
-  founderHost.querySelector('[data-smart-role-btn="accountant"]').click();
+  // Switch Founder -> Accountant via compact lens dropdown: core numbers match 100% and Công nợ Giám đốc stays visible
+  lensSelect.value = 'accountant';
+  lensSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
   await tick(60);
   assert.equal(smartCalls[smartCalls.length - 1].roleView, 'accountant');
   assert.equal(founderHost.querySelector('[data-smart-dashboard="1"]').getAttribute('data-smart-role-view'), 'accountant');
@@ -174,7 +178,9 @@ test('v6.8.38 [1/5] Smart Dashboard 3 roles: Founder & Accountant see separated 
   assert.ok(founderHost.querySelector('[data-smart-director-debt-row="1"]'), 'Accountant view MUST see Công nợ Giám đốc');
 
   // Switch Founder -> Sales preview: Công nợ Giám đốc disappears completely
-  founderHost.querySelector('[data-smart-role-btn="sales"]').click();
+  const lensSelect2 = founderHost.querySelector('select[data-smart-role-switcher="1"]');
+  lensSelect2.value = 'sales';
+  lensSelect2.dispatchEvent(new win.Event('change', { bubbles: true }));
   await tick(60);
   assert.equal(founderHost.querySelector('[data-smart-director-debt-row="1"]'), null, 'Sales preview MUST hide Công nợ Giám đốc');
   assert.equal(founderHost.textContent.includes('Công nợ Giám đốc'), false, 'Sales preview MUST NOT contain Công nợ Giám đốc text');
@@ -354,7 +360,7 @@ test('v6.8.38 [3/5] Single Web KPI entry point: missing KPI renders "Chưa giao 
   assert.equal(salesHost.querySelector('[data-action="open-smart-kpi-modal"]'), null, 'Sales MUST NOT see Thiết lập KPI tháng button');
   cleanupSales();
 
-  // 2. Manager: sees "Thiết lập KPI tháng", opens modal, enters (Mã NV: '003', VPĐN, 250_000_000), saves via saveKpiTargets
+  // 2. Manager: KPI setup moved to Menu Quản lý -> Thiết lập KPI tháng; opening modal via openKpiModal saves via saveKpiTargets
   const saveCalls = [];
   const mgrHost = doc.createElement('div');
   doc.body.appendChild(mgrHost);
@@ -362,19 +368,11 @@ test('v6.8.38 [3/5] Single Web KPI entry point: missing KPI renders "Chưa giao 
     doc,
     actor: { email: 'mgr@timestravel.vn', name: 'Quản lý ĐN', staffRole: 'manager', isManager: true, branchCode: 'VPĐN' },
     client: {
-      getSmartDashboard: async () => makeSmartFixture({ roleView: 'founder', kpiTargetVnd: null }),
-      getWorkspaceDashboard: async () => ({
-        ok: true,
-        viewMode: 'manager',
-        ym: '2026-12',
-        heroOrderProfit: { value: 50_000_000, completeNetOrdersCount: 5, totalOrdersCount: 5 },
-        finance4Groups: {},
-        branchProfitBreakdown: [],
-        attentionPoints: { items: [] },
+      getSmartDashboard: async () => ({
+        ...makeSmartFixture({ roleView: 'founder', kpiTargetVnd: null }),
         topStaff: [
           { staffId: '003', staffName: 'Trần A', staffEmail: 'a@timestravel.vn', branchCode: 'VPĐN', kpiTargetVnd: null, kpiPercent: null, orderProfit: 12_000_000, ordersCount: 4 }
-        ],
-        topCustomers: []
+        ]
       }),
       listKpiTargets: async () => ({
         ok: true,
@@ -385,25 +383,20 @@ test('v6.8.38 [3/5] Single Web KPI entry point: missing KPI renders "Chưa giao 
       saveKpiTargets: async (payload) => {
         saveCalls.push(payload);
         return { ok: true, ym: payload.ym, targetCount: payload.targets.length };
-      },
-      getHotelRoomNightsReport: async () => ({ ok: true, rows: [], months: [] })
+      }
     },
     onNavigate: () => {},
     onToast: () => {}
-  });
-  await tick(60);
+  }, { openKpiModal: true });
+  await tick(80);
 
   // Staff leaderboard row shows "Chưa giao KPI"
   assert.ok(mgrHost.querySelector('[data-top-staff-card="true"]').textContent.includes('Chưa giao KPI'));
-
-  const openModalBtn = mgrHost.querySelector('[data-action="open-smart-kpi-modal"]');
-  assert.ok(openModalBtn, 'Manager MUST see Thiết lập KPI tháng button');
-  assert.equal(openModalBtn.textContent.trim(), 'Thiết lập KPI tháng');
-  openModalBtn.click();
-  await tick(60);
+  // Dashboard header no longer renders duplicate KPI button (moved to Menu Quản lý)
+  assert.equal(mgrHost.querySelector('[data-action="open-smart-kpi-modal"]'), null);
 
   const modal = mgrHost.querySelector('[data-smart-kpi-modal="1"]');
-  assert.ok(modal, 'Single KPI modal opens on click');
+  assert.ok(modal, 'Single KPI modal opens cleanly when triggered via openKpiModal');
 
   const row0 = modal.querySelector('[data-kpi-modal-row="0"]');
   assert.ok(row0);

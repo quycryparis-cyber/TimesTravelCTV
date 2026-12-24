@@ -80,6 +80,8 @@
 
   position: fixed;
   inset: 0;
+  height: 100vh;
+  height: 100dvh;
   z-index: 9990;
   display: flex;
   flex-direction: column;
@@ -366,11 +368,12 @@
 
 /* ==================== MAIN CONTAINER ==================== */
 .ops-main {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
-  padding: 16px 14px 86px;
+  padding: 16px 14px 24px;
 }
 
 .ops-view-host {
@@ -391,14 +394,12 @@
   margin: 0 auto;
 }
 
-/* ==================== MOBILE BOTTOM NAV (Uniform 5 items, 320px safe) ==================== */
+/* ==================== MOBILE BOTTOM NAV (v6.8.41 T21-M13: Flex-child position:relative outside main.ops-main) ==================== */
 .ops-bottom-nav {
-  flex-shrink: 0;
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  flex: 0 0 auto;
+  position: relative;
   z-index: 9992;
+  width: 100%;
   background: var(--ops-card);
   border-top: 1px solid var(--ops-border);
   padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
@@ -2353,7 +2354,8 @@ body.tt-ops-modal-open,
   }
 }
 
-@media (min-width: 900px) {
+/* Unified single breakpoint 1024px for Desktop vs Mobile bottom nav (v6.8.41 T21-M13) */
+@media (min-width: 1024px) {
   .ops-desktop-nav {
     display: flex;
   }
@@ -2364,6 +2366,10 @@ body.tt-ops-modal-open,
 
   .ops-bottom-nav {
     display: none;
+  }
+
+  .ops-topbar-back-lbl {
+    display: inline;
   }
 }
 
@@ -3732,4 +3738,184 @@ body.tt-ops-modal-open,
     left: 10px;
     right: 10px;
   }
+}
+
+/* ==================== v6.8.41: TOPBAR BACK BUTTON (T21-M13), COMPACT DASHBOARD HEADER (T22-M02), MISSING DATE & PENDING PRICE BADGES (T22-M01G/M04) ==================== */
+#tt-ops-root .ops-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-topbar-back-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 10px;
+  border: 1px solid var(--ops-border-strong);
+  background: var(--ops-card);
+  color: var(--ops-ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+#tt-ops-root .ops-topbar-back-btn:hover:not(:disabled) {
+  border-color: var(--ops-brand);
+  background: var(--ops-brand-soft);
+  color: var(--ops-brand);
+}
+
+#tt-ops-root .ops-topbar-back-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.ops-topbar-back-lbl {
+  display: none;
+}
+
+#tt-ops-root .ops-manage-group-lbl {
+  padding: 6px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ops-muted);
+  border-top: 1px solid var(--ops-border);
+  margin-top: 4px;
+}
+
+/* Compact 1-line Dashboard Header on light page background (NO navy banner, NO dark hero) */
+#tt-ops-root .ops-dash-compact-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 2px 0 4px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+#tt-ops-root .ops-dash-compact-left {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-dash-compact-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--ops-ink, #111827);
+  letter-spacing: -0.015em;
+}
+
+#tt-ops-root .ops-dash-updated-at {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ops-muted, #6B7280);
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-dash-compact-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#tt-ops-root .ops-dash-lens-select {
+  min-height: 34px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--ops-border-strong, #D6CEC4);
+  background: var(--ops-card, #FFFFFF);
+  color: var(--ops-ink, #111827);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-dash-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid var(--ops-border-strong, #D6CEC4);
+  background: var(--ops-card, #FFFFFF);
+  color: var(--ops-ink-soft, #374151);
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+#tt-ops-root .ops-dash-refresh-btn:hover:not(:disabled) {
+  border-color: var(--ops-accent, #C86D51);
+  background: var(--ops-accent-soft, #FDF3EF);
+  color: var(--ops-accent-dark, #A9553B);
+}
+
+#tt-ops-root .ops-dash-refresh-btn.is-loading svg {
+  animation: ops-spin 0.8s linear infinite;
+}
+
+@keyframes ops-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Prominent orange Missing Date & Pending Price badges (T22-M01G & T22-M04) */
+#tt-ops-root .ops-missing-date-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #FFF7ED;
+  color: #C2410C;
+  border: 1px solid #FDBA74;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-pending-price-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #FFFBEB;
+  color: #B45309;
+  border: 1px solid #FCD34D;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-dash-breakdown-card {
+  background: var(--ops-card, #FFFFFF);
+  border: 1px solid var(--ops-border, #E8E2DA);
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+
+#tt-ops-root .ops-dash-breakdown-scroll {
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 8px;
 }

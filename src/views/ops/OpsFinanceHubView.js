@@ -63,11 +63,11 @@ export const FINANCE_HUB_4_ZONES = Object.freeze([
     id: 'reports',
     legacyKey: 'reports',
     label: 'Báo cáo',
-    desc: 'Chỉ đọc tổng hợp: Quỹ dự phòng (5 mã DP), Báo cáo 2027 (7 nhóm x 5 cột), dòng tiền',
+    desc: 'Chỉ đọc tổng hợp: Báo cáo (Mẫu 6) + Xuất Excel, Quỹ dự phòng (5 mã DP) & Báo cáo 2027 (7 nhóm x 5 cột)',
     readOnly: true,
     subTabs: Object.freeze([
       Object.freeze({ id: 'report_2027_dp', label: 'Báo cáo 2027 & Quỹ dự phòng' }),
-      Object.freeze({ id: 'bi_dashboard', label: 'Tổng quan BI & Xuất Excel' })
+      Object.freeze({ id: 'bi_dashboard', label: 'Báo cáo (Mẫu 6) & Xuất Excel' })
     ])
   })
 ]);
@@ -370,8 +370,8 @@ function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}) {
     const wantsPayroll = sec === 'payroll' || sec === 'luong' || sub === 'payroll_multi_period' || sub === 'payroll' || sub === 'multi_period_cost';
     return { zone: 'payroll_commissions', subTab: wantsPayroll ? 'payroll_multi_period' : 'commissions' };
   }
-  if (sec === 'reports' || sec === 'baocao' || sec === 'report' || sec === 'reserve_funds' || sec === 'report_2027') {
-    const wantsBi = sub === 'bi_dashboard' || sub === 'bi';
+  if (sec === 'reports' || sec === 'baocao' || sec === 'report' || sec === 'reserve_funds' || sec === 'report_2027' || sec === 'mau6' || sec === 'finance_report') {
+    const wantsBi = sub === 'bi_dashboard' || sub === 'bi' || sub === 'mau6' || sub === 'finance_report' || sec === 'mau6' || sec === 'finance_report';
     return { zone: 'reports', subTab: wantsBi ? 'bi_dashboard' : 'report_2027_dp' };
   }
   return { zone: 'hub', subTab: '' };
@@ -1994,12 +1994,18 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         zoneId: 'reports',
         legacyModuleKey: 'reports',
         title: 'Báo cáo',
-        desc: 'Chỉ đọc tổng hợp: Quỹ dự phòng (5 mã DP) & Báo cáo 2027 (7 nhóm x 5 cột)',
+        desc: 'Chỉ đọc tổng hợp: Báo cáo (Mẫu 6) + Xuất Excel, Quỹ dự phòng (5 mã DP) & Báo cáo 2027',
         badgeText: 'Chỉ đọc',
         badgeTone: 'is-emerald',
         iconTone: 'is-mint',
         iconKind: 'reports',
-        subShortcuts: []
+        subShortcuts: [
+          {
+            subTab: 'bi_dashboard',
+            label: 'Báo cáo (Mẫu 6) & Xuất Excel',
+            onClick: () => openSection('reports', { subTab: 'bi_dashboard' })
+          }
+        ]
       }
     ];
 

@@ -55,7 +55,7 @@ const STATUS_OPTIONS = Object.freeze([
   { value: 'send_error', label: 'Cần xử lý / Gửi lỗi' }
 ]);
 
-const DEFAULT_BRANCHES = Object.freeze(['Hà Nội', 'Đà Nẵng', 'Phú Thọ']);
+const DEFAULT_BRANCHES = Object.freeze(['Trụ sở', 'Hà Nội', 'Đà Nẵng', 'Phú Thọ', 'Online']);
 
 const ACCOUNT_GROUP_OPTIONS = Object.freeze([
   { value: 'COMPANY_ACCOUNT', label: 'Công ty', fullLabel: 'Tài khoản công ty', bit: 1 },
@@ -161,7 +161,9 @@ function formatDateDesktopRange(checkIn, checkOut) {
 }
 
 function resolveHotelStayRange(order) {
-  if (!order || typeof order !== 'object') return { checkIn: '', checkOut: '' };
+  if (!order || typeof order !== 'object') return { checkIn: '', checkOut: '', serviceDate: '' };
+  const topServiceDate = String(order.serviceDate || order.useDate || '').trim().slice(0, 10);
+  const validTopServiceDate = /^\d{4}-\d{2}-\d{2}$/.test(topServiceDate) ? topServiceDate : '';
   if (Array.isArray(order.items) && order.items.length > 0) {
     const activeHotels = order.items.filter((it) => {
       if (!it) return false;
@@ -175,8 +177,9 @@ function resolveHotelStayRange(order) {
       : order.items.filter((it) => it && String(it.itemStatus || it.status || '').toLowerCase() !== 'cancelled');
     const ins = pool.map((it) => String(it.checkIn || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
     const outs = pool.map((it) => String(it.checkOut || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
-    if (ins.length > 0 || outs.length > 0) {
-      return { checkIn: ins[0] || '', checkOut: outs[outs.length - 1] || '' };
+    const svcs = pool.map((it) => String(it.serviceDate || it.useDate || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    if (ins.length > 0 || outs.length > 0 || svcs.length > 0) {
+      return { checkIn: ins[0] || '', checkOut: outs[outs.length - 1] || '', serviceDate: svcs[0] || validTopServiceDate };
     }
   }
   const activeIns = Array.isArray(order.activeHotelCheckIns)
@@ -191,7 +194,7 @@ function resolveHotelStayRange(order) {
   const maxOut = (order.hotelCheckOutMax && /^\d{4}-\d{2}-\d{2}$/.test(order.hotelCheckOutMax))
     ? order.hotelCheckOutMax
     : (activeOuts[activeOuts.length - 1] || order.checkOut || '');
-  return { checkIn: minIn, checkOut: maxOut };
+  return { checkIn: minIn, checkOut: maxOut, serviceDate: validTopServiceDate };
 }
 
 function resolveSupplierCodeDisplay(order) {
@@ -208,15 +211,18 @@ function resolveSupplierCodeDisplay(order) {
 }
 
 function resolveOrderProfit(order) {
+  if (order?.pricingStatus === 'PENDING_PRICE' || order?.isPendingPrice === true || order?.totalReceivable === null) {
+    return { isPendingPrice: true, isMissing: false, value: null };
+  }
   if (Number(order?.netMissingCount || 0) > 0) {
-    return { isMissing: true, value: null };
+    return { isPendingPrice: false, isMissing: true, value: null };
   }
   if (typeof order?.orderProfit === 'number' && Number.isFinite(order.orderProfit)) {
-    return { isMissing: false, value: Math.round(order.orderProfit) };
+    return { isPendingPrice: false, isMissing: false, value: Math.round(order.orderProfit) };
   }
   const tr = Math.max(0, Math.round(Number(order?.totalReceivable) || 0));
   const tp = Math.max(0, Math.round(Number(order?.totalPayable) || 0));
-  return { isMissing: false, value: tr - tp };
+  return { isPendingPrice: false, isMissing: false, value: tr - tp };
 }
 
 function formatCanonicalBranchCode(rawBranch) {
@@ -224,6 +230,7 @@ function formatCanonicalBranchCode(rawBranch) {
   if (!raw) return '';
   const folded = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (folded === 'ONLINE') return 'ONLINE';
+  if (folded === 'HQ' || folded === 'HO' || folded === 'TRUSO' || folded === 'HEADOFFICE' || folded.includes('TRUSO')) return 'HQ';
   if (folded === 'VPDN' || folded === 'DN' || folded.includes('DANANG')) return 'VPĐN';
   if (folded === 'VPPT' || folded === 'PT' || folded.includes('PHUTHO') || folded.includes('VIETTRI')) return 'VPPT';
   if (folded === 'VPHN' || folded === 'HN' || folded.includes('HANOI')) return 'VPHN';
@@ -232,11 +239,13 @@ function formatCanonicalBranchCode(rawBranch) {
 
 function formatBranchLabel(branch) {
   const canonical = formatCanonicalBranchCode(branch);
+  if (canonical === 'HQ') return 'Trụ sở';
   return canonical || String(branch || '').trim();
 }
 
 function formatOfficeDisplay(rawBranch, rawBranchCode) {
   const canonical = formatCanonicalBranchCode(rawBranchCode || rawBranch || '');
+  if (canonical === 'HQ') return 'Trụ sở';
   if (canonical === 'VPĐN') return 'VP Đà Nẵng';
   if (canonical === 'VPHN') return 'VP Hà Nội';
   if (canonical === 'VPPT') return 'VP Phú Thọ';
@@ -323,17 +332,31 @@ function normalizeFold(str) {
 }
 
 function normalizeOrderRow(raw = {}) {
-  const totalReceivable = Math.max(0, Math.round(Number(raw.totalReceivable) || 0));
+  const rawPricingStatus = String(raw.pricingStatus || '').trim().toUpperCase();
+  const isPendingPrice = rawPricingStatus === 'PENDING_PRICE'
+    || (raw.totalReceivable === null && rawPricingStatus !== 'COMPLETE');
+  const pricingStatus = isPendingPrice
+    ? 'PENDING_PRICE'
+    : (rawPricingStatus === 'PARTIAL_PRICE' ? 'PARTIAL_PRICE' : 'COMPLETE');
+  const totalReceivable = isPendingPrice
+    ? null
+    : Math.max(0, Math.round(Number(raw.totalReceivable) || 0));
   const actualReceived = Math.max(0, Math.round(Number(raw.actualReceived) || 0));
-  const remainingReceivable = raw.remainingReceivable !== undefined && raw.remainingReceivable !== null
-    ? Math.max(0, Math.round(Number(raw.remainingReceivable) || 0))
-    : Math.max(0, totalReceivable - actualReceived);
+  const remainingReceivable = isPendingPrice
+    ? null
+    : (raw.remainingReceivable !== undefined && raw.remainingReceivable !== null
+      ? Math.max(0, Math.round(Number(raw.remainingReceivable) || 0))
+      : Math.max(0, totalReceivable - actualReceived));
   const totalPayable = Math.max(0, Math.round(Number(raw.totalPayable ?? raw.totalNet) || 0));
   const actualPaid = raw.actualPaid !== undefined && raw.actualPaid !== null
     ? Math.max(0, Math.round(Number(raw.actualPaid) || 0))
     : undefined;
   const orderType = String(raw.orderType || 'BOOKING').toUpperCase();
   const status = String(raw.status || 'draft_unsent').toLowerCase();
+  const rawBookIso = String(raw.bookingDate || raw.bookedDate || '').trim().slice(0, 10);
+  const bookedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawBookIso) ? rawBookIso : '';
+  const rawSvcIso = String(raw.serviceDate || raw.useDate || '').trim().slice(0, 10);
+  const serviceDate = /^\d{4}-\d{2}-\d{2}$/.test(rawSvcIso) ? rawSvcIso : '';
   const checkIn = String(raw.checkIn || '').slice(0, 10);
   const checkOut = String(raw.checkOut || '').slice(0, 10);
   const activeHotelCheckIns = Array.isArray(raw.activeHotelCheckIns)
@@ -385,9 +408,13 @@ function normalizeOrderRow(raw = {}) {
     primaryServiceName: String(raw.primaryServiceName || raw.supplierName || '').trim(),
     secondaryServiceLabel: String(raw.secondaryServiceLabel || raw.otherServicesLabel || '').trim(),
     itemCount: Math.max(1, Number(raw.itemCount) || 1),
-    bookedDate: String(raw.bookedDate || '').slice(0, 10),
+    bookedDate,
+    bookingDate: bookedDate,
+    serviceDate,
     checkIn,
     checkOut,
+    pricingStatus,
+    isPendingPrice,
     hotelCheckInMin: String(raw.hotelCheckInMin || '').slice(0, 10),
     hotelCheckOutMax: String(raw.hotelCheckOutMax || '').slice(0, 10),
     activeHotelCheckIns,
@@ -2583,10 +2610,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
     card.appendChild(partyRow);
 
-    // Row 4: Hotel Stay Date Range (earliest check-in -> latest check-out of active non-cancelled hotels)
+    // Row 4: Original Stay / Service Date Range & Missing Booking/Stay Date badges (T22-M01G: ZERO note parsing!)
     const stayRange = resolveHotelStayRange(order);
     const inFull = formatViDateFull(stayRange.checkIn);
     const outFull = formatViDateFull(stayRange.checkOut);
+    const svcFull = formatViDateFull(stayRange.serviceDate);
     const dateLine = el(doc, 'div', 'tt-ol-stay-line');
     if (inFull && outFull) {
       dateLine.appendChild(el(doc, 'span', 'tt-ol-stay-lbl', 'Nhận'));
@@ -2594,14 +2622,21 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       dateLine.appendChild(el(doc, 'span', 'tt-ol-stay-arrow', '\u2192'));
       dateLine.appendChild(el(doc, 'span', 'tt-ol-stay-lbl', 'Trả'));
       dateLine.appendChild(el(doc, 'strong', 'tt-ol-stay-val', outFull));
-    } else if (inFull) {
+    } else if (inFull || svcFull) {
       dateLine.appendChild(el(doc, 'span', 'tt-ol-stay-lbl', 'Ngày dùng'));
-      dateLine.appendChild(el(doc, 'strong', 'tt-ol-stay-val', inFull));
+      dateLine.appendChild(el(doc, 'strong', 'tt-ol-stay-val', inFull || svcFull));
     } else if (outFull) {
       dateLine.appendChild(el(doc, 'span', 'tt-ol-stay-lbl', 'Trả'));
       dateLine.appendChild(el(doc, 'strong', 'tt-ol-stay-val', outFull));
     } else {
-      dateLine.appendChild(el(doc, 'span', 'tt-ol-stay-empty', 'Chưa có ngày lưu trú'));
+      const missStay = el(doc, 'span', 'ops-missing-date-badge', 'Thiếu ngày ở');
+      missStay.setAttribute('data-missing-date', 'stay');
+      dateLine.appendChild(missStay);
+    }
+    if (!order.bookedDate) {
+      const missBook = el(doc, 'span', 'ops-missing-date-badge', 'Thiếu ngày đặt');
+      missBook.setAttribute('data-missing-date', 'booking');
+      dateLine.appendChild(missBook);
     }
     card.appendChild(dateLine);
 
@@ -2616,9 +2651,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
     card.appendChild(codeRow);
 
-    // Row 6: Clean 2-column financial grid (NO "/" concatenation, role-specific per IMG_13)
+    // Row 6: Clean 2-column financial grid (NO "/" concatenation, role-specific per IMG_13, T22-M04 PENDING_PRICE)
+    const isPendingPrice = order.pricingStatus === 'PENDING_PRICE' || order.isPendingPrice === true;
     const profitInfo = resolveOrderProfit(order);
-    const profitText = profitInfo.isMissing ? 'Chờ NET' : formatVnd(profitInfo.value);
+    const profitText = profitInfo.isPendingPrice
+      ? 'Chờ giá bán'
+      : (profitInfo.isMissing ? 'Chờ NET' : formatVnd(profitInfo.value));
+    const recDisplayText = isPendingPrice ? 'Chờ giá bán' : formatVnd(order.totalReceivable);
+    const remDisplayText = isPendingPrice ? 'Chờ bổ sung giá' : formatVnd(order.remainingReceivable);
     const finGrid = el(doc, 'div', 'tt-ol-mfin-grid');
     const colLeft = el(doc, 'div', 'tt-ol-mfin-col');
     const colRight = el(doc, 'div', 'tt-ol-mfin-col');
@@ -2630,21 +2670,21 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       }
       colLeft.appendChild(buildMobileFinRow(
         'Còn phải thu',
-        formatVnd(order.remainingReceivable),
-        order.remainingReceivable > 0 ? 'is-emphasis-navy' : 'is-bold'
+        remDisplayText,
+        isPendingPrice ? 'is-muted' : (order.remainingReceivable > 0 ? 'is-emphasis-navy' : 'is-bold')
       ));
-      colRight.appendChild(buildMobileFinRow('Phải thu', formatVnd(order.totalReceivable)));
+      colRight.appendChild(buildMobileFinRow('Phải thu', recDisplayText, isPendingPrice ? 'is-muted' : ''));
       colRight.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
-      colRight.appendChild(buildMobileFinRow('Lợi nhuận', profitText, profitInfo.isMissing ? 'is-muted' : ''));
+      colRight.appendChild(buildMobileFinRow('Lợi nhuận', profitText, (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : ''));
     } else if (roleFlags.roleKind === 'manager') {
       colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
       colLeft.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
-      colLeft.appendChild(buildMobileFinRow('Còn phải thu', formatVnd(order.remainingReceivable)));
-      colRight.appendChild(buildMobileFinRow('Phải thu', formatVnd(order.totalReceivable)));
+      colLeft.appendChild(buildMobileFinRow('Còn phải thu', remDisplayText, isPendingPrice ? 'is-muted' : ''));
+      colRight.appendChild(buildMobileFinRow('Phải thu', recDisplayText, isPendingPrice ? 'is-muted' : ''));
       colRight.appendChild(buildMobileFinRow(
         'Lợi nhuận',
         profitText,
-        profitInfo.isMissing ? 'is-muted' : 'is-emphasis-brand'
+        (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : 'is-emphasis-brand'
       ));
     } else {
       // Sales: strictly NO "Đã chi" / "Thực chi"
@@ -2652,11 +2692,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       colLeft.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
       colLeft.appendChild(buildMobileFinRow(
         'Còn phải thu',
-        formatVnd(order.remainingReceivable),
-        order.remainingReceivable > 0 ? 'is-emphasis-navy' : 'is-bold'
+        remDisplayText,
+        isPendingPrice ? 'is-muted' : (order.remainingReceivable > 0 ? 'is-emphasis-navy' : 'is-bold')
       ));
-      colRight.appendChild(buildMobileFinRow('Phải thu', formatVnd(order.totalReceivable)));
-      colRight.appendChild(buildMobileFinRow('Lợi nhuận', profitText, profitInfo.isMissing ? 'is-muted' : ''));
+      colRight.appendChild(buildMobileFinRow('Phải thu', recDisplayText, isPendingPrice ? 'is-muted' : ''));
+      colRight.appendChild(buildMobileFinRow('Lợi nhuận', profitText, (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : ''));
     }
 
     finGrid.append(colLeft, colRight);
@@ -2666,6 +2706,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const footArea = el(doc, 'div', 'tt-ol-card-foot-area');
     const badgesRow = el(doc, 'div', 'tt-ol-card-badges');
     badgesRow.appendChild(buildStatusBadge(order.status));
+    if (isPendingPrice) {
+      const ppBadge = el(doc, 'span', 'ops-pending-price-badge', 'Chờ giá bán');
+      ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
+      badgesRow.appendChild(ppBadge);
+    }
     const cancelPendingBadge = buildCancelPendingBadge(order);
     if (cancelPendingBadge) badgesRow.appendChild(cancelPendingBadge);
     const commBadge = buildCommissionStatusBadge(order);
@@ -2755,12 +2800,23 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       tdOrder.appendChild(box);
       tr.appendChild(tdOrder);
 
-      // Col 2: Nhận - trả / CODE
+      // Col 2: Nhận - trả / CODE (T22-M01G: original fields only, orange missing badges)
       const tdStay = el(doc, 'td', 'is-stay');
       const stayRange = resolveHotelStayRange(order);
       const codeInfo = resolveSupplierCodeDisplay(order);
       const stayBox = el(doc, 'div', 'tt-ol-td-stay');
-      stayBox.appendChild(el(doc, 'div', 'tt-ol-td-date', formatDateDesktopRange(stayRange.checkIn, stayRange.checkOut)));
+      if (stayRange.checkIn || stayRange.checkOut || stayRange.serviceDate) {
+        stayBox.appendChild(el(doc, 'div', 'tt-ol-td-date', formatDateDesktopRange(stayRange.checkIn || stayRange.serviceDate, stayRange.checkOut)));
+      } else {
+        const missStay = el(doc, 'span', 'ops-missing-date-badge', 'Thiếu ngày ở');
+        missStay.setAttribute('data-missing-date', 'stay');
+        stayBox.appendChild(missStay);
+      }
+      if (!order.bookedDate) {
+        const missBook = el(doc, 'span', 'ops-missing-date-badge', 'Thiếu ngày đặt');
+        missBook.setAttribute('data-missing-date', 'booking');
+        stayBox.appendChild(missBook);
+      }
       stayBox.appendChild(el(doc, 'span', `tt-ol-code-pill is-${codeInfo.state}`, codeInfo.text));
       tdStay.appendChild(stayBox);
       tr.appendChild(tdStay);
@@ -2774,17 +2830,31 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         tr.appendChild(tdStaff);
       }
 
+      const isPendingPrice = order.pricingStatus === 'PENDING_PRICE' || order.isPendingPrice === true;
+
       // Col 4: Phải thu
-      tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.totalReceivable)));
+      if (isPendingPrice) {
+        const tdRec = el(doc, 'td', 'is-num tt-ol-num-muted');
+        const ppBadge = el(doc, 'span', 'ops-pending-price-badge', 'Chờ giá bán');
+        ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
+        tdRec.appendChild(ppBadge);
+        tr.appendChild(tdRec);
+      } else {
+        tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.totalReceivable)));
+      }
 
       // Col 5: Đã thu
       tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.actualReceived)));
 
       // Col 6: Còn phải thu (highlighted bold burgundy for Accountant & Sales)
-      const remCls = highlightRemaining
-        ? (order.remainingReceivable > 0 ? 'is-num tt-ol-num-brand' : 'is-num tt-ol-num-brand-zero')
-        : 'is-num tt-ol-num';
-      tr.appendChild(el(doc, 'td', remCls, formatNumberDot(order.remainingReceivable)));
+      if (isPendingPrice) {
+        tr.appendChild(el(doc, 'td', 'is-num tt-ol-num-muted', 'Chờ bổ sung giá'));
+      } else {
+        const remCls = highlightRemaining
+          ? (order.remainingReceivable > 0 ? 'is-num tt-ol-num-brand' : 'is-num tt-ol-num-brand-zero')
+          : 'is-num tt-ol-num';
+        tr.appendChild(el(doc, 'td', remCls, formatNumberDot(order.remainingReceivable)));
+      }
 
       // Col 7: Tổng chi
       tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.totalPayable)));
@@ -2796,8 +2866,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
       // Col 9: Lợi nhuận (highlighted bold burgundy for Manager)
       const profitInfo = resolveOrderProfit(order);
-      const profitText = profitInfo.isMissing ? 'Chờ NET' : formatNumberDot(profitInfo.value);
-      const profitCls = profitInfo.isMissing
+      const profitText = profitInfo.isPendingPrice
+        ? 'Chờ giá bán'
+        : (profitInfo.isMissing ? 'Chờ NET' : formatNumberDot(profitInfo.value));
+      const profitCls = (profitInfo.isMissing || profitInfo.isPendingPrice)
         ? 'is-num tt-ol-num-muted'
         : (highlightProfit ? 'is-num tt-ol-num-brand' : 'is-num tt-ol-num');
       tr.appendChild(el(doc, 'td', profitCls, profitText));
@@ -2809,6 +2881,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
       const badgeLine = el(doc, 'div', 'tt-ol-td-badge-row');
       badgeLine.appendChild(buildStatusBadge(order.status));
+      if (isPendingPrice) {
+        const ppBadge = el(doc, 'span', 'ops-pending-price-badge', 'Chờ giá bán');
+        ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
+        badgeLine.appendChild(ppBadge);
+      }
       const cancelPendingBadge = buildCancelPendingBadge(order);
       if (cancelPendingBadge) badgeLine.appendChild(cancelPendingBadge);
       const editReqBadge = buildEditRequestBadge(order);

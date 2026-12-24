@@ -238,8 +238,18 @@ function computeItemLive(item) {
   };
 }
 
+function isOrderPendingPrice(ord) {
+  if (!ord || typeof ord !== 'object') return false;
+  const ps = String(ord.pricingStatus || '').trim().toUpperCase();
+  if (ps === 'PENDING_PRICE') return true;
+  return ord.totalReceivable === null && ps !== 'COMPLETE';
+}
+
 function computeOrderLive(order, items) {
-  const totalReceivable = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+  const isPendingPrice = isOrderPendingPrice(order);
+  const totalReceivable = isPendingPrice
+    ? null
+    : Math.max(0, Math.round(Number(order.totalReceivable) || 0));
   let totalNet = 0;
   const missingLines = [];
   const activeItems = items.filter((it) => it.itemStatus !== 'cancelled');
@@ -252,8 +262,8 @@ function computeOrderLive(order, items) {
     missingLines.push('Chưa có dịch vụ hoạt động trong đơn');
   }
   const hasCompleteNet = missingLines.length === 0 && activeItems.length > 0;
-  const orderProfit = hasCompleteNet ? (totalReceivable - totalNet) : null;
-  return { totalReceivable, totalNet, missingLines, hasCompleteNet, orderProfit };
+  const orderProfit = (!isPendingPrice && hasCompleteNet) ? (totalReceivable - totalNet) : null;
+  return { isPendingPrice, totalReceivable, totalNet, missingLines, hasCompleteNet, orderProfit };
 }
 
 function fileToBase64(file) {
@@ -497,8 +507,11 @@ function formatBranchOfficeLabel(branch, branchCode) {
   const raw = String(branch || branchCode || '').trim();
   if (!raw) return '';
   const f = foldVi(raw).replace(/[^a-z0-9]+/g, ' ').trim();
-  if (f === 'dn' || f === 'vp dn' || f === 'da nang' || f === 'vp da nang' || f === 'danang') return 'VP Đà Nẵng';
-  if (f === 'hn' || f === 'vp hn' || f === 'ha noi' || f === 'vp ha noi' || f === 'hanoi') return 'VP Hà Nội';
+  if (f === 'hq' || f === 'ho' || f === 'tru so' || f === 'truso' || f === 'head office') return 'Trụ sở';
+  if (f === 'online') return 'Online';
+  if (f === 'dn' || f === 'vp dn' || f === 'da nang' || f === 'vp da nang' || f === 'danang' || f === 'vpdn') return 'VP Đà Nẵng';
+  if (f === 'hn' || f === 'vp hn' || f === 'ha noi' || f === 'vp ha noi' || f === 'hanoi' || f === 'vphn') return 'VP Hà Nội';
+  if (f === 'pt' || f === 'vp pt' || f === 'phu tho' || f === 'vp phu tho' || f === 'phutho' || f === 'vppt') return 'VP Phú Thọ';
   if (f === 'hcm' || f === 'vp hcm' || f === 'tp hcm' || f === 'ho chi minh' || f === 'sg') return 'VP TP.HCM';
   if (f === 'pq' || f === 'phu quoc') return 'VP Phú Quốc';
   if (/^vp\b/i.test(raw)) return raw;
@@ -524,14 +537,19 @@ function computeOrderStayWindow(order, items) {
 
   let firstCheckIn = '';
   let lastCheckOut = '';
+  let serviceDate = '';
   for (const it of pool) {
     const ci = String(it.checkIn || '').trim().slice(0, 10);
     const co = String(it.checkOut || '').trim().slice(0, 10);
+    const sd = String(it.serviceDate || it.useDate || '').trim().slice(0, 10);
     if (/^\d{4}-\d{2}-\d{2}$/.test(ci) && (!firstCheckIn || ci < firstCheckIn)) {
       firstCheckIn = ci;
     }
     if (/^\d{4}-\d{2}-\d{2}$/.test(co) && (!lastCheckOut || co > lastCheckOut)) {
       lastCheckOut = co;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(sd) && (!serviceDate || sd < serviceDate)) {
+      serviceDate = sd;
     }
   }
   if (!firstCheckIn && /^\d{4}-\d{2}-\d{2}/.test(String(order?.checkIn || ''))) {
@@ -540,11 +558,14 @@ function computeOrderStayWindow(order, items) {
   if (!lastCheckOut && /^\d{4}-\d{2}-\d{2}/.test(String(order?.checkOut || ''))) {
     lastCheckOut = String(order.checkOut).slice(0, 10);
   }
+  if (!serviceDate && /^\d{4}-\d{2}-\d{2}/.test(String(order?.serviceDate || order?.useDate || ''))) {
+    serviceDate = String(order.serviceDate || order.useDate).slice(0, 10);
+  }
   let nights = (firstCheckIn && lastCheckOut) ? diffCalendarNights(firstCheckIn, lastCheckOut) : 0;
   if (nights <= 0 && activeHotels.length) {
     nights = activeHotels.reduce((sum, it) => sum + Math.max(0, Number(it.nights) || diffCalendarNights(it.checkIn, it.checkOut) || 0), 0);
   }
-  return { firstCheckIn, lastCheckOut, nights };
+  return { firstCheckIn, lastCheckOut, serviceDate, nights };
 }
 
 function resolveDisplayOrderName(order, items, suppliers = []) {
@@ -619,7 +640,7 @@ function buildCodeReturnTemplateText(order, item, paymentDeadline = '') {
 
 function formatServiceCompactDateLabel(item) {
   const stype = String(item?.serviceType || 'hotel').toLowerCase();
-  const ci = String(item?.checkIn || '').trim().slice(0, 10);
+  const ci = String(item?.checkIn || item?.serviceDate || item?.useDate || '').trim().slice(0, 10);
   const co = String(item?.checkOut || '').trim().slice(0, 10);
   if (stype === 'hotel' || stype === 'landtour') {
     if (ci && co && diffCalendarNights(ci, co) > 0) {
@@ -3031,20 +3052,43 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         : `${s.totalServices} dịch vụ \u00b7 ${s.waitingCodeItems} chờ CODE`;
     }
 
-    kpiRefs.recVal.textContent = formatVnd(calc.totalReceivable);
-    const remainingReceivable = computeOrderRemainingReceivable(order, calc.totalReceivable);
+    if (calc.isPendingPrice) {
+      kpiRefs.recVal.innerHTML = '';
+      const ppBadge = doc.createElement('span');
+      ppBadge.className = 'ops-pending-price-badge';
+      ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
+      ppBadge.textContent = 'Chờ giá bán';
+      kpiRefs.recVal.appendChild(ppBadge);
+    } else {
+      kpiRefs.recVal.textContent = formatVnd(calc.totalReceivable);
+    }
+    const remainingReceivable = calc.isPendingPrice
+      ? 0
+      : computeOrderRemainingReceivable(order, calc.totalReceivable);
     if (kpiRefs.remVal) {
-      kpiRefs.remVal.textContent = formatVnd(remainingReceivable);
-      kpiRefs.remVal.className = `ops-kpi-rec-val ${remainingReceivable > 0 ? 'is-due' : 'is-settled'}`;
+      if (calc.isPendingPrice) {
+        kpiRefs.remVal.textContent = 'Chờ bổ sung giá';
+        kpiRefs.remVal.className = 'ops-kpi-rec-val is-settled';
+      } else {
+        kpiRefs.remVal.textContent = formatVnd(remainingReceivable);
+        kpiRefs.remVal.className = `ops-kpi-rec-val ${remainingReceivable > 0 ? 'is-due' : 'is-settled'}`;
+      }
     }
     if (kpiRefs.qrBtn) {
-      kpiRefs.qrBtn.disabled = remainingReceivable <= 0;
-      kpiRefs.qrBtn.title = remainingReceivable > 0
-        ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
-        : 'Đơn đã thu đủ tiền';
+      kpiRefs.qrBtn.disabled = calc.isPendingPrice || remainingReceivable <= 0;
+      kpiRefs.qrBtn.title = calc.isPendingPrice
+        ? 'Đơn đang chờ bổ sung giá bán — chưa thể tạo mã QR'
+        : (remainingReceivable > 0
+          ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
+          : 'Đơn đã thu đủ tiền');
     }
     if (showNet && kpiRefs.netVal && kpiRefs.profitVal && kpiRefs.profitCard) {
-      if (calc.hasCompleteNet) {
+      if (calc.isPendingPrice) {
+        kpiRefs.netVal.textContent = calc.hasCompleteNet ? formatVnd(calc.totalNet) : `Thiếu ${Math.max(1, calc.missingLines.length)} đơn giá`;
+        kpiRefs.profitCard.className = 'ops-od-kpi-card is-warning';
+        kpiRefs.profitVal.textContent = 'Chờ giá bán';
+        if (kpiRefs.missingBox) kpiRefs.missingBox.hidden = calc.hasCompleteNet;
+      } else if (calc.hasCompleteNet) {
         kpiRefs.netVal.textContent = formatVnd(calc.totalNet);
         kpiRefs.profitCard.className = `ops-od-kpi-card ${calc.orderProfit < 0 ? 'is-loss' : 'is-profit'}`;
         kpiRefs.profitVal.textContent = formatVnd(calc.orderProfit);
@@ -3295,6 +3339,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       titleRow.appendChild(pendBadge);
     }
 
+    if (calc.isPendingPrice) {
+      const ppTitleBadge = doc.createElement('span');
+      ppTitleBadge.className = 'ops-pending-price-badge';
+      ppTitleBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
+      ppTitleBadge.textContent = 'Chờ giá bán';
+      titleRow.appendChild(ppTitleBadge);
+    }
+
     if (isLocked) {
       const lockBadge = doc.createElement('span');
       lockBadge.className = 'ops-lock-badge';
@@ -3452,23 +3504,54 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     const row2 = doc.createElement('div');
     row2.className = 'ops-od-info-row';
-    const bookingDateIsoView = normalizeBookingDateIso(order.bookingDate);
+    const bookingDateIsoView = normalizeBookingDateIso(order.bookingDate || order.bookedDate);
     const bookingDateFormatted = bookingDateIsoView
       ? (order.createdAt && formatVietnamOrderDateTime(order.createdAt)
         ? `${formatDateDdMmYyyy(bookingDateIsoView)} · ${formatVietnamOrderDateTime(order.createdAt).split(' ')[1] || ''} (GMT+7)`.replace(/\s*·\s*\(GMT\+7\)/, ' (GMT+7)')
         : (formatDateDdMmYyyy(bookingDateIsoView) || bookingDateIsoView))
-      : 'Thiếu ngày';
+      : '';
     const bookingDateCell = mkInfoCell(
       'Ngày đặt · giờ Việt Nam',
-      bookingDateFormatted,
+      bookingDateFormatted || 'Thiếu ngày đặt',
       'bookingDate'
     );
     bookingDateCell.setAttribute('data-booking-date-missing', bookingDateIsoView ? 'false' : 'true');
     bookingDateCell.setAttribute('data-booking-date-immutable', 'true');
-    if (!bookingDateIsoView) bookingDateCell.classList.add('is-missing-date');
+    if (!bookingDateIsoView) {
+      bookingDateCell.classList.add('is-missing-date');
+      const valSpan = bookingDateCell.querySelector('.ops-od-info-val');
+      if (valSpan) {
+        valSpan.textContent = '';
+        const missBadge = doc.createElement('span');
+        missBadge.className = 'ops-missing-date-badge';
+        missBadge.setAttribute('data-missing-date', 'booking');
+        missBadge.textContent = 'Thiếu ngày đặt';
+        valSpan.appendChild(missBadge);
+      }
+    }
+    const hasAnyStayOrSvcDate = Boolean(stayWin.firstCheckIn || stayWin.lastCheckOut || stayWin.serviceDate);
+    const firstCheckInDisplay = formatDateDdMmYyyy(stayWin.firstCheckIn || stayWin.serviceDate) || '—';
+    const checkInCell = mkInfoCell(
+      stayWin.firstCheckIn || !stayWin.serviceDate ? 'Nhận phòng đầu tiên' : 'Ngày sử dụng dịch vụ',
+      firstCheckInDisplay,
+      'firstCheckIn'
+    );
+    checkInCell.setAttribute('data-stay-date-missing', hasAnyStayOrSvcDate ? 'false' : 'true');
+    if (!hasAnyStayOrSvcDate) {
+      checkInCell.classList.add('is-missing-date');
+      const ciValSpan = checkInCell.querySelector('.ops-od-info-val');
+      if (ciValSpan) {
+        ciValSpan.textContent = '';
+        const missStayBadge = doc.createElement('span');
+        missStayBadge.className = 'ops-missing-date-badge';
+        missStayBadge.setAttribute('data-missing-date', 'stay');
+        missStayBadge.textContent = 'Thiếu ngày ở';
+        ciValSpan.appendChild(missStayBadge);
+      }
+    }
     row2.append(
       bookingDateCell,
-      mkInfoCell('Nhận phòng đầu tiên', formatDateDdMmYyyy(stayWin.firstCheckIn) || '—', 'firstCheckIn'),
+      checkInCell,
       mkInfoCell('Trả phòng cuối cùng', formatDateDdMmYyyy(stayWin.lastCheckOut) || '—', 'lastCheckOut'),
       mkInfoCell('Thời gian lưu trú', stayWin.nights > 0 ? `${stayWin.nights} đêm` : '—', 'stayDuration')
     );
@@ -3534,8 +3617,22 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     const recVal = doc.createElement('div');
     recVal.className = 'ops-od-kpi-val';
-    recVal.textContent = formatVnd(calc.totalReceivable);
+    if (calc.isPendingPrice) {
+      const ppBadge = doc.createElement('span');
+      ppBadge.className = 'ops-pending-price-badge';
+      ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
+      ppBadge.textContent = 'Chờ giá bán';
+      recVal.appendChild(ppBadge);
+    } else {
+      recVal.textContent = formatVnd(calc.totalReceivable);
+    }
     recCard.append(recLblRow, recVal);
+    if (calc.isPendingPrice) {
+      const ppSub = doc.createElement('div');
+      ppSub.className = 'ops-od-kpi-sub';
+      ppSub.textContent = 'Chờ bổ sung giá bán';
+      recCard.appendChild(ppSub);
+    }
 
     const adjValNum = Math.round(Number(order.receivableAdjustmentVnd ?? order.adjustmentAmount ?? 0) || 0);
     if (adjValNum !== 0) {
@@ -3642,7 +3739,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     // Receivable strip (Thực thu | Còn phải thu | QR thanh toán)
     const actualReceivedInit = Math.max(0, Math.round(Number(order.actualReceived) || 0));
-    const remainingInit = computeOrderRemainingReceivable(order, calc.totalReceivable);
+    const remainingInit = calc.isPendingPrice ? 0 : computeOrderRemainingReceivable(order, calc.totalReceivable);
     const recStrip = doc.createElement('div');
     recStrip.className = 'ops-kpi-receivable-strip';
     recStrip.setAttribute('data-ops-receivable-strip', 'true');
@@ -3666,9 +3763,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     remLbl.className = 'ops-kpi-rec-lbl';
     remLbl.textContent = 'Còn phải thu';
     const remVal = doc.createElement('span');
-    remVal.className = `ops-kpi-rec-val ${remainingInit > 0 ? 'is-due' : 'is-settled'}`;
+    remVal.className = `ops-kpi-rec-val ${!calc.isPendingPrice && remainingInit > 0 ? 'is-due' : 'is-settled'}`;
     remVal.setAttribute('data-ops-remaining-receivable', 'true');
-    remVal.textContent = formatVnd(remainingInit);
+    remVal.textContent = calc.isPendingPrice ? 'Chờ bổ sung giá' : formatVnd(remainingInit);
     remBox.append(remLbl, remVal);
 
     recMetrics.append(paidBox, remBox);
@@ -3689,12 +3786,18 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       qrBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
       qrBtn.setAttribute('data-action', 'open-payment-qr');
       qrBtn.textContent = 'QR thanh toán';
-      qrBtn.disabled = remainingInit <= 0;
-      qrBtn.title = remainingInit > 0
-        ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
-        : 'Đơn đã thu đủ tiền';
+      qrBtn.disabled = calc.isPendingPrice || remainingInit <= 0;
+      qrBtn.title = calc.isPendingPrice
+        ? 'Đơn đang chờ bổ sung giá bán — chưa thể tạo mã QR'
+        : (remainingInit > 0
+          ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
+          : 'Đơn đã thu đủ tiền');
       qrBtn.addEventListener('click', async () => {
         const curCalc = computeOrderLive(order, items);
+        if (curCalc.isPendingPrice) {
+          ctx.onToast?.('Đơn đang chờ bổ sung giá bán — chưa thể tạo mã QR.', 'warn');
+          return;
+        }
         const curRem = computeOrderRemainingReceivable(order, curCalc.totalReceivable);
         if (curRem <= 0) {
           ctx.onToast?.('Đơn hàng đã thu đủ tiền.', 'info');
