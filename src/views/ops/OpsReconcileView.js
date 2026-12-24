@@ -50,6 +50,196 @@ export const RECONCILE_2027_UI_SPEC = Object.freeze({
   tourkitEnabled: false
 });
 
+export const RECONCILE_2027_V23_1_UI_SPEC = Object.freeze({
+  version: '23.1',
+  startDate: '2027-01-01',
+  maxRowsPerTab: 5000,
+  summaryMaxRows: 10005,
+  warnThresholdRatio: 0.8,
+  warnRows: 4000,
+  realSources: Object.freeze([
+    Object.freeze({ id: 'COMPANY_BANK', label: 'TK Công ty', allowQrAndCtv: true, layout: 'STANDARD' }),
+    Object.freeze({ id: 'PL_ACCOUNT', label: 'TK PL', allowQrAndCtv: false, layout: 'PL' }),
+    Object.freeze({ id: 'NTS_ACCOUNT', label: 'TK NTS', allowQrAndCtv: false, layout: 'STANDARD' }),
+    Object.freeze({ id: 'OTHER_SOURCE', label: 'Nguồn khác', allowQrAndCtv: false, layout: 'STANDARD' })
+  ]),
+  offsetSource: Object.freeze({
+    id: 'SUPPLIER_FUND_OFFSET',
+    label: 'Bù trừ Quỹ/Công nợ NCC',
+    isBankSource: false
+  }),
+  standardCols: Object.freeze({ confirm: 'L', suggest: 'M', category: 'N', note: 'O' }),
+  plCols: Object.freeze({ confirm: 'W', suggest: 'X', category: 'Y', note: 'Z' }),
+  sharedCols: Object.freeze({ reviewStatus: 'AF', allocControl: 'AG', directorParty: 'AI', reserveCode: 'AJ' }),
+  readonlySuggestCols: Object.freeze(['M', 'Q', 'X'])
+});
+
+export const RECONCILE_2027_CATEGORIES_30_UI = Object.freeze([
+  Object.freeze({ id: 'THANH_TOAN_NCC', label: 'Thanh toán NCC', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'HOAN_TIEN_KHACH', label: 'Hoàn tiền khách', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'LUONG_BAO_HIEM', label: 'Lương & bảo hiểm', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'HOA_HONG_SALES_CTV', label: 'Hoa hồng Sales/CTV', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'THUONG_PHUC_LOI', label: 'Thưởng & phúc lợi nhân sự', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'MARKETING', label: 'Marketing', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'THUE_VAN_PHONG', label: 'Thuê văn phòng', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'VAN_PHONG_DICH_VU', label: 'Văn phòng & dịch vụ', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'CONG_TAC_KHAO_SAT', label: 'Công tác & khảo sát', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'TIEP_KHACH_DOI_TAC', label: 'Tiếp khách & đối tác', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'PHI_NGAN_HANG', label: 'Phí ngân hàng', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'THUE_NSNN', label: 'Thuế / NSNN', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'MUA_SAM_TAI_SAN', label: 'Mua sắm & tài sản', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'CHI_PHI_KHAC', label: 'Chi phí khác', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'COC_TRA_TRUOC_NCC', label: 'Cọc/trả trước NCC', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'TAM_UNG', label: 'Tạm ứng', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'HOAN_UNG', label: 'Hoàn ứng', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'CHUYEN_TIEN_NOI_BO', label: 'Chuyển tiền nội bộ', directions: Object.freeze(['IN', 'OUT']) }),
+  Object.freeze({ id: 'BU_TRU_CONG_NO_QUY', label: 'Bù trừ công nợ/quỹ', directions: Object.freeze(['IN', 'OUT']) }),
+  Object.freeze({ id: 'KHOAN_CHUA_XAC_DINH', label: 'Khoản chưa xác định', directions: Object.freeze(['IN', 'OUT']) }),
+  Object.freeze({ id: 'CONG_NO_GIAM_DOC', label: 'Công nợ Giám đốc', directions: Object.freeze(['IN', 'OUT']) }),
+  Object.freeze({ id: 'QUY_DU_PHONG', label: 'Quỹ dự phòng', directions: Object.freeze(['IN', 'OUT']) }),
+  Object.freeze({ id: 'NAP_QUY_NCC', label: 'Nạp quỹ NCC', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'HOAN_TIEN_NCC', label: 'Hoàn tiền NCC', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'INCENTIVE_CASHBACK_NCC', label: 'Incentive/Cashback NCC', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'LAI_NGAN_HANG', label: 'Lãi ngân hàng', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'THU_KHAC', label: 'Thu khác', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'NHAN_COC_DOI_TAC_COMMIT', label: 'Nhận cọc đối tác Commit', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'HOAN_COC_DOI_TAC_COMMIT', label: 'Hoàn cọc đối tác Commit', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'THANH_TOAN_LOI_NHUAN_DOI_TAC', label: 'Thanh toán lợi nhuận đối tác', directions: Object.freeze(['OUT']) })
+]);
+
+function normalizeAsciiTextKey(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function filterCategories30ByDirection(direction = 'ALL') {
+  const dir = String(direction || 'ALL').trim().toUpperCase();
+  if (dir !== 'IN' && dir !== 'OUT') return RECONCILE_2027_CATEGORIES_30_UI.slice();
+  return RECONCILE_2027_CATEGORIES_30_UI.filter((c) => c.directions.includes(dir));
+}
+
+export function validateCategory30DirectionUi(rawCategory, direction) {
+  const dir = String(direction || '').trim().toUpperCase() === 'OUT'
+    ? 'OUT'
+    : (String(direction || '').trim().toUpperCase() === 'IN' ? 'IN' : '');
+  const rawStr = String(rawCategory || '').trim();
+  if (!rawStr) {
+    return { ok: true, category: null, direction: dir, rowColor: 'white', warningText: '' };
+  }
+  const key = normalizeAsciiTextKey(rawStr);
+  const cat = RECONCILE_2027_CATEGORIES_30_UI.find(
+    (c) => c.id.toLowerCase() === rawStr.toLowerCase() || normalizeAsciiTextKey(c.label) === key || normalizeAsciiTextKey(c.id) === key
+  ) || (key.includes('linh huy') ? RECONCILE_2027_CATEGORIES_30_UI.find((c) => c.id === 'CONG_NO_GIAM_DOC') : null);
+  if (!cat) {
+    return {
+      ok: false,
+      category: null,
+      direction: dir,
+      errorCode: 'UNKNOWN_RECONCILE_2027_CATEGORY',
+      rowColor: 'red',
+      warningText: `Mục "${rawStr}" không thuộc 30 Mục Thu/Chi chuẩn 2027.`
+    };
+  }
+  if (dir && !cat.directions.includes(dir)) {
+    const dirLabel = dir === 'IN' ? 'Báo Có (Thu)' : 'Báo Nợ (Chi)';
+    return {
+      ok: false,
+      category: cat,
+      direction: dir,
+      errorCode: 'CATEGORY_DIRECTION_MISMATCH',
+      rowColor: 'red',
+      warningText: `Cảnh báo sai chiều: Mục "${cat.label}" không hợp lệ cho ${dirLabel}.`
+    };
+  }
+  return { ok: true, category: cat, direction: dir, errorCode: '', rowColor: 'green', warningText: '' };
+}
+
+export function normalizeLegacyDirectorDebtLabel(rawLabel) {
+  const clean = String(rawLabel || '').trim();
+  const key = normalizeAsciiTextKey(clean);
+  if (key.includes('linh huy') || key === 'cong no giam doc') {
+    return {
+      label: 'Công nợ Giám đốc',
+      isLegacyMigrated: key.includes('linh huy'),
+      isDirectorDebt: true,
+      legacyLabel: clean
+    };
+  }
+  return {
+    label: clean || 'Quỹ khác',
+    isLegacyMigrated: false,
+    isDirectorDebt: false,
+    legacyLabel: clean
+  };
+}
+
+export function parseMultiCodeAllocationLocal(rawText, amountVnd = 0) {
+  const totalAmount = Math.max(0, Math.round(Number(amountVnd) || 0));
+  const raw = String(rawText || '').trim();
+  if (!raw) {
+    return {
+      ok: false,
+      allocations: [],
+      allocatedTotal: 0,
+      surplusToPendingVnd: totalAmount,
+      errors: ['Chưa nhập mã đơn phân bổ.'],
+      rowColor: 'white'
+    };
+  }
+  const tokens = raw
+    .split(/[\r\n;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allocations = [];
+  const errors = [];
+  const seen = new Set();
+
+  for (const tok of tokens) {
+    const m = /^([A-Z0-9_-]+)\s*[:=]\s*([0-9.,\s]+)$/i.exec(tok);
+    if (m) {
+      const code = m[1].trim().toUpperCase();
+      const amt = Math.round(Number(m[2].replace(/[.,\s]/g, '')) || 0);
+      if (seen.has(code)) {
+        errors.push(`Trùng mã đơn ${code} trong ô phân bổ.`);
+        continue;
+      }
+      if (amt <= 0) {
+        errors.push(`Số tiền của mã ${code} phải lớn hơn 0.`);
+        continue;
+      }
+      seen.add(code);
+      allocations.push({ orderCode: code, amountVnd: amt });
+    } else if (/^TIMES(?:BK|TD|DVL)[A-Z0-9]+$/i.test(tok) && tokens.length === 1 && totalAmount > 0) {
+      const code = tok.toUpperCase();
+      seen.add(code);
+      allocations.push({ orderCode: code, amountVnd: totalAmount });
+    } else {
+      errors.push(`Cú pháp không hợp lệ: "${tok}" (dùng dạng MA_DON: 3.000.000 hoặc MA_DON = 3.000.000).`);
+    }
+  }
+
+  const allocatedTotal = allocations.reduce((s, a) => s + a.amountVnd, 0);
+  if (totalAmount > 0 && allocatedTotal > totalAmount) {
+    errors.push(`Tổng phân bổ (${formatVnd(allocatedTotal)}) vượt quá số tiền giao dịch (${formatVnd(totalAmount)}).`);
+  }
+  const surplusToPendingVnd = totalAmount > 0 ? Math.max(0, totalAmount - allocatedTotal) : 0;
+  const ok = errors.length === 0 && allocations.length > 0 && (totalAmount === 0 || allocatedTotal <= totalAmount);
+  const rowColor = errors.length > 0 ? 'red' : (ok && surplusToPendingVnd === 0 ? 'green' : 'white');
+  return {
+    ok,
+    allocations,
+    allocatedTotal,
+    surplusToPendingVnd,
+    errors,
+    rowColor
+  };
+}
+
 export function computeReconcile2027BannerState(rowCount = 0) {
   const currentRows = Math.max(0, Math.floor(Number(rowCount) || 0));
   const maxRows = RECONCILE_2027_UI_SPEC.maxRows;
@@ -650,6 +840,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   const canSeeActualPaid = canActorSeeActualPaid(ctx.actor);
   const activeEnv = String(ctx.bootstrap?.config?.activeDataEnv || 'pilot').trim().toLowerCase();
   const isPersonaReadOnly = Boolean(ctx.actor?.pilotPersonaActive || ctx.actor?.isPersonaReadOnly === true);
+  const isRealFounder = !isPersonaReadOnly && Boolean(
+    ctx.actor?.isSuperAdmin === true
+    || ctx.actor?.isFounderViewer === true
+    || ctx.actor?.isFounder === true
+    || ['founder', 'super_admin'].includes(String(ctx.actor?.staffRole || ctx.actor?.role || '').trim().toLowerCase())
+  );
   const isPilotStrictAccountant = activeEnv === 'pilot' && canMutate;
   let initialPtcVoucherNo = String(params?.ptcVoucherNo || '').trim().toUpperCase();
 
@@ -659,12 +855,36 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   // Top mode: 'thuchi' (Mẫu 2) | 'congno' (Mẫu 3)
   let activeMode = String(params?.mode || '').toLowerCase() === 'congno' ? 'congno' : 'thuchi';
 
-  // Thu/Chi primary tabs: 'PTC' | 'PT' | 'PC' | 'UNALLOCATED' | 'CQ' | 'FUND_LEDGER' | 'REVIEW_QUEUE' | 'IMPORT_SHEET' | 'QR_STAFF_POINTS'
+  // Thu/Chi primary tabs: 'PTC' | 'PT' | 'PC' | 'RECONCILE_2027' | 'UNALLOCATED' | 'CQ' | 'FUND_LEDGER' | 'REVIEW_QUEUE' | 'IMPORT_SHEET' | 'QR_STAFF_POINTS'
   const initTab = String(params?.tab || '').toUpperCase();
-  let thuchiTab = ['PTC', 'PT', 'PC', 'UNALLOCATED', 'CQ', 'FUND_LEDGER', 'REVIEW_QUEUE', 'IMPORT_SHEET', 'QR_STAFF_POINTS'].includes(initTab)
+  let thuchiTab = ['PTC', 'PT', 'PC', 'RECONCILE_2027', 'UNALLOCATED', 'CQ', 'FUND_LEDGER', 'REVIEW_QUEUE', 'IMPORT_SHEET', 'QR_STAFF_POINTS'].includes(initTab)
     ? initTab
     : (params?.qrAutoOnly === true || String(params?.voucherFilter || '').toLowerCase() === 'qr_auto_receipt' ? 'PT' : 'PTC');
   if (!canSeeActualPaid && thuchiTab === 'PC') thuchiTab = 'PTC';
+
+  // v6.8.36 Reconcile 2027 Mục 23.1 workspace state (Server pagination + Multi-code preview + Closed-period adjustments)
+  let serverPageState = {
+    page: 1,
+    pageSize: 50,
+    totalRows: 0,
+    totalPages: 1,
+    combinedTotalRows: 0,
+    loading: false,
+    loadedOnce: false,
+    rows: [],
+    directionFilter: 'ALL',
+    category30Filter: ''
+  };
+  let multiCodeState = {
+    direction: 'IN',
+    accountGroup: 'COMPANY_BANK',
+    category30: 'HOAN_UNG',
+    amountRaw: '8000000',
+    rawCell: 'TIMESBK0127: 3.000.000\nTIMESBK0128 = 4.000.000',
+    preview: null,
+    loading: false
+  };
+  let periodAdjustments = [];
 
   // Công nợ tabs: 'RECEIVABLE' | 'PAYABLE'
   let debtTab = String(params?.debtTab || '').toUpperCase() === 'RECEIVABLE'
@@ -1827,10 +2047,23 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     fundInp.type = 'text';
     fundInp.className = 'ops-input';
     fundInp.value = String(prefill.fundLabel || '');
-    fundInp.placeholder = 'VD: AG 2027, Công nợ Linh Huy, Marketing...';
+    fundInp.placeholder = 'VD: AG 2027, Công nợ Giám đốc, Marketing...';
     fFund.appendChild(fundInp);
     scopeRow.append(fOrd, fFund);
     form.appendChild(scopeRow);
+
+    // 30 Mục Thu/Chi direction-filtered selector (Mục 23.1)
+    const fCat30 = el(doc, 'label', 'ops-field');
+    fCat30.appendChild(el(doc, 'span', 'ops-label', 'Mục Thu/Chi chuẩn 2027 (30 mục — tự lọc theo chiều Báo Có/Báo Nợ)'));
+    const cat30Sel = doc.createElement('select');
+    cat30Sel.className = 'ops-select';
+    cat30Sel.setAttribute('data-field', 'category30');
+    const cat30Warn = el(doc, 'div', 'ops-alert ops-alert-red');
+    cat30Warn.hidden = true;
+    cat30Warn.setAttribute('data-direction-mismatch-warning', 'true');
+    cat30Warn.style.marginBottom = '0';
+    fCat30.append(cat30Sel, cat30Warn);
+    form.appendChild(fCat30);
 
     // Amount + Counterparty (unified dot-separator VND input via bindVndMoneyInput)
     const amtGrid = el(doc, 'div', 'ops-grid-2');
@@ -1913,12 +2146,33 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         if (prefill.businessCategory && prefill.businessCategory === item.value) o.selected = true;
         catSel.appendChild(o);
       }
+      const dirFor30 = t === 'PC' ? 'OUT' : (t === 'CQ' ? 'ALL' : 'IN');
+      const allowed30 = filterCategories30ByDirection(dirFor30);
+      cat30Sel.innerHTML = '';
+      const blank30 = doc.createElement('option');
+      blank30.value = '';
+      blank30.textContent = `-- Chọn Mục Thu/Chi (${dirFor30 === 'IN' ? 'Báo Có / Thu' : (dirFor30 === 'OUT' ? 'Báo Nợ / Chi' : 'Nội bộ')}) --`;
+      cat30Sel.appendChild(blank30);
+      for (const c30 of allowed30) {
+        const o = doc.createElement('option');
+        o.value = c30.id;
+        o.textContent = `${c30.label} (${c30.directions.join('/')})`;
+        if (prefill.category30 && prefill.category30 === c30.id) o.selected = true;
+        cat30Sel.appendChild(o);
+      }
+      cat30Warn.hidden = true;
       const isCq = t === 'CQ';
       cqToWrap.hidden = !isCq;
       accGrpLbl.textContent = isCq ? 'Tài khoản nguồn xuất tiền *' : 'Nguồn / Đích tiền *';
     }
     syncCategoriesByType();
     typeSel.addEventListener('change', syncCategoriesByType);
+    cat30Sel.addEventListener('change', () => {
+      const dirFor30 = typeSel.value === 'PC' ? 'OUT' : (typeSel.value === 'CQ' ? '' : 'IN');
+      const check = validateCategory30DirectionUi(cat30Sel.value, dirFor30);
+      cat30Warn.hidden = check.ok;
+      if (!check.ok) cat30Warn.textContent = check.warningText;
+    });
 
     const actions = el(doc, 'div', 'ops-fin-modal-actions');
     const cancelBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Hủy');
@@ -2143,7 +2397,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       const orderCode = ordInp.value.trim().toUpperCase();
       const fundLabel = fundInp.value.trim();
       const businessCategory = catSel.value;
+      const category30 = cat30Sel.value;
       const accountGroup = accGrpSel.value;
+
+      if (vt !== 'CQ' && category30) {
+        const dirCheck = validateCategory30DirectionUi(category30, vt === 'PC' ? 'OUT' : 'IN');
+        if (!dirCheck.ok) {
+          cat30Warn.textContent = dirCheck.warningText;
+          cat30Warn.hidden = false;
+          errBox.textContent = dirCheck.warningText;
+          errBox.hidden = false;
+          return;
+        }
+      }
 
       if (!Number.isFinite(amount) || amount <= 0) {
         errBox.textContent = 'Vui lòng nhập số tiền dương hợp lệ.';
@@ -2160,6 +2426,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         await executeCreateVoucher({
           voucherType: 'CQ',
           businessCategory,
+          category30: category30 || 'CHUYEN_TIEN_NOI_BO',
           fromAccountGroup: accountGroup,
           toAccountGroup: toAccGrpSel.value,
           amount,
@@ -2176,6 +2443,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           voucherScope: isOpex ? 'operating_expense' : 'order_payment',
           opexGroup: isOpex ? businessCategory : '',
           businessCategory,
+          category30,
           accountGroup,
           orderCode,
           fundLabel,
@@ -2187,7 +2455,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           partyName,
           payerName: (vt === 'PT' || vt === 'PTC') ? partyName : '',
           receiverName: vt === 'PC' ? partyName : '',
-          paymentMethod: accountGroup === 'CASH' ? 'cash' : 'bank_transfer',
+          paymentMethod: accountGroup === 'CASH' ? 'cash' : (accountGroup === 'SUPPLIER_FUND_OFFSET' ? 'supplier_fund' : 'bank_transfer'),
           reason
         }, false);
       }
@@ -2908,8 +3176,633 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       'Kích hoạt lập Phiếu thu: Chỉ ô vàng xác nhận L (TK Công ty) hoặc W (TK Phương Linh) mới tự lập/xuất Phiếu thu nguyên tử (cột gợi ý Q/X chỉ đọc). Hệ thống không tự gửi Phiếu thu cho khách và không tự tính VAT theo ngày tiền về.'
     );
     yellowNote.style.marginTop = '4px';
-    box.append(pasteNote, sourcesGuide, yellowNote);
+
+    // Mục 23.1 Column Mapping Badges & Row Color Legend
+    const colBadgeRow = el(doc, 'div', 'ops-fin-pill-row');
+    colBadgeRow.setAttribute('data-reconcile-v23-1-badges', 'true');
+    colBadgeRow.style.marginTop = '8px';
+    [
+      { cls: 'is-lavender', text: 'TK Công ty/NTS/Khác: L (Xác nhận) · M (Gợi ý chỉ đọc) · N (30 Mục) · O (Ghi chú)' },
+      { cls: 'is-lavender', text: 'TK PL: W (Xác nhận) · X (Gợi ý chỉ đọc) · Y (30 Mục) · Z (Ghi chú)' },
+      { cls: 'is-mint', text: 'AF (Soát mã) · AG (Kiểm soát) · AI (GĐ) · AJ (Quỹ DP)' },
+      { cls: 'is-mint', text: 'Xanh nhạt: Khớp & xuất phiếu' },
+      { cls: 'is-peach', text: 'Đỏ: Lỗi / lệch / sai chiều' }
+    ].forEach((b) => {
+      colBadgeRow.appendChild(el(doc, 'span', `ops-fin-pill-tag ${b.cls}`, b.text));
+    });
+    box.append(pasteNote, sourcesGuide, yellowNote, colBadgeRow);
     return box;
+  }
+
+  async function loadServerPaginatedReconcile(targetPage = serverPageState.page) {
+    serverPageState.loading = true;
+    serverPageState.page = Math.max(1, Math.floor(Number(targetPage) || 1));
+    try {
+      if (ctx.client && typeof ctx.client.listReconcileTransactionsPaginated === 'function') {
+        const res = await ctx.client.listReconcileTransactionsPaginated({
+          page: serverPageState.page,
+          pageSize: serverPageState.pageSize,
+          accountGroup: accountGroupFilter === 'ALL' ? '' : accountGroupFilter,
+          direction: serverPageState.directionFilter === 'ALL' ? '' : serverPageState.directionFilter,
+          category30: serverPageState.category30Filter || '',
+          search: searchQuery.trim()
+        });
+        if (destroyed) return;
+        const rows = Array.isArray(res?.rows)
+          ? res.rows
+          : (Array.isArray(res?.transactions) ? res.transactions : (Array.isArray(res?.items) ? res.items : []));
+        const totalRows = Math.max(rows.length, Math.floor(Number(res?.totalRows ?? res?.total ?? rows.length) || 0));
+        const combinedTotalRows = Math.max(totalRows, Math.floor(Number(res?.combinedTotalRows ?? res?.summaryTotalRows ?? totalRows) || 0));
+        const totalPages = Math.max(1, Math.ceil(totalRows / serverPageState.pageSize));
+        serverPageState = {
+          ...serverPageState,
+          rows,
+          totalRows,
+          combinedTotalRows,
+          totalPages,
+          page: Math.min(serverPageState.page, totalPages),
+          loadedOnce: true,
+          loading: false
+        };
+        reconcile2027RowCount = Math.max(reconcile2027RowCount, totalRows);
+      } else {
+        const filteredLocal = transactions.filter((t) => {
+          if (accountGroupFilter !== 'ALL' && resolveUiFundAccountGroup(t) !== accountGroupFilter) return false;
+          if (serverPageState.directionFilter !== 'ALL' && t.direction !== serverPageState.directionFilter) return false;
+          if (serverPageState.category30Filter && String(t.category30 || '') !== serverPageState.category30Filter) return false;
+          return true;
+        });
+        const totalRows = filteredLocal.length;
+        const totalPages = Math.max(1, Math.ceil(totalRows / serverPageState.pageSize));
+        const safePage = Math.min(serverPageState.page, totalPages);
+        const startIdx = (safePage - 1) * serverPageState.pageSize;
+        serverPageState = {
+          ...serverPageState,
+          rows: filteredLocal.slice(startIdx, startIdx + serverPageState.pageSize),
+          totalRows,
+          combinedTotalRows: Math.max(totalRows, reconcile2027RowCount),
+          totalPages,
+          page: safePage,
+          loadedOnce: true,
+          loading: false
+        };
+      }
+    } catch (err) {
+      serverPageState.loading = false;
+      serverPageState.loadedOnce = true;
+      toast(`Tải trang Đối soát 2027 thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+    }
+    if (!destroyed && thuchiTab === 'RECONCILE_2027') render();
+  }
+
+  function resolveReconcile2027RowColor(row) {
+    const explicit = String(row?.rowColor || '').trim().toLowerCase();
+    if (explicit === 'green' || explicit === 'red' || explicit === 'white') return explicit;
+    if (row?.category30) {
+      const check = validateCategory30DirectionUi(row.category30, row.direction);
+      if (!check.ok) return 'red';
+    }
+    const ag = String(row?.allocationControl || row?.agStatus || row?.status || '').toUpperCase();
+    if (ag.includes('ERR') || ag.includes('MISMATCH') || ag.includes('RED') || ag.includes('LOI')) return 'red';
+    if (ag.includes('ALLOCATED') || ag.includes('MATCHED') || ag.includes('GREEN') || ag.includes('KHOP')) return 'green';
+    return 'white';
+  }
+
+  function buildReconcile2027WorkspacePanel() {
+    const rootWrap = el(doc, 'div', 'ops-form-stack');
+    rootWrap.setAttribute('data-reconcile-2027-workspace', 'true');
+
+    // A. Multi-code Allocation Preview Box + 30 Mục Thu/Chi Direction Validator
+    const previewCard = el(doc, 'section', 'ops-card');
+    previewCard.setAttribute('data-multi-code-preview-box', 'true');
+    previewCard.append(
+      el(doc, 'h2', 'ops-section-title', 'Xem trước phân bổ nhiều mã (Mục 23.1 · Hỗ trợ :, =, xuống dòng và ;)'),
+      el(doc, 'p', 'ops-help', 'Kiểm tra tức thời phân bổ nhiều mã đơn (L/W), lọc tự động 30 Mục Thu/Chi theo chiều Báo Có (Thu) / Báo Nợ (Chi) và tách rõ phần tiền dư giữ tại Phiếu thu/chi chờ.')
+    );
+
+    const gTop = el(doc, 'div', 'ops-grid-3');
+
+    const fDir = el(doc, 'label', 'ops-field');
+    fDir.appendChild(el(doc, 'span', 'ops-label', 'Chiều giao dịch *'));
+    const dirSel = doc.createElement('select');
+    dirSel.className = 'ops-select';
+    dirSel.setAttribute('data-field', 'mc-direction');
+    [
+      { v: 'IN', t: 'Báo Có (Thu · IN)' },
+      { v: 'OUT', t: 'Báo Nợ (Chi · OUT)' }
+    ].forEach((d) => {
+      const o = doc.createElement('option');
+      o.value = d.v;
+      o.textContent = d.t;
+      if (multiCodeState.direction === d.v) o.selected = true;
+      dirSel.appendChild(o);
+    });
+    fDir.appendChild(dirSel);
+
+    const fSrc = el(doc, 'label', 'ops-field');
+    fSrc.appendChild(el(doc, 'span', 'ops-label', 'Nguồn tiền (4 nguồn thực / Bù trừ tách riêng)'));
+    const srcSel = doc.createElement('select');
+    srcSel.className = 'ops-select';
+    srcSel.setAttribute('data-field', 'mc-source');
+    const ogReal = doc.createElement('optgroup');
+    ogReal.label = '4 nguồn tiền thực';
+    for (const s of RECONCILE_2027_V23_1_UI_SPEC.realSources) {
+      const o = doc.createElement('option');
+      o.value = s.id;
+      o.textContent = `${s.label}${s.allowQrAndCtv ? ' (hỗ trợ QR/CTV)' : ''}`;
+      if (multiCodeState.accountGroup === s.id) o.selected = true;
+      ogReal.appendChild(o);
+    }
+    const ogOffset = doc.createElement('optgroup');
+    ogOffset.label = 'Tách riêng khỏi 4 nguồn ngân hàng';
+    const oOff = doc.createElement('option');
+    oOff.value = 'SUPPLIER_FUND_OFFSET';
+    oOff.textContent = 'Bù trừ Quỹ/Công nợ NCC (SUPPLIER_FUND_OFFSET)';
+    if (multiCodeState.accountGroup === 'SUPPLIER_FUND_OFFSET') oOff.selected = true;
+    ogOffset.appendChild(oOff);
+    srcSel.append(ogReal, ogOffset);
+    fSrc.appendChild(srcSel);
+
+    const fAmt = el(doc, 'label', 'ops-field');
+    fAmt.appendChild(el(doc, 'span', 'ops-label', 'Số tiền giao dịch (VND) *'));
+    const amtInp = doc.createElement('input');
+    amtInp.type = 'number';
+    amtInp.min = '0';
+    amtInp.className = 'ops-input';
+    amtInp.value = multiCodeState.amountRaw;
+    amtInp.setAttribute('data-field', 'mc-amount');
+    fAmt.appendChild(amtInp);
+
+    gTop.append(fDir, fSrc, fAmt);
+    previewCard.appendChild(gTop);
+
+    // 30 Mục Thu/Chi dropdown filtered by direction
+    const fCat30 = el(doc, 'label', 'ops-field');
+    fCat30.style.marginTop = '8px';
+    fCat30.appendChild(el(doc, 'span', 'ops-label', '30 Mục Thu/Chi (tự động lọc theo Báo Có / Báo Nợ)'));
+    const cat30Sel = doc.createElement('select');
+    cat30Sel.className = 'ops-select';
+    cat30Sel.setAttribute('data-field', 'mc-category30');
+    const dirWarnBox = el(doc, 'div', 'ops-alert ops-alert-red');
+    dirWarnBox.hidden = true;
+    dirWarnBox.setAttribute('data-direction-mismatch-warning', 'true');
+    dirWarnBox.style.marginTop = '6px';
+    dirWarnBox.style.marginBottom = '0';
+
+    const populateCat30 = () => {
+      const allowed = filterCategories30ByDirection(multiCodeState.direction);
+      cat30Sel.innerHTML = '';
+      for (const c of allowed) {
+        const o = doc.createElement('option');
+        o.value = c.id;
+        o.textContent = `${c.label} (${c.directions.join('/')})`;
+        if (multiCodeState.category30 === c.id) o.selected = true;
+        cat30Sel.appendChild(o);
+      }
+      // If current selection was a wrong-direction category, check & display red warning
+      const check = validateCategory30DirectionUi(multiCodeState.category30, multiCodeState.direction);
+      if (!check.ok) {
+        const invalidOpt = doc.createElement('option');
+        invalidOpt.value = multiCodeState.category30;
+        invalidOpt.textContent = `${check.category ? check.category.label : multiCodeState.category30} [SAI CHIỀU]`;
+        invalidOpt.selected = true;
+        cat30Sel.insertBefore(invalidOpt, cat30Sel.firstChild);
+        dirWarnBox.textContent = check.warningText;
+        dirWarnBox.hidden = false;
+      } else {
+        dirWarnBox.hidden = true;
+        if (!allowed.some((c) => c.id === multiCodeState.category30) && allowed.length > 0) {
+          multiCodeState.category30 = allowed[0].id;
+          cat30Sel.value = allowed[0].id;
+        }
+      }
+    };
+    populateCat30();
+    dirSel.addEventListener('change', () => {
+      multiCodeState.direction = dirSel.value;
+      populateCat30();
+    });
+    srcSel.addEventListener('change', () => { multiCodeState.accountGroup = srcSel.value; });
+    amtInp.addEventListener('input', () => { multiCodeState.amountRaw = amtInp.value; });
+    cat30Sel.addEventListener('change', () => {
+      multiCodeState.category30 = cat30Sel.value;
+      const check = validateCategory30DirectionUi(multiCodeState.category30, multiCodeState.direction);
+      dirWarnBox.hidden = check.ok;
+      if (!check.ok) dirWarnBox.textContent = check.warningText;
+    });
+    fCat30.append(cat30Sel, dirWarnBox);
+    previewCard.appendChild(fCat30);
+
+    const fCell = el(doc, 'label', 'ops-field');
+    fCell.style.marginTop = '8px';
+    fCell.appendChild(el(doc, 'span', 'ops-label', 'Ô mã xác nhận L / W (hỗ trợ ":" và "=", xuống dòng hoặc ";")'));
+    const cellArea = doc.createElement('textarea');
+    cellArea.className = 'ops-textarea';
+    cellArea.rows = 3;
+    cellArea.value = multiCodeState.rawCell;
+    cellArea.placeholder = 'TIMESBK0127: 3.000.000\nTIMESBK0128 = 4.000.000 hoặc TIMESBK0127:3000000; TIMESBK0128=4000000';
+    cellArea.setAttribute('data-field', 'mc-raw-cell');
+    cellArea.addEventListener('input', () => { multiCodeState.rawCell = cellArea.value; });
+    fCell.appendChild(cellArea);
+    previewCard.appendChild(fCell);
+
+    const mcActions = el(doc, 'div', 'ops-fin-modal-actions');
+    mcActions.style.marginTop = '8px';
+    const previewBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', multiCodeState.loading ? 'Đang phân tích...' : 'Xem trước phân bổ nhiều mã');
+    previewBtn.type = 'button';
+    previewBtn.disabled = multiCodeState.loading;
+    previewBtn.setAttribute('data-action', 'run-multi-code-preview');
+    previewBtn.addEventListener('click', async () => {
+      multiCodeState.loading = true;
+      render();
+      const amountVnd = Math.max(0, Math.round(Number(multiCodeState.amountRaw) || 0));
+      try {
+        if (ctx.client && typeof ctx.client.previewMultiCodeAllocation === 'function') {
+          const res = await ctx.client.previewMultiCodeAllocation({
+            rawCell: multiCodeState.rawCell,
+            amountVnd,
+            direction: multiCodeState.direction,
+            accountGroup: multiCodeState.accountGroup,
+            category30: multiCodeState.category30
+          });
+          multiCodeState.preview = {
+            ok: res?.ok !== false && (!Array.isArray(res?.errors) || res.errors.length === 0),
+            allocations: Array.isArray(res?.allocations) ? res.allocations : (Array.isArray(res?.lines) ? res.lines : []),
+            allocatedTotal: Math.max(0, Math.round(Number(res?.allocatedTotal ?? res?.allocatedVnd) || 0)),
+            surplusToPendingVnd: Math.max(0, Math.round(Number(res?.surplusToPendingVnd ?? res?.surplusVnd ?? res?.pendingAmountVnd) || 0)),
+            errors: Array.isArray(res?.errors) ? res.errors : (res?.error ? [res.message || res.error] : []),
+            rowColor: res?.rowColor || (res?.ok === false ? 'red' : (Number(res?.surplusToPendingVnd ?? res?.surplusVnd ?? 0) > 0 ? 'white' : 'green'))
+          };
+        } else {
+          multiCodeState.preview = parseMultiCodeAllocationLocal(multiCodeState.rawCell, amountVnd);
+        }
+      } catch (err) {
+        multiCodeState.preview = {
+          ok: false,
+          allocations: [],
+          allocatedTotal: 0,
+          surplusToPendingVnd: amountVnd,
+          errors: [err?.message || 'Lỗi xem trước phân bổ nhiều mã'],
+          rowColor: 'red'
+        };
+      } finally {
+        multiCodeState.loading = false;
+        if (!destroyed) render();
+      }
+    });
+    mcActions.appendChild(previewBtn);
+    previewCard.appendChild(mcActions);
+
+    if (multiCodeState.preview) {
+      const pv = multiCodeState.preview;
+      const pvBox = el(doc, 'div', `ops-alert ${pv.errors?.length ? 'ops-alert-red' : (pv.surplusToPendingVnd > 0 ? 'ops-alert-amber' : 'ops-alert-blue')}`);
+      pvBox.setAttribute('data-multi-code-preview-result', 'true');
+      pvBox.setAttribute('data-preview-color', pv.rowColor || 'white');
+      pvBox.style.marginTop = '8px';
+      pvBox.style.marginBottom = '0';
+      if (pv.errors?.length) {
+        pvBox.appendChild(el(doc, 'strong', '', `Lỗi phân bổ: ${pv.errors.join(' · ')}`));
+      } else {
+        const lineTxt = (pv.allocations || [])
+          .map((a) => `${a.orderCode}: ${formatVnd(a.amountVnd ?? a.amount ?? 0)}`)
+          .join(' | ');
+        pvBox.append(
+          el(doc, 'strong', '', `Phân bổ xác nhận (${pv.allocations.length} mã · Tổng ${formatVnd(pv.allocatedTotal)}): ${lineTxt || '—'}`),
+          el(
+            doc,
+            'div',
+            'ops-help',
+            pv.surplusToPendingVnd > 0
+              ? `Tiền dư chưa phân bổ: ${formatVnd(pv.surplusToPendingVnd)} -> Giữ tại Phiếu thu/chi chờ (không làm lệch sổ).`
+              : 'Khớp 100% số tiền giao dịch -> Trạng thái xanh nhạt (sẵn sàng xuất phiếu).'
+          )
+        );
+      }
+      previewCard.appendChild(pvBox);
+    }
+    rootWrap.appendChild(previewCard);
+
+    // B. Server-Side Paginated Table (5.000 rows/tab & 10.005+ combined rows) + 2-Way Sheet Sync
+    const tableCard = el(doc, 'section', 'ops-card');
+    tableCard.setAttribute('data-reconcile-server-pagination', 'true');
+
+    const cap = computeReconcile2027BannerState(serverPageState.totalRows || reconcile2027RowCount);
+    const tHeadRow = el(doc, 'div', 'ops-fin-m-card-top');
+    tHeadRow.append(
+      el(doc, 'h2', 'ops-section-title', `Bảng Đối soát 2027 phân trang máy chủ (5.000 dòng/tab · Tổng hợp ${Math.max(serverPageState.combinedTotalRows, serverPageState.totalRows).toLocaleString('vi-VN')} / 10.005+ dòng)`),
+      el(doc, 'span', `ops-fin-pill-tag ${cap.warnCapacity80 ? 'is-peach' : 'is-mint'}`, `${cap.counterLabel}`)
+    );
+    tableCard.appendChild(tHeadRow);
+
+    if (cap.warnCapacity80) {
+      const capWarn = el(doc, 'div', 'ops-alert ops-alert-amber', cap.warningText);
+      capWarn.setAttribute('data-reconcile-capacity-80-banner', 'true');
+      capWarn.style.margin = '8px 0';
+      tableCard.appendChild(capWarn);
+    }
+
+    // Pagination & Filter controls bar
+    const pgBar = el(doc, 'div', 'ops-fin-m-card-top');
+    pgBar.style.margin = '8px 0';
+    pgBar.style.flexWrap = 'wrap';
+    pgBar.style.gap = '8px';
+
+    const pgLeft = el(doc, 'div', 'ops-fin-inline-flex');
+    const dirFiltSel = doc.createElement('select');
+    dirFiltSel.className = 'ops-select';
+    dirFiltSel.style.width = 'auto';
+    dirFiltSel.setAttribute('data-server-direction-filter', 'true');
+    [
+      { v: 'ALL', t: 'Tất cả chiều (Thu/Chi)' },
+      { v: 'IN', t: 'Báo Có (Thu)' },
+      { v: 'OUT', t: 'Báo Nợ (Chi)' }
+    ].forEach((d) => {
+      const o = doc.createElement('option');
+      o.value = d.v;
+      o.textContent = d.t;
+      if (serverPageState.directionFilter === d.v) o.selected = true;
+      dirFiltSel.appendChild(o);
+    });
+    dirFiltSel.addEventListener('change', () => {
+      serverPageState.directionFilter = dirFiltSel.value;
+      loadServerPaginatedReconcile(1);
+    });
+
+    const sizeSel = doc.createElement('select');
+    sizeSel.className = 'ops-select';
+    sizeSel.style.width = 'auto';
+    sizeSel.setAttribute('data-server-page-size', 'true');
+    [50, 100, 200].forEach((sz) => {
+      const o = doc.createElement('option');
+      o.value = String(sz);
+      o.textContent = `${sz} dòng / trang`;
+      if (serverPageState.pageSize === sz) o.selected = true;
+      sizeSel.appendChild(o);
+    });
+    sizeSel.addEventListener('change', () => {
+      serverPageState.pageSize = Number(sizeSel.value) || 50;
+      loadServerPaginatedReconcile(1);
+    });
+    pgLeft.append(dirFiltSel, sizeSel);
+
+    const pgRight = el(doc, 'div', 'ops-fin-inline-flex');
+    const prevBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Trang trước');
+    prevBtn.type = 'button';
+    prevBtn.disabled = serverPageState.loading || serverPageState.page <= 1;
+    prevBtn.setAttribute('data-action', 'server-page-prev');
+    prevBtn.addEventListener('click', () => loadServerPaginatedReconcile(serverPageState.page - 1));
+
+    const pgLbl = el(doc, 'strong', 'ops-help', `Trang ${serverPageState.page} / ${serverPageState.totalPages}`);
+    pgLbl.setAttribute('data-pagination-label', 'true');
+
+    const nextBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Trang sau');
+    nextBtn.type = 'button';
+    nextBtn.disabled = serverPageState.loading || serverPageState.page >= serverPageState.totalPages;
+    nextBtn.setAttribute('data-action', 'server-page-next');
+    nextBtn.addEventListener('click', () => loadServerPaginatedReconcile(serverPageState.page + 1));
+
+    const reloadBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', serverPageState.loading ? 'Đang tải...' : 'Tải lại trang');
+    reloadBtn.type = 'button';
+    reloadBtn.disabled = serverPageState.loading;
+    reloadBtn.addEventListener('click', () => loadServerPaginatedReconcile(serverPageState.page));
+
+    pgRight.append(prevBtn, pgLbl, nextBtn, reloadBtn);
+    pgBar.append(pgLeft, pgRight);
+    tableCard.appendChild(pgBar);
+
+    const tblWrap = el(doc, 'div', 'ops-table-wrap');
+    const tbl = el(doc, 'table', 'ops-table');
+    tbl.setAttribute('data-reconcile-2027-table', 'true');
+    const thead = doc.createElement('thead');
+    const hr = doc.createElement('tr');
+    ['GD / Ngày', 'Nguồn & Chiều', 'Số tiền', 'Cột L/M/N/O · W/X/Y/Z', 'AF · AG · AI · AJ', 'Đồng bộ 2 chiều'].forEach((h) => {
+      hr.appendChild(el(doc, 'th', '', h));
+    });
+    thead.appendChild(hr);
+    tbl.appendChild(thead);
+
+    const tbody = doc.createElement('tbody');
+    const pageRows = Array.isArray(serverPageState.rows) ? serverPageState.rows : [];
+    if (!pageRows.length) {
+      const tr = doc.createElement('tr');
+      const td = el(doc, 'td', 'ops-help', 'Chưa có dòng giao dịch 2027 nào trên trang này.');
+      td.colSpan = 6;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const row of pageRows) {
+        const rowColor = resolveReconcile2027RowColor(row);
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-reconcile-row-id', String(row.txId || row.gdCode || ''));
+        tr.setAttribute('data-row-color', rowColor);
+        if (rowColor === 'green') {
+          tr.style.background = '#ECFDF5';
+          tr.style.borderLeft = '3px solid #10B981';
+        } else if (rowColor === 'red') {
+          tr.style.background = '#FEF2F2';
+          tr.style.borderLeft = '3px solid #DC2626';
+        } else {
+          tr.style.background = '#FFFFFF';
+          tr.style.borderLeft = '3px solid #CBD5E1';
+        }
+
+        const isPl = resolveUiFundAccountGroup(row) === 'PL_ACCOUNT';
+        const colSet = isPl ? RECONCILE_2027_V23_1_UI_SPEC.plCols : RECONCILE_2027_V23_1_UI_SPEC.standardCols;
+        const accLabel = ACCOUNT_GROUP_SHORT[resolveUiFundAccountGroup(row)] || 'TK Công ty';
+
+        tr.appendChild(el(doc, 'td', '', `${row.gdCode || row.txId || '—'} · ${formatDateVi(row.txDate)}`));
+        tr.appendChild(el(doc, 'td', '', `${accLabel} · ${row.direction === 'OUT' ? 'Báo Nợ (Chi)' : 'Báo Có (Thu)'}`));
+        tr.appendChild(el(doc, 'td', 'is-num', formatVnd(row.amount || 0)));
+
+        const tdCols = doc.createElement('td');
+        tdCols.append(
+          el(doc, 'span', 'ops-fin-pill-tag is-lavender', `${colSet.confirm}: ${row.confirmedCodeCell || row.orderCode || '—'}`),
+          el(doc, 'span', 'ops-help', ` ${colSet.suggest}(chỉ đọc): ${row.suggestedCode || '—'} · ${colSet.category}: ${row.category30 || '—'} · ${colSet.note}: ${row.note || row.description || '—'}`)
+        );
+        tr.appendChild(tdCols);
+
+        const tdRight = doc.createElement('td');
+        tdRight.textContent = `AF: ${row.reviewStatus || '—'} | AG: ${row.allocationControl || rowColor} | AI: ${row.directorParty || '—'} | AJ: ${row.reserveFundCode || '—'}`;
+        tr.appendChild(tdRight);
+
+        const tdSync = doc.createElement('td');
+        const syncBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Đồng bộ dòng lên Sheet 2027');
+        syncBtn.type = 'button';
+        syncBtn.disabled = !canMutate || isPersonaReadOnly || busy;
+        syncBtn.setAttribute('data-action', 'sync-reconcile-2027-sheet-row');
+        syncBtn.addEventListener('click', async () => {
+          if (!canMutate || isPersonaReadOnly) return;
+          if (typeof ctx.client?.syncReconcile2027SheetRow !== 'function') {
+            toast('Chưa kết nối API đồng bộ 2 chiều Sheet 2027.', 'error');
+            return;
+          }
+          syncBtn.disabled = true;
+          try {
+            await ctx.client.syncReconcile2027SheetRow({
+              txId: row.txId || row.gdCode,
+              sheetRowIndex: row.sheetRowIndex || null,
+              accountGroup: resolveUiFundAccountGroup(row),
+              confirmedCodeCell: row.confirmedCodeCell || row.orderCode || '',
+              category30: row.category30 || '',
+              note: row.note || '',
+              directorParty: row.directorParty || '',
+              reserveFundCode: row.reserveFundCode || ''
+            });
+            toast(`Đã đồng bộ dòng ${row.gdCode || row.txId} lên Sheet 2027.`, 'success');
+          } catch (err) {
+            toast(`Đồng bộ Sheet 2027 thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+          } finally {
+            syncBtn.disabled = !canMutate || isPersonaReadOnly;
+          }
+        });
+        tdSync.appendChild(syncBtn);
+        tr.appendChild(tdSync);
+        tbody.appendChild(tr);
+      }
+    }
+    tbl.appendChild(tbody);
+    tblWrap.appendChild(tbl);
+    tableCard.appendChild(tblWrap);
+    rootWrap.appendChild(tableCard);
+
+    // C. Closed-Period Adjustment Panel (Accountant creates in open period, Founder approves)
+    const adjCard = el(doc, 'section', 'ops-card');
+    adjCard.setAttribute('data-closed-period-adjustment-panel', 'true');
+    adjCard.append(
+      el(doc, 'h2', 'ops-section-title', 'Điều chỉnh kỳ đã khóa (Kế toán lập ở kỳ mở · Founder duyệt)'),
+      el(doc, 'p', 'ops-help', 'Không sửa trực tiếp dữ liệu trong kỳ đã khóa. Kế toán lập bút toán điều chỉnh vào kỳ đang mở, gửi Founder phê duyệt và tự lưu vết kiểm toán.')
+    );
+
+    if (canMutate) {
+      const adjForm = el(doc, 'form', 'ops-form-stack');
+      adjForm.style.marginTop = '8px';
+      const ag1 = el(doc, 'div', 'ops-grid-3');
+
+      const fClosed = el(doc, 'label', 'ops-field');
+      fClosed.appendChild(el(doc, 'span', 'ops-label', 'Kỳ đã khóa cần tham chiếu *'));
+      const closedInp = doc.createElement('input');
+      closedInp.type = 'month';
+      closedInp.className = 'ops-input';
+      closedInp.value = '2027-01';
+      closedInp.setAttribute('data-field', 'adj-closed-period');
+      fClosed.appendChild(closedInp);
+
+      const fOpen = el(doc, 'label', 'ops-field');
+      fOpen.appendChild(el(doc, 'span', 'ops-label', 'Kỳ đang mở ghi nhận *'));
+      const openInp = doc.createElement('input');
+      openInp.type = 'month';
+      openInp.className = 'ops-input';
+      openInp.value = '2027-02';
+      openInp.setAttribute('data-field', 'adj-open-period');
+      fOpen.appendChild(openInp);
+
+      const fAdjAmt = el(doc, 'label', 'ops-field');
+      fAdjAmt.appendChild(el(doc, 'span', 'ops-label', 'Số tiền điều chỉnh (VND) *'));
+      const adjAmtInp = doc.createElement('input');
+      adjAmtInp.type = 'number';
+      adjAmtInp.className = 'ops-input';
+      adjAmtInp.placeholder = 'VD: 500000';
+      adjAmtInp.setAttribute('data-field', 'adj-amount');
+      fAdjAmt.appendChild(adjAmtInp);
+      ag1.append(fClosed, fOpen, fAdjAmt);
+
+      const fAdjReason = el(doc, 'label', 'ops-field');
+      fAdjReason.appendChild(el(doc, 'span', 'ops-label', 'Lý do điều chỉnh kỳ đã khóa *'));
+      const adjReasonInp = doc.createElement('input');
+      adjReasonInp.type = 'text';
+      adjReasonInp.className = 'ops-input';
+      adjReasonInp.placeholder = 'VD: Điều chỉnh chênh lệch phí ngân hàng kỳ 2027-01 sang kỳ mở 2027-02';
+      adjReasonInp.setAttribute('data-field', 'adj-reason');
+      fAdjReason.appendChild(adjReasonInp);
+
+      const adjAct = el(doc, 'div', 'ops-fin-modal-actions');
+      const createAdjBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Lập điều chỉnh kỳ đã khóa');
+      createAdjBtn.type = 'submit';
+      createAdjBtn.setAttribute('data-action', 'create-period-adjustment');
+      adjAct.appendChild(createAdjBtn);
+
+      adjForm.append(ag1, fAdjReason, adjAct);
+      adjForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const amt = Math.round(Number(adjAmtInp.value) || 0);
+        const reason = adjReasonInp.value.trim();
+        if (!amt || reason.length < 3) {
+          toast('Vui lòng nhập số tiền khác 0 và lý do điều chỉnh (tối thiểu 3 ký tự).', 'warn');
+          return;
+        }
+        createAdjBtn.disabled = true;
+        try {
+          if (typeof ctx.client?.createPeriodAdjustment !== 'function') {
+            throw new Error('Chưa kết nối API lập điều chỉnh kỳ đã khóa.');
+          }
+          const res = await ctx.client.createPeriodAdjustment({
+            closedPeriodKey: closedInp.value,
+            openPeriodKey: openInp.value,
+            amount: amt,
+            reason
+          });
+          periodAdjustments.unshift({
+            adjustmentId: res?.adjustmentId || res?.adjustment?.adjustmentId || `PADJ_${Date.now()}`,
+            closedPeriodKey: closedInp.value,
+            openPeriodKey: openInp.value,
+            amount: amt,
+            reason,
+            status: 'pending_founder_approval'
+          });
+          adjAmtInp.value = '';
+          adjReasonInp.value = '';
+          toast('Đã lập bút toán điều chỉnh kỳ đã khóa — chờ Founder duyệt.', 'success');
+          render();
+        } catch (err) {
+          toast(`Lập điều chỉnh thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+        } finally {
+          createAdjBtn.disabled = false;
+        }
+      });
+      adjCard.appendChild(adjForm);
+    }
+
+    if (periodAdjustments.length > 0 || isRealFounder) {
+      const listEl = el(doc, 'div', 'ops-form-stack');
+      listEl.style.marginTop = '10px';
+      const displayAdj = periodAdjustments.length
+        ? periodAdjustments
+        : (Array.isArray(params?.periodAdjustments) ? params.periodAdjustments : []);
+      for (const adj of displayAdj) {
+        const row = el(doc, 'div', 'ops-fin-ledger-entry');
+        const left = el(doc, 'div', '');
+        left.append(
+          el(doc, 'strong', '', `${adj.adjustmentId} · Kỳ khóa ${adj.closedPeriodKey} -> Kỳ mở ${adj.openPeriodKey} · ${formatVnd(adj.amount)}`),
+          el(doc, 'div', 'ops-help', `${adj.reason || ''} · Trạng thái: ${adj.status === 'approved' ? 'Đã duyệt' : 'Chờ Founder duyệt'}`)
+        );
+        row.appendChild(left);
+        if (isRealFounder && adj.status !== 'approved') {
+          const apprBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Duyệt điều chỉnh kỳ đã khóa');
+          apprBtn.type = 'button';
+          apprBtn.setAttribute('data-action', 'approve-period-adjustment');
+          apprBtn.addEventListener('click', async () => {
+            apprBtn.disabled = true;
+            try {
+              if (typeof ctx.client?.approvePeriodAdjustment === 'function') {
+                await ctx.client.approvePeriodAdjustment({ adjustmentId: adj.adjustmentId });
+              }
+              adj.status = 'approved';
+              toast(`Founder đã phê duyệt điều chỉnh ${adj.adjustmentId}.`, 'success');
+              render();
+            } catch (err) {
+              toast(`Phê duyệt thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+              apprBtn.disabled = false;
+            }
+          });
+          row.appendChild(apprBtn);
+        }
+        listEl.appendChild(row);
+      }
+      adjCard.appendChild(listEl);
+    }
+
+    rootWrap.appendChild(adjCard);
+    return rootWrap;
   }
 
   function buildImportSheetsPanel() {
@@ -2979,7 +3872,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       area.rows = 5;
       area.placeholder = isFlight
         ? '2026-12-20, OUT, 3450000, TIMESBK9001, COMPANY_ACCOUNT, AG 2027, VNA-8821, Xuat ve khu hoi HAN-DAD'
-        : '2026-12-20, OUT, 10000000, TIMESBK9001, COMPANY_ACCOUNT, AG 2027, FT9901, Ung quy AG 2027\n2026-12-20, IN, 10000000, TIMESBK9002, PERSONAL_ACCOUNT, Công nợ Linh Huy, FT9902, Thu ho khach';
+        : '2027-01-05, OUT, 10000000, TIMESBK9001, COMPANY_BANK, AG 2027, FT9901, Ung quy AG 2027\n2027-01-05, IN, 10000000, TIMESBK9002, OTHER_SOURCE, Công nợ Giám đốc, FT9902, Thu ho khach';
       fArea.appendChild(area);
 
       const preview = el(doc, 'div', 'ops-help', 'Chưa có dòng dữ liệu hợp lệ.');
@@ -3235,14 +4128,23 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       'Quy ước dấu sổ quỹ: Phát sinh nợ (Chi) ghi cộng (+), Phát sinh có (Thu) ghi trừ (-). Không làm đảo chiều Thực thu / Thực chi gốc của đơn hàng.'
     ));
 
-    // Aggregate by fundLabel
+    // Aggregate by fundLabel (migrate legacy "Công nợ Linh Huy" -> "Công nợ Giám đốc" #22)
     const byFund = new Map();
     for (const item of fundLedgers) {
-      const label = String(item?.fundLabel || item?.statusColumnLabel || item?.fundKey || 'Quỹ khác').trim();
+      const rawLabel = String(item?.fundLabel || item?.statusColumnLabel || item?.fundKey || 'Quỹ khác').trim();
+      const normInfo = normalizeLegacyDirectorDebtLabel(rawLabel);
+      const label = normInfo.label;
       if (!byFund.has(label)) {
-        byFund.set(label, { label, balance: 0, entries: [] });
+        byFund.set(label, {
+          label,
+          isDirectorDebt: normInfo.isDirectorDebt,
+          isLegacyMigrated: normInfo.isLegacyMigrated,
+          balance: 0,
+          entries: []
+        });
       }
       const grp = byFund.get(label);
+      if (normInfo.isLegacyMigrated) grp.isLegacyMigrated = true;
       const delta = Number(item?.signedDelta ?? (item?.direction === 'IN' ? -Math.abs(Number(item?.amount) || 0) : Math.abs(Number(item?.amount) || 0))) || 0;
       grp.balance += delta;
       grp.entries.push({ ...item, signedDelta: delta });
@@ -3250,7 +4152,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
     const groups = Array.from(byFund.values());
     if (!groups.length) {
-      card.appendChild(el(doc, 'div', 'ops-fin-empty', 'Chưa có phát sinh Sổ quỹ theo cột Tình trạng (như AG 2027, Công nợ Linh Huy).'));
+      card.appendChild(el(doc, 'div', 'ops-fin-empty', 'Chưa có phát sinh Sổ quỹ theo cột Tình trạng (như AG 2027, Công nợ Giám đốc).'));
       return card;
     }
 
@@ -3297,8 +4199,26 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     for (const g of slicedFunds.items) {
       const box = el(doc, 'div', 'ops-fin-m-card');
       const top = el(doc, 'div', 'ops-fin-m-card-top');
+      const titleBadgeWrap = el(doc, 'div', 'ops-fin-inline-flex');
+      titleBadgeWrap.appendChild(el(doc, 'span', 'ops-fin-pill-tag is-lavender', g.label));
+      if (g.isDirectorDebt) {
+        const dirLink = el(
+          doc,
+          'button',
+          'ops-btn ops-btn-outline ops-btn-sm',
+          'Mở Công nợ Giám đốc (#22)'
+        );
+        dirLink.type = 'button';
+        dirLink.setAttribute('data-legacy-director-debt-link', 'true');
+        dirLink.addEventListener('click', () => {
+          if (typeof ctx.onOpenFinanceSection === 'function') {
+            ctx.onOpenFinanceSection('debts', { subTab: 'director_debt' });
+          }
+        });
+        titleBadgeWrap.appendChild(dirLink);
+      }
       top.append(
-        el(doc, 'span', 'ops-fin-pill-tag is-lavender', g.label),
+        titleBadgeWrap,
         el(doc, 'strong', `ops-fin-m-amount ${g.balance >= 0 ? 'is-terracotta' : 'is-emerald'}`, formatVnd(g.balance, { showPlus: true }))
       );
       box.appendChild(top);
@@ -3757,9 +4677,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     // 3b. Reconcile 2027 Status Strip (X / 5.000 dòng, >= 80% warning, A:J / A:U & L/W rules)
     container.appendChild(buildReconcile2027StatusStrip());
 
-    // 4. Secondary Extended Tools Pill Strip (GD / CQ / Sổ quỹ / Hàng chờ / Nhập File / Điểm QR nhân sự)
+    // 4. Secondary Extended Tools Pill Strip (Đối soát 2027 / GD / CQ / Sổ quỹ / Hàng chờ / Nhập File / Điểm QR nhân sự)
     const utilPills = el(doc, 'div', 'ops-fin-pill-row');
     const extraTabs = [
+      { key: 'RECONCILE_2027', label: 'Đối soát 2027 (Mục 23.1)' },
       { key: 'UNALLOCATED', label: `Chưa phân bổ GD (${unallocTxs.length})` },
       { key: 'QR_STAFF_POINTS', label: `Điểm QR nhân sự (${qrStaffPointsData.totals?.qrPointsTotal || 0})` }
     ];
@@ -3775,7 +4696,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       p.setAttribute('data-thuchi-tool', et.key);
       p.addEventListener('click', () => {
         thuchiTab = et.key;
-        render();
+        if (et.key === 'RECONCILE_2027' && !serverPageState.loadedOnce) {
+          loadServerPaginatedReconcile(1);
+        } else {
+          render();
+        }
       });
       utilPills.appendChild(p);
     }
@@ -4230,6 +5155,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           if (moreBtn) container.appendChild(moreBtn);
         }
       }
+    } else if (thuchiTab === 'RECONCILE_2027') {
+      container.appendChild(buildReconcile2027WorkspacePanel());
     } else if (thuchiTab === 'FUND_LEDGER') {
       container.appendChild(buildFundLedgersPanel());
     } else if (thuchiTab === 'REVIEW_QUEUE') {
@@ -4750,6 +5677,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
   render();
   await loadAllData();
+  if (!destroyed && thuchiTab === 'RECONCILE_2027' && !serverPageState.loadedOnce) {
+    await loadServerPaginatedReconcile(1);
+  }
   if (!destroyed && initialPtcVoucherNo && canMutate) {
     const targetPtc = vouchers.find((v) => String(v?.voucherNo || '').toUpperCase() === initialPtcVoucherNo && v.status !== 'approved' && v.status !== 'voided');
     initialPtcVoucherNo = '';
