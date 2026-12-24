@@ -1336,6 +1336,12 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
 
   enforceOrderNotLocked(order);
 
+  // Fail-Closed Go-Live Kill Switch ALWAYS runs before payload validation on Live sends
+  if (order.dataEnv === 'live' && config.gmailSendMode !== 'preview_only') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
+  }
+
   const emailPurpose = resolveSupplierEmailPurpose(body, order);
   if (emailPurpose === 'confirm_booking') {
     const missingFields = validateBookingFieldsForConfirm(order, targetItem);
