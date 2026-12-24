@@ -323,7 +323,10 @@ function syncAdminBackdropAndFab(){
  syncAdminNavButtons();
 }
 function closeAdminFloatingModals(){
- if($('tt-design-studio'))$('tt-design-studio').hidden=true;
+ if($('tt-design-studio')){
+  $('tt-design-studio').hidden=true;
+  $('tt-design-studio').classList.remove('tt-ctv-orders-fullpage');
+ }
  if($('p5-workspace'))$('p5-workspace').hidden=true;
  clearAdminNavActive();
  syncAdminBackdropAndFab();
@@ -345,6 +348,7 @@ function syncAdminNavButtons(){
  const effAdmin=Boolean(effectiveAdmin&&fbUserState.isAdmin);
  if($('tt-landtour-write-open'))$('tt-landtour-write-open').hidden=!canWriteContent();
  if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').hidden=!canCtvOrders();
+ syncSalesCtvReqMenuBadge();
  if($('tt-deals-open'))$('tt-deals-open').hidden=!canDeals();
  if($('tt-incentives-open'))$('tt-incentives-open').hidden=!canIncentives();
  if($('tt-loyalty-admin-open'))$('tt-loyalty-admin-open').hidden=!canLoyaltyAdmin();
@@ -854,6 +858,72 @@ function normalizeOpsNotificationItems(raw){
   :items.filter(x=>!x.read).length;
  return {items,unreadCount};
 }
+const CTV_REQ_COUNT_SYNC_EVENT='tt-ctv-requests-count-sync';
+let cachedPortalOpsClient=null;
+let portalCtvReqCounts={actionableCount:0,unassignedCount:0,overdue30mCount:0,ycCount:0,ttCount:0,totalCount:0};
+async function getPortalOpsClient(){
+ if(!isEffectiveAdminSession()||!canOpenOpsWorkspace())return null;
+ if(cachedPortalOpsClient)return cachedPortalOpsClient;
+ try{
+  const {OpsClient}=await import('../src/utils/OpsClient.js');
+  cachedPortalOpsClient=new OpsClient({getToken:()=>fbUserState.getToken()});
+  return cachedPortalOpsClient;
+ }catch(_){
+  return null;
+ }
+}
+function syncSalesCtvReqMenuBadge(){
+ const btnEl=$('tt-ctv-approve-open');
+ if(!btnEl)return;
+ const isSalesOnly=Boolean(isEffectiveAdminSession()&&fbUserState.staffRole==='sales'&&!fbUserState.isSuperAdmin&&!fbUserState.permissions?.approve_ctv);
+ const labelText=isSalesOnly?'Yêu cầu CTV':'CTV & Đơn hàng';
+ const cnt=isEffectiveAdminSession()&&canCtvOrders()?Math.max(0,Math.floor(Number(portalCtvReqCounts?.actionableCount)||0)):0;
+ let lblSpan=btnEl.querySelector('.tt-ctv-menu-label');
+ let badgeEl=btnEl.querySelector('[data-sales-ctv-req-badge="1"]');
+ if(!lblSpan||!badgeEl){
+  btnEl.replaceChildren();
+  lblSpan=node('span',labelText,'tt-ctv-menu-label');
+  badgeEl=node('span',String(cnt),'tt-tab-badge tt-sales-ctv-req-badge');
+  badgeEl.setAttribute('data-sales-ctv-req-badge','1');
+  btnEl.append(lblSpan,' ',badgeEl);
+ }else{
+  lblSpan.textContent=labelText;
+ }
+ badgeEl.textContent=cnt>99?'99+':String(cnt);
+ badgeEl.hidden=cnt<=0;
+}
+async function refreshSalesCtvRequestBadge(){
+ if(!isEffectiveAdminSession()||!canCtvOrders()){
+  portalCtvReqCounts={actionableCount:0,unassignedCount:0,overdue30mCount:0,ycCount:0,ttCount:0,totalCount:0};
+  syncSalesCtvReqMenuBadge();
+  return;
+ }
+ try{
+  const cli=await getPortalOpsClient();
+  if(!cli||typeof cli.listUnifiedCtvRequests!=='function')return;
+  const res=await cli.listUnifiedCtvRequests({statusFilter:'actionable'});
+  if(res?.counts&&typeof res.counts==='object'){
+   portalCtvReqCounts={
+    actionableCount:Math.max(0,Math.floor(Number(res.counts.actionableCount)||0)),
+    unassignedCount:Math.max(0,Math.floor(Number(res.counts.unassignedCount)||0)),
+    overdue30mCount:Math.max(0,Math.floor(Number(res.counts.overdue30mCount)||0)),
+    ycCount:Math.max(0,Math.floor(Number(res.counts.ycCount)||0)),
+    ttCount:Math.max(0,Math.floor(Number(res.counts.ttCount)||0)),
+    totalCount:Math.max(0,Math.floor(Number(res.counts.totalCount)||0))
+   };
+   syncSalesCtvReqMenuBadge();
+   window.dispatchEvent(new CustomEvent(CTV_REQ_COUNT_SYNC_EVENT,{detail:{counts:portalCtvReqCounts,source:'ctv_portal_menu'}}));
+  }
+ }catch(_){}
+}
+window.addEventListener(CTV_REQ_COUNT_SYNC_EVENT,ev=>{
+ const det=ev?.detail||{};
+ if(det.source==='ctv_portal_menu')return;
+ if(det.counts&&typeof det.counts==='object'){
+  portalCtvReqCounts={...portalCtvReqCounts,...det.counts};
+  syncSalesCtvReqMenuBadge();
+ }
+});
 async function refreshOpsNotificationsForStaff(){
  if(!canOpenOpsWorkspace())return;
  const activePersona=(()=>{try{return String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();}catch(_){return '';}})();
@@ -920,6 +990,7 @@ window.addEventListener(OPS_NOTI_SYNC_EVENT,ev=>{
 window.addEventListener('tt-ops-pilot-persona-changed',()=>{
  if(!isEffectiveAdminSession()){
   opsNotiState={items:[],unreadCount:0};
+  portalCtvReqCounts={actionableCount:0,unassignedCount:0,overdue30mCount:0,ycCount:0,ttCount:0,totalCount:0};
   if(visualEditorInst?.isActive?.()){
    try{visualEditorInst.destroy();}catch(_){}
    visualEditorInst=null;
@@ -928,6 +999,7 @@ window.addEventListener('tt-ops-pilot-persona-changed',()=>{
   closeAdminFloatingModals();
  }else if(canOpenOpsWorkspace()){
   refreshOpsNotificationsForStaff();
+  if(canCtvOrders())refreshSalesCtvRequestBadge();
  }
  syncAdminNavButtons();
  renderCtvHeaderBar();
@@ -2152,7 +2224,7 @@ function openDesignStudio(initialTab='landtours', extraOpts={}){
   mail:'Kết nối AI & Email',
   landtours:'Viết bài Landtour & Tour trọn gói',
   tickets:'Quản lý Vé vui chơi & Cáp treo',
-  ctv_orders:'Duyệt CTV & Đơn hàng',
+  ctv_orders:extraOpts.initialSubTab==='ctv_requests'?'Yêu cầu CTV':'CTV & Đơn hàng',
   deals:'Khuyến mãi & Stop Sales',
   incentives:'Thưởng CTV & Mốc đêm',
   loyalty:'Điểm thưởng, Sales & CTVAdmin',
@@ -2161,15 +2233,19 @@ function openDesignStudio(initialTab='landtours', extraOpts={}){
  };
  if($('tt-design-heading'))$('tt-design-heading').textContent=headings[initialTab]||'Quản trị & Vận hành';
  ds.classList.add('tt-floating-ws-modal');
+ ds.classList.toggle('tt-ctv-orders-fullpage',initialTab==='ctv_orders');
  ds.hidden=false;
  syncAdminBackdropAndFab();
  renderDesignStudio($('tt-design-body'),{
   initialTab,
+  initialSubTab:extraOpts.initialSubTab||'',
   singleTabMode:extraOpts.singleTabMode!==false,
   editTourId:extraOpts.editTourId||null,
   hotels:list,
   siteContent,
   firestore:fsClient,
+  opsClient:cachedPortalOpsClient,
+  getOpsClient:getPortalOpsClient,
   webhookUrl:source?.url||'',
   isSuperAdmin:Boolean(fbUserState.isSuperAdmin),
   staffRole:fbUserState.staffRole||'ctv',
@@ -2544,9 +2620,15 @@ document.addEventListener('times-firebase-user',async e=>{
   refreshCtvLoyaltyHeader();
   if(canOpenOpsWorkspace())refreshOpsNotificationsForStaff();
   else opsNotiState={items:[],unreadCount:0};
+  if(canCtvOrders())refreshSalesCtvRequestBadge();
+  else{
+   portalCtvReqCounts={actionableCount:0,unassignedCount:0,overdue30mCount:0,ycCount:0,ttCount:0,totalCount:0};
+   syncSalesCtvReqMenuBadge();
+  }
  }else{
   ctvLoyaltyState={summary:null,recentNotifications:[],unreadCount:0};
   opsNotiState={items:[],unreadCount:0};
+  portalCtvReqCounts={actionableCount:0,unassignedCount:0,overdue30mCount:0,ycCount:0,ttCount:0,totalCount:0};
  }
  applyDesignHeader();
  renderCtvHeaderBar();
@@ -2556,7 +2638,10 @@ document.addEventListener('times-firebase-user',async e=>{
  if(isPortalUnlocked()&&list.length>0)tryRestorePwaPortalSnapshot();
 });
 if($('tt-landtour-write-open'))$('tt-landtour-write-open').onclick=()=>openDesignStudio('landtours',{singleTabMode:true});
-if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').onclick=()=>openDesignStudio('ctv_orders',{singleTabMode:true});
+if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').onclick=()=>{
+ const isSalesOnly=Boolean(fbUserState.staffRole==='sales'&&!fbUserState.isSuperAdmin&&!fbUserState.permissions?.approve_ctv);
+ openDesignStudio('ctv_orders',{singleTabMode:true,initialSubTab:isSalesOnly?'ctv_requests':'approve_ctv'});
+};
 if($('tt-deals-open'))$('tt-deals-open').onclick=()=>openDesignStudio('deals',{singleTabMode:true});
 if($('tt-incentives-open'))$('tt-incentives-open').onclick=()=>openDesignStudio('incentives',{singleTabMode:true});
 if($('tt-loyalty-admin-open'))$('tt-loyalty-admin-open').onclick=()=>openDesignStudio('loyalty',{singleTabMode:true});

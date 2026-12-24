@@ -380,15 +380,110 @@ function staffCard(r,role,api){
  if(['team_lead','admin'].includes(role)&&r.status!=='Hoàn tất'&&r.status!=='Hủy'&&api.assign)w.append(transferForm(r.id,api.assign));
  return w;
 }
+export function extractUnifiedActionableCount(src={}){
+ if(!src||typeof src!=='object')return 0;
+ const direct=src.counts?.actionableCount??src.unifiedCtvRequests?.counts?.actionableCount??src.ctvRequestsCounts?.actionableCount;
+ if(direct!==undefined&&direct!==null&&Number.isFinite(Number(direct))){
+  return Math.max(0,Math.floor(Number(direct)));
+ }
+ const list=Array.isArray(src.unifiedCtvRequests?.items)?src.unifiedCtvRequests.items:(Array.isArray(src.requests)?src.requests:[]);
+ return list.filter(r=>{
+  if(!r||typeof r!=='object')return false;
+  if(typeof r.isActionable==='boolean')return r.isActionable;
+  const st=String(r.status||'').trim().toLowerCase();
+  return !['hoàn tất','hoàn thành','đã hủy','hủy','resolved','closed','done'].includes(st)&&!r.linkedOrderCode&&!r.linkedOpsOrderCode;
+ }).length;
+}
 export function renderSalesDashboard(host,{data,actions={}}={}){
+ if(typeof host.__ttSalesCtvReqCleanup==='function'){try{host.__ttSalesCtvReqCleanup();}catch(_){}}
  host.replaceChildren();if(!roles.includes(data?.role))return empty(host,'Cần tài khoản nhân sự được cấp quyền.');
  const rows=Array.isArray(data.requests)?data.requests:[];
  const tickets=Array.isArray(data.tickets)?data.tickets:[];
  const people=Array.isArray(data.people)?data.people:[];
  const role=data.role, cards=(p,found)=>fillList(p,found,r=>staffCard(r,role,actions),'Không có hồ sơ trong mục này.');
+ let unifiedItems=Array.isArray(data.unifiedCtvRequests?.items)?data.unifiedCtvRequests.items:[];
+ let unifiedCount=extractUnifiedActionableCount(data);
  const topRow=el('div',undefined,'p4controls');
- topRow.append(el('h2',role==='cskh'?'Trang chăm sóc khách hàng':'Trang phụ trách Sales'),renderSalesNotificationBell(host,data,actions));
- host.append(topRow);
+ const reqEntryBtn=el('button',undefined,'action soft tt-sales-ctv-req-entry');
+ reqEntryBtn.type='button';
+ reqEntryBtn.setAttribute('data-sales-open-unified-requests','1');
+ reqEntryBtn.append(el('span','Yêu cầu CTV'));
+ const reqEntryBadge=el('span',String(unifiedCount),'tt-tab-badge tt-sales-ctv-req-badge');
+ reqEntryBadge.setAttribute('data-sales-ctv-req-badge','1');
+ reqEntryBadge.hidden=unifiedCount<=0;
+ reqEntryBtn.append(' ',reqEntryBadge);
+ const unifiedQueuePanel=el('section',undefined,'catalog-card tt-sales-unified-queue');
+ unifiedQueuePanel.setAttribute('data-sales-unified-queue','1');
+ unifiedQueuePanel.hidden=true;
+ const updateUnifiedBadge=(cnt)=>{
+  unifiedCount=Math.max(0,Math.floor(Number(cnt)||0));
+  reqEntryBadge.textContent=unifiedCount>99?'99+':String(unifiedCount);
+  reqEntryBadge.hidden=unifiedCount<=0;
+ };
+ const drawUnifiedQueue=()=>{
+  unifiedQueuePanel.replaceChildren();
+  const qHead=el('div',undefined,'p4controls');
+  qHead.append(el('h3',`Hàng chờ Yêu cầu CTV cần xử lý (${unifiedCount})`),action('Đóng',()=>{unifiedQueuePanel.hidden=true;}));
+  unifiedQueuePanel.append(qHead);
+  if(!unifiedItems.length){
+   unifiedQueuePanel.append(el('p','Hiện không có yêu cầu CTV cần xử lý trong hàng chờ hợp nhất.','p4note'));
+   return;
+  }
+  for(const it of unifiedItems){
+   const itemCard=el('article',undefined,'catalog-card');
+   const codeTxt=String(it.requestCode||it.orderCode||it.requestId||'');
+   itemCard.setAttribute('data-unified-req-id',String(it.requestId||codeTxt));
+   itemCard.append(
+    el('strong',`${codeTxt} · ${it.hotelName||it.title||'Yêu cầu CTV'}`),
+    el('p',[it.status||'Mới nhận',it.ctvName?`CTV: ${it.ctvName}`:'',it.ctvPhone||''].filter(Boolean).join(' · '),'p4note')
+   );
+   if(it.summary)itemCard.append(el('p',it.summary,'p4text'));
+   unifiedQueuePanel.append(itemCard);
+  }
+ };
+ const listFn=typeof actions?.listUnifiedCtvRequests==='function'
+  ?actions.listUnifiedCtvRequests
+  :(typeof actions?.opsClient?.listUnifiedCtvRequests==='function'?((f)=>actions.opsClient.listUnifiedCtvRequests(f)):null);
+ const syncUnifiedFromSource=async()=>{
+  if(!listFn)return;
+  try{
+   const res=await listFn({statusFilter:'actionable'});
+   if(res&&typeof res==='object'){
+    unifiedItems=Array.isArray(res.items)?res.items:(Array.isArray(res.requests)?res.requests:[]);
+    const nextCnt=extractUnifiedActionableCount(res);
+    updateUnifiedBadge(nextCnt);
+    if(!unifiedQueuePanel.hidden)drawUnifiedQueue();
+    if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){
+     window.dispatchEvent(new CustomEvent('tt-ctv-requests-count-sync',{
+      detail:{counts:{...(res.counts||{}),actionableCount:nextCnt},source:'sales_dashboard'}
+     }));
+    }
+   }
+  }catch(_){}
+ };
+ reqEntryBtn.onclick=async()=>{
+  if(typeof actions?.openUnifiedCtvRequests==='function'){
+   return actions.openUnifiedCtvRequests({statusFilter:'actionable',counts:{actionableCount:unifiedCount}});
+  }
+  unifiedQueuePanel.hidden=!unifiedQueuePanel.hidden;
+  if(!unifiedQueuePanel.hidden){
+   drawUnifiedQueue();
+   if(listFn)await syncUnifiedFromSource();
+  }
+ };
+ const onCountSync=(ev)=>{
+  const det=ev?.detail||{};
+  if(det.source==='sales_dashboard')return;
+  const nextCnt=det.counts?.actionableCount;
+  if(nextCnt!==undefined&&nextCnt!==null)updateUnifiedBadge(nextCnt);
+ };
+ if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
+  window.addEventListener('tt-ctv-requests-count-sync',onCountSync);
+  host.__ttSalesCtvReqCleanup=()=>window.removeEventListener('tt-ctv-requests-count-sync',onCountSync);
+ }
+ if(listFn&&!data.unifiedCtvRequests)syncUnifiedFromSource();
+ topRow.append(el('h2',role==='cskh'?'Trang chăm sóc khách hàng':'Trang phụ trách Sales'),reqEntryBtn,renderSalesNotificationBell(host,data,actions));
+ host.append(topRow,unifiedQueuePanel);
  if(role!=='cskh'||data.salesPoints||data.salesPointsSummary){
   host.append(renderSalesPointsCard(data.salesPoints||data.salesPointsSummary||{}));
  }
