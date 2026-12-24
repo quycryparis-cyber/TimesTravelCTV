@@ -192,7 +192,9 @@ function parseVoucherDateParts(rawDate) {
 
 const NON_EXPORTABLE_VOUCHER_STATUSES = Object.freeze(new Set([
   'pending',
+  'pending_verify',
   'pending_confirm',
+  'unverified',
   'waiting',
   'waiting_confirm',
   'draft',
@@ -202,6 +204,105 @@ const NON_EXPORTABLE_VOUCHER_STATUSES = Object.freeze(new Set([
   'deleted',
   'rejected'
 ]));
+
+const FUND_ACCOUNT_GROUP_LABELS = Object.freeze({
+  COMPANY_BANK: 'TK Công ty',
+  PL_ACCOUNT: 'TK PL',
+  NTS_ACCOUNT: 'TK NTS',
+  OTHER_SOURCE: 'Nguồn khác',
+  SUPPLIER_FUND_OFFSET: 'Bù trừ Quỹ/Công nợ NCC'
+});
+
+function normalizePdfFundAccountGroup(raw) {
+  const s = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s/-]+/g, '_')
+    .replace(/[^A-Z0-9_]/g, '');
+  if (!s) return '';
+  if (s === 'COMPANY_BANK' || s === 'COMPANY_ACCOUNT' || s === 'TK_CONG_TY' || s === 'CONGTY' || s === 'COMPANY') return 'COMPANY_BANK';
+  if (s === 'PL_ACCOUNT' || s === 'TK_PL' || s === 'PL') return 'PL_ACCOUNT';
+  if (s === 'NTS_ACCOUNT' || s === 'TK_NTS' || s === 'NTS') return 'NTS_ACCOUNT';
+  if (
+    s === 'SUPPLIER_FUND_OFFSET'
+    || s === 'BU_TRU_QUY'
+    || s === 'BU_TRU_QUY_NCC'
+    || s === 'BU_TRU_CONG_NO_NCC'
+    || s === 'OFFSET_NCC'
+    || s === 'SUPPLIER_OFFSET'
+    || s === 'QUY_NCC_OFFSET'
+  ) {
+    return 'SUPPLIER_FUND_OFFSET';
+  }
+  if (s === 'OTHER_SOURCE' || s === 'NGUON_KHAC' || s === 'PERSONAL_ACCOUNT' || s === 'CASH') return 'OTHER_SOURCE';
+  return '';
+}
+
+/**
+ * Format technical payment method codes (bank_transfer / cash / card / supplier_fund / ...)
+ * into formal Vietnamese labels aligned with the 4 standard fund sources + separated SUPPLIER_FUND_OFFSET.
+ * Guarantees 0 raw technical strings like 'bank_transfer' appear on printed PDFs.
+ */
+export function formatPaymentMethodVi(paymentMethod, fundAccountGroup = '', bankAccount = '') {
+  const rawMethod = String(paymentMethod || '').trim();
+  const pm = rawMethod
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const rawGroup = String(fundAccountGroup || '').trim();
+  const group = rawGroup ? normalizePdfFundAccountGroup(rawGroup) : '';
+  const bankLabel = String(bankAccount || '').trim().slice(0, 80);
+
+  if (
+    group === 'SUPPLIER_FUND_OFFSET'
+    || pm === 'supplier_fund_offset'
+    || pm === 'supplier_fund'
+    || pm === 'bu_tru_quy'
+    || pm === 'offset_ncc'
+    || pm.includes('supplier_fund')
+  ) {
+    return 'Bù trừ Quỹ/Công nợ NCC';
+  }
+  if (pm === 'voucher_ncc' || pm === 'supplier_voucher') {
+    return 'Voucher NCC';
+  }
+  if (pm === 'cash' || pm === 'tien_mat') {
+    return 'Tiền mặt';
+  }
+  if (pm === 'card' || pm === 'the' || pm === 'credit_card') {
+    return 'Thẻ';
+  }
+  if (pm === 'other') {
+    return 'Nguồn khác';
+  }
+  if (
+    !pm
+    || pm === 'bank_transfer'
+    || pm === 'transfer'
+    || pm === 'chuyen_khoan'
+    || pm === 'vietqr'
+    || pm === 'qr'
+    || pm.includes('bank_transfer')
+  ) {
+    const groupLabel = group && FUND_ACCOUNT_GROUP_LABELS[group]
+      ? FUND_ACCOUNT_GROUP_LABELS[group]
+      : '';
+    if (groupLabel) {
+      return `Chuyển khoản / ${groupLabel}`;
+    }
+    if (bankLabel) {
+      return `Chuyển khoản (${bankLabel})`;
+    }
+    return 'Chuyển khoản ngân hàng';
+  }
+  return rawMethod.replace(/bank_transfer/gi, 'Chuyển khoản ngân hàng');
+}
 
 const EXPORTABLE_VOUCHER_TYPES = Object.freeze(new Set([
   'PT',
@@ -231,6 +332,9 @@ export function isVoucherPdfExportable(raw) {
   if (!raw || typeof raw !== 'object') return false;
   const { payload, voucherObj, v } = resolveVoucherRecord(raw);
   if (v.exportablePdf === false || voucherObj?.exportablePdf === false || payload.exportablePdf === false) {
+    return false;
+  }
+  if (v.isVerified === false || voucherObj?.isVerified === false || payload.isVerified === false) {
     return false;
   }
   if (
@@ -310,7 +414,10 @@ function normalizeVoucherInput(raw) {
 
   const voucherNo = String(v.voucherNo || v.id || 'CHƯA CẤP SỐ').trim();
   const voucherDate = v.receiptDate || v.voucherDate || v.txDate || v.issuedAt || v.createdAt || new Date().toISOString().slice(0, 10);
-  const paymentMethod = String(v.paymentMethod || v.fundName || '').trim();
+  const paymentMethod = String(v.paymentMethodLabel || v.paymentMethod || v.fundName || '').trim();
+  const fundAccountGroup = String(
+    v.fundAccountGroup || v.accountGroup || voucherObj?.fundAccountGroup || voucherObj?.accountGroup || payload.fundAccountGroup || ''
+  ).trim();
   const bankAccount = String(v.bankAccount || '').trim();
   const refVoucherNo = String(v.refVoucherNo || v.txRef || v.attachedDocs || '').trim();
   const accountingImpact = String(v.accountingImpact || 'CASH_ONLY').trim().toUpperCase();
@@ -354,6 +461,7 @@ function normalizeVoucherInput(raw) {
     counterpartyAddress,
     reason,
     paymentMethod,
+    fundAccountGroup,
     bankAccount,
     refVoucherNo,
     accountingImpact,
@@ -402,7 +510,14 @@ export function buildOpsVoucherPrintHtml(voucherData, { brandConfig = {}, paperS
   const formattedAmount = formatVnd(v.amount, { showPlus: v.voucherType === 'ADJ' });
   const initialSize = String(paperSize || 'A4').toUpperCase() === 'A5' ? 'A5' : 'A4';
 
-  const paymentDisplay = [v.paymentMethod, v.bankAccount].filter(Boolean).join(' · ') || 'Chuyển khoản ngân hàng';
+  const formattedMethod = formatPaymentMethodVi(v.paymentMethod, v.fundAccountGroup, v.bankAccount);
+  const paymentDisplay = (
+    v.bankAccount
+    && !formattedMethod.includes(v.bankAccount)
+    && formattedMethod !== 'Bù trừ Quỹ/Công nợ NCC'
+  )
+    ? `${formattedMethod} · ${v.bankAccount}`
+    : formattedMethod;
   const pilotWatermark = v.dataEnv === 'pilot'
     ? '<div class="tt-vpdf-pilot-badge">BẢN THỬ NGHIỆM (PILOT)</div>'
     : '';
