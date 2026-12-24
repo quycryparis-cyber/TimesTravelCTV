@@ -1467,6 +1467,7 @@ export async function initP5(opts={}){
  const gateTabs=[...document.querySelectorAll('[data-gate-tab]')];
  const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code'),admin:$('tt-gate-admin')};
  let tsWidgetId=null, tsSignupWidgetId=null, tsScriptLoaded=false, cachedTurnstileSiteKey='';
+ let signupFormOpenedAtMs=Date.now();
  let otpCooldownTimer=null;
  const resetSignupOtpState=()=>({email:'',phone:'',staffCode:'',channel:'zalo',deliveryMode:'',expiresInSec:900,phoneVerificationStatus:'',challengeToken:'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false});
  let signupOtpState=resetSignupOtpState();
@@ -1530,6 +1531,7 @@ export async function initP5(opts={}){
   if(!preserveStatus)say('tt-gate-status','');
   if(activeGateTab==='code')mountTurnstileIfNeeded('tt-turnstile-box');
   if(activeGateTab==='signup'){
+   signupFormOpenedAtMs=Date.now();
    if(prefillInvite&&$('tt-gate-signup')){
     if(publicField($('tt-gate-signup'),'staffCode'))set($('tt-gate-signup'),'staffCode',prefillInvite);
     else set($('tt-gate-signup'),'inviteCode',prefillInvite);
@@ -1631,6 +1633,7 @@ export async function initP5(opts={}){
   set(f,'phone',normPhone);
   if(publicField(f,'staffCode'))set(f,'staffCode',cleanStaffCode);
   const tsToken=f.querySelector('input[name="cf-turnstile-response"]')?.value||document.querySelector('input[name="cf-turnstile-response"]')?.value||'';
+  const websiteHp=String(f.querySelector('input[name="websiteHp"]')?.value||'').trim();
   const actionBtn=getOtpActionBtn();
   if(actionBtn)actionBtn.disabled=true;
   say('gate-otp-status','Đang kiểm tra thông tin và gửi mã OTP 6 số qua Zalo…');
@@ -1640,8 +1643,9 @@ export async function initP5(opts={}){
     headers:{'Content-Type':'application/json'},
     credentials:isRoleplayTab()?'omit':'include',
     cache:'no-store',
-    body:JSON.stringify({action:'send',email:normEmail,phone:normPhone,fullName,staffCode:cleanStaffCode,channel,turnstileToken:tsToken})
+    body:JSON.stringify({action:'send',email:normEmail,phone:normPhone,fullName,staffCode:cleanStaffCode,channel,turnstileToken:tsToken,websiteHp,formOpenedAtMs:signupFormOpenedAtMs})
    });
+   if(tsSignupWidgetId!==null&&typeof window.turnstile?.reset==='function'){try{window.turnstile.reset(tsSignupWidgetId);}catch(_){}}
    if(res.status===404||res.status===405){
     const fbMsg='Zalo hiện chưa gửi được mã OTP. Hồ sơ sẽ được lưu ở trạng thái "Chờ xác thực số điện thoại" để Quản trị viên xác minh và duyệt mở quyền.';
     signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel,deliveryMode:'FALLBACK_PENDING_PHONE',expiresInSec:900,phoneVerificationStatus:'PENDING_PHONE_VERIFY',challengeToken:'',proofToken:'',fallbackToken:'static-fallback',verified:false,fallbackManual:true};

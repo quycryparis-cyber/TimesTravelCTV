@@ -36,6 +36,20 @@ export function filterQrEligibleBankAccounts(bankAccounts = []) {
   return (Array.isArray(bankAccounts) ? bankAccounts : []).filter((acc) => acc && isQrCtvEligibleAccount(acc));
 }
 
+export const TINGEE_STATUS_LABELS_UI = Object.freeze({
+  PENDING_PAYMENT: 'Chờ thanh toán',
+  PARTIALLY_PAID: 'Đã thu một phần',
+  PAID: 'Đủ thu',
+  NEEDS_RECONCILE: 'Cần đối soát',
+  EXPIRED: 'QR hết hạn',
+  CANCELLED: 'Đã hủy',
+  REPLACED: 'Đã hủy'
+});
+
+export function getTingeeStatusLabelUi(status) {
+  return TINGEE_STATUS_LABELS_UI[String(status || 'PENDING_PAYMENT').trim().toUpperCase()] || 'Chờ thanh toán';
+}
+
 export const OFFICIAL_COMPANY_MB_ACCOUNT = Object.freeze({
   bankBin: '970422',
   bankName: 'MB Bank (Ngân hàng Quân đội)',
@@ -912,11 +926,16 @@ export function mountInlineOrderPaymentQr({
       const replacedNote = Array.isArray(res.replacedIntentIds) && res.replacedIntentIds.length
         ? ` · Đã hủy ${res.replacedIntentIds.length} mã QR cũ`
         : '';
-      tingeeStatusLine.textContent = `QR Tingee (${res.simulatedUat ? 'UAT mô phỏng' : String(res.tingeeEnv || 'UAT').toUpperCase()}) · Mã: ${res.billId || res.paymentIntentId}${replacedNote}`;
+      const statusText = res.statusLabel || getTingeeStatusLabelUi(res.status || 'PENDING_PAYMENT');
+      tingeeStatusLine.textContent = `Trạng thái: ${statusText} · Tingee (${res.simulatedUat ? 'UAT mô phỏng' : String(res.tingeeEnv || 'UAT').toUpperCase()}) · Mã: ${res.billId || res.paymentIntentId}${replacedNote}`;
       tingeeStatusLine.hidden = false;
       onToast?.(`Đã tạo mã QR Tingee ${formatVndDot(res.amount || currentResult.amount)} cho đơn ${orderCode}.`, 'success');
     } catch (err) {
-      amtErr.textContent = err?.message || 'Không tạo được mã QR Tingee.';
+      // M24.02 (L507): Clear error on API failure, NEVER substitute a silent static QR!
+      qrHost.innerHTML = '';
+      deeplinkRow.innerHTML = '';
+      dlPngBtn.disabled = true;
+      amtErr.textContent = err?.message || 'Lỗi kết nối API Tingee — không hiển thị QR tĩnh thay thế.';
       amtErr.hidden = false;
       onToast?.(amtErr.textContent, 'error');
     } finally {
@@ -1145,7 +1164,7 @@ export function mountSalesOptInQrControl({
       <div style="font-size:18px;font-weight:800;color:#7A1638;margin:2px 0 4px;">${qrObj.displayAmount}</div>
       <div><strong>${qrObj.bankName}</strong> · STK: <strong>${qrObj.accountNumber}</strong></div>
       <div>${qrObj.accountHolder}</div>
-      <div>Nội dung CK: <strong>${qrObj.memo}</strong></div>`;
+      <div>Nội dung CK: <strong>${qrObj.memo}</strong> · Trạng thái: <strong>${qrObj.statusLabel || getTingeeStatusLabelUi(qrObj.status)}</strong></div>`;
     topPreview.append(svgWrap, info);
   }
 
@@ -1178,7 +1197,7 @@ export function mountSalesOptInQrControl({
     }
     errEl.hidden = true;
     const refCode = String(getReferenceCode() || '').trim().toUpperCase();
-    let qrObj = buildLocalQrSnapshot(parsedVal, refCode);
+    let qrObj = null;
     if (callServer && typeof onCreateServerQr === 'function' && refCode) {
       try {
         genBtn.disabled = true;
@@ -1189,34 +1208,53 @@ export function mountSalesOptInQrControl({
           replaceIntentId: lastIntentId,
           touchpoint
         });
-        if (srv && srv.ok && srv.qrCode) {
-          lastIntentId = srv.paymentIntentId || lastIntentId;
-          qrObj = {
-            enabled: true,
-            provider: 'TINGEE',
-            paymentIntentId: srv.paymentIntentId || '',
-            orderCode: srv.orderCode || '',
-            quoteCode: srv.quoteCode || '',
-            amount: Math.round(Number(srv.amount) || parsedVal),
-            displayAmount: formatVndDot(srv.amount || parsedVal),
-            memo: srv.memo || refCode,
-            bankName: srv.companyAccount?.bankDisplayName || OFFICIAL_COMPANY_MB_ACCOUNT.bankName,
-            bankBin: srv.companyAccount?.bankBin || OFFICIAL_COMPANY_MB_ACCOUNT.bankBin,
-            accountNumber: srv.qrAccount || srv.companyAccount?.accountNumber || OFFICIAL_COMPANY_MB_ACCOUNT.accountNumber,
-            accountHolder: srv.companyAccount?.accountHolder || OFFICIAL_COMPANY_MB_ACCOUNT.accountHolder,
-            qrCode: srv.qrCode,
-            qrSvg: renderVietQrSvg(srv.qrCode, { sizePx: 140, quietModules: 4 }),
-            qrCodeImage: srv.qrCodeImage || '',
-            expiresAt: srv.expiresAt || '',
-            simulatedUat: srv.simulatedUat === true,
-            deeplinks: srv.deeplinks || qrObj?.deeplinks || null
-          };
+        if (!srv || !srv.ok || !srv.qrCode) {
+          // M24.02 (L507): Report Tingee API error explicitly, NEVER silently fall back to static QR!
+          activePaymentQr = null;
+          errEl.textContent = srv?.message || 'Lỗi API Tingee — không hiển thị QR tĩnh thay thế.';
+          errEl.hidden = false;
+          renderTopPreview(null);
+          onChange?.(null);
+          return null;
         }
+        lastIntentId = srv.paymentIntentId || lastIntentId;
+        qrObj = {
+          enabled: true,
+          provider: 'TINGEE',
+          paymentIntentId: srv.paymentIntentId || '',
+          orderCode: srv.orderCode || '',
+          quoteCode: srv.quoteCode || '',
+          amount: Math.round(Number(srv.amount) || parsedVal),
+          displayAmount: formatVndDot(srv.amount || parsedVal),
+          memo: srv.memo || refCode,
+          bankName: srv.companyAccount?.bankDisplayName || OFFICIAL_COMPANY_MB_ACCOUNT.bankName,
+          bankBin: srv.companyAccount?.bankBin || OFFICIAL_COMPANY_MB_ACCOUNT.bankBin,
+          accountNumber: srv.companyAccount?.accountNumber || OFFICIAL_COMPANY_MB_ACCOUNT.accountNumber,
+          accountHolder: srv.companyAccount?.accountHolder || OFFICIAL_COMPANY_MB_ACCOUNT.accountHolder,
+          qrCode: srv.qrCode,
+          qrSvg: renderVietQrSvg(srv.qrCode, { sizePx: 140, quietModules: 4 }),
+          qrCodeImage: srv.qrCodeImage || '',
+          expiresAt: srv.expiresAt || '',
+          status: srv.status || 'PENDING_PAYMENT',
+          statusLabel: srv.statusLabel || getTingeeStatusLabelUi(srv.status),
+          simulatedUat: srv.simulatedUat === true,
+          deeplinks: srv.deeplinks || null
+        };
       } catch (err) {
-        errEl.textContent = err?.message || 'Không gọi được máy chủ Tingee, đang hiển thị bản xem trước QR công ty.';
+        activePaymentQr = null;
+        errEl.textContent = err?.message || 'Lỗi kết nối máy chủ Tingee — không hiển thị QR tĩnh thay thế.';
         errEl.hidden = false;
+        renderTopPreview(null);
+        onChange?.(null);
+        return null;
       } finally {
         genBtn.disabled = false;
+      }
+    } else {
+      qrObj = buildLocalQrSnapshot(parsedVal, refCode);
+      if (qrObj) {
+        qrObj.status = 'PENDING_PAYMENT';
+        qrObj.statusLabel = getTingeeStatusLabelUi('PENDING_PAYMENT');
       }
     }
     activePaymentQr = qrObj;

@@ -386,6 +386,25 @@ export async function onRequestPost(context) {
     );
   }
 
+  // Signed Tingee Webhook URL Verification / Ping probe (returns HTTP 200 code '00' with ZERO accounting writes)
+  const rawTxCodeProbe = String(body.transactionCode || body.bankRef || body.referenceCode || body.txRef || '').trim();
+  const rawAmtProbe = Number(body.amount ?? body.transferAmount ?? 0);
+  const rawTypeProbe = String(body.type || body.event || body.eventType || '').trim().toUpperCase();
+  if ((!rawTxCodeProbe && (!Number.isFinite(rawAmtProbe) || rawAmtProbe <= 0)) || rawTypeProbe === 'PING' || rawTypeProbe === 'TEST' || rawTypeProbe === 'VERIFY') {
+    return jsonResponse(
+      {
+        ok: true,
+        code: '00',
+        message: 'Success',
+        verified: true,
+        ping: true,
+        tingeeEnv: matchedTingeeEnv || 'uat'
+      },
+      200,
+      corsHeaders
+    );
+  }
+
   let saToken;
   try {
     saToken = await getSaToken(env, fetcher);

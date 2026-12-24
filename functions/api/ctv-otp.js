@@ -86,14 +86,24 @@ const OTP_WINDOW_SEC = 1800;
 const OTP_COOLDOWN_MS = OTP_COOLDOWN_SEC * 1000;
 const OTP_MAX_SENDS = 5;
 const OTP_MAX_VERIFY_FAILS = 5;
+const OTP_PHONE_15M_MAX = 3;
+const OTP_PHONE_24H_MAX = 5;
+const OTP_IP_15M_MAX = 5;
+const OTP_IP_24H_MAX = 15;
+const OTP_15M_MS = 15 * 60 * 1000;
+const OTP_24H_MS = 24 * 60 * 60 * 1000;
+const OTP_24H_SEC = 24 * 60 * 60;
+const OTP_MIN_FORM_DWELL_MS = 1200;
 const MAX_RAM_GATE_ENTRIES = 2000;
 
 const OTP_RAM_GATE = new Map();
 const OTP_ACTIVE_NONCE_RAM = new Map();
+const OTP_SHIELD_RAM = new Map();
 
 export function clearOtpRamCacheForTest() {
   OTP_RAM_GATE.clear();
   OTP_ACTIVE_NONCE_RAM.clear();
+  OTP_SHIELD_RAM.clear();
 }
 
 function getOtpSecret(env) {
@@ -131,17 +141,22 @@ function generateActiveOtpNonce() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function writeActiveOtpNonce(kv, activeKey, nonce, nowMs) {
+async function writeActiveOtpNonce(kv, activeKey, nonce, nowMs, phoneShieldObj = null) {
+  const existing = OTP_ACTIVE_NONCE_RAM.get(activeKey);
+  const payload = {
+    nonce,
+    expMs: nowMs + OTP_CHALLENGE_TTL_SEC * 1000,
+    ...(phoneShieldObj ? { phoneShield: phoneShieldObj } : (existing?.phoneShield ? { phoneShield: existing.phoneShield } : {}))
+  };
   if (!OTP_ACTIVE_NONCE_RAM.has(activeKey) && OTP_ACTIVE_NONCE_RAM.size >= MAX_RAM_GATE_ENTRIES) {
     const oldestKey = OTP_ACTIVE_NONCE_RAM.keys().next().value;
     if (oldestKey !== undefined) OTP_ACTIVE_NONCE_RAM.delete(oldestKey);
   }
-  OTP_ACTIVE_NONCE_RAM.set(activeKey, {
-    nonce,
-    expMs: nowMs + OTP_CHALLENGE_TTL_SEC * 1000
-  });
+  OTP_ACTIVE_NONCE_RAM.set(activeKey, payload);
   if (kv && typeof kv.put === 'function') {
-    await kv.put(activeKey, nonce, { expirationTtl: OTP_CHALLENGE_TTL_SEC });
+    await kv.put(activeKey, phoneShieldObj ? JSON.stringify({ nonce, phoneShield: phoneShieldObj }) : nonce, {
+      expirationTtl: phoneShieldObj ? OTP_24H_SEC : OTP_CHALLENGE_TTL_SEC
+    });
   }
 }
 
@@ -149,7 +164,14 @@ async function readActiveOtpNonce(kv, activeKey, nowMs) {
   if (kv && typeof kv.get === 'function') {
     try {
       const kvVal = await kv.get(activeKey);
-      if (kvVal) return String(kvVal).trim();
+      if (kvVal) {
+        const s = String(kvVal).trim();
+        if (s.startsWith('{')) {
+          const parsed = JSON.parse(s);
+          if (parsed?.nonce) return String(parsed.nonce).trim();
+        }
+        return s;
+      }
     } catch {
       // Fall through to isolate RAM cache on transient KV read error
     }
@@ -164,10 +186,176 @@ async function readActiveOtpNonce(kv, activeKey, nowMs) {
 }
 
 function hasZaloLiveCredentials(env) {
+  const tpl = String(env?.ZALO_OTP_TEMPLATE_ID || '').trim();
+  if (!tpl) return false;
+  if (String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()) return true;
   return Boolean(
-    String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()
-    && String(env?.ZALO_OTP_TEMPLATE_ID || '').trim()
+    String(env?.ZALO_APP_ID || '').trim()
+    && String(env?.ZALO_APP_SECRET || '').trim()
+    && String(env?.ZALO_ZNS_REFRESH_TOKEN || '').trim()
   );
+}
+
+/**
+ * 3-Dimensional Anti-Spam Shield (Per-Phone & Per-IP, 15m + 24h rolling counters in RAM + TT_SEC_KV).
+ */
+async function checkAndReadMultiDimShield(kv, shieldKey, nowMs, { max15m, max24h, cooldownMs = 0 }) {
+  const normalizeShield = (raw) => {
+    if (!raw || typeof raw !== 'object') return null;
+    const dayStart = Number(raw.dayStartMs || 0);
+    const shortStart = Number(raw.shortStartMs || 0);
+    const inDay = Number.isFinite(dayStart) && dayStart > 0 && (nowMs - dayStart < OTP_24H_MS);
+    const inShort = Number.isFinite(shortStart) && shortStart > 0 && (nowMs - shortStart < OTP_15M_MS);
+    if (!inDay && !inShort) return null;
+    return {
+      dayStartMs: inDay ? dayStart : nowMs,
+      dayCount: inDay ? Math.max(0, Number(raw.dayCount || 0)) : 0,
+      shortStartMs: inShort ? shortStart : nowMs,
+      shortCount: inShort ? Math.max(0, Number(raw.shortCount || 0)) : 0,
+      lastSentAtMs: Math.max(0, Number(raw.lastSentAtMs || 0))
+    };
+  };
+
+  let state = normalizeShield(OTP_SHIELD_RAM.get(shieldKey));
+  if (!state && kv && typeof kv.get === 'function') {
+    try {
+      const rawStr = await kv.get(shieldKey);
+      if (rawStr) state = normalizeShield(JSON.parse(rawStr));
+    } catch {
+      state = null;
+    }
+  }
+  if (!state) {
+    state = { dayStartMs: nowMs, dayCount: 0, shortStartMs: nowMs, shortCount: 0, lastSentAtMs: 0 };
+  }
+
+  if (cooldownMs > 0 && state.lastSentAtMs > 0 && (nowMs - state.lastSentAtMs < cooldownMs)) {
+    return {
+      blocked: true,
+      code: 'OTP_COOLDOWN',
+      retryAfterSec: Math.max(1, Math.ceil((cooldownMs - (nowMs - state.lastSentAtMs)) / 1000)),
+      state
+    };
+  }
+  if (state.shortCount >= max15m) {
+    return {
+      blocked: true,
+      code: 'OTP_SHORT_WINDOW_LIMIT',
+      retryAfterSec: Math.max(1, Math.ceil((state.shortStartMs + OTP_15M_MS - nowMs) / 1000)),
+      state
+    };
+  }
+  if (state.dayCount >= max24h) {
+    return {
+      blocked: true,
+      code: 'OTP_DAILY_LIMIT',
+      retryAfterSec: Math.max(1, Math.ceil((state.dayStartMs + OTP_24H_MS - nowMs) / 1000)),
+      state
+    };
+  }
+  return { blocked: false, state };
+}
+
+async function incrementMultiDimShield(kv, shieldKey, prevState, nowMs, { persistToKv = false } = {}) {
+  const next = {
+    dayStartMs: (nowMs - prevState.dayStartMs < OTP_24H_MS) ? prevState.dayStartMs : nowMs,
+    dayCount: ((nowMs - prevState.dayStartMs < OTP_24H_MS) ? prevState.dayCount : 0) + 1,
+    shortStartMs: (nowMs - prevState.shortStartMs < OTP_15M_MS) ? prevState.shortStartMs : nowMs,
+    shortCount: ((nowMs - prevState.shortStartMs < OTP_15M_MS) ? prevState.shortCount : 0) + 1,
+    lastSentAtMs: nowMs
+  };
+  if (!OTP_SHIELD_RAM.has(shieldKey) && OTP_SHIELD_RAM.size >= MAX_RAM_GATE_ENTRIES) {
+    const oldest = OTP_SHIELD_RAM.keys().next().value;
+    if (oldest !== undefined) OTP_SHIELD_RAM.delete(oldest);
+  }
+  OTP_SHIELD_RAM.set(shieldKey, next);
+  if (persistToKv && kv && typeof kv.put === 'function') {
+    const elapsedSec = Math.max(0, Math.floor((nowMs - next.dayStartMs) / 1000));
+    await kv.put(shieldKey, JSON.stringify(next), { expirationTtl: Math.max(60, OTP_24H_SEC - elapsedSec) }).catch(() => {});
+  }
+  return next;
+}
+
+/**
+ * Pre-ZNS Duplicate-Phone Check against ops_lookup_index/phone__<normPhone> (saves ZNS cost on already-registered phones).
+ */
+async function isPhoneAlreadyRegisteredActiveCtv(normPhone, env, fetcher = fetch) {
+  if (!normPhone || !env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) return false;
+  try {
+    const projectId = String(env?.FB_PROJECT_ID || env?.FIREBASE_PROJECT_ID || 'timestravelctv');
+    const saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+    const docId = `phone__${normPhone.replace(/\D/g, '')}`;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/ops_lookup_index/${encodeURIComponent(docId)}`;
+    const res = await fetcher(url, { method: 'GET', headers: { Authorization: `Bearer ${saToken}` } });
+    if (!res.ok) return false;
+    const doc = parseFirestoreDoc(await res.json().catch(() => null));
+    if (!doc || doc.active === false) return false;
+    const st = String(doc.status || 'ACTIVE').trim().toUpperCase();
+    if (st === 'INACTIVE' || st === 'DELETED' || st === 'REJECTED') return false;
+    return Boolean(doc.ctvUid || doc.activeCtvUid || doc.ownerUid || (Array.isArray(doc.profiles) && doc.profiles.some((p) => p && p.active !== false && (p.ctvUid || p.uid))));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves fresh Zalo OA v4 access_token with automatic OAuth refresh_token rotation cached in TT_SEC_KV.
+ */
+async function resolveZaloZnsAccessToken(env, kv, fetcher = fetch, { forceRefresh = false, nowMs = Date.now() } = {}) {
+  const staticToken = String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim();
+  const appId = String(env?.ZALO_APP_ID || '').trim();
+  const appSecret = String(env?.ZALO_APP_SECRET || '').trim();
+  const envRefresh = String(env?.ZALO_ZNS_REFRESH_TOKEN || '').trim();
+
+  let cached = null;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const raw = await kv.get('zalo_oa_token_v4');
+      if (raw) cached = JSON.parse(raw);
+    } catch {
+      cached = null;
+    }
+  }
+
+  if (!forceRefresh && cached?.accessToken && Number(cached.expiresAtMs || 0) > nowMs + 300_000) {
+    return String(cached.accessToken);
+  }
+
+  const refreshTok = String(cached?.refreshToken || envRefresh || '').trim();
+  if (appId && appSecret && refreshTok) {
+    try {
+      const formBody = new URLSearchParams({
+        app_id: appId,
+        refresh_token: refreshTok,
+        grant_type: 'refresh_token'
+      });
+      const res = await fetcher('https://oauth.zaloapp.com/v4/oa/access_token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          secret_key: appSecret
+        },
+        body: formBody.toString()
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.access_token) {
+        const expSec = Math.max(3600, Number(data.expires_in) || 90000);
+        const nextCache = {
+          accessToken: String(data.access_token),
+          refreshToken: String(data.refresh_token || refreshTok),
+          expiresAtMs: nowMs + expSec * 1000,
+          updatedAt: new Date(nowMs).toISOString()
+        };
+        if (kv && typeof kv.put === 'function') {
+          await kv.put('zalo_oa_token_v4', JSON.stringify(nextCache), { expirationTtl: 90 * 24 * 3600 }).catch(() => {});
+        }
+        return nextCache.accessToken;
+      }
+    } catch {
+      // Fall through to static token if refresh failed
+    }
+  }
+  return staticToken;
 }
 
 export function resolveOtpDataEnv(request, env) {
@@ -719,14 +907,12 @@ function resolveGasRelayUrl(env) {
   return DEFAULT_CONFIG_GAS_URL;
 }
 
-async function sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, env, fetcher }) {
-  const accessToken = String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim();
+async function sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, nowMs = Date.now(), env, fetcher }) {
   const templateId = String(env?.ZALO_OTP_TEMPLATE_ID || '').trim();
-  if (!accessToken || !templateId) {
-    return { delivered: false, reason: 'ZALO_NOT_CONFIGURED' };
-  }
+  if (!templateId) return { delivered: false, reason: 'ZALO_NOT_CONFIGURED' };
   const timeoutMs = Math.max(1000, Number(env?.OTP_RELAY_TIMEOUT_MS || 8000));
-  try {
+
+  const callZns = async (accessToken) => {
     const res = await fetcher('https://business.openapi.zalo.me/message/template', {
       method: 'POST',
       headers: {
@@ -745,8 +931,26 @@ async function sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, en
       signal: AbortSignal.timeout(timeoutMs)
     });
     const data = await res.json().catch(() => null);
+    return { res, data };
+  };
+
+  try {
+    let accessToken = await resolveZaloZnsAccessToken(env, env?.TT_SEC_KV, fetcher, { forceRefresh: false, nowMs });
+    if (!accessToken) return { delivered: false, reason: 'ZALO_NOT_CONFIGURED' };
+
+    let { res, data } = await callZns(accessToken);
     if (res.ok && (data?.error === 0 || data?.ok === true)) {
       return { delivered: true };
+    }
+    // Auto-refresh OA v4 token once on expired token (-216 / -124)
+    if (data?.error === -216 || data?.error === -124 || res.status === 401) {
+      const refreshed = await resolveZaloZnsAccessToken(env, env?.TT_SEC_KV, fetcher, { forceRefresh: true, nowMs });
+      if (refreshed && refreshed !== accessToken) {
+        ({ res, data } = await callZns(refreshed));
+        if (res.ok && (data?.error === 0 || data?.ok === true)) {
+          return { delivered: true };
+        }
+      }
     }
     return { delivered: false, reason: String(data?.message || data?.error || `ZALO_HTTP_${res.status}`) };
   } catch (err) {
@@ -892,14 +1096,85 @@ export async function onRequestPost(context) {
       );
     }
 
-    // 2. Verify Turnstile bot shield (skipped when TURNSTILE_SECRET_KEY is unset)
+    // 2. Verify Turnstile bot shield + Honeypot + Human Dwell Time BEFORE spending ZNS quota
+    const hpVal = String(body?.websiteHp || body?.companyHp || '').trim();
+    if (hpVal) {
+      return jsonResponse({ ok: false, error: 'BOT_BEHAVIOR_BLOCKED', message: 'Yêu cầu bị chặn bởi lớp chống bot tự động.' }, 403);
+    }
+    const formOpenedAtMs = Number(body?.formOpenedAtMs || 0);
+    if (Number.isFinite(formOpenedAtMs) && formOpenedAtMs > 0 && (nowMs - formOpenedAtMs) >= 0 && (nowMs - formOpenedAtMs) < OTP_MIN_FORM_DWELL_MS) {
+      return jsonResponse({ ok: false, error: 'BOT_BEHAVIOR_BLOCKED', message: 'Thao tác quá nhanh. Vui lòng kiểm tra lại thông tin và thử lại sau vài giây.' }, 403);
+    }
+
     const ip = getClientIp(request);
     const ts = await verifyTurnstile(body?.turnstileToken, ip, env?.TURNSTILE_SECRET_KEY, fetcher);
     if (!ts.ok) {
       return jsonResponse({ ok: false, error: 'TURNSTILE_FAILED', reason: ts.reason || 'BOT_CHECK_FAILED' }, 403);
     }
 
-    // 3. Enforce Isolate RAM + single KV key rate limit (60s cooldown, max 5 sends / 30 min)
+    // 2b. Pre-ZNS Duplicate-Phone Check (runs ONLY before real paid Zalo ZNS delivery — 0đ wasted ZNS!)
+    if (effectiveChannel === 'zalo' && zaloLive && body?.skipDuplicatePhoneCheck !== true) {
+      const dupPhone = await isPhoneAlreadyRegisteredActiveCtv(phone, env, fetcher);
+      if (dupPhone) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'DUPLICATE_PHONE_BLOCKED',
+            message: 'Số điện thoại này đã được đăng ký tài khoản CTV trên hệ thống. Vui lòng đăng nhập hoặc liên hệ quản trị viên.'
+          },
+          409
+        );
+      }
+    }
+
+    // 3. Enforce 3-Dimensional Anti-Spam Shield (Anti-KV-Flood: phoneShield stored inside otp_active:<phoneHash>, ipShield in RAM + KV only on burst >= 3)
+    const ipHash = (await sha256HexEdge(`ip:${ip || 'unknown'}`)).slice(0, 24);
+    const phoneShieldKey = `otp_phone_shield:${phoneHash}`;
+    const ipShieldKey = `otp_ip_shield:${ipHash}`;
+
+    const isPaidZaloZns = effectiveChannel === 'zalo' && zaloLive;
+    const phoneShield = isPaidZaloZns
+      ? await checkAndReadMultiDimShield(env?.TT_SEC_KV, phoneShieldKey, nowMs, {
+          max15m: OTP_PHONE_15M_MAX,
+          max24h: OTP_PHONE_24H_MAX,
+          cooldownMs: OTP_COOLDOWN_MS
+        })
+      : { blocked: false, state: { dayStartMs: nowMs, dayCount: 0, shortStartMs: nowMs, shortCount: 0, lastSentAtMs: 0 } };
+    if (phoneShield.blocked) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: phoneShield.code === 'OTP_COOLDOWN' ? 'OTP_COOLDOWN' : 'OTP_PHONE_RATE_LIMITED',
+          retryAfterSec: phoneShield.retryAfterSec,
+          message: phoneShield.code === 'OTP_COOLDOWN'
+            ? `Vui lòng đợi ${phoneShield.retryAfterSec} giây trước khi gửi lại mã OTP.`
+            : 'Số điện thoại này đã vượt giới hạn nhận mã OTP chống spam. Vui lòng thử lại sau.'
+        },
+        429,
+        { 'Retry-After': String(phoneShield.retryAfterSec) }
+      );
+    }
+
+    const ipShield = isPaidZaloZns
+      ? await checkAndReadMultiDimShield(env?.TT_SEC_KV, ipShieldKey, nowMs, {
+          max15m: OTP_IP_15M_MAX,
+          max24h: OTP_IP_24H_MAX,
+          cooldownMs: 0
+        })
+      : { blocked: false, state: { dayStartMs: nowMs, dayCount: 0, shortStartMs: nowMs, shortCount: 0, lastSentAtMs: 0 } };
+    if (ipShield.blocked) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'OTP_IP_RATE_LIMITED',
+          retryAfterSec: ipShield.retryAfterSec,
+          message: 'Thiết bị/mạng của bạn vừa gửi quá nhiều yêu cầu OTP. Vui lòng thử lại sau ít phút.'
+        },
+        429,
+        { 'Retry-After': String(ipShield.retryAfterSec) }
+      );
+    }
+
     const { state } = await readOtpGate(env?.TT_SEC_KV, gateKey, nowMs, { checkSendBlock: true });
     if (state.sendCount >= OTP_MAX_SENDS) {
       const retryAfterSec = Math.max(1, Math.ceil((state.windowStartMs + OTP_WINDOW_MS - nowMs) / 1000));
@@ -965,7 +1240,7 @@ export async function onRequestPost(context) {
     } else if (effectiveChannel === 'zalo') {
       // Strict Zalo ZNS only — NEVER fallback to Email or SMS to verify a Zalo phone number
       delivery = zaloLive
-        ? await sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, env, fetcher })
+        ? await sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, nowMs, env, fetcher })
         : { delivered: false, reason: 'ZALO_NOT_CONFIGURED' };
     } else {
       delivery = await sendViaGasEmail({ email, otpCode, fullName, nowSec, secret, env, fetcher });
@@ -1022,7 +1297,13 @@ export async function onRequestPost(context) {
       lastSentAtMs: nowMs
     };
     await writeOtpGate(env?.TT_SEC_KV, gateKey, nextState, nowMs);
-    await writeActiveOtpNonce(env?.TT_SEC_KV, activeNonceKey, activeNonce, nowMs);
+    if (isPaidZaloZns) {
+      const nextPhoneShield = await incrementMultiDimShield(env?.TT_SEC_KV, phoneShieldKey, phoneShield.state, nowMs, { persistToKv: false });
+      await incrementMultiDimShield(env?.TT_SEC_KV, ipShieldKey, ipShield.state, nowMs, { persistToKv: ipShield.state.shortCount + 1 >= 3 });
+      await writeActiveOtpNonce(env?.TT_SEC_KV, activeNonceKey, activeNonce, nowMs, nextPhoneShield);
+    } else {
+      await writeActiveOtpNonce(env?.TT_SEC_KV, activeNonceKey, activeNonce, nowMs);
+    }
 
     const exposePilotOtp = Boolean(
       dataEnv !== 'live'

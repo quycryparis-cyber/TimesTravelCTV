@@ -30,6 +30,7 @@ import {
 import {
   TINGEE_OFFICIAL_COMPANY_ACCOUNT,
   TINGEE_DEFAULT_EXPIRE_MINUTES,
+  formatTingeeStatusLabel,
   resolveTingeeEnvConfig,
   tingeeGenerateDynamicQr,
   tingeeGetDynamicQrStatus,
@@ -97,14 +98,37 @@ function makeIntentDocId(intentId) {
   return cleanOpsDocId(`${INTENT_DOC_PREFIX}${intentId}`, 120);
 }
 
-function makeNewIntentId(refCode, nowMs) {
-  const cleanRef = String(refCode || 'QR').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 18) || 'QR';
-  const rand = Math.random().toString(36).slice(2, 7).toUpperCase();
-  return `${cleanRef}_${String(nowMs).slice(-7)}_${rand}`;
+function makeNewIntentId() {
+  // M24.03 (L516): Standard 36-char UUID v4 (8-4-4-4-12), unique, never reused
+  if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const h = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
 function sanitizeClientIntentOutput(doc) {
   if (!doc || typeof doc !== 'object') return null;
+  const st = doc.status || 'PENDING_PAYMENT';
+  const safeBank = doc.companyAccount && typeof doc.companyAccount === 'object'
+    ? {
+        bankName: doc.companyAccount.bankName || TINGEE_OFFICIAL_COMPANY_ACCOUNT.bankName,
+        bankDisplayName: doc.companyAccount.bankDisplayName || TINGEE_OFFICIAL_COMPANY_ACCOUNT.bankDisplayName,
+        bankBin: doc.companyAccount.bankBin || TINGEE_OFFICIAL_COMPANY_ACCOUNT.bankBin,
+        accountNumber: doc.companyAccount.accountNumber || TINGEE_OFFICIAL_COMPANY_ACCOUNT.accountNumber,
+        accountHolder: doc.companyAccount.accountHolder || TINGEE_OFFICIAL_COMPANY_ACCOUNT.accountHolder
+      }
+    : {
+        bankName: TINGEE_OFFICIAL_COMPANY_ACCOUNT.bankName,
+        bankDisplayName: TINGEE_OFFICIAL_COMPANY_ACCOUNT.bankDisplayName,
+        bankBin: TINGEE_OFFICIAL_COMPANY_ACCOUNT.bankBin,
+        accountNumber: TINGEE_OFFICIAL_COMPANY_ACCOUNT.accountNumber,
+        accountHolder: TINGEE_OFFICIAL_COMPANY_ACCOUNT.accountHolder
+      };
   return {
     paymentIntentId: doc.paymentIntentId || '',
     orderCode: doc.orderCode || '',
@@ -118,14 +142,14 @@ function sanitizeClientIntentOutput(doc) {
       : null,
     memo: doc.memo || '',
     billId: doc.billId || '',
-    qrAccount: doc.qrAccount || '',
     qrCode: doc.qrCode || '',
     qrCodeImage: doc.qrCodeImage || '',
     expiresAt: doc.expiresAt || '',
-    status: doc.status || 'PENDING_PAYMENT',
+    status: st,
+    statusLabel: formatTingeeStatusLabel(st),
     tingeeEnv: doc.tingeeEnv || 'uat',
     simulatedUat: doc.simulatedUat === true,
-    companyAccount: doc.companyAccount || TINGEE_OFFICIAL_COMPANY_ACCOUNT,
+    companyAccount: safeBank,
     deeplinks: doc.deeplinks || null,
     replacedByIntentId: doc.replacedByIntentId || '',
     paidVoucherNo: doc.paidVoucherNo || '',
@@ -365,7 +389,7 @@ export async function onRequestPost(context) {
       }
 
       const refCode = rawOrderCode || rawQuoteCode;
-      const paymentIntentId = makeNewIntentId(refCode, nowMs);
+      const paymentIntentId = makeNewIntentId();
       const memo = normalizeTingeeMemoAscii(refCode, 50).replace(/\s+/g, '');
 
       const genRes = await tingeeGenerateDynamicQr({

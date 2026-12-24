@@ -39,6 +39,22 @@ export const TINGEE_MAX_TIMESTAMP_SKEW_SEC = 300;
 export const TINGEE_MAX_PAGING_PAGE_SIZE = 100;
 export const TINGEE_MAX_PAGING_WINDOW_DAYS = 10;
 
+// M24.02 (L506): 6 canonical compact payment/QR status labels
+export const TINGEE_QR_STATUS_LABELS = Object.freeze({
+  PENDING_PAYMENT: 'Chờ thanh toán',
+  PARTIALLY_PAID: 'Đã thu một phần',
+  PAID: 'Đủ thu',
+  NEEDS_RECONCILE: 'Cần đối soát',
+  EXPIRED: 'QR hết hạn',
+  CANCELLED: 'Đã hủy',
+  REPLACED: 'Đã hủy'
+});
+
+export function formatTingeeStatusLabel(status) {
+  const k = String(status || 'PENDING_PAYMENT').trim().toUpperCase();
+  return TINGEE_QR_STATUS_LABELS[k] || 'Chờ thanh toán';
+}
+
 export const PAY_BY_BANK_APPS = Object.freeze([
   { id: 'mb', code: 'MBB', name: 'MB Bank', scheme: 'mbbank://', androidPkg: 'com.mbmobile' },
   { id: 'vcb', code: 'VCB', name: 'Vietcombank', scheme: 'vcbdigibank://', androidPkg: 'com.VCB' },
@@ -493,15 +509,19 @@ export async function tingeeGenerateDynamicQr({
   }
 
   const d = apiRes.data || {};
-  const qrAccount = String(d.qrAccount || d.vaAccountNumber || targetAccount).trim();
-  const qrCode = String(d.qrCode || '').trim() || buildCompanyVietQrString({
-    bankBin,
-    accountNumber: qrAccount,
-    amount: intAmount,
-    content: memo
-  });
+  const qrAccount = String(d.qrAccount || d.vaAccountNumber || '').trim();
+  const qrCode = String(d.qrCode || '').trim();
   const qrCodeImage = String(d.qrCodeImage || d.qrImage || '').trim();
-  const billId = String(d.billId || d.referenceLabelCode || `TINGEE_${nowMs}`).trim();
+  const billId = String(d.billId || '').trim();
+  // M24.03 (L515): ONLY display QR when code==='00' AND qrCode, qrAccount, billId are all returned by Tingee API (0 static fallback!)
+  if (!qrCode || !qrAccount || !billId) {
+    return {
+      ok: false,
+      status: 502,
+      error: 'TINGEE_INCOMPLETE_QR_RESPONSE',
+      message: 'Tingee API không trả về đủ qrCode, qrAccount và billId. Không hiển thị QR tĩnh thay thế.'
+    };
+  }
   const deeplinks = buildPayByBankDeeplinks({
     bankBin,
     accountNumber: qrAccount,
@@ -526,8 +546,12 @@ export async function tingeeGenerateDynamicQr({
     expireInMinute: expMin,
     deeplinks,
     companyAccount: {
-      ...config.companyAccount,
-      qrAccount
+      bankName: config.companyAccount.bankName,
+      bankDisplayName: config.companyAccount.bankDisplayName,
+      bankBin: config.companyAccount.bankBin,
+      accountNumber: config.companyAccount.accountNumber,
+      accountHolder: config.companyAccount.accountHolder,
+      fundAccountGroup: config.companyAccount.fundAccountGroup
     }
   };
 }
