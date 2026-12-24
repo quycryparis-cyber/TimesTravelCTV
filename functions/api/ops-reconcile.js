@@ -36,6 +36,8 @@ import {
   BANK_TX_DIRECTIONS,
   ALLOCATION_STATUSES,
   REVERSAL_MODES,
+  RECONCILE_2027_CATEGORIES_30,
+  RECONCILE_2027_V23_1_MAPPING,
   assertFinanceWriteAllowed,
   computeReconcileIdempotencyKeyAsync,
   evaluatePendingReceiptAction,
@@ -43,7 +45,11 @@ import {
   normalizeAccountGroup,
   buildCanonicalTxFingerprints,
   computeFundLedgerDelta,
-  parseMultiOrderAllocationCell
+  parseMultiOrderAllocationCell,
+  normalizeReconcile2027Category,
+  validateReconcile2027CategoryDirection,
+  evaluateDirectorBookingReceiptException,
+  normalizeReserveFundCode
 } from '../_lib/opsFinanceSchema.js';
 import {
   resolveOpsActor,
@@ -51,6 +57,7 @@ import {
   fsGetDoc,
   fsBatchGetDocs,
   fsListCollection,
+  fsDrainCollection,
   fsRunQuery,
   fsDocName,
   runFirestoreTransaction,
@@ -62,7 +69,10 @@ import {
   canActorMutateVouchers,
   buildOrderActivePtcHydration,
   isPilotPersonaReadOnly,
-  assertNotReadOnlyPersona
+  assertNotReadOnlyPersona,
+  getGoogleSheetsDriveSaToken,
+  assertNotForbiddenTemplateSheet,
+  resolveReconcile2027SheetId
 } from '../_lib/opsFirestore.js';
 import {
   DEFAULT_TIERS,
@@ -107,19 +117,64 @@ export const RECONCILE_2027_SPEC = Object.freeze({
   tourkitEnabled: false
 });
 
+export const RECONCILE_2027_EDITABLE_SHEET_COLS = Object.freeze(['L', 'N', 'O', 'W', 'Y', 'Z', 'AI', 'AJ']);
+export const RECONCILE_2027_FORMULA_PROTECTED_COLS = Object.freeze([
+  'M', 'P', 'Q', 'R', 'S', 'X', 'AE', 'AF', 'AG', 'AH', 'AK', 'AL', 'AM'
+]);
+
+export const RECONCILE_2027_V23_1_SPEC = Object.freeze({
+  version: RECONCILE_2027_V23_1_MAPPING.version,
+  startDate: RECONCILE_2027_V23_1_MAPPING.startDate,
+  maxRows: RECONCILE_2027_V23_1_MAPPING.maxRowsPerTab,
+  maxRowsPerTab: RECONCILE_2027_V23_1_MAPPING.maxRowsPerTab,
+  summaryMaxRows: RECONCILE_2027_V23_1_MAPPING.summaryMaxRows,
+  warnThresholdRatio: RECONCILE_2027_V23_1_MAPPING.warnThresholdRatio,
+  warnRows: RECONCILE_2027_V23_1_MAPPING.warnRowsPerTab,
+  warnRowsPerTab: RECONCILE_2027_V23_1_MAPPING.warnRowsPerTab,
+  summaryWarnRows: Math.round(
+    RECONCILE_2027_V23_1_MAPPING.summaryMaxRows * RECONCILE_2027_V23_1_MAPPING.warnThresholdRatio
+  ),
+  companyPasteRange: RECONCILE_2027_V23_1_MAPPING.columns.standard.pasteRange,
+  phuongLinhPasteRange: RECONCILE_2027_V23_1_MAPPING.columns.pl.pasteRange,
+  companyConfirmCol: RECONCILE_2027_V23_1_MAPPING.columns.standard.confirmCol,
+  companySuggestCol: RECONCILE_2027_V23_1_MAPPING.columns.standard.suggestCol,
+  companyCategoryCol: RECONCILE_2027_V23_1_MAPPING.columns.standard.categoryCol,
+  companyNoteCol: RECONCILE_2027_V23_1_MAPPING.columns.standard.noteCol,
+  phuongLinhConfirmCol: RECONCILE_2027_V23_1_MAPPING.columns.pl.confirmCol,
+  phuongLinhSuggestCol: RECONCILE_2027_V23_1_MAPPING.columns.pl.suggestCol,
+  phuongLinhCategoryCol: RECONCILE_2027_V23_1_MAPPING.columns.pl.categoryCol,
+  phuongLinhNoteCol: RECONCILE_2027_V23_1_MAPPING.columns.pl.noteCol,
+  sharedRight: RECONCILE_2027_V23_1_MAPPING.columns.sharedRight,
+  realSources: RECONCILE_2027_V23_1_MAPPING.realSources,
+  realSourceIds: RECONCILE_2027_V23_1_MAPPING.realSourceIds,
+  qrAndQuoteAllowedSource: RECONCILE_2027_V23_1_MAPPING.qrAndQuoteAllowedSource,
+  offsetSource: RECONCILE_2027_V23_1_MAPPING.offsetSource,
+  readonlySuggestCols: RECONCILE_2027_V23_1_MAPPING.columns.readonlySuggestCols,
+  confirmCols: RECONCILE_2027_V23_1_MAPPING.columns.confirmCols,
+  editableSheetCols: RECONCILE_2027_EDITABLE_SHEET_COLS,
+  formulaReadonlySheetCols: RECONCILE_2027_FORMULA_PROTECTED_COLS,
+  categories30Count: RECONCILE_2027_CATEGORIES_30.length,
+  emailScanEnabled: false,
+  tourkitEnabled: false
+});
+
 const YELLOW_CONFIRM_COLUMNS = new Set([
   RECONCILE_2027_SPEC.companyConfirmCol,
   RECONCILE_2027_SPEC.phuongLinhConfirmCol
 ]);
 const SUGGESTION_READONLY_COLUMNS = new Set([
+  RECONCILE_2027_V23_1_SPEC.companySuggestCol,
   RECONCILE_2027_SPEC.companySuggestCol,
   RECONCILE_2027_SPEC.phuongLinhSuggestCol
 ]);
+const EDITABLE_SHEET_COL_SET = new Set(RECONCILE_2027_EDITABLE_SHEET_COLS);
+const FORMULA_PROTECTED_COL_SET = new Set(RECONCILE_2027_FORMULA_PROTECTED_COLS);
 
 const MUTATION_ACTIONS = new Set([
   'import_transactions',
   'import_reconcile_sheet',
   'reconcile_confirm_yellow_cell',
+  'sync_reconcile_2027_sheet_row',
   'simulate_pilot_bank_movement',
   'allocate',
   'reverse_allocation',
@@ -131,8 +186,9 @@ const MUTATION_ACTIONS = new Set([
 export function evaluateReconcile2027Capacity(rowCount, spec = RECONCILE_2027_SPEC) {
   const activeSpec = spec && typeof spec === 'object' ? spec : RECONCILE_2027_SPEC;
   const currentRows = Math.max(0, Math.floor(Number(rowCount) || 0));
-  const maxRows = Math.max(1, Math.floor(Number(activeSpec.maxRows) || 5000));
-  const warnRows = Math.max(1, Math.floor(Number(activeSpec.warnRows) || Math.round(maxRows * (Number(activeSpec.warnThresholdRatio) || 0.8))));
+  const maxRows = Math.max(1, Math.floor(Number(activeSpec.maxRows ?? activeSpec.maxRowsPerTab) || 5000));
+  const warnRatio = Number(activeSpec.warnThresholdRatio) || 0.8;
+  const warnRows = Math.max(1, Math.floor(Number(activeSpec.warnRows ?? activeSpec.warnRowsPerTab) || Math.round(maxRows * warnRatio)));
   const ratio = currentRows / maxRows;
   const usagePct = Math.round(ratio * 1000) / 10;
   const overCapacity = currentRows > maxRows;
@@ -145,11 +201,26 @@ export function evaluateReconcile2027Capacity(rowCount, spec = RECONCILE_2027_SP
     : (warnCapacity80
         ? `Canh bao dung luong >= 80%: da dung ${currentRows.toLocaleString('vi-VN')} / ${maxRows.toLocaleString('vi-VN')} dong (${usagePct}%). Vui long chuan bi tach ky.`
         : '');
-  return {
+
+  const summaryMaxRows = Math.max(1, Math.floor(Number(activeSpec.summaryMaxRows) || RECONCILE_2027_V23_1_SPEC.summaryMaxRows));
+  const summaryWarnRows = Math.max(1, Math.floor(Number(activeSpec.summaryWarnRows) || Math.round(summaryMaxRows * warnRatio)));
+  const hasSummaryInput = activeSpec.summaryRowCount !== undefined && activeSpec.summaryRowCount !== null;
+  const summaryCurrentRows = hasSummaryInput ? Math.max(0, Math.floor(Number(activeSpec.summaryRowCount) || 0)) : currentRows;
+  const summaryUsagePct = Math.round((summaryCurrentRows / summaryMaxRows) * 1000) / 10;
+  const summaryOverCapacity = summaryCurrentRows > summaryMaxRows;
+  const summaryWarnCapacity80 = summaryCurrentRows >= summaryWarnRows;
+  const summaryStatus = summaryOverCapacity ? 'OVER_CAPACITY' : (summaryWarnCapacity80 ? 'WARNING_80' : 'OK');
+  const summaryWarningMessage = summaryOverCapacity
+    ? `Tong hop 4 tab vuot gioi han ${summaryMaxRows.toLocaleString('vi-VN')} dong (hien tai: ${summaryCurrentRows.toLocaleString('vi-VN')} dong).`
+    : (summaryWarnCapacity80
+        ? `Canh bao tong hop >= 80%: da dung ${summaryCurrentRows.toLocaleString('vi-VN')} / ${summaryMaxRows.toLocaleString('vi-VN')} dong (${summaryUsagePct}%).`
+        : '');
+
+  const out = {
     currentRows,
     maxRows,
     warnRows,
-    warnThresholdRatio: Number(activeSpec.warnThresholdRatio) || 0.8,
+    warnThresholdRatio: warnRatio,
     usagePct,
     remainingRows,
     exceedsLegacy500: currentRows > 500,
@@ -159,8 +230,42 @@ export function evaluateReconcile2027Capacity(rowCount, spec = RECONCILE_2027_SP
     overCapacity,
     status,
     warningMessage,
-    spec: RECONCILE_2027_SPEC
+    summaryMaxRows,
+    summaryWarnRows,
+    summaryCurrentRows,
+    summaryUsagePct,
+    summaryWarnCapacity80,
+    summaryOverCapacity,
+    summaryStatus,
+    summaryWarningMessage,
+    spec: RECONCILE_2027_SPEC,
+    v23Spec: RECONCILE_2027_V23_1_SPEC
   };
+
+  if (activeSpec.tabCounts && typeof activeSpec.tabCounts === 'object') {
+    const perTab = {};
+    for (const src of RECONCILE_2027_V23_1_SPEC.realSources) {
+      const cnt = Math.max(0, Math.floor(Number(activeSpec.tabCounts[src.id]) || 0));
+      const tPct = Math.round((cnt / maxRows) * 1000) / 10;
+      const tOver = cnt > maxRows;
+      const tWarn = cnt >= warnRows;
+      perTab[src.id] = {
+        sourceId: src.id,
+        label: src.label,
+        sheetTab: src.sheetTab,
+        currentRows: cnt,
+        maxRows,
+        warnRows,
+        usagePct: tPct,
+        warnCapacity80: tWarn,
+        overCapacity: tOver,
+        status: tOver ? 'OVER_CAPACITY' : (tWarn ? 'WARNING_80' : 'OK')
+      };
+    }
+    out.perTab = perTab;
+  }
+
+  return out;
 }
 
 export async function computeReconcile2027L1KeyAsync({
@@ -183,14 +288,15 @@ export async function computeReconcile2027L1KeyAsync({
   });
 }
 
-export function parseYellowCellAllocations(input = {}, expectedAmountVnd = 0) {
+export function parseYellowCellAllocations(input = {}, expectedAmountVnd = 0, opts = {}) {
   const amount = Math.max(0, Math.round(Number(expectedAmountVnd) || 0));
+  const allowPartialSurplus = opts?.allowPartialSurplus === true || input?.allowPartialSurplus === true;
   if (Array.isArray(input?.allocations) && input.allocations.length > 0) {
     const normalizedAllocs = input.allocations.map((entry) => ({
       orderCode: entry?.orderCode,
       amount: entry?.amountVnd !== undefined ? entry.amountVnd : entry?.amount
     }));
-    return parseReconcileRowAllocationPlan({ allocations: normalizedAllocs }, amount);
+    return parseReconcileRowAllocationPlan({ allocations: normalizedAllocs }, amount, { allowPartialSurplus });
   }
   const cellVal = input?.yellowCellValue
     ?? input?.cellValue
@@ -200,7 +306,7 @@ export function parseYellowCellAllocations(input = {}, expectedAmountVnd = 0) {
     ?? input?.colW
     ?? input?.orderCode
     ?? '';
-  return parseReconcileRowAllocationPlan({ allocationCell: cellVal }, amount);
+  return parseReconcileRowAllocationPlan({ allocationCell: cellVal }, amount, { allowPartialSurplus });
 }
 
 export function evaluateYellowCellConfirmation(input = {}) {
@@ -257,6 +363,29 @@ export function evaluateYellowCellConfirmation(input = {}) {
   }
 
   const amountVnd = Math.round(Number(input?.amountVnd ?? input?.amount) || 0);
+  if (input?.clearConfirmedCode === true) {
+    return {
+      ok: true,
+      status: 200,
+      action: 'CLEAR_CONFIRMED_CODE',
+      reason: '',
+      sourceColumn,
+      holdPending: false,
+      reopenedExisting: false,
+      allocations: [],
+      candidateCodes: [],
+      allocatedTotalVnd: 0,
+      expectedAmountVnd: Math.max(0, amountVnd),
+      isPartialSurplus: false,
+      surplusAmount: 0,
+      diffVnd: 0,
+      rowColorState: 'white',
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      capacity
+    };
+  }
+
   if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
     return {
       ok: true,
@@ -269,7 +398,10 @@ export function evaluateYellowCellConfirmation(input = {}) {
       allocations: [],
       allocatedTotalVnd: 0,
       expectedAmountVnd: 0,
+      isPartialSurplus: false,
+      surplusAmount: 0,
       diffVnd: 0,
+      rowColorState: 'red',
       autoVatFromPaymentDate: false,
       autoSendToCustomer: false,
       partialWrites: 0,
@@ -278,9 +410,52 @@ export function evaluateYellowCellConfirmation(input = {}) {
     };
   }
 
-  const plan = parseYellowCellAllocations(input, amountVnd);
-  if (!plan.ok || !plan.allocations.length || plan.totalAllocated !== amountVnd) {
-    const reason = plan.errorCode || (plan.totalAllocated !== amountVnd ? 'ALLOCATION_SUM_MISMATCH' : 'MISSING_ORDER_CODE');
+  const direction = normalizeDirection(input?.direction || BANK_TX_DIRECTIONS.IN);
+  const rawFundGroup = input?.fundAccountGroup || input?.sourceGroup || input?.accountGroup || (sourceColumn === 'W' ? 'PL_ACCOUNT' : 'COMPANY_BANK');
+  const fundGroup = resolveCanonicalFundAccountGroup(rawFundGroup);
+  const rawCat = input?.category30 ?? input?.category ?? '';
+  const dirCheck = evaluateDirectorBookingReceiptException({
+    accountGroup: fundGroup,
+    category30: rawCat,
+    directorParty: input?.directorParty || '',
+    confirmedCodeCell: input?.yellowCellValue ?? input?.cellValue ?? input?.allocationCell ?? input?.confirmedAllocationCell ?? input?.colL ?? input?.colW ?? input?.orderCode ?? '',
+    direction,
+    amountVnd
+  });
+
+  // Exception 21.5 Case B: Director remits back to COMPANY_BANK -> ONLY reduce director debt (never book receipt)
+  if (dirCheck.reduceDirectorDebt === true) {
+    return {
+      ok: true,
+      status: 200,
+      action: 'REDUCE_DIRECTOR_DEBT',
+      reason: dirCheck.reason,
+      sourceColumn,
+      holdPending: false,
+      reopenedExisting: false,
+      allocations: [],
+      candidateCodes: dirCheck.orderCodes || [],
+      allocatedTotalVnd: 0,
+      expectedAmountVnd: amountVnd,
+      isPartialSurplus: false,
+      surplusAmount: 0,
+      diffVnd: 0,
+      rowColorState: 'green',
+      directorException: dirCheck,
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      capacity
+    };
+  }
+
+  const allowPartialSurplus = input?.allowPartialSurplus === true;
+  const plan = parseYellowCellAllocations(input, amountVnd, { allowPartialSurplus });
+  const sumOk = allowPartialSurplus
+    ? (plan.totalAllocated > 0 && plan.totalAllocated <= amountVnd)
+    : (plan.totalAllocated === amountVnd);
+
+  if (!plan.ok || !plan.allocations.length || !sumOk) {
+    const reason = plan.errorCode || (plan.totalAllocated > amountVnd ? 'ALLOCATION_EXCEEDS_AMOUNT' : (plan.totalAllocated !== amountVnd ? 'ALLOCATION_SUM_MISMATCH' : 'MISSING_ORDER_CODE'));
     return {
       ok: true,
       status: 200,
@@ -293,17 +468,22 @@ export function evaluateYellowCellConfirmation(input = {}) {
       candidateCodes: plan.candidateCodes || [],
       allocatedTotalVnd: plan.totalAllocated || 0,
       expectedAmountVnd: amountVnd,
+      isPartialSurplus: false,
+      surplusAmount: 0,
       diffVnd: (plan.totalAllocated || 0) - amountVnd,
+      rowColorState: 'red',
       autoVatFromPaymentDate: false,
       autoSendToCustomer: false,
       partialWrites: 0,
       capacity,
-      message: reason === 'ALLOCATION_SUM_MISMATCH'
+      message: reason === 'ALLOCATION_SUM_MISMATCH' || reason === 'ALLOCATION_EXCEEDS_AMOUNT'
         ? `Tong phan bo (${(plan.totalAllocated || 0).toLocaleString('vi-VN')}d) lech so tien thuc nhan (${amountVnd.toLocaleString('vi-VN')}d) — giu cho doi soat, 0 ghi nua chung.`
         : 'O vang L/W chua du ma don hop le — giu cho doi soat, 0 ghi phieu thu.'
     };
   }
 
+  const surplusAmount = Math.max(0, amountVnd - plan.totalAllocated);
+  const isPartialSurplus = allowPartialSurplus && surplusAmount > 0;
   return {
     ok: true,
     status: 200,
@@ -316,7 +496,11 @@ export function evaluateYellowCellConfirmation(input = {}) {
     candidateCodes: plan.candidateCodes,
     allocatedTotalVnd: plan.totalAllocated,
     expectedAmountVnd: amountVnd,
-    diffVnd: 0,
+    isPartialSurplus,
+    surplusAmount,
+    diffVnd: plan.totalAllocated - amountVnd,
+    rowColorState: isPartialSurplus ? 'green_partial_surplus' : 'green',
+    directorException: dirCheck,
     autoVatFromPaymentDate: false,
     autoSendToCustomer: false,
     capacity
@@ -538,15 +722,22 @@ const CANONICAL_FUND_ACCOUNT_GROUP_KEYS = new Set(Object.keys(OPS_FUND_ACCOUNT_G
 
 function resolveCanonicalFundAccountGroup(rawGroup) {
   const upper = String(rawGroup || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (upper === 'SUPPLIER_FUND_OFFSET' || upper === 'BU_TRU_QUY' || upper === 'BU_TRU_CONG_NO_QUY') {
+    return 'SUPPLIER_FUND_OFFSET';
+  }
   if (CANONICAL_FUND_ACCOUNT_GROUP_KEYS.has(upper)) return upper;
   if (!upper || upper === 'COMPANY_ACCOUNT' || upper === 'COMPANY' || upper === 'TK_CONG_TY') return 'COMPANY_BANK';
-  if (upper === 'PL' || upper === 'TK_PL' || upper === 'PL_ACCOUNT') return 'PL_ACCOUNT';
+  if (upper === 'PL' || upper === 'TK_PL' || upper === 'PL_ACCOUNT' || upper === 'PERSONAL' || upper === 'PERSONAL_ACCOUNT') return 'PL_ACCOUNT';
   if (upper === 'NTS' || upper === 'TK_NTS' || upper === 'NTS_ACCOUNT') return 'NTS_ACCOUNT';
+  if (upper === 'OTHER' || upper === 'NGUON_KHAC' || upper === 'OTHER_SOURCE' || upper === 'CASH') return 'OTHER_SOURCE';
   return normalizeFundAccountGroup(upper);
 }
 
 function resolveAccountGroupBit(rawGroup) {
   const upper = String(rawGroup || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (upper === 'SUPPLIER_FUND_OFFSET' || upper === 'BU_TRU_QUY' || upper === 'BU_TRU_CONG_NO_QUY') {
+    return { accountGroup: ACCOUNT_GROUPS.SUPPLIER_FUND_OFFSET, fundAccountGroup: 'SUPPLIER_FUND_OFFSET', bit: 0 };
+  }
   if (CANONICAL_FUND_ACCOUNT_GROUP_KEYS.has(upper)) {
     const bit = upper === 'COMPANY_BANK'
       ? ACCOUNT_GROUP_BITS.COMPANY_ACCOUNT
@@ -564,12 +755,116 @@ function resolveAccountGroupBit(rawGroup) {
 function matchesTxAccountGroupFilter(txObj, rawFilter) {
   const f = String(rawFilter || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
   if (!f || f === 'ALL') return true;
+  const isOffset = txObj?.isSupplierFundOffset === true
+    || String(txObj?.effectiveSourceGroup || '').toUpperCase() === 'SUPPLIER_FUND_OFFSET'
+    || resolveCanonicalFundAccountGroup(txObj?.fundAccountGroup || txObj?.accountGroup || '') === 'SUPPLIER_FUND_OFFSET';
+  if (f === 'SUPPLIER_FUND_OFFSET' || f === 'BU_TRU_QUY' || f === 'BU_TRU_CONG_NO_QUY') {
+    return isOffset;
+  }
+  if (f === 'REAL_SOURCES') {
+    return !isOffset && RECONCILE_2027_V23_1_SPEC.realSourceIds.includes(
+      resolveCanonicalFundAccountGroup(txObj?.fundAccountGroup || txObj?.accountGroup || '')
+    );
+  }
+  if (isOffset) return false;
   const txFund = resolveCanonicalFundAccountGroup(txObj?.fundAccountGroup || txObj?.accountGroup || '');
   if (CANONICAL_FUND_ACCOUNT_GROUP_KEYS.has(f)) return txFund === f;
   const legacyF = normalizeAccountGroup(f);
   if (legacyF === ACCOUNT_GROUPS.COMPANY) return txFund === 'COMPANY_BANK' || txObj?.accountGroup === ACCOUNT_GROUPS.COMPANY;
   if (legacyF) return normalizeAccountGroup(txObj?.accountGroup) === legacyF;
   return txFund === normalizeFundAccountGroup(f);
+}
+
+function deriveReconcileRowColorState(txObj = {}) {
+  const explicit = String(txObj?.rowColorState || '').trim().toLowerCase();
+  if (explicit === 'green' || explicit === 'green_partial_surplus' || explicit === 'red' || explicit === 'white') {
+    return explicit;
+  }
+  if (txObj?.hasValidationError === true || txObj?.categoryDirectionValid === false || txObj?.status === 'error' || Boolean(txObj?.pendingReason)) {
+    return 'red';
+  }
+  const amount = Math.max(0, Math.round(Number(txObj?.amount) || 0));
+  const allocated = Math.max(0, Math.round(Number(txObj?.allocatedAmount) || 0));
+  const surplus = Math.max(0, Math.round(Number(txObj?.surplusPendingAmount) || 0));
+  if (allocated > 0 && (surplus > 0 || (amount > 0 && allocated < amount))) {
+    return 'green_partial_surplus';
+  }
+  if (txObj?.status === 'allocated' || (amount > 0 && allocated >= amount)) {
+    return 'green';
+  }
+  return 'white';
+}
+
+function formatNormalizedAllocationCell(allocations = []) {
+  return (Array.isArray(allocations) ? allocations : [])
+    .filter((a) => a && a.orderCode && Number(a.amount ?? a.amountVnd) > 0)
+    .map((a) => `${String(a.orderCode).trim().toUpperCase()}: ${Math.round(Number(a.amount ?? a.amountVnd)).toLocaleString('en-US')}`)
+    .join('\n');
+}
+
+function resolveReconcile2027TabMeta(rawSourceOrTab) {
+  const raw = String(rawSourceOrTab || '').trim();
+  const folded = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!folded) return null;
+  if (folded === 'COMPANY_BANK' || folded === 'TK_CONG_TY' || folded === 'CONG_TY' || folded === 'COMPANY_ACCOUNT') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[0];
+  }
+  if (folded === 'PL_ACCOUNT' || folded === 'TK_PL' || folded === 'PL' || folded === 'PHUONG_LINH' || folded === 'TK_PHUONG_LINH') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[1];
+  }
+  if (folded === 'NTS_ACCOUNT' || folded === 'TK_NTS' || folded === 'NTS') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[2];
+  }
+  if (folded === 'OTHER_SOURCE' || folded === 'NGUON_KHAC' || folded === 'OTHER') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[3];
+  }
+  return null;
+}
+
+async function assertPeriodNotClosedInTx(tx, env, dataEnv, txDateIso) {
+  const day = String(txDateIso || '').trim().slice(0, 10);
+  const ym = day.slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(ym)) return null;
+  const yyyy = ym.slice(0, 4);
+  const monthNum = Number(ym.slice(5, 7));
+  const quarter = Math.ceil(monthNum / 3);
+  const candidateIds = Array.from(new Set([
+    cleanOpsDocId(`${dataEnv}_period_${ym}`, 64),
+    /^\d{4}-\d{2}-\d{2}$/.test(day) ? cleanOpsDocId(`${dataEnv}_day_${day}`, 64) : '',
+    cleanOpsDocId(`${dataEnv}_${ym}`, 64),
+    cleanOpsDocId(`${dataEnv}_period_${yyyy}-Q${quarter}`, 64),
+    cleanOpsDocId(`${dataEnv}_period_${yyyy}`, 64)
+  ].filter(Boolean)));
+  const docNames = candidateIds.map((id) => fsDocName(env, OPS_COLLECTIONS.OPERATING_CLOSURES, id));
+  const snapMap = await tx.batchGet(docNames);
+  for (let i = 0; i < docNames.length; i++) {
+    const snap = snapMap.get(docNames[i]);
+    if (!snap?.exists || !snap.data) continue;
+    const d = snap.data;
+    const isClosed = String(d.status || '').trim().toLowerCase() === 'closed'
+      || (d.frozenSnapshot === true && String(d.status || '').trim().toLowerCase() !== 'open');
+    if (isClosed) {
+      throw Object.assign(
+        new Error(`Ky ${d.periodKey || ym} da chot so, khong duoc sua truc tiep. Vui long lap but toan dieu chinh (ADJ).`),
+        {
+          status: 409,
+          code: 'PERIOD_CLOSED_USE_ADJUSTMENT',
+          payload: {
+            periodKey: d.periodKey || ym,
+            closureId: d.closureId || candidateIds[i],
+            txDateIso: day
+          }
+        }
+      );
+    }
+  }
+  return null;
 }
 
 function parseCandidateOrderCodes(raw) {
@@ -604,7 +899,8 @@ function extractSuggestedOrderCodes(text) {
   return Array.from(new Set(matches.map((m) => m.toUpperCase())));
 }
 
-function parseReconcileRowAllocationPlan(raw, amount) {
+function parseReconcileRowAllocationPlan(raw, amount, opts = {}) {
+  const allowPartialSurplus = opts?.allowPartialSurplus === true;
   if (Array.isArray(raw?.allocations) && raw.allocations.length > 0) {
     const allocations = [];
     const seen = new Set();
@@ -622,6 +918,8 @@ function parseReconcileRowAllocationPlan(raw, amount) {
           totalAllocated,
           candidateCodes: extractSuggestedOrderCodes(rawLines.join('\n')),
           rawLines,
+          isPartialSurplus: false,
+          surplusAmount: 0,
           errorCode: 'INVALID_ALLOCATION_LINE'
         };
       }
@@ -632,12 +930,28 @@ function parseReconcileRowAllocationPlan(raw, amount) {
     }
     const candidateCodes = Array.from(seen);
     if (hasDuplicateOrder) {
-      return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, errorCode: 'DUPLICATE_ORDER_IN_CELL' };
+      return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, isPartialSurplus: false, surplusAmount: 0, errorCode: 'DUPLICATE_ORDER_IN_CELL' };
+    }
+    if (allowPartialSurplus) {
+      if (amount > 0 && totalAllocated > amount) {
+        return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, isPartialSurplus: false, surplusAmount: 0, errorCode: 'ALLOCATION_EXCEEDS_AMOUNT' };
+      }
+      const surplusAmount = amount > 0 ? Math.max(0, amount - totalAllocated) : 0;
+      return {
+        ok: true,
+        allocations,
+        totalAllocated,
+        candidateCodes,
+        rawLines,
+        isPartialSurplus: surplusAmount > 0,
+        surplusAmount,
+        errorCode: ''
+      };
     }
     if (totalAllocated !== amount) {
-      return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, errorCode: 'ALLOCATION_SUM_MISMATCH' };
+      return { ok: false, allocations, totalAllocated, candidateCodes, rawLines, isPartialSurplus: false, surplusAmount: 0, errorCode: 'ALLOCATION_SUM_MISMATCH' };
     }
-    return { ok: true, allocations, totalAllocated, candidateCodes, rawLines, errorCode: '' };
+    return { ok: true, allocations, totalAllocated, candidateCodes, rawLines, isPartialSurplus: false, surplusAmount: 0, errorCode: '' };
   }
 
   const explicitCell = raw?.allocationCell
@@ -654,7 +968,7 @@ function parseReconcileRowAllocationPlan(raw, amount) {
   const cellText = String(explicitCell || '').trim() || fallbackOrderStr;
 
   if (!cellText) {
-    return { ok: false, allocations: [], totalAllocated: 0, candidateCodes: [], rawLines: [], errorCode: 'MISSING_ORDER_CODE' };
+    return { ok: false, allocations: [], totalAllocated: 0, candidateCodes: [], rawLines: [], isPartialSurplus: false, surplusAmount: 0, errorCode: 'MISSING_ORDER_CODE' };
   }
 
   const rawLines = cellText.split(/\r?\n|;/).map((l) => l.trim()).filter(Boolean);
@@ -667,11 +981,13 @@ function parseReconcileRowAllocationPlan(raw, amount) {
       totalAllocated: amount,
       candidateCodes: [code],
       rawLines: [code],
+      isPartialSurplus: false,
+      surplusAmount: 0,
       errorCode: ''
     };
   }
 
-  const parsed = parseMultiOrderAllocationCell(cellText, { expectedAmount: amount });
+  const parsed = parseMultiOrderAllocationCell(cellText, { expectedAmount: amount, allowPartialSurplus });
   const candidateCodes = Array.from(new Set([
     ...parsed.allocations.map((a) => a.orderCode),
     ...extractSuggestedOrderCodes(cellText)
@@ -682,6 +998,8 @@ function parseReconcileRowAllocationPlan(raw, amount) {
     totalAllocated: parsed.totalAllocated,
     candidateCodes,
     rawLines,
+    isPartialSurplus: Boolean(parsed.isPartialSurplus),
+    surplusAmount: Math.max(0, Math.round(Number(parsed.surplusAmount) || 0)),
     errorCode: parsed.errorCode || ''
   };
 }
@@ -2874,13 +3192,20 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
   }
   const mergedAllocations = Array.from(allocByOrder.values());
 
+  const allowPartialSurplus = body?.allowPartialSurplus === true;
+  const rebindFromAllocationIds = Array.isArray(body?.rebindFromAllocationIds)
+    ? body.rebindFromAllocationIds.map((id) => cleanOpsDocId(id, 120)).filter(Boolean)
+    : [];
+  const cfgPrefixPc = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPc, 'PC');
+
   // Phase 1: 1 ACID Firestore Transaction for bank tx + allocations + all orders + sharded index
   const phase1 = await runFirestoreTransaction(env, saToken, async (rawTx) => {
     const tx = createCoalescingTxProxy(rawTx, env);
     const txDocName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId);
     const orderDocNames = mergedAllocations.map((a) => fsDocName(env, OPS_COLLECTIONS.ORDERS, a.orderCode));
+    const priorAllocDocNames = rebindFromAllocationIds.map((id) => fsDocName(env, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, id));
 
-    const snapMap = await tx.batchGet([txDocName, ...orderDocNames]);
+    const snapMap = await tx.batchGet([txDocName, ...orderDocNames, ...priorAllocDocNames]);
     const txSnap = snapMap.get(txDocName);
     if (!txSnap?.exists || !txSnap.data) {
       throw Object.assign(new Error('BANK_TX_NOT_FOUND'), { status: 404, code: 'BANK_TX_NOT_FOUND' });
@@ -2888,9 +3213,102 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     const bankTx = { ...txSnap.data, txId: txSnap.data.txId || txId };
     const txEnv = bankTx.dataEnv === 'live' ? 'live' : 'pilot';
     const direction = normalizeDirection(bankTx.direction);
-    const { accountGroup, bit: accountGroupBit } = resolveAccountGroupBit(bankTx.accountGroup || body?.accountGroup || '');
+
+    // Closed-period hard check against ops_operating_closures
+    await assertPeriodNotClosedInTx(tx, env, txEnv, bankTx.txDate || nowIso.slice(0, 10));
+
+    const rawSourceGrp = body?.fundAccountGroup || body?.sourceGroup || bankTx.fundAccountGroup || bankTx.accountGroup || body?.accountGroup || '';
+    const { accountGroup, fundAccountGroup, bit: accountGroupBit } = resolveAccountGroupBit(rawSourceGrp);
+
+    // Validate category30 vs direction if supplied
+    const rawCat30 = body?.category30 ?? bankTx.category30Id ?? bankTx.category30Label ?? '';
+    let catValidation = null;
+    if (rawCat30) {
+      catValidation = validateReconcile2027CategoryDirection(rawCat30, direction);
+      if (!catValidation.ok) {
+        throw Object.assign(
+          new Error(`Muc Thu/Chi khong hop le hoac sai chieu (${catValidation.errorCode}).`),
+          { status: 400, code: catValidation.errorCode, payload: { rowColorState: 'red' } }
+        );
+      }
+    }
+
+    const directorParty = sanitizeOpsText(body?.directorParty || bankTx.directorParty || '', 120);
+    const directorEx = evaluateDirectorBookingReceiptException({
+      accountGroup: fundAccountGroup,
+      category30: rawCat30,
+      directorParty,
+      confirmedCodeCell: mergedAllocations.map((a) => a.orderCode).join('\n'),
+      direction,
+      amountVnd: mergedAllocations.reduce((s, a) => s + a.amount, 0)
+    });
+    if (directorEx.reduceDirectorDebt === true) {
+      throw Object.assign(
+        new Error('Giam doc chuyen tra tien ve TK Cong ty chi giam cong no Giam doc, tuyet doi khong ghi nhan them phieu thu don hang.'),
+        { status: 409, code: 'DIRECTOR_REMIT_NO_BOOKING_CREDIT' }
+      );
+    }
+
     const txAmount = Math.max(0, Math.round(Number(bankTx.amount) || 0));
-    const prevAllocated = Math.max(0, Math.round(Number(bankTx.allocatedAmount) || 0));
+    let prevAllocated = Math.max(0, Math.round(Number(bankTx.allocatedAmount) || 0));
+
+    // Reversal-before-rebind when rebinding prior active allocations on this txId
+    const reversedPriorAllocations = [];
+    const reversedOrdersMap = new Map();
+    if (rebindFromAllocationIds.length > 0) {
+      const priorOrderCodesToLoad = new Set();
+      const activePriorAllocs = [];
+      for (const priorId of rebindFromAllocationIds) {
+        const pSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, priorId));
+        if (!pSnap?.exists || !pSnap.data) continue;
+        const pAlloc = { ...pSnap.data, allocationId: pSnap.data.allocationId || priorId };
+        if (pAlloc.txId !== txId || pAlloc.status === ALLOCATION_STATUSES.REVERSED) continue;
+        activePriorAllocs.push(pAlloc);
+        if (pAlloc.orderCode) priorOrderCodesToLoad.add(pAlloc.orderCode);
+      }
+      if (priorOrderCodesToLoad.size > 0) {
+        const extraOrdNames = Array.from(priorOrderCodesToLoad).map((c) => fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
+        const extraOrdMap = await tx.batchGet(extraOrdNames);
+        for (const [k, v] of extraOrdMap.entries()) snapMap.set(k, v);
+      }
+      for (const pAlloc of activePriorAllocs) {
+        const pOrdSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, pAlloc.orderCode));
+        if (!pOrdSnap?.exists || !pOrdSnap.data) continue;
+        const pOrder = reversedOrdersMap.get(pAlloc.orderCode) || { ...pOrdSnap.data, orderCode: pOrdSnap.data.orderCode || pAlloc.orderCode };
+        enforceOrderNotLocked(pOrder);
+        const pAmt = Math.max(0, Math.round(Number(pAlloc.amount) || 0));
+        const nextPOrd = { ...pOrder };
+        if (normalizeDirection(pAlloc.direction) === BANK_TX_DIRECTIONS.IN) {
+          const totalRec = Math.max(0, Math.round(Number(nextPOrd.totalReceivable) || 0));
+          const nextRec = Math.max(0, Math.round(Number(nextPOrd.actualReceived) || 0) - pAmt);
+          const refPaid = Math.max(0, Math.round(Number(nextPOrd.customerRefundPaid) || 0));
+          const netRec = Math.max(0, nextRec - refPaid);
+          nextPOrd.actualReceived = nextRec;
+          nextPOrd.netCustomerReceived = netRec;
+          nextPOrd.remainingReceivable = Math.max(0, totalRec - netRec);
+          nextPOrd.customerRefundRequired = Math.max(0, nextRec - totalRec);
+          nextPOrd.customerRefundRemaining = Math.max(0, netRec - totalRec);
+          if (nextPOrd.status === OPS_ITEM_STATUSES.COMPLETED && netRec < totalRec) {
+            nextPOrd.status = OPS_ITEM_STATUSES.CONFIRMED;
+          }
+        } else {
+          nextPOrd.actualPaid = Math.max(0, Math.round(Number(nextPOrd.actualPaid) || 0) - pAmt);
+        }
+        const syncedRev = await syncOrderAndIndexInTx(tx, env, nextPOrd);
+        reversedOrdersMap.set(syncedRev.orderCode, syncedRev);
+        tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, pAlloc.allocationId, {
+          ...pAlloc,
+          status: ALLOCATION_STATUSES.REVERSED,
+          reversalReason: sanitizeOpsText(body?.reason || 'Dao phan bo cu truoc khi gan lai ma dung', 300),
+          reversedBy: actor.email,
+          reversedAt: nowIso,
+          updatedAt: nowIso
+        });
+        prevAllocated = Math.max(0, prevAllocated - pAmt);
+        reversedPriorAllocations.push(pAlloc.allocationId);
+      }
+    }
+
     const remainingAmount = Math.max(0, txAmount - prevAllocated);
     const batchTotal = mergedAllocations.reduce((s, a) => s + a.amount, 0);
 
@@ -2903,7 +3321,8 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
 
     const loadedOrders = [];
     for (const item of mergedAllocations) {
-      const ordSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, item.orderCode));
+      const preReversed = reversedOrdersMap.get(item.orderCode);
+      const ordSnap = preReversed ? { exists: true, data: preReversed } : snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, item.orderCode));
       if (!ordSnap?.exists || !ordSnap.data) {
         throw Object.assign(new Error(`Khong tim thay don ${item.orderCode}.`), { status: 404, code: 'ORDER_NOT_FOUND' });
       }
@@ -2936,6 +3355,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
         amount: item.amount,
         status: ALLOCATION_STATUSES.ACTIVE,
         accountGroup,
+        fundAccountGroup,
         bankAccount: bankTx.bankAccount || '',
         txRef: bankTx.txRef || '',
         txDate: bankTx.txDate || '',
@@ -3012,11 +3432,93 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
 
     const nextAllocated = prevAllocated + batchTotal;
     const nextRemaining = Math.max(0, txAmount - nextAllocated);
+
+    // Partial surplus holding voucher (never silently drops surplus when allowPartialSurplus === true)
+    let surplusPendingVoucher = null;
+    if (allowPartialSurplus && nextRemaining > 0) {
+      const surplusPrefix = direction === BANK_TX_DIRECTIONS.IN ? 'PTC' : `${cfgPrefixPc}C`;
+      const [surplusNo] = await allocateCounterBatchInTx(tx, env, txEnv, surplusPrefix, 1, { defaultStart: 1, padWidth: 4 });
+      surplusPendingVoucher = {
+        voucherNo: surplusNo,
+        voucherType: direction === BANK_TX_DIRECTIONS.IN ? EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT : VOUCHER_TYPES.PAYMENT,
+        voucherScope: direction === BANK_TX_DIRECTIONS.IN ? 'general_receipt' : VOUCHER_SCOPES.ORDER_PAYMENT,
+        businessCategory: direction === BANK_TX_DIRECTIONS.IN ? BUSINESS_CATEGORIES.ORDER_RECEIPT : BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT,
+        accountGroup,
+        fundAccountGroup,
+        accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
+        dataEnv: txEnv,
+        orderCode: '',
+        bankTxId: txId,
+        linkedBankTxId: txId,
+        pendingReason: 'PARTIAL_SURPLUS_REMAINDER',
+        amount: nextRemaining,
+        signedAmount: direction === BANK_TX_DIRECTIONS.IN ? nextRemaining : -nextRemaining,
+        allocatedAmount: 0,
+        remainingAmount: nextRemaining,
+        voucherDate: bankTx.txDate || nowIso.slice(0, 10),
+        txDate: bankTx.txDate || nowIso.slice(0, 10),
+        reason: `Phan tien du cho doi soat sau phan bo ${txId}`,
+        status: 'pending',
+        exportablePdf: false,
+        appliedToOrderCash: false,
+        createdBy: actor.email,
+        createdByName: actor.name,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, surplusNo, surplusPendingVoucher);
+    }
+
+    // Exception 21.5 Case A dual posting in 1 atomic tx
+    let directorDebtEntry = null;
+    if (directorEx.isDualPosting === true) {
+      const debtEntryId = cleanOpsDocId(`DDEB_${txId}_${stamp}`, 96);
+      directorDebtEntry = {
+        ledgerEntryId: debtEntryId,
+        dataEnv: txEnv,
+        ledgerType: 'DIRECTOR_DEBT',
+        fundKey: 'CONG_NO_GIAM_DOC',
+        fundLabel: 'Công nợ Giám đốc',
+        directorParty: directorEx.directorParty,
+        direction: BANK_TX_DIRECTIONS.IN,
+        movementKind: 'PRINCIPAL',
+        entrySubType: 'EXCEPTION_21_5_BOOKING_RECEIPT',
+        amount: batchTotal,
+        principalAmount: batchTotal,
+        interestAmount: 0,
+        signedDelta: batchTotal,
+        accountGroup: 'OTHER_SOURCE',
+        fundAccountGroup: 'OTHER_SOURCE',
+        txId,
+        orderCode: mergedAllocations[0]?.orderCode || '',
+        orderCodes: mergedAllocations.map((a) => a.orderCode),
+        entryDate: bankTx.txDate || nowIso.slice(0, 10),
+        note: `Ngoai le 21.5: Thu don ${mergedAllocations.map((a) => a.orderCode).join(', ')} qua TK Giam doc (${directorEx.directorParty})`,
+        createdBy: actor.email,
+        createdByName: actor.name,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.FUND_LEDGERS, debtEntryId, directorDebtEntry);
+    }
+
+    const rowColorState = nextRemaining === 0
+      ? 'green'
+      : (nextAllocated > 0 ? 'green_partial_surplus' : 'white');
     const updatedTx = {
       ...bankTx,
       accountGroup,
+      fundAccountGroup,
+      ...(catValidation?.category ? {
+        category30Id: catValidation.category.id,
+        category30Label: catValidation.category.label
+      } : {}),
+      ...(directorParty ? { directorParty } : {}),
       allocatedAmount: nextAllocated,
       remainingAmount: nextRemaining,
+      surplusPendingAmount: surplusPendingVoucher ? nextRemaining : (bankTx.surplusPendingAmount || 0),
+      surplusPendingVoucherNo: surplusPendingVoucher ? surplusPendingVoucher.voucherNo : (bankTx.surplusPendingVoucherNo || ''),
+      rowColorState,
       status: nextRemaining === 0 ? 'allocated' : (nextAllocated > 0 ? 'partial' : 'unallocated'),
       updatedAt: nowIso
     };
@@ -3031,14 +3533,27 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       detail: {
         direction,
         accountGroup,
+        fundAccountGroup,
         batchTotal,
         orderCodes: mergedAllocations.map((a) => a.orderCode),
+        reversedPriorAllocations,
+        surplusPendingVoucherNo: surplusPendingVoucher?.voucherNo || '',
+        directorDebtEntryId: directorDebtEntry?.ledgerEntryId || '',
         pendingLoyaltyOrders: loyaltyCandidates.length
       }
     });
 
     tx.flush();
-    return { txEnv, transaction: updatedTx, allocations: createdAllocations, orders: syncedOrders, loyaltyCandidates };
+    return {
+      txEnv,
+      transaction: updatedTx,
+      allocations: createdAllocations,
+      orders: syncedOrders,
+      loyaltyCandidates,
+      surplusPendingVoucher,
+      directorDebtEntry,
+      reversedPriorAllocations
+    };
   }, { fetcher });
 
   // Phase 2: Bounded inline loyalty credit (MAX_INLINE_CTV_LOYALTY_GROUPS = 4).
@@ -3055,6 +3570,9 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       transaction: phase1.transaction,
       allocations: phase1.allocations,
       orders: phase1.orders,
+      surplusPendingVoucher: phase1.surplusPendingVoucher,
+      directorDebtEntry: phase1.directorDebtEntry,
+      reversedPriorAllocations: phase1.reversedPriorAllocations,
       loyalty: {
         pilotFirewallSkipped: isPilotAllocEnv && phase1.loyaltyCandidates.length > 0,
         processedGroups: 0,
@@ -3605,7 +4123,64 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
   const defaultAccGroup = preCheck.sourceColumn === RECONCILE_2027_SPEC.phuongLinhConfirmCol
     ? ACCOUNT_GROUPS.PERSONAL
     : ACCOUNT_GROUPS.COMPANY;
-  const { accountGroup, bit: accountGroupBit } = resolveAccountGroupBit(body?.accountGroup || defaultAccGroup);
+  const rawSourceGroup = body?.fundAccountGroup || body?.sourceGroup || body?.accountGroup || defaultAccGroup;
+  const { accountGroup, fundAccountGroup, bit: accountGroupBit } = resolveAccountGroupBit(rawSourceGroup);
+  const rawCategory30 = body?.category30 ?? body?.category ?? '';
+  const directorParty = sanitizeOpsText(body?.directorParty || '', 120);
+  const reserveFundCode = normalizeReserveFundCode(body?.reserveFundCode || '');
+  const rawYellowCell = String(
+    body?.yellowCellValue ?? body?.cellValue ?? body?.allocationCell ?? body?.confirmedAllocationCell ?? body?.colL ?? body?.colW ?? body?.orderCode ?? ''
+  ).trim();
+  const rebindConfirmedCode = body?.rebindConfirmedCode === true || body?.forceRebind === true || body?.replacePreviousCode === true;
+  const clearConfirmedCode = body?.clearConfirmedCode === true;
+
+  let catValidation = null;
+  if (rawCategory30 && !clearConfirmedCode) {
+    catValidation = validateReconcile2027CategoryDirection(rawCategory30, direction);
+    if (!catValidation.ok) {
+      return jsonResponse({
+        ok: false,
+        error: catValidation.errorCode,
+        action: 'REJECT_INVALID_CATEGORY_DIRECTION',
+        sourceColumn: preCheck.sourceColumn,
+        rowColorState: 'red',
+        autoVatFromPaymentDate: false,
+        autoSendToCustomer: false,
+        capacity: preCheck.capacity,
+        message: `Muc Thu/Chi khong hop le hoac sai chieu (${catValidation.errorCode}).`
+      }, 400, corsHeaders);
+    }
+  }
+
+  const directorException = evaluateDirectorBookingReceiptException({
+    accountGroup: fundAccountGroup,
+    category30: rawCategory30,
+    directorParty,
+    confirmedCodeCell: rawYellowCell || preCheck.allocations.map((a) => a.orderCode).join('\n'),
+    direction,
+    amountVnd
+  });
+
+  if (
+    !clearConfirmedCode
+    && catValidation?.category?.isDirectorDebt
+    && fundAccountGroup === 'OTHER_SOURCE'
+    && direction === BANK_TX_DIRECTIONS.IN
+    && preCheck.allocations.length > 0
+    && !directorException.directorParty
+  ) {
+    return jsonResponse({
+      ok: false,
+      error: 'MISSING_DIRECTOR_PARTY',
+      action: 'REJECT_MISSING_DIRECTOR_PARTY',
+      sourceColumn: preCheck.sourceColumn,
+      rowColorState: 'red',
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      capacity: preCheck.capacity,
+      message: 'Ngoai le 21.5 bat buoc chon Doi tuong Cong no Giam doc (cot AI).'
+    }, 400, corsHeaders);
+  }
 
   if (preCheck.holdPending) {
     return jsonResponse({
@@ -3618,7 +4193,10 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
       sourceColumn: preCheck.sourceColumn,
       allocatedTotalVnd: preCheck.allocatedTotalVnd,
       expectedAmountVnd: preCheck.expectedAmountVnd,
+      isPartialSurplus: false,
+      surplusAmount: 0,
       diffVnd: preCheck.diffVnd,
+      rowColorState: preCheck.rowColorState || 'red',
       voucherNo: '',
       voucherNos: [],
       createdVouchers: [],
@@ -3649,12 +4227,14 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
     : '';
 
   const cfgPrefixPt = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT');
+  const cfgPrefixPc = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPc, 'PC');
+  const voucherPrefixForDir = direction === BANK_TX_DIRECTIONS.OUT ? cfgPrefixPc : cfgPrefixPt;
   const l1LockDocId = cleanOpsDocId(`rec_l1_${targetEnv}_${reconcileIdemKey}`, 120);
   const legacyLockDocId = legacyL1Key ? cleanOpsDocId(`rec_pt_${targetEnv}_${legacyL1Key}`, 120) : '';
 
   const yellowUniqueOrderCodes = Array.from(new Set(preCheck.allocations.map((a) => a.orderCode)));
   const yellowPreflightPtcsByOrder = new Map();
-  if (direction === BANK_TX_DIRECTIONS.IN && yellowUniqueOrderCodes.length > 0) {
+  if (direction === BANK_TX_DIRECTIONS.IN && yellowUniqueOrderCodes.length > 0 && !clearConfirmedCode && preCheck.action !== 'REDUCE_DIRECTOR_DEBT') {
     const qRes = await fsRunQuery(
       env,
       saToken,
@@ -3679,12 +4259,16 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
   const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
     const tx = createCoalescingTxProxy(rawTx, env);
 
+    // Enforce closed-period lock against ops_operating_closures BEFORE any write
+    await assertPeriodNotClosedInTx(tx, env, targetEnv, txDateIso);
+
     const uniqueOrderCodes = Array.from(new Set(preCheck.allocations.map((a) => a.orderCode)));
     const readNames = [
       fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, l1LockDocId),
       ...uniqueOrderCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.ORDERS, c)),
       fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_GD`),
-      fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_${cfgPrefixPt}`)
+      fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_${voucherPrefixForDir}`),
+      fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_PTC`)
     ];
     if (legacyLockDocId) {
       readNames.push(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, legacyLockDocId));
@@ -3699,8 +4283,9 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
     const existingLock = (l1Snap?.exists && l1Snap.data)
       ? l1Snap.data
       : ((legacySnap?.exists && legacySnap.data) ? legacySnap.data : null);
+    const existingLockDocId = (l1Snap?.exists && l1Snap.data) ? l1LockDocId : legacyLockDocId;
 
-    if (existingLock) {
+    if (existingLock && !rebindConfirmedCode && !clearConfirmedCode) {
       const existingVoucherNos = Array.isArray(existingLock.voucherNos) && existingLock.voucherNos.length
         ? existingLock.voucherNos
         : (existingLock.voucherNo ? [existingLock.voucherNo] : []);
@@ -3723,11 +4308,400 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
       };
     }
 
+    if (clearConfirmedCode && !existingLock) {
+      tx.flush();
+      return {
+        action: 'NOTHING_TO_CLEAR',
+        holdPending: false,
+        reopenedExisting: false,
+        reversedBeforeRebind: false,
+        reason: 'NO_PRIOR_CONFIRMED_LOCK',
+        reconcileIdemKey,
+        txId: '',
+        voucherNo: '',
+        voucherNos: [],
+        voidedVoucherNos: [],
+        createdVouchers: [],
+        allocations: [],
+        orders: [],
+        partialWrites: 0,
+        rowColorState: 'white',
+        message: 'Khong co ma xac nhan truoc do de xoa dao.'
+      };
+    }
+
+    // Reversal-before-rebind: atomically void prior vouchers, reverse prior allocations & prior orders BEFORE new issuance
+    const voidedVoucherNos = [];
+    const reversedAllocationIds = [];
+    const reversedOrderState = new Map();
+    let reversedDirectorDebtEntry = null;
+    const rebindReason = sanitizeOpsText(
+      body?.reason || 'Dao phieu cu truoc khi doi/xoa ma xac nhan (Reversal-before-rebind)',
+      300
+    );
+
+    if (existingLock && (rebindConfirmedCode || clearConfirmedCode)) {
+      const priorVoucherNos = Array.isArray(existingLock.voucherNos) && existingLock.voucherNos.length
+        ? existingLock.voucherNos
+        : (existingLock.voucherNo ? [existingLock.voucherNo] : []);
+      const priorAllocIds = Array.isArray(existingLock.allocationIds) ? existingLock.allocationIds : [];
+      const priorOrderCodes = Array.isArray(existingLock.orderCodes) ? existingLock.orderCodes : [];
+      const priorSurplusNo = String(existingLock.surplusPendingVoucherNo || '').trim();
+      const priorDirectorEntryId = String(existingLock.directorDebtEntryId || '').trim();
+      const priorTxId = String(existingLock.txId || '').trim();
+
+      const priorReads = [
+        ...priorVoucherNos.map((no) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no)),
+        ...priorAllocIds.map((id) => fsDocName(env, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, id)),
+        ...priorOrderCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.ORDERS, c))
+      ];
+      if (priorSurplusNo) priorReads.push(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, priorSurplusNo));
+      if (priorDirectorEntryId) priorReads.push(fsDocName(env, OPS_COLLECTIONS.FUND_LEDGERS, priorDirectorEntryId));
+      if (priorTxId) priorReads.push(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, priorTxId));
+
+      const priorMap = priorReads.length ? await tx.batchGet(priorReads) : new Map();
+
+      // Load prior orders into reversedOrderState
+      const priorOrdersArr = [];
+      for (const c of priorOrderCodes) {
+        const s = priorMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, c)) || snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
+        if (s?.exists && s.data) {
+          const cloned = { ...s.data, orderCode: s.data.orderCode || c };
+          enforceOrderNotLocked(cloned);
+          reversedOrderState.set(c, cloned);
+          priorOrdersArr.push(cloned);
+        }
+      }
+      const priorIdxNames = collectOrderIndexDocNames(env, priorOrdersArr);
+      if (priorIdxNames.length) await tx.batchGet(priorIdxNames);
+
+      // Void all prior vouchers
+      const amountByOrderFromVouchers = new Map();
+      for (const vNo of priorVoucherNos) {
+        const vSnap = priorMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, vNo));
+        if (vSnap?.exists && vSnap.data && String(vSnap.data.status || '').toLowerCase() !== 'voided') {
+          const vd = vSnap.data;
+          if (vd.orderCode && Number(vd.amount) > 0) {
+            const oc = String(vd.orderCode).toUpperCase();
+            amountByOrderFromVouchers.set(oc, (amountByOrderFromVouchers.get(oc) || 0) + Math.round(Number(vd.amount)));
+          }
+          tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, vNo, {
+            ...vd,
+            status: 'voided',
+            voidReason: rebindReason,
+            voidedBy: actor.email,
+            voidedAt: nowIso,
+            reversedBeforeRebind: true,
+            updatedAt: nowIso
+          });
+          voidedVoucherNos.push(vNo);
+        }
+      }
+
+      if (priorSurplusNo) {
+        const spSnap = priorMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, priorSurplusNo));
+        if (spSnap?.exists && spSnap.data && String(spSnap.data.status || '').toLowerCase() !== 'voided') {
+          tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, priorSurplusNo, {
+            ...spSnap.data,
+            status: 'voided',
+            voidReason: rebindReason,
+            voidedBy: actor.email,
+            voidedAt: nowIso,
+            reversedBeforeRebind: true,
+            updatedAt: nowIso
+          });
+          voidedVoucherNos.push(priorSurplusNo);
+        }
+      }
+
+      // Reverse prior allocations & accumulate order reversal amounts
+      const orderReversalDeltas = new Map();
+      const priorDir = normalizeDirection(existingLock.direction || direction);
+      if (priorAllocIds.length > 0) {
+        for (const aId of priorAllocIds) {
+          const aSnap = priorMap.get(fsDocName(env, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, aId));
+          if (!aSnap?.exists || !aSnap.data) continue;
+          const ad = aSnap.data;
+          if (ad.status === ALLOCATION_STATUSES.REVERSED) continue;
+          tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, aId, {
+            ...ad,
+            status: ALLOCATION_STATUSES.REVERSED,
+            reversalReason: rebindReason,
+            reversedBy: actor.email,
+            reversedAt: nowIso,
+            updatedAt: nowIso
+          });
+          reversedAllocationIds.push(aId);
+          const oc = String(ad.orderCode || '').toUpperCase();
+          if (oc && Number(ad.amount) > 0) {
+            orderReversalDeltas.set(oc, (orderReversalDeltas.get(oc) || 0) + Math.round(Number(ad.amount)));
+          }
+        }
+      } else if (Array.isArray(existingLock.orderAmounts) && existingLock.orderAmounts.length > 0) {
+        for (const oa of existingLock.orderAmounts) {
+          const oc = String(oa?.orderCode || '').toUpperCase();
+          const amt = Math.round(Number(oa?.amount) || 0);
+          if (oc && amt > 0) orderReversalDeltas.set(oc, (orderReversalDeltas.get(oc) || 0) + amt);
+        }
+      } else {
+        for (const [oc, amt] of amountByOrderFromVouchers.entries()) {
+          orderReversalDeltas.set(oc, amt);
+        }
+      }
+
+      for (const [oc, revAmt] of orderReversalDeltas.entries()) {
+        const curO = reversedOrderState.get(oc);
+        if (!curO || revAmt <= 0) continue;
+        const nextO = { ...curO };
+        if (priorDir === BANK_TX_DIRECTIONS.IN) {
+          const totalRec = Math.max(0, Math.round(Number(curO.totalReceivable) || 0));
+          const nextRec = Math.max(0, Math.round(Number(curO.actualReceived) || 0) - revAmt);
+          const refPaid = Math.max(0, Math.round(Number(curO.customerRefundPaid) || 0));
+          const netRec = Math.max(0, nextRec - refPaid);
+          nextO.actualReceived = nextRec;
+          nextO.netCustomerReceived = netRec;
+          nextO.remainingReceivable = Math.max(0, totalRec - netRec);
+          nextO.customerRefundRequired = Math.max(0, nextRec - totalRec);
+          nextO.customerRefundRemaining = Math.max(0, netRec - totalRec);
+          if (nextO.status === OPS_ITEM_STATUSES.COMPLETED && netRec < totalRec) {
+            nextO.status = OPS_ITEM_STATUSES.CONFIRMED;
+          }
+        } else {
+          nextO.actualPaid = Math.max(0, Math.round(Number(curO.actualPaid) || 0) - revAmt);
+        }
+        const syncedRev = await syncOrderAndIndexInTx(tx, env, nextO);
+        reversedOrderState.set(oc, syncedRev);
+      }
+
+      // Reverse prior director debt ledger entry if one was written
+      if (priorDirectorEntryId) {
+        const ddSnap = priorMap.get(fsDocName(env, OPS_COLLECTIONS.FUND_LEDGERS, priorDirectorEntryId));
+        if (ddSnap?.exists && ddSnap.data) {
+          const oldDd = ddSnap.data;
+          const revEntryId = cleanOpsDocId(`DDEB_REV_${priorDirectorEntryId}_${Date.now()}`, 96);
+          reversedDirectorDebtEntry = {
+            ...oldDd,
+            ledgerEntryId: revEntryId,
+            signedDelta: -Math.round(Number(oldDd.signedDelta) || 0),
+            isReversal: true,
+            reversesEntryId: priorDirectorEntryId,
+            entrySubType: 'REVERSAL_BEFORE_REBIND',
+            note: rebindReason,
+            createdBy: actor.email,
+            createdByName: actor.name,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+          tx.set(OPS_COLLECTIONS.FUND_LEDGERS, revEntryId, reversedDirectorDebtEntry);
+        }
+      }
+
+      if (clearConfirmedCode) {
+        if (priorTxId) {
+          const btSnap = priorMap.get(fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, priorTxId));
+          if (btSnap?.exists && btSnap.data) {
+            tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, priorTxId, {
+              ...btSnap.data,
+              allocatedAmount: 0,
+              remainingAmount: Math.max(0, Math.round(Number(btSnap.data.amount) || amountVnd)),
+              surplusPendingAmount: 0,
+              surplusPendingVoucherNo: '',
+              orderCode: '',
+              allocatedOrderCodes: [],
+              linkedVoucherNo: '',
+              linkedVoucherNos: [],
+              rowColorState: 'white',
+              status: 'unallocated',
+              updatedAt: nowIso
+            });
+          }
+        }
+        if (existingLockDocId) {
+          tx.delete(OPS_COLLECTIONS.IDEMPOTENCY, existingLockDocId);
+        }
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'reconcile_clear_confirmed_code',
+          entityType: 'reconcile_2027',
+          entityId: priorTxId || l1LockDocId,
+          dataEnv: targetEnv,
+          detail: {
+            reconcileIdemKey,
+            voidedVoucherNos,
+            reversedAllocationIds,
+            reversedOrderCodes: Array.from(reversedOrderState.keys()),
+            reason: rebindReason
+          }
+        });
+        tx.flush();
+        return {
+          action: 'REVERSED_CLEARED',
+          holdPending: false,
+          reopenedExisting: false,
+          reversedBeforeRebind: true,
+          reason: '',
+          reconcileIdemKey,
+          txId: priorTxId,
+          voucherNo: '',
+          voucherNos: [],
+          voidedVoucherNos,
+          reversedAllocationIds,
+          createdVouchers: [],
+          allocations: [],
+          orders: Array.from(reversedOrderState.values()),
+          reversedDirectorDebtEntry,
+          partialWrites: 0,
+          rowColorState: 'white',
+          message: `Da dao ${voidedVoucherNos.length} phieu cu (${voidedVoucherNos.join(', ')}) va xoa ma xac nhan sach se.`
+        };
+      }
+    }
+
+    // Exception 21.5 Case B: Director remits back to COMPANY_BANK -> ONLY reduce director debt (NEVER double-credit booking!)
+    if (preCheck.action === 'REDUCE_DIRECTOR_DEBT' || directorException.reduceDirectorDebt === true) {
+      const gdCodes = await allocateCounterBatchInTx(tx, env, targetEnv, 'GD', 1, { defaultStart: 1, padWidth: 4 });
+      const gdCode = gdCodes[0];
+      const debtEntryId = cleanOpsDocId(`DDEB_${gdCode}`, 96);
+      const directorDebtEntry = {
+        ledgerEntryId: debtEntryId,
+        dataEnv: targetEnv,
+        ledgerType: 'DIRECTOR_DEBT',
+        fundKey: 'CONG_NO_GIAM_DOC',
+        fundLabel: 'Công nợ Giám đốc',
+        directorParty: directorException.directorParty || directorParty || '',
+        direction: BANK_TX_DIRECTIONS.OUT,
+        movementKind: 'PRINCIPAL',
+        debtEffect: 'REDUCE_DIRECTOR_DEBT',
+        entrySubType: 'DIRECTOR_REMIT_TO_COMPANY_BANK',
+        amount: amountVnd,
+        principalAmount: amountVnd,
+        interestAmount: 0,
+        signedDelta: -amountVnd,
+        accountGroup,
+        fundAccountGroup,
+        txId: gdCode,
+        orderCode: '',
+        orderCodes: [],
+        entryDate: txDateIso,
+        note: description || 'Giam doc chuyen tra tien ve TK Cong ty (chi giam cong no Giam doc, khong ghi trung phieu thu don hang)',
+        createdBy: actor.email,
+        createdByName: actor.name,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.FUND_LEDGERS, debtEntryId, directorDebtEntry);
+
+      const bankTxDoc = {
+        txId: gdCode,
+        canonicalTxCode: gdCode,
+        dataEnv: targetEnv,
+        direction,
+        amount: amountVnd,
+        allocatedAmount: amountVnd,
+        remainingAmount: 0,
+        status: 'allocated',
+        rowColorState: 'green',
+        accountGroup,
+        fundAccountGroup,
+        category30Id: 'CONG_NO_GIAM_DOC',
+        category30Label: 'Công nợ Giám đốc',
+        directorParty: directorException.directorParty || directorParty || '',
+        bankAccount: bankAccountKey,
+        txRef: txRefNormalized,
+        txDate: txDateIso,
+        description,
+        sourceType: 'reconcile_2027_yellow_cell',
+        sourceConfirmColumn: preCheck.sourceColumn,
+        reconcileIdemKey,
+        orderCode: '',
+        allocatedOrderCodes: [],
+        linkedVoucherNo: '',
+        linkedVoucherNos: [],
+        directorDebtEntryId: debtEntryId,
+        bookingCredited: false,
+        autoVatFromPaymentDate: false,
+        autoSendToCustomer: false,
+        importedBy: actor.email,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, bankTxDoc);
+
+      tx.set(OPS_COLLECTIONS.IDEMPOTENCY, l1LockDocId, {
+        idempotencyKey: l1LockDocId,
+        reconcileIdemKey,
+        action: 'REDUCE_DIRECTOR_DEBT',
+        dataEnv: targetEnv,
+        sourceConfirmColumn: preCheck.sourceColumn,
+        bankAccountKey,
+        txRefNormalized,
+        txDateIso,
+        direction,
+        amountVnd,
+        txId: gdCode,
+        voucherNo: '',
+        voucherNos: [],
+        allocationIds: [],
+        orderCodes: [],
+        directorDebtEntryId: debtEntryId,
+        bookingCredited: false,
+        createdBy: actor.email,
+        createdAt: nowIso
+      });
+
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'reconcile_director_debt_repayment',
+        entityType: 'director_debt',
+        entityId: debtEntryId,
+        dataEnv: targetEnv,
+        detail: {
+          txId: gdCode,
+          reconcileIdemKey,
+          directorParty: directorDebtEntry.directorParty,
+          amountVnd,
+          signedDelta: -amountVnd,
+          bookingCredited: false
+        }
+      });
+
+      tx.flush();
+      return {
+        action: 'REDUCE_DIRECTOR_DEBT',
+        holdPending: false,
+        reopenedExisting: false,
+        reversedBeforeRebind: voidedVoucherNos.length > 0,
+        bookingCredited: false,
+        reason: 'DIRECTOR_REMIT_TO_COMPANY_BANK',
+        reconcileIdemKey,
+        txId: gdCode,
+        voucherNo: '',
+        voucherNos: [],
+        voidedVoucherNos,
+        createdVouchers: [],
+        allocations: [],
+        orders: Array.from(reversedOrderState.values()),
+        directorDebtEntry,
+        directorDebtDelta: -amountVnd,
+        rowColorState: 'green',
+        partialWrites: 0,
+        preservedPriorReceipts: true,
+        message: 'Da ghi giam Cong no Giam doc khi chuyen tra ve TK Cong ty (khong ghi trung phieu thu don hang).'
+      };
+    }
+
     // Atomic all-or-nothing validation across ALL split lines before ANY write
     const existingOrders = [];
     const evalOrders = new Map();
     const writeOrders = new Map();
     for (const code of uniqueOrderCodes) {
+      const preRev = reversedOrderState.get(code);
+      if (preRev) {
+        existingOrders.push({ ...preRev });
+        evalOrders.set(code, { ...preRev });
+        writeOrders.set(code, { ...preRev });
+        continue;
+      }
       const snap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, code));
       if (snap?.exists && snap.data) {
         const cloned = { ...snap.data, orderCode: snap.data.orderCode || code };
@@ -3755,6 +4729,7 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
           allocations: [],
           orders: [],
           partialWrites: 0,
+          rowColorState: 'red',
           message: `Khong tim thay ma don ${line.orderCode} — giu trang thai cho doi soat, 0 ghi nua chung.`
         };
       }
@@ -3774,6 +4749,7 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
           allocations: [],
           orders: [],
           partialWrites: 0,
+          rowColorState: 'red',
           message: `Don ${line.orderCode} da huy — giu trang thai cho doi soat, 0 ghi nua chung.`
         };
       }
@@ -3793,6 +4769,7 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
           allocations: [],
           orders: [],
           partialWrites: 0,
+          rowColorState: 'red',
           message: `Don ${line.orderCode} khong thuoc moi truong ${targetEnv} — giu trang thai cho doi soat.`
         };
       }
@@ -3812,78 +4789,84 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
           allocations: [],
           orders: [],
           partialWrites: 0,
+          rowColorState: 'red',
           message: `Don ${line.orderCode} da khoa — giu trang thai cho doi soat, 0 ghi nua chung.`
         };
       }
 
-      const evalRes = evaluatePendingReceiptAction({ order: ord, amountVnd: line.amountVnd });
-      if (evalRes.action !== 'ISSUE_RECEIPT') {
-        tx.flush();
-        return {
-          action: 'HOLD_PENDING',
-          holdPending: true,
-          reopenedExisting: false,
-          reason: evalRes.reason || 'OVERPAID_OR_MISMATCH',
-          failedOrderCode: line.orderCode,
-          reconcileIdemKey,
-          txId: '',
-          voucherNo: '',
-          voucherNos: [],
-          createdVouchers: [],
-          allocations: [],
-          orders: [],
-          partialWrites: 0,
-          message: evalRes.message || `Phan bo don ${line.orderCode} vuot con phai thu — giu cho doi soat.`
-        };
-      }
-      // Pilot Bug B Hybrid Lock + Lazy Pre-flight Hydration Guard on yellow-cell confirmation
-      const confirmIndependent = body?.confirmIndependentInstallment === true;
-      const independentReason = sanitizeOpsText(body?.independentInstallmentReason || body?.reason || '', 400);
-      const yellowPtcHydration = buildOrderActivePtcHydration(ord, yellowPreflightPtcsByOrder.get(line.orderCode) || []);
-      if (yellowPtcHydration.activePendingPtcNos.length > 0) {
-        const yPtcNames = yellowPtcHydration.activePendingPtcNos.map((no) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
-        const yPtcMap = await tx.batchGet(yPtcNames);
-        const yFreshDocs = [];
-        for (const no of yellowPtcHydration.activePendingPtcNos) {
-          const s = yPtcMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
-          if (s?.exists && s.data) {
-            const rawSt = String(s.data.status || 'pending').trim().toLowerCase();
-            const normSt = rawSt === 'approved' ? 'converted' : rawSt;
-            yFreshDocs.push({ ...s.data, voucherNo: s.data.voucherNo || no, status: normSt });
-          } else {
-            yFreshDocs.push({ voucherNo: no, voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT, status: 'deleted' });
+      if (direction === BANK_TX_DIRECTIONS.IN) {
+        const evalRes = evaluatePendingReceiptAction({ order: ord, amountVnd: line.amountVnd });
+        if (evalRes.action !== 'ISSUE_RECEIPT') {
+          tx.flush();
+          return {
+            action: 'HOLD_PENDING',
+            holdPending: true,
+            reopenedExisting: false,
+            reason: evalRes.reason || 'OVERPAID_OR_MISMATCH',
+            failedOrderCode: line.orderCode,
+            reconcileIdemKey,
+            txId: '',
+            voucherNo: '',
+            voucherNos: [],
+            createdVouchers: [],
+            allocations: [],
+            orders: [],
+            partialWrites: 0,
+            rowColorState: 'red',
+            message: evalRes.message || `Phan bo don ${line.orderCode} vuot con phai thu — giu cho doi soat.`
+          };
+        }
+        // Pilot Bug B Hybrid Lock + Lazy Pre-flight Hydration Guard on yellow-cell confirmation
+        const confirmIndependent = body?.confirmIndependentInstallment === true;
+        const independentReason = sanitizeOpsText(body?.independentInstallmentReason || body?.reason || '', 400);
+        const yellowPtcHydration = buildOrderActivePtcHydration(ord, yellowPreflightPtcsByOrder.get(line.orderCode) || []);
+        if (yellowPtcHydration.activePendingPtcNos.length > 0) {
+          const yPtcNames = yellowPtcHydration.activePendingPtcNos.map((no) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
+          const yPtcMap = await tx.batchGet(yPtcNames);
+          const yFreshDocs = [];
+          for (const no of yellowPtcHydration.activePendingPtcNos) {
+            const s = yPtcMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
+            if (s?.exists && s.data) {
+              const rawSt = String(s.data.status || 'pending').trim().toLowerCase();
+              const normSt = rawSt === 'approved' ? 'converted' : rawSt;
+              yFreshDocs.push({ ...s.data, voucherNo: s.data.voucherNo || no, status: normSt });
+            } else {
+              yFreshDocs.push({ voucherNo: no, voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT, status: 'deleted' });
+            }
+          }
+          const postY = buildOrderActivePtcHydration(ord, yFreshDocs);
+          const matchingY = postY.activeRecords.filter((p) => {
+            const pEnv = p.dataEnv === 'live' ? 'live' : 'pilot';
+            if (pEnv !== targetEnv) return false;
+            if (String(p.status || 'pending').trim().toLowerCase() !== 'pending') return false;
+            const pendingAmt = p.remainingAmount !== undefined && p.remainingAmount !== null
+              ? Math.max(0, Math.round(Number(p.remainingAmount) || 0))
+              : Math.max(0, Math.round(Number(p.amount) || 0));
+            return pendingAmt === line.amountVnd;
+          });
+          if (matchingY.length > 0 && !(confirmIndependent && independentReason.length >= 3)) {
+            const matchingNos = matchingY.map((p) => String(p.voucherNo || '').trim().toUpperCase()).filter(Boolean);
+            throw Object.assign(
+              new Error(`Đơn ${line.orderCode} đang có Phiếu thu chờ (${matchingNos.join(', ')}) cùng số tiền ${line.amountVnd}đ. Vui lòng chuyển đổi từ PTC hoặc xác nhận thu độc lập đợt 2 kèm lý do.`),
+              {
+                status: 409,
+                code: 'PENDING_PTC_DUPLICATE_GUARD',
+                payload: {
+                  orderCode: line.orderCode,
+                  requestedAmount: line.amountVnd,
+                  pendingPtcNos: matchingNos,
+                  allActivePendingPtcNos: postY.activePendingPtcNos,
+                  requiresIndependentConfirmation: true
+                }
+              }
+            );
           }
         }
-        const postY = buildOrderActivePtcHydration(ord, yFreshDocs);
-        const matchingY = postY.activeRecords.filter((p) => {
-          const pEnv = p.dataEnv === 'live' ? 'live' : 'pilot';
-          if (pEnv !== targetEnv) return false;
-          if (String(p.status || 'pending').trim().toLowerCase() !== 'pending') return false;
-          const pendingAmt = p.remainingAmount !== undefined && p.remainingAmount !== null
-            ? Math.max(0, Math.round(Number(p.remainingAmount) || 0))
-            : Math.max(0, Math.round(Number(p.amount) || 0));
-          return pendingAmt === line.amountVnd;
-        });
-        if (matchingY.length > 0 && !(confirmIndependent && independentReason.length >= 3)) {
-          const matchingNos = matchingY.map((p) => String(p.voucherNo || '').trim().toUpperCase()).filter(Boolean);
-          throw Object.assign(
-            new Error(`Đơn ${line.orderCode} đang có Phiếu thu chờ (${matchingNos.join(', ')}) cùng số tiền ${line.amountVnd}đ. Vui lòng chuyển đổi từ PTC hoặc xác nhận thu độc lập đợt 2 kèm lý do.`),
-            {
-              status: 409,
-              code: 'PENDING_PTC_DUPLICATE_GUARD',
-              payload: {
-                orderCode: line.orderCode,
-                requestedAmount: line.amountVnd,
-                pendingPtcNos: matchingNos,
-                allActivePendingPtcNos: postY.activePendingPtcNos,
-                requiresIndependentConfirmation: true
-              }
-            }
-          );
-        }
+        ord.actualReceived = Math.max(0, Math.round(Number(ord.actualReceived) || 0)) + line.amountVnd;
+        ord.remainingReceivable = evalRes.remainingAfter;
+      } else {
+        ord.actualPaid = Math.max(0, Math.round(Number(ord.actualPaid) || 0)) + line.amountVnd;
       }
-      ord.actualReceived = Math.max(0, Math.round(Number(ord.actualReceived) || 0)) + line.amountVnd;
-      ord.remainingReceivable = evalRes.remainingAfter;
     }
 
     // All split lines validated -> commit atomically in 1 transaction
@@ -3891,47 +4874,54 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
     if (idxNames.length) await tx.batchGet(idxNames);
 
     const gdCodes = await allocateCounterBatchInTx(tx, env, targetEnv, 'GD', 1, { defaultStart: 1, padWidth: 4 });
-    const ptCodes = await allocateCounterBatchInTx(tx, env, targetEnv, cfgPrefixPt, preCheck.allocations.length, { defaultStart: 1001 });
+    const voucherCodes = await allocateCounterBatchInTx(tx, env, targetEnv, voucherPrefixForDir, preCheck.allocations.length, { defaultStart: 1001 });
     const gdCode = gdCodes[0];
     const stamp = Date.now();
     const createdVouchers = [];
     const allocations = [];
-    const updatedOrders = [];
+    const allocationIds = [];
+    const orderAmounts = [];
+    const updatedOrdersMap = new Map(reversedOrderState);
     const allocatedOrderCodes = [];
 
     for (let k = 0; k < preCheck.allocations.length; k++) {
       const line = preCheck.allocations[k];
-      const ptNo = ptCodes[k];
+      const vNo = voucherCodes[k];
       allocatedOrderCodes.push(line.orderCode);
+      orderAmounts.push({ orderCode: line.orderCode, amount: line.amountVnd });
 
       const curOrder = writeOrders.get(line.orderCode);
       const totalRec = Math.max(0, Math.round(Number(curOrder.totalReceivable) || 0));
       const actualReceivedBefore = Math.max(0, Math.round(Number(curOrder.actualReceived) || 0));
       const refundPaid = Math.max(0, Math.round(Number(curOrder.customerRefundPaid) || 0));
-      const actualReceivedAfter = actualReceivedBefore + line.amountVnd;
+      const actualReceivedAfter = direction === BANK_TX_DIRECTIONS.IN
+        ? actualReceivedBefore + line.amountVnd
+        : actualReceivedBefore;
       const netRecAfter = Math.max(0, actualReceivedAfter - refundPaid);
       const remainingReceivableAfter = Math.max(0, totalRec - netRecAfter);
       const customerRefundRequired = Math.max(0, actualReceivedAfter - totalRec);
       const customerRefundRemaining = Math.max(0, netRecAfter - totalRec);
 
       const allocId = cleanOpsDocId(`alloc_${gdCode}_${line.orderCode}_${stamp}_${k}`, 120);
+      allocationIds.push(allocId);
       const allocDoc = {
         allocationId: allocId,
         txId: gdCode,
-        voucherNo: ptNo,
+        voucherNo: vNo,
         orderCode: line.orderCode,
         dataEnv: targetEnv,
         direction,
         amount: line.amountVnd,
         status: ALLOCATION_STATUSES.ACTIVE,
         accountGroup,
+        fundAccountGroup,
         bankAccount: bankAccountKey,
         txRef: txRefNormalized,
         txDate: txDateIso,
         sourceType: 'reconcile_2027_yellow_cell',
         sourceConfirmColumn: preCheck.sourceColumn,
         reconcileIdemKey,
-        note: description || `Tu dong lap PT tu o vang ${preCheck.sourceColumn} (Doi soat 2027)`,
+        note: description || `Tu dong lap phieu tu o vang ${preCheck.sourceColumn} (Doi soat 2027)`,
         allocatedBy: actor.email,
         allocatedAt: nowIso,
         createdAt: nowIso,
@@ -3941,12 +4931,20 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
       allocations.push(allocDoc);
 
       const payerName = sanitizeOpsText(curOrder.guestRepName || curOrder.ctvName || '', 160);
-      const ptDoc = {
-        voucherNo: ptNo,
-        voucherType: VOUCHER_TYPES.RECEIPT,
+      const isOut = direction === BANK_TX_DIRECTIONS.OUT;
+      const vDoc = {
+        voucherNo: vNo,
+        voucherType: isOut ? VOUCHER_TYPES.PAYMENT : VOUCHER_TYPES.RECEIPT,
         voucherScope: VOUCHER_SCOPES.ORDER_PAYMENT,
-        businessCategory: BUSINESS_CATEGORIES.ORDER_RECEIPT,
+        businessCategory: catValidation?.category?.legacyBusinessCategory || (isOut ? BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT : BUSINESS_CATEGORIES.ORDER_RECEIPT),
+        ...(catValidation?.category ? {
+          category30Id: catValidation.category.id,
+          category30Label: catValidation.category.label
+        } : {}),
+        ...(directorParty ? { directorParty } : {}),
+        ...(reserveFundCode ? { reserveFundCode } : {}),
         accountGroup,
+        fundAccountGroup,
         accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
         dataEnv: targetEnv,
         orderCode: line.orderCode,
@@ -3965,53 +4963,147 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
         actualReceivedAfter,
         remainingReceivableAfter,
         amount: line.amountVnd,
-        signedAmount: line.amountVnd,
+        signedAmount: isOut ? -line.amountVnd : line.amountVnd,
         partyName: payerName,
-        payerName,
-        receiverName: '',
-        reason: `Thanh toán cho đơn hàng ${line.orderCode}`,
+        payerName: isOut ? '' : payerName,
+        receiverName: isOut ? payerName : '',
+        reason: isOut
+          ? `Thanh toán NCC cho đơn hàng ${line.orderCode}`
+          : `Thanh toán cho đơn hàng ${line.orderCode}`,
         paymentMethod: 'bank_transfer',
         bankAccount: bankAccountKey,
         voucherDate: txDateIso,
         txDate: txDateIso,
-        note: description || `Tự lập PT từ ô vàng ${preCheck.sourceColumn} (Đối soát 2027)`,
+        note: description || `Tự lập ${isOut ? 'PC' : 'PT'} từ ô vàng ${preCheck.sourceColumn} (Đối soát 2027)`,
         status: 'active',
-        exportablePdf: true,
+        exportablePdf: !isOut,
         appliedToOrderCash: true,
         createdBy: actor.email,
         createdByName: actor.name,
         createdAt: nowIso,
         updatedAt: nowIso
       };
-      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, ptNo, ptDoc);
-      createdVouchers.push(ptDoc);
+      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, vNo, vDoc);
+      createdVouchers.push(vDoc);
 
       const nextOrder = { ...curOrder };
       const prevMask = Math.max(0, Math.min(63, Math.floor(Number(curOrder.confirmedAccountMask ?? curOrder.accountMask) || 0)));
-      nextOrder.actualReceived = actualReceivedAfter;
-      nextOrder.netCustomerReceived = netRecAfter;
-      nextOrder.remainingReceivable = remainingReceivableAfter;
-      nextOrder.customerRefundRequired = customerRefundRequired;
-      nextOrder.customerRefundRemaining = customerRefundRemaining;
-      nextOrder.confirmedAccountMask = prevMask | accountGroupBit;
-      if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRecAfter >= totalRec && customerRefundRemaining === 0) {
-        nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
+      if (!isOut) {
+        nextOrder.actualReceived = actualReceivedAfter;
+        nextOrder.netCustomerReceived = netRecAfter;
+        nextOrder.remainingReceivable = remainingReceivableAfter;
+        nextOrder.customerRefundRequired = customerRefundRequired;
+        nextOrder.customerRefundRemaining = customerRefundRemaining;
+        nextOrder.confirmedAccountMask = prevMask | accountGroupBit;
+        if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRecAfter >= totalRec && customerRefundRemaining === 0) {
+          nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
+        }
+      } else {
+        nextOrder.actualPaid = Math.max(0, Math.round(Number(curOrder.actualPaid) || 0)) + line.amountVnd;
+        nextOrder.confirmedAccountMask = prevMask | (accountGroupBit << 3);
       }
       const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
       writeOrders.set(synced.orderCode, synced);
-      updatedOrders.push(synced);
+      updatedOrdersMap.set(synced.orderCode, synced);
     }
 
+    // Partial surplus holding voucher (never silently dropped when allowPartialSurplus === true)
+    let surplusPendingVoucher = null;
+    if (preCheck.isPartialSurplus && preCheck.surplusAmount > 0) {
+      const surplusPrefix = direction === BANK_TX_DIRECTIONS.OUT ? `${cfgPrefixPc}C` : 'PTC';
+      const [surplusNo] = await allocateCounterBatchInTx(tx, env, targetEnv, surplusPrefix, 1, { defaultStart: 1, padWidth: 4 });
+      surplusPendingVoucher = {
+        voucherNo: surplusNo,
+        voucherType: direction === BANK_TX_DIRECTIONS.OUT ? VOUCHER_TYPES.PAYMENT : EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT,
+        voucherScope: direction === BANK_TX_DIRECTIONS.OUT ? VOUCHER_SCOPES.ORDER_PAYMENT : 'general_receipt',
+        businessCategory: direction === BANK_TX_DIRECTIONS.OUT ? BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT : BUSINESS_CATEGORIES.ORDER_RECEIPT,
+        accountGroup,
+        fundAccountGroup,
+        accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
+        dataEnv: targetEnv,
+        orderCode: '',
+        bankTxId: gdCode,
+        linkedBankTxId: gdCode,
+        bankTxKey: reconcileIdemKey,
+        reconcileIdemKey,
+        sourceConfirmColumn: preCheck.sourceColumn,
+        pendingReason: 'PARTIAL_SURPLUS_REMAINDER',
+        amount: preCheck.surplusAmount,
+        signedAmount: direction === BANK_TX_DIRECTIONS.OUT ? -preCheck.surplusAmount : preCheck.surplusAmount,
+        allocatedAmount: 0,
+        remainingAmount: preCheck.surplusAmount,
+        voucherDate: txDateIso,
+        txDate: txDateIso,
+        reason: `Phan tien du cho doi soat (${gdCode})`,
+        status: 'pending',
+        exportablePdf: false,
+        appliedToOrderCash: false,
+        createdBy: actor.email,
+        createdByName: actor.name,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, surplusNo, surplusPendingVoucher);
+    }
+
+    // Exception 21.5 Case A: OTHER_SOURCE + Cong no Giam doc + valid directorParty + booking code in L (IN)
+    // Atomically BOTH records booking receipt AND increases director-owes-company balance in ops_fund_ledgers
+    let directorDebtEntry = null;
+    if (directorException.isDualPosting === true) {
+      const debtEntryId = cleanOpsDocId(`DDEB_${gdCode}`, 96);
+      directorDebtEntry = {
+        ledgerEntryId: debtEntryId,
+        dataEnv: targetEnv,
+        ledgerType: 'DIRECTOR_DEBT',
+        fundKey: 'CONG_NO_GIAM_DOC',
+        fundLabel: 'Công nợ Giám đốc',
+        directorParty: directorException.directorParty,
+        direction: BANK_TX_DIRECTIONS.IN,
+        movementKind: 'PRINCIPAL',
+        debtEffect: 'INCREASE_DIRECTOR_DEBT',
+        entrySubType: 'EXCEPTION_21_5_BOOKING_RECEIPT',
+        amount: amountVnd,
+        principalAmount: amountVnd,
+        interestAmount: 0,
+        signedDelta: amountVnd,
+        accountGroup: 'OTHER_SOURCE',
+        fundAccountGroup: 'OTHER_SOURCE',
+        txId: gdCode,
+        orderCode: allocatedOrderCodes[0] || '',
+        orderCodes: allocatedOrderCodes,
+        voucherNos: voucherCodes,
+        entryDate: txDateIso,
+        note: description || `Ngoai le 21.5: Khach chuyen tien don ${allocatedOrderCodes.join(', ')} qua TK Giam doc (${directorException.directorParty})`,
+        createdBy: actor.email,
+        createdByName: actor.name,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.FUND_LEDGERS, debtEntryId, directorDebtEntry);
+    }
+
+    const rowColorState = preCheck.isPartialSurplus ? 'green_partial_surplus' : 'green';
     const bankTxDoc = {
       txId: gdCode,
       canonicalTxCode: gdCode,
       dataEnv: targetEnv,
       direction,
       amount: amountVnd,
-      allocatedAmount: amountVnd,
-      remainingAmount: 0,
-      status: 'allocated',
+      allocatedAmount: preCheck.allocatedTotalVnd,
+      remainingAmount: preCheck.surplusAmount || 0,
+      surplusPendingAmount: preCheck.surplusAmount || 0,
+      surplusPendingVoucherNo: surplusPendingVoucher?.voucherNo || '',
+      status: preCheck.isPartialSurplus ? 'partial' : 'allocated',
+      rowColorState,
       accountGroup,
+      fundAccountGroup,
+      ...(catValidation?.category ? {
+        category30Id: catValidation.category.id,
+        category30Label: catValidation.category.label
+      } : {}),
+      ...(directorParty ? { directorParty } : {}),
+      ...(reserveFundCode ? { reserveFundCode } : {}),
+      ...(directorDebtEntry ? { directorDebtEntryId: directorDebtEntry.ledgerEntryId } : {}),
       bankAccount: bankAccountKey,
       txRef: txRefNormalized,
       txDate: txDateIso,
@@ -4021,8 +5113,8 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
       reconcileIdemKey,
       orderCode: allocatedOrderCodes[0] || '',
       allocatedOrderCodes,
-      linkedVoucherNo: ptCodes[0] || '',
-      linkedVoucherNos: ptCodes,
+      linkedVoucherNo: voucherCodes[0] || '',
+      linkedVoucherNos: voucherCodes,
       autoVatFromPaymentDate: false,
       autoSendToCustomer: false,
       importedBy: actor.email,
@@ -4034,7 +5126,7 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
     tx.set(OPS_COLLECTIONS.IDEMPOTENCY, l1LockDocId, {
       idempotencyKey: l1LockDocId,
       reconcileIdemKey,
-      action: 'reconcile_confirm_yellow_cell',
+      action: voidedVoucherNos.length > 0 ? 'REBOUND_AFTER_REVERSAL' : 'reconcile_confirm_yellow_cell',
       dataEnv: targetEnv,
       sourceConfirmColumn: preCheck.sourceColumn,
       bankAccountKey,
@@ -4043,9 +5135,14 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
       direction,
       amountVnd,
       txId: gdCode,
-      voucherNo: ptCodes[0] || '',
-      voucherNos: ptCodes,
+      voucherNo: voucherCodes[0] || '',
+      voucherNos: voucherCodes,
+      allocationIds,
       orderCodes: allocatedOrderCodes,
+      orderAmounts,
+      surplusPendingVoucherNo: surplusPendingVoucher?.voucherNo || '',
+      directorDebtEntryId: directorDebtEntry?.ledgerEntryId || '',
+      previousVoidedVoucherNos: voidedVoucherNos,
       autoVatFromPaymentDate: false,
       autoSendToCustomer: false,
       createdBy: actor.email,
@@ -4054,7 +5151,7 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
 
     appendOpsAuditInTx(tx, {
       actor,
-      action: 'reconcile_confirm_yellow_cell',
+      action: voidedVoucherNos.length > 0 ? 'reconcile_rebind_after_reversal' : 'reconcile_confirm_yellow_cell',
       entityType: 'reconcile_2027',
       entityId: gdCode,
       dataEnv: targetEnv,
@@ -4062,8 +5159,14 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
         sourceColumn: preCheck.sourceColumn,
         reconcileIdemKey,
         amountVnd,
-        voucherNos: ptCodes,
+        allocatedTotalVnd: preCheck.allocatedTotalVnd,
+        surplusAmount: preCheck.surplusAmount || 0,
+        surplusPendingVoucherNo: surplusPendingVoucher?.voucherNo || '',
+        voucherNos: voucherCodes,
+        voidedVoucherNos,
         orderCodes: allocatedOrderCodes,
+        directorDebtEntryId: directorDebtEntry?.ledgerEntryId || '',
+        exception215DualPosting: Boolean(directorDebtEntry),
         autoVatFromPaymentDate: false,
         autoSendToCustomer: false
       }
@@ -4071,20 +5174,32 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
 
     tx.flush();
     return {
-      action: 'ISSUE_RECEIPT',
+      action: voidedVoucherNos.length > 0 ? 'REBOUND_AFTER_REVERSAL' : 'ISSUE_RECEIPT',
       holdPending: false,
       reopenedExisting: false,
+      reversedBeforeRebind: voidedVoucherNos.length > 0,
       reason: '',
       reconcileIdemKey,
       txId: gdCode,
-      voucherNo: ptCodes[0] || '',
-      voucherNos: ptCodes,
+      voucherNo: voucherCodes[0] || '',
+      voucherNos: voucherCodes,
+      voidedVoucherNos,
+      reversedAllocationIds,
       createdVouchers,
+      surplusPendingVoucher,
+      isPartialSurplus: preCheck.isPartialSurplus,
+      surplusAmount: preCheck.surplusAmount || 0,
+      rowColorState,
       allocations,
-      orders: updatedOrders,
+      orders: Array.from(updatedOrdersMap.values()),
+      directorDebtEntry,
+      exception215Applied: Boolean(directorDebtEntry),
+      reversedDirectorDebtEntry,
       partialWrites: 0,
       preservedPriorReceipts: true,
-      message: `Da lap ${ptCodes.length} Phieu thu (${ptCodes.join(', ')}) tu o vang ${preCheck.sourceColumn}. Khong tu gui cho khach va khong tu tinh VAT theo ngay tien ve.`
+      message: voidedVoucherNos.length > 0
+        ? `Da dao ${voidedVoucherNos.length} phieu cu (${voidedVoucherNos.join(', ')}) va lap ${voucherCodes.length} phieu moi (${voucherCodes.join(', ')}) tu o vang ${preCheck.sourceColumn}.`
+        : `Da lap ${voucherCodes.length} Phieu thu (${voucherCodes.join(', ')}) tu o vang ${preCheck.sourceColumn}. Khong tu gui cho khach va khong tu tinh VAT theo ngay tien ve.`
     };
   }, { fetcher });
 
@@ -4096,6 +5211,688 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
     autoVatFromPaymentDate: false,
     autoSendToCustomer: false,
     capacity: preCheck.capacity
+  }, 200, corsHeaders);
+}
+
+async function handleListTransactionsPaginated(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const page = Math.max(1, Math.floor(Number(body?.page) || 1));
+  const pageSize = Math.min(200, Math.max(1, Math.floor(Number(body?.pageSize) || 50)));
+  const filterSource = String(body?.sourceGroup || body?.fundAccountGroup || body?.accountGroup || '').trim().toUpperCase();
+  const filterDir = body?.direction ? normalizeDirection(body.direction) : '';
+  const filterColor = String(body?.rowColorState || body?.colorState || '').trim().toLowerCase();
+  const filterCatRaw = body?.category30 ?? body?.category ?? '';
+  const filterCat = filterCatRaw ? normalizeReconcile2027Category(filterCatRaw) : null;
+  const search = sanitizeOpsText(body?.search || body?.q || '', 120).toLowerCase();
+  const filterMonth = String(body?.month || '').trim().slice(0, 7);
+  const fromDate = String(body?.fromDate || '').trim().slice(0, 10);
+  const toDate = String(body?.toDate || '').trim().slice(0, 10);
+  const unallocatedOnly = body?.unallocatedOnly === true;
+
+  const allDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.BANK_TRANSACTIONS,
+    { pageSize: 500, maxDocs: RECONCILE_2027_V23_1_SPEC.summaryMaxRows, maxPages: 25 },
+    fetcher
+  ).catch(() => []);
+
+  const tabCounts = {
+    COMPANY_BANK: 0,
+    PL_ACCOUNT: 0,
+    NTS_ACCOUNT: 0,
+    OTHER_SOURCE: 0
+  };
+  const tabMaxRowIdx = {
+    COMPANY_BANK: 0,
+    PL_ACCOUNT: 0,
+    NTS_ACCOUNT: 0,
+    OTHER_SOURCE: 0
+  };
+  let offsetCount = 0;
+  let offsetTotalAmount = 0;
+
+  const filtered = [];
+  for (const row of (Array.isArray(allDocs) ? allDocs : [])) {
+    const t = { ...(row.data || {}), txId: String(row.data?.txId || row.id || '') };
+    const tEnv = t.dataEnv === 'live' ? 'live' : 'pilot';
+    if (tEnv !== targetEnv) continue;
+
+    const amount = Math.max(0, Math.round(Number(t.amount) || 0));
+    const allocatedAmount = Math.max(0, Math.round(Number(t.allocatedAmount) || 0));
+    const remainingAmount = Math.max(0, amount - allocatedAmount);
+    const catObj = normalizeReconcile2027Category(t.category30Id || t.category30Label || t.category30 || t.statusColumnLabel || '');
+    const isOffset = t.isSupplierFundOffset === true
+      || Boolean(catObj?.isOffset)
+      || resolveCanonicalFundAccountGroup(t.effectiveSourceGroup || t.fundAccountGroup || t.accountGroup || '') === 'SUPPLIER_FUND_OFFSET';
+    const baseFundGroup = resolveCanonicalFundAccountGroup(t.fundAccountGroup || t.accountGroup || '');
+    const effectiveSourceGroup = isOffset ? 'SUPPLIER_FUND_OFFSET' : baseFundGroup;
+    const rowColorState = deriveReconcileRowColorState({
+      ...t,
+      amount,
+      allocatedAmount,
+      remainingAmount
+    });
+
+    if (isOffset) {
+      offsetCount += 1;
+      offsetTotalAmount += amount;
+    } else if (Object.prototype.hasOwnProperty.call(tabCounts, baseFundGroup)) {
+      tabCounts[baseFundGroup] += 1;
+      const rIdx = Math.max(0, Math.floor(Number(t.sheetRowIndex) || 0));
+      if (rIdx > tabMaxRowIdx[baseFundGroup]) tabMaxRowIdx[baseFundGroup] = rIdx;
+    }
+
+    const enriched = {
+      ...t,
+      amount,
+      allocatedAmount,
+      remainingAmount,
+      fundAccountGroup: effectiveSourceGroup,
+      effectiveSourceGroup,
+      isSupplierFundOffset: isOffset,
+      qrEligibleAccountGroup: !isOffset && isQrEligibleAccountGroup(effectiveSourceGroup),
+      category30Id: catObj ? catObj.id : String(t.category30Id || ''),
+      category30Label: catObj ? catObj.label : String(t.category30Label || ''),
+      rowColorState
+    };
+
+    if (filterSource && !matchesTxAccountGroupFilter(enriched, filterSource)) continue;
+    if (filterDir && normalizeDirection(enriched.direction) !== filterDir) continue;
+    if (unallocatedOnly && remainingAmount <= 0) continue;
+    if (filterCatRaw) {
+      if (filterCat) {
+        if (enriched.category30Id !== filterCat.id) continue;
+      } else {
+        const needle = String(filterCatRaw).trim().toLowerCase();
+        if (!`${enriched.category30Id} ${enriched.category30Label}`.toLowerCase().includes(needle)) continue;
+      }
+    }
+    if (filterColor && filterColor !== 'all') {
+      if (filterColor === 'green') {
+        if (rowColorState !== 'green' && rowColorState !== 'green_partial_surplus') continue;
+      } else if (rowColorState !== filterColor) {
+        continue;
+      }
+    }
+    const txDateStr = String(enriched.txDate || enriched.createdAt || '').slice(0, 10);
+    if (filterMonth && !txDateStr.startsWith(filterMonth)) continue;
+    if (fromDate && txDateStr && txDateStr < fromDate) continue;
+    if (toDate && txDateStr && txDateStr > toDate) continue;
+    if (search) {
+      const hay = [
+        enriched.txId,
+        enriched.canonicalTxCode,
+        enriched.txRef,
+        enriched.bankAccount,
+        enriched.description,
+        enriched.orderCode,
+        Array.isArray(enriched.allocatedOrderCodes) ? enriched.allocatedOrderCodes.join(' ') : '',
+        enriched.category30Id,
+        enriched.category30Label,
+        enriched.directorParty,
+        enriched.reserveFundCode,
+        enriched.statusColumnLabel,
+        enriched.note
+      ].join(' ').toLowerCase();
+      if (!hay.includes(search)) continue;
+    }
+
+    filtered.push(enriched);
+  }
+
+  if (body?.sortBy === 'sheetRowIndex') {
+    filtered.sort((a, b) => (Number(a.sheetRowIndex) || 0) - (Number(b.sheetRowIndex) || 0));
+  } else {
+    filtered.sort((a, b) => String(b.txDate || b.createdAt || '').localeCompare(String(a.txDate || a.createdAt || '')));
+  }
+
+  const totalItems = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const clampedPage = Math.min(page, totalPages);
+  const startIdx = (clampedPage - 1) * pageSize;
+  const pageItems = filtered.slice(startIdx, startIdx + pageSize);
+
+  const effectiveTabCounts = {};
+  let maxTabRows = 0;
+  let combinedRealRows = 0;
+  for (const srcId of RECONCILE_2027_V23_1_SPEC.realSourceIds) {
+    const eff = Math.max(tabCounts[srcId] || 0, tabMaxRowIdx[srcId] || 0);
+    effectiveTabCounts[srcId] = eff;
+    if (eff > maxTabRows) maxTabRows = eff;
+    combinedRealRows += eff;
+  }
+
+  const capacity = evaluateReconcile2027Capacity(maxTabRows, {
+    maxRows: RECONCILE_2027_V23_1_SPEC.maxRowsPerTab,
+    warnRows: RECONCILE_2027_V23_1_SPEC.warnRowsPerTab,
+    summaryMaxRows: RECONCILE_2027_V23_1_SPEC.summaryMaxRows,
+    summaryWarnRows: RECONCILE_2027_V23_1_SPEC.summaryWarnRows,
+    summaryRowCount: combinedRealRows,
+    tabCounts: effectiveTabCounts
+  });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    canMutateVouchers: canActorMutateVouchers(actor),
+    page: clampedPage,
+    pageSize,
+    totalItems,
+    totalPages,
+    hasNextPage: clampedPage < totalPages,
+    hasPrevPage: clampedPage > 1,
+    items: pageItems,
+    transactions: pageItems,
+    sourceBreakdown: {
+      realSources: {
+        COMPANY_BANK: tabCounts.COMPANY_BANK,
+        PL_ACCOUNT: tabCounts.PL_ACCOUNT,
+        NTS_ACCOUNT: tabCounts.NTS_ACCOUNT,
+        OTHER_SOURCE: tabCounts.OTHER_SOURCE
+      },
+      supplierFundOffset: {
+        count: offsetCount,
+        totalAmount: offsetTotalAmount,
+        separatedFromRealSources: true
+      }
+    },
+    capacity,
+    reconcile2027Spec: RECONCILE_2027_SPEC,
+    reconcile2027V23Spec: RECONCILE_2027_V23_1_SPEC
+  }, 200, corsHeaders);
+}
+
+async function handlePreviewMultiCodeAllocation(env, saToken, config, body, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rawCell = String(
+    body?.rawCell ?? body?.allocationCell ?? body?.yellowCellValue ?? body?.cellText ?? ''
+  ).trim();
+  const expectedAmount = Math.max(0, Math.round(Number(body?.expectedAmount ?? body?.amountVnd ?? body?.amount) || 0));
+  const direction = normalizeDirection(body?.direction || BANK_TX_DIRECTIONS.IN);
+  const rawCategory30 = body?.category30 ?? body?.category ?? '';
+  const fundAccountGroup = resolveCanonicalFundAccountGroup(
+    body?.fundAccountGroup || body?.sourceGroup || body?.accountGroup || 'COMPANY_BANK'
+  );
+  const directorParty = sanitizeOpsText(body?.directorParty || '', 120);
+  const reserveFundCode = normalizeReserveFundCode(body?.reserveFundCode || '');
+
+  const errors = [];
+  const warnings = [];
+
+  let categoryValidation = null;
+  if (rawCategory30) {
+    categoryValidation = validateReconcile2027CategoryDirection(rawCategory30, direction);
+    if (!categoryValidation.ok) {
+      errors.push({
+        code: categoryValidation.errorCode,
+        message: `Muc Thu/Chi khong hop le hoac sai chieu ${direction}.`
+      });
+    }
+  }
+
+  const directorException = evaluateDirectorBookingReceiptException({
+    accountGroup: fundAccountGroup,
+    category30: rawCategory30,
+    directorParty,
+    confirmedCodeCell: rawCell,
+    direction,
+    amountVnd: expectedAmount
+  });
+
+  let parsed = {
+    ok: false,
+    allocations: [],
+    totalAllocated: 0,
+    hasDuplicateOrder: false,
+    invalidLines: [],
+    errorCode: 'EMPTY_ALLOCATION_CELL',
+    isPartialSurplus: false,
+    surplusAmount: 0,
+    rowColorState: 'white'
+  };
+
+  if (rawCell) {
+    const bareMatch = /^TIMES(?:BK|TD|DVL)[A-Z0-9]+$/i.test(rawCell);
+    const cellForParse = bareMatch && expectedAmount > 0 ? `${rawCell.toUpperCase()}: ${expectedAmount}` : rawCell;
+    parsed = parseMultiOrderAllocationCell(cellForParse, { expectedAmount, allowPartialSurplus: true });
+    if (!parsed.ok) {
+      errors.push({
+        code: parsed.errorCode || 'INVALID_ALLOCATION_CELL',
+        invalidLines: parsed.invalidLines || [],
+        message: `O ma xac nhan khong hop le (${parsed.errorCode || 'INVALID_ALLOCATION_CELL'}).`
+      });
+    }
+  }
+
+  const uniqueCodes = Array.from(new Set(parsed.allocations.map((a) => a.orderCode)));
+  const orderChecks = [];
+  const missingOrderCodes = [];
+
+  if (uniqueCodes.length > 0) {
+    const orderDocNames = uniqueCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
+    const bucketNames = Array.from(new Set(
+      uniqueCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, `${targetEnv}_active_${hashOrderCode(c)}`))
+    ));
+    const snapMap = await fsBatchGetDocs(env, saToken, [...orderDocNames, ...bucketNames], null, fetcher).catch(() => new Map());
+
+    for (const line of parsed.allocations) {
+      const ordSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, line.orderCode));
+      let ord = ordSnap?.exists && ordSnap.data ? { ...ordSnap.data, orderCode: ordSnap.data.orderCode || line.orderCode } : null;
+      let foundInIndexOnly = false;
+      if (!ord) {
+        const bName = fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, `${targetEnv}_active_${hashOrderCode(line.orderCode)}`);
+        const entries = snapMap.get(bName)?.data?.entries;
+        if (entries && typeof entries === 'object' && entries[line.orderCode]) {
+          const dec = decodeOrderIndexEntry(entries[line.orderCode]);
+          if (dec) {
+            ord = dec;
+            foundInIndexOnly = true;
+          }
+        }
+      }
+
+      const lineErrors = [];
+      if (!ord || ord.isDeleted === true || ord.status === 'deleted') {
+        missingOrderCodes.push(line.orderCode);
+        lineErrors.push('ORDER_NOT_FOUND');
+      } else {
+        const ordEnv = ord.dataEnv === 'live' ? 'live' : (foundInIndexOnly ? targetEnv : 'pilot');
+        if (ordEnv !== targetEnv) lineErrors.push('DATA_ENV_MISMATCH');
+        if (ord.status === OPS_ITEM_STATUSES.CANCELLED) lineErrors.push('ORDER_CANCELLED');
+        if (ord.isLocked === true) lineErrors.push('ORDER_LOCKED');
+        const tr = Math.max(0, Math.round(Number(ord.totalReceivable) || 0));
+        const ar = Math.max(0, Math.round(Number(ord.actualReceived) || 0));
+        const refPaid = Math.max(0, Math.round(Number(ord.customerRefundPaid) || 0));
+        const remRec = ord.remainingReceivable !== undefined && ord.remainingReceivable !== null
+          ? Math.max(0, Math.round(Number(ord.remainingReceivable) || 0))
+          : Math.max(0, tr - Math.max(0, ar - refPaid));
+        if (direction === BANK_TX_DIRECTIONS.IN && tr > 0 && line.amount > remRec) {
+          lineErrors.push('EXCEEDS_REMAINING_RECEIVABLE');
+        }
+        orderChecks.push({
+          orderCode: line.orderCode,
+          amount: line.amount,
+          exists: true,
+          foundInIndexOnly,
+          status: ord.status || '',
+          isLocked: ord.isLocked === true,
+          guestRepName: ord.guestRepName || '',
+          totalReceivable: tr,
+          actualReceived: ar,
+          remainingReceivable: remRec,
+          actualPaid: Math.max(0, Math.round(Number(ord.actualPaid) || 0)),
+          errors: lineErrors
+        });
+        for (const eCode of lineErrors) {
+          errors.push({ code: eCode, orderCode: line.orderCode });
+        }
+        continue;
+      }
+
+      orderChecks.push({
+        orderCode: line.orderCode,
+        amount: line.amount,
+        exists: false,
+        foundInIndexOnly: false,
+        status: '',
+        isLocked: false,
+        guestRepName: '',
+        totalReceivable: 0,
+        actualReceived: 0,
+        remainingReceivable: 0,
+        actualPaid: 0,
+        errors: lineErrors
+      });
+      errors.push({ code: 'ORDER_NOT_FOUND', orderCode: line.orderCode });
+    }
+  }
+
+  if (
+    categoryValidation?.category?.isDirectorDebt
+    && fundAccountGroup === 'OTHER_SOURCE'
+    && direction === BANK_TX_DIRECTIONS.IN
+    && parsed.allocations.length > 0
+    && !directorException.directorParty
+  ) {
+    errors.push({
+      code: 'MISSING_DIRECTOR_PARTY',
+      message: 'Ngoai le 21.5 bat buoc chon Doi tuong Cong no Giam doc (cot AI).'
+    });
+  }
+
+  if (directorException.reduceDirectorDebt && parsed.allocations.length > 0) {
+    warnings.push({
+      code: 'DIRECTOR_REMIT_NO_BOOKING_CREDIT',
+      message: 'Giam doc chuyen tra tien ve TK Cong ty chi giam Cong no Giam doc, se khong ghi trung phieu thu don hang.'
+    });
+  }
+
+  if (parsed.isPartialSurplus && parsed.surplusAmount > 0) {
+    warnings.push({
+      code: 'PARTIAL_SURPLUS_HELD_PENDING',
+      surplusAmount: parsed.surplusAmount,
+      message: `Con du ${parsed.surplusAmount.toLocaleString('vi-VN')}d se duoc giu o trang thai phieu cho, khong bo sot.`
+    });
+  }
+
+  let rowColorState = 'white';
+  if (errors.length > 0) {
+    rowColorState = 'red';
+  } else if (!rawCell) {
+    if (categoryValidation?.ok && expectedAmount > 0 && (directorException.reduceDirectorDebt || !['THANH_TOAN_NCC', 'HOAN_TIEN_KHACH'].includes(categoryValidation.category.id))) {
+      rowColorState = 'green';
+    } else {
+      rowColorState = 'white';
+    }
+  } else if (expectedAmount <= 0) {
+    rowColorState = 'white';
+  } else if (parsed.isPartialSurplus && parsed.surplusAmount > 0) {
+    rowColorState = 'green_partial_surplus';
+  } else {
+    rowColorState = 'green';
+  }
+
+  const normalizedCellText = formatNormalizedAllocationCell(parsed.allocations);
+
+  return jsonResponse({
+    ok: true,
+    valid: errors.length === 0 && (rowColorState === 'green' || rowColorState === 'green_partial_surplus'),
+    dataEnv: targetEnv,
+    direction,
+    fundAccountGroup,
+    rowColorState,
+    allocations: parsed.allocations,
+    totalAllocated: parsed.totalAllocated,
+    expectedAmount,
+    isPartialSurplus: Boolean(parsed.isPartialSurplus),
+    surplusAmount: Math.max(0, Math.round(Number(parsed.surplusAmount) || 0)),
+    normalizedCellText,
+    categoryValidation,
+    directorException,
+    reserveFundCode,
+    missingOrderCodes,
+    orderChecks,
+    errors,
+    warnings
+  }, 200, corsHeaders);
+}
+
+async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const dryRun = body?.dryRun === true;
+
+  const rawSheetId = sanitizeOpsText(body?.sheetId || '', 128) || resolveReconcile2027SheetId(env, config);
+  if (!rawSheetId) {
+    return jsonResponse(
+      { ok: false, error: 'MISSING_RECONCILE_2027_SHEET_ID', message: 'Chua cau hinh RECONCILE_2027_SHEET_ID.' },
+      400,
+      corsHeaders
+    );
+  }
+  const sheetId = assertNotForbiddenTemplateSheet(rawSheetId, env);
+
+  const tabMeta = resolveReconcile2027TabMeta(body?.sheetTab || body?.tabName || body?.sourceGroup || body?.fundAccountGroup || '');
+  if (!tabMeta) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'INVALID_SHEET_TAB',
+        message: 'Chi cho phep dong bo 4 tab nguon tien thuc: TK cong ty, TK PL, TK NTS, Nguon khac.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const rowIndex = Math.floor(Number(body?.rowIndex ?? body?.sheetRowIndex) || 0);
+  if (!Number.isSafeInteger(rowIndex) || rowIndex < 2 || rowIndex > RECONCILE_2027_V23_1_SPEC.maxRowsPerTab) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'INVALID_SHEET_ROW_INDEX',
+        minRow: 2,
+        maxRow: RECONCILE_2027_V23_1_SPEC.maxRowsPerTab,
+        message: `rowIndex phai nam trong khoang 2..${RECONCILE_2027_V23_1_SPEC.maxRowsPerTab}.`
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const isPlTab = tabMeta.columnLayout === 'PL';
+  const tabLayout = isPlTab ? RECONCILE_2027_V23_1_MAPPING.columns.pl : RECONCILE_2027_V23_1_MAPPING.columns.standard;
+  const cellsToWrite = new Map();
+
+  // Check raw explicit cells map FIRST -> hard-block formula columns & non-whitelisted columns
+  if (body?.cells && typeof body.cells === 'object' && !Array.isArray(body.cells)) {
+    const blockedFormulaCols = [];
+    const nonWhitelistedCols = [];
+    for (const [rawCol, val] of Object.entries(body.cells)) {
+      const col = String(rawCol || '').trim().toUpperCase();
+      if (!col) continue;
+      if (FORMULA_PROTECTED_COL_SET.has(col)) {
+        blockedFormulaCols.push(col);
+        continue;
+      }
+      if (!EDITABLE_SHEET_COL_SET.has(col)) {
+        nonWhitelistedCols.push(col);
+        continue;
+      }
+      cellsToWrite.set(col, val === null || val === undefined ? '' : String(val));
+    }
+    if (blockedFormulaCols.length > 0) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'FORMULA_COLUMN_WRITE_FORBIDDEN',
+          blockedColumns: blockedFormulaCols,
+          editableColumns: RECONCILE_2027_EDITABLE_SHEET_COLS,
+          message: `Tuyet doi cam ghi de len cot cong thuc / goi y: ${blockedFormulaCols.join(', ')}.`
+        },
+        403,
+        corsHeaders
+      );
+    }
+    if (nonWhitelistedCols.length > 0) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'COLUMN_NOT_WHITELISTED',
+          blockedColumns: nonWhitelistedCols,
+          editableColumns: RECONCILE_2027_EDITABLE_SHEET_COLS,
+          message: `Chi duoc phep ghi cac cot cho phep (${RECONCILE_2027_EDITABLE_SHEET_COLS.join(', ')}).`
+        },
+        400,
+        corsHeaders
+      );
+    }
+  }
+
+  // Also map semantic fields onto the tab's editable columns
+  if (body?.confirmedCode !== undefined || body?.normalizedCellText !== undefined) {
+    const codeVal = body.normalizedCellText !== undefined ? body.normalizedCellText : body.confirmedCode;
+    cellsToWrite.set(tabLayout.confirmCol, sanitizeOpsText(codeVal ?? '', 1000));
+  }
+  if (body?.category30 !== undefined) {
+    const rawCat = String(body.category30 ?? '').trim();
+    if (!rawCat) {
+      cellsToWrite.set(tabLayout.categoryCol, '');
+    } else {
+      const normCat = normalizeReconcile2027Category(rawCat);
+      if (!normCat) {
+        return jsonResponse(
+          { ok: false, error: 'UNKNOWN_RECONCILE_2027_CATEGORY', message: `Muc Thu/Chi khong hop le: ${rawCat}` },
+          400,
+          corsHeaders
+        );
+      }
+      cellsToWrite.set(tabLayout.categoryCol, normCat.label);
+    }
+  }
+  if (body?.note !== undefined) {
+    cellsToWrite.set(tabLayout.noteCol, sanitizeOpsText(body.note ?? '', 500));
+  }
+  if (body?.directorParty !== undefined) {
+    cellsToWrite.set('AI', sanitizeOpsText(body.directorParty ?? '', 120));
+  }
+  if (body?.reserveFundCode !== undefined) {
+    const rawDp = String(body.reserveFundCode ?? '').trim();
+    if (!rawDp) {
+      cellsToWrite.set('AJ', '');
+    } else {
+      const normDp = normalizeReserveFundCode(rawDp);
+      if (!normDp) {
+        return jsonResponse(
+          { ok: false, error: 'INVALID_RESERVE_FUND_CODE', message: `Ma Quy Du phong khong hop le: ${rawDp}` },
+          400,
+          corsHeaders
+        );
+      }
+      cellsToWrite.set('AJ', normDp);
+    }
+  }
+
+  if (cellsToWrite.size === 0) {
+    return jsonResponse(
+      { ok: false, error: 'NO_EDITABLE_CELLS_PROVIDED', message: 'Can truyen it nhat 1 o hop le de dong bo.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  // Normalize any category30/reserveFundCode supplied directly via cells[N/Y/AJ]
+  for (const catCol of ['N', 'Y']) {
+    if (cellsToWrite.has(catCol)) {
+      const v = String(cellsToWrite.get(catCol) || '').trim();
+      if (v) {
+        const normCat = normalizeReconcile2027Category(v);
+        if (normCat) cellsToWrite.set(catCol, normCat.label);
+      }
+    }
+  }
+  if (cellsToWrite.has('AJ')) {
+    const v = String(cellsToWrite.get('AJ') || '').trim();
+    if (v) {
+      const normDp = normalizeReserveFundCode(v);
+      if (!normDp) {
+        return jsonResponse(
+          { ok: false, error: 'INVALID_RESERVE_FUND_CODE', message: `Ma Quy Du phong khong hop le: ${v}` },
+          400,
+          corsHeaders
+        );
+      }
+      cellsToWrite.set('AJ', normDp);
+    }
+  }
+
+  const updatedColumns = Array.from(cellsToWrite.keys());
+  const batchUpdatePayload = {
+    valueInputOption: 'RAW',
+    data: updatedColumns.map((col) => ({
+      range: `'${tabMeta.sheetTab}'!${col}${rowIndex}`,
+      majorDimension: 'ROWS',
+      values: [[cellsToWrite.get(col)]]
+    }))
+  };
+
+  if (dryRun) {
+    return jsonResponse({
+      ok: true,
+      dryRun: true,
+      pushed: false,
+      dataEnv: targetEnv,
+      sheetId,
+      sourceGroup: tabMeta.id,
+      tabName: tabMeta.sheetTab,
+      rowIndex,
+      updatedColumns,
+      batchUpdatePayload
+    }, 200, corsHeaders);
+  }
+
+  if (!String(env?.FB_SA_CLIENT_EMAIL || '').trim() || !String(env?.FB_SA_PRIVATE_KEY || '').trim()) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'MISSING_SA_CREDENTIALS',
+        message: 'Chua cau hinh FB_SA_CLIENT_EMAIL / FB_SA_PRIVATE_KEY cho Google Sheets API.',
+        dryRun: false,
+        pushed: false,
+        batchUpdatePayload
+      },
+      503,
+      corsHeaders
+    );
+  }
+
+  const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+  const sheetsUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`;
+  const sheetsRes = await fetcher(sheetsUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${sheetsToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(batchUpdatePayload)
+  });
+
+  if (!sheetsRes.ok) {
+    const detail = await sheetsRes.text().catch(() => '');
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SHEETS_API_WRITE_FAILED',
+        upstreamStatus: sheetsRes.status,
+        detail: detail.slice(0, 300),
+        sheetId,
+        tabName: tabMeta.sheetTab,
+        rowIndex,
+        batchUpdatePayload
+      },
+      sheetsRes.status >= 400 && sheetsRes.status < 500 ? sheetsRes.status : 502,
+      corsHeaders
+    );
+  }
+
+  const sheetsResponse = await sheetsRes.json().catch(() => ({}));
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'sync_reconcile_2027_sheet_row',
+      entityType: 'reconcile_2027_sheet',
+      entityId: cleanOpsDocId(`${tabMeta.id}_R${rowIndex}`, 64),
+      dataEnv: targetEnv,
+      detail: {
+        sheetId,
+        sourceGroup: tabMeta.id,
+        tabName: tabMeta.sheetTab,
+        rowIndex,
+        updatedColumns,
+        syncedAt: nowIso
+      }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dryRun: false,
+    pushed: true,
+    dataEnv: targetEnv,
+    sheetId,
+    sourceGroup: tabMeta.id,
+    tabName: tabMeta.sheetTab,
+    rowIndex,
+    updatedColumns,
+    batchUpdatePayload,
+    sheetsResponse
   }, 200, corsHeaders);
 }
 
@@ -4301,6 +6098,15 @@ export async function onRequestPost(context) {
     }
     if (action === 'list_transactions') {
       return await handleListTransactions(env, auth.saToken, auth.actor, config, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'list_transactions_paginated') {
+      return await handleListTransactionsPaginated(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'preview_multi_code_allocation') {
+      return await handlePreviewMultiCodeAllocation(env, auth.saToken, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'sync_reconcile_2027_sheet_row') {
+      return await handleSyncReconcile2027SheetRow(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
     }
     if (action === 'list_fund_ledgers') {
       return await handleListFundLedgers(env, auth.saToken, config, body, fetcher, corsHeaders);
