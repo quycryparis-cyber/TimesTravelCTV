@@ -248,8 +248,23 @@ function normalizeUnifiedRequestItemUi(raw, nowMs = Date.now()) {
     claimedBySalesEmail,
     claimedBySalesName: String(r.claimedBySalesName || '').trim(),
     linkedOrderCode,
-    publicReply: String(r.publicReply || r.inquiryNote || '').trim(),
-    internalNote: String(r.internalNote || '').trim(),
+    publicReplies: Array.isArray(r.publicReplies) ? r.publicReplies : [],
+    internalNotes: Array.isArray(r.internalNotes) ? r.internalNotes : [],
+    publicReply: String(
+      r.publicReply
+      || (Array.isArray(r.publicReplies) && r.publicReplies.length
+        ? r.publicReplies.map((x) => (typeof x === 'string' ? x : String(x?.body || x?.text || '').trim())).filter(Boolean).slice(-1)[0]
+        : '')
+      || r.inquiryNote
+      || ''
+    ).trim(),
+    internalNote: String(
+      r.internalNote
+      || (Array.isArray(r.internalNotes) && r.internalNotes.length
+        ? r.internalNotes.map((x) => (typeof x === 'string' ? x : String(x?.body || x?.text || '').trim())).filter(Boolean).slice(-1)[0]
+        : '')
+      || ''
+    ).trim(),
     summary: String(r.summary || r.description || r.note || '').trim(),
     createdAt: String(r.createdAt || '')
   };
@@ -2103,7 +2118,7 @@ export function renderDesignStudio(container, ctx) {
               try {
                 const opsCli = await resolveOpsClientAsync();
                 if (opsCli && typeof opsCli.claimCtvRequest === 'function') {
-                  await opsCli.claimCtvRequest({ requestId: it.requestId });
+                  await opsCli.claimCtvRequest({ requestId: it.requestId, claimOnly: true });
                 } else if (typeof ctx.firestore?.updatePortalOrder === 'function') {
                   const tok = await ctx.getAdminToken?.();
                   await ctx.firestore.updatePortalOrder(it.requestId, { status: 'Đang xử lý', claimedBySalesEmail: ctx.adminEmail || '' }, tok);

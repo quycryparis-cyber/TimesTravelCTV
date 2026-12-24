@@ -262,4 +262,28 @@ test('v6.8.37 E2E UI<->API Wiring: Suppliers 4-Tab Sync + Prefix Audit + Unified
   const overRes = await founderClient.checkOverdueCtvRequests30m({});
   assert.equal(overRes.ok, true);
   assert.equal(typeof overRes.overdueCount, 'number');
+
+  // [8] Layer 5 Verifier Fixes: statusFilter ('unassigned'|'overdue_30m'|'claimed'), category 'tt', reply_support_ticket replyText, & Tab 3 sheetTab/gid matching
+  const unassignedList = await founderClient.listUnifiedCtvRequests({ statusFilter: 'unassigned' });
+  assert.equal(unassignedList.ok, true);
+  assert.ok(unassignedList.items.every((it) => it.isUnassigned === true));
+
+  const ttOnly = await founderClient.listUnifiedCtvRequests({ statusFilter: 'all', category: 'tt' });
+  assert.equal(ttOnly.ok, true);
+  assert.ok(ttOnly.items.every((it) => it.requestKind === 'SUPPORT_FEEDBACK'));
+
+  // Support ticket reply via replyText alias succeeds against real ops-orders.js
+  plat.setDoc('portal_support_requests/TT-9901AA', {
+    requestId: 'TT-9901AA', requestCode: 'TT-9901AA', dataEnv: 'pilot', status: 'NEW',
+    title: 'Góp ý tốc độ', ctvUid: 'uid-ctv1', ctvName: 'CTV 1', createdAt: '2027-01-09T01:00:00Z'
+  });
+  const supReply = await founderClient.respondSupportTicket('TT-9901AA', {
+    replyText: 'Cảm ơn CTV đã góp ý',
+    internalNote: 'Ghi chú nội bộ kỹ thuật'
+  });
+  assert.equal(supReply.ok, true);
+
+  // Confirm Tab 3 EMAIL NHÀ CUNG CẤP (gid=2026122007) has sheetTab matching OpsSuppliersView
+  const tab3 = syncPrev.tabs.find((t) => t.gid === '2026122007');
+  assert.ok(tab3 && tab3.sheetTab === 'EMAIL NHÀ CUNG CẤP');
 });

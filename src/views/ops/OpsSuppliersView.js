@@ -1501,34 +1501,44 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
   function normalize4TabSyncResults(res) {
     const byName = new Map();
+    const byGid = new Map();
     const rawTabs = res?.tabs || res?.tabResults || res?.results || [];
     if (Array.isArray(rawTabs)) {
       for (const t of rawTabs) {
         if (!t || typeof t !== 'object') continue;
-        const name = String(t.tabName || t.name || t.title || t.key || '').trim();
-        if (name) {
-          byName.set(name.toUpperCase(), {
-            tabName: name,
-            matchedCount: Number(t.matchedCount ?? t.matched ?? 0) || 0,
-            updateCount: Number(t.updateCount ?? t.updatedCount ?? t.updated ?? 0) || 0,
-            skippedCount: Number(t.skippedCount ?? t.skipped ?? 0) || 0
-          });
-        }
+        const name = String(t.sheetTab || t.tabName || t.name || t.title || t.key || '').trim();
+        const keyStr = String(t.key || '').trim();
+        const gidStr = String(t.gid || '').trim();
+        const metrics = {
+          tabName: name,
+          matchedCount: Number(t.matchedCount ?? t.matched ?? 0) || 0,
+          updateCount: Number(t.updateCount ?? t.updatedCount ?? t.updated ?? 0) || 0,
+          skippedCount: Number(t.skippedCount ?? t.skipped ?? 0) || 0
+        };
+        if (name) byName.set(name.toUpperCase(), metrics);
+        if (keyStr) byName.set(keyStr.toUpperCase(), metrics);
+        if (gidStr) byGid.set(gidStr, metrics);
       }
     } else if (rawTabs && typeof rawTabs === 'object') {
       for (const [k, v] of Object.entries(rawTabs)) {
         if (!v || typeof v !== 'object') continue;
-        const name = String(v.tabName || v.name || k).trim();
-        byName.set(name.toUpperCase(), {
+        const name = String(v.sheetTab || v.tabName || v.name || k).trim();
+        const gidStr = String(v.gid || '').trim();
+        const metrics = {
           tabName: name,
           matchedCount: Number(v.matchedCount ?? v.matched ?? 0) || 0,
           updateCount: Number(v.updateCount ?? v.updatedCount ?? v.updated ?? 0) || 0,
           skippedCount: Number(v.skippedCount ?? v.skipped ?? 0) || 0
-        });
+        };
+        if (name) byName.set(name.toUpperCase(), metrics);
+        byName.set(String(k).toUpperCase(), metrics);
+        if (gidStr) byGid.set(gidStr, metrics);
       }
     }
     return SUPPLIER_4TAB_TARGETS.map((spec) => {
-      const hit = byName.get(spec.tabName.toUpperCase()) || byName.get(spec.key.toUpperCase());
+      const hit = byGid.get(String(spec.gid || ''))
+        || byName.get(spec.tabName.toUpperCase())
+        || byName.get(spec.key.toUpperCase());
       return {
         key: spec.key,
         tabName: spec.tabName,

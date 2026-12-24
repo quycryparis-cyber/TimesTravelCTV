@@ -379,7 +379,7 @@ test('v6.8.37 [3/7] Tab 2 (Yêu cầu CTV): unified YC/TT/legacy search, >30m ov
   // Action 1: Tiếp nhận
   host.querySelector('[data-req-id="req_yc_1"] [data-req-action="claim"]').click();
   await tick(40);
-  assert.deepEqual(claimCalls, [{ requestId: 'req_yc_1' }]);
+  assert.deepEqual(claimCalls, [{ requestId: 'req_yc_1', claimOnly: true }]);
 
   // Action 2: Phản hồi 2 chiều (publicReply vs internalNote)
   host.querySelector('[data-req-id="req_tt_1"] [data-req-action="reply"]').click();

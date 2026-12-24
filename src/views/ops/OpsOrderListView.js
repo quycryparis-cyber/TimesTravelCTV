@@ -2942,9 +2942,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     ctvPendingCount = ctvCounts.actionableCount;
     try {
       if (win && typeof win.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') {
-        win.dispatchEvent(new win.CustomEvent('tt-ops-ctv-req-counts-sync', {
-          detail: { counts: { ...ctvCounts }, source: 'ops_order_list' }
-        }));
+        const detail = { counts: { ...ctvCounts }, actionableCount: ctvCounts.actionableCount, source: 'ops_order_list' };
+        win.dispatchEvent(new win.CustomEvent('tt-ops-ctv-req-counts-sync', { detail }));
+        win.dispatchEvent(new win.CustomEvent('tt-ctv-requests-count-sync', { detail }));
       }
     } catch (_) {}
   }
@@ -2999,7 +2999,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     renderCtvRequestsView();
     try {
       const res = useLegacySupport
-        ? await client.respondSupportTicket(req.requestId, { replyText: pub, internalNote: priv })
+        ? await client.respondSupportTicket(req.requestId, { publicReply: pub, replyText: pub, internalNote: priv })
         : await client.respondCtvRequest({ requestId: req.requestId, publicReply: pub, internalNote: priv, markDone: false });
       if (destroyed) return;
       if (pub) {
@@ -3084,7 +3084,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     busyReqIds.add(req.requestId);
     renderCtvRequestsView();
     try {
-      const res = await client.claimCtvRequest({ requestId: req.requestId });
+      const res = await client.claimCtvRequest({ requestId: req.requestId, claimOnly: true });
       if (destroyed) return;
       const orderCode = String(res?.orderCode || res?.linkedOrderCode || res?.order?.orderCode || '').trim().toUpperCase();
       if (orderCode) {
@@ -3271,7 +3271,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
             markDone
           });
         } else if (req.isSupportFeedback && typeof client.respondSupportTicket === 'function') {
-          res = await client.respondSupportTicket(req.requestId, { replyText: publicReply, internalNote });
+          res = await client.respondSupportTicket(req.requestId, { publicReply, replyText: publicReply, internalNote });
           if (markDone && typeof client.resolveSupportTicket === 'function') {
             await client.resolveSupportTicket(req.requestId, { note: internalNote || publicReply });
           }
@@ -3387,6 +3387,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const filtered = ctvRequests.filter((r) => {
       if (ctvCategoryFilter === 'support_feedback' && !r.isSupportFeedback) return false;
       if (ctvCategoryFilter === 'booking' && r.isSupportFeedback) return false;
+      if (ctvReqStatusFilter === 'unassigned' && (r.claimedBySalesEmail || r.linkedOrderCode || r.isResolved)) return false;
       if (ctvReqStatusFilter === 'overdue_30m' && !r.isOverdue30m) return false;
       if (!qFold) return true;
       const hay = normalizeFold([

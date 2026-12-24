@@ -1520,7 +1520,7 @@ export async function openOpsWorkspace({
           if (Number.isFinite(ovCount) && ovCount >= 0) {
             overdue30mEscalationCount = ovCount;
           }
-          if (Number(overRes.escalatedCount) > 0 || Number(overRes.notificationsCreated) > 0) {
+          if (Number(overRes.newlyNotifiedCount) > 0 || Number(overRes.escalatedCount) > 0 || Number(overRes.notificationsCreated) > 0) {
             refreshOpsNotifications();
           }
         }
@@ -2347,6 +2347,7 @@ export async function openOpsWorkspace({
     globalThis.window.addEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, onCommentsUpdated);
     globalThis.window.addEventListener(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, onExternalNotiSync);
     globalThis.window.addEventListener('tt-ops-ctv-req-counts-sync', onUnifiedCtvCountsSync);
+    globalThis.window.addEventListener('tt-ctv-requests-count-sync', onUnifiedCtvCountsSync);
     globalThis.window.addEventListener('times-account-locked', onOpsForceLogoutCleanup);
   }
 
@@ -2370,6 +2371,7 @@ export async function openOpsWorkspace({
       globalThis.window.removeEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, onCommentsUpdated);
       globalThis.window.removeEventListener(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, onExternalNotiSync);
       globalThis.window.removeEventListener('tt-ops-ctv-req-counts-sync', onUnifiedCtvCountsSync);
+      globalThis.window.removeEventListener('tt-ctv-requests-count-sync', onUnifiedCtvCountsSync);
       globalThis.window.removeEventListener('times-account-locked', onOpsForceLogoutCleanup);
     }
     if (rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);

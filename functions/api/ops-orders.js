@@ -5448,9 +5448,12 @@ async function handleListCtvRequests(env, saToken, actor, body, config, fetcher,
   const rawCategory = String(body?.category || '').trim().toLowerCase();
   const searchQuery = String(body?.search ?? body?.q ?? body?.query ?? '').trim();
   const isYcBookingFilter = rawCategory === 'yc_booking' || rawCategory === 'yc' || rawCategory === 'booking';
-  const categoryFilter = rawCategory && rawCategory !== 'all' && !isYcBookingFilter
-    ? normalizeCtvRequestCategory(rawCategory, '')
-    : '';
+  const isTtSupportFilter = rawCategory === 'tt' || rawCategory === 'tt_support' || rawCategory === 'support_feedback';
+  const categoryFilter = isTtSupportFilter
+    ? CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK
+    : (rawCategory && rawCategory !== 'all' && !isYcBookingFilter
+      ? normalizeCtvRequestCategory(rawCategory, '')
+      : '');
   const includeSupport = Boolean(
     isUnified
     || body?.includeSupport === true
@@ -5766,6 +5769,12 @@ async function handleListCtvRequests(env, saToken, actor, body, config, fetcher,
   let filtered = allVisible;
   if (statusFilter === 'actionable') {
     filtered = filtered.filter((r) => r.isActionable);
+  } else if (statusFilter === 'unassigned') {
+    filtered = filtered.filter((r) => r.isUnassigned && r.isActionable);
+  } else if (statusFilter === 'overdue_30m') {
+    filtered = filtered.filter((r) => r.isOverdue30m);
+  } else if (statusFilter === 'claimed') {
+    filtered = filtered.filter((r) => Boolean(r.claimedBySalesEmail) || r.lifecycleStatus === 'in_progress');
   } else if (statusFilter === 'pending') {
     filtered = filtered.filter((r) => r.lifecycleStatus === 'pending');
   } else if (statusFilter === 'in_progress') {
@@ -6415,7 +6424,7 @@ async function handleSupportTicketAction(env, saToken, actor, body, config, mode
   if (!requestId) {
     return jsonResponse({ ok: false, error: 'REQUEST_ID_REQUIRED', message: 'Thiếu mã yêu cầu hỗ trợ (requestId).' }, 400, corsHeaders);
   }
-  const publicReplyText = sanitizeOpsText(body?.publicReply ?? body?.reply ?? body?.message ?? body?.note ?? '', 2000);
+  const publicReplyText = sanitizeOpsText(body?.publicReply ?? body?.replyText ?? body?.reply ?? body?.message ?? body?.note ?? '', 2000);
   const internalNoteText = sanitizeOpsText(body?.internalNote ?? '', 2000);
   if (mode === 'respond' && !publicReplyText && !internalNoteText) {
     return jsonResponse(

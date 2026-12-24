@@ -478,7 +478,7 @@ test('v6.8.37 [4/7] OpsOrderListView #9: Tiếp nhận, Phản hồi 2 chiều m
       && host.querySelector('[data-action="open-ctv-reply-modal"][data-request-id="req_yc_100"]')?.disabled === false,
     { label: 'claim finished & reply button enabled' }
   );
-  assert.deepEqual(calls.find((c) => c.fn === 'claimCtvRequest').payload, { requestId: 'req_yc_100' });
+  assert.deepEqual(calls.find((c) => c.fn === 'claimCtvRequest').payload, { requestId: 'req_yc_100', claimOnly: true });
 
   // 2. Phản hồi 2 chiều modal with distinct publicReply & internalNote fields + markDone
   host.querySelector('[data-action="open-ctv-reply-modal"][data-request-id="req_yc_100"]').click();
