@@ -58,6 +58,7 @@ import {
   resolveOpsActor,
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
+import { formatPublicStaffTitle } from '../_lib/opsPolicyGuards.js';
 
 export {
   AUTO_REVOKE_PROTECTED_EMAILS,
@@ -1001,6 +1002,7 @@ export function exportCleanWorkDirectory(profiles = [], options = {}) {
     for (const key of PHAN_QUYEN_WORK_DIRECTORY_FIELDS) {
       strictRow[key] = clean[key] || '';
     }
+    strictRow.title = formatPublicStaffTitle(strictRow.title, prof.role || prof.staffRole || '');
     if (!strictRow.name && !strictRow.workEmail && !strictRow.workPhone) continue;
     entries.push(strictRow);
   }
@@ -2076,6 +2078,35 @@ async function handlePreviewPhanQuyenDiff(env, saToken, actor, config, body, fet
   }, 200, corsHeaders);
 }
 
+export function listPublicSalesDirectory(profiles = []) {
+  const list = Array.isArray(profiles) ? profiles : [];
+  const entries = [];
+  for (const prof of list) {
+    if (!prof || typeof prof !== 'object') continue;
+    const stableKey = String(prof.stableKey || prof.AK || '').trim();
+    if (/^HIST:/i.test(stableKey) || prof.isHistoricalKey === true || prof.loginLocked === true) {
+      continue;
+    }
+    const clean = buildCleanWorkDirectoryEntry(prof);
+    if (!clean) continue;
+    const role = String(prof.role || prof.staffRole || '').trim().toLowerCase();
+    const foldedTitle = foldVi(clean.title || '');
+    const isSalesProfile = role === 'sales' || role === 'ops_sales' || role === 'sale' || /\bsales?\b|kinh doanh|nvkd/.test(foldedTitle);
+    if (!isSalesProfile) continue;
+    entries.push({
+      staffId: sanitizeOpsText(prof.staffId || '', 24).toUpperCase(),
+      name: clean.name || '',
+      title: formatPublicStaffTitle(clean.title, role || 'sales'),
+      branch: clean.branch || '',
+      branchCode: formatCanonicalBranchCode(prof.branchCode || clean.branch || ''),
+      workEmail: clean.workEmail || '',
+      workPhone: clean.workPhone || '',
+      workZalo: clean.workZalo || ''
+    });
+  }
+  return entries;
+}
+
 async function handleExportWorkDirectory(env, saToken, actor, config, body, fetcher, corsHeaders) {
   const dataEnv = resolveTargetEnv(body, config);
   const regDocId = getLockRegistryDocId(dataEnv);
@@ -2092,6 +2123,24 @@ async function handleExportWorkDirectory(env, saToken, actor, config, body, fetc
     ok: true,
     dataEnv,
     ...exported
+  }, 200, corsHeaders);
+}
+
+async function handleListSalesDirectory(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const dataEnv = resolveTargetEnv(body, config);
+  const regDocId = getLockRegistryDocId(dataEnv);
+  const [profiles, lockDoc] = await Promise.all([
+    loadEnvStaffDocs(env, saToken, dataEnv, fetcher),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.ACCOUNT_LOCKS, regDocId, fetcher).catch(() => null)
+  ]);
+  const lockRegistry = lockDoc?.data || { byEmail: {}, byUid: {} };
+  const mergedProfiles = profiles.map((p) => mergeProfileWithLockRegistry(p, lockRegistry));
+  const sales = listPublicSalesDirectory(mergedProfiles);
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    total: sales.length,
+    sales
   }, 200, corsHeaders);
 }
 
@@ -2667,6 +2716,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'export_work_directory') {
       return await handleExportWorkDirectory(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'list_sales_directory' || action === 'sales_directory') {
+      return await handleListSalesDirectory(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     if (action === 'handover_referral_code') {
       return await handleHandoverReferralCode(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);

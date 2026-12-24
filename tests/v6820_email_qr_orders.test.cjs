@@ -249,7 +249,8 @@ test('v6.8.20 [E1] #7 idempotency: create_quick & create_detailed twice with sam
   assert.equal([...plat.docs.keys()].filter((k) => /^ops_orders\/TIMESBK/.test(k)).length, 2);
 });
 
-test('v6.8.20 [E2] #6* bookingDate 3-state: create default today VN / explicit / invalid; update_header never auto-fills legacy ""', async () => {
+// Updated per The 20 #15: bookingDate immutable server GMT+7
+test('v6.8.20 [E2] #6* & #15 bookingDate immutable server GMT+7: create stamps VN today / rejects invalid; update_header blocks mutation & separates backfillReferenceDate', async () => {
   const { plat, ordersMod, call } = await setupOrders();
 
   const def = await call(ordersMod, ORDERS_URL, { action: 'create_quick', guestRepName: 'A', items: [quickItem()] });
@@ -259,21 +260,26 @@ test('v6.8.20 [E2] #6* bookingDate 3-state: create default today VN / explicit /
   const blank = await call(ordersMod, ORDERS_URL, { action: 'create_quick', guestRepName: 'A', bookingDate: '', items: [quickItem()] });
   assert.equal(blank.body.order.bookingDate, vnToday());
 
-  const exp = await call(ordersMod, ORDERS_URL, { action: 'create_quick', guestRepName: 'A', bookingDate: '2027-01-15', items: [quickItem()] });
-  assert.equal(exp.body.order.bookingDate, '2027-01-15');
+  // Client-supplied past/future bookingDate is overridden by immutable server GMT+7 date
+  const exp = await call(ordersMod, ORDERS_URL, { action: 'create_quick', guestRepName: 'A', bookingDate: '2027-01-15', backfillReferenceDate: '2027-01-15', items: [quickItem()] });
+  assert.equal(exp.status, 201);
+  assert.equal(exp.body.order.bookingDate, vnToday());
+  assert.equal(exp.body.order.backfillReferenceDate, '2027-01-15');
 
   const bad = await call(ordersMod, ORDERS_URL, { action: 'create_quick', guestRepName: 'A', bookingDate: '2027-02-30', items: [quickItem()] });
   assert.equal(bad.status, 400);
   assert.equal(bad.body.error, 'INVALID_BOOKING_DATE');
 
-  const det = await call(ordersMod, ORDERS_URL, { action: 'create_detailed', order: { guestRepName: 'B', bookingDate: '2027-04-09' }, items: [quickItem()] });
-  assert.equal(det.body.order.bookingDate, '2027-04-09');
+  const det = await call(ordersMod, ORDERS_URL, { action: 'create_detailed', order: { guestRepName: 'B', bookingDate: '2027-04-09', backfillReferenceDate: '2027-04-09' }, items: [quickItem()] });
+  assert.equal(det.status, 201);
+  assert.equal(det.body.order.bookingDate, vnToday());
+  assert.equal(det.body.order.backfillReferenceDate, '2027-04-09');
   const detDef = await call(ordersMod, ORDERS_URL, { action: 'create_detailed', order: { guestRepName: 'B' }, items: [quickItem()] });
   assert.equal(detDef.body.order.bookingDate, vnToday());
   const detBad = await call(ordersMod, ORDERS_URL, { action: 'create_detailed', order: { guestRepName: 'B', bookingDate: 'abc' }, items: [quickItem()] });
   assert.equal(detBad.status, 400);
 
-  // Legacy order with bookingDate "" must stay "" unless patch carries explicit bookingDate key
+  // Legacy order with bookingDate "" must stay "" on unrelated patch; modifying bookingDate is blocked 400 BOOKING_DATE_IMMUTABLE
   const code = def.body.orderCode;
   const stored = plat.getDoc(`ops_orders/${code}`);
   plat.setDoc(`ops_orders/${code}`, { ...stored, bookingDate: '' });
@@ -283,11 +289,16 @@ test('v6.8.20 [E2] #6* bookingDate 3-state: create default today VN / explicit /
   assert.equal(plat.getDoc(`ops_orders/${code}`).bookingDate, '');
 
   const setIt = await call(ordersMod, ORDERS_URL, { action: 'update_header', orderCode: code, patch: { bookingDate: '2027-02-02' } });
-  assert.equal(setIt.body.order.bookingDate, '2027-02-02');
-  const clear = await call(ordersMod, ORDERS_URL, { action: 'update_header', orderCode: code, patch: { bookingDate: '' } });
-  assert.equal(clear.body.order.bookingDate, '');
-  const badPatch = await call(ordersMod, ORDERS_URL, { action: 'update_header', orderCode: code, patch: { bookingDate: '02/02/2027' } });
-  assert.equal(badPatch.status, 400);
+  assert.equal(setIt.status, 400);
+  assert.equal(setIt.body.error, 'BOOKING_DATE_IMMUTABLE');
+
+  const setRef = await call(ordersMod, ORDERS_URL, { action: 'update_header', orderCode: code, patch: { backfillReferenceDate: '2027-02-02' } });
+  assert.equal(setRef.status, 200);
+  assert.equal(setRef.body.order.backfillReferenceDate, '2027-02-02');
+  assert.equal(setRef.body.order.bookingDate, '');
+
+  const badRef = await call(ordersMod, ORDERS_URL, { action: 'update_header', orderCode: code, patch: { backfillReferenceDate: '02/02/2027' } });
+  assert.equal(badRef.status, 400);
 });
 
 test('v6.8.20 [E3] #4 3-layer child ages saved on create_quick / create_detailed / upsert_item + compat childAgesText', async () => {

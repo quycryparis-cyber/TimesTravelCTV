@@ -33,6 +33,7 @@ import {
   isOrderExcludedFromReporting,
   computeActiveOrderMetricsForReporting
 } from '../_lib/opsSchema.js';
+import { isOrderHasCodeUnreturned } from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
   isPilotPersonaReadOnly,
@@ -1923,7 +1924,8 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
         unsentCount += 1;
       } else if (st === OPS_ITEM_STATUSES.WAITING_SUPPLIER || (!hasCode && st !== OPS_ITEM_STATUSES.COMPLETED)) {
         waitingCodeCount += 1;
-      } else if (hasCode && st === OPS_ITEM_STATUSES.CONFIRMED && o.codeReturnedToCustomer !== true && o.guestNotified !== true) {
+      }
+      if (isOrderHasCodeUnreturned(o)) {
         hasCodeUnreturnedCount += 1;
       }
 
@@ -2249,6 +2251,7 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
   let missingNetCount = 0;
   let overdueDebtCount = 0;
   let waitingCodeCount = 0;
+  let hasCodeUnreturnedCount = 0;
   let unsentOrdersCount = 0;
   let pendingCommissionCount = 0;
   let pendingDeleteRequestsCount = 0;
@@ -2263,6 +2266,7 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     if (tr > ar && ci && ci <= todayIso) overdueDebtCount += 1;
     const st = String(o.status || '').toLowerCase();
     if (st === OPS_ITEM_STATUSES.WAITING_SUPPLIER) waitingCodeCount += 1;
+    if (isOrderHasCodeUnreturned(o)) hasCodeUnreturnedCount += 1;
     if (st === OPS_ITEM_STATUSES.DRAFT_UNSENT || st === OPS_ITEM_STATUSES.SEND_ERROR) unsentOrdersCount += 1;
     if (o.deleteRequested === true) pendingDeleteRequestsCount += 1;
     if (UNRESOLVED_LOYALTY_STATES.includes(o.loyaltySyncState)) allUnresolvedLoyalty += 1;
@@ -2288,6 +2292,7 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     missingNetCount,
     overdueDebtCount,
     waitingCodeCount,
+    hasCodeUnreturnedCount,
     unsentOrdersCount,
     pendingCommissionCount,
     pendingDeleteRequestsCount,
@@ -2296,6 +2301,7 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
       { key: 'missing_net', label: 'Đơn thiếu giá NET', count: missingNetCount, tone: missingNetCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: {} },
       { key: 'overdue_debt', label: 'Công nợ quá hạn check-in', count: overdueDebtCount, tone: overdueDebtCount > 0 ? 'danger' : 'ok', targetRoute: 'orders', filterParams: {} },
       { key: 'waiting_code', label: 'Chờ NCC trả CODE', count: waitingCodeCount, tone: waitingCodeCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { status: 'waiting_supplier' } },
+      { key: 'has_code_unreturned', label: 'Có code chưa trả khách', count: hasCodeUnreturnedCount, tone: hasCodeUnreturnedCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { todoFilter: 'has_code_unreturned' } },
       { key: 'unsent_orders', label: 'Đơn nháp chưa gửi / lỗi gửi', count: unsentOrdersCount, tone: unsentOrdersCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { status: 'draft_unsent' } },
       { key: 'pending_commission', label: 'Chờ chốt hoa hồng', count: pendingCommissionCount, tone: pendingCommissionCount > 0 ? 'neutral' : 'ok', targetRoute: 'finance', filterParams: pendingCommissionFilterParams },
       { key: 'pending_delete', label: 'Yêu cầu xóa đơn chờ duyệt', count: pendingDeleteRequestsCount, tone: pendingDeleteRequestsCount > 0 ? 'danger' : 'ok', targetRoute: 'orders', filterParams: {} }

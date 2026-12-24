@@ -27,15 +27,14 @@ import {
   verifyTurnstile,
   getGoogleSaAccessToken,
   toFirestoreValue,
-  b64uDecodeJson,
   normalizeVnPhone,
-  assertNotLoginLockedEdge,
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
   BOOKING_REQUEST_ENTRY_POINTS,
   BOOKING_REQUEST_CHANNELS,
+  CTV_REQUEST_CATEGORIES,
   buildBookingRequestIdempotencyId,
   buildDeterministicNotificationId,
   normalizeUnicodeNfc,
@@ -45,12 +44,17 @@ import {
 import {
   SUPER_ADMIN_EMAIL,
   fsDocName,
+  fsDrainCollection,
   fsGetDoc,
   fsPatchDoc,
   loadOpsSystemConfig,
   runFirestoreTransaction,
   writeDeterministicNotificationInTx
 } from '../_lib/opsFirestore.js';
+import {
+  verifyStrictFirebaseBearer,
+  resolveSupportSlaAndOwner
+} from '../_lib/opsPolicyGuards.js';
 
 const MAX_TICKET_BYTES = 8192;
 
@@ -274,9 +278,17 @@ function mergeChannelsUsed(existingList, channel) {
   return out;
 }
 
+function generateSupportRequestCode(nowMs = Date.now()) {
+  const n = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const tail = String(Math.floor(n % 1000000)).padStart(6, '0');
+  const rand = String(Math.floor(Math.random() * 100)).padStart(2, '0');
+  return `TT-${tail.slice(-4)}${rand}`;
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
+  const nowMs = Number.isFinite(Number(context?.nowMs)) ? Number(context.nowMs) : Date.now();
   const origin = request.headers.get('Origin') || '';
   if (origin && !isAllowedOrigin(origin, env)) {
     return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
@@ -295,11 +307,72 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
   }
 
+  const action = String(body?.action || '').trim().toLowerCase();
+  const isPilotReadAction = action === 'list_my_pilot_requests';
+  const isPilotSampleAction = action === 'create_pilot_sample_request' || body?.isPilotTest === true;
+  const isSupportIntakeAction = action === 'submit_support_intake';
+
+  // v6.8.33 (#13.1): list_my_pilot_requests runs BEFORE rl:ticket (own READ limit 60 req/10m/uid)
+  // and enforces REAL RS256 signature verification via verifyStrictFirebaseBearer (NEVER b64uDecodeJson).
+  if (isPilotReadAction) {
+    const auth = await verifyStrictFirebaseBearer(request, env, { fetcher, bypassLockCache: true });
+    if (!auth.ok) {
+      const errHeaders = auth.clearCookieHeader ? { ...corsHeaders, 'Set-Cookie': auth.clearCookieHeader } : corsHeaders;
+      return jsonResponse({ ok: false, error: auth.error, message: auth.message || auth.error }, auth.status, errHeaders);
+    }
+    const uidKey = (await sha256HexEdge(auth.uid || auth.email || 'uid')).slice(0, 24);
+    const readRlKey = `rl:pilot_read:${uidKey}`;
+    const readRl = await checkRateLimit(env.TT_SEC_KV, readRlKey, { maxAttempts: 60, windowSec: 600 });
+    if (!readRl.allowed) {
+      return jsonResponse(
+        { ok: false, error: 'RATE_LIMITED', message: 'Bạn tải danh sách quá nhanh. Vui lòng thử lại sau ít phút.' },
+        429,
+        { ...corsHeaders, 'Retry-After': '600' }
+      );
+    }
+    await recordRateLimitHit(env.TT_SEC_KV, readRlKey, { windowSec: 600 });
+
+    const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+    const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+    if (sysCfg?.activeDataEnv !== 'pilot') {
+      return jsonResponse({ ok: true, dataEnv: 'live', requests: [], total: 0 }, 200, corsHeaders);
+    }
+
+    const docs = await fsDrainCollection(
+      env,
+      saToken,
+      OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS,
+      { pageSize: 200, maxDocs: 500, maxPages: 3 },
+      fetcher
+    ).catch(() => []);
+    const myUid = String(auth.uid || '').trim();
+    const myEmail = String(auth.email || '').trim().toLowerCase();
+    const limit = Math.min(200, Math.max(1, Math.floor(Number(body?.limit) || 100)));
+
+    const requests = docs
+      .map((d) => ({ requestId: d.id, ...(d.data || {}) }))
+      .filter((r) => {
+        if (r.isDeleted === true) return false;
+        const rUid = String(r.ctvUid || '').trim();
+        const rEmail = String(r.ctvEmail || '').trim().toLowerCase();
+        return Boolean((myUid && rUid && rUid === myUid) || (myEmail && rEmail && rEmail === myEmail));
+      })
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || String(b.requestId || '').localeCompare(String(a.requestId || '')))
+      .slice(0, limit);
+
+    return jsonResponse({
+      ok: true,
+      dataEnv: 'pilot',
+      requests,
+      total: requests.length
+    }, 200, corsHeaders);
+  }
+
   const ip = getClientIp(request);
   const ipHash = (await sha256HexEdge(ip)).slice(0, 24);
   const rlKey = `rl:ticket:${ipHash}`;
 
-  // 1. KV rate-limit: 5 tickets per 10 minutes per IP
+  // 1. KV rate-limit: 5 write tickets per 10 minutes per IP
   const rl = await checkRateLimit(env.TT_SEC_KV, rlKey, { maxAttempts: 5, windowSec: 600 });
   if (!rl.allowed) {
     return jsonResponse(
@@ -307,6 +380,382 @@ export async function onRequestPost(context) {
       429,
       { ...corsHeaders, 'Retry-After': '600' }
     );
+  }
+
+  // v6.8.33 (#13.1): Pilot Sample Request -> strict RS256, 403 on Live, physical ops_pilot_ctv_requests
+  if (isPilotSampleAction) {
+    const auth = await verifyStrictFirebaseBearer(request, env, { fetcher, bypassLockCache: true });
+    if (!auth.ok) {
+      const errHeaders = auth.clearCookieHeader ? { ...corsHeaders, 'Set-Cookie': auth.clearCookieHeader } : corsHeaders;
+      return jsonResponse({ ok: false, error: auth.error, message: auth.message || auth.error }, auth.status, errHeaders);
+    }
+
+    const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+    const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+    if (sysCfg?.activeDataEnv === 'live') {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'PILOT_ONLY_BLOCKED',
+          message: 'Không thể tạo yêu cầu mẫu TEST khi hệ thống đang chạy dữ liệu Live.'
+        },
+        403,
+        corsHeaders
+      );
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const ctvUid = cleanOpsDocId(auth.uid, 128);
+    const ctvEmail = auth.email;
+    const ctvName = sanitizeNfcNoNetText(body?.ctvName || body?.name || auth.verified?.name || ctvEmail, 100);
+    const phone = normalizeVnPhone(body?.phone || body?.ctvPhone || '0900000000');
+    const hotelName = sanitizeNfcNoNetText(body?.hotelName || body?.productTitle || body?.title || 'Khách sạn mẫu Pilot (TEST)', 160);
+    const roomName = sanitizeNfcNoNetText(body?.roomName || 'Deluxe Twin', 160);
+    const guestName = sanitizeNfcNoNetText(body?.guestName || body?.guestRepName || 'Khách mẫu Pilot', 120);
+    const checkIn = sanitizeNfcNoNetText(body?.checkIn || body?.fromDate || '', 24);
+    const checkOut = sanitizeNfcNoNetText(body?.checkOut || body?.toDate || '', 24);
+    const roomsCount = Math.max(1, Math.min(50, Math.floor(Number(body?.roomsCount ?? body?.roomCount ?? body?.rooms ?? 1) || 1)));
+    const adults = Math.max(1, Math.min(200, Math.floor(Number(body?.adults || 2) || 2)));
+    const children = Math.max(0, Math.min(100, Math.floor(Number(body?.children || 0) || 0)));
+    const intentVal = normalizeTicketIntent(body) || 'CONFIRM_BOOKING';
+    const isInquiry = intentVal === 'ROOM_INQUIRY';
+    const entryPoint = normalizeEntryPoint(body?.entryPoint || 'ctv_corner');
+    const channel = normalizeChannel(body?.channel || 'web');
+    const { totalVnd, priceDisplay } = formatVndSafe(body?.totalVnd ?? body?.totalReceivable ?? 3500000);
+    const summaryText = sanitizeNfcNoNetText(
+      body?.summary || body?.notes || body?.bodyText || `Yêu cầu mẫu Pilot TEST · ${hotelName}`,
+      1500
+    );
+
+    const requestId = cleanOpsDocId(
+      body?.clientRequestId || body?.idempotencyKey || `PILOTREQ_${nowMs}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      80
+    );
+
+    // Explicit unassigned / assigned routing: support both named Sales and unassigned -> Manager queue
+    const wantUnassigned = body?.unassigned === true
+      || body?.routeToAdminQueue === true
+      || (Object.prototype.hasOwnProperty.call(body || {}, 'assignedSalesEmail') && !String(body?.assignedSalesEmail || '').trim());
+    const routingInput = wantUnassigned ? { ...body, assignedSalesEmail: '', routeToAdminQueue: true } : body;
+    const routing = await resolveAssignedSalesRouting(env, saToken, routingInput, wantUnassigned ? '' : ctvUid, fetcher);
+    const salesKey = routing.targetEmail || 'role_ops_manager';
+    const targetRole = routing.targetEmail ? '' : 'manager';
+    const notificationId = buildDeterministicNotificationId(requestId, salesKey, 'ctv_booking_request');
+    const linkUrl = `/KLV?tab=ctv_requests&requestId=${encodeURIComponent(requestId)}`;
+    const category = isInquiry ? CTV_REQUEST_CATEGORIES.ROOM_INQUIRY : CTV_REQUEST_CATEGORIES.BOOKING_REQUEST;
+
+    const pilotDoc = {
+      orderId: requestId,
+      requestId,
+      requestCode: requestId,
+      requestCategory: category,
+      category,
+      requestKind: intentVal,
+      intent: intentVal,
+      entryPoint,
+      channel,
+      lastChannel: channel,
+      channelsUsed: [channel],
+      status: isInquiry ? 'Chờ kiểm phòng' : 'Mới nhận',
+      isPilotTest: true,
+      dataEnv: 'pilot',
+      ctvType: 'REGISTERED',
+      ctvId: ctvUid || ctvEmail,
+      ctvUid,
+      ctvEmail,
+      ctvName,
+      ctvPhone: phone,
+      guestRepName: guestName,
+      guestName,
+      name: ctvName,
+      phone,
+      hotelName,
+      productTitle: hotelName,
+      roomName,
+      roomsCount,
+      adults,
+      children,
+      checkIn,
+      checkOut,
+      totalVnd,
+      totalReceivable: totalVnd || 0,
+      priceDisplay,
+      summary: summaryText,
+      notes: summaryText,
+      assignedSalesEmail: routing.assignedSalesEmail,
+      assignedSalesName: routing.assignedSalesName,
+      assignmentStatus: routing.assignmentStatus,
+      salesOverrideMode: routing.salesOverrideMode,
+      branchCode: routing.branchCode || '',
+      linkedOpsOrderCode: '',
+      claimedBySalesEmail: '',
+      notificationId,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ipHash
+    };
+
+    try {
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        tx.set(OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, pilotDoc);
+        writeDeterministicNotificationInTx(tx, {
+          dataEnv: 'pilot',
+          eventId: requestId,
+          recipientKey: salesKey,
+          eventType: 'ctv_booking_request',
+          targetEmail: routing.targetEmail,
+          targetRole,
+          audience: 'internal',
+          internalOnly: true,
+          requestId,
+          channel,
+          title: `[PILOT TEST] ${isInquiry ? 'Hỏi phòng' : 'Yêu cầu đặt dịch vụ'} · ${hotelName}`,
+          message: `${ctvName} gửi yêu cầu mẫu Pilot${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Hàng chờ Quản lý)'} · ${priceDisplay}.`,
+          linkUrl,
+          branchCode: routing.branchCode || '',
+          actor: { email: ctvEmail, name: ctvName },
+          nowIso
+        });
+      }, { fetcher });
+    } catch (txErr) {
+      if (txErr?.status === 404 && String(txErr?.message || '').startsWith('FS_BEGIN_TX_FAILED')) {
+        await fsPatchDoc(env, saToken, OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, pilotDoc, null, fetcher);
+        await fsPatchDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
+          notificationId,
+          dataEnv: 'pilot',
+          eventId: requestId,
+          type: 'ctv_booking_request',
+          kind: 'ctv_booking_request',
+          audience: 'internal',
+          internalOnly: true,
+          requestId,
+          channel,
+          title: `[PILOT TEST] ${isInquiry ? 'Hỏi phòng' : 'Yêu cầu đặt dịch vụ'} · ${hotelName}`,
+          message: `${ctvName} gửi yêu cầu mẫu Pilot${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Hàng chờ Quản lý)'} · ${priceDisplay}.`,
+          targetEmail: routing.targetEmail,
+          targetRole,
+          branchCode: routing.branchCode || '',
+          actorEmail: ctvEmail,
+          actorName: ctvName,
+          isRead: false,
+          readBy: [],
+          linkUrl,
+          createdAt: nowIso
+        }, null, fetcher).catch(() => null);
+      } else {
+        return jsonResponse({ ok: false, error: 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
+      }
+    }
+
+    await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
+
+    return jsonResponse({
+      ok: true,
+      id: requestId,
+      requestId,
+      dataEnv: 'pilot',
+      collection: OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS,
+      isPilotTest: true,
+      requestKind: intentVal,
+      requestCategory: category,
+      status: pilotDoc.status,
+      assignedSalesEmail: routing.assignedSalesEmail,
+      assignedSalesName: routing.assignedSalesName,
+      assignmentStatus: routing.assignmentStatus,
+      notificationId,
+      bellNotified: true,
+      linkUrl,
+      request: pilotDoc,
+      createdAt: nowIso
+    }, 201, corsHeaders);
+  }
+
+  // v6.8.33 (#16): Support Intake ('Muốn Times làm gì cho bạn?') -> TT-XXXXXX + 4 standard fields + 1 bell to 1 owner + SLA
+  if (isSupportIntakeAction) {
+    const authHdrSup = request.headers.get('Authorization') || '';
+    let verifiedUser = null;
+    if (authHdrSup.startsWith('Bearer ')) {
+      const auth = await verifyStrictFirebaseBearer(request, env, { fetcher, bypassLockCache: true });
+      if (!auth.ok) {
+        const errHeaders = auth.clearCookieHeader ? { ...corsHeaders, 'Set-Cookie': auth.clearCookieHeader } : corsHeaders;
+        return jsonResponse({ ok: false, error: auth.error, message: auth.message || auth.error }, auth.status, errHeaders);
+      }
+      verifiedUser = auth;
+    } else {
+      const ts = await verifyTurnstile(body?.turnstileToken, ip, env.TURNSTILE_SECRET_KEY, fetcher);
+      if (!ts.ok) {
+        return jsonResponse({ ok: false, error: 'TURNSTILE_FAILED' }, 403, corsHeaders);
+      }
+    }
+
+    const ctvUid = cleanOpsDocId(verifiedUser?.uid || '', 128);
+    const ctvEmail = sanitizeOpsText(verifiedUser?.email || body?.ctvEmail || body?.email || '', 160).toLowerCase();
+    const senderName = sanitizeNfcNoNetText(body?.name || body?.ctvName || verifiedUser?.verified?.name || ctvEmail || '', 100);
+    const senderPhone = normalizeVnPhone(body?.phone || body?.ctvPhone || '');
+    const title = sanitizeNfcNoNetText(body?.title || body?.subject || body?.hotelName || '', 160);
+    const messageText = sanitizeNfcNoNetText(body?.message || body?.description || body?.notes || body?.summary || '', 2000);
+    if (!messageText && !title) {
+      return jsonResponse(
+        { ok: false, error: 'SUPPORT_MESSAGE_REQUIRED', message: 'Vui lòng nhập nội dung góp ý hoặc yêu cầu hỗ trợ.' },
+        400,
+        corsHeaders
+      );
+    }
+    if (!verifiedUser && (!senderName || senderPhone.length < 8)) {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_CONTACT', message: 'Vui lòng nhập tên và số điện thoại hợp lệ.' },
+        400,
+        corsHeaders
+      );
+    }
+
+    const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+    const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+    const dataEnv = sysCfg?.activeDataEnv === 'live' ? 'live' : 'pilot';
+    const nowIso = new Date(nowMs).toISOString();
+
+    let ctvAssignedSales = sanitizeOpsText(body?.assignedSalesEmail || '', 160).toLowerCase();
+    if (!ctvAssignedSales && ctvUid) {
+      const uDoc = await fsGetDoc(env, saToken, 'portal_users', ctvUid, fetcher).catch(() => null);
+      ctvAssignedSales = sanitizeOpsText(uDoc?.data?.assignedSalesEmail || '', 160).toLowerCase();
+      if (!ctvAssignedSales) {
+        const cDoc = await fsGetDoc(env, saToken, 'portal_ctv_accounts', ctvUid, fetcher).catch(() => null);
+        ctvAssignedSales = sanitizeOpsText(cDoc?.data?.assignedSalesEmail || '', 160).toLowerCase();
+      }
+    }
+    if (ctvAssignedSales) {
+      const adm = await fsGetDoc(env, saToken, 'portal_admins', ctvAssignedSales, fetcher).catch(() => null);
+      if (adm?.data && isDepartedOrInactiveAdmin(adm.data)) {
+        ctvAssignedSales = '';
+      }
+    }
+
+    const rawTypeId = String(body?.typeId || body?.supportType || body?.topic || 'other_support').trim();
+    const slaPlan = resolveSupportSlaAndOwner(rawTypeId, ctvAssignedSales, nowMs);
+    const requestCode = cleanOpsDocId(body?.requestCode || '', 24).toUpperCase().startsWith('TT-')
+      ? cleanOpsDocId(body.requestCode, 24).toUpperCase()
+      : generateSupportRequestCode(nowMs);
+    const docId = requestCode;
+    const category = CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK;
+    const notificationId = buildDeterministicNotificationId(docId, slaPlan.recipientKey, 'support_intake');
+    const linkUrl = `/KLV?tab=ctv_requests&category=support_feedback&requestId=${encodeURIComponent(docId)}`;
+
+    const supportDoc = {
+      id: docId,
+      requestId: docId,
+      requestCode,
+      requestCategory: 'SUPPORT',
+      category,
+      kind: 'support',
+      typeId: slaPlan.typeId,
+      status: 'NEW',
+      statusLabel: 'Mới nhận',
+      dataEnv,
+      title: title || `Yêu cầu hỗ trợ (${slaPlan.typeId})`,
+      name: senderName,
+      ctvName: senderName,
+      ctvUid,
+      ctvEmail,
+      email: ctvEmail,
+      phone: senderPhone,
+      ctvPhone: senderPhone,
+      zalo: sanitizeOpsText(body?.zalo || '', 32),
+      hotelName: sanitizeNfcNoNetText(body?.hotelName || '', 160),
+      notes: messageText,
+      summary: messageText,
+      pageUrl: sanitizeOpsText(body?.pageUrl || '', 240),
+      ownerTeam: slaPlan.ownerTeam,
+      ownerLabel: slaPlan.ownerLabel,
+      assignedOwnerEmail: slaPlan.assignedOwnerEmail,
+      assignedSalesEmail: slaPlan.ownerTeam === 'sales' ? slaPlan.assignedOwnerEmail : '',
+      targetRole: slaPlan.targetRole,
+      recipientKey: slaPlan.recipientKey,
+      slaMinutes: slaPlan.slaMinutes,
+      slaDueAt: slaPlan.slaDueAt,
+      claimedByEmail: '',
+      claimedByName: '',
+      claimedAt: '',
+      publicReplies: [],
+      internalNotes: [],
+      notificationId,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ipHash
+    };
+
+    try {
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        tx.set('portal_support_requests', docId, supportDoc);
+        // Strictly ONE bell notification to ONE single owner/recipientKey (ZERO duplicates)
+        writeDeterministicNotificationInTx(tx, {
+          dataEnv,
+          eventId: docId,
+          recipientKey: slaPlan.recipientKey,
+          eventType: 'support_intake',
+          targetEmail: slaPlan.assignedOwnerEmail,
+          targetRole: slaPlan.assignedOwnerEmail ? '' : slaPlan.targetRole,
+          audience: 'internal',
+          internalOnly: true,
+          requestId: docId,
+          channel: 'web',
+          title: `Góp ý & hỗ trợ · ${requestCode}`,
+          message: sanitizeNfcNoNetText(`${senderName || 'CTV'}: ${title || messageText}`, 240),
+          linkUrl,
+          actor: { email: ctvEmail, name: senderName },
+          nowIso
+        });
+      }, { fetcher });
+    } catch (txErr) {
+      if (txErr?.status === 404 && String(txErr?.message || '').startsWith('FS_BEGIN_TX_FAILED')) {
+        await fsPatchDoc(env, saToken, 'portal_support_requests', docId, supportDoc, null, fetcher);
+        await fsPatchDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
+          notificationId,
+          dataEnv,
+          eventId: docId,
+          type: 'support_intake',
+          kind: 'support_intake',
+          audience: 'internal',
+          internalOnly: true,
+          requestId: docId,
+          channel: 'web',
+          title: `Góp ý & hỗ trợ · ${requestCode}`,
+          message: sanitizeNfcNoNetText(`${senderName || 'CTV'}: ${title || messageText}`, 240),
+          targetEmail: slaPlan.assignedOwnerEmail,
+          targetRole: slaPlan.assignedOwnerEmail ? '' : slaPlan.targetRole,
+          actorEmail: ctvEmail,
+          actorName: senderName,
+          isRead: false,
+          readBy: [],
+          linkUrl,
+          createdAt: nowIso
+        }, null, fetcher).catch(() => null);
+      } else {
+        return jsonResponse({ ok: false, error: 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
+      }
+    }
+
+    await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
+
+    return jsonResponse({
+      ok: true,
+      id: docId,
+      requestId: docId,
+      requestCode,
+      requestCategory: 'SUPPORT',
+      category,
+      typeId: slaPlan.typeId,
+      dataEnv,
+      ownerTeam: slaPlan.ownerTeam,
+      ownerLabel: slaPlan.ownerLabel,
+      assignedOwnerEmail: slaPlan.assignedOwnerEmail,
+      targetRole: slaPlan.targetRole,
+      slaMinutes: slaPlan.slaMinutes,
+      slaDueAt: slaPlan.slaDueAt,
+      notificationId,
+      bellNotified: true,
+      linkUrl,
+      createdAt: nowIso
+    }, 201, corsHeaders);
   }
 
   // 2. Verify Turnstile unless caller presents a valid Bearer ID token (and block locked accounts immediately)
@@ -320,20 +769,18 @@ export async function onRequestPost(context) {
   } else {
     const bearer = authHdr.slice(7).trim();
     if (bearer.split('.').length === 3 && env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY) {
-      try { jwtPayload = b64uDecodeJson(bearer.split('.')[1]); } catch {}
-      if (jwtPayload && (jwtPayload.email || jwtPayload.sub)) {
-        const lockCheck = await assertNotLoginLockedEdge(
-          env,
-          { email: jwtPayload.email, uid: jwtPayload.sub, iatSec: jwtPayload.iat, bypassCache: true },
-          fetcher
+      const strictRes = await verifyStrictFirebaseBearer(request, env, { fetcher, bypassLockCache: true });
+      if (strictRes.ok) {
+        jwtPayload = strictRes.verified;
+      } else if (strictRes.error === 'ACCOUNT_LOGIN_LOCKED') {
+        return jsonResponse(
+          { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: strictRes.message },
+          403,
+          strictRes.clearCookieHeader ? { ...corsHeaders, 'Set-Cookie': strictRes.clearCookieHeader } : corsHeaders
         );
-        if (lockCheck.locked) {
-          return jsonResponse(
-            { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
-            403,
-            { ...corsHeaders, 'Set-Cookie': lockCheck.clearCookieHeader }
-          );
-        }
+      } else {
+        // Reject forged 3-part JWTs cleanly with 401
+        return jsonResponse({ ok: false, error: strictRes.error || 'INVALID_AUTH_TOKEN', message: strictRes.message || 'Phiên đăng nhập không hợp lệ.' }, 401, corsHeaders);
       }
     }
   }
