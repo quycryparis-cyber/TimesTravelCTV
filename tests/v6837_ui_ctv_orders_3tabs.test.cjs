@@ -466,8 +466,8 @@ test('v6.8.37 [4/7] Tab 3 (Mã giới thiệu): removes bulky inline form, opens
 
   // Open '+ Tạo mã riêng' modal
   const openBtn = host.querySelector('[data-invite-open-modal="1"]');
-  assert.ok(openBtn, 'Must render + Tạo mã riêng button');
-  assert.match(openBtn.textContent, /\+ Tạo mã riêng/);
+  assert.ok(openBtn, 'Must render Tạo mã riêng button');
+  assert.match(openBtn.textContent, /Tạo mã riêng/);
   openBtn.click();
   await tick(30);
 

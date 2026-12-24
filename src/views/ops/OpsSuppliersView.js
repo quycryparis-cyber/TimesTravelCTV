@@ -126,6 +126,88 @@ export const SUPPLIER_4TAB_TARGETS = Object.freeze([
   { key: 'NCC_CHUA_CO_GIA', tabName: 'NCC CHƯA CÓ GIÁ', gid: '2026122206' }
 ]);
 
+export const SUPPLIER_FUND_DEFAULT_UNVERIFIED_PROFILES = Object.freeze([
+  Object.freeze({
+    code: 'AG',
+    supplierCode: 'AG',
+    supplierName: 'Thế Giới Vé Rẻ',
+    sheetTab: 'ĐỐI SOÁT AG',
+    bankAccountVerificationStatus: 'PENDING_ACCOUNTANT_VERIFY',
+    bankAccountNumber: '',
+    bankName: '',
+    autoTopupAllowed: false
+  }),
+  Object.freeze({
+    code: 'KK',
+    supplierCode: 'KK',
+    supplierName: 'KKday Việt Nam',
+    sheetTab: 'ĐỐI SOÁT KK',
+    bankAccountVerificationStatus: 'PENDING_ACCOUNTANT_VERIFY',
+    bankAccountNumber: '',
+    bankName: '',
+    autoTopupAllowed: false
+  })
+]);
+
+const SUPPLIER_VOUCHER_HOLD_WARN_MS_UI = 4 * 60 * 60 * 1000;
+
+export function canAccessSupplierFundFinance(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'sales' || persona === 'ctv') return false;
+  if (persona === 'accountant' || persona === 'founder') return true;
+  const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (role === 'sales' || role === 'ctv') return false;
+  if (
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || actor.isStrictAccountant === true
+    || actor.isAccountant === true
+    || actor.isManager === true
+    || actor.canSeeActualPaid === true
+    || ['super_admin', 'founder', 'director', 'agm', 'accountant', 'ops_accountant', 'manager', 'ops_manager', 'ke_toan', 'ketoan'].includes(role)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function formatSupplierVoucherLabel(v = {}) {
+  if (!v || typeof v !== 'object') return '';
+  if (v.displayLabel) return String(v.displayLabel).trim();
+  const code = String(v.voucherCode ?? v.code ?? '').trim();
+  const name = String(v.supplierName || v.supplierTitle || '').trim();
+  if (code && name) return `${code} (${name})`;
+  return code || String(v.voucherKey || v.key || v.id || '');
+}
+
+export function getSupplierVoucherStatusMeta(v = {}, nowMs = Date.now()) {
+  const st = String(v?.status || 'AVAILABLE').trim().toUpperCase();
+  if (st === 'AVAILABLE') return { status: 'AVAILABLE', label: 'Còn trống', cls: 'st-confirmed' };
+  if (st === 'HELD_24H') {
+    const expMs = Number(v?.holdExpiresAtMs) || (v?.holdExpiresAt ? Date.parse(String(v.holdExpiresAt)) : 0);
+    const remaining = Number.isFinite(expMs) && expMs > 0 ? expMs - nowMs : Infinity;
+    const isSoon = v?.isHoldExpiringSoon === true || (remaining > 0 && remaining <= SUPPLIER_VOUCHER_HOLD_WARN_MS_UI);
+    return isSoon
+      ? { status: 'HELD_24H', label: 'Sắp hết hạn giữ', cls: 'st-waiting_supplier', expiringSoon: true }
+      : { status: 'HELD_24H', label: 'Giữ 24h', cls: 'st-waiting_supplier', expiringSoon: false };
+  }
+  if (st === 'ISSUED') return { status: 'ISSUED', label: 'Đã cấp', cls: 'st-confirmed' };
+  if (st === 'USED') return { status: 'USED', label: 'Đã dùng', cls: 'st-draft_unsent' };
+  if (st === 'EXPIRED') return { status: 'EXPIRED', label: 'Hết hạn', cls: 'st-draft_unsent' };
+  if (st === 'CANCELLED') return { status: 'CANCELLED', label: 'Đã hủy', cls: 'st-draft_unsent' };
+  return { status: st, label: st, cls: 'st-draft_unsent' };
+}
+
+function formatFundVnd(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '0đ';
+  const rounded = Math.round(n);
+  const sign = rounded < 0 ? '-' : '';
+  return `${sign}${String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, '.')}đ`;
+}
+
 export function buildLocalSupplierPrefixAudit(list = []) {
   const items = Array.isArray(list) ? list : [];
   const byPrefix = new Map();
@@ -1103,11 +1185,18 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   );
   const canEdit = canManageSuppliers(actor);
   const canSync4TabSheet = canEdit && !isPersonaReadOnly;
+  const canViewFundFinance = canAccessSupplierFundFinance(actor);
+  const canMutateFundFinance = canViewFundFinance && !isPersonaReadOnly;
+  const actorEmailLower = String(actor.email || '').trim().toLowerCase();
+
+  const initialMode = (params?.mode === 'fund_voucher' || params?.subview === 'fund_voucher')
+    ? 'fund_voucher'
+    : (params?.mode === 'ambiguous'
+      ? 'ambiguous'
+      : (params?.mode === 'commit_2027' ? 'commit_2027' : 'directory'));
 
   const state = {
-    mode: params?.mode === 'ambiguous'
-      ? 'ambiguous'
-      : (params?.mode === 'commit_2027' ? 'commit_2027' : 'directory'),
+    mode: initialMode,
     q: String(params?.q || ''),
     serviceType: String(params?.serviceType || 'all'),
     verifyFilter: String(params?.verifyFilter || 'all'),
@@ -1116,7 +1205,27 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     commitSubTab: 'summary',
     commitUnitFilter: 'all',
     commitQuery: '',
+    fundVoucherTab: canViewFundFinance
+      ? (params?.fundTab === 'voucher' ? 'voucher' : 'money_fund')
+      : 'voucher',
+    sfvQuery: '',
+    sfvFundType: 'all',
+    sfvStatus: 'all',
+    sfvVoucherQuery: '',
+    sfvVoucherStatus: 'all',
     menuOpen: false
+  };
+
+  let sfvState = {
+    loading: false,
+    loadedOnce: false,
+    error: '',
+    funds: [],
+    unverifiedProfiles: SUPPLIER_FUND_DEFAULT_UNVERIFIED_PROFILES.map((p) => ({ ...p })),
+    commitContracts: [],
+    vouchers: [],
+    sheetSyncPreview: null,
+    sheetSyncLoading: false
   };
 
   const pageState = createOpsPageSizeState({ defaultSize: '10', batchSize: 100 });
@@ -1726,6 +1835,11 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   const commit2027Slot = el(doc, 'div', 'tt-c27-slot');
   commit2027Slot.hidden = true;
   surface.appendChild(commit2027Slot);
+
+  const fundVoucherSlot = el(doc, 'section', 'tt-sfv-slot');
+  fundVoucherSlot.setAttribute('data-supplier-subview', 'fund_voucher');
+  fundVoucherSlot.hidden = true;
+  surface.appendChild(fundVoucherSlot);
 
   const bodySlot = el(doc, 'div', 'tt-sup-body-slot');
   surface.appendChild(bodySlot);
@@ -2404,6 +2518,21 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     });
     modeBar.appendChild(btnCommit2027);
 
+    const btnFundVoucher = el(doc, 'button', `tt-sup-mode-btn${state.mode === 'fund_voucher' ? ' is-active' : ''}`);
+    btnFundVoucher.type = 'button';
+    btnFundVoucher.setAttribute('data-sup-mode', 'fund_voucher');
+    btnFundVoucher.setAttribute('data-supplier-subview-btn', 'fund_voucher');
+    btnFundVoucher.textContent = 'Quỹ & Voucher';
+    btnFundVoucher.addEventListener('click', () => {
+      state.mode = 'fund_voucher';
+      if (!canViewFundFinance) state.fundVoucherTab = 'voucher';
+      renderAll();
+      if (!sfvState.loadedOnce && !sfvState.loading) {
+        loadFundVoucherData();
+      }
+    });
+    modeBar.appendChild(btnFundVoucher);
+
     const btnAmb = el(doc, 'button', `tt-sup-mode-btn${state.mode === 'ambiguous' ? ' is-active' : ''}`);
     btnAmb.type = 'button';
     btnAmb.appendChild(doc.createTextNode('Khớp mơ hồ'));
@@ -3052,6 +3181,1382 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
   }
 
+  /* ==================== v6.8.38 (#2 & #20): QUỸ & VOUCHER SUBVIEW ==================== */
+
+  function mergeUnverifiedProfiles(funds = [], serverUnverified = []) {
+    const byCode = new Map();
+    for (const def of SUPPLIER_FUND_DEFAULT_UNVERIFIED_PROFILES) {
+      byCode.set(def.code, { ...def });
+    }
+    const sources = [
+      ...(Array.isArray(serverUnverified) ? serverUnverified : []),
+      ...(Array.isArray(funds) ? funds.filter((f) => f && ['AG', 'KK'].includes(String(f.supplierCode || f.code || '').toUpperCase())) : [])
+    ];
+    for (const item of sources) {
+      const code = String(item?.code || item?.supplierCode || '').trim().toUpperCase();
+      if (!code) continue;
+      const prev = byCode.get(code) || {
+        code,
+        supplierCode: code,
+        supplierName: item.supplierName || code,
+        sheetTab: item.sheetTab || `ĐỐI SOÁT ${code}`,
+        bankAccountVerificationStatus: 'PENDING_ACCOUNTANT_VERIFY',
+        bankAccountNumber: '',
+        bankName: '',
+        autoTopupAllowed: false
+      };
+      byCode.set(code, {
+        ...prev,
+        ...item,
+        code,
+        supplierCode: code,
+        supplierName: item.supplierName || prev.supplierName,
+        sheetTab: item.sheetTab || prev.sheetTab
+      });
+    }
+    return Array.from(byCode.values());
+  }
+
+  async function loadFundVoucherData() {
+    if (!client) return;
+    sfvState.loading = true;
+    sfvState.error = '';
+    renderFundVoucherPanel();
+    try {
+      const tasks = [];
+      if (canViewFundFinance && typeof client.listSupplierFunds === 'function') {
+        tasks.push(client.listSupplierFunds({}).then((r) => ({ kind: 'funds', res: r })).catch((e) => ({ kind: 'funds', err: e })));
+      }
+      if (canViewFundFinance && typeof client.listCommitPoolContracts === 'function') {
+        tasks.push(client.listCommitPoolContracts({}).then((r) => ({ kind: 'commit', res: r })).catch((e) => ({ kind: 'commit', err: e })));
+      }
+      if (typeof client.listSupplierVouchers === 'function') {
+        tasks.push(client.listSupplierVouchers({}).then((r) => ({ kind: 'vouchers', res: r })).catch((e) => ({ kind: 'vouchers', err: e })));
+      }
+      const results = await Promise.all(tasks);
+      if (destroyed) return;
+      for (const r of results) {
+        if (r.err) continue;
+        if (r.kind === 'funds') {
+          const funds = Array.isArray(r.res?.funds) ? r.res.funds : (Array.isArray(r.res?.items) ? r.res.items : []);
+          sfvState.funds = funds;
+          sfvState.unverifiedProfiles = mergeUnverifiedProfiles(funds, r.res?.unverifiedProfiles || []);
+        } else if (r.kind === 'commit') {
+          sfvState.commitContracts = Array.isArray(r.res?.contracts) ? r.res.contracts : (Array.isArray(r.res?.items) ? r.res.items : []);
+        } else if (r.kind === 'vouchers') {
+          sfvState.vouchers = Array.isArray(r.res?.vouchers) ? r.res.vouchers : (Array.isArray(r.res?.items) ? r.res.items : []);
+        }
+      }
+      sfvState.loading = false;
+      sfvState.loadedOnce = true;
+      renderFundVoucherPanel();
+    } catch (err) {
+      if (destroyed) return;
+      sfvState.loading = false;
+      sfvState.loadedOnce = true;
+      sfvState.error = err?.message || 'Không thể tải dữ liệu Quỹ & Voucher.';
+      renderFundVoucherPanel();
+    }
+  }
+
+  function openTopupSupplierFundModal(prefill = {}) {
+    if (!canMutateFundFinance) return;
+    const { modal, mBody, mFoot } = buildModalShell('Nạp quỹ Nhà cung cấp');
+    modal.setAttribute('data-sfv-modal', 'topup');
+
+    const supCodeInp = doc.createElement('input');
+    supCodeInp.type = 'text';
+    supCodeInp.className = 'tt-ol-input';
+    supCodeInp.placeholder = 'VD: AG, KK, KS001';
+    supCodeInp.value = String(prefill.supplierCode || '');
+    supCodeInp.setAttribute('data-sfv-field', 'supplierCode');
+
+    const amtInp = doc.createElement('input');
+    amtInp.type = 'number';
+    amtInp.min = '1';
+    amtInp.className = 'tt-ol-input';
+    amtInp.placeholder = 'VD: 10000000';
+    amtInp.setAttribute('data-sfv-field', 'amountVnd');
+
+    const proofInp = doc.createElement('input');
+    proofInp.type = 'text';
+    proofInp.className = 'tt-ol-input';
+    proofInp.placeholder = 'Đường dẫn ảnh UNC / mã chứng từ đính kèm (tùy chọn)';
+    proofInp.setAttribute('data-sfv-field', 'receiptUrl');
+
+    const noteInp = doc.createElement('textarea');
+    noteInp.className = 'tt-ol-textarea';
+    noteInp.rows = 2;
+    noteInp.placeholder = 'Nội dung nạp quỹ...';
+    noteInp.setAttribute('data-sfv-field', 'note');
+
+    const addF = (lbl, node) => {
+      const w = el(doc, 'label', 'tt-ol-field');
+      w.append(el(doc, 'span', 'tt-ol-label', lbl), node);
+      mBody.appendChild(w);
+    };
+    addF('Mã NCC / Quỹ *', supCodeInp);
+    addF('Số tiền nạp (VND) *', amtInp);
+    addF('Chứng từ đính kèm (tùy chọn)', proofInp);
+    addF('Ghi chú', noteInp);
+
+    const errBox = el(doc, 'div', 'tt-ol-note-box');
+    errBox.hidden = true;
+    errBox.style.color = '#B91C1C';
+    errBox.setAttribute('data-unverified-bank-alert', 'false');
+    mBody.appendChild(errBox);
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const saveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Xác nhận Nạp quỹ');
+    saveBtn.type = 'button';
+    saveBtn.setAttribute('data-sfv-submit', 'topup');
+    saveBtn.addEventListener('click', async () => {
+      const code = supCodeInp.value.trim().toUpperCase();
+      const amt = Math.round(Number(amtInp.value) || 0);
+      if (!code || amt <= 0) {
+        errBox.textContent = 'Vui lòng nhập Mã NCC và số tiền nạp dương hợp lệ.';
+        errBox.hidden = false;
+        return;
+      }
+      saveBtn.disabled = true;
+      errBox.hidden = true;
+      try {
+        await client.topupSupplierFund({
+          supplierCode: code,
+          fundId: prefill.fundId || code,
+          amountVnd: amt,
+          receiptUrl: proofInp.value.trim(),
+          note: noteInp.value.trim()
+        });
+        toast(`Đã nạp quỹ ${formatFundVnd(amt)} cho ${code}.`, 'success');
+        closeModal();
+        await loadFundVoucherData();
+      } catch (err) {
+        const errCode = String(err?.code || err?.payload?.error || '').toUpperCase();
+        if (errCode === 'UNVERIFIED_SUPPLIER_BANK_PROFILE' || String(err?.message || '').includes('UNVERIFIED_SUPPLIER_BANK_PROFILE')) {
+          errBox.setAttribute('data-unverified-bank-alert', 'true');
+          errBox.textContent = 'Chặn nạp quỹ (UNVERIFIED_SUPPLIER_BANK_PROFILE): Tài khoản ngân hàng NCC chưa được xác minh STK chính thức. Vui lòng hoàn tất bước "Xác minh STK chính thức" trước khi nạp quỹ.';
+        } else {
+          errBox.textContent = err?.message || 'Nạp quỹ thất bại.';
+        }
+        errBox.hidden = false;
+        saveBtn.disabled = false;
+      }
+    });
+    mFoot.append(cancelBtn, saveBtn);
+  }
+
+  function openAllocateSupplierFundModal(prefill = {}) {
+    if (!canMutateFundFinance) return;
+    const { modal, mBody, mFoot } = buildModalShell('Phân bổ Quỹ tiền NCC vào đơn hàng');
+    modal.setAttribute('data-sfv-modal', 'allocate');
+
+    const noteBanner = el(
+      doc,
+      'div',
+      'tt-ol-note-box',
+      'Nghiệp vụ bù trừ nội bộ: Phân bổ từ Quỹ tiền NCC vào đơn hàng KHÔNG sinh sao kê ngân hàng mới (tách riêng 4 nguồn tiền thực).'
+    );
+    noteBanner.setAttribute('data-allocate-no-bank-note', 'true');
+    mBody.appendChild(noteBanner);
+
+    const supCodeInp = doc.createElement('input');
+    supCodeInp.type = 'text';
+    supCodeInp.className = 'tt-ol-input';
+    supCodeInp.placeholder = 'VD: AG, KK, KS001';
+    supCodeInp.value = String(prefill.supplierCode || '');
+    supCodeInp.setAttribute('data-sfv-field', 'supplierCode');
+
+    const orderInp = doc.createElement('input');
+    orderInp.type = 'text';
+    orderInp.className = 'tt-ol-input';
+    orderInp.placeholder = 'VD: TIMESBK0127, TIMESTD0005, TIMESDVL0012';
+    orderInp.setAttribute('data-sfv-field', 'orderCode');
+
+    const amtInp = doc.createElement('input');
+    amtInp.type = 'number';
+    amtInp.min = '1';
+    amtInp.className = 'tt-ol-input';
+    amtInp.placeholder = 'VD: 2000000';
+    amtInp.setAttribute('data-sfv-field', 'amountVnd');
+
+    const noteInp = doc.createElement('textarea');
+    noteInp.className = 'tt-ol-textarea';
+    noteInp.rows = 2;
+    noteInp.placeholder = 'Ghi chú bù trừ quỹ NCC...';
+    noteInp.setAttribute('data-sfv-field', 'note');
+
+    const addF = (lbl, node) => {
+      const w = el(doc, 'label', 'tt-ol-field');
+      w.append(el(doc, 'span', 'tt-ol-label', lbl), node);
+      mBody.appendChild(w);
+    };
+    addF('Mã NCC / Quỹ *', supCodeInp);
+    addF('Mã đơn phân bổ (orderCode) *', orderInp);
+    addF('Số tiền phân bổ (VND) *', amtInp);
+    addF('Ghi chú bù trừ', noteInp);
+
+    const errBox = el(doc, 'div', 'tt-ol-note-box');
+    errBox.hidden = true;
+    errBox.style.color = '#B91C1C';
+    mBody.appendChild(errBox);
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const saveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Xác nhận Phân bổ');
+    saveBtn.type = 'button';
+    saveBtn.setAttribute('data-sfv-submit', 'allocate');
+    saveBtn.addEventListener('click', async () => {
+      const code = supCodeInp.value.trim().toUpperCase();
+      const orderCode = orderInp.value.trim().toUpperCase();
+      const amt = Math.round(Number(amtInp.value) || 0);
+      if (!code || !orderCode || amt <= 0) {
+        errBox.textContent = 'Vui lòng nhập đầy đủ Mã NCC, Mã đơn và số tiền dương hợp lệ.';
+        errBox.hidden = false;
+        return;
+      }
+      saveBtn.disabled = true;
+      errBox.hidden = true;
+      try {
+        await client.allocateSupplierFund({
+          supplierCode: code,
+          fundId: prefill.fundId || code,
+          orderCode,
+          amountVnd: amt,
+          note: noteInp.value.trim()
+        });
+        toast(`Đã phân bổ ${formatFundVnd(amt)} từ quỹ ${code} cho đơn ${orderCode}.`, 'success');
+        closeModal();
+        await loadFundVoucherData();
+      } catch (err) {
+        errBox.textContent = err?.message || 'Phân bổ quỹ thất bại.';
+        errBox.hidden = false;
+        saveBtn.disabled = false;
+      }
+    });
+    mFoot.append(cancelBtn, saveBtn);
+  }
+
+  function openVerifySupplierBankModal(profile) {
+    if (!canMutateFundFinance || !profile) return;
+    const { modal, mBody, mFoot } = buildModalShell(`Xác minh STK chính thức · ${profile.sheetTab || profile.code}`);
+    modal.setAttribute('data-sfv-modal', 'verify-bank');
+
+    mBody.appendChild(
+      el(
+        doc,
+        'div',
+        'tt-ol-note-box',
+        `${profile.sheetTab || profile.code} (${profile.supplierName || profile.code}): Tên thụ hưởng trùng chỉ gợi ý — không tự nạp quỹ. Kế toán nhập đúng số tài khoản ngân hàng chính thức để mở khóa nạp quỹ.`
+      )
+    );
+
+    const bankNameInp = doc.createElement('input');
+    bankNameInp.type = 'text';
+    bankNameInp.className = 'tt-ol-input';
+    bankNameInp.placeholder = 'VD: Vietcombank / Techcombank';
+    bankNameInp.value = String(profile.bankName || '');
+    bankNameInp.setAttribute('data-sfv-field', 'bankName');
+
+    const bankAccInp = doc.createElement('input');
+    bankAccInp.type = 'text';
+    bankAccInp.className = 'tt-ol-input';
+    bankAccInp.placeholder = 'Nhập số tài khoản ngân hàng chính thức';
+    bankAccInp.value = String(profile.bankAccountNumber || '');
+    bankAccInp.setAttribute('data-sfv-field', 'bankAccountNumber');
+
+    const holderInp = doc.createElement('input');
+    holderInp.type = 'text';
+    holderInp.className = 'tt-ol-input';
+    holderInp.placeholder = 'Tên chủ tài khoản chính thức';
+    holderInp.value = String(profile.accountHolder || profile.supplierName || '');
+    holderInp.setAttribute('data-sfv-field', 'accountHolder');
+
+    const addF = (lbl, node) => {
+      const w = el(doc, 'label', 'tt-ol-field');
+      w.append(el(doc, 'span', 'tt-ol-label', lbl), node);
+      mBody.appendChild(w);
+    };
+    addF('Ngân hàng *', bankNameInp);
+    addF('Số tài khoản chính thức *', bankAccInp);
+    addF('Chủ tài khoản', holderInp);
+
+    const errBox = el(doc, 'div', 'tt-ol-note-box');
+    errBox.hidden = true;
+    errBox.style.color = '#B91C1C';
+    mBody.appendChild(errBox);
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const saveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Xác minh STK chính thức');
+    saveBtn.type = 'button';
+    saveBtn.setAttribute('data-sfv-submit', 'verify-bank');
+    saveBtn.addEventListener('click', async () => {
+      const bankName = bankNameInp.value.trim();
+      const bankAccountNumber = bankAccInp.value.trim();
+      if (!bankName || !bankAccountNumber) {
+        errBox.textContent = 'Vui lòng nhập đầy đủ Tên ngân hàng và Số tài khoản chính thức.';
+        errBox.hidden = false;
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        await client.verifySupplierFundBank({
+          supplierCode: profile.code || profile.supplierCode,
+          bankName,
+          bankAccountNumber,
+          accountHolder: holderInp.value.trim()
+        });
+        toast(`Đã xác minh STK chính thức cho ${profile.sheetTab || profile.code}.`, 'success');
+        closeModal();
+        await loadFundVoucherData();
+      } catch (err) {
+        errBox.textContent = err?.message || 'Xác minh STK thất bại.';
+        errBox.hidden = false;
+        saveBtn.disabled = false;
+      }
+    });
+    mFoot.append(cancelBtn, saveBtn);
+  }
+
+  function openSaveCommitContractModal(existing = null) {
+    if (!canMutateFundFinance) return;
+    const isEdit = Boolean(existing);
+    const { modal, mBody, mFoot } = buildModalShell(isEdit ? `Sửa HĐ Commit · ${existing.contractId || ''}` : 'Tạo / Sửa Hợp đồng Commit');
+    modal.setAttribute('data-sfv-modal', 'commit-contract');
+
+    const contractIdInp = doc.createElement('input');
+    contractIdInp.type = 'text';
+    contractIdInp.className = 'tt-ol-input';
+    contractIdInp.placeholder = 'VD: CP2027-KS001';
+    contractIdInp.value = String(existing?.contractId || existing?.contractCode || '');
+    contractIdInp.setAttribute('data-sfv-field', 'contractId');
+
+    const supCodeInp = doc.createElement('input');
+    supCodeInp.type = 'text';
+    supCodeInp.className = 'tt-ol-input';
+    supCodeInp.placeholder = 'VD: KS001';
+    supCodeInp.value = String(existing?.supplierCode || '');
+    supCodeInp.setAttribute('data-sfv-field', 'supplierCode');
+
+    const supNameInp = doc.createElement('input');
+    supNameInp.type = 'text';
+    supNameInp.className = 'tt-ol-input';
+    supNameInp.placeholder = 'Tên khách sạn / Nhà cung cấp';
+    supNameInp.value = String(existing?.supplierName || '');
+    supNameInp.setAttribute('data-sfv-field', 'supplierName');
+
+    const targetInp = doc.createElement('input');
+    targetInp.type = 'number';
+    targetInp.min = '0';
+    targetInp.className = 'tt-ol-input';
+    targetInp.placeholder = 'VD: 500000000';
+    targetInp.value = existing?.targetVnd ? String(existing.targetVnd) : '';
+    targetInp.setAttribute('data-sfv-field', 'targetVnd');
+
+    const noteInp = doc.createElement('textarea');
+    noteInp.className = 'tt-ol-textarea';
+    noteInp.rows = 2;
+    noteInp.value = String(existing?.note || '');
+    noteInp.setAttribute('data-sfv-field', 'note');
+
+    const addF = (lbl, node) => {
+      const w = el(doc, 'label', 'tt-ol-field');
+      w.append(el(doc, 'span', 'tt-ol-label', lbl), node);
+      mBody.appendChild(w);
+    };
+    addF('Mã hợp đồng Commit *', contractIdInp);
+    addF('Mã NCC *', supCodeInp);
+    addF('Tên NCC', supNameInp);
+    addF('Tổng cọc mục tiêu (VND)', targetInp);
+    addF('Ghi chú điều khoản hợp đồng', noteInp);
+
+    const errBox = el(doc, 'div', 'tt-ol-note-box');
+    errBox.hidden = true;
+    errBox.style.color = '#B91C1C';
+    mBody.appendChild(errBox);
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const saveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Lưu HĐ Commit');
+    saveBtn.type = 'button';
+    saveBtn.setAttribute('data-sfv-submit', 'commit-contract');
+    saveBtn.addEventListener('click', async () => {
+      const supCode = supCodeInp.value.trim().toUpperCase();
+      if (!supCode) {
+        errBox.textContent = 'Vui lòng nhập Mã NCC cho hợp đồng Commit.';
+        errBox.hidden = false;
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        await client.saveCommitPoolContract({
+          contractId: contractIdInp.value.trim().toUpperCase(),
+          supplierCode: supCode,
+          supplierName: supNameInp.value.trim(),
+          targetVnd: Math.max(0, Math.round(Number(targetInp.value) || 0)),
+          note: noteInp.value.trim()
+        });
+        toast(`Đã lưu HĐ Commit cho ${supCode}.`, 'success');
+        closeModal();
+        await loadFundVoucherData();
+      } catch (err) {
+        errBox.textContent = err?.message || 'Lưu hợp đồng Commit thất bại.';
+        errBox.hidden = false;
+        saveBtn.disabled = false;
+      }
+    });
+    mFoot.append(cancelBtn, saveBtn);
+  }
+
+  function openRecordCommitContributionModal(prefillContract = null) {
+    if (!canMutateFundFinance) return;
+    const { modal, mBody, mFoot } = buildModalShell('Ghi nhận góp / hoàn / cấn trừ Cọc Commit');
+    modal.setAttribute('data-sfv-modal', 'commit-contribution');
+
+    const contractIdInp = doc.createElement('input');
+    contractIdInp.type = 'text';
+    contractIdInp.className = 'tt-ol-input';
+    contractIdInp.placeholder = 'VD: CP01';
+    contractIdInp.value = String(prefillContract?.contractId || '');
+    contractIdInp.setAttribute('data-commit-field', 'contractId');
+
+    const partnerInp = doc.createElement('input');
+    partnerInp.type = 'text';
+    partnerInp.className = 'tt-ol-input';
+    partnerInp.placeholder = 'Tên đối tác góp cọc (VD: Công ty ABC / Times Travel)';
+    partnerInp.setAttribute('data-commit-field', 'partnerName');
+
+    const modeSel = doc.createElement('select');
+    modeSel.className = 'tt-ol-select';
+    modeSel.setAttribute('data-commit-field', 'mode');
+    [
+      { value: 'VIA_COMPANY_BANK', label: 'Góp qua TK công ty' },
+      { value: 'DIRECT_TO_SUPPLIER', label: 'Góp thẳng NCC (0 dòng tiền công ty ảo)' }
+    ].forEach((m) => {
+      const o = doc.createElement('option');
+      o.value = m.value;
+      o.textContent = m.label;
+      modeSel.appendChild(o);
+    });
+
+    const modeHint = el(doc, 'div', 'tt-ol-note-box');
+    modeHint.setAttribute('data-commit-mode-hint', 'true');
+    const syncModeHint = () => {
+      modeHint.textContent = modeSel.value === 'DIRECT_TO_SUPPLIER'
+        ? 'Góp thẳng NCC: 0 dòng tiền công ty ảo — chỉ ghi nhận sổ theo dõi cọc NCC, KHÔNG sinh sao kê ngân hàng công ty.'
+        : 'Góp qua TK công ty: Ghi nhận dòng tiền thật qua tài khoản ngân hàng công ty & liên kết đối soát.';
+    };
+    modeSel.addEventListener('change', syncModeHint);
+    syncModeHint();
+
+    const txKindSel = doc.createElement('select');
+    txKindSel.className = 'tt-ol-select';
+    txKindSel.setAttribute('data-commit-field', 'txKind');
+    [
+      { value: 'CONTRIBUTE', label: 'Góp cọc (CONTRIBUTE)' },
+      { value: 'PARTIAL_REFUND', label: 'Hoàn cọc một phần (PARTIAL_REFUND)' },
+      { value: 'OFFSET_BOOKING', label: 'Cấn trừ booking (OFFSET_BOOKING)' },
+      { value: 'NON_REFUNDABLE_FORFEITED', label: 'Không hoàn lại / Mất cọc (NON_REFUNDABLE_FORFEITED)' }
+    ].forEach((k) => {
+      const o = doc.createElement('option');
+      o.value = k.value;
+      o.textContent = k.label;
+      txKindSel.appendChild(o);
+    });
+
+    const amtInp = doc.createElement('input');
+    amtInp.type = 'number';
+    amtInp.min = '1';
+    amtInp.className = 'tt-ol-input';
+    amtInp.placeholder = 'VD: 50000000';
+    amtInp.setAttribute('data-commit-field', 'amountVnd');
+
+    const orderInp = doc.createElement('input');
+    orderInp.type = 'text';
+    orderInp.className = 'tt-ol-input';
+    orderInp.placeholder = 'Mã đơn nếu cấn trừ booking (tùy chọn)';
+    orderInp.setAttribute('data-commit-field', 'orderCode');
+
+    const addF = (lbl, node) => {
+      const w = el(doc, 'label', 'tt-ol-field');
+      w.append(el(doc, 'span', 'tt-ol-label', lbl), node);
+      mBody.appendChild(w);
+    };
+    addF('Mã HĐ Commit *', contractIdInp);
+    addF('Đối tác góp cọc *', partnerInp);
+    addF('Mô hình dòng tiền *', modeSel);
+    mBody.appendChild(modeHint);
+    addF('Loại xử lý *', txKindSel);
+    addF('Số tiền (VND) *', amtInp);
+    addF('Mã đơn cấn trừ (nếu có)', orderInp);
+
+    const errBox = el(doc, 'div', 'tt-ol-note-box');
+    errBox.hidden = true;
+    errBox.style.color = '#B91C1C';
+    mBody.appendChild(errBox);
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const saveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Lưu ghi nhận Commit');
+    saveBtn.type = 'button';
+    saveBtn.setAttribute('data-sfv-submit', 'commit-contribution');
+    saveBtn.addEventListener('click', async () => {
+      const contractId = contractIdInp.value.trim().toUpperCase();
+      const partnerName = partnerInp.value.trim();
+      const amountVnd = Math.round(Number(amtInp.value) || 0);
+      if (!contractId || !partnerName || amountVnd <= 0) {
+        errBox.textContent = 'Vui lòng nhập đầy đủ Mã HĐ Commit, Đối tác góp cọc và số tiền dương.';
+        errBox.hidden = false;
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        await client.recordCommitPoolContribution({
+          contractId,
+          partnerName,
+          mode: modeSel.value,
+          txKind: txKindSel.value,
+          settlementOutcome: txKindSel.value,
+          amountVnd,
+          orderCode: orderInp.value.trim().toUpperCase()
+        });
+        toast(`Đã ghi nhận ${txKindSel.value} (${formatFundVnd(amountVnd)}) cho HĐ ${contractId}.`, 'success');
+        closeModal();
+        await loadFundVoucherData();
+      } catch (err) {
+        errBox.textContent = err?.message || 'Ghi nhận Cọc Commit thất bại.';
+        errBox.hidden = false;
+        saveBtn.disabled = false;
+      }
+    });
+    mFoot.append(cancelBtn, saveBtn);
+  }
+
+  function openImportSupplierVouchersModal() {
+    if (!canMutateFundFinance) return;
+    const { modal, mBody, mFoot } = buildModalShell('Nhập mã / lô Voucher NCC');
+    modal.setAttribute('data-sfv-modal', 'import-vouchers');
+
+    mBody.appendChild(
+      el(
+        doc,
+        'div',
+        'tt-ol-note-box',
+        'Hệ thống giữ nguyên 100% số 0 ở đầu mã Voucher (VD: 001234 -> 001234, tuyệt đối không ép kiểu số). Giá mua/NET chỉ hiển thị cho Kế toán / Quản trị / Founder.'
+      )
+    );
+
+    const supCodeInp = doc.createElement('input');
+    supCodeInp.type = 'text';
+    supCodeInp.className = 'tt-ol-input';
+    supCodeInp.placeholder = 'VD: KS001';
+    supCodeInp.setAttribute('data-sfv-field', 'supplierCode');
+
+    const supNameInp = doc.createElement('input');
+    supNameInp.type = 'text';
+    supNameInp.className = 'tt-ol-input';
+    supNameInp.placeholder = 'VD: Vinpearl Phú Quốc';
+    supNameInp.setAttribute('data-sfv-field', 'supplierName');
+
+    const buyPriceInp = doc.createElement('input');
+    buyPriceInp.type = 'number';
+    buyPriceInp.min = '0';
+    buyPriceInp.className = 'tt-ol-input';
+    buyPriceInp.placeholder = 'VD: 2500000';
+    buyPriceInp.setAttribute('data-sfv-field', 'buyPriceVnd');
+
+    const codesArea = doc.createElement('textarea');
+    codesArea.className = 'tt-ol-textarea';
+    codesArea.rows = 4;
+    codesArea.placeholder = 'Mỗi dòng 1 mã Voucher (giữ số 0 ở đầu):\n001234\n001235';
+    codesArea.setAttribute('data-sfv-field', 'codes');
+
+    const addF = (lbl, node) => {
+      const w = el(doc, 'label', 'tt-ol-field');
+      w.append(el(doc, 'span', 'tt-ol-label', lbl), node);
+      mBody.appendChild(w);
+    };
+    addF('Mã NCC *', supCodeInp);
+    addF('Tên NCC *', supNameInp);
+    addF('Giá mua / NET (VND)', buyPriceInp);
+    addF('Danh sách mã Voucher *', codesArea);
+
+    const errBox = el(doc, 'div', 'tt-ol-note-box');
+    errBox.hidden = true;
+    errBox.style.color = '#B91C1C';
+    mBody.appendChild(errBox);
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const saveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Nhập lô Voucher');
+    saveBtn.type = 'button';
+    saveBtn.setAttribute('data-sfv-submit', 'import-vouchers');
+    saveBtn.addEventListener('click', async () => {
+      const supplierCode = supCodeInp.value.trim().toUpperCase();
+      const supplierName = supNameInp.value.trim();
+      // Preserve leading zeros 100% as strings
+      const codes = String(codesArea.value || '')
+        .split(/[\r\n,;]+/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+      if (!supplierCode || !codes.length) {
+        errBox.textContent = 'Vui lòng nhập Mã NCC và ít nhất 1 mã Voucher.';
+        errBox.hidden = false;
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        await client.importSupplierVouchers({
+          supplierCode,
+          supplierName,
+          codes,
+          buyPriceVnd: Math.max(0, Math.round(Number(buyPriceInp.value) || 0))
+        });
+        toast(`Đã nhập ${codes.length} mã Voucher cho ${supplierCode}.`, 'success');
+        closeModal();
+        await loadFundVoucherData();
+      } catch (err) {
+        errBox.textContent = err?.message || 'Nhập mã Voucher thất bại.';
+        errBox.hidden = false;
+        saveBtn.disabled = false;
+      }
+    });
+    mFoot.append(cancelBtn, saveBtn);
+  }
+
+  function openIssueVoucherModal(voucher) {
+    if (!canMutateFundFinance || !voucher) return;
+    const vKey = String(voucher.voucherKey || voucher.key || voucher.id || '');
+    const { modal, mBody, mFoot } = buildModalShell(`Cấp mã Voucher vào đơn · ${formatSupplierVoucherLabel(voucher)}`);
+    modal.setAttribute('data-sfv-modal', 'issue-voucher');
+
+    const orderInp = doc.createElement('input');
+    orderInp.type = 'text';
+    orderInp.className = 'tt-ol-input';
+    orderInp.placeholder = 'VD: TIMESBK0127';
+    orderInp.value = String(voucher.heldOrderCode || voucher.orderCode || '');
+    orderInp.setAttribute('data-sfv-field', 'orderCode');
+
+    const wrap = el(doc, 'label', 'tt-ol-field');
+    wrap.append(el(doc, 'span', 'tt-ol-label', 'Mã đơn cần cấp Voucher *'), orderInp);
+    mBody.appendChild(wrap);
+
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const saveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Xác nhận Cấp mã');
+    saveBtn.type = 'button';
+    saveBtn.setAttribute('data-sfv-submit', 'issue-voucher');
+    saveBtn.addEventListener('click', async () => {
+      const orderCode = orderInp.value.trim().toUpperCase();
+      if (!orderCode) {
+        toast('Vui lòng nhập mã đơn hàng cần cấp Voucher.', 'warning');
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        await client.issueSupplierVoucher({ voucherKey: vKey, orderCode });
+        toast(`Đã cấp mã ${formatSupplierVoucherLabel(voucher)} vào đơn ${orderCode}.`, 'success');
+        closeModal();
+        await loadFundVoucherData();
+      } catch (err) {
+        toast(err?.message || 'Cấp mã Voucher thất bại.', 'error');
+        saveBtn.disabled = false;
+      }
+    });
+    mFoot.append(cancelBtn, saveBtn);
+  }
+
+  function renderFundVoucherPanel() {
+    fundVoucherSlot.innerHTML = '';
+    if (state.mode !== 'fund_voucher') {
+      fundVoucherSlot.hidden = true;
+      return;
+    }
+    fundVoucherSlot.hidden = false;
+
+    const activeSubTab = canViewFundFinance ? state.fundVoucherTab : 'voucher';
+    fundVoucherSlot.setAttribute('data-active-fund-voucher-tab', activeSubTab);
+    if (!canViewFundFinance) {
+      fundVoucherSlot.setAttribute('data-sales-safe-voucher-mode', 'true');
+    } else {
+      fundVoucherSlot.removeAttribute('data-sales-safe-voucher-mode');
+    }
+
+    const panel = el(doc, 'div', 'tt-c27-panel');
+
+    // Header + 2 subtabs (Quỹ tiền | Voucher) — Quỹ tiền strictly HIDDEN for Sales
+    const headRow = el(doc, 'div', 'tt-c27-head');
+    const headLeft = el(doc, 'div', 'tt-c27-head-left');
+    headLeft.appendChild(el(doc, 'h2', 'tt-c27-title', 'Quỹ & Voucher Nhà cung cấp'));
+    headLeft.appendChild(
+      el(
+        doc,
+        'div',
+        'tt-c27-subtitle',
+        canViewFundFinance
+          ? 'Quản lý Quỹ tiền NCC (AG/KK chờ xác minh STK), Cọc hợp đồng Commit và Kho Voucher NCC dùng chung.'
+          : 'Chế độ Sales chọn mã an toàn — chỉ hiển thị mã Voucher Còn trống và mã bạn đang giữ.'
+      )
+    );
+    headRow.appendChild(headLeft);
+
+    const refreshBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', sfvState.loading ? 'Đang tải...' : 'Làm mới');
+    refreshBtn.type = 'button';
+    refreshBtn.disabled = sfvState.loading;
+    refreshBtn.addEventListener('click', () => loadFundVoucherData());
+    headRow.appendChild(refreshBtn);
+    panel.appendChild(headRow);
+
+    const subTabRow = el(doc, 'div', 'tt-c27-subtabs');
+    subTabRow.setAttribute('role', 'tablist');
+    if (canViewFundFinance) {
+      const moneyTabBtn = el(
+        doc,
+        'button',
+        `tt-c27-subtab${activeSubTab === 'money_fund' ? ' is-active' : ''}`,
+        'Quỹ tiền'
+      );
+      moneyTabBtn.type = 'button';
+      moneyTabBtn.setAttribute('role', 'tab');
+      moneyTabBtn.setAttribute('data-fund-voucher-tab', 'money_fund');
+      moneyTabBtn.setAttribute('aria-selected', activeSubTab === 'money_fund' ? 'true' : 'false');
+      moneyTabBtn.addEventListener('click', () => {
+        state.fundVoucherTab = 'money_fund';
+        renderFundVoucherPanel();
+      });
+      subTabRow.appendChild(moneyTabBtn);
+    }
+
+    const voucherTabBtn = el(
+      doc,
+      'button',
+      `tt-c27-subtab${activeSubTab === 'voucher' ? ' is-active' : ''}`,
+      'Voucher'
+    );
+    voucherTabBtn.type = 'button';
+    voucherTabBtn.setAttribute('role', 'tab');
+    voucherTabBtn.setAttribute('data-fund-voucher-tab', 'voucher');
+    voucherTabBtn.setAttribute('aria-selected', activeSubTab === 'voucher' ? 'true' : 'false');
+    voucherTabBtn.addEventListener('click', () => {
+      state.fundVoucherTab = 'voucher';
+      renderFundVoucherPanel();
+    });
+    subTabRow.appendChild(voucherTabBtn);
+    panel.appendChild(subTabRow);
+
+    if (sfvState.error) {
+      const errDiv = el(doc, 'div', 'tt-ol-note-box', sfvState.error);
+      errDiv.style.color = '#B91C1C';
+      panel.appendChild(errDiv);
+    }
+
+    // ================= SUB-TAB 1: QUỸ TIỀN (STRICTLY FINANCE/ADMIN/FOUNDER ONLY) =================
+    if (activeSubTab === 'money_fund' && canViewFundFinance) {
+      const moneyWrap = el(doc, 'div', 'tt-sfv-money-wrap');
+      moneyWrap.setAttribute('data-sfv-panel', 'money_fund');
+
+      // Primary actions bar: Nạp quỹ | Phân bổ | Xem trước đồng bộ 2 tab dùng chung
+      const actBar = el(doc, 'div', 'tt-ol-head-actions');
+      actBar.style.flexWrap = 'wrap';
+      actBar.style.gap = '8px';
+      actBar.style.marginBottom = '10px';
+
+      const topupBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Nạp quỹ');
+      topupBtn.type = 'button';
+      topupBtn.disabled = !canMutateFundFinance;
+      topupBtn.setAttribute('data-sfv-action', 'open-topup');
+      topupBtn.addEventListener('click', () => openTopupSupplierFundModal());
+
+      const allocBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Phân bổ');
+      allocBtn.type = 'button';
+      allocBtn.disabled = !canMutateFundFinance;
+      allocBtn.setAttribute('data-sfv-action', 'open-allocate');
+      allocBtn.addEventListener('click', () => openAllocateSupplierFundModal());
+
+      const previewSheetBtn = el(
+        doc,
+        'button',
+        'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+        sfvState.sheetSyncLoading
+          ? 'Đang xem trước...'
+          : 'Xem trước đồng bộ 2 tab dùng chung (KHO VOUCHER NCC / PHÂN BỔ QUỸ NCC)'
+      );
+      previewSheetBtn.type = 'button';
+      previewSheetBtn.disabled = sfvState.sheetSyncLoading;
+      previewSheetBtn.setAttribute('data-sfv-action', 'preview-sheet-sync');
+      previewSheetBtn.addEventListener('click', async () => {
+        if (!client || typeof client.previewSupplierFundSheetSync !== 'function') return;
+        sfvState.sheetSyncLoading = true;
+        renderFundVoucherPanel();
+        try {
+          const res = await client.previewSupplierFundSheetSync({});
+          if (destroyed) return;
+          sfvState.sheetSyncPreview = res || { ok: true };
+          toast('Đã tải xem trước đồng bộ 2 tab KHO VOUCHER NCC & PHÂN BỔ QUỸ NCC.', 'success');
+        } catch (err) {
+          toast(err?.message || 'Xem trước đồng bộ thất bại.', 'error');
+        } finally {
+          sfvState.sheetSyncLoading = false;
+          if (!destroyed) renderFundVoucherPanel();
+        }
+      });
+
+      actBar.append(topupBtn, allocBtn, previewSheetBtn);
+      moneyWrap.appendChild(actBar);
+
+      if (sfvState.sheetSyncPreview) {
+        const pvBox = el(doc, 'div', 'tt-ol-note-box');
+        pvBox.setAttribute('data-sfv-sheet-sync-preview', 'true');
+        pvBox.style.marginBottom = '10px';
+        const tabs = sfvState.sheetSyncPreview.tabs || sfvState.sheetSyncPreview.sheetTabs || ['KHO VOUCHER NCC', 'PHÂN BỔ QUỸ NCC'];
+        const tabSummary = Array.isArray(tabs)
+          ? tabs.map((t) => (typeof t === 'string' ? t : `${t.tabName || t.sheetTab || t.name}: ${Number(t.rowCount ?? t.rows ?? 0)} dòng`)).join(' · ')
+          : 'KHO VOUCHER NCC · PHÂN BỔ QUỸ NCC';
+        pvBox.textContent = `Xem trước đồng bộ 2 tab dùng chung (chưa ghi Sheet): ${tabSummary}`;
+        moneyWrap.appendChild(pvBox);
+      }
+
+      // Filters: Mã/Tên NCC, Loại quỹ, Trạng thái
+      const filterRow = el(doc, 'div', 'tt-sup-filter-row');
+      filterRow.style.marginBottom = '10px';
+      const qInp = doc.createElement('input');
+      qInp.type = 'search';
+      qInp.className = 'tt-ol-input';
+      qInp.placeholder = 'Lọc Mã / Tên NCC...';
+      qInp.value = state.sfvQuery;
+      qInp.setAttribute('data-sfv-filter', 'query');
+      qInp.addEventListener('input', () => {
+        state.sfvQuery = qInp.value;
+        renderFundVoucherPanel();
+      });
+
+      const typeSel = doc.createElement('select');
+      typeSel.className = 'tt-ol-select';
+      typeSel.setAttribute('data-sfv-filter', 'fundType');
+      [
+        { v: 'all', l: 'Tất cả loại quỹ' },
+        { v: 'PREPAY', l: 'Quỹ nạp trước' },
+        { v: 'RECONCILE_AG_KK', l: 'Đối soát AG / KK' },
+        { v: 'COMMIT_POOL', l: 'Cọc hợp đồng Commit' }
+      ].forEach((opt) => {
+        const o = doc.createElement('option');
+        o.value = opt.v;
+        o.textContent = opt.l;
+        if (state.sfvFundType === opt.v) o.selected = true;
+        typeSel.appendChild(o);
+      });
+      typeSel.addEventListener('change', () => {
+        state.sfvFundType = typeSel.value;
+        renderFundVoucherPanel();
+      });
+
+      const statusSel = doc.createElement('select');
+      statusSel.className = 'tt-ol-select';
+      statusSel.setAttribute('data-sfv-filter', 'status');
+      [
+        { v: 'all', l: 'Tất cả trạng thái' },
+        { v: 'VERIFIED', l: 'Đã xác minh STK' },
+        { v: 'PENDING_ACCOUNTANT_VERIFY', l: 'Chờ xác minh STK chính thức' }
+      ].forEach((opt) => {
+        const o = doc.createElement('option');
+        o.value = opt.v;
+        o.textContent = opt.l;
+        if (state.sfvStatus === opt.v) o.selected = true;
+        statusSel.appendChild(o);
+      });
+      statusSel.addEventListener('change', () => {
+        state.sfvStatus = statusSel.value;
+        renderFundVoucherPanel();
+      });
+
+      filterRow.append(qInp, typeSel, statusSel);
+      moneyWrap.appendChild(filterRow);
+
+      // Funds Table
+      const qFold = normalizeFold(state.sfvQuery);
+      const filteredFunds = (Array.isArray(sfvState.funds) ? sfvState.funds : []).filter((f) => {
+        if (!f) return false;
+        if (state.sfvFundType !== 'all' && String(f.fundType || 'PREPAY').toUpperCase() !== state.sfvFundType) return false;
+        const vStatus = String(f.bankAccountVerificationStatus || 'VERIFIED').toUpperCase();
+        if (state.sfvStatus !== 'all' && vStatus !== state.sfvStatus) return false;
+        if (qFold) {
+          const hay = normalizeFold(`${f.supplierCode || ''} ${f.supplierName || ''} ${f.fundId || ''} ${f.sheetTab || ''}`);
+          if (!hay.includes(qFold)) return false;
+        }
+        return true;
+      });
+
+      const fWrap = el(doc, 'div', 'tt-c27-table-wrap');
+      const fTbl = el(doc, 'table', 'tt-c27-table');
+      fTbl.setAttribute('data-sfv-funds-table', 'true');
+      const fThead = doc.createElement('thead');
+      const fHr = doc.createElement('tr');
+      for (const h of ['Mã NCC', 'Tên NCC / Quỹ', 'Loại quỹ', 'Số dư hiện tại', 'Trạng thái STK', 'Thao tác']) {
+        fHr.appendChild(el(doc, 'th', '', h));
+      }
+      fThead.appendChild(fHr);
+      fTbl.appendChild(fThead);
+      const fTbody = doc.createElement('tbody');
+      if (!filteredFunds.length) {
+        const tr = doc.createElement('tr');
+        const td = el(doc, 'td', 'tt-ol-meta-hint', 'Chưa có tài khoản Quỹ tiền NCC khớp bộ lọc.');
+        td.colSpan = 6;
+        tr.appendChild(td);
+        fTbody.appendChild(tr);
+      } else {
+        for (const f of filteredFunds) {
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-sfv-fund-row', String(f.fundId || f.supplierCode || ''));
+          tr.appendChild(el(doc, 'td', 'tt-sup-code', String(f.supplierCode || f.code || '—')));
+          tr.appendChild(el(doc, 'td', 'tt-ol-num-strong', String(f.supplierName || f.name || '—')));
+          tr.appendChild(el(doc, 'td', '', String(f.fundType || 'PREPAY')));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatFundVnd(f.balanceVnd ?? f.balance ?? 0)));
+          const isPendingBank = String(f.bankAccountVerificationStatus || '').toUpperCase() === 'PENDING_ACCOUNTANT_VERIFY';
+          tr.appendChild(el(doc, 'td', '', isPendingBank ? 'Chờ xác minh STK chính thức' : 'Đã xác minh STK'));
+          const tdAct = doc.createElement('td');
+          const rowBtns = el(doc, 'div', 'tt-ol-head-actions');
+          const rTopup = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Nạp quỹ');
+          rTopup.type = 'button';
+          rTopup.disabled = !canMutateFundFinance;
+          rTopup.addEventListener('click', () => openTopupSupplierFundModal(f));
+          const rAlloc = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Phân bổ');
+          rAlloc.type = 'button';
+          rAlloc.disabled = !canMutateFundFinance;
+          rAlloc.addEventListener('click', () => openAllocateSupplierFundModal(f));
+          rowBtns.append(rTopup, rAlloc);
+          tdAct.appendChild(rowBtns);
+          tr.appendChild(tdAct);
+          fTbody.appendChild(tr);
+        }
+      }
+      fTbl.appendChild(fTbody);
+      fWrap.appendChild(fTbl);
+      moneyWrap.appendChild(fWrap);
+
+      // Block: Chờ xác minh STK chính thức (ĐỐI SOÁT AG & ĐỐI SOÁT KK)
+      const unvBox = el(doc, 'div', 'tt-c27-unmapped-box');
+      unvBox.setAttribute('data-sfv-unverified-profiles', 'true');
+      unvBox.style.marginTop = '12px';
+      unvBox.appendChild(el(doc, 'h3', 'tt-c27-sec-title is-warn', 'Chờ xác minh STK chính thức (ĐỐI SOÁT AG & ĐỐI SOÁT KK)'));
+      const warnLabel = el(
+        doc,
+        'div',
+        'tt-ol-note-box',
+        'Tên thụ hưởng trùng chỉ gợi ý — không tự nạp quỹ. Kế toán phải đối chiếu và xác minh STK chính thức cho từng nhà cung cấp trước khi kích hoạt nạp quỹ.'
+      );
+      warnLabel.setAttribute('data-unverified-bank-warning', 'true');
+      warnLabel.style.margin = '6px 0 8px';
+      unvBox.appendChild(warnLabel);
+
+      const profGrid = el(doc, 'div', 'tt-c27-unit-strip');
+      for (const prof of sfvState.unverifiedProfiles) {
+        const card = el(doc, 'div', 'tt-c27-unit-card');
+        card.setAttribute('data-unverified-profile', String(prof.code || prof.supplierCode || ''));
+        const verified = String(prof.bankAccountVerificationStatus || '').toUpperCase() === 'VERIFIED' && Boolean(prof.bankAccountNumber);
+        card.appendChild(el(doc, 'strong', '', `${prof.sheetTab || prof.code} · ${prof.supplierName || prof.code}`));
+        card.appendChild(
+          el(
+            doc,
+            'div',
+            'tt-ol-meta-hint',
+            verified
+              ? `Đã xác minh STK: ${prof.bankName || ''} · ${prof.bankAccountNumber}`
+              : 'Trạng thái: Chờ xác minh STK chính thức (autoTopupAllowed: false)'
+          )
+        );
+        const verBtn = el(
+          doc,
+          'button',
+          'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm',
+          verified ? 'Cập nhật STK chính thức' : 'Xác minh STK chính thức'
+        );
+        verBtn.type = 'button';
+        verBtn.disabled = !canMutateFundFinance;
+        verBtn.style.marginTop = '8px';
+        verBtn.setAttribute('data-sfv-action', 'verify-bank');
+        verBtn.setAttribute('data-profile-code', String(prof.code || prof.supplierCode || ''));
+        verBtn.addEventListener('click', () => openVerifySupplierBankModal(prof));
+        card.appendChild(verBtn);
+        profGrid.appendChild(card);
+      }
+      unvBox.appendChild(profGrid);
+      moneyWrap.appendChild(unvBox);
+
+      // Block: Cọc hợp đồng Commit (1 NCC, 1 hợp đồng, nhiều bên góp)
+      const commitBox = el(doc, 'div', 'tt-c27-unmapped-box');
+      commitBox.setAttribute('data-sfv-commit-pool', 'true');
+      commitBox.style.marginTop = '12px';
+
+      const cHead = el(doc, 'div', 'tt-c27-sec-head');
+      cHead.appendChild(el(doc, 'h3', 'tt-c27-sec-title', 'Cọc hợp đồng Commit (1 NCC · 1 hợp đồng · Nhiều bên góp)'));
+      const cActs = el(doc, 'div', 'tt-ol-head-actions');
+      const saveContractBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', '+ Tạo / Sửa HĐ Commit');
+      saveContractBtn.type = 'button';
+      saveContractBtn.disabled = !canMutateFundFinance;
+      saveContractBtn.setAttribute('data-sfv-action', 'save-commit-contract');
+      saveContractBtn.addEventListener('click', () => openSaveCommitContractModal(null));
+
+      const recContribBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Ghi nhận góp / hoàn / cấn trừ');
+      recContribBtn.type = 'button';
+      recContribBtn.disabled = !canMutateFundFinance;
+      recContribBtn.setAttribute('data-sfv-action', 'record-commit-contribution');
+      recContribBtn.addEventListener('click', () => openRecordCommitContributionModal(sfvState.commitContracts[0] || null));
+      cActs.append(saveContractBtn, recContribBtn);
+      cHead.appendChild(cActs);
+      commitBox.appendChild(cHead);
+
+      commitBox.appendChild(
+        el(
+          doc,
+          'div',
+          'tt-ol-meta-hint',
+          'Tách bạch 2 mô hình: Góp qua TK công ty (VIA_COMPANY_BANK) vs Góp thẳng NCC — 0 dòng tiền công ty ảo (DIRECT_TO_SUPPLIER). Hỗ trợ hoàn từng phần, cấn trừ booking hoặc không hoàn lại.'
+        )
+      );
+
+      const cWrap = el(doc, 'div', 'tt-c27-table-wrap');
+      cWrap.style.marginTop = '8px';
+      const cTbl = el(doc, 'table', 'tt-c27-table');
+      cTbl.setAttribute('data-sfv-commit-table', 'true');
+      const cThead = doc.createElement('thead');
+      const cHr = doc.createElement('tr');
+      for (const h of ['Mã HĐ', 'NCC', 'Mục tiêu cọc', 'Qua TK công ty', 'Góp thẳng NCC (0 dòng tiền ảo)', 'Trạng thái', 'Thao tác']) {
+        cHr.appendChild(el(doc, 'th', '', h));
+      }
+      cThead.appendChild(cHr);
+      cTbl.appendChild(cThead);
+      const cTbody = doc.createElement('tbody');
+      if (!sfvState.commitContracts.length) {
+        const tr = doc.createElement('tr');
+        const td = el(doc, 'td', 'tt-ol-meta-hint', 'Chưa có hợp đồng Cọc Commit nào.');
+        td.colSpan = 7;
+        tr.appendChild(td);
+        cTbody.appendChild(tr);
+      } else {
+        for (const ct of sfvState.commitContracts) {
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-commit-contract-row', String(ct.contractId || ''));
+          tr.appendChild(el(doc, 'td', 'tt-sup-code', String(ct.contractId || ct.contractCode || '—')));
+          tr.appendChild(el(doc, 'td', 'tt-ol-num-strong', `${ct.supplierCode || ''}${ct.supplierName ? ` · ${ct.supplierName}` : ''}`));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatFundVnd(ct.targetVnd ?? ct.totalTargetVnd ?? 0)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatFundVnd(ct.viaCompanyBankVnd ?? 0)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatFundVnd(ct.directToSupplierVnd ?? 0)));
+          tr.appendChild(el(doc, 'td', '', String(ct.settlementOutcome || ct.status || 'ACTIVE')));
+          const tdAct = doc.createElement('td');
+          const rowActs = el(doc, 'div', 'tt-ol-head-actions');
+          const editCBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Sửa HĐ');
+          editCBtn.type = 'button';
+          editCBtn.disabled = !canMutateFundFinance;
+          editCBtn.addEventListener('click', () => openSaveCommitContractModal(ct));
+          const addCBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Ghi nhận góp');
+          addCBtn.type = 'button';
+          addCBtn.disabled = !canMutateFundFinance;
+          addCBtn.addEventListener('click', () => openRecordCommitContributionModal(ct));
+          rowActs.append(editCBtn, addCBtn);
+          tdAct.appendChild(rowActs);
+          tr.appendChild(tdAct);
+          cTbody.appendChild(tr);
+        }
+      }
+      cTbl.appendChild(cTbody);
+      cWrap.appendChild(cTbl);
+      commitBox.appendChild(cWrap);
+      moneyWrap.appendChild(commitBox);
+
+      panel.appendChild(moneyWrap);
+    }
+
+    // ================= SUB-TAB 2: VOUCHER (FULL FINANCE vs SALES SAFE MODE) =================
+    if (activeSubTab === 'voucher') {
+      const voucherWrap = el(doc, 'div', 'tt-sfv-voucher-wrap');
+      voucherWrap.setAttribute('data-sfv-panel', 'voucher');
+
+      if (!canViewFundFinance) {
+        const safeNote = el(
+          doc,
+          'div',
+          'tt-ol-note-box',
+          'Chế độ Sales chọn mã an toàn: Chỉ hiển thị mã Còn trống và mã chính bạn đang giữ theo định dạng "Mã (Tên NCC)".'
+        );
+        safeNote.setAttribute('data-sales-safe-banner', 'true');
+        safeNote.style.marginBottom = '10px';
+        voucherWrap.appendChild(safeNote);
+      } else {
+        const vActBar = el(doc, 'div', 'tt-ol-head-actions');
+        vActBar.style.marginBottom = '10px';
+        const impBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Nhập mã / lô');
+        impBtn.type = 'button';
+        impBtn.disabled = !canMutateFundFinance;
+        impBtn.setAttribute('data-sfv-action', 'import-vouchers');
+        impBtn.addEventListener('click', () => openImportSupplierVouchersModal());
+        vActBar.appendChild(impBtn);
+        voucherWrap.appendChild(vActBar);
+      }
+
+      // Voucher filter bar
+      const vFilterRow = el(doc, 'div', 'tt-sup-filter-row');
+      vFilterRow.style.marginBottom = '10px';
+      const vqInp = doc.createElement('input');
+      vqInp.type = 'search';
+      vqInp.className = 'tt-ol-input';
+      vqInp.placeholder = 'Tìm mã Voucher hoặc tên NCC...';
+      vqInp.value = state.sfvVoucherQuery;
+      vqInp.setAttribute('data-sfv-voucher-filter', 'query');
+      vqInp.addEventListener('input', () => {
+        state.sfvVoucherQuery = vqInp.value;
+        renderFundVoucherPanel();
+      });
+      vFilterRow.appendChild(vqInp);
+
+      if (canViewFundFinance) {
+        const vsSel = doc.createElement('select');
+        vsSel.className = 'tt-ol-select';
+        vsSel.setAttribute('data-sfv-voucher-filter', 'status');
+        [
+          { v: 'all', l: 'Tất cả trạng thái Voucher' },
+          { v: 'AVAILABLE', l: 'Còn trống' },
+          { v: 'HELD_24H', l: 'Giữ 24h / Sắp hết hạn giữ' },
+          { v: 'ISSUED', l: 'Đã cấp' },
+          { v: 'USED', l: 'Đã dùng' }
+        ].forEach((opt) => {
+          const o = doc.createElement('option');
+          o.value = opt.v;
+          o.textContent = opt.l;
+          if (state.sfvVoucherStatus === opt.v) o.selected = true;
+          vsSel.appendChild(o);
+        });
+        vsSel.addEventListener('change', () => {
+          state.sfvVoucherStatus = vsSel.value;
+          renderFundVoucherPanel();
+        });
+        vFilterRow.appendChild(vsSel);
+      }
+      voucherWrap.appendChild(vFilterRow);
+
+      const allVouchers = Array.isArray(sfvState.vouchers) ? sfvState.vouchers : [];
+      const vqFold = normalizeFold(state.sfvVoucherQuery);
+      const visibleVouchers = allVouchers.filter((v) => {
+        if (!v) return false;
+        const st = String(v.status || 'AVAILABLE').toUpperCase();
+        if (!canViewFundFinance) {
+          // Sales safe mode: ONLY AVAILABLE or HELD_24H held by current Sales user
+          if (st === 'AVAILABLE') {
+            // allowed
+          } else if (st === 'HELD_24H') {
+            const heldEmail = String(v.heldByEmail || v.heldBy || '').trim().toLowerCase();
+            const isMine = v.heldByCurrentUser === true || v.heldByMe === true || !heldEmail || (actorEmailLower && heldEmail === actorEmailLower);
+            if (!isMine) return false;
+          } else {
+            return false;
+          }
+        } else if (state.sfvVoucherStatus !== 'all' && st !== state.sfvVoucherStatus) {
+          return false;
+        }
+        if (vqFold) {
+          const hay = normalizeFold(`${formatSupplierVoucherLabel(v)} ${v.supplierCode || ''} ${v.voucherKey || ''}`);
+          if (!hay.includes(vqFold)) return false;
+        }
+        return true;
+      });
+
+      const vWrap = el(doc, 'div', 'tt-c27-table-wrap');
+      const vTbl = el(doc, 'table', 'tt-c27-table');
+      vTbl.setAttribute('data-sfv-vouchers-table', canViewFundFinance ? 'full' : 'sales-safe');
+      const vThead = doc.createElement('thead');
+      const vHr = doc.createElement('tr');
+      const vCols = canViewFundFinance
+        ? ['Mã (Tên NCC)', 'Giá mua / NET', 'Trạng thái', 'Người giữ / Đơn', 'Thao tác']
+        : ['Mã (Tên NCC)', 'Trạng thái', 'Thao tác'];
+      for (const h of vCols) vHr.appendChild(el(doc, 'th', '', h));
+      vThead.appendChild(vHr);
+      vTbl.appendChild(vThead);
+
+      const vTbody = doc.createElement('tbody');
+      if (!visibleVouchers.length) {
+        const tr = doc.createElement('tr');
+        const td = el(doc, 'td', 'tt-ol-meta-hint', 'Không có mã Voucher NCC nào phù hợp.');
+        td.colSpan = vCols.length;
+        tr.appendChild(td);
+        vTbody.appendChild(tr);
+      } else {
+        for (const v of visibleVouchers) {
+          const vKey = String(v.voucherKey || v.key || v.id || '');
+          const stMeta = getSupplierVoucherStatusMeta(v);
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-voucher-row', vKey);
+          tr.setAttribute('data-voucher-status', stMeta.status);
+
+          tr.appendChild(el(doc, 'td', 'tt-ol-num-strong', formatSupplierVoucherLabel(v)));
+
+          if (canViewFundFinance) {
+            const netVal = v.buyPriceVnd ?? v.netPriceVnd ?? v.costVnd ?? null;
+            tr.appendChild(el(doc, 'td', 'tt-c27-num', netVal !== null && netVal !== undefined ? formatFundVnd(netVal) : '—'));
+          }
+
+          const tdSt = doc.createElement('td');
+          tdSt.appendChild(el(doc, 'span', `tt-ol-status ${stMeta.cls}`, stMeta.label));
+          tr.appendChild(tdSt);
+
+          if (canViewFundFinance) {
+            const infoParts = [];
+            if (v.heldByEmail || v.heldByName) infoParts.push(`Giữ: ${v.heldByName || v.heldByEmail}`);
+            if (v.issuedToOrderCode) infoParts.push(`Đơn: ${v.issuedToOrderCode}`);
+            tr.appendChild(el(doc, 'td', '', infoParts.join(' · ') || '—'));
+          }
+
+          const tdAct = doc.createElement('td');
+          const actBtns = el(doc, 'div', 'tt-ol-head-actions');
+
+          if (stMeta.status === 'AVAILABLE') {
+            const holdBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Giữ chỗ 24h');
+            holdBtn.type = 'button';
+            holdBtn.disabled = isPersonaReadOnly;
+            holdBtn.setAttribute('data-voucher-action', 'hold');
+            holdBtn.setAttribute('data-voucher-key', vKey);
+            holdBtn.addEventListener('click', async () => {
+              if (typeof client?.holdSupplierVoucher !== 'function') return;
+              holdBtn.disabled = true;
+              try {
+                await client.holdSupplierVoucher({ voucherKey: vKey });
+                toast(`Đã giữ chỗ 24h cho mã ${formatSupplierVoucherLabel(v)}.`, 'success');
+                await loadFundVoucherData();
+              } catch (err) {
+                toast(err?.message || 'Không thể giữ chỗ Voucher (có thể đã bị đơn khác giữ).', 'error');
+                holdBtn.disabled = isPersonaReadOnly;
+              }
+            });
+            actBtns.appendChild(holdBtn);
+
+            if (canViewFundFinance) {
+              const issueBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Cấp mã vào đơn');
+              issueBtn.type = 'button';
+              issueBtn.disabled = !canMutateFundFinance;
+              issueBtn.setAttribute('data-voucher-action', 'issue');
+              issueBtn.setAttribute('data-voucher-key', vKey);
+              issueBtn.addEventListener('click', () => openIssueVoucherModal(v));
+              actBtns.appendChild(issueBtn);
+            }
+          } else if (stMeta.status === 'HELD_24H') {
+            const extBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Gia hạn');
+            extBtn.type = 'button';
+            extBtn.disabled = isPersonaReadOnly;
+            extBtn.setAttribute('data-voucher-action', 'extend');
+            extBtn.setAttribute('data-voucher-key', vKey);
+            extBtn.addEventListener('click', async () => {
+              if (typeof client?.extendSupplierVoucherHold !== 'function') return;
+              extBtn.disabled = true;
+              try {
+                await client.extendSupplierVoucherHold({ voucherKey: vKey });
+                toast(`Đã gia hạn giữ chỗ cho mã ${formatSupplierVoucherLabel(v)}.`, 'success');
+                await loadFundVoucherData();
+              } catch (err) {
+                toast(err?.message || 'Gia hạn giữ chỗ thất bại.', 'error');
+                extBtn.disabled = isPersonaReadOnly;
+              }
+            });
+            actBtns.appendChild(extBtn);
+
+            if (canViewFundFinance) {
+              const relBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Nhả giữ');
+              relBtn.type = 'button';
+              relBtn.disabled = !canMutateFundFinance;
+              relBtn.setAttribute('data-voucher-action', 'release');
+              relBtn.setAttribute('data-voucher-key', vKey);
+              relBtn.addEventListener('click', async () => {
+                if (typeof client?.releaseSupplierVoucherHold !== 'function') return;
+                relBtn.disabled = true;
+                try {
+                  await client.releaseSupplierVoucherHold({ voucherKey: vKey });
+                  toast(`Đã nhả giữ chỗ mã ${formatSupplierVoucherLabel(v)}.`, 'success');
+                  await loadFundVoucherData();
+                } catch (err) {
+                  toast(err?.message || 'Nhả giữ thất bại.', 'error');
+                  relBtn.disabled = !canMutateFundFinance;
+                }
+              });
+
+              const issueBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Cấp mã vào đơn');
+              issueBtn.type = 'button';
+              issueBtn.disabled = !canMutateFundFinance;
+              issueBtn.setAttribute('data-voucher-action', 'issue');
+              issueBtn.setAttribute('data-voucher-key', vKey);
+              issueBtn.addEventListener('click', () => openIssueVoucherModal(v));
+              actBtns.append(relBtn, issueBtn);
+            }
+          } else {
+            actBtns.appendChild(el(doc, 'span', 'tt-ol-meta-hint', 'Không tự nhả mã đã cấp / đã dùng'));
+          }
+
+          tdAct.appendChild(actBtns);
+          tr.appendChild(tdAct);
+          vTbody.appendChild(tr);
+        }
+      }
+      vTbl.appendChild(vTbody);
+      vWrap.appendChild(vTbl);
+      voucherWrap.appendChild(vWrap);
+
+      // Issued / Used History (STRICTLY HIDDEN for Sales!)
+      if (canViewFundFinance) {
+        const issuedHistory = allVouchers.filter((v) => {
+          const st = String(v?.status || '').toUpperCase();
+          return st === 'ISSUED' || st === 'USED';
+        });
+        const histBox = el(doc, 'div', 'tt-c27-unmapped-box');
+        histBox.setAttribute('data-sfv-voucher-history', 'true');
+        histBox.style.marginTop = '12px';
+        histBox.appendChild(el(doc, 'h3', 'tt-c27-sec-title', `Lịch sử mã đã xuất (${issuedHistory.length})`));
+        if (!issuedHistory.length) {
+          histBox.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Chưa có mã Voucher nào đã cấp/đã dùng.'));
+        } else {
+          const hWrap = el(doc, 'div', 'tt-c27-table-wrap');
+          const hTbl = el(doc, 'table', 'tt-c27-table');
+          const hThead = doc.createElement('thead');
+          const hHr = doc.createElement('tr');
+          for (const h of ['Mã (Tên NCC)', 'Giá mua / NET', 'Trạng thái', 'Mã đơn đã cấp']) {
+            hHr.appendChild(el(doc, 'th', '', h));
+          }
+          hThead.appendChild(hHr);
+          hTbl.appendChild(hThead);
+          const hTbody = doc.createElement('tbody');
+          for (const hv of issuedHistory) {
+            const tr = doc.createElement('tr');
+            tr.appendChild(el(doc, 'td', 'tt-ol-num-strong', formatSupplierVoucherLabel(hv)));
+            const netVal = hv.buyPriceVnd ?? hv.netPriceVnd ?? hv.costVnd ?? null;
+            tr.appendChild(el(doc, 'td', 'tt-c27-num', netVal !== null && netVal !== undefined ? formatFundVnd(netVal) : '—'));
+            tr.appendChild(el(doc, 'td', '', getSupplierVoucherStatusMeta(hv).label));
+            tr.appendChild(el(doc, 'td', 'tt-sup-code', String(hv.issuedToOrderCode || '—')));
+            hTbody.appendChild(tr);
+          }
+          hTbl.appendChild(hTbody);
+          hWrap.appendChild(hTbl);
+          histBox.appendChild(hWrap);
+        }
+        voucherWrap.appendChild(histBox);
+      }
+
+      panel.appendChild(voucherWrap);
+    }
+
+    fundVoucherSlot.appendChild(panel);
+  }
+
   function renderAll() {
     renderOverflowMenu();
     renderKpis();
@@ -3060,9 +4565,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     renderModeBar();
     renderDirectoryFilters();
     renderCommit2027Panel();
+    renderFundVoucherPanel();
     if (state.mode === 'ambiguous') {
       renderAmbiguousQueue();
-    } else if (state.mode === 'commit_2027') {
+    } else if (state.mode === 'commit_2027' || state.mode === 'fund_voucher') {
       metaRow.innerHTML = '';
       bodySlot.innerHTML = '';
       pagerSlot.innerHTML = '';
@@ -5334,6 +6840,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   await loadSuppliers();
   if (shouldShowCommit2027Panel() && !commit2027LoadedOnce && !commit2027Loading) {
     await loadCommit2027Board();
+  }
+  if (state.mode === 'fund_voucher' && !sfvState.loadedOnce && !sfvState.loading) {
+    await loadFundVoucherData();
   }
   return { destroy: cleanup };
 }

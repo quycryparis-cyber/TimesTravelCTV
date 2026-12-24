@@ -25,6 +25,20 @@ export const DRAWER_OFFSET_SOURCE = Object.freeze({
   label: 'Bù trừ Quỹ/Công nợ NCC (tách riêng 4 nguồn tiền)'
 });
 
+export const PAYMENT_DISBURSEMENT_METHODS_UI = Object.freeze([
+  Object.freeze({ value: 'DIRECT_4_SOURCES', label: 'Chi trực tiếp (4 nguồn tiền)' }),
+  Object.freeze({ value: 'SUPPLIER_FUND', label: 'Trừ Quỹ tiền NCC' }),
+  Object.freeze({ value: 'SUPPLIER_VOUCHER', label: 'Dùng Voucher NCC' })
+]);
+
+function formatVoucherOptionLabel(v = {}) {
+  const code = String(v.voucherCode ?? v.code ?? '').trim();
+  const supName = String(v.supplierName || v.supplierTitle || '').trim();
+  if (v.displayLabel) return String(v.displayLabel).trim();
+  if (code && supName) return `${code} (${supName})`;
+  return code || String(v.voucherKey || v.key || v.id || '');
+}
+
 export const DRAWER_CATEGORIES_30 = Object.freeze([
   Object.freeze({ id: 'THANH_TOAN_NCC', label: 'Thanh toán NCC', directions: Object.freeze(['OUT']) }),
   Object.freeze({ id: 'HOAN_TIEN_KHACH', label: 'Hoàn tiền khách', directions: Object.freeze(['OUT']) }),
@@ -639,6 +653,11 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     let paymentDateInput = null;
     let benefitMonthInput = null;
     let officeCodeSelect = null;
+    let disbursementMethodSelect = null;
+    let supplierFundSelect = null;
+    let supplierFundManualInput = null;
+    let supplierVoucherSelect = null;
+    let supplierVoucherManualInput = null;
 
     if (mode === 'ADJ') {
       const fImpact = el(doc, 'label', 'ops-field');
@@ -727,6 +746,156 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       panel.appendChild(fCat30);
 
       if (mode === 'PC') {
+        // v6.8.38 (#2): 3-Method Disbursement Selector for Payment Voucher (PC)
+        const disbWrap = el(doc, 'div', 'ops-form-stack');
+        disbWrap.setAttribute('data-disbursement-wrap', 'true');
+
+        const fDisbMethod = el(doc, 'label', 'ops-field');
+        fDisbMethod.appendChild(el(doc, 'span', 'ops-label', 'Phương thức chi (3 nguồn chi) *'));
+        disbursementMethodSelect = doc.createElement('select');
+        disbursementMethodSelect.className = 'ops-select';
+        disbursementMethodSelect.setAttribute('data-disbursement-method', 'DIRECT_4_SOURCES');
+        disbursementMethodSelect.setAttribute('data-field', 'disbursement-method');
+        for (const dm of PAYMENT_DISBURSEMENT_METHODS_UI) {
+          const o = doc.createElement('option');
+          o.value = dm.value;
+          o.textContent = dm.label;
+          disbursementMethodSelect.appendChild(o);
+        }
+        fDisbMethod.appendChild(disbursementMethodSelect);
+        disbWrap.appendChild(fDisbMethod);
+
+        // Panel for SUPPLIER_FUND
+        const supFundPanel = el(doc, 'div', 'ops-form-stack');
+        supFundPanel.setAttribute('data-disbursement-panel', 'SUPPLIER_FUND');
+        supFundPanel.hidden = true;
+        const fundNote = el(
+          doc,
+          'div',
+          'ops-alert ops-alert-blue',
+          'Trừ Quỹ tiền NCC là nghiệp vụ bù trừ nội bộ — KHÔNG sinh sao kê ngân hàng mới.'
+        );
+        fundNote.style.marginBottom = '0';
+        const fSupFund = el(doc, 'label', 'ops-field');
+        fSupFund.appendChild(el(doc, 'span', 'ops-label', 'Chọn Quỹ tiền NCC *'));
+        supplierFundSelect = doc.createElement('select');
+        supplierFundSelect.className = 'ops-select';
+        supplierFundSelect.setAttribute('data-field', 'supplier-fund-id');
+        const fundBlankOpt = doc.createElement('option');
+        fundBlankOpt.value = '';
+        fundBlankOpt.textContent = '-- Chọn Quỹ tiền NCC --';
+        supplierFundSelect.appendChild(fundBlankOpt);
+        fSupFund.appendChild(supplierFundSelect);
+
+        const fSupFundManual = el(doc, 'label', 'ops-field');
+        fSupFundManual.appendChild(el(doc, 'span', 'ops-label', 'Hoặc nhập mã Quỹ NCC (tùy chọn nếu chưa có trong danh sách)'));
+        supplierFundManualInput = doc.createElement('input');
+        supplierFundManualInput.type = 'text';
+        supplierFundManualInput.className = 'ops-input';
+        supplierFundManualInput.placeholder = 'VD: FUND_AG_01 hoặc AG';
+        supplierFundManualInput.setAttribute('data-field', 'supplier-fund-id-manual');
+        fSupFundManual.appendChild(supplierFundManualInput);
+        supFundPanel.append(fundNote, fSupFund, fSupFundManual);
+
+        // Panel for SUPPLIER_VOUCHER
+        const supVoucherPanel = el(doc, 'div', 'ops-form-stack');
+        supVoucherPanel.setAttribute('data-disbursement-panel', 'SUPPLIER_VOUCHER');
+        supVoucherPanel.hidden = true;
+        const voucherNote = el(
+          doc,
+          'div',
+          'ops-alert ops-alert-blue',
+          'Dùng Voucher NCC có sẵn trong kho (định dạng Mã (Tên NCC)) — KHÔNG sinh sao kê ngân hàng mới.'
+        );
+        voucherNote.style.marginBottom = '0';
+        const fSupVoucher = el(doc, 'label', 'ops-field');
+        fSupVoucher.appendChild(el(doc, 'span', 'ops-label', 'Chọn Voucher NCC *'));
+        supplierVoucherSelect = doc.createElement('select');
+        supplierVoucherSelect.className = 'ops-select';
+        supplierVoucherSelect.setAttribute('data-field', 'supplier-voucher-key');
+        const voucherBlankOpt = doc.createElement('option');
+        voucherBlankOpt.value = '';
+        voucherBlankOpt.textContent = '-- Chọn Voucher NCC (Mã (Tên NCC)) --';
+        supplierVoucherSelect.appendChild(voucherBlankOpt);
+        fSupVoucher.appendChild(supplierVoucherSelect);
+
+        const fSupVoucherManual = el(doc, 'label', 'ops-field');
+        fSupVoucherManual.appendChild(el(doc, 'span', 'ops-label', 'Hoặc nhập mã khóa Voucher NCC'));
+        supplierVoucherManualInput = doc.createElement('input');
+        supplierVoucherManualInput.type = 'text';
+        supplierVoucherManualInput.className = 'ops-input';
+        supplierVoucherManualInput.placeholder = 'VD: SVCH__KS001__001234';
+        supplierVoucherManualInput.setAttribute('data-field', 'supplier-voucher-key-manual');
+        fSupVoucherManual.appendChild(supplierVoucherManualInput);
+        supVoucherPanel.append(voucherNote, fSupVoucher, fSupVoucherManual);
+
+        disbWrap.append(supFundPanel, supVoucherPanel);
+        panel.appendChild(disbWrap);
+
+        let fundsLoadedOnce = false;
+        let vouchersLoadedOnce = false;
+
+        const populateFundsAsync = async () => {
+          if (fundsLoadedOnce || !ctx.client || typeof ctx.client.listSupplierFunds !== 'function') return;
+          fundsLoadedOnce = true;
+          try {
+            const res = await ctx.client.listSupplierFunds({});
+            if (closed) return;
+            const list = Array.isArray(res?.funds) ? res.funds : (Array.isArray(res?.items) ? res.items : []);
+            for (const f of list) {
+              const fid = String(f.fundId || f.id || f.supplierCode || '').trim();
+              if (!fid) continue;
+              const o = doc.createElement('option');
+              o.value = fid;
+              const bal = Number(f.balanceVnd ?? f.balance ?? 0);
+              o.textContent = `${f.supplierCode || fid}${f.supplierName ? ` · ${f.supplierName}` : ''} (Số dư: ${formatVnd(bal)})`;
+              supplierFundSelect.appendChild(o);
+            }
+          } catch (_) {
+            fundsLoadedOnce = false;
+          }
+        };
+
+        const populateVouchersAsync = async () => {
+          if (vouchersLoadedOnce || !ctx.client || typeof ctx.client.listSupplierVouchers !== 'function') return;
+          vouchersLoadedOnce = true;
+          try {
+            const res = await ctx.client.listSupplierVouchers({ status: 'AVAILABLE_OR_HELD' });
+            if (closed) return;
+            const list = Array.isArray(res?.vouchers) ? res.vouchers : (Array.isArray(res?.items) ? res.items : []);
+            for (const v of list) {
+              const st = String(v.status || 'AVAILABLE').toUpperCase();
+              if (st === 'USED' || st === 'CANCELLED' || st === 'EXPIRED') continue;
+              const vKey = String(v.voucherKey || v.key || v.id || v.voucherCode || v.code || '').trim();
+              if (!vKey) continue;
+              const o = doc.createElement('option');
+              o.value = vKey;
+              o.textContent = formatVoucherOptionLabel(v);
+              supplierVoucherSelect.appendChild(o);
+            }
+          } catch (_) {
+            vouchersLoadedOnce = false;
+          }
+        };
+
+        const syncDisbursementPanels = () => {
+          const mVal = disbursementMethodSelect.value || 'DIRECT_4_SOURCES';
+          disbursementMethodSelect.setAttribute('data-disbursement-method', mVal);
+          supFundPanel.hidden = mVal !== 'SUPPLIER_FUND';
+          supVoucherPanel.hidden = mVal !== 'SUPPLIER_VOUCHER';
+          if (mVal === 'SUPPLIER_FUND') {
+            if (accountGroupSelect) accountGroupSelect.value = 'SUPPLIER_FUND_OFFSET';
+            populateFundsAsync();
+          } else if (mVal === 'SUPPLIER_VOUCHER') {
+            if (accountGroupSelect) accountGroupSelect.value = 'SUPPLIER_FUND_OFFSET';
+            populateVouchersAsync();
+          } else if (accountGroupSelect && accountGroupSelect.value === 'SUPPLIER_FUND_OFFSET') {
+            accountGroupSelect.value = 'COMPANY_BANK';
+          }
+        };
+        disbursementMethodSelect.addEventListener('change', syncDisbursementPanels);
+        syncDisbursementPanels();
+
         const expGrid = el(doc, 'div', 'ops-grid-2');
         const fDocDt = el(doc, 'label', 'ops-field');
         fDocDt.appendChild(el(doc, 'span', 'ops-label', 'Ngày chứng từ'));
@@ -1105,7 +1274,34 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
           reason
         });
       } else {
-        const chosenSource = accountGroupSelect ? accountGroupSelect.value : 'COMPANY_BANK';
+        const disbMethod = mode === 'PC' && disbursementMethodSelect
+          ? (disbursementMethodSelect.value || 'DIRECT_4_SOURCES')
+          : 'DIRECT_4_SOURCES';
+        const chosenFundId = mode === 'PC' && disbMethod === 'SUPPLIER_FUND'
+          ? String(supplierFundSelect?.value || supplierFundManualInput?.value || '').trim()
+          : '';
+        const chosenVoucherKey = mode === 'PC' && disbMethod === 'SUPPLIER_VOUCHER'
+          ? String(supplierVoucherSelect?.value || supplierVoucherManualInput?.value || '').trim()
+          : '';
+
+        if (mode === 'PC' && disbMethod === 'SUPPLIER_FUND' && !chosenFundId) {
+          errBox.textContent = 'Vui lòng chọn hoặc nhập mã Quỹ tiền NCC cần trừ.';
+          errBox.hidden = false;
+          return;
+        }
+        if (mode === 'PC' && disbMethod === 'SUPPLIER_VOUCHER' && !chosenVoucherKey) {
+          errBox.textContent = 'Vui lòng chọn hoặc nhập Voucher NCC cần dùng.';
+          errBox.hidden = false;
+          return;
+        }
+
+        const chosenSource = (mode === 'PC' && (disbMethod === 'SUPPLIER_FUND' || disbMethod === 'SUPPLIER_VOUCHER'))
+          ? 'SUPPLIER_FUND_OFFSET'
+          : (accountGroupSelect ? accountGroupSelect.value : 'COMPANY_BANK');
+        const resolvedPaymentMethod = mode === 'PC' && disbMethod === 'SUPPLIER_VOUCHER'
+          ? 'supplier_voucher'
+          : (chosenSource === 'SUPPLIER_FUND_OFFSET' ? 'supplier_fund' : methodSelect.value);
+
         await submitVoucherToApi({
           orderCode,
           voucherType: mode,
@@ -1114,6 +1310,13 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
           category30: category30Select ? category30Select.value : '',
           accountGroup: chosenSource,
           fundAccountGroup: chosenSource,
+          ...(mode === 'PC'
+            ? {
+                disbursementMethod: disbMethod,
+                supplierFundId: chosenFundId,
+                supplierVoucherKey: chosenVoucherKey
+              }
+            : {}),
           amount,
           voucherDate,
           documentDate: documentDateInput ? documentDateInput.value : voucherDate,
@@ -1124,7 +1327,7 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
           payerName: mode === 'PT' ? counterpartyName : '',
           receiverName: mode === 'PC' ? counterpartyName : '',
           counterpartyName,
-          paymentMethod: chosenSource === 'SUPPLIER_FUND_OFFSET' ? 'supplier_fund' : methodSelect.value,
+          paymentMethod: resolvedPaymentMethod,
           bankAccount: accountSelect.value,
           reason
         }, false);
