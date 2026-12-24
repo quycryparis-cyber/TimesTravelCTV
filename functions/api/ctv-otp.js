@@ -875,15 +875,18 @@ export async function onRequestPost(context) {
       );
     }
 
-    // 1b. Hard Fail-Closed Zalo OA/ZNS Production Guard (#3.1 B):
+    // 1b. Hard Fail-Closed Zalo OA/ZNS Production Guard (#3.1 B & #9.3):
     // NEVER simulate or leak OTP on Live when Production ZNS credentials are missing!
-    if (isZaloFlow && dataEnv === 'live' && !zaloLive) {
+    const isPilotRequest = body?.isPilot === true;
+    const effectiveLiveMode = dataEnv === 'live' && !isPilotRequest;
+    if (isZaloFlow && (dataEnv === 'live' || effectiveLiveMode) && !zaloLive) {
       return jsonResponse(
         {
           ok: false,
           error: 'ZALO_ZNS_NOT_CONFIGURED_ON_LIVE',
           pilotSimBannedOnLive: true,
-          message: 'Kênh Zalo ZNS OTP đang chờ cấu hình khóa Production.'
+          dataEnv: 'live',
+          message: 'Chưa cấu hình token Zalo ZNS trên Live — không thể gửi OTP thật'
         },
         503
       );
@@ -1144,6 +1147,25 @@ export async function onRequestPost(context) {
     challenge.deliveryMode
     || (resolvedChannel === 'zalo_pilot_sim' ? 'PILOT_SIMULATED' : (resolvedChannel === 'zalo' ? 'ZALO_ZNS' : 'EMAIL'))
   );
+  const otpVerificationOrigin = resolvedChannel === 'zalo_pilot_sim' || resolvedDeliveryMode === 'PILOT_SIMULATED'
+    ? 'zalo_pilot_sim'
+    : (resolvedChannel === 'zalo' ? 'zalo_zns_live' : 'email_otp');
+
+  // Defense-in-depth Fail-Closed on Live: NEVER accept a Pilot-simulated OTP challenge on Live
+  const verifyDataEnv = resolveOtpDataEnv(request, env);
+  if (verifyDataEnv === 'live' && otpVerificationOrigin === 'zalo_pilot_sim') {
+    return jsonResponse(
+      {
+        ok: false,
+        verified: false,
+        error: 'PILOT_OTP_BANNED_ON_LIVE',
+        pilotSimBannedOnLive: true,
+        message: 'Chưa cấu hình token Zalo ZNS trên Live — không thể gửi OTP thật'
+      },
+      503
+    );
+  }
+
   const otpProofToken = await signHmacToken(
     {
       typ: 'otp_proof',
@@ -1154,6 +1176,7 @@ export async function onRequestPost(context) {
       phone,
       channel: resolvedChannel,
       deliveryMode: resolvedDeliveryMode,
+      otpVerificationOrigin,
       staffCode: resolvedCode,
       staffCodeKind: resolvedKind,
       inviteCode: resolvedCode,
@@ -1169,6 +1192,7 @@ export async function onRequestPost(context) {
     phoneVerificationStatus: 'VERIFIED',
     channel: resolvedChannel,
     deliveryMode: resolvedDeliveryMode,
+    otpVerificationOrigin,
     staffCode: resolvedCode,
     staffCodeKind: resolvedKind,
     inviteCode: resolvedCode,
