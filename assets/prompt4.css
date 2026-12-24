@@ -5493,12 +5493,23 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
  *   #12 Stop Sales compact banner (Desktop 40-48px / Mobile 50-56px + Xem them)
  * ===================================================================== */
 
-/* #11 Landtour V2 Grid & Cards (.tt-ltv2-*) */
+/* #11 Landtour V2 Grid & Cards (.tt-ltv2-*) — v6.8.41 T21-M04.1 & T21-M04.4 */
+.tt-ltv2-host{
+  display:block;
+  width:100%;
+  min-width:0;
+  box-sizing:border-box;
+}
+.tt-lt-grid > .tt-ltv2-grid{
+  grid-column:1 / -1;
+  width:100%;
+}
 .tt-ltv2-grid{
   display:grid;
-  grid-template-columns:repeat(3, minmax(0, 1fr));
-  gap:14px;
+  grid-template-columns:repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap:16px;
   width:100%;
+  max-width:100%;
   box-sizing:border-box;
 }
 .tt-ltv2-card{
@@ -5591,8 +5602,8 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 .tt-ltv2-body{
   display:flex;
   flex-direction:column;
-  gap:4px;
-  padding:10px 12px 11px;
+  gap:6px;
+  padding:12px 14px 13px;
   min-width:0;
   flex:1;
   box-sizing:border-box;
@@ -5609,9 +5620,9 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 }
 .tt-ltv2-title{
   margin:0;
-  font-size:14.5px;
+  font-size:15px;
   font-weight:700;
-  line-height:1.32;
+  line-height:1.35;
   color:#16332c;
   display:-webkit-box;
   -webkit-line-clamp:2;
@@ -5620,7 +5631,7 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   overflow-wrap:break-word;
 }
 .tt-ltv2-time{
-  margin:2px 0 0;
+  margin:0;
   font-size:12px;
   font-weight:500;
   color:#5b6763;
@@ -5641,20 +5652,20 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 }
 .tt-ltv2-foot{
   margin-top:auto;
-  padding-top:8px;
+  padding-top:10px;
   border-top:1px solid #f0ece4;
   display:flex;
-  align-items:baseline;
-  justify-content:space-between;
+  flex-direction:column;
   gap:8px;
   min-width:0;
 }
 .tt-ltv2-price-wrap{
-  display:inline-flex;
+  display:flex;
   align-items:baseline;
-  gap:5px;
+  gap:6px;
   min-width:0;
   flex-wrap:wrap;
+  width:100%;
 }
 .tt-ltv2-price-label{
   font-size:11.5px;
@@ -5663,7 +5674,7 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   white-space:nowrap;
 }
 .tt-ltv2-price{
-  font-size:15px;
+  font-size:15.5px;
   font-weight:800;
   color:#a84824;
   font-variant-numeric:tabular-nums;
@@ -5677,9 +5688,60 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   color:#4b5563;
   font-size:13.5px;
 }
+.tt-ltv2-cta-wrap{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  width:100%;
+  min-width:0;
+  flex-wrap:wrap;
+}
+.tt-ltv2-sec-acts{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+  flex-wrap:wrap;
+}
+.tt-ltv2-copy-btn{
+  padding:5px 10px;
+  border-radius:8px;
+  border:1px solid #d5dcd8;
+  background:#f8faf9;
+  color:#16332c;
+  font:inherit;
+  font-size:12px;
+  font-weight:600;
+  line-height:1.25;
+  cursor:pointer;
+  white-space:nowrap;
+}
+.tt-ltv2-copy-btn:hover{
+  background:#eef4f1;
+  border-color:#9eb5aa;
+}
+.tt-ltv2-book-btn{
+  margin-left:auto;
+  padding:6px 13px;
+  border-radius:8px;
+  border:1px solid #133c31;
+  background:#133c31;
+  color:#ffffff;
+  font:inherit;
+  font-size:12.5px;
+  font-weight:700;
+  line-height:1.25;
+  cursor:pointer;
+  white-space:nowrap;
+}
+.tt-ltv2-book-btn:hover{
+  background:#0f2f26;
+  border-color:#0f2f26;
+}
 .tt-ltv2-cta{
   flex:0 0 auto;
-  font-size:12.5px;
+  font-size:12px;
   font-weight:700;
   color:#16332c;
   white-space:nowrap;
@@ -5688,10 +5750,16 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   grid-column:1 / -1;
 }
 
+@media (min-width: 1440px){
+  .tt-ltv2-grid{
+    grid-template-columns:repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 1199px) and (min-width: 768px){
   .tt-ltv2-grid{
     grid-template-columns:repeat(2, minmax(0, 1fr));
-    gap:12px;
+    gap:14px;
   }
 }
 
@@ -5703,8 +5771,7 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   .tt-ltv2-card{
     flex-direction:row;
     align-items:stretch;
-    min-height:118px;
-    max-height:140px;
+    min-height:122px;
     padding:8px;
     gap:10px;
   }
@@ -5731,7 +5798,7 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   }
   .tt-ltv2-body{
     padding:2px 2px 2px 0;
-    gap:3px;
+    gap:4px;
     justify-content:space-between;
   }
   .tt-ltv2-meta{
@@ -5749,7 +5816,7 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
     border-top:0;
     padding-top:4px;
     margin-top:2px;
-    align-items:center;
+    gap:6px;
   }
   .tt-ltv2-price-label{
     display:none;
@@ -5757,8 +5824,19 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   .tt-ltv2-price{
     font-size:14.5px;
   }
+  .tt-ltv2-cta-wrap{
+    gap:6px;
+  }
+  .tt-ltv2-copy-btn{
+    padding:4px 8px;
+    font-size:11px;
+  }
+  .tt-ltv2-book-btn{
+    padding:5px 10px;
+    font-size:11.5px;
+  }
   .tt-ltv2-cta{
-    font-size:12px;
+    display:none;
   }
 }
 
@@ -7091,5 +7169,105 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   .tt-stopv2-chevron{
     display:inline-flex;
     align-items:center;
+  }
+}
+
+/* =====================================================================
+ * v6.8.41 (Wave 1 w-catalog-media):
+ *   - T21-M17 Ticket inline "Chi tiết" & park "Lưu ý nhanh" styles
+ *   - T22-M05 Compact inline .tt-label-hint for "Hạng phòng chính (bấm để thay đổi)"
+ * ===================================================================== */
+.tt-tkv2-detail-wrap{
+  margin-top:4px;
+}
+.tt-tkv2-detail-link{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:2px 0;
+  border:0;
+  background:transparent;
+  color:#133C31;
+  font:inherit;
+  font-size:.78rem;
+  font-weight:700;
+  cursor:pointer;
+  text-decoration:underline;
+  text-underline-offset:2px;
+}
+.tt-tkv2-detail-link:hover{
+  color:#A65E42;
+}
+.tt-tkv2-detail-arrow{
+  display:inline-block;
+  font-size:.76rem;
+  line-height:1;
+}
+.tt-tkv2-detail-body{
+  margin:5px 0 0;
+  padding:7px 9px;
+  border-radius:8px;
+  border:1px solid #DCE6E1;
+  background:#F8FBFA;
+  color:#334155;
+  font-size:.78rem;
+  line-height:1.42;
+  white-space:pre-line;
+  overflow-wrap:break-word;
+}
+.tt-tkv2-quick-notes-card{
+  margin-top:12px;
+  padding:10px 12px;
+  border-radius:10px;
+  border:1px solid #DCE6E1;
+  background:#F8FAFC;
+}
+.tt-tkv2-quick-notes-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-bottom:4px;
+}
+.tt-tkv2-quick-notes-head h4{
+  margin:0;
+  font-size:.86rem;
+  font-weight:800;
+  color:#133C31;
+}
+.tt-tkv2-quick-notes-preview{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+}
+.tt-tkv2-quick-notes-line{
+  margin:0;
+  font-size:.79rem;
+  color:#475569;
+  line-height:1.38;
+}
+.tt-tkv2-quick-notes-full{
+  margin-top:8px;
+  padding-top:8px;
+  border-top:1px dashed #CBD5E1;
+}
+.tt-tkv2-prev-detail{
+  margin-top:3px;
+  font-size:.78rem;
+  color:#475569;
+  line-height:1.35;
+}
+.tt-label-hint{
+  display:inline;
+  font-size:.76rem;
+  font-weight:500;
+  color:#64748B;
+  margin-left:.25rem;
+  white-space:nowrap;
+}
+@media (max-width: 480px){
+  .tt-label-hint{
+    font-size:.71rem;
+    margin-left:.18rem;
   }
 }

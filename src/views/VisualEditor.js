@@ -77,6 +77,57 @@ export const THEME_PRESETS_6 = Object.freeze([
   { id: 'obsidian', name: 'Đen Than Ánh Đồng', bannerBg: '#181E24', bannerText: '#F8F9FA', copperAccent: '#D19A66', ctaBg: '#A45D3F' }
 ]);
 
+export const BANNER_UPLOAD_ACCEPT = 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp';
+export const BANNER_UPLOAD_MAX_BYTES = 15 * 1024 * 1024;
+const ALLOWED_BANNER_MIME_RE = /^image\/(?:jpeg|jpg|png|webp)$/i;
+const ALLOWED_BANNER_EXT_RE = /\.(?:jpe?g|png|webp)$/i;
+const BLOCKED_BANNER_EDIT_ROLES = new Set(['ctv', 'sales', 'accountant', 'viewer', 'guest', 'ctv_pilot', 'pilot_ctv']);
+
+export function isAllowedBannerUploadFile(file) {
+  if (!file || typeof file !== 'object') {
+    return { ok: false, message: 'Chưa chọn tệp ảnh hợp lệ.' };
+  }
+  const mime = String(file.type || '').trim();
+  const name = String(file.name || '').trim();
+  const mimeOk = mime ? ALLOWED_BANNER_MIME_RE.test(mime) : false;
+  const extOk = name ? ALLOWED_BANNER_EXT_RE.test(name) : false;
+  if (!mimeOk && !(mime === '' && extOk)) {
+    return { ok: false, message: 'Định dạng ảnh chưa được hỗ trợ. Vui lòng chọn ảnh JPG, PNG hoặc WebP.' };
+  }
+  if (mime && !mimeOk) {
+    return { ok: false, message: 'Định dạng ảnh chưa được hỗ trợ. Vui lòng chọn ảnh JPG, PNG hoặc WebP.' };
+  }
+  const size = Number(file.size || 0);
+  if (Number.isFinite(size) && size > BANNER_UPLOAD_MAX_BYTES) {
+    return { ok: false, message: 'Dung lượng ảnh vượt quá 15 MB. Vui lòng chọn ảnh nhẹ hơn.' };
+  }
+  return { ok: true, message: '' };
+}
+
+export function canEditBannerMedia(ctx = {}) {
+  if (!ctx || typeof ctx !== 'object') return false;
+  if (ctx.readOnly === true || ctx.canEdit === false || ctx.canEditBanners === false || ctx.canEditHomeBanners === false) {
+    return false;
+  }
+  let persona = String(ctx.pilotPersona || ctx.user?.pilotPersona || '').trim().toLowerCase();
+  if (!persona) {
+    try {
+      persona = String(globalThis?.sessionStorage?.getItem?.('tt_ops_pilot_persona') || '').trim().toLowerCase();
+    } catch (_) {}
+  }
+  if (persona && BLOCKED_BANNER_EDIT_ROLES.has(persona)) return false;
+
+  const roles = [ctx.role, ctx.staffRole, ctx.user?.staffRole, ctx.user?.role]
+    .map((r) => String(r || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (roles.some((r) => BLOCKED_BANNER_EDIT_ROLES.has(r))) return false;
+  if (typeof ctx.canEditBanners === 'function') return Boolean(ctx.canEditBanners());
+  if (typeof ctx.canEditHomeBanners === 'function') return Boolean(ctx.canEditHomeBanners());
+  if (typeof ctx.canEditVisual === 'function') return Boolean(ctx.canEditVisual());
+  if (ctx.canEditVisual === false) return false;
+  return true;
+}
+
 /* ===== Pure Exported Helpers (100% Unit-Testable) ===== */
 
 function hexToRgb(hex) {
@@ -827,16 +878,48 @@ export function mountVisualEditor(ctx = {}) {
     return dr;
   };
 
-  /* ----- Upload + Crop Helper inside Editor ----- */
+  /* ----- Upload + Crop Helper inside Editor (T21-M04.3: Direct device R2 upload + instant preview + RBAC) ----- */
   const makeEditorMediaRow = (labelTxt, currentUrl, { preset = 'block', defaultRatio = 16 / 10, onUrl }) => {
     let lastValidUrl = currentUrl && !/^data:image\//i.test(String(currentUrl).trim()) ? String(currentUrl).trim() : '';
     let lastFailedAttempt = null;
+    const allowUpload = canEditBannerMedia(ctx);
     const wrap = el('div', undefined, 'tt-ve-upload-field');
     const l = el('label', labelTxt);
+
+    const previewWrap = el('div', undefined, 'tt-ve-upload-preview-wrap');
+    previewWrap.setAttribute('data-ve-media-preview-wrap', '1');
+    previewWrap.style.cssText = 'margin:.35rem 0;border-radius:8px;overflow:hidden;border:1px solid #E2E8F0;background:#F8FAFC;max-height:140px;display:flex;align-items:center;justify-content:center;';
+    const previewImg = el('img', undefined, 'tt-ve-upload-preview-img');
+    previewImg.setAttribute('data-ve-media-preview', '1');
+    previewImg.alt = labelTxt || 'Xem trước ảnh';
+    previewImg.style.cssText = 'width:100%;max-height:140px;object-fit:cover;display:block;';
+    const syncPreviewSrc = (urlStr) => {
+      const clean = String(urlStr || '').trim();
+      if (clean) {
+        previewImg.src = clean;
+        previewWrap.hidden = false;
+      } else {
+        previewImg.removeAttribute('src');
+        previewWrap.hidden = true;
+      }
+    };
+    syncPreviewSrc(lastValidUrl);
+    previewWrap.append(previewImg);
+
+    const urlRow = el('div', undefined, 'tt-ve-url-upload-row');
+    urlRow.style.cssText = 'display:flex;align-items:stretch;gap:.4rem;flex-wrap:wrap;margin-top:.25rem;';
     const inp = el('input');
     inp.type = 'text';
     inp.value = lastValidUrl;
-    inp.placeholder = 'Dán link ảnh / Google Drive hoặc bấm Tải & Cắt ảnh…';
+    inp.setAttribute('data-ve-media-url', '1');
+    inp.placeholder = 'Dán link ảnh / Google Drive hoặc bấm Tải ảnh từ máy…';
+    inp.style.cssText = 'flex:1 1 180px;min-width:0;';
+
+    const progressBox = el('div', '', 'tt-ve-upload-progress');
+    progressBox.setAttribute('data-ve-upload-progress', '1');
+    progressBox.setAttribute('role', 'status');
+    progressBox.hidden = true;
+    progressBox.style.cssText = 'margin-top:.3rem;padding:.35rem .55rem;border-radius:8px;border:1px solid #BBF7D0;background:#F0FDF4;color:#166534;font-size:.78rem;font-weight:600;';
 
     const errBox = el('div', undefined, 'tt-ve-upload-error');
     errBox.setAttribute('data-ve-upload-error', '1');
@@ -854,8 +937,15 @@ export function mountVisualEditor(ctx = {}) {
       errBox.hidden = true;
       errMsg.textContent = '';
     };
+    const showProgress = (msg) => {
+      progressBox.textContent = String(msg || '');
+      progressBox.hidden = !msg;
+    };
     const showErr = (message, failedAttempt = null) => {
       lastFailedAttempt = failedAttempt;
+      showProgress('');
+      syncPreviewSrc(lastValidUrl);
+      inp.value = lastValidUrl;
       const text = 'Lỗi tải ảnh: ' + String(message || 'Không thể tải ảnh lên kho R2/Drive.');
       errMsg.textContent = text;
       retryBtn.hidden = !failedAttempt;
@@ -871,24 +961,52 @@ export function mountVisualEditor(ctx = {}) {
         return;
       }
       clearErr();
+      showProgress('');
       const nextUrl = normalizeMediaUrl(rawVal) || rawVal;
       lastValidUrl = nextUrl;
+      syncPreviewSrc(nextUrl);
       onUrl(nextUrl);
     };
-    l.append(inp);
 
-    const runUpload = async ({ fileObj, cropRect = null, aspectRatio = defaultRatio } = {}) => {
+    let directUploadBtn = null;
+    const setUploadingBusy = (busy) => {
+      if (directUploadBtn) {
+        directUploadBtn.disabled = busy;
+        directUploadBtn.textContent = busy ? 'Đang tải ảnh…' : 'Tải ảnh từ máy';
+      }
+    };
+
+    const runUpload = async ({ fileObj, cropRect = null, aspectRatio = defaultRatio, validateFormat = false } = {}) => {
       clearErr();
+      if (validateFormat) {
+        const check = isAllowedBannerUploadFile(fileObj);
+        if (!check.ok) {
+          showErr(check.message, null);
+          return;
+        }
+      }
+      setUploadingBusy(true);
+      showProgress('Đang chuẩn bị & nén ảnh để tải lên R2…');
+      let objectPreviewUrl = '';
       try {
-        const uploaded = await compressAndUploadMedia(fileObj, {
+        if (typeof globalThis.URL?.createObjectURL === 'function' && fileObj) {
+          try {
+            objectPreviewUrl = globalThis.URL.createObjectURL(fileObj);
+            if (objectPreviewUrl) syncPreviewSrc(objectPreviewUrl);
+          } catch (_) {}
+        }
+        const uploadFn = typeof ctx.mediaUploader === 'function' ? ctx.mediaUploader : compressAndUploadMedia;
+        const uploaded = await uploadFn(fileObj, {
           preset,
+          folder: preset === 'banner' ? 'banners' : undefined,
           cropRect,
           aspectRatio,
           getAdminToken: ctx.getAdminToken,
           webhookUrl: ctx.webhookUrl || '',
           firestore: ctx.firestore || null,
           ...(typeof ctx.fetcher === 'function' ? { fetcher: ctx.fetcher } : {}),
-          allowTinyInlineFallback: false
+          allowTinyInlineFallback: false,
+          onProgress: (pMsg) => showProgress(pMsg)
         });
         const finalUrl = String(uploaded?.url || '').trim();
         if (!finalUrl || /^data:image\//i.test(finalUrl)) {
@@ -897,15 +1015,24 @@ export function mountVisualEditor(ctx = {}) {
         lastFailedAttempt = null;
         lastValidUrl = finalUrl;
         inp.value = finalUrl;
+        syncPreviewSrc(finalUrl);
         onUrl(finalUrl);
-        setStatus(`Đã tải ảnh WebP (${Math.round((uploaded.byteSize || 0) / 1024)} KB)`);
+        const kbLabel = uploaded?.byteSize ? ` (${Math.round(uploaded.byteSize / 1024)} KB)` : '';
+        showProgress(`Đã tải ảnh lên R2 thành công${kbLabel}.`);
+        setStatus(`Đã tải ảnh WebP${kbLabel}`);
       } catch (err) {
         showErr(err?.message || 'Không thể tải ảnh lên kho lưu trữ R2/Drive.', {
           file: fileObj,
           cropRect,
-          aspectRatio
+          aspectRatio,
+          validateFormat
         });
         throw err;
+      } finally {
+        setUploadingBusy(false);
+        if (objectPreviewUrl && typeof globalThis.URL?.revokeObjectURL === 'function') {
+          try { globalThis.URL.revokeObjectURL(objectPreviewUrl); } catch (_) {}
+        }
       }
     };
 
@@ -917,7 +1044,8 @@ export function mountVisualEditor(ctx = {}) {
         await runUpload({
           fileObj: lastFailedAttempt.file,
           cropRect: lastFailedAttempt.cropRect || null,
-          aspectRatio: lastFailedAttempt.aspectRatio ?? defaultRatio
+          aspectRatio: lastFailedAttempt.aspectRatio ?? defaultRatio,
+          validateFormat: Boolean(lastFailedAttempt.validateFormat)
         }).catch(() => {});
       } finally {
         retryBtn.disabled = false;
@@ -925,22 +1053,53 @@ export function mountVisualEditor(ctx = {}) {
       }
     };
 
-    const fileIn = el('input');
-    fileIn.type = 'file'; fileIn.accept = 'image/*'; fileIn.hidden = true;
-    const upBtn = btn('Tải & Cắt ảnh (WebP < 280KB)', () => fileIn.click(), 'action soft');
-    fileIn.onchange = () => {
-      const f = fileIn.files?.[0];
-      fileIn.value = '';
-      if (!f) return;
-      openImageCropModal(f, {
-        defaultRatio,
-        onConfirm: ({ cropRect, aspectRatio }) => runUpload({ fileObj: f, cropRect, aspectRatio })
-      });
-    };
-    const row = el('div', undefined, 'p4controls');
-    row.style.marginTop = '.35rem';
-    row.append(upBtn, fileIn);
-    wrap.append(l, row, errBox);
+    urlRow.append(inp);
+
+    if (allowUpload) {
+      const directFileIn = el('input');
+      directFileIn.type = 'file';
+      directFileIn.accept = BANNER_UPLOAD_ACCEPT;
+      directFileIn.hidden = true;
+      directFileIn.setAttribute('data-ve-upload-device-input', '1');
+      directUploadBtn = btn('Tải ảnh từ máy', () => directFileIn.click(), 'action p4primary tt-ve-upload-device-btn');
+      directUploadBtn.setAttribute('data-ve-upload-device-btn', '1');
+      directFileIn.onchange = () => {
+        const f = directFileIn.files?.[0];
+        directFileIn.value = '';
+        if (!f) return;
+        runUpload({ fileObj: f, cropRect: null, aspectRatio: 0, validateFormat: true }).catch(() => {});
+      };
+      urlRow.append(directUploadBtn, directFileIn);
+    }
+
+    l.append(urlRow);
+    wrap.append(l, previewWrap);
+
+    if (allowUpload) {
+      const fileIn = el('input');
+      fileIn.type = 'file'; fileIn.accept = BANNER_UPLOAD_ACCEPT; fileIn.hidden = true;
+      const upBtn = btn('Tải & Cắt ảnh (WebP < 280KB)', () => fileIn.click(), 'action soft');
+      fileIn.onchange = () => {
+        const f = fileIn.files?.[0];
+        fileIn.value = '';
+        if (!f) return;
+        const check = isAllowedBannerUploadFile(f);
+        if (!check.ok) {
+          showErr(check.message, null);
+          return;
+        }
+        openImageCropModal(f, {
+          defaultRatio,
+          onConfirm: ({ cropRect, aspectRatio }) => runUpload({ fileObj: f, cropRect, aspectRatio, validateFormat: true })
+        });
+      };
+      const row = el('div', undefined, 'p4controls');
+      row.style.marginTop = '.35rem';
+      row.append(upBtn, fileIn);
+      wrap.append(row);
+    }
+
+    wrap.append(progressBox, errBox);
     return wrap;
   };
 

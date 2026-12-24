@@ -21,6 +21,62 @@ import {
   openSharedBookingRequestModal,
   normalizeBookingTextNfc
 } from './SharedBookingRequestModal.js';
+import { buildCanonicalProductUrl } from '../utils/ProductShareLinks.js';
+
+const BLOCKED_COVER_ROLES = new Set(['ctv', 'sales', 'accountant', 'viewer', 'guest', 'ctv_pilot', 'pilot_ctv']);
+const ALLOWED_COVER_ROLES = new Set(['admin', 'super_admin', 'product_staff', 'content_editor', 'founder']);
+
+function readActivePilotPersona(options = {}) {
+  const explicit = String(options?.pilotPersona || options?.user?.pilotPersona || '').trim().toLowerCase();
+  if (explicit) return explicit;
+  try {
+    return String(globalThis?.sessionStorage?.getItem?.('tt_ops_pilot_persona') || '').trim().toLowerCase();
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * T21-M04.1: Strictly gates Landtour cover upload/edit button.
+ * Always returns false for CTV, Sales, Accountant, CTV Pilot / Sales Pilot personas,
+ * read-only contexts, or anyone lacking explicit content-editing authorization.
+ */
+export function canEditLandtourCover(options = {}) {
+  if (!options || typeof options !== 'object') return false;
+  if (options.readOnly === true || options.canEditCover === false) return false;
+  const persona = readActivePilotPersona(options);
+  if (persona && BLOCKED_COVER_ROLES.has(persona)) return false;
+
+  const roleCandidates = [
+    options.role,
+    options.staffRole,
+    options.user?.staffRole,
+    options.user?.role
+  ].map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
+
+  if (roleCandidates.some((r) => BLOCKED_COVER_ROLES.has(r))) return false;
+  if (options.canWriteContent === false && options.canEditCover !== true && options.isAdmin !== true && options.isSuperAdmin !== true) {
+    return false;
+  }
+
+  const canWriteFn = typeof options.canWriteContent === 'function' ? Boolean(options.canWriteContent()) : Boolean(options.canWriteContent);
+  const userCanEdit = Boolean(
+    options.user?.isSuperAdmin
+    || options.user?.isAdmin
+    || options.user?.permissions?.content === true
+    || options.user?.permissions?.design_media === true
+  );
+  const roleAllowed = roleCandidates.some((r) => ALLOWED_COVER_ROLES.has(r));
+
+  return Boolean(
+    options.canEditCover === true
+    || canWriteFn
+    || options.isAdmin === true
+    || options.isSuperAdmin === true
+    || userCanEdit
+    || roleAllowed
+  );
+}
 
 const VERSION_LABEL_RE = /\b(?:BÀ\s*NÀ|BA\s*NA|NGŨ\s*HÀNH\s*SƠN|NGU\s*HANH\s*SON|NÚI\s*THẦN\s*TÀI|NUI\s*THAN\s*TAI|CÙ\s*LAO\s*CHÀM|CU\s*LAO\s*CHAM|HUẾ|HUE|RỪNG\s*DỪA|RUNG\s*DUA)\s*\d{1,2}\.\d{1,2}\.\d{2,4}\b/giu;
 const STANDALONE_VER_DATE_RE = /\s*(?:[-–—|/·]?\s*)?\b\d{1,2}\.\d{1,2}\.\d{2,4}\b/g;
@@ -577,8 +633,8 @@ export function renderLandtourGridV2(container, items, opts = {}) {
   }
 
   const safeList = Array.isArray(list) ? list : [];
-  const canEditCover = Boolean(options.canEditCover || options.isAdmin || options.canWriteContent);
-  const grid = el('div', undefined, 'tt-ltv2-grid tt-lt-grid');
+  const canEditCover = canEditLandtourCover(options);
+  const grid = el('div', undefined, 'tt-ltv2-grid');
   grid.setAttribute('data-tt-landtour-grid', 'v2');
 
   if (!safeList.length) {
@@ -673,7 +729,31 @@ export function renderLandtourGridV2(container, items, opts = {}) {
     }
 
     const ctaWrap = el('div', undefined, 'tt-ltv2-cta-wrap');
-    const bookBtn = el('button', 'Đặt tour', 'tt-ltv2-book-btn');
+    const secActs = el('div', undefined, 'tt-ltv2-sec-acts');
+    const copyLinkBtn = el('button', 'Sao chép liên kết', 'tt-ltv2-copy-btn');
+    copyLinkBtn.type = 'button';
+    copyLinkBtn.setAttribute('data-tt-landtour-copy-link', item.id || item.tourKey || '1');
+    copyLinkBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      const shareUrl = buildCanonicalProductUrl('landtours', item.id || item.tourKey || '') || '';
+      if (shareUrl) {
+        if (typeof options.onCopy === 'function') {
+          options.onCopy(shareUrl);
+        } else {
+          try { globalThis?.navigator?.clipboard?.writeText?.(shareUrl); } catch (_) {}
+        }
+        const prevTxt = copyLinkBtn.textContent;
+        copyLinkBtn.textContent = 'Đã chép link';
+        setTimeout(() => { copyLinkBtn.textContent = prevTxt; }, 1600);
+      }
+    };
+
+    const cta = el('span', 'Xem tour →', 'tt-ltv2-cta');
+    cta.setAttribute('data-tt-slot', 'card-cta');
+    secActs.append(copyLinkBtn, cta);
+
+    const bookLabel = item.canBookDirect === false ? 'Hỏi phòng Sale' : 'Đặt tour';
+    const bookBtn = el('button', bookLabel, 'tt-ltv2-book-btn');
     bookBtn.type = 'button';
     bookBtn.setAttribute('data-tt-booking-entry', 'landtour');
     bookBtn.setAttribute('data-tt-landtour-book', item.id || item.tourKey || '1');
@@ -696,9 +776,8 @@ export function renderLandtourGridV2(container, items, opts = {}) {
       }, options);
     };
 
-    const cta = el('span', 'Xem tour →', 'tt-ltv2-cta');
-    cta.setAttribute('data-tt-slot', 'card-cta');
-    ctaWrap.append(bookBtn, cta);
+    // T21-M04.4: Secondary action (Sao chép liên kết / Xem tour) on LEFT, primary CTA (Đặt tour / Hỏi phòng Sale) on RIGHT
+    ctaWrap.append(secActs, bookBtn);
 
     foot.append(priceWrap, ctaWrap);
     body.append(meta, title, timeRow, foot);
