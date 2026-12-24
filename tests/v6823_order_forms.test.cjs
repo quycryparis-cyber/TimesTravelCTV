@@ -154,7 +154,8 @@ test('v6.8.23 [#11 L4] OpsRoomPriceLookup: auto-selects lowest totalSell eligibl
 });
 
 test('v6.8.23 [#11 & #14] OpsDetailedOrderView: Mã nội bộ at top before guest-info, compact Ngày đặt + read-only Ngày tạo, lowest program auto + select switcher, never touches NET or manual override', async () => {
-  const { Window } = require(path.join(ROOT, '_work', 'tools', 'node_modules', 'happy-dom'));
+  const { loadHappyDom } = require('./_portable.cjs');
+const { Window } = loadHappyDom();
   const mod = await import(pathToFileURL(path.join(ROOT, 'src', 'views', 'ops', 'OpsDetailedOrderView.js')).href);
   const hotel = makeTwoProgramHotel();
 
@@ -222,13 +223,13 @@ test('v6.8.23 [#11 & #14] OpsDetailedOrderView: Mã nội bộ at top before gue
   assert.ok(sections[0].querySelector('[data-field="attachLater"]'));
   assert.ok(sections[0].querySelector('[data-quote-lookup-box="true"]'));
 
-  // #14: Compact Ngày đặt: 15/07/2026 [Chỉnh], editor hidden by default, opens on click
+  // #14 (Updated per Thẻ 20 Mục 15.1): Ngày đặt gốc bất biến giờ VN GMT+7 (gỡ nút Chỉnh), tách ô backfillReferenceDate riêng
   const bdBox = host.querySelector('[data-booking-date-box="true"]');
-  assert.equal(bdBox.querySelector('[data-booking-date-display="true"]').textContent, '15/07/2026');
-  const bdEditor = bdBox.querySelector('[data-booking-date-editor="true"]');
-  assert.equal(bdEditor.hidden, true);
-  bdBox.querySelector('[data-action="toggle-booking-date-edit"]').click();
-  assert.equal(bdEditor.hidden, false);
+  assert.match(bdBox.querySelector('[data-booking-date-display="true"]').textContent, /GMT\+7/);
+  assert.equal(bdBox.querySelector('[data-action="toggle-booking-date-edit"]'), null);
+  assert.equal(bdBox.querySelector('[data-field="bookingDate"]'), null);
+  const bfInp = bdBox.querySelector('[data-field="backfillReferenceDate"]');
+  assert.ok(bfInp, 'backfillReferenceDate input must exist separately');
 
   // #14: Read-only Ngày tạo displayed separately from Ngày đặt
   const createdEl = bdBox.querySelector('[data-created-date-vn="true"]');
@@ -254,13 +255,12 @@ test('v6.8.23 [#11 & #14] OpsDetailedOrderView: Mã nội bộ at top before gue
   assert.equal(host.querySelector('[data-field="unitNet"]').value, '');
   assert.match(host.querySelector('[data-program-badge="true"]').textContent, /Commitment 2026/);
 
-  // Manual override protection: typing custom sell price is never overwritten on booking date change
+  // Manual override protection: typing custom sell price is never overwritten on backfillReferenceDate change
   const sellInp2 = host.querySelector('[data-field="unitSell"]');
   sellInp2.value = '4800000';
   sellInp2.dispatchEvent(new win.Event('input', { bubbles: true }));
-  const bdInp = bdBox.querySelector('[data-field="bookingDate"]');
-  bdInp.value = '2026-07-16';
-  bdInp.dispatchEvent(new win.Event('input', { bubbles: true }));
+  bfInp.value = '2026-07-16';
+  bfInp.dispatchEvent(new win.Event('input', { bubbles: true }));
   await flushMicrotasks();
   assert.equal(host.querySelector('[data-field="unitSell"]').value.replace(/\D/g, ''), '4800000');
 
@@ -272,7 +272,8 @@ test('v6.8.23 [#11 & #14] OpsDetailedOrderView: Mã nội bộ at top before gue
 });
 
 test('v6.8.23 [#11 & #14] OpsQuickOrderView: lowest program auto + select switcher, compact Ngày đặt + read-only Ngày tạo after save', async () => {
-  const { Window } = require(path.join(ROOT, '_work', 'tools', 'node_modules', 'happy-dom'));
+  const { loadHappyDom } = require('./_portable.cjs');
+const { Window } = loadHappyDom();
   const mod = await import(pathToFileURL(path.join(ROOT, 'src', 'views', 'ops', 'OpsQuickOrderView.js')).href);
   const hotel = makeTwoProgramHotel();
 
@@ -328,12 +329,12 @@ test('v6.8.23 [#11 & #14] OpsQuickOrderView: lowest program auto + select switch
 
   await new Promise((r) => setTimeout(r, 320));
 
-  // #14 compact Ngày đặt
+  // #14 (Updated per Thẻ 20 Mục 15.1): Ngày đặt gốc bất biến giờ VN GMT+7 (gỡ nút Chỉnh) + ô backfillReferenceDate riêng
   const bdBox = host.querySelector('[data-booking-date-box="true"]');
-  assert.equal(bdBox.querySelector('[data-booking-date-display="true"]').textContent, '15/07/2026');
-  assert.equal(bdBox.querySelector('[data-booking-date-editor="true"]').hidden, true);
-  bdBox.querySelector('[data-action="toggle-booking-date-edit"]').click();
-  assert.equal(bdBox.querySelector('[data-booking-date-editor="true"]').hidden, false);
+  assert.match(bdBox.querySelector('[data-booking-date-display="true"]').textContent, /GMT\+7/);
+  assert.equal(bdBox.querySelector('[data-action="toggle-booking-date-edit"]'), null);
+  assert.equal(bdBox.querySelector('[data-field="bookingDate"]'), null);
+  assert.ok(bdBox.querySelector('[data-field="backfillReferenceDate"]'));
 
   // #11 lowest program auto + switcher
   const sellInp = host.querySelector('[data-field="unitSell"]');

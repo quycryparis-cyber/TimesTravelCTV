@@ -246,9 +246,38 @@ function buildRoomPriceKey(svc, rm) {
  * #2 Per-room-line sell total. Web-derived lines sum each night x rooms exactly;
  * manual / quote lines use unitSell x rooms x nights; missing nights never count as 0d.
  */
+function formatDetailedVnDateTime(tsMs = Date.now()) {
+  const ms = Number.isFinite(Number(tsMs)) ? Number(tsMs) : Date.now();
+  const vn = new Date(ms + 7 * 3600000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = vn.getUTCFullYear();
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const mi = String(vn.getUTCMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${mi} (GMT+7)`;
+}
+
+function parseStrictRoomQty(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) {
+    return { ok: false, value: 0, error: 'Số phòng phải là số nguyên lớn hơn 0.' };
+  }
+  if (!/^-?\d+$/.test(s)) {
+    return { ok: false, value: 0, error: 'Số phòng phải là số nguyên lớn hơn 0 (không nhập số thập phân).' };
+  }
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    return { ok: false, value: n, error: 'Số phòng phải lớn hơn 0.' };
+  }
+  return { ok: true, value: n, error: '' };
+}
+
 function computeRoomLineSell(svc, rm, nights) {
   const isHotel = svc.serviceType === 'hotel';
-  const qty = Math.max(1, Math.floor(Number(rm.qty) || 1));
+  if (rm.qtyInvalid === true || !Number.isSafeInteger(Number(rm.qty)) || Number(rm.qty) <= 0) {
+    return { total: 0, missing: true, loading: false, hasPrice: false, invalidQty: true };
+  }
+  const qty = Number(rm.qty);
   const mult = isHotel ? (qty * nights) : qty;
   const isAuto = !rm.manualSellOverride && !rm.quoteSellLocked;
   const keyMatches = Boolean(rm.lookup) && rm.lookupKey === buildRoomPriceKey(svc, rm);
@@ -272,6 +301,9 @@ function createRoomLine(overrides = {}) {
   const hasExtraBed = overrides.hasExtraBed === true || Number(overrides.extraBedQty || 0) > 0;
   const prefilledSell = overrides.unitSell !== undefined && overrides.unitSell !== null && overrides.unitSell !== '';
   const manualSellOverride = overrides.manualSellOverride === true;
+  const qtyParsed = overrides.qty === undefined
+    ? { ok: true, value: 1, error: '' }
+    : parseStrictRoomQty(overrides.qty);
   return {
     manualSellOverride,
     quoteSellLocked: !manualSellOverride && (overrides.quoteSellLocked === true || (prefilledSell && overrides.sellSource !== 'web')),
@@ -285,7 +317,10 @@ function createRoomLine(overrides = {}) {
     lookupSeq: createLookupSequencer(),
     uid: nextUid('rm'),
     roomName: String(overrides.roomName || ''),
-    qty: Math.max(1, Math.floor(Number(overrides.qty) || 1)),
+    qty: qtyParsed.value,
+    qtyRaw: overrides.qty === undefined ? '1' : String(overrides.qty),
+    qtyInvalid: !qtyParsed.ok,
+    qtyError: qtyParsed.error,
     bedType: normalizeDetailedBedType(overrides.bedType),
     hasExtraBed,
     extraBedQty: hasExtraBed ? Math.max(1, Math.floor(Number(overrides.extraBedQty) || 1)) : 0,
@@ -388,19 +423,25 @@ function computeServiceMetrics(svc) {
   let missingNetCount = 0;
   let missingSellCount = 0;
   let loadingSellCount = 0;
+  let invalidQtyCount = 0;
   let totalRooms = 0;
 
   for (const rm of svc.roomLines) {
-    const qty = Math.max(1, Math.floor(Number(rm.qty) || 1));
+    const qtyValid = rm.qtyInvalid !== true && Number.isSafeInteger(Number(rm.qty)) && Number(rm.qty) > 0;
+    const qty = qtyValid ? Number(rm.qty) : 0;
     const mult = isHotel ? (qty * nights) : qty;
-    totalRooms += qty;
+    if (!qtyValid) {
+      invalidQtyCount += 1;
+    } else {
+      totalRooms += qty;
+    }
     const sellRes = computeRoomLineSell(svc, rm, nights);
     sellTotal += sellRes.total;
     if (sellRes.missing) missingSellCount += 1;
     if (sellRes.loading) loadingSellCount += 1;
     if (rm.unitNet === null || rm.unitNet === undefined || !Number.isFinite(Number(rm.unitNet))) {
       missingNetCount += 1;
-    } else {
+    } else if (qtyValid) {
       netTotal += Math.round(Number(rm.unitNet) * mult);
     }
   }
@@ -422,7 +463,8 @@ function computeServiceMetrics(svc) {
   const hasCompleteNet = missingNetCount === 0 && (svc.roomLines.length > 0 || svc.surcharges.length > 0);
   return {
     nights,
-    totalRooms: Math.max(1, totalRooms),
+    totalRooms,
+    invalidQtyCount,
     sellTotal,
     netTotal,
     missingNetCount,
@@ -552,8 +594,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     quoteIsStale: params.quoteIsStale === true,
     allowReuseQuoteCode: false,
     orderName: initialOrderName,
-    bookingDate: normalizeBookingDateIso(params.bookingDate) || getVnTodayIso(),
-    bookingDateEditorOpen: false,
+    bookingDate: getVnTodayIso(),
+    bookingDateTimeVn: formatDetailedVnDateTime(Date.now()),
+    backfillReferenceDate: normalizeBookingDateIso(params.backfillReferenceDate) || '',
     createdDateVn: extractVnDateIso(params.createdDateVn || params.createdAt || ''),
     savedOrderCode: String(params.orderCode || '').trim().toUpperCase(),
     existingLookupText: String(params.existingOrderCode || ''),
@@ -1867,10 +1910,11 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
   internalCodeCard.append(existBox, quoteBar);
 
-  // #6 / #14 Ngày đặt (thu gọn 1 dòng: "Ngày đặt: DD/MM/YYYY [Chỉnh]") + Ngày tạo chỉ đọc giờ VN
+  // v6.8.33 (Thẻ 20 Mục 15.1): Ngày đặt gốc bất biến giờ Việt Nam (GMT+7, gỡ nút Chỉnh) + ô tùy chọn Ngày đặt gốc tham chiếu (nhập bù)
   const bookingDateField = doc.createElement('div');
   bookingDateField.className = 'ops-field ops-do-booking-date-field';
   bookingDateField.setAttribute('data-booking-date-box', 'true');
+  bookingDateField.setAttribute('data-booking-date-immutable', 'true');
   bookingDateField.style.marginTop = '10px';
 
   const bookingDateSummary = doc.createElement('div');
@@ -1883,36 +1927,30 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   bookingDateSummary.style.color = '#475569';
 
   const bookingDatePrefix = doc.createElement('span');
-  bookingDatePrefix.textContent = 'Ngày đặt:';
+  bookingDatePrefix.textContent = 'Ngày đặt (giờ Việt Nam · bất biến):';
   const bookingDateDisplay = doc.createElement('strong');
   bookingDateDisplay.setAttribute('data-booking-date-display', 'true');
   bookingDateDisplay.style.color = '#0F172A';
-  bookingDateDisplay.textContent = formatIsoDateVi(state.bookingDate) || 'Chưa chọn';
-  const bookingDateToggleBtn = doc.createElement('button');
-  bookingDateToggleBtn.type = 'button';
-  bookingDateToggleBtn.className = 'ops-do-link-btn';
-  bookingDateToggleBtn.setAttribute('data-action', 'toggle-booking-date-edit');
-  bookingDateToggleBtn.textContent = 'Chỉnh';
-  bookingDateSummary.append(bookingDatePrefix, bookingDateDisplay, bookingDateToggleBtn);
+  bookingDateDisplay.textContent = state.bookingDateTimeVn || formatDetailedVnDateTime(Date.now());
+  bookingDateSummary.append(bookingDatePrefix, bookingDateDisplay);
 
-  const bookingDateEditor = doc.createElement('div');
-  bookingDateEditor.setAttribute('data-booking-date-editor', 'true');
-  bookingDateEditor.style.marginTop = '8px';
-  bookingDateEditor.style.maxWidth = '260px';
-  bookingDateEditor.hidden = !state.bookingDateEditorOpen;
+  const backfillBox = doc.createElement('div');
+  backfillBox.setAttribute('data-backfill-reference-box', 'true');
+  backfillBox.style.marginTop = '8px';
+  backfillBox.style.maxWidth = '320px';
 
-  const bookingDateLbl = doc.createElement('label');
-  bookingDateLbl.className = 'ops-label';
-  bookingDateLbl.textContent = 'Ngày đặt booking';
-  const bookingDateInput = doc.createElement('input');
-  bookingDateInput.type = 'date';
-  bookingDateInput.className = 'ops-input';
-  bookingDateInput.setAttribute('data-field', 'bookingDate');
-  bookingDateInput.value = state.bookingDate;
-  const bookingDateHint = doc.createElement('p');
-  bookingDateHint.className = 'ops-help';
-  bookingDateHint.textContent = 'Mặc định hôm nay (giờ Việt Nam). Sửa lại nếu nhập bù booking đã đặt ngày khác.';
-  bookingDateEditor.append(bookingDateLbl, bookingDateInput, bookingDateHint);
+  const backfillLbl = doc.createElement('label');
+  backfillLbl.className = 'ops-label';
+  backfillLbl.textContent = 'Ngày đặt gốc tham chiếu (nhập bù)';
+  const backfillInput = doc.createElement('input');
+  backfillInput.type = 'date';
+  backfillInput.className = 'ops-input';
+  backfillInput.setAttribute('data-field', 'backfillReferenceDate');
+  backfillInput.value = state.backfillReferenceDate;
+  const backfillHint = doc.createElement('p');
+  backfillHint.className = 'ops-help';
+  backfillHint.textContent = 'Tùy chọn: chỉ ghi chú ngày đặt gốc tham chiếu khi nhập bù đơn cũ — không đổi ngày đặt/giờ tạo hệ thống hay kỳ hoa hồng.';
+  backfillBox.append(backfillLbl, backfillInput, backfillHint);
 
   const createdDateLine = doc.createElement('div');
   createdDateLine.className = 'ops-help';
@@ -1921,9 +1959,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   createdDateLine.hidden = true;
 
   function syncBookingDateUi() {
-    bookingDateDisplay.textContent = formatIsoDateVi(state.bookingDate) || 'Chưa chọn';
-    bookingDateEditor.hidden = !state.bookingDateEditorOpen;
-    bookingDateToggleBtn.textContent = state.bookingDateEditorOpen ? 'Xong' : 'Chỉnh';
+    bookingDateDisplay.textContent = state.bookingDateTimeVn || formatDetailedVnDateTime(Date.now());
     if (state.createdDateVn) {
       createdDateLine.textContent = `Ngày tạo: ${formatIsoDateVi(state.createdDateVn)}`;
       createdDateLine.hidden = false;
@@ -1933,23 +1969,13 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     }
   }
 
-  bookingDateToggleBtn.addEventListener('click', () => {
-    state.bookingDateEditorOpen = !state.bookingDateEditorOpen;
-    syncBookingDateUi();
-    if (state.bookingDateEditorOpen) bookingDateInput.focus();
-  });
-
-  const onBookingDateChanged = () => {
-    const v = normalizeBookingDateIso(bookingDateInput.value);
-    state.bookingDate = v;
-    bookingDateInput.classList.toggle('is-error', !v);
-    syncBookingDateUi();
+  const onBackfillDateChanged = () => {
+    state.backfillReferenceDate = normalizeBookingDateIso(backfillInput.value);
     resetSubmissionKey();
-    if (v) refreshAllRoomPriceLookups('booking-date');
   };
-  bookingDateInput.addEventListener('input', onBookingDateChanged);
-  bookingDateInput.addEventListener('change', onBookingDateChanged);
-  bookingDateField.append(bookingDateSummary, bookingDateEditor, createdDateLine);
+  backfillInput.addEventListener('input', onBackfillDateChanged);
+  backfillInput.addEventListener('change', onBackfillDateChanged);
+  bookingDateField.append(bookingDateSummary, backfillBox, createdDateLine);
   syncBookingDateUi();
   renderDetailedSavedBox();
   renderExistFeedback();
@@ -3296,7 +3322,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           const rmGrid = doc.createElement('div');
           rmGrid.className = `ops-do-room-grid${isHotel ? '' : ' is-non-hotel'}`;
 
-          // Qty
+          // Qty (chặn cứng <= 0 hoặc không nguyên, không tự tính thành 1 phòng)
           const qtyF = doc.createElement('div');
           qtyF.className = 'ops-field';
           const qtyL = doc.createElement('label');
@@ -3306,16 +3332,45 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           qtyI.type = 'number';
           qtyI.min = '1';
           qtyI.max = '999';
+          qtyI.step = '1';
           qtyI.className = 'ops-input';
           qtyI.setAttribute('data-field', 'roomQty');
-          qtyI.value = String(rm.qty);
-          qtyI.addEventListener('input', () => {
-            rm.qty = Math.max(1, Math.floor(Number(qtyI.value) || 1));
+          qtyI.value = rm.qtyRaw !== undefined ? String(rm.qtyRaw) : String(rm.qty);
+          const qtyErr = doc.createElement('p');
+          qtyErr.className = 'ops-help';
+          qtyErr.setAttribute('data-room-qty-error', 'true');
+          qtyErr.setAttribute('role', 'alert');
+          qtyErr.style.color = '#DC2626';
+          qtyErr.style.fontWeight = '600';
+          qtyErr.hidden = !rm.qtyInvalid;
+          qtyErr.textContent = rm.qtyInvalid ? (rm.qtyError || 'Số phòng phải lớn hơn 0.') : '';
+          if (rm.qtyInvalid) {
+            qtyI.setAttribute('aria-invalid', 'true');
+            qtyI.style.borderColor = '#DC2626';
+          }
+          const onQtyChanged = () => {
+            const parsed = parseStrictRoomQty(qtyI.value);
+            rm.qtyRaw = qtyI.value;
+            rm.qty = parsed.value;
+            rm.qtyInvalid = !parsed.ok;
+            rm.qtyError = parsed.error;
+            qtyErr.hidden = parsed.ok;
+            qtyErr.textContent = parsed.error;
+            if (!parsed.ok) {
+              qtyI.setAttribute('aria-invalid', 'true');
+              qtyI.style.borderColor = '#DC2626';
+            } else {
+              qtyI.removeAttribute('aria-invalid');
+              qtyI.style.borderColor = '';
+            }
             resetSubmissionKey();
             updateServiceLiveUi(svc);
             updateTotalsUi();
-          });
-          qtyF.append(qtyL, qtyI);
+            syncSubmittingUi();
+          };
+          qtyI.addEventListener('input', onQtyChanged);
+          qtyI.addEventListener('change', onQtyChanged);
+          qtyF.append(qtyL, qtyI, qtyErr);
           rmGrid.appendChild(qtyF);
 
           if (isHotel) {
@@ -3736,12 +3791,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       return { ok: false, message: 'Số tiền Giảm giá / điều chỉnh không hợp lệ.' };
     }
 
-    const bookingDateIso = normalizeBookingDateIso(state.bookingDate);
-    if (!bookingDateIso) {
-      bookingDateInput.classList.add('is-error');
-      bookingDateInput.focus();
-      return { ok: false, message: 'Vui lòng nhập Ngày đặt booking hợp lệ.' };
-    }
+    const bookingDateIso = normalizeBookingDateIso(state.bookingDate) || getVnTodayIso();
 
     const discountCheck = parseStrictVndInput(discountInput.value, { allowEmpty: true, allowNegative: true });
     if (!discountCheck.ok) {
@@ -3775,7 +3825,12 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           renderServices();
           return { ok: false, message: `Vui lòng chọn hoặc nhập hạng phòng #${rIdx + 1} cho ${supName}.` };
         }
-        const qty = Math.max(1, Math.floor(Number(rm.qty) || 1));
+        if (rm.qtyInvalid === true || !Number.isSafeInteger(Number(rm.qty)) || Number(rm.qty) <= 0) {
+          svc.expanded = true;
+          renderServices();
+          return { ok: false, message: `${supName}: Số phòng hạng #${rIdx + 1} phải là số nguyên lớn hơn 0.` };
+        }
+        const qty = Number(rm.qty);
         const mult = isHotel ? (qty * nights) : qty;
         const unitNet = rm.unitNet !== null && rm.unitNet !== undefined ? Math.round(Number(rm.unitNet)) : null;
         const netStatus = unitNet === null ? 'missing' : (unitNet === 0 ? 'zero' : 'set');
@@ -3892,6 +3947,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       orderName: state.orderName.trim(),
       orderNameLocked: state.orderNameLocked === true,
       bookingDate: bookingDateIso,
+      ...(state.backfillReferenceDate ? { backfillReferenceDate: state.backfillReferenceDate } : {}),
       discountAmount: totals.discountAmount,
       adjustmentAmount: totals.receivableAdjustmentVnd,
       receivableAdjustmentVnd: totals.receivableAdjustmentVnd,
@@ -3917,8 +3973,15 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     };
   }
 
+  function hasInvalidDetailedRoomQty() {
+    return state.services.some((svc) => (
+      Array.isArray(svc.roomLines)
+      && svc.roomLines.some((rm) => rm.qtyInvalid === true || !Number.isSafeInteger(Number(rm.qty)) || Number(rm.qty) <= 0)
+    ));
+  }
+
   function syncSubmittingUi() {
-    const disabled = readOnly || state.submitting;
+    const disabled = readOnly || state.submitting || hasInvalidDetailedRoomQty();
     saveBtnDesktop.disabled = disabled;
     saveBtnMobile.disabled = disabled;
     saveBtnDesktop.textContent = state.submitting ? 'Đang lưu...' : 'Lưu đơn';
