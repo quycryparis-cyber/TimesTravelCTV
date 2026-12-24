@@ -793,4 +793,51 @@ export class OpsClient {
   drainMaturedLoyalty(payload = {}) {
     return this._request('/api/loyalty-ledger', { method: 'POST', body: { action: 'drain_matured_loyalty', ...payload } });
   }
+
+  // v6.8.36 (Thẻ 20 Batch 2 — Reconcile 2027 Core #1, #19, #21, #22, #23)
+  listReconcileTransactionsPaginated(filter = {}) {
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'list_transactions_paginated', ...filter } });
+  }
+  previewMultiCodeAllocation(payload = {}) {
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'preview_multi_code_allocation', ...payload } });
+  }
+  syncReconcile2027SheetRow(payload = {}) {
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'sync_reconcile_2027_sheet_row', ...payload } });
+  }
+  createPeriodAdjustment(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `padj_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'create_period_adjustment', ...p, clientRequestId } });
+  }
+  approvePeriodAdjustment(payload = {}) {
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'approve_period_adjustment', ...payload } });
+  }
+  listDirectorDebt(filter = {}) {
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'list_director_debt', ...filter } });
+  }
+  recordDirectorDebtMovement(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `ddbt_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'record_director_debt_movement', ...p, clientRequestId } });
+  }
+  setDirectorOpeningBalance(payload = {}) {
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'set_director_opening_balance', ...payload } });
+  }
+  manageDirectorParty(payload = {}) {
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'manage_director_party', ...payload } });
+  }
+  listReserveFunds(filter = {}) {
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'list_reserve_funds', ...filter } });
+  }
+  saveReserveFundBudget(payload = {}) {
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'save_reserve_fund_budget', ...payload } });
+  }
+  splitReserveFundTx(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `rfsp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'split_reserve_fund_tx', ...p, clientRequestId } });
+  }
+  getReport2027SevenGroups(filter = {}) {
+    return this._request('/api/ops-reports', { method: 'POST', body: { action: 'report_2027_seven_groups', ...filter } });
+  }
 }

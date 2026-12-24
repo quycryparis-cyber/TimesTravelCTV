@@ -1281,17 +1281,50 @@ export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false }
   return finalOrder;
 }
 
-export const FORBIDDEN_TEMPLATE_SHEET_IDS = Object.freeze([
+export const ALWAYS_FORBIDDEN_SHEET_IDS = Object.freeze([
   '1Va-ROpyY1vH_UizSIiF3dku5yeMfdjwllgJ4Sd93JEI',
-  '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc'
+  '1pTQ6C0h9Mu8ArtsCKVUXrcj1RSpCAEAiS4uOLeoHUHY'
 ]);
 
-export function assertNotForbiddenTemplateSheet(sheetId) {
+export const RECONCILE_2027_BRIDGE_SHEET_ID = '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc';
+
+export const FORBIDDEN_TEMPLATE_SHEET_IDS = Object.freeze([
+  '1Va-ROpyY1vH_UizSIiF3dku5yeMfdjwllgJ4Sd93JEI',
+  '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc',
+  '1pTQ6C0h9Mu8ArtsCKVUXrcj1RSpCAEAiS4uOLeoHUHY'
+]);
+
+export function assertNotForbiddenTemplateSheet(sheetId, env = null) {
   const clean = String(sheetId || '').trim();
-  if (clean && FORBIDDEN_TEMPLATE_SHEET_IDS.includes(clean)) {
+  if (!clean) return '';
+  if (ALWAYS_FORBIDDEN_SHEET_IDS.includes(clean)) {
+    throw Object.assign(new Error('FORBIDDEN_TEMPLATE_SHEET_WRITE'), { status: 403 });
+  }
+  if (clean === RECONCILE_2027_BRIDGE_SHEET_ID) {
+    const allowedReconcileId = String(env?.RECONCILE_2027_SHEET_ID || '').trim();
+    if (allowedReconcileId && allowedReconcileId === clean) {
+      return clean;
+    }
+    throw Object.assign(new Error('FORBIDDEN_TEMPLATE_SHEET_WRITE'), { status: 403 });
+  }
+  if (FORBIDDEN_TEMPLATE_SHEET_IDS.includes(clean)) {
     throw Object.assign(new Error('FORBIDDEN_TEMPLATE_SHEET_WRITE'), { status: 403 });
   }
   return clean;
+}
+
+export function resolveReconcile2027SheetId(env = {}, config = {}) {
+  const candidate = String(
+    env?.RECONCILE_2027_SHEET_ID
+    || config?.reconcile2027SheetId
+    || config?.financeLiveConfig?.reconcile2027SheetId
+    || ''
+  ).trim();
+  if (!candidate) return '';
+  if (ALWAYS_FORBIDDEN_SHEET_IDS.includes(candidate)) {
+    throw Object.assign(new Error('FORBIDDEN_TEMPLATE_SHEET_WRITE'), { status: 403 });
+  }
+  return candidate;
 }
 
 export function resolveSalesExportRootFolderId(env = {}, config = {}) {

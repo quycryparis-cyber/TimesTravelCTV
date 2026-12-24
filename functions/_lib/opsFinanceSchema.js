@@ -1076,9 +1076,12 @@ export function buildMonthlyMyOrdersExportSpec({
  * v6.8.6 (#7): Parse Accountant confirmed multi-order allocation cell (`TIMESBK0127: 3,000,000\nTIMESBK0227: 5,000,000`).
  */
 export function parseMultiOrderAllocationCell(rawCell, opts = {}) {
+  const allowPartialSurplus = opts && opts.allowPartialSurplus === true;
   const text = String(rawCell ?? '').trim();
   if (!text) {
-    return { ok: false, allocations: [], totalAllocated: 0, hasDuplicateOrder: false, invalidLines: [], errorCode: 'EMPTY_ALLOCATION_CELL' };
+    return allowPartialSurplus
+      ? { ok: false, allocations: [], totalAllocated: 0, hasDuplicateOrder: false, invalidLines: [], errorCode: 'EMPTY_ALLOCATION_CELL', isPartialSurplus: false, surplusAmount: 0, rowColorState: 'red' }
+      : { ok: false, allocations: [], totalAllocated: 0, hasDuplicateOrder: false, invalidLines: [], errorCode: 'EMPTY_ALLOCATION_CELL' };
   }
   const lines = text.split(/\r?\n|;/).map((l) => l.trim()).filter(Boolean);
   const allocations = [];
@@ -1088,7 +1091,7 @@ export function parseMultiOrderAllocationCell(rawCell, opts = {}) {
   let totalAllocated = 0;
 
   for (const line of lines) {
-    const m = line.match(/^(TIMES(?:BK|TD|DVL)[A-Z0-9]+)\s*[:=-]\s*([0-9.,\s]+?)\s*(?:đ|vnd)?$/i);
+    const m = line.match(/^(TIMES(?:BK|TD|DVL)[A-Z0-9]+)\s*[:=\-\u2013\u2014]\s*([0-9.,\s]+?)\s*(?:đ|vnd)?$/i);
     if (!m) {
       invalidLines.push(line);
       continue;
@@ -1113,15 +1116,64 @@ export function parseMultiOrderAllocationCell(rawCell, opts = {}) {
   }
 
   if (invalidLines.length > 0) {
-    return { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'INVALID_ALLOCATION_LINE' };
+    return allowPartialSurplus
+      ? { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'INVALID_ALLOCATION_LINE', isPartialSurplus: false, surplusAmount: 0, rowColorState: 'red' }
+      : { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'INVALID_ALLOCATION_LINE' };
   }
   if (hasDuplicateOrder) {
-    return { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'DUPLICATE_ORDER_IN_CELL' };
+    return allowPartialSurplus
+      ? { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'DUPLICATE_ORDER_IN_CELL', isPartialSurplus: false, surplusAmount: 0, rowColorState: 'red' }
+      : { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'DUPLICATE_ORDER_IN_CELL' };
   }
   if (!allocations.length) {
-    return { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'EMPTY_ALLOCATION_CELL' };
+    return allowPartialSurplus
+      ? { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'EMPTY_ALLOCATION_CELL', isPartialSurplus: false, surplusAmount: 0, rowColorState: 'red' }
+      : { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'EMPTY_ALLOCATION_CELL' };
   }
   const expectedAmount = Number(opts.expectedAmount || 0);
+  if (allowPartialSurplus) {
+    if (expectedAmount > 0) {
+      const expected = Math.round(expectedAmount);
+      if (totalAllocated > expected) {
+        return {
+          ok: false,
+          allocations,
+          totalAllocated,
+          hasDuplicateOrder: false,
+          invalidLines: [],
+          errorCode: 'ALLOCATION_EXCEEDS_AMOUNT',
+          isPartialSurplus: false,
+          surplusAmount: 0,
+          excessAmount: totalAllocated - expected,
+          rowColorState: 'red'
+        };
+      }
+      if (totalAllocated < expected) {
+        return {
+          ok: true,
+          allocations,
+          totalAllocated,
+          hasDuplicateOrder: false,
+          invalidLines: [],
+          errorCode: '',
+          isPartialSurplus: true,
+          surplusAmount: expected - totalAllocated,
+          rowColorState: 'green_partial_surplus'
+        };
+      }
+    }
+    return {
+      ok: true,
+      allocations,
+      totalAllocated,
+      hasDuplicateOrder: false,
+      invalidLines: [],
+      errorCode: '',
+      isPartialSurplus: false,
+      surplusAmount: 0,
+      rowColorState: 'white'
+    };
+  }
   if (expectedAmount > 0 && Math.round(expectedAmount) !== totalAllocated) {
     return { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'ALLOCATION_SUM_MISMATCH' };
   }
@@ -1503,3 +1555,678 @@ export function evaluatePendingReceiptAction({
       : `Thu một phần — còn phải thu sau phiếu này: ${remainingAfter.toLocaleString('vi-VN')}đ.`
   };
 }
+
+// ============================================================================
+// v6.8.36 (Thẻ 20 Batch 2 — Reconcile 2027 Core #1, #19, #21, #22, #23)
+// ============================================================================
+
+function normalizeAsciiLookupKey(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export const RECONCILE_2027_CATEGORIES_30 = Object.freeze([
+  Object.freeze({ id: 'THANH_TOAN_NCC', label: 'Thanh toán NCC', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'HOAN_TIEN_KHACH', label: 'Hoàn tiền khách', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.CUSTOMER_REFUND, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'LUONG_BAO_HIEM', label: 'Lương & bảo hiểm', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_SALARY, opexGroup: OPEX_GROUPS.SALARY, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'HOA_HONG_SALES_CTV', label: 'Hoa hồng Sales/CTV', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_SALARY, opexGroup: OPEX_GROUPS.SALARY, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'THUONG_PHUC_LOI', label: 'Thưởng & phúc lợi nhân sự', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_SALARY, opexGroup: OPEX_GROUPS.SALARY, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'MARKETING', label: 'Marketing', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_MARKETING, opexGroup: OPEX_GROUPS.MARKETING, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'THUE_VAN_PHONG', label: 'Thuê văn phòng', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_OFFICE, opexGroup: OPEX_GROUPS.OFFICE, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'VAN_PHONG_DICH_VU', label: 'Văn phòng & dịch vụ', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_OFFICE, opexGroup: OPEX_GROUPS.OFFICE, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'CONG_TAC_KHAO_SAT', label: 'Công tác & khảo sát', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_OTHER, opexGroup: OPEX_GROUPS.OTHER, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'TIEP_KHACH_DOI_TAC', label: 'Tiếp khách & đối tác', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_OTHER, opexGroup: OPEX_GROUPS.OTHER, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'PHI_NGAN_HANG', label: 'Phí ngân hàng', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_OTHER, opexGroup: OPEX_GROUPS.OTHER, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'THUE_NSNN', label: 'Thuế / NSNN', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_OTHER, opexGroup: OPEX_GROUPS.OTHER, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'MUA_SAM_TAI_SAN', label: 'Mua sắm & tài sản', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_OFFICE, opexGroup: OPEX_GROUPS.OFFICE, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'CHI_PHI_KHAC', label: 'Chi phí khác', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OPEX_OTHER, opexGroup: OPEX_GROUPS.OTHER, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'COC_TRA_TRUOC_NCC', label: 'Cọc/trả trước NCC', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'TAM_UNG', label: 'Tạm ứng', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.PERSONAL_ADVANCE_REIMBURSE, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'HOAN_UNG', label: 'Hoàn ứng', directions: Object.freeze(['IN']), legacyBusinessCategory: BUSINESS_CATEGORIES.PERSONAL_ADVANCE_REIMBURSE, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'CHUYEN_TIEN_NOI_BO', label: 'Chuyển tiền nội bộ', directions: Object.freeze(['IN', 'OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.INTERNAL_FUND_MOVE, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'BU_TRU_CONG_NO_QUY', label: 'Bù trừ công nợ/quỹ', directions: Object.freeze(['IN', 'OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.INTERNAL_FUND_MOVE, opexGroup: null, isOffset: true, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'KHOAN_CHUA_XAC_DINH', label: 'Khoản chưa xác định', directions: Object.freeze(['IN', 'OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.OTHER_INCOME, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'CONG_NO_GIAM_DOC', label: 'Công nợ Giám đốc', directions: Object.freeze(['IN', 'OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.PERSONAL_COLLECTION_REMIT, opexGroup: null, isOffset: false, isDirectorDebt: true, isReserveFund: false }),
+  Object.freeze({ id: 'QUY_DU_PHONG', label: 'Quỹ dự phòng', directions: Object.freeze(['IN', 'OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.INTERNAL_FUND_MOVE, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: true }),
+  Object.freeze({ id: 'NAP_QUY_NCC', label: 'Nạp quỹ NCC', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'HOAN_TIEN_NCC', label: 'Hoàn tiền NCC', directions: Object.freeze(['IN']), legacyBusinessCategory: BUSINESS_CATEGORIES.SUPPLIER_REFUND, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'INCENTIVE_CASHBACK_NCC', label: 'Incentive/Cashback NCC', directions: Object.freeze(['IN']), legacyBusinessCategory: BUSINESS_CATEGORIES.OTHER_INCOME, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'LAI_NGAN_HANG', label: 'Lãi ngân hàng', directions: Object.freeze(['IN']), legacyBusinessCategory: BUSINESS_CATEGORIES.OTHER_INCOME, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'THU_KHAC', label: 'Thu khác', directions: Object.freeze(['IN']), legacyBusinessCategory: BUSINESS_CATEGORIES.OTHER_INCOME, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'NHAN_COC_DOI_TAC_COMMIT', label: 'Nhận cọc đối tác Commit', directions: Object.freeze(['IN']), legacyBusinessCategory: BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'HOAN_COC_DOI_TAC_COMMIT', label: 'Hoàn cọc đối tác Commit', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.FUND_COMMIT_ADVANCE, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false }),
+  Object.freeze({ id: 'THANH_TOAN_LOI_NHUAN_DOI_TAC', label: 'Thanh toán lợi nhuận đối tác', directions: Object.freeze(['OUT']), legacyBusinessCategory: BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT, opexGroup: null, isOffset: false, isDirectorDebt: false, isReserveFund: false })
+]);
+
+const RECONCILE_2027_CATEGORY_LOOKUP = (() => {
+  const map = new Map();
+  for (const cat of RECONCILE_2027_CATEGORIES_30) {
+    map.set(cat.id.toLowerCase(), cat);
+    map.set(normalizeAsciiLookupKey(cat.id), cat);
+    map.set(normalizeAsciiLookupKey(cat.label), cat);
+  }
+  const directorDebtCat = RECONCILE_2027_CATEGORIES_30.find((c) => c.id === 'CONG_NO_GIAM_DOC');
+  if (directorDebtCat) {
+    map.set('cong no linh huy', directorDebtCat);
+    map.set('cong_no_linh_huy', directorDebtCat);
+    map.set('linh huy', directorDebtCat);
+  }
+  return map;
+})();
+
+export function normalizeReconcile2027Category(raw) {
+  if (raw && typeof raw === 'object') {
+    const candidate = raw.id || raw.label || '';
+    return normalizeReconcile2027Category(candidate);
+  }
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  const direct = RECONCILE_2027_CATEGORY_LOOKUP.get(trimmed.toLowerCase());
+  if (direct) return direct;
+  const norm = normalizeAsciiLookupKey(trimmed);
+  return RECONCILE_2027_CATEGORY_LOOKUP.get(norm) || null;
+}
+
+function normalizeReconcileDirection(raw) {
+  const u = normalizeAsciiLookupKey(raw).toUpperCase();
+  if (u === 'IN' || u === 'THU' || u === 'CREDIT') return BANK_TX_DIRECTIONS.IN;
+  if (u === 'OUT' || u === 'CHI' || u === 'DEBIT') return BANK_TX_DIRECTIONS.OUT;
+  return '';
+}
+
+export function validateReconcile2027CategoryDirection(rawCategory, direction) {
+  const normDir = normalizeReconcileDirection(direction);
+  const rawStr = typeof rawCategory === 'object' && rawCategory !== null
+    ? String(rawCategory.id || rawCategory.label || '').trim()
+    : String(rawCategory ?? '').trim();
+  if (!rawStr) {
+    return {
+      ok: false,
+      category: null,
+      direction: normDir,
+      errorCode: 'EMPTY_RECONCILE_2027_CATEGORY',
+      rowColor: 'red'
+    };
+  }
+  const category = normalizeReconcile2027Category(rawCategory);
+  if (!category) {
+    return {
+      ok: false,
+      category: null,
+      direction: normDir,
+      errorCode: 'UNKNOWN_RECONCILE_2027_CATEGORY',
+      rowColor: 'red'
+    };
+  }
+  if (!normDir) {
+    return {
+      ok: false,
+      category,
+      direction: '',
+      errorCode: 'INVALID_DIRECTION',
+      rowColor: 'red'
+    };
+  }
+  if (!category.directions.includes(normDir)) {
+    return {
+      ok: false,
+      category,
+      direction: normDir,
+      errorCode: 'CATEGORY_DIRECTION_MISMATCH',
+      rowColor: 'red'
+    };
+  }
+  return {
+    ok: true,
+    category,
+    direction: normDir,
+    errorCode: '',
+    rowColor: 'white'
+  };
+}
+
+export const RECONCILE_2027_V23_1_MAPPING = Object.freeze({
+  version: '23.1',
+  startDate: '2027-01-01',
+  realSources: Object.freeze([
+    Object.freeze({ id: 'COMPANY_BANK', label: 'TK Công ty', sheetTab: 'TK công ty', allowQrAndQuote: true, columnLayout: 'STANDARD' }),
+    Object.freeze({ id: 'PL_ACCOUNT', label: 'TK PL', sheetTab: 'TK PL', allowQrAndQuote: false, columnLayout: 'PL' }),
+    Object.freeze({ id: 'NTS_ACCOUNT', label: 'TK NTS', sheetTab: 'TK NTS', allowQrAndQuote: false, columnLayout: 'STANDARD' }),
+    Object.freeze({ id: 'OTHER_SOURCE', label: 'Nguồn khác', sheetTab: 'Nguồn khác', allowQrAndQuote: false, columnLayout: 'STANDARD' })
+  ]),
+  realSourceIds: Object.freeze(['COMPANY_BANK', 'PL_ACCOUNT', 'NTS_ACCOUNT', 'OTHER_SOURCE']),
+  qrAndQuoteAllowedSource: 'COMPANY_BANK',
+  offsetSource: Object.freeze({
+    id: 'SUPPLIER_FUND_OFFSET',
+    label: 'Bù trừ Quỹ/Công nợ NCC',
+    isBankSource: false,
+    excludedFromBankBalance: true
+  }),
+  columns: Object.freeze({
+    standard: Object.freeze({
+      pasteRange: 'A2:J5000',
+      confirmCol: 'L',
+      suggestCol: 'M',
+      categoryCol: 'N',
+      noteCol: 'O'
+    }),
+    pl: Object.freeze({
+      pasteRange: 'A2:U5000',
+      confirmCol: 'W',
+      suggestCol: 'X',
+      categoryCol: 'Y',
+      noteCol: 'Z'
+    }),
+    sharedRight: Object.freeze({
+      reviewStatusCol: 'AF',
+      allocationControlCol: 'AG',
+      directorPartyCol: 'AI',
+      reserveFundCodeCol: 'AJ',
+      reserveFundFormulaRange: 'AK:AM',
+      reserveFundFormulaCols: Object.freeze(['AK', 'AL', 'AM'])
+    }),
+    readonlySuggestCols: Object.freeze(['M', 'Q', 'X']),
+    confirmCols: Object.freeze(['L', 'W'])
+  }),
+  maxRowsPerTab: 5000,
+  summaryMaxRows: 10005,
+  warnThresholdRatio: 0.8,
+  warnRowsPerTab: 4000
+});
+
+export const DIRECTOR_DEBT_DEFAULT_PARTIES = Object.freeze([
+  'Mai Khánh Linh',
+  'Phạm Quang Huy'
+]);
+
+export const OPENING_BALANCE_STATUSES = Object.freeze({
+  VERIFIED: 'VERIFIED',
+  PENDING_VERIFICATION: 'PENDING_VERIFICATION'
+});
+
+export function computeDirectorDebtBalance({
+  openingBalance = 0,
+  totalPrincipalIn = 0,
+  totalPrincipalOut = 0,
+  totalInterestIn = 0,
+  totalInterestOut = 0
+} = {}) {
+  const opening = Math.round(Number(openingBalance) || 0);
+  const principalIn = Math.max(0, Math.round(Number(totalPrincipalIn) || 0));
+  const principalOut = Math.max(0, Math.round(Number(totalPrincipalOut) || 0));
+  const interestIn = Math.max(0, Math.round(Number(totalInterestIn) || 0));
+  const interestOut = Math.max(0, Math.round(Number(totalInterestOut) || 0));
+  const closingPrincipalBalance = opening + principalIn - principalOut;
+  const netInterest = interestIn - interestOut;
+  return {
+    openingBalance: opening,
+    totalPrincipalIn: principalIn,
+    totalPrincipalOut: principalOut,
+    netPrincipalChange: principalIn - principalOut,
+    closingBalance: closingPrincipalBalance,
+    closingPrincipalBalance,
+    totalInterestIn: interestIn,
+    totalInterestOut: interestOut,
+    netInterest,
+    interestSeparated: true
+  };
+}
+
+export function formatDirectorLoanCode(seq) {
+  const n = Math.floor(Number(seq));
+  if (!Number.isFinite(n) || n < 1) return '';
+  return `VAY${String(n).padStart(6, '0')}`;
+}
+
+function normalizeReconcile2027SourceGroup(raw) {
+  const u = normalizeAsciiLookupKey(raw).toUpperCase().replace(/\s+/g, '_');
+  if (!u) return '';
+  if (u === 'COMPANY_BANK' || u === 'COMPANY_ACCOUNT' || u === 'TK_CONG_TY' || u === 'CONG_TY') return 'COMPANY_BANK';
+  if (u === 'PL_ACCOUNT' || u === 'TK_PL' || u === 'PL') return 'PL_ACCOUNT';
+  if (u === 'NTS_ACCOUNT' || u === 'TK_NTS' || u === 'NTS') return 'NTS_ACCOUNT';
+  if (u === 'OTHER_SOURCE' || u === 'NGUON_KHAC' || u === 'OTHER') return 'OTHER_SOURCE';
+  if (u === 'SUPPLIER_FUND_OFFSET' || u === 'BU_TRU_QUY' || u === 'BU_TRU_CONG_NO_QUY') return 'SUPPLIER_FUND_OFFSET';
+  return u;
+}
+
+export function evaluateDirectorBookingReceiptException({
+  accountGroup = '',
+  category30 = '',
+  directorParty = '',
+  confirmedCodeCell = '',
+  direction = '',
+  amountVnd = 0
+} = {}) {
+  const normSource = normalizeReconcile2027SourceGroup(accountGroup);
+  const category = normalizeReconcile2027Category(category30);
+  const normDir = normalizeReconcileDirection(direction);
+  const cleanParty = sanitizeOpsText(directorParty || '', 120);
+  const amount = Math.max(0, Math.round(Number(amountVnd) || 0));
+  const rawOrderMatches = String(confirmedCodeCell || '').toUpperCase().match(/\bTIMES(?:BK|TD|DVL)[A-Z0-9]+\b/g) || [];
+  const orderCodes = Array.from(new Set(rawOrderMatches));
+  const hasValidParty = cleanParty.length >= 2;
+  const hasBookingCode = orderCodes.length > 0;
+
+  if (!category || !category.isDirectorDebt) {
+    return {
+      isDirectorDebtTx: false,
+      isDualPosting: false,
+      recordBookingReceipt: false,
+      increaseDirectorDebt: false,
+      reduceDirectorDebt: false,
+      directorDebtDelta: 0,
+      accountGroup: normSource,
+      category,
+      direction: normDir,
+      directorParty: cleanParty,
+      orderCodes,
+      reason: 'NOT_DIRECTOR_DEBT_CATEGORY'
+    };
+  }
+
+  // Exception 21.5 Case A: Customer transfers booking payment into Director's account (OTHER_SOURCE + Công nợ Giám đốc + valid party + booking code + IN)
+  if (normSource === 'OTHER_SOURCE' && normDir === BANK_TX_DIRECTIONS.IN && hasValidParty && hasBookingCode) {
+    return {
+      isDirectorDebtTx: true,
+      isDualPosting: true,
+      recordBookingReceipt: true,
+      increaseDirectorDebt: true,
+      reduceDirectorDebt: false,
+      directorDebtDelta: amount,
+      accountGroup: normSource,
+      category,
+      direction: normDir,
+      directorParty: cleanParty,
+      orderCodes,
+      reason: 'EXCEPTION_21_5_DIRECTOR_BOOKING_RECEIPT'
+    };
+  }
+
+  // Exception 21.5 Case B: Director remits money back to Company Bank (COMPANY_BANK + Công nợ Giám đốc + IN) -> ONLY reduce director debt, NEVER double-credit booking!
+  if (normSource === 'COMPANY_BANK' && normDir === BANK_TX_DIRECTIONS.IN) {
+    return {
+      isDirectorDebtTx: true,
+      isDualPosting: false,
+      recordBookingReceipt: false,
+      increaseDirectorDebt: false,
+      reduceDirectorDebt: true,
+      directorDebtDelta: -amount,
+      accountGroup: normSource,
+      category,
+      direction: normDir,
+      directorParty: cleanParty,
+      orderCodes,
+      reason: 'DIRECTOR_REMIT_TO_COMPANY_BANK'
+    };
+  }
+
+  return {
+    isDirectorDebtTx: true,
+    isDualPosting: false,
+    recordBookingReceipt: false,
+    increaseDirectorDebt: false,
+    reduceDirectorDebt: false,
+    directorDebtDelta: 0,
+    accountGroup: normSource,
+    category,
+    direction: normDir,
+    directorParty: cleanParty,
+    orderCodes,
+    reason: !hasValidParty ? 'MISSING_DIRECTOR_PARTY' : 'STANDARD_DIRECTOR_DEBT_MOVEMENT'
+  };
+}
+
+export const RESERVE_FUND_CODES_5 = Object.freeze([
+  Object.freeze({ code: 'DP-DULICH', label: 'Du lịch nhân sự' }),
+  Object.freeze({ code: 'DP-YEP', label: 'YEP / tổng kết năm' }),
+  Object.freeze({ code: 'DP-THUONG', label: 'Thưởng dự kiến' }),
+  Object.freeze({ code: 'DP-PHUCLOI', label: 'Phúc lợi nhân sự' }),
+  Object.freeze({ code: 'DP-KHAC', label: 'Dự phòng khác' })
+]);
+
+const RESERVE_FUND_CODE_LOOKUP = (() => {
+  const map = new Map();
+  for (const item of RESERVE_FUND_CODES_5) {
+    map.set(item.code.toLowerCase(), item.code);
+    map.set(normalizeAsciiLookupKey(item.code), item.code);
+    map.set(normalizeAsciiLookupKey(item.label), item.code);
+  }
+  map.set('yep', 'DP-YEP');
+  map.set('du lich', 'DP-DULICH');
+  map.set('thuong', 'DP-THUONG');
+  map.set('phuc loi', 'DP-PHUCLOI');
+  map.set('khac', 'DP-KHAC');
+  return map;
+})();
+
+export function normalizeReserveFundCode(raw) {
+  if (raw && typeof raw === 'object') {
+    return normalizeReserveFundCode(raw.code || raw.reserveFundCode || raw.fundCode || raw.label || '');
+  }
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  const direct = RESERVE_FUND_CODE_LOOKUP.get(trimmed.toLowerCase());
+  if (direct) return direct;
+  const norm = normalizeAsciiLookupKey(trimmed);
+  return RESERVE_FUND_CODE_LOOKUP.get(norm) || '';
+}
+
+export function computeReserveFundSummary(budgets = [], actualTxRows = [], targetMonth = '') {
+  const cleanTargetMonth = String(targetMonth || '').trim();
+  const byCode = {};
+  for (const def of RESERVE_FUND_CODES_5) {
+    byCode[def.code] = {
+      code: def.code,
+      label: def.label,
+      budgetConfigured: false,
+      plannedBudget: 0,
+      actualIn: 0,
+      actualOut: 0,
+      actualNetSpend: 0,
+      remainingBudget: 0
+    };
+  }
+
+  const matchesPeriod = (rawPeriod) => {
+    if (!cleanTargetMonth) return true;
+    const p = String(rawPeriod || '').trim();
+    if (!p) return true;
+    return p.slice(0, cleanTargetMonth.length) === cleanTargetMonth;
+  };
+
+  if (Array.isArray(budgets)) {
+    for (const b of budgets) {
+      if (!b || typeof b !== 'object') continue;
+      const period = b.ym || b.month || b.period || '';
+      if (cleanTargetMonth && period && !matchesPeriod(period)) continue;
+      const code = normalizeReserveFundCode(b.code || b.reserveFundCode || b.fundCode || '');
+      if (!code || !byCode[code]) continue;
+      const rawVal = b.plannedBudget ?? b.budgetAmount ?? b.accrualAmount ?? b.monthlyBudget ?? b.amount;
+      if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') continue;
+      const amt = Math.max(0, Math.round(Number(rawVal) || 0));
+      byCode[code].budgetConfigured = true;
+      byCode[code].plannedBudget += amt;
+    }
+  } else if (budgets && typeof budgets === 'object') {
+    for (const [k, v] of Object.entries(budgets)) {
+      const code = normalizeReserveFundCode(k);
+      if (!code || !byCode[code]) continue;
+      const rawVal = (v && typeof v === 'object')
+        ? (v.plannedBudget ?? v.budgetAmount ?? v.accrualAmount ?? v.monthlyBudget ?? v.amount)
+        : v;
+      if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') continue;
+      const amt = Math.max(0, Math.round(Number(rawVal) || 0));
+      byCode[code].budgetConfigured = true;
+      byCode[code].plannedBudget += amt;
+    }
+  }
+
+  for (const tx of (Array.isArray(actualTxRows) ? actualTxRows : [])) {
+    if (!tx || typeof tx !== 'object') continue;
+    if (tx.status === 'voided' || tx.status === 'cancelled' || tx.isDeleted === true) continue;
+    const txPeriod = tx.ym || tx.txDate || tx.date || '';
+    if (cleanTargetMonth && (!txPeriod || !matchesPeriod(txPeriod))) continue;
+    const dir = normalizeReconcileDirection(tx.direction || 'OUT') || BANK_TX_DIRECTIONS.OUT;
+    const splitList = Array.isArray(tx.splits) && tx.splits.length
+      ? tx.splits
+      : [{ code: tx.reserveFundCode || tx.fundCode || tx.code || '', amount: tx.amountVnd ?? tx.amount ?? 0 }];
+    for (const sp of splitList) {
+      const code = normalizeReserveFundCode(sp.code || sp.reserveFundCode || sp.fundCode || '');
+      if (!code || !byCode[code]) continue;
+      const amt = Math.max(0, Math.round(Number(sp.amountVnd ?? sp.amount) || 0));
+      if (amt <= 0) continue;
+      if (dir === BANK_TX_DIRECTIONS.IN) {
+        byCode[code].actualIn += amt;
+      } else {
+        byCode[code].actualOut += amt;
+      }
+    }
+  }
+
+  let totalPlannedBudget = 0;
+  let totalActualIn = 0;
+  let totalActualOut = 0;
+  let totalActualNetSpend = 0;
+  let totalRemainingBudget = 0;
+
+  const items = RESERVE_FUND_CODES_5.map((def) => {
+    const rec = byCode[def.code];
+    rec.actualNetSpend = rec.actualOut - rec.actualIn;
+    rec.remainingBudget = rec.plannedBudget - rec.actualNetSpend;
+    totalPlannedBudget += rec.plannedBudget;
+    totalActualIn += rec.actualIn;
+    totalActualOut += rec.actualOut;
+    totalActualNetSpend += rec.actualNetSpend;
+    totalRemainingBudget += rec.remainingBudget;
+    return rec;
+  });
+
+  return {
+    targetMonth: cleanTargetMonth,
+    affectsAccountingProfit: false,
+    affectsLanAnhCommission: false,
+    virtualCostWhenEmpty: 0,
+    items,
+    byCode,
+    totals: {
+      totalPlannedBudget,
+      totalActualIn,
+      totalActualOut,
+      totalActualNetSpend,
+      totalRemainingBudget
+    }
+  };
+}
+
+export function validateReserveFundSplit(totalAmount, splits = []) {
+  const expectedTotal = Math.round(Number(totalAmount) || 0);
+  if (!Number.isSafeInteger(expectedTotal) || expectedTotal <= 0) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_TOTAL_AMOUNT',
+      totalAmount: expectedTotal,
+      allocatedTotal: 0,
+      difference: expectedTotal,
+      splits: []
+    };
+  }
+  if (!Array.isArray(splits) || splits.length === 0) {
+    return {
+      ok: false,
+      errorCode: 'EMPTY_RESERVE_SPLITS',
+      totalAmount: expectedTotal,
+      allocatedTotal: 0,
+      difference: expectedTotal,
+      splits: []
+    };
+  }
+  const normalizedSplits = [];
+  const seen = new Set();
+  let allocatedTotal = 0;
+
+  for (const item of splits) {
+    if (!item || typeof item !== 'object') {
+      return {
+        ok: false,
+        errorCode: 'INVALID_RESERVE_FUND_CODE',
+        totalAmount: expectedTotal,
+        allocatedTotal,
+        difference: expectedTotal - allocatedTotal,
+        splits: normalizedSplits
+      };
+    }
+    const code = normalizeReserveFundCode(item.code || item.reserveFundCode || item.fundCode || '');
+    if (!code) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_RESERVE_FUND_CODE',
+        totalAmount: expectedTotal,
+        allocatedTotal,
+        difference: expectedTotal - allocatedTotal,
+        splits: normalizedSplits
+      };
+    }
+    if (seen.has(code)) {
+      return {
+        ok: false,
+        errorCode: 'DUPLICATE_RESERVE_FUND_CODE',
+        totalAmount: expectedTotal,
+        allocatedTotal,
+        difference: expectedTotal - allocatedTotal,
+        splits: normalizedSplits
+      };
+    }
+    const amount = Math.round(Number(item.amount ?? item.amountVnd) || 0);
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_SPLIT_AMOUNT',
+        totalAmount: expectedTotal,
+        allocatedTotal,
+        difference: expectedTotal - allocatedTotal,
+        splits: normalizedSplits
+      };
+    }
+    seen.add(code);
+    allocatedTotal += amount;
+    normalizedSplits.push({
+      code,
+      amount,
+      note: sanitizeOpsText(item.note || '', 200)
+    });
+  }
+
+  if (allocatedTotal !== expectedTotal) {
+    return {
+      ok: false,
+      errorCode: allocatedTotal > expectedTotal ? 'SPLIT_EXCEEDS_TOTAL' : 'SPLIT_SUM_MISMATCH',
+      totalAmount: expectedTotal,
+      allocatedTotal,
+      difference: expectedTotal - allocatedTotal,
+      splits: normalizedSplits
+    };
+  }
+
+  return {
+    ok: true,
+    errorCode: '',
+    totalAmount: expectedTotal,
+    allocatedTotal,
+    difference: 0,
+    splits: normalizedSplits
+  };
+}
+
+export const FINANCE_2027_FOUR_ZONES = Object.freeze({
+  reconcile: Object.freeze({
+    id: 'reconcile',
+    label: 'Đối soát',
+    readOnly: false,
+    subTabs: Object.freeze([
+      Object.freeze({ id: 'reconcile_2027', label: 'Đối soát 2027' }),
+      Object.freeze({ id: 'vat_invoices', label: 'Hóa đơn VAT' })
+    ]),
+    legacyAliases: Object.freeze(['thuchi', 'invoices', 'reconcile'])
+  }),
+  debts: Object.freeze({
+    id: 'debts',
+    label: 'Công nợ',
+    readOnly: false,
+    subTabs: Object.freeze([
+      Object.freeze({ id: 'customer_supplier_debt', label: 'Công nợ Khách & NCC' }),
+      Object.freeze({ id: 'director_debt', label: 'Công nợ Giám đốc', restrictedRoles: Object.freeze(['accountant', 'founder']) })
+    ]),
+    legacyAliases: Object.freeze(['congno', 'debts'])
+  }),
+  payroll_commissions: Object.freeze({
+    id: 'payroll_commissions',
+    label: 'Lương & hoa hồng',
+    readOnly: false,
+    subTabs: Object.freeze([
+      Object.freeze({ id: 'commissions', label: 'Hoa hồng Sales/CTV' }),
+      Object.freeze({ id: 'payroll_insurance', label: 'Bảng lương & bảo hiểm' }),
+      Object.freeze({ id: 'multi_period_cost', label: 'Phân bổ chi phí nhiều kỳ' })
+    ]),
+    legacyAliases: Object.freeze(['commissions', 'payroll'])
+  }),
+  reports: Object.freeze({
+    id: 'reports',
+    label: 'Báo cáo',
+    readOnly: true,
+    subTabs: Object.freeze([
+      Object.freeze({ id: 'report_2027_7groups', label: 'Báo cáo 7 nhóm × 5 cột' }),
+      Object.freeze({ id: 'reserve_funds', label: 'Quỹ dự phòng (5 mã DP)' }),
+      Object.freeze({ id: 'bi_dashboard', label: 'Tổng quan tài chính' })
+    ]),
+    legacyAliases: Object.freeze(['reports'])
+  })
+});
+
+export const REPORT_2027_7GROUPS_5COLS_SPEC = Object.freeze({
+  version: '2027.1',
+  readOnly: true,
+  marketingExcludesCommissions: true,
+  modes: Object.freeze(['PLANNED', 'ACTUAL']),
+  modeLabels: Object.freeze({
+    PLANNED: 'Kế hoạch',
+    ACTUAL: 'Thực tế'
+  }),
+  columns: Object.freeze([
+    Object.freeze({ key: 'VPPT', label: 'VPPT', isTotal: false }),
+    Object.freeze({ key: 'VPDN', label: 'VPĐN', isTotal: false }),
+    Object.freeze({ key: 'VPHN', label: 'VPHN', isTotal: false }),
+    Object.freeze({ key: 'HQ', label: 'Trụ sở', isTotal: false }),
+    Object.freeze({ key: 'TOTAL', label: 'Tổng cộng', isTotal: true })
+  ]),
+  groups: Object.freeze([
+    Object.freeze({
+      id: 'REVENUE_AND_GROSS_PROFIT',
+      order: 1,
+      label: 'Doanh thu & Lợi nhuận gộp',
+      categoryIds: Object.freeze(['THANH_TOAN_NCC', 'HOAN_TIEN_KHACH', 'HOAN_TIEN_NCC'])
+    }),
+    Object.freeze({
+      id: 'PAYROLL_AND_INSURANCE',
+      order: 2,
+      label: 'Lương & bảo hiểm',
+      categoryIds: Object.freeze(['LUONG_BAO_HIEM', 'THUONG_PHUC_LOI'])
+    }),
+    Object.freeze({
+      id: 'COMMISSIONS',
+      order: 3,
+      label: 'Hoa hồng Sales/CTV',
+      categoryIds: Object.freeze(['HOA_HONG_SALES_CTV'])
+    }),
+    Object.freeze({
+      id: 'MARKETING',
+      order: 4,
+      label: 'Marketing',
+      categoryIds: Object.freeze(['MARKETING']),
+      excludesCommissions: true
+    }),
+    Object.freeze({
+      id: 'OFFICE_AND_OPERATIONS',
+      order: 5,
+      label: 'Văn phòng & Vận hành',
+      categoryIds: Object.freeze(['THUE_VAN_PHONG', 'VAN_PHONG_DICH_VU', 'CONG_TAC_KHAO_SAT', 'TIEP_KHACH_DOI_TAC', 'MUA_SAM_TAI_SAN'])
+    }),
+    Object.freeze({
+      id: 'FINANCE_TAX_AND_OTHER',
+      order: 6,
+      label: 'Tài chính, Thuế & Chi phí khác',
+      categoryIds: Object.freeze(['PHI_NGAN_HANG', 'THUE_NSNN', 'CHI_PHI_KHAC', 'LAI_NGAN_HANG', 'INCENTIVE_CASHBACK_NCC', 'THU_KHAC'])
+    }),
+    Object.freeze({
+      id: 'RESERVE_AND_PARTNER_SETTLEMENT',
+      order: 7,
+      label: 'Quỹ dự phòng & Đối tác Commit',
+      categoryIds: Object.freeze(['QUY_DU_PHONG', 'NHAN_COC_DOI_TAC_COMMIT', 'HOAN_COC_DOI_TAC_COMMIT', 'THANH_TOAN_LOI_NHUAN_DOI_TAC']),
+      reserveAffectsAccountingProfit: false
+    })
+  ])
+});
