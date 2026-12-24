@@ -397,15 +397,16 @@ test('v6.8.28 [TC02] Pilot Bug B: TIMESBK9126 Hybrid Lock + Lazy Pre-flight Hydr
   assert.equal(listRes.vouchers[0].voucherNo, 'PTC9001');
   assert.equal(listRes.vouchers[0].exportablePdf, false);
 
-  // 2. get_pdf_data on PTC9001 MUST fail with 409 VOUCHER_NOT_EXPORTABLE & exportablePdf: false
+  // 2. get_pdf_data on PTC9001 MUST fail with 403 VOUCHER_NOT_EXPORTABLE & exportablePdf: false
   const ptcPdfRes = await vouchersMod.onRequestPost({
     request: makeReq('https://ctv.timestravel.vn/api/ops-vouchers', accJwt, { action: 'get_pdf_data', voucherNo: 'PTC9001' }),
     env,
     fetcher: plat.fetcher
   });
-  assert.equal(ptcPdfRes.status, 409);
+  assert.equal(ptcPdfRes.status, 403);
   const ptcPdfJson = await ptcPdfRes.json();
   assert.equal(ptcPdfJson.error, 'VOUCHER_NOT_EXPORTABLE');
+  assert.equal(ptcPdfJson.reason, 'UNVERIFIED_OR_PENDING_RECEIPT');
   assert.equal(ptcPdfJson.exportablePdf, false);
 
   // 3. Attempt creating duplicate PT 7M on TIMESBK9126 -> blocked by Lazy Pre-flight Hydration with 409 PENDING_PTC_DUPLICATE_GUARD
@@ -450,6 +451,7 @@ test('v6.8.28 [TC02] Pilot Bug B: TIMESBK9126 Hybrid Lock + Lazy Pre-flight Hydr
       voucherType: 'PT',
       orderCode: 'TIMESBK9126',
       amount: 7000000,
+      paymentMethod: 'cash',
       confirmIndependentInstallment: true,
       reason: 'Thu đợt 2 độc lập 7 triệu tiền mặt',
       clientRequestId: 'indep_ok_7m'

@@ -124,13 +124,14 @@ async function loadStaffBranchByEmail(env, saToken, fetcher) {
 
 function canActorViewOrderWithCreator(actor, order, opts = {}) {
   if (!actor || !order) return false;
+  if (opts.allowDeleted !== true && (order.isDeleted === true || order.status === 'deleted')) return false;
+  if (isAnyAccountantActor(actor)) return true;
   const normalized = order.createdByEmail || !order.createdBy
     ? order
     : { ...order, createdByEmail: order.createdBy };
   if (canActorViewScopedRecord(actor, normalized, opts)) return true;
   // FAIL-CLOSED: branch-scoped managers NEVER bypass branch isolation via createdBy
   if (actor.isManager) return false;
-  if (opts.allowDeleted !== true && (order.isDeleted === true || order.status === 'deleted')) return false;
   const creator = String(order.createdBy || '').trim().toLowerCase();
   return Boolean(creator && creator === String(actor.email || '').trim().toLowerCase());
 }
@@ -223,6 +224,34 @@ async function loadNotificationThresholds(env, saToken, fetcher) {
   return normalizeNotificationThresholds(raw);
 }
 
+function isAnyAccountantActor(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isStrictAccountant === true || actor.isAccountant === true) return true;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return [
+    'accountant',
+    'ops_accountant',
+    'general_accountant',
+    'tax_accountant',
+    'payment_accountant',
+    'ke_toan',
+    'ke_toan_tong_hop',
+    'ke_toan_thue',
+    'ke_toan_thanh_toan',
+    'finance'
+  ].includes(role);
+}
+
+export function isCtvOrPilotCtvRequest(request, actor = null) {
+  const personaHeader = String(request?.headers?.get?.('X-TT-Pilot-Persona') || '').trim().toLowerCase();
+  if (personaHeader === 'ctv') return true;
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isCtv === true) return true;
+  if (String(actor.pilotPersonaActive || '').trim().toLowerCase() === 'ctv') return true;
+  const actorRole = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return actorRole === 'ctv';
+}
+
 export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) {
   if (!notif || typeof notif !== 'object' || !actor || typeof actor !== 'object') return false;
   if (notif.dataEnv && dataEnv && notif.dataEnv !== dataEnv) return false;
@@ -230,20 +259,19 @@ export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) 
   const type = String(notif.type || notif.kind || '').trim().toLowerCase();
   const actorEmail = String(actor.email || '').trim().toLowerCase();
   const actorRole = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const isPilotCtv = String(actor.pilotPersonaActive || '').trim().toLowerCase() === 'ctv';
   const targetEmail = String(notif.targetEmail || '').trim().toLowerCase();
   const targetRole = String(notif.targetRole || '').trim().toLowerCase();
   const notifActor = String(notif.actorEmail || '').trim().toLowerCase();
   const audience = String(notif.audience || '').trim().toLowerCase();
   const audienceMode = String(opts.audience || '').trim().toLowerCase();
 
-  // 1. CTV audience / CTV actor: ZERO leakage of internal comments or internal ops events!
-  if (audienceMode === 'ctv' || actor.isCtv === true || actorRole === 'ctv') {
+  // 1. CTV audience / CTV actor / CTV Pilot Persona: ZERO leakage of internal ops events & ZERO broadcast without exact targetEmail!
+  if (audienceMode === 'ctv' || actor.isCtv === true || actorRole === 'ctv' || isPilotCtv) {
     if (!isNotificationVisibleToCtv(notif)) return false;
     const targetCtvEmail = String(opts.ctvEmail || actorEmail || '').trim().toLowerCase();
-    if (targetEmail) {
-      return Boolean(targetCtvEmail && targetEmail === targetCtvEmail);
-    }
-    return targetRole === 'ctv' || audience === 'ctv';
+    if (!targetEmail || !targetCtvEmail) return false;
+    return targetEmail === targetCtvEmail;
   }
 
   // Internal ops bell never mixes CTV-only portal notifications
@@ -289,7 +317,7 @@ export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) 
     return canReceiveDepositReminder(actor);
   }
   if (targetRole === 'accountant') {
-    return Boolean(actor.isStrictAccountant === true || actor.isAccountant === true);
+    return isAnyAccountantActor(actor);
   }
   if (targetRole === 'sales') {
     const isSalesActor = actorRole === 'sales'
@@ -457,31 +485,54 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
     tx.set(OPS_COLLECTIONS.ORDER_COMMENTS, commentId, commentDoc);
 
     // Web-only deterministic notifications (0 emails, strictly internalOnly=true -> 0 CTV leakage)
+    // T22-M01G: Resolve full sales recipient list [salesEmail, createdByEmail, staffEmailFrom(salesStaffId)] <-> role_accountant
     const notificationsCreated = [];
-    const salesEmail = String(order.salesEmail || '').trim().toLowerCase();
-    const commentLink = `/KLV?order=${encodeURIComponent(orderCode)}&comment=${encodeURIComponent(commentId)}`;
-    if (salesEmail && (isPilotPersonaAccountant || salesEmail !== actor.email)) {
-      const nSales = writeDeterministicNotificationInTx(tx, {
-        dataEnv,
-        eventId: commentId,
-        recipientKey: salesEmail,
-        eventType: 'order_comment',
-        targetEmail: salesEmail,
-        targetRole: 'sales',
-        audience: 'internal',
-        internalOnly: true,
-        orderCode,
-        commentId,
-        title: `Bình luận mới · ${orderCode}`,
-        message: `${commentDoc.authorName || actor.email}: ${text.slice(0, 140)}`,
-        linkUrl: commentLink,
-        branchCode: order.branchCode || '',
-        actor,
-        nowIso
-      });
-      if (nSales?.notificationId) notificationsCreated.push(nSales.notificationId);
+    const salesRecipients = new Set();
+    const addSalesEmail = (val) => {
+      const em = String(val || '').trim().toLowerCase();
+      if (em && em.includes('@')) salesRecipients.add(em);
+    };
+    addSalesEmail(order.salesEmail);
+    if (order.createdByEmail) addSalesEmail(order.createdByEmail);
+    if (order.createdBy && String(order.createdBy).includes('@')) addSalesEmail(order.createdBy);
+    const salesStaffId = cleanOpsDocId(order.salesStaffId || '', 24).toUpperCase();
+    if (salesStaffId) {
+      const spName = fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, salesStaffId);
+      const spMap = await tx.batchGet([spName]).catch(() => new Map());
+      const spData = spMap.get(spName)?.data || null;
+      if (spData) {
+        addSalesEmail(spData.email);
+        addSalesEmail(spData.workEmail);
+      }
     }
-    if (!actor.isStrictAccountant && !isPilotPersonaAccountant) {
+
+    const actorEmailLower = String(actor.email || '').trim().toLowerCase();
+    const authorIsAccountant = isAnyAccountantActor(actor) || isPilotPersonaAccountant;
+    const commentLink = `/KLV?order=${encodeURIComponent(orderCode)}&comment=${encodeURIComponent(commentId)}`;
+    for (const recEmail of salesRecipients) {
+      if (isPilotPersonaAccountant || recEmail !== actorEmailLower) {
+        const nSales = writeDeterministicNotificationInTx(tx, {
+          dataEnv,
+          eventId: commentId,
+          recipientKey: recEmail,
+          eventType: 'order_comment',
+          targetEmail: recEmail,
+          targetRole: 'sales',
+          audience: 'internal',
+          internalOnly: true,
+          orderCode,
+          commentId,
+          title: `Bình luận mới · ${orderCode}`,
+          message: `${commentDoc.authorName || actor.email}: ${text.slice(0, 140)}`,
+          linkUrl: commentLink,
+          branchCode: order.branchCode || '',
+          actor,
+          nowIso
+        });
+        if (nSales?.notificationId) notificationsCreated.push(nSales.notificationId);
+      }
+    }
+    if (!authorIsAccountant) {
       const nAcc = writeDeterministicNotificationInTx(tx, {
         dataEnv,
         eventId: commentId,
@@ -1149,6 +1200,18 @@ export async function onRequestPost(context) {
     || action === 'mark_ctv_notifications_read'
     || ((action === 'list_notifications' || action === 'mark_notifications_read') && String(body?.audience || '').trim().toLowerCase() === 'ctv')
   );
+  // T21-M16A (P0): Hard-block 403 for ANY internal ops-comments action when X-TT-Pilot-Persona: ctv header is present
+  if (!isCtvSafeAction && isCtvOrPilotCtvRequest(request, null)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'CTV_INTERNAL_BELL_FORBIDDEN',
+        message: 'Chế độ hoặc tài khoản CTV không được truy cập chuông thông báo và bình luận nội bộ.'
+      },
+      403,
+      corsHeaders
+    );
+  }
   const auth = isCtvSafeAction
     ? await resolveCtvOrOpsActor(request, env, fetcher)
     : await resolveOpsActor(request, env, fetcher);
@@ -1156,6 +1219,17 @@ export async function onRequestPost(context) {
     const errHeaders = { ...corsHeaders };
     if (auth.clearCookieHeader) errHeaders['Set-Cookie'] = auth.clearCookieHeader;
     return jsonResponse({ ok: false, error: auth.error, message: auth.message || auth.error }, auth.status, errHeaders);
+  }
+  if (!isCtvSafeAction && isCtvOrPilotCtvRequest(request, auth.actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'CTV_INTERNAL_BELL_FORBIDDEN',
+        message: 'Tài khoản CTV không được truy cập chuông thông báo và bình luận nội bộ.'
+      },
+      403,
+      corsHeaders
+    );
   }
 
   if (COMMENT_MUTATION_ACTIONS.has(action)) {

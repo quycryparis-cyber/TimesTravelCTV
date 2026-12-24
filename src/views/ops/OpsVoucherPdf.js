@@ -190,6 +190,9 @@ function parseVoucherDateParts(rawDate) {
   };
 }
 
+export const UNVERIFIED_RECEIPT_LABEL = 'CHƯA XÁC NHẬN THU TIỀN';
+export const UNVERIFIED_RECEIPT_PDF_REASON = 'UNVERIFIED_OR_PENDING_RECEIPT';
+
 const NON_EXPORTABLE_VOUCHER_STATUSES = Object.freeze(new Set([
   'pending',
   'pending_verify',
@@ -198,10 +201,19 @@ const NON_EXPORTABLE_VOUCHER_STATUSES = Object.freeze(new Set([
   'waiting',
   'waiting_confirm',
   'draft',
+  'void',
   'voided',
   'cancelled',
   'canceled',
   'deleted',
+  'rejected'
+]));
+
+const BLOCKED_VERIFICATION_STATUSES = Object.freeze(new Set([
+  'pending',
+  'pending_verify',
+  'pending_confirm',
+  'unverified',
   'rejected'
 ]));
 
@@ -324,9 +336,94 @@ function resolveVoucherRecord(raw) {
 }
 
 /**
+ * Two-prong positive verification rule matching server canExportOfficialReceiptPdf():
+ *   - Blocks PTC, pending/unverified/draft/void/cancelled/deleted/rejected,
+ *     isVerified === false, exportablePdf === false, and unverified PT1000 (UNC without bank proof)
+ *   - Preserves valid legacy PT with bankTxId / linkedBankTxId / reconcileTxId / reconcileIdemKey /
+ *     sourcePtcVoucherNo / isVerifiedDynamicQr / QR_AUTO_RECEIPT / isVerified === true / approved cash with createdBy
+ */
+export function isVerifiedReceiptVoucher(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  const { payload, voucherObj, v } = resolveVoucherRecord(raw);
+  if (v.exportablePdf === false || voucherObj?.exportablePdf === false || payload.exportablePdf === false) {
+    return false;
+  }
+  if (v.isVerified === false || voucherObj?.isVerified === false || payload.isVerified === false) {
+    return false;
+  }
+  if (
+    v.isVoided === true || v.isCancelled === true || v.isDeleted === true
+    || voucherObj?.isVoided === true || voucherObj?.isCancelled === true || voucherObj?.isDeleted === true
+    || payload.isVoided === true || payload.isCancelled === true || payload.isDeleted === true
+  ) {
+    return false;
+  }
+
+  const statuses = [v.status, voucherObj?.status, payload.status]
+    .map((s) => String(s || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (statuses.some((s) => NON_EXPORTABLE_VOUCHER_STATUSES.has(s))) {
+    return false;
+  }
+  const verifyStatuses = [v.verificationStatus, voucherObj?.verificationStatus, payload.verificationStatus]
+    .map((s) => String(s || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (verifyStatuses.some((s) => BLOCKED_VERIFICATION_STATUSES.has(s))) {
+    return false;
+  }
+  const approvalStatuses = [v.approvalStatus, voucherObj?.approvalStatus, payload.approvalStatus]
+    .map((s) => String(s || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (approvalStatuses.some((s) => NON_EXPORTABLE_VOUCHER_STATUSES.has(s))) {
+    return false;
+  }
+
+  const voucherNo = String(v.voucherNo || v.id || voucherObj?.voucherNo || payload.voucherNo || '').trim().toUpperCase();
+  if (/^PTC/i.test(voucherNo)) return false;
+
+  const rawType = String(
+    v.voucherType || v.type || voucherObj?.voucherType || voucherObj?.type || payload.voucherType || payload.type || ''
+  ).trim().toUpperCase();
+  if (rawType !== 'PT' && rawType !== 'RECEIPT') return false;
+
+  const pm = String(v.paymentMethod || voucherObj?.paymentMethod || '').trim().toLowerCase();
+  const stLower = String(v.status || voucherObj?.status || '').trim().toLowerCase();
+  const apprLower = String(v.approvalStatus || voucherObj?.approvalStatus || '').trim().toLowerCase();
+  const sourceTagUpper = String(v.sourceTag || voucherObj?.sourceTag || '').trim().toUpperCase();
+  const hasCreator = Boolean(String(
+    v.createdBy || v.createdByEmail || v.approvedBy || voucherObj?.createdBy || voucherObj?.approvedBy || ''
+  ).trim());
+  const isCashApproved = (pm === 'cash' || pm === 'tien_mat')
+    && hasCreator
+    && (apprLower === 'approved' || apprLower === 'confirmed' || stLower === 'approved' || stLower === 'confirmed');
+
+  const hasMoneyProof = Boolean(
+    v.bankTxId || voucherObj?.bankTxId
+    || v.linkedBankTxId || voucherObj?.linkedBankTxId
+    || v.reconcileTxId || voucherObj?.reconcileTxId
+    || v.reconcileIdemKey || voucherObj?.reconcileIdemKey
+    || v.sourcePtcVoucherNo || voucherObj?.sourcePtcVoucherNo
+    || v.isVerifiedDynamicQr === true || voucherObj?.isVerifiedDynamicQr === true
+    || sourceTagUpper === 'QR_AUTO_RECEIPT'
+    || v.isVerified === true || voucherObj?.isVerified === true || payload.isVerified === true
+    || isCashApproved
+  );
+  if (!hasMoneyProof) return false;
+
+  const hasOrderCode = Boolean(String(v.orderCode || voucherObj?.orderCode || '').trim());
+  if (hasOrderCode) {
+    const allocStatus = String(v.allocationStatus || voucherObj?.allocationStatus || '').trim().toLowerCase();
+    if (allocStatus === 'unallocated' || allocStatus === 'pending_allocation') return false;
+  }
+
+  return true;
+}
+
+/**
  * Strictly determine whether a cash voucher is allowed to be exported as PDF.
- * Blocks PTC (Pending Receipt), pending/draft/voided/cancelled/deleted vouchers,
- * explicit exportablePdf === false, and unknown/missing voucher types (NO '|| PT' fallback).
+ * - PT/RECEIPT: MUST pass 2-prong positive rule (isVerifiedReceiptVoucher); locks PT1000 fail-closed
+ * - PC/PAYMENT/ADJ: Allowed when active and not voided/pending/unverified/deleted/exportablePdf=false
+ * - PTC/CQ/missing type: Strictly FALSE
  */
 export function isVoucherPdfExportable(raw) {
   if (!raw || typeof raw !== 'object') return false;
@@ -351,6 +448,12 @@ export function isVoucherPdfExportable(raw) {
   if (statuses.some((s) => NON_EXPORTABLE_VOUCHER_STATUSES.has(s))) {
     return false;
   }
+  const verifyStatuses = [v.verificationStatus, voucherObj?.verificationStatus, payload.verificationStatus]
+    .map((s) => String(s || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (verifyStatuses.some((s) => BLOCKED_VERIFICATION_STATUSES.has(s))) {
+    return false;
+  }
 
   const voucherNo = String(v.voucherNo || v.id || voucherObj?.voucherNo || payload.voucherNo || '').trim().toUpperCase();
   if (/^PTC/i.test(voucherNo)) return false;
@@ -359,14 +462,17 @@ export function isVoucherPdfExportable(raw) {
     v.voucherType || v.type || voucherObj?.voucherType || voucherObj?.type || payload.voucherType || payload.type || ''
   ).trim().toUpperCase();
   if (!rawType || rawType === 'PTC' || rawType === 'PENDING_RECEIPT') return false;
+  if (rawType === 'PT' || rawType === 'RECEIPT') {
+    return isVerifiedReceiptVoucher(raw);
+  }
   return EXPORTABLE_VOUCHER_TYPES.has(rawType);
 }
 
 function normalizeVoucherInput(raw) {
   if (!isVoucherPdfExportable(raw)) {
     throw Object.assign(
-      new Error('VOUCHER_NOT_EXPORTABLE: Không thể xuất PDF cho phiếu thu chờ (PTC), phiếu chờ xác nhận hoặc phiếu đã hủy.'),
-      { code: 'VOUCHER_NOT_EXPORTABLE' }
+      new Error('VOUCHER_NOT_EXPORTABLE: Không thể xuất PDF cho phiếu thu chưa xác nhận tiền về, phiếu thu chờ (PTC) hoặc phiếu đã hủy.'),
+      { code: 'VOUCHER_NOT_EXPORTABLE', reason: UNVERIFIED_RECEIPT_PDF_REASON }
     );
   }
   const { payload, voucherObj, v } = resolveVoucherRecord(raw);

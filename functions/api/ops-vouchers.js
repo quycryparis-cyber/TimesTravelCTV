@@ -72,7 +72,10 @@ import {
   computeReserveFundSummary,
   validateReserveFundSplit,
   computeFundLedgerDelta,
-  sanitizeReceiptPdfPayload
+  sanitizeReceiptPdfPayload,
+  canExportOfficialReceiptPdf,
+  isVerifiedCashVoucher,
+  UNVERIFIED_RECEIPT_PDF_REASON
 } from '../_lib/opsFinanceSchema.js';
 import {
   resolveOpsActor,
@@ -418,18 +421,19 @@ export function isPendingOrUnverifiedVoucher(voucher, normalizedType = '') {
   if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || vNo.startsWith('PTC')) return true;
   if (PENDING_RECEIPT_STATUSES.has(st)) return true;
   if (voucher.isVerified === false) return true;
+  if (vt === VOUCHER_TYPES.RECEIPT && !isVerifiedCashVoucher({ ...voucher, voucherType: vt })) return true;
   return false;
 }
 
 function computeVoucherExportablePdf(voucher) {
   if (!voucher || typeof voucher !== 'object') return false;
-  if (voucher.exportablePdf === false || voucher.isVerified === false) return false;
   const vt = normalizeVoucherType(voucher.voucherType);
-  const vNo = String(voucher.voucherNo || '').trim().toUpperCase();
-  const st = String(voucher.status || 'active').trim().toLowerCase();
-  if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || vNo.startsWith('PTC')) return false;
-  if (NON_EXPORTABLE_VOUCHER_STATUSES.has(st)) return false;
-  return true;
+  if (vt === VOUCHER_TYPES.ADJUSTMENT) {
+    if (voucher.isDeleted === true || voucher.exportablePdf === false || voucher.isVerified === false) return false;
+    const st = String(voucher.status || 'active').trim().toLowerCase();
+    return !NON_EXPORTABLE_VOUCHER_STATUSES.has(st);
+  }
+  return canExportOfficialReceiptPdf({ ...voucher, voucherType: vt });
 }
 
 export function evaluatePaymentDueReminder24h(orders = [], actor = null, nowMs = Date.now()) {
@@ -1135,6 +1139,49 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   const fundLabel = sanitizeOpsText(raw.fundLabel || raw.statusColumnLabel || body?.fundLabel || '', 120);
   const supplierCode = cleanOpsDocId(raw.supplierCode || body?.supplierCode || '', 24).toUpperCase();
   const bankTxId = cleanOpsDocId(raw.bankTxId || raw.linkedTxId || body?.bankTxId || body?.linkedTxId || '', 96);
+  const linkedBankTxIdRaw = cleanOpsDocId(raw.linkedBankTxId || body?.linkedBankTxId || '', 96);
+  const reconcileTxIdRaw = cleanOpsDocId(raw.reconcileTxId || body?.reconcileTxId || '', 96);
+  const reconcileIdemKeyRaw = cleanOpsDocId(raw.reconcileIdemKey || body?.reconcileIdemKey || '', 128);
+  const sourcePtcVoucherNoRaw = cleanOpsDocId(raw.sourcePtcVoucherNo || body?.sourcePtcVoucherNo || '', 64);
+  const requireBankProof = body?.requireBankProof === true || raw.requireBankProof === true;
+  const pmLower = String(paymentMethod || '').trim().toLowerCase();
+  const isCashPaymentMethod = pmLower === 'cash' || pmLower === 'tien_mat';
+  const sourceTagUpper = String(raw.sourceTag || body?.sourceTag || '').trim().toUpperCase();
+  const isQrVerifiedReceipt = raw.isVerifiedDynamicQr === true || sourceTagUpper === 'QR_AUTO_RECEIPT';
+  const hasBankProofForPt = Boolean(
+    bankTxId
+    || linkedBankTxIdRaw
+    || reconcileTxIdRaw
+    || reconcileIdemKeyRaw
+    || sourcePtcVoucherNoRaw
+    || isQrVerifiedReceipt
+  );
+
+  // v6.8.41 (T22-M01A): 2-layer lock for official PT creation from UI (requireBankProof: true)
+  if (voucherType === VOUCHER_TYPES.RECEIPT && requireBankProof && !isCashPaymentMethod && !hasBankProofForPt) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'BANK_TX_ID_REQUIRED_FOR_PT',
+        message: 'Lập Phiếu thu (PT) chuyển khoản bắt buộc phải có giao dịch sao kê đã xác nhận (bankTxId). Vui lòng lập Phiếu thu chờ (PTC) nếu tiền chưa vào sao kê.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const rawApprovalLower = String(raw.approvalStatus || body?.approvalStatus || '').trim().toLowerCase();
+  const isCashApprovedReceipt = voucherType === VOUCHER_TYPES.RECEIPT
+    && isCashPaymentMethod
+    && Boolean(
+      ['approved', 'confirmed'].includes(rawApprovalLower)
+      || actor?.isStrictAccountant === true
+      || actor?.isAccountant === true
+      || actor?.isSuperAdmin === true
+    );
+  const isVerifiedReceiptCreate = voucherType === VOUCHER_TYPES.RECEIPT
+    ? Boolean(hasBankProofForPt || isCashApprovedReceipt || raw.isVerified === true)
+    : !((voucherType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT));
 
   const isPendingReceipt = voucherType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT;
   const isOpexCategory = Boolean(OPEX_GROUP_LABELS[rawCategory] || (category30Meta && category30Meta.opexGroup));
@@ -1583,14 +1630,36 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       voucherDate,
       paymentDate,
       benefitMonth,
-      approvalStatus,
+      approvalStatus: isCashApprovedReceipt && !approvalStatus ? 'approved' : approvalStatus,
       allocationPeriods,
       allocationStartMonth,
       allocationMonthlyAmount,
       allocationSchedule,
       note,
       status: isPendingReceipt ? 'pending' : 'active',
-      exportablePdf: !isPendingReceipt,
+      ...(voucherType === VOUCHER_TYPES.RECEIPT
+        ? (isVerifiedReceiptCreate
+            ? {
+                isVerified: true,
+                verificationStatus: 'verified',
+                verifiedAt: nowIso,
+                verifiedBy: actor.email,
+                exportablePdf: true
+              }
+            : {
+                isVerified: false,
+                verificationStatus: 'unverified',
+                exportablePdf: false
+              })
+        : {
+            exportablePdf: !isPendingReceipt
+          }),
+      ...(linkedBankTxIdRaw && !isPendingReceipt ? { linkedBankTxId: linkedBankTxIdRaw } : {}),
+      ...(reconcileTxIdRaw ? { reconcileTxId: reconcileTxIdRaw } : {}),
+      ...(reconcileIdemKeyRaw ? { reconcileIdemKey: reconcileIdemKeyRaw } : {}),
+      ...(sourcePtcVoucherNoRaw ? { sourcePtcVoucherNo: sourcePtcVoucherNoRaw } : {}),
+      ...(raw.isVerifiedDynamicQr === true ? { isVerifiedDynamicQr: true } : {}),
+      ...(sourceTagUpper ? { sourceTag: sourceTagUpper } : {}),
       appliedToOrderCash: applyToOrderCash,
       ...(coexistingPendingPtcNos.length > 0 && confirmIndependentInstallment ? {
         independentInstallmentConfirmed: true,
@@ -2100,6 +2169,10 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       txDate,
       note: note || String(ptc.note || ''),
       status: 'active',
+      isVerified: true,
+      verificationStatus: 'verified',
+      verifiedAt: nowIso,
+      verifiedBy: actor.email,
       exportablePdf: true,
       appliedToOrderCash: Boolean(order),
       isCarryForwardAdjustment: Boolean(carryForward),
@@ -2624,6 +2697,10 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
         txDate,
         note: note || String(ptc.note || ''),
         status: 'active',
+        isVerified: true,
+        verificationStatus: 'verified',
+        verifiedAt: nowIso,
+        verifiedBy: actor.email,
         exportablePdf: true,
         appliedToOrderCash: true,
         overpaymentConfirmed: Boolean(confirmOverpayment && customerRefundRemaining > 0),
@@ -3289,13 +3366,16 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
       {
         ok: false,
         error: 'VOUCHER_NOT_EXPORTABLE',
+        reason: UNVERIFIED_RECEIPT_PDF_REASON,
         exportablePdf: false,
+        isVerified: false,
         voucherNo: voucher.voucherNo,
         voucherType: vt,
         status: String(voucher.status || ''),
-        message: 'Phiếu thu chờ (PTC), phiếu chưa xác nhận hoặc phiếu đã hủy không được phép xuất PDF.'
+        order: orderObj ? { orderCode: String(orderObj.orderCode || '') } : null,
+        message: 'Phiếu thu chưa xác nhận tiền về (hoặc phiếu thu chờ / đã hủy) không được phép xuất PDF.'
       },
-      409,
+      403,
       corsHeaders
     );
   }
@@ -3321,7 +3401,8 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
       ...rawReceiptPdf,
       paymentMethod: paymentMethodDisplay,
       paymentMethodLabel: paymentMethodDisplay,
-      fundAccountGroup
+      fundAccountGroup,
+      isVerified: true
     };
     const safeVoucher = {
       voucherNo: receiptPdf.voucherNo,
@@ -3346,6 +3427,7 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
       issuedByName: receiptPdf.issuedByName,
       vatDisclaimer: receiptPdf.vatDisclaimer,
       status: String(voucher.status || 'active'),
+      isVerified: true,
       exportablePdf: true
     };
     const safeOrder = orderObj

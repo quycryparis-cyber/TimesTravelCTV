@@ -275,6 +275,52 @@ const fsClient=new FirestoreCatalog({projectId:'timestravelctv',roleplay:isRolep
 const ctvStore=createCtvStore();
 let ctvLoyaltyState={summary:null,recentNotifications:[],unreadCount:0};
 let opsNotiState={items:[],unreadCount:0};
+let notiFetchEpoch=0;
+let opsNotiAbortCtrl=null;
+function isCtvOrPilotCtvNotiMode(){
+ try{
+  const pStore=String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();
+  if(pStore==='ctv')return true;
+ }catch(_){}
+ if(isPilotCtvPersonaActive())return true;
+ return !isEffectiveAdminSession()||!canOpenOpsWorkspace();
+}
+function resetOpsNotiStateForCtv(){
+ notiFetchEpoch+=1;
+ if(opsNotiAbortCtrl){try{opsNotiAbortCtrl.abort();}catch(_){}opsNotiAbortCtrl=null;}
+ opsNotiState={items:[],unreadCount:0};
+}
+function formatPublicStaffTitle(rawTitle,staffRole=''){
+ const original=String(rawTitle||'').trim().normalize('NFC');
+ const role=String(staffRole||'').trim().toLowerCase();
+ const isSalesRole=role==='sales'||role==='ops_sales'||role==='sale';
+ const roleFallbackMap={
+  accountant:'Kế toán',ops_accountant:'Kế toán',ke_toan:'Kế toán',
+  product:'Sản phẩm',product_staff:'Sản phẩm',ops_product:'Sản phẩm',
+  operator:'Điều hành',ops_operator:'Điều hành',
+  marketing:'Marketing',hr:'Nhân sự',admin:'Hành chính',it:'IT'
+ };
+ if(!original)return isSalesRole?'Sales':'';
+ const folded=original.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[đĐ]/g,'d').toLowerCase();
+ if(!/\b(?:thu\s*viec|probation(?:ary)?|thuc\s*tap(?:\s*sinh)?|intern(?:ship)?)\b/.test(folded))return original;
+ const mentionsSales=/\b(?:sales?|nvkd|kinh\s*doanh|tu\s*van)\b/.test(folded);
+ const mentionsOtherDept=/\b(?:ke\s*toan|accountant|accounting|tai\s*chinh|san\s*pham|nguon\s*hang|product|dieu\s*hanh|operator|operation|marketing|mkt|truyen\s*thong|content|thiet\s*ke|design|media|hanh\s*chinh|nhan\s*su|tuyen\s*dung|hr|it|ky\s*thuat|cong\s*nghe|cskh|cham\s*soc\s*khach\s*hang|phap\s*che)\b/.test(folded);
+ const isManagerTitle=/\b(?:truong|manager|lead|leader|giam\s*doc|pho\s*phong|director|head|agm|ceo|founder)\b/.test(folded);
+ if(!mentionsOtherDept&&!isManagerTitle&&(mentionsSales||isSalesRole||!roleFallbackMap[role]))return 'Sales';
+ let cleaned=original
+  .replace(/\(\s*(?:nhân\s*viên\s*)?(?:thử\s*việc|thu\s*viec|probation(?:ary)?|thực\s*tập(?:\s*sinh)?|thuc\s*tap(?:\s*sinh)?|intern(?:ship)?)\s*\)/giu,' ')
+  .replace(/[-–—/|,·•:]\s*(?:nhân\s*viên\s*)?(?:thử\s*việc|thu\s*viec|probation(?:ary)?|thực\s*tập(?:\s*sinh)?|thuc\s*tap(?:\s*sinh)?|intern(?:ship)?)\b/giu,' ')
+  .replace(/\b(?:thử\s*việc|thu\s*viec|probation(?:ary)?|thực\s*tập(?:\s*sinh)?|thuc\s*tap(?:\s*sinh)?|intern(?:ship)?)\s*[-–—/|,·•:]\s*/giu,' ')
+  .replace(/\b(?:thử\s*việc|thu\s*viec|probation(?:ary)?|thực\s*tập(?:\s*sinh)?|thuc\s*tap(?:\s*sinh)?|intern(?:ship)?)\b/giu,' ')
+  .replace(/\(\s*\)/g,' ')
+  .replace(/^[\s\-–—/|,·•:]+|[\s\-–—/|,·•:]+$/g,'')
+  .replace(/\s{2,}/g,' ')
+  .trim();
+ if(!cleaned||/^(?:nhân\s*viên|nhan\s*vien|nv)$/i.test(cleaned)){
+  return roleFallbackMap[role]||(isSalesRole?'Sales':'Nhân sự Times Travel');
+ }
+ return cleaned;
+}
 let klvFlowSeq=0;
 let siteContent={design:{heroEnabled:true,heroEffect:'slide',heroAutoplayMs:5000,heroSlides:[],hotelMedia:{},aiMailConfig:{enabled:false,provider:'manual'},theme:{...DEFAULT_THEME}},deals:[],inventory:[],landtours:[],tickets:[...DEFAULT_TICKETS],incentives:{...DEFAULT_INCENTIVES},flights:[],directory:DEFAULT_COMPANY_DIRECTORY};
 let fbUserState={logged:false,isSuperAdmin:false,isAdmin:false,staffRole:'ctv',permissions:{},email:'',getToken:async()=>null};
@@ -776,8 +822,10 @@ function renderCtvHeaderBar(){
  if(ptsBtn)ptsBtn.textContent=`${usable} điểm · ${tierLabel}`;
  if(drawerPtsBtn)drawerPtsBtn.textContent=`Điểm & hạng (${usable} điểm · ${tierLabel})`;
  const opsAllowed=isEffectiveAdminSession()&&canOpenOpsWorkspace();
- const opsItems=opsAllowed&&Array.isArray(opsNotiState.items)?opsNotiState.items:[];
- const opsUnread=opsAllowed?Math.max(0,Number(opsNotiState.unreadCount??0)):0;
+ const effectiveOpsAllowed=opsAllowed&&!isCtvOrPilotCtvNotiMode();
+ if(!effectiveOpsAllowed&&opsNotiState.items?.length){opsNotiState={items:[],unreadCount:0};}
+ const opsItems=effectiveOpsAllowed&&Array.isArray(opsNotiState.items)?opsNotiState.items:[];
+ const opsUnread=effectiveOpsAllowed?Math.max(0,Number(opsNotiState.unreadCount??0)):0;
  const unread=Math.max(0,Number(ctvLoyaltyState.unreadCount??0))+opsUnread;
  const badge=$('tt-hdr-noti-badge');
  if(badge){
@@ -925,12 +973,24 @@ window.addEventListener(CTV_REQ_COUNT_SYNC_EVENT,ev=>{
  }
 });
 async function refreshOpsNotificationsForStaff(){
- if(!canOpenOpsWorkspace())return;
+ if(isCtvOrPilotCtvNotiMode()){
+  resetOpsNotiStateForCtv();
+  renderCtvHeaderBar();
+  return;
+ }
  const activePersona=(()=>{try{return String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();}catch(_){return '';}})();
- if(activePersona==='ctv')return;
+ if(activePersona==='ctv'){
+  resetOpsNotiStateForCtv();
+  renderCtvHeaderBar();
+  return;
+ }
+ const reqEpoch=++notiFetchEpoch;
+ if(opsNotiAbortCtrl){try{opsNotiAbortCtrl.abort();}catch(_){}opsNotiAbortCtrl=null;}
+ const ctrl=typeof AbortController==='function'?new AbortController():null;
+ opsNotiAbortCtrl=ctrl;
  try{
   const tok=await fbUserState.getToken();
-  if(!tok)return;
+  if(!tok||reqEpoch!==notiFetchEpoch||isCtvOrPilotCtvNotiMode())return;
   const headers={Authorization:'Bearer '+tok,'Content-Type':'application/json'};
   if(activePersona)headers['X-TT-Pilot-Persona']=activePersona;
   const res=await fetch('/api/ops-comments',{
@@ -938,18 +998,36 @@ async function refreshOpsNotificationsForStaff(){
    headers,
    credentials:'omit',
    cache:'no-store',
+   ...(ctrl?{signal:ctrl.signal}:{}),
    body:JSON.stringify({action:'list_notifications',limit:20})
   });
+  if(reqEpoch!==notiFetchEpoch||isCtvOrPilotCtvNotiMode()){
+   if(isCtvOrPilotCtvNotiMode()){opsNotiState={items:[],unreadCount:0};renderCtvHeaderBar();}
+   return;
+  }
+  if(res.status===403){
+   opsNotiState={items:[],unreadCount:0};
+   renderCtvHeaderBar();
+   return;
+  }
   if(!res.ok)return;
   const data=await res.json().catch(()=>null);
+  if(reqEpoch!==notiFetchEpoch||isCtvOrPilotCtvNotiMode())return;
   if(!data?.ok)return;
   opsNotiState=normalizeOpsNotificationItems(data);
   renderCtvHeaderBar();
   window.dispatchEvent(new CustomEvent(OPS_NOTI_SYNC_EVENT,{detail:{...opsNotiState,source:'ctv_portal'}}));
  }catch(_){}
+ finally{
+  if(opsNotiAbortCtrl===ctrl)opsNotiAbortCtrl=null;
+ }
 }
 async function markOpsNotificationsReadFromPortal(ids=[]){
- if(!canOpenOpsWorkspace())return;
+ if(isCtvOrPilotCtvNotiMode()){
+  resetOpsNotiStateForCtv();
+  renderCtvHeaderBar();
+  return;
+ }
  const idList=Array.isArray(ids)?ids.filter(Boolean):[];
  const idSet=new Set(idList);
  const markAll=!idList.length;
@@ -961,7 +1039,7 @@ async function markOpsNotificationsReadFromPortal(ids=[]){
  window.dispatchEvent(new CustomEvent(OPS_NOTI_SYNC_EVENT,{detail:{...opsNotiState,source:'ctv_portal'}}));
  try{
   const tok=await fbUserState.getToken();
-  if(!tok)return;
+  if(!tok||isCtvOrPilotCtvNotiMode())return;
   const headers={Authorization:'Bearer '+tok,'Content-Type':'application/json'};
   const activePersona=(()=>{try{return String(sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();}catch(_){return '';}})();
   if(activePersona&&activePersona!=='ctv')headers['X-TT-Pilot-Persona']=activePersona;
@@ -977,8 +1055,8 @@ async function markOpsNotificationsReadFromPortal(ids=[]){
 window.addEventListener(OPS_NOTI_SYNC_EVENT,ev=>{
  const det=ev?.detail||{};
  if(det.source==='ctv_portal')return;
- if(!isEffectiveAdminSession()||!canOpenOpsWorkspace()){
-  opsNotiState={items:[],unreadCount:0};
+ if(isCtvOrPilotCtvNotiMode()){
+  resetOpsNotiStateForCtv();
   renderCtvHeaderBar();
   return;
  }
@@ -988,8 +1066,8 @@ window.addEventListener(OPS_NOTI_SYNC_EVENT,ev=>{
  }
 });
 window.addEventListener('tt-ops-pilot-persona-changed',()=>{
- if(!isEffectiveAdminSession()){
-  opsNotiState={items:[],unreadCount:0};
+ if(isCtvOrPilotCtvNotiMode()){
+  resetOpsNotiStateForCtv();
   portalCtvReqCounts={actionableCount:0,unassignedCount:0,overdue30mCount:0,ycCount:0,ttCount:0,totalCount:0};
   if(visualEditorInst?.isActive?.()){
    try{visualEditorInst.destroy();}catch(_){}
@@ -1332,7 +1410,8 @@ function renderContactList(filter=''){
    row.append(handle);
   }
   const info=node('div',undefined,'tt-contact-info');
-  const nameLine=s.name+(s.role?' – '+s.role:'')+(s.staffCode?' · Mã: '+s.staffCode:'');
+  const publicRole=formatPublicStaffTitle(s.role||s.title||'',s.staffRole||s.portalGroupKey||'');
+  const nameLine=s.name+(publicRole?' – '+publicRole:'')+(s.staffCode?' · Mã: '+s.staffCode:'');
   const metaLine=[s.phone,s.email].filter(Boolean).join(' · ');
   info.append(node('strong',nameLine),node('small',metaLine||'Đang cập nhật liên hệ'));
   const acts=node('div',undefined,'tt-contact-acts');

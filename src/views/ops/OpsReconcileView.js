@@ -21,7 +21,12 @@
  *     hides/locks all mutation actions and shows "Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu)".
  *   - Zero Emoji/Dingbats Unicode, Zero external CDN.
  */
-import { exportOpsVoucherPdf, isVoucherPdfExportable } from './OpsVoucherPdf.js';
+import {
+  exportOpsVoucherPdf,
+  isVoucherPdfExportable,
+  isVerifiedReceiptVoucher,
+  UNVERIFIED_RECEIPT_LABEL
+} from './OpsVoucherPdf.js';
 import { bindVndMoneyInput, parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
 import {
   createOpsPageSizeState,
@@ -563,7 +568,8 @@ export function isPendingOrUnverifiedVoucher(v) {
   const st = String(v.status || '').trim().toLowerCase();
   if (rawType === 'PTC' || rawType === 'PENDING_RECEIPT' || /^PTC/i.test(no)) return true;
   if (PENDING_VOUCHER_STATUSES.has(st)) return true;
-  if (v.isVerified === false) return true;
+  if (v.isVerified === false || v.exportablePdf === false) return true;
+  if ((rawType === 'PT' || rawType === 'RECEIPT') && !isVerifiedReceiptVoucher(v)) return true;
   return false;
 }
 
@@ -2567,6 +2573,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         const isOpex = businessCategory.startsWith('OPEX_') && !orderCode;
         await executeCreateVoucher({
           voucherType: vt,
+          ...(vt === 'PT' ? { requireBankProof: true } : {}),
           voucherScope: isOpex ? 'operating_expense' : 'order_payment',
           opexGroup: isOpex ? businessCategory : '',
           businessCategory,
@@ -5189,10 +5196,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const card = el(doc, 'article', 'ops-fin-m-card');
           card.setAttribute('data-voucher-no', v.voucherNo || '');
           const top = el(doc, 'div', 'ops-fin-m-card-top');
+          const isUnverifiedPtInPtc = normalizeVoucherType(v) === 'PT' && !isVerifiedReceiptVoucher(v);
           top.append(
-            el(doc, 'span', 'ops-fin-pill-tag is-peach', ptcAllocated > 0 ? 'PHÂN BỔ MỘT PHẦN' : 'CHỜ ĐỐI SOÁT'),
+            el(
+              doc,
+              'span',
+              isUnverifiedPtInPtc ? 'ops-fin-pill-tag is-danger' : 'ops-fin-pill-tag is-peach',
+              isUnverifiedPtInPtc ? UNVERIFIED_RECEIPT_LABEL : (ptcAllocated > 0 ? 'PHÂN BỔ MỘT PHẦN' : 'CHỜ ĐỐI SOÁT')
+            ),
             el(doc, 'strong', 'ops-fin-m-amount', formatVnd(ptcRem))
           );
+          if (isUnverifiedPtInPtc) {
+            card.setAttribute('data-unverified-receipt', 'true');
+          }
           const codeRow = el(doc, 'div', 'ops-fin-m-code-row');
           codeRow.append(
             el(doc, 'strong', 'ops-fin-m-code', v.voucherNo || 'PTC'),
@@ -5330,8 +5346,15 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const accLbl = ACCOUNT_GROUP_SHORT[resolveUiFundAccountGroup(v)] || ACCOUNT_GROUP_SHORT[String(v.accountGroup || 'COMPANY_ACCOUNT').toUpperCase()] || 'TK Công ty';
           const meta = el(doc, 'div', 'ops-fin-m-meta', `${accLbl} \u00b7 ${formatDateVi(v.voucherDate || v.createdAt)} \u00b7 ${v.partyName || v.payerName || v.receiverName || '—'}`);
           const foot = el(doc, 'div', 'ops-fin-m-card-foot');
-          foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', v.reason || 'Chứng từ đã xác nhận'));
-          if (isVoucherPdfExportable(v)) {
+          const canExportThis = isVoucherPdfExportable(v);
+          if (vt === 'PT' && !canExportThis) {
+            const unvTag = el(doc, 'span', 'ops-fin-pill-tag is-danger', UNVERIFIED_RECEIPT_LABEL);
+            unvTag.setAttribute('data-unverified-receipt', 'true');
+            foot.appendChild(unvTag);
+          } else {
+            foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', v.reason || 'Chứng từ đã xác nhận'));
+          }
+          if (canExportThis) {
             const pdfBtn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', 'Xuất PDF');
             pdfBtn.type = 'button';
             pdfBtn.addEventListener('click', () => handleExportVoucherPdf(v));

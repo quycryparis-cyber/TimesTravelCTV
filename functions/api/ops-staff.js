@@ -32,6 +32,7 @@ import {
   FILE_CHUAN_CONTACT_TAB_GID,
   FILE_CHUAN_CONTACT_TAB_NAME,
   OPS_COLLECTIONS,
+  OPS_BRANCH_LABELS,
   PHAN_QUYEN_DETAIL_FLAGS,
   PHAN_QUYEN_GROUP_COLS,
   PHAN_QUYEN_TAB_GID,
@@ -41,6 +42,8 @@ import {
   buildCleanWorkDirectoryEntry,
   cleanOpsDocId,
   formatCanonicalBranchCode,
+  formatBranchDisplayLabel,
+  formatPublicStaffTitle,
   formatStaffInternalId,
   isCanonicalStaffId,
   isTimesCompanyDomainEmail,
@@ -58,7 +61,6 @@ import {
   resolveOpsActor,
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
-import { formatPublicStaffTitle } from '../_lib/opsPolicyGuards.js';
 
 export {
   AUTO_REVOKE_PROTECTED_EMAILS,
@@ -72,6 +74,10 @@ export {
 export const STAFF_STAGING_DOC_ID = 'staff_roster_staging';
 export const STAFF_SYNC_MAX_ROWS = 1000;
 export const STAFF_SYNC_CHUNK_SIZE = 160;
+export const PHAN_QUYEN_RANGE_A_BL = 'A:BL';
+export const PHAN_QUYEN_MAX_COLS = 64;
+export const STAFF_HQ_DEFAULT_IDS = Object.freeze(['NV001', 'NV005', 'NV006', 'NV007', 'NV009']);
+export const STAFF_VPPT_DEFAULT_IDS = Object.freeze(['NV003']);
 export const COL_F_DEFERRED_POLICY_NOTE = 'Quy tắc hoa hồng cột F đang được Kế toán quản lý trên Sheet, chưa mở hiển thị trên web ở đợt này.';
 
 const STRIPPED_SOURCE_LINK_KEYS = Object.freeze([
@@ -132,6 +138,8 @@ export const STAFF_IMPORT_REASON_TEXTS = Object.freeze({
   MISSING_FULL_NAME: 'Thiếu họ tên nhân viên',
   BLANK_OR_AMBIGUOUS_STATUS: 'Trạng thái làm việc để trống hoặc chưa rõ',
   MULTIPLE_EMAILS_IN_CELL: 'Nhiều hơn 1 email trong cùng một ô',
+  EMPTY_EMAIL: 'Thiếu email trong hồ sơ nhân viên (các cột email đều đang trống)',
+  INVALID_EMAIL_FORMAT: 'Sai định dạng email (không đúng cấu trúc email hợp lệ)',
   MISSING_OR_INVALID_EMAIL: 'Thiếu hoặc sai định dạng email',
   UNVERIFIED_EMAIL: 'Email chưa được xác minh',
   SHARED_OR_HANDOVER_MAILBOX: 'Hộp thư dùng chung / bàn giao — khóa ghép tự động, giữ tách lịch sử đơn/KPI',
@@ -341,6 +349,158 @@ function parseImportStatus(rawRow) {
   return { valid: false, canonical: '', omitted: false, raw: text };
 }
 
+function resolveStaffEmailRawCandidate(r = {}) {
+  if (!r || typeof r !== 'object') return '';
+  // Priority: explicit email -> loginEmail -> colW -> workEmail -> colX -> googleEmail/colAD -> emails
+  const candidates = [
+    r.email,
+    r.loginEmail,
+    r.emailDangNhap,
+    r.colW,
+    r.W,
+    r.workEmail,
+    r.emailCongViec,
+    r.colX,
+    r.X,
+    r.colAD,
+    r.AD,
+    r.googleEmail,
+    r.personalEmail,
+    r.emailCaNhan,
+    r.emails
+  ];
+  for (const cand of candidates) {
+    const s = String(cand ?? '').trim();
+    if (s) return s;
+  }
+  return '';
+}
+
+function resolveDefaultBranchForStaffId(staffId, rawBranch = '') {
+  const canon = formatCanonicalBranchCode(rawBranch);
+  if (canon) return canon;
+  const sid = String(staffId || '').trim().toUpperCase();
+  if (STAFF_HQ_DEFAULT_IDS.includes(sid)) return 'HQ';
+  if (STAFF_VPPT_DEFAULT_IDS.includes(sid)) return 'VPPT';
+  return '';
+}
+
+/**
+ * Dynamic header-based parser for PHÂN QUYỀN up to A:BL (64 columns, ready for BK/BL).
+ * Supports both array-of-arrays (with header row) and pre-parsed objects.
+ * Strictly strips forbidden PII/Col F fields, preserves HIST:NV024:29 separate from active NV024,
+ * resolves email W -> X -> AD (accepting @gmail.com and @timestravel.vn), and maps HQ/VPPT/ONLINE cleanly.
+ */
+export function parsePhanQuyenRowsByHeaders(headers = [], rawRows = [], opts = {}) {
+  const rowsIn = Array.isArray(rawRows) ? rawRows : [];
+  const baseRowNumber = Number.isFinite(Number(opts?.baseRowNumber)) ? Math.max(1, Math.floor(Number(opts.baseRowNumber))) : 4;
+  const normHeaderList = (Array.isArray(headers) ? headers : []).slice(0, PHAN_QUYEN_MAX_COLS).map((h) => foldVi(String(h || '').trim()));
+
+  const findColIdx = (matchers, fallbackIdx = -1) => {
+    for (let i = 0; i < normHeaderList.length; i += 1) {
+      const h = normHeaderList[i];
+      if (!h) continue;
+      if (matchers.some((m) => (m instanceof RegExp ? m.test(h) : h === m))) return i;
+    }
+    return fallbackIdx;
+  };
+
+  const hasHeaders = normHeaderList.some(Boolean);
+  const idxStaffId = hasHeaders ? findColIdx([/^ma\s*nv$/, /^staff\s*id$/, /^ma\s*nhan\s*vien$/], 1) : 1;
+  const idxFullName = hasHeaders ? findColIdx([/^ho\s*ten$/, /^ho\s*va\s*ten$/, /^full\s*name$/], 2) : 2;
+  const idxBranch = hasHeaders ? findColIdx([/^van\s*phong$/, /^chi\s*nhanh$/, /^branch$/, /^office$/], 3) : 3;
+  const idxStatus = hasHeaders ? findColIdx([/^trang\s*thai/, /^status$/], 4) : 4;
+  const idxApprovedR = hasHeaders ? findColIdx([/^chot\s*quyen/, /^duyet\s*quyen/, /^approved/], 17) : 17;
+  const idxTitle = hasHeaders ? findColIdx([/^chuc\s*vu$/, /^vi\s*tri$/, /^title$/, /^position$/], 18) : 18;
+  const idxLoginEmail = hasHeaders ? findColIdx([/^email\s*dang\s*nhap/, /^login\s*email/], 19) : 19;
+  const idxWorkEmail = hasHeaders ? findColIdx([/^email\s*cong\s*viec/, /^work\s*email/], 20) : 20;
+  const idxWorkPhone = hasHeaders ? findColIdx([/^sdt\s*cong\s*viec/, /^so\s*dien\s*thoai\s*cong\s*viec/, /^work\s*phone/], 21) : 21;
+  const idxWorkZalo = hasHeaders ? findColIdx([/^zalo\s*cong\s*viec/, /^work\s*zalo/], 22) : 22;
+  const idxRefCode = hasHeaders ? findColIdx([/^ma\s*gioi\s*thieu/, /^referral/], 23) : 23;
+  const idxAltEmailAD = hasHeaders ? findColIdx([/^email\s*bo\s*sung/, /^email\s*google/, /^email\s*phu/, /^ad$/], 29) : 29;
+  const idxStableKey = hasHeaders ? findColIdx([/^khoa\s*on\s*dinh/, /^stable\s*key/, /^ak$/], 36) : 36;
+  const idxPendingRole = hasHeaders ? findColIdx([/^cho\s*duyet\s*vai\s*tro/, /^pending\s*role/, /^be$/], 56) : 56;
+  const idxColBK = hasHeaders ? findColIdx([/^bk$/, /^chu\s*ky/, /^email\s*signature/, /^ghi\s*chu\s*bk/], 62) : 62;
+  const idxColBL = hasHeaders ? findColIdx([/^bl$/, /^mo\s*rong\s*bl/, /^ghi\s*chu\s*bl/], 63) : 63;
+
+  const groupLetters = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q'];
+  const detailLetters = ['AL', 'AM', 'AN', 'AO', 'AP', 'AQ', 'AR', 'AS', 'AT', 'AU', 'AV', 'AW', 'AX', 'AY', 'AZ', 'BA', 'BB', 'BC', 'BD'];
+
+  return rowsIn.map((row, idx) => {
+    if (!Array.isArray(row)) {
+      const cleanObj = stripForbiddenStaffFields(row && typeof row === 'object' ? row : {});
+      const sid = normalizeCanonicalStaffId(cleanObj.staffId ?? cleanObj.maNv ?? cleanObj.maNV ?? '');
+      const resolvedBranch = resolveDefaultBranchForStaffId(sid, cleanObj.branchCode || cleanObj.branch || cleanObj.office || '');
+      const resolvedEmail = resolveStaffEmailRawCandidate(cleanObj);
+      return {
+        ...cleanObj,
+        ...(resolvedEmail && !cleanObj.email ? { email: resolvedEmail } : {}),
+        ...(resolvedBranch ? { branchCode: resolvedBranch, branch: cleanObj.branch || OPS_BRANCH_LABELS[resolvedBranch] || resolvedBranch } : {})
+      };
+    }
+
+    const cell = (i) => (i >= 0 && i < row.length ? row[i] : '');
+    const rawSid = sanitizeOpsText(cell(idxStaffId), 40);
+    const sid = normalizeCanonicalStaffId(rawSid);
+    const stableKey = sanitizeOpsText(cell(idxStableKey) || sid || rawSid, 80);
+    const fullName = sanitizeOpsText(cell(idxFullName), 120);
+    const rawBranch = sanitizeOpsText(cell(idxBranch), 60);
+    const branchCode = resolveDefaultBranchForStaffId(sid, rawBranch);
+    const status = sanitizeOpsText(cell(idxStatus), 60);
+    const title = sanitizeOpsText(cell(idxTitle), 100);
+    // Email priority W -> X -> AD (and T/U if headers put login/work email at T/U)
+    const rawColW = sanitizeOpsText(cell(22), 160);
+    const rawColX = sanitizeOpsText(cell(23), 160);
+    const rawColAD = sanitizeOpsText(cell(idxAltEmailAD), 160);
+    const loginEmail = sanitizeOpsText(cell(idxLoginEmail), 160);
+    const workEmail = sanitizeOpsText(cell(idxWorkEmail), 160);
+    const emailCandidates = [loginEmail, workEmail, rawColW, rawColX, rawColAD].filter((s) => s && s.includes('@'));
+    const primaryEmail = (emailCandidates[0] || loginEmail || workEmail || rawColAD || '').trim().toLowerCase();
+
+    const groups = {};
+    groupLetters.forEach((letter, gIdx) => {
+      const colPos = hasHeaders ? findColIdx([new RegExp(`^${letter.toLowerCase()}$`)], 5 + gIdx) : (5 + gIdx);
+      if (colPos >= 0 && colPos < row.length && row[colPos] !== '' && row[colPos] !== undefined) {
+        groups[letter] = row[colPos];
+      }
+    });
+    const detailFlags = {};
+    detailLetters.forEach((letter, dIdx) => {
+      const colPos = hasHeaders ? findColIdx([new RegExp(`^${letter.toLowerCase()}$`)], 37 + dIdx) : (37 + dIdx);
+      if (colPos >= 0 && colPos < row.length && row[colPos] !== '' && row[colPos] !== undefined) {
+        detailFlags[letter] = row[colPos];
+      }
+    });
+
+    const colBK = idxColBK >= 0 && idxColBK < row.length ? sanitizeOpsText(row[idxColBK], 240) : '';
+    const colBL = idxColBL >= 0 && idxColBL < row.length ? sanitizeOpsText(row[idxColBL], 240) : '';
+
+    return stripForbiddenStaffFields({
+      rowNumber: idx + baseRowNumber,
+      staffId: sid || rawSid,
+      stableKey,
+      AK: stableKey,
+      fullName,
+      branch: rawBranch || (branchCode ? (OPS_BRANCH_LABELS[branchCode] || branchCode) : ''),
+      branchCode,
+      status,
+      approvedR: parseBoolStrict(cell(idxApprovedR), false),
+      title,
+      email: primaryEmail,
+      loginEmail: loginEmail.toLowerCase(),
+      workEmail: (workEmail && workEmail.includes('@') ? workEmail : (isTimesCompanyDomainEmail(primaryEmail) ? primaryEmail : '')).toLowerCase(),
+      workPhone: sanitizeOpsText(cell(idxWorkPhone), 40),
+      workZalo: sanitizeOpsText(cell(idxWorkZalo), 60),
+      referralCode: sanitizeOpsText(cell(idxRefCode), 32),
+      groups,
+      detailFlags,
+      pendingRoleVerification: parseBoolStrict(cell(idxPendingRole), false),
+      ...(colBK ? { colBK } : {}),
+      ...(colBL ? { colBL } : {})
+    });
+  });
+}
+
 function extractEmailsFromRawCell(rawEmailVal) {
   const rawStr = String(rawEmailVal ?? '').trim();
   if (!rawStr) return { tokens: [], multipleInCell: false, raw: '' };
@@ -443,6 +603,8 @@ export function classifyStaffImportRows(inputRows = [], existingProfiles = [], o
     const rawStaffIdInput = String(r.staffId ?? r.maNV ?? r.maNv ?? r.ma_nv ?? r.code ?? '').trim();
     const canonicalStaffId = extractCanonicalStaffIdStrict(rawStaffIdInput);
     const rawStaffId = canonicalStaffId || rawStaffIdInput.toUpperCase();
+    const stableKey = sanitizeOpsText(r.stableKey ?? r.colAK ?? r.AK ?? '', 80);
+    const isHistoricalKey = /^HIST:/i.test(stableKey);
     const explicitRowNum = Number(r.rowNumber ?? r.sheetRowNumber ?? 0);
     const rowNumber = Number.isFinite(explicitRowNum) && explicitRowNum > 0
       ? Math.floor(explicitRowNum)
@@ -450,8 +612,8 @@ export function classifyStaffImportRows(inputRows = [], existingProfiles = [], o
     const fullName = sanitizeOpsText(r.fullName ?? r.name ?? r.hoTen ?? r.ho_ten ?? '', 120);
     const role = sanitizeOpsText(r.role ?? r.staffRole ?? r.chucVu ?? r.position ?? 'sales', 60).toLowerCase() || 'sales';
     const branchRaw = sanitizeOpsText(r.branch ?? r.office ?? r.chiNhanh ?? r.vanPhong ?? '', 60);
-    const branchCode = formatCanonicalBranchCode(r.branchCode || branchRaw);
-    const emailRaw = r.email ?? r.workEmail ?? r.emails ?? '';
+    const branchCode = resolveDefaultBranchForStaffId(canonicalStaffId || rawStaffId, r.branchCode || branchRaw);
+    const emailRaw = resolveStaffEmailRawCandidate(r);
     const emailCell = extractEmailsFromRawCell(emailRaw);
     const primaryEmail = emailCell.tokens.length === 1 && !emailCell.multipleInCell ? emailCell.tokens[0] : '';
     const statusInfo = parseImportStatus(r);
@@ -461,13 +623,16 @@ export function classifyStaffImportRows(inputRows = [], existingProfiles = [], o
     const isPilotDummy = parseBoolStrict(r.isPilotDummy, false)
       || Boolean(primaryEmail && primaryEmail.endsWith('@pilot.timestravel.test'));
 
-    const dupStaffKey = canonicalStaffId || rawStaffId;
+    // T21-M12: Historical rows (e.g. HIST:NV024:29) are keyed by stableKey and NEVER cause false DUPLICATE_STAFF_ID on active NV024
+    const dupStaffKey = isHistoricalKey ? stableKey.toUpperCase() : (canonicalStaffId || rawStaffId);
     if (dupStaffKey) {
       batchStaffIdCounts.set(dupStaffKey, (batchStaffIdCounts.get(dupStaffKey) || 0) + 1);
     }
-    for (const em of emailCell.tokens) {
-      if (!batchEmailRowIndices.has(em)) batchEmailRowIndices.set(em, []);
-      batchEmailRowIndices.get(em).push({ idx, staffId: canonicalStaffId || rawStaffId });
+    if (!isHistoricalKey) {
+      for (const em of emailCell.tokens) {
+        if (!batchEmailRowIndices.has(em)) batchEmailRowIndices.set(em, []);
+        batchEmailRowIndices.get(em).push({ idx, staffId: canonicalStaffId || rawStaffId });
+      }
     }
 
     return {
@@ -477,10 +642,13 @@ export function classifyStaffImportRows(inputRows = [], existingProfiles = [], o
       rawStaffIdInput,
       rawStaffId,
       canonicalStaffId,
+      stableKey,
+      isHistoricalKey,
       fullName,
       role,
       branchRaw,
       branchCode,
+      emailRaw,
       emailCell,
       primaryEmail,
       statusInfo,
@@ -510,7 +678,7 @@ export function classifyStaffImportRows(inputRows = [], existingProfiles = [], o
       reasons.push('INVALID_STAFF_ID_FORMAT');
     }
 
-    const dupKey = d.canonicalStaffId || d.rawStaffId;
+    const dupKey = d.isHistoricalKey ? d.stableKey.toUpperCase() : (d.canonicalStaffId || d.rawStaffId);
     if (dupKey && (batchStaffIdCounts.get(dupKey) || 0) > 1) {
       reasons.push('DUPLICATE_STAFF_ID');
     }
@@ -525,8 +693,12 @@ export function classifyStaffImportRows(inputRows = [], existingProfiles = [], o
 
     if (d.emailCell.multipleInCell) {
       reasons.push('MULTIPLE_EMAILS_IN_CELL');
-    } else if (!d.primaryEmail || !isBasicValidEmail(d.primaryEmail)) {
-      reasons.push('MISSING_OR_INVALID_EMAIL');
+    } else if (!d.isHistoricalKey) {
+      if (!String(d.emailRaw || '').trim()) {
+        reasons.push('EMPTY_EMAIL');
+      } else if (!d.primaryEmail || !isBasicValidEmail(d.primaryEmail)) {
+        reasons.push('INVALID_EMAIL_FORMAT');
+      }
     }
 
     if (!d.emailVerified) {
@@ -538,7 +710,7 @@ export function classifyStaffImportRows(inputRows = [], existingProfiles = [], o
     }
 
     // NEVER auto-merge or transfer history by email!
-    if (d.primaryEmail) {
+    if (d.primaryEmail && !d.isHistoricalKey) {
       const existingOwners = existingEmailToStaffIds.get(d.primaryEmail);
       if (existingOwners && existingOwners.size > 0) {
         if (!d.canonicalStaffId) {
@@ -566,11 +738,14 @@ export function classifyStaffImportRows(inputRows = [], existingProfiles = [], o
 
     // Normalized HR profile: STRICTLY zero PII and zero Column F commission rule fields!
     const normalized = {
-      staffId: d.canonicalStaffId || d.rawStaffId,
+      staffId: d.isHistoricalKey ? d.stableKey : (d.canonicalStaffId || d.rawStaffId),
+      stableKey: d.stableKey || (d.canonicalStaffId || d.rawStaffId),
+      isHistoricalKey: d.isHistoricalKey,
       fullName: d.fullName,
       role: d.role,
-      branch: d.branchRaw || d.branchCode,
+      branch: d.branchRaw || (d.branchCode ? (OPS_BRANCH_LABELS[d.branchCode] || d.branchCode) : ''),
       branchCode: d.branchCode,
+      branchLabel: d.branchCode ? formatBranchDisplayLabel(d.branchCode) : '',
       email: d.primaryEmail,
       linkedEmails: d.primaryEmail ? [d.primaryEmail] : [],
       referralCode: resolveReferralCode7(d.primaryEmail, d.raw.referralCode || d.raw.staffCode || ''),
@@ -843,8 +1018,11 @@ function computeBranchScopeFromEffective(effective = {}, branchCode = '', isWork
  * Classifies verified active vs pending-role vs departed/HIST vs needs_reconcile,
  * computes branchScope & effective permission delta before Live apply.
  */
-export function buildPhanQuyenDiffPreview(incomingRows = [], existingProfiles = []) {
-  const rowsIn = Array.isArray(incomingRows) ? incomingRows : [];
+export function buildPhanQuyenDiffPreview(incomingRows = [], existingProfiles = [], options = {}) {
+  const rawInput = Array.isArray(incomingRows) ? incomingRows : [];
+  const rowsIn = (Array.isArray(options?.headers) && options.headers.length > 0) || rawInput.some((r) => Array.isArray(r))
+    ? parsePhanQuyenRowsByHeaders(options?.headers || [], rawInput)
+    : rawInput;
   const existingList = Array.isArray(existingProfiles) ? existingProfiles : [];
   const existingById = new Map();
   for (const prof of existingList) {
@@ -871,9 +1049,9 @@ export function buildPhanQuyenDiffPreview(incomingRows = [], existingProfiles = 
     const canonicalSid = normalizeCanonicalStaffId(rawSid);
     const stableKey = sanitizeOpsText(raw.stableKey ?? raw.colAK ?? raw.AK ?? canonicalSid ?? rawSid, 80);
     const isHistoricalKey = /^HIST:/i.test(stableKey);
-    const email = String(raw.email || raw.workEmail || '').trim().toLowerCase();
+    const email = resolveStaffEmailRawCandidate(raw).toLowerCase();
     const fullName = sanitizeOpsText(raw.fullName || raw.name || '', 120);
-    const branchCode = formatCanonicalBranchCode(raw.branchCode || raw.branch || raw.office || '');
+    const branchCode = resolveDefaultBranchForStaffId(canonicalSid || rawSid, raw.branchCode || raw.branch || raw.office || '');
 
     const permEval = resolveEffectivePhanQuyenPermissions({
       ...raw,
@@ -948,7 +1126,10 @@ export function buildPhanQuyenDiffPreview(incomingRows = [], existingProfiles = 
       fullName,
       email,
       branchCode,
+      branchLabel: branchCode ? formatBranchDisplayLabel(branchCode) : '',
       branchScope: computeBranchScopeFromEffective(permEval.effective, branchCode, permEval.isWorking, permEval.isApprovedR),
+      ...(raw.colBK ? { colBK: sanitizeOpsText(raw.colBK, 240) } : {}),
+      ...(raw.colBL ? { colBL: sanitizeOpsText(raw.colBL, 240) } : {}),
       status: permEval.isWorking ? 'ĐANG LÀM' : 'ĐÃ NGHỈ',
       isWorking: permEval.isWorking,
       approvedR: permEval.isApprovedR,
@@ -971,6 +1152,8 @@ export function buildPhanQuyenDiffPreview(incomingRows = [], existingProfiles = 
   return {
     sourceTabGid: PHAN_QUYEN_TAB_GID,
     sourceTabName: PHAN_QUYEN_TAB_NAME,
+    range: PHAN_QUYEN_RANGE_A_BL,
+    schemaVersion: 'phan_quyen_64col_a_bl',
     summary,
     rows: diffRows
   };
@@ -1401,7 +1584,11 @@ async function handleSyncFromStagingNow(env, saToken, actor, config, body, fetch
     });
   }
 
-  const stagingRows = Array.isArray(stagingDoc.data.rows) ? stagingDoc.data.rows : [];
+  const rawStagingRows = Array.isArray(stagingDoc.data.rows) ? stagingDoc.data.rows : [];
+  const stagingHeaders = Array.isArray(stagingDoc.data.headers) ? stagingDoc.data.headers : [];
+  const stagingRows = (stagingHeaders.length > 0 || rawStagingRows.some((r) => Array.isArray(r)))
+    ? parsePhanQuyenRowsByHeaders(stagingHeaders, rawStagingRows, { baseRowNumber: 4 })
+    : rawStagingRows;
   const workbookId = sanitizeOpsText(stagingDoc.data.workbookId || '', 96);
   const lastStagedAt = sanitizeOpsText(stagingDoc.data.stagedAt || stagingDoc.data.updatedAt || '', 64);
 

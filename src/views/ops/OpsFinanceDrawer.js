@@ -10,7 +10,12 @@
  *  - Locked orders: all create/edit buttons disabled; 100% read-only PDF export remains enabled
  *  - Zero Emoji Unicode, Zero external CDN
  */
-import { exportOpsVoucherPdf, isVoucherPdfExportable } from './OpsVoucherPdf.js';
+import {
+  exportOpsVoucherPdf,
+  isVoucherPdfExportable,
+  isVerifiedReceiptVoucher,
+  UNVERIFIED_RECEIPT_LABEL
+} from './OpsVoucherPdf.js';
 import { bindVndMoneyInput, parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
 
 export const DRAWER_REAL_SOURCES_4 = Object.freeze([
@@ -354,15 +359,26 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
 
   function getOrderTotals() {
     const totalReceivable = Math.max(0, Math.round(Number(stateOrder.totalReceivable) || 0));
-    const actualReceived = Math.max(0, Math.round(Number(stateOrder.actualReceived) || 0));
+    const rawActualReceived = Math.max(0, Math.round(Number(stateOrder.actualReceived) || 0));
+    // T22-M01A: Never count unverified PT/UNC vouchers as Thực thu when loaded vouchers show unverified receipts
+    const ptVouchersAll = vouchers.filter((v) => normalizeVoucherType(v) === 'PT' && String(v?.status || '').toLowerCase() !== 'voided' && String(v?.status || '').toLowerCase() !== 'cancelled');
+    const verifiedPtVouchers = ptVouchersAll.filter((v) => isVerifiedReceiptVoucher(v));
+    const hasUnverifiedPt = ptVouchersAll.length > verifiedPtVouchers.length;
+    const actualReceived = hasUnverifiedPt
+      ? verifiedPtVouchers.reduce((s, v) => s + Math.max(0, Math.round(Number(v?.amount) || 0)), 0)
+      : rawActualReceived;
     const customerRefundPaid = Math.max(0, Math.round(Number(stateOrder.customerRefundPaid) || 0));
     const netCustomerReceived = Math.max(0, actualReceived - customerRefundPaid);
-    const remainingReceivable = stateOrder.remainingReceivable !== undefined
-      ? Math.max(0, Math.round(Number(stateOrder.remainingReceivable) || 0))
-      : Math.max(0, totalReceivable - netCustomerReceived);
-    const customerRefundRequired = stateOrder.customerRefundRequired !== undefined
-      ? Math.max(0, Math.round(Number(stateOrder.customerRefundRequired) || 0))
-      : Math.max(0, actualReceived - totalReceivable - customerRefundPaid);
+    const remainingReceivable = hasUnverifiedPt
+      ? Math.max(0, totalReceivable - netCustomerReceived)
+      : (stateOrder.remainingReceivable !== undefined
+        ? Math.max(0, Math.round(Number(stateOrder.remainingReceivable) || 0))
+        : Math.max(0, totalReceivable - netCustomerReceived));
+    const customerRefundRequired = hasUnverifiedPt
+      ? Math.max(0, actualReceived - totalReceivable - customerRefundPaid)
+      : (stateOrder.customerRefundRequired !== undefined
+        ? Math.max(0, Math.round(Number(stateOrder.customerRefundRequired) || 0))
+        : Math.max(0, actualReceived - totalReceivable - customerRefundPaid));
     const totalPayable = Math.max(0, Math.round(Number(stateOrder.totalPayable ?? stateOrder.totalNet) || 0));
     const actualPaid = canSeeActualPaid ? Math.max(0, Math.round(Number(stateOrder.actualPaid) || 0)) : null;
     const hasMissingNet = Number(stateOrder.netMissingCount || 0) > 0
@@ -477,6 +493,12 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       if (isAdj && v.accountingImpact) {
         const impBadge = el(doc, 'span', 'ops-status-badge ops-status-waiting_supplier', IMPACT_SHORT_LABELS[v.accountingImpact] || v.accountingImpact);
         line1.appendChild(impBadge);
+      }
+      const isUnverifiedReceipt = !isAdj && !isPtc && normalizeVoucherType(v) === 'PT' && !isVoucherPdfExportable(v);
+      if (isUnverifiedReceipt) {
+        const unvBadge = el(doc, 'span', 'ops-status-badge ops-status-cancelled', UNVERIFIED_RECEIPT_LABEL);
+        unvBadge.setAttribute('data-unverified-receipt', 'true');
+        line1.appendChild(unvBadge);
       }
 
       const subParts = [];
@@ -1308,6 +1330,7 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
           orderCode,
           voucherType: mode,
           voucherScope: 'order_payment',
+          ...(mode === 'PT' ? { requireBankProof: true } : {}),
           businessCategory: categorySelect ? categorySelect.value : (mode === 'PC' ? 'ORDER_SUPPLIER_PAYMENT' : 'ORDER_RECEIPT'),
           category30: category30Select ? category30Select.value : '',
           accountGroup: chosenSource,
@@ -2256,6 +2279,10 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
           pBtn.type = 'button';
           pBtn.addEventListener('click', () => handleExportPdf(v));
           tdPdf.appendChild(pBtn);
+        } else if (vt === 'PT') {
+          const unvBadge = el(doc, 'span', 'ops-status-badge ops-status-cancelled', UNVERIFIED_RECEIPT_LABEL);
+          unvBadge.setAttribute('data-unverified-receipt', 'true');
+          tdPdf.appendChild(unvBadge);
         } else {
           tdPdf.appendChild(el(doc, 'span', 'ops-help', '—'));
         }
@@ -2311,7 +2338,7 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
   const canEdit = () => Boolean(
     !isPersonaReadOnly
     && serverCanEdit !== false
-    && (actor.isSuperAdmin || actor.isManager || actor.isStrictAccountant)
+    && (actor.isSuperAdmin || actor.isFounderViewer || actor.isFounder || actor.isManager || actor.isAdmin)
   );
 
   let destroyed = false;

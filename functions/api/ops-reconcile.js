@@ -51,7 +51,9 @@ import {
   normalizeReconcile2027Category,
   validateReconcile2027CategoryDirection,
   evaluateDirectorBookingReceiptException,
-  normalizeReserveFundCode
+  normalizeReserveFundCode,
+  canExportOfficialReceiptPdf,
+  isVerifiedCashVoucher
 } from '../_lib/opsFinanceSchema.js';
 import {
   resolveOpsActor,
@@ -2450,6 +2452,10 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
             txDate: r.txDate,
             note: r.description || `Tự động đối soát (${r.sourceType})`,
             status: 'active',
+            isVerified: true,
+            verificationStatus: 'verified',
+            verifiedAt: nowIso,
+            verifiedBy: actor.email,
             exportablePdf: true,
             appliedToOrderCash: true,
             ...(confirmIndependentInstallment && independentInstallmentReason.length >= 3 ? {
@@ -5327,7 +5333,18 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
         txDate: txDateIso,
         note: description || `Tự lập ${isOut ? 'PC' : 'PT'} từ ô vàng ${preCheck.sourceColumn} (Đối soát 2027)`,
         status: 'active',
-        exportablePdf: !isOut,
+        isVerified: true,
+        verificationStatus: 'verified',
+        verifiedAt: nowIso,
+        verifiedBy: actor.email,
+        exportablePdf: canExportOfficialReceiptPdf({
+          voucherType: isOut ? VOUCHER_TYPES.PAYMENT : VOUCHER_TYPES.RECEIPT,
+          status: 'active',
+          isVerified: true,
+          bankTxId: gdCode,
+          orderCode: line.orderCode,
+          appliedToOrderCash: true
+        }) && !isOut,
         appliedToOrderCash: true,
         createdBy: actor.email,
         createdByName: actor.name,

@@ -679,7 +679,7 @@ test('v6.8.6 [TC09] A4 Receipt PDF preserves historical remainingReceivableAfter
   const p1 = await (await vouchersMod.onRequestPost({
     request: makeReq('https://ctv.timestravel.vn/api/ops-vouchers', accJwt, {
       action: 'create',
-      voucher: { voucherType: 'PT', orderCode: 'TIMESBK0927', amount: 3000000, payerName: 'Trần Thị Thu Hương (Người nộp)', reason: 'Đặt cọc đợt 1 TIMESBK0927', note: 'BI_MAT_DOI_SOAT_NOI_BO_XYZ' }
+      voucher: { voucherType: 'PT', orderCode: 'TIMESBK0927', amount: 3000000, bankTxId: 'GD0927_1', payerName: 'Trần Thị Thu Hương (Người nộp)', reason: 'Đặt cọc đợt 1 TIMESBK0927', note: 'BI_MAT_DOI_SOAT_NOI_BO_XYZ' }
     }),
     env,
     fetcher: plat.fetcher

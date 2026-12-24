@@ -256,7 +256,7 @@ test('v6.8.28 [TC03] Pilot Bug B: OpsVoucherPdf rejects PTC, pending, voided, ca
 
   // Confirmed active PT / PC / ADJ still export cleanly
   for (const okSample of [
-    { voucherType: 'PT', voucherNo: 'PT2001', amount: 7000000, status: 'active', orderCode: 'TIMESBK9126', payerName: 'Khach A' },
+    { voucherType: 'PT', voucherNo: 'PT2001', amount: 7000000, status: 'active', bankTxId: 'GD2001', orderCode: 'TIMESBK9126', payerName: 'Khach A' },
     { voucherType: 'PC', voucherNo: 'PC2001', amount: 5000000, status: 'confirmed', orderCode: 'TIMESBK9126', receiverName: 'NCC B' },
     { voucherType: 'ADJ', voucherNo: 'ADJ2001', signedAmount: -500000, status: 'active', orderCode: 'TIMESBK9126', partyName: 'Khach A' }
   ]) {
@@ -275,7 +275,7 @@ test('v6.8.28 [TC04] Pilot Bug B UI: Hide Export PDF button for PTC/pending/void
     { voucherNo: 'PTC9001', voucherType: 'PTC', status: 'pending', amount: 7000000, orderCode: 'TIMESBK9126', exportablePdf: false },
     { voucherNo: 'PT1000', voucherType: 'PT', status: 'pending', amount: 7000000, orderCode: 'TIMESBK9126', exportablePdf: false },
     { voucherNo: 'PT1001', voucherType: 'PT', status: 'voided', amount: 2000000, orderCode: 'TIMESBK9126' },
-    { voucherNo: 'PT1002', voucherType: 'PT', status: 'active', amount: 3000000, orderCode: 'TIMESBK9126', exportablePdf: true }
+    { voucherNo: 'PT1002', voucherType: 'PT', status: 'active', bankTxId: 'GD1002', amount: 3000000, orderCode: 'TIMESBK9126', exportablePdf: true }
   ];
 
   // 1) OpsFinanceDrawer

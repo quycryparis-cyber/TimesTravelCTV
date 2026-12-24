@@ -173,7 +173,7 @@ test('v6.8.33 #14 P0.2 [TC01]: Hard 2-layer separation of PTC/pending/pending_ve
   });
 
   const seededVouchers = [
-    { voucherNo: 'PT2001', voucherType: 'PT', status: 'active', dataEnv: 'pilot', orderCode: 'TIMESBK1401', amount: 4000000, paymentMethod: 'bank_transfer', fundAccountGroup: 'COMPANY_BANK' },
+    { voucherNo: 'PT2001', voucherType: 'PT', status: 'active', bankTxId: 'GD2001', isVerified: true, dataEnv: 'pilot', orderCode: 'TIMESBK1401', amount: 4000000, paymentMethod: 'bank_transfer', fundAccountGroup: 'COMPANY_BANK' },
     { voucherNo: 'PTC2001', voucherType: 'PTC', status: 'pending', dataEnv: 'pilot', orderCode: 'TIMESBK1401', amount: 2000000, paymentMethod: 'bank_transfer', fundAccountGroup: 'COMPANY_BANK' },
     { voucherNo: 'PT2002', voucherType: 'PT', status: 'pending', dataEnv: 'pilot', orderCode: 'TIMESBK1401', amount: 1500000, paymentMethod: 'bank_transfer', fundAccountGroup: 'PL_ACCOUNT' },
     { voucherNo: 'PT2003', voucherType: 'PT', status: 'pending_verify', dataEnv: 'pilot', orderCode: 'TIMESBK1401', amount: 1200000, paymentMethod: 'bank_transfer', fundAccountGroup: 'NTS_ACCOUNT' },
@@ -207,16 +207,17 @@ test('v6.8.33 #14 P0.2 [TC01]: Hard 2-layer separation of PTC/pending/pending_ve
     assert.equal(v.exportablePdf, false, `${v.voucherNo} MUST keep exportablePdf=false`);
   }
 
-  // Layer 1 (Server): get_pdf_data hard blocks PTC & pending/pending_verify/unverified/isVerified:false with 409
+  // Layer 1 (Server): get_pdf_data hard blocks PTC & pending/pending_verify/unverified/isVerified:false with 403
   for (const blockedNo of ['PTC2001', 'PT2002', 'PT2003', 'PT2004', 'PT2005']) {
     const pdfRes = await vouchersMod.onRequestPost({
       request: makeReq(accJwt, { action: 'get_pdf_data', voucherNo: blockedNo }),
       env,
       fetcher: plat.fetcher
     });
-    assert.equal(pdfRes.status, 409, `${blockedNo} must be blocked 409 on get_pdf_data`);
+    assert.equal(pdfRes.status, 403, `${blockedNo} must be blocked 403 on get_pdf_data`);
     const body = await pdfRes.json();
     assert.equal(body.error, 'VOUCHER_NOT_EXPORTABLE');
+    assert.equal(body.reason, 'UNVERIFIED_OR_PENDING_RECEIPT');
     assert.equal(body.exportablePdf, false);
   }
 
@@ -449,8 +450,8 @@ test('v6.8.33 #14 P1 & P2 [TC03]: 4-source paste guide + separated SUPPLIER_FUND
     client: {
       listVouchers: async () => ({
         vouchers: [
-          { voucherNo: 'PT3001', voucherType: 'PT', status: 'active', amount: 1000000, fundAccountGroup: 'SUPPLIER_FUND_OFFSET', accountGroup: 'SUPPLIER_FUND_OFFSET', exportablePdf: true },
-          { voucherNo: 'PT3002', voucherType: 'PT', status: 'active', amount: 2000000, fundAccountGroup: 'OTHER_SOURCE', accountGroup: 'OTHER_SOURCE', exportablePdf: true }
+          { voucherNo: 'PT3001', voucherType: 'PT', status: 'active', bankTxId: 'GD3001', isVerified: true, amount: 1000000, fundAccountGroup: 'SUPPLIER_FUND_OFFSET', accountGroup: 'SUPPLIER_FUND_OFFSET', exportablePdf: true },
+          { voucherNo: 'PT3002', voucherType: 'PT', status: 'active', bankTxId: 'GD3002', isVerified: true, amount: 2000000, fundAccountGroup: 'OTHER_SOURCE', accountGroup: 'OTHER_SOURCE', exportablePdf: true }
         ]
       }),
       listBankTransactions: async () => ({ transactions: [] }),
@@ -556,6 +557,8 @@ test('v6.8.33 #14 P2 [TC04]: Zero raw bank_transfer / cash / supplier_fund on PD
     voucherNo: 'PT8801',
     amount: 5000000,
     status: 'active',
+    bankTxId: 'GD8801',
+    isVerified: true,
     paymentMethod: 'bank_transfer',
     fundAccountGroup: 'COMPANY_BANK',
     payerName: 'Trần Văn Nam'
@@ -600,6 +603,8 @@ test('v6.8.33 #14 P2 [TC04]: Zero raw bank_transfer / cash / supplier_fund on PD
     voucherNo: 'PT8801',
     voucherType: 'PT',
     status: 'active',
+    bankTxId: 'GD8801',
+    isVerified: true,
     dataEnv: 'pilot',
     orderCode: 'TIMESBK8801',
     amount: 5000000,

@@ -25,12 +25,18 @@ import {
   OPS_COLLECTIONS,
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
+  OPS_CANONICAL_BRANCH_CODES,
+  OPS_BRANCH_LABELS,
   OPS_FUND_ACCOUNT_GROUPS,
   OPS_SUPPLIER_FUND_OFFSET_GROUP,
+  ORDER_PRICING_STATUSES,
   normalizeFundAccountGroup,
   cleanOpsDocId,
   decodeOrderIndexEntry,
   formatCanonicalBranchCode,
+  formatBranchDisplayLabel,
+  hasValidSellPrice,
+  computeOrderPricingStatus,
   getVnDateParts,
   sanitizeOpsText,
   isOrderExcludedFromReporting,
@@ -98,14 +104,16 @@ import {
   extractOrderCodeFromCodeCell,
   buildMonthlyMyOrdersExportSpec,
   normalizeKpiTargetRow,
-  mergeKpiRowsPreservingValid
+  mergeKpiRowsPreservingValid,
+  isVerifiedCashVoucher
 } from '../_lib/opsFinanceSchema.js';
 
 const CANONICAL_BRANCH_META = Object.freeze([
+  { code: 'HQ', label: 'Trụ sở (HQ)' },
+  { code: 'VPHN', label: 'VP Hà Nội (VPHN)' },
   { code: 'VPĐN', label: 'VP Đà Nẵng (VPĐN)' },
   { code: 'VPPT', label: 'VP Phú Thọ (VPPT)' },
-  { code: 'VPHN', label: 'VP Hà Nội (VPHN)' },
-  { code: 'ONLINE', label: 'Kênh Online (ONLINE)' }
+  { code: 'ONLINE', label: 'Online (ONLINE)' }
 ]);
 
 const OPEX_GROUP_ORDER = Object.freeze([
@@ -634,8 +642,9 @@ function mapBranchTo2027Col(rawBranch) {
   const s = String(rawBranch || '').trim();
   if (!s) return 'HQ';
   const f = foldVi(s).replace(/[^a-z0-9]+/g, ' ').trim();
-  if (f === 'hq' || f === 'tru so' || f === 'truso' || f === 'online') return 'HQ';
   const canon = formatCanonicalBranchCode(s);
+  if (canon === 'ONLINE' || f === 'online' || f === 'kenh online') return 'ONLINE';
+  if (canon === 'HQ' || f === 'hq' || f === 'tru so' || f === 'truso' || f === 'tru so chinh') return 'HQ';
   if (canon === 'VPPT') return 'VPPT';
   if (canon === 'VPĐN') return 'VPDN';
   if (canon === 'VPHN') return 'VPHN';
@@ -646,14 +655,16 @@ function mapBranchTo2027Col(rawBranch) {
 }
 
 function makeEmptyFiveColRow() {
-  return { VPPT: 0, VPDN: 0, VPHN: 0, HQ: 0, TOTAL: 0 };
+  return { VPPT: 0, VPDN: 0, VPHN: 0, HQ: 0, ONLINE: 0, TOTAL: 0 };
 }
 
 function addToFiveColRow(row, colKey, amount) {
-  const key = (colKey === 'VPPT' || colKey === 'VPDN' || colKey === 'VPHN' || colKey === 'HQ') ? colKey : 'HQ';
+  const key = (colKey === 'VPPT' || colKey === 'VPDN' || colKey === 'VPHN' || colKey === 'HQ' || colKey === 'ONLINE')
+    ? colKey
+    : 'HQ';
   const amt = Math.round(Number(amount) || 0);
-  row[key] += amt;
-  row.TOTAL = row.VPPT + row.VPDN + row.VPHN + row.HQ;
+  row[key] = (row[key] || 0) + amt;
+  row.TOTAL = (row.VPPT || 0) + (row.VPDN || 0) + (row.VPHN || 0) + (row.HQ || 0) + (row.ONLINE || 0);
 }
 
 function resolveVoucherAmountForPeriod2027(v, period) {
@@ -1832,7 +1843,10 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
   const staff = buildStaffLookups(staffRows);
   const periodHasData = Object.keys(allTargets).length > 0;
   const periodMessage = periodHasData ? '' : 'Chưa có dữ liệu KPI kỳ này';
-  const canEdit = Boolean(isManagerView && !isPilotPersonaReadOnly(actor));
+  const canEdit = Boolean(
+    !isPilotPersonaReadOnly(actor)
+    && (actor.isSuperAdmin || actor.isFounderViewer || actor.isFounder || actor.isManager || actor.isAdmin)
+  );
 
   if (!isManagerView) {
     const mySid = String(actor.staffId || '').trim().toUpperCase();
@@ -1902,9 +1916,9 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
   const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (personaBlock) return personaBlock;
 
-  if (!actor.isSuperAdmin && !actor.isManager && !actor.isAccountant && !actor.isAdmin) {
+  if (!actor.isSuperAdmin && !actor.isFounderViewer && !actor.isFounder && !actor.isManager && !actor.isAdmin) {
     return jsonResponse(
-      { ok: false, error: 'KPI_FORBIDDEN', message: 'Chi Quan ly, Ke toan hoac SuperAdmin moi duoc giao chi tieu KPI.' },
+      { ok: false, error: 'KPI_FORBIDDEN', message: 'Chi Founder, Quan ly hoac SuperAdmin moi duoc giao chi tieu KPI (Ke toan va Sales khong duoc sua KPI).' },
       403,
       corsHeaders
     );
@@ -1915,7 +1929,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const ym = normalizeYm(body?.periodYm || body?.ym || body?.month);
   const docId = cleanOpsDocId(`${targetEnv}_${ym}`, 48);
-  const isCompanyScope = Boolean(actor.isSuperAdmin || actor.isAccountant || actor.isAdmin || actor.canViewAllBranches);
+  const isCompanyScope = Boolean(actor.isSuperAdmin || actor.isFounderViewer || actor.isFounder || actor.isAdmin || actor.canViewAllBranches);
   const mgrBranch = (!isCompanyScope && actor.isManager)
     ? formatCanonicalBranchCode(actor.branchCode || actor.branch || '')
     : '';
@@ -2192,8 +2206,33 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     pendingPaymentOrders.sort((a, b) => b.remainingReceivable - a.remainingReceivable);
     upcomingOrders.sort((a, b) => String(a.checkIn).localeCompare(String(b.checkIn)));
 
-    const myCurrFin = computeThreeFinancialMetrics(myOrdersCurr, [], finCfg);
-    const myPrevFin = computeThreeFinancialMetrics(myOrdersPrev, [], finCfg);
+    const myCurrCanonical = computeCanonicalPeriodMetrics({
+      orders: myOrdersAll,
+      vouchers: [],
+      filters: { dateFrom: periods.currStart, dateTo: periods.currEnd },
+      scope: { mode: 'sales', salesEmail: actorEmail, salesStaffId: actorStaffId },
+      staffBranchByEmail,
+      itemsByOrder: dashItemsByOrder
+    });
+    const myPrevCanonical = computeCanonicalPeriodMetrics({
+      orders: myOrdersAll,
+      vouchers: [],
+      filters: { dateFrom: periods.prevStart, dateTo: periods.prevEnd },
+      scope: { mode: 'sales', salesEmail: actorEmail, salesStaffId: actorStaffId },
+      staffBranchByEmail,
+      itemsByOrder: dashItemsByOrder
+    });
+    const myCurrFin = {
+      orderProfitOperational: myCurrCanonical.orderProfitVnd,
+      totalReceivable: myCurrCanonical.revenueVnd,
+      actualReceived: myCurrCanonical.actualReceivedVnd,
+      remainingReceivable: myCurrCanonical.businessDebt?.customerReceivableVnd || 0,
+      incompleteNetOrdersCount: myCurrCanonical.incompleteNetOrdersCount
+    };
+    const myPrevFin = {
+      orderProfitOperational: myPrevCanonical.orderProfitVnd,
+      totalReceivable: myPrevCanonical.revenueVnd
+    };
 
     const myKpiRec = (actorStaffId && kpiTargets[actorStaffId])
       || Object.values(kpiTargets).find((t) => actorEmail && String(t?.staffEmail || '').toLowerCase() === actorEmail)
@@ -2348,8 +2387,45 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     else if (vDate >= periods.prevStart && vDate <= periods.prevEnd) vouchersPrev.push(rec);
   }
 
-  const currFin = computeThreeFinancialMetrics(ordersCurr, vouchersCurr, finCfg);
-  const prevFin = computeThreeFinancialMetrics(ordersPrev, vouchersPrev, finCfg);
+  const rawCurrFin = computeThreeFinancialMetrics(ordersCurr, vouchersCurr.filter((v) => isVerifiedCashVoucher(v)), finCfg);
+  const rawPrevFin = computeThreeFinancialMetrics(ordersPrev, vouchersPrev.filter((v) => isVerifiedCashVoucher(v)), finCfg);
+  const currCanonical = computeCanonicalPeriodMetrics({
+    orders: scopedOrdersAll,
+    vouchers: vouchersCurr,
+    filters: { dateFrom: periods.currStart, dateTo: periods.currEnd, branch: clampedBranchCode },
+    scope: { mode: 'company' },
+    staffBranchByEmail,
+    itemsByOrder: dashItemsByOrder
+  });
+  const prevCanonical = computeCanonicalPeriodMetrics({
+    orders: scopedOrdersAll,
+    vouchers: vouchersPrev,
+    filters: { dateFrom: periods.prevStart, dateTo: periods.prevEnd, branch: clampedBranchCode },
+    scope: { mode: 'company' },
+    staffBranchByEmail,
+    itemsByOrder: dashItemsByOrder
+  });
+  const currFin = {
+    ...rawCurrFin,
+    totalReceivable: currCanonical.revenueVnd,
+    totalPayable: currCanonical.orderCostVnd ?? rawCurrFin.totalPayable,
+    orderProfitOperational: currCanonical.orderProfitVnd,
+    incompleteNetOrdersCount: currCanonical.incompleteNetOrdersCount,
+    actualReceived: currCanonical.actualReceivedVnd,
+    actualPaid: currCanonical.actualPaidVnd ?? rawCurrFin.actualPaid,
+    remainingReceivable: currCanonical.businessDebt?.customerReceivableVnd ?? rawCurrFin.remainingReceivable,
+    netCashFlow: currCanonical.netCashFlowVnd ?? rawCurrFin.netCashFlow,
+    operatingExpenseTotal: currCanonical.operatingExpenseVnd ?? rawCurrFin.operatingExpenseTotal,
+    profitAfterOperatingExpenses: currCanonical.profitVnd
+  };
+  const prevFin = {
+    ...rawPrevFin,
+    totalReceivable: prevCanonical.revenueVnd,
+    orderProfitOperational: prevCanonical.orderProfitVnd,
+    actualReceived: prevCanonical.actualReceivedVnd,
+    operatingExpenseTotal: prevCanonical.operatingExpenseVnd ?? rawPrevFin.operatingExpenseTotal,
+    profitAfterOperatingExpenses: prevCanonical.profitVnd
+  };
 
   // Closure status lookup (day closure for today/currEnd or period closure for ym)
   let matchedClosure = null;
@@ -4590,29 +4666,71 @@ function extractSmartOrderActiveFinancials(order, itemsByOrder = null) {
     });
     const normActive = normalizeItemsForReporting(activeItems);
     const hasSellOnItems = normActive.some((it) => Number(it.lineSellTotal || 0) > 0);
-    const hasNetOnItems = normActive.some((it) => Number(it.itemNetTotal ?? it.lineNetTotal ?? it.netTotal ?? 0) > 0);
+    // T22-M01B: Fix partially_cancelled NET check using .every() so missing NET on ANY active item blocks fake profit
+    const allActiveItemsHaveNet = normActive.length > 0 && normActive.every((it) => {
+      if (Number(it.netMissingCount) > 0 || String(it.netStatus || '').trim().toLowerCase() === 'missing') return false;
+      const rawItemNet = it.itemNetTotal ?? it.lineNetTotal ?? it.netTotal;
+      if (rawItemNet === null || rawItemNet === undefined || String(rawItemNet).trim() === '') return false;
+      const numNet = Number(rawItemNet);
+      return Number.isFinite(numNet) && numNet > 0;
+    });
     const activeRev = hasSellOnItems
       ? normActive.reduce((s, it) => s + Math.max(0, Math.round(Number(it.lineSellTotal) || 0)), 0)
-      : Math.max(0, Math.round(Number(order.totalReceivable ?? order.revenueVnd ?? 0) || 0));
-    const activeNet = hasNetOnItems
+      : (hasValidSellPrice(order) ? Math.max(0, Math.round(Number(order.totalReceivable ?? order.revenueVnd ?? 0) || 0)) : 0);
+    const isPendingPrice = activeRev <= 0 && !hasValidSellPrice(order);
+    if (isPendingPrice) {
+      return {
+        revenueVnd: 0,
+        netVnd: 0,
+        payableVnd: 0,
+        orderProfitVnd: null,
+        hasMissingNet: false,
+        pricingStatus: ORDER_PRICING_STATUSES.PENDING_PRICE,
+        isPendingPrice: true
+      };
+    }
+    const activeNet = allActiveItemsHaveNet
       ? normActive.reduce((s, it) => s + Math.max(0, Math.round(Number(it.itemNetTotal ?? it.lineNetTotal ?? it.netTotal) || 0)), 0)
-      : Math.max(0, Math.round(Number(order.totalNet ?? order.totalPayable ?? order.costVnd ?? 0) || 0));
-    const activePayable = hasNetOnItems ? activeNet : Math.max(0, Math.round(Number(order.totalPayable ?? activeNet) || 0));
-    const hasMissingNet = Number(order.netMissingCount || 0) > 0 && !hasNetOnItems;
+      : 0;
+    const hasMissingNet = !allActiveItemsHaveNet || Number(order.netMissingCount || 0) > 0;
+    const activePayable = allActiveItemsHaveNet
+      ? activeNet
+      : Math.max(0, Math.round(Number(order.totalPayable ?? 0) || 0));
     const activeProfit = hasMissingNet ? null : (activeRev - activeNet);
     return {
       revenueVnd: activeRev,
       netVnd: activeNet,
       payableVnd: activePayable,
       orderProfitVnd: activeProfit,
-      hasMissingNet
+      hasMissingNet,
+      pricingStatus: hasMissingNet ? ORDER_PRICING_STATUSES.PARTIAL_PRICE : ORDER_PRICING_STATUSES.COMPLETE,
+      isPendingPrice: false
+    };
+  }
+
+  const explicitPricingStatus = String(order.pricingStatus || '').trim().toUpperCase();
+  const isPendingPrice = explicitPricingStatus === ORDER_PRICING_STATUSES.PENDING_PRICE || !hasValidSellPrice(order);
+  if (isPendingPrice) {
+    return {
+      revenueVnd: 0,
+      netVnd: 0,
+      payableVnd: 0,
+      orderProfitVnd: null,
+      hasMissingNet: false,
+      pricingStatus: ORDER_PRICING_STATUSES.PENDING_PRICE,
+      isPendingPrice: true
     };
   }
 
   const revenueVnd = Math.max(0, Math.round(Number(order.totalReceivable ?? order.revenueVnd ?? order.totalSell ?? 0) || 0));
-  const rawNet = order.totalNet ?? order.costVnd ?? order.totalPayable;
+  const rawNet = (order.totalNet !== undefined && order.totalNet !== null && String(order.totalNet).trim() !== '')
+    ? order.totalNet
+    : ((order.costVnd !== undefined && order.costVnd !== null && String(order.costVnd).trim() !== '')
+      ? order.costVnd
+      : order.totalPayable);
+  const netMissingByValue = rawNet === undefined || rawNet === null || String(rawNet).trim() === '' || Number(rawNet) <= 0;
   const hasMissingNet = Number(order.netMissingCount || 0) > 0
-    || (rawNet === undefined && (order.orderProfit === null || order.orderProfit === undefined));
+    || (netMissingByValue && (order.orderProfit === null || order.orderProfit === undefined));
   const netVnd = hasMissingNet ? 0 : Math.max(0, Math.round(Number(rawNet) || 0));
   const payableVnd = Math.max(0, Math.round(Number(order.totalPayable ?? netVnd) || 0));
   let orderProfitVnd = null;
@@ -4626,7 +4744,9 @@ function extractSmartOrderActiveFinancials(order, itemsByOrder = null) {
     netVnd,
     payableVnd,
     orderProfitVnd,
-    hasMissingNet
+    hasMissingNet,
+    pricingStatus: hasMissingNet ? ORDER_PRICING_STATUSES.PARTIAL_PRICE : computeOrderPricingStatus(order, rawItems),
+    isPendingPrice: false
   };
 }
 
@@ -5048,7 +5168,10 @@ export function computeCanonicalPeriodMetrics({
       if (v.status === 'voided' || v.status === 'cancelled' || v.isCancelled === true || v.isDeleted === true) continue;
       if (isFundTransferVoucher(v) || isPendingReceiptVoucher(v)) continue;
       if (isDirectorDebtVoucherOrLedger(v)) continue;
-      if (v.adjustmentKind === 'PERIOD_ADJUSTMENT' && v.status !== 'APPROVED') continue;
+      const isApprovedPeriodAdj = v.adjustmentKind === 'PERIOD_ADJUSTMENT' && String(v.status || '').toUpperCase() === 'APPROVED';
+      if (v.adjustmentKind === 'PERIOD_ADJUSTMENT' && !isApprovedPeriodAdj) continue;
+      // T22-M01A / T22-M01B: Strictly filter cash vouchers through canonical isVerifiedCashVoucher()
+      if (!isApprovedPeriodAdj && !isVerifiedCashVoucher(v)) continue;
       if (String(v.contributionMode || '').trim().toUpperCase() === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER) continue;
       const cat30Id = resolveCategory30IdForReport(v);
       if (cat30Id === 'QUY_DU_PHONG') continue;
@@ -5104,7 +5227,7 @@ export function computeCanonicalPeriodMetrics({
     if (o.isDeleted === true || String(o.status || '').trim().toLowerCase() === 'deleted') continue;
 
     const code = String(o.orderCode || '').trim().toUpperCase();
-    const oDate = toVnIsoDate(o.bookedDate || o.orderDate || o.checkIn || o.createdAt || '');
+    const oDate = toVnIsoDate(o.bookedDate || o.orderDate || o.createdAt || o.checkIn || '');
     if (!matchesDateRange(oDate)) continue;
 
     const oBranch = resolveOrderBranchCode(o, staffBranchByEmail);
@@ -5129,7 +5252,9 @@ export function computeCanonicalPeriodMetrics({
     const fin = extractSmartOrderActiveFinancials(o, itemsByOrder);
     ordersCount += 1;
     revenueVnd += fin.revenueVnd;
-    if (fin.hasMissingNet) {
+    if (fin.isPendingPrice) {
+      // PENDING_PRICE orders do not contribute fake revenue/profit/NET
+    } else if (fin.hasMissingNet) {
       incompleteNetOrdersCount += 1;
     } else {
       orderCostVnd += fin.netVnd;
@@ -5137,13 +5262,15 @@ export function computeCanonicalPeriodMetrics({
     }
 
     const orderActualRec = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    const customerRefundPaid = Math.max(0, Math.round(Number(o.customerRefundPaid) || 0));
+    const netOrderReceived = Math.max(0, orderActualRec - customerRefundPaid);
     const orderActualPaid = Math.max(0, Math.round(Number(o.actualPaid) || 0));
     const vIn = code ? (voucherInByOrder.get(code) || 0) : 0;
     const vOut = code ? (voucherOutByOrder.get(code) || 0) : 0;
 
     const effectiveRec = fundAccountGroup && !isSalesScope
-      ? (vIn > 0 ? vIn : orderActualRec)
-      : (orderActualRec > 0 ? orderActualRec : vIn);
+      ? (vIn > 0 ? Math.max(0, vIn - customerRefundPaid) : netOrderReceived)
+      : (orderActualRec > 0 ? netOrderReceived : Math.max(0, vIn - customerRefundPaid));
     const effectivePaid = fundAccountGroup && !isSalesScope
       ? (vOut > 0 ? vOut : orderActualPaid)
       : (orderActualPaid > 0 ? orderActualPaid : vOut);
@@ -5152,9 +5279,11 @@ export function computeCanonicalPeriodMetrics({
     if (!isSalesScope) {
       actualPaidVnd += effectivePaid;
     }
-    customerReceivableVnd += Math.max(0, fin.revenueVnd - orderActualRec);
-    if (!isSalesScope) {
-      supplierPayableVnd += Math.max(0, fin.payableVnd - orderActualPaid);
+    if (!fin.isPendingPrice) {
+      customerReceivableVnd += Math.max(0, fin.revenueVnd - netOrderReceived);
+      if (!isSalesScope) {
+        supplierPayableVnd += Math.max(0, fin.payableVnd - orderActualPaid);
+      }
     }
 
     activeOrders.push({
@@ -5162,10 +5291,13 @@ export function computeCanonicalPeriodMetrics({
       orderCode: code,
       _dateIso: oDate,
       _branchCode: oBranch,
+      _pricingStatus: fin.pricingStatus,
+      _isPendingPrice: fin.isPendingPrice,
       _revenueVnd: fin.revenueVnd,
       _netVnd: fin.netVnd,
       _orderProfitVnd: fin.orderProfitVnd,
-      _hasMissingNet: fin.hasMissingNet
+      _hasMissingNet: fin.hasMissingNet,
+      _netReceivedOnOrderVnd: netOrderReceived
     });
   }
 
@@ -5236,6 +5368,13 @@ export function computeCanonicalPeriodMetrics({
     ? null
     : computeCanonicalDirectorDebtRow({ fundLedgers, directorMeta, dateTo });
 
+  const verifiedPeriodReceiptsVnd = isSalesScope
+    ? null
+    : validVouchers.filter((v) => v._vt === VOUCHER_TYPES.RECEIPT).reduce((s, v) => s + v._amt, 0);
+  const verifiedPeriodPaymentsVnd = isSalesScope
+    ? null
+    : validVouchers.filter((v) => v._vt === VOUCHER_TYPES.PAYMENT).reduce((s, v) => s + v._amt, 0);
+
   return {
     revenueVnd,
     costVnd,
@@ -5246,6 +5385,14 @@ export function computeCanonicalPeriodMetrics({
     actualReceivedVnd,
     actualPaidVnd: isSalesScope ? null : actualPaidVnd,
     netCashFlowVnd,
+    periodCashflow: isSalesScope
+      ? null
+      : {
+          verifiedReceiptsVnd: verifiedPeriodReceiptsVnd,
+          verifiedPaymentsVnd: verifiedPeriodPaymentsVnd,
+          netPeriodCashflowVnd: verifiedPeriodReceiptsVnd - verifiedPeriodPaymentsVnd,
+          verifiedVouchersCount: validVouchers.length
+        },
     ordersCount,
     incompleteNetOrdersCount,
     cancelledExcludedCount,
@@ -5272,6 +5419,7 @@ export function buildSmartDashboardPayload({
   staffProfiles = [],
   staffAdvances = [],
   itemsByOrder = null,
+  meta = null,
   dataEnv = 'pilot',
   nowMs = Date.now()
 } = {}) {
@@ -5537,19 +5685,253 @@ export function buildSmartDashboardPayload({
     [DASHBOARD_SMART_ROLES.SALES]: 'Sales cá nhân'
   };
 
+  // T22-M02 RBAC fix: Accountant & Sales MUST NEVER have canEditKpi === true
   const canEditKpi = Boolean(
     !isPilotPersonaReadOnly(actor)
-    && (actor?.isSuperAdmin || actor?.isManager || actor?.isAccountant || actor?.isAdmin)
+    && (actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isFounder || actor?.isManager || actor?.isAdmin)
   );
 
   const isSalesSmartView = smartRole === DASHBOARD_SMART_ROLES.SALES;
+  const actorProfile = staffLookup.byEmail.get(actorEmail)
+    || (actorStaffId ? staffLookup.byId.get(actorStaffId) : null)
+    || null;
+  const resolvedActorBranch = formatCanonicalBranchCode(
+    actor?.branchCode || actor?.branch || actorProfile?.branchCode || actorProfile?.branch || ''
+  );
+  const actorSummary = {
+    name: sanitizeOpsText(actor?.name || actorProfile?.fullName || actorProfile?.name || actorEmail || '', 80),
+    email: actorEmail,
+    staffId: actorStaffId,
+    branchCode: resolvedActorBranch,
+    branchLabel: resolvedActorBranch ? formatBranchDisplayLabel(resolvedActorBranch) : ''
+  };
+
+  // Block 2: attentionPoints (7 canonical operational items with full filterParams for 1:1 drill-down)
+  const todayIso = getVnDateParts(nowMs).isoDate;
+  const next7Iso = addDaysIso(todayIso, 7);
+  let missingNetCount = 0;
+  let pendingPriceCount = 0;
+  let overdueDebtCount = 0;
+  let waitingCodeCount = 0;
+  let hasCodeUnreturnedCount = 0;
+  let unsentOrdersCount = 0;
+  let pendingCommissionCount = 0;
+  const upcomingOrders = [];
+  const pendingPaymentOrders = [];
+
+  for (const o of canonical.activeOrders) {
+    const st = String(o.status || '').trim().toLowerCase();
+    const hasCode = Boolean(String(o.primarySupplierCodeRef || '').trim());
+    if (o._isPendingPrice) pendingPriceCount += 1;
+    if (o._hasMissingNet) missingNetCount += 1;
+    if (st === OPS_ITEM_STATUSES.DRAFT_UNSENT || st === OPS_ITEM_STATUSES.SEND_ERROR) {
+      unsentOrdersCount += 1;
+    } else if (st === OPS_ITEM_STATUSES.WAITING_SUPPLIER || (!hasCode && st !== OPS_ITEM_STATUSES.COMPLETED)) {
+      waitingCodeCount += 1;
+    }
+    if (isOrderHasCodeUnreturned(o)) {
+      hasCodeUnreturnedCount += 1;
+    }
+    if (isOrderPendingCommission(o)) {
+      pendingCommissionCount += 1;
+    }
+    const rem = o._isPendingPrice ? 0 : Math.max(0, o._revenueVnd - (o._netReceivedOnOrderVnd || 0));
+    const ci = normalizeIsoDate(o.checkIn || '');
+    const isOverdue = Boolean(rem > 0 && ci && ci <= todayIso);
+    if (isOverdue) overdueDebtCount += 1;
+    if (isSalesSmartView && rem > 0) {
+      pendingPaymentOrders.push({
+        orderCode: o.orderCode,
+        guestRepName: sanitizeOpsText(o.guestRepName || '', 80),
+        primaryServiceName: sanitizeOpsText(o.primaryServiceName || '', 80),
+        checkIn: ci,
+        totalReceivable: o._revenueVnd,
+        actualReceived: o._netReceivedOnOrderVnd || 0,
+        remainingReceivable: rem,
+        isOverdue,
+        status: st
+      });
+    }
+    if (isSalesSmartView && ci && ci >= todayIso && ci <= next7Iso) {
+      upcomingOrders.push({
+        orderCode: o.orderCode,
+        guestRepName: sanitizeOpsText(o.guestRepName || '', 80),
+        primaryServiceName: sanitizeOpsText(o.primaryServiceName || '', 80),
+        checkIn: ci,
+        checkOut: normalizeIsoDate(o.checkOut || ''),
+        primarySupplierCodeRef: sanitizeOpsText(o.primarySupplierCodeRef || '', 32),
+        status: st
+      });
+    }
+  }
+  pendingPaymentOrders.sort((a, b) => b.remainingReceivable - a.remainingReceivable);
+  upcomingOrders.sort((a, b) => String(a.checkIn).localeCompare(String(b.checkIn)));
+
+  const attentionBaseFilter = {
+    ym: resolvedFilters.periodYm,
+    periodYm: resolvedFilters.periodYm,
+    dateFrom: resolvedFilters.dateFrom,
+    dateTo: resolvedFilters.dateTo,
+    branch: resolvedFilters.branch,
+    excludeCancelled: true,
+    ...(isSalesSmartView ? { salesEmail: actorEmail, salesStaffId: actorStaffId } : {})
+  };
+  const attentionPoints = [
+    {
+      key: 'missing_net',
+      label: 'Thiếu giá NET',
+      count: missingNetCount,
+      targetRoute: 'orders',
+      filterParams: { ...attentionBaseFilter, netFilter: 'missing_net' }
+    },
+    {
+      key: 'pending_price',
+      label: 'Chờ giá bán',
+      count: pendingPriceCount,
+      targetRoute: 'orders',
+      filterParams: { ...attentionBaseFilter, pricingStatus: ORDER_PRICING_STATUSES.PENDING_PRICE }
+    },
+    {
+      key: 'overdue_debt',
+      label: 'Quá hạn thu tiền',
+      count: overdueDebtCount,
+      targetRoute: 'orders',
+      filterParams: { ...attentionBaseFilter, debtFilter: 'overdue_debt' }
+    },
+    {
+      key: 'waiting_code',
+      label: 'Chờ CODE NCC',
+      count: waitingCodeCount,
+      targetRoute: 'orders',
+      filterParams: { ...attentionBaseFilter, status: OPS_ITEM_STATUSES.WAITING_SUPPLIER, todoFilter: 'waiting_code' }
+    },
+    {
+      key: 'has_code_unreturned',
+      label: 'Đã có CODE chưa trả khách',
+      count: hasCodeUnreturnedCount,
+      targetRoute: 'orders',
+      filterParams: { ...attentionBaseFilter, todoFilter: 'has_code_unreturned' }
+    },
+    {
+      key: 'unsent_orders',
+      label: 'Đơn nháp / lỗi gửi',
+      count: unsentOrdersCount,
+      targetRoute: 'orders',
+      filterParams: { ...attentionBaseFilter, status: OPS_ITEM_STATUSES.DRAFT_UNSENT, todoFilter: 'unsent_orders' }
+    },
+    {
+      key: 'pending_commission',
+      label: 'Chờ chốt hoa hồng',
+      count: pendingCommissionCount,
+      targetRoute: 'commissions',
+      filterParams: {
+        ym: resolvedFilters.periodYm,
+        periodYm: resolvedFilters.periodYm,
+        dateFrom: resolvedFilters.dateFrom,
+        dateTo: resolvedFilters.dateTo,
+        branch: resolvedFilters.branch,
+        branchCode: resolvedFilters.branch,
+        status: 'pending'
+      }
+    }
+  ];
+
+  // Block 3: branchProfitBreakdown — all 5 canonical branches (HQ separate from ONLINE)
+  const branchBreakdownMap = new Map();
+  for (const bCode of OPS_CANONICAL_BRANCH_CODES) {
+    branchBreakdownMap.set(bCode, {
+      branchCode: bCode,
+      branchLabel: OPS_BRANCH_LABELS[bCode] || bCode,
+      revenueVnd: 0,
+      netVnd: 0,
+      orderProfitVnd: 0,
+      ordersCount: 0,
+      incompleteNetCount: 0,
+      pendingPriceCount: 0
+    });
+  }
+  if (!isSalesSmartView) {
+    for (const o of canonical.activeOrders) {
+      const bc = formatCanonicalBranchCode(o._branchCode || '') || 'HQ';
+      if (!branchBreakdownMap.has(bc)) {
+        branchBreakdownMap.set(bc, {
+          branchCode: bc,
+          branchLabel: formatBranchDisplayLabel(bc) || bc,
+          revenueVnd: 0,
+          netVnd: 0,
+          orderProfitVnd: 0,
+          ordersCount: 0,
+          incompleteNetCount: 0,
+          pendingPriceCount: 0
+        });
+      }
+      const bRec = branchBreakdownMap.get(bc);
+      bRec.ordersCount += 1;
+      bRec.revenueVnd += o._revenueVnd;
+      if (o._isPendingPrice) {
+        bRec.pendingPriceCount += 1;
+      } else if (o._hasMissingNet) {
+        bRec.incompleteNetCount += 1;
+      } else {
+        bRec.netVnd += o._netVnd;
+        bRec.orderProfitVnd += o._orderProfitVnd;
+      }
+    }
+  }
+  const branchProfitSum = Array.from(branchBreakdownMap.values()).reduce((s, b) => s + Math.max(0, b.orderProfitVnd), 0);
+  const branchProfitBreakdown = isSalesSmartView
+    ? []
+    : Array.from(branchBreakdownMap.values()).map((b) => ({
+        ...b,
+        sharePct: branchProfitSum > 0 ? Math.round((Math.max(0, b.orderProfitVnd) / branchProfitSum) * 1000) / 10 : 0
+      }));
+
+  // Block 4: salesTodo (for Sales role view)
+  const salesTodo = isSalesSmartView
+    ? {
+        todoCounts: {
+          unsentCount: unsentOrdersCount,
+          waitingCodeCount,
+          hasCodeUnreturnedCount,
+          pendingPriceCount,
+          missingNetCount,
+          overdueDebtCount
+        },
+        upcomingOrders: upcomingOrders.slice(0, 5),
+        pendingPaymentOrders: pendingPaymentOrders.slice(0, 5)
+      }
+    : null;
+
+  // Block 5: orderBreakdown[] (max 500 active orders in period for 1:1 Founder === Accountant audit)
+  const orderBreakdown = canonical.activeOrders.slice(0, 500).map((o) => ({
+    orderCode: o.orderCode,
+    dateIso: o._dateIso || '',
+    branchCode: o._branchCode || '',
+    branchLabel: o._branchCode ? formatBranchDisplayLabel(o._branchCode) : '',
+    pricingStatus: o._pricingStatus || ORDER_PRICING_STATUSES.COMPLETE,
+    revenueVnd: o._revenueVnd,
+    netVnd: isSalesSmartView ? null : o._netVnd,
+    orderProfitVnd: o._orderProfitVnd,
+    hasMissingNet: o._hasMissingNet,
+    netReceivedOnOrderVnd: o._netReceivedOnOrderVnd || 0
+  }));
+
+  // Block 6: meta truncation & fetch transparency
+  const dashboardMeta = {
+    truncatedOrders: Boolean(meta?.truncatedOrders),
+    truncatedVouchers: Boolean(meta?.truncatedVouchers),
+    fetchedOrdersCount: Number(meta?.fetchedOrdersCount ?? (Array.isArray(orders) ? orders.length : 0)),
+    fetchedVouchersCount: Number(meta?.fetchedVouchersCount ?? (Array.isArray(vouchers) ? vouchers.length : 0)),
+    orderBreakdownTruncated: canonical.activeOrders.length > 500
+  };
+
   const unreconciledCount = isSalesSmartView
     ? 0
     : (Array.isArray(vouchers) ? vouchers : []).filter((v) => {
       if (!v || v.isDeleted === true) return false;
       const st = String(v.status || '').toLowerCase();
       const vType = String(v.voucherType || '').toUpperCase();
-      return st === 'pending' || st === 'pending_reconcile' || vType === 'PTC';
+      return st === 'pending' || st === 'pending_reconcile' || vType === 'PTC' || (vType === 'PT' && !isVerifiedCashVoucher(v));
     }).length;
   const supplierFundAccounts = isSalesSmartView
     ? []
@@ -5578,6 +5960,13 @@ export function buildSmartDashboardPayload({
     isRolePreview,
     canSwitchRoleView,
     canEditKpi,
+    actorSummary,
+    attentionPoints,
+    branchProfitBreakdown,
+    salesTodo,
+    orderBreakdown,
+    periodCashflow: canonical.periodCashflow,
+    meta: dashboardMeta,
     filters: {
       period: resolvedFilters.period,
       periodYm: resolvedFilters.periodYm,
@@ -5738,6 +6127,12 @@ async function handleSmartDashboard(env, saToken, actor, body, config, fetcher, 
     kpiTargets: kpiSnap?.data || {},
     staffProfiles: staffRows,
     itemsByOrder,
+    meta: {
+      truncatedOrders: orderRows.length >= 1200,
+      truncatedVouchers: voucherRows.length >= 1200,
+      fetchedOrdersCount: orderRows.length,
+      fetchedVouchersCount: voucherRows.length
+    },
     dataEnv: targetEnv,
     nowMs
   });
