@@ -2236,7 +2236,7 @@ export function renderDesignStudio(container, ctx) {
           draw();
         }, 'action p4primary tt-ctv3-open-invite-btn');
         openModalBtn.setAttribute('data-invite-open-modal', '1');
-        openModalBtn.append(createCtv3IconSvg('plus'), el('span', ' + Tạo mã riêng'));
+        openModalBtn.append(createCtv3IconSvg('plus'), el('span', ' Tạo mã riêng'));
         refHead.append(openModalBtn);
       }
       panelHost.append(refHead);

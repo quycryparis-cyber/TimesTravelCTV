@@ -159,6 +159,129 @@ export function validateCategory30DirectionUi(rawCategory, direction) {
   return { ok: true, category: cat, direction: dir, errorCode: '', rowColor: 'green', warningText: '' };
 }
 
+export const COMMIT_POOL_PLAN_B_UI_SPEC = Object.freeze({
+  mode: 'PLAN_B_CLEAN_SHEET',
+  reserveFundColumnsPreserved: 'AJ:AM',
+  receiptColumn: 'N',
+  paymentColumn: 'Y',
+  categoryIds: Object.freeze(['NHAN_COC_DOI_TAC_COMMIT', 'HOAN_COC_DOI_TAC_COMMIT', 'COC_TRA_TRUOC_NCC']),
+  categoryLabels: Object.freeze([
+    'Nhận cọc đối tác Commit',
+    'Hoàn cọc đối tác Commit',
+    'Cọc - trả trước NCC',
+    'Cọc/trả trước NCC'
+  ])
+});
+
+export function isCommitPoolReconcileCategory(rawCategory) {
+  const raw = String(rawCategory || '').trim();
+  if (!raw) return false;
+  const upper = raw.toUpperCase().replace(/[\s/-]+/g, '_');
+  if (COMMIT_POOL_PLAN_B_UI_SPEC.categoryIds.includes(upper)) return true;
+  const key = normalizeAsciiTextKey(raw);
+  return (
+    key.includes('nhan coc doi tac commit')
+    || key.includes('hoan coc doi tac commit')
+    || key.includes('coc tra truoc ncc')
+    || key.includes('coc doi tac commit')
+  );
+}
+
+export const RECONCILE_SPECIAL_SCENARIOS_5_UI = Object.freeze([
+  Object.freeze({
+    code: 'BANK_INTEREST',
+    label: 'Lãi NH',
+    fullLabel: 'Lãi ngân hàng',
+    accountingBucket: 'FINANCIAL_INCOME',
+    accountingBucketLabel: 'Thu nhập tài chính',
+    tone: 'is-mint'
+  }),
+  Object.freeze({
+    code: 'SUPPLIER_REFUND',
+    label: 'Hoàn tiền NCC',
+    fullLabel: 'Hoàn tiền NCC',
+    accountingBucket: 'SUPPLIER_REFUND_INFLOW',
+    accountingBucketLabel: 'Hoàn tiền NCC',
+    tone: 'is-lavender'
+  }),
+  Object.freeze({
+    code: 'OVERPAYMENT_MISDIRECTED_REFUND',
+    label: 'Hoàn chuyển nhầm/thừa — Tiền chờ xử lý',
+    fullLabel: 'Hoàn chuyển nhầm / thừa',
+    accountingBucket: 'PENDING_SETTLEMENT',
+    accountingBucketLabel: 'Tiền chờ xử lý',
+    tone: 'is-peach'
+  }),
+  Object.freeze({
+    code: 'CASH_INTERNAL_TRANSFER',
+    label: 'Tiền mặt / Rút nộp nội bộ',
+    fullLabel: 'Tiền mặt / Rút nộp nội bộ',
+    accountingBucket: 'INTERNAL_TRANSFER_NEUTRAL',
+    accountingBucketLabel: 'Chuyển tiền / Rút nộp nội bộ',
+    tone: 'is-lavender'
+  }),
+  Object.freeze({
+    code: 'NON_ORDER_SERVICE_FEE',
+    label: 'Thu phí dịch vụ ngoài đơn',
+    fullLabel: 'Thu phí dịch vụ ngoài đơn',
+    accountingBucket: 'NON_ORDER_SERVICE_INCOME',
+    accountingBucketLabel: 'Thu phí dịch vụ ngoài đơn',
+    tone: 'is-mint'
+  })
+]);
+
+export function classifyReconcileSpecialScenarioUi(rawInput) {
+  const raw = String(rawInput || '').trim();
+  if (!raw) return null;
+  const upperKey = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toUpperCase()
+    .replace(/[\s/-]+/g, '_');
+  const direct = RECONCILE_SPECIAL_SCENARIOS_5_UI.find((s) => s.code === upperKey);
+  if (direct) return { ...direct };
+
+  const folded = normalizeAsciiTextKey(raw);
+  // Strictly classify OVERPAYMENT_MISDIRECTED_REFUND -> Tiền chờ xử lý BEFORE SUPPLIER_REFUND
+  if (
+    folded.includes('chuyen nham')
+    || folded.includes('chuyen thua')
+    || folded.includes('hoan nham')
+    || folded.includes('hoan thua')
+    || folded.includes('tien cho xu ly')
+    || folded.includes('pending settlement')
+    || folded.includes('overpayment')
+    || folded.includes('misdirected')
+  ) {
+    return { ...RECONCILE_SPECIAL_SCENARIOS_5_UI[2] };
+  }
+  if (folded.includes('lai ngan hang') || folded === 'lai nh' || folded.includes('lai nh') || folded.includes('bank interest')) {
+    return { ...RECONCILE_SPECIAL_SCENARIOS_5_UI[0] };
+  }
+  if (folded.includes('hoan tien ncc') || folded.includes('ncc hoan tien') || folded.includes('hoan coc ncc') || folded.includes('supplier refund')) {
+    return { ...RECONCILE_SPECIAL_SCENARIOS_5_UI[1] };
+  }
+  if (
+    folded.includes('tien mat')
+    || folded.includes('rut nop')
+    || folded.includes('chuyen tien noi bo')
+    || folded.includes('internal transfer')
+    || folded.includes('noi bo')
+  ) {
+    return { ...RECONCILE_SPECIAL_SCENARIOS_5_UI[3] };
+  }
+  if (
+    folded.includes('phi dich vu ngoai don')
+    || folded.includes('thu phi dich vu')
+    || folded.includes('ngoai don')
+    || folded.includes('service fee')
+  ) {
+    return { ...RECONCILE_SPECIAL_SCENARIOS_5_UI[4] };
+  }
+  return null;
+}
+
 export function normalizeLegacyDirectorDebtLabel(rawLabel) {
   const clean = String(rawLabel || '').trim();
   const key = normalizeAsciiTextKey(clean);
@@ -214,12 +337,12 @@ export function parseMultiCodeAllocationLocal(rawText, amountVnd = 0) {
       }
       seen.add(code);
       allocations.push({ orderCode: code, amountVnd: amt });
-    } else if (/^TIMES(?:BK|TD|DVL)[A-Z0-9]+$/i.test(tok) && tokens.length === 1 && totalAmount > 0) {
+    } else if (/^(?:TIMES(?:BK|TD|DVL)|VE|LT|AIR|MB|TOUR|TICKET|LANDTOUR|FLIGHT)[A-Z0-9_-]*\d+$/i.test(tok) && tokens.length === 1 && totalAmount > 0) {
       const code = tok.toUpperCase();
       seen.add(code);
       allocations.push({ orderCode: code, amountVnd: totalAmount });
     } else {
-      errors.push(`Cú pháp không hợp lệ: "${tok}" (dùng dạng MA_DON: 3.000.000 hoặc MA_DON = 3.000.000).`);
+      errors.push(`Cú pháp không hợp lệ: "${tok}" (hỗ trợ TIMESBK/TIMESTD/TIMESDVL/VE/LT/AIR dạng MA_DON: 3.000.000 hoặc MA_DON = 3.000.000).`);
     }
   }
 
@@ -873,8 +996,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     loadedOnce: false,
     rows: [],
     directionFilter: 'ALL',
-    category30Filter: ''
+    category30Filter: '',
+    specialScenarioFilter: 'ALL'
   };
+  const commitTagDrafts = new Map();
   let multiCodeState = {
     direction: 'IN',
     accountGroup: 'COMPANY_BANK',
@@ -3395,12 +3520,12 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
     const fCell = el(doc, 'label', 'ops-field');
     fCell.style.marginTop = '8px';
-    fCell.appendChild(el(doc, 'span', 'ops-label', 'Ô mã xác nhận L / W (hỗ trợ ":" và "=", xuống dòng hoặc ";")'));
+    fCell.appendChild(el(doc, 'span', 'ops-label', 'Ô mã xác nhận L / W (hỗ trợ đa loại: TIMESBK, TIMESTD, TIMESDVL, vé, landtour, air · dấu ":" / "=", xuống dòng hoặc ";")'));
     const cellArea = doc.createElement('textarea');
     cellArea.className = 'ops-textarea';
     cellArea.rows = 3;
     cellArea.value = multiCodeState.rawCell;
-    cellArea.placeholder = 'TIMESBK0127: 3.000.000\nTIMESBK0128 = 4.000.000 hoặc TIMESBK0127:3000000; TIMESBK0128=4000000';
+    cellArea.placeholder = 'TIMESBK0127: 3.000.000\nTIMESTD0005 = 2.000.000; TIMESDVL0009: 1.500.000; VE001: 500.000; LT002: 500.000; AIR003: 500.000';
     cellArea.setAttribute('data-field', 'mc-raw-cell');
     cellArea.addEventListener('input', () => { multiCodeState.rawCell = cellArea.value; });
     fCell.appendChild(cellArea);
@@ -3484,6 +3609,65 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       previewCard.appendChild(pvBox);
     }
     rootWrap.appendChild(previewCard);
+
+    // A2. Plan B Commit Pool Notice & 5 Special Reconcile Scenarios Filter Strip (v6.8.38 #20)
+    const specialCard = el(doc, 'section', 'ops-card');
+    specialCard.setAttribute('data-reconcile-special-scenarios-panel', 'true');
+    specialCard.appendChild(el(doc, 'h2', 'ops-section-title', 'Cọc chung Commit (Phương án B) & 5 tình huống đối soát đặc biệt'));
+
+    const planBNotice = el(
+      doc,
+      'div',
+      'ops-alert ops-alert-blue',
+      'Phương án B Cọc chung Commit: Trên File Đối soát 2027 chỉ cần chọn đúng Mục Thu/Chi cột N/Y (Nhận cọc đối tác Commit / Hoàn cọc đối tác Commit / Cọc - trả trước NCC) rồi gắn Hợp đồng Commit & Đối tác góp cọc ngay tại bảng dưới. Bảo toàn nguyên vẹn cột AJ:AM cho Quỹ Dự phòng (không chèn cột phá mapping cũ).'
+    );
+    planBNotice.setAttribute('data-commit-plan-b-notice', 'true');
+    planBNotice.style.margin = '8px 0';
+    specialCard.appendChild(planBNotice);
+
+    const scenarioBar = el(doc, 'div', 'ops-fin-pill-row');
+    scenarioBar.setAttribute('data-special-scenarios-filter', 'true');
+    scenarioBar.style.margin = '6px 0';
+    const allScBtn = el(
+      doc,
+      'button',
+      `ops-fin-pill-btn${serverPageState.specialScenarioFilter === 'ALL' ? ' is-active' : ''}`,
+      'Tất cả tình huống'
+    );
+    allScBtn.type = 'button';
+    allScBtn.setAttribute('data-special-scenario-chip', 'ALL');
+    allScBtn.addEventListener('click', () => {
+      serverPageState.specialScenarioFilter = 'ALL';
+      render();
+    });
+    scenarioBar.appendChild(allScBtn);
+
+    for (const sc of RECONCILE_SPECIAL_SCENARIOS_5_UI) {
+      const scBtn = el(
+        doc,
+        'button',
+        `ops-fin-pill-btn${serverPageState.specialScenarioFilter === sc.code ? ' is-active' : ''}`,
+        sc.label
+      );
+      scBtn.type = 'button';
+      scBtn.setAttribute('data-special-scenario-chip', sc.code);
+      scBtn.addEventListener('click', () => {
+        serverPageState.specialScenarioFilter = sc.code;
+        render();
+      });
+      scenarioBar.appendChild(scBtn);
+    }
+    specialCard.appendChild(scenarioBar);
+
+    const sepNote = el(
+      doc,
+      'div',
+      'ops-help',
+      'Phân tách hạch toán: "Hoàn chuyển nhầm/thừa" luôn đi vào tài khoản "Tiền chờ xử lý", tách biệt hoàn toàn với "Hoàn tiền NCC". Chấp nhận nhập đa mã khác loại (TIMESBK, TIMESTD, TIMESDVL, vé, landtour, air).'
+    );
+    sepNote.setAttribute('data-pending-settlement-note', 'true');
+    specialCard.appendChild(sepNote);
+    rootWrap.appendChild(specialCard);
 
     // B. Server-Side Paginated Table (5.000 rows/tab & 10.005+ combined rows) + 2-Way Sheet Sync
     const tableCard = el(doc, 'section', 'ops-card');
@@ -3585,18 +3769,32 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     tbl.appendChild(thead);
 
     const tbody = doc.createElement('tbody');
-    const pageRows = Array.isArray(serverPageState.rows) ? serverPageState.rows : [];
+    const rawPageRows = Array.isArray(serverPageState.rows) ? serverPageState.rows : [];
+    const resolveRowSpecialScenario = (r) => {
+      if (!r) return null;
+      return classifyReconcileSpecialScenarioUi(r.specialScenario)
+        || classifyReconcileSpecialScenarioUi(r.scenarioCode)
+        || classifyReconcileSpecialScenarioUi(r.category30)
+        || classifyReconcileSpecialScenarioUi(r.categoryLabel)
+        || classifyReconcileSpecialScenarioUi(r.note)
+        || classifyReconcileSpecialScenarioUi(r.description);
+    };
+    const pageRows = serverPageState.specialScenarioFilter === 'ALL'
+      ? rawPageRows
+      : rawPageRows.filter((r) => resolveRowSpecialScenario(r)?.code === serverPageState.specialScenarioFilter);
+
     if (!pageRows.length) {
       const tr = doc.createElement('tr');
-      const td = el(doc, 'td', 'ops-help', 'Chưa có dòng giao dịch 2027 nào trên trang này.');
+      const td = el(doc, 'td', 'ops-help', 'Chưa có dòng giao dịch 2027 nào phù hợp bộ lọc trên trang này.');
       td.colSpan = 6;
       tr.appendChild(td);
       tbody.appendChild(tr);
     } else {
       for (const row of pageRows) {
         const rowColor = resolveReconcile2027RowColor(row);
+        const txKey = String(row.txId || row.gdCode || '');
         const tr = doc.createElement('tr');
-        tr.setAttribute('data-reconcile-row-id', String(row.txId || row.gdCode || ''));
+        tr.setAttribute('data-reconcile-row-id', txKey);
         tr.setAttribute('data-row-color', rowColor);
         if (rowColor === 'green') {
           tr.style.background = '#ECFDF5';
@@ -3612,6 +3810,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         const isPl = resolveUiFundAccountGroup(row) === 'PL_ACCOUNT';
         const colSet = isPl ? RECONCILE_2027_V23_1_UI_SPEC.plCols : RECONCILE_2027_V23_1_UI_SPEC.standardCols;
         const accLabel = ACCOUNT_GROUP_SHORT[resolveUiFundAccountGroup(row)] || 'TK Công ty';
+        const specialInfo = resolveRowSpecialScenario(row);
+        const isCommitRow = isCommitPoolReconcileCategory(row.category30 || row.categoryLabel || '');
 
         tr.appendChild(el(doc, 'td', '', `${row.gdCode || row.txId || '—'} · ${formatDateVi(row.txDate)}`));
         tr.appendChild(el(doc, 'td', '', `${accLabel} · ${row.direction === 'OUT' ? 'Báo Nợ (Chi)' : 'Báo Có (Thu)'}`));
@@ -3622,6 +3822,125 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           el(doc, 'span', 'ops-fin-pill-tag is-lavender', `${colSet.confirm}: ${row.confirmedCodeCell || row.orderCode || '—'}`),
           el(doc, 'span', 'ops-help', ` ${colSet.suggest}(chỉ đọc): ${row.suggestedCode || '—'} · ${colSet.category}: ${row.category30 || '—'} · ${colSet.note}: ${row.note || row.description || '—'}`)
         );
+
+        if (specialInfo) {
+          const scBadge = el(
+            doc,
+            'div',
+            `ops-fin-pill-tag ${specialInfo.tone}`,
+            `${specialInfo.label} (${specialInfo.accountingBucketLabel})`
+          );
+          scBadge.setAttribute('data-row-special-scenario', specialInfo.code);
+          scBadge.setAttribute('data-accounting-bucket', specialInfo.accountingBucket);
+          scBadge.style.marginTop = '4px';
+          scBadge.style.display = 'inline-block';
+          tdCols.appendChild(scBadge);
+        }
+
+        if (isCommitRow) {
+          const currentContractId = String(row.commitContractId || row.contractId || '').trim();
+          const currentPartnerName = String(row.commitPartnerName || row.partnerName || '').trim();
+          const isTagged = Boolean(currentContractId && currentPartnerName);
+          const draft = commitTagDrafts.get(txKey) || {
+            contractId: currentContractId,
+            partnerName: currentPartnerName
+          };
+
+          const commitBox = el(doc, 'div', 'ops-form-stack');
+          commitBox.setAttribute('data-commit-pool-tag-box', txKey);
+          commitBox.style.marginTop = '6px';
+          commitBox.style.padding = '6px 8px';
+          commitBox.style.borderRadius = '8px';
+          commitBox.style.background = isTagged ? '#EFF6FF' : '#FFFBEB';
+          commitBox.style.border = `1px solid ${isTagged ? '#BFDBFE' : '#FDE68A'}`;
+
+          const statusPill = el(
+            doc,
+            'span',
+            `ops-fin-pill-tag ${isTagged ? 'is-mint' : 'is-peach'}`,
+            isTagged
+              ? `HĐ Commit: ${currentContractId} · Đối tác: ${currentPartnerName}`
+              : 'Chờ bổ sung HĐ Commit'
+          );
+          statusPill.setAttribute('data-commit-pool-status', isTagged ? 'tagged' : 'pending');
+          commitBox.appendChild(statusPill);
+
+          const inpRow = el(doc, 'div', 'ops-fin-inline-flex');
+          inpRow.style.flexWrap = 'wrap';
+          inpRow.style.gap = '6px';
+          inpRow.style.marginTop = '4px';
+
+          const contractInp = doc.createElement('input');
+          contractInp.type = 'text';
+          contractInp.className = 'ops-input';
+          contractInp.style.width = '140px';
+          contractInp.placeholder = 'Hợp đồng Commit (VD: CP01)';
+          contractInp.value = draft.contractId;
+          contractInp.disabled = !canMutate || isPersonaReadOnly;
+          contractInp.setAttribute('data-field', 'commit-contract-id');
+          contractInp.setAttribute('data-tx-id', txKey);
+          contractInp.addEventListener('input', () => {
+            commitTagDrafts.set(txKey, { contractId: contractInp.value, partnerName: partnerInp.value });
+          });
+
+          const partnerInp = doc.createElement('input');
+          partnerInp.type = 'text';
+          partnerInp.className = 'ops-input';
+          partnerInp.style.width = '150px';
+          partnerInp.placeholder = 'Đối tác góp cọc';
+          partnerInp.value = draft.partnerName;
+          partnerInp.disabled = !canMutate || isPersonaReadOnly;
+          partnerInp.setAttribute('data-field', 'commit-partner-name');
+          partnerInp.setAttribute('data-tx-id', txKey);
+          partnerInp.addEventListener('input', () => {
+            commitTagDrafts.set(txKey, { contractId: contractInp.value, partnerName: partnerInp.value });
+          });
+
+          const tagBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Gắn HĐ Commit');
+          tagBtn.type = 'button';
+          tagBtn.disabled = !canMutate || isPersonaReadOnly || busy;
+          tagBtn.setAttribute('data-action', 'tag-commit-pool-bank-tx');
+          tagBtn.setAttribute('data-tx-id', txKey);
+          tagBtn.addEventListener('click', async () => {
+            const cId = contractInp.value.trim();
+            const pName = partnerInp.value.trim();
+            if (!cId || !pName) {
+              toast('Vui lòng nhập đầy đủ Hợp đồng Commit và Đối tác góp cọc.', 'warn');
+              return;
+            }
+            if (typeof ctx.client?.tagCommitPoolBankTx !== 'function') {
+              toast('Chưa kết nối API gắn HĐ Commit (tagCommitPoolBankTx).', 'error');
+              return;
+            }
+            tagBtn.disabled = true;
+            try {
+              await ctx.client.tagCommitPoolBankTx({
+                txId: txKey,
+                contractId: cId,
+                partnerName: pName,
+                category30: row.category30 || '',
+                direction: row.direction || '',
+                amountVnd: Math.round(Number(row.amount) || 0)
+              });
+              row.commitContractId = cId;
+              row.contractId = cId;
+              row.commitPartnerName = pName;
+              row.partnerName = pName;
+              commitTagDrafts.set(txKey, { contractId: cId, partnerName: pName });
+              toast(`Đã gắn giao dịch ${txKey} vào HĐ Commit ${cId} (${pName}).`, 'success');
+              if (!destroyed) render();
+            } catch (err) {
+              toast(`Gắn HĐ Commit thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+              tagBtn.disabled = !canMutate || isPersonaReadOnly;
+            }
+          });
+
+          inpRow.append(contractInp, partnerInp, tagBtn);
+          commitBox.appendChild(inpRow);
+          commitBox.appendChild(el(doc, 'div', 'ops-help', 'PA-B: Bảo toàn cột AJ:AM cho Quỹ Dự phòng.'));
+          tdCols.appendChild(commitBox);
+        }
+
         tr.appendChild(tdCols);
 
         const tdRight = doc.createElement('td');
