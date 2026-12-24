@@ -46,7 +46,7 @@ function isR2MediaUrl(rawUrl) {
 }
 
 function buildDriveR2Key(driveId) {
-  return `drive/${driveId}.jpg`;
+  return `drive/${driveId}.webp`;
 }
 
 function buildDriveR2Url(env, driveId) {
@@ -154,6 +154,7 @@ async function ensureDriveIdInR2(driveId, env, fetcher, r2CacheSet = null) {
   }
 
   const candidates = [
+    `https://lh3.googleusercontent.com/d/${driveId}=w1400-rw`,
     `https://lh3.googleusercontent.com/d/${driveId}=w1400`,
     `https://drive.google.com/thumbnail?id=${driveId}&sz=w1400`
   ];

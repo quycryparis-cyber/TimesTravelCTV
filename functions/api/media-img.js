@@ -40,6 +40,7 @@ function buildHeaders(contentType, cacheControl, extra = {}) {
 async function fetchDriveImageBytes(driveId, width, fetcher) {
   const w = Number.isFinite(width) ? Math.min(1800, Math.max(240, Math.round(width))) : 1400;
   const candidates = [
+    `https://lh3.googleusercontent.com/d/${driveId}=w${w}-rw`,
     `https://lh3.googleusercontent.com/d/${driveId}=w${w}`,
     `https://drive.google.com/thumbnail?id=${driveId}&sz=w${w}`
   ];
@@ -161,9 +162,10 @@ async function handleImageRequest(context, isHead = false) {
       headers: { 'Content-Type': 'application/json; charset=utf-8' }
     });
   }
-  const r2DriveKey = `drive/${driveIdParam}.jpg`;
+  const r2DriveKey = `drive/${driveIdParam}.webp`;
   if (env?.TT_MEDIA_R2 && typeof env.TT_MEDIA_R2.get === 'function') {
-    const cachedObj = await env.TT_MEDIA_R2.get(r2DriveKey).catch(() => null);
+    const cachedObj = (await env.TT_MEDIA_R2.get(r2DriveKey).catch(() => null))
+      || (await env.TT_MEDIA_R2.get(`drive/${driveIdParam}.jpg`).catch(() => null));
     if (cachedObj) {
       return serveR2Object(cachedObj, r2DriveKey, cacheReq, edgeCache, context, isHead);
     }

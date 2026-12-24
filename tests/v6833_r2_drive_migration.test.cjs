@@ -63,7 +63,7 @@ test('v6.8.33 [1/4]: canonicalPhotoDedupeKey maps raw Drive URL and R2 drive/<id
   const { canonicalPhotoDedupeKey, dedupePhotoUrls } = await import(pUrl('src', 'utils', 'HotelPhotoStandards.js'));
   const driveId = '1dy01hJ2AwP1PmI70XCwcuT4b8mU3r11C';
   const rawLh3 = `https://lh3.googleusercontent.com/d/${driveId}=w1200`;
-  const r2Url = `https://ctv.timestravel.vn/api/media-img?k=drive%2F${driveId}.jpg`;
+  const r2Url = `https://ctv.timestravel.vn/api/media-img?k=drive%2F${driveId}.webp`;
   const proxyUrl = `https://ctv.timestravel.vn/api/media-img?driveId=${driveId}&w=1200`;
 
   assert.equal(canonicalPhotoDedupeKey(rawLh3), `gdrive:${driveId}`);
@@ -88,8 +88,8 @@ test('v6.8.33 [2/4]: media-img auto-mirrors drive/<id>.jpg and ?driveId=<id> int
     return new Response(fakeJpg, { status: 200, headers: { 'Content-Type': 'image/jpeg' } });
   };
 
-  // First request on deterministic R2 key drive/<id>.jpg before backfill -> auto-mirrors from Drive into R2!
-  const url = `https://ctv.timestravel.vn/api/media-img?k=drive%2F${driveId}.jpg`;
+  // First request on deterministic R2 key drive/<id>.webp before backfill -> auto-mirrors from Drive into R2!
+  const url = `https://ctv.timestravel.vn/api/media-img?k=drive%2F${driveId}.webp`;
   const r1 = await imgMod.onRequestGet({
     request: new Request(url),
     env: { TT_MEDIA_R2: r2 },
@@ -99,7 +99,7 @@ test('v6.8.33 [2/4]: media-img auto-mirrors drive/<id>.jpg and ?driveId=<id> int
   assert.equal(r1.status, 200);
   assert.equal(r1.headers.get('x-media-source'), 'drive-auto-mirrored-r2');
   assert.equal(driveFetches, 1);
-  assert.equal(r2.store.has(`drive/${driveId}.jpg`), true);
+  assert.equal(r2.store.has(`drive/${driveId}.webp`), true);
 
   // Subsequent request on ?driveId=... with cold edge cache -> hits R2 directly (0 Drive fetches!)
   const r2Res = await imgMod.onRequestGet({
@@ -169,7 +169,7 @@ test('v6.8.33 [3/4]: POST /api/media-migrate-r2 supports GAS Flow 1 ingest_hotel
   assert.equal(j1.reusedR2Count, 0);
   assert.equal(j1.failedIds.length, 1);
   assert.equal(j1.failedIds[0].driveId, privId);
-  assert.equal(j1.photos[0].url, `https://ctv.timestravel.vn/api/media-img?k=drive%2F${okId}.jpg`);
+  assert.equal(j1.photos[0].url, `https://ctv.timestravel.vn/api/media-img?k=drive%2F${okId}.webp`);
 
   // Second call for same okId -> reuses R2 (0 extra Drive fetches!)
   const res2 = await migMod.onRequestPost({

@@ -192,7 +192,10 @@ async function loadOrderItemsForOrder(env, saToken, order, explicitItemId, fetch
 }
 
 function resolveUncDriver(env, config) {
-  return String(env?.OPS_UNC_DRIVER || config?.uncDriver || 'gdrive_gas_private').trim().toLowerCase();
+  const explicit = String(env?.OPS_UNC_DRIVER || config?.uncDriver || '').trim().toLowerCase();
+  if (explicit) return explicit;
+  if (env?.TT_MEDIA_R2 && typeof env.TT_MEDIA_R2.put === 'function') return 'r2_private';
+  return 'gdrive_gas_private';
 }
 
 export async function onRequestPost(context) {

@@ -136,6 +136,7 @@ export async function onRequestPost(context) {
     const driveId = extractDriveFileId(sourceUrl);
     const candidates = driveId
       ? [
+          `https://lh3.googleusercontent.com/d/${driveId}=w1600-rw`,
           `https://lh3.googleusercontent.com/d/${driveId}=w1600`,
           `https://drive.google.com/thumbnail?id=${driveId}&sz=w1600`
         ]

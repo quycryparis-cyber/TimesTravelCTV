@@ -131,8 +131,8 @@ test('v6.8.32 [2/4]: POST /api/media-upload action=import_drive_url imports Driv
   };
   const fakeImgBytes = new Uint8Array(256).fill(7);
   const mockFetcher = async (url) => {
-    assert.match(String(url), /lh3\.googleusercontent\.com\/d\/1dy01hJ2AwP1PmI70XCwcuT4b8mU3r11C=w1600/);
-    return new Response(fakeImgBytes, { status: 200, headers: { 'Content-Type': 'image/jpeg' } });
+    assert.match(String(url), /lh3\.googleusercontent\.com\/d\/1dy01hJ2AwP1PmI70XCwcuT4b8mU3r11C=w1600(?:-rw)?/);
+    return new Response(fakeImgBytes, { status: 200, headers: { 'Content-Type': 'image/webp' } });
   };
 
   // Drive file import -> stores permanently into R2
