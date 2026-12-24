@@ -119,14 +119,49 @@ const PRIMARY_NAV_SPECS = Object.freeze([
   { route: 'finance', label: 'Tài chính', icon: 'finance' }
 ]);
 
-// Strictly the 5 approved Finance sections (Mau 1): KPI & Go-Live moved to Topbar "Quan ly" menu
+// Finance sub-tabs & 4-zone deep-link alignment (v6.8.36 #21):
+// 4 zones in Finance Hub: Doi soat (+ Hoa don VAT), Cong no (+ Cong no Giam doc), Luong & hoa hong, Bao cao (+ Quy du phong, read-only)
 const FINANCE_SUBTAB_SPECS = Object.freeze([
   { key: 'vouchers', label: 'Thu/Chi', desc: 'Phiếu thu chờ (PTC), Phiếu thu (PT), Phiếu chi (PC) & Chuyển quỹ (CQ)' },
-  { key: 'reconcile', label: 'Công nợ', desc: 'Phải thu khách, phải trả NCC, hoàn tiền hủy dịch vụ & đối soát' },
-  { key: 'invoices', label: 'Hóa đơn', desc: 'Hồ sơ hóa đơn VAT 1-1 theo mã đơn' },
-  { key: 'commissions', label: 'Hoa hồng', desc: 'Chờ duyệt, đã chốt, đã chi & khung chính sách' },
-  { key: 'reports', label: 'Báo cáo', desc: 'Dòng tiền xác nhận, kết quả kinh doanh & xuất Excel' }
+  { key: 'reconcile', label: 'Đối soát', desc: 'Đối soát 2027 (4 nguồn tiền + Bù trừ quỹ) & Hóa đơn VAT' },
+  { key: 'invoices', label: 'Hóa đơn', desc: 'Hồ sơ hóa đơn VAT 1-1 thuộc khu Đối soát' },
+  { key: 'commissions', label: 'Lương & hoa hồng', desc: 'Hoa hồng Sales/CTV, lương bảo hiểm & phân bổ chi phí nhiều kỳ' },
+  { key: 'reports', label: 'Báo cáo', desc: 'Tổng hợp chỉ xem: Dòng tiền, Báo cáo 2027 & Quỹ Dự phòng 5 mã DP' }
 ]);
+
+const FINANCE_FALLBACK_4ZONE_SPECS = Object.freeze([
+  {
+    key: 'reconcile',
+    label: 'Đối soát',
+    desc: 'Đối soát 2027 (4 nguồn tiền thực + Bù trừ quỹ NCC) và Hóa đơn VAT',
+    params: { section: 'reconcile' }
+  },
+  {
+    key: 'congno',
+    label: 'Công nợ',
+    desc: 'Phải thu khách, phải trả NCC, hoàn tiền và Công nợ Giám đốc (Kế toán/Founder)',
+    params: { section: 'congno' }
+  },
+  {
+    key: 'commissions',
+    label: 'Lương & hoa hồng',
+    desc: 'Hoa hồng Sales/CTV, lương & bảo hiểm, phân bổ chi phí nhiều kỳ',
+    params: { section: 'commissions' }
+  },
+  {
+    key: 'reports',
+    label: 'Báo cáo',
+    desc: 'Tổng hợp chỉ xem: Báo cáo 2027 (7 nhóm × 5 cột) và Quỹ Dự phòng 5 mã DP',
+    params: { section: 'reports', readOnly: true }
+  }
+]);
+
+export const OPS_FINANCE_4ZONE_DEEP_LINKS = Object.freeze({
+  invoices: Object.freeze({ section: 'reconcile', subTab: 'vat', embeddedInReconcile: true, readOnly: false, fallbackSubTab: 'invoices' }),
+  vat: Object.freeze({ section: 'reconcile', subTab: 'vat', embeddedInReconcile: true, readOnly: false, fallbackSubTab: 'invoices' }),
+  director_debt: Object.freeze({ section: 'congno', subTab: 'director_debt', readOnly: false, requiresDirectorDebtRbac: true }),
+  reserve_funds: Object.freeze({ section: 'reports', subTab: 'reserve_funds', readOnly: true, requiresReportsRbac: true })
+});
 
 const MANAGEMENT_MENU_SPECS = Object.freeze([
   { route: 'allotment-rooming', label: 'Quỹ Ôm & Rooming' },
@@ -145,6 +180,12 @@ const PILOT_PERSONA_SPECS = Object.freeze([
 ]);
 
 const FINANCE_SUBTAB_SET = new Set(FINANCE_SUBTAB_SPECS.map((t) => t.key));
+const FINANCE_ROUTE_HIGHLIGHT_SET = new Set([
+  ...FINANCE_SUBTAB_SET,
+  'vat',
+  'director_debt',
+  'reserve_funds'
+]);
 const MANAGEMENT_ROUTE_SET = new Set(MANAGEMENT_MENU_SPECS.map((m) => m.route));
 
 const ALL_OPS_ROUTES = new Set([
@@ -160,6 +201,9 @@ const ALL_OPS_ROUTES = new Set([
   'vouchers',
   'reconcile',
   'invoices',
+  'vat',
+  'director_debt',
+  'reserve_funds',
   'commissions',
   'reports',
   'kpi',
@@ -168,9 +212,141 @@ const ALL_OPS_ROUTES = new Set([
   'allotment-rooming'
 ]);
 
+/**
+ * Strict RBAC guard for Công nợ Giám đốc (#19/#21):
+ * Strictly blocks Sales & CTV (and Managers/Operators) — only Accountant / Founder / SuperAdmin allowed.
+ */
+export function canAccessDirectorDebtRoute(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona) {
+    if (persona === 'sales' || persona === 'ctv' || persona === 'manager' || persona === 'product' || persona === 'operator') {
+      return false;
+    }
+    if (persona === 'accountant' || persona === 'founder') {
+      return true;
+    }
+  }
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (
+    (role === 'sales' || role === 'ctv' || actor.isSales === true || actor.isCtv === true)
+    && actor.isSuperAdmin !== true
+    && actor.isFounderViewer !== true
+    && actor.isAccountant !== true
+    && actor.isStrictAccountant !== true
+  ) {
+    return false;
+  }
+  if (
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isAccountant === true
+    || actor.isStrictAccountant === true
+  ) {
+    return true;
+  }
+  return role === 'super_admin'
+    || role === 'founder'
+    || role === 'director'
+    || role === 'accountant'
+    || role === 'ops_accountant'
+    || role === 'payment_accountant'
+    || role === 'internal_accountant';
+}
+
+/**
+ * Resolve 4-zone Finance deep links (#21):
+ * - invoices / vat -> Finance Hub (section: 'reconcile', subTab: 'vat', embeddedInReconcile: true), standalone fallback via params.standalone === true
+ * - director_debt -> Finance Hub (section: 'congno', subTab: 'director_debt') with strict Accountant/Founder/SuperAdmin RBAC
+ * - reserve_funds -> Finance Hub (section: 'reports', subTab: 'reserve_funds', readOnly: true)
+ */
+export function resolveFinanceDeepLink(route, routeParams = {}) {
+  const r = String(route || '').trim().toLowerCase();
+  const p = routeParams && typeof routeParams === 'object' ? routeParams : {};
+  const sub = String(p.subTab || '').trim().toLowerCase();
+  const sec = String(p.section || '').trim().toLowerCase();
+
+  if (r === 'invoices' || r === 'vat') {
+    if (p.standalone === true) {
+      return { kind: 'standalone_subview', subTab: 'invoices', params: { ...p } };
+    }
+    return {
+      kind: 'finance_hub',
+      section: 'reconcile',
+      subTab: 'vat',
+      params: { ...p, section: 'reconcile', subTab: 'vat', embeddedInReconcile: true },
+      fallbackSubTab: 'invoices'
+    };
+  }
+
+  if (r === 'director_debt' || r === 'director-debt') {
+    return {
+      kind: 'finance_hub',
+      section: 'congno',
+      subTab: 'director_debt',
+      params: { ...p, section: 'congno', subTab: 'director_debt' },
+      requiresDirectorDebtRbac: true
+    };
+  }
+
+  if (r === 'reserve_funds' || r === 'reserve-funds') {
+    return {
+      kind: 'finance_hub',
+      section: 'reports',
+      subTab: 'reserve_funds',
+      params: { ...p, section: 'reports', subTab: 'reserve_funds', readOnly: true },
+      requiresReportsRbac: true
+    };
+  }
+
+  if (r === 'finance') {
+    if (
+      sub === 'invoices'
+      || sub === 'vat'
+      || sub === 'vat_invoices'
+      || sec === 'invoices'
+      || sec === 'vat'
+    ) {
+      if (p.standalone === true) {
+        return { kind: 'standalone_subview', subTab: 'invoices', params: { ...p } };
+      }
+      return {
+        kind: 'finance_hub',
+        section: 'reconcile',
+        subTab: 'vat',
+        params: { ...p, section: 'reconcile', subTab: 'vat', embeddedInReconcile: true },
+        fallbackSubTab: 'invoices'
+      };
+    }
+    if (sub === 'director_debt' || sub === 'director-debt' || sec === 'director_debt' || sec === 'director-debt') {
+      return {
+        kind: 'finance_hub',
+        section: 'congno',
+        subTab: 'director_debt',
+        params: { ...p, section: 'congno', subTab: 'director_debt' },
+        requiresDirectorDebtRbac: true
+      };
+    }
+    if (sub === 'reserve_funds' || sub === 'reserve-funds' || sec === 'reserve_funds' || sec === 'reserve-funds') {
+      return {
+        kind: 'finance_hub',
+        section: 'reports',
+        subTab: 'reserve_funds',
+        params: { ...p, section: 'reports', subTab: 'reserve_funds', readOnly: true },
+        requiresReportsRbac: true
+      };
+    }
+  }
+
+  return null;
+}
+
 function canAccessFinanceSubTab(subTab, actor) {
   const k = String(subTab || '').toLowerCase();
-  if (k === 'reconcile' || k === 'reports') {
+  if (k === 'director_debt' || k === 'director-debt') {
+    return canAccessDirectorDebtRoute(actor);
+  }
+  if (k === 'reconcile' || k === 'congno' || k === 'reports' || k === 'reserve_funds' || k === 'reserve-funds') {
     return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isManager || actor?.isFounderViewer);
   }
   return true;
@@ -208,6 +384,15 @@ function canAccessManagementRoute(route, actor) {
 
 function canAccessOpsRoute(route, actor) {
   const r = String(route || '').toLowerCase();
+  if (r === 'director_debt' || r === 'director-debt') {
+    return canAccessDirectorDebtRoute(actor);
+  }
+  if (r === 'reserve_funds' || r === 'reserve-funds') {
+    return canAccessFinanceSubTab('reports', actor);
+  }
+  if (r === 'vat') {
+    return canAccessFinanceSubTab('invoices', actor);
+  }
   if (MANAGEMENT_ROUTE_SET.has(r)) {
     return canAccessManagementRoute(r, actor);
   }
@@ -480,9 +665,12 @@ function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
 function normalizeRoute(route) {
   const r = String(route || 'dashboard').trim().toLowerCase();
   if (r === 'settings') return 'go-live';
-  if (r === 'quy-om' || r === 'quyom' || r === 'rooming' || r === 'allotment' || r === 'allotment-rooming') {
+  if (r === 'golive') return 'go-live';
+  if (r === 'quy-om' || r === 'quyom' || r === 'rooming' || r === 'allotment' || r === 'allotments' || r === 'allotment-rooming') {
     return 'allotment-rooming';
   }
+  if (r === 'director-debt') return 'director_debt';
+  if (r === 'reserve-funds') return 'reserve_funds';
   if (ALL_OPS_ROUTES.has(r)) return r;
   return 'dashboard';
 }
@@ -529,10 +717,10 @@ function renderFallbackFinanceHubView(host, ctx) {
       : 'Theo dõi thu tiền, hóa đơn VAT và hoa hồng theo phạm vi phụ trách.');
   todoCard.append(todoEyebrow, todoSub);
 
-  // Strictly the 5 approved Finance items (NO KPI, NO Go-Live!)
+  // 4 approved Finance zones (#21 — NO KPI, NO Go-Live!)
   const grid = doc.createElement('div');
   grid.className = 'ops-fin-hub-grid';
-  for (const spec of FINANCE_SUBTAB_SPECS) {
+  for (const spec of FINANCE_FALLBACK_4ZONE_SPECS) {
     if (!canAccessFinanceSubTab(spec.key, actor)) continue;
     const cardBtn = doc.createElement('button');
     cardBtn.type = 'button';
@@ -543,7 +731,7 @@ function renderFallbackFinanceHubView(host, ctx) {
     const desc = doc.createElement('span');
     desc.textContent = spec.desc;
     cardBtn.append(lbl, desc);
-    cardBtn.addEventListener('click', () => ctx.navigate('finance', { subTab: spec.key }));
+    cardBtn.addEventListener('click', () => ctx.navigate('finance', { ...spec.params }));
     grid.appendChild(cardBtn);
   }
 
@@ -1422,7 +1610,7 @@ export async function openOpsWorkspace({
   function updateActiveNav(route) {
     let highlightRoute = route;
     if (route === 'order-detail' || route === 'email-preview' || route === 'create-order') highlightRoute = 'orders';
-    else if (FINANCE_SUBTAB_SET.has(route)) highlightRoute = 'finance';
+    else if (FINANCE_ROUTE_HIGHLIGHT_SET.has(route)) highlightRoute = 'finance';
 
     for (const [r, btn] of desktopNavBtns.entries()) {
       btn.classList.toggle('is-active', r === highlightRoute);
@@ -1593,16 +1781,30 @@ export async function openOpsWorkspace({
     currentCleanup = null;
   }
 
-  async function mountFinanceOverview(routeParams, seq) {
+  async function mountFinanceOverview(routeParams, seq, { fallbackSubTab = '' } = {}) {
+    const hubParams = routeParams && typeof routeParams === 'object' ? { ...routeParams } : {};
+    if (hubParams.section) {
+      viewHost.setAttribute('data-ops-finance-section', String(hubParams.section));
+    } else {
+      viewHost.removeAttribute('data-ops-finance-section');
+    }
+    if (hubParams.subTab) {
+      viewHost.setAttribute('data-ops-finance-subtab', String(hubParams.subTab));
+    } else {
+      viewHost.removeAttribute('data-ops-finance-subtab');
+    }
     try {
       const mod = await import('./OpsFinanceHubView.js');
       if (seq !== routeSeq || isClosed) return null;
       const fn = mod?.renderOpsFinanceHubView || mod?.mountOpsFinanceHubView || mod?.default;
       if (typeof fn === 'function') {
-        return await fn(viewHost, ctx, routeParams);
+        return await fn(viewHost, ctx, hubParams);
       }
     } catch (_) {
       if (seq !== routeSeq || isClosed) return null;
+    }
+    if (fallbackSubTab && FINANCE_SUBTAB_SET.has(fallbackSubTab)) {
+      return mountFinanceSubView(fallbackSubTab, hubParams, seq);
     }
     return renderFallbackFinanceHubView(viewHost, ctx);
   }
@@ -1705,13 +1907,37 @@ export async function openOpsWorkspace({
     currentRouteParams = routeParams && typeof routeParams === 'object' ? { ...routeParams } : {};
     updateActiveNav(currentRoute);
 
-    if (!canAccessOpsRoute(currentRoute, effectiveActor)) {
+    const financeDeepLink = resolveFinanceDeepLink(currentRoute, currentRouteParams);
+    if (financeDeepLink?.requiresDirectorDebtRbac && !canAccessDirectorDebtRoute(effectiveActor)) {
+      viewHost.removeAttribute('data-ops-finance-section');
+      viewHost.removeAttribute('data-ops-finance-subtab');
       viewHost.innerHTML = '';
       const deny = doc.createElement('div');
       deny.className = 'ops-alert ops-alert-red';
+      deny.setAttribute('data-ops-access-denied', 'director_debt');
+      deny.textContent = 'Tài khoản của bạn không có quyền truy cập Công nợ Giám đốc (chỉ Kế toán và Founder/Quản trị).';
+      viewHost.appendChild(deny);
+      return;
+    }
+
+    if (
+      !canAccessOpsRoute(currentRoute, effectiveActor)
+      || (financeDeepLink?.requiresReportsRbac && !canAccessFinanceSubTab('reports', effectiveActor))
+    ) {
+      viewHost.removeAttribute('data-ops-finance-section');
+      viewHost.removeAttribute('data-ops-finance-subtab');
+      viewHost.innerHTML = '';
+      const deny = doc.createElement('div');
+      deny.className = 'ops-alert ops-alert-red';
+      deny.setAttribute('data-ops-access-denied', currentRoute);
       deny.textContent = 'Tài khoản của bạn không có quyền truy cập phân hệ này.';
       viewHost.appendChild(deny);
       return;
+    }
+
+    if (!financeDeepLink && currentRoute !== 'finance') {
+      viewHost.removeAttribute('data-ops-finance-section');
+      viewHost.removeAttribute('data-ops-finance-subtab');
     }
 
     // Pre-apply optional staff/branch/todoFilter/category filters onto shared OpsOrderListView state
@@ -1775,6 +2001,14 @@ export async function openOpsWorkspace({
         const mod = await import('./OpsSuppliersView.js');
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsSuppliersView(viewHost, ctx, routeParams);
+      } else if (financeDeepLink) {
+        if (financeDeepLink.kind === 'standalone_subview') {
+          maybeCleanup = await mountFinanceSubView(financeDeepLink.subTab, financeDeepLink.params, seq);
+        } else {
+          maybeCleanup = await mountFinanceOverview(financeDeepLink.params, seq, {
+            fallbackSubTab: financeDeepLink.fallbackSubTab || ''
+          });
+        }
       } else if (currentRoute === 'finance') {
         if (routeParams?.subTab && FINANCE_SUBTAB_SET.has(String(routeParams.subTab).toLowerCase())) {
           maybeCleanup = await mountFinanceSubView(routeParams.subTab, routeParams, seq);

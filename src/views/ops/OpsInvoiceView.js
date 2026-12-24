@@ -120,6 +120,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   const toast = typeof ctx.onToast === 'function' ? ctx.onToast : () => {};
   const rootEl = doc.getElementById('tt-ops-root') || doc.body;
   const isAccountant = isInvoiceAccountant(ctx.actor);
+  const embeddedInReconcile = params?.embeddedInReconcile === true;
 
   let destroyed = false;
   let activeModalBackdrop = null;
@@ -190,10 +191,19 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   }
 
   hostEl.innerHTML = '';
-  const container = el(doc, 'div', 'ops-fin-view ops-invoice-view');
+  const container = el(
+    doc,
+    'div',
+    embeddedInReconcile ? 'ops-fin-view ops-invoice-view is-embedded-in-reconcile' : 'ops-fin-view ops-invoice-view'
+  );
   container.style.display = 'flex';
   container.style.flexDirection = 'column';
-  container.style.gap = '14px';
+  container.style.gap = embeddedInReconcile ? '10px' : '14px';
+  if (embeddedInReconcile) {
+    container.setAttribute('data-embedded-in-reconcile', 'true');
+    container.style.margin = '0';
+    container.style.padding = '0';
+  }
   hostEl.appendChild(container);
 
   function collectSavedCompanies(reqList = [], extraList = []) {
@@ -1064,12 +1074,29 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     if (destroyed) return;
     container.innerHTML = '';
 
-    const head = el(doc, 'div', 'ops-fin-m1-head');
+    const head = el(doc, 'div', embeddedInReconcile ? 'ops-fin-m1-head is-embedded-reconcile' : 'ops-fin-m1-head');
+    if (embeddedInReconcile) {
+      head.style.margin = '0';
+      head.style.padding = '0';
+    }
     const titleCol = el(doc, 'div', '');
-    titleCol.append(
-      el(doc, 'h1', 'ops-fin-m1-title', 'Hóa đơn (VAT)'),
-      el(doc, 'p', 'ops-fin-m1-sub', 'Một hồ sơ của mỗi đơn, dù mở từ hai vị trí')
-    );
+    if (embeddedInReconcile) {
+      const ctxBadge = el(doc, 'div', 'ops-fin-pill-tag is-mint ops-inv-embedded-badge', 'Thuộc khu Đối soát \u2022 Hóa đơn VAT');
+      ctxBadge.setAttribute('data-vat-reconcile-context', 'true');
+      ctxBadge.style.display = 'inline-flex';
+      ctxBadge.style.alignItems = 'center';
+      ctxBadge.style.marginBottom = '4px';
+      const embeddedTitle = el(doc, 'h2', 'ops-section-title', 'Hóa đơn (VAT)');
+      embeddedTitle.style.margin = '0';
+      const embeddedSub = el(doc, 'p', 'ops-fin-m1-sub', 'Một hồ sơ của mỗi đơn, đồng bộ trực tiếp trong khu Đối soát');
+      embeddedSub.style.margin = '2px 0 0';
+      titleCol.append(ctxBadge, embeddedTitle, embeddedSub);
+    } else {
+      titleCol.append(
+        el(doc, 'h1', 'ops-fin-m1-title', 'Hóa đơn (VAT)'),
+        el(doc, 'p', 'ops-fin-m1-sub', 'Một hồ sơ của mỗi đơn, dù mở từ hai vị trí')
+      );
+    }
 
     const actionsCol = el(doc, 'div', 'ops-fin-m1-head-actions');
     const toggleFormBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', formExpanded ? 'Thu gọn form VAT' : '+ Yêu cầu xuất VAT');

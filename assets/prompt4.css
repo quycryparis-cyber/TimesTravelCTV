@@ -5807,11 +5807,12 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   display:flex;
   align-items:center;
   justify-content:space-between;
-  gap:10px;
+  gap:12px;
   text-align:left;
   font:inherit;
   color:#16332c;
   min-width:0;
+  overflow:hidden;
   transition:background .14s ease, border-color .14s ease;
 }
 .tt-stopv2-row.is-clickable{
@@ -5823,17 +5824,20 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 }
 .tt-stopv2-main{
   display:flex;
+  flex-wrap:wrap;
   align-items:center;
-  gap:10px;
+  gap:4px 10px;
   min-width:0;
-  flex:1;
+  flex:1 1 auto;
 }
 .tt-stopv2-head{
   display:inline-flex;
   align-items:center;
-  gap:8px;
+  flex-wrap:wrap;
+  gap:6px 8px;
   min-width:0;
-  flex:0 1 auto;
+  max-width:100%;
+  flex:0 0 auto;
 }
 .tt-stopv2-badge{
   flex:0 0 auto;
@@ -5853,8 +5857,12 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   font-size:13.5px;
   font-weight:800;
   color:#16332c;
-  line-height:1.3;
+  line-height:1.35;
+  min-width:0;
+  max-width:100%;
+  white-space:normal;
   overflow-wrap:break-word;
+  word-break:break-word;
 }
 .tt-stopv2-sep{
   color:#dfc0b8;
@@ -5864,12 +5872,17 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   font-size:13px;
   font-weight:500;
   color:#8f3227;
-  line-height:1.3;
+  line-height:1.35;
+  flex:1 1 220px;
   min-width:0;
+  max-width:100%;
+  white-space:normal;
   overflow-wrap:break-word;
+  word-break:break-word;
 }
 .tt-stopv2-cta{
   flex:0 0 auto;
+  align-self:center;
   font-size:13px;
   font-weight:700;
   color:#9f2d22;
@@ -5899,6 +5912,39 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 .tt-stopv2-toggle:hover{
   background:#ffece7;
   border-color:#e2a89a;
+}
+
+@media (max-width: 1180px){
+  .tt-stopv2-row{
+    align-items:center;
+    gap:10px;
+  }
+  .tt-stopv2-main{
+    flex-direction:column;
+    align-items:flex-start;
+    flex-wrap:nowrap;
+    gap:4px;
+    min-width:0;
+    flex:1 1 auto;
+  }
+  .tt-stopv2-head{
+    width:100%;
+    max-width:100%;
+    flex:0 0 auto;
+    flex-wrap:wrap;
+    gap:6px 8px;
+  }
+  .tt-stopv2-sep{
+    display:none;
+  }
+  .tt-stopv2-dates{
+    width:100%;
+    flex:0 0 auto;
+    min-width:0;
+    white-space:normal;
+    overflow-wrap:break-word;
+    word-break:break-word;
+  }
 }
 
 @media (max-width: 767px){
