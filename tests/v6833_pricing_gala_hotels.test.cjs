@@ -644,7 +644,7 @@ test('v6.8.33 [#6 Four Points Da Nang Commit 2027]: Separates Domestic (2.15M ->
   const opts = [...dom.doc.querySelectorAll('#tt-quote-builder-body select option')];
   assert.equal(opts.length, 2, 'CtvTools modal must display both Nội địa and Các thị trường khác / Inbound options');
   assert.equal(opts.some(o => /Mâu thuẫn giá/i.test(o.textContent)), false, 'Must NEVER report false Mâu thuẫn giá');
-  assert.ok(opts.some(o => o.textContent.includes('[Nội địa]') && o.textContent.includes('2.150.000')));
+  assert.ok(opts.some(o => /Nội địa/.test(o.textContent) && o.textContent.includes('2.150.000')));
   assert.ok(opts.some(o => /Các thị trường khác|Inbound/.test(o.textContent) && o.textContent.includes('2.250.000')));
 });
 

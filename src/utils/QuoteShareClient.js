@@ -337,6 +337,8 @@ export function createQuoteDraftFingerprint(snapshot = {}) {
   return JSON.stringify({
     quoteType: snapshot.quoteType || 'combo',
     hotelName: snapshot.hotelName || '',
+    programTitle: snapshot.programTitle || snapshot.programDisplayTitle || '',
+    marketLabel: snapshot.rawMarketLabel || snapshot.marketLabel || '',
     dateRangeLabel: snapshot.dateRangeLabel || '',
     paxSummary: snapshot.paxSummary || '',
     displayGrandTotal: snapshot.displayGrandTotal || '',
@@ -517,7 +519,12 @@ export function openQuoteShareSheet({
   function renderBody() {
     const latestSnap = getEffectiveSnapshot();
     const latestFp = createQuoteDraftFingerprint(latestSnap);
-    previewBox.textContent = String(latestSnap.quoteText || '');
+    const snapProg = String(latestSnap.programDisplayTitle || latestSnap.programTitle || '').trim();
+    const snapText = String(latestSnap.quoteText || '');
+    const previewHasProg = snapProg && snapText.toLowerCase().includes(snapProg.toLowerCase());
+    previewBox.textContent = (snapProg && latestSnap.rawMarketLabel && !previewHasProg && snapText)
+      ? `Chương trình: ${snapProg}\n${snapText}`
+      : snapText;
 
     const hasLink = Boolean(shareState.shareToken && shareState.shareUrl);
     const isDisabled = shareState.status === 'disabled';

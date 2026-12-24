@@ -198,6 +198,62 @@ export function detectFlightAgeBracketCrossovers(passengerDobs = [], outboundDat
   return warnings;
 }
 
+function buildStayPaxSigPart({ hotelId = '', fromDate = '', toDate = '', rooms = [] } = {}) {
+  const roomSig = (Array.isArray(rooms) ? rooms : []).map((r) => {
+    const childPart = Array.isArray(r?.children)
+      ? r.children.map((c) => `${c?.age ?? ''}:${c?.dob ?? ''}`).join(',')
+      : (Number(r?.childCount || 0) > 0 ? String(Number(r.childCount)) : '');
+    return [
+      String(r?.roomName || r?.roomId || ''),
+      Number(r?.adults || 0),
+      childPart,
+      Number(r?.infants || 0)
+    ].join('|');
+  }).join(';');
+  return `${hotelId}::${fromDate}..${toDate}::[${roomSig}]`;
+}
+
+/**
+ * Service-isolated signature for Flight (M19B): adding or editing Transfer / Extra Services
+ * NEVER changes the flight signature or triggers false flight_stale warnings!
+ */
+export function createFlightInputSignature({
+  hotelId = '',
+  fromDate = '',
+  toDate = '',
+  rooms = [],
+  flight = null
+} = {}) {
+  const stayPart = buildStayPaxSigPart({ hotelId, fromDate, toDate, rooms });
+  const flightSig = flight?.enabled
+    ? [
+      String(flight.route || ''),
+      String(flight.outboundDate || fromDate || ''),
+      String(flight.returnDate || toDate || ''),
+      String(flight.tripType || 'roundtrip')
+    ].join('|')
+    : 'no-flight';
+  return `${stayPart}::(${flightSig})`;
+}
+
+/**
+ * Service-isolated signature for Transfer (M19B): adding or editing Flight / Extra Services
+ * NEVER changes the transfer signature or triggers false transfer_stale warnings!
+ */
+export function createTransferInputSignature({
+  hotelId = '',
+  fromDate = '',
+  toDate = '',
+  rooms = [],
+  transfer = null
+} = {}) {
+  const stayPart = buildStayPaxSigPart({ hotelId, fromDate, toDate, rooms });
+  const transferSig = transfer?.enabled
+    ? [String(transfer.direction || 'roundtrip'), String(transfer.route || '')].join('|')
+    : 'no-transfer';
+  return `${stayPart}::(${transferSig})`;
+}
+
 /**
  * Builds a deterministic signature of stay/flight/pax structural parameters
  * so the UI/Engine can detect when manual flight/transfer quotes become stale.
@@ -210,12 +266,7 @@ export function createComboInputSignature({
   flight = null,
   transfer = null
 } = {}) {
-  const roomSig = (Array.isArray(rooms) ? rooms : []).map((r) => [
-    String(r?.roomName || r?.roomId || ''),
-    Number(r?.adults || 0),
-    Array.isArray(r?.children) ? r.children.map((c) => `${c?.age ?? ''}:${c?.dob ?? ''}`).join(',') : Number(r?.childCount || 0),
-    Number(r?.infants || 0)
-  ].join('|')).join(';');
+  const stayPart = buildStayPaxSigPart({ hotelId, fromDate, toDate, rooms });
   const flightSig = flight?.enabled
     ? [
       String(flight.route || ''),
@@ -227,7 +278,7 @@ export function createComboInputSignature({
   const transferSig = transfer?.enabled
     ? [String(transfer.direction || 'roundtrip'), String(transfer.route || '')].join('|')
     : 'no-transfer';
-  return `${hotelId}::${fromDate}..${toDate}::[${roomSig}]::(${flightSig})::(${transferSig})`;
+  return `${stayPart}::(${flightSig})::(${transferSig})`;
 }
 
 /**
@@ -340,15 +391,19 @@ function buildPassengerSlots(roomsInput = []) {
       const rc = parseVndInteger(rm?.roomCost);
       if (rc === null) {
         roomIncomplete = true;
-        const statusMsg = rm?.roomStatus === 'BLACKOUT_DATES'
-          ? `${roomLabel}: Kỳ lưu trú có đêm nằm trong giai đoạn loại trừ (blackout) của chương trình.`
-          : rm?.roomStatus === 'CAPACITY_EXCEEDED'
-            ? `${roomLabel}: Vượt quá định mức sức chứa của hạng phòng.`
-            : rm?.roomStatus === 'UNCONFIRMED_MANDATORY'
-              ? `${roomLabel}: Còn khoản phụ thu Lễ/Tết bắt buộc cần Sales xác nhận.`
-              : rm?.roomStatus === 'ROOM_NOT_FOUND'
-                ? `${roomLabel}: Hạng phòng không còn khả dụng — vui lòng chọn lại hạng phòng.`
-                : `${roomLabel}: Chưa có giá phòng hợp lệ cho toàn kỳ lưu trú.`;
+        const statusMsg = rm?.roomStatus === 'STOP_SALE'
+          ? `${roomLabel}: Hạng phòng đang Dừng bán (Stop Sale) trong giai đoạn chọn — chỉ hỗ trợ Hỏi Sales.`
+          : rm?.roomStatus === 'FIT_LIMIT_EXCEEDED'
+            ? `${roomLabel}: Số phòng vượt giới hạn chương trình FIT (từ 9 phòng trở lên thuộc nhóm đoàn GIT) — vui lòng liên hệ Sales.`
+            : rm?.roomStatus === 'BLACKOUT_DATES'
+              ? `${roomLabel}: Kỳ lưu trú có đêm nằm trong giai đoạn loại trừ (blackout) của chương trình.`
+              : rm?.roomStatus === 'CAPACITY_EXCEEDED'
+                ? `${roomLabel}: Vượt quá định mức sức chứa của hạng phòng.`
+                : rm?.roomStatus === 'UNCONFIRMED_MANDATORY'
+                  ? `${roomLabel}: Còn khoản phụ thu Lễ/Tết bắt buộc cần Sales xác nhận.`
+                  : rm?.roomStatus === 'ROOM_NOT_FOUND'
+                    ? `${roomLabel}: Hạng phòng không còn khả dụng — vui lòng chọn lại hạng phòng.`
+                    : `${roomLabel}: Chưa có giá phòng hợp lệ cho toàn kỳ lưu trú.`;
         missingFields.push({
           code: `room_${roomIndex}_cost`,
           fieldStatus: 'Chưa nhập',
@@ -465,13 +520,30 @@ export function computeComboQuote(input = {}) {
   const staleFields = [];
   let hasUnverifiedManualInput = false;
 
-  // Check signature staleness if manual inputs carried a locked signature
+  // M19B: Isolate stale price checks per service (adding Transfer NEVER marks Flight stale and vice versa!)
   const currentSignature = createComboInputSignature(input);
-  if (input.lastConfirmedSignature && input.lastConfirmedSignature !== currentSignature) {
-    if (input.transfer?.enabled && !input.transfer?.includedInRoom && !input.transfer?.staleAcknowledged) {
+  const currentFlightSignature = createFlightInputSignature(input);
+  const currentTransferSignature = createTransferInputSignature(input);
+  const extractLegacyFlightSig = (fullSig) => {
+    const parts = String(fullSig || '').split('::');
+    return parts.length >= 4 ? parts.slice(0, 4).join('::') : String(fullSig || '');
+  };
+  const extractLegacyTransferSig = (fullSig) => {
+    const parts = String(fullSig || '').split('::');
+    return parts.length >= 5 ? `${parts.slice(0, 3).join('::')}::${parts[4]}` : String(fullSig || '');
+  };
+
+  if (input.transfer?.enabled && !input.transfer?.includedInRoom && !input.transfer?.staleAcknowledged) {
+    const confirmedTrSig = input.transfer.lastConfirmedSignature
+      || (input.lastConfirmedSignature ? extractLegacyTransferSig(input.lastConfirmedSignature) : '');
+    if (confirmedTrSig && confirmedTrSig !== currentTransferSignature) {
       staleFields.push({ code: 'transfer_stale', message: 'Thông số lưu trú/khách vừa thay đổi — vui lòng kiểm tra lại tổng tiền Xe đưa đón.' });
     }
-    if (input.flight?.enabled && !input.flight?.staleAcknowledged) {
+  }
+  if (input.flight?.enabled && !input.flight?.staleAcknowledged) {
+    const confirmedFlSig = input.flight.lastConfirmedSignature
+      || (input.lastConfirmedSignature ? extractLegacyFlightSig(input.lastConfirmedSignature) : '');
+    if (confirmedFlSig && confirmedFlSig !== currentFlightSignature) {
       staleFields.push({ code: 'flight_stale', message: 'Ngày đi/về, chặng bay hoặc cơ cấu khách vừa thay đổi — vui lòng kiểm tra lại giá Vé máy bay.' });
     }
   }
@@ -786,6 +858,8 @@ export function computeComboQuote(input = {}) {
     status,
     isCombo,
     signature: currentSignature,
+    flightSignature: currentFlightSignature,
+    transferSignature: currentTransferSignature,
     canFinalizeClientQuote,
     hasExplicitAdultProfit,
     flightSchedulePending,
@@ -921,6 +995,10 @@ export function toSanitizedClientQuotePayload(comboResult, meta = {}) {
     quoteId: String(meta.quoteId || `TTQ-${Date.now()}`),
     createdAtIso: String(meta.createdAtIso || new Date().toISOString()),
     hotelName: String(meta.hotelName || ''),
+    programTitle: String(meta.programTitle || ''),
+    programDisplayTitle: String(meta.programDisplayTitle || meta.programTitle || ''),
+    marketLabel: String(meta.marketLabel || meta.rawMarketLabel || ''),
+    rawMarketLabel: String(meta.rawMarketLabel || meta.marketLabel || ''),
     fromDate: fromDateStr,
     toDate: toDateStr,
     nights: nightsNum,

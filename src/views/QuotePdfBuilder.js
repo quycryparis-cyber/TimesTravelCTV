@@ -1308,6 +1308,12 @@ export function buildStayQuotePdfDocument({
   addStayCell('THỜI GIAN', nightsVal > 0 ? `${nightsVal} đêm` : 'Chưa hợp lệ');
   addStayCell('SỐ LƯỢNG', guestQtyStr);
   sec01.append(stayGrid);
+  const stayProgDisplay = sanitizeCustom(String(vm?.programDisplayTitle || '').trim());
+  if (stayProgDisplay && (vm?.rawMarketLabel || vm?.marketLabel)) {
+    const progSub = mk('p', `Chương trình: ${stayProgDisplay}`, 'tt-pdf-total-sub');
+    progSub.setAttribute('data-pdf-program-market', '1');
+    sec01.append(progSub);
+  }
 
   // Build Cost Rows for Section 02
   const costRows = [];
@@ -1546,6 +1552,15 @@ export function buildStayQuotePdfDocument({
     extraSec.append(ul);
   }
 
+  let galaSec = null;
+  const stayGalaNotes = Array.isArray(vm?.galaNotes) ? vm.galaNotes.map((g) => sanitizeCustom(scrubPdfPublicText(typeof g === 'string' ? g : (g?.noteText || '')))).filter(Boolean) : [];
+  if (stayGalaNotes.length) {
+    galaSec = makeSection(doc, '', 'Lưu ý bữa tối Gala (chưa cộng vào tổng)');
+    const ul = mk('ul', undefined, 'tt-pdf-bullet-list');
+    for (const ln of stayGalaNotes) ul.append(mk('li', ln));
+    galaSec.append(ul);
+  }
+
   const holdBox = mk('div', undefined, 'tt-pdf-hold-box');
   holdBox.append(mk('p', 'XÁC NHẬN TRƯỚC KHI ĐẶT', 'tt-pdf-hold-title'));
   const holdMsgParts = ['Chưa giữ phòng, vui lòng xác nhận với Sales.'];
@@ -1595,6 +1610,7 @@ export function buildStayQuotePdfDocument({
 
   const tailBlocks = [
     extraSec ? { node: extraSec, weight: 80 + validExtras.length * 24 } : null,
+    galaSec ? { node: galaSec, weight: 70 + stayGalaNotes.length * 22 } : null,
     sec03 ? { node: sec03, weight: 90 + cleanIncludes.length * 28 } : null,
     sec04 ? { node: sec04, weight: 85 + Math.ceil(childColumns.length / 3) * 65 } : null,
     { node: holdBox, weight: 72 }
@@ -1705,6 +1721,12 @@ export function buildComboQuotePdfDocument({
   addCell('SỐ ĐÊM', p.nights > 0 ? `${p.nights} đêm` : 'Theo lịch trình');
   addCell('SỐ LƯỢNG KHÁCH', paxParts.join(', ') || 'Chưa nhập khách');
   sec01.append(stayGrid);
+  const comboProgDisplay = sanitizeCustom(String(p.programDisplayTitle || p.programTitle || '').trim());
+  if (comboProgDisplay && (p.rawMarketLabel || p.marketLabel)) {
+    const comboProgSub = mk('p', `Chương trình: ${comboProgDisplay}`, 'tt-pdf-total-sub');
+    comboProgSub.setAttribute('data-pdf-combo-program-market', '1');
+    sec01.append(comboProgSub);
+  }
 
   sec01.append(mk('p', p.isCombo ? 'Kính gửi Quý khách, combo bao gồm:' : 'Kính gửi Quý khách, dịch vụ bao gồm:', 'tt-pdf-combo-intro'));
   const comboServiceUl = mk('ul', undefined, 'tt-pdf-bullet-list is-plain');
@@ -1875,7 +1897,18 @@ export function buildComboQuotePdfDocument({
     }
   }
 
-  for (const extraNode of [sec03, holdBox].filter(Boolean)) {
+  let comboGalaSec = null;
+  const comboGalaNotes = Array.isArray(p.galaNotes)
+    ? p.galaNotes.map((g) => sanitizeCustom(scrubPdfPublicText(typeof g === 'string' ? g : (g?.noteText || '')))).filter(Boolean)
+    : [];
+  if (comboGalaNotes.length) {
+    comboGalaSec = makeSection(doc, '', 'Lưu ý bữa tối Gala (chưa cộng vào tổng)');
+    const gUl = mk('ul', undefined, 'tt-pdf-bullet-list');
+    for (const ln of comboGalaNotes) gUl.append(mk('li', ln));
+    comboGalaSec.append(gUl);
+  }
+
+  for (const extraNode of [comboGalaSec, sec03, holdBox].filter(Boolean)) {
     pageBlocksList[pageBlocksList.length - 1].push(extraNode);
   }
 

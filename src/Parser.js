@@ -431,6 +431,152 @@ const TimesSheet = (() => {
     };
   }
 
+  function extractCellPriceNumber(c) {
+    if (!c) return null;
+    if (Number.isSafeInteger(c.number) && c.number >= 100000 && c.number <= 100000000) return c.number;
+    if (c.number !== null && c.number !== undefined) return null;
+    const raw = String(c.text || '').trim();
+    if (!raw) return null;
+    const cleaned = raw.replace(/(?:vnđ|vnd|đ|d)\s*$/iu, '').trim();
+    if (!/^\d{1,3}(?:[.,]\d{3}){1,2}$/.test(cleaned)) return null;
+    const val = Number(cleaned.replace(/[.,]/g, ''));
+    return Number.isSafeInteger(val) && val >= 100000 && val <= 100000000 ? val : null;
+  }
+
+  function extractRawMarketInfo(text) {
+    const raw = String(text ?? '').replace(/\s+/g, ' ').trim();
+    if (!raw) return { market: '', marketCode: '', rawMarketLabel: '', marketLabel: '' };
+    const segments = raw
+      .split(/\s*[·•|–—\n]\s*|\s+-\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const orderedCandidates = segments.length ? [...segments, raw] : [raw];
+    const specificRules = [
+      { code: 'korea', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:hàn\s*quốc|korean?(?:\s*market)?)/iu },
+      { code: 'china', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:trung\s*quốc|chinese(?:\s*market)?)/iu },
+      { code: 'taiwan', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:đài\s*loan|taiwan(?:ese)?(?:\s*market)?)/iu },
+      { code: 'japan', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:nhật\s*bản|japanese(?:\s*market)?)/iu },
+      { code: 'india', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:ấn\s*độ|indian?(?:\s*market)?)/iu },
+      { code: 'other_markets', coarse: 'inbound', rx: /(?:tất\s*cả\s*)?(?:các\s*)?thị\s*trường\s*khác|(?:all\s*)?other\s*markets?/iu },
+      { code: 'domestic', coarse: 'domestic', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:quốc\s*tịch\s*)?(?:việt\s*nam|nội\s*địa|khách\s*việt)|domestic(?:\s*market)?|local\s*market/iu },
+      { code: 'inbound', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:quốc\s*tế|nước\s*ngoài)|inbound(?:\s*market)?|international(?:\s*market)?|foreign(?:ers?)?|expats?/iu }
+    ];
+    for (const seg of orderedCandidates) {
+      const segNorm = norm(seg);
+      const hasDom = /\b(?:NOI\s*DIA|VIET\s*NAM|QUOC\s*TICH\s*VIET\s*NAM|KHACH\s*VIET|DOMESTIC|LOCAL\s*MARKET)\b/.test(segNorm);
+      const hasInb = /\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?|ALL\s*OTHER\s*MARKETS?|QUOC\s*TE|NUOC\s*NGOAI|INBOUND|FOREIGN(?:ER)?|INTERNATIONAL|EXPATS?|KOREAN?|CHINESE|TAIWAN(?:ESE)?|JAPANESE|INDIAN?|HAN\s*QUOC|TRUNG\s*QUOC|DAI\s*LOAN|NHAT\s*BAN|AN\s*DO)\b/.test(segNorm);
+      if (hasDom && hasInb) continue;
+      for (const rule of specificRules) {
+        const m = rule.rx.exec(seg);
+        if (m) {
+          const rawLabel = String(m[0] || '').replace(/^[:–—-\s]+|[:–—-\s]+$/g, '').trim();
+          const marketLabel = rule.coarse === 'domestic'
+            ? 'Nội địa'
+            : (rule.code === 'other_markets' ? 'Các thị trường khác / Inbound' : (rawLabel || 'Inbound'));
+          return {
+            market: rule.coarse,
+            marketCode: rule.code,
+            rawMarketLabel: rawLabel || marketLabel,
+            marketLabel
+          };
+        }
+      }
+    }
+    return { market: '', marketCode: '', rawMarketLabel: '', marketLabel: '' };
+  }
+
+  const STOP_SALE_CUE_RE = /\b(?:STOP[\s-]*SELL|STOP[\s-]*SALE|DUNG\s*BAN|NGUNG\s*BAN|HET\s*PHONG|FULL\s*PHONG|SOLD\s*OUT|CLOSE[\s-]*OUT)\b/;
+  const VILLA_SCOPE_RE = /\b(?:VILLA|VILLAS|BIET\s*THU|POOL\s*VILLA|BEACHFRONT\s*VILLA|GARDEN\s*VILLA|OCEAN\s*VILLA)\b/;
+
+  function normalizeRoomMatcherToken(raw) {
+    return norm(raw)
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/[^A-Z0-9]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function extractStopSalesFromText(text, {
+    hotelId = '',
+    programId = '',
+    knownRooms = [],
+    defaultYear = null,
+    stayWindows = null,
+    defaultScope = 'hotel'
+  } = {}) {
+    const out = [];
+    const seen = new Set();
+    const roomKeys = (Array.isArray(knownRooms) ? knownRooms : [])
+      .map((r) => ({ raw: String(r || '').trim(), key: normalizeRoomMatcherToken(r) }))
+      .filter((x) => x.key && x.key.length >= 3);
+
+    for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      const folded = norm(trimmed);
+      if (!STOP_SALE_CUE_RE.test(folded)) continue;
+      const spans = parseFlexibleDateSpans(trimmed, defaultYear, stayWindows);
+      const validSpans = spans.filter((sp) => sp && !sp.conflict && sp.from && sp.to);
+      if (!validSpans.length) continue;
+
+      const matchedPatterns = [];
+      for (const rk of roomKeys) {
+        if (normalizeRoomMatcherToken(trimmed).includes(rk.key)) {
+          matchedPatterns.push(rk.key);
+        }
+      }
+
+      let roomTypeScope = 'all';
+      const hasVillaCue = VILLA_SCOPE_RE.test(folded);
+      if (hasVillaCue) {
+        const brMatch = /\b(\d)\s*(?:PN|PHONG\s*NGU|BR|BEDROOM|BEDROOMS)\b/.exec(folded);
+        if (brMatch) {
+          roomTypeScope = 'room_specific';
+          const n = brMatch[1];
+          matchedPatterns.push(`${n}pn villa`, `villa ${n}pn`, `${n} bedroom villa`, `${n}br villa`, `${n} bedroom pool villa`, `${n}pn pool villa`);
+        } else if (!matchedPatterns.length || /\b(?:TAT\s*CA|ALL|CAC\s*HANG)\s*(?:CAC\s*HANG\s*)?(?:VILLA|BIET\s*THU)\b/.test(folded) || /\bVILLAS?\b/.test(folded)) {
+          roomTypeScope = 'villa';
+          matchedPatterns.push('villa', 'biet thu');
+        } else {
+          roomTypeScope = 'room_specific';
+        }
+      } else if (matchedPatterns.length) {
+        roomTypeScope = 'room_specific';
+      } else {
+        const explicitRoomMatch = /(?:STOP[\s-]*(?:SELL|SALE)|DUNG\s*BAN|NGUNG\s*BAN|HET\s*PHONG|FULL\s*PHONG)\s*(?:HANG\s*(?:PHONG\s*)?|PHONG\s*)?([A-Z0-9][A-Z0-9\s/-]{2,36}?)(?=\s+(?:TU|FROM|NGAY|GIAI\s*DOAN|\d{1,2}[/.]\d{1,2})|$)/.exec(folded);
+        if (explicitRoomMatch) {
+          const cand = normalizeRoomMatcherToken(explicitRoomMatch[1]);
+          if (cand && !/^(?:TOAN\s*(?:BO|KHACH\s*SAN|KS|RESORT)|ALL|TAT\s*CA|PHONG|KHACH\s*SAN|CHUONG\s*TRINH)$/.test(cand)) {
+            roomTypeScope = 'room_specific';
+            matchedPatterns.push(cand);
+          }
+        }
+      }
+
+      const uniquePatterns = [...new Set(matchedPatterns.filter(Boolean))];
+      const scope = uniquePatterns.length ? 'room' : (programId ? 'program' : defaultScope);
+
+      for (const sp of validSpans) {
+        const dedupeKey = `${programId}|${scope}|${roomTypeScope}|${uniquePatterns.join(',')}|${sp.from}..${sp.to}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        out.push({
+          hotelId: String(hotelId || ''),
+          programId: String(programId || ''),
+          scope,
+          roomTypeScope,
+          roomPatterns: uniquePatterns,
+          fromDate: sp.from,
+          toDate: sp.to,
+          rawText: trimmed,
+          reason: 'Dừng bán (Stop Sale) theo thông báo KS'
+        });
+      }
+    }
+    return out;
+  }
+
   function parse(input) {
     if (!input || !Number.isInteger(input.gid) || input.gid < 0 || input.hidden || !Array.isArray(input.rows) || !input.rows.every(Array.isArray)) throw Error('Tab không hợp lệ hoặc đã ẩn.');
     if (input.rows.length > 350 || input.rows.some(r => r.length > 32)) throw Error('Tab lớn hơn giới hạn bản thử.');
@@ -447,45 +593,49 @@ const TimesSheet = (() => {
     const merges = [...new Set(input.merges || [])].sort();
     const key = input.gid;
     const prelude = rows.slice(0,10).map((items,i)=>({row:i+1,items:items.filter(c=>c.text.trim())})).filter(r=>r.items.length);
-    let current=null, section=null, matrix=null;
+    let current=null, section=null, matrix=null, lastMatrix=null;
     const programs=[], warnings=[], placeholders=[];
     const addProgram=(kind,row,label)=>{
-      const p={id:key+':'+row, kind, headerRow:row, label, prices:[], slots:Object.fromEntries(defs.map(([k,lbl])=>[k,{label:lbl,rows:[]}]))};
-      programs.push(p); current=p; section=null; matrix=null; return p;
+      const p={id:key+':'+row, kind, headerRow:row, label, prices:[], stopSales:[], slots:Object.fromEntries(defs.map(([k,lbl])=>[k,{label:lbl,rows:[]}]))};
+      programs.push(p); current=p; section=null; matrix=null; lastMatrix=null; return p;
     };
     const push=(k,r)=>{ if(current) current.slots[k].rows.push({row:r+1, cells:rows[r].filter(c=>c.text.trim()||c.number!==null)}); };
     for(let r=10;r<rows.length;r++) {
       if (activeHiddenRowSet.has(r + 1)) continue;
       const row=rows[r], text=txt(rows,r,0), h=first(text), pr=detectedProgram(h,row);
       if (!row.some(c=>c.text.trim()||c.number!==null)) {section=null;matrix=null;continue;}
-      if(pr==='placeholder'){placeholders.push({kind:'commit',row:r+1,label:text});section=null;matrix=null;continue;}
+      if(pr==='placeholder'){placeholders.push({kind:'commit',row:r+1,label:text});section=null;matrix=null;lastMatrix=null;continue;}
       if(pr){ addProgram(pr,r+1,text); if(['contract','promo','commit','package'].includes(pr))push(pr,r);continue; }
       if (/^(?:HANG PHONG|LOAI PHONG|ROOM (?:TYPE|CATEGORY))(?:\s*(?:\/|\(|[-–—:])\s*[^0-9\n]{1,40}\)?)?(?:\s*[:–—-])?$/.test(h)) {
         if(!current)addProgram('untyped',r+1,'Bảng giá trước tiêu đề chương trình');
-        matrix={headerRows:[r+1],columns:[],rows:[]}; current.prices.push(matrix); section=null; push('rooms',r); continue;
+        matrix={headerRows:[r+1],columns:[],rows:[]}; lastMatrix=matrix; current.prices.push(matrix); section=null; push('rooms',r); continue;
       }
       if(!current) { addProgram('untyped',r+1,'Cụm nguồn chưa nhận diện tên chương trình'); warnings.push('Có cụm trước tiêu đề chương trình: dòng '+(r+1)); }
       const k=classify(h);
-      if (matrix && !k) {
-        const pc=row.slice(1).filter(c=>Number.isSafeInteger(c.number)&&c.number>=100000&&c.number<=100000000);
-        const sc=row.slice(1).filter(c=>c.number===null&&/\b(?:CASE\s*BY\s*CASE|AP\s*GIA\s*HOP\s*DONG|THEO\s*GIA\s*HOP\s*DONG|STOP\s*SELL|DUNG\s*BAN|KHONG\s*AP\s*DUNG|LIEN\s*HE)\b/.test(norm(c.text)));
+      const targetMatrix = matrix || (!section && !k ? lastMatrix : null);
+      if (targetMatrix && !k) {
+        const pc=row.slice(1)
+          .map(c=>({ ...c, resolvedNumber: extractCellPriceNumber(c) }))
+          .filter(c=>c.resolvedNumber !== null);
+        const sc=row.slice(1).filter(c=>extractCellPriceNumber(c)===null&&/\b(?:CASE\s*BY\s*CASE|AP\s*GIA\s*HOP\s*DONG|THEO\s*GIA\s*HOP\s*DONG|STOP\s*SELL|STOP\s*SALE|DUNG\s*BAN|NGUNG\s*BAN|KHONG\s*AP\s*DUNG|LIEN\s*HE)\b/.test(norm(c.text)));
         if(text.trim() && (pc.length || sc.length)){
-          const rowOut={row:r+1,room:text,cells:pc.map(c=>({column:c.column,amount:c.number,source:c.column+(r+1)}))};
+          matrix = targetMatrix;
+          const rowOut={row:r+1,room:text,cells:pc.map(c=>({column:c.column,amount:c.resolvedNumber,source:c.column+(r+1)}))};
           if(sc.length){
             rowOut.specialCells=sc.map(c=>({
               column:c.column,
               amount:null,
-              cellStatus:/\bCASE\s*BY\s*CASE\b/.test(norm(c.text))?'CASE_BY_CASE':(/\b(?:STOP\s*SELL|DUNG\s*BAN)\b/.test(norm(c.text))?'STOP_SELL':'NOT_APPLICABLE'),
+              cellStatus:/\bCASE\s*BY\s*CASE\b/.test(norm(c.text))?'CASE_BY_CASE':(/\b(?:STOP\s*SELL|STOP\s*SALE|DUNG\s*BAN|NGUNG\s*BAN)\b/.test(norm(c.text))?'STOP_SELL':'NOT_APPLICABLE'),
               displayText:c.text.trim(),
               source:c.column+(r+1)
             }));
           }
           matrix.rows.push(rowOut);push('rooms',r);continue;
         }
-        if(!matrix.rows.length&&matrix.headerRows.length<4 && !pc.length) {matrix.headerRows.push(r+1);push('period',r);continue;}
+        if(matrix && !matrix.rows.length&&matrix.headerRows.length<4 && !pc.length) {matrix.headerRows.push(r+1);push('period',r);continue;}
         matrix=null;
       }
-      if(k) {section=k;matrix=null;}
+      if(k) {section=k;matrix=null;lastMatrix=null;}
       push(section||'notes',r);
     }
     const sourceHeaders = ({headerRows}) => {
@@ -505,28 +655,102 @@ const TimesSheet = (() => {
           return p?txt(rows,p.r-1,p.c):'';
         }).filter(Boolean))];
         const joinedLabels = labels.join(' · ');
-        const lblNorm = norm(joinedLabels);
-        const hasDom = /\b(?:NOI\s*DIA|VIET\s*NAM|QUOC\s*TICH\s*VIET\s*NAM|KHACH\s*VIET|DOMESTIC|LOCAL\s*MARKET)\b/.test(lblNorm);
-        const hasInb = /\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?|ALL\s*OTHER\s*MARKETS?|QUOC\s*TE|NUOC\s*NGOAI|INBOUND|FOREIGN(?:ER)?|INTERNATIONAL|EXPATS?|KOREAN|CHINESE)\b/.test(lblNorm);
-        const market = hasDom && !hasInb ? 'domestic' : (hasInb && !hasDom ? 'inbound' : '');
-        const marketLabel = market === 'domestic' ? 'Nội địa' : (market === 'inbound' ? 'Các thị trường khác / Inbound' : '');
+        const marketInfo = extractRawMarketInfo(joinedLabels);
         return {
           column: col(c),
           labels,
           stayNightsRule: parseStayNightsRule(joinedLabels),
-          ...(market ? { market, marketLabel } : {})
+          ...(marketInfo.market ? {
+            market: marketInfo.market,
+            marketCode: marketInfo.marketCode,
+            rawMarketLabel: marketInfo.rawMarketLabel,
+            marketLabel: marketInfo.marketLabel
+          } : {})
         };
       });
     };
+    const preludeText = prelude.flatMap(p => p.items.map(c => c.text)).join('\n');
+    const preludeStayWindows = parseFlexibleDateSpans(preludeText, null, null);
+    const allKnownRooms = [];
     for(const p of programs) {
-      for(const m of p.prices) m.columns=sourceHeaders(m);
+      for(const m of p.prices) {
+        m.columns=sourceHeaders(m);
+        for (const rm of m.rows) {
+          if (rm?.room) allKnownRooms.push(rm.room);
+        }
+      }
       p.prices=p.prices.filter(m=>m.rows.length);
       p.state='review_required';
       if(p.kind==='untyped')warnings.push('Chưa xác minh phạm vi chương trình ở dòng '+p.headerRow);
       if(!p.prices.length)warnings.push('Chưa nhận bảng giá phòng ở dòng '+p.headerRow);
     }
+
+    const hotelStopSales = extractStopSalesFromText(preludeText, {
+      hotelId: String(key),
+      programId: '',
+      knownRooms: allKnownRooms,
+      stayWindows: preludeStayWindows,
+      defaultScope: 'hotel'
+    });
+    const seenAllSs = new Set(hotelStopSales.map(s => `${s.programId}|${s.scope}|${s.roomPatterns.join(',')}|${s.fromDate}..${s.toDate}`));
+    const pushUniqueSs = (target, item) => {
+      const k2 = `${item.programId}|${item.scope}|${item.roomPatterns.join(',')}|${item.fromDate}..${item.toDate}`;
+      if (seenAllSs.has(k2)) return;
+      seenAllSs.add(k2);
+      target.push(item);
+    };
+    for (const p of programs) {
+      const progYears = [...String(p.label || '').matchAll(/\b(20\d{2})\b/g)].map(m => Number(m[1]));
+      const progDefaultYear = progYears.length === 1 ? progYears[0] : null;
+      const slotLines = ['inventory', 'notes', 'terms', 'period']
+        .flatMap(sk => (p.slots?.[sk]?.rows || []).map(rw => rw.cells.map(c => c.text).filter(Boolean).join(' ')))
+        .filter(Boolean)
+        .join('\n');
+      const progRooms = p.prices.flatMap(m => m.rows.map(rw => rw.room).filter(Boolean));
+      const progExtracted = extractStopSalesFromText(slotLines, {
+        hotelId: String(key),
+        programId: p.id,
+        knownRooms: progRooms.length ? progRooms : allKnownRooms,
+        defaultYear: progDefaultYear,
+        stayWindows: preludeStayWindows,
+        defaultScope: 'program'
+      });
+      p.stopSales = [...progExtracted];
+      // Also extract cell-level STOP_SELL from price matrices
+      for (const m of p.prices) {
+        const colByLetter = new Map((m.columns || []).map(c => [c.column, c]));
+        for (const rw of m.rows) {
+          for (const sc of (rw.specialCells || [])) {
+            if (sc.cellStatus !== 'STOP_SELL') continue;
+            const colDef = colByLetter.get(sc.column);
+            const colText = (colDef?.labels || []).join(' ');
+            const spans = parseFlexibleDateSpans(`${colText} ${sc.displayText || ''}`, progDefaultYear, preludeStayWindows);
+            for (const sp of spans.filter(x => x && !x.conflict)) {
+              const ssObj = {
+                hotelId: String(key),
+                programId: p.id,
+                scope: 'room',
+                roomTypeScope: VILLA_SCOPE_RE.test(norm(rw.room)) ? 'villa' : 'room_specific',
+                roomPatterns: [normalizeRoomMatcherToken(rw.room)].filter(Boolean),
+                fromDate: sp.from,
+                toDate: sp.to,
+                rawText: `${rw.room}: ${sc.displayText || 'Stop Sale'} (${colText})`.trim(),
+                reason: 'Dừng bán (Stop Sale) theo thông báo KS'
+              };
+              p.stopSales.push(ssObj);
+            }
+          }
+        }
+      }
+      for (const ss of p.stopSales) {
+        const hotelScopedSs = ss.scope === 'room' ? { ...ss, programId: '' } : ss;
+        pushUniqueSs(hotelStopSales, hotelScopedSs);
+      }
+    }
+
     return {schemaVersion,gid:key,title:String(input.title||''),hotelName:txt(rows,0,1)||String(input.title||''),
       source:{rows:rows.length,columns:Math.max(0,...rows.map(r=>r.length)),merges},prelude,programs,placeholders,
+      stopSales: hotelStopSales,
       warnings:[...new Set(warnings)],priceMode:'reference_only',publishAllowed:false,
       ...(hiddenRowAudit ? { hiddenRowAudit } : {})};
   }
@@ -540,7 +764,9 @@ const TimesSheet = (() => {
     extractSemanticBlackouts,
     parseRateColumnCondition,
     parseStayNightsRule,
-    extractActiveHiddenPriceRowNumbers
+    extractActiveHiddenPriceRowNumbers,
+    extractRawMarketInfo,
+    extractStopSalesFromText
   });
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = TimesSheet;

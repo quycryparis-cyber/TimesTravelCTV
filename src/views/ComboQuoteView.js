@@ -16,7 +16,9 @@ import {
   computeComboQuote,
   toSanitizedClientQuotePayload,
   renderComboClientText,
-  createComboInputSignature
+  createComboInputSignature,
+  createFlightInputSignature,
+  createTransferInputSignature
 } from '../ComboEngine.js';
 import {
   openQuoteShareSheet,
@@ -554,6 +556,35 @@ const COMBO_VIEW_CSS = `
   color: #466056;
   font-weight: 600;
 }
+.tt-room-main-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tt-label-hint {
+  font-size: 0.76em;
+  font-weight: 500;
+  color: #6B7280;
+  white-space: nowrap;
+}
+.tt-combo-actions-secondary button[data-combo-save-quote="1"] {
+  order: 1;
+}
+.tt-combo-actions-secondary button[data-combo-export-pdf="1"] {
+  order: 2;
+}
+.tt-combo-actions-secondary button[data-combo-confirm-booking-sales="1"] {
+  order: 3;
+}
+.tt-combo-confirm-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
 @media (max-width: 680px) {
   .tt-combo-grid-2,
   .tt-combo-grid-3,
@@ -623,21 +654,43 @@ function extractRoomCatalogFromDetail(detail) {
       const mergedRows = typeof PricingMod.mergeSplitWeekdayRoomRows === 'function'
         ? PricingMod.mergeSplitWeekdayRoomRows(tbl?.rows || [])
         : (tbl?.rows || []);
-      for (const r of mergedRows) {
+      const expandedRows = typeof PricingMod.expandMixedMarketRoomRows === 'function'
+        ? PricingMod.expandMixedMarketRoomRows(mergedRows, { program: p, tableTitle: tbl?.title || tbl?.label || '' })
+        : mergedRows;
+      for (const r of expandedRows) {
         const rn = publicText(r?.room);
         if (!rn || isNonRoomRow(rn)) continue;
         const validRates = (r.rates || []).filter((x) => x && Number.isSafeInteger(x.amount) && x.amount >= 250000);
-        if (!validRates.length) continue;
-        const catalogKey = `${progId || progTitle}::${rn}`;
+        const hasStopSell = (r.rates || []).some((x) => x && (x.stopSell === true || x.cellStatus === 'STOP_SELL'));
+        if (!validRates.length && !hasStopSell) continue;
+        const market = String(r.market || p.market || '').trim().toLowerCase();
+        const marketCode = String(r.marketCode || market || '').trim().toLowerCase();
+        const rawMarketLabel = String(r.rawMarketLabel || '').trim();
+        const marketLabel = String(
+          r.marketLabel
+          || (typeof PricingMod.resolveMarketTagLabel === 'function' ? PricingMod.resolveMarketTagLabel(market) : '')
+        ).trim();
+        const programDisplayTitle = String(
+          r.programDisplayTitle
+          || (typeof PricingMod.formatProgramTitleWithMarket === 'function'
+            ? PricingMod.formatProgramTitleWithMarket(progTitle, rawMarketLabel, '')
+            : progTitle)
+        ).trim() || progTitle;
+        const catalogKey = `${progId || progTitle}::${rn}${marketCode ? `::${marketCode}` : ''}`;
         if (seenKeys.has(catalogKey)) continue;
         seenKeys.add(catalogKey);
         out.push({
           key: catalogKey,
-          optionKey: `${detail?.id || ''}::${progId || progTitle}::${rn}`,
+          optionKey: `${detail?.id || ''}::${progId || progTitle}::${rn}${marketCode ? `::${marketCode}` : ''}`,
           roomName: rn,
           programTitle: progTitle,
+          programDisplayTitle,
           programId: progId,
           programKind: p.kind || '',
+          market,
+          marketCode,
+          rawMarketLabel,
+          marketLabel,
           expired: p.expired === true,
           isVilla: /\b(?:villa|biệt\s*thự|pool\s*villa)\b/i.test(rn),
           rates: r.rates || [],
@@ -646,6 +699,16 @@ function extractRoomCatalogFromDetail(detail) {
           structuredChildBands: r.childFee?.bands ?? r.childRules ?? p.childFee?.bands ?? p.childRules ?? null,
           defaultChildUnit: r.childFee?.unit ?? p.childFee?.unit ?? 'VND/child/night'
         });
+      }
+    }
+  }
+  // If multiple markets exist in the catalog, ensure every option's programDisplayTitle carries its File Chuẩn market label
+  const marketCodes = new Set(out.map((c) => c.marketCode || c.market).filter(Boolean));
+  if (marketCodes.size > 1 && typeof PricingMod.formatProgramTitleWithMarket === 'function') {
+    for (const c of out) {
+      const mktText = c.rawMarketLabel || c.marketLabel || '';
+      if (mktText) {
+        c.programDisplayTitle = PricingMod.formatProgramTitleWithMarket(c.programTitle, mktText);
       }
     }
   }
@@ -660,16 +723,19 @@ function findCatalogCandidatesForRoom(roomCatalog, roomEntry) {
   }
   const targetRoom = normRoomCmp(roomEntry.roomName);
   const targetProgId = normRoomCmp(roomEntry.programId);
-  const targetProgTitle = normRoomCmp(roomEntry.programTitle);
+  const targetProgTitle = normRoomCmp(roomEntry.programDisplayTitle || roomEntry.programTitle);
+  const targetMarketCode = normRoomCmp(roomEntry.marketCode || roomEntry.market);
 
-  if (targetProgId || targetProgTitle) {
-    const exactProgram = roomCatalog.filter((c) => {
+  if (targetProgId || targetProgTitle || targetMarketCode) {
+    const exactMarketProg = roomCatalog.filter((c) => {
       if (normRoomCmp(c.roomName) !== targetRoom) return false;
+      const mktOk = !targetMarketCode || normRoomCmp(c.marketCode || c.market) === targetMarketCode;
+      if (!mktOk) return false;
       if (targetProgId && normRoomCmp(c.programId) === targetProgId) return true;
-      if (targetProgTitle && normRoomCmp(c.programTitle) === targetProgTitle) return true;
-      return false;
+      if (targetProgTitle && (normRoomCmp(c.programDisplayTitle) === targetProgTitle || normRoomCmp(c.programTitle) === targetProgTitle)) return true;
+      return Boolean(targetMarketCode && !targetProgId && !targetProgTitle);
     });
-    if (exactProgram.length) return exactProgram;
+    if (exactMarketProg.length) return exactMarketProg;
   }
   return roomCatalog.filter((c) => normRoomCmp(c.roomName) === targetRoom);
 }
@@ -696,18 +762,37 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, 
   const childList = Array.isArray(roomEntry.children) ? roomEntry.children : [];
   const rawChildAges = childList.map((c) => (c?.age !== undefined && c?.age !== null ? String(c.age) : ''));
   let sawBlackout = null;
+  let sawStopSale = null;
 
   for (const cand of candidates) {
     const res = resolveStay(cand.rates, fromDate, toDate, {
+      detail,
       program: cand.prog,
+      roomRow: cand.row,
+      roomName: cand.roomName,
       programTitle: cand.programTitle,
       programKind: cand.programKind,
       expired: cand.expired,
       stayPeriod: detail?.stayPeriod,
       isVilla: cand.isVilla,
       rooms: effectiveGroupRooms,
-      adults: roomEntry.adults
+      adults: roomEntry.adults,
+      market: cand.market || '',
+      marketCode: cand.marketCode || ''
     });
+    if (res && (res.status === 'STOP_SALE' || res.stopSaleBlocked)) {
+      const ssNights = Array.isArray(res.stopSaleNights) && res.stopSaleNights.length ? ` (${res.stopSaleNights.join(', ')})` : '';
+      sawStopSale = {
+        cost: null,
+        unitCost: null,
+        status: 'STOP_SALE',
+        stopSaleBlocked: true,
+        stopSaleNights: res.stopSaleNights || [],
+        invalidReason: `Hạng phòng "${roomEntry.roomName}" đang Dừng bán (Stop Sale)${ssNights}${res.stopSaleReason ? ` — ${res.stopSaleReason}` : ''}. Không thể chốt hay sao chép — vui lòng liên hệ Sales hoặc chọn hạng khác.`,
+        matchedOption: cand
+      };
+      continue;
+    }
     if (res && res.status === 'BLACKOUT_DATES') {
       sawBlackout = {
         cost: null,
@@ -720,6 +805,19 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, 
       continue;
     }
     if (res && res.status === 'EXACT' && res.baseTotalPerRoom > 0) {
+      if (typeof PricingMod.evaluateFitRoomLimit === 'function') {
+        const fit = PricingMod.evaluateFitRoomLimit({ program: cand.prog, rooms: effectiveGroupRooms });
+        if (fit && fit.exceeded) {
+          return {
+            cost: null,
+            unitCost: null,
+            status: 'FIT_LIMIT_EXCEEDED',
+            message: fit.message,
+            invalidReason: fit.message,
+            matchedOption: cand
+          };
+        }
+      }
       if (typeof PricingMod.evaluateOccupancyForStay === 'function') {
         const occ = PricingMod.evaluateOccupancyForStay({
           roomRow: cand.row,
@@ -791,6 +889,7 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, 
       };
     }
   }
+  if (sawStopSale) return sawStopSale;
   if (sawBlackout) return sawBlackout;
   return {
     cost: null,
@@ -915,7 +1014,14 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
       const roomName = String(opt?.roomName || opt?.room || roomCatalog[0]?.roomName || `Phòng ${idx + 1}`).trim();
       const programTitle = String(opt?.programTitle || opt?.program || '').trim();
       const programId = String(opt?.programId || '').trim();
-      const matchedCatalog = findCatalogCandidatesForRoom(roomCatalog, { roomName, programTitle, programId })[0] || null;
+      const matchedCatalog = findCatalogCandidatesForRoom(roomCatalog, {
+        roomName,
+        programTitle,
+        programDisplayTitle: String(opt?.programDisplayTitle || programTitle),
+        programId,
+        market: opt?.market || '',
+        marketCode: opt?.marketCode || ''
+      })[0] || null;
       const unitRoomCost = resolveOptionPerRoomCost(opt, initial);
       const totalLineCost = unitRoomCost !== null ? unitRoomCost * roomsCount : null;
       return {
@@ -923,8 +1029,13 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
         optionKey: String(opt?.optionKey || matchedCatalog?.optionKey || ''),
         catalogKey: matchedCatalog?.key || '',
         roomName,
-        programTitle,
-        programId,
+        programTitle: matchedCatalog?.programTitle || programTitle,
+        programDisplayTitle: String(opt?.programDisplayTitle || matchedCatalog?.programDisplayTitle || programTitle),
+        programId: matchedCatalog?.programId || programId,
+        market: String(opt?.market || matchedCatalog?.market || ''),
+        marketCode: String(opt?.marketCode || matchedCatalog?.marketCode || ''),
+        rawMarketLabel: String(opt?.rawMarketLabel || matchedCatalog?.rawMarketLabel || ''),
+        marketLabel: String(opt?.marketLabel || matchedCatalog?.marketLabel || ''),
         roomsCount,
         adults: opt?.adults !== undefined ? Math.max(0, Math.floor(Number(opt.adults))) : null,
         unitRoomCost,
@@ -952,6 +1063,8 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
           if (ageVal < 2) {
             rm.infants += 1;
             rm.infantDobs.push('');
+          } else if (ageVal >= 12) {
+            rm.adults += 1;
           } else {
             rm.children.push({
               rawToken: rawEntries[k]?.rawToken || '',
@@ -994,6 +1107,8 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
       if (ageVal < 2) {
         targetRoom.infants += 1;
         targetRoom.infantDobs.push('');
+      } else if (ageVal >= 12) {
+        targetRoom.adults += 1;
       } else {
         targetRoom.children.push({
           rawToken: rawEntries[k]?.rawToken || '',
@@ -1054,44 +1169,54 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
   const rawAges = rawEntries.map((e) => e.age);
   const totalKids = Math.max(rawAges.length, Math.max(0, Math.floor(Number(initial.children || 0))));
   const defaultRoomName = String(initial.roomName || roomCatalog[0]?.roomName || 'Deluxe');
+  const matchedInitCatalog = findCatalogCandidatesForRoom(roomCatalog, {
+    roomName: defaultRoomName,
+    programTitle: String(initial.programTitle || ''),
+    programDisplayTitle: String(initial.programDisplayTitle || initial.programTitle || ''),
+    programId: String(initial.programId || ''),
+    market: String(initial.market || ''),
+    marketCode: String(initial.marketCode || '')
+  })[0] || null;
+  const parsedPerRoomCost = initial.roomCost ? parseVndInteger(initial.roomCost) : null;
+  const totalInitialLineCost = parsedPerRoomCost !== null ? parsedPerRoomCost * roomCount : null;
 
-  const list = [];
-  let remAdults = totalAdults;
-  for (let i = 0; i < roomCount; i++) {
-    const roomsLeft = roomCount - i;
-    const shareAdults = i === roomCount - 1 ? remAdults : Math.ceil(remAdults / roomsLeft);
-    remAdults = Math.max(0, remAdults - shareAdults);
-    const parsedInitialCost = (i === 0 && roomCount === 1 && initial.roomCost) ? parseVndInteger(initial.roomCost) : null;
-    list.push({
-      id: `rm-${i + 1}`,
-      optionKey: '',
-      catalogKey: '',
-      roomName: defaultRoomName,
-      programTitle: String(initial.programTitle || ''),
-      programId: String(initial.programId || ''),
-      roomsCount: 1,
-      adults: shareAdults,
-      unitRoomCost: parsedInitialCost,
-      roomCost: parsedInitialCost !== null ? formatVndInputString(parsedInitialCost) : '',
-      manualRoomCost: Boolean(initial.manualRoomCost),
-      roomStatus: 'READY',
-      invalidReason: '',
-      singleSupplementEnabled: false,
-      singleSupplement: '',
-      children: [],
-      infants: 0,
-      infantDobs: []
-    });
-  }
+  // M19A: Keep 1 primary room entry synced with exact `roomsCount: roomCount` (e.g. 3 phòng = 1 card showing Số phòng = 3)
+  const primaryRoom = {
+    id: 'rm-1',
+    optionKey: matchedInitCatalog?.optionKey || '',
+    catalogKey: matchedInitCatalog?.key || '',
+    roomName: defaultRoomName,
+    programTitle: String(matchedInitCatalog?.programTitle || initial.programTitle || ''),
+    programDisplayTitle: String(initial.programDisplayTitle || matchedInitCatalog?.programDisplayTitle || initial.programTitle || ''),
+    programId: String(matchedInitCatalog?.programId || initial.programId || ''),
+    market: String(initial.market || matchedInitCatalog?.market || ''),
+    marketCode: String(initial.marketCode || matchedInitCatalog?.marketCode || ''),
+    rawMarketLabel: String(initial.rawMarketLabel || matchedInitCatalog?.rawMarketLabel || ''),
+    marketLabel: String(initial.marketLabel || matchedInitCatalog?.marketLabel || ''),
+    roomsCount: roomCount,
+    adults: totalAdults,
+    unitRoomCost: parsedPerRoomCost,
+    roomCost: totalInitialLineCost !== null ? formatVndInputString(totalInitialLineCost) : '',
+    manualRoomCost: Boolean(initial.manualRoomCost),
+    roomStatus: 'READY',
+    invalidReason: '',
+    singleSupplementEnabled: false,
+    singleSupplement: '',
+    children: [],
+    infants: 0,
+    infantDobs: []
+  };
+  const list = [primaryRoom];
 
   for (let k = 0; k < totalKids; k++) {
     const ageVal = rawAges[k] !== undefined ? rawAges[k] : 6;
-    const targetRoom = list[k % list.length];
     if (ageVal < 2) {
-      targetRoom.infants += 1;
-      targetRoom.infantDobs.push('');
+      primaryRoom.infants += 1;
+      primaryRoom.infantDobs.push('');
+    } else if (ageVal >= 12) {
+      primaryRoom.adults += 1;
     } else {
-      targetRoom.children.push({
+      primaryRoom.children.push({
         rawToken: rawEntries[k]?.rawToken || '',
         age: ageVal,
         dob: '',
@@ -1177,7 +1302,8 @@ export function mountComboQuoteView(container, opts = {}) {
       totalAmount: init.transfer?.totalAmount !== undefined ? formatVndInputString(init.transfer.totalAmount) : '',
       includedInRoom: Boolean(init.transfer?.includedInRoom),
       bearerMode: init.transfer?.bearerMode === 'adults_children' ? 'adults_children' : 'adults',
-      staleAcknowledged: false
+      staleAcknowledged: false,
+      lastConfirmedSignature: null
     },
     flight: {
       enabled: Boolean(init.flight?.enabled),
@@ -1199,7 +1325,8 @@ export function mountComboQuoteView(container, opts = {}) {
       adultFree: Boolean(init.flight?.adultFree),
       childFree: Boolean(init.flight?.childFree),
       infantFree: Boolean(init.flight?.infantFree),
-      staleAcknowledged: false
+      staleAcknowledged: false,
+      lastConfirmedSignature: null
     },
     services: Array.isArray(init.services)
       ? init.services.map((s, idx) => ({
@@ -1281,6 +1408,7 @@ export function mountComboQuoteView(container, opts = {}) {
   const validateRoomChildAges = (rm) => {
     const count = Array.isArray(rm.children) ? rm.children.length : 0;
     rm.childAgesError = '';
+    rm.hasAdultAgedChildInput = false;
     if (count === 0) {
       clearChildAgesIfZero(0, rm);
       rm.childAgesRaw = '';
@@ -1293,11 +1421,15 @@ export function mountComboQuoteView(container, opts = {}) {
       rm.childAgesError = res.errors.join(' ');
       return;
     }
-    const bad = res.childAgesEntries.find((e) => e.age < 2 || e.age >= 12);
-    if (bad) {
-      rm.childAgesError = bad.age < 2
-        ? `Bé "${bad.rawToken}" dưới 2 tuổi — vui lòng nhập ở ô Em bé (< 2 tuổi), không nhập trùng ở ô Trẻ em.`
-        : `Bé "${bad.rawToken}" từ 12 tuổi trở lên tính như người lớn — vui lòng nhập ở ô Người lớn.`;
+    const badUnder2 = res.childAgesEntries.find((e) => e.age < 2);
+    if (badUnder2) {
+      rm.childAgesError = `Bé "${badUnder2.rawToken}" dưới 2 tuổi — vui lòng nhập ở ô Em bé (< 2 tuổi), không nhập trùng ở ô Trẻ em.`;
+      return;
+    }
+    const badAdult = res.childAgesEntries.find((e) => e.age >= 12);
+    if (badAdult) {
+      rm.hasAdultAgedChildInput = true;
+      rm.childAgesError = `Bé "${badAdult.rawToken}" từ 12 tuổi trở lên tính như người lớn — rời ô hoặc bấm "Chuyển sang Người lớn" để tự động cập nhật.`;
       return;
     }
     res.childAgesEntries.forEach((e, i) => {
@@ -1306,6 +1438,47 @@ export function mountComboQuoteView(container, opts = {}) {
       ch.age = e.age;
       ch.dob = '';
     });
+  };
+  const promoteAdultAgedChildrenInRoom = (rm) => {
+    const count = Array.isArray(rm.children) ? rm.children.length : 0;
+    const raw = String(rm.childAgesRaw || '').trim();
+    if (!count || !raw) return false;
+    const res = parseChildAgesAndBirthdates(raw, { expectedCount: count, checkInDate: state.fromDate });
+    if (!res.ok || !Array.isArray(res.childAgesEntries)) return false;
+    const promoted = res.childAgesEntries.filter((e) => e.age >= 12);
+    if (!promoted.length) return false;
+    const keptEntries = [];
+    const keptChildren = [];
+    res.childAgesEntries.forEach((entry, idx) => {
+      if (entry.age >= 12) return;
+      keptEntries.push(entry);
+      const existing = rm.children[idx] || {
+        age: entry.age,
+        dob: '',
+        roomSurcharge: '0',
+        manualSurcharge: false,
+        chargedAsAdult: false
+      };
+      existing.age = entry.age;
+      existing.dob = '';
+      keptChildren.push(existing);
+    });
+    rm.adults = Math.max(0, Math.floor(Number(rm.adults || 0))) + promoted.length;
+    rm.children = keptChildren;
+    rm.childAgesRaw = keptEntries.map((e) => e.rawToken || String(e.age)).join(', ');
+    rm.childAgesError = '';
+    rm.hasAdultAgedChildInput = false;
+    state.flight.staleAcknowledged = false;
+    state.transfer.staleAcknowledged = false;
+    syncAutoRoomRates();
+    renderRoomsSection();
+    renderAddonsSection();
+    recalculate();
+    if (statusLine) {
+      const cNow = getPassengerCountsNow();
+      statusLine.textContent = `Đã tự động chuyển ${promoted.length} khách từ 12 tuổi trở lên sang Người lớn (tổng ${cNow.adults} NL, ${cNow.children} TE).`;
+    }
+    return true;
   };
   const refreshAllRoomChildAges = () => {
     for (const rm of state.rooms) validateRoomChildAges(rm);
@@ -1334,9 +1507,16 @@ export function mountComboQuoteView(container, opts = {}) {
             if (!rm.programTitle && evaluated.matchedOption.programTitle) {
               rm.programTitle = evaluated.matchedOption.programTitle;
             }
+            if (!rm.programDisplayTitle && evaluated.matchedOption.programDisplayTitle) {
+              rm.programDisplayTitle = evaluated.matchedOption.programDisplayTitle;
+            }
             if (!rm.programId && evaluated.matchedOption.programId) {
               rm.programId = evaluated.matchedOption.programId;
             }
+            if (!rm.market && evaluated.matchedOption.market) rm.market = evaluated.matchedOption.market;
+            if (!rm.marketCode && evaluated.matchedOption.marketCode) rm.marketCode = evaluated.matchedOption.marketCode;
+            if (!rm.rawMarketLabel && evaluated.matchedOption.rawMarketLabel) rm.rawMarketLabel = evaluated.matchedOption.rawMarketLabel;
+            if (!rm.marketLabel && evaluated.matchedOption.marketLabel) rm.marketLabel = evaluated.matchedOption.marketLabel;
           }
         } else if (evaluated) {
           rm.roomCost = '';
@@ -1412,7 +1592,8 @@ export function mountComboQuoteView(container, opts = {}) {
         totalAmount: state.transfer.totalAmount,
         includedInRoom: state.transfer.includedInRoom,
         bearerMode: state.transfer.bearerMode,
-        staleAcknowledged: state.transfer.staleAcknowledged
+        staleAcknowledged: state.transfer.staleAcknowledged,
+        lastConfirmedSignature: state.transfer.lastConfirmedSignature
       },
       flight: {
         enabled: state.flight.enabled,
@@ -1434,7 +1615,8 @@ export function mountComboQuoteView(container, opts = {}) {
         adultFree: state.flight.adultFree,
         childFree: state.flight.childFree,
         infantFree: state.flight.infantFree,
-        staleAcknowledged: state.flight.staleAcknowledged
+        staleAcknowledged: state.flight.staleAcknowledged,
+        lastConfirmedSignature: state.flight.lastConfirmedSignature
       },
       services: state.services.map((s) => ({ ...s })),
       profit: {
@@ -1445,14 +1627,23 @@ export function mountComboQuoteView(container, opts = {}) {
     };
   };
 
-  const lockManualSignatureIfPresent = () => {
-    const hasManualFare = (state.flight.enabled && (state.flight.adultFare || state.flight.childFare || state.flight.infantFare))
-      || (state.transfer.enabled && !state.transfer.includedInRoom && state.transfer.totalAmount);
-    if (hasManualFare) {
-      state.lastConfirmedSignature = createComboInputSignature(buildEngineInput());
+  const lockFlightSignatureIfPresent = () => {
+    const hasFlightFare = Boolean(state.flight.enabled && (state.flight.adultFare || state.flight.childFare || state.flight.infantFare));
+    if (hasFlightFare) {
+      state.flight.lastConfirmedSignature = createFlightInputSignature(buildEngineInput());
       state.flight.staleAcknowledged = false;
+    }
+  };
+  const lockTransferSignatureIfPresent = () => {
+    const hasTransferAmt = Boolean(state.transfer.enabled && !state.transfer.includedInRoom && state.transfer.totalAmount);
+    if (hasTransferAmt) {
+      state.transfer.lastConfirmedSignature = createTransferInputSignature(buildEngineInput());
       state.transfer.staleAcknowledged = false;
     }
+  };
+  const lockManualSignatureIfPresent = () => {
+    lockFlightSignatureIfPresent();
+    lockTransferSignatureIfPresent();
   };
 
   if (state.flight.enabled || state.transfer.enabled) {
@@ -2002,7 +2193,7 @@ export function mountComboQuoteView(container, opts = {}) {
         inp.oninput = (ev) => {
           vndCtrl.handleInput(ev);
           state.flight[bandKey] = vndCtrl.hasError ? '' : inp.value;
-          lockManualSignatureIfPresent();
+          lockFlightSignatureIfPresent();
           recalculate();
         };
         inp.onblur = () => {
@@ -2106,7 +2297,7 @@ export function mountComboQuoteView(container, opts = {}) {
       iAmt.oninput = (ev) => {
         amtVndCtrl.handleInput(ev);
         state.transfer.totalAmount = amtVndCtrl.hasError ? '' : iAmt.value;
-        lockManualSignatureIfPresent();
+        lockTransferSignatureIfPresent();
         recalculate();
       };
       iAmt.onblur = () => {
@@ -2418,18 +2609,27 @@ export function mountComboQuoteView(container, opts = {}) {
 
       const rGrid = mk('div', undefined, 'tt-combo-grid-2');
       const lRoomName = mk('label', undefined, 'tt-combo-field');
-      lRoomName.append(mk('span', isPrimary ? 'Hạng phòng chính' : 'Hạng phòng bổ sung'));
+      if (isPrimary) {
+        const primaryLbl = mk('span', undefined, 'tt-room-main-label');
+        primaryLbl.append(doc.createTextNode('Hạng phòng chính '), mk('span', '(bấm để thay đổi)', 'tt-label-hint'));
+        lRoomName.append(primaryLbl);
+      } else {
+        lRoomName.append(mk('span', 'Hạng phòng bổ sung'));
+      }
       if (roomCatalog.length > 0) {
         const sel = mk('select');
         sel.setAttribute('data-combo-room-select', '1');
         const matchedCand = findCatalogCandidatesForRoom(roomCatalog, rm)[0] || null;
+        const hasCatalogMixedMarkets = new Set(roomCatalog.map((c) => c.marketCode || c.market).filter(Boolean)).size > 1;
         for (const cand of roomCatalog) {
           const isDupName = (roomNameCounts.get(cand.roomName) || 0) > 1;
-          const lbl = (isDupName && cand.programTitle) ? `${cand.roomName} — ${cand.programTitle}` : cand.roomName;
+          const progDisp = cand.programDisplayTitle || cand.programTitle || '';
+          const lbl = ((isDupName || hasCatalogMixedMarkets) && progDisp) ? `${cand.roomName} — ${progDisp}` : cand.roomName;
           const opt = mk('option', lbl);
           opt.value = cand.key;
           opt.setAttribute('data-room-name', cand.roomName);
-          if (cand.programTitle) opt.setAttribute('data-program-title', cand.programTitle);
+          if (progDisp) opt.setAttribute('data-program-title', progDisp);
+          if (cand.rawMarketLabel || cand.marketLabel) opt.setAttribute('data-market', cand.rawMarketLabel || cand.marketLabel);
           sel.append(opt);
         }
         if (!matchedCand) {
@@ -2446,7 +2646,12 @@ export function mountComboQuoteView(container, opts = {}) {
           if (picked) {
             rm.roomName = picked.roomName;
             rm.programTitle = picked.programTitle || '';
+            rm.programDisplayTitle = picked.programDisplayTitle || picked.programTitle || '';
             rm.programId = picked.programId || '';
+            rm.market = picked.market || '';
+            rm.marketCode = picked.marketCode || '';
+            rm.rawMarketLabel = picked.rawMarketLabel || '';
+            rm.marketLabel = picked.marketLabel || '';
             rm.catalogKey = picked.key;
             rm.optionKey = picked.optionKey || '';
             rm.manualRoomCost = false;
@@ -2465,8 +2670,9 @@ export function mountComboQuoteView(container, opts = {}) {
         iRn.oninput = () => { rm.roomName = iRn.value; recalculate(); };
         lRoomName.append(iRn);
       }
-      if (rm.programTitle) {
-        const progTag = mk('span', `Chương trình: ${rm.programTitle}`, 'tt-combo-room-prog-tag');
+      const dispProgTag = rm.programDisplayTitle || rm.programTitle || '';
+      if (dispProgTag) {
+        const progTag = mk('span', `Chương trình: ${dispProgTag}`, 'tt-combo-room-prog-tag');
         progTag.setAttribute('data-combo-room-program', '1');
         lRoomName.append(progTag);
       }
@@ -2695,16 +2901,31 @@ export function mountComboQuoteView(container, opts = {}) {
         agesErrEl.hidden = !rm.childAgesError;
         iAgesShared.setAttribute('aria-invalid', rm.childAgesError ? 'true' : 'false');
         childAgeErrRefs.push({ rm, el: agesErrEl, input: iAgesShared });
+        const promoteBtn = mkBtn('Chuyển sang Người lớn', () => {
+          promoteAdultAgedChildrenInRoom(rm);
+        }, 'action soft');
+        promoteBtn.setAttribute('data-combo-promote-adult', '1');
+        promoteBtn.hidden = !rm.hasAdultAgedChildInput;
         iAgesShared.oninput = () => {
           rm.childAgesRaw = iAgesShared.value;
           validateRoomChildAges(rm);
+          promoteBtn.hidden = !rm.hasAdultAgedChildInput;
           state.flight.staleAcknowledged = false;
           if (!rm.childAgesError) syncAutoRoomRates();
           syncRoomInlineStates();
           recalculate();
         };
-        iAgesShared.onchange = iAgesShared.oninput;
-        lAgesShared.append(iAgesShared, mk('span', CHILD_AGE_INPUT_HINT, 'p4note'), agesErrEl);
+        iAgesShared.onchange = () => {
+          rm.childAgesRaw = iAgesShared.value;
+          if (!promoteAdultAgedChildrenInRoom(rm)) {
+            iAgesShared.oninput();
+          }
+        };
+        iAgesShared.onblur = () => {
+          rm.childAgesRaw = iAgesShared.value;
+          promoteAdultAgedChildrenInRoom(rm);
+        };
+        lAgesShared.append(iAgesShared, mk('span', CHILD_AGE_INPUT_HINT, 'p4note'), agesErrEl, promoteBtn);
         childWrap.append(lAgesShared);
       }
 
@@ -3188,6 +3409,10 @@ export function mountComboQuoteView(container, opts = {}) {
       brandName: cleanBrandName,
       brandHotline: '',
       hotelName: sp.hotelName || state.hotelName || 'Times Travel',
+      programTitle: sp.programDisplayTitle || sp.programTitle || '',
+      programDisplayTitle: sp.programDisplayTitle || sp.programTitle || '',
+      rawMarketLabel: sp.rawMarketLabel || '',
+      marketLabel: sp.marketLabel || '',
       address: String(currentHotel?.address || currentDetail?.address || '').trim(),
       fromDate: state.fromDate,
       toDate: state.toDate,
@@ -3640,7 +3865,7 @@ export function mountComboQuoteView(container, opts = {}) {
     }, 'action soft');
     cancelConfirmBtn.setAttribute('data-combo-confirm-booking-cancel', '1');
 
-    panelActs.append(submitConfirmBtn, cancelConfirmBtn);
+    panelActs.append(cancelConfirmBtn, submitConfirmBtn);
     confirmPanel.append(panelActs);
     confirmPanel.hidden = false;
   };
@@ -3811,8 +4036,17 @@ export function mountComboQuoteView(container, opts = {}) {
       ? `${state.transfer.direction === 'roundtrip' ? 'Xe đưa đón khứ hồi' : 'Xe đưa đón'}${state.transfer.route ? ` (${state.transfer.route})` : ''}`
       : '';
 
+    const primaryRm = state.rooms[0] || null;
+    const primaryProgDisplay = primaryRm?.programDisplayTitle || primaryRm?.programTitle || '';
+    const primaryRawMarket = primaryRm?.rawMarketLabel || '';
+    const primaryMarketLabel = primaryRm?.marketLabel || '';
+
     const baseSanitized = toSanitizedClientQuotePayload(latestComboResult, {
       hotelName: state.hotelName || 'Times Travel',
+      programTitle: primaryProgDisplay,
+      programDisplayTitle: primaryProgDisplay,
+      rawMarketLabel: primaryRawMarket,
+      marketLabel: primaryMarketLabel,
       fromDate: state.fromDate,
       toDate: state.toDate,
       nights,
@@ -3901,7 +4135,10 @@ export function mountComboQuoteView(container, opts = {}) {
         msgCol.append(mk('div', sf.message));
       }
       const ackBtn = mkBtn('Xác nhận giữ giá đã nhập', () => {
-        state.lastConfirmedSignature = createComboInputSignature(buildEngineInput());
+        const eng = buildEngineInput();
+        state.lastConfirmedSignature = createComboInputSignature(eng);
+        if (state.flight.enabled) state.flight.lastConfirmedSignature = createFlightInputSignature(eng);
+        if (state.transfer.enabled) state.transfer.lastConfirmedSignature = createTransferInputSignature(eng);
         state.flight.staleAcknowledged = true;
         state.transfer.staleAcknowledged = true;
         recalculate();
