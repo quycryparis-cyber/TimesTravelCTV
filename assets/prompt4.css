@@ -6299,7 +6299,7 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   font-size:20px;
   font-weight:700;
   line-height:1.25;
-  color:#FFFFFF;
+  color:#FFFFFF !important;
 }
 .ops-smart-subtitle{
   margin:0;
@@ -6436,7 +6436,10 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 .ops-smart-kpi-card.is-hero{
   background:var(--smart-navy);
   border-color:var(--smart-navy);
-  color:#FFFFFF;
+  color:#FFFFFF !important;
+}
+.ops-smart-kpi-card.is-hero .ops-smart-kpi-val{
+  color:#FFFFFF !important;
 }
 .ops-smart-kpi-card.is-hero .ops-smart-kpi-lbl{
   color:#F6B98E;
@@ -6539,12 +6542,12 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   cursor:pointer;
 }
 .ops-smart-chart-pill.is-active{
-  background:var(--smart-navy);
-  color:#FFFFFF;
+  background:var(--smart-navy) !important;
+  color:#FFFFFF !important;
 }
 .ops-smart-chart-pill.is-accent.is-active{
-  background:var(--smart-terracotta);
-  color:#FFFFFF;
+  background:var(--smart-terracotta) !important;
+  color:#FFFFFF !important;
 }
 .ops-smart-chart-legend{
   display:flex;
