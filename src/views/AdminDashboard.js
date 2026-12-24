@@ -5,16 +5,47 @@ const who=['admin','team_lead'];
 const milestones=['Khi nhận','Nhắc Sales lần 1','Nhắc Sales lần 2','Báo Trưởng nhóm','Báo Quản lý / Founder'];
 const labels=['CN','Thứ hai','Thứ ba','Thứ tư','Thứ năm','Thứ sáu','Thứ bảy'];
 const dateField=()=>{const x=el('input');x.type='date';return x;};
+
+export const UNIFIED_SUPPORT_LIST_URL = '/KLV?tab=ctv_requests&category=support_feedback';
+
+/**
+ * Compute real Vietnam (GMT+7 / Asia/Ho_Chi_Minh) ISO date bounds (YYYY-MM-DD) for AdminDashboard filters.
+ */
+export function resolveAdminDateRangeVn(rangeType = 'today', { from = '', to = '', nowMs = Date.now() } = {}) {
+ const vnNow = new Date(Number(nowMs || Date.now()) + 7 * 3600_000);
+ const toIso = (d) => d.toISOString().slice(0, 10);
+ const todayVn = toIso(vnNow);
+ if (rangeType === 'custom' && from && to) {
+  return { type: 'custom', from: String(from).slice(0, 10), to: String(to).slice(0, 10), timezone: 'Asia/Ho_Chi_Minh' };
+ }
+ if (rangeType === 'week') {
+  const day = vnNow.getUTCDay();
+  const mondayOffset = day === 0 ? 6 : day - 1;
+  const start = new Date(vnNow.getTime() - mondayOffset * 86400_000);
+  return { type: 'week', from: toIso(start), to: todayVn, timezone: 'Asia/Ho_Chi_Minh' };
+ }
+ if (rangeType === 'month') {
+  const start = `${todayVn.slice(0, 8)}01`;
+  return { type: 'month', from: start, to: todayVn, timezone: 'Asia/Ho_Chi_Minh' };
+ }
+ return { type: 'today', from: todayVn, to: todayVn, timezone: 'Asia/Ho_Chi_Minh' };
+}
+
 function filters(host,data,actions){
  if(!actions.refresh)return;
  const opt=select([['today','Hôm nay'],['week','Tuần này'],['month','Tháng này'],['custom','Tùy chọn']]);
- opt.value=data.range?.type??'today';
- const from=dateField(),to=dateField();from.value=data.range?.from??'';to.value=data.range?.to??'';
+ const initRangeType = data.range?.type ?? 'today';
+ opt.value = initRangeType;
+ const defaultVnBounds = resolveAdminDateRangeVn(initRangeType);
+ const from=dateField(),to=dateField();
+ from.value=data.range?.from??defaultVnBounds.from;
+ to.value=data.range?.to??defaultVnBounds.to;
  const a=control('Từ ngày',from),b=control('Đến ngày',to);
  const update=()=>{a.hidden=opt.value!=='custom';b.hidden=a.hidden;};opt.onchange=update;update();
  const st=outLabel(), run=asyncButton('Áp dụng khoảng thời gian',()=>{
   if(opt.value==='custom'&&(!from.value||!to.value||from.value>to.value))return 'Chọn đúng ngày bắt đầu và kết thúc.';
-  return actions.refresh({range:opt.value,...(opt.value==='custom'?{from:from.value,to:to.value}:{})});
+  const bounds = resolveAdminDateRangeVn(opt.value, { from: from.value, to: to.value });
+  return actions.refresh({range:opt.value,from:bounds.from,to:bounds.to,timezone:'Asia/Ho_Chi_Minh'});
  },st);
  const p=el('div',undefined,'p4controls');p.append(control('Khoảng thời gian',opt),a,b,run);host.append(p,st);
 }
@@ -137,7 +168,12 @@ export function renderAdminDashboard(host,{data,actions={}}={}){
  tabs(host,[
   ['Kết quả',p=>{
    if(!m)return empty(p,'Chưa đọc được chỉ số trong phạm vi này.');
-   if(data.range)p.append(el('p',date(data.range.from)+' đến '+date(data.range.to),'p4note'));
+   if(data.range){
+    const displayRange=data.range.from&&data.range.to
+     ? data.range
+     : resolveAdminDateRangeVn(data.range.type||'today');
+    p.append(el('p',date(displayRange.from)+' đến '+date(displayRange.to),'p4note'));
+   }
    if(!m.requestPeriodComplete)p.append(el('p','Khoảng này vượt số hồ sơ mỗi lượt. Kết quả nhóm là mẫu đã đọc; chọn khoảng ngắn hơn để lấy tỷ lệ toàn kỳ.','quote-alert'));
    const grid=el('div',undefined,'catalog-grid');
    grid.append(stat('Yêu cầu',count(m.requests)),stat('Booking đã xác nhận / hoàn tất',count(m.bookings),'ok'),stat('Tỷ lệ chốt',pct(m.conversion),'ok'),
@@ -150,23 +186,53 @@ export function renderAdminDashboard(host,{data,actions={}}={}){
   }],
   ['Điều phối đơn',p=>renderSalesDashboard(p,{data,actions}),(data.requests||[]).length],
   ['Việc quá hạn',p=>fillList(p,overdueRows,r=>requestCard(r,actions),'Chưa thấy việc quá hạn trong các hồ sơ đã kiểm.'),overdueRows.length,true],
-  ['CSKH',p=>fillList(p,tickets,t=>{
-   const a=el('article',undefined,'catalog-card'), stVal=t.state||t.status||'OPEN';
-   a.append(el('h3',t.title||t.topic||'Phản ánh'),el('p',[stVal,t.priority].filter(Boolean).join(' · '),t.priority==='URGENT'?'quote-alert':'p4note'));
-   if(t.description)a.append(el('p',t.description,'p4text'));
-   if(Number.isInteger(t.rating))a.append(el('p','Đánh giá: '+t.rating));
+  ['Góp ý & hỗ trợ',p=>{
+   const card=el('section',undefined,'p4block tt-admin-support-redirect');
+   card.setAttribute('data-admin-support-hub','1');
+   card.append(
+    el('h3','Danh sách Góp ý & hỗ trợ duy nhất (Mã TT-...)'),
+    el('p','Toàn bộ yêu cầu từ mục "Muốn Times làm gì cho bạn?" và phản ánh CSKH đã được hợp nhất về 1 danh sách duy nhất tại Khu làm việc để tránh sót việc hoặc trùng lặp dữ liệu mẫu cũ.','p4note')
+   );
    const bar=el('div',undefined,'p4controls');
-   if(actions.openRequest&&t.requestId)bar.append(action('Mở yêu cầu',()=>actions.openRequest(t.requestId)));
-   if(actions.updateTicket&&t.id&&stVal!=='RESOLVED'){
-    const msg=outLabel();
-    if(stVal==='OPEN')bar.append(asyncButton('Nhận xử lý',()=>actions.updateTicket(t.id,'IN_PROGRESS'),msg));
-    bar.append(asyncButton('Đã giải quyết',()=>actions.updateTicket(t.id,'RESOLVED'),msg,true));
-    a.append(bar,msg);
-    return a;
+   const openUnified=()=>{
+    if(typeof actions.openSupportList==='function'){
+     actions.openSupportList({tab:'ctv_requests',category:'support_feedback'});
+     return;
+    }
+    try{
+     if(globalThis.window&&globalThis.window.location){
+      globalThis.window.location.assign(UNIFIED_SUPPORT_LIST_URL);
+     }
+    }catch(_){}
+   };
+   const openBtn=action('Mở danh sách Góp ý & hỗ trợ',openUnified,true);
+   openBtn.setAttribute('data-open-unified-support','1');
+   const directLink=el('a','Mở trong Khu làm việc (/KLV)','action soft');
+   directLink.href=UNIFIED_SUPPORT_LIST_URL;
+   directLink.setAttribute('data-unified-support-link','1');
+   bar.append(openBtn,directLink);
+   card.append(bar);
+   p.append(card);
+   if(tickets.length){
+    fillList(p,tickets,t=>{
+     const a=el('article',undefined,'catalog-card'), stVal=t.state||t.status||'OPEN';
+     a.append(el('h3',t.requestCode?`${t.requestCode} · ${t.title||t.topic||t.typeLabel||'Góp ý & hỗ trợ'}`:(t.title||t.topic||'Góp ý & hỗ trợ')),el('p',[stVal,t.priority].filter(Boolean).join(' · '),t.priority==='URGENT'?'quote-alert':'p4note'));
+     if(t.description||t.content)a.append(el('p',t.description||t.content,'p4text'));
+     if(Number.isInteger(t.rating))a.append(el('p','Đánh giá: '+t.rating));
+     const tBar=el('div',undefined,'p4controls');
+     if(actions.openRequest&&t.requestId)tBar.append(action('Mở yêu cầu',()=>actions.openRequest(t.requestId)));
+     if(actions.updateTicket&&t.id&&stVal!=='RESOLVED'){
+      const msg=outLabel();
+      if(stVal==='OPEN')tBar.append(asyncButton('Nhận xử lý',()=>actions.updateTicket(t.id,'IN_PROGRESS'),msg));
+      tBar.append(asyncButton('Đã giải quyết',()=>actions.updateTicket(t.id,'RESOLVED'),msg,true));
+      a.append(tBar,msg);
+      return a;
+     }
+     if(tBar.childNodes.length)a.append(tBar);
+     return a;
+    },'');
    }
-   if(bar.childNodes.length)a.append(bar);
-   return a;
-  },'Chưa có phản ánh trong phạm vi này.'),openTickets.length,openTickets.some(t=>t.priority==='URGENT')],
+  },openTickets.length,openTickets.some(t=>t.priority==='URGENT')],
   ...(data.role==='admin'?[['Quản trị',p=>adminPanel(p,data,actions)]]:[])
  ]);
 }

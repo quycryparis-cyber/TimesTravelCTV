@@ -743,6 +743,7 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, 
       }
       let perRoomTotal = res.baseTotalPerRoom;
       let total = perRoomTotal * entryRoomsCount;
+      let galaNotes = [];
       if (typeof PricingMod.evaluateStaySurcharges === 'function') {
         try {
           const sur = PricingMod.evaluateStaySurcharges({
@@ -758,6 +759,9 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, 
             children: childList.length,
             rawChildAges
           });
+          if (sur && Array.isArray(sur.galaNotes) && sur.galaNotes.length) {
+            galaNotes = sur.galaNotes;
+          }
           if (
             sur
             && (sur.status === 'UNCONFIRMED_MANDATORY' || sur.hasUnconfirmedMandatory)
@@ -767,7 +771,8 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, 
               unitCost: null,
               status: 'UNCONFIRMED_MANDATORY',
               invalidReason: `Hạng phòng "${roomEntry.roomName}" có phụ thu Lễ/Tết bắt buộc cần Sales xác nhận.`,
-              matchedOption: cand
+              matchedOption: cand,
+              galaNotes
             };
           }
           if (sur && Number.isSafeInteger(sur.mandatoryTotal) && sur.mandatoryTotal > 0) {
@@ -781,7 +786,8 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, 
         unitCost: perRoomTotal,
         status: 'READY',
         invalidReason: '',
-        matchedOption: cand
+        matchedOption: cand,
+        galaNotes
       };
     }
   }
@@ -793,6 +799,51 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, 
     invalidReason: `Hạng phòng "${roomEntry.roomName}" chưa có giá hợp lệ cho kỳ lưu trú đã chọn — vui lòng chọn lại hoặc nhập giá phòng.`,
     matchedOption: candidates[0] || null
   };
+}
+
+function formatComboGalaNoteLine(note) {
+  if (!note) return '';
+  if (typeof note === 'string') return note.trim();
+  const explicit = String(note.noteText || '').trim();
+  if (explicit) return explicit;
+  const parts = [];
+  const label = String(note.label || 'Bữa tối Gala').trim();
+  const dates = Array.isArray(note.dates) && note.dates.length ? ` (${note.dates.join(', ')})` : '';
+  if (note.includedInPackage === true) {
+    return `${label}${dates}: Gói đã bao gồm bữa tối, không cộng thêm.`;
+  }
+  parts.push(`${label}${dates}`);
+  if (Number.isFinite(Number(note.adultAmount)) && Number(note.adultAmount) > 0) {
+    const unitStr = formatVndDisplay(Number(note.adultAmount));
+    if (Number.isFinite(Number(note.adultTotalForStay)) && Number(note.adultTotalForStay) > 0 && Number(note.adultsCount) > 0) {
+      parts.push(`${unitStr}/NL (${note.adultsCount} NL: ${formatVndDisplay(Number(note.adultTotalForStay))})`);
+    } else {
+      parts.push(`${unitStr}/NL`);
+    }
+  }
+  if (note.childPolicySummary) parts.push(String(note.childPolicySummary).trim());
+  return parts.filter(Boolean).join(' · ');
+}
+
+function collectDedupedComboGalaNotes(roomsList = []) {
+  const out = [];
+  const seen = new Set();
+  for (const rm of (Array.isArray(roomsList) ? roomsList : [])) {
+    const notes = Array.isArray(rm?.galaNotes) ? rm.galaNotes : [];
+    for (const raw of notes) {
+      const text = formatComboGalaNoteLine(raw);
+      if (!text) continue;
+      const key = text.toLowerCase().replace(/\s+/g, ' ').trim();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (typeof raw === 'string') {
+        out.push({ label: '', dates: [], includedInPackage: false, noteText: text });
+      } else {
+        out.push({ ...raw, noteText: text });
+      }
+    }
+  }
+  return out;
 }
 
 // #4: shared "Tuổi bé / Ngày sinh" parser — accepts ages, birthdates or mixed text.
@@ -881,6 +932,7 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
         manualRoomCost: Boolean(opt?.manualRoomCost || (totalLineCost !== null && !roomCatalog.length)),
         roomStatus: 'READY',
         invalidReason: '',
+        galaNotes: Array.isArray(opt?.galaNotes) ? [...opt.galaNotes] : [],
         singleSupplementEnabled: false,
         singleSupplement: '',
         children: [],
@@ -1264,13 +1316,19 @@ export function mountComboQuoteView(container, opts = {}) {
     if (nights <= 0 || !roomCatalog.length) return;
     const totalRoomsCount = Math.max(1, getAllocatedRoomsTotal());
     for (const rm of state.rooms) {
-      if (!rm.manualRoomCost) {
-        const evaluated = autoEvaluateRoomCost(roomCatalog, rm, state.fromDate, state.toDate, currentDetail, totalRoomsCount);
-        if (evaluated && evaluated.status === 'READY' && Number.isSafeInteger(evaluated.cost)) {
+      const evaluated = autoEvaluateRoomCost(roomCatalog, rm, state.fromDate, state.toDate, currentDetail, totalRoomsCount);
+      if (rm.manualRoomCost) {
+        if (evaluated && Array.isArray(evaluated.galaNotes) && evaluated.galaNotes.length) {
+          rm.galaNotes = evaluated.galaNotes;
+        }
+        continue;
+      }
+      if (evaluated && evaluated.status === 'READY' && Number.isSafeInteger(evaluated.cost)) {
           rm.roomCost = formatVndInputString(evaluated.cost);
           rm.unitRoomCost = Number.isSafeInteger(evaluated.unitCost) ? evaluated.unitCost : Math.round(evaluated.cost / Math.max(1, Number(rm.roomsCount || 1)));
           rm.roomStatus = 'READY';
           rm.invalidReason = '';
+          rm.galaNotes = Array.isArray(evaluated.galaNotes) ? evaluated.galaNotes : [];
           if (evaluated.matchedOption) {
             rm.catalogKey = evaluated.matchedOption.key;
             if (!rm.programTitle && evaluated.matchedOption.programTitle) {
@@ -1284,6 +1342,7 @@ export function mountComboQuoteView(container, opts = {}) {
           rm.roomCost = '';
           rm.roomStatus = evaluated.status || 'MISSING';
           rm.invalidReason = evaluated.invalidReason || `Hạng phòng "${rm.roomName}" không còn khả dụng — vui lòng chọn lại.`;
+          rm.galaNotes = Array.isArray(evaluated.galaNotes) ? evaluated.galaNotes : [];
         }
 
         if (evaluated?.matchedOption && typeof PricingMod.evaluateChildSurcharges === 'function' && rm.children.length) {
@@ -1296,13 +1355,12 @@ export function mountComboQuoteView(container, opts = {}) {
               structuredBands: evaluated.matchedOption.structuredChildBands,
               defaultChildUnit: evaluated.matchedOption.defaultChildUnit
             });
-            if (cEval.status === 'CONFIRMED' && Number.isSafeInteger(cEval.childSurchargeTotal)) {
+          if (cEval.status === 'CONFIRMED' && Number.isSafeInteger(cEval.childSurchargeTotal)) {
               ch.roomSurcharge = formatVndInputString(cEval.childSurchargeTotal);
               ch.surchargeUnconfirmed = false;
             }
           });
         }
-      }
     }
   };
 
@@ -2886,13 +2944,18 @@ export function mountComboQuoteView(container, opts = {}) {
   const grandVal = mk('strong', '', 'tt-combo-grand-val');
   grandBar.append(grandLabel, grandVal);
 
+  const galaNotesBox = mk('div', undefined, 'tt-combo-gala-notes');
+  galaNotesBox.setAttribute('data-combo-gala-notes', '1');
+  galaNotesBox.style.cssText = 'margin-top:10px;padding:10px 12px;border-radius:10px;background:#FFFBEB;border:1px solid #FDE68A;color:#78350F;font-size:13px;';
+  galaNotesBox.hidden = true;
+
   const previewFoot = mk('div', undefined, 'tt-combo-preview-foot');
   previewFoot.setAttribute('data-combo-preview-footer', '1');
   const previewNoteEl = mk('div', '');
   const previewContactEl = mk('div', '', 'tt-combo-preview-contact');
   previewFoot.append(previewNoteEl, previewContactEl);
 
-  previewCard.append(previewHead, previewIntroEl, previewBulletsEl, priceHeading, ppList, grandBar, previewFoot);
+  previewCard.append(previewHead, previewIntroEl, previewBulletsEl, priceHeading, ppList, grandBar, galaNotesBox, previewFoot);
 
   const previewField = mk('label', undefined, 'tt-combo-field');
   previewField.append(mk('span', 'Nội dung báo giá gửi khách'));
@@ -2996,6 +3059,18 @@ export function mountComboQuoteView(container, opts = {}) {
     });
   };
 
+  const appendGalaNotesLines = (baseText, galaNotes) => {
+    const cleanBase = String(baseText || '').trimEnd();
+    if (!Array.isArray(galaNotes) || !galaNotes.length) return cleanBase;
+    const noteLines = galaNotes.map((g) => formatComboGalaNoteLine(g)).filter(Boolean);
+    if (!noteLines.length) return cleanBase;
+    const block = [
+      'Lưu ý bữa tối Gala (chưa cộng vào tổng):',
+      ...noteLines.map((ln) => `• ${ln}`)
+    ].join('\n');
+    return cleanBase ? `${cleanBase}\n\n${block}` : block;
+  };
+
   const buildCleanComboQuoteText = (sp) => {
     if (!sp) return '';
     const isAltMode = sp.roomCompareMode === 'alternative' && Array.isArray(sp.roomPricingLines) && sp.roomPricingLines.length >= 2;
@@ -3042,6 +3117,14 @@ export function mountComboQuoteView(container, opts = {}) {
         for (const msg of (sp.ageWarningMessages || [])) lines.push(`• ${msg}`);
         for (const msg of (sp.staleMessages || [])) lines.push(`• ${msg}`);
       }
+      if (Array.isArray(sp.galaNotes) && sp.galaNotes.length) {
+        lines.push('');
+        lines.push('Lưu ý bữa tối Gala (chưa cộng vào tổng):');
+        for (const g of sp.galaNotes) {
+          const ln = formatComboGalaNoteLine(g);
+          if (ln) lines.push(`• ${ln}`);
+        }
+      }
       lines.push('');
       lines.push(
         sp.hasFlight
@@ -3050,7 +3133,7 @@ export function mountComboQuoteView(container, opts = {}) {
       );
       return stripPhonesFromQuoteText(lines.join('\n'));
     }
-    return stripPhonesFromQuoteText(renderComboClientText(sp));
+    return stripPhonesFromQuoteText(appendGalaNotesLines(renderComboClientText(sp), sp.galaNotes));
   };
 
   const buildShareSnapshot = () => {
@@ -3112,6 +3195,8 @@ export function mountComboQuoteView(container, opts = {}) {
         : [],
       includes: Array.isArray(policies.includes) ? [...policies.includes] : [],
       childPolicies: Array.isArray(policies.childrenAndSurcharges) ? [...policies.childrenAndSurcharges] : [],
+      galaNotes: Array.isArray(sp.galaNotes) ? sp.galaNotes : [],
+      canFinalizeClientQuote: Boolean(sp.canFinalizeClientQuote),
       grandTotal: sp.roomCompareMode === 'alternative' ? null : (sp.canFinalizeClientQuote ? sp.grandTotal : null),
       displayGrandTotal: sp.roomCompareMode === 'alternative' ? '' : (sp.displayGrandTotal || ''),
       quoteText: finalQuoteText,
@@ -3775,12 +3860,15 @@ export function mountComboQuoteView(container, opts = {}) {
       });
     }
 
+    const galaNotes = collectDedupedComboGalaNotes(state.rooms);
+
     latestSanitizedPayload = Object.freeze({
       ...baseSanitized,
       senderName: stripPhonesFromQuoteText(state.senderName),
       senderPhone: '',
       roomCompareMode: state.roomCompareMode,
-      roomPricingLines
+      roomPricingLines,
+      galaNotes
     });
 
     if (latestComboResult.staleFields.length > 0) {
@@ -3914,6 +4002,23 @@ export function mountComboQuoteView(container, opts = {}) {
       priceHeading.hidden = true;
       grandBar.hidden = true;
       grandVal.textContent = '';
+    }
+
+    galaNotesBox.replaceChildren();
+    if (Array.isArray(sp.galaNotes) && sp.galaNotes.length > 0) {
+      galaNotesBox.hidden = false;
+      const gHead = mk('strong', 'Lưu ý bữa tối Gala (chưa cộng vào tổng)');
+      gHead.style.display = 'block';
+      gHead.style.marginBottom = '4px';
+      const gList = mk('ul');
+      gList.style.cssText = 'margin:0;padding-left:18px;';
+      for (const g of sp.galaNotes) {
+        const ln = formatComboGalaNoteLine(g);
+        if (ln) gList.append(mk('li', ln));
+      }
+      galaNotesBox.append(gHead, gList);
+    } else {
+      galaNotesBox.hidden = true;
     }
 
     previewNoteEl.textContent = sp.hasFlight

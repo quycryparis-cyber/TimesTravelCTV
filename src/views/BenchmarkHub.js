@@ -11,7 +11,7 @@ import { renderSupportHomeBlock } from './SupportIntake.js';
 import { PILOT_HOTEL_MAP, ALLOTMENT_STATUS_LABELS, evaluateMultiNightStay, sanitizeCtvAllotmentExport, buildAllotmentCardsV2, extractAllotmentOccasions, filterCtvSellableAllotment } from '../AllotmentEngine.js';
 import { computeSafeMinRoomPrice, computeActiveMinRoomPrice, normalizeRoomKey, resolveRoomRatesForStay } from '../PricingEngine.js';
 import { compressImageFile, packImageBatches } from '../utils/ImageCompressor.js';
-import { compressAndUploadMedia, importDriveImageToMedia, deleteUploadedR2Media } from '../utils/MediaUploader.js';
+import { compressAndUploadMedia, importDriveImageToMedia, deleteUploadedR2Media, localizeMediaError } from '../utils/MediaUploader.js';
 import { enhanceDomTableAutoFit } from '../utils/tableAutoFit.js';
 import { normalizeSheetMirrorPayload, renderSheetMirrorTable, applyMarkupToMirrorContainer, cleanMultiline, renderMirrorTextBlock } from '../utils/sheetMirrorRenderer.js';
 import { loadSortable } from '../utils/lazyVendor.js';
@@ -4872,6 +4872,7 @@ export function createBenchmarkHub(host, opts) {
           });
           const importedUrl = imported?.url || '';
           if (!importedUrl) throw new Error('Không nhận được đường dẫn ảnh R2 sau khi nhập.');
+          const prevWorkingBeforeDrive = working.slice();
           const existingKeys = new Set(working.map(w => canonicalPhotoDedupeKey(w.url || w.id)));
           const aKey = canonicalPhotoDedupeKey(importedUrl);
           if (!aKey || !existingKeys.has(aKey)) {
@@ -4885,15 +4886,20 @@ export function createBenchmarkHub(host, opts) {
           }
           const entryPatch = buildEntryPatch();
           if (typeof opts.onSaveHotelPhotoOrder === 'function') {
-            await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
-            commitLocalHotelMedia(entryPatch);
+            try {
+              await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
+              commitLocalHotelMedia(entryPatch);
+            } catch (saveErr) {
+              working = prevWorkingBeforeDrive;
+              throw saveErr;
+            }
           }
           driveLinkIn.value = '';
           stat.textContent = `Đã nhập ảnh từ Drive vào Cloudflare R2 (${Math.round((imported.byteSize || 0) / 1024)} KB) và lưu vào Album.`;
           drawGrid();
           renderHotelDetail(rightPane, hotelObj);
         } catch (err) {
-          stat.textContent = 'Chưa nhập được ảnh Drive: ' + (err?.message || 'Kiểm tra quyền chia sẻ công khai của file Drive.');
+          stat.textContent = 'Chưa nhập được ảnh Drive: ' + localizeMediaError(err?.message || err?.code || '', Number(err?.status || 0));
         } finally {
           driveImportBtn.disabled = false;
           uploadBtn.disabled = false;
@@ -5036,7 +5042,7 @@ export function createBenchmarkHub(host, opts) {
           }
           throw new Error('Không tải được ảnh lên máy chủ lưu trữ (R2/Drive). Vui lòng thử lại.');
         } catch (err) {
-          cardThumbStatus.textContent = 'Chưa tải được ảnh nhỏ: ' + (err?.message || 'Lỗi tải ảnh.');
+          cardThumbStatus.textContent = 'Chưa tải được ảnh nhỏ: ' + localizeMediaError(err?.message || err?.code || '', Number(err?.status || 0));
         }
       };
 
@@ -5333,37 +5339,79 @@ export function createBenchmarkHub(host, opts) {
         }
       };
 
-      fileIn.onchange = async () => {
-        const files = [...(fileIn.files || [])].slice(0, 12);
+      // v6.8.33 (#7): Staged upload queue + Retry button with inFlight lock (never mutates `working` mid-batch on failure)
+      const uploadRetryRow = el('div', undefined, 'p4controls tt-pm-upload-retry');
+      uploadRetryRow.hidden = true;
+      let pendingUploadFiles = [];
+      let uploadInFlight = false;
+      const stagedUploads = new Map();
+      const getFileSignature = (f) => `${String(f?.name || 'img')}|${Number(f?.size || 0)}|${Number(f?.lastModified || 0)}`;
+
+      const syncUploadRetryUi = (hasError = false) => {
+        uploadRetryRow.replaceChildren();
+        if (!hasError || !pendingUploadFiles.length) {
+          uploadRetryRow.hidden = true;
+          return;
+        }
+        uploadRetryRow.hidden = false;
+        const retryBtn = btn(uploadInFlight ? 'Đang thử lại...' : 'Thử lại', () => runStagedBatchUpload(pendingUploadFiles), 'action p4primary');
+        retryBtn.setAttribute('data-tt-pm-retry-upload', '1');
+        retryBtn.disabled = uploadInFlight;
+        const cancelRetryBtn = btn('Bỏ qua lô lỗi', () => {
+          if (uploadInFlight) return;
+          pendingUploadFiles = [];
+          stagedUploads.clear();
+          syncUploadRetryUi(false);
+          stat.textContent = 'Đã hủy lô ảnh lỗi (album hiện có vẫn được giữ nguyên).';
+        }, 'action soft');
+        cancelRetryBtn.disabled = uploadInFlight;
+        uploadRetryRow.append(retryBtn, cancelRetryBtn);
+      };
+
+      const runStagedBatchUpload = async (inputFiles) => {
+        if (uploadInFlight) return;
+        const files = [...(inputFiles || [])].slice(0, 12);
         if (!files.length) return;
+        uploadInFlight = true;
+        pendingUploadFiles = files;
         uploadBtn.disabled = true;
         saveOrderBtn.disabled = true;
+        driveImportBtn.disabled = true;
+        syncUploadRetryUi(false);
+
+        const prevWorkingSnapshot = working.slice();
         try {
           const existingKeys = new Set(working.map(w => canonicalPhotoDedupeKey(w.url || w.id)));
+          const stagedItems = [];
           let uploadedTotal = 0;
 
           if (typeof opts.getAdminToken === 'function') {
-            // v6.8.32 Primary path: Upload compressed WebP directly to Cloudflare R2 (/api/media-upload)
+            // v6.8.33 Primary path: Upload compressed WebP directly to Cloudflare R2 (/api/media-upload) into stagedUploads first
             const folder = `hotels_${String(hotelObj.id || '').slice(0, 12) || 'misc'}`;
             for (let fi = 0; fi < files.length; fi++) {
               const f = files[fi];
-              stat.textContent = `Đang nén & tải ảnh ${fi + 1}/${files.length} lên Cloudflare R2…`;
-              const up = await compressAndUploadMedia(f, {
-                preset: 'hotel',
-                folder,
-                getAdminToken: opts.getAdminToken,
-                webhookUrl: opts.webhookUrl || '',
-                firestore: opts.firestore || null,
-                allowTinyInlineFallback: false,
-                onProgress: (m) => { stat.textContent = `[${fi + 1}/${files.length}] ${m}`; }
-              });
-              if (!up?.url || /^data:/i.test(String(up.url))) {
-                throw new Error('Máy chủ không trả về URL ảnh hợp lệ.');
+              const sig = getFileSignature(f);
+              let up = stagedUploads.get(sig);
+              if (!up) {
+                stat.textContent = `Đang nén & tải ảnh ${fi + 1}/${files.length} lên Cloudflare R2…`;
+                up = await compressAndUploadMedia(f, {
+                  preset: 'hotel',
+                  folder,
+                  getAdminToken: opts.getAdminToken,
+                  webhookUrl: opts.webhookUrl || '',
+                  firestore: opts.firestore || null,
+                  allowTinyInlineFallback: false,
+                  onProgress: (m) => { stat.textContent = `[${fi + 1}/${files.length}] ${m}`; }
+                });
+                if (!up?.url || /^data:/i.test(String(up.url))) {
+                  throw new Error('Máy chủ không trả về đường dẫn ảnh hợp lệ.');
+                }
+                stagedUploads.set(sig, up);
               }
               const aKey = canonicalPhotoDedupeKey(up.url);
               if (!aKey || !existingKeys.has(aKey)) {
                 if (aKey) existingKeys.add(aKey);
-                working.push({
+                stagedItems.push({
                   id: up.url,
                   url: up.url,
                   thumb: up.url,
@@ -5404,7 +5452,7 @@ export function createBenchmarkHub(host, opts) {
                 const aKey = canonicalPhotoDedupeKey(added.url || added.id);
                 if (aKey && existingKeys.has(aKey)) continue;
                 if (aKey) existingKeys.add(aKey);
-                working.push(added);
+                stagedItems.push(added);
                 uploadedTotal++;
               }
               if (Array.isArray(out?.albumPhotos)) {
@@ -5413,24 +5461,49 @@ export function createBenchmarkHub(host, opts) {
             }
           }
 
+          // Commit staged items into working ONLY after entire batch succeeds; rollback cleanly if Firestore save fails
+          const nextWorking = [...prevWorkingSnapshot, ...stagedItems];
+          working = nextWorking;
           const entryPatch = buildEntryPatch();
           if (typeof opts.onSaveHotelPhotoOrder === 'function') {
             await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
             commitLocalHotelMedia(entryPatch);
           }
+          pendingUploadFiles = [];
+          stagedUploads.clear();
+          syncUploadRetryUi(false);
           stat.textContent = `Đã tải xong ${uploadedTotal || files.length} ảnh WebP lên Cloudflare R2 & lưu vào cuối Album (giữ nguyên Ảnh Bìa #1).`;
           drawGrid();
           renderHotelDetail(rightPane, hotelObj);
         } catch (err) {
-          stat.textContent = 'Chưa tải được ảnh: ' + (err?.message || 'Kiểm tra quyền Quản trị viên.');
+          working = prevWorkingSnapshot;
+          const viErr = localizeMediaError(err?.message || err?.code || '', Number(err?.status || 0));
+          stat.textContent = 'Chưa tải được ảnh: ' + viErr + ' (Album cũ vẫn được giữ nguyên — bấm "Thử lại" để tiếp tục.)';
+          syncUploadRetryUi(true);
         } finally {
           fileIn.value = '';
+          uploadInFlight = false;
           uploadBtn.disabled = false;
           saveOrderBtn.disabled = false;
+          driveImportBtn.disabled = false;
+          if (!uploadRetryRow.hidden) {
+            const rb = uploadRetryRow.querySelector('[data-tt-pm-retry-upload="1"]');
+            if (rb) {
+              rb.disabled = false;
+              rb.textContent = 'Thử lại';
+            }
+          }
         }
       };
 
-      body.append(topBar, stat, previewSec, grid);
+      fileIn.onchange = () => {
+        const files = [...(fileIn.files || [])].slice(0, 12);
+        if (!files.length) return;
+        stagedUploads.clear();
+        runStagedBatchUpload(files);
+      };
+
+      body.append(topBar, uploadRetryRow, stat, previewSec, grid);
       dlg.append(body);
       document.body.append(dlg);
       dlg.addEventListener('close', () => { modalClosed = true; destroySortable(); dlg.remove(); });

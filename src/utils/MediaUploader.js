@@ -1,5 +1,7 @@
-/* TimesTravelCTV v6.2 | Unified WebP Media Uploader (<=280KB -> POST /api/media-upload -> Dual R2/GDrive, with GAS fallback).
+/* TimesTravelCTV v6.8.33 | Unified WebP Media Uploader (<=280KB -> POST /api/media-upload -> Dual R2/GDrive, with GAS fallback).
  * Eliminates raw Base64 bloat inside Firestore portal_public/design & landtours_index!
+ * - Forwards X-TT-Pilot-Persona header when active
+ * - Localizes 100% technical error codes (never leaks raw SERVICE_UNAVAILABLE)
  */
 import { compressImageFile } from './ImageCompressor.js';
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
@@ -18,6 +20,90 @@ export const MEDIA_PRESETS = Object.freeze({
 export function isEdgeUploadOrigin() {
   const host = String(globalThis.location?.hostname || '');
   return /(?:^|\.)timestravel\.vn$|pages\.dev$|^localhost$|^127\.0\.0\.1$/i.test(host);
+}
+
+function readClientPilotPersona() {
+  try {
+    return String(globalThis?.sessionStorage?.getItem('tt_ops_pilot_persona') || '').trim().toLowerCase();
+  } catch (_) {
+    return '';
+  }
+}
+
+function buildMediaAuthHeaders(token) {
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: 'Bearer ' + token
+  };
+  const persona = readClientPilotPersona();
+  if (persona) {
+    headers['X-TT-Pilot-Persona'] = persona;
+  }
+  return headers;
+}
+
+const VI_MEDIA_ERROR_MAP = Object.freeze({
+  AUTH_REQUIRED: 'Vui lòng đăng nhập Quản trị viên để tải hoặc chỉnh sửa ảnh.',
+  INVALID_AUTH_TOKEN: 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.',
+  ACCOUNT_LOGIN_LOCKED: 'Tài khoản đang bị tạm khóa đăng nhập.',
+  FORBIDDEN: 'Tài khoản hoặc chế độ xem thử hiện tại không có quyền tải hoặc sửa ảnh.',
+  FORBIDDEN_HOTEL_MEDIA: 'Chỉ Quản trị viên hoặc nhân sự Sản phẩm được cấp quyền mới được sửa ảnh.',
+  PILOT_PERSONA_MEDIA_BLOCKED: 'Đang bật chế độ xem thử vai trò — không được tải hoặc chỉnh sửa ảnh.',
+  SERVICE_UNAVAILABLE: 'Dịch vụ lưu trữ ảnh tạm thời gián đoạn. Vui lòng bấm Thử lại sau vài giây.',
+  EDGE_SA_NOT_CONFIGURED: 'Hệ thống xác thực máy chủ ảnh đang tạm bảo trì. Vui lòng báo quản trị viên.',
+  R2_BINDING_NOT_CONFIGURED: 'Kho lưu trữ ảnh Cloudflare R2 chưa sẵn sàng trên máy chủ. Vui lòng thử lại sau.',
+  R2_UNAVAILABLE: 'Kho lưu trữ ảnh R2 đang tạm gián đoạn. Vui lòng thử lại sau ít giây.',
+  MEDIA_WRITE_FAILED: 'Không lưu được dữ liệu ảnh xuống máy chủ. Vui lòng bấm Thử lại.',
+  UPSTREAM_READ_FAILED: 'Không thể kiểm tra quyền quản trị lúc này. Vui lòng thử lại.',
+  UPSTREAM_WRITE_FAILED: 'Không thể cập nhật dữ liệu ảnh lúc này. Vui lòng thử lại.',
+  UNSUPPORTED_IMAGE_FORMAT: 'Định dạng ảnh chưa được hỗ trợ (chỉ nhận WebP, JPG, PNG, GIF).',
+  IMAGE_TOO_LARGE: 'Dung lượng ảnh vượt quá giới hạn cho phép. Vui lòng chọn ảnh nhẹ hơn.',
+  SSRF_URL_BLOCKED: 'Đường dẫn ảnh không hợp lệ hoặc bị chặn vì lý do bảo mật (chỉ nhận link HTTPS công khai).',
+  TOO_MANY_REDIRECTS: 'Đường dẫn ảnh chuyển hướng quá nhiều lần. Vui lòng dùng link ảnh trực tiếp.',
+  DRIVE_FOLDER_NOT_SINGLE_IMAGE: 'Đây là link thư mục Google Drive. Vui lòng dán link từng file ảnh riêng lẻ.',
+  DRIVE_IMPORT_FAILED: 'Không tải được ảnh từ đường dẫn Drive/HTTPS. Kiểm tra quyền chia sẻ công khai.',
+  GDRIVE_UPLOAD_FAILED: 'Không tải được ảnh sang kho Google Drive dự phòng. Vui lòng thử lại.',
+  GAS_URL_NOT_CONFIGURED: 'Kênh dự phòng Google Drive chưa được cấu hình. Vui lòng thử lại sau.',
+  INVALID_MEDIA_KEY: 'Mã tệp ảnh cần xóa không hợp lệ.',
+  INVALID_JSON: 'Dữ liệu yêu cầu tải ảnh không hợp lệ.'
+});
+
+export function localizeMediaError(rawCodeOrMessage, httpStatus = 0) {
+  const raw = String(rawCodeOrMessage || '').trim();
+  if (raw) {
+    const upperKey = raw.toUpperCase().replace(/[^A-Z0-9_]/g, '');
+    if (VI_MEDIA_ERROR_MAP[upperKey]) {
+      return VI_MEDIA_ERROR_MAP[upperKey];
+    }
+    if (/SERVICE_UNAVAILABLE/i.test(raw)) {
+      return VI_MEDIA_ERROR_MAP.SERVICE_UNAVAILABLE;
+    }
+    if (/R2_BINDING_NOT_CONFIGURED/i.test(raw)) {
+      return VI_MEDIA_ERROR_MAP.R2_BINDING_NOT_CONFIGURED;
+    }
+    if (/MEDIA_WRITE_FAILED/i.test(raw)) {
+      return VI_MEDIA_ERROR_MAP.MEDIA_WRITE_FAILED;
+    }
+    if (/EDGE_SA_NOT_CONFIGURED/i.test(raw)) {
+      return VI_MEDIA_ERROR_MAP.EDGE_SA_NOT_CONFIGURED;
+    }
+    if (/^[A-Z0-9_]{3,}$/.test(raw)) {
+      if (httpStatus === 503) return VI_MEDIA_ERROR_MAP.SERVICE_UNAVAILABLE;
+      if (httpStatus === 401) return VI_MEDIA_ERROR_MAP.AUTH_REQUIRED;
+      if (httpStatus === 403) return VI_MEDIA_ERROR_MAP.FORBIDDEN;
+      if (httpStatus === 413) return VI_MEDIA_ERROR_MAP.IMAGE_TOO_LARGE;
+      return 'Không thể xử lý tải ảnh lúc này. Vui lòng thử lại.';
+    }
+    if (!/^HTTP\s*\d+$/i.test(raw)) {
+      return raw;
+    }
+  }
+  if (httpStatus === 401) return VI_MEDIA_ERROR_MAP.AUTH_REQUIRED;
+  if (httpStatus === 403) return VI_MEDIA_ERROR_MAP.FORBIDDEN;
+  if (httpStatus === 413) return VI_MEDIA_ERROR_MAP.IMAGE_TOO_LARGE;
+  if (httpStatus === 503) return VI_MEDIA_ERROR_MAP.SERVICE_UNAVAILABLE;
+  if (httpStatus >= 500) return 'Máy chủ ảnh đang gặp sự cố tạm thời. Vui lòng bấm Thử lại.';
+  return 'Lỗi kết nối máy chủ ảnh. Vui lòng kiểm tra mạng và bấm Thử lại.';
 }
 
 /**
@@ -59,6 +145,8 @@ export async function compressAndUploadMedia(file, {
 
   const token = idToken || (typeof getAdminToken === 'function' ? await getAdminToken().catch(() => null) : null);
   let lastErrorDetail = '';
+  let lastRawCode = '';
+  let lastHttpStatus = 0;
 
   // 1. Primary path: Cloudflare Edge Dual-Driver Gateway (/api/media-upload -> R2 / GDrive / Dual)
   if (token && isEdgeUploadOrigin()) {
@@ -66,10 +154,7 @@ export async function compressAndUploadMedia(file, {
     try {
       const res = await fetcher('/api/media-upload', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + token
-        },
+        headers: buildMediaAuthHeaders(token),
         body: JSON.stringify({
           dataUrl: compressed.dataUrl,
           fileName: compressed.fileName,
@@ -84,6 +169,7 @@ export async function compressAndUploadMedia(file, {
           driver: json.driver || 'edge',
           r2Url: json.r2Url || null,
           driveUrl: json.driveUrl || null,
+          key: json.key || '',
           byteSize: compressed.byteSize,
           width: compressed.width,
           height: compressed.height,
@@ -91,13 +177,16 @@ export async function compressAndUploadMedia(file, {
           animated: Boolean(compressed.animated)
         };
       }
+      lastHttpStatus = Number(res.status || 0);
+      lastRawCode = String(json?.error || '').trim();
       if (res.status === 401 || res.status === 403) {
-        throw Object.assign(new Error('Vui lòng đăng nhập Quản trị viên để tải ảnh.'), { status: res.status });
+        const msg = localizeMediaError(json?.message || json?.reason || json?.error, res.status);
+        throw Object.assign(new Error(msg), { status: res.status, code: json?.error || 'FORBIDDEN' });
       }
-      lastErrorDetail = String(json?.message || json?.error || `HTTP ${res.status}`).trim();
+      lastErrorDetail = localizeMediaError(json?.message || json?.error || `HTTP ${res.status}`, res.status);
     } catch (err) {
       if (err?.status === 401 || err?.status === 403) throw err;
-      lastErrorDetail = String(err?.message || 'Lỗi kết nối máy chủ ảnh R2').trim();
+      lastErrorDetail = localizeMediaError(err?.message || 'Lỗi kết nối máy chủ ảnh R2', lastHttpStatus);
       // Fall through to GAS fallback if Edge route is not mounted
     }
   }
@@ -120,9 +209,12 @@ export async function compressAndUploadMedia(file, {
           animated: Boolean(compressed.animated)
         };
       }
-      if (up?.error) lastErrorDetail = String(up.error).trim();
+      if (up?.error) {
+        lastRawCode = String(up.error).trim();
+        lastErrorDetail = localizeMediaError(up.error);
+      }
     } catch (err) {
-      if (!lastErrorDetail && err?.message) lastErrorDetail = String(err.message).trim();
+      if (!lastErrorDetail && err?.message) lastErrorDetail = localizeMediaError(err.message);
     }
   }
 
@@ -140,10 +232,27 @@ export async function compressAndUploadMedia(file, {
     };
   }
 
-  const reasonSuffix = lastErrorDetail ? ` (${lastErrorDetail})` : '';
+  const knownTechnicalCodes = new Set([
+    'SERVICE_UNAVAILABLE',
+    'EDGE_SA_NOT_CONFIGURED',
+    'R2_BINDING_NOT_CONFIGURED',
+    'MEDIA_WRITE_FAILED',
+    'UPSTREAM_READ_FAILED',
+    'UPSTREAM_WRITE_FAILED',
+    'AUTH_REQUIRED',
+    'INVALID_AUTH_TOKEN',
+    'FORBIDDEN',
+    'FORBIDDEN_HOTEL_MEDIA',
+    'PILOT_PERSONA_MEDIA_BLOCKED'
+  ]);
+  const upperRaw = String(lastRawCode || '').trim().toUpperCase();
+  const detailText = upperRaw && !knownTechnicalCodes.has(upperRaw) && /^[A-Z0-9_]{3,}$/.test(upperRaw)
+    ? `${lastErrorDetail} [${upperRaw}]`
+    : lastErrorDetail;
+  const rawSuffix = detailText ? ` (${detailText})` : '';
   throw Object.assign(
-    new Error(`Không thể tải ảnh lên kho lưu trữ R2/Drive${reasonSuffix}. Vui lòng bấm "Thử tải ảnh lại" hoặc dán link ảnh HTTPS trực tiếp.`),
-    { code: 'MEDIA_UPLOAD_FAILED', detail: lastErrorDetail }
+    new Error(`Không thể tải ảnh lên kho lưu trữ R2/Drive${rawSuffix}. Vui lòng bấm "Thử tải ảnh lại" hoặc dán link ảnh HTTPS trực tiếp.`),
+    { code: 'MEDIA_UPLOAD_FAILED', serverCode: lastRawCode || undefined, detail: lastErrorDetail }
   );
 }
 
@@ -171,10 +280,7 @@ export async function importDriveImageToMedia(sourceUrl, {
   }
   const res = await fetcher('/api/media-upload', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + token
-    },
+    headers: buildMediaAuthHeaders(token),
     body: JSON.stringify({
       action: 'import_drive_url',
       sourceUrl: cleanSrc,
@@ -185,7 +291,7 @@ export async function importDriveImageToMedia(sourceUrl, {
   const json = await res.json().catch(() => null);
   if (!res.ok || !json?.ok || !json.url) {
     throw Object.assign(
-      new Error(json?.message || json?.error || `Không nhập được ảnh từ Drive (HTTP ${res.status}).`),
+      new Error(localizeMediaError(json?.message || json?.reason || json?.error, res.status)),
       { status: res.status, code: json?.error || 'DRIVE_IMPORT_FAILED' }
     );
   }
@@ -216,10 +322,7 @@ export async function deleteUploadedR2Media(mediaUrl, {
   if (!token || !key || !isEdgeUploadOrigin()) return { ok: false, skipped: true };
   const res = await fetcher('/api/media-upload', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + token
-    },
+    headers: buildMediaAuthHeaders(token),
     body: JSON.stringify({ action: 'delete_r2', key })
   });
   return res.json().catch(() => ({ ok: res.ok }));

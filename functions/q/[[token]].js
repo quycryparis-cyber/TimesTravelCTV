@@ -296,6 +296,29 @@ function buildHtmlPage({ title, ogTitle, bodyHtml, isUnavailable = false }) {
     font-size: 15px;
     color: #374151;
   }
+  .q-unavail .q-unavail-sub {
+    margin-top: 8px;
+    font-size: 13.5px;
+    color: #6B7280;
+  }
+  .q-gala-box {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: #FFFBEB;
+    border: 1px solid #FDE68A;
+    color: #78350F;
+    font-size: 13.5px;
+  }
+  .q-gala-box strong {
+    display: block;
+    margin-bottom: 6px;
+    color: #92400E;
+  }
+  .q-gala-box ul {
+    margin: 0;
+    padding-left: 18px;
+  }
   @media print {
     body { background: #FFFFFF; padding: 0; }
     .q-shell { box-shadow: none; border: 0; max-width: 100%; }
@@ -309,6 +332,34 @@ function buildHtmlPage({ title, ogTitle, bodyHtml, isUnavailable = false }) {
   </main>
 </body>
 </html>`;
+}
+
+function buildUnavailablePageHtml(reason = '') {
+  const subHint = reason === 'expired'
+    ? 'Báo giá đã quá thời hạn 7 ngày. Vui lòng liên hệ trực tiếp người tư vấn đã gửi đường dẫn này để nhận báo giá mới nhất.'
+    : 'Vui lòng liên hệ trực tiếp người tư vấn đã gửi đường dẫn này để nhận thông tin cập nhật mới nhất.';
+  return buildHtmlPage({
+    title: 'Báo giá du lịch',
+    ogTitle: 'Báo giá du lịch',
+    isUnavailable: true,
+    bodyHtml: `<div class="q-unavail">
+      <h1>Thông báo báo giá</h1>
+      <p>${escapeHtml(UNAVAILABLE_QUOTE_MESSAGE)}</p>
+      <p class="q-unavail-sub">${escapeHtml(subHint)}</p>
+    </div>`
+  });
+}
+
+function buildGalaNotesHtml(galaNotes) {
+  if (!Array.isArray(galaNotes) || !galaNotes.length) return '';
+  const items = galaNotes
+    .map((g) => scrubPublicLine(typeof g === 'string' ? g : (g?.noteText || g?.label || '')))
+    .filter(Boolean);
+  if (!items.length) return '';
+  return `<div class="q-gala-box" data-quote-gala-notes="1">
+    <strong>Lưu ý bữa tối Gala (chưa cộng vào tổng)</strong>
+    <ul>${items.map((txt) => `<li>${escapeHtml(txt)}</li>`).join('')}</ul>
+  </div>`;
 }
 
 export async function onRequestGet(context) {
@@ -328,16 +379,7 @@ export async function onRequestGet(context) {
   try {
     const res = await loadPublicSharedQuoteByToken(env, cleanToken, fetcher);
     if (!res.ok || !res.quote) {
-      const html = buildHtmlPage({
-        title: 'Báo giá du lịch',
-        ogTitle: 'Báo giá du lịch',
-        isUnavailable: true,
-        bodyHtml: `<div class="q-unavail">
-          <h1>Thông báo báo giá</h1>
-          <p>${escapeHtml(UNAVAILABLE_QUOTE_MESSAGE)}</p>
-        </div>`
-      });
-      return new Response(html, { status: 410, headers });
+      return new Response(buildUnavailablePageHtml(res.reason || ''), { status: 410, headers });
     }
 
     const q = res.quote;
@@ -445,6 +487,8 @@ export async function onRequestGet(context) {
         ? 'Giá tạm tính. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt.'
         : 'Giá tạm tính. Phòng sẽ được kiểm tra lại khi đặt.';
 
+      const galaHtml = buildGalaNotesHtml(snap.galaNotes);
+
       const html = buildHtmlPage({
         title: ogTitle,
         ogTitle,
@@ -460,6 +504,7 @@ export async function onRequestGet(context) {
             ${bulletsHtml}
             ${priceBlockHtml}
             ${totalHtml}
+            ${galaHtml}
             <p class="q-note">${escapeHtml(comboNote)}</p>
             ${expiryText ? `<p class="q-note">Hiệu lực báo giá đến: ${escapeHtml(expiryText)}</p>` : ''}
             <div class="q-actions">
@@ -484,6 +529,7 @@ export async function onRequestGet(context) {
     const totalHtml = cleanGrand
       ? `<div class="q-total-box"><span class="q-total-lbl">Tổng tiền trọn gói</span><span class="q-total-val">${escapeHtml(cleanGrand)}</span></div>`
       : '';
+    const galaHtml = buildGalaNotesHtml(snap.galaNotes);
 
     const html = buildHtmlPage({
       title: ogTitle,
@@ -499,6 +545,7 @@ export async function onRequestGet(context) {
           ${metaCards.length ? `<div class="q-meta-grid">${metaCards.join('')}</div>` : ''}
           <div class="q-text">${escapeHtml(scrubPublicMultiline(snap.quoteText || ''))}</div>
           ${totalHtml}
+          ${galaHtml}
           <p class="q-note">${escapeHtml(scrubPublicLine(snap.disclaimer || ''))}</p>
           <div class="q-actions">
             <button type="button" class="q-btn" data-action="print-quote-pdf" onclick="window.print()">Tải PDF</button>
@@ -508,15 +555,6 @@ export async function onRequestGet(context) {
 
     return new Response(html, { status: 200, headers });
   } catch (_) {
-    const html = buildHtmlPage({
-      title: 'Báo giá du lịch',
-      ogTitle: 'Báo giá du lịch',
-      isUnavailable: true,
-      bodyHtml: `<div class="q-unavail">
-        <h1>Thông báo báo giá</h1>
-        <p>${escapeHtml(UNAVAILABLE_QUOTE_MESSAGE)}</p>
-      </div>`
-    });
-    return new Response(html, { status: 410, headers });
+    return new Response(buildUnavailablePageHtml('error'), { status: 410, headers });
   }
 }

@@ -10,17 +10,15 @@
  * - Bumps portal_public/stamp & invalidates Cloudflare Edge caches immediately
  */
 import {
-  verifyFirebaseIdTokenEdge,
-  assertNotLoginLockedEdge,
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
   toFirestoreValue,
   isAllowedOrigin,
   jsonResponse
 } from '../_lib/edgeAuth.js';
+import { assertMediaWriteAuthorized } from '../_lib/opsPolicyGuards.js';
 import { invalidatePublicEdgeCaches } from './catalog-edge.js';
 
-const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const HOTEL_ID_RE = /^[a-z0-9_-]{1,80}$/i;
 const SPILLOVER_THRESHOLD_BYTES = 750 * 1024;
 const MAX_SPILLOVER_DOCS = 10;
@@ -38,18 +36,6 @@ function getDefaultEdgeCache(context) {
     if (typeof caches !== 'undefined' && caches && caches.default) return caches.default;
   } catch {}
   return null;
-}
-
-function hasHotelMediaPerm(adminDoc) {
-  if (!adminDoc || typeof adminDoc !== 'object' || adminDoc.active !== true) return false;
-  const staffRole = String(adminDoc.staffRole || adminDoc.role || '').trim();
-  if (staffRole === 'super_admin') return true;
-  return Boolean(
-    adminDoc.permissions?.design_media === true
-    || adminDoc.perm_design_media === true
-    || adminDoc.permissions?.edit_hotel_sync === true
-    || adminDoc.perm_edit_hotel_sync === true
-  );
 }
 
 function containsDataUri(val, depth = 0) {
@@ -213,88 +199,68 @@ async function upsertPortalMediaDoc(fsBase, hotelId, patchFields, saToken, fetch
   return { ok: true, doc: merged };
 }
 
+function buildCorsHeaders(origin) {
+  if (!origin) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
+    Vary: 'Origin'
+  };
+}
+
 export async function onRequestOptions(context) {
   const { request, env } = context || {};
   const origin = request?.headers?.get('Origin') || '';
   if (origin && !isAllowedOrigin(origin, env)) {
     return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
   }
-  const headers = origin
-    ? {
-        'Access-Control-Allow-Origin': origin,
-        'Access-Control-Allow-Credentials': 'true',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-        Vary: 'Origin'
-      }
-    : {};
-  return new Response(null, { status: 204, headers });
+  return new Response(null, { status: 204, headers: buildCorsHeaders(origin) });
 }
 
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
   const edgeCache = getDefaultEdgeCache(context);
-
-  // 1. Verify RS256 Firebase ID Token
-  const authHdr = request.headers.get('Authorization') || '';
-  const idToken = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-  if (!idToken) {
-    return jsonResponse({ ok: false, error: 'AUTH_REQUIRED' }, 401);
+  const origin = request?.headers?.get('Origin') || '';
+  if (origin && !isAllowedOrigin(origin, env)) {
+    return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
   }
+  const corsHeaders = buildCorsHeaders(origin);
 
-  const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
-  const verified = await verifyFirebaseIdTokenEdge(idToken, projectId, fetcher);
-  if (!verified || !verified.email) {
-    return jsonResponse({ ok: false, error: 'AUTH_REQUIRED' }, 401);
-  }
-  const emailLower = String(verified.email).trim().toLowerCase();
-  const lockCheck = await assertNotLoginLockedEdge(
-    env,
-    { email: emailLower, uid: verified.uid, iatSec: verified.iat, bypassCache: true },
-    fetcher
-  );
-  if (lockCheck.locked) {
+  // 1 & 2. Strict RS256 Firebase Bearer + X-TT-Pilot-Persona + Real-time Firestore RBAC (blocks CTV & Sales)
+  const authz = await assertMediaWriteAuthorized(request, env, {
+    fetcher,
+    verifyFn: context.verifyFn,
+    loadAdminFn: context.loadAdminFn
+  });
+  if (!authz.ok) {
+    const errCode = authz.error === 'FORBIDDEN' ? 'FORBIDDEN_HOTEL_MEDIA' : (authz.error || 'FORBIDDEN_HOTEL_MEDIA');
+    const extraHeaders = authz.clearCookieHeader
+      ? { ...corsHeaders, 'Set-Cookie': authz.clearCookieHeader }
+      : corsHeaders;
     return jsonResponse(
-      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
-      403,
-      { 'Set-Cookie': lockCheck.clearCookieHeader }
+      {
+        ok: false,
+        error: errCode,
+        ...(authz.reason ? { reason: authz.reason } : {}),
+        ...(authz.upstreamStatus ? { upstreamStatus: authz.upstreamStatus } : {}),
+        ...(authz.message ? { message: authz.message } : {})
+      },
+      authz.status || 403,
+      extraHeaders
     );
   }
 
-  if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
-    return jsonResponse({ ok: false, error: 'EDGE_SA_NOT_CONFIGURED' }, 503);
-  }
-
+  const emailLower = String(authz.actor?.email || '').trim().toLowerCase();
+  const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
   const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
   let saToken;
   try {
     saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
   } catch {
-    return jsonResponse({ ok: false, error: 'UPSTREAM_READ_FAILED' }, 503);
-  }
-
-  // 2. Real-time Firestore RBAC check (isSuperAdmin || design_media || edit_hotel_sync)
-  if (verified.isSuperAdmin !== true && emailLower !== SUPER_ADMIN_EMAIL) {
-    let adminRes;
-    try {
-      adminRes = await fetcher(`${fsBase}/portal_admins/${encodeURIComponent(emailLower)}`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${saToken}` }
-      });
-    } catch {
-      return jsonResponse({ ok: false, error: 'UPSTREAM_READ_FAILED' }, 503);
-    }
-    if (adminRes.status === 404) {
-      return jsonResponse({ ok: false, error: 'FORBIDDEN_HOTEL_MEDIA' }, 403);
-    }
-    if (!adminRes.ok) {
-      return jsonResponse({ ok: false, error: 'UPSTREAM_READ_FAILED', upstreamStatus: adminRes.status }, 503);
-    }
-    const adminDoc = parseFirestoreDoc(await adminRes.json().catch(() => null));
-    if (!hasHotelMediaPerm(adminDoc)) {
-      return jsonResponse({ ok: false, error: 'FORBIDDEN_HOTEL_MEDIA' }, 403);
-    }
+    return jsonResponse({ ok: false, error: 'UPSTREAM_READ_FAILED' }, 503, corsHeaders);
   }
 
   // 3. Parse & validate request body

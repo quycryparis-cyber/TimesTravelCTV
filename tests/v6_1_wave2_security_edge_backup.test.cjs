@@ -248,19 +248,25 @@ test('v6.1 Wave 2: /api/submit-ticket enforces 8KB cap & 5 req/10m anti-spam + /
   }
 
   // Dual media-upload: tests both 0-card gdrive & R2 dual driver!
+  // Updated per The 20 #8 P0: strict RS256 + portal_admins RBAC on media-upload.js
   const sampleDataUrl = 'data:image/webp;base64,' + Buffer.from('RIFFxxxxWEBP').toString('base64');
   let r2PutKey = null;
   const r2Res = await mediaPost({
     request: new Request('https://ctv.timestravel.vn/api/media-upload', {
       method: 'POST',
-      headers: { Authorization: 'Bearer tok', 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Bearer h.p.s', 'Content-Type': 'application/json' },
       body: JSON.stringify({ dataUrl: sampleDataUrl, folder: 'banners', fileName: 'hero' })
     }),
     env: {
+      FIREBASE_PROJECT_ID: 'timestravelctv',
+      FB_SA_CLIENT_EMAIL: 'edge@timestravelctv.iam.gserviceaccount.com',
+      FB_SA_PRIVATE_KEY: privateKey,
       MEDIA_DRIVER: 'r2',
       R2_PUBLIC_BASE: 'https://media.timestravel.vn',
       TT_MEDIA_R2: { put: async (k) => { r2PutKey = k; } }
-    }
+    },
+    fetcher: mockFetcher,
+    verifyFn: async () => ({ uid: 'u-sa', email: 'book.timestravel@gmail.com', isSuperAdmin: true, iat: Math.floor(Date.now() / 1000) })
   });
   assert.equal(r2Res.status, 200);
   const r2Json = await r2Res.json();

@@ -110,11 +110,12 @@ test('v6.5 MediaEdge: CSP media-src/frame-src, GIF Edge upload & Byte-Level Anim
   assert.equal(isAnimatedImageBuffer(vp8xStatic), false);
 
   // Edge /api/media-upload accepts image/gif
+  // Updated per The 20 #8 P0: strict RS256 + portal_admins RBAC on media-upload.js
   const { onRequestPost } = await import('../functions/api/media-upload.js');
   let putKey = '';
   const req = new Request('https://ctv.timestravel.vn/api/media-upload', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fake-token' },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer h.p.s' },
     body: JSON.stringify({
       dataUrl: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
       fileName: 'promo-banner',
@@ -127,7 +128,9 @@ test('v6.5 MediaEdge: CSP media-src/frame-src, GIF Edge upload & Byte-Level Anim
       MEDIA_DRIVER: 'r2',
       R2_PUBLIC_BASE: 'https://media.timestravel.vn',
       TT_MEDIA_R2: { async put(k) { putKey = k; } }
-    }
+    },
+    verifyFn: async () => ({ uid: 'u-sa', email: 'book.timestravel@gmail.com', isSuperAdmin: true }),
+    loadAdminFn: async () => ({ active: true, staffRole: 'super_admin' })
   });
   const json = await res.json();
   assert.equal(res.status, 200);
