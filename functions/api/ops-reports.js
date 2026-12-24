@@ -34,7 +34,17 @@ import {
   getVnDateParts,
   sanitizeOpsText,
   isOrderExcludedFromReporting,
-  computeActiveOrderMetricsForReporting
+  computeActiveOrderMetricsForReporting,
+  DASHBOARD_SMART_ROLES,
+  DASHBOARD_MULTI_PERIOD_DEFAULTS,
+  resolveSmartDashboardRole,
+  formatKpiStatusLabel,
+  RECONCILE_SPECIAL_SCENARIOS,
+  classifyReconcileSpecialScenario,
+  COMMIT_POOL_CONTRIBUTION_MODES,
+  COMMIT_POOL_SHEET_PLAN_B,
+  SUPPLIER_FUND_RECORD_KINDS,
+  computeCommitPoolCashflowImpact
 } from '../_lib/opsSchema.js';
 import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
 import { isOrderHasCodeUnreturned } from '../_lib/opsPolicyGuards.js';
@@ -1506,6 +1516,7 @@ function normalizeKpiTargetsToMap(rawTargets, fallbackYm = '') {
     const rec = rawVal && typeof rawVal === 'object' ? rawVal : { kpiTargetVnd: rawVal, targetProfitVnd: rawVal };
     const pickKpi = () => {
       if (rec.kpiTargetVnd !== undefined && rec.kpiTargetVnd !== null && String(rec.kpiTargetVnd).trim() !== '') return rec.kpiTargetVnd;
+      if (rec.targetVnd !== undefined && rec.targetVnd !== null && String(rec.targetVnd).trim() !== '') return rec.targetVnd;
       if (rec.targetProfitVnd !== undefined && rec.targetProfitVnd !== null && String(rec.targetProfitVnd).trim() !== '') return rec.targetProfitVnd;
       if (Number(rec.targetProfit) > 0) return rec.targetProfit;
       if (Number(rec.targetRevenue) > 0) return rec.targetRevenue;
@@ -1519,14 +1530,17 @@ function normalizeKpiTargetsToMap(rawTargets, fallbackYm = '') {
     const targetOrdersCount = hasOrders ? Math.max(0, Math.round(Number(rawOrders))) : null;
     if (kpiVal === null && targetOrdersCount === null) continue;
     const branchCode = formatCanonicalBranchCode(rec.branchCode || rec.branch || '') || sanitizeOpsText(rec.branchCode || '', 24).toUpperCase();
+    const resolvedYm = String(rec.periodYm || rec.ym || fallbackYm || '').trim();
     out[sid] = {
-      ym: String(rec.ym || fallbackYm || '').trim(),
+      ym: resolvedYm,
+      periodYm: resolvedYm,
       staffId: sid,
       staffName: sanitizeOpsText(rec.staffName || '', 80),
       staffEmail: sanitizeOpsText(rec.staffEmail || '', 120).toLowerCase(),
       branchCode,
       branch: sanitizeOpsText(rec.branch || branchCode || '', 40),
       kpiTargetVnd: kpiVal,
+      targetVnd: kpiVal,
       targetProfitVnd: kpiVal,
       targetOrdersCount,
       note: sanitizeOpsText(rec.note || '', 200)
@@ -1888,7 +1902,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
   const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (personaBlock) return personaBlock;
 
-  if (!actor.isSuperAdmin && !actor.isManager && !actor.isAccountant) {
+  if (!actor.isSuperAdmin && !actor.isManager && !actor.isAccountant && !actor.isAdmin) {
     return jsonResponse(
       { ok: false, error: 'KPI_FORBIDDEN', message: 'Chi Quan ly, Ke toan hoac SuperAdmin moi duoc giao chi tieu KPI.' },
       403,
@@ -1899,20 +1913,38 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
-  const ym = normalizeYm(body?.ym || body?.month);
+  const ym = normalizeYm(body?.periodYm || body?.ym || body?.month);
   const docId = cleanOpsDocId(`${targetEnv}_${ym}`, 48);
-  const isCompanyScope = Boolean(actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches);
+  const isCompanyScope = Boolean(actor.isSuperAdmin || actor.isAccountant || actor.isAdmin || actor.canViewAllBranches);
   const mgrBranch = (!isCompanyScope && actor.isManager)
     ? formatCanonicalBranchCode(actor.branchCode || actor.branch || '')
     : '';
 
   const rawInput = body?.targets;
   const normalizedTargets = {};
-  const entries = Array.isArray(rawInput)
-    ? rawInput
-    : (rawInput && typeof rawInput === 'object'
-      ? Object.entries(rawInput).map(([k, v]) => ({ staffId: k, ...(v && typeof v === 'object' ? v : { kpiTargetVnd: v, targetProfitVnd: v }) }))
-      : []);
+  let entries = [];
+  if (Array.isArray(rawInput)) {
+    entries = rawInput;
+  } else if (rawInput && typeof rawInput === 'object') {
+    entries = Object.entries(rawInput).map(([k, v]) => ({
+      staffId: k,
+      ...(v && typeof v === 'object' ? v : { kpiTargetVnd: v, targetVnd: v, targetProfitVnd: v })
+    }));
+  } else if (body?.staffId) {
+    entries = [{
+      staffId: body.staffId,
+      staffName: body.staffName || '',
+      staffEmail: body.staffEmail || '',
+      branch: body.branch || '',
+      branchCode: body.branchCode || body.branch || '',
+      periodYm: ym,
+      targetVnd: body.targetVnd,
+      kpiTargetVnd: body.kpiTargetVnd,
+      targetProfitVnd: body.targetProfitVnd,
+      targetOrdersCount: body.targetOrdersCount,
+      note: body.note || ''
+    }];
+  }
 
   for (const item of entries) {
     // Strictly preserve leading zeros in staffId (e.g. '003', '012', 'NV001')
@@ -1920,7 +1952,9 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     if (!staffId) continue;
     const rawKpi = item?.kpiTargetVnd !== undefined && item?.kpiTargetVnd !== null && String(item.kpiTargetVnd).trim() !== ''
       ? item.kpiTargetVnd
-      : item?.targetProfitVnd;
+      : (item?.targetVnd !== undefined && item?.targetVnd !== null && String(item.targetVnd).trim() !== ''
+        ? item.targetVnd
+        : item?.targetProfitVnd);
     const hasKpi = rawKpi !== '' && rawKpi !== null && rawKpi !== undefined;
     const parsedKpi = hasKpi ? Number(String(rawKpi).replace(/[.,\sđvnd]/gi, '')) : NaN;
     const kpiVal = hasKpi && Number.isFinite(parsedKpi) && parsedKpi > 0 ? Math.round(parsedKpi) : null;
@@ -1934,12 +1968,14 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
 
     normalizedTargets[staffId] = {
       ym,
+      periodYm: ym,
       staffId,
       staffName: sanitizeOpsText(item?.staffName || '', 80),
       staffEmail: sanitizeOpsText(item?.staffEmail || '', 120).toLowerCase(),
       branchCode: itemBranch,
       branch: sanitizeOpsText(item?.branch || itemBranch || '', 40),
       kpiTargetVnd: kpiVal,
+      targetVnd: kpiVal,
       targetProfitVnd: kpiVal,
       targetOrdersCount,
       note: sanitizeOpsText(item?.note || '', 200)
@@ -1964,6 +2000,9 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
         }
       }
       Object.assign(finalTargets, normalizedTargets);
+    } else if (!rawInput && body?.staffId) {
+      // Single-row upsert merges cleanly into existing targets for that periodYm
+      finalTargets = { ...prevTargets, ...normalizedTargets };
     }
 
     const doc = {
@@ -1971,6 +2010,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
       docId,
       dataEnv: targetEnv,
       ym,
+      periodYm: ym,
       targets: finalTargets,
       targetCount: Object.keys(finalTargets).length,
       updatedBy: actor.email,
@@ -1984,7 +2024,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
       entityType: 'kpi_targets',
       entityId: docId,
       dataEnv: targetEnv,
-      detail: { ym, staffCount: Object.keys(finalTargets).length, branchFilter: mgrBranch }
+      detail: { ym, periodYm: ym, staffCount: Object.keys(finalTargets).length, branchFilter: mgrBranch }
     });
     return doc;
   }, { fetcher });
@@ -1993,6 +2033,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     ok: true,
     dataEnv: targetEnv,
     ym,
+    periodYm: ym,
     docId,
     targets: saved.targets,
     targetCount: Object.keys(saved.targets || {}).length,
@@ -4000,6 +4041,7 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     voucherRows,
     fundLedgerRows,
     salesPointsRows,
+    supplierCommitRows,
     reserveCfgSnap,
     directorMetaSnap
   ] = await Promise.all([
@@ -4012,6 +4054,9 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
       : Promise.resolve([]),
     perms.canViewFinancialColumns
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.SALES_POINTS_LEDGER, fetcher, 3, 300).catch(() => [])
+      : Promise.resolve([]),
+    perms.canViewFinancialColumns
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, fetcher, 2, 200).catch(() => [])
       : Promise.resolve([]),
     perms.canViewFinancialColumns
       ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, reserveCfgDocId, fetcher).catch(() => null)
@@ -4110,22 +4155,101 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     }
   }
 
-  // 3. Vouchers -> Groups 2..7 + accountGroupBreakdown (explicitly keeping COMMISSIONS separate from MARKETING & excluding RESERVE_FUND from accounting profit)
+  // 3. Vouchers -> Groups 2..7 + accountGroupBreakdown + 5 Special Scenarios (v6.8.38)
   const confirmedVouchersInPeriod = [];
   let marketingVouchersVnd = 0;
   let commissionsTotalVnd = 0;
   let operatingExpenseExclReserve = 0;
 
+  const specialScenarioBuckets = {};
+  const specialScenarioDefs = [
+    RECONCILE_SPECIAL_SCENARIOS.BANK_INTEREST,
+    RECONCILE_SPECIAL_SCENARIOS.SUPPLIER_REFUND,
+    RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND,
+    RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER,
+    RECONCILE_SPECIAL_SCENARIOS.NON_ORDER_SERVICE_FEE
+  ];
+  for (const scCode of specialScenarioDefs) {
+    const meta = classifyReconcileSpecialScenario(scCode);
+    specialScenarioBuckets[scCode] = {
+      code: scCode,
+      label: meta?.label || scCode,
+      accountingBucket: meta?.accountingBucket || '',
+      accountingBucketLabel: meta?.accountingBucketLabel || '',
+      isPendingSettlement: scCode === RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND,
+      isCashflowNeutral: scCode === RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER,
+      totalInVnd: 0,
+      totalOutVnd: 0,
+      netVnd: 0,
+      count: 0,
+      byOffice: makeEmptyFiveColRow()
+    };
+  }
+
+  const recordSpecialScenario = (scenarioMeta, direction, amount, colKey) => {
+    if (!scenarioMeta || !specialScenarioBuckets[scenarioMeta.code]) return;
+    const amt = Math.max(0, Math.round(Number(amount) || 0));
+    if (amt <= 0) return;
+    const bucket = specialScenarioBuckets[scenarioMeta.code];
+    const isOut = String(direction || 'IN').trim().toUpperCase() === 'OUT';
+    if (isOut) bucket.totalOutVnd += amt;
+    else bucket.totalInVnd += amt;
+    bucket.netVnd = bucket.totalInVnd - bucket.totalOutVnd;
+    bucket.count += 1;
+    addToFiveColRow(bucket.byOffice, colKey, isOut ? -amt : amt);
+  };
+
   if (perms.canViewFinancialColumns) {
     for (const row of voucherRows) {
       const v = { voucherId: row.id, ...(row?.data || {}) };
       const recEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
-      if (recEnv !== targetEnv || v.status === 'voided') continue;
-      if (isFundTransferVoucher(v) || isPendingReceiptVoucher(v)) continue;
+      if (recEnv !== targetEnv || v.status === 'voided' || v.isCancelled === true || v.isDeleted === true) continue;
+      if (isPendingReceiptVoucher(v)) continue;
       if (v.adjustmentKind === 'PERIOD_ADJUSTMENT' && v.status !== 'APPROVED') continue;
 
       const effectiveAmt = resolveVoucherAmountForPeriod2027(v, period);
       if (effectiveAmt <= 0) continue;
+
+      const colKey = mapBranchTo2027Col(v.branchOffice || v.branchCode || v.branch || '');
+      const vt = normalizeVoucherType(v.voucherType);
+      const vDirection = vt === VOUCHER_TYPES.PAYMENT ? 'OUT' : 'IN';
+
+      // Internal fund moves (CQ / cash internal transfer) are recorded in CASH_INTERNAL_TRANSFER (cashflow-neutral) and excluded from PnL
+      if (isFundTransferVoucher(v)) {
+        recordSpecialScenario(
+          classifyReconcileSpecialScenario(RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER),
+          vDirection,
+          effectiveAmt,
+          colKey
+        );
+        continue;
+      }
+
+      // Direct-to-supplier Commit Pool contributions NEVER create company bank statement cashflow
+      if (String(v.contributionMode || '').trim().toUpperCase() === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER) {
+        continue;
+      }
+
+      const rawScenarioInput = v.specialScenario
+        || v.reconcileScenario
+        || v.specialScenarioCode
+        || v.category30
+        || v.businessCategory
+        || '';
+      const scenarioMeta = classifyReconcileSpecialScenario(rawScenarioInput)
+        || (v.note ? classifyReconcileSpecialScenario(v.note) : null);
+
+      if (scenarioMeta) {
+        recordSpecialScenario(scenarioMeta, vDirection, effectiveAmt, colKey);
+        // OVERPAYMENT_MISDIRECTED_REFUND stays strictly isolated in PENDING_SETTLEMENT ('Tiền chờ xử lý')
+        if (scenarioMeta.code === RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND) {
+          continue;
+        }
+        if (scenarioMeta.code === RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER) {
+          continue;
+        }
+      }
+
       confirmedVouchersInPeriod.push(v);
 
       const cat30Id = resolveCategory30IdForReport(v);
@@ -4133,7 +4257,6 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
       // Reserve fund vouchers NEVER affect accounting profit or 1% Lan Anh commission
       if (cat30Id === 'QUY_DU_PHONG') continue;
 
-      const colKey = mapBranchTo2027Col(v.branchOffice || v.branch || '');
       if (cat30Id === 'HOA_HONG_SALES_CTV') {
         commissionsTotalVnd += effectiveAmt;
         addToFiveColRow(groupRowsMap.get('COMMISSIONS').actual, colKey, effectiveAmt);
@@ -4151,13 +4274,91 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
       if (targetGroupId && targetGroupId !== 'REVENUE_AND_GROSS_PROFIT') {
         addToFiveColRow(groupRowsMap.get(targetGroupId).actual, colKey, effectiveAmt);
         if (['PAYROLL_AND_INSURANCE', 'OFFICE_AND_OPERATIONS', 'FINANCE_TAX_AND_OTHER'].includes(targetGroupId)) {
-          const vt = normalizeVoucherType(v.voucherType);
           if (vt === VOUCHER_TYPES.PAYMENT) {
             operatingExpenseExclReserve += effectiveAmt;
           }
         }
       }
     }
+  }
+
+  // 3b. Shared Commit Pool Plan B summary (DIRECT_TO_SUPPLIER produces 0 virtual company cashflow; AJ:AM preserved)
+  let commitPoolPlanBSummary = null;
+  if (perms.canViewFinancialColumns) {
+    let contractsCount = 0;
+    let contributionsCount = 0;
+    let viaCompanyBankVnd = 0;
+    let viaCompanyBankCount = 0;
+    let directToSupplierVnd = 0;
+    let directToSupplierCount = 0;
+    let companyCashflowVnd = 0;
+    let supplierLedgerVnd = 0;
+    const seenContributionIds = new Set();
+
+    const ingestCommitContribution = (c, fallbackDate = '') => {
+      if (!c || typeof c !== 'object') return;
+      if (c.status === 'voided' || c.status === 'cancelled' || c.isDeleted === true) return;
+      const cid = String(c.contributionId || c.ledgerEntryId || c.id || '').trim();
+      if (cid) {
+        if (seenContributionIds.has(cid)) return;
+        seenContributionIds.add(cid);
+      }
+      const cDate = toVnIsoDate(c.contributionDate || c.entryDate || c.txDate || c.createdAt || fallbackDate || '');
+      if (period && period.periodType !== 'all' && cDate && !matchesPeriod(cDate, period)) return;
+      const amt = Math.max(0, Math.round(Number(c.amountVnd ?? c.amount) || 0));
+      if (amt <= 0) return;
+      const mode = String(c.contributionMode || COMMIT_POOL_CONTRIBUTION_MODES.VIA_COMPANY_BANK).trim().toUpperCase();
+      const impact = computeCommitPoolCashflowImpact(mode, amt);
+      contributionsCount += 1;
+      companyCashflowVnd += impact.companyCashflowVnd;
+      supplierLedgerVnd += impact.supplierLedgerVnd;
+      if (mode === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER) {
+        directToSupplierVnd += amt;
+        directToSupplierCount += 1;
+      } else {
+        viaCompanyBankVnd += amt;
+        viaCompanyBankCount += 1;
+      }
+    };
+
+    for (const row of supplierCommitRows) {
+      const d = row?.data || {};
+      const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+      if (recEnv !== targetEnv || d.isDeleted === true || d.status === 'voided') continue;
+      const isPool = d.recordKind === SUPPLIER_FUND_RECORD_KINDS.COMMIT_CONTRACT
+        || d.contractKind === 'SHARED_COMMIT_POOL'
+        || Array.isArray(d.contributions);
+      if (!isPool) continue;
+      contractsCount += 1;
+      for (const c of (Array.isArray(d.contributions) ? d.contributions : [])) {
+        ingestCommitContribution(c, d.contractDate || d.createdAt || '');
+      }
+    }
+
+    for (const row of fundLedgerRows) {
+      const d = row?.data || {};
+      const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+      if (recEnv !== targetEnv || d.isDeleted === true || String(d.status || 'active').toLowerCase() === 'voided') continue;
+      const isContrib = d.recordKind === SUPPLIER_FUND_RECORD_KINDS.COMMIT_CONTRIBUTION
+        || String(d.ledgerType || '').toUpperCase() === 'COMMIT_POOL_CONTRIBUTION';
+      if (!isContrib) continue;
+      ingestCommitContribution({ contributionId: d.contributionId || d.ledgerEntryId || row.id, ...d });
+    }
+
+    commitPoolPlanBSummary = {
+      sheetPlan: COMMIT_POOL_SHEET_PLAN_B,
+      mode: COMMIT_POOL_SHEET_PLAN_B.mode,
+      reserveFundColumnsPreserved: COMMIT_POOL_SHEET_PLAN_B.reserveFundColumnsPreserved,
+      contractsCount,
+      contributionsCount,
+      viaCompanyBankVnd,
+      viaCompanyBankCount,
+      directToSupplierVnd,
+      directToSupplierCount,
+      companyCashflowVnd,
+      supplierLedgerVnd,
+      directToSupplierVirtualCashflowVnd: 0
+    };
   }
 
   // 4. Reserve Fund (5 DP codes) — strictly read-only management block, EXCLUDED from accounting profit & 1% Lan Anh commission
@@ -4287,6 +4488,16 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     ? buildAccountGroupBreakdown(confirmedVouchersInPeriod)
     : null;
 
+  const specialScenariosSummary = perms.canViewFinancialColumns
+    ? {
+        byScenario: specialScenarioBuckets,
+        pendingSettlementVnd: specialScenarioBuckets[RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND].netVnd,
+        pendingSettlementLabel: 'Tiền chờ xử lý',
+        internalTransferExcludedFromPnl: true,
+        overpaymentSeparatedFromSupplierRefund: true
+      }
+    : null;
+
   return jsonResponse({
     ok: true,
     readOnly: true,
@@ -4296,6 +4507,7 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     period,
     specVersion: REPORT_2027_7GROUPS_5COLS_SPEC.version,
     formulaStatus: 'PENDING_LAN_ANH_CONFIRMATION',
+    formulaApprovalStatus: 'PENDING_ACCOUNTANT_SIGN_OFF',
     marketingExcludesCommissions: true,
     reserveExcludedFromProfitAndLanAnh: true,
     columns: REPORT_2027_7GROUPS_5COLS_SPEC.columns,
@@ -4316,8 +4528,1170 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     accountingProfitSummary,
     reserveFundsSummary,
     directorDebtSummary,
-    accountGroupBreakdown
+    accountGroupBreakdown,
+    specialScenariosSummary,
+    commitPoolPlanBSummary
   }, 200, corsHeaders);
+}
+
+/* ==================== v6.8.38 (#5): SMART DASHBOARD 3-ROLE + MULTI-PERIOD + SINGLE-SOURCE KPI ==================== */
+
+function lastDayOfMonthIso(yyyy, mm) {
+  const y = Number(yyyy);
+  const m = Number(mm);
+  const d = new Date(Date.UTC(y, m, 0));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+function shiftMonthYm(yyyy, mm, deltaMonths) {
+  const d = new Date(Date.UTC(Number(yyyy), Number(mm) - 1 + Number(deltaMonths), 1));
+  const ny = d.getUTCFullYear();
+  const nm = d.getUTCMonth() + 1;
+  return {
+    yyyy: ny,
+    mm: nm,
+    ym: `${ny}-${String(nm).padStart(2, '0')}`
+  };
+}
+
+function isSmartOrderCancelledOrDeleted(order) {
+  if (!order || typeof order !== 'object') return true;
+  if (order.isDeleted === true) return true;
+  if (order.isCancelled === true) return true;
+  const st = String(order.status || '').trim().toLowerCase();
+  return st === 'cancelled' || st === 'deleted';
+}
+
+function extractSmartOrderActiveFinancials(order, itemsByOrder = null) {
+  const code = String(order.orderCode || '').trim().toUpperCase();
+  const rawItems = (itemsByOrder instanceof Map && code && itemsByOrder.get(code))
+    || (itemsByOrder && typeof itemsByOrder === 'object' && !Array.isArray(itemsByOrder) && code && itemsByOrder[code])
+    || (Array.isArray(order.items) ? order.items : []);
+
+  const hasCancelledItem = Array.isArray(rawItems) && rawItems.some((it) => {
+    if (!it || typeof it !== 'object') return false;
+    if (it.isCancelled === true || it.isDeleted === true) return true;
+    const itSt = String(it.itemStatus || it.status || '').trim().toLowerCase();
+    return itSt === 'cancelled' || itSt === 'deleted';
+  });
+
+  const isPartial = String(order.status || '').trim().toLowerCase() === 'partially_cancelled' || hasCancelledItem;
+
+  if (isPartial && Array.isArray(rawItems) && rawItems.length > 0) {
+    const activeItems = rawItems.filter((it) => {
+      if (!it || typeof it !== 'object') return false;
+      if (it.isCancelled === true || it.isDeleted === true) return false;
+      const itSt = String(it.itemStatus || it.status || '').trim().toLowerCase();
+      return itSt !== 'cancelled' && itSt !== 'deleted';
+    });
+    const normActive = normalizeItemsForReporting(activeItems);
+    const hasSellOnItems = normActive.some((it) => Number(it.lineSellTotal || 0) > 0);
+    const hasNetOnItems = normActive.some((it) => Number(it.itemNetTotal ?? it.lineNetTotal ?? it.netTotal ?? 0) > 0);
+    const activeRev = hasSellOnItems
+      ? normActive.reduce((s, it) => s + Math.max(0, Math.round(Number(it.lineSellTotal) || 0)), 0)
+      : Math.max(0, Math.round(Number(order.totalReceivable ?? order.revenueVnd ?? 0) || 0));
+    const activeNet = hasNetOnItems
+      ? normActive.reduce((s, it) => s + Math.max(0, Math.round(Number(it.itemNetTotal ?? it.lineNetTotal ?? it.netTotal) || 0)), 0)
+      : Math.max(0, Math.round(Number(order.totalNet ?? order.totalPayable ?? order.costVnd ?? 0) || 0));
+    const activePayable = hasNetOnItems ? activeNet : Math.max(0, Math.round(Number(order.totalPayable ?? activeNet) || 0));
+    const hasMissingNet = Number(order.netMissingCount || 0) > 0 && !hasNetOnItems;
+    const activeProfit = hasMissingNet ? null : (activeRev - activeNet);
+    return {
+      revenueVnd: activeRev,
+      netVnd: activeNet,
+      payableVnd: activePayable,
+      orderProfitVnd: activeProfit,
+      hasMissingNet
+    };
+  }
+
+  const revenueVnd = Math.max(0, Math.round(Number(order.totalReceivable ?? order.revenueVnd ?? order.totalSell ?? 0) || 0));
+  const rawNet = order.totalNet ?? order.costVnd ?? order.totalPayable;
+  const hasMissingNet = Number(order.netMissingCount || 0) > 0
+    || (rawNet === undefined && (order.orderProfit === null || order.orderProfit === undefined));
+  const netVnd = hasMissingNet ? 0 : Math.max(0, Math.round(Number(rawNet) || 0));
+  const payableVnd = Math.max(0, Math.round(Number(order.totalPayable ?? netVnd) || 0));
+  let orderProfitVnd = null;
+  if (!hasMissingNet) {
+    orderProfitVnd = (order.orderProfit !== null && order.orderProfit !== undefined)
+      ? Math.round(Number(order.orderProfit) || 0)
+      : (revenueVnd - netVnd);
+  }
+  return {
+    revenueVnd,
+    netVnd,
+    payableVnd,
+    orderProfitVnd,
+    hasMissingNet
+  };
+}
+
+function resolveSmartDashboardFilters(rawFilters = {}, nowMs = Date.now()) {
+  const f = rawFilters && typeof rawFilters === 'object' ? rawFilters : {};
+  const vnNow = getVnDateParts(nowMs);
+
+  let dateFrom = normalizeIsoDate(f.dateFrom || f.fromIso || f.fromDate || '');
+  let dateTo = normalizeIsoDate(f.dateTo || f.toIso || f.toDate || '');
+  const rawPeriod = String(f.period || f.periodMode || f.mode || '').trim();
+  const periodLower = rawPeriod.toLowerCase();
+  const explicitYm = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(f.periodYm || f.ym || f.month || '').trim())
+    ? String(f.periodYm || f.ym || f.month || '').trim()
+    : '';
+
+  let period = rawPeriod || (dateFrom && dateTo ? 'custom' : (explicitYm || 'this_month'));
+
+  if (!dateFrom || !dateTo) {
+    if (periodLower === 'all') {
+      dateFrom = '';
+      dateTo = '';
+      period = 'all';
+    } else if (/^\d{4}-(0[1-9]|1[0-2])$/.test(rawPeriod)) {
+      const y = Number(rawPeriod.slice(0, 4));
+      const m = Number(rawPeriod.slice(5, 7));
+      dateFrom = `${rawPeriod}-01`;
+      dateTo = lastDayOfMonthIso(y, m);
+      period = rawPeriod;
+    } else if (/^(\d{4})-Q([1-4])$/i.test(rawPeriod)) {
+      const mq = /^(\d{4})-Q([1-4])$/i.exec(rawPeriod);
+      const y = Number(mq[1]);
+      const q = Number(mq[2]);
+      const mStart = (q - 1) * 3 + 1;
+      const mEnd = mStart + 2;
+      dateFrom = `${y}-${String(mStart).padStart(2, '0')}-01`;
+      dateTo = lastDayOfMonthIso(y, mEnd);
+      period = `${y}-Q${q}`;
+    } else if (/^\d{4}$/.test(rawPeriod)) {
+      dateFrom = `${rawPeriod}-01-01`;
+      dateTo = `${rawPeriod}-12-31`;
+      period = rawPeriod;
+    } else if (periodLower === 'today') {
+      dateFrom = vnNow.isoDate;
+      dateTo = vnNow.isoDate;
+      period = 'today';
+    } else if (periodLower === 'last_month') {
+      const prev = shiftMonthYm(vnNow.yyyy, Number(vnNow.mm), -1);
+      dateFrom = `${prev.ym}-01`;
+      dateTo = lastDayOfMonthIso(prev.yyyy, prev.mm);
+      period = 'last_month';
+    } else if (periodLower === 'this_quarter') {
+      const q = Math.floor((Number(vnNow.mm) - 1) / 3) + 1;
+      const mStart = (q - 1) * 3 + 1;
+      const mEnd = mStart + 2;
+      dateFrom = `${vnNow.yyyy}-${String(mStart).padStart(2, '0')}-01`;
+      dateTo = lastDayOfMonthIso(vnNow.yyyy, mEnd);
+      period = 'this_quarter';
+    } else if (periodLower === 'this_year') {
+      dateFrom = `${vnNow.yyyy}-01-01`;
+      dateTo = `${vnNow.yyyy}-12-31`;
+      period = 'this_year';
+    } else if (explicitYm) {
+      const y = Number(explicitYm.slice(0, 4));
+      const m = Number(explicitYm.slice(5, 7));
+      dateFrom = `${explicitYm}-01`;
+      dateTo = lastDayOfMonthIso(y, m);
+      period = explicitYm;
+    } else {
+      dateFrom = `${vnNow.ym}-01`;
+      dateTo = lastDayOfMonthIso(vnNow.yyyy, Number(vnNow.mm));
+      period = 'this_month';
+    }
+  }
+
+  if (dateFrom && dateTo && dateFrom > dateTo) {
+    const tmp = dateFrom;
+    dateFrom = dateTo;
+    dateTo = tmp;
+  }
+
+  const periodYm = explicitYm || (dateTo ? dateTo.slice(0, 7) : vnNow.ym);
+  const branch = formatCanonicalBranchCode(f.branch || f.branchCode || '');
+  const rawFundGrp = String(f.fundAccountGroup || f.accountGroup || '').trim();
+  const fundAccountGroup = rawFundGrp ? resolveReportAccountGroupKey({ fundAccountGroup: rawFundGrp }) : '';
+
+  const rawGran = String(f.chartGranularity || DASHBOARD_MULTI_PERIOD_DEFAULTS.granularity).trim().toLowerCase();
+  const chartGranularity = ['day', 'month', 'year'].includes(rawGran)
+    ? rawGran
+    : DASHBOARD_MULTI_PERIOD_DEFAULTS.granularity;
+  const maxForGran = Number(DASHBOARD_MULTI_PERIOD_DEFAULTS.maxCount[chartGranularity]) || 12;
+  const defaultForGran = chartGranularity === 'month'
+    ? DASHBOARD_MULTI_PERIOD_DEFAULTS.count
+    : (chartGranularity === 'day' ? 7 : 3);
+  const parsedPeriods = Number(f.chartPeriods);
+  const chartPeriods = Number.isFinite(parsedPeriods) && parsedPeriods >= 1
+    ? Math.min(maxForGran, Math.max(1, Math.floor(parsedPeriods)))
+    : defaultForGran;
+
+  return {
+    period,
+    periodYm,
+    dateFrom,
+    dateTo,
+    branch,
+    fundAccountGroup,
+    chartGranularity,
+    chartPeriods,
+    maxChartPeriods: maxForGran
+  };
+}
+
+function isOrderOwnedBySalesActor(order, actorEmail, actorStaffId) {
+  const oEmail = String(order.salesEmail || order.createdByEmail || order.createdBy || '').trim().toLowerCase();
+  const oSid = sanitizeOpsText(order.salesStaffId || '', 24).toUpperCase();
+  if (actorEmail && oEmail && oEmail === actorEmail) return true;
+  if (actorStaffId && oSid && oSid === actorStaffId) return true;
+  return false;
+}
+
+function normalizeSmartKpiLookupEntries(kpiTargets, periodYm) {
+  const list = [];
+  if (Array.isArray(kpiTargets)) {
+    for (const item of kpiTargets) {
+      if (!item || typeof item !== 'object') continue;
+      const sid = String(item.staffId || '').trim().toUpperCase();
+      if (!sid) continue;
+      const rawVal = item.kpiTargetVnd ?? item.targetVnd ?? item.targetProfitVnd;
+      const numVal = rawVal !== null && rawVal !== undefined && String(rawVal).trim() !== ''
+        ? Number(String(rawVal).replace(/[.,\sđvnd]/gi, ''))
+        : NaN;
+      if (!Number.isFinite(numVal) || numVal <= 0) continue;
+      list.push({
+        staffId: sid,
+        staffEmail: String(item.staffEmail || '').trim().toLowerCase(),
+        branchCode: formatCanonicalBranchCode(item.branchCode || item.branch || ''),
+        periodYm: String(item.periodYm || item.ym || periodYm || '').trim(),
+        kpiTargetVnd: Math.round(numVal)
+      });
+    }
+    return list;
+  }
+  if (kpiTargets && typeof kpiTargets === 'object') {
+    const inner = (kpiTargets.targets && typeof kpiTargets.targets === 'object') ? kpiTargets.targets : kpiTargets;
+    const docYm = String(kpiTargets.periodYm || kpiTargets.ym || periodYm || '').trim();
+    if (Array.isArray(inner)) {
+      return normalizeSmartKpiLookupEntries(inner, docYm);
+    }
+    for (const [k, v] of Object.entries(inner)) {
+      if (!v || typeof v !== 'object') {
+        const num = Number(v);
+        if (Number.isFinite(num) && num > 0) {
+          list.push({
+            staffId: String(k || '').trim().toUpperCase(),
+            staffEmail: '',
+            branchCode: '',
+            periodYm: docYm,
+            kpiTargetVnd: Math.round(num)
+          });
+        }
+        continue;
+      }
+      const sid = String(v.staffId || k || '').trim().toUpperCase();
+      if (!sid) continue;
+      const rawVal = v.kpiTargetVnd ?? v.targetVnd ?? v.targetProfitVnd;
+      const numVal = rawVal !== null && rawVal !== undefined && String(rawVal).trim() !== ''
+        ? Number(String(rawVal).replace(/[.,\sđvnd]/gi, ''))
+        : NaN;
+      if (!Number.isFinite(numVal) || numVal <= 0) continue;
+      list.push({
+        staffId: sid,
+        staffEmail: String(v.staffEmail || '').trim().toLowerCase(),
+        branchCode: formatCanonicalBranchCode(v.branchCode || v.branch || ''),
+        periodYm: String(v.periodYm || v.ym || docYm || '').trim(),
+        kpiTargetVnd: Math.round(numVal)
+      });
+    }
+  }
+  return list;
+}
+
+function findStrictKpiTargetVnd(kpiEntries, { staffId = '', branchCode = '', periodYm = '' } = {}) {
+  const cleanSid = String(staffId || '').trim().toUpperCase();
+  const cleanBranch = formatCanonicalBranchCode(branchCode || '');
+  const cleanYm = String(periodYm || '').trim();
+  if (!cleanSid) return null;
+
+  for (const entry of kpiEntries) {
+    if (entry.staffId !== cleanSid) continue;
+    if (cleanYm && entry.periodYm && entry.periodYm !== cleanYm) continue;
+    if (entry.branchCode && cleanBranch && entry.branchCode !== cleanBranch) continue;
+    return entry.kpiTargetVnd;
+  }
+  return null;
+}
+
+function buildMultiPeriodBuckets({ granularity, count, anchorDateIso }) {
+  const safeAnchor = normalizeIsoDate(anchorDateIso) || getVnDateParts().isoDate;
+  const anchorYear = Number(safeAnchor.slice(0, 4));
+  const anchorMonth = Number(safeAnchor.slice(5, 7));
+  const buckets = [];
+
+  if (granularity === 'day') {
+    for (let i = count - 1; i >= 0; i -= 1) {
+      const iso = addDaysIso(safeAnchor, -i);
+      const dd = iso.slice(8, 10);
+      const mm = iso.slice(5, 7);
+      buckets.push({
+        key: iso,
+        label: `${dd}/${mm}`,
+        dateFrom: iso,
+        dateTo: iso
+      });
+    }
+    return buckets;
+  }
+
+  if (granularity === 'year') {
+    for (let i = count - 1; i >= 0; i -= 1) {
+      const y = anchorYear - i;
+      buckets.push({
+        key: String(y),
+        label: String(y),
+        dateFrom: `${y}-01-01`,
+        dateTo: `${y}-12-31`
+      });
+    }
+    return buckets;
+  }
+
+  // Default: 'month' (consecutive calendar months ending at anchor month)
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const shifted = shiftMonthYm(anchorYear, anchorMonth, -i);
+    buckets.push({
+      key: shifted.ym,
+      label: `${String(shifted.mm).padStart(2, '0')}/${shifted.yyyy}`,
+      dateFrom: `${shifted.ym}-01`,
+      dateTo: lastDayOfMonthIso(shifted.yyyy, shifted.mm)
+    });
+  }
+  return buckets;
+}
+
+function isDirectorDebtVoucherOrLedger(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  if (rec.isDirectorDebt === true) return true;
+  if (String(rec.ledgerType || '').trim().toUpperCase() === 'DIRECTOR_DEBT') return true;
+  const cat30 = normalizeReconcile2027Category(rec.category30 || '');
+  if (cat30?.isDirectorDebt) return true;
+  return foldVi(rec.fundLabel || '').includes('cong no linh huy');
+}
+
+function computeCanonicalDirectorDebtRow({ fundLedgers = [], directorMeta = null, dateTo = '' } = {}) {
+  const metaPartiesRaw = Array.isArray(directorMeta?.parties) ? directorMeta.parties : [];
+  const partyMap = new Map();
+
+  for (const p of metaPartiesRaw) {
+    if (!p || typeof p !== 'object') continue;
+    const key = normalizeDirectorPartyKeyReport(p.partyKey || p.name || '');
+    if (!key) continue;
+    partyMap.set(key, {
+      partyKey: key,
+      name: sanitizeOpsText(p.name || key, 100),
+      hidden: p.hidden === true,
+      openingBalance: Math.round(Number(p.openingBalance) || 0),
+      totalPrincipalIn: 0,
+      totalPrincipalOut: 0,
+      totalInterestIn: 0,
+      totalInterestOut: 0
+    });
+  }
+
+  for (const defName of DIRECTOR_DEBT_DEFAULT_PARTIES) {
+    const key = normalizeDirectorPartyKeyReport(defName);
+    if (!partyMap.has(key)) {
+      partyMap.set(key, {
+        partyKey: key,
+        name: defName,
+        hidden: false,
+        openingBalance: 0,
+        totalPrincipalIn: 0,
+        totalPrincipalOut: 0,
+        totalInterestIn: 0,
+        totalInterestOut: 0
+      });
+    }
+  }
+
+  for (const raw of (Array.isArray(fundLedgers) ? fundLedgers : [])) {
+    const d = raw?.data ? raw.data : raw;
+    if (!d || typeof d !== 'object') continue;
+    if (d.isDeleted === true || d.isCancelled === true || String(d.status || 'active').toLowerCase() === 'voided') continue;
+    if (!isDirectorDebtVoucherOrLedger(d)) continue;
+    const entryDate = toVnIsoDate(d.entryDate || d.txDate || d.voucherDate || d.createdAt || '');
+    if (dateTo && entryDate && entryDate > dateTo) continue;
+
+    const rawParty = d.partyKey || d.directorParty || d.partyName || DIRECTOR_DEBT_DEFAULT_PARTIES[0];
+    const key = normalizeDirectorPartyKeyReport(rawParty) || normalizeDirectorPartyKeyReport(DIRECTOR_DEBT_DEFAULT_PARTIES[0]);
+    if (!partyMap.has(key)) {
+      partyMap.set(key, {
+        partyKey: key,
+        name: sanitizeOpsText(d.directorParty || d.partyName || rawParty, 100),
+        hidden: false,
+        openingBalance: 0,
+        totalPrincipalIn: 0,
+        totalPrincipalOut: 0,
+        totalInterestIn: 0,
+        totalInterestOut: 0
+      });
+    }
+    const pRec = partyMap.get(key);
+    const amt = Math.max(0, Math.round(Number(d.amountVnd ?? d.amount) || 0));
+    if (amt <= 0) continue;
+    const dir = String(d.direction || 'IN').trim().toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+    if (d.isInterest === true) {
+      if (dir === 'IN') pRec.totalInterestIn += amt;
+      else pRec.totalInterestOut += amt;
+    } else {
+      if (dir === 'IN') pRec.totalPrincipalIn += amt;
+      else pRec.totalPrincipalOut += amt;
+    }
+  }
+
+  let receivableFromDirectorVnd = 0;
+  let payableToDirectorVnd = 0;
+  let totalPrincipalIn = 0;
+  let totalPrincipalOut = 0;
+  let totalInterestIn = 0;
+  let totalInterestOut = 0;
+  let activePartiesCount = 0;
+
+  for (const pRec of partyMap.values()) {
+    const bal = computeDirectorDebtBalance(pRec);
+    totalPrincipalIn += bal.totalPrincipalIn;
+    totalPrincipalOut += bal.totalPrincipalOut;
+    totalInterestIn += bal.totalInterestIn;
+    totalInterestOut += bal.totalInterestOut;
+    if (!pRec.hidden) activePartiesCount += 1;
+    if (bal.closingBalance > 0) {
+      receivableFromDirectorVnd += bal.closingBalance;
+    } else if (bal.closingBalance < 0) {
+      payableToDirectorVnd += Math.abs(bal.closingBalance);
+    }
+  }
+
+  const netDirectorBalanceVnd = receivableFromDirectorVnd - payableToDirectorVnd;
+  return {
+    receivableFromDirectorVnd,
+    payableToDirectorVnd,
+    netDirectorBalanceVnd,
+    partiesCount: activePartiesCount || partyMap.size,
+    label: 'Công nợ Giám đốc (tách riêng)',
+    totalPrincipalIn,
+    totalPrincipalOut,
+    totalInterestIn,
+    totalInterestOut
+  };
+}
+
+/**
+ * Single canonical metric engine shared 100% identically by Founder & Accountant (and scoped cleanly for Sales).
+ * Guarantees:
+ *   - 100% cancelled order & cancelled item exclusion (tracked in cancelledExcludedCount)
+ *   - Exact Founder === Accountant parity on the same filters (period, dateFrom, dateTo, branch, fundAccountGroup)
+ *   - Director Debt strictly separated from businessDebt ({ customerReceivableVnd, supplierPayableVnd, staffAdvanceVnd })
+ *   - Negative profitVnd / orderProfitVnd preserved authentically (never clamped to 0)
+ */
+export function computeCanonicalPeriodMetrics({
+  orders = [],
+  vouchers = [],
+  fundLedgers = [],
+  directorMeta = null,
+  staffAdvances = [],
+  filters = {},
+  scope = { mode: 'company', salesEmail: '', salesStaffId: '' },
+  staffBranchByEmail = null,
+  itemsByOrder = null
+} = {}) {
+  const dateFrom = normalizeIsoDate(filters.dateFrom || '');
+  const dateTo = normalizeIsoDate(filters.dateTo || '');
+  const branchFilter = formatCanonicalBranchCode(filters.branch || filters.branchCode || '');
+  const fundAccountGroup = String(filters.fundAccountGroup || '').trim().toUpperCase();
+  const isSalesScope = scope?.mode === 'sales';
+  const salesEmail = String(scope?.salesEmail || '').trim().toLowerCase();
+  const salesStaffId = String(scope?.salesStaffId || '').trim().toUpperCase();
+
+  const matchesDateRange = (isoDate) => {
+    if (!dateFrom && !dateTo) return true;
+    if (!isoDate) return false;
+    if (dateFrom && isoDate < dateFrom) return false;
+    if (dateTo && isoDate > dateTo) return false;
+    return true;
+  };
+
+  // Pre-index active vouchers by orderCode so fundAccountGroup filtering & cashflow stay deterministic
+  const validVouchers = [];
+  const voucherGroupsByOrder = new Map();
+  const voucherInByOrder = new Map();
+  const voucherOutByOrder = new Map();
+
+  // First pass on orders to identify ALL cancelled/deleted order codes (so their vouchers are also 100% excluded)
+  const cancelledOrderCodes = new Set();
+  const orderBranchByCode = new Map();
+  const rawOrderList = (Array.isArray(orders) ? orders : []).map((raw) => (raw?.data ? { orderCode: raw.id, ...raw.data } : raw));
+
+  for (const o of rawOrderList) {
+    if (!o || typeof o !== 'object') continue;
+    const code = String(o.orderCode || '').trim().toUpperCase();
+    const oBranch = resolveOrderBranchCode(o, staffBranchByEmail);
+    if (code && oBranch) orderBranchByCode.set(code, oBranch);
+    if (isSmartOrderCancelledOrDeleted(o)) {
+      if (code) cancelledOrderCodes.add(code);
+    }
+  }
+
+  if (!isSalesScope) {
+    const rawVoucherList = (Array.isArray(vouchers) ? vouchers : []).map((raw) => (raw?.data ? { voucherNo: raw.id, ...raw.data } : raw));
+    for (const v of rawVoucherList) {
+      if (!v || typeof v !== 'object') continue;
+      if (v.status === 'voided' || v.status === 'cancelled' || v.isCancelled === true || v.isDeleted === true) continue;
+      if (isFundTransferVoucher(v) || isPendingReceiptVoucher(v)) continue;
+      if (isDirectorDebtVoucherOrLedger(v)) continue;
+      if (v.adjustmentKind === 'PERIOD_ADJUSTMENT' && v.status !== 'APPROVED') continue;
+      if (String(v.contributionMode || '').trim().toUpperCase() === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER) continue;
+      const cat30Id = resolveCategory30IdForReport(v);
+      if (cat30Id === 'QUY_DU_PHONG') continue;
+      const scMeta = classifyReconcileSpecialScenario(v.specialScenario || v.reconcileScenario || v.category30 || v.businessCategory || '');
+      if (scMeta && (scMeta.code === RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND || scMeta.code === RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER)) {
+        continue;
+      }
+
+      const linkedOrder = String(v.orderCode || '').trim().toUpperCase();
+      if (linkedOrder && cancelledOrderCodes.has(linkedOrder)) continue;
+
+      const vDate = toVnIsoDate(v.voucherDate || v.txDate || v.entryDate || v.createdAt || '');
+      if (!matchesDateRange(vDate)) continue;
+
+      const vBranch = formatCanonicalBranchCode(v.branchCode || v.branchOffice || v.branch || '')
+        || (linkedOrder ? (orderBranchByCode.get(linkedOrder) || '') : '');
+      if (branchFilter && vBranch !== branchFilter) continue;
+
+      const grpKey = resolveReportAccountGroupKey(v);
+      if (fundAccountGroup && grpKey !== fundAccountGroup) continue;
+
+      const vt = normalizeVoucherType(v.voucherType);
+      const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount) || 0));
+      if (amt <= 0) continue;
+
+      validVouchers.push({ ...v, _vt: vt, _amt: amt, _grpKey: grpKey, _linkedOrder: linkedOrder, _branch: vBranch });
+      if (linkedOrder) {
+        if (!voucherGroupsByOrder.has(linkedOrder)) voucherGroupsByOrder.set(linkedOrder, new Set());
+        voucherGroupsByOrder.get(linkedOrder).add(grpKey);
+        if (vt === VOUCHER_TYPES.RECEIPT) {
+          voucherInByOrder.set(linkedOrder, (voucherInByOrder.get(linkedOrder) || 0) + amt);
+        } else if (vt === VOUCHER_TYPES.PAYMENT) {
+          voucherOutByOrder.set(linkedOrder, (voucherOutByOrder.get(linkedOrder) || 0) + amt);
+        }
+      }
+    }
+  }
+
+  let revenueVnd = 0;
+  let orderCostVnd = 0;
+  let orderProfitVnd = 0;
+  let ordersCount = 0;
+  let incompleteNetOrdersCount = 0;
+  let cancelledExcludedCount = 0;
+  let actualReceivedVnd = 0;
+  let actualPaidVnd = 0;
+  let customerReceivableVnd = 0;
+  let supplierPayableVnd = 0;
+  const activeOrders = [];
+
+  for (const o of rawOrderList) {
+    if (!o || typeof o !== 'object') continue;
+    if (o.isDeleted === true || String(o.status || '').trim().toLowerCase() === 'deleted') continue;
+
+    const code = String(o.orderCode || '').trim().toUpperCase();
+    const oDate = toVnIsoDate(o.bookedDate || o.orderDate || o.checkIn || o.createdAt || '');
+    if (!matchesDateRange(oDate)) continue;
+
+    const oBranch = resolveOrderBranchCode(o, staffBranchByEmail);
+    if (branchFilter && oBranch !== branchFilter) continue;
+
+    if (isSalesScope && !isOrderOwnedBySalesActor(o, salesEmail, salesStaffId)) continue;
+
+    if (o.isCancelled === true || String(o.status || '').trim().toLowerCase() === 'cancelled') {
+      cancelledExcludedCount += 1;
+      continue;
+    }
+
+    if (fundAccountGroup && !isSalesScope) {
+      const explicitOrderGrp = (o.fundAccountGroup || o.accountGroup)
+        ? resolveReportAccountGroupKey(o)
+        : '';
+      const matchedByExplicit = explicitOrderGrp && explicitOrderGrp === fundAccountGroup;
+      const matchedByVoucher = code && voucherGroupsByOrder.has(code) && voucherGroupsByOrder.get(code).has(fundAccountGroup);
+      if (!matchedByExplicit && !matchedByVoucher) continue;
+    }
+
+    const fin = extractSmartOrderActiveFinancials(o, itemsByOrder);
+    ordersCount += 1;
+    revenueVnd += fin.revenueVnd;
+    if (fin.hasMissingNet) {
+      incompleteNetOrdersCount += 1;
+    } else {
+      orderCostVnd += fin.netVnd;
+      orderProfitVnd += fin.orderProfitVnd;
+    }
+
+    const orderActualRec = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    const orderActualPaid = Math.max(0, Math.round(Number(o.actualPaid) || 0));
+    const vIn = code ? (voucherInByOrder.get(code) || 0) : 0;
+    const vOut = code ? (voucherOutByOrder.get(code) || 0) : 0;
+
+    const effectiveRec = fundAccountGroup && !isSalesScope
+      ? (vIn > 0 ? vIn : orderActualRec)
+      : (orderActualRec > 0 ? orderActualRec : vIn);
+    const effectivePaid = fundAccountGroup && !isSalesScope
+      ? (vOut > 0 ? vOut : orderActualPaid)
+      : (orderActualPaid > 0 ? orderActualPaid : vOut);
+
+    actualReceivedVnd += effectiveRec;
+    if (!isSalesScope) {
+      actualPaidVnd += effectivePaid;
+    }
+    customerReceivableVnd += Math.max(0, fin.revenueVnd - orderActualRec);
+    if (!isSalesScope) {
+      supplierPayableVnd += Math.max(0, fin.payableVnd - orderActualPaid);
+    }
+
+    activeOrders.push({
+      ...o,
+      orderCode: code,
+      _dateIso: oDate,
+      _branchCode: oBranch,
+      _revenueVnd: fin.revenueVnd,
+      _netVnd: fin.netVnd,
+      _orderProfitVnd: fin.orderProfitVnd,
+      _hasMissingNet: fin.hasMissingNet
+    });
+  }
+
+  let operatingExpenseVnd = 0;
+  let staffAdvanceVnd = 0;
+
+  if (!isSalesScope) {
+    for (const v of validVouchers) {
+      const isOpex = v._vt === VOUCHER_TYPES.PAYMENT && (
+        v.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE
+        || String(v.businessCategory || '').trim().toUpperCase().startsWith('OPEX_')
+        || ['LUONG_BAO_HIEM', 'THUONG_PHUC_LOI', 'MARKETING', 'THUE_VAN_PHONG', 'VAN_PHONG_DICH_VU', 'CONG_TAC_KHAO_SAT', 'TIEP_KHACH_DOI_TAC', 'CHI_PHI_KHAC'].includes(resolveCategory30IdForReport(v))
+      );
+      if (isOpex) {
+        operatingExpenseVnd += v._amt;
+      }
+      if (!v._linkedOrder) {
+        if (v._vt === VOUCHER_TYPES.RECEIPT) {
+          actualReceivedVnd += v._amt;
+        } else if (v._vt === VOUCHER_TYPES.PAYMENT) {
+          actualPaidVnd += v._amt;
+        }
+      }
+      const isStaffAdv = String(v.businessCategory || '').trim().toUpperCase() === 'STAFF_ADVANCE'
+        || String(v.category30 || '').trim().toUpperCase() === 'TAM_UNG_NHAN_SU';
+      if (isStaffAdv) {
+        if (v._vt === VOUCHER_TYPES.PAYMENT) staffAdvanceVnd += v._amt;
+        else if (v._vt === VOUCHER_TYPES.RECEIPT) staffAdvanceVnd -= v._amt;
+      }
+    }
+
+    for (const raw of (Array.isArray(fundLedgers) ? fundLedgers : [])) {
+      const d = raw?.data ? raw.data : raw;
+      if (!d || typeof d !== 'object') continue;
+      if (d.isDeleted === true || d.isCancelled === true || String(d.status || 'active').toLowerCase() === 'voided') continue;
+      if (isDirectorDebtVoucherOrLedger(d)) continue;
+      if (String(d.ledgerType || '').trim().toUpperCase() !== 'STAFF_ADVANCE') continue;
+      const entryDate = toVnIsoDate(d.entryDate || d.txDate || d.createdAt || '');
+      if (dateTo && entryDate && entryDate > dateTo) continue;
+      const advBranch = formatCanonicalBranchCode(d.branchCode || d.branch || '');
+      if (branchFilter && advBranch && advBranch !== branchFilter) continue;
+      const amt = Math.max(0, Math.round(Number(d.amountVnd ?? d.amount) || 0));
+      const dir = String(d.direction || 'OUT').trim().toUpperCase();
+      staffAdvanceVnd += dir === 'IN' ? -amt : amt;
+    }
+
+    for (const adv of (Array.isArray(staffAdvances) ? staffAdvances : [])) {
+      if (!adv || typeof adv !== 'object') continue;
+      if (adv.isDeleted === true || adv.status === 'voided' || adv.status === 'settled') continue;
+      const advBranch = formatCanonicalBranchCode(adv.branchCode || adv.branch || '');
+      if (branchFilter && advBranch && advBranch !== branchFilter) continue;
+      staffAdvanceVnd += Math.max(0, Math.round(Number(adv.remainingVnd ?? adv.amountVnd ?? adv.amount) || 0));
+    }
+    staffAdvanceVnd = Math.max(0, staffAdvanceVnd);
+  }
+
+  const costVnd = isSalesScope ? null : (orderCostVnd + operatingExpenseVnd);
+  const profitVnd = isSalesScope ? orderProfitVnd : (orderProfitVnd - operatingExpenseVnd);
+  const netCashFlowVnd = isSalesScope ? null : (actualReceivedVnd - actualPaidVnd);
+
+  const businessDebt = {
+    customerReceivableVnd,
+    supplierPayableVnd: isSalesScope ? null : supplierPayableVnd,
+    staffAdvanceVnd: isSalesScope ? null : staffAdvanceVnd
+  };
+
+  const directorDebtRow = isSalesScope
+    ? null
+    : computeCanonicalDirectorDebtRow({ fundLedgers, directorMeta, dateTo });
+
+  return {
+    revenueVnd,
+    costVnd,
+    orderCostVnd: isSalesScope ? null : orderCostVnd,
+    operatingExpenseVnd: isSalesScope ? null : operatingExpenseVnd,
+    profitVnd,
+    orderProfitVnd,
+    actualReceivedVnd,
+    actualPaidVnd: isSalesScope ? null : actualPaidVnd,
+    netCashFlowVnd,
+    ordersCount,
+    incompleteNetOrdersCount,
+    cancelledExcludedCount,
+    businessDebt,
+    directorDebtRow,
+    activeOrders
+  };
+}
+
+/**
+ * Pure deterministic builder for Smart Dashboard 3-Role (`founder` / `accountant` / `sales`).
+ * Exported for 100% deterministic unit testing & shared by handleSmartDashboard.
+ */
+export function buildSmartDashboardPayload({
+  actor = {},
+  roleView = '',
+  filters = {},
+  orders = [],
+  vouchers = [],
+  fundLedgers = [],
+  directorMeta = null,
+  kpiTargets = {},
+  staffProfiles = [],
+  staffAdvances = [],
+  itemsByOrder = null,
+  dataEnv = 'pilot',
+  nowMs = Date.now()
+} = {}) {
+  const baseRole = resolveSmartDashboardRole(actor);
+  const canSwitchRoleView = Boolean(
+    baseRole === DASHBOARD_SMART_ROLES.FOUNDER
+    || actor?.isSuperAdmin === true
+    || actor?.isFounderViewer === true
+    || actor?.isFounder === true
+  );
+  const reqRole = String(roleView || '').trim().toLowerCase();
+  const validRoleViews = [
+    DASHBOARD_SMART_ROLES.FOUNDER,
+    DASHBOARD_SMART_ROLES.ACCOUNTANT,
+    DASHBOARD_SMART_ROLES.SALES
+  ];
+
+  // Sales is strictly locked to 'sales'; Founder/SuperAdmin can preview any of the 3 roles
+  let smartRole = baseRole;
+  if (canSwitchRoleView && validRoleViews.includes(reqRole)) {
+    smartRole = reqRole;
+  } else if (baseRole === DASHBOARD_SMART_ROLES.SALES) {
+    smartRole = DASHBOARD_SMART_ROLES.SALES;
+  }
+  const isRolePreview = smartRole !== baseRole;
+  const isSalesView = smartRole === DASHBOARD_SMART_ROLES.SALES;
+
+  const resolvedFilters = resolveSmartDashboardFilters(filters, nowMs);
+  const staffLookup = buildStaffLookups(
+    (Array.isArray(staffProfiles) ? staffProfiles : []).map((sp) => (sp?.data ? sp : { id: sp?.staffId || '', data: sp || {} }))
+  );
+  const staffBranchByEmail = {};
+  for (const [emailKey, sp] of staffLookup.byEmail.entries()) {
+    const bc = formatCanonicalBranchCode(sp?.branchCode || sp?.branch || '');
+    if (emailKey && bc) staffBranchByEmail[emailKey] = bc;
+  }
+
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  const actorStaffId = sanitizeOpsText(
+    actor?.staffId || staffLookup.byEmail.get(actorEmail)?.staffId || '',
+    24
+  ).toUpperCase();
+  const actorBranchCode = formatCanonicalBranchCode(
+    actor?.branchCode || actor?.branch || staffLookup.byEmail.get(actorEmail)?.branchCode || ''
+  );
+
+  const metricScope = isSalesView
+    ? { mode: 'sales', salesEmail: actorEmail, salesStaffId: actorStaffId }
+    : { mode: 'company', salesEmail: '', salesStaffId: '' };
+
+  // Canonical period metrics — Founder & Accountant execute the EXACT same call with identical inputs!
+  const canonical = computeCanonicalPeriodMetrics({
+    orders,
+    vouchers,
+    fundLedgers,
+    directorMeta,
+    staffAdvances,
+    filters: resolvedFilters,
+    scope: metricScope,
+    staffBranchByEmail,
+    itemsByOrder
+  });
+
+  // Multi-period grouped bar series (default: month x 3 most recent; supports day/month/year & profitVnd < 0)
+  const anchorDateIso = resolvedFilters.dateTo || getVnDateParts(nowMs).isoDate;
+  const buckets = buildMultiPeriodBuckets({
+    granularity: resolvedFilters.chartGranularity,
+    count: resolvedFilters.chartPeriods,
+    anchorDateIso
+  });
+
+  const multiPeriodSeries = buckets.map((bucket) => {
+    const m = computeCanonicalPeriodMetrics({
+      orders,
+      vouchers,
+      fundLedgers: [],
+      directorMeta: null,
+      staffAdvances: [],
+      filters: {
+        ...resolvedFilters,
+        dateFrom: bucket.dateFrom,
+        dateTo: bucket.dateTo
+      },
+      scope: metricScope,
+      staffBranchByEmail,
+      itemsByOrder
+    });
+    return {
+      key: bucket.key,
+      label: bucket.label,
+      dateFrom: bucket.dateFrom,
+      dateTo: bucket.dateTo,
+      revenueVnd: m.revenueVnd,
+      costVnd: m.costVnd,
+      profitVnd: m.profitVnd,
+      actualReceivedVnd: m.actualReceivedVnd,
+      actualPaidVnd: m.actualPaidVnd,
+      orderProfitVnd: m.orderProfitVnd
+    };
+  });
+
+  // Single-source KPI lookup from ops_kpi_targets matching (staffId, branch, periodYm) — NEVER inferred by title!
+  const kpiEntries = normalizeSmartKpiLookupEntries(kpiTargets, resolvedFilters.periodYm);
+  const staffMap = new Map();
+
+  if (isSalesView) {
+    const myKey = actorStaffId || actorEmail || 'SELF';
+    staffMap.set(myKey, {
+      staffId: actorStaffId,
+      staffName: sanitizeOpsText(actor?.name || staffLookup.byId.get(actorStaffId)?.staffName || actorEmail || 'Sales', 80),
+      staffEmail: actorEmail,
+      branchCode: actorBranchCode,
+      achievedVnd: canonical.orderProfitVnd,
+      revenueVnd: canonical.revenueVnd,
+      ordersCount: canonical.ordersCount
+    });
+  } else {
+    // Seed known staff profiles matching branch filter
+    for (const sp of staffLookup.list) {
+      if (!sp.active) continue;
+      if (resolvedFilters.branch && sp.branchCode !== resolvedFilters.branch) continue;
+      const key = sp.staffId || sp.staffEmail;
+      if (!key || staffMap.has(key)) continue;
+      staffMap.set(key, {
+        staffId: sp.staffId,
+        staffName: sp.staffName,
+        staffEmail: sp.staffEmail,
+        branchCode: sp.branchCode,
+        achievedVnd: 0,
+        revenueVnd: 0,
+        ordersCount: 0
+      });
+    }
+    for (const o of canonical.activeOrders) {
+      const oEmail = String(o.salesEmail || o.createdByEmail || o.createdBy || '').trim().toLowerCase();
+      const rawSid = sanitizeOpsText(o.salesStaffId || '', 24).toUpperCase();
+      const profile = (rawSid && staffLookup.byId.get(rawSid)) || (oEmail && staffLookup.byEmail.get(oEmail)) || null;
+      const sid = rawSid || profile?.staffId || '';
+      const key = sid || oEmail || sanitizeOpsText(o.salesName || 'UNKNOWN', 60);
+      if (!staffMap.has(key)) {
+        staffMap.set(key, {
+          staffId: sid,
+          staffName: sanitizeOpsText(o.salesName || profile?.staffName || oEmail.split('@')[0] || sid || 'Nhân viên', 80),
+          staffEmail: oEmail || profile?.staffEmail || '',
+          branchCode: o._branchCode || profile?.branchCode || '',
+          achievedVnd: 0,
+          revenueVnd: 0,
+          ordersCount: 0
+        });
+      }
+      const sRec = staffMap.get(key);
+      sRec.ordersCount += 1;
+      sRec.revenueVnd += o._revenueVnd;
+      if (!o._hasMissingNet && o._orderProfitVnd !== null) {
+        sRec.achievedVnd += o._orderProfitVnd;
+      }
+    }
+  }
+
+  let totalKpiTargetVnd = 0;
+  let assignedStaffCount = 0;
+  let unassignedStaffCount = 0;
+
+  const staffKpiRows = Array.from(staffMap.values()).map((s) => {
+    const kpiTargetVnd = findStrictKpiTargetVnd(kpiEntries, {
+      staffId: s.staffId,
+      branchCode: s.branchCode || resolvedFilters.branch,
+      periodYm: resolvedFilters.periodYm
+    });
+    const status = formatKpiStatusLabel(kpiTargetVnd, s.achievedVnd);
+    if (status.hasKpi) {
+      totalKpiTargetVnd += kpiTargetVnd;
+      assignedStaffCount += 1;
+    } else {
+      unassignedStaffCount += 1;
+    }
+    return {
+      staffId: s.staffId,
+      staffName: s.staffName,
+      staffEmail: s.staffEmail,
+      branchCode: s.branchCode,
+      periodYm: resolvedFilters.periodYm,
+      achievedVnd: s.achievedVnd,
+      revenueVnd: s.revenueVnd,
+      ordersCount: s.ordersCount,
+      kpiTargetVnd: status.hasKpi ? kpiTargetVnd : null,
+      kpiPercent: status.percent,
+      kpiStatusLabel: status.label
+    };
+  });
+
+  staffKpiRows.sort((a, b) => {
+    const aHas = a.kpiPercent !== null;
+    const bHas = b.kpiPercent !== null;
+    if (aHas && bHas && b.kpiPercent !== a.kpiPercent) return b.kpiPercent - a.kpiPercent;
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    return b.achievedVnd - a.achievedVnd;
+  });
+
+  const overallKpiTargetVnd = isSalesView
+    ? (staffKpiRows[0]?.kpiTargetVnd ?? null)
+    : (assignedStaffCount > 0 ? totalKpiTargetVnd : null);
+  const overallKpiAchievedVnd = canonical.orderProfitVnd;
+  const overallKpiStatus = formatKpiStatusLabel(overallKpiTargetVnd, overallKpiAchievedVnd);
+
+  // Strict Director Debt RBAC: ONLY Founder & Accountant; NULL for Sales (even on role preview as sales)
+  const canSeeDirectorDebt = !isSalesView && (canActorViewDirectorDebt(actor) || smartRole === DASHBOARD_SMART_ROLES.FOUNDER || smartRole === DASHBOARD_SMART_ROLES.ACCOUNTANT);
+  const directorDebtRow = canSeeDirectorDebt ? canonical.directorDebtRow : null;
+
+  const baseOrderDrillParams = {
+    dateFrom: resolvedFilters.dateFrom,
+    dateTo: resolvedFilters.dateTo,
+    periodYm: resolvedFilters.periodYm,
+    branch: resolvedFilters.branch,
+    excludeCancelled: true,
+    ...(isSalesView ? { salesEmail: actorEmail, salesStaffId: actorStaffId } : {})
+  };
+
+  const drilldowns = {
+    revenue: {
+      targetRoute: 'orders',
+      filterParams: { ...baseOrderDrillParams }
+    },
+    receivable: {
+      targetRoute: 'orders',
+      filterParams: { ...baseOrderDrillParams, debtFilter: 'remaining_receivable' }
+    },
+    payable: isSalesView
+      ? null
+      : {
+          targetRoute: 'finance',
+          filterParams: {
+            subTab: 'debts',
+            debtType: 'supplier_payable',
+            dateFrom: resolvedFilters.dateFrom,
+            dateTo: resolvedFilters.dateTo,
+            periodYm: resolvedFilters.periodYm,
+            branch: resolvedFilters.branch,
+            fundAccountGroup: resolvedFilters.fundAccountGroup,
+            excludeCancelled: true
+          }
+        },
+    directorDebt: canSeeDirectorDebt
+      ? {
+          targetRoute: 'finance',
+          filterParams: {
+            subTab: 'director_debt',
+            dateFrom: resolvedFilters.dateFrom,
+            dateTo: resolvedFilters.dateTo,
+            periodYm: resolvedFilters.periodYm
+          }
+        }
+      : null,
+    orders: {
+      targetRoute: 'orders',
+      filterParams: { ...baseOrderDrillParams }
+    }
+  };
+
+  const roleLabels = {
+    [DASHBOARD_SMART_ROLES.FOUNDER]: 'Founder / Điều hành',
+    [DASHBOARD_SMART_ROLES.ACCOUNTANT]: 'Kế toán trưởng',
+    [DASHBOARD_SMART_ROLES.SALES]: 'Sales cá nhân'
+  };
+
+  const canEditKpi = Boolean(
+    !isPilotPersonaReadOnly(actor)
+    && (actor?.isSuperAdmin || actor?.isManager || actor?.isAccountant || actor?.isAdmin)
+  );
+
+  return {
+    ok: true,
+    dataEnv,
+    smartRole,
+    baseRole,
+    roleLabel: roleLabels[smartRole] || roleLabels[DASHBOARD_SMART_ROLES.SALES],
+    isRolePreview,
+    canSwitchRoleView,
+    canEditKpi,
+    filters: {
+      period: resolvedFilters.period,
+      periodYm: resolvedFilters.periodYm,
+      dateFrom: resolvedFilters.dateFrom,
+      dateTo: resolvedFilters.dateTo,
+      branch: resolvedFilters.branch,
+      fundAccountGroup: resolvedFilters.fundAccountGroup,
+      chartGranularity: resolvedFilters.chartGranularity,
+      chartPeriods: resolvedFilters.chartPeriods
+    },
+    kpis: {
+      revenueVnd: canonical.revenueVnd,
+      costVnd: canonical.costVnd,
+      orderCostVnd: canonical.orderCostVnd,
+      operatingExpenseVnd: canonical.operatingExpenseVnd,
+      profitVnd: canonical.profitVnd,
+      orderProfitVnd: canonical.orderProfitVnd,
+      actualReceivedVnd: canonical.actualReceivedVnd,
+      actualPaidVnd: canonical.actualPaidVnd,
+      netCashFlowVnd: canonical.netCashFlowVnd,
+      ordersCount: canonical.ordersCount,
+      incompleteNetOrdersCount: canonical.incompleteNetOrdersCount,
+      cancelledExcludedCount: canonical.cancelledExcludedCount,
+      kpiTargetVnd: overallKpiStatus.hasKpi ? overallKpiTargetVnd : null,
+      kpiAchievedVnd: overallKpiAchievedVnd,
+      kpiPercent: overallKpiStatus.percent,
+      kpiStatusLabel: overallKpiStatus.label
+    },
+    businessDebt: canonical.businessDebt,
+    directorDebtRow,
+    multiPeriodSeries,
+    chartConfig: {
+      granularity: resolvedFilters.chartGranularity,
+      periods: resolvedFilters.chartPeriods,
+      maxPeriods: resolvedFilters.maxChartPeriods,
+      hasNegativeProfit: multiPeriodSeries.some((p) => Number(p.profitVnd) < 0 || Number(p.orderProfitVnd) < 0)
+    },
+    kpiSummary: {
+      periodYm: resolvedFilters.periodYm,
+      source: OPS_COLLECTIONS.KPI_TARGETS,
+      singleEntryWebOnly: true,
+      missingKpiLabel: 'Chưa giao KPI',
+      totalTargetVnd: overallKpiStatus.hasKpi ? overallKpiTargetVnd : null,
+      totalAchievedVnd: overallKpiAchievedVnd,
+      overallPercent: overallKpiStatus.percent,
+      overallStatusLabel: overallKpiStatus.label,
+      assignedStaffCount,
+      unassignedStaffCount
+    },
+    staffKpiRows,
+    drilldowns
+  };
+}
+
+async function handleSmartDashboard(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowMs = Number.isFinite(Number(body?.nowMs)) ? Number(body.nowMs) : Date.now();
+  const baseRole = resolveSmartDashboardRole(actor);
+  const canSwitch = Boolean(
+    baseRole === DASHBOARD_SMART_ROLES.FOUNDER
+    || actor?.isSuperAdmin === true
+    || actor?.isFounderViewer === true
+    || actor?.isFounder === true
+  );
+  const reqRole = String(body?.roleView || '').trim().toLowerCase();
+  const effectiveRole = (canSwitch && ['founder', 'accountant', 'sales'].includes(reqRole))
+    ? reqRole
+    : baseRole;
+  const isSalesView = effectiveRole === DASHBOARD_SMART_ROLES.SALES;
+
+  const resolvedFilters = resolveSmartDashboardFilters(body?.filters || body, nowMs);
+  const kpiDocId = cleanOpsDocId(`${targetEnv}_${resolvedFilters.periodYm}`, 48);
+  const directorMetaDocId = cleanOpsDocId(`director_debt_meta_${targetEnv}`, 64);
+
+  const [
+    orderRows,
+    voucherRows,
+    kpiSnap,
+    staffRows,
+    fundLedgerRows,
+    directorMetaSnap
+  ] = await Promise.all([
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher, 4, 300),
+    isSalesView
+      ? Promise.resolve([])
+      : listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 4, 300),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.KPI_TARGETS, kpiDocId, fetcher).catch(() => null),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => []),
+    isSalesView
+      ? Promise.resolve([])
+      : listCollectionBounded(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, fetcher, 3, 300).catch(() => []),
+    isSalesView
+      ? Promise.resolve(null)
+      : fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, directorMetaDocId, fetcher).catch(() => null)
+  ]);
+
+  const envOrders = [];
+  let hasAnyPartial = false;
+  for (const row of orderRows) {
+    const d = row?.data || {};
+    const orderCode = String(d.orderCode || row.id || '').trim().toUpperCase();
+    if (!orderCode) continue;
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    if (String(d.status || '').trim().toLowerCase() === 'partially_cancelled') hasAnyPartial = true;
+    envOrders.push({ ...d, orderCode, dataEnv: recEnv });
+  }
+
+  const envVouchers = [];
+  for (const row of voucherRows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    envVouchers.push({ voucherNo: d.voucherNo || row.id, ...d, dataEnv: recEnv });
+  }
+
+  const envFundLedgers = [];
+  for (const row of fundLedgerRows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    envFundLedgers.push({ ledgerEntryId: d.ledgerEntryId || row.id, ...d, dataEnv: recEnv });
+  }
+
+  const itemsByOrder = hasAnyPartial
+    ? collectItemsByOrder(await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 3, 300).catch(() => []))
+    : null;
+
+  const payload = buildSmartDashboardPayload({
+    actor,
+    roleView: body?.roleView || '',
+    filters: body?.filters || body,
+    orders: envOrders,
+    vouchers: envVouchers,
+    fundLedgers: envFundLedgers,
+    directorMeta: directorMetaSnap?.data || null,
+    kpiTargets: kpiSnap?.data || {},
+    staffProfiles: staffRows,
+    itemsByOrder,
+    dataEnv: targetEnv,
+    nowMs
+  });
+
+  return jsonResponse(payload, 200, corsHeaders);
 }
 
 /* ==================== ENTRYPOINT ==================== */
@@ -4401,6 +5775,9 @@ export async function onRequestPost(context) {
         fetcher,
         corsHeaders
       );
+    }
+    if (action === 'smart_dashboard') {
+      return await handleSmartDashboard(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'report_2027_seven_groups') {
       return await handleReport2027SevenGroups(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
