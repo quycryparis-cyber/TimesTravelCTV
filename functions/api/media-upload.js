@@ -94,7 +94,7 @@ export async function onRequestPost(context) {
   const action = String(body?.action || '').trim().toLowerCase();
   const driver = String(env.MEDIA_DRIVER || 'gdrive').toLowerCase();
 
-  // Action 3: Clean delete of an uploaded R2 media key
+  // Action 3: Clean delete of an uploaded R2 media key (+ purge Edge PoP cache immediately)
   if (action === 'delete_r2') {
     const key = String(body?.key || '').trim().replace(/^\/+/, '');
     if (!SAFE_DELETE_KEY_RE.test(key) || key.includes('..') || key.includes('\\')) {
@@ -104,6 +104,13 @@ export async function onRequestPost(context) {
       return jsonResponse({ ok: false, error: 'R2_BINDING_NOT_CONFIGURED' }, 503);
     }
     await env.TT_MEDIA_R2.delete(key);
+    try {
+      const edgeCache = context?.edgeCache || (typeof caches !== 'undefined' ? caches.default : null);
+      if (edgeCache && typeof edgeCache.delete === 'function') {
+        const pubUrl = buildR2PublicUrl(env.R2_PUBLIC_BASE, key);
+        await edgeCache.delete(new Request(pubUrl, { method: 'GET' })).catch(() => {});
+      }
+    } catch {}
     return jsonResponse({ ok: true, deleted: true, key });
   }
 

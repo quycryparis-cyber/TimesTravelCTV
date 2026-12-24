@@ -299,7 +299,7 @@ export function createLandtourItineraryImagePanel(tour, ctx = {}) {
 
   fileInput = el('input');
   fileInput.type = 'file';
-  fileInput.accept = 'image/png,image/jpeg,image/webp';
+  fileInput.accept = 'image/*';
   fileInput.hidden = true;
   fileInput.setAttribute('data-tt-itinerary-file', '1');
 
@@ -524,7 +524,7 @@ export function createLandtourCoverImagePanel(tour, ctx = {}) {
 
   fileInput = el('input');
   fileInput.type = 'file';
-  fileInput.accept = 'image/png,image/jpeg,image/webp';
+  fileInput.accept = 'image/*';
   fileInput.hidden = true;
   fileInput.setAttribute('data-tt-cover-file', '1');
 
@@ -861,7 +861,7 @@ export function renderLandtourEditor(container, ctx) {
       editing.thumbnail = val;
       refreshThumb();
     };
-    const tFile = el('input'); tFile.type = 'file'; tFile.accept = 'image/png,image/jpeg,image/webp'; tFile.hidden = true;
+    const tFile = el('input'); tFile.type = 'file'; tFile.accept = 'image/*'; tFile.hidden = true;
     const tBtn = btn('Thêm / Thay ảnh bìa', () => tFile.click(), 'action p4primary');
     tBtn.setAttribute('data-tt-editor-cover-upload', '1');
     const tClear = btn('Dùng ảnh cắt lịch trình', () => {

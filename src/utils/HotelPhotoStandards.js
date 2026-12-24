@@ -103,6 +103,8 @@ function extractDriveFileId(rawUrl) {
   const s = String(rawUrl || '').trim();
   if (!s) return '';
   const patterns = [
+    /\/api\/media-img\?[^#\s]*\bk=drive(?:%2F|\/)([A-Za-z0-9_-]{12,})\.(?:jpg|jpeg|webp|png)/i,
+    /\/api\/media-img\?[^#\s]*\bdriveId=([A-Za-z0-9_-]{12,})/i,
     /lh3\.googleusercontent\.com\/d\/([A-Za-z0-9_-]{12,})/i,
     /drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{12,})/i,
     /drive\.google\.com\/(?:uc|thumbnail|open)\?[^#\s]*\bid=([A-Za-z0-9_-]{12,})/i,

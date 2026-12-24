@@ -4809,7 +4809,7 @@ export function createBenchmarkHub(host, opts) {
       const topBar = el('div', undefined, 'tt-pm-topbar');
       const fileIn = el('input');
       fileIn.type = 'file';
-      fileIn.accept = 'image/jpeg,image/png,image/webp';
+      fileIn.accept = 'image/*';
       fileIn.multiple = true;
       fileIn.hidden = true;
       const uploadBtn = btn('Thêm ảnh từ máy', () => fileIn.click(), 'action p4primary');
@@ -4931,7 +4931,7 @@ export function createBenchmarkHub(host, opts) {
       cardThumbSquare.setAttribute('data-tt-card-thumb-preview', '1');
       const cardThumbFileIn = el('input');
       cardThumbFileIn.type = 'file';
-      cardThumbFileIn.accept = 'image/jpeg,image/png,image/webp';
+      cardThumbFileIn.accept = 'image/*';
       cardThumbFileIn.hidden = true;
       const cardThumbPicker = el('div', undefined, 'tt-pm-cardthumb-picker');
       cardThumbPicker.hidden = true;

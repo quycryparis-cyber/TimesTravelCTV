@@ -470,6 +470,91 @@ export function renderDesignStudio(container, ctx) {
     );
     box.append(head);
 
+    // v6.8.33: 1-Click Bulk Google Drive -> Cloudflare R2 Migration Panel (Flow 1 + Flow 2 Unified)
+    const r2Box = el('article', undefined, 'p4block');
+    r2Box.setAttribute('data-tt-r2-migration-box', '1');
+    const r2Head = el('div', undefined, 'ds-sec-head');
+    r2Head.append(el('h3', 'Đồng bộ toàn bộ ảnh Google Drive → Cloudflare R2 (Tốc độ cao, 0 vỡ ảnh)'));
+    const r2Status = el('p', 'Bấm "Kiểm tra ảnh chưa lên R2" hoặc "Quét & Đưa hết ảnh Drive lên R2 ngay" để tự động chuyển toàn bộ ảnh từ Sheet/Drive sang kho Cloudflare R2 (không trùng lặp, giữ nguyên thứ tự ảnh).', 'p4note');
+    r2Status.setAttribute('role', 'status');
+    r2Status.setAttribute('data-tt-r2-migrate-status', '1');
+    const callMigrateApi = async (payload) => {
+      const tok = await ctx.getAdminToken();
+      if (!tok) throw new Error('Vui lòng đăng nhập Quản trị viên để chạy đồng bộ R2.');
+      const res = await fetch('/api/media-migrate-r2', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
+        body: JSON.stringify(payload)
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+      return json;
+    };
+    const r2ScanBtn = btn('Kiểm tra ảnh chưa lên R2', async () => {
+      r2ScanBtn.disabled = true; r2RunBtn.disabled = true;
+      r2Status.textContent = 'Đang quét toàn bộ 330+ khách sạn & danh mục công khai…';
+      try {
+        const sc = await callMigrateApi({ action: 'scan' });
+        r2Status.textContent = `Kết quả quét: ${sc.totalHotelsInIndex || sc.totalMediaDocs} KS · Còn ${sc.hotelsPendingCount} KS (${sc.totalDriveUrlsPending} ảnh album + ${sc.indexDriveThumbPending} ảnh bìa + ${sc.publicCatalogDrivePending} ảnh công khai) chưa chuyển lên R2 · Đã có trên R2: ${sc.totalAlreadyOnR2} ảnh.`;
+      } catch (e) {
+        r2Status.textContent = 'Lỗi quét R2: ' + (e?.message || 'Không kết nối được /api/media-migrate-r2.');
+      } finally {
+        r2ScanBtn.disabled = false; r2RunBtn.disabled = false;
+      }
+    }, 'action soft');
+    r2ScanBtn.setAttribute('data-tt-r2-scan-btn', '1');
+
+    const r2RunBtn = btn('Quét & Đưa hết ảnh Drive lên R2 ngay', async () => {
+      r2ScanBtn.disabled = true; r2RunBtn.disabled = true;
+      let totalMigrated = 0, totalReused = 0, totalFailed = 0, totalBytes = 0, doneHotels = 0;
+      try {
+        r2Status.textContent = 'Bước 1/3: Đang quét danh sách khách sạn có ảnh Drive chưa lên R2…';
+        const sc = await callMigrateApi({ action: 'scan' });
+        const pendingList = Array.isArray(sc.hotelsPending) ? sc.hotelsPending : [];
+        const totalHotels = pendingList.length;
+        r2Status.textContent = `Bước 2/3: Tìm thấy ${totalHotels} KS (${sc.totalDriveUrlsPending} ảnh) cần đưa lên R2. Đang chạy theo lô an toàn…`;
+        const queue = pendingList.map(x => x.hotelId);
+        let round = 0;
+        while (queue.length > 0 && round < 200) {
+          round++;
+          const batchIds = queue.splice(0, 4);
+          const br = await callMigrateApi({ action: 'migrate_batch', hotelIds: batchIds, maxPhotos: 35 });
+          totalMigrated += Number(br.migratedPhotos || 0);
+          totalReused += Number(br.reusedR2Photos || 0);
+          totalBytes += Number(br.bytesUploaded || 0);
+          totalFailed += Array.isArray(br.failedPhotos) ? br.failedPhotos.length : 0;
+          const retryIds = [];
+          for (const d of (br.details || [])) {
+            if (d.deferred || Number(d.remaining || 0) > 0) retryIds.push(d.hotelId);
+            else doneHotels++;
+          }
+          if (retryIds.length) queue.unshift(...retryIds);
+          r2Status.textContent = `Bước 2/3 [Lô #${round}]: Đã xong ${doneHotels}/${totalHotels} KS · Đẩy mới ${totalMigrated} ảnh (${(totalBytes / 1048576).toFixed(1)} MB) · Tái dùng R2: ${totalReused} · Lỗi quyền Drive: ${totalFailed}…`;
+        }
+        r2Status.textContent = 'Bước 3/3: Đang cập nhật danh mục khách sạn, trang chủ, vé, landtour & làm mới Edge Cache…';
+        let finMore = true, finRounds = 0;
+        while (finMore && finRounds < 25) {
+          finRounds++;
+          const fr = await callMigrateApi({ action: 'finalize_indexes', maxPhotos: 45 });
+          totalMigrated += Number(fr.migrated || 0);
+          totalReused += Number(fr.reused || 0);
+          totalFailed += Array.isArray(fr.failed) ? fr.failed.length : 0;
+          finMore = Boolean(fr.hasMore);
+        }
+        r2Status.textContent = `HOÀN TẤT 100% ĐƯA ẢNH LÊN R2: Đã xử lý ${doneHotels}/${totalHotels} KS · Đẩy mới lên R2: ${totalMigrated} ảnh (${(totalBytes / 1048576).toFixed(1)} MB) · Đã có sẵn trên R2: ${totalReused} ảnh · Lỗi Drive Private/404: ${totalFailed} ảnh. Toàn bộ web đã chuyển sang phát ảnh từ Cloudflare R2!`;
+      } catch (e) {
+        r2Status.textContent = `Tạm dừng ở ${doneHotels} KS (đã đẩy ${totalMigrated} ảnh lên R2) do lỗi: ${e?.message || 'Kết nối gián đoạn'}. Bấm lại nút để chạy tiếp (tự bỏ qua ảnh đã lên R2).`;
+      } finally {
+        r2ScanBtn.disabled = false; r2RunBtn.disabled = false;
+      }
+    }, 'action p4primary');
+    r2RunBtn.setAttribute('data-tt-r2-migrate-btn', '1');
+    const r2Acts = el('div', undefined, 'p4controls');
+    r2Acts.append(r2ScanBtn, r2RunBtn);
+    r2Head.append(r2Acts);
+    r2Box.append(r2Head, r2Status);
+    box.append(r2Box);
+
     const missingCount = (ctx.hotels || []).filter(h => {
       const hm = state.design.hotelMedia[h.id] || {};
       const cnt = (Number(h.albumCount) || 0) + (Array.isArray(hm.gallery) ? hm.gallery.length : 0);
