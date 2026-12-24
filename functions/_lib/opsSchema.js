@@ -2605,3 +2605,360 @@ export function buildAllotmentEventDedupKey({ supplierCode = '', eventType = '',
   const fp = cleanOpsDocId(String(fingerprint || '').trim(), 40);
   return cleanOpsDocId(`qoe_${sup}_${evt}_${cd}_${dt}_${fp}`, 140);
 }
+
+/**
+ * v6.8.37 (Thẻ 20 Batch 3 — Wave 0 Core Contracts):
+ * - #3: Safe 2-Way 4-Tab Sync spec for NGUỒN HÀNG TIMES TRAVEL + active hidden price-row filter (excluding rowGroups & filter views)
+ * - #9: CTV profile state classifier (INTERNAL_STAFF_PROFILE / LEGACY_PRE_OTP_HISTORY / OTP states) + YC000001 / TT-XXXXXX unified request code helpers
+ */
+export const SUPPLIER_MASTER_LIVE_SHEET_ID = '1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20';
+
+export const NGUON_HANG_4TABS_SYNC_SPEC = Object.freeze({
+  spreadsheetId: SUPPLIER_MASTER_LIVE_SHEET_ID,
+  spreadsheetName: 'NGUỒN HÀNG TIMES TRAVEL',
+  matchKey: 'facilityId',
+  preserveNoDashCodes: true,
+  exampleCode: 'KS001',
+  neverBulkRenumber: true,
+  appendTrailingOnly: true,
+  tabs: Object.freeze([
+    Object.freeze({
+      key: 'ks_toan_quoc',
+      title: 'KS TOÀN QUỐC',
+      gid: '1901000001',
+      direction: 'outbound_trailing'
+    }),
+    Object.freeze({
+      key: 'commit_voucher_top_account',
+      title: 'COMMIT - VOUCHER - TOP ACCOUNT',
+      gid: '1901000002',
+      direction: 'outbound_trailing'
+    }),
+    Object.freeze({
+      key: 'email_ncc',
+      title: 'EMAIL NHÀ CUNG CẤP',
+      gid: '2026122007',
+      direction: 'bidirectional_safe',
+      inboundColumns: Object.freeze({ To: 'E', CC: 'F', Status: 'G' })
+    }),
+    Object.freeze({
+      key: 'ncc_chua_co_gia',
+      title: 'NCC CHƯA CÓ GIÁ',
+      gid: '2026122206',
+      direction: 'outbound_trailing'
+    })
+  ]),
+  tabsByKey: Object.freeze({
+    ks_toan_quoc: Object.freeze({ title: 'KS TOÀN QUỐC', gid: '1901000001' }),
+    commit_voucher_top_account: Object.freeze({ title: 'COMMIT - VOUCHER - TOP ACCOUNT', gid: '1901000002' }),
+    email_ncc: Object.freeze({ title: 'EMAIL NHÀ CUNG CẤP', gid: '2026122007' }),
+    ncc_chua_co_gia: Object.freeze({ title: 'NCC CHƯA CÓ GIÁ', gid: '2026122206' })
+  }),
+  protectedColumns: Object.freeze({
+    To: 'E',
+    CC: 'F',
+    Status: 'G',
+    headers: Object.freeze([
+      'To',
+      'CC',
+      'Status',
+      'Trạng thái',
+      'Email đặt dịch vụ',
+      'MÃ NỘI BỘ',
+      'Link',
+      'Phụ trách',
+      'Ghi chú'
+    ]),
+    preserveLinks: true,
+    preserveFormulas: true,
+    preserveManualNotes: true
+  }),
+  trailingSyncColumns: Object.freeze([
+    'Mã NCC Web',
+    'Nhóm quỹ Web',
+    'Trạng thái ẩn File Chuẩn'
+  ])
+});
+
+/**
+ * Distinguish actively user-hidden price rows from collapsed Google Sheets rowGroups (`+` note groups)
+ * and personal filter views (`hiddenByFilter`).
+ * Returns 1-based row numbers: { activeHiddenRows, groupedCollapsedRows, filterHiddenRows }.
+ */
+export function filterActiveHiddenRowsExcludingGroups(rowMetadata = [], rowGroups = []) {
+  const metaList = Array.isArray(rowMetadata) ? rowMetadata : [];
+  const groups = Array.isArray(rowGroups) ? rowGroups : [];
+
+  const groupedZeroBased = new Set();
+  for (const grp of groups) {
+    if (!grp || typeof grp !== 'object') continue;
+    const range = grp.range && typeof grp.range === 'object' ? grp.range : grp;
+    const dim = String(range.dimension || grp.dimension || 'ROWS').trim().toUpperCase();
+    if (dim && dim !== 'ROWS') continue;
+    const depthRaw = grp.depth !== undefined ? Number(grp.depth) : undefined;
+    if (depthRaw !== undefined && (!Number.isFinite(depthRaw) || depthRaw <= 0)) continue;
+    const startIdx = Number(range.startIndex);
+    const endIdx = Number(range.endIndex);
+    if (!Number.isFinite(startIdx) || !Number.isFinite(endIdx) || endIdx <= startIdx) continue;
+    const safeStart = Math.max(0, Math.floor(startIdx));
+    const safeEnd = Math.floor(endIdx);
+    for (let r = safeStart; r < safeEnd; r += 1) {
+      groupedZeroBased.add(r);
+    }
+  }
+
+  const activeHiddenSet = new Set();
+  const groupedRowSet = new Set();
+  const filterHiddenSet = new Set();
+
+  for (const r of groupedZeroBased) {
+    groupedRowSet.add(r + 1);
+  }
+
+  for (let r = 0; r < metaList.length; r += 1) {
+    const meta = metaList[r];
+    if (!meta || typeof meta !== 'object') continue;
+    const rowNum = r + 1;
+    const metaDepth = Number(meta.depth ?? meta.rowGroupDepth ?? 0);
+    const isInRowGroup = groupedZeroBased.has(r) || (Number.isFinite(metaDepth) && metaDepth > 0);
+    if (isInRowGroup) {
+      groupedRowSet.add(rowNum);
+    }
+    if (meta.hiddenByFilter === true) {
+      filterHiddenSet.add(rowNum);
+    }
+    if (meta.hiddenByUser === true && meta.hiddenByFilter !== true && !isInRowGroup) {
+      activeHiddenSet.add(rowNum);
+    }
+  }
+
+  const sortAsc = (a, b) => a - b;
+  return {
+    activeHiddenRows: Array.from(activeHiddenSet).sort(sortAsc),
+    groupedCollapsedRows: Array.from(groupedRowSet).sort(sortAsc),
+    filterHiddenRows: Array.from(filterHiddenSet).sort(sortAsc)
+  };
+}
+
+export const CTV_PROFILE_CLASSIFICATIONS = Object.freeze({
+  INTERNAL_STAFF_PROFILE: 'INTERNAL_STAFF_PROFILE',
+  LEGACY_PRE_OTP_HISTORY: 'LEGACY_PRE_OTP_HISTORY',
+  PENDING_OTP: 'PENDING_OTP',
+  PENDING_APPROVAL_WITH_OTP: 'PENDING_APPROVAL_WITH_OTP',
+  AUTO_APPROVED_REFERRAL: 'AUTO_APPROVED_REFERRAL',
+  APPROVED: 'APPROVED',
+  REJECTED: 'REJECTED'
+});
+
+function hasStaffEmailMatch(staffEmailsSet, email) {
+  if (!email || !staffEmailsSet) return false;
+  if (staffEmailsSet instanceof Set) {
+    if (staffEmailsSet.has(email)) return true;
+    for (const item of staffEmailsSet) {
+      if (String(item || '').trim().toLowerCase() === email) return true;
+    }
+    return false;
+  }
+  if (Array.isArray(staffEmailsSet)) {
+    return staffEmailsSet.some((item) => String(item || '').trim().toLowerCase() === email);
+  }
+  return false;
+}
+
+export function classifyCtvAccountProfileState(account = {}, staffEmailsSet = null) {
+  const acc = account && typeof account === 'object' ? account : {};
+  const email = String(acc.email || acc.ctvEmail || '').trim().toLowerCase();
+  const rawStatus = String(acc.approvalStatus || '').trim().toUpperCase();
+  const otpValid = acc.otpVerified === true;
+  const hasOtpChallenge = Boolean(String(acc.otpChallengeId || '').trim());
+  const isInternalStaff = Boolean(
+    acc.isInternalStaff === true
+    || acc.isStaff === true
+    || hasStaffEmailMatch(staffEmailsSet, email)
+  );
+
+  if (isInternalStaff) {
+    return {
+      classification: CTV_PROFILE_CLASSIFICATIONS.INTERNAL_STAFF_PROFILE,
+      label: 'Hồ sơ nhân sự nội bộ',
+      tone: 'info',
+      showApproveRejectButtons: false,
+      needsAction: false,
+      otpValid,
+      isLegacyPreOtp: false,
+      isInternalStaff: true
+    };
+  }
+
+  const isLegacyPreOtp = Boolean(
+    !otpValid
+    && !hasOtpChallenge
+    && (acc.legacyPreOtp === true || rawStatus === 'APPROVED' || acc.migratedFromLegacy === true)
+  );
+
+  if (rawStatus === 'REJECTED') {
+    return {
+      classification: CTV_PROFILE_CLASSIFICATIONS.REJECTED,
+      label: 'Đã từ chối',
+      tone: 'danger',
+      showApproveRejectButtons: false,
+      needsAction: false,
+      otpValid,
+      isLegacyPreOtp,
+      isInternalStaff: false
+    };
+  }
+
+  if (isLegacyPreOtp) {
+    const legacyApproved = rawStatus === 'APPROVED' || acc.ctvApproved === true;
+    return {
+      classification: CTV_PROFILE_CLASSIFICATIONS.LEGACY_PRE_OTP_HISTORY,
+      label: legacyApproved ? 'Hồ sơ lịch sử trước OTP (Đã duyệt)' : 'Hồ sơ lịch sử trước OTP',
+      tone: 'neutral',
+      showApproveRejectButtons: false,
+      needsAction: false,
+      otpValid: false,
+      isLegacyPreOtp: true,
+      isInternalStaff: false
+    };
+  }
+
+  if (rawStatus === 'APPROVED') {
+    const refCode = String(acc.referralCode || acc.inviteCode || acc.refCode || '').trim();
+    const approvalMode = String(acc.approvalMode || acc.approvalSource || '').trim().toLowerCase();
+    const isAutoApprovedReferral = Boolean(
+      acc.autoApprovedByReferral === true
+      || acc.autoApproved === true
+      || approvalMode === 'auto_referral'
+      || approvalMode === 'referral_auto'
+      || (otpValid && refCode.length > 0 && !acc.approvedBy && !acc.approvedByEmail)
+    );
+    if (isAutoApprovedReferral) {
+      return {
+        classification: CTV_PROFILE_CLASSIFICATIONS.AUTO_APPROVED_REFERRAL,
+        label: 'Tự động duyệt (Mã giới thiệu + OTP)',
+        tone: 'success',
+        showApproveRejectButtons: false,
+        needsAction: false,
+        otpValid,
+        isLegacyPreOtp: false,
+        isInternalStaff: false
+      };
+    }
+    return {
+      classification: CTV_PROFILE_CLASSIFICATIONS.APPROVED,
+      label: 'Đã duyệt',
+      tone: 'success',
+      showApproveRejectButtons: false,
+      needsAction: false,
+      otpValid,
+      isLegacyPreOtp: false,
+      isInternalStaff: false
+    };
+  }
+
+  if (otpValid && (rawStatus === 'PENDING_APPROVAL' || !rawStatus)) {
+    return {
+      classification: CTV_PROFILE_CLASSIFICATIONS.PENDING_APPROVAL_WITH_OTP,
+      label: 'Chờ duyệt (Đã xác thực OTP)',
+      tone: 'warning',
+      showApproveRejectButtons: true,
+      needsAction: true,
+      otpValid: true,
+      isLegacyPreOtp: false,
+      isInternalStaff: false
+    };
+  }
+
+  return {
+    classification: CTV_PROFILE_CLASSIFICATIONS.PENDING_OTP,
+    label: 'Chờ xác thực OTP Zalo',
+    tone: 'muted',
+    showApproveRejectButtons: false,
+    needsAction: false,
+    otpValid: false,
+    isLegacyPreOtp: false,
+    isInternalStaff: false
+  };
+}
+
+export function formatCtvBookingRequestCode(seq) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `YC${String(n).padStart(6, '0')}`;
+}
+
+export function isYcRequestCode(s) {
+  return /^YC\d{6,}$/.test(String(s || '').trim().toUpperCase());
+}
+
+export function isTtSupportCode(s) {
+  return /^TT-[A-Z0-9]{4,20}$/.test(String(s || '').trim().toUpperCase());
+}
+
+export function parseUnifiedRequestCode(raw) {
+  const original = String(raw ?? '').trim();
+  if (!original) {
+    return {
+      raw: '',
+      normalized: '',
+      kind: 'empty',
+      prefix: '',
+      seq: null,
+      isYc: false,
+      isTt: false,
+      isLegacy: false,
+      searchTokens: []
+    };
+  }
+  const upper = original.toUpperCase();
+  const compact = upper.replace(/\s+/g, '');
+
+  const ycMatch = /^YC[-_]?(\d+)$/.exec(compact);
+  if (ycMatch) {
+    const seqNum = Number(ycMatch[1]);
+    if (Number.isFinite(seqNum) && seqNum >= 1) {
+      const canonical = formatCtvBookingRequestCode(seqNum);
+      return {
+        raw: original,
+        normalized: canonical,
+        kind: 'yc_request',
+        prefix: 'YC',
+        seq: seqNum,
+        isYc: true,
+        isTt: false,
+        isLegacy: false,
+        searchTokens: [...new Set([canonical, `YC${ycMatch[1]}`, compact, upper])]
+      };
+    }
+  }
+
+  const ttMatch = /^TT[-_]?([A-Z0-9]{4,20})$/.exec(compact);
+  if (ttMatch) {
+    const suffix = ttMatch[1];
+    const canonical = `TT-${suffix}`;
+    return {
+      raw: original,
+      normalized: canonical,
+      kind: 'tt_support',
+      prefix: 'TT',
+      seq: /^\d+$/.test(suffix) ? Number(suffix) : null,
+      isYc: false,
+      isTt: true,
+      isLegacy: false,
+      searchTokens: [...new Set([canonical, `TT${suffix}`, compact, upper])]
+    };
+  }
+
+  const normalized = cleanOpsDocId(upper, 96) || upper;
+  return {
+    raw: original,
+    normalized,
+    kind: 'legacy',
+    prefix: '',
+    seq: null,
+    isYc: false,
+    isTt: false,
+    isLegacy: true,
+    searchTokens: [...new Set([normalized, upper, original].filter(Boolean))]
+  };
+}

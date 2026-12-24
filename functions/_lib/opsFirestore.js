@@ -1327,6 +1327,19 @@ export function resolveReconcile2027SheetId(env = {}, config = {}) {
   return candidate;
 }
 
+export function resolveSupplierMasterSheetId(env = {}, config = {}) {
+  const candidate = String(
+    env?.SUPPLIER_MASTER_SHEET_ID
+    || config?.supplierMasterSheetId
+    || ''
+  ).trim();
+  if (!candidate) return '';
+  if (ALWAYS_FORBIDDEN_SHEET_IDS.includes(candidate)) {
+    throw Object.assign(new Error('FORBIDDEN_TEMPLATE_SHEET_WRITE'), { status: 403 });
+  }
+  return assertNotForbiddenTemplateSheet(candidate, env);
+}
+
 export function resolveSalesExportRootFolderId(env = {}, config = {}) {
   return String(
     env?.OPS_SALES_EXPORT_ROOT_FOLDER_ID

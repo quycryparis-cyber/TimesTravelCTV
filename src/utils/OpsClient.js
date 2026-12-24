@@ -515,8 +515,18 @@ export class OpsClient {
   convertCtvRequest(requestId, payload = {}) {
     return this._request('/api/ops-orders', { method: 'POST', body: { action: 'convert_ctv_request', requestId, ...payload } });
   }
-  claimCtvRequest(requestId, payload = {}) {
-    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'claim_ctv_request', requestId, ...payload } });
+  claimCtvRequest(requestIdOrPayload = {}, payload = {}) {
+    if (requestIdOrPayload && typeof requestIdOrPayload === 'object') {
+      return this._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: 'claim_ctv_request', ...requestIdOrPayload }
+      });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: 'claim_ctv_request', requestId: requestIdOrPayload, ...p }
+    });
   }
   listCtvRequests(filter = {}) {
     const f = filter && typeof filter === 'object' ? { ...filter } : {};
@@ -839,5 +849,41 @@ export class OpsClient {
   }
   getReport2027SevenGroups(filter = {}) {
     return this._request('/api/ops-reports', { method: 'POST', body: { action: 'report_2027_seven_groups', ...filter } });
+  }
+
+  // v6.8.37 (Thẻ 20 Batch 3 — #3 Supplier 4-Tab Sync & #9 3-Tab CTV & Orders)
+  exportSupplierPrefixAudit(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'export_prefix_audit', ...f } });
+  }
+  previewSupplier4TabSync(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'preview_4tab_sheet_sync', ...p } });
+  }
+  syncSupplier4TabToSheet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'sync_4tab_sheet', ...p } });
+  }
+  listUnifiedCtvRequests(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'list_ctv_requests', unified: true, ...f } });
+  }
+  respondCtvRequest(payloadOrRequestId = {}, payload = {}) {
+    if (payloadOrRequestId && typeof payloadOrRequestId === 'object') {
+      return this._request('/api/ops-orders', { method: 'POST', body: { action: 'respond_ctv_request', ...payloadOrRequestId } });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'respond_ctv_request', requestId: payloadOrRequestId, ...p } });
+  }
+  convertCtvRequestToBooking(payloadOrRequestId = {}, payload = {}) {
+    if (payloadOrRequestId && typeof payloadOrRequestId === 'object') {
+      return this._request('/api/ops-orders', { method: 'POST', body: { action: 'convert_ctv_request', ...payloadOrRequestId } });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'convert_ctv_request', requestId: payloadOrRequestId, ...p } });
+  }
+  checkOverdueCtvRequests30m(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'check_overdue_ctv_requests_30m', ...p } });
   }
 }
