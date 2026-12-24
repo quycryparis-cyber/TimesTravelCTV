@@ -17,6 +17,7 @@ import {
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
   OPS_FUND_ACCOUNT_GROUPS,
+  OPS_SUPPLIER_FUND_OFFSET_GROUP,
   normalizeFundAccountGroup,
   isQrEligibleAccountGroup,
   normalizeCanonicalStaffId,
@@ -30,7 +31,10 @@ import {
   sanitizeOpsText,
   isOrderExcludedFromReporting,
   computeActiveOrderMetricsForReporting,
-  computeLockCommissionCombo
+  computeLockCommissionCombo,
+  classifyDueStatusVn,
+  formatPaymentMethodVi,
+  canReceiveDepositReminder
 } from '../_lib/opsSchema.js';
 import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
 import {
@@ -195,14 +199,89 @@ function isPaymentSensitiveVoucher(voucher) {
   return false;
 }
 
+const PENDING_RECEIPT_STATUSES = new Set([
+  'pending',
+  'pending_verify',
+  'pending_confirm',
+  'unverified',
+  'waiting',
+  'waiting_confirm',
+  'draft'
+]);
+
+const NON_EXPORTABLE_VOUCHER_STATUSES = new Set([
+  ...PENDING_RECEIPT_STATUSES,
+  'voided',
+  'cancelled',
+  'canceled',
+  'deleted',
+  'rejected'
+]);
+
+export function isPendingOrUnverifiedVoucher(voucher, normalizedType = '') {
+  if (!voucher || typeof voucher !== 'object') return false;
+  const vt = normalizedType || normalizeVoucherType(voucher.voucherType);
+  const vNo = String(voucher.voucherNo || '').trim().toUpperCase();
+  const st = String(voucher.status || '').trim().toLowerCase();
+  if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || vNo.startsWith('PTC')) return true;
+  if (PENDING_RECEIPT_STATUSES.has(st)) return true;
+  if (voucher.isVerified === false) return true;
+  return false;
+}
+
 function computeVoucherExportablePdf(voucher) {
   if (!voucher || typeof voucher !== 'object') return false;
+  if (voucher.exportablePdf === false || voucher.isVerified === false) return false;
   const vt = normalizeVoucherType(voucher.voucherType);
   const vNo = String(voucher.voucherNo || '').trim().toUpperCase();
   const st = String(voucher.status || 'active').trim().toLowerCase();
   if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || vNo.startsWith('PTC')) return false;
-  if (st === 'pending' || st === 'voided' || st === 'cancelled' || st === 'deleted') return false;
+  if (NON_EXPORTABLE_VOUCHER_STATUSES.has(st)) return false;
   return true;
+}
+
+export function evaluatePaymentDueReminder24h(orders = [], actor = null, nowMs = Date.now()) {
+  if (!canReceiveDepositReminder(actor)) {
+    return { eligible: false, count: 0, reminders: [] };
+  }
+  const list = Array.isArray(orders) ? orders : [];
+  const baseMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const windowMs = 24 * 3_600_000;
+  const reminders = [];
+  for (const o of list) {
+    if (!o || typeof o !== 'object' || o.isDeleted === true) continue;
+    const st = String(o.status || '').trim().toLowerCase();
+    if (st === 'cancelled' || st === 'deleted') continue;
+    const tp = Math.max(0, Math.round(Number(o.totalPayable ?? o.totalNet) || 0));
+    const ap = Math.max(0, Math.round(Number(o.actualPaid) || 0));
+    if (tp > 0 && ap >= tp) continue;
+    if (tp <= 0 && String(o.paymentStatus || '').trim().toLowerCase() === 'paid') continue;
+    const deadlineRaw = String(
+      o.depositDeadline
+      || o.paymentDeadline
+      || o.supplierPaymentDeadline
+      || o.codeReturnPaymentDeadline
+      || o.paymentDueDate
+      || ''
+    ).trim();
+    if (!deadlineRaw) continue;
+    let deadlineMs = Date.parse(deadlineRaw);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(deadlineRaw)) {
+      deadlineMs = Date.parse(`${deadlineRaw}T17:00:00+07:00`);
+    }
+    if (!Number.isFinite(deadlineMs)) continue;
+    const remMs = deadlineMs - baseMs;
+    if (remMs <= 0 || remMs > windowMs) continue;
+    reminders.push({
+      orderCode: String(o.orderCode || '').trim().toUpperCase(),
+      supplierName: sanitizeOpsText(o.primaryServiceName || o.guestRepName || 'Nhà cung cấp', 120),
+      deadline: deadlineRaw,
+      hoursRemaining: Math.max(1, Math.ceil(remMs / 3_600_000)),
+      remainingPayable: Math.max(0, tp - ap),
+      targetRole: 'payment_accountant'
+    });
+  }
+  return { eligible: true, count: reminders.length, reminders };
 }
 
 function isOrderPendingCommission(order) {
@@ -298,13 +377,20 @@ function normalizeBusinessCategory(raw, fallback = '') {
   return fallback;
 }
 
-const CANONICAL_FUND_ACCOUNT_GROUP_KEYS = new Set(Object.keys(OPS_FUND_ACCOUNT_GROUPS));
+const CANONICAL_FUND_ACCOUNT_GROUP_KEYS = new Set([
+  ...Object.keys(OPS_FUND_ACCOUNT_GROUPS),
+  OPS_SUPPLIER_FUND_OFFSET_GROUP.key
+]);
 
 function resolveCanonicalFundAccountGroup(rawAccountGroup, paymentMethod = '') {
   const upper = String(rawAccountGroup || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
   if (CANONICAL_FUND_ACCOUNT_GROUP_KEYS.has(upper)) return upper;
+  const pmLower = String(paymentMethod || '').trim().toLowerCase();
+  if (pmLower === 'supplier_fund' || pmLower === 'supplier_fund_offset' || pmLower === 'bu_tru_quy') {
+    return OPS_SUPPLIER_FUND_OFFSET_GROUP.key;
+  }
   if (!upper || upper === 'COMPANY_ACCOUNT' || upper === 'COMPANY' || upper === 'TK_CONG_TY') {
-    return paymentMethod === 'cash' ? 'OTHER_SOURCE' : 'COMPANY_BANK';
+    return pmLower === 'cash' ? 'OTHER_SOURCE' : 'COMPANY_BANK';
   }
   if (upper === 'PL' || upper === 'TK_PL' || upper === 'PL_ACCOUNT') return 'PL_ACCOUNT';
   if (upper === 'NTS' || upper === 'TK_NTS' || upper === 'NTS_ACCOUNT') return 'NTS_ACCOUNT';
@@ -507,8 +593,14 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const filterOrderCode = cleanOpsDocId(body?.orderCode || '').toUpperCase();
-  const rawType = String(body?.voucherType || body?.type || '').trim().toUpperCase();
-  const filterType = rawType ? normalizeVoucherType(rawType) : '';
+  const rawType = String(body?.voucherType || body?.type || body?.tab || '').trim().toUpperCase();
+  const isReceiptTabQuery = rawType === 'PT' || rawType === 'RECEIPT' || rawType === 'RECEIPTS';
+  const isPendingTabQuery = rawType === 'PTC' || rawType === 'PENDING_RECEIPT' || rawType === 'PENDING_RECEIPTS';
+  const filterType = rawType
+    ? (isReceiptTabQuery
+        ? VOUCHER_TYPES.RECEIPT
+        : (isPendingTabQuery ? EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT : normalizeVoucherType(rawType)))
+    : '';
   const filterScope = String(body?.voucherScope || '').trim().toLowerCase();
   const filterOpexGroup = String(body?.opexGroup || '').trim().toUpperCase();
   const filterCategory = String(body?.businessCategory || '').trim().toUpperCase();
@@ -573,7 +665,10 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     const v = { ...(row.data || {}), voucherNo: String(row.data?.voucherNo || row.id || '') };
     const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
     if (vEnv !== targetEnv) continue;
-    const vt = normalizeVoucherType(v.voucherType);
+    const rawVt = normalizeVoucherType(v.voucherType);
+    const vt = v.voucherNo.toUpperCase().startsWith('PTC')
+      ? EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT
+      : rawVt;
     const effectiveScope = v.voucherScope || (
       vt === EXTENDED_VOUCHER_TYPES.FUND_TRANSFER
         ? 'fund_transfer'
@@ -582,11 +677,13 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
           : (vt === VOUCHER_TYPES.PAYMENT ? VOUCHER_SCOPES.ORDER_PAYMENT : 'general_receipt'))
     );
     const fundAccountGroup = resolveCanonicalFundAccountGroup(v.fundAccountGroup || v.accountGroup || '', v.paymentMethod || '');
+    const pendingLike = isPendingOrUnverifiedVoucher(v, vt);
     const enriched = {
       ...v,
       voucherType: vt,
       voucherScope: effectiveScope,
       fundAccountGroup,
+      paymentMethodLabel: formatPaymentMethodVi(v.paymentMethod || '', fundAccountGroup, v.bankAccount || ''),
       qrEligibleAccountGroup: isQrEligibleAccountGroup(fundAccountGroup),
       exportablePdf: computeVoucherExportablePdf({ ...v, voucherType: vt })
     };
@@ -595,9 +692,20 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     if (!canSeeActual && isPaymentSensitiveVoucher(enriched)) continue;
 
     if (filterOrderCode && String(enriched.orderCode || '').toUpperCase() !== filterOrderCode) continue;
-    if (filterType && vt !== filterType) continue;
-    if (filterVoucherPreset === 'qr_auto_receipt' && !(vt === VOUCHER_TYPES.RECEIPT && isQrAutoReceiptVoucher(enriched))) continue;
-    if (filterVoucherPreset === 'pending_ptc' && !(vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT && String(enriched.status || 'pending').toLowerCase() === 'pending')) continue;
+    // The 20 #14 P0.2: HARD SEPARATION of PTC & pending/pending_verify/unverified from PT (Phiếu thu) tab
+    if (isReceiptTabQuery || filterType === VOUCHER_TYPES.RECEIPT) {
+      if (vt !== VOUCHER_TYPES.RECEIPT || pendingLike) continue;
+    } else if (isPendingTabQuery || filterType === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) {
+      const stLower = String(enriched.status || 'pending').trim().toLowerCase();
+      const isPendingReceiptRow = vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT
+        || (vt === VOUCHER_TYPES.RECEIPT && pendingLike);
+      if (!isPendingReceiptRow) continue;
+      if (filterStatus && stLower !== filterStatus) continue;
+    } else if (filterType && vt !== filterType) {
+      continue;
+    }
+    if (filterVoucherPreset === 'qr_auto_receipt' && !(vt === VOUCHER_TYPES.RECEIPT && !pendingLike && isQrAutoReceiptVoucher(enriched))) continue;
+    if (filterVoucherPreset === 'pending_ptc' && !((vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || (vt === VOUCHER_TYPES.RECEIPT && pendingLike)) && PENDING_RECEIPT_STATUSES.has(String(enriched.status || 'pending').toLowerCase()))) continue;
     if (filterScope && effectiveScope !== filterScope) continue;
     if (filterOpexGroup && String(enriched.opexGroup || '').toUpperCase() !== filterOpexGroup) continue;
     if (filterCategory && String(enriched.businessCategory || '').toUpperCase() !== filterCategory) continue;
@@ -612,8 +720,8 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     vouchers.push(enriched);
     if (enriched.status !== 'voided') {
       const amt = Math.max(0, Math.round(Number(enriched.amount) || 0));
-      if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT) {
-        if (enriched.status === 'pending') {
+      if (vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT || (vt === VOUCHER_TYPES.RECEIPT && pendingLike)) {
+        if (PENDING_RECEIPT_STATUSES.has(String(enriched.status || 'pending').toLowerCase())) {
           pendingReceiptCount += 1;
           totalPendingReceiptAmount += amt;
         }
@@ -2739,13 +2847,29 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
     );
   }
 
+  const fundAccountGroup = resolveCanonicalFundAccountGroup(
+    voucher.fundAccountGroup || voucher.accountGroup || '',
+    voucher.paymentMethod || ''
+  );
+  const paymentMethodDisplay = formatPaymentMethodVi(
+    voucher.paymentMethod || '',
+    fundAccountGroup,
+    voucher.bankAccount || ''
+  );
+
   if (vt === VOUCHER_TYPES.RECEIPT) {
-    const receiptPdf = sanitizeReceiptPdfPayload(voucher, orderObj, {
+    const rawReceiptPdf = sanitizeReceiptPdfPayload(voucher, orderObj, {
       companyName: 'CÔNG TY TNHH DU LỊCH TIMES TRAVEL',
       address: 'Hà Nội · Đà Nẵng · Phú Thọ',
       hotline: '0348.191.188',
       website: 'https://ctv.timestravel.vn'
     });
+    const receiptPdf = {
+      ...rawReceiptPdf,
+      paymentMethod: paymentMethodDisplay,
+      paymentMethodLabel: paymentMethodDisplay,
+      fundAccountGroup
+    };
     const safeVoucher = {
       voucherNo: receiptPdf.voucherNo,
       voucherType: receiptPdf.voucherType,
@@ -2755,7 +2879,9 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
       orderCode: receiptPdf.orderCode,
       partyName: receiptPdf.payerName,
       payerName: receiptPdf.payerName,
-      paymentMethod: receiptPdf.paymentMethod,
+      paymentMethod: paymentMethodDisplay,
+      paymentMethodLabel: paymentMethodDisplay,
+      fundAccountGroup,
       amount: receiptPdf.amount,
       amountInWords: receiptPdf.amountInWords,
       reason: receiptPdf.reason,
@@ -2810,7 +2936,13 @@ async function handleGetPdfData(env, saToken, actor, config, body, fetcher, cors
     ok: true,
     readOnly: true,
     exportablePdf: true,
-    voucher: { ...voucher, exportablePdf: true },
+    voucher: {
+      ...voucher,
+      paymentMethod: paymentMethodDisplay,
+      paymentMethodLabel: paymentMethodDisplay,
+      fundAccountGroup,
+      exportablePdf: true
+    },
     order: toOrderFinanceSnapshot(orderObj, actor),
     companyProfile: {
       name: 'CONG TY TNHH DU LICH TIMES TRAVEL',
@@ -3089,6 +3221,11 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
   let cancelledFeeSupplierVnd = 0;
   let cancelledFeeCustomerVnd = 0;
   let cancelledRefundRequiredVnd = 0;
+  let overdueDebtCount = 0;
+  let dueSoonDebtCount = 0;
+  let upcomingDebtCount = 0;
+  const visibleActiveOrdersForDue = [];
+  const hubNowMs = Number.isFinite(Number(body?.nowMs)) ? Number(body.nowMs) : Date.now();
 
   for (const row of (orderDocsList?.docs || [])) {
     const o = row?.data || {};
@@ -3104,6 +3241,21 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
       pendingCancelApprovalCount += 1;
     }
     const st = String(ord.status || '').trim().toLowerCase();
+    if (st !== OPS_ITEM_STATUSES.CANCELLED) {
+      const tp = Math.max(0, Math.round(Number(ord.totalPayable ?? ord.totalNet) || 0));
+      const ap = canSeeActual ? Math.max(0, Math.round(Number(ord.actualPaid) || 0)) : 0;
+      const tr = Math.max(0, Math.round(Number(ord.totalReceivable) || 0));
+      const ar = Math.max(0, Math.round(Number(ord.actualReceived) || 0));
+      const hasDebt = (canSeeActual && tp - ap > 0) || (tr - ar > 0);
+      if (hasDebt) {
+        visibleActiveOrdersForDue.push(ord);
+        const dueDate = String(ord.paymentDueDate || ord.paymentDeadline || ord.supplierPaymentDeadline || ord.checkIn || '').slice(0, 10);
+        const dueCls = classifyDueStatusVn(dueDate, hubNowMs);
+        if (dueCls.status === 'overdue') overdueDebtCount += 1;
+        else if (dueCls.status === 'due_soon') dueSoonDebtCount += 1;
+        else if (dueCls.status === 'upcoming') upcomingDebtCount += 1;
+      }
+    }
     if (st === OPS_ITEM_STATUSES.CANCELLED || st === 'partially_cancelled') {
       const m = computeActiveOrderMetricsForReporting(ord);
       if (st === OPS_ITEM_STATUSES.CANCELLED) cancelledCount += 1;
@@ -3159,6 +3311,8 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
   const mbAutoReceiptLiveEnabled = sysRaw.mbAutoReceiptLiveEnabled === true
     || config?.financeLiveConfig?.mbAutoReceiptLiveEnabled === true;
 
+  const paymentDueReminder24h = evaluatePaymentDueReminder24h(visibleActiveOrdersForDue, actor, hubNowMs);
+
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
@@ -3169,8 +3323,10 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     canSeeActualPaid: canSeeActual,
     isFounderViewer: Boolean(actor.isFounderViewer),
     isStrictAccountant: Boolean(actor.isStrictAccountant),
+    canReceivePaymentDueReminder: paymentDueReminder24h.eligible,
     mbAutoReceiptLiveEnabled,
     accountGroups: OPS_FUND_ACCOUNT_GROUPS,
+    supplierFundOffsetGroup: OPS_SUPPLIER_FUND_OFFSET_GROUP,
     summary: {
       pendingPtcCount,
       qrAutoReceiptCount,
@@ -3182,9 +3338,15 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
       openEditRequestsCount,
       pendingRefundOrdersCount,
       pendingCancelApprovalCount,
+      overdueDebtCount,
+      dueSoonDebtCount,
+      upcomingDebtCount,
+      paymentDueReminder24hCount: paymentDueReminder24h.count,
+      canReceivePaymentDueReminder: paymentDueReminder24h.eligible,
       totalMyTasks,
       mbAutoReceiptLiveEnabled
     },
+    paymentDueReminders24h: paymentDueReminder24h.reminders,
     cancelledOrdersSummary,
     pendingPtcCount,
     qrAutoReceiptCount,
@@ -3195,6 +3357,10 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     recheckCommentsCount,
     openEditRequestsCount,
     pendingRefundOrdersCount,
+    overdueDebtCount,
+    dueSoonDebtCount,
+    upcomingDebtCount,
+    paymentDueReminder24hCount: paymentDueReminder24h.count,
     totalMyTasks
   }, 200, corsHeaders);
 }

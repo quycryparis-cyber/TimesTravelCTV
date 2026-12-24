@@ -79,6 +79,85 @@ function createHubIconSvg(doc, kind) {
   return svg;
 }
 
+const LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
+
+function parseIsoDateUtcMs(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw || '').trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return Date.UTC(y, mo - 1, d);
+}
+
+function getVnIsoDate(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const vnDt = new Date(ms + 7 * 3_600_000);
+  const y = vnDt.getUTCFullYear();
+  const m = String(vnDt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vnDt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Classify payment/debt due status in Vietnam timezone (GMT+7):
+ *   < 0 days  -> 'overdue'  ('Quá hạn')
+ *   0..3 days -> 'due_soon' ('Sắp đến hạn')
+ *   > 3 days  -> 'upcoming' ('Chưa đến hạn')
+ */
+export function classifyDueStatusVn(dueDateIso, nowMs = Date.now()) {
+  const todayVn = getVnIsoDate(nowMs);
+  const todayMs = parseIsoDateUtcMs(todayVn);
+  const raw = String(dueDateIso || '').trim();
+  if (!raw || todayMs === null) {
+    return { status: 'none', label: 'Chưa đặt hạn', daysRemaining: null, dueDateVn: '', todayVn };
+  }
+  let dueDateVn = '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    dueDateVn = raw;
+  } else {
+    const parsedMs = Date.parse(raw);
+    if (Number.isFinite(parsedMs)) {
+      dueDateVn = getVnIsoDate(parsedMs);
+    } else {
+      const m = /^(\d{4}-\d{2}-\d{2})/.exec(raw);
+      if (m) dueDateVn = m[1];
+    }
+  }
+  const dueMs = parseIsoDateUtcMs(dueDateVn);
+  if (dueMs === null) {
+    return { status: 'none', label: 'Chưa đặt hạn', daysRemaining: null, dueDateVn: '', todayVn };
+  }
+  const daysRemaining = Math.round((dueMs - todayMs) / 86_400_000);
+  if (daysRemaining < 0) {
+    return { status: 'overdue', label: 'Quá hạn', daysRemaining, dueDateVn, todayVn };
+  }
+  if (daysRemaining <= 3) {
+    return { status: 'due_soon', label: 'Sắp đến hạn', daysRemaining, dueDateVn, todayVn };
+  }
+  return { status: 'upcoming', label: 'Chưa đến hạn', daysRemaining, dueDateVn, todayVn };
+}
+
+/**
+ * Strictly verify whether actor is allowed to receive 24h payment/deposit due reminders.
+ * HARD BLOCKS Sales, CTV, and Lan Anh (internal accountant dieuhanh.timestravel@gmail.com).
+ */
+export function canActorReceivePaymentDueReminder(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (email === LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL) return false;
+  if (actor.isInternalAccountantNoDeposit === true) return false;
+  const roleText = String(actor.title || actor.accountantSubtype || '').toLowerCase();
+  if (roleText.includes('noi bo') || roleText.includes('nội bộ')) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (role === 'sales' || role === 'ctv') return false;
+  if (actor.canDisbursePayment === true) return true;
+  if (actor.permissions && actor.permissions.canDisbursePayment === true) return true;
+  if (actor.permissions && actor.permissions.canDisbursePayment === false) return false;
+  return Boolean(actor.isStrictAccountant === true);
+}
+
 function canActorMutateFinanceVouchers(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
   if (actor.pilotPersonaActive || actor.isPersonaReadOnly === true) return false;
@@ -160,6 +239,22 @@ function normalizeHubSummary(res = {}) {
     ?? counts.debtOverdueCount
     ?? 0
   ) || 0);
+  const dueSoonDebtCount = Math.max(0, Number(
+    counts.dueSoonDebtCount
+    ?? counts.dueSoonPayablesCount
+    ?? counts.debtDueSoonCount
+    ?? 0
+  ) || 0);
+  const upcomingDebtCount = Math.max(0, Number(
+    counts.upcomingDebtCount
+    ?? 0
+  ) || 0);
+  const paymentDueReminder24hCount = Math.max(0, Number(
+    counts.paymentDueReminder24hCount
+    ?? s.paymentDueReminder24hCount
+    ?? res?.paymentDueReminder24hCount
+    ?? 0
+  ) || 0);
   const customerRefundOrdersCount = Math.max(0, Number(
     counts.pendingRefundOrdersCount
     ?? counts.customerRefundOrdersCount
@@ -192,6 +287,9 @@ function normalizeHubSummary(res = {}) {
     pendingVatCount,
     pendingCommissionCount,
     overdueDebtCount,
+    dueSoonDebtCount,
+    upcomingDebtCount,
+    paymentDueReminder24hCount,
     customerRefundOrdersCount
   };
 }
@@ -592,6 +690,28 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     }
     root.appendChild(hero);
 
+    if (canActorReceivePaymentDueReminder(actor) && summary.paymentDueReminder24hCount > 0) {
+      const rem24Banner = el(doc, 'div', 'ops-alert ops-alert-amber');
+      rem24Banner.setAttribute('data-payment-due-reminder-24h', 'true');
+      rem24Banner.style.display = 'flex';
+      rem24Banner.style.alignItems = 'center';
+      rem24Banner.style.justifyContent = 'space-between';
+      rem24Banner.style.gap = '8px';
+      rem24Banner.appendChild(
+        el(
+          doc,
+          'span',
+          '',
+          `Nhắc hạn thanh toán trước 24h (Kế toán thanh toán): ${summary.paymentDueReminder24hCount} khoản sắp đến hạn cần thanh toán.`
+        )
+      );
+      const openPayBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Mở Công nợ NCC');
+      openPayBtn.type = 'button';
+      openPayBtn.addEventListener('click', () => openSection('congno', { debtTab: 'PAYABLE', debtFilter: 'DUE_SOON' }));
+      rem24Banner.appendChild(openPayBtn);
+      root.appendChild(rem24Banner);
+    }
+
     if (summaryError) {
       const warn = el(doc, 'div', 'ops-alert ops-alert-amber', `Lưu ý: ${summaryError}. Bạn vẫn có thể mở trực tiếp từng mục bên dưới.`);
       warn.style.marginBottom = '0';
@@ -620,8 +740,10 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         desc: 'Theo dõi phải thu khách và phải trả NCC',
         badgeText: summary.overdueDebtCount > 0
           ? `${summary.overdueDebtCount} quá hạn`
-          : (summary.customerRefundOrdersCount > 0 ? `${summary.customerRefundOrdersCount} chờ hoàn` : 'Xem công nợ'),
-        badgeTone: 'is-emerald',
+          : (summary.dueSoonDebtCount > 0
+              ? `${summary.dueSoonDebtCount} sắp đến hạn`
+              : (summary.customerRefundOrdersCount > 0 ? `${summary.customerRefundOrdersCount} chờ hoàn` : 'Xem công nợ')),
+        badgeTone: summary.overdueDebtCount > 0 ? 'is-terracotta' : 'is-emerald',
         iconTone: 'is-mint',
         iconText: 'đ'
       },
@@ -701,7 +823,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     );
     qrAutoBtn.type = 'button';
     qrAutoBtn.setAttribute('data-quick-filter', 'qr_auto_receipt');
-    qrAutoBtn.addEventListener('click', () => openSection('thuchi', { tab: 'PT', voucherFilter: 'qr_auto_receipt', qrAutoOnly: true }));
+    qrAutoBtn.addEventListener('click', () => openSection('thuchi', { tab: 'PT', voucherFilter: 'qr_auto_receipt', qrAutoOnly: true, excludePendingPtc: true }));
 
     const ptcQuickBtn = el(
       doc,
@@ -719,10 +841,17 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       const gb = el(doc, 'button', 'ops-fin-pill-btn', g.label);
       gb.type = 'button';
       gb.setAttribute('data-account-group-chip', g.key);
-      gb.addEventListener('click', () => openSection('thuchi', { tab: 'PT', accountGroup: g.key }));
+      gb.addEventListener('click', () => openSection('thuchi', { tab: 'PT', accountGroup: g.key, excludePendingPtc: true }));
       groupRow.appendChild(gb);
     }
-    qrQuickBar.append(quickRow, groupRow);
+    const offsetRow = el(doc, 'div', 'ops-fin-pill-row');
+    offsetRow.style.marginTop = '6px';
+    const offsetBtn = el(doc, 'button', 'ops-fin-pill-btn', 'Bù trừ Quỹ/Công nợ NCC (tách riêng)');
+    offsetBtn.type = 'button';
+    offsetBtn.setAttribute('data-offset-group-chip', 'SUPPLIER_FUND_OFFSET');
+    offsetBtn.addEventListener('click', () => openSection('thuchi', { tab: 'PT', accountGroup: 'SUPPLIER_FUND_OFFSET', excludePendingPtc: true }));
+    offsetRow.appendChild(offsetBtn);
+    qrQuickBar.append(quickRow, groupRow, offsetRow);
     root.appendChild(qrQuickBar);
 
     // 3c. Dedicated Separated Table: Điểm QR nhân sự (+1 QR point -> Chi phí Marketing; Manual CK = 0; Live OFF by default)

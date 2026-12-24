@@ -143,10 +143,10 @@ const ACCOUNT_GROUP_OPTIONS = Object.freeze([
   { value: 'PL_ACCOUNT', label: 'TK PL' },
   { value: 'NTS_ACCOUNT', label: 'TK NTS' },
   { value: 'OTHER_SOURCE', label: 'Nguồn khác' },
+  { value: 'SUPPLIER_FUND_OFFSET', label: 'Bù trừ Quỹ/Công nợ NCC (tách riêng 4 nguồn tiền)' },
   { value: 'COMPANY_ACCOUNT', label: 'Tài khoản công ty (mặc định cũ)' },
   { value: 'PERSONAL_ACCOUNT', label: 'Tài khoản cá nhân' },
-  { value: 'CASH', label: 'Tiền mặt' },
-  { value: 'SUPPLIER_FUND_OFFSET', label: 'Bù trừ Quỹ / Công nợ NCC' }
+  { value: 'CASH', label: 'Tiền mặt' }
 ]);
 
 const FUND_ACCOUNT_GROUP_CHIPS = Object.freeze([
@@ -165,11 +165,126 @@ const ACCOUNT_GROUP_SHORT = Object.freeze({
   COMPANY_ACCOUNT: 'TK Công ty',
   PERSONAL_ACCOUNT: 'TK cá nhân',
   CASH: 'Tiền mặt',
-  SUPPLIER_FUND_OFFSET: 'Quỹ NCC'
+  SUPPLIER_FUND_OFFSET: 'Bù trừ Quỹ/Công nợ NCC'
 });
+
+const PENDING_VOUCHER_STATUSES = Object.freeze(new Set([
+  'pending',
+  'pending_verify',
+  'pending_confirm',
+  'unverified',
+  'waiting',
+  'waiting_confirm',
+  'draft'
+]));
+
+const LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
+
+function parseIsoDateUtcMs(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw || '').trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return Date.UTC(y, mo - 1, d);
+}
+
+function getVnIsoDate(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const vnDt = new Date(ms + 7 * 3_600_000);
+  const y = vnDt.getUTCFullYear();
+  const m = String(vnDt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vnDt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Classify payment/debt due status in Vietnam timezone (GMT+7):
+ *   < 0 days  -> 'overdue'  ('Quá hạn')
+ *   0..3 days -> 'due_soon' ('Sắp đến hạn')
+ *   > 3 days  -> 'upcoming' ('Chưa đến hạn')
+ */
+export function classifyDueStatusVn(dueDateIso, nowMs = Date.now()) {
+  const todayVn = getVnIsoDate(nowMs);
+  const todayMs = parseIsoDateUtcMs(todayVn);
+  const raw = String(dueDateIso || '').trim();
+  if (!raw || todayMs === null) {
+    return { status: 'none', label: 'Chưa đặt hạn', daysRemaining: null, dueDateVn: '', todayVn };
+  }
+  let dueDateVn = '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    dueDateVn = raw;
+  } else {
+    const parsedMs = Date.parse(raw);
+    if (Number.isFinite(parsedMs)) {
+      dueDateVn = getVnIsoDate(parsedMs);
+    } else {
+      const m = /^(\d{4}-\d{2}-\d{2})/.exec(raw);
+      if (m) dueDateVn = m[1];
+    }
+  }
+  const dueMs = parseIsoDateUtcMs(dueDateVn);
+  if (dueMs === null) {
+    return { status: 'none', label: 'Chưa đặt hạn', daysRemaining: null, dueDateVn: '', todayVn };
+  }
+  const daysRemaining = Math.round((dueMs - todayMs) / 86_400_000);
+  if (daysRemaining < 0) {
+    return { status: 'overdue', label: 'Quá hạn', daysRemaining, dueDateVn, todayVn };
+  }
+  if (daysRemaining <= 3) {
+    return { status: 'due_soon', label: 'Sắp đến hạn', daysRemaining, dueDateVn, todayVn };
+  }
+  return { status: 'upcoming', label: 'Chưa đến hạn', daysRemaining, dueDateVn, todayVn };
+}
+
+/**
+ * Strictly identify pending / unverified / PTC receipts that MUST NEVER appear in the confirmed PT tab.
+ */
+export function isPendingOrUnverifiedVoucher(v) {
+  if (!v || typeof v !== 'object') return false;
+  const no = String(v.voucherNo || v.id || '').trim().toUpperCase();
+  const rawType = String(v.voucherType || v.type || '').trim().toUpperCase();
+  const st = String(v.status || '').trim().toLowerCase();
+  if (rawType === 'PTC' || rawType === 'PENDING_RECEIPT' || /^PTC/i.test(no)) return true;
+  if (PENDING_VOUCHER_STATUSES.has(st)) return true;
+  if (v.isVerified === false) return true;
+  return false;
+}
+
+/**
+ * Strictly check whether actor may view 24h payment/deposit due reminders.
+ * HARD BLOCKS Sales, CTV, and Lan Anh (dieuhanh.timestravel@gmail.com).
+ */
+export function canActorReceivePaymentDueReminder(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (email === LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL) return false;
+  if (actor.isInternalAccountantNoDeposit === true) return false;
+  const roleText = String(actor.title || actor.accountantSubtype || '').toLowerCase();
+  if (roleText.includes('noi bo') || roleText.includes('nội bộ')) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (role === 'sales' || role === 'ctv') return false;
+  if (actor.canDisbursePayment === true) return true;
+  if (actor.permissions && actor.permissions.canDisbursePayment === true) return true;
+  if (actor.permissions && actor.permissions.canDisbursePayment === false) return false;
+  return Boolean(actor.isStrictAccountant === true);
+}
 
 function resolveUiFundAccountGroup(item) {
   const raw = String(item?.fundAccountGroup || item?.accountGroup || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  const pmLower = String(item?.paymentMethod || '').trim().toLowerCase();
+  if (
+    raw === 'SUPPLIER_FUND_OFFSET'
+    || raw === 'BU_TRU_QUY'
+    || raw === 'BU_TRU_QUY_NCC'
+    || raw === 'BU_TRU_CONG_NO_NCC'
+    || raw === 'OFFSET_NCC'
+    || pmLower === 'supplier_fund'
+    || pmLower === 'supplier_fund_offset'
+  ) {
+    return 'SUPPLIER_FUND_OFFSET';
+  }
   if (!raw || raw === 'COMPANY_BANK' || raw === 'COMPANY_ACCOUNT' || raw === 'TK_CONG_TY' || raw === 'COMPANY') {
     return 'COMPANY_BANK';
   }
@@ -583,7 +698,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   if (!['all', 'qr_auto_receipt', 'pending_ptc'].includes(voucherFilter)) voucherFilter = 'all';
   let accountGroupFilter = String(params?.accountGroup || params?.fundAccountGroup || 'ALL').trim().toUpperCase() || 'ALL';
   let monthFilter = '';
-  let debtFilter = 'ALL'; // 'ALL' | 'OVERDUE' | 'REFUND'
+  let debtFilter = ['ALL', 'OVERDUE', 'DUE_SOON', 'REFUND'].includes(String(params?.debtFilter || '').toUpperCase())
+    ? String(params.debtFilter).toUpperCase()
+    : 'ALL'; // 'ALL' | 'OVERDUE' | 'DUE_SOON' | 'REFUND'
   let fundLabelFilter = 'ALL';
 
   // Issue #8: Unified page-size state (10 default | 50 | 100 | Toàn bộ progressive) per filterable list
@@ -2761,6 +2878,29 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       'ops-help',
       'Vùng dán sao kê 2027: TK Công ty dán A:J (A2:J5000, không đè cột K); TK Phương Linh dán A:U (A2:U5000, không đè cột V). Hỗ trợ dán vượt dòng 500 tới 5.000 dòng, cảnh báo từ 80% (4.000 dòng); không quét email, không dùng Tourkit, không đổi file 2026.'
     );
+    const sourcesGuide = el(doc, 'div', 'ops-help');
+    sourcesGuide.setAttribute('data-reconcile-4-sources-guide', 'true');
+    sourcesGuide.style.marginTop = '6px';
+    sourcesGuide.style.padding = '8px 10px';
+    sourcesGuide.style.borderRadius = '8px';
+    sourcesGuide.style.background = '#FFFFFF';
+    sourcesGuide.style.border = '1px solid #E2E8F0';
+    sourcesGuide.append(
+      el(
+        doc,
+        'div',
+        '',
+        'Hướng dẫn 4 nguồn tiền chuẩn khi dán sao kê: (1) TK Công ty (COMPANY_BANK — duy nhất hỗ trợ VietQR động), (2) TK PL (PL_ACCOUNT), (3) TK NTS (NTS_ACCOUNT), (4) Nguồn khác (OTHER_SOURCE — tiền mặt / TK ngoài 3 nhóm trên).'
+      ),
+      el(
+        doc,
+        'div',
+        '',
+        'Tách riêng: Bù trừ Quỹ/Công nợ NCC (SUPPLIER_FUND_OFFSET) — không tính vào 4 nguồn tiền ngân hàng/tiền mặt để tránh phồng dòng tiền thực.'
+      )
+    );
+    sourcesGuide.lastChild.style.marginTop = '4px';
+    sourcesGuide.lastChild.style.fontWeight = '600';
     const yellowNote = el(
       doc,
       'div',
@@ -2768,7 +2908,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       'Kích hoạt lập Phiếu thu: Chỉ ô vàng xác nhận L (TK Công ty) hoặc W (TK Phương Linh) mới tự lập/xuất Phiếu thu nguyên tử (cột gợi ý Q/X chỉ đọc). Hệ thống không tự gửi Phiếu thu cho khách và không tự tính VAT theo ngày tiền về.'
     );
     yellowNote.style.marginTop = '4px';
-    box.append(pasteNote, yellowNote);
+    box.append(pasteNote, sourcesGuide, yellowNote);
     return box;
   }
 
@@ -2904,6 +3044,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     } else if (importSubTab === 'bank_paste') {
       const banks = getConfiguredBanks(ctx);
       const defaultBank = banks[0] || 'Tài khoản chính Times Travel';
+      const pasteGuide = el(
+        doc,
+        'div',
+        'ops-alert ops-alert-blue',
+        'Hướng dẫn dán sao kê 4 nguồn tiền chuẩn: TK Công ty · TK PL · TK NTS · Nguồn khác. Khoản Bù trừ Quỹ/Công nợ NCC (SUPPLIER_FUND_OFFSET) được theo dõi tách riêng, không trộn vào 4 nguồn tiền ngân hàng.'
+      );
+      pasteGuide.setAttribute('data-bank-paste-4-sources', 'true');
+      card.appendChild(pasteGuide);
       const form = el(doc, 'form', 'ops-form-stack');
       const cfgRow = el(doc, 'div', 'ops-grid-2');
 
@@ -3412,7 +3560,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         const rawFilter = String(accountGroupFilter || '').toUpperCase();
         const fundGrp = resolveUiFundAccountGroup(item);
         const rawItemGrp = String(item?.accountGroup || 'COMPANY_ACCOUNT').toUpperCase();
-        if (['COMPANY_BANK', 'PL_ACCOUNT', 'NTS_ACCOUNT', 'OTHER_SOURCE'].includes(rawFilter)) {
+        if (['COMPANY_BANK', 'PL_ACCOUNT', 'NTS_ACCOUNT', 'OTHER_SOURCE', 'SUPPLIER_FUND_OFFSET'].includes(rawFilter)) {
           if (fundGrp !== rawFilter) return false;
         } else if (rawFilter === 'COMPANY_ACCOUNT') {
           if (rawItemGrp !== 'COMPANY_ACCOUNT' && fundGrp !== 'COMPANY_BANK') return false;
@@ -3432,11 +3580,26 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     };
 
     const ptcList = dedupeByKey(
-      vouchers.filter((v) => normalizeVoucherType(v) === 'PTC' && v.status !== 'approved' && v.status !== 'voided').filter(matchesCommonFilters),
+      vouchers.filter((v) => {
+        const vt = normalizeVoucherType(v);
+        const st = String(v?.status || '').trim().toLowerCase();
+        if (st === 'approved' || st === 'voided' || st === 'cancelled' || st === 'deleted') return false;
+        if (vt === 'PTC') return true;
+        if (vt === 'PT' && isPendingOrUnverifiedVoucher(v)) return true;
+        return false;
+      }).filter(matchesCommonFilters),
       (v) => v?.voucherNo || v?.voucherId || v?.id
     );
+    // The 20 #14 P0.2: HARD-EXCLUDE 100% of PTC & pending/pending_verify/unverified receipts from Phiếu thu (PT) tab
     const allPtList = dedupeByKey(
-      vouchers.filter((v) => normalizeVoucherType(v) === 'PT' && v.status !== 'voided').filter(matchesCommonFilters),
+      vouchers.filter((v) => {
+        const vt = normalizeVoucherType(v);
+        const st = String(v?.status || 'active').trim().toLowerCase();
+        if (vt !== 'PT') return false;
+        if (st === 'voided' || st === 'cancelled' || st === 'deleted') return false;
+        if (isPendingOrUnverifiedVoucher(v)) return false;
+        return true;
+      }).filter(matchesCommonFilters),
       (v) => v?.voucherNo || v?.voucherId || v?.id
     );
     const qrAutoPtCount = allPtList.filter(isVoucherQrAutoReceipt).length;
@@ -3654,6 +3817,21 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       });
       fundGrpRow.appendChild(b);
     }
+    const offsetFilterBtn = el(
+      doc,
+      'button',
+      `ops-fin-pill-btn${accountGroupFilter === 'SUPPLIER_FUND_OFFSET' ? ' is-active' : ''}`,
+      'Bù trừ Quỹ/Công nợ NCC'
+    );
+    offsetFilterBtn.type = 'button';
+    offsetFilterBtn.setAttribute('data-account-group-filter', 'SUPPLIER_FUND_OFFSET');
+    offsetFilterBtn.setAttribute('data-fund-offset-separated', 'true');
+    offsetFilterBtn.addEventListener('click', () => {
+      accountGroupFilter = 'SUPPLIER_FUND_OFFSET';
+      resetAllVisibleLimits();
+      render();
+    });
+    fundGrpRow.appendChild(offsetFilterBtn);
     container.appendChild(fundGrpRow);
 
     // 5. Search + Filter Bar (Mẫu 2)
@@ -4063,15 +4241,51 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     }
   }
 
+  function createEllipsisPartyNameEl(fullName, { roleLabel = 'Đối tác' } = {}) {
+    const cleanName = String(fullName || '').trim() || roleLabel;
+    const node = el(doc, 'div', 'ops-fin-m-meta ops-fin-party-ellipsis', cleanName);
+    node.title = cleanName;
+    node.setAttribute('data-party-full-name', cleanName);
+    node.setAttribute('data-expanded', 'false');
+    node.setAttribute('role', 'button');
+    node.setAttribute('tabindex', '0');
+    node.setAttribute('aria-label', `${roleLabel}: ${cleanName}`);
+    node.style.display = 'block';
+    node.style.maxWidth = '100%';
+    node.style.overflow = 'hidden';
+    node.style.textOverflow = 'ellipsis';
+    node.style.whiteSpace = 'nowrap';
+    node.style.cursor = 'pointer';
+    const toggleExpand = () => {
+      const expanded = node.getAttribute('data-expanded') === 'true';
+      const next = !expanded;
+      node.setAttribute('data-expanded', next ? 'true' : 'false');
+      node.style.whiteSpace = next ? 'normal' : 'nowrap';
+      node.style.overflow = next ? 'visible' : 'hidden';
+      node.style.textOverflow = next ? 'clip' : 'ellipsis';
+      node.style.wordBreak = next ? 'break-word' : 'normal';
+    };
+    node.addEventListener('click', toggleExpand);
+    node.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        toggleExpand();
+      }
+    });
+    return node;
+  }
+
   function renderCongNoMode() {
     const q = searchQuery.trim().toLowerCase();
-    const todayStr = todayIso();
+    const nowMs = Number.isFinite(Number(ctx.nowMs)) ? Number(ctx.nowMs) : Date.now();
+    const canSee24hReminder = canActorReceivePaymentDueReminder(ctx.actor);
 
     const activeOrders = orders.filter((o) => o && o.isDeleted !== true && o.status !== 'deleted');
 
     // Compute receivable & customer refund items
     const receivableItems = [];
     const payableItems = [];
+    const paymentReminders24h = [];
 
     for (const o of activeOrders) {
       const tr = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
@@ -4087,8 +4301,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       const ap = canSeeActualPaid ? Math.max(0, Math.round(Number(o.actualPaid) || 0)) : 0;
       const remPay = Math.max(0, tp - ap);
 
-      const dueDate = String(o.paymentDueDate || o.checkIn || '').slice(0, 10);
-      const isOverdue = Boolean(dueDate && dueDate < todayStr);
+      const dueDate = String(o.paymentDueDate || o.paymentDeadline || o.supplierPaymentDeadline || o.checkIn || '').slice(0, 10);
+      const dueInfo = classifyDueStatusVn(dueDate, nowMs);
+      const isOverdue = dueInfo.status === 'overdue';
+      const isDueSoon = dueInfo.status === 'due_soon';
 
       if (remRecv > 0 || refundReq > 0 || refundPaid > 0) {
         receivableItems.push({
@@ -4099,7 +4315,11 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           customerRefundRequired: refundReq,
           customerRefundPaid: refundPaid,
           dueDate,
-          isOverdue: isOverdue && remRecv > 0
+          dueStatus: dueInfo.status,
+          dueLabel: dueInfo.label,
+          daysRemaining: dueInfo.daysRemaining,
+          isOverdue: isOverdue && remRecv > 0,
+          isDueSoon: isDueSoon && remRecv > 0
         });
       }
       // "Đơn hoàn thành vẫn hiện nếu còn phải trả NCC"
@@ -4110,8 +4330,32 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           actualPaid: ap,
           remainingPayable: remPay,
           dueDate,
-          isOverdue
+          dueStatus: dueInfo.status,
+          dueLabel: dueInfo.label,
+          daysRemaining: dueInfo.daysRemaining,
+          isOverdue,
+          isDueSoon
         });
+        if (canSee24hReminder) {
+          const deadlineRaw = String(
+            o.depositDeadline
+            || o.paymentDeadline
+            || o.supplierPaymentDeadline
+            || o.paymentDueDate
+            || ''
+          ).trim();
+          if (deadlineRaw) {
+            const deadlineMs = /^\d{4}-\d{2}-\d{2}$/.test(deadlineRaw)
+              ? Date.parse(`${deadlineRaw}T17:00:00+07:00`)
+              : Date.parse(deadlineRaw);
+            if (Number.isFinite(deadlineMs)) {
+              const remMs = deadlineMs - nowMs;
+              if (remMs > 0 && remMs <= 24 * 3_600_000) {
+                paymentReminders24h.push({ orderCode: o.orderCode, hoursLeft: Math.max(1, Math.ceil(remMs / 3_600_000)) });
+              }
+            }
+          }
+        }
       }
     }
 
@@ -4135,6 +4379,17 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       ro.setAttribute('data-readonly-finance', 'true');
       ro.append(createIconSvg(doc, 'lock'), el(doc, 'span', '', 'Chế độ Chỉ xem (chỉ Kế toán được lập/điều chỉnh phiếu)'));
       container.appendChild(ro);
+    }
+
+    if (canSee24hReminder && paymentReminders24h.length > 0) {
+      const remBox = el(
+        doc,
+        'div',
+        'ops-alert ops-alert-amber',
+        `Nhắc hạn thanh toán trước 24h (Kế toán thanh toán): ${paymentReminders24h.length} đơn sắp đến hạn (${paymentReminders24h.map((r) => `${r.orderCode} - còn ${r.hoursLeft}h`).join(', ')}).`
+      );
+      remBox.setAttribute('data-payment-due-reminder-24h', 'true');
+      container.appendChild(remBox);
     }
 
     // 2. Segmented 2-Tab Bar (Mẫu 3: Phải thu khách | Phải trả NCC)
@@ -4201,6 +4456,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       [
         { key: 'ALL', label: 'Tất cả khoản công nợ' },
         { key: 'OVERDUE', label: 'Chỉ khoản quá hạn' },
+        { key: 'DUE_SOON', label: 'Sắp đến hạn (0–3 ngày)' },
         { key: 'REFUND', label: 'Chỉ đơn hoàn tiền khách' }
       ].forEach((f) => {
         const b = el(doc, 'button', `ops-fin-pill-btn${debtFilter === f.key ? ' is-active' : ''}`, f.label);
@@ -4220,6 +4476,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       const filtered = dedupeByKey(
         receivableItems.filter((item) => {
           if (debtFilter === 'OVERDUE' && !item.isOverdue) return false;
+          if (debtFilter === 'DUE_SOON' && !item.isDueSoon) return false;
           if (debtFilter === 'REFUND' && item.customerRefundRequired <= 0 && item.customerRefundPaid <= 0) return false;
           if (q) {
             const hay = `${item.order.orderCode} ${item.order.guestRepName || ''} ${item.order.primaryServiceName || ''}`.toLowerCase();
@@ -4254,21 +4511,30 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           card.setAttribute('data-debt-order', item.order.orderCode);
 
           const top = el(doc, 'div', 'ops-fin-m-card-top');
+          const recvPillTone = hasRefund
+            ? 'is-peach'
+            : (item.dueStatus === 'overdue' ? 'is-peach' : (item.dueStatus === 'due_soon' ? 'is-lavender' : 'is-mint'));
+          const recvPillText = hasRefund
+            ? 'HOÀN TIỀN KHÁCH'
+            : (item.dueStatus === 'none' ? 'PHẢI THU KHÁCH' : item.dueLabel);
+          const recvPill = el(doc, 'span', `ops-fin-pill-tag ${recvPillTone}`, recvPillText);
+          recvPill.setAttribute('data-due-status', hasRefund ? 'refund' : item.dueStatus);
           top.append(
-            el(
-              doc,
-              'span',
-              `ops-fin-pill-tag ${hasRefund ? 'is-peach' : (item.isOverdue ? 'is-peach' : 'is-mint')}`,
-              hasRefund ? 'HOÀN TIỀN KHÁCH' : (item.isOverdue ? 'QUÁ HẠN THU' : 'PHẢI THU KHÁCH')
-            ),
+            recvPill,
             el(doc, 'strong', 'ops-fin-m-amount', formatVnd(hasRefund ? item.customerRefundRequired : item.remainingReceivable))
           );
 
+          const fullRecvName = `${item.order.guestRepName || 'Khách lẻ'}${item.order.primaryServiceName ? ` \u00b7 ${item.order.primaryServiceName}` : ''}`;
+          const recvNameEl = createEllipsisPartyNameEl(fullRecvName, { roleLabel: 'Khách hàng / dịch vụ' });
+          const recvDueMeta = item.dueDate
+            ? el(doc, 'div', 'ops-help', `Hạn thu: ${formatDateVi(item.dueDate)}`)
+            : null;
           card.append(
             top,
             el(doc, 'div', 'ops-fin-m-code', item.order.orderCode),
-            el(doc, 'div', 'ops-fin-m-meta', `${item.order.guestRepName || 'Khách lẻ'}${item.order.primaryServiceName ? ` \u00b7 ${item.order.primaryServiceName}` : ''}`)
+            recvNameEl
           );
+          if (recvDueMeta) card.appendChild(recvDueMeta);
 
           if (hasRefund) {
             const refundBar = el(
@@ -4337,6 +4603,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       const filtered = dedupeByKey(
         payableItems.filter((item) => {
           if (debtFilter === 'OVERDUE' && !item.isOverdue) return false;
+          if (debtFilter === 'DUE_SOON' && !item.isDueSoon) return false;
           if (q) {
             const hay = `${item.order.orderCode} ${item.order.primaryServiceName || ''} ${item.order.guestRepName || ''}`.toLowerCase();
             if (!hay.includes(q)) return false;
@@ -4368,15 +4635,26 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const card = el(doc, 'article', 'ops-fin-m-card');
           card.setAttribute('data-debt-order', item.order.orderCode);
           const top = el(doc, 'div', 'ops-fin-m-card-top');
+          const payPillTone = item.dueStatus === 'overdue'
+            ? 'is-peach'
+            : (item.dueStatus === 'due_soon' ? 'is-lavender' : 'is-mint');
+          const payPill = el(doc, 'span', `ops-fin-pill-tag ${payPillTone}`, item.dueLabel);
+          payPill.setAttribute('data-due-status', item.dueStatus);
           top.append(
-            el(doc, 'span', `ops-fin-pill-tag ${item.isOverdue ? 'is-peach' : 'is-mint'}`, item.isOverdue ? 'QUÁ HẠN' : 'SẮP ĐẾN HẠN'),
+            payPill,
             el(doc, 'strong', 'ops-fin-m-amount', formatVnd(item.remainingPayable))
           );
+          const fullSupplierName = String(item.order.primaryServiceName || item.order.supplierName || 'Nhà cung cấp').trim();
+          const supplierNameEl = createEllipsisPartyNameEl(fullSupplierName, { roleLabel: 'Nhà cung cấp' });
+          const payDueMeta = item.dueDate
+            ? el(doc, 'div', 'ops-help', `Hạn trả: ${formatDateVi(item.dueDate)}`)
+            : null;
           card.append(
             top,
             el(doc, 'div', 'ops-fin-m-code', item.order.orderCode),
-            el(doc, 'div', 'ops-fin-m-meta', `${item.order.primaryServiceName || 'Nhà cung cấp'}${item.dueDate ? ` \u00b7 Hạn trả ${formatDateVi(item.dueDate)}` : ''}`)
+            supplierNameEl
           );
+          if (payDueMeta) card.appendChild(payDueMeta);
           const foot = el(doc, 'div', 'ops-fin-m-card-foot');
           const statusNote = item.order.status === 'completed'
             ? 'Đơn đã hoàn thành'
