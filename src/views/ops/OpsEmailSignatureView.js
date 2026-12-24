@@ -501,7 +501,7 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
             alt: `Logo ${slotNum}`,
             width: prepared.width || 180,
             height: prepared.height || 0,
-            previewUrl: upRes.previewUrl || `/api/media-img?key=${encodeURIComponent(upRes.r2Key)}`
+            previewUrl: upRes.previewUrl || `/api/media-img?k=${encodeURIComponent(upRes.r2Key)}&v=${Date.now()}`
           };
           state.images = [...state.images.filter((im) => Number(im.slot) !== slotNum), nextImg].sort((a, b) => a.slot - b.slot);
           renderSlots();

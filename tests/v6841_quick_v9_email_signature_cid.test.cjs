@@ -526,7 +526,7 @@ test('v6.8.41 [4/6] Sales Email Signature API: R2 Magic Bytes (blocks SVG/IDOR/3
   }, ctvJwt);
   assert.equal(ctvUp.status, 403);
 
-  // 4. Valid upload to slot 1 -> R2 key signatures/NV010/slot_1.png
+  // 4. Valid upload to slot 1 -> R2 key signatures/NV010/slot_1.png + media-img.js ?k= returns HTTP 200 image/png
   const okUp = await callEmail({
     action: 'upload_signature_image',
     staffId: 'NV010',
@@ -536,17 +536,28 @@ test('v6.8.41 [4/6] Sales Email Signature API: R2 Magic Bytes (blocks SVG/IDOR/3
   });
   assert.equal(okUp.status, 200);
   assert.equal(okUp.body.r2Key, 'signatures/NV010/slot_1.png');
+  assert.match(okUp.body.previewUrl, /^\/api\/media-img\?k=signatures%2FNV010%2Fslot_1\.png&v=\d+/);
   assert.ok(plat.r2Store.has('signatures/NV010/slot_1.png'));
+
+  // Direct media-img.js onRequestGet verification (prevents HTTP 400 ?key= mismatch!)
+  const { onRequestGet: mediaImgGet } = await importEsm('functions', 'api', 'media-img.js');
+  const imgResp = await mediaImgGet({
+    request: new Request(`https://ctv.timestravel.vn${okUp.body.previewUrl}`),
+    env: { TT_MEDIA_R2: plat.env.TT_MEDIA_R2 }
+  });
+  assert.equal(imgResp.status, 200);
+  assert.equal(imgResp.headers.get('content-type'), 'image/png');
 
   // 5. Save HTML signature (XSS stripped) onto ops_staff_profiles/NV010 (0 new collections!)
   const saveRes = await callEmail({
     action: 'save_email_signature',
     staffId: 'NV010',
     enabled: true,
-    html: '<p onclick="evil()"><strong>Nguyen Lan</strong></p><script>alert(1)</script><img src="/api/media-img?key=signatures%2FNV010%2Fslot_1.png">',
+    html: `<p onclick="evil()"><strong>Nguyen Lan</strong></p><script>alert(1)</script><img src="${okUp.body.previewUrl}">`,
     images: [{ slot: 1, r2Key: 'signatures/NV010/slot_1.png', mimeType: 'image/png', alt: 'Logo Times' }]
   });
   assert.equal(saveRes.status, 200);
+  assert.match(saveRes.body.signature.images[0].previewUrl, /^\/api\/media-img\?k=signatures%2FNV010%2Fslot_1\.png&v=/);
   const staffDoc = plat.getDoc('ops_staff_profiles/NV010');
   assert.ok(staffDoc.emailSignature);
   assert.equal(/<script|onclick/i.test(staffDoc.emailSignature.html), false);

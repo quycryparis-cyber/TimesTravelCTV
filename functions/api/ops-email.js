@@ -309,7 +309,7 @@ async function loadStaffEmailSignatureRecord({ env, saToken, staffId, fetcher })
         alt: sanitizeOpsText(img.alt || `Logo ${Number(img.slot)}`, 80),
         width: Math.max(0, Math.min(480, Math.round(Number(img.width) || 0))),
         height: Math.max(0, Math.min(240, Math.round(Number(img.height) || 0))),
-        previewUrl: `/api/media-img?key=${encodeURIComponent(String(img.r2Key))}`
+        previewUrl: `/api/media-img?k=${encodeURIComponent(String(img.r2Key))}&v=${encodeURIComponent(String(rawSig?.updatedAt || '1'))}`
       }))
     : [];
   const signature = rawSig
@@ -395,9 +395,10 @@ async function composeEmailWithSalesSignature({ env, saToken, actor, bodyText = 
     const imgMeta = (sig.images || []).find((m) => Number(m.slot) === r2Img.slot);
     if (imgMeta?.r2Key) {
       const encoded = encodeURIComponent(imgMeta.r2Key);
+      const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const mediaUrlRe = new RegExp(`/api/media-img\\?(?:k|key)=(?:${esc(encoded)}|${esc(imgMeta.r2Key)})(?:&(?:amp;)?v=[^"'\\s<>]*)?`, 'g');
       sigHtml = sigHtml
-        .split(`/api/media-img?key=${encoded}`).join(`cid:${r2Img.cid}`)
-        .split(`/api/media-img?key=${imgMeta.r2Key}`).join(`cid:${r2Img.cid}`)
+        .replace(mediaUrlRe, `cid:${r2Img.cid}`)
         .split(imgMeta.r2Key).join(`cid:${r2Img.cid}`);
     }
     if (!sigHtml.includes(`cid:${r2Img.cid}`)) {
@@ -424,7 +425,7 @@ async function composeEmailWithSalesSignature({ env, saToken, actor, bodyText = 
 async function checkSignatureUploadRateLimit(env, staffId) {
   const hourBucket = Math.floor(Date.now() / 3600_000);
   const key = `sig_upload_rl:${staffId}:${hourBucket}`;
-  const kv = env?.OPS_RATE_KV || env?.TT_CACHE_KV || env?.KV || null;
+  const kv = env?.OPS_RATE_KV || env?.TT_SEC_KV || env?.TT_CACHE_KV || env?.KV || null;
   if (kv && typeof kv.get === 'function' && typeof kv.put === 'function') {
     const raw = await kv.get(key).catch(() => null);
     const cur = Math.max(0, Math.floor(Number(raw) || 0));
@@ -3979,7 +3980,7 @@ async function handleSaveEmailSignature({ env, saToken, actor, body, fetcher, co
     staffId: authz.targetStaffId,
     signature: {
       ...payloadToSave,
-      images: cleanImages.map((im) => ({ ...im, previewUrl: `/api/media-img?key=${encodeURIComponent(im.r2Key)}` }))
+      images: cleanImages.map((im) => ({ ...im, previewUrl: `/api/media-img?k=${encodeURIComponent(im.r2Key)}&v=${encodeURIComponent(nowIso)}` }))
     }
   }, 200, corsHeaders);
 }
@@ -4069,7 +4070,7 @@ async function handleUploadSignatureImage({ env, actor, body, corsHeaders }) {
     mimeType: magicCheck.mime,
     ext: magicCheck.ext,
     byteLength: bytes.byteLength,
-    previewUrl: `/api/media-img?key=${encodeURIComponent(r2Key)}`
+    previewUrl: `/api/media-img?k=${encodeURIComponent(r2Key)}&v=${Date.now()}`
   }, 200, corsHeaders);
 }
 
@@ -4133,6 +4134,8 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
   }
 
   if (sendMode === 'pilot_allowlist') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
     const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
     const disallowed = [toEmail, ...forcedCc].filter((addr) => addr && !allowlist.includes(addr));
     if (disallowed.length > 0) {
