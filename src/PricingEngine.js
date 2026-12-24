@@ -90,9 +90,39 @@ function isBlackoutExcludedOnNight(t, p) {
 
 const normFold = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'D').toUpperCase().trim();
 
+export function isPolicyHeadingProgram(p) {
+  if (!p || typeof p !== 'object') return false;
+  const t = normFold(p.title ?? p.label);
+  if (!t) return false;
+  const hasRealRateProgCue = /\b(?:BANG\s+GIA|GIA\s+PHONG|PROMO(?:TION)?|COMMIT(?:MENT)?|VOUCHER\s+PHONG|COMBO\s+PHONG|TOP\s*ACCOUNT)\b/.test(t);
+  if (hasRealRateProgCue) return false;
+  if (/^(?:CHUONG\s+TRINH\s+DICH\s+VU\s+BAO\s+GOM|CHUONG\s+TRINH\s+(?:BAO\s+GOM|CHINH\s+SACH|UU\s+DAI\s+VA\s+CHINH\s+SACH)|DICH\s+VU\s+BAO\s+GOM(?:\s+VA\s+CHINH\s+SACH)?|CHINH\s+SACH(?:\s+NHU\s+HD|\s+NHU\s+HOP\s+DONG|\s+BAO\s+GOM|\s+AP\s+DUNG|\s+CHUNG|\s+HUY|\s+TRE\s+EM|\s+PHU\s+THU|\s+HOAN\s+HUY))\b/.test(t)) {
+    return true;
+  }
+  return /\b(?:DICH\s+VU\s+BAO\s+GOM\s+VA\s+CHINH\s+SACH|CHINH\s+SACH\s+NHU\s+(?:HD|HOP\s+DONG))\b/.test(t);
+}
+
+export const IGNORED_HIDDEN_HOTEL_GIDS = Object.freeze(new Set(['1806463916']));
+
+export function isIgnoredHiddenHotelTab(hotelOrProgram) {
+  if (!hotelOrProgram || typeof hotelOrProgram !== 'object') return false;
+  if (hotelOrProgram.hidden === true || hotelOrProgram.isHidden === true || hotelOrProgram.sheetHidden === true) return true;
+  const gid = String(hotelOrProgram.gid ?? hotelOrProgram.sourceGid ?? '').trim();
+  if (gid && IGNORED_HIDDEN_HOTEL_GIDS.has(gid)) return true;
+  const idStr = String(hotelOrProgram.id ?? '').trim();
+  if (idStr) {
+    for (const badGid of IGNORED_HIDDEN_HOTEL_GIDS) {
+      if (idStr === badGid || idStr.endsWith(`-${badGid}`) || idStr.endsWith(`_${badGid}`)) return true;
+    }
+  }
+  return false;
+}
+
 export function isNonRoomProgram(p) {
   if (!p || typeof p !== 'object') return false;
   if (p.kind === 'addon_service') return true;
+  if (isIgnoredHiddenHotelTab(p)) return true;
+  if (isPolicyHeadingProgram(p)) return true;
   const t = normFold(p.title ?? p.label);
   if (!t) return false;
   return /\b(?:DICH VU AN UONG|AN UONG DAT THEM|AN UONG|BANG GIA BUA AN|BUA AN DAT THEM|BUA AN|GALA DINNER|TIEC TOI|BUFFET|PHU THU|GIUONG PHU|EXTRA BED|EX+E*TRA BED|CHINH SACH TRE EM|BANG PHU THU|XE DUA DON|DICH VU SPA|VE VUI CHOI|DICH VU BO SUNG|DICH VU DAT THEM|FB CREDIT|F\s*&\s*B CREDIT|RESORT CREDIT|CREDIT|TIN DUNG AM THUC|SINH NHAT|TRANG MAT|KY NIEM)\b/.test(t)
@@ -784,15 +814,15 @@ function normalizeStayNightsRuleObj(rate) {
 
 function filterHitsByStayNights(hits, stayLen) {
   if (!Array.isArray(hits) || !hits.length) {
-    return { hits: [], unspecifiedLongStay: false, maxSpecifiedNights: null };
+    return { hits: [], unspecifiedLongStay: false, maxSpecifiedNights: null, minStayNotMet: false, requiredMinNights: null };
   }
   const hasAnyRule = hits.some(x => x.stayNightsRule !== null);
   if (!hasAnyRule) {
-    return { hits, unspecifiedLongStay: false, maxSpecifiedNights: null };
+    return { hits, unspecifiedLongStay: false, maxSpecifiedNights: null, minStayNotMet: false, requiredMinNights: null };
   }
   const exactMatches = hits.filter(x => x.stayNightsRule?.kind === 'exact' && x.stayNightsRule.nights === stayLen);
   if (exactMatches.length) {
-    return { hits: exactMatches, unspecifiedLongStay: false, maxSpecifiedNights: null };
+    return { hits: exactMatches, unspecifiedLongStay: false, maxSpecifiedNights: null, minStayNotMet: false, requiredMinNights: null };
   }
   const minMatches = hits.filter(x => x.stayNightsRule?.kind === 'min' && stayLen >= x.stayNightsRule.minNights);
   if (minMatches.length) {
@@ -800,7 +830,9 @@ function filterHitsByStayNights(hits, stayLen) {
     return {
       hits: minMatches.filter(x => x.stayNightsRule.minNights === highestMin),
       unspecifiedLongStay: false,
-      maxSpecifiedNights: null
+      maxSpecifiedNights: null,
+      minStayNotMet: false,
+      requiredMinNights: null
     };
   }
   const allExact = hits.filter(x => x.stayNightsRule?.kind === 'exact');
@@ -808,20 +840,34 @@ function filterHitsByStayNights(hits, stayLen) {
   const maxExact = allExact.reduce((m, x) => Math.max(m, x.stayNightsRule.nights), 0);
   if (allExact.length > 0 && allMin.length === 0 && maxExact >= 2 && stayLen > maxExact) {
     // Fail-Closed: source lists exact stay tiers (e.g. 1N / 2N / 3N) without "từ 3 đêm trở lên" -> DO NOT extrapolate!
-    return { hits: [], unspecifiedLongStay: true, maxSpecifiedNights: maxExact };
+    return { hits: [], unspecifiedLongStay: true, maxSpecifiedNights: maxExact, minStayNotMet: false, requiredMinNights: null };
   }
   const unrestricted = hits.filter(x => x.stayNightsRule === null);
   if (unrestricted.length) {
-    return { hits: unrestricted, unspecifiedLongStay: false, maxSpecifiedNights: null };
+    return { hits: unrestricted, unspecifiedLongStay: false, maxSpecifiedNights: null, minStayNotMet: false, requiredMinNights: null };
   }
-  return { hits: [], unspecifiedLongStay: false, maxSpecifiedNights: null };
+  // All covering rates require a longer stay than stayLen (e.g. Promo requires min 2 nights when querying 1 night)
+  const requiredMins = [
+    ...allMin.map(x => x.stayNightsRule.minNights),
+    ...allExact.map(x => x.stayNightsRule.nights)
+  ].filter(n => n > stayLen);
+  if (requiredMins.length) {
+    return {
+      hits: [],
+      unspecifiedLongStay: false,
+      maxSpecifiedNights: null,
+      minStayNotMet: true,
+      requiredMinNights: Math.min(...requiredMins)
+    };
+  }
+  return { hits: [], unspecifiedLongStay: false, maxSpecifiedNights: null, minStayNotMet: false, requiredMinNights: null };
 }
 
 export function detectMarketFromText(text) {
   const s = normFold(text || '');
   if (!s) return '';
   const hasDom = /\b(?:NOI\s*DIA|VIET\s*NAM|QUOC\s*TICH\s*VIET\s*NAM|KHACH\s*VIET|DOMESTIC|LOCAL\s*MARKET)\b/.test(s);
-  const hasInb = /\b(?:QUOC\s*TE|NUOC\s*NGOAI|INBOUND|FOREIGN(?:ER)?|INTERNATIONAL|EXPATS?|KOREAN|CHINESE)\b/.test(s);
+  const hasInb = /\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?|ALL\s*OTHER\s*MARKETS?|QUOC\s*TE|NUOC\s*NGOAI|INBOUND|FOREIGN(?:ER)?|INTERNATIONAL|EXPATS?|KOREAN|CHINESE)\b/.test(s);
   if (hasDom && !hasInb) return 'domestic';
   if (hasInb && !hasDom) return 'inbound';
   return '';
@@ -829,12 +875,94 @@ export function detectMarketFromText(text) {
 
 export function resolveMarketTagLabel(rawMarketOrText) {
   const raw = String(rawMarketOrText || '').trim().toLowerCase();
+  const folded = normFold(rawMarketOrText || '');
   if (raw === 'domestic') return 'Nội địa';
   if (raw === 'inbound') return 'Inbound';
+  if (/\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?|ALL\s*OTHER\s*MARKETS?)\b/.test(folded)) {
+    return 'Các thị trường khác / Inbound';
+  }
   const detected = detectMarketFromText(rawMarketOrText);
   if (detected === 'domestic') return 'Nội địa';
   if (detected === 'inbound') return 'Inbound';
   return '';
+}
+
+export function extractMarketSegmentKey({ program = null, row = null, rate = null, tableTitle = '' } = {}) {
+  const fromRate = rate ? (String(rate.market || '').trim().toLowerCase() || detectMarketFromText(rate.colLabel || '')) : '';
+  if (fromRate === 'domestic' || fromRate === 'inbound') return fromRate;
+  return detectRowOrProgramMarket({ program, row, tableTitle });
+}
+
+export function buildBookingWindowConditionKey(cond) {
+  if (!cond || !cond.hasCondition) return 'standard';
+  const parts = [];
+  if (cond.minRooms !== null || cond.maxRooms !== null) {
+    parts.push(`r:${cond.minRooms ?? ''}..${cond.maxRooms ?? ''}`);
+  }
+  if (cond.minLeadDays !== null || cond.maxLeadDays !== null) {
+    parts.push(`d:${cond.minLeadDays ?? ''}..${cond.maxLeadDays ?? ''}`);
+  }
+  if (cond.mode === 'OR') parts.push('or');
+  return parts.join('|') || 'standard';
+}
+
+export function buildPricingOptionIdentityKey({ programId = '', programTitle = '', roomName = '', marketSegment = '', bookingWindowCondition = '' } = {}) {
+  const progKey = String(programId || normFold(programTitle || '')).trim();
+  const roomKey = normalizeRoomKey(roomName || '');
+  const mktKey = String(marketSegment || 'all').trim().toLowerCase() || 'all';
+  const condKey = typeof bookingWindowCondition === 'object' && bookingWindowCondition !== null
+    ? buildBookingWindowConditionKey(bookingWindowCondition)
+    : (String(bookingWindowCondition || 'standard').trim().toLowerCase() || 'standard');
+  return `${progKey}::${roomKey}::${mktKey}::${condKey}`;
+}
+
+export function expandMixedMarketRoomRows(rows = [], { program = null, tableTitle = '' } = {}) {
+  if (!Array.isArray(rows) || !rows.length) return [];
+  const out = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const rawRates = Array.isArray(row.rates) ? row.rates : [];
+    const byMarket = { domestic: [], inbound: [], shared: [] };
+    const marketLabels = { domestic: 'Nội địa', inbound: 'Inbound' };
+    for (const r of rawRates) {
+      if (!r || typeof r !== 'object') continue;
+      const rm = String(r.market || '').trim().toLowerCase() || detectMarketFromText(r.colLabel || '');
+      if (rm === 'domestic') {
+        byMarket.domestic.push(r);
+      } else if (rm === 'inbound') {
+        byMarket.inbound.push(r);
+        if (/\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?)\b/.test(normFold(r.colLabel || ''))) {
+          marketLabels.inbound = 'Các thị trường khác / Inbound';
+        }
+      } else {
+        byMarket.shared.push(r);
+      }
+    }
+    if (byMarket.domestic.length > 0 && byMarket.inbound.length > 0) {
+      out.push({
+        ...row,
+        market: 'domestic',
+        marketLabel: marketLabels.domestic,
+        rates: [...byMarket.domestic, ...byMarket.shared]
+      });
+      out.push({
+        ...row,
+        market: 'inbound',
+        marketLabel: marketLabels.inbound,
+        rates: [...byMarket.inbound, ...byMarket.shared]
+      });
+    } else {
+      const mkt = detectRowOrProgramMarket({ program, row, tableTitle });
+      let mktLabel = row.marketLabel || resolveMarketTagLabel(mkt);
+      if (mkt === 'inbound' && !row.marketLabel) {
+        const hasOtherMarketCue = rawRates.some(r => /\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?)\b/.test(normFold(r?.colLabel || '')))
+          || /\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?)\b/.test(normFold(`${tableTitle} ${row.room || ''} ${program?.title || ''}`));
+        if (hasOtherMarketCue) mktLabel = 'Các thị trường khác / Inbound';
+      }
+      out.push(mktLabel ? { ...row, market: mkt || row.market || '', marketLabel: mktLabel } : row);
+    }
+  }
+  return out;
 }
 
 export function detectRowOrProgramMarket({ program = null, row = null, tableTitle = '' } = {}) {
@@ -868,11 +996,14 @@ export function annotateProgramMarketLabels(detail) {
       ? p.prices.map((tbl) => {
         if (!tbl || typeof tbl !== 'object') return tbl;
         const tblTitle = String(tbl.title || tbl.label || '');
-        const nextRows = Array.isArray(tbl.rows)
-          ? tbl.rows.map((row) => {
+        const expandedRows = Array.isArray(tbl.rows)
+          ? expandMixedMarketRoomRows(tbl.rows, { program: p, tableTitle: tblTitle })
+          : tbl.rows;
+        const nextRows = Array.isArray(expandedRows)
+          ? expandedRows.map((row) => {
             if (!row || typeof row !== 'object') return row;
             const mkt = detectRowOrProgramMarket({ program: p, row, tableTitle: tblTitle });
-            const mktLabel = resolveMarketTagLabel(mkt);
+            const mktLabel = row.marketLabel || resolveMarketTagLabel(mkt);
             if (!mktLabel && !row.marketLabel) return row;
             return {
               ...row,
@@ -880,7 +1011,7 @@ export function annotateProgramMarketLabels(detail) {
               marketLabel: mktLabel || row.marketLabel || ''
             };
           })
-          : tbl.rows;
+          : expandedRows;
         return { ...tbl, rows: nextRows };
       })
       : p.prices;
@@ -1477,18 +1608,24 @@ function extractProgramsFromMirrorForRecovery(hotel, hotelStayWins) {
 
 export function healHotelProgramsV68(hotel) {
   if (!hotel || typeof hotel !== 'object') return hotel;
+  if (isIgnoredHiddenHotelTab(hotel)) {
+    return { ...hotel, hidden: true, programs: [] };
+  }
   const origProgs = Array.isArray(hotel.programs) ? hotel.programs : [];
   const hotelStayWins = extractExplicitWindows(String(hotel.stayPeriod || '') + '\n' + String(hotel.bookingPeriod || ''));
   const isAngDha = isAngsanaDhawaHotel(hotel);
   const hasMirror = extractMirrorBlocks(hotel).length > 0;
   const hasMismatchedBranch = origProgs.some(p => isMismatchedBranchProgram(hotel, p?.title || p?.label || ''));
+  const hasPolicyOrHiddenProg = origProgs.some(p => isPolicyHeadingProgram(p) || isIgnoredHiddenHotelTab(p));
 
-  // Quick bypass if neither Angsana/Dhawa, sheetMirror recovery, nor branch mismatch cleanup is applicable
-  if (!isAngDha && !hasMirror && !hasMismatchedBranch) return hotel;
+  // Quick bypass if neither Angsana/Dhawa, sheetMirror recovery, branch mismatch, nor policy/hidden cleanup is applicable
+  if (!isAngDha && !hasMirror && !hasMismatchedBranch && !hasPolicyOrHiddenProg) return hotel;
 
   const isPlaceholderProgram = (p) => !programHasPricedRows(p) && /HOI SALES|CONTACT/i.test(normFold(p?.title || p?.label || ''));
 
-  let nextProgs = origProgs.filter(p => !isMismatchedBranchProgram(hotel, p?.title || p?.label || '')).map(p => ({ ...p }));
+  let nextProgs = origProgs
+    .filter(p => !isMismatchedBranchProgram(hotel, p?.title || p?.label || '') && !isPolicyHeadingProgram(p) && !isIgnoredHiddenHotelTab(p))
+    .map(p => ({ ...p }));
   let changed = nextProgs.length !== origProgs.length;
 
   // 1. Angsana & Dhawa Hồ Tràm: guarantee 2 distinct canonical programs (strictly idempotent!)
@@ -2123,6 +2260,7 @@ const msg = {
   ROOM_COUNT: 'Số phòng ngoài phạm vi chương trình.',
   MISSING_NIGHT: 'thiếu giá hoặc chưa đủ điều kiện cho đúng thị trường.',
   OVERLAPPING_RATES: 'trùng nhiều cột giá; cần Sales xác nhận.',
+  MIN_STAY_NOT_MET: 'Yêu cầu tối thiểu 2 đêm; không áp dụng cho kỳ lưu trú ngắn hơn.',
   STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY: 'chưa có quy định giá cho kỳ lưu trú dài đêm (nguồn chỉ ghi mức số đêm liên tiếp ngắn hơn, không ghi "từ/tối thiểu N đêm"); cần Product xác minh.',
   PERIOD_INVALID: 'kỳ giá hoặc ngày loại trừ chưa được xác minh.',
   CHILD_BF_CONFLICT: 'Chính sách ăn sáng trẻ em mâu thuẫn; cần Sales xác nhận.',
@@ -2549,12 +2687,128 @@ function parseGalaChildSubBand(text) {
   return null;
 }
 
+const GALA_MEAL_CUE_RE = /\b(?:GALA(?:\s*DINNER)?|TIEC\s*(?:TOI|DEM|NOEL|BUFFET|GALA|GIAO\s*THUA|GIANG\s*SINH|TAT\s*NIEN|NAM\s*MOI)|BUA\s*(?:TOI|AN(?:\s*BAT\s*BUOC)?)|BUFFET\s*(?:TOI|NOEL|GIANG\s*SINH|GIAO\s*THUA|GALA)|COMPULSORY\s*(?:DINNER|MEAL)|NEW\s*YEAR(?:'S)?\s*EVE\s*DINNER|CHRISTMAS\s*EVE\s*DINNER|DINNER|MEAL\s*SURCHARGE)\b/;
+const ROOM_UNIT_SURCHARGE_RE = /(?:\/\s*(?:PHONG|VILLA|CAN|ROOM|BUNGALOW|SUITE)\b|\bPHU\s*THU\s*(?:PHONG|VILLA|CAN|NGAY\s*LE|LE\s*TET|CAO\s*DIEM|CUOI\s*TUAN)\b)/;
+
+/**
+ * The 20 (#4.2): Two-part classifier distinguishing Gala/festive meals from mandatory room/holiday surcharges.
+ * Requires an explicit meal/gala/dinner cue AND must NOT be a room/villa-based surcharge.
+ */
+export function isGalaMealSurcharge(textOrFee = '', unitHint = '') {
+  const isObj = textOrFee && typeof textOrFee === 'object';
+  const rawText = isObj ? String(textOrFee.label ?? textOrFee.text ?? '') : String(textOrFee || '');
+  const rawUnit = String(unitHint || (isObj ? (textOrFee.unit || '') : '') || '');
+  if (!rawText.trim()) return false;
+  if (/\/\s*(?:room|villa|phong|can)\b/i.test(rawUnit)) return false;
+  const f = normFold(rawText);
+  if (!GALA_MEAL_CUE_RE.test(f)) return false;
+  if (ROOM_UNIT_SURCHARGE_RE.test(f)) return false;
+  return true;
+}
+
+function isProgramDinnerIncludedInPackage(program, detail, roomName = '', programTitle = '') {
+  const hayParts = [
+    programTitle,
+    program?.title,
+    program?.label,
+    program?.mealPlan,
+    roomName,
+    ...(Array.isArray(program?.includes) ? program.includes.map(x => (typeof x === 'string' ? x : x?.text || '')) : []),
+    ...(Array.isArray(program?.conditions) ? program.conditions.map(x => (typeof x === 'string' ? x : x?.text || '')) : [])
+  ].filter(Boolean).join(' · ');
+  const f = normFold(hayParts);
+  if (!f) return false;
+  if (/\b(?:KHONG\s*BAO\s*GOM\s*BUA\s*TOI|CHUA\s*BAO\s*GOM\s*BUA\s*TOI|NOT\s*INCLUD(?:E|ING)\s*DINNER)\b/.test(f)) {
+    return false;
+  }
+  return /\b(?:FULL[\s-]*BOARD|ALL[\s-]*INCLUSIVE|HALF[\s-]*BOARD|FB|AI|HB)\b/.test(f)
+    || /\b(?:DA\s*BAO\s*GOM\s*(?:BUA\s*TOI|TIEC\s*TOI|GALA)|BAO\s*GOM\s*(?:BUA\s*TOI|0?3\s*BUA|BA\s*BUA|AN\s*TOI|AN\s*3\s*BUA|GALA\s*DINNER|TIEC\s*TOI))\b/.test(f);
+}
+
+function formatGalaDateDdMmYyyy(isoDate) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || ''));
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(isoDate || '');
+}
+
+function formatVndGala(n) {
+  return Number.isSafeInteger(n) ? `${new Intl.NumberFormat('vi-VN').format(n)}đ` : '';
+}
+
+function buildGalaNoteObject({
+  label,
+  dates = [],
+  adultAmount = null,
+  adultsCount = 2,
+  childrenCount = 0,
+  childPolicyLines = [],
+  childBands = [],
+  ageCheck = null,
+  includedInPackage = false
+}) {
+  const cleanDates = [...new Set((Array.isArray(dates) ? dates : []).filter(Boolean))];
+  const nightsCount = Math.max(1, cleanDates.length);
+  const safeAdults = Math.max(1, Number(adultsCount) || 1);
+  const validAdultAmt = Number.isSafeInteger(adultAmount) && adultAmount > 0 ? adultAmount : null;
+  const adultTotalForStay = (!includedInPackage && validAdultAmt !== null)
+    ? validAdultAmt * safeAdults * nightsCount
+    : (includedInPackage ? 0 : null);
+
+  let childPolicySummary = '';
+  const policyParts = [];
+  for (const rawLine of (Array.isArray(childPolicyLines) ? childPolicyLines : [])) {
+    const t = clean(String(rawLine || '').replace(/^[-•*+\s]+/, ''), 160);
+    if (t && !policyParts.includes(t)) policyParts.push(t);
+  }
+  if (policyParts.length) {
+    childPolicySummary = policyParts.join('; ');
+  } else if (Array.isArray(childBands) && childBands.length) {
+    childPolicySummary = childBands.map((b) => {
+      const rangeStr = `${b.minAge}-${b.maxAge} tuổi`;
+      if (b.free || b.amount === 0) return `Trẻ ${rangeStr}: miễn phí`;
+      return `Trẻ ${rangeStr}: ${formatVndGala(b.amount)}/trẻ`;
+    }).join('; ');
+  } else if (childrenCount > 0) {
+    childPolicySummary = 'Gala trẻ em: cần kiểm tra thêm theo độ tuổi bé';
+  }
+  if (childrenCount > 0 && ageCheck && ageCheck.status !== 'COMPLETE' && !/độ tuổi/i.test(childPolicySummary)) {
+    childPolicySummary = childPolicySummary
+      ? `${childPolicySummary} (Gala trẻ em: cần kiểm tra thêm theo độ tuổi bé)`
+      : 'Gala trẻ em: cần kiểm tra thêm theo độ tuổi bé';
+  }
+
+  const dateLabel = cleanDates.map(formatGalaDateDdMmYyyy).join(', ');
+  let noteText = '';
+  if (includedInPackage) {
+    noteText = `${label}${dateLabel ? ` (${dateLabel})` : ''}: Gói phòng đã bao gồm bữa tối, không cộng thêm phụ thu Gala.`;
+  } else if (validAdultAmt !== null) {
+    const totalPart = adultTotalForStay !== null
+      ? ` (${formatVndGala(adultTotalForStay)}/${safeAdults}NL${nightsCount > 1 ? ` × ${nightsCount} đêm` : ''})`
+      : '';
+    const childPart = childPolicySummary ? ` · ${childPolicySummary}` : '';
+    noteText = `${label}${dateLabel && !label.includes(dateLabel) ? ` (${dateLabel})` : ''}: ${formatVndGala(validAdultAmt)}/NL${totalPart}${childPart} — Chưa cộng vào tổng tiền phòng.`;
+  } else {
+    const childPart = childPolicySummary ? ` · ${childPolicySummary}` : '';
+    noteText = `${label}${dateLabel && !label.includes(dateLabel) ? ` (${dateLabel})` : ''}: Theo thông báo của khu nghỉ (vui lòng kiểm tra mức phí Gala với Sales)${childPart} — Chưa cộng vào tổng tiền phòng.`;
+  }
+
+  return {
+    label,
+    dates: cleanDates,
+    adultAmount: validAdultAmt,
+    adultsCount: safeAdults,
+    adultTotalForStay,
+    childPolicySummary,
+    includedInPackage: Boolean(includedInPackage),
+    noteText
+  };
+}
+
 export function stitchGalaMultilineBlocks(entries = [], parseOpts = {}) {
   const out = [];
   let sectionMandatory = false;
   let activeBlock = null;
 
-  const isGalaHeaderCue = (f) => /\b(?:GALA|TIEC\s*TOI|TIEC\s*DEM|TIEC\s*NOEL|TIEC\s*BUFFET|DEM\s*NOEL|GIANG\s*SINH|DEM\s*GIAO\s*THUA|GIAO\s*THUA|TAT\s*NIEN|COUNTDOWN|BUA\s*TOI|BUA\s*AN\s*BAT\s*BUOC|COMPULSORY\s*DINNER)\b/.test(f);
+  const isGalaHeaderCue = (f) => GALA_MEAL_CUE_RE.test(f) && !ROOM_UNIT_SURCHARGE_RE.test(f);
 
   const flushBlock = () => {
     if (!activeBlock) return;
@@ -2739,6 +2993,7 @@ export function evaluateStaySurcharges({
       blockQuoteActions: false,
       mandatoryTotal: 0,
       mandatoryItems: [],
+      galaNotes: [],
       optionalItems: [],
       unconfirmedMandatoryItems: []
     };
@@ -2780,9 +3035,20 @@ export function evaluateStaySurcharges({
   const parseOpts = { fallbackYear: singleProgYear, stayWindows };
 
   const mandatoryItems = [];
+  const galaNotes = [];
   const optionalItems = [];
   const unconfirmedMandatoryItems = [];
   const seenMandatoryKeys = new Set();
+  const seenGalaNoteKeys = new Set();
+  const dinnerIncludedInPkg = isProgramDinnerIncludedInPackage(resolvedProg, detail, roomName || resolvedRow?.room || '', effProgTitle);
+
+  const pushGalaNote = (noteObj) => {
+    if (!noteObj || !noteObj.dates?.length) return;
+    const dk = `${noteObj.dates.join(',')}|${noteObj.adultAmount ?? 'na'}|${normFold(noteObj.label)}`;
+    if (seenGalaNoteKeys.has(dk)) return;
+    seenGalaNoteKeys.add(dk);
+    galaNotes.push(noteObj);
+  };
 
   // Check if any matchedNight already came from a rate column explicitly stating "bao gồm phụ thu"
   const holidayInclusiveNights = new Set();
@@ -2808,6 +3074,20 @@ export function evaluateStaySurcharges({
       optionalItems.push({ label: lbl, dates: hitNights, amount: fee.amount ?? null, unit: fee.unit || 'VND/person/night' });
       continue;
     }
+    // The 20 (#4.2): Gala / festive dinner fees are NOTE-ONLY (galaNotes[]), NEVER added to mandatoryTotal or blocking quote buttons!
+    if (isGalaMealSurcharge(fee, fee.unit || '')) {
+      pushGalaNote(buildGalaNoteObject({
+        label: lbl,
+        dates: hitNights,
+        adultAmount: integer(fee.amount, 10000, limit) ? fee.amount : null,
+        adultsCount: safeAdults,
+        childrenCount: safeChildren,
+        childPolicyLines: fee.childPolicySummary ? [fee.childPolicySummary] : [],
+        ageCheck,
+        includedInPackage: fee.includedInPackage === true || dinnerIncludedInPkg
+      }));
+      continue;
+    }
     const unit = fee.unit || 'VND/room/night';
     const qty = unit === 'VND/adult/night'
       ? safeAdults
@@ -2818,7 +3098,7 @@ export function evaluateStaySurcharges({
       unconfirmedMandatoryItems.push({ label: lbl, dates: hitNights, reason: 'AMOUNT_OR_PAX_UNCONFIRMED' });
       continue;
     }
-    const cat = /GALA|TIEC|DINNER|MEAL|BUA/.test(normFold(lbl)) ? 'gala' : 'holiday_room';
+    const cat = 'holiday_room';
     for (const dt of hitNights) {
       const dedupeKey = `${dt}|${cat}|${fee.amount}|${unit}`;
       if (seenMandatoryKeys.has(dedupeKey)) continue;
@@ -2853,6 +3133,7 @@ export function evaluateStaySurcharges({
 
   for (const entry of stitchedEntries) {
     // 2a. Stitched multi-line Gala block (e.g. Radisson Blu: header with date + adult price line + child 50%/free lines)
+    // The 20 (#4.2): Gala dinners go strictly to galaNotes[] (NOTE-ONLY, mandatoryTotal += 0, NEVER push to unconfirmedMandatoryItems)
     if (entry.stitchedGala) {
       let spans = Array.isArray(entry.headerSpans) ? entry.headerSpans : parseFlexibleDateSpans(entry.headerText || entry.text, parseOpts);
       if (strictYearFence) {
@@ -2879,7 +3160,7 @@ export function evaluateStaySurcharges({
           .replace(/^\d+[.)]\s*/, '')
           .replace(/[:：]\s*$/, ''),
         160
-      ) || 'Bữa tối bắt buộc';
+      ) || 'Bữa tối Gala';
 
       const parsedMoney = entry.adultEntry
         ? extractAmountsAndUnitFromSurchargeClause(entry.adultEntry.text)
@@ -2896,27 +3177,8 @@ export function evaluateStaySurcharges({
         continue;
       }
 
-      if (parsedMoney.amount === null || parsedMoney.ambiguous) {
-        unconfirmedMandatoryItems.push({
-          label: cleanHeaderLbl,
-          category: 'gala',
-          dates: hitNights,
-          reason: parsedMoney.ambiguous ? 'AMBIGUOUS_AMOUNT' : 'MISSING_AMOUNT'
-        });
-        continue;
-      }
-
-      if (entry.hasNetToken && !isEntryNetVerifiedAsCtv(entry)) {
-        unconfirmedMandatoryItems.push({
-          label: cleanHeaderLbl,
-          category: 'gala',
-          dates: hitNights,
-          reason: 'UNVERIFIED_NET'
-        });
-        continue;
-      }
-
       const childBands = [];
+      const childPolicyLines = [];
       if (parsedMoney.childAmount !== null && parsedMoney.childBand) {
         childBands.push({
           minAge: parsedMoney.childBand.minAge,
@@ -2926,11 +3188,14 @@ export function evaluateStaySurcharges({
         });
       }
       for (const ce of (entry.childEntries || [])) {
+        if (ce?.text) childPolicyLines.push(ce.text);
         const b = ce.parsedChildBand || parseGalaChildSubBand(ce.text);
         if (!b) continue;
         const resolvedAmt = b.amount !== null && b.amount !== undefined
           ? b.amount
-          : (b.percent !== null && b.percent !== undefined ? Math.round((parsedMoney.amount * b.percent) / 100) : null);
+          : (b.percent !== null && b.percent !== undefined && parsedMoney.amount !== null
+            ? Math.round((parsedMoney.amount * b.percent) / 100)
+            : null);
         if (resolvedAmt !== null) {
           childBands.push({
             minAge: b.minAge,
@@ -2941,85 +3206,17 @@ export function evaluateStaySurcharges({
         }
       }
 
-      const effUnit = parsedMoney.unit === 'VND/room/night' ? 'VND/room/night' : (parsedMoney.unit || 'VND/adult/night');
-      let perNightAmount = 0;
-      let qtyPerNight = safeAdults;
-      let childFailReason = '';
-
-      if (effUnit === 'VND/room/night') {
-        qtyPerNight = safeRooms;
-        perNightAmount = parsedMoney.amount * safeRooms;
-      } else {
-        qtyPerNight = safeAdults;
-        perNightAmount = parsedMoney.amount * safeAdults;
-        if (safeChildren > 0) {
-          if (childBands.length > 0) {
-            if (ageCheck.status !== 'COMPLETE') {
-              childFailReason = 'CHILD_GALA_AGE_REQUIRED';
-            } else {
-              const maxBandHi = childBands.reduce((m, b) => Math.max(m, b.maxAge), -1);
-              const minBandLo = childBands.reduce((m, b) => Math.min(m, b.minAge), 99);
-              for (const age of ageCheck.ages) {
-                const hitBands = childBands.filter(b => age >= b.minAge && age <= b.maxAge);
-                if (hitBands.length === 1) {
-                  perNightAmount += hitBands[0].amount;
-                } else if (hitBands.length > 1) {
-                  childFailReason = 'CHILD_GALA_AMBIGUOUS_BAND';
-                  break;
-                } else if (age > maxBandHi) {
-                  perNightAmount += parsedMoney.amount;
-                } else if (age < minBandLo) {
-                  // Below youngest paid band without explicit lower band -> treat as 0 only when minBandLo <= 6 and standard child band exists
-                  childFailReason = '';
-                } else {
-                  childFailReason = 'CHILD_GALA_AGE_OUT_OF_BAND';
-                  break;
-                }
-              }
-            }
-          } else if (parsedMoney.childAmount !== null) {
-            perNightAmount += parsedMoney.childAmount * safeChildren;
-          } else {
-            childFailReason = effUnit === 'VND/person/night' ? 'PERSON_UNIT_WITH_CHILDREN' : 'CHILD_GALA_RATE_UNKNOWN';
-          }
-        }
-      }
-
-      if (childFailReason) {
-        unconfirmedMandatoryItems.push({
-          label: `${cleanHeaderLbl} (trẻ em)`,
-          category: 'gala',
-          dates: hitNights,
-          reason: childFailReason
-        });
-        continue;
-      }
-
-      const freshNights = hitNights.filter(dt => {
-        const dk = `${dt}|gala|${parsedMoney.amount}|${effUnit}`;
-        if (seenMandatoryKeys.has(dk)) return false;
-        seenMandatoryKeys.add(dk);
-        return true;
-      });
-      if (!freshNights.length) continue;
-
-      const isPerPersonUnit = /person|guest|adult|child|pax|khach|nguoi/i.test(effUnit);
-      const qtyNoun = isPerPersonUnit ? 'khách' : 'phòng';
-      mandatoryItems.push({
+      pushGalaNote(buildGalaNoteObject({
         label: cleanHeaderLbl,
-        category: 'gala',
-        dates: freshNights,
-        nightsCount: freshNights.length,
-        unitAmount: parsedMoney.amount,
-        unitPrice: parsedMoney.amount,
-        unit: effUnit,
-        quantityPerNight: qtyPerNight,
-        qtyLabel: `${qtyPerNight} ${qtyNoun} x ${freshNights.length} đêm`,
-        perNightTotal: perNightAmount,
-        total: perNightAmount * freshNights.length,
-        verificationStatus: 'VERIFIED_CTV',
-        hasNetToken: Boolean(entry.hasNetToken)
-      });
+        dates: hitNights,
+        adultAmount: (!parsedMoney.ambiguous && parsedMoney.amount !== null) ? parsedMoney.amount : null,
+        adultsCount: safeAdults,
+        childrenCount: safeChildren,
+        childPolicyLines,
+        childBands,
+        ageCheck,
+        includedInPackage: dinnerIncludedInPkg
+      }));
       continue;
     }
 
@@ -3031,7 +3228,7 @@ export function evaluateStaySurcharges({
       if (!f) continue;
 
       // Skip pure child-sharing / extra-bed / upgrade / early-late check-in / transfer policy lines
-      const isGalaOrMeal = /\b(?:GALA|TIEC\s*TOI|TIEC\s*DEM|TIEC\s*NOEL|TIEC\s*BUFFET|DEM\s*NOEL|GIANG\s*SINH|DEM\s*GIAO\s*THUA|TAT\s*NIEN|COUNTDOWN|BUA\s*TOI\s*BAT\s*BUOC|BUA\s*AN\s*BAT\s*BUOC|COMPULSORY\s*DINNER)\b/.test(f);
+      const isGalaOrMeal = isGalaMealSurcharge(clause);
       const isPureChildPolicy = !isGalaOrMeal
         && /\b(?:TRE\s*EM|TRE\s*TU|TRE\s*DUOI|EM\s*BE|CHILD|CHILDREN)\b/.test(f)
         && !/\b(?:PHU\s*THU\s*(?:CAO\s*DIEM|LE|TET|PHONG|NGAY\s*LE|DINH\s*DIEM))\b/.test(f);
@@ -3121,6 +3318,31 @@ export function evaluateStaySurcharges({
         continue;
       }
 
+      // The 20 (#4.2): Gala / festive dinner lines are ALWAYS note-only (galaNotes[]), NEVER added to mandatoryTotal or blocking quote buttons!
+      if (effCategory === 'gala' && isGalaMealSurcharge(displayLbl, effMoney.unit || '')) {
+        const inlineChildBands = [];
+        if (effMoney.childAmount !== null && effMoney.childBand) {
+          inlineChildBands.push({
+            minAge: effMoney.childBand.minAge,
+            maxAge: effMoney.childBand.maxAge,
+            free: effMoney.childAmount === 0,
+            amount: effMoney.childAmount
+          });
+        }
+        const shortGalaLabel = clean(displayLbl.split(/[:：]/)[0].replace(/^\d+[.)]\s*/, ''), 120) || displayLbl;
+        pushGalaNote(buildGalaNoteObject({
+          label: shortGalaLabel,
+          dates: hitNights,
+          adultAmount: (!effMoney.ambiguous && effMoney.amount !== null) ? effMoney.amount : null,
+          adultsCount: safeAdults,
+          childrenCount: safeChildren,
+          childBands: inlineChildBands,
+          ageCheck,
+          includedInPackage: dinnerIncludedInPkg
+        }));
+        continue;
+      }
+
       if (effMoney.amount === null || effMoney.ambiguous) {
         unconfirmedMandatoryItems.push({
           label: displayLbl,
@@ -3146,27 +3368,6 @@ export function evaluateStaySurcharges({
       if (effMoney.unit === 'VND/adult/night') {
         qtyPerNight = safeAdults;
         perNightAmount = effMoney.amount * safeAdults;
-        if (safeChildren > 0 && effCategory === 'gala') {
-          if (effMoney.childAmount !== null) {
-            if (!effMoney.childBand) {
-              perNightAmount += effMoney.childAmount * safeChildren;
-            } else if (ageCheck.status === 'COMPLETE') {
-              for (const age of ageCheck.ages) {
-                if (age >= effMoney.childBand.minAge && age <= effMoney.childBand.maxAge) {
-                  perNightAmount += effMoney.childAmount;
-                } else if (age > effMoney.childBand.maxAge) {
-                  perNightAmount += effMoney.amount;
-                }
-              }
-            } else {
-              unconfirmedMandatoryItems.push({ label: `${displayLbl} (trẻ em)`, category: effCategory, dates: hitNights, reason: 'CHILD_GALA_AGE_REQUIRED' });
-              continue;
-            }
-          } else {
-            unconfirmedMandatoryItems.push({ label: `${displayLbl} (trẻ em)`, category: effCategory, dates: hitNights, reason: 'CHILD_GALA_RATE_UNKNOWN' });
-            continue;
-          }
-        }
       } else if (effMoney.unit === 'VND/person/night') {
         if (safeChildren > 0) {
           unconfirmedMandatoryItems.push({ label: `${displayLbl} (cần xác nhận mức trẻ em)`, category: effCategory, dates: hitNights, reason: 'PERSON_UNIT_WITH_CHILDREN' });
@@ -3224,6 +3425,7 @@ export function evaluateStaySurcharges({
       mandatoryTotal: null,
       knownMandatoryTotal: knownMandatorySum,
       mandatoryItems,
+      galaNotes,
       optionalItems,
       unconfirmedMandatoryItems
     };
@@ -3240,6 +3442,7 @@ export function evaluateStaySurcharges({
     mandatoryTotal: knownMandatorySum,
     knownMandatoryTotal: knownMandatorySum,
     mandatoryItems,
+    galaNotes,
     optionalItems,
     unconfirmedMandatoryItems: []
   };
@@ -3404,6 +3607,7 @@ export function buildPublicQuoteViewModel({
       : (computedSurcharges?.mandatoryTotal || 0));
 
   const mandatorySurchargeBreakdown = computedSurcharges?.mandatoryItems || [];
+  const resolvedGalaNotes = Array.isArray(computedSurcharges?.galaNotes) ? computedSurcharges.galaNotes : [];
   const resolvedOptionalSurcharges = Array.isArray(explicitOptionalSurcharges)
     ? explicitOptionalSurcharges
     : (computedSurcharges?.optionalItems || []);
@@ -3459,6 +3663,8 @@ export function buildPublicQuoteViewModel({
       statusNote = 'Dữ liệu giá có mâu thuẫn cho giai đoạn chọn — vui lòng liên hệ Sales kiểm tra.';
     } else if (effectiveStatus === 'STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY') {
       statusNote = 'Chưa có quy định giá cho kỳ lưu trú dài đêm này (nguồn chỉ ghi mức số đêm liên tiếp cố định, không ghi "từ/tối thiểu N đêm") — vui lòng liên hệ Product / Sales xác minh hoặc chọn chương trình Hợp đồng.';
+    } else if (effectiveStatus === 'MIN_STAY_NOT_MET') {
+      statusNote = 'Yêu cầu tối thiểu 2 đêm (chương trình không áp dụng cho kỳ lưu trú ngắn hơn) — vui lòng chọn chương trình khác hoặc tăng số đêm lưu trú.';
     } else if (effectiveStatus === 'EXPIRED_PROGRAM') {
       statusNote = 'Chương trình đã hết hiệu lực — vui lòng liên hệ Sales kiểm tra bảng giá mới.';
     } else if (effectiveStatus === 'PARTIAL') {
@@ -3548,6 +3754,13 @@ export function buildPublicQuoteViewModel({
       pricingLines.push(`Tùy chọn (không cộng tự động): ${opt.label}${optAmt}`);
     }
 
+    if (resolvedGalaNotes.length) {
+      pricingLines.push('Lưu ý bữa tối Gala (chưa cộng vào tổng):');
+      for (const gn of resolvedGalaNotes) {
+        if (gn?.noteText) pricingLines.push(`- ${gn.noteText}`);
+      }
+    }
+
     if (needSalesCheck) {
       pricingLines.push('Liên hệ Sales kiểm quỹ');
     }
@@ -3584,6 +3797,7 @@ export function buildPublicQuoteViewModel({
     blockQuoteActions: Boolean(hasUnconfirmedMandatory),
     mandatorySurchargeTotal: showRoomTotal ? resolvedMandatorySurchargeTotal : null,
     mandatorySurchargeBreakdown,
+    galaNotes: resolvedGalaNotes,
     optionalSurcharges: resolvedOptionalSurcharges,
     unconfirmedMandatorySurcharges: resolvedUnconfirmedMandatory,
     extraBedTotal: showRoomTotal ? extraBedTotal : 0,
@@ -3732,12 +3946,34 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts = {}) {
     stayWindows
   );
 
+  // Also check program-level minimum stay requirement (e.g. Promo conditions/title "Yêu cầu tối thiểu 2 đêm")
+  const progStayNightsRule = (() => {
+    const titleRule = parseStayNightsRule(programTitle);
+    if (titleRule?.kind === 'min') return titleRule;
+    for (const srcList of [opts?.program?.conditions, opts?.program?.notes]) {
+      for (const item of (Array.isArray(srcList) ? srcList : [])) {
+        const t = typeof item === 'string' ? item : item?.text;
+        if (!t) continue;
+        const f = normFold(t);
+        // Only treat as program-level mandatory stay minimum (not optional perk like "Ở từ 3 đêm tặng spa")
+        const isPerkOnly = /\b(?:MIEN\s*PHI|TANG|NANG\s*HANG|UPGRADE|SPA|MASSAGE|VOUCHER|CREDIT|GIAM\s*\d|UU\s*DAI\s*THEM)\b/.test(f)
+          && !/\b(?:YEU\s*CAU|BAT\s*BUOC|CHI\s*AP\s*DUNG|AP\s*DUNG\s*CHO\s*BOOKING)\b/.test(f);
+        if (isPerkOnly) continue;
+        if (/\b(?:YEU\s*CAU|TOI\s*THIEU|MIN(?:IMUM)?\s*STAY|BAT\s*BUOC|IT\s*NHAT)\b/.test(f)) {
+          const r = parseStayNightsRule(t);
+          if (r?.kind === 'min' && r.minNights >= 2) return r;
+        }
+      }
+    }
+    return null;
+  })();
+
   const periodOpts = { clampToProgramYear: Boolean(strictProgramYear) };
   let prepared = validRates.map(r => ({
     r,
     period: resolveRatePeriodWithFallback(r, fallbackProgYear, stayWindows, progBlackouts, periodOpts),
     cond: normalizeConditionObj(r),
-    stayNightsRule: normalizeStayNightsRuleObj(r),
+    stayNightsRule: normalizeStayNightsRuleObj(r) || progStayNightsRule,
     market: r.market || detectMarketFromText(r.colLabel || '')
   }));
 
@@ -3801,7 +4037,9 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts = {}) {
   const blackoutNights = [];
   const specialConditionDates = [];
   const unspecifiedLongStayDates = [];
+  const minStayNotMetDates = [];
   let maxSpecifiedStayNights = null;
+  let requiredMinStayNights = null;
   let usedConditionFallback = false;
 
   const coversAllowOpenPeriod = (t, p) => {
@@ -3914,7 +4152,30 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts = {}) {
     }
 
     // Apply Stay-Nights Duration Rule (1N / 2N / 3N / min 3N) with Fail-Closed for >= 4N on exact-only tables!
+    // Also detect explicit min-stay requirements (e.g. Promo min 2 nights when querying 1 night -> MIN_STAY_NOT_MET)
     const stayFilter = filterHitsByStayNights(dateHits, len);
+    if (stayFilter.minStayNotMet) {
+      minStayNotMetDates.push(date);
+      if (stayFilter.requiredMinNights !== null) {
+        requiredMinStayNights = requiredMinStayNights === null
+          ? stayFilter.requiredMinNights
+          : Math.min(requiredMinStayNights, stayFilter.requiredMinNights);
+      }
+      missingDates.push(date);
+      nightResults.push({
+        date,
+        matched: false,
+        blackout: false,
+        conflict: false,
+        minStayNotMet: true,
+        requiredMinNights: stayFilter.requiredMinNights,
+        amount: null,
+        colLabel: '',
+        seasonLabel: '',
+        unit: defaultUnit
+      });
+      continue;
+    }
     if (stayFilter.unspecifiedLongStay) {
       unspecifiedLongStayDates.push(date);
       if (stayFilter.maxSpecifiedNights !== null) {
@@ -4013,11 +4274,13 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts = {}) {
       ? 'CONFLICT'
       : (blackoutNights.length > 0
         ? 'BLACKOUT_DATES'
-        : (unspecifiedLongStayDates.length > 0
-          ? 'STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY'
-          : (matchedNights.length === nights.length
-            ? 'EXACT'
-            : (matchedNights.length > 0 ? 'PARTIAL' : 'NO_RATE_FOR_DATES')))));
+        : (minStayNotMetDates.length > 0
+          ? 'MIN_STAY_NOT_MET'
+          : (unspecifiedLongStayDates.length > 0
+            ? 'STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY'
+            : (matchedNights.length === nights.length
+              ? 'EXACT'
+              : (matchedNights.length > 0 ? 'PARTIAL' : 'NO_RATE_FOR_DATES'))))));
 
   const segments = [];
   for (const n of matchedNights) {
@@ -4039,6 +4302,12 @@ export function resolveRoomRatesForStay(roomRates, fromIso, toIso, opts = {}) {
 
   return {
     status,
+    ...(status === 'MIN_STAY_NOT_MET' ? {
+      code: 'MIN_STAY_NOT_MET',
+      requiredMinNights: requiredMinStayNights,
+      reason: `Yêu cầu tối thiểu ${requiredMinStayNights || 2} đêm`,
+      statusNote: `Yêu cầu tối thiểu ${requiredMinStayNights || 2} đêm — chương trình không áp dụng cho kỳ lưu trú ${len} đêm.`
+    } : {}),
     ...(status === 'STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY' ? {
       code: 'STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY',
       maxSpecifiedStayNights,
@@ -4087,13 +4356,17 @@ export function resolveBestRoomProgramForStay(detail, {
     if (!p || isNonRoomProgram(p)) continue;
     const pTitle = String(p.title ?? p.label ?? '').trim();
     if (isMismatchedBranchProgram(healedDetail, pTitle)) continue;
-    // Collect all rows across program tables, then apply two-tier room matching (exact first, safe loose fallback second)
+    // Collect all rows across program tables, expand mixed-market rows, then apply two-tier room matching
     const allProgRows = [];
     for (const tbl of (p.prices || [])) {
-      allProgRows.push(...mergeSplitWeekdayRoomRows(tbl?.rows || []));
+      const mergedRows = mergeSplitWeekdayRoomRows(tbl?.rows || []);
+      const expandedRows = expandMixedMarketRoomRows(mergedRows, { program: p, tableTitle: tbl?.title || tbl?.label || '' });
+      allProgRows.push(...expandedRows);
     }
     const matchedRows = matchRoomRowsForTarget(allProgRows, roomName);
     for (const row of matchedRows) {
+      const effRowMarket = market || row.market || '';
+      const rowMarketLabel = row.marketLabel || resolveMarketTagLabel(effRowMarket);
       const stay = resolveRoomRatesForStay(row.rates || [], fromDate, toDate, {
         program: p,
         programTitle: pTitle,
@@ -4103,50 +4376,80 @@ export function resolveBestRoomProgramForStay(detail, {
         isVilla: isVillaRoom(row.room),
         rooms,
         bookingDateIso,
-        market
+        market: effRowMarket
       });
-      candidates.push({ program: p, programTitle: pTitle, roomRow: row, roomName: row.room, stay });
+      const condKey = buildBookingWindowConditionKey(normalizeConditionObj(row.rates?.[0]));
+      candidates.push({
+        program: p,
+        programTitle: pTitle,
+        roomRow: row,
+        roomName: row.room,
+        market: effRowMarket,
+        marketLabel: rowMarketLabel,
+        optionKey: buildPricingOptionIdentityKey({
+          programId: p.id || '',
+          programTitle: pTitle,
+          roomName: row.room,
+          marketSegment: effRowMarket,
+          bookingWindowCondition: condKey
+        }),
+        stay
+      });
     }
   }
 
   if (!candidates.length) return null;
 
-  // Build sorted eligiblePrograms[] (all EXACT programs sorted ascending by total CTV stay cost, deduplicated per program)
+  // Build sorted eligiblePrograms[] (all EXACT programs sorted ascending by total CTV stay cost,
+  // deduplicated by (program + room + marketSegment + bookingWindowCondition) so Nội địa & Inbound both survive!)
   const exactCandidates = candidates
     .filter(c => c.stay?.status === 'EXACT' && Number.isSafeInteger(c.stay.baseTotalPerRoom) && c.stay.baseTotalPerRoom > 0)
     .sort((a, b) => a.stay.baseTotalPerRoom - b.stay.baseTotalPerRoom);
-  const seenProgKeys = new Set();
+  const seenOptionKeys = new Set();
   const eligiblePrograms = [];
   for (const cand of exactCandidates) {
-    const key = String(cand.program?.id || normFold(cand.programTitle) || '');
-    if (key && seenProgKeys.has(key)) continue;
-    if (key) seenProgKeys.add(key);
+    const key = cand.optionKey || `${String(cand.program?.id || normFold(cand.programTitle) || '')}::${cand.market || 'all'}`;
+    if (key && seenOptionKeys.has(key)) continue;
+    if (key) seenOptionKeys.add(key);
     eligiblePrograms.push(cand);
   }
+  const ineligiblePrograms = candidates
+    .filter(c => c.stay?.status === 'MIN_STAY_NOT_MET' || c.stay?.status === 'STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY')
+    .map(c => ({
+      program: c.program,
+      programTitle: c.programTitle,
+      roomName: c.roomName,
+      market: c.market,
+      marketLabel: c.marketLabel,
+      status: c.stay.status,
+      reason: c.stay.reason || c.stay.statusNote || '',
+      requiredMinNights: c.stay.requiredMinNights ?? null
+    }));
 
   const wantTitleNorm = normFold(preferredProgramTitle);
   if (wantTitleNorm) {
-    const currentHit = candidates.find(c => normFold(c.programTitle) === wantTitleNorm)
-      || candidates.find(c => normFold(c.programTitle).includes(wantTitleNorm));
-    // Keep user-selected program when it is EXACT, BLACKOUT_DATES, PARTIAL, CONFLICT, INVALID_DATES, or STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY
-    if (currentHit && ['EXACT', 'BLACKOUT_DATES', 'PARTIAL', 'CONFLICT', 'INVALID_DATES', 'STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY'].includes(currentHit.stay.status)) {
-      return { ...currentHit, rebound: false, eligiblePrograms };
+    const currentHit = candidates.find(c => normFold(c.programTitle) === wantTitleNorm && (!market || !c.market || c.market === market))
+      || candidates.find(c => normFold(c.programTitle).includes(wantTitleNorm) && (!market || !c.market || c.market === market));
+    // Keep user-selected program when it is EXACT, BLACKOUT_DATES, PARTIAL, CONFLICT, INVALID_DATES, MIN_STAY_NOT_MET, or STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY
+    if (currentHit && ['EXACT', 'BLACKOUT_DATES', 'PARTIAL', 'CONFLICT', 'INVALID_DATES', 'MIN_STAY_NOT_MET', 'STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY'].includes(currentHit.stay.status)) {
+      return { ...currentHit, rebound: false, eligiblePrograms, ineligiblePrograms };
     }
     if (eligiblePrograms.length) {
       const lowest = eligiblePrograms[0];
-      return { ...lowest, rebound: Boolean(currentHit && lowest !== currentHit), eligiblePrograms };
+      return { ...lowest, rebound: Boolean(currentHit && lowest !== currentHit), eligiblePrograms, ineligiblePrograms };
     }
-    return { ...(currentHit || candidates[0]), rebound: false, eligiblePrograms };
+    return { ...(currentHit || candidates[0]), rebound: false, eligiblePrograms, ineligiblePrograms };
   }
 
   // No preferred program -> select the lowest total CTV price among EXACT eligible programs (Bridge #11)
   if (eligiblePrograms.length) {
-    return { ...eligiblePrograms[0], rebound: false, eligiblePrograms };
+    return { ...eligiblePrograms[0], rebound: false, eligiblePrograms, ineligiblePrograms };
   }
 
-  // No EXACT program exists -> prefer a meaningful status (STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY / BLACKOUT_DATES / PARTIAL / CONFLICT) over generic NO_RATE
+  // No EXACT program exists -> prefer a meaningful status (MIN_STAY_NOT_MET / STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY / BLACKOUT_DATES / PARTIAL / CONFLICT) over generic NO_RATE
   const rankedNonExact = [...candidates].sort((a, b) => {
     const score = (st) => ({
+      MIN_STAY_NOT_MET: 6,
       STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY: 5,
       BLACKOUT_DATES: 4,
       PARTIAL: 3,
@@ -4155,7 +4458,7 @@ export function resolveBestRoomProgramForStay(detail, {
     }[st] || 0);
     return score(b.stay?.status) - score(a.stay?.status);
   });
-  return { ...rankedNonExact[0], rebound: false, eligiblePrograms };
+  return { ...rankedNonExact[0], rebound: false, eligiblePrograms, ineligiblePrograms };
 }
 
 export function quoteStay(hotel, job = {}, options = {}) {
@@ -4182,7 +4485,7 @@ export function quoteStay(hotel, job = {}, options = {}) {
     params.childAges.length > 60 || params.childAges.some(x => !integer(x, 0, 17)) ||
     !integer(params.markup, 0, limit) || !['per-room-night', 'room-night', 'per-night', 'night', 'total', 'per-stay', 'order'].includes(params.markupMode) ||
     !['domestic', 'inbound'].includes(params.market) || !['FIT', 'GIT'].includes(params.segment)) { issue('INVALID_INPUT'); return result(); }
-  if (!hotel || hotel.status !== 'PUBLISHED' || hotel.stale === true) { issue('STALE'); return result(); }
+  if (!hotel || hotel.status !== 'PUBLISHED' || hotel.stale === true || isIgnoredHiddenHotelTab(hotel)) { issue('STALE'); return result(); }
 
   const effBookingIso = (job.bookingDateIso && stamp(job.bookingDateIso) !== null)
     ? job.bookingDateIso
@@ -4271,6 +4574,23 @@ export function quoteStay(hotel, job = {}, options = {}) {
           }
         }
 
+        const progStayRuleForQuote = (() => {
+          const tr = parseStayNightsRule(programTitle);
+          if (tr?.kind === 'min') return tr;
+          for (const srcList of [p.conditions, p.notes]) {
+            for (const item of (Array.isArray(srcList) ? srcList : [])) {
+              const txt = typeof item === 'string' ? item : item?.text;
+              if (!txt) continue;
+              const fn = normFold(txt);
+              if (/\b(?:YEU\s*CAU|TOI\s*THIEU|MIN(?:IMUM)?\s*STAY|BAT\s*BUOC|IT\s*NHAT)\b/.test(fn) && !/\b(?:MIEN\s*PHI|TANG|NANG\s*HANG|UPGRADE|SPA|MASSAGE|VOUCHER|CREDIT)\b/.test(fn)) {
+                const pr = parseStayNightsRule(txt);
+                if (pr?.kind === 'min' && pr.minNights >= 2) return pr;
+              }
+            }
+          }
+          return null;
+        })();
+
         const rateDates = nights.map(date => {
           if (strictProgramYear && Number(date.slice(0, 4)) !== strictProgramYear) {
             return { date, code: 'MISSING_NIGHT' };
@@ -4278,7 +4598,7 @@ export function quoteStay(hotel, job = {}, options = {}) {
           const tDate = stamp(date);
           const periodMatches = rates.map(r => {
             const rp = resolveRatePeriod(r);
-            return { r, covered: covers(tDate, rp), period: rp, cond: normalizeConditionObj(r), stayNightsRule: normalizeStayNightsRuleObj(r) };
+            return { r, covered: covers(tDate, rp), period: rp, cond: normalizeConditionObj(r), stayNightsRule: normalizeStayNightsRuleObj(r) || progStayRuleForQuote };
           });
           let dateCovered = periodMatches.filter(x => x.covered === true);
           if (specialOverrides.length) {
@@ -4293,6 +4613,7 @@ export function quoteStay(hotel, job = {}, options = {}) {
           }
           if (dateCovered.length) {
             const stayRes = filterHitsByStayNights(dateCovered, len);
+            if (stayRes.minStayNotMet) return { date, code: 'MIN_STAY_NOT_MET', requiredMinNights: stayRes.requiredMinNights };
             if (stayRes.unspecifiedLongStay) return { date, code: 'STAY_NIGHTS_UNSPECIFIED_FOR_LONG_STAY' };
             dateCovered = stayRes.hits;
           }
@@ -4383,7 +4704,14 @@ export function quoteStay(hotel, job = {}, options = {}) {
           }
           const onNight = fees.filter(f => f.dates.includes(date));
           for (const [j, f] of onNight.entries()) {
-            const label = clean(f.label ?? f.text, 160), qty = f.unit === 'VND/person/night' ? params.adults + params.childAges.length :
+            const label = clean(f.label ?? f.text, 160);
+            if (isGalaMealSurcharge(f, f.unit || '')) {
+              if (label) {
+                applied.add(`${date} · ${label} (Lưu ý bữa tối Gala — chưa cộng vào tổng tiền phòng).`);
+              }
+              continue;
+            }
+            const qty = f.unit === 'VND/person/night' ? params.adults + params.childAges.length :
               f.unit === 'VND/adult/night' ? params.adults : f.unit === 'VND/child/night' ? params.childAges.length : f.unit === unit ? params.rooms : null;
             if (!label || qty === null || !integer(f.amount, 0, limit) || onNight.slice(0, j).some(x => (x.label ?? x.text) === label)) {
               issue('GALA_REQUIRED', { ...context, date }); fail = true; continue;

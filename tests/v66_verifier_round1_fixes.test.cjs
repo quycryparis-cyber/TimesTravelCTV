@@ -119,7 +119,8 @@ test('v6.6 Verifier Fix #2 & #3: Unconfirmed mandatory Gala hides "Tổng tiền
   try {
     const hotel = { id: '1112921349', hotelName: 'Bliss Hội An Beach Resort & Wellness', stars: 5, province: 'Quảng Nam' };
 
-    // Case 2A: Unconfirmed mandatory Gala ("theo thông báo") -> MUST NOT print "Tổng tiền trọn gói"
+    // Case 2A: Updated per The 20 #4.2: Gala Dinner Le/Tet chi ghi chu, khong cong tong;
+    // Unconfirmed mandatory NON-GALA holiday room surcharge still hides "Tổng tiền trọn gói"
     const detailUnconf = {
       ...hotel,
       programs: [{
@@ -137,7 +138,7 @@ test('v6.6 Verifier Fix #2 & #3: Unconfirmed mandatory Gala hides "Tổng tiền
             }]
           }]
         }],
-        surcharges: [{ text: 'Đêm 31/12/2026: Bữa tối Gala bắt buộc theo thông báo của khu nghỉ' }]
+        surcharges: [{ text: 'Đêm 31/12/2026: Phụ thu phòng Lễ bắt buộc theo thông báo của khu nghỉ' }]
       }]
     };
 
@@ -160,7 +161,8 @@ test('v6.6 Verifier Fix #2 & #3: Unconfirmed mandatory Gala hides "Tổng tiền
     assert.match(txtUnconf, /Tạm tính tiền phòng:\s*5\.060\.000/);
     assert.doesNotMatch(txtUnconf, /Tổng tiền trọn gói/);
 
-    // Case 2B: Bliss 31/12/2026 - 01/01/2027 (2 NL + 1 TE 8 tuổi -> Gala NL 1.3M*2 + TE 650k*1 = 3.250.000đ)
+    // Case 2B: Updated per The 20 #4.2: Gala Dinner Le/Tet chi ghi chu, khong cong tong
+    // Bliss 31/12/2026 - 01/01/2027 (2 NL + 1 TE 8 tuổi): room 2.53M + child stay 250k = 2.78M; Gala moved to galaNotes[]
     const detailGala = {
       ...hotel,
       programs: [{
@@ -200,9 +202,12 @@ test('v6.6 Verifier Fix #2 & #3: Unconfirmed mandatory Gala hides "Tổng tiền
       sellingTotal: 2530000,
       rateStatus: 'EXACT'
     });
-    assert.equal(mGala.vm.mandatorySurchargeTotal, 3250000);
+    assert.equal(mGala.vm.mandatorySurchargeTotal, 0);
     assert.equal(mGala.vm.showGrandTotal, true);
-    assert.equal(mGala.vm.grandTotal, 2530000 + 3250000 + 250000);
+    assert.equal(mGala.vm.grandTotal, 2530000 + 250000);
+    assert.equal(mGala.vm.galaNotes.length, 1);
+    assert.equal(mGala.vm.galaNotes[0].adultAmount, 1300000);
+    assert.equal(mGala.vm.galaNotes[0].adultTotalForStay, 2600000);
 
     // Case 3: Bliss 24-26/12/2026 (2 nights, night 24/12 mandatory 500k room surcharge, optional Noel Gala 1.1M/NL)
     const detailNoel = {

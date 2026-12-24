@@ -317,11 +317,25 @@ const TimesSheet = (() => {
     return null;
   }
 
+  const isPolicyStatementHeading = (rawText) => {
+    const s = norm(rawText || '').replace(/\s+/g, ' ').trim();
+    if (!s) return false;
+    if (/^(?:CHUONG\s+TRINH\s+DICH\s+VU\s+BAO\s+GOM|CHUONG\s+TRINH\s+(?:BAO\s+GOM|CHINH\s+SACH|UU\s+DAI\s+VA\s+CHINH\s+SACH)|DICH\s+VU\s+BAO\s+GOM(?:\s+VA\s+CHINH\s+SACH)?|CHINH\s+SACH(?:\s+NHU\s+HD|\s+NHU\s+HOP\s+DONG|\s+BAO\s+GOM|\s+AP\s+DUNG|\s+CHUNG|\s+HUY|\s+TRE\s+EM|\s+PHU\s+THU|\s+HOAN\s+HUY))\b/.test(s)) {
+      return true;
+    }
+    if (/\b(?:DICH\s+VU\s+BAO\s+GOM\s+VA\s+CHINH\s+SACH|CHINH\s+SACH\s+NHU\s+(?:HD|HOP\s+DONG))\b/.test(s) && !/\b(?:BANG\s+GIA|GIA\s+PHONG|PROMO(?:TION)?|COMMIT(?:MENT)?|PACKAGE|COMBO)\b/.test(s)) {
+      return true;
+    }
+    return false;
+  };
+
   const detectedProgram = (head, row) => {
+    if (isPolicyStatementHeading(head)) return null;
     const cleanHead = String(head || '')
       .replace(/^(?:(?:[IVX]+|\d+)[.)]\s*|PHAN\s+\d+\s*[:–—-]\s*)/, '')
       .replace(/^CHUONG\s+TRINH\s+(?:GIA\s+)?/, '')
       .trim();
+    if (isPolicyStatementHeading(cleanHead)) return null;
     if (/^COMMIT\s*\/\s*TOP ACCOUNT$/.test(cleanHead) && row.filter(c=>c.text.trim()).length === 1) return 'placeholder';
     if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:PROMO\b|PROMOTION\b|CTKM\b|OPENING OFFER\b|SPECIAL OFFER\b))/.test(cleanHead)) return 'promo';
     if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?(?:PROMO\b|PROMOTION\b)\s*20\d\d\b/.test(cleanHead)) return 'promo';
@@ -334,6 +348,7 @@ const TimesSheet = (() => {
     return null;
   };
   function classify(s) {
+    if (isPolicyStatementHeading(s)) return /\b(?:BAO\s+GOM|DICH\s+VU\s+BAO\s+GOM)\b/.test(s) ? 'includes' : 'terms';
     if (/^(?:CHINH SACH\s*&\s*PHU THU|BANG PHU THU TRE EM)/.test(s)) return 'supplement';
     if (/^(?:CHINH SACH TRE EM|TRE EM|CHILD POLICY|GIUONG PHU|EXTRA BED)/.test(s)) return 'children';
     if (/^(?:GIA BAO GOM|QUYEN LOI BAO GOM|BAO GOM|QUYEN LOI|INCLUSIONS)/.test(s)) return 'includes';
@@ -419,7 +434,18 @@ const TimesSheet = (() => {
           const p=merges.map(a=>covering(a,{n,c})).find(Boolean);
           return p?txt(rows,p.r-1,p.c):'';
         }).filter(Boolean))];
-        return {column:col(c),labels,stayNightsRule:parseStayNightsRule(labels.join(' · '))};
+        const joinedLabels = labels.join(' · ');
+        const lblNorm = norm(joinedLabels);
+        const hasDom = /\b(?:NOI\s*DIA|VIET\s*NAM|QUOC\s*TICH\s*VIET\s*NAM|KHACH\s*VIET|DOMESTIC|LOCAL\s*MARKET)\b/.test(lblNorm);
+        const hasInb = /\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?|ALL\s*OTHER\s*MARKETS?|QUOC\s*TE|NUOC\s*NGOAI|INBOUND|FOREIGN(?:ER)?|INTERNATIONAL|EXPATS?|KOREAN|CHINESE)\b/.test(lblNorm);
+        const market = hasDom && !hasInb ? 'domestic' : (hasInb && !hasDom ? 'inbound' : '');
+        const marketLabel = market === 'domestic' ? 'Nội địa' : (market === 'inbound' ? 'Các thị trường khác / Inbound' : '');
+        return {
+          column: col(c),
+          labels,
+          stayNightsRule: parseStayNightsRule(joinedLabels),
+          ...(market ? { market, marketLabel } : {})
+        };
       });
     };
     for(const p of programs) {
@@ -437,6 +463,7 @@ const TimesSheet = (() => {
     parse,
     defs,
     schemaVersion,
+    isPolicyStatementHeading,
     normalizeViDateText,
     parseFlexibleDateSpans,
     extractSemanticBlackouts,

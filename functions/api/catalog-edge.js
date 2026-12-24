@@ -28,13 +28,35 @@ function todayVnIsoEdge() {
 const ISO_DATE_RX = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
- * The 19 (#18 P1): Normalize compact effectiveRateWindows on index items (0 extra subrequests)
- * and align minPrice with active non-expired windows (filtering bookTo < today or stayTo < today).
+ * The 20 (#6): Hidden/deprecated sheet tab GIDs that must NEVER be served from stale Firestore/Edge cache.
+ * - 1806463916: Deprecated hidden tab for Four Points by Sheraton Da Nang (replaced by active Commit 2027 gid=1026729019).
+ */
+export const IGNORED_HIDDEN_HOTEL_GIDS = Object.freeze(new Set(['1806463916']));
+
+export function isIgnoredHiddenHotelItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.hidden === true || item.isHidden === true || item.sheetHidden === true) return true;
+  const gid = String(item.gid ?? '').trim();
+  if (gid && IGNORED_HIDDEN_HOTEL_GIDS.has(gid)) return true;
+  const idStr = String(item.id ?? '').trim();
+  if (idStr) {
+    for (const badGid of IGNORED_HIDDEN_HOTEL_GIDS) {
+      if (idStr === badGid || idStr.endsWith(`-${badGid}`) || idStr.endsWith(`_${badGid}`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The 19 (#18 P1) + The 20 (#6): Filter out deprecated/hidden tabs, normalize compact effectiveRateWindows
+ * on index items (0 extra subrequests), and align minPrice with active non-expired windows.
  */
 export function normalizeIndexItemsWithEffectiveWindows(items = [], todayIso = todayVnIsoEdge()) {
   if (!Array.isArray(items)) return [];
   const today = ISO_DATE_RX.test(String(todayIso || '').slice(0, 10)) ? String(todayIso).slice(0, 10) : todayVnIsoEdge();
-  return items.map((item) => {
+  return items.filter((item) => !isIgnoredHiddenHotelItem(item)).map((item) => {
     if (!item || typeof item !== 'object') return item;
     const rawWin = Array.isArray(item.effectiveRateWindows) && item.effectiveRateWindows.length
       ? item.effectiveRateWindows
@@ -702,7 +724,8 @@ export async function onRequestGet(context) {
               ? fsGetDoc(fsBase, `portal_media/${encodeURIComponent(hotelId)}`, sa, fetcher)
               : Promise.resolve(null)
           ]);
-          const product = hotelDoc && typeof hotelDoc.productJson === 'string' ? JSON.parse(hotelDoc.productJson) : null;
+          const rawProduct = hotelDoc && typeof hotelDoc.productJson === 'string' ? JSON.parse(hotelDoc.productJson) : null;
+          const product = rawProduct && !isIgnoredHiddenHotelItem(rawProduct) ? rawProduct : null;
           const media = mediaDoc ? {
             hotelId: String(mediaDoc.hotelId || hotelId),
             gid: String(mediaDoc.gid || ''),

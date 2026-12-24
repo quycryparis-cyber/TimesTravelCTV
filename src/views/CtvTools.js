@@ -1343,9 +1343,10 @@ export function buildClientQuoteModel({
     ? 0
     : (Number.isSafeInteger(customClientTotal) && customClientTotal > 0 ? customClientTotal : 0);
 
-  // 3. Evaluate Mandatory vs Optional Holiday/Meal Surcharges (Mục 6 & Thẻ 19 #18)
+  // 3. Evaluate Mandatory vs Optional Holiday/Meal Surcharges (Mục 6, Thẻ 19 #18 & Thẻ 20 #4.2 Gala Note-Only)
   let mandatorySurchargeTotal = 0;
   let mandatorySurchargeLines = [];
+  let galaNotes = [];
   let hasUnconfirmedMandatory = false;
   let unconfirmedMandatoryNote = '';
   let unconfirmedReason = '';
@@ -1370,6 +1371,9 @@ export function buildClientQuoteModel({
         });
         if (surOut) {
           evaluatedStaySurcharges = surOut;
+          if (Array.isArray(surOut.galaNotes) && surOut.galaNotes.length) {
+            galaNotes = surOut.galaNotes;
+          }
           if (Number.isSafeInteger(surOut.mandatoryTotal) && surOut.mandatoryTotal > 0) {
             mandatorySurchargeTotal = surOut.mandatoryTotal;
           } else if (Number.isSafeInteger(surOut.knownMandatoryTotal) && surOut.knownMandatoryTotal > 0) {
@@ -1488,6 +1492,7 @@ export function buildClientQuoteModel({
   vm.isUniformRate = !normalizedNb.isMultiRate;
   vm.mandatorySurchargeTotal = hasUnconfirmedMandatory ? null : mandatorySurchargeTotal;
   vm.mandatorySurchargeLines = mandatorySurchargeLines;
+  vm.galaNotes = Array.isArray(galaNotes) && galaNotes.length ? galaNotes : (Array.isArray(vm.galaNotes) ? vm.galaNotes : []);
   vm.hasUnconfirmedMandatorySurcharge = Boolean(hasUnconfirmedMandatory);
   vm.unconfirmedReason = hasUnconfirmedMandatory ? (unconfirmedReason || 'Cần Sales kiểm phụ thu') : '';
   vm.blockQuoteActions = Boolean(hasUnconfirmedMandatory);
@@ -1553,6 +1558,17 @@ export function buildClientQuoteModel({
         if (salesIdx >= 0) vm.pricingLines.splice(salesIdx, 0, optLine);
         else vm.pricingLines.push(optLine);
       }
+    }
+  }
+  if (vm.showRoomTotal && Array.isArray(vm.galaNotes) && vm.galaNotes.length) {
+    if (!vm.pricingLines.some((ln) => /^Lưu ý bữa tối Gala/i.test(ln))) {
+      const salesIdx = vm.pricingLines.findIndex((ln) => /^Liên hệ Sales kiểm quỹ/i.test(ln));
+      const galaLines = [
+        'Lưu ý bữa tối Gala (chưa cộng vào tổng):',
+        ...vm.galaNotes.map((g) => (g?.noteText ? `- ${g.noteText}` : '')).filter(Boolean)
+      ];
+      if (salesIdx >= 0) vm.pricingLines.splice(salesIdx, 0, ...galaLines);
+      else vm.pricingLines.push(...galaLines);
     }
   }
 
@@ -1901,9 +1917,12 @@ export function openClientQuoteModal({
       if (includeExpired && p.expired !== true) continue;
       for (const tbl of (p.prices || [])) {
         const rawRows = Array.isArray(tbl?.rows) ? tbl.rows : [];
-        const rows = typeof PricingMod.mergeSplitWeekdayRoomRows === 'function'
+        const weekdayMerged = typeof PricingMod.mergeSplitWeekdayRoomRows === 'function'
           ? PricingMod.mergeSplitWeekdayRoomRows(rawRows)
           : rawRows;
+        const rows = typeof PricingMod.expandMixedMarketRoomRows === 'function'
+          ? PricingMod.expandMixedMarketRoomRows(weekdayMerged, { program: p, tableTitle: tbl?.title || tbl?.label || '' })
+          : weekdayMerged;
         for (const r of rows) {
           if (isNonRoomRowName(r?.room)) continue;
           const validRates = (r.rates || []).filter((x) => x && Number.isSafeInteger(x.amount) && x.amount >= 250000);
@@ -1911,12 +1930,14 @@ export function openClientQuoteModal({
           const rn = normalizeHotelPromoTextNfc(publicText(r.room));
           const progTitle = normalizeHotelPromoTextNfc(publicText(p.title));
           const isVilla = /\b(?:villa|biệt\s*thự|pool\s*villa)\b/i.test(rn);
-          const market = typeof PricingMod.detectRowOrProgramMarket === 'function'
-            ? PricingMod.detectRowOrProgramMarket({ program: p, row: r, tableTitle: tbl?.title || tbl?.label || '' })
-            : String(r.market || p.market || '').trim().toLowerCase();
-          const marketLabel = typeof PricingMod.resolveMarketTagLabel === 'function'
-            ? PricingMod.resolveMarketTagLabel(market)
-            : (market === 'domestic' ? 'Nội địa' : (market === 'inbound' ? 'Inbound' : ''));
+          const market = r.market
+            || (typeof PricingMod.detectRowOrProgramMarket === 'function'
+              ? PricingMod.detectRowOrProgramMarket({ program: p, row: r, tableTitle: tbl?.title || tbl?.label || '' })
+              : String(p.market || '').trim().toLowerCase());
+          const marketLabel = r.marketLabel
+            || (typeof PricingMod.resolveMarketTagLabel === 'function'
+              ? PricingMod.resolveMarketTagLabel(market)
+              : (market === 'domestic' ? 'Nội địa' : (market === 'inbound' ? 'Inbound' : '')));
           out.push({
             room: rn,
             program: progTitle,
@@ -2097,6 +2118,8 @@ export function openClientQuoteModal({
           : ` (CTV: ${money(res.minNightRate)}–${money(res.maxNightRate)}/đêm)`;
       } else if (res.status === 'BLACKOUT_DATES') {
         priceHint = ' (Ngày loại trừ khuyến mãi)';
+      } else if (res.status === 'MIN_STAY_NOT_MET') {
+        priceHint = ` (${res.reason || `Yêu cầu tối thiểu ${res.requiredMinNights || 2} đêm`})`;
       } else if (res.status === 'PARTIAL') {
         priceHint = ` (Thiếu giá ${res.missingDates.length}/${res.totalNights} đêm)`;
       } else if (res.status === 'CONFLICT') {
@@ -3051,6 +3074,10 @@ export function openClientQuoteModal({
       ctvLine.textContent = vm.statusNote;
     } else if (stayEval.status === 'BLACKOUT_DATES') {
       ctvLine.textContent = vm.statusNote;
+    } else if (stayEval.status === 'MIN_STAY_NOT_MET') {
+      const altCommit = roomOptions.find((cand, idx) => idx !== st.roomIdx && canonicalRoomKey(cand.room) === canonicalRoomKey(ro.room) && evalRoStay(cand).status === 'EXACT');
+      const altHint = altCommit ? ` Có thể chọn phương án hợp lệ: ${altCommit.program}.` : '';
+      ctvLine.textContent = `${stayEval.reason || `Yêu cầu tối thiểu ${stayEval.requiredMinNights || 2} đêm`} — chương trình này không áp dụng cho kỳ ${nights} đêm.${altHint}`;
     } else if (hasExactRate) {
       const profit = Math.max(0, (vm.baseRoomOnlyTotal ?? displayRoomSelling) - ctvTotal);
       if (stayEval.isUniformRate) {
@@ -3415,14 +3442,16 @@ export function buildFbPostText({ hotel, detail, templateId = 'luxury', markup =
   const minP = Number.isSafeInteger(hotel?.minPrice) ? hotel.minPrice + markup : null;
   const priceLine = minP ? `chỉ từ ${money(minP)}/${unit}` : 'giá ưu đãi cực tốt theo ngày';
 
-  const prog = (detail?.programs || []).find((p) => p && (p.includes?.length || p.prices?.length)) || detail?.programs?.[0];
+  const prog = (detail?.programs || []).find((p) => p && !isNonRoomProgram(p) && (p.includes?.length || p.prices?.length)) || detail?.programs?.[0];
   const incs = (prog?.includes || []).map(lineText).filter(Boolean).slice(0, 4);
   const childNotes = (prog?.children || []).map(lineText).filter(Boolean).slice(0, 2);
+  const fbGalaNotes = (prog?.surcharges || []).map(lineText).filter((s) => typeof PricingMod.isGalaMealSurcharge === 'function' && PricingMod.isGalaMealSurcharge(s)).slice(0, 2);
   const rooms = (prog?.prices?.[0]?.rows || []).slice(0, 3).map((r) => {
     const nums = (r.rates || []).map((x) => x.amount).filter((a) => Number.isSafeInteger(a) && a > 0);
     const p = nums.length ? money(Math.min(...nums) + markup) : 'Liên hệ';
     return `- ${publicText(r.room)}: từ ${p}/${isVilla ? 'villa/đêm' : 'phòng/đêm'}`;
   });
+  const galaBlock = fbGalaNotes.length ? `\nLưu ý bữa tối Gala (chưa cộng vào giá phòng):\n${fbGalaNotes.map((x) => `- ${x}`).join('\n')}` : '';
   const sign = ctvSignature ? `\n${ctvSignature}` : '\nNhắn tin hoặc để lại bình luận để em giữ phòng đẹp và báo giá chi tiết theo ngày nhé.';
 
   if (templateId === 'family') {
@@ -3433,6 +3462,7 @@ export function buildFbPostText({ hotel, detail, templateId = 'luxury', markup =
       `Mức giá tham khảo ${priceLine}.`,
       incs.length ? `\nQuyền lợi bao gồm:\n${incs.map((x) => `- ${x}`).join('\n')}` : '',
       childNotes.length ? `\nLưu ý cho bé:\n${childNotes.map((x) => `- ${x}`).join('\n')}` : '',
+      galaBlock,
       sign
     ].filter(Boolean).join('\n');
   }
@@ -3442,6 +3472,7 @@ export function buildFbPostText({ hotel, detail, templateId = 'luxury', markup =
       '',
       rooms.length ? `Một số hạng phòng đang có giá đẹp:\n${rooms.join('\n')}` : `Giá đặt sớm ${priceLine}.`,
       incs.length ? `\nĐã bao gồm:\n${incs.slice(0, 3).map((x) => `- ${x}`).join('\n')}` : '',
+      galaBlock,
       '',
       'Quỹ phòng đẹp cuối tuần có hạn, anh/chị nhắn sớm ngày đi để em kiểm quỹ và chốt giữ phòng ngay ạ.',
       sign
@@ -3452,6 +3483,7 @@ export function buildFbPostText({ hotel, detail, templateId = 'luxury', markup =
       `${name} · ${place}`,
       `Giá đẹp ${priceLine}.`,
       incs.length ? `Bao gồm: ${incs.slice(0, 2).join('; ')}.` : '',
+      galaBlock,
       sign
     ].filter(Boolean).join('\n');
   }
@@ -3462,6 +3494,7 @@ export function buildFbPostText({ hotel, detail, templateId = 'luxury', markup =
     `Giá ưu đãi ${priceLine}.`,
     incs.length ? `\nTrải nghiệm đã bao gồm:\n${incs.map((x) => `- ${x}`).join('\n')}` : '',
     rooms.length ? `\nHạng phòng nổi bật:\n${rooms.join('\n')}` : '',
+    galaBlock,
     sign
   ].filter(Boolean).join('\n');
 }

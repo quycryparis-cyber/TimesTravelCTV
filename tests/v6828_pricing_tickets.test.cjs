@@ -79,7 +79,8 @@ test('v6.8.28 [#18 P0-1]: cleanSurchargeInternal & stripDateTokensFromSurchargeT
   assert.match(strippedSlash, /2,650,000/);
 });
 
-test('v6.8.28 [#18 P0-2]: Radisson Blu Phu Quoc multi-line Gala 24-25/12/2026 Deluxe 45m2 2 NL = 9.490.000đ (no 12.202đ), check-out 24/12 = 0 Gala, multi-night/2-room/child-age boundary', async () => {
+test('v6.8.28 [#18 P0-2] + v6.8.33 [#4.2]: Radisson Blu Phu Quoc multi-line Gala 24-25/12/2026 Deluxe 45m2 = 4.190.000đ room total + galaNotes[] NOTE-ONLY (no 12.202đ, check-out 24/12 = 0 Gala)', async () => {
+  // Updated per The 20 #4.2: Gala Dinner Le/Tet chi ghi chu, khong cong tong
   const {
     evaluateStaySurcharges,
     buildPublicQuoteViewModel
@@ -117,7 +118,7 @@ test('v6.8.28 [#18 P0-2]: Radisson Blu Phu Quoc multi-line Gala 24-25/12/2026 De
         '- Tính phí 50% cho trẻ từ 6 – 8 tuổi',
         '- Miễn phí cho trẻ từ 0-5 tuổi',
         '2. Bữa tối Giao Thừa (31.12.2026):',
-        '- VND 3,200,000 Net/người lớn',
+        '- VND 3,300,000 Net/người lớn',
         '- Tính phí 50% cho trẻ từ 6 – 11 tuổi',
         '- Miễn phí cho trẻ từ 0 – 5 tuổi'
       ],
@@ -126,7 +127,7 @@ test('v6.8.28 [#18 P0-2]: Radisson Blu Phu Quoc multi-line Gala 24-25/12/2026 De
   };
   const prog = radissonDetail.programs[0];
 
-  // Case A: 24-25/12/2026, Deluxe 45m2, 1 phòng, 2 NL -> 4.190.000 + 2 * 2.650.000 = 9.490.000đ
+  // Case A: 24-25/12/2026, Deluxe 45m2, 1 phòng, 2 NL -> Room total = 4.190.000đ, Gala moved to galaNotes[] (2.650.000đ/NL, 5.300.000đ/2NL)
   const sur24 = evaluateStaySurcharges({
     program: prog,
     detail: radissonDetail,
@@ -137,11 +138,16 @@ test('v6.8.28 [#18 P0-2]: Radisson Blu Phu Quoc multi-line Gala 24-25/12/2026 De
     adults: 2,
     children: 0
   });
-  assert.equal(sur24.status, 'CONFIRMED');
-  assert.equal(sur24.mandatorySurchargeVerification, 'VERIFIED_CTV');
+  assert.equal(sur24.status, 'NONE');
   assert.equal(sur24.hasUnconfirmedMandatorySurcharge, false);
   assert.equal(sur24.blockQuoteActions, false);
-  assert.equal(sur24.mandatoryTotal, 5300000);
+  assert.equal(sur24.mandatoryTotal, 0);
+  assert.equal(sur24.galaNotes.length, 1);
+  assert.deepEqual(sur24.galaNotes[0].dates, ['2026-12-24']);
+  assert.equal(sur24.galaNotes[0].adultAmount, 2650000);
+  assert.equal(sur24.galaNotes[0].adultsCount, 2);
+  assert.equal(sur24.galaNotes[0].adultTotalForStay, 5300000);
+  assert.equal(sur24.galaNotes[0].includedInPackage, false);
 
   const { vm, policies } = buildClientQuoteModel({
     hotel: radissonDetail,
@@ -160,15 +166,19 @@ test('v6.8.28 [#18 P0-2]: Radisson Blu Phu Quoc multi-line Gala 24-25/12/2026 De
     rateStatus: 'EXACT'
   });
   assert.equal(vm.hasUnconfirmedMandatorySurcharge, false);
-  assert.equal(vm.mandatorySurchargeTotal, 5300000);
-  assert.equal(vm.grandTotal, 9490000);
+  assert.equal(vm.mandatorySurchargeTotal, 0);
+  assert.equal(vm.grandTotal, 4190000);
+  assert.equal(vm.galaNotes.length, 1);
   const text = renderClientQuoteText({ vm, policies, hotel: radissonDetail, detail: radissonDetail });
   assert.equal(/12\.202\s*(?:đ|₫|vnd|vnđ)/i.test(text), false, 'Quote must NEVER contain corrupted 12.202đ');
   assert.equal(/24\.404\s*(?:đ|₫|vnd|vnđ)/i.test(text), false, 'Quote must NEVER contain 2x 12.202 = 24.404đ');
   assert.equal(/\bnett?\b/i.test(text), false, 'Public quote must NEVER leak Net/Nett');
-  assert.match(text, /9\.490\.000/);
+  assert.match(text, /4\.190\.000/);
+  assert.match(text, /Lưu ý bữa tối Gala/);
+  assert.match(text, /2\.650\.000/);
+  assert.match(text, /5\.300\.000/);
 
-  // Case B: Check-out on 24/12 (23-24/12/2026) -> NO Christmas Gala charged!
+  // Case B: Check-out on 24/12 (23-24/12/2026) -> NO Christmas Gala charged or noted!
   const surCheckout24 = evaluateStaySurcharges({
     program: prog,
     detail: radissonDetail,
@@ -181,9 +191,9 @@ test('v6.8.28 [#18 P0-2]: Radisson Blu Phu Quoc multi-line Gala 24-25/12/2026 De
   });
   assert.equal(surCheckout24.status, 'NONE');
   assert.equal(surCheckout24.mandatoryTotal, 0);
+  assert.equal(surCheckout24.galaNotes.length, 0);
 
   // Case C: Multi-night (23-26/12/2026 = 3 nights, crossing 24/12 once), 2 rooms, 4 NL + 2 TE (5t free, 7t 50%)
-  // Gala = 4 * 2.650.000 + 0 + 1.325.000 = 11.925.000đ (only 1 night!)
   const surMulti = evaluateStaySurcharges({
     program: prog,
     detail: radissonDetail,
@@ -195,11 +205,14 @@ test('v6.8.28 [#18 P0-2]: Radisson Blu Phu Quoc multi-line Gala 24-25/12/2026 De
     children: 2,
     rawChildAges: [5, 7]
   });
-  assert.equal(surMulti.status, 'CONFIRMED');
-  assert.equal(surMulti.mandatoryTotal, 11925000);
-  assert.equal(surMulti.mandatoryItems[0].nightsCount, 1);
+  assert.equal(surMulti.mandatoryTotal, 0);
+  assert.equal(surMulti.blockQuoteActions, false);
+  assert.equal(surMulti.galaNotes.length, 1);
+  assert.deepEqual(surMulti.galaNotes[0].dates, ['2026-12-24']);
+  assert.equal(surMulti.galaNotes[0].adultTotalForStay, 4 * 2650000);
+  assert.match(surMulti.galaNotes[0].childPolicySummary, /50%|miễn phí/i);
 
-  // Case D: 31/12 Gala with 6-11t 50% band + 0-5t free -> 4 NL + 2 TE (5t, 10t) = 4*3.2M + 0 + 1.6M = 14.4M
+  // Case D: 31/12 Gala -> galaNotes[] shows 3.300.000đ/NL, mandatoryTotal = 0
   const surNye = evaluateStaySurcharges({
     program: prog,
     detail: radissonDetail,
@@ -211,10 +224,12 @@ test('v6.8.28 [#18 P0-2]: Radisson Blu Phu Quoc multi-line Gala 24-25/12/2026 De
     children: 2,
     rawChildAges: [5, 10]
   });
-  assert.equal(surNye.status, 'CONFIRMED');
-  assert.equal(surNye.mandatoryTotal, 4 * 3200000 + 1600000);
+  assert.equal(surNye.mandatoryTotal, 0);
+  assert.equal(surNye.galaNotes.length, 1);
+  assert.equal(surNye.galaNotes[0].adultAmount, 3300000);
+  assert.equal(surNye.galaNotes[0].adultTotalForStay, 4 * 3300000);
 
-  // Case E: 24/12 Gala (6-8t 50% band) with 10t child (> 8t -> adult rate) = 2*2.65M + 2.65M = 7.95M
+  // Case E: 24/12 Gala with 10t child -> room grandTotal does NOT include Gala; galaNotes[] records policy cleanly
   const vmAdultChild = buildPublicQuoteViewModel({
     hotelName: radissonDetail.hotelName,
     roomName: 'Deluxe 45m2',
@@ -230,10 +245,13 @@ test('v6.8.28 [#18 P0-2]: Radisson Blu Phu Quoc multi-line Gala 24-25/12/2026 De
     roomTotal: 4190000,
     roomPerNight: 4190000
   });
-  assert.equal(vmAdultChild.mandatorySurchargeTotal, 3 * 2650000);
+  assert.equal(vmAdultChild.mandatorySurchargeTotal, 0);
+  assert.equal(vmAdultChild.galaNotes.length, 1);
+  assert.equal(vmAdultChild.blockQuoteActions, false);
 });
 
-test('v6.8.28 [#18 P0-3]: Unverified NET / missing mandatory Gala locks ALL 4 quote buttons in CtvTools and displays "Cần Sales kiểm phụ thu"', async (t) => {
+test('v6.8.28 [#18 P0-3] + v6.8.33 [#4.2]: Unverified NET / missing non-Gala mandatory holiday surcharge locks ALL 4 quote buttons in CtvTools and displays "Cần Sales kiểm phụ thu"', async (t) => {
+  // Updated per The 20 #4.2: Gala Dinner Le/Tet chi ghi chu, khong cong tong; non-Gala mandatory holiday surcharges still lock all 4 quote buttons
   const dom = mountQuoteModalDom();
   t.after(dom.cleanup);
 
@@ -241,8 +259,8 @@ test('v6.8.28 [#18 P0-3]: Unverified NET / missing mandatory Gala locks ALL 4 qu
   const { openClientQuoteModal } = await import(__pUrl('src', 'views', 'CtvTools.js'));
 
   const unverifiedDetail = {
-    id: 'hotel-unverified-gala',
-    hotelName: 'RESORT TEST UNVERIFIED GALA 5*',
+    id: 'hotel-unverified-holiday-surcharge',
+    hotelName: 'RESORT TEST UNVERIFIED HOLIDAY SURCHARGE 5*',
     province: 'Phú Quốc',
     stars: 5,
     status: 'PUBLISHED',
@@ -265,8 +283,7 @@ test('v6.8.28 [#18 P0-3]: Unverified NET / missing mandatory Gala locks ALL 4 qu
         }]
       }],
       surcharges: [
-        '1. Bữa tối Giáng Sinh (24.12.2026):',
-        '- VND 2,650,000 Net/người lớn'
+        'Phụ thu phòng đêm Lễ Giáng Sinh (24.12.2026): 1,200,000 Net/phòng/đêm'
       ]
     }]
   };
@@ -288,11 +305,11 @@ test('v6.8.28 [#18 P0-3]: Unverified NET / missing mandatory Gala locks ALL 4 qu
   assert.equal(surUnv.unconfirmedReason, 'Cần Sales kiểm phụ thu');
   assert.equal(surUnv.blockQuoteActions, true);
 
-  // Also test cost-phrase NET without explicit flag
+  // Also test cost-phrase NET on non-Gala mandatory holiday room surcharge without explicit flag
   const surCostPhrase = evaluateStaySurcharges({
     program: {
       title: 'HỢP ĐỒNG 2026',
-      surcharges: ['Tiệc tối Giáng Sinh (24.12.2026): Giá NET 2.500.000đ/người lớn']
+      surcharges: ['Phụ thu phòng Lễ Giáng Sinh (24.12.2026): Giá NET 1.000.000đ/phòng/đêm']
     },
     fromDate: '2026-12-24',
     toDate: '2026-12-25',
@@ -323,7 +340,7 @@ test('v6.8.28 [#18 P0-3]: Unverified NET / missing mandatory Gala locks ALL 4 qu
   assert.equal(banner.hidden, false, 'Surcharge lock banner MUST be visible');
   assert.match(banner.textContent, /Cần Sales kiểm phụ thu/);
 
-  // Switch dates to 22-23/12/2026 (non-Gala) -> all 4 buttons unlock cleanly
+  // Switch dates to 22-23/12/2026 (non-holiday) -> all 4 buttons unlock cleanly
   const iFrom = dom.doc.querySelector('[data-tt-quote-from="1"]');
   const iTo = dom.doc.querySelector('[data-tt-quote-to="1"]');
   iFrom.value = '2026-12-22';
