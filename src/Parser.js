@@ -367,9 +367,78 @@ const TimesSheet = (() => {
     if (/^(?:GHI CHU|LUU Y|DON VI)/.test(s)) return 'notes';
     return null;
   }
+  function extractActiveHiddenPriceRowNumbers(input = {}, maybeRowGroups = null) {
+    const isArrayInput = Array.isArray(input);
+    const metaList = isArrayInput
+      ? input
+      : (Array.isArray(input?.rowMetadata)
+        ? input.rowMetadata
+        : (Array.isArray(input?.rows)
+          ? input.rows.map((r) => (r && typeof r === 'object' && !Array.isArray(r) ? r : {}))
+          : []));
+    const groups = isArrayInput
+      ? (Array.isArray(maybeRowGroups) ? maybeRowGroups : [])
+      : (Array.isArray(input?.rowGroups) ? input.rowGroups : []);
+
+    const groupedZeroBased = new Set();
+    for (const grp of groups) {
+      if (!grp || typeof grp !== 'object') continue;
+      const range = grp.range && typeof grp.range === 'object' ? grp.range : grp;
+      const dim = String(range.dimension || grp.dimension || 'ROWS').trim().toUpperCase();
+      if (dim && dim !== 'ROWS') continue;
+      const depthRaw = grp.depth !== undefined ? Number(grp.depth) : undefined;
+      if (depthRaw !== undefined && (!Number.isFinite(depthRaw) || depthRaw <= 0)) continue;
+      const startIdx = Number(range.startIndex);
+      const endIdx = Number(range.endIndex);
+      if (!Number.isFinite(startIdx) || !Number.isFinite(endIdx) || endIdx <= startIdx) continue;
+      const safeStart = Math.max(0, Math.floor(startIdx));
+      const safeEnd = Math.floor(endIdx);
+      for (let r = safeStart; r < safeEnd; r += 1) {
+        groupedZeroBased.add(r);
+      }
+    }
+
+    const activeHiddenSet = new Set();
+    const groupedRowSet = new Set();
+    const filterHiddenSet = new Set();
+
+    for (const r of groupedZeroBased) {
+      groupedRowSet.add(r + 1);
+    }
+
+    for (let r = 0; r < metaList.length; r += 1) {
+      const meta = metaList[r];
+      if (!meta || typeof meta !== 'object') continue;
+      const rowNum = r + 1;
+      const metaDepth = Number(meta.depth ?? meta.rowGroupDepth ?? 0);
+      const isInRowGroup = groupedZeroBased.has(r) || (Number.isFinite(metaDepth) && metaDepth > 0);
+      if (isInRowGroup) {
+        groupedRowSet.add(rowNum);
+      }
+      if (meta.hiddenByFilter === true) {
+        filterHiddenSet.add(rowNum);
+      }
+      if (meta.hiddenByUser === true && meta.hiddenByFilter !== true && !isInRowGroup) {
+        activeHiddenSet.add(rowNum);
+      }
+    }
+
+    const sortAsc = (a, b) => a - b;
+    return {
+      activeHiddenRows: Array.from(activeHiddenSet).sort(sortAsc),
+      groupedCollapsedRows: Array.from(groupedRowSet).sort(sortAsc),
+      filterHiddenRows: Array.from(filterHiddenSet).sort(sortAsc)
+    };
+  }
+
   function parse(input) {
     if (!input || !Number.isInteger(input.gid) || input.gid < 0 || input.hidden || !Array.isArray(input.rows) || !input.rows.every(Array.isArray)) throw Error('Tab không hợp lệ hoặc đã ẩn.');
     if (input.rows.length > 350 || input.rows.some(r => r.length > 32)) throw Error('Tab lớn hơn giới hạn bản thử.');
+    const hasRowVisibilityMeta = Array.isArray(input.rowMetadata) || Array.isArray(input.rowGroups);
+    const hiddenRowAudit = hasRowVisibilityMeta
+      ? extractActiveHiddenPriceRowNumbers({ rowMetadata: input.rowMetadata, rowGroups: input.rowGroups })
+      : null;
+    const activeHiddenRowSet = new Set(hiddenRowAudit ? hiddenRowAudit.activeHiddenRows : []);
     const rows = input.rows.map(r => r.map((c,i) => {
       if(!c || typeof c.text !== 'string') throw Error('Ô thiếu trường text.');
       const links = Array.isArray(c.links) ? c.links.map(safeLink).filter(Boolean) : [];
@@ -386,6 +455,7 @@ const TimesSheet = (() => {
     };
     const push=(k,r)=>{ if(current) current.slots[k].rows.push({row:r+1, cells:rows[r].filter(c=>c.text.trim()||c.number!==null)}); };
     for(let r=10;r<rows.length;r++) {
+      if (activeHiddenRowSet.has(r + 1)) continue;
       const row=rows[r], text=txt(rows,r,0), h=first(text), pr=detectedProgram(h,row);
       if (!row.some(c=>c.text.trim()||c.number!==null)) {section=null;matrix=null;continue;}
       if(pr==='placeholder'){placeholders.push({kind:'commit',row:r+1,label:text});section=null;matrix=null;continue;}
@@ -457,7 +527,8 @@ const TimesSheet = (() => {
     }
     return {schemaVersion,gid:key,title:String(input.title||''),hotelName:txt(rows,0,1)||String(input.title||''),
       source:{rows:rows.length,columns:Math.max(0,...rows.map(r=>r.length)),merges},prelude,programs,placeholders,
-      warnings:[...new Set(warnings)],priceMode:'reference_only',publishAllowed:false};
+      warnings:[...new Set(warnings)],priceMode:'reference_only',publishAllowed:false,
+      ...(hiddenRowAudit ? { hiddenRowAudit } : {})};
   }
   return Object.freeze({
     parse,
@@ -468,7 +539,8 @@ const TimesSheet = (() => {
     parseFlexibleDateSpans,
     extractSemanticBlackouts,
     parseRateColumnCondition,
-    parseStayNightsRule
+    parseStayNightsRule,
+    extractActiveHiddenPriceRowNumbers
   });
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = TimesSheet;

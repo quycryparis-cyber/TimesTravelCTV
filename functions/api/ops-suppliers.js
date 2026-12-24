@@ -25,6 +25,7 @@ import {
 } from '../_lib/edgeAuth.js';
 import {
   COMMIT_2027_SHEET_ID,
+  NGUON_HANG_4TABS_SYNC_SPEC,
   NGUON_HANG_LIVE_SYNC_SPEC,
   OPS_COLLECTIONS,
   OPS_NIGHT_DATE_BASIS,
@@ -62,9 +63,12 @@ import {
   reconcileSupplierCommitPool
 } from '../_lib/opsFinanceSchema.js';
 import {
+  assertNotForbiddenTemplateSheet,
   assertNotReadOnlyPersona,
+  getGoogleSheetsDriveSaToken,
   isPilotPersonaReadOnly,
   resolveOpsActor,
+  resolveSupplierMasterSheetId,
   fsGetDoc,
   fsBatchGetDocs,
   fsDrainCollection,
@@ -1289,15 +1293,15 @@ export function parseIntegratedEmailRows(body = {}) {
       } else if (r && typeof r === 'object') {
         // Strictly ignore any Column J keys (colJ, columnJ, j, reference, noteJ)
         pushRow({
-          supplierCode: r.supplierCode ?? r.code ?? r.maNcc ?? r.ma_ncc ?? r.colA ?? r.A ?? '',
-          supplierName: r.supplierName ?? r.name ?? r.tenCoSo ?? r.facilityName ?? r.colB ?? r.B ?? '',
-          area: r.area ?? r.region ?? r.khuVuc ?? r.colC ?? r.C ?? '',
-          serviceType: r.serviceType ?? r.loaiDichVu ?? r.colD ?? r.D ?? '',
-          bookingEmail: r.bookingEmail ?? r.toEmail ?? r.to ?? r.email ?? r.emailChinh ?? r.colE ?? r.E ?? '',
-          bookingCcEmails: r.bookingCcEmails ?? r.ccEmails ?? r.cc ?? r.emailCc ?? r.colF ?? r.F ?? '',
-          emailVerifiedStatus: r.emailVerifiedStatus ?? r.emailStatus ?? r.trangThaiEmail ?? r.status ?? r.colG ?? r.G ?? '',
+          supplierCode: r.supplierCode ?? r.code ?? r.maNcc ?? r.ma_ncc ?? r['Mã NCC'] ?? r['Mã NCC Web'] ?? r.colA ?? r.A ?? '',
+          supplierName: r.supplierName ?? r.name ?? r.tenCoSo ?? r.facilityName ?? r['Tên cơ sở'] ?? r.colB ?? r.B ?? '',
+          area: r.area ?? r.region ?? r.khuVuc ?? r['Khu vực'] ?? r.colC ?? r.C ?? '',
+          serviceType: r.serviceType ?? r.loaiDichVu ?? r['Loại dịch vụ'] ?? r.colD ?? r.D ?? '',
+          bookingEmail: r.bookingEmail ?? r.toEmail ?? r.to ?? r.To ?? r.email ?? r.emailChinh ?? r['Email đặt dịch vụ'] ?? r.colE ?? r.E ?? '',
+          bookingCcEmails: r.bookingCcEmails ?? r.ccEmails ?? r.cc ?? r.CC ?? r.emailCc ?? r.colF ?? r.F ?? '',
+          emailVerifiedStatus: r.emailVerifiedStatus ?? r.emailStatus ?? r.trangThaiEmail ?? r.status ?? r.Status ?? r['Trạng thái'] ?? r.colG ?? r.G ?? '',
           ttksId: r.ttksId ?? r.ttks_id ?? r.ttks ?? r.colH ?? r.H ?? '',
-          facilityId: r.facilityId ?? r.idCoSo ?? r.portalFacilityId ?? r.hotelId ?? r.colI ?? r.I ?? ''
+          facilityId: r.facilityId ?? r.idCoSo ?? r['ID cơ sở'] ?? r.portalFacilityId ?? r.hotelId ?? r.colI ?? r.I ?? ''
         }, idx);
       }
     });
@@ -1506,7 +1510,10 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
       priceSheetLabel: priceInfo.priceSheetLabel,
       priceSheetNeedsCheck: priceInfo.priceSheetNeedsCheck,
       priceSheetUrl: priceInfo.priceSheetUrl,
-      noPriceNeeded: priceInfo.noPriceNeeded
+      noPriceNeeded: priceInfo.noPriceNeeded,
+      catalogHidden: base.catalogHidden === true,
+      catalogHiddenAt: String(base.catalogHiddenAt || ''),
+      catalogHiddenReason: String(base.catalogHiddenReason || '')
     };
   });
 
@@ -2184,6 +2191,13 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     if (patch.catalogHotelId !== undefined) next.catalogHotelId = cleanOpsDocId(patch.catalogHotelId, 96);
     if (patch.catalogHotelName !== undefined) next.catalogHotelName = sanitizeOpsText(patch.catalogHotelName, 160);
     if (patch.active !== undefined && canManageSuppliers(actor)) next.active = Boolean(patch.active);
+    if (patch.catalogHidden !== undefined && canManageSuppliers(actor)) {
+      next.catalogHidden = Boolean(patch.catalogHidden);
+      next.catalogHiddenAt = next.catalogHidden ? nowIso : '';
+      next.catalogHiddenReason = next.catalogHidden
+        ? sanitizeOpsText(patch.catalogHiddenReason || cur.catalogHiddenReason || 'SHEET_TAB_HIDDEN', 120)
+        : '';
+    }
     if (patch.noPriceNeeded !== undefined && canEditNoPriceNeeded(actor)) {
       next.noPriceNeeded = Boolean(patch.noPriceNeeded);
       next.noPriceNeededUpdatedBy = actor.email;
@@ -2325,6 +2339,18 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     next.updatedAt = nowIso;
 
     tx.set(OPS_COLLECTIONS.SUPPLIERS, targetCode, next);
+    if (patch.catalogHidden !== undefined && canManageSuppliers(actor) && next.facilityId) {
+      const facId = cleanOpsDocId(next.facilityId, 96);
+      if (facId) {
+        tx.set(OPS_COLLECTIONS.FACILITIES, facId, {
+          facilityId: facId,
+          supplierCode: targetCode,
+          catalogHidden: next.catalogHidden === true,
+          catalogHiddenAt: String(next.catalogHiddenAt || ''),
+          updatedAt: nowIso
+        }, { updateMask: ['facilityId', 'supplierCode', 'catalogHidden', 'catalogHiddenAt', 'updatedAt'] });
+      }
+    }
     appendOpsAuditInTx(tx, {
       actor,
       action: 'update_supplier',
@@ -5166,8 +5192,539 @@ async function handleGetSupplier(env, saToken, body, fetcher, corsHeaders) {
       priceSheetLabel: priceInfo.priceSheetLabel,
       priceSheetNeedsCheck: priceInfo.priceSheetNeedsCheck,
       priceSheetUrl: priceInfo.priceSheetUrl,
-      noPriceNeeded: priceInfo.noPriceNeeded
+      noPriceNeeded: priceInfo.noPriceNeeded,
+      catalogHidden: doc.catalogHidden === true,
+      catalogHiddenAt: String(doc.catalogHiddenAt || ''),
+      catalogHiddenReason: String(doc.catalogHiddenReason || '')
     }
+  }, 200, corsHeaders);
+}
+
+const AUDIT_CANONICAL_PREFIX_ORDER = Object.freeze(['KS', 'V', 'TOUR', 'VE', 'XE', 'KHAC', 'legacy']);
+const AUDIT_PRIMARY_PREFIX_SET = new Set(['KS', 'V', 'TOUR', 'VE', 'XE', 'KHAC']);
+
+function classifyAuditSupplierPrefix(rawCode) {
+  const code = cleanOpsDocId(rawCode || '', 40).toUpperCase();
+  if (!code) return { prefix: 'legacy', isNoDash: false };
+  const m = /^([A-Z]+)[-_]?(\d.*)$/.exec(code);
+  const isNoDash = Boolean(m && !code.includes('-') && !code.includes('_'));
+  if (m && AUDIT_PRIMARY_PREFIX_SET.has(m[1])) {
+    return { prefix: m[1], isNoDash };
+  }
+  return { prefix: 'legacy', isNoDash };
+}
+
+/**
+ * Pure v6.8.37 (#3.1): Audit all live supplier prefixes while strictly preserving ALL existing codes
+ * (including no-dash KS001) without any re-numbering.
+ */
+export function buildSupplierPrefixAudit(suppliers = []) {
+  const activeList = (Array.isArray(suppliers) ? suppliers : []).filter(
+    (s) => s && typeof s === 'object' && s.isAliasRedirect !== true
+  );
+  const buckets = new Map();
+  for (const s of activeList) {
+    const code = cleanOpsDocId(s.supplierCode || s.id || '', 40).toUpperCase();
+    if (!code) continue;
+    const name = sanitizeOpsText(s.name || s.supplierName || code, 160);
+    const { prefix, isNoDash } = classifyAuditSupplierPrefix(code);
+    if (!buckets.has(prefix)) {
+      buckets.set(prefix, {
+        prefix,
+        count: 0,
+        noDashCount: 0,
+        sampleCodes: [],
+        sampleNames: []
+      });
+    }
+    const b = buckets.get(prefix);
+    b.count += 1;
+    if (isNoDash) b.noDashCount += 1;
+    if (b.sampleCodes.length < 10 && !b.sampleCodes.includes(code)) {
+      b.sampleCodes.push(code);
+    }
+    if (name && b.sampleNames.length < 10 && !b.sampleNames.includes(name)) {
+      b.sampleNames.push(name);
+    }
+  }
+
+  const orderedPrefixes = [];
+  for (const key of AUDIT_CANONICAL_PREFIX_ORDER) {
+    if (buckets.has(key)) {
+      orderedPrefixes.push(buckets.get(key));
+    }
+  }
+
+  const totalSuppliers = orderedPrefixes.reduce((sum, item) => sum + item.count, 0);
+  const lines = [
+    `Báo cáo đối chiếu tiền tố Mã NCC (Tổng: ${totalSuppliers} NCC | Giữ nguyên mã không gạch ngang như KS001, KHÔNG đánh số lại):`
+  ];
+  for (const item of orderedPrefixes) {
+    const samples = item.sampleCodes.slice(0, 5).join(', ');
+    lines.push(`- ${item.prefix}: ${item.count} NCC (${item.noDashCount} mã không gạch ngang) | Mẫu: ${samples}`);
+  }
+
+  return {
+    ok: true,
+    totalSuppliers,
+    preserveNoDashCodes: true,
+    prefixes: orderedPrefixes,
+    summaryText: lines.join('\n')
+  };
+}
+
+async function handleExportPrefixAudit(env, saToken, body, fetcher, corsHeaders) {
+  const allDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.SUPPLIERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  );
+  const svcFilter = String(body?.serviceType || '').trim().toLowerCase();
+  const includeInactive = body?.includeInactive === true;
+
+  const list = (Array.isArray(allDocs) ? allDocs : [])
+    .map((d) => ({
+      supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+      ...(d?.data || {})
+    }))
+    .filter((s) => {
+      if (!s.supplierCode || s.isAliasRedirect === true) return false;
+      if (!includeInactive && s.active === false) return false;
+      if (svcFilter && svcFilter !== 'all' && normalizeServiceType(s.serviceType, 'hotel') !== svcFilter) return false;
+      return true;
+    })
+    .sort((a, b) => a.supplierCode.localeCompare(b.supplierCode));
+
+  const audit = buildSupplierPrefixAudit(list);
+  return jsonResponse(audit, 200, corsHeaders);
+}
+
+function canSyncSupplier4TabSheet(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  const role = String(actor.staffRole || '').toLowerCase();
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isProduct === true
+    || role === 'admin'
+    || role === 'super_admin'
+    || role === 'product'
+    || role === 'ops_product'
+    || actor.permissions?.ops_suppliers === true
+  );
+}
+
+function colIndexToA1Letter(zeroBasedIndex) {
+  let n = Math.max(0, Math.floor(Number(zeroBasedIndex) || 0)) + 1;
+  let s = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+const PROTECTED_COL_INDICES_4TAB = new Set([4, 5, 6]); // E (To), F (CC), G (Status)
+const PROTECTED_HEADER_FOLDED_SET = new Set(
+  (NGUON_HANG_4TABS_SYNC_SPEC.protectedColumns?.headers || []).map((h) => foldVi(h))
+);
+
+function isProtectedHeaderLabel(headerText) {
+  const f = foldVi(headerText || '');
+  if (!f) return false;
+  if (PROTECTED_HEADER_FOLDED_SET.has(f)) return true;
+  if (
+    f === 'to'
+    || f === 'cc'
+    || f === 'status'
+    || f.includes('email')
+    || f.includes('trang thai')
+    || f.includes('link')
+    || f.includes('ghi chu')
+    || f.includes('phu trach')
+    || f.includes('cong thuc')
+    || f.includes('ma noi bo')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function findFacilityIdColumnIndex(headers = []) {
+  for (let i = 0; i < headers.length; i += 1) {
+    const f = foldVi(headers[i] || '').replace(/[^a-z0-9]+/g, ' ').trim();
+    if (
+      f === 'facilityid'
+      || f === 'facility id'
+      || f === 'id co so'
+      || f === 'id co so cong ctv'
+      || f === 'hotelid'
+      || f === 'hotel id'
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function resolveSafeTrailingStartCol(headers = [], maxRowWidth = 0) {
+  const trailing = NGUON_HANG_4TABS_SYNC_SPEC.trailingSyncColumns;
+  const trailingFolded = trailing.map((h) => foldVi(h));
+  const hdrList = Array.isArray(headers) ? headers : [];
+
+  // Check if all 3 trailing headers ALREADY exist contiguously at safe columns (>= H, index >= 7, non-protected)
+  for (let i = 7; i <= hdrList.length - trailing.length; i += 1) {
+    let allMatch = true;
+    for (let k = 0; k < trailing.length; k += 1) {
+      if (PROTECTED_COL_INDICES_4TAB.has(i + k) || isProtectedHeaderLabel(hdrList[i + k])) {
+        allMatch = false;
+        break;
+      }
+      if (foldVi(hdrList[i + k] || '') !== trailingFolded[k]) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) {
+      return { startColIdx: i, needsHeaderWrite: false };
+    }
+  }
+
+  let startColIdx = Math.max(7, hdrList.length, maxRowWidth);
+  while (
+    PROTECTED_COL_INDICES_4TAB.has(startColIdx)
+    || PROTECTED_COL_INDICES_4TAB.has(startColIdx + 1)
+    || PROTECTED_COL_INDICES_4TAB.has(startColIdx + 2)
+  ) {
+    startColIdx += 1;
+  }
+  return { startColIdx, needsHeaderWrite: true };
+}
+
+function normalizeSheetTabInput(rawTabData) {
+  if (!rawTabData) return { headers: [], rows: [], maxRowWidth: 0 };
+
+  if (Array.isArray(rawTabData)) {
+    // Array of row objects [{ rowNumber, facilityId }] OR 2D values array
+    if (rawTabData.length > 0 && Array.isArray(rawTabData[0])) {
+      const headers = rawTabData[0].map((v) => String(v ?? ''));
+      const facIdx = findFacilityIdColumnIndex(headers);
+      let maxRowWidth = headers.length;
+      const rows = [];
+      for (let i = 1; i < rawTabData.length; i += 1) {
+        const arr = Array.isArray(rawTabData[i]) ? rawTabData[i] : [];
+        if (arr.length > maxRowWidth) maxRowWidth = arr.length;
+        const facilityId = facIdx >= 0 ? cleanOpsDocId(arr[facIdx] || '', 96) : '';
+        rows.push({ rowNumber: i + 1, facilityId });
+      }
+      return { headers, rows, maxRowWidth };
+    }
+    const rows = rawTabData
+      .filter((r) => r && typeof r === 'object')
+      .map((r) => ({
+        rowNumber: Math.max(0, Math.floor(Number(r.rowNumber || r.row || 0) || 0)),
+        facilityId: cleanOpsDocId(r.facilityId || r.idCoSo || r.hotelId || r.catalogHotelId || '', 96)
+      }));
+    return { headers: [], rows, maxRowWidth: 9 };
+  }
+
+  if (typeof rawTabData === 'object') {
+    if (Array.isArray(rawTabData.values)) {
+      return normalizeSheetTabInput(rawTabData.values);
+    }
+    const headers = Array.isArray(rawTabData.headers) ? rawTabData.headers.map((v) => String(v ?? '')) : [];
+    const rawRows = Array.isArray(rawTabData.rows) ? rawTabData.rows : [];
+    let maxRowWidth = headers.length;
+    const rows = [];
+    for (let i = 0; i < rawRows.length; i += 1) {
+      const r = rawRows[i];
+      if (!r) continue;
+      if (Array.isArray(r)) {
+        if (r.length > maxRowWidth) maxRowWidth = r.length;
+        const facIdx = findFacilityIdColumnIndex(headers);
+        rows.push({
+          rowNumber: i + 2,
+          facilityId: facIdx >= 0 ? cleanOpsDocId(r[facIdx] || '', 96) : ''
+        });
+      } else if (typeof r === 'object') {
+        rows.push({
+          rowNumber: Math.max(0, Math.floor(Number(r.rowNumber || r.row || 0) || 0)),
+          facilityId: cleanOpsDocId(r.facilityId || r.idCoSo || r.hotelId || r.catalogHotelId || '', 96)
+        });
+      }
+    }
+    return { headers, rows, maxRowWidth };
+  }
+
+  return { headers: [], rows: [], maxRowWidth: 0 };
+}
+
+/**
+ * Pure v6.8.37 (#3.2 + #3.3): Build safe trailing-column batch updates across all 4 NGUỒN HÀNG tabs.
+ * - Matches strictly by stable facilityId (NEVER row index or hotel name)
+ * - Preserves existing no-dash supplier codes (e.g. KS001)
+ * - NEVER writes to protected columns E (To), F (CC), G (Status), links, formulas, or manual notes
+ */
+export function build4TabSheetSyncPlan({ sheetId = '', suppliers = [], sheetRowsByTab = {} } = {}) {
+  const trailingHeaders = [...NGUON_HANG_4TABS_SYNC_SPEC.trailingSyncColumns];
+  const activeSuppliers = (Array.isArray(suppliers) ? suppliers : []).filter(
+    (s) => s && typeof s === 'object' && s.isAliasRedirect !== true && s.active !== false
+  );
+
+  const byFacilityId = new Map();
+  for (const s of activeSuppliers) {
+    const code = cleanOpsDocId(s.supplierCode || s.id || '', 40).toUpperCase();
+    if (!code) continue;
+    const rec = { ...s, supplierCode: code };
+    const fid = cleanOpsDocId(s.facilityId || '', 96);
+    const cid = cleanOpsDocId(s.catalogHotelId || '', 96);
+    if (fid && !byFacilityId.has(fid)) byFacilityId.set(fid, rec);
+    if (cid && !byFacilityId.has(cid)) byFacilityId.set(cid, rec);
+  }
+
+  const tabsInput = (sheetRowsByTab && typeof sheetRowsByTab === 'object') ? sheetRowsByTab : {};
+  const tabs = [];
+  let totalUpdates = 0;
+
+  for (const tabSpec of NGUON_HANG_4TABS_SYNC_SPEC.tabs) {
+    const rawTabData = tabsInput[tabSpec.key] ?? tabsInput[tabSpec.title] ?? tabsInput[tabSpec.gid] ?? null;
+    const parsed = normalizeSheetTabInput(rawTabData);
+    const { startColIdx, needsHeaderWrite } = resolveSafeTrailingStartCol(parsed.headers, parsed.maxRowWidth);
+    const startColLetter = colIndexToA1Letter(startColIdx);
+    const endColLetter = colIndexToA1Letter(startColIdx + trailingHeaders.length - 1);
+    const escapedTab = tabSpec.title.replace(/'/g, "''");
+
+    const batchUpdates = [];
+    let matchedCount = 0;
+    const seenRowNums = new Set();
+
+    for (const row of parsed.rows) {
+      if (!row || !row.facilityId) continue;
+      if (!Number.isInteger(row.rowNumber) || row.rowNumber < 2) continue;
+      if (seenRowNums.has(row.rowNumber)) continue;
+      const sup = byFacilityId.get(row.facilityId);
+      if (!sup) continue;
+
+      seenRowNums.add(row.rowNumber);
+      matchedCount += 1;
+
+      const webCode = sup.supplierCode; // Preserves KS001 (no-dash) verbatim — NEVER renumbers
+      const fundText = formatFundGroupsDisplayText(sup);
+      const hiddenText = sup.catalogHidden === true ? 'Đang ẩn trên File Chuẩn' : 'Đang hiển thị';
+
+      batchUpdates.push({
+        range: `'${escapedTab}'!${startColLetter}${row.rowNumber}:${endColLetter}${row.rowNumber}`,
+        values: [[webCode, fundText, hiddenText]],
+        facilityId: row.facilityId,
+        supplierCode: webCode,
+        rowNumber: row.rowNumber
+      });
+    }
+
+    if (matchedCount > 0 && needsHeaderWrite) {
+      batchUpdates.unshift({
+        range: `'${escapedTab}'!${startColLetter}1:${endColLetter}1`,
+        values: [trailingHeaders],
+        isHeaderRow: true,
+        rowNumber: 1
+      });
+    }
+
+    totalUpdates += batchUpdates.length;
+    tabs.push({
+      key: tabSpec.key,
+      sheetTab: tabSpec.title,
+      gid: tabSpec.gid,
+      matchedCount,
+      updateCount: batchUpdates.length,
+      protectedColumnsPreserved: true,
+      trailingHeaders,
+      batchUpdates
+    });
+  }
+
+  return {
+    sheetId,
+    tabs,
+    totalUpdates
+  };
+}
+
+async function fetch4TabRowsFromGoogleSheets(env, sheetId, fetcher) {
+  if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) return {};
+  try {
+    const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+    const qs = NGUON_HANG_4TABS_SYNC_SPEC.tabs
+      .map((t) => `ranges=${encodeURIComponent(`'${t.title.replace(/'/g, "''")}'!A1:AZ2000`)}`)
+      .join('&');
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?${qs}`;
+    const res = await fetcher(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${sheetsToken}` }
+    });
+    if (!res || !res.ok) return {};
+    const json = await res.json().catch(() => null);
+    const ranges = Array.isArray(json?.valueRanges) ? json.valueRanges : [];
+    const out = {};
+    NGUON_HANG_4TABS_SYNC_SPEC.tabs.forEach((tabSpec, idx) => {
+      const vr = ranges[idx];
+      if (vr && Array.isArray(vr.values)) {
+        out[tabSpec.key] = { values: vr.values };
+      }
+    });
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+async function handleSync4TabSheet(env, saToken, actor, body, fetcher, corsHeaders, { forceDryRun = false } = {}) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!forceDryRun && actor?.isPersonaPreview === true) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'PERSONA_PREVIEW_READ_ONLY',
+        reason: 'PERSONA_PREVIEW_READ_ONLY',
+        message: 'Chế độ xem thử vai trò (Persona) không được phép ghi đồng bộ lên Google Sheet.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+  if (!canSyncSupplier4TabSheet(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FORBIDDEN',
+        message: 'Chỉ Admin / SuperAdmin / Phòng Sản phẩm mới được đồng bộ 4 tab File Nguồn Hàng.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const requestedSheetId = String(body?.sheetId || body?.spreadsheetId || body?.targetSheetId || '').trim();
+  if (requestedSheetId) {
+    assertNotForbiddenTemplateSheet(requestedSheetId, env);
+  }
+
+  const sysDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  const configuredSheetId = resolveSupplierMasterSheetId(env, sysDoc?.data || {});
+
+  let sheetId = '';
+  if (configuredSheetId) {
+    if (requestedSheetId && requestedSheetId !== configuredSheetId) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'UNAUTHORIZED_SHEET_ID',
+          message: 'Không được phép đồng bộ sang bảng tính khác với SUPPLIER_MASTER_SHEET_ID đã cấu hình.'
+        },
+        403,
+        corsHeaders
+      );
+    }
+    sheetId = configuredSheetId;
+  } else {
+    if (requestedSheetId && requestedSheetId !== NGUON_HANG_4TABS_SYNC_SPEC.spreadsheetId) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'UNAUTHORIZED_SHEET_ID',
+          message: 'Bảng tính đích chưa được cấu hình trong SUPPLIER_MASTER_SHEET_ID.'
+        },
+        403,
+        corsHeaders
+      );
+    }
+    sheetId = requestedSheetId || NGUON_HANG_4TABS_SYNC_SPEC.spreadsheetId;
+  }
+  assertNotForbiddenTemplateSheet(sheetId, env);
+
+  const dryRun = forceDryRun ? true : body?.dryRun === true;
+
+  const allDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.SUPPLIERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  );
+  const suppliers = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
+    supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+    ...(d?.data || {})
+  }));
+
+  const inlineSheetRows = body?.sheetRowsByTab || body?.tabsRows || body?.existingTabs || null;
+  const sheetRowsByTab = (inlineSheetRows && typeof inlineSheetRows === 'object')
+    ? inlineSheetRows
+    : await fetch4TabRowsFromGoogleSheets(env, sheetId, fetcher);
+
+  const plan = build4TabSheetSyncPlan({ sheetId, suppliers, sheetRowsByTab });
+  let pushed = false;
+
+  if (!dryRun && plan.totalUpdates > 0 && env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY) {
+    const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+    const dataPayload = [];
+    for (const tab of plan.tabs) {
+      for (const u of tab.batchUpdates) {
+        dataPayload.push({ range: u.range, values: u.values });
+      }
+    }
+    const updateUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`;
+    const pushRes = await fetcher(updateUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${sheetsToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        valueInputOption: 'USER_ENTERED',
+        data: dataPayload
+      })
+    });
+    if (!pushRes || !pushRes.ok) {
+      const errTxt = pushRes ? await pushRes.text().catch(() => '') : 'NO_RESPONSE';
+      throw Object.assign(
+        new Error(`SHEETS_4TAB_SYNC_FAILED_${pushRes?.status || 0}`),
+        { status: 502, code: 'SHEETS_4TAB_SYNC_FAILED', detail: errTxt.slice(0, 240) }
+      );
+    }
+    pushed = true;
+
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'sync_4tab_sheet',
+        entityType: 'supplier_sheet_sync',
+        entityId: sheetId,
+        dataEnv: 'shared',
+        detail: {
+          sheetId,
+          totalUpdates: plan.totalUpdates,
+          tabs: plan.tabs.map((t) => ({
+            key: t.key,
+            sheetTab: t.sheetTab,
+            gid: t.gid,
+            matchedCount: t.matchedCount,
+            updateCount: t.updateCount
+          }))
+        }
+      });
+    }, { fetcher });
+  }
+
+  return jsonResponse({
+    ok: true,
+    sheetId: plan.sheetId,
+    dryRun,
+    pushed,
+    tabs: plan.tabs,
+    totalUpdates: plan.totalUpdates
   }, 200, corsHeaders);
 }
 
@@ -5426,6 +5983,15 @@ export async function onRequestPost(context) {
     }
     if (action === 'get_supplier') {
       return await handleGetSupplier(env, auth.saToken, body, fetcher, corsHeaders);
+    }
+    if (action === 'export_prefix_audit') {
+      return await handleExportPrefixAudit(env, auth.saToken, body, fetcher, corsHeaders);
+    }
+    if (action === 'preview_4tab_sheet_sync') {
+      return await handleSync4TabSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, { forceDryRun: true });
+    }
+    if (action === 'sync_4tab_sheet') {
+      return await handleSync4TabSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, { forceDryRun: false });
     }
     if (action === 'preview_short_code_mapping') {
       return await handlePreviewShortCodeMapping(env, auth.saToken, body, fetcher, corsHeaders);

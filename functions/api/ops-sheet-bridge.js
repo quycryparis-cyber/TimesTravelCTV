@@ -27,6 +27,7 @@ import {
   FILE_CHUAN_CONTACT_TAB_GID,
   FILE_CHUAN_CONTACT_TAB_NAME,
   FORBIDDEN_PRICE_SHEET_SHA256,
+  NGUON_HANG_4TABS_SYNC_SPEC,
   NGUON_HANG_LIVE_SYNC_SPEC,
   OPS_COLLECTIONS,
   PHAN_QUYEN_DETAIL_FLAGS,
@@ -38,6 +39,7 @@ import {
   SUPPLIER_FUND_GROUP_KEYS,
   buildCleanWorkDirectoryEntry,
   cleanOpsDocId,
+  filterActiveHiddenRowsExcludingGroups,
   formatCanonicalBranchCode,
   isCanonicalStaffId,
   isLegacyOrCanonicalSupplierCode,
@@ -73,6 +75,7 @@ import {
   getSaToken,
   loadOpsSystemConfig,
   resolveReconcile2027SheetId,
+  resolveSupplierMasterSheetId,
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
 import {
@@ -81,6 +84,9 @@ import {
   normalizeSupplierCcList,
   parseIntegratedEmailRows
 } from './ops-suppliers.js';
+import {
+  invalidateCatalogEdgeForVisibilitySync
+} from './catalog-edge.js';
 
 export const MAX_BRIDGE_BODY_BYTES = 512_000;
 export const MAX_STAFF_ROSTER_STAGING_ROWS = 1000;
@@ -95,7 +101,8 @@ export const BRIDGE_DOMAINS = Object.freeze([
   'staff_roster_staging',
   'nguon_hang_live_sync',
   'unpriced_suppliers_sheet',
-  'work_directory_snapshot'
+  'work_directory_snapshot',
+  'catalog_visibility_sync'
 ]);
 
 const BRIDGE_DOMAIN_SET = new Set(BRIDGE_DOMAINS);
@@ -221,6 +228,19 @@ export function parseWorkbookAllowlist(envVal, configObj = null, env = null) {
     // Forbidden template sheet IDs are never added to allowlist
   }
 
+  // Allow configured SUPPLIER_MASTER_SHEET_ID for supplier_emails & Nguồn hàng sync domains
+  try {
+    const supplierMasterSheetId = resolveSupplierMasterSheetId(env || {}, configObj || {});
+    if (supplierMasterSheetId) {
+      assertNotForbiddenTemplateSheet(supplierMasterSheetId, env || null);
+      addEntry('supplier_emails', supplierMasterSheetId);
+      addEntry('nguon_hang_live_sync', supplierMasterSheetId);
+      addEntry('unpriced_suppliers_sheet', supplierMasterSheetId);
+    }
+  } catch {
+    // Forbidden template sheet IDs are never added to allowlist
+  }
+
   return map;
 }
 
@@ -248,7 +268,8 @@ const DOMAIN_HEADER_SIGNATURES = Object.freeze({
   ],
   nguon_hang_live_sync: [],
   unpriced_suppliers_sheet: [],
-  work_directory_snapshot: []
+  work_directory_snapshot: [],
+  catalog_visibility_sync: []
 });
 
 export function validateBridgeHeaders(domain, headers) {
@@ -615,6 +636,9 @@ async function processSupplierEmailsDomain({ env, saToken, body, workbookId, non
       ok: true,
       domain: 'supplier_emails',
       workbookId,
+      sourceTab: NGUON_HANG_4TABS_SYNC_SPEC.tabsByKey.email_ncc.title,
+      sourceColumns: { To: 'E', CC: 'F', Status: 'G' },
+      preserveNoDashCodes: true,
       writtenCount,
       ambiguousCount: ambiguousEntries.length,
       warningCount: warnings.length,
@@ -2821,6 +2845,194 @@ async function processUnpricedSuppliersSheetDomain({ env, saToken, body, workboo
   };
 }
 
+function supplierMatchesHiddenVisibility(supplier = {}, hiddenGidsSet = new Set(), hiddenFacIdsSet = new Set()) {
+  const gid = String(supplier.gid ?? supplier.sheetGid ?? '').trim();
+  if (gid && hiddenGidsSet.has(gid)) return true;
+  const facId = cleanOpsDocId(supplier.facilityId || '', 96);
+  const catId = cleanOpsDocId(supplier.catalogHotelId || '', 96);
+  if (facId && hiddenFacIdsSet.has(facId)) return true;
+  if (catId && hiddenFacIdsSet.has(catId)) return true;
+  const candidates = [facId, catId].filter(Boolean);
+  for (const idStr of candidates) {
+    for (const hGid of hiddenGidsSet) {
+      if (idStr === hGid || idStr.endsWith(`-${hGid}`) || idStr.endsWith(`_${hGid}`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * v6.8.37 (#3.6): Inbound catalog visibility sync from File Chuẩn.
+ * - Filters active hidden price rows via filterActiveHiddenRowsExcludingGroups
+ *   (collapsed '+' SunWorld rowGroups & personal filter views are NEVER marked hidden!)
+ * - Updates portal_public/stamp hiddenTabGids + hiddenPriceRowsByGid
+ * - Marks matching ops_suppliers catalogHidden: true while PRESERVING supplierCode, commit/allotment funds & history
+ * - Invalidates Cloudflare Edge cache & global epoch immediately
+ */
+async function processCatalogVisibilitySyncDomain({ env, saToken, body, workbookId, nonce, dataEnv, edgeCache = null, fetcher }) {
+  const nowIso = new Date().toISOString();
+  const rawHiddenTabGids = Array.isArray(body?.hiddenTabGids) ? body.hiddenTabGids : [];
+  const hiddenTabGids = Array.from(
+    new Set(rawHiddenTabGids.map((g) => String(g ?? '').trim()).filter(Boolean))
+  ).sort();
+  const hiddenGidsSet = new Set(hiddenTabGids);
+
+  const rawHiddenFacIds = Array.isArray(body?.hiddenFacilityIds) ? body.hiddenFacilityIds : [];
+  const hiddenFacIdsSet = new Set(
+    rawHiddenFacIds.map((f) => cleanOpsDocId(f || '', 96)).filter(Boolean)
+  );
+
+  const rawPriceRowsMap = (body?.hiddenPriceRowsByGid && typeof body.hiddenPriceRowsByGid === 'object')
+    ? body.hiddenPriceRowsByGid
+    : {};
+  const hiddenPriceRowsAudit = {};
+  const activeHiddenPriceRowsByGid = {};
+  for (const [rawGid, cfg] of Object.entries(rawPriceRowsMap)) {
+    const cleanGid = String(rawGid || '').trim();
+    if (!cleanGid || !cfg || typeof cfg !== 'object') continue;
+    const filtered = filterActiveHiddenRowsExcludingGroups(
+      Array.isArray(cfg.rowMetadata) ? cfg.rowMetadata : [],
+      Array.isArray(cfg.rowGroups) ? cfg.rowGroups : []
+    );
+    hiddenPriceRowsAudit[cleanGid] = filtered;
+    activeHiddenPriceRowsByGid[cleanGid] = filtered.activeHiddenRows;
+  }
+
+  // 1. Update portal_public/stamp (preserving all existing fields)
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    const stampName = fsDocName(env, 'portal_public', 'stamp');
+    const snapMap = await tx.batchGet([stampName]);
+    const existing = snapMap.get(stampName)?.data || {};
+    tx.set('portal_public', 'stamp', {
+      ...existing,
+      hiddenTabGids,
+      hiddenPriceRowsByGid: activeHiddenPriceRowsByGid,
+      visibilityUpdatedAt: nowIso,
+      updatedAt: nowIso,
+      publicHash: `vis_${Date.now()}`
+    });
+  }, { fetcher });
+
+  // 2. Mark matching ops_suppliers with catalogHidden: true (and unhide restored tabs) WITHOUT deleting codes/funds/history
+  const [supplierDocs, facilityDocs] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.FACILITIES, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => [])
+  ]);
+
+  const existingFacilityIdSet = new Set(
+    (Array.isArray(facilityDocs) ? facilityDocs : [])
+      .map((d) => cleanOpsDocId(d?.id || d?.data?.facilityId || '', 96))
+      .filter(Boolean)
+  );
+
+  const toUpdateSuppliers = [];
+  const markedHiddenSupplierCodes = [];
+  const unhiddenSupplierCodes = [];
+  const reconcileUnhidden = body?.reconcileUnhidden !== false;
+
+  for (const d of (Array.isArray(supplierDocs) ? supplierDocs : [])) {
+    const data = d?.data || {};
+    if (data.isAliasRedirect === true) continue;
+    const code = cleanOpsDocId(d?.id || data.supplierCode || '', 40).toUpperCase();
+    if (!code) continue;
+    const shouldHide = supplierMatchesHiddenVisibility(data, hiddenGidsSet, hiddenFacIdsSet);
+    const currentlyHidden = data.catalogHidden === true;
+
+    if (shouldHide) {
+      markedHiddenSupplierCodes.push(code);
+      if (!currentlyHidden) {
+        toUpdateSuppliers.push({
+          supplierCode: code,
+          facilityId: cleanOpsDocId(data.facilityId || '', 96),
+          catalogHidden: true
+        });
+      }
+    } else if (currentlyHidden && reconcileUnhidden) {
+      unhiddenSupplierCodes.push(code);
+      toUpdateSuppliers.push({
+        supplierCode: code,
+        facilityId: cleanOpsDocId(data.facilityId || '', 96),
+        catalogHidden: false
+      });
+    }
+  }
+
+  const chunkLimit = Math.min(85, Math.floor(BRIDGE_CHUNK_SIZE / 2)); // max 2 writes/supplier <= 170 writes/tx
+  for (let i = 0; i < toUpdateSuppliers.length; i += chunkLimit) {
+    const chunk = toUpdateSuppliers.slice(i, i + chunkLimit);
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const item of chunk) {
+        tx.set(OPS_COLLECTIONS.SUPPLIERS, item.supplierCode, {
+          catalogHidden: item.catalogHidden,
+          catalogHiddenAt: item.catalogHidden ? nowIso : '',
+          catalogHiddenReason: item.catalogHidden ? 'SHEET_TAB_HIDDEN' : '',
+          updatedAt: nowIso
+        }, {
+          updateMask: ['catalogHidden', 'catalogHiddenAt', 'catalogHiddenReason', 'updatedAt']
+        });
+        if (item.facilityId && existingFacilityIdSet.has(item.facilityId)) {
+          tx.set(OPS_COLLECTIONS.FACILITIES, item.facilityId, {
+            catalogHidden: item.catalogHidden,
+            catalogHiddenAt: item.catalogHidden ? nowIso : '',
+            updatedAt: nowIso
+          }, {
+            updateMask: ['catalogHidden', 'catalogHiddenAt', 'updatedAt']
+          });
+        }
+      }
+    }, { fetcher });
+  }
+
+  // 3. Trigger Edge cache invalidation immediately
+  const invRes = await invalidateCatalogEdgeForVisibilitySync({
+    env,
+    edgeCache,
+    nowMs: Date.now()
+  });
+
+  // 4. Save cursor & audit log
+  await saveBridgeCursorAndAudit({
+    env,
+    saToken,
+    cursorId: 'bridge_cursor_catalog_visibility_sync',
+    domain: 'catalog_visibility_sync',
+    workbookId,
+    validCount: hiddenTabGids.length,
+    nonce,
+    detail: {
+      hiddenTabGidsCount: hiddenTabGids.length,
+      markedHiddenCount: markedHiddenSupplierCodes.length,
+      unhiddenCount: unhiddenSupplierCodes.length,
+      priceRowGidsProcessed: Object.keys(hiddenPriceRowsAudit).length,
+      edgeEpoch: invRes.edgeEpoch
+    },
+    dataEnv: dataEnv || 'shared',
+    fetcher
+  });
+
+  return {
+    status: 200,
+    payload: {
+      ok: true,
+      domain: 'catalog_visibility_sync',
+      workbookId,
+      hiddenTabGids,
+      hiddenPriceRowsByGid: hiddenPriceRowsAudit,
+      activeHiddenPriceRowsByGid,
+      markedHiddenSupplierCodes,
+      unhiddenSupplierCodes,
+      markedHiddenCount: markedHiddenSupplierCodes.length,
+      unhiddenCount: unhiddenSupplierCodes.length,
+      preservedSupplierFundsAndHistory: true,
+      edgeCacheInvalidated: true,
+      edgeEpoch: invRes.edgeEpoch,
+      clearedKeys: invRes.clearedKeys
+    }
+  };
+}
+
 /* ==================== MAIN POST ENTRYPOINT ==================== */
 
 export async function onRequestPost(context) {
@@ -2981,7 +3193,7 @@ export async function onRequestPost(context) {
         corsHeaders
       );
     }
-    if (domain !== 'work_directory_snapshot' && !Array.isArray(body.rows)) {
+    if (domain !== 'work_directory_snapshot' && domain !== 'catalog_visibility_sync' && !Array.isArray(body.rows)) {
       return jsonResponse({ ok: false, error: 'ROWS_ARRAY_REQUIRED' }, 400, corsHeaders);
     }
 
@@ -3006,6 +3218,17 @@ export async function onRequestPost(context) {
       result = await processUnpricedSuppliersSheetDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher });
     } else if (domain === 'work_directory_snapshot') {
       result = await processWorkDirectorySnapshotDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher });
+    } else if (domain === 'catalog_visibility_sync') {
+      result = await processCatalogVisibilitySyncDomain({
+        env,
+        saToken,
+        body,
+        workbookId,
+        nonce,
+        dataEnv,
+        edgeCache: context.edgeCache || null,
+        fetcher
+      });
     } else {
       result = await processStaffRosterStagingDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher });
     }

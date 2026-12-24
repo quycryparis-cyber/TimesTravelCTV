@@ -33,14 +33,57 @@ const ISO_DATE_RX = /^\d{4}-\d{2}-\d{2}$/;
  */
 export const IGNORED_HIDDEN_HOTEL_GIDS = Object.freeze(new Set(['1806463916']));
 
-export function isIgnoredHiddenHotelItem(item) {
+function toHiddenGidsSet(raw) {
+  const out = new Set();
+  if (!raw) return out;
+  const iter = raw instanceof Set ? raw : (Array.isArray(raw) ? raw : []);
+  for (const val of iter) {
+    const g = String(val ?? '').trim();
+    if (g) out.add(g);
+  }
+  return out;
+}
+
+function extractHiddenTabGidsFromDocs(...docs) {
+  const out = new Set();
+  for (const doc of docs) {
+    if (!doc || typeof doc !== 'object') continue;
+    const list = Array.isArray(doc.hiddenTabGids) ? doc.hiddenTabGids : [];
+    for (const g of list) {
+      const clean = String(g ?? '').trim();
+      if (clean) out.add(clean);
+    }
+  }
+  return out;
+}
+
+/**
+ * v6.8.37 (#3.6): Unified visibility predicate combining static IGNORED_HIDDEN_HOTEL_GIDS,
+ * dynamic hiddenTabGids (from portal_public/stamp & metaStamp), and item.sheetHidden / hidden flags.
+ */
+export function isHotelHiddenByVisibility(item, dynamicHiddenGidsSet = null) {
   if (!item || typeof item !== 'object') return false;
-  if (item.hidden === true || item.isHidden === true || item.sheetHidden === true) return true;
-  const gid = String(item.gid ?? '').trim();
-  if (gid && IGNORED_HIDDEN_HOTEL_GIDS.has(gid)) return true;
-  const idStr = String(item.id ?? '').trim();
-  if (idStr) {
-    for (const badGid of IGNORED_HIDDEN_HOTEL_GIDS) {
+  if (
+    item.hidden === true
+    || item.isHidden === true
+    || item.sheetHidden === true
+    || item.catalogHidden === true
+  ) {
+    return true;
+  }
+  const combinedGids = new Set(IGNORED_HIDDEN_HOTEL_GIDS);
+  if (dynamicHiddenGidsSet) {
+    for (const g of toHiddenGidsSet(dynamicHiddenGidsSet)) combinedGids.add(g);
+  }
+  const gid = String(item.gid ?? item.sheetGid ?? '').trim();
+  if (gid && combinedGids.has(gid)) return true;
+  const idCandidates = [
+    String(item.id ?? '').trim(),
+    String(item.hotelId ?? '').trim(),
+    String(item.facilityId ?? '').trim()
+  ].filter(Boolean);
+  for (const idStr of idCandidates) {
+    for (const badGid of combinedGids) {
       if (idStr === badGid || idStr.endsWith(`-${badGid}`) || idStr.endsWith(`_${badGid}`)) {
         return true;
       }
@@ -49,14 +92,18 @@ export function isIgnoredHiddenHotelItem(item) {
   return false;
 }
 
+export function isIgnoredHiddenHotelItem(item, dynamicHiddenGidsSet = null) {
+  return isHotelHiddenByVisibility(item, dynamicHiddenGidsSet);
+}
+
 /**
- * The 19 (#18 P1) + The 20 (#6): Filter out deprecated/hidden tabs, normalize compact effectiveRateWindows
- * on index items (0 extra subrequests), and align minPrice with active non-expired windows.
+ * The 19 (#18 P1) + The 20 (#6) + v6.8.37 (#3.6): Filter out deprecated/hidden tabs (static + dynamic),
+ * normalize compact effectiveRateWindows on index items, and align minPrice with active non-expired windows.
  */
-export function normalizeIndexItemsWithEffectiveWindows(items = [], todayIso = todayVnIsoEdge()) {
+export function normalizeIndexItemsWithEffectiveWindows(items = [], todayIso = todayVnIsoEdge(), dynamicHiddenGidsSet = null) {
   if (!Array.isArray(items)) return [];
   const today = ISO_DATE_RX.test(String(todayIso || '').slice(0, 10)) ? String(todayIso).slice(0, 10) : todayVnIsoEdge();
-  return items.filter((item) => !isIgnoredHiddenHotelItem(item)).map((item) => {
+  return items.filter((item) => !isHotelHiddenByVisibility(item, dynamicHiddenGidsSet)).map((item) => {
     if (!item || typeof item !== 'object') return item;
     const rawWin = Array.isArray(item.effectiveRateWindows) && item.effectiveRateWindows.length
       ? item.effectiveRateWindows
@@ -155,7 +202,7 @@ export function clearCatalogEdgeCacheForTest() {
   GLOBAL_EPOCH_RAM = { value: '0', expMs: 0 };
 }
 
-export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = '', hotelId = '', allIndex = false } = {}) {
+export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = '', hotelId = '', allIndex = false, allHotels = false } = {}) {
   const vk8 = String(vaultKey || '').trim().slice(0, 8);
   const stampAuthedKey = `stamp:authed:${vk8}`;
   const stampAnonKey = 'stamp:anon';
@@ -183,9 +230,17 @@ export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = 
 
   for (const key of Array.from(MEM_CACHE.keys())) {
     const isStampKey = key.startsWith('stamp:');
+    const isHiddenGidsKey = key.startsWith('hidden_gids:');
     const isPublicBundleKey = key.startsWith('public_bundle:');
     const isAllotmentKey = key.startsWith('allotment_v2:');
     const isIndexKey = Boolean(allIndex && key.startsWith('index:'));
+    const isAnyHotelKey = Boolean(
+      allHotels && (
+        key.startsWith('hotel_full:')
+        || key.startsWith('hotel:')
+        || key.startsWith('media:')
+      )
+    );
     const isHotelKey = Boolean(
       cleanHotelId && (
         key.startsWith(`hotel_full:${cleanHotelId}:`)
@@ -193,9 +248,9 @@ export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = 
         || key.startsWith(`media:${cleanHotelId}:`)
       )
     );
-    if (isStampKey || isPublicBundleKey || isAllotmentKey || isIndexKey || isHotelKey) {
+    if (isStampKey || isHiddenGidsKey || isPublicBundleKey || isAllotmentKey || isIndexKey || isHotelKey || isAnyHotelKey) {
       MEM_CACHE.delete(key);
-      if (allIndex || isHotelKey || isAllotmentKey) clearedSet.add(key);
+      if (allIndex || isHotelKey || isAllotmentKey || isAnyHotelKey) clearedSet.add(key);
     }
   }
 
@@ -219,6 +274,20 @@ export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = 
   }
 
   return { clearedKeys };
+}
+
+export async function invalidateCatalogEdgeForVisibilitySync({ env = null, edgeCache = null, nowMs = Date.now() } = {}) {
+  const vaultKey = String(env?.CTV_VAULT_KEY || '').trim();
+  const [{ clearedKeys }, edgeEpoch] = await Promise.all([
+    invalidatePublicEdgeCaches({
+      edgeCache,
+      vaultKey,
+      allIndex: true,
+      allHotels: true
+    }),
+    bumpGlobalCatalogEpoch(env?.TT_SEC_KV, nowMs)
+  ]);
+  return { clearedKeys, edgeEpoch };
 }
 
 function getMemCache(key) {
@@ -418,6 +487,32 @@ export function sanitizeAllotmentFundForCtv(fund = {}, visMeta = {}) {
   };
 }
 
+async function loadDynamicHiddenTabGids({ fsBase, vaultKey, epochSuffix, sa, edgeCache, fetcher, bypassRead = false }) {
+  const vk8 = String(vaultKey || '').trim().slice(0, 8);
+  const cacheKey = `hidden_gids:${vk8}${epochSuffix}`;
+  const res = await readWithEdgeCache({
+    cacheKey,
+    ttlSec: 15,
+    swrSec: 30,
+    edgeCache,
+    bypassRead,
+    loader: async () => {
+      const pubStampDoc = await fsGetDoc(fsBase, 'portal_public/stamp', sa, fetcher).catch(() => null);
+      let metaStampDoc = null;
+      if (vaultKey && (!pubStampDoc || !Array.isArray(pubStampDoc.hiddenTabGids))) {
+        metaStampDoc = await fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/stamp`, sa, fetcher).catch(() => null);
+      }
+      return { hiddenTabGids: Array.from(extractHiddenTabGidsFromDocs(pubStampDoc, metaStampDoc)) };
+    }
+  });
+  try {
+    const parsed = JSON.parse(res.body);
+    return toHiddenGidsSet(parsed?.hiddenTabGids);
+  } catch {
+    return new Set();
+  }
+}
+
 export async function onRequestGet(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -501,19 +596,24 @@ export async function onRequestGet(context) {
               };
             }
           }
+          const hiddenTabGids = Array.from(extractHiddenTabGidsFromDocs(pubDoc, metaDoc));
+          setMemCache(`hidden_gids:${vaultKey.slice(0, 8)}${epochSuffix}`, JSON.stringify({ hiddenTabGids }), 15);
           return {
             ok: true,
             authed: auth.ok,
+            hiddenTabGids,
             publicStamp: pubDoc ? {
               publicHash: String(pubDoc.publicHash || pubDoc.updatedAt || ''),
-              updatedAt: String(pubDoc.updatedAt || '')
+              updatedAt: String(pubDoc.updatedAt || ''),
+              ...(Array.isArray(pubDoc.hiddenTabGids) ? { hiddenTabGids: pubDoc.hiddenTabGids.map((g) => String(g).trim()).filter(Boolean) } : {})
             } : null,
             metaStamp: metaDoc ? {
               schemaVersion: Number(metaDoc.schemaVersion || 0),
               indexHash: String(metaDoc.indexHash || ''),
               metaUpdatedAt: Number(metaDoc.metaUpdatedAt || 0),
               hotelCount: Number(metaDoc.hotelCount || 0),
-              updatedAt: metaDoc.updatedAt || null
+              updatedAt: metaDoc.updatedAt || null,
+              ...(Array.isArray(metaDoc.hiddenTabGids) ? { hiddenTabGids: metaDoc.hiddenTabGids.map((g) => String(g).trim()).filter(Boolean) } : {})
             } : null,
             allotmentSync: alSyncDoc ? {
               ok: alSyncDoc.ok === true ? true : (alSyncDoc.ok === false ? false : null),
@@ -686,16 +786,29 @@ export async function onRequestGet(context) {
         bypassRead: allowFreshBypass,
         loader: async () => {
           const sa = await getSa();
-          const doc = await fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, sa, fetcher);
+          const [doc, dynamicGids] = await Promise.all([
+            fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, sa, fetcher),
+            loadDynamicHiddenTabGids({
+              fsBase,
+              vaultKey,
+              epochSuffix,
+              sa,
+              edgeCache,
+              fetcher,
+              bypassRead: allowFreshBypass
+            })
+          ]);
           if (!doc || typeof doc.itemsJson !== 'string') return { ok: false, error: 'INDEX_EMPTY' };
           const rawItems = JSON.parse(doc.itemsJson);
+          const dynamicHiddenGidsSet = new Set([...dynamicGids, ...extractHiddenTabGidsFromDocs(doc)]);
           return {
             ok: true,
             revision: String(doc.revision || doc.updatedAt || 'fs-1'),
             indexHash: String(doc.indexHash || doc.revision || doc.updatedAt || ''),
             schemaVersion: Number(doc.schemaVersion || 0),
             updatedAt: doc.updatedAt || null,
-            items: normalizeIndexItemsWithEffectiveWindows(rawItems, todayVnIsoEdge())
+            hiddenTabGids: Array.from(dynamicHiddenGidsSet),
+            items: normalizeIndexItemsWithEffectiveWindows(rawItems, todayVnIsoEdge(), dynamicHiddenGidsSet)
           };
         }
       });
@@ -705,9 +818,11 @@ export async function onRequestGet(context) {
       if ((type === 'hotel' || type === 'hotel_full') && !vaultKey) {
         return jsonResponse({ ok: false, error: 'VAULT_NOT_CONFIGURED' }, 503);
       }
+      const isStaffReader = STAFF_FRESH_GROUPS.has(String(auth.group || '').toLowerCase());
+      const roleScope = isStaffReader ? 'staff' : 'ctv';
       const hHash = cleanRev(url.searchParams.get('h'));
       const mhHash = cleanRev(url.searchParams.get('mh'));
-      const cacheKey = `${type}:${hotelId}:${hHash || '0'}:${mhHash || '0'}${epochSuffix}`;
+      const cacheKey = `${type}:${hotelId}:${hHash || '0'}:${mhHash || '0'}:${roleScope}${epochSuffix}`;
       result = await readWithEdgeCache({
         cacheKey,
         ttlSec: (hHash || mhHash) ? 3600 : 180,
@@ -716,16 +831,42 @@ export async function onRequestGet(context) {
         bypassRead: allowFreshBypass,
         loader: async () => {
           const sa = await getSa();
-          const [hotelDoc, mediaDoc] = await Promise.all([
+          const [hotelDoc, mediaDoc, dynamicHiddenGidsSet] = await Promise.all([
             (type === 'hotel' || type === 'hotel_full')
               ? fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/hotels/${encodeURIComponent(hotelId)}`, sa, fetcher)
               : Promise.resolve(null),
             (type === 'media' || type === 'hotel_full')
               ? fsGetDoc(fsBase, `portal_media/${encodeURIComponent(hotelId)}`, sa, fetcher)
-              : Promise.resolve(null)
+              : Promise.resolve(null),
+            (type === 'hotel' || type === 'hotel_full')
+              ? loadDynamicHiddenTabGids({
+                  fsBase,
+                  vaultKey,
+                  epochSuffix,
+                  sa,
+                  edgeCache,
+                  fetcher,
+                  bypassRead: allowFreshBypass
+                })
+              : Promise.resolve(new Set())
           ]);
           const rawProduct = hotelDoc && typeof hotelDoc.productJson === 'string' ? JSON.parse(hotelDoc.productJson) : null;
-          const product = rawProduct && !isIgnoredHiddenHotelItem(rawProduct) ? rawProduct : null;
+          const visibilityProbe = rawProduct
+            ? { ...rawProduct, id: rawProduct.id || hotelId, gid: rawProduct.gid || mediaDoc?.gid || '' }
+            : { id: hotelId, gid: mediaDoc?.gid || '' };
+          const isHidden = (type === 'hotel' || type === 'hotel_full')
+            && isHotelHiddenByVisibility(visibilityProbe, dynamicHiddenGidsSet);
+          if (isHidden && !isStaffReader) {
+            return {
+              ok: false,
+              error: 'HOTEL_HIDDEN',
+              _httpStatus: 404,
+              hotelId,
+              gid: String(visibilityProbe.gid || ''),
+              message: 'Cơ sở lưu trú này hiện đang tạm ẩn trên File Chuẩn.'
+            };
+          }
+          const product = rawProduct && (isStaffReader || !isHidden) ? rawProduct : null;
           const media = mediaDoc ? {
             hotelId: String(mediaDoc.hotelId || hotelId),
             gid: String(mediaDoc.gid || ''),
@@ -755,14 +896,29 @@ export async function onRequestGet(context) {
             ok: true,
             revision: hotelDoc ? String(hotelDoc.revision || hotelDoc.updatedAt || 'fs-1') : null,
             product,
-            media
+            media,
+            ...(isHidden ? { catalogHidden: true } : {})
           };
         }
       });
     }
 
-    return new Response(result.body, {
-      status: 200,
+    let responseStatus = 200;
+    let responseBody = result.body;
+    if (result.body && result.body.includes('"HOTEL_HIDDEN"')) {
+      try {
+        const parsedErr = JSON.parse(result.body);
+        if (parsedErr && parsedErr.error === 'HOTEL_HIDDEN') {
+          responseStatus = 404;
+          const { _httpStatus, ...cleanErr } = parsedErr;
+          void _httpStatus;
+          responseBody = JSON.stringify(cleanErr);
+        }
+      } catch {}
+    }
+
+    return new Response(responseBody, {
+      status: responseStatus,
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'private, no-store',
