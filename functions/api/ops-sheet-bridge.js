@@ -53,19 +53,26 @@ import {
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
+  RECONCILE_2027_V23_1_MAPPING,
   buildCanonicalTxFingerprints,
   computeFundLedgerDelta,
   mergeKpiRowsPreservingValid,
-  normalizeKpiTargetRow
+  normalizeKpiTargetRow,
+  normalizeReconcile2027Category,
+  normalizeReserveFundCode,
+  parseMultiOrderAllocationCell,
+  validateReconcile2027CategoryDirection
 } from '../_lib/opsFinanceSchema.js';
 import {
   appendOpsAuditInTx,
+  assertNotForbiddenTemplateSheet,
   fsBatchGetDocs,
   fsDocName,
   fsDrainCollection,
   fsGetDoc,
   getSaToken,
   loadOpsSystemConfig,
+  resolveReconcile2027SheetId,
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
 import {
@@ -84,6 +91,7 @@ export const BRIDGE_DOMAINS = Object.freeze([
   'supplier_funds',
   'kpi_targets',
   'reconcile_import',
+  'reconcile_2027_v23',
   'staff_roster_staging',
   'nguon_hang_live_sync',
   'unpriced_suppliers_sheet',
@@ -156,7 +164,7 @@ export async function verifyBridgeSignature({ timestamp, nonce, domain, workbook
   };
 }
 
-export function parseWorkbookAllowlist(envVal, configObj = null) {
+export function parseWorkbookAllowlist(envVal, configObj = null, env = null) {
   const map = new Map();
   const addEntry = (domainKey, wbId) => {
     const dom = String(domainKey || '').trim().toLowerCase();
@@ -202,6 +210,17 @@ export function parseWorkbookAllowlist(envVal, configObj = null) {
     ingestObject(configObj.workbookAllowlist);
   }
 
+  // Preserve RECONCILE_2027_SHEET_ID in workbook allowlist resolution (validated against forbidden templates)
+  try {
+    const reconcile2027SheetId = resolveReconcile2027SheetId(env || {}, configObj || {});
+    if (reconcile2027SheetId) {
+      assertNotForbiddenTemplateSheet(reconcile2027SheetId, env || null);
+      addEntry('reconcile_2027_v23', reconcile2027SheetId);
+    }
+  } catch {
+    // Forbidden template sheet IDs are never added to allowlist
+  }
+
   return map;
 }
 
@@ -223,6 +242,7 @@ const DOMAIN_HEADER_SIGNATURES = Object.freeze({
     ['ngay', 'txdate', 'date'],
     ['so tien', 'amount', 'thu', 'chi']
   ],
+  reconcile_2027_v23: [],
   staff_roster_staging: [
     ['email', 'ho ten', 'fullname', 'ma nv', 'staffid']
   ],
@@ -1563,6 +1583,302 @@ async function processReconcileImportDomain({ env, saToken, body, workbookId, no
   };
 }
 
+function resolveReconcile2027BridgeTab(rawTabOrSource) {
+  const folded = foldVi(rawTabOrSource || '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (!folded) return null;
+  if (folded === 'tk_cong_ty' || folded === 'company_bank' || folded === 'cong_ty' || folded === 'company_account') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[0];
+  }
+  if (folded === 'tk_pl' || folded === 'pl_account' || folded === 'pl' || folded === 'tk_phuong_linh' || folded === 'phuong_linh') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[1];
+  }
+  if (folded === 'tk_nts' || folded === 'nts_account' || folded === 'nts') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[2];
+  }
+  if (folded === 'nguon_khac' || folded === 'other_source' || folded === 'other') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[3];
+  }
+  return null;
+}
+
+export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
+  const r = rawRow && typeof rawRow === 'object' ? rawRow : {};
+  const tabMeta = resolveReconcile2027BridgeTab(
+    r.sheetTab || r.tabName || r.sourceTab || r.sourceGroup || r.fundAccountGroup || defaults.sheetTab || defaults.sourceGroup || ''
+  );
+  if (!tabMeta) {
+    return { ok: false, error: 'INVALID_RECONCILE_2027_TAB' };
+  }
+  const isPl = tabMeta.columnLayout === 'PL';
+  const amount = Math.max(0, Math.round(Number(r.amountVnd ?? r.amount ?? 0) || 0));
+  const txDate = String(r.txDate || r.txDateIso || r.date || '').trim().slice(0, 10);
+  if (!amount || !/^\d{4}-\d{2}-\d{2}$/.test(txDate)) {
+    return { ok: false, error: 'INVALID_AMOUNT_OR_DATE' };
+  }
+  const dirRaw = foldVi(r.direction || (Number(r.credit || 0) > 0 ? 'IN' : (Number(r.debit || 0) > 0 ? 'OUT' : 'IN')));
+  const direction = (dirRaw === 'out' || dirRaw === 'chi' || dirRaw === 'debit') ? 'OUT' : 'IN';
+
+  // Strictly separate confirmed yellow column (L / W) from read-only suggestion columns (M / Q / X)
+  const confirmedCodeCell = sanitizeOpsText(
+    isPl
+      ? (r.W ?? r.colW ?? r.confirmedCode ?? r.confirmedAllocationCell ?? '')
+      : (r.L ?? r.colL ?? r.confirmedCode ?? r.confirmedAllocationCell ?? ''),
+    1000
+  );
+  const suggestedCodeReadOnly = sanitizeOpsText(
+    isPl
+      ? (r.X ?? r.colX ?? r.suggestedCode ?? '')
+      : (r.M ?? r.colM ?? r.Q ?? r.colQ ?? r.suggestedCode ?? ''),
+    1000
+  );
+  const rawCategory30 = sanitizeOpsText(
+    isPl
+      ? (r.Y ?? r.colY ?? r.category30 ?? r.category ?? '')
+      : (r.N ?? r.colN ?? r.category30 ?? r.category ?? ''),
+    160
+  );
+  const note = sanitizeOpsText(
+    isPl
+      ? (r.Z ?? r.colZ ?? r.note ?? '')
+      : (r.O ?? r.colO ?? r.note ?? ''),
+    500
+  );
+  const reviewStatusAF = sanitizeOpsText(r.AF ?? r.colAF ?? r.reviewStatus ?? '', 120);
+  const allocationControlAG = sanitizeOpsText(r.AG ?? r.colAG ?? r.allocationControl ?? '', 120);
+  const directorPartyAI = sanitizeOpsText(r.AI ?? r.colAI ?? r.directorParty ?? '', 120);
+  const rawReserveAJ = sanitizeOpsText(r.AJ ?? r.colAJ ?? r.reserveFundCode ?? '', 64);
+  const reserveFundCodeAJ = normalizeReserveFundCode(rawReserveAJ);
+  const sheetRowIndex = Math.max(0, Math.floor(Number(r.sheetRowIndex ?? r.rowIndex ?? 0) || 0));
+
+  const legacyDirectorMatch = foldVi(rawCategory30) === 'cong no linh huy'
+    || foldVi(rawCategory30) === 'cong_no_linh_huy'
+    || foldVi(rawCategory30) === 'linh huy';
+  const normalizedCategory = rawCategory30 ? normalizeReconcile2027Category(rawCategory30) : null;
+  const categoryValidation = rawCategory30 ? validateReconcile2027CategoryDirection(rawCategory30, direction) : null;
+  const isSupplierFundOffset = Boolean(normalizedCategory?.isOffset)
+    || foldVi(r.effectiveSourceGroup || r.sourceGroup || '').includes('supplier_fund_offset');
+  const effectiveSourceGroup = isSupplierFundOffset ? 'SUPPLIER_FUND_OFFSET' : tabMeta.id;
+
+  let allocParse = null;
+  if (confirmedCodeCell) {
+    const bareMatch = /^TIMES(?:BK|TD|DVL)[A-Z0-9]+$/i.test(confirmedCodeCell);
+    const cellForParse = bareMatch ? `${confirmedCodeCell.toUpperCase()}: ${amount}` : confirmedCodeCell;
+    allocParse = parseMultiOrderAllocationCell(cellForParse, { expectedAmount: amount, allowPartialSurplus: true });
+  }
+
+  let rowColorState = 'white';
+  if ((categoryValidation && !categoryValidation.ok) || (allocParse && !allocParse.ok)) {
+    rowColorState = 'red';
+  } else if (allocParse?.isPartialSurplus) {
+    rowColorState = 'green_partial_surplus';
+  }
+
+  const suggestionOnlyNoConfirm = Boolean(suggestedCodeReadOnly && !confirmedCodeCell);
+
+  return {
+    ok: true,
+    tabMeta,
+    isPl,
+    sheetTab: tabMeta.sheetTab,
+    sheetRowIndex,
+    sourceConfirmColumn: isPl ? 'W' : 'L',
+    sourceSuggestColumn: isPl ? 'X' : 'M',
+    fundAccountGroup: effectiveSourceGroup,
+    effectiveSourceGroup,
+    bankTabSourceGroup: tabMeta.id,
+    isSupplierFundOffset,
+    txDate,
+    direction,
+    amount,
+    bankTxRef: sanitizeOpsText(r.bankTxRef || r.txRef || '', 120),
+    bankAccount: sanitizeOpsText(r.bankAccount || tabMeta.label, 160),
+    description: sanitizeOpsText(r.description || r.memo || '', 500),
+    confirmedCodeCell,
+    suggestedCodeReadOnly,
+    suggestionOnlyNoConfirm,
+    rawCategory30,
+    legacyDirectorLabelNormalized: legacyDirectorMatch,
+    category30Id: normalizedCategory ? normalizedCategory.id : '',
+    category30Label: normalizedCategory ? normalizedCategory.label : '',
+    categoryDirectionValid: categoryValidation ? categoryValidation.ok : true,
+    categoryErrorCode: categoryValidation && !categoryValidation.ok ? categoryValidation.errorCode : '',
+    note,
+    reviewStatusAF,
+    allocationControlAG,
+    directorParty: directorPartyAI,
+    reserveFundCode: reserveFundCodeAJ,
+    parsedOrderCodes: allocParse?.ok ? allocParse.allocations.map((a) => a.orderCode) : [],
+    rowColorState,
+    autoReceiptIssued: false
+  };
+}
+
+async function processReconcile2027V23Domain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher }) {
+  // Always assert workbookId is not a forbidden template sheet (reconcile 2027 live sheet requires env.RECONCILE_2027_SHEET_ID match)
+  assertNotForbiddenTemplateSheet(workbookId, env);
+
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+  const nowIso = new Date().toISOString();
+  const defaultTab = body?.meta?.sheetTab || body?.meta?.tabName || body?.sheetTab || body?.tabName || '';
+  const defaultSource = body?.meta?.sourceGroup || body?.sourceGroup || '';
+
+  const occurrenceCounters = new Map();
+  const validTxs = [];
+  const rejectedRows = [];
+  const tabRowCounts = {
+    COMPANY_BANK: 0,
+    PL_ACCOUNT: 0,
+    NTS_ACCOUNT: 0,
+    OTHER_SOURCE: 0
+  };
+  let offsetRowsCount = 0;
+  let normalizedLegacyDirectorCategoryCount = 0;
+  let suggestionOnlySkippedAutoIssueCount = 0;
+
+  rows.forEach((rawRow, idx) => {
+    const parsed = parseReconcile2027V23BridgeRow(rawRow, { sheetTab: defaultTab, sourceGroup: defaultSource });
+    if (!parsed.ok) {
+      rejectedRows.push({ index: idx, error: parsed.error });
+      return;
+    }
+
+    if (parsed.legacyDirectorLabelNormalized) normalizedLegacyDirectorCategoryCount += 1;
+    if (parsed.suggestionOnlyNoConfirm) suggestionOnlySkippedAutoIssueCount += 1;
+
+    if (parsed.isSupplierFundOffset) {
+      offsetRowsCount += 1;
+    } else if (Object.prototype.hasOwnProperty.call(tabRowCounts, parsed.bankTabSourceGroup)) {
+      tabRowCounts[parsed.bankTabSourceGroup] += 1;
+    }
+
+    const orderKey = parsed.parsedOrderCodes.join('+') || 'NONE';
+    const occBase = `reconcile_2027_v23:${parsed.bankTabSourceGroup}:${parsed.txDate}:${parsed.direction}:${parsed.amount}:${orderKey}`;
+    const occIdx = occurrenceCounters.get(occBase) || 0;
+    occurrenceCounters.set(occBase, occIdx + 1);
+
+    const fps = buildCanonicalTxFingerprints({
+      bankTxRef: parsed.bankTxRef,
+      sourceType: `reconcile_2027_v23_${parsed.bankTabSourceGroup.toLowerCase()}`,
+      txDate: parsed.txDate,
+      direction: parsed.direction,
+      amount: parsed.amount,
+      orderCode: orderKey === 'NONE' ? '' : orderKey
+    }, occIdx);
+
+    const rawId = cleanOpsDocId(
+      rawRow?.txId || rawRow?.canonicalCode || `${dataEnv}_r27_${parsed.bankTabSourceGroup}_${parsed.sheetRowIndex || (idx + 2)}_${fps.tier1RefKey || fps.tier2BatchKey}`,
+      96
+    );
+
+    // Bridge ingest NEVER auto-issues PT/PC vouchers from M/Q/X (or unconfirmed cells) — stays strictly unallocated for Accountant confirmation
+    validTxs.push({
+      txId: rawId,
+      dataEnv,
+      sourceType: 'reconcile_2027_v23',
+      sourceWorkbookId: workbookId,
+      sheetTab: parsed.sheetTab,
+      sheetRowIndex: parsed.sheetRowIndex,
+      sourceConfirmColumn: parsed.sourceConfirmColumn,
+      sourceSuggestColumn: parsed.sourceSuggestColumn,
+      accountGroup: parsed.effectiveSourceGroup,
+      fundAccountGroup: parsed.effectiveSourceGroup,
+      effectiveSourceGroup: parsed.effectiveSourceGroup,
+      bankTabSourceGroup: parsed.bankTabSourceGroup,
+      isSupplierFundOffset: parsed.isSupplierFundOffset,
+      txDate: parsed.txDate,
+      direction: parsed.direction,
+      amount: parsed.amount,
+      bankTxRef: parsed.bankTxRef,
+      bankAccount: parsed.bankAccount,
+      description: parsed.description,
+      confirmedCodeCell: parsed.confirmedCodeCell,
+      suggestedCodeReadOnly: parsed.suggestedCodeReadOnly,
+      orderCode: parsed.parsedOrderCodes[0] || '',
+      candidateOrderCodes: parsed.parsedOrderCodes,
+      category30Id: parsed.category30Id,
+      category30Label: parsed.category30Label,
+      categoryDirectionValid: parsed.categoryDirectionValid,
+      categoryErrorCode: parsed.categoryErrorCode,
+      note: parsed.note,
+      reviewStatusAF: parsed.reviewStatusAF,
+      allocationControlAG: parsed.allocationControlAG,
+      directorParty: parsed.directorParty,
+      reserveFundCode: parsed.reserveFundCode,
+      rowColorState: parsed.rowColorState,
+      fingerprints: fps,
+      allocatedAmount: 0,
+      remainingAmount: parsed.amount,
+      unallocatedAmount: parsed.amount,
+      status: 'unallocated',
+      autoReceiptIssued: false,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+  });
+
+  const wipeCheck = await checkZeroWipeGuard({
+    env,
+    saToken,
+    domain: 'reconcile_2027_v23',
+    incomingValidCount: validTxs.length,
+    forceAllowShrink,
+    fetcher
+  });
+  if (wipeCheck.blocked) {
+    return { status: 409, payload: { ok: false, error: 'ABORT_SUSPECTED_WIPE', domain: 'reconcile_2027_v23', ...wipeCheck } };
+  }
+
+  const chunkLimit = Math.min(175, BRIDGE_CHUNK_SIZE);
+  for (let i = 0; i < validTxs.length; i += chunkLimit) {
+    const chunk = validTxs.slice(i, i + chunkLimit);
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const item of chunk) {
+        tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, item.txId, item);
+      }
+    }, { fetcher });
+  }
+
+  await saveBridgeCursorAndAudit({
+    env,
+    saToken,
+    cursorId: wipeCheck.cursorId,
+    domain: 'reconcile_2027_v23',
+    workbookId,
+    validCount: validTxs.length,
+    nonce,
+    detail: {
+      txCount: validTxs.length,
+      rejectedCount: rejectedRows.length,
+      tabRowCounts,
+      offsetRowsCount,
+      normalizedLegacyDirectorCategoryCount,
+      suggestionOnlySkippedAutoIssueCount,
+      autoIssuedVouchersCount: 0
+    },
+    dataEnv,
+    fetcher
+  });
+
+  return {
+    status: 200,
+    payload: {
+      ok: true,
+      domain: 'reconcile_2027_v23',
+      workbookId,
+      dataEnv,
+      txCount: validTxs.length,
+      rejectedCount: rejectedRows.length,
+      rejectedRows: rejectedRows.slice(0, 100),
+      tabRowCounts,
+      offsetRowsCount,
+      normalizedLegacyDirectorCategoryCount,
+      suggestionOnlySkippedAutoIssueCount,
+      autoIssuedVouchersCount: 0,
+      previousRowCount: wipeCheck.previousRowCount
+    }
+  };
+}
+
 const FORBIDDEN_STAFF_ROW_KEY_TOKENS = Object.freeze([
   'commissionrulecolf',
   'cachtinhhoahong',
@@ -2613,6 +2929,25 @@ export async function onRequestPost(context) {
     );
   }
 
+  // 5b. Forbidden template sheet wall for reconcile_2027_v23 / reconcile_import
+  if (domain === 'reconcile_2027_v23' || domain === 'reconcile_import') {
+    try {
+      assertNotForbiddenTemplateSheet(workbookId, env);
+    } catch (err) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: err?.message || 'FORBIDDEN_TEMPLATE_SHEET_WRITE',
+          domain,
+          workbookId,
+          message: 'Bảng tính bị chặn bởi tường lửa mẫu gốc hoặc chưa khớp RECONCILE_2027_SHEET_ID.'
+        },
+        Number(err?.status) || 403,
+        corsHeaders
+      );
+    }
+  }
+
   try {
     const saToken = await getSaToken(env, fetcher);
 
@@ -2627,7 +2962,7 @@ export async function onRequestPost(context) {
       fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null),
       loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }))
     ]);
-    const allowlistMap = parseWorkbookAllowlist(env?.OPS_BRIDGE_WORKBOOK_ALLOWLIST, rawSysDoc?.data || null);
+    const allowlistMap = parseWorkbookAllowlist(env?.OPS_BRIDGE_WORKBOOK_ALLOWLIST, rawSysDoc?.data || null, env);
     const allowedForDomain = allowlistMap.get(domain);
     if (!allowedForDomain || !allowedForDomain.has(workbookId)) {
       return jsonResponse(
@@ -2663,6 +2998,8 @@ export async function onRequestPost(context) {
       result = await processKpiTargetsDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher });
     } else if (domain === 'reconcile_import') {
       result = await processReconcileImportDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher });
+    } else if (domain === 'reconcile_2027_v23') {
+      result = await processReconcile2027V23Domain({ env, saToken, body, workbookId, nonce, forceAllowShrink, dataEnv, fetcher });
     } else if (domain === 'nguon_hang_live_sync') {
       result = await processNguonHangLiveSyncDomain({ env, saToken, body, workbookId, nonce, dataEnv, fetcher });
     } else if (domain === 'unpriced_suppliers_sheet') {
