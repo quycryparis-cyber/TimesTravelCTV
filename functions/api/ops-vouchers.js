@@ -18,6 +18,10 @@ import {
   OPS_ITEM_STATUSES,
   OPS_FUND_ACCOUNT_GROUPS,
   OPS_SUPPLIER_FUND_OFFSET_GROUP,
+  PAYMENT_DISBURSEMENT_METHODS,
+  SUPPLIER_FUND_RECORD_KINDS,
+  SUPPLIER_VOUCHER_STATUSES,
+  normalizeDisbursementMethod,
   normalizeFundAccountGroup,
   isQrEligibleAccountGroup,
   normalizeCanonicalStaffId,
@@ -1055,10 +1059,43 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
 
   const rawMethod = String(raw.paymentMethod || 'bank_transfer').trim().toLowerCase();
   const paymentMethod = VALID_PAYMENT_METHODS.has(rawMethod) ? rawMethod : 'bank_transfer';
+
+  const disbursementMethod = voucherType === VOUCHER_TYPES.PAYMENT
+    ? normalizeDisbursementMethod(raw.disbursementMethod ?? body?.disbursementMethod ?? '')
+    : '';
+  const isSupplierFundDisbursement = voucherType === VOUCHER_TYPES.PAYMENT
+    && disbursementMethod === PAYMENT_DISBURSEMENT_METHODS.SUPPLIER_FUND;
+  const isSupplierVoucherDisbursement = voucherType === VOUCHER_TYPES.PAYMENT
+    && disbursementMethod === PAYMENT_DISBURSEMENT_METHODS.SUPPLIER_VOUCHER;
+  const isNonCashOffsetDisbursement = isSupplierFundDisbursement || isSupplierVoucherDisbursement;
+
+  const supplierFundId = cleanOpsDocId(raw.supplierFundId || body?.supplierFundId || raw.fundAccountId || body?.fundAccountId || '', 96);
+  const supplierVoucherKey = cleanOpsDocId(raw.supplierVoucherKey || body?.supplierVoucherKey || raw.voucherKey || body?.voucherKey || '', 128);
+
+  if (isSupplierVoucherDisbursement && !supplierVoucherKey) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SUPPLIER_VOUCHER_REQUIRED',
+        message: 'Bắt buộc chọn mã Voucher NCC hợp lệ (supplierVoucherKey) khi lập phiếu chi theo phương thức Voucher NCC.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
   const explicitAccountGroupRaw = raw.fundAccountGroup || raw.accountGroup || body?.fundAccountGroup || body?.accountGroup || '';
-  const defaultOffsetRaw = (!explicitAccountGroupRaw && category30Meta?.isOffset) ? OPS_SUPPLIER_FUND_OFFSET_GROUP.key : explicitAccountGroupRaw;
-  const accountGroup = resolveDefaultAccountGroup(defaultOffsetRaw, paymentMethod);
-  const fundAccountGroup = resolveCanonicalFundAccountGroup(defaultOffsetRaw || accountGroup, paymentMethod);
+  const defaultOffsetRaw = isNonCashOffsetDisbursement
+    ? OPS_SUPPLIER_FUND_OFFSET_GROUP.key
+    : ((!explicitAccountGroupRaw && category30Meta?.isOffset) ? OPS_SUPPLIER_FUND_OFFSET_GROUP.key : explicitAccountGroupRaw);
+  const accountGroup = isNonCashOffsetDisbursement
+    ? (ACCOUNT_GROUPS.SUPPLIER_FUND_OFFSET || OPS_SUPPLIER_FUND_OFFSET_GROUP.key)
+    : resolveDefaultAccountGroup(defaultOffsetRaw, paymentMethod);
+  const fundAccountGroup = isNonCashOffsetDisbursement
+    ? OPS_SUPPLIER_FUND_OFFSET_GROUP.key
+    : resolveCanonicalFundAccountGroup(defaultOffsetRaw || accountGroup, paymentMethod);
+  const voucherAccountingImpact = isNonCashOffsetDisbursement ? 'NON_CASH_OFFSET' : ACCOUNTING_IMPACTS.CASH_ONLY;
+  const voucherCreatesBankStatement = !isNonCashOffsetDisbursement;
 
   if (
     (raw.isVerifiedDynamicQr === true || raw.qrChannel === true || String(raw.sourceTag || '').trim().toUpperCase() === 'QR_AUTO_RECEIPT')
@@ -1379,6 +1416,76 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       }
     }
 
+    // v6.8.38 (#2): Pre-check Supplier Fund balance / Supplier Voucher lock before allocating counter
+    let matchedSupplierFund = null;
+    let resolvedSupplierFundId = supplierFundId;
+    if (isSupplierFundDisbursement) {
+      const candidateFundIds = Array.from(new Set([
+        supplierFundId,
+        supplierCode ? cleanOpsDocId(`SFD__${dataEnv}__${supplierCode}`, 96) : '',
+        supplierCode ? cleanOpsDocId(`SFD__${supplierCode}`, 96) : ''
+      ].filter(Boolean)));
+      if (candidateFundIds.length > 0) {
+        const fundDocNames = candidateFundIds.map((id) => fsDocName(env, OPS_COLLECTIONS.FUND_LEDGERS, id));
+        const fundMap = await tx.batchGet(fundDocNames);
+        for (const cid of candidateFundIds) {
+          const snap = fundMap.get(fsDocName(env, OPS_COLLECTIONS.FUND_LEDGERS, cid));
+          if (snap?.exists && snap.data) {
+            const bal = Math.max(0, Math.round(Number(snap.data.balanceVnd) || 0));
+            if (bal < amount) {
+              throw Object.assign(
+                new Error(`Số dư Quỹ tiền NCC (${bal}đ) không đủ để chi bù trừ ${amount}đ.`),
+                {
+                  status: 400,
+                  code: 'INSUFFICIENT_SUPPLIER_FUND_BALANCE',
+                  payload: {
+                    supplierFundId: cid,
+                    balanceVnd: bal,
+                    requestedAmount: amount
+                  }
+                }
+              );
+            }
+            resolvedSupplierFundId = cid;
+            matchedSupplierFund = {
+              id: cid,
+              data: snap.data,
+              balanceBefore: bal,
+              balanceAfter: bal - amount
+            };
+            break;
+          }
+        }
+      }
+    }
+
+    let matchedSupplierVoucher = null;
+    if (isSupplierVoucherDisbursement && supplierVoucherKey) {
+      const vchDocName = fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, supplierVoucherKey);
+      const vchMap = await tx.batchGet([vchDocName]);
+      const vchSnap = vchMap.get(vchDocName);
+      if (vchSnap?.exists && vchSnap.data) {
+        const vStatus = String(vchSnap.data.status || '').trim().toUpperCase();
+        const issuedOrder = String(vchSnap.data.issuedToOrderCode || '').trim().toUpperCase();
+        if (
+          (vStatus === SUPPLIER_VOUCHER_STATUSES.ISSUED || vStatus === SUPPLIER_VOUCHER_STATUSES.USED)
+          && issuedOrder
+          && orderCode
+          && issuedOrder !== orderCode
+        ) {
+          throw Object.assign(
+            new Error(`Mã Voucher NCC ${supplierVoucherKey} đã được cấp cho đơn khác (${issuedOrder}).`),
+            {
+              status: 409,
+              code: 'VOUCHER_ALREADY_ISSUED_OR_USED',
+              payload: { supplierVoucherKey, issuedToOrderCode: issuedOrder }
+            }
+          );
+        }
+        matchedSupplierVoucher = vchSnap.data;
+      }
+    }
+
     let voucherNo = '';
     if (isPendingReceipt) {
       voucherNo = await allocatePaddedCounterInTx(tx, env, dataEnv, 'PTC', { minDigits: 4, defaultStart: 1 });
@@ -1436,7 +1543,13 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       accountGroup,
       fundAccountGroup,
       qrEligibleAccountGroup: isQrEligibleAccountGroup(fundAccountGroup),
-      accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
+      accountingImpact: voucherAccountingImpact,
+      ...(voucherType === VOUCHER_TYPES.PAYMENT ? {
+        disbursementMethod,
+        createsBankStatement: voucherCreatesBankStatement,
+        ...(isSupplierFundDisbursement ? { supplierFundId: resolvedSupplierFundId } : {}),
+        ...(isSupplierVoucherDisbursement ? { supplierVoucherKey } : {})
+      } : {}),
       dataEnv,
       orderCode: order ? order.orderCode : '',
       orderGuestRepName: order ? String(order.guestRepName || '') : '',
@@ -1491,6 +1604,56 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     };
 
     tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, voucherNo, voucherDoc);
+
+    if (matchedSupplierFund) {
+      const allocEntryId = cleanOpsDocId(`SFA_${voucherNo}`, 80);
+      tx.set(OPS_COLLECTIONS.FUND_LEDGERS, matchedSupplierFund.id, {
+        ...matchedSupplierFund.data,
+        balanceVnd: matchedSupplierFund.balanceAfter,
+        totalAllocatedVnd: Math.max(0, Math.round(Number(matchedSupplierFund.data.totalAllocatedVnd) || 0)) + amount,
+        lastAllocationId: allocEntryId,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      });
+      tx.set(OPS_COLLECTIONS.FUND_LEDGERS, allocEntryId, {
+        ledgerEntryId: allocEntryId,
+        allocationId: allocEntryId,
+        recordKind: SUPPLIER_FUND_RECORD_KINDS.ALLOCATION,
+        dataEnv,
+        fundAccountId: matchedSupplierFund.id,
+        supplierId: matchedSupplierFund.data.supplierCode || supplierCode,
+        supplierCode: matchedSupplierFund.data.supplierCode || supplierCode,
+        supplierName: matchedSupplierFund.data.supplierName || '',
+        orderCode: order ? order.orderCode : '',
+        voucherNo,
+        mode: 'ALLOCATE',
+        direction: 'OUT',
+        amountVnd: amount,
+        amount,
+        balanceBeforeVnd: matchedSupplierFund.balanceBefore,
+        balanceAfterVnd: matchedSupplierFund.balanceAfter,
+        accountingImpact: 'NON_CASH_OFFSET',
+        createsBankStatement: false,
+        entryDate: voucherDate,
+        note: voucherDoc.reason,
+        createdBy: actor.email,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+    }
+
+    if (matchedSupplierVoucher && supplierVoucherKey) {
+      tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, supplierVoucherKey, {
+        ...matchedSupplierVoucher,
+        status: SUPPLIER_VOUCHER_STATUSES.ISSUED,
+        issuedToOrderCode: order ? order.orderCode : (matchedSupplierVoucher.issuedToOrderCode || ''),
+        paymentVoucherNo: voucherNo,
+        sentToSupplierAt: matchedSupplierVoucher.sentToSupplierAt || nowIso,
+        autoReleaseLocked: true,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      });
+    }
 
     if (linkedBankTx && bankTxId) {
       tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, bankTxId, {

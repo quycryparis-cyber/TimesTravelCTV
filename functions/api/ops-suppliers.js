@@ -25,6 +25,10 @@ import {
 } from '../_lib/edgeAuth.js';
 import {
   COMMIT_2027_SHEET_ID,
+  COMMIT_POOL_CONTRIBUTION_MODES,
+  COMMIT_POOL_SETTLEMENT_OUTCOMES,
+  COMMIT_POOL_SHEET_PLAN_B,
+  FORBIDDEN_PRICE_SHEET_SHA256,
   NGUON_HANG_4TABS_SYNC_SPEC,
   NGUON_HANG_LIVE_SYNC_SPEC,
   OPS_COLLECTIONS,
@@ -32,14 +36,26 @@ import {
   OPS_NIGHT_PERIOD_MODES,
   SHORT_SUPPLIER_CODE_RE,
   SUPPLIER_FUND_GROUP_KEYS,
+  SUPPLIER_FUND_RECORD_KINDS,
+  SUPPLIER_FUND_SHARED_SHEET_TABS,
+  SUPPLIER_FUND_UNVERIFIED_PROFILES,
   SUPPLIER_PRICE_SHEET_LABELS,
   SUPPLIER_PRICE_SHEET_STATUSES,
   SUPPLIER_PUBLIC_COMMIT_VOUCHER_GROUPS,
+  SUPPLIER_VOUCHER_HOLD_TTL_MS,
+  SUPPLIER_VOUCHER_HOLD_WARN_MS,
+  SUPPLIER_VOUCHER_STATUSES,
   buildCommitDeductIdempotencyKey,
   buildSupplierCodeMappingPreview,
+  buildSupplierVoucherKey,
+  canAutoReleaseSupplierVoucher,
+  computeCommitPoolCashflowImpact,
   evaluateSupplierPriceSheetStatus,
   formatShortSupplierCodeV6826,
+  formatSupplierVoucherDisplay,
+  isSupplierVoucherHoldExpired,
   normalizeShortSupplierCode,
+  normalizeSupplierVoucherCode,
   prefixForShortSupplierType,
   OPS_SERVICE_TYPES,
   SUPPLIER_TYPE_PREFIXES,
@@ -5950,9 +5966,1701 @@ async function handleBuildUnpricedSuppliersSheetPayload(env, saToken, actor, bod
   return jsonResponse(built, built.status, corsHeaders);
 }
 
+/**
+ * v6.8.38 (Thẻ 20 Batch 4 — #2 Quỹ tiền NCC + Kho Voucher NCC dùng chung & #20 Cọc chung Commit PA-B)
+ * Strictly reuses existing Firestore collections:
+ *   - ops_fund_ledgers (SUPPLIER_FUND_ACCOUNT, SUPPLIER_FUND_MOVEMENT, SUPPLIER_FUND_ALLOCATION)
+ *   - ops_supplier_commits (SUPPLIER_VOUCHER_ITEM, COMMIT_POOL_CONTRACT, COMMIT_POOL_CONTRIBUTION)
+ *   - voucher_holds (SVHOLD__<voucherKey> atomic hold lock)
+ */
+const VALID_COMMIT_POOL_SETTLEMENT_TYPES = new Set([
+  'CONTRIBUTE',
+  'PARTIAL_REFUND',
+  'OFFSET_BOOKING',
+  'NON_REFUNDABLE_FORFEITED'
+]);
+
+export function canAccessSupplierFund(actor) {
+  return Boolean(actor && (actor.isAccountant === true || actor.isSuperAdmin === true || actor.isManager === true));
+}
+
+export function canVerifySupplierFundBank(actor) {
+  return Boolean(actor && (actor.isAccountant === true || actor.isSuperAdmin === true) && !isPilotPersonaReadOnly(actor));
+}
+
+export function resolveSupplierFundAccountDocId(rawFundAccountId, supplierCode, dataEnv = 'pilot') {
+  const explicit = cleanOpsDocId(rawFundAccountId || '', 96);
+  if (explicit) return explicit;
+  const sup = cleanOpsDocId(String(supplierCode || '').trim().toUpperCase(), 48).toUpperCase();
+  if (!sup) return '';
+  const env = dataEnv === 'live' ? 'live' : 'pilot';
+  return cleanOpsDocId(`SFD__${env}__${sup}`, 96);
+}
+
+export function buildSupplierFundUnverifiedProfiles(existingAccounts = []) {
+  const byCode = new Map();
+  for (const acc of (Array.isArray(existingAccounts) ? existingAccounts : [])) {
+    if (!acc || typeof acc !== 'object') continue;
+    const c = cleanOpsDocId(String(acc.supplierCode || acc.supplierId || acc.code || '').trim().toUpperCase(), 48).toUpperCase();
+    if (c) byCode.set(c, acc);
+  }
+  return Object.values(SUPPLIER_FUND_UNVERIFIED_PROFILES).map((base) => {
+    const existing = byCode.get(base.code) || null;
+    const isVerified = existing?.bankAccountVerificationStatus === 'VERIFIED';
+    return {
+      ...base,
+      supplierCode: base.code,
+      supplierId: base.code,
+      fundAccountId: existing?.fundAccountId || '',
+      balanceVnd: Math.max(0, Math.round(Number(existing?.balanceVnd) || 0)),
+      bankAccountVerificationStatus: isVerified ? 'VERIFIED' : base.bankAccountVerificationStatus,
+      bankAccountNumber: isVerified ? sanitizeOpsText(existing?.bankAccountNumber || '', 64) : base.bankAccountNumber,
+      bankName: isVerified ? sanitizeOpsText(existing?.bankName || '', 120) : base.bankName,
+      autoTopupAllowed: isVerified ? true : false,
+      suggestionOnly: true
+    };
+  });
+}
+
+export function maskSupplierVoucherForActor(voucher = {}, actor = null, nowMs = Date.now()) {
+  const v = voucher && typeof voucher === 'object' ? voucher : {};
+  const canViewFinancial = canAccessSupplierFund(actor);
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const rawCode = normalizeSupplierVoucherCode(v.voucherCode ?? v.rawCode ?? v.code ?? '');
+  const supplierName = sanitizeOpsText(v.supplierName || '', 160);
+  const displayLabel = formatSupplierVoucherDisplay(rawCode, supplierName);
+  const rawStatus = String(v.status || SUPPLIER_VOUCHER_STATUSES.AVAILABLE).trim().toUpperCase();
+  const holdExpired = isSupplierVoucherHoldExpired(v, now);
+  const autoReleasable = canAutoReleaseSupplierVoucher(v, now);
+  let holdExpiresAtMs = Number(v.holdExpiresAtMs) || 0;
+  if (!holdExpiresAtMs && v.holdExpiresAt) {
+    const parsed = Date.parse(String(v.holdExpiresAt));
+    if (Number.isFinite(parsed)) holdExpiresAtMs = parsed;
+  }
+  const effectiveStatus = (rawStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H && autoReleasable)
+    ? SUPPLIER_VOUCHER_STATUSES.AVAILABLE
+    : rawStatus;
+  const remainingHoldMs = (effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H && holdExpiresAtMs > 0)
+    ? Math.max(0, holdExpiresAtMs - now)
+    : 0;
+  const holdExpiringSoon = Boolean(
+    effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H
+    && holdExpiresAtMs > 0
+    && !holdExpired
+    && remainingHoldMs <= SUPPLIER_VOUCHER_HOLD_WARN_MS
+  );
+
+  const base = {
+    voucherKey: String(v.voucherKey || v.id || ''),
+    supplierId: String(v.supplierId || v.supplierCode || ''),
+    supplierCode: String(v.supplierCode || v.supplierId || ''),
+    supplierName,
+    voucherCode: rawCode,
+    displayLabel,
+    status: effectiveStatus,
+    rawStatus,
+    expiryDate: String(v.expiryDate || ''),
+    heldByOrderCode: effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H ? String(v.heldByOrderCode || '') : '',
+    heldByEmail: effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H ? String(v.heldByEmail || '') : '',
+    holdStartedAt: effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H ? String(v.holdStartedAt || '') : '',
+    holdExpiresAt: effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H ? String(v.holdExpiresAt || '') : '',
+    holdExpiresAtMs: effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H ? holdExpiresAtMs : 0,
+    holdExtendCount: Math.max(0, Math.floor(Number(v.holdExtendCount) || 0)),
+    holdExpired,
+    holdExpiringSoon,
+    remainingHoldMs,
+    canAutoRelease: autoReleasable,
+    issuedToOrderCode: String(v.issuedToOrderCode || ''),
+    sentToSupplierAt: String(v.sentToSupplierAt || ''),
+    note: sanitizeOpsText(v.note || '', 300),
+    updatedAt: String(v.updatedAt || v.createdAt || ''),
+    salesMaskedView: !canViewFinancial
+  };
+
+  if (canViewFinancial) {
+    base.purchasePriceVnd = v.purchasePriceVnd !== undefined && v.purchasePriceVnd !== null
+      ? Math.max(0, Math.round(Number(v.purchasePriceVnd) || 0))
+      : null;
+    base.netCostVnd = v.netCostVnd !== undefined && v.netCostVnd !== null
+      ? Math.max(0, Math.round(Number(v.netCostVnd) || 0))
+      : (base.purchasePriceVnd !== null ? base.purchasePriceVnd : null);
+    base.issuedHistory = Array.isArray(v.issuedHistory) ? v.issuedHistory : [];
+    if (v.fundBalanceVnd !== undefined) {
+      base.fundBalanceVnd = Math.round(Number(v.fundBalanceVnd) || 0);
+    }
+  } else {
+    // Hard-strip ALL sensitive financial fields from Sales view (never even 0 or null)
+    delete base.purchasePriceVnd;
+    delete base.netCostVnd;
+    delete base.issuedHistory;
+    delete base.fundBalanceVnd;
+  }
+
+  return base;
+}
+
+export async function buildSupplierFundSheetSyncPreview({
+  targetSheetId = '',
+  targetSheetSha256 = '',
+  dataEnv = 'pilot',
+  vouchers = [],
+  allocations = [],
+  accounts = []
+} = {}) {
+  if (
+    (targetSheetSha256 && String(targetSheetSha256).trim().toLowerCase() === FORBIDDEN_PRICE_SHEET_SHA256)
+    || (targetSheetId && await isForbiddenTargetSheetId(targetSheetId))
+  ) {
+    throw Object.assign(
+      new Error('Chặn cứng: không được phép đồng bộ sang Bảng giá toàn quốc (FORBIDDEN_PRICE_SHEET).'),
+      { status: 403, code: 'FORBIDDEN_PRICE_SHEET' }
+    );
+  }
+
+  const voucherRows = (Array.isArray(vouchers) ? vouchers : []).map((v) => ({
+    voucherKey: String(v.voucherKey || ''),
+    voucherCode: normalizeSupplierVoucherCode(v.voucherCode ?? v.rawCode ?? ''),
+    displayLabel: formatSupplierVoucherDisplay(v.voucherCode ?? v.rawCode ?? '', v.supplierName || ''),
+    supplierCode: String(v.supplierCode || v.supplierId || ''),
+    supplierName: sanitizeOpsText(v.supplierName || '', 160),
+    status: String(v.status || SUPPLIER_VOUCHER_STATUSES.AVAILABLE),
+    heldByOrderCode: String(v.heldByOrderCode || ''),
+    holdExpiresAt: String(v.holdExpiresAt || ''),
+    issuedToOrderCode: String(v.issuedToOrderCode || '')
+  }));
+
+  const allocationRows = (Array.isArray(allocations) ? allocations : []).map((a) => ({
+    allocationId: String(a.allocationId || a.ledgerEntryId || ''),
+    fundAccountId: String(a.fundAccountId || ''),
+    supplierCode: String(a.supplierCode || a.supplierId || ''),
+    supplierName: sanitizeOpsText(a.supplierName || '', 160),
+    orderCode: String(a.orderCode || ''),
+    mode: String(a.mode || 'ALLOCATE'),
+    amountVnd: Math.max(0, Math.round(Number(a.amountVnd ?? a.amount) || 0)),
+    balanceAfterVnd: Math.max(0, Math.round(Number(a.balanceAfterVnd) || 0)),
+    accountingImpact: String(a.accountingImpact || 'NON_CASH_OFFSET'),
+    createsBankStatement: false,
+    entryDate: String(a.entryDate || a.createdAt || '').slice(0, 10)
+  }));
+
+  const preservedTabs = [
+    SUPPLIER_FUND_SHARED_SHEET_TABS.RECONCILE_AG,
+    SUPPLIER_FUND_SHARED_SHEET_TABS.RECONCILE_KK
+  ];
+
+  return {
+    ok: true,
+    dataEnv: dataEnv === 'live' ? 'live' : 'pilot',
+    perHotelTabCreated: false,
+    sharedTabs: [
+      {
+        key: 'VOUCHER_WAREHOUSE',
+        tabName: SUPPLIER_FUND_SHARED_SHEET_TABS.VOUCHER_WAREHOUSE,
+        headers: ['Mã Voucher', 'Hiển thị', 'Mã NCC', 'Tên NCC', 'Trạng thái', 'Đơn giữ 24h', 'Hạn giữ 24h', 'Đơn đã cấp'],
+        rowCount: voucherRows.length,
+        rows: voucherRows
+      },
+      {
+        key: 'FUND_ALLOCATION',
+        tabName: SUPPLIER_FUND_SHARED_SHEET_TABS.FUND_ALLOCATION,
+        headers: ['Mã phân bổ', 'Quỹ NCC', 'Mã NCC', 'Mã đơn', 'Loại', 'Số tiền (VND)', 'Số dư sau', 'Tác động kế toán', 'Ngày'],
+        rowCount: allocationRows.length,
+        rows: allocationRows
+      }
+    ],
+    preservedTabs,
+    preservedReconcileTabs: preservedTabs,
+    accountCount: Array.isArray(accounts) ? accounts.length : 0
+  };
+}
+
+async function resolveSupplierFundEnv(env, saToken, body, fetcher) {
+  if (body?.dataEnv === 'live') return 'live';
+  if (body?.dataEnv === 'pilot') return 'pilot';
+  const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+  return sysCfg?.activeDataEnv === 'live' ? 'live' : 'pilot';
+}
+
+function supplierFundForbiddenResponse(corsHeaders, message) {
+  return jsonResponse(
+    {
+      ok: false,
+      error: 'SUPPLIER_FUND_FORBIDDEN',
+      message: message || 'Sales/CTV không có quyền truy cập Quỹ tiền NCC hoặc Cọc chung Commit.'
+    },
+    403,
+    corsHeaders
+  );
+}
+
+async function handleListSupplierFunds(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canAccessSupplierFund(actor)) {
+    return supplierFundForbiddenResponse(corsHeaders);
+  }
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const allDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.FUND_LEDGERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  ).catch(() => []);
+
+  const accounts = [];
+  const movements = [];
+  const allocations = [];
+  const accountByCode = new Map();
+
+  for (const row of (Array.isArray(allDocs) ? allDocs : [])) {
+    const d = row?.data || {};
+    const kind = String(d.recordKind || '').trim().toUpperCase();
+    if (!kind) continue;
+    const docEnv = d.dataEnv ? (d.dataEnv === 'live' ? 'live' : 'pilot') : dataEnv;
+    if (docEnv !== dataEnv) continue;
+
+    if (kind === SUPPLIER_FUND_RECORD_KINDS.ACCOUNT) {
+      const supCode = cleanOpsDocId(String(d.supplierCode || d.supplierId || '').trim().toUpperCase(), 48).toUpperCase();
+      const acc = {
+        ...d,
+        fundAccountId: String(d.fundAccountId || row.id || ''),
+        supplierCode: supCode,
+        supplierId: supCode,
+        balanceVnd: Math.max(0, Math.round(Number(d.balanceVnd) || 0)),
+        suggestionOnly: true
+      };
+      accounts.push(acc);
+      if (supCode) accountByCode.set(supCode, acc);
+    } else if (kind === SUPPLIER_FUND_RECORD_KINDS.MOVEMENT) {
+      movements.push({ ...d, movementId: String(d.movementId || d.ledgerEntryId || row.id || '') });
+    } else if (kind === SUPPLIER_FUND_RECORD_KINDS.ALLOCATION) {
+      allocations.push({ ...d, allocationId: String(d.allocationId || d.ledgerEntryId || row.id || '') });
+    }
+  }
+
+  const unverifiedProfiles = buildSupplierFundUnverifiedProfiles(accounts);
+  for (const prof of unverifiedProfiles) {
+    if (!accountByCode.has(prof.code)) {
+      const virtualAcc = {
+        fundAccountId: resolveSupplierFundAccountDocId('', prof.code, dataEnv),
+        recordKind: SUPPLIER_FUND_RECORD_KINDS.ACCOUNT,
+        dataEnv,
+        supplierCode: prof.code,
+        supplierId: prof.code,
+        supplierName: prof.supplierName,
+        sheetTab: prof.sheetTab,
+        balanceVnd: 0,
+        bankAccountVerificationStatus: prof.bankAccountVerificationStatus,
+        bankAccountNumber: prof.bankAccountNumber,
+        bankName: prof.bankName,
+        autoTopupAllowed: prof.autoTopupAllowed,
+        suggestionOnly: true
+      };
+      accounts.push(virtualAcc);
+      accountByCode.set(prof.code, virtualAcc);
+    }
+  }
+
+  movements.sort((a, b) => String(b.createdAt || b.entryDate || '').localeCompare(String(a.createdAt || a.entryDate || '')));
+  allocations.sort((a, b) => String(b.createdAt || b.entryDate || '').localeCompare(String(a.createdAt || a.entryDate || '')));
+
+  const totalBalanceVnd = accounts.reduce((sum, a) => sum + Math.max(0, Math.round(Number(a.balanceVnd) || 0)), 0);
+  const pendingVerifyCount = accounts.filter((a) => a.bankAccountVerificationStatus !== 'VERIFIED').length;
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    accounts,
+    unverifiedProfiles,
+    movements,
+    allocations,
+    summary: {
+      totalBalanceVnd,
+      countAccounts: accounts.length,
+      pendingVerifyCount
+    }
+  }, 200, corsHeaders);
+}
+
+async function handleTopupSupplierFund(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canAccessSupplierFund(actor)) {
+    return supplierFundForbiddenResponse(corsHeaders);
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const amountVnd = Math.round(Number(body?.amountVnd ?? body?.amount) || 0);
+  if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
+    return jsonResponse({ ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền nạp quỹ phải lớn hơn 0.' }, 400, corsHeaders);
+  }
+
+  const rawCode = String(body?.supplierCode || body?.supplierId || body?.code || '').trim().toUpperCase();
+  const supplierCode = cleanOpsDocId(rawCode, 48).toUpperCase();
+  const explicitAccountId = cleanOpsDocId(body?.fundAccountId || '', 96);
+  const fundAccountId = resolveSupplierFundAccountDocId(explicitAccountId, supplierCode, dataEnv);
+  if (!fundAccountId) {
+    return jsonResponse({ ok: false, error: 'MISSING_SUPPLIER_FUND', message: 'Thiếu mã NCC hoặc fundAccountId.' }, 400, corsHeaders);
+  }
+
+  const unverifiedBaseline = Object.prototype.hasOwnProperty.call(SUPPLIER_FUND_UNVERIFIED_PROFILES, supplierCode)
+    ? SUPPLIER_FUND_UNVERIFIED_PROFILES[supplierCode]
+    : null;
+  const confirmUnverifiedOverride = body?.confirmUnverifiedOverride === true;
+  const attachmentUrl = sanitizeOpsText(body?.attachmentUrl || body?.proofUrl || '', 500);
+  const note = sanitizeOpsText(body?.note || '', 400);
+  const nowIso = new Date(nowMs).toISOString();
+  const txDate = normalizeIsoDate(body?.txDate || body?.entryDate) || nowIso.slice(0, 10);
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const accDocName = fsDocName(env, OPS_COLLECTIONS.FUND_LEDGERS, fundAccountId);
+    const snapMap = await tx.batchGet([accDocName]);
+    const existing = snapMap.get(accDocName)?.exists ? snapMap.get(accDocName).data : null;
+
+    const effCode = supplierCode || cleanOpsDocId(existing?.supplierCode || existing?.supplierId || '', 48).toUpperCase();
+    const baseline = unverifiedBaseline
+      || (Object.prototype.hasOwnProperty.call(SUPPLIER_FUND_UNVERIFIED_PROFILES, effCode)
+        ? SUPPLIER_FUND_UNVERIFIED_PROFILES[effCode]
+        : null);
+
+    const verificationStatus = existing?.bankAccountVerificationStatus
+      || (baseline ? baseline.bankAccountVerificationStatus : 'VERIFIED');
+    const isUnverified = verificationStatus !== 'VERIFIED';
+
+    if (isUnverified && !confirmUnverifiedOverride) {
+      throw Object.assign(
+        new Error(`Hồ sơ ngân hàng NCC ${effCode || fundAccountId} chưa được Kế toán xác minh STK chính thức (không cho phép tự nạp).`),
+        {
+          status: 409,
+          code: 'UNVERIFIED_SUPPLIER_BANK_PROFILE',
+          payload: {
+            requiresManualVerification: true,
+            suggestionOnly: true,
+            supplierCode: effCode,
+            fundAccountId,
+            bankAccountVerificationStatus: verificationStatus
+          }
+        }
+      );
+    }
+
+    const movementId = await allocatePaddedCounterInTx(tx, env, dataEnv, 'SFM', { minDigits: 4, defaultStart: 1 });
+    const balanceBefore = Math.max(0, Math.round(Number(existing?.balanceVnd) || 0));
+    const balanceAfter = balanceBefore + amountVnd;
+    const supplierName = sanitizeOpsText(
+      body?.supplierName || existing?.supplierName || baseline?.supplierName || effCode,
+      160
+    );
+
+    const movementDoc = {
+      ledgerEntryId: movementId,
+      movementId,
+      recordKind: SUPPLIER_FUND_RECORD_KINDS.MOVEMENT,
+      dataEnv,
+      fundAccountId,
+      supplierId: effCode,
+      supplierCode: effCode,
+      supplierName,
+      direction: 'IN',
+      amountVnd,
+      amount: amountVnd,
+      balanceBeforeVnd: balanceBefore,
+      balanceAfterVnd: balanceAfter,
+      accountingImpact: 'CASHFLOW',
+      createsBankStatement: true,
+      attachmentUrl,
+      bankAccountNumber: sanitizeOpsText(body?.bankAccountNumber || existing?.bankAccountNumber || '', 64),
+      bankName: sanitizeOpsText(body?.bankName || existing?.bankName || '', 120),
+      beneficiaryName: sanitizeOpsText(body?.beneficiaryName || '', 160),
+      suggestionOnly: true,
+      unverifiedOverrideUsed: Boolean(isUnverified && confirmUnverifiedOverride),
+      txDate,
+      entryDate: txDate,
+      note,
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const nextAccountDoc = {
+      ...(existing || {}),
+      fundAccountId,
+      ledgerEntryId: fundAccountId,
+      recordKind: SUPPLIER_FUND_RECORD_KINDS.ACCOUNT,
+      dataEnv,
+      supplierId: effCode,
+      supplierCode: effCode,
+      supplierName,
+      sheetTab: existing?.sheetTab || baseline?.sheetTab || '',
+      balanceVnd: balanceAfter,
+      totalTopupVnd: Math.max(0, Math.round(Number(existing?.totalTopupVnd) || 0)) + amountVnd,
+      totalAllocatedVnd: Math.max(0, Math.round(Number(existing?.totalAllocatedVnd) || 0)),
+      bankAccountVerificationStatus: verificationStatus,
+      autoTopupAllowed: verificationStatus === 'VERIFIED',
+      bankAccountNumber: sanitizeOpsText(existing?.bankAccountNumber || body?.bankAccountNumber || '', 64),
+      bankName: sanitizeOpsText(existing?.bankName || body?.bankName || '', 120),
+      suggestionOnly: true,
+      lastMovementId: movementId,
+      updatedBy: actor.email,
+      updatedAt: nowIso,
+      createdAt: existing?.createdAt || nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, movementId, movementDoc);
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, fundAccountId, nextAccountDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'topup_supplier_fund',
+      entityType: 'supplier_fund',
+      entityId: movementId,
+      dataEnv,
+      detail: {
+        fundAccountId,
+        supplierCode: effCode,
+        amountVnd,
+        balanceAfter,
+        accountingImpact: 'CASHFLOW',
+        unverifiedOverrideUsed: movementDoc.unverifiedOverrideUsed
+      }
+    });
+
+    return { movementId, fundAccountId, balanceVnd: balanceAfter, movement: movementDoc, account: nextAccountDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    movementId: txRes.movementId,
+    fundAccountId: txRes.fundAccountId,
+    balanceVnd: txRes.balanceVnd,
+    accountingImpact: 'CASHFLOW',
+    createsBankStatement: true,
+    movement: txRes.movement,
+    account: txRes.account
+  }, 200, corsHeaders);
+}
+
+async function handleAllocateSupplierFund(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canAccessSupplierFund(actor)) {
+    return supplierFundForbiddenResponse(corsHeaders);
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const amountVnd = Math.round(Number(body?.amountVnd ?? body?.amount) || 0);
+  if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
+    return jsonResponse({ ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền phân bổ phải lớn hơn 0.' }, 400, corsHeaders);
+  }
+
+  const mode = String(body?.mode || 'ALLOCATE').trim().toUpperCase();
+  if (mode !== 'ALLOCATE' && mode !== 'REFUND_ALLOCATION') {
+    return jsonResponse({ ok: false, error: 'INVALID_ALLOCATION_MODE', message: 'mode phải là ALLOCATE hoặc REFUND_ALLOCATION.' }, 400, corsHeaders);
+  }
+
+  const supplierCode = cleanOpsDocId(String(body?.supplierCode || body?.supplierId || '').trim().toUpperCase(), 48).toUpperCase();
+  const fundAccountId = resolveSupplierFundAccountDocId(body?.fundAccountId || '', supplierCode, dataEnv);
+  if (!fundAccountId) {
+    return jsonResponse({ ok: false, error: 'MISSING_SUPPLIER_FUND', message: 'Thiếu fundAccountId hoặc supplierCode.' }, 400, corsHeaders);
+  }
+
+  const orderCode = cleanOpsDocId(String(body?.orderCode || '').trim().toUpperCase(), 48).toUpperCase();
+  const voucherNo = cleanOpsDocId(String(body?.voucherNo || '').trim().toUpperCase(), 64).toUpperCase();
+  const note = sanitizeOpsText(body?.note || '', 400);
+  const nowIso = new Date(nowMs).toISOString();
+  const entryDate = normalizeIsoDate(body?.entryDate || body?.txDate) || nowIso.slice(0, 10);
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const accDocName = fsDocName(env, OPS_COLLECTIONS.FUND_LEDGERS, fundAccountId);
+    const snapMap = await tx.batchGet([accDocName]);
+    const existing = snapMap.get(accDocName)?.exists ? snapMap.get(accDocName).data : null;
+
+    const balanceBefore = Math.max(0, Math.round(Number(existing?.balanceVnd) || 0));
+    if (mode === 'ALLOCATE' && balanceBefore < amountVnd) {
+      throw Object.assign(
+        new Error(`Số dư Quỹ NCC (${balanceBefore}đ) không đủ để phân bổ ${amountVnd}đ.`),
+        {
+          status: 400,
+          code: 'INSUFFICIENT_SUPPLIER_FUND_BALANCE',
+          payload: {
+            fundAccountId,
+            balanceVnd: balanceBefore,
+            requestedAmountVnd: amountVnd
+          }
+        }
+      );
+    }
+
+    const balanceAfter = mode === 'ALLOCATE'
+      ? (balanceBefore - amountVnd)
+      : (balanceBefore + amountVnd);
+
+    const allocationId = await allocatePaddedCounterInTx(tx, env, dataEnv, 'SFA', { minDigits: 4, defaultStart: 1 });
+    const effCode = supplierCode || cleanOpsDocId(existing?.supplierCode || existing?.supplierId || '', 48).toUpperCase();
+    const supplierName = sanitizeOpsText(body?.supplierName || existing?.supplierName || effCode, 160);
+
+    const allocationDoc = {
+      ledgerEntryId: allocationId,
+      allocationId,
+      recordKind: SUPPLIER_FUND_RECORD_KINDS.ALLOCATION,
+      dataEnv,
+      fundAccountId,
+      supplierId: effCode,
+      supplierCode: effCode,
+      supplierName,
+      orderCode,
+      voucherNo,
+      mode,
+      direction: mode === 'ALLOCATE' ? 'OUT' : 'IN',
+      amountVnd,
+      amount: amountVnd,
+      balanceBeforeVnd: balanceBefore,
+      balanceAfterVnd: balanceAfter,
+      accountingImpact: 'NON_CASH_OFFSET',
+      createsBankStatement: false,
+      entryDate,
+      note,
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const nextAllocatedTotal = mode === 'ALLOCATE'
+      ? Math.max(0, Math.round(Number(existing?.totalAllocatedVnd) || 0)) + amountVnd
+      : Math.max(0, Math.round(Number(existing?.totalAllocatedVnd) || 0) - amountVnd);
+
+    const nextAccountDoc = {
+      ...(existing || {}),
+      fundAccountId,
+      ledgerEntryId: fundAccountId,
+      recordKind: SUPPLIER_FUND_RECORD_KINDS.ACCOUNT,
+      dataEnv,
+      supplierId: effCode,
+      supplierCode: effCode,
+      supplierName,
+      balanceVnd: balanceAfter,
+      totalAllocatedVnd: nextAllocatedTotal,
+      lastAllocationId: allocationId,
+      updatedBy: actor.email,
+      updatedAt: nowIso,
+      createdAt: existing?.createdAt || nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, allocationId, allocationDoc);
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, fundAccountId, nextAccountDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'allocate_supplier_fund',
+      entityType: 'supplier_fund_allocation',
+      entityId: allocationId,
+      dataEnv,
+      detail: {
+        fundAccountId,
+        supplierCode: effCode,
+        orderCode,
+        mode,
+        amountVnd,
+        balanceAfter,
+        accountingImpact: 'NON_CASH_OFFSET',
+        createsBankStatement: false
+      }
+    });
+
+    return { allocationId, fundAccountId, balanceVnd: balanceAfter, allocation: allocationDoc, account: nextAccountDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    allocationId: txRes.allocationId,
+    fundAccountId: txRes.fundAccountId,
+    balanceVnd: txRes.balanceVnd,
+    mode,
+    accountingImpact: 'NON_CASH_OFFSET',
+    createsBankStatement: false,
+    allocation: txRes.allocation,
+    account: txRes.account
+  }, 200, corsHeaders);
+}
+
+async function handleVerifySupplierFundBank(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canVerifySupplierFundBank(actor)) {
+    return supplierFundForbiddenResponse(corsHeaders, 'Chỉ Kế toán hoặc SuperAdmin mới được xác minh STK chính thức cho Quỹ tiền NCC.');
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const supplierCode = cleanOpsDocId(String(body?.supplierCode || body?.supplierId || body?.code || '').trim().toUpperCase(), 48).toUpperCase();
+  const fundAccountId = resolveSupplierFundAccountDocId(body?.fundAccountId || '', supplierCode, dataEnv);
+  if (!fundAccountId) {
+    return jsonResponse({ ok: false, error: 'MISSING_SUPPLIER_FUND', message: 'Thiếu supplierCode hoặc fundAccountId.' }, 400, corsHeaders);
+  }
+
+  const bankAccountNumber = sanitizeOpsText(body?.bankAccountNumber || body?.accountNumber || '', 64);
+  const bankName = sanitizeOpsText(body?.bankName || '', 120);
+  const bankAccountHolder = sanitizeOpsText(body?.bankAccountHolder || body?.beneficiaryName || '', 160);
+  if (!bankAccountNumber || !bankName) {
+    return jsonResponse({ ok: false, error: 'BANK_DETAILS_REQUIRED', message: 'Bắt buộc nhập Số tài khoản và Tên ngân hàng khi xác minh.' }, 400, corsHeaders);
+  }
+
+  const baseline = Object.prototype.hasOwnProperty.call(SUPPLIER_FUND_UNVERIFIED_PROFILES, supplierCode)
+    ? SUPPLIER_FUND_UNVERIFIED_PROFILES[supplierCode]
+    : null;
+  const nowIso = new Date(nowMs).toISOString();
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const accDocName = fsDocName(env, OPS_COLLECTIONS.FUND_LEDGERS, fundAccountId);
+    const snapMap = await tx.batchGet([accDocName]);
+    const existing = snapMap.get(accDocName)?.exists ? snapMap.get(accDocName).data : null;
+    const effCode = supplierCode || cleanOpsDocId(existing?.supplierCode || existing?.supplierId || '', 48).toUpperCase();
+
+    const nextAccountDoc = {
+      ...(existing || {}),
+      fundAccountId,
+      ledgerEntryId: fundAccountId,
+      recordKind: SUPPLIER_FUND_RECORD_KINDS.ACCOUNT,
+      dataEnv,
+      supplierId: effCode,
+      supplierCode: effCode,
+      supplierName: sanitizeOpsText(body?.supplierName || existing?.supplierName || baseline?.supplierName || effCode, 160),
+      sheetTab: existing?.sheetTab || baseline?.sheetTab || '',
+      balanceVnd: Math.max(0, Math.round(Number(existing?.balanceVnd) || 0)),
+      bankAccountNumber,
+      bankName,
+      bankAccountHolder,
+      bankAccountVerificationStatus: 'VERIFIED',
+      autoTopupAllowed: true,
+      suggestionOnly: true,
+      verifiedBy: actor.email,
+      verifiedByName: actor.name,
+      verifiedAt: nowIso,
+      updatedBy: actor.email,
+      updatedAt: nowIso,
+      createdAt: existing?.createdAt || nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, fundAccountId, nextAccountDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'verify_supplier_fund_bank',
+      entityType: 'supplier_fund_bank',
+      entityId: fundAccountId,
+      dataEnv,
+      detail: { fundAccountId, supplierCode: effCode, bankName, bankAccountNumber }
+    });
+    return { account: nextAccountDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    fundAccountId,
+    supplierCode: txRes.account.supplierCode,
+    bankAccountVerificationStatus: 'VERIFIED',
+    autoTopupAllowed: true,
+    account: txRes.account
+  }, 200, corsHeaders);
+}
+
+async function handleListSupplierVouchers(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const canViewFinancial = canAccessSupplierFund(actor);
+  const filterSupplierId = cleanOpsDocId(String(body?.supplierId || body?.supplierCode || '').trim().toUpperCase(), 48).toUpperCase();
+  const filterStatus = String(body?.status || '').trim().toUpperCase();
+  const q = sanitizeOpsText(body?.q || '', 120).toLowerCase();
+
+  const allDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.SUPPLIER_COMMITS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  ).catch(() => []);
+
+  const vouchers = [];
+  for (const row of (Array.isArray(allDocs) ? allDocs : [])) {
+    const d = row?.data || {};
+    const isVoucherDoc = d.recordKind === SUPPLIER_FUND_RECORD_KINDS.VOUCHER_ITEM || String(row.id || '').startsWith('SVCH__');
+    if (!isVoucherDoc) continue;
+    const docEnv = d.dataEnv ? (d.dataEnv === 'live' ? 'live' : 'pilot') : dataEnv;
+    if (docEnv !== dataEnv) continue;
+
+    const item = maskSupplierVoucherForActor({ ...d, voucherKey: d.voucherKey || row.id }, actor, nowMs);
+    if (filterSupplierId && String(item.supplierId || '').toUpperCase() !== filterSupplierId) continue;
+    if (filterStatus && item.status !== filterStatus) continue;
+
+    if (!canViewFinancial) {
+      const isAvail = item.status === SUPPLIER_VOUCHER_STATUSES.AVAILABLE;
+      const isOwnHold = item.status === SUPPLIER_VOUCHER_STATUSES.HELD_24H && (
+        (actor?.email && String(item.heldByEmail || '').toLowerCase() === String(actor.email).toLowerCase())
+        || (actor?.uid && String(d.heldByUid || '') === String(actor.uid))
+      );
+      if (!isAvail && !isOwnHold) continue;
+    }
+
+    if (q) {
+      const hay = `${item.voucherCode} ${item.displayLabel} ${item.supplierName} ${item.heldByOrderCode || ''} ${item.issuedToOrderCode || ''}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+
+    vouchers.push(item);
+  }
+
+  vouchers.sort((a, b) => String(a.voucherKey || '').localeCompare(String(b.voucherKey || '')));
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    salesMaskedView: !canViewFinancial,
+    totalCount: vouchers.length,
+    vouchers
+  }, 200, corsHeaders);
+}
+
+async function handleImportSupplierVouchers(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canAccessSupplierFund(actor)) {
+    return supplierFundForbiddenResponse(corsHeaders, 'Chỉ Kế toán / Quản lý / SuperAdmin mới được nhập Kho Voucher NCC.');
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const supplierId = cleanOpsDocId(String(body?.supplierId || body?.supplierCode || '').trim().toUpperCase(), 48).toUpperCase();
+  const supplierName = sanitizeOpsText(body?.supplierName || supplierId, 160);
+  const rawCodes = Array.isArray(body?.codes) ? body.codes : [];
+  if (!supplierId || !rawCodes.length) {
+    return jsonResponse({ ok: false, error: 'INVALID_VOUCHER_IMPORT', message: 'Bắt buộc có supplierId và danh sách mã codes[].' }, 400, corsHeaders);
+  }
+
+  const defaultPurchasePrice = body?.purchasePriceVnd !== undefined && body?.purchasePriceVnd !== null && body?.purchasePriceVnd !== ''
+    ? Math.max(0, Math.round(Number(body.purchasePriceVnd) || 0))
+    : null;
+  const defaultNetCost = body?.netCostVnd !== undefined && body?.netCostVnd !== null && body?.netCostVnd !== ''
+    ? Math.max(0, Math.round(Number(body.netCostVnd) || 0))
+    : defaultPurchasePrice;
+  const defaultExpiryDate = normalizeIsoDate(body?.expiryDate);
+  const nowIso = new Date(nowMs).toISOString();
+
+  const prepared = [];
+  const seenInBatch = new Set();
+  const duplicateKeys = [];
+
+  for (const entry of rawCodes) {
+    const isObj = entry && typeof entry === 'object';
+    const rawCode = isObj ? (entry.code ?? entry.voucherCode ?? entry.rawCode ?? '') : entry;
+    const normCode = normalizeSupplierVoucherCode(rawCode);
+    if (!normCode) continue;
+    const voucherKey = buildSupplierVoucherKey(supplierId, normCode);
+    if (!voucherKey) continue;
+    if (seenInBatch.has(voucherKey)) {
+      if (!duplicateKeys.includes(voucherKey)) duplicateKeys.push(voucherKey);
+      continue;
+    }
+    seenInBatch.add(voucherKey);
+    const hasEntryPurchase = isObj && entry.purchasePriceVnd !== undefined && entry.purchasePriceVnd !== null;
+    const hasEntryNet = isObj && entry.netCostVnd !== undefined && entry.netCostVnd !== null;
+    const pPrice = hasEntryPurchase
+      ? Math.max(0, Math.round(Number(entry.purchasePriceVnd) || 0))
+      : defaultPurchasePrice;
+    const nCost = hasEntryNet
+      ? Math.max(0, Math.round(Number(entry.netCostVnd) || 0))
+      : (defaultNetCost !== null ? defaultNetCost : pPrice);
+    prepared.push({
+      voucherKey,
+      recordKind: SUPPLIER_FUND_RECORD_KINDS.VOUCHER_ITEM,
+      dataEnv,
+      supplierId,
+      supplierCode: supplierId,
+      supplierName,
+      voucherCode: normCode,
+      rawCode: normCode,
+      displayLabel: formatSupplierVoucherDisplay(normCode, supplierName),
+      status: SUPPLIER_VOUCHER_STATUSES.AVAILABLE,
+      purchasePriceVnd: pPrice,
+      netCostVnd: nCost,
+      expiryDate: normalizeIsoDate(isObj ? entry.expiryDate : '') || defaultExpiryDate,
+      heldByOrderCode: '',
+      heldByEmail: '',
+      heldByUid: '',
+      holdStartedAt: '',
+      holdExpiresAt: '',
+      holdExpiresAtMs: 0,
+      holdExtendCount: 0,
+      issuedToOrderCode: '',
+      sentToSupplierAt: '',
+      issuedHistory: [],
+      note: sanitizeOpsText(isObj ? (entry.note || '') : (body?.note || ''), 300),
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+  }
+
+  if (!prepared.length) {
+    return jsonResponse({ ok: false, error: 'NO_VALID_VOUCHER_CODES', message: 'Không có mã Voucher hợp lệ để nhập.' }, 400, corsHeaders);
+  }
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docNames = prepared.map((p) => fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, p.voucherKey));
+    const existingMap = await tx.batchGet(docNames);
+    const imported = [];
+    const txDuplicates = [...duplicateKeys];
+
+    for (const item of prepared) {
+      const snap = existingMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, item.voucherKey));
+      if (snap?.exists) {
+        if (!txDuplicates.includes(item.voucherKey)) txDuplicates.push(item.voucherKey);
+        continue;
+      }
+      tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, item.voucherKey, item);
+      imported.push(item);
+    }
+
+    if (imported.length > 0) {
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'import_supplier_vouchers',
+        entityType: 'supplier_voucher_batch',
+        entityId: `${supplierId}_${nowMs}`,
+        dataEnv,
+        detail: {
+          supplierId,
+          importedCount: imported.length,
+          duplicateCount: txDuplicates.length
+        }
+      });
+    }
+    return { imported, duplicateKeys: txDuplicates };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    importedCount: txRes.imported.length,
+    duplicateKeys: txRes.duplicateKeys,
+    vouchers: txRes.imported
+  }, 200, corsHeaders);
+}
+
+function resolveRequestedVoucherKey(body = {}) {
+  const explicit = cleanOpsDocId(String(body?.voucherKey || '').trim(), 128);
+  if (explicit) return explicit;
+  const sup = String(body?.supplierId || body?.supplierCode || '').trim().toUpperCase();
+  const code = normalizeSupplierVoucherCode(body?.voucherCode ?? body?.code ?? '');
+  return buildSupplierVoucherKey(sup, code);
+}
+
+async function handleHoldSupplierVoucher(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const voucherKey = resolveRequestedVoucherKey(body);
+  const orderCode = cleanOpsDocId(String(body?.orderCode || '').trim().toUpperCase(), 48).toUpperCase();
+  if (!voucherKey || !orderCode) {
+    return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_OR_ORDER', message: 'Bắt buộc cung cấp voucherKey và orderCode.' }, 400, corsHeaders);
+  }
+
+  const holdHours = Math.max(1, Math.min(72, Number(body?.holdHours) || 24));
+  const holdDurationMs = body?.holdHours ? holdHours * 3600 * 1000 : SUPPLIER_VOUCHER_HOLD_TTL_MS;
+  const nowIso = new Date(nowMs).toISOString();
+  const holdDocId = cleanOpsDocId(`SVHOLD__${voucherKey}`, 140);
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const voucherDocName = fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, voucherKey);
+    const holdDocName = fsDocName(env, OPS_COLLECTIONS.VOUCHER_HOLDS, holdDocId);
+    const snapMap = await tx.batchGet([voucherDocName, holdDocName]);
+
+    const voucherSnap = snapMap.get(voucherDocName);
+    if (!voucherSnap?.exists || !voucherSnap.data) {
+      throw Object.assign(new Error('Không tìm thấy mã Voucher NCC.'), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+    }
+    const voucher = { ...voucherSnap.data, voucherKey: voucherSnap.data.voucherKey || voucherKey };
+    const holdSnap = snapMap.get(holdDocName);
+    const holdDoc = holdSnap?.exists && holdSnap.data ? holdSnap.data : null;
+
+    const status = String(voucher.status || SUPPLIER_VOUCHER_STATUSES.AVAILABLE).trim().toUpperCase();
+    if (
+      status === SUPPLIER_VOUCHER_STATUSES.ISSUED
+      || status === SUPPLIER_VOUCHER_STATUSES.USED
+      || Boolean(String(voucher.issuedToOrderCode || '').trim())
+      || Boolean(voucher.sentToSupplierAt)
+    ) {
+      throw Object.assign(
+        new Error('Mã Voucher đã được cấp hoặc đã sử dụng, không thể giữ chỗ lại.'),
+        {
+          status: 409,
+          code: 'VOUCHER_ALREADY_ISSUED_OR_USED',
+          payload: { voucherKey, status, issuedToOrderCode: voucher.issuedToOrderCode || '' }
+        }
+      );
+    }
+    if (status === SUPPLIER_VOUCHER_STATUSES.EXPIRED || status === SUPPLIER_VOUCHER_STATUSES.CANCELLED) {
+      throw Object.assign(new Error('Mã Voucher không còn khả dụng.'), { status: 409, code: 'VOUCHER_UNAVAILABLE' });
+    }
+
+    const activeHoldRecord = (status === SUPPLIER_VOUCHER_STATUSES.HELD_24H || (holdDoc && String(holdDoc.status || '').toUpperCase() === 'ACTIVE'));
+    const existingHolderOrder = String(voucher.heldByOrderCode || holdDoc?.orderCode || '').trim().toUpperCase();
+    let autoReleasedFromOrder = '';
+
+    if (activeHoldRecord && existingHolderOrder) {
+      const mergedForExpiryCheck = {
+        ...voucher,
+        status: SUPPLIER_VOUCHER_STATUSES.HELD_24H,
+        holdExpiresAtMs: Number(voucher.holdExpiresAtMs || holdDoc?.holdExpiresAtMs || 0),
+        holdExpiresAt: voucher.holdExpiresAt || holdDoc?.holdExpiresAt || ''
+      };
+      const autoReleasable = canAutoReleaseSupplierVoucher(mergedForExpiryCheck, nowMs);
+      if (existingHolderOrder !== orderCode && !autoReleasable) {
+        throw Object.assign(
+          new Error(`Mã Voucher đang được giữ chỗ 24h cho đơn ${existingHolderOrder}.`),
+          {
+            status: 409,
+            code: 'VOUCHER_ALREADY_HELD',
+            payload: {
+              voucherKey,
+              heldByOrderCode: existingHolderOrder,
+              holdExpiresAt: mergedForExpiryCheck.holdExpiresAt || ''
+            }
+          }
+        );
+      }
+      if (existingHolderOrder !== orderCode && autoReleasable) {
+        autoReleasedFromOrder = existingHolderOrder;
+      }
+    }
+
+    const holdExpiresAtMs = nowMs + holdDurationMs;
+    const holdExpiresAt = new Date(holdExpiresAtMs).toISOString();
+    const dataEnv = voucher.dataEnv === 'live' ? 'live' : 'pilot';
+
+    const nextHoldDoc = {
+      holdId: holdDocId,
+      voucherKey,
+      dataEnv,
+      orderCode,
+      supplierId: voucher.supplierId || voucher.supplierCode || '',
+      status: 'ACTIVE',
+      heldByEmail: actor.email,
+      heldByUid: actor.uid,
+      heldByName: actor.name,
+      holdStartedAt: nowIso,
+      holdExpiresAt,
+      holdExpiresAtMs,
+      autoReleasedFromOrder,
+      updatedAt: nowIso
+    };
+
+    const nextVoucherDoc = {
+      ...voucher,
+      status: SUPPLIER_VOUCHER_STATUSES.HELD_24H,
+      heldByOrderCode: orderCode,
+      heldByEmail: actor.email,
+      heldByUid: actor.uid,
+      heldByName: actor.name,
+      holdStartedAt: nowIso,
+      holdExpiresAt,
+      holdExpiresAtMs,
+      holdExtendCount: autoReleasedFromOrder ? 0 : Math.max(0, Math.floor(Number(voucher.holdExtendCount) || 0)),
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.VOUCHER_HOLDS, holdDocId, nextHoldDoc);
+    tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, voucherKey, nextVoucherDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'hold_supplier_voucher',
+      entityType: 'supplier_voucher',
+      entityId: voucherKey,
+      dataEnv,
+      detail: {
+        voucherKey,
+        orderCode,
+        holdExpiresAt,
+        autoReleasedFromOrder
+      }
+    });
+
+    return { voucherKey, holdExpiresAt, holdExpiresAtMs, heldByOrderCode: orderCode, autoReleasedFromOrder, voucher: nextVoucherDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    voucherKey: txRes.voucherKey,
+    status: SUPPLIER_VOUCHER_STATUSES.HELD_24H,
+    holdExpiresAt: txRes.holdExpiresAt,
+    holdExpiresAtMs: txRes.holdExpiresAtMs,
+    heldByOrderCode: txRes.heldByOrderCode,
+    autoReleasedFromOrder: txRes.autoReleasedFromOrder,
+    voucher: maskSupplierVoucherForActor(txRes.voucher, actor, nowMs)
+  }, 200, corsHeaders);
+}
+
+async function handleExtendSupplierVoucherHold(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const voucherKey = resolveRequestedVoucherKey(body);
+  if (!voucherKey) {
+    return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_KEY', message: 'Thiếu voucherKey.' }, 400, corsHeaders);
+  }
+  const extendHours = Math.max(1, Math.min(72, Number(body?.extendHours) || 24));
+  const extendMs = extendHours * 3600 * 1000;
+  const nowIso = new Date(nowMs).toISOString();
+  const holdDocId = cleanOpsDocId(`SVHOLD__${voucherKey}`, 140);
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const voucherDocName = fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, voucherKey);
+    const holdDocName = fsDocName(env, OPS_COLLECTIONS.VOUCHER_HOLDS, holdDocId);
+    const snapMap = await tx.batchGet([voucherDocName, holdDocName]);
+
+    const voucherSnap = snapMap.get(voucherDocName);
+    if (!voucherSnap?.exists || !voucherSnap.data) {
+      throw Object.assign(new Error('Không tìm thấy mã Voucher NCC.'), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+    }
+    const voucher = { ...voucherSnap.data, voucherKey: voucherSnap.data.voucherKey || voucherKey };
+    const status = String(voucher.status || '').trim().toUpperCase();
+    if (
+      status === SUPPLIER_VOUCHER_STATUSES.ISSUED
+      || status === SUPPLIER_VOUCHER_STATUSES.USED
+      || Boolean(String(voucher.issuedToOrderCode || '').trim())
+      || Boolean(voucher.sentToSupplierAt)
+    ) {
+      throw Object.assign(
+        new Error('Mã Voucher đã cấp hoặc đã sử dụng, không thể gia hạn giữ chỗ.'),
+        { status: 409, code: 'VOUCHER_ALREADY_ISSUED_OR_USED' }
+      );
+    }
+    if (status !== SUPPLIER_VOUCHER_STATUSES.HELD_24H) {
+      throw Object.assign(new Error('Chỉ được gia hạn khi Voucher đang ở trạng thái HELD_24H.'), { status: 409, code: 'VOUCHER_NOT_HELD' });
+    }
+    if (!canAccessSupplierFund(actor) && voucher.heldByEmail && String(voucher.heldByEmail).toLowerCase() !== String(actor.email || '').toLowerCase()) {
+      throw Object.assign(new Error('Chỉ người đang giữ mã hoặc Kế toán/Quản lý mới được gia hạn.'), { status: 403, code: 'VOUCHER_HOLD_FORBIDDEN' });
+    }
+
+    const baseExpMs = Math.max(nowMs, Number(voucher.holdExpiresAtMs) || nowMs);
+    const holdExpiresAtMs = baseExpMs + extendMs;
+    const holdExpiresAt = new Date(holdExpiresAtMs).toISOString();
+    const holdExtendCount = Math.max(0, Math.floor(Number(voucher.holdExtendCount) || 0)) + 1;
+    const dataEnv = voucher.dataEnv === 'live' ? 'live' : 'pilot';
+
+    const existingHold = snapMap.get(holdDocName)?.exists ? snapMap.get(holdDocName).data : {};
+    const nextHoldDoc = {
+      ...existingHold,
+      holdId: holdDocId,
+      voucherKey,
+      dataEnv,
+      orderCode: voucher.heldByOrderCode || existingHold.orderCode || '',
+      status: 'ACTIVE',
+      holdExpiresAt,
+      holdExpiresAtMs,
+      holdExtendCount,
+      extendedBy: actor.email,
+      extendedAt: nowIso,
+      updatedAt: nowIso
+    };
+    const nextVoucherDoc = {
+      ...voucher,
+      holdExpiresAt,
+      holdExpiresAtMs,
+      holdExtendCount,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.VOUCHER_HOLDS, holdDocId, nextHoldDoc);
+    tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, voucherKey, nextVoucherDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'extend_supplier_voucher_hold',
+      entityType: 'supplier_voucher',
+      entityId: voucherKey,
+      dataEnv,
+      detail: {
+        voucherKey,
+        orderCode: voucher.heldByOrderCode || '',
+        extendHours,
+        holdExpiresAt,
+        holdExtendCount
+      }
+    });
+
+    return { voucherKey, holdExpiresAt, holdExpiresAtMs, holdExtendCount, heldByOrderCode: voucher.heldByOrderCode || '', voucher: nextVoucherDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    voucherKey: txRes.voucherKey,
+    status: SUPPLIER_VOUCHER_STATUSES.HELD_24H,
+    holdExpiresAt: txRes.holdExpiresAt,
+    holdExpiresAtMs: txRes.holdExpiresAtMs,
+    holdExtendCount: txRes.holdExtendCount,
+    heldByOrderCode: txRes.heldByOrderCode,
+    voucher: maskSupplierVoucherForActor(txRes.voucher, actor, nowMs)
+  }, 200, corsHeaders);
+}
+
+async function handleReleaseSupplierVoucherHold(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const voucherKey = resolveRequestedVoucherKey(body);
+  if (!voucherKey) {
+    return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_KEY', message: 'Thiếu voucherKey.' }, 400, corsHeaders);
+  }
+  const nowIso = new Date(nowMs).toISOString();
+  const holdDocId = cleanOpsDocId(`SVHOLD__${voucherKey}`, 140);
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const voucherDocName = fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, voucherKey);
+    const holdDocName = fsDocName(env, OPS_COLLECTIONS.VOUCHER_HOLDS, holdDocId);
+    const snapMap = await tx.batchGet([voucherDocName, holdDocName]);
+
+    const voucherSnap = snapMap.get(voucherDocName);
+    if (!voucherSnap?.exists || !voucherSnap.data) {
+      throw Object.assign(new Error('Không tìm thấy mã Voucher NCC.'), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+    }
+    const voucher = { ...voucherSnap.data, voucherKey: voucherSnap.data.voucherKey || voucherKey };
+    const status = String(voucher.status || '').trim().toUpperCase();
+
+    if (
+      status === SUPPLIER_VOUCHER_STATUSES.ISSUED
+      || status === SUPPLIER_VOUCHER_STATUSES.USED
+      || Boolean(String(voucher.issuedToOrderCode || '').trim())
+      || Boolean(voucher.sentToSupplierAt)
+    ) {
+      throw Object.assign(
+        new Error('Chặn cứng: không được nhả mã Voucher đã cấp chính thức, đã sử dụng hoặc đã gửi NCC.'),
+        {
+          status: 409,
+          code: 'VOUCHER_ALREADY_ISSUED_OR_USED',
+          payload: { voucherKey, status, issuedToOrderCode: voucher.issuedToOrderCode || '', sentToSupplierAt: voucher.sentToSupplierAt || '' }
+        }
+      );
+    }
+
+    if (!canAccessSupplierFund(actor) && voucher.heldByEmail && String(voucher.heldByEmail).toLowerCase() !== String(actor.email || '').toLowerCase()) {
+      throw Object.assign(new Error('Chỉ người đang giữ mã hoặc Kế toán/Quản lý mới được nhả giữ chỗ.'), { status: 403, code: 'VOUCHER_HOLD_FORBIDDEN' });
+    }
+
+    const dataEnv = voucher.dataEnv === 'live' ? 'live' : 'pilot';
+    const prevOrder = String(voucher.heldByOrderCode || '');
+    const nextVoucherDoc = {
+      ...voucher,
+      status: SUPPLIER_VOUCHER_STATUSES.AVAILABLE,
+      heldByOrderCode: '',
+      heldByEmail: '',
+      heldByUid: '',
+      heldByName: '',
+      holdStartedAt: '',
+      holdExpiresAt: '',
+      holdExpiresAtMs: 0,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const existingHold = snapMap.get(holdDocName)?.exists ? snapMap.get(holdDocName).data : {};
+    tx.set(OPS_COLLECTIONS.VOUCHER_HOLDS, holdDocId, {
+      ...existingHold,
+      holdId: holdDocId,
+      voucherKey,
+      dataEnv,
+      status: 'RELEASED',
+      releasedBy: actor.email,
+      releasedAt: nowIso,
+      updatedAt: nowIso
+    });
+    tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, voucherKey, nextVoucherDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'release_supplier_voucher_hold',
+      entityType: 'supplier_voucher',
+      entityId: voucherKey,
+      dataEnv,
+      detail: { voucherKey, previousOrderCode: prevOrder }
+    });
+
+    return { voucherKey, voucher: nextVoucherDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    voucherKey: txRes.voucherKey,
+    status: SUPPLIER_VOUCHER_STATUSES.AVAILABLE,
+    released: true,
+    voucher: maskSupplierVoucherForActor(txRes.voucher, actor, nowMs)
+  }, 200, corsHeaders);
+}
+
+async function handleIssueSupplierVoucher(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const voucherKey = resolveRequestedVoucherKey(body);
+  const orderCode = cleanOpsDocId(String(body?.orderCode || '').trim().toUpperCase(), 48).toUpperCase();
+  if (!voucherKey || !orderCode) {
+    return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_OR_ORDER', message: 'Bắt buộc cung cấp voucherKey và orderCode.' }, 400, corsHeaders);
+  }
+  const nowIso = new Date(nowMs).toISOString();
+  const sentToSupplierAt = sanitizeOpsText(body?.sentToSupplierAt || nowIso, 64) || nowIso;
+  const note = sanitizeOpsText(body?.note || '', 300);
+  const holdDocId = cleanOpsDocId(`SVHOLD__${voucherKey}`, 140);
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const voucherDocName = fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, voucherKey);
+    const holdDocName = fsDocName(env, OPS_COLLECTIONS.VOUCHER_HOLDS, holdDocId);
+    const snapMap = await tx.batchGet([voucherDocName, holdDocName]);
+
+    const voucherSnap = snapMap.get(voucherDocName);
+    if (!voucherSnap?.exists || !voucherSnap.data) {
+      throw Object.assign(new Error('Không tìm thấy mã Voucher NCC.'), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+    }
+    const voucher = { ...voucherSnap.data, voucherKey: voucherSnap.data.voucherKey || voucherKey };
+    const status = String(voucher.status || '').trim().toUpperCase();
+    if (
+      status === SUPPLIER_VOUCHER_STATUSES.ISSUED
+      || status === SUPPLIER_VOUCHER_STATUSES.USED
+      || Boolean(String(voucher.issuedToOrderCode || '').trim())
+    ) {
+      throw Object.assign(
+        new Error('Mã Voucher đã được cấp chính thức hoặc đã sử dụng.'),
+        { status: 409, code: 'VOUCHER_ALREADY_ISSUED_OR_USED', payload: { voucherKey, issuedToOrderCode: voucher.issuedToOrderCode || '' } }
+      );
+    }
+
+    if (
+      status === SUPPLIER_VOUCHER_STATUSES.HELD_24H
+      && voucher.heldByOrderCode
+      && String(voucher.heldByOrderCode).toUpperCase() !== orderCode
+      && !canAutoReleaseSupplierVoucher(voucher, nowMs)
+    ) {
+      throw Object.assign(
+        new Error(`Mã Voucher đang được giữ 24h cho đơn khác (${voucher.heldByOrderCode}).`),
+        { status: 409, code: 'VOUCHER_ALREADY_HELD', payload: { voucherKey, heldByOrderCode: voucher.heldByOrderCode } }
+      );
+    }
+
+    const dataEnv = voucher.dataEnv === 'live' ? 'live' : 'pilot';
+    const prevHistory = Array.isArray(voucher.issuedHistory) ? voucher.issuedHistory : [];
+    const nextHistory = [
+      ...prevHistory,
+      {
+        orderCode,
+        issuedAt: nowIso,
+        sentToSupplierAt,
+        issuedBy: actor.email,
+        note
+      }
+    ];
+
+    const nextVoucherDoc = {
+      ...voucher,
+      status: SUPPLIER_VOUCHER_STATUSES.ISSUED,
+      issuedToOrderCode: orderCode,
+      sentToSupplierAt,
+      issuedAt: nowIso,
+      issuedBy: actor.email,
+      issuedByName: actor.name,
+      autoReleaseLocked: true,
+      issuedHistory: nextHistory,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const existingHold = snapMap.get(holdDocName)?.exists ? snapMap.get(holdDocName).data : {};
+    tx.set(OPS_COLLECTIONS.VOUCHER_HOLDS, holdDocId, {
+      ...existingHold,
+      holdId: holdDocId,
+      voucherKey,
+      dataEnv,
+      orderCode,
+      status: 'ISSUED',
+      issuedToOrderCode: orderCode,
+      sentToSupplierAt,
+      updatedAt: nowIso
+    });
+    tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, voucherKey, nextVoucherDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'issue_supplier_voucher',
+      entityType: 'supplier_voucher',
+      entityId: voucherKey,
+      dataEnv,
+      detail: { voucherKey, orderCode, sentToSupplierAt }
+    });
+
+    return { voucherKey, orderCode, sentToSupplierAt, voucher: nextVoucherDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    voucherKey: txRes.voucherKey,
+    status: SUPPLIER_VOUCHER_STATUSES.ISSUED,
+    issuedToOrderCode: txRes.orderCode,
+    sentToSupplierAt: txRes.sentToSupplierAt,
+    autoReleaseLocked: true,
+    voucher: maskSupplierVoucherForActor(txRes.voucher, actor, nowMs)
+  }, 200, corsHeaders);
+}
+
+async function handleListCommitPoolContracts(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canAccessSupplierFund(actor)) {
+    return supplierFundForbiddenResponse(corsHeaders);
+  }
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const allDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.SUPPLIER_COMMITS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  ).catch(() => []);
+
+  const contracts = [];
+  const contributions = [];
+  const contribByContract = new Map();
+
+  for (const row of (Array.isArray(allDocs) ? allDocs : [])) {
+    const d = row?.data || {};
+    const kind = String(d.recordKind || '').trim().toUpperCase();
+    if (kind !== SUPPLIER_FUND_RECORD_KINDS.COMMIT_CONTRACT && kind !== SUPPLIER_FUND_RECORD_KINDS.COMMIT_CONTRIBUTION) {
+      continue;
+    }
+    const docEnv = d.dataEnv ? (d.dataEnv === 'live' ? 'live' : 'pilot') : dataEnv;
+    if (docEnv !== dataEnv) continue;
+
+    if (kind === SUPPLIER_FUND_RECORD_KINDS.COMMIT_CONTRACT) {
+      contracts.push({ ...d, contractId: String(d.contractId || row.id || '') });
+    } else {
+      const c = { ...d, contributionId: String(d.contributionId || row.id || '') };
+      contributions.push(c);
+      const cid = String(c.contractId || '');
+      if (cid) {
+        if (!contribByContract.has(cid)) contribByContract.set(cid, []);
+        contribByContract.get(cid).push(c);
+      }
+    }
+  }
+
+  const enrichedContracts = contracts.map((ct) => {
+    const list = contribByContract.get(ct.contractId) || [];
+    let companyCashflowTotalVnd = 0;
+    let directToSupplierTotalVnd = 0;
+    let refundedVnd = 0;
+    let offsetVnd = 0;
+    let forfeitedVnd = 0;
+    let totalContributedVnd = 0;
+    for (const item of list) {
+      const amt = Math.max(0, Math.round(Number(item.amountVnd ?? item.amount) || 0));
+      const st = String(item.settlementType || 'CONTRIBUTE').toUpperCase();
+      if (st === 'CONTRIBUTE') {
+        totalContributedVnd += amt;
+        companyCashflowTotalVnd += Math.max(0, Math.round(Number(item.companyCashflowVnd) || 0));
+        if (String(item.contributionMode || '').toUpperCase() === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER) {
+          directToSupplierTotalVnd += amt;
+        }
+      } else if (st === 'PARTIAL_REFUND') {
+        refundedVnd += amt;
+      } else if (st === 'OFFSET_BOOKING') {
+        offsetVnd += amt;
+      } else if (st === 'NON_REFUNDABLE_FORFEITED') {
+        forfeitedVnd += amt;
+      }
+    }
+    return {
+      ...ct,
+      contributionsCount: list.length,
+      totalContributedVnd,
+      companyCashflowTotalVnd,
+      directToSupplierTotalVnd,
+      refundedVnd,
+      offsetVnd,
+      forfeitedVnd,
+      remainingCommitVnd: Math.max(0, totalContributedVnd - refundedVnd - offsetVnd - forfeitedVnd),
+      sheetPlanB: COMMIT_POOL_SHEET_PLAN_B
+    };
+  });
+
+  enrichedContracts.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+  contributions.sort((a, b) => String(b.createdAt || b.txDate || '').localeCompare(String(a.createdAt || a.txDate || '')));
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    contracts: enrichedContracts,
+    contributions,
+    sheetPlanB: COMMIT_POOL_SHEET_PLAN_B
+  }, 200, corsHeaders);
+}
+
+async function handleSaveCommitPoolContract(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canAccessSupplierFund(actor)) {
+    return supplierFundForbiddenResponse(corsHeaders);
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const supplierCode = cleanOpsDocId(String(body?.supplierCode || body?.supplierId || '').trim().toUpperCase(), 48).toUpperCase();
+  const supplierName = sanitizeOpsText(body?.supplierName || supplierCode, 160);
+  const contractName = sanitizeOpsText(body?.contractName || body?.title || '', 200);
+  if ((!supplierCode && !supplierName) || !contractName) {
+    return jsonResponse({ ok: false, error: 'INVALID_COMMIT_CONTRACT', message: 'Bắt buộc có NCC và tên Hợp đồng Commit.' }, 400, corsHeaders);
+  }
+
+  const totalCommitVnd = Math.max(0, Math.round(Number(body?.totalCommitVnd ?? body?.targetAmountVnd) || 0));
+  const rawOutcome = String(body?.settlementOutcome || COMMIT_POOL_SETTLEMENT_OUTCOMES.ACTIVE).trim().toUpperCase();
+  const settlementOutcome = Object.values(COMMIT_POOL_SETTLEMENT_OUTCOMES).includes(rawOutcome)
+    ? rawOutcome
+    : COMMIT_POOL_SETTLEMENT_OUTCOMES.ACTIVE;
+  const partners = Array.isArray(body?.partners)
+    ? body.partners.map((p) => (typeof p === 'string'
+        ? { partnerName: sanitizeOpsText(p, 120) }
+        : {
+            partnerName: sanitizeOpsText(p?.partnerName || p?.name || '', 120),
+            committedVnd: Math.max(0, Math.round(Number(p?.committedVnd ?? p?.amountVnd) || 0))
+          })).filter((p) => p.partnerName)
+    : [];
+  const nowIso = new Date(nowMs).toISOString();
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    let contractId = cleanOpsDocId(String(body?.contractId || '').trim(), 96);
+    if (!contractId) {
+      const seqCode = await allocatePaddedCounterInTx(tx, env, dataEnv, 'CPC', { minDigits: 4, defaultStart: 1 });
+      contractId = cleanOpsDocId(`CPC__${supplierCode || 'NCC'}__${seqCode}`, 96);
+    }
+    const docName = fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, contractId);
+    const snapMap = await tx.batchGet([docName]);
+    const existing = snapMap.get(docName)?.exists ? snapMap.get(docName).data : null;
+
+    const contractDoc = {
+      ...(existing || {}),
+      contractId,
+      recordKind: SUPPLIER_FUND_RECORD_KINDS.COMMIT_CONTRACT,
+      dataEnv,
+      supplierId: supplierCode || existing?.supplierId || '',
+      supplierCode: supplierCode || existing?.supplierCode || '',
+      supplierName,
+      contractName,
+      totalCommitVnd,
+      validFrom: normalizeIsoDate(body?.validFrom) || existing?.validFrom || '',
+      validTo: normalizeIsoDate(body?.validTo) || existing?.validTo || '',
+      partners: partners.length ? partners : (Array.isArray(existing?.partners) ? existing.partners : []),
+      settlementOutcome,
+      sheetPlanB: COMMIT_POOL_SHEET_PLAN_B,
+      note: sanitizeOpsText(body?.note !== undefined ? body.note : (existing?.note || ''), 500),
+      updatedBy: actor.email,
+      updatedAt: nowIso,
+      createdBy: existing?.createdBy || actor.email,
+      createdAt: existing?.createdAt || nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, contractId, contractDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_commit_pool_contract',
+      entityType: 'commit_pool_contract',
+      entityId: contractId,
+      dataEnv,
+      detail: { contractId, supplierCode, contractName, totalCommitVnd, settlementOutcome }
+    });
+    return { contractId, contract: contractDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    contractId: txRes.contractId,
+    contract: txRes.contract,
+    sheetPlanB: COMMIT_POOL_SHEET_PLAN_B
+  }, 200, corsHeaders);
+}
+
+async function handleRecordCommitPoolContribution(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canAccessSupplierFund(actor)) {
+    return supplierFundForbiddenResponse(corsHeaders);
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const contractId = cleanOpsDocId(String(body?.contractId || '').trim(), 96);
+  const partnerName = sanitizeOpsText(body?.partnerName || body?.partner || '', 120);
+  const amountVnd = Math.round(Number(body?.amountVnd ?? body?.amount) || 0);
+  if (!contractId || !partnerName || !Number.isFinite(amountVnd) || amountVnd <= 0) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_COMMIT_CONTRIBUTION', message: 'Bắt buộc có contractId, partnerName và amountVnd > 0.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const rawMode = String(body?.contributionMode || COMMIT_POOL_CONTRIBUTION_MODES.VIA_COMPANY_BANK).trim().toUpperCase();
+  const contributionMode = rawMode === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER
+    ? COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER
+    : COMMIT_POOL_CONTRIBUTION_MODES.VIA_COMPANY_BANK;
+
+  const settlementType = String(body?.settlementType || 'CONTRIBUTE').trim().toUpperCase();
+  if (!VALID_COMMIT_POOL_SETTLEMENT_TYPES.has(settlementType)) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_SETTLEMENT_TYPE', message: 'settlementType phải là CONTRIBUTE, PARTIAL_REFUND, OFFSET_BOOKING hoặc NON_REFUNDABLE_FORFEITED.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const cashflowImpact = computeCommitPoolCashflowImpact(contributionMode, amountVnd);
+  const orderCode = cleanOpsDocId(String(body?.orderCode || '').trim().toUpperCase(), 48).toUpperCase();
+  const note = sanitizeOpsText(body?.note || '', 400);
+  const nowIso = new Date(nowMs).toISOString();
+  const txDate = normalizeIsoDate(body?.txDate || body?.entryDate) || nowIso.slice(0, 10);
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const ctDocName = fsDocName(env, OPS_COLLECTIONS.SUPPLIER_COMMITS, contractId);
+    const snapMap = await tx.batchGet([ctDocName]);
+    const ctSnap = snapMap.get(ctDocName);
+    if (!ctSnap?.exists || !ctSnap.data) {
+      throw Object.assign(new Error('Không tìm thấy Hợp đồng Commit.'), { status: 404, code: 'COMMIT_CONTRACT_NOT_FOUND' });
+    }
+    const contract = { ...ctSnap.data, contractId: ctSnap.data.contractId || contractId };
+    const contributionId = await allocatePaddedCounterInTx(tx, env, dataEnv, 'CPCT', { minDigits: 4, defaultStart: 1 });
+
+    const contributionDoc = {
+      contributionId,
+      recordKind: SUPPLIER_FUND_RECORD_KINDS.COMMIT_CONTRIBUTION,
+      dataEnv,
+      contractId,
+      supplierCode: contract.supplierCode || '',
+      supplierName: contract.supplierName || '',
+      partnerName,
+      contributionMode,
+      settlementType,
+      amountVnd,
+      companyCashflowVnd: cashflowImpact.companyCashflowVnd,
+      supplierLedgerVnd: cashflowImpact.supplierLedgerVnd,
+      createsCompanyBankStatement: cashflowImpact.createsCompanyBankStatement,
+      orderCode,
+      txDate,
+      note,
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const nextTotalContributed = Math.max(0, Math.round(Number(contract.totalContributedVnd) || 0))
+      + (settlementType === 'CONTRIBUTE' ? amountVnd : 0);
+    const nextCompanyCashflow = Math.max(0, Math.round(Number(contract.companyCashflowTotalVnd) || 0))
+      + (settlementType === 'CONTRIBUTE' ? cashflowImpact.companyCashflowVnd : 0);
+    const nextDirectTotal = Math.max(0, Math.round(Number(contract.directToSupplierTotalVnd) || 0))
+      + (settlementType === 'CONTRIBUTE' && contributionMode === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER ? amountVnd : 0);
+    const nextRefunded = Math.max(0, Math.round(Number(contract.refundedVnd) || 0))
+      + (settlementType === 'PARTIAL_REFUND' ? amountVnd : 0);
+    const nextOffset = Math.max(0, Math.round(Number(contract.offsetVnd) || 0))
+      + (settlementType === 'OFFSET_BOOKING' ? amountVnd : 0);
+    const nextForfeited = Math.max(0, Math.round(Number(contract.forfeitedVnd) || 0))
+      + (settlementType === 'NON_REFUNDABLE_FORFEITED' ? amountVnd : 0);
+    const nextOutcome = settlementType === 'CONTRIBUTE'
+      ? (contract.settlementOutcome || COMMIT_POOL_SETTLEMENT_OUTCOMES.ACTIVE)
+      : settlementType;
+
+    const nextContractDoc = {
+      ...contract,
+      totalContributedVnd: nextTotalContributed,
+      companyCashflowTotalVnd: nextCompanyCashflow,
+      directToSupplierTotalVnd: nextDirectTotal,
+      refundedVnd: nextRefunded,
+      offsetVnd: nextOffset,
+      forfeitedVnd: nextForfeited,
+      settlementOutcome: nextOutcome,
+      lastContributionId: contributionId,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, contributionId, contributionDoc);
+    tx.set(OPS_COLLECTIONS.SUPPLIER_COMMITS, contractId, nextContractDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'record_commit_pool_contribution',
+      entityType: 'commit_pool_contribution',
+      entityId: contributionId,
+      dataEnv,
+      detail: {
+        contractId,
+        partnerName,
+        contributionMode,
+        settlementType,
+        amountVnd,
+        companyCashflowVnd: cashflowImpact.companyCashflowVnd,
+        createsCompanyBankStatement: cashflowImpact.createsCompanyBankStatement
+      }
+    });
+
+    return { contributionId, contribution: contributionDoc, contract: nextContractDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    contributionId: txRes.contributionId,
+    contractId,
+    contributionMode,
+    settlementType,
+    amountVnd,
+    companyCashflowVnd: cashflowImpact.companyCashflowVnd,
+    supplierLedgerVnd: cashflowImpact.supplierLedgerVnd,
+    createsCompanyBankStatement: cashflowImpact.createsCompanyBankStatement,
+    contribution: txRes.contribution,
+    contract: txRes.contract
+  }, 200, corsHeaders);
+}
+
+async function handlePreviewSupplierFundSheetSync(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canAccessSupplierFund(actor)) {
+    return supplierFundForbiddenResponse(corsHeaders);
+  }
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const targetSheetId = sanitizeOpsText(body?.targetSheetId || body?.sheetId || body?.spreadsheetId || '', 200);
+  const targetSheetSha256 = sanitizeOpsText(body?.targetSheetSha256 || body?.sheetSha256 || '', 128);
+
+  const [ledgerDocs, commitDocs] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => [])
+  ]);
+
+  const accounts = [];
+  const allocations = [];
+  for (const row of (Array.isArray(ledgerDocs) ? ledgerDocs : [])) {
+    const d = row?.data || {};
+    const docEnv = d.dataEnv ? (d.dataEnv === 'live' ? 'live' : 'pilot') : dataEnv;
+    if (docEnv !== dataEnv) continue;
+    if (d.recordKind === SUPPLIER_FUND_RECORD_KINDS.ACCOUNT) accounts.push(d);
+    else if (d.recordKind === SUPPLIER_FUND_RECORD_KINDS.ALLOCATION) allocations.push(d);
+  }
+
+  const vouchers = [];
+  for (const row of (Array.isArray(commitDocs) ? commitDocs : [])) {
+    const d = row?.data || {};
+    const docEnv = d.dataEnv ? (d.dataEnv === 'live' ? 'live' : 'pilot') : dataEnv;
+    if (docEnv !== dataEnv) continue;
+    if (d.recordKind === SUPPLIER_FUND_RECORD_KINDS.VOUCHER_ITEM || String(row.id || '').startsWith('SVCH__')) {
+      vouchers.push({ ...d, voucherKey: d.voucherKey || row.id });
+    }
+  }
+
+  const preview = await buildSupplierFundSheetSyncPreview({
+    targetSheetId,
+    targetSheetSha256,
+    dataEnv,
+    vouchers,
+    allocations,
+    accounts
+  });
+
+  return jsonResponse(preview, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
+  const nowMs = Number(context.nowMs || Date.now());
   const origin = request.headers.get('Origin') || '';
   if (origin && !isAllowedOrigin(origin, env)) {
     return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
@@ -5978,6 +7686,48 @@ export async function onRequestPost(context) {
   try {
     await assertNoForbiddenPriceSheet(body);
 
+    if (action === 'list_supplier_funds') {
+      return await handleListSupplierFunds(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'topup_supplier_fund') {
+      return await handleTopupSupplierFund(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'allocate_supplier_fund') {
+      return await handleAllocateSupplierFund(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'verify_supplier_fund_bank') {
+      return await handleVerifySupplierFundBank(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'list_supplier_vouchers') {
+      return await handleListSupplierVouchers(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'import_supplier_vouchers') {
+      return await handleImportSupplierVouchers(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'hold_supplier_voucher') {
+      return await handleHoldSupplierVoucher(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'extend_supplier_voucher_hold') {
+      return await handleExtendSupplierVoucherHold(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'release_supplier_voucher_hold') {
+      return await handleReleaseSupplierVoucherHold(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'issue_supplier_voucher') {
+      return await handleIssueSupplierVoucher(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'list_commit_pool_contracts') {
+      return await handleListCommitPoolContracts(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'save_commit_pool_contract') {
+      return await handleSaveCommitPoolContract(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'record_commit_pool_contribution') {
+      return await handleRecordCommitPoolContribution(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'preview_supplier_fund_sheet_sync') {
+      return await handlePreviewSupplierFundSheetSync(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
     if (action === 'list' || action === 'list_suppliers') {
       return await handleList(env, auth.saToken, body, fetcher, corsHeaders);
     }
@@ -6053,8 +7803,9 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
+    const extra = (err?.payload && typeof err.payload === 'object') ? err.payload : {};
     return jsonResponse(
-      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
+      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
       status >= 400 && status < 600 ? status : 500,
       corsHeaders
     );
