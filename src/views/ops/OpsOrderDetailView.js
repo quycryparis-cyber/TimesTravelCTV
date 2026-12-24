@@ -280,6 +280,21 @@ function formatDateDdMmYyyy(iso) {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
 }
 
+function parseStrictDetailRoomQty(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) {
+    return { ok: false, value: 0, error: 'Số phòng phải là số nguyên lớn hơn 0.' };
+  }
+  if (!/^-?\d+$/.test(s)) {
+    return { ok: false, value: 0, error: 'Số phòng phải là số nguyên lớn hơn 0 (không nhập số thập phân).' };
+  }
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    return { ok: false, value: n, error: 'Số phòng phải lớn hơn 0.' };
+  }
+  return { ok: true, value: n, error: '' };
+}
+
 function normalizeBookingDateIso(raw) {
   const s = String(raw || '').trim().slice(0, 10);
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
@@ -1207,6 +1222,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   let commentsLoading = false;
   let commentsLoaded = false;
   let commentsError = '';
+  let commentSubmitError = '';
+  let commentDraftText = '';
   let serverCanManageEditReq = false;
   let commentsSlotRef = null;
   let commentBadgeRef = null;
@@ -1852,7 +1869,17 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     return true;
   }
 
+  function isPilotAccountantCommentAllowed() {
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    const cfgEnv = String(ctx.bootstrap?.config?.activeDataEnv || order?.dataEnv || '').trim().toLowerCase();
+    const orderEnv = String(order?.dataEnv || cfgEnv || '').trim().toLowerCase();
+    return String(a.pilotPersonaActive || '').trim().toLowerCase() === 'accountant'
+      && cfgEnv === 'pilot'
+      && orderEnv === 'pilot';
+  }
+
   function canManageEditReqActor() {
+    if (isPilotAccountantCommentAllowed()) return true;
     if (isPersonaReadOnlyActor()) return false;
     const a = ctx.actor || ctx.bootstrap?.actor || {};
     if (serverCanManageEditReq) return true;
@@ -1996,6 +2023,24 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       panel.appendChild(lockNotice);
     }
 
+    if (isPilotAccountantCommentAllowed()) {
+      const pilotCmtNotice = doc.createElement('div');
+      pilotCmtNotice.className = 'ops-alert ops-alert-blue';
+      pilotCmtNotice.setAttribute('data-pilot-accountant-comment-banner', 'true');
+      pilotCmtNotice.style.marginBottom = '8px';
+      pilotCmtNotice.textContent = 'Kế toán Pilot cô lập: được phép gửi/nhận bình luận 2 chiều & gắn Cần sửa với Sales trên đơn Pilot (không gửi email, không chạm dữ liệu Live). Các thao tác ghi sổ quỹ/sửa đơn giữ Chế độ Chỉ xem (Chưa nghiệm thu).';
+      panel.appendChild(pilotCmtNotice);
+    }
+
+    const actionErrBox = doc.createElement('div');
+    actionErrBox.className = 'ops-alert ops-alert-red';
+    actionErrBox.setAttribute('role', 'alert');
+    actionErrBox.setAttribute('data-comment-error-banner', 'true');
+    actionErrBox.style.marginBottom = '8px';
+    actionErrBox.hidden = !commentSubmitError;
+    actionErrBox.textContent = commentSubmitError;
+    panel.appendChild(actionErrBox);
+
     // Workflow actions bar (Cần sửa -> Đã sửa, nhờ kiểm lại -> Đã xử lý)
     const wfBar = doc.createElement('div');
     wfBar.className = 'ops-cmt-actions-bar';
@@ -2035,7 +2080,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         renderAll();
         await fetchComments({ markRead: true });
       } catch (err) {
-        ctx.onToast(err?.message || 'Không thể cập nhật trạng thái Cần sửa.', 'error');
+        commentSubmitError = err?.message || 'Không thể cập nhật trạng thái Cần sửa.';
+        actionErrBox.textContent = commentSubmitError;
+        actionErrBox.hidden = false;
+        ctx.onToast(commentSubmitError, 'error');
         triggerBtn.disabled = false;
       }
     };
@@ -2148,7 +2196,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     }
     panel.appendChild(feed);
 
-    // Composer (ALWAYS enabled even when order.isLocked === true)
+    // Composer (ALWAYS enabled even when order.isLocked === true; preserves draft & shows explicit error banner on failure)
     const composer = doc.createElement('div');
     composer.className = 'ops-cmt-composer';
     const ta = doc.createElement('textarea');
@@ -2156,24 +2204,46 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     ta.rows = 2;
     ta.placeholder = 'Nhập bình luận trao đổi nội bộ (chỉ thông báo Web, không gửi email ra ngoài)...';
     ta.setAttribute('aria-label', 'Nội dung bình luận nội bộ');
+    ta.setAttribute('data-field', 'commentBody');
+    ta.value = commentDraftText;
+    ta.addEventListener('input', () => {
+      commentDraftText = ta.value;
+    });
 
     const sendBtn = doc.createElement('button');
     sendBtn.type = 'button';
     sendBtn.className = 'ops-btn ops-btn-primary ops-btn-sm ops-cmt-send-btn';
     sendBtn.setAttribute('data-action', 'send-comment');
     sendBtn.textContent = 'Gửi bình luận';
+    let commentInFlight = false;
     sendBtn.addEventListener('click', async () => {
+      if (commentInFlight) return;
       const txt = ta.value.trim();
       if (!txt) {
-        ctx.onToast('Vui lòng nhập nội dung bình luận.', 'warn');
+        commentSubmitError = 'Vui lòng nhập nội dung bình luận trước khi gửi.';
+        actionErrBox.textContent = commentSubmitError;
+        actionErrBox.hidden = false;
+        ctx.onToast(commentSubmitError, 'warn');
         ta.focus();
         return;
       }
-      if (!ctx.client || typeof ctx.client.addOrderComment !== 'function') return;
+      if (!ctx.client || typeof ctx.client.addOrderComment !== 'function') {
+        commentSubmitError = 'Chưa kết nối API gửi bình luận nội bộ.';
+        actionErrBox.textContent = commentSubmitError;
+        actionErrBox.hidden = false;
+        ctx.onToast(commentSubmitError, 'error');
+        return;
+      }
+      commentInFlight = true;
+      commentSubmitError = '';
+      actionErrBox.hidden = true;
+      actionErrBox.textContent = '';
       sendBtn.disabled = true;
+      sendBtn.textContent = 'Đang gửi...';
       try {
         const res = await ctx.client.addOrderComment({ orderCode: order.orderCode, body: txt });
         if (destroyed) return;
+        commentDraftText = '';
         ta.value = '';
         if (res?.comment) {
           highlightCommentId = res.comment.commentId || '';
@@ -2188,8 +2258,16 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         dispatchOpsUiEvent(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, { orderCode: order.orderCode });
         renderCommentsSlot();
       } catch (err) {
-        ctx.onToast(err?.message || 'Không thể gửi bình luận.', 'error');
+        if (destroyed) return;
+        commentDraftText = ta.value;
+        commentSubmitError = err?.message || 'Không thể gửi bình luận nội bộ. Nội dung của bạn vẫn được giữ nguyên để thử lại.';
+        actionErrBox.textContent = commentSubmitError;
+        actionErrBox.hidden = false;
+        ctx.onToast(commentSubmitError, 'error');
         sendBtn.disabled = false;
+        sendBtn.textContent = 'Gửi bình luận';
+      } finally {
+        commentInFlight = false;
       }
     });
 
@@ -2593,24 +2671,36 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       noteTa.value = String(order.internalNote || '');
       noteField.append(noteLbl, noteTa);
 
-      // 5. Ngày đặt booking (#6): đơn cũ chưa có thì để trống, KHÔNG tự điền hôm nay / ngày tạo đơn
+      // 5. v6.8.33 (Thẻ 20 Mục 15.1): Ngày đặt gốc bất biến (KHÔNG cho sửa) + ô riêng Ngày đặt gốc tham chiếu (nhập bù)
       const initialBookingDateIso = normalizeBookingDateIso(order.bookingDate);
+      const initialBackfillIso = normalizeBookingDateIso(order.backfillReferenceDate);
       const bookingDateField = doc.createElement('div');
       bookingDateField.className = 'ops-field';
+      bookingDateField.setAttribute('data-booking-date-immutable', 'true');
       const bookingDateLbl = doc.createElement('label');
       bookingDateLbl.className = 'ops-label';
-      bookingDateLbl.textContent = 'Ngày đặt booking';
-      const bookingDateInp = doc.createElement('input');
-      bookingDateInp.type = 'date';
-      bookingDateInp.className = 'ops-input';
-      bookingDateInp.setAttribute('data-field', 'bookingDate');
-      bookingDateInp.value = initialBookingDateIso;
+      bookingDateLbl.textContent = 'Ngày đặt (giờ Việt Nam · bất biến)';
+      const bookingDateReadonly = doc.createElement('div');
+      bookingDateReadonly.className = 'ops-help';
+      bookingDateReadonly.setAttribute('data-booking-date-readonly', 'true');
+      bookingDateReadonly.style.fontWeight = '700';
+      bookingDateReadonly.style.color = '#0F172A';
+      bookingDateReadonly.textContent = initialBookingDateIso
+        ? (order.createdAt ? formatVietnamOrderDateTime(order.createdAt) : (formatDateDdMmYyyy(initialBookingDateIso) || initialBookingDateIso))
+        : 'Thiếu ngày (đơn cũ)';
+      const backfillLbl = doc.createElement('label');
+      backfillLbl.className = 'ops-label';
+      backfillLbl.style.marginTop = '8px';
+      backfillLbl.textContent = 'Ngày đặt gốc tham chiếu (nhập bù)';
+      const backfillInp = doc.createElement('input');
+      backfillInp.type = 'date';
+      backfillInp.className = 'ops-input';
+      backfillInp.setAttribute('data-field', 'backfillReferenceDate');
+      backfillInp.value = initialBackfillIso;
       const bookingDateHint = doc.createElement('p');
       bookingDateHint.className = 'ops-help';
-      bookingDateHint.textContent = initialBookingDateIso
-        ? 'Sửa khi nhập bù ngày khách thực sự đặt booking.'
-        : 'Thiếu ngày: đơn cũ chưa có ngày đặt booking. Chỉ lưu khi bạn chủ động nhập.';
-      bookingDateField.append(bookingDateLbl, bookingDateInp, bookingDateHint);
+      bookingDateHint.textContent = 'Ngày đặt gốc không thể chỉnh sửa. Ô này chỉ ghi chú ngày tham chiếu nhập bù (không đổi ngày đặt hệ thống hay kỳ hoa hồng).';
+      bookingDateField.append(bookingDateLbl, bookingDateReadonly, backfillLbl, backfillInp, bookingDateHint);
 
       const btns = doc.createElement('div');
       btns.className = 'ops-action-row';
@@ -2646,14 +2736,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           guestPhone: phoneInp.value.trim(),
           internalNote: noteTa.value.trim()
         };
-        const typedBookingDate = String(bookingDateInp.value || '').trim();
-        if (typedBookingDate && typedBookingDate !== initialBookingDateIso) {
-          if (!normalizeBookingDateIso(typedBookingDate)) {
-            ctx.onToast('Ngày đặt booking không hợp lệ.', 'warn');
-            bookingDateInp.focus();
+        const typedBackfillDate = String(backfillInp.value || '').trim();
+        if (typedBackfillDate !== initialBackfillIso) {
+          if (typedBackfillDate && !normalizeBookingDateIso(typedBackfillDate)) {
+            ctx.onToast('Ngày đặt gốc tham chiếu không hợp lệ.', 'warn');
+            backfillInp.focus();
             return;
           }
-          patch.bookingDate = typedBookingDate;
+          patch.backfillReferenceDate = typedBackfillDate;
         }
         saveInfoBtn.disabled = true;
         saveInfoBtn.textContent = 'Đang lưu...';
@@ -3101,7 +3191,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       finBtn.type = 'button';
       finBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
       finBtn.setAttribute('data-action', 'open-finance-drawer');
-      finBtn.textContent = 'Mở Tài chính / Phiếu thu-chi';
+      if (isPersonaReadOnlyActor()) {
+        finBtn.setAttribute('data-persona-readonly-label', 'true');
+        finBtn.textContent = 'Tài chính · Chế độ Chỉ xem (Chưa nghiệm thu)';
+      } else {
+        finBtn.textContent = 'Mở Tài chính / Phiếu thu-chi';
+      }
       finBtn.addEventListener('click', () => {
         ctx.onOpenFinanceDrawer({
           orderCode: order.orderCode,
@@ -3219,6 +3314,18 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     subtitle.textContent = 'Thông tin chung luôn hiển thị. Chỉ mở ô nhập khi bấm Sửa.';
 
     header.append(topBar, titleRow, subtitle);
+    if (isPersonaReadOnlyActor()) {
+      const roBanner = doc.createElement('div');
+      roBanner.className = 'ops-alert ops-alert-amber';
+      roBanner.setAttribute('data-persona-readonly-banner', 'true');
+      roBanner.setAttribute('role', 'status');
+      roBanner.style.marginTop = '8px';
+      roBanner.style.marginBottom = '0';
+      roBanner.textContent = isPilotAccountantCommentAllowed()
+        ? 'Chế độ Chỉ xem (Chưa nghiệm thu) đối với ghi sổ quỹ & chỉnh sửa đơn hàng — Bạn vẫn có thể bình luận 2 chiều với Sales trên đơn Pilot cô lập này.'
+        : 'Chế độ Chỉ xem (Chưa nghiệm thu): Vai trò xem thử không thực hiện ghi sổ quỹ hay thay đổi dữ liệu đơn hàng.';
+      header.appendChild(roBanner);
+    }
     wrap.appendChild(header);
 
     // Comments Drawer/Panel slot immediately under header
@@ -3346,12 +3453,18 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const row2 = doc.createElement('div');
     row2.className = 'ops-od-info-row';
     const bookingDateIsoView = normalizeBookingDateIso(order.bookingDate);
+    const bookingDateFormatted = bookingDateIsoView
+      ? (order.createdAt && formatVietnamOrderDateTime(order.createdAt)
+        ? `${formatDateDdMmYyyy(bookingDateIsoView)} · ${formatVietnamOrderDateTime(order.createdAt).split(' ')[1] || ''} (GMT+7)`.replace(/\s*·\s*\(GMT\+7\)/, ' (GMT+7)')
+        : (formatDateDdMmYyyy(bookingDateIsoView) || bookingDateIsoView))
+      : 'Thiếu ngày';
     const bookingDateCell = mkInfoCell(
       'Ngày đặt · giờ Việt Nam',
-      bookingDateIsoView ? (formatDateDdMmYyyy(bookingDateIsoView) || bookingDateIsoView) : 'Thiếu ngày',
+      bookingDateFormatted,
       'bookingDate'
     );
     bookingDateCell.setAttribute('data-booking-date-missing', bookingDateIsoView ? 'false' : 'true');
+    bookingDateCell.setAttribute('data-booking-date-immutable', 'true');
     if (!bookingDateIsoView) bookingDateCell.classList.add('is-missing-date');
     row2.append(
       bookingDateCell,
@@ -3361,6 +3474,15 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     );
 
     infoBox.append(row1, row2);
+
+    const backfillRefView = normalizeBookingDateIso(order.backfillReferenceDate);
+    if (backfillRefView) {
+      const backfillMeta = doc.createElement('div');
+      backfillMeta.className = 'ops-od-created-meta';
+      backfillMeta.setAttribute('data-order-info-field', 'backfillReferenceDate');
+      backfillMeta.textContent = `Ngày đặt gốc tham chiếu (nhập bù): ${formatDateDdMmYyyy(backfillRefView)}`;
+      infoBox.appendChild(backfillMeta);
+    }
 
     const createdDateVnStr = formatCreatedDateVnOnly(order);
     if (createdDateVnStr) {
@@ -3899,6 +4021,64 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     codePill.textContent = item.supplierCodeRef ? `CODE: ${item.supplierCodeRef}` : 'Chờ CODE';
     barLeft.appendChild(codePill);
 
+    // v6.8.33 (Thẻ 20 Mục 17.2): Đặt nút Gửi/bàn giao CODE ngay cạnh mã CODE (khóa inFlight, hiển thị người/giờ bàn giao; Copy/mở Zalo/Email KHÔNG tự đánh dấu)
+    const runMarkCodeReturned = async (extraPayload = {}) => {
+      if (item.codeReturnedToCtv === true || busyCodeReturnItemIds.has(item.itemId) || isPersonaReadOnlyActor()) return;
+      const markFn = typeof ctx.client?.markCodeReturned === 'function'
+        ? (oc, iid, pl) => ctx.client.markCodeReturned(oc, iid, pl)
+        : (typeof ctx.client?.markItemCodeReturned === 'function'
+          ? (oc, iid, pl) => ctx.client.markItemCodeReturned(oc, iid, pl)
+          : null);
+      if (!markFn) {
+        ctx.onToast('OpsClient chưa hỗ trợ bàn giao CODE.', 'warn');
+        return;
+      }
+      busyCodeReturnItemIds.add(item.itemId);
+      renderAll();
+      try {
+        const res = await markFn(order.orderCode, item.itemId, extraPayload);
+        if (destroyed) return;
+        const retItem = res?.item && typeof res.item === 'object' ? res.item : {};
+        item.codeReturnedToCtv = true;
+        item.codeReturnedAt = res?.codeReturnedAt || retItem.codeReturnedAt || new Date().toISOString();
+        item.codeReturnedBy = res?.codeReturnedBy || retItem.codeReturnedBy || (ctx.actor?.email || '');
+        item.codeReturnedByName = res?.codeReturnedByName || retItem.codeReturnedByName || (ctx.actor?.name || '');
+        if (extraPayload.paymentDeadline !== undefined) item.codeReturnPaymentDeadline = extraPayload.paymentDeadline;
+        if (res?.returnTemplateText) item.codeReturnTemplateText = res.returnTemplateText;
+        ctx.onToast(`Đã bàn giao CODE (${item.supplierCodeRef}) cho CTV / khách.`, 'success');
+        await fetchDetail();
+      } catch (err) {
+        if (!destroyed) ctx.onToast(err?.message || 'Không thể đánh dấu bàn giao CODE.', 'error');
+      } finally {
+        busyCodeReturnItemIds.delete(item.itemId);
+        if (!destroyed) renderAll();
+      }
+    };
+
+    if (String(item.supplierCodeRef || '').trim() && st !== 'cancelled') {
+      const returnedOnBar = item.codeReturnedToCtv === true;
+      const busyOnBar = busyCodeReturnItemIds.has(item.itemId);
+      if (returnedOnBar) {
+        const who = String(item.codeReturnedByName || item.codeReturnedBy || '').trim();
+        const when = item.codeReturnedAt ? formatVietnamOrderDateTime(item.codeReturnedAt) : '';
+        const retInfo = doc.createElement('span');
+        retInfo.className = 'ops-od-code-pill is-set';
+        retInfo.setAttribute('data-code-handed-over', item.itemId);
+        retInfo.textContent = `Đã bàn giao CODE${who ? ` · ${who}` : ''}${when ? ` · ${when}` : ''}`;
+        barLeft.appendChild(retInfo);
+      } else {
+        const quickReturnBtn = doc.createElement('button');
+        quickReturnBtn.type = 'button';
+        quickReturnBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+        quickReturnBtn.setAttribute('data-action', 'handover-code-inline');
+        quickReturnBtn.setAttribute('data-item-id', item.itemId);
+        quickReturnBtn.disabled = busyOnBar || isPersonaReadOnlyActor();
+        quickReturnBtn.textContent = busyOnBar ? 'Đang bàn giao...' : 'Gửi / Bàn giao CODE';
+        quickReturnBtn.addEventListener('click', () => runMarkCodeReturned({ channel: 'inline_button' }));
+        barLeft.appendChild(quickReturnBtn);
+      }
+    }
+
     if (st === 'cancelled' || st === 'send_error') {
       const stBadge = doc.createElement('span');
       stBadge.className = `ops-status-badge ops-status-${st}`;
@@ -4309,11 +4489,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
       const crBadge = doc.createElement('span');
       const returnedAlready = item.codeReturnedToCtv === true;
+      const returnedByDisplay = String(item.codeReturnedByName || item.codeReturnedBy || '').trim();
       crBadge.className = `ops-od-code-pill ${returnedAlready ? 'is-set' : 'is-waiting'}`;
       crBadge.setAttribute('data-code-return-status', returnedAlready ? 'returned' : 'pending');
       crBadge.textContent = returnedAlready
-        ? `Đã trả CODE${item.codeReturnedAt ? ` · ${formatVietnamOrderDateTime(item.codeReturnedAt)}` : ''}`
-        : 'Chưa trả CODE';
+        ? `Đã bàn giao CODE${returnedByDisplay ? ` · ${returnedByDisplay}` : ''}${item.codeReturnedAt ? ` · ${formatVietnamOrderDateTime(item.codeReturnedAt)}` : ''}`
+        : 'Chưa bàn giao CODE';
       crHead.append(crTitle, crBadge);
 
       const dlRow = doc.createElement('div');
@@ -4384,34 +4565,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const isBusyRet = busyCodeReturnItemIds.has(item.itemId);
       markRetBtn.disabled = returnedAlready || isBusyRet || isPersonaReadOnlyActor();
       markRetBtn.textContent = returnedAlready
-        ? 'Đã trả CODE'
-        : (isBusyRet ? 'Đang cập nhật...' : 'Đã trả CODE');
+        ? 'Đã bàn giao CODE'
+        : (isBusyRet ? 'Đang cập nhật...' : 'Xác nhận đã bàn giao CODE');
       markRetBtn.addEventListener('click', async () => {
-        if (returnedAlready || isBusyRet || isPersonaReadOnlyActor()) return;
-        if (typeof ctx.client?.markItemCodeReturned !== 'function') {
-          ctx.onToast('OpsClient chưa hỗ trợ đánh dấu Đã trả CODE.', 'warn');
-          return;
-        }
-        busyCodeReturnItemIds.add(item.itemId);
-        renderAll();
-        try {
-          const res = await ctx.client.markItemCodeReturned(order.orderCode, item.itemId, {
-            paymentDeadline: dlInp.value.trim(),
-            templateText: tplArea.value.trim()
-          });
-          if (destroyed) return;
-          item.codeReturnedToCtv = true;
-          item.codeReturnedAt = res?.codeReturnedAt || new Date().toISOString();
-          item.codeReturnPaymentDeadline = dlInp.value.trim();
-          if (res?.returnTemplateText) item.codeReturnTemplateText = res.returnTemplateText;
-          ctx.onToast(`Đã đánh dấu Đã trả CODE (${item.supplierCodeRef}) cho dịch vụ này.`, 'success');
-          await fetchDetail();
-        } catch (err) {
-          if (!destroyed) ctx.onToast(err?.message || 'Không thể đánh dấu Đã trả CODE.', 'error');
-        } finally {
-          busyCodeReturnItemIds.delete(item.itemId);
-          if (!destroyed) renderAll();
-        }
+        await runMarkCodeReturned({
+          paymentDeadline: dlInp.value.trim(),
+          templateText: tplArea.value.trim(),
+          channel: 'manual_confirm'
+        });
       });
       crActs.appendChild(markRetBtn);
 
@@ -5186,6 +5347,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           ctx.onToast('Vui lòng kiểm tra lại ô nhập tiền VND chưa đúng định dạng trước khi lưu.', 'error');
           return;
         }
+        if (Array.isArray(item.roomLines) && item.roomLines.some((rl) => rl.qtyInvalid === true || !Number.isSafeInteger(Number(rl.qty)) || Number(rl.qty) <= 0)) {
+          ctx.onToast('Số phòng phải là số nguyên lớn hơn 0. Vui lòng sửa trước khi lưu.', 'error');
+          return;
+        }
         const itemChildAgesRes = evaluateChildAgesInput({
           children: item.children,
           rawInput: item.childAgesRaw ?? item.childAgesText ?? item.childAges ?? '',
@@ -5694,27 +5859,55 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const inputsWrap = doc.createElement('div');
     inputsWrap.className = 'ops-line-inputs';
 
-    // Số lượng
+    // Số lượng (phòng phải là số nguyên > 0, không tự đổi thành 1)
     const qtyCell = doc.createElement('div');
     qtyCell.className = 'ops-line-cell ops-line-cell-qty';
     const qtyLbl = doc.createElement('span');
     qtyLbl.className = 'ops-line-cell-lbl';
-    qtyLbl.textContent = 'Số lượng';
+    qtyLbl.textContent = kind === 'room' ? 'Số phòng' : 'Số lượng';
     const qtyInp = doc.createElement('input');
     qtyInp.type = 'number';
-    qtyInp.min = '0';
+    qtyInp.min = kind === 'room' ? '1' : '0';
     qtyInp.max = '999';
+    qtyInp.step = '1';
     qtyInp.className = 'ops-line-num-input';
     qtyInp.setAttribute('data-field', 'lineQty');
     qtyInp.disabled = isLocked;
-    qtyInp.value = String(Math.max(0, Number(line.qty ?? 1) || 0));
-    qtyInp.addEventListener('input', () => {
-      line.qty = Math.max(0, Number(qtyInp.value) || 0);
+    qtyInp.value = line.qtyRaw !== undefined ? String(line.qtyRaw) : String(Math.max(0, Number(line.qty ?? 1) || 0));
+    const qtyErr = doc.createElement('span');
+    qtyErr.className = 'ops-help';
+    qtyErr.setAttribute('data-room-qty-error', 'true');
+    qtyErr.setAttribute('role', 'alert');
+    qtyErr.style.color = '#DC2626';
+    qtyErr.style.fontWeight = '600';
+    qtyErr.hidden = !line.qtyInvalid;
+    qtyErr.textContent = line.qtyInvalid ? (line.qtyError || 'Số phòng phải lớn hơn 0.') : '';
+    const onLineQtyInput = () => {
+      if (kind === 'room') {
+        const parsed = parseStrictDetailRoomQty(qtyInp.value);
+        line.qtyRaw = qtyInp.value;
+        line.qty = parsed.value;
+        line.qtyInvalid = !parsed.ok;
+        line.qtyError = parsed.error;
+        qtyErr.hidden = parsed.ok;
+        qtyErr.textContent = parsed.error;
+        if (!parsed.ok) {
+          qtyInp.setAttribute('aria-invalid', 'true');
+          qtyInp.style.borderColor = '#DC2626';
+        } else {
+          qtyInp.removeAttribute('aria-invalid');
+          qtyInp.style.borderColor = '';
+        }
+      } else {
+        line.qty = Math.max(0, Number(qtyInp.value) || 0);
+      }
       updateLineSubtotal();
       onDirty();
       refreshLiveNumbers();
-    });
-    qtyCell.append(qtyLbl, qtyInp);
+    };
+    qtyInp.addEventListener('input', onLineQtyInput);
+    qtyInp.addEventListener('change', onLineQtyInput);
+    qtyCell.append(qtyLbl, qtyInp, qtyErr);
 
     // Số đêm / ngày
     const nightsCell = doc.createElement('div');
@@ -7014,10 +7207,25 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           qInp.type = 'number';
           qInp.min = '1';
           qInp.max = '99';
+          qInp.step = '1';
           qInp.className = 'ops-input';
+          qInp.setAttribute('data-field', 'roomQty');
           qInp.title = 'Số phòng';
-          qInp.value = String(ln.qty);
-          qInp.addEventListener('input', () => { ln.qty = Math.max(1, Math.floor(Number(qInp.value) || 1)); });
+          qInp.value = ln.qtyRaw !== undefined ? String(ln.qtyRaw) : String(ln.qty);
+          qInp.addEventListener('input', () => {
+            const parsed = parseStrictDetailRoomQty(qInp.value);
+            ln.qtyRaw = qInp.value;
+            ln.qty = parsed.value;
+            ln.qtyInvalid = !parsed.ok;
+            ln.qtyError = parsed.error;
+            if (!parsed.ok) {
+              qInp.setAttribute('aria-invalid', 'true');
+              qInp.style.borderColor = '#DC2626';
+            } else {
+              qInp.removeAttribute('aria-invalid');
+              qInp.style.borderColor = '';
+            }
+          });
 
           const bSel = doc.createElement('select');
           bSel.className = 'ops-select';
@@ -7273,6 +7481,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         let builtRoomLines = [];
         if (isHot) {
           for (const ln of svcState.roomLines) {
+            if (ln.qtyInvalid === true || !Number.isSafeInteger(Number(ln.qty)) || Number(ln.qty) <= 0) {
+              ctx.onToast('Số phòng phải là số nguyên lớn hơn 0.', 'error');
+              return;
+            }
             const pNet = parseOptionalNetInput(ln.unitNetRaw || '');
             if (pNet.invalid) {
               ctx.onToast(pNet.message || 'Đơn giá NET hạng phòng chưa đúng định dạng VND.', 'error');
@@ -7281,7 +7493,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             const hasEb = Boolean(ln.hasExtraBed && Number(ln.extraBedQty || 0) > 0);
             builtRoomLines.push({
               roomName: String(ln.roomName || '').trim() || 'Hạng phòng tiêu chuẩn',
-              qty: Math.max(1, Math.floor(Number(ln.qty) || 1)),
+              qty: Number(ln.qty),
               nights,
               bedType: normalizeDetailBedType(ln.bedType || 'Double'),
               hasExtraBed: hasEb,

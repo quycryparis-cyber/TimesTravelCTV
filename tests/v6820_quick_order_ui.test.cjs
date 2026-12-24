@@ -248,7 +248,9 @@ test('v6.8.20 [QO-S01] Static contracts: no extra-options block, 0 emoji, 0 CDN,
     'childAgesRaw',
     'childAgesEntries',
     'childAgesPublic',
-    'Ngày đặt booking',
+    // Updated per Thẻ 20 Mục 15.1: ngày đặt gốc bất biến giờ VN GMT+7 + tách ô tham chiếu nhập bù backfillReferenceDate
+    'Ngày đặt gốc tham chiếu (nhập bù)',
+    'backfillReferenceDate',
     'bookingDate',
     'savedSuccess',
     'fromQuickOrder: true',
@@ -504,19 +506,25 @@ test('v6.8.20 [QO-4b] #4 Errors surface red inline and block save; valid input r
 });
 
 // ---------------------------------------------------------------------------
-// #6* bookingDate
+// #6* bookingDate (Updated per Thẻ 20 Mục 15.1: immutable VN GMT+7 bookingDate + optional backfillReferenceDate)
 // ---------------------------------------------------------------------------
-test('v6.8.20 [QO-6] #6* bookingDate defaults to today (VN), is editable and sent in createQuickOrder', async () => {
+test('v6.8.20 [QO-6] #6* bookingDate is immutable (VN GMT+7, no Chỉnh button); optional backfillReferenceDate is separate', async () => {
   const m = await mountView({ params: { bookingDate: undefined } });
   try {
-    const inp = m.q('[data-field="bookingDate"]');
-    assert.equal(inp.type, 'date');
-    assert.equal(inp.value, vnToday());
-    assert.equal(m.q('[data-booking-date-box] label').textContent, 'Ngày đặt booking');
-    m.typeInto(inp, '2026-06-01');
+    // Updated per Thẻ 20 Mục 15.1: không còn nút Chỉnh sửa ngày đặt gốc, tách riêng ô backfillReferenceDate
+    assert.equal(m.q('[data-action="toggle-booking-date-edit"]'), null);
+    assert.equal(m.q('[data-field="bookingDate"]'), null);
+    const display = m.q('[data-booking-date-display]');
+    assert.ok(display && /GMT\+7/.test(display.textContent));
+    const bfInp = m.q('[data-field="backfillReferenceDate"]');
+    assert.ok(bfInp);
+    assert.equal(bfInp.type, 'date');
+    assert.equal(m.q('[data-backfill-reference-box] label').textContent, 'Ngày đặt gốc tham chiếu (nhập bù)');
+    m.typeInto(bfInp, '2026-06-01');
     m.click(m.btnByText('Lưu đơn'));
     await waitFor(() => m.rec.createCalls.length === 1);
-    assert.equal(m.rec.createCalls[0].bookingDate, '2026-06-01');
+    assert.equal(m.rec.createCalls[0].bookingDate, vnToday());
+    assert.equal(m.rec.createCalls[0].backfillReferenceDate, '2026-06-01');
   } finally {
     await m.cleanup();
   }
@@ -526,6 +534,7 @@ test('v6.8.20 [QO-6] #6* bookingDate defaults to today (VN), is editable and sen
     d.click(d.btnByText('Lưu đơn'));
     await waitFor(() => d.rec.createCalls.length === 1);
     assert.equal(d.rec.createCalls[0].bookingDate, vnToday());
+    assert.equal(d.rec.createCalls[0].backfillReferenceDate, undefined);
   } finally {
     await d.cleanup();
   }

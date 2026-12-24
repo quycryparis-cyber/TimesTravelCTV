@@ -423,34 +423,37 @@ test('v6.8.20 w1 [#4-b] changing check-in recomputes ages without rewriting the 
 });
 
 // ---------------------------------------------------------------------------
-// #6* bookingDate
+// #6* bookingDate (Updated per Thẻ 20 Mục 15.1: immutable VN GMT+7 bookingDate + optional backfillReferenceDate)
 // ---------------------------------------------------------------------------
 
-test('v6.8.20 w1 [#6-a] create order: "Ngay dat booking" defaults to VN today, is editable and sent in createDetailedOrder; empty blocks save', async () => {
+test('v6.8.20 w1 [#6-a] create order: bookingDate is immutable (VN GMT+7, no Chỉnh button); optional backfillReferenceDate sent separately', async () => {
   const env = makeEnv();
   const captured = {};
   const ctx = makeDetailedCtx(env.doc, { captured });
   const handle = await mountDetailed(env, ctx);
-  const dateInput = env.host.querySelector('[data-field="bookingDate"]');
-  assert.equal(dateInput.type, 'date');
-  assert.equal(env.host.querySelector('[data-booking-date-box="true"] label').textContent, 'Ngày đặt booking');
-  assert.equal(dateInput.value, vnTodayIso());
+  // Updated per Thẻ 20 Mục 15.1: không còn nút Chỉnh hay input sửa bookingDate gốc
+  assert.equal(env.host.querySelector('[data-action="toggle-booking-date-edit"]'), null);
+  assert.equal(env.host.querySelector('[data-field="bookingDate"]'), null);
+  const display = env.host.querySelector('[data-booking-date-display="true"]');
+  assert.ok(display && /GMT\+7/.test(display.textContent));
+  const bfInput = env.host.querySelector('[data-field="backfillReferenceDate"]');
+  assert.ok(bfInput);
+  assert.equal(bfInput.type, 'date');
+  assert.equal(env.host.querySelector('[data-backfill-reference-box="true"] label').textContent, 'Ngày đặt gốc tham chiếu (nhập bù)');
 
   env.host.querySelector('[data-action="save-order-mobile"]').click();
   await settle(80);
   assert.equal(captured.created.length, 1);
   assert.equal(captured.created[0].bookingDate, vnTodayIso());
   assert.equal(captured.created[0].order.bookingDate, vnTodayIso());
+  assert.equal(captured.created[0].backfillReferenceDate, undefined);
 
-  typeInto(env.win, dateInput, '2026-11-20');
+  typeInto(env.win, bfInput, '2026-11-20');
   env.host.querySelector('[data-action="save-order-mobile"]').click();
   await settle(80);
-  assert.equal(captured.created[1].bookingDate, '2026-11-20');
-
-  typeInto(env.win, dateInput, '');
-  env.host.querySelector('[data-action="save-order-mobile"]').click();
-  await settle(80);
-  assert.equal(captured.created.length, 2, 'blank booking date blocks creation');
+  assert.equal(captured.created.length, 2);
+  assert.equal(captured.created[1].bookingDate, vnTodayIso());
+  assert.equal(captured.created[1].backfillReferenceDate, '2026-11-20');
 
   handle.destroy();
   await env.win.happyDOM.close();
@@ -531,7 +534,7 @@ async function mountDetail(env, ctx, params = { orderCode: 'KLV2701-0001' }) {
   return destroy;
 }
 
-test('v6.8.20 w1 [#6-b] detail view: legacy order shows "Thieu ngay", NEVER back-fills today/createdAt, and only sends bookingDate when typed', async () => {
+test('v6.8.20 w1 [#6-b] detail view: legacy order shows "Thieu ngay", NEVER back-fills today/createdAt, bookingDate is immutable and only backfillReferenceDate is editable', async () => {
   const env = makeEnv();
   const calls = {};
   const ctx = makeDetailCtx(env.doc, { order: detailOrder(), items: [detailItem()], calls });
@@ -547,32 +550,36 @@ test('v6.8.20 w1 [#6-b] detail view: legacy order shows "Thieu ngay", NEVER back
 
   env.host.querySelector('[data-action="edit-order-info"]').click();
   await settle();
-  const dateInp = env.doc.querySelector('[data-ops-edit-order-form] [data-field="bookingDate"]');
-  assert.ok(dateInp);
-  assert.equal(dateInp.value, '');
+  // Updated per Thẻ 20 Mục 15.1: không cho sửa bookingDate gốc, tách riêng ô backfillReferenceDate
+  assert.equal(env.doc.querySelector('[data-ops-edit-order-form] [data-field="bookingDate"]'), null);
+  const bfInp = env.doc.querySelector('[data-ops-edit-order-form] [data-field="backfillReferenceDate"]');
+  assert.ok(bfInp);
+  assert.equal(bfInp.value, '');
 
-  // save without touching booking date -> patch has no bookingDate key at all
+  // save without touching backfill date -> patch has neither bookingDate nor backfillReferenceDate
   env.doc.querySelector('[data-action="save-order-info"]').click();
   await settle(80);
   assert.equal(calls.headerPatches.length, 1);
   assert.equal(Object.prototype.hasOwnProperty.call(calls.headerPatches[0].patch, 'bookingDate'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(calls.headerPatches[0].patch, 'backfillReferenceDate'), false);
 
-  // typed value is sent
+  // typed backfillReferenceDate is sent separately (bookingDate remains untouched)
   env.host.querySelector('[data-action="edit-order-info"]').click();
   await settle();
-  const dateInp2 = env.doc.querySelector('[data-ops-edit-order-form] [data-field="bookingDate"]');
-  typeInto(env.win, dateInp2, '2026-11-20');
-  dateInp2.value = '2026-11-20';
+  const bfInp2 = env.doc.querySelector('[data-ops-edit-order-form] [data-field="backfillReferenceDate"]');
+  typeInto(env.win, bfInp2, '2026-11-20');
+  bfInp2.value = '2026-11-20';
   env.doc.querySelector('[data-action="save-order-info"]').click();
   await settle(80);
   assert.equal(calls.headerPatches.length, 2);
-  assert.equal(calls.headerPatches[1].patch.bookingDate, '2026-11-20');
+  assert.equal(Object.prototype.hasOwnProperty.call(calls.headerPatches[1].patch, 'bookingDate'), false);
+  assert.equal(calls.headerPatches[1].patch.backfillReferenceDate, '2026-11-20');
 
   destroy();
   await env.win.happyDOM.close();
 });
 
-test('v6.8.20 w1 [#6-c] detail view: existing bookingDate is displayed dd/mm/yyyy and left untouched unless edited', async () => {
+test('v6.8.20 w1 [#6-c] detail view: existing bookingDate is displayed immutable dd/mm/yyyy + VN time and cannot be edited', async () => {
   const env = makeEnv();
   const calls = {};
   const ctx = makeDetailCtx(env.doc, { order: detailOrder({ bookingDate: '2026-11-20' }), items: [detailItem({ children: 0, childAgesText: '' })], calls });
@@ -583,7 +590,9 @@ test('v6.8.20 w1 [#6-c] detail view: existing bookingDate is displayed dd/mm/yyy
 
   env.host.querySelector('[data-action="edit-order-info"]').click();
   await settle();
-  assert.equal(env.doc.querySelector('[data-ops-edit-order-form] [data-field="bookingDate"]').value, '2026-11-20');
+  // Updated per Thẻ 20 Mục 15.1: bookingDate gốc là readonly trong modal Sửa thông tin đơn
+  assert.equal(env.doc.querySelector('[data-ops-edit-order-form] [data-field="bookingDate"]'), null);
+  assert.ok(env.doc.querySelector('[data-ops-edit-order-form] [data-booking-date-readonly="true"]'));
   env.doc.querySelector('[data-action="save-order-info"]').click();
   await settle(80);
   assert.equal(Object.prototype.hasOwnProperty.call(calls.headerPatches[0].patch, 'bookingDate'), false);
@@ -713,7 +722,9 @@ test('v6.8.20 w1 [hygiene] zero emoji, zero external CDN, shared utils wired in 
   const detailed = read(DETAILED_PATH);
   assert.match(detailed, /utils\/OpsRoomPriceLookup\.js/);
   assert.match(detailed, /bookingDate/);
-  assert.match(detailed, /Ngày đặt booking/);
+  // Updated per Thẻ 20 Mục 15.1: hiển thị ngày đặt gốc bất biến + trường nhập bù riêng backfillReferenceDate
+  assert.match(detailed, /Ngày đặt gốc tham chiếu \(nhập bù\)/);
+  assert.match(detailed, /backfillReferenceDate/);
   const detail = read(DETAIL_PATH);
   assert.match(detail, /Thiếu ngày/);
   assert.doesNotMatch(detail, /bookingDate\s*[:=]\s*(?:vnToday|todayIso|new Date|order\.createdAt)/);

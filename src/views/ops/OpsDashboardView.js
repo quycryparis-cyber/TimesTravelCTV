@@ -807,7 +807,7 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
         sub: 'Đã có code xác nhận, cần bàn giao',
         count: Number(todo.hasCodeUnreturnedCount) || 0,
         tone: 'dark',
-        status: 'confirmed'
+        todoFilter: 'has_code_unreturned'
       }
     ];
     for (const item of todoSpecs) {
@@ -819,7 +819,13 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       const lbl = el(doc, 'div', 'ops-dash-todo-lbl', item.label);
       const sub = el(doc, 'div', 'ops-dash-todo-sub', item.sub);
       card.append(num, lbl, sub);
-      card.addEventListener('click', () => ctx.navigate?.('orders', { status: item.status }));
+      card.addEventListener('click', () => {
+        if (item.todoFilter) {
+          ctx.navigate?.('orders', { todoFilter: item.todoFilter, status: '' });
+        } else {
+          ctx.navigate?.('orders', { status: item.status, todoFilter: '' });
+        }
+      });
       todoGrid.appendChild(card);
     }
     todoSec.appendChild(todoGrid);

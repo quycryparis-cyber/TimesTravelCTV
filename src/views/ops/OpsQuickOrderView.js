@@ -146,9 +146,35 @@ function getVnTodayIso() {
   return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
 }
 
+function formatQuickVnDateTime(tsMs = Date.now()) {
+  const ms = Number.isFinite(Number(tsMs)) ? Number(tsMs) : Date.now();
+  const vn = new Date(ms + 7 * 3600000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = vn.getUTCFullYear();
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const mi = String(vn.getUTCMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${mi} (GMT+7)`;
+}
+
 function formatQuickDateVi(iso) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim().slice(0, 10));
   return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+}
+
+function parseStrictRoomQty(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) {
+    return { ok: false, value: 0, error: 'Số phòng phải là số nguyên lớn hơn 0.' };
+  }
+  if (!/^-?\d+$/.test(s)) {
+    return { ok: false, value: 0, error: 'Số phòng phải là số nguyên lớn hơn 0 (không nhập số thập phân).' };
+  }
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    return { ok: false, value: n, error: 'Số phòng phải lớn hơn 0.' };
+  }
+  return { ok: true, value: n, error: '' };
 }
 
 function extractQuickVnDateIso(raw) {
@@ -172,6 +198,9 @@ function makeRoomLine(init = {}) {
   const initNet = initNetRaw !== undefined && initNetRaw !== null && initNetRaw !== '' && Number.isSafeInteger(Number(initNetRaw)) && Number(initNetRaw) >= 0
     ? Number(initNetRaw)
     : null;
+  const qtyParsed = init.qty === undefined
+    ? { ok: true, value: 1, error: '' }
+    : parseStrictRoomQty(init.qty);
   return {
     unitSell: initSell,
     sellSource: initSell ? String(init.sellSource || 'quote') : String(init.sellSource || ''),
@@ -181,7 +210,10 @@ function makeRoomLine(init = {}) {
     sellInvalid: false,
     unitNet: initNet,
     roomName: String(init.roomName || ''),
-    qty: Math.max(1, Math.floor(Number(init.qty) || 1)),
+    qty: qtyParsed.value,
+    qtyRaw: init.qty === undefined ? '1' : String(init.qty),
+    qtyInvalid: !qtyParsed.ok,
+    qtyError: qtyParsed.error,
     nights: Math.max(1, Math.floor(Number(init.nights) || 1)),
     bedType: normalizeQuickBedType(init.bedType),
     hasExtraBed: hasExtra,
@@ -190,22 +222,31 @@ function makeRoomLine(init = {}) {
   };
 }
 
-function sumHotelRooms(roomLines, fallback = 1) {
-  if (!Array.isArray(roomLines) || !roomLines.length) return Math.max(1, Number(fallback) || 1);
-  return Math.max(1, roomLines.reduce((s, ln) => s + Math.max(1, Number(ln?.qty) || 1), 0));
+function sumHotelRooms(roomLines) {
+  if (!Array.isArray(roomLines) || !roomLines.length) return 0;
+  let total = 0;
+  for (const ln of roomLines) {
+    if (!ln || ln.qtyInvalid === true) continue;
+    const n = Number(ln.qty);
+    if (Number.isSafeInteger(n) && n > 0) total += n;
+  }
+  return total;
 }
 
 function formatQtySummary(state) {
   const parts = [];
   if (state.orderType === 'BOOKING') {
-    parts.push(`${sumHotelRooms(state.roomLines, state.roomsCount)} phòng`);
+    const totalR = sumHotelRooms(state.roomLines);
+    parts.push(totalR > 0 ? `${totalR} phòng` : '0 phòng');
   } else if (state.roomsCount > 1) {
     parts.push(`${state.roomsCount} đơn vị`);
+  } else if (state.roomsCountInvalid || !(Number(state.roomsCount) > 0)) {
+    parts.push('0 đơn vị');
   }
   if (state.adults > 0) parts.push(`${state.adults} người lớn`);
   if (state.children > 0) parts.push(`${state.children} trẻ em`);
   if (state.infants > 0) parts.push(`${state.infants} em bé`);
-  return parts.join(' · ') || '1 phòng · 2 người lớn';
+  return parts.join(' · ') || '2 người lớn';
 }
 
 function normalizeOrderTypeInput(raw) {
@@ -297,7 +338,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     roomOptionsError: false,
     routeLabel: String(params.routeLabel || ''),
     tourGroupName: String(params.tourGroupName || ''),
-    roomsCount: initOrderType === 'BOOKING' ? sumHotelRooms(initRoomLines, params.roomsCount) : Math.max(1, Number(params.roomsCount) || 1),
+    roomsCount: initOrderType === 'BOOKING' ? sumHotelRooms(initRoomLines) : (params.roomsCount === undefined ? 1 : (parseStrictRoomQty(params.roomsCount).ok ? parseStrictRoomQty(params.roomsCount).value : 0)),
+    roomsCountInvalid: initOrderType !== 'BOOKING' && params.roomsCount !== undefined && !parseStrictRoomQty(params.roomsCount).ok,
+    roomsCountError: initOrderType !== 'BOOKING' && params.roomsCount !== undefined ? parseStrictRoomQty(params.roomsCount).error : '',
     adults: Math.max(1, Number(params.adults) || 2),
     children: Math.max(0, Number(params.children) || 0),
     childAgesRaw: params.childAgesRaw !== undefined && params.childAgesRaw !== null
@@ -305,8 +348,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       : normalizeChildAgesText(params.childAgesText ?? params.childAges ?? ''),
     infants: Math.max(0, Number(params.infants) || 0),
     supplierNote: String(params.supplierNote || ''),
-    bookingDate: /^\d{4}-\d{2}-\d{2}$/.test(String(params.bookingDate || '').trim()) ? String(params.bookingDate).trim() : getVnTodayIso(),
-    bookingDateEditorOpen: false,
+    bookingDate: getVnTodayIso(),
+    bookingDateTimeVn: formatQuickVnDateTime(Date.now()),
+    backfillReferenceDate: /^\d{4}-\d{2}-\d{2}$/.test(String(params.backfillReferenceDate || '').trim()) ? String(params.backfillReferenceDate).trim() : '',
     createdDateVn: extractQuickVnDateIso(params.createdDateVn || params.createdAt || ''),
     totalReceivable: 0,
     receivableBase: Math.max(0, Math.round(Number(params.totalReceivable) || (params.sourceQuoteCode ? Number(params.quotedBaseCtvTotal) : 0) || 0)),
@@ -395,6 +439,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       state.children,
       state.childAgesRaw,
       state.bookingDate,
+      state.backfillReferenceDate,
       state.infants,
       emailInput.value.trim().toLowerCase(),
       supplierCcInput.value.trim().toLowerCase(),
@@ -1498,16 +1543,48 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     inp.className = 'ops-input';
     inp.setAttribute('data-qty-field', key);
     inp.value = String(state[key]);
+    const qtyBoxErr = doc.createElement('p');
+    qtyBoxErr.className = 'ops-help';
+    qtyBoxErr.style.color = '#DC2626';
+    qtyBoxErr.style.fontWeight = '600';
+    qtyBoxErr.setAttribute('role', 'alert');
+    qtyBoxErr.setAttribute('data-qty-error', key);
+    qtyBoxErr.hidden = true;
     const handleQtyChange = () => {
       const rawStr = String(inp.value ?? '').trim();
+      if (key === 'roomsCount') {
+        const parsed = parseStrictRoomQty(rawStr);
+        state.roomsCount = parsed.value;
+        state.roomsCountInvalid = !parsed.ok;
+        state.roomsCountError = parsed.error;
+        qtyBoxErr.textContent = parsed.error;
+        qtyBoxErr.hidden = parsed.ok;
+        if (!parsed.ok) {
+          inp.setAttribute('aria-invalid', 'true');
+          inp.style.borderColor = '#DC2626';
+        } else {
+          inp.removeAttribute('aria-invalid');
+          inp.style.borderColor = '';
+        }
+        if (state.orderType === 'BOOKING' && state.roomLines.length === 1) {
+          state.roomLines[0].qty = parsed.value;
+          state.roomLines[0].qtyRaw = rawStr;
+          state.roomLines[0].qtyInvalid = !parsed.ok;
+          state.roomLines[0].qtyError = parsed.error;
+          renderHotelRoomLines();
+          if (parsed.ok) schedulePriceLookup();
+          else refreshAllSellUi();
+        } else {
+          syncReceivableUi();
+        }
+        qtyTextSpan.textContent = formatQtySummary(state);
+        syncActionUi();
+        resetSubmissionKey();
+        return;
+      }
       const parsedNum = rawStr === '' ? minVal : Number(rawStr);
       const v = Number.isFinite(parsedNum) ? Math.max(minVal, Math.floor(parsedNum)) : minVal;
       state[key] = v;
-      if (key === 'roomsCount' && state.orderType === 'BOOKING' && state.roomLines.length === 1) {
-        state.roomLines[0].qty = Math.max(1, v);
-        renderHotelRoomLines();
-        schedulePriceLookup();
-      }
       if (key === 'children') {
         clearChildAgesIfZero(v, state);
         syncChildAgesVisibility();
@@ -1519,7 +1596,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     inp.addEventListener('change', handleQtyChange);
     inp.addEventListener('keyup', handleQtyChange);
     if (key === 'roomsCount') roomsCountInputRef = inp;
-    box.append(l, inp);
+    box.append(l, inp, qtyBoxErr);
     return box;
   }
 
@@ -1901,7 +1978,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       const ctrlGrid = doc.createElement('div');
       ctrlGrid.className = 'ops-grid-3';
 
-      // So phong
+      // So phong (chặn cứng <= 0 hoặc không nguyên, không tự tính thành 1 phòng)
       const qtyCol = doc.createElement('div');
       qtyCol.className = 'ops-field';
       const qtyColLbl = doc.createElement('label');
@@ -1911,19 +1988,51 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       qtyColInp.type = 'number';
       qtyColInp.min = '1';
       qtyColInp.max = '99';
+      qtyColInp.step = '1';
       qtyColInp.className = 'ops-input';
       qtyColInp.setAttribute('data-field', 'roomQty');
-      qtyColInp.value = String(line.qty);
-      qtyColInp.addEventListener('input', () => {
-        line.qty = Math.max(1, Math.floor(Number(qtyColInp.value) || 1));
-        state.roomsCount = sumHotelRooms(state.roomLines, 1);
+      qtyColInp.value = line.qtyRaw !== undefined ? String(line.qtyRaw) : String(line.qty);
+      const qtyColErr = doc.createElement('p');
+      qtyColErr.className = 'ops-help';
+      qtyColErr.setAttribute('data-room-qty-error', 'true');
+      qtyColErr.setAttribute('role', 'alert');
+      qtyColErr.style.color = '#DC2626';
+      qtyColErr.style.fontWeight = '600';
+      qtyColErr.hidden = !line.qtyInvalid;
+      qtyColErr.textContent = line.qtyInvalid ? (line.qtyError || 'Số phòng phải lớn hơn 0.') : '';
+      if (line.qtyInvalid) {
+        qtyColInp.setAttribute('aria-invalid', 'true');
+        qtyColInp.style.borderColor = '#DC2626';
+      }
+      const onRoomQtyInput = () => {
+        const parsed = parseStrictRoomQty(qtyColInp.value);
+        line.qtyRaw = qtyColInp.value;
+        line.qty = parsed.value;
+        line.qtyInvalid = !parsed.ok;
+        line.qtyError = parsed.error;
+        qtyColErr.hidden = parsed.ok;
+        qtyColErr.textContent = parsed.error;
+        if (!parsed.ok) {
+          qtyColInp.setAttribute('aria-invalid', 'true');
+          qtyColInp.style.borderColor = '#DC2626';
+        } else {
+          qtyColInp.removeAttribute('aria-invalid');
+          qtyColInp.style.borderColor = '';
+        }
+        state.roomsCount = sumHotelRooms(state.roomLines);
+        state.roomsCountInvalid = state.roomLines.some((ln) => ln.qtyInvalid || !Number.isSafeInteger(Number(ln.qty)) || Number(ln.qty) <= 0);
         if (roomsCountInputRef) roomsCountInputRef.value = String(state.roomsCount);
         qtyTextSpan.textContent = formatQtySummary(state);
         resetSubmissionKey();
-        schedulePriceLookup();
+        if (parsed.ok) {
+          schedulePriceLookup();
+        }
         refreshAllSellUi();
-      });
-      qtyCol.append(qtyColLbl, qtyColInp);
+        syncActionUi();
+      };
+      qtyColInp.addEventListener('input', onRoomQtyInput);
+      qtyColInp.addEventListener('change', onRoomQtyInput);
+      qtyCol.append(qtyColLbl, qtyColInp, qtyColErr);
 
       // Loai giuong
       const bedCol = doc.createElement('div');
@@ -2179,9 +2288,20 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     ].join('|');
   }
 
+  function hasInvalidRoomQty() {
+    if (state.orderType === 'BOOKING') {
+      return !Array.isArray(state.roomLines)
+        || state.roomLines.length === 0
+        || state.roomLines.some((ln) => ln.qtyInvalid === true || !Number.isSafeInteger(Number(ln.qty)) || Number(ln.qty) <= 0);
+    }
+    return state.roomsCountInvalid === true || !Number.isSafeInteger(Number(state.roomsCount)) || Number(state.roomsCount) <= 0;
+  }
+
   function getLineSellTotal(line) {
+    if (!line || line.qtyInvalid === true) return null;
+    const qty = Number(line.qty);
+    if (!Number.isSafeInteger(qty) || qty <= 0) return null;
     const meta = lineSellMeta.get(line);
-    const qty = Math.max(1, Math.floor(Number(line?.qty) || 1));
     if (line.sellSource === 'auto' && meta?.lookup?.ok) return meta.lookup.totalPerRoom * qty;
     const unit = toPositiveVnd(line.unitSell);
     if (unit && line.sellInvalid !== true) return unit * lineStayNights(line) * qty;
@@ -2189,6 +2309,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   }
 
   function computeReceivable() {
+    if (hasInvalidRoomQty()) {
+      return { amount: 0, complete: false, source: 'invalid_qty' };
+    }
     if (state.orderType !== 'BOOKING') {
       const amt = state.nonHotelSell > 0 ? state.nonHotelSell : (state.receivableBase || 0);
       return { amount: amt, complete: amt > 0, source: 'manual' };
@@ -2215,6 +2338,11 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     nonHotelSellField.hidden = isBooking;
     receivableBox.setAttribute('data-receivable-complete', r.complete ? 'true' : 'false');
     receivableBox.setAttribute('data-receivable-amount', String(r.amount));
+    if (r.source === 'invalid_qty') {
+      receivableValue.textContent = 'Số phòng không hợp lệ';
+      receivableNote.textContent = 'Số phòng phải là số nguyên lớn hơn 0 (hệ thống không tự tính thành 1 phòng).';
+      return r;
+    }
     if (r.complete) {
       receivableValue.textContent = formatQuickVnd(r.amount);
     } else {
@@ -2232,7 +2360,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (!ui) return;
     const meta = lineSellMeta.get(line);
     const lookup = meta?.lookup || null;
-    const qty = Math.max(1, Math.floor(Number(line.qty) || 1));
+    const qtyValid = line.qtyInvalid !== true && Number.isSafeInteger(Number(line.qty)) && Number(line.qty) > 0;
+    const qty = qtyValid ? Number(line.qty) : 0;
     const nights = lineStayNights(line);
     const locked = line.sellSource === 'manual' || line.sellSource === 'quote';
     const loading = Boolean(meta?.loading) && !lookup && !locked;
@@ -2298,7 +2427,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       d.textContent = txt;
       ui.sellBreakdown.appendChild(d);
     };
-    if (loading) {
+    if (!qtyValid) {
+      addLine('Số phòng phải là số nguyên lớn hơn 0 — chưa tính thành tiền.');
+    } else if (loading) {
       addLine('Đang tra giá bán CTV theo từng đêm...');
     } else if (locked) {
       if (line.sellSource === 'manual' && line.sellInvalid) {
@@ -2324,7 +2455,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       }
     }
 
-    if (total !== null) {
+    if (!qtyValid) {
+      ui.sellLineTotal.textContent = 'Thành tiền: Số phòng không hợp lệ';
+      ui.sellLineTotal.hidden = false;
+    } else if (total !== null) {
       ui.sellLineTotal.textContent = `Thành tiền: ${formatQuickVnd(total)}`;
       ui.sellLineTotal.hidden = false;
     } else if (lookup && !lookup.ok && !locked) {
@@ -2940,10 +3074,11 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   noteHelp.textContent = 'Ghi chú sẽ tự hiện ở mục #Note của email.';
   noteField.append(noteLabel, noteTextarea, noteHelp);
 
-  // v6.8.20 (#6*) / v6.8.23 (#14): compact "Ngày đặt: DD/MM/YYYY [Chỉnh]" + read-only "Ngày tạo: DD/MM/YYYY" after save
+  // v6.8.33 (Thẻ 20 Mục 15.1): Ngày đặt gốc bất biến giờ Việt Nam (GMT+7, gỡ nút Chỉnh) + ô tùy chọn Ngày đặt gốc tham chiếu (nhập bù)
   const bookingDateField = doc.createElement('div');
   bookingDateField.className = 'ops-field';
   bookingDateField.setAttribute('data-booking-date-box', 'true');
+  bookingDateField.setAttribute('data-booking-date-immutable', 'true');
 
   const bookingDateSummary = doc.createElement('div');
   bookingDateSummary.setAttribute('data-booking-date-summary', 'true');
@@ -2955,38 +3090,30 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   bookingDateSummary.style.color = '#475569';
 
   const bookingDatePrefix = doc.createElement('span');
-  bookingDatePrefix.textContent = 'Ngày đặt:';
+  bookingDatePrefix.textContent = 'Ngày đặt (giờ Việt Nam · bất biến):';
   const bookingDateDisplay = doc.createElement('strong');
   bookingDateDisplay.setAttribute('data-booking-date-display', 'true');
   bookingDateDisplay.style.color = '#0F172A';
-  bookingDateDisplay.textContent = formatQuickDateVi(state.bookingDate) || 'Chưa chọn';
-  const bookingDateToggleBtn = doc.createElement('button');
-  bookingDateToggleBtn.type = 'button';
-  bookingDateToggleBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
-  bookingDateToggleBtn.setAttribute('data-action', 'toggle-booking-date-edit');
-  bookingDateToggleBtn.style.minHeight = '28px';
-  bookingDateToggleBtn.style.padding = '2px 8px';
-  bookingDateToggleBtn.textContent = 'Chỉnh';
-  bookingDateSummary.append(bookingDatePrefix, bookingDateDisplay, bookingDateToggleBtn);
+  bookingDateDisplay.textContent = state.bookingDateTimeVn || formatQuickVnDateTime(Date.now());
+  bookingDateSummary.append(bookingDatePrefix, bookingDateDisplay);
 
-  const bookingDateEditor = doc.createElement('div');
-  bookingDateEditor.setAttribute('data-booking-date-editor', 'true');
-  bookingDateEditor.style.marginTop = '8px';
-  bookingDateEditor.style.maxWidth = '260px';
-  bookingDateEditor.hidden = !state.bookingDateEditorOpen;
+  const backfillBox = doc.createElement('div');
+  backfillBox.setAttribute('data-backfill-reference-box', 'true');
+  backfillBox.style.marginTop = '8px';
+  backfillBox.style.maxWidth = '320px';
 
-  const bookingDateLabel = doc.createElement('label');
-  bookingDateLabel.className = 'ops-label';
-  bookingDateLabel.textContent = 'Ngày đặt booking';
-  const bookingDateInput = doc.createElement('input');
-  bookingDateInput.type = 'date';
-  bookingDateInput.className = 'ops-input';
-  bookingDateInput.setAttribute('data-field', 'bookingDate');
-  bookingDateInput.value = state.bookingDate;
-  const bookingDateHelp = doc.createElement('p');
-  bookingDateHelp.className = 'ops-help';
-  bookingDateHelp.textContent = 'Mặc định là hôm nay (giờ Việt Nam). Sửa lại khi nhập bù đơn đã đặt từ ngày trước.';
-  bookingDateEditor.append(bookingDateLabel, bookingDateInput, bookingDateHelp);
+  const backfillLabel = doc.createElement('label');
+  backfillLabel.className = 'ops-label';
+  backfillLabel.textContent = 'Ngày đặt gốc tham chiếu (nhập bù)';
+  const backfillInput = doc.createElement('input');
+  backfillInput.type = 'date';
+  backfillInput.className = 'ops-input';
+  backfillInput.setAttribute('data-field', 'backfillReferenceDate');
+  backfillInput.value = state.backfillReferenceDate;
+  const backfillHelp = doc.createElement('p');
+  backfillHelp.className = 'ops-help';
+  backfillHelp.textContent = 'Tùy chọn: chỉ ghi chú ngày đặt tham chiếu khi nhập bù đơn cũ — không đổi ngày đặt/giờ tạo hệ thống hay kỳ hoa hồng.';
+  backfillBox.append(backfillLabel, backfillInput, backfillHelp);
 
   const createdDateLine = doc.createElement('div');
   createdDateLine.className = 'ops-help';
@@ -2995,9 +3122,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   createdDateLine.hidden = true;
 
   function syncBookingDateUi() {
-    bookingDateDisplay.textContent = formatQuickDateVi(state.bookingDate) || 'Chưa chọn';
-    bookingDateEditor.hidden = !state.bookingDateEditorOpen;
-    bookingDateToggleBtn.textContent = state.bookingDateEditorOpen ? 'Xong' : 'Chỉnh';
+    bookingDateDisplay.textContent = state.bookingDateTimeVn || formatQuickVnDateTime(Date.now());
     if (state.createdDateVn) {
       createdDateLine.textContent = `Ngày tạo: ${formatQuickDateVi(state.createdDateVn)}`;
       createdDateLine.hidden = false;
@@ -3007,21 +3132,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     }
   }
 
-  bookingDateToggleBtn.addEventListener('click', () => {
-    state.bookingDateEditorOpen = !state.bookingDateEditorOpen;
-    syncBookingDateUi();
-    if (state.bookingDateEditorOpen) bookingDateInput.focus();
-  });
-
-  const onBookingDateChange = () => {
-    state.bookingDate = bookingDateInput.value.trim();
-    syncBookingDateUi();
+  const onBackfillDateChange = () => {
+    state.backfillReferenceDate = backfillInput.value.trim();
     resetSubmissionKey();
-    schedulePriceLookup();
   };
-  bookingDateInput.addEventListener('input', onBookingDateChange);
-  bookingDateInput.addEventListener('change', onBookingDateChange);
-  bookingDateField.append(bookingDateSummary, bookingDateEditor, createdDateLine);
+  backfillInput.addEventListener('input', onBackfillDateChange);
+  backfillInput.addEventListener('change', onBackfillDateChange);
+  bookingDateField.append(bookingDateSummary, backfillBox, createdDateLine);
   syncBookingDateUi();
 
   // v6.8.20 (#2/#9): total receivable comes from the room table (sell x rooms x nights) or the pasted BG quote.
@@ -3238,9 +3355,12 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     const mode = getLinkMode();
     const isA = mode === 'A';
     const isC = mode === 'C';
+    const qtyBlocked = !isA && hasInvalidRoomQty();
     form.setAttribute('data-link-mode', mode);
     detailSection.style.display = isA ? 'none' : '';
     saveOnlyBtn.hidden = isA || isC;
+    saveOnlyBtn.disabled = isPersonaReadOnly || state.submitting || qtyBlocked;
+    saveAndEmailBtn.disabled = isPersonaReadOnly || state.submitting || qtyBlocked;
     if (!state.submitting) {
       if (isA) saveAndEmailBtn.textContent = 'Soạn email';
       else if (isC) saveAndEmailBtn.textContent = 'Soạn & gửi (Chờ gắn đơn)';
@@ -4026,9 +4146,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         return;
       }
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(state.bookingDate || '').trim())) {
-      showError('Vui lòng chọn Ngày đặt booking hợp lệ.');
-      bookingDateInput.focus();
+    if (hasInvalidRoomQty()) {
+      showError('Số phòng phải là số nguyên lớn hơn 0. Vui lòng kiểm tra lại ô Số phòng.');
       return;
     }
     const childEval = renderChildAgesFeedback();
@@ -4095,7 +4214,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         const sellTotal = getLineSellTotal(ln);
         return {
           roomName: String(ln.roomName || '').trim() || 'Hạng phòng tiêu chuẩn',
-          qty: Math.max(1, Math.floor(Number(ln.qty) || 1)),
+          qty: Number(ln.qty),
           nights,
           bedType: normalizeQuickBedType(ln.bedType),
           hasExtraBed: hasEb,
@@ -4114,8 +4233,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       : [];
 
     const totalRoomsCount = state.serviceType === 'hotel'
-      ? sumHotelRooms(normalizedHotelRoomLines, state.roomsCount)
-      : Math.max(1, Number(state.roomsCount) || 1);
+      ? sumHotelRooms(normalizedHotelRoomLines)
+      : Number(state.roomsCount);
 
     const roomSummaryText = state.serviceType === 'hotel'
       ? (normalizedHotelRoomLines.map((r) => r.roomName).filter(Boolean).join(', ') || 'Tiêu chuẩn')
@@ -4145,6 +4264,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       ctvUnidentified: state.ctvUnidentified === true ? true : undefined,
       tourGroupName: state.orderType === 'TOUR_GROUP' ? (state.tourGroupName || guestRepName) : '',
       bookingDate: state.bookingDate,
+      ...(state.backfillReferenceDate ? { backfillReferenceDate: state.backfillReferenceDate } : {}),
       totalReceivable: receivable.amount || 0,
       urgent: state.urgent,
       item: {
@@ -4252,6 +4372,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       // Keep the idempotencyKey frozen (savedSuccess) so re-clicking can never create a duplicate order
       const savedCreatedDateVn = extractQuickVnDateIso(res?.order?.createdDateVn || res?.order?.createdAt || '') || getVnTodayIso();
       state.createdDateVn = savedCreatedDateVn;
+      if (res?.order?.createdAt) {
+        const parsedTs = Date.parse(res.order.createdAt);
+        if (Number.isFinite(parsedTs)) state.bookingDateTimeVn = formatQuickVnDateTime(parsedTs);
+      }
       state.savedSuccess = {
         orderCode,
         idempotencyKey: payload.idempotencyKey,
@@ -4294,10 +4418,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     } finally {
       if (!destroyed) {
         state.submitting = false;
-        saveOnlyBtn.disabled = isPersonaReadOnly;
-        saveAndEmailBtn.disabled = isPersonaReadOnly;
         saveOnlyBtn.textContent = prevSaveText;
         saveAndEmailBtn.textContent = prevEmailText;
+        syncActionUi();
       }
     }
   }

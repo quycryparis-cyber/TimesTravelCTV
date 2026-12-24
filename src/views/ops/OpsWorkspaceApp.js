@@ -40,7 +40,6 @@ export { OPS_UI_CONTRACT_VER };
 
 const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const PILOT_ENV_STORAGE_KEY = 'tt_ops_pilot_env';
-const PILOT_SAMPLE_REQUESTS_KEY = 'tt_pilot_sample_requests_v1';
 
 function persistOpsPilotEnvFlag(env) {
   const cleanEnv = String(env || '').trim().toLowerCase();
@@ -55,33 +54,61 @@ function persistOpsPilotEnvFlag(env) {
   } catch (_) {}
 }
 
-function createIsolatedPilotSampleRequest(env) {
+async function createIsolatedPilotSampleRequest(env, client) {
   if (String(env || '').trim().toLowerCase() !== 'pilot') {
-    return { ok: false, blocked: true, error: 'PILOT_ONLY_BLOCKED' };
+    return { ok: false, blocked: true, error: 'PILOT_ONLY_BLOCKED', message: 'Chức năng Tạo yêu cầu mẫu (TEST) bị chặn trên Live.' };
   }
-  const code = `TEST-PILOT-${Date.now().toString(36).toUpperCase().slice(-6)}`;
-  const record = {
-    requestCode: code,
-    label: 'TEST',
-    dataEnv: 'pilot',
-    isPilotTest: true,
-    persona: 'ctv',
-    hotelName: '[TEST] Khách sạn mẫu Pilot',
-    summary: '[TEST · CTV Pilot] Yêu cầu mẫu kiểm thử trên Pilot (không chạm quỹ hay dữ liệu Live).',
-    createdAt: new Date().toISOString()
-  };
+  if (!client || typeof client.createPilotSampleRequest !== 'function') {
+    return { ok: false, error: 'PILOT_API_UNAVAILABLE', message: 'Chưa kết nối API Tạo yêu cầu mẫu (TEST).' };
+  }
   try {
-    const raw = globalThis?.sessionStorage?.getItem(PILOT_SAMPLE_REQUESTS_KEY);
-    const list = raw ? JSON.parse(raw) : [];
-    const next = Array.isArray(list) ? [record, ...list].slice(0, 20) : [record];
-    globalThis?.sessionStorage?.setItem(PILOT_SAMPLE_REQUESTS_KEY, JSON.stringify(next));
-  } catch (_) {}
-  try {
-    if (globalThis?.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
-      globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-pilot-sample-request-created', { detail: record }));
+    const res = await client.createPilotSampleRequest({
+      hotelName: '[TEST] Khách sạn mẫu Pilot',
+      guestRepName: 'Khách TEST Pilot',
+      requestKind: 'CONFIRM_BOOKING',
+      summary: '[TEST · CTV Pilot] Yêu cầu mẫu kiểm thử trên Pilot (không chạm quỹ hay dữ liệu Live).',
+      isPilotTest: true
+    });
+    const requestId = String(
+      res?.requestId
+      || res?.id
+      || res?.request?.requestId
+      || res?.request?.id
+      || res?.record?.requestId
+      || res?.record?.requestCode
+      || ''
+    ).trim();
+    if (!res?.ok || !requestId) {
+      return {
+        ok: false,
+        error: res?.error || 'MISSING_SERVER_REQUEST_ID',
+        message: res?.message || 'Máy chủ không trả về mã yêu cầu Pilot hợp lệ.'
+      };
     }
-  } catch (_) {}
-  return { ok: true, record };
+    const record = {
+      ...(res?.request && typeof res.request === 'object' ? res.request : {}),
+      ...(res?.record && typeof res.record === 'object' ? res.record : {}),
+      requestId,
+      requestCode: String(res?.requestCode || res?.request?.requestCode || requestId).trim(),
+      label: 'TEST',
+      dataEnv: 'pilot',
+      isPilotTest: true,
+      persona: 'ctv',
+      createdAt: String(res?.createdAt || res?.request?.createdAt || new Date().toISOString())
+    };
+    try {
+      if (globalThis?.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+        globalThis.window.dispatchEvent(new globalThis.window.CustomEvent('times-pilot-sample-request-created', { detail: record }));
+      }
+    } catch (_) {}
+    return { ok: true, requestId, record };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.code || 'PILOT_SAMPLE_CREATE_FAILED',
+      message: err?.message || 'Không thể tạo yêu cầu mẫu (TEST) trên máy chủ.'
+    };
+  }
 }
 
 const PRIMARY_NAV_SPECS = Object.freeze([
@@ -1028,10 +1055,15 @@ export async function openOpsWorkspace({
         openComments: Boolean(commentId || String(item.kind || '').includes('comment') || String(item.kind || '').includes('edit_request'))
       });
     } else if (requestId) {
+      const isSupportReq = /^TT-/i.test(requestId)
+        || String(item.kind || '').toLowerCase().includes('support')
+        || String(item.category || '').toLowerCase() === 'support_feedback';
       navigate('orders', {
         requestId,
         openCtvRequestId: requestId,
-        tab: 'ctv_requests'
+        tab: 'ctv_requests',
+        orderType: 'CTV_REQUESTS',
+        ...(isSupportReq ? { category: 'support_feedback' } : {})
       });
     }
   }
@@ -1257,16 +1289,36 @@ export async function openOpsWorkspace({
           sampleBtn.setAttribute('data-action', 'create-pilot-sample-request');
           sampleBtn.setAttribute('data-pilot-only', 'true');
           sampleBtn.textContent = 'Tạo yêu cầu mẫu (TEST)';
-          sampleBtn.addEventListener('click', () => {
+          let sampleInFlight = false;
+          sampleBtn.addEventListener('click', async () => {
+            if (sampleInFlight) return;
             const liveCheckEnv = String(bootstrapData?.config?.activeDataEnv || 'pilot').toLowerCase();
-            const res = createIsolatedPilotSampleRequest(liveCheckEnv);
-            if (!res.ok) {
-              showToast('Chức năng Tạo yêu cầu mẫu (TEST) bị chặn trên Live.', 'error');
-              return;
+            sampleInFlight = true;
+            sampleBtn.disabled = true;
+            sampleBtn.textContent = 'Đang tạo yêu cầu mẫu...';
+            try {
+              const res = await createIsolatedPilotSampleRequest(liveCheckEnv, client);
+              if (isClosed) return;
+              if (!res.ok) {
+                const errMsg = res.message || 'Không thể tạo yêu cầu mẫu (TEST) trên Pilot.';
+                sampleFeedback.className = 'ops-alert ops-alert-red';
+                sampleFeedback.hidden = false;
+                sampleFeedback.textContent = errMsg;
+                showToast(errMsg, 'error');
+                return;
+              }
+              const displayCode = res.record.requestCode || res.requestId;
+              sampleFeedback.className = 'ops-alert ops-alert-blue';
+              sampleFeedback.hidden = false;
+              sampleFeedback.textContent = `Đã tạo yêu cầu mẫu (TEST) ${displayCode} trên máy chủ Pilot — không chạm quỹ hay dữ liệu Live.`;
+              showToast(`Đã tạo yêu cầu mẫu (TEST): ${displayCode}`, 'success');
+            } finally {
+              sampleInFlight = false;
+              if (!isClosed) {
+                sampleBtn.disabled = false;
+                sampleBtn.textContent = 'Tạo yêu cầu mẫu (TEST)';
+              }
             }
-            sampleFeedback.hidden = false;
-            sampleFeedback.textContent = `Đã tạo yêu cầu mẫu (TEST) ${res.record.requestCode} trên Pilot — không chạm quỹ hay dữ liệu Live.`;
-            showToast(`Đã tạo yêu cầu mẫu (TEST): ${res.record.requestCode}`, 'success');
           });
           actions.appendChild(sampleBtn);
         }
@@ -1662,13 +1714,15 @@ export async function openOpsWorkspace({
       return;
     }
 
-    // Pre-apply optional staff/branch filters onto shared OpsOrderListView state
+    // Pre-apply optional staff/branch/todoFilter/category filters onto shared OpsOrderListView state
     if (currentRoute === 'orders' && routeParams && typeof routeParams === 'object') {
       if (!ctx.__opsOrderListState || typeof ctx.__opsOrderListState !== 'object') {
         ctx.__opsOrderListState = {
           orderType: 'ALL',
           q: '',
           status: '',
+          todoFilter: '',
+          ctvCategory: 'all',
           dateFrom: '',
           dateTo: '',
           salesEmail: '',
@@ -1680,6 +1734,20 @@ export async function openOpsWorkspace({
       if (typeof routeParams.salesEmail === 'string') ctx.__opsOrderListState.salesEmail = routeParams.salesEmail;
       if (typeof routeParams.branch === 'string') ctx.__opsOrderListState.branch = routeParams.branch;
       if (typeof routeParams.status === 'string') ctx.__opsOrderListState.status = routeParams.status;
+      if (typeof routeParams.todoFilter === 'string') {
+        ctx.__opsOrderListState.todoFilter = routeParams.todoFilter;
+        if (routeParams.todoFilter && routeParams.status === undefined) {
+          ctx.__opsOrderListState.status = '';
+        }
+      } else if (typeof routeParams.status === 'string' && routeParams.todoFilter === undefined) {
+        ctx.__opsOrderListState.todoFilter = '';
+      }
+      if (typeof routeParams.category === 'string') {
+        ctx.__opsOrderListState.ctvCategory = routeParams.category || 'all';
+      }
+      if (routeParams.tab === 'ctv_requests' || routeParams.orderType === 'CTV_REQUESTS') {
+        ctx.__opsOrderListState.orderType = 'CTV_REQUESTS';
+      }
       if (typeof routeParams.needFixOnly === 'boolean') ctx.__opsOrderListState.needFixOnly = routeParams.needFixOnly;
     }
 
