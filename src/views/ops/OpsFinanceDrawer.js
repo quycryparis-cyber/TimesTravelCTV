@@ -13,12 +13,90 @@
 import { exportOpsVoucherPdf, isVoucherPdfExportable } from './OpsVoucherPdf.js';
 import { bindVndMoneyInput, parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
 
-const ACCOUNT_GROUP_OPTIONS = Object.freeze([
-  { value: 'COMPANY_ACCOUNT', label: 'Tài khoản công ty' },
-  { value: 'PERSONAL_ACCOUNT', label: 'Tài khoản cá nhân (thu hộ / ứng hộ)' },
-  { value: 'CASH', label: 'Tiền mặt tại quỹ' },
-  { value: 'SUPPLIER_FUND_OFFSET', label: 'Bù trừ Quỹ / Công nợ NCC' }
+export const DRAWER_REAL_SOURCES_4 = Object.freeze([
+  Object.freeze({ value: 'COMPANY_BANK', label: 'TK Công ty', allowQrAndCtv: true }),
+  Object.freeze({ value: 'PL_ACCOUNT', label: 'TK PL', allowQrAndCtv: false }),
+  Object.freeze({ value: 'NTS_ACCOUNT', label: 'TK NTS', allowQrAndCtv: false }),
+  Object.freeze({ value: 'OTHER_SOURCE', label: 'Nguồn khác', allowQrAndCtv: false })
 ]);
+
+export const DRAWER_OFFSET_SOURCE = Object.freeze({
+  value: 'SUPPLIER_FUND_OFFSET',
+  label: 'Bù trừ Quỹ/Công nợ NCC (tách riêng 4 nguồn tiền)'
+});
+
+export const DRAWER_CATEGORIES_30 = Object.freeze([
+  Object.freeze({ id: 'THANH_TOAN_NCC', label: 'Thanh toán NCC', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'HOAN_TIEN_KHACH', label: 'Hoàn tiền khách', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'LUONG_BAO_HIEM', label: 'Lương & bảo hiểm', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'HOA_HONG_SALES_CTV', label: 'Hoa hồng Sales/CTV', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'THUONG_PHUC_LOI', label: 'Thưởng & phúc lợi nhân sự', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'MARKETING', label: 'Marketing', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'THUE_VAN_PHONG', label: 'Thuê văn phòng', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'VAN_PHONG_DICH_VU', label: 'Văn phòng & dịch vụ', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'CONG_TAC_KHAO_SAT', label: 'Công tác & khảo sát', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'TIEP_KHACH_DOI_TAC', label: 'Tiếp khách & đối tác', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'PHI_NGAN_HANG', label: 'Phí ngân hàng', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'THUE_NSNN', label: 'Thuế / NSNN', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'MUA_SAM_TAI_SAN', label: 'Mua sắm & tài sản', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'CHI_PHI_KHAC', label: 'Chi phí khác', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'COC_TRA_TRUOC_NCC', label: 'Cọc/trả trước NCC', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'TAM_UNG', label: 'Tạm ứng', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'HOAN_UNG', label: 'Hoàn ứng', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'CHUYEN_TIEN_NOI_BO', label: 'Chuyển tiền nội bộ', directions: Object.freeze(['IN', 'OUT']) }),
+  Object.freeze({ id: 'BU_TRU_CONG_NO_QUY', label: 'Bù trừ công nợ/quỹ', directions: Object.freeze(['IN', 'OUT']) }),
+  Object.freeze({ id: 'KHOAN_CHUA_XAC_DINH', label: 'Khoản chưa xác định', directions: Object.freeze(['IN', 'OUT']) }),
+  Object.freeze({ id: 'CONG_NO_GIAM_DOC', label: 'Công nợ Giám đốc', directions: Object.freeze(['IN', 'OUT']) }),
+  Object.freeze({ id: 'QUY_DU_PHONG', label: 'Quỹ dự phòng', directions: Object.freeze(['IN', 'OUT']) }),
+  Object.freeze({ id: 'NAP_QUY_NCC', label: 'Nạp quỹ NCC', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'HOAN_TIEN_NCC', label: 'Hoàn tiền NCC', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'INCENTIVE_CASHBACK_NCC', label: 'Incentive/Cashback NCC', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'LAI_NGAN_HANG', label: 'Lãi ngân hàng', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'THU_KHAC', label: 'Thu khác', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'NHAN_COC_DOI_TAC_COMMIT', label: 'Nhận cọc đối tác Commit', directions: Object.freeze(['IN']) }),
+  Object.freeze({ id: 'HOAN_COC_DOI_TAC_COMMIT', label: 'Hoàn cọc đối tác Commit', directions: Object.freeze(['OUT']) }),
+  Object.freeze({ id: 'THANH_TOAN_LOI_NHUAN_DOI_TAC', label: 'Thanh toán lợi nhuận đối tác', directions: Object.freeze(['OUT']) })
+]);
+
+export function filterDrawerCategories30ByDirection(direction = 'ALL') {
+  const dir = String(direction || 'ALL').trim().toUpperCase();
+  if (dir !== 'IN' && dir !== 'OUT') return DRAWER_CATEGORIES_30.slice();
+  return DRAWER_CATEGORIES_30.filter((c) => c.directions.includes(dir));
+}
+
+const OFFICE_CODE_OPTIONS = Object.freeze([
+  { value: 'VPPT', label: 'VPPT' },
+  { value: 'VPDN', label: 'VPĐN' },
+  { value: 'VPHN', label: 'VPHN' },
+  { value: 'HQ', label: 'Trụ sở' }
+]);
+
+function populateSourceSelectWithSeparation(doc, selectEl, { qrOrCtvOnly = false } = {}) {
+  selectEl.innerHTML = '';
+  if (qrOrCtvOnly) {
+    const o = doc.createElement('option');
+    o.value = 'COMPANY_BANK';
+    o.textContent = 'TK Công ty (Bắt buộc cho QR / CTV)';
+    selectEl.appendChild(o);
+    selectEl.value = 'COMPANY_BANK';
+    return;
+  }
+  const ogReal = doc.createElement('optgroup');
+  ogReal.label = '4 nguồn tiền thực';
+  for (const ag of DRAWER_REAL_SOURCES_4) {
+    const o = doc.createElement('option');
+    o.value = ag.value;
+    o.textContent = ag.label;
+    ogReal.appendChild(o);
+  }
+  const ogOffset = doc.createElement('optgroup');
+  ogOffset.label = 'Tách riêng khỏi 4 nguồn tiền ngân hàng';
+  const oOff = doc.createElement('option');
+  oOff.value = DRAWER_OFFSET_SOURCE.value;
+  oOff.textContent = DRAWER_OFFSET_SOURCE.label;
+  ogOffset.appendChild(oOff);
+  selectEl.append(ogReal, ogOffset);
+}
 
 const BUSINESS_CATEGORY_PT_OPTIONS = Object.freeze([
   { value: 'ORDER_RECEIPT', label: 'Thu tiền booking theo đơn' },
@@ -554,7 +632,13 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     let methodSelect = null;
     let accountSelect = null;
     let categorySelect = null;
+    let category30Select = null;
     let accountGroupSelect = null;
+    let qrCtvLockChk = null;
+    let documentDateInput = null;
+    let paymentDateInput = null;
+    let benefitMonthInput = null;
+    let officeCodeSelect = null;
 
     if (mode === 'ADJ') {
       const fImpact = el(doc, 'label', 'ops-field');
@@ -595,19 +679,99 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       fCat.appendChild(categorySelect);
 
       const fAccGrp = el(doc, 'label', 'ops-field');
-      fAccGrp.appendChild(el(doc, 'span', 'ops-label', 'Nguồn / Đích tiền *'));
+      fAccGrp.appendChild(el(doc, 'span', 'ops-label', 'Nguồn / Đích tiền (4 nguồn thực · tách Bù trừ NCC) *'));
       accountGroupSelect = doc.createElement('select');
       accountGroupSelect.className = 'ops-select';
-      for (const agOpt of ACCOUNT_GROUP_OPTIONS) {
-        const o = doc.createElement('option');
-        o.value = agOpt.value;
-        o.textContent = agOpt.label;
-        accountGroupSelect.appendChild(o);
-      }
+      accountGroupSelect.setAttribute('data-field', 'drawer-account-group');
+      const isOrderQrOrCtv = Boolean(stateOrder.isCtvOrder || stateOrder.ctvId || stateOrder.paymentChannel === 'vietqr');
+      populateSourceSelectWithSeparation(doc, accountGroupSelect, { qrOrCtvOnly: mode === 'PT' && isOrderQrOrCtv });
       fAccGrp.appendChild(accountGroupSelect);
 
       gridCat.append(fCat, fAccGrp);
       panel.appendChild(gridCat);
+
+      if (mode === 'PT') {
+        const qrLockWrap = el(doc, 'label', 'ops-fin-inline-flex');
+        qrLockWrap.style.cursor = 'pointer';
+        qrCtvLockChk = doc.createElement('input');
+        qrCtvLockChk.type = 'checkbox';
+        qrCtvLockChk.checked = isOrderQrOrCtv;
+        qrCtvLockChk.setAttribute('data-field', 'qr-ctv-company-bank-only');
+        qrCtvLockChk.addEventListener('change', () => {
+          populateSourceSelectWithSeparation(doc, accountGroupSelect, { qrOrCtvOnly: qrCtvLockChk.checked });
+        });
+        qrLockWrap.append(
+          qrCtvLockChk,
+          el(doc, 'span', 'ops-help', 'Giao dịch VietQR / CTV — khóa chặt chỉ dùng TK Công ty (COMPANY_BANK)')
+        );
+        panel.appendChild(qrLockWrap);
+      }
+
+      const fCat30 = el(doc, 'label', 'ops-field');
+      const dirForMode = mode === 'PC' ? 'OUT' : 'IN';
+      fCat30.appendChild(el(doc, 'span', 'ops-label', `Mục Thu/Chi 2027 (30 mục · lọc theo ${dirForMode === 'IN' ? 'Báo Có / Thu' : 'Báo Nợ / Chi'})`));
+      category30Select = doc.createElement('select');
+      category30Select.className = 'ops-select';
+      category30Select.setAttribute('data-field', 'category30');
+      const blankOpt30 = doc.createElement('option');
+      blankOpt30.value = '';
+      blankOpt30.textContent = '-- Chọn Mục Thu/Chi chuẩn 2027 --';
+      category30Select.appendChild(blankOpt30);
+      for (const c30 of filterDrawerCategories30ByDirection(dirForMode)) {
+        const o = doc.createElement('option');
+        o.value = c30.id;
+        o.textContent = `${c30.label} (${c30.directions.join('/')})`;
+        category30Select.appendChild(o);
+      }
+      fCat30.appendChild(category30Select);
+      panel.appendChild(fCat30);
+
+      if (mode === 'PC') {
+        const expGrid = el(doc, 'div', 'ops-grid-2');
+        const fDocDt = el(doc, 'label', 'ops-field');
+        fDocDt.appendChild(el(doc, 'span', 'ops-label', 'Ngày chứng từ'));
+        documentDateInput = doc.createElement('input');
+        documentDateInput.type = 'date';
+        documentDateInput.className = 'ops-input';
+        documentDateInput.value = todayIso();
+        documentDateInput.setAttribute('data-field', 'document-date');
+        fDocDt.appendChild(documentDateInput);
+
+        const fPayDt = el(doc, 'label', 'ops-field');
+        fPayDt.appendChild(el(doc, 'span', 'ops-label', 'Ngày thanh toán'));
+        paymentDateInput = doc.createElement('input');
+        paymentDateInput.type = 'date';
+        paymentDateInput.className = 'ops-input';
+        paymentDateInput.value = todayIso();
+        paymentDateInput.setAttribute('data-field', 'payment-date');
+        fPayDt.appendChild(paymentDateInput);
+        expGrid.append(fDocDt, fPayDt);
+
+        const expGrid2 = el(doc, 'div', 'ops-grid-2');
+        const fBenMo = el(doc, 'label', 'ops-field');
+        fBenMo.appendChild(el(doc, 'span', 'ops-label', 'Tháng hưởng'));
+        benefitMonthInput = doc.createElement('input');
+        benefitMonthInput.type = 'month';
+        benefitMonthInput.className = 'ops-input';
+        benefitMonthInput.value = currentYmIso();
+        benefitMonthInput.setAttribute('data-field', 'benefit-month');
+        fBenMo.appendChild(benefitMonthInput);
+
+        const fOff = el(doc, 'label', 'ops-field');
+        fOff.appendChild(el(doc, 'span', 'ops-label', 'Văn phòng'));
+        officeCodeSelect = doc.createElement('select');
+        officeCodeSelect.className = 'ops-select';
+        officeCodeSelect.setAttribute('data-field', 'office-code');
+        for (const ofOpt of OFFICE_CODE_OPTIONS) {
+          const o = doc.createElement('option');
+          o.value = ofOpt.value;
+          o.textContent = ofOpt.label;
+          officeCodeSelect.appendChild(o);
+        }
+        fOff.appendChild(officeCodeSelect);
+        expGrid2.append(fBenMo, fOff);
+        panel.append(expGrid, expGrid2);
+      }
 
       const gridPay = el(doc, 'div', 'ops-grid-2');
 
@@ -941,19 +1105,26 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
           reason
         });
       } else {
+        const chosenSource = accountGroupSelect ? accountGroupSelect.value : 'COMPANY_BANK';
         await submitVoucherToApi({
           orderCode,
           voucherType: mode,
           voucherScope: 'order_payment',
           businessCategory: categorySelect ? categorySelect.value : (mode === 'PC' ? 'ORDER_SUPPLIER_PAYMENT' : 'ORDER_RECEIPT'),
-          accountGroup: accountGroupSelect ? accountGroupSelect.value : 'COMPANY_ACCOUNT',
+          category30: category30Select ? category30Select.value : '',
+          accountGroup: chosenSource,
+          fundAccountGroup: chosenSource,
           amount,
           voucherDate,
+          documentDate: documentDateInput ? documentDateInput.value : voucherDate,
+          paymentDate: paymentDateInput ? paymentDateInput.value : voucherDate,
+          benefitMonth: benefitMonthInput ? benefitMonthInput.value : '',
+          officeCode: officeCodeSelect ? officeCodeSelect.value : '',
           partyName: counterpartyName,
           payerName: mode === 'PT' ? counterpartyName : '',
           receiverName: mode === 'PC' ? counterpartyName : '',
           counterpartyName,
-          paymentMethod: methodSelect.value,
+          paymentMethod: chosenSource === 'SUPPLIER_FUND_OFFSET' ? 'supplier_fund' : methodSelect.value,
           bankAccount: accountSelect.value,
           reason
         }, false);
@@ -1378,35 +1549,121 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
     form.appendChild(grid1);
 
     const grid2 = el(doc, 'div', 'ops-grid-2');
-    const fDate = el(doc, 'label', 'ops-field');
-    fDate.appendChild(el(doc, 'span', 'ops-label', 'Ngày chi'));
+    const fDocDate = el(doc, 'label', 'ops-field');
+    fDocDate.appendChild(el(doc, 'span', 'ops-label', 'Ngày chứng từ'));
     const dateInp = doc.createElement('input');
     dateInp.type = 'date';
     dateInp.className = 'ops-input';
     dateInp.value = todayIso();
-    fDate.appendChild(dateInp);
+    dateInp.setAttribute('data-field', 'document-date');
+    fDocDate.appendChild(dateInp);
+
+    const fPayDate = el(doc, 'label', 'ops-field');
+    fPayDate.appendChild(el(doc, 'span', 'ops-label', 'Ngày thanh toán'));
+    const payDateInp = doc.createElement('input');
+    payDateInp.type = 'date';
+    payDateInp.className = 'ops-input';
+    payDateInp.value = todayIso();
+    payDateInp.setAttribute('data-field', 'payment-date');
+    fPayDate.appendChild(payDateInp);
+    grid2.append(fDocDate, fPayDate);
+    form.appendChild(grid2);
+
+    const grid2b = el(doc, 'div', 'ops-grid-3');
+    const fBenefitMonth = el(doc, 'label', 'ops-field');
+    fBenefitMonth.appendChild(el(doc, 'span', 'ops-label', 'Tháng hưởng *'));
+    const benefitMoInp = doc.createElement('input');
+    benefitMoInp.type = 'month';
+    benefitMoInp.className = 'ops-input';
+    benefitMoInp.value = currentYmIso();
+    benefitMoInp.setAttribute('data-field', 'benefit-month');
+    fBenefitMonth.appendChild(benefitMoInp);
+
+    const fOffice = el(doc, 'label', 'ops-field');
+    fOffice.appendChild(el(doc, 'span', 'ops-label', 'Văn phòng *'));
+    const officeSel = doc.createElement('select');
+    officeSel.className = 'ops-select';
+    officeSel.setAttribute('data-field', 'office-code');
+    for (const ofOpt of OFFICE_CODE_OPTIONS) {
+      const o = doc.createElement('option');
+      o.value = ofOpt.value;
+      o.textContent = ofOpt.label;
+      officeSel.appendChild(o);
+    }
+    fOffice.appendChild(officeSel);
 
     const fParty = el(doc, 'label', 'ops-field');
-    fParty.appendChild(el(doc, 'span', 'ops-label', 'Người nhận / Đơn vị cung cấp *'));
+    fParty.appendChild(el(doc, 'span', 'ops-label', 'Người nhận *'));
     const partyInp = doc.createElement('input');
     partyInp.type = 'text';
     partyInp.className = 'ops-input';
     partyInp.placeholder = 'VD: Chủ nhà văn phòng, Facebook Ads, Nhân sự...';
+    partyInp.setAttribute('data-field', 'receiver-name');
     fParty.appendChild(partyInp);
-    grid2.append(fDate, fParty);
-    form.appendChild(grid2);
+    grid2b.append(fBenefitMonth, fOffice, fParty);
+    form.appendChild(grid2b);
+
+    const grid2c = el(doc, 'div', 'ops-grid-3');
+    const fCat30Opex = el(doc, 'label', 'ops-field');
+    fCat30Opex.appendChild(el(doc, 'span', 'ops-label', '30 Mục Thu/Chi (chỉ chiều Chi · OUT)'));
+    const cat30OpexSel = doc.createElement('select');
+    cat30OpexSel.className = 'ops-select';
+    cat30OpexSel.setAttribute('data-field', 'category30');
+    for (const c30 of filterDrawerCategories30ByDirection('OUT')) {
+      const o = doc.createElement('option');
+      o.value = c30.id;
+      o.textContent = c30.label;
+      cat30OpexSel.appendChild(o);
+    }
+    fCat30Opex.appendChild(cat30OpexSel);
+
+    const fPeriods = el(doc, 'label', 'ops-field');
+    fPeriods.appendChild(el(doc, 'span', 'ops-label', 'Số kỳ phân bổ (tháng)'));
+    const periodsInp = doc.createElement('input');
+    periodsInp.type = 'number';
+    periodsInp.min = '1';
+    periodsInp.max = '36';
+    periodsInp.value = '1';
+    periodsInp.className = 'ops-input';
+    periodsInp.setAttribute('data-field', 'allocation-periods');
+    fPeriods.appendChild(periodsInp);
+
+    const fStartMo = el(doc, 'label', 'ops-field');
+    fStartMo.appendChild(el(doc, 'span', 'ops-label', 'Tháng bắt đầu phân bổ'));
+    const startMoInp = doc.createElement('input');
+    startMoInp.type = 'month';
+    startMoInp.className = 'ops-input';
+    startMoInp.value = currentYmIso();
+    startMoInp.setAttribute('data-field', 'allocation-start-month');
+    fStartMo.appendChild(startMoInp);
+    grid2c.append(fCat30Opex, fPeriods, fStartMo);
+    form.appendChild(grid2c);
+
+    const allocHint = el(doc, 'div', 'ops-help', 'Phân bổ 1 kỳ (ghi nhận toàn bộ vào Tháng hưởng).');
+    allocHint.setAttribute('data-allocation-preview', 'true');
+    const refreshOpexAllocHint = () => {
+      const pCount = Math.max(1, Math.min(36, Math.floor(Number(periodsInp.value) || 1)));
+      const parsed = parseStrictVndInput(amtInp.value, { allowEmpty: true });
+      const totalAmt = parsed.ok && !parsed.isEmpty ? parsed.value : 0;
+      if (pCount <= 1) {
+        allocHint.textContent = 'Phân bổ 1 kỳ (ghi nhận toàn bộ vào Tháng hưởng).';
+      } else {
+        const perPeriod = Math.floor(totalAmt / pCount);
+        allocHint.textContent = `Phân bổ ${pCount} kỳ x ${formatVnd(perPeriod)}/tháng, bắt đầu từ ${startMoInp.value || benefitMoInp.value}.`;
+      }
+    };
+    periodsInp.addEventListener('input', refreshOpexAllocHint);
+    startMoInp.addEventListener('change', refreshOpexAllocHint);
+    amtInp.addEventListener('input', refreshOpexAllocHint);
+    form.appendChild(allocHint);
 
     const grid3 = el(doc, 'div', 'ops-grid-3');
     const fAccGrp = el(doc, 'label', 'ops-field');
-    fAccGrp.appendChild(el(doc, 'span', 'ops-label', 'Nguồn / Đích tiền *'));
+    fAccGrp.appendChild(el(doc, 'span', 'ops-label', 'Nguồn / Đích tiền (4 nguồn thực · tách Bù trừ NCC) *'));
     const accGrpSel = doc.createElement('select');
     accGrpSel.className = 'ops-select';
-    for (const ag of ACCOUNT_GROUP_OPTIONS) {
-      const o = doc.createElement('option');
-      o.value = ag.value;
-      o.textContent = ag.label;
-      accGrpSel.appendChild(o);
-    }
+    accGrpSel.setAttribute('data-field', 'opex-account-group');
+    populateSourceSelectWithSeparation(doc, accGrpSel, { qrOrCtvOnly: false });
     fAccGrp.appendChild(accGrpSel);
 
     const fMethod = el(doc, 'label', 'ops-field');
@@ -1494,13 +1751,21 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
           voucherScope: 'operating_expense',
           businessCategory: grpSel.value,
           opexGroup: grpSel.value,
+          category30: cat30OpexSel.value,
           accountGroup: accGrpSel.value,
+          fundAccountGroup: accGrpSel.value,
           orderCode: '',
           amount,
           voucherDate: dateInp.value || todayIso(),
+          documentDate: dateInp.value || todayIso(),
+          paymentDate: payDateInp.value || dateInp.value || todayIso(),
+          benefitMonth: benefitMoInp.value || currentYmIso(),
+          officeCode: officeSel.value || 'VPDN',
+          allocationPeriods: Math.max(1, Math.min(36, Math.floor(Number(periodsInp.value) || 1))),
+          allocationStartMonth: startMoInp.value || benefitMoInp.value || currentYmIso(),
           partyName,
           receiverName: partyName,
-          paymentMethod: methodSel.value,
+          paymentMethod: accGrpSel.value === 'SUPPLIER_FUND_OFFSET' ? 'supplier_fund' : methodSel.value,
           bankAccount: accSel.value,
           reason
         });
