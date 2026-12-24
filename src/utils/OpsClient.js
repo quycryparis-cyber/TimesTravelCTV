@@ -886,4 +886,70 @@ export class OpsClient {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-orders', { method: 'POST', body: { action: 'check_overdue_ctv_requests_30m', ...p } });
   }
+
+  // v6.8.38 (Thẻ 20 Batch 4 — #2 Supplier Fund & Voucher Warehouse, #5 Smart Dashboard 3-Role, #20 Shared Commit Pool)
+  listSupplierFunds(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'list_supplier_funds', ...p } });
+  }
+  topupSupplierFund(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'topup_supplier_fund', ...p } });
+  }
+  allocateSupplierFund(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'allocate_supplier_fund', ...p } });
+  }
+  verifySupplierFundBank(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'verify_supplier_fund_bank', ...p } });
+  }
+  listSupplierVouchers(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'list_supplier_vouchers', ...p } });
+  }
+  importSupplierVouchers(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'import_supplier_vouchers', ...p } });
+  }
+  holdSupplierVoucher(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'hold_supplier_voucher', ...p } });
+  }
+  extendSupplierVoucherHold(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'extend_supplier_voucher_hold', ...p } });
+  }
+  releaseSupplierVoucherHold(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'release_supplier_voucher_hold', ...p } });
+  }
+  issueSupplierVoucher(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'issue_supplier_voucher', ...p } });
+  }
+  listCommitPoolContracts(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'list_commit_pool_contracts', ...p } });
+  }
+  saveCommitPoolContract(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'save_commit_pool_contract', ...p } });
+  }
+  recordCommitPoolContribution(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'record_commit_pool_contribution', ...p } });
+  }
+  previewSupplierFundSheetSync(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'preview_supplier_fund_sheet_sync', ...p } });
+  }
+  getSmartDashboard(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-reports', { method: 'POST', body: { action: 'smart_dashboard', ...p } });
+  }
+  tagCommitPoolBankTx(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'tag_commit_pool_bank_tx', ...p } });
+  }
 }

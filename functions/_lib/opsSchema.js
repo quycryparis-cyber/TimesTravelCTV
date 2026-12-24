@@ -2962,3 +2962,372 @@ export function parseUnifiedRequestCode(raw) {
     searchTokens: [...new Set([normalized, upper, original].filter(Boolean))]
   };
 }
+
+/**
+ * v6.8.38 (Thẻ 20 Batch 4 — Wave 0 Core Contracts):
+ * - #2: Supplier Fund (AG/KK unverified profiles, shared sheet tabs), Supplier Voucher Warehouse (leading-zero safe, atomic 24h hold, anti-auto-release for ISSUED/USED), 3 Payment Disbursement Methods
+ * - #5: Smart Dashboard 3-Role (Founder / Sales / Accountant), multi-period defaults & KPI status formatter
+ * - #20: Shared Commit Pool (VIA_COMPANY_BANK vs DIRECT_TO_SUPPLIER cashflow impact, Plan B clean sheet preserving AJ:AM) & 5 Reconcile Special Scenarios
+ * NOTE: Strictly reuses existing Firestore collections in OPS_COLLECTIONS (zero new collections).
+ */
+export const SUPPLIER_FUND_RECORD_KINDS = Object.freeze({
+  ACCOUNT: 'SUPPLIER_FUND_ACCOUNT',
+  MOVEMENT: 'SUPPLIER_FUND_MOVEMENT',
+  ALLOCATION: 'SUPPLIER_FUND_ALLOCATION',
+  COMMIT_CONTRACT: 'COMMIT_POOL_CONTRACT',
+  COMMIT_CONTRIBUTION: 'COMMIT_POOL_CONTRIBUTION',
+  VOUCHER_ITEM: 'SUPPLIER_VOUCHER_ITEM'
+});
+
+export const SUPPLIER_FUND_UNVERIFIED_PROFILES = Object.freeze({
+  AG: Object.freeze({
+    code: 'AG',
+    supplierName: 'Thế Giới Vé Rẻ',
+    sheetTab: 'ĐỐI SOÁT AG',
+    bankAccountVerificationStatus: 'PENDING_ACCOUNTANT_VERIFY',
+    bankAccountNumber: '',
+    bankName: '',
+    autoTopupAllowed: false
+  }),
+  KK: Object.freeze({
+    code: 'KK',
+    supplierName: 'KKday Việt Nam',
+    sheetTab: 'ĐỐI SOÁT KK',
+    bankAccountVerificationStatus: 'PENDING_ACCOUNTANT_VERIFY',
+    bankAccountNumber: '',
+    bankName: '',
+    autoTopupAllowed: false
+  })
+});
+
+export const SUPPLIER_FUND_SHARED_SHEET_TABS = Object.freeze({
+  VOUCHER_WAREHOUSE: 'KHO VOUCHER NCC',
+  FUND_ALLOCATION: 'PHÂN BỔ QUỸ NCC',
+  RECONCILE_AG: 'ĐỐI SOÁT AG',
+  RECONCILE_KK: 'ĐỐI SOÁT KK'
+});
+
+export const SUPPLIER_VOUCHER_STATUSES = Object.freeze({
+  AVAILABLE: 'AVAILABLE',
+  HELD_24H: 'HELD_24H',
+  ISSUED: 'ISSUED',
+  USED: 'USED',
+  EXPIRED: 'EXPIRED',
+  CANCELLED: 'CANCELLED'
+});
+
+export const SUPPLIER_VOUCHER_HOLD_TTL_MS = 24 * 60 * 60 * 1000;
+export const SUPPLIER_VOUCHER_HOLD_WARN_MS = 4 * 60 * 60 * 1000;
+
+export function normalizeSupplierVoucherCode(rawCode) {
+  if (rawCode === null || rawCode === undefined) return '';
+  return String(rawCode)
+    .replace(/[\x00-\x1F\x7F]/g, '')
+    .trim();
+}
+
+export function buildSupplierVoucherKey(supplierId, rawCode) {
+  const cleanSup = cleanOpsDocId(String(supplierId || '').trim().toUpperCase(), 48);
+  const normCode = normalizeSupplierVoucherCode(rawCode).replace(/[^a-zA-Z0-9_.:-]/g, '_');
+  if (!cleanSup || !normCode) return '';
+  return `SVCH__${cleanSup}__${normCode}`;
+}
+
+export function formatSupplierVoucherDisplay(rawCode, supplierName = '') {
+  const code = normalizeSupplierVoucherCode(rawCode);
+  if (!code) return '';
+  const name = sanitizeOpsText(supplierName || '', 160);
+  return name ? `${code} (${name})` : code;
+}
+
+export function isSupplierVoucherHoldExpired(voucher, nowMs = Date.now()) {
+  if (!voucher || typeof voucher !== 'object') return false;
+  const status = String(voucher.status || '').trim().toUpperCase();
+  if (status !== SUPPLIER_VOUCHER_STATUSES.HELD_24H) return false;
+  let expiresMs = Number(voucher.holdExpiresAtMs);
+  if ((!Number.isFinite(expiresMs) || expiresMs <= 0) && voucher.holdExpiresAtMs === undefined && voucher.holdExpiresAt) {
+    const parsed = Date.parse(String(voucher.holdExpiresAt));
+    if (Number.isFinite(parsed)) expiresMs = parsed;
+  }
+  if (!Number.isFinite(expiresMs) || expiresMs <= 0) return false;
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  return now >= expiresMs;
+}
+
+export function canAutoReleaseSupplierVoucher(voucher, nowMs = Date.now()) {
+  if (!isSupplierVoucherHoldExpired(voucher, nowMs)) return false;
+  const issuedCode = String(voucher.issuedToOrderCode || '').trim();
+  const sentAt = voucher.sentToSupplierAt;
+  const hasSent = Boolean(typeof sentAt === 'string' ? sentAt.trim() : sentAt);
+  return !issuedCode && !hasSent;
+}
+
+export const PAYMENT_DISBURSEMENT_METHODS = Object.freeze({
+  DIRECT_4_SOURCES: 'DIRECT_4_SOURCES',
+  SUPPLIER_FUND: 'SUPPLIER_FUND',
+  SUPPLIER_VOUCHER: 'SUPPLIER_VOUCHER'
+});
+
+export function normalizeDisbursementMethod(raw) {
+  const s = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s/-]+/g, '_');
+  if (
+    s === PAYMENT_DISBURSEMENT_METHODS.SUPPLIER_FUND
+    || s === 'QUY_NCC'
+    || s === 'QUY_NHA_CUNG_CAP'
+    || s === 'FUND'
+    || s === 'SUPPLIER_FUND_OFFSET'
+  ) {
+    return PAYMENT_DISBURSEMENT_METHODS.SUPPLIER_FUND;
+  }
+  if (
+    s === PAYMENT_DISBURSEMENT_METHODS.SUPPLIER_VOUCHER
+    || s === 'VOUCHER_NCC'
+    || s === 'KHO_VOUCHER_NCC'
+    || s === 'VOUCHER'
+  ) {
+    return PAYMENT_DISBURSEMENT_METHODS.SUPPLIER_VOUCHER;
+  }
+  return PAYMENT_DISBURSEMENT_METHODS.DIRECT_4_SOURCES;
+}
+
+export const COMMIT_POOL_CONTRIBUTION_MODES = Object.freeze({
+  VIA_COMPANY_BANK: 'VIA_COMPANY_BANK',
+  DIRECT_TO_SUPPLIER: 'DIRECT_TO_SUPPLIER'
+});
+
+export const COMMIT_POOL_SETTLEMENT_OUTCOMES = Object.freeze({
+  ACTIVE: 'ACTIVE',
+  PARTIAL_REFUND: 'PARTIAL_REFUND',
+  OFFSET_BOOKING: 'OFFSET_BOOKING',
+  NON_REFUNDABLE_FORFEITED: 'NON_REFUNDABLE_FORFEITED',
+  CLOSED: 'CLOSED'
+});
+
+export const COMMIT_POOL_SHEET_PLAN_B = Object.freeze({
+  mode: 'PLAN_B_CLEAN_SHEET',
+  reserveFundColumnsPreserved: 'AJ:AM',
+  receiptColumn: 'N',
+  paymentColumn: 'Y',
+  categories: Object.freeze({
+    PARTNER_DEPOSIT_IN: 'Nhận cọc đối tác Commit',
+    PARTNER_DEPOSIT_REFUND: 'Hoàn cọc đối tác Commit',
+    SUPPLIER_COMMIT_DEPOSIT: 'Cọc - trả trước NCC'
+  })
+});
+
+export function computeCommitPoolCashflowImpact(mode, amountVnd) {
+  const normMode = String(mode || '').trim().toUpperCase();
+  const parsedAmount = Number(amountVnd);
+  const amount = Number.isFinite(parsedAmount) ? parsedAmount : 0;
+  if (normMode === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER) {
+    return {
+      companyCashflowVnd: 0,
+      supplierLedgerVnd: amount,
+      createsCompanyBankStatement: false
+    };
+  }
+  return {
+    companyCashflowVnd: amount,
+    supplierLedgerVnd: amount,
+    createsCompanyBankStatement: true
+  };
+}
+
+export const RECONCILE_SPECIAL_SCENARIOS = Object.freeze({
+  BANK_INTEREST: 'BANK_INTEREST',
+  SUPPLIER_REFUND: 'SUPPLIER_REFUND',
+  OVERPAYMENT_MISDIRECTED_REFUND: 'OVERPAYMENT_MISDIRECTED_REFUND',
+  CASH_INTERNAL_TRANSFER: 'CASH_INTERNAL_TRANSFER',
+  NON_ORDER_SERVICE_FEE: 'NON_ORDER_SERVICE_FEE'
+});
+
+const RECONCILE_SPECIAL_SCENARIO_META = Object.freeze({
+  [RECONCILE_SPECIAL_SCENARIOS.BANK_INTEREST]: Object.freeze({
+    code: RECONCILE_SPECIAL_SCENARIOS.BANK_INTEREST,
+    scenario: RECONCILE_SPECIAL_SCENARIOS.BANK_INTEREST,
+    label: 'Lãi ngân hàng',
+    accountingBucket: 'FINANCIAL_INCOME',
+    accountingBucketLabel: 'Thu nhập tài chính'
+  }),
+  [RECONCILE_SPECIAL_SCENARIOS.SUPPLIER_REFUND]: Object.freeze({
+    code: RECONCILE_SPECIAL_SCENARIOS.SUPPLIER_REFUND,
+    scenario: RECONCILE_SPECIAL_SCENARIOS.SUPPLIER_REFUND,
+    label: 'Hoàn tiền NCC',
+    accountingBucket: 'SUPPLIER_REFUND_INFLOW',
+    accountingBucketLabel: 'Hoàn tiền Nhà cung cấp'
+  }),
+  [RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND]: Object.freeze({
+    code: RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND,
+    scenario: RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND,
+    label: 'Hoàn chuyển nhầm / thừa',
+    accountingBucket: 'PENDING_SETTLEMENT',
+    accountingBucketLabel: 'Tiền chờ xử lý'
+  }),
+  [RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER]: Object.freeze({
+    code: RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER,
+    scenario: RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER,
+    label: 'Tiền mặt / rút nộp nội bộ',
+    accountingBucket: 'INTERNAL_TRANSFER_NEUTRAL',
+    accountingBucketLabel: 'Chuyển tiền / Rút nộp nội bộ'
+  }),
+  [RECONCILE_SPECIAL_SCENARIOS.NON_ORDER_SERVICE_FEE]: Object.freeze({
+    code: RECONCILE_SPECIAL_SCENARIOS.NON_ORDER_SERVICE_FEE,
+    scenario: RECONCILE_SPECIAL_SCENARIOS.NON_ORDER_SERVICE_FEE,
+    label: 'Thu phí dịch vụ ngoài đơn',
+    accountingBucket: 'NON_ORDER_SERVICE_INCOME',
+    accountingBucketLabel: 'Thu phí dịch vụ ngoài đơn'
+  })
+});
+
+export function classifyReconcileSpecialScenario(rawCategoryOrCode) {
+  const raw = String(rawCategoryOrCode || '').trim();
+  if (!raw) return null;
+  const upperKey = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toUpperCase()
+    .replace(/[\s/-]+/g, '_');
+
+  if (RECONCILE_SPECIAL_SCENARIO_META[upperKey]) {
+    return { ...RECONCILE_SPECIAL_SCENARIO_META[upperKey] };
+  }
+
+  const folded = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Check OVERPAYMENT_MISDIRECTED_REFUND before SUPPLIER_REFUND so misdirected/overpayment refunds
+  // are strictly separated into PENDING_SETTLEMENT ("Tiền chờ xử lý").
+  if (
+    folded.includes('chuyen nham')
+    || folded.includes('chuyen thua')
+    || folded.includes('hoan nham')
+    || folded.includes('hoan thua')
+    || folded.includes('tien cho xu ly')
+    || folded.includes('pending_settlement')
+    || folded.includes('pending settlement')
+    || folded.includes('overpayment')
+    || folded.includes('misdirected')
+  ) {
+    return { ...RECONCILE_SPECIAL_SCENARIO_META[RECONCILE_SPECIAL_SCENARIOS.OVERPAYMENT_MISDIRECTED_REFUND] };
+  }
+  if (
+    folded.includes('lai ngan hang')
+    || folded === 'lai nh'
+    || folded.includes('lai nh')
+    || folded.includes('bank_interest')
+    || folded.includes('bank interest')
+  ) {
+    return { ...RECONCILE_SPECIAL_SCENARIO_META[RECONCILE_SPECIAL_SCENARIOS.BANK_INTEREST] };
+  }
+  if (
+    folded.includes('hoan tien ncc')
+    || folded.includes('ncc hoan tien')
+    || folded.includes('hoan coc ncc')
+    || folded.includes('hoan ncc')
+    || folded.includes('supplier_refund')
+    || folded.includes('supplier refund')
+  ) {
+    return { ...RECONCILE_SPECIAL_SCENARIO_META[RECONCILE_SPECIAL_SCENARIOS.SUPPLIER_REFUND] };
+  }
+  if (
+    folded.includes('tien mat')
+    || folded.includes('rut nop')
+    || folded.includes('chuyen tien noi bo')
+    || folded.includes('chuyen khoan noi bo')
+    || folded.includes('internal_transfer')
+    || folded.includes('internal transfer')
+    || folded.includes('noi bo')
+  ) {
+    return { ...RECONCILE_SPECIAL_SCENARIO_META[RECONCILE_SPECIAL_SCENARIOS.CASH_INTERNAL_TRANSFER] };
+  }
+  if (
+    folded.includes('phi dich vu ngoai don')
+    || folded.includes('thu phi dich vu')
+    || folded.includes('ngoai don')
+    || folded.includes('non_order_service_fee')
+    || folded.includes('service_fee')
+    || folded === 'thu khac'
+  ) {
+    return { ...RECONCILE_SPECIAL_SCENARIO_META[RECONCILE_SPECIAL_SCENARIOS.NON_ORDER_SERVICE_FEE] };
+  }
+  return null;
+}
+
+export const DASHBOARD_SMART_ROLES = Object.freeze({
+  FOUNDER: 'founder',
+  SALES: 'sales',
+  ACCOUNTANT: 'accountant'
+});
+
+export const DASHBOARD_MULTI_PERIOD_DEFAULTS = Object.freeze({
+  granularity: 'month',
+  count: 3,
+  maxCount: Object.freeze({
+    day: 31,
+    month: 12,
+    year: 5
+  })
+});
+
+export function resolveSmartDashboardRole(actor = {}) {
+  if (!actor) return DASHBOARD_SMART_ROLES.SALES;
+  if (typeof actor === 'string') {
+    const raw = actor.trim().toLowerCase();
+    if (['founder', 'super_admin', 'superadmin', 'director', 'ceo', 'agm'].includes(raw)) {
+      return DASHBOARD_SMART_ROLES.FOUNDER;
+    }
+    if (['accountant', 'ops_accountant', 'ke_toan', 'ketoan', 'finance'].includes(raw)) {
+      return DASHBOARD_SMART_ROLES.ACCOUNTANT;
+    }
+    return DASHBOARD_SMART_ROLES.SALES;
+  }
+  const roleStr = String(actor.smartDashboardRole || actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (
+    actor.isStrictAccountant === true
+    || ['accountant', 'ops_accountant', 'ke_toan', 'ketoan', 'finance'].includes(roleStr)
+  ) {
+    return DASHBOARD_SMART_ROLES.ACCOUNTANT;
+  }
+  if (
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || ['founder', 'super_admin', 'superadmin', 'director', 'ceo', 'agm'].includes(roleStr)
+  ) {
+    return DASHBOARD_SMART_ROLES.FOUNDER;
+  }
+  if (actor.isAccountant === true) {
+    return DASHBOARD_SMART_ROLES.ACCOUNTANT;
+  }
+  return DASHBOARD_SMART_ROLES.SALES;
+}
+
+export function formatKpiStatusLabel(kpiTargetVnd, achievedVnd = 0) {
+  if (kpiTargetVnd === null || kpiTargetVnd === undefined || kpiTargetVnd === '') {
+    return { hasKpi: false, percent: null, label: 'Chưa giao KPI' };
+  }
+  const target = Number(kpiTargetVnd);
+  if (!Number.isFinite(target) || target <= 0) {
+    return { hasKpi: false, percent: null, label: 'Chưa giao KPI' };
+  }
+  const achievedNum = Number(achievedVnd);
+  const achieved = Number.isFinite(achievedNum) ? achievedNum : 0;
+  const percent = Math.round((achieved / target) * 1000) / 10;
+  return {
+    hasKpi: true,
+    percent,
+    label: `${percent}%`
+  };
+}
