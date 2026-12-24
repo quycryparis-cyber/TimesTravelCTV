@@ -596,7 +596,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     orderName: initialOrderName,
     bookingDate: getVnTodayIso(),
     bookingDateTimeVn: formatDetailedVnDateTime(Date.now()),
-    backfillReferenceDate: normalizeBookingDateIso(params.backfillReferenceDate) || '',
     createdDateVn: extractVnDateIso(params.createdDateVn || params.createdAt || ''),
     savedOrderCode: String(params.orderCode || '').trim().toUpperCase(),
     existingLookupText: String(params.existingOrderCode || ''),
@@ -1950,7 +1949,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
   internalCodeCard.append(existBox, quoteBar);
 
-  // v6.8.33 (Thẻ 20 Mục 15.1): Ngày đặt gốc bất biến giờ Việt Nam (GMT+7, gỡ nút Chỉnh) + ô tùy chọn Ngày đặt gốc tham chiếu (nhập bù)
+  // v6.8.41 (T22-M03): Ngày đặt gốc bất biến giờ Việt Nam (GMT+7); đã gỡ bỏ hoàn toàn ô nhập bù
   const bookingDateField = doc.createElement('div');
   bookingDateField.className = 'ops-field ops-do-booking-date-field';
   bookingDateField.setAttribute('data-booking-date-box', 'true');
@@ -1974,24 +1973,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   bookingDateDisplay.textContent = state.bookingDateTimeVn || formatDetailedVnDateTime(Date.now());
   bookingDateSummary.append(bookingDatePrefix, bookingDateDisplay);
 
-  const backfillBox = doc.createElement('div');
-  backfillBox.setAttribute('data-backfill-reference-box', 'true');
-  backfillBox.style.marginTop = '8px';
-  backfillBox.style.maxWidth = '320px';
-
-  const backfillLbl = doc.createElement('label');
-  backfillLbl.className = 'ops-label';
-  backfillLbl.textContent = 'Ngày đặt gốc tham chiếu (nhập bù)';
-  const backfillInput = doc.createElement('input');
-  backfillInput.type = 'date';
-  backfillInput.className = 'ops-input';
-  backfillInput.setAttribute('data-field', 'backfillReferenceDate');
-  backfillInput.value = state.backfillReferenceDate;
-  const backfillHint = doc.createElement('p');
-  backfillHint.className = 'ops-help';
-  backfillHint.textContent = 'Tùy chọn: chỉ ghi chú ngày đặt gốc tham chiếu khi nhập bù đơn cũ — không đổi ngày đặt/giờ tạo hệ thống hay kỳ hoa hồng.';
-  backfillBox.append(backfillLbl, backfillInput, backfillHint);
-
   const createdDateLine = doc.createElement('div');
   createdDateLine.className = 'ops-help';
   createdDateLine.setAttribute('data-created-date-vn', 'true');
@@ -2009,13 +1990,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     }
   }
 
-  const onBackfillDateChanged = () => {
-    state.backfillReferenceDate = normalizeBookingDateIso(backfillInput.value);
-    resetSubmissionKey();
-  };
-  backfillInput.addEventListener('input', onBackfillDateChanged);
-  backfillInput.addEventListener('change', onBackfillDateChanged);
-  bookingDateField.append(bookingDateSummary, backfillBox, createdDateLine);
+  bookingDateField.append(bookingDateSummary, createdDateLine);
   syncBookingDateUi();
   renderDetailedSavedBox();
   renderExistFeedback();
@@ -3987,7 +3962,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       orderName: state.orderName.trim(),
       orderNameLocked: state.orderNameLocked === true,
       bookingDate: bookingDateIso,
-      ...(state.backfillReferenceDate ? { backfillReferenceDate: state.backfillReferenceDate } : {}),
       discountAmount: totals.discountAmount,
       adjustmentAmount: totals.receivableAdjustmentVnd,
       receivableAdjustmentVnd: totals.receivableAdjustmentVnd,

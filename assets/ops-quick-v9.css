@@ -1,0 +1,510 @@
+/* Times Travel CTV v6.8.41 — Quick Order v9 (6 Mockups), Email 2-Tab & Sales Signature Styles
+ * Lazy-loaded ONLY inside /KLV workspace (0 KB impact on CTV portal). Zero CDN, Zero Emoji.
+ */
+
+.ops-qv9-shell {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 6px 0 24px;
+  color: #0f172a;
+}
+
+.ops-qv9-shell [hidden] {
+  display: none !important;
+}
+
+.ops-qv9-header {
+  margin-bottom: 12px;
+}
+
+.ops-qv9-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+  line-height: 1.25;
+}
+
+.ops-qv9-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #64748b;
+}
+
+/* 3-tab segmented control (Booking | Dịch vụ lẻ | Tour) & 2-tab Email (Gửi NCC | Gửi khách) */
+.ops-qv9-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  background: #ebeae6;
+  border-radius: 12px;
+  margin-bottom: 14px;
+}
+
+.ops-qv9-tabs.is-two-tabs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ops-qv9-tab {
+  border: 0;
+  background: transparent;
+  color: #475569;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 10px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+  min-height: 42px;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ops-qv9-tab.is-active,
+.ops-qv9-tab[aria-pressed="true"],
+.ops-qv9-tab[aria-selected="true"] {
+  background: #ffffff;
+  color: #9e1b43;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+/* Responsive 1-col mobile -> 2-col desktop grid */
+.ops-qv9-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (min-width: 960px) {
+  .ops-qv9-layout {
+    grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
+    gap: 16px;
+  }
+}
+
+.ops-qv9-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ops-qv9-card {
+  background: #ffffff;
+  border: 1px solid #e5e4df;
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.ops-qv9-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ops-qv9-card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.ops-qv9-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.ops-qv9-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+@media (min-width: 960px) {
+  .ops-qv9-grid-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.ops-qv9-pax-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.ops-qv9-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ops-qv9-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  line-height: 1.3;
+}
+
+.ops-qv9-input,
+.ops-qv9-select,
+.ops-qv9-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #dcdad4;
+  border-radius: 10px;
+  background: #faf9f6;
+  color: #0f172a;
+  font-size: 14px;
+  padding: 9px 11px;
+  min-height: 42px;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ops-qv9-input:focus,
+.ops-qv9-select:focus,
+.ops-qv9-textarea:focus {
+  border-color: #9e1b43;
+  background: #ffffff;
+}
+
+.ops-qv9-textarea {
+  min-height: 74px;
+  resize: vertical;
+  font-family: inherit;
+}
+
+/* Room Group Card matching v9-01 & v9-04 */
+.ops-qv9-room-box {
+  background: #fbfaf7;
+  border: 1px solid #e7e5df;
+  border-radius: 14px;
+  padding: 12px;
+  margin-top: 8px;
+}
+
+.ops-qv9-bed-head {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) minmax(0, 1fr) 28px;
+  gap: 8px;
+  margin-top: 10px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.ops-qv9-bed-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) minmax(0, 1fr) 28px;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.ops-qv9-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: #9e1b43;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 5px 2px;
+  cursor: pointer;
+}
+
+.ops-qv9-link-btn:hover {
+  text-decoration: underline;
+}
+
+.ops-qv9-room-summary {
+  margin-top: 6px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+}
+
+/* Urgent checkbox pill */
+.ops-qv9-urgent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 800;
+  color: #9e1b43;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ops-qv9-urgent-pill input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: #9e1b43;
+}
+
+/* Receivable & price details box */
+.ops-qv9-price-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+.ops-qv9-detail-btn {
+  border: 1px solid #d6d3cd;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 10px;
+  padding: 9px 12px;
+  min-height: 42px;
+  cursor: pointer;
+}
+
+.ops-qv9-hint-green {
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #166534;
+}
+
+/* Bottom Action Bar matching v9-01..04 */
+.ops-qv9-footer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: #ffffff;
+  border: 1px solid #e5e4df;
+  border-radius: 16px;
+}
+
+.ops-qv9-footer-note {
+  font-size: 12px;
+  color: #166534;
+  font-weight: 600;
+}
+
+.ops-qv9-footer-actions {
+  display: flex;
+  gap: 10px;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+.ops-qv9-btn-save {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 700;
+  border-radius: 12px;
+  padding: 11px 18px;
+  min-height: 44px;
+  cursor: pointer;
+  flex: 0 1 140px;
+}
+
+.ops-qv9-btn-primary {
+  border: 0;
+  background: #9e1b43;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  border-radius: 12px;
+  padding: 11px 20px;
+  min-height: 44px;
+  cursor: pointer;
+  flex: 1 1 180px;
+  max-width: 280px;
+}
+
+.ops-qv9-btn-primary:disabled,
+.ops-qv9-btn-save:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Email Preview v9 (v9-05..06) */
+.ops-emv9-banner {
+  background: #e9f6ee;
+  color: #166534;
+  border: 1px solid #bbf7d0;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 12px;
+}
+
+.ops-emv9-purpose-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ops-emv9-purpose-pill {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+
+.ops-emv9-purpose-pill.is-active {
+  border-color: #9e1b43;
+  background: #fdf2f4;
+  color: #9e1b43;
+}
+
+.ops-emv9-cc-locked {
+  background: #eef6f0;
+  border: 1px solid #d1e7d8;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  color: #14532d;
+  line-height: 1.6;
+}
+
+.ops-emv9-qr-grid {
+  display: grid;
+  grid-template-columns: 152px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+@media (max-width: 440px) {
+  .ops-emv9-qr-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.ops-emv9-qr-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 148px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #f8fafc;
+  padding: 8px;
+}
+
+.ops-emv9-sig-notice {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed #cbd5e1;
+  background: #f8fafc;
+  font-size: 12px;
+  color: #166534;
+}
+
+/* Sales Email Signature Editor (OpsEmailSignatureView) */
+.ops-sig-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+}
+
+.ops-sig-tool-btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 7px;
+  padding: 5px 9px;
+  min-height: 32px;
+  cursor: pointer;
+}
+
+.ops-sig-tool-select {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  border-radius: 7px;
+  padding: 4px 8px;
+  min-height: 32px;
+}
+
+.ops-sig-editor {
+  min-height: 170px;
+  border: 1px solid #e2e8f0;
+  border-radius: 0 0 12px 12px;
+  padding: 12px;
+  background: #ffffff;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.ops-sig-editor:focus {
+  border-color: #9e1b43;
+}
+
+.ops-sig-preview-frame {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 14px;
+  margin-top: 10px;
+  transition: max-width 0.18s ease;
+}
+
+.ops-sig-preview-frame.is-mobile {
+  max-width: 360px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.ops-sig-slots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+@media (max-width: 560px) {
+  .ops-sig-slots {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.ops-sig-slot-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 10px;
+  background: #f8fafc;
+}

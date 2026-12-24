@@ -29,6 +29,7 @@ import {
   OPS_CONSTANTS,
   OPS_DEFAULT_CC,
   OPS_ITEM_STATUSES,
+  ORDER_PRICING_STATUSES,
   buildBookingEmailPayload,
   buildGasWatchIndexDocId,
   buildSenderHistoryDocId,
@@ -38,10 +39,23 @@ import {
   enforceMandatoryCc,
   extractSupplierCodeSuggestion,
   formatCanonicalBranchCode,
+  formatVndOps,
+  hasValidSellPrice,
   normalizeBedType,
   normalizeChildAgesText,
-  sanitizeOpsText
+  sanitizeEmailSignatureHtml,
+  sanitizeOpsText,
+  validateImageMagicBytes
 } from '../_lib/opsSchema.js';
+import {
+  assertSignatureImageWriteAuthorized,
+  buildSignatureImageR2Key
+} from '../_lib/opsPolicyGuards.js';
+import {
+  OFFICIAL_COMPANY_PAYMENT_ACCOUNT,
+  buildCompanyVietQrPayloadEdge,
+  renderQrPngBytesEdge
+} from '../_lib/qrSvgEdge.js';
 import {
   appendOpsAuditInTx,
   assertNotReadOnlyPersona,
@@ -112,10 +126,370 @@ async function checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeade
 }
 const EMAIL_READ_ONLY_ACTIONS = new Set([
   'preview_booking_email',
+  'preview_customer_email',
+  'get_email_signature',
   'get_last_sender_recipient',
   'get_thread',
   'list_pending_attach_threads'
 ]);
+
+const SIGNATURE_EMBED_MARKER = '<!-- tt-sig-v1 -->';
+const SIGNATURE_MAX_IMAGE_BYTES = 300 * 1024;
+const SIGNATURE_UPLOAD_MAX_PER_HOUR = 15;
+const MEMORY_SIG_UPLOAD_RL = new Map();
+
+function isCtvOrPilotCtvActor(actor) {
+  if (!actor || typeof actor !== 'object') return true;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  return Boolean(
+    actor.isCtv === true
+    || role === 'ctv'
+    || role === 'quick_code'
+    || role === 'access_code'
+    || role === 'guest'
+    || persona === 'ctv'
+  );
+}
+
+function isPlaceholderGuestName(rawName) {
+  const raw = sanitizeOpsText(rawName || '', 120).trim();
+  if (!raw) return true;
+  const folded = foldVi(raw).replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+  if (!folded || folded.length < 2) return true;
+  return (
+    folded === 'khach dai dien'
+    || folded === 'khach le'
+    || folded === 'khach'
+    || folded === 'cho bo sung'
+    || folded === 'chua co'
+    || folded === 'chua ro'
+    || folded === 'na'
+    || folded === 'test'
+  );
+}
+
+function resolveSupplierEmailPurpose(body, order) {
+  const raw = String(body?.emailPurpose || '').trim().toLowerCase();
+  if (raw === 'room_inquiry' || raw === 'confirm_booking') return raw;
+  const orderIntent = String(order?.bookingIntent || '').trim().toLowerCase();
+  if (orderIntent === 'room_inquiry' || isPlaceholderGuestName(order?.guestRepName || '')) {
+    return 'room_inquiry';
+  }
+  return 'confirm_booking';
+}
+
+function validateBookingFieldsForConfirm(order, item) {
+  const missingFields = [];
+  const guestName = sanitizeOpsText(order?.guestRepName || '', 120);
+  if (isPlaceholderGuestName(guestName)) {
+    missingFields.push('guestRepName');
+  }
+  const svcType = String(item?.serviceType || 'hotel').trim().toLowerCase();
+  const supName = sanitizeOpsText(item?.supplierName || item?.title || order?.primaryServiceName || '', 120);
+  const checkIn = String(item?.checkIn || item?.flightDate || order?.checkIn || '').trim().slice(0, 10);
+  const checkOut = String(item?.checkOut || order?.checkOut || '').trim().slice(0, 10);
+
+  if (svcType === 'hotel') {
+    if (!supName) missingFields.push('supplierName');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(checkIn)) missingFields.push('checkIn');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(checkOut)) {
+      missingFields.push('checkOut');
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(checkIn) && checkOut <= checkIn) {
+      missingFields.push('checkOut');
+    }
+    const roomLines = Array.isArray(item?.roomLines) ? item.roomLines : [];
+    const totalRooms = roomLines.length > 0
+      ? roomLines.reduce((s, r) => s + Math.max(0, Number(r?.qty ?? r?.rooms ?? 0) || 0), 0)
+      : Math.max(0, Number(item?.roomsCount || 0) || 0);
+    if (totalRooms < 1) missingFields.push('roomLines');
+    if (item?.adults !== undefined && item?.adults !== null && Number(item.adults) <= 0 && Number(item?.children || 0) <= 0 && !String(item?.paxSummary || '').trim()) {
+      missingFields.push('adults');
+    }
+  } else if (svcType === 'landtour' || svcType === 'tour') {
+    if (!supName && !sanitizeOpsText(order?.tourGroupName || '', 120)) missingFields.push('tourName');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(checkIn)) missingFields.push('startDate');
+    const pax = (Number(item?.adults) || 0) + (Number(item?.children) || 0) + (Number(item?.infants) || 0);
+    if (item?.adults !== undefined && pax < 1 && !String(item?.paxSummary || '').trim()) {
+      missingFields.push('pax');
+    }
+  } else {
+    if (!supName) missingFields.push('serviceName');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(checkIn)) missingFields.push('useDate');
+  }
+  return Array.from(new Set(missingFields));
+}
+
+function adaptBookingEmailForRoomInquiry(built, order, emailPurpose) {
+  if (emailPurpose !== 'room_inquiry') return built;
+  const hasRealGuest = !isPlaceholderGuestName(order?.guestRepName || '');
+  if (hasRealGuest) return built;
+  const subject = String(built.subject || '')
+    .replace(/\s*\|\s*KHÁCH ĐẠI DIỆN(?=\s*\||$)/giu, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const bodyLines = String(built.bodyText || '').split('\n').filter((line) => {
+    const t = line.trim();
+    if (/^-\s*Tên khách:\s*KHÁCH ĐẠI DIỆN$/iu.test(t)) return false;
+    return true;
+  });
+  return {
+    ...built,
+    subject,
+    bodyText: bodyLines.join('\n'),
+    guestRepName: ''
+  };
+}
+
+function decodeBase64ToBytes(b64Str) {
+  const clean = String(b64Str || '').replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  if (!clean || !/^[A-Za-z0-9+/=]+$/.test(clean)) return null;
+  try {
+    const bin = atob(clean);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function bytesToSimpleHtml(plainText) {
+  const escaped = String(plainText ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  return `<div style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.55; color: #111827;">${escaped.replace(/\n/g, '<br>')}</div>`;
+}
+
+function stripHtmlToPlainText(html) {
+  return String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function resolveActorStaffId(actor, requestedStaffId = '') {
+  const req = String(requestedStaffId || '').trim();
+  if (req) return req;
+  if (actor?.staffId && String(actor.staffId).trim()) return String(actor.staffId).trim();
+  const emailLocal = String(actor?.email || '').split('@')[0].replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40);
+  return emailLocal ? `STAFF_${emailLocal.toUpperCase()}` : '';
+}
+
+async function loadStaffEmailSignatureRecord({ env, saToken, staffId, fetcher }) {
+  const cleanStaffId = String(staffId || '').trim();
+  const [staffDoc, cfgDoc] = await Promise.all([
+    cleanStaffId ? fsGetDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, cleanStaffId, fetcher).catch(() => null) : Promise.resolve(null),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null)
+  ]);
+  const rawSig = staffDoc?.data?.emailSignature && typeof staffDoc.data.emailSignature === 'object'
+    ? staffDoc.data.emailSignature
+    : null;
+  const companyTemplate = cfgDoc?.data?.companyEmailSignatureTemplate && typeof cfgDoc.data.companyEmailSignatureTemplate === 'object'
+    ? cfgDoc.data.companyEmailSignatureTemplate
+    : null;
+  const normalizedImages = Array.isArray(rawSig?.images)
+    ? rawSig.images
+      .filter((img) => img && (Number(img.slot) === 1 || Number(img.slot) === 2) && String(img.r2Key || '').startsWith(`signatures/${cleanStaffId}/`))
+      .slice(0, 2)
+      .map((img) => ({
+        slot: Number(img.slot),
+        r2Key: String(img.r2Key),
+        mimeType: String(img.mimeType || 'image/png'),
+        cid: `tt-sig-${Number(img.slot)}@timestravel.vn`,
+        alt: sanitizeOpsText(img.alt || `Logo ${Number(img.slot)}`, 80),
+        width: Math.max(0, Math.min(480, Math.round(Number(img.width) || 0))),
+        height: Math.max(0, Math.min(240, Math.round(Number(img.height) || 0))),
+        previewUrl: `/api/media-img?key=${encodeURIComponent(String(img.r2Key))}`
+      }))
+    : [];
+  const signature = rawSig
+    ? {
+      enabled: rawSig.enabled !== false,
+      html: sanitizeEmailSignatureHtml(rawSig.html || ''),
+      plainText: sanitizeOpsText(rawSig.plainText || stripHtmlToPlainText(rawSig.html || ''), 1200),
+      images: normalizedImages,
+      updatedAt: String(rawSig.updatedAt || ''),
+      updatedBy: String(rawSig.updatedBy || '')
+    }
+    : {
+      enabled: false,
+      html: '',
+      plainText: '',
+      images: [],
+      updatedAt: '',
+      updatedBy: ''
+    };
+  return { staffId: cleanStaffId, staffDoc: staffDoc?.data || null, signature, companyTemplate };
+}
+
+async function loadR2SignatureInlineImages(env, signatureImages = []) {
+  if (!Array.isArray(signatureImages) || signatureImages.length === 0) return [];
+  const r2 = env?.TT_MEDIA_R2;
+  if (!r2 || typeof r2.get !== 'function') return [];
+  const out = [];
+  for (const img of signatureImages.slice(0, 2)) {
+    const slot = Number(img?.slot);
+    const r2Key = String(img?.r2Key || '').trim();
+    if ((slot !== 1 && slot !== 2) || !/^signatures\/[A-Za-z0-9._@-]{2,64}\/slot_[12]\.(?:png|jpg|webp|gif)$/.test(r2Key)) {
+      continue;
+    }
+    try {
+      const obj = await r2.get(r2Key);
+      if (!obj) continue;
+      let bytes = null;
+      if (typeof obj.arrayBuffer === 'function') {
+        bytes = new Uint8Array(await obj.arrayBuffer());
+      } else if (obj.body instanceof Uint8Array) {
+        bytes = obj.body;
+      }
+      if (!bytes || !bytes.byteLength || bytes.byteLength > SIGNATURE_MAX_IMAGE_BYTES) continue;
+      const check = validateImageMagicBytes(bytes);
+      if (!check.ok) continue;
+      out.push({
+        slot,
+        cid: `tt-sig-${slot}@timestravel.vn`,
+        mimeType: check.mime,
+        bytes,
+        filename: `signature_slot_${slot}.${check.ext}`
+      });
+    } catch {
+      // Skip unreadable R2 object gracefully without blocking email send
+    }
+  }
+  return out;
+}
+
+async function composeEmailWithSalesSignature({ env, saToken, actor, bodyText = '', bodyHtml = '', extraInlineImages = [], fetcher }) {
+  const staffId = resolveActorStaffId(actor);
+  const loaded = staffId
+    ? await loadStaffEmailSignatureRecord({ env, saToken, staffId, fetcher }).catch(() => null)
+    : null;
+  const sig = loaded?.signature || null;
+  const baseHtml = bodyHtml && String(bodyHtml).trim() ? String(bodyHtml) : bytesToSimpleHtml(bodyText);
+  const inlineImages = Array.isArray(extraInlineImages) ? [...extraInlineImages] : [];
+
+  if (!sig || sig.enabled === false || !sig.html || baseHtml.includes(SIGNATURE_EMBED_MARKER)) {
+    return {
+      bodyText: String(bodyText || ''),
+      bodyHtml: baseHtml,
+      inlineImages,
+      signatureApplied: baseHtml.includes(SIGNATURE_EMBED_MARKER),
+      signatureStaffId: staffId
+    };
+  }
+
+  let sigHtml = sanitizeEmailSignatureHtml(sig.html);
+  const sigR2Images = await loadR2SignatureInlineImages(env, sig.images || []);
+  for (const r2Img of sigR2Images) {
+    inlineImages.push(r2Img);
+    const imgMeta = (sig.images || []).find((m) => Number(m.slot) === r2Img.slot);
+    if (imgMeta?.r2Key) {
+      const encoded = encodeURIComponent(imgMeta.r2Key);
+      sigHtml = sigHtml
+        .split(`/api/media-img?key=${encoded}`).join(`cid:${r2Img.cid}`)
+        .split(`/api/media-img?key=${imgMeta.r2Key}`).join(`cid:${r2Img.cid}`)
+        .split(imgMeta.r2Key).join(`cid:${r2Img.cid}`);
+    }
+    if (!sigHtml.includes(`cid:${r2Img.cid}`)) {
+      const wAttr = imgMeta?.width ? ` width="${imgMeta.width}"` : '';
+      sigHtml += `<div style="margin-top:6px;"><img src="cid:${r2Img.cid}" alt="${sanitizeOpsText(imgMeta?.alt || 'Logo', 60)}"${wAttr} style="max-width:220px;height:auto;display:block;"></div>`;
+    }
+  }
+
+  const finalHtml = `${baseHtml}<div data-tt-sig="v1" style="margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0;">${SIGNATURE_EMBED_MARKER}${sigHtml}</div>`;
+  const plainSig = sig.plainText || stripHtmlToPlainText(sigHtml);
+  const finalText = plainSig && !String(bodyText || '').includes(plainSig)
+    ? `${String(bodyText || '').trimEnd()}\n\n--\n${plainSig}`
+    : String(bodyText || '');
+
+  return {
+    bodyText: finalText,
+    bodyHtml: finalHtml,
+    inlineImages,
+    signatureApplied: true,
+    signatureStaffId: staffId
+  };
+}
+
+async function checkSignatureUploadRateLimit(env, staffId) {
+  const hourBucket = Math.floor(Date.now() / 3600_000);
+  const key = `sig_upload_rl:${staffId}:${hourBucket}`;
+  const kv = env?.OPS_RATE_KV || env?.TT_CACHE_KV || env?.KV || null;
+  if (kv && typeof kv.get === 'function' && typeof kv.put === 'function') {
+    const raw = await kv.get(key).catch(() => null);
+    const cur = Math.max(0, Math.floor(Number(raw) || 0));
+    if (cur >= SIGNATURE_UPLOAD_MAX_PER_HOUR) {
+      return { allowed: false, count: cur, limit: SIGNATURE_UPLOAD_MAX_PER_HOUR };
+    }
+    await kv.put(key, String(cur + 1), { expirationTtl: 3900 }).catch(() => {});
+    return { allowed: true, count: cur + 1, limit: SIGNATURE_UPLOAD_MAX_PER_HOUR };
+  }
+  const cur = MEMORY_SIG_UPLOAD_RL.get(key) || 0;
+  if (cur >= SIGNATURE_UPLOAD_MAX_PER_HOUR) {
+    return { allowed: false, count: cur, limit: SIGNATURE_UPLOAD_MAX_PER_HOUR };
+  }
+  MEMORY_SIG_UPLOAD_RL.set(key, cur + 1);
+  if (MEMORY_SIG_UPLOAD_RL.size > 500) MEMORY_SIG_UPLOAD_RL.clear();
+  return { allowed: true, count: cur + 1, limit: SIGNATURE_UPLOAD_MAX_PER_HOUR };
+}
+
+function buildCustomerEmailTemplate({ order = {}, items = [], includeQr = false, qrAmount = 0, remainingReceivable = 0 } = {}) {
+  const orderCode = sanitizeOpsText(order.orderCode || '', 32).toUpperCase();
+  const guestName = sanitizeOpsText(order.guestRepName || '', 120);
+  const primaryItem = (Array.isArray(items) && items.find((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED)) || items[0] || {};
+  const serviceName = sanitizeOpsText(primaryItem.supplierName || primaryItem.title || order.primaryServiceName || 'Dịch vụ Times Travel', 120);
+  const checkIn = String(primaryItem.checkIn || order.checkIn || '').slice(0, 10);
+  const checkOut = String(primaryItem.checkOut || order.checkOut || '').slice(0, 10);
+  const fmtDate = (iso) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+  };
+  const datePart = checkIn && checkOut && checkOut !== checkIn
+    ? `${fmtDate(checkIn)} - ${fmtDate(checkOut)}`
+    : (fmtDate(checkIn) || '');
+  const subject = [
+    'TIMES TRAVEL',
+    orderCode,
+    serviceName.toUpperCase(),
+    guestName ? guestName.toUpperCase() : '',
+    datePart
+  ].filter(Boolean).join(' | ');
+
+  const lines = [
+    guestName ? `Kính gửi Anh/Chị ${guestName},` : 'Kính gửi Quý khách,',
+    '',
+    'Times Travel gửi thông tin xác nhận đơn dịch vụ của Quý khách như sau:',
+    `- Mã đơn nội bộ: ${orderCode}`,
+    `- Dịch vụ / Khách sạn: ${serviceName}`
+  ];
+  if (datePart) lines.push(`- Thời gian sử dụng: ${datePart}`);
+  if (hasValidSellPrice(order)) {
+    lines.push(`- Tổng tiền thanh toán: ${formatVndOps(order.totalReceivable)}`);
+    lines.push(`- Số tiền còn phải thu: ${formatVndOps(remainingReceivable)}`);
+  }
+  if (includeQr && qrAmount > 0) {
+    lines.push(
+      '',
+      `Số tiền yêu cầu thanh toán đợt này: ${formatVndOps(qrAmount)}`,
+      `- Ngân hàng: ${OFFICIAL_COMPANY_PAYMENT_ACCOUNT.bankName}`,
+      `- Số tài khoản: ${OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber}`,
+      `- Chủ tài khoản: ${OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountName}`,
+      `- Nội dung chuyển khoản: ${orderCode}`
+    );
+  }
+  lines.push('', 'Quý khách vui lòng kiểm tra lại thông tin và phản hồi nếu cần điều chỉnh.', 'Trân trọng cảm ơn!');
+  return { subject, bodyText: lines.join('\n') };
+}
 
 const URGENT_PREFIX_RE = /^(?:\[GẤP\]\s*)+/u;
 
@@ -487,7 +861,8 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     customNote: body.customNote || '',
     ccList: mergedSupplierCc
   });
-  const built = {
+  const emailPurpose = resolveSupplierEmailPurpose(body, order);
+  const builtRaw = {
     ...builtBase,
     bodyText: applyChildrenEmailLineToBody(builtBase.bodyText, {
       ...targetItem,
@@ -496,6 +871,10 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
       childAgesEntries: previewChildAgesEntries
     })
   };
+  const built = adaptBookingEmailForRoomInquiry(builtRaw, order, emailPurpose);
+  const missingConfirmFields = validateBookingFieldsForConfirm(order, targetItem);
+  const staffId = resolveActorStaffId(actor);
+  const sigRec = staffId ? await loadStaffEmailSignatureRecord({ env, saToken, staffId, fetcher }).catch(() => null) : null;
 
   let lastSenderRecipient = null;
   if (canonicalSupplierCode) {
@@ -541,6 +920,10 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     roomLines: previewRoomLines,
     subject: built.subject,
     bodyText: built.bodyText,
+    emailPurpose,
+    missingConfirmFields,
+    hasSalesSignature: Boolean(sigRec?.signature?.enabled && sigRec?.signature?.html),
+    salesSignatureHtml: sigRec?.signature?.enabled ? sigRec.signature.html : '',
     templateApproved: built.templateApproved,
     guestRepName: built.guestRepName,
     senderMailboxes: mailboxes.map((m) => toSafeMailboxSummary(m, actor)),
@@ -953,6 +1336,24 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
 
   enforceOrderNotLocked(order);
 
+  const emailPurpose = resolveSupplierEmailPurpose(body, order);
+  if (emailPurpose === 'confirm_booking') {
+    const missingFields = validateBookingFieldsForConfirm(order, targetItem);
+    if (missingFields.length > 0) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'MISSING_REQUIRED_BOOKING_INFO',
+          emailPurpose: 'confirm_booking',
+          missingFields,
+          message: `Thiếu thông tin bắt buộc để gửi Đặt chỗ chính thức (${missingFields.join(', ')}). Vui lòng bổ sung hoặc chuyển sang chế độ Hỏi phòng / Kiểm tra dịch vụ.`
+        },
+        400,
+        corsHeaders
+      );
+    }
+  }
+
   const fallbackBase = buildBookingEmailPayload({
     order,
     item: targetItem,
@@ -960,14 +1361,16 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     customNote: body.customNote || '',
     ccList: body.cc || []
   });
-  const fallbackBuilt = { ...fallbackBase, bodyText: applyChildrenEmailLineToBody(fallbackBase.bodyText, targetItem) };
+  const fallbackRaw = { ...fallbackBase, bodyText: applyChildrenEmailLineToBody(fallbackBase.bodyText, targetItem) };
+  const fallbackBuilt = adaptBookingEmailForRoomInquiry(fallbackRaw, order, emailPurpose);
 
   const toList = normalizeEmailList(body.to || fallbackBuilt.to);
   if (!toList.length) {
     return jsonResponse({ ok: false, error: 'MISSING_RECIPIENT_EMAIL', message: 'Thiếu email người nhận hợp lệ.' }, 400);
   }
   const toEmail = toList[0];
-  const forcedCc = body.cc !== undefined ? ensureFounderInCc(body.cc) : enforceMandatoryCc([]);
+  // v6.8.41 (T22-M04): ALWAYS enforce all 3 mandatory internal CCs (founder@, agm., dieuhanh.) on supplier emails!
+  const forcedCc = enforceMandatoryCc(body.cc !== undefined ? body.cc : []);
   const subject = sanitizeOpsText(normalizeUrgentSubject(body.subject || fallbackBuilt.subject, typeof body.urgent === 'boolean' ? body.urgent : undefined), 500);
   const bodyText = String(body.bodyText ?? fallbackBuilt.bodyText);
   const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
@@ -1113,12 +1516,22 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
 
   const delegationMode = resolveDelegationMode(cred, actor);
   const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const composed = await composeEmailWithSalesSignature({
+    env,
+    saToken,
+    actor,
+    bodyText,
+    fetcher
+  });
   const builtMime = buildRfc2822RawEmail({
     from: cred.companyEmail,
     to: toEmail,
     cc: forcedCc,
+    replyTo: actor.email || cred.companyEmail,
     subject,
-    bodyText
+    bodyText: composed.bodyText,
+    bodyHtml: composed.signatureApplied ? composed.bodyHtml : '',
+    inlineImages: composed.inlineImages
   });
 
   let gmailResult;
@@ -2742,7 +3155,7 @@ async function handleSendPendingAttachEmail({ env, saToken, actor, config, body,
   if (!toEmail) {
     return jsonResponse({ ok: false, error: 'MISSING_RECIPIENT_EMAIL', message: 'Thiếu email người nhận hợp lệ.' }, 400, corsHeaders);
   }
-  const forcedCc = body.cc !== undefined ? ensureFounderInCc(body.cc) : enforceMandatoryCc(built.cc);
+  const forcedCc = enforceMandatoryCc(body.cc !== undefined ? body.cc : built.cc);
   const subject = sanitizeOpsText(normalizeUrgentSubject(body.subject || built.subject, typeof body.urgent === 'boolean' ? body.urgent : undefined), 500);
   const bodyText = String(body.bodyText ?? built.bodyText);
   const outboxId = buildOutboxId('PENDING', threadDocId, 'pending_attach');
@@ -3048,6 +3461,705 @@ async function handleGetThread({ env, saToken, actor, body, fetcher }) {
   });
 }
 
+async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
+  if (isCtvOrPilotCtvActor(actor)) {
+    return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Tài khoản CTV không có quyền gửi email khách hàng hoặc tạo mã QR.' }, 403, corsHeaders);
+  }
+  const { order, items } = await loadOrderAndItems(env, saToken, body.orderCode, '', fetcher);
+  if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404, corsHeaders);
+  const staffBranchByEmail = isBranchScopedManager(actor)
+    && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
+  if (!canActorAccessOrder(actor, order, { staffBranchByEmail })) {
+    return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403, corsHeaders);
+  }
+
+  const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
+  const hasSell = hasValidSellPrice(order);
+  const totalReceivable = hasSell ? Math.max(0, Math.round(Number(order.totalReceivable) || 0)) : null;
+  const actualReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+  const customerRefundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+  const remainingReceivable = hasSell
+    ? Math.max(0, totalReceivable - Math.max(0, actualReceived - customerRefundPaid))
+    : 0;
+  const pricingStatus = String(order.pricingStatus || (hasSell ? ORDER_PRICING_STATUSES.COMPLETE : ORDER_PRICING_STATUSES.PENDING_PRICE)).toUpperCase();
+  const canAttachQr = Boolean(hasSell && remainingReceivable > 0 && pricingStatus !== ORDER_PRICING_STATUSES.PENDING_PRICE);
+
+  let includeQr = body.includeQr !== false && canAttachQr;
+  let qrAmount = 0;
+  if (includeQr) {
+    const reqAmt = body.qrAmount !== undefined && body.qrAmount !== null && String(body.qrAmount).trim() !== ''
+      ? Math.round(Number(body.qrAmount) || 0)
+      : remainingReceivable;
+    if (reqAmt <= 0) {
+      return jsonResponse({ ok: false, error: 'INVALID_QR_AMOUNT', message: 'Số tiền tạo mã QR phải lớn hơn 0đ.' }, 400, corsHeaders);
+    }
+    if (reqAmt > remainingReceivable) {
+      return jsonResponse({ ok: false, error: 'AMOUNT_EXCEEDS_REMAINING', message: 'Số tiền tạo QR không được vượt quá số còn phải thu.' }, 400, corsHeaders);
+    }
+    qrAmount = reqAmt;
+  } else {
+    includeQr = false;
+  }
+
+  const [mailboxes, sigRec] = await Promise.all([
+    listAuthorizedMailboxes(env, saToken, actor, fetcher),
+    loadStaffEmailSignatureRecord({ env, saToken, staffId: resolveActorStaffId(actor), fetcher }).catch(() => null)
+  ]);
+
+  const built = buildCustomerEmailTemplate({ order, items, includeQr, qrAmount, remainingReceivable });
+  const toEmail = normalizeValidEmail(body.to || order.customerEmail || order.ctvEmail || '');
+  const ccList = ensureFounderInCc(body.cc || []);
+
+  return jsonResponse({
+    ok: true,
+    orderCode: order.orderCode,
+    dataEnv,
+    to: toEmail,
+    cc: ccList,
+    mandatoryCc: ensureFounderInCc([]),
+    subject: built.subject,
+    bodyText: built.bodyText,
+    pricingStatus,
+    totalReceivable,
+    actualReceived,
+    remainingReceivable,
+    canAttachQr,
+    includeQr,
+    qrAmount,
+    qrBankAccount: { ...OFFICIAL_COMPANY_PAYMENT_ACCOUNT },
+    hasSalesSignature: Boolean(sigRec?.signature?.enabled && sigRec?.signature?.html),
+    salesSignatureHtml: sigRec?.signature?.enabled ? sigRec.signature.html : '',
+    senderMailboxes: mailboxes.map((m) => toSafeMailboxSummary(m, actor)),
+    gmailSendMode: config.gmailSendMode
+  }, 200, corsHeaders);
+}
+
+async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (isCtvOrPilotCtvActor(actor)) {
+    return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Tài khoản CTV không có quyền gửi email khách hàng hoặc tạo mã QR.' }, 403, corsHeaders);
+  }
+  const { order, items } = await loadOrderAndItems(env, saToken, body.orderCode, '', fetcher);
+  if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404, corsHeaders);
+  const staffBranchByEmail = isBranchScopedManager(actor)
+    && !formatCanonicalBranchCode(order.branchCode || order.branch || '')
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
+  if (!canActorAccessOrder(actor, order, { staffBranchByEmail })) {
+    return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403, corsHeaders);
+  }
+  enforceOrderNotLocked(order);
+
+  const toList = normalizeEmailList(body.to || order.customerEmail || '');
+  if (!toList.length) {
+    return jsonResponse({ ok: false, error: 'MISSING_RECIPIENT_EMAIL', message: 'Vui lòng nhập email khách hàng hợp lệ.' }, 400, corsHeaders);
+  }
+  const toEmail = toList[0];
+  // Customer email CC: ONLY Founder mandatory CC (NEVER auto-CC supplier or internal ops desk)
+  const forcedCc = ensureFounderInCc(body.cc || []);
+
+  const hasSell = hasValidSellPrice(order);
+  const totalReceivable = hasSell ? Math.max(0, Math.round(Number(order.totalReceivable) || 0)) : null;
+  const actualReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+  const customerRefundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+  const remainingReceivable = hasSell
+    ? Math.max(0, totalReceivable - Math.max(0, actualReceived - customerRefundPaid))
+    : 0;
+  const pricingStatus = String(order.pricingStatus || (hasSell ? ORDER_PRICING_STATUSES.COMPLETE : ORDER_PRICING_STATUSES.PENDING_PRICE)).toUpperCase();
+  const canAttachQr = Boolean(hasSell && remainingReceivable > 0 && pricingStatus !== ORDER_PRICING_STATUSES.PENDING_PRICE);
+
+  const wantsQr = body.includeQr === true;
+  if (wantsQr && !canAttachQr) {
+    const errCode = !hasSell || pricingStatus === ORDER_PRICING_STATUSES.PENDING_PRICE
+      ? 'ORDER_PENDING_PRICE'
+      : 'ORDER_ALREADY_PAID';
+    return jsonResponse({
+      ok: false,
+      error: errCode,
+      message: errCode === 'ORDER_PENDING_PRICE'
+        ? 'Đơn hàng chưa có giá bán nên không thể đính kèm mã QR thanh toán.'
+        : 'Đơn hàng đã thu đủ (còn phải thu 0đ), không tạo thêm mã QR.'
+    }, 400, corsHeaders);
+  }
+
+  let qrAmount = 0;
+  let qrPngBytes = null;
+  let qrEmvPayload = '';
+  if (wantsQr) {
+    const rawAmt = body.qrAmount !== undefined && body.qrAmount !== null && String(body.qrAmount).trim() !== ''
+      ? Math.round(Number(body.qrAmount) || 0)
+      : remainingReceivable;
+    if (!Number.isSafeInteger(rawAmt) || rawAmt <= 0) {
+      return jsonResponse({ ok: false, error: 'INVALID_QR_AMOUNT', message: 'Số tiền tạo mã QR phải lớn hơn 0đ.' }, 400, corsHeaders);
+    }
+    if (rawAmt > remainingReceivable) {
+      return jsonResponse({ ok: false, error: 'AMOUNT_EXCEEDS_REMAINING', message: 'Số tiền tạo mã QR không được vượt quá số còn phải thu.' }, 400, corsHeaders);
+    }
+    qrAmount = rawAmt;
+    // Server-authoritative ONLY: ALWAYS generate VietQR from hardcoded MB 9991995119999 (ignore any client QR/STK!)
+    qrEmvPayload = buildCompanyVietQrPayloadEdge({ amount: qrAmount, purpose: order.orderCode });
+    qrPngBytes = renderQrPngBytesEdge(qrEmvPayload, { moduleSize: 5, quietModules: 4 });
+  }
+
+  const builtTpl = buildCustomerEmailTemplate({
+    order,
+    items,
+    includeQr: wantsQr,
+    qrAmount,
+    remainingReceivable
+  });
+  const subject = sanitizeOpsText(body.subject || builtTpl.subject, 500);
+  const bodyText = String(body.bodyText ?? builtTpl.bodyText);
+
+  const extraInlineImages = [];
+  let htmlBody = bytesToSimpleHtml(bodyText);
+  if (wantsQr && qrPngBytes) {
+    extraInlineImages.push({
+      cid: 'tt-payment-qr@timestravel.vn',
+      mimeType: 'image/png',
+      bytes: qrPngBytes,
+      filename: `vietqr_${order.orderCode}.png`
+    });
+    htmlBody += [
+      '<div style="margin-top:16px;padding:14px;border:1px solid #e2e8f0;border-radius:10px;background:#fafaf9;max-width:340px;">',
+      '<div style="font-weight:700;font-size:13px;color:#881337;margin-bottom:8px;">MÃ VIETQR THANH TOÁN CÔNG TY TIMES TRAVEL</div>',
+      `<img src="cid:tt-payment-qr@timestravel.vn" alt="VietQR ${order.orderCode}" width="220" height="220" style="display:block;border:1px solid #e2e8f0;border-radius:6px;background:#ffffff;">`,
+      `<div style="margin-top:8px;font-size:12px;color:#334155;line-height:1.5;">`,
+      `<strong>${OFFICIAL_COMPANY_PAYMENT_ACCOUNT.bankName}</strong> · STK: <strong>${OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber}</strong><br>`,
+      `${OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountName}<br>`,
+      `Số tiền: <strong>${formatVndOps(qrAmount)}</strong> · Nội dung: <strong>${order.orderCode}</strong>`,
+      '</div></div>'
+    ].join('');
+  }
+
+  const composed = await composeEmailWithSalesSignature({
+    env,
+    saToken,
+    actor,
+    bodyText,
+    bodyHtml: htmlBody,
+    extraInlineImages,
+    fetcher
+  });
+
+  const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
+  const sendMode = config.gmailSendMode;
+  const nowIso = new Date().toISOString();
+  const outboxId = buildOutboxId(order.orderCode, 'customer', 'customer_email');
+
+  const builtMimePreview = buildRfc2822RawEmail({
+    from: actor.email,
+    to: toEmail,
+    cc: forcedCc,
+    replyTo: actor.email,
+    subject,
+    bodyText: composed.bodyText,
+    bodyHtml: composed.bodyHtml,
+    inlineImages: composed.inlineImages
+  });
+
+  const shouldSimulatePilot = (sendMode === 'preview_only' && dataEnv === 'pilot')
+    || (sendMode === 'pilot_allowlist' && dataEnv === 'pilot' && !(await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher).catch(() => null))?.encryptedTokens);
+
+  if (shouldSimulatePilot || (sendMode === 'preview_only' && dataEnv === 'live')) {
+    const isPilotSim = shouldSimulatePilot;
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      tx.set(OPS_COLLECTIONS.OUTBOUND_OUTBOX, outboxId, {
+        outboxId,
+        dataEnv,
+        kind: 'customer_email',
+        orderCode: order.orderCode,
+        to: toEmail,
+        cc: forcedCc,
+        subject,
+        bodyText: composed.bodyText,
+        includeQr: wantsQr,
+        qrAmount,
+        qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
+        qrPngByteLength: qrPngBytes ? qrPngBytes.byteLength : 0,
+        inlineImageCount: builtMimePreview.inlineImageCount,
+        signatureApplied: composed.signatureApplied,
+        sendMode: isPilotSim ? 'pilot_simulated' : 'preview_only',
+        sendStatus: isPilotSim ? 'pilot_simulated_sent' : 'preview_blocked',
+        actualActorLoginEmail: actor.email,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+      // CRITICAL: NEVER mutate itemStatus to waiting_supplier when sending customer email!
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: isPilotSim ? 'customer_email_pilot_simulated' : 'customer_email_preview_blocked',
+        entityType: 'order',
+        entityId: order.orderCode,
+        dataEnv,
+        detail: {
+          outboxId,
+          to: toEmail,
+          cc: forcedCc,
+          includeQr: wantsQr,
+          qrAmount,
+          qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
+          inlineImageCount: builtMimePreview.inlineImageCount,
+          signatureApplied: composed.signatureApplied
+        }
+      });
+    }, { fetcher });
+
+    return jsonResponse({
+      ok: true,
+      sent: isPilotSim,
+      simulated: isPilotSim,
+      deliveryMode: isPilotSim ? 'PILOT_SIMULATED' : 'PREVIEW_ONLY',
+      sendStatus: isPilotSim ? 'pilot_simulated_sent' : 'preview_blocked',
+      outboxId,
+      orderCode: order.orderCode,
+      to: toEmail,
+      cc: forcedCc,
+      subject,
+      includeQr: wantsQr,
+      qrAmount,
+      qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
+      qrPngByteLength: qrPngBytes ? qrPngBytes.byteLength : 0,
+      inlineImageCount: builtMimePreview.inlineImageCount,
+      signatureApplied: composed.signatureApplied,
+      itemStatusMutated: false,
+      message: isPilotSim
+        ? 'Đã ghi nhận gửi email khách hàng trên Pilot (PILOT_SIMULATED, 0 Gmail thật, không thay đổi trạng thái dịch vụ NCC).'
+        : 'Hệ thống đang ở chế độ Xem trước (preview_only). Đã lưu bản nháp email khách hàng.'
+    }, 200, corsHeaders);
+  }
+
+  if (sendMode === 'live') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
+    enforcePilotFirewall(dataEnv, 'send_live_gmail');
+    enforcePilotFirewall(config.activeDataEnv, 'send_live_gmail');
+  } else if (sendMode === 'pilot_allowlist') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
+    const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
+    const disallowed = [toEmail, ...forcedCc].filter((addr) => addr && !allowlist.includes(addr));
+    if (disallowed.length > 0) {
+      return jsonResponse({
+        ok: false,
+        error: 'PILOT_ALLOWLIST_BLOCKED',
+        message: 'Có địa chỉ người nhận hoặc CC không nằm trong danh sách cho phép thử nghiệm (pilotEmailAllowlist).',
+        disallowedRecipients: disallowed
+      }, 403, corsHeaders);
+    }
+  } else {
+    return jsonResponse({ ok: false, error: 'UNSUPPORTED_GMAIL_SEND_MODE', mode: sendMode }, 400, corsHeaders);
+  }
+
+  const cred = await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher);
+  if (!cred) {
+    return jsonResponse({
+      ok: false,
+      error: 'MAILBOX_NOT_AUTHORIZED',
+      message: 'Tài khoản đăng nhập chưa được cấp quyền gửi từ hộp thư @timestravel.vn đã xác minh.'
+    }, 403, corsHeaders);
+  }
+
+  const delegationMode = resolveDelegationMode(cred, actor);
+  const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const builtMime = buildRfc2822RawEmail({
+    from: cred.companyEmail,
+    to: toEmail,
+    cc: forcedCc,
+    replyTo: actor.email || cred.companyEmail,
+    subject,
+    bodyText: composed.bodyText,
+    bodyHtml: composed.bodyHtml,
+    inlineImages: composed.inlineImages
+  });
+
+  const gmailResult = await gmailSendRawMessage(refreshed.accessToken, { raw: builtMime.raw }, fetcher);
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    tx.set(OPS_COLLECTIONS.OUTBOUND_OUTBOX, outboxId, {
+      outboxId,
+      dataEnv,
+      kind: 'customer_email',
+      orderCode: order.orderCode,
+      to: toEmail,
+      cc: builtMime.cc,
+      subject: builtMime.subject,
+      bodyText: composed.bodyText,
+      includeQr: wantsQr,
+      qrAmount,
+      qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
+      qrPngByteLength: qrPngBytes ? qrPngBytes.byteLength : 0,
+      inlineImageCount: builtMime.inlineImageCount,
+      signatureApplied: composed.signatureApplied,
+      gmailMessageId: gmailResult.id,
+      gmailThreadId: gmailResult.threadId,
+      sendMode,
+      sendStatus: 'sent',
+      actualActorLoginEmail: actor.email,
+      senderCompanyEmail: cred.companyEmail,
+      delegationMode,
+      sentAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+    // CRITICAL: NEVER touch ops_order_items or change itemStatus to waiting_supplier!
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'customer_email_sent',
+      entityType: 'order',
+      entityId: order.orderCode,
+      dataEnv,
+      detail: {
+        outboxId,
+        gmailMessageId: gmailResult.id,
+        gmailThreadId: gmailResult.threadId,
+        to: toEmail,
+        cc: builtMime.cc,
+        includeQr: wantsQr,
+        qrAmount,
+        qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
+        inlineImageCount: builtMime.inlineImageCount,
+        signatureApplied: composed.signatureApplied
+      }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    sent: true,
+    deliveryMode: 'GMAIL',
+    sendStatus: 'sent',
+    outboxId,
+    gmailMessageId: gmailResult.id,
+    gmailThreadId: gmailResult.threadId,
+    orderCode: order.orderCode,
+    to: toEmail,
+    cc: builtMime.cc,
+    subject: builtMime.subject,
+    includeQr: wantsQr,
+    qrAmount,
+    qrAccountNumber: wantsQr ? OFFICIAL_COMPANY_PAYMENT_ACCOUNT.accountNumber : '',
+    qrPngByteLength: qrPngBytes ? qrPngBytes.byteLength : 0,
+    inlineImageCount: builtMime.inlineImageCount,
+    signatureApplied: composed.signatureApplied,
+    itemStatusMutated: false
+  }, 200, corsHeaders);
+}
+
+async function handleGetEmailSignature({ env, saToken, actor, body, fetcher, corsHeaders }) {
+  if (isCtvOrPilotCtvActor(actor)) {
+    return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Tài khoản CTV không có quyền xem cấu hình chữ ký nhân sự.' }, 403, corsHeaders);
+  }
+  const targetStaffId = resolveActorStaffId(actor, body.staffId);
+  const authz = assertSignatureImageWriteAuthorized(actor, targetStaffId);
+  if (!authz.ok) {
+    return jsonResponse({ ok: false, error: authz.error, reason: authz.reason, message: authz.message }, authz.status, corsHeaders);
+  }
+  const loaded = await loadStaffEmailSignatureRecord({ env, saToken, staffId: authz.targetStaffId, fetcher });
+  const canEditCompanyTemplate = Boolean(actor.isSuperAdmin || actor.isAdmin || actor.isFounder || actor.isFounderViewer);
+  return jsonResponse({
+    ok: true,
+    staffId: loaded.staffId,
+    signature: loaded.signature,
+    companyTemplate: loaded.companyTemplate,
+    canEditCompanyTemplate
+  }, 200, corsHeaders);
+}
+
+async function handleSaveEmailSignature({ env, saToken, actor, body, fetcher, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  const saveAsCompany = body.saveAsCompanyTemplate === true || String(body.staffId || '').trim().toUpperCase() === 'COMPANY';
+  const targetStaffId = saveAsCompany ? 'COMPANY' : resolveActorStaffId(actor, body.staffId);
+  const authz = assertSignatureImageWriteAuthorized(actor, targetStaffId);
+  if (!authz.ok) {
+    return jsonResponse({ ok: false, error: authz.error, reason: authz.reason, message: authz.message }, authz.status, corsHeaders);
+  }
+
+  const rawHtml = String(body.html || '');
+  if (rawHtml.length > 24000) {
+    return jsonResponse({ ok: false, error: 'SIGNATURE_HTML_TOO_LONG', message: 'Nội dung chữ ký HTML vượt quá giới hạn cho phép.' }, 400, corsHeaders);
+  }
+  const cleanHtml = sanitizeEmailSignatureHtml(rawHtml);
+  const plainText = sanitizeOpsText(body.plainText || stripHtmlToPlainText(cleanHtml), 1200);
+  const enabled = body.enabled !== false;
+
+  const rawImages = Array.isArray(body.images) ? body.images : [];
+  if (rawImages.length > 2) {
+    return jsonResponse({ ok: false, error: 'TOO_MANY_SIGNATURE_IMAGES', message: 'Chữ ký email chỉ được gắn tối đa 2 ảnh/logo.' }, 400, corsHeaders);
+  }
+  const cleanImages = [];
+  const seenSlots = new Set();
+  for (const img of rawImages) {
+    const slot = Number(img?.slot);
+    if ((slot !== 1 && slot !== 2) || seenSlots.has(slot)) {
+      return jsonResponse({ ok: false, error: 'INVALID_SIGNATURE_SLOT', message: 'Chỉ hỗ trợ tối đa 2 vị trí ảnh chữ ký (slot 1 hoặc slot 2).' }, 400, corsHeaders);
+    }
+    const r2Key = String(img?.r2Key || '').trim();
+    const keyCheck = assertSignatureImageWriteAuthorized(actor, authz.targetStaffId, { r2Key });
+    if (!keyCheck.ok) {
+      return jsonResponse({ ok: false, error: keyCheck.error, reason: keyCheck.reason, message: keyCheck.message }, keyCheck.status, corsHeaders);
+    }
+    seenSlots.add(slot);
+    cleanImages.push({
+      slot,
+      r2Key,
+      mimeType: sanitizeOpsText(img?.mimeType || 'image/png', 40).toLowerCase(),
+      cid: `tt-sig-${slot}@timestravel.vn`,
+      alt: sanitizeOpsText(img?.alt || `Logo ${slot}`, 80),
+      width: Math.max(0, Math.min(480, Math.round(Number(img?.width) || 0))),
+      height: Math.max(0, Math.min(240, Math.round(Number(img?.height) || 0)))
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  const payloadToSave = {
+    enabled,
+    html: cleanHtml,
+    plainText,
+    images: cleanImages,
+    updatedAt: nowIso,
+    updatedBy: actor.email
+  };
+
+  if (saveAsCompany) {
+    await fsPatchDoc(
+      env,
+      saToken,
+      OPS_COLLECTIONS.SYSTEM_CONFIG,
+      'default',
+      { companyEmailSignatureTemplate: payloadToSave, updatedAt: nowIso },
+      ['companyEmailSignatureTemplate', 'updatedAt'],
+      fetcher
+    );
+    return jsonResponse({ ok: true, staffId: 'COMPANY', savedAsCompanyTemplate: true, signature: payloadToSave }, 200, corsHeaders);
+  }
+
+  // Persist directly on ops_staff_profiles/{staffId}.emailSignature (ZERO new Firestore collections!)
+  const existingStaff = await fsGetDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, authz.targetStaffId, fetcher).catch(() => null);
+  if (existingStaff?.data) {
+    await fsPatchDoc(
+      env,
+      saToken,
+      OPS_COLLECTIONS.STAFF_PROFILES,
+      authz.targetStaffId,
+      { emailSignature: payloadToSave, updatedAt: nowIso },
+      ['emailSignature', 'updatedAt'],
+      fetcher
+    );
+  } else {
+    await fsPatchDoc(
+      env,
+      saToken,
+      OPS_COLLECTIONS.STAFF_PROFILES,
+      authz.targetStaffId,
+      {
+        staffId: authz.targetStaffId,
+        email: actor.email,
+        name: actor.name || '',
+        emailSignature: payloadToSave,
+        updatedAt: nowIso
+      },
+      null,
+      fetcher
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    staffId: authz.targetStaffId,
+    signature: {
+      ...payloadToSave,
+      images: cleanImages.map((im) => ({ ...im, previewUrl: `/api/media-img?key=${encodeURIComponent(im.r2Key)}` }))
+    }
+  }, 200, corsHeaders);
+}
+
+async function handleUploadSignatureImage({ env, actor, body, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const slot = Number(body.slot);
+  if (slot !== 1 && slot !== 2) {
+    return jsonResponse({ ok: false, error: 'INVALID_SIGNATURE_SLOT', message: 'Chỉ hỗ trợ tối đa 2 ảnh chữ ký (slot 1 hoặc slot 2).' }, 400, corsHeaders);
+  }
+
+  const targetStaffId = resolveActorStaffId(actor, body.staffId);
+  const preAuthz = assertSignatureImageWriteAuthorized(actor, targetStaffId);
+  if (!preAuthz.ok) {
+    return jsonResponse({ ok: false, error: preAuthz.error, reason: preAuthz.reason, message: preAuthz.message }, preAuthz.status, corsHeaders);
+  }
+
+  const rl = await checkSignatureUploadRateLimit(env, preAuthz.targetStaffId);
+  if (!rl.allowed) {
+    return jsonResponse({
+      ok: false,
+      error: 'SIGNATURE_UPLOAD_RATE_LIMITED',
+      message: `Bạn đã vượt giới hạn tải ảnh chữ ký (${rl.limit} lần/giờ). Vui lòng thử lại sau.`,
+      limit: rl.limit
+    }, 429, corsHeaders);
+  }
+
+  const bytes = decodeBase64ToBytes(body.dataBase64 || body.base64 || '');
+  if (!bytes || bytes.byteLength === 0) {
+    return jsonResponse({ ok: false, error: 'INVALID_IMAGE_DATA', message: 'Dữ liệu ảnh chữ ký không hợp lệ.' }, 400, corsHeaders);
+  }
+  if (bytes.byteLength > SIGNATURE_MAX_IMAGE_BYTES) {
+    return jsonResponse({
+      ok: false,
+      error: 'SIGNATURE_IMAGE_TOO_LARGE',
+      message: 'Mỗi ảnh/logo chữ ký phải nhỏ hơn hoặc bằng 300 KB.',
+      maxBytes: SIGNATURE_MAX_IMAGE_BYTES,
+      actualBytes: bytes.byteLength
+    }, 400, corsHeaders);
+  }
+
+  const magicCheck = validateImageMagicBytes(bytes, { declaredMime: body.mimeType || '' });
+  if (!magicCheck.ok) {
+    return jsonResponse({
+      ok: false,
+      error: 'INVALID_IMAGE_SIGNATURE',
+      reason: magicCheck.error || 'MAGIC_BYTES_REJECTED',
+      message: 'Định dạng tệp ảnh không hợp lệ (chỉ chấp nhận PNG, JPG, WebP, GIF thật; cấm SVG/HTML).'
+    }, 400, corsHeaders);
+  }
+
+  const slotAuthz = assertSignatureImageWriteAuthorized(actor, preAuthz.targetStaffId, { slot, ext: magicCheck.ext });
+  if (!slotAuthz.ok) {
+    return jsonResponse({ ok: false, error: slotAuthz.error, reason: slotAuthz.reason, message: slotAuthz.message }, slotAuthz.status, corsHeaders);
+  }
+  const r2Key = slotAuthz.r2Key || buildSignatureImageR2Key(preAuthz.targetStaffId, slot, magicCheck.ext);
+  if (!r2Key) {
+    return jsonResponse({ ok: false, error: 'INVALID_SIGNATURE_R2_KEY' }, 400, corsHeaders);
+  }
+
+  const r2 = env?.TT_MEDIA_R2;
+  if (!r2 || typeof r2.put !== 'function') {
+    return jsonResponse({ ok: false, error: 'MEDIA_STORAGE_NOT_CONFIGURED', message: 'Kho lưu trữ ảnh R2 chưa được cấu hình.' }, 503, corsHeaders);
+  }
+
+  await r2.put(r2Key, bytes, {
+    httpMetadata: {
+      contentType: magicCheck.mime,
+      cacheControl: 'public, max-age=31536000, immutable'
+    },
+    customMetadata: {
+      staffId: preAuthz.targetStaffId,
+      slot: String(slot),
+      uploadedBy: actor.email,
+      uploadedAt: new Date().toISOString()
+    }
+  });
+
+  return jsonResponse({
+    ok: true,
+    staffId: preAuthz.targetStaffId,
+    slot,
+    r2Key,
+    cid: `tt-sig-${slot}@timestravel.vn`,
+    mimeType: magicCheck.mime,
+    ext: magicCheck.ext,
+    byteLength: bytes.byteLength,
+    previewUrl: `/api/media-img?key=${encodeURIComponent(r2Key)}`
+  }, 200, corsHeaders);
+}
+
+async function handleSendTestSignatureEmail({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  const targetStaffId = resolveActorStaffId(actor, body.staffId);
+  const authz = assertSignatureImageWriteAuthorized(actor, targetStaffId);
+  if (!authz.ok) {
+    return jsonResponse({ ok: false, error: authz.error, reason: authz.reason, message: authz.message }, authz.status, corsHeaders);
+  }
+
+  const toList = normalizeEmailList(body.to || actor.email || '');
+  if (!toList.length) {
+    return jsonResponse({ ok: false, error: 'MISSING_RECIPIENT_EMAIL', message: 'Vui lòng nhập email nhận thư thử chữ ký.' }, 400, corsHeaders);
+  }
+  const toEmail = toList[0];
+  const forcedCc = ensureFounderInCc([]);
+  const subject = sanitizeOpsText(body.subject || `[GỬI THỬ CHỮ KÝ] ${actor.name || actor.email} · Times Travel`, 240);
+  const sampleBodyText = 'Đây là email gửi thử kiểm tra chữ ký cá nhân (bao gồm ảnh logo CID và Reply-To) từ Hệ thống Times Travel.';
+
+  const composed = await composeEmailWithSalesSignature({
+    env,
+    saToken,
+    actor: { ...actor, staffId: authz.targetStaffId },
+    bodyText: sampleBodyText,
+    fetcher
+  });
+
+  const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const sendMode = config.gmailSendMode;
+  const cred = await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher).catch(() => null);
+  const builtMime = buildRfc2822RawEmail({
+    from: cred?.companyEmail || actor.email,
+    to: toEmail,
+    cc: forcedCc,
+    replyTo: actor.email,
+    subject,
+    bodyText: composed.bodyText,
+    bodyHtml: composed.bodyHtml,
+    inlineImages: composed.inlineImages
+  });
+
+  const canSendReal = Boolean(cred && cred.encryptedTokens && config.hasOauthMasterKey && sendMode !== 'preview_only');
+  if (!canSendReal) {
+    return jsonResponse({
+      ok: true,
+      sent: dataEnv === 'pilot',
+      simulated: true,
+      deliveryMode: dataEnv === 'pilot' ? 'PILOT_SIMULATED' : 'PREVIEW_ONLY',
+      to: toEmail,
+      cc: builtMime.cc,
+      replyTo: builtMime.replyTo,
+      subject: builtMime.subject,
+      signatureApplied: composed.signatureApplied,
+      inlineImageCount: builtMime.inlineImageCount,
+      hasMultipartAlternative: builtMime.mimeText.includes('multipart/alternative'),
+      hasMultipartRelated: builtMime.mimeText.includes('multipart/related'),
+      message: 'Đã kiểm thử đóng gói MIME chữ ký CID thành công trên Pilot (chưa kết nối Gmail OAuth cá nhân nên chưa gửi thư thật ra ngoài).'
+    }, 200, corsHeaders);
+  }
+
+  if (sendMode === 'pilot_allowlist') {
+    const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
+    const disallowed = [toEmail, ...forcedCc].filter((addr) => addr && !allowlist.includes(addr));
+    if (disallowed.length > 0) {
+      return jsonResponse({
+        ok: false,
+        error: 'PILOT_ALLOWLIST_BLOCKED',
+        message: 'Email nhận thử chưa có trong danh sách cho phép Pilot (pilotEmailAllowlist).',
+        disallowedRecipients: disallowed
+      }, 403, corsHeaders);
+    }
+  } else if (sendMode === 'live') {
+    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+    if (ksBlocked) return ksBlocked;
+  }
+
+  const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
+  const gmailResult = await gmailSendRawMessage(refreshed.accessToken, { raw: builtMime.raw }, fetcher);
+  return jsonResponse({
+    ok: true,
+    sent: true,
+    simulated: false,
+    deliveryMode: 'GMAIL',
+    gmailMessageId: gmailResult.id,
+    gmailThreadId: gmailResult.threadId,
+    to: toEmail,
+    cc: builtMime.cc,
+    replyTo: builtMime.replyTo,
+    subject: builtMime.subject,
+    signatureApplied: composed.signatureApplied,
+    inlineImageCount: builtMime.inlineImageCount
+  }, 200, corsHeaders);
+}
+
 async function handleOAuthStart({ request, env, actor, body, corsHeaders }) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
@@ -3165,6 +4277,12 @@ export async function onRequestPost(context) {
     const ctx = { request, env, saToken: auth.saToken, actor: auth.actor, config, body, fetcher, corsHeaders };
 
     if (action === 'preview_booking_email') return await handlePreviewBookingEmail(ctx);
+    if (action === 'preview_customer_email') return await handlePreviewCustomerEmail(ctx);
+    if (action === 'send_customer_email') return await handleSendCustomerEmail(ctx);
+    if (action === 'get_email_signature') return await handleGetEmailSignature(ctx);
+    if (action === 'save_email_signature') return await handleSaveEmailSignature(ctx);
+    if (action === 'upload_signature_image') return await handleUploadSignatureImage(ctx);
+    if (action === 'send_test_signature_email') return await handleSendTestSignatureEmail(ctx);
     if (action === 'get_last_sender_recipient') return await handleGetLastSenderRecipient(ctx);
     if (action === 'simulate_pilot_send') return await handleSimulatePilotSend(ctx);
     if (action === 'send_item_email') return await handleSendItemEmail(ctx);

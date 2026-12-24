@@ -423,23 +423,21 @@ test('v6.8.20 w1 [#4-b] changing check-in recomputes ages without rewriting the 
 });
 
 // ---------------------------------------------------------------------------
-// #6* bookingDate (Updated per Thẻ 20 Mục 15.1: immutable VN GMT+7 bookingDate + optional backfillReferenceDate)
+// #6* bookingDate (Updated per v6.8.41 T22-M03: immutable VN GMT+7 bookingDate; backfillReferenceDate removed from UI)
 // ---------------------------------------------------------------------------
 
-test('v6.8.20 w1 [#6-a] create order: bookingDate is immutable (VN GMT+7, no Chỉnh button); optional backfillReferenceDate sent separately', async () => {
+test('v6.8.20 w1 [#6-a] create order: bookingDate is immutable (VN GMT+7, no Chỉnh button); backfillReferenceDate removed (T22-M03)', async () => {
   const env = makeEnv();
   const captured = {};
   const ctx = makeDetailedCtx(env.doc, { captured });
   const handle = await mountDetailed(env, ctx);
-  // Updated per Thẻ 20 Mục 15.1: không còn nút Chỉnh hay input sửa bookingDate gốc
+  // Updated per v6.8.41 T22-M03: không còn nút Chỉnh hay ô nhập bù backfillReferenceDate
   assert.equal(env.host.querySelector('[data-action="toggle-booking-date-edit"]'), null);
   assert.equal(env.host.querySelector('[data-field="bookingDate"]'), null);
+  assert.equal(env.host.querySelector('[data-field="backfillReferenceDate"]'), null);
+  assert.equal(env.host.querySelector('[data-backfill-reference-box="true"]'), null);
   const display = env.host.querySelector('[data-booking-date-display="true"]');
   assert.ok(display && /GMT\+7/.test(display.textContent));
-  const bfInput = env.host.querySelector('[data-field="backfillReferenceDate"]');
-  assert.ok(bfInput);
-  assert.equal(bfInput.type, 'date');
-  assert.equal(env.host.querySelector('[data-backfill-reference-box="true"] label').textContent, 'Ngày đặt gốc tham chiếu (nhập bù)');
 
   env.host.querySelector('[data-action="save-order-mobile"]').click();
   await settle(80);
@@ -447,13 +445,6 @@ test('v6.8.20 w1 [#6-a] create order: bookingDate is immutable (VN GMT+7, no Ch�
   assert.equal(captured.created[0].bookingDate, vnTodayIso());
   assert.equal(captured.created[0].order.bookingDate, vnTodayIso());
   assert.equal(captured.created[0].backfillReferenceDate, undefined);
-
-  typeInto(env.win, bfInput, '2026-11-20');
-  env.host.querySelector('[data-action="save-order-mobile"]').click();
-  await settle(80);
-  assert.equal(captured.created.length, 2);
-  assert.equal(captured.created[1].bookingDate, vnTodayIso());
-  assert.equal(captured.created[1].backfillReferenceDate, '2026-11-20');
 
   handle.destroy();
   await env.win.happyDOM.close();
@@ -722,9 +713,9 @@ test('v6.8.20 w1 [hygiene] zero emoji, zero external CDN, shared utils wired in 
   const detailed = read(DETAILED_PATH);
   assert.match(detailed, /utils\/OpsRoomPriceLookup\.js/);
   assert.match(detailed, /bookingDate/);
-  // Updated per Thẻ 20 Mục 15.1: hiển thị ngày đặt gốc bất biến + trường nhập bù riêng backfillReferenceDate
-  assert.match(detailed, /Ngày đặt gốc tham chiếu \(nhập bù\)/);
-  assert.match(detailed, /backfillReferenceDate/);
+  // Updated per v6.8.41 T22-M03: hiển thị ngày đặt gốc bất biến, đã gỡ bỏ hoàn toàn ô nhập bù backfillReferenceDate
+  assert.doesNotMatch(detailed, /Ngày đặt gốc tham chiếu \(nhập bù\)/);
+  assert.doesNotMatch(detailed, /backfillReferenceDate/);
   const detail = read(DETAIL_PATH);
   assert.match(detail, /Thiếu ngày/);
   assert.doesNotMatch(detail, /bookingDate\s*[:=]\s*(?:vnToday|todayIso|new Date|order\.createdAt)/);

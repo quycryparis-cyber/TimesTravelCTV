@@ -24,6 +24,7 @@ import {
   OPS_LOYALTY_STATES,
   OPS_ORDER_TYPES,
   OPS_SERVICE_TYPES,
+  ORDER_PRICING_STATUSES,
   CTV_REQUEST_CATEGORIES,
   DEFAULT_ROOM_BED_TYPE,
   cleanOpsDocId,
@@ -33,7 +34,8 @@ import {
   normalizeChildAgesText,
   normalizeCustomerTypeV6812,
   normalizeCtvRequestCategory,
-  normalizeBackfillReferenceDate,
+  hasValidSellPrice,
+  computeOrderPricingStatus,
   prefixForOrderType,
   isValidInternalOrderCode,
   diffIsoNights,
@@ -1154,9 +1156,32 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     prevOrder: orderBase
   });
 
+  // v6.8.41 (T22-M04): Preserve totalReceivable: null when sell price is missing (NEVER coerce null -> 0).
+  const isExplicitNullReceivable = orderBase.totalReceivable === null;
+  const pricingStatus = computeOrderPricingStatus(
+    {
+      ...orderBase,
+      totalReceivable: isExplicitNullReceivable ? null : orderBase.totalReceivable,
+      netMissingCount: fin.netMissingCount,
+      hasCompleteNet: fin.hasCompleteNet
+    },
+    items
+  );
+  const isPendingPrice = pricingStatus === ORDER_PRICING_STATUSES.PENDING_PRICE
+    && !hasValidSellPrice(orderBase)
+    && (isExplicitNullReceivable || orderBase.totalReceivable === undefined || orderBase.totalReceivable === '');
+  const resolvedTotalReceivable = isPendingPrice ? null : fin.totalReceivable;
+  const resolvedOrderProfit = isPendingPrice ? null : fin.orderProfit;
+  const resolvedRemainingReceivable = isPendingPrice ? 0 : fin.remainingReceivable;
+  const resolvedBookingIntent = String(orderBase.bookingIntent || '').trim().toLowerCase() === 'room_inquiry'
+    ? 'room_inquiry'
+    : (String(orderBase.guestRepName || '').trim() ? 'confirm_booking' : 'room_inquiry');
+
   const mergedOrder = {
     ...orderBase,
     status,
+    pricingStatus,
+    bookingIntent: resolvedBookingIntent,
     bookedDate,
     ...(createdDateVn ? { createdDateVn } : {}),
     itemIds: items.map((it) => it.itemId).filter(Boolean),
@@ -1177,20 +1202,20 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     cancelledHotelCheckIns,
     activeHotelCheckOuts,
     cancelledHotelCheckOuts,
-    totalReceivable: fin.totalReceivable,
+    totalReceivable: resolvedTotalReceivable,
     actualReceived: fin.actualReceived,
     customerRefundPaid: fin.customerRefundPaid,
     netCustomerReceived: fin.netCustomerReceived,
-    customerRefundRequired: fin.customerRefundRequired,
-    customerRefundRemaining: fin.customerRefundRemaining,
-    remainingReceivable: fin.remainingReceivable,
+    customerRefundRequired: isPendingPrice ? 0 : fin.customerRefundRequired,
+    customerRefundRemaining: isPendingPrice ? 0 : fin.customerRefundRemaining,
+    remainingReceivable: resolvedRemainingReceivable,
     totalNet: fin.totalNet,
     totalPayable: fin.totalPayable,
     actualPaid: fin.actualPaid,
     netMissingCount: fin.netMissingCount,
     missingLines: fin.missingLines,
     hasCompleteNet: fin.hasCompleteNet,
-    orderProfit: fin.orderProfit,
+    orderProfit: resolvedOrderProfit,
     totalRooms: fin.totalRooms,
     totalRoomNights: fin.totalRoomNights,
     roomNightByMonth: fin.roomNightByMonth
@@ -1559,19 +1584,198 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
   }, 200, corsHeaders);
 }
 
-async function handleCreateQuick(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
-  const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
-  // Never auto-replace guestRepName with ctvName
-  const guestRepName = sanitizeOpsText(body?.guestRepName || body?.customer?.defaultGuestRepName || '', 120);
-  if (!guestRepName) {
+async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const rawCode = cleanOpsDocId(body?.code || '', 40).toUpperCase();
+  let orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  let quoteCode = cleanOpsDocId(body?.quoteCode || body?.sourceQuoteCode || '', 40).toUpperCase();
+  if (rawCode && !orderCode && !quoteCode) {
+    if (isValidInternalOrderCode(rawCode)) orderCode = rawCode;
+    else quoteCode = rawCode;
+  }
+  if (!orderCode && !quoteCode) {
     return jsonResponse(
-      { ok: false, error: 'GUEST_REP_NAME_REQUIRED', message: 'Vui long nhap ten khach dai dien (khong dung ten CTV thay the).' },
+      { ok: false, error: 'LOOKUP_CODE_REQUIRED', message: 'Vui lòng nhập mã đơn hoặc mã báo giá để tra cứu.' },
+      400,
+      corsHeaders
+    );
+  }
+  if (orderCode && !isValidInternalOrderCode(orderCode)) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_ORDER_CODE', message: 'Mã đơn nội bộ không đúng định dạng TIMESBK/TIMESDVL/TIMESTD.' },
       400,
       corsHeaders
     );
   }
 
+  const readNames = [];
+  const orderDocName = orderCode ? fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode) : '';
+  if (orderDocName) readNames.push(orderDocName);
+  const quoteIdxDocId = quoteCode ? buildLookupIndexDocId('bg', quoteCode) : '';
+  const quoteIdxDocName = quoteIdxDocId ? fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, quoteIdxDocId) : '';
+  if (quoteIdxDocName) readNames.push(quoteIdxDocName);
+
+  const snapMap = await fsBatchGetDocs(env, saToken, readNames, null, fetcher);
+  const orderSnap = orderDocName ? snapMap.get(orderDocName) : null;
+  const existingOrder = orderSnap?.exists && orderSnap.data ? { orderCode, ...orderSnap.data } : null;
+  const quoteIdxSnap = quoteIdxDocName ? snapMap.get(quoteIdxDocName) : null;
+  const quoteIdx = quoteIdxSnap?.exists && quoteIdxSnap.data ? quoteIdxSnap.data : null;
+  const linkedOrderCode = cleanOpsDocId(quoteIdx?.linkedOrderCode || '', 40).toUpperCase();
+
+  // Conflict checks when BOTH orderCode and quoteCode are provided
+  if (orderCode && quoteCode) {
+    if (linkedOrderCode && linkedOrderCode !== orderCode) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'ORDER_QUOTE_CONFLICT',
+          message: `Mã báo giá ${quoteCode} đã gắn với đơn ${linkedOrderCode}, mâu thuẫn với mã đơn ${orderCode}.`,
+          orderCode,
+          quoteCode,
+          existingOrderCode: linkedOrderCode
+        },
+        409,
+        corsHeaders
+      );
+    }
+    const orderLinkedQuote = cleanOpsDocId(existingOrder?.sourceQuoteCode || '', 40).toUpperCase();
+    if (existingOrder && orderLinkedQuote && orderLinkedQuote !== quoteCode) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'ORDER_QUOTE_CONFLICT',
+          message: `Đơn ${orderCode} đã gắn với mã báo giá ${orderLinkedQuote}, mâu thuẫn với mã báo giá ${quoteCode}.`,
+          orderCode,
+          quoteCode,
+          orderSourceQuoteCode: orderLinkedQuote
+        },
+        409,
+        corsHeaders
+      );
+    }
+  }
+
+  // Case 1: Quote code already converted to an order -> open that existing order
+  if (quoteCode && linkedOrderCode && (!orderCode || linkedOrderCode === orderCode)) {
+    let targetOrder = existingOrder;
+    if (!targetOrder) {
+      const linkedSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, linkedOrderCode, fetcher).catch(() => null);
+      if (linkedSnap?.data) {
+        targetOrder = { orderCode: linkedOrderCode, ...linkedSnap.data };
+      }
+    }
+    if (targetOrder) {
+      if (!canActorViewScopedRecord(actor, targetOrder)) {
+        return jsonResponse(
+          { ok: false, error: 'ORDER_ACCESS_DENIED', message: 'Bạn không có quyền xem đơn hàng gắn với mã báo giá này.' },
+          403,
+          corsHeaders
+        );
+      }
+      const items = await loadOrderItemsFromSnap(env, saToken, targetOrder, fetcher);
+      return jsonResponse(
+        {
+          ok: true,
+          found: true,
+          kind: 'quote_already_ordered',
+          alreadyOrdered: true,
+          quoteCode,
+          orderCode: linkedOrderCode,
+          existingOrderCode: linkedOrderCode,
+          order: stripActualPaidForActor(targetOrder, actor),
+          items
+        },
+        200,
+        corsHeaders
+      );
+    }
+  }
+
+  // Case 2: Existing order matched by orderCode
+  if (existingOrder) {
+    if (!canActorViewScopedRecord(actor, existingOrder)) {
+      return jsonResponse(
+        { ok: false, error: 'ORDER_ACCESS_DENIED', message: 'Bạn không có quyền truy cập đơn hàng này.' },
+        403,
+        corsHeaders
+      );
+    }
+    const items = await loadOrderItemsFromSnap(env, saToken, existingOrder, fetcher);
+    return jsonResponse(
+      {
+        ok: true,
+        found: true,
+        kind: 'order',
+        alreadyOrdered: false,
+        orderCode,
+        quoteCode: quoteCode || String(existingOrder.sourceQuoteCode || ''),
+        order: stripActualPaidForActor(existingOrder, actor),
+        items
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  // Case 3: Quote found (not yet converted to an order)
+  if (quoteIdx) {
+    let quoteDoc = null;
+    if (quoteIdx.shareToken) {
+      const qSnap = await fsGetDoc(env, saToken, 'portal_shared_quotes', String(quoteIdx.shareToken), fetcher).catch(() => null);
+      if (qSnap?.data) quoteDoc = qSnap.data;
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        found: true,
+        kind: 'quote',
+        alreadyOrdered: false,
+        quoteCode,
+        orderCode: '',
+        quote: {
+          quoteCode,
+          shareToken: String(quoteIdx.shareToken || ''),
+          quoteVersion: quoteIdx.quoteVersion || quoteDoc?.version || 1,
+          hotelName: quoteIdx.hotelName || quoteDoc?.snapshot?.hotelName || '',
+          fromDate: quoteIdx.fromDate || quoteDoc?.snapshot?.fromDate || '',
+          toDate: quoteIdx.toDate || quoteDoc?.snapshot?.toDate || '',
+          clientSellingTotal: quoteIdx.clientSellingTotal ?? quoteDoc?.internalMeta?.clientSellingTotal ?? quoteDoc?.snapshot?.grandTotal ?? null,
+          baseCtvTotal: quoteIdx.baseCtvTotal ?? quoteDoc?.internalMeta?.baseCtvTotal ?? null,
+          ctvUid: quoteIdx.ctvUid || quoteDoc?.internalMeta?.ctvUid || '',
+          ctvName: quoteIdx.ctvName || quoteDoc?.internalMeta?.ctvName || '',
+          ctvProfileCode: quoteIdx.ctvProfileCode || quoteDoc?.internalMeta?.ctvProfileCode || '',
+          snapshot: quoteDoc?.snapshot || null,
+          internalMeta: quoteDoc?.internalMeta || null
+        }
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      found: false,
+      kind: 'not_found',
+      orderCode,
+      quoteCode
+    },
+    200,
+    corsHeaders
+  );
+}
+
+async function handleCreateQuick(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
+  const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
+  // v6.8.41 (T22-M04): Never auto-replace guestRepName with ctvName; guestRepName is OPTIONAL for room_inquiry!
+  const guestRepName = sanitizeOpsText(body?.guestRepName || body?.customer?.defaultGuestRepName || '', 120);
+  const explicitIntent = String(body?.bookingIntent || '').trim().toLowerCase();
+  const bookingIntent = explicitIntent === 'room_inquiry' || explicitIntent === 'confirm_booking'
+    ? explicitIntent
+    : (guestRepName ? 'confirm_booking' : 'room_inquiry');
+
   const requestedCode = body?.orderCode ? cleanOpsDocId(body.orderCode, 32).toUpperCase() : '';
+  const draftOrderCode = body?.draftOrderCode ? cleanOpsDocId(body.draftOrderCode, 32).toUpperCase() : '';
   if (requestedCode && !isValidInternalOrderCode(requestedCode)) {
     return jsonResponse(
       { ok: false, error: 'INVALID_ORDER_CODE', message: 'Ma don noi bo khong dung dinh dang TIMESBK/TIMESDVL/TIMESTD.' },
@@ -1579,12 +1783,19 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       corsHeaders
     );
   }
+  if (draftOrderCode && !isValidInternalOrderCode(draftOrderCode)) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_ORDER_CODE', message: 'Ma don nhap khong dung dinh dang TIMESBK/TIMESDVL/TIMESTD.' },
+      400,
+      corsHeaders
+    );
+  }
 
+  // v6.8.41 (T22-M03): Always stamp bookingDate GMT+7 on server; silently ignore legacy backfillReferenceDate (version-skew v6.8.40).
   const quickBookingDate = resolveCreateBookingDate(body?.bookingDate, nowMs);
   if (!quickBookingDate.ok) return invalidBookingDateResponse(corsHeaders);
   const bookingDateStamp = quickBookingDate.stamp;
   const bookingDate = bookingDateStamp.bookingDate;
-  const backfillReferenceDate = normalizeBackfillReferenceDate(body?.backfillReferenceDate || '');
 
   let rawItemsInput = [];
   if (Array.isArray(body?.items) && body.items.length > 0) {
@@ -1599,6 +1810,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       tempSupplierName: body?.tempSupplierName || '',
       supplierName: body?.supplierName || body?.hotelName || '',
       title: body?.title || body?.supplierName || body?.hotelName || 'Dich vu',
+      routeLabel: body?.routeLabel || '',
       checkIn: body?.checkIn || '',
       checkOut: body?.checkOut || '',
       nights: body?.nights,
@@ -1626,7 +1838,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
   if (roomsErr) return roomsErr;
 
   const orderType = normalizeOrderType(body?.orderType, rawItemsInput);
-  const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || '', 96);
+  const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || body?.quickSessionIdemKey || '', 96);
   const idemDocId = cleanIdemKey ? cleanOpsDocId(`${dataEnv}_${cleanIdemKey}`, 120) : '';
   const sourceQuoteCode = cleanOpsDocId(body?.sourceQuoteCode || body?.quoteCode || '', 32).toUpperCase();
   const sourceQuoteVersion = sanitizeOpsText(body?.sourceQuoteVersion || body?.quoteVersion || '', 40);
@@ -1637,12 +1849,42 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
   const quoteIdxDocId = sourceQuoteCode ? buildLookupIndexDocId('bg', sourceQuoteCode) : '';
   const nowIso = bookingDateStamp.bookedAt;
 
+  // Determine optional sell price: NEVER coerce missing/blank sell price to 0; store null + PENDING_PRICE!
+  const hasExplicitRecInput = body?.totalReceivable !== undefined
+    && body?.totalReceivable !== null
+    && String(body.totalReceivable).trim() !== '';
+  const parsedExplicitRec = hasExplicitRecInput ? Math.round(Number(body.totalReceivable)) : NaN;
+  const itemsSellSum = rawItemsInput.reduce((sum, it) => {
+    if (!it || typeof it !== 'object') return sum;
+    const direct = Number(it.sellingAmount);
+    if (Number.isFinite(direct) && direct > 0) return sum + Math.round(direct);
+    if (Array.isArray(it.roomLines) && it.roomLines.length) {
+      const rlSum = it.roomLines.reduce((s, r) => {
+        const lineSell = Number(r?.lineSellTotal ?? r?.sellTotal);
+        if (Number.isFinite(lineSell) && lineSell > 0) return s + Math.round(lineSell);
+        const unitSell = Number(r?.unitSell);
+        const qty = Math.max(1, Number(r?.qty) || 1);
+        const nights = Math.max(1, Number(r?.nights) || Number(it.nights) || diffIsoNights(it.checkIn, it.checkOut) || 1);
+        return Number.isFinite(unitSell) && unitSell > 0 ? s + Math.round(unitSell * qty * nights) : s;
+      }, 0);
+      if (rlSum > 0) return sum + rlSum;
+    }
+    return sum;
+  }, 0);
+  const resolvedInputReceivable = Number.isFinite(parsedExplicitRec) && parsedExplicitRec > 0
+    ? parsedExplicitRec
+    : (itemsSellSum > 0 ? itemsSellSum : null);
+
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
     const supplierCodes = Array.from(new Set(
       rawItemsInput.map((it) => cleanOpsDocId(it?.supplierCode || '', 40).toUpperCase()).filter(Boolean)
     ));
     const preReadNames = supplierCodes.map((sc) => fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, sc));
-    if (requestedCode) {
+    const lookupCodeToRead = draftOrderCode || requestedCode;
+    if (lookupCodeToRead) {
+      preReadNames.push(fsDocName(env, OPS_COLLECTIONS.ORDERS, lookupCodeToRead));
+    }
+    if (requestedCode && draftOrderCode && requestedCode !== draftOrderCode) {
       preReadNames.push(fsDocName(env, OPS_COLLECTIONS.ORDERS, requestedCode));
     }
     const idemDocName = idemDocId ? fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, idemDocId) : '';
@@ -1656,8 +1898,12 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
 
     const preMap = preReadNames.length ? await tx.batchGet(preReadNames) : new Map();
 
+    // v6.8.41 (T22-M04): Same-session draftOrderCode update prevents duplicate order codes when going back & re-saving
+    const existingDraftSnap = draftOrderCode ? preMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, draftOrderCode)) : null;
+    const isUpdatingDraft = Boolean(draftOrderCode && existingDraftSnap?.exists && existingDraftSnap.data);
+
     // Idempotency replay check inside transaction (prevents duplicate order codes on double-tap/retry)
-    if (idemDocName) {
+    if (idemDocName && !isUpdatingDraft) {
       const idemSnap = preMap.get(idemDocName);
       if (idemSnap?.exists && idemSnap.data?.orderCode) {
         const existingCode = cleanOpsDocId(idemSnap.data.orderCode, 40).toUpperCase();
@@ -1674,17 +1920,51 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       }
     }
 
-    if (requestedCode && preMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, requestedCode))?.exists) {
+    const quoteIdxSnap = quoteIdxDocName ? preMap.get(quoteIdxDocName) : null;
+    const prevQuoteIdx = quoteIdxSnap?.exists && quoteIdxSnap.data ? quoteIdxSnap.data : null;
+    const existingQuoteOrderCode = String(prevQuoteIdx?.linkedOrderCode || '').trim().toUpperCase();
+    const targetCodeForConflict = draftOrderCode || requestedCode;
+
+    // Conflict check: both orderCode and quoteCode supplied, and quote already belongs to a DIFFERENT order -> 409 ORDER_QUOTE_CONFLICT
+    if (sourceQuoteCode && targetCodeForConflict && existingQuoteOrderCode && existingQuoteOrderCode !== targetCodeForConflict && !allowReuseQuoteCode) {
+      throw Object.assign(
+        new Error(`Mã báo giá ${sourceQuoteCode} đã gắn với đơn ${existingQuoteOrderCode}, mâu thuẫn với mã đơn ${targetCodeForConflict}.`),
+        {
+          status: 409,
+          code: 'ORDER_QUOTE_CONFLICT',
+          extra: {
+            orderCode: targetCodeForConflict,
+            existingOrderCode: existingQuoteOrderCode,
+            sourceQuoteCode
+          }
+        }
+      );
+    }
+
+    const requestedSnap = requestedCode ? preMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, requestedCode)) : null;
+    if (requestedCode && !isUpdatingDraft && requestedSnap?.exists) {
+      const existingReqQuote = cleanOpsDocId(requestedSnap.data?.sourceQuoteCode || '', 32).toUpperCase();
+      if (sourceQuoteCode && existingReqQuote && existingReqQuote !== sourceQuoteCode) {
+        throw Object.assign(
+          new Error(`Đơn ${requestedCode} đã gắn với mã báo giá ${existingReqQuote}, mâu thuẫn với mã báo giá ${sourceQuoteCode}.`),
+          {
+            status: 409,
+            code: 'ORDER_QUOTE_CONFLICT',
+            extra: {
+              orderCode: requestedCode,
+              sourceQuoteCode,
+              orderSourceQuoteCode: existingReqQuote
+            }
+          }
+        );
+      }
       throw Object.assign(new Error(`Ma don ${requestedCode} da ton tai.`), {
         status: 409,
         code: 'ORDER_CODE_ALREADY_EXISTS'
       });
     }
 
-    const quoteIdxSnap = quoteIdxDocName ? preMap.get(quoteIdxDocName) : null;
-    const prevQuoteIdx = quoteIdxSnap?.exists && quoteIdxSnap.data ? quoteIdxSnap.data : null;
-    const existingQuoteOrderCode = String(prevQuoteIdx?.linkedOrderCode || '').trim().toUpperCase();
-    if (sourceQuoteCode && existingQuoteOrderCode && !allowReuseQuoteCode) {
+    if (sourceQuoteCode && existingQuoteOrderCode && (!isUpdatingDraft || existingQuoteOrderCode !== draftOrderCode) && !allowReuseQuoteCode) {
       throw Object.assign(
         new Error(`Mã báo giá ${sourceQuoteCode} đã được gắn với đơn ${existingQuoteOrderCode}. Vui lòng mở đơn cũ hoặc xác nhận dùng lại cho giao dịch riêng.`),
         {
@@ -1702,6 +1982,114 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
     for (const sc of supplierCodes) {
       const snap = preMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, sc));
       if (snap?.exists && snap.data) supplierLookup.set(sc, snap.data);
+    }
+
+    if (isUpdatingDraft) {
+      const prevDraft = { orderCode: draftOrderCode, ...existingDraftSnap.data };
+      assertActorCanEditAndNotLocked(actor, prevDraft);
+      const prevDraftQuote = cleanOpsDocId(prevDraft.sourceQuoteCode || '', 32).toUpperCase();
+      if (sourceQuoteCode && prevDraftQuote && prevDraftQuote !== sourceQuoteCode) {
+        throw Object.assign(
+          new Error(`Đơn ${draftOrderCode} đã gắn với mã báo giá ${prevDraftQuote}, mâu thuẫn với mã báo giá ${sourceQuoteCode}.`),
+          {
+            status: 409,
+            code: 'ORDER_QUOTE_CONFLICT',
+            extra: {
+              orderCode: draftOrderCode,
+              sourceQuoteCode,
+              orderSourceQuoteCode: prevDraftQuote
+            }
+          }
+        );
+      }
+      const prevItems = await loadOrderItemsFromSnap(env, saToken, prevDraft, fetcher, tx);
+      const prevItemById = new Map(prevItems.map((it) => [it.itemId, it]));
+      const normalizedItems = rawItemsInput.map((raw, idx) => {
+        const itemId = cleanOpsDocId(raw?.itemId || prevItems[idx]?.itemId || `${draftOrderCode}_i${idx + 1}`, 96);
+        return normalizeItemInput(raw, {
+          orderCode: draftOrderCode,
+          itemId,
+          supplierLookup,
+          existingItem: prevItemById.get(itemId) || null,
+          nowIso
+        });
+      });
+
+      const updatedBase = {
+        ...prevDraft,
+        orderCode: draftOrderCode,
+        orderType,
+        guestRepName,
+        bookingIntent,
+        guestPhone: normalizeVnPhone(body?.guestPhone ?? prevDraft.guestPhone ?? ''),
+        customerType: normalizeCustomerTypeV6812(
+          body?.customerType || prevDraft.customerType || (body?.ctvUid || body?.ctvName || ctvProfileCode || ctvUnidentified ? 'CTV' : 'RETAIL')
+        ),
+        ctvUid: cleanOpsDocId(body?.ctvUid ?? prevDraft.ctvUid ?? '', 128),
+        ctvName: sanitizeOpsText(body?.ctvName ?? prevDraft.ctvName ?? '', 120),
+        ctvProfileCode: ctvProfileCode || prevDraft.ctvProfileCode || '',
+        ctvUnidentified,
+        ctvEmail: normalizeEmail(body?.ctvEmail ?? prevDraft.ctvEmail ?? ''),
+        ctvPhone: normalizeVnPhone(body?.ctvPhone ?? prevDraft.ctvPhone ?? ''),
+        sourceQuoteCode: sourceQuoteCode || prevDraft.sourceQuoteCode || '',
+        sourceQuoteVersion: sourceQuoteVersion || prevDraft.sourceQuoteVersion || '',
+        quotedClientSellingTotal: quotedClientSellingTotal || prevDraft.quotedClientSellingTotal || 0,
+        totalReceivable: resolvedInputReceivable,
+        urgent: Boolean(body?.urgent === true),
+        tourGroupName: sanitizeOpsText(body?.tourGroupName ?? prevDraft.tourGroupName ?? '', 120),
+        supplierNote: sanitizeOpsText(body?.supplierNote ?? prevDraft.supplierNote ?? '', 1000),
+        internalNote: sanitizeOpsText(body?.internalNote ?? prevDraft.internalNote ?? '', 1200),
+        // Preserve immutable bookingDate / createdAt / createdDateVn & legacy backfillReferenceDate
+        bookingDate: prevDraft.bookingDate,
+        bookedDate: prevDraft.bookedDate,
+        bookedAt: prevDraft.bookedAt,
+        bookedDateTimeVn: prevDraft.bookedDateTimeVn,
+        createdAt: prevDraft.createdAt,
+        createdDateVn: prevDraft.createdDateVn,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      };
+
+      const { order: computedOrder, items: computedItems } = buildOrderWithSummary(updatedBase, normalizedItems);
+      for (const item of computedItems) {
+        tx.set(OPS_COLLECTIONS.ORDER_ITEMS, item.itemId, item);
+      }
+      const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
+
+      if (sourceQuoteCode && quoteIdxDocId) {
+        const prevLinked = Array.isArray(prevQuoteIdx?.linkedOrderCodes) ? prevQuoteIdx.linkedOrderCodes.filter(Boolean) : [];
+        const linkedOrderCodes = Array.from(new Set([...(existingQuoteOrderCode ? [existingQuoteOrderCode] : []), ...prevLinked, draftOrderCode]));
+        tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, quoteIdxDocId, {
+          ...(prevQuoteIdx || {}),
+          indexId: quoteIdxDocId,
+          kind: prevQuoteIdx?.kind || 'quote_code',
+          quoteCode: sourceQuoteCode,
+          dataEnv,
+          linkedOrderCode: draftOrderCode,
+          linkedOrderCodes,
+          linkedOrderAt: nowIso,
+          linkedOrderBy: actor.email,
+          updatedAt: nowIso
+        });
+      }
+
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'update_quick_draft_order',
+        entityType: 'order',
+        entityId: draftOrderCode,
+        dataEnv,
+        detail: {
+          orderType,
+          sourceQuoteCode,
+          itemCount: computedItems.length,
+          totalReceivable: finalOrder.totalReceivable,
+          pricingStatus: finalOrder.pricingStatus,
+          bookingIntent: finalOrder.bookingIntent
+        }
+      });
+
+      return { idempotent: true, updatedDraft: true, orderCode: draftOrderCode, order: finalOrder, items: computedItems };
     }
 
     const orderCode = requestedCode || (
@@ -1730,6 +2118,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       dataEnv,
       orderType,
       guestRepName,
+      bookingIntent,
       guestPhone: normalizeVnPhone(body?.guestPhone || ''),
       customerId: cleanOpsDocId(body?.customerId || '', 64),
       customerType: normalizeCustomerTypeV6812(
@@ -1749,17 +2138,18 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       salesStaffId,
       branch,
       branchCode,
-      totalReceivable: Math.max(0, Math.round(Number(body?.totalReceivable) || 0)),
+      totalReceivable: resolvedInputReceivable,
       actualReceived: Math.max(0, Math.round(Number(body?.actualReceived) || 0)),
       actualPaid: Math.max(0, Math.round(Number(body?.actualPaid) || 0)),
       allotmentTag: sanitizeOpsText(body?.allotmentTag || '', 40),
       tourGroupName: sanitizeOpsText(body?.tourGroupName || '', 120),
+      supplierNote: sanitizeOpsText(body?.supplierNote || '', 1000),
+      urgent: Boolean(body?.urgent === true),
       internalNote: sanitizeOpsText(body?.internalNote || '', 1200),
       bookingDate,
       bookedDate: bookingDateStamp.bookedDate,
       bookedAt: bookingDateStamp.bookedAt,
       bookedDateTimeVn: bookingDateStamp.bookedDateTimeVn,
-      ...(backfillReferenceDate ? { backfillReferenceDate } : {}),
       sourceCtvRequestId: cleanOpsDocId(body?.sourceCtvRequestId || '', 128),
       canonicalLoyaltyKey: buildCanonicalLoyaltyKey(body?.sourceCtvRequestId || '', orderCode),
       loyaltySyncState: OPS_LOYALTY_STATES.NONE,
@@ -1896,7 +2286,7 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
   if (!detailedBookingDate.ok) return invalidBookingDateResponse(corsHeaders);
   const bookingDateStamp = detailedBookingDate.stamp;
   const bookingDate = bookingDateStamp.bookingDate;
-  const backfillReferenceDate = normalizeBackfillReferenceDate(header.backfillReferenceDate || '');
+  // v6.8.41 (T22-M03): Silently ignore legacy backfillReferenceDate on create (version-skew v6.8.40).
 
   const orderType = normalizeOrderType(header.orderType, rawItemsInput);
   const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || orderIn?.idempotencyKey || '', 96);
@@ -1957,6 +2347,20 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
     const quoteIdxSnap = quoteIdxDocName ? preMap.get(quoteIdxDocName) : null;
     const prevQuoteIdx = quoteIdxSnap?.exists && quoteIdxSnap.data ? quoteIdxSnap.data : null;
     const existingQuoteOrderCode = String(prevQuoteIdx?.linkedOrderCode || '').trim().toUpperCase();
+    if (sourceQuoteCode && requestedCode && existingQuoteOrderCode && existingQuoteOrderCode !== requestedCode && !allowReuseQuoteCode) {
+      throw Object.assign(
+        new Error(`Mã báo giá ${sourceQuoteCode} đã gắn với đơn ${existingQuoteOrderCode}, mâu thuẫn với mã đơn ${requestedCode}.`),
+        {
+          status: 409,
+          code: 'ORDER_QUOTE_CONFLICT',
+          extra: {
+            orderCode: requestedCode,
+            existingOrderCode: existingQuoteOrderCode,
+            sourceQuoteCode
+          }
+        }
+      );
+    }
     if (sourceQuoteCode && existingQuoteOrderCode && !allowReuseQuoteCode) {
       throw Object.assign(
         new Error(`Mã báo giá ${sourceQuoteCode} đã được gắn với đơn ${existingQuoteOrderCode}. Vui lòng mở đơn cũ hoặc xác nhận dùng lại cho giao dịch riêng.`),
@@ -2070,7 +2474,6 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       bookedDate: bookingDateStamp.bookedDate,
       bookedAt: bookingDateStamp.bookedAt,
       bookedDateTimeVn: bookingDateStamp.bookedDateTimeVn,
-      ...(backfillReferenceDate ? { backfillReferenceDate } : {}),
       createdVia: 'create_detailed',
       createdBy: actor.email,
       createdByName: actor.name,
@@ -2178,33 +2581,20 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
       nextBase.guestRepName = cleaned;
     }
     if (patch.guestPhone !== undefined) nextBase.guestPhone = normalizeVnPhone(patch.guestPhone);
-    // v6.8.33 (#15): bookingDate is strictly IMMUTABLE after creation; reject modification attempts
-    // and separate backfillReferenceDate so commission/reporting period is never altered.
+    // v6.8.33 (#15) & v6.8.41 (T22-M03): bookingDate is strictly IMMUTABLE after creation;
+    // reject bookingDate mutation (400 BOOKING_DATE_IMMUTABLE), and silently ignore legacy backfillReferenceDate
+    // from version-skew v6.8.40 clients while preserving 100% existing historical data on old orders.
     if (Object.prototype.hasOwnProperty.call(patch, 'bookingDate')) {
       const requestedBd = String(patch.bookingDate ?? '').trim();
       const existingBd = String(cur.bookingDate ?? '').trim();
       if (requestedBd !== existingBd) {
         throw Object.assign(
-          new Error('Ngày đặt (bookingDate) được khóa cố định theo thời điểm tạo đơn trên máy chủ và không được chỉnh sửa. Nếu cần ghi chú ngày phát sinh cũ, vui lòng dùng trường backfillReferenceDate.'),
+          new Error('Ngày đặt (bookingDate) được khóa cố định theo thời điểm tạo đơn trên máy chủ và không được chỉnh sửa.'),
           { status: 400, code: 'BOOKING_DATE_IMMUTABLE' }
         );
       }
     }
-    if (Object.prototype.hasOwnProperty.call(patch, 'backfillReferenceDate')) {
-      const rawRef = String(patch.backfillReferenceDate ?? '').trim();
-      if (!rawRef) {
-        nextBase.backfillReferenceDate = '';
-      } else {
-        const parsedRef = parseBookingDateInput(rawRef);
-        if (!parsedRef.ok) {
-          throw Object.assign(
-            new Error('Ngày tham chiếu nhập bù (backfillReferenceDate) phải đúng định dạng YYYY-MM-DD.'),
-            { status: 400, code: 'INVALID_BACKFILL_REFERENCE_DATE' }
-          );
-        }
-        nextBase.backfillReferenceDate = parsedRef.value;
-      }
-    }
+    // Preserve any historical backfillReferenceDate untouched; ignore incoming patch.backfillReferenceDate silently.
     // v6.8.23 (#14): NEVER overwrite createdAt or createdDateVn on update; NEVER substitute createdDateVn for bookingDate
     if (cur.createdAt) nextBase.createdAt = cur.createdAt;
     if (/^\d{4}-\d{2}-\d{2}$/.test(String(cur.createdDateVn || ''))) {
@@ -2233,7 +2623,18 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
     if (patch.adjustmentAmount !== undefined) nextBase.adjustmentAmount = Math.round(Number(patch.adjustmentAmount) || 0);
     if (patch.supplierNote !== undefined) nextBase.supplierNote = sanitizeOpsText(patch.supplierNote, 1000);
     if (patch.urgent !== undefined) nextBase.urgent = Boolean(patch.urgent === true);
-    if (patch.totalReceivable !== undefined) nextBase.totalReceivable = Math.max(0, Math.round(Number(patch.totalReceivable) || 0));
+    if (patch.bookingIntent !== undefined) {
+      const bi = String(patch.bookingIntent || '').trim().toLowerCase();
+      if (bi === 'room_inquiry' || bi === 'confirm_booking') nextBase.bookingIntent = bi;
+    }
+    if (patch.totalReceivable !== undefined) {
+      if (patch.totalReceivable === null || String(patch.totalReceivable).trim() === '') {
+        nextBase.totalReceivable = null;
+      } else {
+        const nextRec = Math.round(Number(patch.totalReceivable) || 0);
+        nextBase.totalReceivable = nextRec > 0 ? nextRec : null;
+      }
+    }
     if (patch.actualReceived !== undefined && (actor.isSuperAdmin || actor.isAccountant || actor.isManager)) {
       nextBase.actualReceived = Math.max(0, Math.round(Number(patch.actualReceived) || 0));
     }
@@ -3941,7 +4342,6 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
   const idemDocId = cleanIdemKey ? cleanOpsDocId(`${dataEnv}_${cleanIdemKey}`, 120) : '';
   const bookingDateStamp = stampImmutableBookingDate(nowMs);
   const bookingDate = bookingDateStamp.bookingDate;
-  const backfillReferenceDate = normalizeBackfillReferenceDate(body?.backfillReferenceDate || '');
   const nowIso = bookingDateStamp.bookedAt;
   const pilotLockDocId = buildPilotClaimLockDocId(requestId);
   const convertLockDocId = buildConvertLockDocId(dataEnv, requestId);
@@ -4153,7 +4553,6 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       bookedDate: bookingDateStamp.bookedDate,
       bookedAt: bookingDateStamp.bookedAt,
       bookedDateTimeVn: bookingDateStamp.bookedDateTimeVn,
-      ...(backfillReferenceDate ? { backfillReferenceDate } : {}),
       totalReceivable: Math.max(0, Math.round(Number(body?.totalReceivable ?? ctvReq.totalReceivable ?? 0) || 0)),
       actualReceived: Math.max(0, Math.round(Number(body?.actualReceived ?? 0) || 0)),
       actualPaid: 0,
@@ -4901,7 +5300,6 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
 
   const bookingDateStamp = stampImmutableBookingDate(nowMs);
   const bookingDate = bookingDateStamp.bookingDate;
-  const backfillReferenceDate = normalizeBackfillReferenceDate(body?.backfillReferenceDate || '');
   const nowIso = bookingDateStamp.bookedAt;
   const pilotLockDocId = buildPilotClaimLockDocId(requestId);
   const convertLockDocId = buildConvertLockDocId(dataEnv, requestId);
@@ -5242,7 +5640,6 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
       bookedDate: bookingDateStamp.bookedDate,
       bookedAt: bookingDateStamp.bookedAt,
       bookedDateTimeVn: bookingDateStamp.bookedDateTimeVn,
-      ...(backfillReferenceDate ? { backfillReferenceDate } : {}),
       totalReceivable,
       actualReceived: 0,
       actualPaid: 0,
@@ -6844,6 +7241,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'detail') {
       return await handleOrderDetail(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'lookup_order_or_quote') {
+      return await handleLookupOrderOrQuote(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'create_quick') {
       return await handleCreateQuick(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);

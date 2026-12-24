@@ -11,7 +11,27 @@
  * - Locks Send & Pilot Simulation buttons when ctx.actor?.isPilotPersonaReadOnly === true
  */
 import { formatChildAgesForEmail } from '../../utils/OpsClient.js';
-import { mountInlineOrderPaymentQr } from '../../utils/OpsVietQr.js';
+import {
+  mountInlineOrderPaymentQr,
+  canGenerateOrderPaymentQr,
+  buildVietQrPayload,
+  renderVietQrSvg,
+  OFFICIAL_COMPANY_MB_ACCOUNT
+} from '../../utils/OpsVietQr.js';
+import { formatVndDot } from '../../utils/CurrencyMarkupInput.js';
+
+function ensureQuickV9CssForEmail(doc) {
+  const head = doc?.head;
+  if (!head) return;
+  if (head.querySelector('link[data-tt-ops-css="ops-quick-v9"]') || head.querySelector('link[href="./assets/ops-quick-v9.css"]')) {
+    return;
+  }
+  const link = doc.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = './assets/ops-quick-v9.css';
+  link.setAttribute('data-tt-ops-css', 'ops-quick-v9');
+  head.appendChild(link);
+}
 
 const MANDATORY_CC = [
   'founder@timestravel.vn',
@@ -122,6 +142,7 @@ function buildFallbackBodyIfMissing(preview, orderCode) {
 
 export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
   const doc = ctx.doc || hostEl.ownerDocument || document;
+  ensureQuickV9CssForEmail(doc);
   hostEl.innerHTML = '';
 
   const orderCode = String(params.orderCode || '').trim();
@@ -151,9 +172,16 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
     || actor.pilotPersonaActive === 'accountant'
     || actor.pilotPersonaActive === 'founder'
   );
+  const isCtvSession = Boolean(
+    actor.isCtv === true
+    || String(actor.staffRole || actor.role || '').toLowerCase() === 'ctv'
+    || String(actor.pilotPersonaActive || '').toLowerCase() === 'ctv'
+  );
+  let activeEmailTab = params.initialTab === 'customer' ? 'customer' : 'supplier';
+  let currentEmailPurpose = '';
 
   const wrap = doc.createElement('div');
-  wrap.className = 'ops-narrow-wrap';
+  wrap.className = 'ops-narrow-wrap ops-qv9-shell';
 
   const loading = doc.createElement('div');
   loading.className = 'ops-loading-box';
@@ -293,23 +321,144 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
 
       wrap.innerHTML = '';
 
-      // Header matching Img 02
+      // Header matching v9-05..06 + Img 02
       const head = doc.createElement('div');
       head.style.marginBottom = '14px';
       const eyebrow = doc.createElement('p');
       eyebrow.className = 'ops-eyebrow';
       eyebrow.textContent = isThreadMode ? '02 / CHUỖI EMAIL' : '02 / XEM TRƯỚC';
       const title = doc.createElement('h1');
-      title.className = 'ops-page-title';
-      title.textContent = isThreadMode ? 'Xem & phản hồi email booking' : 'Xem trước email booking';
+      title.className = 'ops-page-title ops-qv9-title';
+      title.textContent = isThreadMode ? 'Xem & phản hồi email booking' : 'Xem trước email';
       const sub = doc.createElement('p');
-      sub.className = 'ops-page-sub';
+      sub.className = 'ops-page-sub ops-emv9-banner';
       sub.setAttribute('data-email-status-label', statusText);
       sub.textContent = `${orderCode} · ${statusText}`;
       head.append(eyebrow, title, sub);
 
+      // 2-Tab Bar (v9-05..06: Gửi NCC | Gửi khách)
+      const emailTabsBar = doc.createElement('div');
+      emailTabsBar.className = 'ops-qv9-tabs is-two-tabs';
+      emailTabsBar.setAttribute('role', 'tablist');
+      emailTabsBar.setAttribute('data-email-tabs', 'true');
+
+      const tabSupplierBtn = doc.createElement('button');
+      tabSupplierBtn.type = 'button';
+      tabSupplierBtn.className = 'ops-qv9-tab';
+      tabSupplierBtn.setAttribute('role', 'tab');
+      tabSupplierBtn.setAttribute('data-email-tab', 'supplier');
+      tabSupplierBtn.textContent = 'Gửi NCC';
+
+      const tabCustomerBtn = doc.createElement('button');
+      tabCustomerBtn.type = 'button';
+      tabCustomerBtn.className = 'ops-qv9-tab';
+      tabCustomerBtn.setAttribute('role', 'tab');
+      tabCustomerBtn.setAttribute('data-email-tab', 'customer');
+      tabCustomerBtn.textContent = 'Gửi khách';
+
+      emailTabsBar.append(tabSupplierBtn, tabCustomerBtn);
+
       const card = doc.createElement('div');
       card.className = 'ops-card';
+      card.setAttribute('data-email-panel', 'supplier');
+
+      // v6.8.41 (T22-M04 [9.2]): Mode switch on Supplier Tab — Đặt chỗ chính thức vs Hỏi phòng / Kiểm tra dịch vụ
+      const detailOrderObj = detailRes?.order || (detailRes && detailRes.orderCode ? detailRes : null) || params.order || {};
+      const resolvedGuestNameInit = String(preview.guestRepName || detailOrderObj.guestRepName || '').trim();
+      const hasRealGuestName = Boolean(resolvedGuestNameInit && !/^(?:khách đại diện|khách lẻ|chờ bổ sung)$/i.test(resolvedGuestNameInit));
+      currentEmailPurpose = preview.emailPurpose === 'room_inquiry' || preview.emailPurpose === 'confirm_booking'
+        ? preview.emailPurpose
+        : (hasRealGuestName ? 'confirm_booking' : 'room_inquiry');
+
+      const purposeBar = doc.createElement('div');
+      purposeBar.className = 'ops-emv9-purpose-bar';
+      purposeBar.setAttribute('data-supplier-purpose-bar', 'true');
+
+      const purposeConfirmBtn = doc.createElement('button');
+      purposeConfirmBtn.type = 'button';
+      purposeConfirmBtn.className = 'ops-emv9-purpose-pill';
+      purposeConfirmBtn.setAttribute('data-email-purpose', 'confirm_booking');
+      purposeConfirmBtn.textContent = 'Đặt chỗ chính thức';
+
+      const purposeInquiryBtn = doc.createElement('button');
+      purposeInquiryBtn.type = 'button';
+      purposeInquiryBtn.className = 'ops-emv9-purpose-pill';
+      purposeInquiryBtn.setAttribute('data-email-purpose', 'room_inquiry');
+      purposeInquiryBtn.textContent = 'Hỏi phòng / Kiểm tra dịch vụ';
+
+      purposeBar.append(purposeConfirmBtn, purposeInquiryBtn);
+
+      // Inline quick-fill guest name box when blocked on confirm_booking
+      const missingGuestBox = doc.createElement('div');
+      missingGuestBox.className = 'ops-alert ops-alert-amber';
+      missingGuestBox.setAttribute('data-missing-guest-quickfill', 'true');
+      missingGuestBox.hidden = true;
+      const mgTitle = doc.createElement('div');
+      mgTitle.style.fontWeight = '700';
+      mgTitle.style.marginBottom = '6px';
+      mgTitle.textContent = `Bổ sung tên khách cho đơn ${orderCode} (giữ nguyên mã đơn)`;
+      const mgRow = doc.createElement('div');
+      mgRow.style.display = 'flex';
+      mgRow.style.flexWrap = 'wrap';
+      mgRow.style.gap = '8px';
+      const mgInput = doc.createElement('input');
+      mgInput.type = 'text';
+      mgInput.className = 'ops-input';
+      mgInput.style.flex = '1 1 200px';
+      mgInput.setAttribute('data-quickfill-field', 'guestRepName');
+      mgInput.placeholder = 'Nhập tên khách đại diện lưu trú...';
+      const mgSaveBtn = doc.createElement('button');
+      mgSaveBtn.type = 'button';
+      mgSaveBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      mgSaveBtn.setAttribute('data-quickfill-action', 'save-guest-name');
+      mgSaveBtn.textContent = 'Lưu tên khách';
+      const mgSwitchInquiryBtn = doc.createElement('button');
+      mgSwitchInquiryBtn.type = 'button';
+      mgSwitchInquiryBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      mgSwitchInquiryBtn.textContent = 'Chuyển sang Hỏi phòng';
+      mgRow.append(mgInput, mgSaveBtn, mgSwitchInquiryBtn);
+      missingGuestBox.append(mgTitle, mgRow);
+
+      function syncPurposePills() {
+        const isConfirm = currentEmailPurpose === 'confirm_booking';
+        purposeConfirmBtn.classList.toggle('is-active', isConfirm);
+        purposeConfirmBtn.setAttribute('aria-pressed', isConfirm ? 'true' : 'false');
+        purposeInquiryBtn.classList.toggle('is-active', !isConfirm);
+        purposeInquiryBtn.setAttribute('aria-pressed', !isConfirm ? 'true' : 'false');
+      }
+      syncPurposePills();
+      purposeConfirmBtn.addEventListener('click', () => {
+        currentEmailPurpose = 'confirm_booking';
+        syncPurposePills();
+      });
+      purposeInquiryBtn.addEventListener('click', () => {
+        currentEmailPurpose = 'room_inquiry';
+        missingGuestBox.hidden = true;
+        syncPurposePills();
+      });
+      mgSwitchInquiryBtn.addEventListener('click', () => {
+        currentEmailPurpose = 'room_inquiry';
+        missingGuestBox.hidden = true;
+        syncPurposePills();
+      });
+      mgSaveBtn.addEventListener('click', async () => {
+        const nextName = mgInput.value.trim();
+        if (!nextName) return;
+        mgSaveBtn.disabled = true;
+        try {
+          if (typeof ctx.client?.updateOrderHeader === 'function') {
+            await ctx.client.updateOrderHeader(orderCode, { guestRepName: nextName, bookingIntent: 'confirm_booking' });
+          }
+          if (destroyed) return;
+          missingGuestBox.hidden = true;
+          ctx.onToast?.(`Đã bổ sung tên khách cho đơn ${orderCode}.`, 'success');
+          loadAndRender();
+        } catch (err) {
+          if (!destroyed) showFeedback('red', err?.message || 'Không thể lưu tên khách.');
+        } finally {
+          if (!destroyed) mgSaveBtn.disabled = false;
+        }
+      });
 
       // Mode & authorization notices
       const alertsWrap = doc.createElement('div');
@@ -620,7 +769,18 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       }
       bodyEditor.addEventListener('input', syncBodyPreviews);
       syncBodyPreviews();
-      bodyField.append(bodyHead, checkStrip, bodyEditor, noteHighlight);
+      const sigNotice = doc.createElement('div');
+      sigNotice.className = 'ops-emv9-sig-notice';
+      sigNotice.setAttribute('data-sales-sig-notice', 'true');
+      sigNotice.innerHTML = preview.hasSalesSignature
+        ? '<strong>Chữ ký Sales tự gắn theo cấu hình cá nhân</strong> (tự đính kèm khi gửi, đúng 1 lần theo tài khoản đăng nhập).'
+        : '<strong>Chữ ký Sales tự gắn theo cấu hình cá nhân</strong> (chưa thiết lập — cấu hình tại Menu → Cài đặt cá nhân → Chữ ký email).';
+
+      const noQrSupplierNote = doc.createElement('p');
+      noQrSupplierNote.className = 'ops-qv9-hint-green';
+      noQrSupplierNote.textContent = 'Không kèm QR hoặc giá bán cho khách.';
+
+      bodyField.append(bodyHead, checkStrip, bodyEditor, noteHighlight, sigNotice, noQrSupplierNote);
 
       // 2 Buttons matching Img 02: "Quay lai" & "Gui email"
       const divider = doc.createElement('hr');
@@ -635,6 +795,21 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       backBtn.className = 'ops-btn ops-btn-outline';
       backBtn.textContent = 'Quay lại';
       backBtn.addEventListener('click', goBack);
+
+      const copySupplierBtn = doc.createElement('button');
+      copySupplierBtn.type = 'button';
+      copySupplierBtn.className = 'ops-btn ops-btn-outline';
+      copySupplierBtn.setAttribute('data-email-action', 'copy-supplier');
+      copySupplierBtn.textContent = 'Sao chép';
+      copySupplierBtn.addEventListener('click', async () => {
+        try {
+          const clipText = `${subjInput.value}\n\n${bodyEditor.value}`;
+          await globalThis?.navigator?.clipboard?.writeText?.(clipText);
+          ctx.onToast?.('Đã sao chép nội dung email NCC.', 'success');
+        } catch (_) {
+          ctx.onToast?.('Không thể sao chép tự động — vui lòng bôi đen nội dung.', 'warn');
+        }
+      });
 
       const sendBtn = doc.createElement('button');
       sendBtn.type = 'button';
@@ -660,7 +835,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         subjInput.value = applyUrgentToSubject(subjInput.value, urgentChk.checked);
       });
 
-      actionRow.append(backBtn, urgentWrap, sendBtn);
+      actionRow.append(backBtn, copySupplierBtn, urgentWrap, sendBtn);
 
       // Pilot Simulation Bar (0 gửi Gmail thật)
       const pilotSimBar = doc.createElement('div');
@@ -837,6 +1012,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             supplierCc,
             subject,
             urgent: isUrgentItem(itemId),
+            emailPurpose: currentEmailPurpose,
             bodyText,
             senderCompanyEmail
           });
@@ -904,6 +1080,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             );
           } else if (code === 'ORDER_LOCKED') {
             showFeedback('red', 'Đơn hàng đã bị Kế toán khóa sổ, không thể gửi lại email.');
+          } else if (code === 'MISSING_REQUIRED_BOOKING_INFO') {
+            missingGuestBox.hidden = false;
+            showFeedback('amber', err?.message || 'Thiếu thông tin bắt buộc để gửi Đặt chỗ chính thức. Vui lòng bổ sung tên khách hoặc chuyển sang Hỏi phòng.');
           } else if (code === 'PERSONA_PREVIEW_READ_ONLY') {
             showFeedback('amber', 'Chế độ xem thử vai trò (chỉ đọc) không được phép gửi email.');
           } else {
@@ -919,9 +1098,348 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       });
 
       const switcherBar = buildSupplierSwitcherBar(itemId);
-      card.append(alertsWrap, feedbackBox, threadBox, metaGroup, bodyField, divider, actionRow, pilotSimBar, footnote);
-      if (switcherBar) wrap.append(head, switcherBar, card);
-      else wrap.append(head, card);
+      card.append(purposeBar, missingGuestBox, alertsWrap, feedbackBox, threadBox, metaGroup, bodyField, divider, actionRow, pilotSimBar, footnote);
+
+      // ==================== TAB 2: GỬI KHÁCH (v9-06-email-khach.png) ====================
+      const customerPanel = doc.createElement('div');
+      customerPanel.setAttribute('data-email-panel', 'customer');
+      customerPanel.style.display = 'flex';
+      customerPanel.style.flexDirection = 'column';
+      customerPanel.style.gap = '12px';
+
+      const custOrderMeta = {
+        orderCode,
+        pricingStatus: detailOrderObj.pricingStatus || (detailOrderObj.totalReceivable === null ? 'PENDING_PRICE' : ''),
+        totalReceivable: detailOrderObj.totalReceivable !== undefined ? detailOrderObj.totalReceivable : params.totalReceivable,
+        actualReceived: detailOrderObj.actualReceived ?? params.actualReceived ?? 0,
+        remainingReceivable: detailOrderObj.remainingReceivable !== undefined ? detailOrderObj.remainingReceivable : params.remainingReceivable
+      };
+      const qrGate = canGenerateOrderPaymentQr(custOrderMeta);
+      let custIncludeQr = !isCtvSession && qrGate.allowed;
+      let custQrAmount = qrGate.allowed ? qrGate.amount : 0;
+
+      // Block 1: Thanh toán (tùy chọn) + QR (hidden completely for CTV)
+      const custPayCard = doc.createElement('div');
+      custPayCard.className = 'ops-qv9-card';
+      custPayCard.setAttribute('data-customer-payment-box', 'true');
+      custPayCard.hidden = isCtvSession;
+
+      const custPayTitle = doc.createElement('h2');
+      custPayTitle.className = 'ops-qv9-card-title';
+      custPayTitle.textContent = 'Thanh toán (tùy chọn)';
+      custPayCard.appendChild(custPayTitle);
+
+      const custQrFeedback = doc.createElement('div');
+      custQrFeedback.className = 'ops-help';
+      custQrFeedback.style.marginTop = '6px';
+
+      const custQrAmountInput = doc.createElement('input');
+      custQrAmountInput.type = 'text';
+      custQrAmountInput.inputMode = 'numeric';
+      custQrAmountInput.className = 'ops-input';
+      custQrAmountInput.setAttribute('data-customer-field', 'qrAmount');
+      custQrAmountInput.disabled = isPersonaReadOnly || !qrGate.allowed;
+      custQrAmountInput.value = custQrAmount > 0 ? formatVndDot(custQrAmount) : '';
+
+      const custQrPreviewHost = doc.createElement('div');
+      custQrPreviewHost.className = 'ops-emv9-qr-preview';
+      custQrPreviewHost.setAttribute('data-customer-qr-preview', 'true');
+
+      const custUpdateQrBtn = doc.createElement('button');
+      custUpdateQrBtn.type = 'button';
+      custUpdateQrBtn.className = 'ops-btn ops-btn-primary';
+      custUpdateQrBtn.setAttribute('data-customer-action', 'update-qr');
+      custUpdateQrBtn.textContent = 'Cập nhật QR';
+      custUpdateQrBtn.disabled = isPersonaReadOnly || !qrGate.allowed;
+
+      const custRemoveQrBtn = doc.createElement('button');
+      custRemoveQrBtn.type = 'button';
+      custRemoveQrBtn.className = 'ops-btn ops-btn-outline';
+      custRemoveQrBtn.setAttribute('data-customer-action', 'remove-qr');
+      custRemoveQrBtn.textContent = 'Bỏ QR';
+      custRemoveQrBtn.disabled = isPersonaReadOnly || !qrGate.allowed;
+
+      function renderCustomerQrPreview() {
+        custQrPreviewHost.innerHTML = '';
+        if (!qrGate.allowed) {
+          custQrFeedback.textContent = qrGate.message || 'Đơn chưa có tiền phải thu nên chưa tạo mã QR.';
+          const emptyTxt = doc.createElement('div');
+          emptyTxt.className = 'ops-help';
+          emptyTxt.style.textAlign = 'center';
+          emptyTxt.textContent = 'Chưa tạo QR';
+          custQrPreviewHost.appendChild(emptyTxt);
+          return;
+        }
+        if (!custIncludeQr) {
+          custQrFeedback.textContent = `Còn phải thu: ${formatVndDot(qrGate.remainingReceivable)} · Đang ẩn QR (bấm "Cập nhật QR" để đính kèm lại).`;
+          const offTxt = doc.createElement('div');
+          offTxt.className = 'ops-help';
+          offTxt.style.textAlign = 'center';
+          offTxt.textContent = 'Đã bỏ QR khỏi email';
+          custQrPreviewHost.appendChild(offTxt);
+          return;
+        }
+        const builtQr = buildVietQrPayload({
+          dataEnv,
+          orderCode,
+          amount: custQrAmount,
+          remainingReceivable: qrGate.remainingReceivable,
+          order: custOrderMeta
+        });
+        if (!builtQr.ok) {
+          custQrFeedback.textContent = builtQr.message || 'Số tiền QR chưa hợp lệ.';
+          custQrPreviewHost.textContent = 'QR chưa hợp lệ';
+          return;
+        }
+        custQrFeedback.textContent = `Còn phải thu: ${formatVndDot(qrGate.remainingReceivable)} · ${OFFICIAL_COMPANY_MB_ACCOUNT.bankName} · STK ${OFFICIAL_COMPANY_MB_ACCOUNT.accountNumber}`;
+        const svgWrap = doc.createElement('div');
+        svgWrap.innerHTML = renderVietQrSvg(builtQr.qrPayload, { sizePx: 132 });
+        custQrPreviewHost.appendChild(svgWrap);
+        if (builtQr.isPilotMock) {
+          const pTag = doc.createElement('div');
+          pTag.style.fontSize = '10px';
+          pTag.style.fontWeight = '700';
+          pTag.style.color = '#B91C1C';
+          pTag.style.marginTop = '4px';
+          pTag.style.textAlign = 'center';
+          pTag.textContent = 'MẪU TEST PILOT';
+          custQrPreviewHost.appendChild(pTag);
+        }
+      }
+
+      if (qrGate.allowed) {
+        const remLine = doc.createElement('div');
+        remLine.style.fontWeight = '700';
+        remLine.style.fontSize = '14px';
+        remLine.style.marginTop = '6px';
+        remLine.textContent = `Còn phải thu: ${formatVndDot(qrGate.remainingReceivable)}`;
+
+        const amtField = doc.createElement('div');
+        amtField.className = 'ops-field';
+        amtField.style.marginTop = '8px';
+        const amtLbl = doc.createElement('label');
+        amtLbl.className = 'ops-label';
+        amtLbl.textContent = 'Số tiền QR (tự điền, sửa được)';
+        const amtHint = doc.createElement('p');
+        amtHint.className = 'ops-help';
+        amtHint.textContent = 'Có thể sửa số tiền (> 0đ), không vượt quá còn phải thu.';
+        amtField.append(amtLbl, custQrAmountInput, amtHint);
+
+        const qrGrid = doc.createElement('div');
+        qrGrid.className = 'ops-emv9-qr-grid';
+        const qrBtnsCol = doc.createElement('div');
+        qrBtnsCol.style.display = 'flex';
+        qrBtnsCol.style.flexDirection = 'column';
+        qrBtnsCol.style.gap = '8px';
+        qrBtnsCol.append(custUpdateQrBtn, custRemoveQrBtn);
+        qrGrid.append(custQrPreviewHost, qrBtnsCol);
+
+        custPayCard.append(remLine, amtField, qrGrid, custQrFeedback);
+      } else {
+        custPayCard.append(custQrFeedback, custQrPreviewHost);
+      }
+      renderCustomerQrPreview();
+
+      custUpdateQrBtn.addEventListener('click', () => {
+        const parsed = Math.round(Number(String(custQrAmountInput.value || '').replace(/[^\d]/g, '')) || 0);
+        const check = canGenerateOrderPaymentQr(custOrderMeta, { amount: parsed });
+        if (!check.allowed) {
+          custQrFeedback.textContent = check.message;
+          ctx.onToast?.(check.message, 'warn');
+          return;
+        }
+        custIncludeQr = true;
+        custQrAmount = check.amount;
+        custQrAmountInput.value = formatVndDot(custQrAmount);
+        renderCustomerQrPreview();
+      });
+      custRemoveQrBtn.addEventListener('click', () => {
+        custIncludeQr = false;
+        renderCustomerQrPreview();
+      });
+
+      // Block 2: Email gửi khách card
+      const custMailCard = doc.createElement('div');
+      custMailCard.className = 'ops-qv9-card';
+      custMailCard.setAttribute('data-customer-email-card', 'true');
+      const custMailTitle = doc.createElement('h2');
+      custMailTitle.className = 'ops-qv9-card-title';
+      custMailTitle.textContent = 'Email gửi khách';
+
+      const custFeedbackBox = doc.createElement('div');
+      custFeedbackBox.hidden = true;
+
+      const custToField = doc.createElement('div');
+      custToField.className = 'ops-field';
+      custToField.style.marginTop = '10px';
+      const custToLbl = doc.createElement('label');
+      custToLbl.className = 'ops-label';
+      custToLbl.textContent = 'To (email khách)';
+      const custToInput = doc.createElement('input');
+      custToInput.type = 'email';
+      custToInput.className = 'ops-input';
+      custToInput.setAttribute('data-customer-field', 'to');
+      custToInput.placeholder = 'Nhập email khách hàng';
+      custToInput.value = String(detailOrderObj.customerEmail || detailOrderObj.ctvEmail || '').trim().toLowerCase();
+      custToInput.disabled = isPersonaReadOnly;
+      custToField.append(custToLbl, custToInput);
+
+      const custCcNote = doc.createElement('div');
+      custCcNote.className = 'ops-help';
+      custCcNote.style.marginTop = '6px';
+      custCcNote.textContent = 'CC nội bộ bắt buộc: founder@timestravel.vn (không CC nhà cung cấp, không đổi trạng thái Chờ NCC).';
+
+      const custSubjField = doc.createElement('div');
+      custSubjField.className = 'ops-field';
+      custSubjField.style.marginTop = '10px';
+      const custSubjLbl = doc.createElement('label');
+      custSubjLbl.className = 'ops-label';
+      custSubjLbl.textContent = 'Tiêu đề';
+      const custSubjInput = doc.createElement('input');
+      custSubjInput.type = 'text';
+      custSubjInput.className = 'ops-input';
+      custSubjInput.setAttribute('data-customer-field', 'subject');
+      custSubjInput.disabled = isPersonaReadOnly;
+      custSubjInput.value = `TIMES TRAVEL | ${orderCode}`;
+      custSubjField.append(custSubjLbl, custSubjInput);
+
+      const custBodyField = doc.createElement('div');
+      custBodyField.className = 'ops-field';
+      custBodyField.style.marginTop = '10px';
+      const custBodyLbl = doc.createElement('label');
+      custBodyLbl.className = 'ops-label';
+      custBodyLbl.textContent = 'Nội dung email gửi khách';
+      const custBodyEditor = doc.createElement('textarea');
+      custBodyEditor.className = 'ops-email-editor';
+      custBodyEditor.setAttribute('data-customer-field', 'bodyText');
+      custBodyEditor.readOnly = isPersonaReadOnly;
+      custBodyEditor.value = `Kính gửi Quý khách,\n\nTimes Travel gửi xác nhận thông tin đơn ${orderCode}.\nTrân trọng cảm ơn!`;
+      custBodyField.append(custBodyLbl, custBodyEditor);
+
+      const custSigNote = doc.createElement('div');
+      custSigNote.className = 'ops-emv9-sig-notice';
+      custSigNote.textContent = 'Chữ ký Sales tự gắn theo cấu hình riêng (đính kèm ảnh logo & mã QR PNG CID trực tiếp từ máy chủ).';
+
+      const custActionsRow = doc.createElement('div');
+      custActionsRow.className = 'ops-action-row';
+      custActionsRow.style.marginTop = '12px';
+
+      const copyCustBtn = doc.createElement('button');
+      copyCustBtn.type = 'button';
+      copyCustBtn.className = 'ops-btn ops-btn-outline';
+      copyCustBtn.setAttribute('data-customer-action', 'copy-customer');
+      copyCustBtn.textContent = 'Sao chép';
+      copyCustBtn.addEventListener('click', async () => {
+        try {
+          await globalThis?.navigator?.clipboard?.writeText?.(`${custSubjInput.value}\n\n${custBodyEditor.value}`);
+          ctx.onToast?.('Đã sao chép nội dung email khách.', 'success');
+        } catch (_) {
+          ctx.onToast?.('Không thể sao chép tự động.', 'warn');
+        }
+      });
+
+      const sendCustBtn = doc.createElement('button');
+      sendCustBtn.type = 'button';
+      sendCustBtn.className = 'ops-btn ops-btn-primary';
+      sendCustBtn.setAttribute('data-customer-action', 'send-customer');
+      sendCustBtn.textContent = 'Gửi mail khách';
+      sendCustBtn.disabled = isPersonaReadOnly || isCtvSession;
+
+      const backDetailBtn = doc.createElement('button');
+      backDetailBtn.type = 'button';
+      backDetailBtn.className = 'ops-btn ops-btn-outline';
+      backDetailBtn.style.marginTop = '8px';
+      backDetailBtn.style.width = '100%';
+      backDetailBtn.textContent = 'Về chi tiết đơn';
+      backDetailBtn.addEventListener('click', goBack);
+
+      custActionsRow.append(copyCustBtn, sendCustBtn);
+      custMailCard.append(custMailTitle, custFeedbackBox, custToField, custCcNote, custSubjField, custBodyField, custSigNote, custActionsRow, backDetailBtn);
+      customerPanel.append(custPayCard, custMailCard);
+
+      let customerPreviewLoaded = false;
+      async function loadCustomerPreviewOnce() {
+        if (customerPreviewLoaded || typeof ctx.client?.previewCustomerEmail !== 'function') return;
+        customerPreviewLoaded = true;
+        try {
+          const cRes = await ctx.client.previewCustomerEmail({
+            orderCode,
+            includeQr: custIncludeQr,
+            ...(custIncludeQr && custQrAmount > 0 ? { qrAmount: custQrAmount } : {})
+          });
+          if (destroyed || !cRes?.ok) return;
+          if (cRes.to && !custToInput.value) custToInput.value = cRes.to;
+          if (cRes.subject) custSubjInput.value = cRes.subject;
+          if (cRes.bodyText) custBodyEditor.value = cRes.bodyText;
+        } catch (_) {
+          // Keep safe client fallback preview
+        }
+      }
+
+      sendCustBtn.addEventListener('click', async () => {
+        if (isPersonaReadOnly || isCtvSession) return;
+        custFeedbackBox.hidden = true;
+        const to = custToInput.value.trim().toLowerCase();
+        if (!to || !to.includes('@')) {
+          custFeedbackBox.hidden = false;
+          custFeedbackBox.className = 'ops-alert ops-alert-red';
+          custFeedbackBox.textContent = 'Vui lòng nhập email khách hàng hợp lệ trước khi gửi.';
+          custToInput.focus();
+          return;
+        }
+        sendCustBtn.disabled = true;
+        sendCustBtn.textContent = 'Đang gửi...';
+        try {
+          const res = await ctx.client.sendCustomerEmail({
+            orderCode,
+            to,
+            subject: custSubjInput.value.trim(),
+            bodyText: custBodyEditor.value.trim(),
+            includeQr: custIncludeQr,
+            ...(custIncludeQr && custQrAmount > 0 ? { qrAmount: custQrAmount } : {}),
+            senderCompanyEmail: senderSelect.value || ''
+          });
+          if (destroyed) return;
+          custFeedbackBox.hidden = false;
+          custFeedbackBox.className = 'ops-alert ops-alert-blue';
+          custFeedbackBox.textContent = res?.message || `Đã gửi email khách hàng tới ${to}.`;
+          ctx.onToast?.(`Đã gửi email khách hàng tới ${to}.`, 'success');
+        } catch (err) {
+          if (!destroyed) {
+            custFeedbackBox.hidden = false;
+            custFeedbackBox.className = 'ops-alert ops-alert-red';
+            custFeedbackBox.textContent = err?.message || 'Gửi email khách hàng thất bại.';
+          }
+        } finally {
+          if (!destroyed) {
+            sendCustBtn.disabled = isPersonaReadOnly || isCtvSession;
+            sendCustBtn.textContent = 'Gửi mail khách';
+          }
+        }
+      });
+
+      function syncEmailTabView() {
+        const isSup = activeEmailTab === 'supplier';
+        tabSupplierBtn.classList.toggle('is-active', isSup);
+        tabSupplierBtn.setAttribute('aria-selected', isSup ? 'true' : 'false');
+        tabCustomerBtn.classList.toggle('is-active', !isSup);
+        tabCustomerBtn.setAttribute('aria-selected', !isSup ? 'true' : 'false');
+        card.hidden = !isSup;
+        customerPanel.hidden = isSup;
+        if (!isSup) loadCustomerPreviewOnce();
+      }
+      tabSupplierBtn.addEventListener('click', () => {
+        activeEmailTab = 'supplier';
+        syncEmailTabView();
+      });
+      tabCustomerBtn.addEventListener('click', () => {
+        activeEmailTab = 'customer';
+        syncEmailTabView();
+      });
+      syncEmailTabView();
+
+      if (switcherBar) wrap.append(head, emailTabsBar, switcherBar, customerPanel, card);
+      else wrap.append(head, emailTabsBar, customerPanel, card);
 
       // v6.8.20 (#10): inline customer-payment QR directly BELOW the supplier email preview (Quick Order only).
       // NEVER attached to the supplier email body/files; no jump button at the top of the screen.

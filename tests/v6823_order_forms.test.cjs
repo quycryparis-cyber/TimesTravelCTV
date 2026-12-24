@@ -223,13 +223,12 @@ const { Window } = loadHappyDom();
   assert.ok(sections[0].querySelector('[data-field="attachLater"]'));
   assert.ok(sections[0].querySelector('[data-quote-lookup-box="true"]'));
 
-  // #14 (Updated per Thẻ 20 Mục 15.1): Ngày đặt gốc bất biến giờ VN GMT+7 (gỡ nút Chỉnh), tách ô backfillReferenceDate riêng
+  // #14 (Updated per v6.8.41 T22-M03): Ngày đặt gốc bất biến giờ VN GMT+7; đã gỡ bỏ hoàn toàn ô backfillReferenceDate
   const bdBox = host.querySelector('[data-booking-date-box="true"]');
   assert.match(bdBox.querySelector('[data-booking-date-display="true"]').textContent, /GMT\+7/);
   assert.equal(bdBox.querySelector('[data-action="toggle-booking-date-edit"]'), null);
   assert.equal(bdBox.querySelector('[data-field="bookingDate"]'), null);
-  const bfInp = bdBox.querySelector('[data-field="backfillReferenceDate"]');
-  assert.ok(bfInp, 'backfillReferenceDate input must exist separately');
+  assert.equal(bdBox.querySelector('[data-field="backfillReferenceDate"]'), null, 'backfillReferenceDate must be removed (T22-M03)');
 
   // #14: Read-only Ngày tạo displayed separately from Ngày đặt
   const createdEl = bdBox.querySelector('[data-created-date-vn="true"]');
@@ -255,12 +254,10 @@ const { Window } = loadHappyDom();
   assert.equal(host.querySelector('[data-field="unitNet"]').value, '');
   assert.match(host.querySelector('[data-program-badge="true"]').textContent, /Commitment 2026/);
 
-  // Manual override protection: typing custom sell price is never overwritten on backfillReferenceDate change
+  // Manual override protection: typing custom sell price is preserved
   const sellInp2 = host.querySelector('[data-field="unitSell"]');
   sellInp2.value = '4800000';
   sellInp2.dispatchEvent(new win.Event('input', { bubbles: true }));
-  bfInp.value = '2026-07-16';
-  bfInp.dispatchEvent(new win.Event('input', { bubbles: true }));
   await flushMicrotasks();
   assert.equal(host.querySelector('[data-field="unitSell"]').value.replace(/\D/g, ''), '4800000');
 
@@ -329,12 +326,12 @@ const { Window } = loadHappyDom();
 
   await new Promise((r) => setTimeout(r, 320));
 
-  // #14 (Updated per Thẻ 20 Mục 15.1): Ngày đặt gốc bất biến giờ VN GMT+7 (gỡ nút Chỉnh) + ô backfillReferenceDate riêng
+  // #14 (Updated per v6.8.41 T22-M03): Ẩn dòng Ngày đặt trên Tạo nhanh & xóa sạch backfillReferenceDate
   const bdBox = host.querySelector('[data-booking-date-box="true"]');
-  assert.match(bdBox.querySelector('[data-booking-date-display="true"]').textContent, /GMT\+7/);
+  assert.equal(bdBox.hidden, true, 'Quick Order hides bookingDate row (T22-M03)');
   assert.equal(bdBox.querySelector('[data-action="toggle-booking-date-edit"]'), null);
   assert.equal(bdBox.querySelector('[data-field="bookingDate"]'), null);
-  assert.ok(bdBox.querySelector('[data-field="backfillReferenceDate"]'));
+  assert.equal(bdBox.querySelector('[data-field="backfillReferenceDate"]'), null);
 
   // #11 lowest program auto + switcher
   const sellInp = host.querySelector('[data-field="unitSell"]');

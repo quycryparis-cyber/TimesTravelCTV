@@ -123,14 +123,20 @@ function parseQuickSupplierCc(raw, primaryTo = '') {
 function ensureCommitStylesheet(doc) {
   const head = doc?.head || doc?.getElementsByTagName?.('head')?.[0];
   if (!head) return;
-  if (head.querySelector('link[data-tt-ops-css="ops-suppliers-commit"]') || head.querySelector('link[href="./assets/ops-suppliers-commit.css"]')) {
-    return;
+  if (!head.querySelector('link[data-tt-ops-css="ops-suppliers-commit"]') && !head.querySelector('link[href="./assets/ops-suppliers-commit.css"]')) {
+    const link = doc.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = './assets/ops-suppliers-commit.css';
+    link.setAttribute('data-tt-ops-css', 'ops-suppliers-commit');
+    head.appendChild(link);
   }
-  const link = doc.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = './assets/ops-suppliers-commit.css';
-  link.setAttribute('data-tt-ops-css', 'ops-suppliers-commit');
-  head.appendChild(link);
+  if (!head.querySelector('link[data-tt-ops-css="ops-quick-v9"]') && !head.querySelector('link[href="./assets/ops-quick-v9.css"]')) {
+    const linkV9 = doc.createElement('link');
+    linkV9.rel = 'stylesheet';
+    linkV9.href = './assets/ops-quick-v9.css';
+    linkV9.setAttribute('data-tt-ops-css', 'ops-quick-v9');
+    head.appendChild(linkV9);
+  }
 }
 
 function todayIsoPlus(days = 1) {
@@ -218,8 +224,24 @@ function makeRoomLine(init = {}) {
     bedType: normalizeQuickBedType(init.bedType),
     hasExtraBed: hasExtra,
     extraBedQty: hasExtra ? Math.max(1, Math.min(20, Math.floor(Number(init.extraBedQty) || 1))) : 0,
-    isManualRoom: init.isManualRoom === true
+    isManualRoom: init.isManualRoom === true,
+    surcharges: Array.isArray(init.surcharges) ? init.surcharges.map((s) => ({
+      name: String(s?.name || s?.label || ''),
+      amount: s?.amount !== undefined && s?.amount !== null && String(s.amount).trim() !== '' ? Math.max(0, Math.round(Number(s.amount) || 0)) : null
+    })) : []
   };
+}
+
+function sumHotelExtraBeds(roomLines) {
+  if (!Array.isArray(roomLines) || !roomLines.length) return 0;
+  let total = 0;
+  for (const ln of roomLines) {
+    if (!ln || ln.qtyInvalid === true) continue;
+    if (ln.hasExtraBed && Number(ln.extraBedQty || 0) > 0) {
+      total += Math.max(0, Math.floor(Number(ln.extraBedQty) || 0));
+    }
+  }
+  return total;
 }
 
 function sumHotelRooms(roomLines) {
@@ -350,8 +372,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     supplierNote: String(params.supplierNote || ''),
     bookingDate: getVnTodayIso(),
     bookingDateTimeVn: formatQuickVnDateTime(Date.now()),
-    backfillReferenceDate: /^\d{4}-\d{2}-\d{2}$/.test(String(params.backfillReferenceDate || '').trim()) ? String(params.backfillReferenceDate).trim() : '',
     createdDateVn: extractQuickVnDateIso(params.createdDateVn || params.createdAt || ''),
+    quickSessionIdemKey: `qsk_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+    draftOrderCode: String(params.draftOrderCode || '').trim().toUpperCase(),
+    showPriceDetails: false,
     totalReceivable: 0,
     receivableBase: Math.max(0, Math.round(Number(params.totalReceivable) || (params.sourceQuoteCode ? Number(params.quotedBaseCtvTotal) : 0) || 0)),
     receivableLocked: false,
@@ -439,7 +463,6 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       state.children,
       state.childAgesRaw,
       state.bookingDate,
-      state.backfillReferenceDate,
       state.infants,
       emailInput.value.trim().toLowerCase(),
       supplierCcInput.value.trim().toLowerCase(),
@@ -452,18 +475,19 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   }
 
   const wrap = doc.createElement('div');
-  wrap.className = 'ops-narrow-wrap';
+  wrap.className = 'ops-narrow-wrap ops-qv9-shell';
+  wrap.setAttribute('data-quick-order-v9', 'true');
 
   const head = doc.createElement('div');
-  head.style.marginBottom = '14px';
+  head.className = 'ops-qv9-header';
   const eyebrow = doc.createElement('p');
   eyebrow.className = 'ops-eyebrow';
   const title = doc.createElement('h1');
-  title.className = 'ops-page-title';
+  title.className = 'ops-page-title ops-qv9-title';
   title.textContent = 'Tạo đơn nhanh';
   const sub = doc.createElement('p');
-  sub.className = 'ops-page-sub';
-  sub.textContent = 'Tạo trực tiếp, không cần qua báo giá.';
+  sub.className = 'ops-page-sub ops-qv9-sub';
+  sub.textContent = 'Mã nội bộ cấp khi lưu · Sales / VP tự nhận diện';
   head.append(eyebrow, title, sub);
 
   const card = doc.createElement('div');
@@ -473,15 +497,15 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   errorBox.className = 'ops-alert ops-alert-red';
   errorBox.hidden = true;
 
-  // 3 Tabs: Booking | Dich vu le | Tour
+  // 3 Tabs: Booking | Dich vu le | Tour (v9 pill bar)
   const tabsRow = doc.createElement('div');
-  tabsRow.className = 'ops-tabs';
+  tabsRow.className = 'ops-tabs ops-qv9-tabs';
   tabsRow.setAttribute('role', 'tablist');
   const tabButtons = new Map();
   for (const t of ORDER_TABS) {
     const btn = doc.createElement('button');
     btn.type = 'button';
-    btn.className = 'ops-tab-btn';
+    btn.className = 'ops-tab-btn ops-qv9-tab';
     btn.setAttribute('role', 'tab');
     btn.setAttribute('data-order-type', t.id);
     btn.textContent = t.label;
@@ -528,12 +552,12 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   quoteInpField.style.minWidth = '0';
   const quoteLbl = doc.createElement('label');
   quoteLbl.className = 'ops-label';
-  quoteLbl.textContent = 'Dán mã báo giá';
+  quoteLbl.textContent = 'Mã báo giá (nếu có)';
   const quoteCodeInput = doc.createElement('input');
   quoteCodeInput.type = 'text';
   quoteCodeInput.className = 'ops-input';
   quoteCodeInput.setAttribute('data-field', 'quoteCodeInput');
-  quoteCodeInput.placeholder = 'VD: BG000001';
+  quoteCodeInput.placeholder = 'Nhập hoặc dán mã';
   quoteCodeInput.value = state.sourceQuoteCode;
   quoteInpField.append(quoteLbl, quoteCodeInput);
 
@@ -992,21 +1016,20 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   guestNameField.className = 'ops-field';
   const guestNameLabel = doc.createElement('label');
   guestNameLabel.className = 'ops-label';
-  guestNameLabel.textContent = 'Tên khách đại diện lưu trú';
+  guestNameLabel.textContent = 'Tên khách (nếu có)';
   const guestNameInput = doc.createElement('input');
   guestNameInput.type = 'text';
   guestNameInput.className = 'ops-input';
   guestNameInput.setAttribute('data-field', 'guestRepName');
-  guestNameInput.placeholder = 'VD: Nguyễn Minh Anh (người trực tiếp lưu trú)';
+  guestNameInput.placeholder = 'Để trống nếu đang hỏi phòng';
   guestNameInput.value = state.guestRepName;
-  guestNameInput.required = true;
   guestNameInput.addEventListener('input', () => {
     state.guestRepName = guestNameInput.value;
     resetSubmissionKey();
   });
   const guestSepHint = doc.createElement('p');
   guestSepHint.className = 'ops-guest-sep-hint';
-  guestSepHint.textContent = 'Tách biệt với CTV hoặc người thanh toán; dùng trực tiếp để gửi booking cho KS.';
+  guestSepHint.textContent = 'Tách biệt với CTV / người trả; không bắt buộc khi hỏi phòng.';
   guestNameField.append(guestNameLabel, guestNameInput, guestSepHint);
 
   const custTypeField = doc.createElement('div');
@@ -1031,12 +1054,12 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   phoneField.className = 'ops-field';
   const phoneLabel = doc.createElement('label');
   phoneLabel.className = 'ops-label';
-  phoneLabel.textContent = 'Số điện thoại';
+  phoneLabel.textContent = 'SĐT khách (nếu có)';
   const phoneInput = doc.createElement('input');
   phoneInput.type = 'tel';
   phoneInput.className = 'ops-input';
   phoneInput.setAttribute('data-field', 'guestPhone');
-  phoneInput.placeholder = '09xx xxx xxx';
+  phoneInput.placeholder = 'Nhập số điện thoại';
   phoneInput.value = state.guestPhone;
   phoneInput.addEventListener('input', () => {
     state.guestPhone = phoneInput.value.trim();
@@ -1614,11 +1637,54 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
 
   qtyField.append(qtyLabel, qtyTrigger);
 
-  // v6.8.20 (#4): ONE shared "Tuổi bé / Ngày sinh" input — visible ONLY when state.children > 0. Sales' raw text is never rewritten.
+  // v6.8.41 (T22-M04 v9-01..04): 3 inline pax fields on one row (Người lớn | Trẻ em | Em bé)
+  const paxInlineRow = doc.createElement('div');
+  paxInlineRow.className = 'ops-qv9-pax-row';
+  paxInlineRow.setAttribute('data-pax-inline', 'true');
+  const paxInlineInputs = {};
+  for (const pDef of [
+    { key: 'adults', label: 'Người lớn', min: 1 },
+    { key: 'children', label: 'Trẻ em', min: 0 },
+    { key: 'infants', label: 'Em bé', min: 0 }
+  ]) {
+    const f = doc.createElement('div');
+    f.className = 'ops-qv9-field';
+    const l = doc.createElement('label');
+    l.className = 'ops-qv9-label';
+    l.textContent = pDef.label;
+    const inp = doc.createElement('input');
+    inp.type = 'number';
+    inp.min = String(pDef.min);
+    inp.max = '99';
+    inp.step = '1';
+    inp.className = 'ops-input ops-qv9-input';
+    inp.setAttribute('data-pax-field', pDef.key);
+    inp.value = String(state[pDef.key]);
+    const onPaxInput = () => {
+      const raw = String(inp.value ?? '').trim();
+      const n = raw === '' ? pDef.min : Math.max(pDef.min, Math.floor(Number(raw) || pDef.min));
+      state[pDef.key] = n;
+      const popInp = qtyPopover.querySelector(`[data-qty-field="${pDef.key}"]`);
+      if (popInp && popInp.value !== String(n)) popInp.value = String(n);
+      if (pDef.key === 'children' || pDef.key === 'infants') {
+        if (state.children <= 0 && state.infants <= 0) clearChildAgesIfZero(0, state);
+        syncChildAgesVisibility();
+      }
+      qtyTextSpan.textContent = formatQtySummary(state);
+      resetSubmissionKey();
+    };
+    inp.addEventListener('input', onPaxInput);
+    inp.addEventListener('change', onPaxInput);
+    paxInlineInputs[pDef.key] = inp;
+    f.append(l, inp);
+    paxInlineRow.appendChild(f);
+  }
+
+  // v6.8.20 (#4) & v6.8.41 (T22-M04): ONE shared "Tuổi bé / Ngày sinh" input — visible ONLY when children > 0 or infants > 0.
   const childAgesField = doc.createElement('div');
   childAgesField.className = 'ops-field';
   childAgesField.setAttribute('data-child-ages-box', 'true');
-  childAgesField.hidden = !(state.children > 0);
+  childAgesField.hidden = !(state.children > 0 || state.infants > 0);
   const childAgesLabel = doc.createElement('label');
   childAgesLabel.className = 'ops-label';
   childAgesLabel.textContent = 'Tuổi bé / Ngày sinh';
@@ -1686,9 +1752,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
 
   function syncChildAgesVisibility() {
     const kidsCount = Math.max(0, Math.floor(Number(state.children) || 0));
-    const hasChildren = kidsCount > 0;
-    childAgesField.hidden = !hasChildren;
-    if (!hasChildren) {
+    const infCount = Math.max(0, Math.floor(Number(state.infants) || 0));
+    const hasKidsOrInfants = kidsCount > 0 || infCount > 0;
+    childAgesField.hidden = !hasKidsOrInfants;
+    if (paxInlineInputs.adults) paxInlineInputs.adults.value = String(state.adults);
+    if (paxInlineInputs.children) paxInlineInputs.children.value = String(state.children);
+    if (paxInlineInputs.infants) paxInlineInputs.infants.value = String(state.infants);
+    if (!hasKidsOrInfants) {
       clearChildAgesIfZero(0, state);
       state.childAgesRaw = '';
       childAgesInput.value = '';
@@ -1719,11 +1789,23 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   hotelRoomsLabelWrap.style.gap = '8px';
   const hotelRoomsLabel = doc.createElement('label');
   hotelRoomsLabel.className = 'ops-label';
-  hotelRoomsLabel.textContent = 'Hạng phòng';
+  hotelRoomsLabel.textContent = 'Hạng phòng (Tên chương trình)';
   const hotelRoomsStatus = doc.createElement('span');
   hotelRoomsStatus.className = 'ops-help';
   hotelRoomsStatus.style.fontWeight = '600';
   hotelRoomsLabelWrap.append(hotelRoomsLabel, hotelRoomsStatus);
+
+  const hotelRoomsSummaryEl = doc.createElement('div');
+  hotelRoomsSummaryEl.className = 'ops-qv9-room-summary';
+  hotelRoomsSummaryEl.setAttribute('data-room-bed-summary', 'true');
+
+  function syncHotelRoomsBedSummary() {
+    const totalR = sumHotelRooms(state.roomLines);
+    const totalEb = sumHotelExtraBeds(state.roomLines);
+    const parts = [`${totalR} phòng`];
+    if (totalEb > 0) parts.push(`${totalEb} giường phụ`);
+    hotelRoomsSummaryEl.textContent = parts.join(' \u00b7 ');
+  }
 
   const addRoomLineBtn = doc.createElement('button');
   addRoomLineBtn.type = 'button';
@@ -1746,7 +1828,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   hotelRoomsList.style.display = 'flex';
   hotelRoomsList.style.flexDirection = 'column';
   hotelRoomsList.style.gap = '10px';
-  hotelRoomsSection.append(hotelRoomsHead, hotelRoomsList);
+  hotelRoomsSection.append(hotelRoomsHead, hotelRoomsList, hotelRoomsSummaryEl);
 
   function renderHotelRoomLines() {
     hotelRoomsList.innerHTML = '';
@@ -2089,6 +2171,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       ebQtyInp.value = String(line.extraBedQty || 1);
       ebQtyInp.addEventListener('input', () => {
         line.extraBedQty = Math.max(1, Math.min(20, Math.floor(Number(ebQtyInp.value) || 1)));
+        syncHotelRoomsBedSummary();
         resetSubmissionKey();
       });
       ebQtyWrap.append(ebQtyLbl, ebQtyInp);
@@ -2100,8 +2183,102 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         line.extraBedQty = yes ? Math.max(1, Number(ebQtyInp.value) || 1) : 0;
         ebQtyInp.value = String(line.extraBedQty || 1);
         ebQtyWrap.hidden = !yes;
+        syncHotelRoomsBedSummary();
         resetSubmissionKey();
       });
+
+      // v6.8.41 (T22-M04 v9-01 & v9-04): "+ Thêm dòng giường" & "+ Thêm dịch vụ / phụ thu hạng này"
+      const roomInlineLinks = doc.createElement('div');
+      roomInlineLinks.style.display = 'flex';
+      roomInlineLinks.style.flexWrap = 'wrap';
+      roomInlineLinks.style.gap = '12px';
+      roomInlineLinks.style.marginTop = '4px';
+
+      const addBedRowBtn = doc.createElement('button');
+      addBedRowBtn.type = 'button';
+      addBedRowBtn.className = 'ops-qv9-link-btn';
+      addBedRowBtn.setAttribute('data-quick-action', 'add-bed-row');
+      addBedRowBtn.textContent = '+ Thêm dòng giường';
+      addBedRowBtn.addEventListener('click', () => {
+        const nextBed = normalizeQuickBedType(line.bedType) === 'Double' ? 'Twin' : 'Double';
+        state.roomLines.splice(idx + 1, 0, makeRoomLine({
+          roomName: line.roomName,
+          qty: 1,
+          nights: line.nights,
+          bedType: nextBed,
+          hasExtraBed: false,
+          extraBedQty: 0,
+          isManualRoom: line.isManualRoom
+        }));
+        state.roomsCount = sumHotelRooms(state.roomLines, 1);
+        if (roomsCountInputRef) roomsCountInputRef.value = String(state.roomsCount);
+        qtyTextSpan.textContent = formatQtySummary(state);
+        renderHotelRoomLines();
+        resetSubmissionKey();
+        schedulePriceLookup();
+      });
+
+      const addSurchargeBtn = doc.createElement('button');
+      addSurchargeBtn.type = 'button';
+      addSurchargeBtn.className = 'ops-qv9-link-btn';
+      addSurchargeBtn.setAttribute('data-quick-action', 'add-room-surcharge');
+      addSurchargeBtn.textContent = '+ Thêm dịch vụ / phụ thu hạng này';
+      addSurchargeBtn.addEventListener('click', () => {
+        if (!Array.isArray(line.surcharges)) line.surcharges = [];
+        line.surcharges.push({ name: '', amount: null });
+        renderHotelRoomLines();
+        resetSubmissionKey();
+      });
+
+      roomInlineLinks.append(addBedRowBtn, addSurchargeBtn);
+      box.appendChild(roomInlineLinks);
+
+      if (Array.isArray(line.surcharges) && line.surcharges.length > 0) {
+        const surList = doc.createElement('div');
+        surList.setAttribute('data-room-surcharges', String(idx));
+        surList.style.display = 'flex';
+        surList.style.flexDirection = 'column';
+        surList.style.gap = '6px';
+        line.surcharges.forEach((sur, sIdx) => {
+          const sRow = doc.createElement('div');
+          sRow.style.display = 'grid';
+          sRow.style.gridTemplateColumns = 'minmax(0, 1.4fr) minmax(0, 1fr) auto';
+          sRow.style.gap = '6px';
+          const sName = doc.createElement('input');
+          sName.type = 'text';
+          sName.className = 'ops-input';
+          sName.placeholder = 'Tên dịch vụ / phụ thu (VD: Ăn sáng TE)';
+          sName.value = String(sur.name || '');
+          sName.addEventListener('input', () => {
+            sur.name = sName.value;
+            resetSubmissionKey();
+          });
+          const sAmt = doc.createElement('input');
+          sAmt.type = 'text';
+          sAmt.inputMode = 'numeric';
+          sAmt.className = 'ops-input';
+          sAmt.placeholder = 'Số tiền (tùy chọn)';
+          sAmt.value = sur.amount !== null && sur.amount !== undefined ? formatVndNumberDots(sur.amount) : '';
+          sAmt.addEventListener('input', () => {
+            const parsed = parseStrictVndInput(sAmt.value, { allowEmpty: true });
+            sur.amount = parsed.ok ? parsed.value : null;
+            resetSubmissionKey();
+          });
+          const sDel = doc.createElement('button');
+          sDel.type = 'button';
+          sDel.className = 'ops-back-link';
+          sDel.style.color = '#B91C1C';
+          sDel.textContent = 'Xóa';
+          sDel.addEventListener('click', () => {
+            line.surcharges.splice(sIdx, 1);
+            renderHotelRoomLines();
+            resetSubmissionKey();
+          });
+          sRow.append(sName, sAmt, sDel);
+          surList.appendChild(sRow);
+        });
+        box.appendChild(surList);
+      }
 
       // v6.8.20 (#2): pure CTV sell price per room line (auto by hotel + room class + each night) and an independent NET field
       const sellWrap = doc.createElement('div');
@@ -2265,6 +2442,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
 
       hotelRoomsList.appendChild(box);
     });
+    syncHotelRoomsBedSummary();
     syncReceivableUi();
   }
 
@@ -3074,46 +3252,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   noteHelp.textContent = 'Ghi chú sẽ tự hiện ở mục #Note của email.';
   noteField.append(noteLabel, noteTextarea, noteHelp);
 
-  // v6.8.33 (Thẻ 20 Mục 15.1): Ngày đặt gốc bất biến giờ Việt Nam (GMT+7, gỡ nút Chỉnh) + ô tùy chọn Ngày đặt gốc tham chiếu (nhập bù)
+  // v6.8.41 (T22-M03): Đã xóa hoàn toàn ô nhập bù backfillReferenceDate và ẩn dòng Ngày đặt trên form Tạo nhanh.
+  // Máy chủ luôn chốt bookingDate theo giờ Việt Nam (GMT+7) lúc lưu lần đầu.
   const bookingDateField = doc.createElement('div');
   bookingDateField.className = 'ops-field';
   bookingDateField.setAttribute('data-booking-date-box', 'true');
-  bookingDateField.setAttribute('data-booking-date-immutable', 'true');
-
-  const bookingDateSummary = doc.createElement('div');
-  bookingDateSummary.setAttribute('data-booking-date-summary', 'true');
-  bookingDateSummary.style.display = 'flex';
-  bookingDateSummary.style.flexWrap = 'wrap';
-  bookingDateSummary.style.alignItems = 'center';
-  bookingDateSummary.style.gap = '6px';
-  bookingDateSummary.style.fontSize = '13px';
-  bookingDateSummary.style.color = '#475569';
-
-  const bookingDatePrefix = doc.createElement('span');
-  bookingDatePrefix.textContent = 'Ngày đặt (giờ Việt Nam · bất biến):';
-  const bookingDateDisplay = doc.createElement('strong');
-  bookingDateDisplay.setAttribute('data-booking-date-display', 'true');
-  bookingDateDisplay.style.color = '#0F172A';
-  bookingDateDisplay.textContent = state.bookingDateTimeVn || formatQuickVnDateTime(Date.now());
-  bookingDateSummary.append(bookingDatePrefix, bookingDateDisplay);
-
-  const backfillBox = doc.createElement('div');
-  backfillBox.setAttribute('data-backfill-reference-box', 'true');
-  backfillBox.style.marginTop = '8px';
-  backfillBox.style.maxWidth = '320px';
-
-  const backfillLabel = doc.createElement('label');
-  backfillLabel.className = 'ops-label';
-  backfillLabel.textContent = 'Ngày đặt gốc tham chiếu (nhập bù)';
-  const backfillInput = doc.createElement('input');
-  backfillInput.type = 'date';
-  backfillInput.className = 'ops-input';
-  backfillInput.setAttribute('data-field', 'backfillReferenceDate');
-  backfillInput.value = state.backfillReferenceDate;
-  const backfillHelp = doc.createElement('p');
-  backfillHelp.className = 'ops-help';
-  backfillHelp.textContent = 'Tùy chọn: chỉ ghi chú ngày đặt tham chiếu khi nhập bù đơn cũ — không đổi ngày đặt/giờ tạo hệ thống hay kỳ hoa hồng.';
-  backfillBox.append(backfillLabel, backfillInput, backfillHelp);
+  bookingDateField.setAttribute('data-booking-date-hidden-quick', 'true');
+  bookingDateField.hidden = true;
 
   const createdDateLine = doc.createElement('div');
   createdDateLine.className = 'ops-help';
@@ -3122,7 +3267,6 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   createdDateLine.hidden = true;
 
   function syncBookingDateUi() {
-    bookingDateDisplay.textContent = state.bookingDateTimeVn || formatQuickVnDateTime(Date.now());
     if (state.createdDateVn) {
       createdDateLine.textContent = `Ngày tạo: ${formatQuickDateVi(state.createdDateVn)}`;
       createdDateLine.hidden = false;
@@ -3131,14 +3275,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       createdDateLine.hidden = true;
     }
   }
-
-  const onBackfillDateChange = () => {
-    state.backfillReferenceDate = backfillInput.value.trim();
-    resetSubmissionKey();
-  };
-  backfillInput.addEventListener('input', onBackfillDateChange);
-  backfillInput.addEventListener('change', onBackfillDateChange);
-  bookingDateField.append(bookingDateSummary, backfillBox, createdDateLine);
+  bookingDateField.append(createdDateLine);
   syncBookingDateUi();
 
   // v6.8.20 (#2/#9): total receivable comes from the room table (sell x rooms x nights) or the pasted BG quote.
@@ -3200,7 +3337,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const receivableLabelEl = doc.createElement('span');
   receivableLabelEl.style.fontWeight = '600';
   receivableLabelEl.style.fontSize = '13px';
-  receivableLabelEl.textContent = 'Tổng phải thu';
+  receivableLabelEl.textContent = 'Tổng phải thu (tùy chọn)';
   const receivableValue = doc.createElement('strong');
   receivableValue.setAttribute('data-receivable-value', 'true');
   receivableValue.style.fontSize = '16px';
@@ -3208,30 +3345,45 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const receivableNote = doc.createElement('p');
   receivableNote.className = 'ops-help';
   receivableNote.setAttribute('data-receivable-note', 'true');
-  receivableBox.append(receivableRow, receivableNote);
+  const priceDetailsBtn = doc.createElement('button');
+  priceDetailsBtn.type = 'button';
+  priceDetailsBtn.className = 'ops-qv9-detail-btn';
+  priceDetailsBtn.setAttribute('data-action', 'toggle-price-details');
+  priceDetailsBtn.style.marginTop = '8px';
+  priceDetailsBtn.textContent = 'Chi tiết giá (tùy chọn)';
+  priceDetailsBtn.addEventListener('click', () => {
+    state.showPriceDetails = !state.showPriceDetails;
+    priceDetailsBtn.setAttribute('aria-expanded', state.showPriceDetails ? 'true' : 'false');
+  });
+  const qrPaymentHint = doc.createElement('p');
+  qrPaymentHint.className = 'ops-qv9-hint-green';
+  qrPaymentHint.textContent = 'Có tiền: QR hiện ở màn xem trước gửi khách. Chưa đủ giá vẫn lưu được.';
+  receivableBox.append(receivableRow, receivableNote, priceDetailsBtn, qrPaymentHint);
   receivableSection.append(nonHotelSellField, receivableBox);
-  // 7. Action Buttons (Img 01)
+  // 7. Action Buttons (v9-01..04: [Lưu đơn] trái / [Tạo đơn & xem mail] phải)
   const divider = doc.createElement('hr');
   divider.className = 'ops-action-divider';
 
   const actionRow = doc.createElement('div');
-  actionRow.className = 'ops-action-row';
+  actionRow.className = 'ops-action-row ops-qv9-footer-bar';
 
   const saveOnlyBtn = doc.createElement('button');
   saveOnlyBtn.type = 'button';
-  saveOnlyBtn.className = 'ops-btn ops-btn-outline';
+  saveOnlyBtn.className = 'ops-btn ops-btn-outline ops-qv9-btn-save';
+  saveOnlyBtn.setAttribute('data-action', 'save-only');
   saveOnlyBtn.textContent = 'Lưu đơn';
 
   const saveAndEmailBtn = doc.createElement('button');
   saveAndEmailBtn.type = 'button';
-  saveAndEmailBtn.className = 'ops-btn ops-btn-primary';
-  saveAndEmailBtn.textContent = 'Tạo đơn & soạn email';
+  saveAndEmailBtn.className = 'ops-btn ops-btn-primary ops-qv9-btn-primary';
+  saveAndEmailBtn.setAttribute('data-action', 'save-and-email');
+  saveAndEmailBtn.textContent = 'Tạo đơn & xem mail';
 
   actionRow.append(saveOnlyBtn, saveAndEmailBtn);
 
   const footnote = doc.createElement('p');
   footnote.className = 'ops-help';
-  footnote.textContent = 'Chưa gửi email ở bước này.';
+  footnote.textContent = 'Chưa đủ giá vẫn lưu được · Chưa gửi email ở bước này.';
 
   // ---------------------------------------------------------------------------
   // Muc #13: "Ma noi bo da co" (DAU FORM) — 3 nhanh: A (co don) / B (tao moi) / C (gan ma sau)
@@ -3271,13 +3423,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   existBox.style.gap = '8px';
 
   const existField = mkEl('div', 'ops-field ops-combo-wrap');
-  const existLabel = mkEl('label', 'ops-label', 'Mã nội bộ');
+  const existLabel = mkEl('label', 'ops-label', 'Mã đơn (nếu có)');
   const existInput = doc.createElement('input');
   existInput.type = 'text';
   existInput.className = 'ops-input';
   existInput.autocomplete = 'off';
   existInput.setAttribute('data-field', 'existingOrderLookup');
-  existInput.placeholder = 'Dán TIMESBK hoặc tìm đơn';
+  existInput.placeholder = 'Nhập hoặc dán mã';
   existInput.value = state.existingLookupText;
   const existDropdown = mkEl('div', 'ops-combo-dropdown');
   existDropdown.hidden = true;
@@ -3364,7 +3516,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (!state.submitting) {
       if (isA) saveAndEmailBtn.textContent = 'Soạn email';
       else if (isC) saveAndEmailBtn.textContent = 'Soạn & gửi (Chờ gắn đơn)';
-      else saveAndEmailBtn.textContent = 'Tạo đơn & soạn email';
+      else saveAndEmailBtn.textContent = 'Tạo đơn & xem mail';
     }
     if (!isPersonaReadOnly) {
       if (isA) footnote.textContent = 'Không tạo đơn mới. Email sẽ lưu vào đúng dịch vụ đã chọn.';
@@ -3833,10 +3985,47 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     pendingDoneBox.append(msg, acts);
   }
 
-  const detailSection = mkEl('div', 'ops-form-stack');
-  detailSection.setAttribute('data-quick-detail-section', 'true');
-  detailSection.append(
-    quoteLookupBox,
+  // v6.8.41 (T22-M04 v9-01..04): Side-by-side Mã đơn (nếu có) | Mã báo giá (nếu có) + 2-column desktop layout
+  const codesPairRow = mkEl('div', 'ops-qv9-grid-2');
+  codesPairRow.setAttribute('data-quick-codes-pair', 'true');
+  codesPairRow.append(existBox, quoteLookupBox);
+
+  // Automatic conflict & existing-order lookup via lookupOrderOrQuote when both or either code entered
+  async function runCombinedOrderQuoteLookup() {
+    if (!ctx.client || typeof ctx.client.lookupOrderOrQuote !== 'function') return;
+    const ordCode = String(existInput.value || '').trim().toUpperCase();
+    const qCode = String(quoteCodeInput.value || '').trim().toUpperCase();
+    if (!ordCode && !qCode) return;
+    if (ordCode && !ORDER_CODE_RE.test(ordCode) && !qCode) return;
+    try {
+      const res = await ctx.client.lookupOrderOrQuote({
+        ...(ORDER_CODE_RE.test(ordCode) ? { orderCode: ordCode } : {}),
+        ...(qCode ? { quoteCode: qCode } : {})
+      });
+      if (destroyed) return;
+      if (res?.alreadyOrdered && res?.existingOrderCode) {
+        state.quoteLinkedOrderCode = String(res.existingOrderCode).trim().toUpperCase();
+        state.sourceQuoteCode = qCode || state.sourceQuoteCode;
+        renderQuoteFeedback();
+      }
+    } catch (err) {
+      if (destroyed) return;
+      if (err?.status === 409 || String(err?.code || err?.payload?.error || '') === 'ORDER_QUOTE_CONFLICT') {
+        showError(err?.message || 'Mã đơn và mã báo giá mâu thuẫn với nhau. Vui lòng kiểm tra lại.');
+      }
+    }
+  }
+  existInput.addEventListener('change', () => { runCombinedOrderQuoteLookup(); });
+  quoteCodeInput.addEventListener('change', () => { runCombinedOrderQuoteLookup(); });
+
+  const serviceInfoCard = mkEl('div', 'ops-qv9-card');
+  serviceInfoCard.setAttribute('data-qv9-card', 'service-info');
+  const serviceInfoHead = mkEl('div', 'ops-qv9-card-head');
+  const serviceInfoTitle = mkEl('h2', 'ops-qv9-card-title', 'Thông tin đặt dịch vụ');
+  serviceInfoHead.appendChild(serviceInfoTitle);
+  serviceInfoCard.append(
+    serviceInfoHead,
+    codesPairRow,
     custField,
     createCustPanel,
     guestRow,
@@ -3845,19 +4034,51 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     retailTypeField,
     tourGroupRow,
     supDateRow,
+    paxInlineRow,
     bookingDateField,
     hotelRoomsSection,
     roomQtyRow,
     qtyPopover,
-    childAgesField,
-    receivableSection,
-    emailField,
-    noteField
+    childAgesField
   );
+
+  // Right column on Desktop (stacked below on Mobile): Email NCC card + Thanh toán & giá card
+  const emailNccCard = mkEl('div', 'ops-qv9-card');
+  emailNccCard.setAttribute('data-qv9-card', 'email-supplier');
+  const emailNccHead = mkEl('div', 'ops-qv9-card-head');
+  const emailNccTitle = mkEl('h2', 'ops-qv9-card-title', 'Email nhà cung cấp');
+  const urgentLabel = mkEl('label', 'ops-qv9-urgent-pill');
+  const urgentCheckbox = doc.createElement('input');
+  urgentCheckbox.type = 'checkbox';
+  urgentCheckbox.setAttribute('data-field', 'urgent');
+  urgentCheckbox.checked = state.urgent === true;
+  urgentCheckbox.disabled = isPersonaReadOnly;
+  urgentCheckbox.addEventListener('change', () => {
+    state.urgent = urgentCheckbox.checked;
+    resetSubmissionKey();
+  });
+  urgentLabel.append(urgentCheckbox, doc.createTextNode('GẤP'));
+  emailNccHead.append(emailNccTitle, urgentLabel);
+  emailNccCard.append(emailNccHead, emailField, noteField);
+
+  const paymentCard = mkEl('div', 'ops-qv9-card');
+  paymentCard.setAttribute('data-qv9-card', 'payment-price');
+  const paymentHead = mkEl('div', 'ops-qv9-card-head');
+  const paymentTitle = mkEl('h2', 'ops-qv9-card-title', 'Thanh toán & giá');
+  paymentHead.appendChild(paymentTitle);
+  paymentCard.append(paymentHead, receivableSection);
+
+  const leftCol = mkEl('div', 'ops-qv9-col');
+  leftCol.append(serviceInfoCard);
+  const rightCol = mkEl('div', 'ops-qv9-col');
+  rightCol.append(emailNccCard, paymentCard);
+
+  const detailSection = mkEl('div', 'ops-qv9-layout');
+  detailSection.setAttribute('data-quick-detail-section', 'true');
+  detailSection.append(leftCol, rightCol);
 
   form.append(
     pendingDoneBox,
-    existBox,
     detailSection,
     divider,
     actionRow,
@@ -4145,11 +4366,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     const guestRepName = guestNameInput.value.trim();
     const pickerState = supPicker ? supPicker.getState() : { rawText: state.supplierName };
     const supplierName = (pickerState.supplier?.name || pickerState.supplier?.supplierName || pickerState.rawText || state.supplierName || '').trim();
-    if (!guestRepName) {
-      showError('Vui lòng nhập Tên khách đại diện lưu trú.');
-      guestNameInput.focus();
-      return;
-    }
+    // v6.8.41 (T22-M04): guestRepName is OPTIONAL on Quick Order so Sales can save & send a room inquiry email!
     if ((state.customerType === 'CTV' || state.customerType === 'AGENCY') && !ctvInput.value.trim() && !state.ctvUnidentified) {
       showError(`Vui lòng chọn hoặc nhập ${formatQuickCustomerTypeLabel(state.customerType)}.`);
       ctvInput.focus();
@@ -4275,9 +4492,25 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       ? (state.tempSupplierName || supplierName)
       : '';
 
+    const roomSurcharges = state.serviceType === 'hotel'
+      ? state.roomLines.flatMap((ln) => (Array.isArray(ln.surcharges) ? ln.surcharges : [])
+        .filter((s) => s && (String(s.name || '').trim() || (s.amount !== null && s.amount > 0)))
+        .map((s) => ({
+          name: String(s.name || 'Phụ thu').trim(),
+          amount: s.amount !== null && s.amount !== undefined ? Math.max(0, Math.round(Number(s.amount) || 0)) : 0
+        })))
+      : [];
+
+    const resolvedReceivableForPayload = receivable.complete && receivable.amount > 0
+      ? receivable.amount
+      : null;
+
     const payload = {
       idempotencyKey: activeIdempotencyKey,
+      quickSessionIdemKey: state.quickSessionIdemKey,
+      ...(state.draftOrderCode ? { draftOrderCode: state.draftOrderCode } : {}),
       orderType: state.orderType,
+      bookingIntent: guestRepName ? 'confirm_booking' : 'room_inquiry',
       sourceCtvRequestId: params.sourceCtvRequestId || undefined,
       sourceQuoteCode: state.sourceQuoteCode || undefined,
       sourceQuoteVersion: state.sourceQuoteVersion || undefined,
@@ -4295,8 +4528,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       ctvUnidentified: state.ctvUnidentified === true ? true : undefined,
       tourGroupName: state.orderType === 'TOUR_GROUP' ? (state.tourGroupName || guestRepName) : '',
       bookingDate: state.bookingDate,
-      ...(state.backfillReferenceDate ? { backfillReferenceDate: state.backfillReferenceDate } : {}),
-      totalReceivable: receivable.amount || 0,
+      totalReceivable: resolvedReceivableForPayload,
+      pricingStatus: resolvedReceivableForPayload === null ? 'PENDING_PRICE' : undefined,
       urgent: state.urgent,
       item: {
         serviceType: state.serviceType,
@@ -4326,7 +4559,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         supplierCc,
         supplierNote: state.supplierNote.trim(),
         roomLines: normalizedHotelRoomLines,
-        surcharges: []
+        surcharges: roomSurcharges
       }
     };
 
@@ -4397,10 +4630,15 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       const orderCode = res?.order?.orderCode || res?.orderCode || '';
       const resItems = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.orderItems) ? res.orderItems : (res?.item ? [res.item] : []));
       const itemId = res?.itemId || resItems[0]?.itemId || resItems[0]?.id || 'item_01';
-      const savedTotalReceivable = Math.max(0, Math.round(Number(res?.order?.totalReceivable ?? payload.totalReceivable) || 0));
-      const savedRemainingReceivable = Math.max(0, Math.round(Number(res?.order?.remainingReceivable ?? (savedTotalReceivable - (Number(res?.order?.actualReceived) || 0))) || 0));
+      const savedTotalReceivable = res?.order?.totalReceivable === null || (res?.order?.totalReceivable === undefined && payload.totalReceivable === null)
+        ? null
+        : Math.max(0, Math.round(Number(res?.order?.totalReceivable ?? payload.totalReceivable) || 0));
+      const savedRemainingReceivable = savedTotalReceivable === null
+        ? 0
+        : Math.max(0, Math.round(Number(res?.order?.remainingReceivable ?? (savedTotalReceivable - (Number(res?.order?.actualReceived) || 0))) || 0));
 
-      // Keep the idempotencyKey frozen (savedSuccess) so re-clicking can never create a duplicate order
+      // Keep draftOrderCode & idempotencyKey frozen so re-clicking or returning to edit updates THIS order (0 duplicates!)
+      if (orderCode) state.draftOrderCode = orderCode;
       const savedCreatedDateVn = extractQuickVnDateIso(res?.order?.createdDateVn || res?.order?.createdAt || '') || getVnTodayIso();
       state.createdDateVn = savedCreatedDateVn;
       if (res?.order?.createdAt) {
@@ -4412,6 +4650,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         idempotencyKey: payload.idempotencyKey,
         totalReceivable: savedTotalReceivable,
         remainingReceivable: savedRemainingReceivable,
+        pricingStatus: res?.order?.pricingStatus || (savedTotalReceivable === null ? 'PENDING_PRICE' : 'COMPLETE'),
         createdDateVn: savedCreatedDateVn
       };
       syncBookingDateUi();
