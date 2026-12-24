@@ -30,4 +30,9 @@
   backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);
   box-shadow:0 2px 6px rgba(15,23,42,.15);
 }
+@media (max-width:1023px){
+  body:has(#tt-ops-root) .tt-app-version-badge{
+    bottom:calc(66px + env(safe-area-inset-bottom,0px));
+  }
+}
 @media print{.tt-app-version-badge{display:none!important}}

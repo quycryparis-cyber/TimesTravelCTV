@@ -121,6 +121,36 @@
   margin-bottom: 10px;
 }
 
+@media (max-width: 640px) {
+  [data-quick-codes-pair] {
+    gap: 8px;
+  }
+
+  [data-quick-codes-pair] .ops-inline-panel {
+    padding: 8px 9px !important;
+  }
+
+  [data-quick-codes-pair] [data-internal-row="quote"] {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 6px !important;
+  }
+
+  [data-quick-codes-pair] [data-action="lookup-quote-code"] {
+    width: 100%;
+    height: 34px !important;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  [data-quick-codes-pair] .ops-label {
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 .ops-qv9-grid-4 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -282,12 +312,11 @@
   color: #166534;
 }
 
-/* Bottom Action Bar matching v9-01..04 */
+/* Bottom Action Bar matching v9-01..04 ([Lưu đơn] left / [Tạo đơn & xem mail] right on both Mobile & Desktop) */
 .ops-qv9-footer-bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(104px, 1fr) minmax(0, 1.75fr);
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
   margin-top: 14px;
   padding: 12px 14px;
@@ -316,10 +345,11 @@
   font-size: 14px;
   font-weight: 700;
   border-radius: 12px;
-  padding: 11px 18px;
+  padding: 11px 12px;
   min-height: 44px;
   cursor: pointer;
-  flex: 0 1 140px;
+  width: 100%;
+  white-space: nowrap;
 }
 
 .ops-qv9-btn-primary {
@@ -329,11 +359,11 @@
   font-size: 14px;
   font-weight: 700;
   border-radius: 12px;
-  padding: 11px 20px;
+  padding: 11px 14px;
   min-height: 44px;
   cursor: pointer;
-  flex: 1 1 180px;
-  max-width: 280px;
+  width: 100%;
+  white-space: nowrap;
 }
 
 .ops-qv9-btn-primary:disabled,

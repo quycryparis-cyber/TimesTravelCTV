@@ -3748,6 +3748,46 @@ body.tt-ops-modal-open,
   min-width: 0;
 }
 
+@media (max-width: 639px) {
+  #tt-ops-root .ops-topbar {
+    padding: 0 10px;
+    gap: 6px;
+  }
+
+  #tt-ops-root .ops-topbar-left {
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  #tt-ops-root .ops-brand-mark {
+    font-size: 13.5px;
+    letter-spacing: 0.01em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  #tt-ops-root .ops-brand-sub {
+    display: none;
+  }
+
+  #tt-ops-root .ops-topbar-right {
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  #tt-ops-root .ops-ctv-req-nav-btn {
+    padding: 5px 8px;
+    font-size: 11.5px;
+  }
+
+  #tt-ops-root .ops-manage-btn {
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+}
+
 #tt-ops-root .ops-topbar-back-btn {
   display: inline-flex;
   align-items: center;
