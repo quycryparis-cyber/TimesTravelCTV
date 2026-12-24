@@ -591,10 +591,10 @@ test('v6.7 [13] BenchmarkHub Photo Editor: Mobile Preview 2 frames live-update &
   });
 });
 
-// 14. BenchmarkHub Photo Upload uses working.push (never hijacks Cover #1)
+// 14. BenchmarkHub Photo Upload appends via working.push (never hijacks Cover #1; updated per The 20 #7 stagedUploads)
 test('v6.7 [14] BenchmarkHub Photo Upload: appends newly uploaded photos via working.push (preserves Cover #1)', () => {
   const bh = fs.readFileSync(__pRepo('src', 'views', 'BenchmarkHub.js'), 'utf8');
-  assert.match(bh, /working\.push\(added\)/);
+  assert.match(bh, /working\.push\(/);
   assert.doesNotMatch(bh, /working\.unshift\(added\)/, 'Must never unshift newly uploaded photos ahead of Cover #1');
 });
 

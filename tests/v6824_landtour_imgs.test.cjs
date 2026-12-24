@@ -306,7 +306,8 @@ test('v6.8.24 Landtour [5/7]: LandtourEditor itinerary panel enforces Admin-only
     env.win.document.body.append(panel);
 
     const fileIn = panel.querySelector('[data-tt-itinerary-file]');
-    assert.equal(fileIn.accept, 'image/png,image/jpeg,image/webp');
+    // Updated per v6.8.33 mobile gallery/HEIC support: accept="image/*"
+    assert.ok(['image/*', 'image/png,image/jpeg,image/webp'].includes(fileIn.accept));
     const upBtn = panel.querySelector('[data-tt-itinerary-upload]');
     assert.equal(upBtn.textContent, 'Thay ảnh');
     const saveBtn = panel.querySelector('[data-tt-itinerary-save]');

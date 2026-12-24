@@ -60,8 +60,8 @@ function buildR2PublicUrl(pubBaseRaw, objectKey) {
 }
 
 async function purgeDeletedR2EdgeCaches(context, request, env, objectKey) {
-  const cache = getDefaultEdgeCache(context);
-  if (!cache || typeof cache.delete !== 'function') return [];
+  const edgeCache = getDefaultEdgeCache(context);
+  if (!edgeCache || typeof edgeCache.delete !== 'function') return [];
   const canonicalUrl = buildR2PublicUrl(env?.R2_PUBLIC_BASE || DEFAULT_CANONICAL_MEDIA_BASE, objectKey);
   const targets = new Set([canonicalUrl]);
   try {
@@ -73,7 +73,7 @@ async function purgeDeletedR2EdgeCaches(context, request, env, objectKey) {
   const purged = [];
   for (const urlStr of targets) {
     try {
-      await cache.delete(new Request(urlStr, { method: 'GET' }));
+      await edgeCache.delete(new Request(urlStr, { method: 'GET' }));
       purged.push(urlStr);
     } catch {}
   }
@@ -175,6 +175,7 @@ export async function onRequestPost(context) {
     const driveId = extractDriveFileId(sourceUrl);
     const candidates = driveId
       ? [
+          `https://lh3.googleusercontent.com/d/${driveId}=w1600-rw`,
           `https://lh3.googleusercontent.com/d/${driveId}=w1600`,
           `https://drive.google.com/thumbnail?id=${driveId}&sz=w1600`
         ]

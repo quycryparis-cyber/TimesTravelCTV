@@ -394,7 +394,13 @@ test('v6.8.22 [B1-OPS-5] OpsWorkspaceApp preserves CTV persona on Pilot exit and
       };
     },
     listOpsNotifications: async () => ({ ok: true, notifications: [], unreadCount: 0 }),
-    fetchCatalogIndex: async () => []
+    fetchCatalogIndex: async () => [],
+    // Updated per The 20 #13.1: OpsWorkspaceApp createIsolatedPilotSampleRequest calls real API
+    createPilotSampleRequest: async () => ({
+      ok: true,
+      requestId: 'TEST-PILOT-WS001',
+      record: { requestCode: 'TEST-PILOT-WS001', dataEnv: 'pilot', isPilotTest: true, label: 'TEST' }
+    })
   };
 
   const handle = await wsMod.openOpsWorkspace({
@@ -425,6 +431,7 @@ test('v6.8.22 [B1-OPS-5] OpsWorkspaceApp preserves CTV persona on Pilot exit and
   assert.ok(sampleBtn, 'Tạo yêu cầu mẫu (TEST) button rendered on Pilot');
   assert.equal(sampleBtn.textContent, 'Tạo yêu cầu mẫu (TEST)');
   sampleBtn.click();
+  await settle(60);
   assert.equal(sampleEvents.length, 1);
   assert.equal(sampleEvents[0].dataEnv, 'pilot');
   assert.equal(sampleEvents[0].isPilotTest, true);
