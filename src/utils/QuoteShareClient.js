@@ -326,6 +326,52 @@ function formatViDateShort(iso) {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
 }
 
+export function hasValidQuotePriceForShare(snapshot = {}) {
+  if (!snapshot || typeof snapshot !== 'object') return false;
+  if (snapshot.canFinalizeClientQuote === false) return false;
+  const grand = Number(snapshot.grandTotal);
+  if (Number.isFinite(grand) && grand > 0) return true;
+  if (String(snapshot.displayGrandTotal || '').trim() && /\d/.test(String(snapshot.displayGrandTotal))) return true;
+  if (Array.isArray(snapshot.perPersonLines) && snapshot.perPersonLines.some((r) => Number(r?.count || 0) > 0 && (Number(r?.unitPrice || 0) > 0 || /\d/.test(String(r?.displayUnitPrice || ''))))) {
+    return true;
+  }
+  if (Array.isArray(snapshot.pricingLines) && snapshot.pricingLines.some((ln) => /\d/.test(String(ln || '')))) {
+    return true;
+  }
+  const qt = String(snapshot.quoteText || '').trim();
+  if (qt && /(?:tổng|giá\s*(?:phòng|combo)|phương\s*án)[^:\n]*:\s*[\d.,]+\s*đ/i.test(qt)) {
+    return true;
+  }
+  return false;
+}
+
+async function copyTextWithIosFallback(doc, text) {
+  const val = String(text || '');
+  if (!val) return false;
+  try {
+    if (globalThis.navigator?.clipboard?.writeText) {
+      await globalThis.navigator.clipboard.writeText(val);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    if (doc && typeof doc.createElement === 'function' && doc.body) {
+      const ta = doc.createElement('textarea');
+      ta.value = val;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      doc.body.appendChild(ta);
+      ta.focus?.();
+      ta.select?.();
+      ta.setSelectionRange?.(0, val.length);
+      const ok = typeof doc.execCommand === 'function' ? Boolean(doc.execCommand('copy')) : false;
+      ta.parentNode?.removeChild(ta);
+      return ok;
+    }
+  } catch (_) {}
+  return false;
+}
+
 /**
  * Open the unified Share Quote Sheet modal (Xem trước -> Tạo link -> Sao chép link | Chia sẻ | Tải PDF).
  * Prevents double-click duplicate links via in-flight lock + stable clientRequestId per draft.
@@ -367,7 +413,7 @@ export function openQuoteShareSheet({
   const backdrop = doc.createElement('div');
   backdrop.id = 'tt-quote-share-sheet-backdrop';
   backdrop.setAttribute('data-quote-share-sheet', '1');
-  backdrop.style.cssText = 'position:fixed;inset:0;z-index:99992;background:rgba(15,23,42,0.58);display:flex;align-items:center;justify-content:center;padding:16px;';
+  backdrop.style.cssText = 'position:fixed;inset:0;z-index:1000010;background:rgba(15,23,42,0.58);display:flex;align-items:center;justify-content:center;padding:16px;';
 
   const panel = doc.createElement('div');
   panel.setAttribute('role', 'dialog');
@@ -437,11 +483,17 @@ export function openQuoteShareSheet({
     const hasLink = Boolean(shareState.shareToken && shareState.shareUrl);
     const isDisabled = shareState.status === 'disabled';
     const hasUnpublishedChanges = Boolean(hasLink && shareState.publishedFingerprint && latestFp !== shareState.publishedFingerprint);
+    const hasValidPrice = hasValidQuotePriceForShare(latestSnap);
 
     statusBox.innerHTML = '';
     if (!hasLink) {
-      statusBox.textContent = 'Kiểm tra kỹ nội dung gửi khách (đã ẩn hoàn toàn giá CTV / giá vốn / lãi) rồi bấm Tạo link (hiệu lực mặc định 7 ngày trên Pilot).';
-      statusBox.style.color = '#4B5563';
+      if (!hasValidPrice) {
+        statusBox.textContent = 'Báo giá chưa đủ dữ liệu giá hợp lệ để tạo link gửi khách. Vui lòng hoàn tất chọn phòng/giá trước khi tạo link.';
+        statusBox.style.color = '#B91C1C';
+      } else {
+        statusBox.textContent = 'Kiểm tra kỹ nội dung gửi khách (đã ẩn hoàn toàn giá CTV / giá vốn / lãi) rồi bấm Tạo link (hiệu lực mặc định 7 ngày).';
+        statusBox.style.color = '#4B5563';
+      }
     } else if (isDisabled) {
       statusBox.textContent = `Mã nội bộ ${shareState.quoteCode} · Link đã tắt sớm (khách mở sẽ thấy thông báo không còn khả dụng).`;
       statusBox.style.color = '#B91C1C';
@@ -468,14 +520,23 @@ export function openQuoteShareSheet({
 
     if (!hasLink) {
       const createBtn = mkBtn(busy ? 'Đang tạo link...' : 'Tạo link báo giá', true, 'create-link');
-      createBtn.disabled = busy;
+      createBtn.disabled = busy || !hasValidPrice;
+      if (!hasValidPrice) {
+        createBtn.title = 'Cần đủ dữ liệu giá hợp lệ trước khi tạo link báo giá.';
+      }
       createBtn.addEventListener('click', async () => {
         if (busy) return;
+        const snap = getSnapshot() || {};
+        if (!hasValidQuotePriceForShare(snap)) {
+          msgLine.style.color = '#B91C1C';
+          msgLine.textContent = 'Chưa đủ dữ liệu giá hợp lệ để tạo link báo giá.';
+          renderBody();
+          return;
+        }
         busy = true;
         msgLine.textContent = '';
         renderBody();
         try {
-          const snap = getSnapshot() || {};
           const internalMeta = typeof getInternalMeta === 'function' ? getInternalMeta() : null;
           const res = await callQuoteShareApi({
             action: 'create_or_publish',
@@ -517,16 +578,11 @@ export function openQuoteShareSheet({
       const copyBtn = mkBtn('Sao chép link', true, 'copy-link');
       copyBtn.disabled = isDisabled;
       copyBtn.addEventListener('click', async () => {
-        try {
-          if (globalThis.navigator?.clipboard?.writeText) {
-            await globalThis.navigator.clipboard.writeText(shareState.shareUrl);
-          }
-          msgLine.style.color = '#047857';
-          msgLine.textContent = 'Đã sao chép link báo giá để gửi Zalo / Messenger.';
-        } catch (_) {
-          msgLine.style.color = '#047857';
-          msgLine.textContent = `Link báo giá: ${shareState.shareUrl}`;
-        }
+        const copied = await copyTextWithIosFallback(doc, shareState.shareUrl);
+        msgLine.style.color = '#047857';
+        msgLine.textContent = copied
+          ? 'Đã sao chép link báo giá để gửi Zalo / Messenger.'
+          : `Link báo giá (chạm giữ để sao chép): ${shareState.shareUrl}`;
       });
 
       const nativeShareBtn = mkBtn('Chia sẻ', false, 'native-share');
@@ -542,11 +598,11 @@ export function openQuoteShareSheet({
             msgLine.textContent = 'Đã mở hộp thoại chia sẻ.';
             return;
           }
-          if (globalThis.navigator?.clipboard?.writeText) {
-            await globalThis.navigator.clipboard.writeText(shareState.shareUrl);
-          }
+          const copied = await copyTextWithIosFallback(doc, shareState.shareUrl);
           msgLine.style.color = '#047857';
-          msgLine.textContent = 'Đã sao chép link báo giá để chia sẻ.';
+          msgLine.textContent = copied
+            ? 'Đã sao chép link báo giá để chia sẻ.'
+            : `Link báo giá: ${shareState.shareUrl}`;
         } catch (_) {}
       });
 

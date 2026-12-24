@@ -200,6 +200,30 @@ export function sanitizePublicQuoteSnapshot(raw = {}) {
     .map((l) => scrubLineText(l, 280))
     .filter(Boolean);
 
+  const galaNotes = (Array.isArray(src.galaNotes) ? src.galaNotes : [])
+    .slice(0, 12)
+    .map((g) => {
+      if (typeof g === 'string') {
+        const noteText = scrubLineText(g, 320);
+        return noteText ? { label: '', dates: [], includedInPackage: false, noteText } : null;
+      }
+      if (!g || typeof g !== 'object') return null;
+      const noteText = scrubLineText(g.noteText || g.text || g.summary || '', 320);
+      const label = scrubLineText(g.label || g.name || '', 160);
+      if (!noteText && !label) return null;
+      return {
+        label,
+        dates: Array.isArray(g.dates) ? g.dates.slice(0, 12).map((d) => sanitizeOpsText(d, 24)).filter(Boolean) : [],
+        adultAmount: Number.isFinite(Number(g.adultAmount)) ? Math.max(0, Math.round(Number(g.adultAmount))) : null,
+        adultsCount: Number.isFinite(Number(g.adultsCount)) ? Math.max(0, Math.floor(Number(g.adultsCount))) : null,
+        adultTotalForStay: Number.isFinite(Number(g.adultTotalForStay)) ? Math.max(0, Math.round(Number(g.adultTotalForStay))) : null,
+        childPolicySummary: scrubLineText(g.childPolicySummary || '', 240),
+        includedInPackage: g.includedInPackage === true,
+        noteText
+      };
+    })
+    .filter(Boolean);
+
   const grandTotalNum = Number(src.grandTotal);
   const grandTotal = Number.isFinite(grandTotalNum) && grandTotalNum >= 0 ? Math.round(grandTotalNum) : null;
 
@@ -223,6 +247,7 @@ export function sanitizePublicQuoteSnapshot(raw = {}) {
     perPersonLines,
     includes,
     childPolicies,
+    galaNotes,
     grandTotal,
     displayGrandTotal: sanitizeOpsText(src.displayGrandTotal || '', 60),
     quoteText: scrubMultiLineQuoteText(src.quoteText || ''),
@@ -453,12 +478,29 @@ export function isSharedQuoteAvailable(docData, nowMs = Date.now()) {
 export async function loadPublicSharedQuoteByToken(env, rawToken, fetcher = fetch) {
   const token = cleanOpsDocId(rawToken || '', 96);
   if (!token || token.length < 16 || /^BG\d+$/i.test(token)) {
-    return { ok: false, status: 410, error: 'QUOTE_UNAVAILABLE', message: UNAVAILABLE_QUOTE_MESSAGE, allowPdf: false };
+    return {
+      ok: false,
+      status: 410,
+      error: 'QUOTE_UNAVAILABLE',
+      reason: 'invalid_token',
+      message: UNAVAILABLE_QUOTE_MESSAGE,
+      allowPdf: false
+    };
   }
   const saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
   const doc = await fsGetDoc(env, saToken, SHARED_QUOTES_COLLECTION, token, fetcher).catch(() => null);
   if (!doc || !doc.data || !isSharedQuoteAvailable(doc.data)) {
-    return { ok: false, status: 410, error: 'QUOTE_UNAVAILABLE', message: UNAVAILABLE_QUOTE_MESSAGE, allowPdf: false };
+    const reason = !doc || !doc.data
+      ? 'not_found'
+      : (String(doc.data.status || '').toLowerCase() === 'disabled' ? 'disabled' : 'expired');
+    return {
+      ok: false,
+      status: 410,
+      error: 'QUOTE_UNAVAILABLE',
+      reason,
+      message: UNAVAILABLE_QUOTE_MESSAGE,
+      allowPdf: false
+    };
   }
   const d = doc.data;
   const snapshot = sanitizePublicQuoteSnapshot(d.snapshot || {});

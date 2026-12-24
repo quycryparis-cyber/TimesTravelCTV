@@ -180,6 +180,51 @@ export function renderSupportHomeBlock(onOpen) {
   return sec;
 }
 
+export async function submitSupportIntakeToApi(payload = {}, {
+  getToken = null,
+  transport = (...a) => globalThis.fetch(...a),
+  baseUrl = ''
+} = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  let token = '';
+  try {
+    if (typeof getToken === 'function') token = String((await getToken()) || '').trim();
+    else {
+      const u = globalThis?.window?.__ttCurrentAuthUser || globalThis?.window?.firebaseAuth?.currentUser || null;
+      if (u && typeof u.getIdToken === 'function') token = String((await u.getIdToken()) || '').trim();
+      else if (typeof globalThis?.window?.__ttGetFirebaseIdToken === 'function') {
+        token = String((await globalThis.window.__ttGetFirebaseIdToken()) || '').trim();
+      }
+    }
+  } catch (_) {
+    token = '';
+  }
+  if (token) headers.Authorization = `Bearer ${token}`;
+  try {
+    const persona = String(globalThis?.sessionStorage?.getItem('tt_ops_pilot_persona') || '').trim().toLowerCase();
+    if (persona) headers['X-TT-Pilot-Persona'] = persona;
+  } catch (_) {}
+
+  const res = await transport(`${String(baseUrl || '').replace(/\/$/, '')}/api/submit-ticket`, {
+    method: 'POST',
+    headers,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    body: JSON.stringify({
+      action: 'submit_support_intake',
+      ...payload
+    })
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw Object.assign(
+      new Error(data?.message || data?.error || `HTTP_${res.status}`),
+      { status: res.status, code: data?.error || `HTTP_${res.status}`, payload: data }
+    );
+  }
+  return data;
+}
+
 export function openSupportModal({
   initialType = 'add_price',
   showExtra = false,
@@ -190,7 +235,9 @@ export function openSupportModal({
   activeSalesList = [],
   onCheckRoomBridge,
   openBookingModal,
-  onSubmit
+  onSubmit,
+  transport = null,
+  baseUrl = ''
 }) {
   const dlg = document.getElementById('tt-support-modal');
   const body = document.getElementById('tt-support-body');
@@ -338,8 +385,10 @@ export function openSupportModal({
   btnWrap.append(submitBtn);
 
   formWrap.append(dynamicFields, btnWrap, statusEl);
+  let submitting = false;
   formWrap.onsubmit = async (ev) => {
     ev.preventDefault();
+    if (submitting) return;
     const content = String(inputs.content?.value || '').trim();
     if (!content) return;
     const budgetAmt = Number(inputs.budgetAmount?.value || 0);
@@ -358,7 +407,9 @@ export function openSupportModal({
       pageUrl: typeof location !== 'undefined' ? location.hash || location.pathname : '',
       senderUid: user?.logged ? (user.uid || user.email || '') : '',
       senderEmail: user?.logged ? (user.email || '') : '',
+      senderName: user?.logged ? String(user.displayName || user.name || user.email || '') : '',
       contactInfo,
+      requestCategory: 'SUPPORT',
       ...routing,
       status: 'RECEIVED',
       createdAt: new Date().toISOString()
@@ -367,11 +418,44 @@ export function openSupportModal({
     payload.idempotencyKey = activeKey;
     payload.requestCode = 'TT-' + activeKey.slice(-6).toUpperCase();
 
+    submitting = true;
     submitBtn.disabled = true;
+    statusEl.className = 'tt-support-status';
     statusEl.textContent = 'Đang gửi tới Times Travel…';
     try {
-      const saved = await onSubmit?.(payload);
-      const code = saved?.requestCode || payload.requestCode;
+      let apiRes = null;
+      const canCallApi = typeof transport === 'function' || typeof globalThis.fetch === 'function';
+      if (canCallApi && (typeof transport === 'function' || typeof onSubmit !== 'function')) {
+        apiRes = await submitSupportIntakeToApi(payload, {
+          getToken: typeof user?.getToken === 'function' ? () => user.getToken() : null,
+          ...(typeof transport === 'function' ? { transport } : {}),
+          baseUrl
+        });
+      } else if (canCallApi) {
+        try {
+          apiRes = await submitSupportIntakeToApi(payload, {
+            getToken: typeof user?.getToken === 'function' ? () => user.getToken() : null,
+            baseUrl
+          });
+        } catch (_) {
+          apiRes = null;
+        }
+      }
+      const enrichedPayload = apiRes
+        ? {
+            ...payload,
+            id: apiRes.id || apiRes.requestId || payload.id,
+            requestId: apiRes.requestId || apiRes.id || payload.requestCode,
+            requestCode: apiRes.requestCode || payload.requestCode,
+            ownerTeam: apiRes.ownerTeam || payload.ownerTeam,
+            assignedOwnerEmail: apiRes.assignedOwnerEmail || payload.ownerEmail || '',
+            slaMinutes: apiRes.slaMinutes ?? null,
+            slaDueAt: apiRes.slaDueAt || '',
+            serverPersisted: true
+          }
+        : payload;
+      const saved = typeof onSubmit === 'function' ? await onSubmit(enrichedPayload) : enrichedPayload;
+      const code = saved?.requestCode || enrichedPayload.requestCode || payload.requestCode;
       statusEl.className = 'tt-support-status ok';
       statusEl.textContent = buildSuccessMessage({
         requestCode: code,
@@ -382,8 +466,11 @@ export function openSupportModal({
       activeKey = null;
     } catch (e) {
       statusEl.className = 'tt-support-status err';
-      statusEl.textContent = 'Chưa gửi được do kết nối mạng. Bạn bấm "Gửi Times nhé" lần nữa (hệ thống tự chống gửi trùng).';
+      statusEl.textContent = e?.message && !/^HTTP_\d+$/.test(e.message)
+        ? e.message
+        : 'Chưa gửi được do kết nối mạng. Bạn bấm "Gửi Times nhé" lần nữa (hệ thống tự chống gửi trùng).';
     } finally {
+      submitting = false;
       submitBtn.disabled = false;
     }
   };
