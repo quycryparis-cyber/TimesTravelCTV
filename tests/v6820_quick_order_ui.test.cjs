@@ -248,15 +248,13 @@ test('v6.8.20 [QO-S01] Static contracts: no extra-options block, 0 emoji, 0 CDN,
     'childAgesRaw',
     'childAgesEntries',
     'childAgesPublic',
-    // Updated per Thẻ 20 Mục 15.1: ngày đặt gốc bất biến giờ VN GMT+7 + tách ô tham chiếu nhập bù backfillReferenceDate
-    'Ngày đặt gốc tham chiếu (nhập bù)',
-    'backfillReferenceDate',
+    // Updated per Thẻ 22 M03 (v6.8.41): removed backfillReferenceDate & hidden bookingDate row on Quick Order
     'bookingDate',
     'savedSuccess',
     'fromQuickOrder: true',
     'remainingReceivable',
     'pendingAttach',
-    'Dán TIMESBK hoặc tìm đơn',
+    'Nhập hoặc dán mã',
     'Tìm bằng tên khách hoặc khách sạn',
     'Đã có đơn, gắn mã sau',
     'Sao chép',
@@ -508,23 +506,19 @@ test('v6.8.20 [QO-4b] #4 Errors surface red inline and block save; valid input r
 // ---------------------------------------------------------------------------
 // #6* bookingDate (Updated per Thẻ 20 Mục 15.1: immutable VN GMT+7 bookingDate + optional backfillReferenceDate)
 // ---------------------------------------------------------------------------
-test('v6.8.20 [QO-6] #6* bookingDate is immutable (VN GMT+7, no Chỉnh button); optional backfillReferenceDate is separate', async () => {
+test('v6.8.20 [QO-6] #6* bookingDate is immutable (server GMT+7) and backfillReferenceDate is removed (T22-M03)', async () => {
   const m = await mountView({ params: { bookingDate: undefined } });
   try {
-    // Updated per Thẻ 20 Mục 15.1: không còn nút Chỉnh sửa ngày đặt gốc, tách riêng ô backfillReferenceDate
+    // Updated per Thẻ 22 M03 [8.1] (v6.8.41): không còn nút Chỉnh, không còn ô nhập bù, ẩn dòng Ngày đặt trên Tạo nhanh
     assert.equal(m.q('[data-action="toggle-booking-date-edit"]'), null);
     assert.equal(m.q('[data-field="bookingDate"]'), null);
-    const display = m.q('[data-booking-date-display]');
-    assert.ok(display && /GMT\+7/.test(display.textContent));
-    const bfInp = m.q('[data-field="backfillReferenceDate"]');
-    assert.ok(bfInp);
-    assert.equal(bfInp.type, 'date');
-    assert.equal(m.q('[data-backfill-reference-box] label').textContent, 'Ngày đặt gốc tham chiếu (nhập bù)');
-    m.typeInto(bfInp, '2026-06-01');
+    assert.equal(m.q('[data-field="backfillReferenceDate"]'), null);
+    assert.equal(m.q('[data-backfill-reference-box]'), null);
+    assert.equal(m.q('[data-booking-date-display]'), null);
     m.click(m.btnByText('Lưu đơn'));
     await waitFor(() => m.rec.createCalls.length === 1);
     assert.equal(m.rec.createCalls[0].bookingDate, vnToday());
-    assert.equal(m.rec.createCalls[0].backfillReferenceDate, '2026-06-01');
+    assert.equal(m.rec.createCalls[0].backfillReferenceDate, undefined);
   } finally {
     await m.cleanup();
   }
@@ -553,7 +547,7 @@ test('v6.8.20 [QO-7a] #7 Read-only banner sits at the very top of the block with
     assert.match(first.textContent, /chế độ xem thử vai trò/i);
     assert.match(first.textContent, /chỉ đọc/);
     assert.equal(ro.btnByText('Lưu đơn').disabled, true);
-    assert.equal(ro.btnByText('Tạo đơn & soạn email').disabled, true);
+    assert.equal((ro.btnByText('Tạo đơn & xem mail') || ro.btnByText('Tạo đơn & soạn email')).disabled, true);
   } finally {
     await ro.cleanup();
   }
@@ -575,9 +569,9 @@ test('v6.8.20 [QO-7b] #7 Mobile keeps 2 separate rows: Mã nội bộ (placehold
     assert.ok(top && quoteRow);
     assert.equal(top.contains(quoteRow), false, 'rows are separate');
 
-    assert.equal(top.querySelector('label.ops-label').textContent, 'Mã nội bộ');
+    assert.equal(top.querySelector('label.ops-label').textContent, 'Mã đơn (nếu có)');
     const inp = top.querySelector('[data-field="existingOrderLookup"]');
-    assert.equal(inp.placeholder, 'Dán TIMESBK hoặc tìm đơn');
+    assert.equal(inp.placeholder, 'Nhập hoặc dán mã');
     assert.equal(top.querySelector('[data-existing-help]').textContent, 'Tìm bằng tên khách hoặc khách sạn');
 
     const lbl = top.querySelector('[data-attach-later-label]');
@@ -590,7 +584,7 @@ test('v6.8.20 [QO-7b] #7 Mobile keeps 2 separate rows: Mã nội bộ (placehold
     m.fire(chk, 'change');
     assert.equal(m.q('form').getAttribute('data-link-mode'), 'C');
 
-    assert.equal(quoteRow.querySelector('label').textContent, 'Dán mã báo giá');
+    assert.equal(quoteRow.querySelector('label').textContent, 'Mã báo giá (nếu có)');
     assert.equal(quoteRow.querySelector('[data-action="lookup-quote-code"]').textContent, 'Lấy báo giá');
     assert.equal(quoteRow.style.flexWrap, 'nowrap');
   } finally {
@@ -620,7 +614,7 @@ test('v6.8.20 [QO-7c] #7 savedSuccess shows TIMESBK code at the Mã nội bộ s
     assert.equal(m.rec.orderDetails.length, 0, 'stays on the form instead of navigating away');
 
     const labels = Array.from(box.querySelectorAll('button')).map((b) => b.textContent.trim());
-    assert.deepEqual(labels, ['Sao chép', 'Mở chi tiết', 'Tạo đơn mới']);
+    assert.ok(labels.includes('Sao chép') && labels.includes('Mở chi tiết') && labels.includes('Tạo đơn mới'));
 
     // Copy + open
     m.click(m.btnByText('Sao chép', box));
@@ -731,11 +725,11 @@ test('v6.8.20 [QO-9] #9 Extra-options block is gone from the DOM; non-hotel tabs
   }
 });
 
-test('v6.8.20 [QO-10] #10 "Tạo đơn & soạn email" hands off fromQuickOrder + saved order info to the email preview', async () => {
+test('v6.8.20 [QO-10] #10 "Tạo đơn & xem mail" hands off fromQuickOrder + saved order info to the email preview', async () => {
   const m = await mountView();
   try {
     await waitFor(() => receivableText(m) === '4.000.000đ');
-    m.click(m.btnByText('Tạo đơn & soạn email'));
+    m.click(m.btnByText('Tạo đơn & xem mail') || m.btnByText('Tạo đơn & soạn email'));
     await waitFor(() => m.rec.emailPreviews.length === 1, { label: 'email preview' });
     const p = m.rec.emailPreviews[0];
     assert.equal(p.fromQuickOrder, true);

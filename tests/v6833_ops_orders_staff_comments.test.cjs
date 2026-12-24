@@ -449,7 +449,8 @@ test('v6.8.33 [#15, #17, #18] ops-orders.js & ops-reports.js: immutable bookingD
   }, { nowMs: tsEnd2026 })).json();
   assert.equal(q2026.ok, true);
   assert.equal(q2026.order.bookingDate, '2026-12-31');
-  assert.equal(q2026.order.backfillReferenceDate, '2026-12-20');
+  // v6.8.41 (T22-M03 [8.1]): legacy backfillReferenceDate from older clients is silently ignored on create
+  assert.equal(q2026.order.backfillReferenceDate, undefined);
   assert.match(q2026.orderCode, /26$/);
 
   const q2027 = await (await callOrders(salesATok, {

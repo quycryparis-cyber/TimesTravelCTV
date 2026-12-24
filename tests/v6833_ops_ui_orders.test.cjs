@@ -157,11 +157,11 @@ test('v6.8.33 [UI-03] #15 OpsQuickOrderView: immutable bookingDate + rooms <= 0 
   });
   await tick(50);
 
-  // No Chỉnh button for bookingDate; GMT+7 display + separate backfillReferenceDate input
+  // v6.8.41 (T22-M03 [8.1]): No Chỉnh button, no backfillReferenceDate, and bookingDate row hidden on Quick Order
   assert.equal(host.querySelector('[data-action="toggle-booking-date-edit"]'), null);
   assert.equal(host.querySelector('[data-field="bookingDate"]'), null);
-  assert.match(host.querySelector('[data-booking-date-display="true"]').textContent, /GMT\+7/);
-  assert.ok(host.querySelector('[data-field="backfillReferenceDate"]'));
+  assert.equal(host.querySelector('[data-booking-date-display="true"]'), null);
+  assert.equal(host.querySelector('[data-field="backfillReferenceDate"]'), null);
 
   const qtyInp = host.querySelector('[data-field="roomQty"]');
   const saveBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Lưu đơn');
@@ -217,7 +217,7 @@ test('v6.8.33 [UI-04] #15 OpsDetailedOrderView: immutable bookingDate + rooms <=
 
   assert.equal(host.querySelector('[data-action="toggle-booking-date-edit"]'), null);
   assert.equal(host.querySelector('[data-field="bookingDate"]'), null);
-  assert.ok(host.querySelector('[data-field="backfillReferenceDate"]'));
+  assert.equal(host.querySelector('[data-field="backfillReferenceDate"]'), null);
 
   const qtyInp = host.querySelector('[data-field="roomQty"]');
   const saveMobile = host.querySelector('[data-action="save-order-mobile"]');
