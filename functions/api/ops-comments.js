@@ -47,6 +47,10 @@ import {
   assertNotReadOnlyPersona,
   writeDeterministicNotificationInTx
 } from '../_lib/opsFirestore.js';
+import {
+  canAccountantPersonaCommentOnPilotOrder,
+  assertPilotCommentPersonaMutationAllowed
+} from '../_lib/opsPolicyGuards.js';
 
 const COMMENT_MUTATION_ACTIONS = new Set([
   'add',
@@ -55,6 +59,11 @@ const COMMENT_MUTATION_ACTIONS = new Set([
   'mark_ctv_notifications_read',
   'run_threshold_sweep',
   'evaluate_thresholds'
+]);
+
+const PILOT_ACCOUNTANT_COMMENT_ACTIONS = new Set([
+  'add',
+  'update_edit_request'
 ]);
 
 const DEPOSIT_NOTIFICATION_TYPES = new Set(['deposit_reminder', 'payment_reminder']);
@@ -126,8 +135,18 @@ function canActorViewOrderWithCreator(actor, order, opts = {}) {
   return Boolean(creator && creator === String(actor.email || '').trim().toLowerCase());
 }
 
-function canActorManageAccountingEditRequest(actor) {
-  return Boolean(actor && actor.canResolveAccountingEditRequest === true && actor.isStrictAccountant === true);
+function canActorManageAccountingEditRequest(actor, opts = {}) {
+  if (actor && actor.canResolveAccountingEditRequest === true && actor.isStrictAccountant === true) {
+    return true;
+  }
+  if (opts && opts.activeDataEnv && opts.order) {
+    return canAccountantPersonaCommentOnPilotOrder({
+      actor,
+      activeDataEnv: opts.activeDataEnv,
+      order: opts.order
+    });
+  }
+  return false;
 }
 
 async function allocateNextCommentIdInTx(tx, env, dataEnv, orderCode) {
@@ -343,22 +362,25 @@ async function handleListComments(env, saToken, actor, body, config, fetcher, co
     editRequestState: String(order.editRequestState || '').toLowerCase(),
     editRequestNote: String(order.editRequestNote || ''),
     isLocked: order.isLocked === true,
-    canManageEditRequest: canActorManageAccountingEditRequest(actor),
+    canManageEditRequest: canActorManageAccountingEditRequest(actor, { activeDataEnv: config.activeDataEnv, order }),
+    canPostPilotAccountantComment: canAccountantPersonaCommentOnPilotOrder({ actor, activeDataEnv: config.activeDataEnv, order }),
     comments,
     unreadCount
   }, 200, corsHeaders);
 }
 
 async function handleAddComment(env, saToken, actor, body, config, fetcher, corsHeaders) {
-  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {
+    const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+    if (roBlock) return roBlock;
     return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
   }
   const rawText = body?.body ?? body?.text ?? body?.content ?? body?.message ?? '';
   const text = sanitizeOpsText(rawText, 2000);
   if (!text) {
+    const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+    if (roBlock) return roBlock;
     return jsonResponse({ ok: false, error: 'COMMENT_BODY_REQUIRED', message: 'Vui lòng nhập nội dung bình luận.' }, 400, corsHeaders);
   }
   const itemId = cleanOpsDocId(body?.itemId || '', 96);
@@ -370,9 +392,33 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
     const snapMap = await tx.batchGet([orderName]);
     const existing = snapMap.get(orderName);
     if (!existing?.exists || !existing.data) {
+      const guardMissing = assertPilotCommentPersonaMutationAllowed({
+        actor,
+        activeDataEnv: config.activeDataEnv,
+        order: null,
+        corsHeaders
+      });
+      if (!guardMissing.allowed && guardMissing.error === 'PERSONA_PREVIEW_READ_ONLY') {
+        throw Object.assign(
+          new Error('Chế độ xem thử vai trò chỉ cho phép bình luận trên đơn hàng thuộc môi trường Pilot.'),
+          { status: 403, code: 'PERSONA_PREVIEW_READ_ONLY', reason: 'PERSONA_PREVIEW_READ_ONLY' }
+        );
+      }
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const order = { orderCode, ...existing.data };
+    const personaCheck = assertPilotCommentPersonaMutationAllowed({
+      actor,
+      activeDataEnv: config.activeDataEnv,
+      order,
+      corsHeaders
+    });
+    if (!personaCheck.allowed) {
+      throw Object.assign(
+        new Error('Chế độ xem thử vai trò chỉ cho phép bình luận trên đơn hàng thuộc môi trường Pilot.'),
+        { status: personaCheck.status || 403, code: personaCheck.error, reason: personaCheck.error }
+      );
+    }
     const allowDeleted = Boolean(actor.isSuperAdmin || actor.isAccountant);
     if ((order.status === 'deleted' || order.isDeleted === true) && !allowDeleted) {
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
@@ -392,6 +438,7 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
     const dataEnv = order.dataEnv === 'live' ? 'live' : (config.activeDataEnv === 'live' ? 'live' : 'pilot');
     const { commentId } = await allocateNextCommentIdInTx(tx, env, dataEnv, orderCode);
 
+    const isPilotPersonaAccountant = personaCheck.isPilotPersonaComment === true;
     const commentDoc = {
       commentId,
       orderCode,
@@ -401,8 +448,9 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
       itemId,
       replyToId,
       authorEmail: actor.email,
-      authorName: actor.name,
+      authorName: isPilotPersonaAccountant ? `${actor.name || actor.email} (Kế toán Pilot)` : actor.name,
       authorRole: actor.staffRole,
+      ...(isPilotPersonaAccountant ? { pilotPersona: 'accountant', emailSuppressed: true } : {}),
       readBy: [actor.email],
       createdAt: nowIso
     };
@@ -412,7 +460,7 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
     const notificationsCreated = [];
     const salesEmail = String(order.salesEmail || '').trim().toLowerCase();
     const commentLink = `/KLV?order=${encodeURIComponent(orderCode)}&comment=${encodeURIComponent(commentId)}`;
-    if (salesEmail && salesEmail !== actor.email) {
+    if (salesEmail && (isPilotPersonaAccountant || salesEmail !== actor.email)) {
       const nSales = writeDeterministicNotificationInTx(tx, {
         dataEnv,
         eventId: commentId,
@@ -425,7 +473,7 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
         orderCode,
         commentId,
         title: `Bình luận mới · ${orderCode}`,
-        message: `${actor.name || actor.email}: ${text.slice(0, 140)}`,
+        message: `${commentDoc.authorName || actor.email}: ${text.slice(0, 140)}`,
         linkUrl: commentLink,
         branchCode: order.branchCode || '',
         actor,
@@ -433,7 +481,7 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
       });
       if (nSales?.notificationId) notificationsCreated.push(nSales.notificationId);
     }
-    if (!actor.isStrictAccountant) {
+    if (!actor.isStrictAccountant && !isPilotPersonaAccountant) {
       const nAcc = writeDeterministicNotificationInTx(tx, {
         dataEnv,
         eventId: commentId,
@@ -460,7 +508,14 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
       entityType: 'order_comment',
       entityId: commentId,
       dataEnv,
-      detail: { orderCode, commentId, itemId, isLocked: order.isLocked === true }
+      detail: {
+        orderCode,
+        commentId,
+        itemId,
+        isLocked: order.isLocked === true,
+        pilotPersonaComment: isPilotPersonaAccountant,
+        emailSent: false
+      }
     });
 
     return {
@@ -468,6 +523,8 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
       orderCode,
       editRequestState: String(order.editRequestState || '').toLowerCase(),
       isLocked: order.isLocked === true,
+      emailSent: false,
+      pilotPersonaComment: isPilotPersonaAccountant,
       notificationsCreated
     };
   }, { fetcher });
@@ -476,30 +533,19 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
 }
 
 async function handleUpdateEditRequest(env, saToken, actor, body, config, fetcher, corsHeaders) {
-  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {
+    const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+    if (roBlock) return roBlock;
     return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
   }
   const nextState = String(body?.state || '').trim().toLowerCase();
   if (!['open', 'submitted_recheck', 'resolved'].includes(nextState)) {
+    const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+    if (roBlock) return roBlock;
     return jsonResponse(
       { ok: false, error: 'INVALID_EDIT_REQUEST_STATE', message: 'Trạng thái hợp lệ: open, submitted_recheck, resolved.' },
       400,
-      corsHeaders
-    );
-  }
-
-  // Strict RBAC Gate: ONLY isStrictAccountant (canResolveAccountingEditRequest === true) can open or resolve 'Cần sửa'
-  if ((nextState === 'open' || nextState === 'resolved') && !canActorManageAccountingEditRequest(actor)) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: 'ACCOUNTANT_ONLY_EDIT_REQUEST',
-        message: 'Chỉ Kế toán mới có quyền mở, trả lại hoặc bấm Đã xử lý cho yêu cầu Cần sửa nghiệp vụ kế toán.'
-      },
-      403,
       corsHeaders
     );
   }
@@ -512,9 +558,44 @@ async function handleUpdateEditRequest(env, saToken, actor, body, config, fetche
     const snapMap = await tx.batchGet([orderName]);
     const existing = snapMap.get(orderName);
     if (!existing?.exists || !existing.data) {
+      const guardMissing = assertPilotCommentPersonaMutationAllowed({
+        actor,
+        activeDataEnv: config.activeDataEnv,
+        order: null,
+        corsHeaders
+      });
+      if (!guardMissing.allowed && guardMissing.error === 'PERSONA_PREVIEW_READ_ONLY') {
+        throw Object.assign(
+          new Error('Chế độ xem thử vai trò chỉ cho phép thao tác trao đổi trên đơn hàng Pilot.'),
+          { status: 403, code: 'PERSONA_PREVIEW_READ_ONLY', reason: 'PERSONA_PREVIEW_READ_ONLY' }
+        );
+      }
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const order = { orderCode, ...existing.data };
+    const personaCheck = assertPilotCommentPersonaMutationAllowed({
+      actor,
+      activeDataEnv: config.activeDataEnv,
+      order,
+      corsHeaders
+    });
+    if (!personaCheck.allowed) {
+      throw Object.assign(
+        new Error('Chế độ xem thử vai trò chỉ cho phép thao tác trao đổi trên đơn hàng Pilot.'),
+        { status: personaCheck.status || 403, code: personaCheck.error, reason: personaCheck.error }
+      );
+    }
+
+    // Strict RBAC Gate: ONLY isStrictAccountant OR verified Pilot Accountant Persona on Pilot order can open/resolve 'Cần sửa'
+    if (
+      (nextState === 'open' || nextState === 'resolved')
+      && !canActorManageAccountingEditRequest(actor, { activeDataEnv: config.activeDataEnv, order })
+    ) {
+      throw Object.assign(
+        new Error('Chỉ Kế toán mới có quyền mở, trả lại hoặc bấm Đã xử lý cho yêu cầu Cần sửa nghiệp vụ kế toán.'),
+        { status: 403, code: 'ACCOUNTANT_ONLY_EDIT_REQUEST' }
+      );
+    }
     const allowDeleted = Boolean(actor.isSuperAdmin || actor.isAccountant);
     if ((order.status === 'deleted' || order.isDeleted === true) && !allowDeleted) {
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
@@ -1078,11 +1159,23 @@ export async function onRequestPost(context) {
   }
 
   if (COMMENT_MUTATION_ACTIONS.has(action)) {
-    const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
-    if (roBlock) return roBlock;
+    const mayAllowPilotAccountant = PILOT_ACCOUNTANT_COMMENT_ACTIONS.has(action)
+      && auth.actor?.pilotPersonaActive === 'accountant';
+    if (!mayAllowPilotAccountant) {
+      const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
+      if (roBlock) return roBlock;
+    }
   }
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+    if (
+      PILOT_ACCOUNTANT_COMMENT_ACTIONS.has(action)
+      && auth.actor?.pilotPersonaActive === 'accountant'
+      && config.activeDataEnv !== 'pilot'
+    ) {
+      const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
+      if (roBlock) return roBlock;
+    }
     if (action === 'list') {
       return await handleListComments(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
@@ -1111,7 +1204,12 @@ export async function onRequestPost(context) {
   } catch (err) {
     const status = Number(err?.status) || 500;
     return jsonResponse(
-      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
+      {
+        ok: false,
+        error: err?.code || err?.message || 'INTERNAL_ERROR',
+        ...(err?.reason ? { reason: err.reason } : {}),
+        message: err?.message || 'INTERNAL_ERROR'
+      },
       status >= 400 && status < 600 ? status : 500,
       corsHeaders
     );

@@ -24,6 +24,7 @@ import {
   OPS_LOYALTY_STATES,
   OPS_ORDER_TYPES,
   OPS_SERVICE_TYPES,
+  CTV_REQUEST_CATEGORIES,
   DEFAULT_ROOM_BED_TYPE,
   cleanOpsDocId,
   sanitizeOpsText,
@@ -31,6 +32,8 @@ import {
   normalizeBedType,
   normalizeChildAgesText,
   normalizeCustomerTypeV6812,
+  normalizeCtvRequestCategory,
+  normalizeBackfillReferenceDate,
   prefixForOrderType,
   isValidInternalOrderCode,
   diffIsoNights,
@@ -53,6 +56,12 @@ import {
   computeActiveOrderMetricsForReporting,
   computeLockCommissionCombo
 } from '../_lib/opsSchema.js';
+import {
+  isCtvRequestVisibleToSales,
+  isOrderHasCodeUnreturned,
+  stampImmutableBookingDate,
+  computeOrderCodeReturnState
+} from '../_lib/opsPolicyGuards.js';
 import {
   ACCOUNT_GROUP_BITS,
   normalizeAccountGroup
@@ -790,10 +799,13 @@ function parseBookingDateInput(rawValue) {
   return { ok: true, value: s };
 }
 
-function resolveCreateBookingDate(rawValue) {
-  const parsed = parseBookingDateInput(rawValue);
-  if (!parsed.ok) return { ok: false, value: '' };
-  return { ok: true, value: parsed.value || getVnDateParts(Date.now()).isoDate };
+function resolveCreateBookingDate(rawValue, nowMs = Date.now()) {
+  if (rawValue !== undefined && rawValue !== null && String(rawValue).trim() !== '') {
+    const parsed = parseBookingDateInput(rawValue);
+    if (!parsed.ok) return { ok: false, value: '', stamp: null };
+  }
+  const stamp = stampImmutableBookingDate(nowMs);
+  return { ok: true, value: stamp.bookingDate, stamp };
 }
 
 function invalidBookingDateResponse(corsHeaders) {
@@ -802,6 +814,65 @@ function invalidBookingDateResponse(corsHeaders) {
     400,
     corsHeaders
   );
+}
+
+function validateItemsRoomsCountOrError(items = [], corsHeaders = {}) {
+  const list = Array.isArray(items) ? items : [];
+  for (let idx = 0; idx < list.length; idx += 1) {
+    const it = list[idx];
+    if (!it || typeof it !== 'object') continue;
+    const svcType = normalizeServiceType(it.serviceType, 'hotel');
+    if (it.roomsCount !== undefined && it.roomsCount !== null && it.roomsCount !== '') {
+      const n = Number(it.roomsCount);
+      if (!Number.isInteger(n) || n <= 0) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'INVALID_ROOMS_COUNT',
+            message: 'Số phòng phải là số nguyên dương lớn hơn 0.'
+          },
+          400,
+          corsHeaders
+        );
+      }
+    }
+    if (svcType === 'hotel' && Array.isArray(it.roomLines) && it.roomLines.length > 0) {
+      let totalRoomQty = 0;
+      for (const rl of it.roomLines) {
+        if (!rl || typeof rl !== 'object') continue;
+        const rawQty = rl.qty !== undefined ? rl.qty : rl.rooms;
+        if (rawQty !== undefined && rawQty !== null && rawQty !== '') {
+          const q = Number(rawQty);
+          if (!Number.isInteger(q) || q <= 0) {
+            return jsonResponse(
+              {
+                ok: false,
+                error: 'INVALID_ROOMS_COUNT',
+                message: 'Số lượng phòng trên từng hạng phòng phải là số nguyên dương lớn hơn 0.'
+              },
+              400,
+              corsHeaders
+            );
+          }
+          totalRoomQty += q;
+        } else {
+          totalRoomQty += 1;
+        }
+      }
+      if (totalRoomQty <= 0) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'INVALID_ROOMS_COUNT',
+            message: 'Tổng số phòng khách sạn phải lớn hơn 0.'
+          },
+          400,
+          corsHeaders
+        );
+      }
+    }
+  }
+  return null;
 }
 
 const CHILD_AGES_RAW_MAX = 240;
@@ -1074,6 +1145,10 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     ? String(orderBase.createdDateVn).slice(0, 10)
     : (Number.isFinite(createdTs) ? getVnDateParts(createdTs).isoDate : '');
 
+  const codeReturnState = computeOrderCodeReturnState(items, {
+    prevOrder: orderBase
+  });
+
   const mergedOrder = {
     ...orderBase,
     status,
@@ -1086,6 +1161,11 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
       120
     ),
     primarySupplierCodeRef: sanitizeOpsText(supplierCodes[0] || '', 24),
+    codedItemsCount: codeReturnState.codedItemsCount,
+    unreturnedCodeItemsCount: codeReturnState.unreturnedCodeItemsCount,
+    codeReturnedToCustomer: codeReturnState.codeReturnedToCustomer,
+    ...(codeReturnState.codeReturnedAt ? { codeReturnedAt: codeReturnState.codeReturnedAt } : {}),
+    ...(codeReturnState.codeReturnedBy ? { codeReturnedBy: codeReturnState.codeReturnedBy } : {}),
     checkIn: activeHotelCheckIns[0] || checkIns[0] || cancelledHotelCheckIns[0] || normalizeIsoDate(orderBase.checkIn) || '',
     checkOut: resolvedCheckOut,
     activeHotelCheckIns,
@@ -1291,6 +1371,7 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
   const checkOutFrom = normalizeIsoDate(body?.checkOutFrom || '');
   const checkOutTo = normalizeIsoDate(body?.checkOutTo || '');
   const accountGroups = normalizeRequestedAccountGroups(body);
+  const todoFilter = String(body?.todoFilter || '').trim().toLowerCase();
   const salesEmailFilter = (actor.isSuperAdmin || actor.isAccountant || actor.isManager || actor.canViewAllBranches)
     ? normalizeEmail(body?.salesEmail || '')
     : '';
@@ -1314,6 +1395,7 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
       if (!canActorViewOrder(actor, o, { allowDeleted: allowIncludeDeleted, staffBranchByEmail })) return false;
       if (orderTypeFilter && o.orderType !== orderTypeFilter) return false;
       if (statusList.length > 0 && !statusList.includes(String(o.status || '').toLowerCase())) return false;
+      if (todoFilter === 'has_code_unreturned' && !isOrderHasCodeUnreturned(o)) return false;
       if (salesEmailFilter && String(o.salesEmail || '').toLowerCase() !== salesEmailFilter) return false;
       if (branchFilter) {
         const ordBr = foldVi(String(o.branch || '').replace(/^VP\s+/i, ''));
@@ -1472,7 +1554,7 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
   }, 200, corsHeaders);
 }
 
-async function handleCreateQuick(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleCreateQuick(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   // Never auto-replace guestRepName with ctvName
   const guestRepName = sanitizeOpsText(body?.guestRepName || body?.customer?.defaultGuestRepName || '', 120);
@@ -1493,9 +1575,11 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
     );
   }
 
-  const quickBookingDate = resolveCreateBookingDate(body?.bookingDate);
+  const quickBookingDate = resolveCreateBookingDate(body?.bookingDate, nowMs);
   if (!quickBookingDate.ok) return invalidBookingDateResponse(corsHeaders);
-  const bookingDate = quickBookingDate.value;
+  const bookingDateStamp = quickBookingDate.stamp;
+  const bookingDate = bookingDateStamp.bookingDate;
+  const backfillReferenceDate = normalizeBackfillReferenceDate(body?.backfillReferenceDate || '');
 
   let rawItemsInput = [];
   if (Array.isArray(body?.items) && body.items.length > 0) {
@@ -1533,6 +1617,9 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
     }];
   }
 
+  const roomsErr = validateItemsRoomsCountOrError(rawItemsInput, corsHeaders);
+  if (roomsErr) return roomsErr;
+
   const orderType = normalizeOrderType(body?.orderType, rawItemsInput);
   const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || '', 96);
   const idemDocId = cleanIdemKey ? cleanOpsDocId(`${dataEnv}_${cleanIdemKey}`, 120) : '';
@@ -1543,7 +1630,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
   const ctvUnidentified = Boolean(body?.ctvUnidentified === true);
   const allowReuseQuoteCode = Boolean(body?.allowReuseQuoteCode === true);
   const quoteIdxDocId = sourceQuoteCode ? buildLookupIndexDocId('bg', sourceQuoteCode) : '';
-  const nowIso = new Date().toISOString();
+  const nowIso = bookingDateStamp.bookedAt;
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
     const supplierCodes = Array.from(new Set(
@@ -1614,7 +1701,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
 
     const orderCode = requestedCode || (
       orderType === OPS_ORDER_TYPES.BOOKING
-        ? await allocateBookingOrderCodeInTx(tx, env, dataEnv)
+        ? await allocateBookingOrderCodeInTx(tx, env, dataEnv, nowMs)
         : await nextOpsCounterInTx(tx, env, dataEnv, prefixForOrderType(orderType))
     );
 
@@ -1664,6 +1751,10 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       tourGroupName: sanitizeOpsText(body?.tourGroupName || '', 120),
       internalNote: sanitizeOpsText(body?.internalNote || '', 1200),
       bookingDate,
+      bookedDate: bookingDateStamp.bookedDate,
+      bookedAt: bookingDateStamp.bookedAt,
+      bookedDateTimeVn: bookingDateStamp.bookedDateTimeVn,
+      ...(backfillReferenceDate ? { backfillReferenceDate } : {}),
       sourceCtvRequestId: cleanOpsDocId(body?.sourceCtvRequestId || '', 128),
       canonicalLoyaltyKey: buildCanonicalLoyaltyKey(body?.sourceCtvRequestId || '', orderCode),
       loyaltySyncState: OPS_LOYALTY_STATES.NONE,
@@ -1748,7 +1839,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
   }, txOut.idempotent ? 200 : 201, corsHeaders);
 }
 
-async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
 
@@ -1784,6 +1875,9 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
     );
   }
 
+  const roomsErr = validateItemsRoomsCountOrError(rawItemsInput, corsHeaders);
+  if (roomsErr) return roomsErr;
+
   const requestedCode = header.orderCode ? cleanOpsDocId(header.orderCode, 32).toUpperCase() : '';
   if (requestedCode && !isValidInternalOrderCode(requestedCode)) {
     return jsonResponse(
@@ -1793,9 +1887,11 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
     );
   }
 
-  const detailedBookingDate = resolveCreateBookingDate(header.bookingDate);
+  const detailedBookingDate = resolveCreateBookingDate(header.bookingDate, nowMs);
   if (!detailedBookingDate.ok) return invalidBookingDateResponse(corsHeaders);
-  const bookingDate = detailedBookingDate.value;
+  const bookingDateStamp = detailedBookingDate.stamp;
+  const bookingDate = bookingDateStamp.bookingDate;
+  const backfillReferenceDate = normalizeBackfillReferenceDate(header.backfillReferenceDate || '');
 
   const orderType = normalizeOrderType(header.orderType, rawItemsInput);
   const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || orderIn?.idempotencyKey || '', 96);
@@ -1807,7 +1903,7 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
   const ctvUnidentified = Boolean(header.ctvUnidentified === true);
   const allowReuseQuoteCode = Boolean(header.allowReuseQuoteCode === true || body?.allowReuseQuoteCode === true);
   const quoteIdxDocId = sourceQuoteCode ? buildLookupIndexDocId('bg', sourceQuoteCode) : '';
-  const nowIso = new Date().toISOString();
+  const nowIso = bookingDateStamp.bookedAt;
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
     const supplierCodes = Array.from(new Set(
@@ -1878,7 +1974,7 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
 
     const orderCode = requestedCode || (
       orderType === OPS_ORDER_TYPES.BOOKING
-        ? await allocateBookingOrderCodeInTx(tx, env, dataEnv)
+        ? await allocateBookingOrderCodeInTx(tx, env, dataEnv, nowMs)
         : await nextOpsCounterInTx(tx, env, dataEnv, prefixForOrderType(orderType))
     );
 
@@ -1966,6 +2062,10 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       cancelHistory: [],
       hasPendingCancelRequest: false,
       bookingDate,
+      bookedDate: bookingDateStamp.bookedDate,
+      bookedAt: bookingDateStamp.bookedAt,
+      bookedDateTimeVn: bookingDateStamp.bookedDateTimeVn,
+      ...(backfillReferenceDate ? { backfillReferenceDate } : {}),
       createdVia: 'create_detailed',
       createdBy: actor.email,
       createdByName: actor.name,
@@ -2073,13 +2173,32 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
       nextBase.guestRepName = cleaned;
     }
     if (patch.guestPhone !== undefined) nextBase.guestPhone = normalizeVnPhone(patch.guestPhone);
-    // v6.8.20 (#6*): 3-state -- only an explicit bookingDate key changes it; NEVER auto-fill today on legacy orders
+    // v6.8.33 (#15): bookingDate is strictly IMMUTABLE after creation; reject modification attempts
+    // and separate backfillReferenceDate so commission/reporting period is never altered.
     if (Object.prototype.hasOwnProperty.call(patch, 'bookingDate')) {
-      const bd = parseBookingDateInput(patch.bookingDate);
-      if (!bd.ok) {
-        throw Object.assign(new Error('INVALID_BOOKING_DATE'), { status: 400, code: 'INVALID_BOOKING_DATE' });
+      const requestedBd = String(patch.bookingDate ?? '').trim();
+      const existingBd = String(cur.bookingDate ?? '').trim();
+      if (requestedBd !== existingBd) {
+        throw Object.assign(
+          new Error('Ngày đặt (bookingDate) được khóa cố định theo thời điểm tạo đơn trên máy chủ và không được chỉnh sửa. Nếu cần ghi chú ngày phát sinh cũ, vui lòng dùng trường backfillReferenceDate.'),
+          { status: 400, code: 'BOOKING_DATE_IMMUTABLE' }
+        );
       }
-      nextBase.bookingDate = bd.value;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'backfillReferenceDate')) {
+      const rawRef = String(patch.backfillReferenceDate ?? '').trim();
+      if (!rawRef) {
+        nextBase.backfillReferenceDate = '';
+      } else {
+        const parsedRef = parseBookingDateInput(rawRef);
+        if (!parsedRef.ok) {
+          throw Object.assign(
+            new Error('Ngày tham chiếu nhập bù (backfillReferenceDate) phải đúng định dạng YYYY-MM-DD.'),
+            { status: 400, code: 'INVALID_BACKFILL_REFERENCE_DATE' }
+          );
+        }
+        nextBase.backfillReferenceDate = parsedRef.value;
+      }
     }
     // v6.8.23 (#14): NEVER overwrite createdAt or createdDateVn on update; NEVER substitute createdDateVn for bookingDate
     if (cur.createdAt) nextBase.createdAt = cur.createdAt;
@@ -2172,6 +2291,8 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
   if (!rawItem) {
     return jsonResponse({ ok: false, error: 'ITEM_PAYLOAD_REQUIRED' }, 400, corsHeaders);
   }
+  const roomsErr = validateItemsRoomsCountOrError([rawItem], corsHeaders);
+  if (roomsErr) return roomsErr;
   const nowIso = new Date().toISOString();
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -3618,7 +3739,37 @@ async function handleUnlockOrderInOrders(env, saToken, actor, body, fetcher, cor
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
 }
 
-async function handleConvertCtvRequest(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function resolveCtvRequestDocInTx(tx, env, dataEnv, requestId) {
+  const cleanId = cleanOpsDocId(requestId || '', 128);
+  if (!cleanId) return { exists: false, sourceCollection: '', docData: null };
+  if (dataEnv === 'pilot') {
+    const pilotName = fsDocName(env, OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, cleanId);
+    const liveName = fsDocName(env, 'portal_orders', cleanId);
+    const snapMap = await tx.batchGet([pilotName, liveName]);
+    const pilotSnap = snapMap.get(pilotName);
+    if (pilotSnap?.exists && pilotSnap.data) {
+      return { exists: true, sourceCollection: OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, docData: pilotSnap.data };
+    }
+    const liveSnap = snapMap.get(liveName);
+    if (liveSnap?.exists && liveSnap.data) {
+      return { exists: true, sourceCollection: 'portal_orders', docData: liveSnap.data };
+    }
+    return { exists: false, sourceCollection: '', docData: null };
+  }
+  const liveName = fsDocName(env, 'portal_orders', cleanId);
+  const snapMap = await tx.batchGet([liveName]);
+  const liveSnap = snapMap.get(liveName);
+  if (!liveSnap?.exists || !liveSnap.data) {
+    return { exists: false, sourceCollection: '', docData: null };
+  }
+  const d = liveSnap.data;
+  if (d.dataEnv === 'pilot' || d.isPilotTest === true) {
+    return { exists: false, sourceCollection: '', docData: null };
+  }
+  return { exists: true, sourceCollection: 'portal_orders', docData: d };
+}
+
+async function handleConvertCtvRequest(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   const requestId = cleanOpsDocId(body?.requestId || body?.sourceCtvRequestId || '', 128);
   if (!requestId) {
@@ -3636,18 +3787,26 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
   }
   const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || '', 96);
   const idemDocId = cleanIdemKey ? cleanOpsDocId(`${dataEnv}_${cleanIdemKey}`, 120) : '';
-  const nowIso = new Date().toISOString();
+  const bookingDateStamp = stampImmutableBookingDate(nowMs);
+  const bookingDate = bookingDateStamp.bookingDate;
+  const backfillReferenceDate = normalizeBackfillReferenceDate(body?.backfillReferenceDate || '');
+  const nowIso = bookingDateStamp.bookedAt;
+  const pilotLockDocId = buildPilotClaimLockDocId(requestId);
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
-    const reqDocName = fsDocName(env, 'portal_orders', requestId);
+    const resolvedReq = await resolveCtvRequestDocInTx(tx, env, dataEnv, requestId);
     const bodyVoucherId = cleanOpsDocId(body?.voucherGrantId || body?.voucherId || '', 128);
-    const toRead = [reqDocName];
+    const toRead = [];
     if (bodyVoucherId) toRead.push(fsDocName(env, 'voucher_grants', bodyVoucherId));
     if (requestedCode) toRead.push(fsDocName(env, OPS_COLLECTIONS.ORDERS, requestedCode));
     const idemDocName = idemDocId ? fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, idemDocId) : '';
     if (idemDocName) toRead.push(idemDocName);
+    const pilotLockDocName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, pilotLockDocId);
+    if (dataEnv === 'pilot' && resolvedReq.sourceCollection === 'portal_orders') {
+      toRead.push(pilotLockDocName);
+    }
 
-    const snapMap = await tx.batchGet(toRead);
+    const snapMap = toRead.length ? await tx.batchGet(toRead) : new Map();
 
     if (idemDocName) {
       const idemSnap = snapMap.get(idemDocName);
@@ -3669,25 +3828,61 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       }
     }
 
-    const reqSnap = snapMap.get(reqDocName);
-    if (!reqSnap?.exists || !reqSnap.data) {
+    if (!resolvedReq.exists || !resolvedReq.docData) {
       throw Object.assign(new Error('CTV_REQUEST_NOT_FOUND'), { status: 404, code: 'CTV_REQUEST_NOT_FOUND' });
     }
-    const ctvReq = reqSnap.data;
+    const ctvReq = resolvedReq.docData;
 
-    if (dataEnv === 'live' && ctvReq.linkedOpsOrderCode) {
-      const existingCode = String(ctvReq.linkedOpsOrderCode).trim().toUpperCase();
-      const existingMap = await tx.batchGet([fsDocName(env, OPS_COLLECTIONS.ORDERS, existingCode)]);
-      const existingOrd = existingMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, existingCode))?.data || null;
-      return {
-        idempotent: true,
-        alreadyConverted: true,
-        dataEnv,
-        pilotIsolated: false,
-        orderCode: existingCode,
-        order: existingOrd,
-        items: []
-      };
+    // Shared atomic lock across claim_ctv_request <-> convert_ctv_request (prevents 2 Sales creating 2 TIMESBK)
+    const pilotLockData = (dataEnv === 'pilot' && resolvedReq.sourceCollection === 'portal_orders')
+      ? (snapMap.get(pilotLockDocName)?.data || null)
+      : null;
+    const lockedOrderCode = String(
+      pilotLockData?.linkedOpsOrderCode
+      || ctvReq.linkedOpsOrderCode
+      || ''
+    ).trim().toUpperCase();
+    const lockedClaimedBy = normalizeEmail(
+      pilotLockData?.claimedBySalesEmail
+      || ctvReq.claimedBySalesEmail
+      || ctvReq.linkedOpsBy
+      || ''
+    );
+    if (lockedOrderCode || lockedClaimedBy) {
+      if (dataEnv === 'live' && ctvReq.linkedOpsOrderCode && body?.strictConflictOnDuplicate !== true && !lockedClaimedBy) {
+        const existingCode = String(ctvReq.linkedOpsOrderCode).trim().toUpperCase();
+        const existingMap = await tx.batchGet([fsDocName(env, OPS_COLLECTIONS.ORDERS, existingCode)]);
+        const existingOrd = existingMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, existingCode))?.data || null;
+        return {
+          idempotent: true,
+          alreadyConverted: true,
+          dataEnv,
+          pilotIsolated: false,
+          orderCode: existingCode,
+          order: existingOrd,
+          items: []
+        };
+      }
+      throw Object.assign(
+        new Error(`Yêu cầu này đã được Sales (${lockedClaimedBy || 'khác'}) tiếp nhận${lockedOrderCode ? ` (${lockedOrderCode})` : ''}.`),
+        {
+          status: 409,
+          code: 'ALREADY_CLAIMED_BY_SALES',
+          extra: {
+            linkedOpsOrderCode: lockedOrderCode,
+            claimedBySalesEmail: lockedClaimedBy
+          }
+        }
+      );
+    }
+
+    // Lock #18.2: ROOM_INQUIRY MUST NEVER be silently converted into CONFIRM_BOOKING
+    const reqKind = resolveCtvRequestKind(ctvReq);
+    if (reqKind === 'ROOM_INQUIRY' && body?.forceConvertInquiry !== true) {
+      throw Object.assign(
+        new Error('Yêu cầu hỏi phòng (ROOM_INQUIRY) chỉ xử lý phản hồi kiểm phòng, không tự chuyển thành đơn Chốt phòng.'),
+        { status: 400, code: 'INQUIRY_CANNOT_BE_CONVERTED_AS_ORDER' }
+      );
     }
 
     if (requestedCode && snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, requestedCode))?.exists) {
@@ -3714,30 +3909,19 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       }
     }
 
-    const rawItemsInput = Array.isArray(body?.items) && body.items.length > 0
-      ? body.items
-      : (body?.item && typeof body.item === 'object'
-        ? [body.item]
-        : [{
-            serviceType: body?.serviceType || 'hotel',
-            supplierCode: body?.supplierCode || '',
-            supplierName: body?.supplierName || ctvReq.hotelName || 'Khach san',
-            title: body?.title || ctvReq.hotelName || 'Dich vu tu yeu cau CTV',
-            checkIn: body?.checkIn || ctvReq.checkIn || '',
-            checkOut: body?.checkOut || ctvReq.checkOut || '',
-            roomsCount: body?.roomsCount || ctvReq.roomsCount || 1,
-            roomLines: body?.roomLines,
-            surcharges: body?.surcharges,
-            netAmount: body?.netAmount,
-            unitNet: body?.unitNet,
-            bookingEmailOverride: body?.bookingEmailOverride || '',
-            supplierNote: body?.supplierNote || ctvReq.summary || ''
-          }]);
+    const rawItemsInput = buildDefaultItemsFromCtvRequest(ctvReq, body);
+    const roomsErr = validateItemsRoomsCountOrError(rawItemsInput, corsHeaders);
+    if (roomsErr) {
+      throw Object.assign(new Error('Số phòng phải là số nguyên dương lớn hơn 0.'), {
+        status: 400,
+        code: 'INVALID_ROOMS_COUNT'
+      });
+    }
 
     const orderType = normalizeOrderType(body?.orderType, rawItemsInput);
     const orderCode = requestedCode || (
       orderType === OPS_ORDER_TYPES.BOOKING
-        ? await allocateBookingOrderCodeInTx(tx, env, dataEnv)
+        ? await allocateBookingOrderCodeInTx(tx, env, dataEnv, nowMs)
         : await nextOpsCounterInTx(tx, env, dataEnv, prefixForOrderType(orderType))
     );
     const canonicalLoyaltyKey = buildCanonicalLoyaltyKey(requestId, orderCode);
@@ -3757,6 +3941,8 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
     const salesName = sanitizeOpsText(body?.salesName || ctvReq.assignedSalesName || actor.name, 80);
     const branch = sanitizeOpsText(body?.branch || actor.branch || 'Đà Nẵng', 40);
     const branchCode = formatCanonicalBranchCode(body?.branchCode || branch || actor.branchCode || '');
+    const preservedCheckIn = normalizeIsoDate(body?.checkIn || ctvReq.checkIn || ctvReq.fromDate || normalizedItems[0]?.checkIn || '');
+    const preservedCheckOut = normalizeIsoDate(body?.checkOut || ctvReq.checkOut || ctvReq.toDate || normalizedItems[0]?.checkOut || '');
 
     const baseOrder = {
       orderCode,
@@ -3775,12 +3961,20 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       salesStaffId: sanitizeOpsText(body?.salesStaffId || (salesEmail === actor.email ? actor.staffId : ''), 16).toUpperCase(),
       branch,
       branchCode,
+      checkIn: preservedCheckIn,
+      checkOut: preservedCheckOut,
+      bookingDate,
+      bookedDate: bookingDateStamp.bookedDate,
+      bookedAt: bookingDateStamp.bookedAt,
+      bookedDateTimeVn: bookingDateStamp.bookedDateTimeVn,
+      ...(backfillReferenceDate ? { backfillReferenceDate } : {}),
       totalReceivable: Math.max(0, Math.round(Number(body?.totalReceivable ?? ctvReq.totalReceivable ?? 0) || 0)),
       actualReceived: Math.max(0, Math.round(Number(body?.actualReceived ?? 0) || 0)),
       actualPaid: 0,
       allotmentTag: sanitizeOpsText(body?.allotmentTag || '', 40),
       internalNote: sanitizeOpsText(body?.internalNote || ctvReq.summary || '', 1200),
       sourceCtvRequestId: requestId,
+      sourceRequestCollection: resolvedReq.sourceCollection,
       canonicalLoyaltyKey,
       voucherGrantId,
       loyaltySyncState: OPS_LOYALTY_STATES.NONE,
@@ -3794,6 +3988,7 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       ...(dataEnv === 'pilot' ? {
         pilotSimulatedLink: {
           sourceCtvRequestId: requestId,
+          sourceCollection: resolvedReq.sourceCollection,
           voucherGrantId,
           voucherSimulatedStatus: voucherGrantId ? 'Da dung (mo phong Pilot)' : '',
           livePortalTouched: false,
@@ -3826,17 +4021,55 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       });
     }
 
-    // 3-Layer Pilot Firewall:
-    // - In 'pilot': NEVER write back to live portal_orders or voucher_grants.
-    // - In 'live': link ONLY safe non-financial fields (NEVER totalNet/orderProfit/uncFiles).
-    if (dataEnv === 'live') {
+    // 3-Layer Pilot Firewall + Shared Atomic Lock:
+    if (resolvedReq.sourceCollection === OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS) {
+      tx.set(OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, {
+        ...ctvReq,
+        linkedOpsOrderCode: orderCode,
+        linkedOpsOrderAt: nowIso,
+        linkedOpsBy: actor.email,
+        claimedBySalesEmail: actor.email,
+        claimedBySalesName: actor.name,
+        claimedAt: nowIso,
+        status: 'Đang xử lý',
+        updatedAt: nowIso
+      });
+    } else if (dataEnv === 'pilot') {
+      tx.set(OPS_COLLECTIONS.IDEMPOTENCY, pilotLockDocId, {
+        lockId: pilotLockDocId,
+        requestId,
+        dataEnv: 'pilot',
+        action: 'convert_ctv_request',
+        linkedOpsOrderCode: orderCode,
+        claimedBySalesEmail: actor.email,
+        claimedBySalesName: actor.name,
+        claimedAt: nowIso,
+        status: 'Đang xử lý',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+    } else if (dataEnv === 'live') {
       tx.set('portal_orders', requestId, {
         linkedOpsOrderCode: orderCode,
         linkedOpsOrderAt: nowIso,
         linkedOpsBy: actor.email,
+        claimedBySalesEmail: actor.email,
+        claimedBySalesName: actor.name,
+        claimedAt: nowIso,
         status: ctvReq.status === 'Mới nhận' ? 'Đang xử lý' : (ctvReq.status || 'Đang xử lý'),
         updatedAt: nowIso
-      }, { updateMask: ['linkedOpsOrderCode', 'linkedOpsOrderAt', 'linkedOpsBy', 'status', 'updatedAt'] });
+      }, {
+        updateMask: [
+          'linkedOpsOrderCode',
+          'linkedOpsOrderAt',
+          'linkedOpsBy',
+          'claimedBySalesEmail',
+          'claimedBySalesName',
+          'claimedAt',
+          'status',
+          'updatedAt'
+        ]
+      });
 
       if (voucherGrantId && voucherSnap?.exists) {
         tx.set('voucher_grants', voucherGrantId, {
@@ -3857,6 +4090,7 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       dataEnv,
       detail: {
         sourceCtvRequestId: requestId,
+        sourceCollection: resolvedReq.sourceCollection,
         canonicalLoyaltyKey,
         voucherGrantId,
         pilotIsolated: dataEnv === 'pilot'
@@ -3867,6 +4101,7 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       idempotent: false,
       dataEnv,
       pilotIsolated: dataEnv === 'pilot',
+      orderCode,
       order: stripActualPaidForActor(finalOrder, actor),
       items: computedItems
     };
@@ -4398,7 +4633,7 @@ function buildDefaultItemsFromCtvRequest(ctvReq = {}, body = {}) {
   }];
 }
 
-async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   const requestId = cleanOpsDocId(body?.requestId || body?.sourceCtvRequestId || '', 128);
   if (!requestId) {
@@ -4408,31 +4643,34 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
     enforcePilotFirewall(dataEnv, 'write_live_portal_orders');
   }
 
-  const nowIso = new Date().toISOString();
+  const bookingDateStamp = stampImmutableBookingDate(nowMs);
+  const bookingDate = bookingDateStamp.bookingDate;
+  const backfillReferenceDate = normalizeBackfillReferenceDate(body?.backfillReferenceDate || '');
+  const nowIso = bookingDateStamp.bookedAt;
   const pilotLockDocId = buildPilotClaimLockDocId(requestId);
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
-    const reqDocName = fsDocName(env, 'portal_orders', requestId);
-    const pilotLockDocName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, pilotLockDocId);
-    const toRead = [reqDocName];
-    if (dataEnv === 'pilot') toRead.push(pilotLockDocName);
-
-    const snapMap = await tx.batchGet(toRead);
-    const reqSnap = snapMap.get(reqDocName);
-    if (!reqSnap?.exists || !reqSnap.data) {
+    const resolvedReq = await resolveCtvRequestDocInTx(tx, env, dataEnv, requestId);
+    if (!resolvedReq.exists || !resolvedReq.docData) {
       throw Object.assign(new Error('CTV_REQUEST_NOT_FOUND'), { status: 404, code: 'CTV_REQUEST_NOT_FOUND' });
     }
-    const ctvReq = reqSnap.data;
+    const ctvReq = resolvedReq.docData;
+
+    const pilotLockDocName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, pilotLockDocId);
+    let pilotLockData = null;
+    if (dataEnv === 'pilot' && resolvedReq.sourceCollection === 'portal_orders') {
+      const lockMap = await tx.batchGet([pilotLockDocName]);
+      pilotLockData = lockMap.get(pilotLockDocName)?.data || null;
+    }
 
     // Atomic duplicate-claim guard on BOTH Pilot and Live (prevents 2 Sales creating 2 TIMESBK codes)
-    const pilotLockData = dataEnv === 'pilot' ? (snapMap.get(pilotLockDocName)?.data || null) : null;
     const existingOrderCode = String(
-      (dataEnv === 'pilot' ? pilotLockData?.linkedOpsOrderCode : '')
+      pilotLockData?.linkedOpsOrderCode
       || ctvReq.linkedOpsOrderCode
       || ''
     ).trim().toUpperCase();
     const existingClaimedBy = normalizeEmail(
-      (dataEnv === 'pilot' ? pilotLockData?.claimedBySalesEmail : '')
+      pilotLockData?.claimedBySalesEmail
       || ctvReq.claimedBySalesEmail
       || ctvReq.linkedOpsBy
       || ''
@@ -4460,6 +4698,13 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
     }
 
     const rawItemsInput = buildDefaultItemsFromCtvRequest(ctvReq, body);
+    const roomsErr = validateItemsRoomsCountOrError(rawItemsInput, corsHeaders);
+    if (roomsErr) {
+      throw Object.assign(new Error('Số phòng phải là số nguyên dương lớn hơn 0.'), {
+        status: 400,
+        code: 'INVALID_ROOMS_COUNT'
+      });
+    }
     const supplierCodes = Array.from(new Set(
       rawItemsInput.map((it) => cleanOpsDocId(it?.supplierCode || '', 40).toUpperCase()).filter(Boolean)
     ));
@@ -4479,7 +4724,7 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
 
     const orderType = normalizeOrderType(body?.orderType, rawItemsInput);
     const orderCode = orderType === OPS_ORDER_TYPES.BOOKING
-      ? await allocateBookingOrderCodeInTx(tx, env, dataEnv)
+      ? await allocateBookingOrderCodeInTx(tx, env, dataEnv, nowMs)
       : await nextOpsCounterInTx(tx, env, dataEnv, prefixForOrderType(orderType));
     const canonicalLoyaltyKey = buildCanonicalLoyaltyKey(requestId, orderCode);
 
@@ -4494,6 +4739,8 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
 
     const branch = sanitizeOpsText(body?.branch || actor.branch || 'Đà Nẵng', 40);
     const branchCode = formatCanonicalBranchCode(body?.branchCode || branch || actor.branchCode || '');
+    const preservedCheckIn = normalizeIsoDate(body?.checkIn || ctvReq.checkIn || ctvReq.fromDate || normalizedItems[0]?.checkIn || '');
+    const preservedCheckOut = normalizeIsoDate(body?.checkOut || ctvReq.checkOut || ctvReq.toDate || normalizedItems[0]?.checkOut || '');
     const totalReceivable = Math.max(
       0,
       Math.round(Number(body?.totalReceivable ?? ctvReq.baseCtvTotal ?? ctvReq.totalReceivable ?? 0) || 0)
@@ -4527,12 +4774,20 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
       claimedAt: nowIso,
       branch,
       branchCode,
+      checkIn: preservedCheckIn,
+      checkOut: preservedCheckOut,
+      bookingDate,
+      bookedDate: bookingDateStamp.bookedDate,
+      bookedAt: bookingDateStamp.bookedAt,
+      bookedDateTimeVn: bookingDateStamp.bookedDateTimeVn,
+      ...(backfillReferenceDate ? { backfillReferenceDate } : {}),
       totalReceivable,
       actualReceived: 0,
       actualPaid: 0,
       allotmentTag: sanitizeOpsText(body?.allotmentTag || '', 40),
       internalNote: sanitizeOpsText(body?.internalNote || ctvReq.summary || ctvReq.note || '', 1200),
       sourceCtvRequestId: requestId,
+      sourceRequestCollection: resolvedReq.sourceCollection,
       canonicalLoyaltyKey,
       loyaltySyncState: OPS_LOYALTY_STATES.NONE,
       loyaltyCycle: 1,
@@ -4545,6 +4800,7 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
       ...(dataEnv === 'pilot' ? {
         pilotSimulatedLink: {
           sourceCtvRequestId: requestId,
+          sourceCollection: resolvedReq.sourceCollection,
           pilotLockDocId,
           livePortalTouched: false
         }
@@ -4581,8 +4837,23 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
       });
     }
 
-    // Atomic claim lock: Live writes portal_orders; Pilot writes ops_idempotency lock (Pilot Firewall!)
-    if (dataEnv === 'live') {
+    // Atomic claim lock:
+    // - ops_pilot_ctv_requests: lock directly on pilot request doc
+    // - portal_orders on Pilot: lock on shared ops_idempotency doc (ZERO writes to live portal_orders!)
+    // - portal_orders on Live: lock directly on portal_orders
+    if (resolvedReq.sourceCollection === OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS) {
+      tx.set(OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, {
+        ...ctvReq,
+        linkedOpsOrderCode: orderCode,
+        linkedOpsOrderAt: nowIso,
+        linkedOpsBy: actor.email,
+        claimedBySalesEmail: actor.email,
+        claimedBySalesName: actor.name,
+        claimedAt: nowIso,
+        status: 'Đang xử lý',
+        updatedAt: nowIso
+      });
+    } else if (dataEnv === 'live') {
       tx.set('portal_orders', requestId, {
         linkedOpsOrderCode: orderCode,
         linkedOpsOrderAt: nowIso,
@@ -4628,6 +4899,7 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
       dataEnv,
       detail: {
         requestId,
+        sourceCollection: resolvedReq.sourceCollection,
         orderCode,
         sourceQuoteCode,
         firstItemId: computedItems[0]?.itemId || '',
@@ -4654,41 +4926,74 @@ async function handleListCtvRequests(env, saToken, actor, body, config, fetcher,
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const statusFilter = String(body?.statusFilter || body?.status || 'pending').trim().toLowerCase();
   const kindFilter = String(body?.requestKind || 'all').trim().toUpperCase();
-  const limit = Math.min(200, Math.max(1, Math.floor(Number(body?.limit) || 100)));
+  const rawCategory = String(body?.category || '').trim().toLowerCase();
+  const categoryFilter = rawCategory && rawCategory !== 'all'
+    ? normalizeCtvRequestCategory(rawCategory, '')
+    : '';
+  const includeSupport = Boolean(
+    body?.includeSupport === true
+    || categoryFilter === CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK
+    || rawCategory === 'all'
+  );
+  const limit = Math.min(500, Math.max(1, Math.floor(Number(body?.limit) || 200)));
 
-  const listed = await fsListCollection(env, saToken, 'portal_orders', { pageSize: 200 }, fetcher).catch(() => ({ docs: [] }));
-  const rawDocs = Array.isArray(listed?.docs) ? listed.docs : [];
+  // Strict environment isolation (0% Pilot <-> Live leakage):
+  // - Pilot reads ops_pilot_ctv_requests (plus optional support tickets tagged dataEnv='pilot')
+  // - Live reads portal_orders excluding pilot-tagged docs (plus optional support tickets tagged dataEnv='live')
+  const primaryCollection = dataEnv === 'pilot'
+    ? OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS
+    : 'portal_orders';
 
-  // On Pilot, overlay atomic claim & inquiry responses stored in ops_idempotency (1 single batchGet)
+  const [listedPrimary, listedSupport] = await Promise.all([
+    fsListCollection(env, saToken, primaryCollection, { pageSize: 300 }, fetcher).catch(() => ({ docs: [] })),
+    includeSupport
+      ? fsListCollection(env, saToken, 'portal_support_requests', { pageSize: 300 }, fetcher).catch(() => ({ docs: [] }))
+      : Promise.resolve({ docs: [] })
+  ]);
+
+  const rawDocs = (Array.isArray(listedPrimary?.docs) ? listedPrimary.docs : []).filter((doc) => {
+    const d = doc?.data && typeof doc.data === 'object' ? doc.data : {};
+    if (d.isDeleted === true) return false;
+    if (dataEnv === 'live') {
+      return d.dataEnv !== 'pilot' && d.isPilotTest !== true;
+    }
+    return !d.dataEnv || d.dataEnv === 'pilot' || d.isPilotTest === true;
+  });
+
+  // Sort newest first BEFORE chunked overlay batchGet (removes old slice(0, 50) truncation!)
+  rawDocs.sort((a, b) => String(b?.data?.createdAt || '').localeCompare(String(a?.data?.createdAt || '')));
+
+  // Overlay any Pilot idempotency locks/responses in chunks of 40 (no slice(0, 50) cutoff)
   const pilotOverlayMap = new Map();
   if (dataEnv === 'pilot' && rawDocs.length > 0) {
-    const idsToOverlay = rawDocs.slice(0, 50).map((d) => cleanOpsDocId(d?.id || '', 128)).filter(Boolean);
-    const overlayDocNames = [];
-    for (const rid of idsToOverlay) {
-      overlayDocNames.push(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotClaimLockDocId(rid)));
-      overlayDocNames.push(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotInquiryResponseDocId(rid)));
-    }
-    const oMap = overlayDocNames.length
-      ? await fsBatchGetDocs(env, saToken, overlayDocNames, null, fetcher).catch(() => new Map())
-      : new Map();
-    for (const rid of idsToOverlay) {
-      const claimSnap = oMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotClaimLockDocId(rid)));
-      const inqSnap = oMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotInquiryResponseDocId(rid)));
-      if (claimSnap?.exists || inqSnap?.exists) {
-        pilotOverlayMap.set(rid, {
-          claim: claimSnap?.exists ? claimSnap.data : null,
-          inquiry: inqSnap?.exists ? inqSnap.data : null
-        });
+    const allIds = rawDocs.map((d) => cleanOpsDocId(d?.id || '', 128)).filter(Boolean);
+    for (let i = 0; i < allIds.length; i += 40) {
+      const chunkIds = allIds.slice(i, i + 40);
+      const overlayDocNames = [];
+      for (const rid of chunkIds) {
+        overlayDocNames.push(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotClaimLockDocId(rid)));
+        overlayDocNames.push(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotInquiryResponseDocId(rid)));
+      }
+      const oMap = overlayDocNames.length
+        ? await fsBatchGetDocs(env, saToken, overlayDocNames, null, fetcher).catch(() => new Map())
+        : new Map();
+      for (const rid of chunkIds) {
+        const claimSnap = oMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotClaimLockDocId(rid)));
+        const inqSnap = oMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, buildPilotInquiryResponseDocId(rid)));
+        if (claimSnap?.exists || inqSnap?.exists) {
+          pilotOverlayMap.set(rid, {
+            claim: claimSnap?.exists ? claimSnap.data : null,
+            inquiry: inqSnap?.exists ? inqSnap.data : null
+          });
+        }
       }
     }
   }
 
-  const canSeeAll = Boolean(actor.isSuperAdmin || actor.isManager || actor.isOperator || actor.isAccountant || actor.canViewAllBranches);
-  const actorEmail = String(actor.email || '').trim().toLowerCase();
-
   let pendingCount = 0;
   let inquiryPendingCount = 0;
   let bookingPendingCount = 0;
+  let supportPendingCount = 0;
   const allVisible = [];
 
   for (const doc of rawDocs) {
@@ -4700,6 +5005,9 @@ async function handleListCtvRequests(env, saToken, actor, body, config, fetcher,
     const inqOv = overlay?.inquiry || null;
 
     const requestKind = resolveCtvRequestKind(d);
+    const category = normalizeCtvRequestCategory(
+      d.category || d.requestCategory || (requestKind === 'ROOM_INQUIRY' ? CTV_REQUEST_CATEGORIES.ROOM_INQUIRY : CTV_REQUEST_CATEGORIES.BOOKING_REQUEST)
+    );
     const linkedOpsOrderCode = String(claimOv?.linkedOpsOrderCode || d.linkedOpsOrderCode || '').trim().toUpperCase();
     const claimedBySalesEmail = normalizeEmail(claimOv?.claimedBySalesEmail || d.claimedBySalesEmail || d.linkedOpsBy || '');
     const claimedBySalesName = sanitizeOpsText(claimOv?.claimedBySalesName || d.claimedBySalesName || '', 80);
@@ -4718,12 +5026,16 @@ async function handleListCtvRequests(env, saToken, actor, body, config, fetcher,
     );
 
     const assignedSalesEmail = normalizeEmail(d.assignedSalesEmail || d.salesEmail || '');
-    if (!canSeeAll) {
-      const isMine = (assignedSalesEmail && assignedSalesEmail === actorEmail)
-        || (!assignedSalesEmail)
-        || (claimedBySalesEmail && claimedBySalesEmail === actorEmail)
-        || (inquiryRespondedBy && inquiryRespondedBy === actorEmail);
-      if (!isMine) continue;
+    const visibilityDoc = {
+      ...d,
+      assignedSalesEmail,
+      claimedBySalesEmail,
+      branchCode: d.branchCode || d.branch || ''
+    };
+    // Strict visibility guard (#17.3): normal Sales sees ONLY their own assigned/claimed requests
+    // (hides unassigned requests and hides requests claimed by another Sales).
+    if (!isCtvRequestVisibleToSales(visibilityDoc, actor)) {
+      continue;
     }
 
     const isCancelledOrClosed = status === 'Đã hủy' || status === 'Hoàn thành';
@@ -4739,7 +5051,11 @@ async function handleListCtvRequests(env, saToken, actor, body, config, fetcher,
 
     allVisible.push({
       requestId,
+      requestCode: sanitizeOpsText(d.requestCode || requestId, 40),
+      category,
+      requestCategory: category,
       requestKind,
+      dataEnv,
       status,
       isPending,
       quoteCode: cleanOpsDocId(d.quoteCode || d.sourceQuoteCode || '', 32).toUpperCase(),
@@ -4775,12 +5091,83 @@ async function handleListCtvRequests(env, saToken, actor, body, config, fetcher,
     });
   }
 
+  // Merge support_feedback tickets from portal_support_requests when requested (category='support_feedback' or 'all')
+  if (includeSupport) {
+    const supportDocs = Array.isArray(listedSupport?.docs) ? listedSupport.docs : [];
+    for (const sDoc of supportDocs) {
+      const rid = cleanOpsDocId(sDoc?.id || '', 128);
+      if (!rid) continue;
+      const d = sDoc?.data && typeof sDoc.data === 'object' ? sDoc.data : {};
+      if (d.isDeleted === true) continue;
+      const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+      if (d.dataEnv && recEnv !== dataEnv) continue;
+
+      const assignedOwnerEmail = normalizeEmail(d.assignedOwnerEmail || d.assignedSalesEmail || '');
+      const claimedByEmail = normalizeEmail(d.claimedByEmail || d.claimedBySalesEmail || '');
+      const ownerTeam = String(d.ownerTeam || '').trim().toLowerCase();
+      const canSeeSupport = Boolean(
+        actor.isSuperAdmin
+        || actor.isFounderViewer
+        || actor.isManager
+        || actor.isOperator
+        || actor.canViewAllBranches
+        || (ownerTeam === 'product' && actor.isProduct)
+        || (assignedOwnerEmail && assignedOwnerEmail === String(actor.email || '').toLowerCase())
+        || (claimedByEmail && claimedByEmail === String(actor.email || '').toLowerCase())
+      );
+      if (!canSeeSupport) continue;
+
+      const stNorm = String(d.status || 'NEW').trim().toUpperCase();
+      const isPending = stNorm !== 'RESOLVED' && stNorm !== 'CLOSED' && stNorm !== 'CANCELLED';
+      if (isPending) {
+        pendingCount += 1;
+        supportPendingCount += 1;
+      }
+
+      allVisible.push({
+        requestId: rid,
+        requestCode: sanitizeOpsText(d.requestCode || rid, 40),
+        category: CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK,
+        requestCategory: 'SUPPORT',
+        requestKind: 'SUPPORT_FEEDBACK',
+        typeId: sanitizeOpsText(d.typeId || 'other_support', 40),
+        dataEnv: recEnv,
+        status: sanitizeOpsText(d.status || 'NEW', 40),
+        statusLabel: sanitizeOpsText(d.statusLabel || d.status || 'Mới nhận', 60),
+        isPending,
+        title: sanitizeOpsText(d.title || '', 160),
+        hotelName: sanitizeOpsText(d.hotelName || d.title || '', 160),
+        ctvUid: cleanOpsDocId(d.ctvUid || '', 128),
+        ctvName: sanitizeOpsText(d.ctvName || d.name || '', 120),
+        ctvEmail: normalizeEmail(d.ctvEmail || d.email || ''),
+        ctvPhone: normalizeVnPhone(d.ctvPhone || d.phone || ''),
+        ownerTeam,
+        ownerLabel: sanitizeOpsText(d.ownerLabel || '', 80),
+        assignedOwnerEmail,
+        assignedSalesEmail: assignedOwnerEmail,
+        claimedByEmail,
+        claimedByName: sanitizeOpsText(d.claimedByName || '', 80),
+        claimedAt: String(d.claimedAt || ''),
+        slaMinutes: Number(d.slaMinutes || 0) || 0,
+        slaDueAt: String(d.slaDueAt || ''),
+        publicReplies: Array.isArray(d.publicReplies) ? d.publicReplies : [],
+        internalNotes: Array.isArray(d.internalNotes) ? d.internalNotes : [],
+        summary: sanitizeOpsText(d.summary || d.notes || '', 600),
+        createdAt: String(d.createdAt || ''),
+        updatedAt: String(d.updatedAt || '')
+      });
+    }
+  }
+
   let filtered = allVisible;
   if (statusFilter === 'pending') {
     filtered = filtered.filter((r) => r.isPending);
   }
-  if (kindFilter === 'ROOM_INQUIRY' || kindFilter === 'CONFIRM_BOOKING') {
+  if (kindFilter === 'ROOM_INQUIRY' || kindFilter === 'CONFIRM_BOOKING' || kindFilter === 'SUPPORT_FEEDBACK') {
     filtered = filtered.filter((r) => r.requestKind === kindFilter);
+  }
+  if (categoryFilter) {
+    filtered = filtered.filter((r) => r.category === categoryFilter);
   }
 
   filtered.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || b.requestId.localeCompare(a.requestId));
@@ -4792,7 +5179,8 @@ async function handleListCtvRequests(env, saToken, actor, body, config, fetcher,
     total: filtered.length,
     pendingCount,
     inquiryPendingCount,
-    bookingPendingCount
+    bookingPendingCount,
+    supportPendingCount
   }, 200, corsHeaders);
 }
 
@@ -4816,16 +5204,26 @@ async function handleRespondCtvInquiry(env, saToken, actor, body, config, fetche
   const pilotRespDocId = buildPilotInquiryResponseDocId(requestId);
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
-    const reqDocName = fsDocName(env, 'portal_orders', requestId);
-    const snapMap = await tx.batchGet([reqDocName]);
-    const reqSnap = snapMap.get(reqDocName);
-    if (!reqSnap?.exists || !reqSnap.data) {
+    const resolvedReq = await resolveCtvRequestDocInTx(tx, env, dataEnv, requestId);
+    if (!resolvedReq.exists || !resolvedReq.docData) {
       throw Object.assign(new Error('CTV_REQUEST_NOT_FOUND'), { status: 404, code: 'CTV_REQUEST_NOT_FOUND' });
     }
-    const ctvReq = reqSnap.data;
+    const ctvReq = resolvedReq.docData;
 
-    // Issue #7: NEVER allocate TIMESBK or create ops_orders for ROOM_INQUIRY!
-    if (dataEnv === 'live') {
+    // Issue #7 & #18.2: NEVER allocate TIMESBK or create ops_orders for ROOM_INQUIRY!
+    if (resolvedReq.sourceCollection === OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS) {
+      tx.set(OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, {
+        ...ctvReq,
+        inquiryResult: rawResult,
+        inquiryResultLabel: resultLabel,
+        inquiryNote: note,
+        inquiryRespondedBy: actor.email,
+        inquiryRespondedByName: actor.name,
+        inquiryRespondedAt: nowIso,
+        status: 'Đã kiểm phòng',
+        updatedAt: nowIso
+      });
+    } else if (dataEnv === 'live') {
       tx.set('portal_orders', requestId, {
         inquiryResult: rawResult,
         inquiryResultLabel: resultLabel,
@@ -4865,26 +5263,25 @@ async function handleRespondCtvInquiry(env, saToken, actor, body, config, fetche
       });
     }
 
-    const notificationId = cleanOpsDocId(`ntf_inq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, 96);
+    const ctvEmail = normalizeEmail(ctvReq.ctvEmail || '');
     const hotelLabel = sanitizeOpsText(ctvReq.hotelName || 'Khách sạn', 100);
-    tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
-      notificationId,
+    const notif = writeDeterministicNotificationInTx(tx, {
       dataEnv,
-      type: 'ctv_inquiry_response',
+      eventId: requestId,
+      recipientKey: ctvEmail || cleanOpsDocId(ctvReq.ctvUid || 'ctv', 64),
+      eventType: 'ctv_inquiry_response',
+      targetEmail: ctvEmail,
+      targetRole: 'ctv',
+      audience: 'ctv',
+      internalOnly: false,
       requestId,
-      orderCode: '',
       title: `Phản hồi kiểm phòng: ${resultLabel}`,
       message: sanitizeOpsText(`${hotelLabel} — ${resultLabel}${note ? `: ${note}` : ''}`, 240),
-      targetEmail: normalizeEmail(ctvReq.ctvEmail || ''),
-      targetUid: cleanOpsDocId(ctvReq.ctvUid || '', 128),
-      targetRole: '',
-      actorEmail: actor.email,
-      actorName: actor.name || actor.email,
-      isRead: false,
-      readBy: [],
-      linkUrl: '/KLV',
-      createdAt: nowIso
+      linkUrl: '/?tab=ctv-requests',
+      actor,
+      nowIso
     });
+    const notificationId = notif?.notificationId || '';
 
     appendOpsAuditInTx(tx, {
       actor,
@@ -4894,6 +5291,7 @@ async function handleRespondCtvInquiry(env, saToken, actor, body, config, fetche
       dataEnv,
       detail: {
         requestId,
+        sourceCollection: resolvedReq.sourceCollection,
         result: rawResult,
         resultLabel,
         note,
@@ -4919,6 +5317,203 @@ async function handleRespondCtvInquiry(env, saToken, actor, body, config, fetche
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
 }
 
+/* ==================== v6.8.33 (#16): SUPPORT TICKET WORKFLOW (claim / respond / resolve) ==================== */
+
+async function handleSupportTicketAction(env, saToken, actor, body, config, mode, fetcher, corsHeaders) {
+  const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const requestId = cleanOpsDocId(body?.requestId || body?.requestCode || body?.ticketId || '', 128);
+  if (!requestId) {
+    return jsonResponse({ ok: false, error: 'REQUEST_ID_REQUIRED', message: 'Thiếu mã yêu cầu hỗ trợ (requestId).' }, 400, corsHeaders);
+  }
+  const publicReplyText = sanitizeOpsText(body?.publicReply ?? body?.reply ?? body?.message ?? body?.note ?? '', 2000);
+  const internalNoteText = sanitizeOpsText(body?.internalNote ?? '', 2000);
+  if (mode === 'respond' && !publicReplyText && !internalNoteText) {
+    return jsonResponse(
+      { ok: false, error: 'REPLY_CONTENT_REQUIRED', message: 'Vui lòng nhập nội dung phản hồi hoặc ghi chú nội bộ.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, 'portal_support_requests', requestId);
+    const snapMap = await tx.batchGet([docName]);
+    const snap = snapMap.get(docName);
+    if (!snap?.exists || !snap.data) {
+      throw Object.assign(new Error('SUPPORT_TICKET_NOT_FOUND'), { status: 404, code: 'SUPPORT_TICKET_NOT_FOUND' });
+    }
+    const cur = snap.data;
+    const ticketEnv = cur.dataEnv === 'live' ? 'live' : (cur.dataEnv === 'pilot' ? 'pilot' : dataEnv);
+    if (ticketEnv !== dataEnv && !actor.isSuperAdmin) {
+      throw Object.assign(new Error('SUPPORT_TICKET_NOT_FOUND'), { status: 404, code: 'SUPPORT_TICKET_NOT_FOUND' });
+    }
+
+    const publicReplies = Array.isArray(cur.publicReplies) ? cur.publicReplies.slice() : [];
+    const internalNotes = Array.isArray(cur.internalNotes) ? cur.internalNotes.slice() : [];
+    let nextStatus = String(cur.status || 'NEW').toUpperCase();
+    let nextStatusLabel = String(cur.statusLabel || 'Mới nhận');
+    let claimedByEmail = normalizeEmail(cur.claimedByEmail || '');
+    let claimedByName = sanitizeOpsText(cur.claimedByName || '', 80);
+    let claimedAt = String(cur.claimedAt || '');
+    let ctvNotif = null;
+
+    if (mode === 'claim') {
+      if (!claimedByEmail) {
+        claimedByEmail = actor.email;
+        claimedByName = actor.name || actor.email;
+        claimedAt = nowIso;
+      }
+      if (nextStatus === 'NEW') {
+        nextStatus = 'IN_PROGRESS';
+        nextStatusLabel = 'Đang xử lý';
+      }
+    } else if (mode === 'respond') {
+      if (!claimedByEmail) {
+        claimedByEmail = actor.email;
+        claimedByName = actor.name || actor.email;
+        claimedAt = nowIso;
+      }
+      if (nextStatus === 'NEW') {
+        nextStatus = 'IN_PROGRESS';
+        nextStatusLabel = 'Đang xử lý';
+      }
+      if (publicReplyText) {
+        const replyId = `rep_${publicReplies.length + 1}`;
+        publicReplies.push({
+          replyId,
+          body: publicReplyText,
+          authorEmail: actor.email,
+          authorName: actor.name || actor.email,
+          authorRole: actor.staffRole || '',
+          createdAt: nowIso
+        });
+        const ctvEmail = normalizeEmail(cur.ctvEmail || cur.email || '');
+        if (ctvEmail || cur.ctvUid) {
+          ctvNotif = writeDeterministicNotificationInTx(tx, {
+            dataEnv: ticketEnv,
+            eventId: `${requestId}_${replyId}`,
+            recipientKey: ctvEmail || cleanOpsDocId(cur.ctvUid || 'ctv', 64),
+            eventType: 'ctv_support_reply',
+            targetEmail: ctvEmail,
+            targetRole: 'ctv',
+            audience: 'ctv',
+            internalOnly: false,
+            requestId,
+            title: `Phản hồi yêu cầu ${cur.requestCode || requestId}`,
+            message: sanitizeOpsText(`${actor.name || 'Times Travel'}: ${publicReplyText}`, 240),
+            linkUrl: `/?tab=ctv-requests&requestId=${encodeURIComponent(requestId)}`,
+            actor,
+            nowIso
+          });
+        }
+      }
+      if (internalNoteText) {
+        internalNotes.push({
+          noteId: `int_${internalNotes.length + 1}`,
+          body: internalNoteText,
+          authorEmail: actor.email,
+          authorName: actor.name || actor.email,
+          authorRole: actor.staffRole || '',
+          internalOnly: true,
+          createdAt: nowIso
+        });
+      }
+    } else if (mode === 'resolve') {
+      if (!claimedByEmail) {
+        claimedByEmail = actor.email;
+        claimedByName = actor.name || actor.email;
+        claimedAt = nowIso;
+      }
+      nextStatus = 'RESOLVED';
+      nextStatusLabel = 'Đã xử lý';
+      if (publicReplyText) {
+        publicReplies.push({
+          replyId: `rep_${publicReplies.length + 1}`,
+          body: publicReplyText,
+          authorEmail: actor.email,
+          authorName: actor.name || actor.email,
+          authorRole: actor.staffRole || '',
+          createdAt: nowIso
+        });
+      }
+      if (internalNoteText) {
+        internalNotes.push({
+          noteId: `int_${internalNotes.length + 1}`,
+          body: internalNoteText,
+          authorEmail: actor.email,
+          authorName: actor.name || actor.email,
+          authorRole: actor.staffRole || '',
+          internalOnly: true,
+          createdAt: nowIso
+        });
+      }
+      const ctvEmail = normalizeEmail(cur.ctvEmail || cur.email || '');
+      if (ctvEmail || cur.ctvUid) {
+        ctvNotif = writeDeterministicNotificationInTx(tx, {
+          dataEnv: ticketEnv,
+          eventId: `${requestId}_resolved`,
+          recipientKey: ctvEmail || cleanOpsDocId(cur.ctvUid || 'ctv', 64),
+          eventType: 'ctv_support_resolved',
+          targetEmail: ctvEmail,
+          targetRole: 'ctv',
+          audience: 'ctv',
+          internalOnly: false,
+          requestId,
+          title: `Đã hoàn tất yêu cầu ${cur.requestCode || requestId}`,
+          message: sanitizeOpsText(publicReplyText || 'Yêu cầu hỗ trợ của bạn đã được xử lý xong.', 240),
+          linkUrl: `/?tab=ctv-requests&requestId=${encodeURIComponent(requestId)}`,
+          actor,
+          nowIso
+        });
+      }
+    }
+
+    const nextDoc = {
+      ...cur,
+      status: nextStatus,
+      statusLabel: nextStatusLabel,
+      claimedByEmail,
+      claimedByName,
+      claimedAt,
+      publicReplies,
+      internalNotes,
+      ...(mode === 'resolve' ? { resolvedByEmail: actor.email, resolvedByName: actor.name || actor.email, resolvedAt: nowIso } : {}),
+      updatedAt: nowIso,
+      updatedBy: actor.email
+    };
+    tx.set('portal_support_requests', requestId, nextDoc);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: `${mode}_support_ticket`,
+      entityType: 'support_ticket',
+      entityId: requestId,
+      dataEnv: ticketEnv,
+      detail: {
+        requestId,
+        status: nextStatus,
+        hasPublicReply: Boolean(publicReplyText),
+        hasInternalNote: Boolean(internalNoteText),
+        ctvNotificationId: ctvNotif?.notificationId || ''
+      }
+    });
+
+    return {
+      dataEnv: ticketEnv,
+      requestId,
+      requestCode: nextDoc.requestCode || requestId,
+      status: nextStatus,
+      statusLabel: nextStatusLabel,
+      ticket: nextDoc,
+      ctvNotificationId: ctvNotif?.notificationId || '',
+      ctvBellNotified: Boolean(ctvNotif?.notificationId)
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
 async function handleMarkCodeReturned(env, saToken, actor, body, fetcher, corsHeaders) {
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   const itemId = cleanOpsDocId(body?.itemId || '', 96);
@@ -4926,6 +5521,7 @@ async function handleMarkCodeReturned(env, saToken, actor, body, fetcher, corsHe
     return jsonResponse({ ok: false, error: 'ORDER_AND_ITEM_REQUIRED', message: 'Cần truyền orderCode và itemId.' }, 400, corsHeaders);
   }
   const paymentDeadline = sanitizeOpsText(body?.paymentDeadline || body?.codeReturnPaymentDeadline || '', 80);
+  const cleanChannel = sanitizeOpsText(body?.channel || body?.codeReturnedChannel || 'web', 32).toLowerCase() || 'web';
   const nowIso = new Date().toISOString();
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -4953,14 +5549,6 @@ async function handleMarkCodeReturned(env, saToken, actor, body, fetcher, corsHe
       );
     }
 
-    target.supplierCodeRef = codeRef;
-    target.codeReturnedToCtv = true;
-    target.codeReturnedAt = nowIso;
-    target.codeReturnedBy = actor.email;
-    target.codeReturnedByName = actor.name;
-    target.codeReturnPaymentDeadline = paymentDeadline;
-    target.updatedAt = nowIso;
-
     const roomNameText = Array.isArray(target.roomLines) && target.roomLines.length > 0
       ? target.roomLines.map((rl) => sanitizeOpsText(rl?.roomName || rl?.label || '', 120)).filter(Boolean).join(', ')
       : sanitizeOpsText(target.roomSummary || '', 160);
@@ -4972,29 +5560,117 @@ async function handleMarkCodeReturned(env, saToken, actor, body, fetcher, corsHe
       checkIn: target.checkIn || cur.checkIn || '',
       checkOut: target.checkOut || cur.checkOut || '',
       supplierCodeRef: codeRef,
-      paymentDeadline
+      paymentDeadline: paymentDeadline || target.codeReturnPaymentDeadline || ''
     });
 
+    // Step 1: Idempotent Guard — DO NOT overwrite original codeReturnedAt/By or emit duplicate audit/bell
+    if (target.codeReturnedToCtv === true) {
+      return {
+        idempotent: true,
+        alreadyReturned: true,
+        orderCode,
+        itemId,
+        item: target,
+        order: stripActualPaidForActor(cur, actor),
+        returnTemplateText
+      };
+    }
+
+    // Step 2: Persist handover proof on item + recompute order-level unreturnedCodeItemsCount & codeReturnedToCustomer
+    target.supplierCodeRef = codeRef;
+    target.codeReturnedToCtv = true;
+    target.codeReturnedAt = nowIso;
+    target.codeReturnedBy = actor.email;
+    target.codeReturnedByName = actor.name;
+    target.codeReturnedChannel = cleanChannel;
+    target.codeReturnPaymentDeadline = paymentDeadline;
+    target.updatedAt = nowIso;
+
+    const updatedItems = items.slice();
+    updatedItems[idx] = target;
+    const codeReturnState = computeOrderCodeReturnState(updatedItems, {
+      nowIso,
+      actorEmail: actor.email,
+      prevOrder: cur
+    });
+
+    const nextOrder = {
+      ...cur,
+      codedItemsCount: codeReturnState.codedItemsCount,
+      unreturnedCodeItemsCount: codeReturnState.unreturnedCodeItemsCount,
+      codeReturnedToCustomer: codeReturnState.codeReturnedToCustomer,
+      codeReturnedAt: codeReturnState.codeReturnedAt,
+      codeReturnedBy: codeReturnState.codeReturnedBy,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
     tx.set(OPS_COLLECTIONS.ORDER_ITEMS, itemId, target);
+
+    // Step 3: Sync sharded order index immediately so Dashboard count & todoFilter='has_code_unreturned' update atomically
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    // Step 4: Deterministic CTV Bell Notification (ZERO NET/profit/internal note leakage)
+    const dataEnv = finalOrder.dataEnv === 'live' ? 'live' : 'pilot';
+    const ctvEmail = normalizeEmail(cur.ctvEmail || '');
+    const ctvUid = cleanOpsDocId(cur.ctvUid || '', 128);
+    let ctvNotificationId = '';
+    if (ctvEmail || ctvUid) {
+      ctvNotificationId = cleanOpsDocId(`notif_coderet__${orderCode}__${itemId}`, 120);
+      const hotelLabel = sanitizeOpsText(target.supplierName || target.title || 'Dịch vụ', 100);
+      tx.set(OPS_COLLECTIONS.NOTIFICATIONS, ctvNotificationId, {
+        notificationId: ctvNotificationId,
+        dataEnv,
+        eventId: `${orderCode}__${itemId}`,
+        type: 'code_returned',
+        kind: 'code_returned',
+        audience: 'ctv',
+        internalOnly: false,
+        orderCode,
+        itemId,
+        channel: cleanChannel,
+        title: `Đã bàn giao mã xác nhận · ${orderCode}`,
+        message: sanitizeOpsText(`${hotelLabel} · Mã CODE: ${codeRef}${paymentDeadline ? ` · Hạn TT: ${paymentDeadline}` : ''}`, 240),
+        targetEmail: ctvEmail,
+        targetUid: ctvUid,
+        targetRole: 'ctv',
+        actorEmail: actor.email,
+        actorName: actor.name || actor.email,
+        isRead: false,
+        readBy: [],
+        linkUrl: `/?tab=ctv-orders&orderCode=${encodeURIComponent(orderCode)}`,
+        createdAt: nowIso
+      });
+    }
 
     appendOpsAuditInTx(tx, {
       actor,
       action: 'mark_code_returned',
       entityType: 'order_item',
       entityId: itemId,
-      dataEnv: cur.dataEnv === 'live' ? 'live' : 'pilot',
+      dataEnv,
       detail: {
         orderCode,
         itemId,
         supplierCodeRef: codeRef,
-        codeReturnPaymentDeadline: paymentDeadline
+        codeReturnedChannel: cleanChannel,
+        codeReturnPaymentDeadline: paymentDeadline,
+        unreturnedCodeItemsCount: codeReturnState.unreturnedCodeItemsCount,
+        codeReturnedToCustomer: codeReturnState.codeReturnedToCustomer,
+        ctvNotificationId
       }
     });
 
     return {
+      idempotent: false,
+      alreadyReturned: false,
       orderCode,
       itemId,
       item: target,
+      order: stripActualPaidForActor(finalOrder, actor),
+      unreturnedCodeItemsCount: codeReturnState.unreturnedCodeItemsCount,
+      codeReturnedToCustomer: codeReturnState.codeReturnedToCustomer,
+      ctvNotificationId,
       returnTemplateText
     };
   }, { fetcher });
@@ -5014,6 +5690,12 @@ const ORDER_MUTATION_ACTIONS = new Set([
   'convert_ctv_request',
   'claim_ctv_request',
   'respond_ctv_inquiry',
+  'claim_support',
+  'claim_support_ticket',
+  'respond_support',
+  'reply_support_ticket',
+  'resolve_support',
+  'resolve_support_ticket',
   'deduct_supplier_commit',
   'attach_pending_thread',
   'reject_cancel',
@@ -5030,6 +5712,7 @@ const ORDER_MUTATION_ACTIONS = new Set([
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
+  const nowMs = Number.isFinite(Number(context?.nowMs)) ? Number(context.nowMs) : Date.now();
   const origin = request.headers.get('Origin') || '';
   if (origin && !isAllowedOrigin(origin, env)) {
     return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
@@ -5062,10 +5745,10 @@ export async function onRequestPost(context) {
       return await handleOrderDetail(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'create_quick') {
-      return await handleCreateQuick(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      return await handleCreateQuick(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);
     }
     if (action === 'create_detailed') {
-      return await handleCreateDetailed(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      return await handleCreateDetailed(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);
     }
     if (action === 'update_header') {
       return await handleUpdateHeader(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
@@ -5101,16 +5784,25 @@ export async function onRequestPost(context) {
       return await handleUnlockOrderInOrders(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'convert_ctv_request') {
-      return await handleConvertCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      return await handleConvertCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);
     }
     if (action === 'claim_ctv_request') {
-      return await handleClaimCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      return await handleClaimCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);
     }
     if (action === 'list_ctv_requests') {
       return await handleListCtvRequests(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'respond_ctv_inquiry') {
       return await handleRespondCtvInquiry(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'claim_support' || action === 'claim_support_ticket') {
+      return await handleSupportTicketAction(env, auth.saToken, auth.actor, body, config, 'claim', fetcher, corsHeaders);
+    }
+    if (action === 'respond_support' || action === 'reply_support_ticket') {
+      return await handleSupportTicketAction(env, auth.saToken, auth.actor, body, config, 'respond', fetcher, corsHeaders);
+    }
+    if (action === 'resolve_support' || action === 'resolve_support_ticket') {
+      return await handleSupportTicketAction(env, auth.saToken, auth.actor, body, config, 'resolve', fetcher, corsHeaders);
     }
     if (action === 'unc_alerts') {
       return await handleUncAlerts(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
