@@ -841,9 +841,11 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
           try {
             const res = await ctx.client.listSupplierFunds({});
             if (closed) return;
-            const list = Array.isArray(res?.funds) ? res.funds : (Array.isArray(res?.items) ? res.items : []);
+            const list = Array.isArray(res?.accounts)
+              ? res.accounts
+              : (Array.isArray(res?.funds) ? res.funds : (Array.isArray(res?.items) ? res.items : []));
             for (const f of list) {
-              const fid = String(f.fundId || f.id || f.supplierCode || '').trim();
+              const fid = String(f.fundAccountId || f.fundId || f.id || f.supplierCode || '').trim();
               if (!fid) continue;
               const o = doc.createElement('option');
               o.value = fid;

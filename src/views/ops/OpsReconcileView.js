@@ -231,7 +231,9 @@ export const RECONCILE_SPECIAL_SCENARIOS_5_UI = Object.freeze([
 ]);
 
 export function classifyReconcileSpecialScenarioUi(rawInput) {
-  const raw = String(rawInput || '').trim();
+  const raw = rawInput && typeof rawInput === 'object'
+    ? String(rawInput.code || rawInput.scenarioCode || rawInput.label || '').trim()
+    : String(rawInput || '').trim();
   if (!raw) return null;
   const upperKey = raw
     .normalize('NFD')
@@ -3772,7 +3774,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const rawPageRows = Array.isArray(serverPageState.rows) ? serverPageState.rows : [];
     const resolveRowSpecialScenario = (r) => {
       if (!r) return null;
-      return classifyReconcileSpecialScenarioUi(r.specialScenario)
+      return classifyReconcileSpecialScenarioUi(r.specialScenarioCode)
+        || classifyReconcileSpecialScenarioUi(r.specialScenario)
         || classifyReconcileSpecialScenarioUi(r.scenarioCode)
         || classifyReconcileSpecialScenarioUi(r.category30)
         || classifyReconcileSpecialScenarioUi(r.categoryLabel)
@@ -3916,8 +3919,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             try {
               await ctx.client.tagCommitPoolBankTx({
                 txId: txKey,
+                commitContractId: cId,
                 contractId: cId,
                 partnerName: pName,
+                sheetCategory: row.category30 || '',
                 category30: row.category30 || '',
                 direction: row.direction || '',
                 amountVnd: Math.round(Number(row.amount) || 0)

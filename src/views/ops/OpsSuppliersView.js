@@ -3238,7 +3238,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       for (const r of results) {
         if (r.err) continue;
         if (r.kind === 'funds') {
-          const funds = Array.isArray(r.res?.funds) ? r.res.funds : (Array.isArray(r.res?.items) ? r.res.items : []);
+          const funds = Array.isArray(r.res?.accounts)
+            ? r.res.accounts
+            : (Array.isArray(r.res?.funds) ? r.res.funds : (Array.isArray(r.res?.items) ? r.res.items : []));
           sfvState.funds = funds;
           sfvState.unverifiedProfiles = mergeUnverifiedProfiles(funds, r.res?.unverifiedProfiles || []);
         } else if (r.kind === 'commit') {
@@ -3324,11 +3326,14 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       saveBtn.disabled = true;
       errBox.hidden = true;
       try {
+        const resolvedFundId = prefill.fundAccountId || prefill.fundId || '';
+        const proofVal = proofInp.value.trim();
         await client.topupSupplierFund({
           supplierCode: code,
-          fundId: prefill.fundId || code,
+          ...(resolvedFundId ? { fundAccountId: resolvedFundId, fundId: resolvedFundId } : {}),
           amountVnd: amt,
-          receiptUrl: proofInp.value.trim(),
+          attachmentUrl: proofVal,
+          receiptUrl: proofVal,
           note: noteInp.value.trim()
         });
         toast(`Đã nạp quỹ ${formatFundVnd(amt)} cho ${code}.`, 'success');
@@ -3423,9 +3428,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       saveBtn.disabled = true;
       errBox.hidden = true;
       try {
+        const resolvedFundId = prefill.fundAccountId || prefill.fundId || '';
         await client.allocateSupplierFund({
           supplierCode: code,
-          fundId: prefill.fundId || code,
+          ...(resolvedFundId ? { fundAccountId: resolvedFundId, fundId: resolvedFundId } : {}),
           orderCode,
           amountVnd: amt,
           note: noteInp.value.trim()
@@ -3508,11 +3514,13 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       }
       saveBtn.disabled = true;
       try {
+        const holderVal = holderInp.value.trim();
         await client.verifySupplierFundBank({
           supplierCode: profile.code || profile.supplierCode,
           bankName,
           bankAccountNumber,
-          accountHolder: holderInp.value.trim()
+          bankAccountHolder: holderVal,
+          accountHolder: holderVal
         });
         toast(`Đã xác minh STK chính thức cho ${profile.sheetTab || profile.code}.`, 'success');
         closeModal();
@@ -3558,8 +3566,16 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     targetInp.min = '0';
     targetInp.className = 'tt-ol-input';
     targetInp.placeholder = 'VD: 500000000';
-    targetInp.value = existing?.targetVnd ? String(existing.targetVnd) : '';
+    const existingTarget = existing?.totalCommitVnd ?? existing?.targetVnd ?? existing?.targetAmountVnd ?? 0;
+    targetInp.value = existingTarget ? String(existingTarget) : '';
     targetInp.setAttribute('data-sfv-field', 'targetVnd');
+
+    const contractNameInp = doc.createElement('input');
+    contractNameInp.type = 'text';
+    contractNameInp.className = 'tt-ol-input';
+    contractNameInp.placeholder = 'VD: HĐ Commit 2027 - Khách sạn A';
+    contractNameInp.value = String(existing?.contractName || existing?.title || '');
+    contractNameInp.setAttribute('data-sfv-field', 'contractName');
 
     const noteInp = doc.createElement('textarea');
     noteInp.className = 'tt-ol-textarea';
@@ -3573,6 +3589,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       mBody.appendChild(w);
     };
     addF('Mã hợp đồng Commit *', contractIdInp);
+    addF('Tên hợp đồng Commit', contractNameInp);
     addF('Mã NCC *', supCodeInp);
     addF('Tên NCC', supNameInp);
     addF('Tổng cọc mục tiêu (VND)', targetInp);
@@ -3599,11 +3616,19 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       }
       saveBtn.disabled = true;
       try {
+        const cIdVal = contractIdInp.value.trim().toUpperCase();
+        const supNameVal = supNameInp.value.trim();
+        const cNameVal = contractNameInp.value.trim() || (cIdVal ? `HĐ Commit ${cIdVal}` : `HĐ Commit ${supNameVal || supCode}`);
+        const tVal = Math.max(0, Math.round(Number(targetInp.value) || 0));
         await client.saveCommitPoolContract({
-          contractId: contractIdInp.value.trim().toUpperCase(),
+          contractId: cIdVal,
+          contractName: cNameVal,
+          title: cNameVal,
           supplierCode: supCode,
-          supplierName: supNameInp.value.trim(),
-          targetVnd: Math.max(0, Math.round(Number(targetInp.value) || 0)),
+          supplierName: supNameVal,
+          totalCommitVnd: tVal,
+          targetAmountVnd: tVal,
+          targetVnd: tVal,
           note: noteInp.value.trim()
         });
         toast(`Đã lưu HĐ Commit cho ${supCode}.`, 'success');
@@ -3726,7 +3751,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         await client.recordCommitPoolContribution({
           contractId,
           partnerName,
+          contributionMode: modeSel.value,
           mode: modeSel.value,
+          settlementType: txKindSel.value,
           txKind: txKindSel.value,
           settlementOutcome: txKindSel.value,
           amountVnd,
@@ -3820,11 +3847,15 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       }
       saveBtn.disabled = true;
       try {
+        const priceVal = Math.max(0, Math.round(Number(buyPriceInp.value) || 0));
         await client.importSupplierVouchers({
+          supplierId: supplierCode,
           supplierCode,
           supplierName,
           codes,
-          buyPriceVnd: Math.max(0, Math.round(Number(buyPriceInp.value) || 0))
+          purchasePriceVnd: priceVal,
+          netCostVnd: priceVal,
+          buyPriceVnd: priceVal
         });
         toast(`Đã nhập ${codes.length} mã Voucher cho ${supplierCode}.`, 'success');
         closeModal();
@@ -3848,7 +3879,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     orderInp.type = 'text';
     orderInp.className = 'tt-ol-input';
     orderInp.placeholder = 'VD: TIMESBK0127';
-    orderInp.value = String(voucher.heldOrderCode || voucher.orderCode || '');
+    orderInp.value = String(voucher.heldByOrderCode || voucher.heldOrderCode || voucher.orderCode || '');
     orderInp.setAttribute('data-sfv-field', 'orderCode');
 
     const wrap = el(doc, 'label', 'tt-ol-field');
@@ -4024,7 +4055,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         const pvBox = el(doc, 'div', 'tt-ol-note-box');
         pvBox.setAttribute('data-sfv-sheet-sync-preview', 'true');
         pvBox.style.marginBottom = '10px';
-        const tabs = sfvState.sheetSyncPreview.tabs || sfvState.sheetSyncPreview.sheetTabs || ['KHO VOUCHER NCC', 'PHÂN BỔ QUỸ NCC'];
+        const tabs = sfvState.sheetSyncPreview.sharedTabs || sfvState.sheetSyncPreview.tabs || sfvState.sheetSyncPreview.sheetTabs || ['KHO VOUCHER NCC', 'PHÂN BỔ QUỸ NCC'];
         const tabSummary = Array.isArray(tabs)
           ? tabs.map((t) => (typeof t === 'string' ? t : `${t.tabName || t.sheetTab || t.name}: ${Number(t.rowCount ?? t.rows ?? 0)} dòng`)).join(' · ')
           : 'KHO VOUCHER NCC · PHÂN BỔ QUỸ NCC';
@@ -4122,7 +4153,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       } else {
         for (const f of filteredFunds) {
           const tr = doc.createElement('tr');
-          tr.setAttribute('data-sfv-fund-row', String(f.fundId || f.supplierCode || ''));
+          tr.setAttribute('data-sfv-fund-row', String(f.fundAccountId || f.fundId || f.supplierCode || ''));
           tr.appendChild(el(doc, 'td', 'tt-sup-code', String(f.supplierCode || f.code || '—')));
           tr.appendChild(el(doc, 'td', 'tt-ol-num-strong', String(f.supplierName || f.name || '—')));
           tr.appendChild(el(doc, 'td', '', String(f.fundType || 'PREPAY')));
@@ -4254,9 +4285,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           tr.setAttribute('data-commit-contract-row', String(ct.contractId || ''));
           tr.appendChild(el(doc, 'td', 'tt-sup-code', String(ct.contractId || ct.contractCode || '—')));
           tr.appendChild(el(doc, 'td', 'tt-ol-num-strong', `${ct.supplierCode || ''}${ct.supplierName ? ` · ${ct.supplierName}` : ''}`));
-          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatFundVnd(ct.targetVnd ?? ct.totalTargetVnd ?? 0)));
-          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatFundVnd(ct.viaCompanyBankVnd ?? 0)));
-          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatFundVnd(ct.directToSupplierVnd ?? 0)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatFundVnd(ct.totalCommitVnd ?? ct.targetVnd ?? ct.totalTargetVnd ?? 0)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatFundVnd(ct.companyCashflowTotalVnd ?? ct.viaCompanyBankVnd ?? 0)));
+          tr.appendChild(el(doc, 'td', 'tt-c27-num', formatFundVnd(ct.directToSupplierTotalVnd ?? ct.directToSupplierVnd ?? 0)));
           tr.appendChild(el(doc, 'td', '', String(ct.settlementOutcome || ct.status || 'ACTIVE')));
           const tdAct = doc.createElement('td');
           const rowActs = el(doc, 'div', 'tt-ol-head-actions');
@@ -4322,7 +4353,16 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         state.sfvVoucherQuery = vqInp.value;
         renderFundVoucherPanel();
       });
-      vFilterRow.appendChild(vqInp);
+      const holdOrderInp = doc.createElement('input');
+      holdOrderInp.type = 'text';
+      holdOrderInp.className = 'tt-ol-input';
+      holdOrderInp.placeholder = 'Mã đơn giữ chỗ (VD: TIMESBK0127)';
+      holdOrderInp.value = state.sfvHoldOrderCode || '';
+      holdOrderInp.setAttribute('data-sfv-voucher-hold-order', 'true');
+      holdOrderInp.addEventListener('input', () => {
+        state.sfvHoldOrderCode = holdOrderInp.value;
+      });
+      vFilterRow.append(vqInp, holdOrderInp);
 
       if (canViewFundFinance) {
         const vsSel = doc.createElement('select');
@@ -4405,7 +4445,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           tr.appendChild(el(doc, 'td', 'tt-ol-num-strong', formatSupplierVoucherLabel(v)));
 
           if (canViewFundFinance) {
-            const netVal = v.buyPriceVnd ?? v.netPriceVnd ?? v.costVnd ?? null;
+            const netVal = v.purchasePriceVnd ?? v.netCostVnd ?? v.buyPriceVnd ?? v.netPriceVnd ?? v.costVnd ?? null;
             tr.appendChild(el(doc, 'td', 'tt-c27-num', netVal !== null && netVal !== undefined ? formatFundVnd(netVal) : '—'));
           }
 
@@ -4433,8 +4473,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
               if (typeof client?.holdSupplierVoucher !== 'function') return;
               holdBtn.disabled = true;
               try {
-                await client.holdSupplierVoucher({ voucherKey: vKey });
-                toast(`Đã giữ chỗ 24h cho mã ${formatSupplierVoucherLabel(v)}.`, 'success');
+                const holdOrd = String(state.sfvHoldOrderCode || '').trim().toUpperCase() || 'HOLD-24H';
+                await client.holdSupplierVoucher({ voucherKey: vKey, orderCode: holdOrd });
+                toast(`Đã giữ chỗ 24h cho mã ${formatSupplierVoucherLabel(v)} (${holdOrd}).`, 'success');
                 await loadFundVoucherData();
               } catch (err) {
                 toast(err?.message || 'Không thể giữ chỗ Voucher (có thể đã bị đơn khác giữ).', 'error');
@@ -4538,7 +4579,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           for (const hv of issuedHistory) {
             const tr = doc.createElement('tr');
             tr.appendChild(el(doc, 'td', 'tt-ol-num-strong', formatSupplierVoucherLabel(hv)));
-            const netVal = hv.buyPriceVnd ?? hv.netPriceVnd ?? hv.costVnd ?? null;
+            const netVal = hv.purchasePriceVnd ?? hv.netCostVnd ?? hv.buyPriceVnd ?? hv.netPriceVnd ?? hv.costVnd ?? null;
             tr.appendChild(el(doc, 'td', 'tt-c27-num', netVal !== null && netVal !== undefined ? formatFundVnd(netVal) : '—'));
             tr.appendChild(el(doc, 'td', '', getSupplierVoucherStatusMeta(hv).label));
             tr.appendChild(el(doc, 'td', 'tt-sup-code', String(hv.issuedToOrderCode || '—')));

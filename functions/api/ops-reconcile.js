@@ -1157,7 +1157,7 @@ export function evaluateCommitPoolBankTxPlanB(input = {}) {
       : COMMIT_POOL_SHEET_PLAN_B.receiptColumn;
   }
 
-  const rawCatInput = String(src.commitCategory || src.categoryKey || src.category || '').trim();
+  const rawCatInput = String(src.commitCategory || src.sheetCategory || src.category30 || src.categoryKey || src.category || '').trim();
   const normCatKey = rawCatInput
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')

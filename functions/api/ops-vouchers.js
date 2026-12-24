@@ -1420,8 +1420,11 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     let matchedSupplierFund = null;
     let resolvedSupplierFundId = supplierFundId;
     if (isSupplierFundDisbursement) {
+      const cleanShortFund = cleanOpsDocId(String(supplierFundId || '').trim().toUpperCase(), 48).toUpperCase();
       const candidateFundIds = Array.from(new Set([
         supplierFundId,
+        cleanShortFund && !cleanShortFund.startsWith('SFD__') ? cleanOpsDocId(`SFD__${dataEnv}__${cleanShortFund}`, 96) : '',
+        cleanShortFund && !cleanShortFund.startsWith('SFD__') ? cleanOpsDocId(`SFD__${cleanShortFund}`, 96) : '',
         supplierCode ? cleanOpsDocId(`SFD__${dataEnv}__${supplierCode}`, 96) : '',
         supplierCode ? cleanOpsDocId(`SFD__${supplierCode}`, 96) : ''
       ].filter(Boolean)));

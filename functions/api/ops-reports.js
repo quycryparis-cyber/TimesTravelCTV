@@ -4325,6 +4325,10 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
       const d = row?.data || {};
       const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
       if (recEnv !== targetEnv || d.isDeleted === true || d.status === 'voided') continue;
+      if (d.recordKind === SUPPLIER_FUND_RECORD_KINDS.COMMIT_CONTRIBUTION) {
+        ingestCommitContribution({ contributionId: d.contributionId || row.id, ...d }, d.txDate || d.createdAt || '');
+        continue;
+      }
       const isPool = d.recordKind === SUPPLIER_FUND_RECORD_KINDS.COMMIT_CONTRACT
         || d.contractKind === 'SHARED_COMMIT_POOL'
         || Array.isArray(d.contributions);
@@ -5262,6 +5266,7 @@ export function buildSmartDashboardPayload({
   orders = [],
   vouchers = [],
   fundLedgers = [],
+  supplierCommits = [],
   directorMeta = null,
   kpiTargets = {},
   staffProfiles = [],
@@ -5537,9 +5542,36 @@ export function buildSmartDashboardPayload({
     && (actor?.isSuperAdmin || actor?.isManager || actor?.isAccountant || actor?.isAdmin)
   );
 
+  const isSalesSmartView = smartRole === DASHBOARD_SMART_ROLES.SALES;
+  const unreconciledCount = isSalesSmartView
+    ? 0
+    : (Array.isArray(vouchers) ? vouchers : []).filter((v) => {
+      if (!v || v.isDeleted === true) return false;
+      const st = String(v.status || '').toLowerCase();
+      const vType = String(v.voucherType || '').toUpperCase();
+      return st === 'pending' || st === 'pending_reconcile' || vType === 'PTC';
+    }).length;
+  const supplierFundAccounts = isSalesSmartView
+    ? []
+    : (Array.isArray(fundLedgers) ? fundLedgers : []).filter((fl) => (
+      fl && fl.isDeleted !== true && String(fl.recordKind || '').toUpperCase() === SUPPLIER_FUND_RECORD_KINDS.ACCOUNT
+    ));
+  const supplierFundTotalBalanceVnd = supplierFundAccounts.reduce(
+    (s, acc) => s + Math.max(0, Math.round(Number(acc.balanceVnd) || 0)),
+    0
+  );
+  const availableVoucherCount = isSalesSmartView
+    ? 0
+    : (Array.isArray(supplierCommits) ? supplierCommits : []).filter((sc) => {
+      if (!sc || sc.isDeleted === true) return false;
+      const isVoucher = String(sc.recordKind || '').toUpperCase() === SUPPLIER_FUND_RECORD_KINDS.VOUCHER_ITEM;
+      return isVoucher && String(sc.status || 'AVAILABLE').toUpperCase() === 'AVAILABLE';
+    }).length;
+
   return {
     ok: true,
     dataEnv,
+    ym: resolvedFilters.periodYm,
     smartRole,
     baseRole,
     roleLabel: roleLabels[smartRole] || roleLabels[DASHBOARD_SMART_ROLES.SALES],
@@ -5566,6 +5598,10 @@ export function buildSmartDashboardPayload({
       actualReceivedVnd: canonical.actualReceivedVnd,
       actualPaidVnd: canonical.actualPaidVnd,
       netCashFlowVnd: canonical.netCashFlowVnd,
+      remainingReceivableVnd: canonical.businessDebt?.customerReceivableVnd || 0,
+      unreconciledCount,
+      supplierFundBalanceVnd: supplierFundTotalBalanceVnd,
+      supplierVoucherAvailableCount: availableVoucherCount,
       ordersCount: canonical.ordersCount,
       incompleteNetOrdersCount: canonical.incompleteNetOrdersCount,
       cancelledExcludedCount: canonical.cancelledExcludedCount,
@@ -5574,6 +5610,8 @@ export function buildSmartDashboardPayload({
       kpiPercent: overallKpiStatus.percent,
       kpiStatusLabel: overallKpiStatus.label
     },
+    reconcileSummary: isSalesSmartView ? null : { unreconciledCount },
+    supplierFundSummary: isSalesSmartView ? null : { totalBalanceVnd: supplierFundTotalBalanceVnd, availableVoucherCount },
     businessDebt: canonical.businessDebt,
     directorDebtRow,
     multiPeriodSeries,
@@ -5628,7 +5666,8 @@ async function handleSmartDashboard(env, saToken, actor, body, config, fetcher, 
     kpiSnap,
     staffRows,
     fundLedgerRows,
-    directorMetaSnap
+    directorMetaSnap,
+    supplierCommitRows
   ] = await Promise.all([
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher, 4, 300),
     isSalesView
@@ -5641,7 +5680,10 @@ async function handleSmartDashboard(env, saToken, actor, body, config, fetcher, 
       : listCollectionBounded(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, fetcher, 3, 300).catch(() => []),
     isSalesView
       ? Promise.resolve(null)
-      : fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, directorMetaDocId, fetcher).catch(() => null)
+      : fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, directorMetaDocId, fetcher).catch(() => null),
+    isSalesView
+      ? Promise.resolve([])
+      : listCollectionBounded(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, fetcher, 3, 300).catch(() => [])
   ]);
 
   const envOrders = [];
@@ -5672,6 +5714,14 @@ async function handleSmartDashboard(env, saToken, actor, body, config, fetcher, 
     envFundLedgers.push({ ledgerEntryId: d.ledgerEntryId || row.id, ...d, dataEnv: recEnv });
   }
 
+  const envSupplierCommits = [];
+  for (const row of supplierCommitRows) {
+    const d = row?.data || {};
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    envSupplierCommits.push({ voucherKey: d.voucherKey || row.id, ...d, dataEnv: recEnv });
+  }
+
   const itemsByOrder = hasAnyPartial
     ? collectItemsByOrder(await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 3, 300).catch(() => []))
     : null;
@@ -5683,6 +5733,7 @@ async function handleSmartDashboard(env, saToken, actor, body, config, fetcher, 
     orders: envOrders,
     vouchers: envVouchers,
     fundLedgers: envFundLedgers,
+    supplierCommits: envSupplierCommits,
     directorMeta: directorMetaSnap?.data || null,
     kpiTargets: kpiSnap?.data || {},
     staffProfiles: staffRows,

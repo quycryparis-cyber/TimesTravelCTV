@@ -59,9 +59,10 @@ export const SMART_ROLE_TABS = Object.freeze([
 export const SMART_FUND_ACCOUNT_GROUPS = Object.freeze([
   { value: '', label: 'Tất cả nguồn tiền' },
   { value: 'COMPANY_BANK', label: 'TK Công ty' },
-  { value: 'PERSONAL_DIRECTOR', label: 'TK Giám đốc / Cá nhân' },
-  { value: 'CASH', label: 'Tiền mặt' },
-  { value: 'SUPPLIER_FUND', label: 'Quỹ NCC' }
+  { value: 'PL_ACCOUNT', label: 'TK PL' },
+  { value: 'NTS_ACCOUNT', label: 'TK NTS' },
+  { value: 'OTHER_SOURCE', label: 'Nguồn khác' },
+  { value: 'SUPPLIER_FUND_OFFSET', label: 'Quỹ NCC (Bù trừ)' }
 ]);
 
 export const SMART_CHART_GRANULARITIES = Object.freeze([
@@ -922,7 +923,7 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       ? 0
       : Math.round(Number(sum.actualPaidVnd ?? sum.actualPaid ?? g2.actualPaid ?? 0) || 0);
     const remainingReceivableVnd = Math.round(Number(
-      sum.remainingReceivableVnd ?? sum.remainingReceivable ?? (isSales ? myM.remainingReceivable : g2.remainingReceivable) ?? 0
+      sum.remainingReceivableVnd ?? sum.remainingReceivable ?? sd?.businessDebt?.customerReceivableVnd ?? (isSales ? myM.remainingReceivable : g2.remainingReceivable) ?? 0
     ) || 0);
     const opexVnd = isSales
       ? 0
@@ -1016,7 +1017,7 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       directorDebt,
       showDirectorDebtRow,
       chartSeries,
-      ym: String(sd?.ym || wd?.ym || vnNow.ym)
+      ym: String(sd?.filters?.periodYm || sd?.ym || wd?.ym || vnNow.ym)
     };
   }
 
@@ -1024,7 +1025,7 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     if (!canManageKpi) return;
     state.kpiModalOpen = true;
     state.kpiModalError = '';
-    state.kpiModalYm = String(smartData?.ym || dashData?.ym || state.kpiModalYm || vnNow.ym);
+    state.kpiModalYm = String(smartData?.filters?.periodYm || smartData?.ym || dashData?.ym || state.kpiModalYm || vnNow.ym);
     state.kpiModalLoading = true;
     render();
     try {
@@ -1061,9 +1062,11 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
         }
       }
       if (!rows.length) {
-        const fallbackStaff = Array.isArray(smartData?.staffKpis)
-          ? smartData.staffKpis
-          : (Array.isArray(dashData?.topStaff) ? dashData.topStaff : []);
+        const fallbackStaff = Array.isArray(smartData?.staffKpiRows)
+          ? smartData.staffKpiRows
+          : (Array.isArray(smartData?.staffKpis)
+            ? smartData.staffKpis
+            : (Array.isArray(dashData?.topStaff) ? dashData.topStaff : []));
         rows = fallbackStaff.map((s, idx) => ({
           staffId: String(s?.staffId || `NV${String(idx + 1).padStart(3, '0')}`),
           staffName: String(s?.staffName || s?.name || ''),

@@ -6296,7 +6296,7 @@ async function handleTopupSupplierFund(env, saToken, actor, body, nowMs, fetcher
 
   const rawCode = String(body?.supplierCode || body?.supplierId || body?.code || '').trim().toUpperCase();
   const supplierCode = cleanOpsDocId(rawCode, 48).toUpperCase();
-  const explicitAccountId = cleanOpsDocId(body?.fundAccountId || '', 96);
+  const explicitAccountId = cleanOpsDocId(body?.fundAccountId || body?.fundId || '', 96);
   const fundAccountId = resolveSupplierFundAccountDocId(explicitAccountId, supplierCode, dataEnv);
   if (!fundAccountId) {
     return jsonResponse({ ok: false, error: 'MISSING_SUPPLIER_FUND', message: 'Thiếu mã NCC hoặc fundAccountId.' }, 400, corsHeaders);
@@ -6306,7 +6306,7 @@ async function handleTopupSupplierFund(env, saToken, actor, body, nowMs, fetcher
     ? SUPPLIER_FUND_UNVERIFIED_PROFILES[supplierCode]
     : null;
   const confirmUnverifiedOverride = body?.confirmUnverifiedOverride === true;
-  const attachmentUrl = sanitizeOpsText(body?.attachmentUrl || body?.proofUrl || '', 500);
+  const attachmentUrl = sanitizeOpsText(body?.attachmentUrl || body?.proofUrl || body?.receiptUrl || '', 500);
   const note = sanitizeOpsText(body?.note || '', 400);
   const nowIso = new Date(nowMs).toISOString();
   const txDate = normalizeIsoDate(body?.txDate || body?.entryDate) || nowIso.slice(0, 10);
@@ -6458,7 +6458,7 @@ async function handleAllocateSupplierFund(env, saToken, actor, body, nowMs, fetc
   }
 
   const supplierCode = cleanOpsDocId(String(body?.supplierCode || body?.supplierId || '').trim().toUpperCase(), 48).toUpperCase();
-  const fundAccountId = resolveSupplierFundAccountDocId(body?.fundAccountId || '', supplierCode, dataEnv);
+  const fundAccountId = resolveSupplierFundAccountDocId(body?.fundAccountId || body?.fundId || '', supplierCode, dataEnv);
   if (!fundAccountId) {
     return jsonResponse({ ok: false, error: 'MISSING_SUPPLIER_FUND', message: 'Thiếu fundAccountId hoặc supplierCode.' }, 400, corsHeaders);
   }
@@ -6598,7 +6598,7 @@ async function handleVerifySupplierFundBank(env, saToken, actor, body, nowMs, fe
 
   const bankAccountNumber = sanitizeOpsText(body?.bankAccountNumber || body?.accountNumber || '', 64);
   const bankName = sanitizeOpsText(body?.bankName || '', 120);
-  const bankAccountHolder = sanitizeOpsText(body?.bankAccountHolder || body?.beneficiaryName || '', 160);
+  const bankAccountHolder = sanitizeOpsText(body?.bankAccountHolder || body?.beneficiaryName || body?.accountHolder || '', 160);
   if (!bankAccountNumber || !bankName) {
     return jsonResponse({ ok: false, error: 'BANK_DETAILS_REQUIRED', message: 'Bắt buộc nhập Số tài khoản và Tên ngân hàng khi xác minh.' }, 400, corsHeaders);
   }
@@ -6686,7 +6686,13 @@ async function handleListSupplierVouchers(env, saToken, actor, body, nowMs, fetc
 
     const item = maskSupplierVoucherForActor({ ...d, voucherKey: d.voucherKey || row.id }, actor, nowMs);
     if (filterSupplierId && String(item.supplierId || '').toUpperCase() !== filterSupplierId) continue;
-    if (filterStatus && item.status !== filterStatus) continue;
+    if (filterStatus) {
+      if (filterStatus === 'AVAILABLE_OR_HELD') {
+        if (item.status !== SUPPLIER_VOUCHER_STATUSES.AVAILABLE && item.status !== SUPPLIER_VOUCHER_STATUSES.HELD_24H) continue;
+      } else if (item.status !== filterStatus) {
+        continue;
+      }
+    }
 
     if (!canViewFinancial) {
       const isAvail = item.status === SUPPLIER_VOUCHER_STATUSES.AVAILABLE;
@@ -6731,11 +6737,13 @@ async function handleImportSupplierVouchers(env, saToken, actor, body, nowMs, fe
     return jsonResponse({ ok: false, error: 'INVALID_VOUCHER_IMPORT', message: 'Bắt buộc có supplierId và danh sách mã codes[].' }, 400, corsHeaders);
   }
 
-  const defaultPurchasePrice = body?.purchasePriceVnd !== undefined && body?.purchasePriceVnd !== null && body?.purchasePriceVnd !== ''
-    ? Math.max(0, Math.round(Number(body.purchasePriceVnd) || 0))
+  const rawDefaultPurchase = body?.purchasePriceVnd ?? body?.buyPriceVnd;
+  const defaultPurchasePrice = rawDefaultPurchase !== undefined && rawDefaultPurchase !== null && rawDefaultPurchase !== ''
+    ? Math.max(0, Math.round(Number(rawDefaultPurchase) || 0))
     : null;
-  const defaultNetCost = body?.netCostVnd !== undefined && body?.netCostVnd !== null && body?.netCostVnd !== ''
-    ? Math.max(0, Math.round(Number(body.netCostVnd) || 0))
+  const rawDefaultNet = body?.netCostVnd ?? body?.netPriceVnd ?? body?.costVnd;
+  const defaultNetCost = rawDefaultNet !== undefined && rawDefaultNet !== null && rawDefaultNet !== ''
+    ? Math.max(0, Math.round(Number(rawDefaultNet) || 0))
     : defaultPurchasePrice;
   const defaultExpiryDate = normalizeIsoDate(body?.expiryDate);
   const nowIso = new Date(nowMs).toISOString();
@@ -7401,12 +7409,12 @@ async function handleSaveCommitPoolContract(env, saToken, actor, body, nowMs, fe
   const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
   const supplierCode = cleanOpsDocId(String(body?.supplierCode || body?.supplierId || '').trim().toUpperCase(), 48).toUpperCase();
   const supplierName = sanitizeOpsText(body?.supplierName || supplierCode, 160);
-  const contractName = sanitizeOpsText(body?.contractName || body?.title || '', 200);
+  const contractName = sanitizeOpsText(body?.contractName || body?.title || body?.contractId || '', 200);
   if ((!supplierCode && !supplierName) || !contractName) {
     return jsonResponse({ ok: false, error: 'INVALID_COMMIT_CONTRACT', message: 'Bắt buộc có NCC và tên Hợp đồng Commit.' }, 400, corsHeaders);
   }
 
-  const totalCommitVnd = Math.max(0, Math.round(Number(body?.totalCommitVnd ?? body?.targetAmountVnd) || 0));
+  const totalCommitVnd = Math.max(0, Math.round(Number(body?.totalCommitVnd ?? body?.targetAmountVnd ?? body?.targetVnd) || 0));
   const rawOutcome = String(body?.settlementOutcome || COMMIT_POOL_SETTLEMENT_OUTCOMES.ACTIVE).trim().toUpperCase();
   const settlementOutcome = Object.values(COMMIT_POOL_SETTLEMENT_OUTCOMES).includes(rawOutcome)
     ? rawOutcome
@@ -7492,12 +7500,12 @@ async function handleRecordCommitPoolContribution(env, saToken, actor, body, now
     );
   }
 
-  const rawMode = String(body?.contributionMode || COMMIT_POOL_CONTRIBUTION_MODES.VIA_COMPANY_BANK).trim().toUpperCase();
+  const rawMode = String(body?.contributionMode || body?.mode || COMMIT_POOL_CONTRIBUTION_MODES.VIA_COMPANY_BANK).trim().toUpperCase();
   const contributionMode = rawMode === COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER
     ? COMMIT_POOL_CONTRIBUTION_MODES.DIRECT_TO_SUPPLIER
     : COMMIT_POOL_CONTRIBUTION_MODES.VIA_COMPANY_BANK;
 
-  const settlementType = String(body?.settlementType || 'CONTRIBUTE').trim().toUpperCase();
+  const settlementType = String(body?.settlementType || body?.txKind || body?.settlementOutcome || 'CONTRIBUTE').trim().toUpperCase();
   if (!VALID_COMMIT_POOL_SETTLEMENT_TYPES.has(settlementType)) {
     return jsonResponse(
       { ok: false, error: 'INVALID_SETTLEMENT_TYPE', message: 'settlementType phải là CONTRIBUTE, PARTIAL_REFUND, OFFSET_BOOKING hoặc NON_REFUNDABLE_FORFEITED.' },

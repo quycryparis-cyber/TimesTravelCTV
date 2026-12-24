@@ -357,7 +357,8 @@ test('v6.8.38 [3/6] OpsSuppliersView (Sales safe mode): strictly hides Quá»¹ tiá
   // Hold 24h & Extend buttons work
   salesTable.querySelector('[data-voucher-action="hold"][data-voucher-key="SVCH__KS001__001234"]').click();
   await waitFor(() => calls.some((c) => c.fn === 'holdSupplierVoucher'), { label: 'holdSupplierVoucher called' });
-  assert.deepEqual(calls.find((c) => c.fn === 'holdSupplierVoucher').payload, { voucherKey: 'SVCH__KS001__001234' });
+  assert.equal(calls.find((c) => c.fn === 'holdSupplierVoucher').payload.voucherKey, 'SVCH__KS001__001234');
+  assert.ok(String(calls.find((c) => c.fn === 'holdSupplierVoucher').payload.orderCode || '').length > 0);
 
   salesTable.querySelector('[data-voucher-action="extend"][data-voucher-key="SVCH__KS001__001235"]').click();
   await waitFor(() => calls.some((c) => c.fn === 'extendSupplierVoucherHold'), { label: 'extendSupplierVoucherHold called' });
