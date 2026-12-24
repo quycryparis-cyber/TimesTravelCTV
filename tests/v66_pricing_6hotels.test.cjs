@@ -342,7 +342,7 @@ test('v6.6 [2/6] Mục 7 & Mục 6 — Bliss Hội An (gid=1112921349): extractS
   assert.equal(vmNoel.grandTotal, 5560000);
   assert.equal(vmNoel.optionalSurcharges.length, 1);
 
-  // Festive stay 2: 31/12/2026 - 01/01/2027 (1 phòng, 2 NL) -> 2.530.000 + 1.300.000 x 2 = 5.130.000đ
+  // Festive stay 2: 31/12/2026 - 01/01/2027 (1 phòng, 2 NL) -> Updated per The 20 #4.2: Gala Dinner Le/Tet chi ghi chu, khong cong tong
   const stayNye = resolveRoomRatesForStay(blissRates, '2026-12-31', '2027-01-01', { program: blissProgram });
   assert.equal(stayNye.status, 'EXACT');
   const vmNye = buildPublicQuoteViewModel({
@@ -359,8 +359,11 @@ test('v6.6 [2/6] Mục 7 & Mục 6 — Bliss Hội An (gid=1112921349): extractS
     roomTotal: stayNye.baseTotalPerRoom,
     roomPerNight: stayNye.minNightRate
   });
-  assert.equal(vmNye.mandatorySurchargeTotal, 2600000);
-  assert.equal(vmNye.grandTotal, 2530000 + 2600000);
+  assert.equal(vmNye.mandatorySurchargeTotal, 0);
+  assert.equal(vmNye.grandTotal, 2530000);
+  assert.equal(vmNye.galaNotes.length, 1);
+  assert.equal(vmNye.galaNotes[0].adultAmount, 1300000);
+  assert.equal(vmNye.galaNotes[0].adultTotalForStay, 2600000);
 });
 
 test('v6.6 [3/6] Mục 5 & Mục 6 — HAIAN Riverfront (gid=537069082): <5 rooms vs >=5 rooms/30d lead boundary (29 vs 30), "Không áp dụng" Suite fallback (4.970.000), Tet 5.600.000 & 2026 isolation', async () => {
