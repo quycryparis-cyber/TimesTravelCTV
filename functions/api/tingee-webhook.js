@@ -557,23 +557,39 @@ export async function onRequestPost(context) {
 
   // Look up matching Tingee QR intent early so a real Tingee webhook for a Pilot test QR
   // safely routes to Pilot (`dataEnv: 'pilot'`) without touching Live books or weakening the Live Safety Gate.
-  const preBillId = sanitizeOpsText(body.billId || body.referenceLabelCode || '', 80);
+  const preBillId = sanitizeOpsText(body.billId || body.referenceLabelCode || body.orderId || '', 80);
+  const preVaAcc = sanitizeOpsText(body.vaAccountNumber || body.qrAccount || body.virtualAccount || '', 64).replace(/\s+/g, '');
+  const preContent = sanitizeOpsText(body.content || body.description || body.memo || '', 500);
+  const preOrderCode = extractOrderCodeFromTingeeContent(preContent) || cleanOpsDocId(body.orderCode || '', 48).toUpperCase();
+  const preAmount = Math.round(Number(body.amount ?? body.transferAmount ?? 0) || 0);
   let matchedIntentDocId = '';
   let matchedIntentDataEnv = '';
   let matchedIntentIsAcceptanceTest = false;
-  if (preBillId || body.paymentIntentId) {
+  let matchedIntentAmount = 0;
+  let matchedIntentQrAccount = '';
+  if (preBillId || body.paymentIntentId || preVaAcc || preOrderCode) {
     if (body.paymentIntentId) {
       matchedIntentDocId = cleanOpsDocId(`TINGEE_INTENT__${body.paymentIntentId}`, 120);
       const snapPre = await fsGetDoc(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, matchedIntentDocId, fetcher).catch(() => null);
-      if (snapPre?.data?.dataEnv) matchedIntentDataEnv = String(snapPre.data.dataEnv);
-      if (snapPre?.data?.isAcceptanceTest === true) matchedIntentIsAcceptanceTest = true;
+      if (snapPre?.data) {
+        if (snapPre.data.dataEnv) matchedIntentDataEnv = String(snapPre.data.dataEnv);
+        if (snapPre.data.isAcceptanceTest === true) matchedIntentIsAcceptanceTest = true;
+        matchedIntentAmount = Math.round(Number(snapPre.data.amount) || 0);
+        matchedIntentQrAccount = String(snapPre.data.qrAccount || '').replace(/\s+/g, '');
+      }
     } else {
       const allEvtDocs = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, { pageSize: 200, maxPages: 2, maxDocs: 400 }, fetcher).catch(() => []);
-      const found = allEvtDocs.find((it) => it?.data?.recordType === 'TINGEE_QR_INTENT' && it.data.billId === preBillId);
+      const intents = allEvtDocs.filter((it) => it?.data?.recordType === 'TINGEE_QR_INTENT');
+      const found = (preBillId && intents.find((it) => it.data.billId === preBillId))
+        || (preVaAcc && intents.find((it) => String(it.data.qrAccount || '').replace(/\s+/g, '') === preVaAcc))
+        || (preOrderCode && intents.find((it) => it.data.orderCode === preOrderCode && it.data.status === 'PENDING_PAYMENT' && (!preAmount || Math.round(Number(it.data.amount) || 0) === preAmount)))
+        || null;
       if (found?.id) {
         matchedIntentDocId = found.id;
         if (found.data?.dataEnv) matchedIntentDataEnv = String(found.data.dataEnv);
         if (found.data?.isAcceptanceTest === true) matchedIntentIsAcceptanceTest = true;
+        matchedIntentAmount = Math.round(Number(found.data?.amount) || 0);
+        matchedIntentQrAccount = String(found.data?.qrAccount || '').replace(/\s+/g, '');
       }
     }
   }
@@ -587,9 +603,12 @@ export async function onRequestPost(context) {
         : (matchedTingeeEnv === 'live' ? 'live' : 'pilot')));
 
   // Rule #6: Hard Live Safety Gate — NEVER auto-issue receipts on Live unless Founder explicitly turned ON
-  // (or an explicit Pre-2027 Admin Acceptance Test QR intent is being live-verified).
+  // (or an explicit Pre-2027 small acceptance test QR intent <= 20.000đ is being live-verified).
   const tingeeAutoReceiptLiveEnabled = sysCfg.tingeeAutoReceiptLiveEnabled === true || finCfg.tingeeAutoReceiptLiveEnabled === true;
-  const allowPre2027AcceptanceTest = Boolean(matchedIntentIsAcceptanceTest && nowMs < Date.parse('2027-01-01T00:00:00+07:00'));
+  const allowPre2027AcceptanceTest = Boolean(
+    nowMs < Date.parse('2027-01-01T00:00:00+07:00')
+    && (matchedIntentIsAcceptanceTest || (matchedIntentDocId && matchedIntentAmount > 0 && matchedIntentAmount <= 20000))
+  );
   if (dataEnv === 'live' && !tingeeAutoReceiptLiveEnabled && !allowPre2027AcceptanceTest) {
     return jsonResponse(
       {
@@ -636,7 +655,8 @@ export async function onRequestPost(context) {
 
   const cfgPrefixPt = sanitizeCounterPrefix(finCfg.voucherPrefixPt, 'PT');
   const bankTxDocId = cleanOpsDocId(`tx_${dataEnv}_${txCode}`, 96);
-  const isCompanyAcc = isOfficialCompanyAccountOrVa(accountNumber, vaAccountNumber, cfg, sysCfg);
+  const isCompanyAcc = isOfficialCompanyAccountOrVa(accountNumber, vaAccountNumber, cfg, sysCfg)
+    || Boolean(matchedIntentQrAccount && vaAccountNumber && vaAccountNumber === matchedIntentQrAccount);
 
   // Pre-load staff directory map so orders missing explicit salesStaffId still resolve canonical NVxxx + branch
   const staffDocsPre = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 200, maxPages: 1, maxDocs: 200 }, fetcher).catch(() => []);
