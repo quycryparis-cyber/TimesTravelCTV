@@ -1685,7 +1685,20 @@ export class FirestoreCatalog {
       const now = new Date().toISOString();
       const publicHash = `${scope}-${Date.now()}`;
       await this._patchDoc('portal_public/stamp', { publicHash, updatedAt: now, scope }, idToken);
+      // v6.8.50: Also purge Cloudflare Edge Cache + KV epoch immediately so reloads NEVER serve stale pre-edit bundles!
+      if (this.edgeBase) {
+        await this._postEdgeJson('/api/catalog-writeback', { action: 'purge_public_cache', scope }, idToken, { requireAuth: true }).catch(() => {});
+      }
     } catch (_) {}
+  }
+
+  async syncCatalogWriteback(action, payload, idToken) {
+    if (!action || !idToken) return { ok: false, skipped: true };
+    try {
+      return await this._postEdgeJson('/api/catalog-writeback', { action, ...(payload && typeof payload === 'object' ? payload : {}) }, idToken, { requireAuth: true });
+    } catch (err) {
+      return { ok: false, error: err?.message || 'CATALOG_WRITEBACK_FAILED', status: err?.status || 0 };
+    }
   }
 
   async fetchPublicContent({ idbCache = null, idToken = null, force = false } = {}) {
@@ -1805,6 +1818,7 @@ export class FirestoreCatalog {
   async saveTickets(tickets, idToken) {
     const now = new Date().toISOString();
     await this._patchDoc('portal_public/tickets_index', { updatedAt: now, json: JSON.stringify(tickets) }, idToken);
+    await this.bumpPublicStamp(idToken, 'tickets');
     return tickets;
   }
 
@@ -2120,6 +2134,7 @@ export class FirestoreCatalog {
     const clean = sanitizeCompanyDirectory(directory);
     const now = new Date().toISOString();
     await this._patchDoc('portal_public/directory', { updatedAt: now, json: JSON.stringify(clean) }, idToken);
+    await this.bumpPublicStamp(idToken, 'directory');
     return clean;
   }
 
@@ -2285,12 +2300,14 @@ export class FirestoreCatalog {
   async saveInventory(inventory, idToken) {
     const now = new Date().toISOString();
     await this._patchDoc('portal_public/inventory_index', { updatedAt: now, json: JSON.stringify(inventory) }, idToken);
+    await this.bumpPublicStamp(idToken, 'inventory');
     return inventory;
   }
 
   async saveLandtours(landtours, idToken) {
     const now = new Date().toISOString();
     await this._patchDoc('portal_public/landtours_index', { updatedAt: now, json: JSON.stringify(landtours) }, idToken);
+    await this.bumpPublicStamp(idToken, 'landtours');
     return landtours;
   }
 

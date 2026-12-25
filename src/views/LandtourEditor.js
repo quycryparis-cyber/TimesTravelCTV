@@ -350,6 +350,12 @@ export function createLandtourItineraryImagePanel(tour, ctx = {}) {
       const rev = String(ctx.revFactory ? ctx.revFactory() : Date.now());
       const updatedBy = String(ctx.actorEmail || '');
       await ctx.firestore.saveLandtourItineraryImage(tourKey, { url: uploadedUrl, rev, updatedBy }, tok);
+      if (typeof ctx.firestore.syncCatalogWriteback === 'function') {
+        await ctx.firestore.syncCatalogWriteback('sync_landtour_to_sheet', {
+          operation: 'upsert',
+          tour: { ...(tour || {}), id: tour?.id || tourKey, tourKey, scheduleImageUrl: uploadedUrl }
+        }, tok).catch(() => {});
+      }
 
       const entry = {
         url: uploadedUrl,
@@ -575,6 +581,12 @@ export function createLandtourCoverImagePanel(tour, ctx = {}) {
       if (ctx.firestore && typeof ctx.firestore.saveLandtourCoverImage === 'function' && tourKey) {
         await ctx.firestore.saveLandtourCoverImage(tourKey, { url: uploadedUrl, rev, updatedBy }, tok);
       }
+      if (ctx.firestore && typeof ctx.firestore.syncCatalogWriteback === 'function' && tourKey) {
+        await ctx.firestore.syncCatalogWriteback('sync_landtour_to_sheet', {
+          operation: 'upsert',
+          tour: { ...(tour || {}), id: tour?.id || tourKey, tourKey, coverUrl: uploadedUrl }
+        }, tok).catch(() => {});
+      }
 
       const coverMap = { ...(getRuntimeLandtourCoverOverrides() || {}) };
       if (tourKey) {
@@ -717,14 +729,26 @@ export function renderLandtourEditor(container, ctx) {
       await ctx.firestore.saveLandtours(items, tok);
       ctx.onUpdatedLandtours?.(items);
       let sheetNote = '';
-      if (ctx.webhookUrl) {
+      if (typeof ctx.firestore.syncCatalogWriteback === 'function') {
+        const wbRes = await ctx.firestore.syncCatalogWriteback('sync_landtour_to_sheet', {
+          operation,
+          tour: cleanTour
+        }, tok);
+        if (wbRes?.sheetWriteback?.ok) {
+          sheetNote = ` Đã xóa cache Edge & đồng bộ ngược 2 chiều về Google Sheet (tab ${wbRes.sheetWriteback.tabName || '_WEB_LANDTOUR_SYNC'}, dòng ${wbRes.sheetWriteback.rowNumber || ''}).`;
+        } else if (wbRes?.sheetWriteback?.hint) {
+          sheetNote = ` (${wbRes.sheetWriteback.hint})`;
+        } else if (wbRes?.ok) {
+          sheetNote = ' Đã lưu vĩnh viễn lên Firebase & xóa cache Edge (không bao giờ bị mất khi tải lại).';
+        }
+      } else if (ctx.webhookUrl) {
         const res = await ctx.firestore.syncBackToSheet(ctx.webhookUrl, {
           action: 'webSyncBackTour',
           idToken: tok,
           operation,
           tour: cleanTour
         });
-        sheetNote = res?.ok ? ' Đã ánh xạ ngược về Google Sheet.' : ' (Đã lưu trực tuyến lên web; cập nhật Apps Script v3.0 trên Sheet để bật ghi ngược tự động.)';
+        sheetNote = res?.ok ? ' Đã ánh xạ ngược về Google Sheet.' : ' (Đã lưu trực tuyến lên web.)';
       }
       setStatus((operation === 'delete' ? 'Đã xóa bài viết.' : 'Đã lưu bài viết "' + cleanTour.title + '".') + sheetNote);
       editing = null;

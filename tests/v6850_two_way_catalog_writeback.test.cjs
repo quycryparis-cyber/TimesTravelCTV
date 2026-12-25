@@ -1,0 +1,89 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+test('v6.8.50 [1/3]: FirestoreCatalog saveLandtours/saveTickets/saveInventory/saveDirectory ALL bump stamp & purge Edge cache', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'FirestoreCatalog.js'), 'utf8');
+  assert.match(src, /async saveLandtours[\s\S]{0,220}await this\.bumpPublicStamp\(idToken, 'landtours'\)/);
+  assert.match(src, /async saveTickets[\s\S]{0,220}await this\.bumpPublicStamp\(idToken, 'tickets'\)/);
+  assert.match(src, /async saveInventory[\s\S]{0,220}await this\.bumpPublicStamp\(idToken, 'inventory'\)/);
+  assert.match(src, /async saveDirectory[\s\S]{0,260}await this\.bumpPublicStamp\(idToken, 'directory'\)/);
+  assert.match(src, /\/api\/catalog-writeback/);
+});
+
+test('v6.8.50 [2/3]: catalog-writeback.js blocks unauthorized/CTV requests and handles purge_public_cache + sync_landtour_to_sheet', async () => {
+  const mod = await import('../functions/api/catalog-writeback.js');
+
+  // 1) Unauthenticated -> 401/403
+  const unauthReq = new Request('https://ctv.timestravel.vn/api/catalog-writeback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'purge_public_cache', scope: 'landtours' })
+  });
+  const unauthRes = await mod.onRequestPost({ request: unauthReq, env: {} });
+  assert.ok(unauthRes.status === 401 || unauthRes.status === 403);
+
+  // 2) Authorized Admin -> purge_public_cache bumps KV epoch & returns ok:true
+  const kvWrites = [];
+  const mockKv = { async put(k, v) { kvWrites.push({ k, v }); } };
+  const calls = [];
+  const mockFetcher = async (url, opts = {}) => {
+    calls.push({ url: String(url), method: opts.method || 'GET', body: opts.body || '' });
+    if (String(url).includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'mock-sa-token', expires_in: 3600 }), { status: 200 });
+    }
+    if (String(url).includes('spreadsheets.googleapis.com') && String(url).includes('fields=sheets.properties.title')) {
+      return new Response(JSON.stringify({ sheets: [{ properties: { title: '_WEB_LANDTOUR_SYNC' } }] }), { status: 200 });
+    }
+    if (String(url).includes('spreadsheets.googleapis.com') && String(url).includes('/values/') && (opts.method || 'GET') === 'GET') {
+      return new Response(JSON.stringify({ values: [['ID'], ['lt_101']] }), { status: 200 });
+    }
+    if (String(url).includes('spreadsheets.googleapis.com') && opts.method === 'PUT') {
+      return new Response(JSON.stringify({ updatedRange: "'_WEB_LANDTOUR_SYNC'!A2:Q2" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const authedReq = new Request('https://ctv.timestravel.vn/api/catalog-writeback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fakeHeader.fakePayload.fakeSig' },
+    body: JSON.stringify({
+      action: 'sync_landtour_to_sheet',
+      operation: 'upsert',
+      tour: {
+        id: 'lt_101',
+        kind: 'landtour',
+        title: 'Bà Nà Hills 1 Ngày',
+        destination: 'Đà Nẵng',
+        coverUrl: 'https://ctv.timestravel.vn/api/media-img?k=landtour-covers%2Ftest.webp',
+        scheduleImageUrl: 'https://ctv.timestravel.vn/api/media-img?k=landtours%2Fsched.webp',
+        prices: [{ label: 'Người lớn', retailPrice: 1250000, agencyPrice: 1150000, unit: 'khách' }]
+      }
+    })
+  });
+
+  const res = await mod.onRequestPost({
+    request: authedReq,
+    env: {
+      FIREBASE_PROJECT_ID: 'timestravelctv',
+      TT_SEC_KV: mockKv,
+      TT_ALLOW_MEDIA_NO_SA_TEST: '1',
+      FB_SA_CLIENT_EMAIL: 'tt-edge-auth@timestravelctv.iam.gserviceaccount.com'
+    },
+    fetcher: mockFetcher,
+    verifyFn: async () => ({ ok: true, uid: 'admin1', email: 'book.timestravel@gmail.com', email_verified: true, emailVerified: true }),
+    loadAdminFn: async () => ({ active: true, staffRole: 'super_admin', email: 'book.timestravel@gmail.com' })
+  });
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  assert.equal(j.ok, true);
+  assert.equal(j.cachePurged, true);
+  assert.ok(kvWrites.some((x) => x.k === 'catalog_edge_epoch:v1'));
+});
+
+test('v6.8.50 [3/3]: LandtourEditor wires syncCatalogWriteback on tour save, cover save & itinerary save', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'views', 'LandtourEditor.js'), 'utf8');
+  const hits = src.match(/syncCatalogWriteback\('sync_landtour_to_sheet'/g) || [];
+  assert.equal(hits.length, 3, 'must wire 2-way writeback in saveTour, cover image save, and itinerary image save');
+});
