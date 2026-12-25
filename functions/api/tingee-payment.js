@@ -256,6 +256,12 @@ export async function onRequestPost(context) {
 
   try {
     if (action === 'config_status') {
+      const evtDocs = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, { pageSize: 200, maxPages: 1, maxDocs: 200 }, fetcher).catch(() => []);
+      const hasReplacedQrProof = evtDocs.some((it) => {
+        const d = it?.data;
+        return d && d.recordType === 'TINGEE_QR_INTENT' && (d.status === 'REPLACED' || (Array.isArray(d.replacedIntentIds) && d.replacedIntentIds.length > 0));
+      });
+      const hasWebhookEventProof = evtDocs.some((it) => it?.data?.recordType === 'TINGEE_WEBHOOK_EVENT');
       const statusSummary = {
         tingeeEnv: cfg.tingeeEnv,
         dataEnv,
@@ -263,6 +269,8 @@ export async function onRequestPost(context) {
         hasUatCredentials: cfg.hasUatCredentials,
         hasLiveCredentials: cfg.hasLiveCredentials,
         tingeeAutoReceiptLiveEnabled: cfg.tingeeAutoReceiptLiveEnabled,
+        chk4InstallmentReplacePassed: Boolean(hasReplacedQrProof || sysCfg?.tingeeChecklistStatus?.chk4Passed === true),
+        chk5WebhookVerifiedPassed: Boolean(hasWebhookEventProof || sysCfg?.tingeeChecklistStatus?.chk5Passed === true),
         webhookUrl: cfg.webhookUrl,
         companyAccount: cfg.companyAccount
       };

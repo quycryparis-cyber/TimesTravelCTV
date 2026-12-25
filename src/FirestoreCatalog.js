@@ -22,26 +22,26 @@ export const DEFAULT_COMPANY_DIRECTORY = Object.freeze({
     { label: 'Đặt vé cáp treo Fansipan, Bà Nà Hills', contact: 'Mr. Phùng Đức Toàn', phone: '0348.191.188' }
   ],
   staff: [
-    { stt: 1, name: 'Mai Khánh Linh', role: 'Founder & DOS', phone: '0969.024.222', zaloPhone: '0969024222', email: 'founder@timestravel.vn', facebook: 'https://www.facebook.com/linhparis.timestravel' },
-    { stt: 2, name: 'Phạm Quang Huy', role: 'CEO', phone: '0342.333.999', zaloPhone: '0342333999', email: 'ceo@timestravel.vn', facebook: 'https://www.facebook.com/jame.huy.7' },
-    { stt: 3, name: 'Kiều Phương Thảo', role: 'Sales Manager', phone: '0365.671.555', zaloPhone: '0365671555', email: 'smpt@timestravel.vn', facebook: 'https://www.facebook.com/kieu.thao.16' },
-    { stt: 4, name: 'Phùng Đức Toàn', role: 'Sales Executive', phone: '0348.191.188', zaloPhone: '0348191188', email: 'sales06@timestravel.vn', facebook: 'https://www.facebook.com/ttom29' },
-    { stt: 5, name: 'Nguyễn Thị Lan Anh', role: 'Accountant', phone: '0964.909.379', zaloPhone: '0964909379', email: 'dieuhanh.timestravel@gmail.com', facebook: '' },
-    { stt: 6, name: 'Đỗ Thị Bích Thơm', role: 'Accountant', phone: '0373.120.836', zaloPhone: '0373120836', email: 'timestravelvietnam@gmail.com', facebook: '' },
-    { stt: 7, name: 'Nguyễn Thị Phương Linh', role: 'AGM', phone: '0398.424.077', zaloPhone: '0398424077', email: 'ados@timestravel.vn', facebook: '' },
-    { stt: 8, name: 'Nguyễn Thị Hồng Hoa', role: 'Sales Executive & Ticketing', phone: '0356.529.628', zaloPhone: '0356529628', email: 'sales08@timestravel.vn', facebook: 'https://www.facebook.com/profile.php?id=100042038764589' },
-    { stt: 9, name: 'Nguyễn Thị Ngọc Bích', role: 'OP', phone: '0389.172.439', zaloPhone: '0389172439', email: 'op@timestravel.vn', facebook: '' },
-    { stt: 10, name: 'Đỗ Khánh Huyền', role: 'Sales Executive', phone: '0917.826.148', zaloPhone: '0917826148', email: 'sales17@timestravel.vn', facebook: 'https://www.facebook.com/khanhueyn/?locale=vi_VN' },
-    { stt: 11, name: 'Lê Ngọc Trúc Quỳnh', role: 'Tour Operator', phone: '0905.523.135', zaloPhone: '0905523135', email: 'touroperators@timestravel.vn', facebook: 'https://www.facebook.com/quynh.le.94849' },
-    { stt: 12, name: 'Nguyễn Minh Thắng', role: 'Sales Executive', phone: '0705.234.229', zaloPhone: '0705234229', email: 'sales10@timestravel.vn', facebook: 'https://www.facebook.com/profile.php?id=100044780026307' },
-    { stt: 13, name: 'Nguyễn Thị Kiều Giang', role: 'Sales Manager', phone: '0333.203.123', zaloPhone: '0333203123', email: 'smdn@timestravel.vn', facebook: 'https://www.facebook.com/giang.kieu.97' },
-    { stt: 14, name: 'Nguyễn Thị Lệ Trinh', role: 'Sales Executive', phone: '0912.162.048', zaloPhone: '0912162048', email: 'sales12@timestravel.vn', facebook: 'https://www.facebook.com/letrinh.nguyen.1000' },
-    { stt: 15, name: 'Võ Tấn Hà Tiên', role: 'Sales Executive', phone: '0935.005.423', zaloPhone: '0935005423', email: 'sales20@timestravel.vn', facebook: '' },
-    { stt: 16, name: 'Vũ Thị Minh Anh', role: 'Sales Executive', phone: '0386.511.156', zaloPhone: '0386511156', email: 'sales23@timestravel.vn', facebook: '' },
-    { stt: 17, name: 'Bùi Thị Thúy Chinh', role: 'Director of Sales', phone: '0975.992.111', zaloPhone: '0975992111', email: 'ceohn@timestravel.vn', facebook: 'https://www.facebook.com/chinh.thuy.9' },
-    { stt: 18, name: 'Hoa Hồng Trang', role: 'Sales Manager', phone: '0979.492.695', zaloPhone: '0979492695', email: 'smhn@timestravel.vn', facebook: '' },
-    { stt: 19, name: 'Nguyễn Ngọc Linh', role: 'Sales Executive', phone: '0985.315.946', zaloPhone: '0985315946', email: 'sales1timestravelhn@gmail.com', facebook: '' },
-    { stt: 20, name: 'Đặng Thị Xuân', role: 'Sales Executive', phone: '0911.822.333', zaloPhone: '0911822333', email: 'ddomicehn@timestravel.vn', facebook: '' }
+    { stt: 1, name: 'Mai Khánh Linh', role: 'Founder & DOS', branch: 'VP Phú Thọ', branchCode: 'VPPT', phone: '0969.024.222', zaloPhone: '0969024222', email: 'founder@timestravel.vn', facebook: 'https://www.facebook.com/linhparis.timestravel' },
+    { stt: 2, name: 'Phạm Quang Huy', role: 'CEO', branch: 'VP Phú Thọ', branchCode: 'VPPT', phone: '0342.333.999', zaloPhone: '0342333999', email: 'ceo@timestravel.vn', facebook: 'https://www.facebook.com/jame.huy.7' },
+    { stt: 3, name: 'Kiều Phương Thảo', role: 'Sales Manager', branch: 'VP Phú Thọ', branchCode: 'VPPT', phone: '0365.671.555', zaloPhone: '0365671555', email: 'smpt@timestravel.vn', facebook: 'https://www.facebook.com/kieu.thao.16' },
+    { stt: 4, name: 'Phùng Đức Toàn', role: 'Sales Executive', branch: 'VP Phú Thọ', branchCode: 'VPPT', phone: '0348.191.188', zaloPhone: '0348191188', email: 'sales06@timestravel.vn', facebook: 'https://www.facebook.com/ttom29' },
+    { stt: 5, name: 'Nguyễn Thị Lan Anh', role: 'Accountant', branch: 'VP Phú Thọ', branchCode: 'VPPT', phone: '0964.909.379', zaloPhone: '0964909379', email: 'dieuhanh.timestravel@gmail.com', facebook: '' },
+    { stt: 6, name: 'Đỗ Thị Bích Thơm', role: 'Accountant', branch: 'VP Phú Thọ', branchCode: 'VPPT', phone: '0373.120.836', zaloPhone: '0373120836', email: 'timestravelvietnam@gmail.com', facebook: '' },
+    { stt: 7, name: 'Nguyễn Thị Phương Linh', role: 'AGM', branch: 'VP Phú Thọ', branchCode: 'VPPT', phone: '0398.424.077', zaloPhone: '0398424077', email: 'ados@timestravel.vn', facebook: '' },
+    { stt: 8, name: 'Nguyễn Thị Hồng Hoa', role: 'Sales Executive & Ticketing', branch: 'VP Phú Thọ', branchCode: 'VPPT', phone: '0356.529.628', zaloPhone: '0356529628', email: 'sales08@timestravel.vn', facebook: 'https://www.facebook.com/profile.php?id=100042038764589' },
+    { stt: 9, name: 'Nguyễn Thị Ngọc Bích', role: 'OP', branch: 'VP Phú Thọ', branchCode: 'VPPT', phone: '0389.172.439', zaloPhone: '0389172439', email: 'op@timestravel.vn', facebook: '' },
+    { stt: 10, name: 'Đỗ Khánh Huyền', role: 'Sales Executive', branch: 'VP Phú Thọ', branchCode: 'VPPT', phone: '0917.826.148', zaloPhone: '0917826148', email: 'sales17@timestravel.vn', facebook: 'https://www.facebook.com/khanhueyn/?locale=vi_VN' },
+    { stt: 11, name: 'Lê Ngọc Trúc Quỳnh', role: 'Tour Operator', branch: 'VP Đà Nẵng', branchCode: 'VPĐN', phone: '0905.523.135', zaloPhone: '0905523135', email: 'touroperators@timestravel.vn', facebook: 'https://www.facebook.com/quynh.le.94849' },
+    { stt: 12, name: 'Nguyễn Minh Thắng', role: 'Sales Executive', branch: 'VP Đà Nẵng', branchCode: 'VPĐN', phone: '0705.234.229', zaloPhone: '0705234229', email: 'sales10@timestravel.vn', facebook: 'https://www.facebook.com/profile.php?id=100044780026307' },
+    { stt: 13, name: 'Nguyễn Thị Kiều Giang', role: 'Sales Manager', branch: 'VP Đà Nẵng', branchCode: 'VPĐN', phone: '0333.203.123', zaloPhone: '0333203123', email: 'smdn@timestravel.vn', facebook: 'https://www.facebook.com/giang.kieu.97' },
+    { stt: 14, name: 'Nguyễn Thị Lệ Trinh', role: 'Sales Executive', branch: 'VP Đà Nẵng', branchCode: 'VPĐN', phone: '0912.162.048', zaloPhone: '0912162048', email: 'sales12@timestravel.vn', facebook: 'https://www.facebook.com/letrinh.nguyen.1000' },
+    { stt: 15, name: 'Võ Tấn Hà Tiên', role: 'Sales Executive', branch: 'VP Đà Nẵng', branchCode: 'VPĐN', phone: '0935.005.423', zaloPhone: '0935005423', email: 'sales20@timestravel.vn', facebook: '' },
+    { stt: 16, name: 'Vũ Thị Minh Anh', role: 'Sales Executive', branch: 'VP Đà Nẵng', branchCode: 'VPĐN', phone: '0386.511.156', zaloPhone: '0386511156', email: 'sales23@timestravel.vn', facebook: '' },
+    { stt: 17, name: 'Bùi Thị Thúy Chinh', role: 'Director of Sales', branch: 'VP Hà Nội', branchCode: 'VPHN', phone: '0975.992.111', zaloPhone: '0975992111', email: 'ceohn@timestravel.vn', facebook: 'https://www.facebook.com/chinh.thuy.9' },
+    { stt: 18, name: 'Hoa Hồng Trang', role: 'Sales Manager', branch: 'VP Hà Nội', branchCode: 'VPHN', phone: '0979.492.695', zaloPhone: '0979492695', email: 'smhn@timestravel.vn', facebook: '' },
+    { stt: 19, name: 'Nguyễn Ngọc Linh', role: 'Sales Executive', branch: 'VP Hà Nội', branchCode: 'VPHN', phone: '0985.315.946', zaloPhone: '0985315946', email: 'sales1timestravelhn@gmail.com', facebook: '' },
+    { stt: 20, name: 'Đặng Thị Xuân', role: 'Sales Executive', branch: 'VP Hà Nội', branchCode: 'VPHN', phone: '0911.822.333', zaloPhone: '0911822333', email: 'ddomicehn@timestravel.vn', facebook: '' }
   ]
 });
 
@@ -327,8 +327,8 @@ const DEPARTED_STAFF_MATCHERS_V68 = [
 const PORTAL_REVOKED_STAFF_CODES = new Set(['DDOMICE', 'DDOMICEH']);
 
 const REQUIRED_SALES_ADDITIONS_V68 = [
-  { name: 'Ngô Thị Minh', role: 'Sales Executive', phone: '', zaloPhone: '', email: '', facebook: '', staffCode: '' },
-  { name: 'Huỳnh Thị Hà Nhân', role: 'Sales Executive', phone: '', zaloPhone: '', email: '', facebook: '', staffCode: '' }
+  { name: 'Ngô Thị Minh', role: 'Sales Executive', branch: 'VP Đà Nẵng', branchCode: 'VPĐN', phone: '', zaloPhone: '', email: 'sales09@timestravel.vn', facebook: '', staffCode: '' },
+  { name: 'Huỳnh Thị Hà Nhân', role: 'Sales Executive', branch: 'VP Đà Nẵng', branchCode: 'VPĐN', phone: '', zaloPhone: '', email: 'sales30.timestravel@gmail.com', facebook: '', staffCode: '' }
 ];
 
 function classifyStaffPortal7(member) {

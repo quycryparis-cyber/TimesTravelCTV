@@ -216,13 +216,14 @@ export function matchesSupplierFundGroupFilter(supplier = {}, selectedFilters = 
   });
 }
 
-export const OPS_CANONICAL_BRANCH_CODES = Object.freeze(['HQ', 'VPHN', 'VPĐN', 'VPPT', 'ONLINE']);
+export const OPS_CANONICAL_BRANCH_CODES = Object.freeze(['HQ', 'VPHN', 'VPĐN', 'VPPT', 'VPHCM', 'ONLINE']);
 
 export const OPS_BRANCH_LABELS = Object.freeze({
   HQ: 'Trụ sở',
   VPHN: 'VP Hà Nội',
   'VPĐN': 'VP Đà Nẵng',
   VPPT: 'VP Phú Thọ',
+  VPHCM: 'VP Hồ Chí Minh',
   ONLINE: 'Online'
 });
 
@@ -231,6 +232,7 @@ export const OPS_CANONICAL_BRANCHES = Object.freeze([
   Object.freeze({ code: 'VPHN', label: 'VP Hà Nội' }),
   Object.freeze({ code: 'VPĐN', label: 'VP Đà Nẵng' }),
   Object.freeze({ code: 'VPPT', label: 'VP Phú Thọ' }),
+  Object.freeze({ code: 'VPHCM', label: 'VP Hồ Chí Minh' }),
   Object.freeze({ code: 'ONLINE', label: 'Online' })
 ]);
 
@@ -244,7 +246,60 @@ export function formatCanonicalBranchCode(rawBranch) {
   if (folded === 'VPDN' || folded === 'DN' || folded.includes('DANANG')) return 'VPĐN';
   if (folded === 'VPPT' || folded === 'PT' || folded.includes('PHUTHO') || folded.includes('VIETTRI')) return 'VPPT';
   if (folded === 'VPHN' || folded === 'HN' || folded.includes('HANOI')) return 'VPHN';
+  if (folded === 'VPHCM' || folded === 'HCM' || folded === 'TPHCM' || folded.includes('HOCHIMINH') || folded.includes('SAIGON')) return 'VPHCM';
   return raw.toUpperCase();
+}
+
+/**
+ * Recognizes a Sheet section-header row whose label begins with "VP..." / "Văn phòng..." / "Chi nhánh..." / "Trụ sở..."
+ * (e.g. "VP PHÚ THỌ", "VP ĐÀ NẴNG", "VP HÀ NỘI", "VP HỒ CHÍ MINH") so every staff row beneath inherits that office.
+ * Returns null for normal staff rows (e.g. containing emails or numeric STT + staff name).
+ */
+export function detectOfficeSectionHeader(rowOrObj) {
+  let candidates = [];
+  if (Array.isArray(rowOrObj)) {
+    const nonEmpty = rowOrObj
+      .map((c) => sanitizeOpsText(c ?? '', 80))
+      .filter(Boolean);
+    if (nonEmpty.length === 0 || nonEmpty.length > 3) return null;
+    if (nonEmpty.some((c) => c.includes('@') || /^\d{9,12}$/.test(c.replace(/\D/g, '')))) return null;
+    if (nonEmpty.length >= 2 && /^\d+$/.test(nonEmpty[0])) return null;
+    candidates = nonEmpty;
+  } else if (rowOrObj && typeof rowOrObj === 'object') {
+    const emailFields = [rowOrObj.email, rowOrObj.workEmail, rowOrObj.loginEmail, rowOrObj.companyEmail];
+    if (emailFields.some((e) => String(e || '').includes('@'))) return null;
+    const rawText = sanitizeOpsText(
+      rowOrObj.sectionHeader || rowOrObj.fullName || rowOrObj.name || rowOrObj.staffId || rowOrObj.branch || rowOrObj.office || '',
+      80
+    );
+    if (!rawText) return null;
+    candidates = [rawText];
+  } else if (typeof rowOrObj === 'string') {
+    const clean = sanitizeOpsText(rowOrObj, 80);
+    if (!clean || clean.includes('@')) return null;
+    candidates = [clean];
+  }
+
+  for (const text of candidates) {
+    const folded = text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[đĐ]/g, 'd')
+      .toUpperCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (/^(VP|VAN\s*PHONG|CHI\s*NHANH|TRU\s*SO)(\b|\s|:|-)/.test(folded)) {
+      const code = formatCanonicalBranchCode(text);
+      if (code) {
+        return {
+          branchCode: code,
+          branchLabel: OPS_BRANCH_LABELS[code] || text,
+          rawHeader: text
+        };
+      }
+    }
+  }
+  return null;
 }
 
 export function formatBranchDisplayLabel(rawBranch) {

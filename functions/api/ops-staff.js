@@ -23,10 +23,12 @@ import {
   EXPLICIT_STAFF_REFERRAL_CODE7_BY_EMAIL,
   FOUNDER_PAIR_EMAILS,
   deriveStaffCodeFromEmail,
+  getCachedGoogleSaAccessToken,
   invalidateAccountLockCache,
   isAllowedOrigin,
   isAutoRevokeProtectedEmail,
-  jsonResponse
+  jsonResponse,
+  timingSafeEqualStr
 } from '../_lib/edgeAuth.js';
 import {
   FILE_CHUAN_CONTACT_TAB_GID,
@@ -41,6 +43,7 @@ import {
   STAFF_ID_CANONICAL_RE,
   buildCleanWorkDirectoryEntry,
   cleanOpsDocId,
+  detectOfficeSectionHeader,
   formatCanonicalBranchCode,
   formatBranchDisplayLabel,
   formatPublicStaffTitle,
@@ -57,10 +60,88 @@ import {
   fsDocName,
   fsDrainCollection,
   fsGetDoc,
+  fsPatchDoc,
+  getSaToken,
   loadOpsSystemConfig,
   resolveOpsActor,
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
+
+const STAFF_SHEET_ID_DEFAULT = '1juM5OYRNt3qdn-octltaa4UtN1662DtBv_aOslxO7R0';
+const SHEETS_READ_SCOPES = ['https://www.googleapis.com/auth/spreadsheets.readonly'];
+
+/**
+ * Parses a vertical office-grouped Staff sheet (e.g. tab "NHÂN SỰ") where pink header rows start with "VP..."
+ * (VP PHÚ THỌ, VP ĐÀ NẴNG, VP HÀ NỘI, VP HỒ CHÍ MINH...) and every staff row underneath belongs to that office.
+ */
+export function parseStaffSheetWithOfficeSections(rows = []) {
+  const list = Array.isArray(rows) ? rows : [];
+  let currentOffice = null;
+  let colIdx = { stt: 0, name: 1, title: 2, phone: 3, companyEmail: 5, gmail: 6, address: 8 };
+  const parsed = [];
+
+  for (let i = 0; i < list.length; i += 1) {
+    const row = Array.isArray(list[i]) ? list[i] : [];
+    if (!row.length) continue;
+
+    // Detect header row dynamically (STT | HỌ VÀ TÊN | CHỨC VỤ | SĐT | ...)
+    const foldedCells = row.map((c) => foldVi(String(c ?? '').replace(/[^\p{L}\p{N}\s]/gu, ' ').trim()));
+    if (foldedCells.some((c) => /ho\s*va\s*ten|ho\s*ten/.test(c)) && foldedCells.some((c) => /chuc\s*vu|sdt|email/.test(c))) {
+      const findH = (re, fb) => {
+        const idx = foldedCells.findIndex((c) => re.test(c));
+        return idx >= 0 ? idx : fb;
+      };
+      colIdx = {
+        stt: findH(/^stt$/, 0),
+        name: findH(/ho\s*va\s*ten|ho\s*ten/, 1),
+        title: findH(/chuc\s*vu|vi\s*tri/, 2),
+        phone: findH(/^sdt$|so\s*dien\s*thoai/, 3),
+        companyEmail: findH(/email\s*cong\s*ty|work\s*email/, 5),
+        gmail: findH(/^gmail$|email\s*ca\s*nhan/, 6),
+        address: findH(/dia\s*chi|address/, 8)
+      };
+      continue;
+    }
+
+    const sec = detectOfficeSectionHeader(row);
+    if (sec) {
+      currentOffice = sec;
+      continue;
+    }
+
+    const rawName = sanitizeOpsText(row[colIdx.name] ?? '', 120);
+    if (!rawName || rawName.length < 2) continue;
+    const rawCompanyEmail = sanitizeOpsText(row[colIdx.companyEmail] ?? '', 160);
+    const rawGmail = sanitizeOpsText(row[colIdx.gmail] ?? '', 160);
+    const emails = Array.from(new Set(
+      `${rawCompanyEmail}\n${rawGmail}`
+        .split(/[\s,;\/|]+/)
+        .map((x) => x.trim().toLowerCase())
+        .filter((x) => x.includes('@') && x.includes('.'))
+    ));
+    const companyEmail = emails.find((e) => isTimesCompanyDomainEmail(e)) || '';
+    const primaryEmail = companyEmail || emails[0] || '';
+    const branchCode = currentOffice?.branchCode || '';
+    const branchLabel = currentOffice?.branchLabel || '';
+
+    parsed.push({
+      rowNumber: i + 1,
+      stt: sanitizeOpsText(row[colIdx.stt] ?? '', 16),
+      name: rawName,
+      nameKey: foldVi(rawName).replace(/\s+/g, ' ').trim(),
+      title: sanitizeOpsText(row[colIdx.title] ?? '', 100),
+      phone: sanitizeOpsText(row[colIdx.phone] ?? '', 40),
+      companyEmail,
+      emails,
+      email: primaryEmail,
+      branchCode,
+      branch: branchLabel,
+      officeHeader: currentOffice?.rawHeader || ''
+    });
+  }
+
+  return parsed;
+}
 
 export {
   AUTO_REVOKE_PROTECTED_EMAILS,
@@ -426,17 +507,28 @@ export function parsePhanQuyenRowsByHeaders(headers = [], rawRows = [], opts = {
   const groupLetters = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q'];
   const detailLetters = ['AL', 'AM', 'AN', 'AO', 'AP', 'AQ', 'AR', 'AS', 'AT', 'AU', 'AV', 'AW', 'AX', 'AY', 'AZ', 'BA', 'BB', 'BC', 'BD'];
 
-  return rowsIn.map((row, idx) => {
+  let currentSectionBranch = null;
+  const out = [];
+
+  for (let idx = 0; idx < rowsIn.length; idx += 1) {
+    const row = rowsIn[idx];
+    const secHdr = detectOfficeSectionHeader(row);
+    if (secHdr) {
+      currentSectionBranch = secHdr;
+      continue;
+    }
     if (!Array.isArray(row)) {
       const cleanObj = stripForbiddenStaffFields(row && typeof row === 'object' ? row : {});
       const sid = normalizeCanonicalStaffId(cleanObj.staffId ?? cleanObj.maNv ?? cleanObj.maNV ?? '');
-      const resolvedBranch = resolveDefaultBranchForStaffId(sid, cleanObj.branchCode || cleanObj.branch || cleanObj.office || '');
+      const explicitBranch = cleanObj.sectionHeaderBranch || cleanObj.branchCode || cleanObj.branch || cleanObj.office || currentSectionBranch?.branchCode || '';
+      const resolvedBranch = resolveDefaultBranchForStaffId(sid, explicitBranch);
       const resolvedEmail = resolveStaffEmailRawCandidate(cleanObj);
-      return {
+      out.push({
         ...cleanObj,
         ...(resolvedEmail && !cleanObj.email ? { email: resolvedEmail } : {}),
-        ...(resolvedBranch ? { branchCode: resolvedBranch, branch: cleanObj.branch || OPS_BRANCH_LABELS[resolvedBranch] || resolvedBranch } : {})
-      };
+        ...(resolvedBranch ? { branchCode: resolvedBranch, branch: cleanObj.branch || currentSectionBranch?.branchLabel || OPS_BRANCH_LABELS[resolvedBranch] || resolvedBranch } : {})
+      });
+      continue;
     }
 
     const cell = (i) => (i >= 0 && i < row.length ? row[i] : '');
@@ -444,8 +536,8 @@ export function parsePhanQuyenRowsByHeaders(headers = [], rawRows = [], opts = {
     const sid = normalizeCanonicalStaffId(rawSid);
     const stableKey = sanitizeOpsText(cell(idxStableKey) || sid || rawSid, 80);
     const fullName = sanitizeOpsText(cell(idxFullName), 120);
-    const rawBranch = sanitizeOpsText(cell(idxBranch), 60);
-    const branchCode = resolveDefaultBranchForStaffId(sid, rawBranch);
+    const rawBranch = sanitizeOpsText(cell(idxBranch), 60) || (currentSectionBranch?.branchLabel || '');
+    const branchCode = resolveDefaultBranchForStaffId(sid, rawBranch || currentSectionBranch?.branchCode || '');
     const status = sanitizeOpsText(cell(idxStatus), 60);
     const title = sanitizeOpsText(cell(idxTitle), 100);
     // Email priority W -> X -> AD (and T/U if headers put login/work email at T/U)
@@ -475,7 +567,7 @@ export function parsePhanQuyenRowsByHeaders(headers = [], rawRows = [], opts = {
     const colBK = idxColBK >= 0 && idxColBK < row.length ? sanitizeOpsText(row[idxColBK], 240) : '';
     const colBL = idxColBL >= 0 && idxColBL < row.length ? sanitizeOpsText(row[idxColBL], 240) : '';
 
-    return stripForbiddenStaffFields({
+    out.push(stripForbiddenStaffFields({
       rowNumber: idx + baseRowNumber,
       staffId: sid || rawSid,
       stableKey,
@@ -497,8 +589,9 @@ export function parsePhanQuyenRowsByHeaders(headers = [], rawRows = [], opts = {
       pendingRoleVerification: parseBoolStrict(cell(idxPendingRole), false),
       ...(colBK ? { colBK } : {}),
       ...(colBL ? { colBL } : {})
-    });
-  });
+    }));
+  }
+  return out;
 }
 
 function extractEmailsFromRawCell(rawEmailVal) {
@@ -2848,6 +2941,20 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
   }
 
+  const preAction = String(body?.action || '').trim().toLowerCase();
+  const bridgeSecretHdr = String(request.headers.get('X-TT-Bridge-Secret') || '').trim();
+  const expectedBridgeSecret = String(env?.OPS_BRIDGE_HMAC_SECRET || env?.OPS_GAS_WEBHOOK_SECRET || '').trim();
+  if (preAction === 'sync_staff_branches_from_sheet' && bridgeSecretHdr && expectedBridgeSecret && timingSafeEqualStr(bridgeSecretHdr, expectedBridgeSecret)) {
+    try {
+      const saToken = await getSaToken(env, fetcher);
+      const bridgeActor = { email: 'gas-staff-bridge@timestravel.vn', name: 'GAS Staff VP Bridge', staffRole: 'bridge_sync', isSuperAdmin: true };
+      return await handleSyncStaffBranchesFromSheet(env, saToken, bridgeActor, body, fetcher, corsHeaders);
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      return jsonResponse({ ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR' }, status >= 400 && status < 600 ? status : 500, corsHeaders);
+    }
+  }
+
   const auth = await resolveOpsActor(request, env, fetcher);
   if (!auth.ok) {
     const errHeaders = auth.clearCookieHeader
@@ -2856,7 +2963,11 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: auth.error, message: auth.message || auth.error }, auth.status, errHeaders);
   }
 
-  if (!auth.actor?.canViewStaff) {
+  const actorRoleLower = String(auth.actor?.staffRole || auth.actor?.role || '').trim().toLowerCase();
+  const isStaffBranchAdmin = preAction === 'sync_staff_branches_from_sheet' && (
+    auth.actor?.isSuperAdmin || auth.actor?.isFounderViewer || auth.actor?.isManager || actorRoleLower === 'admin' || actorRoleLower === 'founder'
+  );
+  if (!auth.actor?.canViewStaff && !isStaffBranchAdmin) {
     return jsonResponse(
       {
         ok: false,
@@ -2910,6 +3021,9 @@ export async function onRequestPost(context) {
     if (action === 'handover_referral_code') {
       return await handleHandoverReferralCode(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
+    if (action === 'sync_staff_branches_from_sheet') {
+      return await handleSyncStaffBranchesFromSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
@@ -2919,4 +3033,141 @@ export async function onRequestPost(context) {
       corsHeaders
     );
   }
+}
+
+async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetcher, corsHeaders) {
+  const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+  const allowed = Boolean(
+    actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isManager || actor?.isGeneralAccountant
+    || role === 'super_admin' || role === 'admin' || role === 'founder' || role === 'bridge_sync'
+  );
+  if (!allowed) {
+    return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Chỉ Quản trị viên / Bridge mới được đồng bộ khu vực văn phòng nhân sự từ Sheet.' }, 403, corsHeaders);
+  }
+
+  const sheetId = cleanOpsDocId(body?.sheetId || env?.STAFF_MASTER_SHEET_ID || STAFF_SHEET_ID_DEFAULT, 80) || STAFF_SHEET_ID_DEFAULT;
+  const sheetsTok = await getCachedGoogleSaAccessToken(env, { scopes: SHEETS_READ_SCOPES, fetcher });
+  const metaRes = await fetcher(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets(properties(title,sheetId))`, {
+    headers: { Authorization: `Bearer ${sheetsTok}` }
+  });
+  if (!metaRes.ok) {
+    const errText = await metaRes.text().catch(() => '');
+    return jsonResponse({ ok: false, error: 'SHEETS_READ_FAILED', httpStatus: metaRes.status, detail: errText.slice(0, 300) }, 502, corsHeaders);
+  }
+  const metaJson = await metaRes.json();
+  const sheets = Array.isArray(metaJson?.sheets) ? metaJson.sheets : [];
+  const preferredTab = sheets.find((s) => /nhan\s*su|thong\s*tin\s*lien\s*he|danh\s*sach/i.test(foldVi(s?.properties?.title || '')))
+    || sheets[0];
+  const tabTitle = String(body?.tabName || preferredTab?.properties?.title || '').trim();
+  if (!tabTitle) {
+    return jsonResponse({ ok: false, error: 'STAFF_TAB_NOT_FOUND' }, 404, corsHeaders);
+  }
+
+  const valUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${tabTitle}'!A1:J250`)}`;
+  const valRes = await fetcher(valUrl, { headers: { Authorization: `Bearer ${sheetsTok}` } });
+  if (!valRes.ok) {
+    const errText = await valRes.text().catch(() => '');
+    return jsonResponse({ ok: false, error: 'SHEETS_VALUES_FAILED', httpStatus: valRes.status, detail: errText.slice(0, 300) }, 502, corsHeaders);
+  }
+  const valJson = await valRes.json();
+  const rows = Array.isArray(valJson?.values) ? valJson.values : [];
+  const staffEntries = parseStaffSheetWithOfficeSections(rows);
+  if (!staffEntries.length) {
+    return jsonResponse({ ok: false, error: 'ZERO_WIPE_EMPTY_STAFF_SHEET', message: 'Không đọc được dòng nhân sự hợp lệ — kích hoạt Zero-Wipe giữ nguyên dữ liệu cũ.' }, 200, corsHeaders);
+  }
+
+  const byEmail = new Map();
+  const byName = new Map();
+  for (const st of staffEntries) {
+    if (!st.branchCode) continue;
+    for (const em of st.emails) byEmail.set(em, st);
+    if (st.nameKey) byName.set(st.nameKey, st);
+  }
+
+  const [profiles, admins, pubDirDoc] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 200, maxDocs: 400, maxPages: 2 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, 'portal_admins', { pageSize: 200, maxDocs: 400, maxPages: 2 }, fetcher).catch(() => []),
+    fsGetDoc(env, saToken, 'portal_public', 'directory', fetcher).catch(() => null)
+  ]);
+
+  const nowIso = new Date().toISOString();
+  let updatedProfiles = 0;
+  let updatedAdmins = 0;
+  let updatedDirectoryCount = 0;
+
+  const findMatch = (obj) => {
+    const ems = [obj?.email, obj?.workEmail, obj?.loginEmail].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+    for (const em of ems) {
+      if (byEmail.has(em)) return byEmail.get(em);
+    }
+    const nk = foldVi(String(obj?.fullName || obj?.name || obj?.displayName || '')).replace(/\s+/g, ' ').trim();
+    return nk && byName.has(nk) ? byName.get(nk) : null;
+  };
+
+  for (const row of profiles) {
+    const d = row?.data || {};
+    const m = findMatch(d);
+    if (!m || !m.branchCode) continue;
+    if (d.branchCode === m.branchCode && d.branch === m.branch) continue;
+    await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, row.id, {
+      ...d,
+      branch: m.branch,
+      office: m.branch,
+      branchCode: m.branchCode,
+      branchSyncedFromSheetAt: nowIso,
+      updatedAt: nowIso
+    }, null, fetcher);
+    updatedProfiles += 1;
+  }
+
+  for (const row of admins) {
+    const d = row?.data || {};
+    const m = findMatch({ ...d, email: d.email || row.id });
+    if (!m || !m.branchCode) continue;
+    if (d.branchCode === m.branchCode && d.branch === m.branch) continue;
+    await fsPatchDoc(env, saToken, 'portal_admins', row.id, {
+      ...d,
+      branch: m.branch,
+      office: m.branch,
+      branchCode: m.branchCode,
+      updatedAt: nowIso
+    }, null, fetcher);
+    updatedAdmins += 1;
+  }
+
+  if (pubDirDoc?.data && typeof pubDirDoc.data.json === 'string') {
+    try {
+      const dirObj = JSON.parse(pubDirDoc.data.json);
+      if (Array.isArray(dirObj?.staff)) {
+        let dirty = false;
+        dirObj.staff = dirObj.staff.map((st) => {
+          const m = findMatch(st);
+          if (!m || !m.branchCode) return st;
+          if (st.branchCode === m.branchCode && st.branch === m.branch) return st;
+          dirty = true;
+          updatedDirectoryCount += 1;
+          return { ...st, branch: m.branch, branchCode: m.branchCode, office: m.branch };
+        });
+        if (dirty) {
+          await fsPatchDoc(env, saToken, 'portal_public', 'directory', {
+            ...pubDirDoc.data,
+            json: JSON.stringify(dirObj),
+            updatedAt: nowIso
+          }, null, fetcher);
+        }
+      }
+    } catch { /* ignore malformed directory json */ }
+  }
+
+  return jsonResponse({
+    ok: true,
+    sheetId,
+    tabTitle,
+    parsedStaffCount: staffEntries.length,
+    officesDetected: Array.from(new Set(staffEntries.map((s) => `${s.branchCode}:${s.branch}`).filter(Boolean))),
+    updatedProfiles,
+    updatedAdmins,
+    updatedDirectoryCount,
+    sampleMapped: staffEntries.slice(0, 20).map((s) => ({ name: s.name, branchCode: s.branchCode, branch: s.branch, email: s.email }))
+  }, 200, corsHeaders);
 }

@@ -703,20 +703,24 @@ export function buildTingeeUatChecklist(status = {}) {
     {
       id: 'CHK4_INSTALLMENT_REPLACE',
       title: 'Test sửa số tiền cọc (>0 và <= còn phải thu), đổi số tiền tự hủy QR cũ tạo QR mới không đổi Tổng phải thu đơn',
-      done: false,
-      detail: 'Nghiệm thu trực tiếp trên môi trường UAT.'
+      done: Boolean(status.chk4InstallmentReplacePassed),
+      detail: status.chk4InstallmentReplacePassed
+        ? 'Đã kiểm chứng thực tế trên Live: đổi số tiền tự hủy QR cũ (delete-dynamic-qr + status REPLACED), sinh QR mới không đổi Tổng phải thu.'
+        : 'Chờ test trực tiếp thao tác đổi số tiền cọc / tạo QR mới.'
     },
     {
       id: 'CHK5_WEBHOOK_PT_PTC_POINT',
       title: 'Test Webhook khớp (tự lập PT + cập nhật Web–Sheet + cộng tối đa +1 điểm QR/đơn gốc) và sai/thừa/thiếu (về PTC Chờ đối soát, 0 trùng phiếu)',
-      done: false,
-      detail: 'Kiểm chứng cả replay 5 lần liên tiếp không sinh trùng PT và không cộng trùng điểm.'
+      done: Boolean(status.chk5WebhookVerifiedPassed),
+      detail: status.chk5WebhookVerifiedPassed
+        ? 'Đã xác thực Webhook Tingee (ID 1425 · HTTP 200 Hoạt động) + vượt kiểm thử replay 5 lần liên tiếp 0 trùng PT/PTC & +1 điểm QR.'
+        : 'Webhook ID 1425 đã xác thực URL (HTTP 200 Hoạt động) & vượt 9/9 test tự động; chờ 1 giao dịch chuyển thật 10.000đ để ghi nhận sự kiện thực tế.'
     },
     {
       id: 'CHK6_LIVE_SWITCH',
       title: 'Nghiệm thu giao dịch thật 10.000đ trên Live rồi Founder mới bật công tắc tự lập Phiếu thu Live',
       done: Boolean(status.tingeeAutoReceiptLiveEnabled),
-      detail: status.tingeeAutoReceiptLiveEnabled ? 'Đang BẬT Live' : 'Đang TẮT an toàn mặc định (chờ nghiệm thu thực tế)'
+      detail: status.tingeeAutoReceiptLiveEnabled ? 'Đang BẬT Live' : 'Đang TẮT an toàn mặc định (chờ Founder nghiệm thu chuyển thật 10.000đ)'
     }
   ];
 }

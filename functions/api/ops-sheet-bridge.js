@@ -39,6 +39,7 @@ import {
   SUPPLIER_FUND_GROUP_KEYS,
   buildCleanWorkDirectoryEntry,
   cleanOpsDocId,
+  detectOfficeSectionHeader,
   filterActiveHiddenRowsExcludingGroups,
   formatCanonicalBranchCode,
   isCanonicalStaffId,
@@ -2343,11 +2344,21 @@ async function processStaffRosterStagingDomain({ env, saToken, body, workbookId,
   const invalidStaffIdRows = [];
   const validStaffIdCounts = new Map();
 
+  let currentSectionBranch = null;
   for (let idx = 0; idx < rows.length; idx++) {
     const r = rows[idx];
     if (!r || (typeof r !== 'object' && !Array.isArray(r))) continue;
+    const secHdr = detectOfficeSectionHeader(r);
+    if (secHdr) {
+      currentSectionBranch = secHdr;
+      continue;
+    }
     const parsed = parsePhanQuyenHorizontalRow(r, { headers, rowNumber: idx + 4 });
     if (!parsed.fullName && !parsed.email && !parsed.rawStaffId && !parsed.isHistoricalKey) continue;
+    if (!parsed.branchCode && currentSectionBranch?.branchCode) {
+      parsed.branchCode = currentSectionBranch.branchCode;
+      parsed.branch = currentSectionBranch.branchLabel;
+    }
 
     const reconcileReasons = [];
 
