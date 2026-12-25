@@ -87,3 +87,17 @@ test('v6.8.50 [3/3]: LandtourEditor wires syncCatalogWriteback on tour save, cov
   const hits = src.match(/syncCatalogWriteback\('sync_landtour_to_sheet'/g) || [];
   assert.equal(hits.length, 3, 'must wire 2-way writeback in saveTour, cover image save, and itinerary image save');
 });
+
+test('v6.8.51 [4/4]: Full 2-way writeback wired for Email NCC, Tickets, Deals, Hotel Media & saveIncentives cache purge', () => {
+  const fc = fs.readFileSync(path.join(__dirname, '..', 'src', 'FirestoreCatalog.js'), 'utf8');
+  assert.match(fc, /async saveIncentives[\s\S]{0,220}await this\.bumpPublicStamp\(idToken, 'incentives'\)/);
+  assert.match(fc, /syncCatalogWriteback\('sync_hotel_media_to_sheet'/);
+
+  const ds = fs.readFileSync(path.join(__dirname, '..', 'src', 'views', 'DesignStudio.js'), 'utf8');
+  assert.match(ds, /syncCatalogWriteback\('sync_deals_to_sheet'/);
+  assert.match(ds, /syncCatalogWriteback\('sync_landtours_batch_to_sheet'/);
+  assert.match(ds, /syncCatalogWriteback\('sync_tickets_batch_to_sheet'/);
+
+  const sup = fs.readFileSync(path.join(__dirname, '..', 'functions', 'api', 'ops-suppliers.js'), 'utf8');
+  assert.match(sup, /writeSupplierEmailToNguonHangSheet/);
+});

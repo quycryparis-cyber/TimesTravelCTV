@@ -1840,6 +1840,7 @@ export class FirestoreCatalog {
   async saveIncentives(incentives, idToken) {
     const now = new Date().toISOString();
     await this._patchDoc('portal_public/incentives_index', { updatedAt: now, json: JSON.stringify(incentives) }, idToken);
+    await this.bumpPublicStamp(idToken, 'incentives');
     return incentives;
   }
 
@@ -2181,6 +2182,12 @@ export class FirestoreCatalog {
     if (!cleanId || !VOUCHER_PUBLIC_ID_RE.test(cleanId)) throw Object.assign(Error('INVALID_HOTEL_ID'), { status: 400 });
     const data = await this._postEdgeJson(endpoint, { hotelId: cleanId, ...(payload && typeof payload === 'object' ? payload : {}) }, idToken, { requireAuth: true });
     this._unifiedStampCache = null;
+    if (this.edgeBase && idToken) {
+      this.syncCatalogWriteback('sync_hotel_media_to_sheet', {
+        hotelId: cleanId,
+        ...(payload && typeof payload === 'object' ? payload : {})
+      }, idToken).catch(() => {});
+    }
     return data;
   }
 

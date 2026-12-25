@@ -25,6 +25,8 @@ const PRICE_MASTER_SHEET_ID = '1pTQ6C0h9Mu8ArtsCKVUXrcj1RSpCAEAiS4uOLeoHUHY';
 const NGUON_HANG_SHEET_ID = '1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20';
 const LANDTOUR_SYNC_TAB = '_WEB_LANDTOUR_SYNC';
 const TICKETS_SYNC_TAB = '_WEB_TICKETS_SYNC';
+const DEALS_SYNC_TAB = '_WEB_DEALS_SYNC';
+const HOTEL_MEDIA_SYNC_TAB = '_WEB_HOTEL_MEDIA_SYNC';
 const SUPPLIER_EMAIL_TAB = 'EMAIL NHÀ CUNG CẤP';
 
 const LANDTOUR_SYNC_HEADERS = Object.freeze([
@@ -224,6 +226,109 @@ async function upsertRowByFirstColumnId({ sheetId, tabName, headers, rowId, rowV
   return { ok: true, sheetId, tabName, rowNumber: targetRowNum };
 }
 
+async function replaceSheetTableRows({ sheetId, tabName, headers, rows, sheetsToken, fetcher }) {
+  const ensure = await ensureSheetTabExists(sheetId, tabName, headers, sheetsToken, fetcher);
+  if (!ensure.ok) return ensure;
+
+  const escTab = tabName.replace(/'/g, "''");
+  const clearRange = `'${escTab}'!A1:Z2000`;
+  await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sheetsToken}`, 'Content-Type': 'application/json' },
+      body: '{}'
+    }
+  ).catch(() => {});
+
+  const allValues = [headers, ...(Array.isArray(rows) ? rows : [])];
+  const writeRange = `'${escTab}'!A1`;
+  const putRes = await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(writeRange)}?valueInputOption=USER_ENTERED`,
+    {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${sheetsToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values: allValues })
+    }
+  );
+  if (!putRes.ok) {
+    return { ok: false, status: putRes.status, error: putRes.status === 403 ? 'SHEET_PERMISSION_403' : `SHEETS_WRITE_${putRes.status}` };
+  }
+  return { ok: true, sheetId, tabName, rowCount: allValues.length - 1 };
+}
+
+/**
+ * Reusable direct Google Sheets REST API v4 writeback for Supplier booking email (To/CC/Status)
+ * back to NGUON HANG TIMES TRAVEL -> tab "EMAIL NHÀ CUNG CẤP" (Columns D:F).
+ */
+export async function writeSupplierEmailToNguonHangSheet({
+  env,
+  supplierCode = '',
+  facilityId = '',
+  bookingEmail = '',
+  bookingEmailCc = [],
+  emailVerified = false,
+  fetcher = fetch
+} = {}) {
+  const cleanCode = cleanCellText(supplierCode, 48).toUpperCase();
+  const cleanFac = cleanCellText(facilityId, 96);
+  const cleanTo = cleanCellText(bookingEmail, 200).toLowerCase();
+  const cleanCc = Array.isArray(bookingEmailCc)
+    ? bookingEmailCc.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean).join('; ')
+    : cleanCellText(bookingEmailCc, 500);
+  const verifiedLabel = emailVerified ? 'Đã xác minh' : (cleanTo ? 'Chờ xác minh' : 'Chưa có email');
+  if (!cleanCode && !cleanFac) {
+    return { ok: false, skipped: true, reason: 'MISSING_SUPPLIER_KEY' };
+  }
+  if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+    return { ok: false, skipped: true, reason: 'SHEETS_SA_NOT_CONFIGURED' };
+  }
+  let sheetsToken = '';
+  try {
+    sheetsToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/spreadsheets', fetcher);
+  } catch {
+    return { ok: false, skipped: true, reason: 'SHEETS_SA_TOKEN_ERROR' };
+  }
+
+  const sheetId = String(env?.NGUON_HANG_SHEET_ID || NGUON_HANG_SHEET_ID).trim();
+  const escTab = SUPPLIER_EMAIL_TAB.replace(/'/g, "''");
+  const readRes = await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${escTab}'!A1:I2000`)}`,
+    { method: 'GET', headers: { Authorization: `Bearer ${sheetsToken}` } }
+  );
+  if (!readRes.ok) {
+    return { ok: false, status: readRes.status, error: readRes.status === 403 ? 'SHEET_PERMISSION_403' : `SHEETS_READ_${readRes.status}` };
+  }
+  const readJson = await readRes.json().catch(() => ({}));
+  const rows = Array.isArray(readJson?.values) ? readJson.values : [];
+  let matchRowNum = -1;
+  for (let i = 3; i < rows.length; i++) {
+    const colA = String(rows[i]?.[0] || '').trim().toUpperCase();
+    const colI = String(rows[i]?.[8] || '').trim();
+    if ((cleanCode && colA === cleanCode) || (cleanFac && colI === cleanFac)) {
+      matchRowNum = i + 1;
+      break;
+    }
+  }
+  if (matchRowNum < 0) {
+    return { ok: true, matched: false, reason: 'SUPPLIER_ROW_NOT_FOUND_IN_SHEET' };
+  }
+
+  const range = `'${escTab}'!D${matchRowNum}:F${matchRowNum}`;
+  const putRes = await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${sheetsToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values: [[cleanTo, cleanCc, verifiedLabel]] })
+    }
+  );
+  if (!putRes.ok) {
+    return { ok: false, status: putRes.status, error: putRes.status === 403 ? 'SHEET_PERMISSION_403' : `SHEETS_WRITE_${putRes.status}` };
+  }
+  return { ok: true, matched: true, sheetId, tabName: SUPPLIER_EMAIL_TAB, rowNumber: matchRowNum, writtenRange: range };
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -389,80 +494,162 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: wb }, 200, corsHeaders);
   }
 
-  // Action 4: 2-Way Supplier Email (To + CC + Verified) Writeback -> NGUON HANG TIMES TRAVEL
-  if (action === 'sync_supplier_email_to_sheet') {
-    const supplierCode = cleanCellText(body?.supplierCode || '', 48).toUpperCase();
-    const facilityId = cleanCellText(body?.facilityId || '', 96);
-    const bookingEmail = cleanCellText(body?.bookingEmail || '', 200).toLowerCase();
-    const bookingEmailCc = Array.isArray(body?.bookingEmailCc)
-      ? body.bookingEmailCc.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean).join('; ')
-      : cleanCellText(body?.bookingEmailCc || '', 500);
-    const verifiedLabel = body?.emailVerified ? 'Đã xác minh' : (bookingEmail ? 'Chờ xác minh' : 'Chưa có email');
-
-    if (!supplierCode && !facilityId) {
-      return jsonResponse({ ok: false, error: 'MISSING_SUPPLIER_KEY' }, 400, corsHeaders);
-    }
+  // Action 3b: Batch Landtours Writeback (DesignStudio bulk save) -> _WEB_LANDTOUR_SYNC
+  if (action === 'sync_landtours_batch_to_sheet') {
+    const list = Array.isArray(body?.landtours) ? body.landtours.slice(0, 500) : [];
+    const purged = await purgeAllPublicCaches(context, env, saToken, 'landtours', fetcher);
     let sheetsToken = '';
     try {
       sheetsToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/spreadsheets', fetcher);
     } catch {
-      return jsonResponse({ ok: false, error: 'SHEETS_SA_NOT_CONFIGURED' }, 503, corsHeaders);
+      return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: { ok: false, error: 'SHEETS_SA_NOT_CONFIGURED' } }, 200, corsHeaders);
     }
+    const nowIso = new Date().toISOString();
+    const rows = list.map((tour) => [
+      cleanCellText(tour?.id || tour?.tourKey || '', 120),
+      cleanCellText(tour?.kind === 'package' ? 'Tour trọn gói' : 'Landtour', 40),
+      cleanCellText(tour?.title || tour?.name || '', 250),
+      cleanCellText(tour?.destination || '', 120),
+      cleanCellText(tour?.departure || '', 200),
+      cleanCellText(tour?.validPeriod || '', 120),
+      cleanCellText(tour?.coverUrl || tour?.thumbnail || '', 500),
+      cleanCellText(tour?.scheduleImageUrl || '', 500),
+      formatPricesSummary(tour?.prices),
+      cleanCellText(tour?.shortDesc || '', 600),
+      cleanCellText(tour?.includes || '', 1200),
+      cleanCellText(tour?.childPolicy || '', 1000),
+      cleanCellText(tour?.surcharges || '', 1000),
+      cleanCellText(tour?.notes || '', 1000),
+      tour?.active === false ? 'INACTIVE' : 'ACTIVE',
+      cleanCellText(tour?.updatedAt || nowIso, 40),
+      actorEmail
+    ]);
+    const sheetId = String(env?.PRICE_MASTER_SHEET_ID || PRICE_MASTER_SHEET_ID).trim();
+    const wb = await replaceSheetTableRows({ sheetId, tabName: LANDTOUR_SYNC_TAB, headers: LANDTOUR_SYNC_HEADERS, rows, sheetsToken, fetcher });
+    return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: wb }, 200, corsHeaders);
+  }
 
-    const sheetId = String(env?.NGUON_HANG_SHEET_ID || NGUON_HANG_SHEET_ID).trim();
-    const escTab = SUPPLIER_EMAIL_TAB.replace(/'/g, "''");
-    const readRes = await fetcher(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${escTab}'!A1:I2000`)}`,
-      { method: 'GET', headers: { Authorization: `Bearer ${sheetsToken}` } }
-    );
-    if (!readRes.ok) {
-      return jsonResponse({
-        ok: false,
-        error: readRes.status === 403 ? 'SHEET_PERMISSION_403' : `SHEETS_READ_${readRes.status}`,
-        serviceAccountEmail: saEmailHint
-      }, 502, corsHeaders);
+  // Action 3c: Batch Tickets Writeback (DesignStudio saveTickets) -> _WEB_TICKETS_SYNC
+  if (action === 'sync_tickets_batch_to_sheet') {
+    const list = Array.isArray(body?.tickets) ? body.tickets.slice(0, 1000) : [];
+    const purged = await purgeAllPublicCaches(context, env, saToken, 'tickets', fetcher);
+    let sheetsToken = '';
+    try {
+      sheetsToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/spreadsheets', fetcher);
+    } catch {
+      return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: { ok: false, error: 'SHEETS_SA_NOT_CONFIGURED' } }, 200, corsHeaders);
     }
-    const readJson = await readRes.json().catch(() => ({}));
-    const rows = Array.isArray(readJson?.values) ? readJson.values : [];
-    let matchRowNum = -1;
-    for (let i = 3; i < rows.length; i++) {
-      const colA = String(rows[i]?.[0] || '').trim().toUpperCase();
-      const colI = String(rows[i]?.[8] || '').trim();
-      if ((supplierCode && colA === supplierCode) || (facilityId && colI === facilityId)) {
-        matchRowNum = i + 1;
-        break;
-      }
-    }
-    if (matchRowNum < 0) {
-      return jsonResponse({ ok: true, matched: false, reason: 'SUPPLIER_ROW_NOT_FOUND_IN_SHEET' }, 200, corsHeaders);
-    }
-
-    // Columns D=Email To, E=Email CC, F=Trạng thái xác minh (A=0, B=1, C=2, D=3, E=4, F=5)
-    const range = `'${escTab}'!D${matchRowNum}:F${matchRowNum}`;
-    const putRes = await fetcher(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
-      {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${sheetsToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ values: [[bookingEmail, bookingEmailCc, verifiedLabel]] })
-      }
-    );
-    if (!putRes.ok) {
-      return jsonResponse({
-        ok: false,
-        error: putRes.status === 403 ? 'SHEET_PERMISSION_403' : `SHEETS_WRITE_${putRes.status}`,
-        serviceAccountEmail: saEmailHint
-      }, 502, corsHeaders);
-    }
-    return jsonResponse({
-      ok: true,
-      action,
-      matched: true,
+    const nowIso = new Date().toISOString();
+    const rows = list.map((t, i) => [
+      cleanCellText(t?.id || t?.code || `tk_${i + 1}`, 120),
+      cleanCellText(t?.title || t?.name || '', 250),
+      cleanCellText(t?.destination || t?.area || t?.region || '', 120),
+      cleanCellText(t?.coverUrl || t?.thumbnail || t?.image || '', 500),
+      String(Number(t?.retailPrice || t?.publicPrice || 0)),
+      String(Number(t?.agencyPrice || t?.ctvPrice || 0)),
+      t?.active === false ? 'INACTIVE' : 'ACTIVE',
+      cleanCellText(t?.updatedAt || nowIso, 40),
+      actorEmail
+    ]);
+    const sheetId = String(env?.PRICE_MASTER_SHEET_ID || PRICE_MASTER_SHEET_ID).trim();
+    const wb = await replaceSheetTableRows({
       sheetId,
-      tabName: SUPPLIER_EMAIL_TAB,
-      rowNumber: matchRowNum,
-      writtenRange: range
-    }, 200, corsHeaders);
+      tabName: TICKETS_SYNC_TAB,
+      headers: ['ID', 'Tên dịch vụ vé', 'Khu vực', 'Ảnh bìa (R2/WebP)', 'Giá công bố', 'Giá đại lý', 'Trạng thái', 'Cập nhật lúc', 'Người sửa'],
+      rows,
+      sheetsToken,
+      fetcher
+    });
+    return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: wb }, 200, corsHeaders);
+  }
+
+  // Action 3d: Batch Deals / StopSales Writeback -> _WEB_DEALS_SYNC
+  if (action === 'sync_deals_to_sheet') {
+    const list = Array.isArray(body?.deals) ? body.deals.slice(0, 1000) : [];
+    const purged = await purgeAllPublicCaches(context, env, saToken, 'deals', fetcher);
+    let sheetsToken = '';
+    try {
+      sheetsToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/spreadsheets', fetcher);
+    } catch {
+      return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: { ok: false, error: 'SHEETS_SA_NOT_CONFIGURED' } }, 200, corsHeaders);
+    }
+    const nowIso = new Date().toISOString();
+    const rows = list.map((d, i) => [
+      cleanCellText(d?.id || `deal_${i + 1}`, 120),
+      cleanCellText(d?.type || d?.kind || 'deal', 40),
+      cleanCellText(d?.hotelName || d?.title || '', 250),
+      cleanCellText(d?.area || d?.destination || '', 120),
+      cleanCellText(d?.validFrom || d?.fromDate || '', 40),
+      cleanCellText(d?.validTo || d?.toDate || '', 40),
+      cleanCellText(d?.summary || d?.note || d?.description || '', 800),
+      cleanCellText(d?.imageUrl || d?.coverUrl || '', 500),
+      d?.active === false ? 'INACTIVE' : 'ACTIVE',
+      cleanCellText(d?.updatedAt || nowIso, 40),
+      actorEmail
+    ]);
+    const sheetId = String(env?.PRICE_MASTER_SHEET_ID || PRICE_MASTER_SHEET_ID).trim();
+    const wb = await replaceSheetTableRows({
+      sheetId,
+      tabName: DEALS_SYNC_TAB,
+      headers: ['ID', 'Loại', 'Khách sạn / Tiêu đề', 'Khu vực', 'Từ ngày', 'Đến ngày', 'Nội dung / Điều kiện', 'Ảnh (R2/WebP)', 'Trạng thái', 'Cập nhật lúc', 'Người sửa'],
+      rows,
+      sheetsToken,
+      fetcher
+    });
+    return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: wb }, 200, corsHeaders);
+  }
+
+  // Action 3e: Hotel Media (Cover + R2 Album URL) Writeback -> _WEB_HOTEL_MEDIA_SYNC
+  if (action === 'sync_hotel_media_to_sheet') {
+    const hotelId = cleanCellText(body?.hotelId || '', 80);
+    if (!hotelId) return jsonResponse({ ok: false, error: 'MISSING_HOTEL_ID' }, 400, corsHeaders);
+    const purged = await purgeAllPublicCaches(context, env, saToken, 'design', fetcher);
+    let sheetsToken = '';
+    try {
+      sheetsToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/spreadsheets', fetcher);
+    } catch {
+      return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: { ok: false, error: 'SHEETS_SA_NOT_CONFIGURED' } }, 200, corsHeaders);
+    }
+    const orderedUrls = Array.isArray(body?.orderedUrls) ? body.orderedUrls : [];
+    const customUploads = Array.isArray(body?.customUploads) ? body.customUploads : [];
+    const sheetId = String(env?.PRICE_MASTER_SHEET_ID || PRICE_MASTER_SHEET_ID).trim();
+    const wb = await upsertRowByFirstColumnId({
+      sheetId,
+      tabName: HOTEL_MEDIA_SYNC_TAB,
+      headers: ['Hotel ID', 'Tên khách sạn', 'Ảnh bìa thẻ (R2/WebP)', 'Ảnh đại diện đầu (R2/WebP)', 'Số ảnh sắp xếp', 'Số ảnh tải lên R2', 'Khóa ảnh thủ công', 'Cập nhật lúc', 'Người sửa'],
+      rowId: hotelId,
+      rowValues: [
+        hotelId,
+        cleanCellText(body?.hotelName || '', 200),
+        cleanCellText(body?.cardThumbUrl || '', 500),
+        cleanCellText(body?.thumbnail || orderedUrls[0] || '', 500),
+        String(orderedUrls.length),
+        String(customUploads.length),
+        body?.manualPhotoLock === false ? 'NO' : 'YES',
+        new Date().toISOString(),
+        actorEmail
+      ],
+      sheetsToken,
+      fetcher
+    });
+    return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: wb }, 200, corsHeaders);
+  }
+
+  // Action 4: 2-Way Supplier Email (To + CC + Verified) Writeback -> NGUON HANG TIMES TRAVEL
+  if (action === 'sync_supplier_email_to_sheet') {
+    const wb = await writeSupplierEmailToNguonHangSheet({
+      env,
+      supplierCode: body?.supplierCode,
+      facilityId: body?.facilityId,
+      bookingEmail: body?.bookingEmail,
+      bookingEmailCc: body?.bookingEmailCc,
+      emailVerified: body?.emailVerified === true,
+      fetcher
+    });
+    if (!wb.ok && !wb.skipped) {
+      return jsonResponse({ ok: false, ...wb, serviceAccountEmail: saEmailHint }, wb.status === 403 ? 502 : (wb.status || 502), corsHeaders);
+    }
+    return jsonResponse({ ok: true, action, ...wb }, 200, corsHeaders);
   }
 
   return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);

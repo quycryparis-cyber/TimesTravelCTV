@@ -24,6 +24,7 @@ import {
   timingSafeEqualStr,
   jsonResponse
 } from '../_lib/edgeAuth.js';
+import { writeSupplierEmailToNguonHangSheet } from './catalog-writeback.js';
 import {
   COMMIT_2027_SHEET_ID,
   COMMIT_POOL_CONTRIBUTION_MODES,
@@ -2642,11 +2643,30 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     ).catch(() => null);
   }
 
+  let sheetWriteback = null;
+  const touchedEmailFields = (
+    patch.bookingEmail !== undefined
+    || patch.bookingCcEmails !== undefined
+    || patch.emailVerified !== undefined
+  );
+  if (touchedEmailFields) {
+    sheetWriteback = await writeSupplierEmailToNguonHangSheet({
+      env,
+      supplierCode: updated.supplierCode || targetCode,
+      facilityId: updated.facilityId || updated.catalogHotelId || '',
+      bookingEmail: updated.bookingEmail || '',
+      bookingEmailCc: Array.isArray(updated.bookingCcEmails) ? updated.bookingCcEmails : [],
+      emailVerified: updated.emailVerified === true,
+      fetcher
+    }).catch((err) => ({ ok: false, error: err?.message || 'SHEET_WRITEBACK_ERROR' }));
+  }
+
   return jsonResponse({
     ok: true,
     supplier: updated,
     ccWarnings,
-    ...(portalFundSync ? { portalFundSync } : {})
+    ...(portalFundSync ? { portalFundSync } : {}),
+    ...(sheetWriteback ? { sheetWriteback } : {})
   }, 200, corsHeaders);
 }
 

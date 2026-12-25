@@ -484,10 +484,25 @@ export function renderDesignStudio(container, ctx) {
       const token = await ctx.getAdminToken();
       if (!token) throw Error('Vui lòng đăng nhập bằng Email Quản trị viên đã xác minh để lưu thay đổi.');
       if (which === 'design' || which === 'all') await ctx.firestore.saveDesign(state.design, token);
-      if (which === 'deals' || which === 'all') await ctx.firestore.saveDeals(state.deals, token);
+      if (which === 'deals' || which === 'all') {
+        await ctx.firestore.saveDeals(state.deals, token);
+        if (typeof ctx.firestore.syncCatalogWriteback === 'function') {
+          ctx.firestore.syncCatalogWriteback('sync_deals_to_sheet', { deals: state.deals }, token).catch(() => {});
+        }
+      }
       if (which === 'inventory' || which === 'all') await ctx.firestore.saveInventory(state.inventory, token);
-      if (which === 'landtours' || which === 'flights' || which === 'all') await ctx.firestore.saveLandtours(state.landtours, token);
-      if (which === 'tickets' || which === 'all') await ctx.firestore.saveTickets(state.tickets, token);
+      if (which === 'landtours' || which === 'flights' || which === 'all') {
+        await ctx.firestore.saveLandtours(state.landtours, token);
+        if (typeof ctx.firestore.syncCatalogWriteback === 'function') {
+          ctx.firestore.syncCatalogWriteback('sync_landtours_batch_to_sheet', { landtours: state.landtours }, token).catch(() => {});
+        }
+      }
+      if (which === 'tickets' || which === 'all') {
+        await ctx.firestore.saveTickets(state.tickets, token);
+        if (typeof ctx.firestore.syncCatalogWriteback === 'function') {
+          ctx.firestore.syncCatalogWriteback('sync_tickets_batch_to_sheet', { tickets: state.tickets }, token).catch(() => {});
+        }
+      }
       if (which === 'incentives' || which === 'all') await ctx.firestore.saveIncentives(state.incentives, token);
       ctx.onUpdated({
         ...ctx.siteContent,
