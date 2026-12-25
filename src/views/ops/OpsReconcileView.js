@@ -1268,6 +1268,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       if (qrPtsRes && Array.isArray(qrPtsRes.rows)) {
         qrStaffPointsData = {
           rows: qrPtsRes.rows,
+          byBranch: Array.isArray(qrPtsRes.byBranch) ? qrPtsRes.byBranch : [],
+          byMonth: Array.isArray(qrPtsRes.byMonth) ? qrPtsRes.byMonth : [],
           totals: qrPtsRes.totals || {
             staffCount: qrPtsRes.rows.length,
             qrAutoPaidOrdersCount: qrPtsRes.rows.reduce((s, r) => s + (Number(r.qrAutoPaidOrdersCount) || 0), 0),
@@ -1288,6 +1290,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
               staffId: sid,
               salesName: String(v.salesName || sid),
               salesEmail: String(v.salesEmail || ''),
+              branch: String(v.branch || ''),
               orderSet: new Set(),
               qrAutoReceiptAmountVnd: 0
             });
@@ -1302,6 +1305,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             staffId: rec.staffId,
             salesName: rec.salesName,
             salesEmail: rec.salesEmail,
+            branch: rec.branch || '—',
             qrAutoPaidOrdersCount: cnt,
             qrPointsTotal: cnt,
             qrPointsValueVnd: cnt * 1000,

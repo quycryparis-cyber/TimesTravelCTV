@@ -640,7 +640,8 @@ export async function onRequestPost(context) {
   const txCode = sanitizeOpsText(body.transactionCode || body.bankRef || body.referenceCode || body.txRef || '', 80);
   const amount = Math.round(Number(body.amount ?? body.transferAmount ?? 0) || 0);
   const content = sanitizeOpsText(body.content || body.description || body.memo || '', 500);
-  const billId = preBillId;
+  const billIdFromContent = (/\b(QRD[A-Z0-9]{6,24})\b/i.exec(content) || [])[1] || '';
+  const billId = preBillId || billIdFromContent;
   const txDate = normalizeIsoDate(body.transactionDate || body.txDate, nowIso);
   const payerName = sanitizeOpsText(body.payerName || body.counterAccountName || '', 160);
   const fundAccountGroup = normalizeFundAccountGroup(body.accountGroup || body.fundAccountGroup || 'COMPANY_BANK');
@@ -713,6 +714,7 @@ export async function onRequestPost(context) {
       }
 
       const intent = intentDocName ? (snap1.get(intentDocName)?.data || null) : null;
+      const effectiveBillId = billId || String(intent?.billId || '');
       const targetOrderCode = String(
         intent?.orderCode
         || extractOrderCodeFromTingeeContent(content)
@@ -770,7 +772,7 @@ export async function onRequestPost(context) {
           canonicalTxCode: gdCode,
           bankAccount: vaAccountNumber || accountNumber,
           bankRef: txCode,
-          qrRef: billId,
+          qrRef: effectiveBillId,
           isVerifiedDynamicQr: isDynamicQrMatch,
           paymentChannel: isDynamicQrMatch ? 'qr_tingee' : 'bank_transfer_normal',
           paymentChannelLabel: isDynamicQrMatch ? 'QR Tingee' : 'Chuyển khoản thường',
@@ -812,7 +814,7 @@ export async function onRequestPost(context) {
           bankAccount: vaAccountNumber || accountNumber,
           txRef: txCode,
           bankRef: txCode,
-          qrRef: billId,
+          qrRef: effectiveBillId,
           isVerifiedDynamicQr: isDynamicQrMatch,
           paymentChannel: isDynamicQrMatch ? 'qr_tingee' : 'bank_transfer_normal',
           paymentChannelLabel: isDynamicQrMatch ? 'QR Tingee' : 'Chuyển khoản thường',
@@ -848,7 +850,7 @@ export async function onRequestPost(context) {
           accountNumber,
           vaAccountNumber,
           txCode,
-          billId,
+          billId: effectiveBillId,
           orderCode: order ? order.orderCode : targetOrderCode,
           amount,
           txDate,
@@ -884,7 +886,7 @@ export async function onRequestPost(context) {
             txDate,
             orderCode: order ? order.orderCode : targetOrderCode,
             txCode,
-            billId,
+            billId: effectiveBillId,
             paymentChannelLabel: isDynamicQrMatch ? 'QR Tingee' : 'Chuyển khoản thường',
             amount,
             voucherNo: ptcNo,
@@ -969,7 +971,7 @@ export async function onRequestPost(context) {
         bankAccount: vaAccountNumber || accountNumber,
         txRef: txCode,
         bankRef: txCode,
-        qrRef: billId,
+        qrRef: effectiveBillId,
         isVerifiedDynamicQr: true,
         paymentChannel: 'qr_tingee',
         paymentChannelLabel: 'QR Tingee',
@@ -1006,7 +1008,7 @@ export async function onRequestPost(context) {
         canonicalTxCode: gdCode,
         bankAccount: vaAccountNumber || accountNumber,
         bankRef: txCode,
-        qrRef: billId,
+        qrRef: effectiveBillId,
         isVerifiedDynamicQr: true,
         paymentChannel: 'qr_tingee',
         paymentChannelLabel: 'QR Tingee',
@@ -1051,7 +1053,7 @@ export async function onRequestPost(context) {
         bankAccount: vaAccountNumber || accountNumber,
         txRef: txCode,
         bankRef: txCode,
-        qrRef: billId,
+        qrRef: effectiveBillId,
         isVerifiedDynamicQr: true,
         paymentChannel: 'qr_tingee',
         paymentChannelLabel: 'QR Tingee',
@@ -1236,7 +1238,7 @@ export async function onRequestPost(context) {
           txDate,
           orderCode: order.orderCode,
           txCode,
-          billId,
+          billId: effectiveBillId,
           paymentChannelLabel: 'QR Tingee',
           amount,
           voucherNo: ptNo,
