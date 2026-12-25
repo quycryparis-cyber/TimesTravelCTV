@@ -63,6 +63,7 @@ import {
 import {
   TINGEE_OFFICIAL_COMPANY_ACCOUNT,
   TINGEE_MAX_TIMESTAMP_SKEW_SEC,
+  computeTingeeHmacSha256Hex,
   resolveTingeeEnvConfig,
   verifyTingeeWebhookSignature
 } from '../_lib/tingeeClient.js';
@@ -363,6 +364,45 @@ export async function onRequestPost(context) {
   } else if (liveSecret) {
     matchedTingeeEnv = 'live';
     candidateSecret = liveSecret;
+  }
+
+  // Tingee Portal Webhook URL Validation (Method 1: Challenge-Response `plainToken` -> `encryptedToken = HMAC-SHA256(plainToken)`).
+  // Strictly read-only: returns HTTP 200 with encryptedToken and performs ZERO Firestore / accounting writes.
+  const rawPlainToken = String(
+    body.plainToken
+    || body?.payload?.plainToken
+    || body?.data?.plainToken
+    || ''
+  ).trim();
+  const rawEventLower = String(body.event || body.type || body.eventType || '').trim().toLowerCase();
+  const hasTxFields = Boolean(
+    body.transactionCode || body.bankRef || body.referenceCode || body.txRef || Number(body.amount ?? body.transferAmount ?? 0) > 0
+  );
+  if (rawPlainToken && !hasTxFields && (!rawEventLower || rawEventLower.includes('validat') || rawEventLower === 'ping' || rawEventLower === 'test' || rawEventLower === 'verify')) {
+    const challengeSecret = (reqClientId && liveClientId && reqClientId === liveClientId)
+      ? liveSecret
+      : (reqClientId && uatClientId && reqClientId === uatClientId)
+        ? uatSecret
+        : (liveSecret || uatSecret);
+    if (!challengeSecret) {
+      return jsonResponse(
+        { ok: false, code: '01', error: 'TINGEE_WEBHOOK_SECRET_NOT_CONFIGURED', message: 'Chưa cấu hình Secret Token Tingee.' },
+        503,
+        corsHeaders
+      );
+    }
+    const encryptedToken = await computeTingeeHmacSha256Hex(rawPlainToken, challengeSecret);
+    return jsonResponse(
+      {
+        ok: true,
+        code: '00',
+        message: 'Success',
+        plainToken: rawPlainToken,
+        encryptedToken
+      },
+      200,
+      corsHeaders
+    );
   }
 
   const authCheck = await verifyTingeeWebhookSignature({

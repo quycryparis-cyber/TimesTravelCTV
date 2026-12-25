@@ -474,7 +474,21 @@ test('Rule #5 & #6: /api/tingee-webhook auto-issues PT on exact match, awards ma
     return { status: res.status, json: await res.json() };
   }
 
-  // 1) Invalid signature -> 401 & 0 writes
+  // 1) Tingee Portal URL Validation (`plainToken` -> `encryptedToken` HMAC-SHA256 hex, 0 accounting writes)
+  const challengeReq = new Request('https://ctv.timestravel.vn/api/tingee-webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-client-id': 'live-client-id' },
+    body: JSON.stringify({ event: 'url-validation', plainToken: 'tingee_plain_token_abc123', timestamp: nowMs })
+  });
+  const challengeRes = await webhook.onRequestPost({ request: challengeReq, env, fetcher: harness.fetcher, nowMs });
+  assert.equal(challengeRes.status, 200);
+  const challengeJson = await challengeRes.json();
+  const expectedEnc = await client.computeTingeeHmacSha256Hex('tingee_plain_token_abc123', 'live-secret-token-99999');
+  assert.equal(challengeJson.plainToken, 'tingee_plain_token_abc123');
+  assert.equal(challengeJson.encryptedToken, expectedEnc);
+  assert.equal(harness.store.get('ops_orders/TIMESBK000701').actualReceived, 0);
+
+  // 1b) Invalid signature on real transaction -> 401 & 0 writes
   const badRes = await sendWebhook({ bank: 'MBB', accountNumber: '9991995119999', transactionCode: 'FT_BAD', amount: 4000000 }, { badSig: true });
   assert.equal(badRes.status, 401);
 

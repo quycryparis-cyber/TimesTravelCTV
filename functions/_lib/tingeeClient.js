@@ -130,6 +130,24 @@ export async function computeTingeeHmacSha512Hex(message, secret) {
 }
 
 /**
+ * Computes lowercase hex HMAC-SHA256 using Web Crypto API (used by Tingee Webhook URL validation `encryptedToken`).
+ */
+export async function computeTingeeHmacSha256Hex(message, secret) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(secret || '')),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(String(message ?? '')));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
  * Builds outbound Tingee Open API authentication headers.
  * Canonical signing string: `${x-request-timestamp}:${rawJsonBody}`
  */
