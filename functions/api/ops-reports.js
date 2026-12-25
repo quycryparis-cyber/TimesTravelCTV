@@ -113,7 +113,8 @@ import {
   buildMonthlyMyOrdersExportSpec,
   normalizeKpiTargetRow,
   mergeKpiRowsPreservingValid,
-  isVerifiedCashVoucher
+  isVerifiedCashVoucher,
+  classifyCodPriorityBucketVn
 } from '../_lib/opsFinanceSchema.js';
 
 const CANONICAL_BRANCH_META = Object.freeze([
@@ -6910,11 +6911,1804 @@ async function handleAccounting3RoleSummary(env, saToken, actor, body, config, f
   return jsonResponse(responsePayload, 200, corsHeaders);
 }
 
+/* ==================== v6.9.6 ROLE-GATED 5-ROLE DASHBOARD (T23-M01 + [1.1] + [1.2]) ==================== */
+
+const V696_MAX_SUBREQUESTS = 25;
+
+const V696_BRANCH_UNITS_5 = Object.freeze([
+  Object.freeze({ branchCode: 'HQ', label: 'Trụ sở' }),
+  Object.freeze({ branchCode: 'VPHN', label: 'Hà Nội' }),
+  Object.freeze({ branchCode: 'VPĐN', label: 'Đà Nẵng' }),
+  Object.freeze({ branchCode: 'VPPT', label: 'Phú Thọ' }),
+  Object.freeze({ branchCode: 'ONLINE', label: 'Online' })
+]);
+
+const V696_ROLE_LABELS = Object.freeze({
+  founder: 'Founder / Điều hành',
+  manager: 'Quản lý chi nhánh',
+  accountant_tax: 'Kế toán Thuế / Hóa đơn VAT',
+  accountant_general: 'Kế toán Tổng hợp',
+  accountant_payment: 'Kế toán Thanh toán / UNC',
+  sales: 'Sales cá nhân'
+});
+
+const V696_TAX_FORBIDDEN_KEYS = new Set([
+  'totalNet', 'netCost', 'unitNet', 'netPrice', 'netPriceVnd', 'netTotal', 'netTotalVnd', 'netAmount', 'netMissingCount',
+  'projectedProfit', 'realizedProfit', 'orderProfit', 'profit', 'profitVnd', 'grossProfit', 'accountingGrossProfit',
+  'operatingExpense', 'operatingExpenseVnd', 'operatingExpenseTotal', 'realizedProfitAfterOpEx',
+  'commission', 'salesCommission', 'salesCommissionAmount', 'commissionAmount', 'commissionRatePct',
+  'directorDebt', 'directorDebtRow', 'hasDirectorDebtBook',
+  'topSales', 'topSalesSort', 'kpiRank', 'kpiTargetVnd',
+  'totalPayable', 'actualPaid', 'remainingPayable',
+  'supplierFunds', 'fundSources', 'cashflow', 'netCashFlow', 'reserveFunds'
+]);
+
+const V696_PAYMENT_FORBIDDEN_KEYS = new Set([
+  'projectedProfit', 'realizedProfit', 'orderProfit', 'profit', 'profitVnd', 'grossProfit', 'accountingGrossProfit',
+  'operatingExpense', 'operatingExpenseVnd', 'operatingExpenseTotal', 'realizedProfitAfterOpEx',
+  'commission', 'salesCommission', 'salesCommissionAmount', 'commissionAmount', 'commissionRatePct',
+  'directorDebt', 'directorDebtRow', 'hasDirectorDebtBook',
+  'topSales', 'topSalesSort', 'kpiRank', 'kpiTargetVnd',
+  'totalNet', 'netCost', 'unitNet', 'netPrice', 'netTotal'
+]);
+
+const V696_SALES_FORBIDDEN_KEYS = new Set([
+  'topSales', 'topSalesSort', 'staffKpiRows', 'peerSales',
+  'directorDebt', 'directorDebtRow', 'hasDirectorDebtBook',
+  'operatingExpense', 'operatingExpenseVnd', 'realizedProfitAfterOpEx',
+  'supplierPayable', 'totalPayable', 'actualPaid', 'remainingPayable',
+  'supplierFunds', 'fundSources', 'branchNetProfits'
+]);
+
+function deepStripKeysV696(value, forbiddenSet) {
+  if (value === null || value === undefined || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => deepStripKeysV696(item, forbiddenSet));
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (forbiddenSet.has(k)) continue;
+    out[k] = (v && typeof v === 'object') ? deepStripKeysV696(v, forbiddenSet) : v;
+  }
+  return out;
+}
+
+export function resolveRoleDashboardV696RoleKey(actor = null) {
+  if (!actor || typeof actor !== 'object') return 'sales';
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona) {
+    if (persona === 'founder') return 'founder';
+    if (persona === 'manager') return 'manager';
+    if (persona === 'accountant_tax') return 'accountant_tax';
+    if (persona === 'accountant_payment') return 'accountant_payment';
+    if (persona === 'accountant' || persona === 'accountant_general') return 'accountant_general';
+    return 'sales';
+  }
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX) return 'accountant_tax';
+  if (subrole === ACCOUNTING_SUBROLES.PAYMENT) return 'accountant_payment';
+  if (subrole === ACCOUNTING_SUBROLES.GENERAL) return 'accountant_general';
+
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || role === 'founder'
+    || role === 'super_admin'
+    || role === 'admin'
+    || role === 'director'
+  ) {
+    return 'founder';
+  }
+  if (
+    actor.isManager === true
+    || role === 'manager'
+    || role === 'ops_manager'
+    || role === 'agm'
+    || role === 'team_lead'
+    || role === 'branch_manager'
+  ) {
+    return 'manager';
+  }
+  if (actor.isAccountant === true || actor.isGeneralAccountant === true || actor.isStrictAccountant === true) {
+    return 'accountant_general';
+  }
+  return 'sales';
+}
+
+function normalizeV696FundSourceFilter(raw) {
+  const s = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (!s || s === 'ALL' || s === 'TAT_CA') return '';
+  if (s === 'COMPANY_BANK' || s === 'COMPANY_ACCOUNT' || s === 'COMPANY' || s === 'TK_CONG_TY') return 'COMPANY_BANK';
+  if (s === 'PL_BANK' || s === 'PL_ACCOUNT' || s === 'PL' || s === 'TK_PL') return 'PL_ACCOUNT';
+  if (s === 'NTS_BANK' || s === 'NTS_ACCOUNT' || s === 'NTS' || s === 'TK_NTS') return 'NTS_ACCOUNT';
+  if (s === 'OTHER_BANK' || s === 'OTHER_SOURCE' || s === 'OTHER' || s === 'CASH' || s === 'TIEN_MAT') return 'OTHER_SOURCE';
+  return '';
+}
+
+function normalizeV696DateMode(raw, roleKey) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'booked_date' || s === 'booking_date' || s === 'booked') return 'booked_date';
+  if (s === 'check_in' || s === 'checkin' || s === 'departure' || s === 'service_date') return 'check_in';
+  if (s === 'invoice_period' || s === 'vat_period' || s === 'invoice_date') return 'invoice_period';
+  if (s === 'payment_due' || s === 'due_date' || s === 'cod_due') return 'payment_due';
+  if (roleKey === 'accountant_tax') return 'invoice_period';
+  if (roleKey === 'accountant_payment') return 'payment_due';
+  return 'booked_date';
+}
+
+export function resolveRoleDashboardV696Filters(body = {}, roleKey = 'sales', actor = {}, nowMs = Date.now()) {
+  const f = (body?.filters && typeof body.filters === 'object') ? { ...body.filters, ...body } : (body || {});
+  const vnNow = getVnDateParts(nowMs);
+  const dateMode = normalizeV696DateMode(f.dateMode, roleKey);
+  const rawPeriod = String(f.period || f.periodMode || '').trim().toLowerCase();
+  const explicitYmRaw = String(f.ym || f.periodYm || f.month || '').trim();
+  const explicitYm = /^\d{4}-(0[1-9]|1[0-2])$/.test(explicitYmRaw) ? explicitYmRaw : '';
+  let dateFrom = normalizeIsoDate(f.dateFrom || f.fromIso || f.fromDate || '');
+  let dateTo = normalizeIsoDate(f.dateTo || f.toIso || f.toDate || '');
+
+  let period = rawPeriod || (dateFrom && dateTo ? 'custom' : 'this_month');
+  let ym = explicitYm || vnNow.ym;
+
+  if (period === 'custom' && dateFrom && dateTo) {
+    if (dateFrom > dateTo) {
+      const tmp = dateFrom;
+      dateFrom = dateTo;
+      dateTo = tmp;
+    }
+    ym = explicitYm || dateTo.slice(0, 7);
+  } else if (period === 'all') {
+    dateFrom = '';
+    dateTo = '';
+  } else if (period === 'last_month') {
+    const baseY = explicitYm ? Number(explicitYm.slice(0, 4)) : vnNow.yyyy;
+    const baseM = explicitYm ? Number(explicitYm.slice(5, 7)) : Number(vnNow.mm);
+    const prev = shiftMonthYm(baseY, baseM, -1);
+    ym = prev.ym;
+    dateFrom = `${prev.ym}-01`;
+    dateTo = lastDayOfMonthIso(prev.yyyy, prev.mm);
+  } else if (period === 'this_year') {
+    const targetYear = explicitYm ? Number(explicitYm.slice(0, 4)) : vnNow.yyyy;
+    dateFrom = `${targetYear}-01-01`;
+    dateTo = `${targetYear}-12-31`;
+  } else {
+    period = 'this_month';
+    const targetYm = explicitYm || vnNow.ym;
+    const y = Number(targetYm.slice(0, 4));
+    const m = Number(targetYm.slice(5, 7));
+    ym = targetYm;
+    dateFrom = `${targetYm}-01`;
+    dateTo = lastDayOfMonthIso(y, m);
+  }
+
+  const calYmRaw = String(f.calendarYm || '').trim();
+  const calendarYm = /^\d{4}-(0[1-9]|1[0-2])$/.test(calYmRaw) ? calYmRaw : ym;
+
+  const actorBranchCode = formatCanonicalBranchCode(actor?.branchCode || actor?.branch || '');
+  const rawBranch = String(f.branch || f.branchCode || '').trim();
+  const reqBranch = (rawBranch.toLowerCase() === 'all' || rawBranch === '')
+    ? ''
+    : formatCanonicalBranchCode(rawBranch);
+  const branch = roleKey === 'manager'
+    ? actorBranchCode
+    : (roleKey === 'sales' ? '' : reqBranch);
+
+  const fundSource = normalizeV696FundSourceFilter(f.fundSource || f.fundAccountGroup || f.accountGroup || '');
+  const rawStatus = String(f.status || '').trim().toLowerCase();
+  const status = (!rawStatus || rawStatus === 'all') ? '' : rawStatus;
+
+  const rawTopSalesSort = String(f.topSalesSort || 'realizedProfit').trim().toLowerCase();
+  const topSalesSort = (rawTopSalesSort === 'revenue' || rawTopSalesSort === 'doanh_thu') ? 'revenue' : 'realizedProfit';
+
+  const rawTopCustomersSort = String(f.topCustomersSort || 'revenue').trim().toLowerCase();
+  const topCustomersSort = (rawTopCustomersSort === 'orders' || rawTopCustomersSort === 'ordercount' || rawTopCustomersSort === 'count')
+    ? 'orderCount'
+    : 'revenue';
+
+  return {
+    dateMode,
+    period,
+    ym,
+    calendarYm,
+    targetYear: Number(ym.slice(0, 4)) || vnNow.yyyy,
+    dateFrom,
+    dateTo,
+    branch,
+    fundSource,
+    status,
+    topSalesSort,
+    topCustomersSort
+  };
+}
+
+function normalizeV696IndexOrderEntry(entryKey, rawVal) {
+  let rawObj = null;
+  if (typeof rawVal === 'string') {
+    try { rawObj = JSON.parse(rawVal); } catch { rawObj = null; }
+  } else if (rawVal && typeof rawVal === 'object') {
+    rawObj = rawVal;
+  }
+  if (!rawObj || typeof rawObj !== 'object') return null;
+
+  const decoded = rawObj.c ? decodeOrderIndexEntry(rawObj) : null;
+  if (decoded) {
+    const hasExplicitNet = rawObj.totalNet !== undefined && rawObj.totalNet !== null && String(rawObj.totalNet).trim() !== '';
+    const tp = Math.max(0, Math.round(Number(decoded.totalPayable) || 0));
+    const totalNet = hasExplicitNet ? Math.max(0, Math.round(Number(rawObj.totalNet) || 0)) : tp;
+    const maskHasCompany = (Number(decoded.confirmedAccountMask) & 1) !== 0;
+    const explicitFund = rawObj.fundAccountGroup || rawObj.accountGroup || '';
+    const derivedFund = explicitFund
+      ? resolveReportAccountGroupKey(rawObj)
+      : (maskHasCompany ? 'COMPANY_BANK' : '');
+    return {
+      ...decoded,
+      totalNet,
+      totalPayable: tp || totalNet,
+      orderProfit: rawObj.orderProfit !== undefined ? rawObj.orderProfit : undefined,
+      netStatus: rawObj.netStatus || '',
+      pricingStatus: rawObj.pricingStatus || '',
+      customerRefundPaid: Math.max(0, Math.round(Number(rawObj.customerRefundPaid) || 0)),
+      creditOffsetVnd: Math.max(0, Math.round(Number(rawObj.creditOffsetVnd) || 0)),
+      dueDate: normalizeIsoDate(
+        rawObj.codDueDate
+        || rawObj.paymentDueDate
+        || rawObj.supplierPaymentDeadline
+        || rawObj.paymentDeadline
+        || rawObj.depositDeadline
+        || rawObj.dueDate
+        || ''
+      ),
+      supplierName: sanitizeOpsText(rawObj.supplierName || decoded.primaryServiceName || '', 160),
+      customerName: sanitizeOpsText(rawObj.customerName || rawObj.agencyName || decoded.ctvName || decoded.guestRepName || '', 120),
+      needsVat: rawObj.needsVat === true || rawObj.vatRequired === true || rawObj.needsInvoice === true,
+      hasCompanyBankReceipt: rawObj.hasCompanyBankReceipt === true || maskHasCompany,
+      fundAccountGroup: derivedFund
+    };
+  }
+
+  const orderCode = String(rawObj.orderCode || entryKey || '').trim().toUpperCase();
+  if (!orderCode) return null;
+  const tr = Math.max(0, Math.round(Number(rawObj.totalReceivable ?? rawObj.revenueVnd ?? 0) || 0));
+  const ar = Math.max(0, Math.round(Number(rawObj.actualReceived) || 0));
+  const rawNet = rawObj.totalNet ?? rawObj.totalPayable;
+  const hasExplicitNet = rawNet !== undefined && rawNet !== null && String(rawNet).trim() !== '';
+  const tn = hasExplicitNet ? Math.max(0, Math.round(Number(rawNet) || 0)) : 0;
+  const tp = Math.max(0, Math.round(Number(rawObj.totalPayable ?? tn) || 0));
+  const ap = Math.max(0, Math.round(Number(rawObj.actualPaid) || 0));
+  const maskHasCompany = (Number(rawObj.confirmedAccountMask) & 1) !== 0;
+  const explicitFund = rawObj.fundAccountGroup || rawObj.accountGroup || '';
+  const derivedFund = explicitFund
+    ? resolveReportAccountGroupKey(rawObj)
+    : (maskHasCompany ? 'COMPANY_BANK' : '');
+  const st = String(rawObj.status || OPS_ITEM_STATUSES.DRAFT_UNSENT).trim().toLowerCase();
+  const ci = normalizeIsoDate(rawObj.checkIn || '');
+  return {
+    ...rawObj,
+    orderCode,
+    status: st,
+    isDeleted: rawObj.isDeleted === true || st === 'deleted',
+    branchCode: formatCanonicalBranchCode(rawObj.branchCode || rawObj.branch || ''),
+    salesEmail: String(rawObj.salesEmail || rawObj.createdByEmail || rawObj.createdBy || '').trim().toLowerCase(),
+    salesName: sanitizeOpsText(rawObj.salesName || '', 80),
+    salesStaffId: sanitizeOpsText(rawObj.salesStaffId || '', 24).toUpperCase(),
+    guestRepName: sanitizeOpsText(rawObj.guestRepName || '', 120),
+    ctvName: sanitizeOpsText(rawObj.ctvName || '', 120),
+    customerName: sanitizeOpsText(rawObj.customerName || rawObj.agencyName || rawObj.ctvName || rawObj.guestRepName || '', 120),
+    supplierName: sanitizeOpsText(rawObj.supplierName || rawObj.primaryServiceName || '', 160),
+    primaryServiceName: sanitizeOpsText(rawObj.primaryServiceName || rawObj.supplierName || '', 120),
+    primarySupplierCode: sanitizeOpsText(rawObj.primarySupplierCode || rawObj.supplierCode || '', 24).toUpperCase(),
+    primarySupplierCodeRef: sanitizeOpsText(rawObj.primarySupplierCodeRef || '', 32),
+    bookedDate: toVnIsoDate(rawObj.bookedDate || rawObj.orderDate || rawObj.createdAt || ''),
+    checkIn: ci,
+    checkOut: normalizeIsoDate(rawObj.checkOut || ''),
+    activeHotelCheckIns: Array.isArray(rawObj.activeHotelCheckIns) && rawObj.activeHotelCheckIns.length
+      ? rawObj.activeHotelCheckIns
+      : (ci ? [ci] : []),
+    dueDate: normalizeIsoDate(
+      rawObj.codDueDate
+      || rawObj.paymentDueDate
+      || rawObj.supplierPaymentDeadline
+      || rawObj.paymentDeadline
+      || rawObj.depositDeadline
+      || rawObj.dueDate
+      || ''
+    ),
+    totalReceivable: tr,
+    actualReceived: ar,
+    customerRefundPaid: Math.max(0, Math.round(Number(rawObj.customerRefundPaid) || 0)),
+    remainingReceivable: Math.max(0, tr - ar),
+    totalNet: tn,
+    totalPayable: tp,
+    actualPaid: ap,
+    creditOffsetVnd: Math.max(0, Math.round(Number(rawObj.creditOffsetVnd) || 0)),
+    netMissingCount: Math.max(0, Number(rawObj.netMissingCount) || 0),
+    hasCompanyBankReceipt: rawObj.hasCompanyBankReceipt === true || maskHasCompany || derivedFund === 'COMPANY_BANK',
+    fundAccountGroup: derivedFund,
+    updatedAtEpoch: Number(rawObj.updatedAtEpoch) || Math.floor((Date.parse(rawObj.updatedAt || '') || 0) / 1000)
+  };
+}
+
+function collectV696ExtraShardIds(manifestData, dataEnv, filters, needFullYear) {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const out = [];
+  const seen = new Set();
+  const pushId = (id) => {
+    const clean = String(id || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+
+  const wantYearStr = String(filters.targetYear);
+  const fromYmDigits = filters.dateFrom ? filters.dateFrom.slice(0, 7).replace('-', '') : '';
+  const toYmDigits = filters.dateTo ? filters.dateTo.slice(0, 7).replace('-', '') : '';
+  const calYmDigits = filters.calendarYm ? filters.calendarYm.replace('-', '') : '';
+  const wideLookback = needFullYear || filters.dateMode !== 'booked_date' || filters.period === 'all' || filters.period === 'this_year';
+
+  if (Array.isArray(manifestData?.activeBuckets)) {
+    for (const bId of manifestData.activeBuckets) pushId(bId);
+  }
+
+  const monthParts = manifestData?.monthParts && typeof manifestData.monthParts === 'object'
+    ? manifestData.monthParts
+    : {};
+  const monthKeys = Object.keys(monthParts).sort();
+  for (const ymKey of monthKeys) {
+    const digits = String(ymKey || '').replace(/[^0-9]/g, '');
+    if (digits.length !== 6) continue;
+    let include = false;
+    if (needFullYear && digits.startsWith(wantYearStr)) include = true;
+    else if (calYmDigits && digits === calYmDigits) include = true;
+    else if (!fromYmDigits && !toYmDigits) include = true;
+    else if (fromYmDigits && toYmDigits && digits >= fromYmDigits && digits <= toYmDigits) include = true;
+    else if (wideLookback) {
+      const prevYearStr = String(filters.targetYear - 1);
+      if (digits.startsWith(wantYearStr) || digits.startsWith(prevYearStr)) include = true;
+    }
+    if (!include) continue;
+    const totalParts = Math.min(8, Math.max(1, Number(monthParts[ymKey]?.totalParts) || Number(monthParts[ymKey]?.activePart) || 1));
+    for (let p = 1; p <= totalParts; p += 1) {
+      pushId(`${envTag}_m_${ymKey}_p${p}`);
+    }
+  }
+
+  if (Array.isArray(manifestData?.shards)) {
+    for (const sh of manifestData.shards) {
+      const s = String(sh || '').trim();
+      if (s.startsWith(`${envTag}_m_`)) pushId(s);
+    }
+  }
+
+  if (calYmDigits) pushId(`${envTag}_m_${calYmDigits}_p1`);
+  return out.slice(0, 60);
+}
+
+async function loadV696OrdersFromIndex({
+  env,
+  saToken,
+  dataEnv,
+  filters,
+  needFullYear = false,
+  allowOrdersFallback = false,
+  fetcher
+}) {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const manifestId = `${envTag}_manifest`;
+  const ymCompact = String(filters.ym || '').replace('-', '');
+  const initialIds = [manifestId];
+  for (let i = 0; i < OPS_CONSTANTS.ACTIVE_BUCKETS_COUNT; i += 1) {
+    initialIds.push(`${envTag}_active_${i}`);
+  }
+  if (/^\d{6}$/.test(ymCompact)) {
+    initialIds.push(`${envTag}_m_${ymCompact}_p1`);
+  }
+
+  const initialNames = initialIds.map((id) => fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, id));
+  const initialMap = await fsBatchGetDocs(env, saToken, initialNames, null, fetcher).catch(() => new Map());
+
+  const fetchedIdSet = new Set(initialIds);
+  const combinedMap = new Map(initialMap.entries());
+  const manifestSnap = initialMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, manifestId));
+  const manifestData = manifestSnap?.exists ? (manifestSnap.data || {}) : null;
+
+  let hasAnyIndexDoc = false;
+  for (const snap of initialMap.values()) {
+    if (snap?.exists) {
+      hasAnyIndexDoc = true;
+      break;
+    }
+  }
+
+  if (manifestData) {
+    const candidateExtraIds = collectV696ExtraShardIds(manifestData, envTag, filters, needFullYear)
+      .filter((id) => !fetchedIdSet.has(id));
+    if (candidateExtraIds.length > 0) {
+      const extraNames = candidateExtraIds.map((id) => fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, id));
+      const extraMap = await fsBatchGetDocs(env, saToken, extraNames, null, fetcher).catch(() => new Map());
+      for (const [k, v] of extraMap.entries()) {
+        combinedMap.set(k, v);
+        if (v?.exists) hasAnyIndexDoc = true;
+      }
+    }
+  }
+
+  const ordersByCode = new Map();
+  for (const [docName, snap] of combinedMap.entries()) {
+    if (!snap?.exists || !snap.data) continue;
+    if (docName.endsWith(`/${manifestId}`)) continue;
+    const entries = snap.data.entries && typeof snap.data.entries === 'object' ? snap.data.entries : null;
+    if (!entries) continue;
+    for (const [entryKey, rawVal] of Object.entries(entries)) {
+      const row = normalizeV696IndexOrderEntry(entryKey, rawVal);
+      if (!row || !row.orderCode) continue;
+      const prev = ordersByCode.get(row.orderCode);
+      if (!prev || row.updatedAtEpoch >= prev.updatedAtEpoch) {
+        ordersByCode.set(row.orderCode, row);
+      }
+    }
+  }
+
+  if (!hasAnyIndexDoc && allowOrdersFallback) {
+    const rawOrderRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher, 2, 300).catch(() => []);
+    for (const r of rawOrderRows) {
+      const d = r?.data || {};
+      const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+      if (recEnv !== envTag) continue;
+      const row = normalizeV696IndexOrderEntry(r.id, { ...d, orderCode: d.orderCode || r.id });
+      if (row && row.orderCode) ordersByCode.set(row.orderCode, row);
+    }
+  }
+
+  return Array.from(ordersByCode.values());
+}
+
+function evaluateV696OrderMetrics(order) {
+  const tr = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+  const ar = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+  const refundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+  const netReceived = Math.max(0, ar - refundPaid);
+  const explicitPendingPrice = String(order.pricingStatus || '').trim().toUpperCase() === ORDER_PRICING_STATUSES.PENDING_PRICE;
+  const isPendingPrice = explicitPendingPrice || (tr <= 0 && !hasValidSellPrice(order));
+
+  const rawNet = order.totalNet !== undefined && order.totalNet !== null
+    ? Number(order.totalNet)
+    : Number(order.totalPayable || 0);
+  const netVal = Number.isFinite(rawNet) ? Math.max(0, Math.round(rawNet)) : 0;
+  const explicitZeroNet = String(order.netStatus || '').trim().toLowerCase() === 'zero';
+  const hasMissingNet = !isPendingPrice && (
+    Number(order.netMissingCount || 0) > 0
+    || String(order.netStatus || '').trim().toLowerCase() === 'missing'
+    || order.orderProfit === null
+    || (tr > 0 && netVal <= 0 && !explicitZeroNet && order.orderProfit === undefined)
+  );
+
+  const totalNet = hasMissingNet ? 0 : netVal;
+  const totalPayable = Math.max(0, Math.round(Number(order.totalPayable ?? totalNet) || 0));
+  const actualPaid = Math.max(0, Math.round(Number(order.actualPaid) || 0));
+  const creditOffset = Math.max(0, Math.round(Number(order.creditOffsetVnd) || 0));
+  const remainingReceivable = isPendingPrice ? 0 : Math.max(0, tr - netReceived);
+  const remainingPayable = Math.max(0, totalPayable - actualPaid - creditOffset);
+  const isFullyCollected = !isPendingPrice && tr > 0 && netReceived >= tr;
+
+  let projectedProfit = 0;
+  if (!isPendingPrice && !hasMissingNet) {
+    projectedProfit = (order.orderProfit !== null && order.orderProfit !== undefined)
+      ? Math.round(Number(order.orderProfit) || 0)
+      : (tr - totalNet);
+  }
+  const realizedProfit = (!isPendingPrice && !hasMissingNet && isFullyCollected) ? projectedProfit : 0;
+
+  return {
+    totalReceivable: isPendingPrice ? 0 : tr,
+    actualReceived: netReceived,
+    remainingReceivable,
+    totalNet,
+    totalPayable,
+    actualPaid,
+    remainingPayable,
+    isPendingPrice,
+    hasMissingNet,
+    isFullyCollected,
+    projectedProfit,
+    realizedProfit
+  };
+}
+
+function resolveV696OrderDateForMode(order, dateMode) {
+  if (dateMode === 'check_in') return normalizeIsoDate(order.checkIn || order.bookedDate || '');
+  if (dateMode === 'invoice_period') return normalizeIsoDate(order.checkOut || order.checkIn || order.bookedDate || '');
+  if (dateMode === 'payment_due') return normalizeIsoDate(order.dueDate || order.checkIn || order.bookedDate || '');
+  return normalizeIsoDate(order.bookedDate || order.checkIn || '');
+}
+
+function matchesV696DateRange(isoDate, dateFrom, dateTo) {
+  if (!dateFrom && !dateTo) return true;
+  const clean = normalizeIsoDate(isoDate);
+  if (!clean) return false;
+  if (dateFrom && clean < dateFrom) return false;
+  if (dateTo && clean > dateTo) return false;
+  return true;
+}
+
+function buildV696Calendar(orders, calendarYm) {
+  const dayMap = new Map();
+  for (const o of orders) {
+    const dates = Array.isArray(o.activeHotelCheckIns) && o.activeHotelCheckIns.length
+      ? o.activeHotelCheckIns
+      : (o.checkIn ? [o.checkIn] : []);
+    const seenForOrder = new Set();
+    for (const rawD of dates) {
+      const iso = normalizeIsoDate(rawD);
+      if (!iso || iso.slice(0, 7) !== calendarYm || seenForOrder.has(iso)) continue;
+      seenForOrder.add(iso);
+      if (!dayMap.has(iso)) {
+        dayMap.set(iso, { date: iso, day: Number(iso.slice(8, 10)), count: 0, orderCodes: [] });
+      }
+      const entry = dayMap.get(iso);
+      entry.count += 1;
+      if (o.orderCode && entry.orderCodes.length < 25) {
+        entry.orderCodes.push(o.orderCode);
+      }
+    }
+  }
+  const days = Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+  return { ym: calendarYm, days };
+}
+
+function buildV696TopCustomers(orders, sortBy = 'revenue', limit = 5) {
+  const custMap = new Map();
+  for (const o of orders) {
+    const name = sanitizeOpsText(o.ctvName || o.customerName || o.guestRepName || '', 120);
+    if (!name) continue;
+    const key = foldVi(name);
+    if (!custMap.has(key)) {
+      custMap.set(key, { name, orderCount: 0, revenue: 0 });
+    }
+    const rec = custMap.get(key);
+    rec.orderCount += 1;
+    rec.revenue += Math.max(0, Math.round(Number(o._metrics?.totalReceivable ?? o.totalReceivable) || 0));
+  }
+  const rows = Array.from(custMap.values());
+  rows.sort((a, b) => {
+    if (sortBy === 'orderCount') {
+      return (b.orderCount - a.orderCount) || (b.revenue - a.revenue) || a.name.localeCompare(b.name, 'vi');
+    }
+    return (b.revenue - a.revenue) || (b.orderCount - a.orderCount) || a.name.localeCompare(b.name, 'vi');
+  });
+  return rows.slice(0, limit);
+}
+
+function isV696OpexVoucher(v) {
+  if (!v || typeof v !== 'object') return false;
+  if (normalizeVoucherType(v.voucherType) !== VOUCHER_TYPES.PAYMENT) return false;
+  const rk = String(v.recordKind || v.recordType || '').trim().toLowerCase();
+  if (rk === 'payment_request' || rk === 'advance_request') return false;
+  const cat30 = resolveCategory30IdForReport(v);
+  return Boolean(
+    v.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE
+    || String(v.businessCategory || '').trim().toUpperCase().startsWith('OPEX_')
+    || ['LUONG_BAO_HIEM', 'THUONG_PHUC_LOI', 'MARKETING', 'THUE_VAN_PHONG', 'VAN_PHONG_DICH_VU', 'CONG_TAC_KHAO_SAT', 'TIEP_KHACH_DOI_TAC', 'CHI_PHI_KHAC'].includes(cat30)
+  );
+}
+
+function mapToV696BranchUnitCode(rawBranch) {
+  const canon = formatCanonicalBranchCode(rawBranch || '');
+  if (canon === 'HQ' || canon === 'VPHN' || canon === 'VPĐN' || canon === 'VPPT' || canon === 'ONLINE') {
+    return canon;
+  }
+  return 'HQ';
+}
+
+function isV696ActiveCtvRequest(d, targetEnv) {
+  if (!d || typeof d !== 'object') return false;
+  if (d.isDeleted === true) return false;
+  const recEnv = d.dataEnv ? (d.dataEnv === 'live' ? 'live' : 'pilot') : targetEnv;
+  if (recEnv !== targetEnv) return false;
+  const st = String(d.status || 'new').trim().toLowerCase();
+  if (['cancelled', 'deleted', 'converted', 'completed', 'closed', 'rejected', 'resolved'].includes(st)) {
+    return false;
+  }
+  return true;
+}
+
+async function handleRoleDashboardV696(env, saToken, actor, body, config, fetcher, getSubrequestsUsed, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowMs = Number.isFinite(Number(body?.nowMs)) ? Number(body.nowMs) : Date.now();
+  const roleKey = resolveRoleDashboardV696RoleKey(actor);
+  const filters = resolveRoleDashboardV696Filters(body, roleKey, actor, nowMs);
+
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  const actorStaffId = sanitizeOpsText(actor?.staffId || '', 24).toUpperCase();
+  const actorBranchCode = formatCanonicalBranchCode(actor?.branchCode || actor?.branch || '');
+  const actorSummary = {
+    name: sanitizeOpsText(actor?.name || actorEmail || '', 80),
+    email: actorEmail,
+    staffId: actorStaffId,
+    branchCode: actorBranchCode,
+    branchLabel: actorBranchCode ? formatBranchDisplayLabel(actorBranchCode) : ''
+  };
+
+  const baseEnvelope = () => ({
+    ok: true,
+    action: 'role_dashboard_v696',
+    dataEnv: targetEnv,
+    roleKey,
+    roleLabel: V696_ROLE_LABELS[roleKey] || V696_ROLE_LABELS.sales,
+    subrequestsUsed: getSubrequestsUsed(),
+    maxSubrequests: V696_MAX_SUBREQUESTS,
+    filters: {
+      dateMode: filters.dateMode,
+      period: filters.period,
+      ym: filters.ym,
+      calendarYm: filters.calendarYm,
+      dateFrom: filters.dateFrom,
+      dateTo: filters.dateTo,
+      branch: filters.branch,
+      ...(roleKey !== 'accountant_tax' && roleKey !== 'sales' ? { fundSource: filters.fundSource } : {}),
+      status: filters.status,
+      ...(roleKey === 'founder' || roleKey === 'manager' ? { topSalesSort: filters.topSalesSort } : {}),
+      ...(roleKey === 'founder' || roleKey === 'manager' || roleKey === 'sales' ? { topCustomersSort: filters.topCustomersSort } : {})
+    },
+    actorSummary
+  });
+
+  /* ---------- 1. ACCOUNTANT_TAX (NV006 — [1.2] STRICT 2-COLLECTION READ ONLY) ---------- */
+  if (roleKey === 'accountant_tax') {
+    const [indexOrders, invoiceRows] = await Promise.all([
+      loadV696OrdersFromIndex({
+        env,
+        saToken,
+        dataEnv: targetEnv,
+        filters,
+        needFullYear: false,
+        allowOrdersFallback: false,
+        fetcher
+      }),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher, 2, 400).catch(() => [])
+    ]);
+
+    const activeOrdersByCode = new Map();
+    const excludedOrderCodes = new Set();
+    const scopedOrders = [];
+    for (const o of indexOrders) {
+      if (isOrderExcludedFromReporting(o)) {
+        if (o.orderCode) excludedOrderCodes.add(o.orderCode);
+        continue;
+      }
+      const oBranch = formatCanonicalBranchCode(o.branchCode || o.branch || '');
+      if (filters.branch && oBranch !== filters.branch) continue;
+      activeOrdersByCode.set(o.orderCode, { ...o, branchCode: oBranch });
+      const refDate = resolveV696OrderDateForMode(o, filters.dateMode);
+      if (!matchesV696DateRange(refDate, filters.dateFrom, filters.dateTo)) continue;
+      scopedOrders.push({ ...o, branchCode: oBranch });
+    }
+
+    let pendingVatRequests = 0;
+    let issuedInvoices = 0;
+    let missingSupplierInvoices = 0;
+    let receivedSupplierInvoices = 0;
+    let pendingDocChecks = 0;
+    const missingVatInfoOrderSet = new Set();
+    const outputRequiredOrderSet = new Set();
+    const outputIssuedOrderSet = new Set();
+    const invoicedOrderCodes = new Set();
+
+    for (const row of invoiceRows) {
+      const inv = row?.data || {};
+      if ((inv.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (inv.isDeleted === true) continue;
+      const st = String(inv.status || 'requested').trim().toLowerCase();
+      if (st === 'voided' || st === 'withdrawn' || st === 'cancelled') continue;
+
+      const orderCode = String(inv.orderCode || '').trim().toUpperCase();
+      if (orderCode && excludedOrderCodes.has(orderCode) && st !== 'issued') continue;
+      const linkedOrder = orderCode ? activeOrdersByCode.get(orderCode) : null;
+      const invBranch = formatCanonicalBranchCode(inv.branchCode || inv.branch || linkedOrder?.branchCode || '');
+      if (filters.branch && invBranch !== filters.branch) continue;
+
+      const invDate = (filters.dateMode !== 'invoice_period' && linkedOrder)
+        ? resolveV696OrderDateForMode(linkedOrder, filters.dateMode)
+        : toVnIsoDate(
+          inv.issuedDate
+          || inv.invoiceDate
+          || inv.requestedAt
+          || inv.createdAt
+          || (linkedOrder ? resolveV696OrderDateForMode(linkedOrder, filters.dateMode) : '')
+        );
+      if (!matchesV696DateRange(invDate, filters.dateFrom, filters.dateTo)) continue;
+
+      if (filters.status) {
+        const matchPending = filters.status === 'pending' && (st === 'requested' || st === 'verified');
+        if (!matchPending && st !== filters.status) continue;
+      }
+
+      if (orderCode) invoicedOrderCodes.add(orderCode);
+      const idKey = orderCode || String(inv.requestId || row.id || '');
+
+      if (st === 'requested' || st === 'verified') {
+        pendingVatRequests += 1;
+        if (idKey) outputRequiredOrderSet.add(idKey);
+      } else if (st === 'issued') {
+        issuedInvoices += 1;
+        if (idKey) {
+          outputRequiredOrderSet.add(idKey);
+          outputIssuedOrderSet.add(idKey);
+        }
+      }
+
+      const hasInputInvNum = Boolean(String(inv.inputInvoiceNumber || inv.supplierInvoiceNumber || '').trim());
+      const inputSt = String(inv.inputInvoiceStatus || inv.supplierInvoiceStatus || '').trim().toLowerCase();
+      if (hasInputInvNum || inputSt === 'received') {
+        receivedSupplierInvoices += 1;
+      } else if (
+        st !== 'rejected'
+        && (
+          inputSt === 'missing'
+          || inputSt === 'pending'
+          || inv.requiresSupplierInvoice === true
+          || inv.needsSupplierInvoice === true
+          || (st === 'issued' && inputSt !== 'not_required')
+        )
+      ) {
+        missingSupplierInvoices += 1;
+      }
+
+      const hasCompleteFields = inv.fieldsComplete !== undefined
+        ? Boolean(inv.fieldsComplete)
+        : Boolean(
+          String(inv.taxCode || '').trim()
+          && String(inv.companyName || '').trim()
+          && String(inv.companyAddress || '').trim()
+          && String(inv.buyerEmail || inv.receiverEmail || '').trim()
+        );
+      if (st !== 'rejected' && !hasCompleteFields && idKey) {
+        missingVatInfoOrderSet.add(idKey);
+      }
+
+      const needsDocCheck = st === 'requested'
+        || (st === 'verified' && String(inv.verificationStatus || '').toLowerCase() !== 'verified_gdt')
+        || String(inv.docCheckStatus || '').toLowerCase() === 'pending'
+        || inv.payerMismatchWarning === true;
+      if (needsDocCheck) {
+        pendingDocChecks += 1;
+      }
+    }
+
+    // Also include real company-bank-paid orders that still lack a VAT request (never fabricates issued/supplier invoices)
+    for (const o of scopedOrders) {
+      if (invoicedOrderCodes.has(o.orderCode)) continue;
+      if (o.hasCompanyBankReceipt === true) {
+        outputRequiredOrderSet.add(o.orderCode);
+        missingVatInfoOrderSet.add(o.orderCode);
+      }
+    }
+
+    const missingVatInfoOrders = missingVatInfoOrderSet.size;
+    const taxPayload = deepStripKeysV696(
+      {
+        ...baseEnvelope(),
+        invoiceOverview: {
+          pendingVatRequests,
+          issuedInvoices,
+          missingSupplierInvoices,
+          receivedSupplierInvoices,
+          missingVatInfoOrders,
+          pendingDocChecks,
+          outputCoverageNumerator: outputIssuedOrderSet.size,
+          outputCoverageDenominator: outputRequiredOrderSet.size
+        },
+        actionQueue: {
+          missingCustomerInfo: missingVatInfoOrders,
+          reconcileSupplierInvoices: missingSupplierInvoices
+        }
+      },
+      V696_TAX_FORBIDDEN_KEYS
+    );
+    return jsonResponse(taxPayload, 200, corsHeaders);
+  }
+
+  /* ---------- 2. ACCOUNTANT_PAYMENT (NV007 — STRICT 4-COLLECTION READ ONLY) ---------- */
+  if (roleKey === 'accountant_payment') {
+    const [indexOrders, voucherRows, fundLedgerRows, supplierCommitRows] = await Promise.all([
+      loadV696OrdersFromIndex({
+        env,
+        saToken,
+        dataEnv: targetEnv,
+        filters,
+        needFullYear: false,
+        allowOrdersFallback: false,
+        fetcher
+      }),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 2, 400).catch(() => []),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, fetcher, 2, 400).catch(() => []),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, fetcher, 2, 400).catch(() => [])
+    ]);
+
+    const orderBranchByCode = new Map();
+    for (const o of indexOrders) {
+      if (o.orderCode) orderBranchByCode.set(o.orderCode, formatCanonicalBranchCode(o.branchCode || o.branch || ''));
+    }
+
+    // Parse vouchers strictly excluding OPEX & Director Debt
+    let confirmedReceived = 0;
+    let confirmedPaid = 0;
+    let pendingReconcileCash = 0;
+    let pendingDisbursementCount = 0;
+    let unreconciledUncCount = 0;
+    const fundSources = { companyBank: 0, plBank: 0, ntsBank: 0, otherBank: 0 };
+    const dueDateFromPayReqByOrder = new Map();
+    const supplierFromPayReqByOrder = new Map();
+    const missingDueOrderSet = new Set();
+
+    for (const row of voucherRows) {
+      const v = row?.data || {};
+      if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (v.isDeleted === true || v.status === 'voided' || v.status === 'cancelled' || v.isCancelled === true) continue;
+      if (isFundTransferVoucher(v) || isDirectorDebtVoucherOrLedger(v)) continue;
+      if (isV696OpexVoucher(v)) continue;
+
+      const linkedCode = String(v.orderCode || '').trim().toUpperCase();
+      const vBranch = formatCanonicalBranchCode(v.branchCode || v.branchOffice || v.branch || '')
+        || (linkedCode ? (orderBranchByCode.get(linkedCode) || '') : '');
+      if (filters.branch && vBranch && vBranch !== filters.branch) continue;
+
+      const grpKey = resolveReportAccountGroupKey(v);
+      if (filters.fundSource && grpKey !== filters.fundSource) continue;
+
+      const rk = String(v.recordKind || v.recordType || '').trim().toLowerCase();
+      const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount) || 0));
+
+      if (rk === 'payment_request') {
+        const wf = String(v.workflowStatus || '').trim().toLowerCase();
+        const st = String(v.paymentStatus || v.status || '').trim().toLowerCase();
+        const prDue = normalizeIsoDate(v.dueDate || '');
+        const prSup = sanitizeOpsText(v.supplierName || '', 120);
+        const targetCodes = Array.isArray(v.orderCodes) && v.orderCodes.length
+          ? v.orderCodes.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean)
+          : (linkedCode ? [linkedCode] : []);
+
+        if (wf === 'reconciled_on_statement' || st === 'reconciled') {
+          confirmedPaid += amt;
+          if (grpKey !== OPS_SUPPLIER_FUND_OFFSET_GROUP.key) {
+            if (grpKey === 'COMPANY_BANK') fundSources.companyBank -= amt;
+            else if (grpKey === 'PL_ACCOUNT') fundSources.plBank -= amt;
+            else if (grpKey === 'NTS_ACCOUNT') fundSources.ntsBank -= amt;
+            else fundSources.otherBank -= amt;
+          }
+        } else if (wf === 'transferred_waiting_statement' || (st === 'transferred' && v.reconciled !== true)) {
+          pendingReconcileCash += amt;
+          unreconciledUncCount += 1;
+        } else {
+          pendingDisbursementCount += 1;
+          for (const oc of targetCodes) {
+            if (prDue && (!dueDateFromPayReqByOrder.has(oc) || prDue < dueDateFromPayReqByOrder.get(oc))) {
+              dueDateFromPayReqByOrder.set(oc, prDue);
+            }
+            if (prSup && !supplierFromPayReqByOrder.has(oc)) {
+              supplierFromPayReqByOrder.set(oc, prSup);
+            }
+          }
+          if (!prDue) {
+            missingDueOrderSet.add(linkedCode || String(v.requestId || v.voucherNo || row.id || ''));
+          }
+        }
+        continue;
+      }
+
+      if (rk === 'advance_request') continue;
+
+      const vDate = toVnIsoDate(v.voucherDate || v.transferredAt || v.txDate || v.createdAt || '');
+      if (filters.dateMode !== 'payment_due' && !matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
+        continue;
+      }
+
+      if (isPendingReceiptVoucher(v)) {
+        pendingReconcileCash += amt;
+        unreconciledUncCount += 1;
+        continue;
+      }
+
+      const vt = normalizeVoucherType(v.voucherType);
+      if (vt === VOUCHER_TYPES.RECEIPT) {
+        if (isVerifiedCashVoucher(v)) {
+          confirmedReceived += amt;
+          if (grpKey !== OPS_SUPPLIER_FUND_OFFSET_GROUP.key) {
+            if (grpKey === 'COMPANY_BANK') fundSources.companyBank += amt;
+            else if (grpKey === 'PL_ACCOUNT') fundSources.plBank += amt;
+            else if (grpKey === 'NTS_ACCOUNT') fundSources.ntsBank += amt;
+            else fundSources.otherBank += amt;
+          }
+        } else {
+          pendingReconcileCash += amt;
+          unreconciledUncCount += 1;
+        }
+      } else if (vt === VOUCHER_TYPES.PAYMENT && isVerifiedCashVoucher(v)) {
+        confirmedPaid += amt;
+        if (grpKey !== OPS_SUPPLIER_FUND_OFFSET_GROUP.key) {
+          if (grpKey === 'COMPANY_BANK') fundSources.companyBank -= amt;
+          else if (grpKey === 'PL_ACCOUNT') fundSources.plBank -= amt;
+          else if (grpKey === 'NTS_ACCOUNT') fundSources.ntsBank -= amt;
+          else fundSources.otherBank -= amt;
+        }
+      }
+    }
+
+    // Supplier payments & COD priorities from ops_order_index
+    let remainingPayable = 0;
+    let remainingCount = 0;
+    let dueTodayAmount = 0;
+    let dueTodayCount = 0;
+    let overdueAmount = 0;
+    let overdueCount = 0;
+    let dueNext7DaysAmount = 0;
+    let dueNext7DaysCount = 0;
+    let laterOrNoDueCount = 0;
+    const priorityCandidates = [];
+
+    for (const o of indexOrders) {
+      if (isOrderExcludedFromReporting(o)) continue;
+      const oBranch = formatCanonicalBranchCode(o.branchCode || o.branch || '');
+      if (filters.branch && oBranch !== filters.branch) continue;
+      if (filters.status && String(o.status || '').toLowerCase() !== filters.status) continue;
+      if (filters.fundSource && o.fundAccountGroup && o.fundAccountGroup !== filters.fundSource) continue;
+
+      const m = evaluateV696OrderMetrics(o);
+      if (m.remainingPayable <= 0) continue;
+
+      const effectiveDueDate = dueDateFromPayReqByOrder.get(o.orderCode) || o.dueDate || o.checkIn || '';
+      if (filters.dateMode !== 'payment_due' || filters.period === 'custom') {
+        const refDate = filters.dateMode === 'payment_due'
+          ? effectiveDueDate
+          : resolveV696OrderDateForMode(o, filters.dateMode);
+        if (refDate && !matchesV696DateRange(refDate, filters.dateFrom, filters.dateTo)) continue;
+      }
+
+      const codCls = classifyCodPriorityBucketVn(effectiveDueDate, nowMs);
+      remainingPayable += m.remainingPayable;
+      remainingCount += 1;
+
+      if (codCls.bucket === 'overdue') {
+        overdueAmount += m.remainingPayable;
+        overdueCount += 1;
+      } else if (codCls.bucket === 'today') {
+        dueTodayAmount += m.remainingPayable;
+        dueTodayCount += 1;
+      } else if (codCls.bucket === 'next_7_days') {
+        dueNext7DaysAmount += m.remainingPayable;
+        dueNext7DaysCount += 1;
+      } else {
+        laterOrNoDueCount += 1;
+        if (codCls.bucket === 'no_due') {
+          missingDueOrderSet.add(o.orderCode);
+        }
+      }
+
+      if (codCls.bucket === 'overdue' || codCls.bucket === 'today' || codCls.bucket === 'next_7_days') {
+        priorityCandidates.push({
+          supplierName: sanitizeOpsText(
+            supplierFromPayReqByOrder.get(o.orderCode) || o.supplierName || o.primaryServiceName || o.primarySupplierCode || 'Nhà cung cấp',
+            120
+          ),
+          orderCode: o.orderCode,
+          dueDate: effectiveDueDate,
+          dueLabel: codCls.label,
+          amount: m.remainingPayable,
+          isOverdue: codCls.bucket === 'overdue'
+        });
+      }
+    }
+
+    priorityCandidates.sort((a, b) => {
+      if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+      const dCmp = String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+      if (dCmp !== 0) return dCmp;
+      return b.amount - a.amount;
+    });
+
+    // Supplier funds (STRICTLY skip Director Debt & Staff Advances!)
+    let prepaidBalance = 0;
+    let incompleteAllocationsCount = 0;
+    for (const row of fundLedgerRows) {
+      const fl = row?.data || {};
+      if ((fl.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (fl.isDeleted === true || fl.isCancelled === true || String(fl.status || '').toLowerCase() === 'voided') continue;
+      if (isDirectorDebtVoucherOrLedger(fl)) continue;
+      if (String(fl.ledgerType || '').trim().toUpperCase() === 'STAFF_ADVANCE') continue;
+
+      const rk = String(fl.recordKind || fl.recordType || '').trim().toUpperCase();
+      const st = String(fl.status || '').trim().toLowerCase();
+      if (rk === SUPPLIER_FUND_RECORD_KINDS.ACCOUNT || rk === 'SUPPLIER_CREDIT') {
+        prepaidBalance += Math.max(0, Math.round(Number(fl.balanceVnd ?? fl.remainingVnd) || 0));
+      } else if (rk === SUPPLIER_FUND_RECORD_KINDS.ALLOCATION || rk === 'SUPPLIER_CREDIT_OFFSET') {
+        const isIncomplete = ['pending', 'pending_approval', 'partial', 'unallocated', 'incomplete'].includes(st)
+          || fl.bankVerified === false
+          || Number(fl.remainingAmount || fl.unallocatedAmount || 0) > 0;
+        if (isIncomplete) incompleteAllocationsCount += 1;
+      }
+    }
+
+    let activeVouchersCount = 0;
+    for (const row of supplierCommitRows) {
+      const sc = row?.data || {};
+      if ((sc.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (sc.isDeleted === true) continue;
+      const rk = String(sc.recordKind || '').trim().toUpperCase();
+      if (rk === SUPPLIER_FUND_RECORD_KINDS.VOUCHER_ITEM) {
+        const st = String(sc.status || 'AVAILABLE').trim().toUpperCase();
+        if (st === 'AVAILABLE' || st === 'HELD') activeVouchersCount += 1;
+      }
+    }
+
+    const paymentPayload = deepStripKeysV696(
+      {
+        ...baseEnvelope(),
+        supplierPayments: {
+          remainingPayable,
+          remainingCount,
+          dueTodayAmount,
+          dueTodayCount,
+          overdueAmount,
+          overdueCount,
+          dueNext7DaysAmount,
+          dueNext7DaysCount,
+          laterOrNoDueCount
+        },
+        paymentPriorities: priorityCandidates.slice(0, 10),
+        actualCashflow: {
+          confirmedReceived,
+          confirmedPaid,
+          pendingReconcileCash,
+          pendingDisbursementCount
+        },
+        fundSources,
+        actionQueue: {
+          paymentRequests: pendingDisbursementCount,
+          unreconciledUnc: unreconciledUncCount,
+          missingDueDate: missingDueOrderSet.size
+        },
+        supplierFunds: {
+          prepaidBalance,
+          activeVouchersCount,
+          incompleteAllocationsCount
+        }
+      },
+      V696_PAYMENT_FORBIDDEN_KEYS
+    );
+    return jsonResponse(paymentPayload, 200, corsHeaders);
+  }
+
+  /* ---------- 3. ACCOUNTANT_GENERAL (NV005) ---------- */
+  if (roleKey === 'accountant_general') {
+    const [indexOrders, voucherRows, bankTxRows, fundLedgerRows] = await Promise.all([
+      loadV696OrdersFromIndex({
+        env,
+        saToken,
+        dataEnv: targetEnv,
+        filters,
+        needFullYear: false,
+        allowOrdersFallback: true,
+        fetcher
+      }),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 2, 400).catch(() => []),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, fetcher, 2, 400).catch(() => []),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, fetcher, 2, 400).catch(() => [])
+    ]);
+
+    const cancelledCodes = new Set();
+    const orderBranchByCode = new Map();
+    for (const o of indexOrders) {
+      if (o.orderCode) orderBranchByCode.set(o.orderCode, formatCanonicalBranchCode(o.branchCode || o.branch || ''));
+      if (isOrderExcludedFromReporting(o) && o.orderCode) cancelledCodes.add(o.orderCode);
+    }
+
+    let operatingExpense = 0;
+    let staffAdvance = 0;
+    let pendingReconcileReceipts = 0;
+    let unclassifiedExpenses = 0;
+    const verifiedReceiptByOrder = new Map();
+    const voucherGroupsByOrder = new Map();
+
+    for (const row of voucherRows) {
+      const v = row?.data || {};
+      if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (v.isDeleted === true || v.status === 'voided' || v.status === 'cancelled' || v.isCancelled === true) continue;
+      if (isFundTransferVoucher(v) || isDirectorDebtVoucherOrLedger(v)) continue;
+
+      const linkedCode = String(v.orderCode || '').trim().toUpperCase();
+      if (linkedCode && cancelledCodes.has(linkedCode)) continue;
+
+      const vBranch = formatCanonicalBranchCode(v.branchCode || v.branchOffice || v.branch || '')
+        || (linkedCode ? (orderBranchByCode.get(linkedCode) || '') : '');
+      if (filters.branch && vBranch && vBranch !== filters.branch) continue;
+
+      const grpKey = resolveReportAccountGroupKey(v);
+      if (filters.fundSource && grpKey !== filters.fundSource) continue;
+
+      const vDate = toVnIsoDate(v.voucherDate || v.transferredAt || v.txDate || v.createdAt || '');
+      const rk = String(v.recordKind || v.recordType || '').trim().toLowerCase();
+      const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount) || 0));
+
+      if (rk === 'advance_request') {
+        const st = String(v.status || '').trim().toLowerCase();
+        if (st === 'approved' && v.settled !== true) {
+          staffAdvance += amt;
+        }
+        continue;
+      }
+
+      if (rk === 'payment_request') {
+        const wf = String(v.workflowStatus || '').trim().toLowerCase();
+        const st = String(v.paymentStatus || v.status || '').trim().toLowerCase();
+        if (wf === 'transferred_waiting_statement' || (st === 'transferred' && v.reconciled !== true)) {
+          pendingReconcileReceipts += 1;
+        }
+        continue;
+      }
+
+      if (!matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) continue;
+
+      if (isPendingReceiptVoucher(v)) {
+        pendingReconcileReceipts += 1;
+        continue;
+      }
+
+      const vt = normalizeVoucherType(v.voucherType);
+      if (vt === VOUCHER_TYPES.RECEIPT) {
+        if (isVerifiedCashVoucher(v)) {
+          if (linkedCode) {
+            verifiedReceiptByOrder.set(linkedCode, (verifiedReceiptByOrder.get(linkedCode) || 0) + amt);
+            if (!voucherGroupsByOrder.has(linkedCode)) voucherGroupsByOrder.set(linkedCode, new Set());
+            voucherGroupsByOrder.get(linkedCode).add(grpKey);
+          }
+          const isStaffAdvRepay = String(v.businessCategory || '').toUpperCase() === 'STAFF_ADVANCE'
+            || String(v.category30 || '').toUpperCase() === 'TAM_UNG_NHAN_SU';
+          if (isStaffAdvRepay) staffAdvance -= amt;
+        } else {
+          pendingReconcileReceipts += 1;
+        }
+      } else if (vt === VOUCHER_TYPES.PAYMENT && isVerifiedCashVoucher(v)) {
+        if (linkedCode) {
+          if (!voucherGroupsByOrder.has(linkedCode)) voucherGroupsByOrder.set(linkedCode, new Set());
+          voucherGroupsByOrder.get(linkedCode).add(grpKey);
+        }
+        const isStaffAdv = String(v.businessCategory || '').toUpperCase() === 'STAFF_ADVANCE'
+          || String(v.category30 || '').toUpperCase() === 'TAM_UNG_NHAN_SU';
+        if (isStaffAdv) {
+          staffAdvance += amt;
+        } else if (isV696OpexVoucher(v)) {
+          operatingExpense += amt;
+        }
+        const isUnclassified = !linkedCode && (
+          v.unclassified === true
+          || String(v.category30 || '').trim().toUpperCase() === 'UNCLASSIFIED'
+          || (!v.opexGroup && !v.category30 && !String(v.businessCategory || '').trim())
+        );
+        if (isUnclassified) {
+          unclassifiedExpenses += 1;
+        }
+      }
+    }
+
+    let pendingOffsetCount = 0;
+    for (const row of fundLedgerRows) {
+      const fl = row?.data || {};
+      if ((fl.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (fl.isDeleted === true || fl.isCancelled === true || String(fl.status || '').toLowerCase() === 'voided') continue;
+      if (isDirectorDebtVoucherOrLedger(fl)) continue;
+      const lBranch = formatCanonicalBranchCode(fl.branchCode || fl.branch || '');
+      if (filters.branch && lBranch && lBranch !== filters.branch) continue;
+
+      if (String(fl.ledgerType || '').trim().toUpperCase() === 'STAFF_ADVANCE') {
+        const amt = Math.max(0, Math.round(Number(fl.amountVnd ?? fl.amount) || 0));
+        const dir = String(fl.direction || 'OUT').trim().toUpperCase();
+        staffAdvance += dir === 'IN' ? -amt : amt;
+      }
+      if (
+        String(fl.recordType || fl.recordKind || '').trim().toLowerCase() === 'supplier_credit_offset'
+        && String(fl.status || '').trim().toLowerCase() === 'pending_approval'
+      ) {
+        pendingOffsetCount += 1;
+      }
+    }
+    staffAdvance = Math.max(0, staffAdvance);
+
+    let unallocatedCount = 0;
+    for (const row of bankTxRows) {
+      const tx = row?.data || {};
+      if ((tx.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (tx.isDeleted === true || String(tx.status || '').toLowerCase() === 'voided') continue;
+      const txDate = toVnIsoDate(tx.txDate || tx.date || tx.createdAt || '');
+      if (!matchesV696DateRange(txDate, filters.dateFrom, filters.dateTo)) continue;
+      const grpKey = resolveReportAccountGroupKey(tx);
+      if (filters.fundSource && grpKey !== filters.fundSource) continue;
+      const st = String(tx.status || '').trim().toLowerCase();
+      const amt = Math.max(0, Math.round(Number(tx.amount) || 0));
+      const alloc = Math.max(0, Math.round(Number(tx.allocatedAmount) || 0));
+      const rem = tx.remainingAmount !== undefined && tx.remainingAmount !== null
+        ? Math.max(0, Math.round(Number(tx.remainingAmount) || 0))
+        : Math.max(0, amt - alloc);
+      if (['unallocated', 'partial', 'pending'].includes(st) || (rem > 0 && tx.reconciled !== true)) {
+        unallocatedCount += 1;
+      }
+    }
+
+    let totalReceivable = 0;
+    let confirmedReceived = 0;
+    let remainingReceivable = 0;
+    let remainingPayable = 0;
+    let projectedProfit = 0;
+    let realizedProfit = 0;
+    let missingNetOrdersCount = 0;
+    let pendingCommissionApproval = 0;
+
+    for (const o of indexOrders) {
+      if (isOrderExcludedFromReporting(o)) continue;
+      const oBranch = formatCanonicalBranchCode(o.branchCode || o.branch || '');
+      if (filters.branch && oBranch !== filters.branch) continue;
+      if (filters.status && String(o.status || '').toLowerCase() !== filters.status) continue;
+      const refDate = resolveV696OrderDateForMode(o, filters.dateMode);
+      if (!matchesV696DateRange(refDate, filters.dateFrom, filters.dateTo)) continue;
+
+      if (filters.fundSource) {
+        const matchOrderGrp = o.fundAccountGroup && o.fundAccountGroup === filters.fundSource;
+        const matchVoucherGrp = voucherGroupsByOrder.get(o.orderCode)?.has(filters.fundSource);
+        if (!matchOrderGrp && !matchVoucherGrp) continue;
+      }
+
+      const m = evaluateV696OrderMetrics(o);
+      const effectiveRec = m.actualReceived > 0
+        ? m.actualReceived
+        : (verifiedReceiptByOrder.get(o.orderCode) || 0);
+      const effectiveRemRec = m.isPendingPrice ? 0 : Math.max(0, m.totalReceivable - effectiveRec);
+
+      totalReceivable += m.totalReceivable;
+      confirmedReceived += effectiveRec;
+      remainingReceivable += effectiveRemRec;
+      remainingPayable += m.remainingPayable;
+      if (m.hasMissingNet) {
+        missingNetOrdersCount += 1;
+      } else {
+        projectedProfit += m.projectedProfit;
+        const fullyCollected = !m.isPendingPrice && m.totalReceivable > 0 && effectiveRec >= m.totalReceivable;
+        if (fullyCollected) realizedProfit += m.projectedProfit;
+      }
+      if (isOrderPendingCommission(o)) {
+        pendingCommissionApproval += 1;
+      }
+    }
+
+    return jsonResponse(
+      {
+        ...baseEnvelope(),
+        financialOverview: {
+          totalReceivable,
+          confirmedReceived,
+          remainingReceivable,
+          remainingPayable,
+          projectedProfit,
+          realizedProfit
+        },
+        costAndProfit: {
+          operatingExpense,
+          realizedProfitAfterOpEx: realizedProfit - operatingExpense,
+          missingNetOrdersCount,
+          unallocatedCount
+        },
+        debts: {
+          customerReceivable: remainingReceivable,
+          supplierPayable: remainingPayable,
+          staffAdvance,
+          hasDirectorDebtBook: true
+        },
+        periodEndTasks: {
+          pendingReconcileReceipts,
+          unallocatedItems: unallocatedCount + pendingOffsetCount,
+          missingNetOrders: missingNetOrdersCount,
+          pendingCommissionApproval,
+          unclassifiedExpenses
+        }
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  /* ---------- 4. SALES ([1.1] ACTUAL FULLY-COLLECTED RANKS + 100% ZERO-PEER-LEAK) ---------- */
+  if (roleKey === 'sales') {
+    const kpiDocId = cleanOpsDocId(`${targetEnv}_${filters.ym}`, 48);
+    const ctvReqCollection = targetEnv === 'pilot' ? OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS : 'portal_orders';
+
+    const [indexOrders, kpiSnap, ctvReqRows, staffRows] = await Promise.all([
+      loadV696OrdersFromIndex({
+        env,
+        saToken,
+        dataEnv: targetEnv,
+        filters,
+        needFullYear: false,
+        allowOrdersFallback: true,
+        fetcher
+      }),
+      fsGetDoc(env, saToken, OPS_COLLECTIONS.KPI_TARGETS, kpiDocId, fetcher).catch(() => null),
+      listCollectionBounded(env, saToken, ctvReqCollection, fetcher, 1, 300).catch(() => []),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 1, 250).catch(() => [])
+    ]);
+
+    const staffLookup = buildStaffLookups(staffRows);
+    const actorProfile = (actorStaffId && staffLookup.byId.get(actorStaffId))
+      || (actorEmail && staffLookup.byEmail.get(actorEmail))
+      || null;
+    const resolvedActorStaffId = actorStaffId || actorProfile?.staffId || '';
+    const resolvedActorBranch = actorBranchCode || formatCanonicalBranchCode(actorProfile?.branchCode || '');
+    const selfCanonicalKey = resolvedActorStaffId || actorEmail || 'SELF';
+
+    // Ephemeral server-only ranking map — DESTROYED before JSON serialization!
+    const ephemeralRankMap = new Map();
+    ephemeralRankMap.set(selfCanonicalKey, {
+      branchCode: resolvedActorBranch,
+      actualCollectedRevenue: 0,
+      actualCollectedProfit: 0
+    });
+
+    for (const sp of staffLookup.list) {
+      if (!sp.active) continue;
+      if (sp.staffRole !== 'sales' && sp.staffRole !== 'ops_sales') continue;
+      const key = sp.staffId || sp.staffEmail;
+      if (!key || ephemeralRankMap.has(key)) continue;
+      ephemeralRankMap.set(key, {
+        branchCode: formatCanonicalBranchCode(sp.branchCode || ''),
+        actualCollectedRevenue: 0,
+        actualCollectedProfit: 0
+      });
+    }
+
+    let selfRevenue = 0;
+    let selfReceived = 0;
+    let selfRemainingReceivable = 0;
+    let selfOrdersCount = 0;
+    let selfProjectedProfit = 0;
+    let selfRealizedProfit = 0;
+    let pendingCodeOrders = 0;
+    let missingNetOrders = 0;
+    const ownPeriodOrders = [];
+    const ownCalendarOrders = [];
+
+    for (const o of indexOrders) {
+      if (isOrderExcludedFromReporting(o)) continue;
+      if (filters.status && String(o.status || '').toLowerCase() !== filters.status) continue;
+
+      const isMine = isOrderOwnedBySalesActor(o, actorEmail, resolvedActorStaffId);
+      if (isMine) ownCalendarOrders.push(o);
+
+      const refDate = resolveV696OrderDateForMode(o, filters.dateMode);
+      if (!matchesV696DateRange(refDate, filters.dateFrom, filters.dateTo)) continue;
+
+      const m = evaluateV696OrderMetrics(o);
+
+      // Update ephemeral company/branch ranking pool strictly on fully-collected, non-cancelled, complete-NET orders
+      const oEmail = String(o.salesEmail || o.createdByEmail || '').trim().toLowerCase();
+      const rawSid = sanitizeOpsText(o.salesStaffId || '', 24).toUpperCase();
+      const oProfile = (rawSid && staffLookup.byId.get(rawSid)) || (oEmail && staffLookup.byEmail.get(oEmail)) || null;
+      const ownerKey = isMine
+        ? selfCanonicalKey
+        : (rawSid || oProfile?.staffId || oEmail);
+      const ownerBranch = formatCanonicalBranchCode(o.branchCode || o.branch || oProfile?.branchCode || '');
+      if (ownerKey) {
+        if (!ephemeralRankMap.has(ownerKey)) {
+          ephemeralRankMap.set(ownerKey, {
+            branchCode: ownerBranch,
+            actualCollectedRevenue: 0,
+            actualCollectedProfit: 0
+          });
+        }
+        const rankRec = ephemeralRankMap.get(ownerKey);
+        if (!rankRec.branchCode && ownerBranch) rankRec.branchCode = ownerBranch;
+        if (!m.isPendingPrice && !m.hasMissingNet && m.isFullyCollected) {
+          rankRec.actualCollectedRevenue += m.totalReceivable;
+          rankRec.actualCollectedProfit += m.realizedProfit;
+        }
+      }
+
+      if (!isMine) continue;
+
+      selfRevenue += m.totalReceivable;
+      selfReceived += m.actualReceived;
+      selfRemainingReceivable += m.remainingReceivable;
+      selfOrdersCount += 1;
+      if (m.hasMissingNet) {
+        missingNetOrders += 1;
+      } else {
+        selfProjectedProfit += m.projectedProfit;
+        selfRealizedProfit += m.realizedProfit;
+      }
+
+      const st = String(o.status || '').trim().toLowerCase();
+      const hasCode = Boolean(String(o.primarySupplierCodeRef || '').trim());
+      if (st === OPS_ITEM_STATUSES.WAITING_SUPPLIER || (!hasCode && st !== OPS_ITEM_STATUSES.COMPLETED)) {
+        pendingCodeOrders += 1;
+      }
+
+      ownPeriodOrders.push({ ...o, _metrics: m });
+    }
+
+    // Compute 4 independent scalar ranks and IMMEDIATELY destroy peer structures
+    const selfRankRec = ephemeralRankMap.get(selfCanonicalKey) || {
+      branchCode: resolvedActorBranch,
+      actualCollectedRevenue: 0,
+      actualCollectedProfit: 0
+    };
+    const allSalesMetrics = Array.from(ephemeralRankMap.values());
+    const branchSalesMetrics = resolvedActorBranch
+      ? allSalesMetrics.filter((r) => r.branchCode === resolvedActorBranch)
+      : [selfRankRec];
+
+    const computeRank = (pool, field) => {
+      if (!pool.length) return null;
+      const anyPositive = pool.some((r) => r[field] > 0);
+      if (!anyPositive && selfRankRec[field] <= 0) return null;
+      let betterCount = 0;
+      for (const r of pool) {
+        if (r[field] > selfRankRec[field]) betterCount += 1;
+      }
+      return 1 + betterCount;
+    };
+
+    const myRanks = {
+      branchRevenueRank: computeRank(branchSalesMetrics, 'actualCollectedRevenue'),
+      companyRevenueRank: computeRank(allSalesMetrics, 'actualCollectedRevenue'),
+      branchProfitRank: computeRank(branchSalesMetrics, 'actualCollectedProfit'),
+      companyProfitRank: computeRank(allSalesMetrics, 'actualCollectedProfit'),
+      basis: 'actual_fully_collected',
+      totalBranchSales: branchSalesMetrics.length,
+      totalCompanySales: allSalesMetrics.length
+    };
+    ephemeralRankMap.clear();
+
+    // KPI Progress strictly for THIS Sales
+    const kpiEntries = normalizeSmartKpiLookupEntries(kpiSnap?.data || {}, filters.ym);
+    let targetVnd = findStrictKpiTargetVnd(kpiEntries, {
+      staffId: resolvedActorStaffId,
+      branchCode: resolvedActorBranch,
+      periodYm: filters.ym
+    });
+    if (targetVnd === null && actorEmail) {
+      const emailHit = kpiEntries.find((e) => e.staffEmail && e.staffEmail === actorEmail && (!e.periodYm || e.periodYm === filters.ym));
+      if (emailHit) targetVnd = emailHit.kpiTargetVnd;
+    }
+    const actualVnd = selfRealizedProfit;
+    const pct = targetVnd && targetVnd > 0 ? Math.round((actualVnd / targetVnd) * 1000) / 10 : null;
+    const kpiProgress = {
+      pct,
+      targetVnd,
+      actualVnd,
+      achieved: Boolean(targetVnd && targetVnd > 0 && actualVnd >= targetVnd)
+    };
+
+    // Unclaimed CTV requests count (no peer Sales PII)
+    let unclaimedCtvRequests = 0;
+    for (const row of ctvReqRows) {
+      const d = row?.data || {};
+      if (!isV696ActiveCtvRequest(d, targetEnv)) continue;
+      const claimed = String(d.claimedBySalesEmail || '').trim();
+      const assigned = String(d.assignedSalesEmail || '').trim();
+      if (!claimed && !assigned) unclaimedCtvRequests += 1;
+    }
+
+    const salesPayload = deepStripKeysV696(
+      {
+        ...baseEnvelope(),
+        actorSummary: {
+          ...actorSummary,
+          staffId: resolvedActorStaffId,
+          branchCode: resolvedActorBranch,
+          branchLabel: resolvedActorBranch ? formatBranchDisplayLabel(resolvedActorBranch) : ''
+        },
+        selfResults: {
+          revenue: selfRevenue,
+          received: selfReceived,
+          remainingReceivable: selfRemainingReceivable,
+          ordersCount: selfOrdersCount,
+          projectedProfit: selfProjectedProfit,
+          realizedProfit: selfRealizedProfit
+        },
+        kpiProgress,
+        actionQueue: {
+          unclaimedCtvRequests,
+          pendingCodeOrders,
+          missingNetOrders
+        },
+        departureCalendar: buildV696Calendar(ownCalendarOrders, filters.calendarYm),
+        myRanks,
+        myTopCustomers: buildV696TopCustomers(ownPeriodOrders, filters.topCustomersSort, 5)
+      },
+      V696_SALES_FORBIDDEN_KEYS
+    );
+    return jsonResponse(salesPayload, 200, corsHeaders);
+  }
+
+  /* ---------- 5. FOUNDER & MANAGER (MANAGER STRICTLY BRANCH-LOCKED) ---------- */
+  const ctvReqCollection = targetEnv === 'pilot' ? OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS : 'portal_orders';
+  const [indexOrders, voucherRows, ctvReqRows, staffRows] = await Promise.all([
+    loadV696OrdersFromIndex({
+      env,
+      saToken,
+      dataEnv: targetEnv,
+      filters,
+      needFullYear: true,
+      allowOrdersFallback: true,
+      fetcher
+    }),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 2, 400).catch(() => []),
+    listCollectionBounded(env, saToken, ctvReqCollection, fetcher, 1, 300).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 1, 250).catch(() => [])
+  ]);
+
+  const staffLookup = buildStaffLookups(staffRows);
+  const effectiveBranch = roleKey === 'manager' ? actorBranchCode : filters.branch;
+  const isManagerLocked = roleKey === 'manager';
+
+  const cancelledCodes = new Set();
+  const orderBranchByCode = new Map();
+  for (const o of indexOrders) {
+    const oEmail = String(o.salesEmail || o.createdByEmail || '').trim().toLowerCase();
+    const oSid = sanitizeOpsText(o.salesStaffId || '', 24).toUpperCase();
+    const oProfile = (oSid && staffLookup.byId.get(oSid)) || (oEmail && staffLookup.byEmail.get(oEmail)) || null;
+    const bCode = formatCanonicalBranchCode(o.branchCode || o.branch || oProfile?.branchCode || '');
+    if (o.orderCode) orderBranchByCode.set(o.orderCode, bCode);
+    if (isOrderExcludedFromReporting(o) && o.orderCode) cancelledCodes.add(o.orderCode);
+  }
+
+  // Monthly trend buckets (T1..T12) & 5-unit branch net profit map
+  const trendBuckets = [];
+  for (let m = 1; m <= 12; m += 1) {
+    trendBuckets.push({ month: m, label: `T${m}`, revenue: 0, cost: 0, profit: 0 });
+  }
+  const branchNetMap = new Map();
+  for (const unit of V696_BRANCH_UNITS_5) {
+    branchNetMap.set(unit.branchCode, { branchCode: unit.branchCode, label: unit.label, netProfit: 0 });
+  }
+
+  // Process vouchers for OpEx, monthly trend opex, branch opex, fundSource order tags & pending receipts
+  let operatingExpense = 0;
+  let pendingReconcileReceipts = 0;
+  const voucherGroupsByOrder = new Map();
+
+  for (const row of voucherRows) {
+    const v = row?.data || {};
+    if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (v.isDeleted === true || v.status === 'voided' || v.status === 'cancelled' || v.isCancelled === true) continue;
+    if (isFundTransferVoucher(v) || isDirectorDebtVoucherOrLedger(v)) continue;
+
+    const linkedCode = String(v.orderCode || '').trim().toUpperCase();
+    if (linkedCode && cancelledCodes.has(linkedCode)) continue;
+
+    const vBranch = formatCanonicalBranchCode(v.branchCode || v.branchOffice || v.branch || '')
+      || (linkedCode ? (orderBranchByCode.get(linkedCode) || '') : '');
+    if (isManagerLocked && (!effectiveBranch || vBranch !== effectiveBranch)) continue;
+    if (!isManagerLocked && effectiveBranch && vBranch !== effectiveBranch) continue;
+
+    const grpKey = resolveReportAccountGroupKey(v);
+    if (filters.fundSource && grpKey !== filters.fundSource) continue;
+
+    const vDate = toVnIsoDate(v.voucherDate || v.transferredAt || v.txDate || v.createdAt || '');
+    const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount) || 0));
+
+    if (isPendingReceiptVoucher(v)) {
+      if (matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
+        pendingReconcileReceipts += 1;
+      }
+      continue;
+    }
+
+    const vt = normalizeVoucherType(v.voucherType);
+    if (vt === VOUCHER_TYPES.RECEIPT && !isVerifiedCashVoucher(v)) {
+      if (matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
+        pendingReconcileReceipts += 1;
+      }
+      continue;
+    }
+
+    if (linkedCode && isVerifiedCashVoucher(v)) {
+      if (!voucherGroupsByOrder.has(linkedCode)) voucherGroupsByOrder.set(linkedCode, new Set());
+      voucherGroupsByOrder.get(linkedCode).add(grpKey);
+    }
+
+    if (isV696OpexVoucher(v) && isVerifiedCashVoucher(v)) {
+      // Monthly trend T1..T12 opex for targetYear
+      if (vDate && Number(vDate.slice(0, 4)) === filters.targetYear) {
+        const mo = Number(vDate.slice(5, 7));
+        if (mo >= 1 && mo <= 12) {
+          trendBuckets[mo - 1].cost += amt;
+          trendBuckets[mo - 1].profit -= amt;
+        }
+      }
+      if (matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
+        operatingExpense += amt;
+        const unitKey = mapToV696BranchUnitCode(vBranch);
+        if (!isManagerLocked || unitKey === mapToV696BranchUnitCode(effectiveBranch)) {
+          branchNetMap.get(unitKey).netProfit -= amt;
+        }
+      }
+    }
+  }
+
+  // Aggregate scoped orders
+  let totalReceivable = 0;
+  let actualReceived = 0;
+  let remainingReceivable = 0;
+  let totalNet = 0;
+  let actualPaid = 0;
+  let remainingPayable = 0;
+  let missingNetOrdersCount = 0;
+  let projectedProfit = 0;
+  let realizedProfit = 0;
+
+  const periodOrders = [];
+  const calendarOrders = [];
+  const salesAggMap = new Map();
+
+  for (const o of indexOrders) {
+    if (isOrderExcludedFromReporting(o)) continue;
+    if (filters.status && String(o.status || '').toLowerCase() !== filters.status) continue;
+
+    const oEmail = String(o.salesEmail || o.createdByEmail || '').trim().toLowerCase();
+    const rawSid = sanitizeOpsText(o.salesStaffId || '', 24).toUpperCase();
+    const oProfile = (rawSid && staffLookup.byId.get(rawSid)) || (oEmail && staffLookup.byEmail.get(oEmail)) || null;
+    const oBranch = formatCanonicalBranchCode(o.branchCode || o.branch || oProfile?.branchCode || '');
+
+    // Fail-closed Manager branch lock
+    if (isManagerLocked && (!effectiveBranch || oBranch !== effectiveBranch)) continue;
+    if (!isManagerLocked && effectiveBranch && oBranch !== effectiveBranch) continue;
+
+    if (filters.fundSource) {
+      const matchOrderGrp = o.fundAccountGroup && o.fundAccountGroup === filters.fundSource;
+      const matchVoucherGrp = voucherGroupsByOrder.get(o.orderCode)?.has(filters.fundSource);
+      if (!matchOrderGrp && !matchVoucherGrp) continue;
+    }
+
+    calendarOrders.push(o);
+
+    const m = evaluateV696OrderMetrics(o);
+    const refDate = resolveV696OrderDateForMode(o, filters.dateMode);
+
+    // 12-month trend T1..T12 for targetYear
+    if (refDate && Number(refDate.slice(0, 4)) === filters.targetYear) {
+      const mo = Number(refDate.slice(5, 7));
+      if (mo >= 1 && mo <= 12) {
+        trendBuckets[mo - 1].revenue += m.totalReceivable;
+        if (!m.hasMissingNet && !m.isPendingPrice) {
+          trendBuckets[mo - 1].cost += m.totalNet;
+          trendBuckets[mo - 1].profit += m.projectedProfit;
+        }
+      }
+    }
+
+    if (!matchesV696DateRange(refDate, filters.dateFrom, filters.dateTo)) continue;
+
+    totalReceivable += m.totalReceivable;
+    actualReceived += m.actualReceived;
+    remainingReceivable += m.remainingReceivable;
+    actualPaid += m.actualPaid;
+    remainingPayable += m.remainingPayable;
+
+    if (m.hasMissingNet) {
+      missingNetOrdersCount += 1;
+    } else {
+      totalNet += m.totalNet;
+      projectedProfit += m.projectedProfit;
+      realizedProfit += m.realizedProfit;
+      const unitKey = mapToV696BranchUnitCode(oBranch);
+      if (!isManagerLocked || unitKey === mapToV696BranchUnitCode(effectiveBranch)) {
+        branchNetMap.get(unitKey).netProfit += m.realizedProfit;
+      }
+    }
+
+    periodOrders.push({ ...o, _metrics: m });
+
+    // Top Sales aggregation (Founder & Manager ONLY)
+    const sid = rawSid || oProfile?.staffId || '';
+    const sKey = sid || oEmail || sanitizeOpsText(o.salesName || '', 60);
+    if (sKey) {
+      if (!salesAggMap.has(sKey)) {
+        salesAggMap.set(sKey, {
+          staffId: sid,
+          name: sanitizeOpsText(o.salesName || oProfile?.staffName || oEmail.split('@')[0] || sid || 'Sales', 80),
+          email: oEmail || oProfile?.staffEmail || '',
+          branchCode: oBranch,
+          branchLabel: oBranch ? formatBranchDisplayLabel(oBranch) : '',
+          ordersCount: 0,
+          revenue: 0,
+          projectedProfit: 0,
+          realizedProfit: 0
+        });
+      }
+      const sRec = salesAggMap.get(sKey);
+      sRec.ordersCount += 1;
+      sRec.revenue += m.totalReceivable;
+      if (!m.hasMissingNet && !m.isPendingPrice) {
+        sRec.projectedProfit += m.projectedProfit;
+        sRec.realizedProfit += m.realizedProfit;
+      }
+    }
+  }
+
+  const topSales = Array.from(salesAggMap.values())
+    .sort((a, b) => {
+      if (filters.topSalesSort === 'revenue') {
+        return (b.revenue - a.revenue) || (b.realizedProfit - a.realizedProfit) || a.name.localeCompare(b.name, 'vi');
+      }
+      return (b.realizedProfit - a.realizedProfit) || (b.projectedProfit - a.projectedProfit) || (b.revenue - a.revenue);
+    })
+    .slice(0, 5);
+
+  const overdueMinutes = Math.max(5, Number(config?.financeLiveConfig?.notificationThresholds?.unassignedRequestMinutes) || 30);
+  const overdueCutoffMs = nowMs - overdueMinutes * 60_000;
+  let overdueCtvRequests = 0;
+  for (const row of ctvReqRows) {
+    const d = row?.data || {};
+    if (!isV696ActiveCtvRequest(d, targetEnv)) continue;
+    if (isManagerLocked) {
+      const reqBranch = formatCanonicalBranchCode(d.branchCode || d.branch || '');
+      if (reqBranch && effectiveBranch && reqBranch !== effectiveBranch) continue;
+    } else if (effectiveBranch) {
+      const reqBranch = formatCanonicalBranchCode(d.branchCode || d.branch || '');
+      if (reqBranch && reqBranch !== effectiveBranch) continue;
+    }
+    const isClaimed = Boolean(String(d.claimedBySalesEmail || d.assignedSalesEmail || '').trim());
+    if (isClaimed) continue;
+    const createdMs = Date.parse(d.createdAt || d.submittedAt || '');
+    if (Number.isFinite(createdMs) && createdMs <= overdueCutoffMs) {
+      overdueCtvRequests += 1;
+    }
+  }
+
+  return jsonResponse(
+    {
+      ...baseEnvelope(),
+      financialSummary: {
+        totalReceivable,
+        actualReceived,
+        remainingReceivable,
+        totalNet,
+        actualPaid,
+        remainingPayable,
+        missingNetOrdersCount
+      },
+      profitSummary: {
+        projectedProfit,
+        realizedProfit,
+        operatingExpense,
+        realizedProfitAfterOpEx: realizedProfit - operatingExpense
+      },
+      monthlyTrend: trendBuckets,
+      branchNetProfits: Array.from(branchNetMap.values()),
+      actionQueue: {
+        overdueCtvRequests,
+        pendingReconcileReceipts,
+        missingNetOrders: missingNetOrdersCount
+      },
+      serviceCalendar: buildV696Calendar(calendarOrders, filters.calendarYm),
+      topSales,
+      topLoyalCustomers: buildV696TopCustomers(periodOrders, filters.topCustomersSort, 5)
+    },
+    200,
+    corsHeaders
+  );
+}
+
 /* ==================== ENTRYPOINT ==================== */
 
 export async function onRequestPost(context) {
   const { request, env } = context;
-  const fetcher = context.fetcher || fetch;
+  const rawFetcher = context.fetcher || fetch;
+  let firestoreSubrequests = 0;
+  const fetcher = (input, init) => {
+    const u = typeof input === 'string' ? input : String(input?.url || '');
+    if (u.includes('firestore.googleapis.com')) {
+      firestoreSubrequests += 1;
+    }
+    return rawFetcher(input, init);
+  };
   const origin = request.headers.get('Origin') || '';
   if (origin && !isAllowedOrigin(origin, env)) {
     return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
@@ -6960,13 +8754,25 @@ export async function onRequestPost(context) {
   const action = String(body?.action || '').trim().toLowerCase();
 
   // v6.8.43 (3-Role Accounting Isolation): Block NV006 (Tax) & NV007 (Payment) from P&L / general finance / KPI / 7-group reports & exports
-  if (action !== 'accounting_3role_summary') {
+  if (action !== 'accounting_3role_summary' && action !== 'role_dashboard_v696') {
     const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
     if (subroleDeny) return subroleDeny;
   }
 
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+    if (action === 'role_dashboard_v696') {
+      return await handleRoleDashboardV696(
+        env,
+        auth.saToken,
+        auth.actor,
+        body,
+        config,
+        fetcher,
+        () => firestoreSubrequests,
+        corsHeaders
+      );
+    }
     if (action === 'accounting_3role_summary') {
       return await handleAccounting3RoleSummary(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
