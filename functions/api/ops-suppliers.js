@@ -701,7 +701,14 @@ function normalizeRoomTypeNames(raw) {
 }
 
 function canManageSuppliers(actor) {
-  return Boolean(actor?.isSuperAdmin || actor?.isManager || actor?.isProduct);
+  const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+  return Boolean(
+    actor?.isSuperAdmin
+    || actor?.isAdmin
+    || actor?.isManager
+    || actor?.isProduct
+    || ['super_admin', 'admin', 'founder', 'director', 'agm', 'manager', 'ops_manager', 'product', 'ops_product'].includes(role)
+  );
 }
 
 function canEditNoPriceNeeded(actor) {
@@ -1401,13 +1408,18 @@ export function buildSupplierEmailLookupMaps(supplierDocs = [], facilityDocs = [
     if (fid && owner) facilityOwnerById.set(fid, owner);
   }
   for (const sup of canonicalSuppliers) {
-    const fid = cleanOpsDocId(sup.facilityId || '', 96);
-    if (fid && !facilityOwnerById.has(fid)) {
-      facilityOwnerById.set(fid, sup.supplierCode);
-    }
-    const catId = cleanOpsDocId(sup.catalogHotelId || '', 96);
-    if (catId && !facilityOwnerById.has(catId)) {
-      facilityOwnerById.set(catId, sup.supplierCode);
+    const idCandidates = [
+      sup.facilityId,
+      sup.catalogHotelId,
+      sup.hotelId,
+      sup.sourceFacilityId,
+      sup.sourceHotelId
+    ];
+    for (const rawId of idCandidates) {
+      const cid = cleanOpsDocId(rawId || '', 96);
+      if (cid && !facilityOwnerById.has(cid)) {
+        facilityOwnerById.set(cid, sup.supplierCode);
+      }
     }
   }
 
@@ -7914,10 +7926,12 @@ function canSyncSupplierEmailsFromSheet(actor) {
   if (role === 'ctv' || role === 'sales') return false;
   return Boolean(
     actor.isSuperAdmin === true
+    || actor.isAdmin === true
     || actor.isFounder === true
     || actor.isFounderViewer === true
     || actor.isManager === true
-    || ['super_admin', 'founder', 'director', 'agm', 'manager', 'ops_manager'].includes(role)
+    || actor.isProduct === true
+    || ['super_admin', 'admin', 'founder', 'director', 'agm', 'manager', 'ops_manager', 'product', 'ops_product'].includes(role)
   );
 }
 

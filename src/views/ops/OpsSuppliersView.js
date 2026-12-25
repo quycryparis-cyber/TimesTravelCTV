@@ -1193,10 +1193,13 @@ function getVerificationStatus(sup) {
 }
 
 function canManageSuppliers(actor = {}) {
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   return Boolean(
     actor.isSuperAdmin === true ||
+    actor.isAdmin === true ||
     actor.isProduct === true ||
     actor.isManager === true ||
+    ['super_admin', 'admin', 'founder', 'director', 'agm', 'manager', 'ops_manager', 'product', 'ops_product'].includes(role) ||
     actor.permissions?.ops_suppliers === true ||
     actor.permissions?.edit_hotel_sync === true
   );
@@ -1309,10 +1312,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     && actorRoleLower !== 'ctv'
     && (
       actor.isSuperAdmin === true
+      || actor.isAdmin === true
       || actor.isFounder === true
       || actor.isFounderViewer === true
       || actor.isManager === true
-      || ['super_admin', 'founder', 'director', 'agm', 'manager', 'ops_manager'].includes(actorRoleLower)
+      || actor.isProduct === true
+      || ['super_admin', 'admin', 'founder', 'director', 'agm', 'manager', 'ops_manager', 'product', 'ops_product'].includes(actorRoleLower)
     )
   );
   const canViewFundFinance = canAccessSupplierFundFinance(actor);
@@ -3266,10 +3271,15 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
       const tdEmail = doc.createElement('td');
       if (sup.bookingEmail) {
-        const ccSuffix = Array.isArray(sup.bookingCcEmails) && sup.bookingCcEmails.length > 0
-          ? ` +${sup.bookingCcEmails.length} CC`
-          : '';
+        const ccList = Array.isArray(sup.bookingCcEmails) ? sup.bookingCcEmails.filter(Boolean) : [];
+        const ccSuffix = ccList.length > 0 ? ` +${ccList.length} CC` : '';
         tdEmail.appendChild(el(doc, 'div', 'tt-sup-email', `${sup.bookingEmail}${ccSuffix}`));
+        if (ccList.length > 0) {
+          const ccLine = el(doc, 'div', 'tt-ol-meta-hint tt-sup-cc-line', `CC: ${ccList.join('; ')}`);
+          ccLine.style.fontSize = '11px';
+          ccLine.style.wordBreak = 'break-all';
+          tdEmail.appendChild(ccLine);
+        }
       } else {
         tdEmail.appendChild(el(doc, 'div', 'tt-sup-email-empty', 'Chưa có email đặt phòng'));
       }
