@@ -1,7 +1,7 @@
 /* TimesTravelCTV v3.0 | Trình soạn bài Landtour & Tour trọn gói kiểu Word (chèn bảng, chèn ảnh, thumbnail, từ khóa tìm kiếm & ánh xạ ngược về Sheet).
  * Chuẩn giao diện chữ thuần — 0 icon emoji. */
 import { formatPrice, CLOSING } from '../PortalData.js';
-import { normalizeMediaUrl } from '../FirestoreCatalog.js';
+import { normalizeMediaUrl, dedupeLandtoursById } from '../FirestoreCatalog.js';
 import { compressAndUploadMedia } from '../utils/MediaUploader.js';
 import { loadDomPurify } from '../utils/lazyVendor.js';
 import {
@@ -114,26 +114,48 @@ export function sanitizeRichHtml(rawHtml) {
   return root.innerHTML;
 }
 
+const LANDTOUR_PLACEHOLDER_PERIOD_RE = /^cập nhật từ google sheet$/i;
+
+function formatIsoDateVi(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+}
+
+function resolveLandtourPostValidPeriod(item) {
+  const raw = String(item?.validPeriod || item?.validity || '').trim();
+  if (raw && !LANDTOUR_PLACEHOLDER_PERIOD_RE.test(raw)) return raw;
+  const fromVi = formatIsoDateVi(item?.validFrom);
+  const toVi = formatIsoDateVi(item?.validTo);
+  if (fromVi && toVi) return `${fromVi} – ${toVi}`;
+  if (toVi) return `Đến ${toVi}`;
+  if (fromVi) return `Từ ${fromVi}`;
+  return 'Đang cập nhật';
+}
+
 export function buildLandtourPostText(item, markup = 0) {
+  const safeItem = item && typeof item === 'object' ? item : {};
+  const safeMarkup = Math.max(0, Number(markup || 0) || 0);
   const lines = [];
-  const kindLabel = item.kind === 'package' ? 'TOUR TRỌN GÓI' : 'LANDTOUR KHỞI HÀNH HẰNG NGÀY';
-  lines.push(`${kindLabel}: ${item.title || ''}`);
-  if (item.destination) lines.push(`Điểm đến: ${item.destination}`);
-  if (item.departure) lines.push(`Thời gian / Khởi hành: ${item.departure}`);
-  if (item.validPeriod) lines.push(`Hiệu lực: ${item.validPeriod}`);
-  if (item.shortDesc) lines.push('', item.shortDesc);
-  if (Array.isArray(item.prices) && item.prices.length) {
+  const kindLabel = safeItem.kind === 'package' ? 'TOUR TRỌN GÓI' : 'LANDTOUR KHỞI HÀNH HẰNG NGÀY';
+  lines.push(`${kindLabel}: ${safeItem.title || ''}`);
+  if (safeItem.destination) lines.push(`Điểm đến: ${safeItem.destination}`);
+  if (safeItem.departure) lines.push(`Thời gian / Khởi hành: ${safeItem.departure}`);
+  lines.push(`Hiệu lực áp dụng: ${resolveLandtourPostValidPeriod(safeItem)}`);
+  if (safeItem.shortDesc) lines.push('', safeItem.shortDesc);
+  if (Array.isArray(safeItem.prices) && safeItem.prices.length) {
     lines.push('', 'Bảng giá tham khảo:');
-    for (const r of item.prices) {
-      const base = Number(r.agencyPrice || r.retailPrice || 0);
-      const finalPrice = base > 0 ? formatPrice(base + markup) : 'Liên hệ';
-      lines.push(`- ${r.label || 'Tiêu chuẩn'}: ${finalPrice}/${r.unit || 'khách'}`);
+    for (const r of safeItem.prices) {
+      const base = Number(r?.retailPrice || 0);
+      const finalPrice = base > 0 ? formatPrice(base + safeMarkup) : 'Liên hệ';
+      lines.push(base > 0
+        ? `- ${r.label || 'Tiêu chuẩn'}: ${finalPrice}/${r.unit || 'khách'}`
+        : `- ${r.label || 'Tiêu chuẩn'}: Liên hệ`);
     }
   }
-  if (item.includes) lines.push('', 'Bao gồm:', item.includes);
-  if (item.childPolicy) lines.push('', 'Chính sách trẻ em:', item.childPolicy);
-  if (item.surcharges) lines.push('', 'Phụ thu:', item.surcharges);
-  if (item.notes) lines.push('', 'Lưu ý:', item.notes);
+  if (safeItem.includes) lines.push('', 'Bao gồm:', safeItem.includes);
+  if (safeItem.childPolicy) lines.push('', 'Chính sách trẻ em:', safeItem.childPolicy);
+  if (safeItem.surcharges) lines.push('', 'Phụ thu:', safeItem.surcharges);
+  if (safeItem.notes) lines.push('', 'Lưu ý:', safeItem.notes);
   lines.push('', CLOSING);
   return lines.join('\n');
 }
@@ -675,7 +697,7 @@ export function createLandtourCoverImagePanel(tour, ctx = {}) {
 
 export function renderLandtourEditor(container, ctx) {
   container.replaceChildren();
-  let items = structuredClone(ctx.landtours || []);
+  let items = dedupeLandtoursById(structuredClone(ctx.landtours || []));
   let editing = ctx.editTourId ? structuredClone(items.find(x => x.id === ctx.editTourId) || makeEmptyTour()) : null;
   let filterKind = 'all';
 
@@ -722,6 +744,7 @@ export function renderLandtourEditor(container, ctx) {
         if (idx >= 0) items[idx] = cleanTour;
         else items.unshift(cleanTour);
       }
+      items = dedupeLandtoursById(items);
       const payloadSize = JSON.stringify(items).length;
       if (payloadSize > 900000) {
         throw Error('Tổng dung lượng ảnh nhúng vượt quá giới hạn 900KB của Firestore. Hãy bấm "Tải ảnh từ máy" lại để đẩy lên Google Drive hoặc dán đường dẫn ảnh Drive.');

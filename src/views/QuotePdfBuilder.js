@@ -968,8 +968,10 @@ function createDomHelper(doc) {
 function buildCostTableNode(doc, columns, rows) {
   const mk = createDomHelper(doc);
   const tbl = mk('table', undefined, 'tt-pdf-cost-table');
+  const isThreeCol = columns.length === 3;
+  const colWidths = isThreeCol ? ['54%', '18%', '28%'] : ['40%', '22%', '19%', '19%'];
   const colgroup = mk('colgroup');
-  for (const w of ['40%', '22%', '19%', '19%']) {
+  for (const w of colWidths) {
     const col = mk('col');
     col.style.width = w;
     colgroup.append(col);
@@ -979,7 +981,8 @@ function buildCostTableNode(doc, columns, rows) {
   const thead = mk('thead');
   const htr = mk('tr');
   columns.forEach((colDef, idx) => {
-    const th = mk('th', colDef, idx >= 2 ? 'is-num' : '');
+    const isNumCol = isThreeCol ? idx === 2 : idx >= 2;
+    const th = mk('th', colDef, isNumCol ? 'is-num' : '');
     th.scope = 'col';
     htr.append(th);
   });
@@ -989,12 +992,20 @@ function buildCostTableNode(doc, columns, rows) {
   const tbody = mk('tbody');
   for (const r of rows) {
     const tr = mk('tr');
-    tr.append(
-      mk('td', r.item, 'is-item'),
-      mk('td', r.qty, ''),
-      mk('td', r.unitPrice, 'is-num'),
-      mk('td', r.lineTotal, 'is-num is-line-total')
-    );
+    if (isThreeCol) {
+      tr.append(
+        mk('td', r.item, 'is-item'),
+        mk('td', r.unit || r.qty || 'khách', ''),
+        mk('td', r.unitPrice, 'is-num is-line-total')
+      );
+    } else {
+      tr.append(
+        mk('td', r.item, 'is-item'),
+        mk('td', r.qty, ''),
+        mk('td', r.unitPrice, 'is-num'),
+        mk('td', r.lineTotal, 'is-num is-line-total')
+      );
+    }
     tbody.append(tr);
   }
   tbl.append(tbody);
@@ -1948,6 +1959,7 @@ export function buildGenericServiceQuotePdfDocument({
   title = '',
   subtitle = '',
   destination = '',
+  validPeriod = '',
   rows = [],
   notes = [],
   branding = null,
@@ -1974,6 +1986,20 @@ export function buildGenericServiceQuotePdfDocument({
   const cleanDest = sanitizeCustom(destination).trim();
   const cleanSubtitle = sanitizeCustom(subtitle).trim();
 
+  const placeholderPeriodRe = /^cập nhật từ google sheet$/i;
+  let resolvedValidPeriod = String(validPeriod || '').trim();
+  if (!resolvedValidPeriod || placeholderPeriodRe.test(resolvedValidPeriod)) {
+    resolvedValidPeriod = '';
+    for (const rawNote of (Array.isArray(notes) ? notes : [])) {
+      const m = /^Hiệu\s+lực(?:\s+áp\s+dụng)?\s*:\s*(.+)$/i.exec(String(rawNote || '').trim());
+      if (m && m[1] && !placeholderPeriodRe.test(m[1].trim())) {
+        resolvedValidPeriod = m[1].trim();
+        break;
+      }
+    }
+  }
+  const effectiveValidPeriod = sanitizeCustom(scrubPdfPublicText(resolvedValidPeriod)).trim() || 'Đang cập nhật';
+
   const eyebrowText = [
     cleanDest ? cleanDest.toUpperCase() : '',
     isTour ? 'TOUR & LANDTOUR' : 'VÉ VUI CHƠI & CÁP TREO'
@@ -1989,40 +2015,75 @@ export function buildGenericServiceQuotePdfDocument({
   };
   addInfoCell('DỊCH VỤ', serviceTitle);
   addInfoCell('ĐIỂM ĐẾN', cleanDest || 'Toàn quốc');
-  addInfoCell('LOẠI HÌNH', isTour ? 'Tour / Landtour' : 'Vé vui chơi');
+  if (isTour) {
+    addInfoCell('HIỆU LỰC ÁP DỤNG', effectiveValidPeriod);
+  } else {
+    addInfoCell('LOẠI HÌNH', 'Vé vui chơi');
+  }
   addInfoCell('NGÀY BÁO GIÁ', reportDateSlash);
   sec01.append(infoGrid);
 
-  // Normalize rows for Section 02
-  const formatCellMoney = (v) => {
+  // Normalize rows for Section 02 (T23-M12: read sellingPrice/retailWithMarkup/price/unitPrice; never leak agencyPrice/markup or fabricate fake lineTotal)
+  const formatCellMoney = (v, emptyLabel = '—') => {
     if (typeof v === 'number' && Number.isFinite(v)) return v > 0 ? formatVndDot(v) : 'Liên hệ';
     const clean = sanitizeCustom(scrubPdfPublicText(v));
-    return clean || '—';
+    return clean || emptyLabel;
   };
-  const tableRows = (Array.isArray(rows) ? rows : []).map((r) => {
+  const resolvePublicUnitPrice = (r) => {
+    if (!r || typeof r !== 'object') return undefined;
+    return r.sellingPrice ?? r.retailWithMarkup ?? r.price ?? r.unitPrice ?? r.retailPrice ?? r.adultPrice ?? r.amount;
+  };
+  const rawRows = Array.isArray(rows) ? rows : [];
+  const hasAdultChildCols = rawRows.some(
+    (r) => r && typeof r === 'object'
+      && ('adultPrice' in r || 'childPrice' in r)
+      && !('lineTotal' in r)
+      && !('sellingPrice' in r)
+      && !('retailWithMarkup' in r)
+  );
+  const hasExplicitLineTotals = !hasAdultChildCols && rawRows.some(
+    (r) => r && typeof r === 'object'
+      && (
+        (r.lineTotal !== undefined && r.lineTotal !== null && r.lineTotal !== '')
+        || (r.total !== undefined && r.total !== null && r.total !== '')
+      )
+  );
+
+  const tableRows = rawRows.map((r) => {
     if (!r || typeof r !== 'object') {
-      return { item: sanitizeCustom(String(r || '')), qty: '—', unitPrice: '—', lineTotal: '—' };
+      return { item: sanitizeCustom(String(r || '')), qty: '—', unit: isTour ? 'khách' : '—', unitPrice: isTour ? 'Liên hệ' : '—', lineTotal: '—' };
     }
-    if ('item' in r || 'lineTotal' in r) {
+    if (hasAdultChildCols) {
       return {
-        item: sanitizeCustom(scrubPdfPublicText(r.item || r.name || 'Hạng mục')),
-        qty: sanitizeCustom(scrubPdfPublicText(r.qty || r.quantity || r.detail || '1')),
-        unitPrice: formatCellMoney(r.unitPrice ?? r.price),
-        lineTotal: formatCellMoney(r.lineTotal ?? r.total ?? r.unitPrice ?? r.price)
+        item: sanitizeCustom(scrubPdfPublicText(r.name || r.label || r.ticketType || 'Hạng mục')),
+        qty: sanitizeCustom(scrubPdfPublicText(r.note || r.condition || r.duration || 'Tiêu chuẩn')),
+        unitPrice: formatCellMoney(r.adultPrice ?? r.sellingPrice ?? r.retailWithMarkup ?? r.price ?? r.amount),
+        lineTotal: formatCellMoney(r.childPrice ?? r.total ?? r.adultPrice ?? r.price ?? r.amount)
+      };
+    }
+    if (hasExplicitLineTotals) {
+      const hasRowLineTotal = (r.lineTotal !== undefined && r.lineTotal !== null && r.lineTotal !== '')
+        || (r.total !== undefined && r.total !== null && r.total !== '');
+      return {
+        item: sanitizeCustom(scrubPdfPublicText(r.item || r.label || r.name || 'Hạng mục')),
+        qty: sanitizeCustom(scrubPdfPublicText(r.qty || r.quantity || r.detail || r.unit || '1')),
+        unitPrice: formatCellMoney(resolvePublicUnitPrice(r), isTour ? 'Liên hệ' : '—'),
+        lineTotal: hasRowLineTotal ? formatCellMoney(r.lineTotal ?? r.total, '—') : '—'
       };
     }
     return {
-      item: sanitizeCustom(scrubPdfPublicText(r.name || r.label || r.ticketType || 'Hạng mục')),
-      qty: sanitizeCustom(scrubPdfPublicText(r.note || r.condition || r.duration || 'Tiêu chuẩn')),
-      unitPrice: formatCellMoney(r.adultPrice ?? r.price ?? r.amount),
-      lineTotal: formatCellMoney(r.childPrice ?? r.total ?? r.adultPrice ?? r.price ?? r.amount)
+      item: sanitizeCustom(scrubPdfPublicText(r.label || r.item || r.name || r.ticketType || 'Hạng mục')),
+      unit: sanitizeCustom(scrubPdfPublicText(r.unit || r.note || r.condition || r.duration || (isTour ? 'khách' : 'Tiêu chuẩn'))),
+      qty: sanitizeCustom(scrubPdfPublicText(r.unit || r.note || r.condition || r.duration || (isTour ? 'khách' : 'Tiêu chuẩn'))),
+      unitPrice: formatCellMoney(resolvePublicUnitPrice(r), 'Liên hệ')
     };
   }).filter((r) => r.item);
 
-  const hasAdultChildCols = (Array.isArray(rows) ? rows : []).some((r) => r && typeof r === 'object' && ('adultPrice' in r || 'childPrice' in r) && !('lineTotal' in r));
   const tableColumns = hasAdultChildCols
     ? ['LOẠI VÉ / HẠNG MỤC', 'GHI CHÚ / ÁP DỤNG', 'NGƯỜI LỚN', 'TRẺ EM']
-    : ['HẠNG MỤC', 'CHI TIẾT / SỐ LƯỢNG', 'ĐƠN GIÁ', 'THÀNH TIỀN'];
+    : (hasExplicitLineTotals
+      ? ['HẠNG MỤC', 'CHI TIẾT / SỐ LƯỢNG', 'ĐƠN GIÁ', 'THÀNH TIỀN']
+      : ['ĐỐI TƯỢNG / HẠNG MỤC', 'ĐƠN VỊ', 'ĐƠN GIÁ']);
 
   const MAX_ROWS_FIRST = 9;
   const MAX_ROWS_NEXT = 15;
@@ -2412,6 +2473,7 @@ export async function exportGenericServiceQuotePdf({
   title = '',
   subtitle = '',
   destination = '',
+  validPeriod = '',
   rows = [],
   notes = [],
   branding = null,
@@ -2429,6 +2491,7 @@ export async function exportGenericServiceQuotePdf({
     title,
     subtitle,
     destination,
+    validPeriod,
     rows,
     notes,
     branding,

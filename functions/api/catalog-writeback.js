@@ -14,12 +14,223 @@
  */
 import {
   getCachedGoogleSaAccessToken,
+  parseFirestoreDoc,
+  sha256HexEdge,
   toFirestoreValue,
   isAllowedOrigin,
   jsonResponse
 } from '../_lib/edgeAuth.js';
-import { assertMediaWriteAuthorized } from '../_lib/opsPolicyGuards.js';
+import { assertMediaWriteAuthorized, SUPER_ADMIN_EMAIL } from '../_lib/opsPolicyGuards.js';
 import { invalidatePublicEdgeCaches } from './catalog-edge.js';
+import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/FirestoreCatalog.js';
+
+/**
+ * T23-M18 (v6.9.3): Consistent Landtour deduplication at Writeback layer, backed by Wave 0
+ * `FirestoreCatalog.dedupeLandtoursById`, while preserving cover/itinerary URLs & docSource.
+ */
+export function dedupeLandtoursById(list = []) {
+  if (!Array.isArray(list)) return [];
+  const winners = baseDedupeLandtoursById(list);
+  const siblingsById = new Map();
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rawId = String(raw.id || raw.tourId || '').trim().toLowerCase();
+    if (!rawId) continue;
+    if (!siblingsById.has(rawId)) siblingsById.set(rawId, []);
+    siblingsById.get(rawId).push(raw);
+  }
+  return winners.map((w) => {
+    const key = String(w?.id || w?.tourId || '').trim().toLowerCase();
+    const sibs = key ? (siblingsById.get(key) || []) : [];
+    if (sibs.length <= 1) return w;
+    const merged = { ...w };
+    for (const s of sibs) {
+      if (!merged.coverUrl && s.coverUrl) merged.coverUrl = s.coverUrl;
+      if (!merged.thumbnail && s.thumbnail) merged.thumbnail = s.thumbnail;
+      if (!merged.scheduleImageUrl && s.scheduleImageUrl) merged.scheduleImageUrl = s.scheduleImageUrl;
+      if (!merged.docSource && s.docSource) merged.docSource = s.docSource;
+    }
+    return merged;
+  });
+}
+
+const ISO_DATE_STRICT_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const PLACEHOLDER_PERIOD_RE = /^cập nhật từ google sheet$/i;
+
+function isValidIsoCalendarDate(raw) {
+  const m = ISO_DATE_STRICT_RE.exec(String(raw || '').trim());
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (y < 2000 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+function formatIsoToViDate(iso) {
+  const m = ISO_DATE_STRICT_RE.exec(String(iso || '').trim());
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+}
+
+function isStrictFounderActor(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return actor.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL || role === 'super_admin' || role === 'founder';
+}
+
+function hasAnyActorPerm(actor, permKeys = []) {
+  const perms = actor?.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  const doc = actor?.adminDoc && typeof actor.adminDoc === 'object' ? actor.adminDoc : {};
+  return permKeys.some((k) => Boolean(perms[k] === true || doc[`perm_${k}`] === true || doc[k] === true));
+}
+
+function canActorEditLandtourValidPeriod(actor) {
+  if (isStrictFounderActor(actor)) return true;
+  const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+  if (!['admin', 'product_staff', 'product', 'ops_product'].includes(role)) return false;
+  if (hasAnyActorPerm(actor, ['write_content', 'inventory_flights'])) return true;
+  if (role === 'admin') {
+    const perms = actor?.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+    const doc = actor?.adminDoc && typeof actor.adminDoc === 'object' ? actor.adminDoc : {};
+    const hasExplicitKeys = Object.keys(perms).length > 0
+      || 'perm_write_content' in doc
+      || 'perm_inventory_flights' in doc
+      || 'write_content' in doc
+      || 'inventory_flights' in doc;
+    return !hasExplicitKeys;
+  }
+  return false;
+}
+
+async function readFirestoreDocRaw(fsBase, docPath, saToken, fetcher) {
+  const res = await fetcher(`${fsBase}/${docPath}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${saToken}` }
+  });
+  if (res.status === 404) return { ok: true, found: false, doc: null };
+  if (!res.ok) return { ok: false, status: res.status, error: `FS_READ_${res.status}` };
+  const raw = await res.json().catch(() => null);
+  return { ok: true, found: true, doc: raw ? parseFirestoreDoc(raw) : null };
+}
+
+async function patchFirestoreDocFields(fsBase, docPath, obj, saToken, fetcher) {
+  const fields = {};
+  const maskParams = [];
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v === undefined) continue;
+    fields[k] = toFirestoreValue(v);
+    maskParams.push(`updateMask.fieldPaths=${encodeURIComponent(k)}`);
+  }
+  const qs = maskParams.length ? `?${maskParams.join('&')}` : '';
+  const res = await fetcher(`${fsBase}/${docPath}${qs}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields })
+  });
+  if (!res.ok) return { ok: false, status: res.status, error: `FS_PATCH_${res.status}` };
+  return { ok: true, status: res.status };
+}
+
+async function updateLandtourValidPeriodInSheet({
+  sheetId,
+  rowId,
+  tour,
+  validPeriod,
+  nowIso,
+  actorEmail,
+  sheetsToken,
+  fetcher
+}) {
+  const ensure = await ensureSheetTabExists(sheetId, LANDTOUR_SYNC_TAB, LANDTOUR_SYNC_HEADERS, sheetsToken, fetcher);
+  if (!ensure.ok) return ensure;
+
+  const escTab = LANDTOUR_SYNC_TAB.replace(/'/g, "''");
+  const colARange = `'${escTab}'!A1:A2000`;
+  const getRes = await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(colARange)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${sheetsToken}` }
+    }
+  );
+  if (!getRes.ok) {
+    return { ok: false, status: getRes.status, error: getRes.status === 403 ? 'SHEET_PERMISSION_403' : `SHEETS_READ_${getRes.status}` };
+  }
+  const getJson = await getRes.json().catch(() => ({}));
+  const rows = Array.isArray(getJson?.values) ? getJson.values : [];
+
+  let targetRowNum = -1;
+  const rowIdLower = rowId.toLowerCase();
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i]?.[0] || '').trim().toLowerCase() === rowIdLower) {
+      targetRowNum = i + 1;
+      break;
+    }
+  }
+
+  // Targeted partial update: ONLY Col F (Hiệu lực) + Col P:Q (Cập nhật lúc, Người sửa) — NEVER touches prices or other rows
+  if (targetRowNum >= 2) {
+    const rangeValid = `'${escTab}'!F${targetRowNum}`;
+    const rangeAudit = `'${escTab}'!P${targetRowNum}:Q${targetRowNum}`;
+    const batchRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sheetsToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: [
+            { range: rangeValid, values: [[cleanCellText(validPeriod, 120)]] },
+            { range: rangeAudit, values: [[nowIso, actorEmail]] }
+          ]
+        })
+      }
+    );
+    if (!batchRes.ok) {
+      return { ok: false, status: batchRes.status, error: batchRes.status === 403 ? 'SHEET_PERMISSION_403' : `SHEETS_WRITE_${batchRes.status}` };
+    }
+    return {
+      ok: true,
+      sheetId,
+      tabName: LANDTOUR_SYNC_TAB,
+      rowNumber: targetRowNum,
+      partialUpdate: true,
+      updatedRanges: [rangeValid, rangeAudit]
+    };
+  }
+
+  // Row does not yet exist in _WEB_LANDTOUR_SYNC -> append clean single row without touching any existing rows
+  const rowValues = [
+    rowId,
+    cleanCellText(tour?.kind === 'package' ? 'Tour trọn gói' : 'Landtour', 40),
+    cleanCellText(tour?.title || tour?.name || '', 250),
+    cleanCellText(tour?.destination || '', 120),
+    cleanCellText(tour?.departure || '', 200),
+    cleanCellText(validPeriod, 120),
+    cleanCellText(tour?.coverUrl || tour?.thumbnail || '', 500),
+    cleanCellText(tour?.scheduleImageUrl || '', 500),
+    formatPricesSummary(tour?.prices),
+    cleanCellText(tour?.shortDesc || '', 600),
+    cleanCellText(tour?.includes || '', 1200),
+    cleanCellText(tour?.childPolicy || '', 1000),
+    cleanCellText(tour?.surcharges || '', 1000),
+    cleanCellText(tour?.notes || '', 1000),
+    tour?.active === false ? 'INACTIVE' : 'ACTIVE',
+    nowIso,
+    actorEmail
+  ];
+  return upsertRowByFirstColumnId({
+    sheetId,
+    tabName: LANDTOUR_SYNC_TAB,
+    headers: LANDTOUR_SYNC_HEADERS,
+    rowId,
+    rowValues,
+    sheetsToken,
+    fetcher
+  });
+}
 
 const PRICE_MASTER_SHEET_ID = '1pTQ6C0h9Mu8ArtsCKVUXrcj1RSpCAEAiS4uOLeoHUHY';
 const NGUON_HANG_SHEET_ID = '1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20';
@@ -342,7 +553,7 @@ export async function onRequestPost(context) {
     fetcher,
     verifyFn: context.verifyFn,
     loadAdminFn: context.loadAdminFn,
-    requiredPermissions: ['design_media', 'edit_hotel_sync', 'write_content']
+    requiredPermissions: ['design_media', 'edit_hotel_sync', 'write_content', 'inventory_flights']
   });
   if (!authz.ok) {
     const extraHeaders = authz.clearCookieHeader
@@ -365,12 +576,308 @@ export async function onRequestPost(context) {
   const action = String(body?.action || '').trim().toLowerCase();
   const actorEmail = String(authz.actor?.email || '').trim().toLowerCase();
   const saEmailHint = String(env?.FB_SA_CLIENT_EMAIL || '').trim();
+  const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+  const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
+
+  const resolveScopeToken = async (scope) => {
+    if (typeof context.saTokenProvider === 'function') {
+      return String((await context.saTokenProvider(scope)) || '');
+    }
+    if (scope === 'https://www.googleapis.com/auth/datastore' && context.saToken) {
+      return String(context.saToken);
+    }
+    if (scope === 'https://www.googleapis.com/auth/spreadsheets' && context.sheetsToken) {
+      return String(context.sheetsToken);
+    }
+    return getCachedGoogleSaAccessToken(env, scope, fetcher);
+  };
 
   let saToken = '';
   try {
-    saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+    saToken = await resolveScopeToken('https://www.googleapis.com/auth/datastore');
   } catch {
     saToken = '';
+  }
+
+  // Action 0A (T23-M12 + [12.1]): Update Landtour validPeriod + 2-way writeback to _WEB_LANDTOUR_SYNC with pending_retry guard
+  if (action === 'update_landtour_valid_period') {
+    if (!canActorEditLandtourValidPeriod(authz.actor)) {
+      return jsonResponse({
+        ok: false,
+        error: 'FORBIDDEN',
+        message: 'Chỉ Founder hoặc Phòng Sản phẩm / Quản trị có quyền write_content hoặc inventory_flights mới được sửa Hiệu lực áp dụng.'
+      }, 403, corsHeaders);
+    }
+
+    const tourId = cleanCellText(body?.tourId || body?.id || '', 120);
+    if (!tourId) {
+      return jsonResponse({ ok: false, error: 'MISSING_TOUR_ID', message: 'Thiếu mã tour Landtour.' }, 400, corsHeaders);
+    }
+
+    const rawFrom = String(body?.validFrom || '').trim().slice(0, 10);
+    const rawTo = String(body?.validTo || '').trim().slice(0, 10);
+    const rawPeriod = cleanCellText(body?.validPeriod || '', 120);
+
+    if (rawFrom && !isValidIsoCalendarDate(rawFrom)) {
+      return jsonResponse({ ok: false, error: 'INVALID_VALID_FROM', message: 'Ngày bắt đầu không hợp lệ.' }, 400, corsHeaders);
+    }
+    if (rawTo && !isValidIsoCalendarDate(rawTo)) {
+      return jsonResponse({ ok: false, error: 'INVALID_VALID_TO', message: 'Ngày kết thúc không hợp lệ.' }, 400, corsHeaders);
+    }
+    if (rawFrom && rawTo && rawFrom > rawTo) {
+      return jsonResponse({ ok: false, error: 'INVALID_VALID_PERIOD_RANGE', message: 'Ngày bắt đầu không được lớn hơn ngày kết thúc.' }, 400, corsHeaders);
+    }
+
+    let validPeriod = rawPeriod && !PLACEHOLDER_PERIOD_RE.test(rawPeriod) ? rawPeriod : '';
+    if (!validPeriod && rawFrom && rawTo) {
+      validPeriod = `${formatIsoToViDate(rawFrom)} – ${formatIsoToViDate(rawTo)}`;
+    } else if (!validPeriod && rawTo) {
+      validPeriod = `Đến ${formatIsoToViDate(rawTo)}`;
+    } else if (!validPeriod && rawFrom) {
+      validPeriod = `Từ ${formatIsoToViDate(rawFrom)}`;
+    }
+    if (!validPeriod) {
+      return jsonResponse({ ok: false, error: 'MISSING_VALID_PERIOD', message: 'Vui lòng nhập khoảng ngày hiệu lực áp dụng.' }, 400, corsHeaders);
+    }
+    if (!saToken) {
+      return jsonResponse({ ok: false, error: 'FIRESTORE_SA_NOT_CONFIGURED' }, 503, corsHeaders);
+    }
+
+    const readRes = await readFirestoreDocRaw(fsBase, 'portal_public/landtours_index', saToken, fetcher);
+    if (!readRes.ok) {
+      return jsonResponse({ ok: false, error: readRes.error || 'FIRESTORE_READ_FAILED' }, 502, corsHeaders);
+    }
+    if (!readRes.found || typeof readRes.doc?.json !== 'string') {
+      return jsonResponse({ ok: false, error: 'LANDTOURS_INDEX_NOT_FOUND' }, 404, corsHeaders);
+    }
+
+    let rawList;
+    try {
+      rawList = JSON.parse(readRes.doc.json);
+    } catch {
+      return jsonResponse({ ok: false, error: 'LANDTOURS_INDEX_CORRUPT' }, 500, corsHeaders);
+    }
+    if (!Array.isArray(rawList)) {
+      return jsonResponse({ ok: false, error: 'LANDTOURS_INDEX_CORRUPT' }, 500, corsHeaders);
+    }
+
+    const dedupedList = dedupeLandtoursById(rawList);
+    const targetIdx = dedupedList.findIndex((t) => String(t?.id || t?.tourId || '').trim().toLowerCase() === tourId.toLowerCase());
+    if (targetIdx < 0) {
+      return jsonResponse({ ok: false, error: 'LANDTOUR_NOT_FOUND', tourId }, 404, corsHeaders);
+    }
+
+    const nowIso = new Date().toISOString();
+    const targetTour = dedupedList[targetIdx];
+    const sheetId = String(env?.PRICE_MASTER_SHEET_ID || PRICE_MASTER_SHEET_ID).trim();
+
+    let sheetWriteback;
+    try {
+      const sheetsToken = await resolveScopeToken('https://www.googleapis.com/auth/spreadsheets');
+      if (!sheetsToken) {
+        sheetWriteback = { ok: false, error: 'SHEETS_SA_NOT_CONFIGURED' };
+      } else {
+        sheetWriteback = await updateLandtourValidPeriodInSheet({
+          sheetId,
+          rowId: String(targetTour.id || tourId),
+          tour: targetTour,
+          validPeriod,
+          nowIso,
+          actorEmail,
+          sheetsToken,
+          fetcher
+        });
+      }
+    } catch (err) {
+      sheetWriteback = { ok: false, error: err?.message || 'SHEETS_WRITE_ERROR' };
+    }
+
+    const sheetSyncStatus = sheetWriteback?.ok === true ? 'synced' : 'pending_retry';
+    const updatedTour = {
+      ...targetTour,
+      validPeriod,
+      validFrom: rawFrom || targetTour.validFrom || '',
+      validTo: rawTo || targetTour.validTo || '',
+      validPeriodUpdatedBy: actorEmail,
+      validPeriodUpdatedAt: nowIso,
+      sheetSyncStatus,
+      updatedAt: nowIso
+    };
+    const nextList = dedupedList.map((item, idx) => (idx === targetIdx ? updatedTour : item));
+
+    const writeRes = await patchFirestoreDocFields(
+      fsBase,
+      'portal_public/landtours_index',
+      { updatedAt: nowIso, json: JSON.stringify(nextList) },
+      saToken,
+      fetcher
+    );
+    if (!writeRes.ok) {
+      return jsonResponse({ ok: false, error: writeRes.error || 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
+    }
+
+    const purged = await purgeAllPublicCaches(context, env, saToken, 'landtours', fetcher);
+    return jsonResponse({
+      ok: true,
+      action,
+      tourId: String(updatedTour.id || tourId),
+      validPeriod: updatedTour.validPeriod,
+      validFrom: updatedTour.validFrom,
+      validTo: updatedTour.validTo,
+      validPeriodUpdatedBy: updatedTour.validPeriodUpdatedBy,
+      validPeriodUpdatedAt: updatedTour.validPeriodUpdatedAt,
+      sheetSyncStatus,
+      cachePurged: true,
+      ...purged,
+      sheetWriteback
+    }, 200, corsHeaders);
+  }
+
+  // Action 0B (T23-M18 + [18.1]): Founder-only safe Landtour deduplication with mandatory pre-write backup in ops_test_cleanup_backups
+  if (action === 'dedupe_landtours_safe') {
+    if (!isStrictFounderActor(authz.actor)) {
+      return jsonResponse({
+        ok: false,
+        error: 'SUPER_ADMIN_REQUIRED',
+        message: 'Chỉ Founder / SuperAdmin mới có quyền khử trùng dữ liệu Landtour an toàn.'
+      }, 403, corsHeaders);
+    }
+    if (!saToken) {
+      return jsonResponse({ ok: false, error: 'FIRESTORE_SA_NOT_CONFIGURED' }, 503, corsHeaders);
+    }
+
+    const readRes = await readFirestoreDocRaw(fsBase, 'portal_public/landtours_index', saToken, fetcher);
+    if (!readRes.ok) {
+      return jsonResponse({ ok: false, error: readRes.error || 'FIRESTORE_READ_FAILED' }, 502, corsHeaders);
+    }
+    if (!readRes.found || typeof readRes.doc?.json !== 'string') {
+      return jsonResponse({ ok: false, error: 'LANDTOURS_INDEX_NOT_FOUND' }, 404, corsHeaders);
+    }
+
+    let rawList;
+    try {
+      rawList = JSON.parse(readRes.doc.json);
+    } catch {
+      return jsonResponse({ ok: false, error: 'LANDTOURS_INDEX_CORRUPT' }, 500, corsHeaders);
+    }
+    if (!Array.isArray(rawList) || !rawList.length) {
+      return jsonResponse({ ok: false, error: 'LANDTOURS_INDEX_EMPTY' }, 409, corsHeaders);
+    }
+
+    const idCounts = new Map();
+    for (const item of rawList) {
+      const idKey = String(item?.id || item?.tourId || '').trim().toLowerCase();
+      if (idKey) idCounts.set(idKey, (idCounts.get(idKey) || 0) + 1);
+    }
+    const duplicateIds = Array.from(idCounts.entries())
+      .filter(([, cnt]) => cnt > 1)
+      .map(([idKey]) => idKey);
+
+    const dedupedList = dedupeLandtoursById(rawList);
+    const dedupedIds = new Set(dedupedList.map((x) => String(x?.id || x?.tourId || '').trim().toLowerCase()).filter(Boolean));
+    for (const idKey of idCounts.keys()) {
+      if (!dedupedIds.has(idKey)) {
+        return jsonResponse({
+          ok: false,
+          error: 'DEDUPE_SAFETY_INVARIANT_FAILED',
+          missingId: idKey
+        }, 500, corsHeaders);
+      }
+    }
+
+    const beforeCount = rawList.length;
+    const afterCount = dedupedList.length;
+    const removedCount = beforeCount - afterCount;
+
+    if (body?.dryRun === true) {
+      return jsonResponse({
+        ok: true,
+        action,
+        dryRun: true,
+        beforeCount,
+        afterCount,
+        removedCount,
+        duplicateIds,
+        keptItems: dedupedList.map((x) => ({ id: String(x?.id || ''), title: String(x?.title || '') }))
+      }, 200, corsHeaders);
+    }
+
+    const nowIso = new Date().toISOString();
+    const snapshotJson = JSON.stringify(rawList);
+    const backupSha256 = await sha256HexEdge(snapshotJson);
+    const backupId = `landtour_dedupe_${Date.now()}_${backupSha256.slice(0, 8)}`;
+
+    // Mandatory Step 1: Persist full pre-dedupe snapshot to ops_test_cleanup_backups (fail-closed)
+    const backupRes = await patchFirestoreDocFields(
+      fsBase,
+      `ops_test_cleanup_backups/${encodeURIComponent(backupId)}`,
+      {
+        backupId,
+        kind: 'landtours_dedupe_backup',
+        sourceDoc: 'portal_public/landtours_index',
+        backupSha256,
+        beforeCount,
+        afterCount,
+        removedCount,
+        duplicateIds,
+        createdAt: nowIso,
+        actorEmail,
+        snapshotJson
+      },
+      saToken,
+      fetcher
+    );
+    if (!backupRes.ok) {
+      return jsonResponse({
+        ok: false,
+        error: 'BACKUP_SNAPSHOT_FAILED',
+        status: backupRes.status,
+        message: 'Không thể lưu snapshot backup vào ops_test_cleanup_backups — đã dừng ghi đè để bảo vệ dữ liệu.'
+      }, 502, corsHeaders);
+    }
+
+    // Step 2: Save deduplicated clean list back to portal_public/landtours_index
+    const writeRes = await patchFirestoreDocFields(
+      fsBase,
+      'portal_public/landtours_index',
+      { updatedAt: nowIso, json: JSON.stringify(dedupedList) },
+      saToken,
+      fetcher
+    );
+    if (!writeRes.ok) {
+      return jsonResponse({
+        ok: false,
+        error: writeRes.error || 'FIRESTORE_WRITE_FAILED',
+        backupId,
+        backupSha256
+      }, 502, corsHeaders);
+    }
+
+    const purged = await purgeAllPublicCaches(context, env, saToken, 'landtours', fetcher);
+    return jsonResponse({
+      ok: true,
+      action,
+      backupCollection: 'ops_test_cleanup_backups',
+      backupId,
+      backupSha256,
+      beforeCount,
+      afterCount,
+      removedCount,
+      duplicateIds,
+      keptItems: dedupedList.map((x) => ({ id: String(x?.id || ''), title: String(x?.title || '') })),
+      cachePurged: true,
+      ...purged
+    }, 200, corsHeaders);
+  }
+
+  // Enforce legacy writeback permission check on all other actions (prevent broadening via inventory_flights)
+  const actorRole = String(authz.actor?.staffRole || authz.actor?.role || '').trim().toLowerCase();
+  if (!isStrictFounderActor(authz.actor) && actorRole !== 'admin' && !hasAnyActorPerm(authz.actor, ['design_media', 'edit_hotel_sync', 'write_content'])) {
+    return jsonResponse({
+      ok: false,
+      error: 'FORBIDDEN',
+      message: 'Tài khoản không có quyền thực hiện thao tác đồng bộ danh mục này.'
+    }, 403, corsHeaders);
   }
 
   // Action 1: Instant Public Cache Purge (Firestore stamp + Cloudflare Edge Cache + KV epoch)
@@ -496,7 +1003,7 @@ export async function onRequestPost(context) {
 
   // Action 3b: Batch Landtours Writeback (DesignStudio bulk save) -> _WEB_LANDTOUR_SYNC
   if (action === 'sync_landtours_batch_to_sheet') {
-    const list = Array.isArray(body?.landtours) ? body.landtours.slice(0, 500) : [];
+    const list = dedupeLandtoursById(Array.isArray(body?.landtours) ? body.landtours.slice(0, 500) : []);
     const purged = await purgeAllPublicCaches(context, env, saToken, 'landtours', fetcher);
     let sheetsToken = '';
     try {

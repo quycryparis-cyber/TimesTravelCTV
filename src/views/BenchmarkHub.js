@@ -4377,6 +4377,263 @@ export function createBenchmarkHub(host, opts) {
   function renderLandtourDetail(rightPane, lt) {
     preparePaneClear(rightPane);
     rightPane.replaceChildren();
+
+    const formatIsoToVi = (iso) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+    };
+    const toValidIso = (y, m, d) => {
+      const yr = y < 100 ? 2000 + y : y;
+      if (yr < 2000 || yr > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return '';
+      const dt = new Date(Date.UTC(yr, m - 1, d));
+      if (dt.getUTCFullYear() !== yr || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return '';
+      return `${String(yr).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    };
+    const parseValidPeriodInfo = (tourObj, todayIso) => {
+      const placeholderRe = /^cập nhật từ google sheet$/i;
+      const rawPeriod = String(tourObj?.validPeriod || tourObj?.validity || '').trim();
+      const hasRealPeriod = Boolean(rawPeriod && !placeholderRe.test(rawPeriod));
+      let fromIso = ISO_DAY_RX.test(String(tourObj?.validFrom || '').trim()) ? String(tourObj.validFrom).trim() : '';
+      let toIso = ISO_DAY_RX.test(String(tourObj?.validTo || '').trim()) ? String(tourObj.validTo).trim() : '';
+
+      if ((!fromIso || !toIso) && hasRealPeriod) {
+        const extracted = [];
+        const rx = /(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/g;
+        let match;
+        while ((match = rx.exec(rawPeriod)) !== null) {
+          const iso = match[1]
+            ? toValidIso(Number(match[1]), Number(match[2]), Number(match[3]))
+            : toValidIso(Number(match[6]), Number(match[5]), Number(match[4]));
+          if (iso) extracted.push(iso);
+        }
+        if (extracted.length >= 2) {
+          if (!fromIso) fromIso = extracted[0];
+          if (!toIso) toIso = extracted[extracted.length - 1];
+        } else if (extracted.length === 1) {
+          if (/(?:đến|tới|hết|hạn|until|to)\b/i.test(rawPeriod) && !/^(?:từ|from)\b/i.test(rawPeriod)) {
+            if (!toIso) toIso = extracted[0];
+          } else if (/^(?:từ|from)\b/i.test(rawPeriod)) {
+            if (!fromIso) fromIso = extracted[0];
+          } else if (!toIso) {
+            toIso = extracted[0];
+          }
+        }
+      }
+
+      let display = hasRealPeriod ? rawPeriod : '';
+      if (!display) {
+        const fv = formatIsoToVi(fromIso);
+        const tv = formatIsoToVi(toIso);
+        if (fv && tv) display = `${fv} – ${tv}`;
+        else if (tv) display = `Đến ${tv}`;
+        else if (fv) display = `Từ ${fv}`;
+        else display = 'Đang cập nhật';
+      }
+      const isExpired = Boolean(toIso && todayIso && toIso < todayIso);
+      return { display, fromIso, toIso, isExpired };
+    };
+
+    const todayIso = todayVnIsoHub();
+    const validInfo = parseValidPeriodInfo(lt, todayIso);
+    const activePersona = (() => {
+      try { return String(globalThis?.sessionStorage?.getItem?.('tt_ops_pilot_persona') || '').trim().toLowerCase(); } catch (_) { return ''; }
+    })();
+    const effectiveUser = getEffectiveUser();
+    const effRole = String(effectiveUser?.staffRole || effectiveUser?.role || '').trim().toLowerCase();
+    const effEmail = String(effectiveUser?.email || '').trim().toLowerCase();
+    const isBlockedPersona = Boolean(activePersona && !['super_admin', 'founder', 'admin', 'product_staff', 'product', 'ops_product'].includes(activePersona));
+    const isBlockedRole = ['ctv', 'sales', 'accountant', 'viewer', 'guest', 'ctv_pilot', 'pilot_ctv'].includes(effRole);
+    const isFounderOrProduct = Boolean(
+      effectiveUser?.isSuperAdmin === true
+      || effEmail === 'book.timestravel@gmail.com'
+      || effRole === 'super_admin'
+      || effRole === 'founder'
+      || (['admin', 'product_staff', 'product', 'ops_product'].includes(effRole)
+        && (effectiveUser?.permissions?.write_content === true
+          || effectiveUser?.permissions?.inventory_flights === true
+          || effectiveUser?.isAdmin === true
+          || opts.canWriteContent?.() === true
+          || effRole === 'product_staff'))
+      || (effectiveUser?.isAdmin === true && !effRole)
+      || (!effectiveUser && opts.canWriteContent?.() === true)
+    );
+    const canEditValidPeriod = !isBlockedPersona && !isBlockedRole && isFounderOrProduct;
+
+    const openValidPeriodEditor = () => {
+      const existingDlg = document.querySelector('[data-tt-valid-period-modal="1"]');
+      if (existingDlg) existingDlg.remove();
+
+      const dlg = el('dialog', undefined, 'tt-lt-valid-modal');
+      dlg.setAttribute('data-tt-valid-period-modal', '1');
+      dlg.style.cssText = 'max-width:460px;width:calc(100% - 24px);border:1px solid #d5dfd9;border-radius:14px;padding:18px;background:#ffffff;color:#142620;';
+
+      const closeDlg = () => {
+        try { if (typeof dlg.close === 'function' && dlg.open) dlg.close(); } catch (_) {}
+        dlg.remove();
+      };
+
+      const titleEl = el('h3', 'Chỉnh sửa Hiệu lực áp dụng');
+      const subEl = el('p', lt.title || 'Chương trình tour', 'p4note');
+      const formGrid = el('div', undefined, 'p4grid');
+
+      const lFrom = el('label', 'Từ ngày');
+      const iFrom = el('input');
+      iFrom.type = 'date';
+      iFrom.value = validInfo.fromIso || '';
+      iFrom.setAttribute('data-tt-valid-from-input', '1');
+      lFrom.append(iFrom);
+
+      const lTo = el('label', 'Đến ngày');
+      const iTo = el('input');
+      iTo.type = 'date';
+      iTo.value = validInfo.toIso || '';
+      iTo.setAttribute('data-tt-valid-to-input', '1');
+      lTo.append(iTo);
+      formGrid.append(lFrom, lTo);
+
+      const previewEl = el('p', '', 'p4note');
+      previewEl.setAttribute('data-tt-valid-preview', '1');
+      const statusEl = el('p', '', 'p4note');
+      statusEl.setAttribute('role', 'status');
+      statusEl.setAttribute('data-tt-valid-status', '1');
+
+      const confirmBox = el('div', undefined, 'p4block');
+      confirmBox.hidden = true;
+      confirmBox.setAttribute('data-tt-valid-confirm-box', '1');
+      const confirmMsg = el('p', '', 'p4note');
+      const confirmBtns = el('div', undefined, 'p4controls');
+      const btnConfirmSave = btn('Xác nhận lưu', null, 'action p4primary');
+      btnConfirmSave.setAttribute('data-tt-valid-confirm-save', '1');
+      const btnBackEdit = btn('Quay lại sửa ngày', () => {
+        confirmBox.hidden = true;
+        step1Btns.hidden = false;
+        statusEl.textContent = '';
+      }, 'action soft');
+      btnBackEdit.setAttribute('data-tt-valid-back-btn', '1');
+      confirmBtns.append(btnBackEdit, btnConfirmSave);
+      confirmBox.append(confirmMsg, confirmBtns);
+
+      const buildPreviewPeriod = () => {
+        const f = String(iFrom.value || '').trim();
+        const t = String(iTo.value || '').trim();
+        const fv = formatIsoToVi(f);
+        const tv = formatIsoToVi(t);
+        return (fv && tv) ? `${fv} – ${tv}` : '';
+      };
+
+      const refreshPreview = () => {
+        const p = buildPreviewPeriod();
+        previewEl.textContent = p ? `Hiệu lực mới: ${p}` : 'Chọn đủ Từ ngày và Đến ngày để xem trước kỳ hiệu lực.';
+        confirmBox.hidden = true;
+        step1Btns.hidden = false;
+      };
+      iFrom.oninput = refreshPreview;
+      iTo.oninput = refreshPreview;
+
+      const step1Btns = el('div', undefined, 'p4controls');
+      const btnCancel = btn('Hủy', closeDlg, 'action soft');
+      btnCancel.setAttribute('data-tt-valid-cancel-btn', '1');
+      const btnNext = btn('Tiếp tục xác nhận', () => {
+        const f = String(iFrom.value || '').trim();
+        const t = String(iTo.value || '').trim();
+        if (!ISO_DAY_RX.test(f) || !ISO_DAY_RX.test(t)) {
+          statusEl.textContent = 'Vui lòng chọn đầy đủ Từ ngày và Đến ngày hợp lệ.';
+          return;
+        }
+        if (f > t) {
+          statusEl.textContent = 'Ngày bắt đầu không được lớn hơn ngày kết thúc.';
+          return;
+        }
+        const nextPeriod = buildPreviewPeriod();
+        confirmMsg.textContent = `Xác nhận cập nhật Hiệu lực áp dụng cho "${lt.title || 'Landtour'}" thành "${nextPeriod}" và đồng bộ 2 chiều về Google Sheet?`;
+        statusEl.textContent = '';
+        step1Btns.hidden = true;
+        confirmBox.hidden = false;
+      }, 'action p4primary');
+      btnNext.setAttribute('data-tt-valid-next-btn', '1');
+      step1Btns.append(btnCancel, btnNext);
+
+      btnConfirmSave.onclick = async () => {
+        const f = String(iFrom.value || '').trim();
+        const t = String(iTo.value || '').trim();
+        const nextPeriod = buildPreviewPeriod();
+        if (!ISO_DAY_RX.test(f) || !ISO_DAY_RX.test(t) || f > t || !nextPeriod) {
+          statusEl.textContent = 'Khoảng ngày hiệu lực không hợp lệ.';
+          return;
+        }
+        btnConfirmSave.disabled = true;
+        btnBackEdit.disabled = true;
+        statusEl.textContent = 'Đang lưu Hiệu lực áp dụng & đồng bộ 2 chiều…';
+        try {
+          let res = null;
+          const reqPayload = {
+            tourId: String(lt.id || ''),
+            validFrom: f,
+            validTo: t,
+            validPeriod: nextPeriod
+          };
+          if (typeof opts.onUpdateLandtourValidPeriod === 'function') {
+            res = await opts.onUpdateLandtourValidPeriod(reqPayload);
+          } else {
+            const tok = await getEffectiveToken().catch(() => null);
+            const catalog = getHubCatalog();
+            if (catalog && typeof catalog.syncCatalogWriteback === 'function') {
+              res = await catalog.syncCatalogWriteback('update_landtour_valid_period', reqPayload, tok);
+            } else {
+              const headers = { 'Content-Type': 'application/json' };
+              if (tok) headers.Authorization = 'Bearer ' + tok;
+              const resp = await fetch('/api/catalog-writeback', {
+                method: 'POST',
+                headers,
+                credentials: 'include',
+                body: JSON.stringify({ action: 'update_landtour_valid_period', ...reqPayload })
+              });
+              res = await resp.json().catch(() => ({ ok: false, status: resp.status }));
+              if (!resp.ok) res = { ...(res || {}), ok: false, status: resp.status };
+            }
+          }
+          if (!res || res.ok !== true) {
+            const errMsg = res?.status === 403
+              ? 'Chỉ Founder hoặc Phòng Sản phẩm có quyền mới được sửa Hiệu lực áp dụng.'
+              : (res?.message || res?.error || 'Không thể lưu Hiệu lực áp dụng. Vui lòng thử lại.');
+            statusEl.textContent = errMsg;
+            btnConfirmSave.disabled = false;
+            btnBackEdit.disabled = false;
+            return;
+          }
+          const appliedPatch = {
+            validFrom: res.validFrom || f,
+            validTo: res.validTo || t,
+            validPeriod: res.validPeriod || nextPeriod,
+            validPeriodUpdatedBy: res.validPeriodUpdatedBy || effEmail,
+            validPeriodUpdatedAt: res.validPeriodUpdatedAt || new Date().toISOString(),
+            sheetSyncStatus: res.sheetSyncStatus || 'synced'
+          };
+          Object.assign(lt, appliedPatch);
+          if (Array.isArray(state.siteContent.landtours)) {
+            const target = state.siteContent.landtours.find((x) => x && x.id === lt.id);
+            if (target && target !== lt) Object.assign(target, appliedPatch);
+          }
+          opts.onSiteContentUpdated?.(state.siteContent);
+          closeDlg();
+          renderLandtourDetail(rightPane, lt);
+        } catch (err) {
+          statusEl.textContent = 'Lỗi lưu Hiệu lực áp dụng: ' + (err?.message || 'Lỗi kết nối.');
+          btnConfirmSave.disabled = false;
+          btnBackEdit.disabled = false;
+        }
+      };
+
+      refreshPreview();
+      dlg.append(titleEl, subEl, formGrid, previewEl, statusEl, step1Btns, confirmBox);
+      document.body.append(dlg);
+      if (typeof dlg.showModal === 'function') {
+        try { dlg.showModal(); } catch (_) { dlg.setAttribute('open', ''); }
+      } else {
+        dlg.setAttribute('open', '');
+      }
+    };
+
     const card = el('article', undefined, 'tt-lt-article');
     card.setAttribute('data-tt-scope', 'landtours');
     card.setAttribute('data-tt-entity-id', String(lt.id || ''));
@@ -4385,23 +4642,54 @@ export function createBenchmarkHub(host, opts) {
       tagSlot(el('p', [lt.kind === 'package' ? 'TOUR TRỌN GÓI' : 'LANDTOUR KHỞI HÀNH HẰNG NGÀY', lt.destination, lt.departure].filter(Boolean).join(' · '), 'tt-eyebrow-dark'), 'detail-badge'),
       tagSlot(el('h1', lt.title || 'Chương trình tour'), 'detail-title')
     );
-    if (lt.validPeriod) card.append(tagSlot(el('p', 'Hiệu lực áp dụng: ' + lt.validPeriod, 'p4note'), 'detail-valid'));
+
+    const validRow = tagSlot(el('div', undefined, 'tt-lt-valid-row'), 'detail-valid');
+    validRow.setAttribute('data-tt-landtour-valid-row', '1');
+    if (lt.sheetSyncStatus) validRow.setAttribute('data-tt-sheet-sync-status', String(lt.sheetSyncStatus));
+    const validText = el('span', 'Hiệu lực áp dụng: ' + validInfo.display, 'p4note tt-lt-valid-text');
+    validText.setAttribute('data-tt-landtour-valid-text', '1');
+    validRow.append(validText);
+    if (validInfo.isExpired) {
+      const expBadge = el('span', 'Hết hiệu lực', 'tt-pill-red tt-lt-expired-badge');
+      expBadge.setAttribute('data-tt-landtour-expired-badge', '1');
+      validRow.append(expBadge);
+    }
+    if (canEditValidPeriod) {
+      const editValidBtn = btn('Sửa hiệu lực', openValidPeriodEditor, 'action soft tt-lt-edit-valid-btn');
+      editValidBtn.setAttribute('data-tt-edit-valid-period', '1');
+      editValidBtn.setAttribute('aria-label', 'Sửa hiệu lực áp dụng');
+      validRow.append(editValidBtn);
+    }
+    card.append(validRow);
+
+    if (validInfo.isExpired) {
+      const expAlert = el(
+        'p',
+        'Hết hiệu lực — Bảng giá này đã qua ngày kết thúc áp dụng. Hệ thống đã khóa chốt đơn theo giá cũ; anh/chị vẫn có thể xem thông tin và bấm "Hỏi Sales kiểm tra giá mới".',
+        'p4note tt-lt-expired-alert'
+      );
+      expAlert.setAttribute('role', 'alert');
+      expAlert.setAttribute('data-tt-landtour-expired-alert', '1');
+      card.append(expAlert);
+    }
     if (lt.shortDesc) card.append(tagSlot(el('p', lt.shortDesc), 'detail-desc'));
 
     const acts = el('div', undefined, 'tt-quick-actions');
     const ltPdfStatus = el('span', '', 'p4note');
     const btnLtPdf = tagSlot(btn('Xuất PDF', () => {
+      const safeMarkup = Math.max(0, Number(state.markup || 0) || 0);
       const rows = (Array.isArray(lt.prices) ? lt.prices : []).map((r) => {
-        const base = Number(r.agencyPrice || r.retailPrice || 0);
+        const retail = Number(r?.retailPrice || 0);
         return {
-          label: r.label || 'Tiêu chuẩn',
-          retailPrice: Number(r.retailPrice || 0),
-          sellingPrice: base > 0 ? base + state.markup : 0,
-          unit: r.unit || 'khách'
+          label: r?.label || 'Tiêu chuẩn',
+          sellingPrice: retail > 0 ? retail + safeMarkup : 0,
+          unit: r?.unit || 'khách'
         };
       });
-      const notes = [];
-      if (lt.validPeriod) notes.push(`Hiệu lực: ${lt.validPeriod}`);
+      const notes = [`Hiệu lực áp dụng: ${validInfo.display}`];
+      if (validInfo.isExpired) {
+        notes.push('Bảng giá đã hết hiệu lực — vui lòng liên hệ Sales kiểm tra giá mới trước khi đặt.');
+      }
       if (lt.shortDesc) notes.push(lt.shortDesc);
       for (const field of ['includes', 'childPolicy', 'surcharges', 'notes']) {
         const rawVal = Array.isArray(lt[field]) ? lt[field].join('\n') : String(lt[field] || '').trim();
@@ -4418,13 +4706,19 @@ export function createBenchmarkHub(host, opts) {
       });
     }, 'action soft'), 'detail-pdf-btn');
     btnLtPdf.setAttribute('data-tt-export-landtour-pdf', '1');
-    const ltAskBtn = tagSlot(btn('Hỏi phòng Sale / Đặt tour', () => openHubBookingModal({
+    const ltAskLabel = validInfo.isExpired ? 'Hỏi Sales kiểm tra giá mới' : 'Hỏi phòng Sale / Đặt tour';
+    const ltAskBtn = tagSlot(btn(ltAskLabel, () => openHubBookingModal({
       entryPoint: 'landtour',
       productTitle: '[Tour] ' + (lt.title || ''),
       stayDates: lt.departure || '',
-      extraBody: [lt.destination ? `Điểm đến: ${lt.destination}` : '', lt.departure ? `Khởi hành: ${lt.departure}` : ''].filter(Boolean).join('\n')
+      extraBody: [
+        lt.destination ? `Điểm đến: ${lt.destination}` : '',
+        lt.departure ? `Khởi hành: ${lt.departure}` : '',
+        validInfo.isExpired ? `Lưu ý: Bảng giá hiệu lực "${validInfo.display}" đã hết hạn — nhờ Sales kiểm tra giá mới.` : ''
+      ].filter(Boolean).join('\n')
     }, () => opts.onAskSales?.({ id: lt.id, hotelName: '[Tour] ' + lt.title, province: lt.destination || '' })), 'action p4primary'), 'card-ask');
     ltAskBtn.setAttribute('data-tt-booking-entry', 'landtour');
+    if (validInfo.isExpired) ltAskBtn.setAttribute('data-tt-ask-sales-new-price', '1');
     // T21-M04.4: Secondary actions (Sao chép liên kết / PDF / Bài gửi khách) on LEFT, primary CTA (Hỏi phòng Sale / Đặt tour) on RIGHT
     acts.append(
       tagSlot(btn('Sao chép liên kết', () => {
@@ -4434,9 +4728,10 @@ export function createBenchmarkHub(host, opts) {
       btnLtPdf,
       tagSlot(btn('Tạo bài gửi khách', () => openPostModal('Bài gửi khách · ' + lt.title, buildLandtourPostText(lt, state.markup)), 'action soft'), 'detail-post-btn')
     );
-    const ltAddCartBtn = btn('Thêm giỏ hàng', () => {
+    const ltAddCartBtn = btn(validInfo.isExpired ? 'Đã khóa chốt đơn (Hết hiệu lực)' : 'Thêm giỏ hàng', () => {
+      if (validInfo.isExpired) return;
       const prices = (lt.prices || []).map((p) => Number(p.agencyPrice || p.retailPrice || 0)).filter((n) => n > 0);
-      const minP = prices.length ? Math.min(...prices) + state.markup : null;
+      const minP = prices.length ? Math.min(...prices) : null;
       const scopeKey = resolveServiceCartScopeKey(getEffectiveUser());
       addServiceToSharedCart({
         serviceType: 'landtour',
@@ -4454,12 +4749,23 @@ export function createBenchmarkHub(host, opts) {
       setTimeout(() => { ltAddCartBtn.textContent = 'Thêm giỏ hàng'; }, 1400);
     }, 'action soft tt-add-to-cart-btn');
     ltAddCartBtn.setAttribute('data-tt-add-to-cart', 'landtour');
+    if (validInfo.isExpired) {
+      ltAddCartBtn.disabled = true;
+      ltAddCartBtn.setAttribute('aria-disabled', 'true');
+      ltAddCartBtn.setAttribute('data-tt-expired-locked', '1');
+    }
     if (opts.canWriteContent?.()) {
       acts.append(tagSlot(btn('Sửa bài viết', () => opts.onOpenLandtourEditor?.(lt.id), 'action soft'), 'sec-admin-btn'));
     }
     acts.append(ltAddCartBtn, ltAskBtn);
     card.append(acts, ltPdfStatus);
-    card.append(renderMarkupBar('/khách', () => renderLandtourDetail(rightPane, lt)));
+
+    const ltMarkupBar = renderMarkupBar('/khách', () => renderLandtourDetail(rightPane, lt));
+    const ltMarkupLbl = ltMarkupBar.querySelector('.tt-markup-lbl');
+    if (ltMarkupLbl) ltMarkupLbl.textContent = 'Cộng lãi / khách lẻ:';
+    const ltMarkupGroup = ltMarkupBar.querySelector('[role="group"]');
+    if (ltMarkupGroup) ltMarkupGroup.setAttribute('aria-label', 'Chọn hoặc nhập mức cộng lãi / khách lẻ');
+    card.append(ltMarkupBar);
 
     const imgUrl = normalizeMediaUrl(lt.thumbnail);
     if (imgUrl) {
@@ -4469,6 +4775,7 @@ export function createBenchmarkHub(host, opts) {
     }
 
     if (Array.isArray(lt.prices) && lt.prices.length) {
+      const safeMarkup = Math.max(0, Number(state.markup || 0) || 0);
       const w = el('div', undefined, 'p4scroll');
       const tbl = guardPrice(el('table', undefined, 'p4table tt-lt-price-table'));
       const thead = el('thead'), hr = el('tr');
@@ -4479,10 +4786,15 @@ export function createBenchmarkHub(host, opts) {
         const tr = el('tr');
         const retail = Number(r.retailPrice || 0);
         const agency = Number(r.agencyPrice || 0);
+        const retailWithMarkup = retail > 0 ? retail + safeMarkup : 0;
+        const tdRetail = el('td', retailWithMarkup > 0 ? formatPrice(retailWithMarkup) : 'Liên hệ', 'tt-price-cell tt-lt-retail-cell');
+        tdRetail.setAttribute('data-tt-lt-retail-price', String(retailWithMarkup));
+        const tdAgency = el('td', agency > 0 ? formatPrice(agency) : 'Liên hệ', 'tt-lt-agency-cell');
+        tdAgency.setAttribute('data-tt-lt-agency-price', String(agency));
         tr.append(
           el('th', r.label || 'Tiêu chuẩn'),
-          el('td', retail > 0 ? formatPrice(retail) : 'Liên hệ'),
-          el('td', agency > 0 ? formatPrice(agency + state.markup) : 'Liên hệ', 'tt-price-cell'),
+          tdRetail,
+          tdAgency,
           el('td', r.unit || 'khách', 'tt-lt-unit-cell')
         );
         tb.append(tr);

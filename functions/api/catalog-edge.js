@@ -20,6 +20,37 @@ import {
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import { filterCtvSellableAllotment } from '../../src/AllotmentEngine.js';
+import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/FirestoreCatalog.js';
+
+/**
+ * T23-M18 (v6.9.3): Consistent Landtour deduplication at Edge layer, backed by Wave 0
+ * `FirestoreCatalog.dedupeLandtoursById`, while also preserving WebP cover/itinerary URLs & docSource.
+ */
+export function dedupeLandtoursById(list = []) {
+  if (!Array.isArray(list)) return [];
+  const winners = baseDedupeLandtoursById(list);
+  const siblingsById = new Map();
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rawId = String(raw.id || raw.tourId || '').trim().toLowerCase();
+    if (!rawId) continue;
+    if (!siblingsById.has(rawId)) siblingsById.set(rawId, []);
+    siblingsById.get(rawId).push(raw);
+  }
+  return winners.map((w) => {
+    const key = String(w?.id || w?.tourId || '').trim().toLowerCase();
+    const sibs = key ? (siblingsById.get(key) || []) : [];
+    if (sibs.length <= 1) return w;
+    const merged = { ...w };
+    for (const s of sibs) {
+      if (!merged.coverUrl && s.coverUrl) merged.coverUrl = s.coverUrl;
+      if (!merged.thumbnail && s.thumbnail) merged.thumbnail = s.thumbnail;
+      if (!merged.scheduleImageUrl && s.scheduleImageUrl) merged.scheduleImageUrl = s.scheduleImageUrl;
+      if (!merged.docSource && s.docSource) merged.docSource = s.docSource;
+    }
+    return merged;
+  });
+}
 
 function todayVnIsoEdge() {
   return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
@@ -674,7 +705,7 @@ export async function onRequestGet(context) {
             design: parseJsonField(designDoc, null),
             deals: parseJsonField(dealsDoc, []),
             inventory: parseJsonField(invDoc, []),
-            landtours: parseJsonField(ltDoc, []),
+            landtours: dedupeLandtoursById(parseJsonField(ltDoc, [])),
             tickets: parseJsonField(tkDoc, null),
             incentives: parseJsonField(incDoc, null),
             directory: auth.ok ? directory : null,
