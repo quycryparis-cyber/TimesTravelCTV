@@ -373,6 +373,7 @@ export async function loadOpsSystemConfig(env, saToken, fetcher = fetch) {
     activeDataEnv,
     gmailSendMode,
     counterMode: activeDataEnv === 'live' && d.counterMode === 'live_locked' ? 'live_locked' : 'pilot_seeded',
+    liveAccountingStartDate: String(d.liveAccountingStartDate || '2027-01-01').slice(0, 10),
     uncDriver: String(env?.OPS_UNC_DRIVER || d.uncDriver || 'gdrive_gas_private'),
     pilotEmailAllowlist: String(env?.OPS_PILOT_EMAIL_ALLOWLIST || d.pilotEmailAllowlist || '')
       .split(/[,;]/).map((x) => x.trim().toLowerCase()).filter(Boolean),
@@ -534,7 +535,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   const branchRaw = sanitizeOpsText(rec?.branch || rec?.office || 'Đà Nẵng', 40);
   const branchCode = formatCanonicalBranchCode(rec?.branchCode || branchRaw) || 'VPĐN';
   const canApproveCommission = isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && perms.ops_commissions === true);
-  const canDeleteOrder = isSuperAdmin || (isGeneralAccountant && (perms.ops_commissions === true || perms.ops_delete_orders === true));
+  const canDeleteOrder = isSuperAdmin || staffRole === 'admin' || staffRole === 'founder' || (isGeneralAccountant && (perms.ops_commissions === true || perms.ops_delete_orders === true));
   const canViewStaff = isSuperAdmin || perms.ops_staff_view === true || staffRole === 'founder';
   const canViewStaffSensitive = isSuperAdmin || perms.ops_staff_sensitive === true;
   const canSeeActualPaid = Boolean(isSuperAdmin || isGeneralAccountant || isPaymentAccountant || isManager);
@@ -597,7 +598,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     canCollectReconcile: Boolean(isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && perms.canCollectReconcile === true)),
     isInternalAccountantNoDeposit: isLanAnhInternalAccountant({ email, title: rec?.title || rec?.position || '' }),
     canDeleteOrder,
-    canAdminSoftDelete: Boolean(isSuperAdmin || perms.canAdminSoftDelete === true),
+    canAdminSoftDelete: Boolean(isSuperAdmin || staffRole === 'admin' || staffRole === 'founder' || perms.canAdminSoftDelete === true),
     canViewStaff,
     canViewStaffSensitive,
     pilotPersonaActive: '',

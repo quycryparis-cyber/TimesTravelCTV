@@ -5573,8 +5573,12 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
   }
   const nowIso = new Date().toISOString();
 
-  // Pre-flight check for any active financial vouchers linked to this order
-  const hasActiveVouchersPreflight = await hasActiveVouchersForOrder(env, saToken, orderCode, '', fetcher);
+  // Pre-flight check for any active financial vouchers linked to this order + Soft-Launch cutoff (before 2027-01-01)
+  const [hasActiveVouchersPreflight, sysCfgForDel] = await Promise.all([
+    hasActiveVouchersForOrder(env, saToken, orderCode, '', fetcher),
+    loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ liveAccountingStartDate: '2027-01-01' }))
+  ]);
+  const accountingStartDate = String(sysCfgForDel?.liveAccountingStartDate || '2027-01-01').slice(0, 10);
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
     const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
@@ -5595,9 +5599,16 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
       throw Object.assign(new Error('Đơn hàng đã bị xóa trước đó.'), { status: 409, code: 'ORDER_ALREADY_DELETED' });
     }
 
+    const orderBookedOrCreated = String(cur.bookedDate || cur.createdAt || nowIso).slice(0, 10);
+    const isPreAccountingSoftLaunchOrder = Boolean(
+      accountingStartDate && /^\d{4}-\d{2}-\d{2}$/.test(accountingStartDate)
+      && orderBookedOrCreated && orderBookedOrCreated < accountingStartDate
+      && (actor.isSuperAdmin || actor.canAdminSoftDelete || String(actor.staffRole || '').toLowerCase() === 'admin' || String(actor.staffRole || '').toLowerCase() === 'founder')
+    );
+
     const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
-    // (a) Must be draft/mistaken order with NO supplier confirmation code
-    if (hasAnySupplierConfirmCode(cur, items)) {
+    // (a) Must be draft/mistaken order with NO supplier confirmation code (relaxed during pre-2027 soft-launch test window)
+    if (!isPreAccountingSoftLaunchOrder && hasAnySupplierConfirmCode(cur, items)) {
       throw Object.assign(
         new Error('Đơn hàng đã có CODE xác nhận nhà cung cấp — không thể xóa mềm, vui lòng dùng quy trình Hủy booking.'),
         { status: 409, code: 'SOFT_DELETE_BLOCKED_HAS_SUPPLIER_CODE' }
@@ -5634,8 +5645,8 @@ async function handleConfirmDeleteOrder(env, saToken, actor, body, fetcher, cors
       || String(legacyCommSnap?.data?.payoutStatus || '').toLowerCase() === 'paid'
     );
 
-    // (b) Must have NO financial receipts/payments or active vouchers
-    if (hasReceived || hasPaid || hasRefundPaid || hasActiveVouchersPreflight || hasPendingPtc || hasAccountMask || hasIssuedInvoice || hasPaidCommission) {
+    // (b) Must have NO financial receipts/payments or active vouchers (relaxed for pre-2027 soft-launch test orders)
+    if (!isPreAccountingSoftLaunchOrder && (hasReceived || hasPaid || hasRefundPaid || hasActiveVouchersPreflight || hasPendingPtc || hasAccountMask || hasIssuedInvoice || hasPaidCommission)) {
       throw Object.assign(
         new Error('Đơn hàng đã có phát sinh thu/chi, chứng từ tài chính, hóa đơn đã xuất hoặc hoa hồng đã chi trả — không thể xóa mềm.'),
         { status: 409, code: 'SOFT_DELETE_BLOCKED_HAS_FINANCE' }

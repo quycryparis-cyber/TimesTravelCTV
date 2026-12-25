@@ -1733,11 +1733,14 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     bodyText,
     fetcher
   });
+  const actorReplyTo = String(actor.email || '').trim().toLowerCase().endsWith(COMPANY_DOMAIN)
+    ? actor.email
+    : (cred.companyEmail || actor.email);
   const builtMime = buildRfc2822RawEmail({
     from: cred.companyEmail,
     to: toEmail,
     cc: forcedCc,
-    replyTo: actor.email || cred.companyEmail,
+    replyTo: actorReplyTo,
     subject,
     bodyText: composed.bodyText,
     bodyHtml: composed.signatureApplied ? composed.bodyHtml : '',
@@ -4292,8 +4295,9 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
   }
   const toEmail = toList[0];
   const forcedCc = ensureFounderInCc([]);
-  const subject = sanitizeOpsText(body.subject || `[GỬI THỬ CHỮ KÝ] ${actor.name || actor.email} · Times Travel`, 240);
-  const sampleBodyText = 'Đây là email gửi thử kiểm tra chữ ký cá nhân (bao gồm ảnh logo CID và Reply-To) từ Hệ thống Times Travel.';
+  const subject = sanitizeOpsText(body.subject || `[GỬI THỬ TỪ WEB] ${actor.name || actor.email} · Times Travel`, 240);
+  const customBodyText = sanitizeOpsText(body.bodyText || '', 4000).trim();
+  const sampleBodyText = customBodyText || 'Đây là email gửi thử kiểm tra chữ ký cá nhân (bao gồm ảnh logo CID và Reply-To) từ Hệ thống Times Travel.';
 
   const composed = await composeEmailWithSalesSignature({
     env,
@@ -4306,11 +4310,14 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   const sendMode = config.gmailSendMode;
   const cred = await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher).catch(() => null);
+  const testReplyTo = String(actor.email || '').trim().toLowerCase().endsWith(COMPANY_DOMAIN)
+    ? actor.email
+    : (cred?.companyEmail || actor.email);
   const builtMime = buildRfc2822RawEmail({
     from: cred?.companyEmail || actor.email,
     to: toEmail,
     cc: forcedCc,
-    replyTo: actor.email,
+    replyTo: testReplyTo,
     subject,
     bodyText: composed.bodyText,
     bodyHtml: composed.bodyHtml,

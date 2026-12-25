@@ -452,7 +452,7 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
     }
   }
 
-  async function triggerSendTestEmail(btnEl) {
+  async function triggerSendTestEmail(btnEl, customPayload = {}) {
     if (isPersonaReadOnly) {
       showFeedback('amber', 'Chế độ xem thử vai trò (chỉ đọc) không thể gửi thử email.');
       return;
@@ -464,12 +464,12 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
     feedbackBox.hidden = true;
     const prevLabel = btnEl.textContent;
     btnEl.disabled = true;
-    btnEl.textContent = 'Đang gửi thử email...';
+    btnEl.textContent = 'Đang gửi email thật qua Gmail...';
     try {
-      const res = await ctx.client.sendTestSignatureEmail({});
+      const res = await ctx.client.sendTestSignatureEmail(customPayload || {});
       if (destroyed) return;
       showFeedback('blue', res?.message || 'Đã gửi thử email kiểm tra thành công.');
-      ctx.onToast?.('Đã gửi thử email kiểm tra.', 'success');
+      ctx.onToast?.('Đã gửi email thật từ web thành công.', 'success');
     } catch (err) {
       if (!destroyed) {
         showFeedback('red', err?.message || 'Không thể gửi thử email kiểm tra.');
@@ -661,6 +661,134 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
         listEl.appendChild(row);
       }
       statusBody.appendChild(listEl);
+
+      // Quick Real-Email Test Composer directly inside KLV web (v6.9.0)
+      if (!isPersonaReadOnly) {
+        const composeBox = doc.createElement('div');
+        composeBox.setAttribute('data-gmail-quick-send-box', 'true');
+        composeBox.style.cssText = 'margin-top:12px;padding:12px;border-radius:10px;background:#F8FAFC;border:1px solid #CBD5E1;display:flex;flex-direction:column;gap:8px;';
+        const composeTitle = doc.createElement('div');
+        composeTitle.style.cssText = 'font-size:13px;font-weight:700;color:#0F172A;';
+        composeTitle.textContent = `Gửi thử email thật ngay từ hộp thư ${primaryEmail || '@timestravel.vn'}`;
+        const row1 = doc.createElement('div');
+        row1.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;';
+        const toInp = doc.createElement('input');
+        toInp.type = 'email';
+        toInp.className = 'ops-input';
+        toInp.setAttribute('data-gmail-quick-to', 'true');
+        toInp.placeholder = 'Email người nhận (VD: book.timestravel@gmail.com)';
+        toInp.value = 'book.timestravel@gmail.com';
+        const subjInp = doc.createElement('input');
+        subjInp.type = 'text';
+        subjInp.className = 'ops-input';
+        subjInp.setAttribute('data-gmail-quick-subject', 'true');
+        subjInp.placeholder = 'Tiêu đề email';
+        subjInp.value = '[Times Travel Web] Kiểm tra gửi email thật từ web';
+        row1.append(toInp, subjInp);
+        const bodyInp = doc.createElement('textarea');
+        bodyInp.className = 'ops-input';
+        bodyInp.rows = 2;
+        bodyInp.setAttribute('data-gmail-quick-body', 'true');
+        bodyInp.placeholder = 'Nhập nội dung email muốn gửi thử từ web...';
+        bodyInp.value = 'Mail này được gửi từ chính web';
+        const sendRow = doc.createElement('div');
+        sendRow.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;';
+        const quickSendBtn = doc.createElement('button');
+        quickSendBtn.type = 'button';
+        quickSendBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+        quickSendBtn.setAttribute('data-gmail-action', 'quick-send-real');
+        quickSendBtn.appendChild(createGuideIconSvg(doc, 'mail'));
+        quickSendBtn.appendChild(doc.createTextNode('Gửi email thật từ web'));
+        quickSendBtn.addEventListener('click', () => {
+          triggerSendTestEmail(quickSendBtn, {
+            to: String(toInp.value || '').trim(),
+            subject: String(subjInp.value || '').trim(),
+            bodyText: String(bodyInp.value || '').trim(),
+            senderCompanyEmail: primaryEmail
+          });
+        });
+        const sendHint = doc.createElement('span');
+        sendHint.className = 'ops-gmail-guide-muted';
+        sendHint.textContent = 'Gửi trực tiếp qua Gmail API bằng hộp thư @timestravel.vn đã kết nối (lưu ngay trong mục Đã gửi Gmail).';
+        sendRow.append(quickSendBtn, sendHint);
+        composeBox.append(composeTitle, row1, bodyInp, sendRow);
+        statusBody.appendChild(composeBox);
+      }
+    }
+
+    // Soft-Launch LIVE & Pre-01/01/2027 Cleanup Control (Admin / Founder / SuperAdmin)
+    const actorRoleLower = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+    const canToggleLive = !isPersonaReadOnly && Boolean(
+      actor.isSuperAdmin || actor.isFounderViewer || actor.isGeneralAccountant
+      || actorRoleLower === 'super_admin' || actorRoleLower === 'admin' || actorRoleLower === 'founder'
+    );
+    if (canToggleLive && ctx?.client) {
+      const liveCfg = ctx?.bootstrap?.config || {};
+      const curEnv = String(liveCfg.activeDataEnv || 'pilot').toLowerCase();
+      const curGmailMode = String(status?.gmailSendMode || liveCfg.gmailSendMode || 'preview_only').toLowerCase();
+      const liveCtrl = doc.createElement('div');
+      liveCtrl.setAttribute('data-ops-soft-launch-live-box', 'true');
+      liveCtrl.style.cssText = 'margin-top:12px;padding:12px;border-radius:10px;background:#FFFBEB;border:1px solid #FCD34D;display:flex;flex-direction:column;gap:8px;';
+      const liveTitle = doc.createElement('div');
+      liveTitle.style.cssText = 'font-size:13px;font-weight:700;color:#92400E;';
+      liveTitle.textContent = curEnv === 'live' && curGmailMode === 'live'
+        ? 'Chế độ LIVE đang BẬT (Kỳ kế toán thật bắt đầu từ 01/01/2027 — đơn test trước 01/01/2027 xóa được)'
+        : 'Chuyển sang chế độ LIVE chạy thử trước kỳ kế toán 01/01/2027';
+      const liveDesc = doc.createElement('div');
+      liveDesc.className = 'ops-gmail-guide-muted';
+      liveDesc.textContent = 'Tắt Pilot để chạy thật toàn bộ (Gmail gửi thật, Tingee QR, Đồng bộ Sheet); mọi đơn & dữ liệu test trước 01/01/2027 đều xóa được và dọn sạch 1 chạm vào ngày 01/01/2027 (giữ nguyên 100% NCC, Bảng giá & Kết nối).';
+      const liveBtnRow = doc.createElement('div');
+      liveBtnRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+      if ((curEnv !== 'live' || curGmailMode !== 'live') && typeof ctx.client.enableSoftLaunchLive === 'function') {
+        const goLiveBtn = doc.createElement('button');
+        goLiveBtn.type = 'button';
+        goLiveBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+        goLiveBtn.setAttribute('data-action', 'enable-soft-launch-live');
+        goLiveBtn.textContent = 'Bật chế độ LIVE ngay (tắt Pilot)';
+        goLiveBtn.addEventListener('click', async () => {
+          goLiveBtn.disabled = true;
+          goLiveBtn.textContent = 'Đang chuyển sang LIVE...';
+          try {
+            const res = await ctx.client.enableSoftLaunchLive({ liveAccountingStartDate: '2027-01-01', gmailSendMode: 'live' });
+            showFeedback('blue', res?.message || 'Đã bật chế độ LIVE thành công.');
+            ctx.onToast?.('Đã bật chế độ LIVE (Gmail gửi thật).', 'success');
+            const refreshFn = ctx.onRefreshBootstrap || ctx.refreshBootstrap;
+            if (typeof refreshFn === 'function') await refreshFn();
+            await loadAcceptanceCenter(true);
+          } catch (err) {
+            showFeedback('red', err?.message || 'Không thể chuyển sang chế độ LIVE.');
+            goLiveBtn.disabled = false;
+            goLiveBtn.textContent = 'Bật chế độ LIVE ngay (tắt Pilot)';
+          }
+        });
+        liveBtnRow.appendChild(goLiveBtn);
+      }
+      if (typeof ctx.client.resetPre2027TestData === 'function') {
+        const resetBtn = doc.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        resetBtn.setAttribute('data-action', 'reset-pre2027-test-data');
+        resetBtn.textContent = 'Dọn sạch dữ liệu test trước 01/01/2027';
+        resetBtn.addEventListener('click', async () => {
+          const phrase = win?.prompt?.('Nhập chính xác "RESET 2027" để dọn sạch toàn bộ đơn/phiếu test tạo trước 01/01/2027 và đưa bộ đếm Live về số 1 (giữ nguyên 100% NCC, Bảng giá & Kết nối):', '');
+          if (String(phrase || '').trim().toUpperCase() !== 'RESET 2027') return;
+          resetBtn.disabled = true;
+          resetBtn.textContent = 'Đang dọn dữ liệu test...';
+          try {
+            const res = await ctx.client.resetPre2027TestData({ cutoffDate: '2027-01-01', confirmPhrase: 'RESET 2027' });
+            showFeedback('blue', res?.message || 'Đã dọn sạch dữ liệu test trước 01/01/2027.');
+            ctx.onToast?.(res?.message || 'Đã dọn sạch dữ liệu test.', 'success');
+          } catch (err) {
+            showFeedback('red', err?.message || 'Không thể dọn dữ liệu test.');
+          } finally {
+            resetBtn.disabled = false;
+            resetBtn.textContent = 'Dọn sạch dữ liệu test trước 01/01/2027';
+          }
+        });
+        liveBtnRow.appendChild(resetBtn);
+      }
+      liveCtrl.append(liveTitle, liveDesc, liveBtnRow);
+      statusBody.appendChild(liveCtrl);
     }
   }
 
@@ -1118,6 +1246,17 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
   opsGuideGrid.className = 'ops-gmail-guide-compare';
 
   const PLAYBOOK_CARDS = [
+    {
+      key: 'send-email-from-web',
+      badge: 'GỬI MAIL TỪ WEB',
+      title: 'Hướng dẫn 3 cách gửi email trực tiếp từ trang web bằng @timestravel.vn',
+      points: [
+        'Điều kiện 1 lần duy nhất: Đã kết nối hộp thư công ty @timestravel.vn ở mục 1 phía trên (chế độ Google Workspace Internal 0đ, dùng vĩnh viễn) và hệ thống đang bật LIVE (gmailSendMode = live).',
+        'Cách 1 — Gửi booking cho Nhà cung cấp (NCC): Vào Tạo nhanh hoặc Chi tiết đơn hàng -> bấm "Gửi email" -> chọn Tab "Gửi NCC" -> kiểm tra email To (tự điền từ 328 NCC đã xác minh), hệ thống tự động CC 3 địa chỉ nội bộ + gắn chữ ký riêng -> bấm "Gửi email".',
+        'Cách 2 — Gửi xác nhận & VietQR cho Khách hàng: Trong màn xem trước email của đơn hàng -> chuyển sang Tab "Gửi khách" -> tích bật đính kèm VietQR (nếu cần) -> nhập email khách -> bấm "Gửi cho khách" (chỉ CC Founder, không CC NCC).',
+        'Cách 3 — Gửi thử nhanh kiểm tra hộp thư: Dùng ngay ô "Gửi thử email thật ngay từ hộp thư @timestravel.vn" ở mục 1 phía trên -> nhập email nhận & nội dung -> bấm "Gửi email thật từ web". Mọi thư gửi đi đều lưu trong mục Đã gửi của Gmail công ty.'
+      ]
+    },
     {
       key: 'zalo-otp',
       badge: 'ZALO OA · ZNS OTP',

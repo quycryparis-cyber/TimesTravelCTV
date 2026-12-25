@@ -2164,20 +2164,32 @@ export async function openOpsWorkspace({
     const cfg = bootstrapData?.config || {};
     const env = String(cfg.activeDataEnv || 'pilot').toLowerCase();
     const gmailMode = String(cfg.gmailSendMode || 'preview_only').toLowerCase();
+    const accountingStart = String(cfg.liveAccountingStartDate || '2027-01-01').slice(0, 10);
+    const vnTodayIso = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+    const isPre2027LiveSoftLaunch = env === 'live' && gmailMode === 'live' && /^\d{4}-\d{2}-\d{2}$/.test(accountingStart) && vnTodayIso < accountingStart;
 
-    if (env === 'pilot' || gmailMode !== 'live') {
+    if (env === 'pilot' || gmailMode !== 'live' || isPre2027LiveSoftLaunch) {
       pilotBanner.hidden = false;
       pilotBanner.setAttribute('data-ops-pilot-e2e-banner', env === 'pilot' ? 'true' : 'false');
       pilotBanner.innerHTML = '';
       const badge = doc.createElement('span');
       badge.className = 'ops-pilot-badge';
-      badge.textContent = env === 'pilot'
-        ? (gmailMode === 'pilot_allowlist' ? 'PILOT \u00b7 GỬI THỬ ALLOWLIST' : 'PILOT \u00b7 CHẠY THỬ A\u2013Z')
-        : 'LIVE \u00b7 XEM TRƯỚC EMAIL';
+      if (isPre2027LiveSoftLaunch) {
+        badge.style.background = '#ECFDF5';
+        badge.style.color = '#065F46';
+        badge.style.borderColor = '#6EE7B7';
+        badge.textContent = 'LIVE \u00b7 CHẠY THỬ TRƯỚC 01/01/2027';
+      } else {
+        badge.textContent = env === 'pilot'
+          ? (gmailMode === 'pilot_allowlist' ? 'PILOT \u00b7 GỬI THỬ ALLOWLIST' : 'PILOT \u00b7 CHẠY THỬ A\u2013Z')
+          : 'LIVE \u00b7 XEM TRƯỚC EMAIL';
+      }
       const msg = doc.createElement('span');
-      msg.textContent = env === 'pilot'
-        ? 'Môi trường Pilot đang bật chạy thử A\u2013Z \u2014 Sales tạo đơn/gửi thư mô phỏng & Kế toán tự nhập dữ liệu mẫu độc lập với Live'
-        : 'Chưa bật gửi Gmail thật \u2014 nút Gửi email chỉ lưu bản nháp kiểm thử.';
+      msg.textContent = isPre2027LiveSoftLaunch
+        ? 'Hệ thống đã bật LIVE thật (Gmail, Tingee QR, Đồng bộ Sheet) — các đơn test trước 01/01/2027 được phép xóa và dọn sạch 1 chạm khi sang kỳ kế toán 01/01/2027.'
+        : (env === 'pilot'
+          ? 'Môi trường Pilot đang bật chạy thử A\u2013Z \u2014 Sales tạo đơn/gửi thư mô phỏng & Kế toán tự nhập dữ liệu mẫu độc lập với Live'
+          : 'Chưa bật gửi Gmail thật \u2014 nút Gửi email chỉ lưu bản nháp kiểm thử.');
       pilotBanner.append(badge, msg);
     } else {
       pilotBanner.hidden = true;

@@ -3637,6 +3637,202 @@ async function handleExecuteTestDataCleanup(env, saToken, actor, body, fetcher, 
   }, 200, corsHeaders);
 }
 
+const PRE_2027_RESET_COLLECTIONS = Object.freeze([
+  OPS_COLLECTIONS.ORDERS,
+  OPS_COLLECTIONS.ORDER_ITEMS,
+  OPS_COLLECTIONS.VOUCHERS_CASH,
+  OPS_COLLECTIONS.BANK_TRANSACTIONS,
+  OPS_COLLECTIONS.PAYMENT_ALLOCATIONS,
+  OPS_COLLECTIONS.INVOICE_REQUESTS,
+  OPS_COLLECTIONS.COMMISSIONS,
+  OPS_COLLECTIONS.ORDER_COMMENTS,
+  OPS_COLLECTIONS.NOTIFICATIONS,
+  OPS_COLLECTIONS.ORDER_INDEX,
+  OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE,
+  OPS_COLLECTIONS.PILOT_SHEET_MIRRORS,
+  OPS_COLLECTIONS.SALES_POINTS_LEDGER,
+  OPS_COLLECTIONS.SALES_POINTS_SUMMARY,
+  OPS_COLLECTIONS.SALES_POINTS_PAYOUTS,
+  OPS_COLLECTIONS.ALLOTMENT_SPLITS,
+  OPS_COLLECTIONS.ALLOTMENT_NIGHTS,
+  OPS_COLLECTIONS.ALLOTMENT_EVENTS,
+  OPS_COLLECTIONS.QR_WEBHOOK_EVENTS,
+  'portal_orders',
+  OPS_COLLECTIONS.CTV_VOUCHERS,
+  OPS_COLLECTIONS.VOUCHER_HOLDS
+]);
+
+function canManageSoftLaunchLive(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isPersonaReadOnly === true || actor.pilotPersonaActive) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isGeneralAccountant === true
+    || role === 'super_admin'
+    || role === 'admin'
+    || role === 'founder'
+  );
+}
+
+async function handleEnableSoftLaunchLive(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+  if (!canManageSoftLaunchLive(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'SOFT_LAUNCH_LIVE_FORBIDDEN', message: 'Chỉ Quản trị viên / Founder mới có quyền bật chế độ LIVE chạy thử trước kỳ kế toán 01/01/2027.' },
+      403,
+      corsHeaders
+    );
+  }
+  const accountingStartDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.liveAccountingStartDate || '').trim())
+    ? String(body.liveAccountingStartDate).trim()
+    : '2027-01-01';
+  const gmailMode = body?.gmailSendMode === 'preview_only' ? 'preview_only' : 'live';
+  const nowIso = new Date().toISOString();
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    const cfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default');
+    const snapMap = await tx.batchGet([cfgName]);
+    const existing = snapMap.get(cfgName)?.data || {};
+
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', {
+      ...existing,
+      activeDataEnv: 'live',
+      counterMode: 'live_locked',
+      gmailSendMode: gmailMode,
+      liveAccountingStartDate: accountingStartDate,
+      softLaunchLiveEnabledAt: nowIso,
+      softLaunchLiveEnabledBy: actor.email,
+      goLiveVerifiedAt: existing.goLiveVerifiedAt || nowIso,
+      goLivePromotedBy: existing.goLivePromotedBy || actor.email,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'enable_soft_launch_live',
+      entityType: 'system_config',
+      entityId: 'default',
+      dataEnv: 'live',
+      detail: { activeDataEnv: 'live', gmailSendMode: gmailMode, liveAccountingStartDate: accountingStartDate }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    activeDataEnv: 'live',
+    gmailSendMode: gmailMode,
+    counterMode: 'live_locked',
+    liveAccountingStartDate: accountingStartDate,
+    softLaunchLiveEnabledAt: nowIso,
+    message: `Đã bật chế độ LIVE (Gmail gửi thật = ${gmailMode}). Mọi đơn/dữ liệu test trước ${accountingStartDate} đều có thể xóa và dọn sạch 1 chạm khi bước sang kỳ kế toán ${accountingStartDate}.`
+  }, 200, corsHeaders);
+}
+
+async function handleResetPre2027TestData(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+  if (!canManageSoftLaunchLive(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'RESET_PRE2027_FORBIDDEN', message: 'Chỉ Quản trị viên / Founder mới được dọn sạch dữ liệu test trước kỳ kế toán 01/01/2027.' },
+      403,
+      corsHeaders
+    );
+  }
+  const cutoffDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.cutoffDate || '').trim())
+    ? String(body.cutoffDate).trim()
+    : '2027-01-01';
+  const dryRun = body?.dryRun === true;
+  if (!dryRun && String(body?.confirmPhrase || '').trim().toUpperCase() !== 'RESET 2027') {
+    return jsonResponse(
+      { ok: false, error: 'CONFIRM_PHRASE_REQUIRED', message: 'Vui lòng nhập chính xác cụm từ xác nhận "RESET 2027" để dọn sạch dữ liệu test trước 01/01/2027.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const targets = [];
+  const countsByCollection = {};
+  for (const col of PRE_2027_RESET_COLLECTIONS) {
+    const docs = await fsDrainCollection(env, saToken, col, { pageSize: 200, maxDocs: 400, maxPages: 2 }, fetcher).catch(() => []);
+    for (const row of docs) {
+      if (isHardProtectedTarget(col, row.id)) continue;
+      const d = row.data || {};
+      const envStr = String(d.dataEnv || '').trim().toLowerCase();
+      const docDate = String(d.bookedDate || d.voucherDate || d.txDate || d.createdAt || d.updatedAt || '').slice(0, 10);
+      const isIndexShard = col === OPS_COLLECTIONS.ORDER_INDEX;
+      const isBeforeCutoff = Boolean(docDate && /^\d{4}-\d{2}-\d{2}$/.test(docDate) && docDate < cutoffDate);
+      if (envStr === 'pilot' || d.isTest === true || isBeforeCutoff || isIndexShard) {
+        targets.push({ collection: col, docId: row.id });
+        countsByCollection[col] = (countsByCollection[col] || 0) + 1;
+      }
+    }
+  }
+
+  if (dryRun) {
+    return jsonResponse({
+      ok: true,
+      dryRun: true,
+      cutoffDate,
+      totalEligibleDocs: targets.length,
+      countsByCollection,
+      protectedIntact: ['ops_suppliers (336 NCC)', 'ops_mail_credentials', 'portal_admins', 'ops_staff_profiles', 'portal_public (Bảng giá/Catalog)', 'ops_system_config', 'ops_audit_logs']
+    }, 200, corsHeaders);
+  }
+
+  const nowIso = new Date().toISOString();
+  const batchSize = 200;
+  let deletedCount = 0;
+  for (let i = 0; i < targets.length; i += batchSize) {
+    const slice = targets.slice(i, i + batchSize);
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const item of slice) {
+        tx.delete(item.collection, item.docId);
+      }
+    }, { fetcher });
+    deletedCount += slice.length;
+  }
+
+  const resetPrefixes = ['TIMESBK', 'TIMESDVL', 'TIMESTD', 'PT', 'PC', 'GD', 'PTC'];
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    for (const prefix of resetPrefixes) {
+      const counterId = `live_${prefix}`;
+      tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+        counterId,
+        dataEnv: 'live',
+        prefix,
+        startNumber: 1,
+        currentSeq: 0,
+        isLockedByAccountant: true,
+        resetForAccountingStartDate: cutoffDate,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      });
+    }
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'reset_pre_2027_test_data',
+      entityType: 'system_config',
+      entityId: 'default',
+      dataEnv: 'live',
+      detail: { cutoffDate, deletedCount, countsByCollection, resetPrefixes }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dryRun: false,
+    cutoffDate,
+    deletedCount,
+    countsByCollection,
+    resetPrefixes,
+    message: `Đã dọn sạch ${deletedCount} bản ghi test trước ngày ${cutoffDate} và đưa bộ đếm Live về số 1. Danh mục NCC, Bảng giá, Nhân sự & kết nối Gmail/Zalo/Tingee được bảo toàn 100%.`
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -3698,6 +3894,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'golive_status') {
       return await handleGoLiveStatus(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'enable_soft_launch_live') {
+      return await handleEnableSoftLaunchLive(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'reset_pre_2027_test_data') {
+      return await handleResetPre2027TestData(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'promote_pilot_to_live') {
       return await handlePromotePilotToLive(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

@@ -201,7 +201,7 @@ export function extractRoomTypesFromHotelObject(hotelObj) {
   const pushRoom = (name) => {
     const clean = String(name || '').replace(/\s+/g, ' ').trim();
     if (!clean || clean.length < 2) return;
-    if (/^(hạng phòng|loại phòng|room type|ghi chú|note|chính sách|phụ thu|tổng|stt)$/i.test(clean)) return;
+    if (/^(hạng phòng|loại phòng|room type|ghi chú|note|chính sách|phụ thu|tổng|stt|mô tả|mo ta|đêm noel|dem noel|năm mới|nam moi|gala|trẻ em|tre em|giường phụ|giuong phu|extra bed|bao gồm|bao gom|không bao gồm|khong bao gom|lưu ý|luu y|điều kiện|dieu kien|quy định|quy dinh)(\b|\s|\(|:|-|$)/i.test(clean)) return;
     const key = normRoomDedupKey(clean);
     if (seen.has(key)) return;
     seen.add(key);
@@ -1009,6 +1009,14 @@ export class OpsClient {
   sendTestSignatureEmail(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-email', { method: 'POST', body: { action: 'send_test_signature_email', ...p } });
+  }
+  enableSoftLaunchLive(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-config', { method: 'POST', body: { action: 'enable_soft_launch_live', ...p } });
+  }
+  resetPre2027TestData(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-config', { method: 'POST', body: { action: 'reset_pre_2027_test_data', ...p } });
   }
 
   // v6.8.42 (Đợt 2/4 — Quick CODE M10, Withdraw Cancel M11, Clear Bell M16G, Gmail Connect Guide & Email NCC Sync M18B)
