@@ -288,8 +288,8 @@ export function detectOfficeSectionHeader(rowOrObj) {
       .toUpperCase()
       .replace(/\s+/g, ' ')
       .trim();
-    if (/^(VP|VAN\s*PHONG|CHI\s*NHANH|TRU\s*SO)(\b|\s|:|-)/.test(folded)) {
-      const code = formatCanonicalBranchCode(text);
+    if (/^(VP|VAN\s*PHONG|CHI\s*NHANH|TRU\s*SO|LAM\s*ONLINE|ONLINE)(\b|\s|:|-|$)/.test(folded)) {
+      const code = formatCanonicalBranchCode(folded.includes('ONLINE') ? 'ONLINE' : text);
       if (code) {
         return {
           branchCode: code,

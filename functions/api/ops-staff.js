@@ -77,7 +77,7 @@ const SHEETS_READ_SCOPES = ['https://www.googleapis.com/auth/spreadsheets.readon
 export function parseStaffSheetWithOfficeSections(rows = []) {
   const list = Array.isArray(rows) ? rows : [];
   let currentOffice = null;
-  let colIdx = { stt: 0, name: 1, title: 2, phone: 3, companyEmail: 5, gmail: 6, address: 8 };
+  let colIdx = { stt: 0, name: 1, branchCol: -1, title: 2, phone: 3, companyEmail: 5, gmail: 6, address: 8 };
   const parsed = [];
 
   for (let i = 0; i < list.length; i += 1) {
@@ -92,12 +92,13 @@ export function parseStaffSheetWithOfficeSections(rows = []) {
         return idx >= 0 ? idx : fb;
       };
       colIdx = {
-        stt: findH(/^stt$/, 0),
+        stt: findH(/^stt$|^ma\s*nv$/, 0),
         name: findH(/ho\s*va\s*ten|ho\s*ten/, 1),
+        branchCol: foldedCells.findIndex((c) => /^van\s*phong$|^chi\s*nhanh$|^khu\s*vuc$/.test(c)),
         title: findH(/chuc\s*vu|vi\s*tri/, 2),
         phone: findH(/^sdt$|so\s*dien\s*thoai/, 3),
         companyEmail: findH(/email\s*cong\s*ty|work\s*email/, 5),
-        gmail: findH(/^gmail$|email\s*ca\s*nhan/, 6),
+        gmail: findH(/^gmail$|email\s*ca\s*nhan|email\s*ho\s*tro/, 6),
         address: findH(/dia\s*chi|address/, 8)
       };
       continue;
@@ -121,8 +122,12 @@ export function parseStaffSheetWithOfficeSections(rows = []) {
     ));
     const companyEmail = emails.find((e) => isTimesCompanyDomainEmail(e)) || '';
     const primaryEmail = companyEmail || emails[0] || '';
-    const branchCode = currentOffice?.branchCode || '';
-    const branchLabel = currentOffice?.branchLabel || '';
+    const explicitBranchRaw = (typeof colIdx.branchCol === 'number' && colIdx.branchCol >= 0)
+      ? sanitizeOpsText(row[colIdx.branchCol] ?? '', 60)
+      : '';
+    const explicitBranchCode = explicitBranchRaw ? formatCanonicalBranchCode(explicitBranchRaw) : '';
+    const branchCode = currentOffice?.branchCode || explicitBranchCode || '';
+    const branchLabel = currentOffice?.branchLabel || (explicitBranchCode ? formatBranchDisplayLabel(explicitBranchCode) : '') || '';
 
     parsed.push({
       rowNumber: i + 1,
@@ -3056,7 +3061,9 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
   }
   const metaJson = await metaRes.json();
   const sheets = Array.isArray(metaJson?.sheets) ? metaJson.sheets : [];
-  const preferredTab = sheets.find((s) => /nhan\s*su|thong\s*tin\s*lien\s*he|danh\s*sach/i.test(foldVi(s?.properties?.title || '')))
+  const preferredTab = sheets.find((s) => /^thong\s*tin(\s*lien\s*he)?$/i.test(foldVi(s?.properties?.title || '')))
+    || sheets.find((s) => Number(s?.properties?.sheetId) === 0)
+    || sheets.find((s) => /nhan\s*su|danh\s*sach/i.test(foldVi(s?.properties?.title || '')))
     || sheets[0];
   const tabTitle = String(body?.tabName || preferredTab?.properties?.title || '').trim();
   if (!tabTitle) {
