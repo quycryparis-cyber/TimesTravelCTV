@@ -1411,23 +1411,33 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     ? 'invoice_period'
     : (initialRoleKey === V696_DASHBOARD_ROLES.ACCOUNTANT_PAYMENT ? 'payment_due' : 'booked_date');
 
+  const initialPeriod = String(params.period || 'this_month');
+  const initialSubPeriod = (initialPeriod === 'this_month' || initialPeriod === 'last_month' || initialPeriod === 'this_year')
+    ? initialPeriod
+    : 'this_month';
+  const initialYm = /^\d{4}-\d{2}$/.test(String(params.ym || '')) ? String(params.ym) : todayInfo.ym;
+  const initialCalYm = /^\d{4}-\d{2}$/.test(String(params.calendarYm || '')) ? String(params.calendarYm) : initialYm;
+
   const state = {
     roleKey: initialRoleKey,
     dateMode: String(params.dateMode || defaultDateMode),
-    period: String(params.period || 'this_month'),
+    period: initialPeriod,
     fromIso: String(params.fromIso || params.dateFrom || `${todayInfo.ym}-01`),
     toIso: String(params.toIso || params.dateTo || todayInfo.iso),
-    ym: /^\d{4}-\d{2}$/.test(String(params.ym || '')) ? String(params.ym) : todayInfo.ym,
+    ym: initialYm,
+    resolvedYm: initialYm,
+    calendarYm: initialCalYm,
+    calendarPinned: /^\d{4}-\d{2}$/.test(String(params.calendarYm || '')),
     branch: canViewAllBranches
       ? String(params.branch || '')
       : normalizeBranchCode(params.branch || actor.branchCode || ''),
     fundSource: String(params.fundSource || params.fundAccountGroup || ''),
     status: String(params.status || ''),
-    trendRange: String(params.trendRange || 'this_year'),
+    trendRange: String(params.trendRange || (initialPeriod === 'last_month' || initialPeriod === 'this_month' ? initialPeriod : 'this_year')),
     topSalesSort: String(params.topSalesSort || 'profit'),
     topCustomersSort: String(params.topCustomersSort || 'revenue'),
-    cashflowPeriod: String(params.cashflowPeriod || 'this_month'),
-    salesRankPeriod: String(params.salesRankPeriod || 'this_month')
+    cashflowPeriod: String(params.cashflowPeriod || initialSubPeriod),
+    salesRankPeriod: String(params.salesRankPeriod || initialSubPeriod)
   };
 
   let destroyed = false;
@@ -1463,6 +1473,9 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
       topSalesSort: state.topSalesSort,
       topCustomersSort: state.topCustomersSort
     };
+    if (state.calendarPinned && /^\d{4}-\d{2}$/.test(String(state.calendarYm || ''))) {
+      out.calendarYm = state.calendarYm;
+    }
     if (state.period === 'custom') {
       out.fromIso = state.fromIso;
       out.toIso = state.toIso;
@@ -1470,6 +1483,18 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
       out.dateTo = state.toIso;
     }
     return out;
+  }
+
+  function applyTopPeriodChange(v) {
+    state.period = v;
+    state.calendarPinned = false;
+    if (v === 'this_month' || v === 'last_month' || v === 'this_year') {
+      state.trendRange = v;
+      state.cashflowPeriod = v;
+      state.salesRankPeriod = v;
+    }
+    if (v === 'custom') render();
+    else loadAll();
   }
 
   function destroyPeriodPicker() {
@@ -1526,8 +1551,22 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
       if (destroyed || mySeq !== loadSeq) return;
       data = res && typeof res === 'object' ? res : {};
       state.roleKey = resolveV696DashboardRoleKey(actor, data.roleKey || '');
-      if (data.ym && /^\d{4}-\d{2}$/.test(String(data.ym)) && !isManualRefresh && !params.ym) {
-        state.ym = String(data.ym);
+      const respYm = String(data.filters?.ym || data.ym || '').trim();
+      if (/^\d{4}-\d{2}$/.test(respYm)) {
+        state.resolvedYm = respYm;
+        if (!isManualRefresh && !params.ym && state.period === 'this_month') {
+          state.ym = respYm;
+        }
+      }
+      const respCalYm = String(
+        data.serviceCalendar?.ym
+        || data.departureCalendar?.ym
+        || data.filters?.calendarYm
+        || respYm
+        || ''
+      ).trim();
+      if (/^\d{4}-\d{2}$/.test(respCalYm)) {
+        state.calendarYm = respCalYm;
       }
       root.setAttribute('data-role-key', state.roleKey);
       lastUpdatedMs = Date.now();
@@ -1689,7 +1728,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
   }
 
   function renderCalendarSection({ title, calendarObj, caption, scopeMine = false }) {
-    const { ym, map } = normalizeCalendarDaysMap(calendarObj, state.ym);
+    const { ym, map } = normalizeCalendarDaysMap(calendarObj, state.calendarYm || state.resolvedYm || state.ym);
     const gridData = buildMonthCalendarGrid(ym);
     const sec = el(doc, 'section', 'ops-r696-section');
     sec.setAttribute('data-v696-calendar', scopeMine ? 'sales_departure' : 'service_calendar');
@@ -1709,7 +1748,8 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     prevBtn.setAttribute('aria-label', 'Tháng trước');
     prevBtn.setAttribute('data-cal-nav', 'prev');
     prevBtn.addEventListener('click', () => {
-      state.ym = shiftYm(gridData.ym, -1);
+      state.calendarYm = shiftYm(gridData.ym, -1);
+      state.calendarPinned = true;
       loadAll();
     });
 
@@ -1717,7 +1757,8 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     todayBtn.type = 'button';
     todayBtn.setAttribute('data-cal-nav', 'today');
     todayBtn.addEventListener('click', () => {
-      state.ym = getVnTodayInfo().ym;
+      state.calendarYm = getVnTodayInfo().ym;
+      state.calendarPinned = true;
       loadAll();
     });
 
@@ -1726,7 +1767,8 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     nextBtn.setAttribute('aria-label', 'Tháng sau');
     nextBtn.setAttribute('data-cal-nav', 'next');
     nextBtn.addEventListener('click', () => {
-      state.ym = shiftYm(gridData.ym, 1);
+      state.calendarYm = shiftYm(gridData.ym, 1);
+      state.calendarPinned = true;
       loadAll();
     });
 
@@ -1834,11 +1876,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
         'Kỳ thống kê',
         'period',
         {
-          onChange: (v) => {
-            state.period = v;
-            if (v === 'custom') render();
-            else loadAll();
-          }
+          onChange: (v) => applyTopPeriodChange(v)
         }
       ),
       makeSelect(
@@ -1942,6 +1980,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     tSel.addEventListener('change', () => {
       state.trendRange = tSel.value;
       state.period = tSel.value;
+      state.calendarPinned = false;
       loadAll();
     });
     tHead.appendChild(tSel);
@@ -1958,7 +1997,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     trendCard.appendChild(legend);
 
     const chartScroll = el(doc, 'div', 'ops-r696-chart-scroll');
-    const yearNum = Number(String(state.ym || todayInfo.ym).slice(0, 4)) || todayInfo.year;
+    const yearNum = Number(String(state.resolvedYm || state.ym || todayInfo.ym).slice(0, 4)) || todayInfo.year;
     chartScroll.appendChild(renderFounderTrendSvgChart(doc, data?.monthlyTrend || [], {
       onMonthClick: (pt) => {
         const clickedYm = `${yearNum}-${String(pt.month).padStart(2, '0')}`;
@@ -2222,11 +2261,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
         'Kỳ thống kê',
         'period',
         {
-          onChange: (v) => {
-            state.period = v;
-            if (v === 'custom') render();
-            else loadAll();
-          }
+          onChange: (v) => applyTopPeriodChange(v)
         }
       ),
       makeSelect(
@@ -2406,11 +2441,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
         'Kỳ thống kê',
         'period',
         {
-          onChange: (v) => {
-            state.period = v;
-            if (v === 'custom') render();
-            else loadAll();
-          }
+          onChange: (v) => applyTopPeriodChange(v)
         }
       ),
       makeSelect(
@@ -2718,6 +2749,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     cfSel.addEventListener('change', () => {
       state.cashflowPeriod = cfSel.value;
       state.period = cfSel.value;
+      state.calendarPinned = false;
       loadAll();
     });
     cfHead.appendChild(cfSel);
@@ -2860,11 +2892,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
         'Kỳ thống kê',
         'period',
         {
-          onChange: (v) => {
-            state.period = v;
-            if (v === 'custom') render();
-            else loadAll();
-          }
+          onChange: (v) => applyTopPeriodChange(v)
         }
       )
     );
@@ -2987,6 +3015,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     rkSel.addEventListener('change', () => {
       state.salesRankPeriod = rkSel.value;
       state.period = rkSel.value;
+      state.calendarPinned = false;
       loadAll();
     });
     rkHead.appendChild(rkSel);

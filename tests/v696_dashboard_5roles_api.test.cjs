@@ -1586,8 +1586,209 @@ test('v6.9.6 [TC07] Legacy 3-role 403 guards preserved + Zero Unicode Emoji / Ze
     path.join('functions', 'api', 'ops-reports.js'),
     path.join('tests', 'v696_dashboard_5roles_api.test.cjs')
   ]) {
-    const src = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
-    assert.equal(emojiRe.test(src), false, `Zero Unicode Emoji required in ${relPath}`);
-    assert.equal(cdnRe.test(src), false, `Zero External CDN required in ${relPath}`);
+    if (relPath) {
+      const src = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
+      assert.equal(emojiRe.test(src), false, `Zero Unicode Emoji required in ${relPath}`);
+      assert.equal(cdnRe.test(src), false, `Zero External CDN required in ${relPath}`);
+    }
   }
+});
+
+test('v6.9.6 [TC08] Verifier QA Round 1 regressions: NV006 tax status filters, NV007 cashflow period under payment_due & SUPPLIER_FUND_OFFSET filter', async () => {
+  const edgeAuth = await importEsm('functions', '_lib', 'edgeAuth.js');
+  const opsSchema = await importEsm('functions', '_lib', 'opsSchema.js');
+  const repMod = await importEsm('functions', 'api', 'ops-reports.js');
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  const { pem, pubJwk, kid } = SHARED_RSA;
+  const plat = makeTrackedMockPlatform(edgeAuth, pubJwk);
+  const env = makeEnv(pem);
+  const jwts = await seedAllRoleActors(plat, pem, kid);
+
+  // Seed orders across 2 months + SUPPLIER_FUND_OFFSET + company bank un-invoiced
+  seedOrderIndex(plat, opsSchema, 'pilot', [
+    {
+      orderCode: 'TIMESBK_QA1',
+      status: 'confirmed',
+      bookedDate: '2026-12-10',
+      checkIn: '2026-12-20',
+      codDueDate: '2026-12-20',
+      branchCode: 'VPĐN',
+      fundAccountGroup: 'COMPANY_BANK',
+      hasCompanyBankReceipt: true,
+      totalReceivable: 100000000,
+      actualReceived: 100000000,
+      totalPayable: 80000000,
+      actualPaid: 0,
+      netMissingCount: 0
+    },
+    {
+      orderCode: 'TIMESBK_QA2',
+      status: 'confirmed',
+      bookedDate: '2026-12-12',
+      checkIn: '2026-12-22',
+      branchCode: 'VPĐN',
+      fundAccountGroup: 'COMPANY_BANK',
+      hasCompanyBankReceipt: true,
+      totalReceivable: 50000000,
+      actualReceived: 50000000,
+      totalPayable: 40000000,
+      actualPaid: 40000000,
+      netMissingCount: 0
+    },
+    {
+      orderCode: 'TIMESBK_QA3_UNINV',
+      status: 'confirmed',
+      bookedDate: '2026-12-14',
+      checkIn: '2026-12-24',
+      branchCode: 'HQ',
+      fundAccountGroup: 'COMPANY_BANK',
+      hasCompanyBankReceipt: true,
+      totalReceivable: 30000000,
+      actualReceived: 30000000,
+      totalPayable: 25000000,
+      actualPaid: 25000000,
+      netMissingCount: 0
+    },
+    {
+      orderCode: 'TIMESBK_QA4_OFFSET',
+      status: 'confirmed',
+      bookedDate: '2026-12-15',
+      checkIn: '2026-12-25',
+      branchCode: 'HQ',
+      fundAccountGroup: 'SUPPLIER_FUND_OFFSET',
+      totalReceivable: 88777000,
+      actualReceived: 88777000,
+      totalPayable: 70000000,
+      actualPaid: 70000000,
+      netMissingCount: 0
+    }
+  ]);
+
+  // Seed NV006 invoice requests: 1 requested (missing fields + needsDocCheck), 1 verified (complete fields + needsDocCheck), 1 issued (complete + verified_gdt)
+  plat.setDoc('ops_invoice_requests/INV_QA1', {
+    requestId: 'INV_QA1',
+    dataEnv: 'pilot',
+    orderCode: 'TIMESBK_QA1',
+    branchCode: 'VPĐN',
+    status: 'requested',
+    requestedAt: '2026-12-11T08:00:00+07:00',
+    taxCode: '',
+    companyName: '',
+    requiresSupplierInvoice: true,
+    inputInvoiceStatus: 'missing'
+  });
+  plat.setDoc('ops_invoice_requests/INV_QA2', {
+    requestId: 'INV_QA2',
+    dataEnv: 'pilot',
+    orderCode: 'TIMESBK_QA2',
+    branchCode: 'VPĐN',
+    status: 'verified',
+    requestedAt: '2026-12-13T08:00:00+07:00',
+    taxCode: '0401234567',
+    companyName: 'Cong ty QA2',
+    companyAddress: 'Da Nang',
+    buyerEmail: 'qa2@example.com',
+    verificationStatus: 'pending_gdt',
+    inputInvoiceNumber: 'HD002'
+  });
+  plat.setDoc('ops_invoice_requests/INV_QA_ISSUED', {
+    requestId: 'INV_QA_ISSUED',
+    dataEnv: 'pilot',
+    orderCode: 'TIMESBK_QA4_OFFSET',
+    branchCode: 'HQ',
+    status: 'issued',
+    issuedDate: '2026-12-16',
+    taxCode: '0109998888',
+    companyName: 'Cong ty QA4',
+    companyAddress: 'Ha Noi',
+    buyerEmail: 'qa4@example.com',
+    verificationStatus: 'verified_gdt',
+    inputInvoiceNumber: 'HD004'
+  });
+
+  // Seed NV007 vouchers in T12 and T11 (including reconciled payment_requests)
+  plat.setDoc('ops_vouchers_cash/PT_T12', {
+    voucherNo: 'PT_T12', dataEnv: 'pilot', voucherType: 'PT', voucherDate: '2026-12-15',
+    amount: 50000000, fundAccountGroup: 'COMPANY_BANK', isVerified: true, status: 'confirmed'
+  });
+  plat.setDoc('ops_vouchers_cash/PT_T11', {
+    voucherNo: 'PT_T11', dataEnv: 'pilot', voucherType: 'PT', voucherDate: '2026-11-18',
+    amount: 20000000, fundAccountGroup: 'COMPANY_BANK', isVerified: true, status: 'confirmed'
+  });
+  plat.setDoc('ops_vouchers_cash/PR_REC_T12', {
+    requestId: 'PR_REC_T12', dataEnv: 'pilot', recordKind: 'payment_request',
+    workflowStatus: 'reconciled_on_statement', reconciledAt: '2026-12-20T10:00:00+07:00',
+    amountVnd: 11000000, fundAccountGroup: 'COMPANY_BANK'
+  });
+  plat.setDoc('ops_vouchers_cash/PR_REC_T11', {
+    requestId: 'PR_REC_T11', dataEnv: 'pilot', recordKind: 'payment_request',
+    workflowStatus: 'reconciled_on_statement', reconciledAt: '2026-11-22T10:00:00+07:00',
+    amountVnd: 7000000, fundAccountGroup: 'COMPANY_BANK'
+  });
+
+  // 1) NV006 tax status filters: missing_info, pending_doc, requested (includes verified), issued
+  const callTax = async (status) => {
+    const r = await repMod.onRequestPost({
+      request: makeReq('https://ctv.timestravel.vn/api/ops-reports', jwts.NV006, {
+        action: 'role_dashboard_v696', ym: '2026-12', period: 'this_month', status, nowMs: FIXED_NOW_MS
+      }),
+      env, fetcher: plat.fetcher
+    });
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+
+  const taxMissing = await callTax('missing_info');
+  assert.equal(taxMissing.invoiceOverview.pendingVatRequests, 1, 'missing_info keeps INV_QA1');
+  assert.equal(taxMissing.invoiceOverview.missingVatInfoOrders, 2, 'missing_info keeps INV_QA1 + un-invoiced company-bank TIMESBK_QA3_UNINV (excludes complete INV_QA2)');
+  assert.equal(taxMissing.invoiceOverview.issuedInvoices, 0, 'missing_info excludes complete issued INV_QA_ISSUED');
+
+  const taxPendingDoc = await callTax('pending_doc');
+  assert.equal(taxPendingDoc.invoiceOverview.pendingDocChecks, 2, 'pending_doc keeps INV_QA1 + INV_QA2');
+  assert.equal(taxPendingDoc.invoiceOverview.issuedInvoices, 0);
+  assert.equal(taxPendingDoc.invoiceOverview.missingVatInfoOrders, 1, 'pending_doc does NOT inject unrelated un-invoiced orders');
+
+  const taxRequested = await callTax('requested');
+  assert.equal(taxRequested.invoiceOverview.pendingVatRequests, 2, 'requested matches BOTH requested + verified');
+  assert.equal(taxRequested.invoiceOverview.issuedInvoices, 0);
+
+  const taxIssued = await callTax('issued');
+  assert.equal(taxIssued.invoiceOverview.issuedInvoices, 1);
+  assert.equal(taxIssued.invoiceOverview.pendingVatRequests, 0);
+  assert.equal(taxIssued.invoiceOverview.missingVatInfoOrders, 0);
+
+  // 2) NV007 actualCashflow strictly respects this_month vs last_month even on default dateMode='payment_due', while overdue supplierPayments stays intact
+  const callPay = async (period) => {
+    const r = await repMod.onRequestPost({
+      request: makeReq('https://ctv.timestravel.vn/api/ops-reports', jwts.NV007, {
+        action: 'role_dashboard_v696', dateMode: 'payment_due', period, ym: '2026-12', nowMs: FIXED_NOW_MS
+      }),
+      env, fetcher: plat.fetcher
+    });
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+
+  const payThisMonth = await callPay('this_month');
+  assert.equal(payThisMonth.actualCashflow.confirmedReceived, 50000000, 'T12 cashflow receives only T12 PT');
+  assert.equal(payThisMonth.actualCashflow.confirmedPaid, 11000000, 'T12 cashflow pays only T12 reconciled payment_request');
+  assert.equal(payThisMonth.supplierPayments.overdueAmount, 80000000, 'Overdue COD payable remains unclipped');
+
+  const payLastMonth = await callPay('last_month');
+  assert.equal(payLastMonth.filters.ym, '2026-11');
+  assert.equal(payLastMonth.actualCashflow.confirmedReceived, 20000000, 'T11 cashflow receives only T11 PT');
+  assert.equal(payLastMonth.actualCashflow.confirmedPaid, 7000000, 'T11 cashflow pays only T11 reconciled payment_request');
+
+  // 3) Founder fundSource='SUPPLIER_FUND_OFFSET' is preserved and filters strictly
+  const rOffset = await repMod.onRequestPost({
+    request: makeReq('https://ctv.timestravel.vn/api/ops-reports', jwts.NV002, {
+      action: 'role_dashboard_v696', ym: '2026-12', period: 'this_month', fundSource: 'SUPPLIER_FUND_OFFSET', nowMs: FIXED_NOW_MS
+    }),
+    env, fetcher: plat.fetcher
+  });
+  assert.equal(rOffset.status, 200);
+  const dOffset = await rOffset.json();
+  assert.equal(dOffset.filters.fundSource, 'SUPPLIER_FUND_OFFSET');
+  assert.equal(dOffset.financialSummary.totalReceivable, 88777000);
 });

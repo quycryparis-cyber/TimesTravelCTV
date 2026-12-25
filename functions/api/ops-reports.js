@@ -7021,6 +7021,7 @@ function normalizeV696FundSourceFilter(raw) {
   if (s === 'COMPANY_BANK' || s === 'COMPANY_ACCOUNT' || s === 'COMPANY' || s === 'TK_CONG_TY') return 'COMPANY_BANK';
   if (s === 'PL_BANK' || s === 'PL_ACCOUNT' || s === 'PL' || s === 'TK_PL') return 'PL_ACCOUNT';
   if (s === 'NTS_BANK' || s === 'NTS_ACCOUNT' || s === 'NTS' || s === 'TK_NTS') return 'NTS_ACCOUNT';
+  if (s === 'SUPPLIER_FUND_OFFSET' || s === 'SUPPLIER_OFFSET' || s === 'OFFSET' || s === 'QUY_NCC') return OPS_SUPPLIER_FUND_OFFSET_GROUP.key;
   if (s === 'OTHER_BANK' || s === 'OTHER_SOURCE' || s === 'OTHER' || s === 'CASH' || s === 'TIEN_MAT') return 'OTHER_SOURCE';
   return '';
 }
@@ -7618,12 +7619,36 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
         );
       if (!matchesV696DateRange(invDate, filters.dateFrom, filters.dateTo)) continue;
 
+      if (orderCode) invoicedOrderCodes.add(orderCode);
+
+      const hasCompleteFields = inv.fieldsComplete !== undefined
+        ? Boolean(inv.fieldsComplete)
+        : Boolean(
+          String(inv.taxCode || '').trim()
+          && String(inv.companyName || '').trim()
+          && String(inv.companyAddress || '').trim()
+          && String(inv.buyerEmail || inv.receiverEmail || '').trim()
+        );
+
+      const needsDocCheck = st === 'requested'
+        || (st === 'verified' && String(inv.verificationStatus || '').toLowerCase() !== 'verified_gdt')
+        || String(inv.docCheckStatus || '').toLowerCase() === 'pending'
+        || inv.payerMismatchWarning === true;
+
       if (filters.status) {
-        const matchPending = filters.status === 'pending' && (st === 'requested' || st === 'verified');
-        if (!matchPending && st !== filters.status) continue;
+        let statusMatched = false;
+        if (filters.status === 'missing_info') {
+          statusMatched = st !== 'rejected' && !hasCompleteFields;
+        } else if (filters.status === 'pending_doc') {
+          statusMatched = needsDocCheck;
+        } else if (filters.status === 'requested' || filters.status === 'pending') {
+          statusMatched = (st === 'requested' || st === 'verified');
+        } else {
+          statusMatched = (st === filters.status);
+        }
+        if (!statusMatched) continue;
       }
 
-      if (orderCode) invoicedOrderCodes.add(orderCode);
       const idKey = orderCode || String(inv.requestId || row.id || '');
 
       if (st === 'requested' || st === 'verified') {
@@ -7654,33 +7679,23 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
         missingSupplierInvoices += 1;
       }
 
-      const hasCompleteFields = inv.fieldsComplete !== undefined
-        ? Boolean(inv.fieldsComplete)
-        : Boolean(
-          String(inv.taxCode || '').trim()
-          && String(inv.companyName || '').trim()
-          && String(inv.companyAddress || '').trim()
-          && String(inv.buyerEmail || inv.receiverEmail || '').trim()
-        );
       if (st !== 'rejected' && !hasCompleteFields && idKey) {
         missingVatInfoOrderSet.add(idKey);
       }
 
-      const needsDocCheck = st === 'requested'
-        || (st === 'verified' && String(inv.verificationStatus || '').toLowerCase() !== 'verified_gdt')
-        || String(inv.docCheckStatus || '').toLowerCase() === 'pending'
-        || inv.payerMismatchWarning === true;
       if (needsDocCheck) {
         pendingDocChecks += 1;
       }
     }
 
     // Also include real company-bank-paid orders that still lack a VAT request (never fabricates issued/supplier invoices)
-    for (const o of scopedOrders) {
-      if (invoicedOrderCodes.has(o.orderCode)) continue;
-      if (o.hasCompanyBankReceipt === true) {
-        outputRequiredOrderSet.add(o.orderCode);
-        missingVatInfoOrderSet.add(o.orderCode);
+    if (!filters.status || filters.status === 'missing_info') {
+      for (const o of scopedOrders) {
+        if (invoicedOrderCodes.has(o.orderCode)) continue;
+        if (o.hasCompanyBankReceipt === true) {
+          outputRequiredOrderSet.add(o.orderCode);
+          missingVatInfoOrderSet.add(o.orderCode);
+        }
       }
     }
 
@@ -7769,12 +7784,15 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
           : (linkedCode ? [linkedCode] : []);
 
         if (wf === 'reconciled_on_statement' || st === 'reconciled') {
-          confirmedPaid += amt;
-          if (grpKey !== OPS_SUPPLIER_FUND_OFFSET_GROUP.key) {
-            if (grpKey === 'COMPANY_BANK') fundSources.companyBank -= amt;
-            else if (grpKey === 'PL_ACCOUNT') fundSources.plBank -= amt;
-            else if (grpKey === 'NTS_ACCOUNT') fundSources.ntsBank -= amt;
-            else fundSources.otherBank -= amt;
+          const prDate = toVnIsoDate(v.reconciledAt || v.transferredAt || v.voucherDate || v.updatedAt || v.createdAt || '');
+          if (matchesV696DateRange(prDate, filters.dateFrom, filters.dateTo)) {
+            confirmedPaid += amt;
+            if (grpKey !== OPS_SUPPLIER_FUND_OFFSET_GROUP.key) {
+              if (grpKey === 'COMPANY_BANK') fundSources.companyBank -= amt;
+              else if (grpKey === 'PL_ACCOUNT') fundSources.plBank -= amt;
+              else if (grpKey === 'NTS_ACCOUNT') fundSources.ntsBank -= amt;
+              else fundSources.otherBank -= amt;
+            }
           }
         } else if (wf === 'transferred_waiting_statement' || (st === 'transferred' && v.reconciled !== true)) {
           pendingReconcileCash += amt;
@@ -7799,7 +7817,7 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
       if (rk === 'advance_request') continue;
 
       const vDate = toVnIsoDate(v.voucherDate || v.transferredAt || v.txDate || v.createdAt || '');
-      if (filters.dateMode !== 'payment_due' && !matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
+      if (!matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
         continue;
       }
 

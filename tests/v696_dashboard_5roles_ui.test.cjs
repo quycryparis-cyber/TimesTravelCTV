@@ -749,3 +749,86 @@ test('v6.9.6 [8/8] Policy hygiene: Zero Unicode Emoji, Zero External CDN & Zero 
     }
   }
 });
+
+test('v6.9.6 [9/9] Verifier QA Round 1 regressions: Desktop >=1024px hides mobile bottom-nav & calendarYm nav does not skip months on last_month', withDom(async (win, doc) => {
+  // 1) CSS specificity check: .ops-bottom-nav-4/.ops-bottom-nav-5 MUST NOT declare unguarded display:grid; desktop >=1024px MUST hide #tt-ops-root .ops-bottom-nav
+  const css = read('assets/ops-workspace.css');
+  const nav4Match = css.match(/#tt-ops-root \.ops-bottom-nav\.ops-bottom-nav-4\s*\{([^}]*)\}/s);
+  const nav5Match = css.match(/#tt-ops-root \.ops-bottom-nav\.ops-bottom-nav-5\s*\{([^}]*)\}/s);
+  assert.ok(nav4Match && !/display\s*:/i.test(nav4Match[1]), '.ops-bottom-nav-4 must NOT set unguarded display property');
+  assert.ok(nav5Match && !/display\s*:/i.test(nav5Match[1]), '.ops-bottom-nav-5 must NOT set unguarded display property');
+  assert.match(css, /@media\s*\(min-width:\s*1024px\)\s*\{[^}]*#tt-ops-root \.ops-bottom-nav\s*\{\s*display:\s*none;\s*\}/s, 'Desktop >=1024px explicitly hides #tt-ops-root .ops-bottom-nav');
+
+  // 2) Calendar < / Hôm nay / > navigation on period=last_month sends independent calendarYm without mutating state.ym
+  const { renderOpsDashboardView } = await importEsm('src', 'views', 'ops', 'OpsDashboardView.js');
+  const reqLog = [];
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+
+  const cleanup = await renderOpsDashboardView(host, {
+    doc,
+    actor: {
+      email: 'book.timestravel@gmail.com',
+      name: 'Founder',
+      staffRole: 'super_admin',
+      isSuperAdmin: true,
+      canViewAllBranches: true
+    },
+    client: {
+      getRoleDashboardV696: async (req) => {
+        reqLog.push({ ...req });
+        // Simulate real BE shiftMonthYm for period='last_month'
+        const resolvedYm = req.period === 'last_month'
+          ? (req.ym === '2026-12' ? '2026-11' : '2026-09')
+          : (req.ym || '2026-12');
+        const calYm = req.calendarYm || resolvedYm;
+        return {
+          ...makeFounderFixture(),
+          ym: resolvedYm,
+          filters: { period: req.period, ym: resolvedYm, calendarYm: calYm },
+          serviceCalendar: { ym: calYm, days: { [`${calYm}-15`]: 3 } }
+        };
+      }
+    },
+    onNavigate: () => {}
+  }, { period: 'last_month', ym: '2026-12' });
+  await tick(50);
+
+  // Initial load on last_month shows Tháng 11, 2026
+  assert.ok(host.textContent.includes('Tháng 11, 2026'), 'Initial last_month calendar displays 2026-11');
+  assert.equal(reqLog[0].period, 'last_month');
+  assert.equal(reqLog[0].ym, '2026-12');
+  assert.equal(reqLog[0].calendarYm, undefined);
+
+  // Clicking '<' MUST request calendarYm='2026-10' while keeping ym='2026-12' (NO month skip to 2026-09!)
+  host.querySelector('[data-cal-nav="prev"]').click();
+  await tick(50);
+  assert.equal(reqLog[1].period, 'last_month');
+  assert.equal(reqLog[1].ym, '2026-12', 'state.ym anchor MUST NOT mutate on calendar < click');
+  assert.equal(reqLog[1].calendarYm, '2026-10', 'calendarYm steps cleanly from 2026-11 to 2026-10');
+  assert.ok(host.textContent.includes('Tháng 10, 2026'), 'Calendar displays Tháng 10, 2026 without skipping a month');
+
+  // Clicking '>' steps cleanly back to 2026-11
+  host.querySelector('[data-cal-nav="next"]').click();
+  await tick(50);
+  assert.equal(reqLog[2].ym, '2026-12');
+  assert.equal(reqLog[2].calendarYm, '2026-11');
+  assert.ok(host.textContent.includes('Tháng 11, 2026'));
+
+  // Clicking 'Hôm nay' pins calendarYm to current month while keeping KPIs on last_month (ym='2026-12')
+  host.querySelector('[data-cal-nav="today"]').click();
+  await tick(50);
+  assert.equal(reqLog[3].period, 'last_month');
+  assert.equal(reqLog[3].ym, '2026-12');
+  assert.match(reqLog[3].calendarYm, /^\d{4}-\d{2}$/);
+
+  // Changing top-level period resets calendarPinned so calendar re-syncs to new period
+  const periodSel = host.querySelector('[data-v696-filter="period"]');
+  periodSel.value = 'this_month';
+  periodSel.dispatchEvent(new win.Event('change', { bubbles: true }));
+  await tick(50);
+  assert.equal(reqLog[4].period, 'this_month');
+  assert.equal(reqLog[4].calendarYm, undefined, 'Changing top-level period unpins calendarYm');
+  assert.ok(host.textContent.includes('Tháng 12, 2026'));
+  cleanup();
+}));

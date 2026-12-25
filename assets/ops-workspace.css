@@ -4443,13 +4443,17 @@ body.tt-ops-modal-open,
 }
 
 #tt-ops-root .ops-bottom-nav.ops-bottom-nav-4 {
-  display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 #tt-ops-root .ops-bottom-nav.ops-bottom-nav-5 {
-  display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@media (min-width: 1024px) {
+  #tt-ops-root .ops-bottom-nav {
+    display: none;
+  }
 }
 
 @media (max-width: 767px) {
