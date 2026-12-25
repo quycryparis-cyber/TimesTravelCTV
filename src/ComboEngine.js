@@ -824,15 +824,48 @@ export function computeComboQuote(input = {}) {
   }
 
   const baseTotal = roomBaseSum + transferTotal + flightTotal + servicesTotal;
-  const computedGrandTotal = perPersonLines.reduce((s, l) => s + l.lineTotal, 0);
+  let computedGrandTotal = perPersonLines.reduce((s, l) => s + l.lineTotal, 0);
+
+  // T23-M14 + [14.1]: Validate & apply optional manual allocation overrides ("Sửa phân bổ")
+  // strictly guaranteeing that sum(count * unitPrice) === computedGrandTotal (never alters grand total!)
+  let allocationOverrideResult = null;
+  let finalPerPersonLines = perPersonLines;
+  const rawManualOverrides = input.manualAllocationOverrides;
+  if (rawManualOverrides && (Array.isArray(rawManualOverrides) ? rawManualOverrides.length > 0 : Object.keys(rawManualOverrides).length > 0)) {
+    allocationOverrideResult = applyManualAllocationOverrides(perPersonLines, rawManualOverrides, computedGrandTotal);
+    if (allocationOverrideResult.ok) {
+      finalPerPersonLines = allocationOverrideResult.lines;
+      computedGrandTotal = allocationOverrideResult.actualTotal;
+    }
+  }
+
+  // Per-group breakdown for UI summary ("Tổng cộng lãi theo nhóm" + "Giá theo đối tượng")
+  const groupSummary = ['adult', 'child', 'infant'].reduce((acc, gKey) => {
+    const members = pax.filter((p) => p.group === gKey);
+    const baseSum = members.reduce((s, m) => s + m.baseCost, 0);
+    const marginSum = members.reduce((s, m) => s + m.margin, 0);
+    const matchingLines = finalPerPersonLines.filter((l) => l.group === gKey);
+    const sellSum = matchingLines.reduce((s, l) => s + l.lineTotal, 0);
+    acc[gKey] = {
+      count: members.length,
+      baseTotal: baseSum,
+      profitPerPax: gKey === 'adult' ? adultMargin : (gKey === 'child' ? childMargin : infantMargin),
+      profitTotal: marginSum,
+      sellTotal: sellSum
+    };
+    return acc;
+  }, {});
 
   // Determine overall status precedence
   const hasManualMissing = missingFields.some((f) => !f.isRoomStatusBlock);
+  const hasAllocationMismatch = Boolean(allocationOverrideResult && !allocationOverrideResult.ok);
   let status = COMBO_QUOTE_STATUS.READY_CLIENT_QUOTE;
   if (hasManualMissing) {
     status = COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT;
   } else if (roomIncomplete) {
     status = COMBO_QUOTE_STATUS.ROOM_PRICE_INCOMPLETE;
+  } else if (hasAllocationMismatch) {
+    status = COMBO_QUOTE_STATUS.INVALID_PAX_STRUCTURE;
   } else if (ageWarnings.length > 0) {
     status = COMBO_QUOTE_STATUS.AGE_BRACKET_CROSSOVER_NEEDS_SALES;
   } else if (staleFields.length > 0) {
@@ -840,6 +873,15 @@ export function computeComboQuote(input = {}) {
   } else if (adults.length > 0 && !hasExplicitAdultProfit && input.requireAdultProfitForClientQuote !== false) {
     status = COMBO_QUOTE_STATUS.NEEDS_ADULT_PROFIT;
   }
+
+  const allocationReport = buildAllocationTransparencyReport({
+    perPersonLines: finalPerPersonLines,
+    baseTotal,
+    profitTotal,
+    grandTotal: computedGrandTotal,
+    manualOverrideApplied: Boolean(allocationOverrideResult?.ok),
+    manualOverrideError: hasAllocationMismatch ? allocationOverrideResult : null
+  });
 
   const canFinalizeClientQuote = status === COMBO_QUOTE_STATUS.READY_CLIENT_QUOTE;
   const flightSchedulePending = Boolean(flight && flight.enabled && !hasConfirmedFlightSchedule(flight));
@@ -886,11 +928,116 @@ export function computeComboQuote(input = {}) {
       baseTotal,
       profitTotal
     },
+    groupSummary,
+    allocationReport,
     hasMultipleChildBuckets,
-    perPersonLines,
+    perPersonLines: finalPerPersonLines,
     grandTotal: (status === COMBO_QUOTE_STATUS.MISSING_REQUIRED_INPUT || status === COMBO_QUOTE_STATUS.ROOM_PRICE_INCOMPLETE)
       ? null
       : computedGrandTotal
+  };
+}
+
+/**
+ * T23-M14 + [14.1]: Validates user manual edits in "Sửa phân bổ" so that
+ * sum(line.count * line.unitPrice) strictly equals expectedGrandTotal (0 VND drift).
+ */
+export function applyManualAllocationOverrides(perPersonLines = [], overrides = null, expectedGrandTotal = 0) {
+  const baseLines = Array.isArray(perPersonLines) ? perPersonLines : [];
+  const targetTotal = Math.round(Number(expectedGrandTotal || 0));
+  const nextLines = baseLines.map((line, idx) => {
+    let rawOverride;
+    if (Array.isArray(overrides)) {
+      const match = overrides.find((o) => o && (Number(o.index) === idx || (o.group && o.group === line.group && o.index === undefined)));
+      if (match && match.unitPrice !== undefined) rawOverride = match.unitPrice;
+    } else if (overrides && typeof overrides === 'object') {
+      if (overrides[idx] !== undefined) rawOverride = overrides[idx];
+      else if (overrides[line.group] !== undefined) rawOverride = overrides[line.group];
+    }
+    if (rawOverride === undefined || rawOverride === null || String(rawOverride).trim() === '') {
+      return { ...line };
+    }
+    const parsed = parseVndInteger(rawOverride);
+    if (parsed === null || parsed < 0) {
+      return { ...line, _invalidOverride: true };
+    }
+    const count = Math.max(0, Math.floor(Number(line.count || 0)));
+    const isFreeInfant = line.group === 'infant' && parsed === 0;
+    const lineTotal = count * parsed;
+    return {
+      ...line,
+      unitPrice: parsed,
+      lineTotal,
+      manualAdjusted: true,
+      isFreeDisplay: isFreeInfant,
+      displayUnitPrice: isFreeInfant ? 'Miễn phí' : formatVndDisplay(parsed),
+      displayLineTotal: isFreeInfant ? 'Miễn phí' : formatVndDisplay(lineTotal)
+    };
+  });
+
+  if (nextLines.some((l) => l._invalidOverride)) {
+    return {
+      ok: false,
+      error: 'INVALID_ALLOCATION_UNIT_PRICE',
+      expectedGrandTotal: targetTotal,
+      actualTotal: null,
+      delta: null,
+      lines: baseLines,
+      message: 'Đơn giá phân bổ phải là số nguyên không âm hợp lệ.'
+    };
+  }
+
+  const actualTotal = nextLines.reduce((sum, l) => sum + Number(l.lineTotal || 0), 0);
+  const delta = actualTotal - targetTotal;
+  if (delta !== 0) {
+    const absDelta = formatVndDisplay(Math.abs(delta));
+    const signLabel = delta > 0 ? `vượt +${absDelta}` : `thiếu -${absDelta}`;
+    return {
+      ok: false,
+      error: 'ALLOCATION_TOTAL_MISMATCH',
+      expectedGrandTotal: targetTotal,
+      actualTotal,
+      delta,
+      lines: nextLines,
+      message: `Tổng phân bổ đang ${signLabel} so với tổng combo (${formatVndDisplay(targetTotal)}). Vui lòng điều chỉnh để khớp tuyệt đối.`
+    };
+  }
+
+  return {
+    ok: true,
+    error: null,
+    expectedGrandTotal: targetTotal,
+    actualTotal,
+    delta: 0,
+    lines: nextLines,
+    message: ''
+  };
+}
+
+/**
+ * Produces an audit-friendly transparency summary of exact cost allocation & rounding remainders.
+ */
+export function buildAllocationTransparencyReport({
+  perPersonLines = [],
+  baseTotal = 0,
+  profitTotal = 0,
+  grandTotal = 0,
+  manualOverrideApplied = false,
+  manualOverrideError = null
+} = {}) {
+  const lines = Array.isArray(perPersonLines) ? perPersonLines : [];
+  const lineSum = lines.reduce((s, l) => s + Number(l.lineTotal || 0), 0);
+  const expected = Math.round(Number(baseTotal || 0) + Number(profitTotal || 0));
+  const adjustedLines = lines.filter((l) => /điều chỉnh chẵn gói/i.test(String(l.label || '')) || l.manualAdjusted);
+  return {
+    expectedTotal: expected,
+    lineSum,
+    grandTotal: Math.round(Number(grandTotal || 0)),
+    sumMatchesTotal: lineSum === expected && lineSum === Math.round(Number(grandTotal || 0)),
+    hasRemainderAdjustment: adjustedLines.length > 0,
+    adjustedCount: adjustedLines.length,
+    manualOverrideApplied: Boolean(manualOverrideApplied),
+    manualOverrideError: manualOverrideError || null
   };
 }
 
@@ -1170,10 +1317,7 @@ export function renderComboClientText(sanitizedPayload) {
       ? 'Giá tạm tính. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt.'
       : 'Giá tạm tính. Phòng sẽ được kiểm tra lại khi đặt.'
   );
-
-  const contactPhone = String(p.senderPhone || '').trim() || DEFAULT_COMBO_CONTACT_PHONE;
-  const contactParts = [String(p.senderName || '').trim(), contactPhone].filter(Boolean);
-  lines.push(`Tư vấn và đặt dịch vụ: ${contactParts.join(' - ')}`);
+  // T23-M14: Strictly omit "Tư vấn và đặt dịch vụ" and any phone/Zalo OA contact line from client quote text.
   return lines.join('\n');
 }
 

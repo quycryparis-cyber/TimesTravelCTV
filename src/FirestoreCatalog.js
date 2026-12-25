@@ -1,5 +1,13 @@
 /* TimesTravelCTV v6.7 | Ultra-fast Firestore REST client + 5-Role / 11-Permission RBAC + CTV Approval + Orders + Landtours + 2-Way Sheet Sync + Zero-Wipe Design Patch. */
 
+import {
+  COMPANY_HOTLINE,
+  COMPANY_ZALO_GROUPS,
+  COMPANY_ZALO_OA,
+  getCompanyZaloGroups,
+  getCompanyZaloOa
+} from './utils/CompanyContactsConfig.js';
+
 export const CANONICAL_PORTAL_ORIGIN = 'https://ctv.timestravel.vn';
 export const CANONICAL_COMPANY_WEBSITE = 'https://timestravel.vn';
 
@@ -65,11 +73,13 @@ export function dedupeLandtoursById(list = []) {
 export const DEFAULT_COMPANY_DIRECTORY = Object.freeze({
   companyName: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM',
   slogan: 'Times Travel – Giá tốt nhất, hỗ trợ nhanh, cập nhật sản phẩm liên tục',
-  hotline: '0969.024.222',
+  hotline: COMPANY_HOTLINE.display,
   website: CANONICAL_COMPANY_WEBSITE,
   flightWeb: 'http://combovere.net/',
   facebook: 'https://www.facebook.com/timestravel.com.vn',
-  zaloGroup: 'https://zalo.me/g/hhqzzj354',
+  zaloGroup: COMPANY_ZALO_GROUPS[0].url,
+  zaloGroups: COMPANY_ZALO_GROUPS,
+  zaloOa: COMPANY_ZALO_OA,
   offices: [
     { city: 'Hà Nội', address: '415 Nguyễn Khang, Cầu Giấy, Hà Nội' },
     { city: 'Phú Thọ', address: 'LA18 Khu đô thị Thương Mại Việt Trì, Phú Thọ' },
@@ -227,7 +237,10 @@ export function sanitizeCompanyDirectory(dir) {
     return { ...off };
   });
   const website = normalizeCompanyWebsiteUrl(dir.website || DEFAULT_COMPANY_DIRECTORY.website) || CANONICAL_COMPANY_WEBSITE;
-  return { ...dir, website, offices };
+  const zaloGroups = getCompanyZaloGroups(dir);
+  const zaloOa = getCompanyZaloOa(dir);
+  const zaloGroup = zaloGroups[0]?.url || COMPANY_ZALO_GROUPS[0].url;
+  return { ...dir, website, offices, zaloGroup, zaloGroups, zaloOa };
 }
 
 export function isCtvAccountApproved(accountDoc, roleInfo = {}) {
